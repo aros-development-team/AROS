@@ -76,7 +76,6 @@
 #define	EHOSTUNREACH	65		/* No route to host */
 #define	EIDRM		82		/* Identifier removed */
 #define	EINPROGRESS	36		/* Operation now in progress */
-#define	EIO		5		/* Input/output error */
 #define	EISCONN		56		/* Socket is already connected */
 #define	EISDIR		21		/* Is a directory */
 #define	ELOOP		62		/* Too many levels of symbolic links */
