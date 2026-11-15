@@ -98,7 +98,15 @@ static void usb2otg_halt_snapshot(int chan, const char *label)
 #define HALT_SNAP(chan, label) do { } while (0)
 #endif
 
-static void usb2otg_halt_channel_preserve_char(int chan)
+/* Still enabled after a halt: out of use until the watchdog recovers it */
+static void usb2otg_quarantine_channel(struct USB2OTGUnit *unit, int chan)
+{
+    if (!(unit->hu_DeadChannels & (1 << chan)))
+        unit->hu_QuarSetTick[chan] = unit->hu_WdTicks;
+    unit->hu_DeadChannels |= (1 << chan);
+}
+
+static void usb2otg_halt_channel_preserve_char(struct USB2OTGUnit *unit, int chan)
 {
     ULONG hcchar = rd32le(USB2OTG_CHANNEL_REG(chan, CHARBASE));
 
@@ -122,12 +130,27 @@ static void usb2otg_halt_channel_preserve_char(int chan)
             asm volatile("yield\n");
         if (timeout <= 0)
         {
+            int other;
+
             HALT_SNAP(chan, "timeout-pre-flush");
 
-            bug("[USB2OTG] halt-channel timeout chan=%d CHAR=%08x INTR=%08x\n",
+            bug("[USB2OTG] halt-channel timeout chan=%d CHAR=%08x INTR=%08x HPTX=%08x\n",
                 chan,
                 rd32le(USB2OTG_CHANNEL_REG(chan, CHARBASE)),
-                rd32le(USB2OTG_CHANNEL_REG(chan, INTR)));
+                rd32le(USB2OTG_CHANNEL_REG(chan, INTR)),
+                rd32le(USB2OTG_HOSTFIFOSTATUS));
+
+            /* A flush with other channels enabled corrupts the request queues */
+            for (other = 0; other < 8; other++)
+                if (other != chan &&
+                    (rd32le(USB2OTG_CHANNEL_REG(other, CHARBASE)) & USB2OTG_HOSTCHAR_ENABLE))
+                    break;
+            if (other < 8)
+            {
+                bug("[USB2OTG] no TX FIFO flush, chan %d enabled\n", other);
+                usb2otg_quarantine_channel(unit, chan);
+                return;
+            }
 
             /*
              * CHENA refuses to drop — usually a stale TX FIFO packet
@@ -161,6 +184,7 @@ static void usb2otg_halt_channel_preserve_char(int chan)
                     chan,
                     rd32le(USB2OTG_CHANNEL_REG(chan, CHARBASE)),
                     rd32le(USB2OTG_CHANNEL_REG(chan, INTR)));
+                usb2otg_quarantine_channel(unit, chan);
             }
             else
             {
@@ -269,7 +293,7 @@ static void usb2otg_recover_periodic_queue(struct USB2OTGUnit *USBUnit)
             continue;
 
         if (rd32le(USB2OTG_CHANNEL_REG(chan, CHARBASE)) & USB2OTG_HOSTCHAR_ENABLE)
-            usb2otg_halt_channel_preserve_char(chan);
+            usb2otg_halt_channel_preserve_char(USBUnit, chan);
         usb2otg_exorcise_channel(chan);
         wr32le(USB2OTG_CHANNEL_REG(chan, INTR), USB2OTG_INTR_CLEAR_ALL);
         USBUnit->hu_DelayedChannel[chan] = 0;
@@ -1104,14 +1128,16 @@ static void handle_SOF(struct USB2OTGUnit *USBUnit, struct ExecBase *SysBase, UL
                         interval = 2;
 
                     if (++USBUnit->hu_LogStallCount <= 5 || (USBUnit->hu_LogStallCount & 0xff) == 0)
-                        bug("[USB2OTG] SOF: int split never ran, %lu uframes chan=%d dev=%d ep=%d — exorcise+requeue (#%lu)\n",
+                        bug("[USB2OTG] SOF: int split never ran, %lu uframes chan=%d dev=%d ep=%d — exorcise+requeue (#%lu) CHAR=%08x HPTX=%08x\n",
                             (unsigned long)elapsed, chan,
                             (int)sreq->iouh_DevAddr, (int)sreq->iouh_Endpoint,
-                            (unsigned long)USBUnit->hu_LogStallCount);
+                            (unsigned long)USBUnit->hu_LogStallCount,
+                            rd32le(USB2OTG_CHANNEL_REG(chan, CHARBASE)),
+                            rd32le(USB2OTG_HOSTFIFOSTATUS));
 
 
                     wr32le(USB2OTG_CHANNEL_REG(chan, INTR), USB2OTG_INTR_CLEAR_ALL);
-                    usb2otg_halt_channel_preserve_char(chan);
+                    usb2otg_halt_channel_preserve_char(USBUnit, chan);
                     /* Heal the halt-on-armed-SSPLIT poison before reuse. */
                     usb2otg_exorcise_channel(chan);
                     hc->hc_SplitCSplitPending = 0;
@@ -1560,7 +1586,7 @@ void FNAME_DEV(GlobalIRQHandler)(struct USB2OTGUnit *USBUnit, struct ExecBase *S
                         )
 
                         wr32le(USB2OTG_CHANNEL_REG(chan, INTR), USB2OTG_INTR_CLEAR_ALL);
-                        usb2otg_halt_channel_preserve_char(chan);
+                        usb2otg_halt_channel_preserve_char(USBUnit, chan);
                         usb2otg_exorcise_channel(chan);
 
                         USBUnit->hu_Channel[chan].hc_SplitCSplitPending = 0;
@@ -1605,7 +1631,7 @@ void FNAME_DEV(GlobalIRQHandler)(struct USB2OTGUnit *USBUnit, struct ExecBase *S
                                      */
                                     D(bug("[USB2OTG] IRQ: ctrl csplit-nyet cap, retrying SSPLIT chan=%d dev=%d\n",
                                         chan, (int)req->iouh_DevAddr);)
-                                    usb2otg_halt_channel_preserve_char(chan);
+                                    usb2otg_halt_channel_preserve_char(USBUnit, chan);
                                     {
                                         ULONG splt = rd32le(USB2OTG_CHANNEL_REG(chan, SPLITCTRL));
 
@@ -1621,7 +1647,7 @@ void FNAME_DEV(GlobalIRQHandler)(struct USB2OTGUnit *USBUnit, struct ExecBase *S
                                 else
                                 {
                                     ULONG interval = usb2otg_clamp_interval(req->iouh_Interval);
-                                    usb2otg_halt_channel_preserve_char(chan);
+                                    usb2otg_halt_channel_preserve_char(USBUnit, chan);
                                     if ((req->iouh_Flags & UHFF_SPLITTRANS) && interval < 2)
                                         interval = 2;
                                     ULONG next = (frnm + interval) & 0x7ff;
@@ -1667,7 +1693,7 @@ void FNAME_DEV(GlobalIRQHandler)(struct USB2OTGUnit *USBUnit, struct ExecBase *S
                         )
                         /* NAK on split — restart from the beginning. */
                         wr32le(USB2OTG_CHANNEL_REG(chan, INTR), USB2OTG_INTR_CLEAR_ALL);
-                        usb2otg_halt_channel_preserve_char(chan);
+                        usb2otg_halt_channel_preserve_char(USBUnit, chan);
 
                         /* Put transfer back into appropriate queue */
                         if (req->iouh_Req.io_Command == UHCMD_CONTROLXFER)
@@ -1802,7 +1828,7 @@ void FNAME_DEV(GlobalIRQHandler)(struct USB2OTGUnit *USBUnit, struct ExecBase *S
                              !usb2otg_chan_periodic(USBUnit, chan))
                     {
                         wr32le(USB2OTG_CHANNEL_REG(chan, INTR), USB2OTG_INTR_CLEAR_ALL);
-                        usb2otg_halt_channel_preserve_char(chan);
+                        usb2otg_halt_channel_preserve_char(USBUnit, chan);
                         usb2otg_exorcise_channel(chan);
 
                         D(
@@ -1911,7 +1937,7 @@ void FNAME_DEV(GlobalIRQHandler)(struct USB2OTGUnit *USBUnit, struct ExecBase *S
                             bug("[USB2OTG] IRQ: AHBERR chan=%d dev=%d ep=%d intr=%04x\n",
                                 chan, req->iouh_DevAddr, req->iouh_Endpoint, intr);
                             wr32le(USB2OTG_CHANNEL_REG(chan, INTR), USB2OTG_INTR_CLEAR_ALL);
-                            usb2otg_halt_channel_preserve_char(chan);
+                            usb2otg_halt_channel_preserve_char(USBUnit, chan);
                             usb2otg_exorcise_channel(chan);
                             req->iouh_Req.io_Error = UHIOERR_HOSTERROR;
                         }
@@ -1929,7 +1955,7 @@ void FNAME_DEV(GlobalIRQHandler)(struct USB2OTGUnit *USBUnit, struct ExecBase *S
                              * for settled PktCnt.
                              */
                             wr32le(USB2OTG_CHANNEL_REG(chan, INTR), USB2OTG_INTR_CLEAR_ALL);
-                            usb2otg_halt_channel_preserve_char(chan);
+                            usb2otg_halt_channel_preserve_char(USBUnit, chan);
 
                             ULONG retries = (ULONG)(IPTR)req->iouh_DriverPrivate2;
                             if (req->iouh_Req.io_Command == UHCMD_CONTROLXFER &&
@@ -2122,7 +2148,7 @@ void FNAME_DEV(GlobalIRQHandler)(struct USB2OTGUnit *USBUnit, struct ExecBase *S
                                 chan, req->iouh_DevAddr, req->iouh_Endpoint, rd32le(USB2OTG_HOSTPORT)));
                             /* Clear channel state after STALL */
                             wr32le(USB2OTG_CHANNEL_REG(chan, INTR), USB2OTG_INTR_CLEAR_ALL);
-                            usb2otg_halt_channel_preserve_char(chan);
+                            usb2otg_halt_channel_preserve_char(USBUnit, chan);
                             req->iouh_Req.io_Error = UHIOERR_STALL;
                             /*
                              * A split sequence ending in STALL poisons the
@@ -2152,7 +2178,7 @@ void FNAME_DEV(GlobalIRQHandler)(struct USB2OTGUnit *USBUnit, struct ExecBase *S
                                 wr32le(USB2OTG_CHANNEL_REG(chan, INTR), USB2OTG_INTR_CLEAR_ALL);
 
                                 /* Disable channel */
-                                usb2otg_halt_channel_preserve_char(chan);
+                                usb2otg_halt_channel_preserve_char(USBUnit, chan);
 
                                 /* Update DP1 so SOF waits the full interval; else tight poll. */
                                 {
@@ -2196,7 +2222,7 @@ void FNAME_DEV(GlobalIRQHandler)(struct USB2OTGUnit *USBUnit, struct ExecBase *S
                                 if (USBUnit->hu_Channel[chan].hc_SplitCSplitPending)
                                 {
                                     wr32le(USB2OTG_CHANNEL_REG(chan, INTR), USB2OTG_INTR_CLEAR_ALL);
-                                    usb2otg_halt_channel_preserve_char(chan);
+                                    usb2otg_halt_channel_preserve_char(USBUnit, chan);
                                     D(
                                         if (usb2otg_trace_bulk_ep2(chan, req))
                                             bug("[USB2OTG:TRACE] IRQ-CSPLIT-NAK-REQUEUE chan=%d req=%p\n", chan, req);
@@ -2227,7 +2253,7 @@ void FNAME_DEV(GlobalIRQHandler)(struct USB2OTGUnit *USBUnit, struct ExecBase *S
                                 ULONG tsize_snap =
                                     rd32le(USB2OTG_CHANNEL_REG(chan, TRANSSIZE));
                                 wr32le(USB2OTG_CHANNEL_REG(chan, INTR), USB2OTG_INTR_CLEAR_ALL);
-                                usb2otg_halt_channel_preserve_char(chan);
+                                usb2otg_halt_channel_preserve_char(USBUnit, chan);
                                 usb2otg_bulk_advance_pktcnt(USBUnit, chan, req, tsize_snap);
                                 USBUnit->hu_Channel[chan].hc_SplitCSplitPending = 0;
                                 usb2otg_bulk_requeue(USBUnit, chan, req, intr, "bulk-nak");
@@ -2255,7 +2281,7 @@ void FNAME_DEV(GlobalIRQHandler)(struct USB2OTGUnit *USBUnit, struct ExecBase *S
                             bug("[USB2OTG] IRQ: BABBLE chan=%d dev=%d ep=%d\n",
                                 chan, req->iouh_DevAddr, req->iouh_Endpoint);
                             wr32le(USB2OTG_CHANNEL_REG(chan, INTR), USB2OTG_INTR_CLEAR_ALL);
-                            usb2otg_halt_channel_preserve_char(chan);
+                            usb2otg_halt_channel_preserve_char(USBUnit, chan);
                             usb2otg_exorcise_channel(chan);
                             req->iouh_Req.io_Error = UHIOERR_BABBLE;
                         }
@@ -2263,7 +2289,7 @@ void FNAME_DEV(GlobalIRQHandler)(struct USB2OTGUnit *USBUnit, struct ExecBase *S
                         {
                             /* Frame overrun: requeue with updated timing. */
                             wr32le(USB2OTG_CHANNEL_REG(chan, INTR), USB2OTG_INTR_CLEAR_ALL);
-                            usb2otg_halt_channel_preserve_char(chan);
+                            usb2otg_halt_channel_preserve_char(USBUnit, chan);
                             usb2otg_exorcise_channel(chan);
 #if defined(__AROSEXEC_SMP__)
                             KrnSpinLock(&USBUnit->hu_Lock, NULL, SPINLOCK_MODE_WRITE);
@@ -2319,7 +2345,7 @@ void FNAME_DEV(GlobalIRQHandler)(struct USB2OTGUnit *USBUnit, struct ExecBase *S
                             D(ULONG chhltd_port = rd32le(USB2OTG_HOSTPORT);)
 
                             wr32le(USB2OTG_CHANNEL_REG(chan, INTR), USB2OTG_INTR_CLEAR_ALL);
-                            usb2otg_halt_channel_preserve_char(chan);
+                            usb2otg_halt_channel_preserve_char(USBUnit, chan);
 
 #if defined(__AROSEXEC_SMP__)
                             KrnSpinLock(&USBUnit->hu_Lock, NULL, SPINLOCK_MODE_WRITE);
@@ -2709,7 +2735,7 @@ void FNAME_DEV(GlobalIRQHandler)(struct USB2OTGUnit *USBUnit, struct ExecBase *S
                             D(bug("[USB2OTG] IRQ: Unknown %04x chan=%d dev=%d ep=%d\n",
                                 intr, chan, req->iouh_DevAddr, req->iouh_Endpoint));
                             wr32le(USB2OTG_CHANNEL_REG(chan, INTR), USB2OTG_INTR_CLEAR_ALL);
-                            usb2otg_halt_channel_preserve_char(chan);
+                            usb2otg_halt_channel_preserve_char(USBUnit, chan);
                             usb2otg_exorcise_channel(chan);
                             /* No data arrived: an INT poll must not complete as a report. */
                             if (req->iouh_Req.io_Command == UHCMD_INTXFER)
@@ -2910,7 +2936,7 @@ static BOOL usb2otg_process_naktimeout(struct USB2OTGUnit *otg_Unit)
                             bug("[USB2OTG] Watchdog: recovering quarantined chan=%d (attempt %u)\n",
                                 chan, (unsigned)hc->hc_DeferCount + 1);
 
-                            usb2otg_halt_channel_preserve_char(chan);
+                            usb2otg_halt_channel_preserve_char(otg_Unit, chan);
                             if (rd32le(USB2OTG_CHANNEL_REG(chan, CHARBASE))
                                 & USB2OTG_HOSTCHAR_ENABLE)
                             {
@@ -3255,7 +3281,7 @@ static BOOL usb2otg_process_naktimeout(struct USB2OTGUnit *otg_Unit)
                         }
 #endif
                         wr32le(USB2OTG_CHANNEL_REG(chan, INTR), USB2OTG_INTR_CLEAR_ALL);
-                        usb2otg_halt_channel_preserve_char(chan);
+                        usb2otg_halt_channel_preserve_char(otg_Unit, chan);
                         usb2otg_exorcise_channel(chan);
 
                         if (req->iouh_DevAddr < 8)
@@ -3475,7 +3501,7 @@ static BOOL usb2otg_process_naktimeout(struct USB2OTGUnit *otg_Unit)
                     /* Fresh TSIZE for advance_pktcnt; w_tsize above may be stale. */
                     ULONG wd_tsize = rd32le(USB2OTG_CHANNEL_REG(chan, TRANSSIZE));
 
-                    usb2otg_halt_channel_preserve_char(chan);
+                    usb2otg_halt_channel_preserve_char(otg_Unit, chan);
                     {
                         /* Belt-and-braces second halt wait (~200 µs). */
                         int timeout = 200000;
