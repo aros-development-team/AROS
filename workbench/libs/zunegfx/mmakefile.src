@@ -147,8 +147,5 @@ USER_CFLAGS := -fno-math-errno
   files="$(FUNCS) $(FILES)" \
   uselibs="graphics cybergraphics layers GL diskfont"
 
-# Additional build flags for debugging
-USER_CPPFLAGS := -DDEBUG=1 -DAROS_LITTLE_ENDIAN=1 -mavx2
-
 # Make sure include headers are found
 USER_INCLUDES := -I$(SRCDIR)/$(CURDIR)/include
