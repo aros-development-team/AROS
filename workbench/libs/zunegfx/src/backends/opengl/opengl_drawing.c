@@ -85,8 +85,6 @@ void OpenGLDrawPixel(struct RenderContext *rctx, WORD x, WORD y,
     glDisable(GL_TEXTURE_2D);
     OpenGL_SetColor(color);
     OpenGL_FillQuad(x, y, 1, 1);
-
-    OpenGL_FlushIfNotBatching(rctx);
 }
 
 void OpenGLDrawPolyline(struct RenderContext *rctx, struct ZunePoint *points,
@@ -107,8 +105,6 @@ void OpenGLDrawPolyline(struct RenderContext *rctx, struct ZunePoint *points,
 
     OpenGL_RasterSurface(rctx, FALSE, &surface, &clip);
     ZuneRasterDrawStroke(&surface, &clip, points, count, width, color, antialias);
-
-    OpenGL_FlushIfNotBatching(rctx);
 }
 
 void OpenGLDrawLine(struct RenderContext *rctx, WORD startX, WORD startY,
@@ -341,8 +337,6 @@ void OpenGLDrawRectangle(struct RenderContext *rctx, WORD x, WORD y,
     {
         OpenGL_RasterShape(rctx, &shape, fill_brush, border_color, antialias);
     }
-
-    OpenGL_FlushIfNotBatching(rctx);
 }
 
 void OpenGLDrawCircle(struct RenderContext *rctx, WORD center_x, WORD center_y,
@@ -379,8 +373,6 @@ void OpenGLDrawCircle(struct RenderContext *rctx, WORD center_x, WORD center_y,
     } else {
         OpenGL_RasterShape(rctx, &shape, fill_brush, border_color, antialias);
     }
-
-    OpenGL_FlushIfNotBatching(rctx);
 }
 
 void OpenGLClearRenderContext(struct RenderContext *rctx,
@@ -408,6 +400,4 @@ void OpenGLClearRenderContext(struct RenderContext *rctx,
     );
 
     glClear(GL_COLOR_BUFFER_BIT);
-
-    OpenGL_FlushIfNotBatching(rctx);
 }

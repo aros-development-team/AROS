@@ -614,8 +614,6 @@ void OpenGLDrawText(struct RenderContext *rctx, WORD x, WORD y,
     glDisable(GL_TEXTURE_2D);
     glUseProgram_ptr(0);
 
-    OpenGL_FlushIfNotBatching(rctx);
-
     D(bug("[ZuneGfx:OpenGL] DrawText: %d chars at (%d,%d)\n", count, x, y));
 }
 
@@ -640,6 +638,4 @@ void OpenGLFillPolygon(struct RenderContext *rctx, struct ZunePoint *points,
 
     OpenGL_RasterSurface(rctx, OpenGL_BrushIsSampled(brush), &surface, &clip);
     ZuneRasterDrawPolygon(rctx, &surface, &clip, points, count, brush, antialias);
-
-    OpenGL_FlushIfNotBatching(rctx);
 }

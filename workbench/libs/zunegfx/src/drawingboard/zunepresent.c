@@ -36,15 +36,15 @@ AROS_LH7(void, ZunePresent,
          struct Library *, ZuneGfxBase, 26, zunegfx)
 
 /*  FUNCTION
-    Presents (flushes) DrawingBoard content to the associated window.
-    This is the primary function for double-buffered rendering - call it
-    to display what has been rendered to the DrawingBoard.
-
-    Automatically syncs OpenGL FBO to bitmap before blitting to window.
+    Shows a rectangle of what has been drawn in the window. Drawing into
+    the target's buffer (an OpenGL FBO) is not visible until presented;
+    with CyberGraphics a window target is drawn straight into, and
+    presenting it does nothing.
 
 INPUTS
-    rctx - RenderContext with a DrawingBoard and associated window
-    src_x, src_y - Source coordinates in the DrawingBoard
+    rctx - RenderContext with a DrawingBoard or its window as target
+    src_x, src_y - Source coordinates in the DrawingBoard, or for a window
+                   target in the window, as drawn
     dst_x, dst_y - Destination coordinates in the window
     width, height - Size of area to present
 
@@ -52,7 +52,7 @@ RESULT
     None
 
 NOTES
-    The RenderContext must have both a valid target_board and window reference.
+    The RenderContext must have a window reference.
 
 SEE ALSO
     ZuneBlit(), ZuneCapture(), ZuneCreateDrawingBoardForRenderContext()
@@ -78,13 +78,27 @@ SEE ALSO
     return;
   }
 
-  if (!rctx->target_board || !rctx->target_board->bitmap || !rctx->target_board->valid) {
-    D(bug("ZuneGfx: RenderContext has no valid DrawingBoard\n"));
+  if (width == 0 || height == 0) {
     EXIT_FUNCTION("ZunePresent");
     return;
   }
 
-  if (width == 0 || height == 0) {
+  /* A window target: only a backend with its own buffer has anything to show */
+  if (!rctx->target_board) {
+    ZuneBackend *backend = ZuneGetRenderContextBackend(rctx);
+
+    if (backend && backend->ops) {
+      if (backend->ops->FlushBatch)
+        backend->ops->FlushBatch(rctx);
+      if (backend->ops->PresentDrawingBoard)
+        backend->ops->PresentDrawingBoard(rctx, src_x, src_y, dst_x, dst_y, width, height);
+    }
+    EXIT_FUNCTION("ZunePresent");
+    return;
+  }
+
+  if (!rctx->target_board->bitmap || !rctx->target_board->valid) {
+    D(bug("ZuneGfx: RenderContext has no valid DrawingBoard\n"));
     EXIT_FUNCTION("ZunePresent");
     return;
   }
@@ -100,11 +114,8 @@ SEE ALSO
         backend->ops->FlushBatch(rctx);
       }
 
-      /* Try direct hardware present path first.
-       * This renders the FBO texture to the window's GL back buffer
-       * and calls glASwapBuffers → BltPipeResourceRastPort → HIDD
-       * DisplayResource. Zero CPU pixel copies on hardware that
-       * supports it (VC4 uses DMA, others use their own path). */
+      /* The backend's own present first: OpenGL swaps the rectangle from
+       * its FBO through the driver, without reading it back */
       if (backend->ops->PresentDrawingBoard) {
         presented = backend->ops->PresentDrawingBoard(rctx,
                         src_x, src_y, dst_x, dst_y, width, height);
@@ -122,19 +133,6 @@ SEE ALSO
     }
 
     if (!presented) {
-      static BOOL reported = FALSE;
-
-      if (!reported) {
-        reported = TRUE;
-        bug("[ZuneGfx] present: BltBitMapRastPort boardpixfmt=%ld"
-            " winpixfmt=%ld stilllocked=%d\n",
-            (long)(rctx->target_board->bitmap
-                   ? GetCyberMapAttr(rctx->target_board->bitmap, CYBRMATTR_PIXFMT) : -1),
-            (long)(rctx->window->RPort->BitMap
-                   ? GetCyberMapAttr(rctx->window->RPort->BitMap, CYBRMATTR_PIXFMT) : -1),
-            rctx->target_board->pixels_locked);
-      }
-
       /* Blit from DrawingBoard bitmap to window's RastPort */
       BltBitMapRastPort(rctx->target_board->bitmap, src_x, src_y,
                         rctx->window->RPort, dst_x, dst_y,

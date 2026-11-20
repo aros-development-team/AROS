@@ -236,6 +236,4 @@ void OpenGLDrawTexture(struct RenderContext *rctx, struct ZuneTexture *texture,
 
     glDisable(GL_TEXTURE_2D);
     glEnable(GL_BLEND);
-
-    OpenGL_FlushIfNotBatching(rctx);
 }

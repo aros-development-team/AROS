@@ -166,7 +166,8 @@ static UQUAD sample(struct Build *b, int w, int target, struct Window *win)
     if (target == T_BOARD)
         ZuneSync(b->rctx);
     else if (target == T_WINDOW)
-        ZuneFlushBatch(b->rctx);
+        ZunePresent(b->rctx, win->BorderLeft, win->BorderTop, win->BorderLeft, win->BorderTop,
+                    BOARD_W, BOARD_H);
     WaitBlit();
     t1 = clock_ticks();
 

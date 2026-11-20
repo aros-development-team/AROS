@@ -257,6 +257,7 @@ void OpenGL_SyncFromRastPort(struct RenderContext *rctx);
 BOOL OpenGL_SyncBoard(struct DrawingBoard *board);
 void OpenGL_UploadRastPortToFBO(struct RastPort *rp, WORD x, WORD y, UWORD w, UWORD h);
 void OpenGL_PresentWindow(void);
+BOOL OpenGL_TargetWindow(struct Window *window);
 OpenGLFBOData *OpenGL_WindowCanvas(struct Window *window, UWORD width, UWORD height);
 void OpenGL_FreeCanvases(struct Window *window);
 /* Geometry batching */
@@ -268,7 +269,6 @@ BOOL OpenGL_BatchAddQuad(struct RenderContext *rctx,
                          WORD x, WORD y, UWORD w, UWORD h,
                          UBYTE r, UBYTE g, UBYTE b, UBYTE a);
 
-void OpenGL_FlushIfNotBatching(struct RenderContext *rctx);
 
 /*****************************************************************************/
 /* Internal Function Declarations - Pixel Utils (opengl_pixel_utils.c)       */

@@ -266,7 +266,6 @@ BOOL OpenGL_SwitchToWindow(struct RenderContext *rctx)
 {
     struct Window *window = NULL;
     struct RastPort *rastport;
-    UWORD width, height;
 
     if (!rctx || !g_opengl_priv) {
         return FALSE;
@@ -280,7 +279,17 @@ BOOL OpenGL_SwitchToWindow(struct RenderContext *rctx)
         }
     }
 
-    if (!window) {
+    return window ? OpenGL_TargetWindow(window) : FALSE;
+}
+
+/*
+ * The context on the window's inner area, its canvas bound
+ */
+BOOL OpenGL_TargetWindow(struct Window *window)
+{
+    UWORD width, height;
+
+    if (!g_opengl_priv) {
         return FALSE;
     }
 
@@ -733,10 +742,9 @@ static void OpenGLEndBatch(struct RenderContext *rctx)
 
     rctx->batching_enabled = FALSE;
 
-    /* Flush GL commands. Only swap if rendering to window. */
+    /* Flush GL commands; ZunePresent() shows them */
     if (g_opengl_priv && g_opengl_priv->gl_context) {
         glFlush();
-        OpenGL_PresentWindow();
     }
 }
 
@@ -752,7 +760,6 @@ static void OpenGLFlushBatch(struct RenderContext *rctx)
     /* Flush GL commands to the pipeline. */
     if (g_opengl_priv && g_opengl_priv->gl_context) {
         glFlush();
-        OpenGL_PresentWindow();
     }
 }
 
@@ -1002,6 +1009,101 @@ static void OpenGL_Unlock(BOOL locked)
 }
 
 /* rctx is the RenderContext argument, or NULL */
+/*
+ * ZunePresent(): (sx, sy, w, h) of the target - a board's FBO, or the
+ * window's canvas in window coordinates, as drawn - to (dx, dy) in the
+ * window. One quad into GL's back buffer, then only that rectangle is
+ * swapped. FALSE leaves it to the bitmap: a locked board, or one whose
+ * bitmap is newer than its FBO.
+ */
+static BOOL OpenGLPresentDrawingBoard(struct RenderContext *rctx, WORD sx, WORD sy,
+                                      WORD dx, WORD dy, UWORD width, UWORD height)
+{
+    struct DrawingBoard *board = rctx->target_board;
+    struct Window *window = rctx->window;
+    OpenGLFBOData *src;
+    LONG x = sx, y = sy, w = width, h = height;
+    UWORD iw, ih;
+    GLboolean scissor;
+
+    if (!window || !g_opengl_priv || !g_opengl_priv->gl_context)
+        return FALSE;
+    if (board)
+    {
+        src = board->backend_data;
+        if (board->pixels_locked || !src || !src->valid || src->stale)
+            return FALSE;
+    }
+    else
+    {
+        if (!OpenGL_SwitchToTarget(rctx))
+            return FALSE;
+        src = g_opengl_priv->canvas;        /* NULL: drawn into GL's own buffer */
+        x -= window->BorderLeft;
+        y -= window->BorderTop;
+    }
+    if (!OpenGL_TargetWindow(window))
+        return FALSE;
+    iw = g_opengl_priv->current_width;
+    ih = g_opengl_priv->current_height;
+    dx -= window->BorderLeft;
+    dy -= window->BorderTop;
+
+    /* Clip to the source and the window's inner area */
+    if (x < 0) { dx -= x; w += x; x = 0; }
+    if (y < 0) { dy -= y; h += y; y = 0; }
+    if (dx < 0) { x -= dx; w += dx; dx = 0; }
+    if (dy < 0) { y -= dy; h += dy; dy = 0; }
+    if (src && w > src->width - x) w = src->width - x;
+    if (src && h > src->height - y) h = src->height - y;
+    if (w > iw - dx) w = iw - dx;
+    if (h > ih - dy) h = ih - dy;
+    if (w <= 0 || h <= 0)
+        return TRUE;
+
+    if (src)
+    {
+        /* FBO rows run bottom up */
+        GLfloat u0 = (GLfloat)x / src->width, u1 = (GLfloat)(x + w) / src->width;
+        GLfloat v0 = 1.0f - (GLfloat)y / src->height, v1 = 1.0f - (GLfloat)(y + h) / src->height;
+
+        scissor = glIsEnabled(GL_SCISSOR_TEST);
+        glBindFramebuffer_ptr(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, iw, ih);
+        glMatrixMode(GL_PROJECTION);
+        glLoadIdentity();
+        glOrtho(0, iw, ih, 0, -1, 1);
+        glMatrixMode(GL_MODELVIEW);
+        glLoadIdentity();
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_BLEND);
+        if (glUseProgram_ptr)
+            glUseProgram_ptr(0);
+        glEnable(GL_TEXTURE_2D);
+        glBindTexture(GL_TEXTURE_2D, src->texture_id);
+        glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+        glBegin(GL_QUADS);
+        glTexCoord2f(u0, v0); glVertex2i(dx, dy);
+        glTexCoord2f(u1, v0); glVertex2i(dx + w, dy);
+        glTexCoord2f(u1, v1); glVertex2i(dx + w, dy + h);
+        glTexCoord2f(u0, v1); glVertex2i(dx, dy + h);
+        glEnd();
+        glDisable(GL_TEXTURE_2D);
+    }
+    glASwapBuffersRect((GLAContext)g_opengl_priv->gl_context, dx, dy, w, h);
+
+    if (src)
+    {
+        /* Back to the window's canvas */
+        if (g_opengl_priv->canvas)
+            glBindFramebuffer_ptr(GL_FRAMEBUFFER, g_opengl_priv->canvas->fbo_id);
+        OpenGL_SetupOrthoProjection(iw, ih);
+        if (scissor)
+            glEnable(GL_SCISSOR_TEST);
+    }
+    return TRUE;
+}
+
 #define LOCKED(rctx, name, params, args) \
     static void Locked##name params { BOOL l_ = OpenGL_Lock(rctx); name args; OpenGL_Unlock(l_); }
 #define LOCKED_RET(rctx, type, name, params, args) \
@@ -1033,6 +1135,8 @@ LOCKED(s, OpenGLBlitToScreen, (struct RenderContext *s, struct RastPort *rp, WOR
 LOCKED(NULL, OpenGLCleanupDrawingBoard, (struct DrawingBoard *b), (b))
 LOCKED_RET(c, BOOL, OpenGL_SyncFBOToBitmap, (struct RenderContext *c), (c))
 LOCKED_RET(c, BOOL, OpenGL_SyncRegionFBOToBitmap, (struct RenderContext *c, RECT_ARGS(WORD)), (c, x, y, w, h))
+LOCKED_RET(c, BOOL, OpenGLPresentDrawingBoard, (struct RenderContext *c, WORD sx, WORD sy, WORD dx, WORD dy,
+                                               UWORD w, UWORD h), (c, sx, sy, dx, dy, w, h))
 LOCKED(c, OpenGLCopyFromRastPort, (struct RenderContext *c, struct RastPort *rp, WORD sx, WORD sy,
                                 RECT_ARGS(WORD)), (c, rp, sx, sy, x, y, w, h))
 LOCKED(NULL, OpenGLCleanupTexture, (struct ZuneTexture *t), (t))
@@ -1088,6 +1192,7 @@ ZuneBackendOps opengl_backend_ops = {
 
     .BlitRenderContexts = LockedOpenGLBlitRenderContexts,
     .BlitToScreen = LockedOpenGLBlitToScreen,
+    .PresentDrawingBoard = LockedOpenGLPresentDrawingBoard,
 
     .InitDrawingBoard = OpenGLInitDrawingBoard,
     .CleanupDrawingBoard = LockedOpenGLCleanupDrawingBoard,

@@ -460,11 +460,13 @@ void ZuneBlit(struct RenderContext *src_rctx, struct RenderContext *dst_rctx,
               UWORD width, UWORD height);
 
 /*
- * ZunePresent - Present DrawingBoard content to window
+ * ZunePresent - Show a rectangle of what was drawn in the window
  *
- * This is the primary function for double-buffered rendering.
- * Call it to display what has been rendered to the DrawingBoard.
- * Automatically syncs OpenGL FBO to bitmap before blitting.
+ * The only call that makes drawing visible: OpenGL draws into its own
+ * buffer (a board's FBO, or the window's canvas) and nothing reaches the
+ * window until presented. For a window target, src is in the window's
+ * coordinates, as drawn. With CyberGraphics presenting a window target
+ * does nothing.
  */
 void ZunePresent(struct RenderContext *rctx,
                  WORD src_x, WORD src_y, WORD dst_x, WORD dst_y,

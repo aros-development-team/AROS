@@ -174,10 +174,10 @@ static BOOL render(struct RenderContext *rctx, struct DrawingBoard *board, struc
     }
     else
     {
-        ZuneFlushBatch(rctx);
         rp = win->RPort;
         x = win->BorderLeft;
         y = win->BorderTop;
+        ZunePresent(rctx, x, y, x, y, W, H);
     }
     WaitBlit();
     return rp && ReadPixelArray(out, 0, 0, W * 4, rp, x, y, W, H, RECTFMT_RGBA) > 0;
@@ -220,7 +220,7 @@ static int who_draws(struct RenderContext *rctx, struct DrawingBoard *board, str
     if (board)
         ZuneSync(rctx);
     else
-        ZuneFlushBatch(rctx);
+        ZunePresent(rctx, x, y, x, y, 4, 4);
     if (!pixel_is(rp, x + 1, y + 1, 0x000000))
         return P_UNREADABLE;
 
@@ -230,6 +230,8 @@ static int who_draws(struct RenderContext *rctx, struct DrawingBoard *board, str
     ZuneEndBatch(rctx);
     if (board)
         ZuneSync(rctx);
+    else
+        ZunePresent(rctx, x, y, x, y, 4, 4);
     if (!pixel_is(rp, x + 1, y + 1, 0x12AB34))
         return P_FAILED;
     return drawn_now ? P_CPU : P_GL;

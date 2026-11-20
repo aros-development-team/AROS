@@ -548,33 +548,3 @@ void OpenGL_SyncFromRastPort(struct RenderContext *rctx)
 
     glDeleteTextures(1, &texture);
 }
-
-/*
- * OpenGL_FlushIfNotBatching - Flush OpenGL rendering to make it visible
- *
- * When rendering to an FBO (DrawingBoard), skip flush entirely — commands
- * are buffered by Mesa and only need to be flushed at present/sync time.
- * This avoids per-draw-call GPU submissions (each glFlush on VC4 triggers
- * ioctl_submit_cl).
- *
- * When rendering directly to a window, flush + swap to make it visible
- * immediately.
- */
-void OpenGL_FlushIfNotBatching(struct RenderContext *rctx)
-{
-    if (!rctx || rctx->batching_enabled) {
-        return;  /* Don't flush during batching */
-    }
-
-    if (!g_opengl_priv || !g_opengl_priv->gl_context) {
-        return;
-    }
-
-    /* FBO target: defer flush until present/sync */
-    if (g_opengl_priv->current_target_type == OPENGL_TARGET_DRAWINGBOARD) {
-        return;
-    }
-
-    /* Window target: show it now */
-    OpenGL_PresentWindow();
-}
