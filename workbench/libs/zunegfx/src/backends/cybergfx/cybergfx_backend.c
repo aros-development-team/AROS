@@ -599,33 +599,6 @@ APTR CybergfxLockPixels(struct DrawingBoard *board, ULONG *pitch_out) {
             if (pitch_out)
                 *pitch_out = board->pitch;
 
-            /* Report each distinct locked format once -- serial output is
-             * expensive here, so this must not fire on every lock. */
-            {
-                static ULONG reported_fmt = 0xFFFFFFFFUL;
-
-                if (lockfmt != reported_fmt) {
-                    struct ZunePixelLayout *pl = &board->pixel_layout;
-                    ULONG probe = pl->valid ? pack_pixel(pl, 0x11, 0x22, 0x33, 0x44) : 0;
-
-                    reported_fmt = lockfmt;
-                    bug("[ZuneGfx] locked pixfmt=%lu bpp=%lu direct=%s alpha=%s"
-                        " boardflags=0x%lx screenpixfmt=%ld"
-                        " shifts a/r/g/b=%u/%u/%u/%u"
-                        " A11R22G33B44 -> bytes %02x %02x %02x %02x\n",
-                        (unsigned long)lockfmt, (unsigned long)lockbpp,
-                        pl->valid ? "yes" : "NO-rastport-fallback",
-                        pl->has_alpha ? "yes" : "no",
-                        (unsigned long)board->flags,
-                        (long)(board->rastport && board->rastport->BitMap
-                               ? GetCyberMapAttr(board->rastport->BitMap, CYBRMATTR_PIXFMT)
-                               : -1),
-                        pl->a_shift, pl->r_shift, pl->g_shift, pl->b_shift,
-                        (unsigned)(probe & 0xFF), (unsigned)((probe >> 8) & 0xFF),
-                        (unsigned)((probe >> 16) & 0xFF), (unsigned)((probe >> 24) & 0xFF));
-                }
-            }
-
             D(bug("ZuneGfx: Pixels locked - address: %p, pitch: %u\n",
                   board->pixels, board->pitch));
 
