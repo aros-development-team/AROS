@@ -1,5 +1,8 @@
 #include "opengl_intern.h"
 
+#include <dos/dostags.h>
+#include <proto/dos.h>
+
 /*
  * A window as a GL target, in 7 tags. GLA_NoScanout (read when the context
  * is created): zunegfx draws over what GL presents and reads it back, so GL
@@ -23,6 +26,101 @@ void OpenGL_WindowTags(struct TagItem *tags, struct Window *window)
     tags[6].ti_Data = 0;
 }
 
+/*****************************************************************************/
+/* The context's owner                                                       */
+/*****************************************************************************/
+
+/*
+ * V3D frees a context's memory once the task that created it has gone, but
+ * the library keeps its one context for every program after. So it is
+ * created in a process of the library's own, which lives until the context
+ * is destroyed - and has the stack Mesa and shader compiling need.
+ */
+#define OWNER_STACK (2 * ZUNEGFX_SHADER_SAFESTACK)
+
+struct DosLibrary *DOSBase = NULL;
+
+static struct Task *g_owner;
+static struct Task *g_owner_caller;
+static BYTE g_owner_sig;                    /* the caller's */
+static BOOL (*g_owner_job)(APTR);
+static APTR g_owner_arg;
+static BOOL g_owner_result;
+
+static void gl_owner_entry(void)
+{
+    Signal(g_owner_caller, 1UL << g_owner_sig);         /* running */
+    for (;;)
+    {
+        ULONG sigs = Wait(SIGBREAKF_CTRL_C | SIGBREAKF_CTRL_F);
+
+        if (sigs & SIGBREAKF_CTRL_F)
+        {
+            g_owner_result = g_owner_job(g_owner_arg);
+            Signal(g_owner_caller, 1UL << g_owner_sig);
+        }
+        if (sigs & SIGBREAKF_CTRL_C)
+            break;
+    }
+    /* Gone before the caller runs again, which may unload this code */
+    Forbid();
+    Signal(g_owner_caller, 1UL << g_owner_sig);
+}
+
+/* Runs job in the owner and returns its result; in the caller without one */
+static BOOL OpenGL_InOwner(BOOL (*job)(APTR), APTR arg)
+{
+    BYTE sig = AllocSignal(-1);
+
+    if (sig < 0)
+        return job(arg);
+    g_owner_caller = FindTask(NULL);
+    g_owner_sig = sig;
+
+    if (!g_owner)
+    {
+        if (!DOSBase)
+            DOSBase = (struct DosLibrary *)OpenLibrary("dos.library", 39);
+        if (DOSBase)
+            g_owner = (struct Task *)CreateNewProcTags(NP_Entry, (IPTR)gl_owner_entry,
+                                                       NP_Name, (IPTR)"zunegfx OpenGL",
+                                                       NP_StackSize, OWNER_STACK,
+                                                       TAG_DONE);
+        if (!g_owner)
+        {
+            FreeSignal(sig);
+            return job(arg);
+        }
+        Wait(1UL << sig);
+    }
+
+    g_owner_job = job;
+    g_owner_arg = arg;
+    Signal(g_owner, SIGBREAKF_CTRL_F);
+    Wait(1UL << sig);
+    FreeSignal(sig);
+    return g_owner_result;
+}
+
+/* At expunge, once the context is destroyed */
+void OpenGL_StopOwner(void)
+{
+    BYTE sig;
+
+    if (g_owner && (sig = AllocSignal(-1)) >= 0)
+    {
+        g_owner_caller = FindTask(NULL);
+        g_owner_sig = sig;
+        Signal(g_owner, SIGBREAKF_CTRL_C);
+        Wait(1UL << sig);
+        FreeSignal(sig);
+        g_owner = NULL;
+    }
+    if (DOSBase)
+        CloseLibrary((struct Library *)DOSBase);
+    DOSBase = NULL;
+}
+
 /*
  * OpenGL_CreateMasterContext - Create the master GL context
  *
@@ -31,24 +129,12 @@ void OpenGL_WindowTags(struct TagItem *tags, struct Window *window)
  *
  * Returns TRUE if the master context was created successfully.
  */
-BOOL OpenGL_CreateMasterContext(struct Window *window)
+static BOOL master_job(APTR arg)
 {
+    struct Window *window = arg;
     struct TagItem tags[9];
     WORD tag_idx = 0;
     GLAContext master_ctx;
-
-    if (!window || !GLBase) {
-        return FALSE;
-    }
-
-    if (!g_opengl_priv) {
-        return FALSE;
-    }
-
-    /* Already created? */
-    if (g_opengl_priv->master_context_created && g_opengl_priv->master_context) {
-        return TRUE;
-    }
 
     OpenGL_WindowTags(tags, window);
     tag_idx = 6;
@@ -81,24 +167,29 @@ BOOL OpenGL_CreateMasterContext(struct Window *window)
     /* Load FBO functions now that we have a context */
     OpenGL_LoadFBOFunctions();
 
-    /*
-     * Initialize shaders now that we have a GL context.
-     * This is deferred from library init to first window creation so we don't
-     * need a hidden backdrop window. The first application window's stack is
-     * typically large enough for Mesa/LLVM shader compilation.
-     *
-     * If the stack is too small, OpenGL_InitShaders will detect it and shaders
-     * will be unavailable (fallback to non-shader rendering).
-     */
-    if (!g_shaders_available) {
-        if (OpenGL_InitShaders()) {
-            D(bug("[ZuneGfx:OpenGL] CreateMasterContext: Shaders compiled successfully\n"));
-        } else {
-            D(bug("[ZuneGfx:OpenGL] CreateMasterContext: Shader compilation failed (stack too small?)\n"));
-        }
-    }
+    /* Shaders too: the owner has the stack to compile them */
+    if (!g_shaders_available)
+        OpenGL_InitShaders();
 
     return TRUE;
+}
+
+BOOL OpenGL_CreateMasterContext(struct Window *window)
+{
+    if (!window || !GLBase) {
+        return FALSE;
+    }
+
+    if (!g_opengl_priv) {
+        return FALSE;
+    }
+
+    /* Already created? */
+    if (g_opengl_priv->master_context_created && g_opengl_priv->master_context) {
+        return TRUE;
+    }
+
+    return OpenGL_InOwner(master_job, window);
 }
 
 /*
@@ -108,27 +199,12 @@ BOOL OpenGL_CreateMasterContext(struct Window *window)
  * context. The context is kept alive for the library lifetime since GL
  * shader objects are bound to the context that created them.
  */
-BOOL OpenGL_PreInitializeShaders(void)
+static BOOL preinit_job(APTR unused)
 {
     GLAContext preinit_ctx;
     struct TagItem ctx_tags[9];
-    struct Task *this_task;
-    IPTR stack_size;
 
     D(bug("[ZuneGfx:OpenGL] PreInitializeShaders: Initializing...\n"));
-
-    /* GL context creation and Mesa internals require significant stack space.
-     * If the stack is too small, skip pre-init entirely — shaders will be
-     * initialized later when called from a context with sufficient stack. */
-    this_task = FindTask(NULL);
-    if (this_task) {
-        stack_size = (IPTR)this_task->tc_SPUpper - (IPTR)this_task->tc_SPLower;
-        if (stack_size < ZUNEGFX_SHADER_SAFESTACK) {
-            D(bug("[ZuneGfx:OpenGL] PreInitializeShaders: Stack too small (%ld < %ld), deferring\n",
-                  (LONG)stack_size, (LONG)ZUNEGFX_SHADER_SAFESTACK));
-            return FALSE;
-        }
-    }
 
     g_preinit_screen = LockPubScreen(NULL);
     if (!g_preinit_screen) {
@@ -203,6 +279,11 @@ BOOL OpenGL_PreInitializeShaders(void)
     D(bug("[ZuneGfx:OpenGL] PreInitializeShaders: Done\n"));
 
     return TRUE;
+}
+
+BOOL OpenGL_PreInitializeShaders(void)
+{
+    return OpenGL_InOwner(preinit_job, NULL);
 }
 
 /*

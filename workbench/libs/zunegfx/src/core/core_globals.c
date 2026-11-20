@@ -143,10 +143,13 @@ void CleanupZuneGfx(struct IntZuneGfxBase *base) {
   /* Backends first: GL cleans up on the pre-init window */
   ZuneCleanupBackends();
 
-  /* Cleanup pre-init resources (window/screen for shader compilation) */
+  /* Cleanup pre-init resources (window/screen for shader compilation),
+     then the process that owned the GL context */
   {
     extern void OpenGL_CleanupPreInit(void);
+    extern void OpenGL_StopOwner(void);
     OpenGL_CleanupPreInit();
+    OpenGL_StopOwner();
   }
 
   /* Close libraries */
