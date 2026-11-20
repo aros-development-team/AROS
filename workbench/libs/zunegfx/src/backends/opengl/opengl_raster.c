@@ -26,7 +26,8 @@ static void gl_fill_rect(void *ctx, WORD x, WORD y, UWORD w, UWORD h, ULONG argb
     struct RenderContext *rctx = ctx;
     UBYTE r = argb >> 16, g = argb >> 8, b = argb;
 
-    if (OpenGL_BatchIsActive(rctx) && OpenGL_BatchAddQuad(rctx, x, y, w, h, r, g, b, 0xFF))
+    /* Into the geometry batch: a shape's runs go out in one draw */
+    if (OpenGL_BatchAddQuad(rctx, x, y, w, h, r, g, b, 0xFF))
         return;
     glColor4ub(r, g, b, 0xFF);
     OpenGL_FillQuad(x, y, w, h);
@@ -36,29 +37,29 @@ static void gl_finish(void *ctx)
 {
     struct ZuneStage *st = ctx;
     struct RenderContext *rctx = st->ctx;
-    GLuint tex = g_opengl_priv->stage_texture;
+    GLuint tex;
     UWORD w, h;
 
     if (!ZuneStage_Finish(st))
+    {
+        if (!rctx->batching_enabled)
+            OpenGL_BatchFlush(rctx);
         return;
+    }
     w = st->bx1 - st->bx0 + 1;
     h = st->by1 - st->by0 + 1;
 
     /* Batched quads, this shape's among them, lie under the staged pixels */
-    if (OpenGL_BatchIsActive(rctx))
-        OpenGL_BatchFlush(rctx);
+    OpenGL_BatchFlush(rctx);
 
-    if (!tex)
-    {
-        glGenTextures(1, &tex);
-        glBindTexture(GL_TEXTURE_2D, tex);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        g_opengl_priv->stage_texture = tex;
-    }
+    /* A texture of its own: refilling one a pending draw still reads
+     * would make the driver finish that draw first */
+    glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, st->w);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, ZuneStage_Box(st));
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
@@ -69,6 +70,7 @@ static void gl_finish(void *ctx)
     OpenGL_DrawTexturedQuad(st->bx0, st->by0, w, h, FALSE);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDisable(GL_TEXTURE_2D);
+    glDeleteTextures(1, &tex);
 }
 
 /*
@@ -85,6 +87,7 @@ void OpenGL_RasterSurface(struct RenderContext *rctx, BOOL sampled,
         glUseProgram_ptr(0);
     glDisable(GL_TEXTURE_2D);
 
+    OpenGL_BatchInit(rctx);
     st->fill_rect = sampled ? NULL : gl_fill_rect;
     st->ctx = rctx;
     ZuneStage_Surface(st, surface);
@@ -114,8 +117,5 @@ void OpenGL_CleanupRaster(void)
 {
     if (!g_opengl_priv)
         return;
-    if (g_opengl_priv->stage_texture)
-        glDeleteTextures(1, &g_opengl_priv->stage_texture);
-    g_opengl_priv->stage_texture = 0;
     ZuneStage_Free(&g_opengl_priv->stage);
 }

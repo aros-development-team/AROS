@@ -112,7 +112,6 @@ typedef struct OpenGLPrivateData {
 
     /* Shapes rasterised on the CPU (opengl_raster.c) */
     struct ZuneStage stage;
-    GLuint      stage_texture;
 
     /* Current target tracking */
     OpenGLTargetType current_target_type;   /* Type of current target */
