@@ -9,17 +9,27 @@
 
 #include "zune_stage.h"
 
-static void stage_begin(void *ctx, WORD x0, WORD y0, WORD x1, WORD y1)
+/* The stage outlives the program that grew it: on AROS, malloc() memory
+ * belongs to that program and goes when it exits */
+#ifdef __AROS__
+#include <proto/exec.h>
+#define stage_alloc(n)  AllocVec(n, MEMF_ANY)
+#define stage_free(p)   FreeVec(p)
+#else
+#define stage_alloc(n)  malloc(n)
+#define stage_free(p)   free(p)
+#endif
+
+static void stage_extent(struct ZuneStage *st, WORD x0, WORD y0, WORD x1, WORD y1)
 {
-    struct ZuneStage *st = ctx;
     unsigned long need = (unsigned long)(x1 - x0 + 1) * (y1 - y0 + 1);
 
     if (need > st->cap)
     {
-        free(st->rgba);
-        free(st->row_used);
-        st->rgba = malloc(need * 4);
-        st->row_used = malloc(need);    /* rows <= pixels */
+        stage_free(st->rgba);
+        stage_free(st->row_used);
+        st->rgba = stage_alloc(need * 4);
+        st->row_used = stage_alloc(need);   /* rows <= pixels */
         st->cap = st->rgba && st->row_used ? need : 0;
     }
     st->x0 = x0;
@@ -30,6 +40,14 @@ static void stage_begin(void *ctx, WORD x0, WORD y0, WORD x1, WORD y1)
         memset(st->row_used, 0, st->h);
     st->bx0 = st->by0 = 0x7FFF;
     st->bx1 = st->by1 = -0x8000;
+}
+
+static void stage_begin(void *ctx, WORD x0, WORD y0, WORD x1, WORD y1)
+{
+    struct ZuneStage *st = ctx;
+
+    if (!st->fixed)
+        stage_extent(st, x0, y0, x1, y1);
 }
 
 /* The row's pixels from x on, cleared on first use; NULL outside the extent */
@@ -81,13 +99,24 @@ static void stage_composite_span(void *ctx, WORD x, WORD y, UWORD len, const ULO
 
     if (!p)
         return;
+    /* Premultiplied, over what earlier shapes left */
     for (i = 0; i < len; i++, p += 4)
     {
-        ULONG c = argb[i], a = c >> 24;
+        ULONG c = argb[i], a = c >> 24, k = 255 - a;
+        ULONG r = (((c >> 16) & 0xFF) * a + 127) / 255;
+        ULONG g = (((c >> 8) & 0xFF) * a + 127) / 255;
+        ULONG b = ((c & 0xFF) * a + 127) / 255;
 
-        p[0] = (((c >> 16) & 0xFF) * a + 127) / 255;
-        p[1] = (((c >> 8) & 0xFF) * a + 127) / 255;
-        p[2] = ((c & 0xFF) * a + 127) / 255;
+        if (k && p[3])
+        {
+            r += (p[0] * k + 127) / 255;
+            g += (p[1] * k + 127) / 255;
+            b += (p[2] * k + 127) / 255;
+            a += (p[3] * k + 127) / 255;
+        }
+        p[0] = r;
+        p[1] = g;
+        p[2] = b;
         p[3] = a;
     }
 }
@@ -121,11 +150,27 @@ const UBYTE *ZuneStage_Box(const struct ZuneStage *stage)
                           (stage->bx0 - stage->x0)) * 4;
 }
 
+BOOL ZuneStage_Extent(struct ZuneStage *stage, WORD x0, WORD y0, WORD x1, WORD y1)
+{
+    stage_extent(stage, x0, y0, x1, y1);
+    stage->fixed = stage->w != 0;
+    return stage->fixed;
+}
+
+void ZuneStage_Reset(struct ZuneStage *stage)
+{
+    if (stage->bx0 <= stage->bx1)
+        memset(stage->row_used + (stage->by0 - stage->y0), 0, stage->by1 - stage->by0 + 1);
+    stage->bx0 = stage->by0 = 0x7FFF;
+    stage->bx1 = stage->by1 = -0x8000;
+}
+
 void ZuneStage_Free(struct ZuneStage *stage)
 {
-    free(stage->rgba);
-    free(stage->row_used);
+    stage_free(stage->rgba);
+    stage_free(stage->row_used);
     stage->rgba = NULL;
     stage->row_used = NULL;
     stage->cap = 0;
+    stage->fixed = FALSE;
 }

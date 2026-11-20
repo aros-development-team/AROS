@@ -605,6 +605,7 @@ BOOL OpenGL_SwitchToTarget(struct RenderContext *rctx)
         if (g_opengl_priv->current_target_type != OPENGL_TARGET_DRAWINGBOARD ||
             g_opengl_priv->current_board != rctx->target_board) {
             OpenGL_BatchFlush(rctx);
+            OpenGL_StageFlush();
         }
         return OpenGL_SetDefaultBlend(OpenGL_SwitchToDrawingBoard(rctx));
     }
@@ -618,6 +619,7 @@ BOOL OpenGL_SwitchToTarget(struct RenderContext *rctx)
         if (g_opengl_priv->current_target_type != OPENGL_TARGET_WINDOW ||
             g_opengl_priv->current_window != window) {
             OpenGL_BatchFlush(rctx);
+            OpenGL_StageFlush();
         }
     }
 
@@ -1109,10 +1111,18 @@ static BOOL OpenGLPresentDrawingBoard(struct RenderContext *rctx, WORD sx, WORD 
 #define LOCKED_RET(rctx, type, name, params, args) \
     static type Locked##name params \
     { type r_; BOOL l_ = OpenGL_Lock(rctx); r_ = name args; OpenGL_Unlock(l_); return r_; }
+/* The same for what does not draw through the stage: the shapes piled up
+ * there go first */
+#define LOCKED_F(rctx, name, params, args) \
+    static void Locked##name params \
+    { BOOL l_ = OpenGL_Lock(rctx); OpenGL_StageFlush(); name args; OpenGL_Unlock(l_); }
+#define LOCKED_RET_F(rctx, type, name, params, args) \
+    static type Locked##name params \
+    { type r_; BOOL l_ = OpenGL_Lock(rctx); OpenGL_StageFlush(); r_ = name args; OpenGL_Unlock(l_); return r_; }
 
 #define RECT_ARGS(t) t x, t y, UWORD w, UWORD h
-LOCKED(c, OpenGLCleanupRenderContext, (struct RenderContext *c), (c))
-LOCKED(c, OpenGLDrawPixel, (struct RenderContext *c, WORD x, WORD y, struct InternalColor *k, BOOL aa),
+LOCKED_F(c, OpenGLCleanupRenderContext, (struct RenderContext *c), (c))
+LOCKED_F(c, OpenGLDrawPixel, (struct RenderContext *c, WORD x, WORD y, struct InternalColor *k, BOOL aa),
        (c, x, y, k, aa))
 LOCKED(c, OpenGLDrawLine, (struct RenderContext *c, WORD x0, WORD y0, WORD x1, WORD y1, UWORD w,
                         struct InternalColor *k, BOOL aa), (c, x0, y0, x1, y1, w, k, aa))
@@ -1124,27 +1134,27 @@ LOCKED(c, OpenGLDrawRectangle, (struct RenderContext *c, RECT_ARGS(WORD), UBYTE 
 LOCKED(c, OpenGLDrawCircle, (struct RenderContext *c, WORD x, WORD y, UWORD r, UBYTE bw,
                           struct ZuneBrush *f, struct InternalColor *b, BOOL fill, BOOL aa),
        (c, x, y, r, bw, f, b, fill, aa))
-LOCKED(c, OpenGLClearRenderContext, (struct RenderContext *c, struct InternalColor *k), (c, k))
+LOCKED_F(c, OpenGLClearRenderContext, (struct RenderContext *c, struct InternalColor *k), (c, k))
 LOCKED(NULL, OpenGLBeginBatch, (struct RenderContext *c), (c))
-LOCKED(NULL, OpenGLEndBatch, (struct RenderContext *c), (c))
-LOCKED(NULL, OpenGLFlushBatch, (struct RenderContext *c), (c))
-LOCKED(s, OpenGLBlitRenderContexts, (struct RenderContext *s, struct RenderContext *d, WORD sx, WORD sy,
+LOCKED_F(NULL, OpenGLEndBatch, (struct RenderContext *c), (c))
+LOCKED_F(NULL, OpenGLFlushBatch, (struct RenderContext *c), (c))
+LOCKED_F(s, OpenGLBlitRenderContexts, (struct RenderContext *s, struct RenderContext *d, WORD sx, WORD sy,
                                   RECT_ARGS(WORD)), (s, d, sx, sy, x, y, w, h))
-LOCKED(s, OpenGLBlitToScreen, (struct RenderContext *s, struct RastPort *rp, WORD sx, WORD sy,
+LOCKED_F(s, OpenGLBlitToScreen, (struct RenderContext *s, struct RastPort *rp, WORD sx, WORD sy,
                             RECT_ARGS(WORD)), (s, rp, sx, sy, x, y, w, h))
-LOCKED(NULL, OpenGLCleanupDrawingBoard, (struct DrawingBoard *b), (b))
-LOCKED_RET(c, BOOL, OpenGL_SyncFBOToBitmap, (struct RenderContext *c), (c))
-LOCKED_RET(c, BOOL, OpenGL_SyncRegionFBOToBitmap, (struct RenderContext *c, RECT_ARGS(WORD)), (c, x, y, w, h))
-LOCKED_RET(c, BOOL, OpenGLPresentDrawingBoard, (struct RenderContext *c, WORD sx, WORD sy, WORD dx, WORD dy,
+LOCKED_F(NULL, OpenGLCleanupDrawingBoard, (struct DrawingBoard *b), (b))
+LOCKED_RET_F(c, BOOL, OpenGL_SyncFBOToBitmap, (struct RenderContext *c), (c))
+LOCKED_RET_F(c, BOOL, OpenGL_SyncRegionFBOToBitmap, (struct RenderContext *c, RECT_ARGS(WORD)), (c, x, y, w, h))
+LOCKED_RET_F(c, BOOL, OpenGLPresentDrawingBoard, (struct RenderContext *c, WORD sx, WORD sy, WORD dx, WORD dy,
                                                UWORD w, UWORD h), (c, sx, sy, dx, dy, w, h))
-LOCKED(c, OpenGLCopyFromRastPort, (struct RenderContext *c, struct RastPort *rp, WORD sx, WORD sy,
+LOCKED_F(c, OpenGLCopyFromRastPort, (struct RenderContext *c, struct RastPort *rp, WORD sx, WORD sy,
                                 RECT_ARGS(WORD)), (c, rp, sx, sy, x, y, w, h))
 LOCKED(NULL, OpenGLCleanupTexture, (struct ZuneTexture *t), (t))
-LOCKED(c, OpenGLDrawTexture, (struct RenderContext *c, struct ZuneTexture *t, RECT_ARGS(WORD),
+LOCKED_F(c, OpenGLDrawTexture, (struct RenderContext *c, struct ZuneTexture *t, RECT_ARGS(WORD),
                            WORD sx, WORD sy, UWORD sw, UWORD sh, struct InternalColor *k),
        (c, t, x, y, w, h, sx, sy, sw, sh, k))
 LOCKED_RET(NULL, ULONG, OpenGLGetMaxTextureSize, (void), ())
-LOCKED(c, OpenGLDrawText, (struct RenderContext *c, WORD x, WORD y, CONST_STRPTR s, UWORD n,
+LOCKED_F(c, OpenGLDrawText, (struct RenderContext *c, WORD x, WORD y, CONST_STRPTR s, UWORD n,
                         struct InternalColor *fg, struct InternalColor *bg), (c, x, y, s, n, fg, bg))
 LOCKED(c, OpenGLFillPolygon, (struct RenderContext *c, struct ZunePoint *p, UWORD n, struct ZuneBrush *b,
                            BOOL aa), (c, p, n, b, aa))

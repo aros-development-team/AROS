@@ -636,6 +636,6 @@ void OpenGLFillPolygon(struct RenderContext *rctx, struct ZunePoint *points,
         return;
     }
 
-    OpenGL_RasterSurface(rctx, OpenGL_BrushIsSampled(brush), &surface, &clip);
+    OpenGL_RasterSurface(rctx, &surface, &clip);
     ZuneRasterDrawPolygon(rctx, &surface, &clip, points, count, brush, antialias);
 }

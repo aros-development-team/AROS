@@ -287,6 +287,7 @@ BOOL OpenGL_SyncBoard(struct DrawingBoard *board)
 
     if (g_opengl_priv && g_opengl_priv->current_board == board) {
         OpenGL_BatchFlush(NULL);
+        OpenGL_StageFlush();
     }
 
     if (!fbo->dirty) {

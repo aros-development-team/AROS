@@ -6,13 +6,14 @@
 
     ZuneGfx Library - a rasteriser surface for a GPU
 
-    Collects the composited pixels of one shape in a transparent, premultiplied
-    RGBA buffer, to be blended in one draw (ONE, ONE_MINUS_SRC_ALPHA). Opaque
-    rectangles skip the buffer and go to fill_rect, if set; a sampled paint
-    makes many small ones, better left in the buffer. The rasteriser produces
-    each pixel once, so a pixel is stored, never blended, here.
+    Collects the composited pixels of a shape - or, with a fixed extent, of
+    many in drawing order - in a transparent, premultiplied RGBA buffer, to be
+    blended in one draw (ONE, ONE_MINUS_SRC_ALPHA). Each pixel composites over
+    what is already there. Opaque rectangles skip the buffer and go to
+    fill_rect, if set; a sampled paint makes many small ones, better left in
+    the buffer.
 
-    Plain C with no AROS calls, so the host test compiles it unchanged.
+    Plain C, but for AllocVec() on AROS, so the host test compiles it too.
 */
 
 #include "zune_raster.h"
@@ -32,6 +33,8 @@ struct ZuneStage
 
     /* Composited pixels, inclusive; empty while bx0 > bx1 */
     WORD bx0, by0, bx1, by1;
+
+    BOOL fixed;             /* extent set by ZuneStage_Extent: shapes pile up */
 };
 
 /* A surface writing into stage; stage must outlive the draw */
@@ -44,6 +47,13 @@ void ZuneStage_Surface(struct ZuneStage *stage, struct ZuneRasterSurface *surfac
  */
 BOOL ZuneStage_Finish(struct ZuneStage *stage);
 const UBYTE *ZuneStage_Box(const struct ZuneStage *stage);
+
+/*
+ * A fixed extent: every shape drawn after it composites over the ones
+ * before, until ZuneStage_Reset() empties the box. FALSE without memory.
+ */
+BOOL ZuneStage_Extent(struct ZuneStage *stage, WORD x0, WORD y0, WORD x1, WORD y1);
+void ZuneStage_Reset(struct ZuneStage *stage);
 
 void ZuneStage_Free(struct ZuneStage *stage);
 

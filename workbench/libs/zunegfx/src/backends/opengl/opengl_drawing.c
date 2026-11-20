@@ -103,7 +103,7 @@ void OpenGLDrawPolyline(struct RenderContext *rctx, struct ZunePoint *points,
         return;
     }
 
-    OpenGL_RasterSurface(rctx, FALSE, &surface, &clip);
+    OpenGL_RasterSurface(rctx, &surface, &clip);
     ZuneRasterDrawStroke(&surface, &clip, points, count, width, color, antialias);
 }
 
@@ -258,7 +258,7 @@ static void OpenGL_RasterShape(struct RenderContext *rctx, const struct ZuneRast
     struct ZuneRasterSurface surface;
     struct ZuneRasterClip clip;
 
-    OpenGL_RasterSurface(rctx, OpenGL_BrushIsSampled(fill_brush), &surface, &clip);
+    OpenGL_RasterSurface(rctx, &surface, &clip);
     ZuneRasterDrawShape(rctx, &surface, &clip, shape, fill_brush, border_color, antialias);
 }
 
@@ -300,6 +300,8 @@ void OpenGLDrawRectangle(struct RenderContext *rctx, WORD x, WORD y,
         UBYTE cb = color & 0xFF;
         UBYTE ca = (color >> 24) & 0xFF;
 
+        /* Piled up shapes came first */
+        OpenGL_StageFlush();
         if (OpenGL_BatchIsActive(rctx) &&
             OpenGL_BatchAddQuad(rctx, x, y, width, height, cr, cg, cb, ca))
             return;
@@ -325,9 +327,10 @@ void OpenGLDrawRectangle(struct RenderContext *rctx, WORD x, WORD y,
     }
     else if (antialias && OpenGL_HasSDF())
     {
-        /* Drawn now, so what is batched goes first */
+        /* Drawn now, so what is batched or piled up goes first */
         if (OpenGL_BatchIsActive(rctx))
             OpenGL_BatchFlush(rctx);
+        OpenGL_StageFlush();
         if (corner_radius > width / 2) corner_radius = width / 2;
         if (corner_radius > height / 2) corner_radius = height / 2;
         OpenGL_DrawSDFRoundedRect(rctx, x, y, width, height, corner_radius, border_width,
@@ -367,6 +370,7 @@ void OpenGLDrawCircle(struct RenderContext *rctx, WORD center_x, WORD center_y,
     if (antialias && OpenGL_HasSDF()) {
         if (OpenGL_BatchIsActive(rctx))
             OpenGL_BatchFlush(rctx);
+        OpenGL_StageFlush();
         OpenGL_DrawSDFRoundedRect(rctx, shape.x, shape.y, shape.width, shape.height,
                                   (float)radius, border_width, fill_brush, border_color,
                                   fill_brush != NULL);

@@ -133,6 +133,47 @@ static void test_case(const struct Case *t, const struct ZuneRasterClip *clip)
            t->name, worst, gpu.fills, staged ? st.bx1 - st.bx0 + 1 : 0, staged ? st.by1 - st.by0 + 1 : 0);
 }
 
+/* Every case on top of the one before: on the CPU one by one, through one
+ * stage with a fixed extent blended once, as the GL backend piles shapes up */
+static void test_pile(const struct Case *cases, unsigned n)
+{
+    static struct Canvas cpu, gpu;
+    static struct ZuneStage st;
+    struct ZuneRasterSurface cs = { &cpu, cv_begin, cv_fill_rect, cv_composite_span, NULL };
+    struct ZuneRasterSurface gs;
+    int x, y, worst = 0;
+    unsigned i;
+    char msg[96];
+
+    canvas_clear(&cpu, BG);
+    canvas_clear(&gpu, BG);
+    st.fill_rect = NULL;
+    st.ctx = &gpu;
+    ZuneStage_Surface(&st, &gs);
+    check(ZuneStage_Extent(&st, 0, 0, CW - 1, CH - 1), "pile", "no extent");
+    for (i = 0; i < n; i++)
+    {
+        draw(&cases[i], &cs, NULL);
+        draw(&cases[i], &gs, NULL);
+    }
+    if (ZuneStage_Finish(&st))
+        gpu_blend(&gpu, &st);
+    ZuneStage_Reset(&st);
+    check(!ZuneStage_Finish(&st), "pile", "box not empty after a reset");
+
+    for (y = 0; y < CH; y++)
+        for (x = 0; x < CW; x++)
+        {
+            int d = channel_diff(cpu.px[y][x], gpu.px[y][x]);
+
+            if (d > worst)
+                worst = d;
+        }
+    snprintf(msg, sizeof msg, "differs from the CPU surface by %d/255", worst);
+    check(worst <= 2, "pile", msg);
+    printf("%-4s  %-40s max diff %d/255\n", worst <= 2 ? "ok" : "FAIL", "all cases piled in one stage", worst);
+}
+
 int main(void)
 {
     static const struct ZuneRasterPoint arrow[] = { { 10, 10 }, { 100, 45 }, { 10, 80 }, { 40, 45 } };
@@ -164,6 +205,7 @@ int main(void)
         test_case(&cases[i], NULL);
     clipped.name = "polygon, star, 50%, AA, clipped";
     test_case(&clipped, &clip);
+    test_pile(cases, sizeof cases / sizeof cases[0]);
 
     printf("\n%s (%d failure%s)\n", failures ? "FAILED" : "all passed", failures, failures == 1 ? "" : "s");
     return failures != 0;

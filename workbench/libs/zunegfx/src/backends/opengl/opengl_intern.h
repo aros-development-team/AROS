@@ -353,9 +353,9 @@ void OpenGLClearClipping(struct RenderContext *rctx);
 /*****************************************************************************/
 
 void OpenGL_FillQuad(WORD x, WORD y, UWORD w, UWORD h);
-void OpenGL_RasterSurface(struct RenderContext *rctx, BOOL sampled,
-                          struct ZuneRasterSurface *surface, struct ZuneRasterClip *clip);
-BOOL OpenGL_BrushIsSampled(const struct ZuneBrush *brush);
+void OpenGL_RasterSurface(struct RenderContext *rctx, struct ZuneRasterSurface *surface,
+                          struct ZuneRasterClip *clip);
+void OpenGL_StageFlush(void);
 void OpenGL_CleanupRaster(void);
 
 /*****************************************************************************/

@@ -4,9 +4,10 @@
     ZuneGfx Library - OpenGL Backend: shapes through the rasteriser
 
     What the shaders cannot draw is rasterised on the CPU, as the CyberGraphics
-    backend does, into a stage (src/raster/zune_stage.c): opaque rectangles
-    become quads in the geometry batch, everything else is uploaded and
-    blended in one textured quad.
+    backend does, into a stage (src/raster/zune_stage.c) covering the whole
+    target. Shapes pile up there in drawing order and reach the GPU in one
+    upload and one blended quad, before anything else draws, the target
+    changes or the frame is presented (OpenGL_StageFlush).
 */
 
 #include "opengl_intern.h"
@@ -21,36 +22,24 @@ void OpenGL_FillQuad(WORD x, WORD y, UWORD w, UWORD h)
     glEnd();
 }
 
-static void gl_fill_rect(void *ctx, WORD x, WORD y, UWORD w, UWORD h, ULONG argb)
+/*
+ * Draws the shapes piled up in the stage into the current target, which is
+ * still the one they were drawn for. Their pixels are clipped already.
+ */
+void OpenGL_StageFlush(void)
 {
-    struct RenderContext *rctx = ctx;
-    UBYTE r = argb >> 16, g = argb >> 8, b = argb;
-
-    /* Into the geometry batch: a shape's runs go out in one draw */
-    if (OpenGL_BatchAddQuad(rctx, x, y, w, h, r, g, b, 0xFF))
-        return;
-    glColor4ub(r, g, b, 0xFF);
-    OpenGL_FillQuad(x, y, w, h);
-}
-
-static void gl_finish(void *ctx)
-{
-    struct ZuneStage *st = ctx;
-    struct RenderContext *rctx = st->ctx;
+    struct ZuneStage *st;
+    GLboolean scissor;
     GLuint tex;
     UWORD w, h;
 
-    if (!ZuneStage_Finish(st))
-    {
-        if (!rctx->batching_enabled)
-            OpenGL_BatchFlush(rctx);
+    if (!g_opengl_priv || !ZuneStage_Finish(st = &g_opengl_priv->stage))
         return;
-    }
+
+    ObtainSemaphore(&g_opengl_priv->lock);
+    OpenGL_MakeCurrent();
     w = st->bx1 - st->bx0 + 1;
     h = st->by1 - st->by0 + 1;
-
-    /* Batched quads, this shape's among them, lie under the staged pixels */
-    OpenGL_BatchFlush(rctx);
 
     /* A texture of its own: refilling one a pending draw still reads
      * would make the driver finish that draw first */
@@ -64,39 +53,53 @@ static void gl_finish(void *ctx)
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, ZuneStage_Box(st));
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 
+    scissor = glIsEnabled(GL_SCISSOR_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    if (glUseProgram_ptr)
+        glUseProgram_ptr(0);
     glEnable(GL_TEXTURE_2D);
+    glEnable(GL_BLEND);
     glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);    /* the stage is premultiplied */
     OpenGL_DrawTexturedQuad(st->bx0, st->by0, w, h, FALSE);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDisable(GL_TEXTURE_2D);
     glDeleteTextures(1, &tex);
+    if (scissor)
+        glEnable(GL_SCISSOR_TEST);
+
+    ZuneStage_Reset(st);
+    ReleaseSemaphore(&g_opengl_priv->lock);
 }
 
 /*
  * A surface on the current target, which the caller has switched to, and
  * its clip: the target, narrowed to the clip region the scissor box uses.
- * sampled says the paint changes per pixel, so its opaque runs are staged.
  */
-void OpenGL_RasterSurface(struct RenderContext *rctx, BOOL sampled,
-                          struct ZuneRasterSurface *surface, struct ZuneRasterClip *clip)
+void OpenGL_RasterSurface(struct RenderContext *rctx, struct ZuneRasterSurface *surface,
+                          struct ZuneRasterClip *clip)
 {
     struct ZuneStage *st = &g_opengl_priv->stage;
+    WORD x0 = g_opengl_priv->origin_x, y0 = g_opengl_priv->origin_y;
+    UWORD w = g_opengl_priv->current_width, h = g_opengl_priv->current_height;
 
-    if (glUseProgram_ptr)
-        glUseProgram_ptr(0);
-    glDisable(GL_TEXTURE_2D);
+    /* Batched quads came first: they go under */
+    OpenGL_BatchFlush(rctx);
 
-    OpenGL_BatchInit(rctx);
-    st->fill_rect = sampled ? NULL : gl_fill_rect;
+    /* The whole target, opaque runs included, so later shapes stay on top */
+    if (!st->fixed || st->x0 != x0 || st->y0 != y0 || st->w != w || st->h != h)
+    {
+        OpenGL_StageFlush();
+        ZuneStage_Extent(st, x0, y0, x0 + w - 1, y0 + h - 1);
+    }
+    st->fill_rect = NULL;
     st->ctx = rctx;
     ZuneStage_Surface(st, surface);
-    surface->finish = gl_finish;
 
-    clip->x0 = g_opengl_priv->origin_x;
-    clip->y0 = g_opengl_priv->origin_y;
-    clip->x1 = clip->x0 + g_opengl_priv->current_width - 1;
-    clip->y1 = clip->y0 + g_opengl_priv->current_height - 1;
+    clip->x0 = x0;
+    clip->y0 = y0;
+    clip->x1 = x0 + w - 1;
+    clip->y1 = y0 + h - 1;
     if (rctx->clip_region)
     {
         const struct Rectangle *b = &rctx->clip_region->bounds;
@@ -106,11 +109,6 @@ void OpenGL_RasterSurface(struct RenderContext *rctx, BOOL sampled,
         if (b->MaxX < clip->x1) clip->x1 = b->MaxX;
         if (b->MaxY < clip->y1) clip->y1 = b->MaxY;
     }
-}
-
-BOOL OpenGL_BrushIsSampled(const struct ZuneBrush *brush)
-{
-    return brush && brush->type != ZUNE_BRUSH_TYPE_SOLID && brush->type != ZUNE_BRUSH_TYPE_PEN;
 }
 
 void OpenGL_CleanupRaster(void)
