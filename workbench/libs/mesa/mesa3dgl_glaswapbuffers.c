@@ -23,42 +23,13 @@
 
 
 
-/*****************************************************************************
-
-    NAME */
-
-      void glASwapBuffers(
-
-/*  SYNOPSIS */
-      GLAContext ctx)
-
-/*  FUNCTION
-        Swaps the back with front buffers. MUST BE used to display the effect
-        of rendering onto the target RastPort, since GLA always work in
-        double buffer mode.
-
-    INPUTS
-        ctx - GL rendering context on which swap is to be performed.
-
-    RESULT
-
-    BUGS
-
-    INTERNALS
-
-    HISTORY
-
-*****************************************************************************/
+/* Flush, then show the rectangle (x, y, w, h) of the back buffer: blitted,
+ * or the whole buffer flipped when it is scanned out */
+static VOID MESA3DGLSwap(struct mesa3dgl_context *_ctx, struct mesa3dgl_drawable *d,
+    LONG x, LONG y, LONG w, LONG h)
 {
-    struct mesa3dgl_context *_ctx = (struct mesa3dgl_context *)ctx;
-    /* The drawable the context draws to now (its own one after
-     * glAMakeCurrent, an EGL surface's after glAMakeCurrentDrawables). */
-    struct mesa3dgl_drawable *d = _ctx ? _ctx->draw : NULL;
-
     D(bug("[MESA3DGL] %s()\n", __func__));
 
-    if (!d)
-        return;
     if (d->framebuffer->render_resource)
     {
         struct pipe_context *pipe = _ctx->st->pipe;
@@ -107,12 +78,97 @@
             /* gallium.library tries the whole-window DisplayResourceRP method
              * first (vc4 presents zero-copy there) and falls back to the
              * per-cliprect DisplayResource loop (softpipe). */
-            BltPipeResourceRastPort(d->driver, d->framebuffer->render_resource, 0, 0,
-                d->visible_rp, d->left, d->top,
-                d->framebuffer->width, d->framebuffer->height);
+            BltPipeResourceRastPort(d->driver, d->framebuffer->render_resource, x, y,
+                d->visible_rp, d->left + x, d->top + y, w, h);
         }
     }
 
 
     MESA3DGLCheckAndUpdateBufferSize(d);
+}
+
+/*****************************************************************************
+
+    NAME */
+
+      void glASwapBuffers(
+
+/*  SYNOPSIS */
+      GLAContext ctx)
+
+/*  FUNCTION
+        Swaps the back with front buffers. MUST BE used to display the effect
+        of rendering onto the target RastPort, since GLA always work in
+        double buffer mode.
+
+    INPUTS
+        ctx - GL rendering context on which swap is to be performed.
+
+    RESULT
+
+    BUGS
+
+    INTERNALS
+
+    HISTORY
+
+*****************************************************************************/
+{
+    struct mesa3dgl_context *_ctx = (struct mesa3dgl_context *)ctx;
+    /* The drawable the context draws to now (its own one after
+     * glAMakeCurrent, an EGL surface's after glAMakeCurrentDrawables). */
+    struct mesa3dgl_drawable *d = _ctx ? _ctx->draw : NULL;
+
+    if (d)
+        MESA3DGLSwap(_ctx, d, 0, 0, d->framebuffer->width, d->framebuffer->height);
+}
+
+/*****************************************************************************
+
+    NAME */
+
+      void glASwapBuffersRect(
+
+/*  SYNOPSIS */
+      GLAContext ctx,
+      LONG x,
+      LONG y,
+      LONG width,
+      LONG height)
+
+/*  FUNCTION
+        As glASwapBuffers(), but shows only a rectangle of the back buffer;
+        the rest of the target keeps what it has. A context shown as a
+        display plane (scan-out) flips the whole buffer.
+
+    INPUTS
+        ctx    - GL rendering context on which swap is to be performed.
+        x, y   - top left corner of the rectangle, in the drawable with
+                 (0, 0) at its top left (not GL's bottom left).
+        width, height - size of the rectangle; clipped to the drawable.
+
+    RESULT
+
+    SEE ALSO
+        glASwapBuffers()
+
+*****************************************************************************/
+{
+    struct mesa3dgl_context *_ctx = (struct mesa3dgl_context *)ctx;
+    struct mesa3dgl_drawable *d = _ctx ? _ctx->draw : NULL;
+    LONG fw, fh;
+
+    if (!d)
+        return;
+    fw = d->framebuffer->width;
+    fh = d->framebuffer->height;
+
+    if (x < 0) { width += x; x = 0; }
+    if (y < 0) { height += y; y = 0; }
+    if (width > fw - x) width = fw - x;
+    if (height > fh - y) height = fh - y;
+    if (width <= 0 || height <= 0)
+        return;
+
+    MESA3DGLSwap(_ctx, d, x, y, width, height);
 }

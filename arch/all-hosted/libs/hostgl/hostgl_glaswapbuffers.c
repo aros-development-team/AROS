@@ -131,6 +131,28 @@ static struct SignalSemaphore * GetX11SemaphoreFromBitmap(struct BitMap * bm);
     D(bug("[HostGL] %s: done\n", __func__));
 }
 
+/*****************************************************************************
+
+    NAME */
+
+      void glASwapBuffersRect(
+
+/*  SYNOPSIS */
+      GLAContext ctx,
+      LONG x,
+      LONG y,
+      LONG width,
+      LONG height)
+
+/*  FUNCTION
+        See gl.library/glASwapBuffersRect(). HostGL has no partial swap and
+        shows the whole buffer.
+
+*****************************************************************************/
+{
+    glASwapBuffers(ctx);
+}
+
 #if defined(RENDERER_USEBMSEMLOCK)
 /* HACK: EVIL HACK TO GET ACCESS TO X11 HIDD INTERNALS */
 #include <proto/oop.h>
