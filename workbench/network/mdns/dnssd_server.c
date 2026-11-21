@@ -666,7 +666,6 @@ start_register(struct MDNSDaemon *md, struct ServerOperation *op,
     const struct dnssd_ipc_request *r)
 {
     struct dnssd_model_wire_address addresses[DNSSD_IPC_MAX_ADDRESSES];
-    struct dnssd_reg reg;
     struct dnssd_reg_parts p;
     UBYTE type[256];
     const UBYTE *name = op->so_Name;
@@ -698,18 +697,11 @@ start_register(struct MDNSDaemon *md, struct ServerOperation *op,
     }
     p.port = r->port;
     p.interface_index = r->interface_index;    /* 0: every link */
-    switch (dnssd_reg_init(&reg, &p)) {
-    case DNSSD_REG_OK:
-        break;
-    case DNSSD_REG_BAD_ARGUMENT:
-        return DNSSD_ERR_BADPARAM;
-    default:
-        return DNSSD_ERR_BADNAME;
-    }
-    rc = mdnsRegAddCanonical(md, &reg, dnssd_ipc_data(r, &r->txt),
+    rc = mdnsRegAdd(md, &p, dnssd_ipc_data(r, &r->txt),
         (UWORD)r->txt.size, r->ttl, register_notify, op, &op->so_Service);
     return rc == MDNSD_OK ? DNSSD_OK : rc == MDNSD_ERR_DUPLICATE ? DNSSD_ERR_EXISTS :
-        rc == MDNSD_ERR_NOMEM ? DNSSD_ERR_NOMEM : DNSSD_ERR_BADPARAM;
+        rc == MDNSD_ERR_NOMEM ? DNSSD_ERR_NOMEM : rc == MDNSD_ERR_BADNAME ?
+        DNSSD_ERR_BADNAME : DNSSD_ERR_BADPARAM;
 }
 
 /* Does a label of name (size bytes) start at offset? */
