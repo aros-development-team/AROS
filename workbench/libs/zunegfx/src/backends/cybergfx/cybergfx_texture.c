@@ -23,6 +23,7 @@
 #include "cybergfx_backend.h"
 #include "cybergfx_pixel_format.h"
 #include "cybergfx_simd.h"
+#include "../../raster/zune_clip.h"
 #include "libraries/zunegfx.h"
 #include <string.h>
 
@@ -293,20 +294,9 @@ void CybergfxDrawTextureToRastPort(struct RenderContext *rctx,
                                    struct InternalColor *tint, ULONG scale_x,
                                    ULONG scale_y) {
 
-  /* Get target rastport and cached HIDD bitmap object */
+  /* A board's goes through its clip layer while clipped */
   struct RastPort *rastport =
-      rctx->target_board ? rctx->target_board->rastport : rctx->target_rastport;
-  OOP_Object *bitmap_obj =
-      (rctx->target_rastport && rctx->target_rastport->BitMap)
-          ? HIDD_BM_OBJ(rctx->target_rastport->BitMap)
-          : NULL;
-
-  /* Get window border offset for correct pixel positioning */
-  WORD window_offset_x = 0, window_offset_y = 0;
-  if (rctx->target_rastport && rctx->target_rastport->Layer) {
-    window_offset_x = rctx->target_rastport->Layer->bounds.MinX;
-    window_offset_y = rctx->target_rastport->Layer->bounds.MinY;
-  }
+      rctx->target_board ? CybergfxBoardRP(rctx) : rctx->target_rastport;
 
   ULONG bytes_per_pixel = GetBytesPerPixel(texture->format);
   UBYTE *src_pixels = (UBYTE *)texture->pixel_data;
@@ -314,9 +304,8 @@ void CybergfxDrawTextureToRastPort(struct RenderContext *rctx,
   D(bug("CybergfxDrawTextureToRastPort: texture->pitch=%d, bytes_per_pixel=%d, "
         "texture dimensions=%dx%d\n",
         texture->pitch, bytes_per_pixel, texture->width, texture->height));
-  D(bug("CybergfxDrawTextureToRastPort: scale_x=0x%08X, scale_y=0x%08X, "
-        "cached_hidd_obj=%p\n",
-        scale_x, scale_y, bitmap_obj));
+  D(bug("CybergfxDrawTextureToRastPort: scale_x=0x%08X, scale_y=0x%08X\n",
+        scale_x, scale_y));
 
   /*
    * FAST PATH: Use bulk CyberGraphics operations when possible.
@@ -353,127 +342,89 @@ void CybergfxDrawTextureToRastPort(struct RenderContext *rctx,
   }
 
   /*
-   * SLOW PATH: Pixel-by-pixel rendering.
-   * Used when scaling, tinting, or non-ARGB32 format is needed.
+   * Scaled, tinted or not ARGB32: rows of ARGB32 built here, written a band
+   * at a time, so the layer clips and the display is updated as for the
+   * fast path.
    */
-  for (UWORD dy = 0; dy < dest_height; dy++) {
-    UWORD sy = src_y + ((2 * dy + 1) * (ULONG)src_height) / (2 * dest_height);   /* pixel centre */
-    if (sy >= texture->height)
-      sy = texture->height - 1;
+  {
+    const UWORD band = 16;
+    UWORD rows = dest_height < band ? dest_height : band;
+    ULONG *buf = AllocVec((ULONG)dest_width * rows * 4, MEMF_ANY);
+    UWORD y0;
 
-    for (UWORD dx = 0; dx < dest_width; dx++) {
-      UWORD sx = src_x + ((2 * dx + 1) * (ULONG)src_width) / (2 * dest_width);
-      if (sx >= texture->width)
-        sx = texture->width - 1;
+    if (!buf)
+      return;
 
-      /* Get source pixel */
-      UBYTE *pixel_ptr =
-          src_pixels + (sy * texture->pitch) + (sx * bytes_per_pixel);
-      ULONG pixel = 0;
+    for (y0 = 0; y0 < dest_height; y0 += rows) {
+      UWORD h = (dest_height - y0 < rows) ? dest_height - y0 : rows;
+      BOOL translucent = FALSE;
+      ULONG *out = buf;
 
-      switch (bytes_per_pixel) {
-      case 4:
-        pixel = *(ULONG *)pixel_ptr;
-        break;
-      case 3:
-        pixel = (pixel_ptr[0] << 16) | (pixel_ptr[1] << 8) | pixel_ptr[2];
-        break;
-      case 2:
-        pixel = *(UWORD *)pixel_ptr;
-        break;
-      case 1:
-        pixel = *pixel_ptr;
-        break;
+      for (UWORD dy = y0; dy < y0 + h; dy++) {
+        UWORD sy = src_y + ((2 * dy + 1) * (ULONG)src_height) / (2 * dest_height);   /* pixel centre */
+        if (sy >= texture->height)
+          sy = texture->height - 1;
+
+        for (UWORD dx = 0; dx < dest_width; dx++) {
+          UWORD sx = src_x + ((2 * dx + 1) * (ULONG)src_width) / (2 * dest_width);
+          UBYTE *pixel_ptr;
+          ULONG pixel = 0;
+          UBYTE a, r, g, b;
+
+          if (sx >= texture->width)
+            sx = texture->width - 1;
+          pixel_ptr = src_pixels + (sy * texture->pitch) + (sx * bytes_per_pixel);
+
+          switch (bytes_per_pixel) {
+          case 4:
+            pixel = *(ULONG *)pixel_ptr;
+            break;
+          case 3:
+            pixel = (pixel_ptr[0] << 16) | (pixel_ptr[1] << 8) | pixel_ptr[2];
+            break;
+          case 2:
+            pixel = *(UWORD *)pixel_ptr;
+            break;
+          case 1:
+            pixel = *pixel_ptr;
+            break;
+          }
+
+          if (tint)
+            pixel = ConvertPixelWithTint(pixel, texture->format, tint);
+
+          switch (texture->format) {
+          case ZUNE_TEXTURE_FORMAT_RGB24:
+            a = 0xFF;
+            r = (pixel >> 16) & 0xFF;
+            g = (pixel >> 8) & 0xFF;
+            b = pixel & 0xFF;
+            break;
+          case ZUNE_TEXTURE_FORMAT_RGB16:
+            a = 0xFF;
+            r = ((pixel >> 11) & 0x1F) << 3;
+            g = ((pixel >> 5) & 0x3F) << 2;
+            b = (pixel & 0x1F) << 3;
+            break;
+          default:
+            unpack_argb32(pixel, &a, &r, &g, &b);
+            break;
+          }
+
+          if (a < 255)
+            translucent = TRUE;
+          *out++ = pack_argb32(a, r, g, b);
+        }
       }
 
-      /* Apply tinting if specified */
-      if (tint) {
-        pixel = ConvertPixelWithTint(pixel, texture->format, tint);
-      }
-
-      /* Use direct HIDD operations to bypass WritePixelArray format conversion
-       */
-      HIDDT_Color col;
-      UBYTE a, r, g, b;
-
-      switch (texture->format) {
-      case ZUNE_TEXTURE_FORMAT_ARGB32:
-        /* Texture data is in native ARGB32 format - use unpack macro */
-        unpack_argb32(pixel, &a, &r, &g, &b);
-        break;
-      case ZUNE_TEXTURE_FORMAT_RGB24:
-        a = 0xFF;
-        r = (pixel >> 16) & 0xFF;
-        g = (pixel >> 8) & 0xFF;
-        b = pixel & 0xFF;
-        break;
-      case ZUNE_TEXTURE_FORMAT_RGB16:
-        a = 0xFF;
-        r = ((pixel >> 11) & 0x1F) << 3;
-        g = ((pixel >> 5) & 0x3F) << 2;
-        b = (pixel & 0x1F) << 3;
-        break;
-      default:
-        /* Default assumes ARGB32 format */
-        unpack_argb32(pixel, &a, &r, &g, &b);
-        break;
-      }
-
-      /* Skip fully transparent pixels */
-      if (a == 0)
-        continue;
-
-      /* Apply clipping before drawing pixel */
-      WORD pixel_x = dest_x + dx;
-      WORD pixel_y = dest_y + dy;
-
-      if (!CybergfxClipPixel(rctx, pixel_x, pixel_y))
-        continue;
-
-      /* For partially transparent pixels (0 < a < 255), we need alpha blending.
-       * For fully opaque pixels (a == 255), we can just write directly.
-       */
-      if (a < 255 && bitmap_obj) {
-        /* Read destination pixel for alpha blending */
-        HIDDT_Pixel dest_native = HIDD_BM_GetPixel(bitmap_obj,
-                                                    pixel_x + window_offset_x,
-                                                    pixel_y + window_offset_y);
-        HIDDT_Color dest_col;
-        HIDD_BM_UnmapPixel(bitmap_obj, dest_native, &dest_col);
-
-        /* Use blend function with unpacked components */
-        ULONG dest_pixel = pack_argb32(dest_col.alpha >> 8, dest_col.red >> 8,
-                                       dest_col.green >> 8, dest_col.blue >> 8);
-        ULONG blended = blend_argb32_alpha(dest_pixel, a, r, g, b);
-        unpack_argb32(blended, &a, &r, &g, &b);
-      }
-
-      /* Convert to HIDD color format (16-bit components) */
-      col.alpha = a << 8;
-      col.red = r << 8;
-      col.green = g << 8;
-      col.blue = b << 8;
-
-      if (bitmap_obj) {
-        /* Use cached HIDD bitmap object for efficient operations */
-        HIDDT_Pixel native_pixel = HIDD_BM_MapColor(bitmap_obj, &col);
-        HIDD_BM_PutPixel(bitmap_obj, pixel_x + window_offset_x,
-                         pixel_y + window_offset_y, native_pixel);
-      } else {
-        /* Fallback to standard RastPort write if no HIDD object is available */
-        ULONG fallback_pixel = pack_argb32_logical(a, r, g, b);
-        WriteRGBPixel(rastport, pixel_x, pixel_y, fallback_pixel);
-      }
+      if (translucent)
+        WritePixelArrayAlpha(buf, 0, 0, dest_width * 4, rastport,
+                             dest_x, dest_y + y0, dest_width, h, 0xffffffff);
+      else
+        WritePixelArray(buf, 0, 0, dest_width * 4, rastport,
+                        dest_x, dest_y + y0, dest_width, h, RECTFMT_ARGB);
     }
-  }
-
-  /* Update the display region to make the changes visible only when we're
-   * drawing directly to a screen RastPort. Off-screen DrawingBoards will be
-   * blitted later, so avoid poking the windowing system to prevent crashes. */
-  if (rctx->target_rastport && bitmap_obj) {
-    HIDD_BM_UpdateRect(bitmap_obj, dest_x + window_offset_x,
-                       dest_y + window_offset_y, dest_width + 1,
-                       dest_height + 1);
+    FreeVec(buf);
   }
 }
 
@@ -506,7 +457,8 @@ void CybergfxDrawTextureToDrawingBoard(
                           dest_width == src_width && dest_height == src_height);
 
       /* Fast path: the SIMD blit writes native ARGB32, so only for such boards */
-      if (unity_scale && bytes_per_pixel == 4) {
+      if (unity_scale && bytes_per_pixel == 4 &&
+          !ZuneClip_IsComplex(rctx->clip_region)) {
         /* Clip against the board; the fast path writes whole rows, so it
          * cannot rely on the per-pixel bounds check further down. */
         LONG cx = dest_x, cy = dest_y;
@@ -517,6 +469,15 @@ void CybergfxDrawTextureToDrawingBoard(
         if (cy < 0) { ch += cy; sy -= cy; cy = 0; }
         if (cx + cw > board->width)  cw = board->width - cx;
         if (cy + ch > board->height) ch = board->height - cy;
+        if (rctx->clip_region) {
+          const struct Rectangle *b = &rctx->clip_region->bounds;
+
+          if (!rctx->clip_region->RegionRectangle) cw = 0;
+          if (cx < b->MinX) { cw -= b->MinX - cx; sx += b->MinX - cx; cx = b->MinX; }
+          if (cy < b->MinY) { ch -= b->MinY - cy; sy += b->MinY - cy; cy = b->MinY; }
+          if (cx + cw > b->MaxX + 1) cw = b->MaxX + 1 - cx;
+          if (cy + ch > b->MaxY + 1) ch = b->MaxY + 1 - cy;
+        }
 
         if (cw > 0 && ch > 0) {
           for (LONG dy = 0; dy < ch; dy++) {
@@ -545,7 +506,8 @@ void CybergfxDrawTextureToDrawingBoard(
           WORD py = dest_y + dy;
 
           /* Bounds check for destination */
-          if (px >= 0 && py >= 0 && px < board->width && py < board->height) {
+          if (px >= 0 && py >= 0 && px < board->width && py < board->height &&
+              ZuneClip_Contains(rctx->clip_region, px, py)) {
             /* Get source pixel */
             UBYTE *pixel_ptr =
                 src_pixels + (sy * texture->pitch) + (sx * bytes_per_pixel);
@@ -1098,6 +1060,19 @@ static BOOL RenderTiledCacheToRastPort(struct RenderContext *rctx,
    *
    * This matches the legacy CopyTiledBitMap() performance.
    */
+  /* A layer offsets and clips, and copying from what it drew can pick up
+   * pixels it left out: there the cache goes down tile by tile */
+  if (cache_bitmap && !needs_alpha_blend && rastport->Layer) {
+    UWORD tx, ty;
+
+    for (ty = 0; ty < dest_height; ty += cache_height)
+      for (tx = 0; tx < dest_width; tx += cache_width)
+        BltBitMapRastPort(cache_bitmap, 0, 0, rastport, dest_x + tx, dest_y + ty,
+                          MIN(cache_width, dest_width - tx),
+                          MIN(cache_height, dest_height - ty), 0xC0);
+    return TRUE;
+  }
+
   if (cache_bitmap && !needs_alpha_blend && rastport->BitMap) {
     struct BitMap *dest_bitmap = rastport->BitMap;
     UWORD first_width, first_height;
@@ -1491,6 +1466,11 @@ BOOL CybergfxDrawTextureTiledFast(struct RenderContext *rctx,
       dest_width == 0 || dest_height == 0)
     return FALSE;
 
+  /* Clipped, a locked board goes tile by tile through the clipped
+   * CybergfxDrawTexture; an unlocked one draws through its clip layer */
+  if (rctx->target_board && rctx->clip_region && rctx->target_board->pixels_locked)
+    return FALSE;
+
   /* Get the target RastPort for friend bitmap allocation */
   struct RastPort *friend_rp = rctx->target_rastport;
   if (!friend_rp && rctx->target_board)
@@ -1534,7 +1514,7 @@ BOOL CybergfxDrawTextureTiledFast(struct RenderContext *rctx,
       D(bug("CybergfxDrawTextureTiledFast: Trying unlocked DrawingBoard rastport path (board->rastport=%p, bitmap=%p)\n",
             rctx->target_board->rastport, rctx->target_board->rastport ? rctx->target_board->rastport->BitMap : NULL));
       struct RenderContext temp_rp = *rctx;
-      temp_rp.target_rastport = rctx->target_board->rastport;
+      temp_rp.target_rastport = CybergfxBoardRP(rctx);
       temp_rp.target_board = NULL;
       if (RenderTiledCacheToRastPort(&temp_rp, texture, dest_x, dest_y,
                                      dest_width, dest_height)) {
@@ -1568,7 +1548,7 @@ BOOL CybergfxDrawTextureTiledFast(struct RenderContext *rctx,
   /* Fall back to unlocked DrawingBoard's rastport if available */
   if (rctx->target_board && rctx->target_board->rastport) {
     struct RenderContext temp_rp = *rctx;
-    temp_rp.target_rastport = rctx->target_board->rastport;
+    temp_rp.target_rastport = CybergfxBoardRP(rctx);
     temp_rp.target_board = NULL;
     if (CybergfxDrawTextureTiledToRastPort(&temp_rp, texture, dest_x, dest_y,
                                            dest_width, dest_height)) {

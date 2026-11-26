@@ -55,6 +55,7 @@ struct ZuneRasterShape
     UWORD width, height;
     float radius;   /* a circle is a square whose radius is half its side */
     UWORD border;   /* width, drawn inside the edge; 0 = none */
+    BOOL ellipse;   /* the ellipse filling the box; radius is not read */
 };
 
 struct ZuneRasterClip
@@ -64,12 +65,12 @@ struct ZuneRasterClip
 
 /*
  * Draws one shape. Each pixel is produced at most once, by fill_rect or by
- * composite_span. fill and border_argb may be NULL; clip may be NULL.
+ * composite_span. fill, border and clip may be NULL.
  */
 void ZuneRaster_Shape(const struct ZuneRasterSurface *surface,
                       const struct ZuneRasterShape *shape,
                       const struct ZuneRasterPaint *fill,
-                      const ULONG *border_argb, BOOL antialias,
+                      const struct ZuneRasterPaint *border, BOOL antialias,
                       const struct ZuneRasterClip *clip);
 
 struct ZuneRasterPoint

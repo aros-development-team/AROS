@@ -31,21 +31,30 @@ const GLchar *g_rounded_rect_vs_source =
 /*
  * Fragment Shader for Rounded Rectangle using SDF (Signed Distance Field)
  *
- * This shader calculates the signed distance from each pixel to the rounded
- * rectangle boundary. Pixels inside have negative distance, outside positive.
- * We use this to:
- * 1. Fill the interior with smooth antialiased edges
- * 2. Draw a border of specified width with antialiased edges
+ * The signed distance to the edge gives the fill's coverage and the border
+ * ring's, the same model as the CPU rasteriser. Fill and border are paints:
+ * a solid colour is a gradient of one stop, so one shader draws them all.
+ * A fill the uniforms cannot describe (texture, pattern, more than
+ * ZUNE_SDF_STOPS stops) is sampled into u_fill_texture instead.
  */
 const GLchar *g_rounded_rect_fs_source =
     "varying vec2 v_texcoord;\n"
     "uniform vec2 u_size;\n"           /* Rectangle size in pixels */
     "uniform float u_radius;\n"        /* Corner radius in pixels */
-    "uniform vec4 u_fill_color;\n"     /* Fill color RGBA */
-    "uniform vec4 u_border_color;\n"   /* Border color RGBA */
+    "uniform float u_ellipse;\n"       /* 1.0: the ellipse filling the rectangle */
     "uniform float u_border_width;\n"  /* Border width in pixels */
     "uniform float u_has_fill;\n"      /* 1.0 if filled, 0.0 otherwise */
     "uniform float u_has_border;\n"    /* 1.0 if has border, 0.0 otherwise */
+    "uniform float u_fill_textured;\n" /* 1.0: the fill is u_fill_texture */
+    "uniform sampler2D u_fill_texture;\n"
+    "/* Paint 0 is the fill, 1 the border. From (x, y), relative to the\n"
+    " * shape, t runs along (dx, dy), or is the distance times dx when\n"
+    " * radial; the colour is the stops' at t. Stops of paint p from p * 8 */\n"
+    "uniform vec4 u_geom[2];\n"        /* x, y, dx, dy */
+    "uniform float u_radial[2];\n"
+    "uniform float u_count[2];\n"
+    "uniform float u_pos[16];\n"
+    "uniform vec4 u_col[16];\n"        /* straight alpha */
     "\n"
     "/* SDF for a rounded rectangle */\n"
     "float sdRoundedRect(vec2 p, vec2 b, float r) {\n"
@@ -53,90 +62,72 @@ const GLchar *g_rounded_rect_fs_source =
     "    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;\n"
     "}\n"
     "\n"
-    "void main() {\n"
-    "    /* Convert texcoord (0-1) to pixel coordinates centered at origin */\n"
-    "    vec2 pixelPos = (v_texcoord - 0.5) * u_size;\n"
-    "    \n"
-    "    /* Half-size of rectangle */\n"
-    "    vec2 halfSize = u_size * 0.5;\n"
-    "    \n"
-    "    /* Calculate signed distance to rounded rect edge */\n"
-    "    float dist = sdRoundedRect(pixelPos, halfSize, u_radius);\n"
-    "    \n"
-    "    const float aa = " ZUNE_STR(ZUNE_AA_HALF_BAND) ";\n"
-    "    /* Linear coverage, widened by the pixel footprint along the edge\n"
-    "     * normal: 1 on straight sides, up to sqrt(2) on a diagonal */\n"
-    "    vec2 q = abs(pixelPos) - halfSize + vec2(u_radius);\n"
-    "    float w = 2.0 * aa;\n"
-    "    if (q.x > 0.0 && q.y > 0.0)\n"
-    "        w *= (q.x + q.y) / length(q);\n"
-    "    float cov = clamp(0.5 - dist / w, 0.0, 1.0);\n"
-    "    float ring = 0.0;\n"
-    "    if (u_has_border > 0.5 && u_border_width > 0.0)\n"
-    "        ring = cov - clamp(0.5 - (dist + u_border_width) / w, 0.0, 1.0);\n"
-    "\n"
-    "    /* Premultiplied: the fill runs under the border and coverage is\n"
-    "     * applied once, the same composite as the CPU rasteriser */\n"
-    "    vec4 fillC = vec4(0.0);\n"
-    "    if (u_has_fill > 0.5)\n"
-    "        fillC = vec4(u_fill_color.rgb * u_fill_color.a, u_fill_color.a);\n"
-    "    vec4 borderC = vec4(u_border_color.rgb * u_border_color.a, u_border_color.a);\n"
-    "    gl_FragColor = fillC * (cov - ring * borderC.a) + borderC * ring;\n"
-    "}\n";
-
-/*
- * Fragment Shader for Textured Rounded Rectangle using SDF
- *
- * Same as the solid color shader, but samples fill color from a texture
- * instead of using a uniform color. Used for gradient, pattern, and
- * texture brush fills with rounded corners.
- */
-const GLchar *g_rounded_rect_textured_fs_source =
-    "varying vec2 v_texcoord;\n"
-    "uniform vec2 u_size;\n"           /* Rectangle size in pixels */
-    "uniform float u_radius;\n"        /* Corner radius in pixels */
-    "uniform sampler2D u_fill_texture;\n" /* Fill texture */
-    "uniform vec4 u_border_color;\n"   /* Border color RGBA */
-    "uniform float u_border_width;\n"  /* Border width in pixels */
-    "uniform float u_has_fill;\n"      /* 1.0 if filled, 0.0 otherwise */
-    "uniform float u_has_border;\n"    /* 1.0 if has border, 0.0 otherwise */
-    "\n"
-    "/* SDF for a rounded rectangle */\n"
-    "float sdRoundedRect(vec2 p, vec2 b, float r) {\n"
-    "    vec2 q = abs(p) - b + vec2(r);\n"
-    "    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;\n"
-    "}\n"
-    "\n"
-    "void main() {\n"
-    "    /* Convert texcoord (0-1) to pixel coordinates centered at origin */\n"
-    "    vec2 pixelPos = (v_texcoord - 0.5) * u_size;\n"
-    "    \n"
-    "    /* Half-size of rectangle */\n"
-    "    vec2 halfSize = u_size * 0.5;\n"
-    "    \n"
-    "    /* Calculate signed distance to rounded rect edge */\n"
-    "    float dist = sdRoundedRect(pixelPos, halfSize, u_radius);\n"
-    "    \n"
-    "    const float aa = " ZUNE_STR(ZUNE_AA_HALF_BAND) ";\n"
-    "    /* Linear coverage, widened by the pixel footprint along the edge\n"
-    "     * normal: 1 on straight sides, up to sqrt(2) on a diagonal */\n"
-    "    vec2 q = abs(pixelPos) - halfSize + vec2(u_radius);\n"
-    "    float w = 2.0 * aa;\n"
-    "    if (q.x > 0.0 && q.y > 0.0)\n"
-    "        w *= (q.x + q.y) / length(q);\n"
-    "    float cov = clamp(0.5 - dist / w, 0.0, 1.0);\n"
-    "    float ring = 0.0;\n"
-    "    if (u_has_border > 0.5 && u_border_width > 0.0)\n"
-    "        ring = cov - clamp(0.5 - (dist + u_border_width) / w, 0.0, 1.0);\n"
-    "\n"
-    "    /* Premultiplied: the fill runs under the border and coverage is\n"
-    "     * applied once, the same composite as the CPU rasteriser */\n"
-    "    vec4 fillC = vec4(0.0);\n"
-    "    if (u_has_fill > 0.5) {\n"
-    "        vec4 t = texture2D(u_fill_texture, v_texcoord);\n"
-    "        fillC = vec4(t.rgb * t.a, t.a);\n"
+    "/* As ZunePaint_Row: clamped to the end stops, otherwise mixed between\n"
+    " * the stop before t and the first one after it */\n"
+    "vec4 paint(int p, vec2 l) {\n"
+    "    vec4 g = u_geom[p];\n"
+    "    vec2 d = l - g.xy;\n"
+    "    float t = u_radial[p] > 0.5 ? length(d) * g.z : dot(d, g.zw);\n"
+    "    int o = p * 8, n = int(u_count[p]), i = 1;\n"
+    "    bool on = true;\n"
+    "    if (t <= u_pos[o])\n"
+    "        return u_col[o];\n"
+    "    if (t >= u_pos[o + n - 1])\n"
+    "        return u_col[o + n - 1];\n"
+    "    for (int k = 1; k < 7; k++) {\n"
+    "        if (on && k < n - 1 && t >= u_pos[o + k])\n"
+    "            i = k + 1;\n"
+    "        else\n"
+    "            on = false;\n"
     "    }\n"
-    "    vec4 borderC = vec4(u_border_color.rgb * u_border_color.a, u_border_color.a);\n"
+    "    float f = u_pos[o + i] - u_pos[o + i - 1];\n"
+    "    if (f <= 0.0)\n"
+    "        return u_col[o + i];\n"
+    "    return mix(u_col[o + i - 1], u_col[o + i], (t - u_pos[o + i - 1]) / f);\n"
+    "}\n"
+    "\n"
+    "void main() {\n"
+    "    /* Pixel position from the top left, and centered at origin */\n"
+    "    vec2 l = v_texcoord * u_size;\n"
+    "    vec2 pixelPos = l - 0.5 * u_size;\n"
+    "    \n"
+    "    /* Half-size of rectangle */\n"
+    "    vec2 halfSize = u_size * 0.5;\n"
+    "    \n"
+    "    /* Calculate signed distance to rounded rect edge */\n"
+    "    float dist = sdRoundedRect(pixelPos, halfSize, u_radius);\n"
+    "    \n"
+    "    const float aa = " ZUNE_STR(ZUNE_AA_HALF_BAND) ";\n"
+    "    /* Linear coverage, widened by the pixel footprint along the edge\n"
+    "     * normal: 1 on straight sides, up to sqrt(2) on a diagonal */\n"
+    "    vec2 q = abs(pixelPos) - halfSize + vec2(u_radius);\n"
+    "    float w = 2.0 * aa;\n"
+    "    if (u_ellipse > 0.5) {\n"
+    "        /* k0 (k0 - 1) / k1, as the CPU rasteriser: exact on a circle,\n"
+    "         * close to the true distance near the edge otherwise */\n"
+    "        vec2 v = pixelPos / (halfSize * halfSize);\n"
+    "        float k0 = length(pixelPos / halfSize), k1 = length(v);\n"
+    "        dist = k1 > 0.0 ? k0 * (k0 - 1.0) / k1 : -min(halfSize.x, halfSize.y);\n"
+    "        if (k1 > 0.0)\n"
+    "            w *= (abs(v.x) + abs(v.y)) / k1;\n"
+    "    } else if (q.x > 0.0 && q.y > 0.0)\n"
+    "        w *= (q.x + q.y) / length(q);\n"
+    "    float cov = clamp(0.5 - dist / w, 0.0, 1.0);\n"
+    "    float ring = 0.0;\n"
+    "    if (u_has_border > 0.5 && u_border_width > 0.0)\n"
+    "        ring = cov - clamp(0.5 - (dist + u_border_width) / w, 0.0, 1.0);\n"
+    "\n"
+    "    /* Premultiplied: the fill runs under the border and coverage is\n"
+    "     * applied once, the same composite as the CPU rasteriser */\n"
+    "    vec4 fillC = vec4(0.0), borderC = vec4(0.0);\n"
+    "    if (u_has_fill > 0.5) {\n"
+    "        vec4 c = u_fill_textured > 0.5 ? texture2D(u_fill_texture, v_texcoord) : paint(0, l);\n"
+    "        fillC = vec4(c.rgb * c.a, c.a);\n"
+    "    }\n"
+    "    if (ring > 0.0) {\n"
+    "        vec4 c = paint(1, l);\n"
+    "        borderC = vec4(c.rgb * c.a, c.a);\n"
+    "    }\n"
     "    gl_FragColor = fillC * (cov - ring * borderC.a) + borderC * ring;\n"
     "}\n";
 
@@ -165,12 +156,15 @@ BOOL OpenGL_LoadShaderFunctions(void)
     glUniform1i_ptr = (PFNGLUNIFORM1IPROC)glAGetProcAddress("glUniform1i");
     glUniform2f_ptr = (PFNGLUNIFORM2FPROC)glAGetProcAddress("glUniform2f");
     glUniform4f_ptr = (PFNGLUNIFORM4FPROC)glAGetProcAddress("glUniform4f");
+    glUniform1fv_ptr = (PFNGLUNIFORM1FVPROC)glAGetProcAddress("glUniform1fv");
+    glUniform4fv_ptr = (PFNGLUNIFORM4FVPROC)glAGetProcAddress("glUniform4fv");
 
     /* Check if all required functions were loaded */
     if (!glCreateShader_ptr || !glShaderSource_ptr || !glCompileShader_ptr ||
         !glCreateProgram_ptr || !glAttachShader_ptr || !glLinkProgram_ptr ||
         !glUseProgram_ptr || !glGetUniformLocation_ptr ||
-        !glUniform1f_ptr || !glUniform2f_ptr || !glUniform4f_ptr) {
+        !glUniform1f_ptr || !glUniform2f_ptr || !glUniform4f_ptr ||
+        !glUniform1i_ptr || !glUniform1fv_ptr || !glUniform4fv_ptr) {
         return FALSE;
     }
 
@@ -394,54 +388,17 @@ BOOL OpenGL_CreateRoundedRectShader(void)
     /* Get uniform locations */
     g_uniform_rect_size = glGetUniformLocation_ptr(g_rounded_rect_program, "u_size");
     g_uniform_rect_radius = glGetUniformLocation_ptr(g_rounded_rect_program, "u_radius");
-    g_uniform_fill_color = glGetUniformLocation_ptr(g_rounded_rect_program, "u_fill_color");
-    g_uniform_border_color = glGetUniformLocation_ptr(g_rounded_rect_program, "u_border_color");
+    g_uniform_ellipse = glGetUniformLocation_ptr(g_rounded_rect_program, "u_ellipse");
     g_uniform_border_width = glGetUniformLocation_ptr(g_rounded_rect_program, "u_border_width");
     g_uniform_has_fill = glGetUniformLocation_ptr(g_rounded_rect_program, "u_has_fill");
     g_uniform_has_border = glGetUniformLocation_ptr(g_rounded_rect_program, "u_has_border");
-
-    /*
-     * Create textured rounded rectangle shader program
-     * This shader samples fill color from a texture instead of using a uniform.
-     */
-
-    /* Compile textured fragment shader */
-    g_rounded_rect_textured_fs = OpenGL_CompileShader(GL_FRAGMENT_SHADER, g_rounded_rect_textured_fs_source);
-    if (g_rounded_rect_textured_fs == 0) {
-        return TRUE; /* Continue with solid shader only */
-    }
-
-    /* Create and link textured program (reuses same vertex shader) */
-    g_rounded_rect_textured_program = glCreateProgram_ptr();
-    if (g_rounded_rect_textured_program == 0) {
-        glDeleteShader_ptr(g_rounded_rect_textured_fs);
-        g_rounded_rect_textured_fs = 0;
-        return TRUE;
-    }
-
-    glAttachShader_ptr(g_rounded_rect_textured_program, g_rounded_rect_vs);
-    glAttachShader_ptr(g_rounded_rect_textured_program, g_rounded_rect_textured_fs);
-    glLinkProgram_ptr(g_rounded_rect_textured_program);
-
-    if (glGetProgramiv_ptr) {
-        glGetProgramiv_ptr(g_rounded_rect_textured_program, GL_LINK_STATUS, &linked);
-        if (!linked) {
-            glDeleteProgram_ptr(g_rounded_rect_textured_program);
-            g_rounded_rect_textured_program = 0;
-            glDeleteShader_ptr(g_rounded_rect_textured_fs);
-            g_rounded_rect_textured_fs = 0;
-            return TRUE;
-        }
-    }
-
-    /* Get uniform locations for textured shader */
-    g_uniform_tex_rect_size = glGetUniformLocation_ptr(g_rounded_rect_textured_program, "u_size");
-    g_uniform_tex_rect_radius = glGetUniformLocation_ptr(g_rounded_rect_textured_program, "u_radius");
-    g_uniform_tex_fill_texture = glGetUniformLocation_ptr(g_rounded_rect_textured_program, "u_fill_texture");
-    g_uniform_tex_border_color = glGetUniformLocation_ptr(g_rounded_rect_textured_program, "u_border_color");
-    g_uniform_tex_border_width = glGetUniformLocation_ptr(g_rounded_rect_textured_program, "u_border_width");
-    g_uniform_tex_has_fill = glGetUniformLocation_ptr(g_rounded_rect_textured_program, "u_has_fill");
-    g_uniform_tex_has_border = glGetUniformLocation_ptr(g_rounded_rect_textured_program, "u_has_border");
+    g_uniform_fill_textured = glGetUniformLocation_ptr(g_rounded_rect_program, "u_fill_textured");
+    g_uniform_fill_texture = glGetUniformLocation_ptr(g_rounded_rect_program, "u_fill_texture");
+    g_uniform_paint_geom = glGetUniformLocation_ptr(g_rounded_rect_program, "u_geom");
+    g_uniform_paint_radial = glGetUniformLocation_ptr(g_rounded_rect_program, "u_radial");
+    g_uniform_paint_count = glGetUniformLocation_ptr(g_rounded_rect_program, "u_count");
+    g_uniform_paint_pos = glGetUniformLocation_ptr(g_rounded_rect_program, "u_pos");
+    g_uniform_paint_col = glGetUniformLocation_ptr(g_rounded_rect_program, "u_col");
 
     return TRUE;
 }
@@ -452,27 +409,10 @@ BOOL OpenGL_CreateRoundedRectShader(void)
 void OpenGL_DestroyShaders(void)
 {
 
-    if ((g_rounded_rect_program || g_rounded_rect_textured_program) && glUseProgram_ptr) {
+    if (g_rounded_rect_program && glUseProgram_ptr) {
         glUseProgram_ptr(0);
     }
 
-    /* Clean up textured shader */
-    if (g_rounded_rect_textured_program && glDetachShader_ptr) {
-        if (g_rounded_rect_vs) glDetachShader_ptr(g_rounded_rect_textured_program, g_rounded_rect_vs);
-        if (g_rounded_rect_textured_fs) glDetachShader_ptr(g_rounded_rect_textured_program, g_rounded_rect_textured_fs);
-    }
-
-    if (g_rounded_rect_textured_fs && glDeleteShader_ptr) {
-        glDeleteShader_ptr(g_rounded_rect_textured_fs);
-        g_rounded_rect_textured_fs = 0;
-    }
-
-    if (g_rounded_rect_textured_program && glDeleteProgram_ptr) {
-        glDeleteProgram_ptr(g_rounded_rect_textured_program);
-        g_rounded_rect_textured_program = 0;
-    }
-
-    /* Clean up solid color shader */
     if (g_rounded_rect_program && glDetachShader_ptr) {
         if (g_rounded_rect_vs) glDetachShader_ptr(g_rounded_rect_program, g_rounded_rect_vs);
         if (g_rounded_rect_fs) glDetachShader_ptr(g_rounded_rect_program, g_rounded_rect_fs);
@@ -495,23 +435,19 @@ void OpenGL_DestroyShaders(void)
 
     g_shaders_available = FALSE;
 
-    /* Reset solid shader uniforms */
     g_uniform_rect_size = -1;
     g_uniform_rect_radius = -1;
-    g_uniform_fill_color = -1;
-    g_uniform_border_color = -1;
+    g_uniform_ellipse = -1;
     g_uniform_border_width = -1;
     g_uniform_has_fill = -1;
     g_uniform_has_border = -1;
-
-    /* Reset textured shader uniforms */
-    g_uniform_tex_rect_size = -1;
-    g_uniform_tex_rect_radius = -1;
-    g_uniform_tex_fill_texture = -1;
-    g_uniform_tex_border_color = -1;
-    g_uniform_tex_border_width = -1;
-    g_uniform_tex_has_fill = -1;
-    g_uniform_tex_has_border = -1;
+    g_uniform_fill_textured = -1;
+    g_uniform_fill_texture = -1;
+    g_uniform_paint_geom = -1;
+    g_uniform_paint_radial = -1;
+    g_uniform_paint_count = -1;
+    g_uniform_paint_pos = -1;
+    g_uniform_paint_col = -1;
 }
 
 /*****************************************************************************/

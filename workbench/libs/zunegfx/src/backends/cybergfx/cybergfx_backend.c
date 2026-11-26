@@ -121,6 +121,7 @@ ZuneBackendOps cybergfx_backend_ops = {.name = "CyberGraphics",
                                        .DrawPolyline = CybergfxDrawPolyline,
                                        .DrawRectangle = CybergfxDrawRectangle,
                                        .DrawCircle = CybergfxDrawCircle,
+                                       .DrawOval = CybergfxDrawEllipse,
 
                                        .ClearRenderContext = CybergfxClearRenderContext,
 

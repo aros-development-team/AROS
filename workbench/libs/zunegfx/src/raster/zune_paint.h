@@ -56,12 +56,14 @@ struct ZunePaint
 
     /* TEXTURE: an ARGB32 image, bytes A R G B, the source rectangle
      * (sx, sy, sw, sh) repeated from the shape's top left (ox, oy) as
-     * wrap_u/wrap_v say */
+     * wrap_u/wrap_v say, or with dw set stretched over dw x dh, each pixel
+     * taking the texel under its centre. A tint multiplies every channel. */
     const UBYTE *texels;
     ULONG pitch;                        /* in bytes */
     WORD sx, sy, ox, oy;
-    UWORD sw, sh;
+    UWORD sw, sh, dw, dh;
     UBYTE wrap_u, wrap_v;
+    ULONG tint;                         /* 0 = none */
 
     /* PATTERN: two rows of 16 bits, bit 15 leftmost, repeated from (ox, oy) */
     UWORD bits[2];

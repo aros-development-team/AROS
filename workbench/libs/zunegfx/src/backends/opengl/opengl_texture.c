@@ -181,7 +181,7 @@ void OpenGLDrawTexture(struct RenderContext *rctx, struct ZuneTexture *texture,
                        struct InternalColor *tint)
 {
     struct OpenGLTexture *gt;
-    BOOL opaque;
+    BOOL opaque, pass;
     float u0, v0, u1, v1, du, dv;
 
     if (!rctx || !texture || !texture->pixel_data || !dest_width || !dest_height ||
@@ -227,12 +227,15 @@ void OpenGLDrawTexture(struct RenderContext *rctx, struct ZuneTexture *texture,
     v0 = (src_y + dv) / texture->height;
     u1 = (src_x + src_width + du) / texture->width;
     v1 = (src_y + src_height + dv) / texture->height;
-    glBegin(GL_QUADS);
-    glTexCoord2f(u0, v0); glVertex2i(dest_x, dest_y);
-    glTexCoord2f(u1, v0); glVertex2i(dest_x + dest_width, dest_y);
-    glTexCoord2f(u1, v1); glVertex2i(dest_x + dest_width, dest_y + dest_height);
-    glTexCoord2f(u0, v1); glVertex2i(dest_x, dest_y + dest_height);
-    glEnd();
+    for (pass = OpenGL_ClipFirst(rctx); pass; pass = OpenGL_ClipNext())
+    {
+        glBegin(GL_QUADS);
+        glTexCoord2f(u0, v0); glVertex2i(dest_x, dest_y);
+        glTexCoord2f(u1, v0); glVertex2i(dest_x + dest_width, dest_y);
+        glTexCoord2f(u1, v1); glVertex2i(dest_x + dest_width, dest_y + dest_height);
+        glTexCoord2f(u0, v1); glVertex2i(dest_x, dest_y + dest_height);
+        glEnd();
+    }
 
     glDisable(GL_TEXTURE_2D);
     glEnable(GL_BLEND);

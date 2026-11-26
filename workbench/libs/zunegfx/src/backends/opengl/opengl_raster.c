@@ -11,6 +11,7 @@
 */
 
 #include "opengl_intern.h"
+#include "../../raster/zune_clip.h"
 
 void OpenGL_FillQuad(WORD x, WORD y, UWORD w, UWORD h)
 {
@@ -74,14 +75,17 @@ void OpenGL_StageFlush(void)
 
 /*
  * A surface on the current target, which the caller has switched to, and
- * its clip: the target, narrowed to the clip region the scissor box uses.
+ * its clip: the target, narrowed to the clip regions.
  */
+static struct ZuneClipSurface clip_surface[2];  /* under the GL lock */
+
 void OpenGL_RasterSurface(struct RenderContext *rctx, struct ZuneRasterSurface *surface,
                           struct ZuneRasterClip *clip)
 {
     struct ZuneStage *st = &g_opengl_priv->stage;
     WORD x0 = g_opengl_priv->origin_x, y0 = g_opengl_priv->origin_y;
     UWORD w = g_opengl_priv->current_width, h = g_opengl_priv->current_height;
+    const struct Region *a, *b;
 
     /* Batched quads came first: they go under */
     OpenGL_BatchFlush(rctx);
@@ -100,15 +104,13 @@ void OpenGL_RasterSurface(struct RenderContext *rctx, struct ZuneRasterSurface *
     clip->y0 = y0;
     clip->x1 = x0 + w - 1;
     clip->y1 = y0 + h - 1;
-    if (rctx->clip_region)
-    {
-        const struct Rectangle *b = &rctx->clip_region->bounds;
-
-        if (b->MinX > clip->x0) clip->x0 = b->MinX;
-        if (b->MinY > clip->y0) clip->y0 = b->MinY;
-        if (b->MaxX < clip->x1) clip->x1 = b->MaxX;
-        if (b->MaxY < clip->y1) clip->y1 = b->MaxY;
-    }
+    OpenGL_ClipRegions(rctx, &a, &b);
+    if ((rctx->shape_clip &&
+         !ZuneClip_Box(clip, rctx->shape_clip->x, rctx->shape_clip->y,
+                       rctx->shape_clip->width, rctx->shape_clip->height)) ||
+        !ZuneClip_Surface(&clip_surface[0], surface, clip, a) ||
+        !ZuneClip_Surface(&clip_surface[1], surface, clip, b))
+        clip->x1 = clip->x0 - 1;    /* nothing to draw */
 }
 
 void OpenGL_CleanupRaster(void)

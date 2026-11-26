@@ -129,6 +129,12 @@ struct RenderContext {
   struct Region *saved_clip_region; /* Previous Layer clip region (restored on clear) */
   BOOL clipping_enabled;      /* Clipping active */
   BOOL clipping_installed;    /* We installed a region on the Layer */
+  struct Layer *installed_layer;      /* ... this one */
+  const struct ZuneRect *shape_clip;  /* A style's clip, during its draw */
+  const struct ZuneBrush *stroke_brush; /* A style's stroke brush, during its draw */
+  struct Layer_Info *clip_li;         /* A layer on clip_board's bitmap while clipped */
+  struct Layer *clip_layer;
+  struct DrawingBoard *clip_board;
 
   /* Text rendering */
   struct TextFont *font;      /* Current font for text operations */
@@ -288,7 +294,7 @@ struct InternalColor ZuneColorToInternal(struct RenderContext *rctx, ULONG color
                                          ULONG pixel_format);
 struct ZunePaint;
 BOOL ZuneResolvePaint(struct RenderContext *rctx, const struct ZuneBrush *brush, WORD x, WORD y,
-                      struct ZunePaint *paint);
+                      UWORD width, UWORD height, struct ZunePaint *paint);
 /* Draws through the rasteriser onto a backend's surface (zunegfx_rasterdraw.c) */
 struct ZuneRasterSurface;
 struct ZuneRasterClip;
@@ -300,7 +306,7 @@ void ZuneRasterDrawShape(struct RenderContext *rctx, const struct ZuneRasterSurf
 void ZuneRasterDrawPolygon(struct RenderContext *rctx, const struct ZuneRasterSurface *surface,
                            const struct ZuneRasterClip *clip, const struct ZunePoint *points,
                            UWORD count, struct ZuneBrush *brush, BOOL antialias);
-void ZuneRasterDrawStroke(const struct ZuneRasterSurface *surface,
+void ZuneRasterDrawStroke(struct RenderContext *rctx, const struct ZuneRasterSurface *surface,
                           const struct ZuneRasterClip *clip, const struct ZunePoint *points,
                           UWORD count, UWORD width, struct InternalColor *color, BOOL antialias);
 BOOL ZuneBrushToInternalColor(struct RenderContext *rctx,

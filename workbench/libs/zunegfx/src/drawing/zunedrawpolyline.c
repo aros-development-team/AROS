@@ -57,7 +57,11 @@ RESULT
   aa = (style->flags & ZUNE_SHAPE_ANTIALIAS) != 0;
   color = ZuneColorToInternal(rctx, style->stroke_color, rctx->pixel_format);
 
+  rctx->shape_clip = style->clip;
+  rctx->stroke_brush = style->stroke;
   ZUNE_BACKEND_CALL(rctx, DrawPolyline, points, count, width, &color, aa);
+  rctx->shape_clip = NULL;
+  rctx->stroke_brush = NULL;
 
   AROS_LIBFUNC_EXIT
 }

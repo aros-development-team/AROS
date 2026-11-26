@@ -607,7 +607,8 @@ BOOL OpenGL_SwitchToTarget(struct RenderContext *rctx)
             OpenGL_BatchFlush(rctx);
             OpenGL_StageFlush();
         }
-        return OpenGL_SetDefaultBlend(OpenGL_SwitchToDrawingBoard(rctx));
+        return OpenGL_SetDefaultBlend(OpenGL_SwitchToDrawingBoard(rctx)) &&
+               (OpenGL_ApplyClip(rctx), TRUE);
     }
 
     {
@@ -624,7 +625,8 @@ BOOL OpenGL_SwitchToTarget(struct RenderContext *rctx)
     }
 
     /* Otherwise it's a Window-based RastPort */
-    return OpenGL_SetDefaultBlend(OpenGL_SwitchToWindow(rctx));
+    return OpenGL_SetDefaultBlend(OpenGL_SwitchToWindow(rctx)) &&
+           (OpenGL_ApplyClip(rctx), TRUE);
 }
 
 /*
@@ -1134,6 +1136,9 @@ LOCKED(c, OpenGLDrawRectangle, (struct RenderContext *c, RECT_ARGS(WORD), UBYTE 
 LOCKED(c, OpenGLDrawCircle, (struct RenderContext *c, WORD x, WORD y, UWORD r, UBYTE bw,
                           struct ZuneBrush *f, struct InternalColor *b, BOOL fill, BOOL aa),
        (c, x, y, r, bw, f, b, fill, aa))
+LOCKED(c, OpenGLDrawEllipse, (struct RenderContext *c, RECT_ARGS(WORD), UBYTE bw,
+                           struct ZuneBrush *f, struct InternalColor *b, BOOL fill, BOOL aa),
+       (c, x, y, w, h, bw, f, b, fill, aa))
 LOCKED_F(c, OpenGLClearRenderContext, (struct RenderContext *c, struct InternalColor *k), (c, k))
 LOCKED(NULL, OpenGLBeginBatch, (struct RenderContext *c), (c))
 LOCKED_F(NULL, OpenGLEndBatch, (struct RenderContext *c), (c))
@@ -1187,6 +1192,7 @@ ZuneBackendOps opengl_backend_ops = {
     .DrawPolyline = LockedOpenGLDrawPolyline,
     .DrawRectangle = LockedOpenGLDrawRectangle,
     .DrawCircle = LockedOpenGLDrawCircle,
+    .DrawOval = LockedOpenGLDrawEllipse,
 
     .ClearRenderContext = LockedOpenGLClearRenderContext,
 

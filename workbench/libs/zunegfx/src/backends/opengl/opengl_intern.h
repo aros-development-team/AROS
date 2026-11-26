@@ -68,6 +68,8 @@ extern PFNGLUNIFORM1FPROC           glUniform1f_ptr;
 extern PFNGLUNIFORM1IPROC           glUniform1i_ptr;
 extern PFNGLUNIFORM2FPROC           glUniform2f_ptr;
 extern PFNGLUNIFORM4FPROC           glUniform4f_ptr;
+extern PFNGLUNIFORM1FVPROC          glUniform1fv_ptr;
+extern PFNGLUNIFORM4FVPROC          glUniform4fv_ptr;
 
 /*****************************************************************************/
 /* FBO Function Pointer Types and Pointers                                   */
@@ -156,38 +158,37 @@ extern GLint g_attrib_texcoord;
 extern GLuint g_rounded_rect_program;
 extern GLuint g_rounded_rect_vs;
 extern GLuint g_rounded_rect_fs;
-extern GLuint g_rounded_rect_textured_program;
-extern GLuint g_rounded_rect_textured_fs;
 
-/* Shader uniform locations - solid color shader */
+/* Shader uniform locations */
 extern GLint g_uniform_rect_size;
 extern GLint g_uniform_rect_radius;
-extern GLint g_uniform_fill_color;
-extern GLint g_uniform_border_color;
+extern GLint g_uniform_ellipse;
 extern GLint g_uniform_border_width;
 extern GLint g_uniform_has_border;
 extern GLint g_uniform_has_fill;
+extern GLint g_uniform_fill_textured;
+extern GLint g_uniform_fill_texture;
+extern GLint g_uniform_paint_geom;
+extern GLint g_uniform_paint_radial;
+extern GLint g_uniform_paint_count;
+extern GLint g_uniform_paint_pos;
+extern GLint g_uniform_paint_col;
 
-/* Shader uniform locations - textured shader */
-extern GLint g_uniform_tex_rect_size;
-extern GLint g_uniform_tex_rect_radius;
-extern GLint g_uniform_tex_fill_texture;
-extern GLint g_uniform_tex_border_color;
-extern GLint g_uniform_tex_border_width;
-extern GLint g_uniform_tex_has_border;
-extern GLint g_uniform_tex_has_fill;
+/* Gradient stops the SDF shader takes per paint */
+#define ZUNE_SDF_STOPS 8
 
 /* Shader source strings */
 extern const GLchar *g_rounded_rect_vs_source;
 extern const GLchar *g_rounded_rect_fs_source;
-extern const GLchar *g_rounded_rect_textured_fs_source;
 
 /* Global backend private data */
 extern OpenGLPrivateData *g_opengl_priv;
 
 /* Pre-init resources */
 extern struct Screen *g_preinit_screen;
-extern struct Window *g_preinit_window;
+extern struct BitMap *g_preinit_bm;
+extern struct Layer_Info *g_preinit_li;
+extern struct Layer *g_preinit_layer;
 
 /* Availability cache */
 extern BOOL g_opengl_available_cached;
@@ -310,6 +311,9 @@ void OpenGLDrawCircle(struct RenderContext *rctx, WORD center_x, WORD center_y,
                       struct ZuneBrush *fill_brush,
                       struct InternalColor *border_color, BOOL filled,
                       BOOL antialias);
+void OpenGLDrawEllipse(struct RenderContext *rctx, WORD x, WORD y, UWORD width, UWORD height,
+                       UBYTE border_width, struct ZuneBrush *fill_brush,
+                       struct InternalColor *border_color, BOOL filled, BOOL antialias);
 void OpenGLClearRenderContext(struct RenderContext *rctx,
                               struct InternalColor *color);
 
@@ -347,6 +351,13 @@ extern GLuint g_text_program;
 
 BOOL OpenGLSetupClipping(struct RenderContext *rctx, struct Region *region);
 void OpenGLClearClipping(struct RenderContext *rctx);
+void OpenGL_ClipRegions(struct RenderContext *rctx, const struct Region **a,
+                        const struct Region **b);
+BOOL OpenGL_ClipIsComplex(struct RenderContext *rctx);
+BOOL OpenGL_ClipContains(struct RenderContext *rctx, WORD x, WORD y);
+void OpenGL_ApplyClip(struct RenderContext *rctx);
+BOOL OpenGL_ClipFirst(struct RenderContext *rctx);
+BOOL OpenGL_ClipNext(void);
 
 /*****************************************************************************/
 /* Rasterised Shapes (opengl_raster.c)                                       */

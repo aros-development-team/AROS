@@ -105,7 +105,7 @@ static inline void canvas_clear(struct Canvas *c, ULONG bg)
 }
 
 static inline void canvas_draw(struct Canvas *c, const struct ZuneRasterShape *shape,
-                        const struct ZuneRasterPaint *fill, const ULONG *border, BOOL aa,
+                        const struct ZuneRasterPaint *fill, const struct ZuneRasterPaint *border, BOOL aa,
                         const struct ZuneRasterClip *clip)
 {
     struct ZuneRasterSurface s = { c, cv_begin, cv_fill_rect, cv_composite_span, NULL };
@@ -134,7 +134,16 @@ static inline ULONG reference(const struct ZuneRasterShape *s, int has_fill, ULO
     if (x < s->x || y < s->y || x >= s->x + s->width || y >= s->y + s->height)
         return bg;
 
-    if (qx > 0.0f && qy > 0.0f)
+    if (s->ellipse)
+    {
+        float ux = px / hw, uy = py / hh, vx = px / (hw * hw), vy = py / (hh * hh);
+        float k0 = sqrtf(ux * ux + uy * uy), k1 = sqrtf(vx * vx + vy * vy);
+
+        dist = k1 > 0.0f ? k0 * (k0 - 1.0f) / k1 : -fminf(hw, hh);
+        if (k1 > 0.0f)
+            w *= (fabsf(vx) + fabsf(vy)) / k1;
+    }
+    else if (qx > 0.0f && qy > 0.0f)
         w *= (qx + qy) / sqrtf(qx * qx + qy * qy);
 #define COVER(d) (aa ? fminf(fmaxf(0.5f - (d) / w, 0.0f), 1.0f) : ((d) < 0.0f ? 1.0f : 0.0f))
     cov = COVER(dist);

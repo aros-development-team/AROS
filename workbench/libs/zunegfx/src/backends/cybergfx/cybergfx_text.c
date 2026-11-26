@@ -24,6 +24,7 @@
 #define DEBUG 0
 #include <aros/debug.h>
 #include "cybergfx_pixel_format.h"
+#include "cybergfx_backend.h"
 
 extern struct GfxBase *GfxBase;
 
@@ -79,8 +80,7 @@ void CybergfxDrawText(struct RenderContext *rctx, WORD x, WORD y,
     }
 
     /* Get target RastPort */
-    rp = rctx->target_board ? rctx->target_board->rastport
-                            : rctx->target_rastport;
+    rp = rctx->target_board ? CybergfxBoardRP(rctx) : rctx->target_rastport;
     if (!rp) {
         return;
     }

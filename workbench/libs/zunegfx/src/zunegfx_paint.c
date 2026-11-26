@@ -32,12 +32,13 @@ static ULONG pen_argb(struct ColorMap *cm, LONG pen)
 }
 
 /*
- * Resolves brush for a shape whose top left is (x, y): gradient and texture
- * coordinates in a brush are relative to that corner. FALSE if the brush
+ * Resolves brush for a shape whose top left is (x, y), width x height:
+ * gradient and texture coordinates in a brush are relative to that corner,
+ * and a ZUNE_BRUSH_SCALE texture is stretched over the size. FALSE if the brush
  * cannot be drawn (no stops, an invalid texture, no colour map for pens).
  */
 BOOL ZuneResolvePaint(struct RenderContext *rctx, const struct ZuneBrush *brush, WORD x, WORD y,
-                      struct ZunePaint *paint)
+                      UWORD width, UWORD height, struct ZunePaint *paint)
 {
     struct InternalColor ic;
 
@@ -108,6 +109,13 @@ BOOL ZuneResolvePaint(struct RenderContext *rctx, const struct ZuneBrush *brush,
             return FALSE;
         paint->wrap_u = plain ? brush->data.texture.wrap_u : brush->data.datatype.wrap_u;
         paint->wrap_v = plain ? brush->data.texture.wrap_v : brush->data.datatype.wrap_v;
+        paint->dw = paint->dh = 0;
+        if ((brush->flags & ZUNE_BRUSH_SCALE) && width && height)
+        {
+            paint->dw = width;
+            paint->dh = height;
+        }
+        paint->tint = plain ? brush->data.texture.tint : 0;
         return TRUE;
     }
 

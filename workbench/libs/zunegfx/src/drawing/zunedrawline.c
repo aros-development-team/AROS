@@ -29,8 +29,8 @@ AROS_LH4(void, ZuneDrawLine,
          struct Library *, ZuneGfxBase, 39, zunegfx)
 
 /*  FUNCTION
-    Draws a line. A line is a pure stroke, so it reads stroke_color,
-    stroke_width and the flags from the style and ignores fill and
+    Draws a line. A line is a pure stroke, so it reads stroke_color or
+    stroke, stroke_width and the flags from the style and ignores fill and
     corner_radius. A stroke_width of 0 is treated as 1.
 
 INPUTS
@@ -64,8 +64,12 @@ SEE ALSO
   aa = (style->flags & ZUNE_SHAPE_ANTIALIAS) != 0;
 
   color = ZuneColorToInternal(rctx, style->stroke_color, rctx->pixel_format);
+  rctx->shape_clip = style->clip;
+  rctx->stroke_brush = style->stroke;
   ZUNE_BACKEND_CALL(rctx, DrawLine, start->x, start->y, end->x, end->y, width,
                     &color, aa);
+  rctx->shape_clip = NULL;
+  rctx->stroke_brush = NULL;
 
   EXIT_FUNCTION("ZuneDrawLine");
 

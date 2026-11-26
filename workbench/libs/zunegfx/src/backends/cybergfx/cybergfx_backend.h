@@ -88,6 +88,9 @@ void CybergfxDrawCircle(struct RenderContext *rctx, WORD center_x, WORD center_y
                         struct ZuneBrush *fill_brush,
                         struct InternalColor *border_color, BOOL filled,
                         BOOL antialias);
+void CybergfxDrawEllipse(struct RenderContext *rctx, WORD x, WORD y, UWORD width, UWORD height,
+                         UBYTE border_width, struct ZuneBrush *fill_brush,
+                         struct InternalColor *border_color, BOOL filled, BOOL antialias);
 
 /* Pixel operations */
 void CybergfxDrawPixel(struct RenderContext *rctx, WORD x, WORD y,
@@ -97,6 +100,8 @@ void CybergfxDrawPixel(struct RenderContext *rctx, WORD x, WORD y,
 BOOL CybergfxSetupClipping(struct RenderContext *rctx, struct Region *region);
 BOOL CybergfxClipPixel(struct RenderContext *rctx, WORD x, WORD y);
 void CybergfxClearClipping(struct RenderContext *rctx);
+/* The target board's RastPort, clipped while a region is set */
+struct RastPort *CybergfxBoardRP(struct RenderContext *rctx);
 BOOL CybergfxClipRectangle(struct RenderContext *rctx, WORD x, WORD y, WORD width,
                            WORD height, WORD *out_x, WORD *out_y,
                            WORD *out_width, WORD *out_height);

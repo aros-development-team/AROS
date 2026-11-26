@@ -50,9 +50,11 @@ RESULT
     return;
   }
 
+  rctx->shape_clip = style->clip;
   ZUNE_BACKEND_CALL(rctx, FillPolygon, points, count,
                     (struct ZuneBrush *)style->fill,
                     (style->flags & ZUNE_SHAPE_ANTIALIAS) != 0);
+  rctx->shape_clip = NULL;
 
   AROS_LIBFUNC_EXIT
 }

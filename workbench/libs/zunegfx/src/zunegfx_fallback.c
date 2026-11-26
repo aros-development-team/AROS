@@ -288,6 +288,44 @@ void ZuneFallback_DrawCircle(struct RenderContext *rctx, WORD center_x,
   fallback_restore_rastport_state(rast, saved_apen, saved_bpen, saved_dm);
 }
 
+void ZuneFallback_DrawOval(struct RenderContext *rctx, WORD x, WORD y,
+                              UWORD width, UWORD height, UBYTE border_width,
+                              struct ZuneBrush *fill_brush,
+                              struct InternalColor *border_color, BOOL filled,
+                              BOOL antialias) {
+  (void)antialias;
+
+  struct RastPort *rast = fallback_get_rastport(rctx);
+  if (!rast || !width || !height)
+    return;
+
+  UWORD saved_apen = 0, saved_bpen = 0;
+  UBYTE saved_dm = 0;
+  fallback_save_rastport_state(rast, &saved_apen, &saved_bpen, &saved_dm);
+
+  /* Rows of the fill, then graphics.library's outline */
+  WORD cx = x + width / 2, cy = y + height / 2;
+  WORD a = (width - 1) / 2, b = (height - 1) / 2;
+  struct InternalColor fill_color;
+
+  if (filled && fill_brush &&
+      ZuneBrushToInternalColor(rctx, fill_brush, &fill_color) &&
+      fallback_set_pen(rctx, rctx ? rctx->colormap : NULL, &fill_color, rast)) {
+    for (WORD row = 0; row < height; ++row) {
+      float py = (row + 0.5f - height * 0.5f) / (height * 0.5f);
+      WORD half = (WORD)(width * 0.5f * sqrtf(1.0f - py * py));
+
+      if (half > 0)
+        RectFill(rast, x + width / 2 - half, y + row, x + width / 2 + half - 1, y + row);
+    }
+  }
+  if (border_width > 0 && border_color &&
+      fallback_set_pen(rctx, rctx ? rctx->colormap : NULL, border_color, rast))
+    DrawEllipse(rast, cx, cy, a, b);
+
+  fallback_restore_rastport_state(rast, saved_apen, saved_bpen, saved_dm);
+}
+
 void ZuneFallback_ClearRenderContext(struct RenderContext *rctx,
                                   struct InternalColor *color) {
   struct RastPort *rast = fallback_get_rastport(rctx);

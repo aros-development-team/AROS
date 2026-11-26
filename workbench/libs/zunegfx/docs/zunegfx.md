@@ -1,40 +1,52 @@
-# zunegfx.library - Modern 2D Rendering Library for AROS
+# zunegfx.library - 2D Rendering Library for AROS
 
-zunegfx.library provides a clean, unified 2D rendering API with support for
-both CyberGraphics (software/CPU) and OpenGL (hardware/GPU) backends. It is
-designed as the rendering foundation for Zune/MUI, but can be used standalone.
+zunegfx.library draws antialiased shapes, gradients, textures and text through
+one API, on a CyberGraphics (CPU) or an OpenGL (GPU) backend. It is meant as
+the rendering foundation for Zune, but can be used on its own.
 
-The library automatically selects the best available backend. When OpenGL
-(mesa3dgl) is available and the target has a Window, it uses GPU-accelerated
-rendering with FBO support. Otherwise it falls back to CyberGraphics.
+Every drawing call takes a RenderContext and a style. The style says how
+(fill, stroke, corner radius, antialiasing, clip), so the API stays a handful
+of entry points instead of one per combination.
 
 ---
 
 ## Concepts
 
-**RenderContext** - The central object. Created from a Window, it holds the
-backend state, current render target, font, clip region, and caches. All
-drawing functions take a RenderContext as their first argument.
+**RenderContext** - The central object, created for a Window. It holds the
+backend, the current target, the font, the clip region and colour caches.
+Its layout is private; use the accessors.
 
-**DrawingBoard** - An off-screen rendering surface (double buffer). Always has
-a BitMap for legacy compatibility. When the OpenGL backend is active, it also
-gets an FBO for GPU-accelerated rendering. Switch between targets with
-`ZuneSetTarget()`.
+**Target** - Where drawing goes: the window (`ZuneSetTarget(rctx, NULL)`) or
+a DrawingBoard (`ZuneSetTarget(rctx, board)`).
 
-**ZuneBrush** - Describes how shapes are filled. Supports solid colors,
-linear/radial gradients, textures, pen colors, and patterns. Use the
-`ZUNE_BRUSH_SOLID()` macro for the common case of a solid ARGB color.
+**DrawingBoard** - An off-screen surface. It always has a BitMap; with the
+OpenGL backend it also has an FBO, and drawing goes to the FBO.
 
-**ZuneTexture** - An image that can be drawn, scaled, tinted, tiled, or used
-as a brush fill. Can be created from pixel data, files (via datatypes), or by
-capturing a DrawingBoard.
+**Presenting** - Drawing is not guaranteed to be visible until presented.
+With OpenGL everything is drawn into a GPU buffer (a board's FBO, or the
+window's canvas) and `ZunePresent()` is the call that puts a rectangle of it
+in the window. With CyberGraphics a window target is drawn straight into, and
+presenting it does nothing; code written for both backends presents anyway.
 
-**Colors** - All colors are 32-bit ARGB. Use the `ZUNE_COLOR_ARGB32(a,r,g,b)`
-macro or the predefined constants (`ZUNE_RED`, `ZUNE_WHITE`, etc.).
+**Styles** - `struct ZuneShapeStyle` for shapes and lines,
+`struct ZuneTextureStyle` for textures, `struct ZuneTextStyle` for text.
+Unset fields are zero and mean "none", so compound literals through
+`ZUNE_STYLE()`, `ZUNE_TEXSTYLE()` and `ZUNE_TEXTSTYLE()` name only what is
+used.
 
-**Coordinates** - Screen-style: Y=0 at the top, increasing downward. All
-coordinates are relative to the current render target (DrawingBoard or Window
-inner area).
+**ZuneBrush** - How a shape is filled: a solid colour, a pen, a linear or
+radial gradient, a texture or a pattern.
+
+**ZuneTexture** - An image that can be drawn scaled, tinted, tiled, with
+rounded corners, or used as a brush.
+
+**Colours** - Always logical `0xAARRGGBB`, whatever the target's pixel
+format. `ZUNE_COLOR_ARGB32(a, r, g, b)`, `ZUNE_COLOR_RGB24(r, g, b)` and
+constants such as `ZUNE_WHITE` build them.
+
+**Coordinates** - Y grows downwards. For a window target they are the
+window's (the border included, as for its RastPort); for a board they are
+the board's.
 
 ---
 
@@ -44,32 +56,30 @@ inner area).
 #include <libraries/zunegfx.h>
 #include <proto/zunegfx.h>
 
-struct Library *ZuneGfxBase;
+struct Library *ZuneGfxBase = OpenLibrary("zunegfx.library", 1);
 struct RenderContext *rctx;
 struct DrawingBoard *board;
+UWORD w = 300, h = 200;
 
-ZuneGfxBase = OpenLibrary("zunegfx.library", 1);
+rctx = ZuneCreateRenderContextForWindow(window, screen->ViewPort.ColorMap,
+                                        BACKEND_BEST_AVAILABLE);
+board = ZuneCreateDrawingBoardForRenderContext(rctx, w, h, 0);
 
-/* Create context bound to a window */
-rctx = ZuneCreateRenderContextForWindow(
-    window, screen->ViewPort.ColorMap, BACKEND_BEST_AVAILABLE);
-
-/* Create off-screen buffer */
-board = ZuneCreateDrawingBoardForRenderContext(rctx, width, height, 0);
-
-/* Draw to the buffer */
 ZuneSetTarget(rctx, board);
 ZuneClearRenderContext(rctx, ZUNE_DARKGRAY);
-ZuneDrawRectangleXYWH(rctx, 10, 10, 100, 80, ZUNE_BRUSH_SOLID(ZUNE_RED));
-ZuneFillCircleAAAt(rctx, 200, 100, 40, ZUNE_BRUSH_SOLID(ZUNE_BLUE));
-ZuneDrawTextAt(rctx, 10, 100, "Hello", 5, ZUNE_WHITE);
+ZuneDrawRect(rctx, ZUNE_RECT_PTR(10, 10, 120, 80),
+             ZUNE_STYLE(.fill = ZUNE_BRUSH_SOLID(ZUNE_RED),
+                        .stroke_color = ZUNE_WHITE, .stroke_width = 2,
+                        .corner_radius = 12, .flags = ZUNE_SHAPE_ANTIALIAS));
+ZuneDrawCircle(rctx, ZUNE_POINT_PTR(200, 100), 40,
+               ZUNE_STYLE(.fill = ZUNE_BRUSH_SOLID(ZUNE_BLUE),
+                          .flags = ZUNE_SHAPE_ANTIALIAS));
+ZuneSetFont(rctx, window->RPort->Font);
+ZuneDrawTextAt(rctx, 10, 120, "Hello", 5, ZUNE_TEXTSTYLE(.color = ZUNE_WHITE));
 
-/* Present to screen */
-ZunePresent(rctx, 0, 0,
-            window->BorderLeft, window->BorderTop,
-            board->width, board->height);
+/* Show the board in the window */
+ZunePresent(rctx, 0, 0, window->BorderLeft, window->BorderTop, w, h);
 
-/* Cleanup */
 ZuneDestroyDrawingBoard(rctx, board);
 ZuneDestroyRenderContext(rctx);
 CloseLibrary(ZuneGfxBase);
@@ -77,741 +87,464 @@ CloseLibrary(ZuneGfxBase);
 
 ---
 
-## RenderContext Management
+## Backends
+
+`BACKEND_BEST_AVAILABLE` picks OpenGL when gl.library and a GPU driver are
+there, CyberGraphics otherwise. `BACKEND_CYBERGFX` and `BACKEND_OPENGL` ask
+for one. The backend is fixed for the RenderContext's lifetime;
+`ZuneGetBackendType()` says which one it got.
+
+**CyberGraphics** - Everything on the CPU. Shapes, lines and polygons are
+rasterised with exact coverage and composited onto the target: directly into
+a locked board, or a band at a time through `ReadPixelArray()` and
+`WritePixelArray()` into a RastPort. Text goes through `Text()`, textures
+through `WritePixelArray()`/`WritePixelArrayAlpha()`.
+
+**OpenGL** - One GL context, shared by every RenderContext, owned by a
+process of the library's own ("zunegfx OpenGL") so it outlives the programs
+that use it. It is created and its shaders compiled when the library opens.
+
+- A window target is drawn into a canvas of the GPU's and `ZunePresent()`
+  copies a rectangle of it into the window's bitmap (`glASwapBuffersRect()`).
+  zunegfx never uses display planes or scan-out: what it presents is in the
+  window's bitmap and readable like any other drawing.
+
+  *Future change:* scan-out for a window that zunegfx alone draws in, so
+  frames go straight to the display without the copy. It needs a GL context
+  of the window's own (switching windows rebuilds the scan-out buffers),
+  nothing drawn by graphics.library in it and no reading back, and
+  `glASwapBuffersRect()` to bring the damage of earlier swaps into the new
+  back buffer (scan-out now flips the whole buffer and ignores the rectangle).
+- A board is drawn into its FBO; `ZunePresent()` copies from there.
+- Solid rectangles are GPU quads. Antialiased rounded rectangles, circles and
+  ellipses go through an SDF shader, which also paints solid and gradient fills and
+  strokes of up to 8 stops; a texture or pattern fill is uploaded as a
+  texture for it. Everything else (lines, polygons, shapes without
+  antialiasing, gradients of more stops) is rasterised on the CPU into a
+  stage that collects the shapes of a frame and is drawn in one upload. Text
+  is drawn from a glyph atlas.
+- When a board's pixels are locked, drawing on it falls back to
+  CyberGraphics.
+
+Both backends cover the same pixels with the same coverage, so a scene looks
+the same on either.
+
+---
+
+## RenderContext and Targets
 
 ### ZuneCreateRenderContextForWindow(window, colormap, backend_type)
 
-Creates a RenderContext bound to a Window. The window is required for
-OpenGL context creation. `backend_type` selects the rendering backend:
+Creates a RenderContext for a window. The window is required: the OpenGL
+backend draws for it, and its RastPort is the default target.
 
-| Constant | Value | Description |
-|---|---|---|
-| `BACKEND_BEST_AVAILABLE` | 0 | Auto-select (OpenGL if available) |
-| `BACKEND_SOFTWARE` | 1 | Software only |
-| `BACKEND_CYBERGFX` | 2 | CyberGraphics (CPU) |
-| `BACKEND_OPENGL` | 3 | OpenGL (GPU) |
+### ZuneCreateRenderContextA(tags) / ZuneCreateRenderContext(tag, ...)
 
-Returns `NULL` on failure.
-
-### ZuneCreateRenderContextA(tags)
-
-Tag-based creation. Available tags:
-
-| Tag | Type | Description |
-|---|---|---|
-| `ZUNE_RenderContext_Window` | `struct Window *` | Required |
-| `ZUNE_RenderContext_ColorMap` | `struct ColorMap *` | Required |
-| `ZUNE_RenderContext_Backend` | `UWORD` | Default: `BEST_AVAILABLE` |
+The same through tags: `ZUNE_RenderContext_Window`,
+`ZUNE_RenderContext_ColorMap`, `ZUNE_RenderContext_Backend`.
 
 ### ZuneDestroyRenderContext(rctx)
 
-Frees the RenderContext and all associated backend resources.
-
-### ZuneClearRenderContext(rctx, color)
-
-Fills the current render target with a solid ARGB color.
-
----
-
-## DrawingBoard Management
-
-### ZuneCreateDrawingBoardForRenderContext(rctx, width, height, flags)
-
-Creates an off-screen DrawingBoard. Always has a BitMap; the OpenGL
-backend adds an FBO for hardware rendering.
-
-| Flag | Description |
-|---|---|
-| `ZUNE_DRAWINGBOARD_HARDWARE` | Prefer hardware acceleration |
-| `ZUNE_DRAWINGBOARD_ALPHA` | Support alpha blending |
-| `ZUNE_DRAWINGBOARD_CACHED` | Cache in video memory |
-| `ZUNE_DRAWINGBOARD_TEMP` | Optimize for short-lived usage |
-| `ZUNE_DRAWINGBOARD_LINEARMEM` | Force linear memory layout |
-
-### ZuneCreateDrawingBoardA(tags)
-
-Tag-based creation. Available tags:
-
-| Tag | Type | Description |
-|---|---|---|
-| `ZUNE_DrawingBoard_RenderContext` | `struct RenderContext *` | Required |
-| `ZUNE_DrawingBoard_Width` | `UWORD` | Required |
-| `ZUNE_DrawingBoard_Height` | `UWORD` | Required |
-| `ZUNE_DrawingBoard_Flags` | `ULONG` | Default: 0 |
+Frees the context. A clip region it installed is removed first.
 
 ### ZuneSetTarget(rctx, board)
 
-Switches the render target. Pass `NULL` for board to render directly to
-the window's RastPort. Pass a DrawingBoard to render off-screen.
+`NULL` targets the window, a board targets the board. Cheap: with OpenGL it
+binds a framebuffer.
 
-For OpenGL, switching between DrawingBoards uses `glBindFramebuffer()`
-which is very fast. Switching to a window uses `glAMakeCurrent()`.
+### ZuneClearRenderContext(rctx, color)
 
-Returns `TRUE` on success.
+Fills the current target with a colour. The clip region applies.
 
-### ZuneDestroyDrawingBoard(rctx, board)
+### ZuneCreateDrawingBoardForRenderContext(rctx, width, height, flags)
 
-Frees the DrawingBoard and its associated resources (bitmap, FBO).
+Creates a board. Flags:
 
-### ZuneClearDrawingBoard(rctx, color)
+- `ZUNE_DRAWINGBOARD_LINEARMEM` - linear memory, so
+  `ZuneLockDrawingBoardPixels()` can work. The bitmap is then not a friend
+  of the window's and pen drawing on it may not match the screen.
+- `ZUNE_DRAWINGBOARD_ALPHA`, `ZUNE_DRAWINGBOARD_HARDWARE` - hints.
 
-Fills the current DrawingBoard with a solid ARGB color.
+`ZuneCreateDrawingBoardA(tags)` takes `ZUNE_DrawingBoard_RenderContext`,
+`_Width`, `_Height` and `_Flags`.
+
+### ZuneDestroyDrawingBoard(rctx, board) / ZuneClearDrawingBoard(rctx, color)
+
+Frees a board / clears the context's target board.
 
 ---
 
-## Drawing - Rectangles
+## Drawing Shapes
 
-All rectangle functions use `struct ZuneRect {WORD x, y; UWORD width, height}`.
-Convenience macros with `XYWH` suffix accept individual coordinates.
-
-### ZuneFillRectangle(rctx, rect, brush) / ZuneDrawRectangleXYWH(rctx, x, y, w, h, brush)
-
-Draws a filled rectangle using the given brush.
-
-**Example - solid color:**
 ```c
-ZuneDrawRectangleXYWH(rctx, 50, 50, 100, 80, ZUNE_BRUSH_SOLID(ZUNE_RED));
-```
-
-**Example - gradient:**
-```c
-struct ZuneGradientStop stops[] = {
-    {0.0f, ZUNE_COLOR_ARGB32(255, 255, 0, 0)},
-    {1.0f, ZUNE_COLOR_ARGB32(255, 0, 0, 255)},
+struct ZuneShapeStyle {
+  const struct ZuneBrush *fill; /* NULL = no fill */
+  ULONG stroke_color;           /* only read when stroke_width > 0 */
+  UWORD stroke_width;           /* 0 = no stroke */
+  UBYTE corner_radius;          /* rectangles only; 0 = square */
+  ULONG flags;                  /* ZUNE_SHAPE_ANTIALIAS */
+  const struct ZuneRect *clip;  /* NULL = the whole shape */
+  const struct ZuneBrush *stroke; /* NULL = stroke_color */
 };
-struct ZuneBrush brush = {
-    .type = ZUNE_BRUSH_TYPE_LINEAR_GRADIENT,
-    .data = {.linear = {
-        .start = ZUNE_POINT_LITERAL(0, 0),
-        .end = ZUNE_POINT_LITERAL(0, 100),
-        .stops = stops, .stop_count = 2
-    }}
-};
-ZuneDrawRectangleXYWH(rctx, 50, 50, 100, 80, &brush);
 ```
 
-### ZuneFillRectangleRounded / ZuneDrawRectangleRoundedXYWH
+The stroke lies inside the shape's edge, at full width, and the fill runs
+under it. A `stroke` brush paints it instead of `stroke_color`, with
+coordinates relative to the shape like the fill's; for lines and polylines,
+relative to the points' bounding box. Without `ZUNE_SHAPE_ANTIALIAS` edges are hard; with it they are
+smoothed over one pixel.
 
-Filled rectangle with rounded corners. The corner radius is clamped
-to half the smallest dimension.
+`clip` draws only the part of the shape inside a rectangle, for that one
+call. It costs nothing extra: the rasteriser simply covers fewer pixels, and
+unlike a clip region it does not touch the window's layer.
 
-### ZuneDrawRectangleOutline / ZuneDrawRectangleOutlineXYWH
+### ZuneDrawRect(rctx, rect, style)
 
-1-pixel outlined rectangle.
+A rectangle, rounded when `corner_radius` is set.
 
-### ZuneDrawRectangleOutlineStyled / ZuneDrawRectangleOutlineStyledXYWH
+### ZuneDrawCircle(rctx, center, radius, style)
 
-Outlined rectangle with custom line width.
+A circle: a square whose corner radius is half its side.
 
-### ZuneDrawRectangleRoundedOutline / ZuneDrawRectangleRoundedOutlineXYWH
+### ZuneDrawEllipse(rctx, rect, style)
 
-1-pixel outlined rounded rectangle.
+The ellipse filling `rect`, which may be any size, odd ones included. Fill,
+stroke and the flags work as for the other shapes; `corner_radius` is not
+read. The edge is placed by the distance `k0 (k0 - 1) / k1` (`k0 = |p / r|`,
+`k1 = |p / r²|`): exact on a circle and close to the true distance near the
+edge, so antialiasing and thin strokes are right, while a thick stroke on a
+very flat ellipse is slightly uneven in width.
 
-### ZuneDrawRectangleRoundedOutlineStyled / ZuneDrawRectangleRoundedOutlineStyledXYWH
+### ZuneDrawLine(rctx, start, end, style) / ZuneDrawLinePoints(rctx, x0, y0, x1, y1, style)
 
-Outlined rounded rectangle with custom line width.
+A line, drawn inclusive like graphics.library's `Draw()`. It reads
+`stroke_color` or `stroke`, `stroke_width` (0 is 1), `clip` and the flags.
 
-### ZuneDrawRectangleRoundedStyled / ZuneDrawRectangleRoundedStyledXYWH
+### ZuneDrawPolyline(rctx, points, count, style)
 
-Combined fill and border in a single call. More efficient than
-separate fill + outline calls.
+Connected segments through `count >= 2` points, stroked like a line.
+
+### ZuneFillPolygon(rctx, points, count, style)
+
+A closed polygon, `count >= 3`, filled with the style's brush by the even-odd
+rule. Points lie on pixel corners. Without a fill nothing is drawn.
+
+### ZuneDrawPixel(rctx, point, color)
+
+One pixel.
+
+### Example: a tab
+
+A tab has its top corners rounded and its bottom open. Draw a rounded
+rectangle `corner_radius` taller than the tab and clip it to the tab:
 
 ```c
-ZuneDrawRectangleRoundedStyledXYWH(rctx, 50, 50, 140, 80, 15, 3,
-                                   ZUNE_BRUSH_SOLID(ZUNE_LIGHTGRAY), ZUNE_RED);
+ZuneDrawRect(rctx, ZUNE_RECT_PTR(x, y, w, h + r),
+             ZUNE_STYLE(.fill = ZUNE_BRUSH_SOLID(face),
+                        .stroke_color = edge, .stroke_width = 1,
+                        .corner_radius = r,
+                        .clip = ZUNE_RECT_PTR(x, y, w, h),
+                        .flags = ZUNE_SHAPE_ANTIALIAS));
 ```
 
----
-
-## Drawing - Rectangles (Antialiased)
-
-### ZuneFillRectangleRoundedAA / ZuneFillRectangleRoundedAAXYWH
-
-Antialiased filled rounded rectangle.
-
-### ZuneFillRectangleRoundedStyledAA / ZuneFillRectangleRoundedStyledAAXYWH
-
-Antialiased filled rounded rectangle with border.
-
-### ZuneDrawRectangleRoundedOutlineAA / ZuneDrawRectangleRoundedOutlineAAXYWH
-
-Antialiased outlined rounded rectangle.
-
-### ZuneDrawRectangleRoundedOutlineStyledAA / ZuneDrawRectangleRoundedOutlineStyledAAXYWH
-
-Antialiased outlined rounded rectangle with custom line width.
+The bottom stroke and corners fall outside the clip; the sides run down to
+the tab's bottom. An inactive tab draws its bottom line separately.
 
 ---
 
-## Drawing - Circles
-
-All circle functions use `struct ZunePoint {WORD x, y}` for the center.
-Convenience macros with `At` suffix accept individual coordinates.
-
-### ZuneFillCircle / ZuneDrawCircleAt
-
-Filled circle.
-
-### ZuneDrawCircleOutline / ZuneDrawCircleOutlineAt
-
-1-pixel circle outline.
-
-### ZuneDrawCircleOutlineStyled / ZuneDrawCircleOutlineStyledAt
-
-Circle outline with custom line width.
-
----
-
-## Drawing - Circles (Antialiased)
-
-### ZuneFillCircleAA / ZuneFillCircleAAAt
-
-Antialiased filled circle.
-
-### ZuneDrawCircleOutlineStyledAA / ZuneDrawCircleOutlineStyledAAAt
-
-Antialiased circle outline with custom line width.
-
-### ZuneFillCircleStyledAA / ZuneFillCircleStyledAAAt
-
-Antialiased filled circle with border.
-
-### ZuneDrawCircleAA / ZuneDrawCircleAAAt
-
-Antialiased circle outline (1-pixel).
-
-### ZuneSetAntialiasingQuality(rctx, quality) / ZuneGetAntialiasingQuality(rctx)
-
-Set/get the AA supersampling quality level for the CyberGfx backend.
-Higher values produce smoother edges at the cost of performance.
-
----
-
-## Drawing - Lines
-
-### ZuneDrawLine / ZuneDrawLinePoints
-
-1-pixel line.
-
-### ZuneDrawPolyline(rctx, points, count, color)
-
-Draws connected line segments through an array of points.
-Draws from `points[0]` to `points[1]` to ... to `points[count-1]`.
-Requires `count >= 2`.
-
-### ZuneFillPolygon(rctx, points, count, brush)
-
-Fills a closed polygon. The polygon is automatically closed (last
-point connects to first). Requires `count >= 3`. Supports all brush
-types (solid, gradient, texture).
+## Brushes
 
 ```c
-/* Filled star */
-struct ZunePoint star[10];
-for (int i = 0; i < 10; i++) {
-    float angle = (float)(i * 36 - 90) * 3.14159f / 180.0f;
-    int r = (i % 2 == 0) ? 50 : 20;
-    star[i].x = cx + (WORD)(r * cosf(angle));
-    star[i].y = cy + (WORD)(r * sinf(angle));
-}
-ZuneFillPolygon(rctx, star, 10, ZUNE_BRUSH_SOLID(ZUNE_YELLOW));
+ZUNE_BRUSH_SOLID(0xFF336699)    /* a colour */
+ZUNE_BRUSH_PEN(pen)             /* a pen of the context's colour map */
+```
+
+Other brushes are filled in as structs:
+
+| Type | Data |
+|------|------|
+| `ZUNE_BRUSH_TYPE_SOLID` | `solid.color` |
+| `ZUNE_BRUSH_TYPE_PEN` | `pen.pen`, `pen.release_pen` |
+| `ZUNE_BRUSH_TYPE_LINEAR_GRADIENT` | `linear.start`, `linear.end`, `linear.stops`, `linear.stop_count` |
+| `ZUNE_BRUSH_TYPE_RADIAL_GRADIENT` | `radial.center`, `radial.radius`, `radial.stops`, `radial.stop_count` |
+| `ZUNE_BRUSH_TYPE_TEXTURE` | `texture.texture`, `texture.source`, `texture.wrap_u`/`wrap_v`, `texture.tint` |
+| `ZUNE_BRUSH_TYPE_DATATYPE` | `datatype.texture`, `datatype.source`, `datatype.wrap_u`/`wrap_v` |
+| `ZUNE_BRUSH_TYPE_PATTERN` | `pattern.fg_pen`, `pattern.bg_pen`, `pattern.pattern` (two rows of 16 bits), `pattern.colormap` |
+
+Gradient and texture coordinates are relative to the shape's top left corner
+(for a polygon, its bounding box). Gradient stops are
+`{ position 0.0-1.0, colour }` in ascending order, sampled at pixel centres.
+
+A texture brush repeats its source rectangle (a zero width or height takes
+the whole texture) as `wrap_u`/`wrap_v` say: `ZUNE_BRUSH_WRAP_CLAMP`,
+`_REPEAT` or `_MIRROR`. With `ZUNE_BRUSH_SCALE` in the brush's `flags` the
+source is stretched over the shape instead. A non-zero `tint` multiplies
+every channel, alpha included. Texture brushes need an ARGB32 texture.
+
+```c
+static const struct ZuneGradientStop stops[] = {
+    { 0.0f, ZUNE_COLOR_RGB24(40, 40, 60) }, { 1.0f, ZUNE_COLOR_RGB24(90, 90, 120) } };
+struct ZuneBrush grad = { ZUNE_BRUSH_TYPE_LINEAR_GRADIENT };
+
+grad.data.linear.start = ZUNE_POINT_LITERAL(0, 0);
+grad.data.linear.end = ZUNE_POINT_LITERAL(0, 40);
+grad.data.linear.stops = stops;
+grad.data.linear.stop_count = 2;
+ZuneDrawRect(rctx, ZUNE_RECT_PTR(10, 10, 200, 40),
+             ZUNE_STYLE(.fill = &grad, .corner_radius = 6, .flags = ZUNE_SHAPE_ANTIALIAS));
+
+/* The same gradient on the edge, reversed by swapping start and end */
+grad.data.linear.start = ZUNE_POINT_LITERAL(0, 40);
+grad.data.linear.end = ZUNE_POINT_LITERAL(0, 0);
+ZuneDrawRect(rctx, ZUNE_RECT_PTR(10, 60, 200, 40),
+             ZUNE_STYLE(.stroke = &grad, .stroke_width = 2, .corner_radius = 6,
+                        .flags = ZUNE_SHAPE_ANTIALIAS));
 ```
 
 ---
 
-## Drawing - Pixels
-
-### ZuneDrawPixel / ZuneDrawPixelAt
-
-Draws a single pixel. Uses the rendering backend (OpenGL or CyberGfx).
-
-### ZuneGetPixel / GetPixelAt
-
-Reads a pixel from the current render target. Returns ARGB32.
-
-### ZuneSetPixel / SetPixelAt
-
-Sets a pixel on the current render target. For DrawingBoards, this
-writes to the underlying bitmap directly.
-
----
-
-## Text Rendering
+## Text
 
 ### ZuneSetFont(rctx, font)
 
-Sets the current font for text operations. Accepts any `TextFont*`
-including TrueType fonts loaded via `OpenDiskFont()`. The font is
-stored on the RenderContext.
+Sets the font for the calls below; any `TextFont`, including one from
+`OpenDiskFont()`.
 
-```c
-ZuneSetFont(rctx, window->RPort->Font);
-```
+### ZuneDrawText(rctx, position, string, count, style) / ZuneDrawTextAt(rctx, x, y, string, count, style)
 
-### ZuneTextLength(rctx, string, count)
+Draws text. `position` is the top left of the line; the baseline is added.
+`ZuneTextStyle` has the glyph `color` and an optional `background` (0 is
+none).
 
-Measures the pixel width of `count` characters from `string` using
-the current font. Returns the width in pixels.
+### ZuneTextLength(rctx, string, count) / ZuneTextFit(rctx, string, count, max_width)
 
-### ZuneTextFit(rctx, string, count, maxWidth)
-
-Returns how many characters from `string` fit within `maxWidth`
-pixels using the current font.
-
-### ZuneDrawText / ZuneDrawTextAt
-
-Draws text at the given position with transparent background (JAM1).
-`position.y` is the TOP of the text line (not baseline); the library
-adds `tf_Baseline` internally.
-
-```c
-ZuneDrawTextAt(rctx, 20, 50, "Hello, AROS!", 12, ZUNE_WHITE);
-```
-
-### ZuneCreateTexture(rctx, width, height, depth, format, flags)
-
-Creates an empty texture.
-
-**Formats:**
-
-| Constant | Value | Description |
-|---|---|---|
-| `ZUNE_TEXTURE_FORMAT_ARGB32` | 0 | 32-bit ARGB |
-| `ZUNE_TEXTURE_FORMAT_RGB24` | 1 | 24-bit RGB |
-| `ZUNE_TEXTURE_FORMAT_L8` | 4 | 8-bit luminance |
-| `ZUNE_TEXTURE_FORMAT_A8` | 5 | 8-bit alpha |
-
-**Flags:**
-
-| Flag | Description |
-|---|---|
-| `ZUNE_TEXTURE_HARDWARE` | Prefer GPU storage |
-| `ZUNE_TEXTURE_MIPMAPS` | Generate mipmaps |
-| `ZUNE_TEXTURE_FILTERING` | Enable bilinear filtering |
-| `ZUNE_TEXTURE_WRAPPING` | Enable texture wrapping (for tiling) |
-| `ZUNE_TEXTURE_DYNAMIC` | Frequently updated |
-| `ZUNE_TEXTURE_ALPHA` | Has alpha channel |
-| `ZUNE_TEXTURE_OPAQUE` | All pixels fully opaque (optimization) |
-
-### ZuneCreateTextureFromData(rctx, data, width, height, depth, format, pitch, flags)
-
-Creates a texture from existing pixel data. The data is copied.
-
-```c
-ULONG pixels[64 * 64];
-/* ... fill pixels ... */
-tex = ZuneCreateTextureFromData(rctx, pixels, 64, 64, 32,
-          ZUNE_TEXTURE_FORMAT_ARGB32, 64 * 4, ZUNE_TEXTURE_HARDWARE);
-```
-
-### ZuneCreateTextureFromFile(rctx, filename, screen, flags)
-
-Loads a texture from an image file using datatypes. Supports any format
-that has a datatype handler installed (PNG, JPEG, BMP, IFF ILBM, etc.).
-
-```c
-tex = ZuneCreateTextureFromFile(rctx, "PROGDIR:background.png",
-          window->WScreen, ZUNE_TEXTURE_HARDWARE);
-```
-
-### ZuneCreateTextureFromDrawingBoard(rctx, flags)
-
-Captures the current DrawingBoard into a texture.
-
-### ZuneCreateTextureFromDatatype(rctx, dt_object, flags)
-
-Creates a texture from a pre-opened DataType object.
-
-### ZuneCreateTextureA(tags)
-
-Unified tag-based creation. Available tags:
-
-| Tag | Type | Description |
-|---|---|---|
-| `ZUNE_Texture_RenderContext` | `struct RenderContext *` | Optional |
-| `ZUNE_Texture_Width` | `UWORD` | Required (unless using a source) |
-| `ZUNE_Texture_Height` | `UWORD` | Required (unless using a source) |
-| `ZUNE_Texture_Depth` | `UBYTE` | Default: 32 |
-| `ZUNE_Texture_Format` | `ULONG` | Default: ARGB32 |
-| `ZUNE_Texture_Flags` | `ULONG` | |
-| `ZUNE_Texture_Data` | `APTR` | Pixel data |
-| `ZUNE_Texture_Pitch` | `ULONG` | Required if Data is set |
-| `ZUNE_Texture_SourceDrawingBoard` | `BOOL` | Use rctx's target_board |
-| `ZUNE_Texture_SourceDatatype` | `APTR` | DataType object |
-| `ZUNE_Texture_SourceFile` | `CONST_STRPTR` | Image file path |
-| `ZUNE_Texture_Screen` | `struct Screen *` | For file loading |
-
-### ZuneDestroyTexture(rctx, texture)
-
-Frees a texture and its resources.
-
-### ZuneIsTextureValid(texture)
-
-Returns `TRUE` if the texture is valid and ready for use.
+The width of a string in pixels / how many characters fit in a width.
 
 ---
 
-## Texture Data Operations
+## Textures
 
-### ZuneUpdateTextureData(rctx, texture, data, rect)
+### Creating
 
-Updates a rectangular region of the texture with new pixel data.
+```c
+ZuneCreateTexture(rctx, width, height, depth, format, flags)
+ZuneCreateTextureFromData(rctx, data, width, height, depth, format, pitch, flags)
+ZuneCreateTextureFromFile(rctx, filename, flags)          /* through datatypes */
+ZuneCreateTextureFromDatatype(rctx, dt_object, flags)
+ZuneCreateTextureFromDrawingBoard(rctx, flags)            /* the context's target board */
+ZuneCreateTextureTagList(tags) / ZuneCreateTextureTags(tag, ...)
+```
 
-### ZuneLockTexturePixels(rctx, texture, pitch)
+Formats are `ZUNE_TEXTURE_FORMAT_ARGB32` (bytes A, R, G, B), `_RGB24`,
+`_RGB16`, `_ARGB16`, `_L8` and `_A8`; ARGB32 is the one every path takes.
+Flags: `ZUNE_TEXTURE_ALPHA` (the alpha channel means something),
+`ZUNE_TEXTURE_OPAQUE` (every pixel is opaque, so blending can be skipped).
 
-Locks the texture for direct pixel access. Returns a pointer to the
-pixel data and sets `*pitch` to the bytes per row. Call
-`ZuneUnlockTexturePixels()` when done.
+The tags are `ZUNE_Texture_RenderContext`, `_Width`, `_Height`, `_Depth`,
+`_Format`, `_Flags`, `_Data`, `_Pitch`, `_SourceDrawingBoard`,
+`_SourceDatatype` and `_SourceFile`.
 
-### ZuneUnlockTexturePixels(rctx, texture)
+### Lifetime
 
-Unlocks previously locked texture pixels.
+`ZuneDestroyTexture(rctx, texture)` drops a reference and frees the texture
+with the last one; `ZuneRetainTexture(texture)` adds one.
+`ZuneIsTextureValid(texture)` checks a pointer.
 
-### ZuneGetTexturePixel(rctx, texture, point)
+### Pixels
 
-Reads a single pixel from a texture. Returns ARGB32.
+```c
+ZuneUpdateTextureData(rctx, texture, data, rect)   /* rect inside the texture */
+ZuneLockTexturePixels(rctx, texture, &pitch) / ZuneUnlockTexturePixels(rctx, texture)
+ZuneGetTexturePixel(rctx, texture, point) / ZuneSetTexturePixel(rctx, texture, point, color)
+ZuneGetTextureSize(texture, &w, &h) / ZuneGetTextureFlags(texture)
+```
 
-### ZuneSetTexturePixel(rctx, texture, point, color)
+### ZuneDrawTextureStyled(rctx, texture, dest, style)
 
-Writes a single pixel to a texture.
+```c
+struct ZuneTextureStyle {
+  const struct ZuneRect *source; /* NULL = whole texture */
+  ULONG tint;                    /* 0 = untinted */
+  ULONG flags;                   /* ZUNE_TEXTURE_TILE, ZUNE_TEXTURE_ANTIALIAS */
+  UBYTE corner_radius;           /* 0 = square */
+  const struct ZuneRect *clip;   /* NULL = the whole texture */
+};
+```
 
----
+- The source rectangle is scaled to `dest`; a `dest` with zero width or
+  height takes the source's size. Each pixel takes the texel under its
+  centre.
+- `tint` multiplies every channel, alpha included: `0xFFB0B0B0` darkens,
+  `0x80FFFFFF` makes it half transparent.
+- `ZUNE_TEXTURE_TILE` repeats the source over `dest` instead of scaling it.
+- `corner_radius` rounds the corners, `ZUNE_TEXTURE_ANTIALIAS` smooths them,
+  and `clip` draws only the part inside a rectangle, as for shapes. These
+  three need an ARGB32 texture; other formats are drawn square and
+  unclipped.
 
-## Texture Rendering
+A NULL style draws the whole texture at `dest` unchanged.
 
-### ZuneDrawTexture(rctx, texture, position)
+```c
+/* A cover: scaled to the card, corners rounded, darkened */
+ZuneDrawTextureStyled(rctx, cover, &card,
+                      ZUNE_TEXSTYLE(.tint = 0xFFB0B0B0, .corner_radius = 8,
+                                    .flags = ZUNE_TEXTURE_ANTIALIAS));
+```
 
-Draws a texture at its original size at the given position.
-
-### ZuneDrawTextureScaled(rctx, texture, dest_rect)
-
-Draws a texture scaled to fit the destination rectangle.
-
-### ZuneDrawTextureRegion(rctx, texture, src_rect, dest_rect)
-
-Draws a sub-region of a texture scaled to the destination rectangle.
-
-### ZuneDrawTextureTinted(rctx, texture, position, tint_color)
-
-Draws a texture with a color tint applied.
-
-### ZuneDrawTextureScaledTinted(rctx, texture, dest_rect, tint_color)
-
-Draws a scaled texture with a color tint.
-
-### ZuneDrawTextureRegionTinted(rctx, texture, src_rect, dest_rect, tint_color)
-
-Draws a sub-region of a texture with a color tint.
-
-### ZuneDrawTextureTiled(rctx, texture, dest_rect)
-
-Tiles (repeats) a texture to fill the destination rectangle.
+On OpenGL a rounded, antialiased texture is sampled on the CPU and uploaded
+for each call: fine for a few per frame, not for hundreds.
 
 ---
 
 ## Clipping
 
+There are two ways to clip, and they combine:
+
+- **A style's `clip`** - one rectangle, for one call. Free; use it for parts
+  of shapes (tabs, segmented buttons).
+- **A clip region** - any `struct Region`, until cleared. For the window
+  target it also clips what graphics.library draws in the window.
+
+The window's own layer clip region (the one Zune installs while it draws a
+scrolled group) is always honoured as well.
+
 ### ZuneSetClipRegion(rctx, region)
 
-Installs a clipping region on the RenderContext. All subsequent drawing
-operations are clipped to this region.
+Clips drawing to a copy of `region`, in target coordinates. Setting a new
+region replaces the old one.
 
-The region is copied internally. The caller retains ownership and must
-dispose it after this call.
+- **CyberGraphics, window**: the region is installed on the window's layer,
+  inside the region that was already there, and graphics.library clips
+  exactly. Installing a layer region rebuilds the layer's clip rectangles;
+  on a smart refresh window it also copies the window's pixels outside the
+  region to backing store and back. Prefer a style `clip` where one
+  rectangle is enough.
+- **CyberGraphics, board**: the board gets a layer of its own while it is
+  clipped, so text and textures are clipped exactly too.
+- **OpenGL**: the scissor holds the region's bounds. A region of more than
+  one rectangle is clipped exactly: shapes through the rasteriser, text,
+  textures and clears once per rectangle.
 
-**Implementation details:**
-
-| Target | Mechanism |
-|---|---|
-| CyberGfx / RastPort | `InstallClipRegion()` on the Layer |
-| OpenGL | `glScissor()` with the region's bounding box |
-| CyberGfx / DrawingBoard | No clipping (no-op) |
-
-Returns `TRUE` on success.
+An empty region draws nothing.
 
 ### ZuneClearClipRegion(rctx)
 
-Removes the active clipping region. All subsequent drawing operations
-are unclipped. Restores the previous Layer clip region if one was saved.
+Removes the region and puts back whatever the layer had.
 
-### ZuneCreateCircleRegion(center, radius) / ZuneCreateCircleRegionAt(cx, cy, radius)
+### ZuneCombineRegions(rctx, region)
 
-Creates a Region approximating a circle, built from horizontal scanline
-rectangles. The caller must `DisposeRegion()` when done.
+ORs `region` into the context's clip region, or sets it if there is none.
 
-### ZuneCreateRoundedRectRegion(rect, corner_radius) / ZuneCreateRoundedRectRegionRect(x, y, w, h, radius)
+### ZuneCreateCircleRegion(center, radius) / ZuneCreateRoundedRectRegion(rect, corner_radius)
 
-Creates a Region for a rounded rectangle. Pass `corner_radius=0` for a
-plain rectangle. The caller must `DisposeRegion()` when done.
-
-### ZuneCombineRegions(r1, r2, operation)
-
-Combines two regions using a boolean operation. Returns a new Region.
-
-**Example - clip to a circle:**
-```c
-struct Region *circle = ZuneCreateCircleRegionAt(120, 120, 60);
-ZuneSetClipRegion(rctx, circle);
-/* ... draw ... */
-ZuneClearClipRegion(rctx);
-DisposeRegion(circle);
-```
-
-**Example - combine circle and rectangle:**
-```c
-struct Region *circle = ZuneCreateCircleRegionAt(100, 100, 50);
-struct Region *rect = ZuneCreateRoundedRectRegionRect(80, 80, 120, 60, 0);
-OrRegionRegion(rect, circle); /* Merge rect into circle */
-ZuneSetClipRegion(rctx, circle);
-/* ... draw ... */
-ZuneClearClipRegion(rctx);
-DisposeRegion(circle);
-DisposeRegion(rect);
-```
+Regions for the shapes, for `ZuneSetClipRegion()`. Free them with
+`DisposeRegion()`. Their edges are whole pixels; for smooth edges draw the
+shape itself.
 
 ---
 
-## Blitting and Presentation
+## Presenting and Synchronising
 
 ### ZunePresent(rctx, src_x, src_y, dst_x, dst_y, width, height)
 
-Presents DrawingBoard content to the window. This is the primary
-function for double-buffered rendering. Automatically syncs the
-OpenGL FBO to bitmap before blitting.
+Puts a rectangle of what was drawn into the window, at `dst` in window
+coordinates.
+
+- Board target: `src` is in the board.
+- Window target: `src` is in the window, as drawn; with OpenGL this copies
+  that part of the canvas, with CyberGraphics it does nothing.
+
+Present only the rectangles that changed: the cost follows their area.
+
+### ZuneSync(rctx) / ZuneReload(rctx)
+
+For mixing zunegfx with graphics.library or direct bitmap drawing on a
+board. `ZuneSync()` copies what OpenGL drew into the board's bitmap;
+`ZuneReload()` copies the bitmap back into the FBO. Both do nothing with
+CyberGraphics. A sync reads the GPU's memory and costs milliseconds, so
+group bitmap drawing between one sync and one reload:
 
 ```c
-ZunePresent(rctx, 0, 0,
-            window->BorderLeft, window->BorderTop,
-            board->width, board->height);
+ZuneDrawRect(rctx, ...);                         /* into the FBO */
+ZuneSync(rctx);
+RectFill(ZuneGetBoardRastPort(board), ...);      /* the bitmap */
+ZuneReload(rctx);
+ZuneDrawRect(rctx, ...);                         /* sees both */
 ```
 
 ### ZuneBlit(src_rctx, dst_rctx, src_x, src_y, dst_x, dst_y, width, height)
 
-General-purpose blit between RenderContexts. Handles all combinations:
-DrawingBoard to DrawingBoard, DrawingBoard to screen, etc.
-
-When both source and destination are FBO-backed DrawingBoards, this
-uses a zero-copy GPU path.
+Copies between the two contexts' current targets: board to board (on the
+GPU when both have FBOs), board to window, window to board or window to
+window.
 
 ### ZuneCapture(rctx, src_rp, src_x, src_y, dst_x, dst_y, width, height)
 
-Captures pixels from a RastPort into the current DrawingBoard.
-Used to read background content for proper alpha blending.
-
----
-
-## Synchronization
-
-When using the OpenGL backend, the DrawingBoard has both a BitMap and an
-FBO. These must be synchronized when mixing ZuneGfx and legacy drawing.
-
-### ZuneSync(rctx)
-
-Copies the FBO contents to the DrawingBoard's BitMap. Call this after
-ZuneGfx drawing and before direct bitmap operations (`BltBitMapRastPort`,
-`FillPixelArray`, etc.). No-op for CyberGfx backend.
-
-### ZuneReload(rctx)
-
-Copies the BitMap contents back to the FBO. Call this after direct
-bitmap operations and before resuming ZuneGfx drawing. This is the
-inverse of `ZuneSync()`. No-op for CyberGfx backend.
-
-```c
-/* ZuneGfx drawing */
-ZuneFillRectangleRoundedAAXYWH(rctx, 50, 30, 100, 80, 15,
-                               ZUNE_BRUSH_SOLID(ZUNE_RED));
-
-/* Switch to legacy drawing */
-ZuneSync(rctx);
-FillPixelArray(board->rastport, 200, 40, 100, 60, 0xFFFFFF00);
-
-/* Switch back to ZuneGfx drawing */
-ZuneReload(rctx);
-ZuneFillRectangleRoundedAAXYWH(rctx, 350, 30, 100, 80, 15,
-                               ZUNE_BRUSH_SOLID(ZUNE_CYAN));
-```
+Copies pixels from any RastPort into the context's target board, e.g. a
+window's background to draw translucent shapes over.
 
 ---
 
 ## Batching
 
-### ZuneBeginBatch(rctx)
-
-Begins batching mode. Drawing commands are deferred and the
-framebuffer is not flushed until `ZuneEndBatch()` or `ZuneFlushBatch()`.
-Reduces overhead from frequent buffer swaps.
-
-### ZuneEndBatch(rctx)
-
-Ends batching mode and flushes all pending operations.
-
-### ZuneFlushBatch(rctx)
-
-Flushes pending operations without ending batch mode. Useful for
-mid-batch synchronization points.
-
-### ZuneIsBatchingEnabled(rctx)
-
-Returns `TRUE` if batching is currently active.
-
-### ZuneGetBatchCount(rctx)
-
-Returns the number of batched operations pending.
+`ZuneBeginBatch(rctx)` lets the backend hold geometry back and submit it
+together; `ZuneFlushBatch(rctx)` submits it, `ZuneEndBatch(rctx)` submits it
+and ends the batch. With OpenGL solid rectangles and pixels are collected
+into one draw. `ZuneIsBatchingEnabled()` says whether a batch is open;
+`ZuneGetBatchCount()` is always 0, since the library itself holds nothing.
 
 ---
 
 ## Direct Pixel Access
 
-### ZuneLockDrawingBoardPixels(rctx, pitch)
+### ZuneLockDrawingBoardPixels(rctx, &pitch) / ZuneUnlockDrawingBoardPixels(rctx)
 
-Locks the current DrawingBoard for direct pixel access. Returns a
-pointer to the pixel buffer and sets `*pitch` to bytes per row.
-Returns `NULL` if locking fails.
+Locks the target board's bitmap and returns its memory: 32 bits a pixel in
+the bitmap's own component order, `pitch` bytes a row. Create the board with
+`ZUNE_DRAWINGBOARD_LINEARMEM` for this to work everywhere. While locked,
+drawing on the board goes into that memory on the CPU (with OpenGL too).
 
-While locked, you can still call ZuneGfx drawing functions -- they
-will operate on the locked buffer.
+### ZuneGetPixel(rctx, point) / ZuneSetPixel(rctx, point, color)
 
-### ZuneUnlockDrawingBoardPixels(rctx)
-
-Unlocks the DrawingBoard after direct pixel access.
+Read and write one pixel of a locked board as ARGB. Not bounds checked.
 
 ---
 
-## Color Utilities
+## Accessors
 
-### ZuneRGBToColor(r, g, b)
-
-Creates an opaque ARGB32 color from R, G, B components (0-255).
-
-### ZuneARGBToColor(a, r, g, b)
-
-Creates an ARGB32 color from A, R, G, B components (0-255).
-
-### ZuneBlendColors(color1, color2, alpha)
-
-Blends two ARGB32 colors. `alpha=0` returns color1, `alpha=255` returns
-color2. Values in between produce a linear interpolation.
-
----
-
-## Color Macros
-
-| Macro | Description |
-|---|---|
-| `ZUNE_COLOR_ARGB32(a, r, g, b)` | Build ARGB32 from components |
-| `ZUNE_COLOR_RGB24(r, g, b)` | Build opaque ARGB32 |
-| `ZUNE_COLOR_TRANSPARENT` | Fully transparent black |
-| `ZUNE_GET_ALPHA(c)` | Extract alpha component |
-| `ZUNE_GET_RED(c)` | Extract red component |
-| `ZUNE_GET_GREEN(c)` | Extract green component |
-| `ZUNE_GET_BLUE(c)` | Extract blue component |
-
-**Predefined colors:**
-`ZUNE_BLACK`, `ZUNE_WHITE`, `ZUNE_RED`, `ZUNE_GREEN`, `ZUNE_BLUE`,
-`ZUNE_YELLOW`, `ZUNE_MAGENTA`, `ZUNE_CYAN`, `ZUNE_GRAY`,
-`ZUNE_LIGHTGRAY`, `ZUNE_DARKGRAY`
-
----
-
-## Brush System
-
-`struct ZuneBrush` describes fill styles for shapes. The `type` field selects
-the fill mode, and the `data` union holds type-specific parameters.
-
-### Brush Types
-
-**`ZUNE_BRUSH_TYPE_SOLID`** - Solid color fill.
-- `data.solid.color` = ARGB32 color value.
-- Use the `ZUNE_BRUSH_SOLID(color)` macro for inline usage.
-
-**`ZUNE_BRUSH_TYPE_LINEAR_GRADIENT`** - Linear gradient between two points with multiple color stops.
-- `data.linear.start`, `.end` = gradient axis endpoints (ZunePoint).
-- `data.linear.stops` = array of `ZuneGradientStop`.
-- `data.linear.stop_count` = number of stops.
-
-**`ZUNE_BRUSH_TYPE_RADIAL_GRADIENT`** - Radial gradient from a center point.
-- `data.radial.center` = center point.
-- `data.radial.radius` = gradient radius.
-- `data.radial.stops` = array of `ZuneGradientStop`.
-- `data.radial.stop_count` = number of stops.
-
-**`ZUNE_BRUSH_TYPE_TEXTURE`** - Texture fill with wrapping and filtering options.
-- `data.texture.texture` = ZuneTexture pointer.
-- `data.texture.source` = source rectangle within the texture.
-- `data.texture.wrap_u`, `.wrap_v` = `ZUNE_BRUSH_WRAP_CLAMP` / `REPEAT` / `MIRROR`.
-- `data.texture.filter` = `ZUNE_BRUSH_FILTER_NEAREST` / `LINEAR`.
-
-**`ZUNE_BRUSH_TYPE_PEN`** - Amiga pen-based color (for legacy Zune compatibility).
-- `data.pen.pen` = pen index.
-- Use the `ZUNE_BRUSH_PEN(pen)` macro.
-
-**`ZUNE_BRUSH_TYPE_PATTERN`** - 2-row 16-bit pattern with foreground/background pens.
-- `data.pattern.fg_pen`, `.bg_pen` = pen indices.
-- `data.pattern.pattern` = pointer to 2 UWORD pattern rows.
-- `data.pattern.colormap` = ColorMap for pen-to-RGB conversion.
-
-**`ZUNE_BRUSH_TYPE_DATATYPE`** - DataTypes-backed texture fill.
-- `data.datatype.texture` = ZuneTexture created from datatype.
-
-### Convenience Macros
-
-| Macro | Description |
-|---|---|
-| `ZUNE_BRUSH_SOLID(color)` | Pointer to a solid brush (for function args) |
-| `ZUNE_BRUSH_PEN(pen)` | Pointer to a pen brush |
-| `ZUNE_BRUSH_LITERAL_SOLID(c)` | Solid brush as a value (for assignment) |
-| `ZUNE_BRUSH_LITERAL_PEN(p)` | Pen brush as a value |
-
-### Gradient Stop
+The objects are opaque; these reach what is useful outside:
 
 ```c
-struct ZuneGradientStop {
-    float position;  /* 0.0 to 1.0 */
-    ULONG color;     /* ARGB32 */
-};
+ZuneGetBoardRastPort(board), ZuneGetBoardBitMap(board), ZuneGetBoardSize(board, &w, &h)
+ZuneGetTargetRastPort(rctx), ZuneGetTargetBoard(rctx), ZuneGetBackendType(rctx)
+ZuneGetTextureSize(texture, &w, &h), ZuneGetTextureFlags(texture)
 ```
 
 ---
 
-## OpenGL Context Sharing
-
-### ZuneGetMasterGLContext()
-
-Returns the master GL context for sharing with other components
-(e.g., a compositor). Other components can pass this context as
-`GLA_ShareContext` when creating their own GL contexts to share
-textures and other resources.
-
-Returns `NULL` if no master context has been created yet.
-
----
-
-## Cache Utilities
+## Miscellaneous
 
 ### ZuneInitPenCache(rctx, pens, count)
 
-Initializes a pen cache with pre-allocated pens for optimized
-pen-to-color lookups.
+Caches the colours of frequently used pens up front, for pen brushes.
 
----
+### ZuneGetMasterGLContext()
 
-## Backend Selection
+The OpenGL backend's GL context, for creating a context that shares its
+textures (`GLA_ShareContext`). NULL without OpenGL.
 
-The library supports multiple rendering backends:
+### Colour macros
 
-**CyberGraphics (`BACKEND_CYBERGFX`)** - CPU-based rendering using CyberGraphics
-functions (`FillPixelArray`, `WritePixelArray`, etc.) and direct pixel buffer
-access. Works on all CyberGraphics-capable screens. For antialiased operations,
-uses supersampling on locked pixel buffers.
+```c
+ZUNE_COLOR_ARGB32(a, r, g, b)   ZUNE_COLOR_RGB24(r, g, b)   ZUNE_COLOR_TRANSPARENT
+ZUNE_GET_ALPHA(c)  ZUNE_GET_RED(c)  ZUNE_GET_GREEN(c)  ZUNE_GET_BLUE(c)
+ZUNE_BLACK  ZUNE_WHITE  ZUNE_RED  ZUNE_GREEN  ZUNE_BLUE  ZUNE_YELLOW
+ZUNE_MAGENTA  ZUNE_CYAN  ZUNE_GRAY  ZUNE_LIGHTGRAY  ZUNE_DARKGRAY
+```
 
-**OpenGL (`BACKEND_OPENGL`)** - GPU-accelerated rendering using AROS mesa3dgl.
-Requires a Window for GL context creation. Uses FBOs for off-screen
-DrawingBoards and GLSL shaders for antialiased rounded rectangles. Falls back
-to CyberGraphics for operations that cannot be GPU-accelerated.
+### Geometry macros
 
-**`BACKEND_BEST_AVAILABLE`** - Automatically selects OpenGL if gl.library is
-available and the target has a Window, otherwise CyberGraphics.
-
-The backend is selected at RenderContext creation time and remains fixed
-for the lifetime of that RenderContext.
+```c
+ZUNE_RECT_PTR(x, y, w, h)    ZUNE_RECT_LITERAL(x, y, w, h)
+ZUNE_POINT_PTR(x, y)         ZUNE_POINT_LITERAL(x, y)
+```

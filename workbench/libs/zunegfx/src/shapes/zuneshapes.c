@@ -4,8 +4,8 @@
     ZuneGfx Library - Unified shape and texture drawing
 
     The backend already takes fill, border, corner radius and antialiasing in
-    one call per geometry, so these three entry points are all the public
-    surface shape drawing needs.
+    one call per geometry, so these entry points are all the public surface
+    shape drawing needs.
 */
 
 #include <aros/libcall.h>
@@ -49,10 +49,14 @@ AROS_LH3(void, ZuneDrawRect,
     if (!fill && !border_ptr)
         return;
 
+    rctx->shape_clip = style->clip;
+    rctx->stroke_brush = style->stroke;
     ZUNE_BACKEND_CALL(rctx, DrawRectangle, rect->x, rect->y, rect->width,
                       rect->height, (UBYTE)style->stroke_width,
                       style->corner_radius, fill, border_ptr,
                       fill != NULL, aa);
+    rctx->shape_clip = NULL;
+    rctx->stroke_brush = NULL;
 
     AROS_LIBFUNC_EXIT
 }
@@ -86,9 +90,48 @@ AROS_LH4(void, ZuneDrawCircle,
     if (!fill && !border_ptr)
         return;
 
+    rctx->shape_clip = style->clip;
+    rctx->stroke_brush = style->stroke;
     ZUNE_BACKEND_CALL(rctx, DrawCircle, center->x, center->y, radius,
                       (UBYTE)style->stroke_width, fill, border_ptr,
                       fill != NULL, aa);
+    rctx->shape_clip = NULL;
+    rctx->stroke_brush = NULL;
+
+    AROS_LIBFUNC_EXIT
+}
+
+AROS_LH3(void, ZuneDrawEllipse,
+         AROS_LHA(struct RenderContext *, rctx, A0),
+         AROS_LHA(const struct ZuneRect *, rect, A1),
+         AROS_LHA(const struct ZuneShapeStyle *, style, A2),
+         struct Library *, ZuneGfxBase, 133, zunegfx)
+{
+    AROS_LIBFUNC_INIT
+
+    struct InternalColor border;
+    struct InternalColor *border_ptr = NULL;
+    struct ZuneBrush *fill;
+
+    if (!ValidateRenderContext(rctx) || !rect || !style || !rect->width || !rect->height)
+        return;
+
+    fill = (struct ZuneBrush *)style->fill;
+    if (style->stroke_width > 0) {
+        border = ZuneColorToInternal(rctx, style->stroke_color,
+                                     rctx->pixel_format);
+        border_ptr = &border;
+    }
+    if (!fill && !border_ptr)
+        return;
+
+    rctx->shape_clip = style->clip;
+    rctx->stroke_brush = style->stroke;
+    ZUNE_BACKEND_CALL(rctx, DrawOval, rect->x, rect->y, rect->width, rect->height,
+                      (UBYTE)style->stroke_width, fill, border_ptr, fill != NULL,
+                      (style->flags & ZUNE_SHAPE_ANTIALIAS) != 0);
+    rctx->shape_clip = NULL;
+    rctx->stroke_brush = NULL;
 
     AROS_LIBFUNC_EXIT
 }
@@ -102,7 +145,7 @@ AROS_LH4(void, ZuneDrawTextureStyled,
 {
     AROS_LIBFUNC_INIT
 
-    static const struct ZuneTextureStyle plain = { NULL, 0, 0 };
+    static const struct ZuneTextureStyle plain = { NULL, 0, 0, 0, NULL };
     struct InternalColor tint;
     struct InternalColor *tint_ptr = NULL;
     WORD src_x = 0, src_y = 0;
@@ -137,6 +180,28 @@ AROS_LH4(void, ZuneDrawTextureStyled,
     if (style->tint) {
         tint = ZuneColorToInternal(rctx, style->tint, rctx->pixel_format);
         tint_ptr = &tint;
+    }
+
+    /* Rounded or clipped: the fill of a rectangle, which the rasteriser
+     * and the SDF shader round and clip like any shape */
+    if ((style->corner_radius || style->clip) && texture->format == ZUNE_TEXTURE_FORMAT_ARGB32) {
+        struct ZuneBrush brush = { ZUNE_BRUSH_TYPE_TEXTURE };
+
+        brush.flags = (style->flags & ZUNE_TEXTURE_TILE) ? 0 : ZUNE_BRUSH_SCALE;
+        brush.data.texture.texture = texture;
+        brush.data.texture.source = (struct ZuneRect){ src_x, src_y, src_w, src_h };
+        brush.data.texture.wrap_u = ZUNE_BRUSH_WRAP_REPEAT;
+        brush.data.texture.wrap_v = ZUNE_BRUSH_WRAP_REPEAT;
+        if (tint_ptr)
+            brush.data.texture.tint = ((ULONG)tint.a << 24) | ((ULONG)tint.r << 16) |
+                                      ((ULONG)tint.g << 8) | tint.b;
+
+        rctx->shape_clip = style->clip;
+        ZUNE_BACKEND_CALL(rctx, DrawRectangle, dest->x, dest->y, dst_w, dst_h, 0,
+                          style->corner_radius, &brush, NULL, TRUE,
+                          (style->flags & ZUNE_TEXTURE_ANTIALIAS) != 0);
+        rctx->shape_clip = NULL;
+        return;
     }
 
     if (style->flags & ZUNE_TEXTURE_TILE) {

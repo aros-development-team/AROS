@@ -3,9 +3,9 @@
 
     ZuneGfx Library - CyberGraphics Backend Clipping Implementation
 
-    This file keeps the CyberGraphics backend within valid render targets.
-    Drawing to RastPorts relies on AROS clipping, while DrawingBoards
-    still clamp coordinates to their buffer bounds.
+    Clip regions go on the target's layer, a board's own while it is clipped,
+    so graphics.library clips exactly. What writes pixels directly checks
+    the region itself.
 */
 
 #include <aros/debug.h>
@@ -22,45 +22,112 @@
 #include "cybergfx_backend.h"
 #include "cybergfx_pixel_format.h"
 #include "../../zunegfx_intern.h"
+#include "../../raster/zune_clip.h"
+
+/* Puts back the region that was on the layer before us */
+static void uninstall(struct RenderContext *rctx)
+{
+    struct Region *removed;
+
+    if (!rctx->clipping_installed)
+        return;
+    removed = InstallClipRegion(rctx->installed_layer, rctx->saved_clip_region);
+    if (removed)
+        DisposeRegion(removed);
+    rctx->saved_clip_region = NULL;
+    rctx->clipping_installed = FALSE;
+    rctx->installed_layer = NULL;
+}
+
+/* A board has no layer to clip with, so it gets one while it is clipped */
+static void free_board_layer(struct RenderContext *rctx)
+{
+    if (rctx->clip_layer)
+        DeleteLayer(0, rctx->clip_layer);
+    if (rctx->clip_li)
+        DisposeLayerInfo(rctx->clip_li);
+    rctx->clip_layer = NULL;
+    rctx->clip_li = NULL;
+    rctx->clip_board = NULL;
+}
+
+static struct Layer *board_layer(struct RenderContext *rctx)
+{
+    struct DrawingBoard *board = rctx->target_board;
+
+    if (rctx->clip_layer && rctx->clip_board == board)
+        return rctx->clip_layer;
+    free_board_layer(rctx);
+    if (!board->bitmap || !(rctx->clip_li = NewLayerInfo()))
+        return NULL;
+    /* No backfill: creating and deleting it leaves the pixels alone */
+    InstallLayerInfoHook(rctx->clip_li, LAYERS_NOBACKFILL);
+    rctx->clip_layer = CreateUpfrontHookLayer(rctx->clip_li, board->bitmap, 0, 0,
+                                              board->width - 1, board->height - 1,
+                                              LAYERSIMPLE, LAYERS_NOBACKFILL, NULL);
+    if (!rctx->clip_layer)
+    {
+        free_board_layer(rctx);
+        return NULL;
+    }
+    rctx->clip_board = board;
+    return rctx->clip_layer;
+}
+
+struct RastPort *CybergfxBoardRP(struct RenderContext *rctx)
+{
+    if (rctx->clip_layer && rctx->clip_board == rctx->target_board)
+        return rctx->clip_layer->rp;
+    return rctx->target_board->rastport;
+}
 
 /*****************************************************************************
  * CybergfxSetupClipping
  *
- * For RastPort targets with a Layer, installs the clip region on the Layer
- * via InstallClipRegion(). The previous region is saved on the RenderContext
- * so it can be restored when clipping is cleared.
- *
- * For DrawingBoard targets, this is a no-op — no region-based clipping.
+ * Installs the region on the target's layer - a board's own while it is
+ * clipped - inside the region that was there, which is saved and put back
+ * by CybergfxClearClipping.
  *****************************************************************************/
-BOOL CybergfxSetupClipping(struct RenderContext *rctx, struct Region *region) {
-    ENTER_FUNCTION("CybergfxSetupClipping");
+BOOL CybergfxSetupClipping(struct RenderContext *rctx, struct Region *region)
+{
+    struct Layer *layer;
+    struct Region *install, *outer, *prev;
 
-    if (!rctx) {
-        D(bug("CybergfxSetupClipping: Invalid RenderContext\n"));
-        EXIT_FUNCTION("CybergfxSetupClipping");
+    if (!rctx || !region)
+        return FALSE;
+
+    /* A new target: leave the old one's layer as it was */
+    if (rctx->target_board)
+        layer = rctx->clip_board == rctx->target_board ? rctx->clip_layer : NULL;
+    else
+        layer = rctx->target_rastport ? rctx->target_rastport->Layer : NULL;
+    if (rctx->installed_layer != layer)
+        uninstall(rctx);
+
+    if (rctx->target_board)
+        layer = board_layer(rctx);
+    if (!layer)
+        return TRUE;    /* the rasteriser still clips to rctx->clip_region */
+
+    install = NewRegion();
+    if (!install || !OrRegionRegion(region, install))
+    {
+        if (install)
+            DisposeRegion(install);
         return FALSE;
     }
+    /* Never wider than what clipped the layer before, Zune's scrolling say */
+    outer = rctx->clipping_installed ? rctx->saved_clip_region : layer->ClipRegion;
+    if (outer)
+        AndRegionRegion(outer, install);
 
-    /* Only install clip region for RastPort targets that have a Layer */
-    if (!rctx->target_board && rctx->target_rastport &&
-        rctx->target_rastport->Layer && region) {
-        struct Region *install_region;
-
-        /* Make a copy of the region for InstallClipRegion — the Layer owns it */
-        install_region = NewRegion();
-        if (install_region) {
-            OrRegionRegion(region, install_region);
-            rctx->saved_clip_region = InstallClipRegion(
-                rctx->target_rastport->Layer, install_region);
-            rctx->clipping_installed = TRUE;
-            D(bug("CybergfxSetupClipping: Installed clip region on Layer %p\n",
-                  rctx->target_rastport->Layer));
-        }
-    } else {
-        D(bug("CybergfxSetupClipping: No Layer, skipping (DrawingBoard or no RastPort)\n"));
-    }
-
-    EXIT_FUNCTION("CybergfxSetupClipping");
+    prev = InstallClipRegion(layer, install);
+    if (rctx->clipping_installed)
+        DisposeRegion(prev);    /* ours, from the last call */
+    else
+        rctx->saved_clip_region = prev;
+    rctx->clipping_installed = TRUE;
+    rctx->installed_layer = layer;
     return TRUE;
 }
 
@@ -71,6 +138,8 @@ BOOL CybergfxSetupClipping(struct RenderContext *rctx, struct Region *region) {
  * to a RastPort we trust the OS clipping and therefore always return TRUE.
  *****************************************************************************/
 BOOL CybergfxClipPixel(struct RenderContext *rctx, WORD x, WORD y) {
+    struct Layer *layer;
+
     if (!rctx) {
         return FALSE;
     }
@@ -78,11 +147,15 @@ BOOL CybergfxClipPixel(struct RenderContext *rctx, WORD x, WORD y) {
     /* For drawing boards we must stay inside the buffer bounds */
     if (rctx->target_board) {
         struct DrawingBoard *board = rctx->target_board;
-        return (x >= 0 && y >= 0 && x < board->width && y < board->height);
+        if (x < 0 || y < 0 || x >= board->width || y >= board->height)
+            return FALSE;
+        return ZuneClip_Contains(rctx->clip_region, x, y);
     }
 
-    /* Rendering directly to a RastPort - rely on the OS clipping. */
-    return TRUE;
+    /* A RastPort: what its layer and the context let through */
+    layer = rctx->target_rastport ? rctx->target_rastport->Layer : NULL;
+    return ZuneClip_Contains(layer ? layer->ClipRegion : NULL, x, y) &&
+           ZuneClip_Contains(rctx->clip_region, x, y);
 }
 
 /*****************************************************************************
@@ -148,40 +221,11 @@ BOOL CybergfxClipRectangle(struct RenderContext *rctx, WORD x, WORD y, WORD widt
  * For DrawingBoard targets, this is a no-op.
  *****************************************************************************/
 void CybergfxClearClipping(struct RenderContext *rctx) {
-    ENTER_FUNCTION("CybergfxClearClipping");
-
-    if (!rctx) {
-        EXIT_FUNCTION("CybergfxClearClipping");
+    if (!rctx)
         return;
-    }
 
-    /* Restore previous clip region on the Layer */
-    if (!rctx->target_board && rctx->target_rastport &&
-        rctx->target_rastport->Layer) {
-        struct Region *removed;
-
-        /* Only touch the Layer if we installed something. Otherwise the
-         * region currently on it belongs to the application. */
-        if (!rctx->clipping_installed) {
-            EXIT_FUNCTION("CybergfxClearClipping");
-            return;
-        }
-
-        removed = InstallClipRegion(
-            rctx->target_rastport->Layer, rctx->saved_clip_region);
-        rctx->saved_clip_region = NULL;
-        rctx->clipping_installed = FALSE;
-
-        /* Dispose the region we installed (it was our copy) */
-        if (removed) {
-            DisposeRegion(removed);
-        }
-
-        D(bug("CybergfxClearClipping: Restored previous clip region on Layer %p\n",
-              rctx->target_rastport->Layer));
-    }
-
-    EXIT_FUNCTION("CybergfxClearClipping");
+    uninstall(rctx);
+    free_board_layer(rctx);
 }
 
 /*****************************************************************************

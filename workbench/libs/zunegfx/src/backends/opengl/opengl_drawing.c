@@ -8,6 +8,8 @@
 */
 
 #include "opengl_intern.h"
+#include "../../raster/zune_clip.h"
+#include "../../raster/zune_paint.h"
 
 /*****************************************************************************/
 /* RenderContext Management                                                   */
@@ -75,6 +77,10 @@ void OpenGLDrawPixel(struct RenderContext *rctx, WORD x, WORD y,
         return;
     }
 
+    /* The scissor holds only the clip's bounds */
+    if (!OpenGL_ClipContains(rctx, x, y))
+        return;
+
     /* A quad covers exactly the pixel; a point on its corner may not */
     if (OpenGL_BatchIsActive(rctx) &&
         OpenGL_BatchAddQuad(rctx, x, y, 1, 1, color->r, color->g, color->b, color->a))
@@ -104,7 +110,7 @@ void OpenGLDrawPolyline(struct RenderContext *rctx, struct ZunePoint *points,
     }
 
     OpenGL_RasterSurface(rctx, &surface, &clip);
-    ZuneRasterDrawStroke(&surface, &clip, points, count, width, color, antialias);
+    ZuneRasterDrawStroke(rctx, &surface, &clip, points, count, width, color, antialias);
 }
 
 void OpenGLDrawLine(struct RenderContext *rctx, WORD startX, WORD startY,
@@ -116,94 +122,116 @@ void OpenGLDrawLine(struct RenderContext *rctx, WORD startX, WORD startY,
     OpenGLDrawPolyline(rctx, p, 2, width, color, antialias);
 }
 
+/* The shader's paint uniforms: paint 0 is the fill, 1 the border */
+struct SDFPaints
+{
+    GLfloat geom[2][4];
+    GLfloat radial[2];
+    GLfloat count[2];
+    GLfloat pos[2][ZUNE_SDF_STOPS];
+    GLfloat col[2][ZUNE_SDF_STOPS][4];
+};
+
+static void sdf_stop(struct SDFPaints *u, int p, int i, float pos, ULONG argb)
+{
+    u->pos[p][i] = pos;
+    u->col[p][i][0] = ((argb >> 16) & 0xFF) / 255.0f;
+    u->col[p][i][1] = ((argb >> 8) & 0xFF) / 255.0f;
+    u->col[p][i][2] = (argb & 0xFF) / 255.0f;
+    u->col[p][i][3] = (argb >> 24) / 255.0f;
+}
+
+/* Paint p from brush, for the shape at (x, y); FALSE if the shader has no form for it */
+static BOOL sdf_paint(struct RenderContext *rctx, const struct ZuneBrush *brush, WORD x, WORD y,
+                      UWORD width, UWORD height, struct SDFPaints *u, int p)
+{
+    struct ZunePaint z;
+    UWORD i;
+
+    if (!ZuneResolvePaint(rctx, brush, x, y, width, height, &z))
+        return FALSE;
+    switch (z.kind)
+    {
+    case ZUNE_PAINT_SOLID:
+        u->count[p] = 1;
+        sdf_stop(u, p, 0, 0.0f, z.argb);
+        return TRUE;
+
+    case ZUNE_PAINT_LINEAR:
+    case ZUNE_PAINT_RADIAL:
+        if (z.stop_count > ZUNE_SDF_STOPS)
+            return FALSE;
+        u->geom[p][0] = z.x0 - x;
+        u->geom[p][1] = z.y0 - y;
+        u->geom[p][2] = z.kind == ZUNE_PAINT_RADIAL ? z.inv_r : z.dx;
+        u->geom[p][3] = z.dy;
+        u->radial[p] = z.kind == ZUNE_PAINT_RADIAL;
+        u->count[p] = z.stop_count;
+        for (i = 0; i < z.stop_count; i++)
+            sdf_stop(u, p, i, z.stops[i].position, z.stops[i].argb);
+        return TRUE;
+
+    default:
+        return FALSE;
+    }
+}
+
 /*
  * A rounded rectangle through the SDF shader. Circles use it too: a circle is
  * a square whose corner radius is half its side, so both shapes get the
- * coverage model the CPU rasteriser uses. The caller checks for shaders.
+ * coverage model the CPU rasteriser uses; with ellipse set, the ellipse
+ * filling the rectangle. The caller checks for shaders.
+ * FALSE, having drawn nothing, for a border the shader cannot paint.
  */
-static void OpenGL_DrawSDFRoundedRect(struct RenderContext *rctx, WORD x, WORD y,
+static BOOL OpenGL_DrawSDFRoundedRect(struct RenderContext *rctx, WORD x, WORD y,
                                       UWORD width, UWORD height, float corner_radius,
-                                      UBYTE border_width, struct ZuneBrush *fill_brush,
-                                      struct InternalColor *border_color, BOOL filled)
+                                      BOOL ellipse, UBYTE border_width, struct ZuneBrush *fill_brush,
+                                      struct InternalColor *border_color)
 {
-    float border_r = 0, border_g = 0, border_b = 0, border_a = 0;
-    BOOL has_fill = (filled && fill_brush);
-    BOOL has_border = (border_width > 0 && border_color);
-    BOOL use_textured_shader = (has_fill && fill_brush->type != ZUNE_BRUSH_TYPE_SOLID &&
-                                g_rounded_rect_textured_program != 0);
+    struct SDFPaints u;
+    BOOL has_fill = fill_brush != NULL;
+    BOOL has_border = border_width > 0 && border_color;
     GLuint brush_texture = 0;
 
-    /* Extract border color */
-    if (has_border) {
-        border_r = border_color->r / 255.0f;
-        border_g = border_color->g / 255.0f;
-        border_b = border_color->b / 255.0f;
-        border_a = border_color->a / 255.0f;
-    }
-
-    if (use_textured_shader) {
-        /* Non-solid brush: convert to texture and use textured shader */
-        brush_texture = OpenGL_BrushToTexture(rctx, fill_brush, x, y, width, height);
-        if (brush_texture == 0) {
-            has_fill = FALSE;
-            use_textured_shader = FALSE;
+    memset(&u, 0, sizeof(u));
+    if (has_border)
+    {
+        if (!rctx->stroke_brush)
+        {
+            u.count[1] = 1;
+            sdf_stop(&u, 1, 0, 0.0f, ((ULONG)border_color->a << 24) | ((ULONG)border_color->r << 16) |
+                                     ((ULONG)border_color->g << 8) | border_color->b);
         }
+        else if (!sdf_paint(rctx, rctx->stroke_brush, x, y, width, height, &u, 1))
+            return FALSE;
     }
 
-    if (use_textured_shader) {
-        /* Use textured shader for non-solid brushes */
-        glUseProgram_ptr(g_rounded_rect_textured_program);
+    /* Textures and patterns are sampled into a texture of the shape's size */
+    if (has_fill && !sdf_paint(rctx, fill_brush, x, y, width, height, &u, 0))
+    {
+        brush_texture = OpenGL_BrushToTexture(rctx, fill_brush, x, y, width, height);
+        has_fill = brush_texture != 0;
+    }
 
-        glEnable(GL_TEXTURE_2D);
+    glUseProgram_ptr(g_rounded_rect_program);
+    if (brush_texture)
+    {
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, brush_texture);
-
-        if (g_uniform_tex_rect_size >= 0 && glUniform2f_ptr)
-            glUniform2f_ptr(g_uniform_tex_rect_size, (GLfloat)width, (GLfloat)height);
-        if (g_uniform_tex_rect_radius >= 0 && glUniform1f_ptr)
-            glUniform1f_ptr(g_uniform_tex_rect_radius, (GLfloat)corner_radius);
-        if (g_uniform_tex_fill_texture >= 0 && glUniform1i_ptr)
-            glUniform1i_ptr(g_uniform_tex_fill_texture, 0);
-        if (g_uniform_tex_border_color >= 0 && glUniform4f_ptr)
-            glUniform4f_ptr(g_uniform_tex_border_color, border_r, border_g, border_b, border_a);
-        if (g_uniform_tex_border_width >= 0 && glUniform1f_ptr)
-            glUniform1f_ptr(g_uniform_tex_border_width, (GLfloat)border_width);
-        if (g_uniform_tex_has_fill >= 0 && glUniform1f_ptr)
-            glUniform1f_ptr(g_uniform_tex_has_fill, has_fill ? 1.0f : 0.0f);
-        if (g_uniform_tex_has_border >= 0 && glUniform1f_ptr)
-            glUniform1f_ptr(g_uniform_tex_has_border, has_border ? 1.0f : 0.0f);
-    } else {
-        /* Use solid color shader */
-        ULONG fill_color_val = 0;
-        float fill_r = 0, fill_g = 0, fill_b = 0, fill_a = 0;
-
-        if (has_fill && fill_brush->type == ZUNE_BRUSH_TYPE_SOLID) {
-            fill_color_val = fill_brush->data.solid.color;
-            fill_r = ((fill_color_val >> 16) & 0xFF) / 255.0f;
-            fill_g = ((fill_color_val >> 8) & 0xFF) / 255.0f;
-            fill_b = (fill_color_val & 0xFF) / 255.0f;
-            fill_a = ((fill_color_val >> 24) & 0xFF) / 255.0f;
-        } else {
-            has_fill = FALSE;
-        }
-
-        glUseProgram_ptr(g_rounded_rect_program);
-
-        if (g_uniform_rect_size >= 0 && glUniform2f_ptr)
-            glUniform2f_ptr(g_uniform_rect_size, (GLfloat)width, (GLfloat)height);
-        if (g_uniform_rect_radius >= 0 && glUniform1f_ptr)
-            glUniform1f_ptr(g_uniform_rect_radius, (GLfloat)corner_radius);
-        if (g_uniform_fill_color >= 0 && glUniform4f_ptr)
-            glUniform4f_ptr(g_uniform_fill_color, fill_r, fill_g, fill_b, fill_a);
-        if (g_uniform_border_color >= 0 && glUniform4f_ptr)
-            glUniform4f_ptr(g_uniform_border_color, border_r, border_g, border_b, border_a);
-        if (g_uniform_border_width >= 0 && glUniform1f_ptr)
-            glUniform1f_ptr(g_uniform_border_width, (GLfloat)border_width);
-        if (g_uniform_has_fill >= 0 && glUniform1f_ptr)
-            glUniform1f_ptr(g_uniform_has_fill, has_fill ? 1.0f : 0.0f);
-        if (g_uniform_has_border >= 0 && glUniform1f_ptr)
-            glUniform1f_ptr(g_uniform_has_border, has_border ? 1.0f : 0.0f);
     }
+    glUniform2f_ptr(g_uniform_rect_size, (GLfloat)width, (GLfloat)height);
+    glUniform1f_ptr(g_uniform_rect_radius, (GLfloat)corner_radius);
+    glUniform1f_ptr(g_uniform_ellipse, ellipse ? 1.0f : 0.0f);
+    glUniform1f_ptr(g_uniform_border_width, (GLfloat)border_width);
+    glUniform1f_ptr(g_uniform_has_fill, has_fill ? 1.0f : 0.0f);
+    glUniform1f_ptr(g_uniform_has_border, has_border ? 1.0f : 0.0f);
+    glUniform1f_ptr(g_uniform_fill_textured, brush_texture ? 1.0f : 0.0f);
+    glUniform1i_ptr(g_uniform_fill_texture, 0);
+    glUniform4fv_ptr(g_uniform_paint_geom, 2, &u.geom[0][0]);
+    glUniform1fv_ptr(g_uniform_paint_radial, 2, u.radial);
+    glUniform1fv_ptr(g_uniform_paint_count, 2, u.count);
+    glUniform1fv_ptr(g_uniform_paint_pos, 2 * ZUNE_SDF_STOPS, &u.pos[0][0]);
+    glUniform4fv_ptr(g_uniform_paint_col, 2 * ZUNE_SDF_STOPS, &u.col[0][0][0]);
 
     /* The shader writes premultiplied colour */
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -240,14 +268,11 @@ static void OpenGL_DrawSDFRoundedRect(struct RenderContext *rctx, WORD x, WORD y
 
     /* Cleanup */
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    if (use_textured_shader) {
-        glDisable(GL_TEXTURE_2D);
-        if (brush_texture != 0) {
-            glDeleteTextures(1, &brush_texture);
-        }
-    }
+    if (brush_texture)
+        glDeleteTextures(1, &brush_texture);
 
     glUseProgram_ptr(0);
+    return TRUE;
 }
 
 /* A shape without a shader for it, through the rasteriser */
@@ -290,8 +315,13 @@ void OpenGLDrawRectangle(struct RenderContext *rctx, WORD x, WORD y,
     if (!border_width)
         border_color = NULL;
 
+    /* The scissor holds only a rectangle: a shaped clip goes to the rasteriser */
+    if (OpenGL_ClipIsComplex(rctx))
+    {
+        OpenGL_RasterShape(rctx, &shape, fill_brush, border_color, antialias);
+    }
     /* A square, borderless, solid fill is a quad, and can join the batch */
-    if (corner_radius == 0 && !border_color && fill_brush &&
+    else if (corner_radius == 0 && !border_color && fill_brush &&
         fill_brush->type == ZUNE_BRUSH_TYPE_SOLID)
     {
         ULONG color = fill_brush->data.solid.color;
@@ -333,8 +363,9 @@ void OpenGLDrawRectangle(struct RenderContext *rctx, WORD x, WORD y,
         OpenGL_StageFlush();
         if (corner_radius > width / 2) corner_radius = width / 2;
         if (corner_radius > height / 2) corner_radius = height / 2;
-        OpenGL_DrawSDFRoundedRect(rctx, x, y, width, height, corner_radius, border_width,
-                                  fill_brush, border_color, fill_brush != NULL);
+        if (!OpenGL_DrawSDFRoundedRect(rctx, x, y, width, height, corner_radius, FALSE, border_width,
+                                       fill_brush, border_color))
+            OpenGL_RasterShape(rctx, &shape, fill_brush, border_color, antialias);
     }
     else
     {
@@ -367,21 +398,54 @@ void OpenGLDrawCircle(struct RenderContext *rctx, WORD center_x, WORD center_y,
     if (!border_width)
         border_color = NULL;
 
-    if (antialias && OpenGL_HasSDF()) {
+    if (antialias && OpenGL_HasSDF() && !OpenGL_ClipIsComplex(rctx)) {
         if (OpenGL_BatchIsActive(rctx))
             OpenGL_BatchFlush(rctx);
         OpenGL_StageFlush();
-        OpenGL_DrawSDFRoundedRect(rctx, shape.x, shape.y, shape.width, shape.height,
-                                  (float)radius, border_width, fill_brush, border_color,
-                                  fill_brush != NULL);
-    } else {
-        OpenGL_RasterShape(rctx, &shape, fill_brush, border_color, antialias);
+        if (OpenGL_DrawSDFRoundedRect(rctx, shape.x, shape.y, shape.width, shape.height,
+                                      (float)radius, FALSE, border_width, fill_brush, border_color))
+            return;
     }
+    OpenGL_RasterShape(rctx, &shape, fill_brush, border_color, antialias);
+}
+
+void OpenGLDrawEllipse(struct RenderContext *rctx, WORD x, WORD y, UWORD width, UWORD height,
+                       UBYTE border_width, struct ZuneBrush *fill_brush,
+                       struct InternalColor *border_color, BOOL filled, BOOL antialias)
+{
+    struct ZuneRasterShape shape = { x, y, width, height, 0.0f, border_width, TRUE };
+
+    if (!rctx || !width || !height) {
+        return;
+    }
+
+    if (!OpenGL_SwitchToTarget(rctx)) {
+        cybergfx_backend_ops.DrawOval(rctx, x, y, width, height, border_width,
+                                         fill_brush, border_color, filled, antialias);
+        return;
+    }
+
+    if (!filled)
+        fill_brush = NULL;
+    if (!border_width)
+        border_color = NULL;
+
+    if (antialias && OpenGL_HasSDF() && !OpenGL_ClipIsComplex(rctx)) {
+        if (OpenGL_BatchIsActive(rctx))
+            OpenGL_BatchFlush(rctx);
+        OpenGL_StageFlush();
+        if (OpenGL_DrawSDFRoundedRect(rctx, x, y, width, height, 0.0f, TRUE, border_width,
+                                      fill_brush, border_color))
+            return;
+    }
+    OpenGL_RasterShape(rctx, &shape, fill_brush, border_color, antialias);
 }
 
 void OpenGLClearRenderContext(struct RenderContext *rctx,
                                   struct InternalColor *color)
 {
+    BOOL pass;
+
     if (!rctx || !color) {
         return;
     }
@@ -403,5 +467,6 @@ void OpenGLClearRenderContext(struct RenderContext *rctx,
         color->a / 255.0f
     );
 
-    glClear(GL_COLOR_BUFFER_BIT);
+    for (pass = OpenGL_ClipFirst(rctx); pass; pass = OpenGL_ClipNext())
+        glClear(GL_COLOR_BUFFER_BIT);
 }

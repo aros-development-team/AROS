@@ -69,9 +69,16 @@ SEE ALSO
       return FALSE;
     }
     rctx->clipping_enabled = TRUE;
-  } else {
-    /* Combine with existing region */
-    return OrRegionRegion(region, rctx->clip_region) ? TRUE : FALSE;
+  } else if (!OrRegionRegion(region, rctx->clip_region)) {
+    return FALSE;
+  }
+
+  /* The backend clips with the combined region from now on */
+  {
+    ZuneBackend *backend = ZuneGetRenderContextBackend(rctx);
+    if (backend && backend->ops && backend->ops->SetupClipping) {
+      backend->ops->SetupClipping(rctx, rctx->clip_region);
+    }
   }
 
   D(bug("ZuneGfx: Combined region with RenderContext clipping\n"));

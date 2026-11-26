@@ -50,11 +50,12 @@ struct Case
 static void draw(const struct Case *t, struct ZuneRasterSurface *s, const struct ZuneRasterClip *clip)
 {
     struct ZuneRasterPaint paint = { t->fill, t->sampled ? gradient : NULL, NULL };
+    struct ZuneRasterPaint border = { t->border, NULL, NULL };
 
     switch (t->kind)
     {
     case SHAPE:
-        ZuneRaster_Shape(s, &t->shape, t->fill || t->sampled ? &paint : NULL, t->border ? &t->border : NULL,
+        ZuneRaster_Shape(s, &t->shape, t->fill || t->sampled ? &paint : NULL, t->border ? &border : NULL,
                          t->aa, clip);
         break;
     case POLYGON:

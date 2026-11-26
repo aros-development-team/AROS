@@ -2,6 +2,7 @@
 
 #include <dos/dostags.h>
 #include <proto/dos.h>
+#include <proto/layers.h>
 
 /*
  * A window as a GL target, in 7 tags. GLA_NoScanout (read when the context
@@ -195,10 +196,23 @@ BOOL OpenGL_CreateMasterContext(struct Window *window)
 /*
  * OpenGL_PreInitializeShaders - Initialize shaders during library init
  *
- * Opens a small backdrop window and compiles the shaders against its GL
+ * Creates a small off-screen layer and compiles the shaders against its GL
  * context. The context is kept alive for the library lifetime since GL
  * shader objects are bound to the context that created them.
  */
+/* The pre-init layer as a GL target, in 4 tags */
+static void preinit_tags(struct TagItem *tags)
+{
+    tags[0].ti_Tag = GLA_Screen;
+    tags[0].ti_Data = (IPTR)g_preinit_screen;
+    tags[1].ti_Tag = GLA_RastPort;
+    tags[1].ti_Data = (IPTR)g_preinit_layer->rp;
+    tags[2].ti_Tag = GLA_NoScanout;
+    tags[2].ti_Data = GL_TRUE;
+    tags[3].ti_Tag = TAG_DONE;
+    tags[3].ti_Data = 0;
+}
+
 static BOOL preinit_job(APTR unused)
 {
     GLAContext preinit_ctx;
@@ -212,40 +226,31 @@ static BOOL preinit_job(APTR unused)
         return FALSE;
     }
 
-    g_preinit_window = OpenWindowTags(NULL,
-        WA_Left, 0,
-        WA_Top, 0,
-        WA_Width, 64,
-        WA_Height, 64,
-        WA_Backdrop, TRUE,
-        WA_Borderless, TRUE,
-        WA_NoCareRefresh, TRUE,
-        WA_PubScreen, (IPTR)g_preinit_screen,
-        TAG_DONE);
-
-    if (!g_preinit_window) {
-        D(bug("[ZuneGfx:OpenGL] PreInitializeShaders: Cannot open pre-init window\n"));
-        UnlockPubScreen(NULL, g_preinit_screen);
-        g_preinit_screen = NULL;
+    /* An off-screen layer: a window would show on the screen */
+    g_preinit_bm = AllocBitMap(64, 64,
+        GetBitMapAttr(g_preinit_screen->RastPort.BitMap, BMA_DEPTH),
+        BMF_MINPLANES, g_preinit_screen->RastPort.BitMap);
+    g_preinit_li = NewLayerInfo();
+    if (g_preinit_bm && g_preinit_li)
+        g_preinit_layer = CreateUpfrontLayer(g_preinit_li, g_preinit_bm,
+            0, 0, 63, 63, LAYERSIMPLE, NULL);
+    if (!g_preinit_layer) {
+        D(bug("[ZuneGfx:OpenGL] PreInitializeShaders: Cannot create pre-init layer\n"));
+        OpenGL_CleanupPreInit();
         return FALSE;
     }
 
-    D(bug("[ZuneGfx:OpenGL] PreInitializeShaders: Pre-init window opened at %p\n", g_preinit_window));
-
-    OpenGL_WindowTags(ctx_tags, g_preinit_window);
-    ctx_tags[6].ti_Tag = GLA_DoubleBuf;
-    ctx_tags[6].ti_Data = FALSE;
-    ctx_tags[7].ti_Tag = GLA_NoStencil;
-    ctx_tags[7].ti_Data = TRUE;
-    ctx_tags[8].ti_Tag = TAG_DONE;
+    preinit_tags(ctx_tags);
+    ctx_tags[3].ti_Tag = GLA_DoubleBuf;
+    ctx_tags[3].ti_Data = FALSE;
+    ctx_tags[4].ti_Tag = GLA_NoStencil;
+    ctx_tags[4].ti_Data = TRUE;
+    ctx_tags[5].ti_Tag = TAG_DONE;
 
     preinit_ctx = glACreateContext(ctx_tags);
     if (!preinit_ctx) {
         D(bug("[ZuneGfx:OpenGL] PreInitializeShaders: Cannot create GL context\n"));
-        CloseWindow(g_preinit_window);
-        g_preinit_window = NULL;
-        UnlockPubScreen(NULL, g_preinit_screen);
-        g_preinit_screen = NULL;
+        OpenGL_CleanupPreInit();
         return FALSE;
     }
 
@@ -288,7 +293,7 @@ BOOL OpenGL_PreInitializeShaders(void)
 
 /*
  * Expunge runs in whatever task flushed the library, and the windows the
- * context last drew to may be closed: point it at the pre-init window and
+ * context last drew to may be closed: point it at the pre-init layer and
  * make it current there, so GL objects can be deleted.
  */
 void OpenGL_MakeCurrentForCleanup(void)
@@ -301,11 +306,11 @@ void OpenGL_MakeCurrentForCleanup(void)
                                                  : g_opengl_priv->master_context);
     if (!ctx)
         return;
-    if (g_preinit_window)
+    if (g_preinit_layer)
     {
-        struct TagItem tags[7];
+        struct TagItem tags[4];
 
-        OpenGL_WindowTags(tags, g_preinit_window);
+        preinit_tags(tags);
         glASetRast(ctx, tags);
     }
     glAMakeCurrent(ctx);
@@ -315,7 +320,7 @@ void OpenGL_MakeCurrentForCleanup(void)
 /*
  * OpenGL_CleanupPreInit - Clean up pre-init resources
  *
- * Called during library cleanup to close the pre-init window and
+ * Called during library cleanup to free the pre-init layer and
  * release the public screen lock.
  */
 void OpenGL_CleanupPreInit(void)
@@ -326,10 +331,17 @@ void OpenGL_CleanupPreInit(void)
      * and may be in use. It will be cleaned up when the library is expunged.
      */
 
-    if (g_preinit_window) {
-        CloseWindow(g_preinit_window);
-        g_preinit_window = NULL;
-        D(bug("[ZuneGfx:OpenGL] CleanupPreInit: Pre-init window closed\n"));
+    if (g_preinit_layer) {
+        DeleteLayer(0, g_preinit_layer);
+        g_preinit_layer = NULL;
+    }
+    if (g_preinit_li) {
+        DisposeLayerInfo(g_preinit_li);
+        g_preinit_li = NULL;
+    }
+    if (g_preinit_bm) {
+        FreeBitMap(g_preinit_bm);
+        g_preinit_bm = NULL;
     }
 
     if (g_preinit_screen) {
@@ -436,7 +448,7 @@ BOOL OpenGL_EnsureGlobalContext(struct Window *window)
     glAMakeCurrent((GLAContext)g_opengl_priv->gl_context);
 
     /* The master context may have been created against a different window
-     * (PreInitializeShaders builds it against its own backdrop), so retarget
+     * (PreInitializeShaders builds it against its own layer), so retarget
      * it before recording this window as the current target. */
     OpenGL_WindowTags(setrast_tags, window);
 

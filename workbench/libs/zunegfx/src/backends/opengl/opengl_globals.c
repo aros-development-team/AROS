@@ -32,6 +32,8 @@ PFNGLUNIFORM1FPROC           glUniform1f_ptr         = NULL;
 PFNGLUNIFORM1IPROC           glUniform1i_ptr         = NULL;
 PFNGLUNIFORM2FPROC           glUniform2f_ptr         = NULL;
 PFNGLUNIFORM4FPROC           glUniform4f_ptr         = NULL;
+PFNGLUNIFORM1FVPROC          glUniform1fv_ptr        = NULL;
+PFNGLUNIFORM4FVPROC          glUniform4fv_ptr        = NULL;
 
 /*****************************************************************************/
 /* FBO Function Pointers                                                     */
@@ -87,26 +89,20 @@ GLuint g_rounded_rect_program = 0;
 GLuint g_rounded_rect_vs = 0;
 GLuint g_rounded_rect_fs = 0;
 
-GLuint g_rounded_rect_textured_program = 0;
-GLuint g_rounded_rect_textured_fs = 0;
-
-/* Shader uniform locations - solid color shader */
+/* Shader uniform locations */
 GLint g_uniform_rect_size = -1;
 GLint g_uniform_rect_radius = -1;
-GLint g_uniform_fill_color = -1;
-GLint g_uniform_border_color = -1;
+GLint g_uniform_ellipse = -1;
 GLint g_uniform_border_width = -1;
 GLint g_uniform_has_border = -1;
 GLint g_uniform_has_fill = -1;
-
-/* Shader uniform locations - textured shader */
-GLint g_uniform_tex_rect_size = -1;
-GLint g_uniform_tex_rect_radius = -1;
-GLint g_uniform_tex_fill_texture = -1;
-GLint g_uniform_tex_border_color = -1;
-GLint g_uniform_tex_border_width = -1;
-GLint g_uniform_tex_has_border = -1;
-GLint g_uniform_tex_has_fill = -1;
+GLint g_uniform_fill_textured = -1;
+GLint g_uniform_fill_texture = -1;
+GLint g_uniform_paint_geom = -1;
+GLint g_uniform_paint_radial = -1;
+GLint g_uniform_paint_count = -1;
+GLint g_uniform_paint_pos = -1;
+GLint g_uniform_paint_col = -1;
 
 /*****************************************************************************/
 /* Global Backend State                                                      */
@@ -116,7 +112,9 @@ OpenGLPrivateData *g_opengl_priv = NULL;
 
 /* Pre-init resources */
 struct Screen *g_preinit_screen = NULL;
-struct Window *g_preinit_window = NULL;
+struct BitMap *g_preinit_bm = NULL;
+struct Layer_Info *g_preinit_li = NULL;
+struct Layer *g_preinit_layer = NULL;
 
 /* Availability cache */
 BOOL g_opengl_available_cached = FALSE;

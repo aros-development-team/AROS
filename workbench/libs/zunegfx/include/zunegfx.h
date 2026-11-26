@@ -188,9 +188,12 @@ struct ZuneGradientStop {
   ULONG color;
 };
 
+/* A texture brush's source stretched over the shape, not repeated */
+#define ZUNE_BRUSH_SCALE (1 << 0)
+
 struct ZuneBrush {
   enum ZuneBrushType type;
-  ULONG flags;
+  ULONG flags;                          /* ZUNE_BRUSH_* */
 
   union {
     struct {
@@ -202,6 +205,7 @@ struct ZuneBrush {
       enum ZuneBrushWrapMode wrap_u;
       enum ZuneBrushWrapMode wrap_v;
       enum ZuneBrushFilterMode filter;
+      ULONG tint;                       /* 0 = untinted */
     } texture;
     struct {
       struct ZunePoint start;
@@ -277,9 +281,14 @@ struct ZuneBrush {
 /*
  * How a shape is painted. A NULL fill leaves the interior alone; a zero
  * stroke_width leaves the edge alone; corner_radius applies to rectangles.
+ * A stroke brush paints the edge instead of stroke_color, its coordinates
+ * relative to the shape like the fill's (for lines, to their bounding box).
+ * A clip draws only the part of the shape inside it, for one call: a tab is
+ * a rounded rectangle corner_radius taller than the tab, clipped to it.
  *
  * Lines and polylines use the same struct: they are pure strokes, so they
- * read stroke_color, stroke_width and the flags and ignore the rest.
+ * read stroke_color or stroke, stroke_width, clip and the flags and ignore
+ * the rest.
  */
 struct ZuneShapeStyle {
   const struct ZuneBrush *fill; /* NULL = no fill */
@@ -287,19 +296,26 @@ struct ZuneShapeStyle {
   UWORD stroke_width;           /* 0 = no stroke */
   UBYTE corner_radius;          /* rectangles only; 0 = square */
   ULONG flags;                  /* ZUNE_SHAPE_* */
+  const struct ZuneRect *clip;  /* NULL = the whole shape */
+  const struct ZuneBrush *stroke; /* NULL = stroke_color */
 };
 
-#define ZUNE_TEXTURE_TILE     (1 << 0)
+#define ZUNE_TEXTURE_TILE      (1 << 0)
+#define ZUNE_TEXTURE_ANTIALIAS (1 << 1)   /* smooth rounded corners */
 
 /*
  * How a texture is painted. A NULL source takes the whole texture, a zero
- * tint means untinted, and a dest with zero width or height takes the
- * source's size.
+ * tint means untinted (the tint multiplies each channel, alpha too), and a
+ * dest with zero width or height takes the source's size. A corner_radius
+ * rounds the corners and a clip draws only the part inside it, as for
+ * shapes; those need an ARGB32 texture.
  */
 struct ZuneTextureStyle {
   const struct ZuneRect *source; /* NULL = whole texture */
   ULONG tint;                    /* 0 = untinted */
-  ULONG flags;                   /* ZUNE_TEXTURE_TILE */
+  ULONG flags;                   /* ZUNE_TEXTURE_* */
+  UBYTE corner_radius;           /* 0 = square */
+  const struct ZuneRect *clip;   /* NULL = the whole texture */
 };
 
 /*
@@ -329,6 +345,9 @@ void ZuneDrawRect(struct RenderContext *rctx, const struct ZuneRect *rect,
                   const struct ZuneShapeStyle *style);
 void ZuneDrawCircle(struct RenderContext *rctx, const struct ZunePoint *center,
                     UWORD radius, const struct ZuneShapeStyle *style);
+/* The ellipse filling rect; corner_radius is not read */
+void ZuneDrawEllipse(struct RenderContext *rctx, const struct ZuneRect *rect,
+                     const struct ZuneShapeStyle *style);
 void ZuneDrawTextureStyled(struct RenderContext *rctx,
                            struct ZuneTexture *texture,
                            const struct ZuneRect *dest,
@@ -403,7 +422,8 @@ void ZuneClearDrawingBoard(struct RenderContext *rctx, ULONG color);
 /* Lines and pixels */
 /*****************************************************************************/
 
-/* Rectangles and circles go through ZuneDrawRect()/ZuneDrawCircle() above. */
+/* Rectangles, circles and ellipses go through ZuneDrawRect(),
+ * ZuneDrawCircle() and ZuneDrawEllipse() above. */
 
 /*
  * A line is a pure stroke: it reads stroke_color, stroke_width and the flags

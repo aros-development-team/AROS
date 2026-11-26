@@ -500,6 +500,7 @@ void OpenGLDrawText(struct RenderContext *rctx, WORD x, WORD y,
     UWORD i;
     float cur_x;
     float inv_w, inv_h;
+    BOOL pass;
 
     if (!rctx || !string || count == 0 || !fg_color || !rctx->font) {
         return;
@@ -576,39 +577,42 @@ void OpenGLDrawText(struct RenderContext *rctx, WORD x, WORD y,
      * glyph top = y - baseline, glyph bottom = y - baseline + tf_YSize */
     WORD glyph_top = y - rctx->font->tf_Baseline;
     UWORD glyph_height = rctx->font->tf_YSize;
-    cur_x = (float)x;
 
-    glBegin(GL_QUADS);
-    for (i = 0; i < count; i++) {
-        UBYTE ch = (UBYTE)string[i];
-        struct GlyphInfo *glyph = &atlas->glyphs[ch];
-        float gx, u0, v0, u1, v1;
+    /* Once per piece of a shaped clip */
+    for (pass = OpenGL_ClipFirst(rctx); pass; pass = OpenGL_ClipNext()) {
+        cur_x = (float)x;
+        glBegin(GL_QUADS);
+        for (i = 0; i < count; i++) {
+            UBYTE ch = (UBYTE)string[i];
+            struct GlyphInfo *glyph = &atlas->glyphs[ch];
+            float gx, u0, v0, u1, v1;
 
-        if (glyph->width == 0) {
-            /* Character not in font — advance by average width */
-            cur_x += rctx->font->tf_XSize;
-            continue;
+            if (glyph->width == 0) {
+                /* Character not in font — advance by average width */
+                cur_x += rctx->font->tf_XSize;
+                continue;
+            }
+
+            /* Apply kerning */
+            gx = cur_x + glyph->kern;
+
+            /* UV coordinates in atlas */
+            u0 = (float)glyph->atlas_x * inv_w;
+            v0 = (float)glyph->atlas_y * inv_h;
+            u1 = (float)(glyph->atlas_x + glyph->width) * inv_w;
+            v1 = (float)(glyph->atlas_y + glyph->height) * inv_h;
+
+            /* Emit quad: glyph_width wide, font height tall */
+            glTexCoord2f(u0, v0); glVertex2f(gx, (float)glyph_top);
+            glTexCoord2f(u1, v0); glVertex2f(gx + glyph->width, (float)glyph_top);
+            glTexCoord2f(u1, v1); glVertex2f(gx + glyph->width, (float)(glyph_top + glyph_height));
+            glTexCoord2f(u0, v1); glVertex2f(gx, (float)(glyph_top + glyph_height));
+
+            /* Advance cursor */
+            cur_x += glyph->space;
         }
-
-        /* Apply kerning */
-        gx = cur_x + glyph->kern;
-
-        /* UV coordinates in atlas */
-        u0 = (float)glyph->atlas_x * inv_w;
-        v0 = (float)glyph->atlas_y * inv_h;
-        u1 = (float)(glyph->atlas_x + glyph->width) * inv_w;
-        v1 = (float)(glyph->atlas_y + glyph->height) * inv_h;
-
-        /* Emit quad: glyph_width wide, font height tall */
-        glTexCoord2f(u0, v0); glVertex2f(gx, (float)glyph_top);
-        glTexCoord2f(u1, v0); glVertex2f(gx + glyph->width, (float)glyph_top);
-        glTexCoord2f(u1, v1); glVertex2f(gx + glyph->width, (float)(glyph_top + glyph_height));
-        glTexCoord2f(u0, v1); glVertex2f(gx, (float)(glyph_top + glyph_height));
-
-        /* Advance cursor */
-        cur_x += glyph->space;
+        glEnd();
     }
-    glEnd();
 
     /* Restore state */
     glDisable(GL_TEXTURE_2D);

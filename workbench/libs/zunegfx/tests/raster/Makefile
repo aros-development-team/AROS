@@ -4,7 +4,7 @@
 #   make gl     also draw through the real GLSL shaders (macOS OpenGL)
 
 CC     ?= cc
-CFLAGS  = -O2 -std=c99 -Wall -Wextra -Istubs -I../../src/raster
+CFLAGS  = -O2 -std=c99 -Wall -Wextra -Wno-missing-field-initializers -Istubs -I../../src/raster
 RASTER  = ../../src/raster/zune_raster.c
 PAINT   = ../../src/raster/zune_paint.c
 STAGE   = ../../src/raster/zune_stage.c
@@ -30,8 +30,8 @@ gl: gl_check rounded_rect.frag
 rounded_rect.frag: $(SHADERS) ../../src/raster/zune_raster.h extract_glsl.py
 	python3 extract_glsl.py $(SHADERS) ../../src/raster/zune_raster.h
 
-gl_check: gl_check.c raster_test.h $(RASTER) $(STAGE)
-	$(CC) $(CFLAGS) -DGL_SILENCE_DEPRECATION -o $@ gl_check.c $(RASTER) $(STAGE) -framework OpenGL -lm
+gl_check: gl_check.c raster_test.h $(RASTER) $(STAGE) $(PAINT)
+	$(CC) $(CFLAGS) -DGL_SILENCE_DEPRECATION -o $@ gl_check.c $(RASTER) $(STAGE) $(PAINT) -framework OpenGL -lm
 
 clean:
 	rm -f test_raster test_paint test_stage gl_check *.frag *.vert

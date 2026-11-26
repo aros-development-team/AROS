@@ -207,7 +207,7 @@ GLuint OpenGL_BrushToTexture(struct RenderContext *rctx, struct ZuneBrush *brush
     GLuint texture;
     UWORD px, py;
 
-    if (!width || !height || !ZuneResolvePaint(rctx, brush, x, y, &paint))
+    if (!width || !height || !ZuneResolvePaint(rctx, brush, x, y, width, height, &paint))
         return 0;
 
     /* Each row is sampled into the start of its own RGBA bytes, then

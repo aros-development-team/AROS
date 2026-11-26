@@ -12,8 +12,7 @@ src = open(shaders_c, encoding="latin-1").read()
 band = re.search(r"#define ZUNE_AA_HALF_BAND\s+(\S+)", open(raster_h).read()).group(1)
 
 for var, out in (("g_rounded_rect_vs_source", "rounded_rect.vert"),
-                 ("g_rounded_rect_fs_source", "rounded_rect.frag"),
-                 ("g_rounded_rect_textured_fs_source", "rounded_rect_textured.frag")):
+                 ("g_rounded_rect_fs_source", "rounded_rect.frag")):
     start = src.index(var + " =")
     body = src[start:src.index(";\n", src.index('"}\\n"', start))]
     body = body.replace('" ZUNE_STR(ZUNE_AA_HALF_BAND) "', band)

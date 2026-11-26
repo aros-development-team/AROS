@@ -16,8 +16,9 @@
 struct Geometry
 {
     float cx, cy, hw, hh, r, bw;
-    BOOL border, aa;
-    float br, bg, bb, ba;   /* border colour 0..255, alpha 0..1 */
+    BOOL border, aa, ellipse;
+    ULONG bargb;                            /* the border's colour when not sampled */
+    const struct ZuneRasterPaint *bsample;  /* the border, when sampled per pixel */
 };
 
 /* An opaque single-colour rectangle still growing downwards */
@@ -56,29 +57,52 @@ static inline ULONG channel(ULONG fill, UBYTE shift, float border, float wf, flo
 }
 
 /* The fill under the border, coverage applied once */
-static ULONG combine(const struct Geometry *g, float cov, float ring, BOOL has_fill, ULONG fill)
+static ULONG combine(float cov, float ring, BOOL has_fill, ULONG fill, ULONG border)
 {
-    float wf = has_fill ? (fill >> 24) / 255.0f * (cov - ring * g->ba) : 0.0f;
-    float wb = g->ba * ring;
+    float ba = (border >> 24) / 255.0f;
+    float wf = has_fill ? (fill >> 24) / 255.0f * (cov - ring * ba) : 0.0f;
+    float wb = ba * ring;
     float a = wf + wb;
 
     if (a * 255.0f < 0.5f)
         return 0;
 
     return ((ULONG)(a * 255.0f + 0.5f) << 24) |
-           channel(fill, 16, g->br, wf, wb, a) |
-           channel(fill, 8, g->bg, wf, wb, a) |
-           channel(fill, 0, g->bb, wf, wb, a);
+           channel(fill, 16, (border >> 16) & 0xFF, wf, wb, a) |
+           channel(fill, 8, (border >> 8) & 0xFF, wf, wb, a) |
+           channel(fill, 0, border & 0xFF, wf, wb, a);
+}
+
+/*
+ * Distance to the ellipse, k0 (k0 - 1) / k1 with k0 = |p / r| and
+ * k1 = |p / r^2|: exact on a circle, close to the true one near the edge
+ * otherwise. f is the pixel's width along the normal there.
+ */
+static float ellipse_distance(const struct Geometry *g, float px, float py, float *f)
+{
+    float ux = px / g->hw, uy = py / g->hh;
+    float vx = ux / g->hw, vy = uy / g->hh;
+    float k0 = sqrtf(ux * ux + uy * uy), k1 = sqrtf(vx * vx + vy * vy);
+
+    if (k1 <= 0.0f)
+    {
+        *f = 1.0f;
+        return -(g->hw < g->hh ? g->hw : g->hh);
+    }
+    *f = (fabsf(vx) + fabsf(vy)) / k1;
+    return k0 * (k0 - 1.0f) / k1;
 }
 
 /* The shape's colour at one pixel */
-static ULONG shade(const struct Geometry *g, WORD x, WORD y, BOOL has_fill, ULONG fill)
+static ULONG shade(const struct Geometry *g, WORD x, WORD y, BOOL has_fill, ULONG fill, ULONG border)
 {
     float px = (x + 0.5f) - g->cx, py = (y + 0.5f) - g->cy;
     float qx = fabsf(px) - (g->hw - g->r), qy = fabsf(py) - (g->hh - g->r);
     float d, f = 1.0f, cov, ring = 0.0f;
 
-    if (qx > 0.0f && qy > 0.0f)
+    if (g->ellipse)
+        d = ellipse_distance(g, px, py, &f);
+    else if (qx > 0.0f && qy > 0.0f)
     {
         /* In a corner the distance is to the arc, and a pixel is wider diagonally */
         float len = sqrtf(qx * qx + qy * qy);
@@ -95,7 +119,7 @@ static ULONG shade(const struct Geometry *g, WORD x, WORD y, BOOL has_fill, ULON
     if (g->border)
         ring = cov - coverage(d + g->bw, f, g->aa);
 
-    return combine(g, cov, ring, has_fill, fill);
+    return combine(cov, ring, has_fill, fill, border);
 }
 
 static void flush_pending(struct Emitter *e, WORD i)
@@ -220,7 +244,7 @@ static void emit(struct Emitter *e, WORD x, WORD y, const ULONG *row, UWORD n)
 static void segment(struct Emitter *e, const struct Geometry *g, const struct ZuneRasterPaint *fill,
                     WORD y, WORD x0, WORD x1)
 {
-    ULONG row[CHUNK], paint[CHUNK];
+    ULONG row[CHUNK], paint[CHUNK], bpaint[CHUNK];
     WORD x;
     UWORD i, n;
 
@@ -230,10 +254,13 @@ static void segment(struct Emitter *e, const struct Geometry *g, const struct Zu
 
         if (fill && fill->sample)
             fill->sample(fill->ctx, x, y, n, paint);
+        if (g->bsample)
+            g->bsample->sample(g->bsample->ctx, x, y, n, bpaint);
 
         for (i = 0; i < n; i++)
             row[i] = shade(g, x + i, y, fill != NULL,
-                           fill ? (fill->sample ? paint[i] : fill->argb) : 0);
+                           fill ? (fill->sample ? paint[i] : fill->argb) : 0,
+                           g->bsample ? bpaint[i] : g->bargb);
 
         emit(e, x, y, row, n);
     }
@@ -396,16 +423,18 @@ static WORD pieces(const struct Geometry *g, WORD y, WORD x0, WORD x1, struct Pi
 static void constant_piece(struct Emitter *e, const struct Geometry *g, const struct ZuneRasterPaint *fill,
                            WORD y, WORD x0, WORD x1, float ring)
 {
-    ULONG row[CHUNK], paint[CHUNK], col = 0;
+    ULONG row[CHUNK], paint[CHUNK], bpaint[CHUNK], col = 0;
+    const struct ZuneRasterPaint *bs = ring != 0.0f ? g->bsample : NULL;
+    BOOL constant = (!fill || !fill->sample) && !bs;
     WORD x;
     UWORD i, n;
 
-    if (!fill || !fill->sample)
+    if (constant)
     {
         if (ring == 0.0f)
             col = fill ? fill->argb : 0;
         else
-            col = combine(g, 1.0f, ring, fill != NULL, fill ? fill->argb : 0);
+            col = combine(1.0f, ring, fill != NULL, fill ? fill->argb : 0, g->bargb);
         if (!(col >> 24))
             return;
         if ((col >> 24) == 0xFF)
@@ -418,6 +447,13 @@ static void constant_piece(struct Emitter *e, const struct Geometry *g, const st
     for (x = x0; x <= x1; x += CHUNK)
     {
         n = (x1 - x + 1 < CHUNK) ? x1 - x + 1 : CHUNK;
+        if (constant)
+        {
+            for (i = 0; i < n; i++)
+                row[i] = col;
+            emit(e, x, y, row, n);
+            continue;
+        }
         if (fill && fill->sample)
         {
             fill->sample(fill->ctx, x, y, n, paint);
@@ -427,12 +463,13 @@ static void constant_piece(struct Emitter *e, const struct Geometry *g, const st
                 emit(e, x, y, paint, n);
                 continue;
             }
-            for (i = 0; i < n; i++)
-                row[i] = combine(g, 1.0f, ring, TRUE, paint[i]);
         }
-        else
-            for (i = 0; i < n; i++)
-                row[i] = col;
+        if (bs)
+            bs->sample(bs->ctx, x, y, n, bpaint);
+        for (i = 0; i < n; i++)
+            row[i] = combine(1.0f, ring, fill != NULL,
+                             fill ? (fill->sample ? paint[i] : fill->argb) : 0,
+                             bs ? bpaint[i] : g->bargb);
         emit(e, x, y, row, n);
     }
 }
@@ -497,10 +534,11 @@ static void block(struct Emitter *e, const struct Geometry *g, const struct Zune
     for (i = 0; i < n; i++)
     {
         done[i] = FALSE;
-        if (p[i].kind != P_PIXELS && (!fill || !fill->sample))
+        float ring = p[i].kind == P_RING && g->border ? 1.0f : 0.0f;
+
+        if (p[i].kind != P_PIXELS && (!fill || !fill->sample) && (ring == 0.0f || !g->bsample))
         {
-            ULONG col = combine(g, 1.0f, p[i].kind == P_RING && g->border ? 1.0f : 0.0f,
-                                fill != NULL, fill ? fill->argb : 0);
+            ULONG col = combine(1.0f, ring, fill != NULL, fill ? fill->argb : 0, g->bargb);
 
             if (!(col >> 24))
                 done[i] = TRUE;
@@ -539,10 +577,65 @@ static void block(struct Emitter *e, const struct Geometry *g, const struct Zune
     }
 }
 
+/* Half the width of an a x b ellipse at height py from its centre; < 0 off it */
+static float ellipse_x(float a, float b, float py)
+{
+    float t;
+
+    if (a <= 0.0f || b <= 0.0f)
+        return -1.0f;
+    t = 1.0f - (py / b) * (py / b);
+    return t < 0.0f ? -1.0f : a * sqrtf(t);
+}
+
+/* The pixels of row y whose centres are inside an ellipse half hx wide */
+static BOOL ellipse_span(const struct Geometry *g, float hx, WORD *a, WORD *b)
+{
+    if (hx < 0.0f)
+        return FALSE;
+    *a = (WORD)ceilf(g->cx - hx - 0.5f);
+    *b = (WORD)floorf(g->cx + hx - 0.5f);
+    return *a <= *b;
+}
+
+/*
+ * Row y of an ellipse. An ellipse grown by the band reaches every pixel with
+ * coverage, one shrunk by the band and the border holds only fully covered
+ * fill. A pixel more on both keeps them safe where the distance is only
+ * close to the true one.
+ */
+static void ellipse_row(struct Emitter *e, const struct Geometry *g, const struct ZuneRasterPaint *fill,
+                        WORD y, WORD x0, WORD x1)
+{
+    float m = (g->aa ? (float)ZUNE_AA_HALF_BAND * 1.41421356f : 0.0f) + 1.0f;
+    float in = m + (g->border ? g->bw : 0.0f), py = (y + 0.5f) - g->cy;
+    WORD a, b, fa, fb;
+
+    if (!ellipse_span(g, ellipse_x(g->hw + m, g->hh + m, py), &a, &b))
+        return;
+    if (a < x0) a = x0;
+    if (b > x1) b = x1;
+    if (a > b)
+        return;
+    if (!ellipse_span(g, ellipse_x(g->hw - in, g->hh - in, py), &fa, &fb) || fa > b || fb < a)
+    {
+        segment(e, g, fill, y, a, b);
+        return;
+    }
+    if (fa < a) fa = a;
+    if (fb > b) fb = b;
+    if (a < fa)
+        segment(e, g, fill, y, a, fa - 1);
+    if (fill)
+        constant_piece(e, g, fill, y, fa, fb, 0.0f);
+    if (fb < b)
+        segment(e, g, fill, y, fb + 1, b);
+}
+
 void ZuneRaster_Shape(const struct ZuneRasterSurface *surface,
                       const struct ZuneRasterShape *shape,
                       const struct ZuneRasterPaint *fill,
-                      const ULONG *border_argb, BOOL antialias,
+                      const struct ZuneRasterPaint *border, BOOL antialias,
                       const struct ZuneRasterClip *clip)
 {
     struct Geometry g;
@@ -563,16 +656,11 @@ void ZuneRaster_Shape(const struct ZuneRasterSurface *surface,
     if (g.r > g.hh)
         g.r = g.hh;
     g.bw = shape->border;
-    g.border = border_argb && shape->border > 0;
+    g.border = border && shape->border > 0;
     g.aa = antialias;
-    g.br = g.bg = g.bb = g.ba = 0.0f;
-    if (g.border)
-    {
-        g.br = (*border_argb >> 16) & 0xFF;
-        g.bg = (*border_argb >> 8) & 0xFF;
-        g.bb = *border_argb & 0xFF;
-        g.ba = (*border_argb >> 24) / 255.0f;
-    }
+    g.ellipse = shape->ellipse;
+    g.bargb = g.border && !border->sample ? border->argb : 0;
+    g.bsample = g.border && border->sample ? border : NULL;
     if (!fill && !g.border)
         return;
 
@@ -598,12 +686,18 @@ void ZuneRaster_Shape(const struct ZuneRasterSurface *surface,
     e.count = 0;
     e.min_solid = antialias ? 8 : 1;
 
-    straight = straight_rows(&g, y0, y1, &ya, &yb);
+    straight = !g.ellipse && straight_rows(&g, y0, y1, &ya, &yb);
     for (y = y0; y <= y1; y++)
     {
         struct Piece p[9];
         WORD n, i;
 
+        if (g.ellipse)
+        {
+            ellipse_row(&e, &g, fill, y, x0, x1);
+            end_row(&e, y);
+            continue;
+        }
         if (straight && y == ya)
         {
             block(&e, &g, fill, ya, yb, x0, x1);

@@ -24,7 +24,8 @@ CORE_FILES := \
         src/zunegfx_rasterdraw                   \
         src/raster/zune_raster                   \
         src/raster/zune_paint                    \
-        src/raster/zune_stage
+        src/raster/zune_stage                    \
+        src/raster/zune_clip
 
 TEXTURE_FILES := \
         src/texture/texture_globals                    \

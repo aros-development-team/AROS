@@ -20,6 +20,7 @@
 
 #include "../../zunegfx_intern.h"
 #include "../../raster/zune_raster.h"
+#include "../../raster/zune_clip.h"
 #include "../backend_interface.h"
 #include "cybergfx_backend.h"
 #include "cybergfx_pixel_format.h"
@@ -38,6 +39,8 @@ struct CybergfxSurface
     struct RastPort *rp;
     ULONG *band;
     WORD bx0, bx1, by1;
+
+    struct ZuneClipSurface cs;          /* ZuneSetClipRegion's, if not a rectangle */
     WORD band_y;                        /* first row held, -1 = none */
     UWORD band_rows;
     BOOL dirty[BAND_ROWS];
@@ -280,7 +283,17 @@ static BOOL CybergfxSurface(struct RenderContext *rctx, struct CybergfxSurface *
             clip->y1 = GetBitMapAttr(rp->BitMap, BMA_HEIGHT) - 1;
         }
     }
-    return TRUE;
+
+    /* A style's clip, for this draw only */
+    if (rctx->shape_clip && !ZuneClip_Box(clip, rctx->shape_clip->x, rctx->shape_clip->y,
+                                          rctx->shape_clip->width, rctx->shape_clip->height))
+        return FALSE;
+
+    /* A layer clips exactly, ZuneSetClipRegion's region included */
+    if (!board && rctx->target_rastport->Layer)
+        return ZuneClip_Bounds(clip, rctx->target_rastport->Layer->ClipRegion) &&
+               ZuneClip_Bounds(clip, rctx->clip_region);
+    return ZuneClip_Surface(&s->cs, surface, clip, rctx->clip_region);
 }
 
 static void CybergfxRasterShape(struct RenderContext *rctx, const struct ZuneRasterShape *shape,
@@ -323,6 +336,19 @@ void CybergfxDrawCircle(struct RenderContext *rctx, WORD center_x, WORD center_y
                         antialias);
 }
 
+void CybergfxDrawEllipse(struct RenderContext *rctx, WORD x, WORD y, UWORD width, UWORD height,
+                         UBYTE border_width, struct ZuneBrush *fill_brush,
+                         struct InternalColor *border_color, BOOL filled, BOOL antialias)
+{
+    struct ZuneRasterShape shape = { x, y, width, height, 0.0f, border_width, TRUE };
+
+    if (!rctx || !width || !height)
+        return;
+
+    CybergfxRasterShape(rctx, &shape, filled ? fill_brush : NULL, border_width ? border_color : NULL,
+                        antialias);
+}
+
 void CybergfxFillPolygon(struct RenderContext *rctx, struct ZunePoint *points, UWORD count,
                          struct ZuneBrush *brush, BOOL antialias)
 {
@@ -342,7 +368,7 @@ static void CybergfxStroke(struct RenderContext *rctx, const struct ZunePoint *p
     struct ZuneRasterClip clip;
 
     if (rctx && CybergfxSurface(rctx, &s, &surface, &clip))
-        ZuneRasterDrawStroke(&surface, &clip, points, count, width, color, antialias);
+        ZuneRasterDrawStroke(rctx, &surface, &clip, points, count, width, color, antialias);
 }
 
 void CybergfxDrawLine(struct RenderContext *rctx, WORD start_x, WORD start_y, WORD end_x, WORD end_y,

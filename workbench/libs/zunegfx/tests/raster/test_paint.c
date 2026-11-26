@@ -98,6 +98,23 @@ int main(void)
             expect("texture clamp, above", row[i], TEXEL(want[i]));
     }
 
+    /* Stretched: 3 x 2 texels over 6 x 4 pixels, each texel twice */
+    p.dw = 6; p.dh = 4;
+    ZunePaint_Row(&p, 100, 52, 6, row);
+    {
+        static const ULONG want[] = { 4, 4, 5, 5, 6, 6 };
+
+        for (i = 0; i < 6; i++)
+            expect("texture scaled, lower half", row[i], TEXEL(want[i]));
+    }
+
+    /* A tint multiplies each channel: alpha by 0x80, red by 0xFF, the rest by 0 */
+    p.tint = 0x80FF0000;
+    ZunePaint_Row(&p, 100, 50, 1, row);
+    expect("texture tinted", row[0],
+           ((ULONG)((0x81 * 0x80 + 127) / 255) << 24) | (1 << 16));
+    p.tint = 0; p.dw = p.dh = 0;
+
     /* Pattern: bit 15 leftmost, from the origin, two rows */
     memset(&p, 0, sizeof p);
     p.kind = ZUNE_PAINT_PATTERN;

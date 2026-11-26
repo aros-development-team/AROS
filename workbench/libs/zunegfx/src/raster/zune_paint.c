@@ -43,6 +43,22 @@ static ULONG gradient(const struct ZunePaint *p, float t)
     return out;
 }
 
+/* The texel under the centre of pixel v of dsize, of size texels */
+static WORD scaled(WORD v, UWORD size, UWORD dsize)
+{
+    LONG t;
+
+    if (v < 0)
+        return 0;
+    t = ((2 * (LONG)v + 1) * size) / (2 * dsize);
+    return t < size ? t : size - 1;
+}
+
+static inline ULONG tinted(UBYTE c, ULONG t)
+{
+    return ((ULONG)c * (t & 0xFF) + 127) / 255;
+}
+
 static WORD wrap(WORD v, WORD size, UBYTE mode)
 {
     switch (mode)
@@ -86,14 +102,20 @@ void ZunePaint_Row(void *paint, WORD x, WORD y, UWORD len, ULONG *argb)
 
     case ZUNE_PAINT_TEXTURE:
     {
-        const UBYTE *row = p->texels + (ULONG)(p->sy + wrap(y - p->oy, p->sh, p->wrap_v)) * p->pitch +
-                           (ULONG)p->sx * 4;
+        const UBYTE *row = p->texels + (ULONG)(p->sy + (p->dw ? scaled(y - p->oy, p->sh, p->dh)
+                                                              : wrap(y - p->oy, p->sh, p->wrap_v))) *
+                           p->pitch + (ULONG)p->sx * 4;
 
         for (i = 0; i < len; i++)
         {
-            const UBYTE *t = row + (ULONG)wrap(x + i - p->ox, p->sw, p->wrap_u) * 4;
+            WORD u = p->dw ? scaled(x + i - p->ox, p->sw, p->dw) : wrap(x + i - p->ox, p->sw, p->wrap_u);
+            const UBYTE *t = row + (ULONG)u * 4;
 
-            argb[i] = ((ULONG)t[0] << 24) | ((ULONG)t[1] << 16) | ((ULONG)t[2] << 8) | t[3];
+            if (p->tint)
+                argb[i] = (tinted(t[0], p->tint >> 24) << 24) | (tinted(t[1], p->tint >> 16) << 16) |
+                          (tinted(t[2], p->tint >> 8) << 8) | tinted(t[3], p->tint);
+            else
+                argb[i] = ((ULONG)t[0] << 24) | ((ULONG)t[1] << 16) | ((ULONG)t[2] << 8) | t[3];
         }
         break;
     }

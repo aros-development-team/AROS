@@ -202,7 +202,7 @@ void CleanupRenderContext(struct RenderContext *rctx) {
   /* Drop any clip region we installed on the window's Layer, or it outlives
    * the context and clips everything drawn there afterwards. Done inline
    * rather than through the LVO, which is not callable from in here. */
-  if (rctx->clipping_installed || rctx->clip_region) {
+  if (rctx->clipping_installed || rctx->clip_region || rctx->clip_layer) {
     ZuneBackend *backend = ZuneGetRenderContextBackend(rctx);
 
     if (backend && backend->ops && backend->ops->ClearClipping) {

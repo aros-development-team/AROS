@@ -36,6 +36,17 @@ static void gradient(void *ctx, WORD x, WORD y, UWORD len, ULONG *out)
         out[i] = argb(255, (UBYTE)(x + i) * 2, 200, (UBYTE)(255 - (x + i) * 2));
 }
 
+/* A vertical, translucent one for a sampled border */
+static void border_gradient(void *ctx, WORD x, WORD y, UWORD len, ULONG *out)
+{
+    UWORD i;
+
+    (void)ctx;
+    (void)x;
+    for (i = 0; i < len; i++)
+        out[i] = argb((UBYTE)(255 - y), (UBYTE)(y * 3), 40, (UBYTE)(255 - y * 3));
+}
+
 struct Case
 {
     const char *name;
@@ -43,7 +54,7 @@ struct Case
     int has_fill;
     ULONG fill;
     int sampled;
-    int has_border;
+    int has_border;     /* 1 = the colour, 2 = border_gradient */
     ULONG border;
     BOOL aa;
 };
@@ -51,9 +62,10 @@ struct Case
 static void run(const struct Case *t, const struct ZuneRasterClip *clip, struct Canvas *c)
 {
     struct ZuneRasterPaint paint = { t->fill, t->sampled ? gradient : NULL, NULL };
+    struct ZuneRasterPaint border = { t->border, t->has_border == 2 ? border_gradient : NULL, NULL };
 
     canvas_clear(c, BG);
-    canvas_draw(c, &t->shape, t->has_fill ? &paint : NULL, t->has_border ? &t->border : NULL, t->aa, clip);
+    canvas_draw(c, &t->shape, t->has_fill ? &paint : NULL, t->has_border ? &border : NULL, t->aa, clip);
 }
 
 static void test_case(const struct Case *t)
@@ -67,13 +79,15 @@ static void test_case(const struct Case *t)
     for (y = 0; y < CH; y++)
         for (x = 0; x < CW; x++)
         {
-            ULONG fill_col = t->fill;
+            ULONG fill_col = t->fill, border_col = t->border;
             ULONG ref;
             int d;
 
             if (t->sampled)
                 gradient(NULL, x, y, 1, &fill_col);
-            ref = reference(&t->shape, t->has_fill, fill_col, t->has_border ? &t->border : NULL, t->aa, x, y, BG);
+            if (t->has_border == 2)
+                border_gradient(NULL, x, y, 1, &border_col);
+            ref = reference(&t->shape, t->has_fill, fill_col, t->has_border ? &border_col : NULL, t->aa, x, y, BG);
             d = channel_diff(c.px[y][x], ref);
             if (d > worst)
                 worst = d;
@@ -88,7 +102,7 @@ static void test_case(const struct Case *t)
     check(c.overflow == 0, t->name, "wrote outside the canvas");
 
     /* Symmetric shapes come out symmetric (a sampled gradient is not) */
-    if (!t->sampled)
+    if (!t->sampled && t->has_border != 2)
     {
         const struct ZuneRasterShape *s = &t->shape;
         int asym = 0;
@@ -317,6 +331,22 @@ int main(void)
         { "circle, fill + 3 px border, r=30",  { 30, 15, 60, 60, 30, 3 }, 1, yellow, 0, 1, red,    TRUE  },
         { "circle, 1 px outline, r=15",        { 45, 30, 30, 30, 15, 1 }, 0, 0,      0, 1, white,  TRUE  },
         { "circle, fill, r=20, no AA",         { 40, 25, 40, 40, 20, 0 }, 1, yellow, 0, 0, 0,      FALSE },
+        { "rect, fill + gradient border, r=10",{ 10, 10, 80, 50, 10, 3 }, 1, yellow, 0, 2, 0,      TRUE  },
+        { "rect, both gradients, r=6",         { 10, 10, 80, 50,  6, 4 }, 1, 0,      1, 2, 0,      TRUE  },
+        { "rect, gradient outline, square",    { 10, 10, 80, 50,  0, 2 }, 0, 0,      0, 2, 0,      TRUE  },
+        { "circle, gradient border, no AA",    { 30, 15, 60, 60, 30, 3 }, 1, half,   0, 2, 0,      FALSE },
+        { "ellipse, fill + 3 px border",       { 10, 10, 80, 50, 0, 3, 1 }, 1, yellow, 0, 1, red,  TRUE  },
+        { "ellipse, 1 px outline",             { 10, 15, 90, 40, 0, 1, 1 }, 0, 0,      0, 1, white, TRUE  },
+        { "ellipse, 2 px outline, odd size",   { 11, 11, 81, 47, 0, 2, 1 }, 0, 0,      0, 1, white, TRUE  },
+        { "ellipse, thin, 50% fill + border",  { 5, 30, 110, 12, 0, 2, 1 }, 1, half,  0, 1, red,   TRUE  },
+        { "ellipse, tall, thick border",       { 40, 2, 30, 76, 0, 8, 1 }, 1, yellow, 0, 1, blue60, TRUE  },
+        { "ellipse, gradients",                { 10, 10, 80, 50, 0, 4, 1 }, 1, 0,      1, 2, 0,     TRUE  },
+        { "ellipse, fill + border, no AA",     { 10, 10, 80, 50, 0, 3, 1 }, 1, yellow, 0, 1, red,  FALSE },
+        { "ellipse as circle",                 { 30, 15, 60, 60, 0, 3, 1 }, 1, yellow, 0, 1, red,  TRUE  },
+        { "ellipse, 110x16, 6 px border",      { 5, 30, 110, 16, 0, 6, 1 }, 1, yellow, 0, 1, red,  TRUE  },
+        { "ellipse, 116x6, 2 px border",       { 2, 35, 116, 6, 0, 2, 1 }, 1, yellow, 0, 1, red,   TRUE  },
+        { "ellipse, 7x4",                      { 50, 30, 7, 4, 0, 1, 1 }, 1, yellow, 0, 1, red,    TRUE  },
+        { "ellipse, 110x16, 6 px, no AA",      { 5, 30, 110, 16, 0, 6, 1 }, 1, yellow, 0, 1, red,  FALSE },
     };
     struct ZuneRasterClip clip = { 25, 0, 70, 30 };
     unsigned i;

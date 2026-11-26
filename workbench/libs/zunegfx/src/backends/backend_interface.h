@@ -115,6 +115,13 @@ typedef struct ZuneBackendOps {
                      struct InternalColor *border_color, BOOL filled,
                      BOOL antialias);
 
+  /* The ellipse filling the rectangle (DrawEllipse is graphics.library's) */
+  void (*DrawOval)(struct RenderContext *rctx, WORD x, WORD y, UWORD width,
+                      UWORD height, UBYTE border_width,
+                      struct ZuneBrush *fill_brush,
+                      struct InternalColor *border_color, BOOL filled,
+                      BOOL antialias);
+
   /* Surface operations */
   void (*ClearRenderContext)(struct RenderContext *rctx, struct InternalColor *color);
 
@@ -259,6 +266,11 @@ void ZuneFallback_DrawCircle(struct RenderContext *rctx, WORD center_x,
                              struct ZuneBrush *fill_brush,
                              struct InternalColor *border_color, BOOL filled,
                              BOOL antialias);
+void ZuneFallback_DrawOval(struct RenderContext *rctx, WORD x, WORD y,
+                              UWORD width, UWORD height, UBYTE border_width,
+                              struct ZuneBrush *fill_brush,
+                              struct InternalColor *border_color, BOOL filled,
+                              BOOL antialias);
 void ZuneFallback_ClearRenderContext(struct RenderContext *rctx,
                                   struct InternalColor *color);
 void ZuneFallback_BlitRenderContexts(struct RenderContext *source,
