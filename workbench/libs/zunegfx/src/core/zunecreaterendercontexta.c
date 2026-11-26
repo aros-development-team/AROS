@@ -34,7 +34,8 @@ AROS_LH1(struct RenderContext *, ZuneCreateRenderContextA,
 
 INPUTS
     tags - TagItem list with the following tags:
-        ZUNE_RenderContext_Window   (struct Window *)  - Required
+        ZUNE_RenderContext_Window   (struct Window *)  - Required, unless
+        ZUNE_RenderContext_RastPort (struct RastPort *) - drawn into instead
         ZUNE_RenderContext_ColorMap (struct ColorMap *) - Required
         ZUNE_RenderContext_Backend  (UWORD)             - Default: BACKEND_BEST_AVAILABLE
 
@@ -47,6 +48,7 @@ RESULT
 
   struct IntZuneGfxBase *base = ZRB(ZuneGfxBase);
   struct Window *window;
+  struct RastPort *rastport;
   struct ColorMap *colormap;
   UWORD backend_type;
 
@@ -59,13 +61,14 @@ RESULT
   }
 
   window       = (struct Window *)LibGetTagData(ZUNE_RenderContext_Window, 0, tags);
+  rastport     = (struct RastPort *)LibGetTagData(ZUNE_RenderContext_RastPort, 0, tags);
   colormap     = (struct ColorMap *)LibGetTagData(ZUNE_RenderContext_ColorMap, 0, tags);
   backend_type = (UWORD)LibGetTagData(ZUNE_RenderContext_Backend, BACKEND_BEST_AVAILABLE, tags);
 
   D(bug("ZuneGfx: ZuneCreateRenderContextA(window=%p, colormap=%p, backend=%d)\n",
         window, colormap, backend_type));
 
-  return CreateRenderContextForWindowInternal(base, window, colormap, backend_type);
+  return CreateRenderContextForWindowInternal(base, window, rastport, colormap, backend_type);
 
   EXIT_FUNCTION("ZuneCreateRenderContextA");
   AROS_LIBFUNC_EXIT

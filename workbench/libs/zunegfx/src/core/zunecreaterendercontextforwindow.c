@@ -38,7 +38,7 @@ AROS_LH3(struct RenderContext *, ZuneCreateRenderContextForWindow,
   ENTER_FUNCTION("ZuneCreateRenderContextForWindow");
 
   struct IntZuneGfxBase *base = ZRB(ZuneGfxBase);
-  return CreateRenderContextForWindowInternal(base, window, colormap, backend_type);
+  return CreateRenderContextForWindowInternal(base, window, NULL, colormap, backend_type);
 
   EXIT_FUNCTION("ZuneCreateRenderContextForWindow");
   AROS_LIBFUNC_EXIT

@@ -29,6 +29,7 @@ void RemoveRenderContextFromList(struct IntZuneGfxBase *base, struct RenderConte
 struct RenderContext *CreateRenderContextForWindowInternal(
     struct IntZuneGfxBase *base,
     struct Window *window,
+    struct RastPort *rastport,
     struct ColorMap *colormap,
     UWORD backend_type);
 

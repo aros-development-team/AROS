@@ -225,6 +225,8 @@ typedef struct ZuneBackend {
   ZuneBackendContext *context; /* Backend context */
   BOOL available;              /* Backend availability status */
   ULONG priority;              /* Backend selection priority */
+  BOOL lazy;                   /* Looked for at first use, not registration */
+  BOOL probed;                 /* A lazy one has been looked for */
 } ZuneBackend;
 
 /*****************************************************************************/

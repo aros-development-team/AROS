@@ -122,6 +122,7 @@
 #define ZUNE_RenderContext_Window       (ZUNE_TAG_BASE + 1)   /* struct Window *     (required) */
 #define ZUNE_RenderContext_ColorMap     (ZUNE_TAG_BASE + 2)   /* struct ColorMap *   (required) */
 #define ZUNE_RenderContext_Backend      (ZUNE_TAG_BASE + 3)   /* UWORD backend type  (default: BACKEND_BEST_AVAILABLE) */
+#define ZUNE_RenderContext_RastPort     (ZUNE_TAG_BASE + 4)   /* struct RastPort *   (instead of Window) */
 
 /* DrawingBoard creation tags (ZuneCreateDrawingBoardA) */
 #define ZUNE_DrawingBoard_RenderContext (ZUNE_TAG_BASE + 16)  /* struct RenderContext * (required) */

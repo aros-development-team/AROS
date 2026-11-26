@@ -48,14 +48,7 @@ BOOL DetectLibraries(void) {
           "graphics.library\n"));
   }
 
-  /* Try to open GL library (mesa3dgl or hostgl) */
-  GLBase = OpenLibrary("gl.library", 20);
-  if (GLBase) {
-    D(bug("ZuneGfx: GL library v%ld.%ld available\n",
-          (long)GLBase->lib_Version, (long)GLBase->lib_Revision));
-  } else {
-    D(bug("ZuneGfx: GL library not available, OpenGL backend disabled\n"));
-  }
+  /* gl.library is opened by the OpenGL backend at first use */
 
   EXIT_FUNCTION("DetectLibraries");
   return TRUE;
@@ -96,25 +89,6 @@ BOOL InitializeZuneGfx(struct IntZuneGfxBase *base) {
   /* Register backends in priority order (highest priority first) */
   RegisterOpenGLBackend();   /* Highest priority if available */
   RegisterCyberGfxBackend(); /* Medium priority */
-
-  /*
-   * Pre-initialize OpenGL shaders if OpenGL backend is available.
-   * This opens a small backdrop window, creates a GL context, and compiles
-   * shaders. This avoids a delay when the first application window opens.
-   * The pre-init context becomes the master context for context sharing.
-   */
-  if (ZuneIsBackendAvailable(BACKEND_OPENGL)) {
-    extern BOOL OpenGL_PreInitializeShaders(void);
-    BOOL shader_result;
-    D(bug("ZuneGfx: Pre-initializing OpenGL shaders...\n"));
-    shader_result = OpenGL_PreInitializeShaders();
-    D(bug("ZuneGfx: PreInitializeShaders returned %d\n", shader_result));
-    if (shader_result) {
-      D(bug("ZuneGfx: OpenGL shaders pre-initialized successfully\n"));
-    } else {
-      D(bug("ZuneGfx: OpenGL shader pre-initialization failed (will retry on first window)\n"));
-    }
-  }
 
   D(bug("ZuneGfx: Library initialized successfully\n"));
 
@@ -272,9 +246,11 @@ void RemoveRenderContextFromList(struct IntZuneGfxBase *base,
 /* Internal RenderContext Creation */
 /*****************************************************************************/
 
+/* A window's, or without one a RastPort's */
 struct RenderContext *CreateRenderContextForWindowInternal(
     struct IntZuneGfxBase *base,
     struct Window *window,
+    struct RastPort *rastport,
     struct ColorMap *colormap,
     UWORD backend_type)
 {
@@ -286,7 +262,9 @@ struct RenderContext *CreateRenderContextForWindowInternal(
   D(bug("ZuneGfx: ZuneCreateRenderContextForWindow(window=%p, colormap=%p)\n",
         window, colormap));
 
-  if (!window || !colormap) {
+  if (window)
+    rastport = window->RPort;
+  if (!rastport || !colormap) {
     D(bug("ZuneGfx: Invalid parameters (window=%p, colormap=%p)\n",
           window, colormap));
     EXIT_FUNCTION("CreateRenderContextForWindowInternal");
@@ -305,7 +283,8 @@ struct RenderContext *CreateRenderContextForWindowInternal(
 
   /* Set window binding - this is key for OpenGL context creation */
   rctx->window = window;
-  rctx->target_rastport = window->RPort;
+  rctx->rastport = rastport;
+  rctx->target_rastport = rastport;
   rctx->colormap = colormap;
   rctx->target_board = NULL;  /* Initially rendering to window */
 

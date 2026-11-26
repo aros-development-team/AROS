@@ -100,6 +100,9 @@ static BOOL OpenGLInitBackend(ZuneBackendContext *ctx)
                         BACKEND_CAP_TEXTURES;
     ctx->initialized = TRUE;
 
+    /* The master context and shaders; failing, retried at the first window */
+    OpenGL_PreInitializeShaders();
+
     return TRUE;
 }
 
@@ -163,11 +166,10 @@ static void OpenGLCleanupBackend(ZuneBackendContext *ctx)
 
 static BOOL OpenGLIsAvailable(void)
 {
-    /*
-     * Always re-check if GLBase became available.
-     * This handles the case where GL library is opened after
-     * initial backend registration.
-     */
+    /* Opened at first use, not with zunegfx: it loads all of Mesa */
+    if (!GLBase && !g_opengl_available_checked)
+        GLBase = OpenLibrary("gl.library", 20);
+
     if (GLBase != NULL) {
         g_opengl_available_cached = TRUE;
         g_opengl_available_checked = TRUE;

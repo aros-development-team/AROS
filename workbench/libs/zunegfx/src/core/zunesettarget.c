@@ -72,6 +72,8 @@ RESULT
     if (rctx->window) {
       rctx->target_rastport = rctx->window->RPort;
       D(bug("ZuneGfx: Target set to window %p RastPort\n", rctx->window));
+    } else if (rctx->rastport) {
+      rctx->target_rastport = rctx->rastport;
     } else {
       D(bug("ZuneGfx: Warning - no window, keeping current target_rastport\n"));
     }

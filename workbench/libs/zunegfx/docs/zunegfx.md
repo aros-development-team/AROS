@@ -94,6 +94,11 @@ there, CyberGraphics otherwise. `BACKEND_CYBERGFX` and `BACKEND_OPENGL` ask
 for one. The backend is fixed for the RenderContext's lifetime;
 `ZuneGetBackendType()` says which one it got.
 
+OpenGL starts when it is first asked for: a context for a window that is
+not limited to CyberGraphics, or `ZuneGetMasterGLContext()`. Only then is
+gl.library opened and the shaders compiled, so a program that uses
+CyberGraphics alone never loads Mesa.
+
 **CyberGraphics** - Everything on the CPU. Shapes, lines and polygons are
 rasterised with exact coverage and composited onto the target: directly into
 a locked board, or a band at a time through `ReadPixelArray()` and
@@ -142,6 +147,9 @@ backend draws for it, and its RastPort is the default target.
 
 The same through tags: `ZUNE_RenderContext_Window`,
 `ZUNE_RenderContext_ColorMap`, `ZUNE_RenderContext_Backend`.
+`ZUNE_RenderContext_RastPort` instead of a window makes a context that draws
+into that RastPort, clipped by its layer, such as an off-screen buffer. It is
+for the CyberGraphics backend; OpenGL needs a window.
 
 ### ZuneDestroyRenderContext(rctx)
 

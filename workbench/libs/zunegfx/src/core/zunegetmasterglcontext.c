@@ -9,6 +9,7 @@
 
 #include "../../include/zunegfx.h"
 #include "../zunegfx_intern.h"
+#include "../backends/backend_interface.h"
 
 #define DEBUG 0
 #include <aros/debug.h>
@@ -36,6 +37,7 @@ RESULT
 
   extern APTR OpenGL_GetMasterContext(void);
 
+  ZuneFindBackendByType(BACKEND_OPENGL);  /* starts OpenGL at first use */
   return OpenGL_GetMasterContext();
 
   AROS_LIBFUNC_EXIT

@@ -71,9 +71,9 @@ BOOL ZuneRegisterBackend(ZuneBackend *backend) {
     backend->context->ref_count = 0;
   }
 
-  /* Check if backend is available */
-  backend->available =
-      backend->ops->IsAvailable ? backend->ops->IsAvailable() : FALSE;
+  /* Check if backend is available; a lazy one at first use */
+  backend->available = !backend->lazy && backend->ops->IsAvailable
+                           ? backend->ops->IsAvailable() : FALSE;
 
   /* Initialize backend if available */
   if (backend->available && backend->ops->InitBackend) {
@@ -148,6 +148,42 @@ void ZuneUnregisterBackend(ZuneBackend *backend) {
 /* Backend Discovery Functions */
 /*****************************************************************************/
 
+/* Look for a lazy backend once: OpenGL loads all of Mesa */
+static void probe(ZuneBackend *backend) {
+  ObtainSemaphore(&ZuneBackendSemaphore);
+  if (backend->lazy && !backend->probed) {
+    backend->probed = TRUE;
+    backend->available =
+        backend->ops->IsAvailable ? backend->ops->IsAvailable() : FALSE;
+    if (backend->available && backend->ops->InitBackend &&
+        !backend->ops->InitBackend(backend->context))
+      backend->available = FALSE;
+    if (backend->available)
+      backend->context->initialized = TRUE;
+    g_default_backend_checked = FALSE;
+  }
+  ReleaseSemaphore(&ZuneBackendSemaphore);
+}
+
+/* The lazy backends not yet looked for */
+static void probe_lazy(void) {
+  ZuneBackend *backend, *todo;
+
+  do {
+    todo = NULL;
+    ObtainSemaphoreShared(&ZuneBackendSemaphore);
+    ForeachNode(&ZuneBackendList, backend) {
+      if (backend->lazy && !backend->probed) {
+        todo = backend;
+        break;
+      }
+    }
+    ReleaseSemaphore(&ZuneBackendSemaphore);
+    if (todo)
+      probe(todo);
+  } while (todo);
+}
+
 ZuneBackend *ZuneFindBestBackend(struct RenderContext *rctx) {
   ZuneBackend *best_backend = NULL;
   ZuneBackend *current_backend;
@@ -162,6 +198,10 @@ ZuneBackend *ZuneFindBestBackend(struct RenderContext *rctx) {
   }
 
   D(bug("ZuneFindBestBackend: Finding best backend for RenderContext %p\n", rctx));
+
+  /* Only a context with a window can use OpenGL */
+  if (rctx && rctx->window)
+    probe_lazy();
 
   ObtainSemaphoreShared(&ZuneBackendSemaphore);
 
@@ -205,6 +245,15 @@ ZuneBackend *ZuneFindBackendByType(ZuneBackendType type) {
   D(bug("ZuneFindBackendByType: Looking for type %d\n", type));
 
   ObtainSemaphoreShared(&ZuneBackendSemaphore);
+  ForeachNode(&ZuneBackendList, backend) {
+    if (backend->ops && backend->ops->type == type && backend->lazy &&
+        !backend->probed) {
+      ReleaseSemaphore(&ZuneBackendSemaphore);
+      probe(backend);
+      ObtainSemaphoreShared(&ZuneBackendSemaphore);
+      break;
+    }
+  }
 
   ForeachNode(&ZuneBackendList, backend) {
     D(bug("ZuneFindBackendByType: Checking backend %s (type %d, available=%d)\n",
@@ -457,6 +506,7 @@ BOOL RegisterOpenGLBackend(void) {
 
   opengl_backend.ops = &opengl_backend_ops;
   opengl_backend.priority = 100; /* Highest priority */
+  opengl_backend.lazy = TRUE;
 
   return ZuneRegisterBackend(&opengl_backend);
 }

@@ -129,11 +129,11 @@ typedef struct OpenGLPrivateData {
 /*****************************************************************************/
 
 /*
- * OpenGL_PreInitializeShaders - Pre-initialize shaders during library init
+ * OpenGL_PreInitializeShaders - Pre-initialize shaders
  *
- * This function should be called during zunegfx library initialization
- * when we have a large stack (system startup stack). It creates a window
- * and GL context (which becomes the master context) and compiles shaders.
+ * Called when the backend is first used, in the GL owner process. It
+ * creates a GL context (which becomes the master context) and compiles
+ * shaders.
  *
  * IMPORTANT: The window and GL context are kept alive for the library lifetime
  * because GL shader objects are bound to the context that created them.

@@ -106,6 +106,7 @@ struct RenderContext {
 
   /* Window binding (required for OpenGL context) */
   struct Window *window;             /* Window this RenderContext belongs to */
+  struct RastPort *rastport;         /* Without a window: the RastPort it was made for */
 
   /* Target surfaces */
   struct RastPort *target_rastport;        /* Target RastPort (screen/window) */
