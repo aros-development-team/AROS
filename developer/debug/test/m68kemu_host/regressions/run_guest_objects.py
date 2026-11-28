@@ -105,7 +105,6 @@ PARTS = {
 def run(args, output):
     output.mkdir(parents=True, exist_ok=True)
     boopsi = (args.source_root / 'rom/m68kemu/m68kemu_boopsi.c').read_text(encoding='latin-1')
-    shadow = (args.source_root / 'rom/m68kemu/m68kemu_shadow.c').read_text(encoding='latin-1')
     thunks = (args.source_root / 'rom/m68kemu/m68kemu_thunks.c').read_text(encoding='latin-1')
     for text, needle, what in (
             (thunks, '        case WA_CustomScreen: case WA_PubScreen: case WA_Pointer:\n            d = M68KEmu_GuestValue(ctx, v, (IPTR)m68k_to_host_or_shadow(ctx, v));\n',

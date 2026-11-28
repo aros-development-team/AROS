@@ -168,7 +168,7 @@ static void bug(const char *fmt, ...)
 struct AnyPtr
 {
     void *p;
-    AnyPtr(void *q) : p(q) {}
+    explicit AnyPtr(void *q) : p(q) {}
     AnyPtr(std::nullptr_t) : p(nullptr) {}
     template <class T> operator T *() const { return static_cast<T *>(p); }
     bool operator!() const { return !p; }
