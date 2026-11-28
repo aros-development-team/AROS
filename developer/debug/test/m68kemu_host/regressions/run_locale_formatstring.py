@@ -8,13 +8,22 @@
 # bridge does: the manual table of locale.library first, then the generated
 # one. On a tree without the manual thunk the generated one runs, hands the
 # program's 68k Hook to the native call, and the fixture fails.
-import argparse, os, re, subprocess, sys, tempfile
+import argparse
+import os
+import re
+import subprocess  # nosec B404 - the developer selects the compiler
+import sys
+import tempfile
 from pathlib import Path
 
 
 def extract_function(source, signature, filename, required=True):
-    """The definition starting with `signature` at the start of a line (a prototype is skipped), up to its matching closing brace.
-    Braces are counted plainly: none of the extracted functions has a brace in a string, a character constant or a comment."""
+    """
+    Return the definition that starts with `signature` at the start of a line, up to its closing brace.
+
+    A prototype is skipped. Braces are counted plainly: none of the extracted
+    functions has a brace in a string, a character constant or a comment.
+    """
     for m in re.finditer(r'^' + re.escape(signature), source, re.M):
         brace, semi = source.find('{', m.end()), source.find(';', m.end())
         if brace < 0 or 0 <= semi < brace:
@@ -92,8 +101,8 @@ def main():
                str(Path(__file__).with_name('test_locale_formatstring.c')), '-o', str(exe)]
         if args.sanitize:
             cmd += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
-        subprocess.run(cmd, check=True)
-        rc = subprocess.run([str(exe)]).returncode
+        subprocess.run(cmd, check=True)  # nosec B603 - an argument list of the selected compiler
+        rc = subprocess.run([str(exe)]).returncode  # nosec B603 - the fixture built above
     for g in guards:
         print('FAIL source guard: ' + g)
     print('source guards: %s' % ('%d failed' % len(guards) if guards else ('PASS' if manual else 'not applicable (candidate absent)')))

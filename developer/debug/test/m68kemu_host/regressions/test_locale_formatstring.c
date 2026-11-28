@@ -161,12 +161,13 @@ static APTR FormatString(const struct Locale *loc, CONST_STRPTR tmpl, RAWARG str
         const char *out = num;
         const UBYTE *arg;
         UQUAD v = 0;
+        size_t cap = sizeof(num);         /* how far the text may be read: num, or a string of the program */
         int n;
         if (*f != '%') { put_char(hook, loc, (UBYTE)*f); continue; }
         if (f[1] == '%') { put_char(hook, loc, '%'); f++; continue; }
         f = nat_parse(f + 1, &sp, &counter);
         arg = (const UBYTE *)stream + off[sp.pos];
-        if (sp.type == 's') { const char *str; memcpy(&str, arg, sizeof(str)); out = str ? str : ""; }
+        if (sp.type == 's') { const char *str; memcpy(&str, arg, sizeof(str)); out = str ? str : ""; cap = sizeof(g_mem); }
         else
         {
             if (sp.size == 2) { UWORD w; memcpy(&w, arg, 2); v = (sp.type == 'd' || sp.type == 'D') ? (UQUAD)(QUAD)(WORD)w : w; }
@@ -182,7 +183,7 @@ static APTR FormatString(const struct Locale *loc, CONST_STRPTR tmpl, RAWARG str
             default: num[0] = sp.type; num[1] = 0; break;
             }
         }
-        n = (int)strlen(out);
+        n = (int)strnlen(out, cap);
         if (sp.type == 's' && sp.limit >= 0 && n > sp.limit) n = sp.limit;
         if (!sp.left) for (i = n; i < sp.width; i++) put_char(hook, loc, (UBYTE)sp.fill);
         for (i = 0; i < n; i++) put_char(hook, loc, (UBYTE)out[i]);
@@ -318,6 +319,7 @@ int main(void)
     reset(&cpu); cpu.a[0] = HANDLE_BASE + 1; cpu.a[1] = T_ARGS; cpu.a[2] = D_ARGS; cpu.a[3] = HOOK;
     ret = (ULONG)call_lvo(ctx, &cpu, 66);
     s = cx.pch_stub;
+    CHECK(ret == D_ARGS + 10);
     CHECK(g_fs_locale == &g_locale_x);
     CHECK(m68k_read32(ctx, s + PCH_DATA + 4) == HANDLE_BASE + 1);
     CHECK(g_guest_hook_seen == 0);
@@ -372,7 +374,7 @@ int main(void)
     /* 8: control, FormatDate, which has had its manual thunk all along: same mechanism */
     reset(&cpu); cpu.a[1] = T_DATE; cpu.a[2] = D_DATE; cpu.a[3] = HOOK; i = g_guest_hook_seen;
     ret = (ULONG)call_lvo(ctx, &cpu, 60);
-    s = cx.pch_stub;
+    CHECK(cx.pch_stub == s);                                        /* the routine FormatString used */
     CHECK(g_fd_calls == 1);
     CHECK(g_guest_hook_seen == i);
     CHECK(g_ts.tail_pc == s && s != 0);
