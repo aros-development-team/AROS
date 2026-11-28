@@ -168,9 +168,13 @@ static ULONG m68k_class_of(struct M68KEmuContext *ctx, Class *cl)
         strncpy((char *)ctx->mem + mc + CL_SIZE, cl->cl_ID, 63);
         m68k_write32(ctx, mc + CL_ID, mc + CL_SIZE);
     }
+    if (!shadow_register(ctx, mc, cl, SHADOW_BCLASS))
+    {
+        M68KEmu_HeapFree(ctx, mc, CL_SIZE + 64);
+        return 0;
+    }
     for (i = 0; i < M68KEMU_MAX_BCLASSES; i++)
         if (!ctx->bclasses[i]) { ctx->bclasses[i] = mc; break; }
-    shadow_register(ctx, mc, cl, SHADOW_BCLASS);
     return mc;
 }
 
@@ -1297,7 +1301,7 @@ IPTR m68k_MakeClass(struct M68KEmuContext *ctx, void *cpu)
     Class *super = THUNK_A(2) ? shadow_lookup(ctx, THUNK_A(2)) : NULL, *cl;
     struct M68KClassRec *rec;
     char *id = NULL;
-    ULONG off;
+    ULONG off, msuper;
 
     boopsi_init(ctx);
     if ((THUNK_A(2) && !super) || !class_room(ctx))
@@ -1317,8 +1321,18 @@ IPTR m68k_MakeClass(struct M68KEmuContext *ctx, void *cpu)
         FreeVec(id);
         return 0;
     }
+    /* the program's stand-in for the native superclass needs a shadow entry
+       too: without it the class would have no superclass for 68k code */
+    msuper = m68k_class_of(ctx, cl->cl_Super);
+    if (cl->cl_Super && !msuper)
+    {
+        M68KEmu_HeapFree(ctx, mc, CL_SIZE + 64);
+        FreeClass(cl);
+        FreeVec(id);
+        return 0;
+    }
     memset(ctx->mem + mc, 0, CL_SIZE + 64);
-    m68k_write32(ctx, mc + 24, m68k_class_of(ctx, cl->cl_Super));
+    m68k_write32(ctx, mc + 24, msuper);
     if (id)
     {
         strncpy((char *)ctx->mem + mc + CL_SIZE, id, 63);

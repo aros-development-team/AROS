@@ -1259,3 +1259,36 @@ without an action and keeps its ID, with one log line naming the program.
 These checks do not run commodities, the CPU or any guest code; they show
 what the thunk hands to the native function, not what a program then does
 with the object.
+
+## BOOPSI class stand-ins with the shadow table full
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-boopsi-makeclass-shadow-cap
+make -C developer/debug/test/m68kemu_host test-boopsi-makeclass-shadow-cap-sanitize
+```
+
+The ordinary fixture is part of the host Makefile's `test` target; the
+sanitizer target is optional. `PYTHON` and `CXX` select the tools and
+`BOOPSI_MAKECLASS_SHADOW_CAP_ARGS` passes runner options such as
+`--build-dir`.
+
+The runner extracts `shadow_register`, `shadow_lookup` and `shadow_remove`
+from `m68kemu_thunks.c` and `native_to_m68k`, the class record helpers,
+`class_body` (with `mirror_free` where it exists), `m68k_class_of`,
+`m68k_MakeClass` and `m68k_FreeClass` from `m68kemu_boopsi.c`, and runs them
+on the real shadow table of 1024 entries, with `MakeClass()`, `FreeClass()`
+and the program heap replaced by parts that count what is live.
+
+The checks cover a class made and freed; `MakeClass()` with the table full
+and its superclass already known, refused with nothing left behind and made
+once an entry is free; a native superclass the program has no stand-in for
+yet, with the table full (`m68k_class_of()` keeps no stand-in it could not
+register), with one entry free (the superclass stand-in is kept, the class
+is refused) and with two; and a superclass stand-in that cannot be
+allocated while the table has room, where `MakeClass()` refuses the class
+rather than give it no superclass. The fixture prints `FAIL line <n>` for a
+failed check and a final `m68kemu makeclass shadow cap: <checks> checks,
+<n> failed` line, and exits 1 when any check failed. No CPU, no native
+intuition.library and no 68k program run.

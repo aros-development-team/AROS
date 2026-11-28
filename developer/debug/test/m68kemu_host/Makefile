@@ -288,3 +288,15 @@ test-cx-objects-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_cx_objects.py" --cxx "$(CXX)" --sanitize $(CX_OBJECTS_ARGS)
 
 .PHONY: test-cx-objects test-cx-objects-sanitize
+
+# MakeClass and class stand-ins with the shadow table full: ordinary fixture in test, sanitizer optional.
+BOOPSI_MAKECLASS_SHADOW_CAP_ARGS ?=
+test: test-boopsi-makeclass-shadow-cap
+
+test-boopsi-makeclass-shadow-cap:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_boopsi_makeclass_shadow_cap.py" --cxx "$(CXX)" $(BOOPSI_MAKECLASS_SHADOW_CAP_ARGS)
+
+test-boopsi-makeclass-shadow-cap-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_boopsi_makeclass_shadow_cap.py" --cxx "$(CXX)" --sanitize $(BOOPSI_MAKECLASS_SHADOW_CAP_ARGS)
+
+.PHONY: test-boopsi-makeclass-shadow-cap test-boopsi-makeclass-shadow-cap-sanitize
