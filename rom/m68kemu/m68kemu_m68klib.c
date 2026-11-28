@@ -401,7 +401,7 @@ ULONG M68KEmu_LoadM68KLibrary(struct M68KEmuContext *ctx, const char *name, ULON
         }
         if (initFunc)
             ts->tail_d0 = base;
-        ts->tail_a0 = 0;
+        ts->tail_a0 = initFunc ? ((entry - 4) >> 2) : 0;   /* A0: segList BPTR as InitResident() passes it */
 
         if (ctx->num_m68klibs < sizeof(ctx->m68klibs) / sizeof(ctx->m68klibs[0]))
         {

@@ -162,7 +162,8 @@ static void run_case(UBYTE resident, int data_version, int init_version,
     const UWORD open[] = {0x52B9, 0, 0x2100, 0x200E, 0x4E75};
     for (unsigned i = 0; i < sizeof(open) / sizeof(open[0]); ++i)
         m68k_write16(&ctx, 0x1800 + 2 * i, open[i]);
-    std::vector<UWORD> initialize = {0x52B9, 0, 0x2104};
+    /* addq.l #1,$2104; move.l a0,$210C (record incoming segList BPTR before a0 is reused) */
+    std::vector<UWORD> initialize = {0x52B9, 0, 0x2104, 0x23C8, 0, 0x210C};
     if (init_fails) initialize.push_back(0x7000);
     else
         initialize.insert(initialize.end(), {0x2040, 0x317C,
@@ -188,6 +189,9 @@ static void run_case(UBYTE resident, int data_version, int init_version,
     CHECK(m68k_read32(&ctx, 0x2100) == (accepted ? 1u : 0u), "too-old cold library does not call Open");
     CHECK(m68k_read32(&ctx, 0x2104) == (init_version >= 0 || init_fails ? 1u : 0u),
           "cold initialization runs exactly when needed");
+    if (init_version >= 0 || init_fails)
+        CHECK(m68k_read32(&ctx, 0x210C) == (0x1000 - 4) >> 2,
+              "autoinit initFunc gets A0 = image segList BPTR");
     if (!init_fails)
     {
         CHECK(m68k_read16(&ctx, base + M68K_LIB_VERSION) == final_version,
