@@ -399,6 +399,8 @@ void m68k_gfx_disown(struct M68KEmuContext *ctx, APTR p)
 #define SS_QUEUECOUNT 44
 #define SR_WAITER     8
 #define SR_SIZE       12
+#define SEM_SHADOW_BOBJ   31   /* SHADOW_BOBJ in m68kemu_boopsi.c: the shadow of a BOOPSI object */
+#define SEM_SHADOW_BCLASS 32   /* SHADOW_BCLASS in m68kemu_boopsi.c: the shadow of a BOOPSI class */
 
 static void list_addtail(struct M68KEmuContext *ctx, ULONG list, ULONG node);
 static ULONG list_remhead(struct M68KEmuContext *ctx, ULONG list);
@@ -472,10 +474,24 @@ static void sem_wait(struct M68KEmuContext *ctx, ULONG ss, BOOL shared)
     M68KEmu_HeapFree(ctx, req, SR_SIZE);
 }
 
-/* a native semaphore the program found: the lock is let go while it waits */
+/* the address of a BOOPSI object or class the program holds: the shadow
+   m68k_to_host_or_shadow uses for it (the first one) is that object's or
+   class's, whose 68k side is the program's memory, never a semaphore */
+static BOOL sem_at_boopsi(struct M68KEmuContext *ctx, ULONG ss)
+{
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == ss)
+            return ctx->shadow_map[i].type == SEM_SHADOW_BOBJ || ctx->shadow_map[i].type == SEM_SHADOW_BCLASS;
+    return FALSE;
+}
+
+/* a native semaphore the program found: the lock is let go while it waits.
+   A BOOPSI object's or class's address is not one: a 68k class whose
+   instance data starts at the object itself (offset 0 on rootclass) keeps
+   its semaphore there, in the program's memory, where InitSemaphore put it. */
 static BOOL sem_native(struct M68KEmuContext *ctx, ULONG ss, struct SignalSemaphore **out)
 {
-    if (m68k_in_mem(ctx, ss, 46) && !shadow_lookup(ctx, ss))
+    if (m68k_in_mem(ctx, ss, 46) && (!shadow_lookup(ctx, ss) || sem_at_boopsi(ctx, ss)))
         return FALSE;
     *out = (struct SignalSemaphore *)m68k_to_host_or_shadow(ctx, ss);
     return TRUE;

@@ -288,3 +288,15 @@ test-cx-objects-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_cx_objects.py" --cxx "$(CXX)" --sanitize $(CX_OBJECTS_ARGS)
 
 .PHONY: test-cx-objects test-cx-objects-sanitize
+
+# Semaphore routing between guest memory and native Exec: ordinary fixture in test, sanitizer optional.
+SEMAPHORE_ROUTING_ARGS ?=
+test: test-semaphore-routing
+
+test-semaphore-routing:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_semaphore_routing.py" --cxx "$(CXX)" $(SEMAPHORE_ROUTING_ARGS)
+
+test-semaphore-routing-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_semaphore_routing.py" --cxx "$(CXX)" --sanitize $(SEMAPHORE_ROUTING_ARGS)
+
+.PHONY: test-semaphore-routing test-semaphore-routing-sanitize
