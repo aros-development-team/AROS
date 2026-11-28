@@ -366,11 +366,65 @@ static void m68k_drawinfo_extras(struct M68KEmuContext *ctx, ULONG md, struct Dr
    bytes, tf_Modulo per row), tf_CharLoc (offset << 16 | width per char),
    tf_CharSpace and tf_CharKern (words), for LoChar..HiChar plus the
    not-a-char glyph. Copy them into m68k memory once per font. */
-#define SHADOW_GLYPHS 13
+#define SHADOW_GLYPHS   13
+#define SHADOW_FONTNAME 15   /* 14 is SHADOW_OWNRP in m68kemu_thunks.c */
+
+/* The name of a font in the program's memory: the ln_Name of the TextFont,
+   for its shadow and for AskFont. A copy is found again by its content, so
+   one name is one string however many sizes are open, and a font freed and
+   allocated again at the same address gets its own name. The copies are
+   kept in ctx->fontnames[], and past those as entries of type
+   SHADOW_FONTNAME. 0 for a font without a name. */
+ULONG m68k_font_name(struct M68KEmuContext *ctx, struct TextFont *tf)
+{
+    const char *s = tf ? (const char *)tf->tf_Message.mn_Node.ln_Name : NULL;
+    size_t slen;
+    ULONG naddr = 0, nlen;
+    int free_slot = -1;
+
+    if (!s || !s[0])
+        return 0;
+    for (int k = 0; k < 16; k++)
+    {
+        ULONG cn = ctx->fontnames[k];
+        if (cn && cn < ctx->mem_size &&
+            memchr(ctx->mem + cn, 0, ctx->mem_size - cn) &&
+            strcmp((const char *)(ctx->mem + cn), s) == 0)
+            return cn;
+        if (!cn && free_slot < 0)
+            free_slot = k;
+    }
+    for (UWORD j = 0; j < ctx->num_shadows; j++)
+        if (ctx->shadow_map[j].type == SHADOW_FONTNAME)
+        {
+            ULONG cn = ctx->shadow_map[j].m68k_addr;
+            if (cn && cn < ctx->mem_size &&
+                memchr(ctx->mem + cn, 0, ctx->mem_size - cn) &&
+                strcmp((const char *)(ctx->mem + cn), s) == 0)
+                return cn;
+        }
+    slen = strnlen(s, ctx->mem_size);
+    if (slen >= ctx->mem_size)
+        return 0;
+    nlen = (ULONG)slen + 1;
+    if (!(naddr = M68KEmu_HeapAlloc(ctx, nlen, 0)))
+        return 0;
+    memcpy(ctx->mem + naddr, s, nlen);
+    if (free_slot >= 0)
+        ctx->fontnames[free_slot] = naddr;
+    else if (!shadow_register(ctx, naddr, ctx->mem + naddr, SHADOW_FONTNAME))
+    {
+        M68KEmu_HeapFree(ctx, naddr, nlen);
+        return 0;
+    }
+    return naddr;
+}
 
 static void m68k_textfont_extras(struct M68KEmuContext *ctx, ULONG mf, struct TextFont *tf)
 {
     ULONG count, i, blk = 0, loc, space, kern, data, size;
+
+    m68k_write32(ctx, mf + 10, m68k_font_name(ctx, tf));
 
     if (!tf->tf_CharLoc || tf->tf_HiChar < tf->tf_LoChar)
         return;

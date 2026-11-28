@@ -240,3 +240,15 @@ test-class-storage-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_class_storage.py" --cxx "$(CXX)" --sanitize $(CLASS_STORAGE_ARGS)
 
 .PHONY: test-class-storage test-class-storage-sanitize
+
+# Font bridge (TextAttr/TTextAttr and TextFont names): ordinary fixture in test, sanitizer optional.
+FONT_BRIDGE_ARGS ?=
+test: test-font-bridge
+
+test-font-bridge:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_font_bridge.py" --cxx "$(CXX)" $(FONT_BRIDGE_ARGS)
+
+test-font-bridge-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_font_bridge.py" --cxx "$(CXX)" --sanitize $(FONT_BRIDGE_ARGS)
+
+.PHONY: test-font-bridge test-font-bridge-sanitize
