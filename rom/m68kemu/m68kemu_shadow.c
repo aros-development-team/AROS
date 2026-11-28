@@ -497,7 +497,8 @@ static BOOL msgport_is_embedded_proc_port(const struct M68KEmuContext *ctx,
     return FALSE;
 }
 
-/* Remove every shadow_map[] entry pointing to native. Free guest heap space
+/* Remove every shadow_map[] entry pointing to native, and its name in the
+   table AddPort() keeps for FindPort(). Free guest heap space
    strictly for standalone MsgPort shadows (layout->shadow_type), preserving
    embedded type-4 blocks, embedded Process->pr_MsgPort blocks, non-MsgPort
    shadows, and any guest address still referenced by another shadow entry. */
@@ -512,6 +513,10 @@ static void msgport_invalidate_aliases(struct M68KEmuContext *ctx,
             ULONG alias_addr = ctx->shadow_map[i].m68k_addr;
             UWORD alias_type = ctx->shadow_map[i].type;
             ctx->shadow_map[i] = ctx->shadow_map[--ctx->num_shadows];
+            /* a port AddPort() named for FindPort() is not found any more */
+            for (UWORD p = 0; p < sizeof(ctx->pubports) / sizeof(ctx->pubports[0]); p++)
+                if (ctx->pubports[p] == alias_addr)
+                    ctx->pubports[p] = 0;
             if (layout && alias_type == layout->shadow_type &&
                 !msgport_is_embedded_proc_port(ctx, alias_addr))
             {

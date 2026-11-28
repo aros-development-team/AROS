@@ -22,6 +22,7 @@
          repeated recycled-native FindPort/CreateMsgPort stress (zero guest-heap leak),
          and preservation of embedded type-4 & Process->pr_MsgPort blocks on native recycle
      12. CreateMsgPort rollback when owned_ports or shadow_map is full
+     13. DeleteMsgPort of a port AddPort() named takes its name out of the FindPort table
 */
 #include <algorithm>
 #include <cstdarg>
@@ -134,6 +135,7 @@ struct M68KEmuContext {
     UWORD num_shadows;
     struct MsgPort *owned_ports[M68KEMU_MAX_OWNED_PORTS];
     UWORD num_owned_ports;
+    ULONG pubports[16];
 };
 
 static inline void *m68k_to_host(struct M68KEmuContext *ctx, ULONG m68k_addr)
@@ -820,6 +822,36 @@ int main(void)
         CHECK(g_task.tc_SigAlloc == 0x0000FFFFU);
         CHECK(ctx.num_owned_ports == 0);
         CHECK(g_m68k_live_allocs == 0 && g_m68k_bad_free_calls == 0);
+    }
+
+    /* 13. A CreateMsgPort() port that AddPort() named: DeleteMsgPort() takes the name out of the
+       FindPort table, whether the program deletes it by its handle or by the address FindPort
+       gave it (the same shadow); other names stay */
+    {
+        reset_env(&ctx, mem);
+        ULONG pn = call_CreateMsgPort(&ctx);
+        ULONG keep = call_CreateMsgPort(&ctx);
+        CHECK(pn != 0 && keep != 0);
+        ctx.pubports[2] = pn;                       /* as AddPort() records it */
+        ctx.pubports[5] = keep;
+        ctx.pubports[7] = 0x00012340;               /* a port in the program's memory */
+        call_DeleteMsgPort(&ctx, pn);
+        CHECK(ctx.pubports[2] == 0);
+        CHECK(ctx.pubports[5] == keep && ctx.pubports[7] == 0x00012340);
+
+        /* by the address the system's FindPort() gave for the same native port */
+        ULONG pa = call_CreateMsgPort(&ctx);
+        struct MsgPort *na = static_cast<struct MsgPort *>(shadow_lookup(&ctx, pa));
+        CHECK(na != nullptr);
+        g_public_ports["found port"] = na;
+        ULONG found = call_FindPort(&ctx, "found port");
+        CHECK(found == pa);
+        ctx.pubports[0] = pa;
+        call_DeleteMsgPort(&ctx, found);
+        CHECK(ctx.pubports[0] == 0);
+        CHECK(ctx.pubports[5] == keep && ctx.pubports[7] == 0x00012340);
+        CHECK(g_m68k_double_free_calls == 0 && g_m68k_bad_free_calls == 0);
+        g_public_ports.clear();
     }
 
     cleanup_ports();
