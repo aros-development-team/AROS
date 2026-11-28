@@ -288,3 +288,15 @@ test-cx-objects-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_cx_objects.py" --cxx "$(CXX)" --sanitize $(CX_OBJECTS_ARGS)
 
 .PHONY: test-cx-objects test-cx-objects-sanitize
+
+# 68k disk library search order, as lddemon's: ordinary fixture in test, sanitizer optional.
+LIBRARY_SEARCH_PATHS_ARGS ?=
+test: test-library-search-paths
+
+test-library-search-paths:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_library_search_paths.py" --cxx "$(CXX)" $(LIBRARY_SEARCH_PATHS_ARGS)
+
+test-library-search-paths-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_library_search_paths.py" --cxx "$(CXX)" --sanitize $(LIBRARY_SEARCH_PATHS_ARGS)
+
+.PHONY: test-library-search-paths test-library-search-paths-sanitize
