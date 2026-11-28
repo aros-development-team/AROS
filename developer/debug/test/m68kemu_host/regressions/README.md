@@ -1147,3 +1147,43 @@ detection by default; `ASAN_OPTIONS` can override it.
 includes without compiling or executing a test. These focused checks do not run
 the CPU or guest code, call native `graphics.library` or `diskfont.library`,
 depend on guest `FONTS:` assets, or qualify a complete library or application.
+
+## locale.library FormatString()
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-locale-formatstring
+make -C developer/debug/test/m68kemu_host test-locale-formatstring-sanitize
+```
+
+The ordinary fixture is part of the host Makefile's `test` target; the
+sanitizer target is optional. `PYTHON` and `CC` select the tools and
+`LOCALE_FORMATSTRING_ARGS` passes runner options such as `--build-dir`.
+
+The runner takes `thunk_locale_FormatString_m` with the template reader in
+front of it, the character-hook block it shares with `FormatDate()`, the
+`FormatDate()` thunk as a control, and the generated `FormatString()` thunk,
+all from the source, and dispatches the call as the bridge does: the manual
+table of locale.library first, then the generated one. The fixture's native
+`FormatString()` lays its stream out by position and reads it as
+`workbench/libs/locale/formatstring.c` does, written apart from the bridge's
+reader. The checks cover the program's hook, which never reaches native code
+and gets the characters afterwards; the locale handed on; no hook and no
+template; a text longer than the hook's buffer; the `FormatDate()` control; a
+template or a stream outside the program's memory; `%%`; a reordered template;
+the sizes of `%D`, `%lU`, `%ld`, `%lld`, `%id`, `%iu`, `%c`, `%lc`, `%llc`,
+`%U`, `%X`, `%s`, `%p` and `%P`; positions of different sizes; one position
+read twice; width, fill, side and a limit on a string; a string outside the
+program's memory and one without its NUL before the end of it; the templates
+the bridge does not convert (`%b`, `%B`, `%L`, a position 0 or above 32,
+explicit and implicit positions mixed, a gap, an unknown type, a `%` at the
+end, a length on `%s`, one position with two sizes); and that every native
+block is given back.
+
+The fixture prints `FAIL line <n>` for a failed check and a final
+`m68kemu locale FormatString: <checks> checks, <n> failed` line, with stdout
+unbuffered so that a thunk that crashes still shows how far it got. Its exit
+status is 1 when any check failed. On a tree without the manual thunk the
+generated one runs and hands the program's 68k hook to native code, and the
+fixture fails. No CPU, no native locale.library and no 68k program run.

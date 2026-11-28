@@ -252,3 +252,15 @@ test-font-bridge-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_font_bridge.py" --cxx "$(CXX)" --sanitize $(FONT_BRIDGE_ARGS)
 
 .PHONY: test-font-bridge test-font-bridge-sanitize
+
+# locale.library FormatString() from 68k code: ordinary fixture in test, sanitizer optional.
+LOCALE_FORMATSTRING_ARGS ?=
+test: test-locale-formatstring
+
+test-locale-formatstring:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_locale_formatstring.py" --cc "$(CC)" $(LOCALE_FORMATSTRING_ARGS)
+
+test-locale-formatstring-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_locale_formatstring.py" --cc "$(CC)" --sanitize $(LOCALE_FORMATSTRING_ARGS)
+
+.PHONY: test-locale-formatstring test-locale-formatstring-sanitize
