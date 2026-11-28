@@ -35,6 +35,7 @@ struct M68KEmuContext {
     unsigned more_tasks,gfx_owned;
     struct { signed char semsig; } orphan;
     BOOL classic_borders,low_guard,trace_calls;
+    UWORD num_gobjs;
 };
 static struct { struct { UWORD lib_Version,lib_Revision; } LibNode; } execbase={{50,7}};
 #define SysBase (&execbase)
@@ -67,6 +68,7 @@ static void m68k_gil_init(struct M68KEmuContext *c){(void)c;++gil_calls;}
 static void m68k_context_hold(struct M68KEmuContext *c){(void)c;++hold_calls;}
 static struct Task *FindTask(const void *name){(void)name;++find_calls;return &current_task;}
 static void m68k_low_write_trap(struct M68KEmuContext *c,ULONG a,const char *s){(void)c;(void)a;(void)s;}
+static void M68KEmu_GuestObjectsFreed(struct M68KEmuContext *c,ULONG s,ULONG e){(void)c;(void)s;(void)e;}
 #include "accessors.inc"
 #include "production.inc"
 

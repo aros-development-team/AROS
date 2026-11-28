@@ -88,6 +88,9 @@ struct M68KTaskState
     UWORD   nest_depth;
     struct { ULONG m68k; APTR native; APTR obj; } msgstack[16];   /* methods passed to 68k dispatchers */
     UWORD   msgdepth;
+    APTR    gnew_class;                   /* NewObjectA from 68k code: the class it asked for ... */
+    UWORD   gnew_depth;                   /* ... at this method depth ... */
+    ULONG   gnew;                         /* ... and the object its 68k class made in 68k memory itself */
     ULONG   tail_pc;                      /* after this thunk, continue in 68k code here ... */
     ULONG   tail_d0, tail_a0, tail_a6;    /* ... with these registers; its RTS returns to the caller */
     BOOL    ccr_valid;                    /* a thunk set the caller's condition codes */
@@ -342,6 +345,11 @@ struct M68KEmuContext
     struct M68KEngMap eng_map;
     ULONG   eng_plane_lo, eng_plane_hi;     /* the bitplane range the map has */
     UQUAD   eng_interp;             /* instructions the interpreter ran in a run on the engine */
+    #define M68KEMU_MAX_GOBJS 512
+    ULONG   gobjs[M68KEMU_MAX_GOBJS];   /* objects 68k classes made in 68k memory themselves: they stay in 68k code */
+    UWORD   num_gobjs;
+    BOOL    tags_keep_guest;          /* the tag list being translated goes to a 68k class's own dispatcher */
+    BOOL    gobjs_full_said, gobjs_bad_said, gobjs_tag_said;
 };
 
 
@@ -551,6 +559,8 @@ struct M68KEmuContext *M68KEmu_CreateContextWithStack(struct M68KEmuLibBase *bas
 void   M68KEmu_DestroyContext(struct M68KEmuContext *ctx);
 LONG   M68KEmu_Execute(struct M68KEmuContext *ctx);
 ULONG  M68KEmu_HeapAlloc(struct M68KEmuContext *ctx, ULONG size, ULONG requirements);
+void   M68KEmu_GuestObjectsFreed(struct M68KEmuContext *ctx, ULONG start, ULONG end);   /* m68kemu_boopsi.c */
+IPTR   M68KEmu_GuestValue(struct M68KEmuContext *ctx, ULONG v, IPTR d);   /* m68kemu_boopsi.c: d, or 0 for an object a 68k class made */
 void   M68KEmu_HeapFree(struct M68KEmuContext *ctx, ULONG addr, ULONG size);
 ULONG  M68KEmu_HeapAvail(struct M68KEmuContext *ctx, ULONG reqs);
 struct BitMap *m68k_bitmap_in(struct M68KEmuContext *ctx, ULONG mb, struct BitMap *scratch);

@@ -1292,3 +1292,37 @@ gadget subclass keeping its mirror body, compact stand-in allocation without
 and bare `rootclass` vs `icclass` native objects. Sanitized runs disable leak
 detection by default; `ASAN_OPTIONS` can override it. These focused checks do
 not run native `intuition.library` or any 68k code.
+
+## BOOPSI objects allocated by 68k classes
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-guest-objects
+make -C developer/debug/test/m68kemu_host test-guest-objects-sanitize
+```
+
+The ordinary fixture is part of the host Makefile's `test` target. It needs
+Python 3.9+ and a C++17 compiler; ASan/UBSan are optional. `PYTHON` and `CXX`
+select those tools. `GUEST_OBJECTS_ARGS` passes runner options such as
+`--source-root /path/to/AROS` and `--build-dir /tmp/guest-objects`. Use a fresh
+build directory; the default temporary directory is removed. The fixture is
+built with `-std=c++17 -Wall -Wextra -Werror`, so a compiler warning fails the
+target; the sanitizer target adds ASan and UBSan without recovery.
+
+The runner extracts the guest-object registry helpers, `M68KEmu_GuestValue`,
+`M68KEmu_GuestObjectsFreed`, `m68k_tag_item`, `tags_in`, `tags_out`,
+`m68k_NewObjectA`, `m68k_DisposeObject`, `m68k_SetAttrsA`, `m68k_GetAttr` and
+`m68k_class_hook` verbatim from `rom/m68kemu/m68kemu_boopsi.c`,
+`m68k_to_native_taglist` from `rom/m68kemu/m68kemu_shadow.c` and the memory
+helpers from `rom/m68kemu/m68kemu_intern.h`, and checks the hooks in
+`m68kemu_memory.c`, `m68kemu_thunks.c` and `m68kemu_boopsi.c`.
+
+The fixture verifies creation by class pointer and class name, nested
+`NewObjectA`, dispatch of `OM_SET`/`OM_GET`/`OM_DISPOSE` in the 68k class,
+refusal of invalid or unowned addresses and full-table overflow, forgetting on
+`M68KEmu_HeapFree` and `m68k_FreeClass`, and withholding guest-only objects as
+`NULL` when tag lists cross into native Intuition or attribute-reading native
+superclasses while keeping them for 68k dispatchers. Sanitized runs disable
+leak detection by default; `ASAN_OPTIONS` can override it. These focused
+checks do not run native `intuition.library` or any 68k code.

@@ -1525,7 +1525,7 @@ static struct TagItem *window_tags_from_m68k(struct M68KEmuContext *ctx, ULONG m
             d = v ? (IPTR)m68k_to_host(ctx, v) : 0;
             break;
         case WA_CustomScreen: case WA_PubScreen: case WA_Pointer:
-            d = (IPTR)m68k_to_host_or_shadow(ctx, v);
+            d = M68KEmu_GuestValue(ctx, v, (IPTR)m68k_to_host_or_shadow(ctx, v));
             break;
         case WA_Gadgets:
             d = v ? (IPTR)gadgets_from_m68k(ctx, v, -1) : 0;

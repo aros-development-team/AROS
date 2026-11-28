@@ -300,3 +300,15 @@ test-class-layout-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_class_layout.py" --cxx "$(CXX)" --sanitize $(CLASS_LAYOUT_ARGS)
 
 .PHONY: test-class-layout test-class-layout-sanitize
+
+# BOOPSI objects allocated by 68k classes themselves: ordinary fixture in test, sanitizer optional.
+GUEST_OBJECTS_ARGS ?=
+test: test-guest-objects
+
+test-guest-objects:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_guest_objects.py" --cxx "$(CXX)" $(GUEST_OBJECTS_ARGS)
+
+test-guest-objects-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_guest_objects.py" --cxx "$(CXX)" --sanitize $(GUEST_OBJECTS_ARGS)
+
+.PHONY: test-guest-objects test-guest-objects-sanitize
