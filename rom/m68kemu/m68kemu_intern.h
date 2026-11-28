@@ -166,6 +166,7 @@ struct M68KEmuContext
     #define M68KEMU_MAX_IOREQS 64
     struct M68KIoMap { ULONG m68k; struct IORequest *native; UBYTE kind; BOOL pending; struct MsgPort *ownport; } ioreqs[M68KEMU_MAX_IOREQS];
     ULONG   pubsems[16];           /* AddSemaphore()d m68k semaphores, for FindSemaphore */
+    ULONG   pubports[16];          /* AddPort()ed m68k message ports, for FindPort */
 
     /* native BOOPSI classes used from m68k code (m68kemu_boopsi.c) */
     #define M68KEMU_MAX_BOBJS    512
@@ -204,8 +205,14 @@ struct M68KEmuContext
     struct Message *wb_startup; /* the Workbench startup message, until the program replies it */
     BOOL    wb_queued;          /* ... queued at the program's port */
     ULONG   wb_m68k, wb_args, wb_argsize;   /* ... in the program's layout, with its arguments */
-    struct M68KClassRec { struct M68KEmuContext *ctx; ULONG m68k; struct IClass *native; ULONG body; char *id; } m68kclasses[32];
-    UWORD   num_m68kclasses;    /* BOOPSI classes the program made */
+    /* BOOPSI classes the program made: the first block of records here, the
+       others made as it makes more and never moved, since each native class
+       keeps the address of its record in its dispatcher hook */
+    #define M68KEMU_CLASS_BLOCK  32
+    #define M68KEMU_CLASS_BLOCKS 32
+    struct M68KClassRec { struct M68KEmuContext *ctx; ULONG m68k; struct IClass *native; ULONG body; char *id; } m68kclasses[M68KEMU_CLASS_BLOCK];
+    struct M68KClassRec *m68kclass_more[M68KEMU_CLASS_BLOCKS - 1];
+    UWORD   num_m68kclasses;
     struct { APTR native; ULONG m68k; } tagorigin[8];   /* native copies of the program's tag lists in use */
     UWORD   num_tagorigin;
     struct { APTR font; ULONG name; } fontnames[16];   /* 68k copies of font names */
@@ -483,6 +490,19 @@ static inline BOOL m68k_write_allowed(struct M68KEmuContext *ctx, ULONG addr)
         addr == 0x6C || addr == 0x10 || (addr >= 0x140 && addr < 0x190);
 }
 
+/* The program's own writes while low_guard is active: the reset vectors
+   (0-7) and the emulator's stubs and cells (0x100-0x1BF) are not its to
+   change; the rest of the vector table is. TRUE when a write of size bytes
+   at addr touches one of the two. These are the two ranges that the CPU's
+   write8 and write16 drop (m68kemu_moira.cpp); CopyMem asks about its span.
+   (m68k_write_allowed() above is the rule for the thunks' own writes, and its
+   0x140-0x18F is where the emulator writes those stubs.) */
+static inline BOOL m68k_guest_write_guarded(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
+{
+    return ctx->low_guard && size &&
+        (addr < 8 || (addr < 0x1C0 && (addr >= 0x100 || size > 0x100 - addr)));
+}
+
 static inline void m68k_write16(struct M68KEmuContext *ctx, ULONG addr, UWORD val)
 {
     if (addr >= ctx->mem_size || ctx->mem_size - addr < 2) return;
@@ -536,6 +556,9 @@ BOOL   M68KEmu_ImageHunk(struct M68KEmuContext *ctx, ULONG data, ULONG *size, UL
 void   M68KEmu_FreeImage(struct M68KEmuContext *ctx, ULONG entry);
 void   M68KEmu_FreeHunks(struct M68KEmuContext *ctx, ULONG entry);
 ULONG  M68KEmu_LoadM68KLibrary(struct M68KEmuContext *ctx, const char *name, ULONG version);
+ULONG  M68KEmu_MakeFunctions(struct M68KEmuContext *ctx, ULONG target, ULONG array, ULONG disp);
+ULONG  M68KEmu_MakeLibrary(struct M68KEmuContext *ctx, ULONG funcInit, ULONG structInit, ULONG libInit,
+                           ULONG dataSize, ULONG segList);
 ULONG  M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, UWORD lib_id,
                              const char *name, UWORD num_vectors,
                              const struct M68KThunkEntry *thunks, ULONG num_thunks,

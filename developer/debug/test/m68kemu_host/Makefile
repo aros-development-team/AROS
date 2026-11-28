@@ -109,6 +109,18 @@ test-process-streams-sanitize:
 
 .PHONY: test-process-streams test-process-streams-sanitize
 
+# Exec ports, I/O requests, tasks, CopyMem and NewMinList: ordinary fixture in test, sanitizer optional.
+EXEC_PORTS_ARGS ?=
+test: test-exec-ports
+
+test-exec-ports:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_exec_ports.py" --cc "$(CC)" $(EXEC_PORTS_ARGS)
+
+test-exec-ports-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_exec_ports.py" --cc "$(CC)" --sanitize $(EXEC_PORTS_ARGS)
+
+.PHONY: test-exec-ports test-exec-ports-sanitize
+
 # Initial Process arguments: ordinary fixture in test, sanitizer optional.
 INITIAL_ARGUMENTS_ARGS ?=
 test: test-initial-arguments
@@ -216,3 +228,15 @@ test-execbase-private-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_execbase_private.py" --cc "$(CC)" --sanitize $(EXECBASE_PRIVATE_ARGS)
 
 .PHONY: test-execbase-private test-execbase-private-sanitize
+
+# The records of the BOOPSI classes a 68k program makes, across their first block
+CLASS_STORAGE_ARGS ?=
+test: test-class-storage
+
+test-class-storage:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_class_storage.py" --cxx "$(CXX)" $(CLASS_STORAGE_ARGS)
+
+test-class-storage-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_class_storage.py" --cxx "$(CXX)" --sanitize $(CLASS_STORAGE_ARGS)
+
+.PHONY: test-class-storage test-class-storage-sanitize
