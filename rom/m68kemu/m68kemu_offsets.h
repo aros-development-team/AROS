@@ -32,6 +32,12 @@
 #define M68K_SIZEOF_NODE            14
 #define M68K_SIZEOF_RESIDENT        26
 
+/* ── Task struct offsets (m68k) ──────────────────────────────────── */
+
+/* The task's own field (exec/tasks.h). It has no row in the shadow layouts:
+   the m68k one is the program's, the native one m68kemu's. */
+#define M68K_TC_USERDATA            88
+
 /* ── Process struct offsets (m68k) ───────────────────────────────── */
 
 #define M68K_PR_SEGLIST             128
@@ -80,6 +86,8 @@
 /* ── Library struct offsets (m68k) ───────────────────────────────── */
 
 #define M68K_LIB_LNNAME            10
+#define M68K_LIB_NEGSIZE           16
+#define M68K_LIB_POSSIZE           18
 #define M68K_LIB_VERSION           20
 #define M68K_LIB_REVISION          22
 
@@ -161,6 +169,7 @@
 #define M68K_SCR_TITLE              22
 #define M68K_SCR_VIEWPORT           44
 #define M68K_SCR_RASTPORT           84
+#define M68K_SCR_LAYERINFO          224
 #define M68K_SCR_BITMAP            184
 
 /* ── IntuiText struct offsets (m68k) ─────────────────────────────── */
@@ -275,6 +284,10 @@
 /* ── Function table terminator ───────────────────────────────────── */
 
 #define M68K_FUNCTABLE_END          0xFFFFFFFF
+#define M68K_MAX_VECTORS            1000
+/* exec's empty vector on m68k (aros/cpu.h): an odd address, ORed with the
+   vector's number shifted left by 8, so that a call of it stops at once */
+#define M68K_EMPTY_VECTOR           0xC0ED0001
 
 /* ── LINEA exception vector ──────────────────────────────────────── */
 
