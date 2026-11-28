@@ -137,14 +137,33 @@ static struct M68KClassRec *class_rec(struct M68KEmuContext *ctx, Class *cl)
     return NULL;
 }
 
+/* rootclass keeps no instance data and is no gadget: a 68k class built
+   directly on it finds its own data at offset 0 of the object, as on the
+   Amiga (a 68k root that allocates its objects itself sizes them so), and
+   such objects get no Gadget mirror. Every other native class keeps the
+   mirror body. */
+static BOOL mirror_free(Class *cl)
+{
+    return cl && !cl->cl_Super && cl->cl_ID && !strcmp((const char *)cl->cl_ID, "rootclass");
+}
+
+/* the first native class of a class chain (the chain of a 68k class ends in one) */
+static Class *native_base(struct M68KEmuContext *ctx, Class *cl)
+{
+    while (cl && class_rec(ctx, cl))
+        cl = cl->cl_Super;
+    return cl;
+}
+
 static ULONG class_body(struct M68KEmuContext *ctx, Class *cl)
 {
     struct M68KClassRec *r;
+    Class *start = cl;
 
     for (; cl; cl = cl->cl_Super)
         if ((r = class_rec(ctx, cl)))
             return r->body;
-    return O_BODY;
+    return mirror_free(start) ? 0 : O_BODY;
 }
 
 /* the m68k IClass standing in for a native class */
@@ -210,6 +229,9 @@ static ULONG m68k_object_of(struct M68KEmuContext *ctx, Object *o)
 static void sync_gadget(struct M68KEmuContext *ctx, ULONG mo, Object *o)
 {
     struct Gadget *g = (struct Gadget *)o;
+
+    if (mirror_free(native_base(ctx, OCLASS(o))))
+        return;   /* no Gadget mirror: the body is the 68k classes' own data */
     m68k_write16(ctx, mo + 4, (UWORD)g->LeftEdge);
     m68k_write16(ctx, mo + 6, (UWORD)g->TopEdge);
     m68k_write16(ctx, mo + 8, (UWORD)g->Width);

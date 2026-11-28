@@ -288,3 +288,15 @@ test-cx-objects-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_cx_objects.py" --cxx "$(CXX)" --sanitize $(CX_OBJECTS_ARGS)
 
 .PHONY: test-cx-objects test-cx-objects-sanitize
+
+# 68k BOOPSI class layout on rootclass vs mirror-backed native classes: ordinary fixture in test, sanitizer optional.
+CLASS_LAYOUT_ARGS ?=
+test: test-class-layout
+
+test-class-layout:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_class_layout.py" --cxx "$(CXX)" $(CLASS_LAYOUT_ARGS)
+
+test-class-layout-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_class_layout.py" --cxx "$(CXX)" --sanitize $(CLASS_LAYOUT_ARGS)
+
+.PHONY: test-class-layout test-class-layout-sanitize

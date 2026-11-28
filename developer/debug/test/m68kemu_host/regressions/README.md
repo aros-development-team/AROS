@@ -1259,3 +1259,36 @@ without an action and keeps its ID, with one log line naming the program.
 These checks do not run commodities, the CPU or any guest code; they show
 what the thunk hands to the native function, not what a program then does
 with the object.
+
+## BOOPSI class layout on rootclass
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-class-layout
+make -C developer/debug/test/m68kemu_host test-class-layout-sanitize
+```
+
+The ordinary fixture is part of the host Makefile's `test` target. It needs
+Python 3.9+ and a C++17 compiler; ASan/UBSan are optional. `PYTHON` and `CXX`
+select those tools. `CLASS_LAYOUT_ARGS` passes runner options such as
+`--source-root /path/to/AROS` and `--build-dir /tmp/class-layout`. Use a fresh
+build directory; the default temporary directory is removed. The fixture is
+built with `-std=c++17 -Wall -Wextra -Werror`, so a compiler warning fails the
+target; the sanitizer target adds ASan and UBSan without recovery.
+
+The runner extracts `mirror_free`, `native_base`, `class_body`,
+`m68k_object_of`, `sync_gadget`, `forget_object`, `m68k_NewObjectA`,
+`m68k_DisposeObject` and `m68k_SetAttrsA` (plus `native_to_m68k`, `bobj_of`
+and the memory accessors from `m68kemu_intern.h`) verbatim from
+`rom/m68kemu/m68kemu_boopsi.c`, and checks that `m68k_MakeClass` derives each
+class's instance offset and body size from `class_body`.
+
+The 25 checks cover native base body sizes (`rootclass` at offset 0;
+`gadgetclass`, `icclass`, `imageclass`, non-`rootclass` roots and `NULL` at
+`O_BODY`), a three-level 68k class chain directly on `rootclass`, a 68k
+gadget subclass keeping its mirror body, compact stand-in allocation without
+`Gadget` mirror reads or writes through `NewObjectA`/`SetAttrsA`/`DisposeObject`,
+and bare `rootclass` vs `icclass` native objects. Sanitized runs disable leak
+detection by default; `ASAN_OPTIONS` can override it. These focused checks do
+not run native `intuition.library` or any 68k code.
