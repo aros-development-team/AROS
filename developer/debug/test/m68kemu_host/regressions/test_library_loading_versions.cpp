@@ -32,6 +32,7 @@ using BOOL = int;
 #define MEMF_ANY 0
 #define LIBF_SUMUSED (1 << 2)
 #define LIBF_CHANGED 2
+#define LIBF_SUMMING 1
 #define NT_LIBRARY 9
 #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 #define AROS_BE2LONG(x) (x)
@@ -42,18 +43,21 @@ using BOOL = int;
 static unsigned checks;
 #define CHECK(c, label) do { ++checks; if (!(c)) { \
     std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, label); std::exit(1); } } while (0)
-struct M68KTaskState { ULONG tail_pc = 0, tail_d0 = 0, tail_a0 = 0; };
+struct M68KTaskState { ULONG tail_pc = 0, tail_d0 = 0, tail_a0 = 0; void *cur_cpu = nullptr; };
 struct M68KEmuContext
 {
     std::vector<UBYTE> storage = std::vector<UBYTE>(65536);
     UBYTE *mem = storage.data();
     ULONG mem_size = 65536, load_lo = 0, load_hi = 0, heap = 0x4000;
     ULONG entry_point = 0, seg_start = 0;
-    ULONG opens = 0, heap_calls = 0, heap_frees = 0, file_pos = 0;
+    ULONG opens = 0, heap_calls = 0, heap_frees = 0, file_pos = 0, calls68k = 0;
+    ULONG m68k_sysbase = 0xA400;
     bool trace_calls = false, low_guard = false;
+    bool add_in_init = false;   /* the init calls AddLibrary() for the base it returns */
     M68KTaskState task;
     struct { char name[64]; ULONG base, reopen; } m68klibs[16] = {};
     UWORD num_m68klibs = 0;
+    UWORD reserved_m68klibs = 0;
     char program_name[32] = "loader-fixture";
 };
 struct Process { APTR pr_WindowPtr = reinterpret_cast<APTR>(0x1234); };
@@ -115,7 +119,6 @@ static ULONG M68KEmu_HeapAlloc(M68KEmuContext *ctx, ULONG size, ULONG)
 }
 static void M68KEmu_HeapFree(M68KEmuContext *ctx, ULONG, ULONG) { ++ctx->heap_frees; }
 #include "accessors.inc"
-#include "library_loading.inc"
 
 class CPU : public moira::Moira
 {
@@ -131,6 +134,33 @@ public:
     void write16(moira::u32 a, moira::u16 v) const override
     { CHECK(a + 2 <= ctx.mem_size, "68k word write fits"); m68k_write16(&ctx, a, v); }
 };
+
+ULONG M68KEmu_AddLibrary(M68KEmuContext *ctx, ULONG lib);
+
+/* M68KEmu_Call68k() as production does it: the code runs on a CPU of its
+   own, with the registers given, until it returns; the result is D0. No
+   thunk runs here: with add_in_init, the production AddLibrary() is called
+   for the base the init returns, as the init's own call would have done
+   before its RTS. */
+static ULONG M68KEmu_Call68k(M68KEmuContext *ctx, void *, ULONG entry, const ULONG regs[15])
+{
+    ++ctx->calls68k;
+    m68k_write32(ctx, 0, 0xE000);
+    m68k_write32(ctx, 4, entry);
+    m68k_write32(ctx, 0xDFFC, 0x300);
+    CPU cpu(*ctx); cpu.reset();
+    for (int i = 0; i < 8; i++) cpu.setD(i, regs[i]);
+    for (int i = 0; i < 7; i++) cpu.setA(i, regs[8 + i]);
+    cpu.setA(7, 0xDFFC);
+    unsigned steps = 0;
+    while (cpu.getPC() != 0x300 && steps++ < 64) cpu.execute();
+    CHECK(cpu.getPC() == 0x300, "the init returned");
+    if (ctx->add_in_init && cpu.getD(0))
+        CHECK(M68KEmu_AddLibrary(ctx, cpu.getD(0)) == cpu.getD(0), "AddLibrary leaves the library in D0");
+    return cpu.getD(0);
+}
+
+#include "library_loading.inc"
 
 static ULONG execute_tail(M68KEmuContext &ctx)
 {
@@ -223,6 +253,136 @@ static void run_case(UBYTE resident, int data_version, int init_version,
     }
 }
 
+/* A Resident without RTF_AUTOINIT: its rt_Init makes the library itself.
+   The init here records its calls and registers and returns init_result.
+   The base it means is ready at 0x1A00 (lib_Version 3); its Open counts
+   its calls and returns 0x1A10, so that what Open returns is told from
+   the base the init returned. */
+static void manual_case(ULONG requested, ULONG init_at, ULONG init_result,
+                        bool add_in_init = false, bool full = false)
+{
+    M68KEmuContext ctx; active = &ctx;
+    const ULONG rt = 0x1000, base = 0x1A00;
+    ctx.add_in_init = add_in_init;
+    if (full) ctx.num_m68klibs = 16;
+    m68k_write32(&ctx, base + M68K_LIB_LNNAME, 0x1B00);
+    std::memcpy(ctx.mem + 0x1B00, "manual.library", 15);
+    m68k_write16(&ctx, rt, M68K_RTC_MATCHWORD);
+    m68k_write32(&ctx, rt + M68K_RT_MATCHTAG, rt);
+    ctx.mem[rt + M68K_RT_FLAGS] = 0;
+    ctx.mem[rt + M68K_RT_VERSION] = 3;
+    ctx.mem[rt + M68K_RT_TYPE] = NT_LIBRARY;
+    m68k_write32(&ctx, rt + M68K_RT_INIT, init_at);
+    /* addq.l #1,$2108; move.l d0,$2110; move.l a0,$210C; move.l a4,$2114;
+       move.l a6,$2118; move.l #init_result,d0; rts */
+    const UWORD init[] = {0x52B9, 0, 0x2108, 0x23C0, 0, 0x2110, 0x23C8, 0, 0x210C, 0x23CC, 0, 0x2114,
+                          0x23CE, 0, 0x2118, 0x203C, static_cast<UWORD>(init_result >> 16),
+                          static_cast<UWORD>(init_result), 0x4E75};
+    for (unsigned i = 0; i < sizeof(init) / sizeof(init[0]); ++i)
+        m68k_write16(&ctx, 0x1900 + 2 * i, init[i]);
+    /* Open: addq.l #1,$2100; move.l #$1A10,d0; rts */
+    const UWORD open[] = {0x52B9, 0, 0x2100, 0x203C, 0, 0x1A10, 0x4E75};
+    for (unsigned i = 0; i < sizeof(open) / sizeof(open[0]); ++i)
+        m68k_write16(&ctx, 0x1800 + 2 * i, open[i]);
+    m68k_write16(&ctx, base - 6, M68K_OP_JMP_ABS_L);
+    m68k_write32(&ctx, base - 4, 0x1800);
+    m68k_write16(&ctx, base + M68K_LIB_VERSION, 3);
+
+    ULONG got = M68KEmu_LoadM68KLibrary(&ctx, "manual.library", requested);
+    CHECK(process.pr_WindowPtr == reinterpret_cast<APTR>(0x1234), "native window policy restored");
+    CHECK(ctx.reserved_m68klibs == 0, "manual slot reservation is released");
+    if (init_at & 1)
+    {
+        CHECK(!got && !ctx.calls68k && !ctx.num_m68klibs && !ctx.task.tail_pc, "an odd rt_Init is refused without running it");
+        CHECK(ctx.heap_frees == 1, "the image is given back");
+        return;
+    }
+    if (full)
+    {
+        CHECK(!got && !ctx.calls68k && ctx.num_m68klibs == 16 && !ctx.task.tail_pc,
+              "a full table: refused before the init runs, so no later open initialises it again");
+        CHECK(ctx.heap_frees == 1 && ctx.heap_calls == 0, "the image is given back, nothing else was taken");
+        return;
+    }
+    CHECK(ctx.calls68k == 1 && m68k_read32(&ctx, 0x2108) == 1, "rt_Init runs once, while the library loads");
+    CHECK(m68k_read32(&ctx, 0x2110) == 0 && m68k_read32(&ctx, 0x2114) == 0, "rt_Init gets D0 = 0 and A4 = 0");
+    CHECK(m68k_read32(&ctx, 0x210C) == (0x1000 - 4) >> 2, "rt_Init gets A0 = the image's segment list, a BPTR to its first link");
+    CHECK(m68k_read32(&ctx, 0x2118) == ctx.m68k_sysbase, "rt_Init gets A6 = SysBase");
+    if (!init_result)
+    {
+        CHECK(!got && !ctx.num_m68klibs && !ctx.task.tail_pc, "a failed init: nothing is recorded or queued");
+        CHECK(ctx.heap_frees == 2, "a failed init: the reopen code and the image go back");
+        return;
+    }
+    if (init_result != base)
+    {
+        CHECK(!got && !ctx.num_m68klibs && !ctx.task.tail_pc, "a result that is no library in memory is not recorded");
+        CHECK(ctx.heap_frees == 1, "the reopen code goes back, the image stays");
+        return;
+    }
+    CHECK(got == base && ctx.num_m68klibs == 1 && ctx.m68klibs[0].base == base, "the base the init returned is recorded, once");
+    CHECK(!std::strcmp(ctx.m68klibs[0].name, "manual.library"), "under its name");
+    CHECK(ctx.task.tail_pc == ctx.m68klibs[0].reopen && ctx.task.tail_d0 == requested, "Open is queued with the version asked for");
+    if (add_in_init)
+    {
+        CHECK(ctx.heap_calls == 2 && ctx.heap_frees == 1,
+              "AddLibrary's record and reopen code are kept; the loader's own reopen code goes back");
+        CHECK(m68k_read16(&ctx, base + 8) >> 8 == NT_LIBRARY, "AddLibrary marked the library");
+    }
+    else
+        CHECK(!ctx.heap_frees, "a library that loads gives nothing back to the heap");
+    bool accepted = requested <= 3;
+    CHECK(execute_tail(ctx) == (accepted ? 0x1A10u : 0u), "the program gets what Open returns, not the init base");
+    CHECK(m68k_read32(&ctx, 0x2100) == (accepted ? 1u : 0u), "Open runs once, and only for a version the library has");
+    ctx.task.tail_pc = ctx.m68klibs[0].reopen;
+    ctx.task.tail_d0 = 1;
+    CHECK(execute_tail(ctx) == 0x1A10, "a second OpenLibrary opens it again");
+    CHECK(m68k_read32(&ctx, 0x2100) == (accepted ? 2u : 1u) && m68k_read32(&ctx, 0x2108) == 1,
+          "the second OpenLibrary calls Open again and never the init");
+}
+
+/* Standalone M68KEmu_AddLibrary() without M68KEmu_LoadM68KLibrary(): execute
+   the 26-byte reopen stub on Moira across version boundaries, including
+   unsigned high-bit comparisons (bhi.s), verifying Open receives A6 == base
+   and D0 == requested while caller A6 and stack are restored on both accept
+   and reject paths. */
+static void addlibrary_reopen_case(UWORD lib_ver, ULONG requested)
+{
+    M68KEmuContext ctx; active = &ctx;
+    const ULONG base = 0x1A00;
+    m68k_write32(&ctx, base + M68K_LIB_LNNAME, 0x1B00);
+    std::memcpy(ctx.mem + 0x1B00, "standalone.library", 19);
+    ctx.mem[base + 14] = LIBF_SUMUSED;
+    m68k_write16(&ctx, base + M68K_LIB_VERSION, lib_ver);
+    /* Open: addq.l #1,$2100; move.l d0,$2110; move.l a6,$2118; move.l #$1A20,d0; rts */
+    const UWORD open[] = {0x52B9, 0, 0x2100, 0x23C0, 0, 0x2110, 0x23CE, 0, 0x2118,
+                          0x203C, 0, 0x1A20, 0x4E75};
+    for (unsigned i = 0; i < sizeof(open) / sizeof(open[0]); ++i)
+        m68k_write16(&ctx, 0x1800 + 2 * i, open[i]);
+    m68k_write16(&ctx, base - 6, M68K_OP_JMP_ABS_L);
+    m68k_write32(&ctx, base - 4, 0x1800);
+
+    CHECK(M68KEmu_AddLibrary(&ctx, base) == base, "AddLibrary returns base in D0");
+    CHECK(ctx.num_m68klibs == 1 && ctx.m68klibs[0].base == base && ctx.m68klibs[0].reopen != 0,
+          "AddLibrary recorded the library with a reopen stub");
+    CHECK(!std::strcmp(ctx.m68klibs[0].name, "standalone.library"), "recorded by ln_Name");
+    CHECK(ctx.heap_calls == 1 && ctx.heap_frees == 0, "one reopen block allocated");
+
+    ctx.task.tail_pc = ctx.m68klibs[0].reopen;
+    ctx.task.tail_d0 = requested;
+    ctx.task.tail_a0 = 0;
+    bool accepted = static_cast<UWORD>(requested & 0xFFFFu) <= lib_ver;
+    CHECK(execute_tail(ctx) == (accepted ? 0x1A20u : 0u),
+          "AddLibrary reopen stub enforces unsigned version check");
+    CHECK(m68k_read32(&ctx, 0x2100) == (accepted ? 1u : 0u),
+          "Open runs once iff requested version <= lib_Version");
+    if (accepted)
+    {
+        CHECK(m68k_read32(&ctx, 0x2118) == base, "Open receives A6 == library base");
+        CHECK(m68k_read32(&ctx, 0x2110) == requested, "Open receives requested version in D0");
+    }
+}
+
 int main()
 {
     run_case(2, -1, -1, 3);
@@ -251,5 +411,19 @@ int main()
         thunk_dos_UnLoadSeg(&ctx, &regs);
         CHECK(native_unloads == unloads + 2 && last_unload == BNULL && logs == logged, "UnLoadSeg(NULL) is passed on as before");
     }
+    manual_case(2, 0x1900, 0x1A00);        /* init makes the library, Open opens it */
+    manual_case(5, 0x1900, 0x1A00);        /* a version the library does not have */
+    manual_case(2, 0x1900, 0);             /* a failed init */
+    manual_case(2, 0x1900, 0x00FF0001);    /* an init that returns no library */
+    manual_case(2, 0x1901, 0x1A00);        /* an odd rt_Init */
+    manual_case(2, 0x1900, 0x1A00, true);  /* the init calls AddLibrary() for the base it returns */
+    manual_case(5, 0x1900, 0x1A00, true);  /* the same, for a version the library does not have */
+    manual_case(2, 0x1900, 0x1A00, false, true);  /* the table is full */
+    addlibrary_reopen_case(3, 2);          /* standalone AddLibrary reopen: accepted */
+    addlibrary_reopen_case(3, 3);          /* exact version match */
+    addlibrary_reopen_case(3, 5);          /* version too high: rejected, A6 restored */
+    addlibrary_reopen_case(0x8000, 0xFFFF); /* unsigned comparison: 0xFFFF > 0x8000 rejected */
+    addlibrary_reopen_case(0xFFFF, 0x8000); /* unsigned comparison: 0x8000 <= 0xFFFF accepted */
+    addlibrary_reopen_case(2, 0x12340002u); /* cmp.w checks low 16 bits of requested version */
     std::printf("m68kemu loaded-library versions: %u checks, 0 failed\n", checks);
 }

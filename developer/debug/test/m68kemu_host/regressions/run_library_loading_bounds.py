@@ -31,8 +31,10 @@ def prepare(args, output):
                  if re.search(r'\b' + name + r'\s*\(', memory)]
     functions += [helper.extract_function(library, name, 'm68kemu_m68klib.c')
                   for name in ('m68k_init_struct', 'm68k_count_vectors', 'm68k_put_vectors',
-                               'm68k_library_abandon', 'M68KEmu_LoadM68KLibrary',
-                               'M68KEmu_MakeFunctions', 'M68KEmu_MakeLibrary')
+                               'm68k_library_abandon', 'm68k_library_capacity', 'm68k_library_has_room',
+                               'm68k_library_base_valid', 'm68k_reopen_alloc', 'm68k_reopen_write', 'm68k_library_find_base',
+                               'm68k_library_record', 'm68k_library_manual', 'M68KEmu_LoadM68KLibrary',
+                               'M68KEmu_AddLibrary', 'M68KEmu_MakeFunctions', 'M68KEmu_MakeLibrary')
                   if re.search(r'\b' + name + r'\s*\(', library)]
     (output / 'library_loading.inc').write_text('\n'.join(functions))
     # The production offsets header also includes native DOS types. Retain

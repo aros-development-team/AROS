@@ -198,8 +198,11 @@ static IPTR open_library(struct M68KEmuContext *ctx, void *cpu, UWORD version)
         }
 
     /* No native library found — try loading m68k .library from LIBS: */
-    ts->tail_a6 = THUNK_A(6);
     base = M68KEmu_LoadM68KLibrary(ctx, name, version);
+    /* Set the outer caller's A6 after the load: a manual Resident's rt_Init
+       runs through M68KEmu_Call68k(), where nested tail-dispatch thunks may
+       overwrite ts->tail_a6 with a non-SysBase base before returning. */
+    ts->tail_a6 = THUNK_A(6);
     if (base) {
         if (ctx->trace_calls) bug("[m68kemu] Loaded m68k library %s at 0x%lx\n", name, (unsigned long)base);
         return (IPTR)base;
@@ -393,6 +396,13 @@ static IPTR thunk_exec_FreeMem(struct M68KEmuContext *ctx, void *cpu)
 static IPTR thunk_exec_MakeLibrary(struct M68KEmuContext *ctx, void *cpu)
 {
     return (IPTR)M68KEmu_MakeLibrary(ctx, THUNK_A(0), THUNK_A(1), THUNK_A(2), THUNK_D(0), THUNK_D(1));
+}
+
+/* -396: AddLibrary(A1=library); void, D0 = the library as exec leaves it for 68k callers.
+   A library in the program's memory is recorded by name, never put in the native LibList */
+static IPTR thunk_exec_AddLibrary(struct M68KEmuContext *ctx, void *cpu)
+{
+    return (IPTR)M68KEmu_AddLibrary(ctx, THUNK_A(1));
 }
 
 /* -90: MakeFunctions(A0=target, A1=functionArray, A2=funcDispBase) -> D0=tableSize */
@@ -2230,6 +2240,7 @@ const struct M68KThunkEntry m68kemu_thunks_exec[] = {
     { 210, thunk_exec_FreeMem },
     {  84, thunk_exec_MakeLibrary },
     {  90, thunk_exec_MakeFunctions },
+    { 396, thunk_exec_AddLibrary },
     { 294, thunk_exec_FindTask },
     { 132, thunk_exec_Forbid },
     { 120, thunk_exec_Disable_m },

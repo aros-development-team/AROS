@@ -32,7 +32,10 @@ def run(args, output):
                  if re.search(r'\b' + name + r'\s*\(', memory)]
     functions += [helper.extract_function(source, name, 'm68kemu_m68klib.c')
                   for name in ('m68k_init_struct', 'm68k_count_vectors', 'm68k_put_vectors',
-                               'm68k_library_abandon', 'M68KEmu_LoadM68KLibrary')
+                               'm68k_library_abandon', 'm68k_library_capacity', 'm68k_library_has_room',
+                               'm68k_library_base_valid', 'm68k_reopen_alloc', 'm68k_reopen_write', 'm68k_library_find_base',
+                               'm68k_library_record', 'm68k_library_manual', 'M68KEmu_LoadM68KLibrary',
+                               'M68KEmu_AddLibrary')
                   if re.search(r'\b' + name + r'\s*\(', source)]
     # A library gives its segList back with UnLoadSeg(): the thunk that takes it.
     thunks = (bridge / 'm68kemu_thunks.c').read_text(encoding='latin1')

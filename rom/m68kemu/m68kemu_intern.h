@@ -198,6 +198,7 @@ struct M68KEmuContext
     ULONG   m68k_proc;          /* the program's 68k Process */
     struct { char name[64]; ULONG base, reopen; } m68klibs[16];   /* 68k libraries loaded from disk */
     UWORD   num_m68klibs;
+    UWORD   reserved_m68klibs;   /* slots reserved by manual library inits currently running */
     struct { ULONG m68k; struct NotifyRequest *nr; } notify[64];   /* the program's file notifications */
     UWORD   num_notify;
     ULONG   cb_stack_top;       /* stack for 68k callbacks made with no 68k caller */
@@ -563,6 +564,7 @@ BOOL   M68KEmu_ImageHunk(struct M68KEmuContext *ctx, ULONG data, ULONG *size, UL
 void   M68KEmu_FreeImage(struct M68KEmuContext *ctx, ULONG entry);
 void   M68KEmu_FreeHunks(struct M68KEmuContext *ctx, ULONG entry);
 ULONG  M68KEmu_LoadM68KLibrary(struct M68KEmuContext *ctx, const char *name, ULONG version);
+ULONG  M68KEmu_AddLibrary(struct M68KEmuContext *ctx, ULONG lib);
 ULONG  M68KEmu_MakeFunctions(struct M68KEmuContext *ctx, ULONG target, ULONG array, ULONG disp);
 ULONG  M68KEmu_MakeLibrary(struct M68KEmuContext *ctx, ULONG funcInit, ULONG structInit, ULONG libInit,
                            ULONG dataSize, ULONG segList);

@@ -288,3 +288,15 @@ test-cx-objects-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_cx_objects.py" --cxx "$(CXX)" --sanitize $(CX_OBJECTS_ARGS)
 
 .PHONY: test-cx-objects test-cx-objects-sanitize
+
+# Manual-resident library slot reservation and release: ordinary fixture in test, sanitizer optional.
+MANUAL_LIBRARY_SLOTS_ARGS ?=
+test: test-manual-library-slots
+
+test-manual-library-slots:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_manual_library_slots.py" --cxx "$(CXX)" $(MANUAL_LIBRARY_SLOTS_ARGS)
+
+test-manual-library-slots-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_manual_library_slots.py" --cxx "$(CXX)" --sanitize $(MANUAL_LIBRARY_SLOTS_ARGS)
+
+.PHONY: test-manual-library-slots test-manual-library-slots-sanitize
