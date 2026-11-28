@@ -253,6 +253,18 @@ test-font-bridge-sanitize:
 
 .PHONY: test-font-bridge test-font-bridge-sanitize
 
+# locale.library FormatString() from 68k code: ordinary fixture in test, sanitizer optional.
+LOCALE_FORMATSTRING_ARGS ?=
+test: test-locale-formatstring
+
+test-locale-formatstring:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_locale_formatstring.py" --cc "$(CC)" $(LOCALE_FORMATSTRING_ARGS)
+
+test-locale-formatstring-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_locale_formatstring.py" --cc "$(CC)" --sanitize $(LOCALE_FORMATSTRING_ARGS)
+
+.PHONY: test-locale-formatstring test-locale-formatstring-sanitize
+
 # commodities CreateCxObj object types handed to native code: ordinary fixture in test, sanitizer optional.
 CX_OBJECTS_ARGS ?=
 test: test-cx-objects
