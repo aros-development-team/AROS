@@ -86,6 +86,7 @@ struct M68KEmuContext
     M68KTaskState task;
     struct { char name[64]; ULONG base, reopen; } m68klibs[16] = {};
     UWORD num_m68klibs = 0;
+    UWORD reserved_m68klibs = 0;   /* used by the loader where library inits reserve slots */
 
     /* Virtual DOS and recording state */
     ULONG heap = HEAP_BASE;
