@@ -293,6 +293,50 @@ int has_undefined_symbols(const char *file)
     return result;
 }
 
+int has_library_references(const char *file)
+{
+    char line[4096];
+    char *cmd;
+    int result = 0;
+    int skipping = 0;
+
+    cmd = make_nm_command(0, 0);
+    FILE *pipe = my_popen(cmd, file);
+    free(cmd);
+
+    while (fgets(line, sizeof(line), pipe) != NULL)
+    {
+        int complete = (strchr(line, '\n') != NULL);
+
+        /* A line longer than the buffer arrives in pieces; the pieces
+           after the first are not symbols of their own. */
+        if (!skipping && !result && !is_weak_undefined(line))
+        {
+            char *name = line;
+
+            /* "U name": skip the type letter */
+            while (*name == ' ' || *name == '\t')
+                name++;
+            if (name[0] != '\0' && (name[1] == ' ' || name[1] == '\t'))
+                name++;
+            while (*name == ' ' || *name == '\t')
+                name++;
+
+            /* a name cut off by the buffer is no name of the linker script */
+            name[strcspn(name, " \t\r\n")] = '\0';
+
+            if (name[0] != '\0' && !ldscript_defines(name))
+                result = 1;
+        }
+
+        skipping = !complete;
+    }
+
+    pclose(pipe);
+
+    return result;
+}
+
 void backend_init(char *ldname)
 {
     // nothing to do

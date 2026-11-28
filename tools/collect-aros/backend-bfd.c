@@ -321,6 +321,61 @@ int has_undefined_symbols(const char *file)
     return result;
 }
 
+int has_library_references(const char *file)
+{
+    bfd_byte *cur, *minisyms;
+    asymbol *store;
+    long symcount;
+    unsigned int size;
+    int result = 0;
+    bfd *abfd;
+
+    if
+    (
+        (abfd = bfd_openr(file, "default")) == NULL ||
+        !bfd_check_format(abfd, bfd_object)
+    )
+    {
+        bfd_fatal(file);
+    }
+
+    symcount = bfd_read_minisymbols(abfd, FALSE, (void **)&minisyms, &size);
+    if (symcount < 0)
+        bfd_fatal (bfd_get_filename (abfd));
+
+    if (symcount == 0)
+    {
+        bfd_close(abfd);
+        return 0;
+    }
+
+    store = bfd_make_empty_symbol(abfd);
+    if (store == NULL)
+        bfd_fatal(bfd_get_filename(abfd));
+
+    for (cur = minisyms; cur < (minisyms + (symcount * size)); cur += size)
+    {
+        asymbol *sym;
+
+        sym = bfd_minisymbol_to_symbol(abfd, FALSE, (const void *)cur, store);
+        if (sym == NULL)
+            bfd_fatal(bfd_get_filename (abfd));
+
+        if (bfd_is_und_section (sym->section)
+            && !(sym->flags & BSF_WEAK)
+            && !ldscript_defines(sym->name))
+        {
+            result = 1;
+            break;
+        }
+    }
+
+    free(minisyms);
+    bfd_close(abfd);
+
+    return result;
+}
+
 void backend_init(char *ldname)
 {
     bfd_init();
