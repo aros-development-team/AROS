@@ -264,3 +264,15 @@ test-locale-formatstring-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_locale_formatstring.py" --cc "$(CC)" --sanitize $(LOCALE_FORMATSTRING_ARGS)
 
 .PHONY: test-locale-formatstring test-locale-formatstring-sanitize
+
+# DeleteMsgPort shadow lifecycle: ordinary fixture in test, sanitizer optional.
+DELETEMSGPORT_SHADOW_ARGS ?=
+test: test-deletemsgport-shadow
+
+test-deletemsgport-shadow:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_deletemsgport_shadow.py" --cxx "$(CXX)" $(DELETEMSGPORT_SHADOW_ARGS)
+
+test-deletemsgport-shadow-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_deletemsgport_shadow.py" --cxx "$(CXX)" --sanitize $(DELETEMSGPORT_SHADOW_ARGS)
+
+.PHONY: test-deletemsgport-shadow test-deletemsgport-shadow-sanitize
