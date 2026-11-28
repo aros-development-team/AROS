@@ -185,7 +185,7 @@ struct M68KEmuContext {
     BOOL trace_calls;
     BOOL shadow_full_logged;
     UWORD num_gobjs;
-    struct { void *font; ULONG name; } fontnames[16];
+    ULONG fontnames[16];
     M68KFakeLibBase libs[8];
     UWORD num_libs;
     struct {
@@ -689,10 +689,11 @@ int main()
        at the exact same native TextFont* and native ln_Name buffer address. */
     call_closefont(ctx, mf_h);
     shadow_destroy(&ctx, shadow_find_layout("TextFont"), mf_h);
-    bool detached_after_destroy = true;
+    bool name_kept_after_destroy = false;
     for (int k = 0; k < 16; k++)
-        if (ctx.fontnames[k].font == &g_recycled_tf) detached_after_destroy = false;
-    check(detached_after_destroy, "fontnames: shadow_destroy(TextFont) detaches stale fontnames[].font pointer");
+        if (ctx.fontnames[k] && !std::strcmp(reinterpret_cast<char *>(ctx.mem + ctx.fontnames[k]), "helvetica.font"))
+            name_kept_after_destroy = true;
+    check(name_kept_after_destroy, "fontnames: shadow_destroy(TextFont) keeps the name copy for later opens");
 
     std::strcpy(g_recycled_name_buf, "times.font");
     g_recycled_tf.tf_YSize = 16;
@@ -766,7 +767,7 @@ int main()
         n_sizes[i] = mf ? m68k_read32(&ctx, mf + 10) : 0;
     }
     int used_slots = 0;
-    for (int k = 0; k < 16; k++) if (ctx.fontnames[k].name) used_slots++;
+    for (int k = 0; k < 16; k++) if (ctx.fontnames[k]) used_slots++;
     check(n_sizes[0] != 0 && n_sizes[0] == n_sizes[1] && n_sizes[0] == n_sizes[2] && n_sizes[0] == n_sizes[3] &&
           used_slots == 1,
           "fontnames: 4 sizes of topaz.font share 1 68k string and 1 fontnames slot");

@@ -73,6 +73,7 @@ def run(args, output):
         need_define(offsets_src, 'M68K_TA_YSIZE'),
         need_define(offsets_src, 'M68K_TA_STYLE'),
         need_define(offsets_src, 'M68K_TA_FLAGS'),
+        need_define(offsets_src, 'M68K_SCR_LAYERINFO'),   # shadow_destroy() removes a Screen's Layer_Info entry
         need_define(shadow_src, 'SHADOW_GLYPHS'),
         need_define(thunks_src, 'SHADOW_OWNRP'),
     ]

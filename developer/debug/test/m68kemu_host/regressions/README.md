@@ -1112,11 +1112,11 @@ bridge validates `struct TextAttr` (and `struct TTextAttr` when `FSF_TAGGED` is
 set), forwarding only `TA_DeviceDPI` while rejecting unknown `TAG_USER` tags,
 malformed/cyclic/out-of-bounds tag lists, empty names, and truncated inputs,
 and stripping `FSF_TAGGED` for plain `TextAttr` callers. On the way back,
-`m68k_font_name()` populates the guest `TextFont` shadow's `ln_Name` and serves
-`AskFont()` from content-matched containment copies across `ctx->fontnames[16]`
-and a dedicated `SHADOW_FONTNAME` shadow type disjoint from `SHADOW_OWNRP`,
-pinning each shadow's `native_ptr` to its containment copy rather than a native
-font string pointer.
+`m68k_font_name()` writes the guest `TextFont` shadow's `ln_Name` and serves
+`AskFont()` from copies in the program's memory, found again by their content:
+the first 16 in `ctx->fontnames[]`, more as entries of a `SHADOW_FONTNAME`
+type distinct from `SHADOW_OWNRP`, each entry's `native_ptr` pointing at its
+copy in the program's memory rather than at a native font name.
 
 The runner extracts the production heap, shadow, `TextFont` layout, `m68k_font_name`,
 `m68k_textfont_extras`, `shadow_create`/`shadow_destroy`, `textattr_in`,
