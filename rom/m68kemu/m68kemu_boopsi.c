@@ -981,6 +981,61 @@ static IPTR thunk_boopsi_dispatch(struct M68KEmuContext *ctx, void *cpu)
                     forget_object(ctx, mo);
                 }
                 return 0;
+            case OM_ADDTAIL:
+                if (!no && mirror_free(super))
+                {
+                    ULONG ml, pred, node;
+
+                    if (mo < O_HEADER || (mo & 1) || mo >= ctx->mem_size ||
+                        !guest_owned(ctx, mo) ||
+                        !m68k_in_mem(ctx, mo - O_HEADER, O_HEADER) ||
+                        !guest_class(ctx, m68k_read32(ctx, mo - 4)) ||
+                        !m68k_in_mem(ctx, mmsg, 8))
+                        return 0;
+                    ml = m68k_read32(ctx, mmsg + 4);
+                    if (!ml || (ml & 1) || shadow_lookup(ctx, ml) || !m68k_in_mem(ctx, ml, 12))
+                        return 0;
+                    pred = m68k_read32(ctx, ml + 8);
+                    if (!pred || (pred & 1) || !m68k_in_mem(ctx, pred, 8))
+                        return 0;
+                    node = mo - O_HEADER;
+                    if (!m68k_write_allowed(ctx, node) || !m68k_write_allowed(ctx, node + 4) ||
+                        !m68k_write_allowed(ctx, ml) || !m68k_write_allowed(ctx, ml + 8) ||
+                        !m68k_write_allowed(ctx, pred))
+                        return 0;
+                    m68k_write32(ctx, node, ml + 4);
+                    m68k_write32(ctx, node + 4, pred);
+                    m68k_write32(ctx, pred, node);
+                    m68k_write32(ctx, ml + 8, node);
+                    return TRUE;
+                }
+                break;
+            case OM_REMOVE:
+                if (!no && mirror_free(super))
+                {
+                    ULONG node, succ, pred;
+
+                    if (mo < O_HEADER || (mo & 1) || mo >= ctx->mem_size ||
+                        !guest_owned(ctx, mo) ||
+                        !m68k_in_mem(ctx, mo - O_HEADER, O_HEADER) ||
+                        !guest_class(ctx, m68k_read32(ctx, mo - 4)))
+                        return 0;
+                    node = mo - O_HEADER;
+                    succ = m68k_read32(ctx, node);
+                    pred = m68k_read32(ctx, node + 4);
+                    if (!succ || !pred || (succ & 1) || (pred & 1) ||
+                        !m68k_in_mem(ctx, pred, 4) || !m68k_in_mem(ctx, succ, 8))
+                        return 0;
+                    if (!m68k_write_allowed(ctx, node) || !m68k_write_allowed(ctx, node + 4) ||
+                        !m68k_write_allowed(ctx, pred) || !m68k_write_allowed(ctx, succ + 4))
+                        return 0;
+                    m68k_write32(ctx, pred, succ);
+                    m68k_write32(ctx, succ + 4, pred);
+                    m68k_write32(ctx, node, 0);
+                    m68k_write32(ctx, node + 4, 0);
+                    return TRUE;
+                }
+                break;
             }
         }
     }

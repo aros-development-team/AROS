@@ -312,3 +312,15 @@ test-guest-objects-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_guest_objects.py" --cxx "$(CXX)" --sanitize $(GUEST_OBJECTS_ARGS)
 
 .PHONY: test-guest-objects test-guest-objects-sanitize
+
+# BOOPSI guest-memory OM_ADDTAIL/OM_REMOVE dispatch on rootclass: ordinary fixture in test, sanitizer optional.
+BOOPSI_GUEST_LIST_DISPATCH_ARGS ?=
+test: test-boopsi-guest-list-dispatch
+
+test-boopsi-guest-list-dispatch:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_boopsi_guest_list_dispatch.py" --cxx "$(CXX)" $(BOOPSI_GUEST_LIST_DISPATCH_ARGS)
+
+test-boopsi-guest-list-dispatch-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_boopsi_guest_list_dispatch.py" --cxx "$(CXX)" --sanitize $(BOOPSI_GUEST_LIST_DISPATCH_ARGS)
+
+.PHONY: test-boopsi-guest-list-dispatch test-boopsi-guest-list-dispatch-sanitize

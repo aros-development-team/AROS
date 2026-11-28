@@ -1326,3 +1326,38 @@ refusal of invalid or unowned addresses and full-table overflow, forgetting on
 superclasses while keeping them for 68k dispatchers. Sanitized runs disable
 leak detection by default; `ASAN_OPTIONS` can override it. These focused
 checks do not run native `intuition.library` or any 68k code.
+
+## BOOPSI guest-memory list methods (OM_ADDTAIL and OM_REMOVE)
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-boopsi-guest-list-dispatch
+make -C developer/debug/test/m68kemu_host test-boopsi-guest-list-dispatch-sanitize
+```
+
+The ordinary fixture is part of the host Makefile's `test` target; the
+sanitizer target is optional. `PYTHON` and `CXX` select the tools and
+`BOOPSI_GUEST_LIST_DISPATCH_ARGS` passes runner options such as
+`--build-dir /tmp/boopsi-guest-list` or `--prepare-only`, which writes the
+extracted sources and stops before the compiler.
+
+The runner extracts `thunk_boopsi_dispatch`, `mirror_free`,
+`m68k_NewObjectA`, `m68k_class_hook`, `m68k_NextObject`, `tags_out`, and
+the guest-object helpers from `m68kemu_boopsi.c` together with the memory
+and write-guard accessors from `m68kemu_intern.h`. The fixture verifies
+`OM_ADDTAIL` and `OM_REMOVE` on `guest_owned` guest-allocated objects
+(including pre-created and nested `NewObjectA` children linked into an
+in-flight group's embedded `MinList` during active `OM_NEW`), `NextObject`
+traversal, idempotent double `OM_REMOVE`, unchanged `do_method` routing
+for shadowed native objects, strict refusal of unowned objects both
+outside and during active `OM_NEW` (including prior failed same-class
+objects), shadowed native lists, non-rootclass superclasses, bogus or
+freed classes, `mo == O_HEADER`, truncated messages, odd/NULL/out-of-
+containment links, and `low_guard` write-destination prevalidation
+proving zero partial writes and zero low-write traps across every
+destination word (105 checks;
+`m68kemu boopsi guest list dispatch: <checks> checks, <n> failed`).
+Sanitized runs disable leak detection by default; `ASAN_OPTIONS` can
+override it. These focused checks do not run native `intuition.library`
+or any 68k code.
