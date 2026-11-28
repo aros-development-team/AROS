@@ -34,6 +34,15 @@ def run(args, output):
                   for name in ('m68k_init_struct', 'm68k_count_vectors', 'm68k_put_vectors',
                                'm68k_library_abandon', 'M68KEmu_LoadM68KLibrary')
                   if re.search(r'\b' + name + r'\s*\(', source)]
+    # A library gives its segList back with UnLoadSeg(): the thunk that takes it.
+    thunks = (bridge / 'm68kemu_thunks.c').read_text(encoding='latin1')
+    functions.append(helper.extract_function(thunks, 'thunk_dos_UnLoadSeg', 'm68kemu_thunks.c'))
+    intern = (bridge / 'm68kemu_intern.h').read_text()
+    for name in ('M68KEMU_HANDLE_BASE', 'M68KEMU_MAX_HANDLES'):
+        found = re.findall(r'^\s*#define\s+' + name + r'\s+(\S+)', intern, re.M)
+        if len(found) != 1:
+            raise ValueError(name + ' not found once in m68kemu_intern.h')
+        functions.insert(0, '#define %s %s' % (name, found[0]))
     (output / 'library_loading.inc').write_text('\n'.join(functions))
     # The production offsets header also includes native DOS types. Retain
     # just the actual constant definitions this function-level fixture uses.

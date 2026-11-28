@@ -1089,6 +1089,105 @@ checks do not set up a whole ExecBase, run the CPU or any guest code, take a
 real lock, call exec, or qualify a complete library or application; in
 particular they do not show what a program does with the empty lists.
 
+## Font bridge
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-font-bridge
+make -C developer/debug/test/m68kemu_host test-font-bridge-sanitize
+```
+
+The ordinary fixture is part of the host Makefile's `test` target. It needs
+Python 3.9+ and a C++17 compiler; ASan/UBSan are optional. `PYTHON` and `CXX`
+select those tools. `FONT_BRIDGE_ARGS` passes runner options such as
+`--source-root /path/to/AROS`, `--build-dir /tmp/font-bridge`, and
+`--prepare-only`. Use a fresh build directory; the default temporary directory
+is removed. The fixture is built with `-std=c++17 -Wall -Wextra -Werror`, so a
+compiler warning fails the target; the sanitizer target adds ASan and UBSan
+without recovery.
+
+When a 68k program opens a font with `OpenFont()` or `OpenDiskFont()`, the
+bridge validates `struct TextAttr` (and `struct TTextAttr` when `FSF_TAGGED` is
+set), forwarding only `TA_DeviceDPI` while rejecting unknown `TAG_USER` tags,
+malformed/cyclic/out-of-bounds tag lists, empty names, and truncated inputs,
+and stripping `FSF_TAGGED` for plain `TextAttr` callers. On the way back,
+`m68k_font_name()` writes the guest `TextFont` shadow's `ln_Name` and serves
+`AskFont()` from copies in the program's memory, found again by their content:
+the first 16 in `ctx->fontnames[]`, more as entries of a `SHADOW_FONTNAME`
+type distinct from `SHADOW_OWNRP`, each entry's `native_ptr` pointing at its
+copy in the program's memory rather than at a native font name.
+
+The runner extracts the production heap, shadow, `TextFont` layout, `m68k_font_name`,
+`m68k_textfont_extras`, `shadow_create`/`shadow_destroy`, `textattr_in`,
+`ttextattr_in`, `thunk_gfx_AskFont`, `thunk_gfx_OpenFont`,
+`thunk_diskfont_OpenDiskFont_m`, and `thunk_graphics_CloseFont` functions along
+with `SHADOW_GLYPHS`, `SHADOW_OWNRP`, and `SHADOW_FONTNAME` constants. The
+fixture mocks `OpenFont()`, `OpenDiskFont()`, and `CloseFont()` in-process and
+requires no AROS SDK or guest disk fonts.
+
+The 56 checks cover baseline `OpenFont()`/`OpenDiskFont()`/`CloseFont()`/`AskFont()`
+round-trips, `TextFont` shadow fields and `ln_Name` population (including
+`tf_CharLoc == NULL`), `TextAttr` field fidelity and missing fonts, valid
+`TTextAttr` `TAG_MORE` chains and 8-byte `TextAttr` `FSF_TAGGED` stripping,
+bounds/NUL/empty-name guards, `CloseFont()` rollback when `shadow_map` is full,
+strict `TA_DeviceDPI` allowlisting and cycle/overflow rejection, `fontnames[16]`
+and `SHADOW_FONTNAME` lifecycle across `CloseFont`/`shadow_destroy`/recycling,
+family deduplication, `>16`-font saturation/reopen/rollback, disjointness and
+coexistence with `SHADOW_OWNRP`, and non-dangling containment resolution via
+`m68k_to_host_or_shadow()`.
+
+The fixture prints `FAIL: ...` for each failed check and a final
+`m68kemu font bridge: 56 checks, <n> failed` line, exiting 1 if any check
+failed. On an unpatched tree, or a tree where `SHADOW_FONTNAME` collides with
+`SHADOW_OWNRP`, the corresponding checks fail. Sanitized runs disable leak
+detection by default; `ASAN_OPTIONS` can override it.
+
+`--prepare-only --build-dir /tmp/font-bridge` emits the extracted production
+includes without compiling or executing a test. These focused checks do not run
+the CPU or guest code, call native `graphics.library` or `diskfont.library`,
+depend on guest `FONTS:` assets, or qualify a complete library or application.
+
+## locale.library FormatString()
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-locale-formatstring
+make -C developer/debug/test/m68kemu_host test-locale-formatstring-sanitize
+```
+
+The ordinary fixture is part of the host Makefile's `test` target; the
+sanitizer target is optional. `PYTHON` and `CC` select the tools and
+`LOCALE_FORMATSTRING_ARGS` passes runner options such as `--build-dir`.
+
+The runner takes `thunk_locale_FormatString_m` with the template reader in
+front of it, the character-hook block it shares with `FormatDate()`, the
+`FormatDate()` thunk as a control, and the generated `FormatString()` thunk,
+all from the source, and dispatches the call as the bridge does: the manual
+table of locale.library first, then the generated one. The fixture's native
+`FormatString()` lays its stream out by position and reads it as
+`workbench/libs/locale/formatstring.c` does, written apart from the bridge's
+reader. The checks cover the program's hook, which never reaches native code
+and gets the characters afterwards; the locale handed on; no hook and no
+template; a text longer than the hook's buffer; the `FormatDate()` control; a
+template or a stream outside the program's memory; `%%`; a reordered template;
+the sizes of `%D`, `%lU`, `%ld`, `%lld`, `%id`, `%iu`, `%c`, `%lc`, `%llc`,
+`%U`, `%X`, `%s`, `%p` and `%P`; positions of different sizes; one position
+read twice; width, fill, side and a limit on a string; a string outside the
+program's memory and one without its NUL before the end of it; the templates
+the bridge does not convert (`%b`, `%B`, `%L`, a position 0 or above 32,
+explicit and implicit positions mixed, a gap, an unknown type, a `%` at the
+end, a length on `%s`, one position with two sizes); and that every native
+block is given back.
+
+The fixture prints `FAIL line <n>` for a failed check and a final
+`m68kemu locale FormatString: <checks> checks, <n> failed` line, with stdout
+unbuffered so that a thunk that crashes still shows how far it got. Its exit
+status is 1 when any check failed. On a tree without the manual thunk the
+generated one runs and hands the program's 68k hook to native code, and the
+fixture fails. No CPU, no native locale.library and no 68k program run.
+
 ## DeleteMsgPort shadow lifecycle
 
 Run from the repository root:

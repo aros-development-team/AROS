@@ -241,6 +241,30 @@ test-class-storage-sanitize:
 
 .PHONY: test-class-storage test-class-storage-sanitize
 
+# Font bridge (TextAttr/TTextAttr and TextFont names): ordinary fixture in test, sanitizer optional.
+FONT_BRIDGE_ARGS ?=
+test: test-font-bridge
+
+test-font-bridge:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_font_bridge.py" --cxx "$(CXX)" $(FONT_BRIDGE_ARGS)
+
+test-font-bridge-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_font_bridge.py" --cxx "$(CXX)" --sanitize $(FONT_BRIDGE_ARGS)
+
+.PHONY: test-font-bridge test-font-bridge-sanitize
+
+# locale.library FormatString() from 68k code: ordinary fixture in test, sanitizer optional.
+LOCALE_FORMATSTRING_ARGS ?=
+test: test-locale-formatstring
+
+test-locale-formatstring:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_locale_formatstring.py" --cc "$(CC)" $(LOCALE_FORMATSTRING_ARGS)
+
+test-locale-formatstring-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_locale_formatstring.py" --cc "$(CC)" --sanitize $(LOCALE_FORMATSTRING_ARGS)
+
+.PHONY: test-locale-formatstring test-locale-formatstring-sanitize
+
 # DeleteMsgPort shadow lifecycle: ordinary fixture in test, sanitizer optional.
 DELETEMSGPORT_SHADOW_ARGS ?=
 test: test-deletemsgport-shadow

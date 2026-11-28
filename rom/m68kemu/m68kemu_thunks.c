@@ -3380,9 +3380,24 @@ static IPTR thunk_dos_LoadSeg(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)m68k_bptr_out(ctx, LoadSeg((CONST_STRPTR)m68k_to_host(ctx, THUNK_D(1))));
 }
 
+/* -156: UnLoadSeg(D1=seglist). A segList the program got from LoadSeg() is a
+   native one and reaches it as a handle. Any other was loaded by m68kemu
+   into the program's memory: the segList of a 68k library, which its init
+   function gets in A0 and gives back from its Expunge, or the program's
+   own. Native dos would walk its hunks as a native segList and FreeMem()
+   parts of the program's memory, so it is left alone, with a line in the
+   log: the image stays in the program's memory, which is m68kemu's. */
 static IPTR thunk_dos_UnLoadSeg(struct M68KEmuContext *ctx, void *cpu)
 {
-    UnLoadSeg(m68k_bptr_in(ctx, THUNK_D(1)));
+    ULONG seg = THUNK_D(1);
+
+    if (seg && (seg < M68KEMU_HANDLE_BASE || seg >= M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4))
+    {
+        m68k_log(ctx, "%s: UnLoadSeg of a segList in the program's memory: left to m68kemu",
+                 ctx->program_name[0] ? ctx->program_name : "68k program");
+        return 0;
+    }
+    UnLoadSeg(m68k_bptr_in(ctx, seg));
     return 0;
 }
 
@@ -6785,15 +6800,95 @@ static IPTR thunk_gfx_LoadRGB32(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
-/* an m68k TextAttr: ta_Name(4) ta_YSize(2) ta_Style(1) ta_Flags(1) */
+extern ULONG m68k_font_name(struct M68KEmuContext *ctx, struct TextFont *tf);
+
+/* an m68k TextAttr: ta_Name(4) ta_YSize(2) ta_Style(1) ta_Flags(1).
+   Validates the full 8-byte span and a non-empty NUL-terminated ta_Name
+   inside containment, and strips FSF_TAGGED for plain struct TextAttr callers
+   so native font routines never read tta_Tags past a 16-byte stack TextAttr. */
 static BOOL textattr_in(struct M68KEmuContext *ctx, ULONG m68k_ta, struct TextAttr *ta)
 {
-    if (!m68k_ta || m68k_ta >= ctx->mem_size) return FALSE;
-    ta->ta_Name  = (STRPTR)m68k_to_host(ctx, m68k_read32(ctx, m68k_ta + M68K_TA_NAME));
+    ULONG name;
+    if (!m68k_in_mem(ctx, m68k_ta, 8)) return FALSE;
+    name = m68k_read32(ctx, m68k_ta + M68K_TA_NAME);
+    if (!name || name >= ctx->mem_size || !ctx->mem[name] ||
+        !memchr(ctx->mem + name, 0, ctx->mem_size - name))
+        return FALSE;
+    ta->ta_Name  = (STRPTR)(ctx->mem + name);
     ta->ta_YSize = m68k_read16(ctx, m68k_ta + M68K_TA_YSIZE);
-    ta->ta_Style = ctx->mem[m68k_ta + M68K_TA_STYLE];
+    ta->ta_Style = ctx->mem[m68k_ta + M68K_TA_STYLE] & (UBYTE)~FSF_TAGGED;
     ta->ta_Flags = ctx->mem[m68k_ta + M68K_TA_FLAGS];
-    return ta->ta_Name != NULL;
+    return TRUE;
+}
+
+/* an m68k TextAttr or TTextAttr (+8 tta_Tags when FSF_TAGGED is set).
+   Strictly accepts only TA_DeviceDPI (packed numeric (XDPI<<16)|YDPI) in
+   caller-owned tags[2] because unknown TAG_USER data may be guest pointers
+   (e.g. OT_Indirect tags). Handles TAG_IGNORE/TAG_SKIP/TAG_MORE/TAG_DONE,
+   rejects malformed, OOB, cyclic, or unsupported tag lists, and strips
+   FSF_TAGGED when an 8-byte TextAttr inherited it without a valid tag list. */
+static BOOL ttextattr_in(struct M68KEmuContext *ctx, ULONG m68k_ta,
+                         struct TTextAttr *tta, struct TagItem tags[2])
+{
+    memset(tta, 0, sizeof(*tta));
+    if (!textattr_in(ctx, m68k_ta, (struct TextAttr *)tta))
+        return FALSE;
+    if ((ctx->mem[m68k_ta + M68K_TA_STYLE] & FSF_TAGGED) && m68k_in_mem(ctx, m68k_ta, 12))
+    {
+        ULONG p = m68k_read32(ctx, m68k_ta + 8);
+        if (p && m68k_in_mem(ctx, p, 8) && tags)
+        {
+            int guard = 0;
+            BOOL valid = FALSE, has_dpi = FALSE;
+            ULONG dpi = 0;
+            while (guard++ < 256)
+            {
+                ULONG tag, val;
+                if (!m68k_in_mem(ctx, p, 8))
+                    break;
+                tag = m68k_read32(ctx, p);
+                val = m68k_read32(ctx, p + 4);
+                if (tag == TAG_DONE) { valid = TRUE; break; }
+                if (tag == TAG_IGNORE)
+                {
+                    if (8 > ctx->mem_size - p) break;
+                    p += 8;
+                    continue;
+                }
+                if (tag == TAG_MORE)
+                {
+                    if (!val) { valid = TRUE; break; }
+                    p = val;
+                    continue;
+                }
+                if (tag == TAG_SKIP)
+                {
+                    if (val > 0x100000UL || 8 * (val + 1) > ctx->mem_size - p) break;
+                    p += 8 * (val + 1);
+                    continue;
+                }
+                if (tag != TA_DeviceDPI)
+                    break;
+                if (!has_dpi)
+                {
+                    dpi = val;
+                    has_dpi = TRUE;
+                }
+                if (8 > ctx->mem_size - p) break;
+                p += 8;
+            }
+            if (valid && has_dpi)
+            {
+                tags[0].ti_Tag = TA_DeviceDPI;
+                tags[0].ti_Data = (IPTR)dpi;
+                tags[1].ti_Tag = TAG_DONE;
+                tags[1].ti_Data = 0;
+                tta->tta_Style |= FSF_TAGGED;
+                tta->tta_Tags = tags;
+            }
+        }
+    }
+    return TRUE;
 }
 
 /* struct TextExtent in 68k order: te_Width, te_Height, te_Extent MinX/MinY/MaxX/MaxY */
@@ -6857,27 +6952,11 @@ static IPTR thunk_gfx_AskFont(struct M68KEmuContext *ctx, void *cpu)
 {
     struct RastPort *rp = resolve_rp(ctx, THUNK_A(1));
     struct TextFont *tf = rp && rp->Font ? rp->Font : GfxBase->DefaultFont;
-    ULONG ta = THUNK_A(0), name = 0;
-    int i, free_slot = -1;
+    ULONG ta = THUNK_A(0);
 
     if (!tf || !m68k_in_mem(ctx, ta, 8))
         return 0;
-    for (i = 0; i < 16; i++)
-    {
-        if (ctx->fontnames[i].font == tf) { name = ctx->fontnames[i].name; break; }
-        if (!ctx->fontnames[i].font && free_slot < 0) free_slot = i;
-    }
-    if (!name && tf->tf_Message.mn_Node.ln_Name && free_slot >= 0)
-    {
-        ULONG len = strlen(tf->tf_Message.mn_Node.ln_Name);
-        if ((name = M68KEmu_HeapAlloc(ctx, len + 1, 0)))
-        {
-            memcpy(ctx->mem + name, tf->tf_Message.mn_Node.ln_Name, len + 1);
-            ctx->fontnames[free_slot].font = tf;
-            ctx->fontnames[free_slot].name = name;
-        }
-    }
-    m68k_write32(ctx, ta, name);
+    m68k_write32(ctx, ta, m68k_font_name(ctx, tf));
     m68k_write16(ctx, ta + 4, tf->tf_YSize);
     ctx->mem[ta + 6] = tf->tf_Style;
     ctx->mem[ta + 7] = tf->tf_Flags;
@@ -6887,22 +6966,34 @@ static IPTR thunk_gfx_AskFont(struct M68KEmuContext *ctx, void *cpu)
 /* graphics -72: OpenFont(A0=textAttr) -> D0=font */
 static IPTR thunk_gfx_OpenFont(struct M68KEmuContext *ctx, void *cpu)
 {
-    struct TextAttr ta;
+    struct TTextAttr tta;
+    struct TagItem tags[2];
     struct TextFont *font;
-    if (!textattr_in(ctx, THUNK_A(0), &ta)) return 0;
-    font = OpenFont(&ta);
+    ULONG mfont;
+    if (!ttextattr_in(ctx, THUNK_A(0), &tta, tags)) return 0;
+    font = OpenFont((struct TextAttr *)&tta);
+    if (!font) return 0;
     /* programs read tf_YSize, tf_Baseline... from the font */
-    return font ? (IPTR)shadow_create_by_name(ctx, "TextFont", font) : 0;
+    mfont = shadow_create_by_name(ctx, "TextFont", font);
+    if (!mfont)
+        CloseFont(font);
+    return (IPTR)mfont;
 }
 
 /* diskfont -30: OpenDiskFont(A0=textAttr) -> D0=font */
 static IPTR thunk_diskfont_OpenDiskFont_m(struct M68KEmuContext *ctx, void *cpu)
 {
-    struct TextAttr ta;
+    struct TTextAttr tta;
+    struct TagItem tags[2];
     struct TextFont *font;
-    if (!textattr_in(ctx, THUNK_A(0), &ta)) return 0;
-    font = OpenDiskFont(&ta);
-    return font ? (IPTR)shadow_create_by_name(ctx, "TextFont", font) : 0;
+    ULONG mfont;
+    if (!ttextattr_in(ctx, THUNK_A(0), &tta, tags)) return 0;
+    font = OpenDiskFont((struct TextAttr *)&tta);
+    if (!font) return 0;
+    mfont = shadow_create_by_name(ctx, "TextFont", font);
+    if (!mfont)
+        CloseFont(font);
+    return (IPTR)mfont;
 }
 
 /* ── character hooks: native code formats, the program's hook gets the
@@ -7024,6 +7115,192 @@ static IPTR thunk_locale_FormatDate_m(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+/* One argument position of a locale FormatString() template: its size in the
+   program's data stream, its size in the native one, and its kind. */
+#define FS_MAXPOS 32
+#define FS_UNSIGNED 0
+#define FS_SIGNED   1
+#define FS_STRING   2
+#define FS_POINTER  3
+struct fs_arg { UBYTE size68, sizen, kind; };
+
+/* Read a template as locale.library reads it, InternalFormatString() for the
+   grammar and GetDataStreamFromFormat() for the native stream:
+   %[n$][-][0][width][.limit][i|l|ll]type. A position takes 2 bytes in the
+   program's stream (a WORD), 4 with l, 8 with ll, 4 with i (its IPTR) and 4
+   for s, p and P; natively 2, 4, 8, an IPTR and an IPTR. Fills args[] by
+   position and returns the highest position, 0 when the template takes
+   none, or -1 for a template this bridge does not convert: %b (a BSTR), %L
+   (its native stream and its read size disagree), a length on s, p or P, a
+   type locale does not know or a % at the end, a position 0 or above FS_MAXPOS,
+   explicit positions mixed with implicit ones, a position used with two sizes, a gap between positions,
+   or more than FS_MAXPOS. */
+static int fs_template(const char *t, struct fs_arg *args)
+{
+    BOOL counted = FALSE, numbered = FALSE, seen[FS_MAXPOS + 1] = { FALSE };
+    int max = 0, next = 0;
+
+    for (; *t; t++)
+    {
+        struct fs_arg a;
+        const char *d;
+        int pos = 0, n = 0, len = 0;
+
+        if (*t != '%')
+            continue;
+        if (t[1] == '%')
+        {
+            t++;
+            continue;
+        }
+        t++;
+        for (d = t; *d >= '0' && *d <= '9'; d++)
+            if (n <= FS_MAXPOS)
+                n = n * 10 + (*d - '0');
+        if (d != t && *d == '$')
+        {
+            if (n < 1 || n > FS_MAXPOS)
+                return -1;              /* %0$: locale would read in front of its index stream */
+            pos = n;
+            t = d + 1;
+        }
+        if (*t == '-')
+            t++;
+        while (*t >= '0' && *t <= '9')
+            t++;                        /* fill and width */
+        if (*t == '.')
+            for (t++; *t >= '0' && *t <= '9'; t++)
+                ;
+        if (*t == 'i')
+        {
+            len = 'i';
+            t++;
+        }
+        else if (*t == 'l')
+        {
+            len = 4;
+            if (*++t == 'l')
+            {
+                len = 8;
+                t++;
+            }
+        }
+        switch (*t)
+        {
+        case 'd': case 'D': case 'c': case 'u': case 'U': case 'x': case 'X':
+            a.kind = (*t == 'd' || *t == 'D') ? FS_SIGNED : FS_UNSIGNED;
+            a.size68 = len == 'i' ? 4 : len ? len : 2;
+            a.sizen = len == 'i' ? (int)sizeof(IPTR) : len ? len : 2;
+            break;
+        case 's': case 'p': case 'P':
+            if (len)
+                return -1;
+            a.kind = *t == 's' ? FS_STRING : FS_POINTER;
+            a.size68 = 4;
+            a.sizen = sizeof(IPTR);
+            break;
+        default:                        /* %b, %L, an unknown type, or the end of the template */
+            return -1;
+        }
+        if (pos)
+            numbered = TRUE;
+        else
+        {
+            counted = TRUE;
+            pos = ++next;
+        }
+        if ((numbered && counted) || pos < 1 || pos > FS_MAXPOS)
+            return -1;
+        if (seen[pos] && (args[pos].size68 != a.size68 || args[pos].sizen != a.sizen || args[pos].kind != a.kind))
+            return -1;
+        args[pos] = a;
+        seen[pos] = TRUE;
+        if (pos > max)
+            max = pos;
+    }
+    for (int p = 1; p <= max; p++)
+        if (!seen[p])
+            return -1;
+    return max;
+}
+
+/* locale -66: FormatString(A0=locale, A1=fmtTemplate, A2=dataStream, A3=putCharFunc) -> D0=next data.
+   The native call calls putCharFunc for every character, and the program's
+   hook is 68k code. As for FormatDate, the native call fills a buffer and
+   the program's hook gets the characters after the thunk. The arguments are
+   laid out by position, as locale does it, in the program's stream and in a
+   native one: integers widened as their size says, a string as the address of
+   the program's own text, NULL when it does not lie in the program's memory,
+   a pointer as the program's value. The result is the program's stream
+   behind its highest position. A template or a stream that does not lie in
+   the program's memory is not read, and a template fs_template() does not
+   convert is not formatted, with a line in the log. */
+static IPTR thunk_locale_FormatString_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct Locale *loc = (struct Locale *)m68k_to_host_or_shadow(ctx, THUNK_A(0));
+    ULONG mtmpl = THUNK_A(1), margs = THUNK_A(2), off68[FS_MAXPOS + 2], offn[FS_MAXPOS + 2], result;
+    const char *tmpl = (const char *)m68k_to_host(ctx, mtmpl);
+    struct fs_arg args[FS_MAXPOS + 1];
+    char buf[PCH_BUFLEN];
+    struct pch_collect c = { buf, 0 };
+    struct Hook h;
+    UBYTE *stream = NULL;
+    int max, p;
+
+    if (!tmpl || !memchr(tmpl, 0, ctx->mem_size - mtmpl))
+        return margs;               /* no template to read: nothing is taken from the stream either */
+    if ((max = fs_template(tmpl, args)) < 0)
+    {
+        m68k_log(ctx, "%s: FormatString template \"%.40s\" is not converted: not formatted",
+                 ctx->program_name[0] ? ctx->program_name : "68k program", tmpl);
+        return margs;
+    }
+    off68[1] = offn[1] = 0;
+    for (p = 1; p <= max; p++)
+    {
+        off68[p + 1] = off68[p] + args[p].size68;
+        offn[p + 1] = offn[p] + args[p].sizen;
+    }
+    result = margs + off68[max + 1];
+    if (!THUNK_A(3))
+        return result;              /* no hook: the characters have nowhere to go */
+    if (max)
+    {
+        if (!margs || !m68k_in_mem(ctx, margs, off68[max + 1]))
+            return result;          /* the arguments are not all in the program's memory */
+        if (!(stream = AllocMem(offn[max + 1], MEMF_ANY)))
+            return result;
+        for (p = 1; p <= max; p++)
+        {
+            const UBYTE *q = ctx->mem + margs + off68[p];
+            UQUAD v = 0;
+            UWORD w;
+            ULONG l;
+
+            for (int i = 0; i < args[p].size68; i++)
+                v = v << 8 | q[i];
+            if (args[p].kind == FS_SIGNED && args[p].size68 < 8 && (v >> (args[p].size68 * 8 - 1)) & 1)
+                v |= ~(UQUAD)0 << (args[p].size68 * 8);
+            if (args[p].kind == FS_STRING)
+                v = (v && v < ctx->mem_size && memchr(ctx->mem + v, 0, ctx->mem_size - v)) ? (IPTR)(ctx->mem + v) : 0;
+            switch (args[p].sizen)
+            {
+            case 2: w = (UWORD)v; memcpy(stream + offn[p], &w, 2); break;
+            case 4: l = (ULONG)v; memcpy(stream + offn[p], &l, 4); break;
+            default: memcpy(stream + offn[p], &v, 8); break;
+            }
+        }
+    }
+    memset(&h, 0, sizeof(h));
+    h.h_Entry = (HOOKFUNC)pch_collect_func;
+    h.h_Data  = &c;
+    FormatString(loc, tmpl, (RAWARG)stream, &h);
+    if (stream)
+        FreeMem(stream, offn[max + 1]);
+    pch_emit(ctx, THUNK_A(3), THUNK_A(0), &c, result);
+    return result;
+}
+
 /* a native string the program reads: inside its memory as is, otherwise a
    copy in its memory, made again if the native text has changed */
 static ULONG native_str_out(struct M68KEmuContext *ctx, CONST_STRPTR s)
@@ -7068,10 +7345,11 @@ static IPTR thunk_locale_GetLocaleStr_m(struct M68KEmuContext *ctx, void *cpu)
 
 const struct M68KThunkEntry m68kemu_thunks_locale_manual[] = {
     { 60, thunk_locale_FormatDate_m },
+    { 66, thunk_locale_FormatString_m },
     { 72, thunk_locale_GetCatalogStr_m },
     { 78, thunk_locale_GetLocaleStr_m },
 };
-const ULONG m68kemu_thunks_locale_manual_count = 3;
+const ULONG m68kemu_thunks_locale_manual_count = 4;
 
 const struct M68KThunkEntry m68kemu_thunks_diskfont_manual[] = {
     { 30, thunk_diskfont_OpenDiskFont_m },

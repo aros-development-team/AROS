@@ -215,7 +215,7 @@ struct M68KEmuContext
     UWORD   num_m68kclasses;
     struct { APTR native; ULONG m68k; } tagorigin[8];   /* native copies of the program's tag lists in use */
     UWORD   num_tagorigin;
-    struct { APTR font; ULONG name; } fontnames[16];   /* 68k copies of font names */
+    ULONG   fontnames[16];         /* 68k copies of font names, found by their content */
     struct { ULONG m68k; struct DiskObject *native; ULONG size; ULONG img[2], imgsize[2], pal[2], palsize[2]; } icons[64];   /* DiskObjects in 68k layout */
     ULONG   num_icons;
     BOOL    trace_end;          /* M68KEMU_TRACE=end: the last library calls, printed when the program ends */

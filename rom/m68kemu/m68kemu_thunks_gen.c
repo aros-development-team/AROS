@@ -3105,8 +3105,7 @@ static IPTR thunk_graphics_InitVPort(struct M68KEmuContext *ctx, void *cpu)
 static IPTR thunk_graphics_MrgCop(struct M68KEmuContext *ctx, void *cpu)
 {
     APTR arg_view = THUNK_PTR(1);
-    MrgCop(arg_view);
-    return 0;
+    return (IPTR)MrgCop(arg_view);
 }
 
 /* -216: MakeVPort(view=a0, viewport=a1) */
@@ -3114,8 +3113,7 @@ static IPTR thunk_graphics_MakeVPort(struct M68KEmuContext *ctx, void *cpu)
 {
     APTR arg_view = THUNK_PTR(0);
     struct ViewPort *arg_viewport = (struct ViewPort *)m68k_to_host_or_shadow(ctx, THUNK_A(1));
-    MakeVPort(arg_view, arg_viewport);
-    return 0;
+    return (IPTR)MakeVPort(arg_view, arg_viewport);
 }
 
 /* -222: LoadView(view=a1) */
@@ -3864,8 +3862,7 @@ static IPTR thunk_graphics_WritePixelLine8(struct M68KEmuContext *ctx, void *cpu
     ULONG arg_width = THUNK_D(2);
     CONST_STRPTR arg_array = (CONST_STRPTR)m68k_to_host(ctx, THUNK_A(2));
     struct RastPort *arg_tempRP = resolve_rp(ctx, THUNK_A(1));
-    WritePixelLine8(arg_rp, arg_xstart, arg_ystart, arg_width, arg_array, arg_tempRP);
-    return 0;
+    return (IPTR)WritePixelLine8(arg_rp, arg_xstart, arg_ystart, arg_width, arg_array, arg_tempRP);
 }
 
 /* -780: ReadPixelArray8(rp=a0, xstart=d0, ystart=d1, xstop=d2, ystop=d3, array=a2, temprp=a1) */
@@ -3891,8 +3888,7 @@ static IPTR thunk_graphics_WritePixelArray8(struct M68KEmuContext *ctx, void *cp
     ULONG arg_ystop = THUNK_D(3);
     CONST_STRPTR arg_array = (CONST_STRPTR)m68k_to_host(ctx, THUNK_A(2));
     struct RastPort *arg_temprp = resolve_rp(ctx, THUNK_A(1));
-    WritePixelArray8(arg_rp, arg_xstart, arg_ystart, arg_xstop, arg_ystop, arg_array, arg_temprp);
-    return 0;
+    return (IPTR)WritePixelArray8(arg_rp, arg_xstart, arg_ystart, arg_xstop, arg_ystop, arg_array, arg_temprp);
 }
 
 /* -792: GetVPModeID(vp=a0) */
@@ -4142,8 +4138,7 @@ static IPTR thunk_graphics_SetWriteMask(struct M68KEmuContext *ctx, void *cpu)
 {
     struct RastPort *arg_rp = resolve_rp(ctx, THUNK_A(0));
     ULONG arg_mask = THUNK_D(0);
-    SetWriteMask(arg_rp, arg_mask);
-    return 0;
+    return (IPTR)SetWriteMask(arg_rp, arg_mask);
 }
 
 /* -990: SetMaxPen(rp=a0, maxpen=d0) */
@@ -5498,8 +5493,7 @@ static IPTR thunk_intuition_ActivateGadget(struct M68KEmuContext *ctx, void *cpu
     struct Gadget *arg_gadget = (struct Gadget *)m68k_to_host_or_shadow(ctx, THUNK_A(0));
     struct Window *arg_window = (struct Window *)m68k_to_host_or_shadow(ctx, THUNK_A(1));
     struct Requester *arg_requester = (struct Requester *)m68k_to_host_or_shadow(ctx, THUNK_A(2));
-    ActivateGadget(arg_gadget, arg_window, arg_requester);
-    return 0;
+    return (IPTR)ActivateGadget(arg_gadget, arg_window, arg_requester);
 }
 
 /* -468: NewModifyProp(gadget=a0, window=a1, requester=a2, flags=d0, horizPot=d1, vertPot=d2, horizBody=d3, vertBody=d4, numGad=d5) */
@@ -6263,8 +6257,7 @@ static IPTR thunk_layers_DeleteLayer(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG arg_dummy = THUNK_A(0);
     struct Layer *arg_l = (struct Layer *)m68k_to_host_or_shadow(ctx, THUNK_A(1));
-    DeleteLayer(arg_dummy, arg_l);
-    return 0;
+    return (IPTR)DeleteLayer(arg_dummy, arg_l);
 }
 
 /* -96: LockLayer(dummy=a0, layer=a1) */
@@ -6378,8 +6371,9 @@ static IPTR thunk_layers_InstallClipRegion(struct M68KEmuContext *ctx, void *cpu
 {
     struct Layer *arg_l = (struct Layer *)m68k_to_host_or_shadow(ctx, THUNK_A(0));
     struct Region *arg_region = (struct Region *)m68k_to_host_or_shadow(ctx, THUNK_A(1));
-    InstallClipRegion(arg_l, arg_region);
-    return 0;
+    void *_ret = (void *)InstallClipRegion(arg_l, arg_region);
+    if (!_ret) return 0;
+    return shadow_create_by_name(ctx, "Region", _ret);
 }
 
 /* -180: MoveSizeLayer(l=a0, dx=d0, dy=d1, dw=d2, dh=d3) */
