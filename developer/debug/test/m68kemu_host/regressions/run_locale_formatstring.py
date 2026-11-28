@@ -18,12 +18,9 @@ from pathlib import Path
 
 
 def extract_function(source, signature, filename, required=True):
-    """
-    Return the definition that starts with `signature` at the start of a line, up to its closing brace.
-
-    A prototype is skipped. Braces are counted plainly: none of the extracted
-    functions has a brace in a string, a character constant or a comment.
-    """
+    """Return the definition that starts with `signature` at a line start, up to its closing brace."""
+    # A prototype is skipped. Braces are counted plainly: none of the extracted
+    # functions has a brace in a string, a character constant or a comment.
     for m in re.finditer(r'^' + re.escape(signature), source, re.M):
         brace, semi = source.find('{', m.end()), source.find(';', m.end())
         if brace < 0 or 0 <= semi < brace:

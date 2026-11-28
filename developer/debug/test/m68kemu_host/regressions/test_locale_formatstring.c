@@ -217,6 +217,8 @@ static IPTR call_lvo(struct M68KEmuContext *ctx, struct FakeCpu *cpu, ULONG lvo)
 }
 static void put32(ULONG a, ULONG v) { g_mem[a] = v >> 24; g_mem[a + 1] = (UBYTE)(v >> 16); g_mem[a + 2] = (UBYTE)(v >> 8); g_mem[a + 3] = (UBYTE)v; }
 static void put16(ULONG a, UWORD v) { g_mem[a] = v >> 8; g_mem[a + 1] = (UBYTE)v; }
+/* the address of the routine that gives the program's hook its characters, as the last call left it */
+static ULONG stub_of(const struct M68KEmuContext *ctx) { return ctx->pch_stub; }
 static void reset(struct FakeCpu *cpu) { memset(cpu, 0, sizeof(*cpu)); memset(&g_ts, 0, sizeof(g_ts)); g_fs_locale = (const struct Locale *)-1; }
 
 #define T_ARGS  0x1000   /* "N=%ld S=%s W=%d" */
@@ -297,7 +299,7 @@ int main(void)
     /* 1: the program's hook never reaches native code; the characters wait for it in the stub, the result is the 68k stream end */
     reset(&cpu); cpu.a[1] = T_ARGS; cpu.a[2] = D_ARGS; cpu.a[3] = HOOK;
     ret = (ULONG)call_lvo(ctx, &cpu, 66);
-    s = cx.pch_stub;
+    s = stub_of(ctx);
     CHECK(g_guest_hook_seen == 0);
     CHECK(g_null_hook_seen == 0);
     CHECK(g_fs_calls == 1);
@@ -318,7 +320,7 @@ int main(void)
     /* 2: a locale the program got from OpenLocale: native code gets the native one, the hook gets the program's value back */
     reset(&cpu); cpu.a[0] = HANDLE_BASE + 1; cpu.a[1] = T_ARGS; cpu.a[2] = D_ARGS; cpu.a[3] = HOOK;
     ret = (ULONG)call_lvo(ctx, &cpu, 66);
-    s = cx.pch_stub;
+    s = stub_of(ctx);
     CHECK(ret == D_ARGS + 10);
     CHECK(g_fs_locale == &g_locale_x);
     CHECK(m68k_read32(ctx, s + PCH_DATA + 4) == HANDLE_BASE + 1);
@@ -353,7 +355,7 @@ int main(void)
     /* 6: more text than the stub's buffer: cut at its size, closed by a NUL, nothing written past it */
     reset(&cpu); cpu.a[1] = T_LONG; cpu.a[2] = D_LONG; cpu.a[3] = HOOK;
     ret = (ULONG)call_lvo(ctx, &cpu, 66);
-    s = cx.pch_stub;
+    s = stub_of(ctx);
     CHECK(ret == D_LONG + 4);
     CHECK(g_ts.tail_pc == s && s != 0);
     for (i = 0; i < PCH_BUFLEN - 1 && g_mem[s + PCH_BUF + i] == 'x'; i++) ;
@@ -365,7 +367,7 @@ int main(void)
     /* 7: a template without arguments needs no stream */
     reset(&cpu); cpu.a[1] = T_PLAIN; cpu.a[2] = D_ARGS; cpu.a[3] = HOOK; calls = g_fs_calls;
     ret = (ULONG)call_lvo(ctx, &cpu, 66);
-    s = cx.pch_stub;
+    s = stub_of(ctx);
     CHECK(g_fs_calls == calls + 1);
     CHECK(ret == D_ARGS);
     CHECK(strcmp((char *)g_mem + s + PCH_BUF, "plain") == 0);
@@ -373,7 +375,7 @@ int main(void)
 
     /* 8: control, FormatDate, which has had its manual thunk all along: same mechanism */
     reset(&cpu); cpu.a[1] = T_DATE; cpu.a[2] = D_DATE; cpu.a[3] = HOOK; i = g_guest_hook_seen;
-    ret = (ULONG)call_lvo(ctx, &cpu, 60);
+    (void)call_lvo(ctx, &cpu, 60);
     CHECK(cx.pch_stub == s);                                        /* the routine FormatString used */
     CHECK(g_fd_calls == 1);
     CHECK(g_guest_hook_seen == i);
@@ -392,7 +394,7 @@ int main(void)
     /* 11: a literal percent sign takes no argument: with no data stream the text is still formatted */
     reset(&cpu); cpu.a[1] = T_PCT; cpu.a[2] = 0; cpu.a[3] = HOOK; calls = g_fs_calls;
     ret = (ULONG)call_lvo(ctx, &cpu, 66);
-    s = cx.pch_stub;
+    s = stub_of(ctx);
     CHECK(g_fs_calls == calls + 1);
     CHECK(ret == 0);
     CHECK(strcmp((char *)g_mem + s + PCH_BUF, "100% done") == 0);
@@ -407,7 +409,7 @@ int main(void)
     /* and one that takes none is, with no stream */
     reset(&cpu); cpu.a[1] = T_PLAIN; cpu.a[2] = OUTSIDE; cpu.a[3] = HOOK; calls = g_fs_calls;
     ret = (ULONG)call_lvo(ctx, &cpu, 66);
-    s = cx.pch_stub;
+    s = stub_of(ctx);
     CHECK(g_fs_calls == calls + 1);
     CHECK(ret == OUTSIDE);
     CHECK(strcmp((char *)g_mem + s + PCH_BUF, "plain") == 0);
@@ -415,35 +417,35 @@ int main(void)
     /* 13: positions: a reordered template reads each argument by its position, and the result is behind the highest one */
     reset(&cpu); cpu.a[1] = T_POS; cpu.a[2] = D_POS; cpu.a[3] = HOOK;
     ret = (ULONG)call_lvo(ctx, &cpu, 66);
-    s = cx.pch_stub;
+    s = stub_of(ctx);
     CHECK(ret == D_POS + 8);
     CHECK(strcmp((char *)g_mem + s + PCH_BUF, "two: one") == 0);
 
     /* 14: sizes as locale has them: %D is a WORD, %lU a LONG, %s a 68k address, %ld a LONG */
     reset(&cpu); cpu.a[1] = T_SIZES; cpu.a[2] = D_SIZES; cpu.a[3] = HOOK;
     ret = (ULONG)call_lvo(ctx, &cpu, 66);
-    s = cx.pch_stub;
+    s = stub_of(ctx);
     CHECK(ret == D_SIZES + 14);
     CHECK(strcmp((char *)g_mem + s + PCH_BUF, "-5 70000 x|-1") == 0);
 
     /* 15: %i takes the program's IPTR, 4 bytes, widened with its sign; %p takes 4 bytes and prints the program's value */
     reset(&cpu); cpu.a[1] = T_IPTR; cpu.a[2] = D_IPTR; cpu.a[3] = HOOK;
     ret = (ULONG)call_lvo(ctx, &cpu, 66);
-    s = cx.pch_stub;
+    s = stub_of(ctx);
     CHECK(ret == D_IPTR + 8);
     CHECK(strcmp((char *)g_mem + s + PCH_BUF, "-3 12345") == 0);
 
     /* 16: positions with different sizes: the 68k offsets follow the positions, the result the highest one */
     reset(&cpu); cpu.a[1] = T_POSSZ; cpu.a[2] = D_POSSZ; cpu.a[3] = HOOK;
     ret = (ULONG)call_lvo(ctx, &cpu, 66);
-    s = cx.pch_stub;
+    s = stub_of(ctx);
     CHECK(ret == D_POSSZ + 6);
     CHECK(strcmp((char *)g_mem + s + PCH_BUF, "9 7") == 0);
 
     /* 17: width, fill and side do not change what is read */
     reset(&cpu); cpu.a[1] = T_WIDTH; cpu.a[2] = D_WIDTH; cpu.a[3] = HOOK;
     ret = (ULONG)call_lvo(ctx, &cpu, 66);
-    s = cx.pch_stub;
+    s = stub_of(ctx);
     CHECK(ret == D_WIDTH + 8);
     CHECK(strcmp((char *)g_mem + s + PCH_BUF, "[bc  ][00042]") == 0);
 
@@ -451,7 +453,7 @@ int main(void)
     put32(D_LONG + 8, OUTSIDE);
     reset(&cpu); cpu.a[1] = T_LONG; cpu.a[2] = D_LONG + 8; cpu.a[3] = HOOK;
     ret = (ULONG)call_lvo(ctx, &cpu, 66);
-    s = cx.pch_stub;
+    s = stub_of(ctx);
     CHECK(ret == D_LONG + 12);
     CHECK(g_mem[s + PCH_BUF] == 0);
 
@@ -472,21 +474,21 @@ int main(void)
     /* 20: the other lengths and types: %lld 8 bytes, %c in its three sizes, %U and %X as WORDs, %P as 4 bytes */
     reset(&cpu); cpu.a[1] = T_MORE; cpu.a[2] = D_MORE; cpu.a[3] = HOOK;
     ret = (ULONG)call_lvo(ctx, &cpu, 66);
-    s = cx.pch_stub;
+    s = stub_of(ctx);
     CHECK(ret == D_MORE + 30);
     CHECK(strcmp((char *)g_mem + s + PCH_BUF, "-2 A B C 65535 1234 98765") == 0);
 
     /* 21: %iu widens without the sign, %id with it */
     reset(&cpu); cpu.a[1] = T_IU; cpu.a[2] = D_IU; cpu.a[3] = HOOK;
     ret = (ULONG)call_lvo(ctx, &cpu, 66);
-    s = cx.pch_stub;
+    s = stub_of(ctx);
     CHECK(ret == D_IU + 8);
     CHECK(strcmp((char *)g_mem + s + PCH_BUF, "2147483649 -2147483647") == 0);
 
     /* 22: one position read twice, and a limit on a string */
     reset(&cpu); cpu.a[1] = T_REP; cpu.a[2] = D_REP; cpu.a[3] = HOOK;
     ret = (ULONG)call_lvo(ctx, &cpu, 66);
-    s = cx.pch_stub;
+    s = stub_of(ctx);
     CHECK(ret == D_REP + 6);
     CHECK(strcmp((char *)g_mem + s + PCH_BUF, "-9 -9 ab") == 0);
 
@@ -495,7 +497,7 @@ int main(void)
     put32(D_LONG + 16, (ULONG)sizeof(g_mem) - 8);
     reset(&cpu); cpu.a[1] = T_LONG; cpu.a[2] = D_LONG + 16; cpu.a[3] = HOOK;
     ret = (ULONG)call_lvo(ctx, &cpu, 66);
-    s = cx.pch_stub;
+    s = stub_of(ctx);
     CHECK(ret == D_LONG + 20);
     CHECK(g_mem[s + PCH_BUF] == 0);
 
