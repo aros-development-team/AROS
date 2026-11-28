@@ -1,7 +1,7 @@
 #   AROS metamakefile for zstd
 include $(SRCDIR)/config/aros.cfg
 
-ZSTDVERSION=1.5.7
+ZSTDVERSION=1.6.0
 ZSTDREPOSITORIES =  \
     cache:// \
     https://github.com/facebook/zstd/releases/download/v$(ZSTDVERSION)
