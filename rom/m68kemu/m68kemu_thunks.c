@@ -3163,9 +3163,24 @@ static IPTR thunk_dos_LoadSeg(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)m68k_bptr_out(ctx, LoadSeg((CONST_STRPTR)m68k_to_host(ctx, THUNK_D(1))));
 }
 
+/* -156: UnLoadSeg(D1=seglist). A segList the program got from LoadSeg() is a
+   native one and reaches it as a handle. Any other was loaded by m68kemu
+   into the program's memory: the segList of a 68k library, which its init
+   function gets in A0 and gives back from its Expunge, or the program's
+   own. Native dos would walk its hunks as a native segList and FreeMem()
+   parts of the program's memory, so it is left alone, with a line in the
+   log: the image stays in the program's memory, which is m68kemu's. */
 static IPTR thunk_dos_UnLoadSeg(struct M68KEmuContext *ctx, void *cpu)
 {
-    UnLoadSeg(m68k_bptr_in(ctx, THUNK_D(1)));
+    ULONG seg = THUNK_D(1);
+
+    if (seg && (seg < M68KEMU_HANDLE_BASE || seg >= M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4))
+    {
+        m68k_log(ctx, "%s: UnLoadSeg of a segList in the program's memory: left to m68kemu",
+                 ctx->program_name[0] ? ctx->program_name : "68k program");
+        return 0;
+    }
+    UnLoadSeg(m68k_bptr_in(ctx, seg));
     return 0;
 }
 
