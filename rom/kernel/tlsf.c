@@ -831,6 +831,8 @@ void * tlsf_malloc_aligned(struct MemHeaderExt *mhe, IPTR size, IPTR align, ULON
         }
     });
 
+    mhe->mhe_MemHeader.mh_Free = tlsf->free_size;
+
     if (((ULONG)(IPTR)mhe->mhe_MemHeader.mh_First) & MEMF_SEM_PROTECTED)
         ReleaseSemaphore((struct SignalSemaphore *)mhe->mhe_MemHeader.mh_Node.ln_Name);
 
@@ -884,6 +886,8 @@ void tlsf_freevec(struct MemHeaderExt * mhe, APTR ptr)
         /* Insert free block into the proper list */
         INSERT_FREE_BLOCK(mhe, tlsf, fb);
     }
+
+    mhe->mhe_MemHeader.mh_Free = tlsf->free_size;
 
     if (sem_protected)
         ReleaseSemaphore((struct SignalSemaphore *)mhe->mhe_MemHeader.mh_Node.ln_Name);
@@ -1007,6 +1011,8 @@ void * tlsf_realloc(struct MemHeaderExt *mhe, APTR ptr, IPTR new_size)
             }
         }
     }
+
+    mhe->mhe_MemHeader.mh_Free = tlsf->free_size;
 
     if (((ULONG)(IPTR)mhe->mhe_MemHeader.mh_First) & MEMF_SEM_PROTECTED)
         ReleaseSemaphore((struct SignalSemaphore *)mhe->mhe_MemHeader.mh_Node.ln_Name);
@@ -1145,6 +1151,7 @@ void * tlsf_allocabs(struct MemHeaderExt * mhe, IPTR size, void * ptr)
                     }
 
                     tlsf->free_size -= GET_SIZE(breg);
+                    mhe->mhe_MemHeader.mh_Free = tlsf->free_size;
 
                     if (((ULONG)(IPTR)mhe->mhe_MemHeader.mh_First) & MEMF_SEM_PROTECTED)
                         ReleaseSemaphore((struct SignalSemaphore *)mhe->mhe_MemHeader.mh_Node.ln_Name);
@@ -1253,9 +1260,11 @@ void tlsf_add_memory(struct MemHeaderExt *mhe, void *memory, IPTR size)
         }
 #endif
 
-        mhe->mhe_MemHeader.mh_Free += size;
-
-        /* Add the initialized memory */
+        /*
+         * Add the initialized memory. tlsf_freevec() counts it in
+         * tlsf->free_size and sets mh_Free from that, so mh_Free is not
+         * raised here as well.
+         */
         tlsf_freevec(mhe, b->mem);
     }
 }
