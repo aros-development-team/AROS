@@ -788,8 +788,11 @@ memory; `CallHookPkt` calls a 68k hook; `SDivMod32`, `UDivMod32`, `SMult64`,
 **locale.library**: `FormatDate` and `FormatString` use the character-hook
 mechanism (the native call collects the characters; a 68k stub run through
 `tail_pc` calls the program's hook once per character, NUL included);
-`FormatString` returns the program's data stream behind the arguments the
-template took; `GetCatalogStr`/`GetLocaleStr`
+`FormatString` reads its template with locale's own grammar (positions
+`%n$`, lengths `l`, `ll` and `i`), lays the arguments out by position in the
+program's stream and in a native one, returns the program's stream behind the
+highest position, and does not format a template with `%b`, `%L` or mixed or
+missing positions; `GetCatalogStr`/`GetLocaleStr`
 copy the native string into containment (`ctx->strcache[64]`).
 
 **icon.library** (`m68kemu_icon.c`): a native `DiskObject` is given to the

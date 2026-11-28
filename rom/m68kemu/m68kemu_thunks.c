@@ -6807,51 +6807,186 @@ static IPTR thunk_locale_FormatDate_m(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+/* One argument position of a locale FormatString() template: its size in the
+   program's data stream, its size in the native one, and its kind. */
+#define FS_MAXPOS 32
+#define FS_UNSIGNED 0
+#define FS_SIGNED   1
+#define FS_STRING   2
+#define FS_POINTER  3
+struct fs_arg { UBYTE size68, sizen, kind; };
+
+/* Read a template as locale.library reads it, InternalFormatString() for the
+   grammar and GetDataStreamFromFormat() for the native stream:
+   %[n$][-][0][width][.limit][i|l|ll]type. A position takes 2 bytes in the
+   program's stream (a WORD), 4 with l, 8 with ll, 4 with i (its IPTR) and 4
+   for s, p and P; natively 2, 4, 8, an IPTR and an IPTR. Fills args[] by
+   position and returns the highest position, 0 when the template takes
+   none, or -1 for a template this bridge does not convert: %b (a BSTR), %L
+   (its native stream and its read size disagree), a length on s, p or P, a
+   type locale does not know or a % at the end, explicit positions mixed with
+   implicit ones, a position used with two sizes, a gap between positions,
+   or more than FS_MAXPOS. */
+static int fs_template(const char *t, struct fs_arg *args)
+{
+    BOOL counted = FALSE, numbered = FALSE, seen[FS_MAXPOS + 1] = { FALSE };
+    int max = 0, next = 0;
+
+    for (; *t; t++)
+    {
+        struct fs_arg a;
+        const char *d;
+        int pos = 0, n = 0, len = 0;
+
+        if (*t != '%')
+            continue;
+        if (t[1] == '%')
+        {
+            t++;
+            continue;
+        }
+        t++;
+        for (d = t; *d >= '0' && *d <= '9'; d++)
+            if (n <= FS_MAXPOS)
+                n = n * 10 + (*d - '0');
+        if (d != t && *d == '$')
+        {
+            pos = n;
+            t = d + 1;
+        }
+        if (*t == '-')
+            t++;
+        while (*t >= '0' && *t <= '9')
+            t++;                        /* fill and width */
+        if (*t == '.')
+            for (t++; *t >= '0' && *t <= '9'; t++)
+                ;
+        if (*t == 'i')
+        {
+            len = 'i';
+            t++;
+        }
+        else if (*t == 'l')
+        {
+            len = 4;
+            if (*++t == 'l')
+            {
+                len = 8;
+                t++;
+            }
+        }
+        switch (*t)
+        {
+        case 'd': case 'D': case 'c': case 'u': case 'U': case 'x': case 'X':
+            a.kind = (*t == 'd' || *t == 'D') ? FS_SIGNED : FS_UNSIGNED;
+            a.size68 = len == 'i' ? 4 : len ? len : 2;
+            a.sizen = len == 'i' ? (int)sizeof(IPTR) : len ? len : 2;
+            break;
+        case 's': case 'p': case 'P':
+            if (len)
+                return -1;
+            a.kind = *t == 's' ? FS_STRING : FS_POINTER;
+            a.size68 = 4;
+            a.sizen = sizeof(IPTR);
+            break;
+        default:                        /* %b, %L, an unknown type, or the end of the template */
+            return -1;
+        }
+        if (pos)
+            numbered = TRUE;
+        else
+        {
+            counted = TRUE;
+            pos = ++next;
+        }
+        if ((numbered && counted) || pos < 1 || pos > FS_MAXPOS)
+            return -1;
+        if (seen[pos] && (args[pos].size68 != a.size68 || args[pos].sizen != a.sizen || args[pos].kind != a.kind))
+            return -1;
+        args[pos] = a;
+        seen[pos] = TRUE;
+        if (pos > max)
+            max = pos;
+    }
+    for (int p = 1; p <= max; p++)
+        if (!seen[p])
+            return -1;
+    return max;
+}
+
 /* locale -66: FormatString(A0=locale, A1=fmtTemplate, A2=dataStream, A3=putCharFunc) -> D0=next data.
    The native call calls putCharFunc for every character, and the program's
    hook is 68k code. As for FormatDate, the native call fills a buffer and
-   the program's hook gets the characters after the thunk. The result is the
-   program's own data stream behind the arguments the template took, counted
-   as translate_fmt_args() counts them for RawDoFmt(). A template or a data
-   stream that does not start inside the program's memory is not read. */
+   the program's hook gets the characters after the thunk. The arguments are
+   laid out by position, as locale does it, in the program's stream and in a
+   native one: integers widened as their size says, a string as the address of
+   the program's own text, NULL when it does not lie in the program's memory,
+   a pointer as the program's value. The result is the program's stream
+   behind its highest position. A template or a stream that does not lie in
+   the program's memory is not read, and a template fs_template() does not
+   convert is not formatted, with a line in the log. */
 static IPTR thunk_locale_FormatString_m(struct M68KEmuContext *ctx, void *cpu)
 {
     struct Locale *loc = (struct Locale *)m68k_to_host_or_shadow(ctx, THUNK_A(0));
-    ULONG mtmpl = THUNK_A(1), margs = THUNK_A(2), size = 0, used = 0, result;
-    CONST_STRPTR tmpl = (CONST_STRPTR)m68k_to_host(ctx, mtmpl);
+    ULONG mtmpl = THUNK_A(1), margs = THUNK_A(2), off68[FS_MAXPOS + 2], offn[FS_MAXPOS + 2], result;
+    const char *tmpl = (const char *)m68k_to_host(ctx, mtmpl);
+    struct fs_arg args[FS_MAXPOS + 1];
     char buf[PCH_BUFLEN];
     struct pch_collect c = { buf, 0 };
     struct Hook h;
-    APTR stream;
-    IPTR *counted;
-    const char *f;
-    BOOL takes = FALSE, readable = !margs || m68k_to_host(ctx, margs);
-    int n = 0;
+    UBYTE *stream = NULL;
+    int max, p;
 
-    if (!tmpl)
+    if (!tmpl || !memchr(tmpl, 0, ctx->mem_size - mtmpl))
         return margs;               /* no template to read: nothing is taken from the stream either */
-    if (readable && (counted = translate_fmt_args(ctx, (const char *)tmpl, margs, &n, &used)))
-        FreeMem(counted, n * sizeof(IPTR));
-    result = margs + used;
+    if ((max = fs_template(tmpl, args)) < 0)
+    {
+        m68k_log(ctx, "%s: FormatString template \"%.40s\" is not converted: not formatted",
+                 ctx->program_name[0] ? ctx->program_name : "68k program", tmpl);
+        return margs;
+    }
+    off68[1] = offn[1] = 0;
+    for (p = 1; p <= max; p++)
+    {
+        off68[p + 1] = off68[p] + args[p].size68;
+        offn[p + 1] = offn[p] + args[p].sizen;
+    }
+    result = margs + off68[max + 1];
     if (!THUNK_A(3))
         return result;              /* no hook: the characters have nowhere to go */
-    for (f = (const char *)tmpl; *f && !takes; f++)
-        if (*f == '%')
+    if (max)
+    {
+        if (!margs || !m68k_in_mem(ctx, margs, off68[max + 1]))
+            return result;          /* the arguments are not all in the program's memory */
+        if (!(stream = AllocMem(offn[max + 1], MEMF_ANY)))
+            return result;
+        for (p = 1; p <= max; p++)
         {
-            if (f[1] == '%')
-                f++;                /* a literal percent sign takes nothing */
-            else if (f[1])
-                takes = TRUE;
+            const UBYTE *q = ctx->mem + margs + off68[p];
+            UQUAD v = 0;
+            UWORD w;
+            ULONG l;
+
+            for (int i = 0; i < args[p].size68; i++)
+                v = v << 8 | q[i];
+            if (args[p].kind == FS_SIGNED && args[p].size68 < 8 && (v >> (args[p].size68 * 8 - 1)) & 1)
+                v |= ~(UQUAD)0 << (args[p].size68 * 8);
+            if (args[p].kind == FS_STRING)
+                v = (v && v < ctx->mem_size && memchr(ctx->mem + v, 0, ctx->mem_size - v)) ? (IPTR)(ctx->mem + v) : 0;
+            switch (args[p].sizen)
+            {
+            case 2: w = (UWORD)v; memcpy(stream + offn[p], &w, 2); break;
+            case 4: l = (ULONG)v; memcpy(stream + offn[p], &l, 4); break;
+            default: memcpy(stream + offn[p], &v, 8); break;
+            }
         }
-    stream = readable ? m68k_to_native_fmt_stream(ctx, (const char *)tmpl, margs, &size) : NULL;
-    if (takes && !stream)
-        return result;              /* the native call would read arguments that are not there */
+    }
     memset(&h, 0, sizeof(h));
     h.h_Entry = (HOOKFUNC)pch_collect_func;
     h.h_Data  = &c;
     FormatString(loc, tmpl, (RAWARG)stream, &h);
     if (stream)
-        FreeMem(stream, size);
+        FreeMem(stream, offn[max + 1]);
     pch_emit(ctx, THUNK_A(3), THUNK_A(0), &c, result);
     return result;
 }

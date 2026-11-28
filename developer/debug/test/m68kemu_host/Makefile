@@ -216,3 +216,15 @@ test-execbase-private-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_execbase_private.py" --cc "$(CC)" --sanitize $(EXECBASE_PRIVATE_ARGS)
 
 .PHONY: test-execbase-private test-execbase-private-sanitize
+
+# locale.library FormatString() from 68k code: ordinary fixture in test, sanitizer optional.
+LOCALE_FORMATSTRING_ARGS ?=
+test: test-locale-formatstring
+
+test-locale-formatstring:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_locale_formatstring.py" --cc "$(CC)" $(LOCALE_FORMATSTRING_ARGS)
+
+test-locale-formatstring-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_locale_formatstring.py" --cc "$(CC)" --sanitize $(LOCALE_FORMATSTRING_ARGS)
+
+.PHONY: test-locale-formatstring test-locale-formatstring-sanitize
