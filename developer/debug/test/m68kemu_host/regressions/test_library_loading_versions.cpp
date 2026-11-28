@@ -203,7 +203,6 @@ static void run_case(UBYTE resident, int data_version, int init_version,
     {
         CHECK(m68k_read32(&ctx, 0x210C) == (0x1000 - 4) >> 2,
               "autoinit initFunc gets A0 = image segList BPTR");
-#if HAVE_UNLOADSEG_CHECK
         /* the library gives that segList back, from its Expunge or a failed init */
         UnloadCpu regs = {};
         unsigned unloads = native_unloads, logged = logs;
@@ -211,7 +210,6 @@ static void run_case(UBYTE resident, int data_version, int init_version,
         thunk_dos_UnLoadSeg(&ctx, &regs);
         CHECK(native_unloads == unloads && logs == logged + 1,
               "UnLoadSeg of the segList in A0 does not reach native dos, and says so in the log");
-#endif
     }
     if (!init_fails)
     {
@@ -241,7 +239,6 @@ int main()
     run_case(1, -1, 0x8000, 0xFFFF);
     run_case(1, -1, 0xFFFF, 0x8000);
     run_case(2, -1, -1, 0x12340002u);
-#if HAVE_UNLOADSEG_CHECK
     {   /* a segList from LoadSeg() comes as a handle and goes to native dos; NULL does nothing */
         M68KEmuContext ctx;
         UnloadCpu regs = {};
@@ -254,6 +251,5 @@ int main()
         thunk_dos_UnLoadSeg(&ctx, &regs);
         CHECK(native_unloads == unloads + 2 && last_unload == BNULL && logs == logged, "UnLoadSeg(NULL) is passed on as before");
     }
-#endif
     std::printf("m68kemu loaded-library versions: %u checks, 0 failed\n", checks);
 }
