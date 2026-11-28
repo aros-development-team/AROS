@@ -116,19 +116,20 @@ static int bad_hook(const struct Hook *hook)
     return 0;
 }
 /* One conversion of a template, as locale reads it: its position, its native size, its type, width, fill and side. */
-struct nat_spec { int pos, size, width, left, len; char type, fill; };
+struct nat_spec { int pos, size, width, left, len, limit; char type, fill; };
 static const char *nat_parse(const char *f, struct nat_spec *sp, int *counter)
 {
     int n = 0;
     const char *d;
     memset(sp, 0, sizeof(*sp));
     sp->fill = ' ';
+    sp->limit = -1;
     for (d = f; *d >= '0' && *d <= '9'; d++) n = n * 10 + (*d - '0');
     if (d != f && *d == '$') { sp->pos = n; f = d + 1; } else sp->pos = ++*counter;
     if (*f == '-') { sp->left = 1; f++; }
     if (*f == '0') { sp->fill = '0'; f++; }
     while (*f >= '0' && *f <= '9') sp->width = sp->width * 10 + (*f++ - '0');
-    if (*f == '.') for (f++; *f >= '0' && *f <= '9'; f++) ;
+    if (*f == '.') for (f++, sp->limit = 0; *f >= '0' && *f <= '9'; f++) sp->limit = sp->limit * 10 + (*f - '0');
     if (*f == 'i') { sp->len = 'i'; f++; }
     else if (*f == 'l') { sp->len = 4; if (*++f == 'l') { sp->len = 8; f++; } }
     sp->type = *f;
@@ -182,6 +183,7 @@ static APTR FormatString(const struct Locale *loc, CONST_STRPTR tmpl, RAWARG str
             }
         }
         n = (int)strlen(out);
+        if (sp.type == 's' && sp.limit >= 0 && n > sp.limit) n = sp.limit;
         if (!sp.left) for (i = n; i < sp.width; i++) put_char(hook, loc, (UBYTE)sp.fill);
         for (i = 0; i < n; i++) put_char(hook, loc, (UBYTE)out[i]);
         if (sp.left) for (i = n; i < sp.width; i++) put_char(hook, loc, (UBYTE)sp.fill);
@@ -228,6 +230,12 @@ static void reset(struct FakeCpu *cpu) { memset(cpu, 0, sizeof(*cpu)); memset(&g
 #define T_POSSZ 0x1680   /* "%2$ld %1$d" */
 #define T_WIDTH 0x16C0   /* "[%-4s][%05ld]" */
 #define T_BAD   0x1700   /* refused templates, one after the other */
+#define T_MORE  0x1740   /* "%lld %c %lc %llc %U %X %P" */
+#define T_IU    0x1780   /* "%iu %id" */
+#define T_REP   0x17C0   /* "%1$d %1$d %2$.2s" */
+#define D_MORE  0x2440   /* QUAD -2, WORD 'A', LONG 'B', QUAD 'C', WORD 65535, WORD 0x1234, LONG 0x00098765 */
+#define D_IU    0x2480   /* LONG 0x80000001 twice */
+#define D_REP   0x24C0   /* WORD -9, pointer to "abc" */
 #define D_POS   0x2300   /* pointers to "one" and "two" */
 #define D_SIZES 0x2340   /* WORD -5, LONG 70000, pointer to "x", LONG -1 */
 #define D_IPTR  0x2380   /* LONG -3, LONG 0x00012345 */
@@ -272,6 +280,13 @@ int main(void)
     put32(D_IPTR, (ULONG)-3); put32(D_IPTR + 4, 0x00012345);
     put16(D_POSSZ, 7); put32(D_POSSZ + 2, 9);
     put32(D_WIDTH, S_ABC + 1); put32(D_WIDTH + 4, 42);
+    strcpy((char *)g_mem + T_MORE, "%lld %c %lc %llc %U %X %P");
+    strcpy((char *)g_mem + T_IU, "%iu %id");
+    strcpy((char *)g_mem + T_REP, "%1$d %1$d %2$.2s");
+    put32(D_MORE, 0xFFFFFFFF); put32(D_MORE + 4, 0xFFFFFFFE); put16(D_MORE + 8, 'A'); put32(D_MORE + 10, 'B');
+    put32(D_MORE + 14, 0); put32(D_MORE + 18, 'C'); put16(D_MORE + 22, 65535); put16(D_MORE + 24, 0x1234); put32(D_MORE + 26, 0x00098765);
+    put32(D_IU, 0x80000001); put32(D_IU + 4, 0x80000001);
+    put16(D_REP, (UWORD)-9); put32(D_REP + 2, S_ABC);
     put32(D_ARGS, 123456); put32(D_ARGS + 4, S_ABC); put16(D_ARGS + 8, 7);
     put32(D_LONG, S_BIG);
     memset(g_mem + S_BIG, 'x', 5000);
@@ -440,7 +455,8 @@ int main(void)
 
     /* 19: templates the bridge does not convert: not formatted, a line in the log, the stream as it came */
     {
-        static const char *const bad[] = { "%b", "%Ld", "%2$s %s", "%1$s %3$s", "%h", "100%", "%ls", "%1$s %1$ld" };
+        static const char *const bad[] = { "%b", "%B", "%Ld", "%2$s %s", "%1$s %3$s", "%h", "100%", "%ls", "%1$s %1$ld",
+                                           "%0$s", "%00$d", "%0$s %s", "%33$d" };
         for (i = 0; i < (int)(sizeof(bad) / sizeof(bad[0])); i++)
         {
             int logs = g_logs;
@@ -450,6 +466,36 @@ int main(void)
             CHECK(g_fs_calls == calls && ret == D_POS && g_ts.tail_pc == 0 && g_logs == logs + 1);
         }
     }
+
+    /* 20: the other lengths and types: %lld 8 bytes, %c in its three sizes, %U and %X as WORDs, %P as 4 bytes */
+    reset(&cpu); cpu.a[1] = T_MORE; cpu.a[2] = D_MORE; cpu.a[3] = HOOK;
+    ret = (ULONG)call_lvo(ctx, &cpu, 66);
+    s = cx.pch_stub;
+    CHECK(ret == D_MORE + 30);
+    CHECK(strcmp((char *)g_mem + s + PCH_BUF, "-2 A B C 65535 1234 98765") == 0);
+
+    /* 21: %iu widens without the sign, %id with it */
+    reset(&cpu); cpu.a[1] = T_IU; cpu.a[2] = D_IU; cpu.a[3] = HOOK;
+    ret = (ULONG)call_lvo(ctx, &cpu, 66);
+    s = cx.pch_stub;
+    CHECK(ret == D_IU + 8);
+    CHECK(strcmp((char *)g_mem + s + PCH_BUF, "2147483649 -2147483647") == 0);
+
+    /* 22: one position read twice, and a limit on a string */
+    reset(&cpu); cpu.a[1] = T_REP; cpu.a[2] = D_REP; cpu.a[3] = HOOK;
+    ret = (ULONG)call_lvo(ctx, &cpu, 66);
+    s = cx.pch_stub;
+    CHECK(ret == D_REP + 6);
+    CHECK(strcmp((char *)g_mem + s + PCH_BUF, "-9 -9 ab") == 0);
+
+    /* 23: a string that runs to the end of the program's memory without its NUL is passed as NULL */
+    memset(g_mem + sizeof(g_mem) - 8, 'z', 8);
+    put32(D_LONG + 16, (ULONG)sizeof(g_mem) - 8);
+    reset(&cpu); cpu.a[1] = T_LONG; cpu.a[2] = D_LONG + 16; cpu.a[3] = HOOK;
+    ret = (ULONG)call_lvo(ctx, &cpu, 66);
+    s = cx.pch_stub;
+    CHECK(ret == D_LONG + 20);
+    CHECK(g_mem[s + PCH_BUF] == 0);
 
     /* 9: every native block was given back with its own size */
     CHECK(g_alloc_bytes == 0);

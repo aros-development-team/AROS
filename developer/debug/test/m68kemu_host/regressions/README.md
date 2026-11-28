@@ -1113,11 +1113,14 @@ reader. The checks cover the program's hook, which never reaches native code
 and gets the characters afterwards; the locale handed on; no hook and no
 template; a text longer than the hook's buffer; the `FormatDate()` control; a
 template or a stream outside the program's memory; `%%`; a reordered template;
-the sizes of `%D`, `%lU`, `%ld`, `%id`, `%s` and `%p`; positions of different
-sizes; width, fill and side; a string outside the program's memory; the
-templates the bridge does not convert (`%b`, `%L`, explicit and implicit
-positions mixed, a gap, an unknown type, a `%` at the end, a length on `%s`,
-one position with two sizes); and that every native block is given back.
+the sizes of `%D`, `%lU`, `%ld`, `%lld`, `%id`, `%iu`, `%c`, `%lc`, `%llc`,
+`%U`, `%X`, `%s`, `%p` and `%P`; positions of different sizes; one position
+read twice; width, fill, side and a limit on a string; a string outside the
+program's memory and one without its NUL before the end of it; the templates
+the bridge does not convert (`%b`, `%B`, `%L`, a position 0 or above 32,
+explicit and implicit positions mixed, a gap, an unknown type, a `%` at the
+end, a length on `%s`, one position with two sizes); and that every native
+block is given back.
 
 The fixture prints `FAIL line <n>` for a failed check and a final
 `m68kemu locale FormatString: <checks> checks, <n> failed` line, with stdout

@@ -7041,8 +7041,8 @@ struct fs_arg { UBYTE size68, sizen, kind; };
    position and returns the highest position, 0 when the template takes
    none, or -1 for a template this bridge does not convert: %b (a BSTR), %L
    (its native stream and its read size disagree), a length on s, p or P, a
-   type locale does not know or a % at the end, explicit positions mixed with
-   implicit ones, a position used with two sizes, a gap between positions,
+   type locale does not know or a % at the end, a position 0 or above FS_MAXPOS,
+   explicit positions mixed with implicit ones, a position used with two sizes, a gap between positions,
    or more than FS_MAXPOS. */
 static int fs_template(const char *t, struct fs_arg *args)
 {
@@ -7068,6 +7068,8 @@ static int fs_template(const char *t, struct fs_arg *args)
                 n = n * 10 + (*d - '0');
         if (d != t && *d == '$')
         {
+            if (n < 1 || n > FS_MAXPOS)
+                return -1;              /* %0$: locale would read in front of its index stream */
             pos = n;
             t = d + 1;
         }
