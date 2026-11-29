@@ -36,6 +36,8 @@ struct Library *__libssh_SocketBase(void);
 #include <libssh/libssh.h>
 #include <libssh/server.h>
 #include <libssh/callbacks.h>
+#include <libssh/sftp.h>
+#include <libssh/sftpserver.h>
 
 #include <mbedtls/pk.h>
 #include <mbedtls/rsa.h>
@@ -185,6 +187,7 @@ struct SessionCtx {
     char *exec_cmd;                     /* exec: the command, strdup()ed */
     int pty;                            /* a pty was asked for: a terminal is at the other end */
     int cols, rows;                     /* the terminal's size, from pty-req and window-change */
+    sftp_session sftp;                  /* the sftp subsystem, when asked for */
 };
 
 /* --- Public key authentication callback --- */
@@ -345,6 +348,36 @@ static int chan_winch_cb(ssh_session session, ssh_channel channel,
     return 0;
 }
 
+/* The sftp subsystem: libssh's own SFTP server, on POSIX file calls
+ * (posixc), so clients see Unix paths such as /RAM/x or /SYS/Prefs. It
+ * serves file transfer for sftp, WinSCP and OpenSSH's scp, which speaks
+ * SFTP since OpenSSH 9. */
+static int chan_subsystem_cb(ssh_session session, ssh_channel channel,
+                             const char *subsystem, void *userdata)
+{
+    struct SessionCtx *ctx = userdata;
+
+    if (ctx->got_shell ||
+        sftp_channel_default_subsystem_request(session, channel, subsystem,
+                                               &ctx->sftp) != SSH_OK)
+        return SSH_ERROR;
+    ctx->got_shell = 1;
+    return SSH_OK;
+}
+
+/* Channel data: the sftp server's while it runs. Otherwise none of it is
+ * taken here, and it stays for ssh_channel_read(). */
+static int chan_data_cb(ssh_session session, ssh_channel channel, void *data,
+                        uint32_t len, int is_stderr, void *userdata)
+{
+    struct SessionCtx *ctx = userdata;
+
+    if (ctx->sftp == NULL)
+        return 0;
+    return sftp_channel_default_data_callback(session, channel, data, len,
+                                              is_stderr, &ctx->sftp);
+}
+
 /* A session channel, once the client is authenticated: one per connection. */
 static ssh_channel chan_open_cb(ssh_session session, void *userdata)
 {
@@ -360,6 +393,8 @@ static ssh_channel chan_open_cb(ssh_session session, void *userdata)
     ctx->chan_cb.channel_shell_request_function = chan_shell_cb;
     ctx->chan_cb.channel_exec_request_function = chan_exec_cb;
     ctx->chan_cb.channel_pty_window_change_function = chan_winch_cb;
+    ctx->chan_cb.channel_subsystem_request_function = chan_subsystem_cb;
+    ctx->chan_cb.channel_data_function = chan_data_cb;
     ssh_callbacks_init(&ctx->chan_cb);
     ssh_set_channel_callbacks(ctx->channel, &ctx->chan_cb);
     return ctx->channel;
@@ -844,6 +879,22 @@ static void handle_session(ssh_session session)
     {
         if (ssh_event_dopoll(event, 1000) == SSH_ERROR)
             break;
+    }
+
+    if (ctx.sftp)
+    {
+        /* The sftp server runs from the data callback: keep the session
+           going until the client closes the channel */
+        while (ssh_channel_is_open(ctx.channel) &&
+               !ssh_channel_is_eof(ctx.channel))
+        {
+            if (ssh_event_dopoll(event, 1000) == SSH_ERROR)
+                break;
+        }
+        ssh_event_free(event);
+        sftp_free(ctx.sftp);
+        ctx.sftp = NULL;
+        goto cleanup_channel;
     }
 
     ssh_event_free(event);
