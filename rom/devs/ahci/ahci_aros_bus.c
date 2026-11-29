@@ -354,7 +354,9 @@ int bus_setup_intr(device_t dev, struct resource *r, int flags, driver_intr_t fu
 
     handler->is_Data = fa;
 
-    if (((struct irq_handle *)r->res_handle)->irq_flags == 0)
+    /* MSI (not shareable) goes through the bus driver: it may have to
+       acknowledge the message before the handler runs */
+    if (!(((struct irq_handle *)r->res_handle)->irq_flags & RF_SHAREABLE))
     {
         if (!HIDD_PCIDevice_AddInterrupt(dev->dev_Object, handler))
         {
@@ -383,7 +385,7 @@ int bus_teardown_intr(device_t dev, struct resource *r, void *cookie)
 
     if (((struct irq_handle *)r->res_handle)->irq_handle == (bus_space_handle_t)cookie)
     {
-        if (((struct irq_handle *)r->res_handle)->irq_flags == 0)
+        if (!(((struct irq_handle *)r->res_handle)->irq_flags & RF_SHAREABLE))
         {
             HIDD_PCIDevice_RemoveInterrupt(dev->dev_Object, cookie);
         }
