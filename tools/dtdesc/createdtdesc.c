@@ -680,9 +680,9 @@ int RemoveNewLine(struct DTDesc *TheDTDesc)
 *       descriptor state is invalid, a field handler fails, or output fails.
 *
 *   NOTES
-*       Descriptor output is still attempted after a field-handler failure; this
-*       function reports that earlier failure to its caller without changing the
-*       existing output attempt.
+*       Descriptor output is only attempted after all input lines parse
+*       successfully. A parse failure leaves an existing OutputName untouched
+*       and does not create a new partial descriptor.
 *
 ****************************************************************************
 *
@@ -690,8 +690,6 @@ int RemoveNewLine(struct DTDesc *TheDTDesc)
 
 int Work(struct DTDesc *TheDTDesc)
 {
- int RetVal=TRUE;
-
  if(!TheDTDesc)
  {
   return(FALSE);
@@ -705,19 +703,13 @@ int Work(struct DTDesc *TheDTDesc)
 
   if(!HandleLine(TheDTDesc))
   {
-   RetVal=FALSE;
-   break;
+   return(FALSE);
   }
 
   memset(TheDTDesc->ReadBuffer, '\0', READBUFFERSIZE);
  }
 
- if(!WriteOutDTD(TheDTDesc))
- {
-  RetVal=FALSE;
- }
-
- return(RetVal);
+ return(WriteOutDTD(TheDTDesc));
 
 }
 
