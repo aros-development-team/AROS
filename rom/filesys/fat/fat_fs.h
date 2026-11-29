@@ -296,6 +296,9 @@ struct Globals
     BOOL disk_inserted;
     BOOL formatting;
 
+    /* TD_PROTSTATUS of the current medium, asked again on every insert */
+    BOOL disk_writeprotected;
+
     /* Character sets translation */
     UBYTE from_unicode[65536];
     UWORD to_unicode[256];

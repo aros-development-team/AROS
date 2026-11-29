@@ -58,6 +58,8 @@ void ProcessDiskChange(struct Globals *glob)
         D(bug("\tDisk has been inserted\n"));
         glob->disk_inserted = TRUE;
         glob->io_muted[0] = glob->io_muted[1] = FALSE;
+        /* Ask before the new medium is mounted */
+        ProbeWriteProtection(glob);
         DoDiskInsert(glob);
     }
     else
@@ -108,6 +110,29 @@ void ShutdownDisk(struct Globals *glob)
         Signal(glob->shutdown_waiter, SIGF_SINGLE);
         glob->shutdown_waiter = NULL;
     }
+}
+
+/*
+ * Ask the device whether the medium is write protected. A device that does
+ * not implement TD_PROTSTATUS is treated as writable, as before.
+ */
+void ProbeWriteProtection(struct Globals *glob)
+{
+    LONG err;
+
+    glob->diskioreq->iotd_Req.io_Command = TD_PROTSTATUS;
+    glob->diskioreq->iotd_Req.io_Offset = 0;
+    glob->diskioreq->iotd_Req.io_Length = 0;
+    glob->diskioreq->iotd_Req.io_Actual = 0;
+    glob->diskioreq->iotd_Req.io_Data = NULL;
+
+    err = DoIO((struct IORequest *)glob->diskioreq);
+
+    glob->disk_writeprotected = (err == 0
+        && glob->diskioreq->iotd_Req.io_Actual != 0);
+
+    D(bug("[fat] TD_PROTSTATUS: error %ld, actual %ld\n",
+        err, glob->diskioreq->iotd_Req.io_Actual));
 }
 
 /* Probe the device to determine 64-bit support */
@@ -226,6 +251,18 @@ LONG AccessDisk(BOOL do_write, ULONG num, ULONG nblocks, ULONG block_size,
     max_blocks = glob->max_transfer_bytes / block_size;
     if (max_blocks == 0)
         max_blocks = 1;
+
+    /*
+     * Every write passes here, including the cache flush that the timer
+     * starts, so refuse it without I/O and without a requester.
+     */
+    if (do_write && glob->disk_writeprotected)
+    {
+        D(bug("[fat] refusing to write %lu sector(s) at %lu:"
+            " the medium is write protected\n", nblocks, num));
+        glob->diskioreq->iotd_Req.io_Actual = 0;
+        return TDERR_WriteProt;
+    }
 
     err = 0;
     while (nblocks > 0)
