@@ -42,9 +42,17 @@ LIBSSH_PUBLIC_HEADERS := callbacks.h libssh.h ssh2.h legacy.h libsshpp.hpp \
 %copy_includes mmake=workbench-libs-libssh-includes-copy \
     dir=$(LIBSSH_INCDIR)/libssh includes=$(LIBSSH_PUBLIC_HEADERS) path=libssh
 
+# libssh-0.12.2-aros-sftpserver.diff, the SFTP server (sftpserver.c):
+#  - the default data callback consumed nothing when an incomplete packet
+#    followed whole ones, so those were served twice;
+#  - rename, fsetstat, fstat and the posix-rename and hardlink extensions
+#    it advertises were refused as unsupported;
+#  - SYMLINK takes OpenSSH clients' argument order;
+#  - chown on a file system without owners is "unsupported", not "failure".
 %fetch mmake=libssh-fetch archive=$(LIBSSH_ARCHBASE) \
     destination=$(PORTSDIR)/libssh suffixes=$(LIBSSH_SUFFIXES) \
-    location=$(PORTSSOURCEDIR) archive_origins=$(LIBSSH_REPOSITORIES)
+    location=$(PORTSSOURCEDIR) archive_origins=$(LIBSSH_REPOSITORIES) \
+    patches_specs=libssh-0.12.2-aros-sftpserver.diff:$(LIBSSH_ARCHBASE):-p1
 
 # libssh.h includes <libssh/libssh_version.h>, which cmake generates from
 # the template in the archive; substitute the version numbers ourselves.
