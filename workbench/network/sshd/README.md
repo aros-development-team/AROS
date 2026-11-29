@@ -169,4 +169,6 @@ Requires: `workbench-libs-libssh` and `workbench-libs-mbedtls` built first.
 - No SSH agent forwarding
 - No X11 forwarding
 - No port forwarding / tunneling
-- No SFTP subsystem (use SCP for file transfer)
+- No SFTP subsystem: use scp in its classic mode (`scp -O` with OpenSSH 9
+  and later). The receiving and sending end on AROS is `C:scp`, which sshd
+  runs like any other command.
