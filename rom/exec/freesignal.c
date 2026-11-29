@@ -45,12 +45,11 @@
 {
     AROS_LIBFUNC_INIT
 
-    /* A signal number is a byte (-1 = no signal). Callers such as
-       DeleteMsgPort() pass mp_SigBit, a UBYTE, so "no signal" arrives here
-       as 255 and passed the != -1 test: 1 << 255 is undefined (x86 clears
-       bit 31; GCC for 68020+ emits a bit-field clear that writes outside
-       tc_SigAlloc). Only clear bits 0-31. */
-    signalNum = (BYTE)signalNum;
+    /* Callers such as DeleteMsgPort() pass mp_SigBit, a UBYTE, so "no
+       signal" (-1) arrives here as 255 and passed the != -1 test: 1 << 255
+       is undefined (x86 clears bit 31; GCC for 68020+ emits a bit-field
+       clear that writes outside tc_SigAlloc). Only clear bits 0-31; any
+       other value is ignored. */
     if (signalNum >= 0 && signalNum < 32)
     {
         /* No more atomic problem - i beleive THIS is atomic. - sonic */
@@ -58,7 +57,7 @@
 
         /* Clear the bit */
         if (me)
-            me->tc_SigAlloc &= ~(1 << signalNum);
+            me->tc_SigAlloc &= ~((ULONG)1 << signalNum);
     }
     AROS_LIBFUNC_EXIT
 } /* FreeSignal() */
