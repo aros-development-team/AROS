@@ -107,8 +107,18 @@ static void report(int fatal, const char *what, const char *name)
     int n = snprintf(msg, sizeof(msg), "%cscp: %s: %s\n",
                      fatal ? 2 : 1, name ? name : "", what);
 
+    int i;
+
     if (n > (int)sizeof(msg) - 1)
+    {
         n = sizeof(msg) - 1;
+        msg[n - 1] = '\n';
+    }
+    /* One record: a newline inside a name would end it early and the rest
+       would be read as further records (OpenSSH escapes it the same way) */
+    for (i = 1; i < n - 1; i++)
+        if (msg[i] == '\n' || msg[i] == '\r')
+            msg[i] = '?';
     write_full(msg, n);
     errors++;
 }
@@ -430,7 +440,16 @@ static int send_dir(const char *path, const char *as, BPTR lock,
    it asked for, which an OpenSSH client checks the reply against. */
 static int source(const char *path, const char *as)
 {
-    BPTR lock = Lock(path, SHARED_LOCK);
+    BPTR lock;
+
+    /* A name is sent on a protocol line: one with a line end in it cannot
+       be, and is left out with a warning */
+    if (strchr(as, '\n') || strchr(as, '\r'))
+    {
+        report(0, "name contains a line end, left out", path);
+        return 1;
+    }
+    lock = Lock(path, SHARED_LOCK);
     struct FileInfoBlock *fib;
     char line[SCP_LINE];
     int ok = 1;
