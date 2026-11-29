@@ -57,6 +57,8 @@ static const char __attribute__((used)) verstag[] = "\0$VER: sshd 0.1 (19.8.2026
 #define SSHD_AUTH_KEYS      "ENVARC:SSH/authorized_keys"
 #define SSHD_PASSWORD_FILE  "ENVARC:SSH/password"
 #define SSHD_CONFIG_DIR     "ENVARC:SSH"
+#define SSHD_HOME_VAR       "SSH/Home"  /* ENV: variable: where sessions start */
+#define SSHD_HOME_DEFAULT   "SYS:"
 #define SSHD_BANNER         "AROS SSH Server 0.1"
 #define RSA_KEY_BITS        2048
 #define MAX_LINE            1024
@@ -974,6 +976,23 @@ static void session_proc_entry(void)
     sshbind = sm->sshbind;
     socket_id = sm->socket_id;
     ReplyMsg(&sm->msg);
+
+    /* Where the session starts - its shell, its commands, the sftp
+     * server's ".", and so where "scp file host:" puts a file - rather
+     * than the daemon's own directory: ENV:SSH/Home, else SYS:. The lock
+     * this process started with is CreateNewProc()'s copy, unlocked here;
+     * the process ends with PRF_FREECURRDIR, which unlocks the new one. */
+    {
+        char home[256];
+        BPTR lock = BNULL;
+
+        if (GetVar(SSHD_HOME_VAR, home, sizeof(home), GVF_GLOBAL_ONLY) > 0)
+            lock = Lock(home, SHARED_LOCK);
+        if (lock == BNULL)
+            lock = Lock(SSHD_HOME_DEFAULT, SHARED_LOCK);
+        if (lock != BNULL)
+            UnLock(CurrentDir(lock));
+    }
 
     /* our own base; __libssh_SocketBase() finds it here from now on */
     me->pr_Task.tc_UserData = OpenLibrary("bsdsocket.library", 4);
