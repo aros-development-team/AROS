@@ -65,6 +65,16 @@ static const char __attribute__((used)) verstag[] = "\0$VER: sshd 0.1 (19.8.2026
 static struct Task *DaemonTask;
 static struct Library *DaemonSocketBase;
 
+/* netlib's strerror() asks bsdsocket.library through the global SocketBase,
+ * which this daemon never sets (each task has its own base, above), so any
+ * strerror() call - libssh logs with it - would jump through a NULL base.
+ * The C library's table covers the same errno values. */
+char *__posixc_strerror(int n);
+char *strerror(int n)
+{
+    return __posixc_strerror(n);
+}
+
 struct Library *__libssh_SocketBase(void)
 {
     struct Task *me = FindTask(NULL);
