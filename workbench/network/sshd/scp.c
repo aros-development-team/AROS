@@ -289,10 +289,13 @@ static int sink(const char *target, int depth)
             }
             if (!is_dir(path))
             {
+                /* A warning, not the end: the sender sees it as the answer
+                   to its D line and leaves this directory out */
                 if ((lock = CreateDir(path)) == BNULL)
                 {
-                    report(1, dos_error(), path);
-                    return 0;
+                    report(0, dos_error(), path);
+                    have_time = 0;
+                    continue;
                 }
                 UnLock(lock);
             }
@@ -308,11 +311,16 @@ static int sink(const char *target, int depth)
         {
             BPTR fh = Open(path, MODE_NEWFILE);
             unsigned long left = size;
-            int failed = (fh == BNULL);
+            int failed = 0;
             char err[80] = "";
 
-            if (failed)
-                strncpy(err, dos_error(), sizeof(err) - 1);
+            if (fh == BNULL)
+            {
+                /* The answer to the C line: the sender sends no data */
+                report(0, dos_error(), path);
+                have_time = 0;
+                continue;
+            }
             ack();
             while (left > 0)
             {
@@ -320,8 +328,7 @@ static int sink(const char *target, int depth)
 
                 if (!read_full(buf, chunk))
                 {
-                    if (fh)
-                        Close(fh);
+                    Close(fh);
                     return 0;
                 }
                 if (!failed && Write(fh, buf, chunk) != chunk)
@@ -331,7 +338,7 @@ static int sink(const char *target, int depth)
                 }
                 left -= chunk;
             }
-            if (fh && !Close(fh) && !failed)
+            if (!Close(fh) && !failed)
             {
                 failed = 1;
                 strncpy(err, dos_error(), sizeof(err) - 1);
@@ -362,6 +369,8 @@ static ULONG aros_to_unix(const struct DateStamp *ds)
            ds->ds_Tick / TICKS_PER_SECOND;
 }
 
+/* Each returns what the receiver answered (read_ack()): 0 go on with it,
+   1 a warning (leave this one out, go on with the rest), 2 or -1 stop */
 static int send_times(const struct FileInfoBlock *fib)
 {
     char line[64];
@@ -369,7 +378,7 @@ static int send_times(const struct FileInfoBlock *fib)
     int n = snprintf(line, sizeof(line), "T%lu 0 %lu 0\n",
                      (unsigned long)t, (unsigned long)t);
 
-    return write_full(line, n) && read_ack() == 0;
+    return write_full(line, n) ? read_ack() : -1;
 }
 
 static int source(const char *path, const char *as);
@@ -379,13 +388,14 @@ static int send_dir(const char *path, const char *as, BPTR lock,
 {
     char line[SCP_LINE];
     struct FileInfoBlock *entry;
-    int n, ok = 1;
+    int n, rc, ok = 1;
 
-    if (opt_p && !send_times(fib))
-        return 0;
+    if (opt_p && (rc = send_times(fib)) != 0)
+        return rc == 1;
     n = snprintf(line, sizeof(line), "D0755 0 %s\n", as);
-    if (!write_full(line, n) || read_ack() != 0)
-        return 0;
+    rc = write_full(line, n) ? read_ack() : -1;
+    if (rc != 0)
+        return rc == 1;             /* a refused directory: the rest goes on */
 
     if ((entry = AllocDosObject(DOS_FIB, NULL)) == NULL)
         return 0;
@@ -450,30 +460,55 @@ static int source(const char *path, const char *as)
         }
         else
         {
-            if (opt_p && !send_times(fib))
-                ok = 0;
-            n = snprintf(line, sizeof(line), "C0644 %lu %s\n",
-                         (unsigned long)fib->fib_Size, as);
-            if (ok && (!write_full(line, n) || read_ack() != 0))
-                ok = 0;
-            while (ok && left > 0)
+            int rc = 0, readerr = 0;
+            char err[80] = "";
+
+            if (opt_p)
+                rc = send_times(fib);
+            if (rc == 0)
+            {
+                n = snprintf(line, sizeof(line), "C0644 %lu %s\n",
+                             (unsigned long)fib->fib_Size, as);
+                rc = write_full(line, n) ? read_ack() : -1;
+            }
+            /* rc 1: the receiver refused this file; leave it, go on */
+            ok = rc == 0 || rc == 1;
+            while (rc == 0 && ok && left > 0)
             {
                 LONG chunk = left > SCP_BUF ? SCP_BUF : left;
-                LONG got = Read(fh, buf, chunk);
+                LONG got = readerr ? 0 : Read(fh, buf, chunk);
 
-                if (got <= 0)
+                if (got < chunk)
                 {
-                    /* The size is promised: pad, and say so at the end */
-                    memset(buf, 0, chunk);
-                    got = chunk;
-                    errors++;
+                    /* The size is promised: pad with zeros to stay in
+                       step, and end with an error instead of \0 */
+                    if (!readerr)
+                    {
+                        readerr = 1;
+                        strncpy(err, got < 0 ? dos_error() :
+                                "file shrank while being read",
+                                sizeof(err) - 1);
+                    }
+                    memset(buf + (got > 0 ? got : 0), 0,
+                           chunk - (got > 0 ? got : 0));
                 }
-                ok = write_full(buf, got);
-                left -= got;
+                ok = write_full(buf, chunk);
+                left -= chunk;
             }
             Close(fh);
-            if (ok)
-                ok = ack() && read_ack() == 0;
+            if (rc == 0 && ok)
+            {
+                if (readerr)
+                    report(0, err, path);
+                else
+                    ok = ack();
+                if (ok)
+                {
+                    int r = read_ack();     /* 1: a warning, counted */
+
+                    ok = r == 0 || r == 1;
+                }
+            }
         }
     }
 
