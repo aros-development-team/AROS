@@ -367,16 +367,42 @@ static int chan_subsystem_cb(ssh_session session, ssh_channel channel,
     return SSH_OK;
 }
 
+/* The longest SFTP packet taken: OpenSSH's own limit (SFTP_MAX_MSG_LENGTH) */
+#define SFTP_MAX_PACKET     (256 * 1024)
+
 /* Channel data: the sftp server's while it runs. Otherwise none of it is
- * taken here, and it stays for ssh_channel_read(). */
+ * taken here, and it stays for ssh_channel_read().
+ *
+ * Only whole packets are handed on. libssh's default callback (0.12.2)
+ * serves every whole packet in the buffer, but when one is still
+ * incomplete behind them it returns an error, which libssh's channel code
+ * takes as "nothing consumed": the next call brings the same buffer again,
+ * and the packets already served are served a second time - two replies
+ * for one 32 KB write, and the client gives up ("Can't find request").
+ * What is left over waits here for the rest of its packet. */
 static int chan_data_cb(ssh_session session, ssh_channel channel, void *data,
                         uint32_t len, int is_stderr, void *userdata)
 {
     struct SessionCtx *ctx = userdata;
+    const unsigned char *p = data;
+    uint32_t whole = 0;
 
     if (ctx->sftp == NULL)
         return 0;
-    return sftp_channel_default_data_callback(session, channel, data, len,
+    while (len - whole >= 4)
+    {
+        uint32_t plen = ((uint32_t)p[whole] << 24) | ((uint32_t)p[whole + 1] << 16) |
+                        ((uint32_t)p[whole + 2] << 8) | p[whole + 3];
+
+        if (plen > SFTP_MAX_PACKET)
+            return SSH_ERROR;
+        if (plen > len - whole - 4)
+            break;
+        whole += 4 + plen;
+    }
+    if (whole == 0)
+        return 0;
+    return sftp_channel_default_data_callback(session, channel, data, whole,
                                               is_stderr, &ctx->sftp);
 }
 
