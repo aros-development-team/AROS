@@ -219,7 +219,7 @@ static int sink(const char *target, int depth)
     {
         char path[SCP_LINE];
         char *p, *name;
-        unsigned long size;
+        unsigned long long size;
 
         switch (line[0])
         {
@@ -252,7 +252,7 @@ static int sink(const char *target, int depth)
         /* <mode> <size> <name> */
         p = line + 1;
         strtoul(p, &p, 8);
-        size = strtoul(p, &p, 10);
+        size = strtoull(p, &p, 10);
         while (*p == ' ')
             p++;
         name = p;
@@ -309,8 +309,19 @@ static int sink(const char *target, int depth)
 
         /* A file: its bytes, then the sender's \0 */
         {
-            BPTR fh = Open(path, MODE_NEWFILE);
-            unsigned long left = size;
+            BPTR fh;
+            unsigned long left;
+
+            if (size > 0xFFFFFFFFULL)
+            {
+                /* AmigaDOS file sizes are 32 bits: refused in the answer
+                   to the C line, so the sender keeps its data */
+                report(0, "file too large", name);
+                have_time = 0;
+                continue;
+            }
+            left = (unsigned long)size;
+            fh = Open(path, MODE_NEWFILE);
             int failed = 0;
             char err[80] = "";
 
@@ -519,20 +530,83 @@ static int source(const char *path, const char *as)
 
 /* --- arguments --- */
 
-/* A client may quote a remote path for a Unix shell, and a person may
-   write it the Unix way: "/RAM/x/y" is RAM:x/y. AROS paths pass as they
+/*
+ * The command line as a POSIX shell would split it. The other end builds
+ * it for a remote shell: OpenSSH passes the path the user typed (who
+ * quotes it for that shell: host:'RAM:a b'), libssh wraps it in single
+ * quotes. The AROS startup code splits at blanks and knows only double
+ * quotes, so the raw argument string is split here: blanks separate,
+ * '...' is literal, "..." allows \" \\ \$ \`, and a backslash outside
+ * quotes takes the next character literally.
+ */
+#define SCP_MAXARGS 64
+
+static int split_args(char *str, char **av, int max)
+{
+    int ac = 0;
+    char *r = str, *w = str;
+
+    for (;;)
+    {
+        int in_word = 0;
+
+        while (*r == ' ' || *r == '\t' || *r == '\n' || *r == '\r')
+            r++;
+        if (!*r)
+            break;
+        if (ac == max)
+            return -1;
+        av[ac] = w;
+        while (*r && *r != ' ' && *r != '\t' && *r != '\n' && *r != '\r')
+        {
+            in_word = 1;
+            if (*r == '\'')
+            {
+                for (r++; *r && *r != '\''; )
+                    *w++ = *r++;
+                if (*r)
+                    r++;
+            }
+            else if (*r == '"')
+            {
+                for (r++; *r && *r != '"'; )
+                {
+                    if (*r == '\\' && (r[1] == '"' || r[1] == '\\' ||
+                                       r[1] == '$' || r[1] == '`'))
+                        r++;
+                    *w++ = *r++;
+                }
+                if (*r)
+                    r++;
+            }
+            else if (*r == '\\' && r[1])
+            {
+                r++;
+                *w++ = *r++;
+            }
+            else
+                *w++ = *r++;
+        }
+        (void)in_word;
+        if (*r)
+            r++;
+        *w++ = 0;
+        ac++;
+    }
+    return ac;
+}
+
+/* A path from the other end as AROS takes it: "/RAM/x/y" is RAM:x/y,
+   "." is the current directory and "./x" is x. AROS paths pass as they
    are. */
 static char *remote_path(char *s)
 {
-    size_t n = strlen(s);
     char *slash;
 
-    if (n >= 2 && ((s[0] == '\'' && s[n - 1] == '\'') ||
-                   (s[0] == '"' && s[n - 1] == '"')))
-    {
-        s[n - 1] = 0;
-        s++;
-    }
+    if (!strcmp(s, "."))
+        return s + 1;                   /* "": the current directory */
+    while (s[0] == '.' && s[1] == '/')
+        s += 2;
     if (s[0] == '/' && s[1] && !strchr(s, ':'))
     {
         s++;
@@ -557,23 +631,30 @@ static const char *last_part(const char *asked)
     return slash ? slash + 1 : asked;
 }
 
-int main(int argc, char **argv)
+int main(void)
 {
-    int to = 0, from = 0, i;
+    static char args[SCP_LINE * 2];
+    char *av[SCP_MAXARGS];
+    int ac, to = 0, from = 0, i;
+    STRPTR raw = GetArgStr();
 
     in = Input();
     out = Output();
 
-    for (i = 1; i < argc && argv[i][0] == '-' && argv[i][1]; i++)
+    strncpy(args, raw ? (char *)raw : "", sizeof(args) - 1);
+    args[sizeof(args) - 1] = 0;
+    ac = split_args(args, av, SCP_MAXARGS);
+
+    for (i = 0; i < ac && av[i][0] == '-' && av[i][1]; i++)
     {
         char *o;
 
-        if (!strcmp(argv[i], "--"))
+        if (!strcmp(av[i], "--"))
         {
             i++;
             break;
         }
-        for (o = argv[i] + 1; *o; o++)
+        for (o = av[i] + 1; *o; o++)
             switch (*o)
             {
             case 't': to = 1; break;
@@ -586,7 +667,7 @@ int main(int argc, char **argv)
             }
     }
 
-    if (to == from || (to && argc - i != 1) || (from && i >= argc))
+    if (ac < 0 || to == from || (to && ac - i != 1) || (from && i >= ac))
     {
         PutStr("usage: scp -t [-r] [-p] [-d] <target>\n"
                "       scp -f [-r] [-p] <source>...\n"
@@ -596,33 +677,20 @@ int main(int argc, char **argv)
     }
 
     if (to)
-        return sink(remote_path(argv[i]), 0) && !errors ? RETURN_OK : RETURN_ERROR;
+        return sink(remote_path(av[i]), 0) && !errors ? RETURN_OK : RETURN_ERROR;
 
     if (read_ack() != 0)                /* the receiver is ready */
         return RETURN_ERROR;
-    for (; i < argc; i++)
+    for (; i < ac; i++)
     {
-        char asked[SCP_LINE];
-        const char *as;
+        /* The name the other end gets: after the last '/' of what it
+           asked for (OpenSSH checks the reply against that) */
+        static char name[SCP_LINE];
 
-        strncpy(asked, argv[i], sizeof(asked) - 1);
-        asked[sizeof(asked) - 1] = 0;
-        as = last_part(asked);
-        if (*as == '\'' || *as == '"')
-            as++;
-        {
-            /* the name without a closing quote */
-            static char name[SCP_LINE];
-            size_t n;
-
-            strncpy(name, as, sizeof(name) - 1);
-            name[sizeof(name) - 1] = 0;
-            n = strlen(name);
-            if (n && (name[n - 1] == '\'' || name[n - 1] == '"'))
-                name[n - 1] = 0;
-            if (!source(remote_path(argv[i]), name))
-                return RETURN_ERROR;
-        }
+        strncpy(name, last_part(av[i]), sizeof(name) - 1);
+        name[sizeof(name) - 1] = 0;
+        if (!source(remote_path(av[i]), name))
+            return RETURN_ERROR;
     }
     return errors ? RETURN_ERROR : RETURN_OK;
 }
