@@ -122,13 +122,13 @@ requirements:
         (struct TagItem *) &Reqs,
     }, *msg = &enummsg;
 
-    KPrintF("ahi_pci_find_device: prevdev = %lx\n", dev);
+    KPrintF("ahi_pci_find_device: prevdev = %lx\n", (IPTR) dev);
     ed.prev_dev = (OOP_Object *)dev;
     ed.found_dev = 0;
 
     OOP_DoMethod(pciobj, (OOP_Msg)msg);
 
-    KPrintF("ahi_pci_find_device: found_dev = %lx\n", ed.found_dev);
+    KPrintF("ahi_pci_find_device: found_dev = %lx\n", (IPTR) ed.found_dev);
 
     return (APTR)ed.found_dev;
 }
@@ -282,11 +282,11 @@ APTR ahi_pci_logic_to_physic_addr(APTR addr, APTR dev)
     msg->mID = OOP_GetMethodID(IID_Hidd_PCIDriver, moHidd_PCIDriver_CPUtoPCI);
     msg->address = addr;
 
-    KPrintF("ahi_pci_logic_to_physic_addr(%lx)\n", msg->address);
+    KPrintF("ahi_pci_logic_to_physic_addr(%lx)\n", (IPTR) msg->address);
 
     retval = OOP_DoMethod((OOP_Object *)driverobj, (OOP_Msg)msg);
 
-    KPrintF("ahi_pci_logic_to_physic_addr(%lx) = %lx\n", msg->address, retval);
+    KPrintF("ahi_pci_logic_to_physic_addr(%lx) = %lx\n", (IPTR) msg->address, retval);
 
     return (APTR)retval;
 }

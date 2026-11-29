@@ -50,8 +50,8 @@ SUBDIRS		+= NVHDMI
 SUBDIRS		+= SB128
 SUBDIRS		+= VIA-AC97
 SUBDIRS		+= CMI8738
-ifneq ($(host_cpu),x86_64)
 SUBDIRS		+= EMU10kx
+ifneq ($(host_cpu),x86_64)
 SUBDIRS		+= Envy24HT
 SUBDIRS		+= Envy24
 endif
