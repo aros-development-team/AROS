@@ -697,6 +697,7 @@ start_register(struct MDNSDaemon *md, struct ServerOperation *op,
         p.address_count = r->addresses.size / sizeof(addresses[0]);
     }
     p.port = r->port;
+    p.interface_index = r->interface_index;    /* 0: every link */
     switch (dnssd_reg_init(&reg, &p)) {
     case DNSSD_REG_OK:
         break;
