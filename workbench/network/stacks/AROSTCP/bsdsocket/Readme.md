@@ -499,9 +499,17 @@ Linux). A reset outside the receive window is dropped, and so is one before it, 
 code took for one in it. Only a reset at exactly the next expected sequence number ends the
 connection; any other in the window gets a challenge ACK, which a peer that has lost the
 connection answers with a reset at that number. A SYN on a synchronized connection gets a
-challenge ACK too, not a reset, and so does a segment whose ACK is older than SND.UNA by more than
-the peer's largest window (section 5.2), whose data is dropped. Challenge ACKs are limited to 5 a
+challenge ACK too, not a reset, whatever its sequence number (section 4.2; in TIME_WAIT one before
+the window gets none, and one beyond it may open a new connection). So does a segment whose ACK is
+older than SND.UNA by more than the peer's largest window (section 5.2), whose data is dropped. Challenge ACKs are limited to 5 a
 second on each connection (section 7), not for all of them together.
+
+A segment that is not acceptable leaves the connection's options as they are. Those of a SYN - MSS,
+window scale, SACK, timestamps - count only where a SYN may open the connection (RFC 9293 section
+3.7.1). A segment
+that ends before the last ACK sent, which is kept for its ACK or RST alone, does not change TS.Recent
+(RFC 7323 section 5.3, as FreeBSD): taken from any segment, a newer timestamp made PAWS drop what
+the peer sent next. `cunit-net-tcpsynopt`.
 
 The ACK that answers a dropped segment - an ACK of data not yet sent, a segment outside the window
 or failing PAWS, one in TIME_WAIT - is limited the same way, 5 a second on each connection, with a
