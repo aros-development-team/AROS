@@ -964,17 +964,17 @@ int main()
        library: no probe of the fixture produces it */
     run("a missing library keeps the caller's zero (the observed version.library case)", [&] {
         M68KEmuContext ctx;
-        ctx.fail_opens = 4; ctx.probe_err = 205;
+        ctx.fail_opens = 8; ctx.probe_err = 205;
         dos_err = 0;
         Outcome out = load(ctx, one, nullptr, "version.library");
         refused_cleanly(ctx, out);
-        CHECK(ctx.opens == 4 && ctx.quiet_opens == 4, "four places probed, none with a requester");
+        CHECK(ctx.opens == 8 && ctx.quiet_opens == 8, "eight places probed, none with a requester");
         CHECK(dos_err == 0, "IoErr() is still 0, not the 205 of the probes");
     });
 
     run("a missing library keeps the caller's own error", [&] {
         M68KEmuContext ctx;
-        ctx.fail_opens = 4; ctx.probe_err = 205;
+        ctx.fail_opens = 8; ctx.probe_err = 205;
         dos_err = 7777;
         Outcome out = load(ctx, one, nullptr, "version.library");
         refused_cleanly(ctx, out);
@@ -983,11 +983,11 @@ int main()
 
     run("a path name that is missing keeps the caller's error", [&] {
         M68KEmuContext ctx;
-        ctx.fail_opens = 5; ctx.probe_err = 205;
+        ctx.fail_opens = 1; ctx.probe_err = 205;
         dos_err = 7777;
         Outcome out = load(ctx, one, nullptr, "PROGDIR:libs/version.library");
         refused_cleanly(ctx, out);
-        CHECK(ctx.opens == 5 && ctx.quiet_opens == 5, "the path and four places probed, none with a requester");
+        CHECK(ctx.opens == 1 && ctx.quiet_opens == 1, "the explicit volume path probed once, without a requester");
         CHECK(dos_err == 7777, "IoErr() is still the caller's 7777");
     });
 
@@ -1003,11 +1003,11 @@ int main()
 
     run("a native library in LIBS: is passed over, the caller's error is kept", [&] {
         M68KEmuContext ctx;
-        ctx.fail_opens = 3; ctx.probe_err = 205; ctx.native_opens = 1;
+        ctx.fail_opens = 7; ctx.probe_err = 205; ctx.native_opens = 1;
         dos_err = 7777;
         Outcome out = load(ctx, one, nullptr, "version.library");
         refused_cleanly(ctx, out);
-        CHECK(ctx.opens == 4, "four places probed");
+        CHECK(ctx.opens == 8, "eight places probed");
         CHECK(dos_err == 7777, "IoErr() is still the caller's 7777");
     });
 

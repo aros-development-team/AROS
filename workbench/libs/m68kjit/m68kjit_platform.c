@@ -31,8 +31,8 @@ void m68kjit_plat_code_free(void *code, size_t size)
     FreeMem(code, size);
 }
 
-/* Ordinary RAM of native AROS AArch64 can be written and run. Code that
-   was written still has to be published through the cache call. */
+/* Ordinary RAM of native AROS can be written and run. Code that was
+   written still has to be published through the cache call. */
 void m68kjit_plat_code_write_begin(void *code, size_t size)
 {
     (void)code;
@@ -46,7 +46,7 @@ void m68kjit_plat_code_write_end(void *code, size_t size, void *start, size_t le
     CacheClearE((APTR)start, len, CACRF_ClearD | CACRF_ClearI);
 }
 
-/* The translator asked for a constant that has no AArch64 encoding. That
+/* The code generator asked for a constant it cannot encode. That
    is a defect of the translator; the host checks of its encodings are there
    to find it before the library is built. */
 void m68kjit_plat_dead_end(void)

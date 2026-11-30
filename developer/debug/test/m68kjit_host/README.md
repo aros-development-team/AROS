@@ -1,12 +1,15 @@
 # m68kjit: host checks of the engine
 
 These checks compile the engine of `workbench/libs/m68kjit`
-(`m68kjit_engine.c`, `m68kjit_translate.c`) for the host, with its test seams
-(`M68KJIT_TEST_SEAMS`), and exercise it through the interface of
-`rom/m68kemu/m68kemu_engine.h`. From `m68kjit_intern.h` they take only the
-table of operations, the test seams and the self test of the encoder. The
-host must be AArch64 (macOS or Linux): the translator emits AArch64 code
-and the checks run it. `m68kjit_platform_host.c` is the host's side of
+(`m68kjit_engine.c`, `m68kjit_translate.c`) with the code generator of the
+host's processor (`arch/<cpu>-all/m68kjit/m68kjit_backend.c`) for the host,
+with its test seams (`M68KJIT_TEST_SEAMS`), and exercise it through the
+interface of `rom/m68kemu/m68kemu_engine.h`. From `m68kjit_intern.h` they
+take only the table of operations, the test seams and the self test of the
+encoder. The checks run the code the translator generates, so the host is
+one of AArch64 (macOS or Linux), x86_64 (Linux) or riscv64 (Linux), or an
+emulator of one; on another processor the generic code generator runs
+nothing and the checks say so. `m68kjit_platform_host.c` is the host's side of
 `m68kjit_platform.h`: memory, executable memory, its write window and cache
 flush.
 
@@ -25,6 +28,17 @@ number.
 
 `include/exec/types.h` stands in for the AROS header of that name on the
 host.
+
+`ARCH` chooses the code generator, by default the host's (`uname -m`). A
+cross build runs under qemu-user; the sanitizers do not work there, so build
+`-O2` only, for example for riscv64 (the code generator uses Zba and Zbb):
+
+```
+make ARCH=riscv64 CC="riscv64-linux-gnu-gcc --sysroot=$SYSROOT -march=rv64gc_zba_zbb" \
+     CXX="riscv64-linux-gnu-g++ --sysroot=$SYSROOT -march=rv64gc_zba_zbb" \
+     build/o2/m68kjit_host_tests build/o2/m68kjit_moira_compare
+qemu-riscv64 -cpu rv64,zba=true,zbb=true -L $SYSROOT/usr/riscv64-linux-gnu build/o2/m68kjit_host_tests
+```
 
 ## What is checked
 
@@ -77,15 +91,19 @@ DBcc.
 and returns 0 when no case differs. It links Moira from
 `rom/m68kemu/Moira`, so it needs that submodule.
 
+Moira divides in C. Its DIVS.L of 0x8000000000000000 by -1 overflows the C
+division, which x86 stops with SIGFPE; on such a host that case gives Moira
+no result, and the comparison counts it as not usable instead of stopping.
+
 ## On a Mac: x18
 
-The translator keeps a temporary in x18, an ordinary caller-saved register
+The AArch64 code generator keeps a temporary in x18, an ordinary caller-saved register
 in the AROS ABI. Darwin does not keep x18 across a context switch: on the
 Mac of these runs a value left in x18 was found changed 2451 times in 8
 seconds of a loop that was preempted. So on a Mac the Makefile builds the
-translator from a copy with that one temporary in x23, a register the
-trampolines save and the translator does not use. On Linux it builds the
-file as it is. What a Mac cannot show, the native probe does: its
+code generator from a copy with that one temporary in x23, a register the
+trampolines save and the code generator does not use. Elsewhere it builds
+the file as it is. What a Mac cannot show, the native probe does: its
 callbacks change x16, x17 and x18.
 
 ## Result
@@ -103,6 +121,20 @@ On an AArch64 Mac with Apple clang 21.0.0, 21 November 2026:
 The comparison was first run on the engine as it was before it: it found
 the missing overflow of DIVS.L and the C flag left set on the overflow of
 a long division, about 500 cases in each million, and nothing else.
+
+With the x86_64 and riscv64 code generators, on Linux (Debian 13, GCC 14),
+28 November 2026:
+
+- x86_64, natively: the checks, 71636 checks, 0 failed, in each of the two
+  builds; the comparison, two million cases with its own seed, the same
+  counts as AArch64 above, 0 differ; ten million cases with each of the
+  seeds 0x12d687, 0x89abcdef, 0x5eed5eed, 0xbadf00d and 0x2026: 0 differ;
+- riscv64, built `-O2 -march=rv64gc_zba_zbb` and run under qemu-riscv64
+  10.0: the checks, 71636 checks, 0 failed; the comparison, two million
+  cases with its own seed and with each of the seeds 1234567 and 89, the
+  same counts as AArch64 for its own seed, 0 differ;
+- AArch64 under qemu-aarch64 10.0, `-O2`: the checks, 71636 checks, 0
+  failed; the comparison, 200000 cases, 0 differ.
 
 Not shown by these checks: a build without the test seams, another
 compiler, the engine on AROS (the native probe in

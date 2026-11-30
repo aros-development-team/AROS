@@ -879,6 +879,12 @@ void DeleteUnit(struct LPe32002Base *LPeBase, struct LPe32002Unit *unit)
         if (unit->lpeu_name)
             FreeVec(unit->lpeu_name);
 
+        if (unit->lpeu_Owned)
+        {
+            HIDD_PCIDevice_Release(unit->lpeu_PCIDevice);
+            unit->lpeu_Owned = FALSE;
+        }
+
         FreeMem(unit, sizeof(struct LPe32002Unit));
     }
 }

@@ -1931,11 +1931,27 @@ static IPTR thunk_exec_StackSwap(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG sss = THUNK_A(0);
     ULONG newsp, sp = THUNK_A(7);
+    struct M68KTaskState *ts;
 
     if (!sss) return 0;
     newsp = m68k_read32(ctx, sss + 8);
     m68k_write32(ctx, sss + 8, sp);
     THUNK_SET_A(7, newsp);
+    /* exec exchanges the bounds too: stk_Lower/stk_Upper with the task's
+       tc_SPLower/tc_SPUpper, so the second call puts both back. They are
+       kept with the task's own state, which a FindTask() refresh
+       publishes; not for the shared state of a task that has none. */
+    ts = m68k_ts(ctx);
+    if (ts != &ctx->orphan && m68k_in_mem(ctx, sss, 12))
+    {
+        ULONG lower = m68k_read32(ctx, sss), upper = m68k_read32(ctx, sss + 4);
+
+        m68k_write32(ctx, sss, ts->stk_upper ? ts->stk_lower : ctx->stack_bottom);
+        m68k_write32(ctx, sss + 4, ts->stk_upper ? ts->stk_upper : ctx->stack_top);
+        ts->stk_lower = lower;
+        ts->stk_upper = upper;
+        m68k_process_of(ctx, FindTask(NULL));
+    }
     return 0;
 }
 

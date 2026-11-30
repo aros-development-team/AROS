@@ -157,6 +157,18 @@ test-library-loading-bounds-sanitize:
 
 .PHONY: test-library-loading-bounds test-library-loading-bounds-sanitize
 
+# Manual-resident library slot reservation and release: ordinary fixture in test, sanitizer optional.
+MANUAL_LIBRARY_SLOTS_ARGS ?=
+test: test-manual-library-slots
+
+test-manual-library-slots:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_manual_library_slots.py" --cxx "$(CXX)" $(MANUAL_LIBRARY_SLOTS_ARGS)
+
+test-manual-library-slots-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_manual_library_slots.py" --cxx "$(CXX)" --sanitize $(MANUAL_LIBRARY_SLOTS_ARGS)
+
+.PHONY: test-manual-library-slots test-manual-library-slots-sanitize
+
 # Hunk files read into containment, well-formed and malformed: ordinary fixture in test, sanitizer optional.
 HUNK_FILE_LOADER_ARGS ?=
 test: test-hunk-file-loader
@@ -289,14 +301,14 @@ test-cx-objects-sanitize:
 
 .PHONY: test-cx-objects test-cx-objects-sanitize
 
-# Manual-resident library slot reservation and release: ordinary fixture in test, sanitizer optional.
-MANUAL_LIBRARY_SLOTS_ARGS ?=
-test: test-manual-library-slots
+# 68k disk library search order, as lddemon's: ordinary fixture in test, sanitizer optional.
+LIBRARY_SEARCH_PATHS_ARGS ?=
+test: test-library-search-paths
 
-test-manual-library-slots:
-	$(PYTHON) "$(TEST_DIR)/regressions/run_manual_library_slots.py" --cxx "$(CXX)" $(MANUAL_LIBRARY_SLOTS_ARGS)
+test-library-search-paths:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_library_search_paths.py" --cxx "$(CXX)" $(LIBRARY_SEARCH_PATHS_ARGS)
 
-test-manual-library-slots-sanitize:
-	$(PYTHON) "$(TEST_DIR)/regressions/run_manual_library_slots.py" --cxx "$(CXX)" --sanitize $(MANUAL_LIBRARY_SLOTS_ARGS)
+test-library-search-paths-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_library_search_paths.py" --cxx "$(CXX)" --sanitize $(LIBRARY_SEARCH_PATHS_ARGS)
 
-.PHONY: test-manual-library-slots test-manual-library-slots-sanitize
+.PHONY: test-library-search-paths test-library-search-paths-sanitize

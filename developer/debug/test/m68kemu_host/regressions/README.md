@@ -175,7 +175,8 @@ select those tools. `REQUESTED_STACK_ARGS` passes runner options such as
 Use a fresh build directory; the default temporary directory is removed.
 
 The runner extracts the actual context constructors, eight global heap
-functions, memory accessors and task-shadow stack writer. It reads their
+functions, memory accessors and task-shadow stack writer, and
+`thunk_exec_StackSwap` from `m68kemu_thunks.c`. It reads their
 constants and the native allocation flags from the same source tree. The
 recording C fixture supplies controlled context fields and native allocation,
 initialization and task-identity collaborators; guest `ULONG` is 32-bit.
@@ -184,6 +185,10 @@ The cases cover the legacy constructor, zero/small requests, 1 MiB, four-byte
 rounding, the maximum reservation and wrapping/oversized values, both native
 allocation failures, heap accounting and reservation around the CIA/custom
 holes and ROM, absolute allocation refusal and the published task bounds.
+The `stackswap` group checks that `StackSwap()` exchanges the bounds with the
+pointer and a `FindTask()` refresh publishes them, for each task on its own,
+through a nested swap and back, with nothing kept for a task without a state
+of its own and nothing changed by `StackSwap(NULL)`.
 Requests must be rejected before allocation if no terminal free chunk would
 remain above the ROM. The fixtures preserve the stack and ROM sentinels and
 check allocation cleanup explicitly. Sanitized runs disable leak detection
@@ -608,6 +613,41 @@ deduplication, containment/name/capacity refusals, and manual `!RTF_AUTOINIT`
 `rt_Init` validation and full-table rejection. The fixture prints `ok` or `FAIL`
 for each case and `m68kemu 68k library loading bounds: <cases> cases,
 <n> failed, <checks> checks`; it exits with 1 when a case failed.
+
+## Manual 68k library slot reservation and Open-slot containment
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-manual-library-slots
+make -C developer/debug/test/m68kemu_host test-manual-library-slots-sanitize
+```
+
+The ordinary fixture is part of the host Makefile's `test` target; the
+sanitizer target is optional. `PYTHON` and `CXX` select the tools and
+`MANUAL_LIBRARY_SLOTS_ARGS` passes runner options such as
+`--build-dir /tmp/manual-library-slots` or `--prepare-only`, which writes
+the extracted sources and stops before the compiler.
+
+The runner extracts `M68KEmu_LoadM68KLibrary`, `M68KEmu_AddLibrary`,
+`m68k_library_manual`, `m68k_library_capacity`, `m68k_library_has_room`,
+`m68k_library_base_valid`, `m68k_reopen_alloc`, `m68k_reopen_write`,
+`m68k_library_find_base`, `m68k_library_record`, `m68k_library_abandon`,
+`m68k_init_struct`, `m68k_count_vectors` and `m68k_put_vectors` from
+`m68kemu_m68klib.c`, `M68KEmu_ImageHunk` and `M68KEmu_FreeImage` from
+`m68kemu_memory.c`, the memory accessors from `m68kemu_intern.h` and the
+`M68K_*` constants they use from `m68kemu_offsets.h`. DOS, the heap, hunk
+placement and `M68KEmu_Call68k()` are recording fixtures; no CPU runs.
+The 18 cases (233 checks) verify the `num_m68klibs + reserved_m68klibs <= 16`
+slot-reservation invariant across nested `AddLibrary()`, nested manual
+`!RTF_AUTOINIT` loads, nested `RTF_AUTOINIT` loads, depth-2 nesting,
+self-`AddLibrary()` deduplication, failed/invalid `rt_Init` slot release, rollback of
+registrations made by a failed init,
+wild out-of-containment reopen allocations, full 16/16 refusals, and
+`[base - 6, base + M68K_SIZEOF_LIBRARY)` Open-slot containment (lower
+boundaries 2/4/6/7 vs 8, upper boundaries, wraparound, and `low_guard`).
+The fixture prints `m68kemu manual library slots: <cases> cases, <checks>
+checks, <n> failed`; it exits with 1 when any case failed.
 
 ## Hunk file loader
 
@@ -1264,36 +1304,35 @@ These checks do not run commodities, the CPU or any guest code; they show
 what the thunk hands to the native function, not what a program then does
 with the object.
 
-## Manual 68k library slot reservation and Open-slot containment
+## 68k library search paths
 
 Run from the repository root:
 
 ```sh
-make -C developer/debug/test/m68kemu_host test-manual-library-slots
-make -C developer/debug/test/m68kemu_host test-manual-library-slots-sanitize
+make -C developer/debug/test/m68kemu_host test-library-search-paths
+make -C developer/debug/test/m68kemu_host test-library-search-paths-sanitize
 ```
 
 The ordinary fixture is part of the host Makefile's `test` target; the
 sanitizer target is optional. `PYTHON` and `CXX` select the tools and
-`MANUAL_LIBRARY_SLOTS_ARGS` passes runner options such as
-`--build-dir /tmp/manual-library-slots` or `--prepare-only`, which writes
-the extracted sources and stops before the compiler.
+`LIBRARY_SEARCH_PATHS_ARGS` passes runner options such as `--build-dir` or
+`--prepare-only`.
 
-The runner extracts `M68KEmu_LoadM68KLibrary`, `M68KEmu_AddLibrary`,
-`m68k_library_manual`, `m68k_library_capacity`, `m68k_library_has_room`,
-`m68k_library_base_valid`, `m68k_reopen_alloc`, `m68k_reopen_write`,
-`m68k_library_find_base`, `m68k_library_record`, `m68k_library_abandon`,
-`m68k_init_struct`, `m68k_count_vectors` and `m68k_put_vectors` from
-`m68kemu_m68klib.c`, `M68KEmu_ImageHunk` and `M68KEmu_FreeImage` from
-`m68kemu_memory.c`, the memory accessors from `m68kemu_intern.h` and the
-`M68K_*` constants they use from `m68kemu_offsets.h`. DOS, the heap, hunk
-placement and `M68KEmu_Call68k()` are recording fixtures; no CPU runs.
-The 17 cases (224 checks) verify the `num_m68klibs + reserved_m68klibs <= 16`
-slot-reservation invariant across nested `AddLibrary()`, nested manual
-`!RTF_AUTOINIT` loads, nested `RTF_AUTOINIT` loads, depth-2 nesting,
-self-`AddLibrary()` deduplication, failed/invalid `rt_Init` slot release,
-wild out-of-containment reopen allocations, full 16/16 refusals, and
-`[base - 6, base + M68K_SIZEOF_LIBRARY)` Open-slot containment (lower
-boundaries 2/4/6/7 vs 8, upper boundaries, wraparound, and `low_guard`).
-The fixture prints `m68kemu manual library slots: <cases> cases, <checks>
-checks, <n> failed`; it exits with 1 when any case failed.
+The runner extracts `M68KEmu_LoadM68KLibrary` and its helpers from
+`rom/m68kemu/m68kemu_m68klib.c` and `rom/m68kemu/m68kemu_memory.c` and runs
+them against a small path-aware stand-in for DOS. A name without a colon is
+looked for as lddemon looks for a native library: in the current directory,
+its `Libs/`, `PROGDIR:` and `PROGDIR:Libs/`, then in `LIBS68K:`,
+`SYS:Libs68k/`, `LIBS:m68k/` and `LIBS:`. A name with a colon is opened as it
+is and nowhere else.
+
+The 25 cases cover each place on its own and the order between them, a
+relative path with a slash, a volume or assign path that is missing or holds
+a native library, a native library or a short file passed over for a later 68k
+one, a seek, allocation or read failure on a found file, an empty name, a name too long for some of the prefixes, the requester switched off
+for every probe and `pr_WindowPtr` put back, and the caller's `IoErr()` kept
+when the library is found and when it is not. The fixture prints `ok` or
+`FAIL` per case and a final
+`m68kemu 68k library search paths: <cases> cases, <n> failed, <checks> checks`
+line, and exits 1 when a case failed. On master before this change 21 of
+the 25 cases fail. No CPU, no real DOS and no 68k program run.

@@ -320,11 +320,16 @@ static int NVME_Probe(struct NVMEBase *NVMEBase)
         nvme_tags[NVME_TAG_DEVICE].ti_Data = (IPTR)dev->dev_Object;
         OOP_GetAttr(dev->dev_Object, aHidd_PCIDevice_Driver, (IPTR *) &dev->dev_PCIDriverObject);
         HW_AddDriver(NVMEBase->storageRoot, NVMEBase->nvmeClass, nvme_tags);
-        D(
-            if (dev->dev_Controller) {
-                bug("[NVME:PCI] %s: NVME Controller Object @ 0x%p\n", __func__, dev->dev_Controller);
-            }
-        )
+
+        if (dev->dev_Controller) {
+            D(bug("[NVME:PCI] %s: NVME Controller Object @ 0x%p\n", __func__, dev->dev_Controller);)
+        } else {
+            /* No controller was created for this device. Give the claim back,
+               or nothing else can ever pick the device up. */
+            D(bug("[NVME:PCI] %s: no controller created, releasing device\n", __func__);)
+            HIDD_PCIDevice_Release(dev->dev_Object);
+            FreePooled(NVMEBase->nvme_MemPool, dev, sizeof(*dev));
+        }
     }
 
     D(bug("[NVME:PCI] %s: Hosts registered..\n", __func__));

@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: VESA Gfx hardware support functions
 */
@@ -202,6 +202,16 @@ AROS_UFH3(void, Enumerator,
 
     D(bug("[VESAGfx] Enumerator: Found device\n"));
 
+    /* This is the fallback driver a native one is meant to displace, so the
+       claim is only held while the device is being read and programmed - it
+       must not pin the card for the driver's lifetime. Where the claim fails
+       the card is being driven by somebody else and is left alone. */
+    if (HIDD_PCIDevice_Obtain(pciDevice, "vesagfx.hidd") != NULL)
+    {
+        D(bug("[VESAGfx] Enumerator: device already owned, skipping\n"));
+        return;
+    }
+
     OOP_GetAttr(pciDevice, aHidd_PCIDevice_Driver, (APTR)&driver);
     OOP_GetAttr(pciDevice, aHidd_PCIDevice_VendorID, &Vendor);
     OOP_GetAttr(pciDevice, aHidd_PCIDevice_Base0, (APTR)&buf);
@@ -223,6 +233,8 @@ AROS_UFH3(void, Enumerator,
     sd->framebuffer = (APTR)OOP_DoMethod(driver, (OOP_Msg)msg);
 
     D(bug("[VESAGfx] Got framebuffer @ %x (size=%x)\n", sd->framebuffer, size));
+
+    HIDD_PCIDevice_Release(pciDevice);
 
     AROS_USERFUNC_EXIT
 }
