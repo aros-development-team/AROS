@@ -165,7 +165,7 @@ ULONG M68KEmu_LoadM68KLibrary(struct M68KEmuContext *ctx, const char *name, ULON
     ULONG entry, base = 0, region = 0, total = 0;
     struct M68KTaskState *ts;
     /* The internal API keeps its full-width version parameter. */
-    if (version > 0xFFFFu) return 0;
+    if (!name || !name[0] || version > 0xFFFFu) return 0;
 
     struct Process *me = (struct Process *)FindTask(NULL);
     APTR oldwin = me->pr_WindowPtr;
@@ -178,23 +178,28 @@ ULONG M68KEmu_LoadM68KLibrary(struct M68KEmuContext *ctx, const char *name, ULON
     /* A probe for an optional library must not raise a volume requester */
     me->pr_WindowPtr = (APTR)-1;
 
-    /* m68k libraries without a native replacement live in LIBS68K:,
-       SYS:Libs68k/ when that assign is not set */
+    /* Match rom/lddemon search for relative names (caller's current and
+       program directories before system library locations), keeping the
+       68k-specific system directories ahead of LIBS:; an explicit
+       volume/assign path (containing ':') is probed directly only. */
     {
-        static const char *const dirs[] = { "LIBS68K:", "SYS:Libs68k/", "LIBS:m68k/", "LIBS:" };
-        ULONG d;
-
-        BOOL is_path = strchr(name, ':') || strchr(name, '/');
+        static const char *const dirs[] = {
+            "", "Libs/", "PROGDIR:", "PROGDIR:Libs/",
+            "LIBS68K:", "SYS:Libs68k/", "LIBS:m68k/", "LIBS:"
+        };
+        BOOL has_volume = strchr(name, ':') != NULL;
+        ULONG d, count = has_volume ? 1 : (ULONG)(sizeof(dirs) / sizeof(dirs[0]));
 
         fh = BNULL;
-        for (d = is_path ? 0 : 1; d <= sizeof(dirs) / sizeof(dirs[0]) && !fh; d++)
+        for (d = 0; d < count && !fh; d++)
         {
             ULONG magic = 0;
+            int n = has_volume
+                ? snprintf(path, sizeof(path), "%s", name)
+                : snprintf(path, sizeof(path), "%s%s", dirs[d], name);
 
-            if (d == 0)
-                snprintf(path, sizeof(path), "%s", name);
-            else
-                snprintf(path, sizeof(path), "%s%s", dirs[d - 1], name);
+            if (n < 0 || (size_t)n >= sizeof(path))
+                continue;
             fh = Open(path, MODE_OLDFILE);
             /* only a hunk file: LIBS: also holds the native libraries */
             if (fh && (Read(fh, &magic, 4) != 4 || AROS_BE2LONG(magic) != 0x3F3))
