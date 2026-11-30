@@ -549,7 +549,7 @@ syncache_add(struct socket *lso, const struct inetfamily *inf,
 
     bzero((caddr_t)sc, sizeof(*sc));
     syncache_fill(sc, lso, &key, th, peer_mss, scflags, s_scale, ts);
-    sc->sc_iss = (tcp_seq)tcp_iss + tcp_conn_hash(tcp_secret_key, TCPH_ISN,
+    sc->sc_iss = tcp_isn_clock() + tcp_conn_hash(tcp_secret_key, TCPH_ISN,
         SCK_HASHADDRS(&key), key.lport, key.fport, 0);
     sc->sc_rxttick = tcp_now + 1 + SYNCACHE_RXTBASE;   /* a tick more: never early */
 
