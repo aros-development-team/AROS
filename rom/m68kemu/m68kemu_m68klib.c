@@ -245,9 +245,9 @@ static BOOL m68k_library_record(struct M68KEmuContext *ctx, const char *name, UL
    recorded; the reservation is always released when rt_Init returns. An
    init that calls AddLibrary() for its own base keeps that record if it fit
    beside the reservation, and otherwise commits into the reserved slot.
-   A zero result is a failed init, which gives back what it took: the image
-   and reopen code go back here and nothing is recorded. A result that is
-   not a Library with its Open vector slot in containment cannot be used and
+   A zero result rolls back registrations made during init, then frees the
+   image and reopen code allocated by this load. A result that is not a
+   Library with its Open vector slot in containment cannot be used and
    is not recorded either;
    the reopen code goes back and the image stays, since the init may have
    left code of it in use. */
@@ -274,6 +274,7 @@ static ULONG m68k_library_manual(struct M68KEmuContext *ctx, const char *name, U
     if (!r)
         return m68k_library_abandon(ctx, entry, 0, 0);
 
+    UWORD libraries_before_init = ctx->num_m68klibs;
     ctx->reserved_m68klibs++;
     regs[8] = (entry - 4) >> 2;         /* A0: the segment list, a BPTR to the link before the first hunk */
     regs[14] = ctx->m68k_sysbase;       /* A6; D0 and A4 stay 0 */
@@ -282,6 +283,9 @@ static ULONG m68k_library_manual(struct M68KEmuContext *ctx, const char *name, U
 
     if (!base)
     {
+        /* An init can register its own base before failing. Forget every
+           registration from this attempt before its image is freed. */
+        ctx->num_m68klibs = libraries_before_init;
         m68k_log(ctx, "68k library %s: its init failed", name);
         return m68k_library_abandon(ctx, entry, r, M68K_REOPEN_BYTES);
     }

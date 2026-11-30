@@ -496,6 +496,33 @@ int main()
         CHECK(m68k_library_find_base(&ctx, OUTER_BASE) == 15, "recorded in slot 15");
     });
 
+    run("failed rt_Init rolls back library registrations made by the init", [&] {
+        M68KEmuContext ctx;
+        fresh(ctx);
+        prepare_library_struct(ctx, OUTER_BASE, OUTER_NAME, "failing.library");
+        prepare_library_struct(ctx, NESTED_BASE, NESTED_NAME, "nested.library");
+        prefill_table(ctx, 13);
+        const ULONG existing_base = ctx.m68klibs[12].base;
+        ctx.pending_images.push_back([](M68KEmuContext &c, ULONG h) { write_manual_resident(c, h, FAIL_INIT); });
+        ctx.on_call68k = [&](M68KEmuContext &c, ULONG, const ULONG *) -> ULONG {
+            M68KEmu_AddLibrary(&c, OUTER_BASE);
+            M68KEmu_AddLibrary(&c, NESTED_BASE);
+            CHECK(c.num_m68klibs == 15, "both registrations are visible during init");
+            return 0;
+        };
+
+        CHECK(M68KEmu_LoadM68KLibrary(&ctx, "failing.library", 1) == 0, "init failure returned");
+        CHECK(ctx.num_m68klibs == 13 && ctx.reserved_m68klibs == 0, "table count rolled back");
+        CHECK(m68k_library_find_base(&ctx, existing_base) == 12, "earlier library remains registered");
+        CHECK(m68k_library_find_base(&ctx, OUTER_BASE) == -1 &&
+              m68k_library_find_base(&ctx, NESTED_BASE) == -1, "init registrations no longer visible");
+        CHECK(ctx.task.tail_pc == 0 && ctx.bad_frees == 0, "failed init queues no reopen and frees no invalid block");
+
+        M68KEmu_AddLibrary(&ctx, NESTED_BASE);
+        CHECK(ctx.num_m68klibs == 14 && m68k_library_find_base(&ctx, NESTED_BASE) == 13,
+              "new registration can use the first rolled-back slot");
+    });
+
     run("15/16 slots: invalid rt_Init result (odd or outside containment) releases reserved slot", [&] {
         for (ULONG bad_base : {ULONG(OUTER_BASE + 1), ULONG(ARENA + 0x100)})
         {
