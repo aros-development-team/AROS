@@ -75,7 +75,7 @@
 
 static const char *HandshakeTemplate = "NAME/A,TYPE/A,DOMAIN/K,TIME/N/K";
 static const char version_tag[] __attribute__((used)) =
-    "\0$VER: Handshake 42.2 (21.11.2026)";
+    "\0$VER: Handshake 42.3 (30.11.2026)";
 
 static void
 HandshakeReport(CONST_STRPTR name, const struct DNSSDEvent *e)
@@ -90,7 +90,7 @@ HandshakeReport(CONST_STRPTR name, const struct DNSSDEvent *e)
     for (i = 0; i < count; i++) {
         char text[64];
 
-        SDAddressText(&addresses[i], text, (LONG)sizeof(text));
+        DNSSD_AddressToText(&addresses[i], (STRPTR)text, sizeof(text));
         SDPrintf(SDMsg(MSG_HANDSHAKE_IP), text);
     }
     SDPrintf(SDMsg(MSG_HANDSHAKE_PORT), (LONG)e->de_Port);

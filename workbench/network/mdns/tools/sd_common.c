@@ -267,184 +267,6 @@ hex_value(char c)
     return -1;
 }
 
-void
-SDAddressText(const struct DNSSDAddress *a, char *text, LONG max)
-{
-    static const char hex[] = "0123456789abcdef";
-    char out[64];
-    LONG at = 0, i, best = -1, bestLength = 0;
-
-    if (a->da_Family == DNSSD_FAMILY_IPV4) {
-        for (i = 0; i < 4; i++) {
-            UBYTE b = a->da_Bytes[i];
-
-            if (i != 0) {
-                out[at++] = '.';
-            }
-            if (b >= 100) {
-                out[at++] = (char)('0' + b / 100);
-            }
-            if (b >= 10) {
-                out[at++] = (char)('0' + (b / 10) % 10);
-            }
-            out[at++] = (char)('0' + b % 10);
-        }
-        out[at] = '\0';
-        SDStrCopy(text, out, max);
-        return;
-    }
-    /* the longest run of zero groups as "::" (RFC 5952) */
-    for (i = 0; i < 8; ) {
-        LONG j = i;
-
-        while (j < 8 && a->da_Bytes[2 * j] == 0 && a->da_Bytes[2 * j + 1] == 0) {
-            j++;
-        }
-        if (j - i > bestLength && j - i > 1) {
-            best = i;
-            bestLength = j - i;
-        }
-        i = j == i ? i + 1 : j;
-    }
-    for (i = 0; i < 8; i++) {
-        UWORD g = (UWORD)((a->da_Bytes[2 * i] << 8) | a->da_Bytes[2 * i + 1]);
-        LONG shift;
-        BOOL lead = TRUE;
-
-        if (i == best) {
-            out[at++] = ':';
-            out[at++] = ':';
-            i += bestLength - 1;
-            continue;
-        }
-        if (i != 0 && i != best + bestLength) {
-            out[at++] = ':';
-        }
-        for (shift = 12; shift >= 0; shift -= 4) {
-            UBYTE d = (UBYTE)((g >> shift) & 15);
-
-            if (d == 0 && lead && shift != 0) {
-                continue;
-            }
-            lead = FALSE;
-            out[at++] = hex[d];
-        }
-    }
-    out[at] = '\0';
-    SDStrCopy(text, out, max);
-    if (a->da_Bytes[0] == 0xfe && (a->da_Bytes[1] & 0xc0) == 0x80 &&
-        a->da_Interface != 0) {
-        char zone[12];
-        ULONG z = a->da_Interface;
-        LONG n = 0;
-
-        do {
-            zone[n++] = (char)('0' + z % 10);
-            z /= 10;
-        } while (z != 0 && n < 11);
-        at = SDStrLen(text);
-        if (at + 1 + n < max) {
-            LONG k;
-
-            text[at++] = '%';
-            for (k = n - 1; k >= 0; k--) {
-                text[at++] = zone[k];
-            }
-            text[at] = '\0';
-        }
-    }
-}
-
-BOOL
-SDParseAddress(const char *s, struct DNSSDAddress *a)
-{
-    UWORD groups[8];
-    LONG count = 0, gap = -1, i;
-    LONG value;
-
-    a->da_Interface = 0;
-    for (i = 0; i < 16; i++) {
-        a->da_Bytes[i] = 0;
-    }
-    /* IPv4: four numbers */
-    for (i = 0; s[i] != '\0' && s[i] != ':'; i++) {
-    }
-    if (s[i] == '\0') {
-        const char *p = s;
-        LONG part;
-
-        for (part = 0; part < 4; part++) {
-            value = 0;
-            if (*p < '0' || *p > '9') {
-                return FALSE;
-            }
-            for (; *p >= '0' && *p <= '9'; p++) {
-                value = value * 10 + (*p - '0');
-                if (value > 255) {
-                    return FALSE;
-                }
-            }
-            if (part < 3 && *p++ != '.') {
-                return FALSE;
-            }
-            a->da_Bytes[part] = (UBYTE)value;
-        }
-        a->da_Family = DNSSD_FAMILY_IPV4;
-        a->da_Length = 4;
-        return *p == '\0';
-    }
-    /* IPv6: groups, one "::", and a "%interface" */
-    if (s[0] == ':' && s[1] == ':') {
-        gap = 0;
-        s += 2;
-    }
-    while (*s != '\0' && *s != '%') {
-        LONG digits = 0;
-
-        value = 0;
-        while (hex_value(*s) >= 0 && digits < 4) {
-            value = value * 16 + hex_value(*s++);
-            digits++;
-        }
-        if (digits == 0 || count == 8) {
-            return FALSE;
-        }
-        groups[count++] = (UWORD)value;
-        if (*s == ':') {
-            s++;
-            if (*s == ':') {
-                if (gap >= 0) {
-                    return FALSE;
-                }
-                gap = count;
-                s++;
-            } else if (*s == '\0' || *s == '%') {
-                return FALSE;
-            }
-        } else if (*s != '\0' && *s != '%') {
-            return FALSE;
-        }
-    }
-    if ((gap < 0 && count != 8) || (gap >= 0 && count > 7)) {
-        return FALSE;
-    }
-    for (i = 0; i < count; i++) {
-        LONG at = (gap >= 0 && i >= gap) ? i + (8 - count) : i;
-
-        a->da_Bytes[2 * at] = (UBYTE)(groups[i] >> 8);
-        a->da_Bytes[2 * at + 1] = (UBYTE)groups[i];
-    }
-    if (*s == '%') {
-        if (!SDParseNum(s + 1, &value) || value == 0) {
-            return FALSE;
-        }
-        a->da_Interface = (ULONG)value;
-    }
-    a->da_Family = DNSSD_FAMILY_IPV6;
-    a->da_Length = 16;
-    return TRUE;
-}
-
 /*------------------------------------------------------------------------*/
 /* Native string helpers (no string.h) */
 
@@ -533,15 +355,15 @@ SDParseNum(const char *s, LONG *value)
 LONG
 SDTXTFromItems(UBYTE *txt, LONG max, char **items)
 {
-    LONG pos = 0, i;
+    ULONG length = 0;
+    LONG i;
 
     for (i = 0; items != NULL && items[i] != NULL; i++) {
+        /* the item, its escapes undone: a key, then "=" and its value */
+        UBYTE item[256];
         const char *c = items[i];
-        LONG start = pos++, n = 0;
+        LONG n = 0, equals = -1;
 
-        if (start >= max) {
-            return -1;
-        }
         while (*c != '\0') {
             UBYTE b = (UBYTE)*c++;
 
@@ -555,16 +377,26 @@ SDTXTFromItems(UBYTE *txt, LONG max, char **items)
                 } else {
                     return -1;
                 }
+            } else if (b == '=' && equals < 0) {
+                equals = n;
             }
-            if (n == 255 || pos >= max) {
+            if (n == 255) {
                 return -1;
             }
-            txt[pos++] = b;
-            n++;
+            item[n++] = b;
         }
-        txt[start] = (UBYTE)n;
+        if (equals >= 0) {
+            item[equals] = '\0';
+        } else {
+            item[n] = '\0';
+        }
+        if (DNSSD_TXTAddItem(txt, &length, (ULONG)max, (CONST_STRPTR)item,
+                equals >= 0 ? item + equals + 1 : NULL,
+                equals >= 0 ? (ULONG)(n - equals - 1) : 0) != DNSSD_OK) {
+            return -1;
+        }
     }
-    return pos;
+    return (LONG)length;
 }
 
 void
@@ -768,20 +600,48 @@ SDEventAddresses(const struct DNSSDEvent *e, struct DNSSDAddress *out,
 }
 
 /*------------------------------------------------------------------------*/
-/* A browse that resolves what it finds */
+/* A browse that resolves what it finds: dnssd.library's find, or, for the
+ * types on the link, a browse */
 
-struct SDFinderInstance
+LONG
+SDFinderStart(struct SDFinder *f, struct SDSession *s, CONST_STRPTR type)
 {
-    char                fi_Name[64];
-    char                fi_Type[256];
-    ULONG               fi_Interface;
-    DNSSDOperationRef   fi_Resolve;
-    ULONG               fi_ResolveID;
-    BOOL                fi_Following;   /* fi_Resolve runs until cancelled */
-    BOOL                fi_Waiting;     /* not yet resolved once */
-    BOOL                fi_Told;        /* its ADD was told */
-    struct SDService    fi_Service;
-};
+    LONG rc;
+
+    f->bf_Session = s;
+    f->bf_Operation = NULL;
+    f->bf_Types = SDStrEqual((const char *)type, SD_TYPE_SERVICES);
+    if (f->bf_Types) {
+        rc = DNSSD_Browse(s->bs_Session, type, &f->bf_Operation, TAG_DONE);
+    } else {
+        char base[256], subtype[64];
+        LONG at;
+
+        /* "_printer._sub._ipp._tcp": the subtype, and the type it is of */
+        SDStrCopy(base, (const char *)type, (LONG)sizeof(base));
+        subtype[0] = '\0';
+        for (at = 0; base[at] != '\0' && base[at] != '.'; at++) {
+        }
+        if (base[at] == '.' && base[at + 1] == '_' && base[at + 2] == 's' &&
+            base[at + 3] == 'u' && base[at + 4] == 'b' && base[at + 5] == '.' &&
+            at < (LONG)sizeof(subtype)) {
+            base[at] = '\0';
+            SDStrCopy(subtype, base, (LONG)sizeof(subtype));
+            SDStrCopy(base, (const char *)type + at + 6, (LONG)sizeof(base));
+        }
+        rc = DNSSD_Find(s->bs_Session, (CONST_STRPTR)base, &f->bf_Operation,
+            DNSSD_FindFollow, SD_FINDER_FOLLOWED,
+            DNSSD_FindResolve, SD_FINDER_RESOLVES,
+            subtype[0] != '\0' ? DNSSD_Subtype : TAG_IGNORE, (IPTR)subtype,
+            TAG_DONE);
+    }
+    if (rc == DNSSD_OK) {
+        f->bf_ID = DNSSD_OperationID(f->bf_Operation);
+    } else {
+        f->bf_Operation = NULL;
+    }
+    return rc;
+}
 
 static void
 bytes_clear(APTR to, ULONG size)
@@ -793,291 +653,68 @@ bytes_clear(APTR to, ULONG size)
     }
 }
 
-static BOOL
-bytes_equal(CONST_APTR a, CONST_APTR b, ULONG size)
-{
-    const UBYTE *x = a, *y = b;
-
-    while (size-- != 0) {
-        if (*x++ != *y++) {
-            return FALSE;
-        }
-    }
-    return TRUE;
-}
-
-/* Resolves that follow (following), or that resolve once, running now. */
-static LONG
-finder_resolving(const struct SDFinder *f, BOOL following)
-{
-    LONG i, n = 0;
-
-    for (i = 0; i < SD_FINDER_INSTANCES; i++) {
-        const struct SDFinderInstance *fi = f->bf_Instances[i];
-
-        if (fi != NULL && fi->fi_Resolve != NULL && fi->fi_Following == following) {
-            n++;
-        }
-    }
-    return n;
-}
-
-static BOOL
-finder_resolve(struct SDFinder *f, struct SDFinderInstance *fi, BOOL follow)
-{
-    /* a time limit of 0: until it is cancelled */
-    if (DNSSD_Resolve(f->bf_Session->bs_Session, (CONST_STRPTR)fi->fi_Name,
-            (CONST_STRPTR)fi->fi_Type, &fi->fi_Resolve,
-            DNSSD_Interface, fi->fi_Interface,
-            DNSSD_Timeout, follow ? 0 : 5, TAG_DONE) != DNSSD_OK) {
-        fi->fi_Resolve = NULL;
-        return FALSE;
-    }
-    fi->fi_ResolveID = DNSSD_OperationID(fi->fi_Resolve);
-    fi->fi_Following = follow;
-    fi->fi_Waiting = FALSE;
-    return TRUE;
-}
-
-/* While there is room, instances not followed are followed - those not yet
- * resolved first; past it, those not yet resolved are resolved once, up to
- * SD_FINDER_RESOLVES at a time. */
-static void
-finder_resolve_next(struct SDFinder *f)
-{
-    LONG pass, i;
-
-    for (pass = 0; pass < 2; pass++) {
-        for (i = 0; i < SD_FINDER_INSTANCES &&
-                 finder_resolving(f, TRUE) < SD_FINDER_FOLLOWED; i++) {
-            struct SDFinderInstance *fi = f->bf_Instances[i];
-
-            if (fi != NULL && fi->fi_Resolve == NULL &&
-                fi->fi_Waiting == (pass == 0)) {
-                finder_resolve(f, fi, TRUE);
-            }
-        }
-    }
-    for (i = 0; i < SD_FINDER_INSTANCES &&
-             finder_resolving(f, FALSE) < SD_FINDER_RESOLVES; i++) {
-        struct SDFinderInstance *fi = f->bf_Instances[i];
-
-        if (fi != NULL && fi->fi_Resolve == NULL && fi->fi_Waiting) {
-            finder_resolve(f, fi, FALSE);
-        }
-    }
-}
-
-static void
-finder_cancel(struct SDFinderInstance *fi)
-{
-    if (fi->fi_Resolve != NULL) {
-        DNSSD_Cancel(fi->fi_Resolve);
-        fi->fi_Resolve = NULL;
-    }
-}
-
-LONG
-SDFinderStart(struct SDFinder *f, struct SDSession *s, CONST_STRPTR type)
-{
-    char base[256], subtype[64];
-    LONG i, at;
-    LONG rc;
-
-    f->bf_Session = s;
-    f->bf_Browse = NULL;
-    for (i = 0; i < SD_FINDER_INSTANCES; i++) {
-        f->bf_Instances[i] = NULL;
-    }
-    f->bf_Types = SDStrEqual((const char *)type, SD_TYPE_SERVICES);
-    /* "_printer._sub._ipp._tcp": the subtype, and the type it is of */
-    SDStrCopy(base, (const char *)type, (LONG)sizeof(base));
-    subtype[0] = '\0';
-    for (at = 0; base[at] != '\0' && base[at] != '.'; at++) {
-    }
-    if (base[at] == '.' && base[at + 1] == '_' && base[at + 2] == 's' &&
-        base[at + 3] == 'u' && base[at + 4] == 'b' && base[at + 5] == '.' &&
-        at < (LONG)sizeof(subtype)) {
-        base[at] = '\0';
-        SDStrCopy(subtype, base, (LONG)sizeof(subtype));
-        SDStrCopy(base, (const char *)type + at + 6, (LONG)sizeof(base));
-    }
-    if (subtype[0] != '\0') {
-        rc = DNSSD_Browse(s->bs_Session, (CONST_STRPTR)base, &f->bf_Browse,
-            DNSSD_Subtype, (IPTR)subtype, TAG_DONE);
-    } else {
-        rc = DNSSD_Browse(s->bs_Session, (CONST_STRPTR)base, &f->bf_Browse,
-            TAG_DONE);
-    }
-    if (rc == DNSSD_OK) {
-        f->bf_BrowseID = DNSSD_OperationID(f->bf_Browse);
-    } else {
-        f->bf_Browse = NULL;
-    }
-    return rc;
-}
-
-static struct SDFinderInstance *
-finder_of_resolve(const struct SDFinder *f, ULONG id)
-{
-    LONG i;
-
-    for (i = 0; i < SD_FINDER_INSTANCES; i++) {
-        if (f->bf_Instances[i] != NULL && f->bf_Instances[i]->fi_Resolve != NULL &&
-            f->bf_Instances[i]->fi_ResolveID == id) {
-            return f->bf_Instances[i];
-        }
-    }
-    return NULL;
-}
-
-static LONG
-finder_browsed(struct SDFinder *f, const struct DNSSDEvent *e,
-    struct SDService *out)
-{
-    const UBYTE *label = SDEventPart(e, &e->de_Instance);
-    char name[64], type[256];
-    LONG i, slot = -1, n = (LONG)e->de_Instance.dr_Size;
-
-    if (label == NULL || n > 63) {
-        return SD_FOUND_NONE;
-    }
-    for (i = 0; i < n; i++) {
-        name[i] = (char)label[i];
-    }
-    name[n] = '\0';
-    SDEventName(e, &e->de_Type, type, (LONG)sizeof(type));
-    for (i = 0; i < SD_FINDER_INSTANCES; i++) {
-        struct SDFinderInstance *fi = f->bf_Instances[i];
-
-        if (fi == NULL) {
-            if (slot < 0) {
-                slot = i;
-            }
-        } else if (fi->fi_Interface == e->de_Interface &&
-                   SDStrEqual(fi->fi_Name, name) && SDStrEqual(fi->fi_Type, type)) {
-            if (e->de_Kind == DNSSD_EVENT_REMOVE) {
-                BOOL told = fi->fi_Told;
-
-                *out = fi->fi_Service;
-                finder_cancel(fi);
-                FreeVec(fi);
-                f->bf_Instances[i] = NULL;
-                finder_resolve_next(f);
-                return told ? SD_FOUND_REMOVE : SD_FOUND_NONE;
-            }
-            return SD_FOUND_NONE;           /* known already */
-        }
-    }
-    if (e->de_Kind != DNSSD_EVENT_ADD || slot < 0) {
-        return SD_FOUND_NONE;
-    }
-    f->bf_Instances[slot] = AllocVec(sizeof(struct SDFinderInstance),
-        MEMF_ANY | MEMF_CLEAR);
-    if (f->bf_Instances[slot] == NULL) {
-        return SD_FOUND_NONE;
-    }
-    SDStrCopy(f->bf_Instances[slot]->fi_Name, name, 64);
-    SDStrCopy(f->bf_Instances[slot]->fi_Type, type, 256);
-    f->bf_Instances[slot]->fi_Interface = e->de_Interface;
-    f->bf_Instances[slot]->fi_Waiting = TRUE;
-    finder_resolve_next(f);
-    return SD_FOUND_NONE;
-}
-
-static LONG
-finder_resolved(struct SDFinder *f, struct SDFinderInstance *fi,
-    const struct DNSSDEvent *e, struct SDService *out)
-{
-    static struct SDService now;            /* off a 68k task's small stack */
-    struct SDService *sv = &now;
-    if (e->de_Kind == DNSSD_EVENT_RESOLVED) {
-        const UBYTE *txt = SDEventPart(e, &e->de_TXT);
-        ULONG length = e->de_TXT.dr_Size;
-        BOOL told = fi->fi_Told;
-
-        bytes_clear(sv, sizeof(*sv));
-        SDStrCopy(sv->sv_Name, fi->fi_Name, (LONG)sizeof(sv->sv_Name));
-        SDStrCopy(sv->sv_Type, fi->fi_Type, (LONG)sizeof(sv->sv_Type));
-        SDEventName(e, &e->de_Target, sv->sv_Target, (LONG)sizeof(sv->sv_Target));
-        sv->sv_Interface = fi->fi_Interface;
-        sv->sv_Address = SDEventIPv4(e);
-        sv->sv_AddressCount = (UWORD)SDEventAddresses(e, sv->sv_Addresses,
-            SD_ADDRESSES);
-        sv->sv_Port = e->de_Port;
-        if (length > SD_TXT_SHOWN) {
-            length = SD_TXT_SHOWN;
-        }
-        sv->sv_TXTLength = (UWORD)length;
-        if (length != 0) {
-            CopyMem((APTR)txt, sv->sv_TXT, length);
-        }
-        /* told again only when it says something else */
-        if (told && bytes_equal(sv, &fi->fi_Service, sizeof(*sv))) {
-            return SD_FOUND_NONE;
-        }
-        fi->fi_Service = *sv;
-        fi->fi_Told = TRUE;
-        *out = *sv;
-        return told ? SD_FOUND_UPDATE : SD_FOUND_ADD;
-    }
-    if (e->de_Kind == DNSSD_EVENT_REMOVE && fi->fi_Told) {
-        fi->fi_Told = FALSE;
-        *out = fi->fi_Service;
-        return SD_FOUND_REMOVE;
-    }
-    if (e->de_Kind == DNSSD_EVENT_END) {
-        /* a resolve once, resolved or not, is over: the next one's turn */
-        finder_cancel(fi);
-        finder_resolve_next(f);
-    }
-    return SD_FOUND_NONE;
-}
-
 LONG
 SDFinderEvent(struct SDFinder *f, const struct DNSSDEvent *e,
     struct SDService *out, LONG *rc)
 {
-    struct SDFinderInstance *fi;
+    static struct SDService now;            /* off a 68k task's small stack */
+    struct SDService *sv = &now;
+    const UBYTE *label;
+    ULONG length, i;
 
     *rc = DNSSD_OK;
     if (e->de_Kind == DNSSD_EVENT_LOST) {
+        /* a find begins again by itself; the types' browse ends */
+        if (!f->bf_Types || f->bf_Operation == NULL) {
+            return SD_FOUND_NONE;
+        }
         *rc = DNSSD_ERR_BUSY;
         return SD_FOUND_END;
     }
-    if (f->bf_Browse != NULL && e->de_Operation == f->bf_BrowseID) {
-        if (e->de_Kind == DNSSD_EVENT_END) {
-            *rc = e->de_Result;
-            return SD_FOUND_END;
-        }
-        if (e->de_Kind == DNSSD_EVENT_TYPE) {
-            SDEventName(e, &e->de_Type, out->sv_Type, (LONG)sizeof(out->sv_Type));
-            return (e->de_Flags & DNSSD_EVENTF_REMOVED) ? SD_FOUND_NOTYPE :
-                SD_FOUND_TYPE;
-        }
-        if (e->de_Kind == DNSSD_EVENT_ADD || e->de_Kind == DNSSD_EVENT_REMOVE) {
-            return finder_browsed(f, e, out);
-        }
+    if (f->bf_Operation == NULL || e->de_Operation != f->bf_ID) {
         return SD_FOUND_NONE;
     }
-    fi = finder_of_resolve(f, e->de_Operation);
-    return fi != NULL ? finder_resolved(f, fi, e, out) : SD_FOUND_NONE;
+    if (e->de_Kind == DNSSD_EVENT_END) {
+        *rc = e->de_Result;
+        return SD_FOUND_END;
+    }
+    if (e->de_Kind == DNSSD_EVENT_TYPE) {
+        SDEventName(e, &e->de_Type, out->sv_Type, (LONG)sizeof(out->sv_Type));
+        return (e->de_Flags & DNSSD_EVENTF_REMOVED) ? SD_FOUND_NOTYPE :
+            SD_FOUND_TYPE;
+    }
+    if (e->de_Kind != DNSSD_EVENT_FOUND) {
+        return SD_FOUND_NONE;
+    }
+    label = SDEventPart(e, &e->de_Instance);
+    length = e->de_Instance.dr_Size < 63 ? e->de_Instance.dr_Size : 63;
+    bytes_clear(sv, sizeof(*sv));
+    for (i = 0; label != NULL && i < length; i++) {
+        sv->sv_Name[i] = (char)label[i];
+    }
+    SDEventName(e, &e->de_Type, sv->sv_Type, (LONG)sizeof(sv->sv_Type));
+    SDEventName(e, &e->de_Target, sv->sv_Target, (LONG)sizeof(sv->sv_Target));
+    sv->sv_Interface = e->de_Interface;
+    sv->sv_Address = SDEventIPv4(e);
+    sv->sv_AddressCount = (UWORD)SDEventAddresses(e, sv->sv_Addresses, SD_ADDRESSES);
+    sv->sv_Port = e->de_Port;
+    length = e->de_TXT.dr_Size < SD_TXT_SHOWN ? e->de_TXT.dr_Size : SD_TXT_SHOWN;
+    sv->sv_TXTLength = (UWORD)length;
+    if (length != 0) {
+        CopyMem((APTR)SDEventPart(e, &e->de_TXT), sv->sv_TXT, length);
+    }
+    *out = *sv;
+    if (e->de_Flags & DNSSD_EVENTF_REMOVED) {
+        return SD_FOUND_REMOVE;
+    }
+    return (e->de_Flags & DNSSD_EVENTF_CHANGED) ? SD_FOUND_UPDATE : SD_FOUND_ADD;
 }
 
 void
 SDFinderStop(struct SDFinder *f)
 {
-    LONG i;
-
-    for (i = 0; i < SD_FINDER_INSTANCES; i++) {
-        if (f->bf_Instances[i] != NULL) {
-            finder_cancel(f->bf_Instances[i]);
-            FreeVec(f->bf_Instances[i]);
-            f->bf_Instances[i] = NULL;
-        }
-    }
-    if (f->bf_Browse != NULL) {
-        DNSSD_Cancel(f->bf_Browse);
-        f->bf_Browse = NULL;
+    if (f->bf_Operation != NULL) {
+        DNSSD_Cancel(f->bf_Operation);
+        f->bf_Operation = NULL;
     }
 }

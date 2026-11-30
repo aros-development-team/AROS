@@ -75,13 +75,6 @@ void SDFormat(char *text, LONG max, CONST_STRPTR fmt, ...);
 void SDPrintTXT(const UBYTE *txt, LONG length);
 /* The same into text, cut to max - 1 bytes and always ended. */
 void SDTXTText(const UBYTE *txt, LONG length, char *text, LONG max);
-/* An address as text: "192.168.1.2", "2001:db8::1", "fe80::1%2" with the
- * interface of a link-local one. */
-void SDAddressText(const struct DNSSDAddress *a, char *text, LONG max);
-/* "192.168.1.2", "2001:db8::1" or "fe80::1%2" as an address; FALSE if it
- * is not one. */
-BOOL SDParseAddress(const char *text, struct DNSSDAddress *a);
-
 LONG SDStrLen(const char *s);
 void SDStrCopy(char *d, const char *s, LONG max);
 void SDStrAppend(char *d, const char *s, LONG max);
@@ -89,11 +82,11 @@ BOOL SDStrEqual(const char *a, const char *b);
 /* Parse one non-negative decimal LONG, rejecting empty, trailing and
  * overflowing input. */
 BOOL SDParseNum(const char *s, LONG *value);
-/* A NULL-terminated vector of "key=value" items as TXT data, each a
- * string after its length (RFC 6763 section 6); in an item "\xNN" is the
- * byte NN and "\\" a backslash, so that values may be binary. Its length,
- * or -1 when it does not fit in max, an item is longer than 255 bytes or an
- * escape is not one. */
+/* A NULL-terminated vector of "key=value" items as TXT data
+ * (DNSSD_TXTAddItem()); in an item "\xNN" is the byte NN, "\\" a
+ * backslash and "\ " a space, so that values may be binary. Its length, or
+ * -1 when it does not fit in max, an item is longer than 255 bytes, a key
+ * is not one or an escape is not one. */
 LONG SDTXTFromItems(UBYTE *txt, LONG max, char **items);
 /* The items as one line, a space between them, for showing. */
 void SDItemsText(char *out, LONG max, char **items);
@@ -169,38 +162,33 @@ struct SDService
                                  * now: its addresses, port, host or TXT */
 
 /*
- * What a browse finds is resolved, and followed: a change of an instance's
- * addresses, port, host or TXT is told again (SD_FOUND_UPDATE), until it
- * goes. A resolve that follows runs as long as the instance is there, and
- * mdnsd allows a session so many operations at a time; past
- * SD_FINDER_FOLLOWED instances the others are resolved once each, a few at
- * a time, and followed when one of those followed goes: what changed in
- * one while it was not followed is told then (SD_FOUND_UPDATE), late.
+ * What a browse finds is resolved and followed by dnssd.library's find
+ * (DNSSD_FindA()): an instance is one name, whatever the links it is on,
+ * told once it can be reached, again when it says something else, and as
+ * gone when it can be reached on no link. Past SD_FINDER_FOLLOWED instances
+ * the others are resolved once, SD_FINDER_RESOLVES at a time, and followed
+ * when one of those followed goes. A find begins again by itself when
+ * mdnsd dropped events.
  */
-#define SD_FINDER_INSTANCES 64  /* instances kept track of */
 #define SD_FINDER_FOLLOWED  16  /* followed at a time */
 #define SD_FINDER_RESOLVES  4   /* resolved once at a time; the others wait */
-/* The browse, the followed and those resolved once: 1 + 16 + 4 = 21
- * operations at most, within the DNSSD_SESSION_OPERATIONS a session can
- * always have (an operation that ends or is cancelled gives its room back at
- * once). One mdnsd refuses (DNSSD_ERR_BUSY) waits for the next room. */
-#if 1 + SD_FINDER_FOLLOWED + SD_FINDER_RESOLVES > DNSSD_SESSION_OPERATIONS
+/* The find's operations of the session: 1 + 16 + 4 = 21 at most, within
+ * the DNSSD_SESSION_OPERATIONS a session can always have. */
+#define SD_FINDER_OPERATIONS (1 + SD_FINDER_FOLLOWED + SD_FINDER_RESOLVES)
+#if SD_FINDER_OPERATIONS > DNSSD_SESSION_OPERATIONS
 #error "the finder needs more operations than a session is promised"
 #endif
-
-struct SDFinderInstance;
 
 struct SDFinder
 {
     struct SDSession         *bf_Session;
-    DNSSDOperationRef         bf_Browse;
-    ULONG                     bf_BrowseID;
+    DNSSDOperationRef         bf_Operation; /* the find, or the types' browse */
+    ULONG                     bf_ID;
     BOOL                      bf_Types;     /* a type enumeration */
-    struct SDFinderInstance  *bf_Instances[SD_FINDER_INSTANCES];
 };
 
-/* Browses type ("_http._tcp", "_printer._sub._ipp._tcp", or
- * SD_TYPE_SERVICES for the types on the link). DNSSD_OK or an error. */
+/* Finds type ("_http._tcp", "_printer._sub._ipp._tcp", or SD_TYPE_SERVICES
+ * for the types on the link). DNSSD_OK or an error. */
 LONG SDFinderStart(struct SDFinder *f, struct SDSession *s, CONST_STRPTR type);
 /* Takes one of the session's events; SD_FOUND_* and, for ADD, UPDATE and
  * REMOVE, the instance in *out (for TYPE and NOTYPE its sv_Type). */

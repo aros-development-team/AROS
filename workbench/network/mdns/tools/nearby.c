@@ -83,7 +83,7 @@
 
 static const char *NearbyTemplate = "TYPE,ALL/S,DOMAIN/K,TIME/N/K,RAW/S,PORTS/S";
 static const char version_tag[] __attribute__((used)) =
-    "\0$VER: Nearby 42.2 (21.11.2026)";
+    "\0$VER: Nearby 42.3 (30.11.2026)";
 
 static void
 NearbyPrintKind(const struct SDService *sv, BOOL gone, BOOL raw)
@@ -122,7 +122,7 @@ NearbyPrint(const struct SDService *sv, BOOL gone, BOOL raw, BOOL ports)
         for (i = 0; i < sv->sv_AddressCount; i++) {
             char text[64];
 
-            SDAddressText(&sv->sv_Addresses[i], text, (LONG)sizeof(text));
+            DNSSD_AddressToText(&sv->sv_Addresses[i], (STRPTR)text, sizeof(text));
             SDPrintf("%s%s", (CONST_STRPTR)(i != 0 ? ", " : ""), text);
         }
         SDPrintf(")");

@@ -374,7 +374,7 @@ ns_reached(const struct DNSSDEvent *e)
     SDFormat(text, (LONG)sizeof(text), SDMsg(MSG_NS_HOST), part);
     ns_line((CONST_STRPTR)text);
     for (i = 0; i < count; i++) {
-        SDAddressText(&addresses[i], part, (LONG)sizeof(part));
+        DNSSD_AddressToText(&addresses[i], (STRPTR)part, sizeof(part));
         SDFormat(text, (LONG)sizeof(text), SDMsg(MSG_NS_ADDRESS), part);
         ns_line((CONST_STRPTR)text);
     }
@@ -428,6 +428,10 @@ NSShare(CONST_STRPTR name, CONST_STRPTR type, LONG port, CONST_STRPTR info)
     LONG n = 0, i, length, rc;
 
     NSUnshare();
+    if (DNSSDBase == NULL) {
+        ns_status_error(SDMsg(MSG_NS_SHARE_FAILED), DNSSD_ERR_NOENGINE);
+        return NS_CHANGED_STATUS;
+    }
     if (port < 1 || port > 65535) {
         ns_status(SDMsg(MSG_NS_BAD_PORT));
         return NS_CHANGED_STATUS;

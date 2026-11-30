@@ -99,7 +99,7 @@
 #include "../strings.h"
 
 static const char version_tag[] __attribute__((used)) =
-    "\0$VER: dnssd 42.2 (21.11.2026)";
+    "\0$VER: dnssd 42.3 (30.11.2026)";
 
 #define DS_DNS_A       1
 #define DS_DNS_PTR     12
@@ -173,7 +173,7 @@ DSPrintService(CONST_STRPTR action, const struct SDService *sv)
 
     SDPrintf("%-8s %-28s %-22s ", action, sv->sv_Name, sv->sv_Type);
     if (sv->sv_AddressCount != 0) {
-        SDAddressText(&sv->sv_Addresses[0], address, (LONG)sizeof(address));
+        DNSSD_AddressToText(&sv->sv_Addresses[0], (STRPTR)address, sizeof(address));
     } else {
         SDStrCopy(address, "-", (LONG)sizeof(address));
     }
@@ -251,7 +251,7 @@ DSPrintAddress(const struct DNSSDAddress *a)
 {
     char text[64];
 
-    SDAddressText(a, text, (LONG)sizeof(text));
+    DNSSD_AddressToText(a, (STRPTR)text, sizeof(text));
     SDPrintf("%s", text);
 }
 
@@ -324,7 +324,7 @@ DSPrintZone(const struct SDService *sv)
             struct DNSSDAddress a = sv->sv_Addresses[i];
 
             a.da_Interface = 0;             /* a zone is no part of the record */
-            SDAddressText(&a, text, (LONG)sizeof(text));
+            DNSSD_AddressToText(&a, (STRPTR)text, sizeof(text));
             SDPrintf("%s.\t%s\t%s\n", sv->sv_Target, (CONST_STRPTR)
                 (a.da_Family == DNSSD_FAMILY_IPV4 ? "A" : "AAAA"), text);
         }
@@ -718,8 +718,7 @@ DSRun(int argc, char **argv)
         SDPrintf(SDMsg(MSG_DNSSD_NEEDS_R));
         return 5;
     }
-    if (SDStrEqual(argv[1], "-P") &&
-        (argc < 8 || !SDParseAddress(argv[7], &proxyAddr))) {
+    if (SDStrEqual(argv[1], "-P") && argc < 8) {
         SDPrintf(SDMsg(MSG_DNSSD_NEEDS_P));
         return 5;
     }
@@ -741,6 +740,13 @@ DSRun(int argc, char **argv)
     if (!SDAppOpen()) {
         SDAppPrintNoLibrary();
         return 20;
+    }
+    /* the library reads the address */
+    if (SDStrEqual(argv[1], "-P") &&
+        DNSSD_TextToAddress((CONST_STRPTR)argv[7], &proxyAddr) != DNSSD_OK) {
+        SDPrintf(SDMsg(MSG_DNSSD_NEEDS_P));
+        SDAppClose();
+        return 5;
     }
     if (SDStrEqual(argv[1], "-V")) {
         result = DSVersion();

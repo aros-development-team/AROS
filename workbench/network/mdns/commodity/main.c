@@ -80,7 +80,7 @@
 #define NS_POPKEY_ID    1
 
 static const char version_tag[] __attribute__((used)) =
-    "\0$VER: NetServices 42.0 (21.11.2026)";
+    "\0$VER: NetServices 42.1 (30.11.2026)";
 
 /* the startup code's, when started from Workbench */
 extern struct WBStartup *WBenchMsg;
