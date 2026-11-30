@@ -739,7 +739,7 @@ static int NiAdmin(struct Library *ugBase, struct TagItem *tags)
 /****** usergroup.library/ug_UserAdminA ************************************
 
     NAME
-        ug_UserAdminA - add, change or remove an account
+        ug_UserAdminA
 
     SYNOPSIS
         error = ug_UserAdminA(tags)
@@ -748,6 +748,8 @@ static int NiAdmin(struct Library *ugBase, struct TagItem *tags)
         int ug_UserAdminA(struct TagItem *);
 
     FUNCTION
+        Add, change or remove an account.
+
         Changes the user database of the system. With security.library the
         change is made by it (only root may do it); otherwise in the
         netinfo.device password database. The change is saved at once.

@@ -5,15 +5,15 @@
  *
  * Based upon usergroup.library from AmiTCP/IP.
  *
- * Copyright © 2025-2026 The AROS Dev Team.
- * Copyright © 1993 AmiTCP/IP Group, <AmiTCP-Group@hut.fi>
+ * Copyright ï¿½ 2025-2026 The AROS Dev Team.
+ * Copyright ï¿½ 1993 AmiTCP/IP Group, <AmiTCP-Group@hut.fi>
  *                  Helsinki University of Technology, Finland.
  */
 
 /****** usergroup.library/getpwent *******************************************
 
     NAME
-        getpwent, getpwnam, getpwuid, setpwent, endpwent - password database operations
+        getpwent, getpwnam, getpwuid, setpwent, endpwent
 
     SYNOPSIS
         #include <pwd.h>
@@ -38,6 +38,8 @@
         void endpwent(void);
 
     FUNCTION
+        Password database operations.
+
         These functions operate on the user database via netinfo.device
         interface. They provide convenient unix-compatible interface to the
         password unit of the netinfo.device.
