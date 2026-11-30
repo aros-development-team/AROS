@@ -388,6 +388,8 @@ void M68KEmu_HeapFree(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
         if (cur > blk) break;
     }
     r->avail += blk_size;
+    if (ctx->num_gobjs)
+        M68KEmu_GuestObjectsFreed(ctx, blk, blk + blk_size);   /* objects 68k classes made in this block are gone */
 
     /* Insert in address order */
     prev = 0;

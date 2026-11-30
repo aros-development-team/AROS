@@ -727,7 +727,7 @@ struct TagItem *m68k_to_native_taglist(struct M68KEmuContext *ctx, ULONG m68k_ad
         else if (v >= M68KEMU_HANDLE_BASE && (nat = m68k_to_host_or_shadow(ctx, v)))
             d = (IPTR)nat;
         else if (v >= M68KEMU_HEAP_BASE && v < ctx->mem_size)
-            d = (IPTR)m68k_to_host_or_shadow(ctx, v);
+            d = M68KEmu_GuestValue(ctx, v, (IPTR)m68k_to_host_or_shadow(ctx, v));
         ht[n].ti_Tag = tag;
         ht[n].ti_Data = d;
         n++;

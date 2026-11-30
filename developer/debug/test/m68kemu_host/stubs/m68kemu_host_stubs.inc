@@ -18,6 +18,7 @@ void  m68k_log(struct M68KEmuContext *, const char *, ...) {}
 void  m68k_gil_init(struct M68KEmuContext *) {}
 void  m68k_context_hold(struct M68KEmuContext *) {}
 void  m68k_boopsi_cleanup(struct M68KEmuContext *) {}
+void  M68KEmu_GuestObjectsFreed(struct M68KEmuContext *, ULONG, ULONG) {}
 void  m68k_paula_free(struct M68KEmuContext *) {}
 /* the optional engine: m68kemu_engine.c is not built here. A test that
    wants one sets eng_ops and eng_domain itself; these two do for it what

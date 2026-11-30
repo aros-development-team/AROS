@@ -253,6 +253,42 @@ test-class-storage-sanitize:
 
 .PHONY: test-class-storage test-class-storage-sanitize
 
+# 68k BOOPSI class layout on rootclass vs mirror-backed native classes: ordinary fixture in test, sanitizer optional.
+CLASS_LAYOUT_ARGS ?=
+test: test-class-layout
+
+test-class-layout:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_class_layout.py" --cxx "$(CXX)" $(CLASS_LAYOUT_ARGS)
+
+test-class-layout-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_class_layout.py" --cxx "$(CXX)" --sanitize $(CLASS_LAYOUT_ARGS)
+
+.PHONY: test-class-layout test-class-layout-sanitize
+
+# BOOPSI objects allocated by 68k classes themselves: ordinary fixture in test, sanitizer optional.
+GUEST_OBJECTS_ARGS ?=
+test: test-guest-objects
+
+test-guest-objects:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_guest_objects.py" --cxx "$(CXX)" $(GUEST_OBJECTS_ARGS)
+
+test-guest-objects-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_guest_objects.py" --cxx "$(CXX)" --sanitize $(GUEST_OBJECTS_ARGS)
+
+.PHONY: test-guest-objects test-guest-objects-sanitize
+
+# BOOPSI guest-memory OM_ADDTAIL/OM_REMOVE dispatch on rootclass: ordinary fixture in test, sanitizer optional.
+BOOPSI_GUEST_LIST_DISPATCH_ARGS ?=
+test: test-boopsi-guest-list-dispatch
+
+test-boopsi-guest-list-dispatch:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_boopsi_guest_list_dispatch.py" --cxx "$(CXX)" $(BOOPSI_GUEST_LIST_DISPATCH_ARGS)
+
+test-boopsi-guest-list-dispatch-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_boopsi_guest_list_dispatch.py" --cxx "$(CXX)" --sanitize $(BOOPSI_GUEST_LIST_DISPATCH_ARGS)
+
+.PHONY: test-boopsi-guest-list-dispatch test-boopsi-guest-list-dispatch-sanitize
+
 # Font bridge (TextAttr/TTextAttr and TextFont names): ordinary fixture in test, sanitizer optional.
 FONT_BRIDGE_ARGS ?=
 test: test-font-bridge
