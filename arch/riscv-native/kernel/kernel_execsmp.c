@@ -21,11 +21,11 @@
 #include <stdio.h>
 
 #include <kernel_base.h>
-#include <kernel_debug.h>
 
 #include "etask.h"
 #define __AROS_KERNEL__
 #include "exec_intern.h"
+#include <kernel_debug.h>
 #include "kernel_cpu.h"
 #include "kernel_riscv.h"
 
