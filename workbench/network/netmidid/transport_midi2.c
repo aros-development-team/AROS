@@ -578,16 +578,14 @@ static int midi2_open(struct netmidid *d, void *self)
            strings it also gives in its Invitation Reply, and its records
            live a minute at most, so that one that vanished is forgotten
            (M2-124-UM sections 4.4 and 4.6). */
-        static char midi2_text[256];
+        const char *pairs[] = {
+            "UMPEndpointName", d->session_name,
+            "ProductInstanceId", rt->product_id,
+            NULL
+        };
 
-        midi2_text[0] = 0;
-
-        netmidi_discovery_item(midi2_text, sizeof(midi2_text),
-                               "UMPEndpointName", d->session_name);
-        netmidi_discovery_item(midi2_text, sizeof(midi2_text),
-                               "ProductInstanceId", rt->product_id);
         netmidi_discovery_add_text(d->discovery, d->session_name,
-                                   "_midi2._udp", rt->port, midi2_text, 60);
+                                   "_midi2._udp", rt->port, pairs, 60);
     }
     return 0;
 }
