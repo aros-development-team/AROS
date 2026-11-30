@@ -135,10 +135,16 @@ static ULONG m68k_class_of(M68KEmuContext *, Class *cl) { return cl ? cl->m68k :
 
 static ULONG heap_top = 0x8000, last_alloc = 0;
 static ULONG M68KEmu_HeapAlloc(M68KEmuContext *, ULONG size, ULONG) { ULONG a = heap_top; last_alloc = size; heap_top += (size + 63) & ~15u; return a; }
-static void M68KEmu_HeapFree(M68KEmuContext *, ULONG, ULONG) {}
+static ULONG last_freed = 0;
+static int native_dispose, native_setattrs, keep_discards, keep_adopts;
+static int disposals_at_free = 0;
+static void M68KEmu_HeapFree(M68KEmuContext *, ULONG address, ULONG)
+{
+    last_freed = address;
+    disposals_at_free = native_dispose;
+}
 
 static Object *next_native;
-static int native_dispose, native_setattrs, keep_discards, keep_adopts;
 static Object *NewObjectA(Class *, unsigned char *, TagItem *) { return next_native; }
 static void DisposeObject(Object *) { native_dispose++; }
 static IPTR SetAttrsA(Object *, TagItem *) { return ++native_setattrs; }
@@ -246,6 +252,10 @@ int main()
     CHECK(all((ULONG)mo, 56, 0xa5) && all((ULONG)mo + 56, 16, 0x5a)); /* no mirror write touched it */
     thunk(m68k_DisposeObject, (ULONG)mo);
     CHECK(native_dispose == 1 && !shadow_lookup(&ctx, (ULONG)mo) && !bobj_of(&ctx, (ULONG)mo));
+    CHECK(last_freed == (ULONG)mo - O_HEADER && disposals_at_free == 1);
+    last_freed = 0;
+    thunk(m68k_DisposeObject, (ULONG)mo);
+    CHECK(native_dispose == 1 && last_freed == 0);
     std::free(reinterpret_cast<_Object *>(next_native) - 1);
 
     /* the same for a native gadget of a 68k gadget class: the mirror is written, the 68k data behind it kept */
@@ -261,6 +271,7 @@ int main()
     CHECK(arena[mo + 4] == 0 && arena[mo + 5] == 11 && all((ULONG)mo + 64, 8, 0xc3));   /* mirror updated, data kept */
     thunk(m68k_DisposeObject, (ULONG)mo);
     CHECK(native_dispose == 2 && !shadow_lookup(&ctx, (ULONG)mo));
+    CHECK(last_freed == (ULONG)mo - O_HEADER && disposals_at_free == 2);
     std::free(reinterpret_cast<_Object *>(next_native) - 1);
 
     /* a native icclass object keeps the mirror as before; a bare rootclass object gets a header-only stand-in and no mirror */
@@ -274,6 +285,13 @@ int main()
     std::memset(arena + mb, 0x77, 8);
     sync_gadget(&ctx, mb, bare);
     CHECK(all(mb, 8, 0x77));
+    /* A borrowed shadow has no BOOPSI heap block to return. */
+    Object *borrowed = native_object(&rootclass, 4);
+    shadow_register(&ctx, 0x6000, borrowed, 1);
+    last_freed = 0;
+    thunk(m68k_DisposeObject, 0x6000);
+    CHECK(native_dispose == 3 && !shadow_lookup(&ctx, 0x6000) && last_freed == 0);
+    std::free(reinterpret_cast<_Object *>(borrowed) - 1);
     std::free(reinterpret_cast<_Object *>(ic) - 1);
     std::free(reinterpret_cast<_Object *>(bare) - 1);
     for (int i = 0; i < M68KEMU_GOBJ_BLOCKS - 1; i++) { FreeVec(ctx.gobj_more[i]); ctx.gobj_more[i] = nullptr; }

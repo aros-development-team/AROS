@@ -1227,8 +1227,13 @@ IPTR m68k_DisposeObject(struct M68KEmuContext *ctx, void *cpu)
     Object *o = shadow_lookup(ctx, mo);
     if (o)
     {
+        /* Keep the stand-in alive while the native disposal runs 68k methods. */
+        BOOL stand_in = native_to_m68k(ctx, o, SHADOW_BOBJ) == mo;
+
         DisposeObject(o);
         forget_object(ctx, mo);
+        if (stand_in)
+            M68KEmu_HeapFree(ctx, mo - O_HEADER, 0);
     }
     else if (guest_owned(ctx, mo))
     {
