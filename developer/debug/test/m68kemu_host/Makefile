@@ -121,6 +121,18 @@ test-exec-ports-sanitize:
 
 .PHONY: test-exec-ports test-exec-ports-sanitize
 
+# Semaphore routing between guest memory and native Exec: ordinary fixture in test, sanitizer optional.
+SEMAPHORE_ROUTING_ARGS ?=
+test: test-semaphore-routing
+
+test-semaphore-routing:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_semaphore_routing.py" --cxx "$(CXX)" $(SEMAPHORE_ROUTING_ARGS)
+
+test-semaphore-routing-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_semaphore_routing.py" --cxx "$(CXX)" --sanitize $(SEMAPHORE_ROUTING_ARGS)
+
+.PHONY: test-semaphore-routing test-semaphore-routing-sanitize
+
 # Initial Process arguments: ordinary fixture in test, sanitizer optional.
 INITIAL_ARGUMENTS_ARGS ?=
 test: test-initial-arguments
