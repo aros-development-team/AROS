@@ -105,11 +105,15 @@ static void sync_fields(struct M68KEmuContext *ctx,
    tc_SPUpper (a NULL there made it copy through all memory). */
 void m68k_task_stack(struct M68KEmuContext *ctx, ULONG mtask, struct Task *task)
 {
+    struct M68KTaskState *ts;
+
     if (!mtask || task != FindTask(NULL))
         return;
+    /* a stack StackSwap() put the task on is the one it has until it swaps back */
+    ts = m68k_ts_find(ctx, task);
     m68k_write32(ctx, mtask + 54, ctx->stack_top - 4);   /* tc_SPReg */
-    m68k_write32(ctx, mtask + 58, ctx->stack_bottom);    /* tc_SPLower */
-    m68k_write32(ctx, mtask + 62, ctx->stack_top);       /* tc_SPUpper */
+    m68k_write32(ctx, mtask + 58, ts && ts->stk_upper ? ts->stk_lower : ctx->stack_bottom);   /* tc_SPLower */
+    m68k_write32(ctx, mtask + 62, ts && ts->stk_upper ? ts->stk_upper : ctx->stack_top);      /* tc_SPUpper */
 }
 
 /* Process streams are native BPTR handles, not containment pointers. Each

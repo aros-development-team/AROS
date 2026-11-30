@@ -122,13 +122,22 @@ AROS_UFH3(void, GM_UNIQUENAME(PCI_Enumerator),
             D(bug("[lpe32002] %s: Found %s, ProductID = %04lx\n",
                 __func__, lpe_devices[devid_count].devicename, DeviceID));
 
+            if (HIDD_PCIDevice_Obtain(pciDevice,
+                    LIBBASE->lpeb_Device.dd_Library.lib_Node.ln_Name) != NULL)
+            {
+                D(bug("[lpe32002] %s: Device is already owned!\n", __func__));
+                break;
+            }
+
             if ((unit = CreateUnit(LIBBASE, pciDevice)) != NULL)
             {
+                unit->lpeu_Owned = TRUE;
                 AddTail(&LIBBASE->lpeb_Units, &unit->lpeu_Node);
             }
             else
             {
                 D(bug("[lpe32002] %s: Failed to create unit!\n", __func__));
+                HIDD_PCIDevice_Release(pciDevice);
             }
             break;
         }

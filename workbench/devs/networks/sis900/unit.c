@@ -1025,6 +1025,12 @@ D(bug("[SiS900] DeleteUnit()\n"));
                                     Unit->sis900u_SizeMem);
         }
 
+        if (Unit->sis900u_Owned)
+        {
+            HIDD_PCIDevice_Release(Unit->sis900u_PCIDevice);
+            Unit->sis900u_Owned = FALSE;
+        }
+
         FreeMem(Unit, sizeof(struct SiS900Unit));
     }
 }

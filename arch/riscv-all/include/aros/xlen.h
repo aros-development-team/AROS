@@ -45,7 +45,12 @@
     the hardware: 8 bytes under ILP32D/LP64D, 4 under ILP32F/LP64F. Code
     that saves them keeps 8-byte slots in every case and only picks the
     opcode, so no layout differs between the ABIs. Under a soft float ABI
-    there is nothing to save and the names stay undefined.
+    there is nothing to save and the names stay undefined. Any other float
+    ABI (quad precision, or a compiler that sets none of the macros) stops
+    the build rather than silently leaving the FP registers unsaved.
+
+    The embedded ABI (ILP32E) is not supported by this shared code either:
+    it has no s2-s11, which setjmp() and the stubs save.
 */
 #if defined(__riscv_float_abi_double)
 #define __AROS_RV_FLX_STR   "fld"
@@ -61,6 +66,8 @@
 #define FREG_S  fsw
 #define FREG_L  flw
 #endif
+#elif !defined(__riscv_float_abi_soft)
+#error "aros/riscv/xlen.h: unsupported RISC-V float ABI (need double, single or soft)"
 #endif
 
 #endif /* AROS_RISCV_XLEN_H */

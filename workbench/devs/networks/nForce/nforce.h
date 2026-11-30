@@ -123,6 +123,7 @@ struct NFUnit {
 
     OOP_Object              *nu_PCIDevice;
     OOP_Object              *nu_PCIDriver;
+    BOOL                    nu_Owned;
 
     struct timeval          nu_toutPOLL;
     BOOL                    nu_toutNEED;

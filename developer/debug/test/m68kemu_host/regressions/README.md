@@ -175,7 +175,8 @@ select those tools. `REQUESTED_STACK_ARGS` passes runner options such as
 Use a fresh build directory; the default temporary directory is removed.
 
 The runner extracts the actual context constructors, eight global heap
-functions, memory accessors and task-shadow stack writer. It reads their
+functions, memory accessors and task-shadow stack writer, and
+`thunk_exec_StackSwap` from `m68kemu_thunks.c`. It reads their
 constants and the native allocation flags from the same source tree. The
 recording C fixture supplies controlled context fields and native allocation,
 initialization and task-identity collaborators; guest `ULONG` is 32-bit.
@@ -184,6 +185,10 @@ The cases cover the legacy constructor, zero/small requests, 1 MiB, four-byte
 rounding, the maximum reservation and wrapping/oversized values, both native
 allocation failures, heap accounting and reservation around the CIA/custom
 holes and ROM, absolute allocation refusal and the published task bounds.
+The `stackswap` group checks that `StackSwap()` exchanges the bounds with the
+pointer and a `FindTask()` refresh publishes them, for each task on its own,
+through a nested swap and back, with nothing kept for a task without a state
+of its own and nothing changed by `StackSwap(NULL)`.
 Requests must be rejected before allocation if no terminal free chunk would
 remain above the ROM. The fixtures preserve the stack and ROM sentinels and
 check allocation cleanup explicitly. Sanitized runs disable leak detection
@@ -1022,6 +1027,108 @@ are a plain structure and what `MakeClass()` calls counts its calls.
 No CPU and no native BOOPSI run. It prints `m68kemu class storage: <checks>
 checks, <n> failed` and exits with 1 when a check failed.
 
+## BOOPSI class layout on rootclass
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-class-layout
+make -C developer/debug/test/m68kemu_host test-class-layout-sanitize
+```
+
+The ordinary fixture is part of the host Makefile's `test` target. It needs
+Python 3.9+ and a C++17 compiler; ASan/UBSan are optional. `PYTHON` and `CXX`
+select those tools. `CLASS_LAYOUT_ARGS` passes runner options such as
+`--source-root /path/to/AROS` and `--build-dir /tmp/class-layout`. Use a fresh
+build directory; the default temporary directory is removed. The fixture is
+built with `-std=c++17 -Wall -Wextra -Werror`, so a compiler warning fails the
+target; the sanitizer target adds ASan and UBSan without recovery.
+
+The runner extracts `mirror_free`, `native_base`, `class_body`,
+`m68k_object_of`, `sync_gadget`, `forget_object`, `m68k_NewObjectA`,
+`m68k_DisposeObject` and `m68k_SetAttrsA` (plus `native_to_m68k`, `bobj_of`
+and the memory accessors from `m68kemu_intern.h`) verbatim from
+`rom/m68kemu/m68kemu_boopsi.c`, and checks that `m68k_MakeClass` derives each
+class's instance offset and body size from `class_body`.
+
+The 25 checks cover native base body sizes (`rootclass` at offset 0;
+`gadgetclass`, `icclass`, `imageclass`, non-`rootclass` roots and `NULL` at
+`O_BODY`), a three-level 68k class chain directly on `rootclass`, a 68k
+gadget subclass keeping its mirror body, compact stand-in allocation without
+`Gadget` mirror reads or writes through `NewObjectA`/`SetAttrsA`/`DisposeObject`,
+and bare `rootclass` vs `icclass` native objects. Sanitized runs disable leak
+detection by default; `ASAN_OPTIONS` can override it. These focused checks do
+not run native `intuition.library` or any 68k code.
+
+## BOOPSI objects allocated by 68k classes
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-guest-objects
+make -C developer/debug/test/m68kemu_host test-guest-objects-sanitize
+```
+
+The ordinary fixture is part of the host Makefile's `test` target. It needs
+Python 3.9+ and a C++17 compiler; ASan/UBSan are optional. `PYTHON` and `CXX`
+select those tools. `GUEST_OBJECTS_ARGS` passes runner options such as
+`--source-root /path/to/AROS` and `--build-dir /tmp/guest-objects`. Use a fresh
+build directory; the default temporary directory is removed. The fixture is
+built with `-std=c++17 -Wall -Wextra -Werror`, so a compiler warning fails the
+target; the sanitizer target adds ASan and UBSan without recovery.
+
+The runner extracts the guest-object registry helpers, `M68KEmu_GuestValue`,
+`M68KEmu_GuestObjectsFreed`, `m68k_tag_item`, `tags_in`, `tags_out`,
+`m68k_NewObjectA`, `m68k_DisposeObject`, `m68k_SetAttrsA`, `m68k_GetAttr` and
+`m68k_class_hook` verbatim from `rom/m68kemu/m68kemu_boopsi.c`,
+`m68k_to_native_taglist` from `rom/m68kemu/m68kemu_shadow.c` and the memory
+helpers from `rom/m68kemu/m68kemu_intern.h`, and checks the hooks in
+`m68kemu_memory.c`, `m68kemu_thunks.c` and `m68kemu_boopsi.c`.
+
+The fixture verifies creation by class pointer and class name, nested
+`NewObjectA`, dispatch of `OM_SET`/`OM_GET`/`OM_DISPOSE` in the 68k class,
+refusal of invalid or unowned addresses and full-table overflow, forgetting on
+`M68KEmu_HeapFree` and `m68k_FreeClass`, and withholding guest-only objects as
+`NULL` when tag lists cross into native Intuition or attribute-reading native
+superclasses while keeping them for 68k dispatchers. Sanitized runs disable
+leak detection by default; `ASAN_OPTIONS` can override it. These focused
+checks do not run native `intuition.library` or any 68k code.
+
+## BOOPSI guest-memory list methods (OM_ADDTAIL and OM_REMOVE)
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-boopsi-guest-list-dispatch
+make -C developer/debug/test/m68kemu_host test-boopsi-guest-list-dispatch-sanitize
+```
+
+The ordinary fixture is part of the host Makefile's `test` target; the
+sanitizer target is optional. `PYTHON` and `CXX` select the tools and
+`BOOPSI_GUEST_LIST_DISPATCH_ARGS` passes runner options such as
+`--build-dir /tmp/boopsi-guest-list` or `--prepare-only`, which writes the
+extracted sources and stops before the compiler.
+
+The runner extracts `thunk_boopsi_dispatch`, `mirror_free`,
+`m68k_NewObjectA`, `m68k_class_hook`, `m68k_NextObject`, `tags_out`, and
+the guest-object helpers from `m68kemu_boopsi.c` together with the memory
+and write-guard accessors from `m68kemu_intern.h`. The fixture verifies
+`OM_ADDTAIL` and `OM_REMOVE` on `guest_owned` guest-allocated objects
+(including pre-created and nested `NewObjectA` children linked into an
+in-flight group's embedded `MinList` during active `OM_NEW`), `NextObject`
+traversal, idempotent double `OM_REMOVE`, unchanged `do_method` routing
+for shadowed native objects, strict refusal of unowned objects both
+outside and during active `OM_NEW` (including prior failed same-class
+objects), shadowed native lists, non-rootclass superclasses, bogus or
+freed classes, `mo == O_HEADER`, truncated messages, odd/NULL/out-of-
+containment links, and `low_guard` write-destination prevalidation
+proving zero partial writes and zero low-write traps across every
+destination word (105 checks;
+`m68kemu boopsi guest list dispatch: <checks> checks, <n> failed`).
+Sanitized runs disable leak detection by default; `ASAN_OPTIONS` can
+override it. These focused checks do not run native `intuition.library`
+or any 68k code.
+
 ## ExecBase lists and scheduler fields of the program
 
 Run from the repository root:
@@ -1260,104 +1367,35 @@ These checks do not run commodities, the CPU or any guest code; they show
 what the thunk hands to the native function, not what a program then does
 with the object.
 
-## BOOPSI class layout on rootclass
+## 68k library search paths
 
 Run from the repository root:
 
 ```sh
-make -C developer/debug/test/m68kemu_host test-class-layout
-make -C developer/debug/test/m68kemu_host test-class-layout-sanitize
-```
-
-The ordinary fixture is part of the host Makefile's `test` target. It needs
-Python 3.9+ and a C++17 compiler; ASan/UBSan are optional. `PYTHON` and `CXX`
-select those tools. `CLASS_LAYOUT_ARGS` passes runner options such as
-`--source-root /path/to/AROS` and `--build-dir /tmp/class-layout`. Use a fresh
-build directory; the default temporary directory is removed. The fixture is
-built with `-std=c++17 -Wall -Wextra -Werror`, so a compiler warning fails the
-target; the sanitizer target adds ASan and UBSan without recovery.
-
-The runner extracts `mirror_free`, `native_base`, `class_body`,
-`m68k_object_of`, `sync_gadget`, `forget_object`, `m68k_NewObjectA`,
-`m68k_DisposeObject` and `m68k_SetAttrsA` (plus `native_to_m68k`, `bobj_of`
-and the memory accessors from `m68kemu_intern.h`) verbatim from
-`rom/m68kemu/m68kemu_boopsi.c`, and checks that `m68k_MakeClass` derives each
-class's instance offset and body size from `class_body`.
-
-The 25 checks cover native base body sizes (`rootclass` at offset 0;
-`gadgetclass`, `icclass`, `imageclass`, non-`rootclass` roots and `NULL` at
-`O_BODY`), a three-level 68k class chain directly on `rootclass`, a 68k
-gadget subclass keeping its mirror body, compact stand-in allocation without
-`Gadget` mirror reads or writes through `NewObjectA`/`SetAttrsA`/`DisposeObject`,
-and bare `rootclass` vs `icclass` native objects. Sanitized runs disable leak
-detection by default; `ASAN_OPTIONS` can override it. These focused checks do
-not run native `intuition.library` or any 68k code.
-
-## BOOPSI objects allocated by 68k classes
-
-Run from the repository root:
-
-```sh
-make -C developer/debug/test/m68kemu_host test-guest-objects
-make -C developer/debug/test/m68kemu_host test-guest-objects-sanitize
-```
-
-The ordinary fixture is part of the host Makefile's `test` target. It needs
-Python 3.9+ and a C++17 compiler; ASan/UBSan are optional. `PYTHON` and `CXX`
-select those tools. `GUEST_OBJECTS_ARGS` passes runner options such as
-`--source-root /path/to/AROS` and `--build-dir /tmp/guest-objects`. Use a fresh
-build directory; the default temporary directory is removed. The fixture is
-built with `-std=c++17 -Wall -Wextra -Werror`, so a compiler warning fails the
-target; the sanitizer target adds ASan and UBSan without recovery.
-
-The runner extracts the guest-object registry helpers, `M68KEmu_GuestValue`,
-`M68KEmu_GuestObjectsFreed`, `m68k_tag_item`, `tags_in`, `tags_out`,
-`m68k_NewObjectA`, `m68k_DisposeObject`, `m68k_SetAttrsA`, `m68k_GetAttr` and
-`m68k_class_hook` verbatim from `rom/m68kemu/m68kemu_boopsi.c`,
-`m68k_to_native_taglist` from `rom/m68kemu/m68kemu_shadow.c` and the memory
-helpers from `rom/m68kemu/m68kemu_intern.h`, and checks the hooks in
-`m68kemu_memory.c`, `m68kemu_thunks.c` and `m68kemu_boopsi.c`.
-
-The fixture verifies creation by class pointer and class name, nested
-`NewObjectA`, dispatch of `OM_SET`/`OM_GET`/`OM_DISPOSE` in the 68k class,
-refusal of invalid or unowned addresses and full-table overflow, forgetting on
-`M68KEmu_HeapFree` and `m68k_FreeClass`, and withholding guest-only objects as
-`NULL` when tag lists cross into native Intuition or attribute-reading native
-superclasses while keeping them for 68k dispatchers. Sanitized runs disable
-leak detection by default; `ASAN_OPTIONS` can override it. These focused
-checks do not run native `intuition.library` or any 68k code.
-
-## BOOPSI guest-memory list methods (OM_ADDTAIL and OM_REMOVE)
-
-Run from the repository root:
-
-```sh
-make -C developer/debug/test/m68kemu_host test-boopsi-guest-list-dispatch
-make -C developer/debug/test/m68kemu_host test-boopsi-guest-list-dispatch-sanitize
+make -C developer/debug/test/m68kemu_host test-library-search-paths
+make -C developer/debug/test/m68kemu_host test-library-search-paths-sanitize
 ```
 
 The ordinary fixture is part of the host Makefile's `test` target; the
 sanitizer target is optional. `PYTHON` and `CXX` select the tools and
-`BOOPSI_GUEST_LIST_DISPATCH_ARGS` passes runner options such as
-`--build-dir /tmp/boopsi-guest-list` or `--prepare-only`, which writes the
-extracted sources and stops before the compiler.
+`LIBRARY_SEARCH_PATHS_ARGS` passes runner options such as `--build-dir` or
+`--prepare-only`.
 
-The runner extracts `thunk_boopsi_dispatch`, `mirror_free`,
-`m68k_NewObjectA`, `m68k_class_hook`, `m68k_NextObject`, `tags_out`, and
-the guest-object helpers from `m68kemu_boopsi.c` together with the memory
-and write-guard accessors from `m68kemu_intern.h`. The fixture verifies
-`OM_ADDTAIL` and `OM_REMOVE` on `guest_owned` guest-allocated objects
-(including pre-created and nested `NewObjectA` children linked into an
-in-flight group's embedded `MinList` during active `OM_NEW`), `NextObject`
-traversal, idempotent double `OM_REMOVE`, unchanged `do_method` routing
-for shadowed native objects, strict refusal of unowned objects both
-outside and during active `OM_NEW` (including prior failed same-class
-objects), shadowed native lists, non-rootclass superclasses, bogus or
-freed classes, `mo == O_HEADER`, truncated messages, odd/NULL/out-of-
-containment links, and `low_guard` write-destination prevalidation
-proving zero partial writes and zero low-write traps across every
-destination word (105 checks;
-`m68kemu boopsi guest list dispatch: <checks> checks, <n> failed`).
-Sanitized runs disable leak detection by default; `ASAN_OPTIONS` can
-override it. These focused checks do not run native `intuition.library`
-or any 68k code.
+The runner extracts `M68KEmu_LoadM68KLibrary` and its helpers from
+`rom/m68kemu/m68kemu_m68klib.c` and `rom/m68kemu/m68kemu_memory.c` and runs
+them against a small path-aware stand-in for DOS. A name without a colon is
+looked for as lddemon looks for a native library: in the current directory,
+its `Libs/`, `PROGDIR:` and `PROGDIR:Libs/`, then in `LIBS68K:`,
+`SYS:Libs68k/`, `LIBS:m68k/` and `LIBS:`. A name with a colon is opened as it
+is and nowhere else.
+
+The 25 cases cover each place on its own and the order between them, a
+relative path with a slash, a volume or assign path that is missing or holds
+a native library, a native library or a short file passed over for a later 68k
+one, a seek, allocation or read failure on a found file, an empty name, a name too long for some of the prefixes, the requester switched off
+for every probe and `pr_WindowPtr` put back, and the caller's `IoErr()` kept
+when the library is found and when it is not. The fixture prints `ok` or
+`FAIL` per case and a final
+`m68kemu 68k library search paths: <cases> cases, <n> failed, <checks> checks`
+line, and exits 1 when a case failed. On master before this change 21 of
+the 25 cases fail. No CPU, no real DOS and no 68k program run.

@@ -103,6 +103,7 @@ struct M68KTaskState
     UWORD   nstash;
     struct MsgPort *cia_port;             /* timer.device requests that wake its waits for CIA timers */
     struct timerequest *cia_req, *delay_req;
+    ULONG   stk_lower, stk_upper;         /* the stack StackSwap() put it on, as tc_SPLower/tc_SPUpper; 0: its own */
     ULONG   cause_is[8];                  /* the software interrupts Cause() is running ... */
     UBYTE   cause_depth, cause_again;     /* ... and which were Caused again meanwhile */
 };

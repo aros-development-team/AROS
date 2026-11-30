@@ -166,7 +166,7 @@ void core_IPIHandle(void)
     if (__riscv_arosintern.RVI_AckIPI)
         __riscv_arosintern.RVI_AckIPI();
 
-    msg = krnIPIAck(~0UL);
+    msg = krnIPIAck(~0U);
 
     D(bug("[Kernel:IPI] CPU%02u: msg %08x\n", cpu, msg));
 

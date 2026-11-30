@@ -159,7 +159,7 @@ __trap_entry:
 	addiw	t1, t1, -1
 	sw	t1, TLS_TRAPDEPTH_OFFSET(tp)
 #else
-	la	t0, __riscv64_trap_depth
+	la	t0, __riscv_trap_depth
 	lw	t1, 0(t0)
 	addiw	t1, t1, -1
 	sw	t1, 0(t0)

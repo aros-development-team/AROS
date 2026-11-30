@@ -288,6 +288,7 @@ struct e1000Unit {
 
     OOP_Object              *e1ku_PCIDevice;
     OOP_Object              *e1ku_PCIDriver;
+    BOOL                    e1ku_Owned;
     IPTR                    e1ku_IRQ;
 
 #if defined(USE_FAST_PCICFG)

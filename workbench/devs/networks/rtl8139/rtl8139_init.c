@@ -130,14 +130,23 @@ D(bug("[rtl8139] PCI_Enumerator(PCI Device Obj @ %p)\n", pciDevice));
 D(bug("[rtl8139] PCI_Enumerator: Found %s NIC [%s], PCI_ID %04x:%04x Rev:%d\n", CardName, CardChipName, (unsigned int)VendorID, (unsigned int)DeviceID, (int)RevisionID));
 
 		struct RTL8139Unit *unit = NULL;
-		
+
+		if (HIDD_PCIDevice_Obtain(pciDevice,
+				LIBBASE->rtl8139b_Device.dd_Library.lib_Node.ln_Name) != NULL)
+		{
+D(bug("[rtl8139] PCI_Enumerator: Device is already owned!\n"));
+			return;
+		}
+
 		if ((unit = CreateUnit(LIBBASE, pciDevice, CardCapabilities, CardName, CardChipName)) != NULL)
 		{
+            unit->rtl8139u_Owned = TRUE;
             AddTail(&LIBBASE->rtl8139b_Units, (struct Node *)&unit->rtl8139u_Node);
         }
         else
         {
 D(bug("[rtl8139] PCI_Enumerator: Failed to create unit!\n"));
+            HIDD_PCIDevice_Release(pciDevice);
             return;
         }
 RTLD(bug("[%s] PCI_Enumerator: %s NIC I/O MEM @ %p\n", unit->rtl8139u_name, unit->rtl8139u_rtl_chipname, unit->rtl8139u_BaseMem))

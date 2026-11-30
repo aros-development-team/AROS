@@ -60,12 +60,23 @@ static void check(BOOL ok, CONST_STRPTR what)
     Flush(Output());
 }
 
-/* The ABI lets a C function change x16, x17 and x18. These callbacks do,
-   so the engine has to keep what it needs of them around the call. */
+/* The ABI lets a C function change its caller-saved registers. These
+   callbacks do, so the engine has to keep what it needs of them around the
+   call: x16-x18 on AArch64, the registers SysV does not keep on x86_64,
+   the t and a registers on riscv64. */
 static void change_scratch_registers(void)
 {
 #if defined(__aarch64__)
     __asm__ volatile("mov x16, #0x5a5a\n\tmov x17, #0x5a5a\n\tmov x18, #0x5a5a" : : : "x16", "x17", "x18");
+#elif defined(__x86_64__)
+    __asm__ volatile("mov $0x5a5a, %%ecx\n\tmov $0x5a5a, %%edx\n\tmov $0x5a5a, %%esi\n\tmov $0x5a5a, %%edi\n\t"
+                     "mov $0x5a5a, %%r8d\n\tmov $0x5a5a, %%r9d\n\tmov $0x5a5a, %%r10d\n\tmov $0x5a5a, %%r11d"
+                     : : : "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11");
+#elif defined(__riscv) && __riscv_xlen == 64
+    __asm__ volatile("li t0, 0x5a5\n\tli t1, 0x5a5\n\tli t2, 0x5a5\n\tli t3, 0x5a5\n\tli t4, 0x5a5\n\t"
+                     "li t5, 0x5a5\n\tli t6, 0x5a5\n\tli a1, 0x5a5\n\tli a2, 0x5a5\n\tli a3, 0x5a5\n\t"
+                     "li a4, 0x5a5\n\tli a5, 0x5a5\n\tli a6, 0x5a5\n\tli a7, 0x5a5"
+                     : : : "t0", "t1", "t2", "t3", "t4", "t5", "t6", "a1", "a2", "a3", "a4", "a5", "a6", "a7");
 #endif
 }
 

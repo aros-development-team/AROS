@@ -186,8 +186,8 @@ it may stop at any instruction boundary, it never starts a block once
 at most the true count for the two terminal ones. An engine that runs code
 it has generated makes sure, before it enters that code in each run, that
 the processor executes it as published (on AArch64, an
-instruction-synchronization barrier), also when it was published from
-another core.
+instruction-synchronization barrier; on RISC-V, a `fence.i`), also when
+it was published from another core.
 
 | reason | state | host may resume |
 | --- | --- | --- |

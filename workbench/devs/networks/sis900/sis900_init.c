@@ -86,13 +86,22 @@ D(bug("[SiS900] PCI_Enumerator()\n"));
 	{
 D(bug("[SiS900] PCI_Enumerator: Found %s NIC, PCI_ID %04x:%04x Rev:%d\n", CardName, VendorID, DeviceID, RevisionID));
 
+        if (HIDD_PCIDevice_Obtain(pciDevice,
+                LIBBASE->sis900b_Device.dd_Library.lib_Node.ln_Name) != NULL)
+        {
+D(bug("[SiS900] PCI_Enumerator: Device is already owned!\n"));
+            return;
+        }
+
         if ((unit = CreateUnit(LIBBASE, pciDevice, CardName, CardChipName)))
         {
+            unit->sis900u_Owned = TRUE;
             AddTail(&LIBBASE->sis900b_Units, (struct Node *)&unit->sis900u_Node);
         }
         else
         {
 D(bug("[SIS900] PCI_Enumerator: Failed to create unit!\n"));
+            HIDD_PCIDevice_Release(pciDevice);
             return;
         }
 
