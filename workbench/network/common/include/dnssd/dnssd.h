@@ -29,7 +29,7 @@
 #include <utility/tagitem.h>
 
 #define DNSSDNAME           "dnssd.library"
-#define DNSSD_VERSION       1
+#define DNSSD_VERSION       2   /* 2: DNSSD_FindA() */
 
 /* Results: DNSSD_OK, or a negative error. */
 #define DNSSD_OK            0
@@ -95,8 +95,10 @@ struct DNSSDAddress
 #define DNSSD_EVENT_REGISTERED  8   /* Register: announced under de_Instance - again if a conflict renamed it */
 #define DNSSD_EVENT_END         9   /* the operation is over: de_Result says how (DNSSD_OK, DNSSD_ERR_TIMEOUT, ...) */
 #define DNSSD_EVENT_LOST        10  /* events were dropped: start the operation again */
+#define DNSSD_EVENT_FOUND       11  /* Find: an instance, reachable on its links (version 2) */
 
-#define DNSSD_EVENTF_REMOVED    0x00000008  /* TYPE, ADDRESS, RECORD: what it reports is gone */
+#define DNSSD_EVENTF_REMOVED    0x00000008  /* TYPE, ADDRESS, RECORD, FOUND: what it reports is gone */
+#define DNSSD_EVENTF_CHANGED    0x00000010  /* FOUND: told before, it says something else now */
 
 #define DNSSD_EVENT_VERSION     2
 
@@ -159,6 +161,8 @@ struct DNSSDEvent
                                                  * 8; an IPv6 link-local one with its da_Interface */
 #define DNSSD_TimeToLive    (DNSSD_Dummy + 12)  /* Register, Update: seconds its records live, 1-4500;
                                                  * default 120 for the host's, 4500 for the others */
+#define DNSSD_FindFollow    (DNSSD_Dummy + 13)  /* Find: instances followed at a time, default 16 */
+#define DNSSD_FindResolve   (DNSSD_Dummy + 14)  /* Find: others resolved once at a time, default 4 */
 
 /* DNSSD_GetStatusA() */
 #define DNSSD_Status_Incarnation (DNSSD_Dummy + 0x100)  /* ULONG *: mdnsd's incarnation */
