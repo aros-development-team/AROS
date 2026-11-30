@@ -962,6 +962,12 @@ void DeleteUnit(struct VIARHINEBase *VIARHINEDeviceBase, struct VIARHINEUnit *Un
                                     Unit->rhineu_SizeMem);
         }
 
+        if (Unit->rhineu_Owned)
+        {
+            HIDD_PCIDevice_Release(Unit->rhineu_PCIDevice);
+            Unit->rhineu_Owned = FALSE;
+        }
+
         FreeMem(Unit, sizeof(struct VIARHINEUnit));
     }
 }

@@ -1,7 +1,8 @@
 # Copyright (C) 2026, The AROS Development Team. All rights reserved.
 #
 # A native probe of m68kjit.library through its interface alone.
-# The library is built for AArch64 targets only, and so is the probe.
+# The library is built for the processors with a code generator (aarch64,
+# x86_64, riscv64), and so is the probe.
 
 include $(SRCDIR)/config/aros.cfg
 
@@ -14,8 +15,10 @@ USER_CPPFLAGS := -I$(SRCDIR)/rom/m68kemu
 
 #MM test-m68kjit : includes linklibs workbench-libs-m68kjit
 
-#MM- test : test-m68kjit-$(AROS_TARGET_CPU)
-#MM- test-m68kjit-aarch64 : test-m68kjit
+#MM- test : test-m68kjit-build-$(AROS_TARGET_CPU)
+#MM- test-m68kjit-build-aarch64 : test-m68kjit
+#MM- test-m68kjit-build-x86_64 : test-m68kjit
+#MM- test-m68kjit-build-riscv64 : test-m68kjit
 
 %build_progs mmake=test-m68kjit \
     files=$(FILES) targetdir=$(EXEDIR)

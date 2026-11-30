@@ -1,14 +1,19 @@
 # Copyright (C) 2026, The AROS Development Team. All rights reserved.
 #
 # Host build and checks of the m68kjit engine
-# (workbench/libs/m68kjit), for an AArch64 host (macOS or Linux): the
-# translator emits AArch64 code and the checks run it. README.md says what
-# the checks are and what a run of this Makefile gave.
+# (workbench/libs/m68kjit), with the code generator of the host's
+# processor from arch/<cpu>-all/m68kjit: AArch64 (macOS or Linux), x86_64 or
+# riscv64 (Linux). The checks run the code it generates. ARCH chooses
+# another code generator, for a cross build run under an emulator; on any
+# other processor the generic one runs nothing and the checks say so.
+# README.md says what the checks are and what a run of this Makefile gave.
 
 CC     ?= cc
 CXX    ?= c++
 BUILD  ?= build
 ENGINE ?= ../../../../workbench/libs/m68kjit
+ARCH   ?= $(shell uname -m | sed -e 's/^arm64$$/aarch64/' -e 's/^amd64$$/x86_64/')
+BACKEND_DIR = $(firstword $(wildcard ../../../../arch/$(ARCH)-all/m68kjit) $(ENGINE))
 
 COMMON  = -std=c99 -Wall -Wextra -Wno-unused-parameter -Werror -g
 M68KEMU ?= ../../../../rom/m68kemu
@@ -20,26 +25,27 @@ O2FL    = $(COMMON) -O2 $(DEFS)
 # the comparison with Moira is C++, as Moira is; Moira's own warnings are not this directory's
 CXXFL   = -std=c++20 -O2 -g -w $(DEFS) -I $(M68KEMU)/Moira
 
-HEADERS = $(M68KEMU)/m68kemu_engine.h $(ENGINE)/m68kjit_intern.h $(ENGINE)/m68kjit_platform.h include/exec/types.h
-NAMES   = m68kjit_engine m68kjit_translate m68kjit_platform_host m68kjit_host_tests
-ENGINE_NAMES = m68kjit_engine m68kjit_translate m68kjit_platform_host
+HEADERS = $(M68KEMU)/m68kemu_engine.h $(ENGINE)/m68kjit_intern.h $(ENGINE)/m68kjit_platform.h \
+          $(ENGINE)/m68kjit_backend.h include/exec/types.h
+NAMES   = m68kjit_engine m68kjit_translate m68kjit_backend m68kjit_platform_host m68kjit_host_tests
+ENGINE_NAMES = m68kjit_engine m68kjit_translate m68kjit_backend m68kjit_platform_host
 # how many instructions "make check" compares with Moira
 COMPARE ?= 2000000
 
-# The translator keeps a temporary in x18, which is an ordinary caller-saved
-# register in the AROS ABI. Darwin does not keep x18 across a context
-# switch: what translated code leaves there is lost when its thread is
-# preempted. So on a Mac these checks build the translator from a copy with
-# that one temporary in x23, a register the trampolines save and the
-# translator does not use. On Linux they build the file as it is.
-ifeq ($(shell uname -s),Darwin)
-TRANSLATE = $(BUILD)/darwin/m68kjit_translate.c
-$(TRANSLATE): $(ENGINE)/m68kjit_translate.c
+# The AArch64 code generator keeps a temporary in x18, which is an ordinary
+# caller-saved register in the AROS ABI. Darwin does not keep x18 across a
+# context switch: what translated code leaves there is lost when its thread
+# is preempted. So on a Mac these checks build the code generator from a
+# copy with that one temporary in x23, a register the trampolines save and
+# the code generator does not use. Elsewhere they build the file as it is.
+ifeq ($(shell uname -s)-$(ARCH),Darwin-aarch64)
+BACKEND = $(BUILD)/darwin/m68kjit_backend.c
+$(BACKEND): $(BACKEND_DIR)/m68kjit_backend.c
 	@mkdir -p $(@D)
 	sed -e 's/^#define R_SRC     18 /#define R_SRC     23 /' $< > $@
 	grep -q '^#define R_SRC     23 ' $@
 else
-TRANSLATE = $(ENGINE)/m68kjit_translate.c
+BACKEND = $(BACKEND_DIR)/m68kjit_backend.c
 endif
 
 vpath %.c $(ENGINE) .
@@ -48,11 +54,11 @@ vpath %.c $(ENGINE) .
 
 all: $(BUILD)/asan/m68kjit_host_tests $(BUILD)/o2/m68kjit_host_tests $(BUILD)/o2/m68kjit_moira_compare
 
-$(BUILD)/asan/m68kjit_translate.o: $(TRANSLATE) $(HEADERS)
+$(BUILD)/asan/m68kjit_backend.o: $(BACKEND) $(HEADERS) $(wildcard $(ENGINE)/m68kjit_vemit.c)
 	@mkdir -p $(@D)
 	$(CC) $(ASANFL) -c $< -o $@
 
-$(BUILD)/o2/m68kjit_translate.o: $(TRANSLATE) $(HEADERS)
+$(BUILD)/o2/m68kjit_backend.o: $(BACKEND) $(HEADERS) $(wildcard $(ENGINE)/m68kjit_vemit.c)
 	@mkdir -p $(@D)
 	$(CC) $(O2FL) -c $< -o $@
 

@@ -27,8 +27,8 @@
  */
 
 /* The engine library this file looks for, and the lowest version of it that
-   has the function of the interface: a translator of 68k code for AArch64
-   targets, a library of its own. Where it is not there, "jit" refuses the
+   has the function of the interface: a translator of 68k code for aarch64,
+   x86_64 and riscv64 targets, a library of its own. Where it is not there, "jit" refuses the
    run and "auto" uses the interpreter. Any library that implements the
    interface can take this place: the name is here and nowhere else. */
 #define M68KEMU_ENGINE_LIBRARY  "m68kjit.library"

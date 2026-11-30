@@ -2420,7 +2420,7 @@ int main(void)
     }
     if (!mj_tr_runs())
     {
-        printf("SKIP: translated code runs only on AArch64 Darwin or Linux (%s)\n", mj_tr_exec_memory_kind());
+        printf("SKIP: no code generator for this processor (%s): AArch64 Darwin or Linux, x86_64 or riscv64 Linux\n", mj_tr_exec_memory_kind());
         return 1;
     }
     group("discovery", t_discovery);                 /* 1 */

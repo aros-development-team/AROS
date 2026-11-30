@@ -24,7 +24,6 @@
 #include <proto/exec.h>
 
 #include <kernel_base.h>
-#include <kernel_debug.h>
 #include <kernel_scheduler.h>
 #include <kernel_syscall.h>
 
@@ -41,6 +40,7 @@
 
 #define __AROS_KERNEL__
 #include "exec_intern.h"
+#include <kernel_debug.h>
 
 #define DSCHED(x)
 

@@ -1,12 +1,12 @@
 # m68kjit.library
 
 An optional 68k execution engine for `m68kemu.library`. It translates 68k
-code to AArch64 code and runs it. `m68kemu.library` uses it when the
-variable `M68KEMU_CPU` asks for it and works without it: the interpreter
-(Moira) stays the default and the reference.
+code to the code of the host processor and runs it. `m68kemu.library` uses
+it when the variable `M68KEMU_CPU` asks for it and works without it: the
+interpreter (Moira) stays the default and the reference.
 
-The library is built for AArch64 targets only, because the translator emits
-AArch64 code.
+The library is built for the processors that have a code generator:
+aarch64, x86_64 and riscv64. Each one's is in `arch/<cpu>-all/m68kjit`.
 
 ## What it is
 
@@ -34,10 +34,22 @@ engine stops at without executing it is one step of the interpreter.
 | `m68kjit.conf` | The library: one function |
 | `m68kjit_library.c` | That function |
 | `m68kjit_engine.c` | The nine operations, the memory map and the counters |
-| `m68kjit_translate.c` | The AArch64 translator |
-| `m68kjit_intern.h` | The private interface between the two engine files, and the test seams |
+| `m68kjit_translate.c` | The translator's core: the 68k decoder, the blocks of a domain and their code memory, the slow path of guest accesses, the run loop |
+| `m68kjit_intern.h` | The private interface between the engine and the core, and the test seams |
+| `m68kjit_backend.h` | The interface between the core and a processor's code generator: the state translated code works on, the decoded instructions, the glue |
+| `m68kjit_backend.c` | The code generator of a processor without one: it generates nothing, and the engine reports that it cannot run there |
+| `m68kjit_vemit.h`, `m68kjit_vemit.c` | The portable code generator: every instruction, its accesses and their slow paths, in operations on virtual registers that a processor implements; the x86_64 and riscv64 code generators include it |
 | `m68kjit_platform.h` | What the engine asks of the system it runs on: memory, code memory, a dead end |
 | `m68kjit_platform.c` | The answers for AROS |
+
+The code generators replace `m68kjit_backend.c` through
+`%build_archspecific`:
+
+| Directory | Code generator |
+| --- | --- |
+| `arch/aarch64-all/m68kjit` | AArch64, with emitters of its own. The 68k registers live in w0-w15. |
+| `arch/riscv64-all/m68kjit` | RV64 with Zba and Zbb (the RVA22U64 profile AROS builds for), on the portable code generator. The 68k registers live in a0-a7, t0-t6 and ra; guest memory is accessed a byte at a time, as the 68040 allows any alignment. |
+| `arch/x86_64-all/m68kjit` | x86-64 of the base instruction set, on the portable code generator. The 68k registers stay in the state and are memory operands. |
 
 The checks are in `developer/debug/test/m68kjit_host` (on a host) and
 `developer/debug/test/m68kjit` (a native probe).
@@ -83,16 +95,22 @@ memory.
 
 ## Checks
 
-- **On a host.** `developer/debug/test/m68kjit_host` compiles the two
-  engine files with test seams and runs 28 groups of checks through the
-  interface (and, from `m68kjit_intern.h`, the table of operations, the seams
-  and the self test of the encoder). On an AArch64 Mac (Apple clang 21.0.0): 71636 checks, 0
-  failed, at `-O1` with the address and undefined behaviour sanitizers and
-  at `-O2`.
+- **On a host.** `developer/debug/test/m68kjit_host` compiles the
+  engine with the host processor's code generator and test seams and runs 28
+  groups of checks through the interface (and, from `m68kjit_intern.h`, the
+  table of operations, the seams and the self test of the encoder). Each
+  code generator gives 71636 checks, 0 failed: AArch64 on an AArch64 Mac
+  (Apple clang 21.0.0) at `-O1` with the address and undefined behaviour
+  sanitizers and at `-O2`, and under qemu-aarch64 (GCC 14, `-O2`); x86_64
+  natively (GCC 14), sanitized and at `-O2`; riscv64 under qemu-riscv64
+  (GCC 14, `-O2`, `-march=rv64gc_zba_zbb`).
 - **Against Moira.** The same directory compares the engine with Moira,
   the interpreter of `m68kemu.library`, one random instruction at a time:
   registers, flags and memory. Two million cases in `make check`, and
-  fifty million more with other seeds: none differs. Its README says what
+  fifty million more with other seeds, for AArch64: none differs. x86_64
+  and riscv64 give the same counts as AArch64 for the same seed, and none
+  differs either (x86_64: fifty-two million cases; riscv64 under
+  qemu: six million). Its README says what
   the engine declines and where the reference is the manual.
 - **Native probe.** `developer/debug/test/m68kjit/m68kjitprobe` opens
   the library and runs small 68k programs through the interface, without

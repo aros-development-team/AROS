@@ -147,13 +147,22 @@ AROS_UFH3(void, GM_UNIQUENAME(PCI_Enumerator),
         {
             D(bug("[e1000] %s: Found %s e1000 NIC, ProductID = %04x\n", __func__, e1000_devices[devid_count].devicename, DeviceID));
 
+            if (HIDD_PCIDevice_Obtain(pciDevice,
+                    LIBBASE->e1kb_Device.dd_Library.lib_Node.ln_Name) != NULL)
+            {
+                D(bug("[e1000] %s: Device is already owned!\n", __func__));
+                break;
+            }
+
             if ((unit = CreateUnit(LIBBASE, pciDevice)) != NULL)
             {
+                unit->e1ku_Owned = TRUE;
                 AddTail(&LIBBASE->e1kb_Units, &unit->e1ku_Node);
             }
             else
             {
                 D(bug("[e1000] %s: Failed to create unit!\n", __func__));
+                HIDD_PCIDevice_Release(pciDevice);
             }
             break;
         }

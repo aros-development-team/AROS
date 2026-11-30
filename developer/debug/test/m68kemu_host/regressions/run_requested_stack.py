@@ -42,6 +42,7 @@ def prepare(source, output):
         return source/'rom/m68kemu'/name
     header=path('m68kemu_intern.h');memory=path('m68kemu_memory.c')
     offsets=path('m68kemu_offsets.h');shadow=path('m68kemu_shadow.c')
+    thunks = path('m68kemu_thunks.c')
     native=source/'compiler/include/exec/memory.h'
     constants=[]
     names=('M68KEMU_MEM_SIZE','M68KEMU_HEAP_BASE','M68KEMU_STACK_SIZE',
@@ -61,15 +62,16 @@ def prepare(source, output):
     sized=bool(re.search(r'\bM68KEmu_CreateContextWithStack\s*\(',memory.read_text()))
     constants.append('#define HAVE_SIZED_CONTEXT '+str(int(sized)))
     (output/'constants.inc').write_text('\n'.join(constants)+'\n')
-    accessors=['m68k_read16','m68k_read32','m68k_write_allowed','m68k_write16','m68k_write32']
+    accessors=['m68k_in_mem','m68k_read16','m68k_read32','m68k_write_allowed','m68k_write16','m68k_write32']
     (output/'accessors.inc').write_text('\n'.join(extract_function(header,n) for n in accessors))
     creators=(['M68KEmu_CreateContextWithStack'] if sized else [])+['M68KEmu_CreateContext']
     heap=['heap_publish','M68KEmu_HeapRegion','heap_largest','M68KEmu_HeapAvail',
           'M68KEmu_HeapAllocAbs','heap_alloc_in','M68KEmu_HeapAlloc','M68KEmu_HeapFree']
     (output/'production.inc').write_text('\n'.join(extract_function(memory,n) for n in creators+heap)+
-                                        '\n'+extract_function(shadow,'m68k_task_stack'))
+                                        '\n'+extract_function(shadow,'m68k_task_stack')+
+                                        '\n'+extract_function(thunks,'thunk_exec_StackSwap'))
     def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
-    record=dict(source_inputs={str(p):sha(p) for p in (header,memory,offsets,shadow,native)},
+    record=dict(source_inputs={str(p):sha(p) for p in (header,memory,offsets,shadow,thunks,native)},
                 actual_constructor_functions=creators,actual_heap_functions=heap,
                 actual_shadow_consumer='m68k_task_stack',sized=sized,
                 generated={p.name:sha(p) for p in output.glob('*.inc')},

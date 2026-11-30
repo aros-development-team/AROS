@@ -1178,6 +1178,12 @@ void DeleteUnit(struct e1000Base *e1KBase, struct e1000Unit *unit)
         if (unit->e1ku_rx_scratch)
             FreeMem(unit->e1ku_rx_scratch, unit->rx_buffer_len);
 
+        if (unit->e1ku_Owned)
+        {
+            HIDD_PCIDevice_Release(unit->e1ku_PCIDevice);
+            unit->e1ku_Owned = FALSE;
+        }
+
         FreeMem(unit, sizeof(struct e1000Unit));
     }
 }

@@ -34,6 +34,8 @@
     fourth argument it also counts by mnemonic the cases that are the same
     and the ones the engine declined.
 */
+#include <csetjmp>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -83,10 +85,23 @@ static uint8_t engmem[ARENA];       /* the engine's */
 
 /* ---- the reference: Moira as m68kemu.library configures it ---- */
 
+/* Moira divides in C. Its DIVS.L of 0x8000000000000000 by -1 overflows
+   the C division, and on a host whose division traps on that (x86) the
+   host stops it with SIGFPE: such a case is one Moira cannot give a result
+   for here, and is not used. */
+static sigjmp_buf host_trap_at;
+
+static void on_host_trap(int sig)
+{
+    (void)sig;
+    siglongjmp(host_trap_at, 1);
+}
+
 class Ref : public Moira
 {
 public:
     int exception = 0;      /* the vector of an exception taken by the last instruction, or 0 */
+    bool host_trap = false; /* the host stopped the last instruction (SIGFPE) */
 
     u8 read8(u32 addr) const override { return addr < ARENA ? refmem[addr] : 0; }
     u16 read16(u32 addr) const override { return (u16)(read8(addr) << 8 | read8(addr + 1)); }
@@ -118,14 +133,23 @@ public:
         setPC(r.pc);
         setIRD(read16(r.pc));
         setIRC(read16(r.pc + 2));
-        try
+        host_trap = false;
+        if (sigsetjmp(host_trap_at, 1))
         {
-            execute();
+            host_trap = true;
+            exception = 253;
         }
-        catch (...)
+        else
         {
-            exception = 254;        /* Moira gave up on it (a double fault) */
-            flags = 0;
+            try
+            {
+                execute();
+            }
+            catch (...)
+            {
+                exception = 254;        /* Moira gave up on it (a double fault) */
+                flags = 0;
+            }
         }
         for (int i = 0; i < 8; i++)
         {
@@ -457,6 +481,8 @@ int main(int argc, char **argv)
     unsigned long n;
     unsigned i;
 
+    signal(SIGFPE, on_host_trap);
+
     if (!ops || !mj_tr_runs())
     {
         printf("SKIP: translated code runs only on an AArch64 host\n");
@@ -504,12 +530,17 @@ int main(int argc, char **argv)
            goes there, which ends the engine's run after one instruction */
         memcpy(refmem, image, ARENA);
         completes = ref.step(before, probe);
+        if (ref.host_trap)
+        {
+            discarded++;
+            continue;
+        }
         if (completes && !(probe.pc & 1) && probe.pc < ARENA - 1)
         {
             put16(image, probe.pc, ALINE);
             memcpy(refmem, image, ARENA);
             completes = ref.step(before, want);
-            if (!completes || want.pc != probe.pc)
+            if (ref.host_trap || !completes || want.pc != probe.pc)
             {
                 /* the instruction reads the place where it ends: not a case */
                 discarded++;

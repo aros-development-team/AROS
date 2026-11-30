@@ -10,6 +10,7 @@
 
 #include <string.h>
 #include "m68kjit_intern.h"
+#include "m68kjit_backend.h"
 #include "m68kjit_platform.h"
 
 /* ---- allocation ------------------------------------------------------- */
@@ -333,7 +334,7 @@ static LONG mj_get_stats(struct M68KEngDomain *dom, struct M68KEngStats *stats)
 static const struct M68KEngOps mj_ops =
 {
     sizeof(struct M68KEngOps), M68KENG_ABI_MAJOR, M68KENG_ABI_MINOR, M68KENG_CAP_BASE,
-    M68KJIT_BLOCK_INSNS, (CONST_STRPTR)"m68kjit 1.0 (AArch64 translator)",
+    M68KJIT_BLOCK_INSNS, (CONST_STRPTR)hjb_engine_name,
     mj_domain_create, mj_domain_destroy, mj_invalidate, mj_cpu_create, mj_cpu_destroy,
     mj_get_reg, mj_set_reg, mj_run, mj_get_stats
 };

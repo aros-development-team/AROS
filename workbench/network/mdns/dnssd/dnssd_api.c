@@ -1019,6 +1019,8 @@ out:
             than 1300 where it can be; none: one empty string
         DNSSD_Subtype - a subtype it has ("_printer"), one tag each
         DNSSD_Domain - default "local"
+        DNSSD_Interface - published on this interface index alone, and its
+            name contested only there; default every link
         DNSSD_TimeToLive - seconds its records live in other hosts' caches,
             1-4500 (RFC 6762 section 10); default 120 for the SRV and the
             host's addresses, 4500 for the others

@@ -37,8 +37,15 @@ AllocPages(size_t size, ULONG req)
 
 #if defined(__AMIGAOS4__) || defined(__AROS__)
     unsigned long a;
+    ULONG flags = MEMF_PUBLIC;
+
+#if defined(__AROS__)
+    /* The EMU10K1 page table holds 31-bit bus addresses (shifted left
+       by one), so the chip cannot reach memory above 2 GB. */
+    flags |= MEMF_31BIT;
+#endif
     // FIXME: This should be non-cachable, DMA-able memory
-    address = AllocVec(size + PAGE_SIZE + sizeof(APTR), MEMF_PUBLIC);
+    address = AllocVec(size + PAGE_SIZE + sizeof(APTR), flags);
 
     if(address != NULL) {
         a = (unsigned long) address;
@@ -91,9 +98,24 @@ pci_alloc_consistent(void *pci_dev, size_t size, dma_addr_t *dma_handle)
     void *res;
 
 //  res = pci_alloc_dmamem( pci_dev, size );
-    res = (void *) AllocPages(size, MEMF_PUBLIC | MEMF_CLEAR);
+    IPTR busaddr;
 
-    *dma_handle = (dma_addr_t) ahi_pci_logic_to_physic_addr(res, pci_dev);
+    res = (void *) AllocPages(size, MEMF_PUBLIC | MEMF_CLEAR);
+    if(res == NULL) {
+        *dma_handle = 0;
+        return NULL;
+    }
+
+    busaddr = (IPTR) ahi_pci_logic_to_physic_addr(res, pci_dev);
+
+    /* Refuse memory the chip cannot address (see AllocPages()) */
+    if(busaddr + size - 1 > 0x7fffffffUL) {
+        pci_free_consistent(pci_dev, size, res, 0);
+        *dma_handle = 0;
+        return NULL;
+    }
+
+    *dma_handle = (dma_addr_t) busaddr;
 
     return res;
 }

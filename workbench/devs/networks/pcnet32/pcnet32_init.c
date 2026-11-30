@@ -65,12 +65,27 @@ D(bug("[pcnet32] init.PCI_Enumerator()\n"));
         (DeviceID == 0x2001)    ||
         (DeviceID == 0x2625))
     {
+        struct PCN32Unit   *unit;
+
 D(bug("[pcnet32] Found PCNet32 NIC, ProductID = %04x\n", DeviceID));
 
-        struct PCN32Unit   *unit = CreateUnit(LIBBASE, pciDevice);
-        LIBBASE->pcnb_unit = unit;
+        if (HIDD_PCIDevice_Obtain(pciDevice,
+                LIBBASE->pcnb_Device.dd_Library.lib_Node.ln_Name) != NULL)
+        {
+            D(bug("[pcnet32] Device is already owned!\n"));
+        }
+        else if ((unit = CreateUnit(LIBBASE, pciDevice)) != NULL)
+        {
+            unit->pcnu_Owned = TRUE;
+            LIBBASE->pcnb_unit = unit;
 
-D(bug("[pcnet32] PCNet32 NIC I/O MEM @ %08x\n", unit->pcnu_BaseMem)); 
+D(bug("[pcnet32] PCNet32 NIC I/O MEM @ %08x\n", unit->pcnu_BaseMem));
+        }
+        else
+        {
+            D(bug("[pcnet32] Failed to create unit!\n"));
+            HIDD_PCIDevice_Release(pciDevice);
+        }
     }
 
     AROS_USERFUNC_EXIT

@@ -175,7 +175,8 @@ select those tools. `REQUESTED_STACK_ARGS` passes runner options such as
 Use a fresh build directory; the default temporary directory is removed.
 
 The runner extracts the actual context constructors, eight global heap
-functions, memory accessors and task-shadow stack writer. It reads their
+functions, memory accessors and task-shadow stack writer, and
+`thunk_exec_StackSwap` from `m68kemu_thunks.c`. It reads their
 constants and the native allocation flags from the same source tree. The
 recording C fixture supplies controlled context fields and native allocation,
 initialization and task-identity collaborators; guest `ULONG` is 32-bit.
@@ -184,6 +185,10 @@ The cases cover the legacy constructor, zero/small requests, 1 MiB, four-byte
 rounding, the maximum reservation and wrapping/oversized values, both native
 allocation failures, heap accounting and reservation around the CIA/custom
 holes and ROM, absolute allocation refusal and the published task bounds.
+The `stackswap` group checks that `StackSwap()` exchanges the bounds with the
+pointer and a `FindTask()` refresh publishes them, for each task on its own,
+through a nested swap and back, with nothing kept for a task without a state
+of its own and nothing changed by `StackSwap(NULL)`.
 Requests must be rejected before allocation if no terminal free chunk would
 remain above the ROM. The fixtures preserve the stack and ROM sentinels and
 check allocation cleanup explicitly. Sanitized runs disable leak detection
@@ -985,6 +990,39 @@ production includes without compiling or executing a test. These focused
 checks do not create a native process, take a real lock, execute the CPU or
 any guest code, or qualify a complete library or application.
 
+## BOOPSI class stand-ins with the shadow table full
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-boopsi-makeclass-shadow-cap
+make -C developer/debug/test/m68kemu_host test-boopsi-makeclass-shadow-cap-sanitize
+```
+
+The ordinary fixture is part of the host Makefile's `test` target; the
+sanitizer target is optional. `PYTHON` and `CXX` select the tools and
+`BOOPSI_MAKECLASS_SHADOW_CAP_ARGS` passes runner options such as
+`--build-dir`.
+
+The runner extracts `shadow_register`, `shadow_lookup` and `shadow_remove`
+from `m68kemu_thunks.c` and `native_to_m68k`, the class record helpers,
+`class_body` (with `mirror_free` where it exists), `m68k_class_of`,
+`m68k_MakeClass` and `m68k_FreeClass` from `m68kemu_boopsi.c`, and runs them
+on the real shadow table of 1024 entries, with `MakeClass()`, `FreeClass()`
+and the program heap replaced by parts that count what is live.
+
+The checks cover a class made and freed; `MakeClass()` with the table full
+and its superclass already known, refused with nothing left behind and made
+once an entry is free; a native superclass the program has no stand-in for
+yet, with the table full (`m68k_class_of()` keeps no stand-in it could not
+register), with one entry free (the superclass stand-in is kept, the class
+is refused) and with two; and a superclass stand-in that cannot be
+allocated while the table has room, where `MakeClass()` refuses the class
+rather than give it no superclass. The fixture prints `FAIL line <n>` for a
+failed check and a final `m68kemu makeclass shadow cap: <checks> checks,
+<n> failed` line, and exits 1 when any check failed. No CPU, no native
+intuition.library and no 68k program run.
+
 ## BOOPSI class storage
 
 Run from the repository root:
@@ -1260,35 +1298,35 @@ These checks do not run commodities, the CPU or any guest code; they show
 what the thunk hands to the native function, not what a program then does
 with the object.
 
-## BOOPSI class stand-ins with the shadow table full
+## 68k library search paths
 
 Run from the repository root:
 
 ```sh
-make -C developer/debug/test/m68kemu_host test-boopsi-makeclass-shadow-cap
-make -C developer/debug/test/m68kemu_host test-boopsi-makeclass-shadow-cap-sanitize
+make -C developer/debug/test/m68kemu_host test-library-search-paths
+make -C developer/debug/test/m68kemu_host test-library-search-paths-sanitize
 ```
 
 The ordinary fixture is part of the host Makefile's `test` target; the
 sanitizer target is optional. `PYTHON` and `CXX` select the tools and
-`BOOPSI_MAKECLASS_SHADOW_CAP_ARGS` passes runner options such as
-`--build-dir`.
+`LIBRARY_SEARCH_PATHS_ARGS` passes runner options such as `--build-dir` or
+`--prepare-only`.
 
-The runner extracts `shadow_register`, `shadow_lookup` and `shadow_remove`
-from `m68kemu_thunks.c` and `native_to_m68k`, the class record helpers,
-`class_body` (with `mirror_free` where it exists), `m68k_class_of`,
-`m68k_MakeClass` and `m68k_FreeClass` from `m68kemu_boopsi.c`, and runs them
-on the real shadow table of 1024 entries, with `MakeClass()`, `FreeClass()`
-and the program heap replaced by parts that count what is live.
+The runner extracts `M68KEmu_LoadM68KLibrary` and its helpers from
+`rom/m68kemu/m68kemu_m68klib.c` and `rom/m68kemu/m68kemu_memory.c` and runs
+them against a small path-aware stand-in for DOS. A name without a colon is
+looked for as lddemon looks for a native library: in the current directory,
+its `Libs/`, `PROGDIR:` and `PROGDIR:Libs/`, then in `LIBS68K:`,
+`SYS:Libs68k/`, `LIBS:m68k/` and `LIBS:`. A name with a colon is opened as it
+is and nowhere else.
 
-The checks cover a class made and freed; `MakeClass()` with the table full
-and its superclass already known, refused with nothing left behind and made
-once an entry is free; a native superclass the program has no stand-in for
-yet, with the table full (`m68k_class_of()` keeps no stand-in it could not
-register), with one entry free (the superclass stand-in is kept, the class
-is refused) and with two; and a superclass stand-in that cannot be
-allocated while the table has room, where `MakeClass()` refuses the class
-rather than give it no superclass. The fixture prints `FAIL line <n>` for a
-failed check and a final `m68kemu makeclass shadow cap: <checks> checks,
-<n> failed` line, and exits 1 when any check failed. No CPU, no native
-intuition.library and no 68k program run.
+The 25 cases cover each place on its own and the order between them, a
+relative path with a slash, a volume or assign path that is missing or holds
+a native library, a native library or a short file passed over for a later 68k
+one, a seek, allocation or read failure on a found file, an empty name, a name too long for some of the prefixes, the requester switched off
+for every probe and `pr_WindowPtr` put back, and the caller's `IoErr()` kept
+when the library is found and when it is not. The fixture prints `ok` or
+`FAIL` per case and a final
+`m68kemu 68k library search paths: <cases> cases, <n> failed, <checks> checks`
+line, and exits 1 when a case failed. On master before this change 21 of
+the 25 cases fail. No CPU, no real DOS and no 68k program run.

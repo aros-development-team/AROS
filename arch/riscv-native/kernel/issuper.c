@@ -24,7 +24,7 @@
  * lives in the TLS).
  */
 #if !defined(__AROSEXEC_SMP__)
-int __riscv64_trap_depth;
+int __riscv_trap_depth;
 #endif
 
 AROS_LH0I(int, KrnIsSuper,

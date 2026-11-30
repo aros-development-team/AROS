@@ -53,7 +53,8 @@ mode, enabling CPU detection code used by programs like SysInfo.
 An optional engine, a separate library that implements the interface of
 `m68kemu_engine.h`, can run the 68k code between library calls under the
 interpreter: `M68KEMU_CPU` set to `jit` or `auto` selects it. The library
-looked for is `m68kjit.library`, a translator for AArch64 targets; where
+looked for is `m68kjit.library`, a translator for aarch64, x86_64 and riscv64
+targets; where
 it is absent `jit` refuses the run and `auto` uses the interpreter. Without
 the variable the interpreter runs everything, as before. See `INTERNALS.md`,
 The Optional Engine.

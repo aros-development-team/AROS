@@ -2,7 +2,8 @@
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
     Host checks of m68kjit: the host's side of m68kjit_platform.h, for
-    macOS and Linux on AArch64. The AROS library has its own in
+    macOS and Linux on AArch64, Linux on x86_64 and riscv64. The AROS
+    library has its own in
     workbench/libs/m68kjit/m68kjit_platform.c.
 */
 #if defined(__APPLE__)
