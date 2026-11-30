@@ -3794,6 +3794,13 @@ endif
 # takes a [patch] entry whose version is the locked one. Builds then run
 # with --offline.
 #
+# The stamp is a target with prerequisites rather than a test for an existing
+# file, so that a store which gains a crate or moves to another version pins
+# the lock again instead of leaving it wherever cargo last resolved it. A lock
+# that has drifted off a store's version leaves that store's [patch] entry
+# unused, and does it silently unless the version cargo chose is also one the
+# cargo home has never downloaded - only then does the offline build fail.
+#
 # Arguments:
 #
 #     - mmake       = mmaketarget
@@ -3803,20 +3810,25 @@ endif
 #     - locks       = "<name>@<locked prefix>:<version>" entries, usually
 #                     $(RUST_CRATES_LOCK) $(CONTRIB_RUST_CRATES_LOCK)
 #     - name        = what to call the program in messages
+#     - deps        = what the resolution depends on besides this directory's
+#                     mmakefile and rust.cfg: the crate stores' generated cargo
+#                     configuration files, and the .cfg files holding the
+#                     versions that \locks\ pins to.
 #
-%define rust_cargo_fetch mmake=/A cargo=/A manifest=/A stamp=/A locks= name=
+%define rust_cargo_fetch mmake=/A cargo=/A manifest=/A stamp=/A locks= name= deps=
 
 #MM
-%(mmake) :
-	@$(IF) ! $(TEST) -f %(stamp) ; then \
-	    $(ECHO) "Fetching   %(name) crates into $(RUST_CARGO_HOME)" ; \
-	    $(MKDIR) -p $(RUST_CARGO_HOME) ; \
-	    for c in x %(locks) ; do if [ "$$c" != x ] ; then \
-	        %(cargo) update %(manifest) -p "$${c%%:*}" --precise "$${c#*:}" >/dev/null 2>&1 || true ; \
-	    fi ; done ; \
-	    %(cargo) fetch %(manifest) \
-	    && $(TOUCH) %(stamp) ; \
-	fi
+%(mmake) : %(stamp)
+
+%(stamp) : $(TOP)/$(CURDIR)/mmakefile $(SRCDIR)/tools/crosstools/rust.cfg %(deps)
+	%mkdirs_q $(dir %(stamp))
+	@$(ECHO) "Fetching   %(name) crates into $(RUST_CARGO_HOME)"
+	@$(MKDIR) -p $(RUST_CARGO_HOME)
+	@for c in x %(locks) ; do if [ "$$c" != x ] ; then \
+	    %(cargo) update %(manifest) -p "$${c%%:*}" --precise "$${c#*:}" >/dev/null 2>&1 || true ; \
+	fi ; done
+	@%(cargo) fetch %(manifest)
+	@$(TOUCH) $@
 %end
 #------------------------------------------------------------------------------
 
