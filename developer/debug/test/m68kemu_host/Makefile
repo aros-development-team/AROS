@@ -217,6 +217,18 @@ test-shadow-layouts-sanitize:
 
 .PHONY: test-shadow-layouts test-shadow-layouts-sanitize
 
+# MakeClass and class stand-ins with the shadow table full: ordinary fixture in test, sanitizer optional.
+BOOPSI_MAKECLASS_SHADOW_CAP_ARGS ?=
+test: test-boopsi-makeclass-shadow-cap
+
+test-boopsi-makeclass-shadow-cap:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_boopsi_makeclass_shadow_cap.py" --cxx "$(CXX)" $(BOOPSI_MAKECLASS_SHADOW_CAP_ARGS)
+
+test-boopsi-makeclass-shadow-cap-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_boopsi_makeclass_shadow_cap.py" --cxx "$(CXX)" --sanitize $(BOOPSI_MAKECLASS_SHADOW_CAP_ARGS)
+
+.PHONY: test-boopsi-makeclass-shadow-cap test-boopsi-makeclass-shadow-cap-sanitize
+
 # A 68k child without a guest Process: ordinary fixture in test, sanitizer optional.
 CHILD_PROJECTION_ARGS ?=
 test: test-child-projection
