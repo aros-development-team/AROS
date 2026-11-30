@@ -438,63 +438,138 @@ static struct List *list_in(struct M68KEmuContext *ctx, ULONG ml)
    it to the program, and the intuition functions the program calls on it
    run the method in its own 68k class. Only objects handed out so are
    known; no other address is taken for one. */
+static ULONG *gobj_block(struct M68KEmuContext *ctx, UWORD b)
+{
+    return b ? ctx->gobj_more[b - 1] : ctx->gobjs;
+}
+
+static ULONG *gobj_slot(struct M68KEmuContext *ctx, UWORD i)
+{
+    return &gobj_block(ctx, i / M68KEMU_GOBJ_BLOCK)[i % M68KEMU_GOBJ_BLOCK];
+}
+
+/* Room for one more guest-made object: allocate the next block on demand.
+   FALSE, with nothing changed, at the hard cap or without memory. */
+static BOOL gobj_room(struct M68KEmuContext *ctx)
+{
+    UWORD n = ctx->num_gobjs, b = n / M68KEMU_GOBJ_BLOCK;
+
+    if (n >= M68KEMU_MAX_GOBJS)
+        return FALSE;
+    if (b && !ctx->gobj_more[b - 1] &&
+        !(ctx->gobj_more[b - 1] = (ULONG *)AllocVec(M68KEMU_GOBJ_BLOCK * sizeof(ULONG),
+                                                    MEMF_ANY | MEMF_CLEAR)))
+        return FALSE;
+    return TRUE;
+}
+
+/* Remove dense entry i by moving the last live entry into its slot. */
+static void gobj_drop_at(struct M68KEmuContext *ctx, UWORD i)
+{
+    ULONG *last = gobj_slot(ctx, --ctx->num_gobjs);
+    ULONG *cur = gobj_slot(ctx, i);
+
+    *cur = *last;
+    *last = 0;
+}
+
 static BOOL guest_owned(struct M68KEmuContext *ctx, ULONG mo)
 {
-    for (int i = 0; mo && i < M68KEMU_MAX_GOBJS; i++)
-        if (ctx->gobjs[i] == mo)
-            return TRUE;
+    UWORD rem = ctx->num_gobjs;
+
+    if (!mo || !rem)
+        return FALSE;
+    for (UWORD b = 0; rem; b++)
+    {
+        ULONG *blk = gobj_block(ctx, b);
+        UWORD take = rem > M68KEMU_GOBJ_BLOCK ? M68KEMU_GOBJ_BLOCK : rem;
+
+        if (!blk)
+            break;
+        for (UWORD j = 0; j < take; j++)
+            if (blk[j] == mo)
+                return TRUE;
+        rem -= take;
+    }
     return FALSE;
 }
 
 static BOOL guest_own(struct M68KEmuContext *ctx, ULONG mo)
 {
-    for (int i = 0; i < M68KEMU_MAX_GOBJS; i++)
-        if (!ctx->gobjs[i])
-        {
-            ctx->gobjs[i] = mo;
-            ctx->num_gobjs++;
-            return TRUE;
-        }
+    if (!mo)
+        return FALSE;
+    if (guest_owned(ctx, mo))
+        return TRUE;
+    if (gobj_room(ctx))
+    {
+        *gobj_slot(ctx, ctx->num_gobjs++) = mo;
+        return TRUE;
+    }
     if (!ctx->gobjs_full_said)
     {
         ctx->gobjs_full_said = TRUE;
-        m68k_log(ctx, "%s: more than %u objects made by 68k classes themselves, further ones refused",
-                 ctx->program_name[0] ? ctx->program_name : "68k program", (unsigned)M68KEMU_MAX_GOBJS);
+        if (ctx->num_gobjs >= M68KEMU_MAX_GOBJS)
+            m68k_log(ctx, "%s: more than %u objects made by 68k classes themselves, further ones refused",
+                     ctx->program_name[0] ? ctx->program_name : "68k program", (unsigned)M68KEMU_MAX_GOBJS);
+        else
+            m68k_log(ctx, "%s: no memory for more than %u objects made by 68k classes themselves, further ones refused",
+                     ctx->program_name[0] ? ctx->program_name : "68k program", (unsigned)ctx->num_gobjs);
     }
     return FALSE;
 }
 
 static void guest_disown(struct M68KEmuContext *ctx, ULONG mo)
 {
-    for (int i = 0; mo && i < M68KEMU_MAX_GOBJS; i++)
-        if (ctx->gobjs[i] == mo)
-        {
-            ctx->gobjs[i] = 0;
-            ctx->num_gobjs--;
-        }
+    UWORD rem = ctx->num_gobjs;
+
+    if (!mo || !rem)
+        return;
+    for (UWORD b = 0; rem; b++)
+    {
+        ULONG *blk = gobj_block(ctx, b);
+        UWORD take = rem > M68KEMU_GOBJ_BLOCK ? M68KEMU_GOBJ_BLOCK : rem;
+
+        if (!blk)
+            break;
+        for (UWORD j = 0; j < take; j++)
+            if (blk[j] == mo)
+            {
+                gobj_drop_at(ctx, (UWORD)(b * M68KEMU_GOBJ_BLOCK + j));
+                return;
+            }
+        rem -= take;
+    }
 }
 
 /* the program freed a heap block (FreePooled, FreeVec, FreeMem, DeletePool):
    objects in it are gone, also when 68k code disposed them itself */
 void M68KEmu_GuestObjectsFreed(struct M68KEmuContext *ctx, ULONG start, ULONG end)
 {
-    for (int i = 0; ctx->num_gobjs && i < M68KEMU_MAX_GOBJS; i++)
-        if (ctx->gobjs[i] && ctx->gobjs[i] - O_HEADER >= start && ctx->gobjs[i] - O_HEADER < end)   /* by its header: a zero-size body ends at the block's end */
-        {
-            ctx->gobjs[i] = 0;
-            ctx->num_gobjs--;
-        }
+    UWORD i = 0;
+
+    while (i < ctx->num_gobjs)
+    {
+        ULONG mo = *gobj_slot(ctx, i);
+        if (mo && mo - O_HEADER >= start && mo - O_HEADER < end)   /* by its header: a zero-size body ends at the block's end */
+            gobj_drop_at(ctx, i);
+        else
+            i++;
+    }
 }
 
 /* a class freed: its objects are no longer run */
 static void guest_class_gone(struct M68KEmuContext *ctx, ULONG mc)
 {
-    for (int i = 0; ctx->num_gobjs && i < M68KEMU_MAX_GOBJS; i++)
-        if (ctx->gobjs[i] && m68k_read32(ctx, ctx->gobjs[i] - 4) == mc)
-        {
-            ctx->gobjs[i] = 0;
-            ctx->num_gobjs--;
-        }
+    UWORD i = 0;
+
+    while (i < ctx->num_gobjs)
+    {
+        ULONG mo = *gobj_slot(ctx, i);
+        if (mo && m68k_read32(ctx, mo - 4) == mc)
+            gobj_drop_at(ctx, i);
+        else
+            i++;
+    }
 }
 
 static void guest_withheld_said(struct M68KEmuContext *ctx)
@@ -1120,7 +1195,7 @@ IPTR m68k_NewObjectA(struct M68KEmuContext *ctx, void *cpu)
                for, with its header in the program's memory, stays in 68k code */
             if (!(mine & 1) && mine < ctx->mem_size && m68k_in_mem(ctx, mine - O_HEADER, O_HEADER) && m68k_read32(ctx, mine - 4) == rec->m68k)
             {
-                if (guest_owned(ctx, mine) || guest_own(ctx, mine))
+                if (guest_own(ctx, mine))
                     return mine;
                 guest_method(ctx, mine, OM_DISPOSE, 0, 0);
             }
@@ -1465,6 +1540,12 @@ void m68k_boopsi_cleanup(struct M68KEmuContext *ctx)
         FreeVec(ctx->blists[i].native);
     for (int i = 0; i < M68KEMU_CLASS_BLOCKS - 1; i++)
         FreeVec(ctx->m68kclass_more[i]);
+    for (int i = 0; i < M68KEMU_GOBJ_BLOCKS - 1; i++)
+    {
+        FreeVec(ctx->gobj_more[i]);
+        ctx->gobj_more[i] = NULL;
+    }
+    ctx->num_gobjs = 0;
 }
 
 /* ---------------------------------------------------------------------- */

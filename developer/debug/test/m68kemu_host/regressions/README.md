@@ -1255,6 +1255,37 @@ Sanitized runs disable leak detection by default; `ASAN_OPTIONS` can
 override it. These focused checks do not run native `intuition.library`
 or any 68k code.
 
+## BOOPSI guest-object table capacity
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-boopsi-gobj-capacity
+make -C developer/debug/test/m68kemu_host test-boopsi-gobj-capacity-sanitize
+```
+
+The ordinary fixture is part of the host Makefile's `test` target; the
+sanitizer target is optional. `PYTHON` and `CXX` select the tools and
+`BOOPSI_GOBJ_CAPACITY_ARGS` passes runner options such as
+`--build-dir /tmp/boopsi-gobj-capacity` or `--prepare-only`, which writes
+the extracted sources and stops before the compiler.
+
+The runner extracts `M68KEMU_GOBJ_BLOCK`, `M68KEMU_GOBJ_BLOCKS`, and
+`M68KEMU_MAX_GOBJS` from `m68kemu_intern.h`, the dense-block helpers
+(`gobj_block`, `gobj_slot`, `gobj_room`, `gobj_drop_at`), guest-object
+registry/sweep functions, `M68KEmu_GuestValue`, `m68k_boopsi_cleanup`,
+and BOOPSI dispatchers from `m68kemu_boopsi.c`. The fixture verifies
+growth across block boundaries past 512 up to 8192, duplicate handling
+at the 512 OOM and 8192 cap boundaries, cross-block and self-swap tail
+removal, range/class sweeps including empty-table and full-drain cases,
+shrink/regrow block reuse, transient OOM refusal and recovery at blocks
+1 and 2, idempotent `m68k_boopsi_cleanup` with post-cleanup isolation,
+overflow-block tag withholding, and composition with guest `OM_ADDTAIL`
+and `NextObject` traversal above 512 (261 runtime checks;
+`m68kemu boopsi gobj capacity: <checks> checks, <n> failed`). Sanitized
+runs disable leak detection by default; `ASAN_OPTIONS` can override it.
+These focused checks do not run native `intuition.library` or any 68k code.
+
 ## ExecBase lists and scheduler fields of the program
 
 Run from the repository root:

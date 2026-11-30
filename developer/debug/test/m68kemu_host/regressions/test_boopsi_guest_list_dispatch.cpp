@@ -40,7 +40,10 @@ using CONST_STRPTR = const char *;
 #define OM_REMOVE   0x106UL
 #define OM_NOTIFY   0x107UL
 #define OM_UPDATE   0x108UL
-#define M68KEMU_MAX_GOBJS 64
+#define M68KEMU_GOBJ_BLOCK  64
+#define M68KEMU_GOBJ_BLOCKS 2
+#define M68KEMU_MAX_GOBJS   (M68KEMU_GOBJ_BLOCK * M68KEMU_GOBJ_BLOCKS)
+#define MEMF_ANY   0UL
 #define MEMF_CLEAR (1UL << 16)
 
 #define AROS_UFH3(rt, name, a1, a2, a3) rt name(a1, a2, a3)
@@ -95,7 +98,8 @@ struct M68KEmuContext
     IPTR *handles;
     ULONG num_handles;
     BOOL tags_keep_guest;
-    ULONG gobjs[M68KEMU_MAX_GOBJS];
+    ULONG gobjs[M68KEMU_GOBJ_BLOCK];
+    ULONG *gobj_more[M68KEMU_GOBJ_BLOCKS - 1];
     UWORD num_gobjs;
     BOOL gobjs_full_said, gobjs_bad_said, gobjs_tag_said;
 };
@@ -114,7 +118,7 @@ struct M68KTaskState
 struct M68KClassRec { struct M68KEmuContext *ctx; ULONG m68k; struct IClass *native; ULONG body; char *id; };
 
 static UBYTE arena[0x40000];
-static M68KEmuContext ctx = { arena, sizeof(arena), 0, 0, 0x4, {}, 0, "HostTest", {}, 0, nullptr, 0, 0, {}, 0, 0, 0, 0 };
+static M68KEmuContext ctx = { arena, sizeof(arena), 0, 0, 0x4, {}, 0, "HostTest", {}, 0, nullptr, 0, 0, {}, {}, 0, 0, 0, 0 };
 static M68KTaskState ts_main;
 static M68KTaskState *the_ts = &ts_main;
 static Task *FindTask(const void *) { return nullptr; }
@@ -204,6 +208,7 @@ static TagItem *tags_in(M68KEmuContext *c, ULONG mtags, ULONG)
     }
     return t;
 }
+static AnyPtr AllocVec(size_t n, ULONG) { return AnyPtr(std::calloc(1, n)); }
 static void FreeVec(void *p) { std::free(p); }
 
 static ULONG heap_top = 0x9000;
@@ -799,6 +804,7 @@ int main()
     }
     CHECK(low_write_traps == 0 && do_method_calls == 2);
 
+    for (int i = 0; i < M68KEMU_GOBJ_BLOCKS - 1; i++) { FreeVec(ctx.gobj_more[i]); ctx.gobj_more[i] = nullptr; }
     std::printf("m68kemu boopsi guest list dispatch: %u checks, %u failed\n", checks, failures);
     return failures ? 1 : 0;
 }

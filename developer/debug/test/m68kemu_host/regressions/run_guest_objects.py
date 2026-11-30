@@ -91,7 +91,7 @@ PARTS = {
                                         ('function', 'm68k_write_allowed'), ('function', 'm68k_write32'), ('function', 'm68k_to_host_or_shadow')]),
     'shadow.inc': ('m68kemu_shadow.c', [('function', 'm68k_to_native_taglist')]),
     'boopsi.inc': ('m68kemu_boopsi.c', [('define', 'SHADOW_BOBJ'), ('define', 'SHADOW_BCLASS'), ('define', 'O_HEADER'), ('define', 'CL_ENTRY'), ('define', 'CL_SIZE'),
-                                        ('function', 'guest_owned'), ('function', 'guest_own'), ('function', 'guest_disown'),
+                                        ('function', 'gobj_block'), ('function', 'gobj_slot'), ('function', 'gobj_room'), ('function', 'gobj_drop_at'), ('function', 'guest_owned'), ('function', 'guest_own'), ('function', 'guest_disown'),
                                         ('function', 'M68KEmu_GuestObjectsFreed'), ('function', 'guest_class_gone'),
                                         ('function', 'guest_withheld_said'), ('function', 'M68KEmu_GuestValue'), ('function', 'reads_attrs'),
                                         ('function', 'guest_list_withheld'), ('function', 'native_super_list'), ('function', 'shadow_typed'), ('function', 'guest_class'),

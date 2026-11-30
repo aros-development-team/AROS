@@ -313,6 +313,18 @@ test-boopsi-guest-list-dispatch-sanitize:
 
 .PHONY: test-boopsi-guest-list-dispatch test-boopsi-guest-list-dispatch-sanitize
 
+# BOOPSI bounded dense-block guest-object capacity (512 to 8192): ordinary fixture in test, sanitizer optional.
+BOOPSI_GOBJ_CAPACITY_ARGS ?=
+test: test-boopsi-gobj-capacity
+
+test-boopsi-gobj-capacity:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_boopsi_gobj_capacity.py" --cxx "$(CXX)" $(BOOPSI_GOBJ_CAPACITY_ARGS)
+
+test-boopsi-gobj-capacity-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_boopsi_gobj_capacity.py" --cxx "$(CXX)" --sanitize $(BOOPSI_GOBJ_CAPACITY_ARGS)
+
+.PHONY: test-boopsi-gobj-capacity test-boopsi-gobj-capacity-sanitize
+
 # Font bridge (TextAttr/TTextAttr and TextFont names): ordinary fixture in test, sanitizer optional.
 FONT_BRIDGE_ARGS ?=
 test: test-font-bridge
