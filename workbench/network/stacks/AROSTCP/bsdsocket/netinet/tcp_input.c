@@ -1639,6 +1639,17 @@ close:
     }
 
     /*
+     * A SYN in a synchronized state: a challenge ACK, whatever its sequence
+     * number (RFC 5961 section 4.2), and nothing else of it counts. A peer
+     * that restarted answers with a reset. Before the timestamp check and
+     * the trimming, which would take the SYN off one before the window. Not
+     * in TIME_WAIT, where a new connection may ask for the old one's place.
+     */
+    if((tiflags & TH_SYN) && tp->t_state > TCPS_SYN_RECEIVED &&
+            tp->t_state != TCPS_TIME_WAIT)
+        goto challengeack;
+
+    /*
      * States other than LISTEN or SYN_SENT.
      * First check timestamp, if present.
      * Then check the connection count, if present.
@@ -1797,12 +1808,14 @@ close:
 
     /*
      * If last ACK falls within this segment's sequence numbers,
-     * record its timestamp.
-     * NOTE that the test is modified according to the latest
-     * proposal of the tcplw@cray.com list (Braden 1993/04/26).
+     * record its timestamp. One that ends before it is not acceptable,
+     * and only here for its ACK or RST: it must not change ts_recent
+     * (RFC 7323 section 5.3, R2 and R3; as FreeBSD).
      */
     if((to.to_flag & TOF_TS) != 0 &&
-            SEQ_LEQ(th->th_seq, tp->last_ack_sent)) {
+            SEQ_LEQ(th->th_seq, tp->last_ack_sent) &&
+            SEQ_LEQ(tp->last_ack_sent, th->th_seq + tlen +
+                    ((tiflags & (TH_SYN | TH_FIN)) != 0))) {
         tp->ts_recent_age = tcp_now;
         tp->ts_recent = to.to_tsval;
     }
@@ -1810,8 +1823,8 @@ close:
     /*
      * A SYN in the window (one before it has lost its SYN in the trimming,
      * one after it was dropped). In SYN_RECEIVED, an error: a reset, and
-     * the connection is dropped. In a synchronized state (RFC 5961 section
-     * 4), a challenge ACK: a peer that restarted answers it with a reset.
+     * the connection is dropped. In TIME_WAIT, a challenge ACK; the other
+     * synchronized states gave one above.
      */
     if(tiflags & TH_SYN) {
         if(tp->t_state != TCPS_SYN_RECEIVED)
@@ -2525,6 +2538,9 @@ drop:
 #ifndef TUBA_INCLUDE
 }
 
+/* A SYN agrees on options only where it may open a connection. */
+#define SYNOPTS ((th->th_flags & TH_SYN) && tp->t_state <= TCPS_SYN_SENT)
+
 void
 tcp_dooptions(tp, cp, cnt, th, to)
 struct tcpcb *tp;
@@ -2565,7 +2581,7 @@ struct tcpopt *to;
         case TCPOPT_MAXSEG:
             if(optlen != TCPOLEN_MAXSEG)
                 continue;
-            if(!(th->th_flags & TH_SYN))
+            if(!SYNOPTS)
                 continue;
             bcopy((char *) cp + 2, (char *) &mss, sizeof(mss));
             NTOHS(mss);
@@ -2574,7 +2590,7 @@ struct tcpopt *to;
         case TCPOPT_WINDOW:
             if(optlen != TCPOLEN_WINDOW)
                 continue;
-            if(!(th->th_flags & TH_SYN))
+            if(!SYNOPTS)
                 continue;
             tp->t_flags |= TF_RCVD_SCALE;
             tp->requested_s_scale = MIN(cp[2], TCP_MAX_WINSHIFT);
@@ -2595,7 +2611,7 @@ struct tcpopt *to;
              * A timestamp received in a SYN makes
              * it ok to send timestamp requests and replies.
              */
-            if(th->th_flags & TH_SYN) {
+            if(SYNOPTS) {
                 tp->t_flags |= TF_RCVD_TSTMP;
                 tp->ts_recent = to->to_tsval;
                 tp->ts_recent_age = tcp_now;
@@ -2612,13 +2628,13 @@ struct tcpopt *to;
              * A CC or CC.new option received in a SYN makes
              * it ok to send CC in subsequent segments.
              */
-            if(th->th_flags & TH_SYN)
+            if(SYNOPTS)
                 tp->t_flags |= TF_RCVD_CC;
             break;
         case TCPOPT_CCNEW:
             if(optlen != TCPOLEN_CC)
                 continue;
-            if(!(th->th_flags & TH_SYN))
+            if(!SYNOPTS)
                 continue;
             to->to_flag |= TOF_CCNEW;
             bcopy((char *)cp + 2,
@@ -2633,7 +2649,7 @@ struct tcpopt *to;
         case TCPOPT_CCECHO:
             if(optlen != TCPOLEN_CC)
                 continue;
-            if(!(th->th_flags & TH_SYN))
+            if(!SYNOPTS)
                 continue;
             to->to_flag |= TOF_CCECHO;
             bcopy((char *)cp + 2,
@@ -2644,7 +2660,7 @@ struct tcpopt *to;
         case TCPOPT_SACK_PERMITTED:
             if(optlen != TCPOLEN_SACK_PERMITTED)
                 continue;
-            if(!(th->th_flags & TH_SYN))
+            if(!SYNOPTS)
                 continue;
             to->to_flag |= TOF_SACK_PERMITTED;
             break;
@@ -2674,7 +2690,7 @@ struct tcpopt *to;
             break;
         }
     }
-    if(th->th_flags & TH_SYN)
+    if(SYNOPTS)
         tcp_mss(tp, mss);	/* sets t_maxseg */
 }
 
