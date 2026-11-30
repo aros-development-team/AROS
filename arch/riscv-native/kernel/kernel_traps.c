@@ -77,57 +77,15 @@ static const signed char exc_trap[] =
      2,  2, -1,  2,     /* page faults                                    */
 };
 
-/*
- * One line of a dump, formatted on the stack and handed to the platform
- * in one write, so it arrives whole even where the console's own lock
- * covers a single call (sbi: krnSBIPutBuf()). Without RVI_PutBuf - before
- * the platform has set it, or where its console takes a byte at a time
- * anyway - it goes out through krnPutC(). Longer lines go in pieces.
- */
-#define TRAPLINE_SIZE   128
-
-struct TrapLine
-{
-    unsigned long len;
-    char buf[TRAPLINE_SIZE];
-};
-
-static void krnTrapFlush(struct TrapLine *l)
-{
-    unsigned long i;
-
-    if (__riscv_arosintern.RVI_PutBuf)
-        __riscv_arosintern.RVI_PutBuf(l->buf, l->len);
-    else
-    {
-        for (i = 0; i < l->len; i++)
-            krnPutC(l->buf[i], getKernelBase());
-    }
-    l->len = 0;
-}
-
-static int krnTrapOut(int chr, void *data)
-{
-    struct TrapLine *l = data;
-
-    l->buf[l->len++] = chr;
-    if (l->len == TRAPLINE_SIZE)
-        krnTrapFlush(l);
-    return 1;
-}
-
-/* Only with the debug lock held (krnRVBugLock()) */
+/* One line of a dump in one platform write; only with the debug lock
+   held (krnRVBugLock()) */
 static void krnTrapPrint(const char *format, ...)
 {
-    struct TrapLine l;
     va_list args;
 
-    l.len = 0;
     va_start(args, format);
-    __vcformat(&l, krnTrapOut, format, args);
+    krnRVBugVPrint(getKernelBase(), format, args);
     va_end(args);
-    if (l.len)
-        krnTrapFlush(&l);
 }
 
 static void krnDumpContext(struct ExceptionContext *ctx)
@@ -151,7 +109,7 @@ static void krnDumpContext(struct ExceptionContext *ctx)
                      regnames[i + 1], (APTR)ctx->x[i + 1],
                      regnames[i + 2], (APTR)ctx->x[i + 2]);
     }
-    krnTrapPrint("%s=0x%p  %s=0x%p  \npc =0x%p\n",
+    krnTrapPrint("%s=0x%p  %s=0x%p\npc =0x%p\n",
                  regnames[i], (APTR)ctx->x[i],
                  regnames[i + 1], (APTR)ctx->x[i + 1], (APTR)ctx->pc);
 }
@@ -207,7 +165,7 @@ static void krnDumpCode(struct ExceptionContext *ctx)
         return;
 
     krnFmtParcels(line, pc - 16, page);
-    krnTrapPrint("[trap] code  %s \n", line);
+    krnTrapPrint("[trap] code  %s\n", line);
     krnFmtParcels(line, pc, page);
     krnTrapPrint("[trap] " rv_csr_name(RV_CSR_EPC) "> %s\n", line);
 }
@@ -284,6 +242,7 @@ static int krnTrapDispatch(struct ExceptionContext *ctx, unsigned long cause,
                            unsigned long tval)
 {
     ULONG lock = 0;
+    BOOL inprint = FALSE;
 
     if (cause & RV_CAUSE_INTERRUPT)
     {
@@ -353,9 +312,12 @@ static int krnTrapDispatch(struct ExceptionContext *ctx, unsigned long cause,
          * A fault inside a bug() or a dump on this hart never gets back
          * to the debug lock's release: take it back first, before the
          * fault is handed on or the hart halts, or every other hart's
-         * next bug() spins on it with its interrupts off.
+         * next bug() spins on it with its interrupts off. What the print
+         * had formatted goes out first, as it names the print. Before the
+         * handlers too: one may never resume the print, or wait on another
+         * hart. A print that a handler resumes finishes without the lock.
          */
-        krnRVBugBreak(ctx);
+        inprint = krnRVBugBreak(ctx);
 
         /* kernel.resource exception handlers get first refusal */
         if (getKernelBase() && (code < EXCEPTIONS_COUNT) &&
@@ -389,11 +351,19 @@ static int krnTrapDispatch(struct ExceptionContext *ctx, unsigned long cause,
             struct Task *t = SysBase ? FindTask(NULL) : NULL;
 
             lock = krnRVBugLock();
-            krnTrapPrint("[trap] task '%s' %s " rv_csr_name(RV_CSR_EPC) "=0x%p "
-                         rv_csr_name(RV_CSR_TVAL) "=0x%p ra=0x%p -> exec\n",
-                         (t && t->tc_Node.ln_Name) ? t->tc_Node.ln_Name : "<unknown>",
-                         name ? name : "exception", (APTR)ctx->pc, (APTR)tval,
-                         (APTR)ctx->x[0]);
+            /* Not the name from inside a print: as in the dump below */
+            if (!inprint)
+                krnTrapPrint("[trap] task '%s' %s " rv_csr_name(RV_CSR_EPC) "=0x%p "
+                             rv_csr_name(RV_CSR_TVAL) "=0x%p ra=0x%p -> exec\n",
+                             (t && t->tc_Node.ln_Name) ? t->tc_Node.ln_Name : "<unknown>",
+                             name ? name : "exception", (APTR)ctx->pc, (APTR)tval,
+                             (APTR)ctx->x[0]);
+            else
+                krnTrapPrint("[trap] task @ 0x%p (trap inside a print) %s "
+                             rv_csr_name(RV_CSR_EPC) "=0x%p "
+                             rv_csr_name(RV_CSR_TVAL) "=0x%p ra=0x%p -> exec\n",
+                             t, name ? name : "exception", (APTR)ctx->pc,
+                             (APTR)tval, (APTR)ctx->x[0]);
             krnRVBugUnlock(lock);
             if (core_Trap(trapnum, ctx))
                 return TRAP_DONE;
@@ -422,8 +392,14 @@ static int krnTrapDispatch(struct ExceptionContext *ctx, unsigned long cause,
         struct Task *t = FindTask(NULL);
         if (t)
         {
-            krnTrapPrint("[trap] task '%s' @ 0x%p\n",
-                         t->tc_Node.ln_Name ? t->tc_Node.ln_Name : "<unnamed>", t);
+            /* Not from inside a print: a corrupt name it was printing
+             * would fault again here, in every nested dump, until the
+             * trap stack overflows */
+            if (!inprint)
+                krnTrapPrint("[trap] task '%s' @ 0x%p\n",
+                             t->tc_Node.ln_Name ? t->tc_Node.ln_Name : "<unnamed>", t);
+            else
+                krnTrapPrint("[trap] task @ 0x%p (trap inside a print)\n", t);
 
             /* The owner's stack bounds, and whether sp had left them -
              * a runaway stack explains a trap frame landing anywhere */
