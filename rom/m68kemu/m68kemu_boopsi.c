@@ -841,7 +841,7 @@ static IPTR do_method(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG mms
     case OM_DISPOSE:
         DisposeObject(o);
         forget_object(ctx, mo);
-        break;
+        return 0;   /* the native object is gone */
     case WM_OPEN:
     {
         struct Window *w = (struct Window *)DoMethod(o, WM_OPEN);
