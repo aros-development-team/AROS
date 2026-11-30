@@ -1797,12 +1797,14 @@ close:
 
     /*
      * If last ACK falls within this segment's sequence numbers,
-     * record its timestamp.
-     * NOTE that the test is modified according to the latest
-     * proposal of the tcplw@cray.com list (Braden 1993/04/26).
+     * record its timestamp. One that ends before it is not acceptable,
+     * and only here for its ACK or RST: it must not change ts_recent
+     * (RFC 7323 section 5.3, R2 and R3; as FreeBSD).
      */
     if((to.to_flag & TOF_TS) != 0 &&
-            SEQ_LEQ(th->th_seq, tp->last_ack_sent)) {
+            SEQ_LEQ(th->th_seq, tp->last_ack_sent) &&
+            SEQ_LEQ(tp->last_ack_sent, th->th_seq + tlen +
+                    ((tiflags & (TH_SYN | TH_FIN)) != 0))) {
         tp->ts_recent_age = tcp_now;
         tp->ts_recent = to.to_tsval;
     }
