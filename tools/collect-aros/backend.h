@@ -19,6 +19,16 @@ extern char *objlib_path(const char *name);
 extern void backend_init(char *);
 extern int check_and_print_undefined_symbols(const char *file);
 extern int has_undefined_symbols(const char *file);
+
+/*
+ * Non-zero when the object has an undefined symbol that a member of a link
+ * library could define: a reference that is not weak, to a symbol the
+ * generated linker script does not define itself.
+ */
+extern int has_library_references(const char *file);
+
+/* Non-zero for a symbol that every generated linker script defines */
+extern int ldscript_defines(const char *name);
 extern void collect_sets(const char *file, setnode **setlist_ptr);
 extern void collect_libs(const char *file, setnode **liblist_ptr);
 extern void collect_extra(const char *file, setnode **liblist_ptr);
