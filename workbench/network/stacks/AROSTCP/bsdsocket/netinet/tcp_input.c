@@ -948,6 +948,8 @@ tcp_input(struct mbuf *m, int nhlen, const struct inetfamily *inf)
     int sackrecover = 0;    /* a partial ACK in SACK recovery: send after it */
     int iptos = 0;		/* TOS/traffic class it came with, for ECN */
     int hlim;
+    int reuse = 0;          /* a request that replaced a TIME_WAIT, */
+    tcp_seq reuse_seq = 0;  /* and what that had sent up to */
 
     bzero((char *)&to, sizeof(to));
 
@@ -1135,7 +1137,8 @@ findpcb:
                 /* A SYN|ACK to a listening socket is invalid. */
                 if(tiflags & TH_ACK)
                     goto dropwithreset;
-                syncache_add(so, inf, &src, &dst, th, optp, optlen, m);
+                syncache_add(so, inf, &src, &dst, th, optp, optlen, m,
+                             reuse ? &reuse_seq : NULL);
                 goto drop;
             }
             if(tiflags & TH_ACK) {
@@ -1639,14 +1642,38 @@ close:
     }
 
     /*
+     * A connection request in TIME_WAIT (RFC 9293 section 3.10.7.4, RFC
+     * 6191): taken if its timestamp, or its sequence number, is beyond the
+     * last one of the old connection. The listener must then choose an ISN
+     * above what the old connection sent (MAY-2), which a SYN cookie
+     * cannot: none is taken while only cookies are made. Any other request
+     * is answered as below.
+     */
+    if(tp->t_state == TCPS_TIME_WAIT && (tiflags & (TH_SYN | TH_ACK | TH_RST | TH_FIN)) == TH_SYN) {
+        int nts = tcp_do_rfc1323 && (to.to_flag & TOF_TS) != 0;
+        int ots = (tp->t_flags & (TF_REQ_TSTMP | TF_RCVD_TSTMP)) == (TF_REQ_TSTMP | TF_RCVD_TSTMP);
+        int ok = SEQ_GEQ(th->th_seq, tp->rcv_nxt);      /* beyond the FIN */
+
+        if(nts && ots) {
+            if(to.to_tsval != tp->ts_recent)
+                ok = TSTMP_LT(tp->ts_recent, to.to_tsval);
+        } else if(nts)
+            ok = 1;
+        if(ok && !reuse && syncache_stateful()) {
+            reuse_seq = tp->snd_max;
+            reuse = 1;
+            tp = tcp_close(tp);
+            goto findpcb;
+        }
+    }
+
+    /*
      * A SYN in a synchronized state: a challenge ACK, whatever its sequence
      * number (RFC 5961 section 4.2), and nothing else of it counts. A peer
      * that restarted answers with a reset. Before the timestamp check and
-     * the trimming, which would take the SYN off one before the window. Not
-     * in TIME_WAIT, where a new connection may ask for the old one's place.
+     * the trimming, which would take the SYN off one before the window.
      */
-    if((tiflags & TH_SYN) && tp->t_state > TCPS_SYN_RECEIVED &&
-            tp->t_state != TCPS_TIME_WAIT)
+    if((tiflags & TH_SYN) && tp->t_state > TCPS_SYN_RECEIVED)
         goto challengeack;
 
     /*
@@ -1768,22 +1795,6 @@ close:
         if(todrop >= tlen) {
             tcpstat.tcps_rcvbyteafterwin += tlen;
             /*
-             * If a new connection request is received
-             * while in TIME_WAIT, drop the old connection
-             * and start over if the sequence numbers
-             * are above the previous ones.
-             */
-            if(tiflags & TH_SYN &&
-                    tp->t_state == TCPS_TIME_WAIT &&
-                    SEQ_GT(th->th_seq, tp->rcv_nxt)) {
-                /*
-                 * A fresh initial sequence number is chosen by the
-                 * SYN cache when the reprocessed SYN is handled.
-                 */
-                tp = tcp_close(tp);
-                goto findpcb;
-            }
-            /*
              * If window is closed can only take segments at
              * window edge, and have to drop data and PUSH from
              * incoming segments.  Continue processing, but
@@ -1821,14 +1832,12 @@ close:
     }
 
     /*
-     * A SYN in the window (one before it has lost its SYN in the trimming,
-     * one after it was dropped). In SYN_RECEIVED, an error: a reset, and
-     * the connection is dropped. In TIME_WAIT, a challenge ACK; the other
-     * synchronized states gave one above.
+     * A SYN in the window in SYN_RECEIVED (one before it has lost its SYN
+     * in the trimming, one after it was dropped; in a synchronized state it
+     * got a challenge ACK): an error, a reset, and the connection is
+     * dropped.
      */
     if(tiflags & TH_SYN) {
-        if(tp->t_state != TCPS_SYN_RECEIVED)
-            goto challengeack;
         tp = tcp_drop(tp, ECONNRESET);
         goto dropwithreset;
     }
