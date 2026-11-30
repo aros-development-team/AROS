@@ -628,13 +628,14 @@ sanitizer target is optional. `PYTHON` and `CXX` select the tools and
 `--build-dir /tmp/loading-bounds` or `--prepare-only`, which writes the
 extracted sources and stops before the compiler.
 
-The runner extracts `M68KEmu_LoadM68KLibrary`, `M68KEmu_MakeFunctions`,
-`M68KEmu_MakeLibrary`, `m68k_count_vectors`, `m68k_put_vectors`,
-`m68k_init_struct` and `m68k_library_abandon` from `m68kemu_m68klib.c`, `M68KEmu_ImageHunk` and
+The runner extracts `M68KEmu_LoadM68KLibrary`, `M68KEmu_AddLibrary`,
+`M68KEmu_MakeFunctions`, `M68KEmu_MakeLibrary`, `m68k_count_vectors`,
+`m68k_put_vectors`, `m68k_init_struct`, `m68k_library_abandon`, and the
+manual-resident/reopen helpers from `m68kemu_m68klib.c`, `M68KEmu_ImageHunk` and
 `M68KEmu_FreeImage` from `m68kemu_memory.c`, the memory accessors from
 `m68kemu_intern.h` and the `M68K_*` constants they use from
 `m68kemu_offsets.h`. DOS, the heap and the placement of the hunks of a
-library image are recording fixtures; no CPU runs. The 53 cases
+library image are recording fixtures; no CPU runs. The 60 cases
 include 36 library-loading cases that load
 well-formed libraries (relative function tables including exec's empty
 vector for a zero displacement, a Resident in the second
@@ -660,9 +661,47 @@ and 1000-vector tables, `InitStruct()` application and failure rollback
 base, `A0` segList, `A6` SysBase), and refusals for oversized or
 unterminated tables, odd or out-of-containment `libInit`, undersized
 bases, a `lib_PosSize` at the 16-bit limit and refusal above that limit,
-and allocation or containment failures. The fixture prints `ok` or `FAIL`
+and allocation or containment failures. Seven cases cover
+`AddLibrary()` recording, flags (`LIBF_CHANGED`/`LIBF_SUMUSED`/`LIBF_SUMMING`),
+deduplication, containment/name/capacity refusals, and manual `!RTF_AUTOINIT`
+`rt_Init` validation and full-table rejection. The fixture prints `ok` or `FAIL`
 for each case and `m68kemu 68k library loading bounds: <cases> cases,
 <n> failed, <checks> checks`; it exits with 1 when a case failed.
+
+## Manual 68k library slot reservation and Open-slot containment
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-manual-library-slots
+make -C developer/debug/test/m68kemu_host test-manual-library-slots-sanitize
+```
+
+The ordinary fixture is part of the host Makefile's `test` target; the
+sanitizer target is optional. `PYTHON` and `CXX` select the tools and
+`MANUAL_LIBRARY_SLOTS_ARGS` passes runner options such as
+`--build-dir /tmp/manual-library-slots` or `--prepare-only`, which writes
+the extracted sources and stops before the compiler.
+
+The runner extracts `M68KEmu_LoadM68KLibrary`, `M68KEmu_AddLibrary`,
+`m68k_library_manual`, `m68k_library_capacity`, `m68k_library_has_room`,
+`m68k_library_base_valid`, `m68k_reopen_alloc`, `m68k_reopen_write`,
+`m68k_library_find_base`, `m68k_library_record`, `m68k_library_abandon`,
+`m68k_init_struct`, `m68k_count_vectors` and `m68k_put_vectors` from
+`m68kemu_m68klib.c`, `M68KEmu_ImageHunk` and `M68KEmu_FreeImage` from
+`m68kemu_memory.c`, the memory accessors from `m68kemu_intern.h` and the
+`M68K_*` constants they use from `m68kemu_offsets.h`. DOS, the heap, hunk
+placement and `M68KEmu_Call68k()` are recording fixtures; no CPU runs.
+The 18 cases (233 checks) verify the `num_m68klibs + reserved_m68klibs <= 16`
+slot-reservation invariant across nested `AddLibrary()`, nested manual
+`!RTF_AUTOINIT` loads, nested `RTF_AUTOINIT` loads, depth-2 nesting,
+self-`AddLibrary()` deduplication, failed/invalid `rt_Init` slot release, rollback of
+registrations made by a failed init,
+wild out-of-containment reopen allocations, full 16/16 refusals, and
+`[base - 6, base + M68K_SIZEOF_LIBRARY)` Open-slot containment (lower
+boundaries 2/4/6/7 vs 8, upper boundaries, wraparound, and `low_guard`).
+The fixture prints `m68kemu manual library slots: <cases> cases, <checks>
+checks, <n> failed`; it exits with 1 when any case failed.
 
 ## Hunk file loader
 

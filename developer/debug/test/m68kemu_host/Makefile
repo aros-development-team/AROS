@@ -169,6 +169,18 @@ test-library-loading-bounds-sanitize:
 
 .PHONY: test-library-loading-bounds test-library-loading-bounds-sanitize
 
+# Manual-resident library slot reservation and release: ordinary fixture in test, sanitizer optional.
+MANUAL_LIBRARY_SLOTS_ARGS ?=
+test: test-manual-library-slots
+
+test-manual-library-slots:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_manual_library_slots.py" --cxx "$(CXX)" $(MANUAL_LIBRARY_SLOTS_ARGS)
+
+test-manual-library-slots-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_manual_library_slots.py" --cxx "$(CXX)" --sanitize $(MANUAL_LIBRARY_SLOTS_ARGS)
+
+.PHONY: test-manual-library-slots test-manual-library-slots-sanitize
+
 # Hunk files read into containment, well-formed and malformed: ordinary fixture in test, sanitizer optional.
 HUNK_FILE_LOADER_ARGS ?=
 test: test-hunk-file-loader

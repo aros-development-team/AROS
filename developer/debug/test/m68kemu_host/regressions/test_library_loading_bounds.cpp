@@ -38,6 +38,7 @@ using BOOL = int;
 #define MEMF_CLEAR (1 << 16)
 #define LIBF_SUMUSED (1 << 2)
 #define LIBF_CHANGED 2
+#define LIBF_SUMMING 1
 #define NT_LIBRARY 9
 #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 #define AROS_BE2LONG(x) (x)
@@ -59,7 +60,7 @@ struct Failure { std::string what; };
 static unsigned checks;
 #define CHECK(c, label) do { ++checks; if (!(c)) throw Failure{label}; } while (0)
 
-struct M68KTaskState { ULONG tail_pc = 0, tail_d0 = 0, tail_a0 = 0, tail_a6 = 0; };
+struct M68KTaskState { ULONG tail_pc = 0, tail_d0 = 0, tail_a0 = 0, tail_a6 = 0; void *cur_cpu = nullptr; };
 
 /* What the fixture heap hands out: address and size of every live block */
 struct Block { ULONG size; bool image; };
@@ -75,11 +76,13 @@ struct M68KEmuContext
     M68KTaskState task;
     struct { char name[64]; ULONG base, reopen; } m68klibs[16] = {};
     UWORD num_m68klibs = 0;
+    UWORD reserved_m68klibs = 0;
 
     /* the fixture's own state */
     ULONG heap = HEAP_BASE, file_pos = 0;
     unsigned heap_calls = 0, fail_call = 0, wild_call = 0, bad_frees = 0, clears_outside = 0;
     unsigned invalidations = 0, invalidations_at_free = 0;  /* engine invalidations, all and before the last free */
+    unsigned calls68k = 0;                                  /* 68k code the loader asked to run */
     /* the DOS side of the file the loader looks for: Open() fails fail_opens
        times with probe_err, then finds native_opens files that are no hunk
        file, then the library; the read can fail on the way */
@@ -106,6 +109,7 @@ static void m68k_log(M68KEmuContext *, const char *, ...) {}
 static void m68k_engine_invalidate(M68KEmuContext *ctx) { ++ctx->invalidations; }    /* no engine here: counted */
 static void m68k_low_write_trap(M68KEmuContext *, ULONG, const char *) { throw Failure{"write into the low memory guard"}; }
 static M68KTaskState *m68k_ts(M68KEmuContext *ctx) { return &ctx->task; }
+static ULONG M68KEmu_Call68k(M68KEmuContext *ctx, void *, ULONG, const ULONG *) { ++ctx->calls68k; return 0; }
 /* the caller's DOS error, as IoErr() shows it */
 static LONG dos_err;
 static LONG IoErr() { return dos_err; }
@@ -567,13 +571,28 @@ int main()
         refused_cleanly(ctx, out);
     });
 
-    run("a Resident without AUTOINIT: the hunks are given back", [&] {
+    run("a Resident without AUTOINIT whose init fails: the hunks are given back", [&] {
         M68KEmuContext ctx;
         Outcome out = load(ctx, one, [](M68KEmuContext &c, const std::vector<ULONG> &a) {
             standard(c, a[0]);
             c.mem[a[0] + RT + M68K_RT_FLAGS] = 0;
         });
         refused_cleanly(ctx, out);
+        CHECK(ctx.calls68k == 1 && ctx.reserved_m68klibs == 0, "its rt_Init was called once and slot released");
+    });
+
+    run("a Resident without AUTOINIT and an odd or outside rt_Init: refused without running it", [&] {
+        for (ULONG init : {ULONG(1), ULONG(0), ARENA + 0x100})
+        {
+            M68KEmuContext ctx;
+            Outcome out = load(ctx, one, [init](M68KEmuContext &c, const std::vector<ULONG> &a) {
+                standard(c, a[0]);
+                c.mem[a[0] + RT + M68K_RT_FLAGS] = 0;
+                put32(c, a[0] + RT + M68K_RT_INIT, init == 1 ? a[0] + INIT + 1 : init);
+            });
+            refused_cleanly(ctx, out);
+            CHECK(ctx.calls68k == 0 && ctx.reserved_m68klibs == 0, "no 68k code was run and no slot reserved");
+        }
     });
 
     run("no function table: the hunks are given back", [&] {
@@ -831,6 +850,96 @@ int main()
         CHECK(M68KEmu_MakeLibrary(&ctx, ARENA - 4, 0, 0, 40, 0) == 0, "a displacement table");
         CHECK(M68KEmu_MakeLibrary(&ctx, ARENA, 0, 0, 40, 0) == 0, "a table past containment");
         CHECK(ctx.heap_calls == 0 && ctx.live.empty(), "no heap block was taken");
+    });
+
+    /* ---- exec AddLibrary() for 68k code ---- */
+
+    const ULONG LIB = 0x24000, NAME = 0x24100;
+    auto library = [&](M68KEmuContext &ctx, UBYTE flags) {
+        fresh(ctx);
+        const char *n = "widget.library";
+        for (ULONG i = 0; n[i]; ++i) ctx.mem[NAME + i] = static_cast<UBYTE>(n[i]);
+        put32(ctx, LIB + M68K_LIB_LNNAME, NAME);
+        ctx.mem[LIB + 9] = 5;                                   /* ln_Pri */
+        ctx.mem[LIB + 14] = flags;                              /* lib_Flags */
+        ctx.mem[LIB + 15] = 0x77;                               /* lib_pad */
+    };
+
+    run("AddLibrary: the library is recorded by its name, with reopen code of its own", [&] {
+        M68KEmuContext ctx;
+        library(ctx, LIBF_SUMUSED);
+        CHECK(M68KEmu_AddLibrary(&ctx, LIB) == LIB, "D0 is the library, as exec leaves it");
+        CHECK(ctx.mem[LIB + 8] == NT_LIBRARY && ctx.mem[LIB + 9] == 5, "ln_Type is NT_LIBRARY, ln_Pri is kept");
+        CHECK(ctx.mem[LIB + 14] == LIBF_SUMUSED && ctx.mem[LIB + 15] == 0x77,
+              "LIBF_CHANGED is set and cleared again by the sum, lib_pad is kept");
+        CHECK(ctx.num_m68klibs == 1 && !std::strcmp(ctx.m68klibs[0].name, "widget.library") && ctx.m68klibs[0].base == LIB,
+              "recorded by its ln_Name");
+        ULONG r = ctx.m68klibs[0].reopen;
+        CHECK(ctx.live.count(r) == 1 && ctx.live[r].size == M68K_REOPEN_BYTES, "its reopen code is a block of the heap");
+        CHECK(get16(ctx, r) == 0x2f0e && get32(ctx, r + 4) == LIB && get16(ctx, r + M68K_REOPEN_BYTES - 2) == 0x4e75,
+              "the reopen code opens this base");
+        CHECK(ctx.invalidations == 1, "the engine is told about the reopen code");
+        CHECK(beyond_untouched(), "nothing outside containment was written");
+    });
+
+    run("AddLibrary: LIBF_CHANGED stays without LIBF_SUMUSED, or while LIBF_SUMMING", [&] {
+        M68KEmuContext ctx;
+        library(ctx, 0);
+        M68KEmu_AddLibrary(&ctx, LIB);
+        CHECK(ctx.mem[LIB + 14] == LIBF_CHANGED, "no LIBF_SUMUSED: LIBF_CHANGED stays");
+        M68KEmuContext again;
+        library(again, LIBF_SUMUSED | LIBF_SUMMING);
+        M68KEmu_AddLibrary(&again, LIB);
+        CHECK(again.mem[LIB + 14] == (LIBF_SUMUSED | LIBF_SUMMING | LIBF_CHANGED), "LIBF_SUMMING: LIBF_CHANGED stays");
+    });
+
+    run("AddLibrary: the same base twice makes one record", [&] {
+        M68KEmuContext ctx;
+        library(ctx, LIBF_SUMUSED);
+        M68KEmu_AddLibrary(&ctx, LIB);
+        CHECK(M68KEmu_AddLibrary(&ctx, LIB) == LIB, "D0 is the library");
+        CHECK(ctx.num_m68klibs == 1 && ctx.heap_calls == 1, "one record, one reopen code");
+    });
+
+    run("AddLibrary: no record for a library or a name outside containment, or a name that does not fit", [&] {
+        for (int bad = 0; bad < 5; ++bad)
+        {
+            M68KEmuContext ctx;
+            library(ctx, LIBF_SUMUSED);
+            ULONG lib = LIB;
+            if (bad == 0) lib = LIB + 1;                                       /* odd */
+            if (bad == 1) lib = ARENA - 10;                                    /* the Library runs past the end */
+            if (bad == 2) put32(ctx, LIB + M68K_LIB_LNNAME, ARENA + 0x10);     /* the name outside */
+            if (bad == 3) std::memset(host.data() + NAME, 'a', 80);            /* no NUL within the record */
+            if (bad == 4) put32(ctx, LIB + M68K_LIB_LNNAME, NAME + 0x200);     /* an empty name */
+            CHECK(M68KEmu_AddLibrary(&ctx, lib) == lib, "D0 is what was passed");
+            CHECK(ctx.num_m68klibs == 0 && ctx.heap_calls == 0, "nothing is recorded or allocated");
+            CHECK(beyond_untouched(), "nothing outside containment was written");
+        }
+    });
+
+    run("AddLibrary: no record when the table is full or the heap has no block", [&] {
+        M68KEmuContext ctx;
+        library(ctx, LIBF_SUMUSED);
+        ctx.num_m68klibs = 16;
+        CHECK(M68KEmu_AddLibrary(&ctx, LIB) == LIB && ctx.num_m68klibs == 16 && ctx.heap_calls == 0, "a full table: no record");
+        CHECK(ctx.mem[LIB + 8] == NT_LIBRARY, "the library is still marked as exec marks it");
+        M68KEmuContext none;
+        library(none, LIBF_SUMUSED);
+        none.fail_call = 1;
+        CHECK(M68KEmu_AddLibrary(&none, LIB) == LIB && none.num_m68klibs == 0 && none.live.empty(), "no reopen code: no record");
+    });
+
+    run("a Resident without AUTOINIT and a full table: refused before its init", [&] {
+        M68KEmuContext ctx;
+        ctx.num_m68klibs = 16;
+        Outcome out = load(ctx, one, [](M68KEmuContext &c, const std::vector<ULONG> &a) {
+            standard(c, a[0]);
+            c.mem[a[0] + RT + M68K_RT_FLAGS] = 0;
+        });
+        CHECK(out.base == 0 && ctx.calls68k == 0 && ctx.reserved_m68klibs == 0, "refused, and its rt_Init never ran");
+        CHECK(ctx.live.size() == 1 && ctx.bad_frees == 0 && ctx.task.tail_pc == 0, "the hunks went back, nothing is queued");
+        CHECK(ctx.num_m68klibs == 16, "the table is unchanged");
     });
 
     /* ---- the running program ---- */
