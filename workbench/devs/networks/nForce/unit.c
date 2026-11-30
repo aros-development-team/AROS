@@ -1158,6 +1158,12 @@ void DeleteUnit(struct NFBase *NforceBase, struct NFUnit *Unit)
                                     Unit->nu_SizeMem);
         }
 
+        if (Unit->nu_Owned)
+        {
+            HIDD_PCIDevice_Release(Unit->nu_PCIDevice);
+            Unit->nu_Owned = FALSE;
+        }
+
         FreeMem(Unit, sizeof(struct NFUnit));
     }
 }

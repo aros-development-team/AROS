@@ -617,6 +617,10 @@ void __attribute__((noreturn)) kernel_cstart(unsigned long hartid, void *fdt)
     __boot_hartid = hartid;
     __boot_fdt = fdt;
 
+    /* A trap dump's lines go out one console write each (the console
+       probes itself on first use; a warm kick cleared .bss) */
+    __riscv_arosintern.RVI_PutBuf = krnSBIPutBuf;
+
 #if defined(__AROSEXEC_SMP__)
     /* A warm restart left the secondary harts stopped (krnWarmKick) */
     krnRVResetCPUs();
@@ -786,6 +790,14 @@ void __attribute__((noreturn)) kernel_cstart(unsigned long hartid, void *fdt)
      */
     if (!fdtinfo.plic_base)
         krnACPIPLICInfo(&fdtinfo);
+
+    /*
+     * Where the trap dispatch sends the timer and the PLIC's interrupts:
+     * needed before either is enabled (a warm kick clears .bss, and this
+     * fills them again).
+     */
+    __riscv_arosintern.RVI_TimerTick = krnTimerTick;
+    __riscv_arosintern.RVI_ExternalIRQ = krnHandleExternalIRQ;
     krnPLICInit(&fdtinfo);
 
     /*

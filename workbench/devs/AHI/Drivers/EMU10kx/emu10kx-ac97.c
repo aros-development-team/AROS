@@ -89,7 +89,7 @@ AC97GetFunc(struct Hook           *hook,
     if(msg->CardNum >= (ULONG) EMU10kxBase->cards_found ||
             EMU10kxBase->driverdatas[ msg->CardNum ] == NULL) {
         Req("No valid EMU10kxData for AC97 card %ld.", msg->CardNum);
-        return ~0UL;
+        return ~0U;
     }
 
     dd = EMU10kxBase->driverdatas[ msg->CardNum ];
@@ -101,7 +101,7 @@ AC97GetFunc(struct Hook           *hook,
 #endif
 
         // Reading is not supported yet ...
-        return ~0UL;
+        return ~0U;
     } else {
         return emu10k1_readac97(&dd->card, msg->Register);
     }

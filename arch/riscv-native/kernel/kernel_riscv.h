@@ -6,12 +6,14 @@
     Desc: Shared declarations for native RISC-V kernels.
 
     riscv-native holds the firmware-independent part of the kernel:
-    per-hart TLS, the CPU numbering and masks, spinlocks, the SMP
-    scheduler and the IPI core. Whatever needs the firmware - starting
-    a hart, raising an inter-processor interrupt, remote TLB fences - is
-    reached through the hook table below, which the platform (e.g.
-    riscv64-sbi over SBI) fills in. It follows the ARM_Implementation
-    / ARMI_* hooks of the ARM ports.
+    the context switch, the trap dispatch, per-hart TLS, the CPU
+    numbering and masks, spinlocks, the SMP scheduler and the IPI core.
+    Whatever needs the firmware or the platform's devices - starting a
+    hart, raising an inter-processor interrupt, remote TLB fences, the
+    timer tick, the interrupt controller - is reached through the hook
+    table below, which the platform (e.g. riscv64-sbi over SBI) fills
+    in. It follows the ARM_Implementation / ARMI_* hooks of the ARM
+    ports.
 */
 
 #include <aros/config.h>
@@ -22,6 +24,7 @@
 
 struct KernelBase;
 struct ExecBase;
+struct ExceptionContext;
 
 /*
  * The most harts a native RISC-V kernel numbers. CPU masks are a fixed
@@ -54,6 +57,16 @@ struct RISCV_Implementation
     void    (*RVI_StopCPU)(void);
     /* rdtime ticks per second */
     UQUAD   RVI_TimebaseFreq;
+    /* The scheduler tick: from the trap dispatch (kernel_traps.c) on a
+       timer interrupt, and from the dispatcher (kernel_cpu.c) when it
+       finds the timer pending while it waits for a task (NULL context) */
+    void    (*RVI_TimerTick)(struct ExceptionContext *ctx);
+    /* Claim and complete every pending device interrupt (kernel_traps.c);
+       NULL if the platform expects none - one arriving then is fatal */
+    void    (*RVI_ExternalIRQ)(void);
+    /* Write len bytes of debug output in one go - a trap dump's line
+       (kernel_traps.c); NULL: krnPutC() a byte at a time */
+    void    (*RVI_PutBuf)(const char *buf, unsigned long len);
 };
 
 #if defined(__AROSEXEC_SMP__)
@@ -134,8 +147,10 @@ static inline void krnRVResolveMask(const void *mask, uint32_t self,
 }
 
 /*
- * Idle time per CPU, in rdtime ticks: what the idle tasks spent asleep
- * in krnRVIdleWait(). The platform's tick turns it into each CPU's load.
+ * Idle time per CPU, in rdtime ticks: what each CPU spent asleep in
+ * krnRVIdleWait() - its idle task, and the dispatcher's own wait
+ * (cpu_Dispatch(), kernel_cpu.c) on every hart. The platform's tick turns
+ * it into each CPU's load.
  */
 extern volatile UQUAD __riscv_cpu_idletime[RISCV_MAXCPUS];
 
@@ -162,9 +177,24 @@ static inline uint32_t krnRVCPUNumber(void)
 #if defined(__AROSEXEC_SMP__)
 #define KRN_TRAPDEPTH   (TLS_PTR_GET()->TrapDepth)
 #else
-extern int __riscv64_trap_depth;
-#define KRN_TRAPDEPTH   __riscv64_trap_depth
+extern int __riscv_trap_depth;
+#define KRN_TRAPDEPTH   __riscv_trap_depth
 #endif
+
+/*
+ * The kernel debug lock (_bug.c), taken with interrupts off: krnBug()
+ * holds it for each call, a trap dump for all its lines. The holder's own
+ * calls pass. krnRVBugLock() returns what krnRVBugUnlock() needs to undo
+ * it; krnRVBugBreak() takes it back from a fault on the holding hart.
+ * Only SMP builds (DEBUG_USEATOMIC) lock; elsewhere these do nothing.
+ */
+ULONG krnRVBugLock(void);
+void krnRVBugUnlock(ULONG lock);
+void krnRVBugBreak(struct ExceptionContext *ctx);
+
+/* The trap dispatch (kernel_traps.c), called by the platform's traps.S */
+void krnTrapHandler(struct ExceptionContext *ctx, unsigned long cause,
+                    unsigned long tval);
 
 /* Spin-wait hint (Zihintpause, part of RVA22; a nop elsewhere) */
 static inline void krnRVPause(void)

@@ -175,7 +175,8 @@ select those tools. `REQUESTED_STACK_ARGS` passes runner options such as
 Use a fresh build directory; the default temporary directory is removed.
 
 The runner extracts the actual context constructors, eight global heap
-functions, memory accessors and task-shadow stack writer. It reads their
+functions, memory accessors and task-shadow stack writer, and
+`thunk_exec_StackSwap` from `m68kemu_thunks.c`. It reads their
 constants and the native allocation flags from the same source tree. The
 recording C fixture supplies controlled context fields and native allocation,
 initialization and task-identity collaborators; guest `ULONG` is 32-bit.
@@ -184,6 +185,10 @@ The cases cover the legacy constructor, zero/small requests, 1 MiB, four-byte
 rounding, the maximum reservation and wrapping/oversized values, both native
 allocation failures, heap accounting and reservation around the CIA/custom
 holes and ROM, absolute allocation refusal and the published task bounds.
+The `stackswap` group checks that `StackSwap()` exchanges the bounds with the
+pointer and a `FindTask()` refresh publishes them, for each task on its own,
+through a nested swap and back, with nothing kept for a task without a state
+of its own and nothing changed by `StackSwap(NULL)`.
 Requests must be rejected before allocation if no terminal free chunk would
 remain above the ROM. The fixtures preserve the stack and ROM sentinels and
 check allocation cleanup explicitly. Sanitized runs disable leak detection
@@ -457,6 +462,60 @@ bytes in the program's memory and calls the native one for a system list.
 
 On a tree without these thunks the runner stops at the table check. The
 fixture does not run a 68k program, a native exec function or a device.
+
+## Semaphore routing
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-semaphore-routing
+make -C developer/debug/test/m68kemu_host test-semaphore-routing-sanitize
+```
+
+The ordinary fixture is part of the host Makefile's `test` target. It needs
+Python 3.9+ and a C++17 compiler; ASan/UBSan are optional. `PYTHON` and `CXX`
+select those tools. `SEMAPHORE_ROUTING_ARGS` passes runner options such as
+`--source-root /path/to/AROS` and `--build-dir /tmp/semaphore-routing`.
+Use a fresh build directory; the default temporary directory is removed.
+The fixture is built with `-std=c++17 -Wall -Wextra -Werror`, so a compiler
+warning fails the target; the sanitizer target adds ASan and UBSan without
+recovery.
+
+A semaphore in the program's memory is handled by `m68kemu_tasks.c` directly,
+while a native semaphore (reached through a handle or a non-BOOPSI shadow) is
+forwarded to native Exec. When a 68k BOOPSI class keeps its instance data from
+offset 0 of the object, a semaphore stored at the address of a shadowed BOOPSI
+object (`SHADOW_BOBJ`) or class (`SHADOW_BCLASS`) must stay in the program's
+memory rather than being handed to native Exec as a `struct SignalSemaphore`.
+
+The runner verifies that `SEM_SHADOW_BOBJ` and `SEM_SHADOW_BCLASS` in
+`m68kemu_tasks.c` match `SHADOW_BOBJ` and `SHADOW_BCLASS` in
+`m68kemu_boopsi.c`, then extracts `m68k_to_host_or_shadow`, `m68k_in_mem`,
+`m68k_read16`, `m68k_read32`, `m68k_write_allowed`, `m68k_write16`, and
+`m68k_write32` from `m68kemu_intern.h` together with the semaphore layout
+constants and helpers (`sem_count`, `sem_me`, `sem_handover`, `sem_wait`,
+`sem_at_boopsi`, `sem_native`, `m68k_sem_init`, `m68k_sem_obtain`,
+`m68k_sem_release`, `m68k_sem_list`, `list_addtail`, `list_remhead`) from
+`m68kemu_tasks.c`. The fixture supplies the minimal context fields, memory
+arena, handle table, shadow table, and recorded native Exec stubs.
+
+The 21 checks across 7 groups cover a plain semaphore in the program's memory,
+a semaphore at a `SEM_SHADOW_BOBJ` address (init, obtain, nested attempt,
+release, and list call), a non-BOOPSI shadow forwarded to native Exec, a
+native semaphore handle (`FindSemaphore`), a semaphore at a
+`SEM_SHADOW_BCLASS` address versus an adjacent non-class shadow type, shadow
+precedence when multiple shadows share an address, and null or out-of-range
+addresses.
+
+The fixture exits 1 on the first failed check with a `FAIL line <n>: ...`
+message and prints `m68kemu semaphore routing: 21 checks, 0 failed` when all
+checks pass. On a tree without `sem_at_boopsi`, the runner omits the optional
+definitions, passes `-DNO_SEM_AT_BOOPSI`, and the fixture fails when a
+BOOPSI-object semaphore is routed to native Exec. Sanitized runs disable leak
+detection by default; `ASAN_OPTIONS` can override it.
+
+These focused checks do not run the CPU or guest code, take a real Exec lock,
+exercise multi-task contention, or qualify a complete library or application.
 
 ## Guest argument APIs
 
@@ -1260,56 +1319,35 @@ These checks do not run commodities, the CPU or any guest code; they show
 what the thunk hands to the native function, not what a program then does
 with the object.
 
-## Semaphore routing
+## 68k library search paths
 
 Run from the repository root:
 
 ```sh
-make -C developer/debug/test/m68kemu_host test-semaphore-routing
-make -C developer/debug/test/m68kemu_host test-semaphore-routing-sanitize
+make -C developer/debug/test/m68kemu_host test-library-search-paths
+make -C developer/debug/test/m68kemu_host test-library-search-paths-sanitize
 ```
 
-The ordinary fixture is part of the host Makefile's `test` target. It needs
-Python 3.9+ and a C++17 compiler; ASan/UBSan are optional. `PYTHON` and `CXX`
-select those tools. `SEMAPHORE_ROUTING_ARGS` passes runner options such as
-`--source-root /path/to/AROS` and `--build-dir /tmp/semaphore-routing`.
-Use a fresh build directory; the default temporary directory is removed.
-The fixture is built with `-std=c++17 -Wall -Wextra -Werror`, so a compiler
-warning fails the target; the sanitizer target adds ASan and UBSan without
-recovery.
+The ordinary fixture is part of the host Makefile's `test` target; the
+sanitizer target is optional. `PYTHON` and `CXX` select the tools and
+`LIBRARY_SEARCH_PATHS_ARGS` passes runner options such as `--build-dir` or
+`--prepare-only`.
 
-A semaphore in the program's memory is handled by `m68kemu_tasks.c` directly,
-while a native semaphore (reached through a handle or a non-BOOPSI shadow) is
-forwarded to native Exec. When a 68k BOOPSI class keeps its instance data from
-offset 0 of the object, a semaphore stored at the address of a shadowed BOOPSI
-object (`SHADOW_BOBJ`) or class (`SHADOW_BCLASS`) must stay in the program's
-memory rather than being handed to native Exec as a `struct SignalSemaphore`.
+The runner extracts `M68KEmu_LoadM68KLibrary` and its helpers from
+`rom/m68kemu/m68kemu_m68klib.c` and `rom/m68kemu/m68kemu_memory.c` and runs
+them against a small path-aware stand-in for DOS. A name without a colon is
+looked for as lddemon looks for a native library: in the current directory,
+its `Libs/`, `PROGDIR:` and `PROGDIR:Libs/`, then in `LIBS68K:`,
+`SYS:Libs68k/`, `LIBS:m68k/` and `LIBS:`. A name with a colon is opened as it
+is and nowhere else.
 
-The runner verifies that `SEM_SHADOW_BOBJ` and `SEM_SHADOW_BCLASS` in
-`m68kemu_tasks.c` match `SHADOW_BOBJ` and `SHADOW_BCLASS` in
-`m68kemu_boopsi.c`, then extracts `m68k_to_host_or_shadow`, `m68k_in_mem`,
-`m68k_read16`, `m68k_read32`, `m68k_write_allowed`, `m68k_write16`, and
-`m68k_write32` from `m68kemu_intern.h` together with the semaphore layout
-constants and helpers (`sem_count`, `sem_me`, `sem_handover`, `sem_wait`,
-`sem_at_boopsi`, `sem_native`, `m68k_sem_init`, `m68k_sem_obtain`,
-`m68k_sem_release`, `m68k_sem_list`, `list_addtail`, `list_remhead`) from
-`m68kemu_tasks.c`. The fixture supplies the minimal context fields, memory
-arena, handle table, shadow table, and recorded native Exec stubs.
-
-The 21 checks across 7 groups cover a plain semaphore in the program's memory,
-a semaphore at a `SEM_SHADOW_BOBJ` address (init, obtain, nested attempt,
-release, and list call), a non-BOOPSI shadow forwarded to native Exec, a
-native semaphore handle (`FindSemaphore`), a semaphore at a
-`SEM_SHADOW_BCLASS` address versus an adjacent non-class shadow type, shadow
-precedence when multiple shadows share an address, and null or out-of-range
-addresses.
-
-The fixture exits 1 on the first failed check with a `FAIL line <n>: ...`
-message and prints `m68kemu semaphore routing: 21 checks, 0 failed` when all
-checks pass. On a tree without `sem_at_boopsi`, the runner omits the optional
-definitions, passes `-DNO_SEM_AT_BOOPSI`, and the fixture fails when a
-BOOPSI-object semaphore is routed to native Exec. Sanitized runs disable leak
-detection by default; `ASAN_OPTIONS` can override it.
-
-These focused checks do not run the CPU or guest code, take a real Exec lock,
-exercise multi-task contention, or qualify a complete library or application.
+The 25 cases cover each place on its own and the order between them, a
+relative path with a slash, a volume or assign path that is missing or holds
+a native library, a native library or a short file passed over for a later 68k
+one, a seek, allocation or read failure on a found file, an empty name, a name too long for some of the prefixes, the requester switched off
+for every probe and `pr_WindowPtr` put back, and the caller's `IoErr()` kept
+when the library is found and when it is not. The fixture prints `ok` or
+`FAIL` per case and a final
+`m68kemu 68k library search paths: <cases> cases, <n> failed, <checks> checks`
+line, and exits 1 when a case failed. On master before this change 21 of
+the 25 cases fail. No CPU, no real DOS and no 68k program run.

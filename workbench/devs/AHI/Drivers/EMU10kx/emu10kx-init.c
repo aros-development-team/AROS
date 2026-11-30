@@ -273,7 +273,7 @@ DriverCleanup(struct DriverBase *AHIsubBase)
 
     for(i = 0; i < EMU10kxBase->cards_found; ++i) {
         // Kill'em all
-        emu10k1_irq_disable(&EMU10kxBase->driverdatas[ i ]->card, ~0UL);
+        emu10k1_irq_disable(&EMU10kxBase->driverdatas[ i ]->card, ~0U);
 //			 INTE_MIDIRXENABLE | INTE_MIDITXENABLE);
 
         FreeDriverData(EMU10kxBase->driverdatas[ i ], AHIsubBase);

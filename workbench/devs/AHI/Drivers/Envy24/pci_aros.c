@@ -26,6 +26,41 @@ struct Library *OOPBase;
 static OOP_AttrBase __IHidd_PCIDev;
 static OOP_Object *pciobj;
 
+/* dos.library-style ownership: the PCI subsystem hands out device objects to
+   anyone who enumerates, so claim every device this driver accepts and hold
+   the claim until ahi_pci_exit().  ahi_pci_find_device() may be called more
+   than once for the same card (counting pass plus init pass), so a device we
+   already own counts as a successful claim. */
+#define AHI_PCI_MAX_OWNED   8
+static OOP_Object *owned_devs[AHI_PCI_MAX_OWNED];
+static ULONG owned_count;
+
+static BOOL ahi_pci_obtain(OOP_Object *dev)
+{
+    ULONG i;
+
+    for(i = 0; i < owned_count; i++) {
+        if(owned_devs[i] == dev)
+            return TRUE;
+    }
+
+    if(owned_count >= AHI_PCI_MAX_OWNED)
+        return FALSE;
+
+    if(HIDD_PCIDevice_Obtain(dev, DRIVER) != NULL)
+        return FALSE;
+
+    owned_devs[owned_count++] = dev;
+
+    return TRUE;
+}
+
+static void ahi_pci_release_all(void)
+{
+    while(owned_count > 0)
+        HIDD_PCIDevice_Release(owned_devs[--owned_count]);
+}
+
 static OOP_MethodID mid_RB;
 static OOP_MethodID mid_RW;
 static OOP_MethodID mid_RL;
@@ -63,6 +98,8 @@ BOOL ahi_pci_init(struct DriverBase *AHIsubBase)
 
 void ahi_pci_exit(void)
 {
+    ahi_pci_release_all();
+
     if(pciobj)
         OOP_DisposeObject(pciobj);
     if(__IHidd_PCIDev)
@@ -85,7 +122,8 @@ static AROS_UFH3(void, Enumerator,
 
     struct enum_data *ed = (struct enum_data *)hook->h_Data;
 
-    if((ed->found_dev == 0) && (device != ed->prev_dev)) {
+    if((ed->found_dev == 0) && (device != ed->prev_dev)
+        && ahi_pci_obtain(device)) {
         ed->found_dev = device;
     }
 

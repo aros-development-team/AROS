@@ -121,6 +121,18 @@ test-exec-ports-sanitize:
 
 .PHONY: test-exec-ports test-exec-ports-sanitize
 
+# Semaphore routing between guest memory and native Exec: ordinary fixture in test, sanitizer optional.
+SEMAPHORE_ROUTING_ARGS ?=
+test: test-semaphore-routing
+
+test-semaphore-routing:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_semaphore_routing.py" --cxx "$(CXX)" $(SEMAPHORE_ROUTING_ARGS)
+
+test-semaphore-routing-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_semaphore_routing.py" --cxx "$(CXX)" --sanitize $(SEMAPHORE_ROUTING_ARGS)
+
+.PHONY: test-semaphore-routing test-semaphore-routing-sanitize
+
 # Initial Process arguments: ordinary fixture in test, sanitizer optional.
 INITIAL_ARGUMENTS_ARGS ?=
 test: test-initial-arguments
@@ -289,14 +301,14 @@ test-cx-objects-sanitize:
 
 .PHONY: test-cx-objects test-cx-objects-sanitize
 
-# Semaphore routing between guest memory and native Exec: ordinary fixture in test, sanitizer optional.
-SEMAPHORE_ROUTING_ARGS ?=
-test: test-semaphore-routing
+# 68k disk library search order, as lddemon's: ordinary fixture in test, sanitizer optional.
+LIBRARY_SEARCH_PATHS_ARGS ?=
+test: test-library-search-paths
 
-test-semaphore-routing:
-	$(PYTHON) "$(TEST_DIR)/regressions/run_semaphore_routing.py" --cxx "$(CXX)" $(SEMAPHORE_ROUTING_ARGS)
+test-library-search-paths:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_library_search_paths.py" --cxx "$(CXX)" $(LIBRARY_SEARCH_PATHS_ARGS)
 
-test-semaphore-routing-sanitize:
-	$(PYTHON) "$(TEST_DIR)/regressions/run_semaphore_routing.py" --cxx "$(CXX)" --sanitize $(SEMAPHORE_ROUTING_ARGS)
+test-library-search-paths-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_library_search_paths.py" --cxx "$(CXX)" --sanitize $(LIBRARY_SEARCH_PATHS_ARGS)
 
-.PHONY: test-semaphore-routing test-semaphore-routing-sanitize
+.PHONY: test-library-search-paths test-library-search-paths-sanitize

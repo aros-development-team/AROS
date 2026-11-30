@@ -12,6 +12,7 @@
 typedef uint8_t UBYTE;
 typedef uint16_t UWORD;
 typedef uint32_t ULONG;
+typedef uintptr_t IPTR;
 typedef unsigned char *STRPTR;
 typedef const unsigned char *CONST_STRPTR;
 typedef int BOOL;
@@ -27,13 +28,14 @@ static void fixture_bug(const char *format,...){(void)format;}
 struct M68KEmuLibBase { unsigned unused; };
 struct M68KHeapRegion { ULONG start,end,free,avail,mh; };
 struct Task { unsigned id; };
+struct M68KTaskState { struct Task *task; ULONG stk_lower,stk_upper; signed char semsig; };
 struct M68KEmuContext {
     UBYTE *mem; ULONG mem_size;
     struct M68KEmuLibBase *emuBase;
     ULONG stack_top,stack_bottom,heap_start,heap_end,cacr;
     struct M68KHeapRegion rgn[2];
     unsigned more_tasks,gfx_owned;
-    struct { signed char semsig; } orphan;
+    struct M68KTaskState orphan;
     BOOL classic_borders,low_guard,trace_calls;
 };
 static struct { struct { UWORD lib_Version,lib_Revision; } LibNode; } execbase={{50,7}};
@@ -41,7 +43,10 @@ static struct { struct { UWORD lib_Version,lib_Revision; } LibNode; } execbase={
 static unsigned checks,failures,alloc_calls,free_calls,fail_at,gil_calls,hold_calls,list_calls,var_calls;
 static struct { void *p; ULONG size; } blocks[8];
 static unsigned live;
-static struct Task current_task={1},other_task={2};
+static struct Task current_task={1},other_task={2},third_task={3};
+/* the program's tasks with a state of their own; FindTask answers the running one */
+static struct M68KTaskState states[2]={{&current_task,0,0,0},{&other_task,0,0,0}};
+static struct Task *running=&current_task;
 static unsigned find_calls;
 static void check(int ok,const char *label) {
     ++checks;if(!ok){if(failures<32)printf("FAIL: %s\n",label);++failures;}
@@ -65,8 +70,21 @@ static int GetVar(CONST_STRPTR name,STRPTR value,ULONG length,ULONG flags) {
 }
 static void m68k_gil_init(struct M68KEmuContext *c){(void)c;++gil_calls;}
 static void m68k_context_hold(struct M68KEmuContext *c){(void)c;++hold_calls;}
-static struct Task *FindTask(const void *name){(void)name;++find_calls;return &current_task;}
+static struct Task *FindTask(const void *name){(void)name;++find_calls;return running;}
 static void m68k_low_write_trap(struct M68KEmuContext *c,ULONG a,const char *s){(void)c;(void)a;(void)s;}
+static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *c,struct Task *t){
+    (void)c;for(unsigned i=0;i<2;i++)if(states[i].task==t)return &states[i];return NULL;
+}
+static struct M68KTaskState *m68k_ts(struct M68KEmuContext *c){struct M68KTaskState *ts=m68k_ts_find(c,running);return ts?ts:&c->orphan;}
+/* the guest Task of each task, refreshed as a FindTask() refresh does */
+static ULONG mtask_of(struct Task *t){return t==&current_task?0x8000:t==&other_task?0x8100:0x8200;}
+static void m68k_task_stack(struct M68KEmuContext *ctx,ULONG mtask,struct Task *task);
+static ULONG m68k_process_of(struct M68KEmuContext *c,struct Task *t){m68k_task_stack(c,mtask_of(t),t);return mtask_of(t);}
+struct Regs { ULONG a[8]; };
+static ULONG M68KEmu_GetA(void *cpu,int n){return ((struct Regs *)cpu)->a[n];}
+static void M68KEmu_SetA(void *cpu,int n,ULONG v){((struct Regs *)cpu)->a[n]=v;}
+#define THUNK_A(n) M68KEmu_GetA(cpu,n)
+#define THUNK_SET_A(n,v) M68KEmu_SetA(cpu,n,v)
 #include "accessors.inc"
 #include "production.inc"
 
@@ -166,9 +184,50 @@ static void allocation_failures(void) {
     }
     printf("GROUP allocation-failures: %u failed\n",failures-before);
 }
+/* StackSwap(): the bounds go with the pointer and a FindTask() refresh
+   publishes them, per task; the second call puts everything back */
+static ULONG rd(struct M68KEmuContext *c,ULONG a){return m68k_read32(c,a);}
+static void sss_set(struct M68KEmuContext *c,ULONG s,ULONG l,ULONG u,ULONG p){m68k_write32(c,s,l);m68k_write32(c,s+4,u);m68k_write32(c,s+8,p);}
+static int bounds(struct M68KEmuContext *c,struct Task *t,ULONG l,ULONG u){
+    ULONG m=mtask_of(t);return rd(c,m+58)==l&&rd(c,m+62)==u;
+}
+static void swap(struct M68KEmuContext *c,struct Regs *r,ULONG s){r->a[0]=s;(void)thunk_exec_StackSwap(c,r);}
+static void stackswap(void) {
+    struct M68KEmuLibBase b={0};struct M68KEmuContext *c;unsigned before=failures;
+    ULONG L0,U0,s1,s2,l1,l2,sp0;struct Regs r;
+    reset();c=requested(&b,1048576u);check(c!=NULL,"context for the swaps");if(!c)return;
+    memset(&r,0,sizeof(r));L0=c->stack_bottom;U0=c->stack_top;
+    running=&current_task;states[0].stk_lower=states[0].stk_upper=states[1].stk_lower=states[1].stk_upper=0;
+    m68k_process_of(c,&current_task);check(bounds(c,&current_task,L0,U0),"no swap: the root stack is published");
+    l1=M68KEmu_HeapAlloc(c,4096,0);l2=M68KEmu_HeapAlloc(c,2048,0);s1=M68KEmu_HeapAlloc(c,12,0);s2=M68KEmu_HeapAlloc(c,12,0);
+    check(l1&&l2&&s1&&s2,"the caller's stacks and StackSwapStructs");
+    sp0=U0-64;sss_set(c,s1,l1,l1+4096,l1+4096);sss_set(c,s2,l2,l2+2048,l2+2048);
+    r.a[7]=sp0;swap(c,&r,s1);
+    check(r.a[7]==l1+4096,"the first StackSwap moves to the new stack");
+    check(rd(c,s1)==L0&&rd(c,s1+4)==U0&&rd(c,s1+8)==sp0,"the structure now holds the old bounds and pointer");
+    check(bounds(c,&current_task,l1,l1+4096),"the task publishes the new bounds");
+    m68k_process_of(c,&current_task);check(bounds(c,&current_task,l1,l1+4096),"and keeps them through a FindTask refresh");
+    running=&other_task;m68k_process_of(c,&other_task);check(bounds(c,&other_task,L0,U0),"another task still publishes its own");
+    running=&current_task;
+    r.a[7]=l1+4000;swap(c,&r,s2);
+    check(r.a[7]==l2+2048&&bounds(c,&current_task,l2,l2+2048),"a nested StackSwap moves on");
+    r.a[7]=l2+2000;swap(c,&r,s2);
+    check(r.a[7]==l1+4000&&bounds(c,&current_task,l1,l1+4096)&&rd(c,s2)==l2&&rd(c,s2+4)==l2+2048,"its second call returns to the first stack");
+    r.a[7]=l1+4080;swap(c,&r,s1);
+    check(r.a[7]==sp0&&bounds(c,&current_task,L0,U0),"the second call restores the pointer and the published bounds");
+    check(rd(c,s1)==l1&&rd(c,s1+4)==l1+4096&&rd(c,s1+8)==l1+4080,"and the structure gets its own bounds back");
+    m68k_process_of(c,&current_task);check(bounds(c,&current_task,L0,U0),"a refresh after it publishes the root stack");
+    /* a task without a state of its own: the pointer only, as before */
+    running=&third_task;sss_set(c,s1,l1,l1+4096,l1+4096);r.a[7]=sp0;swap(c,&r,s1);
+    check(r.a[7]==l1+4096&&rd(c,s1)==l1&&rd(c,s1+4)==l1+4096&&!c->orphan.stk_upper,"the shared fallback state keeps no bounds");
+    running=&current_task;
+    r.a[7]=sp0;swap(c,&r,0);check(r.a[7]==sp0&&bounds(c,&current_task,L0,U0),"StackSwap(NULL) changes nothing");
+    cleanup(c);
+    printf("GROUP stackswap: %u failed\n",failures-before);
+}
 int main(void) {
     check(sizeof(ULONG)==4,"guest byte count is exactly32-bit");
     check(M68KEMU_MEM_SIZE==33554432u&&M68KEMU_ROM_END==16777216u&&M68KEMU_STACK_SIZE==65536u&&M68KEMU_HEAP_MIN_SPLIT==16,"fixture policy values match actual source");
-    legacy();requests();invalids();allocation_failures();check(!live,"no live host allocations at test end");
+    legacy();requests();invalids();allocation_failures();stackswap();check(!live,"no live host allocations at test end");
     printf("requested root stack: %u checks, %u failed\n",checks,failures);return failures?1:0;
 }

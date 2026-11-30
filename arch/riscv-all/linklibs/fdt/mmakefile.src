@@ -15,10 +15,7 @@ FILES := fdt
 USER_INCLUDES := -I$(SRCDIR)/$(CURDIR)/include
 
 #MM- core-linklibs : linklibs-fdt
-#MM- includes : linklibs-fdt-includes
 
 %build_linklib mmake=linklibs-fdt libname=fdt files=$(FILES)
-
-%copy_includes path=. dir=include
 
 %common
