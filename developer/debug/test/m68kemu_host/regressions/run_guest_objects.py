@@ -97,7 +97,8 @@ PARTS = {
                                         ('function', 'guest_list_withheld'), ('function', 'native_super_list'), ('function', 'shadow_typed'), ('function', 'guest_class'),
                                         ('function', 'guest_method'), ('function', 'm68k_tag_item'), ('function', 'tags_in'),
                                         ('function', 'm68k_NewObjectA'),
-                                        ('function', 'native_to_m68k'),
+                                        ('function', 'native_to_m68k'), ('function', 'finish_object_dispose'),
+                                        ('function', 'object_dispose_active'),
                                         ('function', 'm68k_DisposeObject'), ('function', 'm68k_SetAttrsA'), ('function', 'm68k_GetAttr'),
                                         ('function', 'tags_out'), ('hook', 'm68k_class_hook')]),
 }

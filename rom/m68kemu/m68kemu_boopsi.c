@@ -256,6 +256,28 @@ static void forget_object(struct M68KEmuContext *ctx, ULONG mo)
     shadow_remove(ctx, mo);
 }
 
+/* An inner dispatcher may already have removed this object's shadow. */
+static void finish_object_dispose(struct M68KEmuContext *ctx, ULONG mo, APTR object)
+{
+    if (!mo || (APTR)shadow_lookup(ctx, mo) != object)
+        return;
+
+    BOOL stand_in = native_to_m68k(ctx, object, SHADOW_BOBJ) == mo;
+    forget_object(ctx, mo);
+    if (stand_in)
+        M68KEmu_HeapFree(ctx, mo - O_HEADER, 0);
+}
+
+/* A superclass call must leave the stand-in alive until the outer 68k
+   destructor has returned, even if the native object is already gone. */
+static BOOL object_dispose_active(const struct M68KTaskState *ts, APTR object)
+{
+    for (UWORD i = 0; i < ts->msgdepth; i++)
+        if (ts->msgstack[i].obj == object && ((Msg)ts->msgstack[i].native)->MethodID == OM_DISPOSE)
+            return TRUE;
+    return FALSE;
+}
+
 /* a native value read back by the program */
 static ULONG value_to_m68k(struct M68KEmuContext *ctx, IPTR v)
 {
@@ -840,7 +862,7 @@ static IPTR do_method(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG mms
         break;
     case OM_DISPOSE:
         DisposeObject(o);
-        forget_object(ctx, mo);
+        finish_object_dispose(ctx, mo, o);
         return 0;   /* the native object is gone */
     case WM_OPEN:
     {
@@ -1057,7 +1079,8 @@ static IPTR thunk_boopsi_dispatch(struct M68KEmuContext *ctx, void *cpu)
                 if (no)
                 {
                     CoerceMethod(super, no, OM_DISPOSE);
-                    forget_object(ctx, mo);
+                    if (!object_dispose_active(ts, no))
+                        finish_object_dispose(ctx, mo, no);
                 }
                 return 0;
             case OM_ADDTAIL:
@@ -1227,13 +1250,8 @@ IPTR m68k_DisposeObject(struct M68KEmuContext *ctx, void *cpu)
     Object *o = shadow_lookup(ctx, mo);
     if (o)
     {
-        /* Keep the stand-in alive while the native disposal runs 68k methods. */
-        BOOL stand_in = native_to_m68k(ctx, o, SHADOW_BOBJ) == mo;
-
         DisposeObject(o);
-        forget_object(ctx, mo);
-        if (stand_in)
-            M68KEmu_HeapFree(ctx, mo - O_HEADER, 0);
+        finish_object_dispose(ctx, mo, o);
     }
     else if (guest_owned(ctx, mo))
     {
@@ -1692,6 +1710,8 @@ AROS_UFH3(static IPTR, m68k_class_hook,
             ts->gnew = r;
         return (IPTR)no;
     }
+    if (msg->MethodID == OM_DISPOSE && !object_dispose_active(ts, o))
+        finish_object_dispose(ctx, mobj, o);
     return r;
 
     AROS_USERFUNC_EXIT

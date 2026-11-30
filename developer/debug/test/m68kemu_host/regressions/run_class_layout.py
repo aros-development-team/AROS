@@ -57,7 +57,8 @@ def run(args, output):
         text += [extract_function(source, name) for name in ('gobj_block', 'gobj_slot', 'gobj_room', 'gobj_drop_at', 'guest_owned', 'guest_own', 'guest_disown', 'shadow_typed',
                                                              'guest_class', 'guest_method')]
     text += [extract_function(source, name) for name in ('native_to_m68k', 'bobj_of', 'mirror_free', 'native_base', 'class_body',
-                                                         'm68k_object_of', 'sync_gadget', 'forget_object', 'm68k_NewObjectA',
+                                                         'm68k_object_of', 'sync_gadget', 'forget_object', 'finish_object_dispose',
+                                                         'm68k_NewObjectA',
                                                          'm68k_DisposeObject', 'm68k_SetAttrsA')]
     output.mkdir(parents=True, exist_ok=True)
     (output / 'functions.inc').write_text('\n'.join(text), encoding='latin-1')

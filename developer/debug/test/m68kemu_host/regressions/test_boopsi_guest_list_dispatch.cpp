@@ -218,7 +218,11 @@ static ULONG M68KEmu_HeapAlloc(M68KEmuContext *, ULONG size, ULONG)
     heap_top += (size + 7) & ~7u;
     return a;
 }
-static void M68KEmu_HeapFree(M68KEmuContext *, ULONG, ULONG) {}
+static std::vector<ULONG> freed_blocks;
+static void M68KEmu_HeapFree(M68KEmuContext *, ULONG addr, ULONG)
+{
+    freed_blocks.push_back(addr);
+}
 
 static std::map<ULONG, std::function<ULONG(const ULONG *)>> dispatchers;
 static ULONG M68KEmu_Call68k(M68KEmuContext *, void *, ULONG entry, const ULONG regs[15])
@@ -803,6 +807,48 @@ int main()
         w32(straddle_ml + 8, 0);
     }
     CHECK(low_write_traps == 0 && do_method_calls == 2);
+
+    /* A nested superclass destructor must leave the outer 68k object's
+       stand-in usable until the outer guest dispatcher returns. */
+    static Object disposable = {};
+    ULONG owned = alloc_guest_obj(0x0e00);
+    ULONG dispose_msg = 0x0820;
+    w32(dispose_msg, OM_DISPOSE);
+    add_shadow(owned, &disposable, SHADOW_BOBJ);
+    standins[&disposable] = owned;
+
+    struct { ULONG MethodID; } native_dispose = { OM_DISPOSE };
+    Msg msg = reinterpret_cast<Msg>(&native_dispose);
+    dispatchers[0x10100] = [&](const ULONG *r) -> ULONG {
+        CHECK(r[10] == owned && r32(r[9]) == OM_DISPOSE);
+        CHECK(call_boopsi_dispatch(0x0d00, dispose_msg, owned) == 0);
+        CHECK(shadow_lookup(&ctx, owned));
+        return 0;
+    };
+    dispatchers[0x10000] = [&](const ULONG *r) -> ULONG {
+        CHECK(r[10] == owned && r32(r[9]) == OM_DISPOSE);
+        m68k_class_hook(&group_cl->cl_Dispatcher, &disposable, msg);
+        CHECK(shadow_lookup(&ctx, owned));
+        return 0;
+    };
+    freed_blocks.clear();
+    m68k_class_hook(&child_cl->cl_Dispatcher, &disposable, msg);
+    CHECK(!shadow_lookup(&ctx, owned));
+    CHECK(freed_blocks.size() == 3 && freed_blocks.back() == owned - O_HEADER);
+    finish_object_dispose(&ctx, owned, &disposable);
+    CHECK(freed_blocks.size() == 3);
+
+    /* An explicit superclass method can also enter without a guest frame. */
+    add_shadow(owned, &disposable, SHADOW_BOBJ);
+    freed_blocks.clear();
+    CHECK(call_boopsi_dispatch(0x0d00, dispose_msg, owned) == 0);
+    CHECK(!shadow_lookup(&ctx, owned));
+    CHECK(freed_blocks.size() == 1 && freed_blocks.back() == owned - O_HEADER);
+
+    add_shadow(owned, &disposable, SHADOW_BCLASS);
+    freed_blocks.clear();
+    CHECK(call_boopsi_dispatch(0x0d00, dispose_msg, owned) == 0);
+    CHECK(!shadow_lookup(&ctx, owned) && freed_blocks.empty());
 
     for (int i = 0; i < M68KEMU_GOBJ_BLOCKS - 1; i++) { FreeVec(ctx.gobj_more[i]); ctx.gobj_more[i] = nullptr; }
     std::printf("m68kemu boopsi guest list dispatch: %u checks, %u failed\n", checks, failures);
