@@ -129,17 +129,26 @@ Object *ProcessorGraph__OM_NEW(Class *CLASS, Object *self, struct opSet *message
     }
     else
     {
+        struct Screen *scr;
+
         /*
          * Every row holds the same number of cores, so the column count
-         * divides the core count: the smallest divisor no less than its
-         * square root, for the squarest grid that is not taller than it is
-         * wide.
+         * divides the core count. The squarest such grid has the smallest
+         * divisor no less than the square root along its long side, which
+         * follows the screen: across a landscape screen, down a portrait one.
          */
         cpupr = cpusperrow(processorcount);
         if (cpupr * cpupr < processorcount)
             cpupr++;
         while (processorcount % cpupr)
             cpupr++;
+
+        if ((scr = LockPubScreen(NULL)) != NULL)
+        {
+            if (scr->Height > scr->Width)
+                cpupr = processorcount / cpupr;
+            UnlockPubScreen(NULL, scr);
+        }
 
         self = (Object *) DoSuperNewTags(CLASS, self, NULL,
                 MUIA_Group_Columns, cpupr,
