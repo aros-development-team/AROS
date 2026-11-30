@@ -58,7 +58,10 @@ using CONST_STRPTR = const char *;
 #define OM_GET     0x104UL
 #define OM_NOTIFY  0x107UL
 #define OM_UPDATE  0x108UL
-#define M68KEMU_MAX_GOBJS 512
+#define M68KEMU_GOBJ_BLOCK 512
+#define M68KEMU_GOBJ_BLOCKS 16
+#define M68KEMU_MAX_GOBJS (M68KEMU_GOBJ_BLOCK * M68KEMU_GOBJ_BLOCKS)
+#define MEMF_ANY 0UL
 #define MEMF_CLEAR (1UL << 16)
 #define M68KEMU_HANDLE_BASE 0x7F000000UL
 #define WA_IDCMP 0x8000006aUL
@@ -124,7 +127,8 @@ struct M68KEmuContext
     IPTR *handles;
     ULONG num_handles;
     BOOL tags_keep_guest;
-    ULONG gobjs[M68KEMU_MAX_GOBJS];
+    ULONG gobjs[M68KEMU_GOBJ_BLOCK];
+    ULONG *gobj_more[M68KEMU_GOBJ_BLOCKS - 1];
     UWORD num_gobjs;
     BOOL gobjs_full_said, gobjs_bad_said, gobjs_tag_said;
 };
@@ -143,7 +147,7 @@ struct M68KTaskState
 struct M68KClassRec { struct M68KEmuContext *ctx; ULONG m68k; struct IClass *native; ULONG body; char *id; };
 
 static UBYTE arena[0x40000];
-static M68KEmuContext ctx = { arena, sizeof(arena), 0, 0, 0x4, {}, 0, "testprog", {}, 0, nullptr, 0, 0, {}, 0, 0, 0, 0 };
+static M68KEmuContext ctx = { arena, sizeof(arena), 0, 0, 0x4, {}, 0, "testprog", {}, 0, nullptr, 0, 0, {}, {}, 0, 0, 0, 0 };
 static M68KTaskState ts_main;
 static M68KTaskState *the_ts = &ts_main;
 static Task *FindTask(const void *) { return nullptr; }
@@ -415,7 +419,7 @@ int main()
     dispatchers[0x9000] = [&](const ULONG *r) -> ULONG { return m68k_read32(&ctx, r[9]) == OM_NEW ? again : 1u; };
     CHECK(new_object(0x0e00) == again);
     int entries = 0;
-    for (ULONG s : ctx.gobjs) entries += s == again;
+    for (UWORD i = 0; i < ctx.num_gobjs; i++) entries += (*gobj_slot(&ctx, i) == again);
     CHECK(entries == 1);
     dispatchers[0x9000] = guest(0x0e00);
 
@@ -571,22 +575,26 @@ int main()
     guest_class_gone(&ctx, 0x0e00);
     CHECK(!guest_owned(&ctx, a2) && guest_owned(&ctx, b1));
     bool none_left = true;
-    for (ULONG s : ctx.gobjs)
+    for (UWORD i = 0; i < ctx.num_gobjs; i++) {
+        ULONG s = *gobj_slot(&ctx, i);
         none_left = none_left && (!s || m68k_read32(&ctx, s - 4) != 0x0e00);
+    }
     CHECK(none_left);   /* none of the freed class is left */
     int left = 0;
-    for (ULONG s : ctx.gobjs) left += s != 0;
+    for (UWORD i = 0; i < ctx.num_gobjs; i++) left += (*gobj_slot(&ctx, i) != 0);
     CHECK(left == ctx.num_gobjs);
     call(m68k_DisposeObject, b1);
     CHECK(!guest_owned(&ctx, b1));
 
     /* 17: a full table: refused once with a log line, and the object goes back to its class */
-    for (auto &s : ctx.gobjs)
-        if (!s) s = 0x100;
+    for (ULONG fill = 0x100000; ctx.num_gobjs < M68KEMU_MAX_GOBJS; fill += 4)
+        CHECK(guest_own(&ctx, fill));
     size_t before = seen.size(), lb = logs.size();
     CHECK(new_object(0x0e00) == 0 && logs.size() == lb + 1 && logs.back().find("further ones refused") != std::string::npos);
     CHECK(seen.size() == before + 1 && seen.back().id == OM_DISPOSE);
     CHECK(new_object(0x0e00) == 0 && logs.size() == lb + 1);
+    for (int i = 0; i < M68KEMU_GOBJ_BLOCKS - 1; i++) { FreeVec(ctx.gobj_more[i]); ctx.gobj_more[i] = nullptr; }
+    ctx.num_gobjs = 0;
     (void)h;
     std::printf("m68kemu guest objects: %u checks, 0 failed\n", checks);
 }

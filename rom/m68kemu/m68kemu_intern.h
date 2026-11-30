@@ -347,8 +347,13 @@ struct M68KEmuContext
     struct M68KEngMap eng_map;
     ULONG   eng_plane_lo, eng_plane_hi;     /* the bitplane range the map has */
     UQUAD   eng_interp;             /* instructions the interpreter ran in a run on the engine */
-    #define M68KEMU_MAX_GOBJS 512
-    ULONG   gobjs[M68KEMU_MAX_GOBJS];   /* objects 68k classes made in 68k memory themselves: they stay in 68k code */
+    /* objects 68k classes made in 68k memory themselves: the first block lives
+       in the context, extra blocks grow on demand up to M68KEMU_MAX_GOBJS */
+    #define M68KEMU_GOBJ_BLOCK  512
+    #define M68KEMU_GOBJ_BLOCKS 16
+    #define M68KEMU_MAX_GOBJS   (M68KEMU_GOBJ_BLOCK * M68KEMU_GOBJ_BLOCKS)
+    ULONG   gobjs[M68KEMU_GOBJ_BLOCK];
+    ULONG  *gobj_more[M68KEMU_GOBJ_BLOCKS - 1];
     UWORD   num_gobjs;
     BOOL    tags_keep_guest;          /* the tag list being translated goes to a 68k class's own dispatcher */
     BOOL    gobjs_full_said, gobjs_bad_said, gobjs_tag_said;

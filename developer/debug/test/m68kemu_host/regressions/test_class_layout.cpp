@@ -35,10 +35,13 @@ using CONST_STRPTR = const char *;
 
 #define TRUE 1
 #define FALSE 0
+#define MEMF_ANY 0UL
 #define MEMF_CLEAR (1UL << 16)
 #define TAG_DONE 0UL
 #define M68KEMU_MAX_BOBJS 8
-#define M68KEMU_MAX_GOBJS 8
+#define M68KEMU_GOBJ_BLOCK 8
+#define M68KEMU_GOBJ_BLOCKS 2
+#define M68KEMU_MAX_GOBJS (M68KEMU_GOBJ_BLOCK * M68KEMU_GOBJ_BLOCKS)
 #define OM_DISPOSE 0x102UL
 #define OM_SET 0x103UL
 #define OM_GET 0x104UL
@@ -65,7 +68,8 @@ struct M68KEmuContext
     UWORD num_shadows;
     M68KBoopsiObj bobjs[M68KEMU_MAX_BOBJS];
     ULONG m68k_sysbase;
-    ULONG gobjs[M68KEMU_MAX_GOBJS];   /* used when guest-owned BOOPSI helpers are also present */
+    ULONG gobjs[M68KEMU_GOBJ_BLOCK];   /* used when guest-owned BOOPSI helpers are also present */
+    ULONG *gobj_more[M68KEMU_GOBJ_BLOCKS - 1];
     UWORD num_gobjs;
     BOOL gobjs_full_said, gobjs_bad_said, gobjs_tag_said;
     BOOL tags_keep_guest;
@@ -83,7 +87,7 @@ static M68KClassRec *class_rec(M68KEmuContext *, Class *cl)
 }
 
 static UBYTE arena[0x10000];
-static M68KEmuContext ctx = { arena, sizeof(arena), 0, 0, "test", {}, 0, {}, 0, {}, 0, 0, 0, 0, 0 };
+static M68KEmuContext ctx = { arena, sizeof(arena), 0, 0, "test", {}, 0, {}, 0, {}, {}, 0, 0, 0, 0, 0 };
 static M68KTaskState ts;
 static M68KTaskState *m68k_ts(M68KEmuContext *) { return &ts; }
 struct Task;
@@ -139,6 +143,7 @@ static Object *NewObjectA(Class *, unsigned char *, TagItem *) { return next_nat
 static void DisposeObject(Object *) { native_dispose++; }
 static IPTR SetAttrsA(Object *, TagItem *) { return ++native_setattrs; }
 static TagItem *tags_in(M68KEmuContext *, ULONG, ULONG) { return static_cast<TagItem *>(std::calloc(1, sizeof(TagItem))); }
+static AnyPtr AllocVec(size_t n, ULONG) { return AnyPtr(std::calloc(1, n)); }
 static void FreeVec(void *p) { std::free(p); }
 static void keep_discard(M68KEmuContext *, UWORD) { keep_discards++; }
 static void keep_adopt(M68KEmuContext *, UWORD, ULONG) { keep_adopts++; }
@@ -271,5 +276,6 @@ int main()
     CHECK(all(mb, 8, 0x77));
     std::free(reinterpret_cast<_Object *>(ic) - 1);
     std::free(reinterpret_cast<_Object *>(bare) - 1);
+    for (int i = 0; i < M68KEMU_GOBJ_BLOCKS - 1; i++) { FreeVec(ctx.gobj_more[i]); ctx.gobj_more[i] = nullptr; }
     std::printf("m68kemu class layout: %u checks, 0 failed\n", checks);
 }
