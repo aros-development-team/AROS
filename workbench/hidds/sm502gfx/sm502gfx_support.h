@@ -29,6 +29,7 @@ struct SM502_HWData
     UWORD	 palettewidth;
     /* Used by PCI scanning routine */
     OOP_AttrBase pciDeviceAttrBase;
+    OOP_Object	 *pciDevice;	/* claimed with HIDD_PCIDevice_Obtain() */
 };
 
 static inline ULONG smread(struct SM502_HWData *hw, ULONG reg)

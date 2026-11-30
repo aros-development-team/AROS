@@ -203,6 +203,11 @@ AROS_UFH3(void, Enumerator,
     IPTR VendorID;
     IPTR RevisionID;
 
+    /* Only the first card is driven. Without this a second one would be
+       claimed and then forgotten, leaving it owned by nobody. */
+    if (sd->PCIDevice != NULL)
+        return;
+
     /* Get the Device's ProductID */
     OOP_GetAttr(pciDevice, aHidd_PCIDevice_ProductID, &ProductID);
     OOP_GetAttr(pciDevice, aHidd_PCIDevice_VendorID, &VendorID);
