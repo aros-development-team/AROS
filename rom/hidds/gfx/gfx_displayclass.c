@@ -783,7 +783,7 @@ VOID Display__Hidd_Display__NominalDimensions(OOP_Class *cl, OOP_Object *o, stru
         {
             HIDDT_ModeID mode = vHidd_ModeID_Invalid;
             OOP_Object *sync = NULL, *pf = NULL;
-            ULONG min_ge_nom = ~0UL;
+            ULONG min_ge_nom = ~(ULONG)0;
 
             while ((mode = HIDD_DMEnum_NextModeID(data->dmenum, mode, &sync, &pf)) != vHidd_ModeID_Invalid)
             {
@@ -800,7 +800,7 @@ VOID Display__Hidd_Display__NominalDimensions(OOP_Class *cl, OOP_Object *o, stru
                 }
             }
 
-            if (min_ge_nom != ~0UL)
+            if (min_ge_nom != ~(ULONG)0)
                 nomdepth = (UBYTE)min_ge_nom;
         }
 
