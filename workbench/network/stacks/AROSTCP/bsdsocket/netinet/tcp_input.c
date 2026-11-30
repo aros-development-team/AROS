@@ -1639,6 +1639,17 @@ close:
     }
 
     /*
+     * A SYN in a synchronized state: a challenge ACK, whatever its sequence
+     * number (RFC 5961 section 4.2), and nothing else of it counts. A peer
+     * that restarted answers with a reset. Before the timestamp check and
+     * the trimming, which would take the SYN off one before the window. Not
+     * in TIME_WAIT, where a new connection may ask for the old one's place.
+     */
+    if((tiflags & TH_SYN) && tp->t_state > TCPS_SYN_RECEIVED &&
+            tp->t_state != TCPS_TIME_WAIT)
+        goto challengeack;
+
+    /*
      * States other than LISTEN or SYN_SENT.
      * First check timestamp, if present.
      * Then check the connection count, if present.
@@ -1812,8 +1823,8 @@ close:
     /*
      * A SYN in the window (one before it has lost its SYN in the trimming,
      * one after it was dropped). In SYN_RECEIVED, an error: a reset, and
-     * the connection is dropped. In a synchronized state (RFC 5961 section
-     * 4), a challenge ACK: a peer that restarted answers it with a reset.
+     * the connection is dropped. In TIME_WAIT, a challenge ACK; the other
+     * synchronized states gave one above.
      */
     if(tiflags & TH_SYN) {
         if(tp->t_state != TCPS_SYN_RECEIVED)
