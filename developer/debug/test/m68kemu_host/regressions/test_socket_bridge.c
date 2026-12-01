@@ -132,8 +132,6 @@ static void reset(void) { memset(&R, 0, sizeof(R)); memset(&last, 0, sizeof(last
 
 int main(void)
 {
-    LONG r;
-
     /* open */
     stack_up = 0;
     CHECK(m68k_socket_open(&ctx, "bsdsocket.library") == 0 && setup_calls == 0, "no native stack: no base");
@@ -258,6 +256,5 @@ int main(void)
     CHECK(thunk_socket_socket(&ctx, &R) == 0xFFFFFFFFu && thunk_socket_Errno(&ctx, &R) == ENETDOWN, "no native stack for the task: ENETDOWN");
     stack_up = 1;
     printf("m68kemu socket bridge: %u checks, %u failed\n", checks, failed);
-    (void)r;
     return failed ? 1 : 0;
 }
