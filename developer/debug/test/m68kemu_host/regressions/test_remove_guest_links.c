@@ -82,13 +82,13 @@ static BOOL list_is(ULONG l, const ULONG *want, int count)
     ULONG n = rd(l);
     int i = 0;
     for (; rd(n) && i < 16; n = rd(n), i++)
-        if (i >= count || n != want[i] || rd(rd(n + 4)) != n)
+        if (i >= count || !want || n != want[i] || rd(rd(n + 4)) != n)
             return FALSE;
     if (i != count || n != l + 4)
         return FALSE;
     n = rd(l + 8);
     for (i = count - 1; rd(n + 4) && i >= 0; n = rd(n + 4), i--)
-        if (n != want[i])
+        if (!want || n != want[i])
             return FALSE;
     return i == -1 && n == l;
 }
