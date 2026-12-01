@@ -12,8 +12,8 @@ endif
 USER_INCLUDES += -I$(SRCDIR)/rom/entropy
 USER_LDFLAGS := -static
 
-FUNCTIONS := getentropy addentropy getentropyinfo
-FILES     := entropy_init entropy_chacha entropy_software entropy_hw
+FUNCTIONS := getentropy addentropy getentropyinfo getseededentropy
+FILES     := entropy_init entropy_chacha entropy_deliver entropy_software entropy_hw
 
 #MM- kernel-entropy : includes linklibs kernel-openfirmware-includes kernel-entropy-$(ARCH)-$(CPU)
 

@@ -174,6 +174,6 @@ void Entropy_Credit(struct EntropyBase *EntropyBase,
         Entropy_CRNG_Reseed(EntropyBase, EntropyBase->eb_Pool, ENTROPY_KEYSZ);
         Entropy_Wipe(EntropyBase->eb_Pool, ENTROPY_KEYSZ);
         EntropyBase->eb_Bits = 0;
-        EntropyBase->eb_Seeded = TRUE;
+        ENTROPY_SETSEEDED(EntropyBase);
     }
 }

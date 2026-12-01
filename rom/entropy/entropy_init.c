@@ -13,22 +13,6 @@
 
 #include LC_LIBDEFS_FILE
 
-BOOL Entropy_CreditHardware(struct EntropyBase *EntropyBase)
-{
-    UBYTE hw[64];
-    ULONG n;
-
-    if (EntropyBase->eb_HWGather == NULL)
-        return FALSE;
-
-    n = EntropyBase->eb_HWGather(EntropyBase, hw, sizeof(hw));
-    if (n)
-        Entropy_Credit(EntropyBase, hw, n, n * EntropyBase->eb_HWBits);
-    Entropy_Wipe(hw, sizeof(hw));
-
-    return n != 0;
-}
-
 static int Entropy_Init(struct EntropyBase *EntropyBase)
 {
     UBYTE seed[128];
@@ -64,9 +48,7 @@ static int Entropy_Init(struct EntropyBase *EntropyBase)
      */
     Entropy_HW_Init(EntropyBase);
 
-    for (n = 0; n < ENTROPY_SEED_TRIES && !EntropyBase->eb_Seeded; n++)
-        if (!Entropy_CreditHardware(EntropyBase))
-            break;
+    Entropy_SeedHardware(EntropyBase, ENTROPY_SEED_TRIES);
 
     Entropy_Wipe(seed, sizeof(seed));
 

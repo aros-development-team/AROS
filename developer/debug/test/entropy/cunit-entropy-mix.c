@@ -1,11 +1,13 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    CUnit tests for entropy.resource's mixing and crediting: its own source,
-    built into the test and run on a state of the test's own.
+    CUnit tests for entropy.resource's mixing, crediting and delivering: its own
+    source, built into the test and run on a state and with back-ends of the
+    test's own.
 */
 
 #include "../../../../rom/entropy/entropy_chacha.c"
+#include "../../../../rom/entropy/entropy_deliver.c"
 
 #include <string.h>
 
@@ -120,6 +122,136 @@ static void testNOCREDIT(void)
     CU_ASSERT(!a.eb_Seeded && a.eb_Bits == 0);
 }
 
+/* --- delivering --------------------------------------------------------- */
+
+#define CANARY 0xA5
+
+static int have, asked;         /* bytes the back-end still has, times it was asked */
+
+static ULONG gather(struct EntropyBase *e, UBYTE *buffer, ULONG length)
+{
+    ULONG n = (ULONG)have < length ? (ULONG)have : length;
+
+    asked++;
+    memset(buffer, 0x3c + asked, n);
+    have -= n;
+    return n;
+}
+
+ULONG Entropy_GatherSoftware(struct EntropyBase *e, UBYTE *buffer, ULONG length)
+{
+    memset(buffer, ++e->eb_Sequence, 16);
+    return 16;
+}
+
+static UBYTE reply[96];
+
+/* GetSeededEntropy() of 32 bytes in the midst of canaries; whether all, or none, was written. */
+static LONG ask(int *all, int *none)
+{
+    LONG r;
+    ULONG i, n = 0, edge = 0;
+
+    memset(reply, CANARY, sizeof(reply));
+    r = Entropy_DeliverSeeded(&a, reply + 32, 32);
+    for (i = 0; i < 32; i++) {
+        n += reply[32 + i] != CANARY;
+        edge += (reply[i] != CANARY) + (reply[64 + i] != CANARY);
+    }
+    *all = n > 16 && edge == 0;
+    *none = n == 0 && edge == 0;
+    return r;
+}
+
+static void backend(int bytes, int bits)
+{
+    fresh(&a);
+    a.eb_HWGather = gather;
+    a.eb_HWBits = bits;
+    have = bytes;
+    asked = 0;
+}
+
+/* No back-end: there is no source, and it stays so; best effort goes on. */
+static void testNOSOURCE(void)
+{
+    int all, none, i;
+
+    fresh(&a);
+    for (i = 0; i < 3; i++) {
+        CU_ASSERT(ask(&all, &none) == ENTROPYERR_NOSOURCE && none);
+        CU_ASSERT(!a.eb_Seeded);
+    }
+    memset(reply, CANARY, sizeof(reply));
+    Entropy_Deliver(&a, reply, 32);
+    CU_ASSERT(memcmp(reply, reply + 32, 32) != 0);
+    CU_ASSERT(ask(&all, &none) == ENTROPYERR_NOSOURCE && none);
+}
+
+/* A source that has nothing (yet) is one: never "no source". */
+static void testLATE(void)
+{
+    int all, none, i;
+
+    backend(0, 1);
+    for (i = 0; i < 3; i++)
+        CU_ASSERT(ask(&all, &none) == ENTROPYERR_NOTSEEDED && none && !a.eb_Seeded);
+    have = 100;                                 /* 100 bits: not enough, but kept */
+    CU_ASSERT(ask(&all, &none) == ENTROPYERR_NOTSEEDED && none);
+    CU_ASSERT(a.eb_Bits == 100);
+    have = 156;                                 /* the rest */
+    CU_ASSERT(ask(&all, &none) == ENTROPYERR_OK && all && a.eb_Seeded);
+}
+
+/* One call asks as often as a seed needs of a source that brings it, and no more than so often. */
+static void testONECALL(void)
+{
+    int all, none;
+
+    backend(1000000, 1);                        /* 64 bits each time */
+    CU_ASSERT(ask(&all, &none) == ENTROPYERR_OK && all);
+    CU_ASSERT(asked >= 4 && asked <= 6);
+    backend(1000000, 0);                        /* brings bytes, answers for none */
+    CU_ASSERT(ask(&all, &none) == ENTROPYERR_NOTSEEDED && none);
+    CU_ASSERT(asked == ENTROPY_CALL_TRIES);
+    backend(1000000, 0);
+    a.eb_Bits = 200;                            /* what is there is kept */
+    CU_ASSERT(ask(&all, &none) == ENTROPYERR_NOTSEEDED && none && a.eb_Bits == 200);
+}
+
+/* Seeded it stays, also if the source is gone, and other bytes each time. */
+static void testGONE(void)
+{
+    UBYTE first[32];
+    int all, none, i;
+
+    backend(256, 1);
+    CU_ASSERT(ask(&all, &none) == ENTROPYERR_OK && all);
+    CU_ASSERT(have == 0);
+    memcpy(first, reply + 32, 32);
+    for (i = 0; i < 3; i++) {
+        CU_ASSERT(ask(&all, &none) == ENTROPYERR_OK && all && a.eb_Seeded);
+        CU_ASSERT(memcmp(first, reply + 32, 32) != 0);
+    }
+    a.eb_HWGather = NULL;                       /* not even installed any more */
+    CU_ASSERT(ask(&all, &none) == ENTROPYERR_OK && all && a.eb_Seeded);
+}
+
+/* No buffer, no bytes: nothing is written, whatever the state. */
+static void testPARAM(void)
+{
+    int i;
+
+    for (i = 0; i < 3; i++) {
+        if (i == 0) fresh(&a); else backend(i == 1 ? 0 : 1000, 1);
+        memset(reply, CANARY, sizeof(reply));
+        CU_ASSERT(Entropy_DeliverSeeded(&a, NULL, 32) == ENTROPYERR_PARAM);
+        CU_ASSERT(Entropy_DeliverSeeded(&a, reply, 0) ==
+            (i == 0 ? ENTROPYERR_NOSOURCE : i == 1 ? ENTROPYERR_NOTSEEDED : ENTROPYERR_OK));
+        CU_ASSERT(reply[0] == CANARY && memcmp(reply, reply + 1, sizeof(reply) - 1) == 0);
+    }
+}
+
 int main(void)
 {
     CU_pSuite p;
@@ -133,7 +265,12 @@ int main(void)
         !CU_add_test(p, "order counts", testORDER) ||
         !CU_add_test(p, "a seed goes in at once", testBATCH) ||
         !CU_add_test(p, "credit does not wrap", testLIMIT) ||
-        !CU_add_test(p, "no credit, no seed", testNOCREDIT))
+        !CU_add_test(p, "no credit, no seed", testNOCREDIT) ||
+        !CU_add_test(p, "no source: none, for good", testNOSOURCE) ||
+        !CU_add_test(p, "a late source is a source", testLATE) ||
+        !CU_add_test(p, "one call takes all a seed needs", testONECALL) ||
+        !CU_add_test(p, "seeded without its source", testGONE) ||
+        !CU_add_test(p, "no buffer, no bytes", testPARAM))
     {
         CU_cleanup_registry();
         return CU_get_error();
