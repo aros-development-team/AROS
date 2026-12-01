@@ -28,11 +28,11 @@ static char *Normalise(const char *text, size_t length, long *rc,
     }
 }
 
-static int Case(const char *input, const char *want)
+static int Case(const char *input, size_t length, const char *want)
 {
     long rc;
     size_t error;
-    char *got = Normalise(input, strlen(input), &rc, &error);
+    char *got = Normalise(input, length, &rc, &error);
     int bad = got == NULL || rc < 0 || strcmp(got, want) != 0;
     if (bad)
         fprintf(stderr, "%s\n   want: %s\n    got: %s (%ld)\n", input, want,
@@ -49,11 +49,16 @@ static unsigned long Random(unsigned long *seed)
 
 int main(int argc, char **argv)
 {
-    static const char *const sample[] = {
-        "1", "12", "0", "£", "€", "½", "°", "℃", "—", "–", "#", "@", ".", "-",
-        "x", "A", "Z", "BBC", "e.g.", "Mr.", "http://", ".com", ":", "pm",
-        "\xc3\xa9", " ", "\n", "\xef\xbc\x91", "$", "%", "/", "k", "1,000",
-        "2024-", "10:30", "+44", "(", ")", "\xf0\x9f\x98\x80"
+#define PIECE(s) { s, sizeof(s) - 1 }
+    static const struct { const char *s; size_t n; } sample[] = {
+        PIECE("1"), PIECE("12"), PIECE("0"), PIECE("£"), PIECE("€"),
+        PIECE("½"), PIECE("°"), PIECE("℃"), PIECE("—"), PIECE("–"), PIECE("#"),
+        PIECE("@"), PIECE("."), PIECE("-"), PIECE("x"), PIECE("A"), PIECE("Z"),
+        PIECE("BBC"), PIECE("e.g."), PIECE("Mr."), PIECE("http://"),
+        PIECE(".com"), PIECE(":"), PIECE("pm"), PIECE("\xc3\xa9"), PIECE(" "),
+        PIECE("\n"), PIECE("\xef\xbc\x91"), PIECE("$"), PIECE("%"), PIECE("/"),
+        PIECE("k"), PIECE("1,000"), PIECE("2024-"), PIECE("10:30"), PIECE("+44"),
+        PIECE("("), PIECE(")"), PIECE("\xf0\x9f\x98\x80")
     };
     FILE *f = fopen(argc > 1 ? argv[1] : "expand.tsv", "r");
     char line[4096];
@@ -76,12 +81,13 @@ int main(int argc, char **argv)
         if (line[0] == 0 || line[0] == '#' || (tab = strchr(line, '\t')) == NULL)
             continue;
         *tab = 0;
-        failures += Case(line, tab + 1);
+        failures += Case(line, (size_t)(tab - line), tab + 1);
         ++cases;
     }
     fclose(f);
-    failures += Case("Heading\n\n  Body\ntext", "Heading. Body text");
-    failures += Case("", "");
+    failures += Case("Heading\n\n  Body\ntext",
+                     sizeof("Heading\n\n  Body\ntext") - 1, "Heading. Body text");
+    failures += Case("", 0, "");
 
     out = Normalise("\xe2\x28\xa1", 3, &rc, &error);
     if (rc != SC_ERR_BAD_UTF8 || error != 0)
@@ -95,18 +101,18 @@ int main(int argc, char **argv)
        always printable ASCII out, or a UTF-8 error. */
     for (i = 0; i < fuzz; ++i)
     {
-        char text[512];
-        size_t n = 0, j;
+        char text[512] = { 0 };
+        size_t n = 0;
         int parts = 1 + (int)(Random(&seed) % 24);
         while (parts-- > 0 && n < 400)
         {
-            const char *p = sample[Random(&seed) % (sizeof(sample) / sizeof(sample[0]))];
+            size_t pick = Random(&seed) % (sizeof(sample) / sizeof(sample[0]));
             if (Random(&seed) % 8 == 0)
                 text[n++] = (char)(Random(&seed) & 0xff);
             else
             {
-                memcpy(text + n, p, strlen(p));
-                n += strlen(p);
+                memcpy(text + n, sample[pick].s, sample[pick].n);
+                n += sample[pick].n;
             }
         }
         out = Normalise(text, n, &rc, &error);
@@ -116,6 +122,8 @@ int main(int argc, char **argv)
             ++failures;
         }
         else if (rc >= 0)
+        {
+            size_t j;
             for (j = 0; j < (size_t)rc; ++j)
                 if (out[j] < ' ' || out[j] > '~')
                 {
@@ -124,6 +132,7 @@ int main(int argc, char **argv)
                     ++failures;
                     break;
                 }
+        }
         free(out);
     }
 
