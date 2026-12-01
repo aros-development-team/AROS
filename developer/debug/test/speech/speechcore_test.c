@@ -351,6 +351,12 @@ static int TestContourAtEnd(void)
     s.phonemes[5] = s.stress[5] = s.flags[5] = SC_TERMINATOR;
     s.count = 6;
     SCApplyContourWithAttrs(&s, SCDefaultVoice.attrs, &q, frames, 0, 110, 0);
+    /* It returned, and marked the vowel as the syllable's peak on the way. */
+    if (!(s.stress[4] & 1))
+    {
+        fprintf(stderr, "contour at the end did not mark its peak\n");
+        return 1;
+    }
     return 0;
 }
 
