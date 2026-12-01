@@ -2646,7 +2646,44 @@ static IPTR thunk_dos_GetProgramName(struct M68KEmuContext *ctx, void *cpu)
 /* -126: CurrentDir(D1=lock) -> D0=oldLock */
 static IPTR thunk_dos_CurrentDir(struct M68KEmuContext *ctx, void *cpu)
 {
-    return (IPTR)m68k_lock_out(ctx, CurrentDir(m68k_bptr_in(ctx, THUNK_D(1))));   /* the old directory's lock */
+    return (IPTR)m68k_lock_current(ctx, CurrentDir(m68k_bptr_in(ctx, THUNK_D(1))));   /* the old directory's lock; a borrowed one stays borrowed */
+}
+
+/* -594: SetProgramDir(D1=lock) -> D0=oldLock: an exchange (DOS does not copy
+   the lock). The lock put in is the process's while it is the program
+   directory, so a lock the program owned is borrowed until it comes back;
+   the lock given back is the program's, unless it was put in from a lock
+   the program did not own, or it is the one just put in, or it is the
+   caller's when the program runs in the caller's process: then it keeps
+   the mark it has */
+static IPTR thunk_dos_SetProgramDir(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct M68KTaskState *ts = m68k_ts(ctx);   /* each process has its own program directory */
+    ULONG v = THUNK_D(1), i = (v - M68KEMU_HANDLE_BASE) / 4;
+    BPTR arg_lock = m68k_bptr_in(ctx, v);
+    /* The slot m68k_bptr_in() took the value from, so the lock put in and the claim on it are one */
+    BOOL mine = arg_lock && v >= M68KEMU_HANDLE_BASE && v < M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4
+                && ctx->handles && i < ctx->num_handles && ctx->handle_lock[i] == M68KEMU_LOCK_OWNED;
+    BPTR _ret = SetProgramDir(arg_lock);
+    ULONG r = (_ret && (_ret == ts->home_borrowed || _ret == arg_lock || _ret == ctx->home_kept)) ? m68k_bptr_out(ctx, _ret) : m68k_lock_out(ctx, _ret);   /* not given up: the mark it has stays */
+
+    if (mine)
+        ctx->handle_lock[i] = M68KEMU_LOCK_BORROWED;
+    if (arg_lock != _ret)   /* putting in the one already in changes nothing */
+        ts->home_borrowed = (arg_lock && !mine) ? arg_lock : BNULL;
+    return (IPTR)r;
+}
+
+/* -600: GetProgramDir() -> D0=lock */
+static IPTR thunk_dos_GetProgramDir(struct M68KEmuContext *ctx, void *cpu)
+{
+    BPTR _ret = GetProgramDir();
+    /* Borrowed, not the program's to free; one put in from a value the
+       program did not own keeps the mark its slot has (none for a value
+       of another kind, or for one retired) */
+    if (_ret && _ret == m68k_ts(ctx)->home_borrowed)
+        return (IPTR)m68k_bptr_out(ctx, _ret);
+    return (IPTR)m68k_lock_borrowed(ctx, _ret);
 }
 
 
@@ -3162,7 +3199,8 @@ static IPTR thunk_dos_ExAll(struct M68KEmuContext *ctx, void *cpu)
 {
     /* m68k ExAllData sizes per type; ED_SIZE64 adds ed_Size64 at 40 */
     static const UBYTE recsize[9] = { 8, 8, 12, 16, 20, 32, 36, 40, 48 };
-    BPTR lock = m68k_bptr_in(ctx, THUNK_D(1));
+    BOOL ok;
+    BPTR lock = m68k_lock_read(ctx, THUNK_D(1), &ok);   /* native ExAll takes the handler from the lock */
     ULONG mbuf = THUNK_D(2), size = THUNK_D(3), type = THUNK_D(4), mctl = THUNK_D(5);
     struct ExAllControl *eac = exall_control(ctx, mctl);
     struct ExAllData *ed;
@@ -3173,6 +3211,13 @@ static IPTR thunk_dos_ExAll(struct M68KEmuContext *ctx, void *cpu)
     if (!eac || size < 8 || !m68k_in_mem(ctx, mbuf, size))
     {
         SetIoErr(ERROR_BAD_NUMBER);
+        return DOSFALSE;
+    }
+    if (!ok)   /* no lock the program holds: no native call, no entries */
+    {
+        m68k_lock_read_refused(ctx, THUNK_D(1), "ExAll");
+        m68k_write32(ctx, mctl, 0);
+        SetIoErr(ERROR_INVALID_LOCK);
         return DOSFALSE;
     }
     /* Unknown types get everything up to ED_OWNER, as before */
@@ -3242,11 +3287,19 @@ static IPTR thunk_dos_ExAllEnd(struct M68KEmuContext *ctx, void *cpu)
 {
     struct ExAllControl *eac = exall_control(ctx, THUNK_D(5));
     ULONG size = THUNK_D(3);
+    BOOL ok;
+    BPTR lock = m68k_lock_read(ctx, THUNK_D(1), &ok);   /* as ExAll */
     APTR nbuf;
 
+    if (eac && !ok)   /* no native call without a lock; the scan still ends */
+    {
+        m68k_lock_read_refused(ctx, THUNK_D(1), "ExAllEnd");
+        m68k_write32(ctx, THUNK_D(5) + 4, 0);
+        return 0;
+    }
     if (eac && size >= 8 && (nbuf = AllocVec(size, MEMF_ANY)))
     {
-        ExAllEnd(m68k_bptr_in(ctx, THUNK_D(1)), nbuf, size, THUNK_D(4), eac);
+        ExAllEnd(lock, nbuf, size, THUNK_D(4), eac);
         FreeVec(nbuf);
         m68k_write32(ctx, THUNK_D(5) + 4, 0);
     }
@@ -3295,7 +3348,8 @@ static void anchor_out(struct M68KEmuContext *ctx, int i, struct AnchorPath *ap)
     }
     if (ch && ap->ap_Last)
     {
-        m68k_write32(ctx, ch + 8, ap->ap_Last->an_Lock ? m68k_bptr_out(ctx, ap->ap_Last->an_Lock) : 0);
+        /* The level's lock is borrowed: MatchNext() or MatchEnd() frees it, and the bridge drops it there */
+        m68k_write32(ctx, ch + 8, ap->ap_Last->an_Lock ? m68k_lock_borrowed(ctx, ap->ap_Last->an_Lock) : 0);
         fib_to_m68k(ctx, ch + 12, &ap->ap_Last->an_Info);
         ctx->mem[ch + 272] = ap->ap_Last->an_Flags;
     }
@@ -3800,7 +3854,12 @@ static IPTR thunk_dos_GetDeviceProc_m(struct M68KEmuContext *ctx, void *cpu)
     if (!dp || !(m = M68KEmu_HeapAlloc(ctx, 16, 0)))
         return 0;
     m68k_write32(ctx, m, dp->dvp_Port ? shadow_create_by_name(ctx, "MsgPort", dp->dvp_Port) : 0);
-    m68k_write32(ctx, m + 4, dp->dvp_Lock ? m68k_bptr_out(ctx, dp->dvp_Lock) : 0);
+    /* A lock the DevProc made for itself lives until FreeDeviceProc()
+       or the next GetDeviceProc() frees it (dropped there): borrowed;
+       so is PROGDIR:'s, the program directory (tracked via SetProgramDir()).
+       An assign's lock lives as long as the assign, which m68kemu does not
+       see end: no lock known */
+    m68k_write32(ctx, m + 4, !dp->dvp_Lock ? 0 : ((dp->dvp_Flags & DVPF_UNLOCK) || (dp->dvp_Lock == GetProgramDir() && dp->dvp_Lock != m68k_ts(ctx)->home_borrowed)) ? m68k_lock_borrowed(ctx, dp->dvp_Lock) : m68k_bptr_out(ctx, dp->dvp_Lock));
     m68k_write32(ctx, m + 8, dp->dvp_Flags);
     m68k_write32(ctx, m + 12, dp->dvp_DevNode ? m68k_doslist_out(ctx, dp->dvp_DevNode) : 0);
     shadow_register(ctx, m, dp, SHADOW_DEVPROC);
@@ -4087,6 +4146,8 @@ const struct M68KThunkEntry m68kemu_thunks_dos[] = {
     { 198, thunk_dos_Delay },
     { 126, thunk_dos_CurrentDir },
     { 576, thunk_dos_GetProgramName },
+    { 594, thunk_dos_SetProgramDir },
+    { 600, thunk_dos_GetProgramDir },
     { 798, thunk_dos_ReadArgs },
     { 858, thunk_dos_FreeArgs },
     { 0, NULL }

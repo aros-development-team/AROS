@@ -664,6 +664,8 @@ test-socket-netdb-sanitize:
 .PHONY: test-socket-netdb test-socket-netdb-sanitize
 
 # DOS owned file-lock handle boundary: ordinary fixture in test, sanitizer optional.
+
+# DOS file-lock handle boundary (owned and borrowed): ordinary fixture in test, sanitizer optional.
 LOCK_BOUNDARY_ARGS ?=
 test: test-lock-boundary
 

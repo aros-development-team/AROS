@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
-"""Compile the file-lock handle boundary: only an owned lock reaches native UnLock."""
+"""Compile the file-lock handle boundary: only an owned lock reaches native
+UnLock, and only an owned or borrowed lock reaches native ExAll/ExAllEnd."""
 # Copyright (C) 2026, The AROS Development Team. All rights reserved.
 # The handle table and lock helpers come verbatim from m68kemu_runtime.c,
-# the Lock, UnLock and CurrentDir thunks from m68kemu_thunks.c, DupLock,
-# ParentDir and GetProgramDir from m68kemu_thunks_gen.c, with native DOS
-# replaced by opaque tokens: valid lock routes and NULL keep working, and a
-# released, foreign, program-memory or unaligned value never reaches native
-# UnLock. No AROS SDK, Moira checkout or emulated machine is needed.
+# the Lock, UnLock, CurrentDir, SetProgramDir, GetProgramDir, ExAll and
+# ExAllEnd thunks from m68kemu_thunks.c, DupLock, ParentDir, OpenFromLock
+# and AssignLock from m68kemu_thunks_gen.c, and the Workbench startup and
+# program-directory teardown helpers from m68kemu_tasks.c, with native DOS
+# replaced by opaque tokens: valid owned routes and NULL keep working for
+# UnLock; ExAll and ExAllEnd accept owned or borrowed locks and refuse NULL
+# and every other value; a borrowed lock is never the program's to free;
+# CurrentDir keeps a borrowed lock borrowed; SetProgramDir exchanges the
+# program directory per process (never handing a caller's or unowned lock
+# over as owned); Workbench startup retires argument locks with the reply;
+# and process exit retires borrowed program-directory handles. No AROS SDK,
+# Moira checkout or emulated machine is needed.
 
 import argparse
 import os
@@ -50,7 +58,7 @@ def extract_struct(source, name, filename):
 
 
 def extract_define(source, name, filename):
-    match = re.search(r'(?m)^#define ' + re.escape(name) + r'\b.*$', source)
+    match = re.search(r'(?m)^[ \t]*#define ' + re.escape(name) + r'\b.*$', source)   # also inside a struct
     if not match:
         raise ValueError(f'#define {name} not found in {filename}')
     return located(source, match.start(), match.end(), filename)
@@ -73,10 +81,15 @@ def extract_body(source, start, name, filename):
 
 KINDS = {'function': extract_function}
 
-PARTS = (('runtime.inc', 'm68kemu_runtime.c', ['m68k_bptr_out', 'm68k_lock_out', 'm68k_lock_in', 'm68k_lock_refused', 'm68k_bptr_drop_native', 'm68k_bptr_in', 'm68k_native_out', 'm68k_bptr_drop']),
-         ('thunks.inc', 'm68kemu_thunks.c', ['thunk_dos_Lock', 'thunk_dos_UnLock', 'thunk_dos_CurrentDir', 'anchor_locks_retired']),
-         ('gen.inc', 'm68kemu_thunks_gen.c', ['thunk_dos_DupLock', 'thunk_dos_ParentDir', 'thunk_dos_OpenFromLock', 'thunk_dos_GetProgramDir', 'thunk_dos_AssignLock']))
-OPTIONAL = {'m68k_lock_out', 'm68k_lock_in', 'm68k_lock_refused', 'm68k_bptr_drop_native', 'anchor_locks_retired'}   # absent before the change: the test then fails
+PARTS = (('runtime.inc', 'm68kemu_runtime.c', ['m68k_bptr_out', 'm68k_lock_out', 'm68k_lock_current', 'm68k_lock_borrowed', 'm68k_lock_retire', 'm68k_lock_in', 'm68k_lock_read', 'lock_refused_line', 'm68k_lock_refused', 'm68k_lock_read_refused', 'm68k_bptr_drop_native', 'm68k_bptr_in', 'm68k_native_out', 'm68k_bptr_drop']),
+         ('thunks.inc', 'm68kemu_thunks.c', ['thunk_dos_Lock', 'thunk_dos_UnLock', 'thunk_dos_CurrentDir', 'thunk_dos_SetProgramDir', 'thunk_dos_GetProgramDir', 'anchor_locks_retired', 'exall_control', 'thunk_dos_ExAll', 'thunk_dos_ExAllEnd']),
+         ('gen.inc', 'm68kemu_thunks_gen.c', ['thunk_dos_DupLock', 'thunk_dos_ParentDir', 'thunk_dos_OpenFromLock', 'thunk_dos_AssignLock']),
+         ('tasks.inc', 'm68kemu_tasks.c', ['m68k_home_done', 'm68k_main_home_borrowed', 'm68k_home_caller_set', 'm68k_home_caller_done', 'wbstartup_forget', 'm68k_wbstartup_reply', 'm68k_wbstartup_done']))
+OPTIONAL = {'m68k_lock_out', 'm68k_lock_in', 'm68k_lock_refused', 'm68k_bptr_drop_native', 'anchor_locks_retired',
+            'm68k_lock_borrowed', 'm68k_lock_read', 'lock_refused_line', 'm68k_lock_read_refused', 'm68k_lock_current', 'm68k_lock_retire',
+            'm68k_home_done', 'm68k_main_home_borrowed', 'm68k_home_caller_set', 'm68k_home_caller_done',
+            'thunk_dos_SetProgramDir', 'thunk_dos_GetProgramDir'}   # absent before the change: the test then fails
+DEFINES = (('m68kemu_intern.h', ['M68KEMU_LOCK_OWNED', 'M68KEMU_LOCK_BORROWED']), ('m68kemu_thunks.c', ['SHADOW_EXALL']))
 
 
 def run(args, output):
@@ -96,6 +109,7 @@ def run(args, output):
             if needle not in text:
                 raise ValueError(what)
     tasks = (root / 'm68kemu_tasks.c').read_text(encoding='latin-1')
+    run_src = (root / 'm68kemu_run.c').read_text(encoding='latin-1')
     if 'm68k_bptr_drop_native' in thunks:   # native teardown and process transfer, checked in the source
         for text, needle, n, what in (
                 (thunks, 'if ((dp->dvp_Flags & DVPF_UNLOCK) && dp->dvp_Lock)   /* only its own lock goes, never a shared process lock */\n                m68k_bptr_drop_native(ctx, dp->dvp_Lock);\n            FreeDeviceProc(dp);', 1, 'FreeDeviceProc is not bound to DVPF_UNLOCK'),
@@ -107,6 +121,23 @@ def run(args, output):
                 (tasks, 'm68k_bptr_drop_native(ctx, dir_b);', 2, 'CreateNewProc keeps NP_CurrentDir'),
                 (tasks, 'm68k_bptr_drop_native(ctx, home_b);', 2, 'CreateNewProc keeps NP_HomeDir'),
                 (tasks, 'if (tag == NP_CurrentDir ? !dir_given : !home_given)', 1, 'CreateNewProc does not go by the first tag')):
+            if text.count(needle) != n:
+                raise ValueError(what)
+    if 'm68k_lock_borrowed' in thunks:   # borrowed locks whose life m68kemu sees end, plus manual wiring, checked in the source
+        for text, needle, n, what in (
+                (thunks, '((dp->dvp_Flags & DVPF_UNLOCK) || (dp->dvp_Lock == GetProgramDir() && dp->dvp_Lock != m68k_ts(ctx)->home_borrowed)) ? m68k_lock_borrowed(ctx, dp->dvp_Lock) : m68k_bptr_out(ctx, dp->dvp_Lock)', 1, 'a DevProc lock is not borrowed by DVPF_UNLOCK or PROGDIR:'),
+                (thunks, 'ap->ap_Last->an_Lock ? m68k_lock_borrowed(ctx, ap->ap_Last->an_Lock) : 0', 1, 'a match level lock is not borrowed'),
+                (tasks, 'm68k_lock_borrowed(ctx, wbs->sm_ArgList[i].wa_Lock)', 1, 'a Workbench argument lock is not borrowed'),
+                (thunks, 'm68k_write32(ctx, m + 12, m68k_bptr_out(ctx, dol->dol_Lock));', 1, 'a DosList lock is marked although its life is not seen'),
+                (tasks, '        m68k_home_done(ctx, ts ? ts->home_borrowed : BNULL);   /* DosEntry frees this child', 1, 'a child that ends keeps its program directory handles'),
+                (run_src, '    m68k_home_done(ctx, m68k_main_home_borrowed(ctx));   /* this process', 1, 'the emulator process keeps its program directory handles'),
+                (run_src, '        m68k_home_caller_done(ctx, homeDir);   /* homeDir', 1, 'RunHunk frees homeDir before its handle goes'),
+                (run_src, '        m68k_home_caller_set(ctx, homeDir);   /* the caller', 1, 'RunHunk does not mark the caller program directory'),
+                (tasks, '    ObtainSemaphore(&ctx->gil);   /* hold the program\'s lock: children that outlive it may still run */\n    if (!(msg = ctx->wb_startup))', 1, 'the startup message is read before the lock'),
+                (thunks, '{ 594, thunk_dos_SetProgramDir },', 1, 'm68kemu_thunks_dos lacks SetProgramDir'),
+                (thunks, '{ 600, thunk_dos_GetProgramDir },', 1, 'm68kemu_thunks_dos lacks GetProgramDir'),
+                (thunkgen, '"SetProgramDir"', 1, 'm68kemu_thunkgen.py does not skip SetProgramDir'),
+                (thunkgen, '"GetProgramDir"', 1, 'm68kemu_thunkgen.py does not skip GetProgramDir')):
             if text.count(needle) != n:
                 raise ValueError(what)
     have = True
@@ -121,6 +152,15 @@ def run(args, output):
                     raise
                 have = False
         (output / inc).write_text('\n'.join(text), encoding='latin-1')
+    text = []
+    for filename, names in DEFINES:
+        source = (root / filename).read_text(encoding='latin-1')
+        for name in names:
+            try:
+                text.append(extract_define(source, name, filename))
+            except ValueError:
+                have = False
+    (output / 'defines.inc').write_text('\n'.join(text), encoding='latin-1')
     command = shlex.split(args.cxx) + [
         '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter',
         '-g', '-O1', '-I' + str(output),

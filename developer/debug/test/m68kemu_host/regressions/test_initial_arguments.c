@@ -127,6 +127,8 @@ static BPTR SetProgramDir(BPTR dir) {(void)dir;return 7;}
 static void PutMsg(struct MsgPort *port,void *message) {(void)port;(void)message;++messages_enqueued;}
 static LONG M68KEmu_Execute(struct M68KEmuContext *ctx) {(void)ctx;++executes;return 17;}
 static void m68k_wbstartup_done(struct M68KEmuContext *ctx) {(void)ctx;++wb_done;}
+static void m68k_home_caller_set(struct M68KEmuContext *ctx, BPTR home) {(void)ctx;(void)home;}
+static void m68k_home_caller_done(struct M68KEmuContext *ctx, BPTR home) {(void)ctx;(void)home;}
 static void UnLock(BPTR dir) {(void)dir;++unlocks;}
 static void m68k_restore_windowptr(struct M68KEmuContext *ctx) {(void)ctx;++restores;}
 static void M68KEmu_AutoOpenLibs(struct M68KEmuContext *ctx) {auto_argptr=ctx->m68k_argptr;auto_argsize=ctx->m68k_argsize;}

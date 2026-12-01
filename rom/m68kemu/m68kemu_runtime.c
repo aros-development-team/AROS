@@ -57,6 +57,27 @@ ULONG m68k_bptr_out(struct M68KEmuContext *ctx, BPTR b)
     return M68KEMU_HANDLE_BASE + free_slot * 4;
 }
 
+/* A borrowed lock its owner takes back (Workbench, with the reply
+   to its startup message): the slot goes, so the value is neither read nor
+   passed on later; a slot that holds the lock as the program's own stays */
+void m68k_lock_retire(struct M68KEmuContext *ctx, BPTR b)
+{
+    ULONG i;
+
+    if (b == BNULL || !ctx->handles)
+        return;
+    for (i = 0; i < ctx->num_handles; i++)
+        if (ctx->handles[i] == b)
+        {
+            if (ctx->handle_lock[i] == M68KEMU_LOCK_BORROWED)
+            {
+                ctx->handles[i] = BNULL;
+                ctx->handle_lock[i] = 0;
+            }
+            return;
+        }
+}
+
 /* Native DOS freed a value itself (FreeDeviceProc with DVPF_UNLOCK,
    MatchEnd, a process that took its lock): the slot that holds it goes, so
    the value is neither passed on later nor taken for a lock if native
@@ -76,22 +97,49 @@ void m68k_bptr_drop_native(struct M68KEmuContext *ctx, BPTR b)
         }
 }
 
-/* A lock a DOS call hands to the program: its handle is marked as owned */
+/* A lock a DOS call hands to the program: its handle is marked as owned
+   (also a lock the program saw borrowed before, such as the old program
+   directory SetProgramDir() gives up to it) */
 ULONG m68k_lock_out(struct M68KEmuContext *ctx, BPTR b)
 {
     ULONG v = m68k_bptr_out(ctx, b);
 
     if (v)
-        ctx->handle_lock[(v - M68KEMU_HANDLE_BASE) / 4] = 1;
+        ctx->handle_lock[(v - M68KEMU_HANDLE_BASE) / 4] = M68KEMU_LOCK_OWNED;
+    return v;
+}
+
+/* The lock CurrentDir() gives back: owned, unless it is a borrowed lock
+   the program made current itself; CurrentDir() moves no ownership, so
+   a borrowed lock stays borrowed */
+ULONG m68k_lock_current(struct M68KEmuContext *ctx, BPTR b)
+{
+    ULONG v = m68k_bptr_out(ctx, b);
+
+    if (v && ctx->handle_lock[(v - M68KEMU_HANDLE_BASE) / 4] != M68KEMU_LOCK_BORROWED)
+        ctx->handle_lock[(v - M68KEMU_HANDLE_BASE) / 4] = M68KEMU_LOCK_OWNED;
+    return v;
+}
+
+/* A lock the program may read but not free, whose life m68kemu sees
+   end (the program directory, a Workbench argument's lock, the lock of a
+   pattern match level, the lock a DevProc made for itself): its handle is
+   marked as borrowed, unless the program holds the same lock as its own */
+ULONG m68k_lock_borrowed(struct M68KEmuContext *ctx, BPTR b)
+{
+    ULONG v = m68k_bptr_out(ctx, b);
+
+    if (v && !ctx->handle_lock[(v - M68KEMU_HANDLE_BASE) / 4])
+        ctx->handle_lock[(v - M68KEMU_HANDLE_BASE) / 4] = M68KEMU_LOCK_BORROWED;
     return v;
 }
 
 /* The native lock behind a value the program gives back to free it:
-   NULL stays NULL; otherwise only a live handle a lock call handed out.
+   NULL stays NULL; otherwise only a live handle an owned lock call handed out.
    *ok is FALSE for anything else (a released or empty handle, a handle
    that holds another kind of value, an address in the program's memory,
-   an unaligned value); such a value is not passed to native code and its
-   slot is left as it is. */
+   an unaligned value, or a borrowed lock); such a value is not passed
+   to native code and its slot is left as it is. */
 BPTR m68k_lock_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok)
 {
     *ok = TRUE;
@@ -101,27 +149,60 @@ BPTR m68k_lock_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok)
     {
         ULONG i = (v - M68KEMU_HANDLE_BASE) / 4;
 
-        if (ctx->handles && i < ctx->num_handles && ctx->handles[i] != BNULL && ctx->handle_lock[i])
+        if (ctx->handles && i < ctx->num_handles && ctx->handles[i] != BNULL && ctx->handle_lock[i] == M68KEMU_LOCK_OWNED)
             return ctx->handles[i];
     }
     *ok = FALSE;
     return BNULL;
 }
 
+/* The native lock behind a value the program gives to a call that
+   only reads it and takes the handler from the lock itself (ExAll,
+   ExAllEnd): a live handle a lock call handed out, owned or borrowed.
+   *ok is FALSE for anything else, NULL included; such a value is not
+   passed to native code and its slot is left as it is. */
+BPTR m68k_lock_read(struct M68KEmuContext *ctx, ULONG v, BOOL *ok)
+{
+    *ok = FALSE;
+    if (v >= M68KEMU_HANDLE_BASE && v < M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4 && !((v - M68KEMU_HANDLE_BASE) & 3))
+    {
+        ULONG i = (v - M68KEMU_HANDLE_BASE) / 4;
+
+        if (ctx->handles && i < ctx->num_handles && ctx->handles[i] != BNULL && ctx->handle_lock[i])
+        {
+            *ok = TRUE;
+            return ctx->handles[i];
+        }
+    }
+    return BNULL;
+}
+
 /* One line per context for a refused lock value: the value as the program
-   gave it, the caller and why; no native address */
-void m68k_lock_refused(struct M68KEmuContext *ctx, ULONG v, const char *what)
+   gave it, the caller and why; no native address. One line is kept for
+   calls that free a lock and one for calls that read it, so neither hides
+   the other */
+static void lock_refused_line(struct M68KEmuContext *ctx, ULONG v, const char *what, BOOL *said)
 {
     ULONG i = (v - M68KEMU_HANDLE_BASE) / 4;
     BOOL handle = v >= M68KEMU_HANDLE_BASE && v < M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4 && !((v - M68KEMU_HANDLE_BASE) & 3);
 
-    if (ctx->lock_refused_said)
+    if (*said)
         return;
-    ctx->lock_refused_said = TRUE;
+    *said = TRUE;
     m68k_log(ctx, "%s(%08lx) from %08lx: %s; not passed to native code", what, (unsigned long)v,
              (unsigned long)ctx->pc_ring[(ctx->pc_ring_pos - 2) & 511],
              !handle ? "not a lock handle" : (!ctx->handles || i >= ctx->num_handles || ctx->handles[i] == BNULL) ? "a released or unused handle"
-             : "a handle that holds no lock");
+             : ctx->handle_lock[i] == M68KEMU_LOCK_BORROWED ? "a borrowed lock" : "a handle that holds no lock");
+}
+
+void m68k_lock_refused(struct M68KEmuContext *ctx, ULONG v, const char *what)
+{
+    lock_refused_line(ctx, v, what, &ctx->lock_refused_said);
+}
+
+void m68k_lock_read_refused(struct M68KEmuContext *ctx, ULONG v, const char *what)
+{
+    lock_refused_line(ctx, v, what, &ctx->lock_read_refused_said);
 }
 
 BPTR m68k_bptr_in(struct M68KEmuContext *ctx, ULONG v)

@@ -113,6 +113,7 @@ struct M68KTaskState
     ULONG   stk_lower, stk_upper;         /* the stack StackSwap() put it on, as tc_SPLower/tc_SPUpper; 0: its own */
     ULONG   cause_is[8];                  /* the software interrupts Cause() is running ... */
     UBYTE   cause_depth, cause_again;     /* ... and which were Caused again meanwhile */
+    BPTR    home_borrowed;                /* this process's program directory, when SetProgramDir() installed a lock it did not own */
 };
 
 /* A copy LoadSeg() or NewLoadSeg() made for the program: its entry (the
@@ -315,8 +316,15 @@ struct M68KEmuContext
     UWORD   num_guest_segs;
     BOOL    seglist_said;   /* the RunCommand() line for a seglist that is not native, said once */
 
-    UBYTE   handle_lock[M68KEMU_MAX_HANDLES];   /* 1 while the slot holds an owned lock handed to the program */
+    /* What the slot holds, as far as a lock goes: 0 no lock known;
+       owned, a lock a DOS call handed to the program to free; borrowed,
+       a lock the program may read but not free */
+    #define M68KEMU_LOCK_OWNED     1
+    #define M68KEMU_LOCK_BORROWED  2
+    UBYTE   handle_lock[M68KEMU_MAX_HANDLES];
     BOOL    lock_refused_said;
+    BOOL    lock_read_refused_said;   /* one refusal line for calls that read a lock */
+    BPTR    home_kept;                /* run in the caller's process: the program directory the caller puts back and frees by its value */
 
     /* Containment copies of ReadArgs() results, freed by FreeArgs() */
     #define M68KEMU_MAX_RDARGS 16
@@ -406,8 +414,17 @@ extern "C" {
 /* Native BPTR <-> 32-bit m68k handle, and the vector-table write diagnostic (m68kemu_memory.c) */
 ULONG m68k_bptr_out(struct M68KEmuContext *ctx, BPTR b);
 ULONG m68k_lock_out(struct M68KEmuContext *ctx, BPTR b);
+ULONG m68k_lock_current(struct M68KEmuContext *ctx, BPTR b);
+ULONG m68k_lock_borrowed(struct M68KEmuContext *ctx, BPTR b);
+void  m68k_lock_retire(struct M68KEmuContext *ctx, BPTR b);
+void  m68k_home_done(struct M68KEmuContext *ctx, BPTR foreign);
+BPTR  m68k_main_home_borrowed(struct M68KEmuContext *ctx);
+void  m68k_home_caller_set(struct M68KEmuContext *ctx, BPTR homeDir);
+void  m68k_home_caller_done(struct M68KEmuContext *ctx, BPTR homeDir);
 BPTR  m68k_lock_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok);
+BPTR  m68k_lock_read(struct M68KEmuContext *ctx, ULONG v, BOOL *ok);
 void  m68k_lock_refused(struct M68KEmuContext *ctx, ULONG v, const char *what);
+void  m68k_lock_read_refused(struct M68KEmuContext *ctx, ULONG v, const char *what);
 void  m68k_bptr_drop_native(struct M68KEmuContext *ctx, BPTR b);
 /* m68kemu_tasks.c: the Workbench startup message in the program's layout, its reply */
 ULONG m68k_wbstartup_in(struct M68KEmuContext *ctx, struct Message *msg);

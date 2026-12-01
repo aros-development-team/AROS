@@ -934,7 +934,7 @@ static IPTR thunk_diskfont_DisposeFontContents(struct M68KEmuContext *ctx, void 
     return 0;
 }
 
-/* ── dos.library (112 thunks) ── */
+/* ── dos.library (110 thunks) ── */
 
 /* -96: DupLock(lock=d1) */
 static IPTR thunk_dos_DupLock(struct M68KEmuContext *ctx, void *cpu)
@@ -1417,21 +1417,6 @@ static IPTR thunk_dos_GetPrompt(struct M68KEmuContext *ctx, void *cpu)
     CONST_STRPTR arg_buf = (CONST_STRPTR)m68k_to_host(ctx, THUNK_D(1));
     ULONG arg_len = THUNK_D(2);
     return (IPTR)GetPrompt(arg_buf, arg_len);
-}
-
-/* -594: SetProgramDir(lock=d1) */
-static IPTR thunk_dos_SetProgramDir(struct M68KEmuContext *ctx, void *cpu)
-{
-    BPTR arg_lock = m68k_bptr_in(ctx, THUNK_D(1));
-    BPTR _ret = SetProgramDir(arg_lock);
-    return (IPTR)m68k_lock_out(ctx, _ret);
-}
-
-/* -600: GetProgramDir() */
-static IPTR thunk_dos_GetProgramDir(struct M68KEmuContext *ctx, void *cpu)
-{
-    BPTR _ret = GetProgramDir();
-    return (IPTR)m68k_bptr_out(ctx, _ret);
 }
 
 /* -612: AssignLock(name=d1, lock=d2) */
@@ -7334,8 +7319,6 @@ const struct M68KThunkEntry m68kemu_thunks_dos_gen[] = {
     { 570, thunk_dos_SetProgramName },
     { 582, thunk_dos_SetPrompt },
     { 588, thunk_dos_GetPrompt },
-    { 594, thunk_dos_SetProgramDir },
-    { 600, thunk_dos_GetProgramDir },
     { 612, thunk_dos_AssignLock },
     { 618, thunk_dos_AssignLate },
     { 624, thunk_dos_AssignPath },
@@ -7390,7 +7373,7 @@ const struct M68KThunkEntry m68kemu_thunks_dos_gen[] = {
     { 1356, thunk_dos_AssignAddToList },
     { 0, NULL }
 };
-const ULONG m68kemu_thunks_dos_gen_count = 112;
+const ULONG m68kemu_thunks_dos_gen_count = 110;
 
 const struct M68KThunkEntry m68kemu_thunks_exec_gen[] = {
     { 96, thunk_exec_FindResident },
@@ -8053,4 +8036,4 @@ const struct M68KLibThunkSet m68kemu_all_gen_libs[] = {
 };
 const ULONG m68kemu_all_gen_libs_count = 17;
 
-/* Total: 789 auto-generated thunks across 17 libraries */
+/* Total: 787 auto-generated thunks across 17 libraries */

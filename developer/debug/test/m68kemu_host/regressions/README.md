@@ -1694,7 +1694,7 @@ the 25 cases fail. No CPU, no real DOS and no 68k program run.
 ## RastPort area pattern regression
 
 
-## DOS owned file-lock handle boundary
+## DOS file-lock handle boundary
 
 Run from the repository root:
 
@@ -1987,20 +1987,28 @@ build directory; the default temporary directory is removed. The fixture is
 built with `-std=c++17 -Wall -Wextra -Werror`, so a compiler warning fails the
 target; the sanitizer target adds ASan and UBSan without recovery.
 
-The runner extracts the handle table and owned-lock helpers from
-`rom/m68kemu/m68kemu_runtime.c`, `thunk_dos_Lock`, `thunk_dos_UnLock`,
-`thunk_dos_CurrentDir` and `anchor_locks_retired` from
-`rom/m68kemu/m68kemu_thunks.c`, and `thunk_dos_DupLock`,
-`thunk_dos_ParentDir`, `thunk_dos_OpenFromLock`, `thunk_dos_GetProgramDir`
-and `thunk_dos_AssignLock` from `rom/m68kemu/m68kemu_thunks_gen.c`, and checks
-the source guards for `ACTION_FREE_LOCK`, `AssignAdd`/`AssignAddToList`,
-`m68kemu_thunkgen.py`, `GetDeviceProc`/`FreeDeviceProc`, `MatchFirst`/`MatchEnd`,
-`SystemTagList` and `CreateNewProc`.
+The runner extracts the handle table and owned/borrowed lock helpers from
+`thunk_dos_CurrentDir`, `thunk_dos_SetProgramDir`, `thunk_dos_GetProgramDir`,
+`anchor_locks_retired`, `exall_control`, `thunk_dos_ExAll` and
+`thunk_dos_ExAllEnd` from `rom/m68kemu/m68kemu_thunks.c`, `thunk_dos_DupLock`,
+`thunk_dos_ParentDir`, `thunk_dos_OpenFromLock` and `thunk_dos_AssignLock`
+from `rom/m68kemu/m68kemu_thunks_gen.c`, and the Workbench startup and
+program-directory teardown helpers from `rom/m68kemu/m68kemu_tasks.c`, along
+with `M68KEMU_LOCK_OWNED`, `M68KEMU_LOCK_BORROWED` and `SHADOW_EXALL`. It
+checks the source guards for `ACTION_FREE_LOCK`, `AssignAdd`/`AssignAddToList`,
+`m68kemu_thunkgen.py`, manual `SetProgramDir`/`GetProgramDir` wiring,
+`GetDeviceProc`/`FreeDeviceProc`, `MatchFirst`/`MatchEnd`, `SystemTagList`,
+`CreateNewProc`, `WBStartup` locking and process-exit teardown in
+`m68kemu_tasks.c` and `m68kemu_run.c`.
 
-The 34 checks cover owned `Lock`/`UnLock`, `NULL`, refusal and one-line
-logging on released, non-lock, containment and unaligned values, `DupLock`,
-`ParentDir`, `CurrentDir`, unmarked `GetProgramDir`, lock transfer in
-`OpenFromLock` and `AssignLock`, aligned handle drops, `m68k_bptr_drop_native`,
-and `anchor_locks_retired` across `MatchNext` steps. Sanitized runs disable
-leak detection by default; `ASAN_OPTIONS` can override it. These focused checks
-use opaque tokens rather than a live `dos.library` or 68k CPU.
+The 117 checks cover owned `Lock`/`UnLock`, `NULL`, refusal and separate
+one-line logging for freeing vs. reading on released, borrowed, non-lock,
+containment and unaligned values, `DupLock`, `ParentDir`, `CurrentDir`
+preserving borrowed locks, lock transfer in `OpenFromLock` and `AssignLock`,
+aligned handle drops, `m68k_bptr_drop_native`, `anchor_locks_retired` across
+`MatchNext` steps, `ExAll` and `ExAllEnd` on owned and borrowed locks,
+per-process and caller-process `SetProgramDir`/`GetProgramDir` exchanges,
+Workbench startup lock retirement on reply or exit, and process-exit cleanup
+of `pr_HomeDir` and `PRF_FREECURRDIR`. Sanitized runs disable leak detection
+by default; `ASAN_OPTIONS` can override it. These focused checks use opaque
+tokens rather than a live `dos.library` or 68k CPU.

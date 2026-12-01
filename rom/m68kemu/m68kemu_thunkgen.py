@@ -35,13 +35,13 @@ SKIP_FUNCTIONS = {
     "CloseWindow", "CopyMem", "CreatePool", "CurrentDir", "Delay",
     "DeleteFile", "DeletePool", "Draw", "Examine", "FPuts", "FindName",
     "FindTask", "Forbid", "FreeArgs", "FreeMem", "FreePooled", "FreeVec",
-    "FreeVecPooled2", "GetMsg", "GetProgramName", "InitSemaphore", "Input",
+    "FreeVecPooled2", "GetMsg", "GetProgramDir", "GetProgramName", "InitSemaphore", "Input",
     "IoErr", "Lock", "Move", "ObtainSemaphore", "OldOpenLibrary", "Open",
     "OpenLibrary", "OpenScreen", "OpenWindowTagList", "Output", "Permit",
     "PutStr", "RawDoFmt", "Read", "ReadArgs", "RectFill",
     "ReleaseSemaphore", "RemPort", "Rename", "ReplyMsg", "ScrollRaster",
     "Seek", "SetABPenDrMd", "SetAPen", "SetBPen", "SetDrMd", "SetFont",
-    "SetIoErr", "SetSignal", "Text", "TextLength", "TypeOfMem", "UnLock",
+    "SetIoErr", "SetProgramDir", "SetSignal", "Text", "TextLength", "TypeOfMem", "UnLock",
     "VPrintf", "WaitPort", "Write",
     # AROS keeps these LVOs private - no public C prototype exists for them
     "AddDisplayData", "AddDisplayInfoData", "SetDisplayInfoData",
@@ -212,7 +212,6 @@ ARG_POINTER_RETURNS = {"FGets", "FilePart", "PathPart", "IDtoStr", "NextPubScree
 # DOS functions returning an owned FileLock BPTR — mark the handle as a lock
 LOCK_RETURN_FUNCTIONS = {
     "DupLock", "CreateDir", "ParentDir", "DupLockFromFH", "ParentOfFH",
-    "SetProgramDir",
 }
 
 # DOS functions that take ownership of an input lock argument on success
