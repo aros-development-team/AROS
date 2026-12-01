@@ -207,6 +207,13 @@
 /* NOTIMPL #define _PC_TIMESTAMP_RESOLUTION 20 */
 #define _PC_VDISABLE 21
 
+/*
+    __STRICT_ANSI__ selects the default feature set only: a program that asks
+    for POSIX, XSI, BSD or GNU gets those declarations even under -std=cNN,
+    as glibc does. Gating on __STRICT_ANSI__ alone made the request terms
+    below unreachable, so -std=c17 -D_GNU_SOURCE saw no POSIX at all.
+*/
+
 /* Arguments for sysconf() */
 enum {
     _SC_2_C_BIND,
@@ -545,7 +552,7 @@ char *getcwd(char *buf, size_t size);
 long pathconf(const char *path, int name);
 long sysconf(int name);
 char *ttyname(int fd);
-int getopt(int argc, char * const argv[], const char *optstring);
+int getopt(int argc, char *const argv[], const char *optstring);
 extern char *optarg;
 extern int optind, opterr, optopt;
 #endif

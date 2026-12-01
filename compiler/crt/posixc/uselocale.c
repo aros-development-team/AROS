@@ -1,45 +1,64 @@
 /*
-    Copyright (C) 2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
 
-    Posix uselocale.
+    POSIX.1-2008 function uselocale().
 */
 
 #include <locale.h>
 
-/****************************************************************************
-    NAME
+#include <errno.h>
+
+#include "__posixc_locale.h"
+
+/*****************************************************************************
+
+    NAME */
+#include <locale.h>
+
         locale_t uselocale(
 
-    SYNOPSIS
+/*  SYNOPSIS */
         locale_t newloc)
 
-    FUNCTION
-        Return a locale handle without changing the active locale.
+/*  FUNCTION
+        Sets or queries the calling thread's locale. A thread's locale is
+        the one all the locale-dependent functions it calls use (the
+        <ctype.h> and <wctype.h> functions, MB_CUR_MAX and the multibyte
+        conversions, printf()/scanf() and strtod(), strftime(),
+        localeconv(), nl_langinfo(), ...). A thread starts with the
+        program's global locale (setlocale()).
 
     INPUTS
-        newloc - Value to return. The argument is not inspected,
-                 dereferenced or retained.
+        newloc - a locale object from newlocale() or duplocale(): the
+                 thread uses it from now on; LC_GLOBAL_LOCALE: the thread
+                 uses the global locale again; 0: no change
 
     RESULT
-        newloc unchanged. In particular, a zero argument returns
-        zero and LC_GLOBAL_LOCALE returns LC_GLOBAL_LOCALE. The
-        function does not change errno.
+        The thread's locale before the call (LC_GLOBAL_LOCALE if it used
+        the global locale), or 0 with errno set and nothing changed: EINVAL
+        if newloc is not a locale object, ENOMEM if the thread's record
+        cannot be allocated, ENOSYS if stdc.library is older than 0.54 (no
+        task storage slot for thread locales).
 
     NOTES
-        Include <locale.h>. No storage is allocated or released.
-
-    BUGS
-        Per-thread locale selection is not implemented. This
-        function neither installs newloc nor returns the previous
-        locale. Passing zero does not query the active locale.
-        Its return value cannot be used to save and restore locale
-        state, and does not indicate that a locale was accepted.
+        A thread's locale is a task's (task.resource task storage). The
+        thread holds a reference to the object while it uses it, so the
+        object may be freed with freelocale() meanwhile; the reference
+        goes when the thread changes locale again, or when it closes its
+        posixc.library base (the program ends, the pthread exits).
 
     SEE ALSO
-        newlocale(), freelocale(), setlocale()
+        newlocale(), duplocale(), freelocale(), setlocale()
 
 *****************************************************************************/
-locale_t uselocale(locale_t newloc)
 {
-	return newloc;
+    locale_t prev = __posixc_thread_locale();
+
+    if(!prev)
+        prev = LC_GLOBAL_LOCALE;
+    if(newloc == (locale_t)0)
+        return prev;
+    if(!__posixc_set_thread_locale(newloc == LC_GLOBAL_LOCALE ? (locale_t)0 : newloc))
+        return (locale_t)0;
+    return prev;
 }

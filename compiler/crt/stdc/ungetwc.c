@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
 
     C99 function ungetwc().
 */
@@ -8,6 +8,8 @@
 #include <errno.h>
 
 #include "__stdio.h"
+
+#include "__stdio_wide.h"
 
 /*****************************************************************************
 
@@ -21,47 +23,46 @@
         FILE * stream)
 
 /*  FUNCTION
-        Push a wide character back onto the input stream.
-        The next read operation will return this character.
+        Pushes a wide character back onto an input stream; the next wide
+        character read returns it.
 
     INPUTS
-        wc - Wide character to push back (can be WEOF).
-        stream - Pointer to the stream.
+        wc     - the wide character
+        stream - the stream
 
     RESULT
-        Returns the wide character pushed back, or WEOF on error.
+        wc, or WEOF if wc is WEOF or a character is already pushed back.
 
     NOTES
-        Only one wide character can be pushed back at a time.
-        Subsequent calls without reading will overwrite the previous pushed-back character.
+        One character of push-back is supported. A successful call clears
+        the end-of-file indicator. The stream becomes wide-oriented, see
+        fgetwc().
 
     EXAMPLE
 
     BUGS
 
     SEE ALSO
-        fgetwc(), fputwc()
+        fgetwc(), ungetc()
 
     INTERNALS
 
 ******************************************************************************/
 {
-    if (!stream) {
+    if(!stream) {
         errno = EINVAL;
         return WEOF;
     }
-
-    // If there's already a pushed-back wide char, fail (only one supported)
-    if (stream->flags & __STDCIO_STDIO_UNGETWC)
+    if(wc == WEOF)
         return WEOF;
 
-    // Validate input character
-    if (wc == WEOF)
+    __stdio_wide(stream);
+
+    if(stream->flags & __STDCIO_STDIO_UNGETWC)
         return WEOF;
 
-    // Store the pushed-back character and set flag
     stream->unget_wc = wc;
     stream->flags |= __STDCIO_STDIO_UNGETWC;
-
+    stream->flags &= ~__STDCIO_STDIO_EOF;
     return wc;
 }

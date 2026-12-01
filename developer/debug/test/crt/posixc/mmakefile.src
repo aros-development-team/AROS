@@ -58,6 +58,7 @@ POSIXCNIXTESTFILES := \
          argv0_slave argv0_test3  argv0_test4
 
 CUNITPOSIXCTESTFILES := \
+    cunit-crt-locale-posix \
     cunit-crt-realpath \
     cunit-crt-tmpfile \
     cunit-crt-wcwidth \
@@ -72,8 +73,8 @@ CUNITEXEDIR := $(AROS_TESTS)/cunit/crt/posixc
 #MM- test-cunit : test-crt-posixc-cunit
 #MM- test-cunit-quick : test-crt-posixc-cunit-quick
 
-#MM- test-crt-posixc : test-crt-posixc-general test-crt-posixc-gnu test-crt-posixc-mempool test-crt-posixc-remove-errno test-crt-posixc-open-errno test-crt-posixc-pipe-no-reader test-crt-posixc-fd-concurrent test-crt-posixc-2k8 test-crt-posixc-nix test-crt-posixc-posix1 test-crt-posixc-$(TARGET_UNITTESTS)-cunit
-#MM- test-crt-posixc-quick : test-crt-posixc-general-quick test-crt-posixc-gnu-quick test-crt-posixc-mempool-quick test-crt-posixc-remove-errno-quick test-crt-posixc-open-errno-quick test-crt-posixc-pipe-no-reader-quick test-crt-posixc-fd-concurrent-quick test-crt-posixc-2k8-quick test-crt-posixc-nix-quick test-crt-posixc-posix1-quick test-crt-posixc-$(TARGET_UNITTESTS)-cunit-quick
+#MM- test-crt-posixc : test-crt-posixc-general test-crt-posixc-gnu test-crt-posixc-mempool test-crt-posixc-remove-errno test-crt-posixc-open-errno test-crt-posixc-pipe-no-reader test-crt-posixc-fd-concurrent test-crt-posixc-2k8 test-crt-posixc-nix test-crt-posixc-posix1 test-crt-posixc-$(TARGET_UNITTESTS)-cunit test-crt-posixc-$(TARGET_UNITTESTS)-cunit-uselocale
+#MM- test-crt-posixc-quick : test-crt-posixc-general-quick test-crt-posixc-gnu-quick test-crt-posixc-mempool-quick test-crt-posixc-remove-errno-quick test-crt-posixc-open-errno-quick test-crt-posixc-pipe-no-reader-quick test-crt-posixc-fd-concurrent-quick test-crt-posixc-2k8-quick test-crt-posixc-nix-quick test-crt-posixc-posix1-quick test-crt-posixc-$(TARGET_UNITTESTS)-cunit-quick test-crt-posixc-$(TARGET_UNITTESTS)-cunit-uselocale-quick
 
 #MM test-crt-posixc-general : includes includes-copy linklibs kernel
 #MM test-crt-posixc-2k8 : includes includes-copy linklibs kernel
@@ -150,10 +151,11 @@ USER_CPPFLAGS:=
 %build_prog mmake=test-crt-posixc-posix1-printf \
     progname=printf files="posix.1/printf-examples" targetdir=$(EXEDIR)
 
-#MM- test-crt-posixc-cunit : test-crt-posixc-$(TARGET_UNITTESTS)-cunit
-#MM- test-crt-posixc-cunit-quick : test-crt-posixc-$(TARGET_UNITTESTS)-cunit-quick
+#MM- test-crt-posixc-cunit : test-crt-posixc-$(TARGET_UNITTESTS)-cunit test-crt-posixc-$(TARGET_UNITTESTS)-cunit-uselocale
+#MM- test-crt-posixc-cunit-quick : test-crt-posixc-$(TARGET_UNITTESTS)-cunit-quick test-crt-posixc-$(TARGET_UNITTESTS)-cunit-uselocale-quick
 
 #MM test-crt-posixc-yes-cunit : includes includes-copy linklibs linklibs-cunit
+#MM test-crt-posixc-yes-cunit-uselocale : includes includes-copy linklibs linklibs-cunit linklibs-pthread
 
 USER_INCLUDES := -I$(AROS_CONTRIB_INCLUDES)
 USER_LDFLAGS := -L$(AROS_CONTRIB_LIB)
@@ -162,6 +164,10 @@ USER_CPPFLAGS:=
 %build_progs mmake=test-crt-posixc-yes-cunit \
     files=$(CUNITPOSIXCTESTFILES) targetdir=$(CUNITEXEDIR) \
     uselibs="cunit posixc"
+
+%build_prog mmake=test-crt-posixc-yes-cunit-uselocale \
+    progname=cunit-crt-uselocale files=cunit-crt-uselocale targetdir=$(CUNITEXEDIR) \
+    uselibs="cunit pthread posixc"
 
 # POSIX.1-2008
 

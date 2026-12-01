@@ -9,6 +9,9 @@
 #include <errno.h>
 #include <stdlib.h>
 
+#include "__stdc_intbase.h"
+#include "__locale.h"
+
 /*****************************************************************************
 
     NAME */
@@ -21,100 +24,48 @@
         mbstate_t * restrict ps)
 
 /*  FUNCTION
-        Converts the multibyte character at 's' to a wide character stored in *pwc.
+        Converts the multibyte character at s to a wide character, examining
+        at most n bytes, in the encoding of the current locale's LC_CTYPE.
+        A character split across calls is completed from the state in ps.
 
     INPUTS
-        pwc - Pointer to output wide character (can be NULL).
-        s   - Pointer to the input multibyte character.
-        n   - Maximum number of bytes to examine from 's'.
-        ps  - Conversion state object (unused in this stateless implementation).
+        pwc - where to store the wide character, or NULL
+        s   - the bytes to convert, or NULL to return ps to the initial
+              state (as mbrtowc(NULL, "", 1, ps))
+        n   - the number of bytes available at s
+        ps  - the conversion state, or NULL for an internal one
 
     RESULT
-        Returns the number of bytes consumed to produce the wide character.
-        Returns 0 if the null character was converted and stored.
-        Returns (size_t)-1 on encoding error and sets errno to EILSEQ.
-        Returns (size_t)-2 if 's' is NULL or points to an incomplete character.
+        The number of bytes that completed the character, 0 if it is the
+        null character, (size_t)-2 if the n bytes are a valid but
+        incomplete character (they are consumed and kept in ps), or
+        (size_t)-1 with errno EILSEQ if they are not a valid character (ps
+        is then in the initial state).
 
     NOTES
-        Only UTF-8 multibyte sequences are supported.
-        Locale-specific or stateful encodings are not implemented.
+        wide characters are Unicode code points in every locale.
+        In the "C" locale every byte is a character (byte b is U+00b); in
+        "C.UTF-8" input is strict UTF-8 (no overlong forms, surrogates or
+        values above U+10FFFF).
 
     EXAMPLE
-        const char *mbs = "ä";
+        mbstate_t st = { 0 };
         wchar_t wc;
-        size_t len = mbrtowc(&wc, mbs, strlen(mbs), NULL);
+        setlocale(LC_CTYPE, "C.UTF-8");
+        mbrtowc(&wc, "\xC3", 1, &st);      // (size_t)-2
+        mbrtowc(&wc, "\xA9", 1, &st);      // 1, wc == 0xE9
+
+    BUGS
 
     SEE ALSO
-        mbtowc(), mbstowcs(), wcrtomb()
+        mbrlen(), mbsrtowcs(), wcrtomb(), setlocale()
+
+    INTERNALS
 
 ******************************************************************************/
 {
-    /* We support only stateless UTF-8 decoding. */
-    unsigned char c;
-    wchar_t wc;
-    size_t len;
+    struct StdCIntBase *StdCBase = (struct StdCIntBase *)__aros_getbase_StdCBase();
 
-    if (s == NULL)
-        return 0; // No input, treat as null character
-
-    if (n == 0)
-        return (size_t)-2; // Incomplete multibyte character
-
-    c = (unsigned char)s[0];
-
-    /* ASCII fast path */
-    if (c < 0x80) {
-        if (pwc)
-            *pwc = (wchar_t)c;
-        return (c == '\0') ? 0 : 1;
-    }
-
-    /* UTF-8 decoding */
-    if ((c & 0xE0) == 0xC0 && n >= 2) {
-        if ((s[1] & 0xC0) != 0x80)
-            goto ilseq;
-        wc = ((c & 0x1F) << 6) | (s[1] & 0x3F);
-        len = 2;
-    } else if ((c & 0xF0) == 0xE0 && n >= 3) {
-        if ((s[1] & 0xC0) != 0x80 || (s[2] & 0xC0) != 0x80)
-            goto ilseq;
-        wc = ((c & 0x0F) << 12) |
-             ((s[1] & 0x3F) << 6) |
-             (s[2] & 0x3F);
-        len = 3;
-    } else if ((c & 0xF8) == 0xF0 && n >= 4) {
-        if ((s[1] & 0xC0) != 0x80 ||
-            (s[2] & 0xC0) != 0x80 ||
-            (s[3] & 0xC0) != 0x80)
-            goto ilseq;
-        wc = ((c & 0x07) << 18) |
-             ((s[1] & 0x3F) << 12) |
-             ((s[2] & 0x3F) << 6) |
-             (s[3] & 0x3F);
-        len = 4;
-    } else {
-        /* Incomplete or invalid sequence */
-        if (n < 2 || (c & 0xE0) == 0xC0) return (size_t)-2;
-        if (n < 3 || (c & 0xF0) == 0xE0) return (size_t)-2;
-        if (n < 4 || (c & 0xF8) == 0xF0) return (size_t)-2;
-        goto ilseq;
-    }
-
-    /* Reject overlong encodings, UTF-16 surrogate code points and values
-       beyond U+10FFFF (C99 7.24.6; Unicode well-formedness).  mbtowc()
-       performs the identical check. */
-    if ((len == 2 && wc < 0x80) ||
-        (len == 3 && wc < 0x800) ||
-        (len == 4 && wc < 0x10000) ||
-        (wc >= 0xD800 && wc <= 0xDFFF) || wc > 0x10FFFF)
-        goto ilseq;
-
-    if (pwc)
-        *pwc = wc;
-
-    return len;
-
-ilseq:
-    errno = EILSEQ;
-    return (size_t)-1;
+    return __enc_mbrtowc(__locale_enc(__stdc_curlocale()), pwc, s, n,
+                         ps ? ps : &StdCBase->mbs_mbrtowc);
 }
