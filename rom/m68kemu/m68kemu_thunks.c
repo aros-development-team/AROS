@@ -118,6 +118,8 @@ ULONG M68KEmu_OpenLibrary(struct M68KEmuContext *ctx, const char *name)
     ULONG base = M68KEmu_FindLibBase(ctx, name);
     if (base) return base;
 
+    if (strcmp(name, "bsdsocket.library") == 0)
+        return m68k_socket_open(ctx, name);
     if (strcmp(name, m68kemu_wb_lib.name) == 0)
         return M68KEmu_SetupLibBase(ctx, ctx->num_libs, name, m68k_lib_vectors(m68kemu_wb_lib.thunks, m68kemu_wb_lib.count, NULL, 0),
                                     m68kemu_wb_lib.thunks, m68kemu_wb_lib.count, NULL, 0);

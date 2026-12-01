@@ -247,6 +247,7 @@ void m68k_ts_drop(struct M68KEmuContext *ctx)
     if (!ts)
         return;
     m68k_ts_timers_free(ts);
+    m68k_socket_task_end(ctx, ts);
     M68KEmu_FreeNestCpus(ctx, ts);
     if (ts->semsig >= 0)
         FreeSignal(ts->semsig);

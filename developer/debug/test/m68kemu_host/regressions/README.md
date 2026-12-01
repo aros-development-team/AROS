@@ -1693,6 +1693,8 @@ the 25 cases fail. No CPU, no real DOS and no 68k program run.
 
 ## RastPort area pattern regression
 
+## bsdsocket.library for 68k programs (TCP subset)
+
 Run from the repository root:
 
 ```sh
@@ -1880,6 +1882,9 @@ make -C developer/debug/test/m68kemu_host test-replymsg-owner-sanitize
 
 make -C developer/debug/test/m68kemu_host test-remove-guest-links
 make -C developer/debug/test/m68kemu_host test-remove-guest-links-sanitize
+
+make -C developer/debug/test/m68kemu_host test-socket-bridge
+make -C developer/debug/test/m68kemu_host test-socket-bridge-sanitize
 ```
 
 The ordinary fixture is part of the host Makefile's `test` target; the
@@ -1909,3 +1914,18 @@ native list is left as it is, and a node without valid links in the
 program's memory is not touched. The fixture prints one line per check and a
 final `m68kemu Remove on the program's lists: <n> checks, <f> failed` line.
 No CPU runs.
+
+`SOCKET_BRIDGE_ARGS` passes runner options such as `--build-dir`.
+
+The runner compiles `rom/m68kemu/m68kemu_socket.c` as it is, with the native
+bsdsocket calls replaced by recording stand-ins whose constants differ on
+purpose from the 68k ones, so every check that sees a native value also shows
+the conversion. The 51 checks cover the library open (only while a native
+stack is there, with the native version), one native SocketBase per task and
+its close when the task leaves, the program's errno cell in its four sizes,
+`socket()` for AF_INET only, `connect()` with old and new `sockaddr_in`,
+`send()`/`recv()` bounded by the program's memory and done without the
+program lock, the options and ioctls the subset takes, `CloseSocket()`,
+`WaitSelect()` with big-endian `fd_set` words, a timeout and a signal mask,
+descriptors above the native set refused, and buffers over the emulator's own
+low memory refused with EFAULT. No CPU and no network run.

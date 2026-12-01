@@ -618,3 +618,15 @@ test-remove-guest-links-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_remove_guest_links.py" --cc "$(CC)" --sanitize $(REMOVE_GUEST_LINKS_ARGS)
 
 .PHONY: test-remove-guest-links test-remove-guest-links-sanitize
+
+# bsdsocket.library for 68k programs, TCP subset: ordinary fixture in test, sanitizer optional.
+SOCKET_BRIDGE_ARGS ?=
+test: test-socket-bridge
+
+test-socket-bridge:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_socket_bridge.py" --cc "$(CC)" $(SOCKET_BRIDGE_ARGS)
+
+test-socket-bridge-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_socket_bridge.py" --cc "$(CC)" --sanitize $(SOCKET_BRIDGE_ARGS)
+
+.PHONY: test-socket-bridge test-socket-bridge-sanitize

@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Compile and run the bsdsocket bridge (TCP subset) host test against the production source."""
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+import argparse
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess  # nosec B404 - developer selects the compiler
+import tempfile
+
+
+ACCESSORS = ('m68k_in_mem', 'm68k_read16', 'm68k_read32', 'm68k_write_allowed', 'm68k_guest_write_guarded',
+             'm68k_write16', 'm68k_write32')
+
+
+def extract_function(source, name):
+    """Return the one definition of name in source, from its first line to its closing brace."""
+    m = re.search(r'(?m)^static inline [^\n;{}]*\b' + re.escape(name) + r'\s*\([^;{}]*\)\s*\{', source)
+    if not m:
+        raise ValueError('definition of %s not found' % name)
+    depth, i = 0, source.index('{', m.start())
+    while True:
+        depth += {'{': 1, '}': -1}.get(source[i], 0)
+        i += 1
+        if depth == 0:
+            return source[m.start():i] + '\n'
+
+
+def prepare(root, out):
+    """Write the production includes the fixture compiles."""
+    bridge = (root / 'rom/m68kemu/m68kemu_socket.c').read_text(encoding='latin-1')
+    intern = (root / 'rom/m68kemu/m68kemu_intern.h').read_text(encoding='latin-1')
+    body = ''.join(l for l in bridge.splitlines(True) if not l.lstrip().startswith('#include'))
+    (out / 'socket_bridge.inc').write_text(body, encoding='latin-1')
+    (out / 'accessors.inc').write_text(''.join(extract_function(intern, n) for n in ACCESSORS), encoding='latin-1')
+
+
+def run(args, out):
+    """Prepare, compile and run the fixture; return its exit status."""
+    out.mkdir(parents=True, exist_ok=True)
+    prepare(args.source_root, out)
+    if args.prepare_only:
+        return 0
+    binary = out / 'test_socket_bridge'
+    cmd = shlex.split(args.cc) + ['-std=c99', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-g', '-O1',
+                                  '-I' + str(out), str(Path(__file__).with_name('test_socket_bridge.c')), '-o', str(binary)]
+    if args.sanitize:
+        cmd += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
+    subprocess.run(cmd, check=True)  # nosec B603
+    env = os.environ.copy()
+    env.setdefault('ASAN_OPTIONS', 'detect_leaks=0')
+    return subprocess.run([str(binary)], env=env).returncode  # nosec B603
+
+
+def main():
+    """Parse the options and run."""
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--source-root', type=Path, default=Path(__file__).resolve().parents[5])
+    p.add_argument('--build-dir', type=Path)
+    p.add_argument('--cc', default=os.environ.get('CC', 'cc'))
+    p.add_argument('--sanitize', action='store_true')
+    p.add_argument('--prepare-only', action='store_true')
+    args = p.parse_args()
+    if args.build_dir:
+        raise SystemExit(run(args, args.build_dir.resolve()))
+    with tempfile.TemporaryDirectory(prefix='m68kemu-socket-bridge-') as d:
+        raise SystemExit(run(args, Path(d)))
+
+
+if __name__ == '__main__':
+    main()

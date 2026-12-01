@@ -109,6 +109,8 @@ static struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx)
 static void m68k_ts_timers_free(struct M68KTaskState *ts) { (void)ts; }
 static void M68KEmu_FreeNestCpus(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
 { (void)ctx; (void)ts; }
+static void m68k_socket_task_end(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
+{ (void)ctx; (void)ts; }
 static void FreeSignal(BYTE signal) { (void)signal; abort(); }
 static void FreeVec(APTR ptr) { (void)ptr; abort(); }
 static void Forbid(void) { abort(); }
