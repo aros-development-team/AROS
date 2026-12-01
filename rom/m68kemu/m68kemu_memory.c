@@ -1136,18 +1136,20 @@ static void guest_seg_free(struct M68KEmuContext *ctx, struct M68KGuestSeg *rec)
    point and segment start stay as they are. */
 ULONG M68KEmu_SegListOut(struct M68KEmuContext *ctx, BPTR native)
 {
-    IPTR hunk = 0;
-    struct HunkRelocTable *relocs = NULL;
-    struct TagItem tags[3];
+    /* dos writes both answers through the tag list: the first hunk, the relocations */
+    IPTR info[2] = { 0, 0 };
+    struct TagItem tags[] =
+    {
+        { GSLI_68KHUNK,   (IPTR)&info[0] },
+        { GSLI_68KRELOCS, (IPTR)&info[1] },
+        { TAG_DONE,       0              }
+    };
+    struct HunkRelocTable *relocs;
     ULONG entry, ep, ss;
 
     if (!native)
         return 0;
-    /* dos writes both answers through the tag list */
-    tags[0].ti_Tag = GSLI_68KHUNK;   tags[0].ti_Data = (IPTR)&hunk;
-    tags[1].ti_Tag = GSLI_68KRELOCS; tags[1].ti_Data = (IPTR)&relocs;
-    tags[2].ti_Tag = TAG_DONE;       tags[2].ti_Data = 0;
-    if (!GetSegListInfo(native, tags) || !hunk)
+    if (!GetSegListInfo(native, tags) || !info[0])
     {
         ULONG v = m68k_bptr_out(ctx, native);
 
@@ -1158,6 +1160,7 @@ ULONG M68KEmu_SegListOut(struct M68KEmuContext *ctx, BPTR native)
         }
         return v;
     }
+    relocs = (struct HunkRelocTable *)info[1];
     if (!relocs || relocs->hrt_Groups == 0xFFFFFFFFUL)
     {
         UnLoadSeg(native);
