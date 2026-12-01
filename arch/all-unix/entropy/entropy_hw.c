@@ -35,7 +35,7 @@ typedef int (*host_getentropy)(void *buffer, __SIZE_TYPE__ length);
 APTR HostLibBase;
 
 static ULONG unix_gather(struct EntropyBase *EntropyBase,
-                         UBYTE *buffer, ULONG length)
+                         UBYTE *buffer, ULONG length, ULONG *bits)
 {
     host_getentropy get = (host_getentropy)EntropyBase->eb_HWData;
     int r;
@@ -48,13 +48,18 @@ static ULONG unix_gather(struct EntropyBase *EntropyBase,
     AROS_HOST_BARRIER
     HostLib_Unlock();
 
-    return (r == 0) ? length : 0;
+    if (r != 0)
+        return 0;
+
+    *bits = length * 8;         /* the host's generator, seeded */
+    return length;
 }
 
 void Entropy_HW_Init(struct EntropyBase *EntropyBase)
 {
     APTR libc;
     UBYTE probe[4];
+    ULONG bits;
 
     EntropyBase->eb_HWGather = NULL;
     EntropyBase->eb_HWData   = NULL;
@@ -71,7 +76,7 @@ void Entropy_HW_Init(struct EntropyBase *EntropyBase)
     /* An old host has none: software only, as without this back-end. */
     EntropyBase->eb_HWData = HostLib_GetPointer(libc, "getentropy", NULL);
     if (EntropyBase->eb_HWData == NULL ||
-        unix_gather(EntropyBase, probe, sizeof(probe)) == 0)
+        unix_gather(EntropyBase, probe, sizeof(probe), &bits) == 0)
     {
         D(bug("[entropy] the host has no getentropy()\n"));
         EntropyBase->eb_HWData = NULL;
@@ -81,6 +86,5 @@ void Entropy_HW_Init(struct EntropyBase *EntropyBase)
     Entropy_Wipe(probe, sizeof(probe));
 
     EntropyBase->eb_HWGather = unix_gather;
-    EntropyBase->eb_HWBits   = 8;       /* the host's generator, seeded */
     EntropyBase->eb_Flags   |= EIF_HARDWARE;
 }

@@ -16,14 +16,14 @@
 BOOL Entropy_CreditHardware(struct EntropyBase *EntropyBase)
 {
     UBYTE hw[64];
-    ULONG n;
+    ULONG n, bits = 0;
 
     if (EntropyBase->eb_HWGather == NULL)
         return FALSE;
 
-    n = EntropyBase->eb_HWGather(EntropyBase, hw, sizeof(hw));
+    n = EntropyBase->eb_HWGather(EntropyBase, hw, sizeof(hw), &bits);
     if (n)
-        Entropy_Credit(EntropyBase, hw, n, n * EntropyBase->eb_HWBits);
+        Entropy_Credit(EntropyBase, hw, n, bits);
     Entropy_Wipe(hw, sizeof(hw));
 
     return n != 0;
@@ -41,7 +41,6 @@ static int Entropy_Init(struct EntropyBase *EntropyBase)
     EntropyBase->eb_Bits     = 0;
     EntropyBase->eb_HWGather = NULL;
     EntropyBase->eb_HWData   = NULL;
-    EntropyBase->eb_HWBits   = 0;
     EntropyBase->eb_Seeded   = FALSE;
     Entropy_Wipe(EntropyBase->eb_Pool, sizeof(EntropyBase->eb_Pool));
     EntropyBase->eb_Flags    = EIF_SOFTWARE;

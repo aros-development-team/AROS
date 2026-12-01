@@ -92,7 +92,7 @@ static void bcm_rng_write(volatile UBYTE *base, ULONG offset, ULONG value)
 }
 
 static ULONG bcm_rng_gather(struct EntropyBase *EntropyBase,
-                            UBYTE *buffer, ULONG length)
+                            UBYTE *buffer, ULONG length, ULONG *bits)
 {
     volatile UBYTE *base = (volatile UBYTE *)EntropyBase->eb_HWData;
     ULONG got = 0;
@@ -118,6 +118,7 @@ static ULONG bcm_rng_gather(struct EntropyBase *EntropyBase,
         }
     }
 
+    *bits = got;                /* one in eight: raw, and not tested */
     return got;
 }
 
@@ -126,6 +127,7 @@ void Entropy_HW_Init(struct EntropyBase *EntropyBase)
     IPTR peripheral_base;
     volatile UBYTE *base;
     UBYTE probe[sizeof(ULONG)];
+    ULONG bits;
 
     EntropyBase->eb_HWGather = NULL;
     EntropyBase->eb_HWData = NULL;
@@ -151,7 +153,7 @@ void Entropy_HW_Init(struct EntropyBase *EntropyBase)
 
     /* Confirm that the block produces data before advertising it. */
     EntropyBase->eb_HWData = (APTR)base;
-    if (bcm_rng_gather(EntropyBase, probe, sizeof(probe)) == 0)
+    if (bcm_rng_gather(EntropyBase, probe, sizeof(probe), &bits) == 0)
     {
         EntropyBase->eb_HWData = NULL;
         Entropy_Wipe(probe, sizeof(probe));
@@ -160,6 +162,5 @@ void Entropy_HW_Init(struct EntropyBase *EntropyBase)
 
     Entropy_Wipe(probe, sizeof(probe));
     EntropyBase->eb_HWGather = bcm_rng_gather;
-    EntropyBase->eb_HWBits = 1;         /* raw, and not tested for health */
     EntropyBase->eb_Flags |= EIF_HARDWARE;
 }

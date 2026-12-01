@@ -21,7 +21,7 @@
 #define ENTROPY_SEED_BITS 256
 
 /* How often the back-end is asked for its first seed, at initialisation. */
-#define ENTROPY_SEED_TRIES 16
+#define ENTROPY_SEED_TRIES 512
 
 struct EntropyBase;
 
@@ -29,13 +29,15 @@ struct EntropyBase;
  * A hardware entropy back-end.  Architecture-specific code installs one of
  * these through Entropy_HW_Init(); it must place up to length bytes of raw
  * hardware entropy into buffer and return the number of bytes actually
- * produced (0 if the hardware failed to deliver this time).  The generic
+ * produced (0 if the hardware failed to deliver this time).  It sets bits to
+ * what it can answer for of these bytes' entropy, which is as a rule far less
+ * than the bytes are; *bits is 0 when it is called.  The generic
  * resource treats whatever it returns as an additional seed - it is always
  * run through the CSPRNG, never handed to the caller directly - so a weak or
  * even hostile source can only ever help, never weaken, the output.
  */
 typedef ULONG (*entropy_hwfn)(struct EntropyBase *EntropyBase,
-                              UBYTE *buffer, ULONG length);
+                              UBYTE *buffer, ULONG length, ULONG *bits);
 
 struct EntropyBase
 {
@@ -57,7 +59,6 @@ struct EntropyBase
     /* Hardware back-end, installed by Entropy_HW_Init() (NULL = software). */
     entropy_hwfn            eb_HWGather;
     APTR                    eb_HWData;      /* private to the back-end      */
-    ULONG                   eb_HWBits;      /* credited per byte it brings  */
     ULONG                   eb_Flags;       /* EIF_* source flags           */
 };
 
@@ -95,8 +96,8 @@ ULONG Entropy_GatherSoftware(struct EntropyBase *EntropyBase,
 
 /* Called once at resource init.  The generic implementation installs no
    hardware source; an architecture override detects CPU/board entropy
-   hardware (e.g. x86 RDRAND/RDSEED) and, if present, sets eb_HWGather, its
-   estimate eb_HWBits and the matching EIF_* bits in eb_Flags. */
+   hardware (e.g. x86 RDRAND/RDSEED) and, if present, sets eb_HWGather plus
+   the matching EIF_* bits in eb_Flags. */
 void Entropy_HW_Init(struct EntropyBase *EntropyBase);
 
 /* --- small shared helper ------------------------------------------------ */
