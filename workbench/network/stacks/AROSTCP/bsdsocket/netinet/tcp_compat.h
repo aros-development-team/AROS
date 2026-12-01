@@ -28,7 +28,7 @@ tcp_seq	tcp_new_isn(struct inpcb *inp);
  * its own (tcp_ts_key).
  */
 u_int32_t tcp_new_tsoff(struct inpcb *inp);
-extern u_int32_t tcp_ts_key[];
+extern u_int32_t tcp_ts_key[], tcp_isn_key[], tcp_syncache_key[];
 
 /*
  * The keyed hash of a connection (SipHash-2-4), and what it is for. Called at
@@ -47,7 +47,6 @@ u_int32_t tcp_conn_hash(const u_int32_t *, int, int, const void *,
  * SYN cookie support (RFC 4987). Called at splnet(), as tcp_conn_hash().
  */
 extern int tcp_syncookies;
-extern u_int32_t tcp_secret_key[];
 tcp_seq	 tcp_syncookie_generate(int, const void *, const void *,
 	    u_int16_t, u_int16_t, u_int16_t);
 u_int16_t tcp_syncookie_validate(int, const void *, const void *,

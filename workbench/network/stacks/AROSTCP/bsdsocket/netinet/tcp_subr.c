@@ -80,8 +80,16 @@
 #include <sys/synch.h>
 #include <net/netcore_map.h>        /* always the last include */
 
-u_int32_t tcp_secret_key[4];
+/*
+ * The keys, one for each use, for each may be changed at another time than the
+ * others or not at all: the ISN's and the timestamps' stay, or a connection
+ * opened again could begin below its last one and be refused by a peer in
+ * TIME_WAIT; the SYN cache's, which its entries are found by, stays; the
+ * cookies' are below.
+ */
+u_int32_t tcp_isn_key[4];
 u_int32_t tcp_ts_key[4];
+u_int32_t tcp_syncache_key[4];
 static int tcp_keys;                    /* drawn */
 
 /*
@@ -152,8 +160,9 @@ tcp_siphash(const u_int32_t *key, const u_char *p, size_t len)
 static void
 tcp_drawkeys(void)
 {
-    kern_random(tcp_secret_key, sizeof(tcp_secret_key));
+    kern_random(tcp_isn_key, sizeof(tcp_isn_key));
     kern_random(tcp_ts_key, sizeof(tcp_ts_key));
+    kern_random(tcp_syncache_key, sizeof(tcp_syncache_key));
     tcp_keys = 1;
 }
 
@@ -194,7 +203,7 @@ tcp_conn_hash(const u_int32_t *key, int use, int addrlen, const void *laddr,
 tcp_seq
 tcp_new_isn(struct inpcb *inp)
 {
-	return ((tcp_seq)tcp_iss + tcp_conn_hash(tcp_secret_key, TCPH_ISN,
+	return ((tcp_seq)tcp_iss + tcp_conn_hash(tcp_isn_key, TCPH_ISN,
 	    INP_HASHADDRS(inp), inp->inp_lport, inp->inp_fport, 0));
 }
 
@@ -221,7 +230,15 @@ tcp_new_tsoff(struct inpcb *inp)
  *   bits  4..0: counter mod 32 (to validate freshness)
  *
  * The counter is tcp_iss / TCP_ISSINCR, which advances once a second.
+ *
+ * Their key is a new one every 32 s of the counter, drawn with the first
+ * cookie made in them; the one before it is good for the cookies it made, of
+ * which none is taken after 6 s.
  */
+#define TCP_COOKIE_EPOCH(counter)	((counter) >> 5)
+
+static u_int32_t tcp_cookie_key[2][4];
+static u_int32_t tcp_cookie_epoch[2];	/* each one's, and 1; 0: not drawn */
 
 /* Common MSS values for encoding (3 bits = 8 entries) */
 static u_int16_t tcp_sc_msstab[] = {
@@ -247,14 +264,19 @@ tcp_seq
 tcp_syncookie_generate(int addrlen, const void *laddr, const void *faddr,
     u_int16_t lport, u_int16_t fport, u_int16_t mss)
 {
-	u_int32_t counter;
+	u_int32_t counter, epoch;
 	u_int32_t hash;
 	int mss_idx;
 
 	counter = (u_int32_t)(tcp_iss / TCP_ISSINCR);
 	mss_idx = tcp_sc_mss_encode(mss);
 
-	hash = tcp_conn_hash(tcp_secret_key, TCPH_COOKIE, addrlen, laddr, faddr,
+	epoch = TCP_COOKIE_EPOCH(counter);
+	if(tcp_cookie_epoch[epoch & 1] != epoch + 1) {
+		kern_random(tcp_cookie_key[epoch & 1], sizeof(tcp_cookie_key[0]));
+		tcp_cookie_epoch[epoch & 1] = epoch + 1;
+	}
+	hash = tcp_conn_hash(tcp_cookie_key[epoch & 1], TCPH_COOKIE, addrlen, laddr, faddr,
 	    lport, fport, counter);
 
 	return ((hash & 0xFFFFFF00) |
@@ -268,11 +290,9 @@ tcp_syncookie_validate(int addrlen, const void *laddr, const void *faddr,
 	tcp_seq cookie = ack_seq - 1;
 	u_int32_t counter_now;
 	u_int32_t counter_then;
-	u_int32_t hash;
 	int mss_idx;
 	int diff;
 	u_int32_t try_counter;
-	tcp_seq expected;
 
 	counter_now  = (u_int32_t)(tcp_iss / TCP_ISSINCR);
 	counter_then = cookie & 0x1F;
@@ -283,27 +303,27 @@ tcp_syncookie_validate(int addrlen, const void *laddr, const void *faddr,
 	if(diff > 6) /* about 6 s: the counter advances once a second */
 		return 0;
 
-	/* Try current counter epoch */
+	/* The current epoch's key and counter, and the one's before it, in case
+	 * the counter wrapped. No cookie was made in one that has no key. */
 	try_counter = (counter_now & ~0x1F) | counter_then;
-	hash = tcp_conn_hash(tcp_secret_key, TCPH_COOKIE, addrlen, laddr, faddr,
-	    lport, fport, try_counter);
-	expected = (hash & 0xFFFFFF00) |
-	    ((mss_idx & 0x7) << 5) | (counter_then & 0x1F);
-	if(expected == cookie)
-		return tcp_sc_msstab[mss_idx];
+	for(;;) {
+		u_int32_t epoch = TCP_COOKIE_EPOCH(try_counter);
 
-	/* Try previous epoch in case counter wrapped */
-	if(try_counter >= 32) {
+		if(tcp_cookie_epoch[epoch & 1] == epoch + 1) {
+			u_int32_t hash = tcp_conn_hash(tcp_cookie_key[epoch & 1],
+			    TCPH_COOKIE, addrlen, laddr, faddr, lport, fport,
+			    try_counter);
+			tcp_seq expected = (hash & 0xFFFFFF00) |
+			    ((mss_idx & 0x7) << 5) | (counter_then & 0x1F);
+			if(expected == cookie)
+				return tcp_sc_msstab[mss_idx];
+		}
+		if(try_counter < 32 || epoch != TCP_COOKIE_EPOCH(counter_now))
+			break;
 		try_counter -= 32;
-		hash = tcp_conn_hash(tcp_secret_key, TCPH_COOKIE, addrlen, laddr,
-		    faddr, lport, fport, try_counter);
-		expected = (hash & 0xFFFFFF00) |
-		    ((mss_idx & 0x7) << 5) | (counter_then & 0x1F);
-		if(expected == cookie)
-			return tcp_sc_msstab[mss_idx];
 	}
 
-	return 0;  /* invalid cookie */
+	return 0;
 }
 
 /* patchable/settable parameters for tcp */
@@ -573,8 +593,11 @@ tcp_deinit()
     tcp_do_pmtud = 1;
     tcp_do_pmtud_blackhole = 1;
     tcp_autobuf_used = 0;
-    bzero((caddr_t)tcp_secret_key, sizeof(tcp_secret_key));
+    bzero((caddr_t)tcp_isn_key, sizeof(tcp_isn_key));
     bzero((caddr_t)tcp_ts_key, sizeof(tcp_ts_key));
+    bzero((caddr_t)tcp_syncache_key, sizeof(tcp_syncache_key));
+    bzero((caddr_t)tcp_cookie_key, sizeof(tcp_cookie_key));
+    bzero((caddr_t)tcp_cookie_epoch, sizeof(tcp_cookie_epoch));
     tcp_keys = 0;
 }
 

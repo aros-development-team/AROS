@@ -403,7 +403,11 @@ The ISN (RFC 6528), the cookies, the cache's buckets and the timestamp offsets (
 keyed hash of the connection, `tcp_conn_hash()` (`tcp_subr.c`): SipHash-2-4 over both addresses -
 the whole 128 bits for IPv6 - both ports, a word of the caller's (the cookie's counter) and a byte
 for the use, so that no two uses give the same value. RFC 6528 asks for a function that cannot be
-computed without the key; Linux uses SipHash for the same values.
+computed without the key; Linux uses SipHash for the same values. Each use has a key of its own,
+drawn when a connection first needs one; the cookies' is a new one every 32 s, the one before it
+good for its own. The others stay: with a new ISN or timestamp key a connection opened again from
+the same ports could begin below its last, with a new one of the cache its entries are not found.
+Where nothing seeds the C runtime's generator the keys are only as good as its fallback.
 
 ### 5.3 Timers
 
@@ -1186,12 +1190,12 @@ Properties the implementation provides:
   resets it instead of sending a FIN (`tcp_disconnect`), and data that arrives after the close is
   answered with a reset (`tcp_input`), so the peer learns the data was lost (RFC 9293 §3.6.1,
   RFC 1122 §4.2.2.13).
-- **Random values from the system CSPRNG.** The ISN key (RFC 6528, also the SYN cookies'), the
+- **Random values from the system CSPRNG.** The TCP keys (RFC 6528, §5.2), the
   ephemeral ports, the IPv4 IDs and IPv6 fragment identifications (RFC 7739) and the interface
   identifiers of temporary addresses (RFC 8981) come from `kern_random()` (`kern/kern_random.c`).
   It takes them from the C runtime's `arc4random_buf()`, which draws on `entropy.resource`, 256
   bytes at a time into a pool it hands out and wipes: every `GetEntropy()` call gathers and
-  reseeds, too much for every packet.
+  reseeds, too much for every packet. A key does not come from that stock, which may be old.
 - **Unpredictable ephemeral ports.** A port the stack picks for a TCP or UDP socket, IPv4 or IPv6
   (bind to port 0, or the implicit bind of `connect()`/`sendto()`), is a random one from the IANA
   dynamic range 49152-65535, else the next free one after it (RFC 6056 algorithm 1,

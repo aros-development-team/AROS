@@ -150,13 +150,13 @@ static u_long			 tcp_syncache_pause_until;
 int tcp_syncookiesonly = 0;		/* force SYN cookies for every SYN */
 
 /*
- * Hash a connection 4-tuple to a bucket index using the keyed ISN hash, so an
+ * Hash a connection 4-tuple to a bucket index with a key of its own, so an
  * attacker cannot deliberately overload a single bucket.
  */
 static u_int32_t
 syncache_hashidx(struct sc_key *k)
 {
-    return (tcp_conn_hash(tcp_secret_key, TCPH_SYNCACHE, SCK_HASHADDRS(k),
+    return (tcp_conn_hash(tcp_syncache_key, TCPH_SYNCACHE, SCK_HASHADDRS(k),
         k->lport, k->fport, 0) & tcp_syncache_hashmask);
 }
 
@@ -549,7 +549,7 @@ syncache_add(struct socket *lso, const struct inetfamily *inf,
 
     bzero((caddr_t)sc, sizeof(*sc));
     syncache_fill(sc, lso, &key, th, peer_mss, scflags, s_scale, ts);
-    sc->sc_iss = (tcp_seq)tcp_iss + tcp_conn_hash(tcp_secret_key, TCPH_ISN,
+    sc->sc_iss = (tcp_seq)tcp_iss + tcp_conn_hash(tcp_isn_key, TCPH_ISN,
         SCK_HASHADDRS(&key), key.lport, key.fport, 0);
     sc->sc_rxttick = tcp_now + 1 + SYNCACHE_RXTBASE;   /* a tick more: never early */
 
