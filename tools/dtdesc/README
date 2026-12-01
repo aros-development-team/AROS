@@ -15,8 +15,14 @@ DTHD : DataTypeHeader The most important chunk.
        and the strings for this struct.
 
 DTCD : Code-chunk This chunk contains executable code. So you can have
-       a function to decide the type of a file.
-       Because this is not portable to AROS, it is not supported by dtdesc.
+       a function to decide the type of a file. createdtdesc can embed HUNK
+       input with the -m option and requires its HUNK_HEADER. Complete
+       executable validation remains the job of the AROS segment loader. The
+       embedded DTCD is used by the m68k AddDataTypes path. Other AROS targets
+       instead load a target-native sidecar named .<descriptor>.<TARGETCPU>, so
+       recognition code is not portable between targets. examinedtdesc skips
+       DTCD chunks and therefore does not reproduce embedded code in its textual
+       output.
 
 For more informations see the header <datatypes/datatypes.h> .
 
@@ -29,7 +35,8 @@ the file FORMAT .
 createdtdesc is a tool to create a DataType descriptor.
 It has one required argument: the filename of a DataType description (*.dtd file).
 Optional with the "-o" switch you can define the Name of the output
-DataType descriptor.
+DataType descriptor. The "-m" switch embeds a readable HUNK file as DTCD;
+unreadable input or input without HUNK_HEADER makes createdtdesc fail.
 When no output-name is given, the name for the Datatype descriptor is taken
 from the "Name" keyword from the Datatype description. The resulting
 Datatype descriptor is placed in the current directory.
