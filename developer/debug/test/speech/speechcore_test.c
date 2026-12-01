@@ -329,6 +329,54 @@ out:
     return result;
 }
 
+/* A vowel right before the terminator. MarkContour used to step past the end
+   of the sentence, keep the vowel's stress mark, and loop forever. */
+static int TestContourAtEnd(void)
+{
+    struct SCPhonemes s;
+    struct SCProsody q;
+    uint8_t frames[8];
+    uint16_t vowel;
+
+    for (vowel = 0; vowel < SCDefaultVoice.count; ++vowel)
+        if (SCDefaultVoice.attrs[vowel] & 1)
+        {
+            break;
+        }
+    memset(&s, 0, sizeof(s));
+    memset(&q, 0, sizeof(q));
+    memset(frames, 0xff, sizeof(frames));
+    s.phonemes[4] = (uint8_t)vowel;
+    s.stress[4] = 0x80;
+    s.phonemes[5] = s.stress[5] = s.flags[5] = SC_TERMINATOR;
+    s.count = 6;
+    SCApplyContourWithAttrs(&s, SCDefaultVoice.attrs, &q, frames, 0, 110, 0);
+    return 0;
+}
+
+/* A rule that skips a pause to its left, tried at the first slot. The left
+   index is a uint16_t and used to wrap to 0xffff, reading 64K past the
+   sentence; the rule now fails to match there. */
+static int TestLeftSkipAtStart(void)
+{
+    static const struct SCRewriteRule skip =
+    {
+        0xff, 0xff, 0xff, 8, 0xff, 0xff, 0xff, 0, 0
+    };
+    struct SCPhonemes s;
+    size_t error = 0;
+
+    if (SCParsePhonemes(&s, &SCDefaultVoice, (const uint8_t *)"AA4", 3,
+                        &error) != SC_OK ||
+            SCRewritePhonemes(&s, &skip, 1, SCDefaultVoice.rule_tests,
+                              SCDefaultVoice.attrs) != SC_OK)
+    {
+        fprintf(stderr, "left skip at the first slot failed\n");
+        return 1;
+    }
+    return 0;
+}
+
 static int ExactCase(const char *input, struct SCNarratorParams *params,
                      size_t samples, uint32_t hash)
 {
@@ -433,6 +481,10 @@ int main(int argc, char **argv)
     if (SCSpreadStress(&stressState, SCDefaultVoice.attrs) != SC_OK)
     {
         fprintf(stderr, "stress boundary input failed\n");
+        return 1;
+    }
+    if (TestContourAtEnd() != 0 || TestLeftSkipAtStart() != 0)
+    {
         return 1;
     }
     params.mouths = 1;

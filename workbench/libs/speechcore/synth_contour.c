@@ -29,6 +29,14 @@ static void MarkContour(struct SCPhonemes *s, const uint32_t *attrs)
         st = s->stress[i];
         while (st & 0x80)
         {
+            /* The scan below stops at the terminator with i = count but
+               leaves st as it was. If that was a vowel's mark, nothing
+               would ever clear it: the device runs on past the sentence
+               here, so stop instead. */
+            if (i >= (int)s->count)
+            {
+                return;
+            }
             while (!(a & 1))
             {
                 ++i;
@@ -109,6 +117,7 @@ static void AssignPitch(struct SCPhonemes *s, struct SCProsody *q,
                         uint8_t *f, size_t bytes, uint16_t pitch, uint8_t mode)
 {
     uint16_t c = (uint16_t)(0x12a188UL / pitch), i = 0, v = 0;
+    int last_peak = -1;
     size_t at = 0;
     if (mode == 1)
     {
@@ -145,6 +154,15 @@ static void AssignPitch(struct SCPhonemes *s, struct SCProsody *q,
             at += duration * FRAME;
             continue;
         }
+        /* The scans below stop short of the terminator, where the device
+           consumes it (its stress byte has every flag set), so stepping
+           back after them can land on this same peak and repeat it
+           forever. Only a peak right before the terminator gets there. */
+        if ((int)i - 1 <= last_peak)
+        {
+            return;
+        }
+        last_peak = i - 1;
         hi = q->arr[0][v];
         mid = q->arr[1][v];
         lo = q->arr[2][v];
