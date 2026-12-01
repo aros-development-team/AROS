@@ -94,14 +94,13 @@ ULONG m68k_lock_out(struct M68KEmuContext *ctx, BPTR b)
    slot is left as it is. */
 BPTR m68k_lock_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok)
 {
-    ULONG i;
-
     *ok = TRUE;
     if (v == 0)
         return BNULL;
     if (v >= M68KEMU_HANDLE_BASE && v < M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4 && !((v - M68KEMU_HANDLE_BASE) & 3))
     {
-        i = (v - M68KEMU_HANDLE_BASE) / 4;
+        ULONG i = (v - M68KEMU_HANDLE_BASE) / 4;
+
         if (ctx->handles && i < ctx->num_handles && ctx->handles[i] != BNULL && ctx->handle_lock[i])
             return ctx->handles[i];
     }

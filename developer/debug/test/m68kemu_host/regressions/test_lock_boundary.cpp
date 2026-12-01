@@ -218,7 +218,7 @@ int main()
     CHECK(m68k_bptr_in(&ctx, h0) == 0x5100 && m68k_bptr_in(&ctx, h1) == 0x5200 && m68k_bptr_in(&ctx, h2l) == 0x5300);
     l1.an_Lock = BNULL; l1.an_Child = nullptr;               /* level 1 finished: its lock freed and cleared, level 2 popped */
     anchor_locks_retired(&ctx, &ap, was, 3);
-    CHECK(m68k_bptr_in(&ctx, h0) == 0x5100 && m68k_bptr_in(&ctx, h1) == BNULL && m68k_bptr_in(&ctx, h2l) == BNULL);
+    CHECK(m68k_bptr_in(&ctx, h0) == 0x5100 && m68k_bptr_in(&ctx, h1) == BNULL && m68k_bptr_in(&ctx, h2l) == BNULL && l1.an_Lock == BNULL);
     l1.an_Lock = 0x5400;                                     /* a new lock in the same level is untouched */
     ULONG h3 = m68k_bptr_out(&ctx, 0x5400);
     BPTR was2[2] = { 0x5100, 0x5400 };
