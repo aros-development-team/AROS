@@ -1,0 +1,12 @@
+include $(SRCDIR)/config/aros.cfg
+
+# entropy_hw.c needs entropy.resource's private headers.
+USER_INCLUDES := -I$(SRCDIR)/rom/entropy
+USER_CPPFLAGS := -DHOST_OS_$(ARCH) -DHOST_OS_$(AROS_TARGET_VARIANT)
+
+%build_archspecific \
+  mainmmake=kernel-entropy modname=entropy maindir=rom/entropy \
+  arch=unix \
+  files="entropy_hw"
+
+%common
