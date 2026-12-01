@@ -23,6 +23,7 @@ CUNITSOCKETTESTFILES := \
     cunit-net-clockstep \
     cunit-net-cmsg \
     cunit-net-demand \
+    cunit-net-dnsid \
     cunit-net-dontwait \
     cunit-net-filter6 \
     cunit-net-frag6 \
