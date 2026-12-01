@@ -1138,19 +1138,20 @@ ULONG M68KEmu_SegListOut(struct M68KEmuContext *ctx, BPTR native)
 {
     IPTR hunk = 0;
     struct HunkRelocTable *relocs = NULL;
-    struct TagItem tags[] =
-    {
-        { GSLI_68KHUNK,   (IPTR)&hunk   },
-        { GSLI_68KRELOCS, (IPTR)&relocs },
-        { TAG_DONE,       0             }
-    };
-    ULONG entry, ep, ss, v;
+    struct TagItem tags[3];
+    ULONG entry, ep, ss;
 
     if (!native)
         return 0;
+    /* dos writes both answers through the tag list */
+    tags[0].ti_Tag = GSLI_68KHUNK;   tags[0].ti_Data = (IPTR)&hunk;
+    tags[1].ti_Tag = GSLI_68KRELOCS; tags[1].ti_Data = (IPTR)&relocs;
+    tags[2].ti_Tag = TAG_DONE;       tags[2].ti_Data = 0;
     if (!GetSegListInfo(native, tags) || !hunk)
     {
-        if (!(v = m68k_bptr_out(ctx, native)))
+        ULONG v = m68k_bptr_out(ctx, native);
+
+        if (!v)
         {
             UnLoadSeg(native);
             SetIoErr(ERROR_NO_FREE_STORE);
