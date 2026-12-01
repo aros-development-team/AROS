@@ -510,6 +510,13 @@ static void m68k_native_proc_exit(IPTR rc, IPTR data) { (void)rc; (void)data; ++
 /* the data registers of the CPU that calls a dos entry: the test's own array */
 static ULONG M68KEmu_GetD(void *cpu, int n) { return ((const ULONG *)cpu)[n]; }
 
+/* the locks a started process takes over leave the program's handle table */
+#ifndef BNULL
+#define BNULL ((BPTR)0)
+#endif
+static unsigned native_drops;
+static void m68k_bptr_drop_native(struct M68KEmuContext *ctx, BPTR b) { (void)ctx; if (b) ++native_drops; }
+
 /* create_proc does not use its CPU argument. */
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"

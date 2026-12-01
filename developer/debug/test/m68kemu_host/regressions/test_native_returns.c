@@ -39,6 +39,7 @@ struct M68KEmuContext
     ULONG mem_size;
     BPTR *handles;
     ULONG num_handles;
+    UBYTE handle_lock[M68KEMU_MAX_HANDLES];   /* what each slot holds as a lock: set by the lock calls */
     UWORD num_shadows;
     struct M68KShadowEntry shadow_map[4];
 };

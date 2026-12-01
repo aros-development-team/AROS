@@ -1693,6 +1693,9 @@ the 25 cases fail. No CPU, no real DOS and no 68k program run.
 
 ## RastPort area pattern regression
 
+
+## DOS owned file-lock handle boundary
+
 Run from the repository root:
 
 ```sh
@@ -1971,3 +1974,33 @@ IPv4 address and network-order port arguments, reverse lookup without the
 guest lock, h_errno on resolver failure, and guest hostent, servent and
 protoent layouts. It also checks malformed inputs, unknown entries, bounded
 alias copies and isolation from other netdb results.
+
+make -C developer/debug/test/m68kemu_host test-lock-boundary
+make -C developer/debug/test/m68kemu_host test-lock-boundary-sanitize
+```
+
+The ordinary fixture is part of the host Makefile's `test` target. It needs
+Python 3.9+ and a C++17 compiler; ASan/UBSan are optional. `PYTHON` and `CXX`
+select those tools. `LOCK_BOUNDARY_ARGS` passes runner options such as
+`--source-root /path/to/AROS` and `--build-dir /tmp/lock-boundary`. Use a fresh
+build directory; the default temporary directory is removed. The fixture is
+built with `-std=c++17 -Wall -Wextra -Werror`, so a compiler warning fails the
+target; the sanitizer target adds ASan and UBSan without recovery.
+
+The runner extracts the handle table and owned-lock helpers from
+`rom/m68kemu/m68kemu_runtime.c`, `thunk_dos_Lock`, `thunk_dos_UnLock`,
+`thunk_dos_CurrentDir` and `anchor_locks_retired` from
+`rom/m68kemu/m68kemu_thunks.c`, and `thunk_dos_DupLock`,
+`thunk_dos_ParentDir`, `thunk_dos_OpenFromLock`, `thunk_dos_GetProgramDir`
+and `thunk_dos_AssignLock` from `rom/m68kemu/m68kemu_thunks_gen.c`, and checks
+the source guards for `ACTION_FREE_LOCK`, `AssignAdd`/`AssignAddToList`,
+`m68kemu_thunkgen.py`, `GetDeviceProc`/`FreeDeviceProc`, `MatchFirst`/`MatchEnd`,
+`SystemTagList` and `CreateNewProc`.
+
+The 34 checks cover owned `Lock`/`UnLock`, `NULL`, refusal and one-line
+logging on released, non-lock, containment and unaligned values, `DupLock`,
+`ParentDir`, `CurrentDir`, unmarked `GetProgramDir`, lock transfer in
+`OpenFromLock` and `AssignLock`, aligned handle drops, `m68k_bptr_drop_native`,
+and `anchor_locks_retired` across `MatchNext` steps. Sanitized runs disable
+leak detection by default; `ASAN_OPTIONS` can override it. These focused checks
+use opaque tokens rather than a live `dos.library` or 68k CPU.

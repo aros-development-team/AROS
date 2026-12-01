@@ -662,3 +662,15 @@ test-socket-netdb-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_socket_netdb.py" --cc "$(CC)" --sanitize $(SOCKET_BRIDGE_ARGS)
 
 .PHONY: test-socket-netdb test-socket-netdb-sanitize
+
+# DOS owned file-lock handle boundary: ordinary fixture in test, sanitizer optional.
+LOCK_BOUNDARY_ARGS ?=
+test: test-lock-boundary
+
+test-lock-boundary:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_lock_boundary.py" --cxx "$(CXX)" $(LOCK_BOUNDARY_ARGS)
+
+test-lock-boundary-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_lock_boundary.py" --cxx "$(CXX)" --sanitize $(LOCK_BOUNDARY_ARGS)
+
+.PHONY: test-lock-boundary test-lock-boundary-sanitize

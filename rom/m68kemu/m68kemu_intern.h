@@ -315,6 +315,9 @@ struct M68KEmuContext
     UWORD   num_guest_segs;
     BOOL    seglist_said;   /* the RunCommand() line for a seglist that is not native, said once */
 
+    UBYTE   handle_lock[M68KEMU_MAX_HANDLES];   /* 1 while the slot holds an owned lock handed to the program */
+    BOOL    lock_refused_said;
+
     /* Containment copies of ReadArgs() results, freed by FreeArgs() */
     #define M68KEMU_MAX_RDARGS 16
     struct { struct RDArgs *rd; ULONG addr; ULONG size; } rdargs_blocks[M68KEMU_MAX_RDARGS];
@@ -402,6 +405,10 @@ extern "C" {
 #endif
 /* Native BPTR <-> 32-bit m68k handle, and the vector-table write diagnostic (m68kemu_memory.c) */
 ULONG m68k_bptr_out(struct M68KEmuContext *ctx, BPTR b);
+ULONG m68k_lock_out(struct M68KEmuContext *ctx, BPTR b);
+BPTR  m68k_lock_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok);
+void  m68k_lock_refused(struct M68KEmuContext *ctx, ULONG v, const char *what);
+void  m68k_bptr_drop_native(struct M68KEmuContext *ctx, BPTR b);
 /* m68kemu_tasks.c: the Workbench startup message in the program's layout, its reply */
 ULONG m68k_wbstartup_in(struct M68KEmuContext *ctx, struct Message *msg);
 BOOL  m68k_wbstartup_reply(struct M68KEmuContext *ctx, ULONG mmsg);

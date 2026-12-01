@@ -941,7 +941,7 @@ static IPTR thunk_dos_DupLock(struct M68KEmuContext *ctx, void *cpu)
 {
     BPTR arg_lock = m68k_bptr_in(ctx, THUNK_D(1));
     BPTR _ret = DupLock(arg_lock);
-    return (IPTR)m68k_bptr_out(ctx, _ret);
+    return (IPTR)m68k_lock_out(ctx, _ret);
 }
 
 /* -114: Info(lock=d1, parameterBlock=d2) */
@@ -957,7 +957,7 @@ static IPTR thunk_dos_CreateDir(struct M68KEmuContext *ctx, void *cpu)
 {
     CONST_STRPTR arg_name = (CONST_STRPTR)m68k_to_host(ctx, THUNK_D(1));
     BPTR _ret = CreateDir(arg_name);
-    return (IPTR)m68k_bptr_out(ctx, _ret);
+    return (IPTR)m68k_lock_out(ctx, _ret);
 }
 
 /* -144: Exit(returnCode=d1) */
@@ -1013,7 +1013,7 @@ static IPTR thunk_dos_ParentDir(struct M68KEmuContext *ctx, void *cpu)
 {
     BPTR arg_lock = m68k_bptr_in(ctx, THUNK_D(1));
     BPTR _ret = ParentDir(arg_lock);
-    return (IPTR)m68k_bptr_out(ctx, _ret);
+    return (IPTR)m68k_lock_out(ctx, _ret);
 }
 
 /* -216: IsInteractive(file=d1) */
@@ -1157,7 +1157,7 @@ static IPTR thunk_dos_DupLockFromFH(struct M68KEmuContext *ctx, void *cpu)
 {
     BPTR arg_lock = m68k_bptr_in(ctx, THUNK_D(1));
     BPTR _ret = DupLockFromFH(arg_lock);
-    return (IPTR)m68k_bptr_out(ctx, _ret);
+    return (IPTR)m68k_lock_out(ctx, _ret);
 }
 
 /* -378: OpenFromLock(lock=d1) */
@@ -1165,6 +1165,8 @@ static IPTR thunk_dos_OpenFromLock(struct M68KEmuContext *ctx, void *cpu)
 {
     BPTR arg_lock = m68k_bptr_in(ctx, THUNK_D(1));
     BPTR _ret = OpenFromLock(arg_lock);
+    if (_ret)
+        m68k_bptr_drop_native(ctx, arg_lock);
     return (IPTR)m68k_bptr_out(ctx, _ret);
 }
 
@@ -1173,7 +1175,7 @@ static IPTR thunk_dos_ParentOfFH(struct M68KEmuContext *ctx, void *cpu)
 {
     BPTR arg_fh = m68k_bptr_in(ctx, THUNK_D(1));
     BPTR _ret = ParentOfFH(arg_fh);
-    return (IPTR)m68k_bptr_out(ctx, _ret);
+    return (IPTR)m68k_lock_out(ctx, _ret);
 }
 
 /* -390: ExamineFH(fh=d1, fib=d2) */
@@ -1422,7 +1424,7 @@ static IPTR thunk_dos_SetProgramDir(struct M68KEmuContext *ctx, void *cpu)
 {
     BPTR arg_lock = m68k_bptr_in(ctx, THUNK_D(1));
     BPTR _ret = SetProgramDir(arg_lock);
-    return (IPTR)m68k_bptr_out(ctx, _ret);
+    return (IPTR)m68k_lock_out(ctx, _ret);
 }
 
 /* -600: GetProgramDir() */
@@ -1437,7 +1439,10 @@ static IPTR thunk_dos_AssignLock(struct M68KEmuContext *ctx, void *cpu)
 {
     CONST_STRPTR arg_name = (CONST_STRPTR)m68k_to_host(ctx, THUNK_D(1));
     BPTR arg_lock = m68k_bptr_in(ctx, THUNK_D(2));
-    return (IPTR)AssignLock(arg_name, arg_lock);
+    BOOL _ok = AssignLock(arg_name, arg_lock);
+    if (_ok && arg_lock)
+        m68k_bptr_drop_native(ctx, arg_lock);
+    return (IPTR)_ok;
 }
 
 /* -618: AssignLate(name=d1, path=d2) */
@@ -1461,7 +1466,10 @@ static IPTR thunk_dos_AssignAdd(struct M68KEmuContext *ctx, void *cpu)
 {
     CONST_STRPTR arg_name = (CONST_STRPTR)m68k_to_host(ctx, THUNK_D(1));
     BPTR arg_lock = m68k_bptr_in(ctx, THUNK_D(2));
-    return (IPTR)AssignAdd(arg_name, arg_lock);
+    BOOL _ok = AssignAdd(arg_name, arg_lock);
+    if (_ok && arg_lock)
+        m68k_bptr_drop_native(ctx, arg_lock);
+    return (IPTR)_ok;
 }
 
 /* -636: RemAssignList(name=d1, lock=d2) */
@@ -1849,7 +1857,10 @@ static IPTR thunk_dos_AssignAddToList(struct M68KEmuContext *ctx, void *cpu)
     APTR arg_name = THUNK_DPTR(1);
     BPTR arg_lock = m68k_bptr_in(ctx, THUNK_D(2));
     ULONG arg_position = THUNK_D(3);
-    return (IPTR)AssignAddToList(arg_name, arg_lock, arg_position);
+    BOOL _ok = AssignAddToList(arg_name, arg_lock, arg_position);
+    if (_ok && arg_lock)
+        m68k_bptr_drop_native(ctx, arg_lock);
+    return (IPTR)_ok;
 }
 
 /* ── exec.library (79 thunks) ── */

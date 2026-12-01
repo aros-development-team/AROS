@@ -1051,6 +1051,8 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
     struct Process *p;
     char *name = NULL;
     ULONG copy = 0;     /* the entry of a seglist copied here for this process */
+    BPTR dir_b = BNULL, home_b = BNULL;   /* the first NP_CurrentDir/NP_HomeDir values (DOS goes by the first), the process's if it starts */
+    BOOL dir_given = FALSE, home_given = FALSE;
     BOOL freeseg_given = FALSE;
     int n = 0;
 
@@ -1092,6 +1094,11 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
         case NP_CurrentDir:
         case NP_HomeDir:
             t[n].ti_Tag = tag; t[n++].ti_Data = (IPTR)m68k_bptr_in(ctx, data);
+            if (tag == NP_CurrentDir ? !dir_given : !home_given)
+            {
+                if (tag == NP_CurrentDir) { dir_b = (BPTR)t[n - 1].ti_Data; dir_given = TRUE; }
+                else { home_b = (BPTR)t[n - 1].ti_Data; home_given = TRUE; }
+            }
             break;
         case NP_FreeSeglist:
             /* passed on as before, every one; a copy made below follows
@@ -1146,6 +1153,8 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
             p = CreateNewProc(t);
             if (p)
             {
+                m68k_bptr_drop_native(ctx, dir_b);   /* the new process owns these locks now */
+                m68k_bptr_drop_native(ctx, home_b);
                 ctx->native_procs[k] = p;
                 /* while nothing else runs: it does not wait for the lock */
                 m68k_process_forget(ctx, &p->pr_Task);
@@ -1193,6 +1202,11 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
     m68k_context_hold(ctx);
     p = CreateNewProc(t);
     FreeVec(name);
+    if (p)   /* the new process owns these locks now, even if it is cancelled below (its native exit frees them) */
+    {
+        m68k_bptr_drop_native(ctx, dir_b);
+        m68k_bptr_drop_native(ctx, home_b);
+    }
     if (!p)
     {
         ctx->num_children--;

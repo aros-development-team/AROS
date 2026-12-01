@@ -53,7 +53,76 @@ ULONG m68k_bptr_out(struct M68KEmuContext *ctx, BPTR b)
         free_slot = ctx->num_handles++;
     }
     ctx->handles[free_slot] = b;
+    ctx->handle_lock[free_slot] = 0;   /* a new handle is not marked as a lock until a lock call says so */
     return M68KEMU_HANDLE_BASE + free_slot * 4;
+}
+
+/* Native DOS freed a value itself (FreeDeviceProc with DVPF_UNLOCK,
+   MatchEnd, a process that took its lock): the slot that holds it goes, so
+   the value is neither passed on later nor taken for a lock if native
+   memory hands the same address out again */
+void m68k_bptr_drop_native(struct M68KEmuContext *ctx, BPTR b)
+{
+    ULONG i;
+
+    if (b == BNULL || !ctx->handles)
+        return;
+    for (i = 0; i < ctx->num_handles; i++)
+        if (ctx->handles[i] == b)
+        {
+            ctx->handles[i] = BNULL;
+            ctx->handle_lock[i] = 0;
+            return;
+        }
+}
+
+/* A lock a DOS call hands to the program: its handle is marked as owned */
+ULONG m68k_lock_out(struct M68KEmuContext *ctx, BPTR b)
+{
+    ULONG v = m68k_bptr_out(ctx, b);
+
+    if (v)
+        ctx->handle_lock[(v - M68KEMU_HANDLE_BASE) / 4] = 1;
+    return v;
+}
+
+/* The native lock behind a value the program gives back to free it:
+   NULL stays NULL; otherwise only a live handle a lock call handed out.
+   *ok is FALSE for anything else (a released or empty handle, a handle
+   that holds another kind of value, an address in the program's memory,
+   an unaligned value); such a value is not passed to native code and its
+   slot is left as it is. */
+BPTR m68k_lock_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok)
+{
+    ULONG i;
+
+    *ok = TRUE;
+    if (v == 0)
+        return BNULL;
+    if (v >= M68KEMU_HANDLE_BASE && v < M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4 && !((v - M68KEMU_HANDLE_BASE) & 3))
+    {
+        i = (v - M68KEMU_HANDLE_BASE) / 4;
+        if (ctx->handles && i < ctx->num_handles && ctx->handles[i] != BNULL && ctx->handle_lock[i])
+            return ctx->handles[i];
+    }
+    *ok = FALSE;
+    return BNULL;
+}
+
+/* One line per context for a refused lock value: the value as the program
+   gave it, the caller and why; no native address */
+void m68k_lock_refused(struct M68KEmuContext *ctx, ULONG v, const char *what)
+{
+    ULONG i = (v - M68KEMU_HANDLE_BASE) / 4;
+    BOOL handle = v >= M68KEMU_HANDLE_BASE && v < M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4 && !((v - M68KEMU_HANDLE_BASE) & 3);
+
+    if (ctx->lock_refused_said)
+        return;
+    ctx->lock_refused_said = TRUE;
+    m68k_log(ctx, "%s(%08lx) from %08lx: %s; not passed to native code", what, (unsigned long)v,
+             (unsigned long)ctx->pc_ring[(ctx->pc_ring_pos - 2) & 511],
+             !handle ? "not a lock handle" : (!ctx->handles || i >= ctx->num_handles || ctx->handles[i] == BNULL) ? "a released or unused handle"
+             : "a handle that holds no lock");
 }
 
 BPTR m68k_bptr_in(struct M68KEmuContext *ctx, ULONG v)
@@ -87,11 +156,14 @@ ULONG m68k_native_out(struct M68KEmuContext *ctx, APTR p)
 
 void m68k_bptr_drop(struct M68KEmuContext *ctx, ULONG v)
 {
-    if (v >= M68KEMU_HANDLE_BASE && v < M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4)
+    if (v >= M68KEMU_HANDLE_BASE && v < M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4 && !((v - M68KEMU_HANDLE_BASE) & 3))   /* aligned handles only */
     {
         ULONG i = (v - M68KEMU_HANDLE_BASE) / 4;
         if (ctx->handles && i < ctx->num_handles)
+        {
             ctx->handles[i] = BNULL;
+            ctx->handle_lock[i] = 0;
+        }
     }
 }
 
