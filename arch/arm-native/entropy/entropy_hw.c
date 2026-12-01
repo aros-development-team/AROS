@@ -160,5 +160,6 @@ void Entropy_HW_Init(struct EntropyBase *EntropyBase)
 
     Entropy_Wipe(probe, sizeof(probe));
     EntropyBase->eb_HWGather = bcm_rng_gather;
+    EntropyBase->eb_HWBits = 1;         /* raw, and not tested for health */
     EntropyBase->eb_Flags |= EIF_HARDWARE;
 }

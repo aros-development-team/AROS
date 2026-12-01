@@ -203,6 +203,11 @@ void Entropy_HW_Init(struct EntropyBase *EntropyBase)
        resource is told only that some hardware source is active. */
     EntropyBase->eb_HWData   = (APTR)caps;
     EntropyBase->eb_HWGather = x86_hw_gather;
+
+    /* One bit of the eight for either, so that a seed takes 256 bytes: RDRAND
+       is a generator of 128 bits' strength, reseeded now and then, and may
+       stand in for RDSEED when that stalls. */
+    EntropyBase->eb_HWBits   = 1;
     EntropyBase->eb_Flags   |= EIF_HARDWARE;
 
     D(bug("[entropy] hardware source active (flags 0x%08lx)\n",

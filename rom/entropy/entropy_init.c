@@ -13,6 +13,22 @@
 
 #include LC_LIBDEFS_FILE
 
+BOOL Entropy_CreditHardware(struct EntropyBase *EntropyBase)
+{
+    UBYTE hw[64];
+    ULONG n;
+
+    if (EntropyBase->eb_HWGather == NULL)
+        return FALSE;
+
+    n = EntropyBase->eb_HWGather(EntropyBase, hw, sizeof(hw));
+    if (n)
+        Entropy_Credit(EntropyBase, hw, n, n * EntropyBase->eb_HWBits);
+    Entropy_Wipe(hw, sizeof(hw));
+
+    return n != 0;
+}
+
 static int Entropy_Init(struct EntropyBase *EntropyBase)
 {
     UBYTE seed[128];
@@ -25,6 +41,9 @@ static int Entropy_Init(struct EntropyBase *EntropyBase)
     EntropyBase->eb_Bits     = 0;
     EntropyBase->eb_HWGather = NULL;
     EntropyBase->eb_HWData   = NULL;
+    EntropyBase->eb_HWBits   = 0;
+    EntropyBase->eb_Seeded   = FALSE;
+    Entropy_Wipe(EntropyBase->eb_Pool, sizeof(EntropyBase->eb_Pool));
     EntropyBase->eb_Flags    = EIF_SOFTWARE;
 
     /*
@@ -40,24 +59,14 @@ static int Entropy_Init(struct EntropyBase *EntropyBase)
 
     /*
      * Let the architecture back-end detect and install a hardware source
-     * (e.g. x86 RDRAND/RDSEED).  If present, fold a generous hardware sample
-     * into the state right away so the very first GetEntropy() is already
-     * strongly seeded.
+     * (e.g. x86 RDRAND/RDSEED).  If present, seed from it right away, so that
+     * the very first GetEntropy() already is.
      */
     Entropy_HW_Init(EntropyBase);
 
-    if (EntropyBase->eb_HWGather)
-    {
-        UBYTE hw[64];
-        ULONG hn = EntropyBase->eb_HWGather(EntropyBase, hw, sizeof(hw));
-
-        if (hn)
-        {
-            Entropy_CRNG_Reseed(EntropyBase, hw, hn);
-            EntropyBase->eb_Bits = ENTROPY_BITS_MAX;    /* fully seeded */
-        }
-        Entropy_Wipe(hw, sizeof(hw));
-    }
+    for (n = 0; n < ENTROPY_SEED_TRIES && !EntropyBase->eb_Seeded; n++)
+        if (!Entropy_CreditHardware(EntropyBase))
+            break;
 
     Entropy_Wipe(seed, sizeof(seed));
 

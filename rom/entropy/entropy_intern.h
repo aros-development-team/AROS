@@ -17,8 +17,11 @@
 #define ENTROPY_KEYSZ   32      /* 256-bit key                              */
 #define ENTROPY_NONCESZ 12      /* 96-bit nonce                             */
 
-/* Upper bound we track for the (purely informational) entropy estimate. */
-#define ENTROPY_BITS_MAX 4096
+/* Credited bits that make a seed: as many as the key has. */
+#define ENTROPY_SEED_BITS 256
+
+/* How often the back-end is asked for its first seed, at initialisation. */
+#define ENTROPY_SEED_TRIES 16
 
 struct EntropyBase;
 
@@ -45,20 +48,35 @@ struct EntropyBase
     ULONG                   eb_Counter;     /* ChaCha block counter         */
 
     ULONG                   eb_Sequence;    /* monotonic per-request tick   */
-    ULONG                   eb_Bits;        /* informational entropy tally  */
+
+    /* What the system's own sources bring, kept apart until it makes a seed. */
+    UBYTE                   eb_Pool[ENTROPY_KEYSZ];
+    ULONG                   eb_Bits;        /* credited to eb_Pool          */
+    BOOL                    eb_Seeded;      /* the key has had such a seed  */
 
     /* Hardware back-end, installed by Entropy_HW_Init() (NULL = software). */
     entropy_hwfn            eb_HWGather;
     APTR                    eb_HWData;      /* private to the back-end      */
+    ULONG                   eb_HWBits;      /* credited per byte it brings  */
     ULONG                   eb_Flags;       /* EIF_* source flags           */
 };
 
 /* --- CSPRNG core (entropy_chacha.c) ------------------------------------- */
 
-/* Take len bytes of seed material into the CSPRNG key, one key's size at a
-   time, each diffused before the next. */
+/* Take len bytes of any origin into the CSPRNG key. They earn no credit. */
 void Entropy_CRNG_Reseed(struct EntropyBase *EntropyBase,
                          const UBYTE *seed, ULONG len);
+
+/* Take len bytes of one of the system's own sources, estimated to bring bits
+   of entropy, into the pool. When the pool has a seed's worth it goes into the
+   key all at once: in small doses, with output in between, each could be
+   guessed on its own. */
+void Entropy_Credit(struct EntropyBase *EntropyBase,
+                    const UBYTE *data, ULONG len, ULONG bits);
+
+/* Ask the back-end once, if there is one, and credit what it brings.
+   FALSE if it brought nothing. */
+BOOL Entropy_CreditHardware(struct EntropyBase *EntropyBase);
 
 /* Produce len bytes of CSPRNG output into out, advancing (and erasing) the
    key as it goes so past output cannot be recomputed from the new state. */
@@ -77,8 +95,8 @@ ULONG Entropy_GatherSoftware(struct EntropyBase *EntropyBase,
 
 /* Called once at resource init.  The generic implementation installs no
    hardware source; an architecture override detects CPU/board entropy
-   hardware (e.g. x86 RDRAND/RDSEED) and, if present, sets eb_HWGather plus
-   the matching EIF_* bits in eb_Flags. */
+   hardware (e.g. x86 RDRAND/RDSEED) and, if present, sets eb_HWGather, its
+   estimate eb_HWBits and the matching EIF_* bits in eb_Flags. */
 void Entropy_HW_Init(struct EntropyBase *EntropyBase);
 
 /* --- small shared helper ------------------------------------------------ */

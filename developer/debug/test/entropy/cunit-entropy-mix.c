@@ -1,7 +1,7 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    CUnit tests for entropy.resource's mixing: its own source,
+    CUnit tests for entropy.resource's mixing and crediting: its own source,
     built into the test and run on a state of the test's own.
 */
 
@@ -20,7 +20,7 @@ static void fresh(struct EntropyBase *e)
 
     memset(e, 0, sizeof(*e));
     for (i = 0; i < ENTROPY_KEYSZ; i++)
-        e->eb_Key[i] = (UBYTE)i;
+        e->eb_Key[i] = e->eb_Pool[i] = (UBYTE)i;
 }
 
 /* RFC 8439 2.3.2: the block function's test vector. */
@@ -70,6 +70,56 @@ static void testORDER(void)
     CU_ASSERT(memcmp(a.eb_Key, b.eb_Key, ENTROPY_KEYSZ) != 0);
 }
 
+/* Nothing of the pool reaches the key before there is a seed's worth; then all. */
+static void testBATCH(void)
+{
+    UBYTE key[ENTROPY_KEYSZ], x[16];
+
+    memset(x, 0x11, sizeof(x));
+    fresh(&a);
+    memcpy(key, a.eb_Key, sizeof(key));
+    Entropy_Credit(&a, x, sizeof(x), ENTROPY_SEED_BITS - 1);
+    CU_ASSERT(memcmp(key, a.eb_Key, sizeof(key)) == 0);
+    CU_ASSERT(!a.eb_Seeded);
+    Entropy_Credit(&a, x, sizeof(x), 0);
+    CU_ASSERT(!a.eb_Seeded);
+    Entropy_Credit(&a, x, sizeof(x), 1);
+    CU_ASSERT(a.eb_Seeded);
+    CU_ASSERT(a.eb_Bits == 0);
+    CU_ASSERT(memcmp(key, a.eb_Key, sizeof(key)) != 0);
+
+    /* Seeded it stays, and the next seed is gathered from the beginning. */
+    memcpy(key, a.eb_Key, sizeof(key));
+    Entropy_Credit(&a, x, sizeof(x), 8);
+    CU_ASSERT(a.eb_Seeded && a.eb_Bits == 8);
+    CU_ASSERT(memcmp(key, a.eb_Key, sizeof(key)) == 0);
+}
+
+/* An estimate beyond a seed does not wrap. */
+static void testLIMIT(void)
+{
+    UBYTE x[16];
+
+    memset(x, 0x11, sizeof(x));
+    fresh(&a);
+    Entropy_Credit(&a, x, sizeof(x), 100);
+    Entropy_Credit(&a, x, sizeof(x), ~(ULONG)0);
+    CU_ASSERT(a.eb_Seeded && a.eb_Bits == 0);
+}
+
+/* What earns no credit does not seed. */
+static void testNOCREDIT(void)
+{
+    UBYTE x[128];
+    int i;
+
+    memset(x, 0x11, sizeof(x));
+    fresh(&a);
+    for (i = 0; i < 100; i++)
+        Entropy_CRNG_Reseed(&a, x, sizeof(x));
+    CU_ASSERT(!a.eb_Seeded && a.eb_Bits == 0);
+}
+
 int main(void)
 {
     CU_pSuite p;
@@ -80,7 +130,10 @@ int main(void)
     if (p == NULL ||
         !CU_add_test(p, "the block function's vector", testVECTOR) ||
         !CU_add_test(p, "a repeated sample does not cancel", testCANCEL) ||
-        !CU_add_test(p, "order counts", testORDER))
+        !CU_add_test(p, "order counts", testORDER) ||
+        !CU_add_test(p, "a seed goes in at once", testBATCH) ||
+        !CU_add_test(p, "credit does not wrap", testLIMIT) ||
+        !CU_add_test(p, "no credit, no seed", testNOCREDIT))
     {
         CU_cleanup_registry();
         return CU_get_error();

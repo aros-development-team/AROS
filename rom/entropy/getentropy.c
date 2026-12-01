@@ -79,18 +79,7 @@
     Entropy_CRNG_Reseed(EntropyBase, seed, n);
 
     /* ...and from the hardware source, when one is installed. */
-    if (EntropyBase->eb_HWGather)
-    {
-        UBYTE hw[64];
-        ULONG hn = EntropyBase->eb_HWGather(EntropyBase, hw, sizeof(hw));
-
-        if (hn)
-        {
-            Entropy_CRNG_Reseed(EntropyBase, hw, hn);
-            EntropyBase->eb_Bits = ENTROPY_BITS_MAX;
-        }
-        Entropy_Wipe(hw, sizeof(hw));
-    }
+    Entropy_CreditHardware(EntropyBase);
 
     Entropy_CRNG_Generate(EntropyBase, (UBYTE *)buffer, length);
 

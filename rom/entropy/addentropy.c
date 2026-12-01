@@ -39,9 +39,9 @@
         data   - pointer to the entropy samples to mix in.
         length - number of bytes at data.
         bits   - the caller's (conservative) estimate of how many bits of
-                 true entropy the samples contain.  Used only to update the
-                 informational counter reported by GetEntropyInfo(); it does
-                 not affect how the data is mixed.
+                 true entropy the samples contain.  Not used: the data is
+                 always mixed in, but a caller's estimate earns it no credit
+                 towards the resource being seeded.
 
     RESULT
         None.
@@ -70,15 +70,6 @@
     ObtainSemaphore(&EntropyBase->eb_Lock);
 
     Entropy_CRNG_Reseed(EntropyBase, (const UBYTE *)data, length);
-
-    /* Saturating add of the (informational) entropy estimate. */
-    if (bits)
-    {
-        if (EntropyBase->eb_Bits >= ENTROPY_BITS_MAX - bits)
-            EntropyBase->eb_Bits = ENTROPY_BITS_MAX;
-        else
-            EntropyBase->eb_Bits += bits;
-    }
 
     ReleaseSemaphore(&EntropyBase->eb_Lock);
 

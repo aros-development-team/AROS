@@ -159,3 +159,21 @@ void Entropy_CRNG_Reseed(struct EntropyBase *EntropyBase,
 {
     chacha20_absorb(EntropyBase, EntropyBase->eb_Key, seed, len);
 }
+
+void Entropy_Credit(struct EntropyBase *EntropyBase,
+                    const UBYTE *data, ULONG len, ULONG bits)
+{
+    chacha20_absorb(EntropyBase, EntropyBase->eb_Pool, data, len);
+
+    if (bits > ENTROPY_SEED_BITS - EntropyBase->eb_Bits)
+        bits = ENTROPY_SEED_BITS - EntropyBase->eb_Bits;
+    EntropyBase->eb_Bits += bits;
+
+    if (EntropyBase->eb_Bits >= ENTROPY_SEED_BITS)
+    {
+        Entropy_CRNG_Reseed(EntropyBase, EntropyBase->eb_Pool, ENTROPY_KEYSZ);
+        Entropy_Wipe(EntropyBase->eb_Pool, ENTROPY_KEYSZ);
+        EntropyBase->eb_Bits = 0;
+        EntropyBase->eb_Seeded = TRUE;
+    }
+}
