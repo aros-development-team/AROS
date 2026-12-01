@@ -220,24 +220,34 @@ void testTZSET(void)
    from entropy.resource, returning 0 on success or -1/errno on error. */
 void testGETENTROPY(void)
 {
-    unsigned char a[64], b[64];
+    unsigned char a[64];
     unsigned char buf[40];
-    int i, changed = 0;
+    int i;
 
-    /* A normal request succeeds and fills the buffer. */
+    /* A normal request succeeds and fills the buffer - or, where the system
+       has not enough entropy (yet), fails and writes nothing. */
     memset(buf, 0x5A, sizeof(buf));
-    CU_ASSERT_EQUAL(getentropy(buf, 32), 0);
-    for (i = 0; i < 32; i++)
-        if (buf[i] != 0x5A)
-            changed = 1;
-    CU_ASSERT_TRUE(changed);
+    errno = 0;
+    if (getentropy(buf, 32) == 0) {
+        unsigned char b[64];
+        int changed = 0;
+
+        for (i = 0; i < 32; i++)
+            if (buf[i] != 0x5A)
+                changed = 1;
+        CU_ASSERT_TRUE(changed);
+
+        /* Two requests must differ. */
+        CU_ASSERT_EQUAL(getentropy(a, sizeof(a)), 0);
+        CU_ASSERT_EQUAL(getentropy(b, sizeof(b)), 0);
+        CU_ASSERT_TRUE(memcmp(a, b, sizeof(a)) != 0);
+    } else {
+        CU_ASSERT_TRUE(errno == EAGAIN || errno == ENOSYS);
+        for (i = 0; i < 32; i++)
+            CU_ASSERT_EQUAL(buf[i], 0x5A);
+    }
     for (i = 32; i < (int)sizeof(buf); i++)      /* tail untouched */
         CU_ASSERT_EQUAL(buf[i], 0x5A);
-
-    /* Two requests must differ. */
-    CU_ASSERT_EQUAL(getentropy(a, sizeof(a)), 0);
-    CU_ASSERT_EQUAL(getentropy(b, sizeof(b)), 0);
-    CU_ASSERT_TRUE(memcmp(a, b, sizeof(a)) != 0);
 
     /* length > 256 is rejected with EINVAL. */
     errno = 0;

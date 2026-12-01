@@ -9,6 +9,7 @@
 
 #include <proto/exec.h>
 #include <proto/entropy.h>
+#include <resources/entropy.h>
 
 #include "__posixc_intbase.h"
 #include "__optionallibs.h"
@@ -34,9 +35,8 @@
         Fill a buffer with high-quality random bytes suitable for seeding a
         pseudo-random generator or for cryptographic keys.
 
-        The bytes are obtained from entropy.resource.  The call does not block
-        and always draws from the best source the running system provides
-        (software collection plus, where available, CPU hardware entropy).
+        The bytes are obtained from entropy.resource.  The call does not block,
+        and gives none that could be guessed.
 
     INPUTS
         buffer - where to store the random bytes.
@@ -47,7 +47,9 @@
 
         EINVAL - length is greater than 256.
         EFAULT - buffer is NULL.
-        EIO    - no entropy source is available, or it failed to deliver.
+        EAGAIN - the system has not gathered enough entropy yet.
+        ENOSYS - the system has no source of entropy.
+        EIO    - internal error.
 
     NOTES
         Unlike rand()/random(), getentropy() is not seeded by the caller and
@@ -86,15 +88,31 @@
 
     if (!__entropy_available(PosixCIntBase))
     {
-        errno = EIO;
+        errno = ENOSYS;
         return -1;
     }
 
-    if (GetEntropy(buffer, (ULONG)length) != (LONG)length)
+    /* An older resource cannot say whether its bytes may be guessed. */
+    if (EntropyBase->lib_Version < ENTROPY_SEEDED_VERSION)
     {
-        errno = EIO;
+        errno = ENOSYS;
         return -1;
     }
 
-    return 0;
+    switch (GetSeededEntropy(buffer, (ULONG)length))
+    {
+    case ENTROPYERR_OK:
+        return 0;
+    case ENTROPYERR_NOTSEEDED:
+        errno = EAGAIN;
+        break;
+    case ENTROPYERR_NOSOURCE:
+        errno = ENOSYS;
+        break;
+    default:
+        errno = EIO;
+        break;
+    }
+
+    return -1;
 } /* getentropy */
