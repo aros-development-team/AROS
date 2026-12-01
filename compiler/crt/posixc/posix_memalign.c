@@ -54,6 +54,13 @@
 {
     int ret = 0, old_errno;
 
+    /* POSIX asks for a power of two that is a multiple of sizeof(void *).
+       aligned_alloc() takes smaller powers of two as C11 allows, so the
+       stricter rule is checked here. */
+    if (alignment == 0 || (alignment % sizeof(void *)) != 0
+        || (alignment & (alignment - 1)) != 0)
+        return EINVAL;
+
     old_errno = errno;
 
     *memptr = aligned_alloc(alignment, size);
