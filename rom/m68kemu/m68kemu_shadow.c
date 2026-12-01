@@ -7,6 +7,7 @@
 #include <aros/debug.h>
 #include <exec/types.h>
 #include <exec/ports.h>
+#include <exec/io.h>
 #include <exec/execbase.h>
 #include <dos/dosextens.h>
 #include <proto/exec.h>
@@ -468,6 +469,37 @@ static void m68k_textfont_extras(struct M68KEmuContext *ctx, ULONG mf, struct Te
     m68k_write32(ctx, mf + 48, tf->tf_CharKern ? blk + kern : 0);
 }
 
+/* IORequest->io_Message.mn_ReplyPort: SHADOW_FIELD maps the 8-byte native
+   pointer as SF_PTR with shadow_type 0, so sync_fields() writes 0. Retain an
+   existing 68k MsgPort shadow (MsgPort layout or port twin / UserPort type 4)
+   or a containment-space 68k MsgPort so OpenDevice reuses it instead of
+   allocating an extra native MsgPort and task signal bit. */
+static void m68k_iorequest_extras(struct M68KEmuContext *ctx, ULONG mio, struct IORequest *io)
+{
+    struct MsgPort *rp = io ? io->io_Message.mn_ReplyPort : NULL;
+    const struct M68KStructLayout *pl;
+    ULONG mport = 0;
+
+    if (!rp)
+        return;
+    pl = shadow_find_layout("MsgPort");
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].native_ptr == rp &&
+            (ctx->shadow_map[i].type == 4 || (pl && ctx->shadow_map[i].type == pl->shadow_type)))
+        {
+            mport = ctx->shadow_map[i].m68k_addr;
+            break;
+        }
+    if (!mport && ctx->mem)
+    {
+        IPTR base = (IPTR)ctx->mem, ptr = (IPTR)rp;
+        if (ptr > base && (ptr - base) < (IPTR)ctx->mem_size)
+            mport = (ULONG)(ptr - base);
+    }
+    if (mport)
+        m68k_write32(ctx, mio + 14, mport);
+}
+
 /* One shadow per native structure: a program that asks again (every
    LockPubScreen) gets the same one, brought up to date. */
 ULONG shadow_create(struct M68KEmuContext *ctx,
@@ -510,6 +542,8 @@ ULONG shadow_create(struct M68KEmuContext *ctx,
         m68k_drawinfo_extras(ctx, m, (struct DrawInfo *)native);
     else if (!strcmp(layout->name, "TextFont"))
         m68k_textfont_extras(ctx, m, (struct TextFont *)native);
+    else if (!strcmp(layout->name, "IORequest"))
+        m68k_iorequest_extras(ctx, m, (struct IORequest *)native);
     return m;
 }
 

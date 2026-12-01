@@ -84,6 +84,19 @@ struct MsgPort {
 struct Task {
     ULONG tc_SigAlloc;
 };
+struct Message {
+    struct Node mn_Node;
+    struct MsgPort *mn_ReplyPort;
+    UWORD mn_Length;
+};
+struct IORequest {
+    struct Message io_Message;
+    void *io_Device;
+    void *io_Unit;
+    UWORD io_Command;
+    UBYTE io_Flags;
+    BYTE  io_Error;
+};
 struct Screen   { int dummy; };
 struct DrawInfo { int dummy; };
 struct TextFont { int dummy; };
@@ -171,6 +184,16 @@ static inline void m68k_write32(struct M68KEmuContext *ctx, ULONG addr, ULONG va
         ctx->mem[addr + 2] = static_cast<UBYTE>((val >> 8) & 0xFF);
         ctx->mem[addr + 3] = static_cast<UBYTE>(val & 0xFF);
     }
+}
+
+static inline UWORD m68k_read16(struct M68KEmuContext *ctx, ULONG addr)
+{
+    return addr + 2 <= ctx->mem_size ? static_cast<UWORD>((ctx->mem[addr] << 8) | ctx->mem[addr + 1]) : 0;
+}
+
+static inline ULONG m68k_read32(struct M68KEmuContext *ctx, ULONG addr)
+{
+    return addr + 4 <= ctx->mem_size ? (static_cast<ULONG>(m68k_read16(ctx, addr)) << 16) | m68k_read16(ctx, addr + 2) : 0;
 }
 
 /* Recording 68k heap stub with strict address/size tracking */
@@ -852,6 +875,43 @@ int main(void)
         CHECK(ctx.pubports[5] == keep && ctx.pubports[7] == 0x00012340);
         CHECK(g_m68k_double_free_calls == 0 && g_m68k_bad_free_calls == 0);
         g_public_ports.clear();
+    }
+
+    /* IORequest reply port: a native IORequest's mn_ReplyPort is a native
+       pointer the layout cannot translate. Its shadow keeps the program's own
+       MsgPort for it (a CreateMsgPort() shadow, or a port in the program's
+       memory) so a later OpenDevice() with that request reuses the port; a
+       native port with no m68k side, and no port, leave 0. */
+    {
+        reset_env(&ctx, mem);
+        const struct M68KStructLayout *il = shadow_find_layout("IORequest");
+        CHECK(il != nullptr);
+        ULONG pa = call_CreateMsgPort(&ctx);
+        struct MsgPort *na = static_cast<struct MsgPort *>(shadow_lookup(&ctx, pa));
+        CHECK(pa != 0 && na != nullptr);
+        struct IORequest io = {};
+        io.io_Message.mn_ReplyPort = na;
+        io.io_Command = 9;
+        ULONG mio = il ? shadow_create(&ctx, il, &io) : 0;
+        CHECK(mio != 0 && m68k_read32(&ctx, mio + 14) == pa);
+        CHECK(mio != 0 && m68k_read16(&ctx, mio + 28) == 9);
+
+        struct MsgPort *inside = reinterpret_cast<struct MsgPort *>(ctx.mem + 0x1800);
+        struct IORequest io2 = {};
+        io2.io_Message.mn_ReplyPort = inside;
+        ULONG mio2 = il ? shadow_create(&ctx, il, &io2) : 0;
+        CHECK(mio2 != 0 && m68k_read32(&ctx, mio2 + 14) == 0x1800);
+
+        struct MsgPort stranger = {};
+        struct IORequest io3 = {};
+        io3.io_Message.mn_ReplyPort = &stranger;
+        ULONG mio3 = il ? shadow_create(&ctx, il, &io3) : 0;
+        CHECK(mio3 != 0 && m68k_read32(&ctx, mio3 + 14) == 0);
+
+        struct IORequest io4 = {};
+        ULONG mio4 = il ? shadow_create(&ctx, il, &io4) : 0;
+        CHECK(mio4 != 0 && m68k_read32(&ctx, mio4 + 14) == 0);
+        call_DeleteMsgPort(&ctx, pa);
     }
 
     cleanup_ports();

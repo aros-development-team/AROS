@@ -130,6 +130,20 @@ def run(args, output):
         'MsgPort layout row',
         'm68kemu_shadow_layouts.h',
     )
+    fields_ioreq = extract_regex(
+        layouts_src,
+        r'(?ms)^static const struct M68KFieldMap shadow_fields_IORequest\[\] = \{.*?\};',
+        'shadow_fields_IORequest',
+        'm68kemu_shadow_layouts.h',
+    )
+    row_ioreq = extract_regex(
+        layouts_src,
+        r'(?m)^\s*\{\s*"IORequest",\s*\d+,\s*\d+,\s*shadow_fields_IORequest\s*\},',
+        'IORequest layout row',
+        'm68kemu_shadow_layouts.h',
+    )
+    # IORequest reply port: the actual helper when the tree has it, else none
+    has_ioreq_extras = bool(re.search(r'^static void m68k_iorequest_extras\(', shadow_src, re.M))
     m_task_row = re.search(
         r'(?m)^\s*\{\s*"Task",\s*(\d+),\s*(\d+),\s*shadow_fields_Task\s*\},',
         layouts_src,
@@ -145,13 +159,16 @@ def run(args, output):
         f'#define M68K_SCR_LAYERINFO {m_scr_li.group(1)}\n' if m_scr_li else '',
         f'#define THUNKGEN_HAS_CREATEMSGPORT_OWN {1 if gen_has_create else 0}\n',
         f'#define THUNKGEN_HAS_DELETEMSGPORT_DESTROY {1 if gen_has_destroy else 0}\n',
+        f'#define HAVE_IOREQUEST_EXTRAS {1 if has_ioreq_extras else 0}\n',
     ]
 
     extracted = [
         shadow_field_macros,
         fields_msgport,
+        fields_ioreq,
         'static const struct M68KStructLayout shadow_gen_layouts[] = {\n',
         row_msgport,
+        row_ioreq,
         f'    {{ "Task", {task_size}, {task_type}, NULL }},\n',
         '    { NULL, 0, 0, NULL }\n};\n',
         extract_function(thunks_src, 'shadow_register', 'm68kemu_thunks.c'),
@@ -159,6 +176,7 @@ def run(args, output):
         extract_function(thunks_src, 'shadow_remove', 'm68kemu_thunks.c'),
         extract_function(shadow_src, 'sync_fields', 'm68kemu_shadow.c'),
         extract_function(shadow_src, 'shadow_find_layout', 'm68kemu_shadow.c'),
+        (extract_function(shadow_src, 'm68k_iorequest_extras', 'm68kemu_shadow.c') if has_ioreq_extras else ''),
         extract_function(shadow_src, 'shadow_create', 'm68kemu_shadow.c'),
         extract_function(shadow_src, 'shadow_destroy', 'm68kemu_shadow.c'),
         extract_function(shadow_src, 'msgport_is_embedded_proc_port', 'm68kemu_shadow.c'),

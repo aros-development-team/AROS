@@ -1521,6 +1521,13 @@ address single-free safety; recycled-native stale `FindPort` guest-heap balance
 and `Process->pr_MsgPort` blocks); and native rollback when `owned_ports` or
 `shadow_map` is full.
 
+The IORequest case uses the actual `m68k_iorequest_extras` with the generated
+IORequest layout: the shadow of a native IORequest names the program's own
+MsgPort for its `mn_ReplyPort` (a `CreateMsgPort()` shadow, or a port in the
+program's memory), so a later `OpenDevice()` with that request reuses it; a
+native port with no m68k side, and no port, leave 0. On master before this
+change 2 of these checks fail.
+
 `--prepare-only --build-dir /tmp/deletemsgport-shadow` checks generator parity
 and emits the production includes without compiling or running the C++ fixture.
 The fixture does not run a 68k CPU or native exec.

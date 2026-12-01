@@ -244,6 +244,8 @@ static void m68k_log(struct M68KEmuContext *, const char *, ...) {}
 static void M68KEmu_GuestObjectsFreed(struct M68KEmuContext *, ULONG, ULONG) {}
 static void m68k_screen_extras(struct M68KEmuContext *, ULONG, struct Screen *) {}
 static void m68k_drawinfo_extras(struct M68KEmuContext *, ULONG, struct DrawInfo *) {}
+struct IORequest;
+static void m68k_iorequest_extras(struct M68KEmuContext *, ULONG, struct IORequest *) {}
 
 static ULONG g_loc[4] = { 0x00000008U, 0x00080008U, 0x00100008U, 0x00180008U };
 static UBYTE g_data[64] = { 0xAA };
