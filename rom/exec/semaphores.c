@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2017, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: Semaphore internal handling
 */
@@ -18,7 +18,7 @@ BOOL CheckSemaphore(struct SignalSemaphore *sigSem, struct TraceLocation *caller
 {
     /* TODO: Introduce AlertContext for this */
 
-    if (KernelBase && KrnIsSuper())
+    if (!CheckSemaphoreContext(SysBase))
     {
         /* FindTask() is called only here, for speedup */
         struct Task *ThisTask = GET_THIS_TASK;
