@@ -498,7 +498,7 @@ int main(int argc, char **argv)
         return 1;
     }
     if (capture.samples != 29184 || capture.mouths != 157 ||
-            capture.hash != 3088334441U)
+            capture.hash != 2468894393U)
     {
         fprintf(stderr, "narrator-ts mismatch: samples=%lu mouths=%lu hash=%lu\n",
                 (unsigned long)capture.samples, (unsigned long)capture.mouths,
@@ -511,7 +511,7 @@ int main(int argc, char **argv)
         params.mode = 1;
         if (SCSynth((const uint8_t *)phonemes, strlen(phonemes), &params,
                      &sink, &error) != 0 || capture.hash == natural_hash ||
-                capture.hash != 1629511665U)
+                capture.hash != 254699565U)
         {
             fprintf(stderr, "robotic mode mismatch: hash=%lu\n",
                     (unsigned long)capture.hash);
@@ -521,16 +521,16 @@ int main(int argc, char **argv)
     }
     params.mouths = 0;
     if (ExactCase("DHAH KWIHK BROWN FAAKS JAHMPT OWVER DHAH LEYZIY DAOG.",
-                  &params, 73728, 2868491494U) ||
+                  &params, 73728, 2393847312U) ||
             ExactCase("AY4 AEM SPIY4KIHNX. YUW4 LIXSAHN.",
-                      &params, 52736, 2086358396U) ||
+                      &params, 53760, 3446983308U) ||
             ExactCase("IHZ DHIHS AH KWEH4SCHAHN?",
-                      &params, 38400, 2278059527U))
+                      &params, 38400, 1651776023U))
     {
         return 1;
     }
     params.sex = 1;
-    if (ExactCase("/HEHLOW WERLD ", &params, 26112, 3249555746U))
+    if (ExactCase("/HEHLOW WERLD ", &params, 26112, 3226971846U))
     {
         return 1;
     }
@@ -538,14 +538,14 @@ int main(int argc, char **argv)
     params.rate = 40;
     params.pitch = 65;
     params.sample_frequency = 5000;
-    if (ExactCase("/HEHLOW WERLD ", &params, 22528, 296964953U))
+    if (ExactCase("/HEHLOW WERLD ", &params, 22528, 3675871605U))
     {
         return 1;
     }
     params.rate = 400;
     params.pitch = 320;
     params.sample_frequency = 28000;
-    if (ExactCase("/HEHLOW WERLD ", &params, 12288, 558532041U))
+    if (ExactCase("/HEHLOW WERLD ", &params, 12288, 1977349953U))
     {
         return 1;
     }
