@@ -1189,9 +1189,8 @@ Properties the implementation provides:
 - **Random values from the system CSPRNG.** The ISN key (RFC 6528, also the SYN cookies'), the
   ephemeral ports, the IPv4 IDs and IPv6 fragment identifications (RFC 7739) and the interface
   identifiers of temporary addresses (RFC 8981) come from `kern_random()` (`kern/kern_random.c`).
-  It takes them from the C runtime's `arc4random_buf()`, which draws on `entropy.resource`, 256
-  bytes at a time into a pool it hands out and wipes: every `GetEntropy()` call gathers and
-  reseeds, too much for every packet.
+  It takes them from the C runtime's `arc4random_buf()`, 256 bytes at a time into a pool it hands
+  out and wipes, to avoid a call for every packet.
 - **Unpredictable ephemeral ports.** A port the stack picks for a TCP or UDP socket, IPv4 or IPv6
   (bind to port 0, or the implicit bind of `connect()`/`sendto()`), is a random one from the IANA
   dynamic range 49152-65535, else the next free one after it (RFC 6056 algorithm 1,
