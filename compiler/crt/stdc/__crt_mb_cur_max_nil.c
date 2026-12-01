@@ -13,7 +13,7 @@
 
 int __stdc_mb_cur_max(void);
 
-int __posixc_mb_cur_max(void)
+int __crt_mb_cur_max(void)
 {
     return __stdc_mb_cur_max();
 }

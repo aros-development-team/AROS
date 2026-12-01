@@ -233,7 +233,7 @@ int __posixc_set_thread_locale(locale_t loc)
 /*****i**********************************************************************
 
     NAME
-        locale_t __posixc_curlocale(
+        locale_t __crt_curlocale(
 
     SYNOPSIS
         void)
@@ -246,7 +246,7 @@ int __posixc_set_thread_locale(locale_t loc)
         global locale.
 
 ******************************************************************************/
-locale_t __posixc_curlocale(void)
+locale_t __crt_curlocale(void)
 {
     return __posixc_thread_locale();
 }
@@ -254,7 +254,7 @@ locale_t __posixc_curlocale(void)
 /*****i**********************************************************************
 
     NAME
-        int __posixc_mb_cur_max(
+        int __crt_mb_cur_max(
 
     SYNOPSIS
         void)
@@ -264,7 +264,7 @@ locale_t __posixc_curlocale(void)
         thread's locale.
 
 ******************************************************************************/
-int __posixc_mb_cur_max(void)
+int __crt_mb_cur_max(void)
 {
     return (int)__stdc_curlocale()->__lc_mb_max;
 }

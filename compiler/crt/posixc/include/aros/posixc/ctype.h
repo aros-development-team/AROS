@@ -19,24 +19,24 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-locale_t __posixc_curlocale(void);
+locale_t __crt_curlocale(void);
 extern const unsigned short int *const *const __ctype_b_ptr;
 extern const unsigned char      *const *const __ctype_toupper_ptr;
 extern const unsigned char      *const *const __ctype_tolower_ptr;
 
 static __inline__ unsigned short __posixc_ctype_class(int c)
 {
-    locale_t l = __posixc_curlocale();
+    locale_t l = __crt_curlocale();
     return l ? (unsigned short)l->__lc_tbl_clsfy[c] : (*__ctype_b_ptr)[c];
 }
 static __inline__ int __posixc_ctype_toupper(int c)
 {
-    locale_t l = __posixc_curlocale();
+    locale_t l = __crt_curlocale();
     return l ? (int)l->__lc_tbl_l2u[c] : (int)(*__ctype_toupper_ptr)[c];
 }
 static __inline__ int __posixc_ctype_tolower(int c)
 {
-    locale_t l = __posixc_curlocale();
+    locale_t l = __crt_curlocale();
     return l ? (int)l->__lc_tbl_u2l[c] : (int)(*__ctype_tolower_ptr)[c];
 }
 #ifdef __cplusplus

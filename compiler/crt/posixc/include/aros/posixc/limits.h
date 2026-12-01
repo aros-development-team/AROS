@@ -13,9 +13,9 @@
 #ifndef MB_CUR_MAX
 #include <aros/system.h>
 __BEGIN_DECLS
-int __posixc_mb_cur_max(void);
+int __crt_mb_cur_max(void);
 __END_DECLS
-#define MB_CUR_MAX      ((size_t)__posixc_mb_cur_max())
+#define MB_CUR_MAX      ((size_t)__crt_mb_cur_max())
 #endif
 #include <aros/stdc/limits.h>
 

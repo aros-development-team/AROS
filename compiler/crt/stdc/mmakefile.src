@@ -619,13 +619,13 @@ STDC_LINKLIB := \
     __flt_rounds \
     __ctype_linklib \
     strcasestr \
-    __stdc_mathinit
+    __stdc_mathinit \
+    __crt_curlocale_nil
 
 STDC_LINKLIB_COMMON := \
     __stdc_geterrnoptr \
     __stdc_mb_cur_max \
-    __posixc_curlocale_nil \
-    __posixc_mb_cur_max_nil
+    __crt_mb_cur_max_nil
 
 STDC_CHAR_LIBSTUBS := \
     ctype
@@ -835,6 +835,7 @@ endif
 
 STDC_STATIC := \
     __ctype \
+    __stdc_static_curlocale \
     __decimalpoint \
     __vcformat \
     __vcscan \
