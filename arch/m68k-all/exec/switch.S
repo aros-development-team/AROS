@@ -85,6 +85,15 @@ m68k_VoluntarySwitch:
 
         move.l  %a5,tc_SPReg(%a0)
         move.b  %d1,tc_IDNestCnt(%a0)
+        /*
+         * Save the FPU and AMMX registers of the waiting task, as Switch()
+         * does through m68k_SwitchTail. m68k_DispatchFrame restores them for
+         * every task it starts on an FPU machine, so without this a task
+         * got them back as they were at its last preemption (or zero)
+         * whenever Wait() switched. Interrupts are still off here; the C
+         * helper keeps a6 and clobbers only d0-d1/a0-a1.
+         */
+        jsr     m68k_SaveExtraContext
         move.b  #-1,IDNestCnt(%a6)
         move.w  #0xc000,0xdff09a
         jmp     __Dispatch_this
