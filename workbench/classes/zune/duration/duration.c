@@ -340,7 +340,8 @@ IPTR Duration__MUIM_Draw(struct IClass *cl, Object *obj,
             _mwidth(obj), _mheight(obj), _mleft(obj), _mtop(obj), 0);
 
     Duration_Format(data->value, buf);
-    length = strlen(buf);
+    /* Duration_Format() always null-terminates this buffer. */
+    length = strlen(buf); /* Flawfinder: ignore */
     rp = _rp(obj);
     SetFont(rp, _font(obj));
     TextExtent(rp, buf, length, &extent);
