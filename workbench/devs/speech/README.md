@@ -47,3 +47,16 @@ language, rate, pitch, volume, and sample frequency are selected through the
 
 The built-in backend is `narrator`, with `male` and `female` voices and
 `natural` and `robotic` styles.
+
+Text is read as a person would read it: numbers, money, times, dates, units,
+symbols, acronyms and abbreviations become words (`£20` is "twenty pounds",
+`3:45pm` "three forty five pee em", `BBC` "bee bee see"), and accented and
+other non-ASCII text is folded to what the translator can read. Engines that
+do this report `SPEECHCAP_NORMALISE`. Set `SPEECHA_Literal` to `TRUE` for
+`translator.library`'s own reading instead, digits one at a time, symbols
+dropped and anything outside ASCII refused with `SDERR_UNSUPPORTEDCHAR`.
+
+The rules are narrator-ts's (`narrator-ts/text`), in
+`workbench/libs/speechcore/text.c`, and
+`developer/debug/test/speech/expand.tsv` is their specification, shared with
+narrator-ts. `gen_text_tables.py` regenerates the Unicode folding table.
