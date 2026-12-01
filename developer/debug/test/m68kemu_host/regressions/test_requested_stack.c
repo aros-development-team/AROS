@@ -38,6 +38,7 @@ struct M68KEmuContext {
     struct M68KTaskState orphan;
     BOOL classic_borders,low_guard,trace_calls;
     UWORD num_gobjs;
+    ULONG m68k_proc;
 };
 static struct { struct { UWORD lib_Version,lib_Revision; } LibNode; } execbase={{50,7}};
 #define SysBase (&execbase)
@@ -200,6 +201,7 @@ static void stackswap(void) {
     reset();c=requested(&b,1048576u);check(c!=NULL,"context for the swaps");if(!c)return;
     memset(&r,0,sizeof(r));L0=c->stack_bottom;U0=c->stack_top;
     running=&current_task;states[0].stk_lower=states[0].stk_upper=states[1].stk_lower=states[1].stk_upper=0;
+    c->m68k_proc=mtask_of(&current_task);   /* the program's own Process */
     m68k_process_of(c,&current_task);check(bounds(c,&current_task,L0,U0),"no swap: the root stack is published");
     l1=M68KEmu_HeapAlloc(c,4096,0);l2=M68KEmu_HeapAlloc(c,2048,0);s1=M68KEmu_HeapAlloc(c,12,0);s2=M68KEmu_HeapAlloc(c,12,0);
     check(l1&&l2&&s1&&s2,"the caller's stacks and StackSwapStructs");

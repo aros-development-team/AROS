@@ -422,11 +422,20 @@ ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task)
     /* the program's own Process is ExecBase->ThisTask */
     if (task == ctx->emu_task && ctx->m68k_proc)
     {
+        /* Guest stack switches can update the bounds directly in ThisTask. */
+        ULONG lower = m68k_read32(ctx, ctx->m68k_proc + 58);
+        ULONG upper = m68k_read32(ctx, ctx->m68k_proc + 62);
+
         for (UWORD i = 0; i < ctx->num_shadows; i++)
             if (ctx->shadow_map[i].m68k_addr == ctx->m68k_proc)
                 ctx->shadow_map[i].native_ptr = task;
         shadow_sync(ctx, layout, ctx->m68k_proc, task);
         m68k_task_stack(ctx, ctx->m68k_proc, task);
+        if (lower && upper)
+        {
+            m68k_write32(ctx, ctx->m68k_proc + 58, lower);
+            m68k_write32(ctx, ctx->m68k_proc + 62, upper);
+        }
         m68k_process_streams(ctx, ctx->m68k_proc, task);
         if (task->tc_Node.ln_Type == NT_PROCESS && !shadow_lookup(ctx, ctx->m68k_proc + M68K_PR_MSGPORT))
             shadow_register(ctx, ctx->m68k_proc + M68K_PR_MSGPORT, &((struct Process *)task)->pr_MsgPort,
@@ -1939,8 +1948,7 @@ static IPTR thunk_exec_StackSwap(struct M68KEmuContext *ctx, void *cpu)
     THUNK_SET_A(7, newsp);
     /* exec exchanges the bounds too: stk_Lower/stk_Upper with the task's
        tc_SPLower/tc_SPUpper, so the second call puts both back. They are
-       kept with the task's own state, which a FindTask() refresh
-       publishes; not for the shared state of a task that has none. */
+       kept with the task's own state and published explicitly below. */
     ts = m68k_ts(ctx);
     if (ts != &ctx->orphan && m68k_in_mem(ctx, sss, 12))
     {
@@ -1950,7 +1958,11 @@ static IPTR thunk_exec_StackSwap(struct M68KEmuContext *ctx, void *cpu)
         m68k_write32(ctx, sss + 4, ts->stk_upper ? ts->stk_upper : ctx->stack_top);
         ts->stk_lower = lower;
         ts->stk_upper = upper;
-        m68k_process_of(ctx, FindTask(NULL));
+
+        struct Task *task = FindTask(NULL);
+        ULONG proc = m68k_process_of(ctx, task);
+        if (proc == ctx->m68k_proc)
+            m68k_task_stack(ctx, proc, task);
     }
     return 0;
 }

@@ -328,6 +328,13 @@ shadow of another Process and of a plain Task starts with 0, not the native
 value, and each keeps what the program stores there, independently of the
 others.
 
+The 6 stack-bounds checks use the actual `m68k_task_stack`. The root Process
+publishes the emulated stack's bounds; bounds the program writes in its own
+Process (as a coroutine package does when it switches stacks itself) stay
+through `FindTask()` refreshes, `tc_SPReg` and `tc_UserData` keep their
+behaviour, a bound of 0 is filled in again, and another Process's shadow
+keeps its synced bounds.
+
 The fixture prints a `FAIL:` line for a failed check, one
 `GROUP <name>: <n> failed` line per group and a final
 `process streams: 113 checks, <n> failed` line. Its exit status is 1 when
