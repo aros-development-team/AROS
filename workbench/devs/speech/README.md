@@ -25,6 +25,16 @@ npm run export:aros -- -o speech.iff \
 
 Authentic tables are not distributed with AROS.
 
+The same tables are compiled into speechcore as the fallback when that file is
+absent. After replacing `speech.iff`, bring them into step with it:
+
+```sh
+python3 workbench/libs/speechcore/gen_tables.py workbench/devs/speech/speech.iff
+```
+
+It rewrites the arrays in `speech_data.c` and `speech_voice.c` and the counts
+in `speech_data.h`; run on the file they came from, it changes nothing.
+
 ## `speech.device` v1
 
 Open unit 0 with `struct IOSpeech`, set `ios_APIVersion` to
