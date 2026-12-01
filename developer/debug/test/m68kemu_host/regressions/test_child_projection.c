@@ -483,6 +483,12 @@ static void m68k_native_proc_exit(IPTR rc, IPTR data) { (void)rc; (void)data; ++
 /* the data registers of the CPU that calls a dos entry: the test's own array */
 static ULONG M68KEmu_GetD(void *cpu, int n) { return ((const ULONG *)cpu)[n]; }
 
+/* LoadSeg() copies a child may take with NP_FreeSeglist: none of these cases
+   starts a child with one, so the record calls only have to be there. */
+struct M68KGuestSeg { ULONG entry; ULONG nblocks; ULONG *blocks; };
+static BOOL M68KEmu_SegListTake(struct M68KEmuContext *ctx, ULONG seglist, struct M68KGuestSeg *to) { (void)ctx; (void)seglist; (void)to; return FALSE; }
+static void M68KEmu_SegListFreeOwned(struct M68KEmuContext *ctx, struct M68KGuestSeg *seg) { (void)ctx; (void)seg; }
+
 /* create_proc does not use its CPU argument. */
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"

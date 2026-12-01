@@ -166,6 +166,7 @@ void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
     for (int i = 0; i < 32; i++)
         if (ctx->own_rps[i])
             FreeVec(ctx->own_rps[i]);
+    M68KEmu_SegListsDone(ctx);         /* the records of the copies the program still holds */
     /* an engine that kept its domain still points into the memory and the map */
     if (ctx->eng_kept)
         return;
@@ -1069,6 +1070,209 @@ void M68KEmu_FreeHunks(struct M68KEmuContext *ctx, ULONG entry)
             break;
         M68KEmu_HeapFree(ctx, data - 8, size + 8);
         data = next;
+    }
+}
+
+/* the record of a copy M68KEmu_LoadHunks() has just made: the heap
+   block of each segment, address and size, walked from the entry by
+   M68KEmu_ImageHunk(). Nothing of the program has run since the copy was
+   written, so its size and link words are still the copy's own; from here
+   on only the record is used. FALSE when the walk does not end where the
+   chain does, or when there is no native memory for the record: nothing is
+   kept then. */
+static BOOL guest_seg_record(struct M68KEmuContext *ctx, struct M68KGuestSeg *rec, ULONG entry)
+{
+    ULONG data = entry, n = 0, left = ctx->mem_size / 8, size, next;
+    ULONG *blocks;
+
+    while (data)
+    {
+        if (!left-- || !M68KEmu_ImageHunk(ctx, data, &size, &next))
+            return FALSE;
+        n++;
+        data = next;
+    }
+    if (!n || !(blocks = AllocVec(n * 2 * sizeof(ULONG), MEMF_ANY)))
+        return FALSE;
+    for (data = entry, n = 0; data; data = next, n++)
+    {
+        M68KEmu_ImageHunk(ctx, data, &size, &next);
+        blocks[2 * n] = data - 8;
+        blocks[2 * n + 1] = size + 8;
+    }
+    rec->entry = entry;
+    rec->nblocks = n;
+    rec->blocks = blocks;
+    return TRUE;
+}
+
+/* give back the blocks of a record, each with the size it was
+   allocated with, and the record's native memory */
+static void guest_seg_free(struct M68KEmuContext *ctx, struct M68KGuestSeg *rec)
+{
+    ULONG i;
+
+    for (i = 0; i < rec->nblocks; i++)
+        M68KEmu_HeapFree(ctx, rec->blocks[2 * i], rec->blocks[2 * i + 1]);
+    FreeVec(rec->blocks);
+    rec->blocks = NULL;
+    rec->nblocks = 0;
+    rec->entry = 0;
+    m68k_engine_invalidate(ctx);       /* 68k code was given back: what an engine translated there is void */
+}
+
+/* what a 68k program gets from LoadSeg() or NewLoadSeg() for the
+   seglist dos loaded. A seglist of a 68k hunk file (GSLI_68KHUNK) is copied
+   into containment by M68KEmu_LoadHunks(), which applies the relocations
+   dos kept again for the containment addresses, and dos's own seglist is
+   unloaded: the program gets the BPTR of the link word of the first copy,
+   so that BADDR(seg) + 4 is the data of the first hunk, as on AmigaOS, and
+   the copy is recorded as the program's (guest_seg_record). A seglist that
+   is not 68k code (a native program) goes out as a handle, as before.
+   Whenever the program gets 0, dos's seglist has been unloaded and nothing
+   of a copy is kept; IoErr() says why: ERROR_BAD_HUNK for a 68k seglist
+   without the relocation list a copy needs, ERROR_NO_FREE_STORE when the
+   copy, its record or a handle could not be had. The program's own entry
+   point and segment start stay as they are. */
+ULONG M68KEmu_SegListOut(struct M68KEmuContext *ctx, BPTR native)
+{
+    IPTR hunk = 0;
+    struct HunkRelocTable *relocs = NULL;
+    struct TagItem tags[] =
+    {
+        { GSLI_68KHUNK,   (IPTR)&hunk   },
+        { GSLI_68KRELOCS, (IPTR)&relocs },
+        { TAG_DONE,       0             }
+    };
+    ULONG entry, ep, ss, v;
+
+    if (!native)
+        return 0;
+    if (!GetSegListInfo(native, tags) || !hunk)
+    {
+        if (!(v = m68k_bptr_out(ctx, native)))
+        {
+            UnLoadSeg(native);
+            SetIoErr(ERROR_NO_FREE_STORE);
+        }
+        return v;
+    }
+    if (!relocs || relocs->hrt_Groups == 0xFFFFFFFFUL)
+    {
+        UnLoadSeg(native);
+        SetIoErr(ERROR_BAD_HUNK);
+        return 0;
+    }
+    if (ctx->num_guest_segs >= M68KEMU_MAX_GUEST_SEGS)
+    {
+        m68k_log(ctx, "more than %d 68k seglists loaded at once: LoadSeg gives 0", M68KEMU_MAX_GUEST_SEGS);
+        UnLoadSeg(native);
+        SetIoErr(ERROR_NO_FREE_STORE);
+        return 0;
+    }
+    ep = ctx->entry_point;
+    ss = ctx->seg_start;
+    entry = M68KEmu_LoadHunks(ctx, native);
+    ctx->entry_point = ep;
+    ctx->seg_start = ss;
+    UnLoadSeg(native);
+    if (!entry)
+    {
+        SetIoErr(ERROR_NO_FREE_STORE);
+        return 0;
+    }
+    if (!guest_seg_record(ctx, &ctx->guest_segs[ctx->num_guest_segs], entry))
+    {
+        M68KEmu_FreeHunks(ctx, entry);   /* the copy made just now: its words are still its own */
+        m68k_engine_invalidate(ctx);
+        SetIoErr(ERROR_NO_FREE_STORE);
+        return 0;
+    }
+    ctx->num_guest_segs++;
+    return (entry - 4) >> 2;
+}
+
+/* the record of a copy LoadSeg() made, by the BPTR the program was
+   given; -1 for any other value */
+static LONG guest_seg_index(struct M68KEmuContext *ctx, ULONG seglist)
+{
+    ULONG entry;
+    UWORD i;
+
+    if (!seglist || seglist >= 0x40000000UL)
+        return -1;
+    entry = (seglist << 2) + 4;
+    for (i = 0; i < ctx->num_guest_segs; i++)
+        if (ctx->guest_segs[i].entry == entry)
+            return i;
+    return -1;
+}
+
+/* the record leaves the program's table (its blocks are not touched) */
+static void guest_seg_forget(struct M68KEmuContext *ctx, LONG i)
+{
+    ctx->guest_segs[i] = ctx->guest_segs[--ctx->num_guest_segs];
+    ctx->guest_segs[ctx->num_guest_segs].entry = 0;
+    ctx->guest_segs[ctx->num_guest_segs].nblocks = 0;
+    ctx->guest_segs[ctx->num_guest_segs].blocks = NULL;
+}
+
+/* whether a value is a copy LoadSeg() made and the program holds */
+BOOL M68KEmu_SegListGuest(struct M68KEmuContext *ctx, ULONG seglist)
+{
+    return guest_seg_index(ctx, seglist) >= 0;
+}
+
+/* a process started with a copy LoadSeg() made and NP_FreeSeglist
+   takes it, record and all, into *to: from then it is not the program's to
+   UnLoadSeg(), and the child gives it back at its end with
+   M68KEmu_SegListFreeOwned(). FALSE, and *to untouched, for any other value. */
+BOOL M68KEmu_SegListTake(struct M68KEmuContext *ctx, ULONG seglist, struct M68KGuestSeg *to)
+{
+    LONG i = guest_seg_index(ctx, seglist);
+
+    if (i < 0)
+        return FALSE;
+    *to = ctx->guest_segs[i];
+    guest_seg_forget(ctx, i);
+    return TRUE;
+}
+
+/* UnLoadSeg() of a copy LoadSeg() made: its blocks are given back by
+   its record, and the record goes. FALSE for any other value, which is left
+   alone. */
+BOOL M68KEmu_SegListRelease(struct M68KEmuContext *ctx, ULONG seglist)
+{
+    LONG i = guest_seg_index(ctx, seglist);
+    struct M68KGuestSeg rec;
+
+    if (i < 0)
+        return FALSE;
+    rec = ctx->guest_segs[i];
+    guest_seg_forget(ctx, i);
+    guest_seg_free(ctx, &rec);
+    return TRUE;
+}
+
+/* the end of a child that took a copy: given back by its record */
+void M68KEmu_SegListFreeOwned(struct M68KEmuContext *ctx, struct M68KGuestSeg *seg)
+{
+    if (seg && seg->blocks)
+        guest_seg_free(ctx, seg);
+}
+
+/* the context ends: the copies the program still holds go with its
+   memory, their records' native memory is given back here */
+void M68KEmu_SegListsDone(struct M68KEmuContext *ctx)
+{
+    while (ctx->num_guest_segs)
+    {
+        struct M68KGuestSeg *rec = &ctx->guest_segs[--ctx->num_guest_segs];
+
+        FreeVec(rec->blocks);
+        rec->blocks = NULL;
+        rec->nblocks = 0;
+        rec->entry = 0;
     }
 }
 

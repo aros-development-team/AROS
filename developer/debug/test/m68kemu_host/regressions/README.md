@@ -1585,6 +1585,8 @@ the 25 cases fail. No CPU, no real DOS and no 68k program run.
 
 ## RastPort area pattern regression
 
+## LoadSeg() and NewLoadSeg() for 68k programs
+
 Run from the repository root:
 
 ```sh
@@ -1605,3 +1607,26 @@ with recording native calls. The fixture checks guest pattern forwarding
 and native field restoration on window and program-owned RastPorts. It also
 checks original big-endian pattern bytes, mono and multicolor bounds, and
 BltPattern mask handling. The fixture tests the thunk boundary.
+
+make -C developer/debug/test/m68kemu_host test-loadseg-guest
+make -C developer/debug/test/m68kemu_host test-loadseg-guest-sanitize
+```
+
+The ordinary fixture is part of the host Makefile's `test` target; the
+sanitizer target is optional. `PYTHON` and `CXX` select the tools and
+`LOADSEG_GUEST_ARGS` passes runner options such as `--build-dir`.
+
+The runner extracts `M68KEmu_SegListOut()`, the record of the copies it makes
+and the hunk loader from `rom/m68kemu/m68kemu_memory.c`, and runs them on
+seglists as dos leaves them, with the layout of `dos/bptr.h`. A 68k module
+(a resident tag in its first hunk and its name in the second, as a plug-in of
+a 68k program is built) comes back as a seglist in the program's memory that
+the program can walk: `BADDR(seg) + 4` is the first hunk and the resident tag
+points at itself. A native seglist still reaches the program as a handle. The
+copy is given back by a record kept in native memory, not by the size and
+link words in the program's memory, which the program may change, so
+`UnLoadSeg()`, a process started with `NP_FreeSeglist` and the end of the
+context each free exactly the blocks that were allocated. The 13 cases also
+cover the ways a copy can fail and a full table. The heap is a recording
+fixture and dos a double; no CPU runs. The fixture extracts the new record
+functions, so it does not build against the code before this change.
