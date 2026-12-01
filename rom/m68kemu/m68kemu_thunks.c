@@ -2114,13 +2114,64 @@ static IPTR thunk_exec_AddTail_m(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
-/* exec -252: Remove(A1=node) */
+/* A link slot of len bytes at a in the program's memory: not 0, even, wholly
+   inside and writable by the thunks. */
+static BOOL ml_slot_ok(struct M68KEmuContext *ctx, ULONG a, ULONG len)
+{
+    return a && !(a & 1) && a < ctx->mem_size && ctx->mem_size - a >= len && m68k_write_allowed(ctx, a);
+}
+
+/* TRUE when node n is linked into a list in the program's memory as the
+   m68k list functions link it: n, its successor's ln_Pred slot and its
+   predecessor's ln_Succ slot are all there, and both neighbours point back
+   at n (the list sentinels lh_Tail and lh_Head pass as such neighbours).
+   Only those functions write such links: when a native structure is copied
+   into its shadow its native ln_Succ and ln_Pred become 0. Nothing is
+   written here. */
+static BOOL ml_guest_linked(struct M68KEmuContext *ctx, ULONG n)
+{
+    ULONG succ, pred;
+
+    if (!ml_slot_ok(ctx, n, 8))
+        return FALSE;
+    succ = m68k_read32(ctx, n);
+    pred = m68k_read32(ctx, n + 4);
+    if (succ == n || pred == n || !ml_slot_ok(ctx, succ, 8) || !ml_slot_ok(ctx, succ + 4, 4) || !ml_slot_ok(ctx, pred, 4))
+        return FALSE;
+    return m68k_read32(ctx, pred) == n && m68k_read32(ctx, succ + 4) == n;
+}
+
+/* exec -252: Remove(A1=node). Remove has no list argument, so the node's
+   own links say which list it is on. A node the program linked into a list
+   in its memory (Insert, AddHead, AddTail and Enqueue take the m68k path for
+   such a list, whatever the node) is unlinked there, even when it has a
+   native twin, such as an I/O request from CreateIORequest: the twin's
+   links are not the ones the program wrote. A node with a native twin and
+   no such links is removed natively, as before, if the twin has both links:
+   exec's Remove writes through them, and a twin that was never put on a
+   native list (CreateIORequest clears it) has none. A node only in the
+   program's memory without valid links is left as it is. */
 static IPTR thunk_exec_Remove_m(struct M68KEmuContext *ctx, void *cpu)
 {
-    if (ML_NATIVE(THUNK_A(1)))
-        Remove(THUNK_PTR(1));
-    else
-        ml_remove(ctx, THUNK_A(1));
+    ULONG n = THUNK_A(1);
+
+    if (n && n < ctx->mem_size && ml_guest_linked(ctx, n))
+    {
+        if ((ctx->trace_calls || ctx->trace_end) && shadow_lookup(ctx, n))
+            bug("[m68kemu] Remove %08lx: a node with a native twin, linked in the program's list, unlinked there\n", (unsigned long)n);
+        ml_remove(ctx, n);
+    }
+    else if (ML_NATIVE(n))
+    {
+        struct Node *nn = (struct Node *)THUNK_PTR(1);
+
+        if (nn && nn->ln_Succ && nn->ln_Pred)
+            Remove(nn);
+        else if (ctx->trace_calls || ctx->trace_end)
+            bug("[m68kemu] Remove %08lx: the native node %p is on no list, left as it is\n", (unsigned long)n, nn);
+    }
+    else if (ctx->trace_calls || ctx->trace_end)
+        bug("[m68kemu] Remove %08lx: no valid links in the program's memory, left as it is\n", (unsigned long)n);
     return 0;
 }
 

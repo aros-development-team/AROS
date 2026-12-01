@@ -606,3 +606,15 @@ test-replymsg-owner-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_replymsg_owner.py" --cc "$(CC)" --sanitize $(REPLYMSG_OWNER_ARGS)
 
 .PHONY: test-replymsg-owner test-replymsg-owner-sanitize
+
+# exec Remove on the program's own lists : a node is unlinked where the program linked it, a native twin or not. Ordinary fixture in test, sanitizer optional.
+REMOVE_GUEST_LINKS_ARGS ?=
+test: test-remove-guest-links
+
+test-remove-guest-links:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_remove_guest_links.py" --cc "$(CC)" $(REMOVE_GUEST_LINKS_ARGS)
+
+test-remove-guest-links-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_remove_guest_links.py" --cc "$(CC)" --sanitize $(REMOVE_GUEST_LINKS_ARGS)
+
+.PHONY: test-remove-guest-links test-remove-guest-links-sanitize
