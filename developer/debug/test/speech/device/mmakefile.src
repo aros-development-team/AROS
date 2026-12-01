@@ -1,0 +1,20 @@
+#
+#   Makefile for the speech.device test, run inside AROS (the speechcore
+#   host tests are one directory up)
+
+include $(SRCDIR)/config/aros.cfg
+
+FILES := \
+    speechdevice
+
+EXEDIR := $(AROS_TESTS)/speech
+
+#MM test-speech-device : includes linklibs
+
+#MM- test : test-speech-device
+#MM- test-quick : test-speech-device-quick
+
+%build_progs mmake=test-speech-device \
+    files=$(FILES) targetdir=$(EXEDIR)
+
+%common
