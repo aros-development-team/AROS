@@ -28,6 +28,7 @@
 
 #define BCM_RNG_CTRL_ENABLE     (1U << 0)
 #define BCM_RNG_INT_DISABLE     (1U << 0)
+#define BCM_RNG_STATUS_WARMUP   0x00040000U     /* written: bits to discard */
 #define BCM_RNG_STATUS_COUNT    0xff000000U
 #define BCM_RNG_STATUS_SHIFT    24
 
@@ -125,7 +126,6 @@ void Entropy_HW_Init(struct EntropyBase *EntropyBase)
 {
     IPTR peripheral_base;
     volatile UBYTE *base;
-    UBYTE probe[sizeof(ULONG)];
 
     EntropyBase->eb_HWGather = NULL;
     EntropyBase->eb_HWData = NULL;
@@ -146,19 +146,16 @@ void Entropy_HW_Init(struct EntropyBase *EntropyBase)
 
     /* Keep the RNG interrupt masked: this resource polls the small FIFO. */
     bcm_rng_write(base, BCM_RNG_INT_MASK, BCM_RNG_INT_DISABLE);
+
+    /* The first numbers are "less random", Broadcom says: they are discarded.
+       Before it is enabled, as in Linux, FreeBSD and NetBSD. */
+    bcm_rng_write(base, BCM_RNG_STATUS, BCM_RNG_STATUS_WARMUP);
     bcm_rng_write(base, BCM_RNG_CTRL,
                   bcm_rng_read(base, BCM_RNG_CTRL) | BCM_RNG_CTRL_ENABLE);
 
-    /* Confirm that the block produces data before advertising it. */
+    /* It may well have nothing until these are gone: that is not waited for
+       here, and no reason to do without it. */
     EntropyBase->eb_HWData = (APTR)base;
-    if (bcm_rng_gather(EntropyBase, probe, sizeof(probe)) == 0)
-    {
-        EntropyBase->eb_HWData = NULL;
-        Entropy_Wipe(probe, sizeof(probe));
-        return;
-    }
-
-    Entropy_Wipe(probe, sizeof(probe));
     EntropyBase->eb_HWGather = bcm_rng_gather;
     EntropyBase->eb_Flags |= EIF_HARDWARE;
 }
