@@ -18,6 +18,7 @@ extern int	tcp_ccgen;		/* global connection count */
 /*
  * RFC 6528: Generate a cryptographic per-connection ISN.
  * ISN = tcp_iss (monotonic clock) + hash(local, remote, secret)
+ * Called at splnet(), as all that use tcp_conn_hash() are.
  */
 struct inpcb;
 tcp_seq	tcp_new_isn(struct inpcb *inp);
@@ -30,7 +31,9 @@ u_int32_t tcp_new_tsoff(struct inpcb *inp);
 extern u_int32_t tcp_ts_key[];
 
 /*
- * The keyed hash of a connection (SipHash-2-4), and what it is for.
+ * The keyed hash of a connection (SipHash-2-4), and what it is for. Called at
+ * splnet(), which the caller holds: the keys are drawn at the first call, and
+ * nothing else keeps two tasks from it.
  */
 #define TCPH_ISN	1
 #define TCPH_COOKIE	2
@@ -41,7 +44,7 @@ u_int32_t tcp_conn_hash(const u_int32_t *, int, int, const void *,
 	    const void *, u_int16_t, u_int16_t, u_int32_t);
 
 /*
- * SYN cookie support (RFC 4987).
+ * SYN cookie support (RFC 4987). Called at splnet(), as tcp_conn_hash().
  */
 extern int tcp_syncookies;
 extern u_int32_t tcp_secret_key[];

@@ -28,6 +28,7 @@
 #include <protos/kern/kern_random_protos.h>
 
 #define POOL    256
+#define KEY     16              /* as long as this: a key, not of the pool's stock */
 
 static UBYTE pool[POOL];
 static int left;                        /* bytes not handed out, at the end of pool */
@@ -36,8 +37,14 @@ void
 kern_random(void *buf, size_t len)
 {
     UBYTE *p = buf;
-    spl_t s = splnet();
+    spl_t s;
 
+    if(len >= KEY) {
+        arc4random_buf(buf, len);
+        return;
+    }
+
+    s = splnet();
     while(len > 0) {
         size_t n;
         UBYTE *from;

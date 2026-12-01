@@ -81,6 +81,8 @@
 #include <net/netcore_map.h>        /* always the last include */
 
 u_int32_t tcp_secret_key[4];
+u_int32_t tcp_ts_key[4];
+static int tcp_keys;                    /* drawn */
 
 /*
  * The keyed hash of a connection: SipHash-2-4 (Aumasson and Bernstein) over
@@ -139,13 +141,32 @@ tcp_siphash(const u_int32_t *key, const u_char *p, size_t len)
     return v0 ^ v1 ^ v2 ^ v3;
 }
 
-/* laddr and faddr: addresses of alen bytes (a family's inf_addrlen) */
+/*
+ * The ISN secret key (RFC 6528), also the SYN cookies' (tcp_syncookie_*), and
+ * the timestamp offsets' (RFC 7323 5.4), from arc4random_buf() (kern_random.c):
+ * when they are first needed, for the machine may have more entropy then than
+ * when the stack starts, and until then nothing has been made with them.
+ * Called at splnet(), as tcp_conn_hash() is: that alone keeps a second task
+ * from drawing them too, or from a hash with keys half drawn.
+ */
+static void
+tcp_drawkeys(void)
+{
+    kern_random(tcp_secret_key, sizeof(tcp_secret_key));
+    kern_random(tcp_ts_key, sizeof(tcp_ts_key));
+    tcp_keys = 1;
+}
+
+/* Called at splnet(). laddr and faddr: addresses of alen bytes (a family's inf_addrlen) */
 u_int32_t
 tcp_conn_hash(const u_int32_t *key, int use, int addrlen, const void *laddr,
     const void *faddr, u_int16_t lport, u_int16_t fport, u_int32_t extra)
 {
     u_char buf[1 + 2 * INP_ADDRMAX + 2 * sizeof(u_int16_t) + sizeof(u_int32_t)];
     size_t alen = addrlen, n = 0;
+
+    if(!tcp_keys)
+        tcp_drawkeys();
 
     buf[n++] = (u_char)use;
     bcopy(laddr, buf + n, alen);
@@ -184,8 +205,6 @@ tcp_new_isn(struct inpcb *inp)
  * as FreeBSD and Linux do. The key is not the ISN's: with the same one,
  * ISN - TSval would give the ISN clock away.
  */
-u_int32_t tcp_ts_key[4];
-
 u_int32_t
 tcp_new_tsoff(struct inpcb *inp)
 {
@@ -491,12 +510,7 @@ tcp_init()
     tcp_vars_register();
     (void)netfamily_ifops_register(&transport_ifops);
 
-    /*
-     * The ISN secret key (RFC 6528), also the SYN cookies' (tcp_syncookie_*),
-     * and the start of the ISN clock, from arc4random_buf() (kern_random.c).
-     */
-    kern_random(tcp_secret_key, sizeof(tcp_secret_key));
-    kern_random(tcp_ts_key, sizeof(tcp_ts_key));        /* RFC 7323 5.4 */
+    /* The start of the ISN clock. The keys are drawn when first used. */
     tcp_iss = (tcp_seq)kern_random32();
     tcp_ccgen = 1;
     tcp_cc_init();
@@ -561,6 +575,7 @@ tcp_deinit()
     tcp_autobuf_used = 0;
     bzero((caddr_t)tcp_secret_key, sizeof(tcp_secret_key));
     bzero((caddr_t)tcp_ts_key, sizeof(tcp_ts_key));
+    tcp_keys = 0;
 }
 
 /*
