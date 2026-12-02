@@ -185,6 +185,20 @@ struct M68KEngFPUState
     ULONG fpiar;
 };
 
+/* Integer boundary for an external FPU step. The instruction words come
+   from the caller's prefetch. A7 is the currently active stack pointer. */
+struct M68KEngFPUStep
+{
+    ULONG size_of;
+    ULONG pc;
+    ULONG d[8];
+    ULONG a[8];
+    UWORD sr;
+    UWORD opcode;
+    UWORD extension;
+    ULONG next_pc;            /* even continuation PC, written only on completion */
+};
+
 /* ---- the engine ------------------------------------------------------------ */
 
 struct M68KEngDomain;            /* one per guest memory, engine-owned, opaque */
@@ -213,6 +227,9 @@ struct M68KEngOps
     ULONG fpu_profile;        /* since 1.1; offered profile, or NONE */
     LONG (*fpu_get_state)(struct M68KEngCPU *cpu, struct M68KEngFPUState *state);
     LONG (*fpu_set_state)(struct M68KEngCPU *cpu, const struct M68KEngFPUState *state);
+    /* OK completes one instruction. UNSUPPORTED declines without effects.
+       Other errors stop the caller. The integer input is unchanged. */
+    LONG (*fpu_step)(struct M68KEngCPU *cpu, struct M68KEngFPUStep *step);
 };
 
 #define M68KENG_INVALIDATE_ALL 0xFFFFFFFFUL  /* size with addr 0: all guest memory */
@@ -237,5 +254,7 @@ struct M68KEngOps
 /* Optional ABI 1.1 snapshot tail and the prefix of a version 1 snapshot. */
 #define M68KENG_V11_SIZE_FPU_OPS  M68KENG_V1_END(struct M68KEngOps, fpu_set_state)
 #define M68KENG_FPU_V1_SIZE_STATE M68KENG_V1_END(struct M68KEngFPUState, fpiar)
+#define M68KENG_V11_SIZE_FPU_STEP_OPS M68KENG_V1_END(struct M68KEngOps, fpu_step)
+#define M68KENG_FPU_V1_SIZE_STEP M68KENG_V1_END(struct M68KEngFPUStep, next_pc)
 
 #endif /* M68KEMU_ENGINE_H */

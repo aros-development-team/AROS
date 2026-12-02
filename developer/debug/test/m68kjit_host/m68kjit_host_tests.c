@@ -835,6 +835,73 @@ static void t_fpu_state(void)
     m_close(&m);
 }
 
+static LONG call_fpu_step(struct M68KEngCPU *cpu, struct M68KEngFPUStep *step)
+{
+    if (ops->size_of < M68KENG_V11_SIZE_FPU_STEP_OPS || !ops->fpu_step)
+        return M68KENG_ERR_CAPS;
+    return ops->fpu_step(cpu, step);
+}
+
+static void t_fpu_dispatch(void)
+{
+    const UWORD program[] = {0x702A, 0xF200, 0, 0xF200, 0, 0x4E71};
+    struct M68KEngFPUState want = fpu_reset;
+    struct M68KEngFPUStep step =
+    {
+        .size_of = sizeof(step), .pc = L_ENTRY + 6, .sr = 0x8000,
+        .opcode = 0xF200, .next_pc = 0xABCDEF00
+    };
+    struct M68KEngExit x;
+    struct M m;
+
+    if (!m_open(&m, MIB, 0, 0))
+    {
+        CHECK(0);
+        m_close(&m);
+        return;
+    }
+
+    CHECK(ops->caps == M68KENG_CAP_BASE && ops->fpu_profile == M68KENG_FPU_PROFILE_NONE);
+    CHECK(call_fpu_step(m.c, &step) == M68KENG_ERR_UNSUPPORTED);
+    CHECK(step.next_pc == 0xABCDEF00);
+    x = one(&m, program, sizeof(program) / sizeof(*program), 2);
+    CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 11 && x.retired == 1);
+    expect_fpu(m.c, &want);
+
+    m68kjit_test_enable_fpu(m.d);
+    x = one(&m, program, sizeof(program) / sizeof(*program), 2);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.retired == 2 && x.pc == step.pc);
+    CHECK(reg(m.c, R_D(0)) == 42 && reg(m.c, M68KENG_REG_PC) == step.pc);
+    want.fpsr = 1;
+    want.fpiar = L_ENTRY + 2;
+    expect_fpu(m.c, &want);
+
+    add_range(&m.h, step.pc + 2, step.pc + 4, M68KENG_RANGE_READ_HOST);
+    m.h.map.generation++;
+    x.size_of = sizeof(x);
+    CHECK(ops->run(m.c, 2, &x) == M68KENG_OK);
+    CHECK(x.reason == M68KENG_STOP_UNSUPPORTED && x.retired == 0 &&
+          x.pc == step.pc && m.h.nlog == 0);
+    expect_fpu(m.c, &want);
+
+    step.size_of = M68KENG_FPU_V1_SIZE_STEP - 1;
+    CHECK(call_fpu_step(m.c, &step) == M68KENG_ERR_SIZE);
+    step.size_of = sizeof(step);
+    step.extension = 1;
+    CHECK(call_fpu_step(m.c, &step) == M68KENG_ERR_UNSUPPORTED);
+    CHECK(step.next_pc == 0xABCDEF00);
+    expect_fpu(m.c, &want);
+
+    step.extension = 0;
+    CHECK(call_fpu_step(m.c, &step) == M68KENG_OK);
+    CHECK(step.next_pc == step.pc + 4 && step.sr == 0x8000 && !m.h.nlog);
+    CHECK(reg(m.c, M68KENG_REG_PC) == step.pc && reg(m.c, R_D(0)) == 42);
+    want.fpsr = 2;
+    want.fpiar = step.pc;
+    expect_fpu(m.c, &want);
+    m_close(&m);
+}
+
 /* ---- 3. allocation failure ---------------------------------------------------- */
 
 static void t_alloc_failure(void)
@@ -2647,6 +2714,7 @@ int main(void)
     group("size-and-version", t_sizes);              /* 2 */
     group("fpu-profile", t_fpu_profile);
     group("fpu-state", t_fpu_state);
+    group("fpu-dispatch", t_fpu_dispatch);
     group("allocation-failure", t_alloc_failure);    /* 3 */
     group("lifecycle-and-leaks", t_lifecycle);       /* 4 */
     group("registers", t_registers);                 /* 5 */

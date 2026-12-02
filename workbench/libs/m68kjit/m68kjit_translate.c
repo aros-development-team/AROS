@@ -1291,6 +1291,26 @@ static ULONG mj_opcode(const struct M68KEngDomain *dom, uint32_t pc)
     return mj_fetchable(dom, pc) ? (ULONG)(dom->base[pc] << 8 | dom->base[pc + 1]) : 0;
 }
 
+static int mj_fpu_from_block(struct M68KEngCPU *owner, uint32_t pc, UWORD extension)
+{
+    struct HJState *st = owner->tr->st;
+    struct M68KEngFPUStep step;
+
+    if (!mj_fpu_candidate(M68KJIT_FPU_STUB_OPCODE, extension))
+        return 0;
+
+    step.size_of = sizeof(step);
+    step.pc = pc;
+    memcpy(step.d, st->d, sizeof(step.d));
+    memcpy(step.a, st->a, sizeof(step.a));
+    step.sr = (UWORD)mj_tr_get_reg(owner, M68KENG_REG_SR);
+    step.opcode = M68KJIT_FPU_STUB_OPCODE;
+    step.extension = extension;
+    mj_fpu_complete(owner, &step);
+    st->pc = step.next_pc;
+    return 1;
+}
+
 /* The F-line encodings of 68040 integer-unit instructions: CINV, CPUSH,
    MOVE16. They are no Line-F exception on a 68040; this engine does not
    execute them. */
@@ -1425,7 +1445,34 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x)
             mj_text(x, "divisor read through the host");
             return;
         }
-        mj_classify(dom, x, st->pc, retired);
+        /* The translated stub ended at the FPU opcode without effects.
+           A completed helper owns that instruction and advances the PC.
+           If it declines, Moira still owns the original boundary. */
+        pc = st->pc;
+        if (dom->fpu_enabled && mj_opcode(dom, pc) == M68KJIT_FPU_STUB_OPCODE)
+        {
+            if (retired >= budget)
+            {
+                mj_exit(x, M68KENG_STOP_BUDGET, pc, retired);
+                return;
+            }
+            if (!mj_fetchable(dom, pc + 2))
+            {
+                mj_exit(x, M68KENG_STOP_UNSUPPORTED, pc, retired);
+                x->opcode = M68KJIT_FPU_STUB_OPCODE;
+                return;
+            }
+            if (mj_fpu_from_block(owner, pc, (UWORD)mj_opcode(dom, pc + 2)))
+            {
+                if (++retired >= budget)
+                {
+                    mj_exit(x, M68KENG_STOP_BUDGET, st->pc, retired);
+                    return;
+                }
+                continue;
+            }
+        }
+        mj_classify(dom, x, pc, retired);
         return;
     }
 }

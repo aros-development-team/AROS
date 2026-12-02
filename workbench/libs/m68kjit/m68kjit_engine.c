@@ -315,18 +315,66 @@ static LONG mj_fpu_set_state(struct M68KEngCPU *c, const struct M68KEngFPUState 
     return M68KENG_OK;
 }
 
-/* Checks in the contract's order; on any error nothing runs and exit is
-   untouched. A changed map is checked again: base and size must stay
+/* A changed map is checked again: base and size must stay
    those of domain_create and the contents must be valid, or the call is
    M68KENG_ERR_ARG with nothing run (an implementation rule the contract does
    not state yet). A valid new generation drops every translation of the
    domain, so the instruction fetches of this run and of every other CPU
    of the domain follow the new map; the host needs no invalidate. */
+static LONG mj_prepare_map(struct M68KEngDomain *dom)
+{
+    if (dom->map->generation != dom->map_generation)
+    {
+        if (dom->map->base != dom->base || dom->map->size != dom->size || !mj_map_valid(dom->map))
+            return M68KENG_ERR_ARG;
+        mj_map_take(dom);
+        mj_tr_map_changed(dom);
+    }
+    return M68KENG_OK;
+}
+
+void mj_fpu_complete(struct M68KEngCPU *c, struct M68KEngFPUStep *step)
+{
+    /* Qualification stub for one encoding. This counter witnesses which
+       CPU handled the instruction and how often the dispatch committed. */
+    c->fpu.fpsr++;
+    c->fpu.fpiar = step->pc;
+    step->next_pc = step->pc + 4;
+}
+
+static LONG mj_fpu_step(struct M68KEngCPU *c, struct M68KEngFPUStep *step)
+{
+    struct M68KEngDomain *dom;
+    LONG err;
+
+    if (!c || !step)
+        return M68KENG_ERR_ARG;
+    if (step->size_of < M68KENG_FPU_V1_SIZE_STEP)
+        return M68KENG_ERR_SIZE;
+    if (step->pc & 1)
+        return M68KENG_ERR_ARG;
+    dom = c->domain;
+    if (dom->busy)
+        return M68KENG_ERR_STATE;
+    if (!dom->fpu_enabled || !mj_fpu_candidate(step->opcode, step->extension))
+        return M68KENG_ERR_UNSUPPORTED;
+    if (step->pc > dom->size - 4)
+        return M68KENG_ERR_UNSUPPORTED;
+    err = mj_prepare_map(dom);
+    if (err != M68KENG_OK)
+        return err;
+    dom->busy = 1;
+    mj_fpu_complete(c, step);
+    dom->busy = 0;
+    return M68KENG_OK;
+}
+
 static LONG mj_run(struct M68KEngCPU *c, ULONG budget, struct M68KEngExit *exit)
 {
     struct M68KEngExit out;
     struct M68KEngDomain *dom;
     const size_t from = offsetof(struct M68KEngExit, reason);
+    LONG err;
 
     if (!c || !exit)
         return M68KENG_ERR_ARG;
@@ -337,13 +385,9 @@ static LONG mj_run(struct M68KEngCPU *c, ULONG budget, struct M68KEngExit *exit)
     dom = c->domain;
     if (dom->busy)
         return M68KENG_ERR_STATE;
-    if (dom->map->generation != dom->map_generation)
-    {
-        if (dom->map->base != dom->base || dom->map->size != dom->size || !mj_map_valid(dom->map))
-            return M68KENG_ERR_ARG;
-        mj_map_take(dom);
-        mj_tr_map_changed(dom);
-    }
+    err = mj_prepare_map(dom);
+    if (err != M68KENG_OK)
+        return err;
     memset(&out, 0, sizeof(out));
     dom->busy = 1;
     mj_tr_run(c, budget, &out);
@@ -385,7 +429,7 @@ static const struct M68KEngOps mj_ops =
     M68KJIT_BLOCK_INSNS, (CONST_STRPTR)hjb_engine_name,
     mj_domain_create, mj_domain_destroy, mj_invalidate, mj_cpu_create, mj_cpu_destroy,
     mj_get_reg, mj_set_reg, mj_run, mj_get_stats, M68KENG_FPU_PROFILE_NONE,
-    mj_fpu_get_state, mj_fpu_set_state
+    mj_fpu_get_state, mj_fpu_set_state, mj_fpu_step
 };
 
 const struct M68KEngOps *M68KJit_GetEngineTable(ULONG abi_major)

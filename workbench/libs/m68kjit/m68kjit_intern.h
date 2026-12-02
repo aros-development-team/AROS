@@ -50,7 +50,8 @@ struct M68KEngDomain
     ULONG npages;
     ULONG pages_generation;       /* changes whenever pages change */
     ULONG cpus;                   /* live CPU objects */
-    int busy;                     /* inside run() */
+    int busy;                     /* inside run() or fpu_step() */
+    int fpu_enabled;              /* currently set only by host tests */
     struct M68KJitCounters counters;
     struct HJBackend *code;
 };
@@ -75,6 +76,15 @@ const struct M68KEngOps *M68KJit_GetEngineTable(ULONG abi_major);
 void *mj_alloc(size_t size);            /* zeroed; NULL on failure */
 void mj_free(void *p, size_t size);     /* NULL is ignored */
 void mj_count(uint64_t *counter, uint64_t n);
+/* Single encoding reserved for the qualification stub. */
+#define M68KJIT_FPU_STUB_OPCODE 0xF200u
+
+static inline int mj_fpu_candidate(UWORD opcode, UWORD extension)
+{
+    return opcode == M68KJIT_FPU_STUB_OPCODE && extension == 0;
+}
+
+void mj_fpu_complete(struct M68KEngCPU *cpu, struct M68KEngFPUStep *step);
 
 /* m68kjit_translate.c: the translator as the engine uses it */
 int mj_tr_runs(void);
@@ -105,6 +115,10 @@ extern long m68kjit_test_allocs_live;
 extern long m68kjit_test_exec_live;
 int mj_test_fail_next(void);
 void m68kjit_test_preset_counters(struct M68KEngDomain *dom, uint64_t counts, uint64_t retired);
+static inline void m68kjit_test_enable_fpu(struct M68KEngDomain *dom)
+{
+    dom->fpu_enabled = 1;
+}
 #endif
 
 #ifdef __cplusplus

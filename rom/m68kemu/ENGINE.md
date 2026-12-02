@@ -138,6 +138,35 @@ domain (`ERR_STATE`). Errors leave the CPU and the buffer untouched.
 Get writes the versions and state, retaining `size_of` and every byte
 beyond the version 1 prefix. Set reads only the known prefix.
 
+### ABI 1.1 FPU dispatch
+
+The optional `fpu_step` tail runs a single instruction at a boundary
+selected by the interpreter. Before enabling the route, the host checks
+the negotiated profile, `M68KENG_V11_SIZE_FPU_STEP_OPS` and the snapshot
+and step pointers. The call uses the same engine CPU as translated
+execution, under the program lock. The step record supplies PC, IRD,
+IRC, all D and A registers, and the complete guest SR. The base
+`get_reg`, `set_reg` and `run` SR model still applies to those operations.
+
+On the LC040 fallback, Moira calls the Line-F delegate after selecting
+the instruction and before entering the guest exception. Success
+completes one instruction and writes only the even continuation
+`next_pc`. A private C++ return unwinds to the driver, which refills
+prefetch, polls IPL on the second word and preserves the pending trace.
+`ERR_UNSUPPORTED` lets Moira finish its original Line-F exception,
+including delivery through the active guest vector. Other errors
+terminate the run. The operation checks the record size, domain busy
+state and current memory map. The run counter and retired total from
+`get_stats` cover `run()`; the host accounts for interpreter dispatch
+separately. Architectural FPU exceptions and committed integer
+register updates need further ABI support before the profile is offered.
+
+A child starts on a fresh engine CPU. Each same-task callback copies the
+outer CPU's architectural FP bank and controls into a CPU reserved for
+that nesting level, with fresh internal state. A callback without a
+same-task outer starts with reset state on each entry. Nested FP changes
+stay with the nested CPU and are discarded on reuse.
+
 ## 3. Fixed widths
 
 | Item | Width | Notes |
