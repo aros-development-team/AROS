@@ -500,3 +500,14 @@ test-audio-write-start-reply-sanitize:
 	python3 regressions/run_audio_write_start_reply.py --cc "$(CC)" --sanitize
 
 .PHONY: test-audio-write-start-reply test-audio-write-start-reply-sanitize
+
+# Focused audio-paula-dma-enable regression.
+test: test-audio-paula-dma-enable
+
+test-audio-paula-dma-enable:
+	python3 regressions/run_audio_paula_dma_enable.py --cc "$(CC)"
+
+test-audio-paula-dma-enable-sanitize:
+	python3 regressions/run_audio_paula_dma_enable.py --cc "$(CC)" --sanitize
+
+.PHONY: test-audio-paula-dma-enable test-audio-paula-dma-enable-sanitize

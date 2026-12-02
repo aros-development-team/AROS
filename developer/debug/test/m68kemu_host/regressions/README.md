@@ -1752,3 +1752,14 @@ thunks. A recording native device posts the embedded start Message and
 later the final reply. It checks both guest addresses, the still-pending
 write after start, ignored stale SendIO flags, the unported message type,
 and cleanup of a copy's uncollected start on owner close.
+
+## audio-paula-dma-enable
+
+Run `make test-audio-paula-dma-enable` or `make test-audio-paula-dma-enable-sanitize` from
+`developer/debug/test/m68kemu_host`. The runner accepts `--source-root`
+for running the same fixture against a separate baseline tree.
+
+The real Paula register handler drives recording Exec calls. The fixture
+checks playback when only the channel bit is set, explicit master
+clear and re-enable, and initial and repeat sample spans at the chip
+RAM boundary, including the zero-length register encoding.
