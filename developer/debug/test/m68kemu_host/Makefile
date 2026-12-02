@@ -516,9 +516,21 @@ test-audio-paula-dma-enable-sanitize:
 test: test-audio-native-waitcycle
 
 test-audio-native-waitcycle:
-	python3 regressions/run_audio_native_waitcycle.py --cc "$(CC)"
+	python3 regressions/run_audio_native_waitcycle.py --cc "$(CC)" --fixture waitcycle
 
 test-audio-native-waitcycle-sanitize:
-	python3 regressions/run_audio_native_waitcycle.py --cc "$(CC)" --sanitize
+	python3 regressions/run_audio_native_waitcycle.py --cc "$(CC)" --sanitize --fixture waitcycle
 
 .PHONY: test-audio-native-waitcycle test-audio-native-waitcycle-sanitize
+
+# Focused audio.device cycle-controls regression.
+AUDIO_NATIVE_CYCLE_CONTROLS_ARGS ?=
+test: test-audio-native-cycle-controls
+
+test-audio-native-cycle-controls:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_native_waitcycle.py" --cc "$(CC)" --fixture cycle-controls $(AUDIO_NATIVE_CYCLE_CONTROLS_ARGS)
+
+test-audio-native-cycle-controls-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_native_waitcycle.py" --cc "$(CC)" --sanitize --fixture cycle-controls $(AUDIO_NATIVE_CYCLE_CONTROLS_ARGS)
+
+.PHONY: test-audio-native-cycle-controls test-audio-native-cycle-controls-sanitize

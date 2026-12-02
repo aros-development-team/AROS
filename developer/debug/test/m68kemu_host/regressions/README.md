@@ -1774,3 +1774,13 @@ The real audio worker dispatch runs against a recording Exec list and
 signal fixture. It checks active, idle and invalid cycle waits, an
 active abort, and reset's flush of active, cached, incoming, queued and
 cycle-wait requests. The fixture uses no AHI device or guest bridge.
+
+## Native audio.device cycle-controls regression
+
+Run `make -C developer/debug/test/m68kemu_host test-audio-native-cycle-controls`
+or add `-sanitize` to the target. The fixture checks FINISH, synchronized
+period and volume, and locks across multiple channels. A direct runner
+invocation selects these checks by default. Use `--fixture waitcycle` for
+the earlier cycle-wait tests. Pass
+`--source-root /path/to/aros` through `AUDIO_NATIVE_CYCLE_CONTROLS_ARGS`
+to run the same fixture on the parent source tree.

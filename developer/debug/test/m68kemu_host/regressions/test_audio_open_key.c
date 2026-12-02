@@ -128,6 +128,8 @@ static struct Task task;
 static struct IORequest *attached;
 static BYTE open_error;
 
+static void m68k_gil_release(struct M68KEmuContext *ctx) {}
+static void m68k_gil_obtain(struct M68KEmuContext *ctx) {}
 static void m68k_log(struct M68KEmuContext *ctx, const char *format, ...) {}
 static APTR AllocVec(size_t size, ULONG flags) { return calloc(1, size); }
 static void FreeVec(APTR ptr) { free(ptr); }
