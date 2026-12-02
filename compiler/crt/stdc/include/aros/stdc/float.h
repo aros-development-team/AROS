@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2023-2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2023-2026, The AROS Development Team. All rights reserved.
 
     C99 floating-point environment
 */
@@ -90,7 +90,7 @@
     #define LDBL_HAS_SUBNORM   DBL_HAS_SUBNORM
   #endif
 #else
-  /* Fallback — assume 80-bit extended precision */
+  /* Fallback - assume 80-bit extended precision */
   #define LDBL_MANT_DIG        64
   #define LDBL_EPSILON         1.084202172485504434007452800869941711E-19L
   #define LDBL_DIG             18
