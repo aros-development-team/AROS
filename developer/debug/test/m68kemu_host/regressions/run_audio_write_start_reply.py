@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import re
 import shlex
-import subprocess
+import subprocess  # nosec B404 - this developer test runs a selected compiler
 import tempfile
 
 
@@ -50,8 +50,8 @@ def run(args, output):
     ]
     if args.sanitize:
         command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
-    subprocess.run(command, check=True)
-    return subprocess.run([exe]).returncode
+    subprocess.run(command, check=True)  # nosec B603 - developer-selected compiler or the fixture just built
+    return subprocess.run([exe]).returncode  # nosec B603 - developer-selected compiler or the fixture just built
 
 
 def main():

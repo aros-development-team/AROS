@@ -234,6 +234,7 @@ static void audio_discard_write_msg(struct Message *msg)
         return;
 #if defined(__AROSEXEC_SMP__)
     void *KernelBase = OpenResource("kernel.resource");
+    (void)KernelBase;   /* used by the KrnSpinLock() and KrnSpinUnLock() macros */
 #endif
     Disable();
 #if defined(__AROSEXEC_SMP__)
