@@ -1582,3 +1582,26 @@ when the library is found and when it is not. The fixture prints `ok` or
 `m68kemu 68k library search paths: <cases> cases, <n> failed, <checks> checks`
 line, and exits 1 when a case failed. On master before this change 21 of
 the 25 cases fail. No CPU, no real DOS and no 68k program run.
+
+## RastPort area pattern regression
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-rastport-area-pattern
+make -C developer/debug/test/m68kemu_host test-rastport-area-pattern-sanitize
+```
+
+The ordinary regression also runs with `make test`. It needs Python 3 and a
+C99 compiler. The optional sanitizer target needs ASan/UBSan. Set `PYTHON`
+and `CC` to select tools. Pass runner options through
+`RASTPORT_AREA_PATTERN_ARGS`, including `--source-root /path/to/aros` for a
+different source tree or `--prepare-only --build-dir /tmp/area-pattern` to
+inspect extracted sources without compiling.
+
+The runner selects RectFill, BltPattern, AreaEnd, and Flood from the manual
+and generated graphics thunk tables and compiles their production bodies
+with recording native calls. The fixture checks guest pattern forwarding
+and native field restoration on window and program-owned RastPorts. It also
+checks original big-endian pattern bytes, mono and multicolor bounds, and
+BltPattern mask handling. The fixture tests the thunk boundary.
