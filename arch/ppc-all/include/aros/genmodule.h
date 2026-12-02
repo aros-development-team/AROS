@@ -123,7 +123,7 @@
 	    "\tstw  %%r8,28(%%r1)\n"   /* Arg 6                */\
 	    "\tstw  %%r9,32(%%r1)\n"   /* Arg 7                */\
 	    "\tstw  %%r10,36(%%r1)\n"  /* Arg 8                */\
-	    "\tstw  %%r12,44(%%r1)\n"  /* current r12          */\
+	    "\tstw  %%r12,40(%%r1)\n"  /* current r12          */\
 	    "\tmr   %%r3,%%r12\n"                                \
 	    "\tbl   __aros_setoffsettable\n"  /* base is in r3 */\
 	    "\tlwz  %%r3,52(%%r1)\n"   /* LR (r3)              */\
