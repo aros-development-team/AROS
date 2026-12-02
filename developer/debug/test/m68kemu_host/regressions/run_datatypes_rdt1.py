@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-"""Check the production datatype object lifecycle thunks."""
+"""Run the production datatypes.library thunks and BOOPSI stand-in code (RDT1) with ordinary picture datatype calls."""
 # Copyright (C) 2026, The AROS Development Team. All rights reserved.
+# The thunks, the stand-in code (m68k_object_of and the class helpers it uses, forget_object, value_to_m68k) and
+# DTM_PROCLAYOUT come verbatim from m68kemu_boopsi.c, the memory accessors from m68kemu_intern.h; datatypes, the
+# shadow table, the heap and the CPU registers are fixture doubles.
 import argparse
 import os
 from pathlib import Path
@@ -16,9 +19,9 @@ ACCESSORS = ('m68k_in_mem', 'm68k_read16', 'm68k_read32', 'm68k_write_allowed', 
 DEFINES = ('O_HEADER', 'O_BODY', 'CL_SIZE', 'CL_ENTRY', 'CL_ID', 'SHADOW_BOBJ',
           'SHADOW_BCLASS', 'G_GADGETID')
 BOOPSI = ('native_to_m68k', 'bobj_of', 'class_slot', 'class_rec', 'mirror_free', 'native_base',
-         'class_body', 'm68k_class_of', 'm68k_object_of', 'sync_gadget', 'forget_object',
-         'boopsi_init')
-VECTORS = ((48, 'NewDTObjectA'), (54, 'DisposeDTObject'))
+         'class_body', 'm68k_class_of', 'm68k_object_of', 'sync_gadget', 'dt_forget',
+         'forget_object', 'boopsi_init', 'value_to_m68k', 'dt_retire', 'dt_proclayout')
+VECTORS = ((48, 'NewDTObjectA'), (54, 'DisposeDTObject'), (60, 'SetDTAttrsA'), (66, 'GetDTAttrsA'))
 
 
 def macro(source, name):
@@ -54,10 +57,29 @@ def run(args, output):
                       source, re.M | re.S)
     body.append(table[0] + '\n')
 
-    body.extend(extract_function(boopsi, name) for name in BOOPSI)
+    body.append(macro((emu / 'm68kemu_shadow.c').read_text(), 'SHADOW_FONTNAME'))
+    layout = re.search(r'^    case DTM_PROCLAYOUT:\n(.*?;)\n', source, re.M | re.S)
+    if layout:
+        body.append(macro(source, 'SHADOW_DTBITMAP'))
+
+    # Compile the same assertions against the previous source, where
+    # DTM_PROCLAYOUT goes through do_method's unsupported-method path.
+    body.extend(extract_function(boopsi, name) for name in BOOPSI
+                if layout or name not in ('dt_forget', 'dt_retire', 'dt_proclayout'))
+    if layout:
+        dispatch = layout[1]
+    else:
+        method = extract_function(boopsi, 'do_method')
+        dispatch = ('    ULONG id = m68k_read32(ctx, mmsg);\n' +
+                    method.split('    default:\n', 1)[1].split('        return 0;', 1)[0] +
+                    '        return 0;')
+    body.append('static IPTR dispatch_layout(struct M68KEmuContext *ctx, ULONG mo,'
+                ' Object *o, ULONG mmsg)\n{\n' + dispatch + '\n}\n')
 
     if manual_table:
         body.append(extract_function(boopsi, 'dt_native'))
+    if vector(manual_table, 66):
+        body.extend(extract_function(boopsi, name) for name in ('dt_log', 'dt_bitmap_out', 'dt_bmh_out', 'dt_pens_out', 'dt_raw_userdata'))
 
     if not vector(manual_table, 48):
         body.append(extract_function(emu / 'm68kemu_runtime.c', 'm68k_native_out'))

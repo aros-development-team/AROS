@@ -57,7 +57,8 @@ typedef struct _Object Object;
 #define OCLASS(o) ((reinterpret_cast<_Object *>(o) - 1)->o_Class)   /* as AROS: the header is before the object */
 struct Gadget { WORD LeftEdge, TopEdge, Width, Height; UWORD Flags; UWORD GadgetID; };
 
-struct M68KBoopsiObj { ULONG m68k; APTR native; ULONG strbuf, strsize, boxbuf, boxsize; APTR owned[8]; };
+struct M68KBoopsiObj { ULONG m68k; APTR native; ULONG strbuf, strsize, boxbuf, boxsize; APTR owned[8];
+                       ULONG dt_bmh, dt_colors, dt_colorsize, dt_bm[2]; };   /* dt_*: RDT1, unused by these classes */
 struct M68KEmuContext
 {
     UBYTE *mem;
@@ -135,6 +136,11 @@ static ULONG shadow_register(M68KEmuContext *c, ULONG a, void *p, UWORD type)
     c->num_shadows++;
     return a;
 }
+/* These objects have no datatype-owned copies. */
+struct M68KStructLayout { const char *name; ULONG m68k_size; UWORD shadow_type; };
+static const M68KStructLayout *shadow_find_layout(const char *) { return nullptr; }
+static void shadow_destroy(M68KEmuContext *, const M68KStructLayout *, ULONG) {}
+
 static void shadow_remove(M68KEmuContext *c, ULONG a)
 {
     for (UWORD i = 0; i < c->num_shadows; i++)

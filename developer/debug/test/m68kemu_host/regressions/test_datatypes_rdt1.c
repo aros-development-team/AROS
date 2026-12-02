@@ -1,9 +1,23 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    The production datatype constructor and destructor run against host
-    doubles for native objects, guest memory, and the allocation table.
+    RDT1: the production datatypes.library thunks and the BOOPSI stand-in code
+    on ordinary picture datatype calls: NewDTObjectA
+    returns an m68k stand-in whose class hook is the boopsi dispatcher (the
+    real m68k_object_of), DisposeDTObject disposes it and drops its copies;
+    DTM_PROCLAYOUT with a NULL GadgetInfo reaches the native object; GetDTAttrsA
+    writes big-endian 32-bit values for PDTA_DestBitMap, PDTA_BitMap (BitMap
+    stand-ins kept apart from FreeBitMap, refreshed when the class remakes the
+    bitmap), PDTA_BitMapHeader (a 68k copy), PDTA_ColorTable (the one-byte pen
+    table, as picture.datatype's ColTable[256], copied for PDTA_NumColors
+    entries at a stable address), PDTA_NumColors and DTA_UserData (the
+    program's raw value both ways), and returns how many it read; other tags
+    are not read and nothing is written for them; objects that are no stand-in
+    take the old path.
+    Exec, datatypes, the shadow table, the heap and the CPU registers are
+    doubles; no CPU runs. This is not an AROS image test.
 */
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +39,7 @@ typedef uintptr_t IPTR; typedef int BOOL; typedef void *APTR; typedef intptr_t B
 #define M68KEMU_MAX_BCLASSES 8
 #define M68KEMU_CLASS_BLOCK 4
 #define M68KEMU_CLASS_BLOCKS 2
+#define DTA_UserData 0x80001073UL
 #define DTA_GroupID 0x8000101fUL
 #define DTA_SourceType 0x80001065UL
 #define DTA_Handle 0x80001066UL
@@ -32,6 +47,18 @@ typedef uintptr_t IPTR; typedef int BOOL; typedef void *APTR; typedef intptr_t B
 #define DTST_RAM 1
 #define DTST_FILE 2
 #define DTST_CLIPBOARD 3
+#define PDTA_BitMapHeader 0x800010c9UL
+#define PDTA_BitMap 0x800010caUL
+#define PDTA_ColorTable 0x800010ceUL
+#define PDTA_NumColors 0x800010d1UL
+#define PDTA_Remap 0x800010d3UL
+#define PDTA_Screen 0x800010d4UL
+#define PDTA_FreeSourceBitMap 0x800010d5UL
+#define PDTA_DestBitMap 0x800010d7UL
+#define PDTA_DestMode 0x800010fbUL
+#define PDTA_UseFriendBitMap 0x800010ffUL
+#define PDTA_MaskPlane 0x80001102UL
+#define DTM_PROCLAYOUT 0x602UL
 
 struct TagItem { ULONG ti_Tag; IPTR ti_Data; };
 struct Hook { APTR h_MinNode[2]; APTR h_Entry; APTR h_SubEntry; APTR h_Data; };
@@ -41,7 +68,16 @@ struct _Object { APTR o_Node[2]; Class *o_Class; };
 typedef struct _Object Object;
 #define OCLASS(o) ((((struct _Object *)(o)) - 1)->o_Class)
 struct Gadget { WORD LeftEdge, TopEdge, Width, Height; UWORD Flags, GadgetID; };
+typedef struct { ULONG MethodID; } *Msg;
+struct gpLayout { ULONG MethodID; APTR gpl_GInfo; LONG gpl_Initial; };
+struct BitMapHeader { UWORD bmh_Width, bmh_Height; WORD bmh_Left, bmh_Top; UBYTE bmh_Depth, bmh_Masking, bmh_Compression, bmh_Pad;
+                      UWORD bmh_Transparent; UBYTE bmh_XAspect, bmh_YAspect; WORD bmh_PageWidth, bmh_PageHeight; };
+struct ColorRegister { UBYTE red, green, blue; };
+struct BitMap { int dummy; };
+struct Window { int dummy; };
+struct Requester { int dummy; };
 struct Screen { int dummy; };
+struct M68KStructLayout { const char *name; ULONG m68k_size; UWORD shadow_type; };
 struct ShadowEntry { ULONG m68k_addr; void *native_ptr; UWORD type; };
 struct M68KEmuContext {
     UBYTE *mem; ULONG mem_size; BOOL low_guard;
@@ -50,7 +86,8 @@ struct M68KEmuContext {
     ULONG boopsi_base, boopsi_logged;
     UWORD num_libs;
     ULONG bclasses[M68KEMU_MAX_BCLASSES];
-    struct M68KBoopsiObj { ULONG m68k; APTR native; ULONG strbuf, strsize, boxbuf, boxsize; APTR owned[8]; } bobjs[M68KEMU_MAX_BOBJS];
+    struct M68KBoopsiObj { ULONG m68k; APTR native; ULONG strbuf, strsize, boxbuf, boxsize; APTR owned[8];
+                           ULONG dt_bmh, dt_colors, dt_colorsize, dt_bm[2]; } bobjs[M68KEMU_MAX_BOBJS];
     struct M68KClassRec { struct M68KEmuContext *ctx; ULONG m68k; struct IClass *native; ULONG body; char *id; } m68kclasses[M68KEMU_CLASS_BLOCK];
     struct M68KClassRec *m68kclass_more[M68KEMU_CLASS_BLOCKS - 1];
     UWORD num_m68kclasses;
@@ -66,7 +103,7 @@ static ULONG regs_a[8], regs_d[8];
 #define THUNK_A(n) (regs_a[n])
 #define THUNK_D(n) (regs_d[n])
 #define THUNK_PTR(n) m68k_to_host_or_shadow(ctx, THUNK_A(n))
-static int low_traps, frees_vec;
+static int logs, low_traps, frees_vec;
 static unsigned setup_calls;
 static BOOL fail_setup;
 #define TEST_BOOPSI_BASE 0x2000UL
@@ -89,6 +126,7 @@ static ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *c, UWORD lib_id, const 
 }
 
 static void m68k_low_write_trap(struct M68KEmuContext *c, ULONG a, const char *w) { (void)c; (void)a; (void)w; low_traps++; }
+static void m68k_log(struct M68KEmuContext *c, const char *f, ...) { (void)c; (void)f; logs++; }
 static void FreeVec(APTR p) { if (p) frees_vec++; free(p); }
 
 /* heap double: blocks from 0x8000 upwards, 16-byte steps; each freed once */
@@ -122,6 +160,20 @@ static void shadow_remove(struct M68KEmuContext *c, ULONG a)
 {
     for (UWORD i = 0; i < c->num_shadows; i++) if (c->shadow_map[i].m68k_addr == a) { c->shadow_map[i] = c->shadow_map[--c->num_shadows]; return; }
 }
+static const struct M68KStructLayout L_BITMAP = { "BitMap", 40, 35 };
+static const struct M68KStructLayout *shadow_find_layout(const char *n) { return !strcmp(n, "BitMap") ? &L_BITMAP : NULL; }
+static ULONG shadow_create(struct M68KEmuContext *c, const struct M68KStructLayout *l, void *n)
+{
+    ULONG m;
+    for (UWORD i = 0; i < c->num_shadows; i++) if (c->shadow_map[i].native_ptr == n && c->shadow_map[i].type == l->shadow_type) return c->shadow_map[i].m68k_addr;
+    if (!(m = M68KEmu_HeapAlloc(c, l->m68k_size, 0))) return 0;
+    shadow_register(c, m, n, l->shadow_type);
+    return m;
+}
+static void shadow_destroy(struct M68KEmuContext *c, const struct M68KStructLayout *l, ULONG a) { shadow_remove(c, a); M68KEmu_HeapFree(c, a, l->m68k_size); }
+static int syncs;
+static void shadow_sync(struct M68KEmuContext *c, const struct M68KStructLayout *l, ULONG a, void *n) { (void)c; (void)l; (void)a; (void)n; syncs++; }
+
 static APTR native_handles[1];
 
 static ULONG m68k_bptr_out(struct M68KEmuContext *c, BPTR p)
@@ -134,6 +186,7 @@ static ULONG m68k_bptr_out(struct M68KEmuContext *c, BPTR p)
 
 #include "rdt1_access.inc"
 
+/* m68k_to_native_taglist double: a shadow maps to its native object, an address in the program's memory becomes a host pointer */
 static struct TagItem *m68k_to_native_taglist(struct M68KEmuContext *c, ULONG p)
 {
     struct TagItem *t;
@@ -162,7 +215,12 @@ static struct { struct _Object hdr; struct Gadget gadget; } nobj = {
     .gadget = { .LeftEdge = -7, .TopEdge = 12, .Width = 320, .Height = 200,
                 .Flags = 0x1234, .GadgetID = 0x5678 }
 };
-static int disposed, new_calls;
+static struct BitMap dest_bm, dest_bm2, src_bm, *cur_dest = &dest_bm;
+static struct BitMapHeader bmh = { 168, 24, 0, 0, 5, 2, 1, 128, 31, 1, 1, 800, 600 };
+static UBYTE pens[256];   /* picture.datatype's ColTable[256]: one pen per colour */
+static IPTR numcolors = 32, userdata, free_source; static int remake_on_layout;
+static int disposed, layouts, new_calls, get_calls_native, set_calls;
+static APTR layout_ginfo; static LONG layout_initial;
 static struct TagItem new_tags[16]; static char new_name[64];
 static IPTR new_source_name;
 static struct Screen screen;
@@ -190,24 +248,78 @@ static APTR NewDTObjectA(const void *name, struct TagItem *t)
     return (Object *)(&nobj.hdr + 1);
 }
 static void DisposeDTObject(APTR o) { if (o == (APTR)(&nobj.hdr + 1)) disposed++; }
+static ULONG GetDTAttrs(Object *o, ULONG tag, IPTR storage, ULONG end)
+{
+    IPTR *s = (IPTR *)storage;
+    (void)end;
+    if (o != (Object *)(&nobj.hdr + 1)) return 0;
+    switch (tag)
+    {
+    case PDTA_DestBitMap: *s = (IPTR)cur_dest; return 1;
+    case PDTA_BitMap: *s = (IPTR)&src_bm; return 1;
+    case PDTA_BitMapHeader: *s = (IPTR)&bmh; return 1;
+    case PDTA_ColorTable: *s = (IPTR)pens; return 1;
+    case PDTA_NumColors: *s = numcolors; return 1;
+    case DTA_UserData: *s = userdata; return 1;
+    case PDTA_FreeSourceBitMap: *s = free_source; return 1;
+    }
+    return 0;
+}
+static ULONG GetDTAttrsA(APTR o, struct TagItem *t) { (void)o; (void)t; get_calls_native++; return 0; }
+static ULONG SetDTAttrsA(APTR o, struct Window *w, struct Requester *r, struct TagItem *t)
+{
+    (void)w; (void)r;
+    set_calls++;
+    if (o != (APTR)(&nobj.hdr + 1)) return 0;
+    for (; t && t->ti_Tag != TAG_DONE; t++) if (t->ti_Tag == DTA_UserData) userdata = t->ti_Data;
+    return 1;
+}
+static IPTR DoMethodA(Object *o, Msg m)
+{
+    struct gpLayout *g = (struct gpLayout *)m;
+    if (o != (Object *)(&nobj.hdr + 1) || m->MethodID != DTM_PROCLAYOUT) return 0;
+    layouts++; layout_ginfo = g->gpl_GInfo; layout_initial = g->gpl_Initial;
+    if (remake_on_layout && g->gpl_Initial)   /* as picture.datatype: FreeDest, AllocDestBM (FreeSource when asked) */
+        cur_dest = cur_dest == &dest_bm ? &dest_bm2 : &dest_bm;
+    return 1;
+}
 
 #include "rdt1.inc"
 
 static unsigned checks, failed;
 #define CHECK(c, l) do { checks++; if (!(c)) { failed++; printf("FAIL %s\n", l); } } while (0)
 
+static void reset(void)
+{
+    memset(memory, 0, sizeof memory); memset(&ctx, 0, sizeof ctx);
+    ctx.mem = memory; ctx.mem_size = MEM_SIZE; ctx.low_guard = TRUE;
+    setup_calls = 0;
+    fail_setup = FALSE;
+    heap_next = 0x8000; heap_live = 0; logs = low_traps = disposed = layouts = new_calls = get_calls_native = set_calls = 0;
+    userdata = 0; numcolors = 32; layout_ginfo = (APTR)1; layout_initial = -5; syncs = 0; cur_dest = &dest_bm; free_source = 0; remake_on_layout = 0;
+    for (int i = 0; i < 256; i++) pens[i] = (UBYTE)(200 - i);
+}
 static void put32(ULONG a, ULONG v) { m68k_write32(&ctx, a, v); }
+static ULONG get32(ULONG a) { return m68k_read32(&ctx, a); }
 static ULONG tags(ULONG at, const ULONG *pairs, int n) { for (int i = 0; i < n; i++) { put32(at + i * 8, pairs[i * 2]); put32(at + i * 8 + 4, pairs[i * 2 + 1]); } put32(at + n * 8, TAG_DONE); return at; }
 
+static ULONG new_object(void)
+{
+    const ULONG scr = 0x4000;
+    shadow_register(&ctx, scr, &screen, 5);
+    strcpy((char *)memory + 0x1000, "RAM:sample.iff");
+    ULONG t[] = { DTA_GroupID, 0x70696374, PDTA_Remap, 1, PDTA_DestMode, 1, PDTA_UseFriendBitMap, 1, PDTA_Screen, scr, PDTA_FreeSourceBitMap, 1 };
+    regs_d[0] = 0x1000; regs_a[0] = tags(0x1100, t, 6);
+    return (ULONG)thunk_dt_NewDTObjectA(&ctx, NULL);
+}
 
 int main(void)
 {
-    ctx.mem = memory;
-    ctx.mem_size = MEM_SIZE;
-    ctx.low_guard = TRUE;
+    ULONG mo;
+
+    reset();
     strcpy((char *)memory + 0x1000, "RAM:sample.iff");
     regs_d[0] = 0x1000;
-
     CHECK(ctx.boopsi_base == 0, "BOOPSI starts uninitialized");
     fail_setup = TRUE;
     CHECK(thunk_dt_NewDTObjectA(&ctx, NULL) == 0 && ctx.boopsi_base == 0 &&
@@ -215,9 +327,7 @@ int main(void)
           "failed BOOPSI setup cannot return a stand-in");
     fail_setup = FALSE;
 
-    ULONG mo = (ULONG)thunk_dt_NewDTObjectA(&ctx, NULL);
-    CHECK(mo && bobj_of(&ctx, mo) && !strcmp(new_name, "RAM:sample.iff"),
-          "a named file returns a BOOPSI stand-in");
+    mo = new_object();
     ULONG mc = m68k_read32(&ctx, mo - 4);
     CHECK(ctx.boopsi_base == TEST_BOOPSI_BASE && setup_calls == 2 && mc &&
           shadow_lookup(&ctx, mc) == &piccl && m68k_read32(&ctx, mc + CL_ENTRY) == TEST_BOOPSI_BASE - 30,
@@ -226,20 +336,170 @@ int main(void)
           m68k_read16(&ctx, mo + 8) == 320 && m68k_read16(&ctx, mo + 10) == 200 &&
           m68k_read16(&ctx, mo + 12) == 0x1234 && m68k_read16(&ctx, mo + G_GADGETID) == 0x5678,
           "the returned stand-in mirrors the native Gadget fields");
-    regs_a[0] = mo;
-    ULONG live = heap_live;
-    thunk_dt_DisposeDTObject(&ctx, NULL);
-    CHECK(disposed == 1 && !bobj_of(&ctx, mo) && !shadow_lookup(&ctx, mo),
-          "disposal drops the BOOPSI registration");
-    CHECK(heap_live + 1 == live, "disposal releases the allocated stand-in");
-    thunk_dt_DisposeDTObject(&ctx, NULL);
-    CHECK(disposed == 1, "a second disposal does nothing");
 
-    regs_d[0] = MEM_SIZE - 2;
-    memset(memory + MEM_SIZE - 2, 'x', 2);
-    regs_a[0] = 0;
-    CHECK(thunk_dt_NewDTObjectA(&ctx, NULL) == 0 && new_calls == 1,
-          "an unterminated file name is refused before the native call");
+    CHECK(mo && bobj_of(&ctx, mo) && bobj_of(&ctx, mo)->native == (APTR)(&nobj.hdr + 1), "NewDTObjectA returns a BOOPSI stand-in for the native object");
+    CHECK(mo < MEM_SIZE && shadow_lookup(&ctx, mo) == (APTR)(&nobj.hdr + 1), "the stand-in is in the program's memory and resolves to the object");
+    CHECK(get32(mo - 4) && shadow_lookup(&ctx, get32(mo - 4)) == &piccl && get32(get32(mo - 4) + 8) == ctx.boopsi_base - 30,
+          "its class (at object - 4, as amiga.lib DoMethod reads it) is an m68k IClass whose hook is the boopsi dispatcher");
+    CHECK(!strcmp(new_name, "RAM:sample.iff") && new_tags[4].ti_Tag == PDTA_Screen && new_tags[4].ti_Data == (IPTR)&screen &&
+          new_tags[0].ti_Data == 0x70696374, "the name and the tags reach the native call, the screen as the native screen");
+    CHECK(logs == 0, "the observed NewDTObjectA tags are not logged");
+    CHECK(m68k_object_of(&ctx, (Object *)(&nobj.hdr + 1)) == mo, "the same native object keeps its stand-in");
+
+    /* DTM_PROCLAYOUT { 0x602, NULL, 1 } through DoMethod */
+    put32(0x1200, DTM_PROCLAYOUT); put32(0x1204, 0); put32(0x1208, 1);
+    CHECK(dispatch_layout(&ctx, mo, (Object *)shadow_lookup(&ctx, mo), 0x1200) == 1 && layouts == 1 && layout_ginfo == NULL && layout_initial == 1,
+          "DTM_PROCLAYOUT with a NULL GadgetInfo reaches the native object with the same gpl_Initial");
+    put32(0x1204, 0x4000);
+    CHECK(dispatch_layout(&ctx, mo, (Object *)shadow_lookup(&ctx, mo), 0x1200) == 0 && layouts == 1 && logs == 1, "a GadgetInfo from 68k code is refused and logged once");
+    CHECK(dispatch_layout(&ctx, mo, (Object *)shadow_lookup(&ctx, mo), MEM_SIZE - 4) == 0 && layouts == 1, "a message running off the program's memory is refused");
+
+    /* GetDTAttrsA PDTA_DestBitMap */
+    put32(0x1300, 0xAAAAAAAA); put32(0x1304, 0xBBBBBBBB);
+    { ULONG t[] = { PDTA_DestBitMap, 0x1300 }; regs_a[0] = mo; regs_a[2] = tags(0x1400, t, 1); }
+    CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1, "GetDTAttrsA PDTA_DestBitMap reads one attribute");
+    {
+        ULONG mb = get32(0x1300);
+        UWORD k, type = 0;
+        for (k = 0; k < ctx.num_shadows; k++) if (ctx.shadow_map[k].m68k_addr == mb) type = ctx.shadow_map[k].type;
+        CHECK(mb && shadow_lookup(&ctx, mb) == &dest_bm && type &&
+              type != L_BITMAP.shadow_type && type != SHADOW_FONTNAME, "the program gets a BitMap stand-in for the native destination bitmap, kept apart from FreeBitMap");
+        CHECK(get32(0x1304) == 0xBBBBBBBB, "only the 4 bytes of the storage are written");
+        regs_a[2] = 0x1400;
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1 && get32(0x1300) == mb && syncs == 1, "asked again, the same stand-in, brought up to date");
+        /* a new DTM_PROCLAYOUT with gpl_Initial: the class frees DestBM and allocates another */
+        cur_dest = &dest_bm2;
+        UWORD before = ctx.num_shadows;
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1 && shadow_lookup(&ctx, get32(0x1300)) == &dest_bm2 && !shadow_lookup(&ctx, mb) &&
+              ctx.num_shadows == before, "a remade destination bitmap gets a new stand-in and the old one goes");
+        cur_dest = &dest_bm;
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1 && shadow_lookup(&ctx, get32(0x1300)) == &dest_bm && ctx.num_shadows == before,
+              "a bitmap at an address used before is mapped afresh, never through a stale entry");
+    }
+    /* PDTA_ColorTable, PDTA_NumColors, DTA_UserData */
+    {
+        ULONG t[] = { PDTA_ColorTable, 0x1310, PDTA_NumColors, 0x1314, DTA_UserData, 0x1318 };
+        regs_a[0] = mo; regs_a[2] = tags(0x1500, t, 3);
+        userdata = 0x00a0b0c0;
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 3, "ColorTable, NumColors and UserData: three attributes read");
+        ULONG ct = get32(0x1310);
+        CHECK(get32(0x1314) == 32 && get32(0x1318) == 0x00a0b0c0, "NumColors and UserData as big-endian 32-bit values");
+        CHECK(ct && memory[ct] == 200 && memory[ct + 1] == 199 && memory[ct + 31] == 169 && memory[ct + 32] == 0,
+              "PDTA_ColorTable is a 68k copy of the one-byte pen table, 32 entries for 32 colours");
+        numcolors = 8; pens[0] = 7;
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 3 && get32(0x1310) == ct && memory[ct] == 7, "read again with fewer colours: the same address, refreshed");
+        numcolors = 256;
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 3 && get32(0x1310) == ct && memory[ct + 255] == (UBYTE)(200 - 255), "and with 256 colours: still the same 256-byte block");
+        numcolors = 32;
+        numcolors = 300;
+        put32(0x1310, 0x11111111);
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 2 && get32(0x1310) == 0x11111111, "a colour count over 256: the table is not copied and not written");
+        numcolors = 0;
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 2 && get32(0x1310) == 0x11111111, "a colour count of 0: the table is not written either");
+        numcolors = 32;
+    }
+    /* PDTA_BitMapHeader */
+    {
+        ULONG t[] = { PDTA_BitMapHeader, 0x1320 };
+        regs_a[2] = tags(0x1600, t, 1);
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1, "PDTA_BitMapHeader read");
+        ULONG h = get32(0x1320);
+        CHECK(h && m68k_read16(&ctx, h) == 168 && m68k_read16(&ctx, h + 2) == 24 && memory[h + 8] == 5 && memory[h + 9] == 2 &&
+              m68k_read16(&ctx, h + 12) == 31 && m68k_read16(&ctx, h + 16) == 800 && m68k_read16(&ctx, h + 18) == 600,
+              "the header is a 68k big-endian copy (bmh_Height at offset 2)");
+    }
+    /* PDTA_BitMap */
+    {
+        ULONG t[] = { PDTA_BitMap, 0x1330 };
+        regs_a[2] = tags(0x1700, t, 1);
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1 && shadow_lookup(&ctx, get32(0x1330)) == &src_bm, "PDTA_BitMap as a second BitMap stand-in");
+    }
+    /* an ordinary re-layout and readback: DoMethod(o, DTM_PROCLAYOUT, NULL, 1), then GetDTAttrsA */
+    {
+        ULONG old_dest = get32(0x1300), old_src = get32(0x1330), hdr = bobj_of(&ctx, mo)->dt_bmh, pentab = bobj_of(&ctx, mo)->dt_colors;
+        remake_on_layout = 1;
+        put32(0x1200, DTM_PROCLAYOUT); put32(0x1204, 0); put32(0x1208, 0);
+        CHECK(dispatch_layout(&ctx, mo, (Object *)shadow_lookup(&ctx, mo), 0x1200) == 1 && shadow_lookup(&ctx, old_dest) == cur_dest &&
+              shadow_lookup(&ctx, old_src) == &src_bm, "a layout without gpl_Initial that keeps DestBM keeps both stand-ins");
+        put32(0x1208, 1); free_source = 0;
+        CHECK(dispatch_layout(&ctx, mo, (Object *)shadow_lookup(&ctx, mo), 0x1200) == 1 && !shadow_lookup(&ctx, old_dest) &&
+              shadow_lookup(&ctx, old_src) == &src_bm, "gpl_Initial remakes DestBM: its stand-in goes before the program runs again, SrcBM stays without FreeSourceBitMap");
+        CHECK(hdr && pentab && hdr == bobj_of(&ctx, mo)->dt_bmh && pentab == bobj_of(&ctx, mo)->dt_colors && m68k_read16(&ctx, hdr) == 168 &&
+              memory[pentab] == pens[0], "the header and pen copies stay where they were");
+        { ULONG t[] = { PDTA_DestBitMap, 0x1300 }; regs_a[0] = mo; regs_a[2] = tags(0x1e00, t, 1); }
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1 && shadow_lookup(&ctx, get32(0x1300)) == cur_dest, "the readback gets a stand-in for the new DestBM");
+        free_source = 1;
+        CHECK(dispatch_layout(&ctx, mo, (Object *)shadow_lookup(&ctx, mo), 0x1200) == 1 && !shadow_lookup(&ctx, get32(0x1300)) &&
+              !shadow_lookup(&ctx, old_src), "with FreeSourceBitMap set the SrcBM stand-in goes too");
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1 && shadow_lookup(&ctx, get32(0x1300)) == cur_dest, "and the next readback works again");
+        { ULONG t[] = { PDTA_BitMap, 0x1330 }; regs_a[2] = tags(0x1f00, t, 1); }
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1 && shadow_lookup(&ctx, get32(0x1330)) == &src_bm, "as does the PDTA_BitMap readback");
+        remake_on_layout = 0; free_source = 0;
+    }
+    /* a tag not listed, unaligned and guarded storage, TAG_SKIP / TAG_IGNORE / TAG_MORE */
+    {
+        int before = logs;
+        put32(0x1340, 0x22222222);
+        ULONG t[] = { PDTA_MaskPlane, 0x1340 };
+        regs_a[2] = tags(0x1800, t, 1);
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 0 && get32(0x1340) == 0x22222222 && logs == before + 1, "a tag not listed is not read, nothing written, logged once");
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 0 && logs == before + 1, "and logged only once");
+        ULONG t2[] = { PDTA_NumColors, 0x1351, PDTA_NumColors, 0x0040 };
+        regs_a[2] = tags(0x1900, t2, 2);
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 0 && low_traps == 0, "odd storage and storage in guarded low memory are not written");
+        ULONG t3[] = { TAG_SKIP, 1, PDTA_NumColors, 0x1360, TAG_IGNORE, 0, TAG_MORE, 0x1a40 };
+        tags(0x1a00, t3, 4);
+        ULONG t4[] = { DTA_UserData, 0x1364 };
+        tags(0x1a40, t4, 1);
+        put32(0x1360, 0x33333333);
+        regs_a[2] = 0x1a00;
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1 && get32(0x1360) == 0x33333333 && get32(0x1364) == 0x00a0b0c0, "TAG_SKIP, TAG_IGNORE and TAG_MORE are followed as tag lists are");
+    }
+    /* SetDTAttrsA DTA_UserData is the program's own value */
+    {
+        ULONG t[] = { DTA_UserData, 0x2468 };
+        regs_a[0] = mo; regs_a[1] = 0; regs_a[2] = 0; regs_a[3] = tags(0x1b00, t, 1);
+        CHECK(thunk_dt_SetDTAttrsA(&ctx, NULL) == 1 && userdata == 0x2468, "SetDTAttrsA passes DTA_UserData as the program's raw value, not a host pointer");
+        ULONG g[] = { DTA_UserData, 0x1370 };
+        regs_a[2] = tags(0x1c00, g, 1);
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1 && get32(0x1370) == 0x2468, "and GetDTAttrsA gives it back unchanged");
+        /* a raw value that equals a native pointer some shadow names stays the raw value */
+        shadow_register(&ctx, 0x6000, (void *)(uintptr_t)0x00a0b0c0, 22);
+        put32(0x1b04, 0x00a0b0c0); regs_a[0] = mo; regs_a[3] = 0x1b00;
+        CHECK(thunk_dt_SetDTAttrsA(&ctx, NULL) == 1 && userdata == 0x00a0b0c0, "a raw value that happens to equal a shadowed native pointer is stored as it is");
+        regs_a[2] = 0x1c00;
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1 && get32(0x1370) == 0x00a0b0c0, "and comes back as it is, not as that shadow");
+        shadow_remove(&ctx, 0x6000);
+    }
+    /* DisposeDTObject: the object and everything shown for it go */
+    {
+        ULONG live = heap_live;
+        UWORD shadows = ctx.num_shadows;
+        regs_a[0] = mo;
+        thunk_dt_DisposeDTObject(&ctx, NULL);
+        CHECK(disposed == 1 && !bobj_of(&ctx, mo) && !shadow_lookup(&ctx, mo), "DisposeDTObject disposes the native object and forgets the stand-in");
+        CHECK(!shadow_lookup(&ctx, get32(0x1300)) && !shadow_lookup(&ctx, get32(0x1330)) && ctx.num_shadows == shadows - 3,
+              "both BitMap stand-ins leave the shadow table with it (native code freed the bitmaps)");
+        CHECK(heap_live == live - 5, "the object, two BitMap stand-ins, header and pen table are freed");
+        thunk_dt_DisposeDTObject(&ctx, NULL);
+        CHECK(disposed == 1, "a second DisposeDTObject of the same address does nothing");
+    }
+    /* a failed NewDTObjectA; objects that are no stand-in take the old path */
+    reset();
+    strcpy((char *)memory + 0x1000, "missing");
+    regs_d[0] = 0x1000; regs_a[0] = 0;
+    CHECK(thunk_dt_NewDTObjectA(&ctx, NULL) == 0 && ctx.num_shadows == 0, "a failed NewDTObjectA returns 0 and makes no stand-in");
+    regs_d[0] = MEM_SIZE - 3; memset(memory + MEM_SIZE - 3, 'x', 3);
+    CHECK(thunk_dt_NewDTObjectA(&ctx, NULL) == 0 && new_calls == 1, "a name running off the program's memory is not passed");
+    shadow_register(&ctx, 0x5000, (APTR)(&nobj.hdr + 1), 22);
+    { ULONG t[] = { PDTA_NumColors, 0x1380 }; regs_a[0] = 0x5000; regs_a[2] = tags(0x1d00, t, 1); }
+    put32(0x1380, 0x44444444);
+    CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 0 && get_calls_native == 1 && get32(0x1380) == 0x44444444, "an object that is no stand-in takes the old GetDTAttrsA path");
+    regs_a[0] = 0x5000;
+    thunk_dt_DisposeDTObject(&ctx, NULL);
+    CHECK(disposed == 1, "and the old DisposeDTObject path");
+
+    reset();
     {
         const ULONG clipboard[] = { DTA_SourceType, DTST_CLIPBOARD };
         const ULONG ram[] = { DTA_SourceType, DTST_RAM, DTA_GroupID, 0x70696374 };
@@ -262,8 +522,7 @@ int main(void)
         }
     }
 
-    CHECK(setup_calls == 2, "later datatype objects reuse the same BOOPSI base");
-
-    printf("m68kemu datatype object lifetime: %u checks, %u failed\n", checks, failed);
+    CHECK(setup_calls == 1, "later datatype objects reuse the same BOOPSI base");
+    printf("m68kemu datatypes RDT1: %u checks, %u failed\n", checks, failed);
     return failed ? 1 : 0;
 }

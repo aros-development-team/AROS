@@ -40,6 +40,7 @@
 #include <images/label.h>
 #include <datatypes/datatypes.h>
 #include <datatypes/datatypesclass.h>
+#include <datatypes/pictureclass.h>
 #include <proto/exec.h>
 #include <proto/intuition.h>
 #include <proto/utility.h>
@@ -60,6 +61,7 @@ ULONG m68k_window_shadow(struct M68KEmuContext *ctx, struct Window *w);
 #define SHADOW_BOBJ   31
 #define SHADOW_BCLASS 32
 #define SHADOW_BNODE  33
+#define SHADOW_DTBITMAP 16     /* RDT1: a BitMap a datatype object owns, shown in BitMap layout; FreeBitMap() leaves it */
 
 /* m68k layouts */
 #define O_HEADER      12        /* struct _Object: MinNode, o_Class */
@@ -247,11 +249,37 @@ static void sync_gadget(struct M68KEmuContext *ctx, ULONG mo, Object *o)
     m68k_write16(ctx, mo + G_GADGETID, g->GadgetID);
 }
 
+/* RDT1: what a datatype object's attributes were shown as goes with it:
+   the BitMap stand-ins (its BitMaps are its own, native code frees them)
+   and the 68k copies of its header and colour table */
+static void dt_forget(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b)
+{
+    const struct M68KStructLayout *bl = shadow_find_layout("BitMap");
+
+    for (int i = 0; i < 2; i++)
+        if (b->dt_bm[i])
+        {
+            for (UWORD k = 0; bl && k < ctx->num_shadows; k++)
+                if (ctx->shadow_map[k].m68k_addr == b->dt_bm[i] && ctx->shadow_map[k].type == SHADOW_DTBITMAP)
+                {
+                    shadow_destroy(ctx, bl, b->dt_bm[i]);
+                    break;
+                }
+            b->dt_bm[i] = 0;
+        }
+    if (b->dt_bmh)
+        M68KEmu_HeapFree(ctx, b->dt_bmh, 0);
+    if (b->dt_colors)
+        M68KEmu_HeapFree(ctx, b->dt_colors, 0);
+    b->dt_bmh = b->dt_colors = b->dt_colorsize = 0;
+}
+
 static void forget_object(struct M68KEmuContext *ctx, ULONG mo)
 {
     struct M68KBoopsiObj *b = bobj_of(ctx, mo);
     if (b)
     {
+        dt_forget(ctx, b);
         for (int i = 0; i < 8; i++)
             FreeVec(b->owned[i]);
         memset(b, 0, sizeof(*b));
@@ -872,6 +900,70 @@ static ULONG get_attr(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG att
 
 static ULONG node_out(struct M68KEmuContext *ctx, struct Node *n);
 
+/* RDT1: drop the BitMap stand-in of one slot (0 PDTA_BitMap, 1 PDTA_DestBitMap)
+   of a datatype object: its native bitmap is the class's and has been or
+   will be freed by it; the next read makes a fresh one */
+static void dt_retire(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, int slot)
+{
+    const struct M68KStructLayout *bl = shadow_find_layout("BitMap");
+
+    if (!b || !b->dt_bm[slot])
+        return;
+    for (UWORD k = 0; bl && k < ctx->num_shadows; k++)
+        if (ctx->shadow_map[k].m68k_addr == b->dt_bm[slot] && ctx->shadow_map[k].type == SHADOW_DTBITMAP)
+        {
+            shadow_destroy(ctx, bl, b->dt_bm[slot]);
+            break;
+        }
+    b->dt_bm[slot] = 0;
+}
+
+/* RDT1: DTM_PROCLAYOUT { MethodID, gpl_GInfo, gpl_Initial } outside a window,
+   as a program asks a datatype object to lay itself out before it reads the
+   object's bitmap. A GadgetInfo from 68k code is
+   not translated: such a message is refused, logged once.
+   picture.datatype lays out again when gpl_Initial is set (or the object was
+   not laid out yet): it frees DestBM and allocates another, and frees SrcBM
+   too when PDTA_FreeSourceBitMap is set. The stand-ins of the bitmaps it may
+   have replaced go before the program runs again; the header and pen copies
+   and BitMaps the program owns stay. */
+static IPTR dt_proclayout(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG mmsg)
+{
+    struct M68KBoopsiObj *b = bobj_of(ctx, mo);
+    struct gpLayout m;
+    IPTR dest_before = 0, dest_after = 0, free_source = 0, r;
+
+    if (!m68k_in_mem(ctx, mmsg, 12))
+        return 0;
+    if (m68k_read32(ctx, mmsg + 4))
+    {
+        if (!(ctx->boopsi_logged & 4))
+        {
+            ctx->boopsi_logged |= 4;
+            m68k_log(ctx, "%s: DTM_PROCLAYOUT with a GadgetInfo from 68k code is not supported yet",
+                     ctx->program_name[0] ? ctx->program_name : "68k program");
+        }
+        return 0;
+    }
+    m.MethodID = DTM_PROCLAYOUT;
+    m.gpl_GInfo = NULL;
+    m.gpl_Initial = (LONG)m68k_read32(ctx, mmsg + 8);
+    if (b)
+        GetDTAttrs(o, PDTA_DestBitMap, (IPTR)&dest_before, TAG_DONE);
+    r = DoMethodA(o, (Msg)&m);
+    if (b && (b->dt_bm[0] || b->dt_bm[1]))
+    {
+        GetDTAttrs(o, PDTA_DestBitMap, (IPTR)&dest_after, TAG_DONE);
+        if (m.gpl_Initial || dest_after != dest_before)
+        {
+            dt_retire(ctx, b, 1);
+            if (GetDTAttrs(o, PDTA_FreeSourceBitMap, (IPTR)&free_source, TAG_DONE) == 1 && free_source)
+                dt_retire(ctx, b, 0);
+        }
+    }
+    return r ? 1 : 0;
+}
+
 static IPTR do_method(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG mmsg,
                       struct Window *win, struct Requester *req, BOOL gadget)
 {
@@ -950,6 +1042,8 @@ static IPTR do_method(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG mms
     case WM_RETHINK:
         r = DoMethod(o, id);
         break;
+    case DTM_PROCLAYOUT:
+        return dt_proclayout(ctx, mo, o, mmsg);
     case LBM_ADDNODE:
     case LBM_EDITNODE:
     case LBM_REMNODE:
@@ -1180,7 +1274,23 @@ static IPTR thunk_boopsi_dispatch(struct M68KEmuContext *ctx, void *cpu)
 
 static void boopsi_init(struct M68KEmuContext *ctx);
 
-/* Datatype objects returned to 68k code use the BOOPSI stand-in. */
+/* ---------------------------------------------------------------------- */
+/* datatypes.library (RDT1)                                                */
+
+/* A datatype object is a BOOPSI object: NewDTObjectA hands the program the
+   same m68k stand-in as NewObjectA, so amiga.lib DoMethod() on it reaches
+   thunk_boopsi_dispatch and the native object. Its attributes are read into
+   native IPTR scratch, one at a time, and written to the program as checked
+   big-endian 32-bit values: its BitMaps as BitMap stand-ins that stay the
+   object's, its BitMapHeader and pen table (PDTA_ColorTable: one UBYTE pen
+   per colour, picture.datatype's ColTable[256]) as 68k copies at addresses
+   that stay the same while the object lives. Attributes not listed here are
+   not read for the program (logged once); objects that are no stand-in take
+   the old path. */
+
+/* the native object behind an address that is no stand-in, as the generated
+   thunks resolved it; an address in the program's own memory is no
+   datatype object and is not passed to native code */
 static APTR dt_native(struct M68KEmuContext *ctx, ULONG mo)
 {
     APTR o = m68k_to_host_or_shadow(ctx, mo);
@@ -1188,6 +1298,107 @@ static APTR dt_native(struct M68KEmuContext *ctx, ULONG mo)
     if (o && (UBYTE *)o >= ctx->mem && (UBYTE *)o < ctx->mem + ctx->mem_size)
         return NULL;
     return o;
+}
+
+static void dt_log(struct M68KEmuContext *ctx, ULONG bit, const char *what, ULONG tag)
+{
+    if (ctx->boopsi_logged & bit)
+        return;
+    ctx->boopsi_logged |= bit;
+    m68k_log(ctx, "%s: %s %08lx from 68k code is not supported yet",
+             ctx->program_name[0] ? ctx->program_name : "68k program", what, (unsigned long)tag);
+}
+
+/* The m68k BitMap for a BitMap the object owns, one slot per attribute
+   (0 PDTA_BitMap, 1 PDTA_DestBitMap): in BitMap layout, under its own shadow
+   type so FreeBitMap() does not take it, dropped with the object. The class
+   frees and remakes these bitmaps (DTM_PROCLAYOUT with gpl_Initial frees
+   DestBM and allocates a new one, FreeSourceBitMap frees SrcBM), so each read
+   checks the slot: the same native BitMap is brought up to date in place,
+   another one replaces the stand-in of the old (already freed by the class).
+   A BitMap the program has under its own shadow keeps it. */
+static ULONG dt_bitmap_out(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, int slot, struct BitMap *bm)
+{
+    const struct M68KStructLayout *bl = shadow_find_layout("BitMap");
+    ULONG m;
+
+    if (!bl)
+        return 0;
+    if (b->dt_bm[slot])
+    {
+        UWORD k;
+
+        for (k = 0; k < ctx->num_shadows; k++)
+            if (ctx->shadow_map[k].m68k_addr == b->dt_bm[slot] && ctx->shadow_map[k].type == SHADOW_DTBITMAP)
+                break;
+        if (k < ctx->num_shadows && bm && ctx->shadow_map[k].native_ptr == bm)
+        {
+            shadow_sync(ctx, bl, b->dt_bm[slot], bm);
+            return b->dt_bm[slot];
+        }
+        if (k < ctx->num_shadows)
+            shadow_destroy(ctx, bl, b->dt_bm[slot]);
+        b->dt_bm[slot] = 0;
+    }
+    if (!bm)
+        return 0;
+    if ((m = native_to_m68k(ctx, bm, bl->shadow_type)))
+        return m;
+    if (!(m = shadow_create(ctx, bl, bm)))
+        return 0;
+    for (UWORD k = 0; k < ctx->num_shadows; k++)
+        if (ctx->shadow_map[k].m68k_addr == m && ctx->shadow_map[k].type == bl->shadow_type)
+        {
+            ctx->shadow_map[k].type = SHADOW_DTBITMAP;
+            break;
+        }
+    b->dt_bm[slot] = m;
+    return m;
+}
+
+/* struct BitMapHeader, 20 bytes in 68k order, kept with the object */
+static ULONG dt_bmh_out(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, const struct BitMapHeader *h)
+{
+    ULONG m;
+
+    if (!h)
+        return 0;
+    if (!b->dt_bmh && !(b->dt_bmh = M68KEmu_HeapAlloc(ctx, 20, MEMF_CLEAR)))
+        return 0;
+    m = b->dt_bmh;
+    m68k_write16(ctx, m, h->bmh_Width);
+    m68k_write16(ctx, m + 2, h->bmh_Height);
+    m68k_write16(ctx, m + 4, (UWORD)h->bmh_Left);
+    m68k_write16(ctx, m + 6, (UWORD)h->bmh_Top);
+    ctx->mem[m + 8] = h->bmh_Depth;
+    ctx->mem[m + 9] = h->bmh_Masking;
+    ctx->mem[m + 10] = h->bmh_Compression;
+    ctx->mem[m + 11] = h->bmh_Pad;
+    m68k_write16(ctx, m + 12, h->bmh_Transparent);
+    ctx->mem[m + 14] = h->bmh_XAspect;
+    ctx->mem[m + 15] = h->bmh_YAspect;
+    m68k_write16(ctx, m + 16, (UWORD)h->bmh_PageWidth);
+    m68k_write16(ctx, m + 18, (UWORD)h->bmh_PageHeight);
+    return m;
+}
+
+/* the pen table (PDTA_ColorTable: one UBYTE pen per colour) for as many
+   entries as the object's PDTA_NumColors says, 1 to 256, in a 256-byte block
+   kept with the object: its address stays the same for every read */
+static ULONG dt_pens_out(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, Object *o, const UBYTE *pens)
+{
+    IPTR count = 0;
+
+    if (!pens || GetDTAttrs(o, PDTA_NumColors, (IPTR)&count, TAG_DONE) != 1 || count < 1 || count > 256)
+        return 0;
+    if (!b->dt_colors)
+    {
+        if (!(b->dt_colors = M68KEmu_HeapAlloc(ctx, 256, MEMF_CLEAR)))
+            return 0;
+        b->dt_colorsize = 256;
+    }
+    memcpy(ctx->mem + b->dt_colors, pens, (size_t)count);
+    return b->dt_colors;
 }
 
 /* -48: NewDTObjectA(D0=name, A0=attrs): the tags as for any native call;
@@ -1256,9 +1467,127 @@ static IPTR thunk_dt_DisposeDTObject(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+/* the raw 68k value of the k-th DTA_UserData item of a tag list, walked as
+   m68k_to_native_taglist walks it */
+static ULONG dt_raw_userdata(struct M68KEmuContext *ctx, ULONG p, int k)
+{
+    ULONG guard = 0;
+
+    while (p && m68k_in_mem(ctx, p, 8) && guard++ < 2048)
+    {
+        ULONG tag = m68k_read32(ctx, p), v = m68k_read32(ctx, p + 4);
+
+        if (tag == TAG_DONE)
+            break;
+        if (tag == TAG_MORE) { p = v; continue; }
+        if (tag == TAG_SKIP) { p += 8 * (v + 1); continue; }
+        p += 8;
+        if (tag == DTA_UserData && k-- == 0)
+            return v;
+    }
+    return 0;
+}
+
+/* -60: SetDTAttrsA(A0=o, A1=win, A2=req, A3=attrs): DTA_UserData is the
+   program's own value and is passed as it is; other tags as for any call */
+static IPTR thunk_dt_SetDTAttrsA(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG mo = THUNK_A(0);
+    struct M68KBoopsiObj *b = bobj_of(ctx, mo);
+    struct TagItem *t = m68k_to_native_taglist(ctx, THUNK_A(3));
+    struct Window *win = (struct Window *)m68k_to_host_or_shadow(ctx, THUNK_A(1));
+    struct Requester *req = (struct Requester *)m68k_to_host_or_shadow(ctx, THUNK_A(2));
+    IPTR r;
+
+    if (b && t)
+    {
+        int k = 0;
+
+        for (struct TagItem *ti = t; ti->ti_Tag != TAG_DONE; ti++)
+            if (ti->ti_Tag == DTA_UserData)
+                ti->ti_Data = dt_raw_userdata(ctx, THUNK_A(3), k++);
+            else
+                dt_log(ctx, 32, "SetDTAttrsA tag (passed as for any call)", ti->ti_Tag);
+    }
+    r = (b || dt_native(ctx, mo)) ? SetDTAttrsA(b ? (Object *)b->native : dt_native(ctx, mo), win, req, t) : 0;
+    FreeVec(t);
+    return r;
+}
+
+/* -66: GetDTAttrsA(A0=o, A2=attrs) -> D0 the number of attributes read */
+static IPTR thunk_dt_GetDTAttrsA(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG mo = THUNK_A(0), p = THUNK_A(2), n = 0, guard = 0;
+    struct M68KBoopsiObj *b = bobj_of(ctx, mo);
+    Object *o;
+
+    if (!b)
+    {
+        APTR no = dt_native(ctx, mo);
+        struct TagItem *t;
+        IPTR r;
+
+        if (!no)
+            return 0;
+        t = m68k_to_native_taglist(ctx, p);
+        r = GetDTAttrsA(no, t);
+        FreeVec(t);
+        return r;
+    }
+    o = (Object *)b->native;
+    while (p && m68k_in_mem(ctx, p, 8) && guard++ < 256)
+    {
+        ULONG tag = m68k_read32(ctx, p), ms = m68k_read32(ctx, p + 4), out;
+        IPTR v = 0;
+
+        if (tag == TAG_DONE)
+            break;
+        if (tag == TAG_MORE) { p = ms; continue; }
+        if (tag == TAG_SKIP) { p += 8 * (ms + 1); continue; }
+        p += 8;
+        if (tag == TAG_IGNORE)
+            continue;
+        if (tag != PDTA_BitMap && tag != PDTA_DestBitMap && tag != PDTA_BitMapHeader && tag != PDTA_ColorTable &&
+            tag != PDTA_NumColors && tag != DTA_UserData)
+        {
+            dt_log(ctx, 16, "GetDTAttrsA tag (not read)", tag);
+            continue;
+        }
+        if (!m68k_in_mem(ctx, ms, 4) || (ms & 1) || !m68k_write_allowed(ctx, ms) ||
+            GetDTAttrs(o, tag, (IPTR)&v, TAG_DONE) != 1)
+            continue;
+        switch (tag)
+        {
+        case PDTA_BitMap:
+        case PDTA_DestBitMap:
+            out = dt_bitmap_out(ctx, b, tag == PDTA_DestBitMap, (struct BitMap *)v);
+            break;
+        case PDTA_BitMapHeader:
+            out = dt_bmh_out(ctx, b, (const struct BitMapHeader *)v);
+            break;
+        case PDTA_ColorTable:
+            out = dt_pens_out(ctx, b, o, (const UBYTE *)v);
+            break;
+        case PDTA_NumColors:
+            out = (ULONG)v;
+            break;
+        default:   /* DTA_UserData: the program's own 32-bit value, as SetDTAttrsA stored it */
+            out = (ULONG)v;
+            break;
+        }
+        if (v && !out && tag != PDTA_NumColors && tag != DTA_UserData)
+            continue;   /* nothing the program could use: not counted, nothing written */
+        m68k_write32(ctx, ms, out);
+        n++;
+    }
+    return n;
+}
+
 const struct M68KThunkEntry m68kemu_datatypes_manual[] = {
     { 48, thunk_dt_NewDTObjectA },
     { 54, thunk_dt_DisposeDTObject },
+    { 60, thunk_dt_SetDTAttrsA },
+    { 66, thunk_dt_GetDTAttrsA },
 };
 const ULONG m68kemu_datatypes_manual_count = sizeof(m68kemu_datatypes_manual) / sizeof(m68kemu_datatypes_manual[0]);
 

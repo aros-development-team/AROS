@@ -945,6 +945,13 @@ validation, clipboard units, sources with no filename, and disposal.
 The optional sanitizer
 target runs the same fixture with ASan and UBSan.
 
+## Datatype attributes and layout
+
+The same fixture checks translation of picture attributes for a 68k
+caller, bitmap headers and colour tables, and invalidation of borrowed
+bitmap stand-ins across layout and disposal. It substitutes native
+datatype calls and does not run a 68k program.
+
 ## Generated shadow layouts
 
 Run from the repository root:
