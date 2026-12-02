@@ -75,6 +75,16 @@ test-thunk-tables:
 
 # The full host suite already requires this Moira checkout.
 LIBRARY_LOADING_ARGS ?=
+test: test-math-library-versions
+
+test-math-library-versions:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_math_library_versions.py" --cc "$(CC)" $(MATH_LIBRARY_VERSIONS_ARGS)
+
+test-math-library-versions-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_math_library_versions.py" --cc "$(CC)" --sanitize $(MATH_LIBRARY_VERSIONS_ARGS)
+
+.PHONY: test-math-library-versions test-math-library-versions-sanitize
+
 test: test-library-loading-versions
 
 test-library-loading-versions:

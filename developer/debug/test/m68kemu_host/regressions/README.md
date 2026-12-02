@@ -613,6 +613,19 @@ or application. They do not cover how the initial arguments reach the
 guest Process, which has its own regression above.
 
 
+## Built-in math library versions
+
+```sh
+make -C developer/debug/test/m68kemu_host test-math-library-versions
+make -C developer/debug/test/m68kemu_host test-math-library-versions-sanitize
+```
+
+The fixture runs the production `M68KEmu_SetupLibBase()` and checks the guest
+header bytes. All six built-in math libraries report version 40 when there is
+no native library. A native math library keeps its version and revision, and
+an unrelated missing native library keeps version zero. The runner accepts
+`--source-root`, `--build-dir` and `--prepare-only`.
+
 ## 68k library loading bounds
 
 Run from the repository root:
