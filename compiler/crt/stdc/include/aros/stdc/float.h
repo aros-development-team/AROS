@@ -73,7 +73,7 @@
     #define LDBL_DECIMAL_DIG   21
     #define LDBL_HAS_SUBNORM   1
   #endif
-#elif defined __arm__
+#elif defined __arm__ || defined __powerpc__ || defined __ppc__
   /* long double is same as double */
   #define LDBL_MANT_DIG        DBL_MANT_DIG
   #define LDBL_EPSILON         ((long double)DBL_EPSILON)
