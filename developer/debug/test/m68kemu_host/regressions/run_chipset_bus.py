@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Check the chipset bus trace against goldens derived from AROS master."""
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+# Author: Michele Dipace (@kaffeine1)
+
+import argparse
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess  # nosec B404 - the developer selects a test compiler
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+from run_memory_bounds import extract_function
+
+HERE = Path(__file__).resolve().parent
+BRIDGE = Path('rom/m68kemu')
+
+
+def sections(path, names):
+    return ''.join(extract_function(path, name) for name in names.split())
+
+
+def between(path, start, end):
+    source = path.read_text()
+    start_at = source.index(start)
+    return source[start_at:source.index(end, start_at)]
+
+
+def prepare(root, output):
+    output.mkdir(parents=True, exist_ok=True)
+    bridge = root / BRIDGE
+    baseline = not (bridge / 'm68kemu_chipset.c').is_file()
+    moira = bridge / 'm68kemu_moira.cpp'
+    thunks = bridge / 'm68kemu_thunks.c'
+    constants = [line for line in moira.read_text().splitlines()
+                 if re.match(r'^#define (NEST_SENTINEL|SENTINEL_ADDR)\s', line)]
+    assert len(constants) == 2
+    (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
+    methods = ('beamAdvance ciaTrace ciaDecode ciaRead ciaWrite ' if baseline else '')
+    methods += 'customRead16 customWrite16 read8 read16 write8 write16'
+    (output / 'methods.inc').write_text(sections(moira, methods))
+    (output / 'engine.inc').write_text(sections(moira, 'M68KEmu_EngineRead M68KEmu_EngineWrite'))
+    irq = between(moira, '            ctx->pc_ring[ctx->pc_ring_pos++ & 511] = pc;\n            if (ctx->',
+                  '            if (m68k_read32(ctx, 4) != ctx->m68k_sysbase')
+    (output / 'irq.inc').write_text(irq.split('\n', 1)[1])
+    thunk_names = ('cia_vector cia_able ' if baseline else 'cia_vector ') + (
+        'thunk_exec_AddIntServer thunk_exec_RemIntServer ciaa_AddICRVector '
+        'ciaa_RemICRVector ciaa_AbleICR ciab_AddICRVector ciab_AbleICR cia_SetICR'
+    )
+    (output / 'thunks.inc').write_text(sections(thunks, thunk_names))
+    chipset = '#include "m68kemu_chipset.c"\n'
+    if baseline:
+        chipset = between(bridge / 'm68kemu_runtime.c', '/* ── Vertical blank clock', '/* the last library calls')
+        chipset += between(bridge / 'm68kemu_devices.c', '/* ── The audio registers', '/* exec -450: CloseDevice')
+        # In C++ the baseline tag declared inside the context is nested.
+        chipset = '#define M68KCiaTimer M68KEmuContext::M68KCiaTimer\n' + chipset + '#undef M68KCiaTimer\n'
+        path = output / 'thunks.inc'
+        path.write_text('#define M68KCiaTimer M68KEmuContext::M68KCiaTimer\n' +
+                        path.read_text() + '#undef M68KCiaTimer\n')
+    (output / 'chipset.inc').write_text(chipset)
+
+
+def run(args, output):
+    root = args.source_root.resolve()
+    prepare(root, output)
+    if args.prepare_only:
+        print(f'Prepared chipset bus fixture in {output}')
+        return 0
+
+    executable = output / 'test_chipset_bus'
+    command = shlex.split(args.cxx) + [
+        '-std=c++20', '-Wall', '-Wextra', '-Werror',
+        '-Wno-unused-parameter', '-Wno-unused-function', '-g',
+        '-I' + str(output), '-I' + str(HERE.parent / 'stubs'),
+        '-I' + str(root / BRIDGE), '-idirafter', str(root / 'compiler/include'),
+        str(HERE / 'test_chipset_bus.cpp'), '-o', str(executable),
+    ]
+    if args.sanitize:
+        command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
+    subprocess.run(command, check=True)  # nosec B603
+    return subprocess.run([str(executable)]).returncode  # nosec B603
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--source-root', type=Path, default=HERE.parents[4])
+    parser.add_argument('--build-dir', type=Path)
+    parser.add_argument('--cxx', default=os.environ.get('CXX', 'c++'))
+    parser.add_argument('--sanitize', action='store_true')
+    parser.add_argument('--prepare-only', action='store_true')
+    args = parser.parse_args()
+    if args.prepare_only and args.build_dir is None:
+        parser.error('--prepare-only requires --build-dir')
+    if args.build_dir:
+        return run(args, args.build_dir.resolve())
+    with tempfile.TemporaryDirectory(prefix='m68kemu-chipset-') as scratch:
+        return run(args, Path(scratch))
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

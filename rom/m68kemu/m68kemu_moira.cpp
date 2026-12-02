@@ -211,70 +211,9 @@ public:
         return true;
     }
 
-    /* ── Custom chip register emulation ──────────────────────────── */
-
-    /* Advance beam position by 'ticks' color clocks (PAL: 313 lines × 227 clocks) */
-    void beamAdvance(int ticks)
-    {
-        ctx->beam_h += ticks;
-        while (ctx->beam_h >= PAL_CLOCKS_PER_LINE)
-        {
-            ctx->beam_h -= PAL_CLOCKS_PER_LINE;
-            ctx->beam_v++;
-            if (ctx->beam_v >= PAL_LINES_PER_FRAME)
-            {
-                ctx->beam_v = 0;
-                ctx->beam_lof ^= 1;
-            }
-        }
-    }
-
-    /* Read custom chip register (word-aligned addr relative to DFF000) */
-    u16 customRead16(u16 reg) const
-    {
-        const_cast<AROSMoira*>(this)->beamAdvance(2);
-        switch (reg)
-        {
-            case 0x004: /* VPOSR */
-                return ((u16)ctx->beam_lof << 15) |
-                       ((ctx->beam_v >> 8) & 1);  /* PAL Agnus ID = 0x00 */
-            case 0x006: /* VHPOSR */
-                return ((u16)(ctx->beam_v & 0xFF) << 8) | ctx->beam_h;
-            case 0x010: /* ADKCONR */
-                return 0;
-            case 0x016: /* POTGOR/POTINP */
-                return POTGOR_DEFAULT; /* no buttons pressed */
-            case 0x01C: /* INTREQR */
-                return 0;
-            case 0x01E: /* INTENA */
-                return 0;
-            case 0x002: /* DMACONR */
-                return m68k_paula_dmacon(ctx);
-            default:
-                return 0;
-        }
-    }
-
-    void customWrite16(u16 reg, u16 val) const
-    {
-        switch (reg)
-        {
-            case 0x02A: /* VPOSW */
-                const_cast<AROSMoira*>(this)->ctx->beam_lof = (val >> 15) & 1;
-                const_cast<AROSMoira*>(this)->ctx->beam_v =
-                    (ctx->beam_v & 0xFF) | ((val & 1) << 8);
-                break;
-            case 0x02C: /* VHPOSW */
-                const_cast<AROSMoira*>(this)->ctx->beam_v =
-                    (ctx->beam_v & 0x100) | (val >> 8);
-                const_cast<AROSMoira*>(this)->ctx->beam_h = val & 0xFF;
-                break;
-            default:
-                if ((reg >= 0x0A0 && reg < 0x0E0) || reg == 0x096)
-                    m68k_paula_write(ctx, reg, val);
-                break; /* other registers: ignored */
-        }
-    }
+    /* The CPU callbacks keep the RAM and device paths separate. */
+    u16 customRead16(u16 reg) const { return m68k_chipset_read16(ctx, reg); }
+    void customWrite16(u16 reg, u16 val) const { m68k_chipset_write16(ctx, reg, val); }
 
     /*
      * Supervisor() redirect: push an exception frame for the caller's
@@ -384,94 +323,11 @@ public:
         reg.cacr &= 0x80008000;
     }
 
-    void ciaTrace(const char *what, u32 addr, u32 val) const
-    {
-        if (ctx->trace_calls && ctx->cia_trace < 24)
-        {
-            const_cast<AROSMoira*>(this)->ctx->cia_trace++;
-            bug("[m68kemu] CIA %s %08x val %02x at PC %08x\n", what, (unsigned)addr, (unsigned)val, (unsigned)getPC0());
-        }
-    }
-
-    /* which CIA and register a byte access hits: A on odd $BFEx01, B on even $BFDx00 */
-    bool ciaDecode(u32 addr, int &chip, int &reg) const
-    {
-        if ((addr & 0xFFFFF001u) == 0xBFE001) { chip = 0; reg = (addr >> 8) & 15; return true; }
-        if ((addr & 0xFFFFF001u) == 0xBFD000) { chip = 1; reg = (addr >> 8) & 15; return true; }
-        return false;
-    }
-
-    u8 ciaRead(int chip, int reg) const
-    {
-        ULONG freq = 709379;
-        ULONG e = m68k_eclock_now(ctx, &freq);
-        auto &c = ctx->cia[chip];
-        switch (reg)
-        {
-            case 0:  return c.pra ? c.pra : 0xFF;            /* PRA: no buttons, no disk change */
-            case 1:  return c.prb;
-            case 2:  return c.ddra;
-            case 3:  return c.ddrb;
-            case 4: case 5:                                   /* timer A, counting down at E rate */
-            {
-                UWORD latch = c.ta_latch ? c.ta_latch : 0xFFFF;
-                UWORD v = (UWORD)(latch - (e % (latch + 1u)));
-                return reg == 4 ? (u8)v : (u8)(v >> 8);
-            }
-            case 6: case 7:                                   /* timer B */
-            {
-                UWORD latch = c.tb_latch ? c.tb_latch : 0xFFFF;
-                UWORD v = (UWORD)(latch - (e % (latch + 1u)));
-                return reg == 6 ? (u8)v : (u8)(v >> 8);
-            }
-            case 8: case 9: case 10:                          /* TOD: A at 50 Hz, B at horizontal rate */
-            {
-                ULONG rate = chip ? 15625 : 50;
-                ULONG tod = (ULONG)(((unsigned long long)e * rate) / freq) + c.tod_base;
-                tod &= 0xFFFFFF;
-                return (u8)(tod >> ((reg - 8) * 8));
-            }
-            case 12: return 0;                                /* SDR */
-            case 13: return 0;                                /* ICR: nothing pending */
-            case 14: return c.cra;
-            case 15: return c.crb;
-            default: return 0;
-        }
-    }
-
-    void ciaWrite(int chip, int reg, u8 val) const
-    {
-        auto &c = const_cast<AROSMoira*>(this)->ctx->cia[chip];
-        switch (reg)
-        {
-            case 0:  c.pra = val; break;
-            case 1:  c.prb = val; break;
-            case 2:  c.ddra = val; break;
-            case 3:  c.ddrb = val; break;
-            case 4:  c.ta_latch = (UWORD)((c.ta_latch & 0xFF00) | val); break;
-            case 5:  c.ta_latch = (UWORD)((c.ta_latch & 0x00FF) | (val << 8)); break;
-            case 6:  c.tb_latch = (UWORD)((c.tb_latch & 0xFF00) | val); break;
-            case 7:  c.tb_latch = (UWORD)((c.tb_latch & 0x00FF) | (val << 8)); break;
-            case 14: c.cra = val; m68k_cia_timer_control(ctx, chip, 0, val); break;
-            case 15: c.crb = val; m68k_cia_timer_control(ctx, chip, 1, val); break;
-            default: break;                                   /* TOD writes, SDR, ICR mask: ignored */
-        }
-    }
-
     u8 read8(u32 addr) const override
     {
-        int chip, reg;
-        if (ciaDecode(addr, chip, reg))
-        {
-            u8 v = ciaRead(chip, reg);
-            ciaTrace("read", addr, v);
-            return v;
-        }
-        if ((addr & CUSTOM_MASK) == CUSTOM_BASE)
-        {
-            u16 w = customRead16(addr & 0xFFE);
-            return (addr & 1) ? (u8)w : (u8)(w >> 8);
-        }
+        u8 value;
+        if (m68k_chipset_mapped(addr) && m68k_chipset_read8(ctx, addr, getPC0(), &value))
+            return value;
         if (addr >= ctx->mem_size) return 0;
         return ctx->mem[addr];
     }
@@ -497,14 +353,8 @@ public:
 
     void write8(u32 addr, u8 val) const override
     {
-        int chip, reg;
-        if (ciaDecode(addr, chip, reg))
-        {
-            ciaTrace("write", addr, val);
-            ciaWrite(chip, reg, val);
+        if (m68k_chipset_mapped(addr) && m68k_chipset_write8(ctx, addr, val, getPC0()))
             return;
-        }
-        if ((addr & CUSTOM_MASK) == CUSTOM_BASE) return;
         if (addr >= ctx->mem_size) return;
         if (ctx->low_guard && (addr < 8 || (addr >= 0x100 && addr < 0x1C0)))
         {
@@ -1196,16 +1046,16 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
         {
             ULONG pc = cpu.getPC0();
             ctx->pc_ring[ctx->pc_ring_pos++ & 511] = pc;
-            if (ctx->vbl_code)
+            if (ctx->chipset.vbl_code)
             {
-                if (ctx->vbl_irq)
+                if (ctx->chipset.vbl_irq)
                 {
                     if (pc == M68KEMU_VBL_STUB)
                     {
                         cpu.setIPL(0);
-                        ctx->vbl_irq = FALSE;
-                        if ((ctx->vbl_count <= 6 || ctx->vbl_count == 50) && ctx->trace_calls)
-                            bug("[m68kemu] VBL %lu stub entered, SR %04x SP %08x\n", (unsigned long)ctx->vbl_count,
+                        ctx->chipset.vbl_irq = FALSE;
+                        if ((ctx->chipset.vbl_count <= 6 || ctx->chipset.vbl_count == 50) && ctx->trace_calls)
+                            bug("[m68kemu] VBL %lu stub entered, SR %04x SP %08x\n", (unsigned long)ctx->chipset.vbl_count,
                                 (unsigned)cpu.getSR(), (unsigned)cpu.getA(7));
                     }
                 }
@@ -1213,22 +1063,22 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
                 {
                     if (!(cpu.getSR() & 0x2000) && ctx->irq_stack_top)
                         cpu.setISP(ctx->irq_stack_top);
-                    ctx->vbl_irq = TRUE;
-                    if ((ctx->vbl_count++ < 6 || ctx->vbl_count == 50) && ctx->trace_calls)
-                        bug("[m68kemu] VBL %lu raised at PC %08x SR %04x\n", (unsigned long)ctx->vbl_count,
+                    ctx->chipset.vbl_irq = TRUE;
+                    if ((ctx->chipset.vbl_count++ < 6 || ctx->chipset.vbl_count == 50) && ctx->trace_calls)
+                        bug("[m68kemu] VBL %lu raised at PC %08x SR %04x\n", (unsigned long)ctx->chipset.vbl_count,
                             (unsigned)pc, (unsigned)cpu.getSR());
                     cpu.setIPL(3);
                 }
             }
-            if (ctx->cia_irq)
+            if (ctx->chipset.cia_irq)
             {
                 if (pc == M68KEMU_CIA_STUB)
                 {
-                    cpu.setIPL(ctx->vbl_irq ? 3 : 0);
-                    ctx->cia_irq = FALSE;
+                    cpu.setIPL(ctx->chipset.vbl_irq ? 3 : 0);
+                    ctx->chipset.cia_irq = FALSE;
                 }
             }
-            else if (((icount & 0x3FF) == 0 || eng_poll) && !ctx->disable && !ctx->vbl_irq)
+            else if (((icount & 0x3FF) == 0 || eng_poll) && !ctx->disable && !ctx->chipset.vbl_irq)
             {
                 ULONG code, data;
                 if (m68k_cia_due(ctx, &code, &data))
@@ -1237,9 +1087,9 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
                     m68k_write32_raw(ctx, M68KEMU_CIA_CODE, code);
                     if (!(cpu.getSR() & 0x2000) && ctx->irq_stack_top)
                         cpu.setISP(ctx->irq_stack_top);
-                    ctx->cia_irq = TRUE;
-                    if (ctx->cia_count <= 3 && ctx->trace_calls)
-                        bug("[m68kemu] CIA timer %lu raised at PC %08x\n", (unsigned long)ctx->cia_count, (unsigned)pc);
+                    ctx->chipset.cia_irq = TRUE;
+                    if (ctx->chipset.cia_count <= 3 && ctx->trace_calls)
+                        bug("[m68kemu] CIA timer %lu raised at PC %08x\n", (unsigned long)ctx->chipset.cia_count, (unsigned)pc);
                     cpu.setIPL(6);
                 }
             }
@@ -1287,7 +1137,7 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
             if (ctx->eng_run)
             {
                 ULONG done;
-                if (cpu.engSlice(ctx->vbl_irq || ctx->cia_irq, done))
+                if (cpu.engSlice(ctx->chipset.vbl_irq || ctx->chipset.cia_irq, done))
                 {
                     unsigned long before = icount;
                     icount += done;
@@ -1314,7 +1164,7 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
             }
         }
         if (ctx->trace_calls) bug("[m68kemu] program ended after %lu instructions, D0 %08x, %lu VBLs\n", icount, (unsigned)cpu.getD(0),
-            (unsigned long)ctx->vbl_count);
+            (unsigned long)ctx->chipset.vbl_count);
     }
 
     ctx->exit_code = (LONG)cpu.getD(0);

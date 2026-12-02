@@ -2078,3 +2078,33 @@ refuse `NULL` and an unmarked mock lock with an invalid handler port. The
 fixture uses opaque tokens and mock native locks and ports.
 Sanitized runs disable leak detection by default. `ASAN_OPTIONS` can
 override it.
+
+## Custom chip and CIA bus parity
+
+Run from the repository root.
+
+```sh
+make -C developer/debug/test/m68kemu_host test-chipset-bus
+make -C developer/debug/test/m68kemu_host test-chipset-bus-sanitize
+make -C developer/debug/test/m68kemu_host test-chipset-bus \
+    CHIPSET_BUS_ARGS='--source-root /path/to/aros-master'
+```
+
+The ordinary target is part of the host Makefile's `test` target. It needs
+Python 3.9+ and a C++20 compiler. The optional sanitizer target uses ASan
+and UBSan. `PYTHON` and `CXX` select the tools. `CHIPSET_BUS_ARGS` passes
+runner options to either target.
+
+The fixture checks the selected tree against the same 140 observations
+derived from master at `9a0c82c1`. The sequence covers custom and CIA byte
+and word accesses, beam rollover, IRQ priority and cadence, CIA masks and
+timer deadlines, Paula DMA requests and isolation between contexts.
+The runner uses the chipset module when present. For master it extracts the
+equivalent clock, CIA and Paula code from their original files. Both paths
+use the selected tree's CPU callbacks and interrupt polling code with a
+fake CPU state, deterministic E clock and recording audio I/O. The
+fixture needs neither a native SDK nor a Moira checkout.
+
+The runner also accepts `--source-root` directly. Use
+`--prepare-only --build-dir /tmp/chipset-bus` to retain the selected
+production excerpts without invoking a compiler.

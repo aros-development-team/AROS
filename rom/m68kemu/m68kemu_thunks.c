@@ -256,14 +256,7 @@ static IPTR thunk_exec_AddIntServer(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG is = THUNK_A(1);
     if (THUNK_D(0) == 5 && is)      /* INTB_VERTB */
-    {
-        ctx->vbl_data = m68k_read32(ctx, is + 14);
-        ctx->vbl_code = m68k_read32(ctx, is + 18);
-        m68k_write32(ctx, M68KEMU_VBL_DATA, ctx->vbl_data);
-        m68k_write32(ctx, M68KEMU_VBL_CODE, ctx->vbl_code);
-        if (ctx->trace_calls) bug("[m68kemu] VBL server installed: code %08lx data %08lx\n",
-            (unsigned long)ctx->vbl_code, (unsigned long)ctx->vbl_data);
-    }
+        m68k_vbl_add_server(ctx, is);
     return 0;
 }
 
@@ -271,64 +264,22 @@ static IPTR thunk_exec_AddIntServer(struct M68KEmuContext *ctx, void *cpu)
 static IPTR thunk_exec_RemIntServer(struct M68KEmuContext *ctx, void *cpu)
 {
     if (THUNK_D(0) == 5)
-    {
-        if (ctx->trace_calls) bug("[m68kemu] VBL server removed after %lu VBLs\n", (unsigned long)ctx->vbl_count);
-        ctx->vbl_code = 0;
-        ctx->vbl_data = 0;
-    }
+        m68k_vbl_remove_server(ctx);
     return 0;
 }
 
-/* ── ciaa.resource, ciab.resource: AddICRVector(D0=bit, A1=interrupt) gives
-   a timer its code, which runs each time the timer reaches zero (the
-   emulator's CIA timers count the E clock); the other sources never fire ── */
 static IPTR cia_vector(struct M68KEmuContext *ctx, void *cpu, int chip, BOOL add)
 {
     ULONG bit = THUNK_D(0) & 7, is = THUNK_A(1);
-    struct M68KCiaTimer *t;
-
-    if (bit > 1 || !is)
-        return 0;
-    t = &ctx->cia_timer[chip][bit];
-    if (add)
-    {
-        if (t->owner)
-            return t->owner;
-        t->owner = is;
-        t->code = m68k_read32(ctx, is + 18);
-        t->data = m68k_read32(ctx, is + 14);
-        ctx->cia_icr_enable[chip] |= 1 << bit;
-        if (ctx->trace_calls)
-            bug("[m68kemu] cia%c timer %c vector: code %08lx data %08lx\n", 'a' + chip, 'A' + bit,
-                (unsigned long)t->code, (unsigned long)t->data);
-        return 0;
-    }
-    if (t->owner == is)
-    {
-        t->owner = t->code = t->data = 0;
-        t->armed = FALSE;
-    }
-    return 0;
-}
-
-static IPTR cia_able(struct M68KEmuContext *ctx, void *cpu, int chip)
-{
-    ULONG mask = THUNK_D(0);
-    UBYTE old = ctx->cia_icr_enable[chip];
-
-    if (mask & 0x80)
-        ctx->cia_icr_enable[chip] |= mask & 0x1F;
-    else
-        ctx->cia_icr_enable[chip] &= ~(mask & 0x1F);
-    return old;
+    return m68k_cia_vector(ctx, chip, bit, is, add);
 }
 
 static IPTR ciaa_AddICRVector(struct M68KEmuContext *ctx, void *cpu) { return cia_vector(ctx, cpu, 0, TRUE); }
 static IPTR ciaa_RemICRVector(struct M68KEmuContext *ctx, void *cpu) { return cia_vector(ctx, cpu, 0, FALSE); }
-static IPTR ciaa_AbleICR(struct M68KEmuContext *ctx, void *cpu) { return cia_able(ctx, cpu, 0); }
+static IPTR ciaa_AbleICR(struct M68KEmuContext *ctx, void *cpu) { return m68k_cia_able(ctx, 0, THUNK_D(0)); }
 static IPTR ciab_AddICRVector(struct M68KEmuContext *ctx, void *cpu) { return cia_vector(ctx, cpu, 1, TRUE); }
 static IPTR ciab_RemICRVector(struct M68KEmuContext *ctx, void *cpu) { return cia_vector(ctx, cpu, 1, FALSE); }
-static IPTR ciab_AbleICR(struct M68KEmuContext *ctx, void *cpu) { return cia_able(ctx, cpu, 1); }
+static IPTR ciab_AbleICR(struct M68KEmuContext *ctx, void *cpu) { return m68k_cia_able(ctx, 1, THUNK_D(0)); }
 static IPTR cia_SetICR(struct M68KEmuContext *ctx, void *cpu) { return 0; }
 
 static const struct M68KThunkEntry cia_a_tab[] = {
@@ -5168,9 +5119,9 @@ static struct Image *image_from_m68k(struct M68KEmuContext *ctx, ULONG mi, int d
             im->ImageData = copy;
         }
     }
-    if (ctx->trace_calls && ctx->cia_trace < 40)
+    if (ctx->trace_calls && ctx->chipset.cia_trace < 40)
     {
-        ctx->cia_trace++;
+        ctx->chipset.cia_trace++;
         bug("[m68kemu] Image %08lx: %d,%d %dx%d depth %d pick %02x onoff %02x data %08lx words %lu: %04x %04x %04x %04x\n",
             (unsigned long)mi, im->LeftEdge, im->TopEdge, im->Width, im->Height, im->Depth, im->PlanePick, im->PlaneOnOff,
             (unsigned long)data, (unsigned long)words,

@@ -1,5 +1,6 @@
 TEST_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 M68KEMU_DIR := $(abspath $(TEST_DIR)/../../../../rom/m68kemu)
+AROS_INCLUDE := $(abspath $(TEST_DIR)/../../../../compiler/include)
 PYTHON ?= python3
 OPENLIBRARY_ARGS ?=
 MEMHEADER_ARGS ?=
@@ -7,22 +8,26 @@ HEAP_ALIGNMENT_ARGS ?=
 MEMORY_BOUNDS_ARGS ?=
 
 CXXFLAGS = -std=c++20 -Wall -Wextra -Wno-unused-parameter -g \
-           -I$(TEST_DIR)/stubs -I$(M68KEMU_DIR) -I$(M68KEMU_DIR)/Moira
+           -I$(TEST_DIR)/stubs -I$(M68KEMU_DIR) -I$(M68KEMU_DIR)/Moira \
+           -idirafter $(AROS_INCLUDE)
 
 TESTS = test_m68kemu test_moira_exec test_hello_thunks test_engine
 
 all: $(TESTS)
 
+CHIPSET_DEPS := $(M68KEMU_DIR)/m68kemu_chipset.c $(M68KEMU_DIR)/m68kemu_chipset.h \
+                $(TEST_DIR)/stubs/m68kemu_host_stubs.inc
+
 test_m68kemu: $(TEST_DIR)/test_m68kemu.cpp
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
-test_moira_exec: $(TEST_DIR)/test_moira_exec.cpp
+test_moira_exec: $(TEST_DIR)/test_moira_exec.cpp $(CHIPSET_DEPS)
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
-test_hello_thunks: $(TEST_DIR)/test_hello_thunks.cpp
+test_hello_thunks: $(TEST_DIR)/test_hello_thunks.cpp $(CHIPSET_DEPS)
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
-test_engine: $(TEST_DIR)/test_engine.cpp
+test_engine: $(TEST_DIR)/test_engine.cpp $(CHIPSET_DEPS)
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
 test: all test-memory-bounds test-openlibrary-versions test-memheader
@@ -701,3 +706,14 @@ test-lock-boundary-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_lock_boundary.py" --cxx "$(CXX)" --sanitize $(LOCK_BOUNDARY_ARGS)
 
 .PHONY: test-lock-boundary test-lock-boundary-sanitize
+
+# Custom and CIA register behavior, timer IRQs and Paula I/O.
+CHIPSET_BUS_ARGS ?=
+test: test-chipset-bus
+test-chipset-bus:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_chipset_bus.py" --cxx "$(CXX)" $(CHIPSET_BUS_ARGS)
+
+test-chipset-bus-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_chipset_bus.py" --cxx "$(CXX)" --sanitize $(CHIPSET_BUS_ARGS)
+
+.PHONY: test-chipset-bus test-chipset-bus-sanitize

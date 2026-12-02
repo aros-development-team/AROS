@@ -26,7 +26,8 @@ def prepare(root, output):
 
     intern = (root / 'rom/m68kemu/m68kemu_intern.h').read_text()
     fields = re.search(r'struct M68KIoMap\s*\{[^}]*\}', intern, re.S).group()
-    (output / 'audio_map.inc').write_text(fields + ';\n')
+    separate_paula = '#define FIXTURE_SEPARATE_PAULA 1\n' if 'm68k_paula_holder(' in source else ''
+    (output / 'audio_map.inc').write_text(separate_paula + fields + ';\n')
     # The stubs supply the host Exec calls. Keep the device map, dispatch
     # table and the request paths wired together as in production.
     bridge = source[source.index('void *shadow_lookup'):]

@@ -1,8 +1,8 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    Desc: m68kemu.library - native BPTR handles, VBL and EClock time,
-          call ring dump, watchdog and log
+    Desc: m68kemu.library - native BPTR handles, call ring dump,
+          watchdog and log
 */
 
 #include <exec/types.h>
@@ -308,192 +308,6 @@ void m68k_bptr_drop(struct M68KEmuContext *ctx, ULONG v)
     }
 }
 
-/* ── Vertical blank clock ────────────────────────────────────────────
-   A 50 Hz tick from timer.device's E clock; the CPU loop asks every few
-   thousand instructions. */
-
-#include <devices/timer.h>
-#include <proto/timer.h>
-
-BOOL m68k_vbl_due(struct M68KEmuContext *ctx)
-{
-    struct EClockVal ev;
-    struct Device *TimerBase;
-    ULONG elapsed;
-
-    if (!ctx->vbl_timerio)
-    {
-        /* only ReadEClock() is used, so the port needs no signal: it would
-           belong to the task that made it, and another may free the context */
-        struct MsgPort *port = AllocMem(sizeof(struct MsgPort), MEMF_PUBLIC | MEMF_CLEAR);
-        struct timerequest *req = NULL;
-        if (port)
-        {
-            port->mp_Node.ln_Type = NT_MSGPORT;
-            port->mp_Flags = PA_IGNORE;
-            NEWLIST(&port->mp_MsgList);
-            req = (struct timerequest *)CreateIORequest(port, sizeof(struct timerequest));
-        }
-        if (!req || OpenDevice((CONST_STRPTR)"timer.device", UNIT_ECLOCK, (struct IORequest *)req, 0) != 0)
-        {
-            bug("[m68kemu] no timer.device for the vertical blank clock\n");
-            if (req) DeleteIORequest((struct IORequest *)req);
-            if (port) FreeMem(port, sizeof(struct MsgPort));
-            return FALSE;
-        }
-        ctx->vbl_timerport = port;
-        ctx->vbl_timerio = req;
-        TimerBase = req->tr_node.io_Device;
-        ctx->vbl_efreq = ReadEClock(&ev);
-        ctx->vbl_last_lo = ev.ev_lo;
-        ctx->vbl_last_hi = ev.ev_hi;
-        return FALSE;
-    }
-    TimerBase = ((struct timerequest *)ctx->vbl_timerio)->tr_node.io_Device;
-    ReadEClock(&ev);
-    elapsed = ev.ev_lo - ctx->vbl_last_lo;          /* wraps correctly for short intervals */
-    if (ctx->vbl_efreq == 0)
-    {
-        bug("[m68kemu] VBL clock: ReadEClock reports frequency 0\n");
-        ctx->vbl_efreq = 709379;
-    }
-    {
-        static ULONG calls = 0;
-        if ((++calls & 0x3FFF) == 0 && ctx->trace_calls)
-            bug("[m68kemu] VBL clock: call %lu elapsed %lu ev_lo %lu last %lu\n", (unsigned long)calls,
-                (unsigned long)elapsed, (unsigned long)ev.ev_lo, (unsigned long)ctx->vbl_last_lo);
-    }
-    if (elapsed < ctx->vbl_efreq / 50)
-        return FALSE;
-    if (ctx->vbl_count < 8 && ctx->trace_calls)
-        bug("[m68kemu] VBL clock: due, elapsed %lu E ticks (freq %lu)\n", (unsigned long)elapsed, (unsigned long)ctx->vbl_efreq);
-    ctx->vbl_last_lo = ev.ev_lo;
-    ctx->vbl_last_hi = ev.ev_hi;
-    return TRUE;
-}
-
-void m68k_vbl_close(struct M68KEmuContext *ctx)
-{
-    if (ctx->vbl_timerio)
-    {
-        CloseDevice((struct IORequest *)ctx->vbl_timerio);
-        DeleteIORequest((struct IORequest *)ctx->vbl_timerio);
-        ctx->vbl_timerio = NULL;
-    }
-    if (ctx->vbl_timerport)
-    {
-        FreeMem(ctx->vbl_timerport, sizeof(struct MsgPort));
-        ctx->vbl_timerport = NULL;
-    }
-}
-
-/* Current E clock (ev_lo) for the CIA model; opens the timer like m68k_vbl_due */
-ULONG m68k_eclock_now(struct M68KEmuContext *ctx, ULONG *freq)
-{
-    struct EClockVal ev;
-    struct Device *TimerBase;
-
-    if (!ctx->vbl_timerio)
-    {
-        (void)m68k_vbl_due(ctx);
-        if (!ctx->vbl_timerio)
-        {
-            if (freq) *freq = 709379;
-            return 0;
-        }
-    }
-    TimerBase = ((struct timerequest *)ctx->vbl_timerio)->tr_node.io_Device;
-    ReadEClock(&ev);
-    if (freq) *freq = ctx->vbl_efreq ? ctx->vbl_efreq : 709379;
-    return ev.ev_lo;
-}
-
-/* ── CIA timers: the code of an AddICRVector() vector runs when a running
-   timer reaches zero, at the E clock rate of its latch ── */
-void m68k_cia_timer_control(struct M68KEmuContext *ctx, int chip, int timer, UBYTE cr)
-{
-    struct M68KCiaTimer *t = &ctx->cia_timer[chip][timer];
-
-    if (cr & 1)
-    {
-        ULONG latch = timer ? ctx->cia[chip].tb_latch : ctx->cia[chip].ta_latch;
-        ULONG freq = 709379, now = m68k_eclock_now(ctx, &freq);
-
-        /* the latch counts the Amiga's E clock; the timer runs on the native one */
-        t->period = (ULONG)(((unsigned long long)((latch ? latch : 0x10000) + 1) * freq) / 709379);
-        if (!t->period) t->period = 1;
-        t->next_e = now + t->period;
-        t->armed = TRUE;
-    }
-    else
-        t->armed = FALSE;
-}
-
-static struct M68KCiaTimer *cia_live(struct M68KEmuContext *ctx, int chip, int timer)
-{
-    struct M68KCiaTimer *t = &ctx->cia_timer[chip][timer];
-    return t->armed && t->code && (ctx->cia_icr_enable[chip] & (1 << timer)) ? t : NULL;
-}
-
-BOOL m68k_cia_armed(struct M68KEmuContext *ctx)
-{
-    for (int c = 0; c < 2; c++)
-        for (int k = 0; k < 2; k++)
-            if (cia_live(ctx, c, k))
-                return TRUE;
-    return FALSE;
-}
-
-/* microseconds until the earliest timer is due, 0 when one is */
-ULONG m68k_cia_next_us(struct M68KEmuContext *ctx)
-{
-    ULONG freq = 709379, now = m68k_eclock_now(ctx, &freq);
-    LONG best = -1;
-
-    for (int c = 0; c < 2; c++)
-        for (int k = 0; k < 2; k++)
-        {
-            struct M68KCiaTimer *t = cia_live(ctx, c, k);
-            LONG left;
-            if (!t) continue;
-            left = (LONG)(t->next_e - now);
-            if (left <= 0) return 0;
-            if (best < 0 || left < best) best = left;
-        }
-    if (best < 0) return 0xFFFFFFFF;
-    return (ULONG)(((unsigned long long)best * 1000000ULL) / (freq ? freq : 709379)) + 1;
-}
-
-/* a timer that is due: its vector, and the timer runs on or stops */
-BOOL m68k_cia_due(struct M68KEmuContext *ctx, ULONG *code, ULONG *data)
-{
-    ULONG now = m68k_eclock_now(ctx, NULL);
-
-    for (int c = 0; c < 2; c++)
-        for (int k = 0; k < 2; k++)
-        {
-            struct M68KCiaTimer *t = cia_live(ctx, c, k);
-            UBYTE *cr = k ? &ctx->cia[c].crb : &ctx->cia[c].cra;
-            if (!t || (LONG)(now - t->next_e) < 0) continue;
-            *code = t->code;
-            *data = t->data;
-            if (*cr & 8)                        /* one-shot */
-            {
-                t->armed = FALSE;
-                *cr &= ~1;
-            }
-            else
-            {
-                t->next_e += t->period;
-                if ((LONG)(now - t->next_e) > (LONG)(t->period * 4))
-                    t->next_e = now + t->period;    /* far behind: from now */
-            }
-            ctx->cia_count++;
-            return TRUE;
-        }
-    return FALSE;
-}
-
 /* the last library calls (M68KEMU_TRACE=end), string compares only counted:
    a loop that walks a list hides the calls that drive it */
 void m68k_dump_callring(struct M68KEmuContext *ctx)
@@ -567,7 +381,7 @@ static void wd_entry(void)
         bug("[m68kemu] WATCHDOG icount %lu%s pc %08lx op %04x %04x vbl %lu irq %d code %08lx\n",
             (unsigned long)ic, ic == last ? " (STUCK)" : "", (unsigned long)pc,
             (unsigned)m68k_read16(ctx, pc), (unsigned)m68k_read16(ctx, pc + 2),
-            (unsigned long)ctx->vbl_count, (int)ctx->vbl_irq, (unsigned long)ctx->vbl_code);
+            (unsigned long)ctx->chipset.vbl_count, (int)ctx->chipset.vbl_irq, (unsigned long)ctx->chipset.vbl_code);
         last = ic;
     }
     ctx->watchdog_quit = FALSE;

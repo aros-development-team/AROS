@@ -123,6 +123,7 @@ struct M68KEmuContext {
     char program_name[32];
     struct M68KIoMap ioreqs[M68KEMU_MAX_IOREQS];
     struct M68KPaula *paula;
+    struct IORequest *paula_holder;
     struct Message *wb_startup;
     struct { ULONG m68k_addr; UWORD type; APTR native_ptr; } shadow_map[32];
 };
@@ -357,8 +358,27 @@ static void SendIO(struct IORequest *io) { io->io_Flags = 0; BeginIO(io); }
 static BYTE DoIO(struct IORequest *io) { io->io_Flags = IOF_QUICK; BeginIO(io); return io->io_Error; }
 
 
+/* Waveform DMA is outside this fixture. Preserve the allocation owner
+   when the device bridge and the register decoder are separate. */
+#ifdef FIXTURE_SEPARATE_PAULA
+static void m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io)
+{
+    ctx->paula_holder = io;
+}
+
+static BOOL m68k_paula_holder(struct M68KEmuContext *ctx, struct IORequest *io)
+{
+    return ctx->paula_holder == io;
+}
+
+static void m68k_paula_free(struct M68KEmuContext *ctx)
+{
+    ctx->paula_holder = NULL;
+}
+#else
 void m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io);
 void m68k_paula_free(struct M68KEmuContext *ctx);
+#endif
 BOOL m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);
 #include "audio_bridge.inc"
 

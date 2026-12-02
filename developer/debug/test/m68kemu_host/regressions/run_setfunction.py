@@ -70,6 +70,7 @@ def run(args, output):
     stubs = args.source_root / 'developer/debug/test/m68kemu_host/stubs'
     subprocess.run(common + ['-O1', '-Wall', '-Wextra', '-Wno-unused-parameter',
                              '-I' + str(output), '-I' + str(stubs), '-I' + str(bridge),
+                             '-idirafter', str(args.source_root / 'compiler/include'),
                              '-isystem', str(moira), str(here / 'test_setfunction.cpp'),
                              *objects, '-o', str(binary)], check=True)  # nosec B603
     subprocess.run([str(binary)], check=True)  # nosec B603 - runs the fixture built above

@@ -148,7 +148,7 @@ void t_exec_memory_access()
    belongs to custom registers; the page at $01DFF000 is ordinary RAM. */
 static std::array<ULONG, 3> beam_state(const M68KEmuContext &ctx)
 {
-    return {ctx.beam_v, ctx.beam_h, ctx.beam_lof};
+    return {ctx.chipset.beam_v, ctx.chipset.beam_h, ctx.chipset.beam_lof};
 }
 
 void t_custom_address_decode()
@@ -172,11 +172,11 @@ void t_custom_address_decode()
     check("High RAM: byte reads and lanes",
           cpu.read8(high) == 0xA5 && cpu.read8(high + 1) == 0x5A &&
           cpu.read8(0x01DFFFFF) == 0x93 && beam_state(ctx) == idle_beam);
-    ctx.beam_v = ctx.beam_h = 0;
+    ctx.chipset.beam_v = ctx.chipset.beam_h = 0;
     check("High RAM: word reads and page end",
           cpu.read16(high) == 0xA55A && cpu.read16(0x01DFFFFE) == 0x6C93 &&
           beam_state(ctx) == idle_beam);
-    ctx.beam_v = ctx.beam_h = 0;
+    ctx.chipset.beam_v = ctx.chipset.beam_h = 0;
     cpu.write8(high, 0x12);
     cpu.write8(high + 1, 0x34);
     check("High RAM: byte writes and lanes", m68k_read16(&ctx, high) == 0x1234);
@@ -184,15 +184,15 @@ void t_custom_address_decode()
     check("High RAM: word write does not touch VPOSW",
           m68k_read16(&ctx, high + 0x14) == 1 && beam_state(ctx) == idle_beam);
 
-    ctx.beam_v = ctx.beam_h = 0;
+    ctx.chipset.beam_v = ctx.chipset.beam_h = 0;
     check("Beyond arena: byte aliases read zero",
           cpu.read8(outside) == 0 && cpu.read8(0xFFDFF016) == 0 &&
           beam_state(ctx) == idle_beam);
-    ctx.beam_v = ctx.beam_h = 0;
+    ctx.chipset.beam_v = ctx.chipset.beam_h = 0;
     check("Beyond arena: word aliases read zero",
           cpu.read16(outside) == 0 && cpu.read16(0xFFDFF016) == 0 &&
           beam_state(ctx) == idle_beam);
-    ctx.beam_v = ctx.beam_h = 0;
+    ctx.chipset.beam_v = ctx.chipset.beam_h = 0;
     const auto before = memory;
     cpu.write8(outside, 0x56);
     cpu.write8(0xFFDFF017, 0x78);
@@ -211,11 +211,11 @@ void t_custom_address_decode()
     cpu.write8(CUSTOM_BASE + 0x16, 0x12);
     cpu.write8(CUSTOM_BASE + 0x17, 0x34);
     cpu.write16(CUSTOM_BASE + 0x16, 0x5678);
-    ctx.beam_v = ctx.beam_h = 0;
+    ctx.chipset.beam_v = ctx.chipset.beam_h = 0;
     cpu.write16(CUSTOM_BASE + 0x2A, 1);
     check("Custom page: writes stay on custom registers",
           m68k_read16(&ctx, CUSTOM_BASE + 0x16) == 0xA55A &&
-          m68k_read16(&ctx, CUSTOM_BASE + 0x2A) == 0 && ctx.beam_v == 0x100);
+          m68k_read16(&ctx, CUSTOM_BASE + 0x2A) == 0 && ctx.chipset.beam_v == 0x100);
 }
 
 void t_exec_high_ram()
