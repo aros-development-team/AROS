@@ -873,6 +873,19 @@ includes without compiling or executing a test. These focused checks do not
 call graphics.library, model native struct layouts, execute the CPU, or
 qualify a complete library or application.
 
+## CyberGraphX bitmap attribute
+
+```sh
+make -C developer/debug/test/m68kemu_host test-cgx-bitmap-attr
+make -C developer/debug/test/m68kemu_host test-cgx-bitmap-attr-sanitize
+```
+
+The runner selects the thunk registered for LVO -96. The fixture checks
+that a registered bitmap and an embedded OpenScreen bitmap reach the native
+call, and that true attributes return the classic guest value
+`0xffffffff`. False and nonboolean results keep their values.
+The runner accepts `--source-root`, `--build-dir` and `--prepare-only`.
+
 ## Generated shadow layouts
 
 Run from the repository root:
