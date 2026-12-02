@@ -690,6 +690,17 @@ ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, UWORD lib_id,
         struct Library *native = name ? OpenLibrary((CONST_STRPTR)name, 0) : NULL;
         UWORD ver = native ? native->lib_Version : 0;
         UWORD rev = native ? native->lib_Revision : 0;
+
+        /* Built-in 68k math libraries provide the AmigaOS 3.1 API. */
+        if (!native && name)
+        {
+            for (ULONG i = 0; i < m68kemu_math_libs_count; i++)
+                if (strcmp(name, m68kemu_math_libs[i].name) == 0)
+                {
+                    ver = 40;
+                    break;
+                }
+        }
         if (native && base_layout)
         {
             shadow_register(ctx, base_addr, native, base_layout->shadow_type);
