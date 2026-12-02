@@ -596,5 +596,36 @@ int main()
     for (int i = 0; i < M68KEMU_GOBJ_BLOCKS - 1; i++) { FreeVec(ctx.gobj_more[i]); ctx.gobj_more[i] = nullptr; }
     ctx.num_gobjs = 0;
     (void)h;
+    /* The constructor can use an object before it enters the guest registry. */
+    const ULONG pending = alloc_obj(0x0e00);
+    const ULONG other = alloc_obj(0x0e40);
+    auto dispatch_g = guest(0x0e00);
+    dispatchers[0x9000] = [&](const ULONG *r) -> ULONG {
+        if (m68k_read32(&ctx, r[9]) != OM_NEW)
+            return dispatch_g(r);
+        CHECK(!guest_owned(&ctx, pending));
+        const size_t before = seen.size();
+        w32(0x3000, 0);
+        CHECK(call(m68k_SetAttrsA, pending, 0x2400) == 7);
+        CHECK(call(m68k_GetAttr, pending, 0x3000, 0x8042dc1b) == 1);
+        CHECK(m68k_read32(&ctx, 0x3000) == 0x55);
+        CHECK(call(m68k_SetAttrsA, other, 0x2400) == 0);
+        CHECK(call(m68k_GetAttr, pending + 1, 0x3000, 1) == 0);
+        call(m68k_DisposeObject, other);
+        call(m68k_DisposeObject, pending);
+        CHECK(seen.size() == before + 3);
+        CHECK(seen[before].id == OM_SET && seen[before].obj == pending && seen[before].a == 0x2400);
+        CHECK(seen[before + 1].id == OM_GET && seen[before + 1].obj == pending &&
+              seen[before + 1].a == 0x8042dc1b && seen[before + 1].b == 0x3000);
+        CHECK(seen[before + 2].id == OM_DISPOSE && seen[before + 2].obj == pending);
+        return 0;  /* Construction was abandoned after disposing of the object. */
+    };
+    CHECK(new_object(0x0e00) == 0 && !guest_owned(&ctx, pending));
+    const size_t after_new = seen.size();
+    CHECK(call(m68k_SetAttrsA, pending, 0x2400) == 0);
+    CHECK(call(m68k_GetAttr, pending, 0x3000, 1) == 0);
+    call(m68k_DisposeObject, pending);
+    CHECK(seen.size() == after_new);
+
     std::printf("m68kemu guest objects: %u checks, 0 failed\n", checks);
 }

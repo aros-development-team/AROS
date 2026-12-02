@@ -83,7 +83,13 @@ def extract_thunk(source, name, filename):
     return extract_body(source, match.start(), name, filename)
 
 
-KINDS = {'struct': extract_struct, 'define': extract_define, 'function': extract_function, 'hook': extract_hook, 'thunk': extract_thunk}
+def extract_optional_function(source, name, filename):
+    if re.search(r'^static BOOL ' + re.escape(name) + r'\s*\(', source, re.M):
+        return extract_function(source, name, filename)
+    return ''  # Allow the same fixture to run on the parent.
+
+
+KINDS = {'struct': extract_struct, 'define': extract_define, 'function': extract_function, 'optional': extract_optional_function, 'hook': extract_hook, 'thunk': extract_thunk}
 
 # in source order within each file
 PARTS = {
@@ -99,6 +105,7 @@ PARTS = {
                                         ('function', 'm68k_NewObjectA'),
                                         ('function', 'native_to_m68k'), ('function', 'finish_object_dispose'),
                                         ('function', 'object_dispose_active'),
+                                        ('optional', 'guest_in_new'),
                                         ('function', 'm68k_DisposeObject'), ('function', 'm68k_SetAttrsA'), ('function', 'm68k_GetAttr'),
                                         ('function', 'tags_out'), ('hook', 'm68k_class_hook')]),
 }
@@ -125,6 +132,8 @@ def run(args, output):
         source = (args.source_root / 'rom/m68kemu' / filename).read_text(encoding='latin-1')
         text = [KINDS[kind](source, name, filename) for kind, name in parts]
         (output / inc).write_text('\n'.join(text), encoding='latin-1')
+    if args.prepare_only:
+        return
     command = shlex.split(args.cxx) + [
         '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
         '-Wno-missing-field-initializers',   # C's { 0 } for a struct, compiled as C++
@@ -149,6 +158,8 @@ def main():
     parser.add_argument('--build-dir', type=Path)
     parser.add_argument('--cxx', default=os.environ.get('CXX', 'c++'))
     parser.add_argument('--sanitize', action='store_true')
+    parser.add_argument('--prepare-only', action='store_true',
+                        help='extract the sources without running the compiler')
     args = parser.parse_args()
     if args.build_dir:
         run(args, args.build_dir.resolve())

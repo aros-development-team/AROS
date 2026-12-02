@@ -1243,6 +1243,21 @@ IPTR m68k_NewObjectA(struct M68KEmuContext *ctx, void *cpu)
     return mo;
 }
 
+/* The active 68k constructor may use its object before NewObjectA owns it. */
+static BOOL guest_in_new(struct M68KEmuContext *ctx, ULONG mo)
+{
+    struct M68KTaskState *ts = m68k_ts_find(ctx, FindTask(NULL));
+    struct M68KClassRec *rec;
+
+    if (!ts || !ts->gnew_class || ts->msgdepth <= ts->gnew_depth ||
+        (mo & 1) || mo < O_HEADER || mo >= ctx->mem_size ||
+        !m68k_in_mem(ctx, mo - O_HEADER, O_HEADER))
+        return FALSE;
+
+    rec = guest_class(ctx, m68k_read32(ctx, mo - 4));
+    return rec && rec->native == ts->gnew_class;
+}
+
 /* intuition -642: DisposeObject(A0=object) */
 IPTR m68k_DisposeObject(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -1258,6 +1273,8 @@ IPTR m68k_DisposeObject(struct M68KEmuContext *ctx, void *cpu)
         guest_disown(ctx, mo);
         guest_method(ctx, mo, OM_DISPOSE, 0, 0);
     }
+    else if (guest_in_new(ctx, mo))
+        guest_method(ctx, mo, OM_DISPOSE, 0, 0);
     return 0;
 }
 
@@ -1269,7 +1286,9 @@ IPTR m68k_SetAttrsA(struct M68KEmuContext *ctx, void *cpu)
     struct TagItem *t;
     IPTR r;
     BOOL keep;
-    if (!o) return guest_owned(ctx, mo) ? guest_method(ctx, mo, OM_SET, THUNK_A(1), 0) : 0;
+    if (!o)
+        return (guest_owned(ctx, mo) || guest_in_new(ctx, mo))
+            ? guest_method(ctx, mo, OM_SET, THUNK_A(1), 0) : 0;
     keep = ctx->tags_keep_guest;
     ctx->tags_keep_guest = class_rec(ctx, OCLASS(o)) != NULL;   /* as for NewObjectA */
     t = tags_in(ctx, THUNK_A(1), mo);
@@ -1285,7 +1304,9 @@ IPTR m68k_GetAttr(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG mo = THUNK_A(0);
     Object *o = shadow_lookup(ctx, mo);
-    if (!o) return guest_owned(ctx, mo) ? guest_method(ctx, mo, OM_GET, THUNK_D(0), THUNK_A(1)) : 0;
+    if (!o)
+        return (guest_owned(ctx, mo) || guest_in_new(ctx, mo))
+            ? guest_method(ctx, mo, OM_GET, THUNK_D(0), THUNK_A(1)) : 0;
     return get_attr(ctx, mo, o, THUNK_D(0), THUNK_A(1));
 }
 
