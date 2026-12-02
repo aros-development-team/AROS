@@ -384,3 +384,14 @@ test-library-search-paths-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_library_search_paths.py" --cxx "$(CXX)" --sanitize $(LIBRARY_SEARCH_PATHS_ARGS)
 
 .PHONY: test-library-search-paths test-library-search-paths-sanitize
+
+# Focused audio-native-waitcycle regression.
+test: test-audio-native-waitcycle
+
+test-audio-native-waitcycle:
+	python3 regressions/run_audio_native_waitcycle.py --cc "$(CC)"
+
+test-audio-native-waitcycle-sanitize:
+	python3 regressions/run_audio_native_waitcycle.py --cc "$(CC)" --sanitize
+
+.PHONY: test-audio-native-waitcycle test-audio-native-waitcycle-sanitize

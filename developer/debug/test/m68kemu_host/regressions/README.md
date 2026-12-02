@@ -1556,3 +1556,14 @@ when the library is found and when it is not. The fixture prints `ok` or
 `m68kemu 68k library search paths: <cases> cases, <n> failed, <checks> checks`
 line, and exits 1 when a case failed. On master before this change 21 of
 the 25 cases fail. No CPU, no real DOS and no 68k program run.
+
+## audio-native-waitcycle
+
+Run `make test-audio-native-waitcycle` or `make test-audio-native-waitcycle-sanitize` from
+`developer/debug/test/m68kemu_host`. The runner accepts `--source-root`
+for running the same fixture against a separate baseline tree.
+
+The real audio worker dispatch runs against a recording Exec list and
+signal fixture. It checks active, idle and invalid cycle waits, an
+active abort, and reset's flush of active, cached, incoming, queued and
+cycle-wait requests. The fixture uses no AHI device or guest bridge.

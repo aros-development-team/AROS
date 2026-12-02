@@ -205,7 +205,6 @@ VOID _CMD_STOP(struct IOAudio *audioio, ETASK *eta);
 VOID _CMD_START(struct IOAudio *audioio, ETASK *eta);
 VOID _CMD_UPDATE(struct IOAudio *audioio, ETASK *eta);
 VOID _CMD_CLEAR(struct IOAudio *audioio, ETASK *eta);
-VOID _ADCMD_WAITCYCLE(struct IOAudio *audioio, ETASK *eta);
 VOID _ADCMD_PERVOL(struct IOAudio *audioio, ETASK *eta);
 VOID _ADCMD_ALLOCATE(struct IOAudio *audioio, ETASK *eta);
 VOID _ADCMD_FREE(struct IOAudio *audioio, ETASK *eta);
@@ -214,7 +213,6 @@ VOID _ADCMD_FINISH(struct IOAudio *audioio, ETASK *eta);
 VOID _ADCMD_LOCK(struct IOAudio *audioio, ETASK *eta);
 
 VOID _CMD_FLUSH(struct IOAudio *audioio, ETASK *eta);
-VOID _CMD_ABORTIO(struct IOAudio *audioio, ETASK *eta);
 VOID _CMD_CLOSE(struct IOAudio *audioio, ETASK *eta);
 
 // Protos of commands called by the device.
