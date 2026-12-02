@@ -2646,7 +2646,21 @@ static IPTR thunk_dos_GetProgramName(struct M68KEmuContext *ctx, void *cpu)
 /* -126: CurrentDir(D1=lock) -> D0=oldLock */
 static IPTR thunk_dos_CurrentDir(struct M68KEmuContext *ctx, void *cpu)
 {
-    return (IPTR)m68k_lock_current(ctx, CurrentDir(m68k_bptr_in(ctx, THUNK_D(1))));   /* the old directory's lock; a borrowed one stays borrowed */
+    ULONG v = THUNK_D(1);
+    BOOL ok;
+    BPTR lock = m68k_lock_current_in(ctx, v, &ok);
+
+    if (!ok)
+    {
+        struct Task *task = FindTask(NULL);
+
+        m68k_lock_read_refused(ctx, v, "CurrentDir");
+        SetIoErr(ERROR_INVALID_LOCK);
+        if (task && task->tc_Node.ln_Type == NT_PROCESS)
+            return (IPTR)m68k_lock_current_unchanged(ctx, ((struct Process *)task)->pr_CurrentDir);
+        return 0;
+    }
+    return (IPTR)m68k_lock_current(ctx, CurrentDir(lock));
 }
 
 /* -594: SetProgramDir(D1=lock) -> D0=oldLock: an exchange (DOS does not copy

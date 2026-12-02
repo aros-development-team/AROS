@@ -6,10 +6,13 @@
 */
 
 #include <exec/types.h>
+#include <exec/ports.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <dos/bptr.h>
+#include <dos/dosextens.h>
 #include <aros/debug.h>
+#include <stddef.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -109,16 +112,34 @@ ULONG m68k_lock_out(struct M68KEmuContext *ctx, BPTR b)
     return v;
 }
 
-/* The lock CurrentDir() gives back: owned, unless it is a borrowed lock
-   the program made current itself; CurrentDir() moves no ownership, so
-   a borrowed lock stays borrowed */
+/* Keep the mark of an existing handle, including an unmarked handle. */
+static ULONG lock_current_out(struct M68KEmuContext *ctx, BPTR b, UBYTE mark)
+{
+    ULONG v;
+
+    if (b == BNULL)
+        return 0;
+    if (ctx->handles)
+        for (ULONG i = 0; i < ctx->num_handles; i++)
+            if (ctx->handles[i] == b)
+                return M68KEMU_HANDLE_BASE + i * 4;
+
+    v = m68k_bptr_out(ctx, b);
+    if (v)
+        ctx->handle_lock[(v - M68KEMU_HANDLE_BASE) / 4] = mark;
+    return v;
+}
+
+/* An unseen lock returned by a successful exchange is now the program's. */
 ULONG m68k_lock_current(struct M68KEmuContext *ctx, BPTR b)
 {
-    ULONG v = m68k_bptr_out(ctx, b);
+    return lock_current_out(ctx, b, M68KEMU_LOCK_OWNED);
+}
 
-    if (v && ctx->handle_lock[(v - M68KEMU_HANDLE_BASE) / 4] != M68KEMU_LOCK_BORROWED)
-        ctx->handle_lock[(v - M68KEMU_HANDLE_BASE) / 4] = M68KEMU_LOCK_OWNED;
-    return v;
+/* On refusal the old lock stays installed, so a new handle is borrowed. */
+ULONG m68k_lock_current_unchanged(struct M68KEmuContext *ctx, BPTR b)
+{
+    return lock_current_out(ctx, b, M68KEMU_LOCK_BORROWED);
 }
 
 /* A lock the program may read but not free, whose life m68kemu sees
@@ -174,6 +195,55 @@ BPTR m68k_lock_read(struct M68KEmuContext *ctx, ULONG v, BOOL *ok)
             return ctx->handles[i];
         }
     }
+    return BNULL;
+}
+
+static BOOL lock_memory_valid(APTR ptr, IPTR size)
+{
+    IPTR addr = (IPTR)ptr;
+
+    return ptr && !(addr & (sizeof(IPTR) - 1)) &&
+           addr <= ~(IPTR)0 - (size - 1) &&
+           TypeOfMem(ptr) && TypeOfMem((APTR)(addr + (size - 1)));
+}
+
+/* Unmarked locks can come from DosList or a shared DevProc. Check the
+   native layout before accepting one. A NIL: lock can have no task port. */
+static BOOL m68k_filelock_valid(BPTR b)
+{
+    APTR ptr = BADDR(b);
+    struct FileLock lock;
+
+    if (!lock_memory_valid(ptr, sizeof(lock)))
+        return FALSE;
+    memcpy(&lock, ptr, sizeof(lock));
+    if (lock.fl_Access != SHARED_LOCK && lock.fl_Access != EXCLUSIVE_LOCK)
+        return FALSE;
+    if (lock.fl_Task &&
+        (!lock_memory_valid(lock.fl_Task, sizeof(struct MsgPort)) ||
+         ((const UBYTE *)lock.fl_Task)[offsetof(struct MsgPort, mp_Node.ln_Type)] != NT_MSGPORT))
+        return FALSE;
+    if (lock.fl_Volume != BNULL && !lock_memory_valid(BADDR(lock.fl_Volume), 1))
+        return FALSE;
+    return TRUE;
+}
+
+/* CurrentDir() accepts NULL, live owned and borrowed handles, and unmarked
+   handles whose native value has the layout of a FileLock. */
+BPTR m68k_lock_current_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok)
+{
+    *ok = TRUE;
+    if (v == 0)
+        return BNULL;
+    if (v >= M68KEMU_HANDLE_BASE && v < M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4 && !((v - M68KEMU_HANDLE_BASE) & 3))
+    {
+        ULONG i = (v - M68KEMU_HANDLE_BASE) / 4;
+
+        if (ctx->handles && i < ctx->num_handles && ctx->handles[i] != BNULL &&
+            (ctx->handle_lock[i] || m68k_filelock_valid(ctx->handles[i])))
+            return ctx->handles[i];
+    }
+    *ok = FALSE;
     return BNULL;
 }
 

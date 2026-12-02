@@ -7,7 +7,7 @@
     GetProgramDir, ExAll and ExAllEnd thunks of m68kemu_thunks.c,
     DupLock, ParentDir, OpenFromLock and AssignLock of m68kemu_thunks_gen.c,
     and the Workbench startup and process-exit helpers of m68kemu_tasks.c,
-    with native DOS replaced by opaque tokens (no pointer is ever followed):
+    with native DOS replaced by tokens and mock native locks and ports:
     every valid owned lock route and NULL still reach native UnLock;
     OpenFromLock and AssignLock drop the lock on success; handle drops
     require aligned handles, and a lock native DOS frees itself (including
@@ -18,9 +18,10 @@
     native address. ExAll and ExAllEnd reach native DOS with an owned or
     borrowed lock (the program directory, a match level's lock, a DevProc's
     own lock, a Workbench argument's lock), never with NULL or any other
-    value; a borrowed lock is never the program's to free, also after
-    CurrentDir() gives it back; refusals for reading and for freeing are
-    reported apart. SetProgramDir() exchanges the program directory per
+    value. CurrentDir() preserves lock marks, validates unmarked locks,
+    and returns the installed lock on refusal without exchanging it.
+    Refusals for reading and for freeing are reported apart.
+    SetProgramDir() exchanges the program directory per
     process without handing over an unowned or caller-kept directory,
     Workbench startup retires argument locks on reply or exit, and process
     exit retires borrowed program-directory handles.
@@ -45,7 +46,26 @@ using BPTR = IPTR;
 using CONST_STRPTR = const char *;
 using STRPTR = char *;
 struct Node { struct Node *ln_Succ, *ln_Pred; UBYTE ln_Type; };
+#define NT_TASK 1
+#define NT_MSGPORT 4
 #define NT_PROCESS 13
+#define SHARED_LOCK (-2)
+#define EXCLUSIVE_LOCK (-1)
+struct MsgPort
+{
+    struct Node mp_Node;
+    UBYTE mp_Flags, mp_SigBit;
+    APTR mp_SigTask;
+    APTR mp_MsgList[3];
+};
+struct FileLock
+{
+    BPTR fl_Link;
+    IPTR fl_Key;
+    LONG fl_Access;
+    struct MsgPort *fl_Task;
+    BPTR fl_Volume;
+};
 struct Task { struct Node tc_Node; };
 struct Process { struct Task pr_Task; BPTR pr_HomeDir; BPTR pr_CurrentDir; ULONG pr_Flags; };
 #define PRF_FREECURRDIR (1L << 2)
@@ -63,6 +83,7 @@ struct M68KStructLayout { int unused; };
 #define M68KEMU_MAX_HANDLES 1024
 #define M68KEMU_HANDLE_BASE 0x7F000000UL
 #define MKBADDR(p) ((BPTR)(IPTR)(p) >> 2)
+#define BADDR(b) ((APTR)((IPTR)(b) << 2))
 #define THUNK_D(n) M68KEmu_GetD(cpu, n)
 
 struct M68KEmuContext
@@ -96,23 +117,60 @@ static std::vector<std::string> logs;
 static void m68k_log(M68KEmuContext *, const char *fmt, ...) { char b[512]; va_list ap; va_start(ap, fmt); std::vsnprintf(b, sizeof(b), fmt, ap); va_end(ap); logs.push_back(b); }
 static void bug(const char *, ...) {}
 
-/* native DOS as opaque tokens */
-static BPTR next_token = 0x100, cur_dir = 0x50;
+/* Native DOS as opaque tokens, with mock objects for unmarked locks. */
+static BPTR next_token = 0x100;
 /* two processes of the program, each with its own program directory and state */
-static Process proc_a = { { { nullptr, nullptr, NT_PROCESS } }, 0x60, 0, 0 }, proc_b = { { { nullptr, nullptr, NT_PROCESS } }, 0x70, 0x71, PRF_FREECURRDIR };
+static Process proc_a = { { { nullptr, nullptr, NT_PROCESS } }, 0x60, 0x50, 0 }, proc_b = { { { nullptr, nullptr, NT_PROCESS } }, 0x70, 0x71, PRF_FREECURRDIR };
 static int gil_max;
 static void ObtainSemaphore(SignalSemaphore *s) { if (++s->depth > gil_max) gil_max = s->depth; }
 static void ReleaseSemaphore(SignalSemaphore *s) { s->depth--; }
 static M68KTaskState ts_a, ts_b;
 static Process *cur_proc = &proc_a;
+static Task *task_override;
 static M68KTaskState *cur_ts = &ts_a;
 #define prog_dir (cur_proc->pr_HomeDir)
-static Task *FindTask(const void *) { return &cur_proc->pr_Task; }
+static Task *FindTask(const void *) { return task_override ? task_override : &cur_proc->pr_Task; }
 static M68KTaskState *m68k_ts(M68KEmuContext *) { return cur_ts; }
-static std::vector<BPTR> native_unlock;
+static std::vector<BPTR> native_unlock, native_currentdir;
+static MsgPort handler_port = { { nullptr, nullptr, NT_MSGPORT }, 0, 0, nullptr, {} };
+static MsgPort doslist_port = { { nullptr, nullptr, NT_MSGPORT }, 0, 0, nullptr, {} };
+static MsgPort wrong_node_type = { { nullptr, nullptr, NT_TASK }, 0, 0, nullptr, {} };
+static BPTR volume_node;
+static FileLock shared_lock = { BNULL, 1, SHARED_LOCK, &handler_port, BNULL };
+static FileLock nil_lock = { BNULL, 0, SHARED_LOCK, nullptr, BNULL };
+static FileLock exclusive_lock = { BNULL, 2, EXCLUSIVE_LOCK, &handler_port, MKBADDR(&volume_node) };
+static FileLock bad_task_lock = { BNULL, 3, SHARED_LOCK, reinterpret_cast<MsgPort *>(IPTR(0xdead0)), BNULL };
+static FileLock bad_type_lock = { BNULL, 4, SHARED_LOCK, &wrong_node_type, BNULL };
+static FileLock bad_volume_lock = { BNULL, 5, SHARED_LOCK, &handler_port, BPTR(0x12344) };
+
+static ULONG TypeOfMem(APTR p)
+{
+    const struct { const void *object; size_t size; } regions[] = {
+        { &handler_port, sizeof(handler_port) }, { &doslist_port, sizeof(doslist_port) },
+        { &wrong_node_type, sizeof(wrong_node_type) }, { &volume_node, sizeof(volume_node) },
+        { &shared_lock, sizeof(shared_lock) }, { &nil_lock, sizeof(nil_lock) },
+        { &exclusive_lock, sizeof(exclusive_lock) }, { &bad_task_lock, sizeof(bad_task_lock) },
+        { &bad_type_lock, sizeof(bad_type_lock) }, { &bad_volume_lock, sizeof(bad_volume_lock) },
+    };
+    IPTR addr = reinterpret_cast<IPTR>(p);
+    for (const auto &region : regions)
+    {
+        IPTR start = reinterpret_cast<IPTR>(region.object);
+        if (addr >= start && addr - start < region.size)
+            return 1;
+    }
+    return 0;
+}
+
 static BPTR Lock(const char *, LONG) { return next_token += 4; }
 static BOOL UnLock(BPTR b) { native_unlock.push_back(b); return TRUE; }
-static BPTR CurrentDir(BPTR b) { BPTR old = cur_dir; cur_dir = b; return old; }
+static BPTR CurrentDir(BPTR b)
+{
+    BPTR old = cur_proc->pr_CurrentDir;
+    native_currentdir.push_back(b);
+    cur_proc->pr_CurrentDir = b;
+    return old;
+}
 static BPTR DupLock(BPTR b) { return b ? next_token += 4 : BNULL; }
 static BPTR ParentDir(BPTR b) { return b ? next_token += 4 : BNULL; }
 static BPTR GetProgramDir() { return cur_proc->pr_HomeDir; }
@@ -287,11 +345,14 @@ int main()
     CHECK(ctx.handles[iq] != BNULL && ctx.handle_lock[iq] == 1);
 
     /* 9: native DOS freed a value itself: its slot goes with its mark, so the address reused later is no lock */
-    BPTR borrowed = 0x7700;
+    BPTR borrowed = MKBADDR(&shared_lock);
     ULONG bh = m68k_bptr_out(&ctx, borrowed);           /* a dvp_Lock or an_Lock handed out unmarked */
     CHECK(ctx.handle_lock[(bh - M68KEMU_HANDLE_BASE) / 4] == 0);
+    size_t dir_calls = native_currentdir.size();
+    io_err = 42;
     ULONG back = call(thunk_dos_CurrentDir, bh);        /* old = CurrentDir(dp->dvp_Lock) */
-    CHECK(call(thunk_dos_CurrentDir, back) == bh && ctx.handle_lock[(bh - M68KEMU_HANDLE_BASE) / 4] == 1);   /* promoted by the round trip */
+    CHECK(native_currentdir.size() == dir_calls + 1 && native_currentdir.back() == borrowed && io_err == 42);
+    CHECK(call(thunk_dos_CurrentDir, back) == bh && ctx.handle_lock[(bh - M68KEMU_HANDLE_BASE) / 4] == 0);
     m68k_bptr_drop_native(&ctx, borrowed);              /* FreeDeviceProc with DVPF_UNLOCK, or MatchEnd */
     CHECK(ctx.handles[(bh - M68KEMU_HANDLE_BASE) / 4] == BNULL && ctx.handle_lock[(bh - M68KEMU_HANDLE_BASE) / 4] == 0);
     ULONG again = m68k_native_out(&ctx, reinterpret_cast<APTR>(IPTR(borrowed)));   /* the same address, now a non-lock object */
@@ -302,6 +363,87 @@ int main()
     m68k_bptr_drop_native(&ctx, 0x12345678);             /* a value no slot holds, and NULL: nothing happens */
     m68k_bptr_drop_native(&ctx, BNULL);
     CHECK(ctx.handles[iq] != BNULL);
+
+    /* 9a: a released slot now holds a DosList task port. Refusal returns
+       the installed directory, borrowed if it had no handle yet. */
+    ULONG released = call(thunk_dos_Lock, 0x200, SHARED_LOCK);
+    call(thunk_dos_UnLock, released);
+    BPTR port = MKBADDR(&doslist_port);
+    ULONG port_handle = m68k_bptr_out(&ctx, port);
+    ULONG port_slot = (port_handle - M68KEMU_HANDLE_BASE) / 4;
+    CHECK(port_handle == released && ctx.handle_lock[port_slot] == 0);
+    proc_a.pr_CurrentDir = 0x7b00;
+    dir_calls = native_currentdir.size();
+    size_t dir_logs = logs.size();
+    io_err = 0;
+    ctx.lock_read_refused_said = FALSE;
+    ULONG installed = call(thunk_dos_CurrentDir, released);
+    CHECK(native_currentdir.size() == dir_calls && proc_a.pr_CurrentDir == 0x7b00 && io_err == ERROR_INVALID_LOCK);
+    CHECK(logs.size() == dir_logs + 1 && logs.back().rfind("CurrentDir(", 0) == 0 &&
+          logs.back().find("a handle that holds no lock") != std::string::npos);
+    CHECK(installed && m68k_bptr_in(&ctx, installed) == 0x7b00 &&
+          ctx.handle_lock[(installed - M68KEMU_HANDLE_BASE) / 4] == M68KEMU_LOCK_BORROWED);
+    before = native_unlock.size();
+    call(thunk_dos_UnLock, installed);
+    CHECK(native_unlock.size() == before && m68k_bptr_in(&ctx, installed) == 0x7b00);
+    CHECK(call(thunk_dos_CurrentDir, installed) == installed && proc_a.pr_CurrentDir == 0x7b00);
+    CHECK(ctx.handles[port_slot] == port && ctx.handle_lock[port_slot] == 0);
+    CHECK(m68k_lock_current(&ctx, port) == port_handle && ctx.handle_lock[port_slot] == 0);
+    call(thunk_dos_UnLock, port_handle);
+    CHECK(native_unlock.size() == before && ctx.handles[port_slot] == port);
+    proc_a.pr_CurrentDir = 0x7b04;
+    ULONG fresh_dir = call(thunk_dos_CurrentDir, installed);
+    CHECK(fresh_dir && m68k_bptr_in(&ctx, fresh_dir) == 0x7b04 &&
+          ctx.handle_lock[(fresh_dir - M68KEMU_HANDLE_BASE) / 4] == M68KEMU_LOCK_OWNED);
+
+    /* 9a2: invalid inputs preserve the installed lock and its mark.
+       Unmarked NIL: and exclusive locks can be installed and restored. */
+    ULONG live = call(thunk_dos_Lock, 0x200, SHARED_LOCK);
+    CHECK(call(thunk_dos_CurrentDir, live) == installed);
+    BPTR live_native = m68k_bptr_in(&ctx, live);
+    ULONG bad_task = m68k_bptr_out(&ctx, MKBADDR(&bad_task_lock));
+    ULONG bad_type = m68k_bptr_out(&ctx, MKBADDR(&bad_type_lock));
+    ULONG bad_volume = m68k_bptr_out(&ctx, MKBADDR(&bad_volume_lock));
+    ULONG empty = call(thunk_dos_Lock, 0x200, SHARED_LOCK);
+    call(thunk_dos_UnLock, empty);
+    CHECK(empty != live && m68k_bptr_in(&ctx, empty) == BNULL);
+    const ULONG bad_inputs[] = {
+        empty, live + 2, 0x80, M68KEMU_HANDLE_BASE + 4 * (M68KEMU_MAX_HANDLES - 1),
+        bad_task, bad_type, bad_volume,
+    };
+    dir_calls = native_currentdir.size();
+    for (ULONG v : bad_inputs)
+    {
+        io_err = 0;
+        ULONG result = call(thunk_dos_CurrentDir, v);
+        CHECK(native_currentdir.size() == dir_calls && proc_a.pr_CurrentDir == live_native &&
+              io_err == ERROR_INVALID_LOCK);
+        CHECK(result == live && ctx.handle_lock[(live - M68KEMU_HANDLE_BASE) / 4] == M68KEMU_LOCK_OWNED);
+    }
+    ULONG nil = m68k_bptr_out(&ctx, MKBADDR(&nil_lock));
+    ULONG exclusive = m68k_bptr_out(&ctx, MKBADDR(&exclusive_lock));
+    io_err = 77;
+    CHECK(call(thunk_dos_CurrentDir, nil) == live && proc_a.pr_CurrentDir == MKBADDR(&nil_lock) &&
+          native_currentdir.size() == dir_calls + 1 && io_err == 77);
+    CHECK(call(thunk_dos_CurrentDir, bad_task) == nil && proc_a.pr_CurrentDir == MKBADDR(&nil_lock) &&
+          native_currentdir.size() == dir_calls + 1 && io_err == ERROR_INVALID_LOCK &&
+          ctx.handle_lock[(nil - M68KEMU_HANDLE_BASE) / 4] == 0);
+    CHECK(call(thunk_dos_CurrentDir, exclusive) == nil && proc_a.pr_CurrentDir == MKBADDR(&exclusive_lock) &&
+          ctx.handle_lock[(nil - M68KEMU_HANDLE_BASE) / 4] == 0);
+    CHECK(call(thunk_dos_CurrentDir, 0) == exclusive && proc_a.pr_CurrentDir == BNULL &&
+          ctx.handle_lock[(exclusive - M68KEMU_HANDLE_BASE) / 4] == 0);
+    dir_calls = native_currentdir.size();
+    io_err = 0;
+    CHECK(call(thunk_dos_CurrentDir, bad_task) == 0 && native_currentdir.size() == dir_calls &&
+          proc_a.pr_CurrentDir == BNULL && io_err == ERROR_INVALID_LOCK);
+
+    Task non_process = { { nullptr, nullptr, NT_TASK } };
+    task_override = &non_process;
+    io_err = 0;
+    CHECK(call(thunk_dos_CurrentDir, bad_task) == 0 && native_currentdir.size() == dir_calls &&
+          io_err == ERROR_INVALID_LOCK);
+    task_override = nullptr;
+    ctx.lock_read_refused_said = FALSE;
 
     /* 9b: an unaligned handle given to OpenFromLock: the slot DOS took the lock from goes */
     ULONG u = call(thunk_dos_Lock, 0x200, (ULONG)-2);

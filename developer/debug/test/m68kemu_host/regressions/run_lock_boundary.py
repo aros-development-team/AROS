@@ -8,10 +8,10 @@
 # ExAllEnd thunks from m68kemu_thunks.c, DupLock, ParentDir, OpenFromLock
 # and AssignLock from m68kemu_thunks_gen.c, and the Workbench startup and
 # program-directory teardown helpers from m68kemu_tasks.c, with native DOS
-# replaced by opaque tokens: valid owned routes and NULL keep working for
+# replaced by tokens and mock locks: valid owned routes and NULL work for
 # UnLock; ExAll and ExAllEnd accept owned or borrowed locks and refuse NULL
 # and every other value; a borrowed lock is never the program's to free;
-# CurrentDir keeps a borrowed lock borrowed; SetProgramDir exchanges the
+# CurrentDir validates inputs and preserves lock marks; SetProgramDir exchanges the
 # program directory per process (never handing a caller's or unowned lock
 # over as owned); Workbench startup retires argument locks with the reply;
 # and process exit retires borrowed program-directory handles. No AROS SDK,
@@ -82,12 +82,10 @@ def extract_body(source, start, name, filename):
 
 KINDS = {'function': extract_function}
 
-PARTS = (('runtime.inc', 'm68kemu_runtime.c', ['m68k_bptr_out', 'm68k_lock_out', 'm68k_lock_current', 'm68k_lock_borrowed', 'm68k_lock_retire', 'm68k_lock_in', 'm68k_lock_read', 'lock_refused_line', 'm68k_lock_refused', 'm68k_lock_read_refused', 'm68k_bptr_drop_native', 'm68k_bptr_in', 'm68k_native_out', 'm68k_bptr_drop']),
-         ('thunks.inc', 'm68kemu_thunks.c', ['thunk_dos_Lock', 'thunk_dos_UnLock', 'thunk_dos_CurrentDir', 'thunk_dos_SetProgramDir', 'thunk_dos_GetProgramDir', 'anchor_locks_retired', 'exall_control', 'thunk_dos_ExAll', 'thunk_dos_ExAllEnd']),
+PARTS = (('thunks.inc', 'm68kemu_thunks.c', ['thunk_dos_Lock', 'thunk_dos_UnLock', 'thunk_dos_CurrentDir', 'thunk_dos_SetProgramDir', 'thunk_dos_GetProgramDir', 'anchor_locks_retired', 'exall_control', 'thunk_dos_ExAll', 'thunk_dos_ExAllEnd']),
          ('gen.inc', 'm68kemu_thunks_gen.c', ['thunk_dos_DupLock', 'thunk_dos_ParentDir', 'thunk_dos_OpenFromLock', 'thunk_dos_AssignLock']),
          ('tasks.inc', 'm68kemu_tasks.c', ['m68k_home_done', 'm68k_main_home_borrowed', 'm68k_home_caller_set', 'm68k_home_caller_done', 'wbstartup_forget', 'm68k_wbstartup_reply', 'm68k_wbstartup_done']))
-OPTIONAL = {'m68k_lock_out', 'm68k_lock_in', 'm68k_lock_refused', 'm68k_bptr_drop_native', 'anchor_locks_retired',
-            'm68k_lock_borrowed', 'm68k_lock_read', 'lock_refused_line', 'm68k_lock_read_refused', 'm68k_lock_current', 'm68k_lock_retire',
+OPTIONAL = {'anchor_locks_retired',
             'm68k_home_done', 'm68k_main_home_borrowed', 'm68k_home_caller_set', 'm68k_home_caller_done',
             'thunk_dos_SetProgramDir', 'thunk_dos_GetProgramDir'}   # absent before the change: the test then fails
 DEFINES = (('m68kemu_intern.h', ['M68KEMU_LOCK_OWNED', 'M68KEMU_LOCK_BORROWED']), ('m68kemu_thunks.c', ['SHADOW_EXALL']))
@@ -144,6 +142,16 @@ def _check_sources(root):
 
 def _extract(root, output):
     """Write the extracted functions and defines; False if one is missing."""
+    # Keep the handle table and its helpers together, so the same fixture
+    # exercises CurrentDir on either side of the change.
+    filename = 'm68kemu_runtime.c'
+    source = (root / filename).read_text(encoding='latin-1')
+    start = source.index('\nULONG m68k_bptr_out(') + 1
+    last = source.index('\nvoid m68k_bptr_drop(', start) + 1
+    runtime = located(source, start, last, filename)
+    runtime += extract_body(source, last, 'm68k_bptr_drop', filename)
+    (output / 'runtime.inc').write_text(runtime, encoding='latin-1')
+
     have = True
     for inc, filename, names in PARTS:
         source = (root / filename).read_text(encoding='latin-1')

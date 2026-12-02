@@ -415,6 +415,7 @@ extern "C" {
 ULONG m68k_bptr_out(struct M68KEmuContext *ctx, BPTR b);
 ULONG m68k_lock_out(struct M68KEmuContext *ctx, BPTR b);
 ULONG m68k_lock_current(struct M68KEmuContext *ctx, BPTR b);
+ULONG m68k_lock_current_unchanged(struct M68KEmuContext *ctx, BPTR b);
 ULONG m68k_lock_borrowed(struct M68KEmuContext *ctx, BPTR b);
 void  m68k_lock_retire(struct M68KEmuContext *ctx, BPTR b);
 void  m68k_home_done(struct M68KEmuContext *ctx, BPTR foreign);
@@ -423,6 +424,7 @@ void  m68k_home_caller_set(struct M68KEmuContext *ctx, BPTR homeDir);
 void  m68k_home_caller_done(struct M68KEmuContext *ctx, BPTR homeDir);
 BPTR  m68k_lock_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok);
 BPTR  m68k_lock_read(struct M68KEmuContext *ctx, ULONG v, BOOL *ok);
+BPTR  m68k_lock_current_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok);
 void  m68k_lock_refused(struct M68KEmuContext *ctx, ULONG v, const char *what);
 void  m68k_lock_read_refused(struct M68KEmuContext *ctx, ULONG v, const char *what);
 void  m68k_bptr_drop_native(struct M68KEmuContext *ctx, BPTR b);

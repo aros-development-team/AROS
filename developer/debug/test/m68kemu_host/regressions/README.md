@@ -1693,9 +1693,6 @@ the 25 cases fail. No CPU, no real DOS and no 68k program run.
 
 ## RastPort area pattern regression
 
-
-## DOS file-lock handle boundary
-
 Run from the repository root:
 
 ```sh
@@ -1879,6 +1876,8 @@ check the parent sources.
 
 ## exec Remove() on the program's own lists
 
+## DOS file-lock handle boundary
+
 Run from the repository root:
 
 ```sh
@@ -1987,7 +1986,8 @@ build directory; the default temporary directory is removed. The fixture is
 built with `-std=c++17 -Wall -Wextra -Werror`, so a compiler warning fails the
 target; the sanitizer target adds ASan and UBSan without recovery.
 
-The runner extracts the handle table and owned/borrowed lock helpers from
+The runner extracts the handle table and lock helpers from
+`rom/m68kemu/m68kemu_runtime.c`, `thunk_dos_Lock`, `thunk_dos_UnLock`,
 `thunk_dos_CurrentDir`, `thunk_dos_SetProgramDir`, `thunk_dos_GetProgramDir`,
 `anchor_locks_retired`, `exall_control`, `thunk_dos_ExAll` and
 `thunk_dos_ExAllEnd` from `rom/m68kemu/m68kemu_thunks.c`, `thunk_dos_DupLock`,
@@ -2001,14 +2001,17 @@ checks the source guards for `ACTION_FREE_LOCK`, `AssignAdd`/`AssignAddToList`,
 `CreateNewProc`, `WBStartup` locking and process-exit teardown in
 `m68kemu_tasks.c` and `m68kemu_run.c`.
 
-The 117 checks cover owned `Lock`/`UnLock`, `NULL`, refusal and separate
+The checks cover owned `Lock`/`UnLock`, `NULL`, refusal and separate
 one-line logging for freeing vs. reading on released, borrowed, non-lock,
-containment and unaligned values, `DupLock`, `ParentDir`, `CurrentDir`
-preserving borrowed locks, lock transfer in `OpenFromLock` and `AssignLock`,
+containment and unaligned values, `DupLock`, `ParentDir`, lock transfer in
+`OpenFromLock` and `AssignLock`,
 aligned handle drops, `m68k_bptr_drop_native`, `anchor_locks_retired` across
 `MatchNext` steps, `ExAll` and `ExAllEnd` on owned and borrowed locks,
 per-process and caller-process `SetProgramDir`/`GetProgramDir` exchanges,
 Workbench startup lock retirement on reply or exit, and process-exit cleanup
-of `pr_HomeDir` and `PRF_FREECURRDIR`. Sanitized runs disable leak detection
-by default; `ASAN_OPTIONS` can override it. These focused checks use opaque
-tokens rather than a live `dos.library` or 68k CPU.
+of `pr_HomeDir` and `PRF_FREECURRDIR`. The `CurrentDir` cases check lock
+mark preservation, refusal with `ERROR_INVALID_LOCK` and an unchanged
+current directory, and acceptance of unmarked locks with a valid native
+layout. The fixture uses opaque tokens and mock native locks and ports.
+Sanitized runs disable leak detection by default. `ASAN_OPTIONS` can
+override it.
