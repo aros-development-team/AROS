@@ -4,7 +4,8 @@ Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
 # m68kemu.library: the interface of an optional execution engine, version 1
 
-Version 1.0 of the interface. The host side is in this directory
+Version 1.1 of the interface, with 1.0 as the base compatibility floor.
+The host side is in this directory
 (`m68kemu_engine.c` and the slice in `m68kemu_moira.cpp`); section 10 here
 and `INTERNALS.md` describe it.
 
@@ -41,13 +42,14 @@ callbacks and opaque cookies.
    engine for ABI major 1.
 3. It checks the returned `struct M68KEngOps`: `size_of >=
    M68KENG_V1_SIZE_OPS`, `abi_major == 1`, `abi_minor >=` the minor it
-   needs (its own `M68KENG_ABI_MINOR`, 0), `caps & M68KENG_CAP_BASE`,
+   needs (`M68KENG_ABI_MINOR_BASE`, 0, for base execution),
+   `caps & M68KENG_CAP_BASE`,
    `1 <= max_block_insns <= M68KENG_MAX_BLOCK_INSNS`, `name` and each of the
    nine operations not NULL. Any failure: incompatible.
 4. `domain_create` makes the engine check the host's side (section 7 gives
    the order): `host->size_of >= M68KENG_V1_SIZE_HOST`, `host->abi_major ==
    1`, `read` and `write` not NULL, `map->size_of >= M68KENG_V1_SIZE_MAP`, and
-   that `required_caps` is a subset of `caps`.
+   the profile request and that `required_caps` is a subset of `caps`.
 
 Size rule. Every versioned record of the interface (`struct M68KEngOps`,
 `M68KEngHost`, `M68KEngMap`, `M68KEngExit` and `M68KEngStats`) starts with
@@ -78,6 +80,33 @@ cross targets or pointer widths.
 
 The ops table and `name` belong to the engine library and stay valid while
 the host keeps the library open.
+
+### ABI 1.1 FPU profile selection
+
+`M68KEngOps.fpu_profile` identifies the engine's offered FPU profile, or
+`M68KENG_FPU_PROFILE_NONE` (0). `M68KEngHost.fpu_profile` selects the
+profile for a domain. `M68KENG_FPU_PROFILE_68040` identifies the integrated
+MC68040 FPU. The two `M68KENG_V11_SIZE_*` prefixes end at these fields.
+
+- For base execution the host requests `M68KENG_CAP_BASE`. Both parties
+  use the 1.0 prefixes and ignore the FPU profile fields. A 1.0 host can
+  use a 1.1 engine and a 1.1 host can use a 1.0 engine this way.
+- A host requiring the FPU checks the engine minor against
+  `M68KENG_ABI_MINOR_FPU`, then the table size against `M68KENG_V11_SIZE_OPS`,
+  then `M68KENG_CAP_FPU` and the offered profile. These checks yield
+  `ERR_VERSION`, `ERR_SIZE` and `ERR_CAPS` respectively on failure. Before
+  requesting the profile it also checks that every required operation
+  fits inside `size_of` and is non-NULL. It sets `host->fpu_profile` and
+  requests `BASE | FPU` in `domain_create`.
+- For a request containing `FPU`, after the base map checks the engine
+  checks the host minor (`ERR_VERSION`), then `M68KENG_V11_SIZE_HOST`
+  (`ERR_SIZE`), then that `BASE` was requested and the selected profile
+  matches the nonzero offered profile (`ERR_CAPS`). It checks required
+  capabilities before creating any domain.
+
+The current host requests base execution and the current engine offers
+only `BASE`. FPU operations and FPU exit records require the later profile
+implementation. The map, exit and stats records use the 1.0 sizes.
 
 ## 3. Fixed widths
 
@@ -213,7 +242,7 @@ host's library tables.
 
 | Operation | Allowed when | Effect and failure |
 | --- | --- | --- |
-| `domain_create(host, host_domain, map, required_caps, &domain)` | before any guest instruction of the domain | `OK`: a domain with no CPU; else `NULL` stored (when `domain` is not NULL) and nothing allocated. First failing check wins: `host`, `map` or `domain` NULL `ERR_ARG`; `host->size_of` `ERR_SIZE`; `host->abi_major` `ERR_VERSION`; `read` or `write` NULL `ERR_ARG`; `map->size_of` `ERR_SIZE`; map contents (base NULL, size below 0x1000, more than 16 ranges, unsorted, overlapping, empty, `hi > size`, no flag) `ERR_ARG`; `required_caps` `ERR_CAPS`; no usable machine `ERR_NOHOST`; allocation `ERR_NOMEM` |
+| `domain_create(host, host_domain, map, required_caps, &domain)` | before any guest instruction of the domain | `OK`: a domain with no CPU; else `NULL` stored (when `domain` is not NULL) and nothing allocated. First failing check wins: `host`, `map` or `domain` NULL `ERR_ARG`; `host->size_of` `ERR_SIZE`; `host->abi_major` `ERR_VERSION`; `read` or `write` NULL `ERR_ARG`; `map->size_of` `ERR_SIZE`; invalid map contents `ERR_ARG`; FPU request checks (section 2); `required_caps` `ERR_CAPS`; no usable machine `ERR_NOHOST`; allocation `ERR_NOMEM` |
 | `cpu_create(domain, host_cpu, &cpu)` | no `run()` of the domain active | `OK`; else `NULL` stored (when `cpu` is not NULL) and nothing allocated. Checks in order: `domain` or `cpu` NULL `ERR_ARG`; a `run()` active `ERR_STATE`; allocation `ERR_NOMEM` |
 | `set_reg`, `get_reg` | the CPU is not inside `run()` | as section 5 |
 | `run(cpu, budget, exit)` | no other `run()` of the domain active, not from a host callback | as section 6, check order included |

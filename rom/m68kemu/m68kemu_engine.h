@@ -2,7 +2,7 @@
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
     m68kemu.library - the interface between the library (the host) and an
-    optional 68k execution engine, version 1.0.
+    optional 68k execution engine, version 1.1.
 
     An engine is a separate library. The specification is ENGINE.md beside
     this file; where a comment here is shorter, the specification governs.
@@ -16,8 +16,10 @@
 
 /* ---- identity and discovery ------------------------------------------- */
 
-#define M68KENG_ABI_MAJOR   1      /* a different major is incompatible */
-#define M68KENG_ABI_MINOR   0      /* later minors only append fields and bits */
+#define M68KENG_ABI_MAJOR       1  /* a different major is incompatible */
+#define M68KENG_ABI_MINOR_BASE  0  /* floor for the base profile */
+#define M68KENG_ABI_MINOR_FPU   1  /* first minor with FPU profile fields */
+#define M68KENG_ABI_MINOR       M68KENG_ABI_MINOR_FPU
 
 /* An engine library has this function, the first after the standard
    vectors (LVO -30), declared by its .conf as
@@ -34,8 +36,8 @@ typedef char M68KENG_UWORD_must_be_16_bits[(sizeof(UWORD) == 2) ? 1 : -1];
 
 #define M68KENG_OK              0
 #define M68KENG_ERR_VERSION     1  /* ABI major differs, or minor older than required */
-#define M68KENG_ERR_SIZE        2  /* a structure's size_of is below its M68KENG_V1_SIZE_* */
-#define M68KENG_ERR_CAPS        3  /* a required capability is missing */
+#define M68KENG_ERR_SIZE        2  /* size_of is below the required prefix */
+#define M68KENG_ERR_CAPS        3  /* capability or profile unavailable or mismatched */
 #define M68KENG_ERR_NOMEM       4  /* allocation failed; nothing was created */
 #define M68KENG_ERR_NOHOST      5  /* the engine cannot run on this machine */
 #define M68KENG_ERR_ARG         6  /* an argument is invalid */
@@ -45,14 +47,17 @@ typedef char M68KENG_UWORD_must_be_16_bits[(sizeof(UWORD) == 2) ? 1 : -1];
 /* ---- capabilities ------------------------------------------------------- */
 
 #define M68KENG_CAP_BASE   0x00000001UL  /* every mandatory v1 operation; always set */
-/* Reserved for later minors; a v1.0 engine sets none of them and a v1.0
-   host never requires them: */
+/* Optional capabilities. A v1.0 engine sets none and a v1.0 host never
+   requires them. */
 #define M68KENG_CAP_IRQ    0x00000002UL  /* autovectored interrupts */
 #define M68KENG_CAP_RTE    0x00000004UL  /* RTE and exception frames */
 #define M68KENG_CAP_SRMODE 0x00000008UL  /* S, M and T changes, stack banks */
-#define M68KENG_CAP_FPU    0x00000010UL
+#define M68KENG_CAP_FPU    0x00000010UL  /* negotiated FPU profile, see ENGINE.md */
 #define M68KENG_CAP_MMU    0x00000020UL
 #define M68KENG_CAP_SMP    0x00000040UL  /* qualified on several cores */
+
+#define M68KENG_FPU_PROFILE_NONE   0UL
+#define M68KENG_FPU_PROFILE_68040  1UL  /* integrated MC68040 FPU */
 
 /* ---- registers ---------------------------------------------------------- */
 
@@ -110,6 +115,7 @@ struct M68KEngHost
     ULONG (*write)(APTR host_domain, APTR host_cpu, ULONG addr, ULONG width,
                    ULONG value, ULONG pc);
     void  (*log)(APTR host_domain, CONST_STRPTR text);   /* may be NULL */
+    ULONG fpu_profile;        /* since 1.1; selected only with BASE | FPU */
 };
 
 /* ---- the end of a run ----------------------------------------------------- */
@@ -186,6 +192,7 @@ struct M68KEngOps
     LONG (*set_reg)(struct M68KEngCPU *cpu, ULONG reg, ULONG value);
     LONG (*run)(struct M68KEngCPU *cpu, ULONG budget, struct M68KEngExit *exit);
     LONG (*get_stats)(struct M68KEngDomain *domain, struct M68KEngStats *stats);
+    ULONG fpu_profile;        /* since 1.1; offered profile, or NONE */
 };
 
 #define M68KENG_INVALIDATE_ALL 0xFFFFFFFFUL  /* size with addr 0: all guest memory */
@@ -202,5 +209,9 @@ struct M68KEngOps
 #define M68KENG_V1_SIZE_MAP       M68KENG_V1_END(struct M68KEngMap, ranges)
 #define M68KENG_V1_SIZE_EXIT      M68KENG_V1_END(struct M68KEngExit, text)
 #define M68KENG_V1_SIZE_STATS     M68KENG_V1_END(struct M68KEngStats, retired)
+
+/* Version 1.1 profile prefixes; the base profile still uses the 1.0 sizes. */
+#define M68KENG_V11_SIZE_OPS      M68KENG_V1_END(struct M68KEngOps, fpu_profile)
+#define M68KENG_V11_SIZE_HOST     M68KENG_V1_END(struct M68KEngHost, fpu_profile)
 
 #endif /* M68KEMU_ENGINE_H */

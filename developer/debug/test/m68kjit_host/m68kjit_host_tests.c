@@ -496,9 +496,11 @@ static void t_discovery(void)
     CHECK(M68KJit_GetEngineTable(1) == ops);
     CHECK(M68KJit_GetEngineTable(0) == NULL);
     CHECK(M68KJit_GetEngineTable(2) == NULL);
-    CHECK(ops->size_of >= M68KENG_V1_SIZE_OPS);
-    CHECK(ops->abi_major == 1 && ops->abi_minor == 0);
+    CHECK(ops->size_of >= M68KENG_V11_SIZE_OPS);
+    CHECK(ops->abi_major == 1 && ops->abi_minor == M68KENG_ABI_MINOR_FPU);
     CHECK(ops->caps == M68KENG_CAP_BASE);
+    if (ops->size_of >= M68KENG_V11_SIZE_OPS)
+        CHECK(ops->fpu_profile == M68KENG_FPU_PROFILE_NONE);
     CHECK(ops->max_block_insns == 64);
     CHECK(ops->max_block_insns >= 1 && ops->max_block_insns <= M68KENG_MAX_BLOCK_INSNS);
     CHECK(ops->name != NULL && ops->name[0] != 0);
@@ -613,6 +615,64 @@ static void t_sizes(void)
     CHECK(try_create(&hp.s, &mpp.m, 0) == M68KENG_OK);
     CHECK(try_create(&h.services, &h.map, M68KENG_CAP_BASE) == M68KENG_OK);
     free(h.mem);
+}
+
+static void t_fpu_profile(void)
+{
+    struct Host h;
+    struct M68KEngHost hs;
+    struct M68KEngHost *old_host = malloc(M68KENG_V1_SIZE_HOST);
+    struct M68KEngExit old_exit;
+    struct M68KEngDomain *d = NULL;
+    struct M68KEngCPU *c = NULL;
+    const ULONG fpu = M68KENG_CAP_BASE | M68KENG_CAP_FPU;
+
+    CHECK(old_host != NULL);
+    if (old_host)
+    {
+        host_init(&h, 0x1000, 0);
+        hs = h.services;
+        hs.size_of = M68KENG_V1_SIZE_HOST;
+        hs.abi_minor = M68KENG_ABI_MINOR_BASE;
+        memcpy(old_host, &hs, M68KENG_V1_SIZE_HOST);
+        old_exit.size_of = M68KENG_V1_SIZE_EXIT;
+        h.mem[0] = 0x70; h.mem[1] = 42; /* MOVEQ #42,D0 */
+        h.mem[2] = 0xF2; h.mem[4] = 0xB0; /* F-line */
+
+        const LONG create_rc = ops->domain_create(old_host, &h, &h.map, M68KENG_CAP_BASE, &d);
+        CHECK(create_rc == M68KENG_OK && d != NULL);
+        if (d)
+        {
+            CHECK(ops->cpu_create(d, NULL, &c) == M68KENG_OK && c != NULL);
+            if (c)
+            {
+                const LONG run_rc = ops->run(c, 16, &old_exit);
+                CHECK(run_rc == M68KENG_OK && old_exit.size_of == M68KENG_V1_SIZE_EXIT &&
+                      old_exit.reason == M68KENG_STOP_EXCEPTION && old_exit.vector == 11 &&
+                      old_exit.pc == 2 && old_exit.retired == 1 && reg(c, R_D(0)) == 42);
+                CHECK(ops->cpu_destroy(c) == M68KENG_OK);
+            }
+            CHECK(ops->domain_destroy(d) == M68KENG_OK);
+        }
+
+        CHECK(try_create(old_host, &h.map, fpu) == M68KENG_ERR_VERSION);
+        hs.abi_minor = M68KENG_ABI_MINOR_FPU;
+        memcpy(old_host, &hs, M68KENG_V1_SIZE_HOST);
+        CHECK(try_create(old_host, &h.map, fpu) == M68KENG_ERR_SIZE);
+        CHECK(try_create(old_host, &h.map, M68KENG_CAP_BASE) == M68KENG_OK);
+        CHECK(try_create(&h.services, &h.map, fpu) == M68KENG_ERR_CAPS);
+        h.services.fpu_profile = M68KENG_FPU_PROFILE_68040;
+        h.services.size_of = M68KENG_V11_SIZE_HOST - 1;
+        CHECK(try_create(&h.services, &h.map, fpu) == M68KENG_ERR_SIZE);
+        h.services.size_of = M68KENG_V11_SIZE_HOST;
+        CHECK(try_create(&h.services, &h.map, fpu) == M68KENG_ERR_CAPS);
+        CHECK(try_create(&h.services, &h.map, M68KENG_CAP_FPU) == M68KENG_ERR_CAPS);
+        CHECK(try_create(&h.services, &h.map, M68KENG_CAP_BASE) == M68KENG_OK);
+        h.services.fpu_profile = 0xFFFFFFFFUL;
+        CHECK(try_create(&h.services, &h.map, fpu) == M68KENG_ERR_CAPS);
+        free(h.mem);
+    }
+    free(old_host);
 }
 
 /* ---- 3. allocation failure ---------------------------------------------------- */
@@ -2425,6 +2485,7 @@ int main(void)
     }
     group("discovery", t_discovery);                 /* 1 */
     group("size-and-version", t_sizes);              /* 2 */
+    group("fpu-profile", t_fpu_profile);
     group("allocation-failure", t_alloc_failure);    /* 3 */
     group("lifecycle-and-leaks", t_lifecycle);       /* 4 */
     group("registers", t_registers);                 /* 5 */

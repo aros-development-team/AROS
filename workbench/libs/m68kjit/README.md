@@ -11,7 +11,8 @@ aarch64, x86_64 and riscv64. Each one's is in `arch/<cpu>-all/m68kjit`.
 ## What it is
 
 The interface between the two libraries is the one `m68kemu.library` has
-for an engine, version 1.0: `rom/m68kemu/m68kemu_engine.h`, specified in
+for an engine, version 1.1 with the 1.0 base profile:
+`rom/m68kemu/m68kemu_engine.h`, specified in
 `rom/m68kemu/ENGINE.md`. The library has one function, `M68KJit_GetEngine()`
 at LVO -30, which returns a table of nine operations.
 
@@ -56,7 +57,7 @@ The checks are in `developer/debug/test/m68kjit_host` (on a host) and
 
 ## What it covers
 
-Version 1.0 is for one processor, in supervisor mode with the interrupt
+The base profile is for one processor, in supervisor mode with the interrupt
 stack, the mode `m68kemu.library` gives every CPU. It has no FPU, no MMU
 and no interrupts of its own. An instruction outside what it translates
 ends the run before anything of it is done, and the host executes it.
@@ -96,10 +97,10 @@ memory.
 ## Checks
 
 - **On a host.** `developer/debug/test/m68kjit_host` compiles the
-  engine with the host processor's code generator and test seams and runs 28
-  groups of checks through the interface (and, from `m68kjit_intern.h`, the
-  table of operations, the seams and the self test of the encoder). Each
-  code generator gives 71636 checks, 0 failed: AArch64 on an AArch64 Mac
+  engine with the host processor's code generator and test seams and runs
+  checks through the interface, including profile negotiation. In the
+  earlier 28-group suite each code generator gave 71636 checks, 0 failed:
+  AArch64 on an AArch64 Mac
   (Apple clang 21.0.0) at `-O1` with the address and undefined behaviour
   sanitizers and at `-O2`, and under qemu-aarch64 (GCC 14, `-O2`); x86_64
   natively (GCC 14), sanitized and at `-O2`; riscv64 under qemu-riscv64

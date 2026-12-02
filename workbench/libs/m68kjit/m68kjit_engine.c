@@ -146,6 +146,16 @@ static LONG mj_domain_create(const struct M68KEngHost *host, APTR host_domain,
         return M68KENG_ERR_SIZE;
     if (!mj_map_valid(map))
         return M68KENG_ERR_ARG;
+    if (required_caps & M68KENG_CAP_FPU)
+    {
+        if (host->abi_minor < M68KENG_ABI_MINOR_FPU)
+            return M68KENG_ERR_VERSION;
+        if (host->size_of < M68KENG_V11_SIZE_HOST)
+            return M68KENG_ERR_SIZE;
+        if (!(required_caps & M68KENG_CAP_BASE) || host->fpu_profile == M68KENG_FPU_PROFILE_NONE ||
+            host->fpu_profile != mj_ops.fpu_profile)
+            return M68KENG_ERR_CAPS;
+    }
     if (required_caps & ~mj_ops.caps)
         return M68KENG_ERR_CAPS;
     if (!mj_tr_runs())
@@ -336,7 +346,7 @@ static const struct M68KEngOps mj_ops =
     sizeof(struct M68KEngOps), M68KENG_ABI_MAJOR, M68KENG_ABI_MINOR, M68KENG_CAP_BASE,
     M68KJIT_BLOCK_INSNS, (CONST_STRPTR)hjb_engine_name,
     mj_domain_create, mj_domain_destroy, mj_invalidate, mj_cpu_create, mj_cpu_destroy,
-    mj_get_reg, mj_set_reg, mj_run, mj_get_stats
+    mj_get_reg, mj_set_reg, mj_run, mj_get_stats, M68KENG_FPU_PROFILE_NONE
 };
 
 const struct M68KEngOps *M68KJit_GetEngineTable(ULONG abi_major)

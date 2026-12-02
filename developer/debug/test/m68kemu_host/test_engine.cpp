@@ -213,10 +213,10 @@ static LONG e_get_stats(struct M68KEngDomain *domain, struct M68KEngStats *stats
 
 static const struct M68KEngOps test_ops =
 {
-    sizeof(struct M68KEngOps), M68KENG_ABI_MAJOR, M68KENG_ABI_MINOR, M68KENG_CAP_BASE, 16,
+    M68KENG_V1_SIZE_OPS, M68KENG_ABI_MAJOR, M68KENG_ABI_MINOR_BASE, M68KENG_CAP_BASE, 16,
     "test engine",
     e_domain_create, e_domain_destroy, e_invalidate, e_cpu_create, e_cpu_destroy,
-    e_get_reg, e_set_reg, e_run, e_get_stats
+    e_get_reg, e_set_reg, e_run, e_get_stats, M68KENG_FPU_PROFILE_NONE
 };
 
 /* a context whose program runs with the test engine, as M68KEMU_CPU would set it */
