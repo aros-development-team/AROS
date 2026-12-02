@@ -195,7 +195,7 @@ static BPTR m68k_bptr_in(M68KEmuContext *ctx, ULONG v)
         ULONG i = (v - M68KEMU_HANDLE_BASE) / 4;
         return i < ctx->handle_values.size() ? ctx->handle_values[i] : BNULL;
     }
-    return static_cast<BPTR>(reinterpret_cast<IPTR>(m68k_to_host(ctx, v << 2)) >> 2);   /* MKBADDR() */
+    return reinterpret_cast<BPTR>(reinterpret_cast<IPTR>(m68k_to_host(ctx, v << 2)) >> 2);   /* MKBADDR() */
 }
 
 static LONG RunCommand(BPTR seg, ULONG stack, CONST_STRPTR args, ULONG length)
