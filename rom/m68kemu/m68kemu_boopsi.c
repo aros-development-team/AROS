@@ -1178,6 +1178,8 @@ static IPTR thunk_boopsi_dispatch(struct M68KEmuContext *ctx, void *cpu)
     return do_method(ctx, mo, o, mmsg, NULL, NULL, FALSE);
 }
 
+static void boopsi_init(struct M68KEmuContext *ctx);
+
 /* Datatype objects returned to 68k code use the BOOPSI stand-in. */
 static APTR dt_native(struct M68KEmuContext *ctx, ULONG mo)
 {
@@ -1197,6 +1199,10 @@ static IPTR thunk_dt_NewDTObjectA(struct M68KEmuContext *ctx, void *cpu)
     ULONG source_type;
     APTR name;
     Object *o;
+
+    boopsi_init(ctx);
+    if (!ctx->boopsi_base)
+        return 0;
 
     t = m68k_to_native_taglist(ctx, THUNK_A(0));
     source_type = GetTagData(DTA_SourceType, DTST_FILE, t);
@@ -1227,6 +1233,7 @@ static IPTR thunk_dt_NewDTObjectA(struct M68KEmuContext *ctx, void *cpu)
         }
         return 0;
     }
+    sync_gadget(ctx, mo, o);
     return mo;
 }
 

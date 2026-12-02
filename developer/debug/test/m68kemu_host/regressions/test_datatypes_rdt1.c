@@ -40,6 +40,7 @@ typedef struct IClass Class;
 struct _Object { APTR o_Node[2]; Class *o_Class; };
 typedef struct _Object Object;
 #define OCLASS(o) ((((struct _Object *)(o)) - 1)->o_Class)
+struct Gadget { WORD LeftEdge, TopEdge, Width, Height; UWORD Flags, GadgetID; };
 struct Screen { int dummy; };
 struct ShadowEntry { ULONG m68k_addr; void *native_ptr; UWORD type; };
 struct M68KEmuContext {
@@ -47,6 +48,7 @@ struct M68KEmuContext {
     struct ShadowEntry shadow_map[64]; UWORD num_shadows;
     APTR *handles; ULONG num_handles;
     ULONG boopsi_base, boopsi_logged;
+    UWORD num_libs;
     ULONG bclasses[M68KEMU_MAX_BCLASSES];
     struct M68KBoopsiObj { ULONG m68k; APTR native; ULONG strbuf, strsize, boxbuf, boxsize; APTR owned[8]; } bobjs[M68KEMU_MAX_BOBJS];
     struct M68KClassRec { struct M68KEmuContext *ctx; ULONG m68k; struct IClass *native; ULONG body; char *id; } m68kclasses[M68KEMU_CLASS_BLOCK];
@@ -65,6 +67,26 @@ static ULONG regs_a[8], regs_d[8];
 #define THUNK_D(n) (regs_d[n])
 #define THUNK_PTR(n) m68k_to_host_or_shadow(ctx, THUNK_A(n))
 static int low_traps, frees_vec;
+static unsigned setup_calls;
+static BOOL fail_setup;
+#define TEST_BOOPSI_BASE 0x2000UL
+
+struct M68KThunkEntry { UWORD offset; IPTR (*handler)(struct M68KEmuContext *, void *); };
+static IPTR thunk_boopsi_dispatch(struct M68KEmuContext *c, void *cpu) { return 0; }
+
+static ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *c, UWORD lib_id, const char *name,
+                                 UWORD num_vectors, const struct M68KThunkEntry *thunks,
+                                 ULONG num_thunks, const struct M68KThunkEntry *gen_thunks,
+                                 ULONG num_gen_thunks)
+{
+    setup_calls++;
+    if (fail_setup || lib_id != c->num_libs || name || num_vectors != 8 ||
+        num_thunks != 1 || thunks[0].offset != 30 || thunks[0].handler != thunk_boopsi_dispatch ||
+        gen_thunks || num_gen_thunks)
+        return 0;
+    c->num_libs++;
+    return TEST_BOOPSI_BASE;
+}
 
 static void m68k_low_write_trap(struct M68KEmuContext *c, ULONG a, const char *w) { (void)c; (void)a; (void)w; low_traps++; }
 static void FreeVec(APTR p) { if (p) frees_vec++; free(p); }
@@ -136,7 +158,10 @@ static struct TagItem *m68k_to_native_taglist(struct M68KEmuContext *c, ULONG p)
 
 /* datatypes doubles: one picture object, its native class chain, its attributes */
 static Class rootcl = { .cl_ID = "rootclass" }, dtcl = { .cl_Super = &rootcl, .cl_ID = "datatypesclass" }, piccl = { .cl_Super = &dtcl, .cl_ID = "picture.datatype" };
-static struct { struct _Object hdr; int body[32]; } nobj;
+static struct { struct _Object hdr; struct Gadget gadget; } nobj = {
+    .gadget = { .LeftEdge = -7, .TopEdge = 12, .Width = 320, .Height = 200,
+                .Flags = 0x1234, .GadgetID = 0x5678 }
+};
 static int disposed, new_calls;
 static struct TagItem new_tags[16]; static char new_name[64];
 static IPTR new_source_name;
@@ -180,12 +205,27 @@ int main(void)
     ctx.mem = memory;
     ctx.mem_size = MEM_SIZE;
     ctx.low_guard = TRUE;
-    ctx.boopsi_base = 0x2000;
     strcpy((char *)memory + 0x1000, "RAM:sample.iff");
     regs_d[0] = 0x1000;
+
+    CHECK(ctx.boopsi_base == 0, "BOOPSI starts uninitialized");
+    fail_setup = TRUE;
+    CHECK(thunk_dt_NewDTObjectA(&ctx, NULL) == 0 && ctx.boopsi_base == 0 &&
+          setup_calls == 1 && new_calls == 0 && heap_live == 0,
+          "failed BOOPSI setup cannot return a stand-in");
+    fail_setup = FALSE;
+
     ULONG mo = (ULONG)thunk_dt_NewDTObjectA(&ctx, NULL);
     CHECK(mo && bobj_of(&ctx, mo) && !strcmp(new_name, "RAM:sample.iff"),
           "a named file returns a BOOPSI stand-in");
+    ULONG mc = m68k_read32(&ctx, mo - 4);
+    CHECK(ctx.boopsi_base == TEST_BOOPSI_BASE && setup_calls == 2 && mc &&
+          shadow_lookup(&ctx, mc) == &piccl && m68k_read32(&ctx, mc + CL_ENTRY) == TEST_BOOPSI_BASE - 30,
+          "the first datatype object has an initialized BOOPSI dispatcher");
+    CHECK((WORD)m68k_read16(&ctx, mo + 4) == -7 && m68k_read16(&ctx, mo + 6) == 12 &&
+          m68k_read16(&ctx, mo + 8) == 320 && m68k_read16(&ctx, mo + 10) == 200 &&
+          m68k_read16(&ctx, mo + 12) == 0x1234 && m68k_read16(&ctx, mo + G_GADGETID) == 0x5678,
+          "the returned stand-in mirrors the native Gadget fields");
     regs_a[0] = mo;
     ULONG live = heap_live;
     thunk_dt_DisposeDTObject(&ctx, NULL);
@@ -222,6 +262,7 @@ int main(void)
         }
     }
 
+    CHECK(setup_calls == 2, "later datatype objects reuse the same BOOPSI base");
 
     printf("m68kemu datatype object lifetime: %u checks, %u failed\n", checks, failed);
     return failed ? 1 : 0;

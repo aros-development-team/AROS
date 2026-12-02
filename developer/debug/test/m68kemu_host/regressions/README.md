@@ -939,8 +939,10 @@ The runner accepts `--source-root`, `--build-dir` and `--prepare-only`.
 ## Datatype object lifetime
 
 `make test-datatypes-rdt1` checks the BOOPSI stand-in returned by
-`NewDTObjectA()`, filename validation, clipboard units, sources that
-need no filename and disposal of the stand-in. The optional sanitizer
+`NewDTObjectA()`, including first-use initialization of its dispatcher
+and synchronization of the Gadget fields. It also checks filename
+validation, clipboard units, sources with no filename, and disposal.
+The optional sanitizer
 target runs the same fixture with ASan and UBSan.
 
 ## Generated shadow layouts

@@ -11,12 +11,13 @@ import tempfile
 
 from run_bitmap_result import extract_function
 
-ACCESSORS = ('m68k_in_mem', 'm68k_read32', 'm68k_write_allowed', 'm68k_write16',
+ACCESSORS = ('m68k_in_mem', 'm68k_read16', 'm68k_read32', 'm68k_write_allowed', 'm68k_write16',
              'm68k_write32', 'm68k_to_host', 'm68k_to_host_or_shadow')
 DEFINES = ('O_HEADER', 'O_BODY', 'CL_SIZE', 'CL_ENTRY', 'CL_ID', 'SHADOW_BOBJ',
-          'SHADOW_BCLASS')
-BOOPSI = ('native_to_m68k', 'bobj_of', 'class_slot', 'class_rec', 'mirror_free', 'class_body',
-         'm68k_class_of', 'm68k_object_of', 'forget_object')
+          'SHADOW_BCLASS', 'G_GADGETID')
+BOOPSI = ('native_to_m68k', 'bobj_of', 'class_slot', 'class_rec', 'mirror_free', 'native_base',
+         'class_body', 'm68k_class_of', 'm68k_object_of', 'sync_gadget', 'forget_object',
+         'boopsi_init')
 VECTORS = ((48, 'NewDTObjectA'), (54, 'DisposeDTObject'))
 
 
@@ -48,6 +49,10 @@ def run(args, output):
     (output / 'rdt1_access.inc').write_text(''.join(
         extract_function(intern, name) for name in ACCESSORS))
     body = [macro(source, name) for name in DEFINES]
+
+    table = re.search(r'^static const struct M68KThunkEntry boopsi_tab\[\] = \{.*?^\};',
+                      source, re.M | re.S)
+    body.append(table[0] + '\n')
 
     body.extend(extract_function(boopsi, name) for name in BOOPSI)
 
