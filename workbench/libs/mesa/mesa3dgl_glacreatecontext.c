@@ -116,8 +116,10 @@ static inline const void *gallium_core_get_api(void) { return (const void *)0; }
 
         GLA_ShareContext - a GLAContext whose textures, buffers, shaders and
                      programs the new context shares. Framebuffer and vertex
-                     array objects stay private to a context. Both contexts
-                     must be on the same display. The contexts may be
+                     array objects stay private to a context. The caller must ensure
+                     both targets use the same display and Gallium driver.
+                     The driver is reused without checking the new target
+                     bitmap. The contexts may be
                      destroyed in any order.
 
     RESULT

@@ -50,7 +50,7 @@ static GLAContext create(void)
 
 int main(void)
 {
-    GLAContext a, b, saved;
+    GLAContext a, b;
 
     win = OpenWindowTags(NULL,
         WA_Title,       (IPTR)"glcurrentcontext",
@@ -82,7 +82,7 @@ int main(void)
         /* What a library does that must leave the caller's context in
            place. A value that is not a GLAContext must not be handed to
            glAMakeCurrent(), so this is left out after a failure above. */
-        saved = glAGetCurrentContext();
+        GLAContext saved = glAGetCurrentContext();
         if (saved == b)
         {
             glAMakeCurrent(a);
