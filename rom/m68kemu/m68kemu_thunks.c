@@ -67,6 +67,8 @@ extern const ULONG m68kemu_thunks_utility_manual_count;
 extern const ULONG m68kemu_thunks_locale_manual_count;
 extern const struct M68KThunkEntry m68kemu_thunks_cybergraphics_manual[];
 extern const ULONG m68kemu_thunks_cybergraphics_manual_count;
+extern const struct M68KThunkEntry m68kemu_datatypes_manual[];   /* RDT1, m68kemu_boopsi.c */
+extern const ULONG m68kemu_datatypes_manual_count;
 
 /* ── exec.library thunks ─────────────────────────────────────────── */
 
@@ -166,6 +168,9 @@ ULONG M68KEmu_OpenLibrary(struct M68KEmuContext *ctx, const char *name)
             } else if (strcmp(name, "cybergraphics.library") == 0) {
                 manual = m68kemu_thunks_cybergraphics_manual;
                 manual_count = m68kemu_thunks_cybergraphics_manual_count;
+            } else if (strcmp(name, "datatypes.library") == 0) {
+                manual = m68kemu_datatypes_manual;
+                manual_count = m68kemu_datatypes_manual_count;
             }
             return M68KEmu_SetupLibBase(ctx, ctx->num_libs, name,
                                         m68k_lib_vectors(manual, manual_count, m68kemu_all_gen_libs[i].thunks, m68kemu_all_gen_libs[i].count),

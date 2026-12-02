@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Check the production datatype object lifecycle thunks."""
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+import argparse
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess  # nosec B404 - the developer explicitly selects a compiler
+import tempfile
+
+from run_bitmap_result import extract_function
+
+ACCESSORS = ('m68k_in_mem', 'm68k_read32', 'm68k_write_allowed', 'm68k_write16',
+             'm68k_write32', 'm68k_to_host', 'm68k_to_host_or_shadow')
+DEFINES = ('O_HEADER', 'O_BODY', 'CL_SIZE', 'CL_ENTRY', 'CL_ID', 'SHADOW_BOBJ',
+          'SHADOW_BCLASS')
+BOOPSI = ('native_to_m68k', 'bobj_of', 'class_slot', 'class_rec', 'mirror_free', 'class_body',
+         'm68k_class_of', 'm68k_object_of', 'forget_object')
+VECTORS = ((48, 'NewDTObjectA'), (54, 'DisposeDTObject'))
+
+
+def macro(source, name):
+    return re.search(r'^#define ' + re.escape(name) + r'\b[^\n]*',
+                     source, re.M)[0] + '\n'
+
+
+def vector(table, offset):
+    match = re.search(r'\{\s*' + str(offset) + r',\s*(\w+)\s*\}', table)
+    return match[1] if match else None
+
+
+def run(args, output):
+    here = Path(__file__).resolve().parent
+    emu = args.source_root / 'rom/m68kemu'
+    boopsi = emu / 'm68kemu_boopsi.c'
+    source = boopsi.read_text()
+    intern = emu / 'm68kemu_intern.h'
+    generated = emu / 'm68kemu_thunks_gen.c'
+    generated_table = generated.read_text().split(
+        'const struct M68KThunkEntry m68kemu_thunks_datatypes_gen[] = {', 1)[1].split('};', 1)[0]
+    manual_table = ''
+    if 'manual = m68kemu_datatypes_manual;' in (emu / 'm68kemu_thunks.c').read_text():
+        manual_table = source.split(
+            'const struct M68KThunkEntry m68kemu_datatypes_manual[] = {', 1)[1].split('};', 1)[0]
+
+    output.mkdir(parents=True, exist_ok=True)
+    (output / 'rdt1_access.inc').write_text(''.join(
+        extract_function(intern, name) for name in ACCESSORS))
+    body = [macro(source, name) for name in DEFINES]
+
+    body.extend(extract_function(boopsi, name) for name in BOOPSI)
+
+    if manual_table:
+        body.append(extract_function(boopsi, 'dt_native'))
+
+    if not vector(manual_table, 48):
+        body.append(extract_function(emu / 'm68kemu_runtime.c', 'm68k_native_out'))
+    for offset, entry in VECTORS:
+        name = vector(manual_table, offset)
+        body.append(extract_function(boopsi if name else generated,
+                                     name or vector(generated_table, offset)))
+        if not name:
+            body.append(f'#define thunk_dt_{entry} thunk_datatypes_{entry}\n')
+    (output / 'rdt1.inc').write_text(''.join(body))
+    if args.prepare_only:
+        return
+    sanitizer = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all'] if args.sanitize else []
+    command = shlex.split(args.cc) + [
+        '-std=c99', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+        '-Wno-unused-parameter', '-g', '-O1', '-I' + str(output),
+        str(here / 'test_datatypes_rdt1.c'), '-o', str(output / 'test_datatypes_rdt1')
+    ] + sanitizer
+    subprocess.run(command, check=True)  # nosec B603 - developer-selected compiler argv
+    env = os.environ.copy()
+    env.setdefault('ASAN_OPTIONS', 'detect_leaks=0')
+    subprocess.run([str(output / 'test_datatypes_rdt1')], check=True, env=env)  # nosec B603
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--source-root', type=Path, default=Path(__file__).resolve().parents[5])
+    parser.add_argument('--build-dir', type=Path)
+    parser.add_argument('--cc', default=os.environ.get('CC', 'cc'))
+    parser.add_argument('--sanitize', action='store_true')
+    parser.add_argument('--prepare-only', action='store_true')
+    args = parser.parse_args()
+    if args.build_dir:
+        run(args, args.build_dir.resolve())
+    else:
+        with tempfile.TemporaryDirectory(prefix='m68kemu-datatypes-rdt1-') as path:
+            run(args, Path(path))
+
+
+if __name__ == '__main__':
+    main()

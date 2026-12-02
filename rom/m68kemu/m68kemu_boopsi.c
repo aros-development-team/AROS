@@ -38,10 +38,13 @@
 #include <gadgets/button.h>
 #include <gadgets/speedbar.h>
 #include <images/label.h>
+#include <datatypes/datatypes.h>
+#include <datatypes/datatypesclass.h>
 #include <proto/exec.h>
 #include <proto/intuition.h>
 #include <proto/utility.h>
 #include <proto/alib.h>
+#include <proto/datatypes.h>
 #include <string.h>
 
 #include "m68kemu_intern.h"
@@ -1174,6 +1177,83 @@ static IPTR thunk_boopsi_dispatch(struct M68KEmuContext *ctx, void *cpu)
         return 0;
     return do_method(ctx, mo, o, mmsg, NULL, NULL, FALSE);
 }
+
+/* Datatype objects returned to 68k code use the BOOPSI stand-in. */
+static APTR dt_native(struct M68KEmuContext *ctx, ULONG mo)
+{
+    APTR o = m68k_to_host_or_shadow(ctx, mo);
+
+    if (o && (UBYTE *)o >= ctx->mem && (UBYTE *)o < ctx->mem + ctx->mem_size)
+        return NULL;
+    return o;
+}
+
+/* -48: NewDTObjectA(D0=name, A0=attrs): the tags as for any native call;
+   the object comes back as a BOOPSI stand-in */
+static IPTR thunk_dt_NewDTObjectA(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG mname = THUNK_D(0), mo;
+    struct TagItem *t;
+    ULONG source_type;
+    APTR name;
+    Object *o;
+
+    t = m68k_to_native_taglist(ctx, THUNK_A(0));
+    source_type = GetTagData(DTA_SourceType, DTST_FILE, t);
+    if (source_type == DTST_CLIPBOARD)
+        name = (APTR)(IPTR)mname;   /* the clipboard unit is a number, including unit zero */
+    else
+    {
+        name = m68k_to_host(ctx, mname);
+        if ((mname && (!name || !memchr(name, 0, ctx->mem_size - mname))) ||
+            (!name && source_type == DTST_FILE && !GetTagData(DTA_Handle, 0, t) &&
+             !GetTagData(DTA_DataType, 0, t)))
+        {
+            FreeVec(t);
+            return 0;
+        }
+    }
+    o = (Object *)NewDTObjectA(name, t);
+    FreeVec(t);
+    if (!o)
+        return 0;
+    if (!(mo = m68k_object_of(ctx, o)) || !bobj_of(ctx, mo))
+    {
+        DisposeDTObject(o);
+        if (mo)
+        {
+            forget_object(ctx, mo);
+            M68KEmu_HeapFree(ctx, mo - O_HEADER, 0);
+        }
+        return 0;
+    }
+    return mo;
+}
+
+/* -54: DisposeDTObject(A0=o) */
+static IPTR thunk_dt_DisposeDTObject(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG mo = THUNK_A(0);
+    struct M68KBoopsiObj *b = bobj_of(ctx, mo);
+
+    if (!b)
+    {
+        APTR o = dt_native(ctx, mo);
+        if (o)
+            DisposeDTObject(o);
+        return 0;
+    }
+    DisposeDTObject((Object *)b->native);
+    forget_object(ctx, mo);
+    M68KEmu_HeapFree(ctx, mo - O_HEADER, 0);
+    return 0;
+}
+
+const struct M68KThunkEntry m68kemu_datatypes_manual[] = {
+    { 48, thunk_dt_NewDTObjectA },
+    { 54, thunk_dt_DisposeDTObject },
+};
+const ULONG m68kemu_datatypes_manual_count = sizeof(m68kemu_datatypes_manual) / sizeof(m68kemu_datatypes_manual[0]);
 
 static const struct M68KThunkEntry boopsi_tab[] = {
     { 30, thunk_boopsi_dispatch },
