@@ -195,7 +195,7 @@ static BPTR m68k_bptr_in(M68KEmuContext *ctx, ULONG v)
         ULONG i = (v - M68KEMU_HANDLE_BASE) / 4;
         return i < ctx->handle_values.size() ? ctx->handle_values[i] : BNULL;
     }
-    return MKBADDR(m68k_to_host(ctx, v << 2));
+    return static_cast<BPTR>(reinterpret_cast<IPTR>(m68k_to_host(ctx, v << 2)) >> 2);   /* MKBADDR() */
 }
 
 static LONG RunCommand(BPTR seg, ULONG stack, CONST_STRPTR args, ULONG length)
@@ -393,7 +393,7 @@ int main()
         cpu.d[4] = 1;
         CHECK(thunk_dos_RunCommand(&ctx, &cpu) == 17 && run_seg == m.bptr() && unloaded.empty(),
               "recorded guest seglist runs through native DOS while the original is live");
-        CHECK(run_stack == 4096 && run_length == 1 && run_args == (const char *)ctx.mem + 0x800,
+        CHECK(run_stack == 4096 && run_length == 1 && run_args == reinterpret_cast<const char *>(ctx.mem) + 0x800,
               "native DOS receives the stack size, argument pointer and length");
         cpu.d[1] = m68k_bptr_out(&ctx, h.bptr());
         CHECK(thunk_dos_RunCommand(&ctx, &cpu) == 17 && run_seg == h.bptr(),
@@ -417,7 +417,7 @@ int main()
         CHECK(!ADD_SEGMENT_THUNK(&ctx, &cpu) && add_seg == m.bptr() &&
               M68KEmu_SegListGuest(&ctx, seg) && unloaded.empty(),
               "a failed registration hands DOS the original and keeps ownership");
-        CHECK(add_type == -1 && add_name == (const char *)ctx.mem + 0x800,
+        CHECK(add_type == -1 && add_name == reinterpret_cast<const char *>(ctx.mem) + 0x800,
               "native DOS receives the name and signed type");
         add_ok = TRUE;
         CHECK(ADD_SEGMENT_THUNK(&ctx, &cpu) && add_seg == m.bptr() &&
