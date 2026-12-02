@@ -61,6 +61,7 @@ def prepare(source, output):
     constants = []
     for name in ('M68KEMU_MAX_SHADOWS', 'M68KEMU_MAX_HANDLES',
                  'M68KEMU_HANDLE_BASE', 'M68K_SCR_BITMAP', 'M68K_SCR_LAYERINFO',
+                 'M68K_WIN_RPORT', 'M68K_WIN_WSCREEN',
                  'MEMB_CLEAR', 'MEMF_CLEAR', 'DOS_EXALLCONTROL', 'DOS_FIB'):
         found = re.findall(r'^[ \t]*#define\s+' + re.escape(name) +
                            r'\s+([^\n]+)', text, re.M)
@@ -121,6 +122,11 @@ def prepare(source, output):
         (output / name).write_text(
             '\n'.join(extract_function(source_file, function)
                       for source_file, function in items))
+
+    window = extract_function(thunks, 'setup_window_shadow')
+    screen_projection = re.search(r'^    if \(w->WScreen\)\n.*?^    }', window, re.M | re.S)
+    assert screen_projection, 'setup_window_shadow must project WScreen'
+    (output / 'window-screen.inc').write_text(screen_projection[0] + '\n')
 
     def sha(p):
         return hashlib.sha256(p.read_bytes()).hexdigest()

@@ -1493,12 +1493,10 @@ static ULONG setup_window_shadow(struct M68KEmuContext *ctx, struct Window *w)
        for the screen itself (a window opened on a public screen by name) */
     if (w->WScreen)
     {
-        const struct M68KStructLayout *layout = shadow_find_layout("Screen");
         ULONG ms = 0;
 
         for (UWORD i = 0; i < ctx->num_shadows; i++)
-            if (ctx->shadow_map[i].native_ptr == w->WScreen &&
-                (ctx->shadow_map[i].type == 5 || (layout && ctx->shadow_map[i].type == layout->shadow_type)))
+            if (ctx->shadow_map[i].native_ptr == (void *)w->WScreen && ctx->shadow_map[i].type == 5)
                 { ms = ctx->shadow_map[i].m68k_addr; break; }
         if (!ms)
             ms = shadow_create_by_name(ctx, "Screen", w->WScreen);

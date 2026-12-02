@@ -788,6 +788,9 @@ The public-screen friend case registers a screen with the generated Screen
 layout type and passes its embedded `BitMap` address to the allocation thunk.
 The fixture checks that the exact native screen bitmap reaches `AllocBitMap()`.
 The existing OpenScreen friend case exercises the other screen shadow type.
+The window projection checks that WScreen reuses the public layout shadow
+and prefers the OpenScreen address when both forms exist, even if the alias
+comes first in the registry.
 Use a fresh build directory; the default temporary directory is removed.
 The fixture is built with `-std=c99 -Wall -Wextra -Werror`, so a compiler
 warning fails the target; the sanitizer target adds ASan and UBSan without
