@@ -144,7 +144,7 @@
                     va_start(ap, cmd);
                     arg = va_arg(ap, int);
                     va_end(ap);
-                    return __dupfd_from(fd, arg);
+                    return __dupfd_from(fd, arg, 0);
                 }
                 default:
                     errno = EINVAL;
@@ -158,36 +158,16 @@
     switch (cmd)
     {
         case F_DUPFD:
-        {
-            va_list ap;
-            int     arg;
-            
-            va_start(ap, cmd);
-            arg = va_arg(ap, int);
-            va_end(ap);
-            
-            /*
-                FIXME: FD_CLOEXEC must be off on the copy, once this flag
-                       is supported (related to F_GETFD and F_SETFD).
-            */
-            
-            return __dupfd_from(fd, arg);
-        }
         case F_DUPFD_CLOEXEC:
         {
             va_list ap;
-            int     arg, newfd;
-            fdesc  *newdesc;
+            int minimum;
 
             va_start(ap, cmd);
-            arg = va_arg(ap, int);
+            minimum = va_arg(ap, int);
             va_end(ap);
-
-            newfd = __dupfd_from(fd, arg);
-            if (newfd >= 0 && (newdesc = __getfdesc(newfd)) != NULL)
-                newdesc->fdflags |= FD_CLOEXEC;
-
-            return newfd;
+            return __dupfd_from(fd, minimum,
+                cmd == F_DUPFD_CLOEXEC ? FD_CLOEXEC : 0);
         }
         case F_GETFD:
             return desc->fdflags;
