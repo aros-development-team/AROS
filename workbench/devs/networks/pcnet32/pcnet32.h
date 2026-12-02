@@ -139,6 +139,7 @@ struct PCN32Unit {
 
     OOP_Object              *pcnu_PCIDevice;
     OOP_Object              *pcnu_PCIDriver;
+    BOOL                    pcnu_Owned;
 
     struct timeval          pcnu_toutPOLL;
     BOOL                    pcnu_toutNEED;

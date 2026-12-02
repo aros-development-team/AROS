@@ -52,6 +52,8 @@ def run(args, output):
     (output / 'functions.inc').write_text('\n'.join(functions))
     (output / 'constants.inc').write_text(
         f'#define M68K_LIB_VERSION {version_offset[1]}\n')
+    if args.prepare_only:
+        return
     command = shlex.split(args.cxx) + [
         '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
         '-g', '-O1', '-I' + str(output),
@@ -75,6 +77,8 @@ def main():
     parser.add_argument('--build-dir', type=Path)
     parser.add_argument('--cxx', default=os.environ.get('CXX', 'c++'))
     parser.add_argument('--sanitize', action='store_true')
+    parser.add_argument('--prepare-only', action='store_true',
+                        help='write the extracted sources and stop: no compiler, no run')
     args = parser.parse_args()
     if args.build_dir:
         run(args, args.build_dir.resolve())

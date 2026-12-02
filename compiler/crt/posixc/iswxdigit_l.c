@@ -1,48 +1,46 @@
 /*
-    Copyright (C) 2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
 
-    POSIX.1-2008 function iswxdigit_l.
+    POSIX.1-2008 function iswxdigit_l().
 */
 
+#include "__wctype_l.h"
+
+/*****************************************************************************
+
+    NAME */
 #include <wctype.h>
 
-/****************************************************************************
-    NAME
         int iswxdigit_l(
 
-    SYNOPSIS
-        wint_t wc, locale_t locale)
+/*  SYNOPSIS */
+        wint_t wc,
+        locale_t locale)
 
-    FUNCTION
-        Test whether the current C locale classifies wc as
-        a hexadecimal digit.
+/*  FUNCTION
+        Tests whether wc is a hexadecimal digit (0-9, a-f, A-F) in the LC_CTYPE category of locale.
 
     INPUTS
-        wc - Wide character value to classify, or WEOF.
-        locale - Locale handle. Ignored by this implementation;
-                 it is neither dereferenced nor retained.
+        wc     - the wide character (a Unicode code point), or WEOF
+        locale - a locale from newlocale(), or LC_GLOBAL_LOCALE
 
     RESULT
-        1 if wc belongs to the requested class; otherwise 0.
-        WEOF and values outside the classification table return
-        0. No error is reported through errno.
+        Non-zero if wc is a hexadecimal digit (0-9, a-f, A-F), otherwise 0.
 
     NOTES
-        Include <wctype.h> with _POSIX_C_SOURCE set to at least
-        200809L. Classification is limited to U+0000 through
-        U+00FF when __WCHAR_MAX__ exceeds 255, and to U+0000
-        through U+007F otherwise. Selecting C.UTF-8 does not
-        extend this range.
+        In the "C"/"POSIX" locale only the portable character set is
+        classified; see iswctype().
+
+    EXAMPLE
 
     BUGS
-        The supplied locale does not select the classification
-        table. The result follows the current C locale instead.
 
     SEE ALSO
-        iswxdigit(), iswctype(), newlocale()
+        iswxdigit(), iswctype_l(), newlocale()
 
-*****************************************************************************/
-int iswxdigit_l(wint_t wc, locale_t locale)
+    INTERNALS
+
+******************************************************************************/
 {
-	return iswxdigit(wc);
+    return __posixc_iswctype_l(wc, _WCTYPE_XDIGIT, locale);
 }

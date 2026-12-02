@@ -24,15 +24,11 @@
 #include <unistd.h>
 #include <errno.h>
 #include <limits.h>
+#include <stdint.h>
 
 #include "__fdesc.h"
 #include "__dos64.h"
 #include "__upath.h"
-
-#ifdef errno
-#undef errno
-#endif
-#define errno (*(&((struct PosixCBase *)PosixCBase)->StdCBase->_errno))
 
 static int __fdlib_available(struct PosixCIntBase *PosixCBase)
 {
@@ -42,6 +38,11 @@ static int __fdlib_available(struct PosixCIntBase *PosixCBase)
     return PosixCBase->PosixCFDBase != NULL;
 }
 
+/*
+    errno is the calling thread's (__stdc_geterrnoptr()), which need not be
+    the errno of the stdc base this posixc base holds. While the library is
+    being opened StdCBase is not set yet and errno cannot be reached.
+*/
 static void __set_errno(struct PosixCIntBase *PosixCBase, int enval)
 {
     if (((struct PosixCBase *)PosixCBase)->StdCBase) {
@@ -70,6 +71,13 @@ static struct PosixCIntBase *__fd_owner(struct PosixCIntBase *PosixCBase)
    __getfdslot -> close -> __setfdesc) is safe. */
 #define FD_LOCK(base)   ObtainSemaphore(&__fd_owner(base)->fd_sem)
 #define FD_UNLOCK(base) ReleaseSemaphore(&__fd_owner(base)->fd_sem)
+
+/* Held in a slot of the table from __getfdslot() until __setfdesc(): the
+   number is taken but has no descriptor yet. Numbers that are not reserved
+   in fd.library (0..2, and all of them without fd.library) have no other
+   record that they are taken. */
+static fdesc __fd_reserved;
+#define FD_RESERVED (&__fd_reserved)
 
 /* TODO: Add locking to make filedesc usage thread safe
    Using vfork()+exec*() filedescriptors may be shared between different
@@ -163,6 +171,9 @@ fdesc *__getfdesc(register int fd)
                 FD_ARRAY(PosixCBase)[fd] : NULL;
     FD_UNLOCK(PosixCBase);
 
+    if (local == FD_RESERVED)
+        local = NULL;
+
     /* Standard streams (0..2) are always process-local. */
     if (fd >= 0 && fd <= STDERR_FILENO)
         return local;
@@ -244,127 +255,25 @@ int __getfirstfd(register int startfd)
     struct PosixCIntBase *PosixCBase =
         (struct PosixCIntBase *)__aros_getbase_PosixCBase();
 
-    /* FIXME: Check if fd is in valid range... */
-    if (!__fdlib_available(PosixCBase)) {
-        for (
-            ;
-            startfd < FD_SLOTS(PosixCBase) && FD_ARRAY(PosixCBase)[startfd];
-            startfd++
-        );
+    FD_LOCK(PosixCBase);
+    struct Library *FDBase =
+        __fdlib_available(PosixCBase) ? PosixCBase->PosixCFDBase : NULL;
 
-        return startfd;
-    }
-
-    struct Library *FDBase = PosixCBase->PosixCFDBase;
-    for (;;) {
-        if (startfd < FD_SLOTS(PosixCBase) && FD_ARRAY(PosixCBase)[startfd]) {
-            startfd++;
-            continue;
-        }
-        if (FD_Check(startfd) == 0)
-            return startfd;
+    while ((startfd < FD_SLOTS(PosixCBase) && FD_ARRAY(PosixCBase)[startfd]) ||
+           (FDBase && FD_Check(startfd) != 0))
         startfd++;
-    }
-}
 
-/* Reserve a free slot only: never replace an occupied descriptor or retain
-   another table's reservation. Caller holds the table guard through publish. */
-static int __reserve_freefd(struct PosixCIntBase *PosixCBase, int minimum, int *error)
-{
-    struct Library *FDBase = NULL;
-    int target, reserved = 0;
-    if (minimum < 0 || minimum == INT_MAX) { *error = EINVAL; goto fail; }
-    if (__fdlib_available(PosixCBase)) FDBase = PosixCBase->PosixCFDBase;
-    target = minimum;
-    for (;;) {
-        if (target == INT_MAX) { *error = EMFILE; goto fail; }
-        if (target < FD_SLOTS(PosixCBase) && FD_ARRAY(PosixCBase)[target]) {
-            ++target;
-            continue;
-        }
-        /* 0..2 are local DOS streams, not global fd.library numbers. */
-        if (target > STDERR_FILENO && FDBase) {
-            *error = FD_Reserve(target, FD_OWNER_POSIXC, NULL);
-            if (*error == EBUSY) { ++target; continue; }
-            if (*error) goto fail;
-            reserved = 1;
-        }
-        break;
-    }
-    if (target >= FD_SLOTS(PosixCBase)) {
-        size_t size = ((size_t)target + 1) * sizeof(fdesc *);
-        void *array = AllocPooled(FD_POOL(PosixCBase), size);
-        if (!array) { *error = ENOMEM; goto fail; }
-        if (FD_ARRAY(PosixCBase)) {
-            size_t oldsize = FD_SLOTS(PosixCBase) * sizeof(fdesc *);
-            CopyMem(FD_ARRAY(PosixCBase), array, oldsize);
-            FreePooled(FD_POOL(PosixCBase), FD_ARRAY(PosixCBase), oldsize);
-        }
-        FD_ARRAY(PosixCBase) = array;
-        FD_SLOTS(PosixCBase) = target + 1;
-    }
-    return target;
-fail:
-    if (reserved) FD_Free(target, FD_OWNER_POSIXC);
-    return -1;
-}
-
-/* Publish an already initialized descriptor before releasing the guard. This
-   also reserves local 0..2 through the table pointer, not fd.library. */
-int __publish_newfd(fdesc *desc, int minimum)
-{
-    struct PosixCIntBase *PosixCBase =
-        (struct PosixCIntBase *)__aros_getbase_PosixCBase();
-    int target, error = 0;
-    FD_LOCK(PosixCBase);
-    target = __reserve_freefd(PosixCBase, minimum, &error);
-    if (target >= 0) __setfdesc(target, desc);
     FD_UNLOCK(PosixCBase);
-    if (target < 0) __set_errno(PosixCBase, error);
-    return target;
+    return startfd;
 }
 
-/* Atomic guarantees apply to native descriptors. Registered foreign owners
-   retain their existing ordinary duplication protocol. */
-int __dupfd(int fd, int minimum, int flags)
-{
-    struct PosixCIntBase *PosixCBase =
-        (struct PosixCIntBase *)__aros_getbase_PosixCBase();
-    fdesc *source, *copy;
-    int target, error = 0;
-    FD_LOCK(PosixCBase);
-    source = __getfdesc(fd);
-    if (!source) {
-        const struct fd_hooks *hooks = __getfdhooks(fd, NULL);
-        if (hooks && flags == 0 && minimum >= 0) {
-            FD_UNLOCK(PosixCBase);
-            return dup2(fd, __getfirstfd(minimum));
-        }
-        error = hooks ? (minimum < 0 ? EINVAL : ENOTSUP) : EBADF;
-        goto fail;
-    }
-    copy = __alloc_fdesc();
-    if (!copy) { error = ENOMEM; goto fail; }
-    target = __reserve_freefd(PosixCBase, minimum, &error);
-    if (target < 0) { __free_fdesc(copy); goto fail; }
-    copy->fdflags = flags;
-    copy->fcb = source->fcb;
-    __fcb_addref(copy->fcb);
-    __setfdesc(target, copy);
-    FD_UNLOCK(PosixCBase);
-    return target;
-fail:
-    FD_UNLOCK(PosixCBase);
-    __set_errno(PosixCBase, error);
-    return -1;
-}
-
-int __getfdslot(int wanted_fd)
+static int __getfdslot_from(int wanted_fd, int startfd)
 {
     struct PosixCIntBase *PosixCBase =
         (struct PosixCIntBase *)__aros_getbase_PosixCBase();
     LONG error;
     fdesc *retired = NULL;
+    BOOL first_free = wanted_fd == __FD_FIRSTFREE;
 
     /* Hold the table guard across the grow/close below: the realloc+free
        must not run while another Task is indexing the array. close() and
@@ -372,12 +281,19 @@ int __getfdslot(int wanted_fd)
        recursive SignalSemaphore permits. */
     FD_LOCK(PosixCBase);
 
-    if (wanted_fd == __FD_FIRSTFREE)
-        wanted_fd = __getfirstfd(0);
+retry:
+    if (first_free)
+        wanted_fd = __getfirstfd(startfd);
 
     if (wanted_fd>=FD_SLOTS(PosixCBase))
     {
         void *tmp;
+
+        if (wanted_fd == INT_MAX || (size_t)wanted_fd >= SIZE_MAX / sizeof(fdesc *)) {
+            FD_UNLOCK(PosixCBase);
+            __set_errno(PosixCBase, EMFILE);
+            return -1;
+        }
 
         /* Note: internalpool is created with MEMF_CLEAR (see __posixc_init.c),
            so AllocPooled() returns zeroed memory - the slots above the copied
@@ -408,6 +324,13 @@ int __getfdslot(int wanted_fd)
         __set_errno(PosixCBase, EINVAL);
         return -1;
     }
+    else if (FD_ARRAY(PosixCBase)[wanted_fd] == FD_RESERVED)
+    {
+        /* Another Task is opening this number */
+        FD_UNLOCK(PosixCBase);
+        __set_errno(PosixCBase, EBUSY);
+        return -1;
+    }
     else if (FD_ARRAY(PosixCBase)[wanted_fd])
     {
         /* Detach atomically, but defer its possibly blocking DOS teardown
@@ -428,7 +351,7 @@ int __getfdslot(int wanted_fd)
            those fd numbers are already reserved system-wide by the parent as
            FD_OWNER_POSIXC. Each independent table retains one reservation;
            pthreads borrowing the same table do not acquire another reference. */
-        if (FD_GetOwner(wanted_fd) == FD_OWNER_POSIXC) {
+        if (!first_free && FD_GetOwner(wanted_fd) == FD_OWNER_POSIXC) {
             /* Independent tables may inherit a descriptor number. Retain its
                reservation so closing either copy cannot invalidate the other.
                Older fd.library versions cannot represent this ownership. */
@@ -438,6 +361,10 @@ int __getfdslot(int wanted_fd)
                 error = FD_Retain(wanted_fd, FD_OWNER_POSIXC);
         } else
             error = FD_Reserve(wanted_fd, FD_OWNER_POSIXC, NULL);
+        /* Independent tables can choose the same free global number. Only
+           the owner of the reservation may publish it in its own table. */
+        if (first_free && error == EBUSY)
+            goto retry;
         if (error) {
             FD_UNLOCK(PosixCBase);
             if (retired) {
@@ -449,12 +376,24 @@ int __getfdslot(int wanted_fd)
         }
     }
 
+    FD_ARRAY(PosixCBase)[wanted_fd] = FD_RESERVED;
+
     FD_UNLOCK(PosixCBase);
     if (retired) {
         __fcb_release(retired->fcb);
         __free_fdesc(retired);
     }
     return wanted_fd;
+}
+
+int __getfdslot(int wanted_fd)
+{
+    return __getfdslot_from(wanted_fd, 0);
+}
+
+int __getfreefdslot(int startfd)
+{
+    return __getfdslot_from(__FD_FIRSTFREE, startfd);
 }
 
 LONG __oflags2amode(int flags)
@@ -857,7 +796,7 @@ static int __copy_fdarray(fdesc **__src_fd_array, int fd_slots)
     
     for(i = fd_slots - 1; i >= 0; i--)
     {
-        if(__src_fd_array[i])
+        if(__src_fd_array[i] && __src_fd_array[i] != FD_RESERVED)
         {
             if(__getfdslot(i) != i)
                 return 0;
@@ -939,8 +878,11 @@ int __init_fd(struct PosixCIntBase *PosixCBase)
         res = __copy_fdarray(FD_ARRAY(pPosixCBase), FD_SLOTS(pPosixCBase));
         FD_UNLOCK(pPosixCBase);
 
-        if (res && (pPosixCBase->flags & EXEC_PARENT))
-            /* EXEC_PARENT called through RunCommand which injected parameters to Input() */
+        if (res && (pPosixCBase->flags & EXEC_PARENT) &&
+            FD_SLOTS(PosixCBase) > STDIN_FILENO &&
+            FD_ARRAY(PosixCBase)[STDIN_FILENO] != NULL)
+            /* RunCommand injected parameters into Input(). An intentionally
+               closed stdin has no fcb to mark and must remain closed. */
             FD_ARRAY(PosixCBase)[STDIN_FILENO]->fcb->privflags |= _FCB_FLUSHONREAD;
 
         return res;

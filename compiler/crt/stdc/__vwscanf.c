@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
 
     Wide-character version of scanf() parser.
 */
@@ -69,33 +69,28 @@
     size_t blocks = 0, incount = 0;
     wint_t c = 0;
 
-    while (*format)
-    {
+    while(*format) {
         size_t size = 0;
 
-        if (*format == '%')
-        {
+        if(*format == '%') {
             size_t width = ULONG_MAX;
             wchar_t type, subtype = 'i', ignore = 0;
             char lltype = 0;
             const wchar_t *ptr = format + 1;
 
-            if (*ptr == '*')
-            {
+            if(*ptr == '*') {
                 ignore = 1;
                 ptr++;
             }
 
-            if (iswdigit(*ptr))
-            {
+            if(iswdigit(*ptr)) {
                 width = 0;
-                while (iswdigit(*ptr))
+                while(iswdigit(*ptr))
                     width = width * 10 + (*ptr++ - L'0');
             }
 
-            while (*ptr == 'h' || *ptr == 'l' || *ptr == 'L')
-            {
-                if (subtype == 'l' && *ptr == 'l')
+            while(*ptr == 'h' || *ptr == 'l' || *ptr == 'L') {
+                if(subtype == 'l' && *ptr == 'l')
                     lltype = 1;
                 else
                     subtype = *ptr;
@@ -104,44 +99,38 @@
 
             type = *ptr++;
 
-            if (type && type != '%' && type != 'c' && type != 'n' && type != '[')
-            {
-                do NEXT(c); while (iswspace(c));
+            if(type && type != '%' && type != 'c' && type != 'n' && type != '[') {
+                do NEXT(c);
+                while(iswspace(c));
                 size = 1;
             }
 
-            switch (type)
-            {
-            case 'c':
-            {
+            switch(type) {
+            case 'c': {
                 wchar_t *bp = ignore ? NULL : va_arg(args, wchar_t *);
 
-                if (width == ULONG_MAX) width = 1;
+                if(width == ULONG_MAX) width = 1;
 
                 NEXT(c);
-                while (VAL(c != WEOF))
-                {
-                    if (!ignore) *bp++ = c;
+                while(VAL(c != WEOF)) {
+                    if(!ignore) *bp++ = c;
                     NEXT(c);
                 }
                 PREV(c);
 
-                if (!ignore && size) blocks++;
+                if(!ignore && size) blocks++;
                 break;
             }
-            case 's':
-            {
+            case 's': {
                 wchar_t *bp = ignore ? NULL : va_arg(args, wchar_t *);
 
-                while (VAL(c != WEOF && !iswspace(c)))
-                {
-                    if (!ignore) *bp++ = c;
+                while(VAL(c != WEOF && !iswspace(c))) {
+                    if(!ignore) *bp++ = c;
                     NEXT(c);
                 }
                 PREV(c);
 
-                if (!ignore && size)
-                {
+                if(!ignore && size) {
                     *bp++ = L'\0';
                     blocks++;
                 }
@@ -150,14 +139,13 @@
 #ifdef FULL_SPECIFIERS
             case 'e':
             case 'f':
-            case 'g':
-            {
+            case 'g': {
                 wchar_t buf[128];
                 size_t pos = 0;
 
-                while (VAL(pos < sizeof(buf) / sizeof(buf[0]) - 1 &&
-                        (iswdigit(c) || c == L'+' || c == L'-' || c == L'.' || towlower(c) == L'e' || towlower(c) == L'n' || towlower(c) == L'i')))
-                {
+                while(VAL(pos < sizeof(buf) / sizeof(buf[0]) - 1 &&
+                          (iswdigit(c) || c == L'+' || c == L'-' || c == L'.' || towlower(c) == L'e' || towlower(c) == L'n'
+                           || towlower(c) == L'i'))) {
                     buf[pos++] = c;
                     NEXT(c);
                 }
@@ -167,10 +155,8 @@
 
                 double v = wcstod(buf, NULL);
 
-                if (!ignore && size)
-                {
-                    switch (subtype)
-                    {
+                if(!ignore && size) {
+                    switch(subtype) {
                     case 'l':
                     case 'L':
                         *va_arg(args, double *) = v;
@@ -184,26 +170,33 @@
                 break;
             }
 #endif
-            default:
-            {
-                unsigned long v1=0;
-                unsigned long long llv1=0;
-                int min=0;
+            default: {
+                unsigned long v1 = 0;
+                unsigned long long llv1 = 0;
+                int min = 0;
                 wchar_t buf[128];
                 size_t pos = 0;
                 int base = (type == 'x' || type == 'X') ? 16 : (type == 'o' ? 8 : 10);
 
-                if (c == L'+' || c == L'-')
-                {
+                if(c == L'+' || c == L'-') {
                     buf[pos++] = c;
                     NEXT(c);
                 }
 
-                while (VAL(pos < sizeof(buf) / sizeof(buf[0]) - 1 &&
-                        ((base == 16 && iswxdigit(c)) ||
-                        (base == 10 && iswdigit(c)) ||
-                        (base == 8 && c >= L'0' && c <= L'7'))))
-                {
+                /* An optional 0x/0X before hexadecimal digits */
+                if(base == 16 && VAL(c == L'0')) {
+                    buf[pos++] = c;
+                    NEXT(c);
+                    if(VAL(c == L'x' || c == L'X')) {
+                        buf[pos++] = c;
+                        NEXT(c);
+                    }
+                }
+
+                while(VAL(pos < sizeof(buf) / sizeof(buf[0]) - 1 &&
+                          ((base == 16 && iswxdigit(c)) ||
+                           (base == 10 && iswdigit(c)) ||
+                           (base == 8 && c >= L'0' && c <= L'7')))) {
                     buf[pos++] = c;
                     NEXT(c);
                 }
@@ -211,49 +204,60 @@
 
                 buf[pos] = L'\0';
 
-                if (!ignore && size)
                 {
-                    if (type == 'u')
-                    {
-                        unsigned long long v2=v1;
-                        if (lltype==1) v2=llv1;
-                        switch (subtype)
-                        {
+                    const wchar_t *digits = buf;
+
+                    if(*digits == L'-' || *digits == L'+') {
+                        if(*digits == L'-')
+                            min = '-';
+                        digits++;
+                    }
+                    /* No digits: a matching failure, which ends the scan */
+                    if(*digits == L'\0') {
+                        size = 0;
+                        break;
+                    }
+                    llv1 = wcstoull(digits, NULL, base);
+                    v1 = (unsigned long)llv1;
+                }
+
+                if(!ignore && size) {
+                    if(type == 'u') {
+                        unsigned long long v2 = v1;
+                        if(lltype == 1) v2 = llv1;
+                        switch(subtype) {
                         case 'l':
                         case 'L':
-                            if(lltype==1)
-                                *va_arg(args,unsigned long long*)=v2;
+                            if(lltype == 1)
+                                *va_arg(args, unsigned long long *) = v2;
                             else
-                                *va_arg(args,unsigned long *)=v2;
+                                *va_arg(args, unsigned long *) = v2;
                             break;
                         case 'i':
-                            *va_arg(args,unsigned int *)=v2;
+                            *va_arg(args, unsigned int *) = v2;
                             break;
                         case 'h':
-                            *va_arg(args,unsigned short *)=v2;
+                            *va_arg(args, unsigned short *) = v2;
                             break;
                         }
-                    }
-                    else
-                    {
-                        signed long long v2=v1;
-                        if(lltype==1) v2=llv1;
-                        if(min=='-') v2=-v2;
-                        switch(subtype)
-                        {
-                            case 'l':
-                            case 'L':
-                                if(lltype==1)
-                                    *va_arg(args,signed long long *)=v2;
-                                else
-                                    *va_arg(args,signed long *)=v2;
-                                break;
-                            case 'i':
-                                *va_arg(args,signed int *)=v2;
-                                break;
-                            case 'h':
-                                *va_arg(args,signed short *)=v2;
-                                break;
+                    } else {
+                        signed long long v2 = v1;
+                        if(lltype == 1) v2 = llv1;
+                        if(min == '-') v2 = -v2;
+                        switch(subtype) {
+                        case 'l':
+                        case 'L':
+                            if(lltype == 1)
+                                *va_arg(args, signed long long *) = v2;
+                            else
+                                *va_arg(args, signed long *) = v2;
+                            break;
+                        case 'i':
+                            *va_arg(args, signed int *) = v2;
+                            break;
+                        case 'h':
+                            *va_arg(args, signed short *) = v2;
+                            break;
                         }
                     }
                     blocks++;
@@ -263,28 +267,24 @@
             }
 
             format = ptr;
-        }
-        else
-        {
-            if (iswspace(*format))
-            {
-                do NEXT(c); while (iswspace(c));
+        } else {
+            if(iswspace(*format)) {
+                do NEXT(c);
+                while(iswspace(c));
                 PREV(c);
                 size = 1;
-            }
-            else
-            {
+            } else {
                 NEXT(c);
-                if (c != *format) PREV(c);
+                if(c != *format) PREV(c);
             }
             format++;
         }
 
-        if (!size)
+        if(!size)
             break;
     }
 
-    if (c == WEOF && !blocks)
+    if(c == WEOF && !blocks)
         return c;
     else
         return blocks;

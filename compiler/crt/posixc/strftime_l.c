@@ -1,8 +1,13 @@
 /*
-    Copyright (C) 2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <time.h>
+#include <locale.h>
+
+/* stdc.library 0.54 */
+size_t __stdc_strftime_l(char *s, size_t maxsize, const char *format, const struct tm *timeptr,
+                         locale_t loc);
 #include <string.h>
 #include <stdio.h>
 
@@ -35,8 +40,8 @@
         format      - Format control string containing ordinary characters and
                       conversion specifiers, similar to ANSI strftime().
         tm          - Pointer to a struct tm containing the time values to format.
-        locale      - The locale to use for localized string lookups. If NULL,
-                      the current process or system default locale is used.
+        locale      - The locale whose LC_TIME names and LC_CTYPE encoding
+                      are used; LC_GLOBAL_LOCALE for the global locale.
 
     RESULT
         The number of characters written to the destination buffer, excluding the
@@ -52,8 +57,7 @@
         %d %m %y %Y %H %I %M %S - numeric date/time fields
         %n %t %% - special characters
 
-        Composite formats (%c, %x, %X, etc.) and locale-specific date/time formats
-        are not yet implemented.
+        See strftime(), which this is in a given locale.
 
     EXAMPLE
 
@@ -61,13 +65,14 @@
                           .tm_hour = 15, .tm_min = 30, .tm_sec = 45 };
         char buf[64];
 
-        strftime_l(buf, sizeof(buf), "%A, %B %d, %Y %H:%M:%S %p", &now, NULL);
+        strftime_l(buf, sizeof(buf), "%A, %B %d, %Y %H:%M:%S %p", &now, LC_GLOBAL_LOCALE);
 
         // Example output: "Sunday, July 07, 2024 15:30:45 PM"
 
     BUGS
         - Does not support all strftime() specifiers.
-        - Locale argument may be ignored if only a global locale is supported.
+        - The date and time formats of %c, %x and %X are always those of the
+          C locale.
 
     SEE ALSO
 
@@ -78,6 +83,6 @@
 
 ******************************************************************************/
 {
-    return strftime(buf, maxsize, format, tm);
+    return __stdc_strftime_l(buf, maxsize, format, tm, locale);
 }
 

@@ -50,6 +50,15 @@ mode, enabling CPU detection code used by programs like SysInfo.
 
 **Not emulated**: Interrupts, DMA.
 
+An optional engine, a separate library that implements the interface of
+`m68kemu_engine.h`, can run the 68k code between library calls under the
+interpreter: `M68KEMU_CPU` set to `jit` or `auto` selects it. The library
+looked for is `m68kjit.library`, a translator for aarch64, x86_64 and riscv64
+targets; where
+it is absent `jit` refuses the run and `auto` uses the interpreter. Without
+the variable the interpreter runs everything, as before. See `INTERNALS.md`,
+The Optional Engine.
+
 ### Containment Memory Model
 
 All m68k code and data lives inside a 32 MB memory block ("containment memory").
@@ -59,12 +68,18 @@ from emulated code. The m68k stack, hunk segments, and all dynamically allocated
 memory reside within this block.
 
 ```plain
-Address Map (32 MB):
+Address Map (32 MB, default stack):
 0x000000 - 0x0003FF  Exception vectors (1 KB)
 0x000400 - 0x0103FF  Library base region (64 KB) — fake jump tables
 0x010400 - 0x01FEFFFF  Heap (grows upward, first-fit with coalescing)
-0x01FF0000 - 0x01FFFFFF  Stack (64 KB, grows downward)
+0x01FF0000 - 0x01FFFFFF  Stack (64 KB minimum, grows downward)
 ```
+
+`RunHunk` and `RunFile` reserve their requested root stack before loading
+code, with a minimum of 64 KB and longword alignment. A larger stack reduces
+the heap below it. Requests that would reach the ROM area or leave less than
+one free heap chunk above it fail. A zero stack size retains direct execution
+with the default stack; nonzero sizes retain the native-process launch path.
 
 ### Custom Chip Register Emulation
 
@@ -180,7 +195,7 @@ public AmigaOS structs across exec, dos, intuition, graphics, utility, workbench
 devices, libraries, resources, and datatypes. The offset extractor recurses into
 embedded sub-structs (Node, Message, IORequest, Task, etc.) to map every scalar
 leaf field at its actual offset. The most thoroughly mapped structs include
-GfxBase (65 fields), Screen (62), Process (56), Window (26), ColorMap (19),
+GfxBase (65 fields), Screen (62), Process (55), Window (26), ColorMap (19),
 and IOStdReq (16). See [INTERNALS.md](INTERNALS.md) for the complete struct list.
 
 The `OpenScreen` and `OpenWindow` thunks create shadows with properly wired
@@ -301,7 +316,8 @@ within the emulator.
 
 ### Memory
 
-- Fixed 32 MB containment, fixed 64 KB stack (RunHunk ignores stackSize parameter)
+- Fixed 32 MB containment; requested root stacks must fit above the ROM and a free heap chunk
+- A 68k seglist copied for a child started with `NP_FreeSeglist` FALSE, or by `CreateProc`, stays allocated until the program ends
 - No MEMF_CHIP/MEMF_FAST distinction (requirements parameter ignored)
 - No memory protection within containment
 
@@ -346,6 +362,7 @@ within the emulator.
 | `m68kemu_intern.h` | Context struct, fake lib bases, inline helpers, memory accessors |
 | `m68kemu_moira.cpp` | Moira subclass, A-line exception handler, sentinel detection |
 | `m68kemu_run.c` | RunHunk/RunFile entry points, process creation, ExecBase shadow init |
+| `m68kemu_engine.c` | The optional engine: selection by `M68KEMU_CPU`, its map of the program's memory, invalidation, the end |
 | `m68kemu_memory.c` | Containment memory allocation, heap allocator, hunk loaders |
 | `m68kemu_init.c` | Library init/open/close |
 | `m68kemu_stubs.c` | AROS library stubs |
@@ -366,40 +383,52 @@ within the emulator.
 |------|-------------|
 | `m68kemu_shadow.h` | Field type enums (SF_BYTE/WORD/LONG/PTR), M68KFieldMap, M68KStructLayout |
 | `m68kemu_shadow.c` | Generic shadow engine: create/sync/destroy with recursive sub-layouts |
-| `m68kemu_shadow_layouts.h` | **Generated**: 297 struct layouts, 2,918 field mappings |
+| `m68kemu_shadow_layouts.h` | **Generated**: 297 struct layouts, 3,169 field mappings; native offsets by `offsetof()` |
 
 ### Shadow Layout Toolchain
 
 | File | Description |
 |------|-------------|
 | `gen_offset_extractor.py` | Scans NDK headers → emits C file with `offsetof()` + `sizeof()` for every struct field |
-| `gen_shadow_layouts.py` | Reads m68k + AROS offset files → emits `m68kemu_shadow_layouts.h` |
-| `m68k_offsets.txt` | Static m68k struct offsets (3,017 fields, 298 structs) — checked in, never changes |
+| `gen_shadow_layouts.py` | Reads `m68k_offsets.txt` and emits `m68kemu_shadow_layouts.h` |
+| `m68k_offsets.txt` | m68k struct offsets (3,314 field lines, 298 structs), each mapped field with its native member; checked in |
 
 #### Regenerating Shadow Layouts
 
-The m68k offsets are fixed (AmigaOS binary compatibility) and checked into the
-repository. Only the AROS offsets need to be regenerated when targeting a
-different architecture:
+The header is written from `m68k_offsets.txt` alone:
 
 ```bash
-# Generate AROS offsets for the current target (done at build time)
-python3 gen_offset_extractor.py > offsets_src.c
-sed 's/"n"/"i"/g; s/%0/%c0/g; s/%1/%c1/g' offsets_src.c > offsets_aros.c
-gcc -S -o aros_offsets.s offsets_aros.c -isystem $AROS_SDK/include ...
-grep -oP '(OFF|SIZ)\|[^"]*' aros_offsets.s > aros_offsets.txt
-
-# Merge into header
-python3 gen_shadow_layouts.py m68k_offsets.txt aros_offsets.txt > m68kemu_shadow_layouts.h
+python3 gen_shadow_layouts.py m68k_offsets.txt > m68kemu_shadow_layouts.h
 ```
+
+The m68k offsets are fixed (AmigaOS binary compatibility) and are the only
+numbers in it. Each row names the native member, and the compiler of the target
+fills in the rest: the offset by `offsetof()`, and for a 4-byte field whether
+the native member has 8 bytes and so is a pointer. The header therefore needs
+no regeneration for another target, or when a public struct changes.
+
+An `OFF` line of `m68k_offsets.txt` ends in the native member, a `SIZ` line in
+the header that declares the struct:
+
+```
+OFF|Library|ln_Name|10|4|lib_Node.ln_Name|
+SIZ|Library|34|exec/libraries.h|
+```
+
+A field without a member is not mapped.
 
 To add new structs to the m68k side (requires `m68k-amigaos-gcc`):
 
 ```bash
 python3 gen_offset_extractor.py > offsets_src.c
 m68k-amigaos-gcc -S -o m68k.s offsets_src.c -I $NDK_INCLUDE
-grep -oP '(OFF|SIZ)\|[^"]*' m68k.s | sed 's/#//g' > m68k_offsets.txt
+grep -oP '(OFF|SIZ)\|[^"]*' m68k.s | sed 's/#//g' > new_offsets.txt
 ```
+
+Merge the new lines into `m68k_offsets.txt` instead of replacing it (see
+INTERNALS.md). The extractor writes the member as the NDK headers have it. Where
+AROS names or nests it differently, or lacks it, the build of `m68kemu_shadow.c`
+stops at that row: correct the member, or remove it to leave the field unmapped.
 
 ### m68k Library Loader
 

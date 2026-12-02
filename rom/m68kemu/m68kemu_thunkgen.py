@@ -131,9 +131,9 @@ VOID_FUNCTIONS = {
     "ChangeSprite", "FreeGBuffers", "DrawGList", "SortGList",
     "SwapBitsRastPortClipRect", "DisposeRegion", "ClearRegion",
     "ClearRectRegion", "XorRectRegion", "OrRectRegion", "AndRectRegion",
-    "SetWriteMask", "SetMaxPen", "BltMaskBitMapRastPort", "BltPattern",
+    "SetMaxPen", "BltMaskBitMapRastPort", "BltPattern",
     "BltTemplate", "ClipBlit", "BltBitMapRastPort", "BltBitMap",
-    "WritePixelArray8", "WritePixelLine8", "SetRPAttrsA",
+    "SetRPAttrsA",
     "ScrollWindowRaster", "EraseRect", "SetPointerA", "ModifyProp",
     "NewModifyProp", "RemoveGadget", "AddGadget", "RemoveGList", "AddGList",
     "OffGadget", "OnGadget", "OffMenu", "OnMenu", "SetMenuStrip",
@@ -152,21 +152,21 @@ VOID_FUNCTIONS = {
     "SetDrMd", "SetFont", "RectFill", "ScrollRaster", "SetRGB4", "SetRGB32",
     "WaitBlit", "WaitTOF", "InitRastPort", "InitBitMap", "FreeRaster",
     "FreeBitMap", "FreeColorMap", "DisownBlitter", "OwnBlitter", "CloseFont",
-    "FreeSprite", "LoadRGB4", "SetWindowPointerA", "RefreshGList", "LoadRGB32", "ScrollVPort", "MakeVPort",
-    "MrgCop", "FreeVPortCopLists", "FreeCopList", "FreeCprList",
+    "FreeSprite", "LoadRGB4", "SetWindowPointerA", "RefreshGList", "LoadRGB32", "ScrollVPort",
+    "FreeVPortCopLists", "FreeCopList", "FreeCprList",
     "CloseWindow", "CloseScreen", "ClearMenuStrip", "ClearPointer",
-    "ActivateWindow", "ActivateGadget", "RefreshGadgets",
+    "ActivateWindow", "RefreshGadgets",
     "RefreshWindowFrame", "MoveWindow", "SizeWindow", "WindowToFront",
     "WindowToBack", "ScreenToFront", "ScreenToBack", "ModifyIDCMP",
     "ReportMouse", "FreeScreenDrawInfo", "FreeRemember", "DisposeObject",
     "SetWindowTitles", "SetWindowPointerA", "RefreshGList", "EndRequest", "FreeSysRequest",
     "FreeGadgets", "FreeMenus", "FreeVisualInfo", "GT_SetGadgetAttrsA",
-    "GT_RefreshWindow", "InstallClipRegion", "DeleteLayer", "FreeIFF",
+    "GT_RefreshWindow", "FreeIFF",
     "CloseIFF", "FreeAslRequest", "FreeFileRequest", "FreeDiskObject",
     "FreeFreeList", "CloseCatalog", "CloseLocale", "CloseWorkbenchObjectA",
     "FreeTagItems", "DisposeDTObject", "DeleteCxObj", "DeleteCxObjAll",
-    "ClearCxObjError", "SetCxObjPri", "AttachCxObj", "EnqueueCxObj",
-    "RemoveCxObj", "ActivateCxObj", "AddHead", "AddResource", "AddTail",
+    "ClearCxObjError", "AttachCxObj", "EnqueueCxObj",
+    "RemoveCxObj", "AddHead", "AddResource", "AddTail",
     "CloseDevice", "Deallocate", "DeleteIORequest", "DeleteMsgPort",
     "Enqueue", "Exit", "FreeEntry", "FreeSignal", "FreeTrap", "Insert",
     "NewMinList", "ObtainSemaphoreList", "ObtainSemaphoreShared", "PutMsg",
@@ -186,10 +186,28 @@ SHADOW_RETURNS = {
     "FindTagItem": "TagItem", "NextTagItem": "TagItem",
     "AllocNamedObjectA": "NamedObject",
     "LockPubScreen": "Screen",
+    "InstallClipRegion": "Region",
     "BuildEasyRequestArgs": "Window",
     "GetDeviceProc": "DevProc",
     "FindTaskByPID": "Task",
 }
+
+# Functions that create an owned shadowed struct: register ownership and roll
+# back native creation if tracking or shadow creation fails
+SHADOW_CREATES = {
+    "CreateMsgPort": ("MsgPort", "m68k_msgport_own"),
+}
+
+# Functions that destroy an owned shadowed struct: verify ownership, call
+# native destroyer once, and invalidate every shadow alias pointing to it
+SHADOW_DESTROYS = {
+    "DeleteMsgPort": ("MsgPort", "m68k_msgport_destroy"),
+}
+
+# Functions that return one of their arguments: the dispatcher turns the
+# native address back into the program's (returns_arg_pointer() in
+# m68kemu_moira.cpp), so their thunks return it as it is
+ARG_POINTER_RETURNS = {"FGets", "FilePart", "PathPart", "IDtoStr", "NextPubScreen", "BumpRevision"}
 
 # ── D-register args that are pointers (fallback when no proto info) ──
 DPTR_OVERRIDES = {
@@ -414,11 +432,18 @@ def validate_regs(regs):
     return True
 
 
+def returns_pointer(rtype):
+    """True when a return type is a pointer, which does not fit a 68k register as it is."""
+    clean = re.sub(r"\bCONST\b|\bconst\b", "", rtype).strip()
+    return "*" in clean or clean in POINTER_TYPES or clean in ("STRPTR", "CONST_STRPTR")
+
+
 def get_func_properties(funcname, proto):
-    """Determine void status, shadow return type and BPTR return for a function."""
+    """Determine void status, shadow return type, BPTR return and pointer return for a function."""
     is_void = funcname in VOID_FUNCTIONS
     shadow_ret = SHADOW_RETURNS.get(funcname)
     bptr_ret = False
+    ptr_ret = False
     if proto:
         ret_class = classify_return_type(proto[0])
         if not is_void and ret_class[0] == "void":
@@ -427,7 +452,9 @@ def get_func_properties(funcname, proto):
             shadow_ret = ret_class[1]
         if re.sub(r"\bCONST\b|\bconst\b", "", proto[0]).strip() in BPTR_TYPES:
             bptr_ret = True
-    return is_void, shadow_ret, bptr_ret
+        elif not is_void and not shadow_ret and funcname not in ARG_POINTER_RETURNS:
+            ptr_ret = returns_pointer(proto[0])
+    return is_void, shadow_ret, bptr_ret, ptr_ret
 
 
 def gen_typed_param(ctype, arg, rtype, rnum, sname):
@@ -474,7 +501,7 @@ def gen_param_line(funcname, arg, reg, ptype):
     return f"    ULONG arg_{arg} = THUNK_D({rnum});", False
 
 
-def gen_return_block(call, is_void, shadow_ret, cleanup, bptr_ret=False):
+def gen_return_block(call, is_void, shadow_ret, cleanup, bptr_ret=False, ptr_ret=False):
     """Generate return and cleanup statements for thunk."""
     lines = []
     if is_void:
@@ -490,6 +517,13 @@ def gen_return_block(call, is_void, shadow_ret, cleanup, bptr_ret=False):
         lines.append(f"    BPTR _ret = {call};")
         lines.extend(cleanup)
         lines.append("    return (IPTR)m68k_bptr_out(ctx, _ret);")
+    elif ptr_ret and cleanup:
+        # a native pointer: the program's own address, or a handle
+        lines.append(f"    APTR _ret = (APTR){call};")
+        lines.extend(cleanup)
+        lines.append("    return m68k_native_out(ctx, _ret);")
+    elif ptr_ret:
+        lines.append(f"    return m68k_native_out(ctx, (APTR){call});")
     elif cleanup:
         lines.append(f"    IPTR _ret = (IPTR){call};")
         lines.extend(cleanup)
@@ -505,7 +539,7 @@ def gen_thunk(libname, funcname, bias, args, regs, protos):
         return None
 
     proto = protos.get(funcname)
-    is_void, shadow_ret, bptr_ret = get_func_properties(funcname, proto)
+    is_void, shadow_ret, bptr_ret, ptr_ret = get_func_properties(funcname, proto)
     proto_params = proto[1] if proto and len(proto) > 1 else None
 
     sig_parts = ", ".join(f"{a}={r}" for a, r in zip(args, regs))
@@ -514,6 +548,29 @@ def gen_thunk(libname, funcname, bias, args, regs, protos):
         f"static IPTR thunk_{libname}_{funcname}(struct M68KEmuContext *ctx, void *cpu)",
         "{",
     ]
+
+    create_spec = SHADOW_CREATES.get(funcname)
+    if create_spec and len(args) == 0:
+        sname, helper = create_spec
+        lines.extend([
+            f"    struct {sname} *_ret = (struct {sname} *){funcname}();",
+            "    if (!_ret) return 0;",
+            f"    return {helper}(ctx, _ret);",
+            "}\n",
+        ])
+        return "\n".join(lines)
+
+    destroy_spec = SHADOW_DESTROYS.get(funcname)
+    if destroy_spec and len(args) == 1:
+        _, helper = destroy_spec
+        reg = regs[0]
+        macro = f"THUNK_A({reg[1]})" if reg[0] == "a" else f"THUNK_D({reg[1]})"
+        lines.extend([
+            f"    {helper}(ctx, {macro});",
+            "    return 0;",
+            "}\n",
+        ])
+        return "\n".join(lines)
 
     call_args = []
     cleanup = []
@@ -545,7 +602,7 @@ def gen_thunk(libname, funcname, bias, args, regs, protos):
         call_args.append(f"arg_{arg}")
 
     call = f"{funcname}({', '.join(call_args)})"
-    lines.extend(gen_return_block(call, is_void, shadow_ret, cleanup, bptr_ret))
+    lines.extend(gen_return_block(call, is_void, shadow_ret, cleanup, bptr_ret, ptr_ret))
     lines.append("}\n")
     return "\n".join(lines)
 

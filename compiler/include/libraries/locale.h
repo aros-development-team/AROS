@@ -2,7 +2,7 @@
 #define LIBRARIES_LOCALE_H
 
 /*
-    Copyright © 1995-2007, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
     $Id$
 
     Desc: Definitions for locale.library
@@ -25,19 +25,17 @@
 #   include <utility/tagitem.h>
 #endif
 
-struct LocaleBase
-{
+struct LocaleBase {
     struct Library lb_LibNode;
     BOOL           lb_SysPatches;
 };
 
-struct Locale
-{
+struct Locale {
     STRPTR loc_LocaleName;
     STRPTR loc_LanguageName;
     STRPTR loc_PrefLanguages[10];
     ULONG  loc_Flags;
-    ULONG  loc_CodeSet;
+    ULONG  loc_CodeSet;         /* codeset of the language, IANA MIBenum (4 = ISO-8859-1) */
 
     ULONG  loc_CountryCode;
     ULONG  loc_TelephoneCode;
@@ -56,13 +54,13 @@ struct Locale
     STRPTR  loc_DecimalPoint;
     STRPTR  loc_GroupSeparator;
     STRPTR  loc_FracGroupSeparator;
-    UBYTE * loc_Grouping;
-    UBYTE * loc_FracGrouping;
+    UBYTE *loc_Grouping;
+    UBYTE *loc_FracGrouping;
     STRPTR  loc_MonDecimalPoint;
     STRPTR  loc_MonGroupSeparator;
     STRPTR  loc_MonFracGroupSeparator;
-    UBYTE * loc_MonGrouping;
-    UBYTE * loc_MonFracGrouping;
+    UBYTE *loc_MonGrouping;
+    UBYTE *loc_MonFracGrouping;
 
     UBYTE loc_MonFracDigits;
     UBYTE loc_MonIntFracDigits;
@@ -117,7 +115,7 @@ struct Locale
 #define CSP_PRECEDES 0
 #define CSP_SUCCEEDS 1
 
-                       /* OpenCatalog() */
+/* OpenCatalog() */
 
 #define OC_TagBase         (TAG_USER + 0x90000)
 #define OC_BuiltInLanguage (OC_TagBase + 1)
@@ -125,13 +123,13 @@ struct Locale
 #define OC_Version         (OC_TagBase + 3)
 #define OC_Language        (OC_TagBase + 4)
 
-                        /* StrnCmp() */
+/* StrnCmp() */
 
 #define SC_ASCII    0
 #define SC_COLLATE1 1
 #define SC_COLLATE2 2
 
-                 /* Internal String-Numbers */
+/* Internal String-Numbers */
 
 // Include the common definitions
 #include <libraries/localestd.h>
@@ -151,13 +149,12 @@ struct Locale
 
 #define MAXSTRMSG 52
 
-struct Catalog
-{
+struct Catalog {
     struct Node cat_Link;
 
     UWORD  cat_Pad;
     STRPTR cat_Language;
-    ULONG  cat_CodeSet;
+    ULONG  cat_CodeSet;         /* codeset of the strings, IANA MIBenum (0 = unknown) */
     UWORD  cat_Version;
     UWORD  cat_Revision;
 };

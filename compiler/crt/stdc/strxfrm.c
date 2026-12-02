@@ -1,8 +1,11 @@
 /*
-    Copyright (C) 1995-2013, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     C99 function strxfrm().
 */
+
+#include "__stdc_intbase.h"
+#include "__locale.h"
 
 /*****************************************************************************
 
@@ -51,6 +54,9 @@
 
 ******************************************************************************/
 {
+    static int warned;
+
+    __lc_collate_notice(__stdc_curlocale(), &warned, "strxfrm");
     size_t srclen = strlen(src);
     strncpy(dst, src, n);
 

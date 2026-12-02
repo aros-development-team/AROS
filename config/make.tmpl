@@ -158,10 +158,10 @@ endif
 
 #------------------------------------------------------------------------------
 # Create the dependency file %(to) for %(from)
-%define mkdepend_q flags="$(strip $(CFLAGS) $(CPPFLAGS))" from=$< to=$@ cc="$(strip $(AROS_CC) $(TARGET_SYSROOT))"
+%define mkdepend_q flags="$(strip $(CFLAGS) $(CPPFLAGS))" from=$< to=$@ cc="$(strip $(AROS_CC) $(TARGET_SYSROOT))" incextra="$(TOP)/$(CURDIR)"
 	%mkdir_q dir="$(dir %(to))"
 	%fileactionmsg msg="Makedepend" file="%(from)" elipses="..."
-	$(Q)AROS_CC="%(cc)" $(MKDEPEND) %(flags) -I$(TOP)/$(CURDIR) -I$(SRCDIR)/$(CURDIR) %(from) -o %(to)
+	$(Q)AROS_CC="%(cc)" $(MKDEPEND) %(flags) -I%(incextra) -I$(SRCDIR)/$(CURDIR) %(from) -o %(to)
 %end
 #------------------------------------------------------------------------------
 
@@ -402,7 +402,7 @@ ifeq (%(nix),yes)
   $(%(mmake)_TARGETBASE).d : %(mmake)_DFLAGS:=$(strip $(%(mmake)_NIXFLAG) $(%(mmake)_DFLAGS))
 endif
 $(%(mmake)_TARGETBASE).d : %(basename).c
-	%mkdepend_q cc="$(%(mmake)_CMD)" flags="$(strip $(%(mmake)_DFLAGS) $(%(mmake)_C_CPPFLAGS))"
+	%mkdepend_q cc="$(%(mmake)_CMD)" flags="$(strip $(%(mmake)_DFLAGS) $(%(mmake)_C_CPPFLAGS))" incextra="%(incextra)"
 %end
 #------------------------------------------------------------------------------
 
@@ -500,7 +500,7 @@ ifeq (%(nix),yes)
   $(%(mmake)_TARGETBASE).d : %(mmake)_DXXFLAGS:=$(strip $(%(mmake)_NIXFLAG) $(%(mmake)_DXXFLAGS))
 endif
 $(%(mmake)_TARGETBASE).d : %(basename).cpp
-	%mkdepend_q cc=$(%(mmake)_CMD) flags="$(strip $(%(mmake)_DXXFLAGS) $(%(mmake)_CXX_CPPFLAGS))"
+	%mkdepend_q cc=$(%(mmake)_CMD) flags="$(strip $(%(mmake)_DXXFLAGS) $(%(mmake)_CXX_CPPFLAGS))" incextra="%(incextra)"
 
 endif
 
@@ -609,7 +609,7 @@ ifeq (%(nix),yes)
   $(%(mmake)_TARGETBASE).d : %(mmake)_OBJCDFLAGS:=$(strip $(%(mmake)_NIXFLAG) $(%(mmake)_OBJCDFLAGS))
 endif
 $(%(mmake)_TARGETBASE).d : %(basename).m
-	%mkdepend_q cc=$(%(mmake)_CMD) flags="$(strip $(%(mmake)_OBJCDFLAGS) $(%(mmake)_OBJC_CPPFLAGS))"
+	%mkdepend_q cc=$(%(mmake)_CMD) flags="$(strip $(%(mmake)_OBJCDFLAGS) $(%(mmake)_OBJC_CPPFLAGS))" incextra="%(incextra)"
 
 endif
 
@@ -731,7 +731,7 @@ $(%(mmake)_MC_TARGETS) : $(%(mmake)_MC_TGTWILDCARD).o : $(%(mmake)_MC_SRCWILDCAR
 	%compile_q cmd="$(CMD)" iquote="$(%(mmake)_IQUOTE)" iquote_end="$(%(mmake)_IQUOTE_END)" incextra="%(incextra)"
 
 $(%(mmake)_MC_DTARGETS) : $(%(mmake)_MC_TGTWILDCARD).d : $(%(mmake)_MC_SRCWILDCARD).c
-	%mkdepend_q cc="$(CMD)" flags="$(strip $(%(mmake)_DFLAGS) $(%(mmake)_MC_CPPFLAGS))"
+	%mkdepend_q cc="$(CMD)" flags="$(strip $(%(mmake)_DFLAGS) $(%(mmake)_MC_CPPFLAGS))" incextra="%(incextra)"
 %end
 #------------------------------------------------------------------------------
 
@@ -855,7 +855,7 @@ define cxx_multi_recipe_template
  	%compile_q cmd="$(%(mmake)_CXXCMD)" opt="$(strip $(%(mmake)_CXXFLAGS) $(%(mmake)_MCXX_CPPFLAGS))" iquote="$(%(mmake)_CXXIQUOTE)" iquote_end="$(%(mmake)_CXXIQUOTE_END)" from="$(2)" to="$(1).o" incextra="%(incextra)"
 
  $(1).d : $(2)
- 	%mkdepend_q cc="$(%(mmake)_CXXCMD)" flags="$(strip $(%(mmake)_DXXFLAGS) $(%(mmake)_MCXX_CPPFLAGS))" from="$(2)" to="$(1).d"
+ 	%mkdepend_q cc="$(%(mmake)_CXXCMD)" flags="$(strip $(%(mmake)_DXXFLAGS) $(%(mmake)_MCXX_CPPFLAGS))" from="$(2)" to="$(1).d" incextra="%(incextra)"
 endef
 ifeq (%(targetdir),)
   $(foreach %(mmake)_CXXFILE,$(%(mmake)_MCXX_FILES),$(eval $(call cxx_multi_recipe_template,$(notdir $(basename $(%(mmake)_CXXFILE))),$(%(mmake)_CXXFILE))))
@@ -985,7 +985,7 @@ $(%(mmake)_MOBJC_TARGETS) : $(%(mmake)_MOBJC_WILDCARD).o : $(%(mmake)_MOBJC_SRCW
 	%compile_q cmd="$(CMD)" iquote="$(%(mmake)_IQUOTE)" iquote_end="$(%(mmake)_IQUOTE_END)" incextra="%(incextra)"
 
 $(%(mmake)_MOBJC_DTARGETS) : $(%(mmake)_MOBJC_WILDCARD).d : $(%(mmake)_MOBJC_SRCWILDCARD).m
-	%mkdepend_q cc="$(CMD)" flags="$(strip $(%(mmake)_OBJCDFLAGS) $(%(mmake)_MOBJC_CPPFLAGS))"
+	%mkdepend_q cc="$(CMD)" flags="$(strip $(%(mmake)_OBJCDFLAGS) $(%(mmake)_MOBJC_CPPFLAGS))" incextra="%(incextra)"
 
 endif
 
@@ -3094,9 +3094,7 @@ endif
 
 %(dir)/%/%(subdir)/%(name).catalog : %(srcdir)/%.ct $(%(mmake)_DESC).cd
 	$(Q)$(ECHO) "Creating   %(name) catalog for language $*."
-	$(Q)$(IF) $(TEST) "$*" = "polish"; then \
-	    $(FLEXCAT) iso88592toamigapl $(%(mmake)_DESC).cd $< CATALOG="%(dir)/$*/%(subdir)/%(name).catalog" || [ $$? -lt 10 ] ; \
-	elif $(TEST) "$*" = "russian"; then \
+	$(Q)$(IF) $(TEST) "$*" = "russian"; then \
 	    $(FLEXCAT) win1251toamiga1251 $(%(mmake)_DESC).cd $< CATALOG="%(dir)/$*/%(subdir)/%(name).catalog" || [ $$? -lt 10 ] ; \
 	else \
 	    $(FLEXCAT) $(%(mmake)_DESC).cd $< CATALOG="%(dir)/$*/%(subdir)/%(name).catalog" || [ $$? -lt 10 ] ; \
@@ -3433,10 +3431,10 @@ $(BD_DEPS$(BDID)) : TMP_DFLAGS:=%(dflags)
 endif
 ifeq ($(TARGET),$(BD_TARGET))
 $(BD_LIBOBJDIR$(BDID))/%.d : $(SRCDIR)/$(CURDIR)/%.c
-	%mkdepend_q cc="$(TMP_CMD)" flags="$(strip $(TMP_DFLAGS) $(TMP_CPPFLAGS))"
+	%mkdepend_q cc="$(TMP_CMD)" flags="$(strip $(TMP_DFLAGS) $(TMP_CPPFLAGS))" incextra="$(BD_INCEXTRA$(BDID))"
 
 $(BD_OBJDIR$(BDID))/%.d : $(SRCDIR)/$(CURDIR)/%.c
-	%mkdepend_q cc="$(TMP_CMD)" flags="$(strip $(TMP_DFLAGS) $(TMP_CPPFLAGS))"
+	%mkdepend_q cc="$(TMP_CMD)" flags="$(strip $(TMP_DFLAGS) $(TMP_CPPFLAGS))" incextra="$(BD_INCEXTRA$(BDID))"
 endif
 
 $(BD_ASMOBJS$(BDID)) : CPPFLAGS:=%(cppflags)
@@ -3535,7 +3533,7 @@ BD_INCL_FILES          := $(addprefix $(GENINCDIR)/%(path)/,%(includes))
 BD_INC_PATH            := $(SRCDIR)/$(CURDIR)/
 endif
 
-$(BD_INCL_FILES) : $(GENINCDIR)/%(path)/% : $(BD_INC_PATH)%
+$(BD_INCL_FILES) : $(GENINCDIR)/%(path)/% : $(BD_INC_PATH)% $(SRCDIR)/$(CURDIR)/mmakefile.src
 	$(Q)$(CP) $< $@
 
 ifeq (%(compiler),target)
@@ -3549,7 +3547,7 @@ endif
 
 BD_INCL_FILES          += $(BD_INCL_FILES2)
 
-$(BD_INCL_FILES2) : %(includedir)/%(path)/% : $(BD_INC_PATH)%
+$(BD_INCL_FILES2) : %(includedir)/%(path)/% : $(BD_INC_PATH)% $(SRCDIR)/$(CURDIR)/mmakefile.src
 	$(Q)$(CP) $< $@
 endif
 
@@ -3738,8 +3736,9 @@ endif
 # Generate the cargo config of a program built for the target: its own
 # [patch.crates-io] entries (the stores' come from their own files), the
 # target linker, the path remapping of $(RUST_REMAP_FLAGS), the build
-# directory, and the AROS_CC/AROS_AR environment build scripts compile C
-# files with.
+# directory, and the environment build scripts compile C files with:
+# AROS_CC/AROS_AR for the ones written for AROS, CC_<target>/AR_<target> for
+# the cc crate, which would otherwise run the build machine's "cc".
 #
 # Arguments:
 #
@@ -3780,6 +3779,8 @@ endif
 	    $(ECHO) '[env]' ; \
 	    $(ECHO) 'AROS_CC = "$(TARGET_RUST_LINKER)"' ; \
 	    $(ECHO) 'AROS_AR = "$(RUST_TARGET_AR)"' ; \
+	    $(ECHO) 'CC_$(subst -,_,$(RUST_TARGET_TRIPLE)) = "$(TARGET_RUST_LINKER)"' ; \
+	    $(ECHO) 'AR_$(subst -,_,$(RUST_TARGET_TRIPLE)) = "$(RUST_TARGET_AR)"' ; \
 	) > $@
 %end
 #------------------------------------------------------------------------------
@@ -3793,6 +3794,13 @@ endif
 # takes a [patch] entry whose version is the locked one. Builds then run
 # with --offline.
 #
+# The stamp is a target with prerequisites rather than a test for an existing
+# file, so that a store which gains a crate or moves to another version pins
+# the lock again instead of leaving it wherever cargo last resolved it. A lock
+# that has drifted off a store's version leaves that store's [patch] entry
+# unused, and does it silently unless the version cargo chose is also one the
+# cargo home has never downloaded - only then does the offline build fail.
+#
 # Arguments:
 #
 #     - mmake       = mmaketarget
@@ -3802,20 +3810,25 @@ endif
 #     - locks       = "<name>@<locked prefix>:<version>" entries, usually
 #                     $(RUST_CRATES_LOCK) $(CONTRIB_RUST_CRATES_LOCK)
 #     - name        = what to call the program in messages
+#     - deps        = what the resolution depends on besides this directory's
+#                     mmakefile and rust.cfg: the crate stores' generated cargo
+#                     configuration files, and the .cfg files holding the
+#                     versions that \locks\ pins to.
 #
-%define rust_cargo_fetch mmake=/A cargo=/A manifest=/A stamp=/A locks= name=
+%define rust_cargo_fetch mmake=/A cargo=/A manifest=/A stamp=/A locks= name= deps=
 
 #MM
-%(mmake) :
-	@$(IF) ! $(TEST) -f %(stamp) ; then \
-	    $(ECHO) "Fetching   %(name) crates into $(RUST_CARGO_HOME)" ; \
-	    $(MKDIR) -p $(RUST_CARGO_HOME) ; \
-	    for c in x %(locks) ; do if [ "$$c" != x ] ; then \
-	        %(cargo) update %(manifest) -p "$${c%%:*}" --precise "$${c#*:}" >/dev/null 2>&1 || true ; \
-	    fi ; done ; \
-	    %(cargo) fetch %(manifest) \
-	    && $(TOUCH) %(stamp) ; \
-	fi
+%(mmake) : %(stamp)
+
+%(stamp) : $(TOP)/$(CURDIR)/mmakefile $(SRCDIR)/tools/crosstools/rust.cfg %(deps)
+	%mkdirs_q $(dir %(stamp))
+	@$(ECHO) "Fetching   %(name) crates into $(RUST_CARGO_HOME)"
+	@$(MKDIR) -p $(RUST_CARGO_HOME)
+	@for c in x %(locks) ; do if [ "$$c" != x ] ; then \
+	    %(cargo) update %(manifest) -p "$${c%%:*}" --precise "$${c#*:}" >/dev/null 2>&1 || true ; \
+	fi ; done
+	@%(cargo) fetch %(manifest)
+	@$(TOUCH) $@
 %end
 #------------------------------------------------------------------------------
 

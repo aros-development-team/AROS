@@ -45,7 +45,7 @@ static const struct SpeechEngineInfo NarratorInfo = {
     .sei_Languages = NarratorLanguages,
     .sei_Capabilities = SPEECHCAP_UTF8 | SPEECHCAP_PLAYBACK | SPEECHCAP_RATE |
         SPEECHCAP_PITCH | SPEECHCAP_VOLUME | SPEECHCAP_VOICE |
-        SPEECHCAP_STYLE | SPEECHCAP_SAMPLEFREQ,
+        SPEECHCAP_STYLE | SPEECHCAP_SAMPLEFREQ | SPEECHCAP_NORMALISE,
     .sei_Voices = NarratorVoices,
     .sei_Styles = NarratorStyles,
     .sei_MinSampleFrequency = MINFREQ,
@@ -269,6 +269,38 @@ static long TranslateAlloc(const struct SCTranslatorData *translator,
     }
 }
 
+/* SCNormaliseText into a buffer grown until it fits. */
+static long NormaliseAlloc(const UBYTE *input, size_t input_length,
+                           char **output, size_t *error_at)
+{
+    size_t size = SCNormaliseSize(input_length);
+    size_t maximum = size * 16U;
+    long result;
+
+    *output = NULL;
+    if (size == 0)
+        return SC_ERR_NO_MEMORY;
+    for (;;)
+    {
+        *output = AllocVec(size, MEMF_ANY);
+        if (*output == NULL)
+            return SC_ERR_NO_MEMORY;
+        result = SCNormaliseText(input, input_length, *output, size,
+                                 error_at);
+        if (result != SC_ERR_NO_MEMORY || size >= maximum)
+            break;
+        FreeVec(*output);
+        *output = NULL;
+        size *= 2U;
+    }
+    if (result < 0)
+    {
+        FreeVec(*output);
+        *output = NULL;
+    }
+    return result;
+}
+
 static BYTE NarratorSpeak(struct IOSpeech *request, struct SpeechBase *base)
 {
     CONST_STRPTR engine = (CONST_STRPTR)TagValue(base, request->ios_Attrs,
@@ -286,10 +318,14 @@ static BYTE NarratorSpeak(struct IOSpeech *request, struct SpeechBase *base)
                                    SPEECH_FIXED_ONE);
     ULONG sample_frequency = (ULONG)TagValue(base, request->ios_Attrs,
         SPEECHA_SampleFrequency, DEFFREQ);
+    BOOL literal = TagValue(base, request->ios_Attrs, SPEECHA_Literal,
+                            FALSE) != 0;
     struct SCNarratorParams params;
     struct Playback playback;
     struct SCSink sink;
-    char *phonemes = NULL;
+    char *phonemes = NULL, *normalised = NULL;
+    const char *text;
+    size_t text_length;
     size_t error_at = 0;
     long translated;
     UQUAD scaled;
@@ -315,20 +351,43 @@ static BYTE NarratorSpeak(struct IOSpeech *request, struct SpeechBase *base)
     if (request->ios_Req.io_Length > SPEECH_MAX_INPUT ||
         request->ios_Req.io_Data == NULL)
         return IOERR_BADLENGTH;
-    rc = SCValidateEnglishUtf8(request->ios_Req.io_Data,
-                                  request->ios_Req.io_Length, &error_at);
-    if (rc != SC_OK)
+    if (literal)
     {
-        request->ios_Req.io_Actual = (ULONG)error_at;
-        return rc == SC_ERR_BAD_UTF8 ? SDERR_BADUTF8 : SDERR_UNSUPPORTEDCHAR;
+        /* translator.library's reading: ASCII only, digits one at a time. */
+        rc = SCValidateEnglishUtf8(request->ios_Req.io_Data,
+                                   request->ios_Req.io_Length, &error_at);
+        if (rc != SC_OK)
+        {
+            request->ios_Req.io_Actual = (ULONG)error_at;
+            return rc == SC_ERR_BAD_UTF8 ? SDERR_BADUTF8 : SDERR_UNSUPPORTEDCHAR;
+        }
+        text = request->ios_Req.io_Data;
+        text_length = request->ios_Req.io_Length;
+    }
+    else
+    {
+        long length = NormaliseAlloc(request->ios_Req.io_Data,
+                                     request->ios_Req.io_Length,
+                                     &normalised, &error_at);
+        if (length == SC_ERR_BAD_UTF8)
+        {
+            request->ios_Req.io_Actual = (ULONG)error_at;
+            return SDERR_BADUTF8;
+        }
+        if (length < 0)
+            return IOERR_OPENFAIL;
+        text = normalised;
+        text_length = (size_t)length;
     }
 
     translated = TranslateAlloc(base->sb_Resource.translator != NULL
             ? base->sb_Resource.translator : &SCDefaultTranslator,
-        request->ios_Req.io_Data,
-        request->ios_Req.io_Length, &phonemes);
+        text, text_length, &phonemes);
     if (phonemes == NULL)
-        return IOERR_OPENFAIL;
+    {
+        result = IOERR_OPENFAIL;
+        goto out;
+    }
     if (translated != 0)
     {
         result = SDERR_BACKEND;
@@ -387,6 +446,8 @@ out:
     }
     if (phonemes != NULL)
         FreeVec(phonemes);
+    if (normalised != NULL)
+        FreeVec(normalised);
     return result;
 }
 

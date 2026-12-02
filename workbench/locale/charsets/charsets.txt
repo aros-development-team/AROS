@@ -1,0 +1,21 @@
+# The default ENVARC:Sys/charsets.prefs: the codeset each language driver's
+# strings (and its catalogs) are written in. genctbl --emit-prefs turns this
+# into the IFF prefs file; the Locale preferences will edit that file.
+#
+# language (driver name, "*" for every other language)   codeset   IANA MIBenum
+
+*               ISO-8859-1      4
+croatian        ISO-8859-2      5
+czech           ISO-8859-2      5
+hungarian       ISO-8859-2      5
+polish          ISO-8859-2      5
+romanian        ISO-8859-2      5
+slovak          ISO-8859-2      5
+slovene         ISO-8859-2      5
+esperanto       ISO-8859-3      6
+maltese         ISO-8859-3      6
+serbian         ISO-8859-5      8
+greek           ISO-8859-7      10
+turkish         ISO-8859-9      12
+thai            TIS-620         2259
+russian         Amiga-1251      2104

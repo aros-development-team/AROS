@@ -8,6 +8,9 @@
 #include <wchar.h>
 #include <errno.h>
 
+#include "__stdc_intbase.h"
+#include "__locale.h"
+
 /*****************************************************************************
 
     NAME */
@@ -19,36 +22,32 @@
         mbstate_t * restrict ps)
 
 /*  FUNCTION
-        Determines the number of bytes needed to represent the next multibyte
-        character in the input string 's'.
+        Determines the number of bytes of the multibyte character at s,
+        examining at most n bytes, like mbrtowc(NULL, s, n, ps).
 
     INPUTS
-        s   - Pointer to the input multibyte string.
-        n   - Maximum number of bytes to examine from 's'.
-        ps  - Conversion state object (unused in this stateless implementation).
+        s  - the bytes to examine, or NULL to reset the state
+        n  - the number of bytes available at s
+        ps - the conversion state, or NULL for mbrlen()'s own internal one
 
     RESULT
-        Returns the number of bytes that comprise the next multibyte character.
-        Returns 0 if the character is the null character.
-        Returns (size_t)-1 on encoding error and sets errno to EILSEQ.
-        Returns (size_t)-2 if more bytes are needed to complete a valid character.
+        As mbrtowc().
 
     NOTES
-        Only UTF-8 multibyte sequences are supported.
-        Implemented in terms of mbrtowc(NULL, s, n, ps) as required by
-        C99 7.24.6.2, so the two functions always agree on what constitutes a
-        valid sequence (including overlong/surrogate/out-of-range rejection).
 
     EXAMPLE
-        const char *mbs = "ä";
-        size_t len = mbrlen(mbs, strlen(mbs), NULL);
+
+    BUGS
 
     SEE ALSO
-        mbrtowc(), mbtowc(), mbstowcs()
+        mbrtowc(), mblen()
+
+    INTERNALS
 
 ******************************************************************************/
 {
-    static mbstate_t __mbrlen_state;
+    struct StdCIntBase *StdCBase = (struct StdCIntBase *)__aros_getbase_StdCBase();
 
-    return mbrtowc(NULL, s, n, ps ? ps : &__mbrlen_state);
+    return __enc_mbrtowc(__locale_enc(__stdc_curlocale()), NULL, s, n,
+                         ps ? ps : &StdCBase->mbs_mbrlen);
 }

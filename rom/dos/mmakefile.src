@@ -25,6 +25,13 @@ USER_LDFLAGS := -static
 ifeq ($(AROS_TARGET_CPU),m68k)
 DOS_CPPFLAGS   += -D__DOS_NOLIBINLINE__ 
 endif
+# The amiga-m68k ROM link defines SysBase as the absolute address 4. Tell
+# the assembler as well, so that the module's objects reach it with a short
+# absolute reference instead of a relocated 32-bit one. dos_CFLAGS is only
+# used for the module's own objects, not for the link libraries built here.
+ifeq ($(AROS_TARGET_ARCH)-$(AROS_TARGET_CPU),amiga-m68k)
+dos_CFLAGS     += -Wa,--defsym,SysBase=4
+endif
 ifneq ($(ROM_OPTIMIZATION_CFLAGS),)
 OPTIMIZATION_CFLAGS := $(ROM_OPTIMIZATION_CFLAGS)
 endif
@@ -74,8 +81,6 @@ FUNCTIONS := abortpkt addbuffers adddosentry addpart addsegment \
 	     vprintf waitforchar waitpkt write writechars runhandler
 
 #MM kernel-dos-linklib : workbench-libs-dos-catalogs
-# dos.library calls security.library (setuid executables, per-user assigns):
-# its objects need security.library's current includes
 #MM kernel-dos-kobj : workbench-libs-dos-catalogs kernel-security-includes
 #MM kernel-dos : workbench-libs-dos-catalogs kernel-security-includes
 
@@ -101,6 +106,8 @@ $(GENDIR)/$(CURDIR)/dos/errorlist.d : $(GENDIR)/$(CURDIR)/dos/errorlist.h
 $(GENDIR)/$(CURDIR)/dos/errorlist.h : $(SRCDIR)/$(CURDIR)/catalogs/dos.cd $(SRCDIR)/$(CURDIR)/genstrings.py
 	@$(ECHO) Generating $@...
 	@$(PYTHON) $(SRCDIR)/$(CURDIR)/genstrings.py $< > $@
+
+#MM linklibs-loadseg : kernel-security-includes
 
 %build_linklib mmake=linklibs-loadseg libname=loadseg files="$(LOADSEG_FILES)" objdir=$(OBJDIR)/loadseg libdir=$(GENDIR)/lib
 

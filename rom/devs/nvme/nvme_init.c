@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2020-2025, The AROS Development Team. All rights reserved
+    Copyright (C) 2020-2026, The AROS Development Team. All rights reserved
  */
 
 #include <proto/exec.h>
@@ -283,6 +283,8 @@ static int NVME_Probe(struct NVMEBase *NVMEBase)
 #define NVME_TAG_PROD 3
         {aHidd_DriverData,      0                               },
 #define NVME_TAG_DATA 4
+        {aHW_Device,            0                               },
+#define NVME_TAG_DEVICE 5
         {TAG_DONE,              0                               }
     };
 
@@ -315,13 +317,19 @@ static int NVME_Probe(struct NVMEBase *NVMEBase)
         OOP_GetAttr(dev->dev_Object, aHidd_PCIDevice_VendorID, &nvme_tags[NVME_TAG_VEND].ti_Data);
         OOP_GetAttr(dev->dev_Object, aHidd_PCIDevice_ProductID, &nvme_tags[NVME_TAG_PROD].ti_Data);
         nvme_tags[NVME_TAG_DATA].ti_Data = (IPTR)dev;
+        nvme_tags[NVME_TAG_DEVICE].ti_Data = (IPTR)dev->dev_Object;
         OOP_GetAttr(dev->dev_Object, aHidd_PCIDevice_Driver, (IPTR *) &dev->dev_PCIDriverObject);
         HW_AddDriver(NVMEBase->storageRoot, NVMEBase->nvmeClass, nvme_tags);
-        D(
-            if (dev->dev_Controller) {
-                bug("[NVME:PCI] %s: NVME Controller Object @ 0x%p\n", __func__, dev->dev_Controller);
-            }
-        )
+
+        if (dev->dev_Controller) {
+            D(bug("[NVME:PCI] %s: NVME Controller Object @ 0x%p\n", __func__, dev->dev_Controller);)
+        } else {
+            /* No controller was created for this device. Give the claim back,
+               or nothing else can ever pick the device up. */
+            D(bug("[NVME:PCI] %s: no controller created, releasing device\n", __func__);)
+            HIDD_PCIDevice_Release(dev->dev_Object);
+            FreePooled(NVMEBase->nvme_MemPool, dev, sizeof(*dev));
+        }
     }
 
     D(bug("[NVME:PCI] %s: Hosts registered..\n", __func__));

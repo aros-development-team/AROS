@@ -106,6 +106,9 @@ int __getfdslot(int wanted_fd);
 /* wanted_fd for __getfdslot()/__open(): the lowest free fd, picked and
    reserved under the table lock so two Tasks cannot get the same one */
 #define __FD_FIRSTFREE (-2)
+/* The same for the lowest free fd that is not below startfd */
+int __getfreefdslot(int startfd);
+int __dupfd_from(int oldfd, int minimum, int fdflags);
 int __getfirstfd(register int startfd);
 int __open(int wanted_fd, const char *pathname, int flags, int mode);
 void __updatestdio(void);
@@ -123,9 +126,5 @@ void __flock_release(fcb *f);
    file descriptor (handled locally) or when fd.library is unavailable. */
 struct fd_hooks;
 const struct fd_hooks *__getfdhooks(int fd, APTR *datap);
-
-/* Atomic duplicate into a free slot, with descriptor flags set before publication. */
-int __dupfd(int fd, int minimum, int flags);
-int __publish_newfd(fdesc *desc, int minimum);
 
 #endif /* ___FDESC_H */

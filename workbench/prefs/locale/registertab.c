@@ -1,5 +1,5 @@
 /*
-   Copyright (C) 2003-2019, The AROS Development Team. All rights reserved.
+   Copyright (C) 2003-2026, The AROS Development Team. All rights reserved.
  */
 
 #include <aros/debug.h>
@@ -27,8 +27,7 @@
 
 /*** Instance Data **********************************************************/
 
-struct LocaleRegister_DATA
-{
+struct LocaleRegister_DATA {
     int i;
 
     Object *child;
@@ -63,29 +62,25 @@ static Object *handle_New_error(Object *obj, struct IClass *cl, char *error)
 
     data = INST_DATA(cl, obj);
 
-    if(data->language)
-    {
+    if(data->language) {
         D(bug("[Register class] DisposeObject(data->language);\n"));
         DisposeObject(data->language);
         data->language = NULL;
     }
 
-    if(data->region)
-    {
+    if(data->region) {
         D(bug("[Register class] DisposeObject(data->region);\n"));
         DisposeObject(data->region);
         data->region = NULL;
     }
 
-    if(data->timezone)
-    {
+    if(data->timezone) {
         D(bug("[Register class] DisposeObject(data->timezone);\n"));
         DisposeObject(data->timezone);
         data->timezone = NULL;
     }
 
-    if(data->tab_label)
-    {
+    if(data->tab_label) {
         FreeVec(data->tab_label);
         data->tab_label = NULL;
     }
@@ -104,44 +99,42 @@ Object *LocaleRegister__OM_NEW(Class *CLASS, Object *self, struct opSet *message
      */
 
     self = (Object *) DoSuperNewTags
-    (
-        CLASS, self, NULL,
-        MUIA_PrefsEditor_Name, _(MSG_WINTITLE),
-        MUIA_PrefsEditor_Path, (IPTR) "SYS/locale.prefs",
-        MUIA_PrefsEditor_IconTool, (IPTR) "SYS:Prefs/Locale",
-        TAG_DONE
-    );
-    if (self == NULL)
-    {
+           (
+               CLASS, self, NULL,
+               MUIA_PrefsEditor_Name, _(MSG_WINTITLE),
+               MUIA_PrefsEditor_Path, (IPTR) "SYS/locale.prefs",
+               MUIA_PrefsEditor_IconTool, (IPTR) "SYS:Prefs/Locale",
+               TAG_DONE
+           );
+    if(self == NULL) {
         return handle_New_error(self, CLASS, "ERROR: Unable to create register object!\n");
     }
 
     SETUP_INST_DATA;
 
     data->language = NewObject(Language_CLASS->mcc_Class, NULL,
-            MUIA_UserData, self,
-            TAG_DONE);
+                               MUIA_UserData, self,
+                               TAG_DONE);
 
     if(!data->language)
         return handle_New_error(self, CLASS, "ERROR: Unable to create language object!\n");
 
     data->region = ListviewObject, MUIA_Listview_List,
-        NewObject(Region_CLASS->mcc_Class, 0,
-                MUIA_UserData, self,
-                TAG_DONE),
-        End;
+          NewObject(Region_CLASS->mcc_Class, 0,
+                    MUIA_UserData, self,
+                    TAG_DONE),
+          End;
 
     if(!data->region)
         return handle_New_error(self, CLASS, "ERROR: Unable to create region object!\n");
 
     data->timezone = NewObject(Timezone_CLASS->mcc_Class, NULL,
-            MUIA_UserData, self,
-            TAG_DONE);
+                               MUIA_UserData, self,
+                               TAG_DONE);
 
-    if(!data->timezone)
-    {
+    if(!data->timezone) {
         D(bug("icall register handle error\n"));
-        return handle_New_error(self, CLASS,"ERROR: Unable to create timezone object!\n");
+        return handle_New_error(self, CLASS, "ERROR: Unable to create timezone object!\n");
     }
 
 
@@ -149,10 +142,10 @@ Object *LocaleRegister__OM_NEW(Class *CLASS, Object *self, struct opSet *message
      * Maybe, it would be easier to change the catalog,
      * but for me it's easier this way ;)
      */
-    data->tab_label = AllocVec( strlen(_(MSG_GAD_TAB_LANGUAGE)) +
-            strlen(_(MSG_GAD_TAB_REGION)) +
-            strlen(" / ") + 1,
-            MEMF_ANY);
+    data->tab_label = AllocVec(strlen(_(MSG_GAD_TAB_LANGUAGE)) +
+                               strlen(_(MSG_GAD_TAB_REGION)) +
+                               strlen(" / ") + 1,
+                               MEMF_ANY);
 
     if(!data->tab_label)
         return handle_New_error(self, CLASS, "ERROR: Unable to allocate tab_label!\n");
@@ -209,7 +202,7 @@ Object *LocaleRegister__OM_NEW(Class *CLASS, Object *self, struct opSet *message
  * };
  *
  */
-STATIC VOID Gadgets2LocalePrefs (struct LocaleRegister_DATA *data)
+STATIC VOID Gadgets2LocalePrefs(struct LocaleRegister_DATA *data)
 {
     char *tmp;
     IPTR newtz;
@@ -219,38 +212,28 @@ STATIC VOID Gadgets2LocalePrefs (struct LocaleRegister_DATA *data)
     ULONG newflags;
     BOOL sync_clock = FALSE;
 
-    if (GetAttr(MUIA_Region_Regionname, data->region, (IPTR *)&tmp))
-    {
+    if(GetAttr(MUIA_Region_Regionname, data->region, (IPTR *)&tmp)) {
         strncpy(localeprefs.lp_CountryName, tmp, sizeof(localeprefs.lp_CountryName) - 1);
         Prefs_LoadRegion(localeprefs.lp_CountryName, &localeprefs.lp_CountryData);
     }
 
-    if(GET(data->language, MUIA_Language_Preferred, &preferred))
-    {
-        for(i = 0; i < 10; i++)
-        {
-            if(preferred[i])
-            {
+    if(GET(data->language, MUIA_Language_Preferred, &preferred)) {
+        for(i = 0; i < 10; i++) {
+            if(preferred[i]) {
                 strncpy(localeprefs.lp_PreferredLanguages[i], preferred[i], 30);
-            }
-            else
-            {
+            } else {
                 localeprefs.lp_PreferredLanguages[i][0] = 0;
             }
         }
     }
-    GetAttr(MUIA_Language_Characterset, data->language, (IPTR *)&tmp);
-    if (tmp)
-        strcpy(character_set, tmp);
-    else
-        character_set[0] = 0;
-    D(bug("[locale prefs] New character set is %s\n", character_set));
+    /* The character set is not chosen here: it follows the language
+       (see Prefs_SaveCharset()) */
 
     GetAttr(MUIA_Timezone_Timeoffset, data->timezone, &newtz);
 
     newflags = localeprefs.lp_Flags;
     GetAttr(MUIA_Timezone_GMTClock, data->timezone, &gmtclock);
-    if (gmtclock)
+    if(gmtclock)
         newflags |= LOCF_GMT_CLOCK;
     else
         newflags &= ~LOCF_GMT_CLOCK;
@@ -260,33 +243,27 @@ STATIC VOID Gadgets2LocalePrefs (struct LocaleRegister_DATA *data)
      * We do it in order to prevent time de-synchronization and clobbering
      * hardware clock.
      */
-    if ((newflags ^ localeprefs.lp_Flags) & LOCF_GMT_CLOCK)
+    if((newflags ^ localeprefs.lp_Flags) & LOCF_GMT_CLOCK)
         sync_clock = TRUE;
 
     /* Do the same if 'GMT clock' is active and we change the time zone */
-    if (gmtclock && (newtz != localeprefs.lp_GMTOffset))
+    if(gmtclock && (newtz != localeprefs.lp_GMTOffset))
         sync_clock = TRUE;
 
-    if (sync_clock)
-    {
+    if(sync_clock) {
         struct Library *BattClockBase = OpenResource("battclock.resource");
 
-        if (BattClockBase)
-        {
+        if(BattClockBase) {
             struct MsgPort *mp = CreateMsgPort();
-            
-            if (mp)
-            {
+
+            if(mp) {
                 struct timerequest *tr = (struct timerequest *)CreateIORequest(mp, sizeof(struct timerequest));
-            
-                if (tr)
-                {
-                    if (OpenDevice("timer.device", UNIT_VBLANK, &tr->tr_node, 0) == 0)
-                    {
+
+                if(tr) {
+                    if(OpenDevice("timer.device", UNIT_VBLANK, &tr->tr_node, 0) == 0) {
                         ULONG time = ReadBattClock();
 
-                        if (tmp)
-                        {
+                        if(tmp) {
                             /* loc_GMTOffset actually expresses difference from local time to GMT */
                             time -= localeprefs.lp_GMTOffset * 60;
                         }
@@ -337,7 +314,7 @@ IPTR LocaleRegister__MUIM_PrefsEditor_ImportFH
     D(bug("[localeregister class] LocaleRegister Class Import\n"));
 
     success = Prefs_ImportFH(message->fh);
-    if (success) LocalePrefs2Gadgets(data);
+    if(success) LocalePrefs2Gadgets(data);
 
     return success;
 }
@@ -370,7 +347,7 @@ IPTR LocaleRegister__MUIM_PrefsEditor_SetDefaults
     D(bug("[localeregister class] LocaleRegister Class SetDefaults\n"));
 
     success = Prefs_Default();
-    if (success) LocalePrefs2Gadgets(data);
+    if(success) LocalePrefs2Gadgets(data);
 
     return success;
 }
@@ -379,8 +356,7 @@ IPTR LocaleRegister__OM_DISPOSE(Class *CLASS, Object *self, Msg message)
 {
     SETUP_INST_DATA;
 
-    if(data->tab_label)
-    {
+    if(data->tab_label) {
         FreeVec(data->tab_label);
         data->tab_label = NULL;
     }
@@ -405,10 +381,10 @@ IPTR LocaleRegister__MUIM_PrefsEditor_Use(Class *cl, Object *obj, Msg msg)
 {
     struct LocaleRegister_DATA *data = INST_DATA(cl, obj);
 
-    if (!DoSuperMethodA(cl, obj, msg))
+    if(!DoSuperMethodA(cl, obj, msg))
         return FALSE;
 
-    if (data->save)
+    if(data->save)
         return TRUE;
 
     return Prefs_SaveCharset(FALSE);

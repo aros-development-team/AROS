@@ -13,13 +13,22 @@
 #include <stdio.h>
 #include <errno.h>
 #include <uchar.h>
+#include <locale.h>
 #include <wchar.h>
 
 #include <CUnit/Basic.h>
 #include <CUnit/Automated.h>
 
-int init_suite(void) { return 0; }
-int clean_suite(void) { return 0; }
+/* The tests use UTF-8, which has to be selected: programs start in the
+   single-byte "C" locale */
+int init_suite(void)
+{
+    return setlocale(LC_CTYPE, "C.UTF-8") == NULL;
+}
+int clean_suite(void)
+{
+    return 0;
+}
 
 /* mbrtoc32(): a char32_t holds a full code point. */
 void test_mbrtoc32(void)
@@ -56,7 +65,7 @@ void test_mbrtoc32(void)
     /* Incomplete sequence */
     memset(&ps, 0, sizeof(ps));
     r = mbrtoc32(&c32, "\xC3", 1, &ps);
-    CU_ASSERT_EQUAL(r, (size_t)-2);
+    CU_ASSERT_EQUAL(r, (size_t) -2);
 }
 
 /* c32rtomb(): inverse of mbrtoc32(). */
@@ -109,7 +118,7 @@ void test_mbrtoc16(void)
 
     /* ...then the low surrogate, consuming no further input (-3). */
     r = mbrtoc16(&c16, "", 0, &ps);
-    CU_ASSERT_EQUAL(r, (size_t)-3);
+    CU_ASSERT_EQUAL(r, (size_t) -3);
     CU_ASSERT_EQUAL(c16, 0xDE00);
 }
 
@@ -144,7 +153,7 @@ void test_c16rtomb(void)
     memset(&ps, 0, sizeof(ps));
     errno = 0;
     r = c16rtomb(buf, 0xDE00, &ps);
-    CU_ASSERT_EQUAL(r, (size_t)-1);
+    CU_ASSERT_EQUAL(r, (size_t) -1);
     CU_ASSERT_EQUAL(errno, EILSEQ);
 }
 
@@ -152,20 +161,19 @@ int main(void)
 {
     CU_pSuite pSuite = NULL;
 
-    if (CUE_SUCCESS != CU_initialize_registry())
+    if(CUE_SUCCESS != CU_initialize_registry())
         return CU_get_error();
 
     pSuite = CU_add_suite("UCHAR_C11_Suite", init_suite, clean_suite);
-    if (NULL == pSuite) {
+    if(NULL == pSuite) {
         CU_cleanup_registry();
         return CU_get_error();
     }
 
-    if ((NULL == CU_add_test(pSuite, "mbrtoc32", test_mbrtoc32)) ||
-        (NULL == CU_add_test(pSuite, "c32rtomb", test_c32rtomb)) ||
-        (NULL == CU_add_test(pSuite, "mbrtoc16", test_mbrtoc16)) ||
-        (NULL == CU_add_test(pSuite, "c16rtomb", test_c16rtomb)))
-    {
+    if((NULL == CU_add_test(pSuite, "mbrtoc32", test_mbrtoc32)) ||
+            (NULL == CU_add_test(pSuite, "c32rtomb", test_c32rtomb)) ||
+            (NULL == CU_add_test(pSuite, "mbrtoc16", test_mbrtoc16)) ||
+            (NULL == CU_add_test(pSuite, "c16rtomb", test_c16rtomb))) {
         CU_cleanup_registry();
         return CU_get_error();
     }

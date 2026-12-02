@@ -41,6 +41,13 @@ static void TimerInt(struct TimerBase *LIBBASE, struct ExecBase *SysBase)
         bug("[Timer] %s: PrevTick = %p\n", __func__, prevtick);
     )
 
+    /* The terminal interrupt the reset handler asked the PIT for */
+    if (LIBBASE->tb_Platform.tb_Flags & PCTIMER_FLAGF_SHUTDOWN)
+    {
+        LIBBASE->tb_Platform.tb_Flags &= ~PCTIMER_FLAGF_ENABLED;
+        return;
+    }
+
     /*
      * Sync up with the hardware, we need the proper time value in order to
      * process our requests correctly.
@@ -59,14 +66,6 @@ static void TimerInt(struct TimerBase *LIBBASE, struct ExecBase *SysBase)
     Timer0Setup(LIBBASE);
 }
 
-static void TimerShutdownInt(struct TimerBase *LIBBASE, struct ExecBase *SysBase)
-{
-    DINT(
-        bug("[Timer] %s(0x%p)\n", __func__, LIBBASE);
-    )
-    LIBBASE->tb_Platform.tb_Flags &= ~PCTIMER_FLAGF_ENABLED;
-}
-
 /****************************************************************************************/
 
 static AROS_INTH1(ResetHandler, struct TimerBase *, LIBBASE)
@@ -77,21 +76,27 @@ static AROS_INTH1(ResetHandler, struct TimerBase *, LIBBASE)
 
     /*
      * End the timer interrupt(s).
-     * First we make sure multitasking is disabled, and then swap out the
-     * timers interrupt handler with the shutdown handler.
+     * First we make sure multitasking is disabled, and then tell the
+     * timer's interrupt handler that the next interrupt is the last one.
+     * The handler is not replaced: a reset can be asked for from inside an
+     * interrupt handler (the keyboard's), and no IRQ handler can be added
+     * or removed there - the chains are locked while they are walked.
      * we then program the PIT to issue a terminal IRQ , but only set the first byte which stops the counter.
      * we then enable interrupts so that the final Interrupt is handled.
      * (all other interrupts should be disabled by this point)
      */
     Forbid();
 
-    KrnRemIRQHandler(LIBBASE->tb_TimerIRQHandle);
-    LIBBASE->tb_TimerIRQHandle = KrnAddIRQHandler(0, TimerShutdownInt, LIBBASE, SysBase);
-    DINT(bug("[Timer] %s: Shutdown IRQ handle = 0x%p\n", __func__, LIBBASE->tb_TimerIRQHandle));
+    LIBBASE->tb_Platform.tb_Flags |= PCTIMER_FLAGF_SHUTDOWN;
 
-    outb(CH0 | ACCESS_FULL | MODE_TERMINAL, PIT_CONTROL);
-    outb(CH0 | ACCESS_FULL | LATCH_COUNT, PIT_CONTROL);
-    outb(0, PIT_CH0);
+    {
+        ULONG flags = PITLock(LIBBASE);
+
+        outb(CH0 | ACCESS_FULL | MODE_TERMINAL, PIT_CONTROL);
+        outb(CH0 | ACCESS_FULL | LATCH_COUNT, PIT_CONTROL);
+        outb(0, PIT_CH0);
+        PITUnlock(flags, LIBBASE);
+    }
 
     KrnSti();
     KrnCli();
@@ -182,17 +187,23 @@ static int hw_Init(struct TimerBase *LIBBASE)
     AddResetCallback(&LIBBASE->tb_ResetHandler);
 
     D(bug("[Timer] CH0 setup ..\n", chstatus);)
-    /* Set terminal count mode, 16-bit access  */
-    outb(CH0 | ACCESS_FULL | MODE_TERMINAL, PIT_CONTROL);
+    {
+        ULONG flags = PITLock(LIBBASE);
+
+        /* Set terminal count mode, 16-bit access  */
+        outb(CH0 | ACCESS_FULL | MODE_TERMINAL, PIT_CONTROL);
+        D(
+            /* Read channel 0 status            */
+            outb(READBACK | LATCH_COUNT | RB_CH0, PIT_CONTROL);
+            chstatus = inb(PIT_CH0);
+        )
+        ch_write(LIBBASE->tb_Platform.tb_InitValue, PIT_CH0);
+        PITUnlock(flags, LIBBASE);
+    }
     D(
-        /* Read channel 0 status            */
-        outb(READBACK | LATCH_COUNT | RB_CH0, PIT_CONTROL);
-        chstatus = inb(PIT_CH0);
         bug("[Timer]     configured status = %02x\n", chstatus);
-        bug("[Timer] writing %04x to CH0 data port...\n", LIBBASE->tb_Platform.tb_InitValue);
+        bug("[Timer] wrote %04x to CH0 data port, started\n", LIBBASE->tb_Platform.tb_InitValue);
     )
-    ch_write(LIBBASE->tb_Platform.tb_InitValue, PIT_CH0);
-    D(bug("[Timer]    started\n"));
 
     /* Enable the timer (set PC speaker PIT GATE on) */
     outb((inb(0x61) & 0xfd) | (1 << 0), 0x61);

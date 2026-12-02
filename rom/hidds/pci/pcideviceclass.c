@@ -75,42 +75,42 @@ static void setLong(OOP_Class *cl, OOP_Object *o, ULONG reg, ULONG value)
 {
     tDeviceData *dev = (tDeviceData *)OOP_INST_DATA(cl,o);
     
-    HIDD_PCIDriver_WriteConfigLong(dev->driver, (OOP_Object *)dev, dev->bus, dev->dev, dev->sub, reg, value);
+    HIDD_PCIDriver_WriteConfigLong(dev->driver, o, dev->bus, dev->dev, dev->sub, reg, value);
 }
 
 static void setWord(OOP_Class *cl, OOP_Object *o, ULONG reg, UWORD value)
 {
     tDeviceData *dev = (tDeviceData *)OOP_INST_DATA(cl,o);
 
-    HIDD_PCIDriver_WriteConfigWord(dev->driver, (OOP_Object *)dev, dev->bus, dev->dev, dev->sub, reg, value);
+    HIDD_PCIDriver_WriteConfigWord(dev->driver, o, dev->bus, dev->dev, dev->sub, reg, value);
 }
 
 static void setByte(OOP_Class *cl, OOP_Object *o, ULONG reg, UBYTE value)
 {
     tDeviceData *dev = (tDeviceData *)OOP_INST_DATA(cl,o);
 
-    HIDD_PCIDriver_WriteConfigByte(dev->driver, (OOP_Object *)dev, dev->bus, dev->dev, dev->sub, reg, value);
+    HIDD_PCIDriver_WriteConfigByte(dev->driver, o, dev->bus, dev->dev, dev->sub, reg, value);
 }
 
 static ULONG getLong(OOP_Class *cl, OOP_Object *o, ULONG reg)
 {
     tDeviceData *dev = (tDeviceData *)OOP_INST_DATA(cl,o);
 
-    return HIDD_PCIDriver_ReadConfigLong(dev->driver, (OOP_Object *)dev, dev->bus, dev->dev, dev->sub, reg);
+    return HIDD_PCIDriver_ReadConfigLong(dev->driver, o, dev->bus, dev->dev, dev->sub, reg);
 }
 
 static UWORD getWord(OOP_Class *cl, OOP_Object *o, ULONG reg)
 {
     tDeviceData *dev = (tDeviceData *)OOP_INST_DATA(cl,o);
 
-    return HIDD_PCIDriver_ReadConfigWord(dev->driver, (OOP_Object *)dev, dev->bus, dev->dev, dev->sub, reg);
+    return HIDD_PCIDriver_ReadConfigWord(dev->driver, o, dev->bus, dev->dev, dev->sub, reg);
 }
 
 static UBYTE getByte(OOP_Class *cl, OOP_Object *o, ULONG reg)
 {
     tDeviceData *dev = (tDeviceData *)OOP_INST_DATA(cl,o);
 
-    return HIDD_PCIDriver_ReadConfigByte(dev->driver, (OOP_Object *)dev, dev->bus, dev->dev, dev->sub, reg);
+    return HIDD_PCIDriver_ReadConfigByte(dev->driver, o, dev->bus, dev->dev, dev->sub, reg);
 }
 
 /* Returns offset of capability area in config area or 0 if capability is not present */
@@ -172,12 +172,12 @@ void PCIDev__Hidd_PCIDevice__SetMSIEnabled(OOP_Class *cl, OOP_Object *o, struct 
     {
         tDeviceData *dev = (tDeviceData *)OOP_INST_DATA(cl,o);
         UWORD msiflags;
-        msiflags = HIDD_PCIDriver_ReadConfigWord(dev->driver, (OOP_Object *)dev, dev->bus, dev->dev, dev->sub, capmsi + PCIMSI_FLAGS);
+        msiflags = HIDD_PCIDriver_ReadConfigWord(dev->driver, o, dev->bus, dev->dev, dev->sub, capmsi + PCIMSI_FLAGS);
         msiflags &= ~PCIMSIF_ENABLE;
         if (msg->val)
             msiflags |= PCIMSIF_ENABLE;
         D(bug("[PCIDevice] %s: MSI flags = %04x\n", __func__, msiflags);)
-        HIDD_PCIDriver_WriteConfigWord(dev->driver, (OOP_Object *)dev, dev->bus, dev->dev, dev->sub, capmsi + PCIMSI_FLAGS, msiflags);
+        HIDD_PCIDriver_WriteConfigWord(dev->driver, o, dev->bus, dev->dev, dev->sub, capmsi + PCIMSI_FLAGS, msiflags);
     }
 }
 
@@ -189,10 +189,10 @@ void PCIDev__Hidd_PCIDevice__ClearAndSetMSIXFlags(OOP_Class *cl, OOP_Object *o, 
     {
         tDeviceData *dev = (tDeviceData *)OOP_INST_DATA(cl,o);
         UWORD msixflags;
-        msixflags = HIDD_PCIDriver_ReadConfigWord(dev->driver, (OOP_Object *)dev, dev->bus, dev->dev, dev->sub, capmsix + PCIMSIX_FLAGS);
+        msixflags = HIDD_PCIDriver_ReadConfigWord(dev->driver, o, dev->bus, dev->dev, dev->sub, capmsix + PCIMSIX_FLAGS);
         msixflags &= ~msg->clear;
         msixflags |= msg->set;
-        HIDD_PCIDriver_WriteConfigWord(dev->driver, (OOP_Object *)dev, dev->bus, dev->dev, dev->sub, capmsix + PCIMSIX_FLAGS, msixflags);
+        HIDD_PCIDriver_WriteConfigWord(dev->driver, o, dev->bus, dev->dev, dev->sub, capmsix + PCIMSIX_FLAGS, msixflags);
     }
 }
 
@@ -236,6 +236,69 @@ void PCIDev__Hidd_PCIDevice__ClearAndSetMSIXFlags(OOP_Class *cl, OOP_Object *o, 
 VOID PCIDev__Hidd_PCIDevice__GetVectorAttribs(OOP_Class *cl, OOP_Object *o, struct pHidd_PCIDevice_GetVectorAttribs *msg)
 {
     D(bug("[PCIDevice] %s()\n", __func__);)
+}
+
+
+/*****************************************************************************************
+
+    NAME
+        moHidd_PCIDevice_SetVectorAttribs
+
+    SYNOPSIS
+        BOOL OOP_DoMethod(OOP_Object *obj, struct pHidd_PCIDevice_SetVectorAttribs *Msg);
+
+        BOOL HIDD_PCIDevice_SetVectorAttribs(OOP_Object *obj, ULONG vectorno, struct TagItem *attribs);
+
+    LOCATION
+        CLID_Hidd_PCIDevice
+
+    FUNCTION
+        Changes attributes of a device MSI vector that has been obtained.
+
+    INPUTS
+        obj   - Pointer to the device object.
+        vectorno - Vector to change, numbered as for GetVectorAttribs.
+        attribs - struct TagItem array of attribs to change.
+
+        supported Tags-:
+                tHidd_PCIVector_Affinity     - The CPUs the vector may be delivered to:
+                                               TASKAFFINITY_BOOT, TASKAFFINITY_ANY or a CPU
+                                               mask from KrnAllocCPUMask(). One CPU is
+                                               chosen, the least loaded of those named.
+
+    RESULT
+        TRUE if everything asked for was done.
+
+    NOTES
+        A vector is delivered to the boot CPU until its affinity is set.
+        GetVectorAttribs returns the number of the CPU a vector is
+        delivered to for tHidd_PCIVector_Affinity.
+
+        The driver must keep the device from raising the vector while it
+        is changed.
+
+        The vectors of an MSI capability, unlike those of MSI-X, share one
+        message address: setting the affinity of one of them moves them
+        all.
+
+        Not every driver class can deliver vectors to a chosen CPU; those
+        that can not return FALSE.
+
+    EXAMPLE
+
+    BUGS
+
+    SEE ALSO
+        moHidd_PCIDevice_GetVectorAttribs, moHidd_PCIDevice_ObtainVectors
+
+    INTERNALS
+
+*****************************************************************************************/
+BOOL PCIDev__Hidd_PCIDevice__SetVectorAttribs(OOP_Class *cl, OOP_Object *o, struct pHidd_PCIDevice_SetVectorAttribs *msg)
+{
+    D(bug("[PCIDevice] %s()\n", __func__);)
+
+    return FALSE;
 }
 
 
@@ -1237,6 +1300,16 @@ void PCIDev__Root__Get(OOP_Class *cl, OOP_Object *o, struct pRoot_Get *msg)
     {
         switch(idx)
         {
+            case aoHidd_Producer:
+                handled = TRUE;
+                *msg->storage = dev->VendorID;
+                break;
+
+            case aoHidd_Product:
+                handled = TRUE;
+                *msg->storage = dev->ProductID;
+                break;
+
             case aoHidd_HardwareName:
                 {
                     UWORD subclass = HIDD_PCIDevice_ReadConfigWord(o, PCIBR_SUBCLASS);

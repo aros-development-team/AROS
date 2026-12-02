@@ -141,13 +141,14 @@
     desc->fcb->opencount = 1;
     desc->fcb->privflags |= _FCB_ISDIR;
 
-    fd = __publish_newfd(desc, 3);
+    fd = __getfreefdslot(3);
     /* Slot allocation may fail; never publish through a negative index. */
     if (fd < 0)
     {
         __free_fdesc(desc);
         goto err5;
     }
+    __setfdesc(fd, desc);
 
     dir->fd = fd;
     dir->pos = 0;

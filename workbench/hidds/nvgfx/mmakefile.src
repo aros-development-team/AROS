@@ -21,11 +21,11 @@ include $(SRCDIR)/$(CURDIR)/sources.drm.mak
 # the driver out (the trick jpegxl.datatype uses for its own gcc floor).
 #MM- workbench-hidds-nvgfx : hidd-nvgfx-mesa$(OPT_MESAGL)
 #MM- hidd-nvgfx-mesa20.0.8 : hidd-nvgfx-$(AROS_TARGET_CPU)
-#MM- hidd-nvgfx-mesa26.2.5 : hidd-nvgfx-$(NOUVEAU_TOOLCHAINSUPPORT)$(AROS_TARGET_CPU)
+#MM- hidd-nvgfx-mesa26.2.7 : hidd-nvgfx-$(NOUVEAU_TOOLCHAINSUPPORT)$(AROS_TARGET_CPU)
 #MM- hidd-nvgfx-i386 : hidd-nvgfx
 #MM- hidd-nvgfx-x86_64 : hidd-nvgfx
 #MM- hidd-nvgfx-riscv64 : hidd-nvgfx
-#MM hidd-nvgfx : hidd-nvgfx-libdrm hidd-nvgfx-drm hidd-nvgfx-gallium hidd-i2c hidd-agp-$(AROS_TARGET_ARCH)-$(AROS_TARGET_CPU) hidd-gallium hidd-vulkan mesa3dgl-linklibs linklibs-libatomic
+#MM hidd-nvgfx : kernel-hidd-telemetry-includes hidd-nvgfx-libdrm hidd-nvgfx-drm hidd-nvgfx-gallium hidd-i2c hidd-agp-$(AROS_TARGET_ARCH)-$(AROS_TARGET_CPU) hidd-gallium hidd-vulkan mesa3dgl-linklibs linklibs-libatomic
 #MM hidd-nvgfx-gallium : mesa3dgl-linklibs
 # Vulkan (NVK) is the library nvk.nvdd, built where the Rust toolchain
 # builds its compiler (NAK): nvk/mmakefile.src.
@@ -250,6 +250,25 @@ NVGFX_DRM_C_SOURCES := \
             $(AROS_DRM_CORE_SOURCES) \
             $(AROS_DRM_NVIDIA_SOURCES)
 
+# The Linux code's x86 parts are chosen by CONFIG_X86, as on Linux.
+ifneq ($(filter i386 x86_64,$(AROS_TARGET_CPU)),)
+USER_CPPFLAGS += -DCONFIG_X86
+
+# NVGFX_ACPI=yes (build option, off by default): the firmware's ACPI methods
+# through acpica.library - Optimus/_DSM detection, the VBIOS from _ROM, MXM
+# data, and the ACPI data GSP-RM is given at boot. Without ACPI at run time
+# it behaves as the build without it. It changes struct nouveau_drm, so
+# switching it needs the drm objects rebuilt (make hidd-nvgfx-drm-clean).
+NVGFX_ACPI ?= no
+ifeq ($(NVGFX_ACPI),yes)
+USER_CPPFLAGS += -DCONFIG_ACPI
+NVGFX_DRM_C_SOURCES += \
+            drm-compat/linux_acpi \
+            drm-compat/linux_acpi_bridge \
+            drm/nouveau/nouveau_acpi
+endif
+endif
+
 %build_linklib mmake=hidd-nvgfx-drm libname=drm_nouveau \
     files="$(NVGFX_DRM_C_SOURCES)" srcdir="$(SRCDIR)/$(CURDIR)" usetree=yes
 
@@ -295,6 +314,7 @@ NVGFX_HIDD_C_SOURCES := \
             nvgfx_av1grain \
             nvgfx_vp9prob \
             nvgfx_i2cclass \
+            nvgfx_telemetry \
             drm_entry \
             nvgfx_nvdd \
             $(addprefix $(XF86_NOUVEAU_PATH), $(XF86_NOUVEAU_SOURCES))  \

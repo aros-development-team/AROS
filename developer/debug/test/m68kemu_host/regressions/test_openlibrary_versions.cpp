@@ -39,6 +39,7 @@ struct M68KEmuContext
     bool trace_calls = false;
     struct { char name[64]; ULONG base, reopen; } m68klibs[16] = {};
     UWORD num_m68klibs = 0;
+    ULONG (*on_load)(M68KEmuContext *, const char *, ULONG) = nullptr;
 };
 
 static M68KTaskState *m68k_ts(M68KEmuContext *ctx)
@@ -79,10 +80,12 @@ static ULONG m68k_open_class_library(M68KEmuContext *ctx, const char *, ULONG ve
     return ctx->class_result;
 }
 
-static ULONG M68KEmu_LoadM68KLibrary(M68KEmuContext *ctx, const char *, ULONG version)
+static ULONG M68KEmu_LoadM68KLibrary(M68KEmuContext *ctx, const char *name, ULONG version)
 {
     ++ctx->loader_calls;
     ctx->loader_version = version;
+    if (ctx->on_load)
+        return ctx->on_load(ctx, name, version);
     return ctx->loader_result;
 }
 
@@ -287,6 +290,131 @@ static void native_versions()
     }
 }
 
+static void nested_tail_a6_preserved()
+{
+    /* Manual Resident rt_Init runs a nested non-SysBase tail-dispatch thunk
+       that mutates ts->tail_a6 before queuing the library's reopen stub. */
+    {
+        auto ctx = context_with("manual.library");
+        ctx.on_load = [](M68KEmuContext *c, const char *, ULONG ver) -> ULONG {
+            M68KTaskState *ts = m68k_ts(c);
+            ts->tail_a6 = 0xDEAD0000u;
+            ts->tail_pc = 0x5555u;
+            ts->tail_d0 = ver;
+            ts->tail_a0 = 0;
+            return 0x5000u;
+        };
+        auto cpu = cpu_with(0x12340002u);
+        auto saved = cpu;
+        CHECK(thunk_exec_OpenLibrary(&ctx, &cpu) == 0x5000u);
+        CHECK(ctx.loader_calls == 1 && ctx.loader_version == 2);
+        CHECK(ctx.tasks[0].tail_pc == 0x5555u && ctx.tasks[0].tail_d0 == 2);
+        CHECK(ctx.tasks[0].tail_a0 == 0 && ctx.tasks[0].tail_a6 == 0x600u);
+        CHECK(std::memcmp(&cpu, &saved, sizeof cpu) == 0);
+    }
+
+    /* OldOpenLibrary preserves outer caller A6 across a nested tail_a6 clobber. */
+    {
+        auto ctx = context_with("oldmanual.library");
+        ctx.on_load = [](M68KEmuContext *c, const char *, ULONG ver) -> ULONG {
+            M68KTaskState *ts = m68k_ts(c);
+            ts->tail_a6 = 0xBEEF0000u;
+            ts->tail_pc = 0x5666u;
+            ts->tail_d0 = ver;
+            ts->tail_a0 = 0;
+            return 0x5100u;
+        };
+        auto cpu = cpu_with(0xFFFFFFFFu);
+        cpu.a[6] = 0x770u;
+        auto saved = cpu;
+        CHECK(thunk_exec_OldOpenLibrary(&ctx, &cpu) == 0x5100u);
+        CHECK(ctx.loader_calls == 1 && ctx.loader_version == 0);
+        CHECK(ctx.tasks[0].tail_pc == 0x5666u && ctx.tasks[0].tail_d0 == 0);
+        CHECK(ctx.tasks[0].tail_a0 == 0 && ctx.tasks[0].tail_a6 == 0x770u);
+        CHECK(std::memcmp(&cpu, &saved, sizeof cpu) == 0);
+    }
+
+    /* Depth-2 nested OpenLibrary with a distinct non-SysBase A6: the inner
+       tail receives the inner caller's A6 while the outer reopen stub still
+       restores the outer caller's original A6. */
+    {
+        auto ctx = context_with("outer.library");
+        ctx.on_load = [](M68KEmuContext *c, const char *, ULONG ver) -> ULONG {
+            c->name = "inner.library";
+            c->on_load = [](M68KEmuContext *ic, const char *, ULONG iver) -> ULONG {
+                M68KTaskState *its = m68k_ts(ic);
+                its->tail_a6 = 0xCAFE0000u;
+                its->tail_pc = 0x4444u;
+                its->tail_d0 = iver;
+                its->tail_a0 = 0;
+                return 0x4000u;
+            };
+            auto inner_cpu = cpu_with(1);
+            inner_cpu.a[6] = 0x9900u;
+            CHECK(thunk_exec_OpenLibrary(c, &inner_cpu) == 0x4000u);
+            M68KTaskState *ts = m68k_ts(c);
+            CHECK(ts->tail_pc == 0x4444u && ts->tail_d0 == 1 && ts->tail_a0 == 0);
+            CHECK(ts->tail_a6 == 0x9900u);
+            /* Simulate the nested CPU consuming tail_pc while leaving tail_a6,
+               followed by another non-SysBase tail thunk before rt_Init returns. */
+            ts->tail_pc = 0;
+            ts->tail_a6 = 0xDEAD0000u;
+            c->name = "outer.library";
+            ts->tail_pc = 0x5555u;
+            ts->tail_d0 = ver;
+            ts->tail_a0 = 0;
+            return 0x5000u;
+        };
+        auto cpu = cpu_with(2);
+        auto saved = cpu;
+        CHECK(thunk_exec_OpenLibrary(&ctx, &cpu) == 0x5000u);
+        CHECK(ctx.loader_calls == 2);
+        CHECK(ctx.tasks[0].tail_pc == 0x5555u && ctx.tasks[0].tail_d0 == 2);
+        CHECK(ctx.tasks[0].tail_a0 == 0 && ctx.tasks[0].tail_a6 == 0x600u);
+        CHECK(std::memcmp(&cpu, &saved, sizeof cpu) == 0);
+    }
+
+    /* Task-local isolation: nested clobber on task 1 restores task 1's A6
+       without altering task 0's tail state. */
+    {
+        auto ctx = context_with("task1.library");
+        auto task0_before = ctx.tasks[0];
+        ctx.current_task = 1;
+        ctx.on_load = [](M68KEmuContext *c, const char *, ULONG ver) -> ULONG {
+            M68KTaskState *ts = m68k_ts(c);
+            ts->tail_a6 = 0xBAD00000u;
+            ts->tail_pc = 0x5777u;
+            ts->tail_d0 = ver;
+            ts->tail_a0 = 0;
+            return 0x5200u;
+        };
+        auto cpu = cpu_with(3);
+        cpu.a[6] = 0x880u;
+        CHECK(thunk_exec_OpenLibrary(&ctx, &cpu) == 0x5200u);
+        CHECK(ctx.tasks[1].tail_pc == 0x5777u && ctx.tasks[1].tail_d0 == 3);
+        CHECK(ctx.tasks[1].tail_a0 == 0 && ctx.tasks[1].tail_a6 == 0x880u);
+        CHECK(ctx.tasks[0].tail_pc == task0_before.tail_pc &&
+              ctx.tasks[0].tail_d0 == task0_before.tail_d0 &&
+              ctx.tasks[0].tail_a0 == task0_before.tail_a0 &&
+              ctx.tasks[0].tail_a6 == task0_before.tail_a6);
+    }
+
+    /* Failed manual load after nested tail_a6 clobber leaves no tail queued
+       and restores outer caller A6. */
+    {
+        auto ctx = context_with("failmanual.library");
+        ctx.on_load = [](M68KEmuContext *c, const char *, ULONG) -> ULONG {
+            M68KTaskState *ts = m68k_ts(c);
+            ts->tail_pc = 0;
+            ts->tail_a6 = 0xDEAD0000u;
+            return 0;
+        };
+        auto cpu = cpu_with(1);
+        CHECK(thunk_exec_OpenLibrary(&ctx, &cpu) == 0);
+        CHECK(ctx.tasks[0].tail_pc == 0 && ctx.tasks[0].tail_a6 == 0x600u);
+    }
+}
+
 int main()
 {
     native_versions();
@@ -295,5 +423,6 @@ int main()
     cached_versions();
     disk_versions();
     task_local_tail();
+    nested_tail_a6_preserved();
     std::printf("m68kemu OpenLibrary versions: %u checks, 0 failed\n", checks);
 }

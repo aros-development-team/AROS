@@ -257,6 +257,13 @@ struct vc4_hvs_state
     ULONG       hvs_OutW, hvs_OutH;     /* channel output size */
     ULONG       hvs_FBX, hvs_FBY;       /* fb plane dest position (overscan) */
     ULONG       hvs_DestW, hvs_DestH;   /* fb plane dest size on screen */
+    ULONG       hvs_FrameX, hvs_FrameY; /* where the shown mode goes */
+    ULONG       hvs_FrameW, hvs_FrameH;
+    ULONG       hvs_OvL, hvs_OvR;       /* firmware overscan, if hvs_OvOK */
+    ULONG       hvs_OvT, hvs_OvB;
+    BOOL        hvs_OvOK;
+    ULONG       hvs_AreaX, hvs_AreaY;   /* where modes are fitted */
+    ULONG       hvs_AreaW, hvs_AreaH;
     ULONG       hvs_SrcW, hvs_SrcH;     /* fb plane source (fb) size */
     ULONG       hvs_FBEntry[HVS_FB_ENTRY_MAX]; /* inherited fb entry, verbatim */
     ULONG       hvs_FBWords;            /* its length in words */
@@ -337,6 +344,9 @@ void vc4_hvs_update_cursor(struct VideoCoreGfx_staticdata *xsd);
 
 /* Wait for the last armed list update to latch. */
 void vc4_hvs_latch_wait(struct VideoCoreGfx_staticdata *xsd);
+ULONG vc4_hvs_latch_token(struct VideoCoreGfx_staticdata *xsd);
+void vc4_hvs_latch_wait_for(struct VideoCoreGfx_staticdata *xsd, ULONG token);
+BOOL vc4_hvs_latch_passed(struct VideoCoreGfx_staticdata *xsd, ULONG token);
 
 /* Screens as planes (vcgfx_planes.c), VideoCore IV. */
 BOOL vc4_hvs_planes_ok(void);

@@ -34,6 +34,9 @@
                          file descriptor greater or equal to the operation
                          argument.
 
+        F_DUPFD_CLOEXEC (int) - As F_DUPFD, with FD_CLOEXEC set on the new
+                         file descriptor.
+
         F_GETFD (void) - Read the file descriptor flags
 
         F_SETFD (int)  - Set the file descriptor flags to value given in
@@ -69,6 +72,8 @@
 
         F_DUPFD  - New duplicated file descriptor
 
+        F_DUPFD_CLOEXEC - New duplicated file descriptor
+
         F_GETFD  - File descriptor flags
 
         F_SETFD  - 0
@@ -91,15 +96,6 @@
 
 ******************************************************************************/
 {
-    if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC)
-    {
-        va_list ap;
-        int minimum;
-        va_start(ap, cmd);
-        minimum = va_arg(ap, int);
-        va_end(ap);
-        return __dupfd(fd, minimum, cmd == F_DUPFD_CLOEXEC ? FD_CLOEXEC : 0);
-    }
     fdesc *desc = __getfdesc(fd);
 
     if (!desc)
@@ -138,6 +134,18 @@
                         hooks->fdh_ioctl(data, fd, FIONBIO, &nb, &e2);
                     return 0;
                 }
+                case F_DUPFD:
+                case F_DUPFD_CLOEXEC:
+                {
+                    /* Descriptor flags are not kept for these descriptors
+                       (see F_SETFD above), so both commands duplicate. */
+                    va_list ap;
+                    int arg;
+                    va_start(ap, cmd);
+                    arg = va_arg(ap, int);
+                    va_end(ap);
+                    return __dupfd_from(fd, arg, 0);
+                }
                 default:
                     errno = EINVAL;
                     return -1;
@@ -149,6 +157,18 @@
 
     switch (cmd)
     {
+        case F_DUPFD:
+        case F_DUPFD_CLOEXEC:
+        {
+            va_list ap;
+            int minimum;
+
+            va_start(ap, cmd);
+            minimum = va_arg(ap, int);
+            va_end(ap);
+            return __dupfd_from(fd, minimum,
+                cmd == F_DUPFD_CLOEXEC ? FD_CLOEXEC : 0);
+        }
         case F_GETFD:
             return desc->fdflags;
             

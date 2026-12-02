@@ -5,6 +5,7 @@
 */
 
 #include "__stdio.h"
+#include "__stdio_wide.h"
 
 /*****************************************************************************
 
@@ -46,21 +47,21 @@
 
 ******************************************************************************/
 {
-    if (!stream)
+    if(!stream)
         return 0;
 
     /* Determine the current orientation: 0 = none, 1 = wide, -1 = byte. */
     int orientation = 0;
-    if (stream->flags & __STDCIO_STDIO_WIDE)
+    if(stream->flags & __STDCIO_STDIO_WIDE)
         orientation = 1;
-    else if (stream->flags & __STDCIO_STDIO_BYTE)
+    else if(stream->flags & __STDCIO_STDIO_BYTE)
         orientation = -1;
 
     /* A non-zero mode only sets the orientation of a stream that has not
        yet been oriented; an already oriented stream is never changed. */
-    if (mode != 0 && orientation == 0) {
-        if (mode > 0) {
-            stream->flags |= __STDCIO_STDIO_WIDE;
+    if(mode != 0 && orientation == 0) {
+        if(mode > 0) {
+            __stdio_wide(stream);   /* also binds the current encoding */
             orientation = 1;
         } else {
             stream->flags |= __STDCIO_STDIO_BYTE;

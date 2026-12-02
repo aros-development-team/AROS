@@ -1,10 +1,14 @@
 /*
-    Copyright (C) 2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
 
     POSIX.1-2008 function strcoll_l.
 */
 
 #include <string.h>
+
+#include <locale.h>
+
+#include "__locale.h"
 
 /****************************************************************************
     NAME
@@ -47,5 +51,9 @@
 *****************************************************************************/
 int strcoll_l(const char *s1, const char *s2, locale_t loc)
 {
-	return strcoll(s1, s2);
+    static int warned;
+
+    __lc_collate_notice((loc == LC_GLOBAL_LOCALE || !loc) ? __stdc_globallocale() : loc,
+                        &warned, "strcoll_l");
+    return strcoll(s1, s2);
 }

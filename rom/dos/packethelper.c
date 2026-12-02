@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2011, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc:
 */
@@ -37,7 +37,12 @@ BOOL getpacketinfo(struct DosLibrary *DOSBase, CONST_STRPTR name, struct PacketH
         phs->name = bstrname;
         return TRUE;
     } else { /* ":" */
-        BSTR bstrname = C2BSTR(name);
+        /* The handler gets the part after the device name, relative to
+           dvp_Lock, as Lock() and Open() pass it. With the whole name, a
+           handler that resolves "XXX:" from the volume root (fat-handler)
+           looked for "C:Foo" as ":Foo", so these calls failed through an
+           assign of a subdirectory. */
+        BSTR bstrname = C2BSTR(strchr(name, ':') + 1);
         struct DevProc *dvp = NULL;
         if ((dvp = GetDeviceProc(name, dvp))) {
             phs->name = bstrname;
@@ -80,4 +85,22 @@ void freepacketinfo(struct DosLibrary *DOSBase, struct PacketHelperStruct *phs)
     if (phs->dp)
         FreeDeviceProc(phs->dp);
     FREEC2BSTR(phs->name);
+}
+
+/* Send 'action' for the object 'name' to its handler: the packet arguments
+ * are (lock, name, a, b), or (0, lock, name, a) if 'lead' is set. Returns the
+ * packet's result, or DOSFALSE if 'name' could not be resolved. */
+SIPTR pathpacket(struct DosLibrary *DOSBase, CONST_STRPTR name, LONG action, BOOL lead, SIPTR a, SIPTR b)
+{
+    struct PacketHelperStruct phs;
+    SIPTR status = DOSFALSE;
+
+    if (getpacketinfo(DOSBase, name, &phs)) {
+        if (lead)
+            status = dopacket4(DOSBase, NULL, phs.port, action, BNULL, phs.lock, phs.name, a);
+        else
+            status = dopacket4(DOSBase, NULL, phs.port, action, phs.lock, phs.name, a, b);
+        freepacketinfo(DOSBase, &phs);
+    }
+    return status;
 }

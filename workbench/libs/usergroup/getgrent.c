@@ -5,15 +5,15 @@
  *
  * Based upon usergroup.library from AmiTCP/IP.
  *
- * Copyright © 2025-2026 The AROS Dev Team.
- * Copyright © 1993 AmiTCP/IP Group, <AmiTCP-Group@hut.fi>
+ * Copyright ï¿½ 2025-2026 The AROS Dev Team.
+ * Copyright ï¿½ 1993 AmiTCP/IP Group, <AmiTCP-Group@hut.fi>
  *                  Helsinki University of Technology, Finland.
  */
 
 /****** usergroup.library/getgrent *******************************************
 
     NAME
-        getgrgid, getgrnam, getgrent, setgrent, endgrent - group database operations
+        getgrgid, getgrnam, getgrent, setgrent, endgrent
 
     SYNOPSIS
         #include <grp.h>
@@ -39,6 +39,8 @@
         void endgrent(void);
 
     FUNCTION
+        Group database operations.
+
         These functions operate on the group database via netinfo.device
         interface. They provide a convenient unix-compatible interface to
         the group unit of the netinfo.device.

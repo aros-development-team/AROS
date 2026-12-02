@@ -106,23 +106,25 @@
     InitSemaphore(&wfcb->io_lock);
     InitSemaphore(&wfcb->ref_lock);
 
+    rfd = __getfreefdslot(0);
+    if (rfd < 0)
+        goto err;
     rdesc->fdflags = 0;
     rdesc->fcb = rfcb;
     rdesc->fcb->handle    = reader;
     rdesc->fcb->flags     = O_RDONLY;
     rdesc->fcb->opencount = 1;
-    rfd = __publish_newfd(rdesc, 0);
-    if (rfd < 0)
-        goto err;
+    __setfdesc(rfd, rdesc);
 
+    wfd = __getfreefdslot(rfd);
+    if (wfd < 0)
+        goto err;
     wdesc->fdflags = 0;
     wdesc->fcb = wfcb;
     wdesc->fcb->handle    = writer;
     wdesc->fcb->flags     = O_WRONLY;
     wdesc->fcb->opencount = 1;
-    wfd = __publish_newfd(wdesc, 0);
-    if (wfd < 0)
-        goto err;
+    __setfdesc(wfd, wdesc);
 
     pipedes[0] = rfd;
     pipedes[1] = wfd;

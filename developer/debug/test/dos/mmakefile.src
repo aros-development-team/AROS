@@ -13,6 +13,7 @@ FILES := \
     auxstartup \
     clicreatenewproc \
     consolemodes \
+    dosentry68k \
     doslist \
     dosvartest \
     examine \
@@ -23,6 +24,7 @@ FILES := \
     fread \
     fstest \
     getenv \
+    hunkalignment \
     inhibit \
     isinteractive \
     lockrelative \
@@ -53,6 +55,7 @@ FILES := \
     setenv \
     setfilesize \
     strtodate \
+    strtolong \
     systemtags \
     systemtags_slave \
     systemtags2 \
@@ -62,7 +65,8 @@ FILES := \
 
 PURE_FILES := \
     exit \
-    isfilesystem
+    isfilesystem \
+    runcommandioerr
 
 CUNITSTDCTESTFILES := \
     cunit-dos-fileseek \

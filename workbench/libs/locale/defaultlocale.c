@@ -17,19 +17,20 @@
    does OpenLocale(NULL) and then print out this fields. The Amiga was
    booted "without startup-sequence" and the program then started as first,
    without other programs before" */
-   
+
 /* We have to be careful not to try and change any of this */
-const struct Locale defLocale =
-{
+const struct Locale defLocale = {
     "united_states.country",        /* Locale Name */
     "english.language",             /* Language Name */
-    {   "english", NULL, NULL,
+    {
+        "english", NULL, NULL,
         NULL, NULL, NULL,
-        NULL, NULL, NULL, NULL },   /* Prefered Languages */
+        NULL, NULL, NULL, NULL
+    },   /* Prefered Languages */
     0,                              /* Flags */
 
-    0,                              /* CodeSet */
-    MAKE_ID('U','S','A',0), 1,      /* CountryCode, Telephone Code */
+    4,                              /* CodeSet: ISO-8859-1 (IANA MIBenum) */
+    MAKE_ID('U', 'S', 'A', 0), 1,   /* CountryCode, Telephone Code */
     0,                              /* GMT Offset */
     MS_AMERICAN,                    /* MeasuringSystem */
     CT_7SUN,                        /* Calendar Type */

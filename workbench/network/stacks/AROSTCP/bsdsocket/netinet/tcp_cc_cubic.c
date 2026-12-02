@@ -41,6 +41,7 @@
 #include <netinet/tcp_cc.h>
 
 #include <conf.h>
+#include <net/netcore_map.h>        /* always the last include */
 
 /*
  * Integer cube root using Newton's method.
@@ -180,9 +181,9 @@ cubic_on_ack(struct tcpcb *tp, u_int acked)
     if(mss == 0)
         return;
 
-    /* Slow start: standard exponential growth (RFC 8312 §5.1) */
+    /* Slow start, by the bytes acknowledged (tcp_ss.c) */
     if(cwnd <= tp->snd_ssthresh) {
-        tp->snd_cwnd = MIN(cwnd + mss, max_cwnd);
+        tp->snd_cwnd = MIN(cwnd + tcp_ss_incr(tp, acked), max_cwnd);
         return;
     }
 
@@ -194,7 +195,11 @@ cubic_on_ack(struct tcpcb *tp, u_int acked)
             u_long delta_mss = (cs->origin_point - cwnd) / mss;
             cs->k = tcp_cubic_root(delta_mss * 1024 / 51);
         } else {
+            /* at or above W_max, or no W_max yet (slow start ended by
+             * HyStart++, without a loss): K = 0 and W_max = cwnd, so the
+             * curve starts where cwnd is (RFC 9438 section 4.10) */
             cs->k = 0;
+            cs->origin_point = cwnd;
         }
         cs->tcp_cwnd = cwnd;
         cs->w_est = cwnd;
@@ -353,4 +358,15 @@ tcp_cc_init(void)
 {
     tcp_cc_algos[TCP_CC_NEWRENO] = &tcp_cc_newreno;
     tcp_cc_algos[TCP_CC_CUBIC] = &tcp_cc_cubic;
+}
+
+/* TCP stops (tcp_deinit()): no algorithm is registered, the default is the file's */
+void
+tcp_cc_defaults(void)
+{
+    int i;
+
+    for(i = 0; i < TCP_CC_MAX; i++)
+        tcp_cc_algos[i] = NULL;
+    tcp_cc_default = TCP_CC_CUBIC;
 }

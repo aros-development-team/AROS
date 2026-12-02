@@ -1,31 +1,53 @@
 /*
     Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
 
-    Posix function strtol_l().
+    POSIX.1-2008 function strtol_l().
 */
-#include <aros/debug.h>
 
-#include <ctype.h>
-#include <limits.h>
 #include <stdlib.h>
-#include <math.h>
 #include <locale.h>
 
-/* FIXME (interim): the locale argument is ignored because struct __locale
-   (compiler/crt/stdc/include/aros/types/locale_s.h) carries only ctype and
-   case tables and has no numeric data yet. These functions must be reworked
-   when locale objects gain numeric conventions (strtod() then consults the
-   current locale, strto*_l() the object passed in). The forward keeps
-   libc++ num_get working today. */
-long strtol_l(const char * restrict nptr, char ** restrict endptr, int base, locale_t loc)
+/*****************************************************************************
+
+    NAME */
+#include <stdlib.h>
+
+        long strtol_l(
+
+/*  SYNOPSIS */
+        const char * restrict nptr,
+        char ** restrict endptr,
+        int base,
+        locale_t loc)
+
+/*  FUNCTION
+        As strtol(). Integer conversion does not depend on the locale (it
+        uses neither the decimal point nor digit grouping), so loc has no
+        effect.
+
+    INPUTS
+        nptr   - the string
+        endptr - where to store a pointer to the first character not
+                 converted, or NULL
+        base   - the base, 0 or 2-36
+        loc    - a locale from newlocale(), or LC_GLOBAL_LOCALE
+
+    RESULT
+        As strtol().
+
+    NOTES
+
+    EXAMPLE
+
+    BUGS
+
+    SEE ALSO
+        strtol(), newlocale()
+
+    INTERNALS
+
+******************************************************************************/
 {
-    /* Once-only notice: __sync test-and-set, so exactly one print even on
-       SMP builds (no data race: the flag is only touched atomically).
-       bug() is kprintf to the debug channel, never stdout/stderr, so
-       libc++ callers parsing their own output are unaffected. */
-    static int warned = 0;
-    if (__sync_lock_test_and_set(&warned, 1) == 0)
-        bug("strtol_l: locale argument ignored (struct __locale has no numeric data yet)\n");
     (void)loc;
     return strtol(nptr, endptr, base);
 }

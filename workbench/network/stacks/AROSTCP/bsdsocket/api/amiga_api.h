@@ -146,6 +146,7 @@ struct SocketBase {
   ULONG			sigEventMask;
   ULONG			sigReconfigMask;   /* SBTC_SIG_RECONFIG_MASK: reload begin/end */
   ULONG			sigAddrChangeMask; /* SBTC_SIG_ADDRESS_CHANGE_MASK: address change */
+  ULONG			sigHostChangeMask; /* SBTC_SIG_HOSTNAME_CHANGE_MASK: host name change */
 /* -- the opener's tsleep()/wakeup()/WaitSelect() state -- */
   struct SocketWaiter	waiter;
 /* -- per process fields used by various 'library' functions -- */
@@ -214,8 +215,10 @@ struct SocketBase {
 int readErrnoValue(struct SocketBase *);
 
 extern struct SignalSemaphore syscall_semaphore;
+extern struct Task *AROSTCP_Task;	/* the stack's own task (kern/amiga_main.c) */
 extern struct SignalSemaphore baselist_semaphore;
 extern struct List releasedSocketList;
+extern struct List socketBaseList;
 
 /* A releasedSocketList entry */
 struct SocketNode {
@@ -244,6 +247,7 @@ VOID api_logopeners(VOID);
  */
 VOID api_sendreconfig(BOOL begin);
 VOID api_sendaddrchange(VOID);
+VOID api_sendhostchange(VOID);
 extern ULONG api_reconfig_state;        /* NETRC_ONLINE / NETRC_RECONFIGURING */
 extern ULONG api_reconfig_generation;   /* bumped after each completed reload  */
 extern ULONG api_reconfig_expected;     /* consumers signalled at reconfigure-begin */
@@ -270,8 +274,6 @@ VOID writeHErrnoValue(struct SocketBase *);
  */
 static inline void ObtainSyscallSemaphore(struct SocketBase *libPtr)
 {
-  extern struct Task *AROSTCP_Task;
-
   ObtainSemaphore(&syscall_semaphore);
   libPtr->myPri = SetTaskPri(FindTask(NULL),
   libPtr->libCallPri = AROSTCP_Task->tc_Node.ln_Pri);
@@ -314,7 +316,6 @@ static inline void ReleaseResolver(struct SocketBase *libPtr)
 
 static inline struct SocketBase *FindSocketBase(struct Task *task)
 {
-  extern struct List socketBaseList;
   struct Node *libNode;
 
   ObtainSemaphoreShared(&baselist_semaphore);

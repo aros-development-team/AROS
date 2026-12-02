@@ -1,8 +1,10 @@
 # Copyright (C) 2026, The AROS Development Team. All rights reserved.
 include $(SRCDIR)/config/aros.cfg
 
-#MM- test-filesys : test-filesys-cdvdfs
-#MM- test-filesys-quick : test-filesys-cdvdfs-quick
+# A host-side test (built and run with the host compiler): part of test-host,
+# not of a regular build. See developer/debug/test/mmakefile.src.
+#MM- test-host : test-filesys-cdvdfs
+#MM- test-host-quick : test-filesys-cdvdfs-quick
 #MM- test-filesys-cdvdfs : test-filesys-cdvdfs-cache
 #MM- test-filesys-cdvdfs-quick : test-filesys-cdvdfs-cache-quick
 
