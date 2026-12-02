@@ -389,7 +389,10 @@ void FreeLock(struct ExtFileLock *fl, struct Globals *glob)
     sb = fl->sb;
 
     if (fl->do_notify)
+    {
         SendNotifyByLock(fl->ioh.sb, fl->gl);
+        SendNotifyByParent(fl->ioh.sb, fl->gl->dir_cluster);
+    }
 
     /*
      * Removing a node that is no longer on a list writes through stale
@@ -421,6 +424,8 @@ void FreeLock(struct ExtFileLock *fl, struct Globals *glob)
     if (fl->ioh.block != NULL)
         Cache_FreeBlock(sb->cache, fl->ioh.block);
 
+    /* A second UnLock()/Close() on this lock is then caught, not freed again */
+    fl->magic = 0;
     FreeVecPooled(sb->info->mem_pool, fl);
 
     /* The volume can only follow the lock once the lock has gone */

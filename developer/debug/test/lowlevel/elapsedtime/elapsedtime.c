@@ -23,7 +23,7 @@ static UQUAD ticks(const struct EClockVal *clock)
 
 static ULONG fixed(UQUAD delta, ULONG rate)
 {
-    if (delta >= ((UQUAD)rate << 16)) return ~0UL;
+    if (delta >= ((UQUAD)rate << 16)) return ~0U;
     return (ULONG)((delta << 16) / rate);
 }
 

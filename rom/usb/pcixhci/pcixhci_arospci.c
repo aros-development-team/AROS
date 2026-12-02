@@ -73,7 +73,7 @@ AROS_UFH3(void, pciEnumerator,
     OOP_GetAttr(pciDevice, aHidd_PCIDevice_Sub, &sub);
     OOP_GetAttr(pciDevice, aHidd_PCIDevice_INTLine, &intline);
 
-    devid = (bus << 16) | dev;
+    devid = (bus << 16) | (dev << 8) | sub;
 
     pciusbDebug("PCI", "Found PCI device 0x%lx of type %ld, Intline=%ld\n", devid, hcitype, intline);
 
@@ -214,6 +214,13 @@ BOOL pciInit(struct PCIDevice *hd)
         NewList(&hu->hu_Controllers);
         NewList(&hu->hu_RHIOQueue);
         NewMinList(&hu->hu_FreeRTIsoNodes);
+#if defined(__AROSEXEC_SMP__)
+        {
+            APTR KernelBase = hd->hd_KernelBase;
+
+            KrnSpinInit(&hu->hu_Lock);
+        }
+#endif
         for(cnt = 0; cnt < MAX_ROOT_PORTS; cnt++) {
             hu->hu_RTIsoNodes[cnt].rtn_PTDs = NULL;
             hu->hu_RTIsoNodes[cnt].rtn_PTDCount = 0;
@@ -229,6 +236,7 @@ BOOL pciInit(struct PCIDevice *hd)
                 Remove(&hc->hc_Node);
 
                 if((hd->hd_USBXHCIControllerClass) && (root)) {
+                    OOP_Object *usbc;
                     struct TagItem usbc_tags[] = {
                         {aHidd_Name,                0               },
                         {aHidd_Producer,            hc->hc_VendID   },
@@ -245,7 +253,10 @@ BOOL pciInit(struct PCIDevice *hd)
                                 (hu->hu_UnitNo & ~PCIUSBUNIT_MASK));
                         usbc_tags[0].ti_Data = (IPTR)hc->hc_Node.ln_Name;
                         pciusbWarn("PCI", "Instantiating xHCI controller class for '%s'\n", hc->hc_Node.ln_Name);
-                        HW_AddDriver(root, hd->hd_USBXHCIControllerClass, usbc_tags);
+                        usbc = HW_AddDriver(root, hd->hd_USBXHCIControllerClass, usbc_tags);
+                        /* The controller object tells which PCI device it runs */
+                        if (usbc)
+                            HIDD_AddRelation(usbc, vHidd_Relation_Device, hc->hc_PCIDeviceObject, NULL);
                     }
                 }
                 hc->hc_Unit = hu;

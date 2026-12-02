@@ -1,5 +1,5 @@
 /*
-    Copyright  1995-2017, The AROS Development Team. All rights reserved.
+    Copyright  1995-2026, The AROS Development Team. All rights reserved.
     Copyright  2001-2003, The MorphOS Development Team. All Rights Reserved.
 
     Responsible for executing deferred Intuition actions like MoveWindow,
@@ -118,10 +118,40 @@ void CheckLayers(struct Screen *screen, struct IntuitionBase *IntuitionBase)
     UNLOCK_REFRESH(screen);
 }
 
+/*******************************************************************************************************/
+
+/* A window is about to grow: mark its old right (bottom = FALSE) or bottom
+   border as damaged on its locked layer L and erase it. */
+
+static void EraseOldBorder(struct Window *targetwindow, struct Layer *L, BOOL bottom,
+                           struct Rectangle *final_innerrect, struct IntuitionBase *IntuitionBase)
+{
+    struct GfxBase  *GfxBase = GetPrivIBase(IntuitionBase)->GfxBase;
+    struct Rectangle rect;
+
+    rect.MinX = 0;
+    rect.MinY = 0;
+    rect.MaxX = targetwindow->Width - 1;
+    rect.MaxY = targetwindow->Height - 1;
+    if (bottom)
+        rect.MinY = targetwindow->Height - targetwindow->BorderBottom;
+    else
+        rect.MinX = targetwindow->Width - targetwindow->BorderRight;
+
+    OrRectRegion(L->DamageList, &rect);
+    L->Flags |= LAYERREFRESH;
+
+    if (!AVOID_WINBORDERERASE(IntuitionBase) || AndRectRect(&rect, final_innerrect, &rect))
+    {
+        EraseRect(targetwindow->BorderRPort, rect.MinX, rect.MinY, rect.MaxX, rect.MaxY);
+    }
+}
+
+/*******************************************************************************************************/
+
 void WindowSizeWillChange(struct Window *targetwindow, WORD dx, WORD dy,
                                  struct IntuitionBase *IntuitionBase)
 {
-    struct GfxBase   *GfxBase = GetPrivIBase(IntuitionBase)->GfxBase;
     struct LayersBase *LayersBase = GetPrivIBase(IntuitionBase)->LayersBase;
     struct Rectangle *clipto = NULL;
     struct Rectangle  final_innerrect;
@@ -144,9 +174,7 @@ void WindowSizeWillChange(struct Window *targetwindow, WORD dx, WORD dy,
     if ( ((dx > 0) && (targetwindow->BorderRight  > 0)) ||
         ((dy > 0) && (targetwindow->BorderBottom > 0)) )
     {
-        struct RastPort     *rp = targetwindow->BorderRPort;
         struct Layer        *L = (BLAYER(targetwindow)) ? BLAYER(targetwindow) : WLAYER(targetwindow);
-        struct Rectangle     rect;
         struct Region       *oldclipregion;
         WORD                 ScrollX;
         WORD                 ScrollY;
@@ -169,36 +197,14 @@ void WindowSizeWillChange(struct Window *targetwindow, WORD dx, WORD dy,
 
         if ((dx > 0) && (targetwindow->BorderRight > 0))
         {
-            rect.MinX = targetwindow->Width - targetwindow->BorderRight;
-            rect.MinY = 0;
-            rect.MaxX = targetwindow->Width - 1;
-            rect.MaxY = targetwindow->Height - 1;
-
-            OrRectRegion(L->DamageList, &rect);
-            L->Flags |= LAYERREFRESH;
-
-            if (!AVOID_WINBORDERERASE(IntuitionBase) || AndRectRect(&rect, &final_innerrect, &rect))
-            {
-                EraseRect(rp, rect.MinX, rect.MinY, rect.MaxX, rect.MaxY);
-            }
+            EraseOldBorder(targetwindow, L, FALSE, &final_innerrect, IntuitionBase);
 
         }
 
         if ((dy > 0) && (targetwindow->BorderBottom > 0))
 
         {
-            rect.MinX = 0;
-            rect.MinY = targetwindow->Height - targetwindow->BorderBottom;
-            rect.MaxX = targetwindow->Width - 1;
-            rect.MaxY = targetwindow->Height - 1;
-
-            OrRectRegion(L->DamageList, &rect);
-            L->Flags |= LAYERREFRESH;
-
-            if (!AVOID_WINBORDERERASE(IntuitionBase) || AndRectRect(&rect, &final_innerrect, &rect))
-            {
-                EraseRect(rp, rect.MinX, rect.MinY, rect.MaxX, rect.MaxY);
-            }
+            EraseOldBorder(targetwindow, L, TRUE, &final_innerrect, IntuitionBase);
             
         }
 
@@ -403,6 +409,54 @@ void WindowSizeHasChanged(struct Window *targetwindow, WORD dx, WORD dy,
 
 /*******************************************************************************************************/
 
+/* Move the layers of a window's requesters to where they belong when the
+   window is at the given position with the given size. Each requester layer
+   is clipped to the window. */
+
+void MoveRequesterLayers(struct Window *w, LONG winleft, LONG wintop, LONG winwidth, LONG winheight,
+                         struct IntuitionBase *IntuitionBase)
+{
+    struct LayersBase *LayersBase = GetPrivIBase(IntuitionBase)->LayersBase;
+    struct Requester  *req;
+
+    for (req = w->FirstRequest; req; req = req->OlderRequest)
+    {
+        struct Layer *layer = req->ReqLayer;
+
+        if (layer)
+        {
+            int dx, dy, dw, dh;
+            int left, top, right, bottom;
+
+            left = winleft + req->LeftEdge;
+            top = wintop + req->TopEdge;
+            right = left + req->Width - 1;
+            bottom = top + req->Height - 1;
+
+            if (left > winleft + winwidth - 1)
+                left = winleft + winwidth - 1;
+
+            if (top > wintop + winheight - 1)
+                top = wintop + winheight - 1;
+
+            if (right > winleft + winwidth - 1)
+                right = winleft + winwidth - 1;
+
+            if (bottom > wintop + winheight - 1)
+                bottom = wintop + winheight - 1;
+
+            dx = left - layer->bounds.MinX;
+            dy = top - layer->bounds.MinY;
+            dw = right - left - layer->bounds.MaxX + layer->bounds.MinX;
+            dh = bottom - top - layer->bounds.MaxY + layer->bounds.MinY;
+
+            MoveSizeLayer(layer, dx, dy, dw, dh);
+        }
+    }
+}
+
+/*******************************************************************************************************/
+
 void DoMoveSizeWindow(struct Window *targetwindow, LONG NewLeftEdge, LONG NewTopEdge,
                       LONG NewWidth, LONG NewHeight, BOOL send_newsize, struct IntuitionBase *IntuitionBase)
 {
@@ -410,7 +464,6 @@ void DoMoveSizeWindow(struct Window *targetwindow, LONG NewLeftEdge, LONG NewTop
     struct IIHData      *iihdata = (struct IIHData *)GetPrivIBase(IntuitionBase)->InputHandler->is_Data;
   //struct IntWindow    *w       = (struct IntWindow *)targetwindow;
     struct Layer        *targetlayer = WLAYER(targetwindow)/*, *L*/;
-    struct Requester    *req;
     struct InputEvent   *ie;
     LONG                 OldLeftEdge  = targetwindow->LeftEdge;
     LONG                 OldTopEdge   = targetwindow->TopEdge;
@@ -461,40 +514,7 @@ void DoMoveSizeWindow(struct Window *targetwindow, LONG NewLeftEdge, LONG NewTop
 
         MoveSizeLayer(targetlayer, pos_dx, pos_dy, size_dx, size_dy);
 
-        for (req = targetwindow->FirstRequest; req; req = req->OlderRequest)
-        {
-            struct Layer *layer = req->ReqLayer;
-
-            if (layer)
-            {
-                int dx, dy, dw, dh;
-                int left, top, right, bottom;
-
-                left = NewLeftEdge + req->LeftEdge;
-                top = NewTopEdge + req->TopEdge;
-                right = left + req->Width - 1;
-                bottom = top + req->Height - 1;
-
-                if (left > NewLeftEdge + NewWidth - 1)
-                    left = NewLeftEdge + NewWidth - 1;
-
-                if (top > NewTopEdge + NewHeight - 1)
-                    top = NewTopEdge + NewHeight - 1;
-
-                if (right > NewLeftEdge + NewWidth - 1)
-                    right = NewLeftEdge + NewWidth - 1;
-
-                if (bottom > NewTopEdge + NewHeight - 1)
-                    bottom = NewTopEdge + NewHeight - 1;
-
-                dx = left - layer->bounds.MinX;
-                dy = top - layer->bounds.MinY;
-                dw = right - left - layer->bounds.MaxX + layer->bounds.MinX;
-                dh = bottom - top - layer->bounds.MaxY + layer->bounds.MinY;
-
-                MoveSizeLayer(layer, dx, dy, dw, dh);
-            }
-        }
+        MoveRequesterLayers(targetwindow, NewLeftEdge, NewTopEdge, NewWidth, NewHeight, IntuitionBase);
 
 #if 0
         if (w->ZipLeftEdge != ~0) w->ZipLeftEdge = OldLeftEdge;
@@ -594,45 +614,45 @@ void DoSyncAction(void (*func)(struct IntuiActionMsg *, struct IntuitionBase *),
     else
     {
         struct IOStdReq   req;
-        struct MsgPort    *port = CreateMsgPort();
+        struct MsgPort    port = { 0 };
         struct InputEvent ie;
 
-        if (port)
+        /* Set up the reply port by hand, as MH2Int_MakeMenusInactive() and
+         * FreeScreenBuffer() do. It is signalled with SIGB_INTUITION, so no
+         * signal has to be allocated for it. CreateMsgPort() needs a free
+         * signal bit and fails for a task that has none left; the action
+         * was then never performed and the caller was not told:
+         * CloseWindow() returned with the window still open. */
+        port.mp_Node.ln_Type = NT_MSGPORT;
+        port.mp_Flags        = PA_SIGNAL;
+        port.mp_SigBit       = SIGB_INTUITION;
+        port.mp_SigTask      = me;
+        NEWLIST(&port.mp_MsgList);
+
+        msg->handler = func;
+        msg->task    = me;
+        msg->done    = FALSE;
+
+        ObtainSemaphore(&GetPrivIBase(IntuitionBase)->IntuiActionLock);
+        AddTail((struct List *)GetPrivIBase(IntuitionBase)->IntuiActionQueue, (struct Node *)msg);
+        ReleaseSemaphore(&GetPrivIBase(IntuitionBase)->IntuiActionLock);
+
+        req.io_Message.mn_ReplyPort = &port;
+        req.io_Device                   = GetPrivIBase(IntuitionBase)->InputIO->io_Device;
+        req.io_Unit                     = GetPrivIBase(IntuitionBase)->InputIO->io_Unit;
+        req.io_Command                  = IND_WRITEEVENT;
+        req.io_Length                   = sizeof(ie);
+        req.io_Data                     = &ie;
+
+        ie.ie_Class = IECLASS_NULL;
+
+        if (!msg->done)
         {
-            msg->handler = func;
-            msg->task    = me;
-            msg->done    = FALSE;
-
-            // Free MsgPort's signal - we will be using SIGB_INTUITION
-            FreeSignal(port->mp_SigBit);
-        
-            ObtainSemaphore(&GetPrivIBase(IntuitionBase)->IntuiActionLock);
-            AddTail((struct List *)GetPrivIBase(IntuitionBase)->IntuiActionQueue, (struct Node *)msg);
-            ReleaseSemaphore(&GetPrivIBase(IntuitionBase)->IntuiActionLock);
-
-            port->mp_SigTask = me;
-            port->mp_SigBit  = SIGB_INTUITION;
-
-            req.io_Message.mn_ReplyPort = port;
-            req.io_Device                   = GetPrivIBase(IntuitionBase)->InputIO->io_Device;
-            req.io_Unit                     = GetPrivIBase(IntuitionBase)->InputIO->io_Unit;
-            req.io_Command                  = IND_WRITEEVENT;
-            req.io_Length                   = sizeof(ie);
-            req.io_Data                     = &ie;
-
-            ie.ie_Class = IECLASS_NULL;
-        
-            if (!msg->done)
+            DoIO((APTR)&req);
+            while (!msg->done)
             {
-                DoIO((APTR)&req);
-                while (!msg->done)
-                {
-                    Wait(SIGF_INTUITION);
-                }
+                Wait(SIGF_INTUITION);
             }
-            // Set mp_SigBit to -1 so that exec does not free SIGB_INTUITION
-            port->mp_SigBit = -1;
-            DeleteMsgPort(port);
         }
     }
 }

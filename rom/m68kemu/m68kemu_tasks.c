@@ -39,6 +39,7 @@
 #include "m68kemu_offsets.h"
 
 void *shadow_lookup(struct M68KEmuContext *ctx, ULONG m68k_addr);
+void shadow_remove(struct M68KEmuContext *ctx, ULONG m68k_addr);
 
 /* ---------------------------------------------------------------------- */
 /* the tasks of the program                                               */
@@ -313,6 +314,7 @@ void m68k_gil_obtain(struct M68KEmuContext *ctx)
     ctx->forbid = ts->forbid;
     ctx->disable = ts->disable;
     ts->forbid = ts->disable = 0;
+    m68k_nest_counts(ctx);      /* the program's ExecBase shows the nesting of the task that runs */
 }
 
 void m68k_gil_release(struct M68KEmuContext *ctx)
@@ -397,6 +399,8 @@ void m68k_gfx_disown(struct M68KEmuContext *ctx, APTR p)
 #define SS_QUEUECOUNT 44
 #define SR_WAITER     8
 #define SR_SIZE       12
+#define SEM_SHADOW_BOBJ   31   /* SHADOW_BOBJ in m68kemu_boopsi.c: the shadow of a BOOPSI object */
+#define SEM_SHADOW_BCLASS 32   /* SHADOW_BCLASS in m68kemu_boopsi.c: the shadow of a BOOPSI class */
 
 static void list_addtail(struct M68KEmuContext *ctx, ULONG list, ULONG node);
 static ULONG list_remhead(struct M68KEmuContext *ctx, ULONG list);
@@ -470,10 +474,24 @@ static void sem_wait(struct M68KEmuContext *ctx, ULONG ss, BOOL shared)
     M68KEmu_HeapFree(ctx, req, SR_SIZE);
 }
 
-/* a native semaphore the program found: the lock is let go while it waits */
+/* the address of a BOOPSI object or class the program holds: the shadow
+   m68k_to_host_or_shadow uses for it (the first one) is that object's or
+   class's, whose 68k side is the program's memory, never a semaphore */
+static BOOL sem_at_boopsi(struct M68KEmuContext *ctx, ULONG ss)
+{
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == ss)
+            return ctx->shadow_map[i].type == SEM_SHADOW_BOBJ || ctx->shadow_map[i].type == SEM_SHADOW_BCLASS;
+    return FALSE;
+}
+
+/* a native semaphore the program found: the lock is let go while it waits.
+   A BOOPSI object's or class's address is not one: a 68k class whose
+   instance data starts at the object itself (offset 0 on rootclass) keeps
+   its semaphore there, in the program's memory, where InitSemaphore put it. */
 static BOOL sem_native(struct M68KEmuContext *ctx, ULONG ss, struct SignalSemaphore **out)
 {
-    if (m68k_in_mem(ctx, ss, 46) && !shadow_lookup(ctx, ss))
+    if (m68k_in_mem(ctx, ss, 46) && (!shadow_lookup(ctx, ss) || sem_at_boopsi(ctx, ss)))
         return FALSE;
     *out = (struct SignalSemaphore *)m68k_to_host_or_shadow(ctx, ss);
     return TRUE;
@@ -863,6 +881,7 @@ struct M68KChild
 {
     struct M68KEmuContext *ctx;
     ULONG entry, stack, stacksize, exitcode, exitdata;
+    ULONG copy;         /* a seglist copied for this child that it gives back at its end, or 0 */
     struct Task *parent;
 };
 
@@ -872,17 +891,31 @@ static LONG child_entry(void)
     struct M68KChild *ch = (struct M68KChild *)me->pr_Task.tc_UserData;
     struct M68KEmuContext *ctx = ch->ctx;
     ULONG regs[15] = { 0 };
-    LONG rc;
+    LONG rc = 0;
 
     m68k_gil_obtain(ctx);
-    m68k_process_of(ctx, &me->pr_Task);
-    regs[14] = ctx->m68k_sysbase;              /* A6 */
-    rc = (LONG)M68KEmu_RunTask(ctx, ch->entry, ch->stack + ch->stacksize, regs);
-    if (ch->exitcode && !ctx->faulted)
+    /* create_proc() cancelled this child: it has no m68k Process and the
+       program was told that there is no child. Nothing of the program runs
+       here then; the child only gives back what was made for it. */
+    if (ch->entry)
     {
-        regs[0] = rc;
-        regs[1] = ch->exitdata;
-        M68KEmu_RunTask(ctx, ch->exitcode, ch->stack + ch->stacksize, regs);
+        m68k_process_of(ctx, &me->pr_Task);
+        regs[14] = ctx->m68k_sysbase;              /* A6 */
+        rc = (LONG)M68KEmu_RunTask(ctx, ch->entry, ch->stack + ch->stacksize, regs);
+        if (ch->exitcode && !ctx->faulted)
+        {
+            regs[0] = rc;
+            regs[1] = ch->exitdata;
+            M68KEmu_RunTask(ctx, ch->exitcode, ch->stack + ch->stacksize, regs);
+        }
+    }
+    /* A copy this child owns: its entry and its exit code have returned,
+       nothing of it runs any more. Given back while the lock is held,
+       before the stack and the rest. */
+    if (ch->copy)
+    {
+        M68KEmu_FreeHunks(ctx, ch->copy);
+        ch->copy = 0;
     }
     M68KEmu_HeapFree(ctx, ch->stack, ch->stacksize);
     ctx->num_children--;
@@ -922,16 +955,61 @@ static char *proc_name(struct M68KEmuContext *ctx, ULONG data)
     return name;
 }
 
+/* shadow_remove() takes the first entry with a guest address: only when
+   that is the entry meant, by its native pointer and its type */
+static void m68k_forget_entry(struct M68KEmuContext *ctx, ULONG addr, void *native, UWORD type)
+{
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == addr)
+        {
+            if (ctx->shadow_map[i].native_ptr == native && ctx->shadow_map[i].type == type)
+                shadow_remove(ctx, addr);
+            return;
+        }
+}
+
+/* A process just created has nothing in the registry yet. What is there
+   for its native address was left by an ended process that had the same
+   one: its Process and its port. They are forgotten, so that the new
+   process gets a guest Process of its own, with nothing of the other's.
+   The ended one's guest structure stays in the program's memory. */
+static void m68k_process_forget(struct M68KEmuContext *ctx, struct Task *task)
+{
+    const struct M68KStructLayout *tl = shadow_find_layout("Task");
+    const struct M68KStructLayout *pl = shadow_find_layout("MsgPort");
+
+    if (!task || !tl || !pl || task == ctx->emu_task)
+        return;
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].native_ptr == task && ctx->shadow_map[i].type == tl->shadow_type)
+        {
+            ULONG old = ctx->shadow_map[i].m68k_addr;
+
+            if (old != ctx->m68k_proc)
+            {
+                m68k_forget_entry(ctx, old + M68K_PR_MSGPORT, &((struct Process *)task)->pr_MsgPort,
+                                  pl->shadow_type);
+                m68k_forget_entry(ctx, old, task, tl->shadow_type);
+            }
+            return;
+        }
+}
+
 /* A process of the program: from CreateNewProc tags, or CreateProc's name,
-   priority, seglist and stack; NP_Entry or the seglist is 68k code */
+   priority, seglist and stack; NP_Entry or the seglist is 68k code.
+   freeseg: NP_FreeSeglist when the program does not give it, as dos has
+   it: TRUE for CreateNewProc, FALSE for CreateProc */
 static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
-                        ULONG name68k, LONG pri, ULONG seglist, ULONG stacksize)
+                        ULONG name68k, LONG pri, ULONG seglist, ULONG stacksize,
+                        BOOL freeseg)
 {
     ULONG ti, tags = state;
     struct M68KChild *ch;
     struct TagItem t[20];
     struct Process *p;
     char *name = NULL;
+    ULONG copy = 0;     /* the entry of a seglist copied here for this process */
+    BOOL freeseg_given = FALSE;
     int n = 0;
 
     if (!(ch = AllocVec(sizeof(*ch), MEMF_CLEAR)))
@@ -973,11 +1051,20 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
         case NP_HomeDir:
             t[n].ti_Tag = tag; t[n++].ti_Data = (IPTR)m68k_bptr_in(ctx, data);
             break;
+        case NP_FreeSeglist:
+            /* passed on as before, every one; a copy made below follows
+               the first, the one dos goes by (FindTagItem) */
+            if (!freeseg_given)
+            {
+                freeseg = data != 0;
+                freeseg_given = TRUE;
+            }
+            t[n].ti_Tag = tag; t[n++].ti_Data = data;
+            break;
         case NP_CloseInput:
         case NP_CloseOutput:
         case NP_CloseError:
         case NP_Cli:
-        case NP_FreeSeglist:
             t[n].ti_Tag = tag; t[n++].ti_Data = data;
             break;
         }
@@ -1016,7 +1103,11 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
             Forbid();
             p = CreateNewProc(t);
             if (p)
+            {
                 ctx->native_procs[k] = p;
+                /* while nothing else runs: it does not wait for the lock */
+                m68k_process_forget(ctx, &p->pr_Task);
+            }
             Permit();
             FreeVec(name);
             if (!p)
@@ -1029,7 +1120,7 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
         if (seg)
         {
             ULONG ep = ctx->entry_point, ss = ctx->seg_start;
-            ch->entry = M68KEmu_LoadHunks(ctx, seg);
+            ch->entry = copy = M68KEmu_LoadHunks(ctx, seg);
             ctx->entry_point = ep;
             ctx->seg_start = ss;
         }
@@ -1043,6 +1134,9 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
             while (st && (t2 = m68k_next_tag(ctx, &st)))
                 bug("[m68kemu]   %08lx = %08lx\n", (unsigned long)m68k_read32(ctx, t2), (unsigned long)m68k_read32(ctx, t2 + 4));
         }
+        /* a seglist copied for a process that is not started */
+        if (copy)
+            M68KEmu_FreeHunks(ctx, copy);
         FreeVec(ch);
         FreeVec(name);
         return 0;
@@ -1062,23 +1156,50 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
         ctx->num_children--;
         m68k_context_release(ctx);
         M68KEmu_HeapFree(ctx, ch->stack, ch->stacksize);
+        if (copy)
+            M68KEmu_FreeHunks(ctx, copy);
         FreeVec(ch);
         return 0;
     }
-    return m68k_process_of(ctx, &p->pr_Task);
+    /* the child waits for the program's lock before it does anything */
+    m68k_process_forget(ctx, &p->pr_Task);
+    ULONG mproc = m68k_process_of(ctx, &p->pr_Task);
+    /* A copy of a seglist that dos would unload when the process ends
+       (NP_FreeSeglist TRUE) belongs to the child from here, which gives it
+       back after its last use; set while the parent holds the lock, before
+       the child can run. With NP_FreeSeglist FALSE, as CreateProc has it,
+       the program keeps the seglist and whatever it published of it (an
+       interrupt, a timer vector, a semaphore) after the process: the copy
+       stays in the program's memory then, as before. */
+    if (mproc && copy && freeseg)
+        ch->copy = copy;
+    /* No m68k Process for it: the program is told that there is no child.
+       The native process exists already, so it is cancelled while it still
+       waits for the lock: it will run neither its entry nor its exit code,
+       and gives back its stack, its count and its hold itself. */
+    if (!mproc)
+    {
+        ch->entry = ch->exitcode = 0;
+        /* a seglist copied for a process that is cancelled: it is not
+           going to be run, so it is given back now, while the child still
+           waits for the lock */
+        if (copy)
+            M68KEmu_FreeHunks(ctx, copy);
+    }
+    return mproc;
 }
 
 /* dos -498: CreateNewProc(D1=tags) */
 IPTR m68k_dos_CreateNewProc(struct M68KEmuContext *ctx, void *cpu)
 {
-    return create_proc(ctx, cpu, M68KEmu_GetD(cpu, 1), 0, 0, 0, 0);
+    return create_proc(ctx, cpu, M68KEmu_GetD(cpu, 1), 0, 0, 0, 0, TRUE);
 }
 
 /* dos -138: CreateProc(D1=name, D2=pri, D3=seglist, D4=stack) -> the process's port */
 IPTR m68k_dos_CreateProc(struct M68KEmuContext *ctx, void *cpu)
 {
     IPTR proc = create_proc(ctx, cpu, 0, M68KEmu_GetD(cpu, 1), (LONG)M68KEmu_GetD(cpu, 2),
-                            M68KEmu_GetD(cpu, 3), M68KEmu_GetD(cpu, 4));
+                            M68KEmu_GetD(cpu, 3), M68KEmu_GetD(cpu, 4), FALSE);
     return proc ? proc + M68K_PR_MSGPORT : 0;
 }
 

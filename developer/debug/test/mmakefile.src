@@ -29,6 +29,18 @@ USER_CFLAGS += -DADATE="\"$(shell date '+%d.%m.%Y')\""
 #MM  test-zune-quick \
 #MM  test-miscfiles-quick
 
+# Host-side tests run on the build machine with the host compiler and tools
+# instead of on AROS. They are not part of a regular build: run them with
+# "make test-host" (or test-host-quick). They join "test" only when
+# TARGET_HOSTTESTS (config/target.cfg.in) is "yes". It is fixed to "no" for
+# now and meant to be set by a configure option later (e.g.
+# --enable-host-tests, as TARGET_UNITTESTS is set by --enable-unit-tests);
+# test-host-tests-no names no target, so nothing is added.
+#MM- test : test-host-tests-$(TARGET_HOSTTESTS)
+#MM- test-quick : test-host-tests-quick-$(TARGET_HOSTTESTS)
+#MM- test-host-tests-yes : test-host
+#MM- test-host-tests-quick-yes : test-host-quick
+
 #MM- test : test-$(AROS_TARGET_ARCH) \
 #MM  test-$(AROS_TARGET_CPU) \
 #MM  test-$(AROS_TARGET_ARCH)-$(AROS_TARGET_CPU)

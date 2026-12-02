@@ -71,6 +71,9 @@ static inline void hvs6_wr(ULONG offset, ULONG value)
 #define HVS6_ORDER_BGRA     (2UL << 13)     /* B,G,R,A - gallium, as HVS5 */
 #define HVS6_CTL0_FMT_MASK  0x1f
 #define HVS6_CTL0_FMT_8888  7
+#define HVS6_CTL0_ADDR      (7UL << 20)     /* addressing: 0 = linear,    */
+#define HVS6_ADDR_COL128    (1UL << 20)     /* 1 = 128-byte columns (SAND)*/
+#define HVS6_PXF_YUV10      17              /* 10-bit YCbCr, columns only */
 
 /* Plane entry. POS0/POS2 pack opposite to HVS5; extents are minus one. */
 #define HVS6_ENT_CTL0       0
@@ -139,6 +142,9 @@ BOOL vc4_hvs6_takeover(struct VideoCoreGfx_staticdata *xsd, ULONG fb_phys,
                        const struct vcgfx_timing *want);
 APTR vc4_hvs6_alloc_fb(struct VideoCoreGfx_staticdata *xsd, ULONG pitch, ULONG height);
 void vc4_hvs6_latch_wait(struct VideoCoreGfx_staticdata *xsd);
+ULONG vc4_hvs6_latch_token(struct VideoCoreGfx_staticdata *xsd);
+void vc4_hvs6_latch_wait_for(struct VideoCoreGfx_staticdata *xsd, ULONG token);
+BOOL vc4_hvs6_latch_passed(struct VideoCoreGfx_staticdata *xsd, ULONG token);
 void vc4_hvs6_irq_init(struct VideoCoreGfx_staticdata *xsd);
 BOOL vc4_hvs6_init_cursor(struct VideoCoreGfx_staticdata *xsd);
 void vc4_hvs6_cursor(struct VideoCoreGfx_staticdata *xsd);

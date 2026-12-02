@@ -69,7 +69,19 @@ treats values outside the handle range as m68k BPTRs into containment
 thunk result whose upper 32 bits are neither 0 nor all ones: a pointer into
 containment becomes its m68k address, anything else a handle.
 
+That test cannot tell a pointer from a number when native memory lies below
+4 GB, as on raspi-aarch64, so a thunk whose native function returns a pointer
+translates it itself with `m68k_native_out()`: a pointer into containment
+becomes its m68k address, anything else a handle, at any address. The
+generated thunks do so for every pointer the native function returns, except
+a shadow copy, a BPTR and the functions of `returns_arg_pointer()`; the
+hand-written ones for `RemHead`/`RemTail` of a native list, `AllocDosObject`,
+`WaitPkt`, `CxBroker` and `CreateCxObj`.
+
 ### Address Map
+
+The ranges below show the default 64 KB root stack. A larger requested root
+stack lowers `stack_bottom` and the Fast region's end together.
 
 ```plain
 0x000000 - 0x0003FF   Exception vectors (M68KEMU_VECTORS_SIZE)
@@ -87,7 +99,7 @@ containment becomes its m68k address, anything else a handle.
 0x010400 - 0x1FFFFF   Heap, "chip memory" region (M68KEMU_HEAP_BASE .. M68KEMU_CHIP_END)
 0x200000 - 0x1FEFFFF  Heap, "expansion fast memory" region (M68KEMU_CHIP_END .. stack_bottom)
   0xF80000 - 0xFFFFFF   Kickstart ROM area, left out of the Fast region (M68KEMU_ROM_BASE/SIZE)
-0x01FF0000 - 0x01FFFFFF Supervisor stack of the program (M68KEMU_STACK_SIZE 64 KB, grows downward)
+0x01FF0000 - 0x01FFFFFF Supervisor stack of the program (M68KEMU_STACK_SIZE 64 KB minimum, grows downward)
 0x7F000000 + 4n       Native BPTR handles (M68KEMU_HANDLE_BASE)
 0xFFDEAD00            Return address of the program (SENTINEL_ADDR), outside memory
 0xFFDEAE00            Return address of a nested call (NEST_SENTINEL), outside memory
@@ -98,6 +110,15 @@ at `M68KEMU_FAULT_STUB`. The ROM area holds a ROM header (`0x11144ef9`,
 `0x00f80002`, `0x0000ffff`, exec's `lib_Version`/`lib_Revision`), the ROM size at
 `M68KEMU_ROM_END - 20` and a copy of exec's `lib_IdString` at `ROM_BASE + 0x100`,
 so programs that read the Kickstart version find one.
+
+`M68KEmu_CreateContextWithStack()` reserves the requested root stack before
+any HUNK or heap allocation. Sizes below `M68KEMU_STACK_SIZE` use that minimum;
+other sizes round up to four bytes, matching the heap's chunk alignment.
+The size is checked before rounding and before native allocations. The stack
+must leave the ROM and a terminal free chunk of at least
+`M68KEMU_HEAP_MIN_SPLIT` bytes below it. `M68KEmu_CreateContext()` retains the
+old minimum for callers without a request. The root task shadow publishes
+these context bounds through `tc_SPLower` and `tc_SPUpper`.
 
 `M68KEmu_Execute()` also allocates from the heap a 16 KB user stack (USP), an
 8 KB interrupt stack (`irq_stack_top`), and, on first use by `M68KEmu_Call68k()`
@@ -138,7 +159,7 @@ MemHeaders' chunk lists, so a program that walks `MemList` sees the real state;
 | Resource | Limit | Constant / location |
 |----------|-------|---------------------|
 | Containment memory | 32 MB | `M68KEMU_MEM_SIZE` |
-| Program stack | 64 KB | `M68KEMU_STACK_SIZE` |
+| Root program stack | Requested size, 64 KB minimum | `M68KEMU_STACK_SIZE` |
 | Chip RAM region | 0x010400–0x1FFFFF | `M68KEMU_CHIP_END` |
 | Library bases | 64 | `M68KEMU_MAX_LIBS` |
 | LVOs per library | 512 | `M68KEMU_MAX_LVO` |
@@ -152,7 +173,7 @@ MemHeaders' chunk lists, so a program that walks `MemList` sees the real state;
 | IORequests | 64 | `M68KEMU_MAX_IOREQS` |
 | BOOPSI objects / classes / lists | 512 / 64 / 64 | `M68KEMU_MAX_BOBJS`, `M68KEMU_MAX_BCLASSES`, `M68KEMU_MAX_BLISTS` |
 | Class libraries | 32 | `M68KEMU_MAX_CLIBS` |
-| Classes written in 68k code | 32 | `ctx->m68kclasses` |
+| Classes written in 68k code | 1024 (32 blocks of 32, the first in the context) | `M68KEMU_CLASS_BLOCK`, `M68KEMU_CLASS_BLOCKS` |
 | 68k libraries loaded from disk | 16 | `ctx->m68klibs` |
 | Public 68k semaphores | 16 | `ctx->pubsems` |
 | Native processes started from seglists | 8 | `ctx->native_procs` |
@@ -213,8 +234,10 @@ M68KEmu_Execute(ctx):
 `setup_and_execute()` in `m68kemu_run.c` runs this either inline (`stackSize ==
 0`) or in a child process created with `CreateNewProc(NP_Synchronous)`, named
 "m68kemu", inheriting Input/Output, current directory, `PROGDIR:` (RunFile) and
-the caller's CLI status. `stackSize` only selects between the two; the 68k stack
-is always `M68KEMU_STACK_SIZE`.
+the caller's CLI status. `stackSize` retains that launch-mode choice and is
+also forwarded to context creation to reserve the root 68k stack before
+loading code. The native process stack and the separately allocated user,
+interrupt, callback and child stacks are unchanged.
 
 ### Other CPUs
 
@@ -229,6 +252,58 @@ is always `M68KEMU_STACK_SIZE`.
   is no 68k caller, with D0–D7/A0–A6 from `regs[15]` and D0 as the result.
 - `M68KEmu_StopCpu()` implements dos `Exit()`: a nested CPU finishes, the main
   CPU stops the program.
+
+### The Optional Engine
+
+`M68KEMU_CPU` can put an engine under the interpreter: a separate library that
+implements the interface of `m68kemu_engine.h`, which `ENGINE.md` specifies.
+`m68kemu_engine.c` names the library it looks for (`m68kjit.library`) and
+has the selection, the engine's map of the program's memory and the end; the
+slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
+
+- **Selection** (`m68k_engine_select()`, called by `RunHunk` and `RunFile` before
+  the loader, local variable first, then global): unset or empty is the
+  interpreter and nothing else, the caller's `IoErr()` included; `interpreter`
+  says so in a line; `jit` is the engine, or the call returns -1 with
+  `ERROR_INVALID_RESIDENT_LIBRARY` and a line, before any 68k instruction;
+  `auto` is the engine when the library opens and takes the program, the
+  interpreter otherwise, with the reason in the line; anything else, or a value
+  of 31 characters or more, is -1.
+- **Every CPU stays an `AROSMoira`.** It keeps the registers the thunks use and
+  takes every exception, interrupt and library call. With the engine it also has
+  an engine CPU (`ecpu`), made by the task that holds the program lock.
+- **The slice** (`AROSMoira::engSlice()`), tried by the three loops before
+  `execute()`: only when nothing is pending in the core (`flags == 0`), no
+  interrupt level is asserted or raised and not yet taken, SR is supervisor
+  without trace and master bit, the PC is even, at or above 0x1000 and inside
+  memory, and the task holds the program lock. D0-D7, A0-A7, SR and PC go to the
+  engine, it runs with a budget of 1024 instructions, and they come back. The PC
+  comes back through `read16()`, so a return to a sentinel ends the loop as
+  without the engine.
+- **What the engine does not execute is the interpreter's**: an A-line opcode
+  (a library call, through `willExecute` with its frame and RTE), an instruction
+  the engine declines, one that raises an exception, a fetch outside memory. So
+  `Supervisor()`, RTE, exception handlers of the program, MOVEC, the 68040 cache
+  instructions and the interrupts are the code of this chapter, unchanged.
+- **Memory**: the engine reads and writes the containment buffer itself except
+  in the ranges of its map, where it calls `M68KEmu_EngineRead()` and
+  `M68KEmu_EngineWrite()`, which call `read8/read16/write8/write16` of that CPU:
+  the first page (writes), the CIA and custom chip pages (reads and writes) and
+  the bitplanes of a mirrored screen (writes; `m68k_engine_map()` follows the
+  range).
+- **Changed code**: `m68k_engine_invalidate()` after the loaders have written, when
+  a library base or a stub is written, at exec `CacheClearU`, `CacheClearE` and
+  `CacheControl`, and at CINV and CPUSH. Stores into code that already ran,
+  without one of those, are not seen by the engine.
+- **Failure**: an engine `run()` that fails or ends with a fault stops the
+  program (`m68k_program_stop(ctx, TRUE)`) with a line, and the result is 20.
+- **The end**: an engine CPU is destroyed with its `AROSMoira`, the program's
+  own before `m68k_ts_drop()`. `M68KEmu_DestroyContext()` destroys the engine's
+  domain after the last CPU and before the memory is freed, then closes the
+  library.
+- **Lines**: with the variable set, one line (`m68k_log()`) says what runs the
+  program; after a run on the engine one more gives the engine's counters and
+  the number of instructions the interpreter ran.
 
 ### Termination
 
@@ -349,6 +424,10 @@ The emulator's state (memory, shadow registry, maps) is shared, so a CPU runs
 - `Forbid`/`Permit` count `ctx->forbid`; `Disable`/`Enable` count both
   `ctx->forbid` and `ctx->disable`. `Disable()` also suspends the vertical blank.
   Native interrupts are never turned off for the program.
+- `IDNestCnt` and `TDNestCnt` in the program's ExecBase follow these counts
+  (`m68k_nest_counts()`): -1 with no nesting, `Disable()` and `Forbid()` shown
+  apart. The four calls write them, and `m68k_gil_obtain()` writes them for the
+  task that takes the lock.
 
 ### Processes of the Program
 
@@ -362,19 +441,45 @@ program's memory (up to 12 tags are passed on):
   run as 68k code afterwards unless the program faulted.
 - `NP_Seglist`: a seglist the program got from `LoadSeg()`. If
   `GetSegListInfo(GSLI_68KHUNK)` says it is a hunk file, `M68KEmu_LoadHunks()`
-  copies it into this program's memory and it runs as above. Otherwise it is a
-  native program (Directory Opus starting the WBStartup programs): it is started
+  copies it into this program's memory and it runs as above. The copy is given
+  back at once when the child cannot be started, and inside the call when the
+  child is cancelled (below). Otherwise the child owns it when the first active
+  `NP_FreeSeglist` is TRUE, the one dos goes by (`FindTagItem`), and
+  `CreateNewProc` defaults to TRUE: `child_entry` gives it back after the entry
+  and the exit code, still holding the program lock, before its stack. With
+  `NP_FreeSeglist` FALSE, and always for `CreateProc`, the copy stays in the
+  program's memory until the context ends, since the program may have
+  published addresses inside it (an interrupt server, a timer vector, a
+  semaphore). The native seglist itself is not unloaded on this path.
+  Otherwise it is a native program (Directory Opus starting the WBStartup programs): it is started
   natively with `NP_Seglist`, a stack of at least 65536, `NP_ExitCode =
   m68k_native_proc_exit`, and recorded in `ctx->native_procs[8]`.
 - `NP_Name` is copied; `NP_Input/Output/Error/CurrentDir/HomeDir` are translated
   with `m68k_bptr_in()`; `NP_Priority`, `NP_Close*`, `NP_Cli` and
-  `NP_FreeSeglist` pass through.
+  `NP_FreeSeglist` pass through (every `NP_FreeSeglist`, in its order; only the
+  first active one decides who owns a copied 68k seglist).
 
 The parent counts the child in `ctx->num_children` before it runs and takes a
 hold on the context (below). `Cli()` returns the `pr_CLI` of the caller's m68k
 Process; `FindTask()` returns one m68k Process stand-in per native task, re-synced
 on every call, with `pr_MsgPort` registered as a shadow of the native port and a
 68k CLI structure when the task has one.
+
+A process just created gets an m68k Process of its own: the registry entries
+that an ended process left for the same native address, its Process and its
+port, are forgotten first (`m68k_process_forget`); the ended one's structure
+stays in the program's memory. `GetArgStr` and `SetArgStr` act on the m68k
+Process of the task that calls them. A child's argument field starts NULL:
+`NP_Arguments` is not passed on.
+
+When no m68k Process can be made for a new 68k child (no room in the program's
+memory or in the registry), `CreateNewProc` returns 0 although its native
+process exists already. `create_proc` then cancels the child while it still
+waits for the lock: its entry and its exit code are cleared, and `child_entry`
+runs nothing of the program for it, makes no m68k Process for it, and gives
+back its stack, its count in `ctx->num_children` and its hold on the context.
+A 68k seglist copied for it is given back inside the call, before
+`CreateNewProc` returns.
 
 ### Context Lifetime
 
@@ -503,13 +608,13 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 
 | Table | Library | Entries | File |
 |-------|---------|---------|------|
-| `m68kemu_thunks_exec` | exec.library | 71 | `m68kemu_thunks.c` |
-| `m68kemu_thunks_dos` | dos.library | 66 | `m68kemu_thunks.c` |
-| `m68kemu_thunks_intuition_manual` | intuition.library | 48 | `m68kemu_thunks.c` |
-| `m68kemu_thunks_graphics_manual` | graphics.library | 42 | `m68kemu_thunks.c` |
+| `m68kemu_thunks_exec` | exec.library | 74 | `m68kemu_thunks.c` |
+| `m68kemu_thunks_dos` | dos.library | 70 | `m68kemu_thunks.c` |
+| `m68kemu_thunks_intuition_manual` | intuition.library | 49 | `m68kemu_thunks.c` |
+| `m68kemu_thunks_graphics_manual` | graphics.library | 44 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_gadtools_manual` | gadtools.library | 15 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_utility_manual` | utility.library | 20 | `m68kemu_thunks.c`, `m68kemu_tags.c` |
-| `m68kemu_thunks_locale_manual` | locale.library | 3 | `m68kemu_thunks.c` |
+| `m68kemu_thunks_locale_manual` | locale.library | 4 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_diskfont_manual` | diskfont.library | 1 | `m68kemu_thunks.c` |
 | `m68kemu_icon_manual` | icon.library | 15 | `m68kemu_icon.c` |
 | `m68kemu_cx_manual` | commodities.library | 2 | `m68kemu_math.c` |
@@ -521,7 +626,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 | `boopsi_tab` | "boopsi" pseudo-library | 1 | `m68kemu_boopsi.c` |
 | `clib_plain`, `clib_layout`, `clib_nodes`, `clib_listbrowser` | class libraries | 1, 3, 5, 6 | `m68kemu_boopsi.c` |
 
-The library tables together hold 395 entries.
+The library tables together hold 405 entries.
 
 ### Handling Families
 
@@ -531,17 +636,41 @@ The library tables together hold 395 entries.
   containment heap; `Allocate`/`Deallocate` on a program `MemHeader`;
   `AllocEntry`/`FreeEntry`; pools as described above; `TypeOfMem` answers from
   the region's `MemHeader` attributes (0 for the ROM area and outside memory);
-  `CopyMem`; `CacheClearU` no-op; `CacheControl` keeps the bits in `ctx->cacr`
-- Lists: `Insert`..`Enqueue`, `FindName` in the program's memory (`FindName` on
+  `CopyMem` and `CopyMemQuick` within the program's memory: both spans must
+  lie wholly in it, or the copy is refused with a line in the log (a shadow is
+  copied as the program's own copy, a handle is refused); under `low_guard` the
+  destination follows the rule of the program's own writes
+  (`m68k_guest_write_guarded()`, the two ranges the CPU's `write8`/`write16`
+  drop): a span that touches the reset vectors (0-7) or the emulator's stubs
+  and cells (0x100-0x1BF) is refused whole, any other is copied to, so a vector
+  the program may write with `MOVE.L` it may also copy to;
+  `CacheClearU` no-op;
+  `CacheControl` keeps the bits in `ctx->cacr`
+- Lists: `Insert`..`Enqueue`, `NewMinList`, `FindName` in the program's memory (`FindName` on
   the ExecBase `LibList` opens the named library and returns its base; on
-  `DeviceList`/`ResourceList` it returns 0, since those have no m68k base)
+  `DeviceList`/`ResourceList` it returns 0, since those have no m68k base; on
+  `PortList` it is the `FindPort` thunk and on `SemaphoreList` the
+  `FindSemaphore` thunk: the program's own first, then exec's, which take
+  exec's locks; `IntrList`, `TaskReady` and `TaskWait` are empty lists)
 - Tasks: `FindTask`, `Forbid`/`Permit`/`Disable`/`Enable`, `Wait`, `SetSignal`,
-  `StackSwap`, `SuperState`/`UserState`, `Supervisor`
-- Messages: `PutMsg`, `GetMsg`, `ReplyMsg`, `WaitPort`; `AddPort`/`RemPort` no-ops
+  `StackSwap`, `SuperState`/`UserState`, `Supervisor`; `AddTask` returns NULL
+  with a line in the log (a task of the program would need a CPU of its own);
+  `RemTask` of the calling task or NULL ends that task as `Exit()` does
+- Messages: `PutMsg`, `GetMsg`, `ReplyMsg`, `WaitPort`; `AddPort` makes the
+  message list of a port in the program's memory empty and names the port in
+  `ctx->pubports[16]`, where `FindPort` looks before the system's ports;
+  a shadow of the `MsgPort` layout, as `CreateMsgPort()` gives, is named
+  there too, by the name the program put in its copy, and its native message
+  list is left alone (native `FindPort()` callers do not see it: that would
+  need a native copy of the name); a port registered by hand (type 4: a
+  window's `UserPort`, the twin of a reply port) is left alone; `RemPort`
+  takes it out
 - Semaphores: 11 functions (see above)
 - Libraries: `OpenLibrary`, `OldOpenLibrary`, `CloseLibrary` (no-op),
   `OpenResource` (only a base that already has thunks; a native resource base
-  cannot be called from 68k code)
+  cannot be called from 68k code); `MakeFunctions` and `MakeLibrary` build the
+  jump table and the base in the program's memory, as exec does, and the
+  library's init runs as 68k code
 - Interrupts: `AddIntServer`/`RemIntServer`, vertical blank only
 - Devices: `OpenDevice`, `CloseDevice`, `DoIO`, `SendIO`, `CheckIO`, `WaitIO`,
   `AbortIO` (see [Device I/O Path](#device-io-path))
@@ -575,7 +704,11 @@ The library tables together hold 395 entries.
 - `ReadArgs`/`FreeArgs`: the result array is built natively and copied into a
   containment block (`rdargs_blocks[M68KEMU_MAX_RDARGS]`); strings and arrays are
   copied by template kind
-- Packets: `DoPkt`, `SendPkt`, `WaitPkt`, `ReplyPkt`, `GetDeviceProc`/`FreeDeviceProc`
+- Packets: `DoPkt`, `SendPkt`, `WaitPkt`, `ReplyPkt`, `GetDeviceProc`/`FreeDeviceProc`.
+  `SendPkt`, `ReplyPkt` and `FreeDosObject` (for types other than
+  `DOS_FIB` and `DOS_EXALLCONTROL`) hand native DOS only native objects (a
+  handle or a 68k copy); an object, packet or port in the program's memory
+  has the 68k layout, so the call is refused with a line in the log
 
 **intuition.library** (`m68kemu_thunks.c`, `m68kemu_boopsi.c`)
 
@@ -646,7 +779,9 @@ a gadget.
   screen's `sc_BitMap`, or planes in the program's memory, for which a native
   planar BitMap is built; `BltBitMap`, `BltBitMapRastPort`,
   `BltMaskBitMapRastPort`, `ClipBlit`, `BltTemplate`, `AllocBitMap`, `InitBitMap`,
-  `InitRastPort`, `GetBitMapAttr`
+  `InitRastPort`, `GetBitMapAttr`. `FreeBitMap` frees only the guest BitMap
+  that `AllocBitMap` returned, with its registry entry and its guest
+  structure; any other argument is not passed to the native call
 - Text and fonts: `Text`, `TextLength`, `TextExtent`, `TextFit`, `SetFont`,
   `OpenFont`, `AskFont` (and diskfont `OpenDiskFont`); `TextAttr` is read from
   the program's memory, `TextExtent` written back
@@ -672,9 +807,14 @@ memory; `CallHookPkt` calls a 68k hook; `SDivMod32`, `UDivMod32`, `SMult64`,
 `UMult64` return their second result in D1; `Amiga2Date`, `Date2Amiga`,
 `CheckDate` translate `ClockData`.
 
-**locale.library**: `FormatDate` uses the character-hook mechanism (the native
-call collects the characters; a 68k stub run through `tail_pc` calls the
-program's hook once per character, NUL included); `GetCatalogStr`/`GetLocaleStr`
+**locale.library**: `FormatDate` and `FormatString` use the character-hook
+mechanism (the native call collects the characters; a 68k stub run through
+`tail_pc` calls the program's hook once per character, NUL included);
+`FormatString` reads its template with locale's own grammar (positions
+`%n$`, lengths `l`, `ll` and `i`), lays the arguments out by position in the
+program's stream and in a native one, returns the program's stream behind the
+highest position, and does not format a template with `%b`, `%L` or mixed or
+missing positions; `GetCatalogStr`/`GetLocaleStr`
 copy the native string into containment (`ctx->strcache[64]`).
 
 **icon.library** (`m68kemu_icon.c`): a native `DiskObject` is given to the
@@ -742,7 +882,7 @@ private ones) are left out.
 | `shadow_destroy(ctx, layout, m68k_addr)` | Remove from the registry, free the m68k block. |
 | `shadow_find_layout(name)` | Linear scan of `shadow_gen_layouts[]`. |
 | `shadow_create_by_name(ctx, name, native)` | `shadow_find_layout` + `shadow_create`. |
-| `shadow_init_execbase(ctx, m68k_base, native)` | ExecBase init: syncs the layout, sets `AttnFlags`, `VBlankFrequency`/`PowerSupplyFrequency` = 50, `ThisTask` → a 228-byte Process stand-in with a 64-byte CLI (`cli_DefaultStack` 4096, `cli_CommandName`), `pr_CIS`/`pr_COS`, `ex_EClockFrequency`, `lib_IdString` → ROM copy, the `MemList` with the two region MemHeaders, empty `LibList`/`DeviceList`/`ResourceList` (then publishes the bases made so far), and registers 5 embedded native lists (`IntrList`, `PortList`, `TaskReady`, `TaskWait`, `SemaphoreList`) as type 17. |
+| `shadow_init_execbase(ctx, m68k_base, native)` | ExecBase init: syncs the layout, sets `AttnFlags`, `VBlankFrequency`/`PowerSupplyFrequency` = 50, `ThisTask` → a 228-byte Process stand-in with a 64-byte CLI (`cli_DefaultStack` 4096, `cli_CommandName`), `pr_CIS`/`pr_COS`, `ex_EClockFrequency`, `lib_IdString` → ROM copy, the `MemList` with the two region MemHeaders, empty `LibList`/`DeviceList`/`ResourceList` (then publishes the bases made so far), and, through `m68k_execbase_private()`, five empty lists in the program's memory (`IntrList`, `PortList`, `TaskReady`, `TaskWait`, `SemaphoreList`) and the scheduler fields with values the emulator owns (`IdleCount`, `DispCount` 0, `Quantum`, `Elapsed` 4, `SysFlags`, `AttnResched` 0, `IDNestCnt`, `TDNestCnt`). Exec keeps these per CPU, for its scheduler alone or behind its own locks, so nothing of them comes from the native ExecBase. |
 | `shadow_register(ctx, m68k_addr, native, type)` | Append to `shadow_map[]`; when full, logs once which two types fill it and returns 0. |
 | `shadow_lookup(ctx, m68k_addr)` | Linear scan by m68k address, returns the native pointer or NULL. |
 | `shadow_remove(ctx, m68k_addr)` | Linear scan + swap-with-last removal. |
@@ -781,30 +921,50 @@ enum { SF_END=0, SF_BYTE, SF_WORD, SF_LONG, SF_PTR };
 A flat array in `M68KEmuContext`:
 
 ```c
-struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[M68KEMU_MAX_SHADOWS];  /* 1024 */
+struct {
+    ULONG m68k_addr; void *native_ptr; UWORD type;
+    UBYTE streams_valid;        /* a Process entry: its streams were written once */
+    BPTR  stream_native[3];     /* the native pr_CIS, pr_COS, pr_CES last written ... */
+    ULONG stream_handle[3];     /* ... and the handles they had */
+} shadow_map[M68KEMU_MAX_SHADOWS];  /* 1024 */
 UWORD num_shadows;
 ```
 
-- **Register**: O(1) append; a full table is reported once through `m68k_log()`
-  ("more than 1024 live library objects (messages not replied?)") and further
-  registrations fail
+- **Register**: O(1) append of a cleared entry; a full table is reported once
+  through `m68k_log()` ("more than 1024 live library objects (messages not
+  replied?)") and further registrations fail. A guest Process is only
+  published when it was registered; otherwise its guest block is released
+  and there is none. One that `m68k_process_of` makes for another native
+  Process is registered together with its port, or not at all. The
+  program's first Process is registered by `shadow_init_execbase`, and its
+  port on a later lookup
 - **Lookup**: O(n) scan by m68k address (`m68k_to_host_or_shadow` does the same
   scan inline)
-- **Remove**: O(n) scan + swap-with-last
+- **Remove**: O(n) scan + swap-with-last; the whole entry moves, with its
+  stream state
+- **Process streams**: `m68k_process_streams()` writes `pr_CIS`, `pr_COS` and
+  `pr_CES` of a guest Process when it is first seen, and again only when the
+  native stream or its handle is no longer the one last written, so a value
+  the program stores in a field stays; `SelectInput` and `SelectOutput` write
+  their field at once. `Input()`, `Output()` and the native DOS calls keep
+  using the native Process: a value stored directly in a field is kept and
+  read back, it does not redirect native input or output
 - **Dedup**: `shadow_create` and `sync_fields` look for an existing entry with the
   same native pointer and type
 
 Hand-assigned type tags: 1 Window, 3 RastPort, 4 MsgPort, 5 Screen, 6 ViewPort,
 9 DrawInfo pen table, 12 DosList copy, 13 font glyph block, 14 program-owned
-RastPort twin, 17 ExecBase list, 30 Layer, 31 BOOPSI object, 32 BOOPSI class,
-33 BOOPSI label node, 34 DiskObject, 35 ExAllControl, 36 DevProc, 40 AreaInfo,
+RastPort twin, 17 ExecBase list, 18 ExAllControl, 30 Layer, 31 BOOPSI object,
+32 BOOPSI class, 33 BOOPSI label node, 34 DiskObject, 36 DevProc, 40 AreaInfo,
 41 TmpRas, 42 TextAttr. The generated layouts are numbered 20–316 in table order
 (`gen_shadow_layouts.py` reserves 0–19), so the hand-assigned tags from 30 up
 share their numbers with generated layouts (30 is also `AppWindowDropZoneMsg`,
-31 `AreaInfo`, 32 `AssignList`, 33 `BadBlockBlock`, 34 `BadBlockEntry`, 40
-`BootNode`, 41 `Border`, 42 `CDInfo`). Lookups by address are unaffected; the
-dedup by `(native_ptr, type)` would only be confused if the same native object
-were registered under both.
+31 `AreaInfo`, 32 `AssignList`, 33 `BadBlockBlock`, 34 `BadBlockEntry`, 36
+`BitMapHeader`, 40 `BootNode`, 41 `Border`, 42 `CDInfo`). Lookups by address
+are unaffected; the dedup by `(native_ptr, type)` would only be confused if the
+same native object were registered under both. No hand-assigned tag may share
+the number of a layout whose entries a thunk tells by their type: `BitMap` (35,
+`FreeBitMap`), `Task` (258) and `MsgPort` (193, the Process and its port).
 
 ### Recursive Sub-Shadows
 
@@ -820,27 +980,32 @@ RastPort, ColorMap, BitMap), `m68k_drawinfo_extras()` (pens, font),
 ## Shadow Struct Layouts
 
 `m68kemu_shadow_layouts.h` is generated and holds 297 layouts
-(`SHADOW_GEN_LAYOUT_COUNT`) with 3,171 field mappings: 1,296 `SF_PTR`, 574
-`SF_LONG`, 754 `SF_WORD`, 547 `SF_BYTE`. The native offsets are those of the
-x86_64 build (see `mmakefile.src`). Format of the header comments: Name
-(m68k size → AROS size, field count).
+(`SHADOW_GEN_LAYOUT_COUNT`) with 3,169 field mappings; on a 64-bit target 1,295
+are `SF_PTR`, 573 `SF_LONG`, 754 `SF_WORD` and 547 `SF_BYTE`. Only the m68k
+offsets are numbers. Each row is `SHADOW_FIELD(m68k offset, m68k size, Struct,
+member)`, and the compiler of the target fills in the native side: the offset by
+`offsetof()`, and for a 4-byte field whether the native member has 8 bytes and
+so is a pointer. A structure that embeds a `spinlock_t` (Library, Task,
+MemHeader, MsgPort, SemaphoreRequest, SoftIntList, and whatever contains one of
+them) thereby has the layout of the build. Format of the header comments: Name
+(m68k size, field count).
 
 ### Most Thoroughly Mapped
 
-| Struct | m68k | AROS | Fields | Domain |
-|--------|------|------|--------|--------|
-| GfxBase | 552B | 1040B | 102 | graphics |
-| ExecBase | 632B | 1320B | 65 | exec |
-| Screen | 346B | 1408B | 62 | intuition |
-| Process | 228B | 768B | 56 | exec |
-| Preferences | 232B | 232B | 46 | intuition |
-| Locale | 168B | 312B | 42 | locale |
-| ConUnit | 296B | 640B | 42 | devices |
-| MonitorSpec | 160B | 896B | 41 | graphics |
-| PrtInfo | 128B | 208B | 34 | devices |
-| PrinterData | 6842B | 7808B | 31 | devices |
-| ColorTextFont | 96B | 184B | 29 | graphics |
-| Task | 92B | 176B | 28 | exec |
+| Struct | m68k | Fields | Domain |
+|--------|------|--------|--------|
+| GfxBase | 552B | 102 | graphics |
+| ExecBase | 632B | 65 | exec |
+| Screen | 346B | 62 | intuition |
+| Process | 228B | 55 | exec |
+| Preferences | 232B | 48 | intuition |
+| Locale | 168B | 42 | locale |
+| ConUnit | 296B | 42 | devices |
+| MonitorSpec | 160B | 41 | graphics |
+| PrtInfo | 128B | 37 | devices |
+| PrinterData | 6842B | 31 | devices |
+| ColorTextFont | 96B | 29 | graphics |
+| Task | 92B | 27 | exec |
 
 ### Complete List
 
@@ -849,9 +1014,15 @@ The full list is the `shadow_gen_layouts[]` table at the end of
 
 ### Missing Structs
 
-`m68k_offsets.txt` describes 298 structs (3,273 field lines); 1 of them lacks a
-layout: **RegionRectangle**, whose only field is `bounds` (an embedded
-`struct Rectangle`) with no scalar leaf fields to map.
+`m68k_offsets.txt` describes 298 structs in 3,314 field lines. 3,169 of them name
+a native member and are mapped; the other 145 are not, among them the six of
+**RegionRectangle**, the one struct without a layout.
+
+`tc_UserData` of Task and Process is left without a member on purpose. The field
+belongs to the task: the m68k one is the program's, and the native one of a
+process that runs 68k code is m68kemu's own pointer. With no row, no sync of a
+Task writes it. `shadow_init_execbase()` clears it in the root Process
+(`M68K_TC_USERDATA`), whose block the heap does not clear.
 
 ## 68k Libraries and Relocations
 
@@ -922,8 +1093,8 @@ Up to 16 such libraries are remembered per program (`ctx->m68klibs`).
 ## Device I/O Path
 
 Device I/O lives in `m68kemu_devices.c`. The program's `IORequest` stays in its
-memory in 68k layout (its own allocation, or the 32-byte shadow a generated
-`CreateIORequest` returns); a native twin is kept in `ctx->ioreqs[64]`
+memory in 68k layout (its own allocation, or the one `CreateIORequest` makes
+there, of the size asked for); a native twin is kept in `ctx->ioreqs[64]`
 (`struct M68KIoMap { m68k, native, kind, pending, ownport }`). Fields are copied
 in before each call (`io_in()`: `io_Command`, `io_Flags`, and per kind
 `tr_time`, the `IOAudio` fields, or `io_Length/io_Data/io_Offset`) and out after
@@ -938,7 +1109,7 @@ programs yet".
 
 ```plain
 m68k: CreateMsgPort()                     generated thunk → MsgPort shadow
-m68k: CreateIORequest(port, size)         generated thunk → IORequest shadow (in containment)
+m68k: CreateIORequest(port, size)         size bytes in containment, mn_ReplyPort and mn_Length set
 m68k: OpenDevice(name, unit, io, flags)   reply port → native port (shadow or twin);
                                           native request of the right size (timerequest,
                                           IOAudio or IOStdReq); native OpenDevice;
@@ -1061,13 +1232,26 @@ writes are ignored. No CIA interrupt is ever raised.
 `graphics`, `utility`, `workbench`, `devices`, `libraries`, `resources`,
 `datatypes`; some headers, structs and fields are skipped because their layouts
 differ or cannot be probed) and writes a C file that emits `OFF|Struct|field|
-offset|size|` and `SIZ|Struct|size|` lines through `offsetof()`/`sizeof()`,
-recursing into embedded structs so every scalar leaf field is listed. Compiled
-once with the m68k compiler (`m68k_offsets.txt`, checked in) and once with the
-target compiler, the two outputs feed `gen_shadow_layouts.py`, which emits
-`m68kemu_shadow_layouts.h`. It treats a field as a pointer only when the native
-field is 8 bytes wide, so the checked-in header is valid for 64-bit targets only
-(`mmakefile.src` builds the library for x86_64, aarch64 and riscv64).
+offset|size|member|` and `SIZ|Struct|size|header|` lines through
+`offsetof()`/`sizeof()`, recursing into embedded structs so every scalar leaf
+field is listed. `member` is the path the field was probed by
+(`lib_Node.ln_Name`), `header` the file that declares the struct. Compiled with
+the m68k compiler this gives `m68k_offsets.txt`, which is checked in.
+
+`gen_shadow_layouts.py` writes `m68kemu_shadow_layouts.h` from that file alone.
+A field of 1, 2 or 4 bytes that names a member becomes a `SHADOW_FIELD()` row;
+a field without a member has no native counterpart and gets none. The header
+includes the files the `SIZ` lines name, and the compiler of the target resolves
+each member, so nothing in it has to be generated again for another target or
+after a change to a public struct. A 4-byte field is a pointer only where the
+native member is 8 bytes wide, so on a 32-bit target no field would be one;
+`mmakefile.src` builds the library for x86_64, aarch64 and riscv64.
+
+The checked-in file is not one run of the extractor. 41 of its lines were rows
+of the header before they were lines of the file, and 143 lines name no member
+because the header never carried them; the two `tc_UserData` lines name none on
+purpose (see Missing Structs). New lines are merged into it; a plain
+replacement would change which fields a program sees.
 
 ## Diagnostics
 
@@ -1079,6 +1263,8 @@ field is 8 bytes wide, so the checked-in header is valid for 64-bit targets only
   prints them when the program ends, after 10 seconds in one call, or at 60
   seconds.
 - `M68KEMU_CLASSICBORDERS 0` turns off the window growth for the decoration.
+- `M68KEMU_CPU jit` or `auto` runs the program on the optional engine, with one
+  line saying so and one with its counters (The Optional Engine, above).
 - `m68k_log()` sends messages about a program (unsupported function, library
   missing, unhandled exception, shadow table full) to `log.resource`, so
   LogDump and the log viewers show them; with tracing on they also go to the
@@ -1105,6 +1291,11 @@ production sources directly.
 | t_exec_loop | test_moira_exec.cpp | loop summing 1..10 → 55 |
 | t_exec_memory_access | test_moira_exec.cpp | `MOVE.L` store/load round trip |
 | (integration) | test_hello_thunks.cpp | A-line trap → `OpenLibrary` and `PutStr` thunks → return |
+| t_decline_*, t_moveq_*, t_no_cpu_*, t_run_fails | test_engine.cpp | the engine slice with two small test engines: a program ends as without an engine, values and flags of an engine come back, no engine CPU with `auto` and with `jit`, a `run()` that fails |
+| library loading bounds | regressions/run_library_loading_bounds.py, test_library_loading_bounds.cpp | the 68k disk library loader and its image helpers extracted from the sources, on well-formed libraries and malformed images (sizes, init tables, function tables, a Resident outside its hunk); a refused attempt gives back every block it took and no other; 27 cases |
+| hunk file loader | regressions/run_hunk_file_loader.py, test_hunk_file_loader.cpp | `M68KEmu_LoadHunksFromMemory()` and `rd32()` extracted from the sources, on well-formed and malformed hunk files; 33 cases |
+| seglist copy | regressions/run_seglist_copy.py, test_seglist_copy.cpp | `M68KEmu_LoadHunks()`, `M68KEmu_ImageHunk()` and `M68KEmu_FreeHunks()` extracted from the sources, on seglists in order and not, with the relocation list of `dos/doshunks.h`; 22 cases |
+| child projection | regressions/run_child_projection.py, test_child_projection.c | `create_proc`, `child_entry`, the `CreateNewProc` and `CreateProc` entries, the tag walker, the Process registry and the seglist copy extracted from the sources with a recording fixture: 151 checks in seven groups, among them a cancelled child, an owned copy and duplicate `NP_FreeSeglist` tags |
 | memory bounds | regressions/run_memory_bounds.py, test_memory_bounds.cpp | compiles `m68k_read16/32`, `m68k_write16/32` and `AROSMoira::read16/write16/read16OnReset/read16Dasm` extracted verbatim from the sources against a fixture; arenas of 0, 1, 2, 3, 4 and 17 bytes, the last complete word/longword, partial accesses, wrapping addresses near `UINT32_MAX`; rejected writes leave memory unchanged; custom-register dispatch, both sentinels and the low-vector guard; `--sanitize` adds ASan/UBSan |
 
 `make test` runs all of them; `make test-memory-bounds` and
@@ -1126,7 +1317,8 @@ production sources directly.
 - No tests for the custom chip registers, the CIA model or beam advancement
 - No tests for `Supervisor()`, the MOVEC skip or the 68040 instruction emulation
 - No tests for the generated thunk fallback or for unimplemented LVOs
-- No tests for the hunk loaders, the seglist relocation path or the 68k library loader
+- The hunk loaders, the seglist copy and the 68k library loader are tested on the
+  host only, through the extracted functions above, not on AROS
 - No tests for the heap regions, `AllocAbs`, pools or heap exhaustion
 - No tests for tasks, the program lock, 68k semaphores or ports
 - No tests for the shadow engine, the taglist translation or device I/O
@@ -1157,17 +1349,20 @@ Further limitations visible in the code:
 
 - `RawDoFmt` writes the formatted text (at most 1024 bytes) into the `PutChData`
   buffer and does not call the `PutChProc`.
-- `AVL_AddNode`, `AVL_RemNodeByAddress`, `AVL_FindNode` return 0; `AddPort`,
-  `RemPort` and `CloseLibrary` do nothing; `OpenResource` finds only bases that
-  already have thunks.
+- `AVL_AddNode`, `AVL_RemNodeByAddress`, `AVL_FindNode` return 0;
+  `CloseLibrary` does nothing; `OpenResource` finds only bases that already
+  have thunks; `AddTask` is refused.
 - Only the `INTB_VERTB` interrupt server runs; `AddIntServer` ignores other
   interrupts, and no CIA or custom chip interrupt is raised.
 - `workbench.library` App* registrations succeed with a token, but no
   AppMessage is ever delivered.
 - `FindSemaphore` on a system semaphore returns a handle whose fields the
   program cannot read.
-- The 68k stack is always 64 KB; `RunHunk`'s `stackSize` only decides whether the
-  program runs in a child process.
+- A 68k seglist that `CreateNewProc` copied for a child started with
+  `NP_FreeSeglist` FALSE, or by `CreateProc`, stays in the program's memory
+  until the context ends; the native seglist is not unloaded on that path.
+- The root stack must fit above the ROM area while leaving the terminal heap
+  chunk. User, interrupt, callback and child stack policies are separate.
 - A program screen opens in the Workbench screen's mode, size and depth; its
   `sc_BitMap` has at most 8 planes.
 - `m68k_to_native_struct()` sizes the native copy as 3 × the m68k size rather
@@ -1176,7 +1371,7 @@ Further limitations visible in the code:
   (see [Registry](#registry)).
 - The shadow registry holds 1024 entries; a program that never replies its
   messages fills it, and further native objects are refused with a log message.
-- The checked-in shadow layouts carry x86_64 native offsets; 32-bit targets
-  need regenerated layouts and a generator that recognises 4-byte pointers.
+- The shadow layouts tell a pointer by a native member of 8 bytes; 32-bit
+  targets need a generator that recognises 4-byte pointers.
 - No FPU: the CPU is an LC040, and a program without its own FPU emulator
   faults on F-line instructions.

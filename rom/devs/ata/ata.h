@@ -128,6 +128,7 @@ struct ataBase
     OOP_AttrBase                busAttrBase;
     OOP_AttrBase                atabusAttrBase;
     OOP_AttrBase                sunitAttrBase;
+    OOP_AttrBase                hiddAttrBase;
 #endif
 #if defined(__OOP_NOMETHODBASES__)
     OOP_MethodID                hwMethodBase;
@@ -145,6 +146,8 @@ struct ataBase
 #undef HiddATABusAB
 #undef HiddATAUnitAB
 #undef HiddStorageUnitAB
+#undef HiddAttrBase
+#define HiddAttrBase                    (ATABase->hiddAttrBase)
 #define HWAttrBase                      (ATABase->hwAttrBase)
 #define HiddBusAB                       (ATABase->busAttrBase)
 #define HiddATABusAB                    (ATABase->atabusAttrBase)
@@ -233,6 +236,9 @@ struct ata_Bus
 
 /*
    DriveIdent structure as returned by ATA_IDENTIFY_[DEVICE|ATAPI]
+
+   Every field starts on a word boundary and the block is always allocated
+   word aligned, which the alignment attribute tells the compiler.
    */
 struct DriveIdent {
    UWORD       id_General;             // 0
@@ -308,7 +314,11 @@ struct DriveIdent {
    UWORD       pad15[47];              // 170 - 216
    UWORD       id_NominalMediaRotationRate; // 217
    UWORD       pad16[38];              // 218 - 255
-} __attribute__((packed));
+} __attribute__((packed, aligned(2)));
+
+/* The block is addressed by word number in places; it must stay 256 words */
+_Static_assert(sizeof(struct DriveIdent) == 256 * sizeof(UWORD),
+               "struct DriveIdent must match the 512 byte IDENTIFY block");
 
 typedef struct
 {
@@ -444,6 +454,7 @@ BOOL ata_RegisterVolume(ULONG StartCyl, ULONG EndCyl, struct ata_Unit *unit);
 void BusTaskCode(struct ataBase *ATABase, struct ata_Bus *bus);
 void DaemonCode(struct ataBase *LIBBASE, struct ata_Controller *ataNode);
 
+BYTE ata_FlushCache(struct ata_Unit *unit);
 BYTE SCSIEmu(struct ata_Unit*, struct SCSICmd*);
 
 void ata_SMARTCmd(struct IOStdReq *io);

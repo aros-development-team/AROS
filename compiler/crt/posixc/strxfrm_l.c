@@ -1,10 +1,14 @@
 /*
-    Copyright (C) 2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
 
     POSIX.1-2008 function strxfrm_l.
 */
 
 #include <string.h>
+
+#include <locale.h>
+
+#include "__locale.h"
 
 /****************************************************************************
     NAME
@@ -47,5 +51,9 @@
 *****************************************************************************/
 size_t strxfrm_l(char *dest, const char *src, size_t n, locale_t loc)
 {
-	return strxfrm(dest, src, n);
+    static int warned;
+
+    __lc_collate_notice((loc == LC_GLOBAL_LOCALE || !loc) ? __stdc_globallocale() : loc,
+                        &warned, "strxfrm_l");
+    return strxfrm(dest, src, n);
 }

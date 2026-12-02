@@ -1,5 +1,5 @@
 /*
-   Copyright (C) 1995-2020, The AROS Development Team. All rights reserved.
+   Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
 
 /*********************************************************************************************/
@@ -9,6 +9,7 @@
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <proto/locale.h>
+#include <proto/codesets.h>
 #include <proto/utility.h>
 #include <proto/alib.h>
 #include <proto/iffparse.h>
@@ -16,6 +17,9 @@
 #include <aros/macros.h>
 
 #include <prefs/prefhdr.h>
+#include <prefs/charsets.h>
+#include <libraries/charset.h>
+#include <proto/charset.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -31,8 +35,7 @@
 
 /*********************************************************************************************/
 
-struct FilePrefHeader
-{
+struct FilePrefHeader {
     UBYTE ph_Version;
     UBYTE ph_Type;
     UBYTE ph_Flags[4];
@@ -62,13 +65,11 @@ STATIC VOID SortInNode(struct List *list, struct Node *node)
 
     loc = OpenLocale(NULL);
 
-    ForeachNode(list, sort)
-    {
-        if (StrnCmp(loc,
-                    node->ln_Name, sort->ln_Name,
-                    strlen(node->ln_Name), SC_COLLATE2)
-                < 0)
-        {
+    ForeachNode(list, sort) {
+        if(StrnCmp(loc,
+                   node->ln_Name, sort->ln_Name,
+                   strlen(node->ln_Name), SC_COLLATE2)
+                < 0) {
             break;
         }
         prev = sort;
@@ -87,35 +88,27 @@ char *GetAROSRegionAttribs(struct AnchorPath *ap, char **regionNamePtr)
     struct ContextNode  *cn;
     LONG                parse_mode = IFFPARSE_SCAN, error;
 
-    if ((iff = AllocIFF()))
-    {
-        if ((iff->iff_Stream = (IPTR)Open(ap->ap_Info.fib_FileName, MODE_OLDFILE)))
-        {
+    if((iff = AllocIFF())) {
+        if((iff->iff_Stream = (IPTR)Open(ap->ap_Info.fib_FileName, MODE_OLDFILE))) {
             InitIFFasDOS(iff);
 
-            if (!OpenIFF(iff, IFFF_READ))
-            {
-                if (!StopChunk(iff, ID_PREF, ID_PRHD))
-                {
-                    do
-                    {
-                        if ((error = ParseIFF(iff, parse_mode)) == 0)
-                        {
+            if(!OpenIFF(iff, IFFF_READ)) {
+                if(!StopChunk(iff, ID_PREF, ID_PRHD)) {
+                    do {
+                        if((error = ParseIFF(iff, parse_mode)) == 0) {
                             parse_mode = IFFPARSE_STEP;
 
                             cn = CurrentChunk(iff);
                             D(bug("[LocalePrefs] GetAROSRegionAttribs: Chunk ID %08x. %d bytes\n", cn->cn_ID, cn->cn_Size));
 
-                            if (cn->cn_ID == MAKE_ID('N','N','A','M'))
-                            {
+                            if(cn->cn_ID == MAKE_ID('N', 'N', 'A', 'M')) {
                                 FreeVecPooled(mempool, *regionNamePtr);
                                 *regionNamePtr = AllocVecPooled(mempool, cn->cn_Size);
                                 ReadChunkBytes(iff, *regionNamePtr, cn->cn_Size);
                                 D(bug("[LocalePrefs] GetAROSRegionAttribs: NativeNames '%s'\n", *regionNamePtr));
                             }
 
-                            if (cn->cn_ID == MAKE_ID('F','L','A','G'))
-                            {
+                            if(cn->cn_ID == MAKE_ID('F', 'L', 'A', 'G')) {
                                 lockFlag = AllocVecPooled(mempool, cn->cn_Size + 18 + 1);
                                 sprintf(lockFlag, "%s", flagpathstr);
                                 ReadChunkBytes(iff, lockFlag + 18, cn->cn_Size);
@@ -123,7 +116,7 @@ char *GetAROSRegionAttribs(struct AnchorPath *ap, char **regionNamePtr)
                                 D(bug("[LocalePrefs] GetAROSRegionAttribs: Flag '%s'\n", lockFlag));
                             }
                         }
-                    } while ((error != IFFERR_EOF) && (error != IFFERR_NOTIFF));
+                    } while((error != IFFERR_EOF) && (error != IFFERR_NOTIFF));
                 }
                 CloseIFF(iff);
             }
@@ -142,18 +135,13 @@ char *GetAROSLanguageAttribs(struct AnchorPath *ap, char **languageNamePtr)
     int read, len = 0, pos, i;
     BOOL match = FALSE;
 
-    if ((fileHandle = Open(ap->ap_Info.fib_FileName, MODE_OLDFILE)) != BNULL)
-    {
-        while ((read = Read(fileHandle, &tmpbuff[len], sizeof(tmpbuff) - len)) > 0)
-        {
+    if((fileHandle = Open(ap->ap_Info.fib_FileName, MODE_OLDFILE)) != BNULL) {
+        while((read = Read(fileHandle, &tmpbuff[len], sizeof(tmpbuff) - len)) > 0) {
             len = len + read;
 
-            if (match)
-            {
-                for (i = 0; i < len; i++)
-                {
-                    if (tmpbuff[i] == '\0')
-                    {
+            if(match) {
+                for(i = 0; i < len; i++) {
+                    if(tmpbuff[i] == '\0') {
                         FreeVecPooled(mempool, *languageNamePtr);
                         *languageNamePtr = AllocVecPooled(mempool, i + 2);
                         CopyMem(tmpbuff, *languageNamePtr, i + 1);
@@ -163,26 +151,19 @@ char *GetAROSLanguageAttribs(struct AnchorPath *ap, char **languageNamePtr)
                     }
                     /* we shouldnt really ever reach here .. */
                 }
-            }
-            else
-            {
+            } else {
                 pos = 0;
-                
-                while ((len - pos) >= 7)
-                {
-                    if (strncmp(&tmpbuff[pos], "$NLANG:", 7) == 0)
-                    {
+
+                while((len - pos) >= 7) {
+                    if(strncmp(&tmpbuff[pos], "$NLANG:", 7) == 0) {
                         match = TRUE;
                         pos += 7;
 
-                        if ((len - pos) > 0)
-                        {
+                        if((len - pos) > 0) {
                             CopyMem(&tmpbuff[pos], tmpbuff, (len - pos));
                             len = len - pos;
-                            for (i = 0; i < len; i++)
-                            {
-                                if (tmpbuff[i] == '\0')
-                                {
+                            for(i = 0; i < len; i++) {
+                                if(tmpbuff[i] == '\0') {
                                     FreeVecPooled(mempool, *languageNamePtr);
                                     *languageNamePtr = AllocVecPooled(mempool, i + 2);
                                     CopyMem(tmpbuff, *languageNamePtr, i + 1);
@@ -191,15 +172,12 @@ char *GetAROSLanguageAttribs(struct AnchorPath *ap, char **languageNamePtr)
                                     return *languageNamePtr;
                                 }
                             }
-                        }
-                        else
+                        } else
                             len = 0;
-                    }
-                    else
+                    } else
                         pos++;
                 }
-                if (!match && (pos < len))
-                {
+                if(!match && (pos < len)) {
                     CopyMem(&tmpbuff[pos], tmpbuff, (len - pos));
                     len = len - pos;
                 }
@@ -222,51 +200,41 @@ STATIC VOID ScanDirectory(char *pattern, struct List *list, LONG entrysize)
 
     memset(&ap, 0, sizeof(ap));
 
-    if ((error = MatchFirst(pattern, &ap)) == 0)
+    if((error = MatchFirst(pattern, &ap)) == 0)
         curdir = CurrentDir(ap.ap_Current->an_Lock);
 
-    while((error == 0))
-    {
-        if (ap.ap_Info.fib_DirEntryType < 0)
-        {
+    while((error == 0)) {
+        if(ap.ap_Info.fib_DirEntryType < 0) {
             entry = (struct ListviewEntry *)AllocPooled(mempool, entrysize);
-            if (entry)
-            {
+            if(entry) {
                 entry->node.ln_Name = AllocVecPooled(mempool, strlen(ap.ap_Info.fib_FileName) + 1);
                 strcpy(entry->node.ln_Name, ap.ap_Info.fib_FileName);
 
-                if ((sp = strchr(entry->node.ln_Name, '.')) != NULL)
+                if((sp = strchr(entry->node.ln_Name, '.')) != NULL)
                     sp[0] = '\0';
 
                 strcpy(entry->realname, entry->node.ln_Name);
                 entry->node.ln_Name[0] = ToUpper(entry->node.ln_Name[0]);
 
-                if (entrysize == sizeof(struct RegionEntry))
-                {
+                if(entrysize == sizeof(struct RegionEntry)) {
                     D(bug("[LocalePrefs] ScanDir: Checking for FLAG chunk\n"));
-                    if (!(entry->displayflag = GetAROSRegionAttribs(&ap, &entry->node.ln_Name)))
-                    {
+                    if(!(entry->displayflag = GetAROSRegionAttribs(&ap, &entry->node.ln_Name))) {
                         entry->displayflag = AllocVecPooled(mempool, strlen(entry->realname) + strlen(flagpathstr) + 12);
                         sprintf(entry->displayflag, "%sCountries/%s]", flagpathstr, entry->realname);
                     }
-                }
-                else if (entrysize == sizeof(struct LanguageEntry))
-                {
+                } else if(entrysize == sizeof(struct LanguageEntry)) {
                     D(bug("[LocalePrefs] ScanDir: Checking for native Language name\n"));
                     GetAROSLanguageAttribs(&ap, &entry->node.ln_Name);
                     entry->node.ln_Name[0] = ToUpper(entry->node.ln_Name[0]);
                 }
 
                 sp = entry->node.ln_Name;
-                while((sp = strchr(sp, '_')))
-                {
+                while((sp = strchr(sp, '_'))) {
                     sp[0] = ' ';
-                    if (sp[1])
-                    {
+                    if(sp[1]) {
                         /* Make char after underscore uppercase only if no
                            more underscores follow */
-                        if (strchr(sp, '_') == 0)
-                        {
+                        if(strchr(sp, '_') == 0) {
                             sp[1] = ToUpper(sp[1]);
                         }
                     }
@@ -276,7 +244,7 @@ STATIC VOID ScanDirectory(char *pattern, struct List *list, LONG entrysize)
         }
         error = MatchNext(&ap);
     }
-    if (curdir != BNULL)
+    if(curdir != BNULL)
         CurrentDir(curdir);
     MatchEnd(&ap);
 }
@@ -325,40 +293,32 @@ BOOL Prefs_LoadRegion(STRPTR name, struct CountryPrefs *region)
 
     D(bug("[LocalePrefs] LoadRegion: Trying to open \"%s\"\n", fullname));
 
-    if ((iff = AllocIFF()))
-    {
-        if ((iff->iff_Stream = (IPTR)Open(fullname, MODE_OLDFILE)))
-        {
+    if((iff = AllocIFF())) {
+        if((iff->iff_Stream = (IPTR)Open(fullname, MODE_OLDFILE))) {
             D(bug("[LocalePrefs] LoadRegion: stream opened.\n"));
 
             InitIFFasDOS(iff);
 
-            if (!OpenIFF(iff, IFFF_READ))
-            {
+            if(!OpenIFF(iff, IFFF_READ)) {
                 D(bug("[LocalePrefs] LoadRegion: OpenIFF okay.\n"));
 
-                if (!StopChunk(iff, ID_PREF, ID_PRHD))
-                {
+                if(!StopChunk(iff, ID_PREF, ID_PRHD)) {
                     D(bug("[LocalePrefs] LoadRegion: StopChunk okay.\n"));
 
-                    do
-                    {
-                        if ((error = ParseIFF(iff, parse_mode)) == 0)
-                        {
+                    do {
+                        if((error = ParseIFF(iff, parse_mode)) == 0) {
                             parse_mode = IFFPARSE_STEP;
-                            
+
                             D(bug("[LocalePrefs] LoadRegion: ParseIFF okay.\n"));
 
                             cn = CurrentChunk(iff);
 
                             D(bug("[LocalePrefs] LoadRegion: Chunk ID %08x.\n", cn->cn_ID));
 
-                            if ((cn->cn_ID == ID_CTRY) && (cn->cn_Size == sizeof(struct CountryPrefs)))
-                            {
+                            if((cn->cn_ID == ID_CTRY) && (cn->cn_Size == sizeof(struct CountryPrefs))) {
                                 D(bug("[LocalePrefs] LoadRegion: Chunk ID_CTRY (size okay).\n"));
 
-                                if (ReadChunkBytes(iff, &loadregion, sizeof(struct CountryPrefs)) == sizeof(struct CountryPrefs))
-                                {
+                                if(ReadChunkBytes(iff, &loadregion, sizeof(struct CountryPrefs)) == sizeof(struct CountryPrefs)) {
                                     D(bug("[LocalePrefs] LoadRegion: Reading chunk successful.\n"));
 
                                     *region = loadregion;
@@ -374,7 +334,7 @@ BOOL Prefs_LoadRegion(STRPTR name, struct CountryPrefs *region)
                                 }
                             }
                         } /* if (!ParseIFF(iff, IFFPARSE_SCAN)) */
-                    } while ((error != IFFERR_EOF) && (error != IFFERR_NOTIFF));
+                    } while((error != IFFERR_EOF) && (error != IFFERR_NOTIFF));
                 } /* if (!StopChunk(iff, ID_PREF, ID_CTRY)) */
                 CloseIFF(iff);
             } /* if (!OpenIFF(iff, IFFF_READ)) */
@@ -396,36 +356,29 @@ BOOL Prefs_ImportFH(BPTR fh)
 
     D(bug("[LocalePrefs] LoadPrefsFH\n"));
 
-    if ((iff = AllocIFF()))
-    {
-        if ((iff->iff_Stream = (IPTR) fh))
-        {
+    if((iff = AllocIFF())) {
+        if((iff->iff_Stream = (IPTR) fh)) {
             D(bug("[LocalePrefs] LoadPrefsFH: stream is ok.\n"));
 
             InitIFFasDOS(iff);
 
-            if (!OpenIFF(iff, IFFF_READ))
-            {
+            if(!OpenIFF(iff, IFFF_READ)) {
                 D(bug("[LocalePrefs] LoadPrefsFH: OpenIFF okay.\n"));
 
-                if (!StopChunk(iff, ID_PREF, ID_LCLE))
-                {
+                if(!StopChunk(iff, ID_PREF, ID_LCLE)) {
                     D(bug("[LocalePrefs] LoadPrefsFH: StopChunk okay.\n"));
 
-                    if (!ParseIFF(iff, IFFPARSE_SCAN))
-                    {
+                    if(!ParseIFF(iff, IFFPARSE_SCAN)) {
                         struct ContextNode *cn;
 
                         D(bug("[LocalePrefs] LoadPrefsFH: ParseIFF okay.\n"));
 
                         cn = CurrentChunk(iff);
 
-                        if (cn->cn_Size == sizeof(struct LocalePrefs))
-                        {
+                        if(cn->cn_Size == sizeof(struct LocalePrefs)) {
                             D(bug("[LocalePrefs] LoadPrefsFH: ID_LCLE chunk size okay.\n"));
 
-                            if (ReadChunkBytes(iff, &loadprefs, sizeof(struct LocalePrefs)) == sizeof(struct LocalePrefs))
-                            {
+                            if(ReadChunkBytes(iff, &loadprefs, sizeof(struct LocalePrefs)) == sizeof(struct LocalePrefs)) {
                                 D(bug("[LocalePrefs] LoadPrefsFH: Reading chunk successful.\n"));
 
                                 localeprefs = loadprefs;
@@ -452,10 +405,9 @@ BOOL Prefs_ImportFH(BPTR fh)
 
     D(
         int i;
-        for(i = 0; i < 10 && localeprefs.lp_PreferredLanguages[i]; i++)
-        {
-            bug("[LocalePrefs] LoadPrefsFH: preferred %02d = '%s'\n", i, localeprefs.lp_PreferredLanguages[i]);
-        }
+    for(i = 0; i < 10 && localeprefs.lp_PreferredLanguages[i]; i++) {
+    bug("[LocalePrefs] LoadPrefsFH: preferred %02d = '%s'\n", i, localeprefs.lp_PreferredLanguages[i]);
+    }
     )
     D(bug("[LocalePrefs] LoadPrefsFH: lp_GMTOffset = %ld\n", localeprefs.lp_GMTOffset));
     return retval;
@@ -482,8 +434,7 @@ BOOL Prefs_ExportFH(BPTR fh)
     FixCountryEndianess(&saveprefs.lp_CountryData);
 #endif
 
-    if ((iff = AllocIFF()))
-    {
+    if((iff = AllocIFF())) {
         iff->iff_Stream = (IPTR) fh;
         D(bug("[LocalePrefs] SavePrefsFH: stream opened.\n"));
 
@@ -493,16 +444,13 @@ BOOL Prefs_ExportFH(BPTR fh)
 
         InitIFFasDOS(iff);
 
-        if (!OpenIFF(iff, IFFF_WRITE))
-        {
+        if(!OpenIFF(iff, IFFF_WRITE)) {
             D(bug("[LocalePrefs] SavePrefsFH: OpenIFF okay.\n"));
 
-            if (!PushChunk(iff, ID_PREF, ID_FORM, IFFSIZE_UNKNOWN))
-            {
+            if(!PushChunk(iff, ID_PREF, ID_FORM, IFFSIZE_UNKNOWN)) {
                 D(bug("[LocalePrefs] SavePrefsFH: PushChunk(FORM) okay.\n"));
 
-                if (!PushChunk(iff, ID_PREF, ID_PRHD, sizeof(struct FilePrefHeader)))
-                {
+                if(!PushChunk(iff, ID_PREF, ID_PRHD, sizeof(struct FilePrefHeader))) {
                     struct FilePrefHeader head;
 
                     D(bug("[LocalePrefs] SavePrefsFH: PushChunk(PRHD) okay.\n"));
@@ -511,21 +459,18 @@ BOOL Prefs_ExportFH(BPTR fh)
                     head.ph_Type     = 0;
                     head.ph_Flags[0] =
                         head.ph_Flags[1] =
-                        head.ph_Flags[2] =
-                        head.ph_Flags[3] = 0;
+                            head.ph_Flags[2] =
+                                head.ph_Flags[3] = 0;
 
-                    if (WriteChunkBytes(iff, &head, sizeof(head)) == sizeof(head))
-                    {
+                    if(WriteChunkBytes(iff, &head, sizeof(head)) == sizeof(head)) {
                         D(bug("[LocalePrefs] SavePrefsFH: WriteChunkBytes(PRHD) okay.\n"));
 
                         PopChunk(iff);
 
-                        if (!PushChunk(iff, ID_PREF, ID_LCLE, sizeof(struct LocalePrefs)))
-                        {
+                        if(!PushChunk(iff, ID_PREF, ID_LCLE, sizeof(struct LocalePrefs))) {
                             D(bug("[LocalePrefs] SavePrefsFH: PushChunk(LCLE) okay.\n"));
 
-                            if (WriteChunkBytes(iff, &saveprefs, sizeof(saveprefs)) == sizeof(saveprefs))
-                            {
+                            if(WriteChunkBytes(iff, &saveprefs, sizeof(saveprefs)) == sizeof(saveprefs)) {
                                 D(bug("[LocalePrefs] SavePrefsFH: WriteChunkBytes(SERL) okay.\n"));
                                 D(bug("[LocalePrefs] SavePrefsFH: Everything okay :-)\n"));
 
@@ -535,8 +480,7 @@ BOOL Prefs_ExportFH(BPTR fh)
                         } /* if (!PushChunk(iff, ID_PREF, ID_SERL, sizeof(struct LocalePrefs))) */
 
                     } /* if (WriteChunkBytes(iff, &head, sizeof(head)) == sizeof(head)) */
-                    else
-                    {
+                    else {
                         PopChunk(iff);
                     }
                 } /* if (!PushChunk(iff, ID_PREF, ID_PRHD, sizeof(struct PrefHeader))) */
@@ -548,8 +492,7 @@ BOOL Prefs_ExportFH(BPTR fh)
     } /* if ((iff = AllocIFF())) */
 
 #if 0 /* unused */
-    if (!retval && delete_if_error)
-    {
+    if(!retval && delete_if_error) {
         DeleteFile(filename);
     }
 #endif
@@ -559,16 +502,98 @@ BOOL Prefs_ExportFH(BPTR fh)
 
 /*********************************************************************************************/
 
+/*
+ * The character set follows the language: ENV:Sys/charsets.prefs records the
+ * codeset of each language (see <prefs/charsets.h>), and locale.library and
+ * the C runtime take it from there too. The language is the first preferred
+ * one that has a driver (as locale.library picks it), else the built-in
+ * English.
+ */
+static CONST_STRPTR Prefs_CurrentLanguage(void)
+{
+    char path[64];
+    int i;
+
+    for(i = 0; i < 10 && localeprefs.lp_PreferredLanguages[i][0]; i++) {
+        CONST_STRPTR lang = localeprefs.lp_PreferredLanguages[i];
+        BPTR lock;
+
+        if(Stricmp(lang, "english") == 0)
+            break;
+        snprintf(path, sizeof(path), "LOCALE:Languages/%s.language", lang);
+        if((lock = Lock(path, ACCESS_READ))) {
+            UnLock(lock);
+            return lang;
+        }
+    }
+    return "english";
+}
+
+/* The language's entry in charsets.prefs (or the default entry), which
+   charset.library reads */
+static BOOL Prefs_ReadCharsetPrefs(CONST_STRPTR language, ULONG *mibenum, char *name)
+{
+    struct Library *CharsetBase = OpenLibrary(CHARSETNAME, 1);
+    BOOL found = FALSE;
+
+    if(CharsetBase) {
+        found = LanguageCharset(language, mibenum, name, CHARSETPREFS_NAMELEN) != LCS_NONE;
+        CloseLibrary(CharsetBase);
+    }
+    return found;
+}
+
+/* Name the codeset the way codesets.library does, so CHARSET is a set
+   applications can use */
+static void Prefs_LanguageCharset(void)
+{
+    CONST_STRPTR language = Prefs_CurrentLanguage();
+    char name[CHARSETPREFS_NAMELEN];
+    ULONG mibenum = 0;
+    struct codeset *cs = NULL;
+
+    character_set[0] = 0;
+    if(!Prefs_ReadCharsetPrefs(language, &mibenum, name))
+        return;
+
+    if(CodesetsBase) {
+        if(name[0])
+            cs = CodesetsFind(name, CSA_FallbackToDefault, FALSE, TAG_DONE);
+        if(!cs && mibenum)
+            cs = CodesetsFind(NULL, CSA_MIBenum, mibenum, CSA_FallbackToDefault, FALSE, TAG_DONE);
+    }
+    if(cs && cs->name) {
+        const char *plus = strstr(cs->name, " + ");
+
+        strlcpy(character_set, cs->name, sizeof(character_set));
+        /* Several of codesets.library's sets can share a MIBenum, such
+           as "ISO-8859-1 + Euro": prefer the plain one, which is what
+           the MIBenum names */
+        if(plus && (size_t)(plus - cs->name) < sizeof(character_set)) {
+            char plain[CHARACTER_SET_LEN];
+
+            strlcpy(plain, cs->name, plus - cs->name + 1);
+            if(CodesetsFind(plain, CSA_FallbackToDefault, FALSE, TAG_DONE))
+                strlcpy(character_set, plain, sizeof(character_set));
+        }
+    } else
+        strlcpy(character_set, name, sizeof(character_set));
+    D(bug("[LocalePrefs] Language %s: codeset %lu '%s' -> CHARSET '%s'\n",
+          language, mibenum, name, character_set));
+}
+
 BOOL Prefs_SaveCharset(BOOL envarc)
 {
     LONG flags = GVF_GLOBAL_ONLY;
 
     D(bug("[LocalePrefs] SaveCharset(%ld)\n", envarc));
 
-    if (envarc)
+    Prefs_LanguageCharset();
+
+    if(envarc)
         flags |= GVF_SAVE_VAR;
     /* We don't check results of the following actions because they may fail if ENVARC: is read-only (CD-ROM) */
-    if (character_set[0])
+    if(character_set[0])
         SetVar("CHARSET", character_set, -1, flags);
     else
         DeleteVar("CHARSET", flags);
@@ -583,8 +608,7 @@ static BOOL Prefs_Load(STRPTR from)
     BOOL retval = FALSE;
 
     BPTR fh = Open(from, MODE_OLDFILE);
-    if (fh)
-    {
+    if(fh) {
         retval = Prefs_ImportFH(fh);
         Close(fh);
     }
@@ -598,20 +622,14 @@ BOOL Prefs_HandleArgs(STRPTR from, BOOL use, BOOL save)
 {
     BPTR fh;
 
-    if (from)
-    {
-        if (!Prefs_Load(from))
-        {
+    if(from) {
+        if(!Prefs_Load(from)) {
             ShowMessage("Can't read from input file");
             return FALSE;
         }
-    }
-    else
-    {
-        if (!Prefs_Load(PREFS_PATH_ENV))
-        {
-            if (!Prefs_Load(PREFS_PATH_ENVARC))
-            {
+    } else {
+        if(!Prefs_Load(PREFS_PATH_ENV)) {
+            if(!Prefs_Load(PREFS_PATH_ENVARC)) {
                 ShowMessage
                 (
                     "Can't read from file " PREFS_PATH_ENVARC
@@ -622,33 +640,27 @@ BOOL Prefs_HandleArgs(STRPTR from, BOOL use, BOOL save)
         }
     }
 
-    if (use || save)
-    {
+    if(use || save) {
         Prefs_LoadRegion(localeprefs.lp_CountryName, &localeprefs.lp_CountryData);
         fh = Open(PREFS_PATH_ENV, MODE_NEWFILE);
-        if (fh)
-        {
+        if(fh) {
             Prefs_ExportFH(fh);
             Close(fh);
-        }
-        else
-        {
+        } else {
             ShowMessage("Cant' open " PREFS_PATH_ENV " for writing.");
         }
     }
-    if (save)
-    {
+    if(save) {
         fh = Open(PREFS_PATH_ENVARC, MODE_NEWFILE);
-        if (fh)
-        {
+        if(fh) {
             Prefs_ExportFH(fh);
             Close(fh);
-        }
-        else
-        {
+        } else {
             ShowMessage("Cant' open " PREFS_PATH_ENVARC " for writing.");
         }
     }
+    if(use || save)
+        Prefs_SaveCharset(save);
 
     return TRUE;
 }
@@ -662,8 +674,7 @@ BOOL Prefs_Initialize(VOID)
     struct LanguageEntry *entry;
 
     mempool = CreatePool(MEMF_PUBLIC | MEMF_CLEAR, 2048, 2048);
-    if (!mempool)
-    {
+    if(!mempool) {
         ShowMessage("Out of memory!");
         return FALSE;
     }
@@ -677,11 +688,10 @@ BOOL Prefs_Initialize(VOID)
 
     /* English language is always available */
 
-    if ((entry = AllocPooled(mempool, sizeof(struct LanguageEntry))))
-    {
+    if((entry = AllocPooled(mempool, sizeof(struct LanguageEntry)))) {
         entry->lve.node.ln_Name = AllocVecPooled(mempool, 8);
-        strcpy( entry->lve.node.ln_Name, "English");
-        strcpy( entry->lve.realname, "english");
+        strcpy(entry->lve.node.ln_Name, "English");
+        strcpy(entry->lve.realname, "english");
 
         SortInNode(&language_list, &entry->lve.node);
     }
@@ -698,8 +708,7 @@ BOOL Prefs_Initialize(VOID)
 VOID Prefs_Deinitialize(VOID)
 {
     D(bug("[LocalePrefs] CleanupPrefs\n"));
-    if (mempool)
-    {
+    if(mempool) {
         DeletePool(mempool);
         mempool = NULL;
     }
@@ -719,15 +728,13 @@ BOOL Prefs_Default(VOID)
 
     strcpy(localeprefs.lp_CountryName, "united_states");
 
-    for(i = 0; i < 10; i++)
-    {
+    for(i = 0; i < 10; i++) {
         memset(localeprefs.lp_PreferredLanguages[i], 0, sizeof(localeprefs.lp_PreferredLanguages[i]));
     }
     localeprefs.lp_GMTOffset = 5 * 60;
     localeprefs.lp_Flags = 0;
 
-    if (Prefs_LoadRegion((STRPTR) "united_states", &localeprefs.lp_CountryData))
-    {
+    if(Prefs_LoadRegion((STRPTR) "united_states", &localeprefs.lp_CountryData)) {
         retval = TRUE;
     }
 

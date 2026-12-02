@@ -96,6 +96,98 @@ void testSYSCTL_PRR(void)
     CU_ASSERT_EQUAL(v, 0);
 }
 
+/* The least retransmission timeout, ms: 200 (as FreeBSD and Linux, below
+ * RFC 6298's 1 s); it takes 1000 and gives it back; not 0. */
+void testSYSCTL_REXMIT_MIN(void)
+{
+    LONG v = -1, n = 1000;
+
+    CU_ASSERT_EQUAL(tcpctl(TCPCTL_REXMIT_MIN, &v, NULL), 0);
+    CU_ASSERT_EQUAL(v, 200);
+    CU_ASSERT_EQUAL(tcpctl(TCPCTL_REXMIT_MIN, &v, &n), 0);
+    CU_ASSERT_EQUAL(tcpctl(TCPCTL_REXMIT_MIN, &v, NULL), 0);
+    CU_ASSERT_EQUAL(v, 1000);
+    n = 0;
+    CU_ASSERT_EQUAL(tcpctl(TCPCTL_REXMIT_MIN, &v, &n), EINVAL);
+    n = 200;
+    CU_ASSERT_EQUAL(tcpctl(TCPCTL_REXMIT_MIN, &v, &n), 0);
+    CU_ASSERT_EQUAL(tcpctl(TCPCTL_REXMIT_MIN, &v, NULL), 0);
+    CU_ASSERT_EQUAL(v, 200);
+}
+
+/* Slow start counts the bytes an ACK acknowledges, at most L segments
+ * (RFC 3465): 1 by default (RFC 5681's min(N, SMSS)); 1 to 16. */
+void testSYSCTL_ABC_L(void)
+{
+    LONG v = -1, n = 0;
+
+    CU_ASSERT_EQUAL(tcpctl(TCPCTL_ABC_L, &v, NULL), 0);
+    CU_ASSERT_EQUAL(v, 1);
+    CU_ASSERT_EQUAL(tcpctl(TCPCTL_ABC_L, &v, &n), EINVAL);
+    n = 17;
+    CU_ASSERT_EQUAL(tcpctl(TCPCTL_ABC_L, &v, &n), EINVAL);
+    n = 2;
+    CU_ASSERT_EQUAL(tcpctl(TCPCTL_ABC_L, &v, &n), 0);
+    n = 1;
+    CU_ASSERT_EQUAL(tcpctl(TCPCTL_ABC_L, &v, &n), 0);
+    CU_ASSERT_EQUAL(tcpctl(TCPCTL_ABC_L, &v, NULL), 0);
+    CU_ASSERT_EQUAL(v, 1);
+}
+
+/* HyStart++ (RFC 9406) in the first slow start: on; 0 or 1. */
+void testSYSCTL_HYSTART(void)
+{
+    LONG v = -1, n = 2;
+
+    knob(TCPCTL_HYSTART, 1);
+    CU_ASSERT_EQUAL(tcpctl(TCPCTL_HYSTART, &v, &n), EINVAL);
+}
+
+/* The least MSS a connection uses, bytes: 216 (TCP_MINMSS, FreeBSD's);
+ * 0 (the floor of 64) to 1460. */
+void testSYSCTL_MINMSS(void)
+{
+    LONG v = -1, n = 1461;
+
+    CU_ASSERT_EQUAL(tcpctl(TCPCTL_MINMSS, &v, NULL), 0);
+    CU_ASSERT_EQUAL(v, 216);
+    CU_ASSERT_EQUAL(tcpctl(TCPCTL_MINMSS, &v, &n), EINVAL);
+    n = 0;
+    CU_ASSERT_EQUAL(tcpctl(TCPCTL_MINMSS, &v, &n), 0);
+    n = 216;
+    CU_ASSERT_EQUAL(tcpctl(TCPCTL_MINMSS, &v, &n), 0);
+    CU_ASSERT_EQUAL(tcpctl(TCPCTL_MINMSS, &v, NULL), 0);
+    CU_ASSERT_EQUAL(v, 216);
+}
+
+/* The tail loss probe (RFC 8985 section 7): on; 0 or 1. */
+void testSYSCTL_TLP(void)
+{
+    LONG v = -1, n = 2;
+
+    knob(TCPCTL_TLP, 1);
+    CU_ASSERT_EQUAL(tcpctl(TCPCTL_TLP, &v, &n), EINVAL);
+}
+
+/* RACK loss detection (RFC 8985 section 6): on; 0 or 1. */
+void testSYSCTL_RACK(void)
+{
+    LONG v = -1, n = 2;
+
+    knob(TCPCTL_RACK, 1);
+    CU_ASSERT_EQUAL(tcpctl(TCPCTL_RACK, &v, &n), EINVAL);
+}
+
+/* The initial retransmission timeout, s: 1 (RFC 6298 section 2.1). */
+void testSYSCTL_RTTDFLT(void)
+{
+    LONG v = -1, n = 0;
+
+    CU_ASSERT_EQUAL(tcpctl(TCPCTL_RTTDFLT, &v, NULL), 0);
+    CU_ASSERT_EQUAL(v, 1);
+    CU_ASSERT_EQUAL(tcpctl(TCPCTL_RTTDFLT, &v, &n), EINVAL);
+}
+
 /* A leaf that does not exist. */
 void testSYSCTL_UNKNOWN(void)
 {
@@ -130,6 +222,13 @@ int main(void)
         !CU_add_test(p, "net.inet.tcp.pmtud_blackhole", testSYSCTL_PMTUD_BLACKHOLE) ||
         !CU_add_test(p, "net.inet.tcp.ecn", testSYSCTL_ECN) ||
         !CU_add_test(p, "net.inet.tcp.prr", testSYSCTL_PRR) ||
+        !CU_add_test(p, "net.inet.tcp.rexmit_min", testSYSCTL_REXMIT_MIN) ||
+        !CU_add_test(p, "net.inet.tcp.rttdflt", testSYSCTL_RTTDFLT) ||
+        !CU_add_test(p, "net.inet.tcp.abc_l", testSYSCTL_ABC_L) ||
+        !CU_add_test(p, "net.inet.tcp.hystart", testSYSCTL_HYSTART) ||
+        !CU_add_test(p, "net.inet.tcp.minmss", testSYSCTL_MINMSS) ||
+        !CU_add_test(p, "net.inet.tcp.tlp", testSYSCTL_TLP) ||
+        !CU_add_test(p, "net.inet.tcp.rack", testSYSCTL_RACK) ||
         !CU_add_test(p, "an unknown leaf is refused", testSYSCTL_UNKNOWN))
     {
         CU_cleanup_registry();

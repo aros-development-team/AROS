@@ -1392,6 +1392,12 @@ void DeleteUnit(struct PCN32Base *PCNet32Base, struct PCN32Unit *Unit)
                                     Unit->pcnu_SizeMem);
         }
 
+        if (Unit->pcnu_Owned)
+        {
+            HIDD_PCIDevice_Release(Unit->pcnu_PCIDevice);
+            Unit->pcnu_Owned = FALSE;
+        }
+
         FreeMem(Unit, sizeof(struct PCN32Unit));
     }
 }

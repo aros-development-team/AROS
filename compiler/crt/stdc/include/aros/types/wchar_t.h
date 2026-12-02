@@ -2,7 +2,7 @@
 #define _AROS_TYPES_WCHAR_T_H
 
 /*
-    Copyright © 2010-2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2010-2026, The AROS Development Team. All rights reserved.
     $Id$
 
     Desc: wchar_t definition for the AROS standard C library implementation.
@@ -11,18 +11,19 @@
     It provides a 32-bit unsigned integer type to represent wide characters,
     enabling full Unicode support (U+0000 to U+10FFFF) consistent with UCS-4.
 
-    The AROS libc uses UTF-8 as the native multibyte encoding and relies on this
-    wchar_t definition for all wide character and multibyte conversion functions.
-
-    This definition is integral to the AROS standard C library and should be
-    used consistently across all components relying on wide character support.
+    wchar_t values are Unicode code points in every locale: each locale's
+    multibyte encoding (single-byte ISO-8859-1 in the "C" locale, UTF-8 in
+    "C.UTF-8", the codeset of the native locale) maps its characters to and
+    from Unicode. __STDC_ISO_10646__ states this (aros/stdc/iso10646.h).
 
     NOTE:
-        - wchar_t is defined as uint32_t to support the full Unicode range.
-        - This definition assumes stateless UTF-8 encoding throughout the system.
+        - wchar_t is 32 bits wide (UCS-4) on every AROS target; the
+          compilers predefine __WCHAR_TYPE__.
         - In hosted environments where wchar_t is predefined by the compiler or
           system headers, this header may be conditionally excluded.
  */
+
+#include <aros/stdc/iso10646.h>
 
 #ifndef __cplusplus
 

@@ -14,13 +14,89 @@
 #include "gfxfuncsupport.h"
 
 void BltTemplateBasedText(struct RastPort *rp, CONST_STRPTR text, ULONG len,
+                          const struct TextExtent *extent, BOOL cells8,
                           struct GfxBase *GfxBase);
 
 void BltTemplateAlphaBasedText(struct RastPort *rp, CONST_STRPTR text, ULONG len,
+                               const struct TextExtent *extent,
                                struct GfxBase *GfxBase);
 
 void ColorFontBasedText(struct RastPort *rp, CONST_STRPTR text, ULONG len,
+                        const struct TextExtent *extent,
                         struct GfxBase *GfxBase);
+
+/* The functions above keep the extent of what they draw in WORDs, and size
+   their raster and count its columns in WORDs too, so Text() hands them a
+   text a piece at a time. It measures each piece once, and they take the
+   extent from it instead of calling TextExtent(): a text is gone through
+   once before it is drawn. */
+#define TEXT_PIECE 16384
+
+struct text_piece
+{
+    ULONG count;            /* characters */
+    LONG advance;           /* what TextLength() gives for them */
+    LONG minx, maxx;        /* their te_Extent, as TextExtent() works it out */
+    BOOL cells8;            /* each is a byte-aligned glyph 8 pixels wide, with
+                               no kerning and a space of 8 */
+};
+
+#define EXTEND(lo, hi, x) do { if ((x) < (lo)) (lo) = (x); if ((x) > (hi)) (hi) = (x); } while (0)
+
+/* The characters of a text from which one piece is drawn at pos: their
+   extent, worked out as TextExtent() does, stays within TEXT_PIECE pixels
+   and within the coordinates of a WORD. A first character whose extent
+   alone does not fit makes a piece of its own, which Text() does not
+   draw. */
+static void text_piece(struct RastPort *rp, CONST_STRPTR text, ULONG len, QUAD pos,
+                       struct text_piece *p)
+{
+    struct TextFont *tf = rp->Font;
+    LONG x = 0, lo = 0, hi = 0, left = 0, right = 0;
+    BOOL cells8 = TRUE;
+    ULONG n;
+
+    if (rp->AlgoStyle & FSF_BOLD)
+        right += tf->tf_BoldSmear;
+    if (rp->AlgoStyle & FSF_ITALIC)
+    {
+        right += tf->tf_Baseline / 2;
+        left += (tf->tf_YSize - tf->tf_Baseline) / 2;
+    }
+    for (n = 0; n < len; n++)
+    {
+        UBYTE c = text[n];
+        ULONG idx = (c < tf->tf_LoChar || c > tf->tf_HiChar) ? NUMCHARS(tf) - 1 : c - tf->tf_LoChar;
+        ULONG charloc = ((ULONG *)tf->tf_CharLoc)[idx];
+        LONG nx = x, nlo = lo, nhi = hi, minx, maxx;
+
+        if (tf->tf_CharKern)
+            nx += ((WORD *)tf->tf_CharKern)[idx];
+        EXTEND(nlo, nhi, nx);
+        EXTEND(nlo, nhi, nx + (LONG)(charloc & 0xFFFF));
+        nx += tf->tf_CharSpace ? ((WORD *)tf->tf_CharSpace)[idx] : tf->tf_XSize;
+        EXTEND(nlo, nhi, nx);
+        nx += rp->TxSpacing;
+        EXTEND(nlo, nhi, nx);
+        minx = nlo - left;
+        maxx = nhi - 1 + right;
+        if (n && (maxx < minx || maxx - minx >= TEXT_PIECE ||
+                  pos + minx < -32768 || pos + maxx > 32767))
+            break;
+        x = nx;
+        lo = nlo;
+        hi = nhi;
+        p->minx = minx;
+        p->maxx = maxx;
+        if ((charloc & 0xFFFF) != 8 || ((charloc >> 16) & 7) ||
+            (tf->tf_CharKern && ((WORD *)tf->tf_CharKern)[idx] != 0) ||
+            (tf->tf_CharSpace && ((WORD *)tf->tf_CharSpace)[idx] != 8))
+            cells8 = FALSE;
+    }
+    p->count = n;
+    p->advance = x;
+    p->cells8 = cells8;
+}
 
 /*****************************************************************************
 
@@ -50,6 +126,13 @@ void ColorFontBasedText(struct RastPort *rp, CONST_STRPTR text, ULONG len,
     RESULT
 
     NOTES
+        A count of 0 or less draws nothing. A text wider than 16384 pixels
+        is drawn a piece at a time, and where two pieces meet, a JAM2
+        background, an underline or the overhang of bold or italic is
+        worked out for each piece on its own. A character that reaches past
+        the coordinates of a WORD is not drawn, and neither is one wider
+        than 16384 pixels alone, or any of a font taller than that or with
+        its baseline lower; the pen moves past them all the same.
 
     EXAMPLE
 
@@ -67,10 +150,17 @@ void ColorFontBasedText(struct RastPort *rp, CONST_STRPTR text, ULONG len,
 {
     AROS_LIBFUNC_INIT
 
-    if(count) {
+    if(count > 0) {
         struct ColorTextFont *ctf = (struct ColorTextFont *)rp->Font;
         BOOL                  antialias;
         BOOL                  colorfont;
+        /* the renderers keep the height and the baseline, and the italic
+           offsets from them, in WORDs too */
+        BOOL                  tall = ctf->ctf_TF.tf_YSize > TEXT_PIECE ||
+                                     ctf->ctf_TF.tf_Baseline > TEXT_PIECE;
+        struct text_piece     piece;
+        /* 32767 characters can advance further than a LONG reaches */
+        QUAD                  pos = rp->cp_x;
 
         antialias = (ctf->ctf_TF.tf_Style & FSF_COLORFONT) &&
                     ((ctf->ctf_Flags & CT_COLORMASK) == CT_ANTIALIAS) &&
@@ -79,13 +169,36 @@ void ColorFontBasedText(struct RastPort *rp, CONST_STRPTR text, ULONG len,
         colorfont = (ctf->ctf_TF.tf_Style & FSF_COLORFONT) &&
                     (((ctf->ctf_Flags & CT_COLORMASK) == CT_COLORFONT) || ((ctf->ctf_Flags & CT_COLORMASK) == CT_GREYFONT));
 
-        if(antialias) {
-            BltTemplateAlphaBasedText(rp, string, count, GfxBase);
-        } else if(colorfont) {
-            ColorFontBasedText(rp, string, count, GfxBase);
-        } else {
-            BltTemplateBasedText(rp, string, count, GfxBase);
+        for (; count > 0; string += piece.count, count -= piece.count) {
+            text_piece(rp, string, count, pos, &piece);
+            /* A piece too wide or too tall for a raster of WORDs, or that
+               reaches past the coordinates of a WORD, is not drawn: no
+               bitmap has pixels out there. */
+            if (!tall && piece.maxx >= piece.minx && piece.maxx - piece.minx < TEXT_PIECE &&
+                pos >= -32768 && pos <= 32767 &&
+                pos + piece.minx >= -32768 && pos + piece.maxx <= 32767) {
+                struct TextExtent te;
+
+                /* what TextExtent() gives for the piece */
+                te.te_Width = piece.advance;
+                te.te_Height = ctf->ctf_TF.tf_YSize;
+                te.te_Extent.MinX = piece.minx;
+                te.te_Extent.MaxX = piece.maxx;
+                te.te_Extent.MinY = -ctf->ctf_TF.tf_Baseline;
+                te.te_Extent.MaxY = te.te_Height - 1 - ctf->ctf_TF.tf_Baseline;
+                if (rp->cp_x != pos)
+                    Move(rp, (WORD)pos, rp->cp_y);
+                if(antialias) {
+                    BltTemplateAlphaBasedText(rp, string, piece.count, &te, GfxBase);
+                } else if(colorfont) {
+                    ColorFontBasedText(rp, string, piece.count, &te, GfxBase);
+                } else {
+                    BltTemplateBasedText(rp, string, piece.count, &te, piece.cells8, GfxBase);
+                }
+            }
+            pos += piece.advance;
         }
+        Move(rp, (WORD)pos, rp->cp_y);
     }
 
     AROS_LIBFUNC_EXIT
@@ -95,9 +208,10 @@ void ColorFontBasedText(struct RastPort *rp, CONST_STRPTR text, ULONG len,
 /***************************************************************************/
 
 void BltTemplateBasedText(struct RastPort *rp, CONST_STRPTR text, ULONG len,
+                          const struct TextExtent *extent, BOOL cells8,
                           struct GfxBase *GfxBase)
 {
-    struct TextExtent    te;
+    struct TextExtent    te = *extent;
     struct TextFont     *tf;
     WORD                 raswidth, raswidth16, raswidth_bpr, rasheight, x, y, gx;
     UBYTE               *raster;
@@ -108,43 +222,10 @@ void BltTemplateBasedText(struct RastPort *rp, CONST_STRPTR text, ULONG len,
     tf = rp->Font;
     is_bold = (rp->AlgoStyle & FSF_BOLD) != 0;
     is_italic = (rp->AlgoStyle & FSF_ITALIC) != 0;
-    fastfont = !is_bold && !is_italic && tf->tf_XSize == 8 &&
+    /* Text() has measured the piece, and seen whether each of its glyphs
+       is a byte-aligned cell of 8 pixels */
+    fastfont = cells8 && !is_bold && !is_italic && tf->tf_XSize == 8 &&
                rp->TxSpacing == 0;
-
-    if (fastfont)
-    {
-        ULONG i;
-
-        for (i = 0; i < len; i++)
-        {
-            UBYTE c = text[i];
-            ULONG idx = (c < tf->tf_LoChar || c > tf->tf_HiChar) ?
-                        NUMCHARS(tf) - 1 : c - tf->tf_LoChar;
-            ULONG charloc = ((ULONG *)tf->tf_CharLoc)[idx];
-
-            if ((charloc & 0xFFFF) != 8 || ((charloc >> 16) & 7) ||
-                (tf->tf_CharKern &&
-                    ((WORD *)tf->tf_CharKern)[idx] != 0) ||
-                (tf->tf_CharSpace &&
-                    ((WORD *)tf->tf_CharSpace)[idx] != 8))
-            {
-                fastfont = FALSE;
-                break;
-            }
-        }
-    }
-
-    if (fastfont)
-    {
-        te.te_Width = len * 8;
-        te.te_Height = tf->tf_YSize;
-        te.te_Extent.MinX = 0;
-        te.te_Extent.MaxX = te.te_Width - 1;
-        te.te_Extent.MinY = -tf->tf_Baseline;
-        te.te_Extent.MaxY = te.te_Height - 1 - tf->tf_Baseline;
-    }
-    else
-        TextExtent(rp, text, len, &te);
 
     raswidth  = te.te_Extent.MaxX - te.te_Extent.MinX + 1;
     rasheight = te.te_Extent.MaxY - te.te_Extent.MinY + 1;
@@ -425,80 +506,62 @@ void BltTemplateBasedText(struct RastPort *rp, CONST_STRPTR text, ULONG len,
 
 /***************************************************************************/
 
-void BltTemplateAlphaBasedText(struct RastPort *rp, CONST_STRPTR text, ULONG len,
-                               struct GfxBase *GfxBase)
+/*
+ * Lay the glyphs of a chunky (one byte per pixel) font out into raster:
+ * additive for antialiased fonts, replacing for colour fonts.
+ */
+static void chunky_text(struct RastPort *rp, CONST_STRPTR text, ULONG len, UBYTE *raster,
+                        WORD raswidth_bpr, WORD rasheight, WORD x, UBYTE *chardata, BOOL additive)
 {
-    struct TextExtent    te;
-    struct TextFont     *tf;
-    WORD                 raswidth, raswidth_bpr, rasheight, x, y, gx;
-    UBYTE               *raster;
-    BOOL                 is_bold, is_italic;
+    struct TextFont *tf = rp->Font;
+    BOOL is_bold   = (rp->AlgoStyle & FSF_BOLD) != 0;
+    BOOL is_italic = (rp->AlgoStyle & FSF_ITALIC) != 0;
+    WORD y, gx;
 
-    /* CyberGfxBase is placed inside GfxBase, so it's static */
-    if(!CyberGfxBase)
-        CyberGfxBase = OpenLibrary("cybergraphics.library", 0);
-    if(!CyberGfxBase)
-        return;
+    while(len--) {
+        UBYTE c = *text++;
+        ULONG idx;
+        ULONG charloc;
+        UWORD glyphwidth, glyphpos, bold;
+        UBYTE *glyphdata;
+        UBYTE *dst;
 
-    TextExtent(rp, text, len, &te);
+        if(c < tf->tf_LoChar || c > tf->tf_HiChar) {
+            idx = NUMCHARS(tf) - 1;
+        } else {
+            idx = c - tf->tf_LoChar;
+        }
 
-    raswidth  = te.te_Extent.MaxX - te.te_Extent.MinX + 1;
-    rasheight = te.te_Extent.MaxY - te.te_Extent.MinY + 1;
+        charloc = ((ULONG *)tf->tf_CharLoc)[idx];
 
-    raswidth_bpr = raswidth;
+        glyphwidth = charloc & 0xFFFF;
+        glyphpos = charloc >> 16;
 
-    if((raster = AllocVec(raswidth * rasheight, MEMF_CLEAR))) {
-        tf = rp->Font;
+        if(tf->tf_CharKern) {
+            x += ((WORD *)tf->tf_CharKern)[idx];
+        }
 
-        x = -te.te_Extent.MinX;
+        for(bold = 0; bold <= is_bold; bold++) {
+            WORD wx;
+            WORD italicshift, italiccheck = 0;
 
-        is_bold   = (rp->AlgoStyle & FSF_BOLD) != 0;
-        is_italic = (rp->AlgoStyle & FSF_ITALIC) != 0;
-
-        while(len--) {
-            UBYTE c = *text++;
-            ULONG idx;
-            ULONG charloc;
-            UWORD glyphwidth, glyphpos, bold;
-            UBYTE *glyphdata;
-            UBYTE *dst;
-
-            if(c < tf->tf_LoChar || c > tf->tf_HiChar) {
-                idx = NUMCHARS(tf) - 1;
+            if(is_italic) {
+                italiccheck = tf->tf_Baseline;
+                italicshift = italiccheck / 2;
             } else {
-                idx = c - tf->tf_LoChar;
+                italicshift = 0;
             }
 
-            charloc = ((ULONG *)tf->tf_CharLoc)[idx];
+            wx = x + italicshift + (bold ? tf->tf_BoldSmear : 0);
 
-            glyphwidth = charloc & 0xFFFF;
-            glyphpos = charloc >> 16;
+            glyphdata = chardata + glyphpos;
+            dst = raster + wx;
 
-            if(tf->tf_CharKern) {
-                x += ((WORD *)tf->tf_CharKern)[idx];
-            }
+            for(y = 0; y < rasheight; y++) {
+                UBYTE *glyphdatax = glyphdata;
+                UBYTE *dstx = dst;
 
-
-            for(bold = 0; bold <= is_bold; bold++) {
-                WORD wx;
-                WORD italicshift, italiccheck = 0;
-
-                if(is_italic) {
-                    italiccheck = tf->tf_Baseline;
-                    italicshift = italiccheck / 2;
-                } else {
-                    italicshift = 0;
-                }
-
-                wx = x + italicshift + (bold ? tf->tf_BoldSmear : 0);
-
-                glyphdata = ((UBYTE *)((struct ColorTextFont *)tf)->ctf_CharData[0]) + glyphpos;
-                dst = raster + wx;
-
-                for(y = 0; y < rasheight; y++) {
-                    UBYTE *glyphdatax = glyphdata;
-                    UBYTE *dstx = dst;
-
+                if(additive) {
                     for(gx = 0; gx < glyphwidth; gx++) {
                         UWORD old = *dstx;
 
@@ -506,31 +569,62 @@ void BltTemplateAlphaBasedText(struct RastPort *rp, CONST_STRPTR text, ULONG len
                         if(old > 255) old = 255;
                         *dstx++ = old;
                     }
+                } else {
+                    for(gx = 0; gx < glyphwidth; gx++) {
+                        UBYTE p = *glyphdatax++;
 
-                    glyphdata += tf->tf_Modulo * 8;
-                    dst += raswidth_bpr;
+                        if(p || !bold) *dstx = p;
 
-                    if(is_italic) {
-                        italiccheck--;
-                        if(italiccheck & 1) {
-                            italicshift--;
-                            dst--;
-                        }
+                        dstx++;
                     }
+                }
 
-                } /* for(y = 0; y < rasheight; y++) */
+                glyphdata += tf->tf_Modulo * 8;
+                dst += raswidth_bpr;
 
-            } /* for(bold = 0; bold < ((rp->AlgoStyle & FSF_BOLD) ? 2 : 1); bold++) */
-
-            if(tf->tf_CharSpace) {
-                x += ((WORD *)tf->tf_CharSpace)[idx];
-            } else {
-                x += tf->tf_XSize;
+                if(is_italic) {
+                    italiccheck--;
+                    if(italiccheck & 1) {
+                        italicshift--;
+                        dst--;
+                    }
+                }
             }
+        }
 
-            x += rp->TxSpacing;
+        if(tf->tf_CharSpace) {
+            x += ((WORD *)tf->tf_CharSpace)[idx];
+        } else {
+            x += tf->tf_XSize;
+        }
 
-        } /* while(len--) */
+        x += rp->TxSpacing;
+    }
+}
+
+
+void BltTemplateAlphaBasedText(struct RastPort *rp, CONST_STRPTR text, ULONG len,
+                               const struct TextExtent *extent,
+                               struct GfxBase *GfxBase)
+{
+    struct TextExtent    te = *extent;
+    WORD                 raswidth, raswidth_bpr, rasheight;
+    UBYTE               *raster;
+
+    /* CyberGfxBase is placed inside GfxBase, so it's static */
+    if(!CyberGfxBase)
+        CyberGfxBase = OpenLibrary("cybergraphics.library", 0);
+    if(!CyberGfxBase)
+        return;
+
+    raswidth  = te.te_Extent.MaxX - te.te_Extent.MinX + 1;
+    rasheight = te.te_Extent.MaxY - te.te_Extent.MinY + 1;
+
+    raswidth_bpr = raswidth;
+
+    if((raster = AllocVec(raswidth * rasheight, MEMF_CLEAR))) {
+        chunky_text(rp, text, len, raster, raswidth_bpr, rasheight, -te.te_Extent.MinX,
+                    (UBYTE *)((struct ColorTextFont *)rp->Font)->ctf_CharData[0], TRUE);
 
         if(rp->AlgoStyle & FSF_UNDERLINED) {
             UBYTE *dst;
@@ -584,20 +678,18 @@ void BltTemplateAlphaBasedText(struct RastPort *rp, CONST_STRPTR text, ULONG len
 /***************************************************************************/
 
 void ColorFontBasedText(struct RastPort *rp, CONST_STRPTR text, ULONG len,
+                        const struct TextExtent *extent,
                         struct GfxBase *GfxBase)
 {
-    struct TextExtent    te;
+    struct TextExtent    te = *extent;
     struct TextFont     *tf;
-    WORD                 raswidth, raswidth_bpr, rasheight, x, y, gx;
+    WORD                 raswidth, raswidth_bpr, rasheight;
     UBYTE               *raster, *chunky;
-    BOOL                 is_bold, is_italic;
 
     tf = rp->Font;
     if(!ExtendFont(tf, NULL)) return;
 
     chunky = ((struct TextFontExtension_intern *)(tf->tf_Extension))->hash->chunky_colorfont;
-
-    TextExtent(rp, text, len, &te);
 
     if((rp->DrawMode & ~INVERSVID) == JAM2) {
         ULONG             old_drmd = GetDrMd(rp);
@@ -617,87 +709,7 @@ void ColorFontBasedText(struct RastPort *rp, CONST_STRPTR text, ULONG len,
     raswidth_bpr = raswidth;
 
     if((raster = AllocVec(raswidth * rasheight, MEMF_CLEAR))) {
-        x = -te.te_Extent.MinX;
-
-        is_bold   = (rp->AlgoStyle & FSF_BOLD) != 0;
-        is_italic = (rp->AlgoStyle & FSF_ITALIC) != 0;
-
-        while(len--) {
-            UBYTE c = *text++;
-            ULONG idx;
-            ULONG charloc;
-            UWORD glyphwidth, glyphpos, bold;
-            UBYTE *glyphdata;
-            UBYTE *dst;
-
-            if(c < tf->tf_LoChar || c > tf->tf_HiChar) {
-                idx = NUMCHARS(tf) - 1;
-            } else {
-                idx = c - tf->tf_LoChar;
-            }
-
-            charloc = ((ULONG *)tf->tf_CharLoc)[idx];
-
-            glyphwidth = charloc & 0xFFFF;
-            glyphpos = charloc >> 16;
-
-            if(tf->tf_CharKern) {
-                x += ((WORD *)tf->tf_CharKern)[idx];
-            }
-
-
-            for(bold = 0; bold <= is_bold; bold++) {
-                WORD wx;
-                WORD italicshift, italiccheck = 0;
-
-                if(is_italic) {
-                    italiccheck = tf->tf_Baseline;
-                    italicshift = italiccheck / 2;
-                } else {
-                    italicshift = 0;
-                }
-
-                wx = x + italicshift + (bold ? tf->tf_BoldSmear : 0);
-
-                glyphdata = chunky + glyphpos;
-                dst = raster + wx;
-
-                for(y = 0; y < rasheight; y++) {
-                    UBYTE *glyphdatax = glyphdata;
-                    UBYTE *dstx = dst;
-
-                    for(gx = 0; gx < glyphwidth; gx++) {
-                        UBYTE p = *glyphdatax++;
-
-                        if(p || !bold) *dstx = p;
-
-                        dstx++;
-                    }
-
-                    glyphdata += tf->tf_Modulo * 8;
-                    dst += raswidth_bpr;
-
-                    if(is_italic) {
-                        italiccheck--;
-                        if(italiccheck & 1) {
-                            italicshift--;
-                            dst--;
-                        }
-                    }
-
-                } /* for(y = 0; y < rasheight; y++) */
-
-            } /* for(bold = 0; bold < ((rp->AlgoStyle & FSF_BOLD) ? 2 : 1); bold++) */
-
-            if(tf->tf_CharSpace) {
-                x += ((WORD *)tf->tf_CharSpace)[idx];
-            } else {
-                x += tf->tf_XSize;
-            }
-
-            x += rp->TxSpacing;
-
-        } /* while(len--) */
+        chunky_text(rp, text, len, raster, raswidth_bpr, rasheight, -te.te_Extent.MinX, chunky, FALSE);
 
 #if 0
         if(rp->AlgoStyle & FSF_UNDERLINED) {

@@ -183,8 +183,14 @@ static BOOL xhciObtainHWEndpoint(struct PCIController *hc, struct IOUsbHWReq *io
     struct pciusbXHCIDevice *devCtx = NULL;
     ULONG txep;
     BOOL autoCreated = FALSE;
+    const BOOL lockCreate = allowEp0AutoCreate &&
+                            (ioreq->iouh_DevAddr == 0) && (ioreq->iouh_Endpoint == 0);
 
     (void)ownerList;
+
+    /* The port task may be creating this context right now; don't make a second one */
+    if(lockCreate)
+        ObtainSemaphore(&xhciGetHCPrivate(hc)->xhc_DevLock);
 
     /*
      * DevAddr 0 is ambiguous when multiple devices are in the Default state.
@@ -212,6 +218,9 @@ static BOOL xhciObtainHWEndpoint(struct PCIController *hc, struct IOUsbHWReq *io
         if(devCtx)
             autoCreated = TRUE;
     }
+
+    if(lockCreate)
+        ReleaseSemaphore(&xhciGetHCPrivate(hc)->xhc_DevLock);
 
     if(!devCtx) {
         pciusbWarn("xHCI",
@@ -374,7 +383,7 @@ BOOL xhciActivateEndpointTransfer(struct PCIController *hc, struct PCIUnit *unit
 {
     BOOL ok = FALSE;
 
-    Disable();
+    xhciUnitLock(unit);
     if((ioreq->iouh_DriverPrivate1 = driprivate) != NULL) {
         unit->hu_DevBusyReq[devadrep] = ioreq;
 
@@ -385,7 +394,7 @@ BOOL xhciActivateEndpointTransfer(struct PCIController *hc, struct PCIUnit *unit
                 ok = TRUE;
         }
     }
-    Enable();
+    xhciUnitUnlock(unit);
 
     if(!ok) {
         Remove(&ioreq->iouh_Req.io_Message.mn_Node);
@@ -421,6 +430,14 @@ WORD xhciQueuePayloadTRBs(struct PCIController *hc, struct IOUsbHWReq *ioreq,
     driprivate->dpBounceLen = dmalen;
     driprivate->dpBounceDir = effdir;
 
+#if defined(__AROSEXEC_SMP__)
+    /*
+     * The TD goes on the ring, and the request learns which TRBs are its
+     * own, in one step: the controller can reach the TD without waiting
+     * for a doorbell, and the interrupt handler works from both.
+     */
+    xhciUnitLock(hc->hc_Unit);
+#endif
     queued = xhciQueueData_IO(hc, epring,
                               (UQUAD)(IPTR)dmaptr,
                               dmalen,
@@ -438,6 +455,9 @@ WORD xhciQueuePayloadTRBs(struct PCIController *hc, struct IOUsbHWReq *ioreq,
         driprivate->dpBounceLen = 0;
         driprivate->dpBounceDir = 0;
     }
+#if defined(__AROSEXEC_SMP__)
+    xhciUnitUnlock(hc->hc_Unit);
+#endif
 
     return queued;
 }

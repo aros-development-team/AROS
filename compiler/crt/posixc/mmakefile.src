@@ -262,6 +262,9 @@ POSIXC := \
     write
 
 POSIXC_LOCALE := \
+    __posixc_locale \
+    __posixc_localeenv \
+    duplocale \
     freelocale \
     localeconv_l \
     newlocale \
@@ -275,9 +278,28 @@ POSIXC_LOCALE := \
     strtoll_l \
     strtoull_l \
     strxfrm_l \
+    setlocale \
     uselocale
 
 POSIXC_WCHAR := \
+    fgetwc \
+    fgetws \
+    fputwc \
+    fputws \
+    fwide \
+    getwc \
+    putwc \
+    ungetwc \
+    getwchar \
+    putwchar \
+    vfwprintf \
+    fwprintf \
+    vwprintf \
+    wprintf \
+    vfwscanf \
+    fwscanf \
+    vwscanf \
+    wscanf \
     mbsnrtowcs \
     wcsnrtombs \
     wcswcs \
@@ -289,6 +311,7 @@ POSIXC_WCHAR_LOCALE := \
     iswalpha_l \
     iswblank_l \
     iswcntrl_l \
+    iswctype_l \
     iswdigit_l \
     iswgraph_l \
     iswlower_l \
@@ -297,8 +320,11 @@ POSIXC_WCHAR_LOCALE := \
     iswspace_l \
     iswupper_l \
     iswxdigit_l \
+    towctrans_l \
     towlower_l \
     towupper_l \
+    wctrans_l \
+    wctype_l \
     wcscoll_l \
     wcsxfrm_l
 
@@ -310,6 +336,7 @@ POSIXC_ARCH := \
 
 POSIXC_LINKLIB := \
     ctype \
+    ctype_std \
     fnmatch \
     ftime \
     gcvt \

@@ -1,0 +1,22 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+include $(SRCDIR)/config/aros.cfg
+
+CUNITEXEDIR := $(AROS_TESTS)/cunit/charset
+
+#MM- test : test-charset-cunit
+#MM- test-quick : test-charset-cunit-quick
+
+#MM- test-charset-cunit : test-charset-$(TARGET_UNITTESTS)-cunit
+#MM- test-charset-cunit-quick : test-charset-$(TARGET_UNITTESTS)-cunit-quick
+
+#MM test-charset-yes-cunit : includes linklibs linklibs-cunit workbench-libs-charset
+
+USER_INCLUDES := -I$(AROS_CONTRIB_INCLUDES)
+USER_LDFLAGS := -L$(AROS_CONTRIB_LIB)
+
+%build_prog mmake=test-charset-yes-cunit \
+    files=cunit-charset targetdir=$(CUNITEXEDIR) \
+    progname=cunit-charset uselibs="cunit posixc"
+
+%common

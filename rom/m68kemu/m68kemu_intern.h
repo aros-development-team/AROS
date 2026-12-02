@@ -12,6 +12,8 @@
 #include <exec/ports.h>
 #include <dos/bptr.h>
 
+#include "m68kemu_engine.h"            /* the interface of the optional engine (m68kemu_engine.c) */
+
 struct M68KEmuLibBase
 {
     struct Library          lib;
@@ -86,6 +88,9 @@ struct M68KTaskState
     UWORD   nest_depth;
     struct { ULONG m68k; APTR native; APTR obj; } msgstack[16];   /* methods passed to 68k dispatchers */
     UWORD   msgdepth;
+    APTR    gnew_class;                   /* NewObjectA from 68k code: the class it asked for ... */
+    UWORD   gnew_depth;                   /* ... at this method depth ... */
+    ULONG   gnew;                         /* ... and the object its 68k class made in 68k memory itself */
     ULONG   tail_pc;                      /* after this thunk, continue in 68k code here ... */
     ULONG   tail_d0, tail_a0, tail_a6;    /* ... with these registers; its RTS returns to the caller */
     BOOL    ccr_valid;                    /* a thunk set the caller's condition codes */
@@ -98,6 +103,7 @@ struct M68KTaskState
     UWORD   nstash;
     struct MsgPort *cia_port;             /* timer.device requests that wake its waits for CIA timers */
     struct timerequest *cia_req, *delay_req;
+    ULONG   stk_lower, stk_upper;         /* the stack StackSwap() put it on, as tc_SPLower/tc_SPUpper; 0: its own */
     ULONG   cause_is[8];                  /* the software interrupts Cause() is running ... */
     UBYTE   cause_depth, cause_again;     /* ... and which were Caused again meanwhile */
 };
@@ -164,6 +170,7 @@ struct M68KEmuContext
     #define M68KEMU_MAX_IOREQS 64
     struct M68KIoMap { ULONG m68k; struct IORequest *native; UBYTE kind; BOOL pending; struct MsgPort *ownport; } ioreqs[M68KEMU_MAX_IOREQS];
     ULONG   pubsems[16];           /* AddSemaphore()d m68k semaphores, for FindSemaphore */
+    ULONG   pubports[16];          /* AddPort()ed m68k message ports, for FindPort */
 
     /* native BOOPSI classes used from m68k code (m68kemu_boopsi.c) */
     #define M68KEMU_MAX_BOBJS    512
@@ -195,6 +202,7 @@ struct M68KEmuContext
     ULONG   m68k_proc;          /* the program's 68k Process */
     struct { char name[64]; ULONG base, reopen; } m68klibs[16];   /* 68k libraries loaded from disk */
     UWORD   num_m68klibs;
+    UWORD   reserved_m68klibs;   /* slots reserved by manual library inits currently running */
     struct { ULONG m68k; struct NotifyRequest *nr; } notify[64];   /* the program's file notifications */
     UWORD   num_notify;
     ULONG   cb_stack_top;       /* stack for 68k callbacks made with no 68k caller */
@@ -202,11 +210,17 @@ struct M68KEmuContext
     struct Message *wb_startup; /* the Workbench startup message, until the program replies it */
     BOOL    wb_queued;          /* ... queued at the program's port */
     ULONG   wb_m68k, wb_args, wb_argsize;   /* ... in the program's layout, with its arguments */
-    struct M68KClassRec { struct M68KEmuContext *ctx; ULONG m68k; struct IClass *native; ULONG body; char *id; } m68kclasses[32];
-    UWORD   num_m68kclasses;    /* BOOPSI classes the program made */
+    /* BOOPSI classes the program made: the first block of records here, the
+       others made as it makes more and never moved, since each native class
+       keeps the address of its record in its dispatcher hook */
+    #define M68KEMU_CLASS_BLOCK  32
+    #define M68KEMU_CLASS_BLOCKS 32
+    struct M68KClassRec { struct M68KEmuContext *ctx; ULONG m68k; struct IClass *native; ULONG body; char *id; } m68kclasses[M68KEMU_CLASS_BLOCK];
+    struct M68KClassRec *m68kclass_more[M68KEMU_CLASS_BLOCKS - 1];
+    UWORD   num_m68kclasses;
     struct { APTR native; ULONG m68k; } tagorigin[8];   /* native copies of the program's tag lists in use */
     UWORD   num_tagorigin;
-    struct { APTR font; ULONG name; } fontnames[16];   /* 68k copies of font names */
+    ULONG   fontnames[16];         /* 68k copies of font names, found by their content */
     struct { ULONG m68k; struct DiskObject *native; ULONG size; ULONG img[2], imgsize[2], pal[2], palsize[2]; } icons[64];   /* DiskObjects in 68k layout */
     ULONG   num_icons;
     BOOL    trace_end;          /* M68KEMU_TRACE=end: the last library calls, printed when the program ends */
@@ -283,10 +297,24 @@ struct M68KEmuContext
 
     BOOL    running;
     LONG    exit_code;
-    /* Shadow struct mapping: m68k addr <-> native ptr */
+    /* Shadow struct mapping: m68k addr <-> native ptr. The entry of a
+       Process also keeps what m68k_process_streams() last wrote into its
+       three stream fields: the native streams and the handles they had. */
     #define M68KEMU_MAX_SHADOWS 1024
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[M68KEMU_MAX_SHADOWS];
+    struct {
+        ULONG m68k_addr; void *native_ptr; UWORD type;
+        UBYTE streams_valid;
+        BPTR  stream_native[3];
+        ULONG stream_handle[3];
+    } shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_shadows;
+
+    /* Native MsgPorts created by CreateMsgPort() in this context, tracked
+       separately from shadow_map[] so DeleteMsgPort() destroys only owned
+       ports and invalidates every shadow alias pointing to the freed port. */
+    #define M68KEMU_MAX_OWNED_PORTS M68KEMU_MAX_SHADOWS
+    struct MsgPort *owned_ports[M68KEMU_MAX_OWNED_PORTS];
+    UWORD num_owned_ports;
 
     /* Program name for GetProgramName */
     char    program_name[256];
@@ -296,6 +324,39 @@ struct M68KEmuContext
     UWORD   beam_v;     /* vertical position 0-312 */
     UBYTE   beam_h;     /* horizontal position 0-226 */
     UBYTE   beam_lof;   /* long frame flag (toggled each frame) */
+
+    /* The optional engine (m68kemu_engine.c): it runs the program's code
+       between the instructions the interpreter has to take. All of this
+       stays 0 without M68KEMU_CPU. */
+    #define M68KCPU_INTERPRETER 1   /* M68KEMU_CPU=interpreter */
+    #define M68KCPU_ENGINE      2   /* jit: the engine, or the program is not run */
+    #define M68KCPU_AUTO        3   /* auto: the engine when it is there and works */
+    UBYTE   eng_mode;               /* what M68KEMU_CPU asked for, 0 when it is not set */
+    BOOL    eng_run;                /* this run uses the engine */
+    BOOL    eng_fault;              /* the engine failed: the result of the run is 20 */
+    BOOL    eng_map_ok;             /* the map tells the engine all the host has to see */
+    BOOL    eng_cpu_said;           /* "no engine CPU for a task" was reported */
+    BOOL    eng_refused;            /* jit, and the program's own engine CPU could not be made: no run */
+    BOOL    eng_kept;               /* the engine did not let its domain go: nothing it points into is freed */
+    LONG    eng_status;             /* what domain_create answered */
+    const char *eng_why;            /* auto: why the interpreter runs the program */
+    struct Library *eng_base;
+    const struct M68KEngOps *eng_ops;
+    struct M68KEngDomain *eng_domain;
+    struct M68KEngHost eng_host;
+    struct M68KEngMap eng_map;
+    ULONG   eng_plane_lo, eng_plane_hi;     /* the bitplane range the map has */
+    UQUAD   eng_interp;             /* instructions the interpreter ran in a run on the engine */
+    /* objects 68k classes made in 68k memory themselves: the first block lives
+       in the context, extra blocks grow on demand up to M68KEMU_MAX_GOBJS */
+    #define M68KEMU_GOBJ_BLOCK  512
+    #define M68KEMU_GOBJ_BLOCKS 16
+    #define M68KEMU_MAX_GOBJS   (M68KEMU_GOBJ_BLOCK * M68KEMU_GOBJ_BLOCKS)
+    ULONG   gobjs[M68KEMU_GOBJ_BLOCK];
+    ULONG  *gobj_more[M68KEMU_GOBJ_BLOCKS - 1];
+    UWORD   num_gobjs;
+    BOOL    tags_keep_guest;          /* the tag list being translated goes to a 68k class's own dispatcher */
+    BOOL    gobjs_full_said, gobjs_bad_said, gobjs_tag_said;
 };
 
 
@@ -316,6 +377,7 @@ APTR  m68k_image_cached(struct M68KEmuContext *ctx, ULONG mi);
 void  m68k_image_cache_free(struct M68KEmuContext *ctx);
 BPTR  m68k_bptr_in(struct M68KEmuContext *ctx, ULONG v);
 void  m68k_bptr_drop(struct M68KEmuContext *ctx, ULONG v);
+ULONG m68k_native_out(struct M68KEmuContext *ctx, APTR p);
 void  m68k_low_write_trap(struct M68KEmuContext *ctx, ULONG addr, const char *who);
 void  m68k_planar_touch(struct M68KEmuContext *ctx, ULONG addr, ULONG nbytes);
 void  m68k_cia_timer_control(struct M68KEmuContext *ctx, int chip, int timer, UBYTE cr);
@@ -340,6 +402,17 @@ void  M68KEmu_FreeNestCpus(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
 void  M68KEmu_StopCpu(struct M68KEmuContext *ctx, void *cpu);
 void  m68k_restore_windowptr(struct M68KEmuContext *ctx);
 void  m68k_dump_callring(struct M68KEmuContext *ctx);
+/* m68kemu_engine.c: the optional engine */
+LONG  m68k_engine_select(struct M68KEmuContext *ctx);      /* M68KEMU_CPU; -1: the program is not run */
+void  m68k_engine_close(struct M68KEmuContext *ctx);
+void  m68k_engine_invalidate(struct M68KEmuContext *ctx);  /* 68k code was written */
+BOOL  m68k_engine_map(struct M68KEmuContext *ctx);
+void  m68k_engine_report(struct M68KEmuContext *ctx);
+void  m68k_engine_say(struct M68KEmuContext *ctx, const char *fmt, ...);
+const char *m68k_engine_name(struct M68KEmuContext *ctx);  /* the program, short enough for a line */
+/* m68kemu_moira.cpp: the engine's accesses to the ranges the host has to see */
+ULONG M68KEmu_EngineRead(APTR host_domain, APTR host_cpu, ULONG addr, ULONG width, ULONG pc, ULONG *value);
+ULONG M68KEmu_EngineWrite(APTR host_domain, APTR host_cpu, ULONG addr, ULONG width, ULONG value, ULONG pc);
 /* m68kemu_tasks.c */
 struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx);       /* this task's state, made on first use */
 struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task);   /* NULL: not a task of the program */
@@ -358,6 +431,8 @@ void  m68k_sem_list(struct M68KEmuContext *ctx, ULONG list, BOOL obtain);
 void  m68k_gfx_disown(struct M68KEmuContext *ctx, APTR p);
 void  m68k_gil_init(struct M68KEmuContext *ctx);
 void  m68k_gil_obtain(struct M68KEmuContext *ctx);
+/* IDNestCnt and TDNestCnt of the program's ExecBase follow ctx->disable and ctx->forbid */
+void  m68k_nest_counts(struct M68KEmuContext *ctx);
 void  m68k_gil_release(struct M68KEmuContext *ctx);
 void  m68k_gil_yield(struct M68KEmuContext *ctx);
 BOOL  m68k_port_is_68k(struct M68KEmuContext *ctx, ULONG mport);
@@ -437,6 +512,19 @@ static inline BOOL m68k_write_allowed(struct M68KEmuContext *ctx, ULONG addr)
         addr == 0x6C || addr == 0x10 || (addr >= 0x140 && addr < 0x190);
 }
 
+/* The program's own writes while low_guard is active: the reset vectors
+   (0-7) and the emulator's stubs and cells (0x100-0x1BF) are not its to
+   change; the rest of the vector table is. TRUE when a write of size bytes
+   at addr touches one of the two. These are the two ranges that the CPU's
+   write8 and write16 drop (m68kemu_moira.cpp); CopyMem asks about its span.
+   (m68k_write_allowed() above is the rule for the thunks' own writes, and its
+   0x140-0x18F is where the emulator writes those stubs.) */
+static inline BOOL m68k_guest_write_guarded(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
+{
+    return ctx->low_guard && size &&
+        (addr < 8 || (addr < 0x1C0 && (addr >= 0x100 || size > 0x100 - addr)));
+}
+
 static inline void m68k_write16(struct M68KEmuContext *ctx, ULONG addr, UWORD val)
 {
     if (addr >= ctx->mem_size || ctx->mem_size - addr < 2) return;
@@ -473,9 +561,13 @@ extern "C" {
 #endif
 
 struct M68KEmuContext *M68KEmu_CreateContext(struct M68KEmuLibBase *base);
+struct M68KEmuContext *M68KEmu_CreateContextWithStack(struct M68KEmuLibBase *base,
+                                                  ULONG requested_stack);
 void   M68KEmu_DestroyContext(struct M68KEmuContext *ctx);
 LONG   M68KEmu_Execute(struct M68KEmuContext *ctx);
 ULONG  M68KEmu_HeapAlloc(struct M68KEmuContext *ctx, ULONG size, ULONG requirements);
+void   M68KEmu_GuestObjectsFreed(struct M68KEmuContext *ctx, ULONG start, ULONG end);   /* m68kemu_boopsi.c */
+IPTR   M68KEmu_GuestValue(struct M68KEmuContext *ctx, ULONG v, IPTR d);   /* m68kemu_boopsi.c: d, or 0 for an object a 68k class made */
 void   M68KEmu_HeapFree(struct M68KEmuContext *ctx, ULONG addr, ULONG size);
 ULONG  M68KEmu_HeapAvail(struct M68KEmuContext *ctx, ULONG reqs);
 struct BitMap *m68k_bitmap_in(struct M68KEmuContext *ctx, ULONG mb, struct BitMap *scratch);
@@ -484,7 +576,14 @@ ULONG  M68KEmu_HeapAllocAbs(struct M68KEmuContext *ctx, ULONG size, ULONG addr);
 void   m68k_publish_base(struct M68KEmuContext *ctx, ULONG base, const char *name);
 ULONG  M68KEmu_LoadHunks(struct M68KEmuContext *ctx, BPTR segList);
 ULONG  M68KEmu_LoadHunksFromMemory(struct M68KEmuContext *ctx, UBYTE *data, LONG size);
+BOOL   M68KEmu_ImageHunk(struct M68KEmuContext *ctx, ULONG data, ULONG *size, ULONG *next);
+void   M68KEmu_FreeImage(struct M68KEmuContext *ctx, ULONG entry);
+void   M68KEmu_FreeHunks(struct M68KEmuContext *ctx, ULONG entry);
 ULONG  M68KEmu_LoadM68KLibrary(struct M68KEmuContext *ctx, const char *name, ULONG version);
+ULONG  M68KEmu_AddLibrary(struct M68KEmuContext *ctx, ULONG lib);
+ULONG  M68KEmu_MakeFunctions(struct M68KEmuContext *ctx, ULONG target, ULONG array, ULONG disp);
+ULONG  M68KEmu_MakeLibrary(struct M68KEmuContext *ctx, ULONG funcInit, ULONG structInit, ULONG libInit,
+                           ULONG dataSize, ULONG segList);
 ULONG  M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, UWORD lib_id,
                              const char *name, UWORD num_vectors,
                              const struct M68KThunkEntry *thunks, ULONG num_thunks,

@@ -13,7 +13,7 @@
 /****** usergroup.library/getutent *******************************************
 
     NAME
-        getutent, setutent, endutent - utmp database operations
+        getutent, setutent, endutent
 
     SYNOPSIS
         #include <utmp.h>
@@ -29,6 +29,8 @@
         void endutent(void);
 
     FUNCTION
+        Utmp database operations.
+
         These functions operate on the utmp database.  There is an utmp
         entry for each active session.  A session is started with login
         command and finished with logout command.

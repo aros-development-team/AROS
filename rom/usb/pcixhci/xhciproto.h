@@ -168,8 +168,6 @@ WORD xhciQueueTRB(struct PCIController *hc, volatile struct pcisusbXHCIRing *rin
                   ULONG trbflags);
 WORD xhciQueueTRB_IO(struct PCIController *hc, volatile struct pcisusbXHCIRing *ring, UQUAD payload,
                      ULONG plen, ULONG trbflags, struct IORequest *ioreq);
-WORD xhciQueueData(struct PCIController *hc, volatile struct pcisusbXHCIRing *ring, UQUAD payload, ULONG plen,
-                   ULONG trbflags, BOOL ioconlast);
 WORD xhciQueueData_IO(struct PCIController *hc, volatile struct pcisusbXHCIRing *ring, UQUAD payload, ULONG plen,
                       ULONG trbflags, BOOL ioconlast, struct IORequest *ioreq);
 
@@ -184,11 +182,15 @@ void xhciHandleFinishedTDs(struct PCIController *hc, struct timerequest *timerre
 void xhciFreeAsyncContext(struct PCIController *hc, struct PCIUnit *unit, struct IOUsbHWReq *ioreq);
 void xhciFreePeriodicContext(struct PCIController *hc, struct PCIUnit *unit, struct IOUsbHWReq *ioreq);
 void xhciFinishRequest(struct PCIController *hc, struct PCIUnit *unit, struct IOUsbHWReq *ioreq);
+#if defined(__AROSEXEC_SMP__)
+void xhciFreeDeferredPrivates(struct PCIController *hc);
+#endif
 
 WORD xhciInitIsochIO(struct PCIController *hc, struct RTIsoNode *rtn);
 WORD xhciQueueIsochIO(struct PCIController *hc, struct RTIsoNode *rtn);
 void xhciFreeIsochIO(struct PCIController *hc, struct RTIsoNode *rtn);
-void xhciStartIsochIO(struct PCIController *hc, struct RTIsoNode *rtn);
+BOOL xhciStartIsochIO(struct PCIController *hc, struct RTIsoNode *rtn);
+UWORD xhciRefillIsochIO(struct PCIController *hc, struct RTIsoNode *rtn, BOOL starting);
 void xhciStopIsochIO(struct PCIController *hc, struct RTIsoNode *rtn);
 
 // xhcihw.c

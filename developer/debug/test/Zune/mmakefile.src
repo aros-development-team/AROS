@@ -9,6 +9,7 @@ FILES  := test             \
           volumelist       \
           dirlist          \
           disable          \
+          disabledgroup    \
           dtpic            \
           font             \
           string           \
@@ -28,13 +29,16 @@ FILES  := test             \
           listinsertactive \
           mui4test         \
           flextest         \
-          rexxunknown
+          rexxunknown      \
+          gaugeclip        \
+          listdrag         \
+          stepslider
 
 USER_CFLAGS := -I $(SRCDIR)/workbench/system/Wanderer/Classes
 
 EXEDIR := $(AROS_TESTS)/Zune
 
-#MM test-zune : includes linklibs workbench-classes-zune-busy workbench-classes-zune-flexgroup
+#MM test-zune : includes linklibs workbench-classes-zune-busy workbench-classes-zune-flexgroup workbench-classes-zune-stepslider
 
 %build_progs mmake=test-zune \
     files=$(FILES) targetdir=$(EXEDIR)

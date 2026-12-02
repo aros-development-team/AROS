@@ -41,6 +41,11 @@
 
 #include "debug.h"
 
+#if defined(__AROSEXEC_SMP__)
+#include <proto/exec.h>
+#include <proto/kernel.h>
+#endif
+
 #if defined(__OOP_NOLIBBASE__) && defined(__OOP_NOMETHODBASES__)
 #define USE_FAST_PCICFG
 #endif
@@ -86,6 +91,17 @@ struct PTDNode {
 #define PTDF_EXPLICIT_FRAME     (1<<4)  /* the client chose this TD's frame */
 
 #define PCIUSB_ISO_PTD_COUNT    8
+
+/*
+ * How much output an RT isochronous stream keeps queued with the controller.
+ * The stream is refilled from the event ring task when a transfer completes;
+ * whatever keeps that task from running for longer than the queue lasts
+ * leaves the endpoint's ring empty (Ring Underrun) and a gap on the wire.
+ * Two transfers, as queued until now, last one service interval.
+ * The price is latency: the client's request hook runs this far ahead of
+ * the bus, and its buffer has to stay untouched for as long.
+ */
+#define XHCI_RTISO_OUT_QUEUE_USEC   8000
 
 struct RTIsoNode {
     struct MinNode              rtn_Node;
@@ -154,6 +170,10 @@ struct PCIUnit {
     struct IOUsbHWReq           **hu_DevBusyReq;                    /* pointer to io assigned to the Endpoint                       */
     ULONG                       *hu_NakTimeoutFrame;                /* Nak Timeout framenumber                                      */
     UBYTE                       *hu_DevDataToggle;                  /* Data toggle bit for endpoints                                */
+#endif
+#if defined(__AROSEXEC_SMP__)
+    spinlock_t                  hu_Lock;                            /* The unit lock, see xhciUnitLock()                            */
+    APTR                        hu_FreePrivate;                     /* Request private data the event task is to free               */
 #endif
 };
 
@@ -284,6 +304,9 @@ struct PCIDevice {
     APTR                        hd_LogRHandle;
 #endif
     struct UtilityBase          *hd_UtilityBase;                    /* for tags etc */
+#if defined(__AROSEXEC_SMP__)
+    APTR                        hd_KernelBase;                      /* for the unit locks */
+#endif
 #if defined(__OOP_NOLIBBASE__)
     struct Library              *hd_OOPBase;
 #endif
@@ -297,6 +320,7 @@ struct PCIDevice {
     OOP_MethodID                hd_HiddPCIDeviceMB;
     OOP_MethodID                hd_HiddPCIDriverMB;
     OOP_MethodID                hd_HWBase;
+    OOP_MethodID                hd_HiddMB;
 #endif
 
     struct List                 hd_TempHCIList;
@@ -308,6 +332,69 @@ struct PCIDevice {
 
     struct List                 hd_Units;                           /* List of units */
 };
+
+/*
+ * The unit lock
+ *
+ * On SMP builds Disable() masks the interrupts of the calling CPU only, and
+ * the controller's interrupt handler, the soft interrupts and the driver's
+ * tasks may all be running on different CPUs. What they share is guarded by
+ * one spinlock per unit:
+ *
+ *  - the bookkeeping of the transfer rings and of the command ring (next,
+ *    end, ringio[], lastshort), and a command's result being armed;
+ *  - a request's ties to the driver: iouh_DriverPrivate1 and what it points
+ *    at, hu_DevBusyReq[], and its place on the controllers' request queues;
+ *  - the device table (xhc_Devices[]), an endpoint's ring pointers and a
+ *    ring's ringio pointer;
+ *  - hc_PortChangeMap[], hu_RootPortChanges and hu_RHIOQueue.
+ *
+ * It belongs to the unit because the root hub state and hu_DevBusyReq[] do.
+ *
+ * xhciUnitLock() disables interrupts before it takes the spinlock: a holder
+ * that is interrupted by the handler on its own CPU leaves the handler
+ * spinning for good. The handler itself runs with interrupts disabled and
+ * uses xhciUnitLockInt(). The lock is not recursive. Nothing that may
+ * Wait() is called with it held (no semaphore, no xHCI command, no timer
+ * delay), and memory is freed after it has been released. A task that
+ * needs xhc_DevLock as well obtains that semaphore first.
+ *
+ * Without SMP it is the Disable()/Enable() pair it replaces.
+ */
+#if defined(__AROSEXEC_SMP__)
+static inline void xhciUnitLock(struct PCIUnit *unit)
+{
+    APTR KernelBase = unit->hu_Device->hd_KernelBase;
+
+    Disable();
+    KrnSpinLock(&unit->hu_Lock, NULL, SPINLOCK_MODE_WRITE);
+}
+
+static inline void xhciUnitUnlock(struct PCIUnit *unit)
+{
+    APTR KernelBase = unit->hu_Device->hd_KernelBase;
+
+    KrnSpinUnLock(&unit->hu_Lock);
+    Enable();
+}
+
+static inline void xhciUnitLockInt(struct PCIUnit *unit)
+{
+    APTR KernelBase = unit->hu_Device->hd_KernelBase;
+
+    KrnSpinLock(&unit->hu_Lock, NULL, SPINLOCK_MODE_WRITE);
+}
+
+static inline void xhciUnitUnlockInt(struct PCIUnit *unit)
+{
+    APTR KernelBase = unit->hu_Device->hd_KernelBase;
+
+    KrnSpinUnLock(&unit->hu_Lock);
+}
+#else
+#define xhciUnitLock(unit)              Disable()
+#define xhciUnitUnlock(unit)            Enable()
+#endif
 
 /** OOP Related **/
 
@@ -332,6 +419,8 @@ struct PCIDevice {
 #define HiddPCIDriverBase               (base->hd_HiddPCIDriverMB)
 #undef HWBase
 #define HWBase                          (base->hd_HWBase)
+#undef HiddBase
+#define HiddBase                        (base->hd_HiddMB)
 #endif
 
 #if defined(USE_FAST_PCICFG)

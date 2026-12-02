@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2011, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: InitLocale() load locale preferences from a file.
 */
@@ -12,6 +12,8 @@
 #include <libraries/iffparse.h>
 #include <prefs/prefhdr.h>
 #include <prefs/locale.h>
+#include <libraries/charset.h>
+#include <proto/charset.h>
 #include <proto/exec.h>
 #include <proto/locale.h>
 #include <aros/asmcall.h>
@@ -26,11 +28,11 @@
 #define DEBUG_INITLOCALE(x)     ;
 
 AROS_LD4(ULONG, strcompare,
-    AROS_UFPA(STRPTR, string1, A1),
-    AROS_UFPA(STRPTR, string2, A2),
-    AROS_UFPA(ULONG, length, D0),
-    AROS_UFPA(ULONG, how, D1),
-    struct LocaleBase *, LocaleBase, 22, english);
+         AROS_UFPA(STRPTR, string1, A1),
+         AROS_UFPA(STRPTR, string2, A2),
+         AROS_UFPA(ULONG, length, D0),
+         AROS_UFPA(ULONG, how, D1),
+         struct LocaleBase *, LocaleBase, 22, english);
 
 extern void *__eng_functable[];
 
@@ -42,9 +44,9 @@ extern void *__eng_functable[];
        |  (((x) & 0x000000FF) << 24);\
 }
 
-static struct Library * OpenOnDiskLanguage(STRPTR lName)
+static struct Library *OpenOnDiskLanguage(STRPTR lName)
 {
-    struct Library * lang = NULL;
+    struct Library *lang = NULL;
     TEXT fileBuf[PATH_MAX];
 
     snprintf(fileBuf, PATH_MAX, "%s.language", lName);
@@ -54,15 +56,14 @@ static struct Library * OpenOnDiskLanguage(STRPTR lName)
     lang = OpenLibrary(fileBuf, 0);
 
 #ifdef __MORPHOS
-    if (lang == NULL)
-    {
+    if(lang == NULL) {
         /*
            Ok, so the language didn't open, lets try for
            MOSSYS:LOCALE/Languages/xxx.language
          */
 
         snprintf(fileBuf, PATH_MAX,
-            "MOSSYS:LOCALE/Languages/%s.language", lName);
+                 "MOSSYS:LOCALE/Languages/%s.language", lName);
         fileBuf[PATH_MAX - 1] = 0;
 
         {
@@ -77,30 +78,28 @@ static struct Library * OpenOnDiskLanguage(STRPTR lName)
     }
 #endif
 
-    if (lang == NULL)
-    {
+    if(lang == NULL) {
         /*
            Ok, so the language didn't open, lets try for
            LOCALE:Languages/xxx.language
          */
 
         snprintf(fileBuf, PATH_MAX,
-            "LOCALE:Languages/%s.language", lName);
+                 "LOCALE:Languages/%s.language", lName);
         fileBuf[PATH_MAX - 1] = 0;
 
         lang = OpenLibrary(fileBuf, 0);
     }
 
-    if ((lang == NULL)
-        && ((((struct Process *)FindTask(NULL))->pr_HomeDir) !=
-            BNULL))
-    {
+    if((lang == NULL)
+            && ((((struct Process *)FindTask(NULL))->pr_HomeDir) !=
+                BNULL)) {
         /*
            Ok, so we are still NULL, lets then try for
            PROGDIR:Languages/xxx.language
          */
         snprintf(fileBuf, PATH_MAX,
-            "PROGDIR:Languages/%s.language", lName);
+                 "PROGDIR:Languages/%s.language", lName);
         fileBuf[PATH_MAX - 1] = 0;
 
         lang = OpenLibrary(fileBuf, 0);
@@ -109,25 +108,22 @@ static struct Library * OpenOnDiskLanguage(STRPTR lName)
     return lang;
 }
 
-static void BuildPreferredLanguages(struct IntLocale * locale)
+static void BuildPreferredLanguages(struct IntLocale *locale)
 {
     LONG i = 0;
-    struct Library * lang = NULL;
+    struct Library *lang = NULL;
 
-    while(i < 10)
-    {
+    while(i < 10) {
         STRPTR lName = locale->LanguagesOnDiskNames[i];
 
-        if (lName && lName[0] != '\0')
-        {
+        if(lName && lName[0] != '\0') {
             lang = OpenOnDiskLanguage(lName);
 
-            if (lang)
-            {
+            if(lang) {
                 CONST_STRPTR nlang = NULL;
 
                 nlang = AROS_CALL1(CONST_STRPTR, __AROS_GETVECADDR(lang, (3 + 6)),
-                            AROS_LCA(ULONG, LANG_NAME, D0), struct LocaleBase *, LocaleBase);
+                                   AROS_LCA(ULONG, LANG_NAME, D0), struct LocaleBase *, LocaleBase);
 
                 strncpy(locale->PreferredLanguages[i], nlang, 30);
 
@@ -137,6 +133,36 @@ static void BuildPreferredLanguages(struct IntLocale * locale)
         i++;
     }
 }
+/* The codeset of the strings each language driver provides (and of its
+   catalogs), as an IANA MIBenum: the language's entry in
+   ENV:Sys/charsets.prefs (see <prefs/charsets.h>), else the file's default
+   entry; with neither (or without charset.library), ISO-8859-1 for the
+   built-in English and unknown (0) for any other language, whose codeset
+   cannot be guessed. The drivers themselves only state it in
+   comments. Keyed by the driver's file name (the on-disk name), since
+   loc_LanguageName holds the language's native name. charset.library
+   reads the file, for the C runtime and the Locale preferences too. */
+static ULONG LanguageCodeSet(CONST_STRPTR languagename)
+{
+    struct Library *CharsetBase = OpenLibrary(CHARSETNAME, 1);
+    ULONG mibenum = 0;
+
+    if(strncmp(languagename, "english", 7) == 0 &&
+            (languagename[7] == '\0' || languagename[7] == '.'))
+        mibenum = 4;
+
+    if(CharsetBase) {
+        ULONG mib = 0;
+
+        /* An entry without a MIBenum leaves the codeset unknown (0) */
+        if(LanguageCharset(languagename, &mib, NULL, 0) != LCS_NONE)
+            mibenum = mib;
+        CloseLibrary(CharsetBase);
+    }
+    DEBUG_INITLOCALE(dprintf("LanguageCodeSet: %s -> %lu\n", languagename, mibenum));
+    return mibenum;
+}
+
 /*
    void SetLocaleLanguage(struct IntLocale *, struct LocaleBase *)
 
@@ -152,32 +178,34 @@ void SetLocaleLanguage(struct IntLocale *il, struct LocaleBase *LocaleBase)
 
     DEBUG_INITLOCALE(dprintf("SetLocaleLanguage: Locale 0x%lx\n", il));
 
-    while (lang == NULL && i < 10)
-    {
+    /* ISO-8859-1 for the built-in English unless a driver is opened below
+       (InitLocale() then asks charsets.prefs) */
+    il->il_Locale.loc_CodeSet = 4;
+
+    while(lang == NULL && i < 10) {
         STRPTR lName = il->il_Locale.loc_PrefLanguages[i];
         ULONG ret;
 
-        if (lName != NULL)
-        {
+        if(lName != NULL) {
 
             /* Is this english? If not try and load the language */
             void *fn = AROS_SLIB_ENTRY(strcompare, english, 22);
 
             ret = AROS_CALL4(ULONG, fn,
-                AROS_LCA(STRPTR, defLocale.loc_PrefLanguages[0], A1),
-                AROS_LCA(STRPTR, lName, A2),
-                AROS_LCA(ULONG, 7, D0),
-                AROS_LCA(ULONG, SC_ASCII, D1),
-                struct LocaleBase *, LocaleBase);
+                             AROS_LCA(STRPTR, defLocale.loc_PrefLanguages[0], A1),
+                             AROS_LCA(STRPTR, lName, A2),
+                             AROS_LCA(ULONG, 7, D0),
+                             AROS_LCA(ULONG, SC_ASCII, D1),
+                             struct LocaleBase *, LocaleBase);
 
-            if (ret != 0)
-            {
+            if(ret != 0) {
                 lang = OpenOnDiskLanguage(il->LanguagesOnDiskNames[i]);
 
-                if (lang)
-                {
+                if(lang) {
                     /* Native name is expected in loc_LanguageName */
                     sprintf(il->LanguageName, "%s.language", lName);
+                    il->il_Locale.loc_CodeSet =
+                        LanguageCodeSet(il->LanguagesOnDiskNames[i]);
                 }
 
                 /* If it is still no good, then we have no hope */
@@ -186,8 +214,7 @@ void SetLocaleLanguage(struct IntLocale *il, struct LocaleBase *LocaleBase)
         i++;
     }
 
-    if (lang == NULL)
-    {
+    if(lang == NULL) {
         strcpy(il->LanguageName, defLocale.loc_LanguageName);
     }
 
@@ -207,46 +234,40 @@ void SetLocaleLanguage(struct IntLocale *il, struct LocaleBase *LocaleBase)
 
     il->il_CurrentLanguage = lang;
 
-    if (lang != NULL)
-    {
+    if(lang != NULL) {
         mask = AROS_LC0(ULONG, mask, struct Library *, lang, 5, Language);
-    }
-    else
+    } else
         mask = 0;
 
     DEBUG_INITLOCALE(dprintf("SetLocaleLanguage: Language Mask 0x%lx\n",
-            mask));
+                             mask));
     /* CONST: If we add any more functions we need to increase this number */
-    for (i = 0; i < 17; i++)
-    {
-        if (mask & (1 << i))
-        {
+    for(i = 0; i < 17; i++) {
+        if(mask & (1 << i)) {
 #ifdef __MORPHOS__
             il->il_LanguageFunctions[i] =
-                (APTR) (((ULONG) lang) - ((i + 6) * 6));
+                (APTR)(((ULONG) lang) - ((i + 6) * 6));
 #else
             il->il_LanguageFunctions[i] = __AROS_GETVECADDR(lang, (i + 6));
 #endif
             DEBUG_INITLOCALE(dprintf
-                ("SetLocaleLanguage: use Lanugage Entry %ld Func 0x%lx\n",
-                    i, il->il_LanguageFunctions[i]));
-        }
-        else
-        {
+                             ("SetLocaleLanguage: use Lanugage Entry %ld Func 0x%lx\n",
+                              i, il->il_LanguageFunctions[i]));
+        } else {
             il->il_LanguageFunctions[i] = __eng_functable[i];
             DEBUG_INITLOCALE(dprintf
-                ("SetLocaleLanguage: use Default Entry %ld Func 0x%lx\n", i,
-                    il->il_LanguageFunctions[i]));
+                             ("SetLocaleLanguage: use Default Entry %ld Func 0x%lx\n", i,
+                              il->il_LanguageFunctions[i]));
         }
     }
 
     /* Open dos.catalog (needed for DosGetLocalizedString patch) */
     il->il_DosCatalog =
         OpenCatalog((struct Locale *)il, "System/Libs/dos.catalog",
-            OC_Version, CATALOG_VERSION, TAG_DONE);
+                    OC_Version, CATALOG_VERSION, TAG_DONE);
 
     DEBUG_INITLOCALE(dprintf("SetLocaleLanguage: DosCatalog 0x%lx\n",
-            il->il_DosCatalog));
+                             il->il_DosCatalog));
 }
 
 /* InitLocale(IntLocale *, LocalePrefs *)
@@ -263,14 +284,14 @@ void SetLocaleLanguage(struct IntLocale *il, struct LocaleBase *LocaleBase)
  */
 
 void InitLocale(STRPTR filename, struct IntLocale *locale,
-    struct LocalePrefs *lp, struct LocaleBase *LocaleBase)
+                struct LocalePrefs *lp, struct LocaleBase *LocaleBase)
 {
     struct CountryPrefs *cp;
     int i, i2;
 
     DEBUG_INITLOCALE(dprintf
-        ("InitLocale: filename <%s> Locale 0x%lx LocalePrefs 0x%lx\n",
-            filename, locale, lp));
+                     ("InitLocale: filename <%s> Locale 0x%lx LocalePrefs 0x%lx\n",
+                      filename, locale, lp));
 
     cp = &lp->lp_CountryData;
 
@@ -279,30 +300,27 @@ void InitLocale(STRPTR filename, struct IntLocale *locale,
 
     /* Configuration contains on-disk language names */
     CopyMem(lp->lp_PreferredLanguages[0],
-        locale->LanguagesOnDiskNames[0], 300);
+            locale->LanguagesOnDiskNames[0], 300);
 
     /* Build PreferredLanguages array containing native names */
     BuildPreferredLanguages(locale);
 
-    for (i = 0, i2 = 0; i < 10; i++)
-    {
-        if (locale->PreferredLanguages[i][0])
-        {
+    for(i = 0, i2 = 0; i < 10; i++) {
+        if(locale->PreferredLanguages[i][0]) {
             locale->il_Locale.loc_PrefLanguages[i2++] =
                 locale->PreferredLanguages[i];
         }
     }
 
-    if (i2 == 0)
-    {
+    if(i2 == 0) {
         /* The user did not set any preferred Language. So we automatically
            poke "english" into the array (Tested on the Amiga where this
            does seem to happen, too!) */
 
         DEBUG_INITLOCALE(dprintf
-            ("InitLocale: user set no preferred lang\n"));
+                         ("InitLocale: user set no preferred lang\n"));
         strcpy(locale->PreferredLanguages[0],
-            defLocale.loc_PrefLanguages[0]);
+               defLocale.loc_PrefLanguages[0]);
         locale->il_Locale.loc_PrefLanguages[0] =
             locale->PreferredLanguages[0];
     }
@@ -312,9 +330,13 @@ void InitLocale(STRPTR filename, struct IntLocale *locale,
        function vectors would have the default language data.
      */
     SetLocaleLanguage(locale, LocaleBase);
+    /* The built-in English: its codeset is charsets.prefs' too. (Not in
+       SetLocaleLanguage(), which also sets up the default locale while
+       locale.library initialises, before ENV: may exist.) */
+    if(!locale->il_CurrentLanguage)
+        locale->il_Locale.loc_CodeSet = LanguageCodeSet("english");
 
     locale->il_Locale.loc_Flags = lp->lp_Flags;
-    locale->il_Locale.loc_CodeSet = 0;
     locale->il_Locale.loc_CountryCode = cp->cp_CountryCode;
     locale->il_Locale.loc_TelephoneCode = cp->cp_TelephoneCode;
     locale->il_Locale.loc_GMTOffset = lp->lp_GMTOffset;

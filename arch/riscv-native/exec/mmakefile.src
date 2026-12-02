@@ -2,17 +2,19 @@
 include $(SRCDIR)/config/aros.cfg
 
 #
-# Native (supervisor-mode) RISC-V exec code shared by the platforms:
-# exec_platform.h (per-hart TLS scheduler state on SMP), the idle task
-# and exec's SMP support. See ../kernel/mmakefile.src for the layering.
+# Native RISC-V exec code shared by the platforms:
+# exec_platform.h (per-hart TLS scheduler state on SMP), the idle task,
+# SuperState() and exec's SMP support. See ../kernel/mmakefile.src for
+# the layering.
 #
 
 CFILES := \
         exec_idle \
-        exec_smp
+        exec_smp \
+        superstate
 
 %set_archincludes mainmmake=kernel-exec maindir=rom/exec \
-  modname=exec pri=4 arch=opensbi \
+  modname=exec pri=4 arch=native-riscv \
   includes="-I$(SRCDIR)/$(CURDIR)"
 
 %get_archincludes modname=kernel \
@@ -30,7 +32,7 @@ PRIV_EXEC_INCLUDES = \
 USER_INCLUDES := $(PRIV_EXEC_INCLUDES)
 
 %build_archspecific \
-  mainmmake=kernel-exec maindir=rom/exec arch=opensbi \
+  mainmmake=kernel-exec maindir=rom/exec arch=native-riscv \
   files="$(CFILES)" modname=exec
 
 %common

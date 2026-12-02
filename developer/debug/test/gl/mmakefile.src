@@ -9,7 +9,9 @@ GLTESTFILES 	    := \
         glcustomscreen \
         gltri \
         gltexfbo \
-        glscanout
+        glscanout \
+        glnewbuffers \
+        glwater
 
 EXEDIR      := $(AROS_TESTS)/graphics/gl
 

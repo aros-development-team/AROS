@@ -5,6 +5,9 @@
 */
 
 
+#include "__stdc_intbase.h"
+#include "__locale.h"
+
 /*****************************************************************************
 
     NAME */
@@ -41,5 +44,8 @@
 
 ******************************************************************************/
 {
+    static int warned;
+
+    __lc_collate_notice(__stdc_curlocale(), &warned, "wcscoll");
     return wcscmp(ws1, ws2);
 }

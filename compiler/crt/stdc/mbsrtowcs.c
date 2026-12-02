@@ -9,7 +9,9 @@
 #include <errno.h>
 #include <limits.h>
 
+
 #include "__stdc_intbase.h"
+#include "__locale.h"
 
 /*****************************************************************************
 
@@ -23,68 +25,69 @@
         mbstate_t * restrict ps)
 
 /*  FUNCTION
-        Converts a null-terminated multibyte character string pointed to by *src
-        into a corresponding wide character string.
-
-        The conversion uses the current locale (UTF-8 assumed here) and updates
-        the src pointer to point past the last converted multibyte character.
+        Converts the multibyte string at *src, in the encoding of the
+        current locale's LC_CTYPE, to a wide character string.
 
     INPUTS
-        dst  - Pointer to destination wide character buffer (may be NULL).
-        src  - Address of the multibyte string pointer. The pointer is updated
-               during conversion. If dst is NULL, the function returns the
-               number of wide characters that would result from the conversion.
-        len  - Maximum number of wide characters to write.
-        ps   - Conversion state object (ignored in this implementation).
+        dst - where to store at most len wide characters, or NULL to only
+              count them
+        src - the address of the pointer to the string
+        len - the size of dst, in wide characters (ignored if dst is NULL)
+        ps  - the conversion state, or NULL for an internal one
 
     RESULT
-        Returns the number of wide characters written or needed.
-        Returns (size_t)-1 on conversion error and sets errno to EILSEQ.
+        The number of wide characters stored (or, if dst is NULL, needed),
+        not counting the terminating null wide character, or (size_t)-1
+        with errno EILSEQ if an invalid character is met.
+
+        If dst is not NULL, *src is set to NULL if the terminating null
+        character was converted (it is stored in dst), otherwise to the
+        first byte not converted (the invalid character, or the next one
+        when dst is full). If dst is NULL, *src is not changed.
 
     NOTES
-        This implementation assumes stateless UTF-8 encoding and does not
-        currently use mbstate_t. It wraps around mbrtowc().
+
+    EXAMPLE
+
+    BUGS
 
     SEE ALSO
-        mbrtowc(), mbstowcs(), wcstombs()
+        mbrtowc(), mbstowcs(), wcsrtombs()
+
+    INTERNALS
 
 ******************************************************************************/
 {
     struct StdCIntBase *StdCBase = (struct StdCIntBase *)__aros_getbase_StdCBase();
+    const struct __encoding *enc = __locale_enc(__stdc_curlocale());
+    const char *s = *src;
     size_t count = 0;
-    size_t res;
-    wchar_t wc;
-    const char *s;
 
-    if (!src || !*src)
-        return 0;
+    if(!ps)
+        ps = &StdCBase->mbs_mbsrtowcs;
 
-    s = *src;
+    while(!dst || count < len) {
+        wchar_t wc;
+        /* The string is NUL-terminated and every byte is checked before
+           the next one is read, so MB_LEN_MAX never reads past the end */
+        size_t r = __enc_mbrtowc(enc, &wc, s, MB_LEN_MAX, ps);
 
-    while (count < len || dst == NULL) {
-        res = mbrtowc(&wc, s, StdCBase->__locale_cur->__lc_mb_max, ps);
-        if (res == (size_t)-1) {
+        if(r == (size_t) -1 || r == (size_t) -2) {
+            if(dst)
+                *src = s;
             errno = EILSEQ;
-            return (size_t)-1;
+            return (size_t) -1;
         }
-        if (res == (size_t)-2) {
-            // Incomplete sequence, shouldn't occur with null-terminated strings
-            break;
-        }
-        if (res == 0) {
-            if (dst)
+        if(r == 0) {
+            if(dst) {
                 dst[count] = L'\0';
-            /* The terminating null character was reached. Per C99 7.24.6.4.1
-               the source pointer is set to a null pointer and the null is not
-               counted in the return value. */
-            s = NULL;
-            break;
+                *src = NULL;
+            }
+            return count;
         }
-
-        if (dst)
+        if(dst)
             dst[count] = wc;
-
-        s += res;
+        s += r;
         count++;
     }
 

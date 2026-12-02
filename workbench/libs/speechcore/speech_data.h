@@ -64,9 +64,9 @@ extern const uint8_t SCTransVowelCount;
 #define SC_VOICE_CLOSE_PAREN 6
 #define SC_VOICE_FRICATIVE_COUNT 8
 #define SC_VOICE_FRICATIVE_LENGTH 480
-#define SC_VOICE_ALLOPHONE_RULE_COUNT 7
+#define SC_VOICE_ALLOPHONE_RULE_COUNT 8
 #define SC_VOICE_FRAME_RULE_COUNT 42
-#define SC_VOICE_RULE_TEST_COUNT 153
+#define SC_VOICE_RULE_TEST_COUNT 156
 
 extern const char SCVoiceNames[SC_VOICE_COUNT][3];
 extern const uint32_t SCVoiceAttrs[SC_VOICE_COUNT];

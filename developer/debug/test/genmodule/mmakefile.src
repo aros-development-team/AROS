@@ -1,7 +1,9 @@
 # Copyright (C) 2026, The AROS Development Team. All rights reserved.
 include $(SRCDIR)/config/aros.cfg
-#MM- test : test-genmodule
-#MM- test-quick : test-genmodule-quick
+# A host-side test (genmodule and the host compiler): part of test-host, not
+# of a regular build. See developer/debug/test/mmakefile.src.
+#MM- test-host : test-genmodule
+#MM- test-host-quick : test-genmodule-quick
 #MM- test-genmodule : test-genmodule-handlers
 #MM- test-genmodule-quick : test-genmodule-handlers-quick
 #MM test-genmodule-handlers : includes

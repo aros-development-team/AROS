@@ -89,23 +89,81 @@ static struct M68KBoopsiObj *bobj_of(struct M68KEmuContext *ctx, ULONG m68k)
     return NULL;
 }
 
+/* The record of the i-th class the program made (i < num_m68kclasses, or
+   the next one once class_room() said there is room) */
+static struct M68KClassRec *class_slot(struct M68KEmuContext *ctx, UWORD i)
+{
+    return i < M68KEMU_CLASS_BLOCK ? &ctx->m68kclasses[i]
+                                   : &ctx->m68kclass_more[i / M68KEMU_CLASS_BLOCK - 1][i % M68KEMU_CLASS_BLOCK];
+}
+
+/* Room for one more class: a new block of records when the last is full.
+   FALSE, with nothing changed, at the last block or without memory for one;
+   the records there are stay where they are either way. */
+static BOOL class_room(struct M68KEmuContext *ctx)
+{
+    UWORD n = ctx->num_m68kclasses, b = n / M68KEMU_CLASS_BLOCK;
+
+    if (n >= M68KEMU_CLASS_BLOCK * M68KEMU_CLASS_BLOCKS)
+        return FALSE;
+    if (b && !ctx->m68kclass_more[b - 1] &&
+        !(ctx->m68kclass_more[b - 1] = (struct M68KClassRec *)AllocVec(M68KEMU_CLASS_BLOCK * sizeof(struct M68KClassRec),
+                                                                       MEMF_ANY | MEMF_CLEAR)))
+        return FALSE;
+    return TRUE;
+}
+
+/* The record of a freed class goes: the last record takes its place, and the
+   hook of its class follows it. A block emptied this way is kept for reuse. */
+static void class_drop(struct M68KEmuContext *ctx, struct M68KClassRec *rec)
+{
+    struct M68KClassRec *last = class_slot(ctx, --ctx->num_m68kclasses);
+
+    *rec = *last;
+    if (rec != last)
+        rec->native->cl_Dispatcher.h_Data = rec;
+}
+
 /* a class the program made, and the body its objects need */
 static struct M68KClassRec *class_rec(struct M68KEmuContext *ctx, Class *cl)
 {
     for (UWORD i = 0; cl && i < ctx->num_m68kclasses; i++)
-        if (ctx->m68kclasses[i].native == cl)
-            return &ctx->m68kclasses[i];
+    {
+        struct M68KClassRec *r = class_slot(ctx, i);
+
+        if (r->native == cl)
+            return r;
+    }
     return NULL;
+}
+
+/* rootclass keeps no instance data and is no gadget: a 68k class built
+   directly on it finds its own data at offset 0 of the object, as on the
+   Amiga (a 68k root that allocates its objects itself sizes them so), and
+   such objects get no Gadget mirror. Every other native class keeps the
+   mirror body. */
+static BOOL mirror_free(Class *cl)
+{
+    return cl && !cl->cl_Super && cl->cl_ID && !strcmp((const char *)cl->cl_ID, "rootclass");
+}
+
+/* the first native class of a class chain (the chain of a 68k class ends in one) */
+static Class *native_base(struct M68KEmuContext *ctx, Class *cl)
+{
+    while (cl && class_rec(ctx, cl))
+        cl = cl->cl_Super;
+    return cl;
 }
 
 static ULONG class_body(struct M68KEmuContext *ctx, Class *cl)
 {
     struct M68KClassRec *r;
+    Class *start = cl;
 
     for (; cl; cl = cl->cl_Super)
         if ((r = class_rec(ctx, cl)))
             return r->body;
-    return O_BODY;
+    return mirror_free(start) ? 0 : O_BODY;
 }
 
 /* the m68k IClass standing in for a native class */
@@ -129,9 +187,13 @@ static ULONG m68k_class_of(struct M68KEmuContext *ctx, Class *cl)
         strncpy((char *)ctx->mem + mc + CL_SIZE, cl->cl_ID, 63);
         m68k_write32(ctx, mc + CL_ID, mc + CL_SIZE);
     }
+    if (!shadow_register(ctx, mc, cl, SHADOW_BCLASS))
+    {
+        M68KEmu_HeapFree(ctx, mc, CL_SIZE + 64);
+        return 0;
+    }
     for (i = 0; i < M68KEMU_MAX_BCLASSES; i++)
         if (!ctx->bclasses[i]) { ctx->bclasses[i] = mc; break; }
-    shadow_register(ctx, mc, cl, SHADOW_BCLASS);
     return mc;
 }
 
@@ -171,6 +233,9 @@ static ULONG m68k_object_of(struct M68KEmuContext *ctx, Object *o)
 static void sync_gadget(struct M68KEmuContext *ctx, ULONG mo, Object *o)
 {
     struct Gadget *g = (struct Gadget *)o;
+
+    if (mirror_free(native_base(ctx, OCLASS(o))))
+        return;   /* no Gadget mirror: the body is the 68k classes' own data */
     m68k_write16(ctx, mo + 4, (UWORD)g->LeftEdge);
     m68k_write16(ctx, mo + 6, (UWORD)g->TopEdge);
     m68k_write16(ctx, mo + 8, (UWORD)g->Width);
@@ -364,31 +429,285 @@ static struct List *list_in(struct M68KEmuContext *ctx, ULONG ml)
     return nl;
 }
 
+/* ---------------------------------------------------------------------- */
+/* objects a 68k class made in 68k memory itself                            */
+
+/* A 68k root class can allocate its objects itself instead of asking
+   rootclass. Such an object has no native
+   object, so native Intuition never gets it: NewObjectA from 68k code hands
+   it to the program, and the intuition functions the program calls on it
+   run the method in its own 68k class. Only objects handed out so are
+   known; no other address is taken for one. */
+static ULONG *gobj_block(struct M68KEmuContext *ctx, UWORD b)
+{
+    return b ? ctx->gobj_more[b - 1] : ctx->gobjs;
+}
+
+static ULONG *gobj_slot(struct M68KEmuContext *ctx, UWORD i)
+{
+    return &gobj_block(ctx, i / M68KEMU_GOBJ_BLOCK)[i % M68KEMU_GOBJ_BLOCK];
+}
+
+/* Room for one more guest-made object: allocate the next block on demand.
+   FALSE, with nothing changed, at the hard cap or without memory. */
+static BOOL gobj_room(struct M68KEmuContext *ctx)
+{
+    UWORD n = ctx->num_gobjs, b = n / M68KEMU_GOBJ_BLOCK;
+
+    if (n >= M68KEMU_MAX_GOBJS)
+        return FALSE;
+    if (b && !ctx->gobj_more[b - 1] &&
+        !(ctx->gobj_more[b - 1] = (ULONG *)AllocVec(M68KEMU_GOBJ_BLOCK * sizeof(ULONG),
+                                                    MEMF_ANY | MEMF_CLEAR)))
+        return FALSE;
+    return TRUE;
+}
+
+/* Remove dense entry i by moving the last live entry into its slot. */
+static void gobj_drop_at(struct M68KEmuContext *ctx, UWORD i)
+{
+    ULONG *last = gobj_slot(ctx, --ctx->num_gobjs);
+    ULONG *cur = gobj_slot(ctx, i);
+
+    *cur = *last;
+    *last = 0;
+}
+
+static BOOL guest_owned(struct M68KEmuContext *ctx, ULONG mo)
+{
+    UWORD rem = ctx->num_gobjs;
+
+    if (!mo || !rem)
+        return FALSE;
+    for (UWORD b = 0; rem; b++)
+    {
+        ULONG *blk = gobj_block(ctx, b);
+        UWORD take = rem > M68KEMU_GOBJ_BLOCK ? M68KEMU_GOBJ_BLOCK : rem;
+
+        if (!blk)
+            break;
+        for (UWORD j = 0; j < take; j++)
+            if (blk[j] == mo)
+                return TRUE;
+        rem -= take;
+    }
+    return FALSE;
+}
+
+static BOOL guest_own(struct M68KEmuContext *ctx, ULONG mo)
+{
+    if (!mo)
+        return FALSE;
+    if (guest_owned(ctx, mo))
+        return TRUE;
+    if (gobj_room(ctx))
+    {
+        *gobj_slot(ctx, ctx->num_gobjs++) = mo;
+        return TRUE;
+    }
+    if (!ctx->gobjs_full_said)
+    {
+        ctx->gobjs_full_said = TRUE;
+        if (ctx->num_gobjs >= M68KEMU_MAX_GOBJS)
+            m68k_log(ctx, "%s: more than %u objects made by 68k classes themselves, further ones refused",
+                     ctx->program_name[0] ? ctx->program_name : "68k program", (unsigned)M68KEMU_MAX_GOBJS);
+        else
+            m68k_log(ctx, "%s: no memory for more than %u objects made by 68k classes themselves, further ones refused",
+                     ctx->program_name[0] ? ctx->program_name : "68k program", (unsigned)ctx->num_gobjs);
+    }
+    return FALSE;
+}
+
+static void guest_disown(struct M68KEmuContext *ctx, ULONG mo)
+{
+    UWORD rem = ctx->num_gobjs;
+
+    if (!mo || !rem)
+        return;
+    for (UWORD b = 0; rem; b++)
+    {
+        ULONG *blk = gobj_block(ctx, b);
+        UWORD take = rem > M68KEMU_GOBJ_BLOCK ? M68KEMU_GOBJ_BLOCK : rem;
+
+        if (!blk)
+            break;
+        for (UWORD j = 0; j < take; j++)
+            if (blk[j] == mo)
+            {
+                gobj_drop_at(ctx, (UWORD)(b * M68KEMU_GOBJ_BLOCK + j));
+                return;
+            }
+        rem -= take;
+    }
+}
+
+/* the program freed a heap block (FreePooled, FreeVec, FreeMem, DeletePool):
+   objects in it are gone, also when 68k code disposed them itself */
+void M68KEmu_GuestObjectsFreed(struct M68KEmuContext *ctx, ULONG start, ULONG end)
+{
+    UWORD i = 0;
+
+    while (i < ctx->num_gobjs)
+    {
+        ULONG mo = *gobj_slot(ctx, i);
+        if (mo && mo - O_HEADER >= start && mo - O_HEADER < end)   /* by its header: a zero-size body ends at the block's end */
+            gobj_drop_at(ctx, i);
+        else
+            i++;
+    }
+}
+
+/* a class freed: its objects are no longer run */
+static void guest_class_gone(struct M68KEmuContext *ctx, ULONG mc)
+{
+    UWORD i = 0;
+
+    while (i < ctx->num_gobjs)
+    {
+        ULONG mo = *gobj_slot(ctx, i);
+        if (mo && m68k_read32(ctx, mo - 4) == mc)
+            gobj_drop_at(ctx, i);
+        else
+            i++;
+    }
+}
+
+static void guest_withheld_said(struct M68KEmuContext *ctx)
+{
+    if (!ctx->gobjs_tag_said)
+    {
+        ctx->gobjs_tag_said = TRUE;
+        m68k_log(ctx, "%s: an object made by a 68k class itself is given to native code; NULL is passed instead",
+                 ctx->program_name[0] ? ctx->program_name : "68k program");
+    }
+}
+
+/* A value of the program's memory translated for native code (tag lists,
+   window tags): the native pointer d, or NULL when it is an object a 68k
+   class made itself, unless the list goes to that 68k class's own
+   dispatcher (which gets the program's list back through the class hook) */
+IPTR M68KEmu_GuestValue(struct M68KEmuContext *ctx, ULONG v, IPTR d)
+{
+    if (!ctx->num_gobjs || ctx->tags_keep_guest || d != (IPTR)(ctx->mem + v) || !guest_owned(ctx, v))
+        return d;
+    guest_withheld_said(ctx);
+    return 0;
+}
+
+/* rootclass reads no attributes */
+static BOOL reads_attrs(Class *cl)
+{
+    return cl && !(!cl->cl_Super && cl->cl_ID && !strcmp((const char *)cl->cl_ID, "rootclass"));
+}
+
+/* a native list kept for a 68k class going on to a native superclass that reads it:
+   each item that is such an object becomes NULL (each item by its own value) */
+static void guest_list_withheld(struct M68KEmuContext *ctx, struct TagItem *t)
+{
+    struct TagItem *s = t, *ti;
+
+    while (ctx->num_gobjs && (ti = NextTagItem(&s)))
+        if (ti->ti_Data >= (IPTR)ctx->mem && ti->ti_Data < (IPTR)ctx->mem + ctx->mem_size &&
+            guest_owned(ctx, (ULONG)(ti->ti_Data - (IPTR)ctx->mem)))
+        {
+            ti->ti_Data = 0;
+            guest_withheld_said(ctx);
+        }
+}
+
+/* a message going on from a 68k class to its superclass: when that one is
+   native and reads attributes, its list loses such objects first */
+static void native_super_list(struct M68KEmuContext *ctx, Class *super, Msg msg)
+{
+    if (reads_attrs(super) && !class_rec(ctx, super) &&
+        (msg->MethodID == OM_NEW || msg->MethodID == OM_SET || msg->MethodID == OM_UPDATE || msg->MethodID == OM_NOTIFY))
+        guest_list_withheld(ctx, ((struct opSet *)msg)->ops_AttrList);   /* kept for the 68k class, not for native code */
+}
+
+/* what a 68k address stands for, only if it was registered as that kind */
+static void *shadow_typed(struct M68KEmuContext *ctx, ULONG addr, UWORD type)
+{
+    for (UWORD i = 0; addr && i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == addr && ctx->shadow_map[i].type == type)
+            return ctx->shadow_map[i].native_ptr;
+    return NULL;
+}
+
+/* the record of a live 68k class, from its m68k IClass */
+static struct M68KClassRec *guest_class(struct M68KEmuContext *ctx, ULONG mc)
+{
+    Class *cl = (Class *)shadow_typed(ctx, mc, SHADOW_BCLASS);
+    struct M68KClassRec *rec = cl ? class_rec(ctx, cl) : NULL;
+
+    return rec && rec->m68k == mc ? rec : NULL;
+}
+
+/* a method of such an object, run by its own 68k class while that class
+   lives: A0 = the class, A1 = the message, A2 = the object */
+static ULONG guest_method(struct M68KEmuContext *ctx, ULONG mo, ULONG id, ULONG a, ULONG b)
+{
+    struct M68KTaskState *ts = m68k_ts_find(ctx, FindTask(NULL));
+    ULONG mc = m68k_in_mem(ctx, mo - O_HEADER, O_HEADER) ? m68k_read32(ctx, mo - 4) : 0, entry, mmsg, r;
+    ULONG regs[15] = { 0 };
+
+    if (!ts || !guest_class(ctx, mc) || !(entry = m68k_read32(ctx, mc + CL_ENTRY)) ||
+        !(mmsg = M68KEmu_HeapAlloc(ctx, 16, 0)))
+        return 0;
+    m68k_write32(ctx, mmsg, id);
+    m68k_write32(ctx, mmsg + 4, a);
+    m68k_write32(ctx, mmsg + 8, b);
+    m68k_write32(ctx, mmsg + 12, 0);
+    regs[8] = mc;
+    regs[9] = mmsg;
+    regs[10] = mo;
+    regs[14] = ctx->m68k_sysbase;
+    r = M68KEmu_Call68k(ctx, ts->cur_cpu, entry, regs);
+    M68KEmu_HeapFree(ctx, mmsg, 16);
+    return r;
+}
+
+/* The next item of an m68k tag list at or after p, walked as
+   m68k_to_native_taglist walks it (TAG_MORE, TAG_SKIP, TAG_IGNORE and its
+   guard), so there is one for each item of the native list in turn. */
+static ULONG m68k_tag_item(struct M68KEmuContext *ctx, ULONG p, ULONG *guard)
+{
+    while (p && (*guard)++ < 2048)
+    {
+        ULONG tag = m68k_read32(ctx, p), v = m68k_read32(ctx, p + 4);
+
+        if (tag == TAG_DONE) return 0;
+        if (tag == TAG_MORE) { p = v; continue; }
+        if (tag == TAG_SKIP) { p += 8 * (v + 1); continue; }
+        if (tag == TAG_IGNORE) { p += 8; continue; }
+        return p;
+    }
+    return 0;
+}
+
 /* Tag list for a native object: the general translation, then the tags
    whose data is a structure in the program's layout. */
 static struct TagItem *tags_in(struct M68KEmuContext *ctx, ULONG mtags, ULONG mo)
 {
     struct TagItem *t = m68k_to_native_taglist(ctx, mtags), *ti;
-    struct TagItem *tstate = t;
+    ULONG p = mtags, guard = 0;
 
     if (!t)
         return NULL;
     ctx->tagorigin[ctx->num_tagorigin & 7].native = t;
     ctx->tagorigin[ctx->num_tagorigin & 7].m68k = mtags;
     ctx->num_tagorigin++;
-    while ((ti = NextTagItem(&tstate)))
+    for (ti = t; ti->ti_Tag != TAG_DONE; ti++)
     {
-        ULONG raw = 0;
-        ULONG p;
+        ULONG raw;
 
-        /* the raw m68k value again, for tags translated by type */
-        for (p = mtags; p; p += 8)
-        {
-            ULONG tag = m68k_read32(ctx, p);
-            if (tag == TAG_DONE) break;
-            if (tag == TAG_MORE) { p = m68k_read32(ctx, p + 4) - 8; continue; }
-            if (tag == ti->ti_Tag) { raw = m68k_read32(ctx, p + 4); break; }
-        }
+        /* the raw m68k value of this very item, for tags translated by type
+           (a repeated tag or a skipped one is not taken for it) */
+        if (!(p = m68k_tag_item(ctx, p, &guard)))
+            break;
+        raw = m68k_read32(ctx, p + 4);
+        p += 8;
+        if (guest_owned(ctx, raw) && !shadow_lookup(ctx, raw))
+            continue;   /* an object a 68k class made is no structure: it stays as translated (NULL, or kept for a 68k class) */
         if (raw == 0xFFFFFFFF)
         {
             ti->ti_Data = (IPTR)~0;
@@ -522,7 +841,7 @@ static IPTR do_method(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG mms
     case OM_DISPOSE:
         DisposeObject(o);
         forget_object(ctx, mo);
-        break;
+        return 0;   /* the native object is gone */
     case WM_OPEN:
     {
         struct Window *w = (struct Window *)DoMethod(o, WM_OPEN);
@@ -682,6 +1001,7 @@ static IPTR thunk_boopsi_dispatch(struct M68KEmuContext *ctx, void *cpu)
 
         if (!super)
             return 0;
+        native_super_list(ctx, super, nmsg);
         r = CoerceMethodA(super, no, nmsg);
         if (nmsg->MethodID == OM_NEW)
             return m68k_object_of(ctx, (Object *)r);
@@ -740,6 +1060,61 @@ static IPTR thunk_boopsi_dispatch(struct M68KEmuContext *ctx, void *cpu)
                     forget_object(ctx, mo);
                 }
                 return 0;
+            case OM_ADDTAIL:
+                if (!no && mirror_free(super))
+                {
+                    ULONG ml, pred, node;
+
+                    if (mo < O_HEADER || (mo & 1) || mo >= ctx->mem_size ||
+                        !guest_owned(ctx, mo) ||
+                        !m68k_in_mem(ctx, mo - O_HEADER, O_HEADER) ||
+                        !guest_class(ctx, m68k_read32(ctx, mo - 4)) ||
+                        !m68k_in_mem(ctx, mmsg, 8))
+                        return 0;
+                    ml = m68k_read32(ctx, mmsg + 4);
+                    if (!ml || (ml & 1) || shadow_lookup(ctx, ml) || !m68k_in_mem(ctx, ml, 12))
+                        return 0;
+                    pred = m68k_read32(ctx, ml + 8);
+                    if (!pred || (pred & 1) || !m68k_in_mem(ctx, pred, 8))
+                        return 0;
+                    node = mo - O_HEADER;
+                    if (!m68k_write_allowed(ctx, node) || !m68k_write_allowed(ctx, node + 4) ||
+                        !m68k_write_allowed(ctx, ml) || !m68k_write_allowed(ctx, ml + 8) ||
+                        !m68k_write_allowed(ctx, pred))
+                        return 0;
+                    m68k_write32(ctx, node, ml + 4);
+                    m68k_write32(ctx, node + 4, pred);
+                    m68k_write32(ctx, pred, node);
+                    m68k_write32(ctx, ml + 8, node);
+                    return TRUE;
+                }
+                break;
+            case OM_REMOVE:
+                if (!no && mirror_free(super))
+                {
+                    ULONG node, succ, pred;
+
+                    if (mo < O_HEADER || (mo & 1) || mo >= ctx->mem_size ||
+                        !guest_owned(ctx, mo) ||
+                        !m68k_in_mem(ctx, mo - O_HEADER, O_HEADER) ||
+                        !guest_class(ctx, m68k_read32(ctx, mo - 4)))
+                        return 0;
+                    node = mo - O_HEADER;
+                    succ = m68k_read32(ctx, node);
+                    pred = m68k_read32(ctx, node + 4);
+                    if (!succ || !pred || (succ & 1) || (pred & 1) ||
+                        !m68k_in_mem(ctx, pred, 4) || !m68k_in_mem(ctx, succ, 8))
+                        return 0;
+                    if (!m68k_write_allowed(ctx, node) || !m68k_write_allowed(ctx, node + 4) ||
+                        !m68k_write_allowed(ctx, pred) || !m68k_write_allowed(ctx, succ + 4))
+                        return 0;
+                    m68k_write32(ctx, pred, succ);
+                    m68k_write32(ctx, succ + 4, pred);
+                    m68k_write32(ctx, node, 0);
+                    m68k_write32(ctx, node + 4, 0);
+                    return TRUE;
+                }
+                break;
             }
         }
     }
@@ -770,8 +1145,13 @@ IPTR m68k_NewObjectA(struct M68KEmuContext *ctx, void *cpu)
     CONST_STRPTR id = THUNK_A(1) ? (CONST_STRPTR)m68k_to_host(ctx, THUNK_A(1)) : NULL;
     struct TagItem *t;
     Object *o;
-    ULONG mo;
-    UWORD stashed;
+    ULONG mo, gnew, mine;
+    UWORD stashed, gdepth;
+    APTR gclass;
+    struct M68KTaskState *ts;
+    struct M68KClassRec *rec;
+    Class *req;
+    BOOL keep;
 
     boopsi_init(ctx);
     if (THUNK_A(0) && !cl)
@@ -780,9 +1160,25 @@ IPTR m68k_NewObjectA(struct M68KEmuContext *ctx, void *cpu)
                  ctx->program_name[0] ? ctx->program_name : "68k program");
         return 0;
     }
-    stashed = m68k_ts(ctx)->nstash;
+    ts = m68k_ts(ctx);
+    stashed = ts->nstash;
+    req = cl ? cl : (id ? FindClass((ClassID)id) : NULL);   /* by name: the public class it names */
+    rec = class_rec(ctx, req);
+    keep = ctx->tags_keep_guest;
+    ctx->tags_keep_guest = rec != NULL;   /* a 68k class gets the program's list back through its class hook */
     t = tags_in(ctx, THUNK_A(2), 0);
+    ctx->tags_keep_guest = keep;
+    gclass = ts->gnew_class;   /* a NewObjectA from a 68k dispatcher nests in this one */
+    gdepth = ts->gnew_depth;
+    gnew = ts->gnew;
+    ts->gnew_class = req;
+    ts->gnew_depth = ts->msgdepth;
+    ts->gnew = 0;
     o = NewObjectA(cl, cl ? NULL : (UBYTE *)id, t);
+    mine = ts->gnew;
+    ts->gnew_class = gclass;
+    ts->gnew_depth = gdepth;
+    ts->gnew = gnew;
     if (ctx->trace_calls)
     {
         bug("[m68kemu] NewObject %s -> %p\n", cl ? (cl->cl_ID ? (const char *)cl->cl_ID : "(private)") : (id ? (const char *)id : "?"), o);
@@ -793,6 +1189,23 @@ IPTR m68k_NewObjectA(struct M68KEmuContext *ctx, void *cpu)
     if (!o)
     {
         keep_discard(ctx, stashed);
+        if (mine && rec)
+        {
+            /* made by its 68k class in 68k memory: an object of the class asked
+               for, with its header in the program's memory, stays in 68k code */
+            if (!(mine & 1) && mine < ctx->mem_size && m68k_in_mem(ctx, mine - O_HEADER, O_HEADER) && m68k_read32(ctx, mine - 4) == rec->m68k)
+            {
+                if (guest_own(ctx, mine))
+                    return mine;
+                guest_method(ctx, mine, OM_DISPOSE, 0, 0);
+            }
+            else if (!ctx->gobjs_bad_said)
+            {
+                ctx->gobjs_bad_said = TRUE;
+                m68k_log(ctx, "%s: a 68k class returned %08lx, not an object of its own in the program's memory; it is not used",
+                         ctx->program_name[0] ? ctx->program_name : "68k program", (unsigned long)mine);
+            }
+        }
         return 0;
     }
     mo = m68k_object_of(ctx, o);
@@ -814,8 +1227,18 @@ IPTR m68k_DisposeObject(struct M68KEmuContext *ctx, void *cpu)
     Object *o = shadow_lookup(ctx, mo);
     if (o)
     {
+        /* Keep the stand-in alive while the native disposal runs 68k methods. */
+        BOOL stand_in = native_to_m68k(ctx, o, SHADOW_BOBJ) == mo;
+
         DisposeObject(o);
         forget_object(ctx, mo);
+        if (stand_in)
+            M68KEmu_HeapFree(ctx, mo - O_HEADER, 0);
+    }
+    else if (guest_owned(ctx, mo))
+    {
+        guest_disown(ctx, mo);
+        guest_method(ctx, mo, OM_DISPOSE, 0, 0);
     }
     return 0;
 }
@@ -827,8 +1250,12 @@ IPTR m68k_SetAttrsA(struct M68KEmuContext *ctx, void *cpu)
     Object *o = shadow_lookup(ctx, mo);
     struct TagItem *t;
     IPTR r;
-    if (!o) return 0;
+    BOOL keep;
+    if (!o) return guest_owned(ctx, mo) ? guest_method(ctx, mo, OM_SET, THUNK_A(1), 0) : 0;
+    keep = ctx->tags_keep_guest;
+    ctx->tags_keep_guest = class_rec(ctx, OCLASS(o)) != NULL;   /* as for NewObjectA */
     t = tags_in(ctx, THUNK_A(1), mo);
+    ctx->tags_keep_guest = keep;
     r = SetAttrsA(o, t);
     FreeVec(t);
     sync_gadget(ctx, mo, o);
@@ -840,7 +1267,7 @@ IPTR m68k_GetAttr(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG mo = THUNK_A(0);
     Object *o = shadow_lookup(ctx, mo);
-    if (!o) return 0;
+    if (!o) return guest_owned(ctx, mo) ? guest_method(ctx, mo, OM_GET, THUNK_D(0), THUNK_A(1)) : 0;
     return get_attr(ctx, mo, o, THUNK_D(0), THUNK_A(1));
 }
 
@@ -1116,6 +1543,14 @@ void m68k_boopsi_cleanup(struct M68KEmuContext *ctx)
             CloseLibrary(ctx->clibs[i].native);
     for (int i = 0; i < M68KEMU_MAX_BLISTS; i++)
         FreeVec(ctx->blists[i].native);
+    for (int i = 0; i < M68KEMU_CLASS_BLOCKS - 1; i++)
+        FreeVec(ctx->m68kclass_more[i]);
+    for (int i = 0; i < M68KEMU_GOBJ_BLOCKS - 1; i++)
+    {
+        FreeVec(ctx->gobj_more[i]);
+        ctx->gobj_more[i] = NULL;
+    }
+    ctx->num_gobjs = 0;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -1192,7 +1627,10 @@ AROS_UFH3(static IPTR, m68k_class_hook,
        handler rendering a gadget) the superclass does the work */
     if (!ts || !entry || ts->msgdepth >= 16 ||
         !(mmsg = M68KEmu_HeapAlloc(ctx, 32, 0)))
+    {
+        native_super_list(ctx, rec->native->cl_Super, msg);
         return DoSuperMethodA(rec->native, o, msg);
+    }
     memset(ctx->mem + mmsg, 0, 32);
     m68k_write32(ctx, mmsg, msg->MethodID);
     switch (msg->MethodID)
@@ -1243,7 +1681,17 @@ AROS_UFH3(static IPTR, m68k_class_hook,
     }
     M68KEmu_HeapFree(ctx, mmsg, 32);
     if (msg->MethodID == OM_NEW)
-        return r ? (IPTR)shadow_lookup(ctx, r) : 0;
+    {
+        void *no = r ? shadow_typed(ctx, r, SHADOW_BOBJ) : NULL;
+
+        /* made by the 68k class in 68k memory itself: native Intuition gets
+           no object; the NewObjectA from 68k code that asked hands it on.
+           Only a BOOPSI object's stand-in is a native object; an address
+           standing for anything else is none, and none of the program's */
+        if (r && !no && !shadow_lookup(ctx, r) && ts->gnew_class == (APTR)o && ts->gnew_depth == ts->msgdepth)
+            ts->gnew = r;
+        return (IPTR)no;
+    }
     return r;
 
     AROS_USERFUNC_EXIT
@@ -1256,10 +1704,10 @@ IPTR m68k_MakeClass(struct M68KEmuContext *ctx, void *cpu)
     Class *super = THUNK_A(2) ? shadow_lookup(ctx, THUNK_A(2)) : NULL, *cl;
     struct M68KClassRec *rec;
     char *id = NULL;
-    ULONG off;
+    ULONG off, msuper;
 
     boopsi_init(ctx);
-    if ((THUNK_A(2) && !super) || ctx->num_m68kclasses >= sizeof(ctx->m68kclasses) / sizeof(ctx->m68kclasses[0]))
+    if ((THUNK_A(2) && !super) || !class_room(ctx))
         return 0;
     if (mid && mid < ctx->mem_size && (id = AllocVec(strlen((char *)ctx->mem + mid) + 1, MEMF_ANY)))
         strcpy(id, (char *)ctx->mem + mid);
@@ -1276,8 +1724,18 @@ IPTR m68k_MakeClass(struct M68KEmuContext *ctx, void *cpu)
         FreeVec(id);
         return 0;
     }
+    /* the program's stand-in for the native superclass needs a shadow entry
+       too: without it the class would have no superclass for 68k code */
+    msuper = m68k_class_of(ctx, cl->cl_Super);
+    if (cl->cl_Super && !msuper)
+    {
+        M68KEmu_HeapFree(ctx, mc, CL_SIZE + 64);
+        FreeClass(cl);
+        FreeVec(id);
+        return 0;
+    }
     memset(ctx->mem + mc, 0, CL_SIZE + 64);
-    m68k_write32(ctx, mc + 24, m68k_class_of(ctx, cl->cl_Super));
+    m68k_write32(ctx, mc + 24, msuper);
     if (id)
     {
         strncpy((char *)ctx->mem + mc + CL_SIZE, id, 63);
@@ -1286,7 +1744,16 @@ IPTR m68k_MakeClass(struct M68KEmuContext *ctx, void *cpu)
     m68k_write16(ctx, mc + 32, off);
     m68k_write16(ctx, mc + 34, size);
 
-    rec = &ctx->m68kclasses[ctx->num_m68kclasses++];
+    /* the shadow table is shared with objects, ports and tasks and may be full:
+       without its entry the program could neither use nor free the class */
+    if (!shadow_register(ctx, mc, cl, SHADOW_BCLASS))
+    {
+        M68KEmu_HeapFree(ctx, mc, CL_SIZE + 64);
+        FreeClass(cl);
+        FreeVec(id);
+        return 0;
+    }
+    rec = class_slot(ctx, ctx->num_m68kclasses++);
     rec->ctx = ctx;
     rec->m68k = mc;
     rec->native = cl;
@@ -1294,7 +1761,6 @@ IPTR m68k_MakeClass(struct M68KEmuContext *ctx, void *cpu)
     rec->id = id;
     cl->cl_Dispatcher.h_Entry = (HOOKFUNC)m68k_class_hook;
     cl->cl_Dispatcher.h_Data = rec;
-    shadow_register(ctx, mc, cl, SHADOW_BCLASS);
     return mc;
 }
 
@@ -1324,12 +1790,11 @@ IPTR m68k_FreeClass(struct M68KEmuContext *ctx, void *cpu)
 
     if (!rec || !FreeClass(cl))
         return FALSE;
+    guest_class_gone(ctx, mc);
     FreeVec(rec->id);
     shadow_remove(ctx, mc);
     M68KEmu_HeapFree(ctx, mc, CL_SIZE + 64);
-    *rec = ctx->m68kclasses[--ctx->num_m68kclasses];
-    if (rec != &ctx->m68kclasses[ctx->num_m68kclasses])
-        rec->native->cl_Dispatcher.h_Data = rec;
+    class_drop(ctx, rec);
     return TRUE;
 }
 

@@ -4,13 +4,13 @@
 
 #include <libraries/localestd.h>
 #include <libraries/locale.h>
-#include <proto/locale.h>
+#include <limits.h>
 #include <time.h>
 #include <string.h>
 #include <stdio.h>
 
 #include "__stdc_intbase.h"
-#include "__optionallibs.h"
+#include "__locale.h"
 
 #define ADDS(st)  do { tmp = strlen(st); if (size + tmp < maxsize) { strcpy(s + size, st); size += tmp; } } while (0)
 #define ADDN(a,b) do { tmp = __strfnumb_locale(s + size, maxsize - size, (a), (b)); size += tmp; } while (0)
@@ -37,16 +37,16 @@ static size_t __strfnumb_locale(char *s, size_t maxsize, signed int places, size
     do {
         buffer[pos--] = '0' + (value % 10);
         value /= 10;
-    } while (value > 0 && pos >= 0);
+    } while(value > 0 && pos >= 0);
 
-    while (places > 0 && (sizeof(buffer) - 2 - pos) < (unsigned)places && pos >= 0)
+    while(places > 0 && (sizeof(buffer) - 2 - pos) < (unsigned)places && pos >= 0)
         buffer[pos--] = '0';
 
-    while (places < 0 && (sizeof(buffer) - 2 - pos) < (unsigned)width && pos >= 0)
+    while(places < 0 && (sizeof(buffer) - 2 - pos) < (unsigned)width && pos >= 0)
         buffer[pos--] = ' ';
 
     len = 0;
-    while (buffer[++pos] && len < maxsize)
+    while(buffer[++pos] && len < maxsize)
         *s++ = buffer[pos], len++;
 
     return len;
@@ -66,13 +66,10 @@ static int __strf_iso_week(const struct tm *tm, int *iso_year)
     int iso_wday  = (tm->tm_wday + 6) % 7;          /* 0=Mon .. 6=Sun */
     int thursday  = tm->tm_yday - iso_wday + 3;     /* this week's Thursday (yday) */
 
-    if (thursday < 0)
-    {
+    if(thursday < 0) {
         year--;
         thursday += __strf_is_leap(year) ? 366 : 365;
-    }
-    else if (thursday >= (__strf_is_leap(year) ? 366 : 365))
-    {
+    } else if(thursday >= (__strf_is_leap(year) ? 366 : 365)) {
         thursday -= __strf_is_leap(year) ? 366 : 365;
         year++;
     }
@@ -81,232 +78,254 @@ static int __strf_iso_week(const struct tm *tm, int *iso_year)
     return thursday / 7 + 1;
 }
 
-static size_t __strftime_locale(char *s, size_t maxsize, const char *format, const struct tm *timeptr, struct Locale *locale)
+/* A day/month/AM-PM name: the C locale's, or the LC_TIME locale's, which is
+   held as Unicode and written in the current LC_CTYPE encoding. A
+   character that encoding cannot represent is written as '?'. */
+static size_t __strf_name(char *s, size_t maxsize, const wchar_t *wname, CONST_STRPTR cname,
+                          const struct __encoding *enc)
+{
+    size_t len = 0;
+
+    if(!wname)
+        return snprintf(s, maxsize, "%s", cname);
+
+    for(; *wname; wname++) {
+        char buf[MB_LEN_MAX];
+        mbstate_t st = { 0 };
+        size_t r = __enc_wcrtomb(enc, buf, *wname, &st);
+
+        if(r == (size_t) -1) {
+            buf[0] = '?';
+            r = 1;
+        }
+        if(len + r >= maxsize)
+            break;
+        memcpy(s + len, buf, r);
+        len += r;
+    }
+    if(len < maxsize)
+        s[len] = '\0';
+    return len;
+}
+
+static size_t __strftime_locale(char *s, size_t maxsize, const char *format, const struct tm *timeptr,
+                                const struct __lc_time *locale, const struct __encoding *enc)
 {
     size_t size = 0;
     size_t tmp;
 
-    if (!s || !format || !timeptr || maxsize == 0)
+    if(!s || !format || !timeptr || maxsize == 0)
         return 0;
 
-    while (*format && size < maxsize - 1)
-    {
-        if (*format == '%')
-        {
+    while(*format && size < maxsize - 1) {
+        if(*format == '%') {
             tmp = 0;
             ++format;
 
-            switch (*format)
-            {
-                case 'a':
-                {
-                    CONST_STRPTR str = locale ? GetLocaleStr(locale, ABDAY_1 + timeptr->tm_wday) : DefaultAbDay[timeptr->tm_wday];
-                    tmp = snprintf(s, maxsize - size, "%s", str);
-                    break;
+            switch(*format) {
+            case 'a': {
+                tmp = __strf_name(s, maxsize - size, locale ? locale->abday[timeptr->tm_wday] : NULL, DefaultAbDay[timeptr->tm_wday],
+                                  enc);
+                break;
+            }
+
+            case 'A': {
+                tmp = __strf_name(s, maxsize - size, locale ? locale->day[timeptr->tm_wday] : NULL, DefaultDay[timeptr->tm_wday], enc);
+                break;
+            }
+
+            case 'b':
+            case 'h': {
+                tmp = __strf_name(s, maxsize - size, locale ? locale->abmon[timeptr->tm_mon] : NULL, DefaultAbMon[timeptr->tm_mon],
+                                  enc);
+                break;
+            }
+
+            case 'B': {
+                tmp = __strf_name(s, maxsize - size, locale ? locale->mon[timeptr->tm_mon] : NULL, DefaultMon[timeptr->tm_mon], enc);
+                break;
+            }
+
+            case 'p': {
+                tmp = __strf_name(s, maxsize - size, locale ? locale->am_pm[timeptr->tm_hour >= 12] : NULL,
+                                  timeptr->tm_hour >= 12 ? DefaultPM : DefaultAM, enc);
+                break;
+            }
+
+            case 'd':
+                tmp = __strfnumb_locale(s, maxsize - size, 2, timeptr->tm_mday);
+                break;
+
+            case 'm':
+                tmp = __strfnumb_locale(s, maxsize - size, 2, timeptr->tm_mon + 1);
+                break;
+
+            case 'y':
+                tmp = __strfnumb_locale(s, maxsize - size, 2, timeptr->tm_year % 100);
+                break;
+
+            case 'Y':
+                tmp = __strfnumb_locale(s, maxsize - size, 4, timeptr->tm_year + 1900);
+                break;
+
+            case 'H':
+                tmp = __strfnumb_locale(s, maxsize - size, 2, timeptr->tm_hour);
+                break;
+
+            case 'I': {
+                int hour = timeptr->tm_hour % 12;
+                if(hour == 0) hour = 12;
+                tmp = __strfnumb_locale(s, maxsize - size, 2, hour);
+                break;
+            }
+
+            case 'M':
+                tmp = __strfnumb_locale(s, maxsize - size, 2, timeptr->tm_min);
+                break;
+
+            case 'S':
+                tmp = __strfnumb_locale(s, maxsize - size, 2, timeptr->tm_sec);
+                break;
+
+            case 'n':
+                if(size + 1 < maxsize) {
+                    s[0] = '\n';
+                    tmp = 1;
                 }
+                break;
 
-                case 'A':
-                {
-                    CONST_STRPTR str = locale ? GetLocaleStr(locale, DAY_1 + timeptr->tm_wday) : DefaultDay[timeptr->tm_wday];
-                    tmp = snprintf(s, maxsize - size, "%s", str);
-                    break;
+            case 't':
+                if(size + 1 < maxsize) {
+                    s[0] = '\t';
+                    tmp = 1;
                 }
+                break;
 
-                case 'b':
-                case 'h':
-                {
-                    CONST_STRPTR str = locale ? GetLocaleStr(locale, ABMON_1 + timeptr->tm_mon) : DefaultAbMon[timeptr->tm_mon];
-                    tmp = snprintf(s, maxsize - size, "%s", str);
-                    break;
+            case '%':
+                if(size + 1 < maxsize) {
+                    s[0] = '%';
+                    tmp = 1;
                 }
+                break;
 
-                case 'B':
-                {
-                    CONST_STRPTR str = locale ? GetLocaleStr(locale, MON_1 + timeptr->tm_mon) : DefaultMon[timeptr->tm_mon];
-                    tmp = snprintf(s, maxsize - size, "%s", str);
-                    break;
-                }
+            case 'C':
+                tmp = __strfnumb_locale(s, maxsize - size, 2,
+                                        (timeptr->tm_year + 1900) / 100);
+                break;
 
-                case 'p':
-                {
-                    CONST_STRPTR str = locale ? GetLocaleStr(locale, AM_STR + (timeptr->tm_hour >= 12)) :
-                                               (timeptr->tm_hour >= 12 ? DefaultPM : DefaultAM);
-                    tmp = snprintf(s, maxsize - size, "%s", str);
-                    break;
-                }
+            case 'e':
+                tmp = __strfnumb_locale(s, maxsize - size, -2, timeptr->tm_mday);
+                break;
 
-                case 'd':
-                    tmp = __strfnumb_locale(s, maxsize - size, 2, timeptr->tm_mday);
-                    break;
+            case 'j':
+                tmp = __strfnumb_locale(s, maxsize - size, 3, timeptr->tm_yday + 1);
+                break;
 
-                case 'm':
-                    tmp = __strfnumb_locale(s, maxsize - size, 2, timeptr->tm_mon + 1);
-                    break;
+            case 'u':
+                tmp = __strfnumb_locale(s, maxsize - size, 1,
+                                        timeptr->tm_wday == 0 ? 7 : timeptr->tm_wday);
+                break;
 
-                case 'y':
-                    tmp = __strfnumb_locale(s, maxsize - size, 2, timeptr->tm_year % 100);
-                    break;
+            case 'w':
+                tmp = __strfnumb_locale(s, maxsize - size, 1, timeptr->tm_wday);
+                break;
 
-                case 'Y':
-                    tmp = __strfnumb_locale(s, maxsize - size, 4, timeptr->tm_year + 1900);
-                    break;
+            case 'k':
+                tmp = __strfnumb_locale(s, maxsize - size, -2, timeptr->tm_hour);
+                break;
 
-                case 'H':
-                    tmp = __strfnumb_locale(s, maxsize - size, 2, timeptr->tm_hour);
-                    break;
+            case 'l': {
+                int hour = timeptr->tm_hour % 12;
+                if(hour == 0) hour = 12;
+                tmp = __strfnumb_locale(s, maxsize - size, -2, hour);
+                break;
+            }
 
-                case 'I':
-                {
-                    int hour = timeptr->tm_hour % 12;
-                    if (hour == 0) hour = 12;
-                    tmp = __strfnumb_locale(s, maxsize - size, 2, hour);
-                    break;
-                }
+            case 'U':
+                tmp = __strfnumb_locale(s, maxsize - size, 2,
+                                        (timeptr->tm_yday + 7 - timeptr->tm_wday) / 7);
+                break;
 
-                case 'M':
-                    tmp = __strfnumb_locale(s, maxsize - size, 2, timeptr->tm_min);
-                    break;
+            case 'W':
+                tmp = __strfnumb_locale(s, maxsize - size, 2,
+                                        (timeptr->tm_yday + 7 - ((timeptr->tm_wday + 6) % 7)) / 7);
+                break;
 
-                case 'S':
-                    tmp = __strfnumb_locale(s, maxsize - size, 2, timeptr->tm_sec);
-                    break;
+            case 'V': {
+                int iso_year;
+                int week = __strf_iso_week(timeptr, &iso_year);
+                tmp = __strfnumb_locale(s, maxsize - size, 2, week);
+                break;
+            }
 
-                case 'n':
-                    if (size + 1 < maxsize) { s[0] = '\n'; tmp = 1; }
-                    break;
+            case 'G': {
+                int iso_year;
+                (void)__strf_iso_week(timeptr, &iso_year);
+                tmp = __strfnumb_locale(s, maxsize - size, 4, iso_year);
+                break;
+            }
 
-                case 't':
-                    if (size + 1 < maxsize) { s[0] = '\t'; tmp = 1; }
-                    break;
+            case 'g': {
+                int iso_year;
+                (void)__strf_iso_week(timeptr, &iso_year);
+                tmp = __strfnumb_locale(s, maxsize - size, 2, iso_year % 100);
+                break;
+            }
 
-                case '%':
-                    if (size + 1 < maxsize) { s[0] = '%'; tmp = 1; }
-                    break;
+            case 'P':
+                tmp = snprintf(s, maxsize - size, "%s",
+                               timeptr->tm_hour >= 12 ? "pm" : "am");
+                break;
 
-                case 'C':
-                    tmp = __strfnumb_locale(s, maxsize - size, 2,
-                              (timeptr->tm_year + 1900) / 100);
-                    break;
+            case 'z':
+                /* AROS keeps broken-down time in UTC with no offset. */
+                tmp = snprintf(s, maxsize - size, "%s", "+0000");
+                break;
 
-                case 'e':
-                    tmp = __strfnumb_locale(s, maxsize - size, -2, timeptr->tm_mday);
-                    break;
+            case 'Z':
+                /* No timezone name is available; emit nothing (allowed). */
+                break;
 
-                case 'j':
-                    tmp = __strfnumb_locale(s, maxsize - size, 3, timeptr->tm_yday + 1);
-                    break;
+            case 'D':
+                tmp = __strftime_locale(s, maxsize - size, "%m/%d/%y", timeptr, locale, enc);
+                break;
 
-                case 'u':
-                    tmp = __strfnumb_locale(s, maxsize - size, 1,
-                              timeptr->tm_wday == 0 ? 7 : timeptr->tm_wday);
-                    break;
+            case 'F':
+                tmp = __strftime_locale(s, maxsize - size, "%Y-%m-%d", timeptr, locale, enc);
+                break;
 
-                case 'w':
-                    tmp = __strfnumb_locale(s, maxsize - size, 1, timeptr->tm_wday);
-                    break;
+            case 'R':
+                tmp = __strftime_locale(s, maxsize - size, "%H:%M", timeptr, locale, enc);
+                break;
 
-                case 'k':
-                    tmp = __strfnumb_locale(s, maxsize - size, -2, timeptr->tm_hour);
-                    break;
+            case 'T':
+                tmp = __strftime_locale(s, maxsize - size, "%H:%M:%S", timeptr, locale, enc);
+                break;
 
-                case 'l':
-                {
-                    int hour = timeptr->tm_hour % 12;
-                    if (hour == 0) hour = 12;
-                    tmp = __strfnumb_locale(s, maxsize - size, -2, hour);
-                    break;
-                }
+            case 'r':
+                tmp = __strftime_locale(s, maxsize - size, "%I:%M:%S %p", timeptr, locale, enc);
+                break;
 
-                case 'U':
-                    tmp = __strfnumb_locale(s, maxsize - size, 2,
-                              (timeptr->tm_yday + 7 - timeptr->tm_wday) / 7);
-                    break;
+            case 'c':
+                tmp = __strftime_locale(s, maxsize - size, "%a %b %e %H:%M:%S %Y", timeptr, locale, enc);
+                break;
 
-                case 'W':
-                    tmp = __strfnumb_locale(s, maxsize - size, 2,
-                              (timeptr->tm_yday + 7 - ((timeptr->tm_wday + 6) % 7)) / 7);
-                    break;
+            case 'x':
+                tmp = __strftime_locale(s, maxsize - size, "%m/%d/%y", timeptr, locale, enc);
+                break;
 
-                case 'V':
-                {
-                    int iso_year;
-                    int week = __strf_iso_week(timeptr, &iso_year);
-                    tmp = __strfnumb_locale(s, maxsize - size, 2, week);
-                    break;
-                }
+            case 'X':
+                tmp = __strftime_locale(s, maxsize - size, "%H:%M:%S", timeptr, locale, enc);
+                break;
 
-                case 'G':
-                {
-                    int iso_year;
-                    (void)__strf_iso_week(timeptr, &iso_year);
-                    tmp = __strfnumb_locale(s, maxsize - size, 4, iso_year);
-                    break;
-                }
-
-                case 'g':
-                {
-                    int iso_year;
-                    (void)__strf_iso_week(timeptr, &iso_year);
-                    tmp = __strfnumb_locale(s, maxsize - size, 2, iso_year % 100);
-                    break;
-                }
-
-                case 'P':
-                    tmp = snprintf(s, maxsize - size, "%s",
-                              timeptr->tm_hour >= 12 ? "pm" : "am");
-                    break;
-
-                case 'z':
-                    /* AROS keeps broken-down time in UTC with no offset. */
-                    tmp = snprintf(s, maxsize - size, "%s", "+0000");
-                    break;
-
-                case 'Z':
-                    /* No timezone name is available; emit nothing (allowed). */
-                    break;
-
-                case 'D':
-                    tmp = __strftime_locale(s, maxsize - size, "%m/%d/%y", timeptr, locale);
-                    break;
-
-                case 'F':
-                    tmp = __strftime_locale(s, maxsize - size, "%Y-%m-%d", timeptr, locale);
-                    break;
-
-                case 'R':
-                    tmp = __strftime_locale(s, maxsize - size, "%H:%M", timeptr, locale);
-                    break;
-
-                case 'T':
-                    tmp = __strftime_locale(s, maxsize - size, "%H:%M:%S", timeptr, locale);
-                    break;
-
-                case 'r':
-                    tmp = __strftime_locale(s, maxsize - size, "%I:%M:%S %p", timeptr, locale);
-                    break;
-
-                case 'c':
-                    tmp = __strftime_locale(s, maxsize - size, "%a %b %e %H:%M:%S %Y", timeptr, locale);
-                    break;
-
-                case 'x':
-                    tmp = __strftime_locale(s, maxsize - size, "%m/%d/%y", timeptr, locale);
-                    break;
-
-                case 'X':
-                    tmp = __strftime_locale(s, maxsize - size, "%H:%M:%S", timeptr, locale);
-                    break;
-
-                default:
-                    // Unrecognized specifier: skip it
-                    break;
+            default:
+                // Unrecognized specifier: skip it
+                break;
             }
 
             size += tmp;
             s += tmp;
-        }
-        else
-        {
+        } else {
             *s++ = *format;
             size++;
         }
@@ -316,17 +335,6 @@ static size_t __strftime_locale(char *s, size_t maxsize, const char *format, con
 
     *s = '\0';
     return size;
-}
-
-static struct Locale * __crt_get_locale()
-{
-    struct StdCIntBase *StdCBase = (struct StdCIntBase *)__aros_getbase_StdCBase();
-    struct Locale *locale = NULL;
-    if (__locale_available(StdCBase))
-    {
-        locale = OpenLocale(NULL);  // currently uses the default system locale (TODO: Fix)
-    }
-    return locale;
 }
 
 /*****************************************************************************
@@ -372,8 +380,9 @@ static struct Locale * __crt_get_locale()
         %d %m %y %Y %H %I %M %S - numeric date/time fields
         %n %t %% - special characters
 
-        Composite formats (%c, %x, %X, etc.) and locale-specific date/time formats
-        are not yet implemented.
+        Names come from the LC_TIME category: in the "C" locale (the default)
+        they are the English C names, whatever the system language. They are
+        written in the encoding of the current LC_CTYPE.
 
     EXAMPLE
 
@@ -387,7 +396,8 @@ static struct Locale * __crt_get_locale()
 
     BUGS
         - Does not support all strftime() specifiers.
-        - Does not use the user�s actual locale settings.
+        - The date and time formats of %c, %x and %X are always those of the
+          C locale.
 
     SEE ALSO
 
@@ -398,7 +408,23 @@ static struct Locale * __crt_get_locale()
 
 ******************************************************************************/
 {
-    struct Locale *locale = __crt_get_locale();
-    return __strftime_locale(s, maxsize, format, timeptr, locale);
+    /* LC_TIME: the C locale's names unless a locale with its own names
+       (the native one) has been selected */
+    struct __locale *loc = __stdc_curlocale();
+
+    return __strftime_locale(s, maxsize, format, timeptr,
+                             loc->__lc_cat[LC_TIME]->time, __locale_enc(loc));
 }
 
+
+/* posixc's strftime_l(): strftime() in a given locale object */
+size_t __stdc_strftime_l(char *s, size_t maxsize, const char *format, const struct tm *timeptr,
+                         locale_t loc)
+{
+    /* LC_GLOBAL_LOCALE: the global locale, which need not be the calling
+       thread's (uselocale()) */
+    if(loc == (locale_t)0 || loc == (locale_t) -1)
+        loc = __stdc_globallocale();
+    return __strftime_locale(s, maxsize, format, timeptr,
+                             loc->__lc_cat[LC_TIME]->time, __locale_enc(loc));
+}

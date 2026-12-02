@@ -8,6 +8,8 @@
 #include <stdint.h>
 #include <wchar.h>
 
+#include "__encoding.h"
+
 /*****************************************************************************
 
     NAME */
@@ -56,37 +58,35 @@
     wchar_t wc = 0;
     size_t r;
 
-    if (ps == NULL)
+    if(ps == NULL)
         ps = &internal;
 
     /* A preceding call produced a high surrogate and stashed the matching
        low surrogate; return it now without consuming any input. */
-    if (ps->__state != 0)
-    {
-        if (pc16 != NULL)
+    if(__MBS_TAG(ps) == __MBS_TAG_C16) {
+        if(pc16 != NULL)
             *pc16 = (char16_t)ps->__value;
         ps->__state = 0;
         ps->__value = 0;
-        return (size_t)-3;
+        return (size_t) -3;
     }
 
     r = mbrtowc(&wc, s, n, ps);
-    if (r == (size_t)-1 || r == (size_t)-2)
+    if(r == (size_t) -1 || r == (size_t) -2)
         return r;
 
-    if ((uint_least32_t)wc > 0xFFFF)
-    {
+    if((uint_least32_t)wc > 0xFFFF) {
         /* Encode as a UTF-16 surrogate pair: emit the high surrogate now
            and remember the low surrogate for the next call. */
         uint_least32_t v = (uint_least32_t)wc - 0x10000;
-        if (pc16 != NULL)
+        if(pc16 != NULL)
             *pc16 = (char16_t)(0xD800 + (v >> 10));
-        ps->__state = 1;
+        ps->__state = __MBS_TAG_C16;
         ps->__value = (wchar_t)(0xDC00 + (v & 0x3FF));
         return r;
     }
 
-    if (pc16 != NULL)
+    if(pc16 != NULL)
         *pc16 = (char16_t)wc;
     return r;
 }

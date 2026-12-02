@@ -121,6 +121,14 @@ AROS_UFH3(void, Enumerator,
             { TAG_DONE, 0UL },
     };
 
+    /* Claim the controller before programming it - the attributes set below
+       enable bus mastering, and pciusb.device drives the same hardware */
+    if (HIDD_PCIDevice_Obtain(pciDevice, "uhci.hidd") != NULL)
+    {
+        D(bug("[UHCI]   device is already owned, skipping\n"));
+        return;
+    }
+
     OOP_SetAttrs(pciDevice, (struct TagItem *)attrs);
     OOP_GetAttr(pciDevice, aHidd_PCIDevice_Base4, &LIBBASE->sd.iobase[counter]);
     OOP_GetAttr(pciDevice, aHidd_PCIDevice_Driver, (APTR)&LIBBASE->sd.uhciPCIDriver[counter]);
@@ -135,7 +143,9 @@ AROS_UFH3(void, Enumerator,
     struct timerequest *tr = USBCreateTimer();
     USBDelay(tr, 10);
     USBDeleteTimer(tr);
-    if (inw((uint16_t *)(LIBBASE->sd.iobase[counter] + UHCI_CMD)) & UHCI_CMD_HCRESET)
+    /* inw() takes an IO port, not an address - the cast made this driver
+       fail to build on x86_64 */
+    if (inw(LIBBASE->sd.iobase[counter] + UHCI_CMD) & UHCI_CMD_HCRESET)
         D(bug("[UHCI]   Wrrr. Reset not yet completed\n"));
     
     outw(0, LIBBASE->sd.iobase[counter] + UHCI_INTR);  
@@ -209,6 +219,8 @@ static int UHCI_Init(LIBBASETYPEPTR LIBBASE)
 
 static int UHCI_Expunge(LIBBASETYPEPTR LIBBASE)
 {
+    int i;
+
     struct OOP_ABDescr attrbases[] = {
             { (STRPTR)IID_Hidd,                 &HiddAttrBase },
             { (STRPTR)IID_Hidd_PCIDevice,       &HiddPCIDeviceAttrBase },
@@ -217,6 +229,16 @@ static int UHCI_Expunge(LIBBASETYPEPTR LIBBASE)
             { (STRPTR)IID_Hidd_USBDrv,          &HiddUSBDrvAttrBase },
             { NULL, NULL }
     };
+
+    for (i = 0; i < LIBBASE->sd.num_devices; i++)
+    {
+        if (LIBBASE->sd.uhciDevice[i] != NULL)
+        {
+            HIDD_PCIDevice_Release(LIBBASE->sd.uhciDevice[i]);
+            LIBBASE->sd.uhciDevice[i] = NULL;
+        }
+    }
+    LIBBASE->sd.num_devices = 0;
 
     OOP_ReleaseAttrBases(attrbases);
 

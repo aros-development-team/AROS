@@ -32,12 +32,19 @@
 #define M68K_SIZEOF_NODE            14
 #define M68K_SIZEOF_RESIDENT        26
 
+/* ── Task struct offsets (m68k) ──────────────────────────────────── */
+
+/* The task's own field (exec/tasks.h). It has no row in the shadow layouts:
+   the m68k one is the program's, the native one m68kemu's. */
+#define M68K_TC_USERDATA            88
+
 /* ── Process struct offsets (m68k) ───────────────────────────────── */
 
 #define M68K_PR_SEGLIST             128
 #define M68K_PR_CURRENTDIR          152
 #define M68K_PR_CIS                 156
 #define M68K_PR_COS                 160
+#define M68K_PR_CES                 224
 #define M68K_PR_CLI                 172
 #define M68K_PR_WINDOWPTR           184
 #define M68K_PR_MSGPORT             92
@@ -55,7 +62,15 @@
 #define M68K_EXECBASE_LIBVERSION    20
 #define M68K_EXECBASE_LIBREVISION   22
 #define M68K_EXECBASE_THISTASK      276
+#define M68K_EXECBASE_IDLECOUNT     280
+#define M68K_EXECBASE_DISPCOUNT     284
+#define M68K_EXECBASE_QUANTUM       288
+#define M68K_EXECBASE_ELAPSED       290
+#define M68K_EXECBASE_SYSFLAGS      292
+#define M68K_EXECBASE_IDNESTCNT     294
+#define M68K_EXECBASE_TDNESTCNT     295
 #define M68K_EXECBASE_ATTNFLAGS     296
+#define M68K_EXECBASE_ATTNRESCHED   298
 
 /* ExecBase embedded list offsets (m68k) */
 #define M68K_EXECBASE_MEMLIST       322
@@ -71,6 +86,8 @@
 /* ── Library struct offsets (m68k) ───────────────────────────────── */
 
 #define M68K_LIB_LNNAME            10
+#define M68K_LIB_NEGSIZE           16
+#define M68K_LIB_POSSIZE           18
 #define M68K_LIB_VERSION           20
 #define M68K_LIB_REVISION          22
 
@@ -152,6 +169,7 @@
 #define M68K_SCR_TITLE              22
 #define M68K_SCR_VIEWPORT           44
 #define M68K_SCR_RASTPORT           84
+#define M68K_SCR_LAYERINFO          224
 #define M68K_SCR_BITMAP            184
 
 /* ── IntuiText struct offsets (m68k) ─────────────────────────────── */
@@ -266,6 +284,11 @@
 /* ── Function table terminator ───────────────────────────────────── */
 
 #define M68K_FUNCTABLE_END          0xFFFFFFFF
+#define M68K_MAX_VECTORS            1000
+#define M68K_REOPEN_BYTES           26      /* the loader's reopen code of one 68k library */
+/* exec's empty vector on m68k (aros/cpu.h): an odd address, ORed with the
+   vector's number shifted left by 8, so that a call of it stops at once */
+#define M68K_EMPTY_VECTOR           0xC0ED0001
 
 /* ── LINEA exception vector ──────────────────────────────────────── */
 

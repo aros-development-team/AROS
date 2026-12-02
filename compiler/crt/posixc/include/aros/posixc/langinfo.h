@@ -1,7 +1,7 @@
 #ifndef _LANGINFO_H
 #define _LANGINFO_H
 /*
-    Copyright © 2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <locale.h>                 // For locale_t
@@ -31,6 +31,12 @@ typedef int nl_item;
 #define THOUSEP    0x2002E  /* Thousands separator string */
 #define YESEXPR    0x2002F  /* Regex matching "yes" */
 #define NOEXPR     0x20030  /* Regex matching "no" */
+#define T_FMT_AMPM  0x20031 /* 12-hour time format string */
+#define ERA         0x20032 /* Era description segments */
+#define ERA_D_FMT   0x20033 /* Era date format string */
+#define ALT_DIGITS  0x20034 /* Alternative symbols for digits */
+#define ERA_D_T_FMT 0x20035 /* Era date and time format string */
+#define ERA_T_FMT   0x20036 /* Era time format string */
 
 /* Function prototype */
 char *nl_langinfo(nl_item item);

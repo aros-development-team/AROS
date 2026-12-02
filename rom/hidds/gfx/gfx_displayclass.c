@@ -445,7 +445,12 @@ OOP_Object *Display__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New *m
         }
 
         if (data->gfxhidd)
+        {
             OOP_GetAttr(data->gfxhidd, aHidd_Gfx_FrameBufferType, &fbtype);
+
+            /* The display can be reached from its driver, and the other way round, as a relation */
+            HIDD_AddRelation(o, vHidd_Relation_Parent, data->gfxhidd, NULL);
+        }
         data->fbmode = fbtype;
 
         /*
@@ -778,7 +783,7 @@ VOID Display__Hidd_Display__NominalDimensions(OOP_Class *cl, OOP_Object *o, stru
         {
             HIDDT_ModeID mode = vHidd_ModeID_Invalid;
             OOP_Object *sync = NULL, *pf = NULL;
-            ULONG min_ge_nom = ~0UL;
+            ULONG min_ge_nom = ~(ULONG)0;
 
             while ((mode = HIDD_DMEnum_NextModeID(data->dmenum, mode, &sync, &pf)) != vHidd_ModeID_Invalid)
             {
@@ -795,7 +800,7 @@ VOID Display__Hidd_Display__NominalDimensions(OOP_Class *cl, OOP_Object *o, stru
                 }
             }
 
-            if (min_ge_nom != ~0UL)
+            if (min_ge_nom != ~(ULONG)0)
                 nomdepth = (UBYTE)min_ge_nom;
         }
 
@@ -1188,6 +1193,22 @@ OOP_Object *Display__Hidd_Display__CreateObject(OOP_Class *cl, OOP_Object *o, st
                 if (cloned_attrlist)
                     FreeTagItems(cloned_attrlist);
                 return NULL;
+            }
+
+            /*
+             * The mode's own format with its unused byte as alpha asked for
+             * instead, for a plane below the screen: the same bytes, so any
+             * driver scans it out as it would the mode's. No other layout.
+             */
+            if (pixfmt != vHidd_StdPixFmt_Unknown)
+            {
+                HIDDT_PixelFormat *own = (HIDDT_PixelFormat *)pf;
+                HIDDT_PixelFormat *alt = (HIDDT_PixelFormat *)DMEnum__Internal__GetPixFmt(CSD(cl)->dmenumclass, pixfmt);
+
+                if (alt && (alt->bytes_per_pixel == own->bytes_per_pixel) && alt->alpha_mask
+                    && (alt->red_mask == own->red_mask) && (alt->green_mask == own->green_mask)
+                    && (alt->blue_mask == own->blue_mask))
+                    pf = (OOP_Object *)alt;
             }
         }
         else /* if (!displayable) */
@@ -2414,6 +2435,10 @@ VOID Display__Hidd_Display__SurfaceStackChanged(OOP_Class *cl, OOP_Object *o, st
     NOTES
         The base class has one plane, the primary: any displayable pixel
         format, no scaling, no blending. It is what Show() drives.
+
+        A primary that reports a scale range (ScaleMin/ScaleMax other than
+        unity) must handle fHidd_Display_Show_Scale in Show(): the compositor
+        then passes a scaled screen through rather than composing it.
 
 *****************************************************************************************/
 
