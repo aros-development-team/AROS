@@ -7826,6 +7826,191 @@ const ULONG m68kemu_thunks_graphics_manual_count = sizeof(m68kemu_thunks_graphic
 
 /* ── cybergraphics.library manual thunks ────────────────────────── */
 
+/* Generated thunks also accept native pointer handles. Keep those
+   while translating RastPorts stored in 68k memory. */
+static struct RastPort *cgx_rastport_in(struct M68KEmuContext *ctx, ULONG rp)
+{
+    if (rp >= M68KEMU_HANDLE_BASE)
+        return m68k_to_host_or_shadow(ctx, rp);
+    return resolve_rp(ctx, rp);
+}
+
+/* -90: ScalePixelArray(A0=srcRect, D0=SrcW, D1=SrcH, D2=SrcMod, A1=RastPort, D3=DestX, D4=DestY, D5=DestW, D6=DestH, D7=SrcFormat) */
+static IPTR thunk_cybergraphics_ScalePixelArray_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    APTR src = THUNK_PTR(0);
+    struct RastPort *rp = cgx_rastport_in(ctx, THUNK_A(1));
+
+    if (!src || !rp)
+        return 0;
+    return (IPTR)ScalePixelArray(src, (UWORD)THUNK_D(0), (UWORD)THUNK_D(1), (UWORD)THUNK_D(2),
+                                 rp, (UWORD)THUNK_D(3), (UWORD)THUNK_D(4),
+                                 (UWORD)THUNK_D(5), (UWORD)THUNK_D(6), (UBYTE)THUNK_D(7));
+}
+
+/* -108: ReadRGBPixel(A1=rp, D0=x, D1=y) */
+static IPTR thunk_cybergraphics_ReadRGBPixel_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct RastPort *rp = cgx_rastport_in(ctx, THUNK_A(1));
+
+    if (!rp)
+        return 0;
+    return (IPTR)ReadRGBPixel(rp, (UWORD)THUNK_D(0), (UWORD)THUNK_D(1));
+}
+
+/* -114: WriteRGBPixel(A1=rp, D0=x, D1=y, D2=pixel) */
+static IPTR thunk_cybergraphics_WriteRGBPixel_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct RastPort *rp = cgx_rastport_in(ctx, THUNK_A(1));
+
+    if (!rp)
+        return 0;
+    return (IPTR)WriteRGBPixel(rp, (UWORD)THUNK_D(0), (UWORD)THUNK_D(1), THUNK_D(2));
+}
+
+/* -120: ReadPixelArray(A0=dst, D0=destx, D1=desty, D2=dstmod, A1=rp, D3=srcx, D4=srcy, D5=width, D6=height, D7=dstformat) */
+static IPTR thunk_cybergraphics_ReadPixelArray_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    APTR dst = THUNK_PTR(0);
+    struct RastPort *rp = cgx_rastport_in(ctx, THUNK_A(1));
+
+    if (!dst || !rp)
+        return 0;
+    return (IPTR)ReadPixelArray(dst, (UWORD)THUNK_D(0), (UWORD)THUNK_D(1), (UWORD)THUNK_D(2),
+                                rp, (UWORD)THUNK_D(3), (UWORD)THUNK_D(4),
+                                (UWORD)THUNK_D(5), (UWORD)THUNK_D(6), (UBYTE)THUNK_D(7));
+}
+
+/* -126: WritePixelArray(A0=src, D0=srcx, D1=srcy, D2=srcmod, A1=rp, D3=destx, D4=desty, D5=width, D6=height, D7=srcformat) */
+static IPTR thunk_cybergraphics_WritePixelArray_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    APTR src = THUNK_PTR(0);
+    struct RastPort *rp = cgx_rastport_in(ctx, THUNK_A(1));
+
+    if (!src || !rp)
+        return 0;
+    return (IPTR)WritePixelArray(src, (UWORD)THUNK_D(0), (UWORD)THUNK_D(1), (UWORD)THUNK_D(2),
+                                 rp, (UWORD)THUNK_D(3), (UWORD)THUNK_D(4),
+                                 (UWORD)THUNK_D(5), (UWORD)THUNK_D(6), (UBYTE)THUNK_D(7));
+}
+
+/* -132: MovePixelArray(D0=SrcX, D1=SrcY, A1=RastPort, D2=DstX, D3=DstY, D4=SizeX, D5=SizeY) */
+static IPTR thunk_cybergraphics_MovePixelArray_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct RastPort *rp = cgx_rastport_in(ctx, THUNK_A(1));
+
+    if (!rp)
+        return 0;
+    return (IPTR)MovePixelArray((UWORD)THUNK_D(0), (UWORD)THUNK_D(1), rp,
+                                (UWORD)THUNK_D(2), (UWORD)THUNK_D(3),
+                                (UWORD)THUNK_D(4), (UWORD)THUNK_D(5));
+}
+
+/* -144: InvertPixelArray(A1=rp, D0=destx, D1=desty, D2=width, D3=height) */
+static IPTR thunk_cybergraphics_InvertPixelArray_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct RastPort *rp = cgx_rastport_in(ctx, THUNK_A(1));
+
+    if (!rp)
+        return 0;
+    return (IPTR)InvertPixelArray(rp, (UWORD)THUNK_D(0), (UWORD)THUNK_D(1),
+                                  (UWORD)THUNK_D(2), (UWORD)THUNK_D(3));
+}
+
+/* -150: FillPixelArray(A1=rp, D0=destx, D1=desty, D2=width, D3=height, D4=pixel) */
+static IPTR thunk_cybergraphics_FillPixelArray_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct RastPort *rp = cgx_rastport_in(ctx, THUNK_A(1));
+
+    if (!rp)
+        return 0;
+    return (IPTR)FillPixelArray(rp, (UWORD)THUNK_D(0), (UWORD)THUNK_D(1),
+                                (UWORD)THUNK_D(2), (UWORD)THUNK_D(3), THUNK_D(4));
+}
+
+/* -186: ExtractColor(A0=RastPort, A1=SingleMap, D0=Colour, D1=sX, D2=sY, D3=Width, D4=Height) */
+static IPTR thunk_cybergraphics_ExtractColor_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct RastPort *rp = cgx_rastport_in(ctx, THUNK_A(0));
+    struct BitMap scratch, *bm = m68k_bitmap_in(ctx, THUNK_A(1), &scratch);
+
+    if (!rp || !bm)
+        return 0;
+    return (IPTR)ExtractColor(rp, bm, THUNK_D(0), THUNK_D(1), THUNK_D(2), THUNK_D(3), THUNK_D(4));
+}
+
+/* -198: WriteLUTPixelArray(A0=srcRect, D0=SrcX, D1=SrcY, D2=SrcMod, A1=rp, A2=CTable, D3=DestX, D4=DestY, D5=SizeX, D6=SizeY, D7=CTabFormat) */
+static IPTR thunk_cybergraphics_WriteLUTPixelArray_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    APTR src = THUNK_PTR(0);
+    struct RastPort *rp = cgx_rastport_in(ctx, THUNK_A(1));
+    ULONG mctab = THUNK_A(2);
+    UBYTE fmt = (UBYTE)THUNK_D(7);
+    ULONG ctab[256];
+    APTR table;
+
+    if (!src || !rp || !mctab)
+        return 0;
+    if (fmt == CTABFMT_XRGB8 && mctab < M68KEMU_HANDLE_BASE &&
+        !shadow_lookup(ctx, mctab))
+    {
+        if (!m68k_in_mem(ctx, mctab, sizeof(ctab)))
+            return 0;
+        for (int i = 0; i < 256; i++)
+            ctab[i] = m68k_read32(ctx, mctab + (ULONG)i * 4);
+        table = ctab;
+    }
+    else
+        table = THUNK_PTR(2);
+    if (!table)
+        return 0;
+    return (IPTR)WriteLUTPixelArray(src, (UWORD)THUNK_D(0), (UWORD)THUNK_D(1), (UWORD)THUNK_D(2),
+                                    rp, table, (UWORD)THUNK_D(3), (UWORD)THUNK_D(4),
+                                    (UWORD)THUNK_D(5), (UWORD)THUNK_D(6), fmt);
+}
+
+/* -216: WritePixelArrayAlpha(A0=src, D0=srcx, D1=srcy, D2=srcmod, A1=rp, D3=destx, D4=desty, D5=width, D6=height, D7=globalalpha) */
+static IPTR thunk_cybergraphics_WritePixelArrayAlpha_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    APTR src = THUNK_PTR(0);
+    struct RastPort *rp = cgx_rastport_in(ctx, THUNK_A(1));
+
+    if (!src || !rp)
+        return 0;
+    return (IPTR)WritePixelArrayAlpha(src, (UWORD)THUNK_D(0), (UWORD)THUNK_D(1), (UWORD)THUNK_D(2),
+                                      rp, (UWORD)THUNK_D(3), (UWORD)THUNK_D(4),
+                                      (UWORD)THUNK_D(5), (UWORD)THUNK_D(6), THUNK_D(7));
+}
+
+/* -222: BltTemplateAlpha(A0=src, D0=srcx, D1=srcmod, A1=rp, D2=destx, D3=desty, D4=width, D5=height) */
+static IPTR thunk_cybergraphics_BltTemplateAlpha_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    APTR src = THUNK_PTR(0);
+    struct RastPort *rp = cgx_rastport_in(ctx, THUNK_A(1));
+
+    if (!src || !rp)
+        return 0;
+    BltTemplateAlpha(src, (LONG)THUNK_D(0), (LONG)THUNK_D(1), rp,
+                     (LONG)THUNK_D(2), (LONG)THUNK_D(3), (LONG)THUNK_D(4), (LONG)THUNK_D(5));
+    return 0;
+}
+
+/* -228: ProcessPixelArray(A1=rp, D0=destX, D1=destY, D2=sizeX, D3=sizeY, D4=operation, D5=value, A2=taglist) */
+static IPTR thunk_cybergraphics_ProcessPixelArray_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct RastPort *rp = cgx_rastport_in(ctx, THUNK_A(1));
+    struct TagItem *tags;
+
+    if (!rp)
+        return 0;
+    tags = m68k_to_native_taglist(ctx, THUNK_A(2));
+    ProcessPixelArray(rp, THUNK_D(0), THUNK_D(1), THUNK_D(2), THUNK_D(3),
+                      THUNK_D(4), (LONG)THUNK_D(5), tags);
+    if (tags)
+        FreeVec(tags);
+    return 0;
+}
+
 /* -96: GetCyberMapAttr(A0=bitMap, D0=attribute).
    Classic CyberGraphX returns -1 for true boolean attributes. */
 static IPTR thunk_cybergraphics_GetCyberMapAttr_m(struct M68KEmuContext *ctx, void *cpu)
@@ -7843,7 +8028,20 @@ static IPTR thunk_cybergraphics_GetCyberMapAttr_m(struct M68KEmuContext *ctx, vo
 }
 
 const struct M68KThunkEntry m68kemu_thunks_cybergraphics_manual[] = {
+    { 90,  thunk_cybergraphics_ScalePixelArray_m },
     { 96,  thunk_cybergraphics_GetCyberMapAttr_m },
+    { 108, thunk_cybergraphics_ReadRGBPixel_m },
+    { 114, thunk_cybergraphics_WriteRGBPixel_m },
+    { 120, thunk_cybergraphics_ReadPixelArray_m },
+    { 126, thunk_cybergraphics_WritePixelArray_m },
+    { 132, thunk_cybergraphics_MovePixelArray_m },
+    { 144, thunk_cybergraphics_InvertPixelArray_m },
+    { 150, thunk_cybergraphics_FillPixelArray_m },
+    { 186, thunk_cybergraphics_ExtractColor_m },
+    { 198, thunk_cybergraphics_WriteLUTPixelArray_m },
+    { 216, thunk_cybergraphics_WritePixelArrayAlpha_m },
+    { 222, thunk_cybergraphics_BltTemplateAlpha_m },
+    { 228, thunk_cybergraphics_ProcessPixelArray_m },
     { 0, NULL }
 };
 const ULONG m68kemu_thunks_cybergraphics_manual_count = sizeof(m68kemu_thunks_cybergraphics_manual) / sizeof(m68kemu_thunks_cybergraphics_manual[0]);

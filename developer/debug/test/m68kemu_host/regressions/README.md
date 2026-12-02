@@ -947,6 +947,19 @@ of a target, so that every member it names exists is shown by the build of
 `m68kemu_shadow.c`, not here. The shadow engine itself does not run.
 
 
+## CyberGraphX RastPort
+
+```sh
+make -C developer/debug/test/m68kemu_host test-cgx-rastport
+make -C developer/debug/test/m68kemu_host test-cgx-rastport-sanitize
+```
+
+The runner selects the registered pixel thunks by LVO and exercises
+their actual RastPort resolver. Recording native calls check all 13
+vectors against guest-owned, shadowed and handled RastPorts. The fixture
+also checks the XRGB8 palette conversion and rejects a short guest palette.
+The runner accepts `--source-root`, `--build-dir` and `--prepare-only`.
+
 ## A 68k child without a guest Process
 
 Run from the repository root:
