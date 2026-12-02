@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Compile the file-lock handle boundary: only an owned lock reaches native
-UnLock, and only an owned or borrowed lock reaches native ExAll/ExAllEnd."""
+"""Compile and run the file-lock handle boundary regression."""
+# Only an owned lock reaches native UnLock, and only an owned or borrowed lock
+# reaches native ExAll/ExAllEnd.
 # Copyright (C) 2026, The AROS Development Team. All rights reserved.
 # The handle table and lock helpers come verbatim from m68kemu_runtime.c,
 # the Lock, UnLock, CurrentDir, SetProgramDir, GetProgramDir, ExAll and
@@ -92,9 +93,8 @@ OPTIONAL = {'m68k_lock_out', 'm68k_lock_in', 'm68k_lock_refused', 'm68k_bptr_dro
 DEFINES = (('m68kemu_intern.h', ['M68KEMU_LOCK_OWNED', 'M68KEMU_LOCK_BORROWED']), ('m68kemu_thunks.c', ['SHADOW_EXALL']))
 
 
-def run(args, output):
-    output.mkdir(parents=True, exist_ok=True)
-    root = args.source_root / 'rom/m68kemu'
+def _check_sources(root):
+    """Refuse a source tree whose lock routes this fixture cannot see."""
     thunks = (root / 'm68kemu_thunks.c').read_text(encoding='latin-1')
     gen = (root / 'm68kemu_thunks_gen.c').read_text(encoding='latin-1')
     thunkgen = (root / 'm68kemu_thunkgen.py').read_text(encoding='utf-8')
@@ -140,6 +140,10 @@ def run(args, output):
                 (thunkgen, '"GetProgramDir"', 1, 'm68kemu_thunkgen.py does not skip GetProgramDir')):
             if text.count(needle) != n:
                 raise ValueError(what)
+
+
+def _extract(root, output):
+    """Write the extracted functions and defines; False if one is missing."""
     have = True
     for inc, filename, names in PARTS:
         source = (root / filename).read_text(encoding='latin-1')
@@ -161,6 +165,14 @@ def run(args, output):
             except ValueError:
                 have = False
     (output / 'defines.inc').write_text('\n'.join(text), encoding='latin-1')
+    return have
+
+
+def run(args, output):
+    output.mkdir(parents=True, exist_ok=True)
+    root = args.source_root / 'rom/m68kemu'
+    _check_sources(root)
+    have = _extract(root, output)
     command = shlex.split(args.cxx) + [
         '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter',
         '-g', '-O1', '-I' + str(output),
