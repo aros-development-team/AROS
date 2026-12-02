@@ -1,7 +1,7 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    CUnit tests for the C11 (ISO/IEC 9899:2011) <stdlib.h> function
+    CUnit tests for the C17 (ISO/IEC 9899:2018) <stdlib.h> function
     aligned_alloc().
 
     These verify that the returned storage actually meets the requested
@@ -67,8 +67,8 @@ void testALIGNED_ALLOC_usable(void)
 
 void testALIGNED_ALLOC_small(void)
 {
-    /* C11 accepts any valid alignment, including those of types smaller
-       than a pointer; C++17 code passes alignof(T) straight through */
+    /* C17 permits small valid alignments. The six-byte request at alignment
+       four also checks that the size need not be a multiple of the alignment. */
     size_t aligns[] = { 1, 2, 4 };
 
     for (unsigned i = 0; i < sizeof(aligns) / sizeof(aligns[0]); i++)

@@ -1,7 +1,7 @@
 /*
     Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
 
-    C11 function aligned_alloc().
+    C17 function aligned_alloc().
 */
 
 #include <exec/types.h>
@@ -68,11 +68,9 @@
         return NULL;
     }
 
-    /* C11 accepts any valid alignment, including those of types smaller than
-       a pointer, and C++17 code passes alignof(T) straight through. The
-       bookkeeping stored in front of a moved block needs pointer alignment,
-       so raise smaller values to sizeof(void *); a power of two below it
-       divides it, so the result satisfies the request as well. */
+    /* C17 accepts valid alignments smaller than a pointer. malloc() already
+       supplies at least MALLOC_ALIGN alignment. Keep the pointer alignment
+       needed for bookkeeping if a block ever has to be moved. */
     if (alignment < sizeof(void *))
         alignment = sizeof(void *);
 
