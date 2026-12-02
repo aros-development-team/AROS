@@ -3,6 +3,7 @@
    m68kemu_intern.h by each test. */
 #include <proto/exec.h>
 #include "m68kemu_shadow.h"
+#include "m68kemu_thunks.h"
 static struct ExecBase SysBase_storage = {};
 struct ExecBase *SysBase_stub = &SysBase_storage;
 static char host_task_storage;
@@ -20,6 +21,9 @@ void  m68k_context_hold(struct M68KEmuContext *) {}
 void  m68k_boopsi_cleanup(struct M68KEmuContext *) {}
 void  M68KEmu_GuestObjectsFreed(struct M68KEmuContext *, ULONG, ULONG) {}
 void  m68k_paula_free(struct M68KEmuContext *) {}
+/* no math libraries here: M68KEmu_SetupLibBase() finds none of its own */
+const struct M68KLibThunkSet m68kemu_math_libs[] = { { NULL, NULL, 0 } };
+const ULONG m68kemu_math_libs_count = 0;
 /* the optional engine: m68kemu_engine.c is not built here. A test that
    wants one sets eng_ops and eng_domain itself; these two do for it what
    that file does. */
