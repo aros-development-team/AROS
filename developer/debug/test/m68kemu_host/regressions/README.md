@@ -1717,3 +1717,13 @@ unrecorded guest BPTR. The child-projection fixture also runs the
 NP_FreeSeglist handover with an actual LoadSeg record. The fixtures use
 recording doubles for DOS and the heap. The LoadSeg runner can compare
 against the version of the PR before the review changes.
+
+## audio-open-key
+
+Run `make test-audio-open-key` or `make test-audio-open-key-sanitize` from
+`developer/debug/test/m68kemu_host`. The runner accepts `--source-root`
+for running the same fixture against a separate baseline tree.
+
+The real OpenDevice bridge calls a native double that assigns an audio key
+and channel mask. The fixture checks the big-endian key returned to the
+guest and verifies that a failed open leaves the caller's key alone.

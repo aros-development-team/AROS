@@ -382,8 +382,12 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
                                        kind == DEV_TIMER ? 7 : kind == DEV_CONSOLE ? 3 : 2, NULL, 0);
     m68k_write32(ctx, mio + IO_DEVICE, devbase);
     m68k_write32(ctx, mio + IO_UNIT, kind == DEV_AUDIO ? (ULONG)(IPTR)io->io_Unit : m68k_bptr_out(ctx, (BPTR)io->io_Unit));
-    if (kind == DEV_AUDIO && io->io_Unit)
-        m68k_paula_attach(ctx, io);
+    if (kind == DEV_AUDIO)
+    {
+        m68k_write16(ctx, mio + IOA_ALLOCKEY, (UWORD)((struct IOAudio *)io)->ioa_AllocKey);
+        if (io->io_Unit)
+            m68k_paula_attach(ctx, io);
+    }
     ctx->mem[mio + IO_ERROR] = 0;
     return 0;
 }
