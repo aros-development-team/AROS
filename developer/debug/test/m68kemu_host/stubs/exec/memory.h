@@ -1,4 +1,6 @@
 #pragma once
+#define MEM_BLOCKSIZE 8L
+#define MEM_BLOCKMASK (MEM_BLOCKSIZE - 1)
 #define MEMF_CLEAR (1<<16)
 #define MEMF_31BIT 0
 #define MEMF_ANY 0

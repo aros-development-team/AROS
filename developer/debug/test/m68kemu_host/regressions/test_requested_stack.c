@@ -114,7 +114,7 @@ static void geometry(struct M68KEmuContext *c,ULONG expected) {
     uint64_t total=0;unsigned i;
     check(c->stack_top==33554432u&&c->stack_bottom==33554432u-expected,"requested stack bounds");
     check(c->heap_end==33554432u-expected&&c->rgn[RGN_FAST].end==c->heap_end,"heap and fast region end below requested stack");
-    check(!(c->stack_bottom&3u),"heap boundary stays longword-aligned");
+    check(!(c->stack_bottom&7u),"heap boundary stays eight-byte aligned");
     check(c->rgn[RGN_CHIP].start==M68KEMU_HEAP_BASE&&c->rgn[RGN_CHIP].end==M68KEMU_CHIP_END,"chip region unchanged");
     check(c->rgn[RGN_CHIP].free==M68KEMU_HEAP_BASE&&m68k_read32(c,M68KEMU_HEAP_BASE+FB_NEXT)==0,"chip free list unchanged");
     check(c->rgn[RGN_CHIP].avail==M68KEMU_CHIP_END-M68KEMU_HEAP_BASE,"chip free bytes unchanged");
@@ -155,8 +155,8 @@ static void legacy(void) {
     printf("GROUP legacy: %u failed\n",failures-before);
 }
 static void requests(void) {
-    const ULONG cases[][2]={{0,65536},{1,65536},{65535,65536},{65536,65536},{65537,65540},
-      {1048576,1048576},{1048577,1048580},{1048578,1048580},{1048579,1048580},{1048580,1048580},
+    const ULONG cases[][2]={{0,65536},{1,65536},{65535,65536},{65536,65536},{65537,65544},
+      {1048576,1048576},{1048577,1048584},{1048580,1048584},{1048583,1048584},{1048584,1048584},
       {16777197,16777200},{16777200,16777200}};
     struct M68KEmuLibBase b={0};unsigned i,before=failures;
     for(i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {

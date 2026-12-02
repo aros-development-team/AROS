@@ -113,7 +113,7 @@ so programs that read the Kickstart version find one.
 
 `M68KEmu_CreateContextWithStack()` reserves the requested root stack before
 any HUNK or heap allocation. Sizes below `M68KEMU_STACK_SIZE` use that minimum;
-other sizes round up to four bytes, matching the heap's chunk alignment.
+other sizes round up to eight bytes, matching the heap's chunk alignment.
 The size is checked before rounding and before native allocations. The stack
 must leave the ROM and a terminal free chunk of at least
 `M68KEMU_HEAP_MIN_SPLIT` bytes below it. `M68KEmu_CreateContext()` retains the
@@ -134,7 +134,7 @@ MemHeaders' chunk lists, so a program that walks `MemList` sees the real state;
 
 - **Free block**: an Amiga `MemChunk` (`FB_NEXT` 0, `FB_SIZE` 4)
 - **Allocated block**: 8-byte header (`M68KEMU_HEAP_HDR`) holding the size
-- **Alignment**: 4 bytes (`(size + 3) & ~3`)
+- **Alignment**: `MEM_BLOCKSIZE` (8 bytes) for chunks and ordinary allocations
 - **Strategy**: first fit; a block is split when the remainder is at least
   `M68KEMU_HEAP_MIN_SPLIT` (16) bytes, allocating from the end of the free block
 - **Requirements**: `MEMF_CHIP` allocates from the Chip region only, `MEMF_FAST`
@@ -146,8 +146,8 @@ MemHeaders' chunk lists, so a program that walks `MemList` sees the real state;
   forward and backward coalescing
 - **AvailMem**: `M68KEmu_HeapAvail()` handles `MEMF_CHIP`, `MEMF_FAST`,
   `MEMF_TOTAL` and `MEMF_LARGEST`
-- **AllocAbs**: `M68KEmu_HeapAllocAbs()` carves a block at a fixed address if that
-  range is free
+- **AllocAbs**: `M68KEmu_HeapAllocAbs()` carves an aligned block spanning a fixed
+  address and its requested bytes, then returns that exact address
 - **Allocate/Deallocate**: `thunk_exec_Allocate_m`/`thunk_exec_Deallocate_m`
   work on a `MemHeader` in the program's memory
 - **Pools**: `CreatePool` returns a 12-byte header in containment

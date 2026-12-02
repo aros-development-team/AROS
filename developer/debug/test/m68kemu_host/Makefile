@@ -3,6 +3,7 @@ M68KEMU_DIR := $(abspath $(TEST_DIR)/../../../../rom/m68kemu)
 PYTHON ?= python3
 OPENLIBRARY_ARGS ?=
 MEMHEADER_ARGS ?=
+HEAP_ALIGNMENT_ARGS ?=
 MEMORY_BOUNDS_ARGS ?=
 
 CXXFLAGS = -std=c++20 -Wall -Wextra -Wno-unused-parameter -g \
@@ -59,6 +60,16 @@ test-memheader:
 
 test-memheader-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_memheader.py" --cc "$(CC)" --sanitize $(MEMHEADER_ARGS)
+
+test: test-heap-alignment
+
+test-heap-alignment:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_memheader.py" --heap-alignment --cc "$(CC)" $(HEAP_ALIGNMENT_ARGS)
+
+test-heap-alignment-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_memheader.py" --heap-alignment --cc "$(CC)" --sanitize $(HEAP_ALIGNMENT_ARGS)
+
+.PHONY: test-heap-alignment test-heap-alignment-sanitize
 
 clean:
 	rm -f $(TESTS)

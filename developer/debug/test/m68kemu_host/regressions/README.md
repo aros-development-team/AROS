@@ -98,21 +98,29 @@ reject overlap with an existing free chunk, but a private caller remains
 responsible for freeing only memory it owns; this change adds no allocation
 ownership ledger. All metadata is validated before committing any write.
 
-The separate global heap still rounds allocations to four bytes
-(`M68KEmu_HeapAlloc()` in `m68kemu_memory.c`); this change preserves the
-private handlers' eight-byte contract and does not fix that global policy.
-A caller must align private pool chunks to eight bytes. A four-byte-aligned
-chunk could previously be allocated unchanged and then rounded down on
-free, overwriting bytes before that chunk. The validated handlers refuse
-such a malformed list before changing it. Repairing global heap alignment
-is a separate compatibility change.
-
 To test a frozen earlier implementation without changing the checkout:
 
 ```sh
 python3 developer/debug/test/m68kemu_host/regressions/run_memheader.py \
   --thunks /path/to/earlier/m68kemu_thunks.c
 ```
+
+## Guest Exec heap alignment
+
+```sh
+make -C developer/debug/test/m68kemu_host test-heap-alignment
+make -C developer/debug/test/m68kemu_host test-heap-alignment-sanitize
+```
+
+The host `test` target uses the ordinary fixture. The MemHeader runner's
+heap mode also extracts the global heap functions and Exec allocation
+thunks. The fixture checks eight-byte alignment for `AllocMem`, `AllocVec`
+and `AllocPooled`, and calls `Allocate` on a private `MemHeader` built
+inside an `AllocMem(0x4000)` block after a four-byte allocation. It checks
+that `AllocAbs` returns the requested address, preserves a leading
+eight-byte chunk, and restores the free list and `AvailMem` counts on free.
+`HEAP_ALIGNMENT_ARGS` accepts runner options such as `--source-root` for a
+baseline or `--prepare-only --build-dir /tmp/heap-alignment` for extraction.
 
 To run the exact C fixture on another target, prepare its production includes
 without compiling or executing a host binary:
@@ -181,7 +189,7 @@ constants and the native allocation flags from the same source tree. The
 recording C fixture supplies controlled context fields and native allocation,
 initialization and task-identity collaborators; guest `ULONG` is 32-bit.
 
-The cases cover the legacy constructor, zero/small requests, 1 MiB, four-byte
+The cases cover the legacy constructor, zero/small requests, 1 MiB, eight-byte
 rounding, the maximum reservation and wrapping/oversized values, both native
 allocation failures, heap accounting and reservation around the CIA/custom
 holes and ROM, absolute allocation refusal and the published task bounds.
