@@ -229,7 +229,9 @@ static void m68k_cia_service(struct M68KEmuContext *ctx, struct M68KTaskState *t
     }
 }
 
-static void m68k_window_flags_in(struct M68KEmuContext *ctx)
+#include "window_flags_fixture.h"
+
+static void fixture_window_flags_in(struct M68KEmuContext *ctx)
 {
     (void)ctx;
     window_syncs++;
