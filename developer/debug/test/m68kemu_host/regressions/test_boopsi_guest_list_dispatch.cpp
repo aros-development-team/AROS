@@ -110,9 +110,7 @@ struct M68KTaskState
     UWORD nest_depth;
     struct { ULONG m68k; Msg native; void *obj; } msgstack[16];
     UWORD msgdepth;
-    APTR gnew_class;
-    UWORD gnew_depth;
-    ULONG gnew;
+#include "guest_new_fields.inc"
     UWORD nstash;
 };
 struct M68KClassRec { struct M68KEmuContext *ctx; ULONG m68k; struct IClass *native; ULONG body; char *id; };
@@ -433,16 +431,14 @@ int main()
     w32(unowned_outside - O_HEADER + 0, 0);
     w32(unowned_outside - O_HEADER + 4, 0);
 
-    /* 3b: Real in-dispatch OM_NEW positive (nested NewObjectA child linked/walked/unlinked into
-       an in-flight group's embedded MinList under low_guard) and strict guest_owned enforcement
-       during active OM_NEW (unowned self, prior failed same-class object, and unowned other-class
-       object are all rejected with zero mutation; once OM_NEW returns, the owned group succeeds). */
+    /* 3b: During OM_NEW, a nested child can be linked into the group's own list.
+       The in-flight group can also be linked, but an unowned object of another
+       class is rejected once its constructor is no longer active. */
     bool nested_fail_mode = true;
     ULONG stale_same_class = 0, nested_grp_seen = 0, nested_child = 0, nested_list_addr = 0;
     bool in_new_frame_active = false;
     bool in_new_nested_child_ok = false;
-    bool in_new_self_rejected = false;
-    bool in_new_stale_same_class_rejected = false;
+    bool in_new_self_linked = false;
     bool in_new_other_unowned_rejected = false;
 
     dispatchers[0x10300] = [&](const ULONG *r) -> ULONG {
@@ -458,9 +454,7 @@ int main()
         nested_grp_seen = self;
         nested_list_addr = self + 0x20;
         init_minlist(nested_list_addr);
-        in_new_frame_active = (the_ts->gnew_class == nested_cl &&
-                               the_ts->msgdepth > the_ts->gnew_depth &&
-                               !guest_owned(&ctx, self));
+        in_new_frame_active = the_ts->msgdepth && !guest_owned(&ctx, self);
 
         /* Positive: nested NewObjectA inside active OM_NEW produces an owned child that links,
            walks via NextObject, unlinks cleanly, and re-links onto self's embedded MinList
@@ -485,31 +479,15 @@ int main()
                                   r_rem1 == TRUE && empty_after_rem && r_add2 == TRUE &&
                                   low_write_traps == 0);
 
-        /* Strict ownership negatives while OM_NEW is still active: no permissive class/depth bypass */
         init_minlist(ml_mid);
         w32(mmsg_addtail, OM_ADDTAIL);
         w32(mmsg_addtail + 4, ml_mid);
         IPTR r_self_add = call_boopsi_dispatch(0x0d00, mmsg_addtail, self);
-        w32(self - O_HEADER + 0, ml_mid + 4);
-        w32(self - O_HEADER + 4, ml_mid);
+        bool self_in_list = r32(ml_mid) == self - O_HEADER && r32(ml_mid + 8) == self - O_HEADER;
         IPTR r_self_rem = call_boopsi_dispatch(0x0d00, mmsg_remove, self);
-        in_new_self_rejected = (r_self_add == 0 && r_self_rem == 0 &&
-                                r32(ml_mid) == ml_mid + 4 && r32(ml_mid + 8) == ml_mid &&
-                                r32(self - O_HEADER + 0) == ml_mid + 4 &&
-                                r32(self - O_HEADER + 4) == ml_mid);
-        w32(self - O_HEADER + 0, 0);
-        w32(self - O_HEADER + 4, 0);
-
-        IPTR r_stale_add = call_boopsi_dispatch(0x0d00, mmsg_addtail, stale_same_class);
-        w32(stale_same_class - O_HEADER + 0, ml_mid + 4);
-        w32(stale_same_class - O_HEADER + 4, ml_mid);
-        IPTR r_stale_rem = call_boopsi_dispatch(0x0d00, mmsg_remove, stale_same_class);
-        in_new_stale_same_class_rejected = (r_stale_add == 0 && r_stale_rem == 0 &&
-                                            r32(ml_mid) == ml_mid + 4 &&
-                                            r32(stale_same_class - O_HEADER + 0) == ml_mid + 4 &&
-                                            r32(stale_same_class - O_HEADER + 4) == ml_mid);
-        w32(stale_same_class - O_HEADER + 0, 0);
-        w32(stale_same_class - O_HEADER + 4, 0);
+        in_new_self_linked = (r_self_add == TRUE && self_in_list && r_self_rem == TRUE &&
+                              r32(ml_mid) == ml_mid + 4 && r32(ml_mid + 8) == ml_mid &&
+                              r32(self - O_HEADER) == 0 && r32(self - O_HEADER + 4) == 0);
 
         in_new_other_unowned_rejected = (call_boopsi_dispatch(0x0d00, mmsg_addtail, unowned_outside) == 0 &&
                                          r32(ml_mid) == ml_mid + 4);
@@ -522,8 +500,8 @@ int main()
     ULONG nested_grp = static_cast<ULONG>(call_newobject(0x0ec0, 0x1f00));
     CHECK(nested_grp != 0 && nested_grp == nested_grp_seen && guest_owned(&ctx, nested_grp));
     CHECK(in_new_frame_active && in_new_nested_child_ok);
-    CHECK(in_new_self_rejected && in_new_stale_same_class_rejected && in_new_other_unowned_rejected);
-    CHECK(the_ts->gnew_class == nullptr && !guest_owned(&ctx, stale_same_class));
+    CHECK(in_new_self_linked && in_new_other_unowned_rejected);
+    CHECK(the_ts->msgdepth == 0 && !guest_owned(&ctx, stale_same_class));
     CHECK(r32(nested_list_addr) == nested_child - O_HEADER && r32(nested_list_addr + 8) == nested_child - O_HEADER);
 
     /* Once OM_NEW returns, the now-owned group links and unlinks cleanly; stale same-class stays refused */

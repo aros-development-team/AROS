@@ -42,6 +42,7 @@ using CONST_STRPTR = const char *;
 #define M68KEMU_GOBJ_BLOCK 8
 #define M68KEMU_GOBJ_BLOCKS 2
 #define M68KEMU_MAX_GOBJS (M68KEMU_GOBJ_BLOCK * M68KEMU_GOBJ_BLOCKS)
+#define OM_NEW 0x101UL
 #define OM_DISPOSE 0x102UL
 #define OM_SET 0x103UL
 #define OM_GET 0x104UL
@@ -74,7 +75,15 @@ struct M68KEmuContext
     BOOL gobjs_full_said, gobjs_bad_said, gobjs_tag_said;
     BOOL tags_keep_guest;
 };
-struct M68KTaskState { UWORD nstash; void *cur_cpu; UWORD nest_depth, msgdepth; APTR gnew_class; UWORD gnew_depth; ULONG gnew; };
+typedef struct { ULONG MethodID; } *Msg;
+struct M68KTaskState
+{
+    UWORD nstash;
+    void *cur_cpu;
+    UWORD nest_depth, msgdepth;
+    struct { ULONG m68k; APTR native; APTR obj; } msgstack[16];
+#include "guest_new_fields.inc"
+};
 struct M68KClassRec { Class *native; ULONG body; ULONG m68k; };
 
 static std::vector<M68KClassRec> recs;   /* the 68k classes */
