@@ -175,6 +175,8 @@ void m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native)
         m68k_write32(ctx, a + IO_UNIT, (ULONG)(IPTR)io->io_Unit);
         m68k_write16(ctx, a + IOA_ALLOCKEY, (UWORD)ia->ioa_AllocKey);
         m68k_write32(ctx, a + IOA_LENGTH, ia->ioa_Length);
+        if (io->io_Command == CMD_READ)
+            m68k_write32(ctx, a + IOA_DATA, m68k_ioreq_of(ctx, ia->ioa_Data));
         if (io->io_Command == ADCMD_ALLOCATE && !io->io_Error && io->io_Unit)
             m68k_paula_attach(ctx, io);
         else if (io->io_Command == ADCMD_FREE && paula_holder(ctx, io))

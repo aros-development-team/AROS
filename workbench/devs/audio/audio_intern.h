@@ -160,6 +160,7 @@ struct emaunit
     ULONG eu_repvolume; // used by ahi the volume when infinite loop.
     UBYTE eu_cycleflags; // Controls scheduled for the active write.
     UWORD eu_nextperiod, eu_nextvolume;
+    ULONG eu_offset; // Byte offset of a paused AHI cycle.
     ULONG eu_replen; // used by ahi as the lenght when infinite loop.
     UBYTE *eu_repdata; // used as data by ahi when infinite loop.
     ULONG eu_clock; // The clock costant.

@@ -633,14 +633,107 @@ static void test_lock(void)
 }
 
 
+#ifdef FIXTURE_TEST_STOP_START
+static void test_stop_start(void)
+{
+    struct AudioFixture fixture = { 0 };
+    EUNIT *unit = &fixture.units[0];
+    struct IOAudio first = fixture_request(&fixture, CMD_WRITE, 1,
+                                            ADIOF_PERVOL | ADIOF_WRITEMESSAGE);
+    struct IOAudio next = fixture_request(&fixture, CMD_WRITE, 1, ADIOF_PERVOL);
+    struct IOAudio last = fixture_request(&fixture, CMD_WRITE, 1, ADIOF_PERVOL);
+    struct IOAudio stop = fixture_request(&fixture, CMD_STOP, 1, IOF_QUICK);
+    struct IOAudio start = fixture_request(&fixture, CMD_START, 1, 0);
+    struct IOAudio wait = fixture_request(&fixture, ADCMD_WAITCYCLE, 1, IOF_QUICK);
+    struct IOAudio read = fixture_request(&fixture, CMD_READ, 1, IOF_QUICK);
+    unsigned submissions;
+
+    init_fixture(&fixture);
+    first.ioa_Cycles = 2;
+    next.ioa_Cycles = 1;
+    last.ioa_Cycles = 1;
+    _CMD_WRITE(&first, &fixture.eta, unit);
+    _CMD_WRITE(&next, &fixture.eta, unit);
+    CHECK(GetMsg(&fixture.starts) == &first.ioa_WriteMsg);
+    complete_cycle(&fixture, 0);
+    CHECK(unit->eu_actcycles == 1);
+    audio_WAITCYCLE(&wait);
+    unit->eu_ahireq.ahir_Std.io_Actual = 5;
+    audio_STOP(&stop);
+    CHECK(unit->eu_usingme == &first && unit->eu_status & UNIT_STOP);
+    CHECK(!CheckIO(&first.ioa_Request) && unit->eu_actcycles == 1);
+    check_reply(&fixture.reply, &wait, IOERR_ABORTED);
+    /* STOP replies to the cycle waiter while the active write stays pending. */
+    CHECK(GetMsg(&fixture.reply) == NULL);
+    audio_READ(&read);
+    CHECK(read.ioa_Data == NULL);
+    submissions = ahi_starts;
+    audio_STOP(&stop);
+    _CMD_WRITE(&last, &fixture.eta, unit);
+    CHECK(ahi_starts == submissions);
+    audio_START(&start);
+    check_reply(&fixture.reply, &start, 0);
+    CHECK(unit->eu_usingme == &first && ahi_starts == submissions + 1);
+    audio_READ(&read);
+    CHECK(read.ioa_Data == (UBYTE *)&first);
+    CHECK(unit->eu_ahireq.ahir_Std.io_Data == fixture.sample + 5);
+    CHECK(unit->eu_ahireq.ahir_Std.io_Length == sizeof(fixture.sample) - 5);
+    CHECK(GetMsg(&fixture.starts) == NULL);
+    start = fixture_request(&fixture, CMD_START, 1, IOF_QUICK);
+    audio_START(&start);
+    CHECK(ahi_starts == submissions + 1 && unit->eu_audioio == &next);
+    complete_cycle(&fixture, 0);
+    check_reply(&fixture.reply, &first, 0);
+    CHECK(unit->eu_usingme == &next);
+    complete_cycle(&fixture, 0);
+    check_reply(&fixture.reply, &next, 0);
+    CHECK(unit->eu_usingme == &last);
+    complete_cycle(&fixture, 0);
+    check_reply(&fixture.reply, &last, 0);
+    CHECK(!unit->eu_usingme && GetMsg(&fixture.reply) == NULL);
+}
+
+static void test_stop_edge_cases(void)
+{
+    struct AudioFixture fixture = { 0 };
+    EUNIT *unit = &fixture.units[0];
+    struct IOAudio first = fixture_request(&fixture, CMD_WRITE, 1, ADIOF_PERVOL);
+    struct IOAudio second = fixture_request(&fixture, CMD_WRITE, 1, ADIOF_PERVOL);
+    struct IOAudio stop = fixture_request(&fixture, CMD_STOP, 1, IOF_QUICK);
+    struct IOAudio start = fixture_request(&fixture, CMD_START, 1, IOF_QUICK);
+    unsigned submissions;
+
+    init_fixture(&fixture);
+    submissions = ahi_starts;
+    audio_STOP(&stop);
+    _CMD_WRITE(&first, &fixture.eta, unit);
+    _CMD_WRITE(&second, &fixture.eta, unit);
+    CHECK(ahi_starts == submissions && unit->eu_usingme == NULL);
+    audio_START(&start);
+    CHECK(ahi_starts == submissions + 1 && unit->eu_usingme == &first);
+    audio_STOP(&stop);
+    submissions = ahi_starts;
+    audio_ABORTIO(&first, &fixture.eta);
+    check_reply(&fixture.reply, &first, IOERR_ABORTED);
+    CHECK(ahi_starts == submissions && unit->eu_usingme == NULL);
+    audio_START(&start);
+    CHECK(ahi_starts == submissions + 1 && unit->eu_usingme == &second);
+    CHECK(GetMsg(&fixture.reply) == NULL);
+}
+#endif
 #endif
 
 int main(void)
 {
 #ifdef FIXTURE_TEST_CONTROLS
+#ifdef FIXTURE_TEST_STOP_START
+    test_stop_start();
+    test_stop_edge_cases();
+#else
     test_finish();
     test_synccycle();
     test_lock();
+#endif
     CHECK(invalid_links == 0);
 #else
     test_waitcycle();

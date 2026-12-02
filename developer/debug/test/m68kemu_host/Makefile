@@ -534,3 +534,15 @@ test-audio-native-cycle-controls-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_native_waitcycle.py" --cc "$(CC)" --sanitize --fixture cycle-controls $(AUDIO_NATIVE_CYCLE_CONTROLS_ARGS)
 
 .PHONY: test-audio-native-cycle-controls test-audio-native-cycle-controls-sanitize
+
+# Focused audio.device stop-start regression.
+AUDIO_NATIVE_STOP_START_ARGS ?=
+test: test-audio-native-stop-start
+
+test-audio-native-stop-start:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_native_waitcycle.py" --cc "$(CC)" --fixture stop-start $(AUDIO_NATIVE_STOP_START_ARGS)
+
+test-audio-native-stop-start-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_native_waitcycle.py" --cc "$(CC)" --sanitize --fixture stop-start $(AUDIO_NATIVE_STOP_START_ARGS)
+
+.PHONY: test-audio-native-stop-start test-audio-native-stop-start-sanitize

@@ -138,7 +138,7 @@ static void m68k_log(struct M68KEmuContext *ctx, const char *format, ...) {}
 
 static struct Task task;
 static struct Device audio;
-static struct IOAudio *playing;
+static struct IOAudio *playing, *paused;
 static struct IORequest *last_begin;
 static ULONG opens, starts, replies, aborts, bad_unlinks;
 static ULONG last_period, last_volume, last_cycles, last_length;
@@ -343,6 +343,13 @@ static void BeginIO(struct IORequest *io)
     }
     if (io->io_Command == CMD_READ)
         ia->ioa_Data = (UBYTE *)playing;
+    if (io->io_Command == CMD_STOP)
+    {
+        paused = playing;
+        playing = NULL;
+    }
+    if (io->io_Command == CMD_START)
+        playing = paused;
     if (!(io->io_Flags & IOF_QUICK))
         ReplyMsg(&io->io_Message);
 }
@@ -431,6 +438,28 @@ static void submit_write(struct M68KEmuContext *ctx, struct Cpu *cpu)
     dev_BeginIO(ctx, cpu);
 }
 
+static void test_transport_projection(struct M68KEmuContext *ctx, struct Cpu *cpu,
+                                      struct IORequest *active)
+{
+    playing = (struct IOAudio *)active;
+    memcpy(ctx->mem + COPY, ctx->mem + REQ, GUEST_IOAUDIO_SIZE);
+    cpu->a[1] = COPY;
+    guest_cmd(ctx, COPY, CMD_READ, 0);
+    CHECK(m68k_DoIO(ctx, cpu) == 0);
+    CHECK(m68k_read32(ctx, COPY + IOA_DATA) == REQ);
+    guest_cmd(ctx, COPY, CMD_STOP, 0);
+    CHECK(m68k_DoIO(ctx, cpu) == 0);
+    guest_cmd(ctx, COPY, CMD_READ, 0);
+    CHECK(m68k_DoIO(ctx, cpu) == 0);
+    CHECK(m68k_read32(ctx, COPY + IOA_DATA) == 0);
+    guest_cmd(ctx, COPY, CMD_START, 0);
+    CHECK(m68k_DoIO(ctx, cpu) == 0);
+    guest_cmd(ctx, COPY, CMD_READ, 0);
+    CHECK(m68k_DoIO(ctx, cpu) == 0);
+    CHECK(m68k_read32(ctx, COPY + IOA_DATA) == REQ);
+    cpu->a[1] = REQ;
+}
+
 int main(void)
 {
     UBYTE mem[4096] = { 0 };
@@ -491,6 +520,8 @@ int main(void)
     m68k_WaitIO(&ctx, &cpu);
     CHECK(mem[REQ + WRITE_MSG + MSG_TYPE] == NT_FREEMSG);
     defer_start = false;
+
+    test_transport_projection(&ctx, &cpu, native);
 
     /* Close the owner's copy while both replies belong to its own ports. */
     memcpy(mem + COPY, mem + REQ, GUEST_IOAUDIO_SIZE);

@@ -1779,8 +1779,19 @@ cycle-wait requests. The fixture uses no AHI device or guest bridge.
 
 Run `make -C developer/debug/test/m68kemu_host test-audio-native-cycle-controls`
 or add `-sanitize` to the target. The fixture checks FINISH, synchronized
-period and volume, and locks across multiple channels. A direct runner
-invocation selects these checks by default. Use `--fixture waitcycle` for
-the earlier cycle-wait tests. Pass
+period and volume, and locks across multiple channels. Use
+`--fixture cycle-controls` when calling the runner directly or
+`--fixture waitcycle` for the earlier cycle-wait tests. Pass
 `--source-root /path/to/aros` through `AUDIO_NATIVE_CYCLE_CONTROLS_ARGS`
 to run the same fixture on the parent source tree.
+
+## Native audio.device stop-start regression
+
+Run `make -C developer/debug/test/m68kemu_host test-audio-native-stop-start`
+or add `-sanitize` to the target. The fixture checks pause and resume
+with the active write, queued writes and AHI playback position. A direct
+runner invocation selects the stop-start checks by default. Pass
+`--source-root /path/to/aros` through `AUDIO_NATIVE_STOP_START_ARGS`
+to run the same fixture on the parent source tree. The write-start
+fixture also checks the guest CMD_READ result before, during and after
+a pause.

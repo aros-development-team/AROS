@@ -96,6 +96,8 @@ def run(args, output):
         command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
     if args.fixture != "waitcycle":
         command += ['-DFIXTURE_TEST_CONTROLS=1']
+        if args.fixture == 'stop-start':
+            command += ['-DFIXTURE_TEST_STOP_START=1']
         if 'FIXTURE_WAITCYCLE_BASE' in (output / 'audio_worker_config.inc').read_text():
             command += ['-Wno-pointer-sign']  # The preceding worker's AllocateProc uses BYTE * for UBYTE data.
     subprocess.run(command, check=True)  # nosec B603 - developer-selected compiler or the fixture just built
@@ -109,10 +111,9 @@ def main():
     parser.add_argument('--build-dir', type=Path)
     parser.add_argument('--cc', default=os.environ.get('CC', 'cc'))
     parser.add_argument('--sanitize', action='store_true')
-    parser.add_argument('--fixture', choices=('waitcycle', 'cycle-controls'), default='waitcycle',
-                        help='select the native audio.device regression')
+    parser.add_argument('--fixture', choices=('waitcycle', 'cycle-controls', 'stop-start'),
+                        default='stop-start', help='select the native audio.device regression (default: %(default)s)')
     parser.add_argument('--prepare-only', action='store_true')
-    parser.set_defaults(fixture='cycle-controls')
     args = parser.parse_args()
     if args.build_dir:
         return run(args, args.build_dir.resolve())

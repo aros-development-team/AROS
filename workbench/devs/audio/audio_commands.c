@@ -284,8 +284,9 @@ static void UnitAHIPerVol(EUNIT *unit, UWORD period, UWORD volume)
 
 static void UnitInitRepAhi(EUNIT *unit)
 {
-    unit->eu_ahireq.ahir_Std.io_Data = unit->eu_repdata;
-    unit->eu_ahireq.ahir_Std.io_Length = unit->eu_replen;
+    unit->eu_ahireq.ahir_Std.io_Data = unit->eu_offset
+        ? unit->eu_repdata + unit->eu_offset : unit->eu_repdata;
+    unit->eu_ahireq.ahir_Std.io_Length = unit->eu_replen - unit->eu_offset;
     unit->eu_ahireq.ahir_Std.io_Actual = 0;
     unit->eu_ahireq.ahir_Std.io_Offset = 0;
     unit->eu_ahireq.ahir_Std.io_Flags = 0;
@@ -307,6 +308,7 @@ static void UnitInitAhi(EUNIT *unit)
     unit->eu_replen = unit->eu_len;
     unit->eu_repfreq = unit->eu_freq;
     unit->eu_repvolume = unit->eu_volume;
+    unit->eu_offset = 0;
     UnitInitRepAhi(unit);
     if (audio->ioa_Request.io_Flags & ADIOF_WRITEMESSAGE)
         ReplyMsg(&audio->ioa_WriteMsg);
@@ -1119,6 +1121,7 @@ static void audio_cycle_done(EUNIT *unit, ETASK *eta, BYTE error)
 {
     if (!unit->eu_usingme)
         return;
+    unit->eu_offset = 0;
     if (error)
     {
         complete_audio_write(unit, error);
@@ -1203,12 +1206,15 @@ static void audio_transport(struct IOAudio *audio, ETASK *eta)
     for (unsigned ch = 0; ch < 4; ch++)
     {
         EUNIT *unit = eta->et_units[ch];
+        BOOL stopped = (unit->eu_status & UNIT_STOP) != 0;
 
-        if (!(owned & (1 << ch)))
+        if (!(owned & (1 << ch)) || start != stopped)
             continue;
         if (start)
         {
             unit->eu_status &= ~UNIT_STOP;
+            if (unit->eu_usingme)
+                UnitInitRepAhi(unit);
             UnitReWrite(unit);
         }
         else
@@ -1216,8 +1222,22 @@ static void audio_transport(struct IOAudio *audio, ETASK *eta)
             unit->eu_status |= UNIT_STOP;
             if (unit->eu_usingme)
             {
-                stop_audio_write(unit);
-                complete_audio_write(unit, IOERR_ABORTED);
+                BYTE error = stop_audio_write(unit);
+                struct IOStdReq *ahi = &unit->eu_ahireq.ahir_Std;
+                ULONG actual = 0;
+
+                /* AHI v6 reports the byte position on AbortIO. */
+                if (ahi->io_Device->dd_Library.lib_Version >= 6)
+                    actual = ahi->io_Actual;
+                if (error == IOERR_ABORTED)
+                {
+                    if (actual < unit->eu_replen - unit->eu_offset)
+                        unit->eu_offset += actual;
+                    else
+                        audio_cycle_done(unit, eta, 0);
+                }
+                else
+                    audio_cycle_done(unit, eta, error);
             }
             abort_audio_waiters(unit);
         }
