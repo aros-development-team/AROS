@@ -4501,11 +4501,113 @@ static IPTR thunk_gfx_SetDrMd(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+/* Programs set area fill patterns in place via SetAfPt() (AreaPtrn at +8,
+   AreaPtSz at +29), without calling graphics.library. AROS BltPattern()
+   and the HIDD PutPattern methods read pattern words big-endian
+   (AROS_BE2WORD), matching 68k memory, so map a valid guest pattern for
+   the call and restore the native RastPort fields afterwards so no
+   pointer into guest memory remains on a window or screen RastPort. */
+struct M68KRPAreaPtrn
+{
+    const UWORD *ptrn;
+    BYTE ptsz;
+    BOOL saved;
+};
+
+static void rp_areaptrn_in(struct M68KEmuContext *ctx, ULONG mrp,
+                           struct RastPort *rp, struct M68KRPAreaPtrn *save)
+{
+    ULONG mp, planes, nbytes;
+    int ptsz, shift;
+
+    save->saved = FALSE;
+    if (!rp || !m68k_in_mem(ctx, mrp, M68K_SIZEOF_RASTPORT) || mrp >= M68KEMU_HANDLE_BASE)
+        return;
+
+    save->ptrn = rp->AreaPtrn;
+    save->ptsz = rp->AreaPtSz;
+    save->saved = TRUE;
+    rp->AreaPtrn = NULL;
+    rp->AreaPtSz = 0;
+
+    mp = m68k_read32(ctx, mrp + M68K_RP_AREAPTRN);
+    if (!mp || (mp & 1) || mp >= M68KEMU_HANDLE_BASE)
+        return;
+
+    ptsz = (int)(BYTE)ctx->mem[mrp + M68K_RP_AREAPTSZ];
+    shift = ptsz < 0 ? -ptsz : ptsz;
+    if (shift > 14)
+        return;
+
+    planes = 1;
+    if (ptsz < 0)
+    {
+        if (!rp->BitMap || !rp->BitMap->Depth)
+            return;
+        planes = rp->BitMap->Depth;
+    }
+
+    nbytes = (1UL << shift) * 2UL * planes;
+    if (!m68k_in_mem(ctx, mp, nbytes))
+        return;
+
+    rp->AreaPtrn = (const UWORD *)(ctx->mem + mp);
+    rp->AreaPtSz = (BYTE)ptsz;
+}
+
+static void rp_areaptrn_out(struct RastPort *rp, const struct M68KRPAreaPtrn *save)
+{
+    if (rp && save->saved)
+    {
+        rp->AreaPtrn = save->ptrn;
+        rp->AreaPtSz = save->ptsz;
+    }
+}
+
 /* graphics -306: RectFill(A1=rp, D0=xMin, D1=yMin, D2=xMax, D3=yMax) */
 static IPTR thunk_gfx_RectFill(struct M68KEmuContext *ctx, void *cpu)
 {
     struct RastPort *rp = resolve_rp(ctx, THUNK_A(1));
+    struct M68KRPAreaPtrn pat;
+
+    if (!rp)
+        return 0;
+    rp_areaptrn_in(ctx, THUNK_A(1), rp, &pat);
     RectFill(rp, (WORD)THUNK_D(0), (WORD)THUNK_D(1), (WORD)THUNK_D(2), (WORD)THUNK_D(3));
+    rp_areaptrn_out(rp, &pat);
+    return 0;
+}
+
+/* graphics -312: BltPattern(A1=rp, A0=mask, D0=xMin, D1=yMin, D2=xMax, D3=yMax, D4=byteCnt) */
+static IPTR thunk_gfx_BltPattern_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct RastPort *rp = resolve_rp(ctx, THUNK_A(1));
+    ULONG mmask = THUNK_A(0);
+    WORD xMin = (WORD)THUNK_D(0), yMin = (WORD)THUNK_D(1);
+    WORD xMax = (WORD)THUNK_D(2), yMax = (WORD)THUNK_D(3);
+    WORD byteCnt = (WORD)THUNK_D(4);
+    PLANEPTR mask = NULL;
+    struct M68KRPAreaPtrn pat;
+
+    if (!rp || xMax < xMin || yMax < yMin)
+        return 0;
+    if (mmask)
+    {
+        LONG w = (LONG)xMax - (LONG)xMin + 1;
+        LONG h = (LONG)yMax - (LONG)yMin + 1;
+        ULONG row_bytes = ((ULONG)(w + 15) >> 4) * 2UL;
+        ULONG mask_bytes;
+
+        if (byteCnt < 0 || (h > 1 && (byteCnt & 1)) || (mmask & 1) || mmask >= M68KEMU_HANDLE_BASE)
+            return 0;
+        mask_bytes = (ULONG)(h - 1) * (ULONG)byteCnt + row_bytes;
+        if (!m68k_in_mem(ctx, mmask, mask_bytes))
+            return 0;
+        mask = (PLANEPTR)(ctx->mem + mmask);
+    }
+    rp_areaptrn_in(ctx, THUNK_A(1), rp, &pat);
+    BltPattern(rp, mask, xMin, yMin, xMax, yMax, byteCnt);
+    rp_areaptrn_out(rp, &pat);
     return 0;
 }
 
@@ -7482,16 +7584,28 @@ static IPTR thunk_gfx_AreaDraw_m(struct M68KEmuContext *ctx, void *cpu)
 static IPTR thunk_gfx_AreaEnd_m(struct M68KEmuContext *ctx, void *cpu)
 {
     struct RastPort *rp = area_rp(ctx, THUNK_A(1));
+    struct M68KRPAreaPtrn pat;
+    IPTR rc;
+
     if (!rp) return (IPTR)-1;
-    return (IPTR)(ULONG)AreaEnd(rp);
+    rp_areaptrn_in(ctx, THUNK_A(1), rp, &pat);
+    rc = (IPTR)(ULONG)AreaEnd(rp);
+    rp_areaptrn_out(rp, &pat);
+    return rc;
 }
 
 /* -330: Flood(A1=rp, D2=mode, D0=x, D1=y) */
 static IPTR thunk_gfx_Flood_m(struct M68KEmuContext *ctx, void *cpu)
 {
     struct RastPort *rp = area_rp(ctx, THUNK_A(1));
+    struct M68KRPAreaPtrn pat;
+    IPTR rc;
+
     if (!rp) return 0;
-    return (IPTR)Flood(rp, THUNK_D(2), (WORD)THUNK_D(0), (WORD)THUNK_D(1));
+    rp_areaptrn_in(ctx, THUNK_A(1), rp, &pat);
+    rc = (IPTR)Flood(rp, THUNK_D(2), (WORD)THUNK_D(0), (WORD)THUNK_D(1));
+    rp_areaptrn_out(rp, &pat);
+    return rc;
 }
 
 /* The program's bitplanes behind its screen changed in a rectangle: put the
@@ -7691,6 +7805,7 @@ const struct M68KThunkEntry m68kemu_thunks_graphics_manual[] = {
     { 348, thunk_gfx_SetBPen },
     { 354, thunk_gfx_SetDrMd },
     { 306, thunk_gfx_RectFill },
+    { 312, thunk_gfx_BltPattern_m },
     { 246, thunk_gfx_Draw },
     { 54,  thunk_gfx_TextLength },
     { 66,  thunk_gfx_SetFont },

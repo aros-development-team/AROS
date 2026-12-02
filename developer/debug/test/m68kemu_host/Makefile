@@ -384,3 +384,15 @@ test-library-search-paths-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_library_search_paths.py" --cxx "$(CXX)" --sanitize $(LIBRARY_SEARCH_PATHS_ARGS)
 
 .PHONY: test-library-search-paths test-library-search-paths-sanitize
+
+# Guest RastPort area patterns: ordinary fixture in test, sanitizer optional.
+RASTPORT_AREA_PATTERN_ARGS ?=
+test: test-rastport-area-pattern
+
+test-rastport-area-pattern:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_rastport_area_pattern.py" --cc "$(CC)" $(RASTPORT_AREA_PATTERN_ARGS)
+
+test-rastport-area-pattern-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_rastport_area_pattern.py" --cc "$(CC)" --sanitize $(RASTPORT_AREA_PATTERN_ARGS)
+
+.PHONY: test-rastport-area-pattern test-rastport-area-pattern-sanitize
