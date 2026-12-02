@@ -242,7 +242,7 @@ static BYTE DoIO(struct IORequest *io) { io->io_Flags = IOF_QUICK; BeginIO(io); 
 static unsigned checks, failures;
 #define CHECK(test) do { \
     checks++; \
-    if (!(test)) { fprintf(stderr, "%u: %s\n", __LINE__, #test); failures++; } \
+    if (!(test)) { fprintf(stderr, "%d: %s\n", __LINE__, #test); failures++; } \
 } while (0)
 
 
