@@ -503,7 +503,7 @@ int main(void)
     /* RDT2: the classic planar PDTA_BitMap as the ILBM class makes it (270 x 34, 5 planes) */
     {
         static UBYTE pl[5][34 * 34], pl2[5][34 * 34];
-        static struct BitMap ilbm, hidd, special;
+        static struct BitMap ilbm, special;
         ULONG m, blk, mask_ok = 1;
         ULONG live0, sh0;
 
@@ -579,13 +579,12 @@ int main(void)
         }
         /* representations that are not classic planar keep no Depth and no Planes */
         {
-            struct BitMap c;
             const char *names[] = { "a HIDD bitmap", "BMF_SPECIALFMT", "BMF_INTERLEAVED", "Depth 9", "Depth 0", "odd BytesPerRow",
                                     "BytesPerRow 4096", "Rows 0", "more than the cap" };
             for (int v = 0; v < 9; v++)
             {
                 char label[96];
-                c = ilbm;
+                struct BitMap c = ilbm;
                 switch (v)
                 {
                 case 0: c.pad = 0x6148; break;
@@ -598,7 +597,7 @@ int main(void)
                 case 7: c.Rows = 0; break;
                 case 8: c.BytesPerRow = 4094; c.Rows = 32767; c.Depth = 8; break;
                 }
-                hidd = c; src_bm = hidd;
+                src_bm = c;
                 live0 = heap_live;
                 regs_a[2] = 0x2000;
                 ULONG got = thunk_dt_GetDTAttrsA(&ctx, NULL);
@@ -610,7 +609,7 @@ int main(void)
         /* a failed snapshot allocation rolls the stand-in back */
         { struct BitMap other = ilbm; for (int p = 0; p < 5; p++) other.Planes[p] = pl2[p]; src_bm = other; }
         dt_retire(&ctx, bobj_of(&ctx, mo), 0);
-        live0 = heap_live; sh0 = ctx.num_shadows;
+        sh0 = ctx.num_shadows;
         heap_fail_size = 5 * 1156;
         put32(0x1400, 0xCAFEF00D); regs_a[2] = 0x2000;
         CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 0 && get32(0x1400) == 0xCAFEF00D && ctx.num_shadows == sh0 &&

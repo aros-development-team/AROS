@@ -443,7 +443,7 @@ static void test_projection(struct M68KEmuContext *ctx)
  const UBYTE depths[]={8,24,32};
 
  for(unsigned kind=0;kind<3;kind++) {
-  ULONG m,first;int mapped,coherent=0,contents=0;
+  ULONG m;int mapped;
   reset(ctx);planar_bitmap(&actual_bitmap);
   if(kind) {
    actual_bitmap.Depth=depths[kind];actual_bitmap.Flags=BMF_SPECIALFMT|BMF_DISPLAYABLE;
@@ -463,8 +463,9 @@ static void test_projection(struct M68KEmuContext *ctx)
   check(live_blocks==(kind?1u:2u)&&live_bytes==(kind?40u:104u)&&num_plane_records==(kind?0u:1u),
         "only classic planar results own a copied plane block and a native ownership record");
   if(!kind) {
+   int coherent=0,contents=0;
    if(mapped) {
-    first=m68k_read32(ctx,m+8);
+    ULONG first=m68k_read32(ctx,m+8);
     contents=!memcmp(ctx->mem+first,sample_planes,sizeof(sample_planes));
     ctx->mem[first]=0xc3;actual_bitmap.Planes[7][7]=0x5a;
     coherent=actual_bitmap.Planes[0][0]==0xc3&&ctx->mem[first+63]==0x5a;
