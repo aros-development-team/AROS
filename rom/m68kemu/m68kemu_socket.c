@@ -459,7 +459,6 @@ static IPTR thunk_socket_SocketBaseTagList(struct M68KEmuContext *ctx, void *cpu
     while (p && index <= ctx->mem_size / 8 + 1)
     {
         ULONG tag, data;
-        BOOL set;
 
         if (!m68k_in_mem(ctx, p, 4))
             return index;
@@ -483,7 +482,7 @@ static IPTR thunk_socket_SocketBaseTagList(struct M68KEmuContext *ctx, void *cpu
         {
             if (!(tag & TAG_USER))
                 return index;
-            set = (tag & SBTF_SET) != 0;
+            BOOL set = (tag & SBTF_SET) != 0;
             ULONG code = SBTM_CODE(tag);
 
             switch (code)
