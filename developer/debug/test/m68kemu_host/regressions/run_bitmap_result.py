@@ -71,6 +71,11 @@ def prepare(source, output):
     assert len(bitmap) == 1, bitmap
     constants += ['#define BITMAP_GUEST_SIZE ' + bitmap[0][0],
                   '#define BITMAP_SHADOW_TYPE ' + bitmap[0][1]]
+    screen = re.search(r'\{\s*"Screen",\s*(\d+),\s*(\d+),\s*shadow_fields_Screen\s*\}',
+                       layouts.read_text())
+    assert screen is not None
+    constants += ['#define SCREEN_GUEST_SIZE ' + screen[1],
+                  '#define SCREEN_SHADOW_TYPE ' + screen[2]]
     # The tag of an ExAll control's registry entry, as the tree defines it.
     # It is passed on as it is: whether it is the BitMap layout's number is
     # for the fixture's checks to show, not for this runner to refuse.
