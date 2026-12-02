@@ -60,6 +60,7 @@ struct M68KEngCPU
     struct M68KEngDomain *domain;
     APTR host_cpu;
     struct HJCpu *tr;
+    struct M68KEngFPUState fpu;
 };
 
 #ifdef __cplusplus

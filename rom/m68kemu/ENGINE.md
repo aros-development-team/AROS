@@ -105,8 +105,38 @@ MC68040 FPU. The two `M68KENG_V11_SIZE_*` prefixes end at these fields.
   capabilities before creating any domain.
 
 The current host requests base execution and the current engine offers
-only `BASE`. FPU operations and FPU exit records require the later profile
-implementation. The map, exit and stats records use the 1.0 sizes.
+only `BASE`. FPU execution and FPU exit records require a negotiated
+profile. The map, exit and stats records use the 1.0 sizes.
+
+### ABI 1.1 FPU snapshots
+
+The optional `fpu_get_state` and `fpu_set_state` operations transfer
+per-CPU FPU state between engine calls under the program lock. Check the
+minor, `M68KENG_V11_SIZE_FPU_OPS` and both pointers before calling them.
+They may be provided for lifecycle and diagnostics on a base domain.
+Their presence leaves profile selection and instruction support to the
+capability checks above.
+
+In version 1, each pair of array entries gives an FP register's 16-bit
+sign/exponent and its 64-bit significand with the explicit integer bit.
+The three 32-bit control, status and instruction address registers follow.
+The transfer preserves all these bits exactly. The version 1 internal
+state is null, with `internal_version = M68KENG_FPU_INTERNAL_V1` and
+`internal_size = 0`. Future internal representations use a version and
+payload length understood by the receiving engine.
+
+A fresh CPU starts with zero register bits and null internal state.
+Set a version 1 snapshot with those values to reset the FPU of a reused
+CPU. Snapshot and restore leave the integer registers unchanged. Integer
+register writes, runs, map changes and invalidation preserve the FP bank.
+
+Both operations check for NULL arguments (`ERR_ARG`) and a buffer
+shorter than `M68KENG_FPU_V1_SIZE_STATE` (`ERR_SIZE`). Set then checks
+the state and internal versions (`ERR_VERSION`) and that the payload
+length is zero (`ERR_SIZE`). Both reject calls during a run in the CPU's
+domain (`ERR_STATE`). Errors leave the CPU and the buffer untouched.
+Get writes the versions and state, retaining `size_of` and every byte
+beyond the version 1 prefix. Set reads only the known prefix.
 
 ## 3. Fixed widths
 
@@ -245,6 +275,7 @@ host's library tables.
 | `domain_create(host, host_domain, map, required_caps, &domain)` | before any guest instruction of the domain | `OK`: a domain with no CPU; else `NULL` stored (when `domain` is not NULL) and nothing allocated. First failing check wins: `host`, `map` or `domain` NULL `ERR_ARG`; `host->size_of` `ERR_SIZE`; `host->abi_major` `ERR_VERSION`; `read` or `write` NULL `ERR_ARG`; `map->size_of` `ERR_SIZE`; invalid map contents `ERR_ARG`; FPU request checks (section 2); `required_caps` `ERR_CAPS`; no usable machine `ERR_NOHOST`; allocation `ERR_NOMEM` |
 | `cpu_create(domain, host_cpu, &cpu)` | no `run()` of the domain active | `OK`; else `NULL` stored (when `cpu` is not NULL) and nothing allocated. Checks in order: `domain` or `cpu` NULL `ERR_ARG`; a `run()` active `ERR_STATE`; allocation `ERR_NOMEM` |
 | `set_reg`, `get_reg` | the CPU is not inside `run()` | as section 5 |
+| `fpu_get_state`, `fpu_set_state` | no `run()` of the domain active | as section 2 |
 | `run(cpu, budget, exit)` | no other `run()` of the domain active, not from a host callback | as section 6, check order included |
 | `invalidate(domain, addr, size)` | no `run()` of the domain active | `OK`; afterwards no CPU of the domain executes code derived from the old bytes of `[addr, addr + size)`; `size` 0 changes nothing; a range past 0xFFFFFFFF ends at the top of the address space, it does not wrap; `addr` 0 with `M68KENG_INVALIDATE_ALL` is all memory; the engine may drop more |
 | `cpu_destroy(cpu)` | the CPU is not inside `run()` | `OK`; everything the engine held for that CPU is released |
@@ -256,7 +287,7 @@ host's library tables.
 Ownership:
 
 - The host owns guest memory, the map, the host services, the cookies, the
-  exit and stats buffers and the library reference. Map and services stay
+  exit, stats and FPU snapshot buffers and the library reference. Map and services stay
   valid until `domain_destroy` returns.
 - The engine owns domains, CPUs, its counters and what it makes of the
   program's code. An engine that generates code allocates the memory for it

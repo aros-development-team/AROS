@@ -167,6 +167,24 @@ struct M68KEngStats
     UQUAD retired;            /* instructions retired by all runs */
 };
 
+/* ---- FPU snapshots ------------------------------------------------------- */
+
+#define M68KENG_FPU_STATE_V1     1UL
+#define M68KENG_FPU_INTERNAL_V1  1UL  /* null internal state, no payload */
+
+struct M68KEngFPUState
+{
+    ULONG size_of;            /* caller's buffer size; retained by get */
+    ULONG version;            /* M68KENG_FPU_STATE_V1 */
+    ULONG internal_version;   /* M68KENG_FPU_INTERNAL_V1 */
+    ULONG internal_size;      /* internal payload bytes; 0 in version 1 */
+    UQUAD fp_significand[8];  /* FP0..FP7, including explicit integer bit */
+    UWORD fp_sign_exp[8];     /* FP0..FP7, sign and exponent */
+    ULONG fpcr;
+    ULONG fpsr;
+    ULONG fpiar;
+};
+
 /* ---- the engine ------------------------------------------------------------ */
 
 struct M68KEngDomain;            /* one per guest memory, engine-owned, opaque */
@@ -193,6 +211,8 @@ struct M68KEngOps
     LONG (*run)(struct M68KEngCPU *cpu, ULONG budget, struct M68KEngExit *exit);
     LONG (*get_stats)(struct M68KEngDomain *domain, struct M68KEngStats *stats);
     ULONG fpu_profile;        /* since 1.1; offered profile, or NONE */
+    LONG (*fpu_get_state)(struct M68KEngCPU *cpu, struct M68KEngFPUState *state);
+    LONG (*fpu_set_state)(struct M68KEngCPU *cpu, const struct M68KEngFPUState *state);
 };
 
 #define M68KENG_INVALIDATE_ALL 0xFFFFFFFFUL  /* size with addr 0: all guest memory */
@@ -213,5 +233,9 @@ struct M68KEngOps
 /* Version 1.1 profile prefixes; the base profile still uses the 1.0 sizes. */
 #define M68KENG_V11_SIZE_OPS      M68KENG_V1_END(struct M68KEngOps, fpu_profile)
 #define M68KENG_V11_SIZE_HOST     M68KENG_V1_END(struct M68KEngHost, fpu_profile)
+
+/* Optional ABI 1.1 snapshot tail and the prefix of a version 1 snapshot. */
+#define M68KENG_V11_SIZE_FPU_OPS  M68KENG_V1_END(struct M68KEngOps, fpu_set_state)
+#define M68KENG_FPU_V1_SIZE_STATE M68KENG_V1_END(struct M68KEngFPUState, fpiar)
 
 #endif /* M68KEMU_ENGINE_H */

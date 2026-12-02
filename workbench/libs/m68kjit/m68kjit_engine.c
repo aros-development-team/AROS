@@ -1,7 +1,7 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    m68kjit engine: the nine operations of the interface of
+    m68kjit engine: the operations of the interface of
     m68kemu.library for an engine (m68kemu_engine.h and ENGINE.md in
     rom/m68kemu), with their checks in the contract's order, the guest
     memory map and the counters. The translation itself is in
@@ -235,6 +235,10 @@ static LONG mj_cpu_create(struct M68KEngDomain *dom, APTR host_cpu, struct M68KE
         return M68KENG_ERR_NOMEM;
     c->domain = dom;
     c->host_cpu = host_cpu;
+    /* mj_alloc zeroes the registers and the internal payload length. */
+    c->fpu.size_of = sizeof(c->fpu);
+    c->fpu.version = M68KENG_FPU_STATE_V1;
+    c->fpu.internal_version = M68KENG_FPU_INTERNAL_V1;
     rc = mj_tr_cpu_create(c);
     if (rc != M68KENG_OK)
     {
@@ -275,6 +279,40 @@ static LONG mj_set_reg(struct M68KEngCPU *c, ULONG reg, ULONG value)
     if (c->domain->busy)
         return M68KENG_ERR_STATE;
     return mj_tr_set_reg(c, reg, value);
+}
+
+static LONG mj_fpu_get_state(struct M68KEngCPU *c, struct M68KEngFPUState *state)
+{
+    const size_t from = offsetof(struct M68KEngFPUState, version);
+
+    if (!c || !state)
+        return M68KENG_ERR_ARG;
+    if (state->size_of < M68KENG_FPU_V1_SIZE_STATE)
+        return M68KENG_ERR_SIZE;
+    if (c->domain->busy)
+        return M68KENG_ERR_STATE;
+    memcpy((UBYTE *)state + from, (const UBYTE *)&c->fpu + from,
+           M68KENG_FPU_V1_SIZE_STATE - from);
+    return M68KENG_OK;
+}
+
+static LONG mj_fpu_set_state(struct M68KEngCPU *c, const struct M68KEngFPUState *state)
+{
+    const size_t from = offsetof(struct M68KEngFPUState, fp_significand);
+
+    if (!c || !state)
+        return M68KENG_ERR_ARG;
+    if (state->size_of < M68KENG_FPU_V1_SIZE_STATE)
+        return M68KENG_ERR_SIZE;
+    if (state->version != M68KENG_FPU_STATE_V1 || state->internal_version != M68KENG_FPU_INTERNAL_V1)
+        return M68KENG_ERR_VERSION;
+    if (state->internal_size != 0)
+        return M68KENG_ERR_SIZE;
+    if (c->domain->busy)
+        return M68KENG_ERR_STATE;
+    memcpy((UBYTE *)&c->fpu + from, (const UBYTE *)state + from,
+           M68KENG_FPU_V1_SIZE_STATE - from);
+    return M68KENG_OK;
 }
 
 /* Checks in the contract's order; on any error nothing runs and exit is
@@ -346,7 +384,8 @@ static const struct M68KEngOps mj_ops =
     sizeof(struct M68KEngOps), M68KENG_ABI_MAJOR, M68KENG_ABI_MINOR, M68KENG_CAP_BASE,
     M68KJIT_BLOCK_INSNS, (CONST_STRPTR)hjb_engine_name,
     mj_domain_create, mj_domain_destroy, mj_invalidate, mj_cpu_create, mj_cpu_destroy,
-    mj_get_reg, mj_set_reg, mj_run, mj_get_stats, M68KENG_FPU_PROFILE_NONE
+    mj_get_reg, mj_set_reg, mj_run, mj_get_stats, M68KENG_FPU_PROFILE_NONE,
+    mj_fpu_get_state, mj_fpu_set_state
 };
 
 const struct M68KEngOps *M68KJit_GetEngineTable(ULONG abi_major)
