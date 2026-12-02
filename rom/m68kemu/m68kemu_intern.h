@@ -102,6 +102,7 @@ struct M68KTaskState
     UWORD   nstash;
     struct MsgPort *cia_port;             /* timer.device requests that wake its waits for CIA timers */
     struct Library *sock_base;            /* bsdsocket.library: this task's native SocketBase (m68kemu_socket.c) */
+    ULONG   sock_opens;                   /* successful guest opens by this task */
     ULONG   sock_errno_ptr;               /* ... where SetErrnoPtr() put the program's errno, 0: nowhere */
     LONG    sock_errno;                   /* ... the last error, for Errno() */
     UBYTE   sock_errno_size;              /* ... and its size, 1, 2, 4 or 8 */
@@ -604,6 +605,8 @@ void   M68KEmu_DestroyContext(struct M68KEmuContext *ctx);
 LONG   M68KEmu_Execute(struct M68KEmuContext *ctx);
 ULONG  M68KEmu_HeapAlloc(struct M68KEmuContext *ctx, ULONG size, ULONG requirements);
 ULONG  m68k_socket_open(struct M68KEmuContext *ctx, const char *name);   /* m68kemu_socket.c */
+BOOL   m68k_socket_task_open(struct M68KEmuContext *ctx);
+void   m68k_socket_task_close(struct M68KEmuContext *ctx);
 void   m68k_socket_task_end(struct M68KEmuContext *ctx, struct M68KTaskState *ts);   /* m68kemu_socket.c */
 void   M68KEmu_GuestObjectsFreed(struct M68KEmuContext *ctx, ULONG start, ULONG end);   /* m68kemu_boopsi.c */
 IPTR   M68KEmu_GuestValue(struct M68KEmuContext *ctx, ULONG v, IPTR d);   /* m68kemu_boopsi.c: d, or 0 for an object a 68k class made */

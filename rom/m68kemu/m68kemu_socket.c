@@ -4,9 +4,9 @@
     bsdsocket.library for 68k programs: the TCP subset.
 
     The program gets one 68k library base; each of its tasks gets its own
-    native SocketBase, opened the first time that task calls the library and
-    closed when the task leaves the program, as a native program opens one
-    per task. Descriptors are the native ones of that SocketBase.
+    native SocketBase. The task opens it at its first OpenLibrary (or first
+    call through a shared guest base) and closes it on its last CloseLibrary
+    or on task exit. Descriptors belong to that native SocketBase.
 
     Every structure the program passes is read from its memory in the 68k
     layout and converted: struct sockaddr_in (sin_len may be 0, as old
@@ -18,7 +18,7 @@
 
     Provided: socket, connect, send, recv, setsockopt, getsockopt,
     IoctlSocket (FIONBIO, FIONREAD), CloseSocket, WaitSelect, Errno and
-    SetErrnoPtr. The jump table reaches -300, so a vector this file does not
+    SetErrnoPtr and the startup subset of SocketBaseTagList. The jump table reaches -300, so a vector this file does not
     provide ends in the emulator's unimplemented-call path, not past the
     table.
 */
@@ -33,6 +33,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <proto/bsdsocket.h>
+#include <bsdsocket/socketbasetags.h>
 #include <string.h>
 
 #include "m68kemu_intern.h"
@@ -188,72 +189,6 @@ static BOOL sock_buffer(struct M68KEmuContext *ctx, ULONG m, ULONG len, BOOL wri
     return len == 0 || (m68k_in_mem(ctx, m, len) && (!write || !m68k_guest_write_guarded(ctx, m, len)));
 }
 
-/* the program's NUL-terminated string at m -> out (max bytes with the NUL). 0, or EFAULT / ENAMETOOLONG */
-static LONG sock_str_in(struct M68KEmuContext *ctx, ULONG m, char *out, ULONG max)
-{
-    for (ULONG i = 0; i < max; i++)
-    {
-        if (!m68k_in_mem(ctx, m + i, 1))
-            return EFAULT;
-        if (!(out[i] = (char)ctx->mem[m + i]))
-            return 0;
-    }
-    return ENAMETOOLONG;
-}
-
-/* an IPv4 address: the native 32-bit value whose bytes in memory are network
-   order -> the program's ULONG (big-endian value, network order) */
-static ULONG sock_in_m68k(ULONG n)
-{
-    UBYTE b[4];
-
-    memcpy(b, &n, 4);
-    return ((ULONG)b[0] << 24) | ((ULONG)b[1] << 16) | ((ULONG)b[2] << 8) | b[3];
-}
-
-/* a native sockaddr length cell the program passes (A-register LONG): checked
-   before any native call, as accept would otherwise leave a socket behind.
-   0, or EFAULT / EINVAL */
-static LONG sock_addr_out_check(struct M68KEmuContext *ctx, ULONG m, ULONG ml)
-{
-    ULONG len;
-
-    if (!ml || !m)
-        return 0;     /* no address or no length: the address is not wanted */
-    if (!m68k_in_mem(ctx, ml, 4) || m68k_guest_write_guarded(ctx, ml, 4))
-        return EFAULT;
-    len = m68k_read32(ctx, ml);
-    if ((LONG)len < 0)
-        return EINVAL;
-    if (len > 16)
-        len = 16;
-    if (!sock_buffer(ctx, m, len, TRUE))
-        return EFAULT;
-    return 0;
-}
-
-/* *in -> the program's struct sockaddr_in at m, cut to its *ml; *ml becomes
-   the whole length, as BSD does (checked by sock_addr_out_check) */
-static void sock_addr_out(struct M68KEmuContext *ctx, ULONG m, ULONG ml, const struct sockaddr_in *in)
-{
-    UBYTE b[16];
-    ULONG len;
-
-    if (!ml || !m)
-        return;
-    len = m68k_read32(ctx, ml);
-    memset(b, 0, sizeof(b));
-    b[0] = 16;
-    b[1] = M68K_AF_INET;
-    memcpy(b + 2, &in->sin_port, 2);
-    memcpy(b + 4, &in->sin_addr, 4);
-    if (len > 16)
-        len = 16;
-    if (len)
-        memcpy(ctx->mem + m, b, len);
-    m68k_write32(ctx, ml, 16);
-}
-
 /* ---------------------------------------------------------------------- */
 /* per task                                                                */
 
@@ -294,15 +229,35 @@ static IPTR sock_result(struct M68KEmuContext *ctx, struct M68KTaskState *ts, st
     return (IPTR)(ULONG)r;
 }
 
-/* the task is leaving the program: its native SocketBase goes, with every
-   socket still open on it (called from m68k_ts_drop in that task) */
+BOOL m68k_socket_task_open(struct M68KEmuContext *ctx)
+{
+    struct M68KTaskState *ts = m68k_ts(ctx);
+
+    if (ts->sock_opens == (ULONG)-1 || !sock_base(ts))
+        return FALSE;
+    ts->sock_opens++;
+    return TRUE;
+}
+
+/* Closing the native base releases all descriptors owned by this task. */
 void m68k_socket_task_end(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
 {
     (void)ctx;
     if (ts->sock_base)
         CloseLibrary(ts->sock_base);
     ts->sock_base = NULL;
+    ts->sock_opens = 0;
     ts->sock_errno_ptr = 0;
+    ts->sock_errno_size = 0;
+    ts->sock_errno = 0;
+}
+
+void m68k_socket_task_close(struct M68KEmuContext *ctx)
+{
+    struct M68KTaskState *ts = m68k_ts(ctx);
+
+    if (ts->sock_opens && --ts->sock_opens == 0)
+        m68k_socket_task_end(ctx, ts);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -473,19 +428,107 @@ static IPTR thunk_socket_Errno(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)(ULONG)m68k_ts(ctx)->sock_errno;
 }
 
-/* -168: SetErrnoPtr(A0=errno_p, D0=size): where the program wants errno, 1, 2, 4 or 8 bytes */
-static IPTR thunk_socket_SetErrnoPtr(struct M68KEmuContext *ctx, void *cpu)
+static LONG sock_set_errno_ptr(struct M68KEmuContext *ctx, struct M68KTaskState *ts,
+                               ULONG p, ULONG size)
 {
-    struct M68KTaskState *ts = m68k_ts(ctx);
-    ULONG p = THUNK_A(0), size = THUNK_D(0);
-
-    if ((size != 1 && size != 2 && size != 4 && size != 8) || !p)
-        return sock_fail(ctx, ts, EINVAL);
+    if (!p || (size != 1 && size != 2 && size != 4 && size != 8))
+        return EINVAL;
     if (!m68k_in_mem(ctx, p, size) || m68k_guest_write_guarded(ctx, p, size))
-        return sock_fail(ctx, ts, EFAULT);
+        return EFAULT;
     ts->sock_errno_ptr = p;
     ts->sock_errno_size = (UBYTE)size;
     return 0;
+}
+
+/* -168: SetErrnoPtr(A0=errno_p, D0=size) */
+static IPTR thunk_socket_SetErrnoPtr(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct M68KTaskState *ts = m68k_ts(ctx);
+    LONG err = sock_set_errno_ptr(ctx, ts, THUNK_A(0), THUNK_D(0));
+
+    return err ? sock_fail(ctx, ts, err) : 0;
+}
+
+/* -294: SocketBaseTagList(A0=tagList). TagItems and REF cells are 32-bit
+   big-endian guest values. Limit the walk even if TAG_MORE forms a cycle. */
+static IPTR thunk_socket_SocketBaseTagList(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct M68KTaskState *ts = m68k_ts(ctx);
+    ULONG p = THUNK_A(0), index = 1;
+
+    while (p && index <= ctx->mem_size / 8 + 1)
+    {
+        ULONG tag, data;
+        BOOL set;
+
+        if (!m68k_in_mem(ctx, p, 4))
+            return index;
+        tag = m68k_read32(ctx, p);
+        if (tag == TAG_DONE)
+            return 0;
+        if (!m68k_in_mem(ctx, p, 8))
+            return index;
+        data = m68k_read32(ctx, p + 4);
+        p += 8;
+        if (tag == TAG_MORE)
+            p = data;
+        else if (tag == TAG_SKIP)
+        {
+            if (data > (ctx->mem_size - p) / 8)
+                return index;
+            p += data * 8;
+            index += data;
+        }
+        else if (tag != TAG_IGNORE)
+        {
+            if (!(tag & TAG_USER))
+                return index;
+            set = (tag & SBTF_SET) != 0;
+            ULONG code = SBTM_CODE(tag);
+
+            switch (code)
+            {
+                case SBTC_ERRNO:
+                    if (set)
+                        return index;
+                    if (!(tag & SBTF_REF))
+                        data = p - 4;
+                    if (!m68k_in_mem(ctx, data, 4) || m68k_guest_write_guarded(ctx, data, 4))
+                        return index;
+                    m68k_write32(ctx, data, (ULONG)ts->sock_errno);
+                    break;
+                case SBTC_ERRNOBYTEPTR:
+                case SBTC_ERRNOWORDPTR:
+                case SBTC_ERRNOLONGPTR:
+                {
+                    ULONG size;
+
+                    if (!set)
+                        return index;
+                    if (tag & SBTF_REF)
+                    {
+                        if (!m68k_in_mem(ctx, data, 4))
+                            return index;
+                        data = m68k_read32(ctx, data);
+                    }
+                    size = code == SBTC_ERRNOBYTEPTR ? 1 : code == SBTC_ERRNOWORDPTR ? 2 : 4;
+                    if (sock_set_errno_ptr(ctx, ts, data, size))
+                        return index;
+                    break;
+                }
+                case SBTC_LOGTAGPTR:
+                case SBTC_BREAKMASK:
+                case SBTC_HERRNOLONGPTR:
+                    if (!set)
+                        return index;
+                    break;
+                default:
+                    return index;
+            }
+        }
+        index++;
+    }
+    return p ? index : 0;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -503,6 +546,7 @@ static const struct M68KThunkEntry m68kemu_socket_thunks[] = {
     { 126, thunk_socket_WaitSelect },
     { 162, thunk_socket_Errno },
     { 168, thunk_socket_SetErrnoPtr },
+    { 294, thunk_socket_SocketBaseTagList },
 };
 
 /* OpenLibrary("bsdsocket.library") from 68k code: a base only while a native

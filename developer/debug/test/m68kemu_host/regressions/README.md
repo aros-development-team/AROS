@@ -1693,8 +1693,6 @@ the 25 cases fail. No CPU, no real DOS and no 68k program run.
 
 ## RastPort area pattern regression
 
-## bsdsocket.library for 68k programs (TCP subset)
-
 Run from the repository root:
 
 ```sh
@@ -1717,6 +1715,8 @@ checks original big-endian pattern bytes, mono and multicolor bounds, and
 BltPattern mask handling. The fixture tests the thunk boundary.
 
 ## LoadSeg() and NewLoadSeg() for 68k programs
+
+## bsdsocket.library for 68k programs (TCP subset)
 
 Run from the repository root
 
@@ -1920,9 +1920,10 @@ No CPU runs.
 The runner compiles `rom/m68kemu/m68kemu_socket.c` as it is, with the native
 bsdsocket calls replaced by recording stand-ins whose constants differ on
 purpose from the 68k ones, so every check that sees a native value also shows
-the conversion. The 51 checks cover the library open (only while a native
-stack is there, with the native version), one native SocketBase per task and
-its close when the task leaves, the program's errno cell in its four sizes,
+the conversion. It also exercises the classic Exec library thunks. The checks
+cover library version rejection, nested opens, per-task CloseLibrary and
+task-exit cleanup, reopen, errno cells in four sizes, the startup
+SocketBaseTagList tags and the first unsupported tag's index,
 `socket()` for AF_INET only, `connect()` with old and new `sockaddr_in`,
 `send()`/`recv()` bounded by the program's memory and done without the
 program lock, the options and ioctls the subset takes, `CloseSocket()`,

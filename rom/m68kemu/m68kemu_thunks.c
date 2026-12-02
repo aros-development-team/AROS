@@ -187,7 +187,13 @@ static IPTR open_library(struct M68KEmuContext *ctx, void *cpu, UWORD version)
 
     ULONG base = M68KEmu_OpenLibrary(ctx, name);
     if (base)
-        return m68k_read16(ctx, base + M68K_LIB_VERSION) >= version ? (IPTR)base : 0;
+    {
+        if (m68k_read16(ctx, base + M68K_LIB_VERSION) < version)
+            return 0;
+        if (strcmp(name, "bsdsocket.library") == 0 && !m68k_socket_task_open(ctx))
+            return 0;
+        return base;
+    }
 
     /* a native BOOPSI class library */
     base = m68k_open_class_library(ctx, name, version);
@@ -381,7 +387,11 @@ static IPTR thunk_exec_OpenResource(struct M68KEmuContext *ctx, void *cpu)
 /* -414: CloseLibrary(A1=library) */
 static IPTR thunk_exec_CloseLibrary(struct M68KEmuContext *ctx, void *cpu)
 {
-    return 0; /* no-op for fake libs */
+    ULONG base = THUNK_A(1);
+
+    if (base && base == M68KEmu_FindLibBase(ctx, "bsdsocket.library"))
+        m68k_socket_task_close(ctx);
+    return 0;
 }
 
 /* -198: AllocMem(D0=byteSize, D1=requirements) -> D0=memoryBlock */

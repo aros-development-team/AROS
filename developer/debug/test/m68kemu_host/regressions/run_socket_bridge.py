@@ -10,6 +10,8 @@ import shlex
 import subprocess  # nosec B404 - developer selects the compiler
 import tempfile
 
+from run_exec_ports import function
+
 
 ACCESSORS = ('m68k_in_mem', 'm68k_read16', 'm68k_read32', 'm68k_write_allowed', 'm68k_guest_write_guarded',
              'm68k_write16', 'm68k_write32')
@@ -36,6 +38,29 @@ def prepare(root, out):
     (out / 'socket_bridge.inc').write_text(body, encoding='latin-1')
     (out / 'accessors.inc').write_text(''.join(extract_function(intern, n) for n in ACCESSORS), encoding='latin-1')
 
+    headers = ('compiler/include/utility/tagitem.h',
+               'workbench/network/common/include/bsdsocket/socketbasetags.h',
+               'rom/m68kemu/m68kemu_offsets.h')
+    constants = ('TAG_DONE', 'TAG_IGNORE', 'TAG_MORE', 'TAG_SKIP', 'TAG_USER',
+                 'SBTF_REF', 'SBTF_SET', 'SBTB_CODE', 'SBTS_CODE', 'SBTM_CODE',
+                 'SBTM_GETREF', 'SBTM_GETVAL', 'SBTM_SETREF', 'SBTM_SETVAL',
+                 'SBTC_ERRNO', 'SBTC_ERRNOBYTEPTR', 'SBTC_ERRNOWORDPTR',
+                 'SBTC_ERRNOLONGPTR', 'SBTC_LOGTAGPTR', 'SBTC_BREAKMASK',
+                 'SBTC_HERRNOLONGPTR', 'M68K_LIB_VERSION')
+    text = '\n'.join((root / p).read_text(encoding='latin-1') for p in headers)
+    macros = []
+    for name in constants:
+        match = re.search(r'^#define[ \t]+' + name + r'\b[^\n]*'
+                          r'(?:\n[ \t]+\(TAG_USER[^\n]*)?', text, re.M)
+        assert match, name
+        macros.append(match[0].split('/*')[0].rstrip())
+    (out / 'constants.inc').write_text('\n'.join(macros) + '\n')
+
+    thunks = root / 'rom/m68kemu/m68kemu_thunks.c'
+    (out / 'exec_library.inc').write_text('\n'.join(function(thunks, name) for name in
+        ('open_library', 'thunk_exec_OpenLibrary', 'thunk_exec_OldOpenLibrary',
+         'thunk_exec_CloseLibrary')))
+
 
 def run(args, out):
     """Prepare, compile and run the fixture; return its exit status."""
@@ -44,7 +69,7 @@ def run(args, out):
     if args.prepare_only:
         return 0
     binary = out / 'test_socket_bridge'
-    cmd = shlex.split(args.cc) + ['-std=c99', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-g', '-O1',
+    cmd = shlex.split(args.cc) + ['-std=c99', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter', '-g', '-O1',
                                   '-I' + str(out), str(Path(__file__).with_name('test_socket_bridge.c')), '-o', str(binary)]
     if args.sanitize:
         cmd += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']

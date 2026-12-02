@@ -11,10 +11,12 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 
 typedef uint8_t UBYTE; typedef uint16_t UWORD; typedef int16_t WORD; typedef uint32_t ULONG; typedef int32_t LONG;
 typedef uintptr_t IPTR; typedef int BOOL; typedef const unsigned char *CONST_STRPTR;
+typedef char *STRPTR;
 #define TRUE 1
 #define FALSE 0
 
@@ -38,8 +40,6 @@ typedef uintptr_t IPTR; typedef int BOOL; typedef const unsigned char *CONST_STR
 #define EAFNOSUPPORT 47
 #define ENETDOWN 50
 #define EBADF 9
-#define ENAMETOOLONG 63
-#define MEMF_CLEAR 0x10000
 typedef ULONG socklen_t;
 struct in_addr { ULONG s_addr; };
 struct sockaddr { UBYTE sa_len, sa_family; char sa_data[14]; };
@@ -57,37 +57,55 @@ typedef struct { int32_t fds_bits[FD_SETSIZE / 32]; } fd_set;
 struct timeval { long tv_sec; long tv_usec; };
 
 struct Library { UWORD lib_Version; };
-struct M68KEmuContext { UBYTE *mem; ULONG mem_size; BOOL low_guard; UWORD num_libs; };
-struct M68KTaskState { struct Library *sock_base; ULONG sock_errno_ptr; LONG sock_errno; UBYTE sock_errno_size; };
+struct M68KEmuContext {
+    UBYTE *mem;
+    ULONG mem_size;
+    BOOL low_guard, trace_calls;
+    UWORD num_libs, num_m68klibs;
+    ULONG socket_base;
+    struct { char name[64]; ULONG base, reopen; } m68klibs[1];
+};
+struct M68KTaskState {
+    struct Library *sock_base;
+    ULONG sock_opens, sock_errno_ptr;
+    LONG sock_errno;
+    UBYTE sock_errno_size;
+    ULONG tail_pc, tail_d0, tail_a0, tail_a6;
+};
 struct M68KThunkEntry { UWORD lvo; IPTR (*fn)(struct M68KEmuContext *, void *); };
 struct Regs { ULONG d[8], a[8]; };
 #define THUNK_D(n) (((struct Regs *)cpu)->d[n])
 #define THUNK_A(n) (((struct Regs *)cpu)->a[n])
 
-static struct M68KTaskState the_ts;
-static struct M68KTaskState *m68k_ts(struct M68KEmuContext *c) { (void)c; return &the_ts; }
+static struct M68KTaskState the_ts, other_ts, *current_ts = &the_ts;
+static struct M68KTaskState *m68k_ts(struct M68KEmuContext *c) { (void)c; return current_ts; }
 static void m68k_low_write_trap(struct M68KEmuContext *c, ULONG a, const char *w) { (void)c; (void)a; (void)w; }
 static int gil_held = 1, gil_releases, invalidations;
 static void m68k_gil_release(struct M68KEmuContext *c) { (void)c; gil_held = 0; gil_releases++; }
 static void m68k_gil_obtain(struct M68KEmuContext *c) { (void)c; gil_held = 1; }
 static void m68k_engine_invalidate(struct M68KEmuContext *c) { (void)c; invalidations++; }
 
+#include "constants.inc"
+#define THUNK_PTR(n) (THUNK_A(n) && THUNK_A(n) < ctx->mem_size ? ctx->mem + THUNK_A(n) : NULL)
+#define bug(...) ((void)0)
+
 /* native library */
 static struct Library native_lib = { 5 };
 static int stack_up = 1, opens, closes, setup_calls, setup_vectors, setup_count;
+static const struct M68KThunkEntry *setup_table;
 static struct Library *OpenLibrary(CONST_STRPTR n, ULONG v) { (void)v; if (strcmp((const char *)n, "bsdsocket.library") || !stack_up) return NULL; opens++; return &native_lib; }
 static void CloseLibrary(struct Library *l) { (void)l; closes++; }
 static ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *c, UWORD id, const char *name, UWORD nvec,
                                   const struct M68KThunkEntry *t, ULONG n, const struct M68KThunkEntry *g, ULONG ng)
 {
-    (void)c; (void)id; (void)g; (void)ng; (void)t;
-    setup_calls++; setup_vectors = nvec; setup_count = (int)n;
-    return strcmp(name, "bsdsocket.library") ? 0 : 0x9000;
+    (void)id; (void)g; (void)ng;
+    setup_calls++; setup_vectors = nvec; setup_count = (int)n; setup_table = t;
+    if (strcmp(name, "bsdsocket.library"))
+        return 0;
+    c->socket_base = 0x9000;
+    c->mem[c->socket_base + M68K_LIB_VERSION + 1] = (UBYTE)native_lib.lib_Version;
+    return c->socket_base;
 }
-/* the program's heap: one block for the task's netdb */
-static int heap_allocs, heap_frees, heap_full; static ULONG heap_freed_size;
-static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *c, ULONG size, ULONG req) { (void)c; (void)size; (void)req; if (heap_full) return 0; heap_allocs++; return 0x8000; }
-static void M68KEmu_HeapFree(struct M68KEmuContext *c, ULONG a, ULONG size) { (void)c; (void)a; heap_frees++; heap_freed_size = size; }
 
 /* native calls, recording */
 static LONG nerrno, nret;
@@ -119,16 +137,154 @@ static LONG WaitSelect(LONG n, fd_set *r, fd_set *w, fd_set *e, struct timeval *
 #include "accessors.inc"
 #include "socket_bridge.inc"
 
+/* Keep the real classic Open/OldOpen/Close entry points. Only the unrelated
+   class and disk library resolution paths are stand-ins. */
+static ULONG M68KEmu_FindLibBase(struct M68KEmuContext *ctx, const char *name)
+{
+    return strcmp(name, "bsdsocket.library") ? 0 : ctx->socket_base;
+}
+
+static ULONG M68KEmu_OpenLibrary(struct M68KEmuContext *ctx, const char *name)
+{
+    ULONG base = M68KEmu_FindLibBase(ctx, name);
+    return base ? base : m68k_socket_open(ctx, name);
+}
+
+static ULONG m68k_open_class_library(struct M68KEmuContext *ctx, const char *name, ULONG version)
+{
+    (void)ctx; (void)name; (void)version;
+    return 0;
+}
+
+static ULONG M68KEmu_LoadM68KLibrary(struct M68KEmuContext *ctx, const char *name, ULONG version)
+{
+    (void)ctx; (void)name; (void)version;
+    return 0;
+}
+
+static STRPTR FilePart(STRPTR name) { return name; }
+#include "exec_library.inc"
+
 static unsigned checks, failed;
 #define CHECK(c, l) do { checks++; if (!(c)) { failed++; printf("FAIL line %d: %s\n", __LINE__, l); } } while (0)
 
 static UBYTE mem[0x20000];
-static struct M68KEmuContext ctx = { mem, sizeof(mem), 0, 3 };
+static struct M68KEmuContext ctx = {.mem = mem, .mem_size = sizeof(mem), .num_libs = 3};
 static struct Regs R;
 static void w32(ULONG a, ULONG v) { mem[a] = v >> 24; mem[a + 1] = v >> 16; mem[a + 2] = v >> 8; mem[a + 3] = v; }
 static ULONG r32(ULONG a) { return ((ULONG)mem[a] << 24) | ((ULONG)mem[a + 1] << 16) | ((ULONG)mem[a + 2] << 8) | mem[a + 3]; }
 #define ERRNO_CELL 0x4000
 static void reset(void) { memset(&R, 0, sizeof(R)); memset(&last, 0, sizeof(last)); nret = 0; nerrno = 0; blocked_with_gil = 0; gil_releases = 0; memset(mem + ERRNO_CELL, 0, 4); }
+
+static IPTR call_socket_taglist(ULONG list)
+{
+    R.a[0] = list;
+    for (int i = 0; i < setup_count; i++)
+        if (setup_table[i].lvo == 294)
+            return setup_table[i].fn(&ctx, &R);
+    return 0;   /* the emulator returns zero for an unimplemented vector */
+}
+
+static void test_taglist(void)
+{
+    const ULONG list = 0x5000, ref = 0x5100;
+    reset();
+    memset(&the_ts, 0, sizeof(the_ts));
+    w32(list, SBTM_SETVAL(SBTC_LOGTAGPTR));
+    w32(list + 8, SBTM_SETVAL(SBTC_BREAKMASK));
+    w32(list + 16, SBTM_SETVAL(SBTC_HERRNOLONGPTR));
+    w32(list + 24, SBTM_SETVAL(SBTC_ERRNOLONGPTR));
+    w32(list + 28, ERRNO_CELL);
+    w32(list + 32, TAG_DONE);
+    CHECK(call_socket_taglist(list) == 0, "startup tags accepted");
+    R.d[0] = 2;
+    nret = -1;
+    nerrno = EINPROGRESS;
+    CHECK(thunk_socket_socket(&ctx, &R) == 0xFFFFFFFFu && r32(ERRNO_CELL) == EINPROGRESS,
+          "-294 registers the guest cell written by a native socket failure");
+    w32(list, SBTM_GETVAL(SBTC_ERRNO));
+    w32(list + 4, 0);
+    w32(list + 8, SBTM_GETREF(SBTC_ERRNO));
+    w32(list + 12, ref);
+    w32(list + 16, SBTM_SETVAL(0x1234));
+    CHECK(call_socket_taglist(list) == 3 && r32(list + 4) == EINPROGRESS &&
+          r32(ref) == EINPROGRESS, "GETVAL and GETREF return errno before the first unsupported tag");
+    w32(list, SBTM_SETREF(SBTC_ERRNOWORDPTR));
+    w32(list + 4, ref);
+    w32(ref, ERRNO_CELL + 4);
+    w32(list + 8, SBTM_SETVAL(SBTC_ERRNOBYTEPTR));
+    w32(list + 12, sizeof(mem));
+    CHECK(call_socket_taglist(list) == 2 && the_ts.sock_errno_size == 2 &&
+          the_ts.sock_errno_ptr == ERRNO_CELL + 4, "a bad pointer preserves the preceding word registration");
+    w32(list + 12, ERRNO_CELL + 6);
+    w32(list + 16, TAG_DONE);
+    CHECK(call_socket_taglist(list) == 0 && the_ts.sock_errno_size == 1 &&
+          the_ts.sock_errno_ptr == ERRNO_CELL + 6, "byte errno registration");
+    ctx.low_guard = 1;
+    w32(list, SBTM_GETREF(SBTC_ERRNO));
+    w32(list + 4, 0x140);
+    CHECK(call_socket_taglist(list) == 1, "GETREF refuses to write over emulator stubs");
+    ctx.low_guard = 0;
+    CHECK(call_socket_taglist(sizeof(mem) - 1) == 1, "truncated tag is refused");
+    w32(list, TAG_IGNORE);
+    w32(list + 8, TAG_SKIP);
+    w32(list + 12, 1);
+    w32(list + 16, SBTM_SETVAL(0x1234));
+    w32(list + 24, TAG_MORE);
+    w32(list + 28, ref);
+    w32(ref, SBTM_SETVAL(0x1234));
+    CHECK(call_socket_taglist(list) == 5, "index includes ignored, skipped and chained items");
+    w32(ref, TAG_MORE);
+    w32(ref + 4, ref);
+    CHECK(call_socket_taglist(ref) != 0, "cyclic TAG_MORE terminates with an error");
+    m68k_socket_task_end(&ctx, &the_ts);
+}
+
+static void test_library_lifetime(void)
+{
+    const ULONG name = 0x5200;
+    reset();
+    opens = closes = 0;
+    memcpy(mem + name, "bsdsocket.library", sizeof("bsdsocket.library"));
+    R.a[1] = name;
+    R.d[0] = native_lib.lib_Version + 1;
+    CHECK(thunk_exec_OpenLibrary(&ctx, &R) == 0 && !opens, "rejected version does not open a task base");
+    R.d[0] = native_lib.lib_Version;
+    CHECK(thunk_exec_OpenLibrary(&ctx, &R) == ctx.socket_base &&
+          thunk_exec_OldOpenLibrary(&ctx, &R) == ctx.socket_base,
+          "OpenLibrary and OldOpenLibrary share the guest base");
+    CHECK(the_ts.sock_opens == 2 && opens == 1, "two opens keep one native base");
+    current_ts = &other_ts;
+    CHECK(thunk_exec_OpenLibrary(&ctx, &R) == ctx.socket_base &&
+          other_ts.sock_opens == 1 && opens == 2, "another task opens its own native base");
+    current_ts = &the_ts;
+    R.a[0] = ERRNO_CELL;
+    R.d[0] = 4;
+    thunk_socket_SetErrnoPtr(&ctx, &R);
+    R.d[0] = 10;
+    thunk_socket_socket(&ctx, &R);
+    R.a[1] = 0x8000;
+    thunk_exec_CloseLibrary(&ctx, &R);
+    CHECK(!closes && the_ts.sock_opens == 2, "another library base does not affect the socket count");
+    R.a[1] = ctx.socket_base;
+    thunk_exec_CloseLibrary(&ctx, &R);
+    CHECK(!closes && the_ts.sock_opens == 1 && the_ts.sock_errno_ptr == ERRNO_CELL,
+          "the first close retains the base and errno registration");
+    thunk_exec_CloseLibrary(&ctx, &R);
+    CHECK(closes == 1 && !the_ts.sock_opens && !the_ts.sock_base &&
+          !the_ts.sock_errno_ptr && !the_ts.sock_errno_size && !the_ts.sock_errno,
+          "last close drops the native base and all guest errno state");
+    CHECK(other_ts.sock_base != NULL && other_ts.sock_opens == 1, "another task's base stays open");
+    thunk_exec_CloseLibrary(&ctx, &R);
+    CHECK(closes == 1, "extra close cannot release another task's base");
+    R.a[1] = name;
+    CHECK(thunk_exec_OldOpenLibrary(&ctx, &R) == ctx.socket_base && opens == 3 &&
+          thunk_socket_Errno(&ctx, &R) == 0, "reopen starts with a fresh native base and errno");
+    m68k_socket_task_end(&ctx, &the_ts);
+    m68k_socket_task_end(&ctx, &other_ts);
+    CHECK(closes == 3 && !the_ts.sock_opens && !other_ts.sock_opens,
+          "task exit releases any remaining native opens");
+}
 
 int main(void)
 {
@@ -137,7 +293,7 @@ int main(void)
     CHECK(m68k_socket_open(&ctx, "bsdsocket.library") == 0 && setup_calls == 0, "no native stack: no base");
     stack_up = 1;
     CHECK(m68k_socket_open(&ctx, "bsdsocket.library") == 0x9000 && setup_calls == 1, "native stack: a base");
-    CHECK(setup_vectors == 54 && setup_count == 11, "jump table to -300, eleven vectors");
+    CHECK(setup_vectors == 54 && setup_count == 12, "jump table to -300, including -294");
     CHECK(opens == 1 && closes == 1, "the probe open is closed again");
 
     /* per-task base, errno cell */
@@ -255,6 +411,8 @@ int main(void)
     reset(); stack_up = 0; R.d[0] = 2;
     CHECK(thunk_socket_socket(&ctx, &R) == 0xFFFFFFFFu && thunk_socket_Errno(&ctx, &R) == ENETDOWN, "no native stack for the task: ENETDOWN");
     stack_up = 1;
+    test_taglist();
+    test_library_lifetime();
     printf("m68kemu socket bridge: %u checks, %u failed\n", checks, failed);
     return failed ? 1 : 0;
 }
