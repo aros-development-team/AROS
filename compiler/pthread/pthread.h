@@ -34,6 +34,22 @@
 #include <errno.h>
 #include <signal.h>
 #endif
+#ifdef __cplusplus
+/*
+ * exec/types.h defines bare storage-class helper macros (STATIC, CONST,
+ * GLOBAL, RESTRICT, ...) which routinely appear as enumerators, identifiers
+ * and - RESTRICT in particular - as macros of the program itself in C++
+ * code. They are dropped again below; push_macro/pop_macro so that a
+ * definition the program made before including this header survives.
+ */
+#pragma push_macro("GLOBAL")
+#pragma push_macro("IMPORT")
+#pragma push_macro("STATIC")
+#pragma push_macro("REGISTER")
+#pragma push_macro("CONST")
+#pragma push_macro("VOLATILE")
+#pragma push_macro("RESTRICT")
+#endif
 #include <exec/types.h>
 
 #ifdef __cplusplus
@@ -103,6 +119,14 @@
 #ifdef __PTHREAD_PRIVATE_NODES
 #pragma pop_macro("Node")
 #pragma pop_macro("MinNode")
+/*
+ * The function-like helper macros of the privately included headers go the
+ * same way as the struct names: GetNodeName(), GetHead(), ListLength(), ...
+ * are common method and function names in C++ programs. A later explicit
+ * include of the exec header defines them again.
+ */
+#undef SetNodeName
+#undef GetNodeName
 #undef EXEC_NODES_H
 #undef __PTHREAD_PRIVATE_NODES
 typedef struct __pthread_exec_Node __pthread_exec_node_t;
@@ -112,6 +136,22 @@ typedef struct Node __pthread_exec_node_t;
 #ifdef __PTHREAD_PRIVATE_LISTS
 #pragma pop_macro("List")
 #pragma pop_macro("MinList")
+#undef IsListEmpty
+#undef IsMinListEmpty
+#undef IsMsgPortEmpty
+#undef NEWLIST
+#undef ADDHEAD
+#undef ADDTAIL
+#undef REMOVE
+#undef GetHead
+#undef GetTail
+#undef GetSucc
+#undef GetPred
+#undef REMHEAD
+#undef REMTAIL
+#undef ForeachNode
+#undef ForeachNodeSafe
+#undef ListLength
 #undef EXEC_LISTS_H
 #undef __PTHREAD_PRIVATE_LISTS
 typedef struct __pthread_exec_MinList __pthread_exec_minlist_t;
@@ -129,6 +169,10 @@ typedef struct MinList __pthread_exec_minlist_t;
 #pragma pop_macro("ETask")
 #pragma pop_macro("StackSwapStruct")
 #pragma pop_macro("StackSwapArgs")
+#undef GetTrapAlloc
+#undef GetTrapAble
+#undef GetETask
+#undef GetETaskID
 #undef EXEC_TASKS_H
 #undef __PTHREAD_PRIVATE_TASKS
 #endif
@@ -144,19 +188,19 @@ typedef struct SignalSemaphore __pthread_exec_sigsem_t;
 #endif
 
 /*
- * exec/types.h also defines bare storage-class helper macros (STATIC, CONST,
- * GLOBAL, ...) which routinely appear as enumerators and identifiers in C++
- * code, so drop them again here.  Its include guard is reset as well, so a
- * later explicit include of an AROS header brings them back for the AROS
- * API declarations that rely on them.
+ * Put the storage-class helper macros back to what they were before
+ * exec/types.h was included above (undefined, unless the program has its
+ * own).  The include guard is reset as well, so a later explicit include of
+ * an AROS header brings exec's definitions back for the AROS API
+ * declarations that rely on them.
  */
-#undef GLOBAL
-#undef IMPORT
-#undef STATIC
-#undef REGISTER
-#undef CONST
-#undef VOLATILE
-#undef RESTRICT
+#pragma pop_macro("GLOBAL")
+#pragma pop_macro("IMPORT")
+#pragma pop_macro("STATIC")
+#pragma pop_macro("REGISTER")
+#pragma pop_macro("CONST")
+#pragma pop_macro("VOLATILE")
+#pragma pop_macro("RESTRICT")
 #undef EXEC_TYPES_H
 #else
 #include <exec/semaphores.h>
@@ -295,19 +339,24 @@ struct pthread_mutex
 
 typedef struct pthread_mutex pthread_mutex_t;
 
+/*
+ * Initializer helpers. They carry the __PTHREAD_ prefix because this header
+ * reaches every C++ translation unit: plain names like NULL_NODE collide
+ * with identifiers of the programs themselves.
+ */
 #ifndef __AROS__
-#define NULL_MINLIST {0, 0, 0}
+#define __PTHREAD_NULL_MINLIST {0, 0, 0}
 #else
-#define NULL_MINLIST {0, 0, {0}}
+#define __PTHREAD_NULL_MINLIST {0, 0, {0}}
 #endif
-#define NULL_MINNODE {0, 0}
-#define NULL_NODE {0, 0, 0, 0, 0}
-#define NULL_SEMAPHOREREQUEST {NULL_MINNODE, 0}
-#define NULL_SEMAPHORE {NULL_NODE, 0, NULL_MINLIST, NULL_SEMAPHOREREQUEST, 0, 0}
+#define __PTHREAD_NULL_MINNODE {0, 0}
+#define __PTHREAD_NULL_NODE {0, 0, 0, 0, 0}
+#define __PTHREAD_NULL_SEMAPHOREREQUEST {__PTHREAD_NULL_MINNODE, 0}
+#define __PTHREAD_NULL_SEMAPHORE {__PTHREAD_NULL_NODE, 0, __PTHREAD_NULL_MINLIST, __PTHREAD_NULL_SEMAPHOREREQUEST, 0, 0}
 
-#define PTHREAD_MUTEX_INITIALIZER {PTHREAD_MUTEX_NORMAL, NULL_SEMAPHORE, 0}
-#define PTHREAD_RECURSIVE_MUTEX_INITIALIZER {PTHREAD_MUTEX_RECURSIVE, NULL_SEMAPHORE, 0}
-#define PTHREAD_ERRORCHECK_MUTEX_INITIALIZER {PTHREAD_MUTEX_ERRORCHECK, NULL_SEMAPHORE, 0}
+#define PTHREAD_MUTEX_INITIALIZER {PTHREAD_MUTEX_NORMAL, __PTHREAD_NULL_SEMAPHORE, 0}
+#define PTHREAD_RECURSIVE_MUTEX_INITIALIZER {PTHREAD_MUTEX_RECURSIVE, __PTHREAD_NULL_SEMAPHORE, 0}
+#define PTHREAD_ERRORCHECK_MUTEX_INITIALIZER {PTHREAD_MUTEX_ERRORCHECK, __PTHREAD_NULL_SEMAPHORE, 0}
 
 //
 // Condition variables
@@ -346,9 +395,9 @@ struct pthread_cond
 typedef struct pthread_cond pthread_cond_t;
 
 #ifdef CLOCK_REALTIME
-#define PTHREAD_COND_INITIALIZER {CLOCK_REALTIME, NULL_SEMAPHORE, NULL_MINLIST}
+#define PTHREAD_COND_INITIALIZER {CLOCK_REALTIME, __PTHREAD_NULL_SEMAPHORE, __PTHREAD_NULL_MINLIST}
 #else
-#define PTHREAD_COND_INITIALIZER {0, NULL_SEMAPHORE, NULL_MINLIST}
+#define PTHREAD_COND_INITIALIZER {0, __PTHREAD_NULL_SEMAPHORE, __PTHREAD_NULL_MINLIST}
 #endif
 
 //
@@ -392,7 +441,7 @@ struct pthread_rwlock
 
 typedef struct pthread_rwlock pthread_rwlock_t;
 
-#define PTHREAD_RWLOCK_INITIALIZER {NULL_SEMAPHORE}
+#define PTHREAD_RWLOCK_INITIALIZER {__PTHREAD_NULL_SEMAPHORE}
 
 //
 // Spinlocks
