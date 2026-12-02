@@ -39,6 +39,7 @@ POSIXC := \
     chmod \
     chown \
     clearerr \
+    clock_getres \
     clock_gettime \
     close \
     closedir \
