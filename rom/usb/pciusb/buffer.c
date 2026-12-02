@@ -1,6 +1,7 @@
 #include <aros/debug.h>
 #include <devices/usbhardware.h>
 #include <exec/memory.h>
+#include <exec/nodes.h>
 #include <proto/exec.h>
 
 #include "uhwcmd.h"
@@ -51,6 +52,7 @@ void usbInitBuffers(void)
         return;
     }
 
+    mh->mh_Node.ln_Type = NT_MEMORY;
     mh->mh_Attributes = MEMF_31BIT|MEMF_PUBLIC;
     mh->mh_Lower = region;
     mh->mh_Upper = (UBYTE *)region + USB_BOUNCE_REGION_SIZE;

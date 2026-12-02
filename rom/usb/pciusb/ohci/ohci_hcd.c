@@ -895,7 +895,7 @@ static ULONG ohciScheduleCtrlTDs(struct PCIController *hc)
 
         /* CHECKME: As i can understand, setup packet is always sent TO the device. Is this true? */
         oed->oed_SetupData = usbGetBuffer(&ioreq->iouh_SetupData, len, UHDIR_OUT);
-        if(usbBufferFailed(oed->oed_SetupData, len)) {
+        if(usbBufferFailed(hc, oed->oed_SetupData, len)) {
             // no bounce buffer? try again later
             ohciFreeTD(hc, setupotd);
             ohciFreeTD(hc, termotd);
@@ -912,7 +912,7 @@ static ULONG ohciScheduleCtrlTDs(struct PCIController *hc)
         predotd = setupotd;
         if (ioreq->iouh_Length) {
             oed->oed_Buffer = usbGetBuffer(ioreq->iouh_Data, ioreq->iouh_Length, (ioreq->iouh_SetupData.bmRequestType & URTF_IN) ? UHDIR_IN : UHDIR_OUT);
-            if(usbBufferFailed(oed->oed_Buffer, ioreq->iouh_Length)) {
+            if(usbBufferFailed(hc, oed->oed_Buffer, ioreq->iouh_Length)) {
                 // no bounce buffer? try again later
                 usbReleaseBuffer(oed->oed_SetupData, &ioreq->iouh_SetupData, 0, 0);
                 ohciFreeTD(hc, setupotd);
@@ -1080,7 +1080,7 @@ static void ohciScheduleIntTDs(struct PCIController *hc)
 
         predotd = NULL;
         oed->oed_Buffer = usbGetBuffer(ioreq->iouh_Data, ioreq->iouh_Length, ioreq->iouh_Dir);
-        if(usbBufferFailed(oed->oed_Buffer, ioreq->iouh_Length)) {
+        if(usbBufferFailed(hc, oed->oed_Buffer, ioreq->iouh_Length)) {
             // no bounce buffer? try again later
             ohciFreeED(hc, oed);
             break;
@@ -1228,7 +1228,7 @@ static ULONG ohciScheduleBulkTDs(struct PCIController *hc)
 
         predotd = NULL;
         oed->oed_Buffer = usbGetBuffer(ioreq->iouh_Data, ioreq->iouh_Length, ioreq->iouh_Dir);
-        if(usbBufferFailed(oed->oed_Buffer, ioreq->iouh_Length)) {
+        if(usbBufferFailed(hc, oed->oed_Buffer, ioreq->iouh_Length)) {
             // no bounce buffer? try again later
             ohciFreeED(hc, oed);
             break;

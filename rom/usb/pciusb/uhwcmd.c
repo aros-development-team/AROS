@@ -2085,7 +2085,11 @@ AROS_INTH1(uhwNakTimeoutInt, struct PCIUnit *,  unit)
             continue;
         }
         ULONG framecnt;
+#if __WORDSIZE == 64
+        causeint = __atomic_exchange_n(&hc->hc_BounceRetry, FALSE, __ATOMIC_RELAXED);
+#else
         causeint = FALSE;
+#endif
         switch(hc->hc_HCIType) {
         case HCITYPE_UHCI: {
             uhciUpdateFrameCounter(hc);
