@@ -39,7 +39,11 @@ def prepare(root, output, test_cia=False):
                  if re.match(r'^#define (NEST_SENTINEL|SENTINEL_ADDR)\s', line)]
     assert len(constants) == 2
     c2 = not baseline and 'm68k_chipset_poll_irq(' in moira.read_text()
-    c3 = 'static IPTR ciaa_SetICR(' in thunks.read_text()
+    thunk_source = thunks.read_text()
+    c3 = 'static IPTR ciaa_SetICR(' in thunk_source
+    exec_irq = 'void stepChipsetIRQ()' in moira.read_text()
+    if exec_irq:
+        constants.append('#define CHIPSET_EXEC_IRQ 1')
     if c2:
         constants.append('#define CHIPSET_CONTROL_REGS 1')
     if c3 or test_cia:
@@ -54,7 +58,10 @@ def prepare(root, output, test_cia=False):
     methods += 'customRead16 customWrite16 read8 read16 write8 write16'
     if c2:
         methods += ' didJumpToVector'
+    if exec_irq:
+        methods += ' stepChipsetIRQ'
     (output / 'methods.inc').write_text(sections(moira, methods))
+    (output / 'irq_stub.inc').write_text(sections(moira, 'install_chipset_irq') if exec_irq else '')
     (output / 'engine.inc').write_text(sections(moira, 'M68KEmu_EngineRead M68KEmu_EngineWrite'))
     irq = between(moira, '            ctx->pc_ring[ctx->pc_ring_pos++ & 511] = pc;\n',
                   '            if (m68k_read32(ctx, 4) != ctx->m68k_sysbase')
@@ -67,6 +74,16 @@ def prepare(root, output, test_cia=False):
     thunk_code = sections(thunks, thunk_names)
     if not c3:
         thunk_code += '#define ciaa_SetICR cia_SetICR\n#define ciab_SetICR cia_SetICR\n'
+    # Take the actual Exec table slots. A missing slot stays absent, so the
+    # same regression cases exercise a missing thunk on the earlier revision.
+    exec_table = between(thunks, 'const struct M68KThunkEntry m68kemu_thunks_exec[]', 'const ULONG m68kemu_thunks_exec_count')
+    entries = re.findall(r'^[ \t]*(\{ (?:162|168|174), (\w+) \},)$', exec_table, re.M)
+    for _, name in entries:
+        if name not in thunk_names.split():
+            thunk_code += sections(thunks, name)
+    thunk_code += '\nstatic const struct M68KThunkEntry irq_thunks[] = {\n'
+    thunk_code += '\n'.join('    ' + entry for entry, _ in entries)
+    thunk_code += '\n    { 0, nullptr }\n};\n'
     (output / 'thunks.inc').write_text(thunk_code)
     chipset = '#include "m68kemu_chipset.c"\n'
     if baseline:

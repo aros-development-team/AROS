@@ -11,7 +11,7 @@ struct Task *m68kemu_host_task = (struct Task *)&host_task_storage;
 extern "C" {
 #ifndef M68KEMU_HOST_WITH_MOIRA
 void  M68KEmu_FreeNestCpus(struct M68KEmuContext *, struct M68KTaskState *) {}
-void  m68k_vbl_close(struct M68KEmuContext *) {}
+void  m68k_chipset_close(struct M68KEmuContext *) {}
 void  m68k_paula_free(struct M68KEmuContext *) {}
 #endif
 void  m68k_publish_screens(struct M68KEmuContext *, ULONG, struct Library *) {}

@@ -146,27 +146,38 @@ void m68k_ts_timers_free(struct M68KTaskState *ts)
 
 void m68k_cia_service(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
 {
-    ULONG code, data, regs[15];
-    int n = 0, chip;
+    struct M68KIrqCall call;
+    ULONG vbr = M68KEmu_GetVBR(ts->cur_cpu);
+    unsigned level;
 
-    while (n++ < 4 && (chip = m68k_cia_due(ctx, &code, &data)) >= 0)
+    for (unsigned n = 0; n < 4 && (level = m68k_cia_irq_start(ctx, vbr)); n++)
     {
-        memset(regs, 0, sizeof(regs));
-        regs[9] = data;                  /* A1 */
-        regs[13] = code;                 /* A5 */
-        regs[14] = ctx->m68k_sysbase;    /* A6 */
-        M68KEmu_Call68k(ctx, ts->cur_cpu, code, regs);
-        m68k_cia_done(ctx, chip);
+        ULONG result = 0;
+        while (m68k_chipset_irq_next(ctx, level, result, &call))
+        {
+            ULONG regs[15] = {0};
+            regs[1] = call.mask;            /* D1 */
+            regs[8] = M68KEMU_CUSTOM_BASE;  /* A0 */
+            regs[9] = call.data;            /* A1 */
+            regs[13] = call.code;           /* A5 */
+            regs[14] = ctx->m68k_sysbase;    /* A6 */
+            result = M68KEmu_Call68k(ctx, ts->cur_cpu, call.code, regs);
+        }
     }
+}
+
+BOOL m68k_cia_armed(struct M68KEmuContext *ctx, void *cpu)
+{
+    return m68k_cia_next_us(ctx, M68KEmu_GetVBR(cpu)) != 0xFFFFFFFFu;
 }
 
 /* Wait() for sigs, or until the request completes, serving the timers */
 static ULONG wait_core(struct M68KEmuContext *ctx, ULONG sigs, struct IORequest *until)
 {
     struct M68KTaskState *ts = m68k_ts(ctx);
-    ULONG r, portsig;
+    ULONG r, portsig, vbr = M68KEmu_GetVBR(ts->cur_cpu);
 
-    if (!m68k_cia_armed(ctx) || !cia_wait_req(ts))
+    if (!m68k_cia_armed(ctx, ts->cur_cpu) || !cia_wait_req(ts))
     {
         m68k_gil_release(ctx);
         if (until)
@@ -182,7 +193,7 @@ static ULONG wait_core(struct M68KEmuContext *ctx, ULONG sigs, struct IORequest 
     portsig = 1UL << ts->cia_port->mp_SigBit;
     for (;;)
     {
-        ULONG us = m68k_cia_next_us(ctx);
+        ULONG us = m68k_cia_next_us(ctx, vbr);
 
         if (us == 0)
         {
@@ -203,7 +214,7 @@ static ULONG wait_core(struct M68KEmuContext *ctx, ULONG sigs, struct IORequest 
         m68k_cia_service(ctx, ts);
         if (until && CheckIO(until)) { WaitIO(until); SetSignal(0, portsig); return 0; }
         if (r & sigs) return r & sigs;
-        if (!m68k_cia_armed(ctx))
+        if (!m68k_cia_armed(ctx, ts->cur_cpu))
         {
             m68k_gil_release(ctx);
             if (until) { WaitIO(until); r = 0; }
@@ -223,7 +234,7 @@ void m68k_delay_ticks(struct M68KEmuContext *ctx, ULONG ticks)
 {
     struct M68KTaskState *ts = m68k_ts(ctx);
 
-    if (!m68k_cia_armed(ctx) || !cia_wait_req(ts))
+    if (!m68k_cia_armed(ctx, ts->cur_cpu) || !cia_wait_req(ts))
     {
         m68k_gil_release(ctx);
         Delay(ticks);

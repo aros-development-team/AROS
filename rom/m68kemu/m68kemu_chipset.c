@@ -32,7 +32,38 @@
 #define CIA_TOD_MASK    0xFFFFFF
 
 static const UWORD cia_irq_bit[] = { INTF_PORTS, INTF_EXTER };
-static const ULONG cia_stub[] = { M68KEMU_CIAA_STUB, M68KEMU_CIA_STUB };
+static const UWORD irq_level_mask[] = {
+    0,
+    INTF_TBE | INTF_DSKBLK | INTF_SOFTINT,
+    INTF_PORTS,
+    INTF_COPER | INTF_VERTB | INTF_BLIT,
+    INTF_AUD0 | INTF_AUD1 | INTF_AUD2 | INTF_AUD3,
+    INTF_RBF | INTF_DSKSYNC,
+    INTF_EXTER | INTF_INTEN
+};
+
+#define CIA_SERVER_PRIORITY 120
+
+/* struct Interrupt with the 68k Node layout and 32-bit addresses. */
+#define IRQ_NODE_PRI  9
+#define IRQ_IS_DATA  14
+#define IRQ_IS_CODE  18
+#define IRQ_IS_SIZE  22
+
+struct M68KIntServer
+{
+    struct M68KIntServer *next;
+    ULONG owner;
+    BYTE priority;
+};
+
+static UBYTE custom_irq_level(UWORD pending)
+{
+    for (int level = M68KEMU_IRQ_LEVELS; level > 0; level--)
+        if (pending & irq_level_mask[level])
+            return level;
+    return 0;
+}
 
 static UWORD custom_setclr(UWORD old, UWORD value, UWORD mask)
 {
@@ -50,23 +81,92 @@ void m68k_chipset_start(struct M68KEmuContext *ctx)
             ctx->chipset.cia[c].timer[k].counter = ctx->chipset.cia[c].timer[k].latch = 0xFFFF;
 }
 
-void m68k_vbl_add_server(struct M68KEmuContext *ctx, ULONG is)
+static BOOL irq_interrupt_valid(struct M68KEmuContext *ctx, ULONG interrupt)
 {
-    ctx->chipset.vbl_data = m68k_read32(ctx, is + 14);
-    ctx->chipset.vbl_code = m68k_read32(ctx, is + 18);
-    m68k_write32(ctx, M68KEMU_VBL_DATA, ctx->chipset.vbl_data);
-    m68k_write32(ctx, M68KEMU_VBL_CODE, ctx->chipset.vbl_code);
-    ctx->chipset.intena |= INTF_VERTB;
-    if (ctx->trace_calls) bug("[m68kemu] VBL server installed: code %08lx data %08lx\n",
-        (unsigned long)ctx->chipset.vbl_code, (unsigned long)ctx->chipset.vbl_data);
+    return !(interrupt & 1) && m68k_in_mem(ctx, interrupt, IRQ_IS_SIZE);
 }
 
-void m68k_vbl_remove_server(struct M68KEmuContext *ctx)
+static BOOL irq_code_valid(struct M68KEmuContext *ctx, ULONG code)
 {
-    if (ctx->trace_calls) bug("[m68kemu] VBL server removed after %lu VBLs\n", (unsigned long)ctx->chipset.vbl_count);
-    ctx->chipset.vbl_code = 0;
-    ctx->chipset.vbl_data = 0;
-    ctx->chipset.intena &= ~INTF_VERTB;
+    return !(code & 1) && m68k_in_mem(ctx, code, 2) && !m68k_chipset_mapped(code);
+}
+
+ULONG m68k_chipset_set_int_vector(struct M68KEmuContext *ctx, ULONG source, ULONG interrupt)
+{
+    struct M68KIntVector *vector;
+    ULONG old, code = 0, data = 0;
+
+    if (source > INTB_INTEN)
+        return 0;
+    vector = &ctx->chipset.vectors[source];
+    old = vector->owner;
+    if (interrupt)
+    {
+        if (!irq_interrupt_valid(ctx, interrupt))
+            return old;
+        code = m68k_read32(ctx, interrupt + IRQ_IS_CODE);
+        data = m68k_read32(ctx, interrupt + IRQ_IS_DATA);
+        if (!irq_code_valid(ctx, code))
+            return old;
+    }
+    vector->owner = interrupt;
+    vector->code = code;
+    vector->data = data;
+    return old;
+}
+
+void m68k_chipset_add_int_server(struct M68KEmuContext *ctx, ULONG source, ULONG interrupt)
+{
+    struct M68KIntServer **at, *server;
+    BYTE priority;
+
+    if (source >= INTB_INTEN || !irq_interrupt_valid(ctx, interrupt) ||
+        !irq_code_valid(ctx, m68k_read32(ctx, interrupt + IRQ_IS_CODE)))
+        return;
+
+    at = &ctx->chipset.vectors[source].servers;
+    for (server = *at; server; server = server->next)
+        if (server->owner == interrupt)
+            return;
+
+    priority = (BYTE)ctx->mem[interrupt + IRQ_NODE_PRI];
+    while (*at && (*at)->priority >= priority)
+        at = &(*at)->next;
+    server = AllocVec(sizeof(*server), MEMF_ANY);
+    if (!server)
+        return;
+    server->owner = interrupt;
+    server->priority = priority;
+    server->next = *at;
+    *at = server;
+    ctx->chipset.intena |= 1U << source;
+}
+
+void m68k_chipset_rem_int_server(struct M68KEmuContext *ctx, ULONG source, ULONG interrupt)
+{
+    struct M68KChipset *chip = &ctx->chipset;
+    struct M68KIntVector *vector;
+    struct M68KIntServer **at, *server;
+    struct M68KIrqDispatch *irq;
+    UWORD bit;
+
+    if (source >= INTB_INTEN)
+        return;
+    vector = &chip->vectors[source];
+    at = &vector->servers;
+    while (*at && (*at)->owner != interrupt)
+        at = &(*at)->next;
+    if (!(server = *at))
+        return;
+
+    bit = 1U << source;
+    irq = &chip->irq[custom_irq_level(bit)];
+    if (irq->next == server)
+        irq->next = server->next;
+    *at = server->next;
+    FreeVec(server);
+    if (!vector->servers && !vector->owner && !(bit & (INTF_PORTS | INTF_EXTER)))
+        chip->intena &= ~bit;
 }
 
 /* ── Vertical blank clock ────────────────────────────────────────────
@@ -145,6 +245,21 @@ void m68k_vbl_close(struct M68KEmuContext *ctx)
         FreeMem(ctx->chipset.vbl_timerport, sizeof(struct MsgPort));
         ctx->chipset.vbl_timerport = NULL;
     }
+}
+
+void m68k_chipset_close(struct M68KEmuContext *ctx)
+{
+    for (unsigned source = 0; source <= INTB_INTEN; source++)
+    {
+        struct M68KIntServer **head = &ctx->chipset.vectors[source].servers;
+        while (*head)
+        {
+            struct M68KIntServer *server = *head;
+            *head = server->next;
+            FreeVec(server);
+        }
+    }
+    m68k_vbl_close(ctx);
 }
 
 /* Current E clock (ev_lo) for the CIA model; opens the timer like m68k_vbl_due */
@@ -299,16 +414,6 @@ ULONG m68k_cia_vector(struct M68KEmuContext *ctx, int c, ULONG bit, ULONG is, BO
     return 0;
 }
 
-static int cia_pending_vector(const struct M68KCia *cia)
-{
-    UBYTE pending = cia->icr_pending & cia->icr_enable;
-
-    for (int bit = 0; bit < 5; bit++)
-        if ((pending & (1 << bit)) && cia->vector[bit].code)
-            return bit;
-    return -1;
-}
-
 static void cia_ack(struct M68KChipset *chip, int c, UBYTE handled)
 {
     struct M68KCia *cia = &chip->cia[c];
@@ -338,7 +443,7 @@ static BOOL cia_wait_enabled(struct M68KEmuContext *ctx, int c)
     UWORD enable = INTF_INTEN | cia_irq_bit[c];
 
     return !ctx->disable && (chip->intena & enable) == enable &&
-        !chip->cia[1].icr_running && (c || !chip->cia[0].icr_running);
+        !(chip->irq_active >> (c ? 6 : 2));
 }
 
 static unsigned long long cia_timer_deadline(const struct M68KCia *cia, int k)
@@ -356,7 +461,191 @@ static unsigned long long cia_timer_deadline(const struct M68KCia *cia, int k)
     return 0;
 }
 
-ULONG m68k_cia_next_us(struct M68KEmuContext *ctx)
+static UWORD irq_pending(struct M68KEmuContext *ctx)
+{
+    struct M68KChipset *chip = &ctx->chipset;
+
+    if (ctx->disable || !(chip->intena & INTF_INTEN))
+        return 0;
+    return chip->intena & chip->intreq;
+}
+
+UBYTE m68k_chipset_poll_irq(struct M68KEmuContext *ctx, BOOL poll_clock)
+{
+    struct M68KChipset *chip = &ctx->chipset;
+
+    if (poll_clock)
+    {
+        if (m68k_vbl_due(ctx))
+        {
+            chip->intreq |= INTF_VERTB;
+            chip->vbl_count++;
+        }
+        cia_sync(ctx);
+    }
+
+    return custom_irq_level(irq_pending(ctx));
+}
+
+static UWORD irq_owned(const struct M68KChipset *chip, UWORD pending)
+{
+    UWORD owned = chip->cia_requests & pending;
+
+    for (unsigned source = 0; source <= INTB_INTEN; source++)
+    {
+        UWORD bit = 1U << source;
+        const struct M68KIntVector *vector = &chip->vectors[source];
+        if ((pending & bit) && (vector->owner || vector->servers))
+            owned |= bit;
+    }
+    return owned;
+}
+
+ULONG m68k_chipset_irq_vector(struct M68KEmuContext *ctx, int vector, ULONG addr)
+{
+    UWORD pending;
+
+    if (addr != M68KEMU_IRQ_STUB || vector <= 24 || vector > 24 + M68KEMU_IRQ_LEVELS)
+        return addr;
+    pending = irq_pending(ctx) & irq_level_mask[vector - 24];
+    if (!pending)
+        return M68KEMU_RTE_ADDR;
+    return irq_owned(&ctx->chipset, pending) ? addr : M68KEMU_FAULT_STUB;
+}
+
+static void irq_start(struct M68KEmuContext *ctx, unsigned level, UWORD pending)
+{
+    struct M68KChipset *chip = &ctx->chipset;
+    struct M68KIrqDispatch *irq = &chip->irq[level];
+
+    irq->next = NULL;
+    irq->mask = pending;
+    irq->pending = irq_owned(chip, pending);
+    irq->shared = 0;
+    irq->cia = -1;
+    irq->cia_pending = 0;
+    chip->irq_active |= 1U << level;
+}
+
+void m68k_chipset_irq_start(struct M68KEmuContext *ctx, unsigned level)
+{
+    irq_start(ctx, level, irq_pending(ctx) & irq_level_mask[level]);
+}
+
+/* The Paula request latch and the CIA IRQ line are separate. */
+static void irq_ack(struct M68KChipset *chip, UWORD bit)
+{
+    chip->intreq &= ~bit;
+    chip->cia_requests &= ~bit;
+    if (bit & (INTF_PORTS | INTF_EXTER))
+        cia_assert_irq(chip, bit == INTF_EXTER);
+}
+
+BOOL m68k_chipset_irq_next(struct M68KEmuContext *ctx, unsigned level, ULONG result,
+                          struct M68KIrqCall *call)
+{
+    struct M68KChipset *chip = &ctx->chipset;
+    struct M68KIrqDispatch *irq = &chip->irq[level];
+    struct M68KCia *cia = irq->cia < 0 ? NULL : &chip->cia[(unsigned)irq->cia];
+
+    if (cia && cia->icr_running)
+        cia->icr_running = 0;  /* CIA resource vectors do not claim the Exec chain */
+    else if (result)
+    {
+        irq->next = NULL;
+        irq->cia_pending = 0;
+    }
+
+    call->mask = irq->mask;
+    for (;;)
+    {
+        if (irq->cia_pending && (!irq->next || irq->next->priority <= CIA_SERVER_PRIORITY))
+        {
+            for (unsigned bit = 0; bit < 5; bit++)
+            {
+                if (!(irq->cia_pending & (1U << bit)))
+                    continue;
+                irq->cia_pending &= ~(1U << bit);
+                if (cia->icr_pending & cia->icr_enable & (1U << bit) &&
+                    irq_code_valid(ctx, cia->vector[bit].code))
+                {
+                    cia_take(chip, irq->cia, bit, &call->code, &call->data);
+                    return TRUE;
+                }
+            }
+        }
+        if (irq->next)
+        {
+            ULONG interrupt = irq->next->owner;
+            irq->next = irq->next->next;
+            call->code = m68k_read32(ctx, interrupt + IRQ_IS_CODE);
+            call->data = m68k_read32(ctx, interrupt + IRQ_IS_DATA);
+            if (irq_code_valid(ctx, call->code))
+                return TRUE;
+            continue;
+        }
+        if (irq->shared)
+        {
+            irq_ack(chip, irq->shared);
+            irq->shared = 0;
+        }
+        if (!irq->pending)
+        {
+            chip->irq_active &= ~(1U << level);
+            return FALSE;
+        }
+
+        unsigned source = 0;
+        while (!(irq->pending & (1U << source)))
+            source++;
+        UWORD bit = 1U << source;
+        const struct M68KIntVector *vector = &chip->vectors[source];
+
+        irq->pending &= ~bit;
+        irq->cia = -1;
+        cia = NULL;
+        if (vector->owner)
+        {
+            /* The sole handler receives an already acknowledged request. */
+            irq_ack(chip, bit);
+            call->code = vector->code;
+            call->data = vector->data;
+            return TRUE;
+        }
+
+        irq->shared = bit;
+        irq->next = vector->servers;
+        if (chip->cia_requests & bit)
+        {
+            irq->cia = bit == INTF_EXTER;
+            cia = &chip->cia[(unsigned)irq->cia];
+            irq->cia_pending = cia->icr_pending & cia->icr_enable;
+            for (unsigned k = 0; k < 5; k++)
+                if (!irq_code_valid(ctx, cia->vector[k].code))
+                    irq->cia_pending &= ~(1U << k);
+            /* Without an Exec server the resource owns unhandled CIA flags too. */
+            if (!irq->next && !irq->cia_pending)
+                cia_ack(chip, irq->cia, cia->icr_enable);
+        }
+    }
+}
+
+static BOOL cia_wait_owns(struct M68KEmuContext *ctx, int c, ULONG vbr)
+{
+    unsigned level = c ? 6 : 2;
+
+    return cia_wait_enabled(ctx, c) &&
+        m68k_read32(ctx, vbr + (24 + level) * 4) == M68KEMU_IRQ_STUB;
+}
+
+static BOOL cia_has_client(struct M68KEmuContext *ctx, int c, unsigned bit)
+{
+    const struct M68KIntVector *vector = &ctx->chipset.vectors[c ? INTB_EXTER : INTB_PORTS];
+
+    return vector->owner || vector->servers || irq_code_valid(ctx, ctx->chipset.cia[c].vector[bit].code);
+}
+
+ULONG m68k_cia_next_us(struct M68KEmuContext *ctx, ULONG vbr)
 {
     ULONG freq = cia_sync(ctx);
     unsigned long long best = 0, host_ticks, us;
@@ -365,13 +654,14 @@ ULONG m68k_cia_next_us(struct M68KEmuContext *ctx)
     {
         const struct M68KCia *cia = &ctx->chipset.cia[c];
 
-        if (!cia_wait_enabled(ctx, c)) continue;
-        if (cia_pending_vector(cia) >= 0) return 0;
+        if (!cia_wait_owns(ctx, c, vbr)) continue;
+        if ((irq_pending(ctx) & cia_irq_bit[c]) && irq_owned(&ctx->chipset, cia_irq_bit[c]))
+            return 0;
         for (int k = 0; k < 2; k++)
         {
             unsigned long long left;
 
-            if (!cia->vector[k].code || !(cia->icr_enable & (1 << k))) continue;
+            if (!cia_has_client(ctx, c, k) || !(cia->icr_enable & (1 << k))) continue;
             left = cia_timer_deadline(cia, k);
             if (left && (!best || left < best)) best = left;
         }
@@ -382,92 +672,21 @@ ULONG m68k_cia_next_us(struct M68KEmuContext *ctx)
     return us < 0xFFFFFFFFu ? (ULONG)us : 0xFFFFFFFEu;
 }
 
-BOOL m68k_cia_armed(struct M68KEmuContext *ctx)
-{
-    return m68k_cia_next_us(ctx) != 0xFFFFFFFFu;
-}
-
-int m68k_cia_due(struct M68KEmuContext *ctx, ULONG *code, ULONG *data)
+unsigned m68k_cia_irq_start(struct M68KEmuContext *ctx, ULONG vbr)
 {
     cia_sync(ctx);
     for (int c = 1; c >= 0; c--)
     {
-        int bit = cia_pending_vector(&ctx->chipset.cia[c]);
+        UWORD pending = irq_pending(ctx) & cia_irq_bit[c];
+        unsigned level = c ? 6 : 2;
 
-        if (!cia_wait_enabled(ctx, c) || bit < 0) continue;
-        cia_take(&ctx->chipset, c, bit, code, data);
-        return c;
+        if (cia_wait_owns(ctx, c, vbr) && irq_owned(&ctx->chipset, pending))
+        {
+            irq_start(ctx, level, pending);
+            return level;
+        }
     }
-    return -1;
-}
-
-void m68k_cia_done(struct M68KEmuContext *ctx, int c)
-{
-    ctx->chipset.cia[c].icr_running = 0;
-}
-
-static UBYTE custom_irq_level(UWORD pending)
-{
-    if (pending & (INTF_EXTER | INTF_INTEN)) return 6;
-    if (pending & (INTF_DSKSYNC | INTF_RBF)) return 5;
-    if (pending & (INTF_AUD3 | INTF_AUD2 | INTF_AUD1 | INTF_AUD0)) return 4;
-    if (pending & (INTF_BLIT | INTF_VERTB | INTF_COPER)) return 3;
-    if (pending & INTF_PORTS) return 2;
-    if (pending & (INTF_SOFTINT | INTF_DSKBLK | INTF_TBE)) return 1;
     return 0;
-}
-
-UBYTE m68k_chipset_poll_irq(struct M68KEmuContext *ctx, ULONG pc, BOOL poll_clock)
-{
-    struct M68KChipset *chip = &ctx->chipset;
-
-    for (int c = 0; c < 2; c++)
-        if (pc == cia_stub[c] + M68KEMU_CIA_RTE)
-            m68k_cia_done(ctx, c);
-    if (poll_clock)
-    {
-        if (m68k_vbl_due(ctx))
-        {
-            chip->intreq |= INTF_VERTB;
-            chip->vbl_count++;
-        }
-        cia_sync(ctx);
-    }
-    if (ctx->disable || !(chip->intena & INTF_INTEN))
-        return 0;
-
-    /* Both CIA lines and the Paula audio requests use the same arbiter. */
-    return custom_irq_level(chip->intena & chip->intreq);
-}
-
-ULONG m68k_chipset_irq_vector(struct M68KEmuContext *ctx, int vector, ULONG addr)
-{
-    struct M68KChipset *chip = &ctx->chipset;
-    int c = vector == 30;
-
-    if (vector == 27 && addr == M68KEMU_VBL_STUB &&
-        !(chip->vbl_code && (chip->intena & chip->intreq & INTF_VERTB)))
-        return M68KEMU_FAULT_STUB;
-    if ((vector == 26 || vector == 30) && addr == cia_stub[c])
-    {
-        struct M68KCia *cia = &chip->cia[c];
-        ULONG code, data;
-        int bit;
-
-        if (!(chip->cia_requests & cia_irq_bit[c]))
-            return M68KEMU_FAULT_STUB;
-        bit = cia_pending_vector(cia);
-        if (bit < 0)
-        {
-            /* The resource can have been masked or read before entry. */
-            cia_ack(chip, c, cia->icr_enable);
-            return M68KEMU_RTE_ADDR;
-        }
-        cia_take(chip, c, bit, &code, &data);
-        m68k_write32_raw(ctx, c ? M68KEMU_CIA_DATA : M68KEMU_CIAA_DATA, data);
-        m68k_write32_raw(ctx, c ? M68KEMU_CIA_CODE : M68KEMU_CIAA_CODE, code);
-    }
-    return addr;
 }
 
 /* ── The audio registers: a program that allocated its channels through

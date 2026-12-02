@@ -379,10 +379,10 @@ static void wd_entry(void)
         if (!ctx->trace_calls) continue;           /* quiet until the trace starts */
         ic = ctx->icount_lo;
         pc = ctx->pc_ring[(ctx->pc_ring_pos - 1) & 511];
-        bug("[m68kemu] WATCHDOG icount %lu%s pc %08lx op %04x %04x vbl %lu irq %d code %08lx\n",
+        bug("[m68kemu] WATCHDOG icount %lu%s pc %08lx op %04x %04x vbl %lu irq %d\n",
             (unsigned long)ic, ic == last ? " (STUCK)" : "", (unsigned long)pc,
             (unsigned)m68k_read16(ctx, pc), (unsigned)m68k_read16(ctx, pc + 2),
-            (unsigned long)ctx->chipset.vbl_count, !!(ctx->chipset.intreq & INTF_VERTB), (unsigned long)ctx->chipset.vbl_code);
+            (unsigned long)ctx->chipset.vbl_count, !!(ctx->chipset.intreq & INTF_VERTB));
         last = ic;
     }
     ctx->watchdog_quit = FALSE;

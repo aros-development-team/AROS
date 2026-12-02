@@ -412,6 +412,33 @@ public:
             engSetPC(target);
     }
 
+    void stepChipsetIRQ()
+    {
+        ULONG pc = getPC0();
+        if (pc != M68KEMU_IRQ_FIRST && pc != M68KEMU_IRQ_RETURN)
+            return;
+
+        unsigned level = (getSR() >> 8) & 7;
+        if (!level || level > M68KEMU_IRQ_LEVELS)
+            return;
+
+        struct M68KIrqCall call;
+        if (pc == M68KEMU_IRQ_FIRST)
+            m68k_chipset_irq_start(ctx, level);
+        if (!m68k_chipset_irq_next(ctx, level, pc == M68KEMU_IRQ_RETURN ? getD(0) : 0, &call))
+        {
+            engSetPC(M68KEMU_IRQ_EXIT);
+            return;
+        }
+        setD(0, 0);
+        setD(1, call.mask);
+        setA(0, M68KEMU_CUSTOM_BASE);
+        setA(1, call.data);
+        setA(5, call.code);
+        setA(6, ctx->m68k_sysbase);
+        engSetPC(M68KEMU_IRQ_CALL);
+    }
+
     /*
      * willExecute is called BEFORE Moira processes the LINEA exception.
      * After we return, Moira will:
@@ -923,9 +950,29 @@ void M68KEmu_FreeNestCpus(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
 }
 void  M68KEmu_SetD(void *cpu, int n, ULONG val) { static_cast<AROSMoira *>(cpu)->setD(n, (u32)val); }
 void  M68KEmu_SetA(void *cpu, int n, ULONG val) { static_cast<AROSMoira *>(cpu)->setA(n, (u32)val); }
+ULONG M68KEmu_GetVBR(void *cpu) { return cpu ? static_cast<AROSMoira *>(cpu)->getVBR() : 0; }
 UWORD M68KEmu_GetSR(void *cpu) { return static_cast<AROSMoira *>(cpu)->getSR(); }
 void  M68KEmu_SetSR(void *cpu, UWORD val) { static_cast<AROSMoira *>(cpu)->setSR((u16)val); }
 void  M68KEmu_SetPC(void *cpu, ULONG val) { static_cast<AROSMoira *>(cpu)->setPC((u32)val); }
+
+static void install_chipset_irq(struct M68KEmuContext *ctx)
+{
+    /* The host selects a callback at IRQ_FIRST and IRQ_RETURN. Keep
+       the call and exception return on this CPU so a higher IPL can
+       preempt the handler and the original frame remains intact. */
+    static const u16 stub[] = {
+        0x48E7, 0xFFFE,      /* movem.l d0-d7/a0-a6,-(sp) */
+        0x4E71,              /* IRQ_FIRST */
+        0x4E95,              /* IRQ_CALL: jsr (a5) */
+        0x4E71,              /* IRQ_RETURN */
+        0x4CDF, 0x7FFF,      /* IRQ_EXIT: movem.l (sp)+,d0-d7/a0-a6 */
+        0x4E73               /* rte */
+    };
+    for (unsigned i = 0; i < sizeof(stub) / sizeof(stub[0]); i++)
+        m68k_write16(ctx, M68KEMU_IRQ_STUB + i * 2, stub[i]);
+    for (unsigned level = 1; level <= M68KEMU_IRQ_LEVELS; level++)
+        m68k_write32(ctx, (24 + level) * 4, M68KEMU_IRQ_STUB);
+}
 
 LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
 {
@@ -977,38 +1024,7 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
     cpu.setD(0, ctx->m68k_argsize);
     cpu.setA(6, ctx->m68k_sysbase);
 
-    /* Vertical blank stub at M68KEMU_VBL_STUB, reached through autovector 3:
-         movem.l d0-d1/a0-a1/a5-a6,-(sp)
-         lea     $dff000,a0
-         movea.l M68KEMU_VBL_DATA,a1
-         movea.l M68KEMU_VBL_CODE,a5
-         movea.l 4.w,a6
-         jsr     (a5)
-         move.w  #$0020,$dff09c    ; Exec acknowledges VBlank after its server
-         movem.l (sp)+,d0-d1/a0-a1/a5-a6
-         rte                                                               */
     {
-        static const u16 stub[] = { 0x48E7, 0xC0C6, 0x41F9, 0x00DF, 0xF000, 0x2279, 0x0000, M68KEMU_VBL_DATA,
-                                    0x2A79, 0x0000, M68KEMU_VBL_CODE, 0x2C78, 0x0004, 0x4E95,
-                                    0x33FC, INTF_VERTB, 0x00DF, 0xF09C, 0x4CDF, 0x6303, 0x4E73 };
-        for (unsigned i = 0; i < sizeof(stub) / sizeof(stub[0]); i++)
-            m68k_write16(ctx, M68KEMU_VBL_STUB + i * 2, stub[i]);
-        m68k_write32(ctx, 0x6C, M68KEMU_VBL_STUB);          /* level 3 autovector */
-
-        /* Separate CIA-A (level 2) and CIA-B (level 6) cells let a higher
-           interrupt preempt the CIA-A stub before its callback starts. */
-        for (unsigned c = 0; c < 2; c++)
-        {
-            u16 base = c ? M68KEMU_CIA_STUB : M68KEMU_CIAA_STUB;
-            u16 data = c ? M68KEMU_CIA_DATA : M68KEMU_CIAA_DATA;
-            u16 code = c ? M68KEMU_CIA_CODE : M68KEMU_CIAA_CODE;
-            const u16 cstub[] = { 0x48E7, 0xC0C6, 0x41F9, 0x00DF, 0xF000, 0x2279, 0x0000, data,
-                                  0x2A79, 0x0000, code, 0x2C78, 0x0004, 0x4E95, 0x4CDF, 0x6303, 0x4E73 };
-            for (unsigned i = 0; i < sizeof(cstub) / sizeof(cstub[0]); i++)
-                m68k_write16(ctx, base + i * 2, cstub[i]);
-            m68k_write32(ctx, c ? 0x78 : 0x68, base);
-        }
-
         /* addq.l #4,2(sp); rte */
         m68k_write16(ctx, M68KEMU_SKIP4_STUB,     0x586F);
         m68k_write16(ctx, M68KEMU_SKIP4_STUB + 2, 0x0002);
@@ -1016,8 +1032,9 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
         /* A-line the dispatcher recognises as "unhandled exception" */
         m68k_write16(ctx, M68KEMU_FAULT_STUB, 0xA0FF);
         for (unsigned v = 2; v < 48; v++)
-            if (v != 10 && v != 26 && v != 27 && v != 30)    /* LINEA and levels 2, 3, 6 */
+            if (v != 10)    /* LINEA already points to RTE */
                 m68k_write32(ctx, v * 4, M68KEMU_FAULT_STUB);
+        install_chipset_irq(ctx);
         ctx->irq_stack_top = M68KEmu_HeapAlloc(ctx, 8192, 0);
         if (ctx->irq_stack_top)
             ctx->irq_stack_top += 8192;
@@ -1065,9 +1082,10 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
         bool eng_poll = false;              /* an engine slice went past a multiple of 1024: the polls below are due */
         while (ctx->running)
         {
+            cpu.stepChipsetIRQ();
             ULONG pc = cpu.getPC0();
             ctx->pc_ring[ctx->pc_ring_pos++ & 511] = pc;
-            UBYTE irq_level = m68k_chipset_poll_irq(ctx, pc, (icount & 0x3FF) == 0 || eng_poll);
+            UBYTE irq_level = m68k_chipset_poll_irq(ctx, (icount & 0x3FF) == 0 || eng_poll);
             if (irq_level && irq_level != cpu.getIPL() && !(cpu.getSR() & 0x2000) && ctx->irq_stack_top)
                 cpu.setISP(ctx->irq_stack_top);
             cpu.setIPL(irq_level);
@@ -1115,7 +1133,7 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
             if (ctx->eng_run)
             {
                 ULONG done;
-                if (cpu.engSlice(irq_level != 0, done))
+                if (cpu.engSlice(irq_level != 0 || ctx->chipset.irq_active, done))
                 {
                     unsigned long before = icount;
                     icount += done;

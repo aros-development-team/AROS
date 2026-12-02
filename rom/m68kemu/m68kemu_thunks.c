@@ -249,22 +249,23 @@ static IPTR thunk_exec_OldOpenLibrary(struct M68KEmuContext *ctx, void *cpu)
     return open_library(ctx, cpu, 0);
 }
 
-/* -168: AddIntServer(D0=intNum, A1=interrupt). Only the vertical blank
-   server is run: the CPU loop raises a level 3 autovector at 50 Hz and a
-   stub in low memory calls is_Code with the Amiga register convention. */
+/* -162: SetIntVector(D0=intNum, A1=interrupt) -> D0=previous interrupt */
+static IPTR thunk_exec_SetIntVector(struct M68KEmuContext *ctx, void *cpu)
+{
+    return m68k_chipset_set_int_vector(ctx, THUNK_D(0), THUNK_A(1));
+}
+
+/* -168: AddIntServer(D0=intNum, A1=interrupt) */
 static IPTR thunk_exec_AddIntServer(struct M68KEmuContext *ctx, void *cpu)
 {
-    ULONG is = THUNK_A(1);
-    if (THUNK_D(0) == 5 && is)      /* INTB_VERTB */
-        m68k_vbl_add_server(ctx, is);
+    m68k_chipset_add_int_server(ctx, THUNK_D(0), THUNK_A(1));
     return 0;
 }
 
 /* -174: RemIntServer(D0=intNum, A1=interrupt) */
 static IPTR thunk_exec_RemIntServer(struct M68KEmuContext *ctx, void *cpu)
 {
-    if (THUNK_D(0) == 5)
-        m68k_vbl_remove_server(ctx);
+    m68k_chipset_rem_int_server(ctx, THUNK_D(0), THUNK_A(1));
     return 0;
 }
 
@@ -2317,6 +2318,7 @@ const struct M68KThunkEntry m68kemu_thunks_exec[] = {
     { 408, thunk_exec_OldOpenLibrary },
     { 498, thunk_exec_OpenResource },
     { 180, thunk_exec_Cause },
+    { 162, thunk_exec_SetIntVector },
     { 168, thunk_exec_AddIntServer },
     { 174, thunk_exec_RemIntServer },
     { 414, thunk_exec_CloseLibrary },
@@ -8176,7 +8178,7 @@ static IPTR thunk_gfx_BltBitMap_m(struct M68KEmuContext *ctx, void *cpu)
 static IPTR thunk_gfx_WaitTOF_m(struct M68KEmuContext *ctx, void *cpu)
 {
     m68k_window_flags_in(ctx);
-    if (m68k_cia_armed(ctx))
+    if (m68k_cia_armed(ctx, cpu))
         m68k_delay_ticks(ctx, 1);
     else
         WaitTOF();

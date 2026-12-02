@@ -563,15 +563,14 @@ static IPTR thunk_socket_WaitSelect(struct M68KEmuContext *ctx, void *cpu)
     for (;;)
     {
         unsigned long long interval = remaining;
-        ULONG start = 0, freq = 0;
+        ULONG next, start = 0, freq = 0;
         BOOL sliced = FALSE;
 
         m68k_window_flags_in(ctx);
-        cia = m68k_cia_armed(ctx);
+        next = m68k_cia_next_us(ctx, M68KEmu_GetVBR(cpu));
+        cia = next != 0xFFFFFFFFu;
         if (cia)
         {
-            ULONG next = m68k_cia_next_us(ctx);
-
             if (next > 2000000)
                 next = 2000000;
             if (!mt || next < remaining)
