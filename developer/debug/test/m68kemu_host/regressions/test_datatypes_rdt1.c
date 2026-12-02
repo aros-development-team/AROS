@@ -13,8 +13,15 @@
     entries at a stable address), PDTA_NumColors and DTA_UserData (the
     program's raw value both ways), and returns how many it read; other tags
     are not read and nothing is written for them; objects that are no stand-in
-    take the old path.
-    Exec, datatypes, the shadow table, the heap and the CPU registers are
+    take the old path. RDT2: a classic planar BitMap (BMF_STANDARD, not
+    interleaved, not HIDD, depth 1 to 8, bounded) gets a read snapshot of its
+    planes in the program's memory, read through guest fields (Depth at +5,
+    Planes[] from +8, BytesPerRow at +0); NULL and -1 planes are zeros and
+    ones; every other representation keeps no Depth and no Planes; the same
+    native BitMap through both attributes shares one stand-in and snapshot,
+    with ownership passed on when one slot lets go; refresh, relayout,
+    disposal and a failed allocation leave no stale mapping and free nothing
+    twice. Exec, datatypes, the shadow table, the heap and the CPU registers are
     doubles; no CPU runs. This is not an AROS image test.
 */
 #include <stdarg.h>
@@ -73,7 +80,13 @@ struct gpLayout { ULONG MethodID; APTR gpl_GInfo; LONG gpl_Initial; };
 struct BitMapHeader { UWORD bmh_Width, bmh_Height; WORD bmh_Left, bmh_Top; UBYTE bmh_Depth, bmh_Masking, bmh_Compression, bmh_Pad;
                       UWORD bmh_Transparent; UBYTE bmh_XAspect, bmh_YAspect; WORD bmh_PageWidth, bmh_PageHeight; };
 struct ColorRegister { UBYTE red, green, blue; };
-struct BitMap { int dummy; };
+typedef UBYTE *PLANEPTR;
+struct BitMap { UWORD BytesPerRow, Rows; UBYTE Flags, Depth; UWORD pad; PLANEPTR Planes[8]; };
+#define BMF_CLEAR (1L<<0)
+#define BMF_DISPLAYABLE (1L<<1)
+#define BMF_INTERLEAVED (1L<<2)
+#define BMF_STANDARD (1L<<3)
+#define BMF_SPECIALFMT (1L<<7)
 struct Window { int dummy; };
 struct Requester { int dummy; };
 struct Screen { int dummy; };
@@ -87,14 +100,15 @@ struct M68KEmuContext {
     UWORD num_libs;
     ULONG bclasses[M68KEMU_MAX_BCLASSES];
     struct M68KBoopsiObj { ULONG m68k; APTR native; ULONG strbuf, strsize, boxbuf, boxsize; APTR owned[8];
-                           ULONG dt_bmh, dt_colors, dt_colorsize, dt_bm[2]; } bobjs[M68KEMU_MAX_BOBJS];
+                           ULONG dt_bmh, dt_colors, dt_colorsize, dt_bm[2];
+                           ULONG dt_planes[2], dt_planesize[2]; UBYTE dt_own[2]; } bobjs[M68KEMU_MAX_BOBJS];
     struct M68KClassRec { struct M68KEmuContext *ctx; ULONG m68k; struct IClass *native; ULONG body; char *id; } m68kclasses[M68KEMU_CLASS_BLOCK];
     struct M68KClassRec *m68kclass_more[M68KEMU_CLASS_BLOCKS - 1];
     UWORD num_m68kclasses;
     char program_name[32];
 };
 
-#define MEM_SIZE 0x10000
+#define MEM_SIZE 0x40000
 /* The extra zero protects the native test double when the generated
    constructor passes a filename that has no terminator in guest memory. */
 static UBYTE memory[MEM_SIZE + 1];
@@ -130,11 +144,13 @@ static void m68k_log(struct M68KEmuContext *c, const char *f, ...) { (void)c; (v
 static void FreeVec(APTR p) { if (p) frees_vec++; free(p); }
 
 /* heap double: blocks from 0x8000 upwards, 16-byte steps; each freed once */
-static ULONG heap_next = 0x8000, heap_live;
+static ULONG heap_next = 0x8000, heap_live, heap_fail_size;
 static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *c, ULONG size, ULONG req)
 {
     ULONG a = heap_next;
     (void)req;
+    if (size == heap_fail_size)
+        return 0;
     if (a + size > c->mem_size)
         return 0;
     heap_next += (size + 15) & ~15UL;
@@ -295,7 +311,7 @@ static void reset(void)
     ctx.mem = memory; ctx.mem_size = MEM_SIZE; ctx.low_guard = TRUE;
     setup_calls = 0;
     fail_setup = FALSE;
-    heap_next = 0x8000; heap_live = 0; logs = low_traps = disposed = layouts = new_calls = get_calls_native = set_calls = 0;
+    heap_next = 0x8000; heap_live = 0; heap_fail_size = 0; logs = low_traps = disposed = layouts = new_calls = get_calls_native = set_calls = 0;
     userdata = 0; numcolors = 32; layout_ginfo = (APTR)1; layout_initial = -5; syncs = 0; cur_dest = &dest_bm; free_source = 0; remake_on_layout = 0;
     for (int i = 0; i < 256; i++) pens[i] = (UBYTE)(200 - i);
 }
@@ -484,6 +500,138 @@ int main(void)
         thunk_dt_DisposeDTObject(&ctx, NULL);
         CHECK(disposed == 1, "a second DisposeDTObject of the same address does nothing");
     }
+    /* RDT2: the classic planar PDTA_BitMap as the ILBM class makes it (270 x 34, 5 planes) */
+    {
+        static UBYTE pl[5][34 * 34], pl2[5][34 * 34];
+        static struct BitMap ilbm, hidd, special;
+        ULONG m, blk, mask_ok = 1;
+        ULONG live0, sh0;
+
+        reset();
+        mo = new_object();
+        memset(&ilbm, 0, sizeof ilbm);
+        ilbm.BytesPerRow = 34; ilbm.Rows = 34; ilbm.Depth = 5; ilbm.Flags = BMF_CLEAR | BMF_STANDARD;
+        for (int p = 0; p < 5; p++) { for (int k = 0; k < 34 * 34; k++) pl[p][k] = (UBYTE)(k * (p + 3) + p); ilbm.Planes[p] = pl[p]; }
+        src_bm = ilbm;   /* the object's PDTA_BitMap */
+        live0 = heap_live; sh0 = ctx.num_shadows;
+        { ULONG tg[] = { PDTA_BitMap, 0x1400 }; regs_a[0] = mo; regs_a[2] = tags(0x2000, tg, 1); }
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1, "RDT2: PDTA_BitMap of a classic planar BitMap is read");
+        m = get32(0x1400);
+        CHECK(m && m68k_read16(&ctx, m) == 34 && m68k_read16(&ctx, m + 2) == 34 && memory[m + 4] == BMF_STANDARD && memory[m + 5] == 5 &&
+              m68k_read16(&ctx, m + 6) == 0, "the stand-in has BytesPerRow, Rows, Flags (BMF_STANDARD), Depth 5 and pad 0 in 68k order");
+        blk = get32(m + 8);
+        CHECK(blk && blk < MEM_SIZE && get32(m + 12) == blk + 1156 && get32(m + 24) == blk + 4 * 1156 && get32(m + 28) == 0 && get32(m + 36) == 0,
+              "Planes[0..4] point into one snapshot block at plane stride, Planes[5..7] are 0");
+        for (int p = 0; p < 5; p++) if (memcmp(memory + blk + p * 1156, pl[p], 1156)) mask_ok = 0;
+        CHECK(mask_ok, "each plane of the snapshot is the native plane, byte for byte");
+        CHECK(heap_live == live0 + 2 && ctx.num_shadows == sh0 + 1, "one stand-in and one snapshot block");
+        /* Read planes backwards, starting one entry beyond the last plane. */
+        {
+            ULONG depth = memory[m + 5], bpr = m68k_read16(&ctx, m), rows = m68k_read16(&ctx, m + 2), a6 = m + 8 + depth * 4, same = 1;
+            CHECK(depth * 4 != 0 && depth <= 8, "the projected depth selects a nonzero plane count");
+            for (ULONG k = 0; k < bpr * rows; k++)
+            {
+                UBYTE g = 0, n = 0;
+                for (ULONG q = a6; q > m + 8; q -= 4) g |= memory[get32(q - 4) + k];
+                for (int p = 0; p < 5; p++) n |= pl[p][k];
+                if (g != n) same = 0;
+            }
+            CHECK(same, "a mask read through the 68k Planes[] equals the mask of the native planes");
+        }
+        /* refresh in place */
+        pl[3][7] ^= 0x5a;
+        regs_a[2] = 0x2000;
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1 && get32(0x1400) == m && get32(m + 8) == blk && memory[blk + 3 * 1156 + 7] == pl[3][7] &&
+              heap_live == live0 + 2, "a re-read keeps the stand-in and block and refreshes the bytes");
+        /* the same native BitMap through PDTA_DestBitMap: one shared stand-in and snapshot */
+        cur_dest = &src_bm;
+        { ULONG tg[] = { PDTA_DestBitMap, 0x1404 }; regs_a[2] = tags(0x2040, tg, 1); }
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1 && get32(0x1404) == m && heap_live == live0 + 2 && ctx.num_shadows == sh0 + 1,
+              "the same native BitMap through both attributes shares the stand-in and the snapshot");
+        /* the owning slot lets go first: ownership passes on, nothing is freed */
+        dt_retire(&ctx, bobj_of(&ctx, mo), 0);
+        CHECK(shadow_lookup(&ctx, m) == &src_bm && get32(m + 8) == blk && heap_live == live0 + 2 && bobj_of(&ctx, mo)->dt_own[1] == 1,
+              "retiring the PDTA_BitMap slot leaves the shared stand-in to the PDTA_DestBitMap slot");
+        regs_a[2] = 0x2040;
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1 && get32(0x1404) == m && memory[blk + 3 * 1156 + 7] == pl[3][7], "and it still reads");
+        dt_retire(&ctx, bobj_of(&ctx, mo), 1);
+        CHECK(!shadow_lookup(&ctx, m) && heap_live == live0 && ctx.num_shadows == sh0, "the last slot frees the stand-in and the block once");
+        /* alias again, then the non-owner goes first, then relayout retires the owner */
+        regs_a[2] = 0x2000; thunk_dt_GetDTAttrsA(&ctx, NULL); m = get32(0x1400);
+        regs_a[2] = 0x2040; thunk_dt_GetDTAttrsA(&ctx, NULL);
+        dt_retire(&ctx, bobj_of(&ctx, mo), 1);
+        CHECK(shadow_lookup(&ctx, m) == &src_bm && heap_live == live0 + 2, "retiring the sharing slot frees nothing");
+        remake_on_layout = 1; free_source = 1; cur_dest = &dest_bm;
+        put32(0x1200, DTM_PROCLAYOUT); put32(0x1204, 0); put32(0x1208, 1);
+        dispatch_layout(&ctx, mo, (Object *)shadow_lookup(&ctx, mo), 0x1200);
+        CHECK(!shadow_lookup(&ctx, m) && heap_live == live0 && ctx.num_shadows == sh0, "a relayout with FreeSourceBitMap retires the planar stand-in and its snapshot");
+        remake_on_layout = 0; free_source = 0;
+        /* constant planes */
+        special = ilbm; special.Planes[1] = NULL; special.Planes[2] = (PLANEPTR)-1; src_bm = special;
+        regs_a[2] = 0x2000;
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1, "a BitMap with a NULL and a -1 plane is read");
+        m = get32(0x1400); blk = get32(m + 8);
+        {
+            int zeros = 1, ones = 1;
+            for (int k = 0; k < 1156; k++) { if (memory[blk + 1156 + k]) zeros = 0; if (memory[blk + 2 * 1156 + k] != 0xFF) ones = 0; }
+            CHECK(zeros && ones && get32(m + 12) == blk + 1156 && get32(m + 16) == blk + 2 * 1156,
+                  "a NULL plane is a plane of zeros and a -1 plane a plane of ones, both at addresses of the program");
+        }
+        /* representations that are not classic planar keep no Depth and no Planes */
+        {
+            struct BitMap c;
+            const char *names[] = { "a HIDD bitmap", "BMF_SPECIALFMT", "BMF_INTERLEAVED", "Depth 9", "Depth 0", "odd BytesPerRow",
+                                    "BytesPerRow 4096", "Rows 0", "more than the cap" };
+            for (int v = 0; v < 9; v++)
+            {
+                char label[96];
+                c = ilbm;
+                switch (v)
+                {
+                case 0: c.pad = 0x6148; break;
+                case 1: c.Flags |= BMF_SPECIALFMT; break;
+                case 2: c.Flags |= BMF_INTERLEAVED; break;
+                case 3: c.Depth = 9; break;
+                case 4: c.Depth = 0; break;
+                case 5: c.BytesPerRow = 35; break;
+                case 6: c.BytesPerRow = 4096; break;
+                case 7: c.Rows = 0; break;
+                case 8: c.BytesPerRow = 4094; c.Rows = 32767; c.Depth = 8; break;
+                }
+                hidd = c; src_bm = hidd;
+                live0 = heap_live;
+                regs_a[2] = 0x2000;
+                ULONG got = thunk_dt_GetDTAttrsA(&ctx, NULL);
+                m = get32(0x1400);
+                snprintf(label, sizeof label, "%s: read, but no Depth, no Planes and no snapshot", names[v]);
+                CHECK(got == 1 && memory[m + 4] == 0 && memory[m + 5] == 0 && get32(m + 8) == 0 && bobj_of(&ctx, mo)->dt_planes[0] == 0, label);
+            }
+        }
+        /* a failed snapshot allocation rolls the stand-in back */
+        { struct BitMap other = ilbm; for (int p = 0; p < 5; p++) other.Planes[p] = pl2[p]; src_bm = other; }
+        dt_retire(&ctx, bobj_of(&ctx, mo), 0);
+        live0 = heap_live; sh0 = ctx.num_shadows;
+        heap_fail_size = 5 * 1156;
+        put32(0x1400, 0xCAFEF00D); regs_a[2] = 0x2000;
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 0 && get32(0x1400) == 0xCAFEF00D && ctx.num_shadows == sh0 &&
+              bobj_of(&ctx, mo)->dt_bm[0] == 0, "no snapshot block: the read is not done, nothing written, no stand-in left");
+        heap_fail_size = 0;
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1 && get32(get32(0x1400) + 8), "and the next read with memory works");
+        /* a refresh whose geometry grew, without memory for it, leaves no stale mapping */
+        m = get32(0x1400);
+        src_bm.Rows = 30;   /* the same native BitMap, another size */
+        heap_fail_size = 5 * 34 * 30;
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 0 && !shadow_lookup(&ctx, m) && bobj_of(&ctx, mo)->dt_bm[0] == 0,
+              "a refresh that cannot have its new snapshot drops the stand-in instead of keeping old planes");
+        heap_fail_size = 0; src_bm.Rows = 34;
+        /* disposal frees every snapshot once */
+        regs_a[2] = 0x2000; thunk_dt_GetDTAttrsA(&ctx, NULL);
+        regs_a[0] = mo;
+        thunk_dt_DisposeDTObject(&ctx, NULL);
+        CHECK(!bobj_of(&ctx, mo) && ctx.num_shadows <= 2, "dispose drops the planar stand-in");
+        memset(&src_bm, 0, sizeof src_bm);
+    }
+
     /* a failed NewDTObjectA; objects that are no stand-in take the old path */
     reset();
     strcpy((char *)memory + 0x1000, "missing");

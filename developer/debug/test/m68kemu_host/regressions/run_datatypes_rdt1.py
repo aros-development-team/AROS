@@ -61,10 +61,17 @@ def run(args, output):
     layout = re.search(r'^    case DTM_PROCLAYOUT:\n(.*?;)\n', source, re.M | re.S)
     if layout:
         body.append(macro(source, 'SHADOW_DTBITMAP'))
+    body.extend(macro(source, name) for name in ('HIDD_BM_PAD_MAGIC', 'DT_PLANAR_CAP')
+                if re.search(r'^#define ' + name + r'\b', source, re.M))
 
     # Compile the same assertions against the previous source, where
     # DTM_PROCLAYOUT goes through do_method's unsupported-method path.
-    body.extend(extract_function(boopsi, name) for name in BOOPSI
+    if re.search(r'^static void dt_slot_release\(', source, re.M):
+        index = BOOPSI.index('dt_forget')
+        functions = BOOPSI[:index] + ('dt_slot_release',) + BOOPSI[index:]
+    else:
+        functions = BOOPSI
+    body.extend(extract_function(boopsi, name) for name in functions
                 if layout or name not in ('dt_forget', 'dt_retire', 'dt_proclayout'))
     if layout:
         dispatch = layout[1]
@@ -79,6 +86,8 @@ def run(args, output):
     if manual_table:
         body.append(extract_function(boopsi, 'dt_native'))
     if vector(manual_table, 66):
+        if re.search(r'^static BOOL dt_classic_planar\(', source, re.M):
+            body.extend(extract_function(boopsi, name) for name in ('dt_classic_planar', 'dt_project'))
         body.extend(extract_function(boopsi, name) for name in ('dt_log', 'dt_bitmap_out', 'dt_bmh_out', 'dt_pens_out', 'dt_raw_userdata'))
 
     if not vector(manual_table, 48):

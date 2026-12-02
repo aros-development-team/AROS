@@ -62,6 +62,10 @@ ULONG m68k_window_shadow(struct M68KEmuContext *ctx, struct Window *w);
 #define SHADOW_BCLASS 32
 #define SHADOW_BNODE  33
 #define SHADOW_DTBITMAP 16     /* RDT1: a BitMap a datatype object owns, shown in BitMap layout; FreeBitMap() leaves it */
+#ifndef HIDD_BM_PAD_MAGIC
+#define HIDD_BM_PAD_MAGIC 0x6148   /* RDT2: as hidd/gfx.h, the pad of a HIDD (RTG) BitMap */
+#endif
+#define DT_PLANAR_CAP (4UL << 20)  /* RDT2: at most this many plane bytes copied for one datatype BitMap */
 
 /* m68k layouts */
 #define O_HEADER      12        /* struct _Object: MinNode, o_Class */
@@ -252,21 +256,48 @@ static void sync_gadget(struct M68KEmuContext *ctx, ULONG mo, Object *o)
 /* RDT1: what a datatype object's attributes were shown as goes with it:
    the BitMap stand-ins (its BitMaps are its own, native code frees them)
    and the 68k copies of its header and colour table */
-static void dt_forget(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b)
+/* RDT1/RDT2: let go of one BitMap slot of a datatype object (0 PDTA_BitMap,
+   1 PDTA_DestBitMap). The stand-in and its plane snapshot belong to the
+   slot that made them (dt_own); when the other slot shows the same native
+   BitMap through the same stand-in, ownership passes to it and nothing is
+   freed; otherwise the stand-in leaves the shadow table and the snapshot
+   the heap (the native BitMap is the class's: it frees it). */
+static void dt_slot_release(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, int slot)
 {
     const struct M68KStructLayout *bl = shadow_find_layout("BitMap");
+    ULONG m = b->dt_bm[slot];
+    int other = !slot;
 
-    for (int i = 0; i < 2; i++)
-        if (b->dt_bm[i])
+    if (!m)
+        return;
+    if (b->dt_bm[other] == m)
+    {
+        if (b->dt_own[slot])
         {
-            for (UWORD k = 0; bl && k < ctx->num_shadows; k++)
-                if (ctx->shadow_map[k].m68k_addr == b->dt_bm[i] && ctx->shadow_map[k].type == SHADOW_DTBITMAP)
-                {
-                    shadow_destroy(ctx, bl, b->dt_bm[i]);
-                    break;
-                }
-            b->dt_bm[i] = 0;
+            b->dt_own[other] = 1;
+            b->dt_planes[other] = b->dt_planes[slot];
+            b->dt_planesize[other] = b->dt_planesize[slot];
         }
+    }
+    else if (b->dt_own[slot])
+    {
+        for (UWORD k = 0; bl && k < ctx->num_shadows; k++)
+            if (ctx->shadow_map[k].m68k_addr == m && ctx->shadow_map[k].type == SHADOW_DTBITMAP)
+            {
+                shadow_destroy(ctx, bl, m);
+                break;
+            }
+        if (b->dt_planes[slot])
+            M68KEmu_HeapFree(ctx, b->dt_planes[slot], 0);
+    }
+    b->dt_bm[slot] = b->dt_planes[slot] = b->dt_planesize[slot] = 0;
+    b->dt_own[slot] = 0;
+}
+
+static void dt_forget(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b)
+{
+    dt_slot_release(ctx, b, 0);
+    dt_slot_release(ctx, b, 1);
     if (b->dt_bmh)
         M68KEmu_HeapFree(ctx, b->dt_bmh, 0);
     if (b->dt_colors)
@@ -900,22 +931,12 @@ static ULONG get_attr(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG att
 
 static ULONG node_out(struct M68KEmuContext *ctx, struct Node *n);
 
-/* RDT1: drop the BitMap stand-in of one slot (0 PDTA_BitMap, 1 PDTA_DestBitMap)
-   of a datatype object: its native bitmap is the class's and has been or
-   will be freed by it; the next read makes a fresh one */
+/* RDT1: drop the BitMap stand-in of one slot after a layout that may have
+   replaced the native bitmap; the next read makes a fresh one */
 static void dt_retire(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, int slot)
 {
-    const struct M68KStructLayout *bl = shadow_find_layout("BitMap");
-
-    if (!b || !b->dt_bm[slot])
-        return;
-    for (UWORD k = 0; bl && k < ctx->num_shadows; k++)
-        if (ctx->shadow_map[k].m68k_addr == b->dt_bm[slot] && ctx->shadow_map[k].type == SHADOW_DTBITMAP)
-        {
-            shadow_destroy(ctx, bl, b->dt_bm[slot]);
-            break;
-        }
-    b->dt_bm[slot] = 0;
+    if (b)
+        dt_slot_release(ctx, b, slot);
 }
 
 /* RDT1: DTM_PROCLAYOUT { MethodID, gpl_GInfo, gpl_Initial } outside a window,
@@ -1309,39 +1330,128 @@ static void dt_log(struct M68KEmuContext *ctx, ULONG bit, const char *what, ULON
              ctx->program_name[0] ? ctx->program_name : "68k program", what, (unsigned long)tag);
 }
 
+/* RDT2: whether a native BitMap is a classic planar one the program may
+   read with the CPU: BMF_STANDARD, neither BMF_SPECIALFMT nor
+   BMF_INTERLEAVED, not a HIDD (RTG) bitmap, Depth 1 to 8, BytesPerRow even
+   and at most 4094, Rows 1 to 32767, all planes within DT_PLANAR_CAP. Those
+   are the bitmaps picture.datatype keeps for PDTA_BitMap when the ILBM class
+   made them (AllocBitMap without a friend). */
+static BOOL dt_classic_planar(const struct BitMap *bm)
+{
+    return bm && (bm->Flags & BMF_STANDARD) && !(bm->Flags & (BMF_SPECIALFMT | BMF_INTERLEAVED)) &&
+           bm->pad != HIDD_BM_PAD_MAGIC && bm->Depth >= 1 && bm->Depth <= 8 &&
+           bm->BytesPerRow >= 2 && bm->BytesPerRow <= 4094 && !(bm->BytesPerRow & 1) &&
+           bm->Rows >= 1 && bm->Rows <= 32767 &&
+           (ULONG)bm->Depth * bm->BytesPerRow * bm->Rows <= DT_PLANAR_CAP;
+}
+
+/* RDT2: the read snapshot of a classic planar BitMap in the program's
+   memory: one heap block (kept in the slot, reused at the same size) with
+   each plane copied in turn, a NULL plane as zeros and a (PLANEPTR)-1 plane
+   as ones; the stand-in gets Flags (BMF_STANDARD, BMF_DISPLAYABLE), Depth,
+   pad 0 and Planes[] that point into that block, 0 above Depth. Writes of
+   the program to it are not carried back. Any other BitMap keeps what the
+   shadow layout gives (BytesPerRow, Rows, pad) with Flags, Depth and
+   Planes[] 0, and no snapshot.
+   FALSE only when the block could not be had. */
+static BOOL dt_project(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, int slot, ULONG m, const struct BitMap *bm)
+{
+    ULONG plane, size, blk;
+    int i;
+
+    if (!dt_classic_planar(bm))
+    {
+        if (b->dt_planes[slot])
+            M68KEmu_HeapFree(ctx, b->dt_planes[slot], 0);
+        b->dt_planes[slot] = b->dt_planesize[slot] = 0;
+        ctx->mem[m + 4] = ctx->mem[m + 5] = 0;   /* nothing for the CPU: no Flags, Depth or Planes, never stale ones */
+        for (i = 0; i < 8; i++)
+            m68k_write32(ctx, m + 8 + 4 * i, 0);
+        return TRUE;
+    }
+    plane = (ULONG)bm->BytesPerRow * bm->Rows;
+    size = plane * bm->Depth;
+    if (b->dt_planes[slot] && b->dt_planesize[slot] != size)
+    {
+        M68KEmu_HeapFree(ctx, b->dt_planes[slot], 0);
+        b->dt_planes[slot] = b->dt_planesize[slot] = 0;
+    }
+    if (!b->dt_planes[slot])
+    {
+        if (!(blk = M68KEmu_HeapAlloc(ctx, size, 0)))
+        {
+            ctx->mem[m + 4] = ctx->mem[m + 5] = 0;   /* no snapshot: no Depth, no Planes left to read */
+            for (i = 0; i < 8; i++)
+                m68k_write32(ctx, m + 8 + 4 * i, 0);
+            return FALSE;
+        }
+        b->dt_planes[slot] = blk;
+        b->dt_planesize[slot] = size;
+    }
+    blk = b->dt_planes[slot];
+    for (i = 0; i < bm->Depth; i++)
+    {
+        if (!bm->Planes[i])
+            memset(ctx->mem + blk + i * plane, 0x00, plane);
+        else if (bm->Planes[i] == (PLANEPTR)-1)
+            memset(ctx->mem + blk + i * plane, 0xFF, plane);
+        else
+            memcpy(ctx->mem + blk + i * plane, bm->Planes[i], plane);
+    }
+    m68k_write16(ctx, m, bm->BytesPerRow);
+    m68k_write16(ctx, m + 2, bm->Rows);
+    ctx->mem[m + 4] = (UBYTE)(bm->Flags & (BMF_STANDARD | BMF_DISPLAYABLE));
+    ctx->mem[m + 5] = bm->Depth;
+    m68k_write16(ctx, m + 6, 0);
+    for (i = 0; i < 8; i++)
+        m68k_write32(ctx, m + 8 + 4 * i, i < bm->Depth ? blk + i * plane : 0);
+    return TRUE;
+}
+
 /* The m68k BitMap for a BitMap the object owns, one slot per attribute
    (0 PDTA_BitMap, 1 PDTA_DestBitMap): in BitMap layout, under its own shadow
    type so FreeBitMap() does not take it, dropped with the object. The class
    frees and remakes these bitmaps (DTM_PROCLAYOUT with gpl_Initial frees
    DestBM and allocates a new one, FreeSourceBitMap frees SrcBM), so each read
-   checks the slot: the same native BitMap is brought up to date in place,
-   another one replaces the stand-in of the old (already freed by the class).
-   A BitMap the program has under its own shadow keeps it. */
+   checks the slot: the same native BitMap is brought up to date in place
+   (RDT2: its plane snapshot re-read), another one replaces the stand-in of
+   the old. The same native BitMap through both attributes shares one
+   stand-in and one snapshot. A BitMap the program has under its own shadow
+   keeps it. When a snapshot cannot be had the read is not done and nothing
+   new is left behind. */
 static ULONG dt_bitmap_out(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, int slot, struct BitMap *bm)
 {
     const struct M68KStructLayout *bl = shadow_find_layout("BitMap");
+    int other = !slot, owner;
     ULONG m;
 
     if (!bl)
         return 0;
     if (b->dt_bm[slot])
     {
-        UWORD k;
-
-        for (k = 0; k < ctx->num_shadows; k++)
-            if (ctx->shadow_map[k].m68k_addr == b->dt_bm[slot] && ctx->shadow_map[k].type == SHADOW_DTBITMAP)
-                break;
-        if (k < ctx->num_shadows && bm && ctx->shadow_map[k].native_ptr == bm)
+        if (bm && shadow_lookup(ctx, b->dt_bm[slot]) == bm)
         {
+            owner = b->dt_own[slot] ? slot : other;
             shadow_sync(ctx, bl, b->dt_bm[slot], bm);
-            return b->dt_bm[slot];
+            if (dt_project(ctx, b, owner, b->dt_bm[slot], bm))
+                return b->dt_bm[slot];
+            dt_slot_release(ctx, b, slot);   /* no snapshot: this slot keeps no mapping */
+            return 0;
         }
-        if (k < ctx->num_shadows)
-            shadow_destroy(ctx, bl, b->dt_bm[slot]);
-        b->dt_bm[slot] = 0;
+        dt_slot_release(ctx, b, slot);
     }
     if (!bm)
         return 0;
+    if (b->dt_bm[other] && shadow_lookup(ctx, b->dt_bm[other]) == bm)
+    {
+        b->dt_bm[slot] = b->dt_bm[other];
+        b->dt_own[slot] = 0;
+        shadow_sync(ctx, bl, b->dt_bm[slot], bm);
+        if (dt_project(ctx, b, other, b->dt_bm[slot], bm))
+            return b->dt_bm[slot];
+        dt_slot_release(ctx, b, slot);
+        return 0;
+    }
     if ((m = native_to_m68k(ctx, bm, bl->shadow_type)))
         return m;
     if (!(m = shadow_create(ctx, bl, bm)))
@@ -1353,6 +1463,12 @@ static ULONG dt_bitmap_out(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, 
             break;
         }
     b->dt_bm[slot] = m;
+    b->dt_own[slot] = 1;
+    if (!dt_project(ctx, b, slot, m, bm))
+    {
+        dt_slot_release(ctx, b, slot);   /* rollback: the stand-in goes again */
+        return 0;
+    }
     return m;
 }
 
