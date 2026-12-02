@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import re
 import shlex
-import subprocess
+import subprocess  # nosec B404 - this developer test runs a selected compiler
 import tempfile
 
 from run_bitmap_result import extract_function
@@ -46,13 +46,13 @@ def run(args, output):
 
     binary = output / 'test_math_library_versions'
     flags = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all'] if args.sanitize else []
-    subprocess.run(shlex.split(args.cc) + flags + [
+    subprocess.run(shlex.split(args.cc) + flags + [  # nosec B603 - developer-selected compiler argv
         '-std=c11', '-Wall', '-Wextra', '-Werror',
         '-O1', '-g', '-I' + str(output),
         str(Path(__file__).with_name('test_math_library_versions.c')),
         '-o', str(binary),
     ], check=True)
-    subprocess.run([str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)  # nosec B603 - the fixture this runner just built
 
 
 def main():
