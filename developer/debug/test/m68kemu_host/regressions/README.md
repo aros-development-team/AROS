@@ -1556,3 +1556,15 @@ when the library is found and when it is not. The fixture prints `ok` or
 `m68kemu 68k library search paths: <cases> cases, <n> failed, <checks> checks`
 line, and exits 1 when a case failed. On master before this change 21 of
 the 25 cases fail. No CPU, no real DOS and no 68k program run.
+
+## audio-copied-requests
+
+Run `make test-audio-copied-requests` or `make test-audio-copied-requests-sanitize` from
+`developer/debug/test/m68kemu_host`. The runner accepts `--source-root`
+for running the same fixture against a separate baseline tree.
+
+The real guest submission and reply paths run against recording Exec
+operations. The fixture copies an open request, changes its reply port and
+checks distinct native storage, preserved audio flags and priority, final
+reply identity and retirement on delete or owner close. The test supplies
+the guest key explicitly so it also runs on master.

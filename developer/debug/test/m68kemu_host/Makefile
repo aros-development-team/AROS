@@ -384,3 +384,14 @@ test-library-search-paths-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_library_search_paths.py" --cxx "$(CXX)" --sanitize $(LIBRARY_SEARCH_PATHS_ARGS)
 
 .PHONY: test-library-search-paths test-library-search-paths-sanitize
+
+# Focused audio-copied-requests regression.
+test: test-audio-copied-requests
+
+test-audio-copied-requests:
+	python3 regressions/run_audio_copied_requests.py --cc "$(CC)"
+
+test-audio-copied-requests-sanitize:
+	python3 regressions/run_audio_copied_requests.py --cc "$(CC)" --sanitize
+
+.PHONY: test-audio-copied-requests test-audio-copied-requests-sanitize

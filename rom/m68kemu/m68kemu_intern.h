@@ -168,7 +168,15 @@ struct M68KEmuContext
 
     /* m68k IORequest <-> native twin (m68kemu_devices.c) */
     #define M68KEMU_MAX_IOREQS 64
-    struct M68KIoMap { ULONG m68k; struct IORequest *native; UBYTE kind; BOOL pending; struct MsgPort *ownport; } ioreqs[M68KEMU_MAX_IOREQS];
+    struct M68KIoMap
+    {
+        ULONG m68k;
+        struct IORequest *native;
+        UBYTE kind;
+        BOOL pending;
+        struct MsgPort *ownport;
+        struct M68KIoMap *audio_owner;
+    } ioreqs[M68KEMU_MAX_IOREQS];
     ULONG   pubsems[16];           /* AddSemaphore()d m68k semaphores, for FindSemaphore */
     ULONG   pubports[16];          /* AddPort()ed m68k message ports, for FindPort */
 
@@ -391,6 +399,8 @@ void  m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io);   /* 
 void  m68k_paula_write(struct M68KEmuContext *ctx, UWORD reg, UWORD val);
 UWORD m68k_paula_dmacon(struct M68KEmuContext *ctx);
 void  m68k_paula_free(struct M68KEmuContext *ctx);
+void  m68k_audio_cleanup(struct M68KEmuContext *ctx);
+BOOL  m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);
 BOOL  m68k_vbl_due(struct M68KEmuContext *ctx);
 void  m68k_vbl_close(struct M68KEmuContext *ctx);
 ULONG m68k_eclock_now(struct M68KEmuContext *ctx, ULONG *freq);
@@ -446,6 +456,7 @@ ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task);
 ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, const ULONG regs[15]);
 ULONG m68k_ioreq_of(struct M68KEmuContext *ctx, APTR native);
 void  m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native);
+ULONG m68k_ioreq_getmsg(struct M68KEmuContext *ctx, struct Message *msg);
 void  m68k_watchdog_stop(struct M68KEmuContext *ctx);
 /* m68kemu_thunks.c */
 void  m68k_publish_screens(struct M68KEmuContext *ctx, ULONG ib, struct Library *native);
