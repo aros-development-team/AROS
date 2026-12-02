@@ -653,7 +653,7 @@ include 36 library-loading cases that load
 well-formed libraries (relative function tables including exec's empty
 vector for a zero displacement, a Resident in the second
 hunk, every init table command, a base filled to its last byte, a function
-table cut at 1000) and malformed ones: data sizes that wrap or exceed
+tables with 5461 and 8191 vectors, and an 8192-vector table cut at 8191) and malformed ones: data sizes that wrap or exceed
 containment, init tables and items outside the base or containment, an
 init command with size code 3, pointer and function tables that run out of
 containment, a Resident that is not whole inside its hunk or lies between
@@ -669,7 +669,7 @@ sized, gets no buffer or comes short. Seventeen cases exercise
 `MakeFunctions()` and `MakeLibrary()` directly: address and signed `WORD`
 displacement tables, zero entries receiving exec's empty vector (also at
 vector 512, whose number does not fit in 8 bits), empty
-and 1000-vector tables, `InitStruct()` application and failure rollback
+and tables at the vector limit, `InitStruct()` application and failure rollback
 (with pre-free engine invalidation), `libInit` tail-call queuing (`D0`
 base, `A0` segList, `A6` SysBase), and refusals for oversized or
 unterminated tables, odd or out-of-containment `libInit`, undersized

@@ -432,16 +432,27 @@ int main()
         CHECK(out.base != 0 && ctx.mem[out.base + 63] == 0x99, "the last byte of the base is written");
     });
 
-    run("a function table longer than the limit is cut at 1000, as before", [&] {
-        M68KEmuContext ctx;
-        Outcome out = load(ctx, Pieces{{0x2000, true}}, [](M68KEmuContext &c, const std::vector<ULONG> &a) {
-            standard(c, a[0]);
-            put32(c, a[0] + INIT + M68K_AUTOINIT_FUNCTABLE, a[0] + 0x200);
-            for (ULONG i = 0; i < 1200; ++i) put32(c, a[0] + 0x200 + 4 * i, a[0] + CODE);
-            put32(c, a[0] + 0x200 + 4 * 1200, M68K_FUNCTABLE_END);
+    for (const ULONG count : {5461u, 8191u, 8192u})
+    {
+        run("resident vector table preserves entries up to the cap", [&] {
+            M68KEmuContext ctx;
+            const ULONG kept = count < 8191u ? count : 8191u;
+            Outcome out = load(ctx, Pieces{{0x9000, true}}, [=](M68KEmuContext &c, const std::vector<ULONG> &a) {
+                standard(c, a[0]);
+                const ULONG table = a[0] + 0x200;
+                put32(c, a[0] + INIT + M68K_AUTOINIT_FUNCTABLE, table);
+                for (ULONG i = 0; i < count; ++i)
+                    put32(c, table + 4 * i, a[0] + CODE);
+                put32(c, table + 4 * count, M68K_FUNCTABLE_END);
+            });
+            const ULONG size = kept * M68K_JT_SLOT_SIZE;
+            CHECK(out.base != 0 && get16(ctx, out.base + M68K_LIB_NEGSIZE) == size,
+                  "lib_NegSize describes all retained vectors");
+            CHECK(out.base >= size && get16(ctx, out.base - size) == M68K_OP_JMP_ABS_L &&
+                  get32(ctx, out.base - size + 2) == out.placed.at(0) + CODE,
+                  "the last retained vector is callable");
         });
-        CHECK(out.base != 0 && get16(ctx, out.base + 16) == 6000, "1000 functions");
-    });
+    }
 
     /* ---- what the file says about sizes and places ---- */
 
@@ -645,7 +656,7 @@ int main()
         ULONG s = base - n * M68K_JT_SLOT_SIZE;
         return get16(ctx, s) == M68K_OP_JMP_ABS_L && get32(ctx, s + 2) == to;
     };
-    const ULONG TAB = 0x20000, DISP = 0x21000, TARGET = 0x30000;
+    const ULONG TAB = 0x20000, DISP = 0x21000, TARGET = 0x38000;
 
     run("MakeFunctions: addresses, and a zero entry gets exec's empty vector", [&] {
         M68KEmuContext ctx;
@@ -707,7 +718,7 @@ int main()
               "nothing outside the one slot was written");
     });
 
-    run("MakeFunctions and MakeLibrary: a table with no end within 1000 vectors is refused", [&] {
+    run("MakeFunctions and MakeLibrary: tables at and above the vector limit", [&] {
         M68KEmuContext ctx;
         fresh(ctx);
         for (ULONG i = 0; i <= M68K_MAX_VECTORS; ++i) put32(ctx, TAB + 4 * i, 0x2000);
@@ -716,8 +727,20 @@ int main()
         CHECK(M68KEmu_MakeLibrary(&ctx, TAB, 0, 0, 40, 0) == 0 && ctx.heap_calls == 0, "MakeLibrary refuses it without memory");
         put32(ctx, TAB + 4 * M68K_MAX_VECTORS, M68K_FUNCTABLE_END);
         CHECK(M68KEmu_MakeFunctions(&ctx, TARGET, TAB, 0) == (M68K_MAX_VECTORS + 1) * M68K_JT_SLOT_SIZE,
-              "a table of exactly 1000 vectors is taken whole");
-        CHECK(slot_is(ctx, TARGET, M68K_MAX_VECTORS, 0x2000) && get32(ctx, TARGET - 6006) == 0, "its last slot, and nothing below");
+              "a table at the vector limit is taken whole");
+        CHECK(slot_is(ctx, TARGET, M68K_MAX_VECTORS, 0x2000) && get32(ctx, TARGET - (M68K_MAX_VECTORS + 1) * M68K_JT_SLOT_SIZE) == 0, "its last slot, and nothing below");
+    });
+
+    run("MakeLibrary: the maximum vector table fits in lib_NegSize", [&] {
+        M68KEmuContext ctx;
+        fresh(ctx);
+        const ULONG count = 8191;
+        for (ULONG i = 0; i < count; ++i)
+            put32(ctx, TAB + 4 * i, 0x2000);
+        put32(ctx, TAB + 4 * count, M68K_FUNCTABLE_END);
+        const ULONG base = M68KEmu_MakeLibrary(&ctx, TAB, 0, 0, 40, 0);
+        CHECK(base && get16(ctx, base + M68K_LIB_NEGSIZE) == 49148, "lib_NegSize includes longword padding");
+        CHECK(slot_is(ctx, base, count, 0x2000), "the last vector is installed");
     });
 
     run("MakeFunctions: no slot or table outside containment", [&] {
