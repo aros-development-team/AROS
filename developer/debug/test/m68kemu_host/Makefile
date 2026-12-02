@@ -384,3 +384,14 @@ test-library-search-paths-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_library_search_paths.py" --cxx "$(CXX)" --sanitize $(LIBRARY_SEARCH_PATHS_ARGS)
 
 .PHONY: test-library-search-paths test-library-search-paths-sanitize
+
+# Focused audio-open-key regression.
+test: test-audio-open-key
+
+test-audio-open-key:
+	python3 regressions/run_audio_open_key.py --cc "$(CC)"
+
+test-audio-open-key-sanitize:
+	python3 regressions/run_audio_open_key.py --cc "$(CC)" --sanitize
+
+.PHONY: test-audio-open-key test-audio-open-key-sanitize

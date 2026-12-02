@@ -1556,3 +1556,13 @@ when the library is found and when it is not. The fixture prints `ok` or
 `m68kemu 68k library search paths: <cases> cases, <n> failed, <checks> checks`
 line, and exits 1 when a case failed. On master before this change 21 of
 the 25 cases fail. No CPU, no real DOS and no 68k program run.
+
+## audio-open-key
+
+Run `make test-audio-open-key` or `make test-audio-open-key-sanitize` from
+`developer/debug/test/m68kemu_host`. The runner accepts `--source-root`
+for running the same fixture against a separate baseline tree.
+
+The real OpenDevice bridge calls a native double that assigns an audio key
+and channel mask. The fixture checks the big-endian key returned to the
+guest and verifies that a failed open leaves the caller's key alone.
