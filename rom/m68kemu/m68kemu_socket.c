@@ -854,7 +854,7 @@ static IPTR thunk_socket_Inet_LnaOf(struct M68KEmuContext *ctx, void *cpu)
 /* a native string -> the program's memory at *o, below end: its address, or 0 when it does not fit */
 static ULONG sock_put_str(struct M68KEmuContext *ctx, ULONG *o, ULONG end, const char *str)
 {
-    ULONG len = strlen(str) + 1, a = *o;
+    ULONG len = strnlen(str, 65535) + 1, a = *o;   /* netdb strings, bounded */
 
     if (a > end || len > end - a)
         return 0;
@@ -979,7 +979,7 @@ static IPTR thunk_socket_gethostname(struct M68KEmuContext *ctx, void *cpu)
     memset(name, 0, sizeof(name));
     if ((r = gethostname(name, sizeof(name) - 1)) != 0)
         return sock_result(ctx, ts, SocketBase, r);
-    n = strlen(name) + 1;
+    n = strnlen(name, sizeof(name) - 1) + 1;
     if (n > len)
         n = len;
     memcpy(ctx->mem + m, name, n);

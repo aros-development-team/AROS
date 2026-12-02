@@ -174,7 +174,7 @@ static char *se_alias[] = { "www", NULL };
 static struct servent se_http;
 static char last_proto[40];
 static struct servent *getservbyname(const char *n, const char *p) { native_calls++; strcpy(last_name, n); strcpy(last_proto, p ? p : "(null)"); return strcmp(n, "http") ? NULL : &se_http; }
-static LONG gethostname(char *n, size_t l) { native_calls++; strncpy(n, "aros-qemu", l); return nret; }
+static LONG gethostname(char *n, size_t l) { native_calls++; if (l) snprintf(n, l, "%s", "aros-qemu"); return nret; }
 static struct TagItem tl_seen[4]; static int tl_calls;
 static ULONG SocketBaseTagList(struct TagItem *t)
 {
