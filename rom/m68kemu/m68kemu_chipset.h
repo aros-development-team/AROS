@@ -21,36 +21,43 @@ struct IORequest;
 #define M68KEMU_VBL_STUB     0x140   /* 68k stub: save, call server, restore, rte */
 #define M68KEMU_VBL_DATA     0x170   /* cell: is_Data (the stub is 42 bytes, 0x140-0x169) */
 #define M68KEMU_VBL_CODE     0x174   /* cell: is_Code */
-#define M68KEMU_CIA_STUB     0x190   /* 68k stub (34 bytes, 0x190-0x1B1) */
-#define M68KEMU_CIA_DATA     0x1B4   /* cell: is_Data of the firing vector */
-#define M68KEMU_CIA_CODE     0x1B8   /* cell: is_Code */
-
-struct M68KCia
-{
-    UWORD ta_latch, tb_latch;
-    UBYTE cra, crb, pra, prb, ddra, ddrb;
-    ULONG tod_base;
-};
+#define M68KEMU_RTE_ADDR     0x100
+#define M68KEMU_CIAA_STUB    0x110   /* level 2, 34 bytes */
+#define M68KEMU_CIAA_DATA    0x134
+#define M68KEMU_CIAA_CODE    0x138
+#define M68KEMU_CIA_STUB     0x190   /* CIA-B, level 6, 34 bytes */
+#define M68KEMU_CIA_DATA     0x1B4
+#define M68KEMU_CIA_CODE     0x1B8
+#define M68KEMU_CIA_RTE     32     /* offset of RTE in either stub */
 
 struct M68KCiaTimer
 {
-    ULONG owner, code, data, next_e, period;
-    BOOL armed;
+    UWORD latch, counter;
+    UBYTE control;
+};
+
+struct M68KCiaVector
+{
+    ULONG owner, code, data;
+};
+
+struct M68KCia
+{
+    struct M68KCiaTimer timer[2];
+    struct M68KCiaVector vector[5];
+    UBYTE pra, prb, ddra, ddrb;
+    UBYTE icr_enable, icr_pending, icr_running;
+    BOOL icr_irq;
+    ULONG tod, tod_latch, tod_phase;
+    BOOL tod_latched, tod_stopped;
 };
 
 struct M68KChipset
 {
-    /* CIA-A ($BFE001, odd bytes) and CIA-B ($BFD000, even bytes): ports,
-       timers and TOD derived from the E clock on every read; writes only
-       keep latches and control registers. */
+    /* CIA-A ($BFE001, odd bytes) and CIA-B ($BFD000, even bytes). */
     struct M68KCia cia[2];
-    /* CIA timer interrupts (AddICRVector on the cia resources): a running
-       timer that reaches zero runs the vector's code, as a level 6
-       autovector while 68k code runs, from the thunk the program waits in
-       otherwise */
-    struct M68KCiaTimer cia_timer[2][2];
-    UBYTE   cia_icr_enable[2];
-    BOOL    cia_irq;            /* level 6 asserted, waiting for the stub to start */
+    ULONG   cia_last_e, cia_phase;
+    UWORD   cia_requests;       /* Paula requests latched by the CIA lines */
     ULONG   cia_count;
     struct M68KPaula *paula;    /* the audio registers, forwarded to audio.device */
     ULONG   vbl_code;
@@ -90,7 +97,7 @@ BOOL  m68k_chipset_write8(struct M68KEmuContext *ctx, ULONG addr, UBYTE value, U
 UWORD m68k_chipset_read16(struct M68KEmuContext *ctx, UWORD reg);
 void  m68k_chipset_write16(struct M68KEmuContext *ctx, UWORD reg, UWORD value);
 UBYTE m68k_chipset_poll_irq(struct M68KEmuContext *ctx, ULONG pc, BOOL poll_clock);
-BOOL  m68k_chipset_irq_vector(struct M68KEmuContext *ctx, int vector, ULONG addr);
+ULONG m68k_chipset_irq_vector(struct M68KEmuContext *ctx, int vector, ULONG addr);
 
 void  m68k_vbl_add_server(struct M68KEmuContext *ctx, ULONG server);
 void  m68k_vbl_remove_server(struct M68KEmuContext *ctx);
@@ -99,9 +106,11 @@ void  m68k_vbl_close(struct M68KEmuContext *ctx);
 ULONG m68k_eclock_now(struct M68KEmuContext *ctx, ULONG *freq);
 ULONG m68k_cia_vector(struct M68KEmuContext *ctx, int chip, ULONG bit, ULONG server, BOOL add);
 UBYTE m68k_cia_able(struct M68KEmuContext *ctx, int chip, ULONG mask);
+UBYTE m68k_cia_set(struct M68KEmuContext *ctx, int chip, ULONG mask);
 BOOL  m68k_cia_armed(struct M68KEmuContext *ctx);
 ULONG m68k_cia_next_us(struct M68KEmuContext *ctx);
-BOOL  m68k_cia_due(struct M68KEmuContext *ctx, ULONG *code, ULONG *data);
+int   m68k_cia_due(struct M68KEmuContext *ctx, ULONG *code, ULONG *data);
+void  m68k_cia_done(struct M68KEmuContext *ctx, int chip);
 
 void  m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io);
 BOOL  m68k_paula_holder(struct M68KEmuContext *ctx, struct IORequest *io);

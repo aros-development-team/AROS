@@ -29,7 +29,7 @@ def between(path, start, end):
     return source[start_at:source.index(end, start_at)]
 
 
-def prepare(root, output):
+def prepare(root, output, test_cia=False):
     output.mkdir(parents=True, exist_ok=True)
     bridge = root / BRIDGE
     baseline = not (bridge / 'm68kemu_chipset.c').is_file()
@@ -39,8 +39,16 @@ def prepare(root, output):
                  if re.match(r'^#define (NEST_SENTINEL|SENTINEL_ADDR)\s', line)]
     assert len(constants) == 2
     c2 = not baseline and 'm68k_chipset_poll_irq(' in moira.read_text()
+    c3 = 'static IPTR ciaa_SetICR(' in thunks.read_text()
     if c2:
         constants.append('#define CHIPSET_CONTROL_REGS 1')
+    if c3 or test_cia:
+        constants.append('#define TEST_CIA_ICR 1')
+    if not c3:
+        constants.extend(('#define M68KEMU_CIAA_STUB 0x110',
+                          '#define M68KEMU_CIAA_DATA 0x134',
+                          '#define M68KEMU_CIAA_CODE 0x138',
+                          '#define M68KEMU_CIA_RTE 32'))
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
     methods = ('beamAdvance ciaTrace ciaDecode ciaRead ciaWrite ' if baseline else '')
     methods += 'customRead16 customWrite16 read8 read16 write8 write16'
@@ -53,9 +61,13 @@ def prepare(root, output):
     (output / 'irq.inc').write_text(irq.split('\n', 1)[1])
     thunk_names = ('cia_vector cia_able ' if baseline else 'cia_vector ') + (
         'thunk_exec_AddIntServer thunk_exec_RemIntServer ciaa_AddICRVector '
-        'ciaa_RemICRVector ciaa_AbleICR ciab_AddICRVector ciab_AbleICR cia_SetICR'
+        'ciaa_RemICRVector ciaa_AbleICR ciab_AddICRVector ciab_AbleICR'
     )
-    (output / 'thunks.inc').write_text(sections(thunks, thunk_names))
+    thunk_names += ' ciaa_SetICR ciab_SetICR' if c3 else ' cia_SetICR'
+    thunk_code = sections(thunks, thunk_names)
+    if not c3:
+        thunk_code += '#define ciaa_SetICR cia_SetICR\n#define ciab_SetICR cia_SetICR\n'
+    (output / 'thunks.inc').write_text(thunk_code)
     chipset = '#include "m68kemu_chipset.c"\n'
     if baseline:
         chipset = between(bridge / 'm68kemu_runtime.c', '/* ── Vertical blank clock', '/* the last library calls')
@@ -70,7 +82,7 @@ def prepare(root, output):
 
 def run(args, output):
     root = args.source_root.resolve()
-    prepare(root, output)
+    prepare(root, output, args.cia)
     if args.prepare_only:
         print(f'Prepared chipset bus fixture in {output}')
         return 0
@@ -95,6 +107,8 @@ def main():
     parser.add_argument('--build-dir', type=Path)
     parser.add_argument('--cxx', default=os.environ.get('CXX', 'c++'))
     parser.add_argument('--sanitize', action='store_true')
+    parser.add_argument('--cia', action='store_true',
+                        help='run the new CIA checks against the C2 baseline as well')
     parser.add_argument('--prepare-only', action='store_true')
     args = parser.parse_args()
     if args.prepare_only and args.build_dir is None:

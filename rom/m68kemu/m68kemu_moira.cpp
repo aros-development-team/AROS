@@ -17,7 +17,6 @@ using namespace moira;
 
 #define SENTINEL_ADDR 0xFFDEAD00u /* return address of the program itself, outside memory */
 #define NEST_SENTINEL 0xFFDEAE00u /* return address of a call from native code, outside memory */
-#define RTE_ADDR      0x000100u   /* address of our RTE instruction */
 #define SV_TRAMP_ADDR 0x000108u   /* supervisor trampoline: skip frame + JMP (A5) */
 
 #define ENG_SLICE     1024        /* instructions an engine run may retire before the loop looks around */
@@ -408,8 +407,9 @@ public:
 
     void didJumpToVector(int vector, u32 addr) override
     {
-        if (!m68k_chipset_irq_vector(ctx, vector, addr))
-            engSetPC(M68KEMU_FAULT_STUB);
+        ULONG target = m68k_chipset_irq_vector(ctx, vector, addr);
+        if (target != addr)
+            engSetPC(target);
     }
 
     /*
@@ -428,7 +428,7 @@ public:
      *   - Set reg.pc0 = return_addr so Moira pushes return_addr
      *     in the 68020 exception frame (68000 uses reg.pc-2 instead,
      *     so we also set reg.pc = return_addr + 2 for compatibility)
-     *   - LINEA vector points to an RTE instruction at RTE_ADDR
+     *   - LINEA vector points to an RTE instruction at M68KEMU_RTE_ADDR
      *   - RTE pops the exception frame -> resumes at return_addr
      */
     void willExecute(M68kException exc, u16 vector) override
@@ -445,7 +445,7 @@ public:
                (the 68040 TT/MMU registers SysInfo reads) is skipped: the
                destination reads 0, as an MMU that is switched off would. */
             if (exc == M68kException::ILLEGAL &&
-                (vec == 0 || vec == RTE_ADDR || vec == M68KEMU_SKIP4_STUB || vec == M68KEMU_FAULT_STUB))
+                (vec == 0 || vec == M68KEMU_RTE_ADDR || vec == M68KEMU_SKIP4_STUB || vec == M68KEMU_FAULT_STUB))
             {
                 u16 op = m68k_read16(ctx, getPC0());
                 if (op == 0x4E7A || op == 0x4E7B)
@@ -463,7 +463,7 @@ public:
                         setPC0(next);
                         setPC(next + 2);
                     }
-                    m68k_write32(ctx, getVBR() + (ULONG)vector * 4, RTE_ADDR);
+                    m68k_write32(ctx, getVBR() + (ULONG)vector * 4, M68KEMU_RTE_ADDR);
                 }
                 else
                     m68k_write32(ctx, getVBR() + (ULONG)vector * 4, M68KEMU_FAULT_STUB);
@@ -473,9 +473,9 @@ public:
                MOVE16 copies its 16-byte line. A program's own F-line handler
                (an FPU emulator) still gets the rest. */
             else if (exc == M68kException::LINEF &&
-                     (vec == 0 || vec == RTE_ADDR || vec == M68KEMU_SKIP4_STUB || vec == M68KEMU_FAULT_STUB) &&
+                     (vec == 0 || vec == M68KEMU_RTE_ADDR || vec == M68KEMU_SKIP4_STUB || vec == M68KEMU_FAULT_STUB) &&
                      emulate040(getPC0()))
-                m68k_write32(ctx, getVBR() + (ULONG)vector * 4, RTE_ADDR);
+                m68k_write32(ctx, getVBR() + (ULONG)vector * 4, M68KEMU_RTE_ADDR);
             else if (vec == 0)
                 m68k_write32(ctx, getVBR() + (ULONG)vector * 4, M68KEMU_FAULT_STUB);
 
@@ -517,7 +517,7 @@ public:
 
         /* Restore LINEA vector to normal RTE return (may have been
            redirected by a previous Supervisor() call) */
-        m68k_write32(ctx, M68K_VEC_LINEA, RTE_ADDR);
+        m68k_write32(ctx, M68K_VEC_LINEA, M68KEMU_RTE_ADDR);
 
         u32 pc = getPC0();
 
@@ -954,8 +954,8 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
             cpu.setUSP(usp + 16384);
     }
 
-    /* Write RTE at RTE_ADDR for LINEA exception return */
-    m68k_write16(ctx, RTE_ADDR, M68K_OP_RTE);
+    /* Write RTE at M68KEMU_RTE_ADDR for LINEA exception return */
+    m68k_write16(ctx, M68KEMU_RTE_ADDR, M68K_OP_RTE);
 
     /* Supervisor trampoline at SV_TRAMP_ADDR:
        ADDQ.L #8,SP   (508F)  — skip Moira's 68020 exception frame
@@ -963,8 +963,8 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
     m68k_write16(ctx, SV_TRAMP_ADDR,     M68K_OP_ADDQ8_SP);
     m68k_write16(ctx, SV_TRAMP_ADDR + 2, M68K_OP_JMP_A5);
 
-    /* Set LINEA exception vector to RTE_ADDR */
-    m68k_write32(ctx, M68K_VEC_LINEA, RTE_ADDR);
+    /* Set LINEA exception vector to M68KEMU_RTE_ADDR */
+    m68k_write32(ctx, M68K_VEC_LINEA, M68KEMU_RTE_ADDR);
 
     /* Push sentinel return address */
     u32 sp = cpu.getA(7);
@@ -995,13 +995,19 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
             m68k_write16(ctx, M68KEMU_VBL_STUB + i * 2, stub[i]);
         m68k_write32(ctx, 0x6C, M68KEMU_VBL_STUB);          /* level 3 autovector */
 
-        /* CIA timer stub at M68KEMU_CIA_STUB, reached through autovector 6:
-           the same, with the firing vector's is_Data and is_Code */
-        static const u16 cstub[] = { 0x48E7, 0xC0C6, 0x41F9, 0x00DF, 0xF000, 0x2279, 0x0000, M68KEMU_CIA_DATA,
-                                     0x2A79, 0x0000, M68KEMU_CIA_CODE, 0x2C78, 0x0004, 0x4E95, 0x4CDF, 0x6303, 0x4E73 };
-        for (unsigned i = 0; i < sizeof(cstub) / sizeof(cstub[0]); i++)
-            m68k_write16(ctx, M68KEMU_CIA_STUB + i * 2, cstub[i]);
-        m68k_write32(ctx, 0x78, M68KEMU_CIA_STUB);          /* level 6 autovector */
+        /* Separate CIA-A (level 2) and CIA-B (level 6) cells let a higher
+           interrupt preempt the CIA-A stub before its callback starts. */
+        for (unsigned c = 0; c < 2; c++)
+        {
+            u16 base = c ? M68KEMU_CIA_STUB : M68KEMU_CIAA_STUB;
+            u16 data = c ? M68KEMU_CIA_DATA : M68KEMU_CIAA_DATA;
+            u16 code = c ? M68KEMU_CIA_CODE : M68KEMU_CIAA_CODE;
+            const u16 cstub[] = { 0x48E7, 0xC0C6, 0x41F9, 0x00DF, 0xF000, 0x2279, 0x0000, data,
+                                  0x2A79, 0x0000, code, 0x2C78, 0x0004, 0x4E95, 0x4CDF, 0x6303, 0x4E73 };
+            for (unsigned i = 0; i < sizeof(cstub) / sizeof(cstub[0]); i++)
+                m68k_write16(ctx, base + i * 2, cstub[i]);
+            m68k_write32(ctx, c ? 0x78 : 0x68, base);
+        }
 
         /* addq.l #4,2(sp); rte */
         m68k_write16(ctx, M68KEMU_SKIP4_STUB,     0x586F);
@@ -1010,7 +1016,7 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
         /* A-line the dispatcher recognises as "unhandled exception" */
         m68k_write16(ctx, M68KEMU_FAULT_STUB, 0xA0FF);
         for (unsigned v = 2; v < 48; v++)
-            if (v != 10 && v != 27 && v != 30)               /* LINEA, levels 3 and 6 */
+            if (v != 10 && v != 26 && v != 27 && v != 30)    /* LINEA and levels 2, 3, 6 */
                 m68k_write32(ctx, v * 4, M68KEMU_FAULT_STUB);
         ctx->irq_stack_top = M68KEmu_HeapAlloc(ctx, 8192, 0);
         if (ctx->irq_stack_top)

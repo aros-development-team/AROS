@@ -7,6 +7,7 @@
 #include <exec/memory.h>
 #include <devices/audio.h>
 #include <devices/timer.h>
+#include <hardware/cia.h>
 #include <hardware/intbits.h>
 #include <proto/exec.h>
 #include <proto/timer.h>
@@ -21,6 +22,17 @@
 #define DMA_MASTER      0x0200
 #define DMA_AUDIO       0x000F
 #define INT_CONTROL_BITS 0x7FFF
+#define CIA_ECLOCK      709379
+#define CIA_ICR_SOURCES 0x1F
+#define CIA_ICR_IRQ     0x80
+#define CIA_CR_LOAD     0x10
+#define CIA_CRA_INPUT   0x20
+#define CIA_CRB_INPUT   0x60
+#define CIA_CRB_TA      0x40
+#define CIA_TOD_MASK    0xFFFFFF
+
+static const UWORD cia_irq_bit[] = { INTF_PORTS, INTF_EXTER };
+static const ULONG cia_stub[] = { M68KEMU_CIAA_STUB, M68KEMU_CIA_STUB };
 
 static UWORD custom_setclr(UWORD old, UWORD value, UWORD mask)
 {
@@ -30,9 +42,12 @@ static UWORD custom_setclr(UWORD old, UWORD value, UWORD mask)
 
 void m68k_chipset_start(struct M68KEmuContext *ctx)
 {
-    /* A guest program starts under Exec with both master enables set. */
+    /* Exec starts with both master enables and both CIA servers enabled. */
     ctx->chipset.dmacon = DMA_MASTER;
-    ctx->chipset.intena = INTF_INTEN;
+    ctx->chipset.intena = INTF_INTEN | INTF_PORTS | INTF_EXTER;
+    for (int c = 0; c < 2; c++)
+        for (int k = 0; k < 2; k++)
+            ctx->chipset.cia[c].timer[k].counter = ctx->chipset.cia[c].timer[k].latch = 0xFFFF;
 }
 
 void m68k_vbl_add_server(struct M68KEmuContext *ctx, ULONG is)
@@ -153,132 +168,242 @@ ULONG m68k_eclock_now(struct M68KEmuContext *ctx, ULONG *freq)
     return ev.ev_lo;
 }
 
-/* ── CIA timers: the code of an AddICRVector() vector runs when a running
-   timer reaches zero, at the E clock rate of its latch ── */
-static void cia_timer_control(struct M68KEmuContext *ctx, int chip, int timer, UBYTE cr)
+/* CIA /IRQ holds until ICR is read. Paula latches the request separately. */
+static void cia_assert_irq(struct M68KChipset *chip, int c)
 {
-    struct M68KCiaTimer *t = &ctx->chipset.cia_timer[chip][timer];
+    struct M68KCia *cia = &chip->cia[c];
 
-    if (cr & 1)
+    if (cia->icr_pending & cia->icr_enable)
+        cia->icr_irq = TRUE;
+    if (cia->icr_irq)
     {
-        ULONG latch = timer ? ctx->chipset.cia[chip].tb_latch : ctx->chipset.cia[chip].ta_latch;
-        ULONG freq = 709379, now = m68k_eclock_now(ctx, &freq);
-
-        /* the latch counts the Amiga's E clock; the timer runs on the native one */
-        t->period = (ULONG)(((unsigned long long)((latch ? latch : 0x10000) + 1) * freq) / 709379);
-        if (!t->period) t->period = 1;
-        t->next_e = now + t->period;
-        t->armed = TRUE;
+        chip->cia_requests |= cia_irq_bit[c];
+        chip->intreq |= cia_irq_bit[c];
     }
-    else
-        t->armed = FALSE;
 }
 
-static struct M68KCiaTimer *cia_live(struct M68KEmuContext *ctx, int chip, int timer)
+static UBYTE cia_setclr(UBYTE old, ULONG value)
 {
-    struct M68KCiaTimer *t = &ctx->chipset.cia_timer[chip][timer];
-    return t->armed && t->code && (ctx->chipset.cia_icr_enable[chip] & (1 << timer)) ? t : NULL;
+    UBYTE bits = value & CIA_ICR_SOURCES;
+    return (value & CIA_ICR_IRQ) ? old | bits : old & ~bits;
 }
 
-BOOL m68k_cia_armed(struct M68KEmuContext *ctx)
+/* Return the number of underflows, including a zero latch (one tick). */
+static unsigned long long cia_timer_advance(struct M68KCiaTimer *t, unsigned long long ticks)
 {
-    for (int c = 0; c < 2; c++)
-        for (int k = 0; k < 2; k++)
-            if (cia_live(ctx, c, k))
-                return TRUE;
-    return FALSE;
-}
+    ULONG period = (ULONG)t->latch + 1;
 
-/* microseconds until the earliest timer is due, 0 when one is */
-ULONG m68k_cia_next_us(struct M68KEmuContext *ctx)
-{
-    ULONG freq = 709379, now = m68k_eclock_now(ctx, &freq);
-    LONG best = -1;
-
-    for (int c = 0; c < 2; c++)
-        for (int k = 0; k < 2; k++)
-        {
-            struct M68KCiaTimer *t = cia_live(ctx, c, k);
-            LONG left;
-            if (!t) continue;
-            left = (LONG)(t->next_e - now);
-            if (left <= 0) return 0;
-            if (best < 0 || left < best) best = left;
-        }
-    if (best < 0) return 0xFFFFFFFF;
-    return (ULONG)(((unsigned long long)best * 1000000ULL) / (freq ? freq : 709379)) + 1;
-}
-
-/* a timer that is due: its vector, and the timer runs on or stops */
-BOOL m68k_cia_due(struct M68KEmuContext *ctx, ULONG *code, ULONG *data)
-{
-    ULONG now = m68k_eclock_now(ctx, NULL);
-
-    for (int c = 0; c < 2; c++)
-        for (int k = 0; k < 2; k++)
-        {
-            struct M68KCiaTimer *t = cia_live(ctx, c, k);
-            UBYTE *cr = k ? &ctx->chipset.cia[c].crb : &ctx->chipset.cia[c].cra;
-            if (!t || (LONG)(now - t->next_e) < 0) continue;
-            *code = t->code;
-            *data = t->data;
-            if (*cr & 8)                        /* one-shot */
-            {
-                t->armed = FALSE;
-                *cr &= ~1;
-            }
-            else
-            {
-                t->next_e += t->period;
-                if ((LONG)(now - t->next_e) > (LONG)(t->period * 4))
-                    t->next_e = now + t->period;    /* far behind: from now */
-            }
-            ctx->chipset.cia_count++;
-            return TRUE;
-        }
-    return FALSE;
-}
-
-/* ── ciaa.resource, ciab.resource: AddICRVector(D0=bit, A1=interrupt) gives
-   a timer its code, which runs each time the timer reaches zero (the
-   emulator's CIA timers count the E clock); the other sources never fire ── */
-ULONG m68k_cia_vector(struct M68KEmuContext *ctx, int chip, ULONG bit, ULONG is, BOOL add)
-{
-    struct M68KCiaTimer *t;
-
-    if (bit > 1 || !is)
+    if (!(t->control & CIACRAF_START))
         return 0;
-    t = &ctx->chipset.cia_timer[chip][bit];
+    if (ticks <= t->counter)
+    {
+        t->counter -= ticks;
+        return 0;
+    }
+    ticks -= (ULONG)t->counter + 1;
+    t->counter = t->latch;
+    if (t->control & CIACRAF_RUNMODE)
+    {
+        t->control &= ~CIACRAF_START;
+        return 1;
+    }
+    t->counter -= ticks % period;
+    return 1 + ticks / period;
+}
+
+/* Advance the PAL counters from the native E clock, retaining sub-tick phase.
+   Timer B can also count A underflows. No external CNT pulses are generated. */
+static ULONG cia_sync(struct M68KEmuContext *ctx)
+{
+    struct M68KChipset *chip = &ctx->chipset;
+    ULONG freq, now = m68k_eclock_now(ctx, &freq);
+    ULONG elapsed = now - chip->cia_last_e;
+    unsigned long long scaled, ticks;
+
+    if (!elapsed)
+        return freq;
+
+    scaled = (unsigned long long)elapsed * CIA_ECLOCK + chip->cia_phase;
+    ticks = scaled / freq;
+    chip->cia_last_e = now;
+    chip->cia_phase = scaled % freq;
+    for (int c = 0; c < 2; c++)
+    {
+        struct M68KCia *cia = &chip->cia[c];
+        struct M68KCiaTimer *a = &cia->timer[0], *b = &cia->timer[1];
+        unsigned long long a_pulses = cia_timer_advance(a, (a->control & CIA_CRA_INPUT) ? 0 : ticks);
+        UBYTE b_input = b->control & CIA_CRB_INPUT;
+
+        if (a_pulses) cia->icr_pending |= 1 << CIAICRB_TA;
+        if (cia_timer_advance(b, b_input == CIA_CRB_TA ? a_pulses : (b_input ? 0 : ticks)))
+            cia->icr_pending |= 1 << CIAICRB_TB;
+
+        cia_assert_irq(chip, c);
+
+        if (!cia->tod_stopped)
+        {
+            scaled = (unsigned long long)elapsed * (c ? 15625 : 50) + cia->tod_phase;
+            cia->tod = (cia->tod + scaled / freq) & CIA_TOD_MASK;
+            cia->tod_phase = scaled % freq;
+        }
+    }
+    return freq;
+}
+
+UBYTE m68k_cia_able(struct M68KEmuContext *ctx, int c, ULONG mask)
+{
+    struct M68KCia *cia = &ctx->chipset.cia[c];
+    UBYTE old = cia->icr_enable;
+
+    cia_sync(ctx);
+    cia->icr_enable = cia_setclr(old, mask);
+    cia_assert_irq(&ctx->chipset, c);
+    return old;
+}
+
+UBYTE m68k_cia_set(struct M68KEmuContext *ctx, int c, ULONG mask)
+{
+    struct M68KCia *cia = &ctx->chipset.cia[c];
+    UBYTE old;
+
+    cia_sync(ctx);
+    old = cia->icr_pending | cia->icr_running;
+    cia->icr_pending = cia_setclr(cia->icr_pending, mask);
+    if (mask & CIA_ICR_SOURCES)
+        cia->icr_irq = FALSE;
+    cia_assert_irq(&ctx->chipset, c);
+    return old;
+}
+
+ULONG m68k_cia_vector(struct M68KEmuContext *ctx, int c, ULONG bit, ULONG is, BOOL add)
+{
+    struct M68KCiaVector *v;
+
+    if (bit >= 5 || !is)
+        return 0;
+    v = &ctx->chipset.cia[c].vector[bit];
     if (add)
     {
-        if (t->owner)
-            return t->owner;
-        t->owner = is;
-        t->code = m68k_read32(ctx, is + 18);
-        t->data = m68k_read32(ctx, is + 14);
-        ctx->chipset.cia_icr_enable[chip] |= 1 << bit;
-        if (ctx->trace_calls)
-            bug("[m68kemu] cia%c timer %c vector: code %08lx data %08lx\n", 'a' + chip, 'A' + bit,
-                (unsigned long)t->code, (unsigned long)t->data);
-        return 0;
+        if (v->owner)
+            return v->owner;
+        v->owner = is;
+        v->code = m68k_read32(ctx, is + 18);
+        v->data = m68k_read32(ctx, is + 14);
+        m68k_cia_able(ctx, c, CIA_ICR_IRQ | (1 << bit));
     }
-    if (t->owner == is)
+    else if (v->owner == is)
     {
-        t->owner = t->code = t->data = 0;
-        t->armed = FALSE;
+        m68k_cia_able(ctx, c, 1 << bit);
+        v->owner = v->code = v->data = 0;
     }
     return 0;
 }
 
-UBYTE m68k_cia_able(struct M68KEmuContext *ctx, int chip, ULONG mask)
+static int cia_pending_vector(const struct M68KCia *cia)
 {
-    UBYTE old = ctx->chipset.cia_icr_enable[chip];
+    UBYTE pending = cia->icr_pending & cia->icr_enable;
 
-    if (mask & 0x80)
-        ctx->chipset.cia_icr_enable[chip] |= mask & 0x1F;
-    else
-        ctx->chipset.cia_icr_enable[chip] &= ~(mask & 0x1F);
-    return old;
+    for (int bit = 0; bit < 5; bit++)
+        if ((pending & (1 << bit)) && cia->vector[bit].code)
+            return bit;
+    return -1;
+}
+
+static void cia_ack(struct M68KChipset *chip, int c, UBYTE handled)
+{
+    struct M68KCia *cia = &chip->cia[c];
+
+    cia->icr_pending &= ~handled;
+    cia->icr_irq = FALSE;
+    chip->cia_requests &= ~cia_irq_bit[c];
+    chip->intreq &= ~cia_irq_bit[c];
+    cia_assert_irq(chip, c);
+}
+
+static void cia_take(struct M68KChipset *chip, int c, int bit, ULONG *code, ULONG *data)
+{
+    struct M68KCia *cia = &chip->cia[c];
+
+    *code = cia->vector[bit].code;
+    *data = cia->vector[bit].data;
+    cia->icr_running = 1 << bit;
+    cia_ack(chip, c, cia->icr_running);
+    chip->cia_count++;
+}
+
+/* Wait/Delay can call registered resource vectors while the CPU is parked. */
+static BOOL cia_wait_enabled(struct M68KEmuContext *ctx, int c)
+{
+    struct M68KChipset *chip = &ctx->chipset;
+    UWORD enable = INTF_INTEN | cia_irq_bit[c];
+
+    return !ctx->disable && (chip->intena & enable) == enable &&
+        !chip->cia[1].icr_running && (c || !chip->cia[0].icr_running);
+}
+
+static unsigned long long cia_timer_deadline(const struct M68KCia *cia, int k)
+{
+    const struct M68KCiaTimer *a = &cia->timer[0], *t = &cia->timer[k];
+    UBYTE input = t->control & (k ? CIA_CRB_INPUT : CIA_CRA_INPUT);
+
+    if (!(t->control & CIACRAF_START))
+        return 0;
+    if (!input)
+        return (ULONG)t->counter + 1;
+    if (k && input == CIA_CRB_TA && (a->control & CIACRAF_START) &&
+        !(a->control & CIA_CRA_INPUT) && (!(a->control & CIACRAF_RUNMODE) || !t->counter))
+        return a->counter + 1ULL + (unsigned long long)t->counter * (a->latch + 1UL);
+    return 0;
+}
+
+ULONG m68k_cia_next_us(struct M68KEmuContext *ctx)
+{
+    ULONG freq = cia_sync(ctx);
+    unsigned long long best = 0, host_ticks, us;
+
+    for (int c = 0; c < 2; c++)
+    {
+        const struct M68KCia *cia = &ctx->chipset.cia[c];
+
+        if (!cia_wait_enabled(ctx, c)) continue;
+        if (cia_pending_vector(cia) >= 0) return 0;
+        for (int k = 0; k < 2; k++)
+        {
+            unsigned long long left;
+
+            if (!cia->vector[k].code || !(cia->icr_enable & (1 << k))) continue;
+            left = cia_timer_deadline(cia, k);
+            if (left && (!best || left < best)) best = left;
+        }
+    }
+    if (!best) return 0xFFFFFFFFu;
+    host_ticks = (best * freq - ctx->chipset.cia_phase + CIA_ECLOCK - 1) / CIA_ECLOCK;
+    us = (host_ticks * 1000000ULL + freq - 1) / freq;
+    return us < 0xFFFFFFFFu ? (ULONG)us : 0xFFFFFFFEu;
+}
+
+BOOL m68k_cia_armed(struct M68KEmuContext *ctx)
+{
+    return m68k_cia_next_us(ctx) != 0xFFFFFFFFu;
+}
+
+int m68k_cia_due(struct M68KEmuContext *ctx, ULONG *code, ULONG *data)
+{
+    cia_sync(ctx);
+    for (int c = 1; c >= 0; c--)
+    {
+        int bit = cia_pending_vector(&ctx->chipset.cia[c]);
+
+        if (!cia_wait_enabled(ctx, c) || bit < 0) continue;
+        cia_take(&ctx->chipset, c, bit, code, data);
+        return c;
+    }
+    return -1;
+}
+
+void m68k_cia_done(struct M68KEmuContext *ctx, int c)
+{
+    ctx->chipset.cia[c].icr_running = 0;
 }
 
 static UBYTE custom_irq_level(UWORD pending)
@@ -295,50 +420,54 @@ static UBYTE custom_irq_level(UWORD pending)
 UBYTE m68k_chipset_poll_irq(struct M68KEmuContext *ctx, ULONG pc, BOOL poll_clock)
 {
     struct M68KChipset *chip = &ctx->chipset;
-    UWORD pending;
 
-    if (poll_clock && m68k_vbl_due(ctx))
+    for (int c = 0; c < 2; c++)
+        if (pc == cia_stub[c] + M68KEMU_CIA_RTE)
+            m68k_cia_done(ctx, c);
+    if (poll_clock)
     {
-        chip->intreq |= INTF_VERTB;
-        chip->vbl_count++;
+        if (m68k_vbl_due(ctx))
+        {
+            chip->intreq |= INTF_VERTB;
+            chip->vbl_count++;
+        }
+        cia_sync(ctx);
     }
-    if (ctx->disable)
+    if (ctx->disable || !(chip->intena & INTF_INTEN))
         return 0;
 
-    pending = (chip->intena & INTF_INTEN) ? chip->intena & chip->intreq : 0;
-    /* Keep one CIA vector ready and let a due VBlank run ahead of a new
-       timer. Preserve the code and data cells while the stub uses them. */
-    if (poll_clock && !chip->cia_irq && !(pending & INTF_VERTB) &&
-        (pc < M68KEMU_CIA_STUB || pc >= M68KEMU_CIA_DATA))
-    {
-        ULONG code, data;
-        if (m68k_cia_due(ctx, &code, &data))
-        {
-            m68k_write32_raw(ctx, M68KEMU_CIA_DATA, data);
-            m68k_write32_raw(ctx, M68KEMU_CIA_CODE, code);
-            chip->cia_irq = TRUE;
-        }
-    }
-    if (chip->cia_irq && (chip->intena & INTF_INTEN))
-        return 6;
-    return custom_irq_level(pending);
+    /* Both CIA lines and the Paula audio requests use the same arbiter. */
+    return custom_irq_level(chip->intena & chip->intreq);
 }
 
-BOOL m68k_chipset_irq_vector(struct M68KEmuContext *ctx, int vector, ULONG addr)
+ULONG m68k_chipset_irq_vector(struct M68KEmuContext *ctx, int vector, ULONG addr)
 {
     struct M68KChipset *chip = &ctx->chipset;
+    int c = vector == 30;
 
-    /* The default stubs can only call a registered VBlank or ready CIA
-       server. A program's own vector handles its own chipset requests. */
-    if (vector == 27 && addr == M68KEMU_VBL_STUB)
-        return chip->vbl_code && (chip->intena & chip->intreq & INTF_VERTB);
-    if (vector == 30)
+    if (vector == 27 && addr == M68KEMU_VBL_STUB &&
+        !(chip->vbl_code && (chip->intena & chip->intreq & INTF_VERTB)))
+        return M68KEMU_FAULT_STUB;
+    if ((vector == 26 || vector == 30) && addr == cia_stub[c])
     {
-        BOOL cia = chip->cia_irq;
-        chip->cia_irq = FALSE;
-        return cia || addr != M68KEMU_CIA_STUB;
+        struct M68KCia *cia = &chip->cia[c];
+        ULONG code, data;
+        int bit;
+
+        if (!(chip->cia_requests & cia_irq_bit[c]))
+            return M68KEMU_FAULT_STUB;
+        bit = cia_pending_vector(cia);
+        if (bit < 0)
+        {
+            /* The resource can have been masked or read before entry. */
+            cia_ack(chip, c, cia->icr_enable);
+            return M68KEMU_RTE_ADDR;
+        }
+        cia_take(chip, c, bit, &code, &data);
+        m68k_write32_raw(ctx, c ? M68KEMU_CIA_DATA : M68KEMU_CIAA_DATA, data);
+        m68k_write32_raw(ctx, c ? M68KEMU_CIA_CODE : M68KEMU_CIAA_CODE, code);
     }
-    return TRUE;
+    return addr;
 }
 
 /* ── The audio registers: a program that allocated its channels through
@@ -620,6 +749,7 @@ UWORD m68k_chipset_read16(struct M68KEmuContext *ctx, UWORD reg)
         case 0x01C: /* INTENAR */
             return ctx->chipset.intena;
         case 0x01E: /* INTREQR */
+            cia_sync(ctx);
             return ctx->chipset.intreq;
         case 0x002: /* DMACONR */
             return ctx->chipset.dmacon;
@@ -640,7 +770,11 @@ void m68k_chipset_write16(struct M68KEmuContext *ctx, UWORD reg, UWORD val)
             ctx->chipset.intena = custom_setclr(ctx->chipset.intena, val, INT_CONTROL_BITS);
             break;
         case CUSTOM_INTREQ:
+            cia_sync(ctx);
             ctx->chipset.intreq = custom_setclr(ctx->chipset.intreq, val, INT_CONTROL_BITS);
+            ctx->chipset.cia_requests &= ctx->chipset.intreq;
+            for (int c = 0; c < 2; c++)
+                cia_assert_irq(&ctx->chipset, c);
             break;
         case 0x02A: /* VPOSW */
             ctx->chipset.beam_lof = (val >> 15) & 1;
@@ -678,58 +812,97 @@ static BOOL cia_decode(ULONG addr, int *chip, int *reg)
 
 static UBYTE cia_read(struct M68KEmuContext *ctx, int chip, int reg)
 {
-    ULONG freq = 709379;
-    ULONG e = m68k_eclock_now(ctx, &freq);
-    const struct M68KCia *c = &ctx->chipset.cia[chip];
+    struct M68KCia *cia = &ctx->chipset.cia[chip];
+
+    if (reg >= 4)
+        cia_sync(ctx);
     switch (reg)
     {
-        case 0:  return c->pra ? c->pra : 0xFF;            /* PRA: no buttons, no disk change */
-        case 1:  return c->prb;
-        case 2:  return c->ddra;
-        case 3:  return c->ddrb;
-        case 4: case 5:                                   /* timer A, counting down at E rate */
+        case 0: return cia->pra ? cia->pra : 0xFF; /* no buttons, no disk change */
+        case 1: return cia->prb;
+        case 2: return cia->ddra;
+        case 3: return cia->ddrb;
+        case 4: case 5: case 6: case 7:
+            return cia->timer[(reg - 4) / 2].counter >> ((reg & 1) * 8);
+        case 8: case 9: case 10:
         {
-            UWORD latch = c->ta_latch ? c->ta_latch : 0xFFFF;
-            UWORD v = (UWORD)(latch - (e % (latch + 1u)));
-            return reg == 4 ? (UBYTE)v : (UBYTE)(v >> 8);
+            ULONG tod;
+
+            if (reg == 10 && !cia->tod_latched)
+            {
+                cia->tod_latch = cia->tod;
+                cia->tod_latched = TRUE;
+            }
+            tod = cia->tod_latched ? cia->tod_latch : cia->tod;
+            if (reg == 8) cia->tod_latched = FALSE;
+            return tod >> ((reg - 8) * 8);
         }
-        case 6: case 7:                                   /* timer B */
+        case 13:
         {
-            UWORD latch = c->tb_latch ? c->tb_latch : 0xFFFF;
-            UWORD v = (UWORD)(latch - (e % (latch + 1u)));
-            return reg == 6 ? (UBYTE)v : (UBYTE)(v >> 8);
+            UBYTE value = cia->icr_pending | (cia->icr_irq ? CIA_ICR_IRQ : 0);
+
+            cia->icr_pending = 0;
+            cia->icr_irq = FALSE;
+            return value;
         }
-        case 8: case 9: case 10:                          /* TOD: A at 50 Hz, B at horizontal rate */
-        {
-            ULONG rate = chip ? 15625 : 50;
-            ULONG tod = (ULONG)(((unsigned long long)e * rate) / freq) + c->tod_base;
-            tod &= 0xFFFFFF;
-            return (UBYTE)(tod >> ((reg - 8) * 8));
-        }
-        case 12: return 0;                                /* SDR */
-        case 13: return 0;                                /* ICR: nothing pending */
-        case 14: return c->cra;
-        case 15: return c->crb;
+        case 14: case 15: return cia->timer[reg - 14].control;
         default: return 0;
     }
 }
 
 static void cia_write(struct M68KEmuContext *ctx, int chip, int reg, UBYTE val)
 {
-    struct M68KCia *c = &ctx->chipset.cia[chip];
+    struct M68KCia *cia = &ctx->chipset.cia[chip];
+
+    if (reg == 13)
+    {
+        m68k_cia_able(ctx, chip, val);
+        return;
+    }
+    if (reg >= 4)
+        cia_sync(ctx);
     switch (reg)
     {
-        case 0:  c->pra = val; break;
-        case 1:  c->prb = val; break;
-        case 2:  c->ddra = val; break;
-        case 3:  c->ddrb = val; break;
-        case 4:  c->ta_latch = (UWORD)((c->ta_latch & 0xFF00) | val); break;
-        case 5:  c->ta_latch = (UWORD)((c->ta_latch & 0x00FF) | (val << 8)); break;
-        case 6:  c->tb_latch = (UWORD)((c->tb_latch & 0xFF00) | val); break;
-        case 7:  c->tb_latch = (UWORD)((c->tb_latch & 0x00FF) | (val << 8)); break;
-        case 14: c->cra = val; cia_timer_control(ctx, chip, 0, val); break;
-        case 15: c->crb = val; cia_timer_control(ctx, chip, 1, val); break;
-        default: break;                                   /* TOD writes, SDR, ICR mask: ignored */
+        case 0: cia->pra = val; break;
+        case 1: cia->prb = val; break;
+        case 2: cia->ddra = val; break;
+        case 3: cia->ddrb = val; break;
+        case 4: case 5: case 6: case 7:
+        {
+            struct M68KCiaTimer *t = &cia->timer[(reg - 4) / 2];
+
+            if (reg & 1)
+            {
+                t->latch = (t->latch & 0x00FF) | ((UWORD)val << 8);
+                if (!(t->control & CIACRAF_START)) t->counter = t->latch;
+            }
+            else
+                t->latch = (t->latch & 0xFF00) | val;
+            break;
+        }
+        case 8: case 9: case 10:
+        {
+            unsigned shift = (reg - 8) * 8;
+
+            if (cia->timer[1].control & CIACRBF_ALARM) break;
+            cia->tod = (cia->tod & ~(0xFFUL << shift)) | ((ULONG)val << shift);
+            if (reg == 10) cia->tod_stopped = TRUE;
+            if (reg == 8)
+            {
+                cia->tod_stopped = FALSE;
+                cia->tod_phase = 0;
+            }
+            break;
+        }
+        case 14: case 15:
+        {
+            struct M68KCiaTimer *t = &cia->timer[reg - 14];
+
+            if (val & CIA_CR_LOAD) t->counter = t->latch;
+            t->control = val & ~CIA_CR_LOAD;
+            break;
+        }
+        default: break;
     }
 }
 

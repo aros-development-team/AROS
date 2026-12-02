@@ -172,8 +172,10 @@ static void test_cia_registers(AROSMoira &cpu, AROSMoira &other)
 {
     clock_lo = 0x345;
     expect("CIA-A PRA idle", cpu.read8(cia_reg(0, 0)), 0xFF);
+#ifndef TEST_CIA_ICR
     expect("default CIA-A timer A low", cpu.read8(cia_reg(0, 4)), 0xBA);
     expect("default CIA-A timer A high", cpu.read8(cia_reg(0, 5)), 0xFC);
+#endif
     expect("CIA-A write status through engine",
            M68KEmu_EngineWrite(nullptr, &cpu, cia_reg(0, 0) + 0x40, 1, 0xA4, 0x804), 0);
     cpu.write8(cia_reg(0, 1), 0x41);
@@ -192,6 +194,7 @@ static void test_cia_registers(AROSMoira &cpu, AROSMoira &other)
     expect("CIA state belongs to this context", other.read8(cia_reg(0, 0)), 0xFF);
     cpu.write8(cia_reg(0, 0), 0);
     expect("CIA-A zero PRA fallback", cpu.read8(cia_reg(0, 0)), 0xFF);
+#ifndef TEST_CIA_ICR
     cpu.write8(cia_reg(0, 4), 0x34);
     cpu.write8(cia_reg(0, 5), 0x12);
     cpu.write8(cia_reg(1, 6), 0x13);
@@ -208,8 +211,10 @@ static void test_cia_registers(AROSMoira &cpu, AROSMoira &other)
     expect("CIA-B TOD horizontal rate middle", cpu.read8(cia_reg(1, 9)), 0x7A);
     expect("CIA-A SDR write ignored", cpu.read8(cia_reg(0, 12)), 0);
     expect("CIA-A ICR write and readback", cpu.read8(cia_reg(0, 13)), 0);
+#endif
 }
 
+#ifndef TEST_CIA_ICR
 static void test_irq(AROSMoira &cpu)
 {
     auto *ctx = cpu.ctx;
@@ -314,6 +319,161 @@ static void test_irq(AROSMoira &cpu)
     poll(cpu, 0x800, 1024);
     expect("VBlank can latch without a server", cpu.read16(0xDFF01E), INTF_VERTB);
 }
+#endif
+
+#ifdef TEST_CIA_ICR
+static void test_cia_icr()
+{
+    constexpr ULONG intena = 0xDFF09A, intreq = 0xDFF09C, intreqr = 0xDFF01E;
+    auto ctx = std::make_unique<M68KEmuContext>();
+    std::vector<UBYTE> memory(0x10000);
+    ctx->mem = memory.data();
+    ctx->mem_size = memory.size();
+    AROSMoira cpu(ctx.get());
+    clock_lo = 1000;
+    m68k_chipset_start(ctx.get());
+    auto write = [&](int chip, int reg, UBYTE val) { cpu.write8(cia_reg(chip, reg), val); };
+    auto read = [&](int chip, int reg) { return cpu.read8(cia_reg(chip, reg)); };
+    auto run = [&] { poll(cpu, 0x800, 1024); return cpu.ipl; };
+
+    expect("reset Timer A is stopped at ffff", read(0, 4), 0xFF);
+    write(0, 4, 3);
+    write(0, 5, 0);
+    write(0, 14, 1);
+    ++clock_lo;
+    expect("Timer A decrements while started", read(0, 4), 2);
+    write(0, 14, 0);
+    clock_lo += 20;
+    expect("Timer A holds its count while stopped", read(0, 4), 2);
+    write(0, 14, 1);
+    clock_lo += 2;
+    expect("Timer A resumes to zero", read(0, 4), 0);
+    expect("zero precedes underflow", read(0, 13), 0);
+    ++clock_lo;
+    expect("masked raw underflow sets no IPL", run(), 0);
+    expect("masked underflow is present in SetICR", ciaa_SetICR(ctx.get(), &cpu), 1);
+    write(0, 13, 0x81);
+    expect("enabling a pending source asserts PORTS", cpu.read16(intreqr), INTF_PORTS);
+    cpu.write16(intreq, INTF_PORTS);
+    expect("active CIA line reasserts after Paula ack", cpu.read16(intreqr), INTF_PORTS);
+    expect("AbleICR sees the hardware mask", ciaa_AbleICR(ctx.get(), &cpu), 1);
+    write(0, 13, 1);
+    expect("ICR returns status and summary", read(0, 13), 0x81);
+    expect("ICR read clears status and summary", read(0, 13), 0);
+    expect("CIA read leaves Paula request latched", cpu.read16(intreqr), INTF_PORTS);
+    cpu.write16(intreq, INTF_PORTS);
+    expect("ack after ICR read clears request", cpu.read16(intreqr), 0);
+    expect("AbleICR sees the hardware mask clear", ciaa_AbleICR(ctx.get(), &cpu), 0);
+    expect("continuous timer reloaded its latch", read(0, 4), 3);
+    write(0, 4, 7);
+    write(0, 5, 0);
+    expect("running timer latch write preserves count", read(0, 4), 3);
+    write(0, 14, 0x11);
+    expect("force load copies the new latch", read(0, 4), 7);
+    expect("force load bit reads as zero", read(0, 14), 1);
+    write(0, 14, 0);
+
+    write(1, 6, 0);
+    write(1, 7, 0);
+    write(1, 15, 9);
+    ++clock_lo;
+    expect("one-shot stops without a vector", read(1, 15), 8);
+    expect("zero latch underflows after one tick", read(1, 13), 2);
+    clock_lo += 4;
+    expect("one-shot does not fire twice", read(1, 13), 0);
+
+    cpu.d0 = 0x82;
+    expect("ciab SetICR initially clear", ciab_SetICR(ctx.get(), &cpu), 0);
+    cpu.d0 = 0;
+    expect("ciaa SetICR uses a separate chip", ciaa_SetICR(ctx.get(), &cpu), 0);
+    expect("ciab SetICR sees software pending", ciab_SetICR(ctx.get(), &cpu), 2);
+    cpu.d0 = 2;
+    expect("ciab SetICR clear returns old flags", ciab_SetICR(ctx.get(), &cpu), 2);
+    expect("ciab SetICR clear reaches ICR", read(1, 13), 0);
+
+    m68k_write32(ctx.get(), 0x400 + 14, 0xA1);
+    m68k_write32(ctx.get(), 0x400 + 18, 0xA5);
+    m68k_write32(ctx.get(), 0x420 + 14, 0xB1);
+    m68k_write32(ctx.get(), 0x420 + 18, 0xB5);
+    cpu.d0 = 0;
+    cpu.a1 = 0x400;
+    expect("install CIA-A timer A server", ciaa_AddICRVector(ctx.get(), &cpu), 0);
+    cpu.d0 = 1;
+    cpu.a1 = 0x420;
+    expect("install CIA-B timer B server", ciab_AddICRVector(ctx.get(), &cpu), 0);
+    write(0, 14, 0x19);
+    write(1, 6, 7);
+    write(1, 7, 0);
+    write(1, 15, 0x19);
+    clock_lo += 7;
+    expect("host Wait deadline is one PAL tick away", m68k_cia_next_us(ctx.get()), 2);
+    ++clock_lo;
+    ctx->disable = 1;
+    expect("Disable gates delivery while CIA timers expire", run(), 0);
+    cpu.write16(intena, INTF_SETCLR | INTF_AUD0);
+    cpu.write16(intreq, INTF_SETCLR | INTF_AUD0);
+    expect("both CIAs and audio are latched", cpu.read16(intreqr), INTF_PORTS | INTF_AUD0 | INTF_EXTER);
+    ctx->disable = 0;
+    expect("CIA-B precedes Paula audio", run(), 6);
+    expect("guest level 6 vector stays installed", enter_vector(cpu, 30, 0x900), 0x900);
+    expect("guest vector leaves EXTER pending", cpu.read16(intreqr), INTF_PORTS | INTF_AUD0 | INTF_EXTER);
+    expect("default CIA-B entry", enter_vector(cpu, 30, M68KEMU_CIA_STUB), M68KEMU_CIA_STUB);
+    expect("default CIA-B loads its handler", m68k_read32(ctx.get(), M68KEMU_CIA_CODE), 0xB5);
+    cpu.d0 = 0;
+    expect("SetICR reports CIA-B source to its running handler", ciab_SetICR(ctx.get(), &cpu), 2);
+    poll(cpu, M68KEMU_CIA_STUB + M68KEMU_CIA_RTE, 1);
+    expect("SetICR clears executing status after the CIA-B stub", ciab_SetICR(ctx.get(), &cpu), 0);
+    expect("Paula audio precedes CIA-A", run(), 4);
+    cpu.write16(intreq, INTF_AUD0);
+    expect("CIA-A reaches level 2", run(), 2);
+    expect("default CIA-A entry", enter_vector(cpu, 26, M68KEMU_CIAA_STUB), M68KEMU_CIAA_STUB);
+    expect("default CIA-A loads its own handler", m68k_read32(ctx.get(), M68KEMU_CIAA_CODE), 0xA5);
+    expect("CIA-B handler cell is independent", m68k_read32(ctx.get(), M68KEMU_CIA_CODE), 0xB5);
+    expect("both CIA requests acknowledged", cpu.read16(intreqr), 0);
+    poll(cpu, M68KEMU_CIAA_STUB + M68KEMU_CIA_RTE, 1);
+    expect("both one-shot callbacks ran once", run(), 0);
+
+    write(1, 4, 1);
+    write(1, 5, 0);
+    write(1, 6, 2);
+    write(1, 7, 0);
+    write(1, 14, 1);
+    write(1, 15, 0x49);
+    clock_lo += 5;
+    expect("Timer B counts two Timer A underflows", read(1, 6), 0);
+    expect("cascade Wait deadline follows Timer A", m68k_cia_next_us(ctx.get()), 2);
+    ++clock_lo;
+    ULONG code = 0, data = 0;
+    expect("Wait dispatch selects the due CIA-B vector", m68k_cia_due(ctx.get(), &code, &data), 1);
+    expect("Wait dispatch uses the registered code", code, 0xB5);
+    expect("Wait dispatch uses the registered data", data, 0xB1);
+    expect("Wait dispatch preserves masked Timer A status", read(1, 13), 1);
+    poll(cpu, M68KEMU_CIA_STUB + M68KEMU_CIA_RTE, 1);
+    write(1, 14, 0);
+
+    write(0, 10, 0x12);
+    write(0, 9, 0x34);
+    clock_lo += clock_frequency;
+    expect("TOD high write stops counting", read(0, 9), 0x34);
+    write(0, 8, 0xFE);
+    expect("TOD high read latches the sample", read(0, 10), 0x12);
+    clock_lo += clock_frequency;
+    expect("TOD mid uses the high-byte snapshot", read(0, 9), 0x34);
+    expect("TOD low uses and releases the snapshot", read(0, 8), 0xFE);
+    expect("running TOD rolled into the middle byte", read(0, 9), 0x35);
+    expect("running CIA-A TOD adds 50 ticks", read(0, 8), 0x30);
+
+    cpu.d0 = 5;
+    cpu.a1 = 0x400;
+    expect("install VBlank server", thunk_exec_AddIntServer(ctx.get(), &cpu), 0);
+    expect("VBlank still raises level 3", run(), 3);
+    expect("VBlank enters its default stub", enter_vector(cpu, 27, M68KEMU_VBL_STUB), M68KEMU_VBL_STUB);
+    expect("VBlank request stays pending for its stub", cpu.read16(intreqr), INTF_VERTB);
+    cpu.write16(intreq, INTF_VERTB);
+    expect("VBlank ack clears delivery", run(), 0);
+    m68k_vbl_close(ctx.get());
+}
+#endif
 
 static void test_custom_irq(AROSMoira &cpu, AROSMoira &other)
 {
@@ -467,7 +627,11 @@ int main()
     test_beam(cpu, other_cpu);
     test_cia_registers(cpu, other_cpu);
     test_custom_irq(cpu, other_cpu);
+#ifdef TEST_CIA_ICR
+    test_cia_icr();
+#else
     test_irq(cpu);
+#endif
     test_paula(cpu, other_cpu);
     m68k_vbl_close(ctx.get());
     m68k_vbl_close(other.get());

@@ -147,15 +147,16 @@ void m68k_ts_timers_free(struct M68KTaskState *ts)
 void m68k_cia_service(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
 {
     ULONG code, data, regs[15];
-    int n = 0;
+    int n = 0, chip;
 
-    while (n++ < 4 && m68k_cia_due(ctx, &code, &data))
+    while (n++ < 4 && (chip = m68k_cia_due(ctx, &code, &data)) >= 0)
     {
         memset(regs, 0, sizeof(regs));
         regs[9] = data;                  /* A1 */
         regs[13] = code;                 /* A5 */
         regs[14] = ctx->m68k_sysbase;    /* A6 */
         M68KEmu_Call68k(ctx, ts->cur_cpu, code, regs);
+        m68k_cia_done(ctx, chip);
     }
 }
 
