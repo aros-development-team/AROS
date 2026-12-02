@@ -32,7 +32,7 @@
 #define AROS_QUADALIGN		   8 /* Alignment for QUAD */
 #define AROS_PTRALIGN		   4 /* Alignment for PTR */
 #define AROS_IPTRALIGN		   4 /* Alignment for IPTR */
-#define AROS_DOUBLEALIGN	   4 /* Alignment for double */
+#define AROS_DOUBLEALIGN	   8 /* Alignment for double */
 #define AROS_WORSTALIGN 	  16 /* Worst case alignment */
 #define AROS_STACKALIGN		  16 /* Stack alignment, see note below */
 
@@ -44,8 +44,6 @@
  */
 
 #define AROS_32BIT_TYPE         int
-/* For ABI V1 this should be done in common cpu.h */
-#define AROS_LARGEST_TYPE   long long
 
 /* Use C pointer and string for the BCPL pointers and strings
  * For a normal ABI these should not be defined for maximum source code
