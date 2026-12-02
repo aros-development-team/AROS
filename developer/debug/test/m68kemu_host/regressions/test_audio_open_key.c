@@ -224,7 +224,7 @@ static ULONG m68k_bptr_out(struct M68KEmuContext *ctx, BPTR b) { return b; }
 static unsigned checks, failures;
 #define CHECK(test) do { \
     checks++; \
-    if (!(test)) { fprintf(stderr, "%u: %s\n", __LINE__, #test); failures++; } \
+    if (!(test)) { fprintf(stderr, "%d: %s\n", __LINE__, #test); failures++; } \
 } while (0)
 
 
