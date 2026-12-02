@@ -59,7 +59,8 @@ enum { BITMAP = 0x80, OWN_RP = 0x100, SHADOW_RP = 0x200, PIXELS = 0x300, PALETTE
 static struct BitMap bitmap;
 static struct RastPort shadow_rp, handled_rp;
 static void *seen_rp, *seen_buffer;
-static ULONG seen_lvo, seen_colour;
+static ULONG seen_lvo, seen_colour, seen_second, seen_unused;
+static const void *short_guest_palette;
 static unsigned failures;
 
 static void *shadow_lookup(struct M68KEmuContext *ctx, ULONG addr)
@@ -115,7 +116,15 @@ static ULONG record_lut(void *rp, void *src, void *palette)
 {
     seen_colour = 0;
     if (palette)
+    {
         memcpy(&seen_colour, palette, sizeof(seen_colour));
+        if (short_guest_palette && palette != short_guest_palette)
+        {
+            const ULONG *colours = palette;
+            seen_second = colours[1];
+            seen_unused = colours[2] | colours[255];
+        }
+    }
     return record_call(198, rp, src);
 }
 
@@ -189,9 +198,17 @@ static void call_pixel(struct M68KEmuContext *ctx, const struct M68KThunkEntry *
     if (lvo == 198)
     {
         check(seen_colour == 0x00123456, lvo, "XRGB8 colour must be in native byte order");
-        cpu.a[2] = ctx->mem_size - 8;
+        const UBYTE short_table[] = {0, 0x12, 0x34, 0x56, 0, 0x9a, 0xbc, 0xde, 0xff};
+        cpu.a[2] = ctx->mem_size - sizeof(short_table);
+        memcpy(ctx->mem + cpu.a[2], short_table, sizeof(short_table));
+        short_guest_palette = ctx->mem + cpu.a[2];
         seen_lvo = 0;
-        check(entry->thunk(ctx, &cpu) == 0 && seen_lvo == 0, lvo, "short palette must skip the native call");
+        seen_second = seen_unused = (ULONG)-1;
+        check(entry->thunk(ctx, &cpu) == lvo && seen_lvo == lvo && seen_rp == native, lvo,
+              "short palette with two complete entries reaches native drawing");
+        check(seen_colour == 0x00123456 && seen_second == 0x009abcde && seen_unused == 0, lvo,
+              "short palette converts complete entries and zeroes the rest");
+        short_guest_palette = NULL;
     }
 }
 

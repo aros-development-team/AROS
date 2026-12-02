@@ -7946,7 +7946,7 @@ static IPTR thunk_cybergraphics_WriteLUTPixelArray_m(struct M68KEmuContext *ctx,
     struct RastPort *rp = cgx_rastport_in(ctx, THUNK_A(1));
     ULONG mctab = THUNK_A(2);
     UBYTE fmt = (UBYTE)THUNK_D(7);
-    ULONG ctab[256];
+    ULONG ctab[256] = { 0 };
     APTR table;
 
     if (!src || !rp || !mctab)
@@ -7954,10 +7954,15 @@ static IPTR thunk_cybergraphics_WriteLUTPixelArray_m(struct M68KEmuContext *ctx,
     if (fmt == CTABFMT_XRGB8 && mctab < M68KEMU_HANDLE_BASE &&
         !shadow_lookup(ctx, mctab))
     {
-        if (!m68k_in_mem(ctx, mctab, sizeof(ctab)))
+        ULONG entries;
+
+        if (!m68k_in_mem(ctx, mctab, sizeof(ctab[0])))
             return 0;
-        for (int i = 0; i < 256; i++)
-            ctab[i] = m68k_read32(ctx, mctab + (ULONG)i * 4);
+        entries = (ctx->mem_size - mctab) / sizeof(ctab[0]);
+        if (entries > sizeof(ctab) / sizeof(ctab[0]))
+            entries = sizeof(ctab) / sizeof(ctab[0]);
+        for (ULONG i = 0; i < entries; i++)
+            ctab[i] = m68k_read32(ctx, mctab + i * sizeof(ctab[0]));
         table = ctab;
     }
     else

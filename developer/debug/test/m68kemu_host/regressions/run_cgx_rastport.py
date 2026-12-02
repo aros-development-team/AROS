@@ -22,8 +22,9 @@ def table_entries(path, kind):
                       kind + r'\[\] = \{(.*?)(?=^\};)', path.read_text(), re.M | re.S)
     if not match:
         return {}
-    return {int(lvo): thunk for lvo, thunk in
-            re.findall(r'\{\s*(\d+),\s*(\w+)\s*\}', match[1])}
+    entries = re.findall(r'\{\s*(\d+),\s*(\w+)\s*\}', match[1])
+    assert len({lvo for lvo, _ in entries}) == len(entries), 'duplicate CyberGraphX LVO'
+    return {int(lvo): thunk for lvo, thunk in entries}
 
 
 def run(args, output):
@@ -33,6 +34,9 @@ def run(args, output):
     intern = rom / 'm68kemu_intern.h'
     manual = table_entries(thunks, 'manual')
     fallback = table_entries(generated, 'gen')
+    if any(lvo in manual for lvo in LVOS):
+        assert manual.get(96) == 'thunk_cybergraphics_GetCyberMapAttr_m'
+        assert len(set(LVOS) & manual.keys()) == len(LVOS)
     if manual:
         opening = extract_function(thunks, 'M68KEmu_OpenLibrary')
         assert re.search(r'if \(strcmp\(name, "cybergraphics.library"\) == 0\) \{\s*'
