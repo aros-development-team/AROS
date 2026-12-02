@@ -1727,3 +1727,16 @@ for running the same fixture against a separate baseline tree.
 The real OpenDevice bridge calls a native double that assigns an audio key
 and channel mask. The fixture checks the big-endian key returned to the
 guest and verifies that a failed open leaves the caller's key alone.
+
+## audio-copied-requests
+
+Run `make test-audio-copied-requests` or `make test-audio-copied-requests-sanitize` from
+`developer/debug/test/m68kemu_host`. The runner accepts `--source-root`
+for running the same fixture against a separate baseline tree.
+
+The real guest submission and reply paths run against recording Exec
+operations. The fixture copies an open request, changes its reply port and
+checks distinct native storage, Exec flag replacement, message priority
+and final reply identity. It exercises port changes, reclamation under
+table pressure, preservation of an unread reply, and a fresh open at an
+address previously occupied by a copy.

@@ -210,6 +210,14 @@ static ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, ULONG num, CONST_S
 }
 static ULONG m68k_bptr_out(struct M68KEmuContext *ctx, BPTR b) { return b; }
 
+static struct M68KIoMap *io_open_slot(struct M68KEmuContext *ctx, ULONG addr)
+{
+    for (ULONG i = 0; i < M68KEMU_MAX_IOREQS; i++)
+        if (!ctx->ioreqs[i].native)
+            return &ctx->ioreqs[i];
+    return NULL;
+}
+
 #include "audio_bridge.inc"
 
 

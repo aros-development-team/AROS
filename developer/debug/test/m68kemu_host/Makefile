@@ -478,3 +478,14 @@ test-audio-open-key-sanitize:
 	python3 regressions/run_audio_open_key.py --cc "$(CC)" --sanitize
 
 .PHONY: test-audio-open-key test-audio-open-key-sanitize
+
+# Focused audio-copied-requests regression.
+test: test-audio-copied-requests
+
+test-audio-copied-requests:
+	python3 regressions/run_audio_copied_requests.py --cc "$(CC)"
+
+test-audio-copied-requests-sanitize:
+	python3 regressions/run_audio_copied_requests.py --cc "$(CC)" --sanitize
+
+.PHONY: test-audio-copied-requests test-audio-copied-requests-sanitize
