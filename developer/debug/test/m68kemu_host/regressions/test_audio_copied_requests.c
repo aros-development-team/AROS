@@ -394,7 +394,9 @@ struct NotifyMessage { struct Message nm_ExecMessage; ULONG nm_Class, nm_Code; }
 #define NOTIFY_CODE 0x1234
 #define THUNK_A(n) M68KEmu_GetA(cpu, n)
 
-static void window_flags_in(struct M68KEmuContext *ctx) {}
+#include "window_flags_fixture.h"
+
+static void fixture_window_flags_in(struct M68KEmuContext *ctx) {}
 static ULONG m68k_port_is_68k(struct M68KEmuContext *ctx, ULONG addr) { return 0; }
 static ULONG m68k_port_wait(struct M68KEmuContext *ctx, ULONG addr) { return 0; }
 static ULONG m68k_port_getmsg(struct M68KEmuContext *ctx, ULONG addr) { return 0; }
