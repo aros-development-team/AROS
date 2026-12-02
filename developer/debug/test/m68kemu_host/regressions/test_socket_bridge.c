@@ -122,6 +122,20 @@ static LONG getsockopt(LONG s, LONG lv, LONG n, void *v, socklen_t *l) { last.s 
 /* AROSTCP clears IOCPARM_LEN = sizeof(long) bytes for an _IOR request before it writes the int */
 static LONG IoctlSocket(LONG s, ULONG req, char *a) { last.s = s; last.req = req; last.val = *(int *)a; if (req == FIONREAD) memset(a, 0, sizeof(long)); *(int *)a = 777; return nret; }
 static LONG CloseSocket(LONG s) { last.s = s; return nret; }
+static int native_calls;
+static void (*after_accept)(void);
+static BOOL recv_without_peer;
+static struct sockaddr_in peer_sa;    /* what accept/recvfrom/getsockname report */
+static LONG bind(LONG s, struct sockaddr *a, socklen_t l) { native_calls++; last.s = s; last.len = (LONG)l; memcpy(&last.sa, a, sizeof(last.sa)); return nret; }
+static LONG listen(LONG s, LONG b) { native_calls++; last.s = s; last.len = b; return nret; }
+static LONG accept(LONG s, struct sockaddr *a, socklen_t *l) { native_calls++; blocked_with_gil |= gil_held; last.s = s; last.name = a != NULL; if (a) { memcpy(a, &peer_sa, sizeof(peer_sa)); *l = sizeof(peer_sa); } if (after_accept) after_accept(); return nret; }
+static LONG sendto(LONG s, const void *b, LONG l, LONG f, const struct sockaddr *to, socklen_t tl)
+{ native_calls++; blocked_with_gil |= gil_held; last.s = s; last.buf = (void *)b; last.len = l; last.flags = f; last.name = to != NULL; if (to) memcpy(&last.sa, to, sizeof(last.sa)); last.level = (LONG)tl; return nret; }
+static LONG recvfrom(LONG s, void *b, LONG l, LONG f, struct sockaddr *from, socklen_t *fl)
+{ native_calls++; blocked_with_gil |= gil_held; last.s = s; last.buf = b; last.len = l; last.flags = f; if (nret > 0) memset(b, 0xCD, (size_t)nret); if (from && recv_without_peer) *fl = 0; else if (from) { memcpy(from, &peer_sa, sizeof(peer_sa)); *fl = sizeof(peer_sa); } return nret; }
+static LONG shutdown(LONG s, LONG h) { native_calls++; last.s = s; last.len = h; return nret; }
+static LONG getsockname(LONG s, struct sockaddr *a, socklen_t *l) { native_calls++; last.s = s; last.name = 0; memcpy(a, &peer_sa, sizeof(peer_sa)); *l = sizeof(peer_sa); return nret; }
+static LONG getpeername(LONG s, struct sockaddr *a, socklen_t *l) { native_calls++; last.s = s; last.name = 1; memcpy(a, &peer_sa, sizeof(peer_sa)); *l = sizeof(peer_sa); return nret; }
 static LONG WaitSelect(LONG n, fd_set *r, fd_set *w, fd_set *e, struct timeval *t, ULONG *m)
 {
     blocked_with_gil |= gil_held; last.len = n;
@@ -176,13 +190,18 @@ static ULONG r32(ULONG a) { return ((ULONG)mem[a] << 24) | ((ULONG)mem[a + 1] <<
 #define ERRNO_CELL 0x4000
 static void reset(void) { memset(&R, 0, sizeof(R)); memset(&last, 0, sizeof(last)); nret = 0; nerrno = 0; blocked_with_gil = 0; gil_releases = 0; memset(mem + ERRNO_CELL, 0, 4); }
 
+static IPTR call_socket(UWORD lvo)
+{
+    for (int i = 0; i < setup_count; i++)
+        if (setup_table[i].lvo == lvo)
+            return setup_table[i].fn(&ctx, &R);
+    return 0;   /* the emulator returns zero for an unimplemented vector */
+}
+
 static IPTR call_socket_taglist(ULONG list)
 {
     R.a[0] = list;
-    for (int i = 0; i < setup_count; i++)
-        if (setup_table[i].lvo == 294)
-            return setup_table[i].fn(&ctx, &R);
-    return 0;   /* the emulator returns zero for an unimplemented vector */
+    return call_socket(294);
 }
 
 static void test_taglist(void)
@@ -286,6 +305,78 @@ static void test_library_lifetime(void)
           "task exit releases any remaining native opens");
 }
 
+static void change_peer_length(void)
+{
+    w32(0x5120, 16);
+}
+
+static void test_address_calls(void)
+{
+    reset();
+    R.a[0] = ERRNO_CELL;
+    R.d[0] = 4;
+    thunk_socket_SetErrnoPtr(&ctx, &R);
+    /* bind, listen, accept */
+    reset(); native_calls = 0; memset(mem + 0x5000, 0, 16); mem[0x5001] = 2; mem[0x5002] = 0x1F; mem[0x5003] = 0x90;   /* port 8080, INADDR_ANY */
+    R.d[0] = 7; R.a[0] = 0x5000; R.d[1] = 16;
+    CHECK(call_socket(36) == 0 && last.sa.sin_family == AF_INET && last.len == sizeof(struct sockaddr_in) && mem[0x5002] == 0x1F, "bind: sockaddr converted");
+    reset(); R.d[0] = 7; R.d[1] = 5;
+    CHECK(call_socket(42) == 0 && last.s == 7 && last.len == 5, "listen passed on");
+    memset(&peer_sa, 0, sizeof(peer_sa)); peer_sa.sin_len = sizeof(peer_sa); peer_sa.sin_family = AF_INET;
+    memcpy(&peer_sa.sin_port, "\x30\x39", 2); memcpy(&peer_sa.sin_addr, "\x0a\x00\x02\x02", 4);       /* 10.0.2.2:12345 */
+    reset(); memset(mem + 0x5100, 0xEE, 32); w32(0x5120, 16); R.d[0] = 7; R.a[0] = 0x5100; R.a[1] = 0x5120; nret = 8;
+    CHECK(call_socket(48) == 8 && !blocked_with_gil, "accept: the native descriptor, lock released");
+    CHECK(mem[0x5100] == 16 && mem[0x5101] == 2 && mem[0x5102] == 0x30 && mem[0x5103] == 0x39 && mem[0x5104] == 10 && mem[0x5107] == 2 && r32(0x5120) == 16,
+          "accept: the peer in the 68k layout (len 16, family 2, network order), length 16");
+    reset(); w32(0x5120, 6); memset(mem + 0x5100, 0xEE, 16); R.d[0] = 7; R.a[0] = 0x5100; R.a[1] = 0x5120; nret = 9;
+    CHECK(call_socket(48) == 9 && mem[0x5105] == 0 && mem[0x5106] == 0xEE && r32(0x5120) == 16, "accept: a short buffer gets 6 bytes, the length says 16");
+    reset(); native_calls = 0; R.a[0] = 0x5100; R.a[1] = sizeof(mem) - 2;
+    CHECK(call_socket(48) == 0xFFFFFFFFu && r32(ERRNO_CELL) == EFAULT && native_calls == 0, "accept: addrlen outside memory: EFAULT before the native call (no socket left behind)");
+    reset(); R.d[0] = 7; nret = 10;
+    CHECK(call_socket(48) == 10 && !last.name, "accept without an address");
+
+    /* A second task can change the length while accept is blocked. */
+    reset(); memset(mem + 0x5100, 0xEE, 16); w32(0x5120, 6);
+    R.a[0] = 0x5100; R.a[1] = 0x5120; nret = 8; after_accept = change_peer_length;
+    CHECK(call_socket(48) == 8 && mem[0x5105] == 0 && mem[0x5106] == 0xEE &&
+          r32(0x5120) == 16, "accept uses the length checked before it released the lock");
+    after_accept = NULL;
+    reset(); native_calls = 0; R.a[0] = 0x5100;
+    CHECK(call_socket(48) == 0xFFFFFFFFu && r32(ERRNO_CELL) == EFAULT &&
+          native_calls == 0, "accept requires a length when an output address is supplied");
+
+    /* sendto, recvfrom, shutdown */
+    reset(); memset(mem + 0x5200, 0, 16); mem[0x5201] = 2; mem[0x5202] = 0; mem[0x5203] = 53; memcpy(mem + 0x5204, "\x0a\x00\x02\x03", 4);
+    R.d[0] = 7; R.a[0] = 0x2000; R.d[1] = 40; R.d[2] = 0; R.a[1] = 0x5200; R.d[3] = 16; nret = 40;
+    CHECK(call_socket(60) == 40 && last.buf == mem + 0x2000 && last.name == 1 && last.sa.sin_family == AF_INET && !blocked_with_gil, "sendto: buffer in place, address converted");
+    reset(); R.d[0] = 7; R.a[0] = 0x2000; R.d[1] = 4; nret = 4;
+    CHECK(call_socket(60) == 4 && last.name == 0, "sendto without an address");
+    reset(); native_calls = 0; R.a[0] = 0x2000; R.d[1] = 4; R.a[1] = 0x5200; R.d[3] = 3;
+    CHECK(call_socket(60) == 0xFFFFFFFFu && r32(ERRNO_CELL) == EINVAL && native_calls == 0, "sendto tolen 3: EINVAL, no native call");
+    reset(); invalidations = 0; memset(mem + 0x5300, 0, 16); w32(0x5310, 16); R.d[0] = 7; R.a[0] = 0x3000; R.d[1] = 64; R.a[1] = 0x5300; R.a[2] = 0x5310; nret = 12;
+    CHECK(call_socket(72) == 12 && mem[0x3000] == 0xCD && invalidations == 1 && mem[0x5301] == 2 && mem[0x5304] == 10 && r32(0x5310) == 16 && !blocked_with_gil,
+          "recvfrom: data in place, the sender in the 68k layout, engine told");
+    reset(); native_calls = 0; ctx.low_guard = 1; R.a[0] = 0x3000; R.d[1] = 8; R.a[1] = 0x5300; R.a[2] = 0x160;
+    CHECK(call_socket(72) == 0xFFFFFFFFu && r32(ERRNO_CELL) == EFAULT && native_calls == 0, "recvfrom: fromlen over the stubs: EFAULT, no native call");
+    ctx.low_guard = 0;
+    reset(); R.d[0] = 7; R.d[1] = 2;
+    CHECK(call_socket(84) == 0 && last.len == 2, "shutdown passed on");
+
+    reset(); w32(0x5310, 16); memset(mem + 0x5300, 0xEE, 16);
+    R.a[1] = 0x5300; R.a[2] = 0x5310; recv_without_peer = TRUE;
+    CHECK(call_socket(72) == 0 && !r32(0x5310) && mem[0x5300] == 0xEE,
+          "recvfrom without a native source address reports zero bytes of address");
+    recv_without_peer = FALSE;
+
+    /* getsockname, getpeername */
+    reset(); w32(0x5410, 16); R.d[0] = 7; R.a[0] = 0x5400; R.a[1] = 0x5410;
+    CHECK(call_socket(102) == 0 && last.name == 0 && mem[0x5401] == 2 && r32(0x5410) == 16, "getsockname in the 68k layout");
+    reset(); w32(0x5410, 16); R.d[0] = 7; R.a[0] = 0x5400; R.a[1] = 0x5410;
+    CHECK(call_socket(108) == 0 && last.name == 1, "getpeername");
+    reset(); R.d[0] = 7; R.a[0] = 0x5400; R.a[1] = 0;
+    CHECK(call_socket(102) == 0xFFFFFFFFu && r32(ERRNO_CELL) == EFAULT, "getsockname without a length: EFAULT");
+}
+
 int main(void)
 {
     /* open */
@@ -293,7 +384,7 @@ int main(void)
     CHECK(m68k_socket_open(&ctx, "bsdsocket.library") == 0 && setup_calls == 0, "no native stack: no base");
     stack_up = 1;
     CHECK(m68k_socket_open(&ctx, "bsdsocket.library") == 0x9000 && setup_calls == 1, "native stack: a base");
-    CHECK(setup_vectors == 54 && setup_count == 12, "jump table to -300, including -294");
+    CHECK(setup_vectors == 54, "jump table to -300");
     CHECK(opens == 1 && closes == 1, "the probe open is closed again");
 
     /* per-task base, errno cell */
@@ -402,6 +493,8 @@ int main(void)
     ctx.low_guard = 0;
     reset(); R.a[0] = ERRNO_CELL; R.d[0] = 3;
     CHECK(thunk_socket_SetErrnoPtr(&ctx, &R) == 0xFFFFFFFFu && the_ts.sock_errno_ptr == ERRNO_CELL + 0x20, "size 3 refused, the old cell kept");
+
+    test_address_calls();
 
     /* the task leaves the program */
     m68k_socket_task_end(&ctx, &the_ts);

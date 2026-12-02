@@ -1,7 +1,7 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    bsdsocket.library for 68k programs: the TCP subset.
+    IPv4 bsdsocket.library bridge for 68k programs.
 
     The program gets one 68k library base; each of its tasks gets its own
     native SocketBase. The task opens it at its first OpenLibrary (or first
@@ -13,14 +13,12 @@
     headers leave it), fd_set as big-endian 32-bit words, struct timeval
     as two big-endian ULONGs, option and ioctl values as big-endian LONGs.
     Buffers are bounded by the program's memory and passed to native code
-    in place. Calls that can block (connect, send, recv, WaitSelect) let go
+    in place. Calls that can block let go
     of the program lock while they wait.
 
-    Provided: socket, connect, send, recv, setsockopt, getsockopt,
-    IoctlSocket (FIONBIO, FIONREAD), CloseSocket, WaitSelect, Errno and
-    SetErrnoPtr and the startup subset of SocketBaseTagList. The jump table reaches -300, so a vector this file does not
-    provide ends in the emulator's unimplemented-call path, not past the
-    table.
+    Provides IPv4 stream and datagram I/O, socket options and names,
+    descriptor and signal waits, errno and the startup tags. Unimplemented
+    vectors through -300 use the emulator's unimplemented-call path.
 */
 
 #include <exec/types.h>
@@ -187,6 +185,43 @@ static BOOL sock_option(LONG level, LONG name, int *nlevel, int *nname)
 static BOOL sock_buffer(struct M68KEmuContext *ctx, ULONG m, ULONG len, BOOL write)
 {
     return len == 0 || (m68k_in_mem(ctx, m, len) && (!write || !m68k_guest_write_guarded(ctx, m, len)));
+}
+
+/* Validate the writable span before calling native code. Keep the checked
+   length across a blocking call, since another guest task can change *ml. */
+static LONG sock_addr_out_check(struct M68KEmuContext *ctx, ULONG m, ULONG ml, ULONG *len)
+{
+    *len = 0;
+    if (!m)
+        return 0;
+    if (!sock_buffer(ctx, ml, 4, TRUE))
+        return EFAULT;
+    *len = m68k_read32(ctx, ml);
+    if ((LONG)*len < 0)
+        return EINVAL;
+    if (*len > 16)
+        *len = 16;
+    return sock_buffer(ctx, m, *len, TRUE) ? 0 : EFAULT;
+}
+
+/* Return a BSD sockaddr_in in the guest layout and report its full size. */
+static void sock_addr_out(struct M68KEmuContext *ctx, ULONG m, ULONG ml, ULONG len,
+                          const struct sockaddr_in *in, socklen_t native_len)
+{
+    UBYTE b[16] = { 16, M68K_AF_INET };
+
+    if (!m)
+        return;
+    if (!native_len)
+    {
+        m68k_write32(ctx, ml, 0);
+        return;
+    }
+    memcpy(b + 2, &in->sin_port, 2);
+    memcpy(b + 4, &in->sin_addr, 4);
+    if (len)
+        memcpy(ctx->mem + m, b, len);
+    m68k_write32(ctx, ml, sizeof(b));
 }
 
 /* ---------------------------------------------------------------------- */
@@ -421,6 +456,131 @@ static IPTR thunk_socket_WaitSelect(struct M68KEmuContext *ctx, void *cpu)
     return sock_result(ctx, ts, SocketBase, r);
 }
 
+/* -36: bind(D0=s, A0=name, D1=namelen) */
+static IPTR thunk_socket_bind(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct sockaddr_in sa;
+    LONG err;
+    SOCK_PROLOGUE;
+    if ((err = sock_addr_in(ctx, THUNK_A(0), THUNK_D(1), &sa)))
+        return sock_fail(ctx, ts, err);
+    return sock_result(ctx, ts, SocketBase, bind((LONG)THUNK_D(0), (struct sockaddr *)&sa, sizeof(sa)));
+}
+
+/* -42: listen(D0=s, D1=backlog) */
+static IPTR thunk_socket_listen(struct M68KEmuContext *ctx, void *cpu)
+{
+    SOCK_PROLOGUE;
+    return sock_result(ctx, ts, SocketBase, listen((LONG)THUNK_D(0), (LONG)THUNK_D(1)));
+}
+
+/* -48: accept(D0=s, A0=addr, A1=addrlen): the new descriptor is the task's native one */
+static IPTR thunk_socket_accept(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct sockaddr_in sa;
+    socklen_t nl = sizeof(sa);
+    ULONG m = THUNK_A(0), ml = THUNK_A(1), len;
+    LONG s = (LONG)THUNK_D(0), err, r;
+    SOCK_PROLOGUE;
+    if ((err = sock_addr_out_check(ctx, m, ml, &len)))
+        return sock_fail(ctx, ts, err);
+    memset(&sa, 0, sizeof(sa));
+    m68k_gil_release(ctx);
+    r = accept(s, m ? (struct sockaddr *)&sa : NULL, m ? &nl : NULL);
+    m68k_gil_obtain(ctx);
+    if (r >= 0 && m)
+    {
+        sock_addr_out(ctx, m, ml, len, &sa, nl);
+        m68k_engine_invalidate(ctx);
+    }
+    return sock_result(ctx, ts, SocketBase, r);
+}
+
+/* -60: sendto(D0=s, A0=msg, D1=len, D2=flags, A1=to, D3=tolen); no address: send */
+static IPTR thunk_socket_sendto(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct sockaddr_in sa;
+    ULONG m = THUNK_A(0), len = THUNK_D(1), mt = THUNK_A(1);
+    LONG s = (LONG)THUNK_D(0), flags = (LONG)THUNK_D(2), err, r;
+    SOCK_PROLOGUE;
+    if ((LONG)len < 0)
+        return sock_fail(ctx, ts, EINVAL);
+    if (len > SOCK_IO_MAX)
+        len = SOCK_IO_MAX;
+    if (!sock_buffer(ctx, m, len, FALSE))
+        return sock_fail(ctx, ts, EFAULT);
+    if (mt && (err = sock_addr_in(ctx, mt, THUNK_D(3), &sa)))
+        return sock_fail(ctx, ts, err);
+    m68k_gil_release(ctx);
+    r = sendto(s, len ? ctx->mem + m : NULL, (LONG)len, flags,
+               mt ? (struct sockaddr *)&sa : NULL, mt ? sizeof(sa) : 0);
+    m68k_gil_obtain(ctx);
+    return sock_result(ctx, ts, SocketBase, r);
+}
+
+/* -72: recvfrom(D0=s, A0=buf, D1=len, D2=flags, A1=from, A2=fromlen) */
+static IPTR thunk_socket_recvfrom(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct sockaddr_in sa;
+    socklen_t nl = sizeof(sa);
+    ULONG m = THUNK_A(0), len = THUNK_D(1), mf = THUNK_A(1), ml = THUNK_A(2), alen;
+    LONG s = (LONG)THUNK_D(0), flags = (LONG)THUNK_D(2), err, r;
+    SOCK_PROLOGUE;
+    if ((LONG)len < 0)
+        return sock_fail(ctx, ts, EINVAL);
+    if (len > SOCK_IO_MAX)
+        len = SOCK_IO_MAX;
+    if (!sock_buffer(ctx, m, len, TRUE))
+        return sock_fail(ctx, ts, EFAULT);
+    if ((err = sock_addr_out_check(ctx, mf, ml, &alen)))
+        return sock_fail(ctx, ts, err);
+    memset(&sa, 0, sizeof(sa));
+    m68k_gil_release(ctx);
+    r = recvfrom(s, len ? ctx->mem + m : NULL, (LONG)len, flags,
+                 mf ? (struct sockaddr *)&sa : NULL, mf ? &nl : NULL);
+    m68k_gil_obtain(ctx);
+    if (r >= 0)
+    {
+        sock_addr_out(ctx, mf, ml, alen, &sa, nl);
+        if (r > 0 || mf)
+            m68k_engine_invalidate(ctx);
+    }
+    return sock_result(ctx, ts, SocketBase, r);
+}
+
+/* -84: shutdown(D0=s, D1=how) */
+static IPTR thunk_socket_shutdown(struct M68KEmuContext *ctx, void *cpu)
+{
+    SOCK_PROLOGUE;
+    return sock_result(ctx, ts, SocketBase, shutdown((LONG)THUNK_D(0), (LONG)THUNK_D(1)));
+}
+
+/* -102: getsockname(D0=s, A0=name, A1=namelen); -108: getpeername */
+static IPTR sock_name(struct M68KEmuContext *ctx, void *cpu, BOOL peer)
+{
+    struct sockaddr_in sa;
+    socklen_t nl = sizeof(sa);
+    ULONG m = THUNK_A(0), ml = THUNK_A(1), len;
+    LONG err, r;
+    SOCK_PROLOGUE;
+    if (!ml || !m)
+        return sock_fail(ctx, ts, EFAULT);
+    if ((err = sock_addr_out_check(ctx, m, ml, &len)))
+        return sock_fail(ctx, ts, err);
+    memset(&sa, 0, sizeof(sa));
+    r = peer ? getpeername((LONG)THUNK_D(0), (struct sockaddr *)&sa, &nl)
+             : getsockname((LONG)THUNK_D(0), (struct sockaddr *)&sa, &nl);
+    if (r == 0)
+    {
+        sock_addr_out(ctx, m, ml, len, &sa, nl);
+        m68k_engine_invalidate(ctx);
+    }
+    return sock_result(ctx, ts, SocketBase, r);
+}
+
+static IPTR thunk_socket_getsockname(struct M68KEmuContext *ctx, void *cpu) { return sock_name(ctx, cpu, FALSE); }
+static IPTR thunk_socket_getpeername(struct M68KEmuContext *ctx, void *cpu) { return sock_name(ctx, cpu, TRUE); }
+
 /* -162: Errno() */
 static IPTR thunk_socket_Errno(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -535,11 +695,19 @@ static IPTR thunk_socket_SocketBaseTagList(struct M68KEmuContext *ctx, void *cpu
 
 static const struct M68KThunkEntry m68kemu_socket_thunks[] = {
     { 30,  thunk_socket_socket },
+    { 36,  thunk_socket_bind },
+    { 42,  thunk_socket_listen },
+    { 48,  thunk_socket_accept },
     { 54,  thunk_socket_connect },
+    { 60,  thunk_socket_sendto },
     { 66,  thunk_socket_send },
+    { 72,  thunk_socket_recvfrom },
     { 78,  thunk_socket_recv },
+    { 84,  thunk_socket_shutdown },
     { 90,  thunk_socket_setsockopt },
     { 96,  thunk_socket_getsockopt },
+    { 102, thunk_socket_getsockname },
+    { 108, thunk_socket_getpeername },
     { 114, thunk_socket_IoctlSocket },
     { 120, thunk_socket_CloseSocket },
     { 126, thunk_socket_WaitSelect },
