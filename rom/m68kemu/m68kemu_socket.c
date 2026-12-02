@@ -17,11 +17,14 @@
     of the program lock while they wait.
 
     Provides IPv4 stream and datagram I/O, socket options and names,
-    descriptor and signal waits, errno and the startup tags. Unimplemented
+    descriptor and signal waits, socket hand-over, name and service lookups,
+    errno and socket base tags. Resolver results and address text live in
+    separate areas of each task's guest memory. Unimplemented
     vectors through -300 use the emulator's unimplemented-call path.
 */
 
 #include <exec/types.h>
+#include <exec/memory.h>
 #include <proto/exec.h>
 #define __BSDSOCKET_NOLIBBASE__   /* each thunk has its own SocketBase, the task's */
 #include <sys/socket.h>           /* the socket types before the bsdsocket prototypes name them */
@@ -30,6 +33,7 @@
 #include <sys/time.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <netdb.h>
 #include <proto/bsdsocket.h>
 #include <bsdsocket/socketbasetags.h>
 #include <string.h>
@@ -55,6 +59,14 @@
 #define SOCK_FD_MAX         1024            /* highest nfds WaitSelect takes */
 #define SOCK_FD_NATIVE      FD_SETSIZE      /* descriptors a native fd_set holds (64 on AROS) */
 #define SOCK_VECTORS        (300 / 6 + 4)   /* the jump table reaches -300 */
+
+
+#define SOCK_NAME_MAX       256
+/* Independent result areas in the task's guest netdb block. */
+#define SOCK_NETDB_HOST     0
+#define SOCK_NETDB_SERV     768
+#define SOCK_NETDB_NTOA     1008
+#define SOCK_NETDB_SIZE     1024
 
 /* ---------------------------------------------------------------------- */
 /* conversions: pure, no native call                                       */
@@ -187,6 +199,29 @@ static BOOL sock_buffer(struct M68KEmuContext *ctx, ULONG m, ULONG len, BOOL wri
     return len == 0 || (m68k_in_mem(ctx, m, len) && (!write || !m68k_guest_write_guarded(ctx, m, len)));
 }
 
+/* the program's NUL-terminated string at m -> out (max bytes with the NUL). 0, or EFAULT / ENAMETOOLONG */
+static LONG sock_str_in(struct M68KEmuContext *ctx, ULONG m, char *out, ULONG max)
+{
+    for (ULONG i = 0; i < max; i++)
+    {
+        if (!m68k_in_mem(ctx, m + i, 1))
+            return EFAULT;
+        if (!(out[i] = (char)ctx->mem[m + i]))
+            return 0;
+    }
+    return ENAMETOOLONG;
+}
+
+/* an IPv4 address: the native 32-bit value whose bytes in memory are network
+   order -> the program's ULONG (big-endian value, network order) */
+static ULONG sock_in_m68k(ULONG n)
+{
+    UBYTE b[4];
+
+    memcpy(b, &n, 4);
+    return ((ULONG)b[0] << 24) | ((ULONG)b[1] << 16) | ((ULONG)b[2] << 8) | b[3];
+}
+
 /* Validate the writable span before calling native code. Keep the checked
    length across a blocking call, since another guest task can change *ml. */
 static LONG sock_addr_out_check(struct M68KEmuContext *ctx, ULONG m, ULONG ml, ULONG *len)
@@ -236,8 +271,8 @@ static struct Library *sock_base(struct M68KTaskState *ts)
     return ts->sock_base;
 }
 
-/* a failed call: errno for Errno() and the program's errno cell, -1 */
-static IPTR sock_fail(struct M68KEmuContext *ctx, struct M68KTaskState *ts, LONG err)
+/* Update the task's errno and any registered guest cell. */
+static void sock_store_errno(struct M68KEmuContext *ctx, struct M68KTaskState *ts, LONG err)
 {
     ULONG p = ts->sock_errno_ptr;
 
@@ -252,6 +287,11 @@ static IPTR sock_fail(struct M68KEmuContext *ctx, struct M68KTaskState *ts, LONG
             case 8: m68k_write32(ctx, p, err < 0 ? 0xFFFFFFFFUL : 0); m68k_write32(ctx, p + 4, (ULONG)err); break;
         }
     }
+}
+
+static IPTR sock_fail(struct M68KEmuContext *ctx, struct M68KTaskState *ts, LONG err)
+{
+    sock_store_errno(ctx, ts, err);
     return (IPTR)(ULONG)-1;
 }
 
@@ -274,10 +314,41 @@ BOOL m68k_socket_task_open(struct M68KEmuContext *ctx)
     return TRUE;
 }
 
+/* the task's netdb block in the program's memory, made on its first use; 0 when there is no room */
+static ULONG sock_netdb(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
+{
+    if (!ts->sock_netdb)
+        ts->sock_netdb = M68KEmu_HeapAlloc(ctx, SOCK_NETDB_SIZE, MEMF_CLEAR);
+    return ts->sock_netdb;
+}
+
+/* Transfer scalar tags through a native TagItem, with no guest pointer. */
+static BOOL sock_native_tag(struct Library *SocketBase, ULONG tag, ULONG *value)
+{
+    struct TagItem tags[] = {
+        { tag, (IPTR)*value },
+        { TAG_DONE, 0 }
+    };
+
+    (void)SocketBase;
+    if (SocketBaseTagList(tags) != 0)
+        return FALSE;
+    *value = (ULONG)tags[0].ti_Data;
+    return TRUE;
+}
+
+static void sock_store_herrno(struct M68KEmuContext *ctx, struct M68KTaskState *ts,
+                              ULONG error)
+{
+    ULONG p = ts->sock_herrno_ptr;
+
+    if (sock_buffer(ctx, p, 4, TRUE))
+        m68k_write32(ctx, p, error);
+}
+
 /* Closing the native base releases all descriptors owned by this task. */
 void m68k_socket_task_end(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
 {
-    (void)ctx;
     if (ts->sock_base)
         CloseLibrary(ts->sock_base);
     ts->sock_base = NULL;
@@ -285,6 +356,10 @@ void m68k_socket_task_end(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
     ts->sock_errno_ptr = 0;
     ts->sock_errno_size = 0;
     ts->sock_errno = 0;
+    ts->sock_herrno_ptr = 0;
+    if (ts->sock_netdb)
+        M68KEmu_HeapFree(ctx, ts->sock_netdb, SOCK_NETDB_SIZE);
+    ts->sock_netdb = 0;
 }
 
 void m68k_socket_task_close(struct M68KEmuContext *ctx)
@@ -609,6 +684,237 @@ static IPTR thunk_socket_SetErrnoPtr(struct M68KEmuContext *ctx, void *cpu)
     return err ? sock_fail(ctx, ts, err) : 0;
 }
 
+/* -132: SetSocketSignals(D0=intrmask, D1=iomask, D2=urgmask): the task's own signals */
+static IPTR thunk_socket_SetSocketSignals(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct Library *SocketBase = sock_base(m68k_ts(ctx));
+
+    if (SocketBase)
+        SetSocketSignals(THUNK_D(0), THUNK_D(1), THUNK_D(2));
+    return 0;
+}
+
+/* -138: getdtablesize(): no more than a native fd_set holds, as WaitSelect can wait on no more */
+static IPTR thunk_socket_getdtablesize(struct M68KEmuContext *ctx, void *cpu)
+{
+    LONG n;
+    SOCK_PROLOGUE;
+    (void)cpu;
+    n = getdtablesize();
+    return (IPTR)(ULONG)(n > SOCK_FD_NATIVE ? SOCK_FD_NATIVE : n);
+}
+
+/* -144: ObtainSocket(D0=id, D1=domain, D2=type, D3=protocol): a socket another
+   task of the program (or another program) released, as a descriptor of this
+   task's SocketBase */
+static IPTR thunk_socket_ObtainSocket(struct M68KEmuContext *ctx, void *cpu)
+{
+    SOCK_PROLOGUE;
+    if ((LONG)THUNK_D(1) != M68K_AF_INET)
+        return sock_fail(ctx, ts, EAFNOSUPPORT);
+    return sock_result(ctx, ts, SocketBase, ObtainSocket((LONG)THUNK_D(0), AF_INET, (LONG)THUNK_D(2), (LONG)THUNK_D(3)));
+}
+
+/* -150: ReleaseSocket(D0=sd, D1=id); -156: ReleaseCopyOfSocket(D0=sd, D1=id): the id, or -1 */
+static IPTR thunk_socket_ReleaseSocket(struct M68KEmuContext *ctx, void *cpu)
+{
+    SOCK_PROLOGUE;
+    return sock_result(ctx, ts, SocketBase, ReleaseSocket((LONG)THUNK_D(0), (LONG)THUNK_D(1)));
+}
+
+static IPTR thunk_socket_ReleaseCopyOfSocket(struct M68KEmuContext *ctx, void *cpu)
+{
+    SOCK_PROLOGUE;
+    return sock_result(ctx, ts, SocketBase, ReleaseCopyOfSocket((LONG)THUNK_D(0), (LONG)THUNK_D(1)));
+}
+
+/* -174: Inet_NtoA(D0=in): dotted text in the task's netdb block; 0 when there is no room */
+static IPTR thunk_socket_Inet_NtoA(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct M68KTaskState *ts = m68k_ts(ctx);
+    ULONG in = THUNK_D(0), b = sock_netdb(ctx, ts), o;
+
+    if (!b)
+        return 0;
+    o = b + SOCK_NETDB_NTOA;
+    for (int i = 3; i >= 0; i--)
+    {
+        UBYTE v = (UBYTE)(in >> (i * 8));
+
+        if (v >= 100)
+            ctx->mem[o++] = '0' + v / 100;
+        if (v >= 10)
+            ctx->mem[o++] = '0' + (v / 10) % 10;
+        ctx->mem[o++] = '0' + v % 10;
+        ctx->mem[o++] = i ? '.' : 0;
+    }
+    m68k_engine_invalidate(ctx);
+    return b + SOCK_NETDB_NTOA;
+}
+
+/* -180: inet_addr(A0=cp): the address as the program's ULONG, INADDR_NONE when not one */
+static IPTR thunk_socket_inet_addr(struct M68KEmuContext *ctx, void *cpu)
+{
+    char name[SOCK_NAME_MAX];
+    struct M68KTaskState *ts = m68k_ts(ctx);
+    struct Library *SocketBase = sock_base(ts);
+
+    (void)SocketBase;
+    if (!SocketBase || sock_str_in(ctx, THUNK_A(0), name, sizeof(name)))
+        return 0xFFFFFFFFUL;
+    return sock_in_m68k(inet_addr(name));
+}
+
+/* -186: Inet_LnaOf(D0=in): the local part of a classful address, on the program's values */
+static IPTR thunk_socket_Inet_LnaOf(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG in = THUNK_D(0);
+
+    (void)ctx;
+    if (!(in & 0x80000000UL))
+        return in & 0x00FFFFFFUL;
+    if ((in & 0xC0000000UL) == 0x80000000UL)
+        return in & 0x0000FFFFUL;
+    return in & 0x000000FFUL;
+}
+
+/* a native string -> the program's memory at *o, below end: its address, or 0 when it does not fit */
+static ULONG sock_put_str(struct M68KEmuContext *ctx, ULONG *o, ULONG end, const char *str)
+{
+    ULONG len = strlen(str) + 1, a = *o;
+
+    if (a > end || len > end - a)
+        return 0;
+    memcpy(ctx->mem + a, str, len);
+    *o = a + len;
+    return a;
+}
+
+/* a native NULL-terminated string array -> a ULONG array then the strings, at *o below end;
+   entries that do not fit are left out, the array always ends with 0 */
+static ULONG sock_put_strv(struct M68KEmuContext *ctx, ULONG *o, ULONG end, char **v)
+{
+    ULONG n = 0, k = 0, a;
+
+    while (v && n < 16 && v[n])
+        n++;
+    a = (*o + 3) & ~3UL;
+    if (a + 4 * (n + 1) > end)
+        return 0;
+    *o = a + 4 * (n + 1);
+    for (ULONG i = 0; i < n; i++)
+    {
+        ULONG s = sock_put_str(ctx, o, end, v[i]);
+
+        if (s)
+            m68k_write32(ctx, a + 4 * k++, s);
+    }
+    m68k_write32(ctx, a + 4 * k, 0);
+    return a;
+}
+
+/* -210: gethostbyname(A0=name): IPv4 only; the task's struct hostent in its netdb block, or 0 */
+static IPTR thunk_socket_gethostbyname(struct M68KEmuContext *ctx, void *cpu)
+{
+    char name[SOCK_NAME_MAX];
+    struct hostent *he;
+    ULONG b, h, o, end, al;
+    int n = 0;
+    struct M68KTaskState *ts = m68k_ts(ctx);
+    struct Library *SocketBase = sock_base(ts);
+
+    if (!SocketBase || sock_str_in(ctx, THUNK_A(0), name, sizeof(name)))
+        return 0;
+    m68k_gil_release(ctx);     /* the native resolver may wait on the network */
+    he = gethostbyname(name);
+    m68k_gil_obtain(ctx);
+    if (!he || he->h_addrtype != AF_INET || he->h_length != 4)
+    {
+        ULONG error = 0;
+
+        if (ts->sock_herrno_ptr && sock_native_tag(SocketBase, SBTM_GETVAL(SBTC_HERRNO), &error))
+            sock_store_herrno(ctx, ts, error);
+        return 0;
+    }
+    if (!(b = sock_netdb(ctx, ts)))
+        return 0;
+    h = b + SOCK_NETDB_HOST;
+    end = b + SOCK_NETDB_SERV;
+    memset(ctx->mem + h, 0, SOCK_NETDB_SERV - SOCK_NETDB_HOST);
+    o = h + 20;                                   /* h_name, h_aliases, h_addrtype, h_length, h_addr_list */
+    while (he->h_addr_list && n < 8 && he->h_addr_list[n])
+        n++;
+    al = o;                                       /* addresses first: they are what the program needs */
+    o += 4 * (n + 1);
+    for (int i = 0; i < n; i++)
+    {
+        memcpy(ctx->mem + o, he->h_addr_list[i], 4);
+        m68k_write32(ctx, al + 4 * i, o);
+        o += 4;
+    }
+    m68k_write32(ctx, h + 16, al);
+    m68k_write32(ctx, h + 0, sock_put_str(ctx, &o, end, he->h_name ? he->h_name : name));
+    m68k_write32(ctx, h + 4, sock_put_strv(ctx, &o, end, he->h_aliases));
+    m68k_write32(ctx, h + 8, M68K_AF_INET);
+    m68k_write32(ctx, h + 12, 4);
+    m68k_engine_invalidate(ctx);
+    return h;
+}
+
+/* -234: getservbyname(A0=name, A1=proto): the task's struct servent in its netdb block, or 0 */
+static IPTR thunk_socket_getservbyname(struct M68KEmuContext *ctx, void *cpu)
+{
+    char name[SOCK_NAME_MAX], proto[32];
+    struct servent *se;
+    ULONG b, h, o, end, mp = THUNK_A(1);
+    UWORD port;
+    UBYTE pb[2];
+    struct M68KTaskState *ts = m68k_ts(ctx);
+    struct Library *SocketBase = sock_base(ts);
+
+    (void)SocketBase;
+    if (!SocketBase || sock_str_in(ctx, THUNK_A(0), name, sizeof(name)) ||
+        (mp && sock_str_in(ctx, mp, proto, sizeof(proto))))
+        return 0;
+    if (!(se = getservbyname(name, mp ? proto : NULL)) || !(b = sock_netdb(ctx, ts)))
+        return 0;
+    h = b + SOCK_NETDB_SERV;
+    end = b + SOCK_NETDB_NTOA;
+    memset(ctx->mem + h, 0, SOCK_NETDB_NTOA - SOCK_NETDB_SERV);
+    o = h + 16;                                   /* s_name, s_aliases, s_port, s_proto */
+    port = (UWORD)se->s_port;                     /* network order in memory, as native int */
+    memcpy(pb, &port, 2);
+    m68k_write32(ctx, h + 0, sock_put_str(ctx, &o, end, se->s_name ? se->s_name : name));
+    m68k_write32(ctx, h + 8, ((ULONG)pb[0] << 8) | pb[1]);
+    m68k_write32(ctx, h + 12, se->s_proto ? sock_put_str(ctx, &o, end, se->s_proto) : 0);
+    m68k_write32(ctx, h + 4, sock_put_strv(ctx, &o, end, se->s_aliases));
+    m68k_engine_invalidate(ctx);
+    return h;
+}
+
+/* -282: gethostname(A0=name, D0=namelen) */
+static IPTR thunk_socket_gethostname(struct M68KEmuContext *ctx, void *cpu)
+{
+    char name[SOCK_NAME_MAX];
+    ULONG m = THUNK_A(0), len = THUNK_D(0), n;
+    LONG r;
+    SOCK_PROLOGUE;
+    if ((LONG)len <= 0)
+        return sock_fail(ctx, ts, EINVAL);
+    if (!sock_buffer(ctx, m, len, TRUE))
+        return sock_fail(ctx, ts, EFAULT);
+    memset(name, 0, sizeof(name));
+    if ((r = gethostname(name, sizeof(name) - 1)) != 0)
+        return sock_result(ctx, ts, SocketBase, r);
+    n = strlen(name) + 1;
+    if (n > len)
+        n = len;
+    memcpy(ctx->mem + m, name, n);
+    ctx->mem[m + n - 1] = 0;
+    m68k_engine_invalidate(ctx);
+    return 0;
+}
+
 /* -294: SocketBaseTagList(A0=tagList). TagItems and REF cells are 32-bit
    big-endian guest values. Limit the walk even if TAG_MORE forms a cycle. */
 static IPTR thunk_socket_SocketBaseTagList(struct M68KEmuContext *ctx, void *cpu)
@@ -644,42 +950,73 @@ static IPTR thunk_socket_SocketBaseTagList(struct M68KEmuContext *ctx, void *cpu
                 return index;
             BOOL set = (tag & SBTF_SET) != 0;
             ULONG code = SBTM_CODE(tag);
+            ULONG cell = (tag & SBTF_REF) ? data : p - 4;
+            ULONG value = 0;
 
+            if (!sock_buffer(ctx, cell, 4, !set))
+                return index;
+            if (set)
+                value = m68k_read32(ctx, cell);
             switch (code)
             {
                 case SBTC_ERRNO:
                     if (set)
-                        return index;
-                    if (!(tag & SBTF_REF))
-                        data = p - 4;
-                    if (!m68k_in_mem(ctx, data, 4) || m68k_guest_write_guarded(ctx, data, 4))
-                        return index;
-                    m68k_write32(ctx, data, (ULONG)ts->sock_errno);
+                        sock_store_errno(ctx, ts, (LONG)value);
+                    else
+                        m68k_write32(ctx, cell, (ULONG)ts->sock_errno);
                     break;
                 case SBTC_ERRNOBYTEPTR:
                 case SBTC_ERRNOWORDPTR:
                 case SBTC_ERRNOLONGPTR:
                 {
-                    ULONG size;
+                    ULONG size = code == SBTC_ERRNOBYTEPTR ? 1 : code == SBTC_ERRNOWORDPTR ? 2 : 4;
 
                     if (!set)
-                        return index;
-                    if (tag & SBTF_REF)
+                        m68k_write32(ctx, cell, ts->sock_errno_size == size ? ts->sock_errno_ptr : 0);
+                    else if (!value)
                     {
-                        if (!m68k_in_mem(ctx, data, 4))
-                            return index;
-                        data = m68k_read32(ctx, data);
+                        ts->sock_errno_ptr = 0;
+                        ts->sock_errno_size = 0;
                     }
-                    size = code == SBTC_ERRNOBYTEPTR ? 1 : code == SBTC_ERRNOWORDPTR ? 2 : 4;
-                    if (sock_set_errno_ptr(ctx, ts, data, size))
+                    else if (sock_set_errno_ptr(ctx, ts, value, size))
                         return index;
                     break;
                 }
-                case SBTC_LOGTAGPTR:
-                case SBTC_BREAKMASK:
                 case SBTC_HERRNOLONGPTR:
                     if (!set)
+                        m68k_write32(ctx, cell, ts->sock_herrno_ptr);
+                    else if (value && !sock_buffer(ctx, value, 4, TRUE))
                         return index;
+                    else
+                        ts->sock_herrno_ptr = value;
+                    break;
+                case SBTC_BREAKMASK:
+                case SBTC_SIGIOMASK:
+                case SBTC_SIGURGMASK:
+                case SBTC_SIGEVENTMASK:
+                case SBTC_HERRNO:
+                case SBTC_DTABLESIZE:
+                {
+                    struct Library *SocketBase = sock_base(ts);
+
+                    if (code == SBTC_DTABLESIZE && set && value > SOCK_FD_NATIVE)
+                        value = (LONG)value < 0 ? 0 : SOCK_FD_NATIVE;
+                    if (!SocketBase || !sock_native_tag(SocketBase, tag & ~SBTF_REF, &value))
+                        return index;
+                    if (!set)
+                    {
+                        if (code == SBTC_DTABLESIZE && value > SOCK_FD_NATIVE)
+                            value = SOCK_FD_NATIVE;
+                        m68k_write32(ctx, cell, value);
+                    }
+                    else if (code == SBTC_HERRNO)
+                        sock_store_herrno(ctx, ts, value);
+                    break;
+                }
+                case SBTC_LOGTAGPTR:
+                    if (!set)
+                        return index;
+                    /* Keep accepting the startup tag without passing a guest pointer. */
                     break;
                 default:
                     return index;
@@ -711,8 +1048,19 @@ static const struct M68KThunkEntry m68kemu_socket_thunks[] = {
     { 114, thunk_socket_IoctlSocket },
     { 120, thunk_socket_CloseSocket },
     { 126, thunk_socket_WaitSelect },
+    { 132, thunk_socket_SetSocketSignals },
+    { 138, thunk_socket_getdtablesize },
+    { 144, thunk_socket_ObtainSocket },
+    { 150, thunk_socket_ReleaseSocket },
+    { 156, thunk_socket_ReleaseCopyOfSocket },
     { 162, thunk_socket_Errno },
     { 168, thunk_socket_SetErrnoPtr },
+    { 174, thunk_socket_Inet_NtoA },
+    { 180, thunk_socket_inet_addr },
+    { 186, thunk_socket_Inet_LnaOf },
+    { 210, thunk_socket_gethostbyname },
+    { 234, thunk_socket_getservbyname },
+    { 282, thunk_socket_gethostname },
     { 294, thunk_socket_SocketBaseTagList },
 };
 

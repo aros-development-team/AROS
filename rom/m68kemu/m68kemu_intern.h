@@ -106,6 +106,8 @@ struct M68KTaskState
     ULONG   sock_errno_ptr;               /* ... where SetErrnoPtr() put the program's errno, 0: nowhere */
     LONG    sock_errno;                   /* ... the last error, for Errno() */
     UBYTE   sock_errno_size;              /* ... and its size, 1, 2, 4 or 8 */
+    ULONG   sock_herrno_ptr;              /* guest resolver error cell */
+    ULONG   sock_netdb;                   /* guest netdb result block */
     struct timerequest *cia_req, *delay_req;
     ULONG   stk_lower, stk_upper;         /* the stack StackSwap() put it on, as tc_SPLower/tc_SPUpper; 0: its own */
     ULONG   cause_is[8];                  /* the software interrupts Cause() is running ... */

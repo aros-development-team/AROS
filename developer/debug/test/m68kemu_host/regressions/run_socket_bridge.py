@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile and run the bsdsocket bridge (TCP subset) host test against the production source."""
+"""Compile and run the bsdsocket bridge host test against the production source."""
 # Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
 import argparse
@@ -46,7 +46,9 @@ def prepare(root, out):
                  'SBTM_GETREF', 'SBTM_GETVAL', 'SBTM_SETREF', 'SBTM_SETVAL',
                  'SBTC_ERRNO', 'SBTC_ERRNOBYTEPTR', 'SBTC_ERRNOWORDPTR',
                  'SBTC_ERRNOLONGPTR', 'SBTC_LOGTAGPTR', 'SBTC_BREAKMASK',
-                 'SBTC_HERRNOLONGPTR', 'M68K_LIB_VERSION')
+                 'SBTC_HERRNOLONGPTR', 'SBTC_HERRNO', 'SBTC_DTABLESIZE',
+                 'SBTC_SIGIOMASK', 'SBTC_SIGURGMASK', 'SBTC_SIGEVENTMASK',
+                 'M68K_LIB_VERSION')
     text = '\n'.join((root / p).read_text(encoding='latin-1') for p in headers)
     macros = []
     for name in constants:

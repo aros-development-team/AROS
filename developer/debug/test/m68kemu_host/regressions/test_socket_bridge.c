@@ -40,6 +40,11 @@ typedef char *STRPTR;
 #define EAFNOSUPPORT 47
 #define ENETDOWN 50
 #define EBADF 9
+#define ENAMETOOLONG 63
+#define MEMF_CLEAR 0x10000
+struct TagItem { ULONG ti_Tag; IPTR ti_Data; };
+struct hostent { char *h_name; char **h_aliases; int h_addrtype; int h_length; char **h_addr_list; };
+struct servent { char *s_name; char **s_aliases; int s_port; char *s_proto; };
 typedef ULONG socklen_t;
 struct in_addr { ULONG s_addr; };
 struct sockaddr { UBYTE sa_len, sa_family; char sa_data[14]; };
@@ -70,6 +75,7 @@ struct M68KTaskState {
     ULONG sock_opens, sock_errno_ptr;
     LONG sock_errno;
     UBYTE sock_errno_size;
+    ULONG sock_herrno_ptr, sock_netdb;
     ULONG tail_pc, tail_d0, tail_a0, tail_a6;
 };
 struct M68KThunkEntry { UWORD lvo; IPTR (*fn)(struct M68KEmuContext *, void *); };
@@ -107,6 +113,11 @@ static ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *c, UWORD id, const char
     return c->socket_base;
 }
 
+/* the program's heap: one block for the task's netdb */
+static int heap_allocs, heap_frees, heap_full; static ULONG heap_freed_size;
+static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *c, ULONG size, ULONG req) { (void)c; (void)size; (void)req; if (heap_full) return 0; heap_allocs++; return 0x8000; }
+static void M68KEmu_HeapFree(struct M68KEmuContext *c, ULONG a, ULONG size) { (void)c; (void)a; heap_frees++; heap_freed_size = size; }
+
 /* native calls, recording */
 static LONG nerrno, nret;
 static int blocked_with_gil;          /* a blocking call ran while the program lock was held */
@@ -136,6 +147,46 @@ static LONG recvfrom(LONG s, void *b, LONG l, LONG f, struct sockaddr *from, soc
 static LONG shutdown(LONG s, LONG h) { native_calls++; last.s = s; last.len = h; return nret; }
 static LONG getsockname(LONG s, struct sockaddr *a, socklen_t *l) { native_calls++; last.s = s; last.name = 0; memcpy(a, &peer_sa, sizeof(peer_sa)); *l = sizeof(peer_sa); return nret; }
 static LONG getpeername(LONG s, struct sockaddr *a, socklen_t *l) { native_calls++; last.s = s; last.name = 1; memcpy(a, &peer_sa, sizeof(peer_sa)); *l = sizeof(peer_sa); return nret; }
+static ULONG sig_intr, sig_io, sig_urg;
+static void SetSocketSignals(ULONG i, ULONG o, ULONG u) { native_calls++; sig_intr = i; sig_io = o; sig_urg = u; }
+static LONG native_dtable = 128;
+static LONG getdtablesize(void) { native_calls++; return native_dtable; }
+static LONG ObtainSocket(LONG id, LONG d, LONG t, LONG p) { native_calls++; last.req = (ULONG)id; last.d = d; last.t = t; last.p = p; return nret; }
+static LONG ReleaseSocket(LONG sd, LONG id) { native_calls++; last.s = sd; last.req = (ULONG)id; last.name = 1; return nret; }
+static LONG ReleaseCopyOfSocket(LONG sd, LONG id) { native_calls++; last.s = sd; last.req = (ULONG)id; last.name = 2; return nret; }
+/* a native in_addr value: its bytes in memory are network order */
+static ULONG net_bytes(int a, int b, int c, int d) { UBYTE x[4] = { (UBYTE)a, (UBYTE)b, (UBYTE)c, (UBYTE)d }; ULONG v; memcpy(&v, x, 4); return v; }
+static char last_name[300];
+static ULONG inet_addr(const char *cp)
+{
+    unsigned a, b, c, d; char tail;
+    native_calls++; strcpy(last_name, cp);
+    if (sscanf(cp, "%u.%u.%u.%u%c", &a, &b, &c, &d, &tail) != 4 || a > 255 || b > 255 || c > 255 || d > 255) return 0xFFFFFFFFu;
+    return net_bytes((int)a, (int)b, (int)c, (int)d);
+}
+static char he_a1[4] = { 104, 20, 23, (char)154 }, he_a2[4] = { (char)172, 66, (char)147, (char)243 };
+static char *he_addrs[] = { he_a1, he_a2, NULL };
+static char *he_alias[] = { "www.example.com", NULL };
+static struct hostent he_example = { "example.com", he_alias, AF_INET, 4, he_addrs };
+static int herr_now = 1;
+static struct hostent *gethostbyname(const char *n) { native_calls++; blocked_with_gil |= gil_held; strcpy(last_name, n); return strcmp(n, "example.com") ? NULL : &he_example; }
+static char *se_alias[] = { "www", NULL };
+static struct servent se_http;
+static char last_proto[40];
+static struct servent *getservbyname(const char *n, const char *p) { native_calls++; strcpy(last_name, n); strcpy(last_proto, p ? p : "(null)"); return strcmp(n, "http") ? NULL : &se_http; }
+static LONG gethostname(char *n, size_t l) { native_calls++; strncpy(n, "aros-qemu", l); return nret; }
+static struct TagItem tl_seen[4]; static int tl_calls;
+static ULONG SocketBaseTagList(struct TagItem *t)
+{
+    ULONG code = SBTM_CODE(t[0].ti_Tag);
+    tl_seen[tl_calls & 3] = t[0]; tl_calls++;
+    if (t[1].ti_Tag != TAG_DONE) return 2;
+    if (t[0].ti_Tag & SBTF_SET) return 0;
+    if (code == SBTC_HERRNO) { t[0].ti_Data = (IPTR)herr_now; return 0; }
+    if (code == SBTC_DTABLESIZE) { t[0].ti_Data = (IPTR)native_dtable; return 0; }
+    if (code >= SBTC_BREAKMASK && code <= SBTC_SIGEVENTMASK) { t[0].ti_Data = 0x2000; return 0; }
+    return 1;
+}
 static LONG WaitSelect(LONG n, fd_set *r, fd_set *w, fd_set *e, struct timeval *t, ULONG *m)
 {
     blocked_with_gil |= gil_held; last.len = n;
@@ -377,6 +428,166 @@ static void test_address_calls(void)
     CHECK(call_socket(102) == 0xFFFFFFFFu && r32(ERRNO_CELL) == EFAULT, "getsockname without a length: EFAULT");
 }
 
+enum {
+    TEST_NETDB_HOST = 0,
+    TEST_NETDB_SERV = 768,
+    TEST_NETDB_NTOA = 1008,
+    TEST_NETDB_SIZE = 1024
+};
+
+static void test_netdb_and_handover(void)
+{
+    reset();
+    R.a[0] = ERRNO_CELL;
+    R.d[0] = 4;
+    thunk_socket_SetErrnoPtr(&ctx, &R);
+    /* signals, table size, socket hand-over between tasks */
+    reset(); R.d[0] = 0x1000; R.d[1] = 0x2000; R.d[2] = 0x4000;
+    CHECK(call_socket(132) == 0 && sig_intr == 0x1000 && sig_io == 0x2000 && sig_urg == 0x4000, "SetSocketSignals passed on");
+    reset();
+    CHECK(call_socket(138) == 64, "getdtablesize: no more than a native fd_set (128 -> 64)");
+    native_dtable = 32; CHECK(call_socket(138) == 32, "getdtablesize below 64 as is"); native_dtable = 128;
+    reset(); R.d[0] = 7; R.d[1] = 0xFFFFFFFFu; nret = 0x1234;
+    CHECK(call_socket(150) == 0x1234 && last.name == 1 && last.req == 0xFFFFFFFFu, "ReleaseSocket(UNIQUE_ID): the id");
+    reset(); R.d[0] = 0x1234; R.d[1] = 2; R.d[2] = 1; R.d[3] = 0; nret = 11;
+    CHECK(call_socket(144) == 11 && last.d == AF_INET && last.req == 0x1234 && last.t == 1, "ObtainSocket: domain converted, a descriptor of this task's base");
+    reset(); R.d[1] = 10;
+    CHECK(call_socket(144) == 0xFFFFFFFFu && r32(ERRNO_CELL) == EAFNOSUPPORT, "ObtainSocket of another domain: EAFNOSUPPORT");
+    reset(); R.d[0] = 7; R.d[1] = 99; nret = 99;
+    CHECK(call_socket(156) == 99 && last.name == 2, "ReleaseCopyOfSocket");
+
+    /* Numeric address conversion. */
+    reset(); native_calls = 0; strcpy((char *)mem + 0x5500, "198.51.100.91"); R.a[0] = 0x5500;
+    CHECK(call_socket(180) == 0xC633645Bu && !strcmp(last_name, "198.51.100.91"), "inet_addr: the program's ULONG is big-endian network order");
+    reset(); strcpy((char *)mem + 0x5500, "not.an.address"); R.a[0] = 0x5500;
+    CHECK(call_socket(180) == 0xFFFFFFFFu, "inet_addr of a name: INADDR_NONE");
+    reset(); native_calls = 0; memset(mem + 0x5500, 'x', 300); R.a[0] = 0x5500;
+    CHECK(call_socket(180) == 0xFFFFFFFFu && native_calls == 0, "inet_addr of an unterminated string: INADDR_NONE, no native call");
+    reset(); heap_allocs = 0; R.d[0] = 0xC633645Bu;
+    {
+        ULONG t = call_socket(174);
+        CHECK(t == 0x8000 + TEST_NETDB_NTOA && !strcmp((char *)mem + t, "198.51.100.91") && heap_allocs == 1, "Inet_NtoA: text in the task's netdb block");
+        R.d[0] = 0xFFFFFFFFu; t = call_socket(174);
+        CHECK(!strcmp((char *)mem + t, "255.255.255.255") && heap_allocs == 1, "Inet_NtoA: 15 characters fit, the block made once");
+        R.d[0] = 0x0A000001u; t = call_socket(174);
+        CHECK(!strcmp((char *)mem + t, "10.0.0.1"), "Inet_NtoA: short groups");
+    }
+    reset(); R.d[0] = 0x9433645Bu;
+    CHECK(call_socket(186) == 0x0000645Bu, "Inet_LnaOf of a class B address");
+    R.d[0] = 0x0A000205u; CHECK(call_socket(186) == 0x00000205u, "Inet_LnaOf of a class A address");
+    R.d[0] = 0xC0A80015u; CHECK(call_socket(186) == 0x15u, "Inet_LnaOf of a class C address");
+    reset(); memset(mem + 0x5600, 0, 16); mem[0x5601] = 2; mem[0x5602] = 0x01; mem[0x5603] = 0xBB; w32(0x5604, 0xC633645Bu);
+    R.d[0] = 5; R.a[0] = 0x5600; R.d[1] = 16;
+    CHECK(thunk_socket_connect(&ctx, &R) == 0 && !memcmp(&last.sa.sin_port, "\x01\xBB", 2) && !memcmp(&last.sa.sin_addr, "\xC6\x33\x64\x5B", 4),
+          "connect to 198.51.100.91:443 built from inet_addr's value: native bytes in network order");
+
+    /* gethostbyname: a guest-safe hostent */
+    reset(); native_calls = 0; strcpy((char *)mem + 0x5700, "example.com"); R.a[0] = 0x5700; invalidations = 0;
+    {
+        ULONG h = call_socket(210), al, nm, as;
+        CHECK(h == 0x8000 + TEST_NETDB_HOST && !blocked_with_gil && invalidations == 1, "gethostbyname: the task's hostent, lock released");
+        nm = r32(h); as = r32(h + 4); al = r32(h + 16);
+        CHECK(nm && nm < sizeof(mem) && !strcmp((char *)mem + nm, "example.com"), "h_name: a 68k address of a copy");
+        CHECK(r32(h + 8) == 2 && r32(h + 12) == 4, "h_addrtype 2 (68k AF_INET), h_length 4");
+        CHECK(al >= h && al < h + TEST_NETDB_SERV && r32(al + 8) == 0, "h_addr_list: two entries then 0, inside the block");
+        CHECK(!memcmp(mem + r32(al), "\x68\x14\x17\x9a", 4) && !memcmp(mem + r32(al + 4), "\xac\x42\x93\xf3", 4), "addresses in network order");
+        CHECK(as && r32(as + 4) == 0 && !strcmp((char *)mem + r32(as), "www.example.com"), "h_aliases copied");
+        CHECK(r32(al) < h + TEST_NETDB_SERV && nm < h + TEST_NETDB_SERV, "nothing past the hostent part of the block");
+    }
+    reset(); w32(0x5800, 0xAAAA); R.a[0] = 0x5810; w32(0x5810, SBTM_SETVAL(SBTC_HERRNOLONGPTR)); w32(0x5814, 0x5800); w32(0x5818, TAG_DONE);
+    CHECK(call_socket(294) == 0 && the_ts.sock_herrno_ptr == 0x5800, "SBTC_HERRNOLONGPTR set");
+    reset(); strcpy((char *)mem + 0x5700, "nowhere.invalid"); R.a[0] = 0x5700;
+    CHECK(call_socket(210) == 0 && r32(0x5800) == 1, "an unknown name: 0, h_errno 1 (HOST_NOT_FOUND) in the program's cell");
+    reset(); native_calls = 0; R.a[0] = sizeof(mem) - 3; mem[sizeof(mem) - 3] = 'a'; mem[sizeof(mem) - 2] = 'b'; mem[sizeof(mem) - 1] = 'c';
+    CHECK(call_socket(210) == 0 && native_calls == 0, "a name running off the end of memory: 0, no native call");
+
+    /* getservbyname */
+    se_http.s_name = "http"; se_http.s_aliases = se_alias; se_http.s_proto = "tcp";
+    { UBYTE pb[2] = { 0, 80 }; UWORD pw; memcpy(&pw, pb, 2); se_http.s_port = pw; }          /* htons(80) as a native int */
+    reset(); strcpy((char *)mem + 0x5900, "http"); strcpy((char *)mem + 0x5910, "tcp"); R.a[0] = 0x5900; R.a[1] = 0x5910;
+    {
+        ULONG sv = call_socket(234);
+        CHECK(sv == 0x8000 + TEST_NETDB_SERV && !strcmp(last_proto, "tcp"), "getservbyname: the task's servent");
+        CHECK(r32(sv + 8) == 80 && !strcmp((char *)mem + r32(sv), "http") && !strcmp((char *)mem + r32(sv + 12), "tcp"), "s_port 80 as the 68k LONG, s_name and s_proto copied");
+        CHECK(r32(sv + 4) && !strcmp((char *)mem + r32(r32(sv + 4)), "www") && r32(sv) < 0x8000 + TEST_NETDB_NTOA, "s_aliases copied, inside the servent part");
+    }
+    reset(); R.a[0] = 0x5900; R.a[1] = 0;
+    CHECK(call_socket(234) == 0x8000 + TEST_NETDB_SERV && !strcmp(last_proto, "(null)"), "getservbyname without a protocol");
+
+    CHECK(!strcmp((char *)mem + 0x8000 + TEST_NETDB_NTOA, "10.0.0.1"),
+          "service and host lookups leave the address text intact");
+    CHECK(!strcmp((char *)mem + r32(0x8000 + TEST_NETDB_HOST), "example.com"),
+          "service lookup leaves the copied host name intact");
+
+    /* gethostname */
+    reset(); memset(mem + 0x5A00, 0xEE, 32); R.a[0] = 0x5A00; R.d[0] = 32;
+    CHECK(call_socket(282) == 0 && !strcmp((char *)mem + 0x5A00, "aros-qemu"), "gethostname copied");
+    reset(); memset(mem + 0x5A00, 0xEE, 32); R.a[0] = 0x5A00; R.d[0] = 4;
+    CHECK(call_socket(282) == 0 && !memcmp(mem + 0x5A00, "aro", 4) && mem[0x5A04] == 0xEE, "gethostname cut to the length, terminated");
+    reset(); ctx.low_guard = 1; R.a[0] = 0x150; R.d[0] = 16;
+    CHECK(call_socket(282) == 0xFFFFFFFFu && r32(ERRNO_CELL) == EFAULT, "gethostname over the stubs: EFAULT");
+    ctx.low_guard = 0;
+
+    reset();
+    heap_full = 1;
+    {
+        ULONG saved_block = the_ts.sock_netdb;
+        the_ts.sock_netdb = 0;
+        CHECK(call_socket(174) == 0, "Inet_NtoA returns NULL when the guest heap is full");
+        the_ts.sock_netdb = saved_block;
+    }
+    heap_full = 0;
+}
+
+static void test_extended_tags(void)
+{
+    const ULONG list = 0x5B20, ref = 0x5B40;
+
+    reset();
+    tl_calls = 0;
+    w32(list, SBTM_SETREF(SBTC_BREAKMASK));
+    w32(list + 4, ref);
+    w32(ref, 0x1000);
+    w32(list + 8, SBTM_GETVAL(SBTC_SIGEVENTMASK));
+    w32(list + 16, TAG_DONE);
+    CHECK(call_socket_taglist(list) == 0 && tl_calls == 2 &&
+          tl_seen[0].ti_Tag == SBTM_SETVAL(SBTC_BREAKMASK) &&
+          tl_seen[0].ti_Data == 0x1000 && r32(list + 12) == 0x2000,
+          "signal tags pass scalar values through the task's native base");
+
+    w32(list, SBTM_SETVAL(SBTC_DTABLESIZE));
+    w32(list + 4, 128);
+    w32(list + 8, SBTM_GETREF(SBTC_DTABLESIZE));
+    w32(list + 12, ref);
+    CHECK(call_socket_taglist(list) == 0 && tl_calls == 4 &&
+          tl_seen[2].ti_Data == 64 && r32(ref) == 64, "table size is capped in both directions");
+
+    w32(list, SBTM_SETVAL(SBTC_ERRNOLONGPTR));
+    w32(list + 4, 0);
+    w32(list + 8, TAG_DONE);
+    CHECK(call_socket_taglist(list) == 0 && !the_ts.sock_errno_ptr,
+          "a null errno registration clears the cell");
+    w32(list + 4, ERRNO_CELL);
+    w32(list + 8, SBTM_SETVAL(SBTC_ERRNO));
+    w32(list + 12, EINVAL);
+    w32(list + 16, TAG_DONE);
+    CHECK(call_socket_taglist(list) == 0 && r32(ERRNO_CELL) == EINVAL &&
+          thunk_socket_Errno(&ctx, &R) == EINVAL, "setting errno updates the cell and Errno");
+
+    w32(list, SBTM_GETREF(SBTC_HERRNOLONGPTR));
+    w32(list + 4, ref);
+    w32(list + 8, TAG_DONE);
+    CHECK(call_socket_taglist(list) == 0 && r32(ref) == 0x5800,
+          "resolver error pointer is the registered guest address");
+
+    w32(list, SBTM_SETVAL(SBTC_HERRNOLONGPTR));
+    w32(list + 4, 0x150);
+    ctx.low_guard = 1;
+    CHECK(call_socket_taglist(list) == 1 && the_ts.sock_herrno_ptr == 0x5800,
+          "a protected h_errno cell is rejected without changing the prior registration");
+    ctx.low_guard = 0;
+}
+
 int main(void)
 {
     /* open */
@@ -495,12 +706,22 @@ int main(void)
     CHECK(thunk_socket_SetErrnoPtr(&ctx, &R) == 0xFFFFFFFFu && the_ts.sock_errno_ptr == ERRNO_CELL + 0x20, "size 3 refused, the old cell kept");
 
     test_address_calls();
+    test_netdb_and_handover();
+    test_extended_tags();
 
-    /* the task leaves the program */
+    /* Final CloseLibrary releases resources registered through the base. */
+    CHECK(m68k_socket_task_open(&ctx), "open for final close");
+    reset();
+    R.a[1] = ctx.socket_base;
+    thunk_exec_CloseLibrary(&ctx, &R);
+    CHECK(heap_frees == 1 && heap_freed_size == TEST_NETDB_SIZE &&
+          !the_ts.sock_netdb && !the_ts.sock_herrno_ptr,
+          "final CloseLibrary frees the netdb block and clears h_errno registration");
+
     m68k_socket_task_end(&ctx, &the_ts);
     CHECK(closes == 1 && the_ts.sock_base == NULL && the_ts.sock_errno_ptr == 0, "task end closes its native base and forgets its errno cell");
     m68k_socket_task_end(&ctx, &the_ts);
-    CHECK(closes == 1, "and only once");
+    CHECK(closes == 1 && heap_frees == 1, "and only once");
     reset(); stack_up = 0; R.d[0] = 2;
     CHECK(thunk_socket_socket(&ctx, &R) == 0xFFFFFFFFu && thunk_socket_Errno(&ctx, &R) == ENETDOWN, "no native stack for the task: ENETDOWN");
     stack_up = 1;
