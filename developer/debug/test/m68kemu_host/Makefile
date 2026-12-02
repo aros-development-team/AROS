@@ -384,3 +384,14 @@ test-library-search-paths-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_library_search_paths.py" --cxx "$(CXX)" --sanitize $(LIBRARY_SEARCH_PATHS_ARGS)
 
 .PHONY: test-library-search-paths test-library-search-paths-sanitize
+
+# Focused audio-paula-dma-enable regression.
+test: test-audio-paula-dma-enable
+
+test-audio-paula-dma-enable:
+	python3 regressions/run_audio_paula_dma_enable.py --cc "$(CC)"
+
+test-audio-paula-dma-enable-sanitize:
+	python3 regressions/run_audio_paula_dma_enable.py --cc "$(CC)" --sanitize
+
+.PHONY: test-audio-paula-dma-enable test-audio-paula-dma-enable-sanitize

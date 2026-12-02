@@ -1556,3 +1556,14 @@ when the library is found and when it is not. The fixture prints `ok` or
 `m68kemu 68k library search paths: <cases> cases, <n> failed, <checks> checks`
 line, and exits 1 when a case failed. On master before this change 21 of
 the 25 cases fail. No CPU, no real DOS and no 68k program run.
+
+## audio-paula-dma-enable
+
+Run `make test-audio-paula-dma-enable` or `make test-audio-paula-dma-enable-sanitize` from
+`developer/debug/test/m68kemu_host`. The runner accepts `--source-root`
+for running the same fixture against a separate baseline tree.
+
+The real Paula register handler drives recording Exec calls. The fixture
+checks both orderings of the DMA master and channel bits, a master clear
+that leaves the channel latched, and initial and repeat sample spans at
+the chip RAM boundary, including the zero-length register encoding.
