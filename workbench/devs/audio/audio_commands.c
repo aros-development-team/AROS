@@ -368,38 +368,49 @@ VOID UnitInitRepAhi(EUNIT *unit)
  *
  */
 
+static void abort_audio_reply(struct IOAudio *io)
+{
+    io->ioa_Request.io_Error = IOERR_ABORTED;
+    ReplyMsg(&io->ioa_Request.io_Message);
+}
+
+static void stop_audio_write(EUNIT *unit)
+{
+    struct IORequest *ahi = (struct IORequest *)&unit->eu_ahireq;
+
+    if (!CheckIO(ahi))
+        AbortIO(ahi);
+    WaitIO(ahi);
+    ahi->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+}
+
 VOID FlushUnit(EUNIT *unit)
 {
-    struct IOAudio *audioio;
+    struct IOAudio *io;
 
-    if (!(CheckIO((struct IORequest *) &unit->eu_ahireq))) // I stop if exists the running audio output.
+    if ((io = unit->eu_usingme))
     {
-        AbortIO((struct IORequest *) &unit->eu_ahireq);
-        WaitIO((struct IORequest *) &unit->eu_ahireq);
-
-        D(bug("NEWD: FlushUnit(): The audio in port (%d) was running now is stopped\n",
-                unit->eu_id));
+        stop_audio_write(unit);
+        unit->eu_usingme = NULL;
+        abort_audio_reply(io);
     }
-
-    unit->eu_usingme = NULL;
-
-    while ((audioio = (struct IOAudio*) GetMsg(unit->eu_port))) // Now removes all the CMD_WRITE present in the list.
+    if ((io = unit->eu_audioio))
     {
-        audioio->ioa_Request.io_Error = IOERR_ABORTED;
-        ReplyMsg(&audioio->ioa_Request.io_Message);
-
-        D(bug("NEWD: FlushUnit(): Removed from the list of port (%d) the CMD_WRITE request (%x).\n",
-            unit->eu_id, audioio));
+        unit->eu_audioio = NULL;
+        abort_audio_reply(io);
     }
-
-    while ((audioio = (struct IOAudio*) RemHead(&unit->eu_waitcyclelist))) // Removes all the ADCMD_WAITCYCLES for this unit.
+    while ((io = (struct IOAudio *)GetMsg(unit->eu_port)))
     {
-        D(bug("NEWD: FlushUnit(): Found IOAuido (%x) in waitcyclelist, now i reply it with IOERR_ABORTED.\n",
-            audioio));
-
-        audioio->ioa_Request.io_Error = IOERR_ABORTED;
-        ReplyMsg(&audioio->ioa_Request.io_Message);
+        /* These submissions have yet to get their worker acknowledgement. */
+        struct Task *caller = io->ioa_Request.io_Message.mn_ReplyPort->mp_SigTask;
+        io->ioa_Request.io_Flags &= ~IOF_QUICK;
+        abort_audio_reply(io);
+        Signal(caller, STOLEN_SIG);
     }
+    while ((io = (struct IOAudio *)RemHead(&unit->eu_writewaitlist)))
+        abort_audio_reply(io);
+    while ((io = (struct IOAudio *)RemHead(&unit->eu_waitcyclelist)))
+        abort_audio_reply(io);
 }
 
 /*
@@ -455,7 +466,6 @@ VOID _CMD_RESET(struct IOAudio *audioio, ETASK *eta)
 
 VOID ResetUnit(EUNIT *unit)
 {
-    unit->eu_audioio = NULL; /* This is sufficent to erase the pre-cache requestes. */
     FlushUnit(unit); /* This stops the running audio and removes all the quequed CMD_WRITE and ADCMD_WAITCYCLES. */
 }
 
@@ -664,6 +674,48 @@ VOID _CMD_WRITE(struct IOAudio *audioio, ETASK *eta, EUNIT *unit)
  *
  */
 
+/* Both commands may act on a request already linked into a worker list.
+   Keep the acknowledgement and its queue node separate from that request. */
+struct AudioControl
+{
+    struct IOAudio command;
+    struct IOAudio *target;
+    struct Task *caller;
+    BOOL done;
+};
+
+static void audio_control(UWORD command, struct IOAudio *target, ETASK *eta)
+{
+    struct AudioControl control = { 0 };
+    ULONG oldsignals = SetSignal(0, STOLEN_SIG);
+
+    control.command.ioa_Request.io_Command = command;
+    control.target = target;
+    control.caller = FindTask(NULL);
+    PutMsg(eta->et_portunits, &control.command.ioa_Request.io_Message);
+    /* A break can use the same signal; only the worker releases the node. */
+    do
+        Wait(STOLEN_SIG);
+    while (!__atomic_load_n(&control.done, __ATOMIC_ACQUIRE));
+    SetSignal(oldsignals, STOLEN_SIG);
+}
+
+static void wait_audio_cycle(struct IOAudio *audioio, ETASK *eta);
+static void abort_audio_request(struct IOAudio *audioio, ETASK *eta);
+
+static void process_audio_control(struct IOAudio *command, ETASK *eta)
+{
+    struct AudioControl *control = (struct AudioControl *)command;
+    struct Task *caller = control->caller;
+
+    if (command->ioa_Request.io_Command == CMD_ABORTIO)
+        abort_audio_request(control->target, eta);
+    else
+        wait_audio_cycle(control->target, eta);
+    __atomic_store_n(&control->done, TRUE, __ATOMIC_RELEASE);
+    Signal(caller, STOLEN_SIG);
+}
+
 VOID process_UnitsCmd(struct IOAudio* MyIORequest, ETASK *eta)
 {
     switch (MyIORequest->ioa_Request.io_Command)
@@ -686,10 +738,6 @@ VOID process_UnitsCmd(struct IOAudio* MyIORequest, ETASK *eta)
 
     case ADCMD_FINISH:
         _ADCMD_FINISH(MyIORequest, eta);
-        break;
-
-    case ADCMD_WAITCYCLE:
-        _ADCMD_WAITCYCLE(MyIORequest, eta);
         break;
 
     case ADCMD_LOCK:
@@ -724,8 +772,9 @@ VOID process_UnitsCmd(struct IOAudio* MyIORequest, ETASK *eta)
         _CMD_READ(MyIORequest, eta);
         break;
 
-    case CMD_ABORTIO: // This is a my command.
-        _CMD_ABORTIO(MyIORequest, eta);
+    case ADCMD_WAITCYCLE:
+    case CMD_ABORTIO:
+        process_audio_control(MyIORequest, eta);
         break;
 
     case CMD_CLOSE: // This is a my command.
@@ -1194,9 +1243,10 @@ VOID TaskBody( VOID)
                 while ((ioaudioreq
                         = (struct IOAudio*) GetMsg(eta->et_portunits)))
                 {
+                    UWORD command = ioaudioreq->ioa_Request.io_Command;
                     process_UnitsCmd(ioaudioreq, eta);
 
-                    if (ioaudioreq->ioa_Request.io_Command == CMD_CLOSE)
+                    if (command == CMD_CLOSE)
                     {
                         D(bug("NEWD: RECEIVED CLOSE\n"));
                         close = FALSE;
@@ -1509,112 +1559,31 @@ VOID ReplyWaitCycles(EUNIT *unit, ETASK *eta)
 
 void audio_WAITCYCLE(struct IOAudio *audioio)
 {
-    UBYTE unit;
-
-    D(bug("NEWD: Arrived ADCMD_WAITCYCLE from IOAudio (%x), unit(%d)\n",
-            audioio, audioio->ioa_Request.io_Unit));
-
-    unit = (IPTR) audioio->ioa_Request.io_Unit;
-
-    PutMsg(global_eta->et_portunits, (struct Message*) audioio); // For the ADCMD_WAITCYCLE only one unit accepted but i send it to the allunit msgport.
-    Wait(1 << audioio->ioa_Request.io_Message.mn_ReplyPort->mp_SigBit);
-
-    if ((audioio->ioa_Request.io_Flags & IOF_QUICK) == 0)
-    {
-        if (audioio->ioa_Request.io_Error == ADIOERR_NOALLOCATION)
-        {
-            ReplyMsg(&audioio->ioa_Request.io_Message);
-        }
-        else
-        {
-            if (unit != (IPTR) audioio->ioa_Request.io_Unit) // If the value changed it isn't waiting for anyone so please reply.
-            {
-                ReplyMsg(&audioio->ioa_Request.io_Message);
-            }
-        }
-    }
+    audio_control(ADCMD_WAITCYCLE, audioio, global_eta);
 }
 
-/*
- *
- * _ADCMD_WAITCYCLE
- *
- */
-
-VOID _ADCMD_WAITCYCLE(struct IOAudio *audioio, ETASK *eta)
+static void wait_audio_cycle(struct IOAudio *audioio, ETASK *eta)
 {
-    UBYTE unit, chan; // For the CMD_READ only one unit accepted.
-    EUNIT *channel;
+    struct IORequest *io = &audioio->ioa_Request;
+    UBYTE mask = (IPTR)io->io_Unit & 15;
+    EUNIT *channel = mask ? eta->et_units[writechn[mask]] : NULL;
 
-    unit = (IPTR) audioio->ioa_Request.io_Unit;
-    chan = writechn[unit & 15];
-
-    if ((channel = eta->et_units[chan]))
+    io->io_Unit = NULL;
+    io->io_Error = ADIOERR_NOALLOCATION;
+    if (channel && channel->eu_allockey && channel->eu_allockey == audioio->ioa_AllocKey)
     {
-        if (audioio->ioa_AllocKey == channel->eu_allockey)
+        io->io_Error = 0;
+        if (channel->eu_usingme)
         {
-            D(bug("NEWD: Arrived ADCMD_WAITCYCLE from IOAudio (%x),for unit (%d)\n",
-                audioio, channel->eu_id));
-
-            if (channel->eu_usingme) // Yes there is a wave in execution.
-            {
-                IPTR tmpunit = (IPTR) audioio->ioa_Request.io_Unit;
-                tmpunit |= (1 << channel->eu_id);
-                audioio->ioa_Request.io_Unit = (APTR) tmpunit;
-
-                audioio->ioa_Request.io_Error = IONOERROR;
-                audioio->ioa_Request.io_Flags &= ~IOF_QUICK; // It becames async so clear IOF_QUICK.
-
-                // Put the iorequest in waitcyclelist.
-                Signal(audioio->ioa_Request.io_Message.mn_ReplyPort->mp_SigTask,
-                        1 << audioio->ioa_Request.io_Message.mn_ReplyPort->mp_SigBit);
-
-                return;
-            }
-            else // No, no wave in execution.
-            {
-                IPTR tmpunit = (IPTR) audioio->ioa_Request.io_Unit;
-                tmpunit &= ~(1 << channel->eu_id);
-                audioio->ioa_Request.io_Unit = (APTR) tmpunit;
-
-                audioio->ioa_Request.io_Error = IONOERROR;
-                Signal(audioio->ioa_Request.io_Message.mn_ReplyPort->mp_SigTask,
-                        1 << audioio->ioa_Request.io_Message.mn_ReplyPort->mp_SigBit);
-
-                return;
-            }
-
-            if (channel->eu_usingme)
-            {
-                audioio->ioa_Data = (UBYTE*) channel->eu_usingme;
-            }
-            else
-            {
-                audioio->ioa_Data = NULL;
-            }
-
-            IPTR tmpunit = (IPTR) audioio->ioa_Request.io_Unit;
-            tmpunit |= (1 << channel->eu_id);
-            audioio->ioa_Request.io_Unit = (APTR) tmpunit;
-
-            audioio->ioa_Request.io_Error = IONOERROR;
-            Signal(audioio->ioa_Request.io_Message.mn_ReplyPort->mp_SigTask, 1
-                    << audioio->ioa_Request.io_Message.mn_ReplyPort->mp_SigBit);
-
+            io->io_Unit = (struct Unit *)(IPTR)(1 << channel->eu_id);
+            io->io_Flags &= ~IOF_QUICK;
+            AddTail(&channel->eu_waitcyclelist, &io->io_Message.mn_Node);
             return;
         }
     }
-
-    IPTR tmpunit = (IPTR) audioio->ioa_Request.io_Unit;
-    tmpunit &= ~(1 << channel->eu_id);
-    audioio->ioa_Request.io_Unit = (APTR) tmpunit;
-
-    audioio->ioa_Request.io_Error = ADIOERR_NOALLOCATION;
-    Signal(audioio->ioa_Request.io_Message.mn_ReplyPort->mp_SigTask, 1
-            << audioio->ioa_Request.io_Message.mn_ReplyPort->mp_SigBit);
+    if (!(io->io_Flags & IOF_QUICK))
+        ReplyMsg(&io->io_Message);
 }
-
-////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 VOID StartWaiting(EUNIT *unit, ETASK *eta)
 {
@@ -2060,110 +2029,68 @@ void audio_WRITE(struct IOAudio *audioio)
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 
-BOOL AbortIOUnit(struct IOAudio *audioio, EUNIT *unit)
+static BOOL abort_unit_write(struct IOAudio *audioio, EUNIT *unit)
 {
-    if (unit->eu_audioio == audioio) // Is in pre-cache?
+    if (unit->eu_audioio == audioio)
     {
         unit->eu_audioio = NULL;
-        //audioio->ioa_Request.io_Error = IONOERROR;
-
-        D(bug("NEWD: ABORTIO IOAudio %x was in pre-cache, now replied\n",
-            audioio));
-        return 1;
+        return TRUE;
     }
-
-    if (unit->eu_usingme == audioio) // Is in execution ?
+    if (unit->eu_usingme == audioio)
     {
-        if (!(CheckIO((struct IORequest *) &unit->eu_ahireq)))
-        {
-            D(bug("NEWD: It was really in execution\n"));
-
-            AbortIO((struct IORequest *) &unit->eu_ahireq);
-            WaitIO((struct IORequest *) &unit->eu_ahireq);
-        }
-
+        stop_audio_write(unit);
         unit->eu_usingme = NULL;
-        //audioio->ioa_Request.io_Error = IONOERROR;
-
-        D(bug("NEWD: ABORTIO IOAudio %x was in execution, stopped and replied\n",
-            audioio));
-
-        return 1;
+        return TRUE;
     }
-    return 0;
+    return FALSE;
 }
 
-/*
- *
- * _CMD_ABORTIO
- *
- * - Remember that AbortIO() could not suspend the wave soon but has to wait for the cycle end. Page 127 RKM.
- */
-
-VOID _CMD_ABORTIO(struct IOAudio *audioio, ETASK *eta)
+static BOOL unlink_audio_request(struct List *list, struct IOAudio *audioio)
 {
-    UBYTE actunit = 0;
-    BOOL result;
+    struct Node *target = &audioio->ioa_Request.io_Message.mn_Node;
 
-    D(bug("NEWD: Received CMD_ABORTIO for IOAudio %x\n", audioio));
-
-    do // First of all verify if the ioaudio is the one present in each unit channel.
-    {
-        if ((result = AbortIOUnit(audioio, eta->et_units[actunit])))
+    for (struct Node *node = list->lh_Head; node->ln_Succ; node = node->ln_Succ)
+        if (node == target)
         {
-            break;
+            Remove(node);
+            return TRUE;
         }
-    } while (++actunit < 4);
-
-    if (!result) // If it isn't surely it stay in any list. Remove it and reply with IOERR_ABORTED
-    {
-        Remove(&audioio->ioa_Request.io_Message.mn_Node); // Whereever you are remove it.
-        audioio->ioa_Request.io_Error = IOERR_ABORTED;
-
-        D(bug("NEWD: ABORTIO IOAudio %x not in pre-cache not in execution\n",
-                audioio));
-    }
-
-    Signal(audioio->ioa_Request.io_Message.mn_ReplyPort->mp_SigTask, STOLEN_SIG);
-
-    /*
-     actunit = 0;
-
-     do
-     {
-     UnitReWrite(eta->et_units[actunit]);
-     } while(++actunit < 4);
-     */
+    return FALSE;
 }
 
-/*
- *
- * CMD_ABORTIO
- *
- */
+static void abort_audio_request(struct IOAudio *audioio, ETASK *eta)
+{
+    if (CheckIO(&audioio->ioa_Request))
+        return;
+
+    for (int ch = 0; ch < 4; ch++)
+    {
+        EUNIT *unit = eta->et_units[ch];
+
+        if (abort_unit_write(audioio, unit))
+        {
+            abort_audio_reply(audioio);
+            if (!(unit->eu_status & UNIT_STOP))
+                UnitReWrite(unit);
+            return;
+        }
+        if (unlink_audio_request(&unit->eu_writewaitlist, audioio) ||
+            unlink_audio_request(&unit->eu_waitcyclelist, audioio))
+        {
+            abort_audio_reply(audioio);
+            return;
+        }
+    }
+    if (unlink_audio_request(&eta->et_allocatelist, audioio))
+    {
+        eta->et_allocated--;
+        abort_audio_reply(audioio);
+    }
+}
 
 VOID audio_ABORTIO(struct IOAudio *audioio, ETASK *eta)
 {
-    UWORD oldcmd;
-    struct Task *oldtask;
-    ULONG oldsignals;
-
-    oldcmd = audioio->ioa_Request.io_Command;
-    audioio->ioa_Request.io_Command = CMD_ABORTIO;
-
-    oldtask = audioio->ioa_Request.io_Message.mn_ReplyPort->mp_SigTask;
-    audioio->ioa_Request.io_Message.mn_ReplyPort->mp_SigTask = FindTask(NULL);
-    oldsignals = SetSignal(0, STOLEN_SIG);
-    PutMsg(eta->et_portunits, (struct Message*) audioio);
-
-    Wait(STOLEN_SIG);
-
-    audioio->ioa_Request.io_Message.mn_ReplyPort->mp_SigTask = oldtask;
-    SetSignal(oldsignals, STOLEN_SIG);
-
-    audioio->ioa_Request.io_Command = oldcmd;
-    if ((audioio->ioa_Request.io_Flags & IOF_QUICK) == 0)
-        ReplyMsg(&audioio->ioa_Request.io_Message);
+    audio_control(CMD_ABORTIO, audioio, eta);
 }
 
 /*

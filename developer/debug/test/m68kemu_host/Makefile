@@ -511,3 +511,14 @@ test-audio-paula-dma-enable-sanitize:
 	python3 regressions/run_audio_paula_dma_enable.py --cc "$(CC)" --sanitize
 
 .PHONY: test-audio-paula-dma-enable test-audio-paula-dma-enable-sanitize
+
+# Focused audio-native-waitcycle regression.
+test: test-audio-native-waitcycle
+
+test-audio-native-waitcycle:
+	python3 regressions/run_audio_native_waitcycle.py --cc "$(CC)"
+
+test-audio-native-waitcycle-sanitize:
+	python3 regressions/run_audio_native_waitcycle.py --cc "$(CC)" --sanitize
+
+.PHONY: test-audio-native-waitcycle test-audio-native-waitcycle-sanitize

@@ -1763,3 +1763,14 @@ The real Paula register handler drives recording Exec calls. The fixture
 checks playback when only the channel bit is set, explicit master
 clear and re-enable, and initial and repeat sample spans at the chip
 RAM boundary, including the zero-length register encoding.
+
+## audio-native-waitcycle
+
+Run `make test-audio-native-waitcycle` or `make test-audio-native-waitcycle-sanitize` from
+`developer/debug/test/m68kemu_host`. The runner accepts `--source-root`
+for running the same fixture against a separate baseline tree.
+
+The real audio worker dispatch runs against a recording Exec list and
+signal fixture. It checks active, idle and invalid cycle waits, an
+active abort, and reset's flush of active, cached, incoming, queued and
+cycle-wait requests. The fixture uses no AHI device or guest bridge.
