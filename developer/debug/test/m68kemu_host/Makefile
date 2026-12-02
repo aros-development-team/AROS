@@ -384,3 +384,14 @@ test-library-search-paths-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_library_search_paths.py" --cxx "$(CXX)" --sanitize $(LIBRARY_SEARCH_PATHS_ARGS)
 
 .PHONY: test-library-search-paths test-library-search-paths-sanitize
+
+# Focused audio-write-start-reply regression.
+test: test-audio-write-start-reply
+
+test-audio-write-start-reply:
+	python3 regressions/run_audio_write_start_reply.py --cc "$(CC)"
+
+test-audio-write-start-reply-sanitize:
+	python3 regressions/run_audio_write_start_reply.py --cc "$(CC)" --sanitize
+
+.PHONY: test-audio-write-start-reply test-audio-write-start-reply-sanitize

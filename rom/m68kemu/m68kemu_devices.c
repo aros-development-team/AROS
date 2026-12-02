@@ -20,6 +20,9 @@
 #include <devices/inputevent.h>
 #include <proto/exec.h>
 #include <proto/timer.h>
+#if defined(__AROSEXEC_SMP__)
+#include <proto/kernel.h>
+#endif
 #define __CONSOLE_NOLIBBASE__
 #include <proto/console.h>
 #include <proto/alib.h>
@@ -33,6 +36,7 @@ void *shadow_lookup(struct M68KEmuContext *ctx, ULONG m68k_addr);
 /* m68k IORequest: Message 0..19 (mn_ReplyPort 14), io_Device 20, io_Unit 24,
    io_Command 28, io_Flags 30, io_Error 31; IOStdReq: io_Actual 32,
    io_Length 36, io_Data 40, io_Offset 44; timerequest: tv_secs 32, tv_micro 36 */
+#define IO_MSGTYPE    8
 #define IO_REPLYPORT 14
 #define IO_DEVICE    20
 #define IO_UNIT      24
@@ -54,6 +58,8 @@ enum { DEV_STD, DEV_TIMER, DEV_AUDIO, DEV_INPUT, DEV_CONSOLE };
 #define IOA_PERIOD   42
 #define IOA_VOLUME   44
 #define IOA_CYCLES   46
+#define IOA_WRITEMSG 48
+#define IOA_SIZE     68
 
 /* devices whose request layout is translated; any other fails to open
    rather than handing a native device an m68k structure */
@@ -81,7 +87,15 @@ ULONG m68k_ioreq_of(struct M68KEmuContext *ctx, APTR native)
 {
     ULONG i;
     for (i = 0; i < M68KEMU_MAX_IOREQS; i++)
-        if (ctx->ioreqs[i].native == native) return ctx->ioreqs[i].m68k;
+    {
+        struct M68KIoMap *m = &ctx->ioreqs[i];
+
+        if (m->native && m->native == native)
+            return m->m68k;
+        if (m->native && m->kind == DEV_AUDIO &&
+            native == &((struct IOAudio *)m->native)->ioa_WriteMsg)
+            return m->m68k + IOA_WRITEMSG;
+    }
     return 0;
 }
 
@@ -142,6 +156,7 @@ void m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native)
     else if (ctx->ioreqs[i].kind == DEV_AUDIO)
     {
         struct IOAudio *ia = (struct IOAudio *)io;
+        ctx->mem[a + IO_MSGTYPE] = io->io_Message.mn_Node.ln_Type;
         m68k_write32(ctx, a + IO_UNIT, (ULONG)(IPTR)io->io_Unit);
         m68k_write16(ctx, a + IOA_ALLOCKEY, (UWORD)ia->ioa_AllocKey);
         m68k_write32(ctx, a + IOA_LENGTH, ia->ioa_Length);
@@ -152,6 +167,30 @@ void m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native)
     }
     else
         m68k_write32(ctx, a + IO_ACTUAL, ((struct IOStdReq *)io)->io_Actual);
+}
+
+/*
+ * GetMsg has already unlinked the native node. A write-start reply only
+ * updates the embedded Message. The final reply owns the request status.
+ */
+ULONG m68k_ioreq_getmsg(struct M68KEmuContext *ctx, struct Message *msg)
+{
+    ULONG addr = m68k_ioreq_of(ctx, msg);
+    struct M68KIoMap *m;
+
+    if (!addr)
+        return 0;
+    m = io_find(ctx, addr);
+    if (m && msg == &m->native->io_Message)
+    {
+        if (m->kind != DEV_AUDIO || m->pending)
+            m68k_ioreq_out(ctx, msg);
+        if (m->kind != DEV_AUDIO)
+            return addr;
+    }
+    ctx->mem[addr + IO_MSGTYPE] = msg->mn_Node.ln_Type;
+    msg->mn_Node.ln_Type = NT_FREEMSG;
+    return addr;
 }
 
 ULONG shadow_register(struct M68KEmuContext *ctx, ULONG m68k_addr, void *native, UWORD type);
@@ -179,8 +218,82 @@ struct MsgPort *m68k_port_twin(struct M68KEmuContext *ctx, ULONG mport, BOOL *ow
     port->mp_SigBit = ctx->mem[mport + 15];
     port->mp_SigTask = FindTask(NULL);
     NEWLIST(&port->mp_MsgList);
-    shadow_register(ctx, mport, port, 4);
+    if (!shadow_register(ctx, mport, port, 4))
+    {
+        FreeVec(port);
+        return NULL;
+    }
     return port;
+}
+
+static void audio_discard_write_msg(struct Message *msg)
+{
+    struct MsgPort *port = msg->mn_ReplyPort;
+
+    if (!port || msg->mn_Node.ln_Type != NT_REPLYMSG)
+        return;
+#if defined(__AROSEXEC_SMP__)
+    void *KernelBase = OpenResource("kernel.resource");
+#endif
+    Disable();
+#if defined(__AROSEXEC_SMP__)
+    KrnSpinLock(&port->mp_SpinLock, NULL, SPINLOCK_MODE_WRITE);
+#endif
+    Remove(&msg->mn_Node);
+    msg->mn_Node.ln_Type = NT_FREEMSG;
+#if defined(__AROSEXEC_SMP__)
+    KrnSpinUnLock(&port->mp_SpinLock);
+#endif
+    Enable();
+}
+
+static BYTE audio_write_prepare(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    struct IORequest *io = m->native;
+    struct Message *msg = &((struct IOAudio *)io)->ioa_WriteMsg;
+    ULONG addr = m->m68k, port;
+    BOOL own;
+
+    audio_discard_write_msg(msg);
+    if (io->io_Command != CMD_WRITE || !(io->io_Flags & ADIOF_WRITEMESSAGE))
+        return 0;
+    if (!m68k_in_mem(ctx, addr, IOA_SIZE))
+        return IOERR_BADLENGTH;
+
+    port = m68k_read32(ctx, addr + IOA_WRITEMSG + IO_REPLYPORT);
+    msg->mn_ReplyPort = NULL;
+    if (port)
+    {
+        if (!m68k_in_mem(ctx, port, 34))
+            return IOERR_BADADDRESS;
+        msg->mn_ReplyPort = m68k_port_twin(ctx, port, &own);
+        if (!msg->mn_ReplyPort)
+            return IOERR_OPENFAIL;
+    }
+    msg->mn_Length = sizeof(*msg);
+    msg->mn_Node.ln_Type = NT_MESSAGE;
+    ctx->mem[addr + IOA_WRITEMSG + IO_MSGTYPE] = NT_MESSAGE;
+    return 0;
+}
+
+/* Exec DoIO and SendIO replace the entire flags byte. audio.device uses
+   the upper bits, so set only the quick bit before calling its vector. */
+static void audio_begin(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE quick)
+{
+    struct IORequest *io = m->native;
+
+    io->io_Flags = (io->io_Flags & ~IOF_QUICK) | quick;
+    io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
+    m->pending = TRUE;
+    io->io_Error = audio_write_prepare(ctx, m);
+    if (!io->io_Error)
+        BeginIO(io);
+    else if (!(io->io_Flags & IOF_QUICK))
+        ReplyMsg(&io->io_Message);
+    ctx->mem[m->m68k + IO_FLAGS] = io->io_Flags;
+    ctx->mem[m->m68k + IO_MSGTYPE] = io->io_Message.mn_Node.ln_Type;
+    if (io->io_Flags & IOF_QUICK)
+        m68k_ioreq_out(ctx, io);
 }
 
 /* ── the m68k device base: BeginIO/AbortIO and timer.device functions ── */
@@ -189,6 +302,11 @@ static IPTR dev_BeginIO(struct M68KEmuContext *ctx, void *cpu)
     struct M68KIoMap *m = io_find(ctx, M68KEmu_GetA(cpu, 1));
     if (!m) return 0;
     io_in(ctx, m);
+    if (m->kind == DEV_AUDIO)
+    {
+        audio_begin(ctx, m, m->native->io_Flags & IOF_QUICK);
+        return 0;
+    }
     if (input_request(ctx, m))
         return 0;
     m->pending = TRUE;
@@ -380,6 +498,11 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
                                        kind == DEV_TIMER ? dev_timer_tab :
                                        kind == DEV_CONSOLE ? dev_console_tab : dev_std_tab,
                                        kind == DEV_TIMER ? 7 : kind == DEV_CONSOLE ? 3 : 2, NULL, 0);
+    if (kind == DEV_AUDIO)
+    {
+        io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+        ctx->mem[mio + IO_MSGTYPE] = NT_FREEMSG;
+    }
     m68k_write32(ctx, mio + IO_DEVICE, devbase);
     m68k_write32(ctx, mio + IO_UNIT, kind == DEV_AUDIO ? (ULONG)(IPTR)io->io_Unit : m68k_bptr_out(ctx, (BPTR)io->io_Unit));
     if (kind == DEV_AUDIO && io->io_Unit)
@@ -626,6 +749,16 @@ IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu)
     if (!m) return 0;
     if (m->kind == DEV_AUDIO && paula_holder(ctx, m->native))
         m68k_paula_free(ctx);
+    if (m->kind == DEV_AUDIO)
+    {
+        struct IORequest *io = m->native;
+
+        if (!CheckIO(io))
+            AbortIO(io);
+        if (!CheckIO(io) || io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
+            WaitIO(io);
+        audio_discard_write_msg(&((struct IOAudio *)io)->ioa_WriteMsg);
+    }
     CloseDevice(m->native);
     FreeVec(m->native);
     if (m->ownport) DeleteMsgPort(m->ownport);
@@ -687,6 +820,17 @@ IPTR m68k_DoIO(struct M68KEmuContext *ctx, void *cpu)
     BYTE err;
     if (!m) return (IPTR)(LONG)IOERR_NOCMD;
     io_in(ctx, m);
+    if (m->kind == DEV_AUDIO)
+    {
+        audio_begin(ctx, m, IOF_QUICK);
+        m68k_gil_release(ctx);
+        err = WaitIO(m->native);
+        m68k_gil_obtain(ctx);
+        if (m->pending)
+            m68k_ioreq_out(ctx, m->native);
+        m->native->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+        return (IPTR)(LONG)err;
+    }
     if (input_request(ctx, m))
         return 0;
     m68k_gil_release(ctx);
@@ -702,6 +846,11 @@ IPTR m68k_SendIO(struct M68KEmuContext *ctx, void *cpu)
     struct M68KIoMap *m = io_find(ctx, M68KEmu_GetA(cpu, 1));
     if (!m) return 0;
     io_in(ctx, m);
+    if (m->kind == DEV_AUDIO)
+    {
+        audio_begin(ctx, m, 0);
+        return 0;
+    }
     if (input_request(ctx, m))
         return 0;
     m->pending = TRUE;
@@ -715,7 +864,8 @@ IPTR m68k_CheckIO(struct M68KEmuContext *ctx, void *cpu)
     struct M68KIoMap *m = io_find(ctx, M68KEmu_GetA(cpu, 1));
     if (!m) return 0;
     if (!CheckIO(m->native)) return 0;
-    m68k_ioreq_out(ctx, m->native);
+    if (m->kind != DEV_AUDIO || m->pending)
+        m68k_ioreq_out(ctx, m->native);
     return m->m68k;
 }
 
@@ -728,7 +878,10 @@ IPTR m68k_WaitIO(struct M68KEmuContext *ctx, void *cpu)
     m68k_gil_release(ctx);
     err = WaitIO(m->native);
     m68k_gil_obtain(ctx);
-    m68k_ioreq_out(ctx, m->native);
+    if (m->kind != DEV_AUDIO || m->pending)
+        m68k_ioreq_out(ctx, m->native);
+    if (m->kind == DEV_AUDIO)
+        m->native->io_Message.mn_Node.ln_Type = NT_FREEMSG;
     return (IPTR)(LONG)err;
 }
 

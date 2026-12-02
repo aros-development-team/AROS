@@ -1556,3 +1556,14 @@ when the library is found and when it is not. The fixture prints `ok` or
 `m68kemu 68k library search paths: <cases> cases, <n> failed, <checks> checks`
 line, and exits 1 when a case failed. On master before this change 21 of
 the 25 cases fail. No CPU, no real DOS and no 68k program run.
+
+## audio-write-start-reply
+
+Run `make test-audio-write-start-reply` or `make test-audio-write-start-reply-sanitize` from
+`developer/debug/test/m68kemu_host`. The runner accepts `--source-root`
+for running the same fixture against a separate baseline tree.
+
+The fixture exercises the real audio submission, WaitPort and GetMsg
+thunks. A recording native device posts the embedded start Message and
+later the final reply. It checks both guest addresses, the still-pending
+write after start, and cleanup of an uncollected start on close.
