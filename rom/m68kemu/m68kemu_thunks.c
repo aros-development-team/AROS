@@ -8178,7 +8178,7 @@ static IPTR thunk_gfx_BltBitMap_m(struct M68KEmuContext *ctx, void *cpu)
 static IPTR thunk_gfx_WaitTOF_m(struct M68KEmuContext *ctx, void *cpu)
 {
     m68k_window_flags_in(ctx);
-    if (m68k_cia_armed(ctx, cpu))
+    if (m68k_chipset_wait_armed(ctx, cpu))
         m68k_delay_ticks(ctx, 1);
     else
         WaitTOF();

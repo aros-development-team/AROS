@@ -21,6 +21,9 @@
 #define DMA_CONTROL_BITS 0x07FF
 #define DMA_MASTER      0x0200
 #define DMA_AUDIO       0x000F
+#define PAULA_AUD0      0x0A0
+#define PAULA_IRQ_LEVEL 4
+#define PAULA_WAIT_US   1000
 #define INT_CONTROL_BITS 0x7FFF
 #define CIA_ECLOCK      709379
 #define CIA_ICR_SOURCES 0x1F
@@ -470,7 +473,9 @@ static UWORD irq_pending(struct M68KEmuContext *ctx)
     return chip->intena & chip->intreq;
 }
 
-UBYTE m68k_chipset_poll_irq(struct M68KEmuContext *ctx, BOOL poll_clock)
+static void paula_poll(struct M68KEmuContext *ctx, UWORD dispatchable);
+
+UBYTE m68k_chipset_poll_irq(struct M68KEmuContext *ctx, BOOL poll_clock, UWORD sr)
 {
     struct M68KChipset *chip = &ctx->chipset;
 
@@ -482,6 +487,7 @@ UBYTE m68k_chipset_poll_irq(struct M68KEmuContext *ctx, BOOL poll_clock)
             chip->vbl_count++;
         }
         cia_sync(ctx);
+        paula_poll(ctx, ((sr >> 8) & 7) < PAULA_IRQ_LEVEL ? irq_pending(ctx) : 0);
     }
 
     return custom_irq_level(irq_pending(ctx));
@@ -645,7 +651,7 @@ static BOOL cia_has_client(struct M68KEmuContext *ctx, int c, unsigned bit)
     return vector->owner || vector->servers || irq_code_valid(ctx, ctx->chipset.cia[c].vector[bit].code);
 }
 
-ULONG m68k_cia_next_us(struct M68KEmuContext *ctx, ULONG vbr)
+static ULONG cia_next_us(struct M68KEmuContext *ctx, ULONG vbr)
 {
     ULONG freq = cia_sync(ctx);
     unsigned long long best = 0, host_ticks, us;
@@ -672,35 +678,15 @@ ULONG m68k_cia_next_us(struct M68KEmuContext *ctx, ULONG vbr)
     return us < 0xFFFFFFFFu ? (ULONG)us : 0xFFFFFFFEu;
 }
 
-unsigned m68k_cia_irq_start(struct M68KEmuContext *ctx, ULONG vbr)
-{
-    cia_sync(ctx);
-    for (int c = 1; c >= 0; c--)
-    {
-        UWORD pending = irq_pending(ctx) & cia_irq_bit[c];
-        unsigned level = c ? 6 : 2;
-
-        if (cia_wait_owns(ctx, c, vbr) && irq_owned(&ctx->chipset, pending))
-        {
-            irq_start(ctx, level, pending);
-            return level;
-        }
-    }
-    return 0;
-}
-
-/* ── The audio registers: a program that allocated its channels through
-   audio.device and then writes AUD0-3 and DMACON itself plays through
-   audio.device with its own allocation, a CMD_WRITE of the sample when
-   DMA starts and one of the repeat part the program sets after that ── */
-#define PAULA_AUD0   0x0A0
-
+/* Paula register writes use the guest's audio.device allocation if present.
+   A register-only player gets a private native allocation and one write per
+   buffer, so completion can latch the channel's interrupt. */
 struct M68KPaulaChan
 {
     ULONG lc;
     UWORD len, per, vol;
     BOOL have_length;
-    BOOL dma;
+    BOOL dma, reload;
     struct IOAudio *one, *rep, *ctl;
 };
 
@@ -709,7 +695,8 @@ struct M68KPaula
     BOOL trace;
     struct MsgPort *port;
     struct Device *device;
-    struct IORequest *holder;     /* the request that allocated the channels */
+    struct IORequest *holder;     /* the guest's allocation request */
+    struct IOAudio *owned;       /* private open for register-only playback */
     UWORD key;
     ULONG mask;
     struct M68KPaulaChan ch[4];
@@ -733,12 +720,97 @@ static void paula_reclaim(struct M68KPaula *p, struct IOAudio *io)
     io->ioa_Request.io_Message.mn_Node.ln_Type = 0;
 }
 
-static struct IOAudio *paula_request(struct M68KPaula *p, int ch)
+static struct M68KPaula *paula_state(struct M68KEmuContext *ctx)
 {
-    struct IOAudio *io = AllocMem(sizeof(*io), MEMF_PUBLIC | MEMF_CLEAR);
-    if (!io) return NULL;
-    io->ioa_Request.io_Message.mn_ReplyPort = p->port;
-    io->ioa_Request.io_Message.mn_Length = sizeof(*io);
+    struct M68KPaula *p = ctx->chipset.paula;
+
+    if (!p)
+    {
+        p = AllocMem(sizeof(*p), MEMF_PUBLIC | MEMF_CLEAR);
+        if (!p)
+            return NULL;
+        p->port = AllocMem(sizeof(*p->port), MEMF_PUBLIC | MEMF_CLEAR);
+        if (!p->port)
+        {
+            FreeMem(p, sizeof(*p));
+            return NULL;
+        }
+        p->port->mp_Node.ln_Type = NT_MSGPORT;
+        p->port->mp_Flags = PA_IGNORE;
+        NEWLIST(&p->port->mp_MsgList);
+        ctx->chipset.paula = p;
+    }
+    p->trace = ctx->trace_calls;
+    return p;
+}
+
+static ULONG paula_length(struct M68KEmuContext *ctx, const struct M68KPaula *p,
+                          const struct M68KPaulaChan *c)
+{
+    ULONG length = (c->len ? c->len : 0x10000) * 2;
+
+    if (!c->have_length || (!p->holder && c->lc < M68KEMU_HEAP_BASE) ||
+        !m68k_in_mem(ctx, c->lc, length) ||
+        c->lc >= M68KEMU_CHIP_END || length > M68KEMU_CHIP_END - c->lc)
+        return 0;
+    return length;
+}
+
+static void paula_open(struct M68KPaula *p)
+{
+    struct MsgPort *port = CreateMsgPort();
+    struct IOAudio *io;
+    UBYTE channels = DMA_AUDIO;
+
+    if (!port)
+        return;
+    io = (struct IOAudio *)CreateIORequest(port, sizeof(*io));
+    if (io)
+    {
+        /* Reserve one combination so later DMACON writes can select any
+           channel. Minimum allocation priority cannot displace an owner. */
+        io->ioa_Request.io_Message.mn_Node.ln_Pri = ADALLOC_MINPREC;
+        io->ioa_Request.io_Flags = ADIOF_NOWAIT;
+        io->ioa_Data = &channels;
+        io->ioa_Length = 1;
+        if (OpenDevice((CONST_STRPTR)AUDIONAME, 0, &io->ioa_Request, 0) == 0)
+        {
+            if ((IPTR)io->ioa_Request.io_Unit == DMA_AUDIO)
+            {
+                io->ioa_Data = NULL;
+                io->ioa_Length = 0;
+                io->ioa_Request.io_Message.mn_ReplyPort = p->port;
+                p->owned = io;
+                p->device = io->ioa_Request.io_Device;
+                p->key = io->ioa_AllocKey;
+                p->mask = DMA_AUDIO;
+            }
+            else
+                CloseDevice(&io->ioa_Request);
+        }
+        if (!p->owned)
+            DeleteIORequest(&io->ioa_Request);
+    }
+    DeleteMsgPort(port);
+}
+
+static void paula_close_owned(struct M68KPaula *p)
+{
+    CloseDevice(&p->owned->ioa_Request);
+    DeleteIORequest(&p->owned->ioa_Request);
+    p->owned = NULL;
+}
+
+static struct IOAudio *paula_bind_request(struct M68KPaula *p, struct IOAudio *io, int ch)
+{
+    if (!io)
+    {
+        io = AllocMem(sizeof(*io), MEMF_PUBLIC | MEMF_CLEAR);
+        if (!io)
+            return NULL;
+        io->ioa_Request.io_Message.mn_ReplyPort = p->port;
+        io->ioa_Request.io_Message.mn_Length = sizeof(*io);
+    }
     io->ioa_Request.io_Device = p->device;
     io->ioa_Request.io_Unit = (struct Unit *)(IPTR)(1 << ch);
     io->ioa_AllocKey = p->key;
@@ -751,65 +823,51 @@ static void paula_update_dma(struct M68KEmuContext *ctx);
 void m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io)
 {
     struct IOAudio *ia = (struct IOAudio *)io;
-    struct M68KPaula *p = ctx->chipset.paula;
+    struct M68KPaula *p = paula_state(ctx);
     ULONG mask = (ULONG)(IPTR)io->io_Unit & DMA_AUDIO;
 
     if (!p)
-    {
-        if (!(p = AllocMem(sizeof(*p), MEMF_PUBLIC | MEMF_CLEAR)))
-            return;
-        if (!(p->port = AllocMem(sizeof(struct MsgPort), MEMF_PUBLIC | MEMF_CLEAR)))
-        {
-            FreeMem(p, sizeof(*p));
-            return;
-        }
-        p->port->mp_Node.ln_Type = NT_MSGPORT;
-        p->port->mp_Flags = PA_IGNORE;
-        NEWLIST(&p->port->mp_MsgList);
-        ctx->chipset.paula = p;
-    }
-    p->trace = ctx->trace_calls;
+        return;
     for (int ch = 0; ch < 4; ch++)
     {
         struct M68KPaulaChan *c = &p->ch[ch];
-        if (c->dma && (p->device != io->io_Device || p->key != ia->ioa_AllocKey || !(mask & (1 << ch))))
-        {
+        if (c->dma && (p->owned || p->device != io->io_Device ||
+                        p->key != ia->ioa_AllocKey || !(mask & (1 << ch))))
             paula_stop(p, c);
-            c->dma = FALSE;
-        }
     }
+    if (p->owned)
+        paula_close_owned(p);
     p->device = io->io_Device;
     p->holder = io;
-    if (p->trace)
-        bug("[m68kemu] paula: audio.device channels %lu key %u\n", (unsigned long)(IPTR)io->io_Unit, ia->ioa_AllocKey);
     p->key = ia->ioa_AllocKey;
     p->mask = mask;
+    if (p->trace)
+        bug("[m68kemu] paula: audio.device channels %lu key %u\n", (unsigned long)(IPTR)io->io_Unit, ia->ioa_AllocKey);
     for (int ch = 0; ch < 4; ch++)
     {
         struct M68KPaulaChan *c = &p->ch[ch];
-        if (!c->one) c->one = paula_request(p, ch);
-        if (!c->rep) c->rep = paula_request(p, ch);
-        if (!c->ctl) c->ctl = paula_request(p, ch);
-        if (c->one) { c->one->ioa_Request.io_Device = p->device; c->one->ioa_AllocKey = p->key; }
-        if (c->rep) { c->rep->ioa_Request.io_Device = p->device; c->rep->ioa_AllocKey = p->key; }
-        if (c->ctl) { c->ctl->ioa_Request.io_Device = p->device; c->ctl->ioa_AllocKey = p->key; }
+        if (c->dma || !(mask & (1 << ch)))
+            continue;
+        c->one = paula_bind_request(p, c->one, ch);
+        c->rep = paula_bind_request(p, c->rep, ch);
+        c->ctl = paula_bind_request(p, c->ctl, ch);
     }
     paula_update_dma(ctx);
 }
 
-static void paula_send(struct M68KEmuContext *ctx, struct M68KPaula *p,
+static BOOL paula_send(struct M68KEmuContext *ctx, struct M68KPaula *p,
     struct M68KPaulaChan *c, struct IOAudio *io, UWORD cycles)
 {
-    ULONG length = (c->len ? c->len : 0x10000) * 2;
+    ULONG length = paula_length(ctx, p, c);
 
-    if (!m68k_in_mem(ctx, c->lc, length))
-        return;
+    if (!length)
+        return FALSE;
     paula_reclaim(p, io);
     io->ioa_Request.io_Command = CMD_WRITE;
     io->ioa_Request.io_Flags = ADIOF_PERVOL;
     io->ioa_Data = ctx->mem + c->lc;
     io->ioa_Length = length;
-    io->ioa_Period = c->per;
+    io->ioa_Period = c->per ? c->per : 0xFFFF;
     io->ioa_Volume = c->vol;
     io->ioa_Cycles = cycles;
     io->ioa_Request.io_Message.mn_Node.ln_Type = NT_MESSAGE;
@@ -818,6 +876,7 @@ static void paula_send(struct M68KEmuContext *ctx, struct M68KPaula *p,
             (unsigned long)(IPTR)io->ioa_Request.io_Unit, (unsigned long)c->lc, (unsigned long)io->ioa_Length,
             io->ioa_Period, io->ioa_Volume, cycles);
     SendIO((struct IORequest *)io);
+    return TRUE;
 }
 
 static void paula_control(struct M68KPaula *p, struct M68KPaulaChan *c, UWORD cmd)
@@ -827,7 +886,7 @@ static void paula_control(struct M68KPaula *p, struct M68KPaulaChan *c, UWORD cm
     paula_reclaim(p, io);
     io->ioa_Request.io_Command = cmd;
     io->ioa_Request.io_Flags = ADIOF_PERVOL;
-    io->ioa_Period = c->per;
+    io->ioa_Period = c->per ? c->per : 0xFFFF;
     io->ioa_Volume = c->vol;
     io->ioa_Request.io_Message.mn_Node.ln_Type = NT_MESSAGE;
     DoIO((struct IORequest *)io);
@@ -842,72 +901,200 @@ static void paula_stop(struct M68KPaula *p, struct M68KPaulaChan *c)
     if (c->one) paula_reclaim(p, c->one);
     if (c->rep) paula_reclaim(p, c->rep);
     paula_control(p, c, CMD_FLUSH);
+    c->dma = c->reload = FALSE;
 }
 
 static void paula_update_dma(struct M68KEmuContext *ctx)
 {
     struct M68KPaula *p = ctx->chipset.paula;
     UWORD dmacon = ctx->chipset.dmacon;
-    ULONG active;
+    UWORD active = (dmacon & DMA_MASTER) ? dmacon & DMA_AUDIO : 0;
 
-    if (!p || !p->device)
+    if (!p)
         return;
     p->trace = ctx->trace_calls;
-    active = (dmacon & DMA_MASTER) ? dmacon & p->mask : 0;
+    if (!p->device)
+    {
+        for (int ch = 0; ch < 4; ch++)
+        {
+            if ((active & (1 << ch)) && paula_length(ctx, p, &p->ch[ch]))
+            {
+                paula_open(p);
+                break;
+            }
+        }
+        if (!p->device)
+            return;
+    }
+
+    active &= p->mask;
     for (int ch = 0; ch < 4; ch++)
     {
         struct M68KPaulaChan *c = &p->ch[ch];
-        BOOL enabled = (active & (1 << ch)) && c->one && c->rep && c->have_length;
+        BOOL enabled = (active & (1 << ch)) && c->have_length;
+
         if (enabled == c->dma)
             continue;
-        c->dma = enabled;
-        if (enabled)
-            paula_send(ctx, p, c, c->one, 1);
-        else
+        if (!enabled)
+        {
             paula_stop(p, c);
+            continue;
+        }
+        if (p->owned)
+        {
+            if (!paula_length(ctx, p, c))
+                continue;
+            c->one = paula_bind_request(p, c->one, ch);
+            c->ctl = paula_bind_request(p, c->ctl, ch);
+        }
+        if (!c->one || (!p->owned && !c->rep))
+            continue;
+        c->dma = TRUE;
+        paula_send(ctx, p, c, c->one, 1);
     }
+}
+
+static void paula_poll(struct M68KEmuContext *ctx, UWORD dispatchable)
+{
+    struct M68KChipset *chip = &ctx->chipset;
+    struct M68KPaula *p = chip->paula;
+
+    if (!p || !p->owned)
+        return;
+    for (int ch = 0; ch < 4; ch++)
+    {
+        struct M68KPaulaChan *c = &p->ch[ch];
+        struct IORequest *io;
+        UWORD bit = INTF_AUD0 << ch;
+
+        if (!c->dma)
+            continue;
+        if (c->reload)
+        {
+            /* The level 4 handler may be writing the next LC and LEN.
+               Give it the CPU before taking a new snapshot of them. */
+            if ((chip->irq_active & (1U << PAULA_IRQ_LEVEL)) ||
+                (dispatchable & bit))
+                continue;
+            c->reload = FALSE;
+            c->dma = paula_send(ctx, p, c, c->one, 1);
+            continue;
+        }
+
+        io = &c->one->ioa_Request;
+        if (io->io_Message.mn_Node.ln_Type && CheckIO(io))
+        {
+            paula_reclaim(p, c->one);
+            if (!io->io_Error)
+            {
+                chip->intreq |= bit;
+                c->reload = TRUE;
+            }
+        }
+    }
+}
+
+static UWORD paula_wait_pending(struct M68KEmuContext *ctx, ULONG vbr)
+{
+    struct M68KChipset *chip = &ctx->chipset;
+
+    if (!chip->paula || !chip->paula->owned ||
+        (chip->irq_active & (1U << PAULA_IRQ_LEVEL)) ||
+        m68k_read32(ctx, vbr + (24 + PAULA_IRQ_LEVEL) * 4) != M68KEMU_IRQ_STUB)
+        return 0;
+    return irq_owned(chip, irq_pending(ctx) & irq_level_mask[PAULA_IRQ_LEVEL]);
+}
+
+unsigned m68k_chipset_wait_irq(struct M68KEmuContext *ctx, ULONG vbr)
+{
+    UWORD pending;
+
+    cia_sync(ctx);
+    paula_poll(ctx, paula_wait_pending(ctx, vbr));
+    for (unsigned level = 6; level >= 2; level -= 2)
+    {
+        if (level == PAULA_IRQ_LEVEL)
+            pending = paula_wait_pending(ctx, vbr);
+        else
+        {
+            int c = level == 6;
+            pending = irq_pending(ctx) & cia_irq_bit[c];
+            pending = cia_wait_owns(ctx, c, vbr) ? irq_owned(&ctx->chipset, pending) : 0;
+        }
+        if (pending)
+        {
+            irq_start(ctx, level, pending);
+            return level;
+        }
+    }
+    return 0;
+}
+
+ULONG m68k_chipset_wait_us(struct M68KEmuContext *ctx, ULONG vbr)
+{
+    const struct M68KPaula *p = ctx->chipset.paula;
+    ULONG us = cia_next_us(ctx, vbr);
+
+    if (paula_wait_pending(ctx, vbr))
+        return 0;
+    if (p && p->owned && us > PAULA_WAIT_US)
+    {
+        /* Native completions arrive on a task-neutral port. Use the wait
+           timer to check it even when the guest blocks in Wait or Delay. */
+        for (int ch = 0; ch < 4; ch++)
+        {
+            const struct M68KPaulaChan *c = &p->ch[ch];
+
+            if (c->dma && (c->reload || c->one->ioa_Request.io_Message.mn_Node.ln_Type))
+                return PAULA_WAIT_US;
+        }
+    }
+    return us;
 }
 
 static void paula_write(struct M68KEmuContext *ctx, UWORD reg, UWORD val)
 {
-    struct M68KPaula *p = ctx->chipset.paula;
-    int ch;
+    unsigned offset = reg & 15;
+    struct M68KPaula *p;
+    struct M68KPaulaChan *c;
 
-    if (!p || !p->device)
+    if (offset > 8 || (offset & 1))
         return;
-    p->trace = ctx->trace_calls;
-    ch = (reg - PAULA_AUD0) >> 4;
+    p = paula_state(ctx);
+    if (!p)
+        return;
+    c = &p->ch[(reg - PAULA_AUD0) >> 4];
+    switch (offset)
     {
-        struct M68KPaulaChan *c = &p->ch[ch];
-        switch (reg & 15)
-        {
-        case 0:  c->lc = (c->lc & 0xFFFF) | ((ULONG)(val & 0x1F) << 16); break;
-        case 2:  c->lc = (c->lc & 0xFFFF0000) | (val & 0xFFFE); break;
+        case 0:
+            c->lc = (c->lc & 0xFFFF) | ((ULONG)(val & 0x1F) << 16);
+            break;
+        case 2:
+            c->lc = (c->lc & 0xFFFF0000) | (val & 0xFFFE);
+            if (!p->holder && !c->dma && c->have_length)
+                paula_update_dma(ctx);
+            break;
         case 4:
             c->len = val;
-            /* the repeat part, set once the sample started: plays after it */
-            if (c->dma)
+            c->have_length = TRUE;
+            /* Guest-allocated channels keep the audio.device repeat path. */
+            if (c->dma && p->holder)
                 paula_send(ctx, p, c, c->rep, 0);
-            else if (!c->have_length)
-            {
-                c->have_length = TRUE;
+            else if (!c->dma)
                 paula_update_dma(ctx);
-            }
             break;
         case 6:
             if (c->per == val) break;
             c->per = val;
-            if (c->dma) paula_control(p, c, ADCMD_PERVOL);
+            if (c->dma && !c->reload) paula_control(p, c, ADCMD_PERVOL);
             break;
         case 8:
             val &= 0x7F;
             if (val > 64) val = 64;
             if (c->vol == val) break;
             c->vol = val;
-            if (c->dma) paula_control(p, c, ADCMD_PERVOL);
+            if (c->dma && !c->reload) paula_control(p, c, ADCMD_PERVOL);
             break;
-        default: break;
-        }
     }
 }
 
@@ -920,11 +1107,13 @@ void m68k_paula_free(struct M68KEmuContext *ctx)
     for (int ch = 0; ch < 4; ch++)
     {
         struct M68KPaulaChan *c = &p->ch[ch];
-        if (c->dma && p->device) { c->dma = FALSE; paula_stop(p, c); }
+        if (c->dma) paula_stop(p, c);
         if (c->one) FreeMem(c->one, sizeof(struct IOAudio));
         if (c->rep) FreeMem(c->rep, sizeof(struct IOAudio));
         if (c->ctl) FreeMem(c->ctl, sizeof(struct IOAudio));
     }
+    if (p->owned)
+        paula_close_owned(p);
     while ((msg = GetMsg(p->port)))
         ;
     FreeMem(p->port, sizeof(struct MsgPort));
@@ -1156,7 +1345,8 @@ BOOL m68k_chipset_write8(struct M68KEmuContext *ctx, ULONG addr, UBYTE value, UL
     {
         UWORD word_reg = addr & 0xFFE;
         /* On the OCS/ECS custom bus a CPU byte write drives both lanes. */
-        if (word_reg == CUSTOM_DMACON || word_reg == CUSTOM_INTENA || word_reg == CUSTOM_INTREQ)
+        if (word_reg == CUSTOM_DMACON || word_reg == CUSTOM_INTENA || word_reg == CUSTOM_INTREQ ||
+            (word_reg >= PAULA_AUD0 && word_reg < PAULA_AUD0 + 4 * 16))
             m68k_chipset_write16(ctx, word_reg, ((UWORD)value << 8) | value);
         return TRUE;
     }

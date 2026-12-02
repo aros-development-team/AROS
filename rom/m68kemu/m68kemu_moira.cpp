@@ -1085,7 +1085,8 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
             cpu.stepChipsetIRQ();
             ULONG pc = cpu.getPC0();
             ctx->pc_ring[ctx->pc_ring_pos++ & 511] = pc;
-            UBYTE irq_level = m68k_chipset_poll_irq(ctx, (icount & 0x3FF) == 0 || eng_poll);
+            bool poll_clock = (icount & 0x3FF) == 0 || eng_poll;
+            UBYTE irq_level = m68k_chipset_poll_irq(ctx, poll_clock, poll_clock ? cpu.getSR() : 0);
             if (irq_level && irq_level != cpu.getIPL() && !(cpu.getSR() & 0x2000) && ctx->irq_stack_top)
                 cpu.setISP(ctx->irq_stack_top);
             cpu.setIPL(irq_level);

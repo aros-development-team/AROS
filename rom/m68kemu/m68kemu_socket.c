@@ -537,7 +537,7 @@ static IPTR thunk_socket_WaitSelect(struct M68KEmuContext *ctx, void *cpu)
     ULONG mask = 0, signals = 0, generation;
     unsigned long long remaining = 0;
     fd_set read_in, write_in, except_in;
-    BOOL cia;
+    BOOL chipset_armed;
     SOCK_PROLOGUE;
     generation = ts->sock_generation;
     if (nfds < 0 || nfds > SOCK_FD_MAX)
@@ -567,9 +567,9 @@ static IPTR thunk_socket_WaitSelect(struct M68KEmuContext *ctx, void *cpu)
         BOOL sliced = FALSE;
 
         m68k_window_flags_in(ctx);
-        next = m68k_cia_next_us(ctx, M68KEmu_GetVBR(cpu));
-        cia = next != 0xFFFFFFFFu;
-        if (cia)
+        next = m68k_chipset_wait_us(ctx, M68KEmu_GetVBR(cpu));
+        chipset_armed = next != 0xFFFFFFFFu;
+        if (chipset_armed)
         {
             if (next > 2000000)
                 next = 2000000;
@@ -626,7 +626,7 @@ static IPTR thunk_socket_WaitSelect(struct M68KEmuContext *ctx, void *cpu)
         m68k_write32(ctx, mm, mask);
     if (r < 0)
         return sock_result(ctx, ts, SocketBase, r);
-    if (cia)
+    if (chipset_armed)
         m68k_cia_service(ctx, ts);
     return (IPTR)(ULONG)r;
 }

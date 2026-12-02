@@ -44,6 +44,10 @@ def prepare(root, output, test_cia=False):
     exec_irq = 'void stepChipsetIRQ()' in moira.read_text()
     if exec_irq:
         constants.append('#define CHIPSET_EXEC_IRQ 1')
+        # Both revisions run the same assertions through their wait entry points.
+        if 'm68k_chipset_wait_irq(' in (bridge / 'm68kemu_chipset.c').read_text():
+            constants.extend(('#define m68k_cia_next_us m68k_chipset_wait_us',
+                              '#define m68k_cia_irq_start m68k_chipset_wait_irq'))
     if c2:
         constants.append('#define CHIPSET_CONTROL_REGS 1')
     if c3 or test_cia:

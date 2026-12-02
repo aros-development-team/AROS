@@ -117,7 +117,7 @@ BOOL  m68k_chipset_read8(struct M68KEmuContext *ctx, ULONG addr, ULONG pc, UBYTE
 BOOL  m68k_chipset_write8(struct M68KEmuContext *ctx, ULONG addr, UBYTE value, ULONG pc);
 UWORD m68k_chipset_read16(struct M68KEmuContext *ctx, UWORD reg);
 void  m68k_chipset_write16(struct M68KEmuContext *ctx, UWORD reg, UWORD value);
-UBYTE m68k_chipset_poll_irq(struct M68KEmuContext *ctx, BOOL poll_clock);
+UBYTE m68k_chipset_poll_irq(struct M68KEmuContext *ctx, BOOL poll_clock, UWORD sr);
 ULONG m68k_chipset_irq_vector(struct M68KEmuContext *ctx, int vector, ULONG addr);
 
 ULONG m68k_chipset_set_int_vector(struct M68KEmuContext *ctx, ULONG source, ULONG interrupt);
@@ -133,9 +133,9 @@ ULONG m68k_eclock_now(struct M68KEmuContext *ctx, ULONG *freq);
 ULONG m68k_cia_vector(struct M68KEmuContext *ctx, int chip, ULONG bit, ULONG server, BOOL add);
 UBYTE m68k_cia_able(struct M68KEmuContext *ctx, int chip, ULONG mask);
 UBYTE m68k_cia_set(struct M68KEmuContext *ctx, int chip, ULONG mask);
-BOOL  m68k_cia_armed(struct M68KEmuContext *ctx, void *cpu);
-ULONG m68k_cia_next_us(struct M68KEmuContext *ctx, ULONG vbr);
-unsigned m68k_cia_irq_start(struct M68KEmuContext *ctx, ULONG vbr);
+BOOL  m68k_chipset_wait_armed(struct M68KEmuContext *ctx, void *cpu);
+ULONG m68k_chipset_wait_us(struct M68KEmuContext *ctx, ULONG vbr);
+unsigned m68k_chipset_wait_irq(struct M68KEmuContext *ctx, ULONG vbr);
 
 void  m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io);
 BOOL  m68k_paula_holder(struct M68KEmuContext *ctx, struct IORequest *io);

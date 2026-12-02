@@ -28,6 +28,8 @@ extern struct Task *m68kemu_host_task;
 #define IsMinListEmpty(l) (((struct MinList *)(l))->mlh_TailPred == (struct MinNode *)(l))
 
 /* Native I/O entry points used by the chipset module. */
+struct MsgPort *CreateMsgPort();
+void DeleteMsgPort(struct MsgPort *);
 struct IORequest *CreateIORequest(struct MsgPort *, ULONG);
 void DeleteIORequest(struct IORequest *);
 LONG OpenDevice(CONST_STRPTR, ULONG, struct IORequest *, ULONG);

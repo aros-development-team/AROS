@@ -53,6 +53,8 @@ const struct M68KStructLayout *shadow_find_layout(const char *) { return nullptr
 /* Run the real register decoder with no native clock or audio device. */
 #include "m68kemu_chipset.c"
 
+struct MsgPort *CreateMsgPort() { return nullptr; }
+void DeleteMsgPort(struct MsgPort *) {}
 struct IORequest *CreateIORequest(struct MsgPort *, ULONG) { return nullptr; }
 void DeleteIORequest(struct IORequest *) {}
 LONG OpenDevice(CONST_STRPTR, ULONG, struct IORequest *, ULONG) { return -1; }

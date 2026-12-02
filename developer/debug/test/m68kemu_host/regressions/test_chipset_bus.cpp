@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -50,33 +51,128 @@ static void expect(const char *label, ULONG got, ULONG golden)
 using AudioEvent = std::array<ULONG, 9>;
 static std::vector<AudioEvent> audio_events;
 static UBYTE *audio_memory;
+static std::array<struct IORequest *, ADHARD_CHANNELS> audio_pending;
+static bool audio_async, audio_busy;
+static unsigned audio_opens, audio_closes, audio_aborts;
+static UBYTE audio_open_mask;
+static BYTE audio_open_priority;
+static constexpr UWORD audio_key = 0x42;
 
 static void record_audio(struct IORequest *io)
 {
     auto *audio = reinterpret_cast<struct IOAudio *>(io);
-    ULONG offset = audio->ioa_Data ? static_cast<ULONG>(audio->ioa_Data - audio_memory) : 0;
+    ULONG offset = io->io_Command == CMD_WRITE ?
+        static_cast<ULONG>(reinterpret_cast<IPTR>(audio->ioa_Data) -
+            reinterpret_cast<IPTR>(audio_memory)) : 0;
     audio_events.push_back({io->io_Command, static_cast<ULONG>(reinterpret_cast<IPTR>(io->io_Unit)),
         static_cast<ULONG>(audio->ioa_AllocKey), io->io_Flags, offset, audio->ioa_Length,
         audio->ioa_Period, audio->ioa_Volume, audio->ioa_Cycles});
 }
 
+struct MsgPort *CreateMsgPort()
+{
+    auto *port = static_cast<struct MsgPort *>(std::calloc(1, sizeof(struct MsgPort)));
+    if (port)
+        port->mp_Node.ln_Type = NT_MSGPORT;
+    return port;
+}
+
+void DeleteMsgPort(struct MsgPort *port) { std::free(port); }
+
 struct IORequest *CreateIORequest(struct MsgPort *port, ULONG size)
 {
     auto *io = static_cast<struct IORequest *>(std::calloc(1, size));
-    if (io) io->io_Message.mn_ReplyPort = port;
+    if (io)
+    {
+        io->io_Message.mn_ReplyPort = port;
+        io->io_Message.mn_Length = size;
+    }
     return io;
 }
+
 void DeleteIORequest(struct IORequest *io) { std::free(io); }
-LONG OpenDevice(CONST_STRPTR, ULONG, struct IORequest *io, ULONG)
+
+LONG OpenDevice(CONST_STRPTR name, ULONG, struct IORequest *io, ULONG)
 {
-    io->io_Device = &timer_device;
+    if (std::strcmp(reinterpret_cast<const char *>(name), AUDIONAME) != 0)
+    {
+        io->io_Device = &timer_device;
+        return 0;
+    }
+
+    auto *audio = reinterpret_cast<struct IOAudio *>(io);
+    ++audio_opens;
+    audio_open_mask = audio->ioa_Length == 1 && audio->ioa_Data ? *audio->ioa_Data : 0;
+    audio_open_priority = io->io_Message.mn_Node.ln_Pri;
+    if (audio_busy)
+        return ADIOERR_ALLOCFAILED;
+    if (audio_open_mask)
+    {
+        io->io_Unit = reinterpret_cast<struct Unit *>(static_cast<IPTR>(audio_open_mask));
+        audio->ioa_AllocKey = audio_key;
+    }
+    io->io_Device = &audio_device;
     return 0;
 }
-void CloseDevice(struct IORequest *) {}
-struct IORequest *CheckIO(struct IORequest *io) { return io; }
-void AbortIO(struct IORequest *) { std::abort(); }
-void WaitIO(struct IORequest *) {}
-void SendIO(struct IORequest *io) { record_audio(io); }
+
+void CloseDevice(struct IORequest *io)
+{
+    if (io->io_Device == &audio_device)
+    {
+        for (auto *pending : audio_pending)
+            if (pending)
+                std::abort();
+        ++audio_closes;
+    }
+}
+
+struct IORequest *CheckIO(struct IORequest *io)
+{
+    for (auto *pending : audio_pending)
+        if (pending == io)
+            return nullptr;
+    return io;
+}
+
+void AbortIO(struct IORequest *io)
+{
+    for (auto &pending : audio_pending)
+    {
+        if (pending == io)
+        {
+            pending = nullptr;
+            ++audio_aborts;
+            return;
+        }
+    }
+    std::abort();
+}
+
+void WaitIO(struct IORequest *io)
+{
+    if (!CheckIO(io))
+        std::abort();
+}
+
+void SendIO(struct IORequest *io)
+{
+    record_audio(io);
+    if (!audio_async || io->io_Command != CMD_WRITE)
+        return;
+    if (io->io_Device != &audio_device)
+        std::abort();
+    for (unsigned ch = 0; ch < audio_pending.size(); ++ch)
+    {
+        if (reinterpret_cast<IPTR>(io->io_Unit) == (1U << ch) && !audio_pending[ch])
+        {
+            io->io_Error = 0;
+            audio_pending[ch] = io;
+            return;
+        }
+    }
+    std::abort();
+}
+
 void DoIO(struct IORequest *io) { record_audio(io); }
 struct Message *GetMsg(struct MsgPort *) { return nullptr; }
 ULONG m68kemu_host_read_eclock(struct Device *device, struct EClockVal *value)
@@ -883,6 +979,165 @@ static void test_paula(AROSMoira &cpu, AROSMoira &other)
         }
 }
 
+static void complete_audio(unsigned ch, BYTE error = 0)
+{
+    expect("native channel has a write to complete", audio_pending[ch] != nullptr, 1);
+    if (auto *io = audio_pending[ch])
+    {
+        io->io_Error = error;
+        audio_pending[ch] = nullptr;
+    }
+}
+
+static void expect_pcm_write(unsigned index, const AudioEvent &golden)
+{
+    bool present = index < audio_events.size();
+    const AudioEvent actual = present ? audio_events[index] : AudioEvent{};
+    expect("PCM write exists", present, 1);
+    for (unsigned field = 0; field < golden.size(); ++field)
+    {
+        char label[32];
+        std::snprintf(label, sizeof(label), "PCM write %u field %u", index, field);
+        expect(label, actual[field], golden[field]);
+    }
+}
+
+static void test_register_pcm()
+{
+    constexpr ULONG dmacon = 0xDFF096, intena = 0xDFF09A, intreqr = 0xDFF01E;
+    constexpr UWORD dma_set = 0x8000, dma_master = 0x0200;
+    constexpr UWORD dma_aud0 = 1U << 0, dma_aud2 = 1U << 2, dma_aud3 = 1U << 3;
+    constexpr ULONG aud0 = 0xDFF0A0, aud2 = 0xDFF0C0, aud3 = 0xDFF0D0;
+    constexpr ULONG sample = M68KEMU_HEAP_BASE + 0x20, handler = 0x900;
+    constexpr ULONG loop = sample + 0x40, interrupt = 0x400;
+    constexpr ULONG audio_bits = INTF_AUD0 | INTF_AUD1 | INTF_AUD2 | INTF_AUD3;
+    auto ctx = std::make_unique<M68KEmuContext>();
+    std::vector<UBYTE> memory(M68KEMU_CHIP_END + 0x10000);
+    ctx->mem = memory.data();
+    ctx->mem_size = memory.size();
+    ctx->m68k_sysbase = 0x2000;
+    m68k_chipset_start(ctx.get());
+    install_default_irq_vectors(ctx.get());
+    AROSMoira cpu(ctx.get());
+
+    audio_events.clear();
+    audio_memory = ctx->mem;
+    audio_async = true;
+    audio_busy = true;
+
+    auto set_sample = [&](ULONG reg, ULONG addr, UWORD words) {
+        cpu.write16(reg, addr >> 16);
+        cpu.write16(reg + 2, addr & 0xFFFF);
+        cpu.write16(reg + 4, words);
+    };
+    auto audio_poll = [&] { poll(cpu, handler, 1024); };
+
+    m68k_write32(ctx.get(), interrupt + 14, 0x1234);
+    m68k_write32(ctx.get(), interrupt + 18, handler);
+    exec_irq(cpu, 162, INTB_AUD0, interrupt);
+    cpu.write16(intena, INTF_SETCLR | INTF_AUD0);
+    cpu.write16(dmacon, dma_master);
+    set_sample(aud2, 0x400, 1);
+    cpu.write16(dmacon, dma_set | dma_master | dma_aud2);
+    expect("the reserved area below the program chip heap cannot open audio", audio_opens, 0);
+    cpu.write16(dmacon, dma_master);
+    set_sample(aud2, M68KEMU_CHIP_END - 2, 2);
+    cpu.write16(dmacon, dma_set | dma_master | dma_aud2);
+    expect("a span crossing the chip ceiling cannot open audio", audio_opens, 0);
+    expect("a span crossing the chip ceiling cannot submit a write", audio_events.size(), 0);
+
+    cpu.write16(dmacon, dma_master | dma_aud2);
+    set_sample(aud0, sample | 1, 4);
+    cpu.write16(aud0 + 6, 321);
+    cpu.write16(aud0 + 8, 37);
+    cpu.write16(dmacon, dma_set | dma_aud0);
+    expect("channel selection with master clear leaves audio closed", audio_opens, 0);
+    cpu.write16(dmacon, dma_set | dma_master | dma_aud0);
+    expect("register DMA attempts a native allocation", audio_opens, 1);
+    expect("failed allocation submits no write", audio_events.size(), 0);
+    audio_poll();
+    expect("a failed allocation is not retried on each CPU poll", audio_opens, 1);
+    expect("failed allocation raises no audio IRQ", cpu.read16(intreqr) & audio_bits, 0);
+
+    audio_busy = false;
+    cpu.write16(dmacon, dma_master);
+    cpu.write16(dmacon, dma_set | dma_master | dma_aud0);
+    expect("a new DMA enable retries the allocation", audio_opens, 2);
+    expect("native open requests the four Paula channels", audio_open_mask, 0x0F);
+    expect("native open does not preempt another allocation", audio_open_priority - ADALLOC_MINPREC, 0);
+    expect("AUD0 DMA alone submits one native write", audio_events.size(), 1);
+    expect_pcm_write(0, {CMD_WRITE, 1, audio_key, ADIOF_PERVOL, sample, 8, 321, 37, 1});
+
+    cpu.write16(dmacon, dma_set | dma_aud2);
+    expect("invalid AUD2 span is refused with native audio already open", audio_events.size(), 1);
+    set_sample(aud3, M68KEMU_CHIP_END - 0x20000, 0);
+    cpu.write16(aud3 + 6, 500);
+    cpu.write16(aud3 + 8, 6);
+    cpu.write16(dmacon, dma_set | dma_aud3);
+    expect("valid AUD3 submits one additional write", audio_events.size(), 2);
+    expect_pcm_write(1, {CMD_WRITE, 8, audio_key, ADIOF_PERVOL, M68KEMU_CHIP_END - 0x20000,
+                         0x20000, 500, 6, 1});
+    audio_poll();
+    expect("active native requests do not raise an early IRQ", cpu.read16(intreqr) & audio_bits, 0);
+    expect("the guest wait path polls in-flight PCM", m68k_cia_next_us(ctx.get(), 0), 1000);
+
+    complete_audio(0);
+    audio_poll();
+    expect("AUD0 completion latches only the AUD0 IRQ", cpu.read16(intreqr) & audio_bits, INTF_AUD0);
+    expect("AUD0 completion requests hardware level 4", cpu.ipl, 4);
+    audio_poll();
+    expect("reload waits for an enabled IRQ to enter its handler", audio_events.size(), 2);
+    expect("level 4 enters the installed Exec vector", start_irq(cpu, 4), 1);
+    expect("the registered audio handler is selected", cpu.a5, handler);
+    expect("the audio handler receives its data", cpu.a1, 0x1234);
+    expect("the vector gets the AUD0 request mask", cpu.d1, INTF_AUD0);
+    expect("Exec acknowledges the sole audio vector", cpu.read16(intreqr) & audio_bits, 0);
+    cpu.write16(aud0, loop >> 16);
+    audio_poll();
+    expect("reload waits while the handler is still running", audio_events.size(), 2);
+    cpu.write16(aud0 + 2, loop & 0xFFFF);
+    cpu.write16(aud0 + 4, 3);
+    cpu.write16(aud0 + 6, 400);
+    cpu.write16(aud0 + 8, 12);
+    expect("handler writes only update the reload registers", audio_events.size(), 2);
+    expect("the audio handler returns through Exec", return_irq(cpu, 4, 0), 0);
+    cpu.sr = 0;
+    audio_poll();
+    expect("reload submits one new write", audio_events.size(), 3);
+    expect_pcm_write(2, {CMD_WRITE, 1, audio_key, ADIOF_PERVOL, loop, 6, 400, 12, 1});
+
+    complete_audio(3);
+    expect("the wait path leaves a masked PCM IRQ pending", m68k_cia_irq_start(ctx.get(), 0), 0);
+    expect("masked AUD3 completion still latches INTREQ", cpu.read16(intreqr) & audio_bits, INTF_AUD3);
+    expect("masked AUD3 completion does not assert IPL", cpu.ipl, 0);
+    complete_audio(0);
+    expect("the wait path dispatches an audio completion", m68k_cia_irq_start(ctx.get(), 0), 4);
+    struct M68KIrqCall call = {};
+    expect("the wait path calls the same Exec vector", m68k_chipset_irq_next(ctx.get(), 4, 0, &call), 1);
+    expect("the wait path selects the same handler", call.code, handler);
+    expect("the wait dispatcher finishes the audio handler", m68k_chipset_irq_next(ctx.get(), 4, 0, &call), 0);
+    expect_pcm_write(3, {CMD_WRITE, 8, audio_key, ADIOF_PERVOL, M68KEMU_CHIP_END - 0x20000,
+                         0x20000, 500, 6, 1});
+    audio_poll();
+    expect_pcm_write(4, {CMD_WRITE, 1, audio_key, ADIOF_PERVOL, loop, 6, 400, 12, 1});
+    complete_audio(0, ADIOERR_NOALLOCATION);
+    audio_poll();
+    expect("an errored write does not raise an IRQ", cpu.read16(intreqr) & audio_bits, INTF_AUD3);
+    cpu.write16(dmacon, dma_master);
+    expect("DMA master clear aborts the pending write", audio_aborts, 1);
+    cpu.write16(0xDFF09C, INTF_AUD3);
+    audio_poll();
+    expect("a stopped channel does not raise a reload IRQ", cpu.read16(intreqr) & audio_bits, 0);
+    cpu.write16(dmacon, dma_set | dma_master | dma_aud0);
+    expect("restart reuses the native allocation", audio_opens, 2);
+    m68k_paula_free(ctx.get());
+    expect("teardown drains all remaining writes", audio_aborts, 3);
+    expect("the owned native allocation closes once", audio_closes, 1);
+
+    audio_async = false;
+    m68k_chipset_close(ctx.get());
+}
+
 int main()
 {
     auto ctx = std::make_unique<M68KEmuContext>();
@@ -903,6 +1158,7 @@ int main()
 #endif
     test_exec_irq();
     test_paula(cpu, other_cpu);
+    test_register_pcm();
     m68k_vbl_close(ctx.get());
     m68k_vbl_close(other.get());
     std::printf("%u/%u chipset observations matched\n", checks - failures, checks);

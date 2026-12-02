@@ -296,7 +296,7 @@ static ULONG M68KEmu_GetVBR(void *cpu)
     return ((struct Regs *)cpu)->vbr;
 }
 
-static ULONG m68k_cia_next_us(struct M68KEmuContext *ctx, ULONG vbr)
+static ULONG m68k_chipset_wait_us(struct M68KEmuContext *ctx, ULONG vbr)
 {
     (void)ctx;
     cia_vbr = vbr;
@@ -776,7 +776,7 @@ static void test_wait_services(void)
     CHECK(call_socket(126) == 0 && wait_calls == 2 && cia_calls == 1 &&
           !blocked_with_gil && !cia_unlocked && wait_saw_sync,
           "WaitSelect services an armed timer with the lock held and syncs before each native wait");
-    CHECK(cia_vbr == 0x1600, "WaitSelect uses the guest CPU's VBR for the CIA deadline");
+    CHECK(cia_vbr == 0x1600, "WaitSelect uses the guest CPU's VBR for the chipset deadline");
     CHECK(tvin.tv_sec == 0 && tvin.tv_usec == 550 && T_ISSET(3, &rin) &&
           maskin == 0x100 && r32(mask) == 0 && r32(timeout + 4) == 1000,
           "the retry restores its inputs and spends only the remaining caller timeout");
