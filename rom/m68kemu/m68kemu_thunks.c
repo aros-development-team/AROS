@@ -26,7 +26,9 @@
 
 #include <proto/intuition.h>
 #include <proto/graphics.h>
+#include <proto/cybergraphics.h>
 #include <proto/diskfont.h>
+#include <cybergraphx/cybergraphics.h>
 #include <graphics/text.h>
 #include <intuition/intuition.h>
 #include <intuition/screens.h>
@@ -62,6 +64,8 @@ extern const struct M68KThunkEntry m68kemu_icon_manual[];
 extern const ULONG m68kemu_icon_manual_count;
 extern const ULONG m68kemu_thunks_utility_manual_count;
 extern const ULONG m68kemu_thunks_locale_manual_count;
+extern const struct M68KThunkEntry m68kemu_thunks_cybergraphics_manual[];
+extern const ULONG m68kemu_thunks_cybergraphics_manual_count;
 
 /* ── exec.library thunks ─────────────────────────────────────────── */
 
@@ -157,6 +161,9 @@ ULONG M68KEmu_OpenLibrary(struct M68KEmuContext *ctx, const char *name)
             } else if (strcmp(name, "commodities.library") == 0) {
                 manual = m68kemu_cx_manual;
                 manual_count = m68kemu_cx_manual_count;
+            } else if (strcmp(name, "cybergraphics.library") == 0) {
+                manual = m68kemu_thunks_cybergraphics_manual;
+                manual_count = m68kemu_thunks_cybergraphics_manual_count;
             }
             return M68KEmu_SetupLibBase(ctx, ctx->num_libs, name,
                                         m68k_lib_vectors(manual, manual_count, m68kemu_all_gen_libs[i].thunks, m68kemu_all_gen_libs[i].count),
@@ -7701,6 +7708,30 @@ const struct M68KThunkEntry m68kemu_thunks_graphics_manual[] = {
 const ULONG m68kemu_thunks_graphics_manual_count = sizeof(m68kemu_thunks_graphics_manual) / sizeof(m68kemu_thunks_graphics_manual[0]);
 
 
+
+/* ── cybergraphics.library manual thunks ────────────────────────── */
+
+/* -96: GetCyberMapAttr(A0=bitMap, D0=attribute).
+   Classic CyberGraphX returns -1 for true boolean attributes. */
+static IPTR thunk_cybergraphics_GetCyberMapAttr_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct BitMap scratch, *bm = m68k_bitmap_in(ctx, THUNK_A(0), &scratch);
+    ULONG attr = THUNK_D(0);
+    IPTR result;
+
+    if (!bm)
+        return 0;
+    result = GetCyberMapAttr(bm, attr);
+    if (result && (attr == CYBRMATTR_ISCYBERGFX || attr == CYBRMATTR_ISLINEARMEM))
+        return (ULONG)-1;
+    return result;
+}
+
+const struct M68KThunkEntry m68kemu_thunks_cybergraphics_manual[] = {
+    { 96,  thunk_cybergraphics_GetCyberMapAttr_m },
+    { 0, NULL }
+};
+const ULONG m68kemu_thunks_cybergraphics_manual_count = sizeof(m68kemu_thunks_cybergraphics_manual) / sizeof(m68kemu_thunks_cybergraphics_manual[0]);
 
 /* A write into the program's bitplanes: recompose the touched pixels from
    all planes and put them on the native screen. nbytes is 1 or 2. */

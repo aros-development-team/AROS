@@ -207,6 +207,16 @@ test-seglist-copy-sanitize:
 
 # AllocBitMap result projection: ordinary fixture in test, sanitizer optional.
 BITMAP_RESULT_ARGS ?=
+test: test-cgx-bitmap-attr
+
+test-cgx-bitmap-attr:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_cgx_bitmap_attr.py" --cc "$(CC)" $(CGX_BITMAP_ATTR_ARGS)
+
+test-cgx-bitmap-attr-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_cgx_bitmap_attr.py" --cc "$(CC)" --sanitize $(CGX_BITMAP_ATTR_ARGS)
+
+.PHONY: test-cgx-bitmap-attr test-cgx-bitmap-attr-sanitize
+
 test: test-bitmap-result
 
 test-bitmap-result:
