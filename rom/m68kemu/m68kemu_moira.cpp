@@ -4,6 +4,7 @@
     m68kemu.library — Moira CPU subclass
 */
 #include <aros/debug.h>
+#include <hardware/intbits.h>
 #include <proto/exec.h>
 #include "m68kemu_intern.h"
 #include "m68kemu_offsets.h"
@@ -397,6 +398,18 @@ public:
     {
         if (addr >= ctx->mem_size || ctx->mem_size - addr < 2) return 0;
         return ((u16)ctx->mem[addr] << 8) | ctx->mem[addr + 1];
+    }
+
+    void willInterrupt(u8 level) override
+    {
+        ctx->last_exc = 24 + level;
+        ctx->last_exc_pc = getPC0();
+    }
+
+    void didJumpToVector(int vector, u32 addr) override
+    {
+        if (!m68k_chipset_irq_vector(ctx, vector, addr))
+            engSetPC(M68KEMU_FAULT_STUB);
     }
 
     /*
@@ -929,9 +942,9 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
     /* Restore AbsExecBase at address 4 */
     m68k_write32(ctx, 4, ctx->m68k_sysbase);
 
-    /* Reset leaves the interrupt mask at 7; AmigaOS code runs with it at 0,
-       and the vertical blank server needs level 3 to get through */
+    /* Start at the virtual Exec's interrupt settings, after hardware reset. */
     cpu.setSR(cpu.getSR() & ~0x0700);
+    m68k_chipset_start(ctx);
 
     /* A user stack, should anything drop the CPU to user mode: reset leaves
        the user stack pointer at 0 */
@@ -971,11 +984,13 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
          movea.l M68KEMU_VBL_CODE,a5
          movea.l 4.w,a6
          jsr     (a5)
+         move.w  #$0020,$dff09c    ; Exec acknowledges VBlank after its server
          movem.l (sp)+,d0-d1/a0-a1/a5-a6
          rte                                                               */
     {
         static const u16 stub[] = { 0x48E7, 0xC0C6, 0x41F9, 0x00DF, 0xF000, 0x2279, 0x0000, M68KEMU_VBL_DATA,
-                                    0x2A79, 0x0000, M68KEMU_VBL_CODE, 0x2C78, 0x0004, 0x4E95, 0x4CDF, 0x6303, 0x4E73 };
+                                    0x2A79, 0x0000, M68KEMU_VBL_CODE, 0x2C78, 0x0004, 0x4E95,
+                                    0x33FC, INTF_VERTB, 0x00DF, 0xF09C, 0x4CDF, 0x6303, 0x4E73 };
         for (unsigned i = 0; i < sizeof(stub) / sizeof(stub[0]); i++)
             m68k_write16(ctx, M68KEMU_VBL_STUB + i * 2, stub[i]);
         m68k_write32(ctx, 0x6C, M68KEMU_VBL_STUB);          /* level 3 autovector */
@@ -1046,53 +1061,10 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
         {
             ULONG pc = cpu.getPC0();
             ctx->pc_ring[ctx->pc_ring_pos++ & 511] = pc;
-            if (ctx->chipset.vbl_code)
-            {
-                if (ctx->chipset.vbl_irq)
-                {
-                    if (pc == M68KEMU_VBL_STUB)
-                    {
-                        cpu.setIPL(0);
-                        ctx->chipset.vbl_irq = FALSE;
-                        if ((ctx->chipset.vbl_count <= 6 || ctx->chipset.vbl_count == 50) && ctx->trace_calls)
-                            bug("[m68kemu] VBL %lu stub entered, SR %04x SP %08x\n", (unsigned long)ctx->chipset.vbl_count,
-                                (unsigned)cpu.getSR(), (unsigned)cpu.getA(7));
-                    }
-                }
-                else if (((icount & 0x3FF) == 0 || eng_poll) && !ctx->disable && m68k_vbl_due(ctx))
-                {
-                    if (!(cpu.getSR() & 0x2000) && ctx->irq_stack_top)
-                        cpu.setISP(ctx->irq_stack_top);
-                    ctx->chipset.vbl_irq = TRUE;
-                    if ((ctx->chipset.vbl_count++ < 6 || ctx->chipset.vbl_count == 50) && ctx->trace_calls)
-                        bug("[m68kemu] VBL %lu raised at PC %08x SR %04x\n", (unsigned long)ctx->chipset.vbl_count,
-                            (unsigned)pc, (unsigned)cpu.getSR());
-                    cpu.setIPL(3);
-                }
-            }
-            if (ctx->chipset.cia_irq)
-            {
-                if (pc == M68KEMU_CIA_STUB)
-                {
-                    cpu.setIPL(ctx->chipset.vbl_irq ? 3 : 0);
-                    ctx->chipset.cia_irq = FALSE;
-                }
-            }
-            else if (((icount & 0x3FF) == 0 || eng_poll) && !ctx->disable && !ctx->chipset.vbl_irq)
-            {
-                ULONG code, data;
-                if (m68k_cia_due(ctx, &code, &data))
-                {
-                    m68k_write32_raw(ctx, M68KEMU_CIA_DATA, data);
-                    m68k_write32_raw(ctx, M68KEMU_CIA_CODE, code);
-                    if (!(cpu.getSR() & 0x2000) && ctx->irq_stack_top)
-                        cpu.setISP(ctx->irq_stack_top);
-                    ctx->chipset.cia_irq = TRUE;
-                    if (ctx->chipset.cia_count <= 3 && ctx->trace_calls)
-                        bug("[m68kemu] CIA timer %lu raised at PC %08x\n", (unsigned long)ctx->chipset.cia_count, (unsigned)pc);
-                    cpu.setIPL(6);
-                }
-            }
+            UBYTE irq_level = m68k_chipset_poll_irq(ctx, pc, (icount & 0x3FF) == 0 || eng_poll);
+            if (irq_level && irq_level != cpu.getIPL() && !(cpu.getSR() & 0x2000) && ctx->irq_stack_top)
+                cpu.setISP(ctx->irq_stack_top);
+            cpu.setIPL(irq_level);
             if (m68k_read32(ctx, 4) != ctx->m68k_sysbase && ctx->low_trap_count < 8)
             {
                 ULONG i;
@@ -1137,7 +1109,7 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
             if (ctx->eng_run)
             {
                 ULONG done;
-                if (cpu.engSlice(ctx->chipset.vbl_irq || ctx->chipset.cia_irq, done))
+                if (cpu.engSlice(irq_level != 0, done))
                 {
                     unsigned long before = icount;
                     icount += done;

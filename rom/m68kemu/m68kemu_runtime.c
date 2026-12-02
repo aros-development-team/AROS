@@ -12,6 +12,7 @@
 #include <dos/bptr.h>
 #include <dos/dosextens.h>
 #include <aros/debug.h>
+#include <hardware/intbits.h>
 #include <stddef.h>
 #include <string.h>
 #include <stdio.h>
@@ -381,7 +382,7 @@ static void wd_entry(void)
         bug("[m68kemu] WATCHDOG icount %lu%s pc %08lx op %04x %04x vbl %lu irq %d code %08lx\n",
             (unsigned long)ic, ic == last ? " (STUCK)" : "", (unsigned long)pc,
             (unsigned)m68k_read16(ctx, pc), (unsigned)m68k_read16(ctx, pc + 2),
-            (unsigned long)ctx->chipset.vbl_count, (int)ctx->chipset.vbl_irq, (unsigned long)ctx->chipset.vbl_code);
+            (unsigned long)ctx->chipset.vbl_count, !!(ctx->chipset.intreq & INTF_VERTB), (unsigned long)ctx->chipset.vbl_code);
         last = ic;
     }
     ctx->watchdog_quit = FALSE;

@@ -242,6 +242,43 @@ void t_exec_high_ram()
     OK();
 }
 
+void t_custom_autovector()
+{
+    TEST("Pending AUD0 reaches level 4 and is acknowledged once");
+    struct M68KEmuLibBase base = {};
+    auto *ctx = M68KEmu_CreateContext(&base);
+    CHK(ctx, "ctx null");
+
+    const UWORD handler[] = {
+        0x5280,                          /* ADDQ.L #1,D0 */
+        0x33FC, INTF_AUD0, 0x00DF, 0xF09C, /* MOVE.W #AUD0,INTREQ */
+        0x4E73                           /* RTE */
+    };
+    ULONG vector = M68KEmu_HeapAlloc(ctx, sizeof(handler), 0);
+    const UWORD program[] = {
+        0x21FC, UWORD(vector >> 16), UWORD(vector), 0x0070, /* MOVE.L #handler,$70.w */
+        0x33FC, INTF_SETCLR | INTF_AUD0, 0x00DF, 0xF09C,   /* request while masked */
+        0x3239, 0x00DF, 0xF01E,                            /* MOVE.W INTREQR,D1 */
+        0x33FC, INTF_SETCLR | INTF_AUD0, 0x00DF, 0xF09A,   /* enable AUD0 */
+        0x4E71, 0x4E71,                                    /* allow IPL to be sampled */
+        0xD041, 0x4E75                                     /* ADD.W D1,D0; RTS */
+    };
+    ULONG code = M68KEmu_HeapAlloc(ctx, sizeof(program), 0);
+    if (!vector || !code) { M68KEmu_DestroyContext(ctx); NG("alloc failed"); }
+    for (unsigned i = 0; i < sizeof(handler) / sizeof(handler[0]); i++)
+        m68k_write16(ctx, vector + i * 2, handler[i]);
+    for (unsigned i = 0; i < sizeof(program) / sizeof(program[0]); i++)
+        m68k_write16(ctx, code + i * 2, program[i]);
+    ctx->entry_point = code;
+
+    LONG result = M68KEmu_Execute(ctx);
+    UWORD pending = m68k_chipset_read16(ctx, 0x01E);
+    M68KEmu_DestroyContext(ctx);
+    CHK(result == INTF_AUD0 + 1, "expected pending bit plus one level 4 invocation");
+    CHK(!(pending & INTF_AUD0), "RTE left the acknowledged request pending");
+    OK();
+}
+
 int main()
 {
     printf("m68kemu Moira execution tests\n");
@@ -252,6 +289,7 @@ int main()
     t_exec_memory_access();
     t_custom_address_decode();
     t_exec_high_ram();
+    t_custom_autovector();
     printf("\n%d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
 }

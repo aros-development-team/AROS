@@ -7,11 +7,33 @@
 #include <exec/memory.h>
 #include <devices/audio.h>
 #include <devices/timer.h>
+#include <hardware/intbits.h>
 #include <proto/exec.h>
 #include <proto/timer.h>
 
 #include "m68kemu_intern.h"
 #include "m68kemu_offsets.h"
+
+#define CUSTOM_DMACON    0x096
+#define CUSTOM_INTENA    0x09A
+#define CUSTOM_INTREQ    0x09C
+#define DMA_CONTROL_BITS 0x07FF
+#define DMA_MASTER      0x0200
+#define DMA_AUDIO       0x000F
+#define INT_CONTROL_BITS 0x7FFF
+
+static UWORD custom_setclr(UWORD old, UWORD value, UWORD mask)
+{
+    UWORD bits = value & mask;
+    return (value & INTF_SETCLR) ? old | bits : old & ~bits;
+}
+
+void m68k_chipset_start(struct M68KEmuContext *ctx)
+{
+    /* A guest program starts under Exec with both master enables set. */
+    ctx->chipset.dmacon = DMA_MASTER;
+    ctx->chipset.intena = INTF_INTEN;
+}
 
 void m68k_vbl_add_server(struct M68KEmuContext *ctx, ULONG is)
 {
@@ -19,6 +41,7 @@ void m68k_vbl_add_server(struct M68KEmuContext *ctx, ULONG is)
     ctx->chipset.vbl_code = m68k_read32(ctx, is + 18);
     m68k_write32(ctx, M68KEMU_VBL_DATA, ctx->chipset.vbl_data);
     m68k_write32(ctx, M68KEMU_VBL_CODE, ctx->chipset.vbl_code);
+    ctx->chipset.intena |= INTF_VERTB;
     if (ctx->trace_calls) bug("[m68kemu] VBL server installed: code %08lx data %08lx\n",
         (unsigned long)ctx->chipset.vbl_code, (unsigned long)ctx->chipset.vbl_data);
 }
@@ -28,6 +51,7 @@ void m68k_vbl_remove_server(struct M68KEmuContext *ctx)
     if (ctx->trace_calls) bug("[m68kemu] VBL server removed after %lu VBLs\n", (unsigned long)ctx->chipset.vbl_count);
     ctx->chipset.vbl_code = 0;
     ctx->chipset.vbl_data = 0;
+    ctx->chipset.intena &= ~INTF_VERTB;
 }
 
 /* ── Vertical blank clock ────────────────────────────────────────────
@@ -257,17 +281,77 @@ UBYTE m68k_cia_able(struct M68KEmuContext *ctx, int chip, ULONG mask)
     return old;
 }
 
+static UBYTE custom_irq_level(UWORD pending)
+{
+    if (pending & (INTF_EXTER | INTF_INTEN)) return 6;
+    if (pending & (INTF_DSKSYNC | INTF_RBF)) return 5;
+    if (pending & (INTF_AUD3 | INTF_AUD2 | INTF_AUD1 | INTF_AUD0)) return 4;
+    if (pending & (INTF_BLIT | INTF_VERTB | INTF_COPER)) return 3;
+    if (pending & INTF_PORTS) return 2;
+    if (pending & (INTF_SOFTINT | INTF_DSKBLK | INTF_TBE)) return 1;
+    return 0;
+}
+
+UBYTE m68k_chipset_poll_irq(struct M68KEmuContext *ctx, ULONG pc, BOOL poll_clock)
+{
+    struct M68KChipset *chip = &ctx->chipset;
+    UWORD pending;
+
+    if (poll_clock && m68k_vbl_due(ctx))
+    {
+        chip->intreq |= INTF_VERTB;
+        chip->vbl_count++;
+    }
+    if (ctx->disable)
+        return 0;
+
+    pending = (chip->intena & INTF_INTEN) ? chip->intena & chip->intreq : 0;
+    /* Keep one CIA vector ready and let a due VBlank run ahead of a new
+       timer. Preserve the code and data cells while the stub uses them. */
+    if (poll_clock && !chip->cia_irq && !(pending & INTF_VERTB) &&
+        (pc < M68KEMU_CIA_STUB || pc >= M68KEMU_CIA_DATA))
+    {
+        ULONG code, data;
+        if (m68k_cia_due(ctx, &code, &data))
+        {
+            m68k_write32_raw(ctx, M68KEMU_CIA_DATA, data);
+            m68k_write32_raw(ctx, M68KEMU_CIA_CODE, code);
+            chip->cia_irq = TRUE;
+        }
+    }
+    if (chip->cia_irq && (chip->intena & INTF_INTEN))
+        return 6;
+    return custom_irq_level(pending);
+}
+
+BOOL m68k_chipset_irq_vector(struct M68KEmuContext *ctx, int vector, ULONG addr)
+{
+    struct M68KChipset *chip = &ctx->chipset;
+
+    /* The default stubs can only call a registered VBlank or ready CIA
+       server. A program's own vector handles its own chipset requests. */
+    if (vector == 27 && addr == M68KEMU_VBL_STUB)
+        return chip->vbl_code && (chip->intena & chip->intreq & INTF_VERTB);
+    if (vector == 30)
+    {
+        BOOL cia = chip->cia_irq;
+        chip->cia_irq = FALSE;
+        return cia || addr != M68KEMU_CIA_STUB;
+    }
+    return TRUE;
+}
+
 /* ── The audio registers: a program that allocated its channels through
    audio.device and then writes AUD0-3 and DMACON itself plays through
    audio.device with its own allocation, a CMD_WRITE of the sample when
    DMA starts and one of the repeat part the program sets after that ── */
-#define PAULA_DMACON 0x096
 #define PAULA_AUD0   0x0A0
 
 struct M68KPaulaChan
 {
     ULONG lc;
     UWORD len, per, vol;
+    BOOL have_length;
     BOOL dma;
     struct IOAudio *one, *rep, *ctl;
 };
@@ -275,7 +359,6 @@ struct M68KPaulaChan
 struct M68KPaula
 {
     BOOL trace;
-    UBYTE *ctx_mem;
     struct MsgPort *port;
     struct Device *device;
     struct IORequest *holder;     /* the request that allocated the channels */
@@ -314,10 +397,14 @@ static struct IOAudio *paula_request(struct M68KPaula *p, int ch)
     return io;
 }
 
+static void paula_stop(struct M68KPaula *p, struct M68KPaulaChan *c);
+static void paula_update_dma(struct M68KEmuContext *ctx);
+
 void m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io)
 {
     struct IOAudio *ia = (struct IOAudio *)io;
     struct M68KPaula *p = ctx->chipset.paula;
+    ULONG mask = (ULONG)(IPTR)io->io_Unit & DMA_AUDIO;
 
     if (!p)
     {
@@ -333,14 +420,22 @@ void m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io)
         NEWLIST(&p->port->mp_MsgList);
         ctx->chipset.paula = p;
     }
-    p->ctx_mem = ctx->mem;
     p->trace = ctx->trace_calls;
+    for (int ch = 0; ch < 4; ch++)
+    {
+        struct M68KPaulaChan *c = &p->ch[ch];
+        if (c->dma && (p->device != io->io_Device || p->key != ia->ioa_AllocKey || !(mask & (1 << ch))))
+        {
+            paula_stop(p, c);
+            c->dma = FALSE;
+        }
+    }
     p->device = io->io_Device;
     p->holder = io;
     if (p->trace)
         bug("[m68kemu] paula: audio.device channels %lu key %u\n", (unsigned long)(IPTR)io->io_Unit, ia->ioa_AllocKey);
     p->key = ia->ioa_AllocKey;
-    p->mask = (ULONG)(IPTR)io->io_Unit & 15;
+    p->mask = mask;
     for (int ch = 0; ch < 4; ch++)
     {
         struct M68KPaulaChan *c = &p->ch[ch];
@@ -351,15 +446,21 @@ void m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io)
         if (c->rep) { c->rep->ioa_Request.io_Device = p->device; c->rep->ioa_AllocKey = p->key; }
         if (c->ctl) { c->ctl->ioa_Request.io_Device = p->device; c->ctl->ioa_AllocKey = p->key; }
     }
+    paula_update_dma(ctx);
 }
 
-static void paula_send(struct M68KPaula *p, struct M68KPaulaChan *c, struct IOAudio *io, UWORD cycles)
+static void paula_send(struct M68KEmuContext *ctx, struct M68KPaula *p,
+    struct M68KPaulaChan *c, struct IOAudio *io, UWORD cycles)
 {
+    ULONG length = (c->len ? c->len : 0x10000) * 2;
+
+    if (!m68k_in_mem(ctx, c->lc, length))
+        return;
     paula_reclaim(p, io);
     io->ioa_Request.io_Command = CMD_WRITE;
     io->ioa_Request.io_Flags = ADIOF_PERVOL;
-    io->ioa_Data = (UBYTE *)(p->ctx_mem + c->lc);
-    io->ioa_Length = (c->len ? c->len : 0x10000) * 2;
+    io->ioa_Data = ctx->mem + c->lc;
+    io->ioa_Length = length;
     io->ioa_Period = c->per;
     io->ioa_Volume = c->vol;
     io->ioa_Cycles = cycles;
@@ -395,13 +496,28 @@ static void paula_stop(struct M68KPaula *p, struct M68KPaulaChan *c)
     paula_control(p, c, CMD_FLUSH);
 }
 
-static UWORD paula_dmacon(struct M68KEmuContext *ctx)
+static void paula_update_dma(struct M68KEmuContext *ctx)
 {
-    UWORD v = 0;
-    if (!ctx->chipset.paula) return 0;
+    struct M68KPaula *p = ctx->chipset.paula;
+    UWORD dmacon = ctx->chipset.dmacon;
+    ULONG active;
+
+    if (!p || !p->device)
+        return;
+    p->trace = ctx->trace_calls;
+    active = (dmacon & DMA_MASTER) ? dmacon & p->mask : 0;
     for (int ch = 0; ch < 4; ch++)
-        if (ctx->chipset.paula->ch[ch].dma) v |= 1 << ch;
-    return v;
+    {
+        struct M68KPaulaChan *c = &p->ch[ch];
+        BOOL enabled = (active & (1 << ch)) && c->one && c->rep && c->have_length;
+        if (enabled == c->dma)
+            continue;
+        c->dma = enabled;
+        if (enabled)
+            paula_send(ctx, p, c, c->one, 1);
+        else
+            paula_stop(p, c);
+    }
 }
 
 static void paula_write(struct M68KEmuContext *ctx, UWORD reg, UWORD val)
@@ -412,31 +528,6 @@ static void paula_write(struct M68KEmuContext *ctx, UWORD reg, UWORD val)
     if (!p || !p->device)
         return;
     p->trace = ctx->trace_calls;
-    if (reg == PAULA_DMACON)
-    {
-        for (ch = 0; ch < 4; ch++)
-        {
-            struct M68KPaulaChan *c = &p->ch[ch];
-            if (!(val & (1 << ch)) || !(p->mask & (1 << ch)) || !c->one || !c->rep)
-                continue;
-            if (val & 0x8000)
-            {
-                if (c->dma) continue;
-                c->dma = TRUE;
-                if (!m68k_in_mem(ctx, c->lc, 2)) continue;
-                paula_reclaim(p, c->rep);
-                paula_send(p, c, c->one, 1);
-            }
-            else if (c->dma)
-            {
-                c->dma = FALSE;
-                paula_stop(p, c);
-            }
-        }
-        return;
-    }
-    if (reg < PAULA_AUD0 || reg >= PAULA_AUD0 + 4 * 16)
-        return;
     ch = (reg - PAULA_AUD0) >> 4;
     {
         struct M68KPaulaChan *c = &p->ch[ch];
@@ -447,8 +538,13 @@ static void paula_write(struct M68KEmuContext *ctx, UWORD reg, UWORD val)
         case 4:
             c->len = val;
             /* the repeat part, set once the sample started: plays after it */
-            if (c->dma && c->rep && m68k_in_mem(ctx, c->lc, 2))
-                paula_send(p, c, c->rep, 0);
+            if (c->dma)
+                paula_send(ctx, p, c, c->rep, 0);
+            else if (!c->have_length)
+            {
+                c->have_length = TRUE;
+                paula_update_dma(ctx);
+            }
             break;
         case 6:
             if (c->per == val) break;
@@ -522,11 +618,11 @@ UWORD m68k_chipset_read16(struct M68KEmuContext *ctx, UWORD reg)
         case 0x016: /* POTGOR/POTINP */
             return POTGOR_DEFAULT; /* no buttons pressed */
         case 0x01C: /* INTENAR */
-            return 0;
+            return ctx->chipset.intena;
         case 0x01E: /* INTREQR */
-            return 0;
+            return ctx->chipset.intreq;
         case 0x002: /* DMACONR */
-            return paula_dmacon(ctx);
+            return ctx->chipset.dmacon;
         default:
             return 0;
     }
@@ -536,6 +632,16 @@ void m68k_chipset_write16(struct M68KEmuContext *ctx, UWORD reg, UWORD val)
 {
     switch (reg)
     {
+        case CUSTOM_DMACON:
+            ctx->chipset.dmacon = custom_setclr(ctx->chipset.dmacon, val, DMA_CONTROL_BITS);
+            paula_update_dma(ctx);
+            break;
+        case CUSTOM_INTENA:
+            ctx->chipset.intena = custom_setclr(ctx->chipset.intena, val, INT_CONTROL_BITS);
+            break;
+        case CUSTOM_INTREQ:
+            ctx->chipset.intreq = custom_setclr(ctx->chipset.intreq, val, INT_CONTROL_BITS);
+            break;
         case 0x02A: /* VPOSW */
             ctx->chipset.beam_lof = (val >> 15) & 1;
             ctx->chipset.beam_v =
@@ -547,7 +653,7 @@ void m68k_chipset_write16(struct M68KEmuContext *ctx, UWORD reg, UWORD val)
             ctx->chipset.beam_h = val & 0xFF;
             break;
         default:
-            if ((reg >= PAULA_AUD0 && reg < PAULA_AUD0 + 4 * 16) || reg == PAULA_DMACON)
+            if (reg >= PAULA_AUD0 && reg < PAULA_AUD0 + 4 * 16)
                 paula_write(ctx, reg, val);
             break; /* other registers: ignored */
     }
@@ -654,6 +760,13 @@ BOOL m68k_chipset_write8(struct M68KEmuContext *ctx, ULONG addr, UBYTE value, UL
         cia_write(ctx, chip, reg, value);
         return TRUE;
     }
-    /* Custom byte writes are consumed without changing the registers. */
-    return (addr & CUSTOM_MASK) == CUSTOM_BASE;
+    if ((addr & CUSTOM_MASK) == CUSTOM_BASE)
+    {
+        UWORD word_reg = addr & 0xFFE;
+        /* On the OCS/ECS custom bus a CPU byte write drives both lanes. */
+        if (word_reg == CUSTOM_DMACON || word_reg == CUSTOM_INTENA || word_reg == CUSTOM_INTREQ)
+            m68k_chipset_write16(ctx, word_reg, ((UWORD)value << 8) | value);
+        return TRUE;
+    }
+    return FALSE;
 }

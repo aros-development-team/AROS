@@ -2,9 +2,9 @@
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
     Author: Michele Dipace (@kaffeine1)
 
-    Fixed chipset trace derived from AROS master 9a0c82c1. The runner
-    selects the production code. Only native I/O, the clock and CPU state
-    used by the register callbacks and IRQ poll are simulated here.
+    Baseline CIA and beam trace plus custom control register checks. The
+    runner selects the production code and supplies native I/O, a clock
+    and CPU state for the memory callbacks and IRQ poll.
 */
 #include <array>
 #include <cstdio>
@@ -15,6 +15,7 @@
 #include <aros/debug.h>
 #include <devices/audio.h>
 #include <devices/timer.h>
+#include <hardware/intbits.h>
 #include <proto/exec.h>
 #include <proto/timer.h>
 #include "m68kemu_intern.h"
@@ -32,7 +33,7 @@ struct Device { int unused; };
 static Device timer_device, audio_device;
 static ULONG clock_lo;
 static constexpr ULONG clock_frequency = 709379;
-static unsigned checks;
+static unsigned checks, failures;
 
 static void expect(const char *label, ULONG got, ULONG golden)
 {
@@ -40,8 +41,8 @@ static void expect(const char *label, ULONG got, ULONG golden)
     std::printf("%s %08x\n", label, got);
     if (got != golden)
     {
-        std::fprintf(stderr, "%s: got %08x, master golden %08x\n", label, got, golden);
-        std::exit(1);
+        std::fprintf(stderr, "%s: got %08x, expected %08x\n", label, got, golden);
+        ++failures;
     }
 }
 
@@ -97,6 +98,7 @@ struct MemoryCallbacks
     virtual u16 read16(u32) const = 0;
     virtual void write8(u32, u8) const = 0;
     virtual void write16(u32, u16) const = 0;
+    virtual void didJumpToVector(int, u32) {}
 };
 
 struct AROSMoira : MemoryCallbacks
@@ -112,8 +114,10 @@ struct AROSMoira : MemoryCallbacks
     void setPC0(u32 pc) { pc0 = pc; }
     u16 getSR() const { return 0; }
     ULONG getA(int) const { return a1; }
+    unsigned getIPL() const { return ipl; }
     void setIPL(unsigned level) { ipl = level; }
     void setISP(ULONG stack) { isp = stack; }
+    void engSetPC(u32 pc) { setPC0(pc); }
 
 #include "methods.inc"
 };
@@ -131,6 +135,15 @@ static void poll(AROSMoira &cpu, ULONG pc, unsigned long icount, bool eng_poll =
     (void)ctx;  // Used by the generated IRQ poll above.
 }
 
+static ULONG enter_vector(AROSMoira &cpu, int vector, ULONG address)
+{
+    cpu.setPC0(address);
+#ifdef CHIPSET_CONTROL_REGS
+    cpu.didJumpToVector(vector, address);
+#endif
+    return cpu.getPC0();
+}
+
 static ULONG cia_reg(unsigned chip, unsigned reg)
 {
     return (chip ? 0xBFD000 : 0xBFE001) + (reg << 8);
@@ -146,7 +159,7 @@ static void test_beam(AROSMoira &cpu, AROSMoira &other)
     expect("odd custom word offset", cpu.read16(0xDFF017), 0xFF00);
     cpu.write8(0xDFF02A, 0x80);
     cpu.write8(0xDFF02D, 0xFF);
-    expect("custom byte writes dropped and no extra ticks", cpu.read16(0xDFF006), 0x000A);
+    expect("beam byte writes still dropped without extra ticks", cpu.read16(0xDFF006), 0x000A);
     expect("engine VPOSW status", M68KEmu_EngineWrite(nullptr, &cpu, 0xDFF02A, 2, 0x8001, 0x802), 0);
     cpu.write16(0xDFF02C, 0x38E2);
     expect("beam wraps at last PAL line", cpu.read16(0xDFF006), 0x0001);
@@ -207,11 +220,13 @@ static void test_irq(AROSMoira &cpu)
     m68k_write32(ctx, 0x400 + 18, 0x123ABC);
     m68k_write32(ctx, 0x420 + 14, 0xdef456);
     m68k_write32(ctx, 0x420 + 18, 0x456def);
+    cpu.write16(0xDFF09A, INTF_SETCLR | INTF_INTEN);
     cpu.a1 = 0x400;
     cpu.d0 = 5;
     expect("AddIntServer", thunk_exec_AddIntServer(ctx, &cpu), 0);
     expect("VBlank stub address cell", m68k_read32(ctx, M68KEMU_VBL_CODE), 0x123ABC);
     expect("VBlank stub data cell", m68k_read32(ctx, M68KEMU_VBL_DATA), 0xABC123);
+    expect("AddIntServer enables VBlank", cpu.read16(0xDFF01C), INTF_INTEN | INTF_VERTB);
     cpu.d0 = 0;
     expect("AddICRVector CIA-A timer A", ciaa_AddICRVector(ctx, &cpu), 0);
     cpu.a1 = 0x420;
@@ -254,13 +269,16 @@ static void test_irq(AROSMoira &cpu)
     expect("user IRQ stack", cpu.isp, 0x5000);
     expect("CIA simultaneous timers: A code first", m68k_read32(ctx, M68KEMU_CIA_CODE), 0x123ABC);
     expect("CIA-A vector data", m68k_read32(ctx, M68KEMU_CIA_DATA), 0xABC123);
-    poll(cpu, M68KEMU_CIA_STUB, 1);
+    expect("CIA-A uses the default stub", enter_vector(cpu, 30, M68KEMU_CIA_STUB), M68KEMU_CIA_STUB);
+    poll(cpu, M68KEMU_CIA_STUB, 1024);
     expect("CIA stub entry drops IPL", cpu.ipl, 0);
+    expect("CIA clock poll preserves cells on stub entry", m68k_read32(ctx, M68KEMU_CIA_CODE), 0x123ABC);
     poll(cpu, 0x800, 1024);
     expect("CIA simultaneous timers: B code second", m68k_read32(ctx, M68KEMU_CIA_CODE), 0x456DEF);
     expect("CIA-B vector data", m68k_read32(ctx, M68KEMU_CIA_DATA), 0xDEF456);
     expect("CIA-B one-shot clears start", cpu.read8(cia_reg(1, 15)), 8);
     expect("CIA-B ICR while IRQ pending", cpu.read8(cia_reg(1, 13)), 0);
+    expect("CIA-B uses the default stub", enter_vector(cpu, 30, M68KEMU_CIA_STUB), M68KEMU_CIA_STUB);
     poll(cpu, M68KEMU_CIA_STUB, 1);
     expect("CIA-B stub entry drops IPL", cpu.ipl, 0);
 
@@ -269,18 +287,18 @@ static void test_irq(AROSMoira &cpu)
     clock_lo = 15187;
     ctx->disable = 1;
     poll(cpu, 0x800, 1024);
-    expect("Disable prevents VBlank and CIA polling", cpu.ipl, 0);
+    expect("Disable prevents CPU interrupt delivery", cpu.ipl, 0);
+    expect("VBlank is latched during Disable", cpu.read16(0xDFF01E), INTF_VERTB);
     ctx->disable = 0;
     poll(cpu, 0x800, 1024);
     expect("due VBlank delivered before overdue CIA", cpu.ipl, 3);
-    cpu.write16(0xDFF09A, 0xC020);
-    cpu.write16(0xDFF09C, 0x0020);
-    expect("INTENA readback with VBlank pending", cpu.read16(0xDFF01C), 0);
-    expect("INTREQ readback with VBlank pending", cpu.read16(0xDFF01E), 0);
-    poll(cpu, 0x800, 1024);
-    expect("INTREQ write does not lower IPL", cpu.ipl, 3);
+    expect("VBlank uses the default stub", enter_vector(cpu, 27, M68KEMU_VBL_STUB), M68KEMU_VBL_STUB);
     poll(cpu, M68KEMU_VBL_STUB, 1);
-    expect("VBlank stub entry drops IPL", cpu.ipl, 0);
+    expect("VBlank stub entry leaves the request asserted", cpu.ipl, 3);
+    expect("VBlank server can read the pending bit", cpu.read16(0xDFF01E), INTF_VERTB);
+    cpu.write16(0xDFF09C, INTF_VERTB);
+    poll(cpu, 0x800, 1);
+    expect("INTREQ acknowledgement drops VBlank IPL", cpu.ipl, 0);
     poll(cpu, 0x800, 1024);
     expect("overdue CIA after VBlank stub", cpu.ipl, 6);
     expect("overdue repeating CIA restarts from current time", m68k_cia_next_us(ctx), 12);
@@ -291,6 +309,81 @@ static void test_irq(AROSMoira &cpu)
     expect("no CIA timer deadline", m68k_cia_next_us(ctx), 0xFFFFFFFFu);
     cpu.d0 = 5;
     expect("RemIntServer", thunk_exec_RemIntServer(ctx, &cpu), 0);
+    expect("RemIntServer masks VBlank", cpu.read16(0xDFF01C), INTF_INTEN);
+    clock_lo += clock_frequency / 50;
+    poll(cpu, 0x800, 1024);
+    expect("VBlank can latch without a server", cpu.read16(0xDFF01E), INTF_VERTB);
+}
+
+static void test_custom_irq(AROSMoira &cpu, AROSMoira &other)
+{
+    constexpr ULONG intena = 0xDFF09A, intreq = 0xDFF09C;
+    constexpr ULONG intenar = 0xDFF01C, intreqr = 0xDFF01E;
+    constexpr UWORD sources = INTF_SOFTINT | INTF_PORTS | INTF_COPER | INTF_AUD0 | INTF_DSKSYNC | INTF_EXTER;
+    const struct { UWORD bit; unsigned level; } priorities[] = {
+        { INTF_INTEN, 6 }, { INTF_EXTER, 6 }, { INTF_DSKSYNC, 5 }, { INTF_AUD0, 4 },
+        { INTF_COPER, 3 }, { INTF_PORTS, 2 }, { INTF_SOFTINT, 1 }
+    };
+
+    cpu.write16(intreq, INTF_SETCLR | sources);
+    poll(cpu, 0x800, 1);
+    expect("masked pending sources remain readable", cpu.read16(intreqr), sources);
+    expect("masked sources do not raise IPL", cpu.ipl, 0);
+    cpu.write16(intena, INTF_SETCLR | sources);
+    poll(cpu, 0x800, 1);
+    expect("source enables cannot bypass master mask", cpu.ipl, 0);
+    expect("readback excludes the SET/CLR bit", cpu.read16(intenar), sources);
+    expect("other context interrupt enables are clear", other.read16(intenar), 0);
+    expect("other context interrupt requests are clear", other.read16(intreqr), 0);
+    cpu.write16(intena, INTF_SETCLR | INTF_INTEN);
+    poll(cpu, 0x800, 1);
+    expect("enabling master delivers pending level 6", cpu.ipl, 6);
+    cpu.write16(intena, INTF_EXTER);
+    poll(cpu, 0x800, 1);
+    expect("masking highest source reveals next interrupt", cpu.ipl, 5);
+    expect("masked EXTER stays pending", cpu.read16(intreqr), sources);
+    cpu.write16(intena, INTF_INTEN);
+    poll(cpu, 0x800, 1);
+    expect("clearing master lowers IPL", cpu.ipl, 0);
+    expect("clearing master preserves enabled sources", cpu.read16(intenar), sources & ~INTF_EXTER);
+    cpu.write16(intena, INTF_SETCLR | INTF_INTEN | INTF_EXTER);
+    cpu.write16(intreq, INTF_SETCLR | INTF_INTEN);
+
+    for (const auto &source : priorities)
+    {
+        poll(cpu, 0x800, 1);
+        expect("highest unacknowledged level", cpu.ipl, source.level);
+        expect("guest autovector is left in place", enter_vector(cpu, 24 + source.level, 0x900), 0x900);
+        poll(cpu, 0x900, 1);
+        expect("entering a guest vector does not acknowledge the source", cpu.ipl, source.level);
+        cpu.write16(intreq, source.bit);
+    }
+    poll(cpu, 0x800, 1);
+    expect("acknowledging last pending bit drops IPL", cpu.ipl, 0);
+    expect("all requests cleared", cpu.read16(intreqr), 0);
+    expect("acknowledgement leaves enable bits intact", cpu.read16(intenar), INTF_INTEN | sources);
+
+    cpu.write16(intena, 0x7FFF);
+    expect("engine byte INTENA write", M68KEmu_EngineWrite(nullptr, &cpu, intena + 1, 1, 0xC0, 0x806), 0);
+    expect("odd INTENA byte is mirrored", cpu.read16(intenar), 0x40C0);
+    cpu.write8(intena, 0x40);
+    expect("even INTENA byte clears both written lanes", cpu.read16(intenar), 0x0080);
+    cpu.write16(intena, INTF_SETCLR | INTF_INTEN);
+    cpu.write8(intreq, 0x80);
+    expect("even INTREQ byte sets AUD0", cpu.read16(intreqr), INTF_AUD0);
+    poll(cpu, 0x800, 1);
+    expect("byte request raises IPL", cpu.ipl, 4);
+    cpu.write8(intreq + 1, 0x04);
+    expect("odd byte acknowledgement preserves unrelated requests", cpu.read16(intreqr), INTF_AUD0);
+    cpu.write16(intreq, INTF_SETCLR | INTF_AUD3);
+    cpu.write8(intreq + 1, 0x04);
+    expect("odd INTREQ byte clears the high lane as well", cpu.read16(intreqr), INTF_AUD0);
+    cpu.write16(intreq, INTF_AUD0);
+    poll(cpu, 0x800, 1);
+    expect("cleared byte request lowers IPL", cpu.ipl, 0);
+    expect("unused VBlank stub uses existing fault path", enter_vector(cpu, 27, M68KEMU_VBL_STUB), M68KEMU_FAULT_STUB);
+    expect("unused CIA stub uses existing fault path", enter_vector(cpu, 30, M68KEMU_CIA_STUB), M68KEMU_FAULT_STUB);
+    cpu.write16(intena, 0x7FFF);
 }
 
 static void test_paula(AROSMoira &cpu, AROSMoira &other)
@@ -298,7 +391,7 @@ static void test_paula(AROSMoira &cpu, AROSMoira &other)
     auto *ctx = cpu.ctx;
     audio_memory = ctx->mem;
     cpu.write16(0xDFF096, 0x8001);
-    expect("DMA enable before audio attach", cpu.read16(0xDFF002), 0);
+    expect("DMACONR retains channel bit before audio attach", cpu.read16(0xDFF002), 1);
     IOAudio holder = {};
     holder.ioa_Request.io_Device = &audio_device;
     holder.ioa_Request.io_Unit = reinterpret_cast<struct Unit *>(1);
@@ -309,27 +402,41 @@ static void test_paula(AROSMoira &cpu, AROSMoira &other)
     cpu.write16(0xDFF0A4, 4);
     cpu.write16(0xDFF0A6, 321);
     cpu.write16(0xDFF0A8, 0xFF);
-    cpu.write16(0xDFF096, 0x8003);
-    expect("DMACONR shows allocated channel without master bit", cpu.read16(0xDFF002), 1);
+    cpu.write16(0xDFF096, 0xF803);
+    expect("DMACONR ignores writes to status and reserved bits", cpu.read16(0xDFF002), 3);
+    expect("selected channels are silent with DMAEN clear", audio_events.size(), 0);
     expect("other context DMA is idle", other.read16(0xDFF002), 0);
-    cpu.write8(0xDFF096, 0);
-    cpu.write8(0xDFF097, 1);
-    expect("DMACON byte writes ignored", cpu.read16(0xDFF002), 1);
+    cpu.write8(0xDFF096, 0x82);
+    expect("even DMACON byte sets DMAEN and other mirrored bits", cpu.read16(0xDFF002), 0x283);
+    expect("DMACONR high byte", cpu.read8(0xDFF002), 2);
+    expect("DMACONR low byte", cpu.read8(0xDFF003), 0x83);
+    expect("DMAEN starts only the allocated channel", audio_events.size(), 1);
+    cpu.write16(0xDFF096, 0x8203);
+    expect("setting enabled bits again does not restart output", audio_events.size(), 1);
+    cpu.write8(0xDFF097, 0x02);
+    expect("odd DMACON byte clears DMAEN and AUD1", cpu.read16(0xDFF002), 0x81);
+    expect("clearing DMAEN flushes active output", audio_events.size(), 2);
+    cpu.write16(0xDFF096, 0x8200);
+    expect("restoring DMAEN restarts retained AUD0 selection", audio_events.size(), 3);
     cpu.write16(0xDFF0A2, 0x0223);
     cpu.write16(0xDFF0A4, 3);
     cpu.write16(0xDFF0A6, 400);
     cpu.write16(0xDFF0A8, 7);
     cpu.write16(0xDFF096, 1);
-    expect("DMACONR after clear", cpu.read16(0xDFF002), 0);
-    cpu.write16(0xDFF0A0, 0x001F);
+    expect("clearing AUD0 leaves DMAEN and Copper selected", cpu.read16(0xDFF002), 0x280);
+    cpu.write16(0xDFF0A0, 0);
     cpu.write16(0xDFF0A2, 0xFFFF);
     cpu.write16(0xDFF0A4, 2);
-    cpu.write16(0xDFF096, 0x8201);
-    expect("invalid pointer leaves the channel enabled", cpu.read16(0xDFF002), 1);
-    expect("invalid pointer emits no additional write", audio_events.size(), 5);
+    cpu.write16(0xDFF096, 0x8001);
+    expect("out-of-range sample leaves the channel selected", cpu.read16(0xDFF002), 0x281);
+    expect("out-of-range span emits no additional write", audio_events.size(), 7);
     m68k_paula_free(ctx);
-    expect("DMACONR after detach", cpu.read16(0xDFF002), 0);
+    expect("DMACONR retains control bits after detach", cpu.read16(0xDFF002), 0x281);
+    cpu.write16(0xDFF096, 0x07FF);
+    expect("DMACON clear while detached", cpu.read16(0xDFF002), 0);
     const AudioEvent golden[] = {
+        {3,  1, 0x35, 16, 0x200, 8, 321, 64, 1},
+        {8,  1, 0x35, 16, 0,     0, 321, 64, 0},
         {3,  1, 0x35, 16, 0x200, 8, 321, 64, 1},
         {3,  1, 0x35, 16, 0x222, 6, 321, 64, 0},
         {12, 1, 0x35, 16, 0,     0, 400, 64, 0},
@@ -338,7 +445,7 @@ static void test_paula(AROSMoira &cpu, AROSMoira &other)
         {8,  1, 0x35, 16, 0,     0, 400,  7, 0}
     };
     expect("native Paula requests including detach flush", audio_events.size(), std::size(golden));
-    for (unsigned i = 0; i < std::size(golden); ++i)
+    for (unsigned i = 0; i < std::size(golden) && i < audio_events.size(); ++i)
         for (unsigned j = 0; j < golden[i].size(); ++j)
         {
             char label[32];
@@ -359,9 +466,11 @@ int main()
     AROSMoira cpu(ctx.get()), other_cpu(other.get());
     test_beam(cpu, other_cpu);
     test_cia_registers(cpu, other_cpu);
+    test_custom_irq(cpu, other_cpu);
     test_irq(cpu);
     test_paula(cpu, other_cpu);
     m68k_vbl_close(ctx.get());
     m68k_vbl_close(other.get());
-    std::printf("%u chipset observations matched the master golden trace\n", checks);
+    std::printf("%u/%u chipset observations matched\n", checks - failures, checks);
+    return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the chipset bus trace against goldens derived from AROS master."""
+"""Check the chipset bus trace and custom control register behavior."""
 # Copyright (C) 2026, The AROS Development Team. All rights reserved.
 # Author: Michele Dipace (@kaffeine1)
 
@@ -38,12 +38,17 @@ def prepare(root, output):
     constants = [line for line in moira.read_text().splitlines()
                  if re.match(r'^#define (NEST_SENTINEL|SENTINEL_ADDR)\s', line)]
     assert len(constants) == 2
+    c2 = not baseline and 'm68k_chipset_poll_irq(' in moira.read_text()
+    if c2:
+        constants.append('#define CHIPSET_CONTROL_REGS 1')
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
     methods = ('beamAdvance ciaTrace ciaDecode ciaRead ciaWrite ' if baseline else '')
     methods += 'customRead16 customWrite16 read8 read16 write8 write16'
+    if c2:
+        methods += ' didJumpToVector'
     (output / 'methods.inc').write_text(sections(moira, methods))
     (output / 'engine.inc').write_text(sections(moira, 'M68KEmu_EngineRead M68KEmu_EngineWrite'))
-    irq = between(moira, '            ctx->pc_ring[ctx->pc_ring_pos++ & 511] = pc;\n            if (ctx->',
+    irq = between(moira, '            ctx->pc_ring[ctx->pc_ring_pos++ & 511] = pc;\n',
                   '            if (m68k_read32(ctx, 4) != ctx->m68k_sysbase')
     (output / 'irq.inc').write_text(irq.split('\n', 1)[1])
     thunk_names = ('cia_vector cia_able ' if baseline else 'cia_vector ') + (

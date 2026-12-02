@@ -19,7 +19,7 @@ struct IORequest;
 #define M68KEMU_CUSTOM_END  0xE00000
 
 #define M68KEMU_VBL_STUB     0x140   /* 68k stub: save, call server, restore, rte */
-#define M68KEMU_VBL_DATA     0x170   /* cell: is_Data (the stub is 34 bytes, 0x140-0x161) */
+#define M68KEMU_VBL_DATA     0x170   /* cell: is_Data (the stub is 42 bytes, 0x140-0x169) */
 #define M68KEMU_VBL_CODE     0x174   /* cell: is_Code */
 #define M68KEMU_CIA_STUB     0x190   /* 68k stub (34 bytes, 0x190-0x1B1) */
 #define M68KEMU_CIA_DATA     0x1B4   /* cell: is_Data of the firing vector */
@@ -55,12 +55,13 @@ struct M68KChipset
     struct M68KPaula *paula;    /* the audio registers, forwarded to audio.device */
     ULONG   vbl_code;
     ULONG   vbl_data;
-    BOOL    vbl_irq;            /* level 3 asserted, waiting for the stub to start */
     ULONG   vbl_count;
     APTR    vbl_timerport;
     APTR    vbl_timerio;
     ULONG   vbl_last_lo, vbl_last_hi;
     ULONG   vbl_efreq;
+
+    UWORD   dmacon, intena, intreq;
 
     /* Custom chip beam position counter (PAL: 313 lines × 227 clocks) */
     UWORD   beam_v;     /* vertical position 0-312 */
@@ -81,12 +82,15 @@ static inline BOOL m68k_chipset_mapped(ULONG addr)
 extern "C" {
 #endif
 
+void  m68k_chipset_start(struct M68KEmuContext *ctx);
 /* Byte accesses decode CIA and custom chip addresses. Word accesses are
    custom chip only and take the word-aligned offset in the custom page. */
 BOOL  m68k_chipset_read8(struct M68KEmuContext *ctx, ULONG addr, ULONG pc, UBYTE *value);
 BOOL  m68k_chipset_write8(struct M68KEmuContext *ctx, ULONG addr, UBYTE value, ULONG pc);
 UWORD m68k_chipset_read16(struct M68KEmuContext *ctx, UWORD reg);
 void  m68k_chipset_write16(struct M68KEmuContext *ctx, UWORD reg, UWORD value);
+UBYTE m68k_chipset_poll_irq(struct M68KEmuContext *ctx, ULONG pc, BOOL poll_clock);
+BOOL  m68k_chipset_irq_vector(struct M68KEmuContext *ctx, int vector, ULONG addr);
 
 void  m68k_vbl_add_server(struct M68KEmuContext *ctx, ULONG server);
 void  m68k_vbl_remove_server(struct M68KEmuContext *ctx);
