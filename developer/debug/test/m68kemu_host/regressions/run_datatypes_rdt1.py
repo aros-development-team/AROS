@@ -19,8 +19,9 @@ ACCESSORS = ('m68k_in_mem', 'm68k_read16', 'm68k_read32', 'm68k_write_allowed', 
 DEFINES = ('O_HEADER', 'O_BODY', 'CL_SIZE', 'CL_ENTRY', 'CL_ID', 'SHADOW_BOBJ',
           'SHADOW_BCLASS', 'G_GADGETID')
 BOOPSI = ('native_to_m68k', 'bobj_of', 'class_slot', 'class_rec', 'mirror_free', 'native_base',
-         'class_body', 'm68k_class_of', 'm68k_object_of', 'sync_gadget', 'dt_forget',
-         'forget_object', 'boopsi_init', 'value_to_m68k', 'dt_retire', 'dt_proclayout')
+         'class_body', 'm68k_class_of', 'm68k_object_of', 'sync_gadget', 'dt_slot_release',
+         'dt_forget', 'forget_object', 'boopsi_init', 'value_to_m68k', 'dt_retire',
+         'dt_proclayout')
 VECTORS = ((48, 'NewDTObjectA'), (54, 'DisposeDTObject'), (60, 'SetDTAttrsA'), (66, 'GetDTAttrsA'))
 
 
@@ -61,17 +62,12 @@ def run(args, output):
     layout = re.search(r'^    case DTM_PROCLAYOUT:\n(.*?;)\n', source, re.M | re.S)
     if layout:
         body.append(macro(source, 'SHADOW_DTBITMAP'))
-    body.extend(macro(source, name) for name in ('HIDD_BM_PAD_MAGIC', 'DT_PLANAR_CAP')
+    body.extend(macro(source, name) for name in ('HIDD_BM_PAD_MAGIC', 'BITMAP_PLANE_CAP')
                 if re.search(r'^#define ' + name + r'\b', source, re.M))
 
     # Compile the same assertions against the previous source, where
     # DTM_PROCLAYOUT goes through do_method's unsupported-method path.
-    if re.search(r'^static void dt_slot_release\(', source, re.M):
-        index = BOOPSI.index('dt_forget')
-        functions = BOOPSI[:index] + ('dt_slot_release',) + BOOPSI[index:]
-    else:
-        functions = BOOPSI
-    body.extend(extract_function(boopsi, name) for name in functions
+    body.extend(extract_function(boopsi, name) for name in BOOPSI
                 if layout or name not in ('dt_forget', 'dt_retire', 'dt_proclayout'))
     if layout:
         dispatch = layout[1]
@@ -86,9 +82,7 @@ def run(args, output):
     if manual_table:
         body.append(extract_function(boopsi, 'dt_native'))
     if vector(manual_table, 66):
-        if re.search(r'^static BOOL dt_classic_planar\(', source, re.M):
-            body.extend(extract_function(boopsi, name) for name in ('dt_classic_planar', 'dt_project'))
-        body.extend(extract_function(boopsi, name) for name in ('dt_log', 'dt_bitmap_out', 'dt_bmh_out', 'dt_pens_out', 'dt_raw_userdata'))
+        body.extend(extract_function(boopsi, name) for name in ('dt_log', 'm68k_bitmap_classic_planar', 'm68k_bitmap_snapshot', 'dt_project', 'dt_bitmap_out', 'dt_bmh_out', 'dt_pens_out', 'dt_raw_userdata'))
 
     if not vector(manual_table, 48):
         body.append(extract_function(emu / 'm68kemu_runtime.c', 'm68k_native_out'))

@@ -65,7 +65,7 @@ ULONG m68k_window_shadow(struct M68KEmuContext *ctx, struct Window *w);
 #ifndef HIDD_BM_PAD_MAGIC
 #define HIDD_BM_PAD_MAGIC 0x6148   /* RDT2: as hidd/gfx.h, the pad of a HIDD (RTG) BitMap */
 #endif
-#define DT_PLANAR_CAP (4UL << 20)  /* RDT2: at most this many plane bytes copied for one datatype BitMap */
+#define BITMAP_PLANE_CAP (4UL << 20)  /* at most this many plane bytes copied for one BitMap */
 
 /* m68k layouts */
 #define O_HEADER      12        /* struct _Object: MinNode, o_Class */
@@ -1330,40 +1330,42 @@ static void dt_log(struct M68KEmuContext *ctx, ULONG bit, const char *what, ULON
              ctx->program_name[0] ? ctx->program_name : "68k program", what, (unsigned long)tag);
 }
 
-/* RDT2: whether a native BitMap is a classic planar one the program may
+/* Whether a native BitMap is a classic planar one the program may
    read with the CPU: BMF_STANDARD, neither BMF_SPECIALFMT nor
    BMF_INTERLEAVED, not a HIDD (RTG) bitmap, Depth 1 to 8, BytesPerRow even
-   and at most 4094, Rows 1 to 32767, all planes within DT_PLANAR_CAP. Those
+   and at most 4094, Rows 1 to 32767, all planes within BITMAP_PLANE_CAP. Those
    are the bitmaps picture.datatype keeps for PDTA_BitMap when the ILBM class
    made them (AllocBitMap without a friend). */
-static BOOL dt_classic_planar(const struct BitMap *bm)
+BOOL m68k_bitmap_classic_planar(const struct BitMap *bm)
 {
     return bm && (bm->Flags & BMF_STANDARD) && !(bm->Flags & (BMF_SPECIALFMT | BMF_INTERLEAVED)) &&
            bm->pad != HIDD_BM_PAD_MAGIC && bm->Depth >= 1 && bm->Depth <= 8 &&
            bm->BytesPerRow >= 2 && bm->BytesPerRow <= 4094 && !(bm->BytesPerRow & 1) &&
            bm->Rows >= 1 && bm->Rows <= 32767 &&
-           (ULONG)bm->Depth * bm->BytesPerRow * bm->Rows <= DT_PLANAR_CAP;
+           (ULONG)bm->Depth * bm->BytesPerRow * bm->Rows <= BITMAP_PLANE_CAP;
 }
 
-/* RDT2: the read snapshot of a classic planar BitMap in the program's
+/* The snapshot of a classic planar BitMap in the program's
    memory: one heap block (kept in the slot, reused at the same size) with
    each plane copied in turn, a NULL plane as zeros and a (PLANEPTR)-1 plane
    as ones; the stand-in gets Flags (BMF_STANDARD, BMF_DISPLAYABLE), Depth,
    pad 0 and Planes[] that point into that block, 0 above Depth. Writes of
-   the program to it are not carried back. Any other BitMap keeps what the
-   shadow layout gives (BytesPerRow, Rows, pad) with Flags, Depth and
+   the program to a datatype snapshot are not carried back. AllocBitMap
+   instead makes its native planes share this storage. Any other BitMap
+   keeps what the shadow layout gives (BytesPerRow, Rows, pad) with Flags, Depth and
    Planes[] 0, and no snapshot.
    FALSE only when the block could not be had. */
-static BOOL dt_project(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, int slot, ULONG m, const struct BitMap *bm)
+BOOL m68k_bitmap_snapshot(struct M68KEmuContext *ctx, ULONG *planes, ULONG *planesize,
+                          ULONG m, const struct BitMap *bm)
 {
     ULONG plane, size, blk;
     int i;
 
-    if (!dt_classic_planar(bm))
+    if (!m68k_bitmap_classic_planar(bm))
     {
-        if (b->dt_planes[slot])
-            M68KEmu_HeapFree(ctx, b->dt_planes[slot], 0);
-        b->dt_planes[slot] = b->dt_planesize[slot] = 0;
+        if (*planes)
+            M68KEmu_HeapFree(ctx, *planes, 0);
+        *planes = *planesize = 0;
         ctx->mem[m + 4] = ctx->mem[m + 5] = 0;   /* nothing for the CPU: no Flags, Depth or Planes, never stale ones */
         for (i = 0; i < 8; i++)
             m68k_write32(ctx, m + 8 + 4 * i, 0);
@@ -1371,12 +1373,12 @@ static BOOL dt_project(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, int 
     }
     plane = (ULONG)bm->BytesPerRow * bm->Rows;
     size = plane * bm->Depth;
-    if (b->dt_planes[slot] && b->dt_planesize[slot] != size)
+    if (*planes && *planesize != size)
     {
-        M68KEmu_HeapFree(ctx, b->dt_planes[slot], 0);
-        b->dt_planes[slot] = b->dt_planesize[slot] = 0;
+        M68KEmu_HeapFree(ctx, *planes, 0);
+        *planes = *planesize = 0;
     }
-    if (!b->dt_planes[slot])
+    if (!*planes)
     {
         if (!(blk = M68KEmu_HeapAlloc(ctx, size, 0)))
         {
@@ -1385,10 +1387,10 @@ static BOOL dt_project(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, int 
                 m68k_write32(ctx, m + 8 + 4 * i, 0);
             return FALSE;
         }
-        b->dt_planes[slot] = blk;
-        b->dt_planesize[slot] = size;
+        *planes = blk;
+        *planesize = size;
     }
-    blk = b->dt_planes[slot];
+    blk = *planes;
     for (i = 0; i < bm->Depth; i++)
     {
         if (!bm->Planes[i])
@@ -1406,6 +1408,11 @@ static BOOL dt_project(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, int 
     for (i = 0; i < 8; i++)
         m68k_write32(ctx, m + 8 + 4 * i, i < bm->Depth ? blk + i * plane : 0);
     return TRUE;
+}
+
+static BOOL dt_project(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, int slot, ULONG m, const struct BitMap *bm)
+{
+    return m68k_bitmap_snapshot(ctx, &b->dt_planes[slot], &b->dt_planesize[slot], m, bm);
 }
 
 /* The m68k BitMap for a BitMap the object owns, one slot per attribute

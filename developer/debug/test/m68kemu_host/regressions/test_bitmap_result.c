@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
+#include <stddef.h>
 typedef uint8_t UBYTE;
 typedef uint16_t UWORD;
 typedef uint32_t ULONG;
@@ -31,18 +32,26 @@ struct BitMap { UWORD BytesPerRow,Rows;UBYTE Flags,Depth;UWORD pad;PLANEPTR Plan
 struct RastPort { struct BitMap *BitMap; };
 struct Screen {struct RastPort RastPort;};
 struct Window {struct Screen *WScreen;};
-struct DrawInfo {int unused;};struct TextFont {int unused;};
+struct DrawInfo {int unused;};struct TextFont {int unused;};struct IORequest {int unused;};
 struct M68KBitMapView {ULONG bpr,rows,depth;ULONG planes[8];};
-struct M68KFieldMap {int unused;};
+enum { SF_END, SF_BYTE, SF_WORD, SF_LONG, SF_PTR };
+struct M68KFieldMap {
+ UWORD m68k_off,native_off;UBYTE type;UWORD shadow_type,sub_alloc;
+ const struct M68KStructLayout *sub_layout;
+};
 struct M68KStructLayout {const char *name;UWORD m68k_size,shadow_type;const struct M68KFieldMap *fields;};
 struct M68KEmuContext {
  UBYTE *mem;ULONG mem_size,bump;UWORD num_shadows;BOOL shadow_full_logged;
  struct {ULONG m68k_addr;void *native_ptr;UWORD type;UBYTE streams_valid;BPTR stream_native[3];ULONG stream_handle[3];} shadow_map[M68KEMU_MAX_SHADOWS];
- BPTR *handles;ULONG num_handles;UBYTE handle_lock[M68KEMU_MAX_HANDLES];UWORD num_libs;struct {ULONG m68k_addr;} libs[4];char program_name[32];
+ BPTR *handles;ULONG num_handles;UWORD num_libs;struct {ULONG m68k_addr;} libs[4];char program_name[32];
+ UBYTE handle_lock[M68KEMU_MAX_HANDLES];
+ struct {void *font;} fontnames[16];
+ BOOL low_guard,trace_calls;struct M68KBitmapPlanes *bitmap_planes;
 };
 static unsigned checks,failures,alloc_calls,native_frees,bad_frees,live_native,guest_alloc_calls,guest_frees,syncs,logs;
-static BOOL alloc_fail,heap_fail,missing_layout;
-static struct BitMap actual_bitmap,friend_bitmap,screen_bitmap;
+static BOOL alloc_fail,heap_fail,missing_layout,record_vectors,vector_fail;
+static unsigned heap_fail_at;
+static struct BitMap actual_bitmap,other_bitmaps[2],friend_bitmap,screen_bitmap;
 static struct Screen screen;
 static struct BitMap *allocation_result,*last_freed,*seen_friend;
 /* The guest heap records its live blocks. The native side hands out the one
@@ -63,27 +72,43 @@ static void *dos_freed;
 static ULONG dos_freed_type;
 static struct BitMap friend_snapshot;
 static ULONG seen_width,seen_height,seen_depth,seen_flags;
-static struct M68KStructLayout bitmap_layout={"BitMap",BITMAP_GUEST_SIZE,BITMAP_SHADOW_TYPE,NULL};
+#include "bitmap-fields.inc"
+static struct M68KStructLayout bitmap_layout={"BitMap",BITMAP_GUEST_SIZE,BITMAP_SHADOW_TYPE,shadow_fields_BitMap};
+static void *plane_records[8];
+static unsigned num_plane_records,bad_plane_restores,planes_restored;
+static struct BitMap *restore_bitmap;
+static PLANEPTR restore_planes[8];
 static void fixture_bug(const char *fmt,...) {(void)fmt;}
 #define bug(...) fixture_bug(__VA_ARGS__)
 #define D(x) do {x;} while(0)
 static void m68k_log(struct M68KEmuContext *ctx,const char *fmt,...) {(void)ctx;(void)fmt;++logs;}
-static void *AllocVec(size_t n,ULONG flags) {(void)flags;void *p=calloc(1,n);assert(p);return p;}
+static void *AllocVec(size_t n,ULONG flags) {
+ void *p;(void)flags;if(record_vectors&&vector_fail)return NULL;p=calloc(1,n);assert(p);
+ if(record_vectors){assert(num_plane_records<8);plane_records[num_plane_records++]=p;}return p;
+}
+static void FreeVec(void *p) {
+ for(unsigned i=0;i<num_plane_records;i++)if(plane_records[i]==p){plane_records[i]=plane_records[--num_plane_records];break;}
+ free(p);
+}
 static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *ctx,ULONG n,ULONG flags) {
- ULONG p=ctx->bump;(void)flags;++guest_alloc_calls;if(heap_fail)return 0;n=(n+3)&~3u;assert(p+n<=ctx->mem_size);ctx->bump+=n;
+ ULONG p=ctx->bump;(void)flags;++guest_alloc_calls;if(heap_fail||guest_alloc_calls==heap_fail_at)return 0;n=(n+3)&~3u;assert(p+n<=ctx->mem_size);ctx->bump+=n;
  assert(live_blocks<LIVE_MAX);live_addr[live_blocks]=p;live_size[live_blocks]=n;++live_blocks;live_bytes+=n;return p;
 }
 static void M68KEmu_HeapFree(struct M68KEmuContext *ctx,ULONG p,ULONG n) {
- unsigned i=0;(void)ctx;assert(p&&(pool_mode||n==BITMAP_GUEST_SIZE));++guest_frees;
+ unsigned i=0;(void)ctx;assert(p);++guest_frees;
  while(i<live_blocks&&live_addr[i]!=p)++i;
  /* a block that is not live, or freed with another size than it was allocated with: bad, and it stays */
- if(i==live_blocks||live_size[i]!=((n+3)&~3u)){++bad_guest_frees;return;}
+ if(i==live_blocks||(n&&live_size[i]!=((n+3)&~3u))){++bad_guest_frees;return;}
  live_bytes-=live_size[i];--live_blocks;live_addr[i]=live_addr[live_blocks];live_size[i]=live_size[live_blocks];
 }
 BPTR m68k_bptr_in(struct M68KEmuContext *ctx,ULONG value);
+static void m68k_low_write_trap(struct M68KEmuContext *ctx,ULONG p,const char *who) {(void)ctx;(void)p;(void)who;abort();}
 #include "accessors.inc"
 #include "registry.inc"
-static struct M68KStructLayout screen_layout = {"Screen", SCREEN_GUEST_SIZE, SCREEN_SHADOW_TYPE, NULL};
+static const struct M68KFieldMap screen_fields[] = {{.type = SF_END}};
+static struct M68KStructLayout screen_layout = {
+    "Screen", SCREEN_GUEST_SIZE, SCREEN_SHADOW_TYPE, screen_fields
+};
 static const struct M68KStructLayout *shadow_find_layout(const char *name)
 {
     if (!strcmp(name, "Screen"))
@@ -91,12 +116,23 @@ static const struct M68KStructLayout *shadow_find_layout(const char *name)
     assert(!strcmp(name, "BitMap"));
     return missing_layout ? NULL : &bitmap_layout;
 }
-static void sync_fields(struct M68KEmuContext *ctx,const struct M68KFieldMap *f,ULONG p,void *native) {(void)ctx;(void)f;assert(p&&(native==(void *)last_alloc||native==&screen));++syncs;}
+#define sync_fields actual_sync_fields
+#include "sync-fields.inc"
+#undef sync_fields
+static void sync_fields(struct M68KEmuContext *ctx, const struct M68KFieldMap *f,
+                        ULONG p, void *native)
+{
+    assert(p && (native == last_alloc || native == &screen));
+    ++syncs;
+    actual_sync_fields(ctx, f, p, native);
+}
 static void m68k_screen_extras(struct M68KEmuContext *ctx,ULONG p,struct Screen *s) {(void)ctx;assert(p && s == &screen);}
 static void m68k_drawinfo_extras(struct M68KEmuContext *ctx,ULONG p,struct DrawInfo *s) {(void)ctx;(void)p;(void)s;assert(0);}
 static void m68k_textfont_extras(struct M68KEmuContext *ctx,ULONG p,struct TextFont *s) {(void)ctx;(void)p;(void)s;assert(0);}
+static void m68k_iorequest_extras(struct M68KEmuContext *ctx,ULONG p,struct IORequest *s) {(void)ctx;(void)p;(void)s;assert(0);}
 #include "factory.inc"
 #include "bitmap-consumer.inc"
+#include "plane-snapshot.inc"
 struct Cpu {ULONG d[8],a[8];};
 #define THUNK_D(n) (((struct Cpu *)cpu)->d[n])
 #define THUNK_A(n) (((struct Cpu *)cpu)->a[n])
@@ -110,6 +146,7 @@ static struct BitMap *record_alloc(ULONG w,ULONG h,ULONG depth,ULONG flags,struc
 }
 static void record_free(struct BitMap *b,void *cpu) {
  uintptr_t at=(uintptr_t)b,first=(uintptr_t)pool;(void)cpu;++native_frees;last_freed=b;
+ if(b==restore_bitmap){++planes_restored;for(unsigned i=0;i<8;i++)if(b->Planes[i]!=restore_planes[i])++bad_plane_restores;}
  if(pool_mode) {
   if(at>=first&&at<first+sizeof(pool)&&(at-first)%sizeof(pool[0])==0&&pool_out[(at-first)/sizeof(pool[0])]) {
    size_t k=(at-first)/sizeof(pool[0]);pool_out[k]=0;if(pool_released[k]<255)++pool_released[k];if(live_native)--live_native;
@@ -119,7 +156,12 @@ static void record_free(struct BitMap *b,void *cpu) {
  else if(b==allocation_result&&live_native)--live_native;else ++bad_frees;
 }
 #define AllocBitMap(w,h,d,f,b) record_alloc((w),(h),(d),(f),(b))
-#define FreeBitMap(b) record_free((b),cpu)
+#define FreeBitMap(b) record_free((b),NULL)
+#define CopyMem(s,d,n) memmove((d),(s),(n))
+#include "owned-planes.inc"
+#if !HAS_BITMAP_PLANES
+static void m68k_bitmap_cleanup(struct M68KEmuContext *ctx) {(void)ctx;}
+#endif
 #include "allocation.inc"
 #include "free-consumer.inc"
 static void *record_dos_alloc(ULONG type,void *tags) {(void)tags;assert(type==DOS_EXALLCONTROL);++dos_allocs;return &exall_native;}
@@ -132,11 +174,15 @@ static void check(int ok,const char *label) {++checks;if(!ok){if(failures<80)pri
 static void put16(struct M68KEmuContext *ctx,ULONG p,UWORD v) {ctx->mem[p]=(UBYTE)(v>>8);ctx->mem[p+1]=(UBYTE)v;}
 static void put32(struct M68KEmuContext *ctx,ULONG p,ULONG v) {ctx->mem[p]=(UBYTE)(v>>24);ctx->mem[p+1]=(UBYTE)(v>>16);ctx->mem[p+2]=(UBYTE)(v>>8);ctx->mem[p+3]=(UBYTE)v;}
 static void reset(struct M68KEmuContext *ctx) {
+ m68k_bitmap_cleanup(ctx);
  free(ctx->handles);memset(ctx->mem,0,ctx->mem_size);memset(ctx->shadow_map,0,sizeof(ctx->shadow_map));ctx->handles=NULL;ctx->num_handles=ctx->num_shadows=ctx->num_libs=0;ctx->shadow_full_logged=FALSE;ctx->bump=0x1000;ctx->program_name[0]=0;
  alloc_calls=native_frees=bad_frees=live_native=guest_alloc_calls=guest_frees=syncs=logs=0;alloc_fail=heap_fail=missing_layout=FALSE;
  allocation_result=&actual_bitmap;last_freed=seen_friend=NULL;memset(&friend_snapshot,0,sizeof(friend_snapshot));memset(&friend_bitmap,0,sizeof(friend_bitmap));screen.RastPort.BitMap=&screen_bitmap;
  live_blocks=live_bytes=bad_guest_frees=pool_mode=pool_next=0;memset(pool_out,0,sizeof(pool_out));memset(pool_released,0,sizeof(pool_released));last_alloc=NULL;
  dos_allocs=dos_frees=0;dos_freed=NULL;dos_freed_type=0;
+ ctx->low_guard=FALSE;ctx->bitmap_planes=NULL;heap_fail_at=0;
+ record_vectors=vector_fail=FALSE;num_plane_records=bad_plane_restores=planes_restored=0;restore_bitmap=NULL;
+ memset(&actual_bitmap,0,sizeof(actual_bitmap));memset(other_bitmaps,0,sizeof(other_bitmaps));
 }
 static ULONG prepare_friend(struct M68KEmuContext *ctx,unsigned mode) {
  switch(mode) {
@@ -158,7 +204,7 @@ static void test_contract(struct M68KEmuContext *ctx) {
  unsigned before=failures,mode,kind;
  for(mode=0;mode<5;mode++)for(kind=0;kind<3;kind++) {
   struct Cpu cpu=call_regs();struct BitMap scratch;IPTR result;UWORD initial;
-  reset(ctx);if(kind==1)allocation_result=(struct BitMap *)(uintptr_t)0x0125fed0;if(kind==2)allocation_result=(struct BitMap *)(uintptr_t)UINT64_C(0x123400000125fed0);
+  reset(ctx);if(kind)allocation_result=&other_bitmaps[kind-1];
   cpu.a[0]=prepare_friend(ctx,mode);initial=ctx->num_shadows;
   result=thunk_gfx_AllocBitMap_m(ctx,&cpu);
   check(result&&result<ctx->mem_size&&shadow_lookup(ctx,(ULONG)result)==allocation_result,"allocation publishes registered guest bitmap, never raw native pointer");
@@ -354,8 +400,189 @@ static void test_lifecycle(struct M68KEmuContext *ctx) {
  check(native_frees==1&&last_freed==n&&!bad_frees&&guest_frees==2&&!bad_guest_frees&&!live_blocks&&!live_bytes&&!shadow_lookup(ctx,g)&&ctx->num_shadows==base-2,"the bitmap's owner frees it once, with its 40 guest bytes");
  printf("GROUP lifecycle: %u failed\n",failures-before);
 }
+
+static UBYTE sample_planes[8][8];
+
+static void planar_bitmap(struct BitMap *bm)
+{
+ memset(bm,0,sizeof(*bm));
+ bm->BytesPerRow=4;bm->Rows=2;bm->Depth=8;
+ bm->Flags=BMF_STANDARD|BMF_DISPLAYABLE|0x40;
+ for(unsigned i=0;i<8;i++) {
+  for(unsigned j=0;j<8;j++)sample_planes[i][j]=(UBYTE)(17*i+j);
+  bm->Planes[i]=sample_planes[i];
+ }
+}
+
+static void expect_restored(struct BitMap *bm)
+{
+ restore_bitmap=bm;memcpy(restore_planes,bm->Planes,sizeof(restore_planes));
+}
+
+static int no_guest_planes(struct M68KEmuContext *ctx,ULONG m)
+{
+ if(!m)return 0;
+ for(unsigned i=0;i<8;i++)if(m68k_read32(ctx,m+8+4*i))return 0;
+ return 1;
+}
+
+static int shared_guest_planes(struct M68KEmuContext *ctx,ULONG m,struct BitMap *bm)
+{
+ ULONG first;
+ if(!m)return 0;
+ first=m68k_read32(ctx,m+8);
+ if(!first||!m68k_in_mem(ctx,first,64))return 0;
+ for(unsigned i=0;i<8;i++)
+  if(m68k_read32(ctx,m+8+4*i)!=first+8*i||bm->Planes[i]!=ctx->mem+first+8*i)return 0;
+ return 1;
+}
+
+static void test_projection(struct M68KEmuContext *ctx)
+{
+ unsigned before=failures;
+ const UBYTE depths[]={8,24,32};
+
+ for(unsigned kind=0;kind<3;kind++) {
+  ULONG m,first;int mapped,coherent=0,contents=0;
+  reset(ctx);planar_bitmap(&actual_bitmap);
+  if(kind) {
+   actual_bitmap.Depth=depths[kind];actual_bitmap.Flags=BMF_SPECIALFMT|BMF_DISPLAYABLE;
+   actual_bitmap.pad=HIDD_BM_PAD_MAGIC;
+   /* Opaque native planes must never be dereferenced or exported. */
+   for(unsigned i=0;i<8;i++)actual_bitmap.Planes[i]=(PLANEPTR)(uintptr_t)(UINT64_C(0x1234567800001000)+i*256);
+  }
+  expect_restored(&actual_bitmap);record_vectors=TRUE;
+  m=(ULONG)alloc_one(ctx);
+  check(m&&ctx->mem[m+4]==actual_bitmap.Flags&&ctx->mem[m+5]==depths[kind],
+        "allocation publishes native Flags and Depth, including native depths 24 and 32");
+  check(m&&m68k_read16(ctx,m)==4&&m68k_read16(ctx,m+2)==2,
+        "actual generated field synchronization retains native row size and rows");
+  mapped=shared_guest_planes(ctx,m,&actual_bitmap);
+  check(kind?no_guest_planes(ctx,m):mapped,
+        "classic planar storage is guest-accessible; opaque deep bitmap planes stay zero");
+  check(live_blocks==(kind?1u:2u)&&live_bytes==(kind?40u:104u)&&num_plane_records==(kind?0u:1u),
+        "only classic planar results own a copied plane block and a native ownership record");
+  if(!kind) {
+   if(mapped) {
+    first=m68k_read32(ctx,m+8);
+    contents=!memcmp(ctx->mem+first,sample_planes,sizeof(sample_planes));
+    ctx->mem[first]=0xc3;actual_bitmap.Planes[7][7]=0x5a;
+    coherent=actual_bitmap.Planes[0][0]==0xc3&&ctx->mem[first+63]==0x5a;
+   }
+   check(contents,"all eight native planes are copied in order into the guest block");
+   check(coherent&&m68k_bitmap_in(ctx,m,NULL)==&actual_bitmap,
+         "guest and native pixel writes are immediately visible through the same native bitmap");
+  }
+  /* Ownership must not depend on guest-modifiable metadata or pointers. */
+  if(m){ctx->mem[m+4]=ctx->mem[m+5]=0;put32(ctx,m+8,UINT32_MAX-7);}
+  free_one(ctx,m);
+  check(native_frees==1&&planes_restored==1&&!bad_plane_restores&&!bad_frees,
+        "native FreeBitMap sees its original plane pointers exactly once");
+  check(!ctx->num_shadows&&!ctx->bitmap_planes&&!live_blocks&&!live_bytes&&!bad_guest_frees&&!num_plane_records,
+        "FreeBitMap releases the guest structure, its plane storage and its ownership record");
+  free_one(ctx,m);
+  check(native_frees==1&&!bad_guest_frees&&!num_plane_records,
+        "a repeated FreeBitMap does not release plane storage again");
+ }
+
+ /* Preserve the snapshot helper's handling of constant zero/one planes. */
+ reset(ctx);planar_bitmap(&actual_bitmap);
+ actual_bitmap.Planes[1]=NULL;actual_bitmap.Planes[2]=(PLANEPTR)-1;
+ expect_restored(&actual_bitmap);record_vectors=TRUE;
+ {
+  ULONG m=(ULONG)alloc_one(ctx);int constants=shared_guest_planes(ctx,m,&actual_bitmap);
+  if(constants)for(unsigned i=0;i<8;i++)
+   if(actual_bitmap.Planes[1][i]!=0||actual_bitmap.Planes[2][i]!=0xff)constants=0;
+  check(constants,"constant zero and one planes become writable guest storage");
+  free_one(ctx,m);
+  check(planes_restored==1&&!bad_plane_restores&&!live_blocks&&!num_plane_records,
+        "constant native plane sentinels are restored before freeing the allocation");
+ }
+
+ /* Unsupported representations never allocate or expose plane copies. */
+ for(unsigned kind=0;kind<4;kind++) {
+  ULONG m;
+  reset(ctx);planar_bitmap(&actual_bitmap);
+  if(kind==0)actual_bitmap.pad=HIDD_BM_PAD_MAGIC;
+  if(kind==1)actual_bitmap.Flags|=BMF_INTERLEAVED;
+  if(kind==2)actual_bitmap.Flags|=BMF_SPECIALFMT;
+  if(kind==3){actual_bitmap.BytesPerRow=4094;actual_bitmap.Rows=32767;}
+  record_vectors=TRUE;m=(ULONG)alloc_one(ctx);
+  check(m&&ctx->mem[m+4]==actual_bitmap.Flags&&ctx->mem[m+5]==actual_bitmap.Depth&&no_guest_planes(ctx,m),
+        "HIDD, interleaved, special and oversized planar results keep metadata with zero planes");
+  check(live_blocks==1&&!num_plane_records&&!ctx->bitmap_planes,
+        "unsupported representation owns only its guest BitMap structure");
+  free_one(ctx,m);
+  check(native_frees==1&&!live_blocks&&!bad_guest_frees,
+        "unsupported representation still frees its native bitmap and guest structure");
+ }
+
+ /* A record failure or a plane allocation failure must roll back fully. */
+ for(unsigned kind=0;kind<2;kind++) {
+  ULONG m;
+  reset(ctx);planar_bitmap(&actual_bitmap);expect_restored(&actual_bitmap);
+  record_vectors=TRUE;vector_fail=kind==0;heap_fail_at=kind==1?2:0;
+  m=(ULONG)alloc_one(ctx);
+  check(!m,"an unavailable plane record or plane block refuses the allocation");
+  check(native_frees==1&&planes_restored==1&&!bad_plane_restores&&!bad_frees,
+        "plane projection failure frees the unchanged native bitmap once");
+  check(!ctx->num_shadows&&!ctx->bitmap_planes&&!live_blocks&&!bad_guest_frees&&!num_plane_records,
+        "plane projection failure leaves no guest block, registry entry or ownership record");
+  if(m)free_one(ctx,m);
+ }
+
+ /* Remove the tail record while another projected bitmap remains alive. */
+ reset(ctx);pool_mode=1;planar_bitmap(&pool[0]);planar_bitmap(&pool[1]);record_vectors=TRUE;
+ {
+  ULONG a=(ULONG)alloc_one(ctx),b=(ULONG)alloc_one(ctx);
+  free_one(ctx,a);
+  check(shared_guest_planes(ctx,b,&pool[1])&&live_blocks==2&&num_plane_records==1,
+        "freeing one projected bitmap leaves the other's shared planes and record intact");
+  free_one(ctx,b);
+  check(native_frees==2&&!bad_frees&&!bad_guest_frees&&!live_blocks&&!num_plane_records&&!ctx->bitmap_planes,
+        "two projected bitmaps release independently in allocation order");
+ }
+
+ reset(ctx);planar_bitmap(&actual_bitmap);expect_restored(&actual_bitmap);record_vectors=TRUE;
+ {
+  unsigned refused=0;
+  for(unsigned i=0;i<32;i++) {
+   ULONG m=(ULONG)alloc_one(ctx);if(!m)++refused;else free_one(ctx,m);
+  }
+  check(!refused&&native_frees==32&&planes_restored==32&&!bad_plane_restores,
+        "a native bitmap address can be reused through 32 planar allocation/free cycles");
+  check(!live_blocks&&!bad_guest_frees&&!num_plane_records&&!ctx->bitmap_planes,
+        "repeated planar allocations leave no guest storage or ownership records");
+ }
+
+ reset(ctx);planar_bitmap(&actual_bitmap);expect_restored(&actual_bitmap);record_vectors=TRUE;
+ {
+  ULONG m=(ULONG)alloc_one(ctx);
+  check(m&&shared_guest_planes(ctx,m,&actual_bitmap),"exit cleanup fixture owns projected planes");
+  if(m)ctx->mem[m68k_read32(ctx,m+8)+3]=0xA5;
+  m68k_bitmap_cleanup(ctx);
+  {
+   unsigned wrong=0;
+   for(unsigned i=0;i<8;i++)if(actual_bitmap.Planes[i]!=restore_planes[i])++wrong;
+   check(!wrong&&!native_frees&&!bad_frees,
+         "context cleanup gives a bitmap the program left its own rasters and does not free it");
+   check(sample_planes[0][3]==0xA5&&sample_planes[0][2]==2&&sample_planes[7][0]==119,
+         "context cleanup copies what the program drew back into the native rasters");
+  }
+  check(!num_plane_records&&!ctx->bitmap_planes,
+        "context cleanup releases the ownership record");
+ }
+ printf("GROUP projection: %u failed\n",failures-before);
+}
+
 int main(void) {
  struct M68KEmuContext ctx={0};ctx.mem_size=32u*1024u*1024u;ctx.mem=calloc(1,ctx.mem_size);assert(ctx.mem);
- test_contract(&ctx);test_public_screen_friend(&ctx);test_window_screen(&ctx);test_failures(&ctx);test_lifecycle(&ctx);free(ctx.handles);free(ctx.mem);
+ test_contract(&ctx);
+ test_public_screen_friend(&ctx);
+ test_window_screen(&ctx);
+ test_failures(&ctx);
+ test_lifecycle(&ctx);
+ test_projection(&ctx);
+ free(ctx.handles);free(ctx.mem);
  printf("bitmap result: %u checks, %u failed\n",checks,failures);return failures?1:0;
 }

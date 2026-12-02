@@ -54,6 +54,7 @@ struct M68KHeapRegion
 
 struct M68KThunkEntry;
 struct RDArgs;
+struct M68KBitmapPlanes;
 
 #define M68KEMU_MAX_LIBS        64
 #define M68KEMU_MAX_LVO         512
@@ -174,6 +175,7 @@ struct M68KEmuContext
     ULONG   plane_rows;
     ULONG   plane_depth;
     APTR    plane_screen;       /* struct Screen * (native) */
+    struct M68KBitmapPlanes *bitmap_planes;  /* AllocBitMap planes shared with containment */
 
     /* m68k Gadget <-> native copy (AddGList & co translate the list) */
     #define M68KEMU_MAX_GADGETS 256
@@ -646,6 +648,10 @@ IPTR   M68KEmu_GuestValue(struct M68KEmuContext *ctx, ULONG v, IPTR d);   /* m68
 void   M68KEmu_HeapFree(struct M68KEmuContext *ctx, ULONG addr, ULONG size);
 ULONG  M68KEmu_HeapAvail(struct M68KEmuContext *ctx, ULONG reqs);
 struct BitMap *m68k_bitmap_in(struct M68KEmuContext *ctx, ULONG mb, struct BitMap *scratch);
+BOOL m68k_bitmap_classic_planar(const struct BitMap *bm);
+BOOL m68k_bitmap_snapshot(struct M68KEmuContext *ctx, ULONG *planes, ULONG *planesize,
+                          ULONG m, const struct BitMap *bm);
+void m68k_bitmap_cleanup(struct M68KEmuContext *ctx);
 struct M68KHeapRegion *M68KEmu_HeapRegion(struct M68KEmuContext *ctx, ULONG addr);
 ULONG  M68KEmu_HeapAllocAbs(struct M68KEmuContext *ctx, ULONG size, ULONG addr);
 void   m68k_publish_base(struct M68KEmuContext *ctx, ULONG base, const char *name);
