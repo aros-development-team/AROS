@@ -1684,7 +1684,8 @@ static IPTR thunk_exec_WaitPort(struct M68KEmuContext *ctx, void *cpu)
             m68k_gil_obtain(ctx);
         }
         if (ctx->trace_calls) bug("[m68kemu] WaitPort: woke with %p (sigbit %d task %p)\n", m, port->mp_SigBit, port->mp_SigTask);
-        return m ? (IPTR)mp : 0;        /* non-zero; the program then calls GetMsg */
+        ULONG req = m68k_ioreq_of(ctx, m);
+        return req ? (IPTR)req : m ? (IPTR)mp : 0;
     }
     /* No shadow found — m68k code is using a containment-space port, skip */
     return 0;

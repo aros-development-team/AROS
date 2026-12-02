@@ -489,3 +489,14 @@ test-audio-copied-requests-sanitize:
 	python3 regressions/run_audio_copied_requests.py --cc "$(CC)" --sanitize
 
 .PHONY: test-audio-copied-requests test-audio-copied-requests-sanitize
+
+# Focused audio-write-start-reply regression.
+test: test-audio-write-start-reply
+
+test-audio-write-start-reply:
+	python3 regressions/run_audio_write_start_reply.py --cc "$(CC)"
+
+test-audio-write-start-reply-sanitize:
+	python3 regressions/run_audio_write_start_reply.py --cc "$(CC)" --sanitize
+
+.PHONY: test-audio-write-start-reply test-audio-write-start-reply-sanitize

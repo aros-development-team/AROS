@@ -1740,3 +1740,15 @@ checks distinct native storage, Exec flag replacement, message priority
 and final reply identity. It exercises port changes, reclamation under
 table pressure, preservation of an unread reply, and a fresh open at an
 address previously occupied by a copy.
+
+## audio-write-start-reply
+
+Run `make test-audio-write-start-reply` or `make test-audio-write-start-reply-sanitize` from
+`developer/debug/test/m68kemu_host`. The runner accepts `--source-root`
+for running the same fixture against a separate baseline tree.
+
+The fixture exercises the real audio submission, WaitPort and GetMsg
+thunks. A recording native device posts the embedded start Message and
+later the final reply. It checks both guest addresses, the still-pending
+write after start, ignored stale SendIO flags, the unported message type,
+and cleanup of a copy's uncollected start on owner close.
