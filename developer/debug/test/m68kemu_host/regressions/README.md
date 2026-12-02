@@ -1585,8 +1585,6 @@ the 25 cases fail. No CPU, no real DOS and no 68k program run.
 
 ## RastPort area pattern regression
 
-## LoadSeg() and NewLoadSeg() for 68k programs
-
 Run from the repository root:
 
 ```sh
@@ -1608,6 +1606,11 @@ and native field restoration on window and program-owned RastPorts. It also
 checks original big-endian pattern bytes, mono and multicolor bounds, and
 BltPattern mask handling. The fixture tests the thunk boundary.
 
+## LoadSeg() and NewLoadSeg() for 68k programs
+
+Run from the repository root
+
+```sh
 make -C developer/debug/test/m68kemu_host test-loadseg-guest
 make -C developer/debug/test/m68kemu_host test-loadseg-guest-sanitize
 ```
@@ -1626,7 +1629,11 @@ points at itself. A native seglist still reaches the program as a handle. The
 copy is given back by a record kept in native memory, not by the size and
 link words in the program's memory, which the program may change, so
 `UnLoadSeg()`, a process started with `NP_FreeSeglist` and the end of the
-context each free exactly the blocks that were allocated. The 13 cases also
-cover the ways a copy can fail and a full table. The heap is a recording
-fixture and dos a double; no CPU runs. The fixture extracts the new record
-functions, so it does not build against the code before this change.
+context each free exactly the blocks that were allocated. The record also
+keeps the original DOS seglist for RunCommand and resident registration.
+The DOS thunk cases exercise RunCommand with a recorded guest BPTR and a
+native hunk handle, AddSegment success and failure, and rejection of an
+unrecorded guest BPTR. The child-projection fixture also runs the
+NP_FreeSeglist handover with an actual LoadSeg record. The fixtures use
+recording doubles for DOS and the heap. The LoadSeg runner can compare
+against the version of the PR before the review changes.

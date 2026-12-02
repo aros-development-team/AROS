@@ -28,6 +28,7 @@ using ULONG = uint32_t;
 using LONG = int32_t;
 using IPTR = uintptr_t;
 using APTR = void *;
+using CONST_STRPTR = const char *;
 using BOOL = int;
 /* a BPTR is a plain pointer on every target but m68k (AROS_FAST_BPTR) */
 using BPTR = void *;
@@ -60,19 +61,25 @@ struct M68KEmuContext
     UBYTE *mem = buffer.data();
     ULONG mem_size = ARENA;
     ULONG entry_point = 0x00011110, seg_start = 0x00022220;
-    bool low_guard = false;
+    bool low_guard = false, seglist_said = false;
     M68KGuestSeg guest_segs[M68KEMU_MAX_GUEST_SEGS] = {};
     UWORD num_guest_segs = 0;
 
     /* the fixture's own state */
     ULONG heap = HEAP_BASE;
     unsigned heap_calls = 0, fail_call = 0, bad_frees = 0, invalidations = 0, messages = 0, handles = 0;
+    std::vector<BPTR> handle_values;
     bool handles_out = false;              /* m68k_bptr_out() finds no free slot */
     std::map<ULONG, ULONG> live;                    /* address and size of every block in use */
 };
 static M68KEmuContext *active;
 static std::vector<BPTR> unloaded;                  /* what UnLoadSeg() was given */
 static LONG last_ioerr;
+static BPTR run_seg, add_seg;
+static ULONG run_stack, run_length;
+static LONG add_type;
+static CONST_STRPTR run_args, add_name;
+static BOOL add_ok;
 
 static void bug(const char *, ...) { if (active) ++active->messages; }
 static void m68k_log(M68KEmuContext *ctx, const char *, ...) { ++ctx->messages; }
@@ -170,11 +177,47 @@ static ULONG GetSegListInfo(BPTR seglist, const TagItem *tags)
 }
 static BOOL UnLoadSeg(BPTR seglist) { unloaded.push_back(seglist); return TRUE; }
 static void SetIoErr(LONG code) { last_ioerr = code; }
-/* a native value goes out as a handle; the fixture only counts them */
-static ULONG m68k_bptr_out(M68KEmuContext *ctx, BPTR b) { return b && !ctx->handles_out ? 0x7F000000u + 4 * ctx->handles++ : 0; }
+static ULONG m68k_bptr_out(M68KEmuContext *ctx, BPTR b)
+{
+    if (!b || ctx->handles_out)
+        return 0;
+    ctx->handle_values.push_back(b);
+    return M68KEMU_HANDLE_BASE + 4 * ctx->handles++;
+}
 
 #include "accessors.inc"
 #include "loadseg_guest.inc"
+
+static BPTR m68k_bptr_in(M68KEmuContext *ctx, ULONG v)
+{
+    if (v >= M68KEMU_HANDLE_BASE)
+    {
+        ULONG i = (v - M68KEMU_HANDLE_BASE) / 4;
+        return i < ctx->handle_values.size() ? ctx->handle_values[i] : BNULL;
+    }
+    return MKBADDR(m68k_to_host(ctx, v << 2));
+}
+
+static LONG RunCommand(BPTR seg, ULONG stack, CONST_STRPTR args, ULONG length)
+{
+    run_seg = seg;
+    run_stack = stack;
+    run_args = args;
+    run_length = length;
+    return 17;
+}
+
+static BOOL AddSegment(CONST_STRPTR name, BPTR seg, LONG type)
+{
+    add_name = name;
+    add_seg = seg;
+    add_type = type;
+    return add_ok;
+}
+
+struct Cpu { ULONG d[8] = {}; };
+#define THUNK_D(n) (static_cast<Cpu *>(cpu)->d[n])
+#include "dos_thunks.inc"
 
 /* ---- a seglist as dos leaves it ------------------------------------------- */
 
@@ -261,6 +304,8 @@ static void reset(M68KEmuContext &ctx)
     active = &ctx;
     unloaded.clear();
     last_ioerr = 0;
+    run_seg = add_seg = BNULL;
+    add_ok = FALSE;
     native_live = 0;
     native_calls = 0;
     native_fail = 0;
@@ -327,13 +372,62 @@ int main()
         build_plugin(m);
         ULONG seg = M68KEmu_SegListOut(&ctx, m.bptr());
         program_sees_plugin(ctx, seg);
-        CHECK(unloaded.size() == 1 && unloaded[0] == m.bptr(), "dos's own seglist is unloaded once");
+        CHECK(unloaded.empty(), "the original DOS seglist is kept until the copy is released");
         CHECK(ctx.entry_point == 0x00011110 && ctx.seg_start == 0x00022220, "the program's entry point and segment start stay");
         CHECK(ctx.num_guest_segs == 1 && M68KEmu_SegListGuest(&ctx, seg), "the copy is recorded as the program's");
         CHECK(ctx.handles == 0 && ctx.live.size() == 2 && ctx.bad_frees == 0, "no handle, one block per hunk");
         record_matches(ctx, ctx.guest_segs[0]);
         CHECK(native_live == 1, "one native record, the loader's own table is freed");
         M68KEmu_SegListsDone(&ctx);
+    });
+
+    run("RunCommand passes the original DOS seglist and arguments", [] {
+        M68KEmuContext ctx; reset(ctx);
+        Module m{16}, h{16};
+        ULONG seg = M68KEmu_SegListOut(&ctx, m.bptr());
+        std::memcpy(ctx.mem + 0x800, "\n", 2);
+        Cpu cpu;
+        cpu.d[1] = seg;
+        cpu.d[2] = 4096;
+        cpu.d[3] = 0x800;
+        cpu.d[4] = 1;
+        CHECK(thunk_dos_RunCommand(&ctx, &cpu) == 17 && run_seg == m.bptr() && unloaded.empty(),
+              "recorded guest seglist runs through native DOS while the original is live");
+        CHECK(run_stack == 4096 && run_length == 1 && run_args == (const char *)ctx.mem + 0x800,
+              "native DOS receives the stack size, argument pointer and length");
+        cpu.d[1] = m68k_bptr_out(&ctx, h.bptr());
+        CHECK(thunk_dos_RunCommand(&ctx, &cpu) == 17 && run_seg == h.bptr(),
+              "a handle to a tracked 68k hunk also reaches native DOS");
+        cpu.d[1] = 0x900 >> 2;
+        run_seg = BNULL;
+        CHECK(thunk_dos_RunCommand(&ctx, &cpu) == (IPTR)-1 && !run_seg &&
+              last_ioerr == ERROR_OBJECT_WRONG_TYPE, "an unrecorded guest BPTR does not run natively");
+        M68KEmu_SegListRelease(&ctx, seg);
+    });
+
+    run("AddSegment transfers only the original and only on success", [] {
+        M68KEmuContext ctx; reset(ctx);
+        Module m{16};
+        ULONG seg = M68KEmu_SegListOut(&ctx, m.bptr());
+        std::memcpy(ctx.mem + 0x800, "Dir", 4);
+        Cpu cpu;
+        cpu.d[1] = 0x800;
+        cpu.d[2] = seg;
+        cpu.d[3] = static_cast<ULONG>(-1);
+        CHECK(!ADD_SEGMENT_THUNK(&ctx, &cpu) && add_seg == m.bptr() &&
+              M68KEmu_SegListGuest(&ctx, seg) && unloaded.empty(),
+              "a failed registration hands DOS the original and keeps ownership");
+        CHECK(add_type == -1 && add_name == (const char *)ctx.mem + 0x800,
+              "native DOS receives the name and signed type");
+        add_ok = TRUE;
+        CHECK(ADD_SEGMENT_THUNK(&ctx, &cpu) && add_seg == m.bptr() &&
+              !M68KEmu_SegListGuest(&ctx, seg) && ctx.live.empty(),
+              "a successful registration transfers the original and frees the guest copy");
+        M68KEmu_SegListsDone(&ctx);
+        CHECK(unloaded.empty() && native_live == 0, "context teardown leaves the resident DOS seglist alive");
+        cpu.d[2] = 0x900 >> 2;
+        add_seg = BNULL;
+        CHECK(!ADD_SEGMENT_THUNK(&ctx, &cpu) && !add_seg, "an unrecorded guest BPTR cannot become resident");
     });
 
     run("UnLoadSeg of the copy gives every block back, once", [] {
@@ -411,8 +505,8 @@ int main()
             segs.push_back(M68KEmu_SegListOut(&ctx, mods.back()->bptr()));
         }
         CHECK(segs.back() == 0 && last_ioerr == ERROR_NO_FREE_STORE, "the one too many gives 0");
-        CHECK(ctx.num_guest_segs == M68KEMU_MAX_GUEST_SEGS && unloaded.size() == size_t(M68KEMU_MAX_GUEST_SEGS) + 1,
-              "every dos seglist is unloaded, the record is full");
+        CHECK(ctx.num_guest_segs == M68KEMU_MAX_GUEST_SEGS && unloaded.size() == 1,
+              "only the refused DOS seglist is unloaded while the record is full");
         CHECK(ctx.live.size() == size_t(M68KEMU_MAX_GUEST_SEGS), "nothing placed for the refused one");
         CHECK(M68KEmu_SegListRelease(&ctx, segs[3]), "one is released");
         Module again{8};
@@ -450,6 +544,8 @@ int main()
         CHECK(ctx.num_guest_segs == 2 && native_live == 2, "two copies, two records");
         M68KEmu_SegListsDone(&ctx);
         CHECK(ctx.num_guest_segs == 0 && native_live == 0, "no record and no native memory left");
+        CHECK(unloaded.size() == 2 && unloaded[0] == b.bptr() && unloaded[1] == a.bptr(),
+              "context teardown unloads both originals, once each");
     });
 
     run("a process that frees its seglist takes the copy from the program", [] {
@@ -460,7 +556,8 @@ int main()
         M68KGuestSeg child{};
         CHECK(M68KEmu_SegListTake(&ctx, seg, &child), "taken");
         record_matches(ctx, child);
-        CHECK(ctx.num_guest_segs == 0 && ctx.live.size() == 2, "no longer the program's, still in memory for the child");
+        CHECK(ctx.num_guest_segs == 0 && ctx.live.size() == 2 && unloaded.empty(),
+              "the child takes the guest copy and original together");
         CHECK(!M68KEmu_SegListRelease(&ctx, seg) && ctx.live.size() == 2, "the program's UnLoadSeg frees nothing now");
         M68KGuestSeg again{};
         CHECK(!M68KEmu_SegListTake(&ctx, seg, &again) && !again.blocks, "it cannot be taken twice");
@@ -468,7 +565,8 @@ int main()
         M68KEmu_SegListFreeOwned(&ctx, &child);          /* the child's end */
         CHECK(ctx.live.empty() && ctx.bad_frees == 0 && native_live == 0, "the child gives it back whole, by the record");
         M68KEmu_SegListFreeOwned(&ctx, &child);
-        CHECK(ctx.bad_frees == 0, "a second end frees nothing");
+        CHECK(ctx.bad_frees == 0 && unloaded.size() == 1 && unloaded[0] == m.bptr(),
+              "only the child's first cleanup unloads the original");
     });
 
     run("values that are no copy are left alone", [] {

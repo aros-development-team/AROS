@@ -1115,6 +1115,9 @@ static void guest_seg_free(struct M68KEmuContext *ctx, struct M68KGuestSeg *rec)
     for (i = 0; i < rec->nblocks; i++)
         M68KEmu_HeapFree(ctx, rec->blocks[2 * i], rec->blocks[2 * i + 1]);
     FreeVec(rec->blocks);
+    if (rec->native)
+        UnLoadSeg(rec->native);
+    rec->native = BNULL;
     rec->blocks = NULL;
     rec->nblocks = 0;
     rec->entry = 0;
@@ -1124,8 +1127,8 @@ static void guest_seg_free(struct M68KEmuContext *ctx, struct M68KGuestSeg *rec)
 /* what a 68k program gets from LoadSeg() or NewLoadSeg() for the
    seglist dos loaded. A seglist of a 68k hunk file (GSLI_68KHUNK) is copied
    into containment by M68KEmu_LoadHunks(), which applies the relocations
-   dos kept again for the containment addresses, and dos's own seglist is
-   unloaded: the program gets the BPTR of the link word of the first copy,
+   dos kept again for the containment addresses. The record retains DOS's
+   original for native DOS calls. The program gets the BPTR of the link word,
    so that BADDR(seg) + 4 is the data of the first hunk, as on AmigaOS, and
    the copy is recorded as the program's (guest_seg_record). A seglist that
    is not 68k code (a native program) goes out as a handle, as before.
@@ -1179,20 +1182,21 @@ ULONG M68KEmu_SegListOut(struct M68KEmuContext *ctx, BPTR native)
     entry = M68KEmu_LoadHunks(ctx, native);
     ctx->entry_point = ep;
     ctx->seg_start = ss;
-    UnLoadSeg(native);
     if (!entry)
     {
+        UnLoadSeg(native);
         SetIoErr(ERROR_NO_FREE_STORE);
         return 0;
     }
     if (!guest_seg_record(ctx, &ctx->guest_segs[ctx->num_guest_segs], entry))
     {
+        UnLoadSeg(native);
         M68KEmu_FreeHunks(ctx, entry);   /* the copy made just now: its words are still its own */
         m68k_engine_invalidate(ctx);
         SetIoErr(ERROR_NO_FREE_STORE);
         return 0;
     }
-    ctx->num_guest_segs++;
+    ctx->guest_segs[ctx->num_guest_segs++].native = native;
     return (entry - 4) >> 2;
 }
 
@@ -1219,6 +1223,14 @@ static void guest_seg_forget(struct M68KEmuContext *ctx, LONG i)
     ctx->guest_segs[ctx->num_guest_segs].entry = 0;
     ctx->guest_segs[ctx->num_guest_segs].nblocks = 0;
     ctx->guest_segs[ctx->num_guest_segs].blocks = NULL;
+    ctx->guest_segs[ctx->num_guest_segs].native = BNULL;
+}
+
+BPTR M68KEmu_SegListNative(struct M68KEmuContext *ctx, ULONG seglist)
+{
+    LONG i = guest_seg_index(ctx, seglist);
+
+    return i >= 0 ? ctx->guest_segs[i].native : BNULL;
 }
 
 /* whether a value is a copy LoadSeg() made and the program holds */
@@ -1265,8 +1277,8 @@ void M68KEmu_SegListFreeOwned(struct M68KEmuContext *ctx, struct M68KGuestSeg *s
         guest_seg_free(ctx, seg);
 }
 
-/* the context ends: the copies the program still holds go with its
-   memory, their records' native memory is given back here */
+/* The guest arena is freed as a whole. Release the remaining DOS seglists
+   and the records that owned them. */
 void M68KEmu_SegListsDone(struct M68KEmuContext *ctx)
 {
     while (ctx->num_guest_segs)
@@ -1274,6 +1286,8 @@ void M68KEmu_SegListsDone(struct M68KEmuContext *ctx)
         struct M68KGuestSeg *rec = &ctx->guest_segs[--ctx->num_guest_segs];
 
         FreeVec(rec->blocks);
+        UnLoadSeg(rec->native);
+        rec->native = BNULL;
         rec->blocks = NULL;
         rec->nblocks = 0;
         rec->entry = 0;

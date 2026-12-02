@@ -118,6 +118,7 @@ struct M68KGuestSeg
     ULONG  entry;
     ULONG  nblocks;
     ULONG *blocks;      /* nblocks pairs: block address, block size */
+    BPTR   native;      /* DOS seglist retained for RunCommand() and AddSegment() */
 };
 
 struct M68KEmuContext
@@ -600,6 +601,7 @@ BOOL   M68KEmu_ImageHunk(struct M68KEmuContext *ctx, ULONG data, ULONG *size, UL
 void   M68KEmu_FreeImage(struct M68KEmuContext *ctx, ULONG entry);
 void   M68KEmu_FreeHunks(struct M68KEmuContext *ctx, ULONG entry);
 ULONG  M68KEmu_SegListOut(struct M68KEmuContext *ctx, BPTR native);
+BPTR   M68KEmu_SegListNative(struct M68KEmuContext *ctx, ULONG seglist);
 BOOL   M68KEmu_SegListGuest(struct M68KEmuContext *ctx, ULONG seglist);
 BOOL   M68KEmu_SegListTake(struct M68KEmuContext *ctx, ULONG seglist, struct M68KGuestSeg *to);
 BOOL   M68KEmu_SegListRelease(struct M68KEmuContext *ctx, ULONG seglist);

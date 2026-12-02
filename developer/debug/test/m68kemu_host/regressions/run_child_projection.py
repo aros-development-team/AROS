@@ -84,6 +84,16 @@ def prepare(source, output):
         assert len(found) == 1, (name, found)
         # A comment that starts on the line may end on a later one.
         constants.append('#define ' + name + ' ' + found[0].split('/*')[0].rstrip())
+    memory_text = memory.read_text()
+    tracked = 'BOOL M68KEmu_SegListTake(' in memory_text
+    constants.append(f'#define HAS_GUEST_SEGLIST {int(tracked)}')
+    if tracked:
+        errors = (source / 'compiler/include/dos/dos.h').read_text(encoding='latin1')
+        for name in ('ERROR_BAD_HUNK', 'ERROR_NO_FREE_STORE'):
+            constants.append(re.search(r'^#define[ \t]+' + name + r'\b[^\n]*', errors, re.M)[0])
+        constants.append(re.search(r'^[ \t]*#define[ \t]+M68KEMU_MAX_GUEST_SEGS\b[^\n]*',
+                                   header.read_text(), re.M)[0])
+        constants.append(extract_struct(header, 'M68KGuestSeg'))
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
     (output / 'accessors.inc').write_text('\n'.join(
         extract_function(header, name) for name in (
@@ -120,6 +130,11 @@ def prepare(source, output):
         except ValueError:
             if name == 'M68KEmu_LoadHunks':
                 raise
+    if tracked:
+        for name in ('guest_seg_record', 'guest_seg_free', 'M68KEmu_SegListOut',
+                     'guest_seg_index', 'guest_seg_forget', 'M68KEmu_SegListTake',
+                     'M68KEmu_SegListFreeOwned', 'M68KEmu_SegListRelease'):
+            seglist[name] = extract_function(memory, name)
     (output / 'seglist.inc').write_text('\n'.join(seglist.values()))
     bptr_text = bptr.read_text(encoding='latin1')
     start = bptr_text.index('struct AROSSegment\n')

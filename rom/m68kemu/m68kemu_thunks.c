@@ -3360,32 +3360,58 @@ static IPTR thunk_dos_SystemTagList(struct M68KEmuContext *ctx, void *cpu)
     return rc;
 }
 
-/* dos -504: RunCommand(D1=seglist, D2=stack, D3=args, D4=length). Native
-   dos runs a seglist as native code, so only a native one goes there.
-   68k code is not run natively: a seglist in the program's memory (a
-   copy LoadSeg() made, or any other value that is no handle) and a handle
-   to a 68k seglist give -1 with IoErr() ERROR_OBJECT_WRONG_TYPE. Running
-   them as 68k code on the caller's stack is not done here. */
+/* Only a recorded DOS seglist or an opaque DOS handle may cross into
+   native DOS. Native RunCommand dispatches tracked 68k hunks via RunHunk. */
+static BPTR dos_seglist_in(struct M68KEmuContext *ctx, ULONG v)
+{
+    if (v >= M68KEMU_HANDLE_BASE && v < M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4 &&
+        !((v - M68KEMU_HANDLE_BASE) & 3))
+        return m68k_bptr_in(ctx, v);
+    return M68KEmu_SegListNative(ctx, v);
+}
+
+/* dos -504: RunCommand(D1=seglist, D2=stack, D3=args, D4=length) */
 static IPTR thunk_dos_RunCommand(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG v = THUNK_D(1);
-    BPTR seg = BNULL;
-    IPTR hunk = 0;
-    struct TagItem gt[] = { { GSLI_68KHUNK, (IPTR)&hunk }, { TAG_DONE, 0 } };
+    BPTR seg = dos_seglist_in(ctx, v);
 
-    if (v >= M68KEMU_HANDLE_BASE && v < M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4 && !((v - M68KEMU_HANDLE_BASE) & 3))
-        seg = m68k_bptr_in(ctx, v);
-    if (!seg || (GetSegListInfo(seg, gt) && hunk))
+    if (!seg)
     {
         if (!ctx->seglist_said)
         {
             ctx->seglist_said = TRUE;
-            m68k_log(ctx, "RunCommand(%08lx): not a native seglist; 68k code is not run natively", (unsigned long)v);
+            m68k_log(ctx, "RunCommand(%08lx): no DOS seglist for guest BPTR", (unsigned long)v);
         }
         SetIoErr(ERROR_OBJECT_WRONG_TYPE);
         return (IPTR)-1;
     }
     return RunCommand(seg, THUNK_D(2), (CONST_STRPTR)m68k_to_host(ctx, THUNK_D(3)), THUNK_D(4));
+}
+
+/* dos -774: AddSegment(D1=name, D2=seglist, D3=type) */
+static IPTR thunk_dos_AddSegment_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    CONST_STRPTR name = (CONST_STRPTR)m68k_to_host(ctx, THUNK_D(1));
+    ULONG v = THUNK_D(2);
+    BPTR seg = dos_seglist_in(ctx, v);
+    struct M68KGuestSeg rec;
+
+    if (!name || !seg)
+    {
+        SetIoErr(ERROR_OBJECT_WRONG_TYPE);
+        return FALSE;
+    }
+    if (!AddSegment(name, seg, (LONG)THUNK_D(3)))
+        return FALSE;
+
+    /* DOS keeps the original. The guest copy and its record can go. */
+    if (M68KEmu_SegListTake(ctx, v, &rec))
+    {
+        rec.native = BNULL;
+        M68KEmu_SegListFreeOwned(ctx, &rec);
+    }
+    return TRUE;
 }
 
 /* dos -558 SetCurrentDirName, -570 SetProgramName, -582 SetPrompt (D1=name):
@@ -3841,6 +3867,7 @@ const struct M68KThunkEntry m68kemu_thunks_dos[] = {
     { 150, thunk_dos_LoadSeg },
     { 156, thunk_dos_UnLoadSeg },
     { 768, thunk_dos_NewLoadSeg },
+    { 774, thunk_dos_AddSegment_m },
     { 240, thunk_dos_DoPkt },
     { 642, thunk_dos_GetDeviceProc_m },
     { 648, thunk_dos_FreeDeviceProc_m },

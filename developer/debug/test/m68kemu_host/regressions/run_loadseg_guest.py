@@ -39,8 +39,28 @@ def prepare(args, output):
              'guest_seg_free', 'M68KEmu_SegListOut', 'guest_seg_index', 'guest_seg_forget',
              'M68KEmu_SegListGuest', 'M68KEmu_SegListTake', 'M68KEmu_SegListRelease',
              'M68KEmu_SegListFreeOwned', 'M68KEmu_SegListsDone']
+    if re.search(r'^BPTR M68KEmu_SegListNative\(', memory, re.M):
+        names.append('M68KEmu_SegListNative')
     (output / 'loadseg_guest.inc').write_text('\n'.join(
         helper.extract_function(memory, name, 'm68kemu_memory.c') for name in names))
+    dos_thunks = (bridge / 'm68kemu_thunks.c').read_text()
+    table = re.search(r'const struct M68KThunkEntry m68kemu_thunks_dos\[\]\s*=\s*\{(.*?)\n\};',
+                      dos_thunks, re.S)[1]
+    add = re.search(r'\{\s*774,\s*(\w+)\s*\}', table)
+    thunks = []
+    if re.search(r'^static BPTR dos_seglist_in\(', dos_thunks, re.M):
+        thunks.append(helper.extract_function(dos_thunks, 'dos_seglist_in'))
+    assert re.search(r'\{\s*504,\s*thunk_dos_RunCommand\s*\}', table)
+    thunks.append(helper.extract_function(dos_thunks, 'thunk_dos_RunCommand'))
+    if add:
+        thunks.append(helper.extract_function(dos_thunks, add[1]))
+    else:
+        generated = (bridge / 'm68kemu_thunks_gen.c').read_text()
+        assert re.search(r'\{\s*774,\s*thunk_dos_AddSegment\s*\}', generated)
+        thunks.append(helper.extract_function(generated, 'thunk_dos_AddSegment',
+                                              'm68kemu_thunks_gen.c'))
+    thunks.append('#define ADD_SEGMENT_THUNK ' + (add[1] if add else 'thunk_dos_AddSegment') + '\n')
+    (output / 'dos_thunks.inc').write_text('\n'.join(thunks))
     # The headers are not UTF-8 (a copyright sign is one Latin-1 byte).
     tagitem = (include / 'utility/tagitem.h').read_text(encoding='latin-1')
     dostags = (include / 'dos/dostags.h').read_text(encoding='latin-1')
@@ -62,6 +82,9 @@ def prepare(args, output):
         cut(bptr, r'^#define AROS_SEG_PREFIX\b.*?^#define AROS_SEG_DATALEN\(seg\)[^\n]*\n[^\n]*$',
             'the segment macros of dos/bptr.h'),
         cut(dos, r'^#define ERROR_NO_FREE_STORE\b[^\n]*$', 'ERROR_NO_FREE_STORE'),
+        cut(dos, r'^#define ERROR_OBJECT_WRONG_TYPE\b[^\n]*$', 'ERROR_OBJECT_WRONG_TYPE'),
+        cut(intern, r'^\s*#define M68KEMU_HANDLE_BASE\b[^\n]*$', 'M68KEMU_HANDLE_BASE'),
+        cut(intern, r'^\s*#define M68KEMU_MAX_HANDLES\b[^\n]*$', 'M68KEMU_MAX_HANDLES'),
         cut(dos, r'^#define ERROR_BAD_HUNK\b[^\n]*$', 'ERROR_BAD_HUNK'),
         cut(intern, r'^struct M68KGuestSeg\s*\{.*?^\};', 'struct M68KGuestSeg'),
         cut(intern, r'^\s*#define M68KEMU_MAX_GUEST_SEGS\b[^\n]*$', 'M68KEMU_MAX_GUEST_SEGS'),
