@@ -98,7 +98,7 @@ static BOOL spurious_ack;
 
 #define CHECK(test) do { \
     checks++; \
-    if (!(test)) { fprintf(stderr, "%u: %s\n", __LINE__, #test); failures++; } \
+    if (!(test)) { fprintf(stderr, "%d: %s\n", __LINE__, #test); failures++; } \
 } while (0)
 
 static void init_list(struct List *list)
