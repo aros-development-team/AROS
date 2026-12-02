@@ -23,6 +23,7 @@ FILES  := test             \
           graph            \
           loginwindow      \
           busy             \
+          textshorten      \
           hideshow         \
           settings         \
           dynlist          \
@@ -31,8 +32,7 @@ FILES  := test             \
           flextest         \
           rexxunknown      \
           gaugeclip        \
-          listdrag         \
-          textshorten
+          listdrag
 
 USER_CFLAGS := -I $(SRCDIR)/workbench/system/Wanderer/Classes
 
