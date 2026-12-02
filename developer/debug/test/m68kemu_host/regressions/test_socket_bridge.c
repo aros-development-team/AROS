@@ -72,7 +72,7 @@ struct M68KEmuContext {
 };
 struct M68KTaskState {
     struct Library *sock_base;
-    ULONG sock_opens, sock_errno_ptr;
+    ULONG sock_opens, sock_errno_ptr, sock_generation;
     LONG sock_errno;
     UBYTE sock_errno_size;
     ULONG sock_herrno_ptr, sock_netdb;
@@ -187,6 +187,54 @@ static ULONG SocketBaseTagList(struct TagItem *t)
     if (code >= SBTC_BREAKMASK && code <= SBTC_SIGEVENTMASK) { t[0].ti_Data = 0x2000; return 0; }
     return 1;
 }
+static BOOL cia_mock, cia_due, cia_on;
+static ULONG cia_clock, cia_at, cia_extra, cia_signal;
+static unsigned cia_calls, wait_calls, window_syncs;
+static BOOL wait_saw_sync, cia_unlocked, cia_close_base;
+
+static BOOL m68k_cia_armed(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    return cia_on;
+}
+
+static ULONG m68k_cia_next_us(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    return cia_due ? 0 : cia_at - cia_clock;
+}
+
+static ULONG m68k_eclock_now(struct M68KEmuContext *ctx, ULONG *freq)
+{
+    (void)ctx;
+    if (freq)
+        *freq = 1000000;
+    return cia_clock;
+}
+
+static void m68k_cia_service(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
+{
+    (void)ctx;
+    (void)ts;
+    cia_unlocked |= !gil_held;
+    if (cia_on && cia_due)
+    {
+        cia_calls++;
+        cia_on = FALSE;
+        if (cia_close_base)
+        {
+            ts->sock_base = NULL;
+            ts->sock_generation++;
+        }
+    }
+}
+
+static void m68k_window_flags_in(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    window_syncs++;
+}
+
 static LONG WaitSelect(LONG n, fd_set *r, fd_set *w, fd_set *e, struct timeval *t, ULONG *m)
 {
     blocked_with_gil |= gil_held; last.len = n;
@@ -196,6 +244,19 @@ static LONG WaitSelect(LONG n, fd_set *r, fd_set *w, fd_set *e, struct timeval *
     if (e) { ein = *e; }
     if (t) tvin = *t;
     if (m) { maskin = *m; *m = 0x100; }
+    if (cia_mock)
+    {
+        ULONG duration = t ? (ULONG)t->tv_sec * 1000000 + (ULONG)t->tv_usec : 0;
+
+        wait_saw_sync = window_syncs > wait_calls;
+        wait_calls++;
+        if (m)
+            *m = maskin & cia_signal;
+        if (cia_on && duration >= cia_at - cia_clock)
+            cia_due = TRUE;
+        cia_clock += duration + cia_extra;
+        cia_extra = 0;
+    }
     return nret;
 }
 
@@ -588,6 +649,54 @@ static void test_extended_tags(void)
     ctx.low_guard = 0;
 }
 
+static void test_wait_services(void)
+{
+    const ULONG read_set = 0x5C00, timeout = 0x5C10, mask = 0x5C20;
+
+    reset();
+    cia_mock = cia_on = TRUE;
+    cia_clock = 0xFFFFFF00u;
+    cia_at = cia_clock + 400;
+    cia_extra = 50;
+    R.d[0] = 8;
+    R.a[0] = read_set;
+    R.a[3] = timeout;
+    R.d[1] = mask;
+    w32(read_set, 1u << 3);
+    w32(timeout, 0);
+    w32(timeout + 4, 1000);
+    w32(mask, 0x100);
+    CHECK(call_socket(126) == 0 && wait_calls == 2 && cia_calls == 1 &&
+          !blocked_with_gil && !cia_unlocked && wait_saw_sync,
+          "WaitSelect services an armed timer with the lock held and syncs before each native wait");
+    CHECK(tvin.tv_sec == 0 && tvin.tv_usec == 550 && T_ISSET(3, &rin) &&
+          maskin == 0x100 && r32(mask) == 0 && r32(timeout + 4) == 1000,
+          "the retry restores its inputs and spends only the remaining caller timeout");
+
+    reset();
+    cia_on = cia_due = TRUE;
+    cia_at = cia_clock;
+    cia_signal = 0x100;
+    cia_calls = wait_calls = window_syncs = 0;
+    R.d[1] = mask;
+    w32(mask, cia_signal);
+    CHECK(call_socket(126) == 0 && wait_calls == 1 && cia_calls == 1 &&
+          r32(mask) == cia_signal && wait_saw_sync,
+          "a caller signal terminates an indefinite wait even when a CIA timer is due");
+
+    reset();
+    cia_signal = 0;
+    cia_on = cia_due = cia_close_base = TRUE;
+    cia_calls = wait_calls = 0;
+    CHECK(call_socket(126) == 0xFFFFFFFFu && wait_calls == 1 && cia_calls == 1 &&
+          r32(ERRNO_CELL) == EBADF,
+          "closing the socket base in a CIA callback aborts a timer-only retry");
+
+    /* The stand-in did not close the native test library. */
+    the_ts.sock_base = &native_lib;
+    cia_mock = cia_on = cia_due = cia_close_base = FALSE;
+}
+
 int main(void)
 {
     /* open */
@@ -708,6 +817,7 @@ int main(void)
     test_address_calls();
     test_netdb_and_handover();
     test_extended_tags();
+    test_wait_services();
 
     /* Final CloseLibrary releases resources registered through the base. */
     CHECK(m68k_socket_task_open(&ctx), "open for final close");

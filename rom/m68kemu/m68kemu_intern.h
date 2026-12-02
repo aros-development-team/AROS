@@ -102,6 +102,7 @@ struct M68KTaskState
     UWORD   nstash;
     struct MsgPort *cia_port;             /* timer.device requests that wake its waits for CIA timers */
     struct Library *sock_base;            /* bsdsocket.library: this task's native SocketBase (m68kemu_socket.c) */
+    ULONG   sock_generation;              /* changes when the native base closes */
     ULONG   sock_opens;                   /* successful guest opens by this task */
     ULONG   sock_errno_ptr;               /* ... where SetErrnoPtr() put the program's errno, 0: nowhere */
     LONG    sock_errno;                   /* ... the last error, for Errno() */
@@ -420,6 +421,8 @@ void  m68k_cia_timer_control(struct M68KEmuContext *ctx, int chip, int timer, UB
 BOOL  m68k_cia_armed(struct M68KEmuContext *ctx);
 ULONG m68k_cia_next_us(struct M68KEmuContext *ctx);
 BOOL  m68k_cia_due(struct M68KEmuContext *ctx, ULONG *code, ULONG *data);
+void  m68k_cia_service(struct M68KEmuContext *ctx, struct M68KTaskState *ts);
+void  m68k_window_flags_in(struct M68KEmuContext *ctx);
 ULONG m68k_wait_sigs(struct M68KEmuContext *ctx, ULONG sigs);        /* m68kemu_tasks.c */
 void  m68k_delay_ticks(struct M68KEmuContext *ctx, ULONG ticks);
 void  m68k_ts_timers_free(struct M68KTaskState *ts);

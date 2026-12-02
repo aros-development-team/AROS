@@ -159,7 +159,7 @@ static LONG sock_timeval_in(struct M68KEmuContext *ctx, ULONG m, struct timeval 
         return EFAULT;
     s = m68k_read32(ctx, m);
     us = m68k_read32(ctx, m + 4);
-    if (us >= 1000000)
+    if (s > 100000000 || us >= 1000000)
         return EINVAL;
     out->tv_sec = s;
     out->tv_usec = us;
@@ -350,7 +350,10 @@ static void sock_store_herrno(struct M68KEmuContext *ctx, struct M68KTaskState *
 void m68k_socket_task_end(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
 {
     if (ts->sock_base)
+    {
         CloseLibrary(ts->sock_base);
+        ts->sock_generation++;
+    }
     ts->sock_base = NULL;
     ts->sock_opens = 0;
     ts->sock_errno_ptr = 0;
@@ -503,23 +506,89 @@ static IPTR thunk_socket_WaitSelect(struct M68KEmuContext *ctx, void *cpu)
     ULONG mr = THUNK_A(0), mw = THUNK_A(1), me = THUNK_A(2), mt = THUNK_A(3), mm = THUNK_D(1);
     fd_set rs, ws, es;
     struct timeval tv;
-    ULONG mask = 0;
+    ULONG mask = 0, signals = 0, generation;
+    unsigned long long remaining = 0;
+    fd_set read_in, write_in, except_in;
+    BOOL cia;
     SOCK_PROLOGUE;
+    generation = ts->sock_generation;
     if (nfds < 0 || nfds > SOCK_FD_MAX)
         return sock_fail(ctx, ts, EINVAL);
     if ((err = sock_fdset_in(ctx, mr, nfds, &rs)) || (err = sock_fdset_in(ctx, mw, nfds, &ws)) || (err = sock_fdset_in(ctx, me, nfds, &es)))
         return sock_fail(ctx, ts, err);
-    if (mt && (err = sock_timeval_in(ctx, mt, &tv)))
-        return sock_fail(ctx, ts, err);
+    if (mt)
+    {
+        if ((err = sock_timeval_in(ctx, mt, &tv)))
+            return sock_fail(ctx, ts, err);
+        remaining = (unsigned long long)tv.tv_sec * 1000000 + tv.tv_usec;
+    }
     if (mm)
     {
         if (!m68k_in_mem(ctx, mm, 4) || m68k_guest_write_guarded(ctx, mm, 4))
             return sock_fail(ctx, ts, EFAULT);
-        mask = m68k_read32(ctx, mm);
+        signals = m68k_read32(ctx, mm);
     }
-    m68k_gil_release(ctx);
-    r = WaitSelect(nfds > SOCK_FD_NATIVE ? SOCK_FD_NATIVE : nfds, mr ? &rs : NULL, mw ? &ws : NULL, me ? &es : NULL, mt ? &tv : NULL, mm ? &mask : NULL);
-    m68k_gil_obtain(ctx);
+
+    read_in = rs;
+    write_in = ws;
+    except_in = es;
+    for (;;)
+    {
+        unsigned long long interval = remaining;
+        ULONG start = 0, freq = 0;
+        BOOL sliced = FALSE;
+
+        m68k_window_flags_in(ctx);
+        cia = m68k_cia_armed(ctx);
+        if (cia)
+        {
+            ULONG next = m68k_cia_next_us(ctx);
+
+            if (next > 2000000)
+                next = 2000000;
+            if (!mt || next < remaining)
+            {
+                interval = next;
+                sliced = TRUE;
+                if (mt)
+                    start = m68k_eclock_now(ctx, &freq);
+            }
+        }
+        tv.tv_sec = interval / 1000000;
+        tv.tv_usec = interval % 1000000;
+
+        /* Native WaitSelect overwrites its output sets and mask. Retry from
+           the original inputs when only the internal timeout expires. */
+        rs = read_in;
+        ws = write_in;
+        es = except_in;
+        mask = signals;
+        m68k_gil_release(ctx);
+        r = WaitSelect(nfds > SOCK_FD_NATIVE ? SOCK_FD_NATIVE : nfds,
+                       mr ? &rs : NULL, mw ? &ws : NULL, me ? &es : NULL,
+                       mt || sliced ? &tv : NULL, mm ? &mask : NULL);
+        m68k_gil_obtain(ctx);
+        if (r != 0 || mask || !sliced)
+            break;
+
+        m68k_cia_service(ctx, ts);
+        if (ts->sock_generation != generation)
+            return sock_fail(ctx, ts, EBADF);
+        if (mt)
+        {
+            unsigned long long elapsed = interval;
+
+            if (freq)
+            {
+                ULONG ticks = m68k_eclock_now(ctx, NULL) - start;
+                unsigned long long measured = (unsigned long long)ticks * 1000000 / freq;
+
+                if (measured > elapsed)
+                    elapsed = measured;
+            }
+            remaining = elapsed < remaining ? remaining - elapsed : 0;
+        }
+    }
     if (r >= 0)
     {
         sock_fdset_out(ctx, mr, nfds, &rs);
@@ -528,7 +597,11 @@ static IPTR thunk_socket_WaitSelect(struct M68KEmuContext *ctx, void *cpu)
     }
     if (mm)
         m68k_write32(ctx, mm, mask);
-    return sock_result(ctx, ts, SocketBase, r);
+    if (r < 0)
+        return sock_result(ctx, ts, SocketBase, r);
+    if (cia)
+        m68k_cia_service(ctx, ts);
+    return (IPTR)(ULONG)r;
 }
 
 /* -36: bind(D0=s, A0=name, D1=namelen) */
