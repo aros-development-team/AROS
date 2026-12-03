@@ -121,6 +121,8 @@ typedef struct
     int canceltype;
     int canceled;
     int detached;
+    // the mutex of the condition wait that is acting on a cancellation
+    pthread_mutex_t *condmutex;
 } ThreadInfo;
 
 extern ThreadInfo *threads[PTHREAD_THREADS_MAX];
