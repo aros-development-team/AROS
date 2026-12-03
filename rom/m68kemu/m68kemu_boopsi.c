@@ -948,7 +948,8 @@ static void dt_retire(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, int s
    too when PDTA_FreeSourceBitMap is set. The stand-ins of the bitmaps it may
    have replaced go before the program runs again; the header and pen copies
    and BitMaps the program owns stay. */
-static IPTR dt_proclayout(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG mmsg)
+static IPTR dt_proclayout(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG mmsg,
+                          struct Window *win, struct Requester *req)
 {
     struct M68KBoopsiObj *b = bobj_of(ctx, mo);
     struct gpLayout m;
@@ -971,7 +972,7 @@ static IPTR dt_proclayout(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG
     m.gpl_Initial = (LONG)m68k_read32(ctx, mmsg + 8);
     if (b)
         GetDTAttrs(o, PDTA_DestBitMap, (IPTR)&dest_before, TAG_DONE);
-    r = DoMethodA(o, (Msg)&m);
+    r = (win || req) ? DoDTMethodA(o, win, req, (Msg)&m) : DoMethodA(o, (Msg)&m);
     if (b && (b->dt_bm[0] || b->dt_bm[1]))
     {
         GetDTAttrs(o, PDTA_DestBitMap, (IPTR)&dest_after, TAG_DONE);
@@ -982,7 +983,7 @@ static IPTR dt_proclayout(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG
                 dt_retire(ctx, b, 0);
         }
     }
-    return r ? 1 : 0;
+    return r;
 }
 
 static IPTR do_method(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG mmsg,
@@ -1064,7 +1065,7 @@ static IPTR do_method(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG mms
         r = DoMethod(o, id);
         break;
     case DTM_PROCLAYOUT:
-        return dt_proclayout(ctx, mo, o, mmsg);
+        return dt_proclayout(ctx, mo, o, mmsg, NULL, NULL) ? 1 : 0;
     case LBM_ADDNODE:
     case LBM_EDITNODE:
     case LBM_REMNODE:
@@ -1719,11 +1720,33 @@ static IPTR thunk_dt_GetDTAttrsA(struct M68KEmuContext *ctx, void *cpu)
     return n;
 }
 
+/* -90: DoDTMethodA(A0=o, A1=win, A2=req, A3=msg) */
+static IPTR thunk_dt_DoDTMethodA(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG mo = THUNK_A(0), mmsg = THUNK_A(3);
+    Object *o = dt_native(ctx, mo);
+    struct Window *win = m68k_to_host_or_shadow(ctx, THUNK_A(1));
+    struct Requester *req = m68k_to_host_or_shadow(ctx, THUNK_A(2));
+    Msg msg = m68k_to_host_or_shadow(ctx, mmsg);
+
+    if (!o || !msg)
+        return 0;
+    if (msg == m68k_to_host(ctx, mmsg))
+    {
+        if (!m68k_in_mem(ctx, mmsg, 4))
+            return 0;
+        if (m68k_read32(ctx, mmsg) == DTM_PROCLAYOUT)
+            return dt_proclayout(ctx, mo, o, mmsg, win, req);
+    }
+    return DoDTMethodA(o, win, req, msg);
+}
+
 const struct M68KThunkEntry m68kemu_datatypes_manual[] = {
     { 48, thunk_dt_NewDTObjectA },
     { 54, thunk_dt_DisposeDTObject },
     { 60, thunk_dt_SetDTAttrsA },
     { 66, thunk_dt_GetDTAttrsA },
+    { 90, thunk_dt_DoDTMethodA },
 };
 const ULONG m68kemu_datatypes_manual_count = sizeof(m68kemu_datatypes_manual) / sizeof(m68kemu_datatypes_manual[0]);
 

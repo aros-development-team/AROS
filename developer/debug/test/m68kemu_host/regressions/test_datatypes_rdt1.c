@@ -245,6 +245,10 @@ static UBYTE pens[256];   /* picture.datatype's ColTable[256]: one pen per colou
 static IPTR numcolors = 32, userdata, free_source; static int remake_on_layout;
 static int disposed, layouts, new_calls, get_calls_native, set_calls;
 static APTR layout_ginfo; static LONG layout_initial;
+static IPTR layout_result;
+static int dt_method_calls;
+static struct Window *layout_window;
+static struct Requester *layout_requester;
 static struct TagItem new_tags[16]; static char new_name[64];
 static IPTR new_source_name;
 static struct Screen screen;
@@ -349,7 +353,19 @@ static IPTR DoMethodA(Object *o, Msg m)
     layouts++; layout_ginfo = g->gpl_GInfo; layout_initial = g->gpl_Initial;
     if (remake_on_layout && g->gpl_Initial)   /* as picture.datatype: FreeDest, AllocDestBM (FreeSource when asked) */
         cur_dest = cur_dest == &dest_bm ? &dest_bm2 : &dest_bm;
-    return 1;
+    return layout_result;
+}
+
+static IPTR DoDTMethodA(Object *o, struct Window *win, struct Requester *req, Msg m)
+{
+    uintptr_t addr = (uintptr_t)m;
+
+    dt_method_calls++;
+    layout_window = win;
+    layout_requester = req;
+    if (addr >= (uintptr_t)memory && addr < (uintptr_t)memory + MEM_SIZE)
+        return 0;   /* Native code needs a host-order message. */
+    return m->MethodID == DTM_PROCLAYOUT ? DoMethodA(o, m) : 0x321;
 }
 
 #include "rdt1.inc"
@@ -364,6 +380,7 @@ static void reset(void)
     setup_calls = 0;
     fail_setup = FALSE;
     picture_bitmap = NULL; bitmap_frees = 0; restored_rasters = FALSE;
+    layout_result = 1; dt_method_calls = 0; layout_window = NULL; layout_requester = NULL;
     heap_next = 0x8000; heap_live = 0; heap_fail_size = 0; logs = low_traps = disposed = layouts = new_calls = get_calls_native = set_calls = 0;
     userdata = 0; numcolors = 32; layout_ginfo = (APTR)1; layout_initial = -5; syncs = 0; cur_dest = &dest_bm; free_source = 0; remake_on_layout = 0;
     for (int i = 0; i < 256; i++) pens[i] = (UBYTE)(200 - i);
@@ -436,6 +453,50 @@ static void bitmap_handoff(BOOL set)
     m68k_bitmap_cleanup(&ctx);
 }
 #endif
+
+static void datatype_layout_vector(void)
+{
+    static struct Window window;
+    static struct Requester requester;
+    static ULONG native_method = 0x700;
+    const ULONG attrs[] = { PDTA_DestBitMap, 0x1310 };
+    ULONG mo, snapshot;
+
+    reset();
+    mo = new_object();
+    regs_a[0] = mo; regs_a[1] = 0; regs_a[2] = 0; regs_a[3] = 0x1200;
+    put32(0x1200, DTM_PROCLAYOUT); put32(0x1204, 0); put32(0x1208, 1);
+    layout_result = 0x205;
+    CHECK(thunk_dt_DoDTMethodA(&ctx, NULL) == 0x205 && layouts == 1 &&
+          !layout_ginfo && layout_initial == 1, "DoDTMethodA translates DTM_PROCLAYOUT and preserves its result");
+    CHECK(dispatch_layout(&ctx, mo, shadow_lookup(&ctx, mo), 0x1200) == 1,
+          "DoMethod keeps its boolean layout result");
+
+    put32(0x1204, 0x4000);
+    CHECK(thunk_dt_DoDTMethodA(&ctx, NULL) == 0 && layouts == 2 && !dt_method_calls,
+          "DoDTMethodA refuses a guest GadgetInfo without entering native code");
+    regs_a[3] = MEM_SIZE - 4; put32(regs_a[3], DTM_PROCLAYOUT);
+    CHECK(thunk_dt_DoDTMethodA(&ctx, NULL) == 0 && layouts == 2 && !dt_method_calls,
+          "DoDTMethodA refuses a truncated layout message");
+
+    regs_a[2] = tags(0x1600, attrs, 1);
+    CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1 && get32(0x1310),
+          "the datatype has a destination bitmap stand-in before relayout");
+    snapshot = get32(0x1310);
+    shadow_register(&ctx, 0x5000, &window, 7);
+    shadow_register(&ctx, 0x5100, &requester, 7);
+    regs_a[1] = 0x5000; regs_a[2] = 0x5100; regs_a[3] = 0x1200;
+    put32(0x1204, 0);
+    remake_on_layout = 1;
+    CHECK(thunk_dt_DoDTMethodA(&ctx, NULL) == 0x205 && layouts == 3 &&
+          layout_window == &window && layout_requester == &requester &&
+          !shadow_lookup(&ctx, snapshot), "windowed DoDTMethodA forwards native context and retires the old bitmap");
+
+    shadow_register(&ctx, 0x5200, &native_method, 7);
+    regs_a[3] = 0x5200;
+    CHECK(thunk_dt_DoDTMethodA(&ctx, NULL) == 0x321, "other native messages retain the DoDTMethodA path");
+    thunk_dt_DisposeDTObject(&ctx, NULL);
+}
 
 int main(void)
 {
@@ -782,6 +843,7 @@ int main(void)
     bitmap_handoff(FALSE);
     bitmap_handoff(TRUE);
 #endif
+    datatype_layout_vector();
     printf("m68kemu datatypes RDT1: %u checks, %u failed\n", checks, failed);
     return failed ? 1 : 0;
 }

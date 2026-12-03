@@ -22,7 +22,8 @@ BOOPSI = ('native_to_m68k', 'bobj_of', 'class_slot', 'class_rec', 'mirror_free',
          'class_body', 'm68k_class_of', 'm68k_object_of', 'sync_gadget', 'dt_slot_release',
          'dt_forget', 'forget_object', 'boopsi_init', 'value_to_m68k', 'dt_retire',
          'dt_proclayout')
-VECTORS = ((48, 'NewDTObjectA'), (54, 'DisposeDTObject'), (60, 'SetDTAttrsA'), (66, 'GetDTAttrsA'))
+VECTORS = ((48, 'NewDTObjectA'), (54, 'DisposeDTObject'), (60, 'SetDTAttrsA'),
+           (66, 'GetDTAttrsA'), (90, 'DoDTMethodA'))
 
 
 def macro(source, name):
