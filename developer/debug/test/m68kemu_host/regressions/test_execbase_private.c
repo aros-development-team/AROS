@@ -36,6 +36,7 @@ struct M68KEmuContext
     ULONG pubports[16];     /* the program's AddPort()ed ports: none here */
 };
 struct TestCPU { ULONG d[8], a[8]; };
+#define THUNK_D(n) (((struct TestCPU *)cpu)->d[n])
 #define THUNK_A(n) (((struct TestCPU *)cpu)->a[n])
 #define THUNK_PTR(n) test_native(ctx, THUNK_A(n))
 
@@ -253,6 +254,55 @@ static void nesting(void)
     printf("nesting: %u checks, %u failed\n", checks - before, failures - failed);
 }
 
+static void dispatch_register_thunk(ULONG vector, struct TestCPU *cpu)
+{
+    static const struct {
+        ULONG vector;
+        IPTR (*thunk)(struct M68KEmuContext *, void *);
+    } table[] = {
+#include "register_thunks.inc"
+    };
+
+    for (unsigned i = 0; i < sizeof(table) / sizeof(table[0]); i++)
+    {
+        if (table[i].vector == vector)
+        {
+            /* The manual thunk dispatcher writes the call result into D0. */
+            cpu->d[0] = (ULONG)table[i].thunk(&context, cpu);
+            return;
+        }
+    }
+    check(FALSE, "missing Exec vector");
+}
+
+static void register_preservation(void)
+{
+    static const struct { ULONG vector; const char *name; ULONG d0, d1; } cases[] =
+    {
+        { 132, "Forbid()",  0x12345678u, 0x5a5a51a1u },
+        { 120, "Disable()", 0x87654321u, 0x5a5a51a2u },
+        { 126, "Enable()",  0xffffffffu, 0x5a5a51a3u },
+        { 138, "Permit()",  0x5bf96038u, 0x5a5a51a4u },
+    };
+    struct TestCPU cpu = { {0}, {0} };
+    unsigned before = checks, failed = failures;
+
+    reset();
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+    {
+        char label[32];
+
+        cpu.d[0] = cases[i].d0;
+        cpu.d[1] = cases[i].d1;
+        dispatch_register_thunk(cases[i].vector, &cpu);
+        snprintf(label, sizeof(label), "%s preserves D0", cases[i].name);
+        check(cpu.d[0] == cases[i].d0, label);
+        snprintf(label, sizeof(label), "%s preserves D1", cases[i].name);
+        check(cpu.d[1] == cases[i].d1, label);
+    }
+    printf("exec register preservation: %u checks, %u failed\n", checks - before, failures - failed);
+}
+
 /* FindName() on the lists: never the native list, the locking calls where there is one. */
 static void lookup(void)
 {
@@ -309,10 +359,16 @@ static void lookup(void)
     printf("lookup: %u checks, %u failed\n", checks - before, failures - failed);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--registers-only"))
+    {
+        register_preservation();
+        return failures ? 1 : 0;
+    }
     layout();
     nesting();
+    register_preservation();
     lookup();
     printf("execbase private: %u checks, %u failed\n", checks, failures);
     return failures ? 1 : 0;

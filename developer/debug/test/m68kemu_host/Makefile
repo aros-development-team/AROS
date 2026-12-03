@@ -316,7 +316,13 @@ test-execbase-private:
 test-execbase-private-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_execbase_private.py" --cc "$(CC)" --sanitize $(EXECBASE_PRIVATE_ARGS)
 
-.PHONY: test-execbase-private test-execbase-private-sanitize
+test-exec-forbid-regs:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_execbase_private.py" --cc "$(CC)" --registers-only $(EXECBASE_PRIVATE_ARGS)
+
+test-exec-forbid-regs-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_execbase_private.py" --cc "$(CC)" --registers-only --sanitize $(EXECBASE_PRIVATE_ARGS)
+
+.PHONY: test-execbase-private test-execbase-private-sanitize test-exec-forbid-regs test-exec-forbid-regs-sanitize
 
 # The records of the BOOPSI classes a 68k program makes, across their first block
 CLASS_STORAGE_ARGS ?=
