@@ -18,11 +18,6 @@
 #include <memory>
 #include <vector>
 
-static void Signal(struct Task *task, ULONG sigs)
-{
-    task->tc_SigRecvd |= sigs;
-}
-
 #define M68KEMU_HOST_WITH_MOIRA
 #define M68KEMU_HOST_CUSTOM_IO
 #define M68KEMU_HOST_CUSTOM_TASK_STATE

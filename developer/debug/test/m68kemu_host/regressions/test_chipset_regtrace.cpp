@@ -138,19 +138,19 @@ static void test_histogram()
     trace_setting = "1";
     m68k_chipset_start(ctx.get());
     m68k_chipset_start(other.get());
-    const UWORD initial_blitter_dma = ctx->chipset.dmacon & blitter_dma;
+    const UWORD expected_dmacon = 0x0282 | (ctx->chipset.dmacon & blitter_dma);
     trace_setting = nullptr;
 
     cpu.write16(0xDFF096, 0x8002);
     check("JIT byte write reaches DMACON",
           M68KEmu_EngineWrite(ctx.get(), &child, 0xDFF097, 1, 0x80, 0x1000) == 0);
-    check("DMACON byte write still drives both lanes",
-          cpu.read16(0xDFF002) == (0x0282 | initial_blitter_dma));
+    check("DMACON byte write still drives both lanes", cpu.read16(0xDFF002) == expected_dmacon);
     check("JIT byte read uses the lower lane",
-          M68KEmu_EngineRead(ctx.get(), &child, 0xDFF003, 1, 0x1000, &value) == 0 && value == 0x82);
+          M68KEmu_EngineRead(ctx.get(), &child, 0xDFF003, 1, 0x1000, &value) == 0 &&
+          value == (expected_dmacon & 0xFFu));
     check("JIT word read still sees DMACON",
           M68KEmu_EngineRead(ctx.get(), &child, 0xDFF002, 2, 0x1000, &value) == 0 &&
-          value == (0x0282 | initial_blitter_dma));
+          value == expected_dmacon);
 
     cpu.write8(0xDFF059, 0xA5);
     cpu.write16(0xDFF058, 0x1234);
