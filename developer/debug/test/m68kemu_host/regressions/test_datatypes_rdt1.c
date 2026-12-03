@@ -294,6 +294,12 @@ static IPTR GetTagData(ULONG tag, IPTR fallback, const struct TagItem *items)
     return fallback;
 }
 
+/* The tag translator flattens control tags before returning the list. */
+static struct TagItem *NextTagItem(struct TagItem **state)
+{
+    return *state && (*state)->ti_Tag != TAG_DONE ? (*state)++ : NULL;
+}
+
 static APTR NewDTObjectA(const void *name, struct TagItem *t)
 {
     int n = 0;

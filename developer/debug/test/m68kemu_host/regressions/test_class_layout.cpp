@@ -165,6 +165,7 @@ static Object *NewObjectA(Class *, unsigned char *, TagItem *) { return next_nat
 static void DisposeObject(Object *) { native_dispose++; }
 static IPTR SetAttrsA(Object *, TagItem *) { return ++native_setattrs; }
 static TagItem *tags_in(M68KEmuContext *, ULONG, ULONG) { return static_cast<TagItem *>(std::calloc(1, sizeof(TagItem))); }
+static void native_bitmap_tags(M68KEmuContext *, TagItem *) {}   /* no bitmap attributes in this fixture */
 static AnyPtr AllocVec(size_t n, ULONG) { return AnyPtr(std::calloc(1, n)); }
 static void FreeVec(void *p) { std::free(p); }
 static void keep_discard(M68KEmuContext *, UWORD) { keep_discards++; }

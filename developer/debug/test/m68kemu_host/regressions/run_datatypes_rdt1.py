@@ -97,6 +97,8 @@ def run(args, output):
         ) if name + '(' in thunk_source)
     if 'static void dt_detach_bitmaps(' in source:
         body.append(extract_function(boopsi, 'dt_detach_bitmaps'))
+    if 'static void native_bitmap_tags(' in source:
+        body.append(extract_function(boopsi, 'native_bitmap_tags'))
 
     if not vector(manual_table, 48):
         body.append(extract_function(emu / 'm68kemu_runtime.c', 'm68k_native_out'))

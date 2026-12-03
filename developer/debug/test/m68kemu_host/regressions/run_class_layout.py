@@ -65,6 +65,8 @@ def run(args, output):
         if re.search(r'^static void dt_slot_release\s*\(', source, re.M):   # RDT2: dt_forget lets go of the BitMap slots through it
             text += [extract_function(source, 'dt_slot_release')]
         text += [extract_function(source, 'dt_forget')]
+    if re.search(r'^static struct TagItem \*object_tags_in\s*\(', source, re.M):
+        text += [extract_function(source, name) for name in ('reads_attrs', 'object_tags_in')]
     text += [extract_function(source, name) for name in ('native_to_m68k', 'bobj_of', 'mirror_free', 'native_base', 'class_body',
                                                          'm68k_object_of', 'sync_gadget', 'forget_object', 'finish_object_dispose',
                                                          'm68k_NewObjectA',

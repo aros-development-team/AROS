@@ -229,6 +229,8 @@ static void FreeVec(void *p)
     std::free(p);
 }
 
+/* This fixture supplies no projected bitmaps. */
+static void native_bitmap_tags(M68KEmuContext *, TagItem *) {}
 static TagItem *tags_in(M68KEmuContext *c, ULONG mtags, ULONG)
 {
     /* Use calloc directly so block_allocs counts only gobj_more blocks */

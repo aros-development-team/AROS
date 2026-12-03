@@ -13,6 +13,7 @@ import re
 import shlex
 import subprocess  # nosec B404 - this developer test must run a compiler
 import tempfile
+from run_bitmap_result import extract_function as extract_c_function
 
 
 def extract_function(source, name, filename):
@@ -48,7 +49,7 @@ def extract_struct(source, name, filename):
 
 
 def extract_define(source, name, filename):
-    match = re.search(r'(?m)^#define ' + re.escape(name) + r'\b.*$', source)
+    match = re.search(r'(?m)^#define[ \t]+' + re.escape(name) + r'\b.*$', source)
     if not match:
         raise ValueError(f'#define {name} not found in {filename}')
     return located(source, match.start(), match.end(), filename)
@@ -84,7 +85,7 @@ def extract_thunk(source, name, filename):
 
 
 def extract_optional_function(source, name, filename):
-    if re.search(r'^static BOOL ' + re.escape(name) + r'\s*\(', source, re.M):
+    if re.search(r'^static (?:BOOL |void |struct TagItem \*)' + re.escape(name) + r'\s*\(', source, re.M):
         return extract_function(source, name, filename)
     return ''  # Allow the same fixture to run on the parent.
 
@@ -108,8 +109,10 @@ PARTS = {
                                         ('function', 'gobj_block'), ('function', 'gobj_slot'), ('function', 'gobj_room'), ('function', 'gobj_drop_at'), ('function', 'guest_owned'), ('function', 'guest_own'), ('function', 'guest_disown'),
                                         ('function', 'M68KEmu_GuestObjectsFreed'), ('function', 'guest_class_gone'),
                                         ('function', 'guest_withheld_said'), ('function', 'M68KEmu_GuestValue'), ('function', 'reads_attrs'),
+                                        ('optional', 'native_bitmap_tags'),
                                         ('function', 'guest_list_withheld'), ('function', 'native_super_list'), ('function', 'shadow_typed'), ('function', 'guest_class'),
                                         ('function', 'guest_method'), ('function', 'm68k_tag_item'), ('function', 'tags_in'),
+                                        ('optional', 'object_tags_in'),
                                         ('function', 'native_to_m68k'), ('function', 'finish_object_dispose'),
                                         ('function', 'object_dispose_active'),
                                         ('optional', 'guest_in_new'),
@@ -117,6 +120,50 @@ PARTS = {
                                         ('function', 'm68k_DisposeObject'), ('function', 'm68k_SetAttrsA'), ('function', 'm68k_GetAttr'),
                                         ('function', 'tags_out'), ('hook', 'm68k_class_hook')]),
 }
+
+def write_bitmap_handoff(args, output):
+    emu = args.source_root / 'rom/m68kemu'
+    boopsi = emu / 'm68kemu_boopsi.c'
+    thunks = emu / 'm68kemu_thunks.c'
+    intern = emu / 'm68kemu_intern.h'
+    headers = args.source_root / 'compiler/include'
+    if 'void m68k_bitmap_detach(' not in thunks.read_text(encoding='latin-1'):
+        (output / 'bitmap-defines.inc').write_text('')
+        (output / 'bitmap-methods.inc').write_text('')
+        (output / 'bitmap-planes.inc').write_text('')
+        return
+    defines = ['#define HAS_BITMAP_HANDOFF 1\n']
+    for path, names in (
+        (headers / 'utility/tagitem.h', ('TAG_USER',)),
+        (headers / 'datatypes/datatypesclass.h', ('DTA_Dummy',)),
+        (headers / 'datatypes/pictureclass.h', ('PDTA_BitMap', 'PDTA_DestBitMap', 'PDTA_ClassBitMap')),
+        (headers / 'graphics/gfx.h', ('BMF_CLEAR', 'BMF_STANDARD', 'BMF_DISPLAYABLE', 'BMF_SPECIALFMT', 'BMF_INTERLEAVED')),
+        (boopsi, ('HIDD_BM_PAD_MAGIC', 'BITMAP_PLANE_CAP')),
+    ):
+        defines.extend(extract_define(path.read_text(encoding='latin-1'), name, path.name) for name in names)
+    (output / 'bitmap-defines.inc').write_text(''.join(defines), encoding='latin-1')
+
+    # Keep the actual OM_SET/OM_UPDATE arm without pulling in unrelated
+    # native window, listbrowser and drawing APIs from the same switch.
+    method = extract_c_function(boopsi, 'do_method')
+    start = method.index('    case OM_SET:\n')
+    end = method.index('    case OM_GET:\n', start)
+    tail = method.rindex('    if (gadget)\n')
+    (output / 'bitmap-methods.inc').write_text(
+        method[:start] + method[start:end] + '    default: std::abort();\n    }\n' + method[tail:])
+
+    planes = [extract_struct(thunks.read_text(encoding='latin-1'), 'M68KBitmapPlanes', thunks.name)]
+    for path, names in (
+        (intern, ('m68k_write16',)),
+        (boopsi, ('m68k_bitmap_classic_planar', 'm68k_bitmap_snapshot', 'm68k_SetGadgetAttrsA')),
+        (thunks, ('bitmap_allocate_planes', 'bitmap_restore_planes', 'bitmap_release_planes',
+                  'm68k_bitmap_detach', 'm68k_bitmap_cleanup')),
+    ):
+        planes.extend(extract_c_function(path, name) for name in names)
+    # The C thunk uses a local named friend, which is a keyword in this C++ fixture.
+    planes.append(re.sub(r'\bfriend\b', 'friend_bitmap',
+                         extract_c_function(thunks, 'thunk_gfx_AllocBitMap_m')))
+    (output / 'bitmap-planes.inc').write_text(''.join(planes))
 
 
 def run(args, output):
@@ -127,8 +174,7 @@ def run(args, output):
             (thunks, '        case WA_CustomScreen: case WA_PubScreen: case WA_Pointer:\n            d = M68KEmu_GuestValue(ctx, v, (IPTR)m68k_to_host_or_shadow(ctx, v));\n',
              'window_tags_from_m68k no longer withholds objects made by 68k classes'),
             (boopsi, '        native_super_list(ctx, super, nmsg);\n        r = CoerceMethodA(super, no, nmsg);\n',
-             'the forward to a native superclass no longer withholds objects made by 68k classes'),
-            (boopsi, '    ctx->tags_keep_guest = rec != NULL;', 'NewObjectA no longer keeps the list for a 68k class')):
+             'the forward to a native superclass no longer withholds objects made by 68k classes')):
         if needle not in text:
             raise ValueError(what)
     memory = (args.source_root / 'rom/m68kemu/m68kemu_memory.c').read_text(encoding='latin-1')
@@ -137,6 +183,7 @@ def run(args, output):
     if '        return FALSE;\n    guest_class_gone(ctx, mc);\n' not in boopsi:
         raise ValueError('m68k_FreeClass no longer forgets the objects of the class')
     write_guest_new_fields((args.source_root / 'rom/m68kemu/m68kemu_intern.h').read_text(encoding='latin-1'), output)
+    write_bitmap_handoff(args, output)
     for inc, (filename, parts) in PARTS.items():
         source = (args.source_root / 'rom/m68kemu' / filename).read_text(encoding='latin-1')
         text = [KINDS[kind](source, name, filename) for kind, name in parts]

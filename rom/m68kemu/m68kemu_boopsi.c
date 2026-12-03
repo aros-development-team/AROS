@@ -684,6 +684,17 @@ static BOOL reads_attrs(Class *cl)
     return cl && !(!cl->cl_Super && cl->cl_ID && !strcmp((const char *)cl->cl_ID, "rootclass"));
 }
 
+/* picture.datatype can free an adopted source bitmap from native code.
+   Return its original rasters with the guest's changes before dispatch. */
+static void native_bitmap_tags(struct M68KEmuContext *ctx, struct TagItem *tags)
+{
+    struct TagItem *ti;
+
+    while (ctx->bitmap_planes && (ti = NextTagItem(&tags)))
+        if (ti->ti_Tag == PDTA_BitMap && ti->ti_Data)
+            m68k_bitmap_detach(ctx, (struct BitMap *)ti->ti_Data);
+}
+
 /* a native list kept for a 68k class going on to a native superclass that reads it:
    each item that is such an object becomes NULL (each item by its own value) */
 static void guest_list_withheld(struct M68KEmuContext *ctx, struct TagItem *t)
@@ -699,13 +710,18 @@ static void guest_list_withheld(struct M68KEmuContext *ctx, struct TagItem *t)
         }
 }
 
-/* a message going on from a 68k class to its superclass: when that one is
-   native and reads attributes, its list loses such objects first */
+/* Lists kept for a 68k dispatcher still need the native handoff when
+   the dispatcher forwards the original message to a native superclass. */
 static void native_super_list(struct M68KEmuContext *ctx, Class *super, Msg msg)
 {
     if (reads_attrs(super) && !class_rec(ctx, super) &&
         (msg->MethodID == OM_NEW || msg->MethodID == OM_SET || msg->MethodID == OM_UPDATE || msg->MethodID == OM_NOTIFY))
-        guest_list_withheld(ctx, ((struct opSet *)msg)->ops_AttrList);   /* kept for the 68k class, not for native code */
+    {
+        struct TagItem *tags = ((struct opSet *)msg)->ops_AttrList;
+
+        guest_list_withheld(ctx, tags);
+        native_bitmap_tags(ctx, tags);
+    }
 }
 
 /* what a 68k address stands for, only if it was registered as that kind */
@@ -883,6 +899,20 @@ static struct TagItem *tags_in(struct M68KEmuContext *ctx, ULONG mtags, ULONG mo
     return t;
 }
 
+static struct TagItem *object_tags_in(struct M68KEmuContext *ctx, ULONG mtags, ULONG mo, Class *cl)
+{
+    BOOL keep = ctx->tags_keep_guest;
+    BOOL guest = class_rec(ctx, cl) != NULL;
+    struct TagItem *tags;
+
+    ctx->tags_keep_guest = guest;
+    tags = tags_in(ctx, mtags, mo);
+    ctx->tags_keep_guest = keep;
+    if (!guest && reads_attrs(cl))
+        native_bitmap_tags(ctx, tags);
+    return tags;
+}
+
 /* ---------------------------------------------------------------------- */
 /* attributes read back                                                    */
 
@@ -997,7 +1027,7 @@ static IPTR do_method(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG mms
     case OM_SET:
     case OM_UPDATE:
     {
-        struct TagItem *t = tags_in(ctx, m68k_read32(ctx, mmsg + 4), mo);
+        struct TagItem *t = object_tags_in(ctx, m68k_read32(ctx, mmsg + 4), mo, OCLASS(o));
         r = win ? SetGadgetAttrsA((struct Gadget *)o, win, req, t) : SetAttrsA(o, t);
         FreeVec(t);
         break;
@@ -1196,14 +1226,17 @@ static IPTR thunk_boopsi_dispatch(struct M68KEmuContext *ctx, void *cpu)
             case OM_NOTIFY:
             {
                 struct opUpdate m;
-                struct TagItem *t = tags_in(ctx, m68k_read32(ctx, mmsg + 4), mo);
+                struct TagItem *t;
+
+                if (!no)
+                    return 0;
+                t = object_tags_in(ctx, m68k_read32(ctx, mmsg + 4), mo, super);
 
                 m.MethodID = id;
                 m.opu_AttrList = t;
                 m.opu_GInfo = NULL;
                 m.opu_Flags = (id == OM_UPDATE || id == OM_NOTIFY) ? m68k_read32(ctx, mmsg + 12) : 0;
-                if (no)
-                    r = CoerceMethodA(super, no, (Msg)&m);
+                r = CoerceMethodA(super, no, (Msg)&m);
                 FreeVec(t);
                 if (id == OM_NEW)
                     return r ? m68k_object_of(ctx, (Object *)r) : 0;
@@ -1525,13 +1558,6 @@ static ULONG dt_pens_out(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, Ob
     return b->dt_colors;
 }
 
-static void dt_detach_bitmaps(struct M68KEmuContext *ctx, const struct TagItem *tags)
-{
-    for (; tags && tags->ti_Tag != TAG_DONE; tags++)
-        if (tags->ti_Tag == PDTA_BitMap && tags->ti_Data)
-            m68k_bitmap_detach(ctx, (struct BitMap *)tags->ti_Data);
-}
-
 /* -48: NewDTObjectA(D0=name, A0=attrs): the tags as for any native call;
    the object comes back as a BOOPSI stand-in */
 static IPTR thunk_dt_NewDTObjectA(struct M68KEmuContext *ctx, void *cpu)
@@ -1561,7 +1587,7 @@ static IPTR thunk_dt_NewDTObjectA(struct M68KEmuContext *ctx, void *cpu)
             return 0;
         }
     }
-    dt_detach_bitmaps(ctx, t);
+    native_bitmap_tags(ctx, t);
     o = (Object *)NewDTObjectA(name, t);
     FreeVec(t);
     if (!o)
@@ -1644,7 +1670,8 @@ static IPTR thunk_dt_SetDTAttrsA(struct M68KEmuContext *ctx, void *cpu)
     }
     if (o)
     {
-        dt_detach_bitmaps(ctx, t);
+        if (!class_rec(ctx, OCLASS(o)))
+            native_bitmap_tags(ctx, t);
         r = SetDTAttrsA(o, win, req, t);
     }
     FreeVec(t);
@@ -1775,7 +1802,6 @@ IPTR m68k_NewObjectA(struct M68KEmuContext *ctx, void *cpu)
     struct M68KTaskState *ts;
     struct M68KClassRec *rec;
     Class *req;
-    BOOL keep;
 
     boopsi_init(ctx);
     if (THUNK_A(0) && !cl)
@@ -1790,10 +1816,7 @@ IPTR m68k_NewObjectA(struct M68KEmuContext *ctx, void *cpu)
     rec = class_rec(ctx, req);
     if (rec && ts->gnew_count >= sizeof(ts->gnewstack) / sizeof(ts->gnewstack[0]))
         return 0;
-    keep = ctx->tags_keep_guest;
-    ctx->tags_keep_guest = rec != NULL;   /* a 68k class gets the program's list back through its class hook */
-    t = tags_in(ctx, THUNK_A(2), 0);
-    ctx->tags_keep_guest = keep;
+    t = object_tags_in(ctx, THUNK_A(2), 0, req);
     if (rec)
     {
         ts->gnewstack[ts->gnew_count].cl = req;
@@ -1872,14 +1895,10 @@ IPTR m68k_SetAttrsA(struct M68KEmuContext *ctx, void *cpu)
     Object *o = shadow_lookup(ctx, mo);
     struct TagItem *t;
     IPTR r;
-    BOOL keep;
     if (!o)
         return (guest_owned(ctx, mo) || guest_in_new(ctx, mo))
             ? guest_method(ctx, mo, OM_SET, THUNK_A(1), 0) : 0;
-    keep = ctx->tags_keep_guest;
-    ctx->tags_keep_guest = class_rec(ctx, OCLASS(o)) != NULL;   /* as for NewObjectA */
-    t = tags_in(ctx, THUNK_A(1), mo);
-    ctx->tags_keep_guest = keep;
+    t = object_tags_in(ctx, THUNK_A(1), mo, OCLASS(o));
     r = SetAttrsA(o, t);
     FreeVec(t);
     sync_gadget(ctx, mo, o);
@@ -1906,7 +1925,7 @@ IPTR m68k_SetGadgetAttrsA(struct M68KEmuContext *ctx, void *cpu)
     struct TagItem *t;
     IPTR r;
     if (!o) return 0;
-    t = tags_in(ctx, THUNK_A(3), mo);
+    t = object_tags_in(ctx, THUNK_A(3), mo, OCLASS(o));
     r = SetGadgetAttrsA((struct Gadget *)o, w, NULL, t);
     FreeVec(t);
     sync_gadget(ctx, mo, o);

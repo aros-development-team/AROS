@@ -46,6 +46,8 @@ using BOOL = int;
 using APTR = void *;
 using CONST_STRPTR = const char *;
 
+#include "bitmap-defines.inc"
+
 #define TRUE       1
 #define FALSE      0
 #define TAG_DONE   0UL
@@ -133,6 +135,7 @@ struct M68KEmuContext
     ULONG *gobj_more[M68KEMU_GOBJ_BLOCKS - 1];
     UWORD num_gobjs;
     BOOL gobjs_full_said, gobjs_bad_said, gobjs_tag_said;
+    struct M68KBitmapPlanes *bitmap_planes;
 };
 struct Task;
 struct M68KTaskState
@@ -204,15 +207,118 @@ static std::map<void *, ULONG> standins;   /* native object -> its m68k stand-in
 static ULONG m68k_object_of(M68KEmuContext *, Object *o) { auto i = standins.find(o); return i == standins.end() ? 0 : i->second; }
 static int native_dispose, native_setattrs, native_getattr, super_calls, keep_discards, keep_adopts, forgets;
 static std::vector<IPTR> native_results;   /* what native NewObjectA got from the class hook */
-static void DisposeObject(Object *) { native_dispose++; }
-static IPTR SetAttrsA(Object *, TagItem *) { return ++native_setattrs; }
-static ULONG get_attr(M68KEmuContext *, ULONG, Object *, ULONG, ULONG) { return ++native_getattr; }
-static IPTR DoSuperMethodA(Class *, Object *, Msg) { return ++super_calls; }
-static IPTR CoerceMethodA(Class *, APTR, Msg) { std::abort(); }
-static IPTR CoerceMethod(Class *, APTR, ULONG) { std::abort(); }
+static IPTR m68k_class_hook(struct Hook *h, Object *o, Msg msg);
 struct Window;
 struct Requester;
-static IPTR do_method(M68KEmuContext *, ULONG, Object *, ULONG, Window *, Requester *, BOOL) { std::abort(); }
+struct Gadget { int unused; };
+
+#ifdef HAS_BITMAP_HANDOFF
+using PLANEPTR = UBYTE *;
+struct BitMap { UWORD BytesPerRow, Rows; UBYTE Flags, Depth; UWORD pad; PLANEPTR Planes[8]; };
+void m68k_bitmap_detach(M68KEmuContext *c, BitMap *bm);
+static BitMap bitmap, *picture_bitmap;
+static UBYTE rasters[2][8];
+static unsigned bitmap_frees;
+static BOOL restored_at_dispatch, restored_at_free, class_bitmap_received;
+static Class picture_class = { {}, nullptr, "picture.datatype", 0x0dc0 };
+static struct { _Object header; alignas(_Object) Gadget gadget; } picture;
+static Object *const picture_object = reinterpret_cast<Object *>(&picture.gadget);
+static constexpr ULONG picture_addr = 0x6800;
+static void w32(ULONG a, ULONG v);
+
+static BOOL original_planes(const BitMap *bm)
+{
+    return bm == &bitmap && bm->Planes[0] == rasters[0] && bm->Planes[1] == rasters[1];
+}
+
+static void FreeBitMap(BitMap *bm)
+{
+    ++bitmap_frees;
+    restored_at_free = original_planes(bm);
+}
+
+static IPTR picture_dispatch(Object *o, Msg msg)
+{
+    TagItem *tags = reinterpret_cast<opSet *>(msg)->ops_AttrList;
+    for (TagItem *ti; (ti = NextTagItem(&tags)); )
+    {
+        if (ti->ti_Tag == PDTA_BitMap)
+        {
+            picture_bitmap = reinterpret_cast<BitMap *>(ti->ti_Data);
+            restored_at_dispatch = original_planes(picture_bitmap) && !ctx.bitmap_planes;
+        }
+        else if (ti->ti_Tag == PDTA_ClassBitMap)
+        {
+            /* The class supplies this source bitmap and keeps ownership. */
+            class_bitmap_received = ti->ti_Data == reinterpret_cast<IPTR>(&bitmap);
+        }
+    }
+    if (msg->MethodID == OM_NEW)
+    {
+        picture.header.o_Class = reinterpret_cast<Class *>(o);
+        add_shadow(picture_addr, picture_object, 31);
+        standins[picture_object] = picture_addr;
+        w32(picture_addr - 4, picture.header.o_Class->m68k);
+        return reinterpret_cast<IPTR>(picture_object);
+    }
+    return 1;
+}
+#endif
+
+static void DisposeObject(Object *o)
+{
+    ++native_dispose;
+#ifdef HAS_BITMAP_HANDOFF
+    if (o == picture_object && picture_bitmap)
+    {
+        FreeBitMap(picture_bitmap);
+        picture_bitmap = nullptr;
+    }
+#else
+    (void)o;
+#endif
+}
+
+static IPTR SetAttrsA(Object *o, TagItem *tags)
+{
+    ++native_setattrs;
+#ifdef HAS_BITMAP_HANDOFF
+    if (o == picture_object)
+    {
+        opSet msg = { OM_SET, tags, nullptr };
+        Class *cl = OCLASS(o);
+        if (class_rec(&ctx, cl))
+            return m68k_class_hook(&cl->cl_Dispatcher, o, reinterpret_cast<Msg>(&msg));
+        return picture_dispatch(o, reinterpret_cast<Msg>(&msg));
+    }
+#else
+    (void)o;
+    (void)tags;
+#endif
+    return native_setattrs;
+}
+
+static IPTR SetGadgetAttrsA(Gadget *gadget, Window *, Requester *, TagItem *tags)
+{
+    return SetAttrsA(reinterpret_cast<Object *>(gadget), tags);
+}
+
+static ULONG get_attr(M68KEmuContext *, ULONG, Object *, ULONG, ULONG) { return ++native_getattr; }
+static IPTR DoSuperMethodA(Class *, Object *, Msg) { return ++super_calls; }
+static IPTR CoerceMethodA(Class *cl, APTR o, Msg msg)
+{
+#ifdef HAS_BITMAP_HANDOFF
+    if (cl == &picture_class)
+        return picture_dispatch(static_cast<Object *>(o), msg);
+#else
+    (void)cl;
+    (void)o;
+    (void)msg;
+#endif
+    std::abort();
+}
+static IPTR CoerceMethod(Class *, APTR, ULONG) { std::abort(); }
+static IPTR do_method(M68KEmuContext *, ULONG, Object *, ULONG, Window *, Requester *, BOOL);
 static void keep_discard(M68KEmuContext *, UWORD) { keep_discards++; }
 static void keep_adopt(M68KEmuContext *, UWORD, ULONG) { keep_adopts++; }
 static void sync_gadget(M68KEmuContext *, ULONG, Object *) {}
@@ -261,7 +367,6 @@ struct FakeCpu { ULONG d[8], a[8]; };
 static ULONG M68KEmu_GetD(void *cpu, int n) { return static_cast<FakeCpu *>(cpu)->d[n]; }
 static ULONG M68KEmu_GetA(void *cpu, int n) { return static_cast<FakeCpu *>(cpu)->a[n]; }
 
-static IPTR m68k_class_hook(struct Hook *h, Object *o, Msg msg);
 static Class *public_class;   /* the class FindClass finds by the name "Pub" */
 static Class *constructor_override;
 static Class *FindClass(const char *id) { return id && !std::strcmp(id, "Pub") ? public_class : nullptr; }
@@ -275,6 +380,13 @@ static Object *NewObjectA(Class *cl, unsigned char *id, TagItem *t)
         native_saw.push_back(ti->ti_Data);
     if (!cl && id)
         cl = FindClass(reinterpret_cast<const char *>(id));
+#ifdef HAS_BITMAP_HANDOFF
+    if (cl == &picture_class)
+    {
+        opSet m = { OM_NEW, t, nullptr };
+        return reinterpret_cast<Object *>(picture_dispatch(reinterpret_cast<Object *>(cl), reinterpret_cast<Msg>(&m)));
+    }
+#endif
     if (!cl || !class_rec(nullptr, cl))
         return nullptr;   /* a native class: only what it got is looked at */
     if (constructor_override)
@@ -290,6 +402,32 @@ static Object *NewObjectA(Class *cl, unsigned char *id, TagItem *t)
 #include "intern.inc"
 #include "boopsi.inc"
 #include "shadow.inc"
+
+#ifdef HAS_BITMAP_HANDOFF
+static BitMap *m68k_bitmap_in(M68KEmuContext *c, ULONG addr, BitMap *) { return shadow_lookup(c, addr); }
+static BitMap *AllocBitMap(ULONG width, ULONG rows, ULONG depth, ULONG flags, BitMap *friend_bitmap)
+{
+    if (width != 32 || rows != 2 || depth != 2 || flags != BMF_CLEAR || friend_bitmap)
+        std::abort();
+    std::memset(rasters, 0, sizeof(rasters));
+    bitmap = {4, 2, BMF_STANDARD, 2, 0, {rasters[0], rasters[1]}};
+    return &bitmap;
+}
+static ULONG shadow_create_by_name(M68KEmuContext *c, const char *, void *native)
+{
+    ULONG mb = M68KEmu_HeapAlloc(c, 40, MEMF_CLEAR);
+    add_shadow(mb, native, 9);
+    return mb;
+}
+static const void *shadow_find_layout(const char *) { return nullptr; }
+static void shadow_destroy(M68KEmuContext *, const void *, ULONG mb) { remove_shadow(mb); }
+static void CopyMem(const void *src, void *dst, ULONG size) { std::memcpy(dst, src, size); }
+static ULONG value_to_m68k(M68KEmuContext *, IPTR value) { return (ULONG)value; }
+#include "bitmap-planes.inc"
+#include "bitmap-methods.inc"
+#else
+static IPTR do_method(M68KEmuContext *, ULONG, Object *, ULONG, Window *, Requester *, BOOL) { std::abort(); }
+#endif
 
 static unsigned checks;
 #define CHECK(condition) do { ++checks; if (!(condition)) { \
@@ -326,6 +464,135 @@ static IPTR call(IPTR (*f)(M68KEmuContext *, void *), ULONG a0, ULONG a1 = 0, UL
 
 struct Seen { ULONG cls, id, a, b, obj; };
 static std::vector<Seen> seen;
+
+#ifdef HAS_BITMAP_HANDOFF
+static unsigned test_bitmap_handoff(Class *subclass)
+{
+    enum Route { SET_ATTRS, SET_GADGET_ATTRS, NEW_OBJECT, DO_METHOD, SUPER_NEW, SUPER_SET,
+                 COERCE_NEW, COERCE_SET, DEST_BITMAP, CLASS_BITMAP };
+    const struct { Route route; const char *name; } cases[] = {
+        { SET_ATTRS, "SetAttrsA" },
+        { SET_GADGET_ATTRS, "SetGadgetAttrsA" },
+        { NEW_OBJECT, "NewObjectA" },
+        { DO_METHOD, "DoMethod OM_SET" },
+        { SUPER_NEW, "DoSuperMethod OM_NEW (forwarded message)" },
+        { SUPER_SET, "DoSuperMethod OM_SET (forwarded message)" },
+        { COERCE_NEW, "CoerceMethod OM_NEW (fresh message)" },
+        { COERCE_SET, "CoerceMethod OM_SET (fresh message)" },
+        { DEST_BITMAP, "PDTA_DestBitMap control" },
+        { CLASS_BITMAP, "PDTA_ClassBitMap control" },
+    };
+    constexpr ULONG attrs = 0x3700, message = 0x3740, more = 0x3780;
+    constexpr ULONG entry = 0x9200;
+    unsigned failed = 0;
+    /* Earlier cases use synthetic addresses for their objects and messages.
+       Start above them, in the range where tag translation resolves shadows. */
+    heap_free.clear();
+    heap_top = M68KEMU_HEAP_BASE + 0x4000;
+    add_shadow(picture_class.m68k, &picture_class, SHADOW_BCLASS);
+    subclass->cl_Super = &picture_class;
+
+    for (const auto &test : cases)
+    {
+        const bool guest = test.route >= SUPER_NEW && test.route <= COERCE_SET;
+        const bool fresh = test.route == COERCE_NEW || test.route == COERCE_SET;
+        const bool create = test.route == NEW_OBJECT || test.route == SUPER_NEW || test.route == COERCE_NEW;
+        const bool adopts = test.route < DEST_BITMAP;
+        const ULONG tag = adopts ? PDTA_BitMap : test.route == DEST_BITMAP ? PDTA_DestBitMap : PDTA_ClassBitMap;
+        const ULONG mc = guest ? subclass->m68k : picture_class.m68k;
+        bool guest_saw_projection = false;
+        ULONG mo = 0;
+        ULONG mb = 0;
+        bitmap_frees = 0;
+        restored_at_dispatch = restored_at_free = class_bitmap_received = FALSE;
+        picture_bitmap = nullptr;
+
+        dispatchers[entry] = [&](const ULONG *regs) -> ULONG {
+            const ULONG id = m68k_read32(&ctx, regs[9]);
+            const ULONG list = m68k_read32(&ctx, regs[9] + 4);
+            FakeCpu cpu = {};
+            cpu.a[0] = picture_class.m68k;
+            cpu.a[1] = regs[9];
+            cpu.a[2] = regs[10];
+            if (list == attrs)
+                guest_saw_projection = ctx.bitmap_planes &&
+                    m68k_read32(&ctx, list) == TAG_MORE && m68k_read32(&ctx, list + 4) == more &&
+                    m68k_read32(&ctx, more) == PDTA_BitMap && m68k_read32(&ctx, more + 4) == mb &&
+                    bitmap.Planes[0] == arena + m68k_read32(&ctx, mb + 8) &&
+                    bitmap.Planes[1] == arena + m68k_read32(&ctx, mb + 12);
+            if (fresh && list == attrs)
+            {
+                w32(message, id);
+                w32(message + 4, list);
+                cpu.a[1] = message;
+            }
+            return (ULONG)thunk_boopsi_dispatch(&ctx, &cpu);
+        };
+        if (!create)
+            mo = (ULONG)new_object(mc, 0);
+        FakeCpu alloc = {{32, 2, 2, BMF_CLEAR}, {}};
+        mb = (ULONG)thunk_gfx_AllocBitMap_m(&ctx, &alloc);
+        const ULONG p0 = m68k_read32(&ctx, mb + 8), p1 = m68k_read32(&ctx, mb + 12);
+        CHECK(mb >= M68KEMU_HEAP_BASE && mb < ctx.mem_size &&
+              m68k_to_host_or_shadow(&ctx, mb) == &bitmap);
+        CHECK(p0 && p1 && ctx.bitmap_planes && bitmap.Planes[0] == arena + p0 && bitmap.Planes[1] == arena + p1);
+        std::memset(arena + p0, 0xa5, sizeof(rasters[0]));
+        std::memset(arena + p1, 0x5a, sizeof(rasters[1]));
+        w32(attrs, TAG_MORE);
+        w32(attrs + 4, more);
+        w32(more, tag);
+        w32(more + 4, mb);
+        w32(more + 8, TAG_DONE);
+
+        IPTR result = 1;
+        if (create)
+            mo = (ULONG)new_object(mc, attrs);
+        else if (test.route == SET_GADGET_ATTRS)
+        {
+            FakeCpu cpu = {{}, {mo, 0, 0, attrs}};
+            result = m68k_SetGadgetAttrsA(&ctx, &cpu);
+        }
+        else if (test.route == DO_METHOD)
+        {
+            w32(message, OM_SET);
+            w32(message + 4, attrs);
+            FakeCpu cpu = {{}, {mc, message, mo}};
+            result = thunk_boopsi_dispatch(&ctx, &cpu);
+        }
+        else
+            result = call(m68k_SetAttrsA, mo, attrs);
+
+        const bool held = ctx.bitmap_planes && bitmap.Planes[0] == arena + p0 && bitmap.Planes[1] == arena + p1;
+        const bool offered = picture_bitmap == &bitmap;
+        call(m68k_DisposeObject, mo);
+        UBYTE expected[2][8];
+        std::memset(expected[0], 0xa5, sizeof(expected[0]));
+        std::memset(expected[1], 0x5a, sizeof(expected[1]));
+        const bool disposed_safely = offered && restored_at_dispatch && restored_at_free &&
+            bitmap_frees == 1 && !ctx.bitmap_planes && !m68k_read32(&ctx, mb + 8) &&
+            !m68k_read32(&ctx, mb + 12) && !std::memcmp(rasters, expected, sizeof(rasters));
+        const bool kept_by_caller = held && !offered && !bitmap_frees && ctx.bitmap_planes &&
+            class_bitmap_received == (test.route == CLASS_BITMAP);
+        const bool ok = mo == picture_addr && result && (!guest || guest_saw_projection) &&
+            (adopts ? disposed_safely : kept_by_caller);
+        std::printf("%s %s\n", ok ? "PASS" : "FAIL", test.name);
+        if (!ok)
+            std::printf("  object=%x result=%llu guest_projection=%d offered=%d restored_at_dispatch=%d "
+                        "restored_at_free=%d frees=%u record_live=%d class_bitmap_received=%d\n",
+                        mo, (unsigned long long)result, guest_saw_projection, offered, restored_at_dispatch,
+                        restored_at_free, bitmap_frees, ctx.bitmap_planes != nullptr, class_bitmap_received);
+        failed += !ok;
+        m68k_bitmap_cleanup(&ctx);
+        remove_shadow(mb);
+        standins.erase(picture_object);
+        dispatchers.erase(entry);
+    }
+
+    remove_shadow(picture_class.m68k);
+    std::printf("m68kemu bitmap hand-back: %zu cases, %u failed\n", sizeof(cases) / sizeof(cases[0]), failed);
+    return failed;
+}
+#endif
 
 int main()
 {
@@ -711,4 +978,7 @@ int main()
     CHECK(new_object(0x0e00) != 0);
 
     std::printf("m68kemu guest objects: %u checks, 0 failed\n", checks);
+#ifdef HAS_BITMAP_HANDOFF
+    return test_bitmap_handoff(h) ? 1 : 0;
+#endif
 }

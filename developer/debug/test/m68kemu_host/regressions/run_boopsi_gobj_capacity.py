@@ -105,7 +105,8 @@ def prepare(args, output):
     boopsi_parts = [extract_define(boopsi, n, 'm68kemu_boopsi.c') for n in boopsi_defs]
     dispatch = boopsi_fns.index('thunk_boopsi_dispatch')
     boopsi_fns[dispatch:dispatch] = [
-        name for name in ('native_to_m68k', 'finish_object_dispose', 'object_dispose_active', 'guest_in_new')
+        name for name in ('native_to_m68k', 'finish_object_dispose', 'object_dispose_active',
+                         'guest_in_new', 'object_tags_in')
         if re.search(r'^static [^\n]*\b' + name + r'\s*\(', boopsi, re.M)
     ]
     boopsi_parts += [extract_function(boopsi, n, 'm68kemu_boopsi.c') for n in boopsi_fns]
