@@ -56,12 +56,20 @@ struct M68KEngDomain
     struct HJBackend *code;
 };
 
+/* Experimental MC68040 revision $41 internal state. */
+#define MJ_FPU_SHORT_FRAME 52
+#define MJ_FPU_BUSY_FRAME 100
+
+struct MJFPUTrap;
+
 struct M68KEngCPU
 {
     struct M68KEngDomain *domain;
     APTR host_cpu;
     struct HJCpu *tr;
     struct M68KEngFPUState fpu;
+    unsigned fpu_frame_size;
+    UWORD fpu_frame[MJ_FPU_BUSY_FRAME / 2];
 };
 
 #ifdef __cplusplus
@@ -89,7 +97,7 @@ static inline int mj_fpu_candidate(UWORD opcode)
 }
 
 /* m68kjit_translate.c: the translator as the engine uses it */
-LONG mj_tr_fpu_step(struct M68KEngCPU *cpu, struct M68KEngFPUStep *step, uint32_t *trap_pc);
+LONG mj_tr_fpu_step(struct M68KEngCPU *cpu, struct M68KEngFPUStep *step, struct MJFPUTrap *trap);
 int mj_tr_runs(void);
 #ifdef M68KJIT_TEST_SEAMS
 const char *mj_tr_exec_memory_kind(void);       /* for a line of the host checks */

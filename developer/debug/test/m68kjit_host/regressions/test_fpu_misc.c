@@ -74,8 +74,11 @@ static void t_fpu_misc_exceptions(void)
     CHECK(ops->fpu_set_state(m.c, &want) == M68KENG_OK);
     set(m.c, R_A(0), L_DATA);
     x = one(&m, program, 2, 2);
-    CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 11 && !x.retired && x.pc == L_ENTRY);
-    CHECK(reg(m.c, R_A(0)) == L_DATA && m.h.nlog == 0);
+    CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 49 && x.retired == 1 && x.pc == L_ENTRY);
+    CHECK(x.address == L_ENTRY + 4);
+    CHECK(reg(m.c, R_A(0)) == L_DATA + 12 && m.h.nlog == 6);
+    for (unsigned i = 0; i < 6; i++)
+        CHECK(logged(&m.h, i, 0, L_DATA + 2 * i, 2));
     expect_fpu(m.c, &want);
     m_close(&m);
 }

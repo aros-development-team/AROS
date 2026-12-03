@@ -312,6 +312,7 @@ static LONG mj_fpu_set_state(struct M68KEngCPU *c, const struct M68KEngFPUState 
         return M68KENG_ERR_STATE;
     memcpy((UBYTE *)&c->fpu + from, (const UBYTE *)state + from,
            M68KENG_FPU_V1_SIZE_STATE - from);
+    c->fpu_frame_size = 0;
     return M68KENG_OK;
 }
 

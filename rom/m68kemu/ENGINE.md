@@ -120,10 +120,11 @@ capability checks above.
 In version 1, each pair of array entries gives an FP register's 16-bit
 sign/exponent and its 64-bit significand with the explicit integer bit.
 The three 32-bit control, status and instruction address registers follow.
-The transfer preserves all these bits exactly. The version 1 internal
-state is null, with `internal_version = M68KENG_FPU_INTERNAL_V1` and
-`internal_size = 0`. Future internal representations use a version and
-payload length understood by the receiving engine.
+The transfer preserves all these bits exactly. The version 1 record
+carries `internal_version = M68KENG_FPU_INTERNAL_V1` and
+`internal_size = 0`. On the experimental exception path, snapshots
+project the architectural registers. Importing one clears the internal
+frame. Transfer that frame separately using guest FSAVE and FRESTORE.
 
 A fresh CPU starts with zero register bits and null internal state.
 Set a version 1 snapshot with those values to reset the FPU of a reused
@@ -160,20 +161,39 @@ terminate the run. The operation checks the record size, domain busy
 state and current memory map. The run counter and retired total from
 `get_stats` cover `run()`; the host accounts for interpreter dispatch
 separately. Architectural FPU exceptions need further ABI support before
-the profile is offered. The prefetched step declines a taken `FTRAPcc`
-and a branch to an odd PC because its result has no exception outcome.
+the profile is offered. The prefetched step declines enabled FP
+exceptions, taken `FTRAPcc`, and branches to an odd PC before effects.
+A load that could raise an enabled exception on this path requires a
+direct RAM operand and an EA without a memory-indirect read.
 
 On a terminal host stop during an experimental `FMOVEM.X`, earlier
 memory writes and complete FP register loads remain visible. A partial
 register load leaves that register intact. The D/A values and PC stay at
 the instruction boundary. Each register transfer uses six word accesses.
 
-Experimental supervisor-mode `FSAVE` emits the four-byte null internal
-state. `FRESTORE` of a null frame initializes FP0 through FP7 to quiet NaNs
-and clears FPCR, FPSR and FPIAR. Frame recognition and any indirect pointer
-needed for it must be readable from direct RAM so the engine can decline a
-non-null frame before a host read. The prefetched step declines both
-instructions in user mode.
+Experimental supervisor-mode `FSAVE` emits a pending exception frame
+and clears it after a successful transfer. The earlier null-only
+behavior applies when there is no pending frame. `FRESTORE` of a null
+frame initializes FP0 through FP7 to quiet NaNs and clears FPCR, FPSR and
+FPIAR. Restoring a supported exception frame reinstates its internal
+bytes. FP register and control values are transferred separately.
+Frame recognition and any indirect pointer needed for it must be
+readable from direct RAM so an unsupported header can be declined
+before a host read. The prefetched step declines both instructions in
+user mode.
+
+The exception frames use the MC68040 revision `$41` short format
+(`41 30`, 52 bytes) for E1 and busy format (`41 60`, 100 bytes) for E3.
+The Motorola FPSP sources describe the revision, sizes, and the E1/E3,
+command, operand, and writeback field locations. The engine derives
+the bytes it can represent from the instruction, FP state and
+intermediate result. It initializes unmodeled microsequencer fields
+to zero. These images need hardware comparison before native FPSP
+use. Restore accepts these two headers and preserves their full byte
+images, including handler edits. Reissuing a pending exception or
+resuming the hardware pipeline after restore requires further work.
+On a host abort, partial stores remain visible and the frame and EA
+register stay at the instruction boundary.
 
 The experimental helper also completes the FPSP operations `FINT` and
 `FINTRZ` in extended precision. `FSGLMUL` and `FSGLDIV` truncate each
@@ -330,6 +350,45 @@ including any optional operand. The host uses it as the saved next PC and
 uses `pc` as the instruction address in a format 2 frame. `retired`
 excludes the trapping instruction. The engine may have set masked BSUN
 status in FPSR. The host owns delivery of the CPU exception frame.
+
+Enabled FP exceptions in an experimental `run()` also report
+`STOP_EXCEPTION`. The engine reports the highest-priority bit set in
+both the current exception and enable bytes.
+
+| Priority (highest first) | Vector |
+| --- | --- |
+| BSUN | 48 |
+| SNAN | 54 |
+| OPERR | 52 |
+| OVFL | 53 |
+| UNFL | 51 |
+| DZ | 50 |
+| INEX2, then INEX1 | 49 |
+
+`pc` and `opcode` identify the raising instruction and the engine PC
+stays there. `address` holds the PC to stack. For BSUN this is the
+instruction to retry. For the arithmetic and conversion traps it is
+the continuation after all extension words. The engine has updated
+FPSR and FPIAR, which identifies the raising instruction. Source
+memory reads and their completed address updates are visible.
+
+BSUN stops before any condition-dependent effect. For a register
+operation, SNAN, OPERR, DZ, OVFL, and UNFL preserve the FP destination
+and its condition-code byte. An inexact trap leaves the rounded
+result and its condition codes. A move out commits the existing
+deterministic conversion result and preserves the FPSR condition
+codes. This uses the subset's conversion rules where bare hardware
+may write unspecified bits. Only completed conversion stores and
+inexact register results contribute to `retired` at this exit. A host
+must deliver the event without replaying those instructions.
+
+The engine posts E3 outcomes in the same `run()` that encounters the
+arithmetic instruction. Native deferred delivery, CPU stack format
+selection, effective-address metadata for move-out frames and RTE
+remain host integration work. INEX1 participates in selection and
+accrual. Binary arithmetic and conversions currently generate INEX2.
+A decimal producer and the vector 55 unsupported-data path require
+their own FPSP work. The advertised profile is BASE.
 
 ## 7. Calls, ownership and concurrency
 

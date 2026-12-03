@@ -337,7 +337,6 @@ static void check_fpu_arith_decline(struct M *m, const struct FPUArithDecline *c
         };
         struct M68KEngFPUStep before;
         struct M68KEngFPUState want = fpu_reset;
-        struct M68KEngExit x;
 
         want.fpcr = cases[i].fpcr;
         want.fpsr = 0x0A35BC10;
@@ -351,12 +350,6 @@ static void check_fpu_arith_decline(struct M *m, const struct FPUArithDecline *c
         memcpy(&before, &step, sizeof(step));
         CHECK(ops->fpu_step(m->c, &step) == M68KENG_ERR_UNSUPPORTED);
         CHECK(!memcmp(&step, &before, sizeof(step)) && m->h.nlog == 0);
-        expect_fpu(m->c, &want);
-
-        set(m->c, R_A(0), L_DATA);
-        x = one(m, code, 2, 1);
-        CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 11 && !x.retired && x.pc == L_ENTRY);
-        CHECK(reg(m->c, R_A(0)) == L_DATA && m->h.nlog == 0);
         expect_fpu(m->c, &want);
     }
 }
@@ -406,12 +399,19 @@ static void t_fpu_arith_decline(void)
         }
         want.fpcr = 0x2000;
         CHECK(ops->fpu_set_state(m.c, &want) == M68KENG_OK);
+        put32(&m, L_DATA, 0x3FFF0000);
+        put32(&m, L_DATA + 4, 0x80000000);
+        put32(&m, L_DATA + 8, 0);
         add_range(&m.h, L_DATA + 4, L_DATA + 6, M68KENG_RANGE_READ_HOST);
         m.h.map.generation++;
         set(m.c, R_A(0), L_DATA);
         x = one(&m, code, 2, 1);
-        CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 11 && !x.retired);
-        CHECK(m.h.nlog == 0 && reg(m.c, R_A(0)) == L_DATA);
+        CHECK(x.reason == M68KENG_STOP_BUDGET && x.retired == 1);
+        CHECK(m.h.nlog == 1 && logged(&m.h, 0, 0, L_DATA + 4, 2));
+        CHECK(reg(m.c, R_A(0)) == L_DATA + 12);
+        want.fp_sign_exp[1] = 0x3FFF;
+        want.fp_significand[1] = UINT64_C(1) << 63;
+        want.fpiar = L_ENTRY;
         expect_fpu(m.c, &want);
     }
     {

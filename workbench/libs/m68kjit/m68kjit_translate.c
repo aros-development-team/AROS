@@ -1340,7 +1340,7 @@ enum { FP_NEAREST, FP_TO_ZERO, FP_DOWN, FP_UP };
 enum
 {
     FP_BSUN = 0x8000, FP_SNAN = 0x4000, FP_OPERR = 0x2000, FP_OVFL = 0x1000,
-    FP_UNFL = 0x0800, FP_DZ = 0x0400, FP_INEX2 = 0x0200, FP_AIOP = 0x80
+    FP_UNFL = 0x0800, FP_DZ = 0x0400, FP_INEX2 = 0x0200, FP_INEX1 = 0x0100, FP_AIOP = 0x80
 };
 enum { FP_N = 0x08000000, FP_Z = 0x04000000, FP_I = 0x02000000, FP_NAN = 0x01000000 };
 #define FP_BIAS 16383
@@ -1357,6 +1357,14 @@ struct HJFloatFormat
 {
     unsigned fraction;
     int min_exp, max_exp;
+};
+
+/* Normalized result before applying the destination exponent limit. */
+struct HJFloatIntermediate
+{
+    uint64_t sig;
+    int exponent;
+    unsigned sign, tail;
 };
 
 static const struct HJFloatFormat fpu_precision[] =
@@ -1483,12 +1491,13 @@ static struct HJFloat fpu_quiet(struct HJFloat value, unsigned *status)
    destination's minimum exponent and a clear explicit integer bit. */
 static struct HJFloat fpu_round_finite(uint64_t sig, unsigned tail, int exponent, unsigned sign,
                                       const struct HJFloatFormat *fmt, unsigned mode,
-                                      unsigned *status)
+                                      unsigned *status, struct HJFloatIntermediate *intermediate)
 {
     unsigned low_bits = 63 - fmt->fraction;
     unsigned shift = low_bits;
     uint64_t limit = UINT64_MAX >> low_bits;
 
+    *intermediate = (struct HJFloatIntermediate){sig, exponent, sign, tail};
     if (exponent < fmt->min_exp)
     {
         *status |= FP_UNFL;
@@ -1517,7 +1526,7 @@ static struct HJFloat fpu_round_finite(uint64_t sig, unsigned tail, int exponent
 }
 
 static struct HJFloat fpu_round_float(struct HJFloat value, const struct HJFloatFormat *fmt,
-                                      unsigned mode, unsigned *status)
+                                      unsigned mode, unsigned *status, struct HJFloatIntermediate *intermediate)
 {
     unsigned sign = value.se & 0x8000;
     int exponent = (value.se & 0x7FFF) - FP_BIAS;
@@ -1527,7 +1536,7 @@ static struct HJFloat fpu_round_float(struct HJFloat value, const struct HJFloat
     if (!value.sig)
         return (struct HJFloat){0, (uint16_t)sign};
     exponent = fpu_normalize(&value.sig, exponent);
-    return fpu_round_finite(value.sig, 0, exponent, sign, fmt, mode, status);
+    return fpu_round_finite(value.sig, 0, exponent, sign, fmt, mode, status, intermediate);
 }
 
 static struct HJFloat fpu_dyadic_nan(struct HJFloat dst, struct HJFloat src, unsigned *status)
@@ -1640,7 +1649,8 @@ static __uint128_t fpu_align(uint64_t sig, unsigned gap)
 }
 
 static struct HJFloat fpu_add(struct HJFloat dst, struct HJFloat src, int subtract,
-                              const struct HJFloatFormat *fmt, unsigned mode, unsigned *status)
+                              const struct HJFloatFormat *fmt, unsigned mode, unsigned *status,
+                              struct HJFloatIntermediate *intermediate)
 {
     int dst_exp, src_exp, order;
     unsigned sign;
@@ -1689,11 +1699,12 @@ static struct HJFloat fpu_add(struct HJFloat dst, struct HJFloat src, int subtra
         dst_exp--;
     }
     return fpu_round_finite((uint64_t)(sum >> 3), (unsigned)(sum & 7), dst_exp,
-                            sign, fmt, mode, status);
+                            sign, fmt, mode, status, intermediate);
 }
 
 static struct HJFloat fpu_mul(struct HJFloat dst, struct HJFloat src,
-                              const struct HJFloatFormat *fmt, unsigned mode, unsigned *status)
+                              const struct HJFloatFormat *fmt, unsigned mode, unsigned *status,
+                              struct HJFloatIntermediate *intermediate)
 {
     unsigned sign = (dst.se ^ src.se) & 0x8000;
     int dst_inf = fpu_special(dst), src_inf = fpu_special(src);
@@ -1724,11 +1735,13 @@ static struct HJFloat fpu_mul(struct HJFloat dst, struct HJFloat src,
         product <<= 1;
     low = (uint64_t)product;
     tail = (unsigned)(low >> 63) << 2 | ((low & ~FP_INTEGER_BIT) != 0);
-    return fpu_round_finite((uint64_t)(product >> 64), tail, exponent, sign, fmt, mode, status);
+    return fpu_round_finite((uint64_t)(product >> 64), tail, exponent, sign, fmt, mode,
+                            status, intermediate);
 }
 
 static struct HJFloat fpu_div(struct HJFloat dst, struct HJFloat src,
-                              const struct HJFloatFormat *fmt, unsigned mode, unsigned *status)
+                              const struct HJFloatFormat *fmt, unsigned mode, unsigned *status,
+                              struct HJFloatIntermediate *intermediate)
 {
     unsigned sign = (dst.se ^ src.se) & 0x8000;
     int dst_inf = fpu_special(dst), src_inf = fpu_special(src);
@@ -1776,11 +1789,13 @@ static struct HJFloat fpu_div(struct HJFloat dst, struct HJFloat src,
         rem <<= 1;
     }
     tail = (unsigned)(quotient & 1) << 2 | (rem != 0);
-    return fpu_round_finite((uint64_t)(quotient >> 1), tail, exponent, sign, fmt, mode, status);
+    return fpu_round_finite((uint64_t)(quotient >> 1), tail, exponent, sign, fmt, mode,
+                            status, intermediate);
 }
 
 static struct HJFloat fpu_sqrt(struct HJFloat src, const struct HJFloatFormat *fmt,
-                               unsigned mode, unsigned *status)
+                               unsigned mode, unsigned *status,
+                               struct HJFloatIntermediate *intermediate)
 {
     int exponent;
     __uint128_t radicand, root = 0, rem = 0;
@@ -1819,7 +1834,8 @@ static struct HJFloat fpu_sqrt(struct HJFloat src, const struct HJFloatFormat *f
         }
     }
     tail = (unsigned)(root & 1) << 2 | (rem != 0);
-    return fpu_round_finite((uint64_t)(root >> 1), tail, exponent / 2, 0, fmt, mode, status);
+    return fpu_round_finite((uint64_t)(root >> 1), tail, exponent / 2, 0, fmt, mode,
+                            status, intermediate);
 }
 
 static uint64_t fpu_binary_bits(struct HJFloat value, const struct HJFloatFormat *fmt)
@@ -2049,43 +2065,66 @@ static LONG fpu_frame_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step
     unsigned reg = step->opcode & 7, mode = (step->opcode >> 3) & 7;
     int restore = (step->opcode & 0x0040u) != 0, blocked = 0;
     unsigned allowed = restore ? M_CTRL | M(EA_POST) : M_CALT | M(EA_PRE);
+    unsigned size = owner->fpu_frame_size ? owner->fpu_frame_size : 4;
     uint32_t addr;
 
     if (!(step->sr & 0x2000u) ||
-        !decode_ea_full(&d, mode, reg, 4, allowed, &ea, &indirect) || d.bad)
+        !decode_ea_full(&d, mode, reg, size, allowed, &ea, &indirect) || d.bad)
         return M68KENG_ERR_UNSUPPORTED;
     c->st->abort = 0;
-    addr = fpu_address(c, step, &ea, &indirect, 4, restore ? &blocked : NULL);
+    addr = fpu_address(c, step, &ea, &indirect, size, restore ? &blocked : NULL);
     if (c->st->abort)
         return M68KENG_ERR_STATE;
     if (restore)
     {
-        /* The null frame has version zero. Identify it without a host
-           callback so an unsupported frame leaves no guest side effects. */
-        if (blocked || !mj_direct(owner->domain, addr, 2, M68KENG_RANGE_READ_HOST) ||
-            (mj_read(c, addr, 2, step->pc) & 0xFF00u))
+        uint16_t words[MJ_FPU_BUSY_FRAME / 2], header;
+
+        /* Reject an unrecognized header before an access through the bus. */
+        if (blocked || !mj_direct(owner->domain, addr, 2, M68KENG_RANGE_READ_HOST))
             return M68KENG_ERR_UNSUPPORTED;
-        mj_read(c, addr + 2, 2, step->pc);
+        header = (uint16_t)mj_read(c, addr, 2, step->pc);
+        if (!(header & 0xFF00u))
+            size = 4;
+        else if (header == 0x4130u)
+            size = MJ_FPU_SHORT_FRAME;
+        else if (header == 0x4160u)
+            size = MJ_FPU_BUSY_FRAME;
+        else
+            return M68KENG_ERR_UNSUPPORTED;
+        words[0] = header;
+        fpu_transfer_memory(c, step->pc, addr + 2, size - 2, words + 1, 0, 0);
         if (c->st->abort)
             return M68KENG_ERR_STATE;
-        for (unsigned i = 0; i < 8; i++)
+        if (size == 4)
         {
-            fpu->fp_sign_exp[i] = 0x7FFF;
-            fpu->fp_significand[i] = UINT64_MAX;
+            for (unsigned i = 0; i < 8; i++)
+            {
+                fpu->fp_sign_exp[i] = 0x7FFF;
+                fpu->fp_significand[i] = UINT64_MAX;
+            }
+            fpu->fpcr = fpu->fpsr = fpu->fpiar = 0;
+            owner->fpu_frame_size = 0;
         }
-        fpu->fpcr = fpu->fpsr = fpu->fpiar = 0;
+        else
+        {
+            memcpy(owner->fpu_frame, words, size);
+            owner->fpu_frame_size = size;
+        }
     }
     else
     {
-        /* The work-in-progress model has only null internal state. */
-        slow_access(c->st, addr, 0, SLOW_W32, step->pc);
+        if (owner->fpu_frame_size)
+            fpu_transfer_memory(c, step->pc, addr, size, owner->fpu_frame, 1, 0);
+        else
+            slow_access(c->st, addr, 0, SLOW_W32, step->pc);
         if (c->st->abort)
             return M68KENG_ERR_STATE;
+        owner->fpu_frame_size = 0;
     }
     if (ea.mode == EA_PRE)
         step->a[reg] = addr;
     else if (ea.mode == EA_POST)
-        step->a[reg] = addr + 4;
+        step->a[reg] = addr + size;
     step->next_pc = d.at;
     return M68KENG_OK;
 }
@@ -2095,14 +2134,16 @@ static void fpu_update_status(struct M68KEngFPUState *fpu, uint32_t cc,
 {
     unsigned accrued = 0;
 
-    if (status & (FP_SNAN | FP_OPERR))
+    if (status & (FP_BSUN | FP_SNAN | FP_OPERR))
         accrued |= 0x80;
     if (status & FP_OVFL)
         accrued |= 0x40;
     if (status & FP_DZ)
         accrued |= 0x10;
-    if (status & FP_INEX2)
-        accrued |= (status & FP_UNFL) ? 0x28 : 0x08;
+    if ((status & (FP_UNFL | FP_INEX2)) == (FP_UNFL | FP_INEX2))
+        accrued |= 0x20;
+    if (status & (FP_OVFL | FP_INEX2 | FP_INEX1))
+        accrued |= 0x08;
     fpu->fpsr = (fpu->fpsr & ~0x0000FF00u) | status | accrued;
     if (!out)
         fpu->fpsr = (fpu->fpsr & ~0x0F000000u) | cc;
@@ -2124,13 +2165,92 @@ static int fpu_condition(unsigned predicate, uint32_t fpsr)
     return (truth[predicate & 15] >> cc) & 1;
 }
 
-/* Internal outcomes for run(). The ABI 1.1 prefetched step has no way to
-   return a pending CPU exception or a diagnostic. A non-NULL trap_pc
-   selects the run() path. */
-enum { MJ_FPU_TRAPCC = -1, MJ_FPU_FPSP = -2 };
+/* A non-NULL trap selects run(). The ABI 1.1 prefetched step has no
+   exception result and must decline before effects in that case. */
+enum { MJ_FPU_EXCEPTION = -1, MJ_FPU_FPSP = -2 };
+
+struct MJFPUTrap
+{
+    uint32_t stacked_pc;
+    unsigned vector;
+    int completed;
+};
+
+static unsigned fpu_enabled_exception(unsigned status, ULONG fpcr)
+{
+    /* The enable byte is ordered from highest to lowest priority. */
+    unsigned enabled = status & fpcr & 0xFF00u;
+
+    for (unsigned bit = FP_BSUN; bit >= FP_INEX1; bit >>= 1)
+        if (enabled & bit)
+            return bit;
+    return 0;
+}
+
+static LONG fpu_raise(struct M68KEngCPU *owner, const struct M68KEngFPUStep *step,
+                      struct MJFPUTrap *trap, unsigned exception, uint32_t next,
+                      int completed, struct HJFloat src, struct HJFloat dst,
+                      const struct HJFloatIntermediate *intermediate)
+{
+    static const unsigned vectors[] = {48, 54, 52, 53, 51, 50, 49, 49};
+    unsigned index = 0;
+    int move_out = (step->extension >> 13) == FP_STORE && exception != FP_BSUN;
+    int e3 = !move_out && (exception & (FP_OVFL | FP_UNFL | FP_INEX2 | FP_INEX1));
+    unsigned size = e3 ? MJ_FPU_BUSY_FRAME : MJ_FPU_SHORT_FRAME;
+    UWORD *frame = owner->fpu_frame, *end = frame + size / 2;
+
+    for (unsigned bit = FP_BSUN; bit != exception; bit >>= 1)
+        index++;
+    trap->vector = vectors[index];
+    trap->stacked_pc = exception == FP_BSUN ? step->pc : next;
+    trap->completed = completed;
+
+    /* Motorola 040 FPSP fpsp.h describes these offsets from the end of
+       the frame. The fields below are derived from the instruction and
+       status. Microsequencer state is outside this execution model. */
+    memset(frame, 0, size);
+    frame[0] = (UWORD)(0x4100u | (size - 4));
+    end[-18] = exception == FP_BSUN ? 0 : step->extension;    /* CMDREG1B */
+    end[-14] = e3 ? 0x0200u : 0x0400u;                      /* E_BYTE */
+    if (move_out)
+        end[-14] |= 0x0010u;                               /* T_BYTE: move out */
+    end[-12] = dst.se;                                     /* FPTEMP */
+    fpu_words(end - 10, 8, dst.sig);
+    end[-6] = src.se;                                      /* ETEMP */
+    fpu_words(end - 4, 8, src.sig);
+    if (e3)
+    {
+        if (intermediate->sig)
+        {
+            unsigned exp = (unsigned)(intermediate->exponent + FP_BIAS);
+
+            end[-38] = (UWORD)(intermediate->sign | (exp & 0x7FFFu));  /* WBTEMP */
+            fpu_words(end - 36, 8, intermediate->sig);
+            end[-20] = (UWORD)((intermediate->tail >> 1) << 8 |
+                              (intermediate->tail & 1u) << 7);       /* GRS */
+            end[-16] = (UWORD)(((exp >> 15) & 1u) << 4);                /* WB_BYTE */
+        }
+        fpu_words(end - 32, 4, owner->fpu.fpsr);             /* FPSR_SHADOW */
+        fpu_words(end - 30, 4, step->pc);                    /* FPIARCU */
+        end[-24] = step->extension & 0x0380u;              /* CMDREG3B: FP destination */
+    }
+    owner->fpu_frame_size = size;
+    return MJ_FPU_EXCEPTION;
+}
+
+static LONG fpu_raise_bsun(struct M68KEngCPU *owner, const struct M68KEngFPUStep *step,
+                           struct MJFPUTrap *trap)
+{
+    if (!trap)
+        return M68KENG_ERR_UNSUPPORTED;
+    owner->fpu.fpsr |= FP_BSUN | FP_AIOP;
+    owner->fpu.fpiar = step->pc;
+    return fpu_raise(owner, step, trap, FP_BSUN, step->pc, 0,
+                     (struct HJFloat){0}, (struct HJFloat){0}, NULL);
+}
 
 static LONG fpu_cond_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step,
-                          uint32_t *trap_pc)
+                          struct MJFPUTrap *trap)
 {
     struct M68KEngFPUState *fpu = &owner->fpu;
     struct HJCpu *c = owner->tr;
@@ -2140,16 +2260,13 @@ static LONG fpu_cond_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step,
     unsigned predicate = form == 0x40 ? step->extension : opcode & 0x3F;
     unsigned status = 0;
     uint32_t next;
-    int take;
+    int take, bsun;
 
     if (predicate >= 32)
         return M68KENG_ERR_UNSUPPORTED;
     if ((predicate & 16) && (fpu->fpsr & FP_NAN))
-    {
-        if (fpu->fpcr & FP_BSUN)
-            return M68KENG_ERR_UNSUPPORTED;
         status = FP_BSUN | FP_AIOP;
-    }
+    bsun = (status & fpu->fpcr & FP_BSUN) != 0;
     take = fpu_condition(predicate, fpu->fpsr);
     if (form != 0x40) /* FBcc.W (including FNOP) or FBcc.L */
     {
@@ -2159,8 +2276,10 @@ static LONG fpu_cond_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step,
             disp = (uint32_t)step->extension << 16 | fetch16(&d);
         if (d.bad)
             return M68KENG_ERR_UNSUPPORTED;
+        if (bsun)
+            return fpu_raise_bsun(owner, step, trap);
         next = take ? step->pc + 2 + disp : d.at;
-        if (!trap_pc && (next & 1u))
+        if (!trap && (next & 1u))
             return M68KENG_ERR_UNSUPPORTED;
     }
     else if (mode == 1) /* FDBcc */
@@ -2170,6 +2289,8 @@ static LONG fpu_cond_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step,
 
         if (d.bad)
             return M68KENG_ERR_UNSUPPORTED;
+        if (bsun)
+            return fpu_raise_bsun(owner, step, trap);
         next = d.at;
         if (!take)
         {
@@ -2177,7 +2298,7 @@ static LONG fpu_cond_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step,
 
             if (count != 0xFFFFu)
                 next = base + (uint32_t)(int32_t)disp;
-            if (!trap_pc && (next & 1u))
+            if (!trap && (next & 1u))
                 return M68KENG_ERR_UNSUPPORTED;
             step->d[reg] = (step->d[reg] & 0xFFFF0000u) | count;
         }
@@ -2188,13 +2309,18 @@ static LONG fpu_cond_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step,
             fetch16(&d);
         else if (reg == 3)
             fetch32(&d);
-        if (d.bad || (take && !trap_pc))
+        if (d.bad)
             return M68KENG_ERR_UNSUPPORTED;
+        if (bsun)
+            return fpu_raise_bsun(owner, step, trap);
         if (take)
         {
+            if (!trap)
+                return M68KENG_ERR_UNSUPPORTED;
             fpu->fpsr |= status;
-            *trap_pc = d.at;
-            return MJ_FPU_TRAPCC;
+            trap->vector = 7;
+            trap->stacked_pc = d.at;
+            return MJ_FPU_EXCEPTION;
         }
         next = d.at;
     }
@@ -2207,6 +2333,8 @@ static LONG fpu_cond_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step,
 
         if (!decode_ea_full(&d, mode, reg, 1, M_DALT, &ea, &indirect) || d.bad)
             return M68KENG_ERR_UNSUPPORTED;
+        if (bsun)
+            return fpu_raise_bsun(owner, step, trap);
         if (ea.mode == EA_DN)
             step->d[reg] = (step->d[reg] & 0xFFFFFF00u) | value;
         else
@@ -2233,7 +2361,7 @@ static LONG fpu_cond_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step,
 /* Both callers supply the opcode and its command or displacement word.
    Frames have an opcode followed immediately by any EA words. Only the
    external step has already fetched the first of those words. */
-LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, uint32_t *trap_pc)
+LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, struct MJFPUTrap *trap)
 {
     static const unsigned sizes[] = {4, 4, 12, 0, 2, 8, 1, 0};
     static const uint32_t masks[] = {0x0000FFF0u, 0x0FFFFFF8u, 0xFFFFFFFFu};
@@ -2243,7 +2371,8 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, uint3
     struct HJDec d = { .dom = owner->domain, .at = step->pc + 4 };
     struct HJEA ea;
     struct HJIndirect indirect = {0};
-    struct HJFloat value = {0};
+    struct HJFloat value = {0}, src = {0}, dst = {0};
+    struct HJFloatIntermediate intermediate = {0};
     uint16_t words[6] = {0};
     unsigned extension = step->extension, kind = extension >> 13;
     unsigned mode = (step->opcode >> 3) & 7, reg = step->opcode & 7;
@@ -2252,18 +2381,18 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, uint3
     unsigned precision = (fpu->fpcr >> 6) & 3;
     unsigned rounding = (fpu->fpcr >> 4) & 3, status = 0;
     unsigned size = sizes[format], allowed, stride, count;
-    unsigned possible = FP_SNAN;
+    unsigned possible = FP_SNAN, exception = 0;
     uint32_t addr = 0, cc = 0;
     ULONG *writeback = NULL;
-    const LONG fpsp_decline = trap_pc ? MJ_FPU_FPSP : M68KENG_ERR_UNSUPPORTED;
-    int fpsp = 0;
+    const LONG fpsp_decline = trap ? MJ_FPU_FPSP : M68KENG_ERR_UNSUPPORTED;
+    int fpsp = 0, completed = 1;
     int control = kind == FP_CONTROL_LOAD || kind == FP_CONTROL_STORE;
     int out = kind == FP_STORE || kind == FP_CONTROL_STORE;
 
     if (mj_fpu_frame(step->opcode))
-        return fpu_frame_step(owner, step, !trap_pc);
+        return fpu_frame_step(owner, step, !trap);
     if (step->opcode & 0xC0u)
-        return fpu_cond_step(owner, step, trap_pc);
+        return fpu_cond_step(owner, step, trap);
     if (kind == FP_MOVEM_LOAD || kind == FP_MOVEM_STORE)
         return fpu_movem_step(owner, step);
 
@@ -2371,6 +2500,7 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, uint3
 
             value.sig = fpu->fp_significand[fp];
             value.se = fpu->fp_sign_exp[fp];
+            src = value;
             if (format == FP_EXTENDED)
             {
                 value = fpu_quiet(value, &status);
@@ -2385,14 +2515,15 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, uint3
                 {
                     const struct HJFloatFormat *fmt = &fpu_precision[format == FP_SINGLE ? 1 : 2];
 
-                    value = fpu_round_float(value, fmt, rounding, &status);
+                    value = fpu_round_float(value, fmt, rounding, &status, &intermediate);
                     bits = fpu_binary_bits(value, fmt);
                 }
                 else
                     bits = fpu_integer_bits(value, size, rounding, &status);
                 fpu_words(words, size, bits);
             }
-            if (status & fpu->fpcr)
+            exception = fpu_enabled_exception(status, fpu->fpcr);
+            if (exception && !trap)
                 return M68KENG_ERR_UNSUPPORTED;
         }
         else if (out)
@@ -2423,15 +2554,16 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, uint3
         }
         else if (ea.mode != EA_IMM)
         {
-            int may_trap = kind == FP_LOAD && (fpu->fpcr & possible);
+            int guarded = !trap && kind == FP_LOAD && (fpu->fpcr & possible);
 
-            /* Enabled FP exceptions still need an architectural handoff.
-               Direct RAM can be inspected without side effects. Leave
-               a possible host callback for the exception-aware path. */
-            if (may_trap && indirect.iis)
+            /* The prefetched route may have to decline after looking at
+               the operand. Only run() can report a trap after bus reads. */
+            if (guarded && indirect.iis)
                 return M68KENG_ERR_UNSUPPORTED;
             addr = fpu_address(c, step, &ea, &indirect, stride, NULL);
-            if (may_trap && !mj_direct(owner->domain, addr, size, M68KENG_RANGE_READ_HOST))
+            if (c->st->abort)
+                return M68KENG_ERR_STATE;
+            if (guarded && !mj_direct(owner->domain, addr, size, M68KENG_RANGE_READ_HOST))
                 return M68KENG_ERR_UNSUPPORTED;
             fpu_transfer_memory(c, step->pc, addr, size, words, out, control && ea.mode == EA_PRE);
             if (c->st->abort)
@@ -2471,28 +2603,33 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, uint3
     {
         if (!out)
         {
-            struct HJFloat dst = {fpu->fp_significand[fp], fpu->fp_sign_exp[fp]};
-
+            dst = (struct HJFloat){fpu->fp_significand[fp], fpu->fp_sign_exp[fp]};
+            src = value;
             if (operation == FP_CMP)
                 cc = fpu_compare(dst, value, &status);
             else if (operation == FP_TST)
                 cc = fpu_cc(fpu_quiet(value, &status));
             else if (operation == FP_ADD || operation == FP_SUB)
                 value = fpu_add(dst, value, operation == FP_SUB, &fpu_precision[precision],
-                                rounding, &status);
+                                rounding, &status, &intermediate);
             else if (operation == FP_MUL)
-                value = fpu_mul(dst, value, &fpu_precision[precision], rounding, &status);
+                value = fpu_mul(dst, value, &fpu_precision[precision], rounding,
+                                &status, &intermediate);
             else if (operation == FP_DIV)
-                value = fpu_div(dst, value, &fpu_precision[precision], rounding, &status);
+                value = fpu_div(dst, value, &fpu_precision[precision], rounding,
+                                &status, &intermediate);
             else if (operation == FP_SGLMUL)
-                value = fpu_mul(dst, value, &fpu_sgl_format, rounding, &status);
+                value = fpu_mul(dst, value, &fpu_sgl_format, rounding,
+                                &status, &intermediate);
             else if (operation == FP_SGLDIV)
-                value = fpu_div(dst, value, &fpu_sgl_format, rounding, &status);
+                value = fpu_div(dst, value, &fpu_sgl_format, rounding,
+                                &status, &intermediate);
             else if (operation == FP_INT || operation == FP_INTRZ)
                 value = fpu_round_integer(value, operation == FP_INTRZ ? FP_TO_ZERO : rounding,
                                           &status);
             else if (operation == FP_SQRT)
-                value = fpu_sqrt(value, &fpu_precision[precision], rounding, &status);
+                value = fpu_sqrt(value, &fpu_precision[precision], rounding,
+                                &status, &intermediate);
             else
             {
                 if (!fpu_is_nan(value))
@@ -2502,27 +2639,34 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, uint3
                     else if (operation == FP_NEG)
                         value.se ^= 0x8000;
                 }
-                value = fpu_round_float(value, &fpu_precision[precision], rounding, &status);
+                value = fpu_round_float(value, &fpu_precision[precision], rounding,
+                                &status, &intermediate);
             }
-            if (status & fpu->fpcr)
+            exception = fpu_enabled_exception(status, fpu->fpcr);
+            if (exception && !trap)
                 return M68KENG_ERR_UNSUPPORTED;
-            if (operation != FP_CMP && operation != FP_TST)
+            /* A trapped register operation writes a result only when
+               rounding completed and inexact was selected. */
+            completed = !exception || (exception & (FP_INEX1 | FP_INEX2));
+            if (completed && operation != FP_CMP && operation != FP_TST)
             {
                 fpu->fp_significand[fp] = value.sig;
                 fpu->fp_sign_exp[fp] = value.se;
                 cc = fpu_cc(value);
             }
         }
-        fpu_update_status(fpu, cc, out, status, step->pc);
+        fpu_update_status(fpu, cc, out || !completed, status, step->pc);
     }
     if (writeback)
         *writeback = addr;
+    if (exception)
+        return fpu_raise(owner, step, trap, exception, d.at, completed, src, dst, &intermediate);
     step->next_pc = d.at;
     return M68KENG_OK;
 }
 
 static LONG mj_fpu_from_block(struct M68KEngCPU *owner, uint32_t pc, UWORD opcode,
-                              UWORD extension, uint32_t *trap_pc)
+                              UWORD extension, struct MJFPUTrap *trap)
 {
     struct HJState *st = owner->tr->st;
     struct M68KEngFPUStep step;
@@ -2535,12 +2679,13 @@ static LONG mj_fpu_from_block(struct M68KEngCPU *owner, uint32_t pc, UWORD opcod
     step.sr = (UWORD)mj_tr_get_reg(owner, M68KENG_REG_SR);
     step.opcode = opcode;
     step.extension = extension;
-    result = mj_tr_fpu_step(owner, &step, trap_pc);
-    if (result == M68KENG_OK)
+    result = mj_tr_fpu_step(owner, &step, trap);
+    if (result == M68KENG_OK || result == MJ_FPU_EXCEPTION)
     {
         memcpy(st->d, step.d, sizeof(step.d));
         memcpy(st->a, step.a, sizeof(step.a));
-        st->pc = step.next_pc;
+        if (result == M68KENG_OK)
+            st->pc = step.next_pc;
     }
     return result;
 }
@@ -2642,7 +2787,7 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x)
             opcode = mj_opcode(dom, pc);
         if (mj_fpu_candidate((UWORD)opcode))
         {
-            uint32_t trap_pc = 0;
+            struct MJFPUTrap trap = {0};
             int frame = mj_fpu_frame((UWORD)opcode);
             UWORD extension = 0;
             LONG result;
@@ -2655,7 +2800,7 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x)
             }
             if (!frame)
                 extension = (UWORD)mj_opcode(dom, pc + 2);
-            result = mj_fpu_from_block(owner, pc, (UWORD)opcode, extension, &trap_pc);
+            result = mj_fpu_from_block(owner, pc, (UWORD)opcode, extension, &trap);
             if (result == M68KENG_OK)
             {
                 if (++retired >= budget)
@@ -2665,13 +2810,13 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x)
                 }
                 continue;
             }
-            if (result == MJ_FPU_TRAPCC)
+            if (result == MJ_FPU_EXCEPTION)
             {
-                mj_exit(x, M68KENG_STOP_EXCEPTION, pc, retired);
+                mj_exit(x, M68KENG_STOP_EXCEPTION, pc, retired + trap.completed);
                 x->opcode = opcode;
-                x->vector = 7;
-                x->address = trap_pc;
-                mj_text(x, "FTRAPcc");
+                x->vector = trap.vector;
+                x->address = trap.stacked_pc;
+                mj_text(x, trap.vector == 7 ? "FTRAPcc" : "enabled FPU exception");
                 return;
             }
             if (result == MJ_FPU_FPSP)

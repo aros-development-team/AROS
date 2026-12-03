@@ -117,9 +117,14 @@ static void check_fpu_cond(struct M *m, const struct FPUCondVector *v)
         x = one(m, code, n, 1);
         if (v->decline || trap)
         {
-            CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == (trap ? 7u : 11u));
+            CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == (trap ? 7u : 48u));
             CHECK(x.pc == L_ENTRY && x.opcode == code[0] && x.retired == 0);
-            CHECK(x.address == (trap ? next : 0));
+            CHECK(x.address == (trap ? next : L_ENTRY));
+            if (v->decline)
+            {
+                want.fpsr |= 0x8080u;
+                want.fpiar = L_ENTRY;
+            }
         }
         else
             CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == next && x.retired == 1);
@@ -273,10 +278,17 @@ static void t_fpu_cond_ea(void)
     initial.fpcr = 0x8000;
     CHECK(ops->fpu_set_state(m.c, &initial) == M68KENG_OK);
     x = one(&m, indexed, 5, 1);
-    CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 11 && x.pc == L_ENTRY && !x.retired);
+    CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 48 && x.pc == L_ENTRY && !x.retired);
+    CHECK(x.address == L_ENTRY && x.opcode == indexed[0]);
     CHECK(m.h.nlog == 0 && get32(&m, data - 1) == 0xA1FF4567);
-    expect_fpu(m.c, &initial);
+    CHECK(reg(m.c, R_A(0)) == pointer - 4);
+    want = initial;
+    want.fpsr |= 0x8080u;
+    want.fpiar = L_ENTRY;
+    expect_fpu(m.c, &want);
 
+    /* Exercise the quiet FScc write-abort case from its original state. */
+    CHECK(ops->fpu_set_state(m.c, &initial) == M68KENG_OK);
     set(m.c, R_A(7), data + 2);
     m.h.stop_addr = data;
     m.h.stop_armed = 1;
@@ -289,6 +301,7 @@ static void t_fpu_cond_ea(void)
     x = one(&m, predec, 2, 1);
     CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 && x.retired == 1);
     CHECK(m.h.nlog == 1 && logged(&m.h, 0, 1, data, 1) && reg(m.c, R_A(7)) == data);
+    expect_fpu(m.c, &initial);
     m_close(&m);
 }
 

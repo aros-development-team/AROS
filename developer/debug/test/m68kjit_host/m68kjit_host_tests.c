@@ -2697,6 +2697,7 @@ static void t_div_host_read(void)
 #include "regressions/test_fpu_cond.c"
 #include "regressions/test_fpu_fmovem.c"
 #include "regressions/test_fpu_misc.c"
+#include "regressions/test_fpu_exc.c"
 
 static void check_fmove(void)
 {
@@ -2779,6 +2780,13 @@ int main(int argc, char **argv)
         group("fpu-misc-exceptions", t_fpu_misc_exceptions);
         group("fpu-misc-fpsp", t_fpu_misc_fpsp);
         printf("m68kjit FPU miscellaneous operations: %u checks, %u failed\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "--fpu-exc") == 0)
+    {
+        group("fpu-enabled-exceptions", t_fpu_exceptions);
+        group("fpu-exception-access", t_fpu_exception_access);
+        printf("m68kjit FPU exceptions: %u checks, %u failed\n", checks, failures);
         return failures ? 1 : 0;
     }
     group("discovery", t_discovery);                 /* 1 */
