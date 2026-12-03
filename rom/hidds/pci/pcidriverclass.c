@@ -283,6 +283,9 @@ static void krnIRQwrapper(void *data1, void *data2)
     FUNCTION
         Add interrupt handler for the specified device.
 
+        If the device has obtained message vectors, the handler is
+        installed for its first vector, otherwise for its interrupt pin.
+
         This method is present in order to provide abstraction for
         different PCI implementations. Default implementation of
         this method assumes 1:1 mapping between system interrupts
@@ -315,9 +318,18 @@ static void krnIRQwrapper(void *data1, void *data2)
 BOOL PCIDrv__Hidd_PCIDriver__AddInterrupt(OOP_Class *cl, OOP_Object *o,
      struct pHidd_PCIDriver_AddInterrupt *msg)
 {
+    struct TagItem vecAttribs[] =
+    {
+        { tHidd_PCIVector_Int, (IPTR)-1 },
+        { TAG_DONE,            0        }
+    };
     IPTR irq;
 
-    OOP_GetAttr(msg->device, aHidd_PCIDevice_INTLine, &irq);
+    HIDD_PCIDevice_GetVectorAttribs(msg->device, 0, vecAttribs);
+    if (vecAttribs[0].ti_Data != (IPTR)-1)
+        irq = vecAttribs[0].ti_Data;
+    else
+        OOP_GetAttr(msg->device, aHidd_PCIDevice_INTLine, &irq);
     msg->interrupt->is_Node.ln_Succ =
         KrnAddIRQHandler(irq, krnIRQwrapper, msg->interrupt, NULL);
     return msg->interrupt->is_Node.ln_Succ ? TRUE : FALSE;

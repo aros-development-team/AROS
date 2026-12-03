@@ -4494,10 +4494,17 @@ BOOL xhciInit(struct PCIController *hc, struct PCIUnit *hu,
     hc->hc_PCIIntHandler.is_Node.ln_Type = NT_INTERRUPT;
     hc->hc_PCIIntHandler.is_Code         = (VOID_FUNC)xhciIntCode;
     hc->hc_PCIIntHandler.is_Data         = hc;
-    if(hc->hc_Flags & HCF_MSI) {
-        AddIntServer(INTB_KERNEL + hc->hc_PCIIntLine, &hc->hc_PCIIntHandler);
-    } else {
-        PCIXAddInterrupt(hc, &hc->hc_PCIIntHandler);
+    /* Also for MSI: the bus driver may need to acknowledge before we run */
+    if(!PCIXAddInterrupt(hc, &hc->hc_PCIIntHandler)) {
+        pciusbWarn("xHCI", DEBUGWARNCOLOR_SET "Could not install the interrupt handler" DEBUGCOLOR_RESET" \n");
+        /* Nothing would service the controller; pciFreeUnit() must not remove it either */
+        hc->hc_PCIIntHandler.is_Node.ln_Name = NULL;
+        if(hc->hc_Flags & HCF_MSI) {
+            HIDD_PCIDevice_ReleaseVectors(hc->hc_PCIDeviceObject);
+            hc->hc_Flags &= ~HCF_MSI;
+        }
+        RemResetCallback(&hc->hc_ResetInt);
+        return FALSE;
     }
 
     for(cnt = 0; cnt < hc->hc_NumPorts; cnt++) {
