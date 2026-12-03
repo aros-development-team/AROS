@@ -105,6 +105,8 @@ static ULONG M68KEmu_FindLibBase(struct M68KEmuContext *ctx, const char *name)
 static struct M68KTaskState task_state;
 static struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx) { (void)ctx; return &task_state; }
 static void ObtainSemaphore(struct SignalSemaphore *sem) { ++sem->taken; }
+/* This fixture exercises nesting. The handoff has its own fixture. */
+static void gil_switch_task(struct M68KEmuContext *ctx) { (void)ctx; }
 
 #if HAVE_EXECBASE_PRIVATE
 #include "private.inc"

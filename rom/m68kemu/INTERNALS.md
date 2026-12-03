@@ -428,6 +428,10 @@ The emulator's state (memory, shadow registry, maps) is shared, so a CPU runs
   (`m68k_nest_counts()`): -1 with no nesting, `Disable()` and `Forbid()` shown
   apart. The four calls write them, and `m68k_gil_obtain()` writes them for the
   task that takes the lock.
+- `ThisTask` follows the task that runs guest code. A handoff publishes its
+  existing shadow without refreshing the Task fields. A task whose shadow
+  is still missing gets zero until its shadow is created. The same task
+  can release and reacquire the lock without rewriting `ThisTask`.
 
 ### Processes of the Program
 
