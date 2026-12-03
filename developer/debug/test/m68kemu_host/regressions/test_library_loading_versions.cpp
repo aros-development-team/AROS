@@ -68,10 +68,14 @@ static void fixture_bug(const char *, ...) {}
 static unsigned logs;
 static void m68k_log(M68KEmuContext *, const char *, ...) { ++logs; }
 /* UnLoadSeg() of native dos, and the BPTR translation in front of it */
-static unsigned native_unloads;
+static unsigned native_unloads, dropped_handles;
 static BPTR last_unload;
-static void UnLoadSeg(BPTR seg) { ++native_unloads; last_unload = seg; }
+static ULONG last_drop;
+static BOOL UnLoadSeg(BPTR seg) { ++native_unloads; last_unload = seg; return TRUE; }
 static BPTR m68k_bptr_in(M68KEmuContext *, ULONG v) { return v ? static_cast<BPTR>(0x100000000ull + v) : BNULL; }
+static void m68k_bptr_drop(M68KEmuContext *, ULONG v) { ++dropped_handles; last_drop = v; }
+/* The library init borrows its image segList. This fixture owns no LoadSeg records. */
+static BOOL M68KEmu_SegListRelease(M68KEmuContext *, ULONG) { return FALSE; }
 struct UnloadCpu { ULONG d[8]; };
 #define THUNK_D(n) (static_cast<UnloadCpu *>(cpu)->d[n])
 static void m68k_engine_invalidate(M68KEmuContext *) {}    /* no engine here */
@@ -399,17 +403,29 @@ int main()
     run_case(1, -1, 0x8000, 0xFFFF);
     run_case(1, -1, 0xFFFF, 0x8000);
     run_case(2, -1, -1, 0x12340002u);
-    {   /* a segList from LoadSeg() comes as a handle and goes to native dos; NULL does nothing */
+    {   /* A native segList handle still reaches DOS after the guest release check. */
         M68KEmuContext ctx;
         UnloadCpu regs = {};
         unsigned unloads = native_unloads, logged = logs;
         regs.d[1] = M68KEMU_HANDLE_BASE + 8;
-        thunk_dos_UnLoadSeg(&ctx, &regs);
+        const IPTR result = thunk_dos_UnLoadSeg(&ctx, &regs);
         CHECK(native_unloads == unloads + 1 && last_unload == static_cast<BPTR>(0x100000000ull + M68KEMU_HANDLE_BASE + 8) &&
-              logs == logged, "UnLoadSeg of a handle from LoadSeg() reaches native dos");
+              logs == logged, "UnLoadSeg of a native handle reaches DOS");
+#ifdef FIXTURE_GUEST_SEGLIST_RELEASE
+        CHECK(result == static_cast<IPTR>(DOSTRUE) && dropped_handles == 1 && last_drop == regs.d[1],
+              "successful native UnLoadSeg returns DOSTRUE and retires its handle");
+#else
+        (void)result;
+#endif
         regs.d[1] = 0;
-        thunk_dos_UnLoadSeg(&ctx, &regs);
+        const IPTR null_result = thunk_dos_UnLoadSeg(&ctx, &regs);
+#ifdef FIXTURE_GUEST_SEGLIST_RELEASE
+        CHECK(null_result == 0 && native_unloads == unloads + 1 && dropped_handles == 1 && logs == logged,
+              "UnLoadSeg(NULL) does not call DOS or retire another handle");
+#else
+        (void)null_result;
         CHECK(native_unloads == unloads + 2 && last_unload == BNULL && logs == logged, "UnLoadSeg(NULL) is passed on as before");
+#endif
     }
     manual_case(2, 0x1900, 0x1A00);        /* init makes the library, Open opens it */
     manual_case(5, 0x1900, 0x1A00);        /* a version the library does not have */
