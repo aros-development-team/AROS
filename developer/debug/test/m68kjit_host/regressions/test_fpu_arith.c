@@ -9,7 +9,7 @@
 
 static const char *fpu_arith_vectors_path;
 
-static void t_fpu_arith_vectors(void)
+static void check_fpu_arith_vectors(unsigned count, ULONG accrued)
 {
     FILE *input = fopen(fpu_arith_vectors_path, "r");
     struct M m;
@@ -45,7 +45,7 @@ static void t_fpu_arith_vectors(void)
             break;
         rows++;
         want.fpcr = fpcr;
-        want.fpsr = 0x0F35FF10;
+        want.fpsr = 0x0F35FF00 | accrued;
         want.fpiar = 0x12345678;
         want.fp_sign_exp[0] = (UWORD)src_se;
         want.fp_significand[0] = src;
@@ -65,13 +65,30 @@ static void t_fpu_arith_vectors(void)
         if (before != failures)
             printf("  vector: %s\n", name);
     }
-    CHECK(fields == EOF && !ferror(input) && rows == 5360);
+    CHECK(fields == EOF && !ferror(input) && rows == count);
     printf("  %u reference vectors\n", rows);
     fclose(input);
     m_close(&m);
 }
 
-static void t_fpu_arith_ea(void)
+static void t_fpu_arith_vectors(void)
+{
+    check_fpu_arith_vectors(5360, 0x10);
+}
+
+static void t_fpu_muldiv_vectors(void)
+{
+    check_fpu_arith_vectors(4063, 0);
+}
+
+struct FPUArithEA
+{
+    UWORD code, result_exp;
+    UQUAD result_sig;
+    ULONG status;
+};
+
+static void check_fpu_arith_ea(const struct FPUArithEA *ops_ea, unsigned count)
 {
     enum { SOURCE = L_ENTRY + 0x181, POINTER = L_ENTRY + 0x1C0, PC_BASE = L_ENTRY + 4 };
     /* Each legal numeric source format encodes -2. */
@@ -115,20 +132,6 @@ static void t_fpu_arith_ea(void)
         {0xF21F, {0}, 0, 0, 0, 0},                                /* (A7)+ */
         {0xF227, {0}, 0, 0, 0, 0}                                 /* -(A7) */
     };
-    static const struct
-    {
-        UWORD code, result_exp;
-        UQUAD result_sig;
-        ULONG cc;
-    } ops_ea[] =
-    {
-        {0x22, 0x3FFF, UINT64_C(0x8000000000000000), 0}, /* 3 + -2 = 1 */
-        {0x6C, 0x4001, UINT64_C(0xA000000000000000), 0}, /* 3 - -2 = 5 */
-        {0x5C, 0x4000, UINT64_C(0x8000000000000000), 0}, /* abs(-2) = 2 */
-        {0x5A, 0x4000, UINT64_C(0x8000000000000000), 0}, /* -(-2) = 2 */
-        {0x38, 0x4000, UINT64_C(0xC000000000000000), 0}, /* 3 > -2 */
-        {0x3A, 0x4000, UINT64_C(0xC000000000000000), 0x08000000}
-    };
     struct M m;
 
     if (!m_open(&m, MIB, 0, 0))
@@ -171,7 +174,7 @@ static void t_fpu_arith_ea(void)
                 memcpy(program + 2, formats[f].data, ndata * sizeof(UWORD));
                 n += ndata;
             }
-            for (unsigned o = 0; o < sizeof(ops_ea) / sizeof(*ops_ea); o++)
+            for (unsigned o = 0; o < count; o++)
             {
                 struct M68KEngFPUState want = fpu_reset;
                 struct M68KEngFPUState initial;
@@ -198,7 +201,7 @@ static void t_fpu_arith_ea(void)
                 CHECK(x.reason == M68KENG_STOP_BUDGET && x.retired == 1 && x.pc == L_ENTRY + 2 * n);
                 CHECK(reg(m.c, R_A(r)) == want_ar && reg(m.c, R_D(0)) == formats[f].dn);
                 CHECK(reg(m.c, M68KENG_REG_SR) == 0x271F && m.h.nlog == 0);
-                want.fpsr = 0x00350010 | ops_ea[o].cc;
+                want.fpsr = 0x00350010 | ops_ea[o].status;
                 want.fpiar = L_ENTRY;
                 want.fp_sign_exp[1] = ops_ea[o].result_exp;
                 want.fp_significand[1] = ops_ea[o].result_sig;
@@ -221,6 +224,33 @@ static void t_fpu_arith_ea(void)
         }
     }
     m_close(&m);
+}
+
+static void t_fpu_arith_ea(void)
+{
+    static const struct FPUArithEA cases[] =
+    {
+        {0x22, 0x3FFF, UINT64_C(0x8000000000000000), 0}, /* 3 + -2 = 1 */
+        {0x6C, 0x4001, UINT64_C(0xA000000000000000), 0}, /* 3 - -2 = 5 */
+        {0x5C, 0x4000, UINT64_C(0x8000000000000000), 0}, /* abs(-2) = 2 */
+        {0x5A, 0x4000, UINT64_C(0x8000000000000000), 0}, /* -(-2) = 2 */
+        {0x38, 0x4000, UINT64_C(0xC000000000000000), 0}, /* 3 > -2 */
+        {0x3A, 0x4000, UINT64_C(0xC000000000000000), 0x08000000}
+    };
+
+    check_fpu_arith_ea(cases, sizeof(cases) / sizeof(*cases));
+}
+
+static void t_fpu_muldiv_ea(void)
+{
+    static const struct FPUArithEA cases[] =
+    {
+        {0x23, 0xC001, UINT64_C(0xC000000000000000), 0x08000000}, /* 3 * -2 = -6 */
+        {0x64, 0xBFFF, UINT64_C(0xC000000000000000), 0x08000000}, /* 3 / -2 = -1.5 */
+        {0x41, 0x7FFF, UINT64_MAX, 0x01002080}                  /* sqrt(-2) */
+    };
+
+    check_fpu_arith_ea(cases, sizeof(cases) / sizeof(*cases));
 }
 
 static void t_fpu_arith_boundaries(void)
@@ -289,40 +319,15 @@ static void t_fpu_arith_boundaries(void)
     m_close(&m);
 }
 
-static void t_fpu_arith_decline(void)
+struct FPUArithDecline
 {
-    static const struct
-    {
-        unsigned fpcr, op, src_exp, dst_exp;
-        UQUAD src_sig, dst_sig;
-    } cases[] =
-    {
-        {0x2000, 0xA2, 0xFFFF, 0x7FFF, 0, 0},                     /* inf + -inf */
-        {0x2000, 0xA8, 0x7FFF, 0x7FFF, 0, 0},                     /* inf - inf */
-        {0x4000, 0xB8, 0xFFFF, 0x3FFF, 1, UINT64_C(1) << 63},     /* FCMP sNaN */
-        {0x4000, 0x3A, 0x7FFF, 0x3FFF, 1, UINT64_C(1) << 63},     /* FTST sNaN */
-        {0x0200, 0xE2, 0x3FE7, 0x3FFF, UINT64_C(1) << 63, UINT64_C(1) << 63},
-        {0x1000, 0xA2, 0x7FFE, 0x7FFE, UINT64_C(1) << 63, UINT64_C(1) << 63},
-        {0x0800, 0xE2, 0x3F6A, 0, UINT64_C(1) << 63, 0}            /* exact subnormal */
-    };
-    static const UWORD invalid[][2] =
-    {
-        {0xF210, 0x4CA2}, /* Packed input. */
-        {0xF208, 0x40A2}, /* An direct. */
-        {0xF200, 0x48A2}, /* .X from Dn. */
-        {0xF200, 0x00BA}, /* FTST with nonzero reserved destination field. */
-        {0xF200, 0x00E3}  /* FSMUL belongs to a later group. */
-    };
-    struct M m;
+    unsigned fpcr, op, src_exp, dst_exp;
+    UQUAD src_sig, dst_sig;
+};
 
-    if (!m_open(&m, MIB, 0, 0))
-    {
-        CHECK(0);
-        m_close(&m);
-        return;
-    }
-    m68kjit_test_enable_fpu(m.d);
-    for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); i++)
+static void check_fpu_arith_decline(struct M *m, const struct FPUArithDecline *cases, unsigned count)
+{
+    for (unsigned i = 0; i < count; i++)
     {
         const UWORD code[] = {0xF218, (UWORD)(0x4800 | cases[i].op)};
         struct M68KEngFPUStep step =
@@ -339,21 +344,53 @@ static void t_fpu_arith_decline(void)
         want.fpiar = 0x12345678;
         want.fp_sign_exp[1] = cases[i].dst_exp;
         want.fp_significand[1] = cases[i].dst_sig;
-        put32(&m, L_DATA, cases[i].src_exp << 16 | 0xABCD);
-        put32(&m, L_DATA + 4, (ULONG)(cases[i].src_sig >> 32));
-        put32(&m, L_DATA + 8, (ULONG)cases[i].src_sig);
-        CHECK(ops->fpu_set_state(m.c, &want) == M68KENG_OK);
+        put32(m, L_DATA, cases[i].src_exp << 16 | 0xABCD);
+        put32(m, L_DATA + 4, (ULONG)(cases[i].src_sig >> 32));
+        put32(m, L_DATA + 8, (ULONG)cases[i].src_sig);
+        CHECK(ops->fpu_set_state(m->c, &want) == M68KENG_OK);
         memcpy(&before, &step, sizeof(step));
-        CHECK(ops->fpu_step(m.c, &step) == M68KENG_ERR_UNSUPPORTED);
-        CHECK(!memcmp(&step, &before, sizeof(step)) && m.h.nlog == 0);
-        expect_fpu(m.c, &want);
+        CHECK(ops->fpu_step(m->c, &step) == M68KENG_ERR_UNSUPPORTED);
+        CHECK(!memcmp(&step, &before, sizeof(step)) && m->h.nlog == 0);
+        expect_fpu(m->c, &want);
 
-        set(m.c, R_A(0), L_DATA);
-        x = one(&m, code, 2, 1);
+        set(m->c, R_A(0), L_DATA);
+        x = one(m, code, 2, 1);
         CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 11 && !x.retired && x.pc == L_ENTRY);
-        CHECK(reg(m.c, R_A(0)) == L_DATA && m.h.nlog == 0);
-        expect_fpu(m.c, &want);
+        CHECK(reg(m->c, R_A(0)) == L_DATA && m->h.nlog == 0);
+        expect_fpu(m->c, &want);
     }
+}
+
+static void t_fpu_arith_decline(void)
+{
+    static const struct FPUArithDecline cases[] =
+    {
+        {0x2000, 0xA2, 0xFFFF, 0x7FFF, 0, 0},                     /* inf + -inf */
+        {0x2000, 0xA8, 0x7FFF, 0x7FFF, 0, 0},                     /* inf - inf */
+        {0x4000, 0xB8, 0xFFFF, 0x3FFF, 1, UINT64_C(1) << 63},     /* FCMP sNaN */
+        {0x4000, 0x3A, 0x7FFF, 0x3FFF, 1, UINT64_C(1) << 63},     /* FTST sNaN */
+        {0x0200, 0xE2, 0x3FE7, 0x3FFF, UINT64_C(1) << 63, UINT64_C(1) << 63},
+        {0x1000, 0xA2, 0x7FFE, 0x7FFE, UINT64_C(1) << 63, UINT64_C(1) << 63},
+        {0x0800, 0xE2, 0x3F6A, 0, UINT64_C(1) << 63, 0}            /* exact subnormal */
+    };
+    static const UWORD invalid[][2] =
+    {
+        {0xF210, 0x4CA2}, /* Packed input. */
+        {0xF208, 0x40A2}, /* An direct. */
+        {0xF200, 0x48A2}, /* .X from Dn. */
+        {0xF200, 0x00BA}, /* FTST with nonzero reserved destination field. */
+        {0xF200, 0x00C2}  /* Reserved operation. */
+    };
+    struct M m;
+
+    if (!m_open(&m, MIB, 0, 0))
+    {
+        CHECK(0);
+        m_close(&m);
+        return;
+    }
+    m68kjit_test_enable_fpu(m.d);
+    check_fpu_arith_decline(&m, cases, sizeof(cases) / sizeof(*cases));
     {
         struct M68KEngFPUState want = fpu_reset;
         const UWORD code[] = {0xF218, 0x48A2};
@@ -391,5 +428,58 @@ static void t_fpu_arith_decline(void)
         CHECK(m.h.nlog == 0);
         expect_fpu(m.c, &fpu_reset);
     }
+    m_close(&m);
+}
+
+static void t_fpu_muldiv_decline(void)
+{
+    static const struct FPUArithDecline cases[] =
+    {
+        {0x0400, 0xA0, 0x8000, 0x3FFF, 0, UINT64_C(1) << 63},    /* 1 / -0 */
+        {0x2000, 0xE4, 0, 0, 0, 0},                             /* 0 / 0 */
+        {0x2000, 0xA0, 0x7FFF, 0x7FFF, 0, 0},                    /* inf / inf */
+        {0x2000, 0xE3, 0x7FFF, 0, 0, 0},                         /* 0 * inf */
+        {0x2000, 0xC5, 0xBFFF, 0, UINT64_C(1) << 63, 0},         /* sqrt(-1) */
+        {0x4000, 0xA3, 0x7FFF, 0x3FFF, 1, UINT64_C(1) << 63},    /* 1 * sNaN */
+        {0x0200, 0x84, 0x4000, 0, UINT64_C(1) << 63, 0},         /* sqrt(2) */
+        {0x1000, 0xE7, 0x4400, 0x3FFF, UINT64_C(1) << 63, UINT64_C(1) << 63},
+        {0x0800, 0xE3, 0x3FFE, 0x3F6B, UINT64_C(1) << 63, UINT64_C(1) << 63} /* Exact subnormal */
+    };
+    const UWORD code[] = {0xF218, 0x48A3};
+    struct M68KEngFPUState want = fpu_reset;
+    struct M68KEngExit x;
+    struct M m;
+
+    if (!m_open(&m, MIB, 0, 0))
+    {
+        CHECK(0);
+        m_close(&m);
+        return;
+    }
+    m68kjit_test_enable_fpu(m.d);
+    check_fpu_arith_decline(&m, cases, sizeof(cases) / sizeof(*cases));
+    add_range(&m.h, L_DATA + 4, L_DATA + 6, M68KENG_RANGE_READ_HOST);
+    m.h.map.generation++;
+    check_fpu_arith_decline(&m, cases, sizeof(cases) / sizeof(*cases));
+
+    /* A routed operand still executes when the only enabled exception
+       is divide by zero and the operation is multiply. */
+    want.fpcr = 0x0400;
+    want.fpsr = 0x0F35FF10;
+    want.fp_sign_exp[1] = 0x4000;
+    want.fp_significand[1] = UINT64_C(1) << 63;
+    CHECK(ops->fpu_set_state(m.c, &want) == M68KENG_OK);
+    put32(&m, L_DATA, 0xC001ABCD);
+    put32(&m, L_DATA + 4, 0x80000000);
+    put32(&m, L_DATA + 8, 0);
+    set(m.c, R_A(0), L_DATA);
+    x = one(&m, code, 2, 1);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.retired == 1 && x.pc == L_ENTRY + 4);
+    CHECK(m.h.nlog == 1 && logged(&m.h, 0, 0, L_DATA + 4, 2));
+    CHECK(reg(m.c, R_A(0)) == L_DATA + 12);
+    want.fp_sign_exp[1] = 0xC002;
+    want.fpsr = 0x08350010;
+    want.fpiar = L_ENTRY;
+    expect_fpu(m.c, &want);
     m_close(&m);
 }

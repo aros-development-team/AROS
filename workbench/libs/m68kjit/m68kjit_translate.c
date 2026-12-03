@@ -1320,14 +1320,14 @@ enum { FP_LONG, FP_SINGLE, FP_EXTENDED, FP_PACKED, FP_WORD, FP_DOUBLE, FP_BYTE }
 enum { FP_REG = 0, FP_LOAD = 2, FP_STORE, FP_CONTROL_LOAD, FP_CONTROL_STORE };
 enum
 {
-    FP_MOVE = 0, FP_ABS = 0x18, FP_NEG = 0x1A, FP_ADD = 0x22, FP_SUB = 0x28,
-    FP_CMP = 0x38, FP_TST = 0x3A
+    FP_MOVE = 0, FP_SQRT = 0x04, FP_ABS = 0x18, FP_NEG = 0x1A, FP_DIV = 0x20,
+    FP_ADD = 0x22, FP_MUL = 0x23, FP_SUB = 0x28, FP_CMP = 0x38, FP_TST = 0x3A
 };
 enum { FP_NEAREST, FP_TO_ZERO, FP_DOWN, FP_UP };
 enum
 {
     FP_SNAN = 0x4000, FP_OPERR = 0x2000, FP_OVFL = 0x1000,
-    FP_UNFL = 0x0800, FP_INEX2 = 0x0200
+    FP_UNFL = 0x0800, FP_DZ = 0x0400, FP_INEX2 = 0x0200
 };
 enum { FP_N = 0x08000000, FP_Z = 0x04000000, FP_I = 0x02000000, FP_NAN = 0x01000000 };
 #define FP_BIAS 16383
@@ -1520,6 +1520,12 @@ static struct HJFloat fpu_dyadic_nan(struct HJFloat dst, struct HJFloat src, uns
     return fpu_is_nan(dst) ? dst : src;
 }
 
+static struct HJFloat fpu_invalid(unsigned *status)
+{
+    *status |= FP_OPERR;
+    return (struct HJFloat){UINT64_MAX, 0x7FFF};
+}
+
 static int fpu_magnitude_exp(struct HJFloat *value)
 {
     int exponent = (value->se & 0x7FFF) - FP_BIAS;
@@ -1597,10 +1603,7 @@ static struct HJFloat fpu_add(struct HJFloat dst, struct HJFloat src, int subtra
         src.se ^= 0x8000;
     same_sign = !((dst.se ^ src.se) & 0x8000);
     if (fpu_special(dst) && fpu_special(src) && !same_sign)
-    {
-        *status |= FP_OPERR;
-        return (struct HJFloat){UINT64_MAX, 0x7FFF};
-    }
+        return fpu_invalid(status);
     if (fpu_special(dst) || fpu_special(src))
         return fpu_special(dst) ? dst : src;
     if (!dst.sig && !src.sig)
@@ -1637,6 +1640,136 @@ static struct HJFloat fpu_add(struct HJFloat dst, struct HJFloat src, int subtra
     }
     return fpu_round_finite((uint64_t)(sum >> 3), (unsigned)(sum & 7), dst_exp,
                             sign, fmt, mode, status);
+}
+
+static struct HJFloat fpu_mul(struct HJFloat dst, struct HJFloat src,
+                              const struct HJFloatFormat *fmt, unsigned mode, unsigned *status)
+{
+    unsigned sign = (dst.se ^ src.se) & 0x8000;
+    int dst_inf = fpu_special(dst), src_inf = fpu_special(src);
+    int dst_exp, src_exp, exponent;
+    __uint128_t product;
+    uint64_t low;
+    unsigned tail;
+
+    if (fpu_is_nan(dst) || fpu_is_nan(src))
+        return fpu_dyadic_nan(dst, src, status);
+    if (dst_inf || src_inf)
+    {
+        if ((!dst_inf && !dst.sig) || (!src_inf && !src.sig))
+            return fpu_invalid(status);
+        return (struct HJFloat){dst_inf ? dst.sig : src.sig, (uint16_t)(sign | 0x7FFF)};
+    }
+    if (!dst.sig || !src.sig)
+        return (struct HJFloat){0, (uint16_t)sign};
+
+    dst_exp = fpu_magnitude_exp(&dst);
+    src_exp = fpu_magnitude_exp(&src);
+    exponent = dst_exp + src_exp;
+    /* A 64-by-64 product has its leading bit in position 126 or 127. */
+    product = (__uint128_t)dst.sig * src.sig;
+    if (product >> 127)
+        exponent++;
+    else
+        product <<= 1;
+    low = (uint64_t)product;
+    tail = (unsigned)(low >> 63) << 2 | ((low & ~FP_INTEGER_BIT) != 0);
+    return fpu_round_finite((uint64_t)(product >> 64), tail, exponent, sign, fmt, mode, status);
+}
+
+static struct HJFloat fpu_div(struct HJFloat dst, struct HJFloat src,
+                              const struct HJFloatFormat *fmt, unsigned mode, unsigned *status)
+{
+    unsigned sign = (dst.se ^ src.se) & 0x8000;
+    int dst_inf = fpu_special(dst), src_inf = fpu_special(src);
+    int dst_exp, src_exp, exponent;
+    __uint128_t quotient = 0, rem;
+    unsigned tail;
+
+    if (fpu_is_nan(dst) || fpu_is_nan(src))
+        return fpu_dyadic_nan(dst, src, status);
+    if (dst_inf && src_inf)
+        return fpu_invalid(status);
+    if (dst_inf)
+        return (struct HJFloat){dst.sig, (uint16_t)(sign | 0x7FFF)};
+    if (src_inf)
+        return (struct HJFloat){0, (uint16_t)sign};
+    if (!src.sig)
+    {
+        if (!dst.sig)
+            return fpu_invalid(status);
+        *status |= FP_DZ;
+        return (struct HJFloat){0, (uint16_t)(sign | 0x7FFF)};
+    }
+    if (!dst.sig)
+        return (struct HJFloat){0, (uint16_t)sign};
+
+    dst_exp = fpu_magnitude_exp(&dst);
+    src_exp = fpu_magnitude_exp(&src);
+    exponent = dst_exp - src_exp;
+    rem = dst.sig;
+    if (dst.sig < src.sig)
+    {
+        rem <<= 1;
+        exponent--;
+    }
+    /* The ratio is now in [1, 2). Generate its 64 significand bits
+       and the guard bit. Any remaining quotient bits contribute sticky. */
+    for (unsigned i = 0; i < 65; i++)
+    {
+        quotient <<= 1;
+        if (rem >= src.sig)
+        {
+            rem -= src.sig;
+            quotient |= 1;
+        }
+        rem <<= 1;
+    }
+    tail = (unsigned)(quotient & 1) << 2 | (rem != 0);
+    return fpu_round_finite((uint64_t)(quotient >> 1), tail, exponent, sign, fmt, mode, status);
+}
+
+static struct HJFloat fpu_sqrt(struct HJFloat src, const struct HJFloatFormat *fmt,
+                               unsigned mode, unsigned *status)
+{
+    int exponent;
+    __uint128_t radicand, root = 0, rem = 0;
+    unsigned tail;
+
+    if (fpu_is_nan(src))
+        return fpu_quiet(src, status);
+    if (!fpu_special(src) && !src.sig)
+        return (struct HJFloat){0, (uint16_t)(src.se & 0x8000)};
+    if (src.se & 0x8000)
+        return fpu_invalid(status);
+    if (fpu_special(src))
+        return src;
+
+    exponent = fpu_magnitude_exp(&src);
+    radicand = (__uint128_t)src.sig << 63;
+    if (exponent % 2)
+    {
+        radicand <<= 1;
+        exponent--;
+    }
+    /* Consume one pair of radicand bits per root bit. The last pair
+       is zero: it extends the integer root by one guard bit. The
+       trial subtracts (2 * root + 1) after doubling the partial root. */
+    for (unsigned i = 0; i < 65; i++)
+    {
+        __uint128_t trial = (root << 2) | 1;
+
+        rem = (rem << 2) | (radicand >> 126);
+        radicand <<= 2;
+        root <<= 1;
+        if (rem >= trial)
+        {
+            rem -= trial;
+            root |= 1;
+        }
+    }
+    tail = (unsigned)(root & 1) << 2 | (rem != 0);
+    return fpu_round_finite((uint64_t)(root >> 1), tail, exponent / 2, 0, fmt, mode, status);
 }
 
 static uint64_t fpu_binary_bits(struct HJFloat value, const struct HJFloatFormat *fmt)
@@ -1785,6 +1918,8 @@ static void fpu_update_status(struct M68KEngFPUState *fpu, uint32_t cc,
         accrued |= 0x80;
     if (status & FP_OVFL)
         accrued |= 0x40;
+    if (status & FP_DZ)
+        accrued |= 0x10;
     if (status & FP_INEX2)
         accrued |= (status & FP_UNFL) ? 0x28 : 0x08;
     fpu->fpsr = (fpu->fpsr & ~0x0000FF00u) | status | accrued;
@@ -1824,15 +1959,22 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step)
     {
         switch (operation)
         {
+        case 0x41: case 0x45:  /* FSSQRT, FDSQRT */
+            precision = (operation & 4) ? 2 : 1;
+            operation = FP_SQRT;
+            break;
         case 0x40: case 0x44:  /* FSMOVE, FDMOVE */
         case 0x58: case 0x5C:  /* FSABS, FDABS */
         case 0x5A: case 0x5E:  /* FSNEG, FDNEG */
+        case 0x60: case 0x64:  /* FSDIV, FDDIV */
         case 0x62: case 0x66:  /* FSADD, FDADD */
+        case 0x63: case 0x67:  /* FSMUL, FDMUL */
         case 0x68: case 0x6C:  /* FSSUB, FDSUB */
             precision = (operation & 4) ? 2 : 1;
             operation &= ~0x44u;
             break;
-        case FP_MOVE: case FP_ABS: case FP_NEG: case FP_ADD: case FP_SUB:
+        case FP_MOVE: case FP_SQRT: case FP_ABS: case FP_NEG:
+        case FP_DIV: case FP_ADD: case FP_MUL: case FP_SUB:
         case FP_CMP: case FP_TST:
             break;
         default:
@@ -1846,8 +1988,11 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step)
                 return M68KENG_ERR_UNSUPPORTED;
             possible |= FP_OVFL | FP_UNFL | FP_INEX2;
         }
-        if (operation == FP_ADD || operation == FP_SUB)
+        if (operation == FP_ADD || operation == FP_SUB || operation == FP_MUL ||
+            operation == FP_DIV || operation == FP_SQRT)
             possible |= FP_OPERR;
+        if (operation == FP_DIV)
+            possible |= FP_DZ;
     }
     if (kind == FP_REG)
     {
@@ -2001,6 +2146,12 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step)
             else if (operation == FP_ADD || operation == FP_SUB)
                 value = fpu_add(dst, value, operation == FP_SUB, &fpu_precision[precision],
                                 rounding, &status);
+            else if (operation == FP_MUL)
+                value = fpu_mul(dst, value, &fpu_precision[precision], rounding, &status);
+            else if (operation == FP_DIV)
+                value = fpu_div(dst, value, &fpu_precision[precision], rounding, &status);
+            else if (operation == FP_SQRT)
+                value = fpu_sqrt(value, &fpu_precision[precision], rounding, &status);
             else
             {
                 if (!fpu_is_nan(value))

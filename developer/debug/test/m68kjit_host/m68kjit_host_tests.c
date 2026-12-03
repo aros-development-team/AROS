@@ -2737,6 +2737,15 @@ int main(int argc, char **argv)
         printf("m68kjit FPU arithmetic: %u checks, %u failed\n", checks, failures);
         return failures ? 1 : 0;
     }
+    if (argc == 3 && strcmp(argv[1], "--fpu-muldiv") == 0)
+    {
+        fpu_arith_vectors_path = argv[2];
+        group("fpu-muldiv-vectors", t_fpu_muldiv_vectors);
+        group("fpu-muldiv-ea", t_fpu_muldiv_ea);
+        group("fpu-muldiv-decline", t_fpu_muldiv_decline);
+        printf("m68kjit FPU multiply/divide/square root: %u checks, %u failed\n", checks, failures);
+        return failures ? 1 : 0;
+    }
     group("discovery", t_discovery);                 /* 1 */
     group("size-and-version", t_sizes);              /* 2 */
     group("fpu-profile", t_fpu_profile);
