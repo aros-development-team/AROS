@@ -9,6 +9,7 @@
 #include <devices/timer.h>
 #include <hardware/cia.h>
 #include <hardware/intbits.h>
+#include <proto/alib.h>
 #include <proto/dos.h>
 #include <proto/exec.h>
 #include <proto/timer.h>
@@ -1131,23 +1132,25 @@ static BOOL paula_send(struct M68KEmuContext *ctx, struct M68KPaula *p,
     struct M68KPaulaChan *c, struct IOAudio *io, UWORD cycles)
 {
     ULONG length = paula_length(ctx, p, c);
+    struct IORequest *req = &io->ioa_Request;
 
     if (!length)
         return FALSE;
     paula_reclaim(ctx, p, io);
-    io->ioa_Request.io_Command = CMD_WRITE;
-    io->ioa_Request.io_Flags = ADIOF_PERVOL;
+    req->io_Command = CMD_WRITE;
+    req->io_Flags = ADIOF_PERVOL;
     io->ioa_Data = ctx->mem + c->lc;
     io->ioa_Length = length;
     io->ioa_Period = c->per ? c->per : 0xFFFF;
     io->ioa_Volume = c->vol;
     io->ioa_Cycles = cycles;
-    io->ioa_Request.io_Message.mn_Node.ln_Type = NT_MESSAGE;
+    req->io_Message.mn_Node.ln_Type = 0;
     if (p->trace)
         bug("[m68kemu] paula: unit %lu write %08lx len %lu per %u vol %u cycles %u\n",
             (unsigned long)(IPTR)io->ioa_Request.io_Unit, (unsigned long)c->lc, (unsigned long)io->ioa_Length,
             io->ioa_Period, io->ioa_Volume, cycles);
-    SendIO((struct IORequest *)io);
+    /* SendIO resets io_Flags and would discard ADIOF_PERVOL. */
+    BeginIO(req);
     return TRUE;
 }
 
@@ -1156,22 +1159,26 @@ static void paula_control(struct M68KEmuContext *ctx, struct M68KPaula *p,
 {
     struct IOAudio *io = c->ctl;
     if (!io) return;
+    struct IORequest *req = &io->ioa_Request;
+
     paula_reclaim(ctx, p, io);
-    io->ioa_Request.io_Command = cmd;
-    io->ioa_Request.io_Flags = ADIOF_PERVOL;
+    req->io_Command = cmd;
+    req->io_Flags = ADIOF_PERVOL | IOF_QUICK;
     io->ioa_Period = c->per ? c->per : 0xFFFF;
     io->ioa_Volume = c->vol;
-    io->ioa_Request.io_Message.mn_Node.ln_Type = NT_MESSAGE;
-    /* DoIO can also enter WaitIO when the device clears IOF_QUICK. */
+    req->io_Message.mn_Node.ln_Type = 0;
+    /* BeginIO can block. Keep the port bound through any subsequent WaitIO. */
     paula_port_task(p->port, FindTask(NULL));
     ULONG depth = paula_drop_gil(ctx);
-    DoIO((struct IORequest *)io);
+    BeginIO(req);
+    if (!(req->io_Flags & IOF_QUICK))
+        WaitIO(req);
     paula_restore_gil(ctx, depth);
     paula_end_wait(p);
     if (p->trace)
         bug("[m68kemu] paula: unit %lu cmd %u per %u vol %u -> error %d\n", (unsigned long)(IPTR)io->ioa_Request.io_Unit,
             cmd, io->ioa_Period, io->ioa_Volume, io->ioa_Request.io_Error);
-    io->ioa_Request.io_Message.mn_Node.ln_Type = 0;
+    req->io_Message.mn_Node.ln_Type = 0;
 }
 
 static void paula_stop(struct M68KEmuContext *ctx, struct M68KPaula *p, struct M68KPaulaChan *c)

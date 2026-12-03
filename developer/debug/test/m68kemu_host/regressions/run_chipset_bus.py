@@ -29,7 +29,7 @@ def between(path, start, end):
     return source[start_at:source.index(end, start_at)]
 
 
-def prepare(root, output, test_cia=False):
+def prepare(root, output, test_cia=False, paula_only=False):
     output.mkdir(parents=True, exist_ok=True)
     bridge = root / BRIDGE
     baseline = not (bridge / 'm68kemu_chipset.c').is_file()
@@ -56,9 +56,9 @@ def prepare(root, output, test_cia=False):
             ))
     if c2:
         constants.append('#define CHIPSET_CONTROL_REGS 1')
-        if ('static void paula_reclaim(' in chipset_source and
-                'SIGB_M68KEMU' in (bridge / 'm68kemu_intern.h').read_text()):
-            constants.append('#define TEST_PAULA_WAITIO 1')
+    if paula_only or (c2 and 'static void paula_reclaim(' in chipset_source and
+                      'SIGB_M68KEMU' in (bridge / 'm68kemu_intern.h').read_text()):
+        constants.append('#define TEST_PAULA_WAITIO 1')
     if c3 or test_cia:
         constants.append('#define TEST_CIA_ICR 1')
     if not c3:
@@ -115,9 +115,9 @@ def prepare(root, output, test_cia=False):
     (output / 'chipset.inc').write_text(chipset)
 
 
-def run(args, output):
+def run(args, output, dma_enable=False):
     root = args.source_root.resolve()
-    prepare(root, output, args.cia)
+    prepare(root, output, not dma_enable and args.cia, not dma_enable and args.paula_only)
     if args.prepare_only:
         print(f'Prepared chipset bus fixture in {output}')
         return 0
@@ -133,7 +133,12 @@ def run(args, output):
     if args.sanitize:
         command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
     subprocess.run(command, check=True)  # nosec B603
-    return subprocess.run([str(executable)], timeout=15).returncode  # nosec B603
+    test = [str(executable)]
+    if dma_enable:
+        test.append('dma-enable')
+    elif args.paula_only:
+        test.append('paula')
+    return subprocess.run(test, timeout=15).returncode  # nosec B603
 
 
 def main():
@@ -142,6 +147,8 @@ def main():
     parser.add_argument('--build-dir', type=Path)
     parser.add_argument('--cxx', default=os.environ.get('CXX', 'c++'))
     parser.add_argument('--sanitize', action='store_true')
+    parser.add_argument('--paula-only', action='store_true',
+                        help='run the Paula I/O cases only')
     parser.add_argument('--cia', action='store_true',
                         help='run the new CIA checks against the C2 baseline as well')
     parser.add_argument('--prepare-only', action='store_true')

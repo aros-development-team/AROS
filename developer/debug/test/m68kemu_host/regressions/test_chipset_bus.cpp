@@ -22,6 +22,7 @@
 #include <devices/timer.h>
 #include <exec/tasks.h>
 #include <hardware/intbits.h>
+#include <proto/alib.h>
 #include <proto/exec.h>
 #include <proto/timer.h>
 #include "m68kemu_intern.h"
@@ -63,7 +64,10 @@ static std::vector<AudioEvent> audio_events;
 static UBYTE *audio_memory;
 static std::array<struct IORequest *, ADHARD_CHANNELS> audio_pending;
 static bool audio_async, audio_busy;
+static bool track_audio_replies;
+static unsigned queued_audio_replies, bad_audio_unlinks;
 static unsigned audio_opens, audio_closes, audio_aborts;
+static unsigned pervol_waits;
 static unsigned allocated_ports;
 static UBYTE audio_open_mask;
 static BYTE audio_open_priority;
@@ -209,7 +213,20 @@ void AbortIO(struct IORequest *io)
             if (delayed_audio && delayed_audio->op == DelayedAudioOp::abort_write)
                 delay_native_reply(io);
             else
+            {
                 pending = nullptr;
+                if (track_audio_replies)
+                {
+                    auto &list = io->io_Message.mn_ReplyPort->mp_MsgList;
+                    auto &node = io->io_Message.mn_Node;
+                    node.ln_Succ = reinterpret_cast<struct Node *>(&list.lh_Tail);
+                    node.ln_Pred = list.lh_TailPred;
+                    node.ln_Pred->ln_Succ = &node;
+                    list.lh_TailPred = &node;
+                    node.ln_Type = NT_REPLYMSG;
+                    ++queued_audio_replies;
+                }
+            }
             ++audio_aborts;
             return;
         }
@@ -219,6 +236,8 @@ void AbortIO(struct IORequest *io)
 
 void WaitIO(struct IORequest *io)
 {
+    if (io->io_Command == ADCMD_PERVOL)
+        ++pervol_waits;
     if (io == delayed_request && delayed_audio)
     {
         auto &reply = *delayed_audio;
@@ -247,20 +266,44 @@ void WaitIO(struct IORequest *io)
     }
     if (!CheckIO(io))
         std::abort();
+    auto &node = io->io_Message.mn_Node;
+    if (track_audio_replies && node.ln_Type == NT_REPLYMSG)
+    {
+        if (!node.ln_Succ || !node.ln_Pred ||
+            node.ln_Pred->ln_Succ != &node || node.ln_Succ->ln_Pred != &node)
+        {
+            ++bad_audio_unlinks;
+            return;
+        }
+        node.ln_Pred->ln_Succ = node.ln_Succ;
+        node.ln_Succ->ln_Pred = node.ln_Pred;
+        node.ln_Succ = node.ln_Pred = nullptr;
+        --queued_audio_replies;
+    }
 }
 
-void SendIO(struct IORequest *io)
+void BeginIO(struct IORequest *io)
 {
     record_audio(io);
-    if (!audio_async || io->io_Command != CMD_WRITE)
+    io->io_Error = 0;
+    io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
+    if (delayed_audio && delayed_audio->op == DelayedAudioOp::flush && io->io_Command == CMD_FLUSH)
+    {
+        delay_native_reply(io);
         return;
+    }
+    if (!audio_async || io->io_Command != CMD_WRITE)
+    {
+        if (!(io->io_Flags & IOF_QUICK))
+            io->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
+        return;
+    }
     if (io->io_Device != &audio_device)
         std::abort();
     for (unsigned ch = 0; ch < audio_pending.size(); ++ch)
     {
         if (reinterpret_cast<IPTR>(io->io_Unit) == (1U << ch) && !audio_pending[ch])
         {
-            io->io_Error = 0;
             audio_pending[ch] = io;
             return;
         }
@@ -268,14 +311,21 @@ void SendIO(struct IORequest *io)
     std::abort();
 }
 
+/* Match Exec's flag reset before entering the native device. */
+void SendIO(struct IORequest *io)
+{
+    io->io_Flags = 0;
+    io->io_Message.mn_Node.ln_Type = 0;
+    BeginIO(io);
+}
+
 void DoIO(struct IORequest *io)
 {
-    record_audio(io);
-    if (delayed_audio && delayed_audio->op == DelayedAudioOp::flush && io->io_Command == CMD_FLUSH)
-    {
-        delay_native_reply(io);
+    io->io_Flags = IOF_QUICK;
+    io->io_Message.mn_Node.ln_Type = 0;
+    BeginIO(io);
+    if (!(io->io_Flags & IOF_QUICK))
         WaitIO(io);
-    }
 }
 struct Message *GetMsg(struct MsgPort *) { return nullptr; }
 ULONG m68kemu_host_read_eclock(struct Device *device, struct EClockVal *value)
@@ -1050,6 +1100,7 @@ static void test_paula(AROSMoira &cpu, AROSMoira &other)
     cpu.write16(0xDFF0A4, 3);
     cpu.write16(0xDFF0A6, 400);
     cpu.write16(0xDFF0A8, 7);
+    expect("quick period and volume controls skip WaitIO", pervol_waits, 0);
     cpu.write16(0xDFF096, 1);
     expect("clearing AUD0 leaves DMAEN and Copper selected", cpu.read16(0xDFF002), 0x280);
     cpu.write16(0xDFF0A0, 0);
@@ -1062,22 +1113,25 @@ static void test_paula(AROSMoira &cpu, AROSMoira &other)
     expect("DMACONR retains control bits after detach", cpu.read16(0xDFF002), 0x281);
     cpu.write16(0xDFF096, 0x07FF);
     expect("DMACON clear while detached", cpu.read16(0xDFF002), 0);
+    constexpr ULONG quick = ADIOF_PERVOL | IOF_QUICK;
     const AudioEvent golden[] = {
-        {3,  1, 0x35, 16, 0x200, 8, 321, 64, 1},
-        {8,  1, 0x35, 16, 0,     0, 321, 64, 0},
-        {3,  1, 0x35, 16, 0x200, 8, 321, 64, 1},
-        {3,  1, 0x35, 16, 0x222, 6, 321, 64, 0},
-        {12, 1, 0x35, 16, 0,     0, 400, 64, 0},
-        {12, 1, 0x35, 16, 0,     0, 400,  7, 0},
-        {8,  1, 0x35, 16, 0,     0, 400,  7, 0},
-        {8,  1, 0x35, 16, 0,     0, 400,  7, 0}
+        {CMD_WRITE,    1, 0x35, ADIOF_PERVOL, 0x200, 8, 321, 64, 1},
+        {CMD_FLUSH,    1, 0x35, quick,        0,     0, 321, 64, 0},
+        {CMD_WRITE,    1, 0x35, ADIOF_PERVOL, 0x200, 8, 321, 64, 1},
+        {CMD_WRITE,    1, 0x35, ADIOF_PERVOL, 0x222, 6, 321, 64, 0},
+        {ADCMD_PERVOL, 1, 0x35, quick,        0,     0, 400, 64, 0},
+        {ADCMD_PERVOL, 1, 0x35, quick,        0,     0, 400,  7, 0},
+        {CMD_FLUSH,    1, 0x35, quick,        0,     0, 400,  7, 0},
+        {CMD_FLUSH,    1, 0x35, quick,        0,     0, 400,  7, 0}
     };
+    const char *fields[] = {"command", "unit", "key", "flags", "offset", "length",
+                            "period", "volume", "cycles"};
     expect("native Paula requests including detach flush", audio_events.size(), std::size(golden));
     for (unsigned i = 0; i < std::size(golden) && i < audio_events.size(); ++i)
         for (unsigned j = 0; j < golden[i].size(); ++j)
         {
             char label[32];
-            std::snprintf(label, sizeof(label), "audio event %u field %u", i, j);
+            std::snprintf(label, sizeof(label), "BeginIO event %u %s", i, fields[j]);
             expect(label, audio_events[i][j], golden[i][j]);
         }
 }
@@ -1344,8 +1398,92 @@ static void test_delayed_paula_reply()
 }
 #endif
 
-int main()
+#ifdef CHIPSET_CONTROL_REGS
+/* Keep the pre-module audio DMA checks on the real register bus. Use
+   backing memory past chip RAM so the chip boundary is tested independently. */
+static void test_audio_dma_enable()
 {
+    auto ctx = std::make_unique<M68KEmuContext>();
+    std::vector<UBYTE> memory(M68KEMU_CHIP_END + 4096);
+    ctx->mem = audio_memory = memory.data();
+    ctx->mem_size = memory.size();
+    IOAudio holder = {};
+    holder.ioa_Request.io_Device = &audio_device;
+    holder.ioa_Request.io_Unit = reinterpret_cast<struct Unit *>(1);
+    holder.ioa_AllocKey = 17;
+    AROSMoira cpu(ctx.get());
+    constexpr ULONG dmacon = 0xDFF096, dmaconr = 0xDFF002, aud0 = 0xDFF0A0;
+
+    audio_async = track_audio_replies = true;
+    m68k_chipset_start(ctx.get());
+    expect("chipset starts with master DMA enabled", cpu.read16(dmaconr) & 0x020F, 0x0200);
+    cpu.write16(dmacon, 0x05F0);  /* leave unrelated DMA channels clear */
+    m68k_paula_attach(ctx.get(), &holder.ioa_Request);
+    cpu.write16(aud0 + 2, 0x100);
+    cpu.write16(aud0 + 4, 6);
+    cpu.write16(dmacon, 0x8001);
+    const auto writes = [] {
+        unsigned count = 0;
+        for (const auto &event : audio_events)
+            count += event[0] == CMD_WRITE;
+        return count;
+    };
+    expect("AUD0 starts one buffer with the default master bit", writes(), 1);
+    if (!audio_events.empty())
+    {
+        expect("first buffer length", audio_events.front()[5], 12);
+        expect("first buffer cycles", audio_events.front()[8], 1);
+        expect("first buffer flags", audio_events.front()[3], ADIOF_PERVOL);
+    }
+    expect("master DMA and AUD0 are visible", cpu.read16(dmaconr), 0x0201);
+
+    cpu.write16(dmacon, 0x8201);
+    expect("a redundant enable does not send a new write", writes(), 1);
+    cpu.write16(dmacon, 0x0200);
+    expect("clearing master DMA aborts the write", audio_aborts, 1);
+    expect("clearing master DMA keeps AUD0 selected", cpu.read16(dmaconr), 1);
+    m68k_paula_attach(ctx.get(), &holder.ioa_Request);
+    expect("reattach preserves master DMA off", cpu.read16(dmaconr), 1);
+    cpu.write16(dmacon, 0x8200);
+    expect("reenabling master DMA starts a second write", writes(), 2);
+    expect("master DMA and AUD0 are enabled again", cpu.read16(dmaconr), 0x0201);
+
+    cpu.write16(dmacon, 1);
+    cpu.write16(aud0, 0x001F);
+    cpu.write16(aud0 + 2, 0xFFFC);
+    cpu.write16(aud0 + 4, 3);
+    const unsigned before = writes();
+    cpu.write16(dmacon, 0x8201);
+    expect("six-byte write crosses chip RAM end", writes(), before);
+    cpu.write16(aud0 + 4, 0);
+    expect("zero length means 65536 words and crosses chip RAM end", writes(), before);
+    cpu.write16(aud0 + 4, 2);
+    expect("four-byte write fits at chip RAM end", writes(), before + 1);
+    if (!audio_events.empty())
+    {
+        expect("repeat buffer length", audio_events.back()[5], 4);
+        expect("repeat buffer cycles", audio_events.back()[8], 0);
+    }
+
+    m68k_paula_free(ctx.get());
+    expect("Paula state is freed", ctx->chipset.paula == nullptr, 1);
+    expect("all replies were removed exactly once", bad_audio_unlinks | queued_audio_replies, 0);
+    m68k_chipset_close(ctx.get());
+}
+
+#endif
+
+int main(int argc, char **argv)
+{
+#ifdef CHIPSET_CONTROL_REGS
+    if (argc == 2 && std::strcmp(argv[1], "dma-enable") == 0)
+    {
+        test_audio_dma_enable();
+        std::printf("%u/%u audio DMA observations matched\n", checks - failures, checks);
+        return failures ? EXIT_FAILURE : EXIT_SUCCESS;
+    }
+#endif
+    const bool paula_only = argc == 2 && std::strcmp(argv[1], "paula") == 0;
     auto ctx = std::make_unique<M68KEmuContext>();
     auto other = std::make_unique<M68KEmuContext>();
     std::vector<UBYTE> memory(0x10000), other_memory(0x10000);
@@ -1354,15 +1492,18 @@ int main()
     other->mem = other_memory.data();
     other->mem_size = other_memory.size();
     AROSMoira cpu(ctx.get()), other_cpu(other.get());
-    test_beam(cpu, other_cpu);
-    test_cia_registers(cpu, other_cpu);
-    test_custom_irq(cpu, other_cpu);
+    if (!paula_only)
+    {
+        test_beam(cpu, other_cpu);
+        test_cia_registers(cpu, other_cpu);
+        test_custom_irq(cpu, other_cpu);
 #ifdef TEST_CIA_ICR
-    test_cia_icr();
+        test_cia_icr();
 #else
-    test_irq(cpu);
+        test_irq(cpu);
 #endif
-    test_exec_irq();
+        test_exec_irq();
+    }
     test_paula(cpu, other_cpu);
     test_register_pcm();
 #ifdef TEST_PAULA_WAITIO

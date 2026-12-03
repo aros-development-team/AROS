@@ -545,10 +545,10 @@ test-audio-write-start-reply-sanitize:
 test: test-audio-paula-dma-enable
 
 test-audio-paula-dma-enable:
-	python3 regressions/run_audio_paula_dma_enable.py --cc "$(CC)"
+	python3 regressions/run_audio_paula_dma_enable.py --cc "$(CC)" --cxx "$(CXX)"
 
 test-audio-paula-dma-enable-sanitize:
-	python3 regressions/run_audio_paula_dma_enable.py --cc "$(CC)" --sanitize
+	python3 regressions/run_audio_paula_dma_enable.py --cc "$(CC)" --cxx "$(CXX)" --sanitize
 
 .PHONY: test-audio-paula-dma-enable test-audio-paula-dma-enable-sanitize
 
@@ -716,7 +716,13 @@ test-chipset-bus:
 test-chipset-bus-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_chipset_bus.py" --cxx "$(CXX)" --sanitize $(CHIPSET_BUS_ARGS)
 
-.PHONY: test-chipset-bus test-chipset-bus-sanitize
+test-paula-beginio:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_chipset_bus.py" --cxx "$(CXX)" --paula-only $(CHIPSET_BUS_ARGS)
+
+test-paula-beginio-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_chipset_bus.py" --cxx "$(CXX)" --paula-only --sanitize $(CHIPSET_BUS_ARGS)
+
+.PHONY: test-chipset-bus test-chipset-bus-sanitize test-paula-beginio test-paula-beginio-sanitize
 
 # Per-program custom and CIA register access histogram.
 CHIPSET_REGTRACE_ARGS ?=

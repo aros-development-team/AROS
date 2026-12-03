@@ -1856,10 +1856,12 @@ Run `make test-audio-paula-dma-enable` or `make test-audio-paula-dma-enable-sani
 `developer/debug/test/m68kemu_host`. The runner accepts `--source-root`
 for running the same fixture against a separate baseline tree.
 
-The real Paula register handler drives recording Exec calls. The fixture
-checks playback when only the channel bit is set, explicit master
-clear and re-enable, and initial and repeat sample spans at the chip
-RAM boundary, including the zero-length register encoding.
+On the chipset series, the fixture drives the same scenarios through
+the chipset bus callbacks with recording native I/O. It checks playback
+when only the channel bit is set, explicit master clear and re-enable,
+and initial and repeat sample spans at the chip RAM boundary, including
+the zero-length register encoding. The older bridge runs through its
+original standalone C fixture.
 
 ## audio-native-waitcycle
 
@@ -2100,8 +2102,8 @@ Python 3.9+ and a C++20 compiler. The optional sanitizer target uses ASan
 and UBSan. `PYTHON` and `CXX` select the tools. `CHIPSET_BUS_ARGS` passes
 runner options to either target.
 
-The fixture checks the selected tree against the same 140 observations
-derived from master at `9a0c82c1`. The sequence covers custom and CIA byte
+The fixture includes observations derived from master at `9a0c82c1` and
+regressions for later chipset changes. The sequence covers custom and CIA byte
 and word accesses, beam rollover, IRQ priority and cadence, CIA masks and
 timer deadlines, Paula DMA requests and isolation between contexts.
 The runner uses the chipset module when present. For master it extracts the
@@ -2113,6 +2115,26 @@ fixture needs neither a native SDK nor a Moira checkout.
 The runner also accepts `--source-root` directly. Use
 `--prepare-only --build-dir /tmp/chipset-bus` to retain the selected
 production excerpts without invoking a compiler.
+
+## Paula native audio requests
+
+```sh
+make -C developer/debug/test/m68kemu_host test-paula-beginio
+make -C developer/debug/test/m68kemu_host test-paula-beginio-sanitize
+make -C developer/debug/test/m68kemu_host test-paula-beginio \
+    CHIPSET_BUS_ARGS='--source-root /path/to/aros-at-cbfa7f45'
+```
+
+These targets select the Paula cases from the chipset bus fixture. The
+audio.device stub records flags, period and volume at BeginIO entry.
+The SendIO and DoIO stubs overwrite flags as Exec does. DMA writes must
+arrive with ADIOF_PERVOL and controls must carry ADIOF_PERVOL | IOF_QUICK.
+The checks cover the initial write, later writes and changes to period
+and volume while DMA is active. A quick period or volume update must
+skip WaitIO. The delayed flush exercises the shared control path after
+the device clears IOF_QUICK and checks reply signalling and GIL restoration.
+At `cbfa7f45`, the device sees zero flags on writes and only IOF_QUICK on
+controls. No Moira checkout or native audio device is required.
 
 ## Chipset register histogram
 

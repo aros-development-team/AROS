@@ -1,6 +1,7 @@
 /* Definitions for what m68kemu_memory.c reaches outside itself; the host
    tests have no tasks, shadows, screens, sound or log. Included after
    m68kemu_intern.h by each test. */
+#include <proto/alib.h>
 #include <proto/exec.h>
 #include "m68kemu_shadow.h"
 #include "m68kemu_thunks.h"
@@ -67,6 +68,7 @@ void CloseDevice(struct IORequest *) {}
 struct IORequest *CheckIO(struct IORequest *io) { return io; }
 void AbortIO(struct IORequest *) {}
 void WaitIO(struct IORequest *) {}
+void BeginIO(struct IORequest *) {}
 void SendIO(struct IORequest *) {}
 void DoIO(struct IORequest *) {}
 struct Message *GetMsg(struct MsgPort *) { return nullptr; }

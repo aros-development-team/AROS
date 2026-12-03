@@ -171,6 +171,8 @@ LONG DoIO(struct IORequest *io)
 }
 struct Message *GetMsg(struct MsgPort *) { return nullptr; }
 
+void BeginIO(struct IORequest *) { std::abort(); }
+
 void SendIO(struct IORequest *io)
 {
     io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
