@@ -10,18 +10,21 @@
 #include <exec/types.h>
 #include <exec/lists.h>
 
+struct FSData;
+
 struct BlockRange
 {
     struct MinNode node1;    /* links into hash table */
     struct MinNode node2;    /* links into free and dirty lists */
     ULONG use_count;    /* number of users of this block */
     UWORD state;
-    ULONG num;    /* start block number */
+    UQUAD num;    /* volume-relative start block number */
     UBYTE *data;    /* actual block data */
 };
 
 struct Cache
 {
+    struct FSData *volume;
     ULONG block_count;    /* number of blocks allocated */
     ULONG block_size;    /* size of a disk block */
     ULONG hash_size;    /* size of hash table */
@@ -39,11 +42,14 @@ struct Cache
 
 /* Prototypes */
 
-APTR Cache_CreateCache(ULONG hash_size, ULONG block_count, ULONG block_size);
+APTR Cache_CreateCache(struct FSData *volume, ULONG hash_size, ULONG block_count);
 VOID Cache_DestroyCache(APTR cache);
 APTR Cache_GetBlock(APTR cache, UQUAD blockNum, UBYTE **data);
 VOID Cache_FreeBlock(APTR cache, APTR block);
 VOID Cache_MarkBlockDirty(APTR cache, APTR block);
 BOOL Cache_Flush(APTR cache);
+void Cache_RefreshSectors(APTR, UQUAD, ULONG, const UBYTE *);
+LONG Cache_Overwrite(APTR cache, UQUAD sector, ULONG offset, UBYTE *src, ULONG bytes,
+                     ULONG *written);
 
 #endif

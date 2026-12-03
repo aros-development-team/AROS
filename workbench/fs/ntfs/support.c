@@ -102,30 +102,32 @@ void ErrorMessage(CONST_STRPTR fmt, ...)
     }
 }
 
-void NTFS2DateStamp(UQUAD *NTFSTime, struct DateStamp *DS)
+#define NTFS_DOS_EPOCH (0x02C51CD000ULL * 10000000ULL)
+
+void NTFS2DateStamp(const void *disk_time, struct DateStamp *date)
 {
-    UQUAD adjustedtime;
-    UQUAD nttimeoffset;
-    struct timeval tval;
+    UQUAD time, ticks;
 
-//    nttimeoffset = (377 * 365 + 91) * 24 * 3600 * 10000000;
-    nttimeoffset = 0x02C51CD000ULL * 10000000;
+    memcpy(&time, disk_time, sizeof(time));
+    time = AROS_LE2QUAD(time);
+    ticks = time < NTFS_DOS_EPOCH ? 0 : (time - NTFS_DOS_EPOCH) / 200000;
+    date->ds_Days = ticks / (50 * 60 * 1440);
+    date->ds_Minute = (ticks / (50 * 60)) % 1440;
+    date->ds_Tick = ticks % (50 * 60);
+}
 
-    adjustedtime = *NTFSTime - nttimeoffset;
+BOOL DateStampToNTFS(const struct DateStamp *date, UQUAD *disk_time)
+{
+    UQUAD ticks;
 
-    D(bug("[NTFS]: %s: adjusted = %d, offset = %d\n", __func__, adjustedtime, nttimeoffset));
-
-    tval.tv_secs = adjustedtime / 10000000;
-    tval.tv_micro = (adjustedtime / 10) % 1000000;
-
-    /* calculate days since 1978-01-01 (DOS epoch) */
-    DS->ds_Days = tval.tv_secs / (60 * 60 * 24);
-
-    /* minutes since midnight */
-    DS->ds_Minute = tval.tv_secs / 60 % (24 * 60);
-
-    /* 1/50 sec ticks since last minute */
-    DS->ds_Tick =  50 * (tval.tv_secs % 60) + (tval.tv_micro / 20000);
+    if (date->ds_Days < 0 || date->ds_Minute < 0 || date->ds_Minute >= 1440 ||
+        date->ds_Tick < 0 || date->ds_Tick >= 50 * 60)
+        return FALSE;
+    ticks = ((UQUAD)date->ds_Days * 1440 + date->ds_Minute) * (50 * 60) + date->ds_Tick;
+    if (ticks > (0x7fffffffffffffffULL - NTFS_DOS_EPOCH) / 200000)
+        return FALSE;
+    *disk_time = AROS_QUAD2LE(NTFS_DOS_EPOCH + ticks * 200000);
+    return TRUE;
 }
 
 APTR _AllocVecPooled(APTR mem_pool, ULONG size)

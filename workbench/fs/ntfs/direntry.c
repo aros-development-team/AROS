@@ -281,7 +281,7 @@ LONG GetDirEntry(struct DirHandle *dh, ULONG no, struct DirEntry *de)
                     if ((ReadMFTAttrib
                             (&dh->idx_attr, de->key->indx, i * (dh->ioh.data->idx_size << SECTORSIZE_SHIFT),
                              (dh->ioh.data->idx_size << SECTORSIZE_SHIFT), 0))
-                            || (PostProcessMFTRecord(dh->ioh.data, (struct MFTRecordEntry *)de->key->indx, dh->ioh.data->idx_size, "INDX"))) {
+                            || (NTFSRestoreRecord(de->key->indx, dh->ioh.data->idx_size << SECTORSIZE_SHIFT, "INDX"))) {
                         ret = ERROR_UNKNOWN;
                         goto done;
                     }
@@ -600,7 +600,7 @@ LONG UpdateDirEntry(struct DirEntry *de)
 
     D(bug("[NTFS] %s: writing dir entry %ld in dir starting at cluster %ld\n", __func__, de->no, de->cluster));
 
-#if defined(NTFS_READONLY)
+#if defined(NTFS_NO_METADATA_WRITES)
     err = ERROR_DISK_WRITE_PROTECTED;
 #else
     InitDirHandle(glob->data, &dh, FALSE);
@@ -687,7 +687,7 @@ LONG FillFIB (struct ExtFileLock *fl, struct FileInfoBlock *fib)
 
         D(bug("[NTFS] %s: nfstime     = %d\n", __func__, *((UQUAD *)(attrentry + 8))));
 
-        NTFS2DateStamp((UQUAD *)((IPTR)attrentry + 8), &fib->fib_Date);
+        NTFS2DateStamp((UBYTE *)attrentry + STDINFO_MODIFIED_TIME, &fib->fib_Date);
 
         D(bug("[NTFS] %s:\t Date: days %ld minutes %ld ticks %ld\n", __func__, fib->fib_Date.ds_Days, fib->fib_Date.ds_Minute, fib->fib_Date.ds_Tick));
     }

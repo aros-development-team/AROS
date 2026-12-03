@@ -29,9 +29,14 @@
 
 #include "ntfs_struct.h"
 #include "ntfs_constants.h"
+#include "ntfs_journal_disk.h"
 #include "cache.h"
 
-#define NTFS_READONLY
+/* General metadata writes are still disabled. */
+#define NTFS_NO_METADATA_WRITES
+
+/* NTFS reserves the first 16 MFT records for metadata. */
+#define MFT_FIRST_USER_RECORD 16
 
 extern struct Globals *glob;
 
@@ -76,6 +81,7 @@ struct NTFSMFTEntry
     UQUAD 			mftrec_no;
     struct NTFSMFTAttr 		attr;
     UBYTE 			buf_filled;
+    UWORD                       indexed_sequence;
 };
 
 struct NTFSRunLstEntry
@@ -151,6 +157,8 @@ struct ExtFileLock {
     struct DirEntry    		*entry;			/* Handle for reads and writes */
     UQUAD               	pos;			/* Current seek position within the file */
 
+    BOOL                        can_overwrite;
+    BOOL                        recheck_overwrite;
     BOOL                	do_notify;		/* If set, send notification on file close (ACTION_END) */
 };
 
@@ -179,6 +187,7 @@ struct NotifyNode {
     struct GlobalLock       *gl;        		/* Pointer to global lock if this file is
 							    locked. If it's not, this is NULL */
 
+    UQUAD                    record;     /* MFT record resolved at registration */
     struct NotifyRequest    *nr;        		/* The request that DOS passed us */
 };
 
@@ -202,7 +211,18 @@ struct FSData {
     struct VolumeInfo		*info;
 
     struct cache		*cache;
-    ULONG			first_device_sector;
+    UQUAD			first_device_sector;
+    BOOL                        needs_update;
+    BOOL                        overwrite;
+    ULONG                       media_change;
+    BOOL                        write_media_checked;
+
+    UQUAD                       journal_sector;
+    UQUAD                       journal_serial;
+    UQUAD                       journal_home[JOURNAL_PAGES];
+    ULONG                       journal_units;
+    BOOL                        timestamps;
+    BOOL                        journal_failed;
 
     ULONG			sectorsize;
     ULONG			sectorsize_bits;

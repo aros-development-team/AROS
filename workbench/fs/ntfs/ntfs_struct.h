@@ -72,6 +72,7 @@
 #define COM_LOG_LEN	12
 #define COM_SEC		(COM_LEN >> 9)
 
+#define INDEX_ENTRY_NODE 1
 #define INDEX_ENTRY_END 2
 
 #define MFTREF_MASK 0x0000ffffffffffffULL

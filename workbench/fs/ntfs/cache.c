@@ -48,6 +48,8 @@
  */
 
 #include <dos/dos.h>
+#include <exec/errors.h>
+#include <devices/trackdisk.h>
 
 #include <proto/exec.h>
 #include <proto/dos.h>
@@ -56,6 +58,7 @@
 #include "cache.h"
 #include "ntfs_fs.h"
 #include "ntfs_protos.h"
+#include "journal.h"
 
 #include "debug.h"
 
@@ -63,11 +66,22 @@
 #define RANGE_SIZE (1 << RANGE_SHIFT)
 #define RANGE_MASK (RANGE_SIZE - 1)
 
+#if RANGE_SIZE % NTFS_JOURNAL_SECTORS != 0
+#error "The timestamp journal unit must fit within a cache range"
+#endif
+
 #define NODE2(A) \
    ((struct BlockRange *)(((A) != NULL) ? \
    (((BYTE *)(A)) - (IPTR)&((struct BlockRange *)NULL)->node2) : NULL))
 
-APTR Cache_CreateCache(ULONG hash_size, ULONG block_count, ULONG block_size)
+/* A cache range at the end of the volume can be shorter than RANGE_SIZE. */
+static ULONG RangeSectors(struct Cache *c, UQUAD sector)
+{
+    UQUAD remaining = c->volume->total_sectors - sector;
+    return remaining < RANGE_SIZE ? (ULONG)remaining : RANGE_SIZE;
+}
+
+APTR Cache_CreateCache(struct FSData *volume, ULONG hash_size, ULONG block_count)
 {
     struct Cache *c;
     ULONG i;
@@ -82,7 +96,8 @@ APTR Cache_CreateCache(ULONG hash_size, ULONG block_count, ULONG block_size)
         success = FALSE;
 
     if(success) {
-        c->block_size = block_size;
+        c->volume = volume;
+        c->block_size = volume->sectorsize;
         c->block_count = block_count;
         c->hash_size = hash_size;
 
@@ -145,8 +160,7 @@ VOID Cache_DestroyCache(APTR cache)
     if(c == NULL)
         return;
 
-    Cache_Flush(c);
-
+    /* Destruction may follow media removal. Never issue writes here. */
     if(c->blocks != NULL)
         for(i = 0; i < c->block_count; i++)
             FreeVec(c->blocks[i]);
@@ -164,7 +178,11 @@ APTR Cache_GetBlock(APTR cache, UQUAD blockNum, UBYTE **data)
         &c->hash_table[(blockNum >> RANGE_SHIFT) & (c->hash_size - 1)];
     struct MinNode *n;
 
-    D(bug("[NTFS]: %s(%d)\n", __func__, blockNum));
+    if (blockNum >= c->volume->total_sectors) {
+        *data = NULL;
+        SetIoErr(IOERR_BADADDRESS);
+        return NULL;
+    }
 
     /* Change block number to the start block of a range and get byte offset
      * within range */
@@ -204,13 +222,12 @@ APTR Cache_GetBlock(APTR cache, UQUAD blockNum, UBYTE **data)
 
             /* Read the block from disk */
             if (b) {
-                if((error = AccessDisk(FALSE, blockNum, RANGE_SIZE,
-                                       c->block_size, b->data)) == 0) {
-                    /* Remove block from its old position in the hash */
+                if(b->state == BS_VALID)
+                    Remove((struct Node *)b);
 
-                    if(b->state == BS_VALID)
-                        Remove((struct Node *)b);
-
+                error = AccessDisk(c->volume, FALSE, blockNum,
+                                   RangeSectors(c, blockNum), b->data);
+                if(error == 0) {
                     /* Add it to the hash at the new location */
 
                     AddHead((struct List *)l, (struct Node *)&b->node1);
@@ -273,6 +290,67 @@ VOID Cache_MarkBlockDirty(APTR cache, APTR block)
     return;
 }
 
+/* Write through while keeping the read cache coherent. The file layer has
+ * already checked that the complete request lies in initialized data. */
+LONG Cache_Overwrite(APTR cache, UQUAD sector, ULONG offset, UBYTE *src, ULONG bytes,
+                     ULONG *written)
+{
+    struct Cache *c = cache;
+
+    while (bytes != 0) {
+        UBYTE *data;
+        struct BlockRange *b = Cache_GetBlock(c, sector, &data);
+        ULONG remaining, size, sectors, error;
+
+        if (!b) {
+            LONG read_error = IoErr();
+            if (read_error == TDERR_DiskChanged)
+                return ERROR_DEVICE_NOT_MOUNTED;
+            return read_error >= ERROR_UNKNOWN ? read_error : ERROR_UNKNOWN;
+        }
+        remaining = (RangeSectors(c, b->num) - (ULONG)(sector - b->num)) * c->block_size - offset;
+        size = bytes < remaining ? bytes : remaining;
+        sectors = (offset + size + c->block_size - 1) >> SECTORSIZE_SHIFT;
+
+        CopyMem(src, data + offset, size);
+        error = AccessDisk(c->volume, TRUE, sector, sectors, data);
+        if (error != 0) {
+            /* A partial device write may have changed the range. Re-read it
+             * on the next cache miss instead of serving optimistic data. */
+            Remove((struct Node *)&b->node1);
+            b->state = BS_EMPTY;
+        }
+        Cache_FreeBlock(c, b);
+        if (error != 0)
+            return error == TDERR_DiskChanged ? ERROR_DEVICE_NOT_MOUNTED : ERROR_UNKNOWN;
+
+        *written += size;
+        src += size;
+        bytes -= size;
+        sector += sectors;
+        offset = 0;
+    }
+    return 0;
+}
+
+/* The caller has committed the entire aligned unit through the journal.
+ * This unit fits within one cache range, and journal mode has no dirty ranges.
+ */
+void Cache_RefreshSectors(APTR cache, UQUAD sector, ULONG count, const UBYTE *data)
+{
+    struct Cache *c = cache;
+    UQUAD base = sector & ~RANGE_MASK;
+    struct MinList *list = &c->hash_table[(base >> RANGE_SHIFT) & (c->hash_size - 1)];
+    struct BlockRange *b;
+
+    ForeachNode(list, b) {
+        if (b->num == base) {
+            CopyMem(data, b->data + (sector - base) * c->block_size, count * c->block_size);
+            break;
+        }
+    }
+}
+
 BOOL Cache_Flush(APTR cache)
 {
     struct Cache *c = cache;
@@ -287,7 +365,7 @@ BOOL Cache_Flush(APTR cache)
         /* Write dirty block range to disk */
 
         b = NODE2(n);
-        error = AccessDisk(TRUE, b->num, RANGE_SIZE, c->block_size, b->data);
+        error = AccessDisk(c->volume, TRUE, b->num, RangeSectors(c, b->num), b->data);
 
         /* Transfer block range to free list if unused, or put back on dirty
          * list upon an error */

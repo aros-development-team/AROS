@@ -80,6 +80,18 @@ void SendNotifyByLock(struct FSData *sb, struct GlobalLock *gl)
         SendNotify(nn->nr);
 }
 
+/* A date edit changes the file and the listing seen by its parent. */
+void SendNotifyForDate(struct ExtFileLock *lock)
+{
+    struct NotifyNode *node;
+    UQUAD file = lock->entry->entry->mftrec_no;
+    UQUAD parent = lock->dir->ioh.mft.mftrec_no;
+
+    ForeachNode(&lock->data->info->notifies, node)
+        if (node->record == file || node->record == parent)
+            SendNotify(node->nr);
+}
+
 /* send a notification for the file referenced by the passed dir entry */
 void SendNotifyByDirEntry(struct FSData *sb, struct DirEntry *de)
 {

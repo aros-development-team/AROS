@@ -165,7 +165,7 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, LONG ac
         return ERROR_REQUIRED_ARG_MISSING;
     }
 
-#if defined(NTFS_READONLY)
+#if defined(NTFS_NO_METADATA_WRITES)
     if (action == ACTION_FINDOUTPUT)
         return ERROR_DISK_WRITE_PROTECTED;
 #endif
@@ -208,6 +208,7 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, LONG ac
 
         // INPUT/UPDATE use the file as/is
         if (action != ACTION_FINDOUTPUT) {
+            lock->can_overwrite = action == ACTION_FINDUPDATE && lock->data->overwrite;
             D(bug("[NTFS] %s: returning the lock\n", __func__));
             *filelock = lock;
             return 0;
@@ -268,7 +269,7 @@ LONG OpDeleteFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen)
 
     D(bug("[NTFS]: %s('", __func__); RawPutChars(name, namelen); bug("')\n"));
 
-#if defined(NTFS_READONLY)
+#if defined(NTFS_NO_METADATA_WRITES)
     err = ERROR_DISK_WRITE_PROTECTED;
 #else
 
@@ -283,7 +284,7 @@ LONG OpRenameFile(struct ExtFileLock *sdirlock, UBYTE *sname, ULONG snamelen, st
 
     D(bug("[NTFS]: %s()\n", __func__));
 
-#if defined(NTFS_READONLY)
+#if defined(NTFS_NO_METADATA_WRITES)
     err = ERROR_DISK_WRITE_PROTECTED;
 #else
 
@@ -298,7 +299,7 @@ LONG OpCreateDir(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, struct
 
     D(bug("[NTFS]: %s('", __func__); RawPutChars(name, namelen); bug("')\n"));
 
-#if defined(NTFS_READONLY)
+#if defined(NTFS_NO_METADATA_WRITES)
     err = ERROR_DISK_WRITE_PROTECTED;
 #else
 
@@ -345,17 +346,30 @@ LONG OpRead(struct ExtFileLock *lock, UBYTE *data, UQUAD want, UQUAD *read)
     return err;
 }
 
-LONG OpWrite(struct ExtFileLock *lock, UBYTE *data, UQUAD want, UQUAD *written)
+LONG OpWrite(struct ExtFileLock *lock, UBYTE *data, ULONG want, ULONG *written)
 {
-    LONG err = 0;
+    LONG err;
 
-    D(bug("[NTFS]: %s()\n", __func__));
-#if defined(NTFS_READONLY)
-    err = ERROR_DISK_WRITE_PROTECTED;
-#else
-    D(bug("[NTFS] %s: %u bytes, pos %u\n", __func__, (IPTR)want, (IPTR)lock->pos));
-#endif
+    *written = 0;
+    if (lock->data != glob->data)
+        return ERROR_DEVICE_NOT_MOUNTED;
+    if (!lock->data->overwrite || !lock->can_overwrite || lock->fl_Access != EXCLUSIVE_LOCK)
+        return ERROR_DISK_WRITE_PROTECTED;
+    if (want == 0)
+        return 0;
+    if (lock->gl->attr & ATTR_READ_ONLY)
+        return ERROR_WRITE_PROTECTED;
 
+    if (lock->recheck_overwrite) {
+        err = RecheckOverwriteMFT(lock->entry->entry);
+        if (err)
+            return err;
+        lock->recheck_overwrite = FALSE;
+    }
+    err = OverwriteMFTData(lock->entry->entry, lock->pos, data, want, written);
+    lock->pos += *written;
+    if (*written)
+        lock->do_notify = TRUE;
     return err;
 }
 
@@ -364,7 +378,7 @@ LONG OpSetFileSize(struct ExtFileLock *lock, UQUAD offset, LONG offsetfrom, UQUA
     LONG err = 0;
 
     D(bug("[NTFS]: %s()\n", __func__));
-#if defined(NTFS_READONLY)
+#if defined(NTFS_NO_METADATA_WRITES)
     err = ERROR_DISK_WRITE_PROTECTED;
 #else
 
@@ -377,7 +391,7 @@ LONG OpSetProtect(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, ULONG
     LONG err = 0;
 
     D(bug("[NTFS]: %s()\n", __func__));
-#if defined(NTFS_READONLY)
+#if defined(NTFS_NO_METADATA_WRITES)
     err = ERROR_DISK_WRITE_PROTECTED;
 #else
 
@@ -387,14 +401,23 @@ LONG OpSetProtect(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, ULONG
 
 LONG OpSetDate(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, struct DateStamp *ds)
 {
-    LONG err = 0;
+    struct ExtFileLock *lock = dirlock;
+    BOOL changed = FALSE;
+    LONG err;
 
-    D(bug("[NTFS]: %s()\n", __func__));
-#if defined(NTFS_READONLY)
-    err = ERROR_DISK_WRITE_PROTECTED;
-#else
-
-#endif
+    if (namelen) {
+        err = LockFileByName(dirlock, name, namelen, SHARED_LOCK, &lock);
+        if (err)
+            return err;
+    }
+    if (!lock || !lock->entry || !lock->entry->entry || (lock->gl->attr & ATTR_DIRECTORY))
+        err = ERROR_OBJECT_WRONG_TYPE;
+    else
+        err = SetMFTDate(lock, ds, &changed);
+    if (!err && changed)
+        SendNotifyForDate(lock);
+    if (namelen)
+        FreeLock(lock);
     return err;
 }
 
@@ -406,18 +429,22 @@ LONG OpAddNotify(struct NotifyRequest *nr)
     struct GlobalLock *gl = NULL, *tmp;
     struct NotifyNode *nn;
     BOOL exists = FALSE;
+    UQUAD record = ~(UQUAD)0;
+    ULONG length;
 
-    D(bug("[NTFS]: %s('%s')\n", __func__, nr->nr_FullName));
-
-    if (nr == NULL || nr->nr_FullName == NULL) {
+    if (nr == NULL || nr->nr_FullName == NULL || !nr->nr_FullName[0]) {
         D(bug("[NTFS] %s: NULL pointer parameter\n", __func__));
         return ERROR_REQUIRED_ARG_MISSING;
     }
 
+    length = strlen(nr->nr_FullName);
+
     // if the request is for the volume root, then we just link to the root lock
-    if (nr->nr_FullName[strlen(nr->nr_FullName)-1] == ':') {
+    if (nr->nr_FullName[length - 1] == ':') {
         D(bug("[NTFS] %s: adding notify for root dir\n", __func__));
         gl = &glob->data->info->root_lock;
+        record = FILE_ROOT;
+        exists = TRUE;
     } else {
         dh.ioh.mft.mftrec_no = FILE_ROOT;
         dh.ioh.mft.buf = NULL;
@@ -427,13 +454,12 @@ LONG OpAddNotify(struct NotifyRequest *nr)
         memset(&de, 0, sizeof(struct DirEntry));
 
         // look for the entry
-        err = GetDirEntryByPath(&dh, nr->nr_FullName, strlen(nr->nr_FullName), &de);
-        if (err != 0 && err != ERROR_OBJECT_NOT_FOUND)
-            return err;
-
+        err = GetDirEntryByPath(&dh, nr->nr_FullName, length, &de);
         // if it was found, then it might be open. try to find the global lock
         if (err == 0) {
             exists = TRUE;
+            if (de.entry)
+                record = de.entry->mftrec_no;
 
             D(bug("[NTFS] %s: file exists (%ld/%ld), looking for global lock\n", __func__, de.cluster, de.no));
 
@@ -451,6 +477,22 @@ LONG OpAddNotify(struct NotifyRequest *nr)
 
             D(bug("[NTFS] %s: file doesn't exist\n", __func__));
         }
+
+        if (de.key) {
+            if (de.key->indx && de.key->indx != dh.ioh.mft.buf)
+                FreeMem(de.key->indx, glob->data->idx_size << SECTORSIZE_SHIFT);
+            FreeMem(de.key, sizeof(*de.key));
+        }
+        if (de.entry) {
+            FreeMFTAttrib(&de.entry->attr);
+            if (de.entry->buf)
+                FreeMem(de.entry->buf, glob->data->mft_size << SECTORSIZE_SHIFT);
+            FreeMem(de.entry, sizeof(*de.entry));
+        }
+        FreeVec(de.entryname);
+        ReleaseDirHandle(&dh);
+        if (err && err != ERROR_OBJECT_NOT_FOUND)
+            return err;
     }
 
     if (gl == NULL) {
@@ -464,6 +506,7 @@ LONG OpAddNotify(struct NotifyRequest *nr)
 
     // plug the bits in
     nn->gl = gl;
+    nn->record = record;
     nn->nr = nr;
 
     // add to the list

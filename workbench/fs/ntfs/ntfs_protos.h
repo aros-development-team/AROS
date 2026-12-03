@@ -21,9 +21,16 @@ void SendVolumePacket(struct DosList *, ULONG);
 
 LONG InitDiskHandler(struct FileSysStartupMsg *);
 void CleanupDiskHandler(void);
+BOOL MountControlIs(const char *);
+BOOL ProbeWriteMedia(struct FSData *);
+ULONG ReadJournalTail(struct FSData *, ULONG unit, UBYTE *);
+ULONG AccessJournalBlock(struct FSData *, BOOL, UQUAD, UBYTE *);
+BOOL FlushJournalDevice(struct FSData *);
+BOOL CheckWriteMedia(struct FSData *);
+LONG FlushVolume(BOOL discard_stale);
 void UpdateDisk(void);
 void Probe_64bit_support(void);
-ULONG AccessDisk(BOOL, ULONG, ULONG, ULONG, UBYTE *);
+ULONG AccessDisk(struct FSData *, BOOL, UQUAD, ULONG, UBYTE *);
 
 /* info.c */
 void FillDiskInfo (struct InfoData *);
@@ -55,11 +62,15 @@ LONG SetDirEntryName(struct DirEntry *, STRPTR, ULONG);
 /* ntfs.c */
 LONG ReadBootSector (struct FSData *);
 void FreeBootSector(struct FSData *);
-ULONG PostProcessMFTRecord(struct FSData *, struct MFTRecordEntry *, int, UBYTE *);
-ULONG PreProcessMFTRecord(struct FSData *, struct MFTRecordEntry *, int);
+ULONG NTFSRestoreRecord(void *record, ULONG bytes, const char *magic);
+ULONG NTFSProtectRecord(void *record, void *disk_record, ULONG bytes, const char *magic);
 IPTR InitMFTEntry(struct NTFSMFTEntry *, ULONG);
 IPTR ReadMFTAttribData(struct NTFSMFTAttr *, struct MFTAttr *, UBYTE *, UQUAD, ULONG, int);
 IPTR ReadMFTAttrib(struct NTFSMFTAttr *, UBYTE *, UQUAD, ULONG, int);
+LONG RecheckOverwriteMFT(struct NTFSMFTEntry *);
+LONG OverwriteMFTData(struct NTFSMFTEntry *, UQUAD, UBYTE *, ULONG, ULONG *);
+BOOL JournalHomePages(struct FSData *, UQUAD mft_home);
+LONG SetMFTDate(struct ExtFileLock *, const struct DateStamp *, BOOL *changed);
 struct MFTAttr *MapMFTAttrib (struct NTFSMFTAttr *, struct NTFSMFTEntry *, UBYTE);
 struct MFTAttr *FindMFTAttrib(struct NTFSMFTAttr *, UBYTE);
 void FreeMFTAttrib(struct NTFSMFTAttr *);
@@ -76,7 +87,7 @@ LONG OpDeleteFile(struct ExtFileLock *, UBYTE *, ULONG);
 LONG OpRenameFile(struct ExtFileLock *, UBYTE *, ULONG, struct ExtFileLock *, UBYTE *, ULONG);
 LONG OpCreateDir(struct ExtFileLock *, UBYTE *, ULONG, struct ExtFileLock **);
 LONG OpRead(struct ExtFileLock *, UBYTE *, UQUAD, UQUAD *);
-LONG OpWrite(struct ExtFileLock *, UBYTE *, UQUAD, UQUAD *);
+LONG OpWrite(struct ExtFileLock *, UBYTE *, ULONG, ULONG *);
 LONG OpSetFileSize(struct ExtFileLock *, UQUAD, LONG, UQUAD *);
 LONG OpSetProtect(struct ExtFileLock *, UBYTE *, ULONG, ULONG);
 LONG OpSetDate(struct ExtFileLock *, UBYTE *, ULONG, struct DateStamp *);
@@ -89,11 +100,13 @@ LONG LockFileByName(struct ExtFileLock *, UBYTE *, LONG, LONG, struct ExtFileLoc
 LONG LockFile(struct DirEntry *, LONG, struct ExtFileLock **) ;
 LONG LockRoot(LONG, struct ExtFileLock **);
 LONG CopyLock(struct ExtFileLock *, struct ExtFileLock **);
+void FreeLockEntry(struct ExtFileLock *fl);
 void FreeLock(struct ExtFileLock *);
 
 /* notify.c */
 void SendNotify(struct NotifyRequest *);
 void SendNotifyByLock(struct FSData *, struct GlobalLock *);
+void SendNotifyForDate(struct ExtFileLock *);
 void SendNotifyByDirEntry(struct FSData *, struct DirEntry *);
 void ProcessNotify(void); 
 
@@ -105,5 +118,6 @@ void HandleTimer(void);
 
 /* support.c */
 int ilog2(ULONG);
-void NTFS2DateStamp(UQUAD *, struct DateStamp *);
+void NTFS2DateStamp(const void *, struct DateStamp *);
+BOOL DateStampToNTFS(const struct DateStamp *, UQUAD *);
 #endif

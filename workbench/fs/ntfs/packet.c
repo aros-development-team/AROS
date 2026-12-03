@@ -149,19 +149,7 @@ void ProcessPackets(void)
 
             if ((err = FillFIB(fl, fib)) == 0) {
                 if (fl->gl->attr & ATTR_DIRECTORY) {
-                    if (fl->entry) {
-                        if (fl->entry->key) {
-                            if ((fl->entry->key->indx) && (fl->entry->key->indx !=fl->dir->ioh.mft.buf)) {
-                                D(bug("[NTFS] %s: ** EXAMINE_OBJECT: freeing old key indx buffer @ 0x%p\n", __func__, fl->entry->key->indx));
-                                FreeMem(fl->entry->key->indx, glob->data->idx_size << SECTORSIZE_SHIFT);
-                                fl->entry->key->indx = NULL;
-                            }
-                            D(bug("[NTFS] %s: ** EXAMINE_OBJECT: freeing old key @ 0x%p\n", __func__, fl->entry->key));
-                            FreeMem(fl->entry->key, sizeof(struct Index_Key));
-                            fl->entry->key = NULL;
-                        }
-                        fl->entry = NULL;
-                    }
+                    FreeLockEntry(fl);
                     fl->dir->parent_mft = fl->dir->ioh.mft.mftrec_no;
                     fl->dir->ioh.mft.mftrec_no = fl->gl->first_cluster / glob->data->mft_size;
                     ReleaseDirHandle(fl->dir);
@@ -286,41 +274,24 @@ void ProcessPackets(void)
 
         case ACTION_WRITE: {
             struct ExtFileLock *fl = BADDR(pkt->dp_Arg1);
-            ULONG want = pkt->dp_Arg3;
-#if !defined(NTFS_READONLY)
-            APTR buffer = (APTR)pkt->dp_Arg2;
-            UQUAD written;
+            UBYTE *buffer = (UBYTE *)pkt->dp_Arg2;
+            SIPTR want = pkt->dp_Arg3;
+            ULONG written;
 
-            if (buffer == NULL) {
-                res = -1;
+            res = -1;
+            if (!fl || (!buffer && want != 0)) {
                 err = ERROR_REQUIRED_ARG_MISSING;
                 break;
             }
-#endif
-            D(bug("[NTFS] %s: ** WRITE: lock 0x%08x (dir %ld/%ld pos %ld) want %ld\n", __func__,
-                  pkt->dp_Arg1,
-                  (fl != NULL && fl->dir != NULL) ? fl->dir->ioh.mft.mftrec_no : FILE_ROOT, (fl != NULL && fl->entry != NULL) ? fl->entry->no : -1,
-                  fl->pos,
-                  want));
-#if defined(NTFS_READONLY)
-            res = ERROR_DISK_WRITE_PROTECTED;
-            (void)fl; // unused
-            (void)want; // unused
-#else
-            if ((err = TestLock(fl))) {
-                res = -1;
+            if (want < 0 || want > 0x7fffffffL) {
+                err = ERROR_BAD_NUMBER;
                 break;
             }
-
-            if ((err = OpWrite(fl, buffer, want, &written)) != 0)
-                res = -1;
-            else {
-                if (written > 0x7FFFFFFF)
-                    res = 0x7FFFFFFF;
-                else
-                    res = written;
-            }
-#endif
+            if ((err = TestLock(fl)) != 0)
+                break;
+            err = OpWrite(fl, buffer, (ULONG)want, &written);
+            if (err == 0 || written != 0)
+                res = written;
             break;
         }
 
@@ -385,7 +356,7 @@ void ProcessPackets(void)
         case ACTION_SET_FILE_SIZE: {
             struct ExtFileLock *fl = BADDR(pkt->dp_Arg1);
             LONG offset = pkt->dp_Arg2;
-#if !defined(NTFS_READONLY)
+#if !defined(NTFS_NO_METADATA_WRITES)
             LONG offsetfrom = pkt->dp_Arg3;
             LONG newsize;
 #endif
@@ -395,8 +366,9 @@ void ProcessPackets(void)
                   fl->pos,
                   offset));
 
-#if defined(NTFS_READONLY)
-            res = ERROR_DISK_WRITE_PROTECTED;
+#if defined(NTFS_NO_METADATA_WRITES)
+            res = -1;
+            err = ERROR_DISK_WRITE_PROTECTED;
             (void)fl; // unused
             (void)offset; // unused
 #else
@@ -419,7 +391,7 @@ void ProcessPackets(void)
             struct ExtFileLock *fl = BADDR(pkt->dp_Arg1);
             UQUAD offset = pkt->dp_Arg2;
             LONG offsetfrom = pkt->dp_Arg3;
-#if !defined(NTFS_READONLY)
+#if !defined(NTFS_NO_METADATA_WRITES)
             UQUAD newsize;
 #endif
             D(bug("[NTFS] %s: ** CHANGE_FILE_SIZE64: lock 0x%08x (dir %ld/%ld pos %ld) offset %lld offsetfrom %s\n", __func__,
@@ -432,8 +404,9 @@ void ProcessPackets(void)
                   offsetfrom == OFFSET_CURRENT   ? "CURRENT"   :
                   "(unknown)"));
 
-#if defined(NTFS_READONLY)
-            res = ERROR_DISK_WRITE_PROTECTED;
+#if defined(NTFS_NO_METADATA_WRITES)
+            res = -1;
+            err = ERROR_DISK_WRITE_PROTECTED;
             (void)fl; // unused
             (void)offsetfrom; // unused
             (void)offset; // unused
@@ -474,8 +447,13 @@ void ProcessPackets(void)
                   pkt->dp_Arg1,
                   (fl != NULL && fl->dir != NULL) ? fl->dir->ioh.mft.mftrec_no : FILE_ROOT, (fl != NULL && fl->entry != NULL) ? fl->entry->no : -1));
 
-            if ((err = TestLock(fl)))
-                break;
+            err = TestLock(fl);
+            if (err) {
+                /* A stopped journal must still let callers release files. */
+                if (err != ERROR_OBJECT_IN_USE || !fl || !glob->data || !glob->data->journal_failed)
+                    break;
+                err = 0;
+            }
 
             FreeLock(fl);
 
@@ -532,6 +510,12 @@ void ProcessPackets(void)
             break;
         }
 
+        case ACTION_FLUSH:
+            err = glob->data && glob->data->journal_failed ? ERROR_UNKNOWN : FlushVolume(FALSE);
+            if (err == 0)
+                res = DOSTRUE;
+            break;
+
         case ACTION_INHIBIT: {
             LONG inhibit = pkt->dp_Arg1;
 
@@ -539,6 +523,16 @@ void ProcessPackets(void)
                   inhibit == DOSTRUE ? "" : "un"));
 
             if (inhibit == DOSTRUE) {
+                struct FSData *volume = glob->data;
+
+                if (volume && volume->journal_failed &&
+                    !(IsListEmpty(&volume->info->locks) && IsListEmpty(&volume->info->notifies))) {
+                    err = ERROR_OBJECT_IN_USE;
+                    break;
+                }
+                if (glob->disk_inhibited == 0 && volume && !volume->journal_failed &&
+                    (err = FlushVolume(TRUE)) != 0)
+                    break;
                 glob->disk_inhibited++;
                 if (glob->disk_inhibited == 1)
                     DoDiskRemove();
@@ -558,14 +552,6 @@ void ProcessPackets(void)
 
             D(bug("[NTFS] %s: ** DIE\n", __func__));
 
-            /* clear our message port from notification requests so DOS won't send
-             * notification-end packets to us after we're gone */
-            ForeachNode(&glob->sblist, fs_data) {
-                ForeachNode(&fs_data->info->notifies, nn) {
-                    nn->nr->nr_Handler = NULL;
-                }
-            }
-
             if ((glob->data != NULL
                     && !(IsListEmpty(&glob->data->info->locks)
                          && IsListEmpty(&glob->data->info->notifies)))) {
@@ -575,6 +561,17 @@ void ProcessPackets(void)
 
                 err = ERROR_OBJECT_IN_USE;
                 break;
+            }
+
+            if (glob->data && !glob->data->journal_failed && (err = FlushVolume(TRUE)) != 0)
+                break;
+
+            /* clear our message port from notification requests so DOS won't send
+             * notification-end packets to us after we're gone */
+            ForeachNode(&glob->sblist, fs_data) {
+                ForeachNode(&fs_data->info->notifies, nn) {
+                    nn->nr->nr_Handler = NULL;
+                }
             }
 
             D(bug("[NTFS] %s:\tNothing pending. Shutting down the handler\n", __func__));
@@ -665,8 +662,8 @@ void ProcessPackets(void)
 
             D(bug("[NTFS] %s: ** RENAME_DISK: name '", __func__); RawPutChars(AROS_BSTR_ADDR(name), AROS_BSTR_strlen(name)); bug("'\n"));
 
-#if defined(NTFS_READONLY)
-            res = ERROR_DISK_WRITE_PROTECTED;
+#if defined(NTFS_NO_METADATA_WRITES)
+            err = ERROR_DISK_WRITE_PROTECTED;
             (void)name; // unused
 #else
             if (glob->data->doslist == NULL) {
@@ -713,8 +710,8 @@ void ProcessPackets(void)
                   (fl != NULL && fl->dir != NULL) ? fl->dir->ioh.mft.mftrec_no : FILE_ROOT, (fl != NULL && fl->entry != NULL) ? fl->entry->no : -1);
               RawPutChars(AROS_BSTR_ADDR(name), AROS_BSTR_strlen(name)); bug("'\n"));
 
-#if defined(NTFS_READONLY)
-            res = ERROR_DISK_WRITE_PROTECTED;
+#if defined(NTFS_NO_METADATA_WRITES)
+            err = ERROR_DISK_WRITE_PROTECTED;
             (void)fl; // unused
             (void)name; // unused
 #else
@@ -743,8 +740,8 @@ void ProcessPackets(void)
                       dfl != NULL ? dfl->dir->ioh.mft.mftrec_no : 0, dfl != NULL ? dfl->dir->cur_no : -1);
               RawPutChars(AROS_BSTR_ADDR(dname), AROS_BSTR_strlen(dname)); bug("'\n"));
 
-#if defined(NTFS_READONLY)
-            res = ERROR_DISK_WRITE_PROTECTED;
+#if defined(NTFS_NO_METADATA_WRITES)
+            err = ERROR_DISK_WRITE_PROTECTED;
             (void)sfl; // unused
             (void)dfl; // unused
             (void)sname; // unused
@@ -761,7 +758,7 @@ void ProcessPackets(void)
         case ACTION_CREATE_DIR: {
             struct ExtFileLock *fl = BADDR(pkt->dp_Arg1);
             UBYTE *name = BADDR(pkt->dp_Arg2);
-#if !defined(NTFS_READONLY)
+#if !defined(NTFS_NO_METADATA_WRITES)
             struct ExtFileLock *nl;
             if (name == NULL) {
                 err = ERROR_REQUIRED_ARG_MISSING;
@@ -773,8 +770,8 @@ void ProcessPackets(void)
                   (fl != NULL && fl->dir != NULL) ? fl->dir->ioh.mft.mftrec_no : FILE_ROOT, (fl != NULL && fl->entry != NULL) ? fl->entry->no : -1);
               RawPutChars(AROS_BSTR_ADDR(name), AROS_BSTR_strlen(name)); bug("'\n"));
 
-#if defined(NTFS_READONLY)
-            res = ERROR_DISK_WRITE_PROTECTED;
+#if defined(NTFS_NO_METADATA_WRITES)
+            err = ERROR_DISK_WRITE_PROTECTED;
             (void)fl; // unused
             (void)name; // unused
 #else
@@ -801,8 +798,8 @@ void ProcessPackets(void)
                   (fl != NULL && fl->dir != NULL) ? fl->dir->ioh.mft.mftrec_no : FILE_ROOT, (fl != NULL && fl->entry != NULL) ? fl->entry->no : -1);
               RawPutChars(AROS_BSTR_ADDR(name), AROS_BSTR_strlen(name)); bug("' prot 0x%08x\n", prot));
 
-#if defined(NTFS_READONLY)
-            res = ERROR_DISK_WRITE_PROTECTED;
+#if defined(NTFS_NO_METADATA_WRITES)
+            err = ERROR_DISK_WRITE_PROTECTED;
             (void)fl; // unused
             (void)name; // unused
             (void)prot; // unused
@@ -845,17 +842,14 @@ void ProcessPackets(void)
             }
 #endif
 
-#if defined(NTFS_READONLY)
-            res = ERROR_DISK_WRITE_PROTECTED;
-            (void)fl; // unused
-            (void)name; // unused
-            (void)ds; // unused
-#else
+            if (!glob->data || !glob->data->timestamps) {
+                err = ERROR_DISK_WRITE_PROTECTED;
+                break;
+            }
             if ((err = TestLock(fl)))
                 break;
-
-            err = OpSetDate(fl, AROS_BSTR_ADDR(name), AROS_BSTR_strlen(name), ds);
-#endif
+            if (!(err = OpSetDate(fl, AROS_BSTR_ADDR(name), AROS_BSTR_strlen(name), ds)))
+                res = DOSTRUE;
             break;
         }
 
@@ -866,6 +860,9 @@ void ProcessPackets(void)
                 err = ERROR_REQUIRED_ARG_MISSING;
                 break;
             }
+
+            if ((err = TestLock(NULL)))
+                break;
 
             D(bug("[NTFS] %s: ** ADD_NOTIFY: nr 0x%08x name '%s'\n", __func__, nr, nr->nr_FullName));
 

@@ -31,6 +31,8 @@
 #include "ntfs_fs.h"
 #include "ntfs_constants.h"
 #include "ntfs_protos.h"
+#include "journal.h"
+#include "ntfs_record.h"
 
 #if defined(__has_builtin)
 #  if __has_builtin(__builtin_popcountl)
@@ -128,85 +130,19 @@ static ULONG NTFSListEntryLength(struct MFTAttr *entry, struct MFTAttr *end)
     return length;
 }
 
-ULONG PostProcessMFTRecord(struct FSData *fs_data, struct MFTRecordEntry *record, int len, UBYTE *magic)
+ULONG NTFSRestoreRecord(void *record, ULONG bytes, const char *magic)
 {
-    UWORD seqarray_len, seqnum;
-    ULONG bytes, offset, count;
-    UBYTE *seqarray, *buf;
+    enum NTFSRecordResult result = NTFSDecodeRecord(record, bytes, magic);
 
-    buf = (UBYTE *)record;
-
-    D(bug("[NTFS]: %s(%.4s)\n", __func__, magic));
-
-    if (record == NULL || magic == NULL || fs_data == NULL) {
-        D(bug("[NTFS] %s: NULL pointer passed\n", __func__));
-        return ERROR_REQUIRED_ARG_MISSING;
-    }
-
-    if (len <= 0 || fs_data->sectorsize < sizeof(struct MFTRecordMSH) ||
-        (ULONG)len > 0xffffffffUL / fs_data->sectorsize)
-        return ERROR_OBJECT_WRONG_TYPE;
-    bytes = (ULONG)len * fs_data->sectorsize;
-    offset = AROS_LE2WORD(record->header.usa_offset);
-    count = AROS_LE2WORD(record->header.usa_count);
-    if (offset < sizeof(struct MFTRecordMSH) || (offset & 1) || offset > bytes ||
-        count < 2 || count > (bytes - offset) / sizeof(UWORD))
-        return ERROR_OBJECT_WRONG_TYPE;
-
-    /* Perform post-read MST fixup by applying the sequence array to acquired blocks */
-
-    D(bug("[NTFS] %s: FSData @ 0x%p\n", __func__, fs_data));
-    D(bug("[NTFS] %s: MFTRecordEntry @ 0x%p\n", __func__, record));
-
-    if (memcmp(record->header.magic, magic, 4)) {
-        D(
-            bug("[NTFS] %s: record magic mismatch (got '%.4s')\n", __func__, record->header.magic);
-        )
-        return ERROR_OBJECT_WRONG_TYPE ;
-    }
-
-    seqarray_len = AROS_LE2WORD(record->header.usa_count) - 1;
-
-    if (seqarray_len != len) {
-        D(bug("[NTFS] %s: fixup error - sequence array size (%d) != record size (%d)\n",
-              __func__, seqarray_len, len));
-        return ERROR_NOT_IMPLEMENTED;
-    }
-
-    if (seqarray_len == 0) {
-        D(bug("[NTFS] %s: fixup error - sequence array size != record size\n", __func__));
-        return  ERROR_NOT_IMPLEMENTED;
-    }
-
-    seqarray = (char *)record + AROS_LE2WORD(record->header.usa_offset);
-    seqnum = AROS_LE2WORD(*((UWORD*)seqarray));
-
-    D(bug("[NTFS] %s: update sequence = %u (usa_offset %u)\n", __func__, seqnum, AROS_LE2WORD(record->header.usa_offset)));
-
-    while (seqarray_len > 0) {
-        buf += fs_data->sectorsize;
-        seqarray += 2;
-        if (AROS_LE2WORD(*((UWORD*)(buf - 2))) != seqnum) {
-            D(bug("[NTFS] %s: update sequence mismatch  @ 0x%p (%u != %u)\n", __func__, buf, AROS_LE2WORD(*((UWORD*)buf)), seqnum));
-            return ERROR_NOT_IMPLEMENTED;
-        }
-
-        *((UWORD*)(buf - 2)) = *((UWORD*)seqarray);
-        seqarray_len--;
-    }
-
-    D(bug("[NTFS] %s: record fixup complete\n", __func__));
-
-    return 0;
+    if (result == NTFS_RECORD_OK)
+        return 0;
+    return result == NTFS_RECORD_TORN ? ERROR_NOT_IMPLEMENTED : ERROR_OBJECT_WRONG_TYPE;
 }
 
-ULONG PreProcessMFTRecord(struct FSData *fs_data, struct MFTRecordEntry *record, int len)
+ULONG NTFSProtectRecord(void *record, void *disk_record, ULONG bytes, const char *magic)
 {
-    D(bug("[NTFS]: %s(MFTRecordEntry @ 0x%p)\n", __func__, record));
-
-    /* Perform pre-write MST fixup.  set the sequence numbers of blocks */
-
-    return 0;
+    return NTFSEncodeRecord(record, disk_record, bytes, magic) == NTFS_RECORD_OK ?
+        0 : ERROR_OBJECT_WRONG_TYPE;
 }
 
 struct MFTAttr *GetMappingPairPos(UBYTE *mappos, int nn, UQUAD *val, int sig)
@@ -325,6 +261,513 @@ retry:
     rle->mappingpair = (UBYTE *)mappos;
 
     return 0;
+}
+
+/* The prototype handles a base record with one initialized, ordinary data run. */
+LONG OverwriteMFTData(struct NTFSMFTEntry *mft, UQUAD pos, UBYTE *src, ULONG bytes,
+                      ULONG *written)
+{
+    struct FSData *volume = mft->data;
+    struct MFTRecordEntry *record = (struct MFTRecordEntry *)mft->buf;
+    struct MFTAttr *entry, *data = NULL;
+    struct NTFSMFTAttr at;
+    struct NTFSRunLstEntry run = {0};
+    UBYTE *end;
+    ULONG file_attributes = 0;
+    BOOL have_info = FALSE;
+    UQUAD size, initialized, allocated, clusters, sector;
+
+    if (mft->mftrec_no < MFT_FIRST_USER_RECORD ||
+        !ValidateMFTRecord(record, volume->mft_size << SECTORSIZE_SHIFT) ||
+        AROS_LE2WORD(record->link_count) != 1 ||
+        (AROS_LE2WORD(record->flags) & FILERECORD_NAME_INDEX_PRESENT))
+        return ERROR_NOT_IMPLEMENTED;
+
+    INIT_MFTATTRIB(&at, mft);
+    end = mft->buf + AROS_LE2LONG(record->bytes_in_use);
+    entry = at.attr_nxt;
+    while ((UBYTE *)entry < end && end - (UBYTE *)entry >= sizeof(ULONG)) {
+        ULONG type = AROS_LE2LONG(entry->type);
+        if (type == 0xffffffffUL)
+            break;
+        if (!NTFSAttributeFits(&at, entry) ||
+            type == AT_ATTRIBUTE_LIST || type == AT_REPARSE_POINT)
+            return ERROR_NOT_IMPLEMENTED;
+        if (type == AT_STANDARD_INFORMATION) {
+            if (entry->residentflag != ATTR_RESIDENT_FORM ||
+                AROS_LE2LONG(entry->data.resident.value_length) < STDINFO_FILE_ATTRIBUTES + sizeof(ULONG))
+                return ERROR_NOT_IMPLEMENTED;
+            memcpy(&file_attributes, (UBYTE *)entry +
+                AROS_LE2WORD(entry->data.resident.value_offset) + STDINFO_FILE_ATTRIBUTES, sizeof(ULONG));
+            file_attributes = AROS_LE2LONG(file_attributes);
+            have_info = TRUE;
+        }
+        if (type == AT_DATA && entry->attrname_length == 0) {
+            if (data)
+                return ERROR_NOT_IMPLEMENTED;
+            data = entry;
+        }
+        entry = (struct MFTAttr *)((UBYTE *)entry + AROS_LE2LONG(entry->length));
+    }
+
+    if ((UBYTE *)entry >= end || end - (UBYTE *)entry < sizeof(ULONG) ||
+        !have_info || !data || data->residentflag != ATTR_NONRESIDENT_FORM ||
+        AROS_LE2WORD(data->attrflags) != 0 ||
+        AROS_LE2QUAD(data->data.non_resident.lowest_vcn) != 0 ||
+        (file_attributes & (ATTR_SYSTEM | ATTR_DOSDIRECTORY | ATTR_DEVICE |
+            ATTR_SPARSE | ATTR_REPARSE | ATTR_COMPRESSED | ATTR_OFFLINE | ATTR_ENCRYPTED)))
+        return ERROR_NOT_IMPLEMENTED;
+    if (file_attributes & ATTR_READ_ONLY)
+        return ERROR_WRITE_PROTECTED;
+
+    size = AROS_LE2QUAD(data->data.non_resident.data_size);
+    initialized = AROS_LE2QUAD(data->data.non_resident.valid_size);
+    allocated = AROS_LE2QUAD(data->data.non_resident.allocated_size);
+    if (initialized > size || size > allocated || pos > initialized || bytes > initialized - pos)
+        return ERROR_SEEK_ERROR;
+
+    run.mappingpair = (UBYTE *)data + AROS_LE2WORD(data->data.non_resident.mapping_pairs_offset);
+    run.mappingend = (UBYTE *)data + AROS_LE2LONG(data->length);
+    clusters = volume->total_sectors / volume->cluster_sectors;
+    if (ReadNTFSRunList(&run) != 0 || (run.flags & RLEFLAG_SPARSE) ||
+        run.mappingpair >= run.mappingend || *run.mappingpair != 0 ||
+        run.curr_lcn == 0 || run.curr_lcn >= clusters ||
+        run.next_vcn > clusters - run.curr_lcn ||
+        run.next_vcn - 1 != AROS_LE2QUAD(data->data.non_resident.highest_vcn) ||
+        allocated != run.next_vcn * volume->clustersize)
+        return ERROR_NOT_IMPLEMENTED;
+
+    sector = run.curr_lcn * volume->cluster_sectors + (pos >> SECTORSIZE_SHIFT);
+    return Cache_Overwrite(volume->cache, sector, pos & (volume->sectorsize - 1),
+                           src, bytes, written);
+}
+
+/* Match the entire home page against the initialized first $MFT run.
+ * The reserved records used for pre-replay mount checks lie before it.
+ */
+static BOOL TimestampMFTPage(struct FSData *volume, UQUAD sector)
+{
+    struct NTFSMFTAttr *at = &volume->mft.attr;
+    struct MFTAttr *data = at->attr_cur;
+    struct NTFSRunLstEntry run = {0};
+    UQUAD position, initialized, length;
+
+    if ((sector & (NTFS_JOURNAL_SECTORS - 1)) ||
+        sector < volume->mft_start || sector >= volume->total_sectors ||
+        sector - volume->mft_start < (UQUAD)MFT_FIRST_USER_RECORD * volume->mft_size ||
+        NTFS_JOURNAL_SECTORS > volume->total_sectors - sector ||
+        (at->flags & AF_ALST) || !NTFSAttributeFits(at, data) ||
+        AROS_LE2LONG(data->type) != AT_DATA || data->residentflag != ATTR_NONRESIDENT_FORM ||
+        data->attrname_length || data->attrflags || data->data.non_resident.lowest_vcn)
+        return FALSE;
+
+    position = (sector - volume->mft_start) << SECTORSIZE_SHIFT;
+    initialized = AROS_LE2QUAD(data->data.non_resident.valid_size);
+    if (position >= initialized || NTFS_JOURNAL_BYTES > initialized - position)
+        return FALSE;
+
+    run.mappingpair = (UBYTE *)data + AROS_LE2WORD(data->data.non_resident.mapping_pairs_offset);
+    run.mappingend = (UBYTE *)data + AROS_LE2LONG(data->length);
+    if (ReadNTFSRunList(&run) || (run.flags & RLEFLAG_SPARSE) ||
+        run.curr_lcn != volume->mft_start / volume->cluster_sectors ||
+        run.next_vcn > volume->total_sectors / volume->cluster_sectors - run.curr_lcn)
+        return FALSE;
+    length = run.next_vcn * volume->clustersize;
+    return position < length && NTFS_JOURNAL_BYTES <= length - position;
+}
+
+struct JournalRun {
+    UQUAD sector;
+    UQUAD sectors;
+    UQUAD size;
+};
+
+/* Journal targets must resolve entirely within a stable base record. */
+static struct MFTAttr *JournalAttribute(struct NTFSMFTEntry *mft, ULONG type, const char *name)
+{
+    const struct MFTRecordEntry *record = (const struct MFTRecordEntry *)mft->buf;
+    struct NTFSMFTAttr at;
+    struct MFTAttr *selected = NULL;
+    UBYTE *pos, *end;
+    ULONG chars = strlen(name);
+
+    INIT_MFTATTRIB(&at, mft);
+    pos = (UBYTE *)at.attr_nxt;
+    end = mft->buf + AROS_LE2LONG(record->bytes_in_use);
+    while (pos < end && end - pos >= sizeof(ULONG)) {
+        struct MFTAttr *attr = (struct MFTAttr *)pos;
+        ULONG attr_type = AROS_LE2LONG(attr->type), i;
+
+        if (attr_type == 0xffffffffUL)
+            break;
+        if (!NTFSAttributeFits(&at, attr) || attr_type == AT_ATTRIBUTE_LIST)
+            return NULL;
+
+        if (attr_type == type && attr->attrname_length == chars) {
+            for (i = 0; i < chars; ++i)
+                if (NTFSGet16(pos + AROS_LE2WORD(attr->attrname_offset) + 2 * i) != (UBYTE)name[i])
+                    break;
+            if (i == chars) {
+                if (selected)
+                    return NULL;
+                selected = attr;
+            }
+        }
+        pos += AROS_LE2LONG(attr->length);
+    }
+    return pos < end && end - pos >= sizeof(ULONG) && selected && !selected->attrflags
+        ? selected : NULL;
+}
+
+/* Resolve an initialized, contiguous base stream from a stable MFT record. */
+static BOOL JournalRun(struct NTFSMFTEntry *mft, ULONG type, const char *name,
+                       struct JournalRun *result)
+{
+    struct FSData *volume = mft->data;
+    struct MFTAttr *selected = JournalAttribute(mft, type, name);
+    struct NTFSRunLstEntry run = {0};
+
+    if (!selected || selected->residentflag != ATTR_NONRESIDENT_FORM ||
+        selected->data.non_resident.lowest_vcn)
+        return FALSE;
+    run.mappingpair = (UBYTE *)selected + AROS_LE2WORD(selected->data.non_resident.mapping_pairs_offset);
+    run.mappingend = (UBYTE *)selected + AROS_LE2LONG(selected->length);
+    if (ReadNTFSRunList(&run) || (run.flags & RLEFLAG_SPARSE) ||
+        run.mappingpair >= run.mappingend || *run.mappingpair ||
+        run.curr_lcn >= volume->total_sectors / volume->cluster_sectors ||
+        run.next_vcn > volume->total_sectors / volume->cluster_sectors - run.curr_lcn ||
+        run.next_vcn - 1 != AROS_LE2QUAD(selected->data.non_resident.highest_vcn) ||
+        run.next_vcn * volume->clustersize != AROS_LE2QUAD(selected->data.non_resident.allocated_size))
+        return FALSE;
+    result->size = AROS_LE2QUAD(selected->data.non_resident.valid_size);
+    result->sector = run.curr_lcn * volume->cluster_sectors;
+    result->sectors = run.next_vcn * volume->cluster_sectors;
+    return result->size && result->size == AROS_LE2QUAD(selected->data.non_resident.data_size) &&
+        result->size <= result->sectors << SECTORSIZE_SHIFT;
+}
+
+/* The formatter publishes exactly one live leaf at VCN zero. */
+static BOOL JournalRootIndex(struct NTFSMFTEntry *mft)
+{
+    struct MFTAttr *root = JournalAttribute(mft, AT_INDEX_ROOT, "$I30");
+    struct MFTAttr *bitmap = JournalAttribute(mft, AT_BITMAP, "$I30");
+    const UBYTE *value, *header, *entry;
+    ULONG size, first, used, allocated, i;
+
+    if (!root || root->residentflag != ATTR_RESIDENT_FORM ||
+        !bitmap || bitmap->residentflag != ATTR_RESIDENT_FORM)
+        return FALSE;
+
+    value = (const UBYTE *)root + AROS_LE2WORD(root->data.resident.value_offset);
+    size = AROS_LE2LONG(root->data.resident.value_length);
+    if (size < 56 || NTFSGet32(value) != AT_FILENAME || NTFSGet32(value + 4) != 1 ||
+        NTFSGet32(value + 8) != NTFS_JOURNAL_BYTES || value[12] != 1)
+        return FALSE;
+    header = value + 16;
+    first = NTFSGet32(header);
+    used = NTFSGet32(header + 4);
+    allocated = NTFSGet32(header + 8);
+    if (header[12] != 1 || first < 16 || (first & 7) || first > used ||
+        used - first != 24 || used > allocated || allocated > size - 16)
+        return FALSE;
+    entry = header + first;
+    if (NTFSGet16(entry + 8) != 24 || NTFSGet16(entry + 10) ||
+        NTFSGet16(entry + 12) != (INDEX_ENTRY_NODE | INDEX_ENTRY_END) ||
+        NTFSGet64(entry + 16))
+        return FALSE;
+
+    value = (const UBYTE *)bitmap + AROS_LE2WORD(bitmap->data.resident.value_offset);
+    size = AROS_LE2LONG(bitmap->data.resident.value_length);
+    if (!size || value[0] != 1)
+        return FALSE;
+    for (i = 1; i < size; ++i)
+        if (value[i])
+            return FALSE;
+    return TRUE;
+}
+
+static BOOL JournalRecordRun(struct FSData *volume, ULONG number, ULONG type,
+                             const char *name, struct JournalRun *result)
+{
+    struct NTFSMFTEntry entry = { .data = volume, .mftrec_no = number };
+    BOOL ok = FALSE;
+
+    if (!InitMFTEntry(&entry, number))
+        ok = (number != MFT_REC_ROOT || JournalRootIndex(&entry)) &&
+            JournalRun(&entry, type, name, result);
+    FreeMFTAttrib(&entry.attr);
+    if (entry.buf)
+        FreeMem(entry.buf, volume->mft_size << SECTORSIZE_SHIFT);
+    return ok;
+}
+
+BOOL JournalHomePages(struct FSData *volume, UQUAD mft_home)
+{
+    struct JournalRun mft, mirror, index, mft_bitmap, volume_bitmap;
+    UQUAD homes[JOURNAL_PAGES];
+    ULONG i, j;
+
+    if (!TimestampMFTPage(volume, mft_home))
+        return FALSE;
+    if (volume->journal_units == NTFS_JOURNAL_V3_UNITS) {
+        volume->journal_home[JOURNAL_MFT] = mft_home;
+        return TRUE;
+    }
+    if (volume->idx_size != NTFS_JOURNAL_SECTORS ||
+        !JournalRun(&volume->mft, AT_DATA, "", &mft) || mft.sector != volume->mft_start ||
+        !JournalRun(&volume->mft, AT_BITMAP, "", &mft_bitmap) ||
+        mft_bitmap.size < ((mft.size >> 10) + 7) / 8 || mft_bitmap.sectors != NTFS_JOURNAL_SECTORS ||
+        !JournalRecordRun(volume, MFT_REC_MFTMIRR, AT_DATA, "", &mirror) ||
+        mirror.size != NTFS_JOURNAL_BYTES ||
+        !JournalRecordRun(volume, MFT_REC_ROOT, AT_INDEX_ALLOCATION, "$I30", &index) ||
+        index.size != NTFS_JOURNAL_BYTES || index.sectors != NTFS_JOURNAL_SECTORS ||
+        !JournalRecordRun(volume, MFT_REC_BITMAP, AT_DATA, "", &volume_bitmap) ||
+        volume_bitmap.size < (volume->total_sectors / volume->cluster_sectors + 7) / 8)
+        return FALSE;
+
+    /* The fixed streams must be distinct, and beyond the boot file. */
+    {
+        const struct JournalRun runs[] = {mft, mirror, index, mft_bitmap, volume_bitmap};
+
+        for (i = 0; i < sizeof(runs) / sizeof(runs[0]); ++i) {
+            if (runs[i].sector < 2 * NTFS_JOURNAL_SECTORS)
+                return FALSE;
+            for (j = 0; j < i; ++j)
+                if (runs[i].sector < runs[j].sector + runs[j].sectors &&
+                    runs[j].sector < runs[i].sector + runs[i].sectors)
+                    return FALSE;
+        }
+    }
+    homes[JOURNAL_MFT] = mft_home;
+    homes[JOURNAL_ROOT_INDEX] = index.sector;
+    homes[JOURNAL_MFT_BITMAP] = mft_bitmap.sector;
+    /* This profile can only journal the first 4 KiB of the volume bitmap. */
+    homes[JOURNAL_VOLUME_BITMAP] = volume_bitmap.sector;
+    memcpy(volume->journal_home, homes, sizeof(homes));
+    return TRUE;
+}
+
+#define NTFS_FILE_NAME_FIXED 66u
+#define NTFS_FILE_NAME_MODIFIED 16u
+
+struct TimestampFields {
+    ULONG standard;
+    ULONG name;
+    ULONG name_size;
+};
+
+static LONG FindTimestamp(struct NTFSMFTEntry *mft, BOOL multi, struct TimestampFields *fields)
+{
+    struct MFTRecordEntry *record = (struct MFTRecordEntry *)mft->buf;
+    struct NTFSMFTAttr at;
+    UBYTE *end, *pos;
+    UBYTE *info = NULL;
+    ULONG attributes;
+
+    if (!ValidateMFTRecord(record, mft->data->mft_size << SECTORSIZE_SHIFT) ||
+        AROS_LE2WORD(record->flags) != FILERECORD_SEGMENT_IN_USE ||
+        mft->indexed_sequence == 0 ||
+        mft->indexed_sequence != AROS_LE2WORD(record->sequence_number) ||
+        AROS_LE2WORD(record->link_count) != 1 ||
+        record->base_mft_record.seg_low || record->base_mft_record.seg_high ||
+        record->base_mft_record.seg_sn)
+        return ERROR_NOT_IMPLEMENTED;
+
+    INIT_MFTATTRIB(&at, mft);
+    pos = (UBYTE *)at.attr_nxt;
+    end = mft->buf + AROS_LE2LONG(record->bytes_in_use);
+    while (pos < end && end - pos >= sizeof(ULONG)) {
+        struct MFTAttr *entry = (struct MFTAttr *)pos;
+        ULONG type = AROS_LE2LONG(entry->type);
+        if (type == 0xffffffffUL) {
+            if (!info)
+                break;
+            memcpy(&attributes, info + STDINFO_FILE_ATTRIBUTES, sizeof(attributes));
+            attributes = AROS_LE2LONG(attributes);
+            if (attributes & (ATTR_SYSTEM | ATTR_DOSDIRECTORY | ATTR_DEVICE |
+                ATTR_SPARSE | ATTR_REPARSE | ATTR_COMPRESSED | ATTR_OFFLINE | ATTR_ENCRYPTED))
+                return ERROR_NOT_IMPLEMENTED;
+            fields->standard = info - mft->buf + STDINFO_MODIFIED_TIME;
+            if ((!multi || fields->name_size) &&
+                fields->standard + sizeof(UQUAD) <= AROS_LE2LONG(record->bytes_in_use))
+                return 0;
+            break;
+        }
+        if (!NTFSAttributeFits(&at, entry) || type == AT_ATTRIBUTE_LIST ||
+            type == AT_REPARSE_POINT)
+            break;
+        if (type == AT_STANDARD_INFORMATION) {
+            if (info || entry->residentflag != ATTR_RESIDENT_FORM ||
+                entry->attrname_length || entry->attrflags ||
+                AROS_LE2LONG(entry->data.resident.value_length) < STDINFO_FILE_ATTRIBUTES + sizeof(ULONG))
+                break;
+            info = pos + AROS_LE2WORD(entry->data.resident.value_offset);
+        } else if (multi && type == AT_FILENAME) {
+            ULONG size = AROS_LE2LONG(entry->data.resident.value_length);
+            const UBYTE *value;
+
+            if (fields->name_size || entry->residentflag != ATTR_RESIDENT_FORM ||
+                entry->attrname_length || entry->attrflags || size < NTFS_FILE_NAME_FIXED)
+                break;
+            value = pos + AROS_LE2WORD(entry->data.resident.value_offset);
+            if (!value[64] || size != NTFS_FILE_NAME_FIXED + 2u * value[64] ||
+                value[65] == 2 || value[65] > 3)
+                break;
+            fields->name = value - mft->buf;
+            fields->name_size = size;
+        }
+        pos += AROS_LE2LONG(entry->length);
+    }
+    return ERROR_NOT_IMPLEMENTED;
+}
+
+/* The first multi-page operation updates a single linked file in the root.
+ * Match the leaf entry by full file reference and the FILE_NAME key.
+ */
+static UBYTE *IndexTimestamp(UBYTE *index, const UBYTE *name, ULONG name_size, UQUAD reference)
+{
+    UBYTE *header = index + 24, *found = NULL;
+    ULONG pos = NTFSGet32(header), used = NTFSGet32(header + 4);
+    ULONG allocated = NTFSGet32(header + 8);
+    ULONG usa_end = NTFSGet16(index + 4) + 2 * NTFSGet16(index + 6);
+
+    if (NTFSGet64(index + 16) || header[12] || pos < 16 || (pos & 7) ||
+        pos >= used || used > allocated || allocated > NTFS_JOURNAL_BYTES - 24 ||
+        pos + 24 < usa_end)
+        return NULL;
+    while (used - pos >= 16) {
+        UBYTE *entry = header + pos, *key = entry + 16;
+        ULONG length = NTFSGet16(entry + 8), key_size = NTFSGet16(entry + 10);
+        ULONG flags = NTFSGet16(entry + 12);
+
+        if (length < 16 || (length & 7) || length > used - pos)
+            return NULL;
+        if (flags == INDEX_ENTRY_END)
+            return length == 16 && !key_size && length == used - pos ? found : NULL;
+        if (flags || key_size < NTFS_FILE_NAME_FIXED || key_size > length - 16 ||
+            key_size != NTFS_FILE_NAME_FIXED + 2u * key[64])
+            return NULL;
+        if (NTFSGet64(entry) == reference) {
+            if (found || key_size != name_size || memcmp(key, name, sizeof(UQUAD)) ||
+                memcmp(key + 64, name + 64, name_size - 64))
+                return NULL;
+            found = key + NTFS_FILE_NAME_MODIFIED;
+        }
+        pos += length;
+    }
+    return NULL;
+}
+
+static void RefreshTimestampLocks(struct NTFSMFTEntry *mft, const UBYTE *record, ULONG bytes)
+{
+    struct GlobalLock *global_lock;
+
+    ForeachNode(&mft->data->info->locks, global_lock) {
+        struct MinNode *node;
+        ForeachNode(&global_lock->locks, node) {
+            struct ExtFileLock *peer = LOCKFROMNODE(node);
+            struct NTFSMFTEntry *entry = peer->entry ? peer->entry->entry : NULL;
+            if (entry && entry->buf && entry->mftrec_no == mft->mftrec_no &&
+                entry->indexed_sequence == mft->indexed_sequence)
+                memcpy(entry->buf, record, bytes);
+        }
+    }
+}
+
+LONG SetMFTDate(struct ExtFileLock *lock, const struct DateStamp *date, BOOL *changed)
+{
+    struct NTFSMFTEntry *mft = lock->entry->entry;
+    struct FSData *volume = mft->data;
+    struct JournalImages images[JOURNAL_PAGES] = {0};
+    struct TimestampFields fields = {0};
+    BOOL multi = volume->journal_units == NTFS_JOURNAL_UNITS;
+    UQUAD sector = volume->mft_start + (UQUAD)mft->mftrec_no * volume->mft_size;
+    UQUAD home = volume->journal_home[JOURNAL_MFT], time;
+    ULONG bytes = volume->mft_size << SECTORSIZE_SHIFT, mask = 0;
+    UBYTE *storage, *decoded, *record;
+    LONG err;
+
+    if (!DateStampToNTFS(date, &time))
+        return ERROR_BAD_NUMBER;
+    if (mft->mftrec_no < MFT_FIRST_USER_RECORD || sector < home ||
+        sector - home > NTFS_JOURNAL_SECTORS - volume->mft_size)
+        return ERROR_NOT_IMPLEMENTED;
+    err = FindTimestamp(mft, multi, &fields);
+    if (err)
+        return err;
+    if (multi) {
+        const struct NTFSMFTEntry *parent = lock->dir ? &lock->dir->ioh.mft : NULL;
+        const struct MFTRecordEntry *root = parent ? (const struct MFTRecordEntry *)parent->buf : NULL;
+        UQUAD file_parent = NTFSGet64(mft->buf + fields.name);
+
+        if (!root || parent->mftrec_no != MFT_REC_ROOT ||
+            file_parent != (((UQUAD)AROS_LE2WORD(root->sequence_number) << 48) | MFT_REC_ROOT))
+            return ERROR_NOT_IMPLEMENTED;
+    }
+
+    storage = AllocVec((multi ? 5 : 2) * NTFS_JOURNAL_BYTES + bytes, MEMF_ANY);
+    if (!storage)
+        return ERROR_NO_FREE_STORE;
+    images[JOURNAL_MFT].before = storage;
+    images[JOURNAL_MFT].after = storage + NTFS_JOURNAL_BYTES;
+    decoded = storage + 2 * NTFS_JOURNAL_BYTES;
+    record = images[JOURNAL_MFT].after + ((sector - home) << SECTORSIZE_SHIFT);
+    err = ERROR_UNKNOWN;
+
+    if (AccessJournalBlock(volume, FALSE, home, images[JOURNAL_MFT].before))
+        goto done;
+    memcpy(images[JOURNAL_MFT].after, storage, NTFS_JOURNAL_BYTES);
+    memcpy(decoded, record, bytes);
+    if (NTFSRestoreRecord(decoded, bytes, "FILE") || memcmp(decoded, mft->buf, bytes))
+        goto done;
+
+    if (multi) {
+        UBYTE *index = decoded + bytes + 2 * NTFS_JOURNAL_BYTES;
+        UBYTE *field;
+        UQUAD reference = (UQUAD)mft->indexed_sequence << 48 | mft->mftrec_no;
+
+        images[JOURNAL_ROOT_INDEX].before = decoded + bytes;
+        images[JOURNAL_ROOT_INDEX].after = decoded + bytes + NTFS_JOURNAL_BYTES;
+        if (AccessJournalBlock(volume, FALSE, volume->journal_home[JOURNAL_ROOT_INDEX],
+                               images[JOURNAL_ROOT_INDEX].before))
+            goto done;
+        memcpy(index, images[JOURNAL_ROOT_INDEX].before, NTFS_JOURNAL_BYTES);
+        if (NTFSRestoreRecord(index, NTFS_JOURNAL_BYTES, "INDX"))
+            goto done;
+        field = IndexTimestamp(index, decoded + fields.name, fields.name_size, reference);
+        if (!field)
+            goto done;
+        if (memcmp(field, &time, sizeof(time))) {
+            memcpy(field, &time, sizeof(time));
+            if (NTFSProtectRecord(index, images[JOURNAL_ROOT_INDEX].after, NTFS_JOURNAL_BYTES, "INDX"))
+                goto done;
+            mask |= 1u << JOURNAL_ROOT_INDEX;
+        }
+    }
+
+    if (memcmp(decoded + fields.standard, &time, sizeof(time)) ||
+        (multi && memcmp(decoded + fields.name + NTFS_FILE_NAME_MODIFIED, &time, sizeof(time)))) {
+        memcpy(decoded + fields.standard, &time, sizeof(time));
+        if (multi)
+            memcpy(decoded + fields.name + NTFS_FILE_NAME_MODIFIED, &time, sizeof(time));
+        if (NTFSProtectRecord(decoded, record, bytes, "FILE"))
+            goto done;
+        memcpy(decoded, record, bytes);
+        if (NTFSRestoreRecord(decoded, bytes, "FILE"))
+            goto done;
+        mask |= 1u << JOURNAL_MFT;
+    }
+
+    err = CommitJournal(volume, images, mask);
+    if (!err && mask) {
+        *changed = TRUE;
+        if (mask & (1u << JOURNAL_MFT))
+            RefreshTimestampLocks(mft, decoded, bytes);
+    }
+
+done:
+    FreeVec(storage);
+    return err;
 }
 
 void FreeMFTAttrib(struct NTFSMFTAttr *at)
@@ -508,7 +951,7 @@ IPTR ReadMFTAttribData(struct NTFSMFTAttr *at, struct MFTAttr *attrentry, UBYTE 
                     block >= at->mft->data->total_sectors)
                     return ERROR_OBJECT_WRONG_TYPE;
                 at->mft->cblock = Cache_GetBlock(at->mft->data->cache,
-                    at->mft->data->first_device_sector + block, &at->mft->cbuf);
+                    block, &at->mft->cbuf);
                 if (at->mft->cblock == NULL)
                     return IoErr() ? IoErr() : ERROR_UNKNOWN;
                 CopyMem(at->mft->cbuf + offset, dest, copy);
@@ -611,7 +1054,7 @@ static IPTR ReadMFTRecord(struct NTFSMFTEntry *mft, UBYTE *buf, ULONG mft_id)
     bug("\n");
     )
 #endif
-    err = PostProcessMFTRecord (mft->data, (struct MFTRecordEntry *)buf, mft->data->mft_size, "FILE");
+    err = NTFSRestoreRecord(buf, mft->data->mft_size << SECTORSIZE_SHIFT, "FILE");
 
     if (err == 0) {
         if (!ValidateMFTRecord((struct MFTRecordEntry *)buf, mft->data->mft_size << SECTORSIZE_SHIFT)) {
@@ -621,6 +1064,25 @@ static IPTR ReadMFTRecord(struct NTFSMFTEntry *mft, UBYTE *buf, ULONG mft_id)
     }
 
     return err;
+}
+
+/* Inhibition permits another program to change this file's data run. */
+LONG RecheckOverwriteMFT(struct NTFSMFTEntry *mft)
+{
+    ULONG bytes = mft->data->mft_size << SECTORSIZE_SHIFT;
+    UBYTE *current;
+    LONG err;
+
+    if (!mft->buf || mft->mftrec_no > 0xffffffffUL)
+        return ERROR_OBJECT_WRONG_TYPE;
+    current = AllocMem(bytes, MEMF_ANY);
+    if (!current)
+        return ERROR_NO_FREE_STORE;
+    err = ReadMFTRecord(mft, current, mft->mftrec_no);
+    if (!err && memcmp(mft->buf, current, bytes))
+        err = ERROR_OBJECT_IN_USE;
+    FreeMem(current, bytes);
+    return err < 0 ? ERROR_UNKNOWN : err;
 }
 
 /* Bootstrap $MFT extension reads without following its attribute list. */
@@ -727,8 +1189,7 @@ struct MFTAttr *FindMFTAttrib(struct NTFSMFTAttr *at, UBYTE attr)
                 return NULL;
             }
             FreeMFTAttrib(&base_at);
-            if (PostProcessMFTRecord(at->mft->data,
-                (struct MFTRecordEntry *)at->emft_buf, at->mft->data->mft_size, "FILE"))
+            if (NTFSRestoreRecord(at->emft_buf, record_size, "FILE"))
                 return NULL;
         } else if (ReadMFTRecord(at->mft, (UBYTE *)at->emft_buf, (ULONG)reference))
             return NULL;
@@ -948,6 +1409,11 @@ ProcessFSEntry(struct NTFSMFTEntry *diro, struct DirEntry *de, ULONG **countptr,
                 ULONG mftrec_tmp;
                 memcpy(&mftrec_tmp, de->key->pos, sizeof(ULONG));
                 de->entry->mftrec_no = AROS_LE2LONG(mftrec_tmp);
+                if (diro->data->timestamps) {
+                    UWORD sequence;
+                    memcpy(&sequence, de->key->pos + 6, sizeof(sequence));
+                    de->entry->indexed_sequence = AROS_LE2WORD(sequence);
+                }
                 de->entrytype = entrytype;
 
                 char *entrynamestr = AllocVec(ns_len + 1, MEMF_ANY);
@@ -1030,10 +1496,14 @@ LONG ReadBootSector(struct FSData *fs_data )
 {
     struct DosEnvec *de = BADDR(glob->fssm->fssm_Environ);
     LONG err;
-    ULONG bsize = de->de_SizeBlock * 4;
+    ULONG bsize = 1UL << SECTORSIZE_SHIFT;
+    UQUAD sectors_per_cyl, partition_sectors;
+    const UQUAD sector_limit = (~(UQUAD)0 >> SECTORSIZE_SHIFT) + 1;
     struct NTFSBootSector *boot;
     UQUAD volserial;
     BOOL invalid = FALSE;
+    BOOL clean_volume = FALSE, hibernation_file = FALSE;
+    struct JournalReplay replay = {0};
     int i;
 
     D(bug("[NTFS]: %s()\n", __func__));
@@ -1044,8 +1514,23 @@ LONG ReadBootSector(struct FSData *fs_data )
     }
 
     /* The rest of this handler currently uses fixed 512-byte sector offsets. */
-    if (bsize != (1UL << SECTORSIZE_SHIFT))
+    if (de->de_SizeBlock != bsize / 4)
         return ERROR_NOT_IMPLEMENTED;
+    if (de->de_HighCyl < de->de_LowCyl ||
+        !de->de_BlocksPerTrack || !de->de_Surfaces ||
+        de->de_Surfaces > sector_limit / de->de_BlocksPerTrack)
+        return ERROR_NOT_A_DOS_DISK;
+
+    sectors_per_cyl = (UQUAD)de->de_BlocksPerTrack * de->de_Surfaces;
+    if (de->de_HighCyl >= sector_limit / sectors_per_cyl)
+        return IOERR_BADADDRESS;
+
+    fs_data->first_device_sector = sectors_per_cyl * de->de_LowCyl;
+    partition_sectors = sectors_per_cyl * ((UQUAD)de->de_HighCyl - de->de_LowCyl + 1);
+    fs_data->total_sectors = partition_sectors;
+    fs_data->sectorsize = bsize;
+    fs_data->overwrite = MountControlIs("overwrite") && ProbeWriteMedia(fs_data);
+    fs_data->timestamps = MountControlIs("timestamp-journal");
     boot = AllocMem(bsize, MEMF_ANY);
     if (!boot)
         return ERROR_NO_FREE_STORE;
@@ -1056,12 +1541,7 @@ LONG ReadBootSector(struct FSData *fs_data )
      * the boot sector. In practice it doesn't matter - we're going to use
      * this once and once only.
      */
-    fs_data->first_device_sector =
-        de->de_BlocksPerTrack * de->de_Surfaces * de->de_LowCyl;
-
-    D(bug("[NTFS] %s: trying bootsector at sector %ld (%ld bytes)\n", __func__, fs_data->first_device_sector, bsize));
-
-    if ((err = AccessDisk(FALSE, fs_data->first_device_sector, 1, bsize, (UBYTE *)boot)) != 0) {
+    if ((err = AccessDisk(fs_data, FALSE, 0, 1, (UBYTE *)boot)) != 0) {
         D(bug("[NTFS] %s: failed to read boot block (%ld)\n", __func__, err));
         goto cleanup;
     }
@@ -1109,28 +1589,10 @@ LONG ReadBootSector(struct FSData *fs_data )
 
     D(bug("[NTFS] %s:\tVolumeSize in sectors = %ld\n", __func__, fs_data->total_sectors));
     D(bug("[NTFS] %s:\t                in bytes = %ld\n", __func__, fs_data->total_sectors * fs_data->sectorsize));
-    {
-        UQUAD partition_sectors;
-        if (de->de_HighCyl < de->de_LowCyl) {
-            err = ERROR_NOT_A_DOS_DISK;
-            goto cleanup;
-        }
-        partition_sectors = (UQUAD)de->de_BlocksPerTrack * de->de_Surfaces *
-            ((UQUAD)de->de_HighCyl - de->de_LowCyl + 1);
-        if (fs_data->total_sectors == 0 || fs_data->total_sectors > partition_sectors) {
-            err = IOERR_BADADDRESS;
-            goto cleanup;
-        }
-    }
-
-    fs_data->cache = Cache_CreateCache(64, 64, fs_data->sectorsize);
-    if (fs_data->cache == NULL) {
-        D(bug("[NTFS] %s: failed to create cache\n", __func__));
-        err = ERROR_NO_FREE_STORE;
+    if (fs_data->total_sectors == 0 || fs_data->total_sectors > partition_sectors) {
+        err = IOERR_BADADDRESS;
         goto cleanup;
     }
-
-    D(bug("[NTFS] %s: allocated cache @ 0x%p (64,64,%d)\n", __func__, fs_data->cache, fs_data->sectorsize));
 
     if (!NTFSRecordSectors(boot->clusters_per_mft_record, fs_data->cluster_sectors, &fs_data->mft_size) ||
         !NTFSRecordSectors(boot->clusters_per_index_record, fs_data->cluster_sectors, &fs_data->idx_size)) {
@@ -1150,13 +1612,22 @@ LONG ReadBootSector(struct FSData *fs_data )
 
     D(bug("[NTFS] %s:\tMFTStart = %ld\n", __func__, fs_data->mft_start));
 
+    volserial = AROS_LE2QUAD(boot->volume_serial_number);
+    fs_data->cache = Cache_CreateCache(fs_data, 64, 64);
+    if (fs_data->cache == NULL) {
+        D(bug("[NTFS] %s: failed to create cache\n", __func__));
+        err = ERROR_NO_FREE_STORE;
+        goto cleanup;
+    }
+
+    D(bug("[NTFS] %s: allocated cache @ 0x%p (64,64,%d)\n", __func__, fs_data->cache, fs_data->sectorsize));
+
     fs_data->mft.buf = AllocMem(fs_data->mft_size * fs_data->sectorsize, MEMF_ANY);
     if (!fs_data->mft.buf) {
         err = ERROR_NO_FREE_STORE;
         goto cleanup;
     }
 
-    volserial = AROS_LE2QUAD(boot->volume_serial_number);
     /* NTFS stores an eight-byte serial; a uuid_t is sixteen bytes. */
     memset(&fs_data->uuid, 0, sizeof(fs_data->uuid));
     CopyMem(&volserial, &fs_data->uuid, sizeof(volserial));
@@ -1172,7 +1643,7 @@ LONG ReadBootSector(struct FSData *fs_data )
     )
 
     for (i = 0; i < fs_data->mft_size; i++) {
-        if ((fs_data->mft.cblock = Cache_GetBlock(fs_data->cache, fs_data->first_device_sector + fs_data->mft_start + i, &fs_data->mft.cbuf)) == NULL) {
+        if ((fs_data->mft.cblock = Cache_GetBlock(fs_data->cache, fs_data->mft_start + i, &fs_data->mft.cbuf)) == NULL) {
             err = IoErr();
             D(bug("[NTFS] %s: failed to read MFT (error:%ld)\n", __func__, err));
             goto cleanup;
@@ -1200,7 +1671,7 @@ LONG ReadBootSector(struct FSData *fs_data )
 #endif
 
     fs_data->mft.data = fs_data;
-    if ((err = PostProcessMFTRecord (fs_data, (struct MFTRecordEntry *)fs_data->mft.buf, fs_data->mft_size, "FILE")) != 0) {
+    if ((err = NTFSRestoreRecord(fs_data->mft.buf, fs_data->mft_size << SECTORSIZE_SHIFT, "FILE")) != 0) {
         goto cleanup;
     }
 
@@ -1230,6 +1701,12 @@ LONG ReadBootSector(struct FSData *fs_data )
         goto cleanup;
     }
 
+    if (fs_data->timestamps) {
+        err = StartJournal(fs_data, partition_sectors, volserial, &replay);
+        if (err)
+            goto cleanup;
+    }
+
     struct DirHandle dh;
     dh.ioh.mft.buf = NULL;
     dh.ioh.mft.mftrec_no = FILE_ROOT;
@@ -1241,6 +1718,9 @@ LONG ReadBootSector(struct FSData *fs_data )
     dir_entry.data = fs_data;
     while ((err = GetDirEntry(&dh, dh.cur_no + 1, &dir_entry)) == 0) {
         struct MFTAttr *attrentry;
+
+        if ((fs_data->overwrite || fs_data->timestamps) && stricmp(dir_entry.entryname, "hiberfil.sys") == 0)
+            hibernation_file = TRUE;
 
         if (strcmp(dir_entry.entryname, "$MFT") == 0) {
             D(bug("[NTFS] %s: ## found $MFT entry\n", __func__));
@@ -1260,6 +1740,18 @@ LONG ReadBootSector(struct FSData *fs_data )
             }
         } else if (strcmp(dir_entry.entryname, "$Volume") == 0) {
             D(bug("[NTFS] %s: ## found $Volume label entry\n", __func__));
+
+            if ((fs_data->overwrite || fs_data->timestamps) && dir_entry.entry->mftrec_no == MFT_REC_VOLUME) {
+                UBYTE information[12];
+                struct NTFSMFTAttr info = {0};
+                if (MapMFTAttrib(&info, dir_entry.entry, AT_VOLUME_INFORMATION) &&
+                    ReadMFTAttrib(&info, information, 0, sizeof(information), 0) == 0) {
+                    /* NTFS 3.1 major/minor and volume flags follow eight reserved bytes. */
+                    clean_volume = information[8] == 3 && information[9] == 1 &&
+                        information[10] == 0 && information[11] == 0;
+                }
+                FreeMFTAttrib(&info);
+            }
 
             INIT_MFTATTRIB(&dir_entry.entry->attr, dir_entry.entry);
             attrentry = FindMFTAttrib(&dir_entry.entry->attr, AT_VOLUME_NAME);
@@ -1333,24 +1825,25 @@ LONG ReadBootSector(struct FSData *fs_data )
         fs_data->volume.name[copy_len] = '\0';
     }
 
+    fs_data->timestamps = fs_data->timestamps && clean_volume && !hibernation_file;
+    if (replay.mask) {
+        err = fs_data->timestamps ? ReplayJournal(fs_data, &replay) : ERROR_DISK_WRITE_PROTECTED;
+        if (err)
+            goto cleanup;
+        ReleaseJournalReplay(fs_data, &replay);
+    }
+    fs_data->overwrite = clean_volume && !hibernation_file && CheckWriteMedia(fs_data);
     bug("[NTFS] %s: successfully detected NTFS Filesystem.\n", __func__);
 
     FreeMem(boot, bsize);
     return 0;
 
 cleanup:
+    ReleaseJournalReplay(fs_data, &replay);
     if (boot)
         FreeMem(boot, bsize);
 
-    if (fs_data->mft.buf) {
-        FreeMem(fs_data->mft.buf, fs_data->mft_size * fs_data->sectorsize);
-        fs_data->mft.buf = NULL;
-    }
-
-    if (fs_data->cache) {
-        Cache_DestroyCache(fs_data->cache);
-        fs_data->cache = NULL;
-    }
+    FreeBootSector(fs_data);
 
     return err;
 }
@@ -1363,6 +1856,12 @@ void FreeBootSector(struct FSData *fs_data)
         return;
 
     D(bug("[NTFS] %s: removing NTFSBootsector from memory\n", __func__));
+
+    FreeMFTAttrib(&fs_data->mft.attr);
+    if (fs_data->mft.buf) {
+        FreeMem(fs_data->mft.buf, fs_data->mft_size << SECTORSIZE_SHIFT);
+        fs_data->mft.buf = NULL;
+    }
 
     if (fs_data->cache) {
         Cache_DestroyCache(fs_data->cache);

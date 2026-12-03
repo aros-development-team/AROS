@@ -1,0 +1,656 @@
+/*
+ * Copyright (C) 2026, The AROS Development Team. All rights reserved.
+ * Distributed under the same terms as AROS itself.
+ *
+ * Generate the first AROS-owned NTFS 3.1 image profile. The reserved file
+ * names and record encodings follow Microsoft's NTFS format documentation.
+ * The boot sector is for a data volume and contains no OS loader.
+ */
+
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#include "volume_image.h"
+#include "ntfs_journal_disk.h"
+#include "ntfs_upcase.h"
+
+#define MFT_BITMAP_LCN 2u
+#define MFT_LCN 4u
+#define MFT_CAPACITY 128u
+#define MFT_INITIALIZED 68u
+#define MFT_HOME_RECORD 64u
+#define LOG_BYTES (2u * 1024 * 1024)
+#define UPCASE_BYTES (65536u * 2)
+#define SDS_MIRROR (256u * 1024)
+#define DEFAULT_SECURITY_ID 256u
+#define ROOT_SECURITY_ID 257u
+#define SECURITY_BYTES 116u
+#define SDS_ENTRY_BYTES (20u + SECURITY_BYTES)
+#define SDS_ENTRY_SPAN ((SDS_ENTRY_BYTES + 15) & ~15u)
+#define SDS_BYTES (SDS_MIRROR + SDS_ENTRY_SPAN + SDS_ENTRY_BYTES)
+
+#define FILE_SYSTEM 6u
+#define FILE_DIRECTORY 0x10000000u
+#define FILE_VIEW_INDEX 0x20000000u
+
+struct Layout {
+    uint32_t bytes;
+    uint32_t clusters;
+    uint32_t mirror;
+    uint32_t log;
+    uint32_t attrdef;
+    uint32_t root_index;
+    uint32_t bitmap;
+    uint32_t bitmap_size;
+    uint32_t secure;
+    uint32_t upcase;
+    uint32_t metadata_end;
+    uint64_t serial;
+    uint64_t time;
+};
+
+struct Record {
+    uint8_t data[IMAGE_RECORD];
+    uint32_t next;
+    uint16_t instance;
+};
+
+static const char *const names[] = {
+    "$MFT", "$MFTMirr", "$LogFile", "$Volume", "$AttrDef", ".",
+    "$Bitmap", "$Boot", "$BadClus", "$Secure", "$UpCase", "$Extend"
+};
+
+static uint32_t Align8(uint32_t size)
+{
+    return (size + 7) & ~7u;
+}
+
+static uint32_t ClustersFor(uint32_t size)
+{
+    return (size + IMAGE_CLUSTER - 1) / IMAGE_CLUSTER;
+}
+
+static int WriteAt(FILE *file, uint32_t offset, const void *data, uint32_t size)
+{
+    return fseek(file, offset, SEEK_SET) == 0 && fwrite(data, 1, size, file) == size;
+}
+
+static void UTF16(uint8_t *out, const char *name)
+{
+    while (*name) {
+        NTFSPut16(out, (uint8_t)*name++);
+        out += 2;
+    }
+}
+
+static uint16_t RecordSequence(unsigned number)
+{
+    return number ? number : 1;
+}
+
+static uint64_t FileReference(unsigned number)
+{
+    return ((uint64_t)RecordSequence(number) << 48) | number;
+}
+
+static uint32_t FileFlags(unsigned number)
+{
+    if (number == 5 || number == 11)
+        return FILE_SYSTEM | FILE_DIRECTORY;
+    if (number == 9)
+        return FILE_SYSTEM | FILE_VIEW_INDEX;
+    return FILE_SYSTEM;
+}
+
+static void SetTimes(uint8_t *data, uint64_t stamp)
+{
+    unsigned n;
+
+    for (n = 0; n < 4; ++n)
+        NTFSPut64(data + 8 * n, stamp);
+}
+
+static void StartFile(struct Record *file, unsigned number)
+{
+    unsigned flags = number < RESERVED_RECORDS ? RECORD_USED : 0;
+
+    if (number == 5 || number == 11)
+        flags |= RECORD_DIRECTORY;
+    if (number == 9)
+        flags |= RECORD_VIEW_INDEX;
+    memset(file, 0, sizeof(*file));
+    memcpy(file->data, "FILE", 4);
+    NTFSPut16(file->data + 4, 48);
+    NTFSPut16(file->data + 6, 3);
+    NTFSPut16(file->data + 16, flags ? RecordSequence(number) : 0);
+    NTFSPut16(file->data + 18, number < 12 ? 1 : 0);
+    NTFSPut16(file->data + 20, 56);
+    NTFSPut16(file->data + 22, flags);
+    NTFSPut32(file->data + 28, IMAGE_RECORD);
+    NTFSPut32(file->data + 44, number);
+    file->next = 56;
+}
+
+static uint8_t *BeginAttribute(struct Record *file, unsigned type, unsigned header,
+                               const char *name, uint32_t content, int nonresident)
+{
+    unsigned chars = strlen(name);
+    uint32_t bytes = Align8(header + 2 * chars + content);
+    uint8_t *a;
+
+    if (bytes > IMAGE_RECORD - file->next - 8)
+        return NULL;
+    a = file->data + file->next;
+    NTFSPut32(a, type);
+    NTFSPut32(a + 4, bytes);
+    a[8] = nonresident;
+    a[9] = chars;
+    if (chars) {
+        NTFSPut16(a + 10, header);
+        UTF16(a + header, name);
+    }
+    NTFSPut16(a + 14, file->instance++);
+    file->next += bytes;
+    return a;
+}
+
+static int Resident(struct Record *file, unsigned type, const char *name,
+                    const void *value, uint32_t size)
+{
+    uint8_t *a = BeginAttribute(file, type, 24, name, size, 0);
+    unsigned offset = 24 + 2 * strlen(name);
+
+    if (!a)
+        return 0;
+    NTFSPut32(a + 16, size);
+    NTFSPut16(a + 20, offset);
+    a[22] = type == AT_FILE_NAME;
+    if (size)
+        memcpy(a + offset, value, size);
+    return 1;
+}
+
+static unsigned RunWidth(uint32_t value)
+{
+    unsigned width = 1;
+
+    while (value >= 256) {
+        ++width;
+        value >>= 8;
+    }
+    return width;
+}
+
+static int Nonresident(struct Record *file, unsigned type, const char *name,
+                       uint32_t lcn, uint32_t clusters, uint32_t size, int sparse)
+{
+    unsigned count_width = RunWidth(clusters << 1);
+    unsigned lcn_width = sparse ? 0 : RunWidth(lcn << 1);
+    unsigned header = sparse ? 72 : 64;
+    unsigned offset = header + 2 * strlen(name);
+    uint8_t *a = BeginAttribute(file, type, header, name, 2 + count_width + lcn_width, 1);
+    unsigned i;
+
+    if (!a)
+        return 0;
+    NTFSPut64(a + 24, clusters - 1);
+    NTFSPut16(a + 32, offset);
+    NTFSPut64(a + 40, (uint64_t)clusters * IMAGE_CLUSTER);
+    NTFSPut64(a + 48, size);
+    NTFSPut64(a + 56, sparse ? 0 : size);
+    if (sparse)
+        NTFSPut16(a + 12, 0x8000);
+    a[offset++] = count_width | (lcn_width << 4);
+    for (i = 0; i < count_width; ++i)
+        a[offset++] = clusters >> (8 * i);
+    for (i = 0; i < lcn_width; ++i)
+        a[offset++] = lcn >> (8 * i);
+    return 1;
+}
+
+static uint32_t FileDataSize(const struct Layout *layout, unsigned number)
+{
+    switch (number) {
+    case 0: return MFT_INITIALIZED * IMAGE_RECORD;
+    case 1: return IMAGE_CLUSTER;
+    case 2: return LOG_BYTES;
+    case 4: return 2560;
+    case 6: return layout->bitmap_size;
+    case 7: return 2 * IMAGE_CLUSTER;
+    case 8: return layout->clusters * IMAGE_CLUSTER;
+    case 9: return SDS_BYTES;
+    case 10: return UPCASE_BYTES;
+    default: return 0;
+    }
+}
+
+static uint32_t FillName(uint8_t *data, const struct Layout *layout, unsigned number)
+{
+    uint32_t size = number == 8 || number == 9 ? 0 : FileDataSize(layout, number);
+    uint32_t length = strlen(names[number]);
+
+    memset(data, 0, FILE_NAME_FIXED + 2 * length);
+    NTFSPut64(data, FileReference(ROOT_RECORD));
+    SetTimes(data + 8, layout->time);
+    NTFSPut64(data + 40, number == 0 ? MFT_CAPACITY * IMAGE_RECORD :
+              ClustersFor(size) * IMAGE_CLUSTER);
+    NTFSPut64(data + 48, size);
+    NTFSPut32(data + 56, FileFlags(number));
+    data[64] = length;
+    data[65] = 3;
+    UTF16(data + FILE_NAME_FIXED, names[number]);
+    return FILE_NAME_FIXED + 2 * length;
+}
+
+static void IndexHeader(uint8_t *header, uint32_t start, uint32_t end, uint32_t capacity,
+                        int branch)
+{
+    NTFSPut32(header, start);
+    NTFSPut32(header + 4, end);
+    NTFSPut32(header + 8, capacity);
+    header[12] = branch;
+}
+
+static void IndexTerminal(uint8_t *entry, int branch)
+{
+    NTFSPut16(entry + 8, branch ? 24 : 16);
+    NTFSPut16(entry + 12, branch ? 3 : 2);
+}
+
+static void IndexRoot(uint8_t *value, uint32_t type, uint32_t collation)
+{
+    NTFSPut32(value, type);
+    NTFSPut32(value + 4, collation);
+    NTFSPut32(value + 8, IMAGE_CLUSTER);
+    value[12] = 1;
+}
+
+/* Self-relative descriptors. The system files allow public reads. The
+ * root gives authenticated users inheritable modification rights. */
+static void SID(uint8_t *p, uint8_t authority, unsigned count, uint32_t first, uint32_t second)
+{
+    p[0] = 1;
+    p[1] = count;
+    p[7] = authority;
+    NTFSPut32(p + 8, first);
+    if (count == 2)
+        NTFSPut32(p + 12, second);
+}
+
+static void MakeDescriptor(uint8_t *sd, int root)
+{
+    uint8_t *acl = sd + 44;
+    uint8_t *ace = acl + 8;
+
+    memset(sd, 0, SECURITY_BYTES);
+    sd[0] = 1;
+    NTFSPut16(sd + 2, 0x8004);
+    NTFSPut32(sd + 4, 20);
+    NTFSPut32(sd + 8, 32);
+    NTFSPut32(sd + 16, 44);
+    SID(sd + 20, 5, 1, 18, 0);
+    SID(sd + 32, 5, 1, 18, 0);
+    acl[0] = 2;
+    NTFSPut16(acl + 2, SECURITY_BYTES - 44);
+    NTFSPut16(acl + 4, 3);
+    ace[1] = root ? 3 : 0;
+    NTFSPut16(ace + 2, 20);
+    NTFSPut32(ace + 4, 0x1f01ff);
+    SID(ace + 8, 5, 1, 18, 0);
+    ace += 20;
+    ace[1] = root ? 3 : 0;
+    NTFSPut16(ace + 2, 24);
+    NTFSPut32(ace + 4, 0x1f01ff);
+    SID(ace + 8, 5, 2, 32, 544);
+    ace += 24;
+    ace[1] = root ? 3 : 0;
+    NTFSPut16(ace + 2, 20);
+    NTFSPut32(ace + 4, root ? 0x1301bf : 0x120089);
+    SID(ace + 8, root ? 5 : 1, 1, root ? 11 : 0, 0);
+}
+
+static void MakeSecurityEntry(uint8_t *entry, int root)
+{
+    uint32_t hash = 0, i;
+
+    memset(entry, 0, SDS_ENTRY_BYTES);
+    MakeDescriptor(entry + 20, root);
+    for (i = 20; i < SDS_ENTRY_BYTES; i += 4)
+        hash = ((hash << 3) | (hash >> 29)) + NTFSGet32(entry + i);
+    NTFSPut32(entry, hash);
+    NTFSPut32(entry + 4, root ? ROOT_SECURITY_ID : DEFAULT_SECURITY_ID);
+    NTFSPut64(entry + 8, root ? SDS_ENTRY_SPAN : 0);
+    NTFSPut32(entry + 16, SDS_ENTRY_BYTES);
+}
+
+static int SecurityIndex(struct Record *file, int by_hash)
+{
+    uint8_t value[144] = {0}, descriptor[2][SDS_ENTRY_BYTES];
+    uint8_t *entry = value + 32;
+    unsigned key_size = by_hash ? 8 : 4;
+    unsigned entry_size = Align8(16 + key_size + 20);
+    unsigned first, i;
+
+    MakeSecurityEntry(descriptor[0], 0);
+    MakeSecurityEntry(descriptor[1], 1);
+    first = by_hash && NTFSGet32(descriptor[0]) > NTFSGet32(descriptor[1]);
+    IndexRoot(value, 0, by_hash ? 0x12 : 0x10);
+    IndexHeader(value + 16, 16, 32 + 2 * entry_size, 32 + 2 * entry_size, 0);
+    for (i = 0; i < 2; ++i) {
+        const uint8_t *sd = descriptor[first ^ i];
+
+        NTFSPut16(entry, 16 + key_size);
+        NTFSPut16(entry + 2, 20);
+        NTFSPut16(entry + 8, entry_size);
+        NTFSPut16(entry + 10, key_size);
+        memcpy(entry + 16, sd + (by_hash ? 0 : 4), key_size);
+        memcpy(entry + 16 + key_size, sd, 20);
+        entry += entry_size;
+    }
+    IndexTerminal(entry, 0);
+    return Resident(file, AT_INDEX_ROOT, by_hash ? "$SDH" : "$SII", value, 48 + 2 * entry_size);
+}
+
+static int FileAttributes(struct Record *file, const struct Layout *layout, unsigned number,
+                          const char *label)
+{
+    uint8_t value[128] = {0};
+    unsigned size;
+    uint32_t bytes = FileDataSize(layout, number);
+
+    if (number >= RESERVED_RECORDS)
+        return 1;
+    SetTimes(value, layout->time);
+    NTFSPut32(value + 32, FileFlags(number));
+    NTFSPut32(value + 52, number == ROOT_RECORD ? ROOT_SECURITY_ID : DEFAULT_SECURITY_ID);
+    if (!Resident(file, AT_STANDARD_INFORMATION, "", value, 72))
+        return 0;
+    if (number < 12) {
+        size = FillName(value, layout, number);
+        if (!Resident(file, AT_FILE_NAME, "", value, size))
+            return 0;
+    }
+
+    switch (number) {
+    case 0:
+        return Nonresident(file, AT_DATA, "", MFT_LCN, MFT_CAPACITY * IMAGE_RECORD / IMAGE_CLUSTER,
+                           bytes, 0) && Nonresident(file, AT_BITMAP, "", MFT_BITMAP_LCN,
+                                                    1, MFT_CAPACITY / 8, 0);
+    case 1:
+        return Nonresident(file, AT_DATA, "", layout->mirror, 1, bytes, 0);
+    case 2:
+        return Nonresident(file, AT_DATA, "", layout->log, ClustersFor(bytes), bytes, 0);
+    case 3:
+        memset(value, 0, sizeof(value));
+        UTF16(value, label);
+        if (!Resident(file, AT_VOLUME_NAME, "", value, 2 * strlen(label)))
+            return 0;
+        memset(value, 0, 12);
+        value[8] = 3;
+        value[9] = 1;
+        return Resident(file, AT_VOLUME_INFORMATION, "", value, 12) &&
+            Resident(file, AT_DATA, "", NULL, 0);
+    case 4:
+        return Nonresident(file, AT_DATA, "", layout->attrdef, 1, bytes, 0);
+    case 5:
+    case 11:
+        memset(value, 0, sizeof(value));
+        IndexRoot(value, AT_FILE_NAME, 1);
+        size = number == 5 ? 40 : 32;
+        IndexHeader(value + 16, 16, size, size, number == 5);
+        IndexTerminal(value + 32, number == 5);
+        if (!Resident(file, AT_INDEX_ROOT, "$I30", value, 16 + size))
+            return 0;
+        if (number == 11)
+            return 1;
+        memset(value, 0, 8);
+        value[0] = 1;
+        return Nonresident(file, AT_INDEX_ALLOCATION, "$I30", layout->root_index, 1, IMAGE_CLUSTER, 0) &&
+            Resident(file, AT_BITMAP, "$I30", value, 8);
+    case 6:
+        return Nonresident(file, AT_DATA, "", layout->bitmap, ClustersFor(bytes), bytes, 0);
+    case 7:
+        return Nonresident(file, AT_DATA, "", 0, 2, bytes, 0);
+    case 8:
+        return Resident(file, AT_DATA, "", NULL, 0) &&
+            Nonresident(file, AT_DATA, "$Bad", 0, layout->clusters, bytes, 1);
+    case 9:
+        return Nonresident(file, AT_DATA, "$SDS", layout->secure, ClustersFor(bytes), bytes, 0) &&
+            SecurityIndex(file, 1) && SecurityIndex(file, 0);
+    case 10:
+        return Nonresident(file, AT_DATA, "", layout->upcase, ClustersFor(bytes), bytes, 0);
+    default:
+        return Resident(file, AT_DATA, "", NULL, 0);
+    }
+}
+
+static int WriteRecords(FILE *out, const struct Layout *layout, const char *label)
+{
+    struct Record file;
+    uint8_t encoded[IMAGE_RECORD];
+    unsigned i;
+
+    for (i = 0; i < MFT_INITIALIZED; ++i) {
+        StartFile(&file, i);
+        if (!FileAttributes(&file, layout, i, label))
+            return 0;
+        NTFSPut32(file.data + file.next, AT_END);
+        NTFSPut32(file.data + 24, file.next + 8);
+        NTFSPut16(file.data + 40, file.instance);
+        if (NTFSEncodeRecord(file.data, encoded, IMAGE_RECORD, "FILE") != NTFS_RECORD_OK ||
+            !WriteAt(out, MFT_LCN * IMAGE_CLUSTER + i * IMAGE_RECORD, encoded, IMAGE_RECORD))
+            return 0;
+        if (i < 4 && !WriteAt(out, layout->mirror * IMAGE_CLUSTER + i * IMAGE_RECORD, encoded, IMAGE_RECORD))
+            return 0;
+    }
+    return 1;
+}
+
+static int WriteRoot(FILE *out, const struct Layout *layout, uint8_t *buffer)
+{
+    static const uint8_t order[] = {4, 8, 6, 7, 11, 2, 0, 1, 9, 10, 3, 5};
+    uint8_t *index = buffer, *encoded = buffer + IMAGE_CLUSTER;
+    uint32_t position = 64;
+    unsigned i;
+
+    memset(index, 0, IMAGE_CLUSTER);
+    memcpy(index, "INDX", 4);
+    NTFSPut16(index + 4, 40);
+    NTFSPut16(index + 6, 9);
+    for (i = 0; i < sizeof(order); ++i) {
+        uint8_t *entry = index + position;
+        uint32_t key_size = FillName(entry + 16, layout, order[i]);
+        uint32_t length = Align8(16 + key_size);
+
+        NTFSPut64(entry, FileReference(order[i]));
+        NTFSPut16(entry + 8, length);
+        NTFSPut16(entry + 10, key_size);
+        position += length;
+    }
+    IndexTerminal(index + position, 0);
+    IndexHeader(index + 24, 40, position + 16 - 24, IMAGE_CLUSTER - 24, 0);
+    return NTFSEncodeRecord(index, encoded, IMAGE_CLUSTER, "INDX") == NTFS_RECORD_OK &&
+        WriteAt(out, layout->root_index * IMAGE_CLUSTER, encoded, IMAGE_CLUSTER);
+}
+
+static int WriteAttributeDefinitions(FILE *out, const struct Layout *layout, uint8_t *buffer)
+{
+    static const struct {
+        const char *name;
+        uint32_t flags;
+        int32_t min, max;
+    } definitions[] = {
+        {"$STANDARD_INFORMATION", 64, 48, 72},
+        {"$ATTRIBUTE_LIST", 128, 0, -1},
+        {"$FILE_NAME", 66, 68, 578},
+        {"$OBJECT_ID", 64, 0, 256},
+        {"$SECURITY_DESCRIPTOR", 128, 0, -1},
+        {"$VOLUME_NAME", 64, 2, 256},
+        {"$VOLUME_INFORMATION", 64, 12, 12},
+        {"$DATA", 0, 0, -1},
+        {"$INDEX_ROOT", 64, 0, -1},
+        {"$INDEX_ALLOCATION", 128, 0, -1},
+        {"$BITMAP", 128, 0, -1},
+        {"$REPARSE_POINT", 128, 0, 16384},
+        {"$EA_INFORMATION", 64, 8, 8},
+        {"$EA", 0, 0, 65536},
+        {"$LOGGED_UTILITY_STREAM", 128, 0, 65536}
+    };
+    unsigned i;
+
+    memset(buffer, 0, IMAGE_CLUSTER);
+    for (i = 0; i < sizeof(definitions) / sizeof(definitions[0]); ++i) {
+        uint8_t *entry = buffer + i * 160;
+
+        UTF16(entry, definitions[i].name);
+        NTFSPut32(entry + 128, i == 14 ? 0x100 : (i + 1) * 16);
+        NTFSPut32(entry + 140, definitions[i].flags);
+        NTFSPut64(entry + 144, (uint64_t)(int64_t)definitions[i].min);
+        NTFSPut64(entry + 152, (uint64_t)(int64_t)definitions[i].max);
+    }
+    return WriteAt(out, layout->attrdef * IMAGE_CLUSTER, buffer, IMAGE_CLUSTER);
+}
+
+static int WriteSystemStreams(FILE *out, const struct Layout *layout, uint8_t *buffer)
+{
+    uint8_t descriptor[SDS_ENTRY_BYTES];
+    uint32_t i;
+
+    memset(buffer, 0xff, UPCASE_BYTES);
+    if (fseek(out, layout->log * IMAGE_CLUSTER, SEEK_SET) != 0)
+        return 0;
+    for (i = 0; i < LOG_BYTES / UPCASE_BYTES; ++i)
+        if (fwrite(buffer, 1, UPCASE_BYTES, out) != UPCASE_BYTES)
+            return 0;
+
+    for (i = 0; i < 2; ++i) {
+        uint32_t offset = layout->secure * IMAGE_CLUSTER + i * SDS_ENTRY_SPAN;
+
+        MakeSecurityEntry(descriptor, i);
+        if (!WriteAt(out, offset, descriptor, sizeof(descriptor)) ||
+            !WriteAt(out, offset + SDS_MIRROR, descriptor, sizeof(descriptor)))
+            return 0;
+    }
+    memset(buffer, 0, MFT_CAPACITY / 8);
+    buffer[0] = buffer[1] = 255;
+    if (!WriteAt(out, MFT_BITMAP_LCN * IMAGE_CLUSTER, buffer, MFT_CAPACITY / 8) ||
+        !WriteAttributeDefinitions(out, layout, buffer) || !WriteRoot(out, layout, buffer))
+        return 0;
+
+    memset(buffer, 0, layout->bitmap_size);
+    for (i = 0; i < layout->metadata_end; ++i)
+        if (i != 3)
+            BitmapSet(buffer, i);
+    BitmapSet(buffer, layout->mirror);
+    for (i = layout->clusters; i < layout->bitmap_size * 8; ++i)
+        BitmapSet(buffer, i);
+    if (!WriteAt(out, layout->bitmap * IMAGE_CLUSTER, buffer, layout->bitmap_size))
+        return 0;
+
+    for (i = 0; i < 65536u; ++i)
+        NTFSPut16(buffer + 2 * i, i);
+    for (i = 0; i < sizeof(upcase_ranges) / sizeof(upcase_ranges[0]); ++i) {
+        const struct UpcaseRange *range = &upcase_ranges[i];
+        uint32_t code;
+
+        if (!range->step || range->first > range->last ||
+            (int64_t)range->first + range->delta < 0 ||
+            (int64_t)range->last + range->delta > UINT16_MAX)
+            return 0;
+        for (code = range->first; code <= range->last; code += range->step)
+            NTFSPut16(buffer + 2 * code, code + range->delta);
+    }
+    return WriteAt(out, layout->upcase * IMAGE_CLUSTER, buffer, UPCASE_BYTES);
+}
+
+static int WriteBoot(FILE *out, const struct Layout *layout, uint8_t *buffer,
+                     uint64_t partition_start)
+{
+    uint64_t sectors = layout->bytes / IMAGE_SECTOR - 1;
+
+    memset(buffer, 0, IMAGE_CLUSTER);
+    memcpy(buffer, NTFS_JOURNAL_OWNER, 8);
+    NTFSPut64(buffer + NTFS_JOURNAL_SERIAL_OFFSET, layout->serial);
+    NTFSPut64(buffer + NTFS_JOURNAL_PARTITION_OFFSET, partition_start);
+    NTFSPut64(buffer + NTFS_JOURNAL_SECTORS_OFFSET, sectors);
+    NTFSPut64(buffer + NTFS_JOURNAL_HOME_OFFSET, (MFT_LCN * IMAGE_CLUSTER + MFT_HOME_RECORD * IMAGE_RECORD) / IMAGE_SECTOR);
+    NTFSPut32(buffer + NTFS_JOURNAL_HEADER_CRC_OFFSET,
+              NTFSJournalCRC(buffer, NTFS_JOURNAL_HEADER_CRC_OFFSET));
+    if (!WriteAt(out, layout->bytes, buffer, IMAGE_CLUSTER))
+        return 0;
+
+    memset(buffer, 0, IMAGE_SECTOR);
+    buffer[0] = 0xeb;
+    buffer[1] = 0x52;
+    buffer[2] = 0x90;
+    memcpy(buffer + 3, "NTFS    ", 8);
+    NTFSPut16(buffer + 11, IMAGE_SECTOR);
+    buffer[13] = IMAGE_CLUSTER / IMAGE_SECTOR;
+    buffer[21] = 0xf8;
+    NTFSPut16(buffer + 24, 63);
+    NTFSPut16(buffer + 26, 255);
+    buffer[36] = 0x80;
+    buffer[38] = 0x80;
+    NTFSPut64(buffer + 40, sectors);
+    NTFSPut64(buffer + 48, MFT_LCN);
+    NTFSPut64(buffer + 56, layout->mirror);
+    buffer[64] = (uint8_t)-10;
+    buffer[68] = 1;
+    NTFSPut64(buffer + 72, layout->serial);
+    /* BIOS INT 18h hands control back to the firmware boot process. */
+    buffer[84] = 0xcd;
+    buffer[85] = 0x18;
+    NTFSPut16(buffer + 510, 0xaa55);
+
+    return WriteAt(out, layout->bytes - IMAGE_SECTOR, buffer, IMAGE_SECTOR) &&
+        fflush(out) == 0 && WriteAt(out, 0, buffer, IMAGE_SECTOR) && fflush(out) == 0;
+}
+
+int FormatVolumeImage(FILE *out, unsigned mib, const char *label, uint64_t partition_start)
+{
+    struct Layout layout;
+    struct timeval now;
+    uint32_t left, size;
+    uint8_t *buffer;
+    int ok;
+
+    if (mib < 16 || mib > 512 || gettimeofday(&now, NULL) != 0)
+        return 0;
+
+    layout.bytes = mib * 1024u * 1024u;
+    layout.clusters = (layout.bytes - IMAGE_SECTOR) / IMAGE_CLUSTER;
+    layout.mirror = layout.clusters / 2;
+    layout.log = MFT_LCN + MFT_CAPACITY * IMAGE_RECORD / IMAGE_CLUSTER;
+    layout.attrdef = layout.log + ClustersFor(LOG_BYTES);
+    layout.root_index = layout.attrdef + 1;
+    layout.bitmap = layout.root_index + 1;
+    layout.bitmap_size = Align8(BitmapBytes(layout.clusters));
+    layout.secure = layout.bitmap + ClustersFor(layout.bitmap_size);
+    layout.upcase = layout.secure + ClustersFor(SDS_BYTES);
+    layout.metadata_end = layout.upcase + ClustersFor(UPCASE_BYTES);
+    layout.time = ((uint64_t)now.tv_sec + 11644473600ULL) * 10000000 + now.tv_usec * 10;
+    layout.serial = ((uint64_t)now.tv_sec << 32) | ((uint32_t)now.tv_usec << 12) |
+        ((uint32_t)getpid() & 4095u);
+
+    if (layout.metadata_end >= layout.mirror)
+        return 0;
+    buffer = calloc(UPCASE_BYTES, 1);
+    if (!buffer)
+        return 0;
+    /* Sequential initialization also works on hosts that cannot seek past EOF. */
+    left = layout.bytes + NTFS_JOURNAL_UNITS * IMAGE_CLUSTER;
+    while (left) {
+        size = left < UPCASE_BYTES ? left : UPCASE_BYTES;
+        if (fwrite(buffer, 1, size, out) != size) {
+            free(buffer);
+            return 0;
+        }
+        left -= size;
+    }
+    ok = WriteRecords(out, &layout, label) && WriteSystemStreams(out, &layout, buffer) &&
+        WriteBoot(out, &layout, buffer, partition_start);
+    free(buffer);
+    return ok;
+}

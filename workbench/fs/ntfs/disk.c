@@ -24,11 +24,13 @@
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <proto/uuid.h>
+#include <proto/alib.h>
 
 #include <string.h>     /* for memset() */
 
 #include "ntfs_fs.h"
 #include "ntfs_protos.h"
+#include "journal.h"
 #include "cache.h"
 #include "support.h"
 
@@ -61,9 +63,8 @@ void FillDiskInfo (struct InfoData *id)
 
         id->id_DiskType = ID_NTFS_DISK;
 
-#if defined(NTFS_READONLY)
-        id->id_DiskState = ID_WRITE_PROTECTED;
-#endif
+        if (!glob->data->overwrite)
+            id->id_DiskState = ID_WRITE_PROTECTED;
 
         id->id_VolumeNode = MKBADDR(glob->data->doslist);
         id->id_InUse = (IsListEmpty(&glob->data->info->locks)
@@ -105,14 +106,55 @@ void SendVolumePacket(struct DosList *vol, ULONG action)
     PutMsg(glob->ourport, dospacket->dp_Link);
 }
 
+/* Adopt only a volume retained by this handler on the same device. */
+static struct FSData *FindOfflineVolume(const struct FSData *volume)
+{
+    struct FSData *old;
+
+    ForeachNode(&glob->sblist, old) {
+        if (!memcmp(&old->uuid, &volume->uuid, sizeof(volume->uuid)) &&
+            !stricmp(old->volume.name + 1, volume->volume.name + 1) &&
+            old->first_device_sector == volume->first_device_sector &&
+            old->total_sectors == volume->total_sectors &&
+            old->mft_size == volume->mft_size && old->idx_size == volume->idx_size &&
+            old->cluster_sectors == volume->cluster_sectors &&
+            old->write_media_checked == volume->write_media_checked &&
+            (!volume->write_media_checked || old->media_change == volume->media_change))
+            return old;
+    }
+    return NULL;
+}
+
+static void AdoptMFTEntry(struct NTFSMFTEntry *entry, struct FSData *volume)
+{
+    if (entry->cblock)
+        Cache_FreeBlock(entry->data->cache, entry->cblock);
+    entry->cblock = NULL;
+    entry->cbuf = NULL;
+    entry->data = volume;
+}
+
+static void AdoptFileLock(struct ExtFileLock *lock, struct FSData *volume)
+{
+    lock->fl_Task = glob->ourport;
+    lock->data = volume;
+    lock->recheck_overwrite = lock->can_overwrite;
+    AdoptMFTEntry(&lock->dir->ioh.mft, volume);
+    lock->dir->ioh.data = volume;
+    if (lock->entry) {
+        lock->entry->data = volume;
+        if (lock->entry->entry)
+            AdoptMFTEntry(lock->entry->entry, volume);
+    }
+}
+
 void DoDiskInsert(void)
 {
     struct FSData *fs_data;
     ULONG err;
-    struct DosList *dl;
+    struct FSData *old;
     struct VolumeInfo *vol_info = NULL;
     struct GlobalLock *global_lock;
-    struct ExtFileLock *ext_lock;
     struct MinNode *lock_node;
     APTR pool;
     struct NotifyNode *nn;
@@ -126,60 +168,21 @@ void DoDiskInsert(void)
         err = ReadBootSector(fs_data);
         if (err == 0) {
 
-            /* Scan volume list for a matching volume (would be better to
-             * match by serial number) */
-            dl = LockDosList(LDF_VOLUMES | LDF_WRITE);
-            dl = FindDosEntry(dl, fs_data->volume.name + 1,
-                              LDF_VOLUMES | LDF_WRITE);
-            UnLockDosList(LDF_VOLUMES | LDF_WRITE);
+            old = FindOfflineVolume(fs_data);
+            if (old) {
+                vol_info = old->info;
+                fs_data->doslist = old->doslist;
+                fs_data->doslist->dol_Task = glob->ourport;
 
-            if (dl != NULL) {
-                dl->dol_Task = glob->ourport;
-                fs_data->doslist = dl;
-
-                D(bug("[NTFS] %s: Found old volume.\n", __func__));
-
-                vol_info = BADDR(dl->dol_misc.dol_volume.dol_LockList);
-
-#if 0 /* no point until we match volumes by serial number */
-                /* update name */
-#ifdef AROS_FAST_BPTR
-                /* ReadBootSector() sets a null byte after the
-                 * string, so this should be fine */
-                CopyMem(fs_data->volume.name + 1, dl->dol_Name,
-                        fs_data->volume.name[0] + 1);
-#else
-                CopyMem(fs_data->volume.name, dl->dol_Name,
-                        fs_data->volume.name[0] + 2);
-#endif
-#endif
-
-                /* patch locks and notifications to match this handler
-                 * instance */
+                /* Held root locks are also linked in the volume's lock list. */
                 ForeachNode(&vol_info->locks, global_lock) {
-                    ForeachNode(&global_lock->locks, lock_node) {
-                        ext_lock = LOCKFROMNODE(lock_node);
-                        D(bug("[NTFS] %s: Patching adopted lock %p. old port = %p,"
-                              " new port = %p\n", __func__, ext_lock, ext_lock->fl_Task,
-                              glob->ourport));
-                        ext_lock->fl_Task = glob->ourport;
-                        ext_lock->data = fs_data;
-                        ext_lock->dir->ioh.data = fs_data;
-                    }
+                    ForeachNode(&global_lock->locks, lock_node)
+                        AdoptFileLock(LOCKFROMNODE(lock_node), fs_data);
                 }
-
-                ForeachNode(&vol_info->root_lock.locks, lock_node) {
-                    ext_lock = LOCKFROMNODE(lock_node);
-                    D(bug("[NTFS] %s: Patching adopted ROOT lock %p. old port = %p,"
-                          " new port = %p\n", __func__, ext_lock, ext_lock->fl_Task,
-                          glob->ourport));
-                    ext_lock->fl_Task = glob->ourport;
-                    ext_lock->data = fs_data;
-                    ext_lock->dir->ioh.data = fs_data;
-                }
-
                 ForeachNode(&vol_info->notifies, nn)
-                nn->nr->nr_Handler = glob->ourport;
+                    nn->nr->nr_Handler = glob->ourport;
+
+                fs_data->needs_update = old->needs_update;
             } else {
                 D(bug("[NTFS] %s: Creating new volume.\n", __func__));
 
@@ -238,7 +241,10 @@ void DoDiskInsert(void)
             glob->data = fs_data;
             glob->last_num = -1;
 
-            if (dl != NULL) {
+            if (old) {
+                Remove((struct Node *)old);
+                FreeBootSector(old);
+                _FreeVecPooled(glob->mempool, old);
                 SendEvent(IECLASS_DISKINSERTED);
             } else
                 SendVolumePacket(newvol, ACTION_VOLUME_ADD);
@@ -335,16 +341,107 @@ void ProcessDiskChange(void)
     D(bug("[NTFS] %s: Done\n", __func__));
 }
 
+static BOOL ReadChangeNumber(ULONG *number)
+{
+    struct IOStdReq *io = &glob->diskioreq->iotd_Req;
+
+    io->io_Command = TD_CHANGENUM;
+    io->io_Length = 0;
+    io->io_Data = NULL;
+    io->io_Actual = 0;
+    if (DoIO((struct IORequest *)io) != 0)
+        return FALSE;
+    *number = io->io_Actual;
+    return TRUE;
+}
+
+BOOL MountControlIs(const char *option)
+{
+    struct DosEnvec *env = BADDR(glob->fssm->fssm_Environ);
+    ULONG length = strlen(option);
+    BSTR control;
+
+    if (env->de_TableSize < DE_CONTROL || !env->de_Control)
+        return FALSE;
+    control = (BSTR)env->de_Control;
+    return AROS_BSTR_strlen(control) == length &&
+        memcmp(AROS_BSTR_ADDR(control), option, length) == 0;
+}
+
+BOOL ProbeWriteMedia(struct FSData *volume)
+{
+    struct IOStdReq *io = &glob->diskioreq->iotd_Req;
+    struct DriveGeometry geometry = {0};
+
+    /* The prototype uses normal writes, without an atomic media-change check.
+     * Restrict it to fixed disks with working media and protection queries. */
+    io->io_Command = TD_GETGEOMETRY;
+    io->io_Length = sizeof(geometry);
+    io->io_Data = &geometry;
+    io->io_Actual = 0;
+    if (DoIO((struct IORequest *)io) != 0 ||
+        geometry.dg_SectorSize != (1UL << SECTORSIZE_SHIFT) ||
+        geometry.dg_DeviceType != DG_DIRECT_ACCESS ||
+        (geometry.dg_Flags & DGF_REMOVABLE))
+        return FALSE;
+
+    io->io_Command = TD_PROTSTATUS;
+    io->io_Length = 0;
+    io->io_Data = NULL;
+    io->io_Actual = 1;
+    if (DoIO((struct IORequest *)io) != 0 || io->io_Actual != 0)
+        return FALSE;
+
+    volume->write_media_checked = ReadChangeNumber(&volume->media_change);
+    return volume->write_media_checked;
+}
+
+static BOOL SameWriteMedia(struct FSData *volume)
+{
+    ULONG current;
+
+    return glob->disk_inserted && ReadChangeNumber(&current) &&
+        current == volume->media_change;
+}
+
+BOOL CheckWriteMedia(struct FSData *volume)
+{
+    if (volume->overwrite && !SameWriteMedia(volume))
+        volume->overwrite = FALSE;
+    return volume->overwrite;
+}
+
+LONG FlushVolume(BOOL discard_stale)
+{
+    struct FSData *volume = glob->data;
+    struct IOStdReq *io = &glob->diskioreq->iotd_Req;
+
+    if (!volume)
+        return 0;
+    if (!Cache_Flush(volume->cache))
+        return ERROR_UNKNOWN;
+    if (volume->needs_update) {
+        if (!CheckWriteMedia(volume)) {
+            /* This pending update belongs to media we can no longer flush. */
+            volume->needs_update = FALSE;
+            return discard_stale ? 0 : ERROR_DEVICE_NOT_MOUNTED;
+        }
+        io->io_Command = CMD_UPDATE;
+        io->io_Length = 0;
+        io->io_Data = NULL;
+        if (DoIO((struct IORequest *)io) != 0)
+            return ERROR_UNKNOWN;
+        volume->needs_update = FALSE;
+    }
+    return 0;
+}
+
 void UpdateDisk(void)
 {
     D(bug("[NTFS]: %s()\n", __func__));
 
-    if (glob->data) {
-        Cache_Flush(glob->data->cache);
-    }
-
-    glob->diskioreq->iotd_Req.io_Command = CMD_UPDATE;
-    DoIO((struct IORequest *)glob->diskioreq);
+    if (glob->data)
+        FlushVolume(FALSE);
 
     /* Turn off motor (where applicable) if nothing has happened during the
      * last timer period */
@@ -385,85 +482,100 @@ void Probe_64bit_support(void)
     glob->diskioreq->iotd_Req.io_Length = sizeof(struct NSDeviceQueryResult);
     glob->diskioreq->iotd_Req.io_Data = (APTR) &nsd_query;
 
-    if (DoIO((struct IORequest *) glob->diskioreq) == 0)
+    if (DoIO((struct IORequest *)glob->diskioreq) == 0 && nsd_query.SupportedCommands) {
         for (nsd_cmd = nsd_query.SupportedCommands; *nsd_cmd != 0; nsd_cmd++) {
-            if (*nsd_cmd == NSCMD_TD_READ64) {
-                D(bug("[NTFS] %s: NSD 64-bit trackdisk extensions supported\n", __func__));
+            if (*nsd_cmd == NSCMD_TD_READ64)
                 glob->readcmd = NSCMD_TD_READ64;
+            else if (*nsd_cmd == NSCMD_TD_WRITE64)
                 glob->writecmd = NSCMD_TD_WRITE64;
-                break;
-            }
         }
+    }
 }
 
-ULONG AccessDisk(BOOL do_write, ULONG num, ULONG nblocks, ULONG block_size, UBYTE *data)
+/* Callers validate the complete range and media state before transfer. */
+static ULONG TransferDisk(struct FSData *volume, BOOL do_write, UQUAD sector, ULONG nblocks, UBYTE *data)
 {
-    UQUAD off;
-    ULONG err;
-    ULONG start, end;
+    struct IOStdReq *io = &glob->diskioreq->iotd_Req;
+    UWORD command = do_write ? glob->writecmd : glob->readcmd;
+    UQUAD offset;
+    ULONG bytes;
+    LONG error;
 
-    D(bug("[NTFS]: %s()\n", __func__));
-
-#if DEBUG_CACHESTATS > 1
-    ErrorMessage("Accessing %lu sector(s) starting at %lu.\n"
-                 "First volume sector is %lu, sector size is %lu.\n", nblocks, num,
-                 glob->data->first_device_sector, block_size);
-#endif
-
-    /* Adjust parameters if range is partially outside boundaries, or
-     * warn user and bale out if completely outside boundaries */
-    if (glob->data) {
-        start = glob->data->first_device_sector;
-        if (num + nblocks <= glob->data->first_device_sector) {
-            if (num != glob->last_num) {
-                glob->last_num = num;
-                ErrorMessage("A handler attempted to %s %lu sector(s) starting\n"
-                             "from %lu, before the actual volume space.\n"
-                             "First volume sector is %lu, sector size is %lu.\n"
-                             "Either your disk is damaged or it is a bug in\n"
-                             "the handler. Please check your disk and/or\n"
-                             "report this problem to the developers team.",
-                             (IPTR)(do_write ? "write" : "read"), nblocks, num,
-                             glob->data->first_device_sector, block_size);
-            }
+    /* ReadBootSector() validates the complete partition's byte address range. */
+    offset = (volume->first_device_sector + sector) << SECTORSIZE_SHIFT;
+    bytes = nblocks << SECTORSIZE_SHIFT;
+    if (command == CMD_READ || command == CMD_WRITE) {
+        if (offset > 0xffffffffULL || bytes - 1 > 0xffffffffULL - offset)
             return IOERR_BADADDRESS;
-        } else if (num < start) {
-            nblocks -= start - num;
-            data += (start - num) * block_size;
-            num = start;
-        }
-
-        end = glob->data->first_device_sector + glob->data->total_sectors;
-        if (num >= end) {
-            if (num != glob->last_num) {
-                glob->last_num = num;
-                ErrorMessage("A handler attempted to %s %lu sector(s) starting\n"
-                             "from %lu, beyond the actual volume space.\n"
-                             "Last volume sector is %lu, sector size is %lu.\n"
-                             "Either your disk is damaged or it is a bug in\n"
-                             "the handler. Please check your disk and/or\n"
-                             "report this problem to the developers team.",
-                             (IPTR)(do_write ? "write" : "read"), nblocks, num,
-                             end - 1, block_size);
-            }
-            return IOERR_BADADDRESS;
-        } else if (num + nblocks > end)
-            nblocks = end - num;
     }
 
-    off = ((UQUAD) num) * block_size;
+    io->io_Offset = (ULONG)offset;
+    io->io_Actual = offset >> 32;
+    io->io_Length = bytes;
+    io->io_Data = data;
+    io->io_Command = command;
+    error = DoIO((struct IORequest *)io);
+    if (error != 0)
+        return error;
+    return io->io_Actual == bytes ? 0 : IOERR_BADLENGTH;
+}
 
-    glob->diskioreq->iotd_Req.io_Offset = off & 0xFFFFFFFF;
-    glob->diskioreq->iotd_Req.io_Actual = off >> 32;
-
-    if (glob->diskioreq->iotd_Req.io_Actual && (glob->readcmd == CMD_READ))
+ULONG AccessDisk(struct FSData *volume, BOOL do_write, UQUAD sector, ULONG nblocks, UBYTE *data)
+{
+    if (nblocks == 0)
+        return 0;
+    if (sector >= volume->total_sectors || nblocks > volume->total_sectors - sector ||
+        nblocks > (0xffffffffUL >> SECTORSIZE_SHIFT))
         return IOERR_BADADDRESS;
 
-    glob->diskioreq->iotd_Req.io_Length = nblocks * block_size;
-    glob->diskioreq->iotd_Req.io_Data = data;
-    glob->diskioreq->iotd_Req.io_Command = do_write ? glob->writecmd : glob->readcmd;
+    if (do_write) {
+        if (volume != glob->data || !CheckWriteMedia(volume))
+            return TDERR_DiskChanged;
+        /* An incomplete transfer may also have changed the device cache. */
+        volume->needs_update = TRUE;
+    }
+    return TransferDisk(volume, do_write, sector, nblocks, data);
+}
 
-    err = DoIO((struct IORequest *) glob->diskioreq);
+/* Used before enabling writes, after mount geometry has bounded the tail. */
+ULONG ReadJournalTail(struct FSData *volume, ULONG unit, UBYTE *data)
+{
+    if (!volume->journal_sector || unit >= volume->journal_units)
+        return IOERR_BADADDRESS;
+    if (!glob->disk_inserted)
+        return TDERR_DiskChanged;
+    return TransferDisk(volume, FALSE, volume->journal_sector + unit * NTFS_JOURNAL_SECTORS,
+                        NTFS_JOURNAL_SECTORS, data);
+}
 
-    return err;
+ULONG AccessJournalBlock(struct FSData *volume, BOOL write, UQUAD sector, UBYTE *data)
+{
+    UQUAD start = volume->journal_sector;
+
+    BOOL journal = sector >= start && sector - start < volume->journal_units * NTFS_JOURNAL_SECTORS &&
+        !(sector & (NTFS_JOURNAL_SECTORS - 1)) && (!write || sector != start);
+    BOOL home = FALSE;
+    ULONG page;
+
+    for (page = 0; page < JOURNAL_PAGES; ++page)
+        if (volume->journal_home[page] && sector == volume->journal_home[page])
+            home = TRUE;
+
+    if (!start || !(home || journal))
+        return IOERR_BADADDRESS;
+    if (!SameWriteMedia(volume))
+        return TDERR_DiskChanged;
+    return TransferDisk(volume, write, sector, NTFS_JOURNAL_SECTORS, data);
+}
+
+BOOL FlushJournalDevice(struct FSData *volume)
+{
+    struct IOStdReq *io = &glob->diskioreq->iotd_Req;
+
+    if (!SameWriteMedia(volume))
+        return FALSE;
+    io->io_Command = CMD_UPDATE;
+    io->io_Length = 0;
+    io->io_Data = NULL;
+    return DoIO((struct IORequest *)io) == 0;
 }
