@@ -651,6 +651,7 @@ struct BitMap *m68k_bitmap_in(struct M68KEmuContext *ctx, ULONG mb, struct BitMa
 BOOL m68k_bitmap_classic_planar(const struct BitMap *bm);
 BOOL m68k_bitmap_snapshot(struct M68KEmuContext *ctx, ULONG *planes, ULONG *planesize,
                           ULONG m, const struct BitMap *bm);
+void m68k_bitmap_detach(struct M68KEmuContext *ctx, struct BitMap *bm);
 void m68k_bitmap_cleanup(struct M68KEmuContext *ctx);
 struct M68KHeapRegion *M68KEmu_HeapRegion(struct M68KEmuContext *ctx, ULONG addr);
 ULONG  M68KEmu_HeapAllocAbs(struct M68KEmuContext *ctx, ULONG size, ULONG addr);

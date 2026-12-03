@@ -40,12 +40,14 @@ def run(args, output):
     emu = args.source_root / 'rom/m68kemu'
     boopsi = emu / 'm68kemu_boopsi.c'
     source = boopsi.read_text()
+    thunks = emu / 'm68kemu_thunks.c'
+    thunk_source = thunks.read_text()
     intern = emu / 'm68kemu_intern.h'
     generated = emu / 'm68kemu_thunks_gen.c'
     generated_table = generated.read_text().split(
         'const struct M68KThunkEntry m68kemu_thunks_datatypes_gen[] = {', 1)[1].split('};', 1)[0]
     manual_table = ''
-    if 'manual = m68kemu_datatypes_manual;' in (emu / 'm68kemu_thunks.c').read_text():
+    if 'manual = m68kemu_datatypes_manual;' in thunk_source:
         manual_table = source.split(
             'const struct M68KThunkEntry m68kemu_datatypes_manual[] = {', 1)[1].split('};', 1)[0]
 
@@ -83,6 +85,17 @@ def run(args, output):
         body.append(extract_function(boopsi, 'dt_native'))
     if vector(manual_table, 66):
         body.extend(extract_function(boopsi, name) for name in ('dt_log', 'm68k_bitmap_classic_planar', 'm68k_bitmap_snapshot', 'dt_project', 'dt_bitmap_out', 'dt_bmh_out', 'dt_pens_out', 'dt_raw_userdata'))
+
+    planes = re.search(r'^struct M68KBitmapPlanes\s*\{[^}]*\};', thunk_source, re.M)
+    if planes:
+        body.append('#define HAS_RDT_BITMAP_ALLOC 1\n' + planes[0] + '\n')
+        body.extend(extract_function(thunks, name) for name in (
+            'bitmap_allocate_planes', 'bitmap_restore_planes', 'bitmap_release_planes',
+            'm68k_bitmap_detach', 'm68k_bitmap_cleanup', 'thunk_gfx_AllocBitMap_m',
+            'thunk_gfx_FreeBitMap_m'
+        ) if name + '(' in thunk_source)
+    if 'static void dt_detach_bitmaps(' in source:
+        body.append(extract_function(boopsi, 'dt_detach_bitmaps'))
 
     if not vector(manual_table, 48):
         body.append(extract_function(emu / 'm68kemu_runtime.c', 'm68k_native_out'))

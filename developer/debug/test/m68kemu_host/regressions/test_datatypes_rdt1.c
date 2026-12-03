@@ -97,6 +97,7 @@ struct M68KEmuContext {
     struct ShadowEntry shadow_map[64]; UWORD num_shadows;
     APTR *handles; ULONG num_handles;
     ULONG boopsi_base, boopsi_logged;
+    struct M68KBitmapPlanes *bitmap_planes;
     UWORD num_libs;
     ULONG bclasses[M68KEMU_MAX_BCLASSES];
     struct M68KBoopsiObj { ULONG m68k; APTR native; ULONG strbuf, strsize, boxbuf, boxsize; APTR owned[8];
@@ -142,6 +143,8 @@ static ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *c, UWORD lib_id, const 
 static void m68k_low_write_trap(struct M68KEmuContext *c, ULONG a, const char *w) { (void)c; (void)a; (void)w; low_traps++; }
 static void m68k_log(struct M68KEmuContext *c, const char *f, ...) { (void)c; (void)f; logs++; }
 static void FreeVec(APTR p) { if (p) frees_vec++; free(p); }
+static APTR AllocVec(ULONG size, ULONG flags) { return calloc(1, size); }
+static void CopyMem(const void *src, void *dst, ULONG bytes) { memcpy(dst, src, bytes); }
 
 /* heap double: blocks from 0x8000 upwards, 16-byte steps; each freed once */
 static ULONG heap_next = 0x8000, heap_live, heap_fail_size;
@@ -187,6 +190,11 @@ static ULONG shadow_create(struct M68KEmuContext *c, const struct M68KStructLayo
     return m;
 }
 static void shadow_destroy(struct M68KEmuContext *c, const struct M68KStructLayout *l, ULONG a) { shadow_remove(c, a); M68KEmu_HeapFree(c, a, l->m68k_size); }
+static ULONG shadow_create_by_name(struct M68KEmuContext *c, const char *name, void *n)
+{
+    const struct M68KStructLayout *layout = shadow_find_layout(name);
+    return layout ? shadow_create(c, layout, n) : 0;
+}
 static int syncs;
 static void shadow_sync(struct M68KEmuContext *c, const struct M68KStructLayout *l, ULONG a, void *n) { (void)c; (void)l; (void)a; (void)n; syncs++; }
 
@@ -241,6 +249,37 @@ static struct TagItem new_tags[16]; static char new_name[64];
 static IPTR new_source_name;
 static struct Screen screen;
 
+/* Original rasters stay available for inspection even when the baseline
+   sends the wrong pointers to the native free. */
+static struct BitMap allocated_bitmap, *picture_bitmap;
+static UBYTE rasters[2][12];
+static int bitmap_frees;
+static BOOL restored_rasters;
+
+static struct BitMap *m68k_bitmap_in(struct M68KEmuContext *c, ULONG mb, struct BitMap *scratch)
+{
+    return shadow_lookup(c, mb);
+}
+
+static struct BitMap *AllocBitMap(ULONG w, ULONG h, ULONG depth, ULONG flags, struct BitMap *friend)
+{
+    if (w != 48 || h != 2 || depth != 2 || flags != BMF_CLEAR || friend)
+        return NULL;
+    allocated_bitmap = (struct BitMap){
+        .BytesPerRow = 6, .Rows = 2, .Depth = 2, .Flags = BMF_STANDARD,
+        .Planes = { rasters[0], rasters[1] },
+    };
+    memset(rasters, 0, sizeof rasters);
+    return &allocated_bitmap;
+}
+
+static void FreeBitMap(struct BitMap *bm)
+{
+    bitmap_frees++;
+    restored_rasters = bm == &allocated_bitmap && bm->Planes[0] == rasters[0] &&
+                       bm->Planes[1] == rasters[1];
+}
+
 static IPTR GetTagData(ULONG tag, IPTR fallback, const struct TagItem *items)
 {
     for (; items && items->ti_Tag != TAG_DONE; items++)
@@ -260,10 +299,22 @@ static APTR NewDTObjectA(const void *name, struct TagItem *t)
     for (; t && t->ti_Tag != TAG_DONE && n < 15; t++) new_tags[n++] = *t;
     new_tags[n].ti_Tag = TAG_DONE;
     if (!strcmp(new_name, "missing")) return NULL;
+    picture_bitmap = (struct BitMap *)GetTagData(PDTA_BitMap, 0, new_tags);
     nobj.hdr.o_Class = &piccl;
     return (Object *)(&nobj.hdr + 1);
 }
-static void DisposeDTObject(APTR o) { if (o == (APTR)(&nobj.hdr + 1)) disposed++; }
+static void DisposeDTObject(APTR o)
+{
+    if (o == (APTR)(&nobj.hdr + 1))
+    {
+        disposed++;
+        if (picture_bitmap)
+        {
+            FreeBitMap(picture_bitmap);
+            picture_bitmap = NULL;
+        }
+    }
+}
 static ULONG GetDTAttrs(Object *o, ULONG tag, IPTR storage, ULONG end)
 {
     IPTR *s = (IPTR *)storage;
@@ -287,6 +338,7 @@ static ULONG SetDTAttrsA(APTR o, struct Window *w, struct Requester *r, struct T
     (void)w; (void)r;
     set_calls++;
     if (o != (APTR)(&nobj.hdr + 1)) return 0;
+    picture_bitmap = (struct BitMap *)GetTagData(PDTA_BitMap, (IPTR)picture_bitmap, t);
     for (; t && t->ti_Tag != TAG_DONE; t++) if (t->ti_Tag == DTA_UserData) userdata = t->ti_Data;
     return 1;
 }
@@ -311,6 +363,7 @@ static void reset(void)
     ctx.mem = memory; ctx.mem_size = MEM_SIZE; ctx.low_guard = TRUE;
     setup_calls = 0;
     fail_setup = FALSE;
+    picture_bitmap = NULL; bitmap_frees = 0; restored_rasters = FALSE;
     heap_next = 0x8000; heap_live = 0; heap_fail_size = 0; logs = low_traps = disposed = layouts = new_calls = get_calls_native = set_calls = 0;
     userdata = 0; numcolors = 32; layout_ginfo = (APTR)1; layout_initial = -5; syncs = 0; cur_dest = &dest_bm; free_source = 0; remake_on_layout = 0;
     for (int i = 0; i < 256; i++) pens[i] = (UBYTE)(200 - i);
@@ -328,6 +381,61 @@ static ULONG new_object(void)
     regs_d[0] = 0x1000; regs_a[0] = tags(0x1100, t, 6);
     return (ULONG)thunk_dt_NewDTObjectA(&ctx, NULL);
 }
+
+#ifdef HAS_RDT_BITMAP_ALLOC
+static void bitmap_handoff(BOOL set)
+{
+    const ULONG constructor_tags[] = { DTA_SourceType, DTST_RAM, DTA_GroupID, 0x70696374, TAG_MORE, 0x1600 };
+    ULONG mo = 0, mb, p0, p1;
+    ULONG bitmap_tags[] = { PDTA_BitMap, 0 };
+
+    reset();
+    regs_d[0] = 48; regs_d[1] = 2; regs_d[2] = 2; regs_d[3] = BMF_CLEAR; regs_a[0] = 0;
+    mb = (ULONG)thunk_gfx_AllocBitMap_m(&ctx, NULL);
+    p0 = get32(mb + 8); p1 = get32(mb + 12);
+    CHECK(mb && p0 && p1 && ctx.bitmap_planes &&
+          allocated_bitmap.Planes[0] == memory + p0 && allocated_bitmap.Planes[1] == memory + p1,
+          "AllocBitMap shares both guest planes before handoff");
+    if (!p0 || !p1)
+        return;
+    memset(memory + p0, 0xa5, sizeof rasters[0]);
+    memset(memory + p1, 0x5a, sizeof rasters[1]);
+    bitmap_tags[1] = mb;
+    tags(0x1600, bitmap_tags, 1);
+    if (set)
+    {
+        regs_a[0] = 0; regs_a[1] = 0; regs_a[2] = 0; regs_a[3] = 0x1600;
+        CHECK(thunk_dt_SetDTAttrsA(&ctx, NULL) == 0 && ctx.bitmap_planes,
+              "SetDTAttrsA with no object does not detach the bitmap");
+        mo = new_object();
+        ULONG live = heap_live;
+        regs_a[0] = mo; regs_a[1] = 0; regs_a[2] = 0; regs_a[3] = 0x1600;
+        CHECK(thunk_dt_SetDTAttrsA(&ctx, NULL) == 1 && heap_live + 1 == live,
+              "SetDTAttrsA returns the guest plane block to the heap");
+    }
+    else
+    {
+        regs_d[0] = MEM_SIZE - 3;
+        memset(memory + regs_d[0], 'x', 3);
+        regs_a[0] = tags(0x1100, constructor_tags, 3);
+        CHECK(thunk_dt_NewDTObjectA(&ctx, NULL) == 0 && ctx.bitmap_planes,
+              "NewDTObjectA validates the name before detaching");
+        regs_d[0] = 0;
+        mo = (ULONG)thunk_dt_NewDTObjectA(&ctx, NULL);
+    }
+    CHECK(mo && picture_bitmap == &allocated_bitmap, "the native picture receives the AllocBitMap result");
+    CHECK(!ctx.bitmap_planes && !get32(mb + 8) && !get32(mb + 12),
+          "handoff drops the plane record and clears the guest plane addresses");
+    regs_a[0] = mo;
+    thunk_dt_DisposeDTObject(&ctx, NULL);
+    CHECK(disposed == 1 && bitmap_frees == 1 && restored_rasters && !ctx.bitmap_planes,
+          set ? "SetDTAttrsA: native disposal sees the original rasters and leaves no plane record"
+              : "NewDTObjectA: native disposal sees the original rasters and leaves no plane record");
+    for (size_t i = 0; i < sizeof rasters[0]; i++)
+        CHECK(rasters[0][i] == 0xa5 && rasters[1][i] == 0x5a, "guest writes reach the original rasters");
+    m68k_bitmap_cleanup(&ctx);
+}
+#endif
 
 int main(void)
 {
@@ -670,6 +778,10 @@ int main(void)
     }
 
     CHECK(setup_calls == 1, "later datatype objects reuse the same BOOPSI base");
+#ifdef HAS_RDT_BITMAP_ALLOC
+    bitmap_handoff(FALSE);
+    bitmap_handoff(TRUE);
+#endif
     printf("m68kemu datatypes RDT1: %u checks, %u failed\n", checks, failed);
     return failed ? 1 : 0;
 }

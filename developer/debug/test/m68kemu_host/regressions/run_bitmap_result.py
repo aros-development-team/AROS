@@ -146,7 +146,7 @@ def prepare(source, output):
         'plane-snapshot.inc': [(boopsi, n) for n in (
             'm68k_bitmap_classic_planar', 'm68k_bitmap_snapshot')] if has_planes else [],
         'owned-planes.inc': [(thunks, n) for n in (
-            'bitmap_allocate_planes', 'bitmap_release_planes',
+            'bitmap_allocate_planes', 'bitmap_restore_planes', 'bitmap_release_planes',
             'm68k_bitmap_cleanup')] if has_planes else [],
         'allocation.inc': [(thunks, 'thunk_gfx_AllocBitMap_m')],
         'free-consumer.inc': [(free_source, free_name)],
@@ -154,6 +154,10 @@ def prepare(source, output):
             'exall_control_new', 'exall_control', 'dos_native_object',
             'thunk_dos_FreeDosObject')],
     }
+    if 'static void bitmap_restore_planes(' not in thunks.read_text():
+        groups['owned-planes.inc'] = [
+            item for item in groups['owned-planes.inc'] if item[1] != 'bitmap_restore_planes'
+        ]
     for name, items in groups.items():
         body = '\n'.join(extract_function(source_file, function)
                          for source_file, function in items)

@@ -1524,6 +1524,13 @@ static ULONG dt_pens_out(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, Ob
     return b->dt_colors;
 }
 
+static void dt_detach_bitmaps(struct M68KEmuContext *ctx, const struct TagItem *tags)
+{
+    for (; tags && tags->ti_Tag != TAG_DONE; tags++)
+        if (tags->ti_Tag == PDTA_BitMap && tags->ti_Data)
+            m68k_bitmap_detach(ctx, (struct BitMap *)tags->ti_Data);
+}
+
 /* -48: NewDTObjectA(D0=name, A0=attrs): the tags as for any native call;
    the object comes back as a BOOPSI stand-in */
 static IPTR thunk_dt_NewDTObjectA(struct M68KEmuContext *ctx, void *cpu)
@@ -1553,6 +1560,7 @@ static IPTR thunk_dt_NewDTObjectA(struct M68KEmuContext *ctx, void *cpu)
             return 0;
         }
     }
+    dt_detach_bitmaps(ctx, t);
     o = (Object *)NewDTObjectA(name, t);
     FreeVec(t);
     if (!o)
@@ -1617,10 +1625,11 @@ static IPTR thunk_dt_SetDTAttrsA(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG mo = THUNK_A(0);
     struct M68KBoopsiObj *b = bobj_of(ctx, mo);
+    Object *o = b ? (Object *)b->native : dt_native(ctx, mo);
     struct TagItem *t = m68k_to_native_taglist(ctx, THUNK_A(3));
     struct Window *win = (struct Window *)m68k_to_host_or_shadow(ctx, THUNK_A(1));
     struct Requester *req = (struct Requester *)m68k_to_host_or_shadow(ctx, THUNK_A(2));
-    IPTR r;
+    IPTR r = 0;
 
     if (b && t)
     {
@@ -1629,10 +1638,14 @@ static IPTR thunk_dt_SetDTAttrsA(struct M68KEmuContext *ctx, void *cpu)
         for (struct TagItem *ti = t; ti->ti_Tag != TAG_DONE; ti++)
             if (ti->ti_Tag == DTA_UserData)
                 ti->ti_Data = dt_raw_userdata(ctx, THUNK_A(3), k++);
-            else
+            else if (ti->ti_Tag != PDTA_BitMap)
                 dt_log(ctx, 32, "SetDTAttrsA tag (passed as for any call)", ti->ti_Tag);
     }
-    r = (b || dt_native(ctx, mo)) ? SetDTAttrsA(b ? (Object *)b->native : dt_native(ctx, mo), win, req, t) : 0;
+    if (o)
+    {
+        dt_detach_bitmaps(ctx, t);
+        r = SetDTAttrsA(o, win, req, t);
+    }
     FreeVec(t);
     return r;
 }

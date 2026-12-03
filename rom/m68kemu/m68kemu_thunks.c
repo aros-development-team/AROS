@@ -6952,7 +6952,20 @@ static BOOL bitmap_allocate_planes(struct M68KEmuContext *ctx, ULONG m, struct B
     return TRUE;
 }
 
-static void bitmap_release_planes(struct M68KEmuContext *ctx, ULONG m)
+static void bitmap_restore_planes(struct M68KEmuContext *ctx, struct M68KBitmapPlanes *p, BOOL copy)
+{
+    struct BitMap *bm = p->native;
+    ULONG plane = (ULONG)bm->BytesPerRow * bm->Rows;
+
+    for (int i = 0; i < 8; i++)
+    {
+        if (copy && i < bm->Depth && p->saved[i] && p->saved[i] != (PLANEPTR)-1)
+            CopyMem(ctx->mem + p->planes + i * plane, p->saved[i], plane);
+        bm->Planes[i] = p->saved[i];
+    }
+}
+
+static void bitmap_release_planes(struct M68KEmuContext *ctx, const struct BitMap *bm, BOOL copy)
 {
     struct M68KBitmapPlanes **link = &ctx->bitmap_planes;
 
@@ -6960,10 +6973,11 @@ static void bitmap_release_planes(struct M68KEmuContext *ctx, ULONG m)
     {
         struct M68KBitmapPlanes *p = *link;
 
-        if (p->m68k == m)
+        if (p->native == bm)
         {
+            bitmap_restore_planes(ctx, p, copy);
             for (int i = 0; i < 8; i++)
-                p->native->Planes[i] = p->saved[i];
+                m68k_write32(ctx, p->m68k + 8 + 4 * i, 0);
             *link = p->next;
             M68KEmu_HeapFree(ctx, p->planes, p->planesize);
             FreeVec(p);
@@ -6971,6 +6985,13 @@ static void bitmap_release_planes(struct M68KEmuContext *ctx, ULONG m)
         }
         link = &p->next;
     }
+}
+
+/* A native owner can call FreeBitMap directly, so it must receive the
+   original rasters with the current pixels before it sees the bitmap. */
+void m68k_bitmap_detach(struct M68KEmuContext *ctx, struct BitMap *bm)
+{
+    bitmap_release_planes(ctx, bm, TRUE);
 }
 
 /* At teardown, before the program's memory goes: a bitmap the program did
@@ -6981,15 +7002,8 @@ void m68k_bitmap_cleanup(struct M68KEmuContext *ctx)
     while (ctx->bitmap_planes)
     {
         struct M68KBitmapPlanes *p = ctx->bitmap_planes;
-        struct BitMap *bm = p->native;
-        ULONG plane = (ULONG)bm->BytesPerRow * bm->Rows;
 
-        for (int i = 0; i < 8; i++)
-        {
-            if (i < bm->Depth && p->saved[i] && p->saved[i] != (PLANEPTR)-1)
-                CopyMem(ctx->mem + p->planes + i * plane, p->saved[i], plane);
-            bm->Planes[i] = p->saved[i];
-        }
+        bitmap_restore_planes(ctx, p, TRUE);
         ctx->bitmap_planes = p->next;
         FreeVec(p);
     }
@@ -7042,7 +7056,7 @@ static IPTR thunk_gfx_FreeBitMap_m(struct M68KEmuContext *ctx, void *cpu)
             {
                 struct BitMap *bitmap = (struct BitMap *)ctx->shadow_map[i].native_ptr;
 
-                bitmap_release_planes(ctx, mb);
+                bitmap_release_planes(ctx, bitmap, FALSE);
                 shadow_destroy(ctx, layout, mb);
                 FreeBitMap(bitmap);
             }
