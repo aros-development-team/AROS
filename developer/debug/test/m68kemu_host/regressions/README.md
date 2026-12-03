@@ -1870,11 +1870,16 @@ check the parent sources.
 
 ## exec ReplyMsg() ownership
 
+## exec Remove() on the program's own lists
+
 Run from the repository root:
 
 ```sh
 make -C developer/debug/test/m68kemu_host test-replymsg-owner
 make -C developer/debug/test/m68kemu_host test-replymsg-owner-sanitize
+
+make -C developer/debug/test/m68kemu_host test-remove-guest-links
+make -C developer/debug/test/m68kemu_host test-remove-guest-links-sanitize
 ```
 
 The ordinary fixture is part of the host Makefile's `test` target; the
@@ -1892,3 +1897,15 @@ in the program's memory goes to `m68k_reply`, and a Workbench startup reply
 stops at its own handler. The fixture prints one line per check and a final
 `m68kemu ReplyMsg ownership: <n> checks, <f> failed` line. On master before
 this change 3 of the 9 checks fail. No CPU runs.
+
+`REMOVE_GUEST_LINKS_ARGS` passes runner options such as `--build-dir`.
+
+The runner extracts the production exec list thunks and their helpers from
+`rom/m68kemu/m68kemu_thunks.c` and runs them on small lists in the program's
+memory. Insert(), AddHead() and AddTail() link nodes there, and Remove()
+unlinks a node where the program linked it, also when the node has a native
+twin (an I/O request from CreateIORequest()). A native node that is on no
+native list is left as it is, and a node without valid links in the
+program's memory is not touched. The fixture prints one line per check and a
+final `m68kemu Remove on the program's lists: <n> checks, <f> failed` line.
+No CPU runs.
