@@ -245,6 +245,7 @@ static void io_port_task(struct MsgPort *port, struct Task *task)
 {
 #if defined(__AROSEXEC_SMP__)
     APTR KernelBase = OpenResource((CONST_STRPTR)"kernel.resource");
+    (void)KernelBase;   /* used by the KrnSpinLock() and KrnSpinUnLock() macros */
 
     /* ReplyMsg snapshots the port's action and task under this lock. */
     Disable();
@@ -272,6 +273,7 @@ static struct MsgPort *io_reply_port(struct M68KEmuContext *ctx, ULONG addr, BOO
         port->mp_SigBit = SIGB_M68KEMU;
 #if defined(__AROSEXEC_SMP__)
         APTR KernelBase = OpenResource((CONST_STRPTR)"kernel.resource");
+        (void)KernelBase;   /* used by the KrnSpinInit() macro */
         KrnSpinInit(&port->mp_SpinLock);
 #endif
         NEWLIST(&port->mp_MsgList);

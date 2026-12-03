@@ -440,6 +440,7 @@ ULONG m68k_eclock_now(struct M68KEmuContext *ctx, ULONG *freq)
         }
     }
     TimerBase = ((struct timerequest *)ctx->chipset.vbl_timerio)->tr_node.io_Device;
+    (void)TimerBase;     /* used by the ReadEClock() macro */
     ReadEClock(&ev);
     if (freq) *freq = ctx->chipset.vbl_efreq ? ctx->chipset.vbl_efreq : 709379;
     return ev.ev_lo;
@@ -901,6 +902,7 @@ static void paula_init_port(struct MsgPort *port)
     port->mp_SigBit = SIGB_M68KEMU;
 #if defined(__AROSEXEC_SMP__)
     APTR KernelBase = OpenResource((CONST_STRPTR)"kernel.resource");
+    (void)KernelBase;   /* used by the KrnSpinInit() macro */
     KrnSpinInit(&port->mp_SpinLock);
 #endif
     NEWLIST(&port->mp_MsgList);
@@ -929,6 +931,7 @@ static void paula_port_task(struct MsgPort *port, struct Task *task)
 {
 #if defined(__AROSEXEC_SMP__)
     APTR KernelBase = OpenResource((CONST_STRPTR)"kernel.resource");
+    (void)KernelBase;   /* used by the KrnSpinLock() and KrnSpinUnLock() macros */
 
     /* Serialize changing the target with ReplyMsg's queue insertion and
        target snapshot. WaitIO then sees either the reply or its signal. */

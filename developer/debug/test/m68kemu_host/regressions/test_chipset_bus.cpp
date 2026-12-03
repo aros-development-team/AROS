@@ -688,22 +688,22 @@ static void test_cia_icr()
     m68k_chipset_start(ctx.get());
     install_default_irq_vectors(ctx.get());
     auto write = [&](int chip, int reg, UBYTE val) { cpu.write8(cia_reg(chip, reg), val); };
-    auto read = [&](int chip, int reg) { return cpu.read8(cia_reg(chip, reg)); };
+    auto read_cia = [&](int chip, int reg) { return cpu.read8(cia_reg(chip, reg)); };
     auto run = [&] { poll(cpu, 0x800, 1024); return cpu.ipl; };
 
-    expect("reset Timer A is stopped at ffff", read(0, 4), 0xFF);
+    expect("reset Timer A is stopped at ffff", read_cia(0, 4), 0xFF);
     write(0, 4, 3);
     write(0, 5, 0);
     write(0, 14, 1);
     ++clock_lo;
-    expect("Timer A decrements while started", read(0, 4), 2);
+    expect("Timer A decrements while started", read_cia(0, 4), 2);
     write(0, 14, 0);
     clock_lo += 20;
-    expect("Timer A holds its count while stopped", read(0, 4), 2);
+    expect("Timer A holds its count while stopped", read_cia(0, 4), 2);
     write(0, 14, 1);
     clock_lo += 2;
-    expect("Timer A resumes to zero", read(0, 4), 0);
-    expect("zero precedes underflow", read(0, 13), 0);
+    expect("Timer A resumes to zero", read_cia(0, 4), 0);
+    expect("zero precedes underflow", read_cia(0, 13), 0);
     ++clock_lo;
     expect("masked raw underflow sets no IPL", run(), 0);
     expect("masked underflow is present in SetICR", ciaa_SetICR(ctx.get(), &cpu), 1);
@@ -713,29 +713,29 @@ static void test_cia_icr()
     expect("active CIA line reasserts after Paula ack", cpu.read16(intreqr), INTF_PORTS);
     expect("AbleICR sees the hardware mask", ciaa_AbleICR(ctx.get(), &cpu), 1);
     write(0, 13, 1);
-    expect("ICR returns status and summary", read(0, 13), 0x81);
-    expect("ICR read clears status and summary", read(0, 13), 0);
+    expect("ICR returns status and summary", read_cia(0, 13), 0x81);
+    expect("ICR read clears status and summary", read_cia(0, 13), 0);
     expect("CIA read leaves Paula request latched", cpu.read16(intreqr), INTF_PORTS);
     cpu.write16(intreq, INTF_PORTS);
     expect("ack after ICR read clears request", cpu.read16(intreqr), 0);
     expect("AbleICR sees the hardware mask clear", ciaa_AbleICR(ctx.get(), &cpu), 0);
-    expect("continuous timer reloaded its latch", read(0, 4), 3);
+    expect("continuous timer reloaded its latch", read_cia(0, 4), 3);
     write(0, 4, 7);
     write(0, 5, 0);
-    expect("running timer latch write preserves count", read(0, 4), 3);
+    expect("running timer latch write preserves count", read_cia(0, 4), 3);
     write(0, 14, 0x11);
-    expect("force load copies the new latch", read(0, 4), 7);
-    expect("force load bit reads as zero", read(0, 14), 1);
+    expect("force load copies the new latch", read_cia(0, 4), 7);
+    expect("force load bit reads as zero", read_cia(0, 14), 1);
     write(0, 14, 0);
 
     write(1, 6, 0);
     write(1, 7, 0);
     write(1, 15, 9);
     ++clock_lo;
-    expect("one-shot stops without a vector", read(1, 15), 8);
-    expect("zero latch underflows after one tick", read(1, 13), 2);
+    expect("one-shot stops without a vector", read_cia(1, 15), 8);
+    expect("zero latch underflows after one tick", read_cia(1, 13), 2);
     clock_lo += 4;
-    expect("one-shot does not fire twice", read(1, 13), 0);
+    expect("one-shot does not fire twice", read_cia(1, 13), 0);
 
     cpu.d0 = 0x82;
     expect("ciab SetICR initially clear", ciab_SetICR(ctx.get(), &cpu), 0);
@@ -744,7 +744,7 @@ static void test_cia_icr()
     expect("ciab SetICR sees software pending", ciab_SetICR(ctx.get(), &cpu), 2);
     cpu.d0 = 2;
     expect("ciab SetICR clear returns old flags", ciab_SetICR(ctx.get(), &cpu), 2);
-    expect("ciab SetICR clear reaches ICR", read(1, 13), 0);
+    expect("ciab SetICR clear reaches ICR", read_cia(1, 13), 0);
 
     m68k_write32(ctx.get(), 0x400 + 14, 0xA1);
     m68k_write32(ctx.get(), 0x400 + 18, 0x8A4);
@@ -794,7 +794,7 @@ static void test_cia_icr()
     write(1, 14, 1);
     write(1, 15, 0x49);
     clock_lo += 5;
-    expect("Timer B counts two Timer A underflows", read(1, 6), 0);
+    expect("Timer B counts two Timer A underflows", read_cia(1, 6), 0);
     expect("cascade Wait deadline follows Timer A", cia_wait_deadline(ctx.get()), 2);
     ++clock_lo;
 #ifdef CHIPSET_EXEC_IRQ
@@ -803,14 +803,14 @@ static void test_cia_icr()
     expect("Wait dispatch reaches the registered callback", m68k_chipset_irq_next(ctx.get(), 6, 0, &call), 1);
     expect("Wait dispatch uses the registered code", call.code, 0x8B4);
     expect("Wait dispatch uses the registered data", call.data, 0xB1);
-    expect("Wait dispatch preserves masked Timer A status", read(1, 13), 1);
+    expect("Wait dispatch preserves masked Timer A status", read_cia(1, 13), 1);
     expect("Wait dispatch finishes", m68k_chipset_irq_next(ctx.get(), 6, 0, &call), 0);
 #else
     ULONG code = 0, data = 0;
     expect("Wait dispatch selects the due CIA-B vector", m68k_cia_due(ctx.get(), &code, &data), 1);
     expect("Wait dispatch uses the registered code", code, 0x8B4);
     expect("Wait dispatch uses the registered data", data, 0xB1);
-    expect("Wait dispatch preserves masked Timer A status", read(1, 13), 1);
+    expect("Wait dispatch preserves masked Timer A status", read_cia(1, 13), 1);
     poll(cpu, M68KEMU_CIA_STUB + M68KEMU_CIA_RTE, 1);
 #endif
     write(1, 14, 0);
@@ -818,14 +818,14 @@ static void test_cia_icr()
     write(0, 10, 0x12);
     write(0, 9, 0x34);
     clock_lo += clock_frequency;
-    expect("TOD high write stops counting", read(0, 9), 0x34);
+    expect("TOD high write stops counting", read_cia(0, 9), 0x34);
     write(0, 8, 0xFE);
-    expect("TOD high read latches the sample", read(0, 10), 0x12);
+    expect("TOD high read latches the sample", read_cia(0, 10), 0x12);
     clock_lo += clock_frequency;
-    expect("TOD mid uses the high-byte snapshot", read(0, 9), 0x34);
-    expect("TOD low uses and releases the snapshot", read(0, 8), 0xFE);
-    expect("running TOD rolled into the middle byte", read(0, 9), 0x35);
-    expect("running CIA-A TOD adds 50 ticks", read(0, 8), 0x30);
+    expect("TOD mid uses the high-byte snapshot", read_cia(0, 9), 0x34);
+    expect("TOD low uses and releases the snapshot", read_cia(0, 8), 0xFE);
+    expect("running TOD rolled into the middle byte", read_cia(0, 9), 0x35);
+    expect("running CIA-A TOD adds 50 ticks", read_cia(0, 8), 0x30);
 
     cpu.d0 = 5;
     cpu.a1 = 0x400;

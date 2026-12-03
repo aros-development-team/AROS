@@ -122,6 +122,16 @@ void m68k_chipset_wake_waiters(struct M68KEmuContext *ctx)
     }
 }
 
+/* Register under the GIL before releasing it. Exec retains a signal sent
+   before Wait enters the kernel. The caller must finish with chipset_wait_end
+   under the GIL before the waiter's stack frame goes away. */
+static void chipset_wait_begin(struct M68KEmuContext *ctx, struct M68KChipsetWaiter *waiter)
+{
+    waiter->next = ctx->chipset_waiters;
+    waiter->task = FindTask(NULL);
+    ctx->chipset_waiters = waiter;
+}
+
 static BOOL chipset_wait_end(struct M68KEmuContext *ctx, struct M68KChipsetWaiter *waiter)
 {
     struct M68KChipsetWaiter **at = &ctx->chipset_waiters;
@@ -203,7 +213,7 @@ BOOL m68k_chipset_wait_armed(struct M68KEmuContext *ctx, void *cpu)
 static ULONG wait_core(struct M68KEmuContext *ctx, ULONG sigs, struct IORequest *until)
 {
     struct M68KTaskState *ts = m68k_ts(ctx);
-    ULONG r, vbr = M68KEmu_GetVBR(ts->cur_cpu);
+    ULONG vbr = M68KEmu_GetVBR(ts->cur_cpu);
     unsigned ipl = (M68KEmu_GetSR(ts->cur_cpu) >> 8) & 7;
 
     sigs &= ~SIGF_M68KEMU;
@@ -233,13 +243,9 @@ static ULONG wait_core(struct M68KEmuContext *ctx, ULONG sigs, struct IORequest 
             ts->cia_req->tr_time.tv_micro = us % 1000000;
             SendIO(&ts->cia_req->tr_node);
         }
-        /* Register before releasing the GIL. Exec retains a signal sent
-           before Wait enters the kernel. */
-        waiter.next = ctx->chipset_waiters;
-        waiter.task = FindTask(NULL);
-        ctx->chipset_waiters = &waiter;
+        chipset_wait_begin(ctx, &waiter);
         m68k_gil_release(ctx);
-        r = Wait(sigs | SIGF_M68KEMU);
+        ULONG r = Wait(sigs | SIGF_M68KEMU);
         if (timed)
             timer_reap(&ts->cia_req->tr_node, TRUE);
         SetSignal(0, SIGF_M68KEMU);
@@ -406,6 +412,17 @@ static void gil_switch_task(struct M68KEmuContext *ctx)
     m68k_gil_publish_task(ctx, owner, shadow);
 }
 
+/* Called under the guard. gil_give unlinks this stack waiter before
+   granting the lock, so the acquiring task can then leave its wait loop. */
+static void gil_enqueue(struct M68KGil *gil, struct M68KGilWaiter *waiter)
+{
+    if (gil->tail)
+        gil->tail->next = waiter;
+    else
+        gil->head = waiter;
+    gil->tail = waiter;
+}
+
 /* As exec keeps a task's Forbid() and Disable() nesting while it waits, a
    task of the program that lets go of the lock takes its nesting with it:
    the tasks that run meanwhile are not forbidden by it, and it has its
@@ -427,11 +444,7 @@ static BOOL gil_take(struct M68KGil *gil, struct Task *me)
     {
         struct M68KGilWaiter waiter = { .task = me };
 
-        if (gil->tail)
-            gil->tail->next = &waiter;
-        else
-            gil->head = &waiter;
-        gil->tail = &waiter;
+        gil_enqueue(gil, &waiter);
         while (!waiter.granted)
         {
             gil_unlock(gil);

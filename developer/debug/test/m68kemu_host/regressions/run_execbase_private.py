@@ -41,6 +41,8 @@ def extract_gil_queue(tasks):
     source = tasks.read_text()
     waiter = re.search(r'^struct M68KGilWaiter\n\{[^}]+\};', source, re.M)[0]
     names = ('gil_lock', 'gil_unlock')
+    if re.search(r'^static void gil_enqueue\(', source, re.M):
+        names += ('gil_enqueue',)
     if re.search(r'^void m68k_gil_hold\(', source, re.M):
         waiter += '\n#define HAVE_GIL_HOLD 1'
         names += ('gil_take', 'gil_give', 'm68k_gil_hold', 'm68k_gil_unhold')

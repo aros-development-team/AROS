@@ -7,7 +7,7 @@ import argparse
 import os
 from pathlib import Path
 import shlex
-import subprocess
+import subprocess  # nosec B404 - this developer test runs a selected compiler
 import sys
 import tempfile
 

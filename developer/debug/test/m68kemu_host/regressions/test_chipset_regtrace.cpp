@@ -29,8 +29,11 @@ static constexpr UWORD blitter_dma = 0x0040;
     dos_error = 123;
     if (!trace_setting)
         return -1;
-    const auto length = std::strlen(trace_setting);
-    if (length >= static_cast<size_t>(size))
+    if (size <= 0)
+        std::abort();
+    const auto capacity = static_cast<size_t>(size);
+    const auto length = ::strnlen(trace_setting, capacity);
+    if (length == capacity)
         std::abort();
     std::memcpy(buffer, trace_setting, length + 1);
     return static_cast<LONG>(length);
