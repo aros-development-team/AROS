@@ -70,7 +70,8 @@
 #define SOCK_ERROR_TEXT_MAX 80
 #define SOCK_NETDB_ERRNO    1024
 #define SOCK_NETDB_HERRNO   (SOCK_NETDB_ERRNO + SOCK_ERROR_TEXT_MAX)
-#define SOCK_NETDB_SIZE     (SOCK_NETDB_HERRNO + SOCK_ERROR_TEXT_MAX)
+#define SOCK_NETDB_PROTO    (SOCK_NETDB_HERRNO + SOCK_ERROR_TEXT_MAX)
+#define SOCK_NETDB_SIZE     (SOCK_NETDB_PROTO + 256)
 
 /* ---------------------------------------------------------------------- */
 /* conversions: pure, no native call                                       */
@@ -881,12 +882,15 @@ static IPTR thunk_socket_Inet_LnaOf(struct M68KEmuContext *ctx, void *cpu)
 /* a native string -> the program's memory at *o, below end: its address, or 0 when it does not fit */
 static ULONG sock_put_str(struct M68KEmuContext *ctx, ULONG *o, ULONG end, const char *str)
 {
-    ULONG len = strnlen(str, 65535) + 1, a = *o;   /* netdb strings, bounded */
+    ULONG a = *o, len;
 
-    if (a > end || len > end - a)
+    if (a >= end)
         return 0;
-    memcpy(ctx->mem + a, str, len);
-    *o = a + len;
+    len = strnlen(str, end - a);
+    if (len == end - a)
+        return 0;
+    memcpy(ctx->mem + a, str, len + 1);
+    *o = a + len + 1;
     return a;
 }
 
@@ -913,21 +917,12 @@ static ULONG sock_put_strv(struct M68KEmuContext *ctx, ULONG *o, ULONG end, char
     return a;
 }
 
-/* -210: gethostbyname(A0=name): IPv4 only; the task's struct hostent in its netdb block, or 0 */
-static IPTR thunk_socket_gethostbyname(struct M68KEmuContext *ctx, void *cpu)
+/* Copy an IPv4 hostent or report the resolver's h_errno to the guest. */
+static ULONG sock_hostent(struct M68KEmuContext *ctx, struct M68KTaskState *ts,
+                          struct Library *SocketBase, const struct hostent *he, const char *name)
 {
-    char name[SOCK_NAME_MAX];
-    struct hostent *he;
     ULONG b, h, o, end, al;
     int n = 0;
-    struct M68KTaskState *ts = m68k_ts(ctx);
-    struct Library *SocketBase = sock_base(ts);
-
-    if (!SocketBase || sock_str_in(ctx, THUNK_A(0), name, sizeof(name)))
-        return 0;
-    m68k_gil_release(ctx);     /* the native resolver may wait on the network */
-    he = gethostbyname(name);
-    m68k_gil_obtain(ctx);
     if (!he || he->h_addrtype != AF_INET || he->h_length != 4)
     {
         IPTR error = 0;
@@ -961,22 +956,49 @@ static IPTR thunk_socket_gethostbyname(struct M68KEmuContext *ctx, void *cpu)
     return h;
 }
 
-/* -234: getservbyname(A0=name, A1=proto): the task's struct servent in its netdb block, or 0 */
-static IPTR thunk_socket_getservbyname(struct M68KEmuContext *ctx, void *cpu)
+/* -210: gethostbyname(A0=name) */
+static IPTR thunk_socket_gethostbyname(struct M68KEmuContext *ctx, void *cpu)
 {
-    char name[SOCK_NAME_MAX], proto[32];
-    struct servent *se;
-    ULONG b, h, o, end, mp = THUNK_A(1);
-    UWORD port;
-    UBYTE pb[2];
+    char name[SOCK_NAME_MAX];
+    struct hostent *he;
     struct M68KTaskState *ts = m68k_ts(ctx);
     struct Library *SocketBase = sock_base(ts);
 
-    (void)SocketBase;
-    if (!SocketBase || sock_str_in(ctx, THUNK_A(0), name, sizeof(name)) ||
-        (mp && sock_str_in(ctx, mp, proto, sizeof(proto))))
+    if (!SocketBase || sock_str_in(ctx, THUNK_A(0), name, sizeof(name)))
         return 0;
-    if (!(se = getservbyname(name, mp ? proto : NULL)) || !(b = sock_netdb(ctx, ts)))
+    m68k_gil_release(ctx);
+    he = gethostbyname(name);
+    m68k_gil_obtain(ctx);
+    return sock_hostent(ctx, ts, SocketBase, he, name);
+}
+
+/* -216: gethostbyaddr(A0=addr, D0=len, D1=type) */
+static IPTR thunk_socket_gethostbyaddr(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct in_addr addr;
+    struct hostent *he;
+    ULONG input = THUNK_A(0);
+    struct M68KTaskState *ts = m68k_ts(ctx);
+    struct Library *SocketBase = sock_base(ts);
+
+    if (!SocketBase || THUNK_D(1) != M68K_AF_INET || THUNK_D(0) != sizeof(addr) ||
+        !m68k_in_mem(ctx, input, sizeof(addr)))
+        return 0;
+    memcpy(&addr, ctx->mem + input, sizeof(addr));
+    m68k_gil_release(ctx);
+    he = gethostbyaddr(&addr, sizeof(addr), AF_INET);
+    m68k_gil_obtain(ctx);
+    return sock_hostent(ctx, ts, SocketBase, he, "");
+}
+
+static ULONG sock_servent(struct M68KEmuContext *ctx, struct M68KTaskState *ts,
+                          const struct servent *se, const char *name)
+{
+    ULONG b, h, o, end;
+    UWORD port;
+    UBYTE pb[2];
+
+    if (!se || !(b = sock_netdb(ctx, ts)))
         return 0;
     h = b + SOCK_NETDB_SERV;
     end = b + SOCK_NETDB_NTOA;
@@ -990,6 +1012,85 @@ static IPTR thunk_socket_getservbyname(struct M68KEmuContext *ctx, void *cpu)
     m68k_write32(ctx, h + 4, sock_put_strv(ctx, &o, end, se->s_aliases));
     m68k_engine_invalidate(ctx);
     return h;
+}
+
+/* -234: getservbyname(A0=name, A1=proto) */
+static IPTR thunk_socket_getservbyname(struct M68KEmuContext *ctx, void *cpu)
+{
+    char name[SOCK_NAME_MAX], proto[32];
+    ULONG mp = THUNK_A(1);
+    struct M68KTaskState *ts = m68k_ts(ctx);
+    struct Library *SocketBase = sock_base(ts);
+
+    (void)SocketBase;
+    if (!SocketBase || sock_str_in(ctx, THUNK_A(0), name, sizeof(name)) ||
+        (mp && sock_str_in(ctx, mp, proto, sizeof(proto))))
+        return 0;
+    return sock_servent(ctx, ts, getservbyname(name, mp ? proto : NULL), name);
+}
+
+/* -240: getservbyport(D0=port, A0=proto) */
+static IPTR thunk_socket_getservbyport(struct M68KEmuContext *ctx, void *cpu)
+{
+    char proto[32];
+    ULONG p = THUNK_D(0), mp = THUNK_A(0);
+    UBYTE pb[2] = { (UBYTE)(p >> 8), (UBYTE)p };
+    UWORD port;
+    struct M68KTaskState *ts = m68k_ts(ctx);
+    struct Library *SocketBase = sock_base(ts);
+
+    (void)SocketBase;
+    if (!SocketBase || p > 0xffff || (mp && sock_str_in(ctx, mp, proto, sizeof(proto))))
+        return 0;
+    memcpy(&port, pb, sizeof(port));
+    return sock_servent(ctx, ts, getservbyport(port, mp ? proto : NULL), "");
+}
+
+static ULONG sock_protoent(struct M68KEmuContext *ctx, struct M68KTaskState *ts,
+                           const struct protoent *pe)
+{
+    ULONG b, h, o, end, name, aliases;
+
+    if (!pe || !pe->p_name || !(b = sock_netdb(ctx, ts)))
+        return 0;
+    h = b + SOCK_NETDB_PROTO;
+    end = b + SOCK_NETDB_SIZE;
+    o = h + 16;   /* p_name, p_aliases, p_proto, empty alias list */
+    name = sock_put_str(ctx, &o, end, pe->p_name);
+    if (!name)
+        return 0;
+    aliases = sock_put_strv(ctx, &o, end, pe->p_aliases);
+    m68k_write32(ctx, h, name);
+    m68k_write32(ctx, h + 4, aliases ? aliases : h + 12);
+    m68k_write32(ctx, h + 8, (ULONG)pe->p_proto);
+    m68k_write32(ctx, h + 12, 0);
+    m68k_engine_invalidate(ctx);
+    return h;
+}
+
+/* -246: getprotobyname(A0=name) */
+static IPTR thunk_socket_getprotobyname(struct M68KEmuContext *ctx, void *cpu)
+{
+    char name[SOCK_NAME_MAX];
+    struct M68KTaskState *ts = m68k_ts(ctx);
+    struct Library *SocketBase = sock_base(ts);
+
+    (void)SocketBase;
+    if (!SocketBase || sock_str_in(ctx, THUNK_A(0), name, sizeof(name)))
+        return 0;
+    return sock_protoent(ctx, ts, getprotobyname(name));
+}
+
+/* -252: getprotobynumber(D0=proto) */
+static IPTR thunk_socket_getprotobynumber(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct M68KTaskState *ts = m68k_ts(ctx);
+    struct Library *SocketBase = sock_base(ts);
+
+    (void)SocketBase;
+    if (!SocketBase)
+        return 0;
+    return sock_protoent(ctx, ts, getprotobynumber((LONG)THUNK_D(0)));
 }
 
 /* -264: Dup2Socket(D0=fd1, D1=fd2), including -1 in either register */
@@ -1202,7 +1303,11 @@ static const struct M68KThunkEntry m68kemu_socket_thunks[] = {
     { 180, thunk_socket_inet_addr },
     { 186, thunk_socket_Inet_LnaOf },
     { 210, thunk_socket_gethostbyname },
+    { 216, thunk_socket_gethostbyaddr },
     { 234, thunk_socket_getservbyname },
+    { 240, thunk_socket_getservbyport },
+    { 246, thunk_socket_getprotobyname },
+    { 252, thunk_socket_getprotobynumber },
     { 264, thunk_socket_Dup2Socket },
     { 270, thunk_socket_msg_unsupported },
     { 276, thunk_socket_msg_unsupported },

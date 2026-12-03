@@ -1958,3 +1958,16 @@ The focused fixture exercises the GETVAL tag used by net.lib's strerror
 and the GETREF sequence used by herror. It checks errno 35 against native
 text, bounded copies, guest offsets, independent task and error slots,
 tag errors, and task cleanup.
+
+### Reverse host, service port and protocol lookups
+
+```sh
+make -C developer/debug/test/m68kemu_host test-socket-netdb
+make -C developer/debug/test/m68kemu_host test-socket-netdb-sanitize
+```
+
+The focused fixture checks the -216, -240, -246 and -252 vectors. It verifies
+IPv4 address and network-order port arguments, reverse lookup without the
+guest lock, h_errno on resolver failure, and guest hostent, servent and
+protoent layouts. It also checks malformed inputs, unknown entries, bounded
+alias copies and isolation from other netdb results.

@@ -652,3 +652,13 @@ test-socket-error-strings-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_socket_error_strings.py" --cc "$(CC)" --sanitize $(SOCKET_BRIDGE_ARGS)
 
 .PHONY: test-socket-error-strings test-socket-error-strings-sanitize
+
+test: test-socket-netdb
+
+test-socket-netdb:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_socket_netdb.py" --cc "$(CC)" $(SOCKET_BRIDGE_ARGS)
+
+test-socket-netdb-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_socket_netdb.py" --cc "$(CC)" --sanitize $(SOCKET_BRIDGE_ARGS)
+
+.PHONY: test-socket-netdb test-socket-netdb-sanitize

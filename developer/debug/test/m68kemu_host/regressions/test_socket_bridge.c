@@ -47,6 +47,7 @@ typedef char *STRPTR;
 struct TagItem { ULONG ti_Tag; IPTR ti_Data; };
 struct hostent { char *h_name; char **h_aliases; int h_addrtype; int h_length; char **h_addr_list; };
 struct servent { char *s_name; char **s_aliases; int s_port; char *s_proto; };
+struct protoent { char *p_name; char **p_aliases; int p_proto; };
 typedef ULONG socklen_t;
 struct in_addr { ULONG s_addr; };
 struct sockaddr { UBYTE sa_len, sa_family; char sa_data[14]; };
@@ -216,10 +217,43 @@ static char *he_alias[] = { "www.example.com", NULL };
 static struct hostent he_example = { "example.com", he_alias, AF_INET, 4, he_addrs };
 static int herr_now = 1;
 static struct hostent *gethostbyname(const char *n) { native_calls++; blocked_with_gil |= gil_held; strcpy(last_name, n); return strcmp(n, "example.com") ? NULL : &he_example; }
+static const void *reverse_guest_addr;
+static BOOL reverse_borrowed_guest_addr;
+static struct hostent *gethostbyaddr(const void *addr, int len, int family)
+{
+    native_calls++;
+    blocked_with_gil |= gil_held;
+    reverse_borrowed_guest_addr = addr == reverse_guest_addr;
+    last.d = family;
+    last.len = len;
+    memcpy(&last.sa.sin_addr, addr, sizeof(last.sa.sin_addr));
+    return memcmp(addr, he_a1, sizeof(he_a1)) ? NULL : &he_example;
+}
 static char *se_alias[] = { "www", NULL };
 static struct servent se_http;
 static char last_proto[40];
 static struct servent *getservbyname(const char *n, const char *p) { native_calls++; strcpy(last_name, n); strcpy(last_proto, p ? p : "(null)"); return strcmp(n, "http") ? NULL : &se_http; }
+static struct servent *getservbyport(int port, const char *proto)
+{
+    native_calls++;
+    last.val = port;
+    strcpy(last_proto, proto ? proto : "(null)");
+    return port == se_http.s_port && (!proto || !strcmp(proto, "tcp")) ? &se_http : NULL;
+}
+static char *pe_alias[] = { "TCP", NULL };
+static struct protoent pe_tcp = { "tcp", pe_alias, 6 };
+static struct protoent *getprotobyname(const char *name)
+{
+    native_calls++;
+    strcpy(last_name, name);
+    return strcmp(name, "tcp") ? NULL : &pe_tcp;
+}
+static struct protoent *getprotobynumber(int number)
+{
+    native_calls++;
+    last.p = number;
+    return number == 6 ? &pe_tcp : NULL;
+}
 static LONG gethostname(char *n, size_t l) { native_calls++; if (l) snprintf(n, l, "%s", "aros-qemu"); return nret; }
 static struct TagItem tl_seen[4]; static int tl_calls;
 static const char native_errno_35[] = "Resource temporarily unavailable";
@@ -557,7 +591,8 @@ enum {
     TEST_NETDB_HOST = 0,
     TEST_NETDB_SERV = 768,
     TEST_NETDB_NTOA = 1008,
-    TEST_NETDB_SIZE = 1184
+    TEST_NETDB_PROTO = 1184,
+    TEST_NETDB_SIZE = 1440
 };
 
 static void test_netdb_and_handover(void)
