@@ -40,6 +40,8 @@
 #include "ia_stage_intern.h"
 #include "ia_option.h"
 #include "ia_bootloader.h"
+#include <dos/filesystemids.h>
+#include "../../fs/ntfs/ntfs_format.h"
 #include "ia_diskio.h"
 #include "ia_log.h"
 
@@ -194,6 +196,10 @@ char *CheckPartition(struct PartitionHandle *part, char **name)
             D(bug("[InstallAROS:IO] %s: Found SFS Partition! '%s'\n", __func__, *name));
             success = *name;
         }
+        else if (!memcmp(type->id, "NTF\1", 4))
+        {
+            success = *name;
+        }
     }
     else if (type->id_len == 3)
     {
@@ -291,11 +297,11 @@ struct FileSysStartupMsg *getDiskFSSM(CONST_STRPTR path)
 }
 
 /* Find the size of the partition behind DOS device devname ("DH0" or
-   "DH0:") and the largest partition its filesystem supports, both in MB.
-   *maxMB is 0 for a filesystem InstallAROS does not format. Returns FALSE
+   "DH0:") and the largest partition its filesystem supports, both in bytes.
+   *maxBytes is 0 for a filesystem InstallAROS does not format. Returns FALSE
    if devname is not a mounted disk device. */
-BOOL GetPartitionLimit(CONST_STRPTR devname, UQUAD *sizeMB, ULONG *maxMB,
-    CONST_STRPTR *fsname)
+BOOL GetPartitionLimit(CONST_STRPTR devname, UQUAD *sizeBytes, UQUAD *maxBytes,
+    CONST_STRPTR *fsname, ULONG *type)
 {
     struct DosList *dl;
     struct DeviceNode *dn;
@@ -319,21 +325,27 @@ BOOL GetPartitionLimit(CONST_STRPTR devname, UQUAD *sizeMB, ULONG *maxMB,
         ULONG dostype;
 
         de = BADDR(fssm->fssm_Environ);
-        *sizeMB = ((UQUAD)(de->de_HighCyl - de->de_LowCyl + 1)
-            * de->de_Surfaces * de->de_BlocksPerTrack * de->de_SizeBlock * 4)
-            >> 20;
+        *sizeBytes = ((UQUAD)de->de_HighCyl - de->de_LowCyl + 1)
+            * de->de_Surfaces * de->de_BlocksPerTrack * de->de_SizeBlock * 4;
         dostype = de->de_TableSize >= DE_DOSTYPE ? de->de_DosType : 0;
-        *maxMB = 0;
+        if (type)
+            *type = dostype;
+        *maxBytes = 0;
         *fsname = NULL;
         if ((dostype & 0xffffff00) == 0x444f5300 && (dostype & 0xff) <= 7)
         {
-            *maxMB = MAX_FFS_SIZE;
+            *maxBytes = (UQUAD)MAX_FFS_SIZE << 20;
             *fsname = "FFS";
         }
         else if (dostype == 0x53465300 || dostype == 0x53465302)
         {
-            *maxMB = MAX_SFS_SIZE;
+            *maxBytes = (UQUAD)MAX_SFS_SIZE << 20;
             *fsname = "SFS";
+        }
+        else if (dostype == ID_AROS_NTFS_DISK)
+        {
+            *maxBytes = NTFS_FORMAT_MAX_PARTITION_BYTES;
+            *fsname = "NTFS";
         }
         found = TRUE;
     }
@@ -762,11 +774,30 @@ LONG CopyDirArray(Class * CLASS, Object * self, CONST_STRPTR sourcePath,
 BOOL FormatPartition(CONST_STRPTR device, CONST_STRPTR name, ULONG dostype)
 {
     BOOL success = FALSE;
+    UQUAD size, maximum;
+    ULONG type;
+    CONST_STRPTR filesystem;
 
+    if (GetPartitionLimit(device, &size, &maximum, &filesystem, &type))
+    {
+        if (type == ID_NTFS_DISK)
+        {
+            /* A generic NTFS mount defaults to read-only, including after format. */
+            SetIoErr(ERROR_DISK_WRITE_PROTECTED);
+            return FALSE;
+        }
+        if (type == ID_AROS_NTFS_DISK)
+            dostype = type;
+    }
     if (Inhibit(device, DOSTRUE))
     {
+        LONG error;
+
         success = Format(device, name, dostype);
+        error = IoErr();
         Inhibit(device, DOSFALSE);
+        if (!success)
+            SetIoErr(error);
     }
 
     return success;

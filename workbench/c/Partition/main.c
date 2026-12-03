@@ -37,7 +37,8 @@
         The filesystems used by the System and Work partitions may be
         specified using the SYSTYPE and WORKTYPE arguments respectively.
         The available options are "SFS" (Smart Filesystem, the default), and
-        "FFSIntl" (the traditional so-called Fast Filesystem).
+        "FFSIntl" (the traditional so-called Fast Filesystem). An NTFS system
+        partition can be selected with SYSTYPE=NTFS and SCHEME=GPT.
 
         A partition is never made larger than its filesystem supports:
         124 GB (126976 MB) for SFS and 4 GB (4096 MB) for FFSIntl. Partitions
@@ -127,18 +128,21 @@
 #include <aros/debug.h>
 
 #include "args.h"
+#include "../../fs/ntfs/ntfs_format.h"
 
 #define MB (1024LL * 1024LL)
 #define MIN_SIZE 50 /* Minimum disk space allowed in MBs */
 #define MAX_FFS_SIZE (4L * 1024)
 #define MAX_SFS_SIZE (124L * 1024)
-#define MAX_SIZE(A) (((A) == &sfs0) ? MAX_SFS_SIZE : MAX_FFS_SIZE)
+#define MAX_SIZE(A) (((A) == &ntfs) ? NTFS_FORMAT_MAX_MIB : \
+    (((A) == &sfs0) ? MAX_SFS_SIZE : MAX_FFS_SIZE))
 
 const TEXT version_string[] = "$VER: Partition 42.4 (08.11.2026)";
 
 static const struct PartitionType fat32 = { "FAT\2", 4 };
 static const struct PartitionType dos3 = { "DOS\3", 4 };
 static const struct PartitionType sfs0 = { "SFS\0", 4 };
+static const struct PartitionType ntfs = { "NTF\1", 4 };
 
 
 /*** Prototypes *************************************************************/
@@ -171,6 +175,8 @@ static BOOL FAT32SizeOK(UQUAD sectors, ULONG sectorSize)
 
 static const TEXT *TypeName(const struct PartitionType *type)
 {
+    if (type == &ntfs)
+        return "NTFS";
     return type == &sfs0 ? "SFS" : "FFSIntl";
 }
 
@@ -409,9 +415,10 @@ int main(void)
 
         if (ARG(SYSTYPE) != (IPTR)NULL &&
             Stricmp((CONST_STRPTR)ARG(SYSTYPE), "FFSIntl") != 0 &&
-            Stricmp((CONST_STRPTR)ARG(SYSTYPE), "SFS") != 0)
+            Stricmp((CONST_STRPTR)ARG(SYSTYPE), "SFS") != 0 &&
+            Stricmp((CONST_STRPTR)ARG(SYSTYPE), "NTFS") != 0)
         {
-            PutStr("ERROR: SYSTYPE must be either 'FFSIntl' or 'SFS'.\n");
+            PutStr("ERROR: SYSTYPE must be 'FFSIntl', 'SFS' or 'NTFS'.\n");
             error = ERROR_REQUIRED_ARG_MISSING;
         }
 
@@ -442,11 +449,18 @@ int main(void)
         }
 
         /* Get DOSType for each partition */
-        if (ARG(SYSTYPE) == (IPTR)NULL ||
-            Stricmp((CONST_STRPTR)ARG(SYSTYPE), "SFS") != 0)
-            sysType = &dos3;
-        else
-            sysType = &sfs0;
+        sysType = &dos3;
+        if (ARG(SYSTYPE)) {
+            if (Stricmp((CONST_STRPTR)ARG(SYSTYPE), "SFS") == 0)
+                sysType = &sfs0;
+            else if (Stricmp((CONST_STRPTR)ARG(SYSTYPE), "NTFS") == 0)
+                sysType = &ntfs;
+        }
+        if (sysType == &ntfs && scheme != PHPTT_GPT) {
+            PutStr("ERROR: Use SCHEME=GPT to create an aligned NTFS system partition.\n");
+            FreeArguments();
+            return RETURN_FAIL;
+        }
 
         if (ARG(WORKTYPE) == (IPTR)NULL ||
             Stricmp((CONST_STRPTR)ARG(WORKTYPE), "FFSIntl") != 0)

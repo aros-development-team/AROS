@@ -4,6 +4,7 @@ include $(SRCDIR)/config/aros.cfg
 
 #MM- workbench-c : grub2-aros-installer
 #MM- workbench-c-quick : grub2-aros-installer-quick
+#MM grub2-aros-installer : workbench-libs-uuid-includes
  
 FILES := Install-grub2
 

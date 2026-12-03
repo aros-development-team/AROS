@@ -62,10 +62,12 @@
 #include <proto/utility.h>
 #include <aros/macros.h>
 #include <devices/hardblocks.h>
+#include <dos/filesystemids.h>
 #include <devices/newstyle.h>
 #include <exec/errors.h>
 #include <exec/memory.h>
 #include <libraries/partition.h>
+#include <libraries/uuid.h>
 
 
 
@@ -107,6 +109,8 @@ struct Volume
     UBYTE subpartnum;
     ULONG *blockbuffer;
     ULONG dos_id;
+    UQUAD bios_first;
+    UQUAD bios_last;
 };
 
 #define VF_IS_TRACKDISK (1<<0)
@@ -419,7 +423,7 @@ static BOOL findSubPartition(struct PartitionBase *PartitionBase,
 }
 
 BOOL isvalidFileSystem(struct Volume * volume, CONST_STRPTR device,
-                       ULONG unit)
+                       ULONG unit, BOOL owned_ntfs)
 {
     BOOL retval = FALSE;
     struct PartitionBase *PartitionBase;
@@ -428,33 +432,33 @@ BOOL isvalidFileSystem(struct Volume * volume, CONST_STRPTR device,
 
     D(bug("[install] isvalidFileSystem(0x%p, %s, %d)\n", volume, device, unit));
 
+    if (owned_ntfs && volume->SizeBlock != 128)
+        return FALSE;
     if (readBlock(volume, 0, volume->blockbuffer, 512))
     {
         Printf("Read Error\n");
         return FALSE;
     }
 
-    dos_id = AROS_BE2LONG(volume->blockbuffer[0]);
-
-    if (!isKnownFs(dos_id))
-    {
-        /* first block has no DOS\x so we don't have RDB for sure */
+    if (owned_ntfs) {
+        if (memcmp((UBYTE *)volume->blockbuffer + 3, "NTFS    ", 8))
+            return FALSE;
+        dos_id = ID_AROS_NTFS_DISK;
+    } else {
+        dos_id = AROS_BE2LONG(volume->blockbuffer[0]);
+        if (!isKnownFs(dos_id)) {
+            /* Some FFS disks carry their type identifier on the second block. */
             volume->flags &= ~VF_IS_RDB;
-            if (readBlock(volume, 1, volume->blockbuffer, 512))
-            {
+            if (readBlock(volume, 1, volume->blockbuffer, 512)) {
                 Printf("Read Error\n");
                 return FALSE;
             }
-
             dos_id = AROS_BE2LONG(volume->blockbuffer[0]);
-
             if (!isKnownFs(dos_id))
                 return FALSE;
-        else
-            volume->dos_id = dos_id;
+        }
     }
-    else
-        volume->dos_id = dos_id;
+    volume->dos_id = dos_id;
 
     volume->partnum = -1;
     volume->subpartnum = 0xff;
@@ -578,21 +582,32 @@ BOOL isvalidFileSystem(struct Volume * volume, CONST_STRPTR device,
                 }
                 else if (ttype == PHPTT_GPT)
                 {
+                    static const uuid_t bios_type =
+                        MAKE_UUID(0x21686148, 0x6449, 0x6E6F, 0x744E, 0x656564454649ULL);
                     struct PartitionHandle *pn;
                     ForeachNode(&ph->table->list, pn)
                     {
                         UQUAD first = 0, last = 0;
+                        struct PartitionType type = { { 0 }, 0 };
                         ULONG position = 0;
                         GetPartitionAttrsTags(pn,
                             PT_STARTBLOCK, (IPTR)&first,
                             PT_ENDBLOCK, (IPTR)&last,
-                            PT_POSITION, (IPTR)&position, TAG_DONE);
+                            PT_POSITION, (IPTR)&position,
+                            PT_TYPE, (IPTR)&type, TAG_DONE);
+                        if (volume->dos_id == ID_AROS_NTFS_DISK && type.id_len == sizeof(bios_type) &&
+                            !memcmp(type.id, &bios_type, sizeof(bios_type)) && first && last >= first)
+                        {
+                            volume->bios_first = first;
+                            volume->bios_last = last;
+                        }
                         if (volume->startblock >= first &&
                             volume->startblock <= last && position < 255)
                         {
                             volume->partnum = position;
                             retval = findSubPartition(PartitionBase, volume, pn, 0);
-                            break;
+                            if (volume->dos_id != ID_AROS_NTFS_DISK)
+                                break;
                         }
                     }
                 }
@@ -641,7 +656,9 @@ struct Volume *getGrubStageVolume(CONST_STRPTR device, ULONG unit,
 
     if (volume)
     {
-        if (isvalidFileSystem(volume, device, unit))
+        BOOL owned_ntfs = de->de_TableSize >= DE_DOSTYPE && de->de_DosType == ID_AROS_NTFS_DISK;
+
+        if (isvalidFileSystem(volume, device, unit, owned_ntfs))
             return volume;
         else
         {
@@ -1436,6 +1453,85 @@ ULONG updateCoreIMG(CONST_STRPTR grubpath,     /* path of grub dir */
         return block;
 }
 
+/* Embed the loader in the dedicated GPT partition so updates to core.img
+ * on NTFS cannot invalidate a block list in the boot sector.
+ */
+static ULONG EmbedCoreImage(CONST_STRPTR path, struct Volume *boot, const struct Volume *core)
+{
+    UQUAD first = core->bios_first, last = core->bios_last;
+    BPTR file;
+    UBYTE *buffer = NULL;
+    LONG bytes;
+    ULONG sectors, written = 0;
+    UBYTE *partitions;
+    struct BlockNode *blocks;
+    struct IOStdReq *io = &boot->iotd->iotd_Req;
+
+    if (core->unitnum != boot->unitnum || boot->startblock ||
+        boot->SizeBlock != 128 || (boot->flags & VF_IS_TRACKDISK)) {
+        Printf("Install the NTFS BIOS loader to the system disk with 512-byte sectors.\n");
+        return 0;
+    }
+    if (!first) {
+        Printf("The system disk has no GPT BIOS Boot Partition.\n");
+        return 0;
+    }
+    if (first < 2 || last < first || last >= boot->countblock ||
+        (boot->writecmd == CMD_WRITE && last >= (1ULL << 23))) {
+        Printf("The GPT BIOS Boot Partition is outside the disk device's writable range.\n");
+        return 0;
+    }
+
+    file = Open(path, MODE_OLDFILE);
+    if (!file) {
+        PrintFault(IoErr(), (CONST_STRPTR)path);
+        return 0;
+    }
+    if (Seek(file, 0, OFFSET_END) == -1 || (bytes = Seek(file, 0, OFFSET_BEGINNING)) <= 512 ||
+        bytes > 0x78000) {
+        Printf("Invalid BIOS core image size.\n");
+        goto done;
+    }
+    sectors = ((ULONG)bytes + 511) / 512;
+    if (sectors > last - first + 1) {
+        Printf("BIOS Boot Partition is too small.\n");
+        goto done;
+    }
+    buffer = AllocVec(sectors * 512, MEMF_CLEAR | MEMF_PUBLIC);
+    if (!buffer || Read(file, buffer, bytes) != bytes) {
+        Printf("Could not read the BIOS core image.\n");
+        goto done;
+    }
+
+    blocks = (struct BlockNode *)(buffer + 512);
+    memset(blocks - BLCKLIST_ELEMENTS, 0, BLCKLIST_ELEMENTS * sizeof(*blocks));
+    blocks[-1].sector_lo = AROS_LE2LONG((ULONG)first + 1);
+    blocks[-1].count = AROS_LE2WORD(sectors - 1);
+    blocks[-1].seg_adr = AROS_LE2WORD(0x820);
+    partitions = buffer + 512 + GRUB_DECOMPRESSOR_I386_PC_BOOT_DEVICE;
+    partitions[0] = 0;
+    partitions[1] = core->subpartnum;
+    partitions[2] = core->partnum;
+
+    if (writeBlock(boot, (ULONG)first, buffer, sectors * 512)) {
+        Printf("Could not write the BIOS core image.\n");
+        goto done;
+    }
+    io->io_Command = CMD_UPDATE;
+    io->io_Length = 0;
+    io->io_Data = NULL;
+    if (DoIO((struct IORequest *)io)) {
+        Printf("Could not flush the BIOS core image.\n");
+        goto done;
+    }
+    written = first;
+
+done:
+    FreeVec(buffer);
+    Close(file);
+    return written;
+}
+
 /* Installs boot.img to MBR and updates core.img */
 BOOL installGrubFiles(struct Volume *coreimgvol,        /* core.img volume */
                        CONST_STRPTR grubpath,   /* path to grub files */
@@ -1443,25 +1539,27 @@ BOOL installGrubFiles(struct Volume *coreimgvol,        /* core.img volume */
                        struct Volume *bootimgvol)       /* boot device for boot.img */
 {
     BOOL retval = FALSE;
-    TEXT bootimgpath[256];
+    TEXT bootimgpath[256] = {0};
     ULONG block;
 
     D(bug("[install] installStageFiles(%x)\n", bootimgvol));
 
-    /* Flush GRUB volume's cache */
-    flushFS(grubpath);
-
-    block = updateCoreIMG(grubpath, coreimgvol, bootimgvol->blockbuffer);
-
-    if (block)
-    {
-            AddPart(bootimgpath, grubpath, 256);
-            AddPart(bootimgpath, (CONST_STRPTR) "i386-pc/boot.img", 256);
-            if (writeBootIMG(bootimgpath, bootimgvol, coreimgvol, block, unit))
-                retval = TRUE;
+    if (coreimgvol->dos_id == ID_AROS_NTFS_DISK) {
+        if (!AddPart(bootimgpath, grubpath, sizeof(bootimgpath)) ||
+            !AddPart(bootimgpath, CORE_IMG_FILE_NAME, sizeof(bootimgpath)))
+            return FALSE;
+        block = EmbedCoreImage(bootimgpath, bootimgvol, coreimgvol);
+        bootimgpath[0] = '\0';
     }
-    else
-            bug("failed %d\n", (int)IoErr());
+    else {
+        /* Flush GRUB volume's cache before using its physical block list. */
+        flushFS(grubpath);
+        block = updateCoreIMG(grubpath, coreimgvol, bootimgvol->blockbuffer);
+    }
+
+    if (block && AddPart(bootimgpath, grubpath, sizeof(bootimgpath)) &&
+        AddPart(bootimgpath, (CONST_STRPTR)"i386-pc/boot.img", sizeof(bootimgpath)))
+        retval = writeBootIMG(bootimgpath, bootimgvol, coreimgvol, block, unit);
 
     return retval;
 }

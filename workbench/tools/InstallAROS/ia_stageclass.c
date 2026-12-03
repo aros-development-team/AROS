@@ -17,6 +17,7 @@
 #include <clib/alib_protos.h>
 
 #include <dos/dos.h>
+#include <dos/filesystemids.h>
 #include <exec/types.h>
 #include <libraries/asl.h>
 #include <libraries/expansionbase.h>
@@ -111,19 +112,22 @@ void create_environment_variable(CONST_STRPTR envarchiveDisk, CONST_STRPTR name,
 static BOOL FormatSizeOK(struct InstallStage_DATA *data, CONST_STRPTR devname,
     BOOL report)
 {
-    UQUAD sizeMB = 0;
-    ULONG maxMB = 0;
-    CONST_STRPTR fsname = NULL;
+    UQUAD size, limit;
+    CONST_STRPTR fsname;
+    ULONG type;
 
-    if (devname == NULL || !GetPartitionLimit(devname, &sizeMB, &maxMB, &fsname)
-        || maxMB == 0 || sizeMB <= maxMB)
+    if (devname == NULL || !GetPartitionLimit(devname, &size, &limit, &fsname, &type) || !limit)
+        return TRUE;
+    if (type == ID_AROS_NTFS_DISK ? size <= limit : (size >> 20) <= (limit >> 20))
         return TRUE;
 
     if (report)
     {
         TEXT msg[strlen(_(MSG_FORMATTOOBIG)) + strlen(devname) + 40];
 
-        sprintf(msg, _(MSG_FORMATTOOBIG), devname, (ULONG)sizeMB, fsname, maxMB);
+        ULONG sizeMB = (size >> 20) + ((size & ((1UL << 20) - 1)) != 0);
+
+        sprintf(msg, _(MSG_FORMATTOOBIG), devname, sizeMB, fsname, (ULONG)(limit >> 20));
         MUI_RequestA(data->installer, data->window, 0, _(MSG_ERROR),
             _(MSG_OK), msg, NULL);
     }
@@ -2007,8 +2011,10 @@ IPTR InstallStage__MUIM_Format(Class * CLASS, Object * self, Msg message)
         D(bug("[InstallAROS:Stage] (info) Using FormatPartition\n");)
         success =
             FormatPartition(dev_nametmp, vol_nametmp, ID_INTER_FFS_DISK);
-        LOG_Printf("format %s as '%s': %s", dev_nametmp, vol_nametmp,
-            success ? "ok" : "FAILED");
+        if (success)
+            LOG_Printf("format %s as '%s': ok", dev_nametmp, vol_nametmp);
+        else
+            LOG_Printf("format %s as '%s': FAILED [ioerr=%ld]", dev_nametmp, vol_nametmp, (LONG)IoErr());
         if (!success)
         {
             data->inst_success = MUIV_Inst_Failed;
@@ -2042,8 +2048,10 @@ IPTR InstallStage__MUIM_Format(Class * CLASS, Object * self, Msg message)
         D(bug("[InstallAROS:Stage] (info) Using FormatPartition\n");)
         success =
             FormatPartition(dev_nametmp, vol_nametmp, ID_INTER_FFS_DISK);
-        LOG_Printf("format %s as '%s': %s", dev_nametmp, vol_nametmp,
-            success ? "ok" : "FAILED");
+        if (success)
+            LOG_Printf("format %s as '%s': ok", dev_nametmp, vol_nametmp);
+        else
+            LOG_Printf("format %s as '%s': FAILED [ioerr=%ld]", dev_nametmp, vol_nametmp, (LONG)IoErr());
         if (!success)
         {
             data->inst_success = MUIV_Inst_Failed;
