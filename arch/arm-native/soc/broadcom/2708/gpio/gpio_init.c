@@ -369,4 +369,64 @@ static int gpio_init(struct GPIOBase *GPIOBase)
     AROS_LIBFUNC_EXIT
 }
 
+/*****************************************************************************
+
+    NAME */
+        AROS_LH1(unsigned int, GPIOGetFunc,
+
+/*  SYNOPSIS */
+                        AROS_LHA( unsigned int, pin, D0),
+
+/*  LOCATION */
+                        struct GPIOBase *, GPIOBase, 5, Gpio)
+/*  FUNCTION
+        Read the hardware function selected for a GPIO pin.
+
+    INPUTS
+        pin - GPIO controller number from 0 through 53 on the legacy path.
+
+    RESULT
+        The function code as GPIOSetFunc() takes it: 0 input, 1 output,
+        4 ALT0, 5 ALT1, 6 ALT2, 7 ALT3, 3 ALT4 or 2 ALT5. A pin above 53,
+        or a missing peripheral base, returns 0, the same as an input.
+
+    NOTES
+        Open gpio.resource before calling. The call is a single register
+        read without the resource semaphore, so a concurrent GPIOSetFunc()
+        is not excluded.
+
+    BUGS
+        See GPIOSetFunc() for the BCM2712/RP1 limitation.
+
+    SEE ALSO
+        GPIOSetFunc()
+
+*****************************************************************************/
+{
+    AROS_LIBFUNC_INIT
+
+    unsigned int val = 0;
+
+    D(bug("[GPIO] %s(#%d)\n", __PRETTY_FUNCTION__, pin));
+
+    if (GPIOBase->gpio_rp1_bar1 && (pin <= 27))
+    {
+        /* RP1 IO_BANK0 pin ctrl, as GPIOSetFunc() writes it */
+        IPTR bank0_ctrl = GPIOBase->gpio_rp1_bar1 + 0x0D0000 + (pin * 8) + 4;
+
+        val = AROS_LE2LONG(*(volatile unsigned int *)bank0_ctrl) & 0x1F;
+    }
+    else if (GPIOBase->gpio_periiobase && (pin <= 53))
+    {
+        /* ten pins to a GPFSEL, three bits each */
+        IPTR reg = GPFSEL0 + ((pin / 10) << 2);
+
+        val = (AROS_LE2LONG(*(volatile unsigned int *)reg) >> ((pin % 10) * 3)) & 7;
+    }
+
+    return val;
+
+    AROS_LIBFUNC_EXIT
+}
+
 ADD2INITLIB(gpio_init, 0)
