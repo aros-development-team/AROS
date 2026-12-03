@@ -50,6 +50,7 @@ def run(args, output):
     gen_src = (root / 'rom/m68kemu/m68kemu_thunks_gen.c').read_text(encoding='latin-1')
     intern_src = (root / 'rom/m68kemu/m68kemu_intern.h').read_text(encoding='latin-1')
     offsets_src = (root / 'rom/m68kemu/m68kemu_offsets.h').read_text(encoding='latin-1')
+    exec_memory_src = (root / 'compiler/include/exec/memory.h').read_text(encoding='latin-1')
 
     def need_define(text, name):
         m = re.search(r'^\s*#define\s+' + re.escape(name) + r'\s+([^\n/]+)', text, re.M)
@@ -61,6 +62,8 @@ def run(args, output):
         need_define(intern_src, 'M68KEMU_MAX_SHADOWS'),
         need_define(offsets_src, 'M68KEMU_HEAP_HDR'),
         need_define(offsets_src, 'M68KEMU_HEAP_MIN_SPLIT'),
+        need_define(exec_memory_src, 'MEM_BLOCKSIZE'),
+        need_define(exec_memory_src, 'MEM_BLOCKMASK'),
         need_define(intern_src, 'M68KEMU_CHIP_END'),
         need_define(intern_src, 'M68KEMU_ROM_BASE'),
         need_define(intern_src, 'M68KEMU_ROM_SIZE'),

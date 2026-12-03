@@ -37,12 +37,12 @@ struct M68KEmuContext *M68KEmu_CreateContextWithStack(struct M68KEmuLibBase *bas
     /* Reserve the root stack before loading code or allocating from the
        heap. Keep the historical minimum, and leave the ROM and at least
        one free chunk below the stack. Validate before rounding or taking
-       any native allocation. The heap's chunks are longword-aligned. */
+       any native allocation. Keep the heap end aligned to MEM_BLOCKSIZE. */
     if (stack_size < M68KEMU_STACK_SIZE)
         stack_size = M68KEMU_STACK_SIZE;
     if (stack_size > M68KEMU_MEM_SIZE - M68KEMU_ROM_END - M68KEMU_HEAP_MIN_SPLIT)
         return NULL;
-    stack_size = (stack_size + 3) & ~3UL;
+    stack_size = (stack_size + MEM_BLOCKMASK) & ~(ULONG)MEM_BLOCKMASK;
 
     mem = (UBYTE *)AllocMem(M68KEMU_MEM_SIZE, MEMF_CLEAR | MEMF_31BIT);
     if (!mem)
@@ -240,8 +240,8 @@ ULONG M68KEmu_HeapAllocAbs(struct M68KEmuContext *ctx, ULONG size, ULONG addr)
         size > ctx->heap_end - addr)
         return 0;
     r = M68KEmu_HeapRegion(ctx, addr);
-    blk = (addr - M68KEMU_HEAP_HDR) & ~3u;
-    end = (addr + size + 3) & ~3u;
+    blk = (addr - M68KEMU_HEAP_HDR) & ~(ULONG)MEM_BLOCKMASK;
+    end = (addr + size + MEM_BLOCKMASK) & ~(ULONG)MEM_BLOCKMASK;
 
     for (cur = r->free; cur; prev = cur, cur = m68k_read32(ctx, cur + FB_NEXT))
     {
@@ -259,15 +259,15 @@ ULONG M68KEmu_HeapAllocAbs(struct M68KEmuContext *ctx, ULONG size, ULONG addr)
         }
         else
             end = cend;
-        /* and so does the part before it */
-        if (blk - cur >= M68KEMU_HEAP_MIN_SPLIT)
+        /* Even a single MemChunk before the block must stay free: HeapFree
+           locates the header by rounding down from the requested address. */
+        if (blk > cur)
         {
             m68k_write32(ctx, cur + FB_SIZE, blk - cur);
             m68k_write32(ctx, cur + FB_NEXT, next);
         }
         else
         {
-            blk = cur;
             if (prev)
                 m68k_write32(ctx, prev + FB_NEXT, next);
             else
@@ -282,7 +282,8 @@ ULONG M68KEmu_HeapAllocAbs(struct M68KEmuContext *ctx, ULONG size, ULONG addr)
 }
 
 /* Free blocks are Amiga MemChunks (next, size), so a region's free list is
-   its MemHeader's chunk list; an allocated block starts with its size. */
+   its MemHeader's chunk list. The allocated block's eight-byte size header
+   keeps the payload aligned for AllocMem(), AllocVec() and AllocPooled(). */
 static ULONG heap_alloc_in(struct M68KEmuContext *ctx, struct M68KHeapRegion *r,
                            ULONG size, ULONG needed, ULONG requirements)
 {
@@ -334,10 +335,10 @@ ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *ctx, ULONG size, ULONG requiremen
     ULONG needed, a;
 
     /* Round the guest size and add its header without wrapping ULONG. */
-    if (size > (ULONG)-1 - M68KEMU_HEAP_HDR - 3)
+    if (size > (ULONG)-1 - M68KEMU_HEAP_HDR - MEM_BLOCKMASK)
         return 0;
 
-    size   = (size + 3) & ~3;
+    size   = (size + MEM_BLOCKMASK) & ~(ULONG)MEM_BLOCKMASK;
     needed = size + M68KEMU_HEAP_HDR;  /* header */
 
     if (!(requirements & MEMF_CHIP) &&
@@ -361,7 +362,7 @@ void M68KEmu_HeapFree(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
 
     if (!addr) return;
 
-    blk      = (addr - M68KEMU_HEAP_HDR) & ~3u;
+    blk      = (addr - M68KEMU_HEAP_HDR) & ~(ULONG)MEM_BLOCKMASK;
     /* Only a block this heap handed out may come back: an address outside
        the heap, a size that runs past it, or a block already on the free
        list would wreck the list (the program's FreeMem() takes any pointer) */
@@ -373,7 +374,7 @@ void M68KEmu_HeapFree(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
     }
     r = M68KEmu_HeapRegion(ctx, blk);
     blk_size = m68k_read32(ctx, blk);
-    if (blk_size < M68KEMU_HEAP_HDR || blk_size > r->end - blk)
+    if (blk_size < M68KEMU_HEAP_HDR || (blk_size & MEM_BLOCKMASK) || blk_size > r->end - blk)
     {
         if (ctx->trace_calls) bug("[m68kemu] FreeMem of %08lx: bad block header %08lx, ignored\n", (unsigned long)addr, (unsigned long)blk_size);
         return;

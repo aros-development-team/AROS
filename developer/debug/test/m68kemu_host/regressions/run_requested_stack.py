@@ -51,7 +51,8 @@ def prepare(source, output):
            'M68KEMU_CUSTOM_BASE','M68KEMU_CUSTOM_END','FB_NEXT','FB_SIZE',
            'M68KEMU_HEAP_HDR','M68KEMU_HEAP_MIN_SPLIT','M68K_MH_FIRST','M68K_MH_FREE',
            'MEMB_CHIP','MEMF_CHIP','MEMB_FAST','MEMF_FAST','MEMB_CLEAR','MEMF_CLEAR',
-           'MEMB_31BIT','MEMF_31BIT','MEMB_LARGEST','MEMF_LARGEST','MEMB_TOTAL','MEMF_TOTAL')
+           'MEMB_31BIT','MEMF_31BIT','MEMB_LARGEST','MEMF_LARGEST','MEMB_TOTAL','MEMF_TOTAL',
+           'MEM_BLOCKSIZE','MEM_BLOCKMASK')
     # The official exec header retains its Latin-1 copyright byte. Keep its
     # raw source/pin unchanged; only ASCII macro lines enter the fixture.
     text='\n'.join((header.read_text(),offsets.read_text(),native.read_text(encoding='latin1')))
