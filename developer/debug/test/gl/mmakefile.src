@@ -6,6 +6,8 @@ GLTESTFILES 	    := \
         glsimplerendering \
         glgetprocaddress \
         glclear \
+        glsharecontext \
+        glcurrentcontext \
         glcustomscreen \
         gltri \
         gltexfbo \
