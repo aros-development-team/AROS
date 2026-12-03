@@ -634,6 +634,40 @@ static void test_lock(void)
 }
 
 #ifdef FIXTURE_TEST_OPEN_NOWAIT
+static void test_locked_nowait(void)
+{
+    struct AudioFixture fixture = { 0 };
+    struct MsgPort lock_reply = { .mp_SigTask = &recipient, .mp_SigBit = 5 };
+    struct IOAudio lock = fixture_request(&fixture, ADCMD_LOCK, 1, IOF_QUICK);
+    struct IOAudio allocate = fixture_request(&fixture, ADCMD_ALLOCATE, 0,
+                                              IOF_QUICK | ADIOF_NOWAIT);
+    struct IORequest *io = &allocate.ioa_Request;
+    UBYTE combination = 1;
+
+    init_fixture(&fixture);
+    init_list(&lock_reply.messages);
+    recipient.signals = 0;
+    lock.ioa_Request.io_Message.mn_ReplyPort = &lock_reply;
+    allocate.ioa_AllocKey = 0;
+    allocate.ioa_Data = &combination;
+    allocate.ioa_Length = 1;
+    io->io_Message.mn_Node.ln_Pri = fixture.units[0].eu_pri + 1;
+
+    /* With no lock, this priority would let the request steal channel 0. */
+    audio_LOCK(&lock);
+    CHECK(!CheckIO(&lock.ioa_Request) && GetMsg(&lock_reply) == NULL);
+    audio_ALLOCATE(&allocate);
+
+    CHECK(CheckIO(io) == io && (io->io_Flags & IOF_QUICK));
+    CHECK(io->io_Error == ADIOERR_ALLOCFAILED && io->io_Unit == NULL);
+    CHECK(io->io_Message.mn_Node.list == NULL && fixture.eta.et_allocated == 0);
+    CHECK(fixture.units[0].eu_allockey == 9 && fixture.eta.et_heldlocks == 1);
+    CHECK(GetMsg(&fixture.reply) == NULL);
+    check_reply(&lock_reply, &lock, ADIOERR_CHANNELSTOLEN);
+    CHECK(recipient.signals & (1UL << lock_reply.mp_SigBit));
+    CHECK(GetMsg(&lock_reply) == NULL);
+}
+
 #define IOERR_OPENFAIL -1
 #define DEVF_DELEXP 1
 #define OKEY TRUE
@@ -887,6 +921,7 @@ int main(void)
 {
 #ifdef FIXTURE_TEST_CONTROLS
 #if defined(FIXTURE_TEST_OPEN_NOWAIT)
+    test_locked_nowait();
     test_open_nowait();
 #elif defined(FIXTURE_TEST_STOP_WAITCYCLE)
     test_stop_waitcycle();

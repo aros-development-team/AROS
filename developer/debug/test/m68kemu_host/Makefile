@@ -573,7 +573,6 @@ test-audio-stop-waitcycle-sanitize:
 
 # Resubmitting a copied request after reusing its guest address.
 AUDIO_COPY_OWNER_ARGS ?=
-test: test-audio-copy-owner
 
 test-audio-copy-owner:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_copied_requests.py" --cc "$(CC)" --owner-reuse $(AUDIO_COPY_OWNER_ARGS)

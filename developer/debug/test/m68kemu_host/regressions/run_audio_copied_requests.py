@@ -32,7 +32,8 @@ def prepare(root, output):
     bridge = source[source.index('void *shadow_lookup'):]
     (output / 'audio_bridge.inc').write_text(bridge)
     thunks = (root / 'rom/m68kemu/m68kemu_thunks.c').read_text()
-    names = ('thunk_exec_GetMsg', 'thunk_exec_DeleteIORequest_m')
+    names = ('thunk_exec_GetMsg', 'thunk_exec_DeleteIORequest_m',
+             'thunk_exec_AllocMem', 'thunk_exec_FreeMem')
     (output / 'audio_thunks.inc').write_text(
         '\n'.join(function(thunks, name) for name in names) + '\n')
 
@@ -63,7 +64,8 @@ def main():
     parser.add_argument('--build-dir', type=Path)
     parser.add_argument('--cc', default=os.environ.get('CC', 'cc'))
     parser.add_argument('--sanitize', action='store_true')
-    parser.add_argument('--owner-reuse', action='store_true')
+    parser.add_argument('--owner-reuse', action='store_true',
+                        help='run only the two-open copy address reuse case')
     parser.add_argument('--prepare-only', action='store_true')
     args = parser.parse_args()
     if args.build_dir:

@@ -1801,9 +1801,14 @@ a pause.
 Run `make -C developer/debug/test/m68kemu_host test-audio-open-nowait` or
 add `-sanitize` to the target. The `open-nowait` fixture runs the native
 Open and Close vectors with the real audio worker and a recording Exec
-double. It detects a pending allocation at the vector's WaitIO while
-the device semaphore is held, checks the lock notification and immediate
-NOWAIT failure, and retries after the notified owner closes. A failed
+double. It first submits a higher-priority NOWAIT allocation directly to
+the worker with a fresh lock on its only acceptable channel. It verifies
+that the request completes synchronously without joining the allocation
+queue and that the lock owner's separate port receives
+`ADIOERR_CHANNELSTOLEN`. It also detects a pending allocation at the
+vector's WaitIO while the device semaphore is held, checks the lock
+notification and immediate NOWAIT failure, and retries after the notified
+owner closes. A failed
 open with the existing allocation key must leave the owner's channels
 and worker intact and return failure to the generated device wrapper.
 The fixture also checks cleanup when a first open fails. Pass
@@ -1826,8 +1831,11 @@ check the parent sources.
 Run `make -C developer/debug/test/m68kemu_host test-audio-copy-owner` or
 add `-sanitize` to the target. The `--owner-reuse` fixture opens audio
 twice with different keys. It checks that an unread final reply prevents
-resubmission, then overwrites the collected copy at the same guest address
-with the second open's key. Closing the first open must leave the write
-running and its final reply must arrive on the second copy's port.
+resubmission. After collecting that reply, it frees the guest storage via
+FreeMem and gets the same block back via AllocMem. It submits a write
+copied from the second open at that address. Closing the first open must
+leave the write running and its successful final reply must arrive once
+on the second copy's port. The default `test-audio-copied-requests`
+target now runs this scenario as well.
 Pass `--source-root /path/to/aros` through `AUDIO_COPY_OWNER_ARGS` to
 check the parent sources.
