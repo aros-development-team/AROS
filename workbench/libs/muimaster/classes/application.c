@@ -2766,8 +2766,7 @@ static IPTR Application__MUIM_NewInput(struct IClass *cl, Object *obj,
                                     (IPTR)cmd->mc_Parameters);
                                 result = 0;
                             }
-                            else if (cmd->mc_Hook && !cmd->mc_Template &&
-                                     cmd->mc_Parameters == 0)
+                            else if (cmd->mc_Hook && !cmd->mc_Template)
                             {
                                 data->app_RexxMsg = rmsg;
                                 result = (LONG)CallHookPkt(cmd->mc_Hook, obj, NULL);
