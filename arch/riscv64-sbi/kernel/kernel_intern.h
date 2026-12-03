@@ -146,10 +146,10 @@ struct krnFDTInfo
        interrupts-extended list, or -1 if it was not described */
     int         plic_context;
     /*
-     * Every supervisor context the controller offers, in hart order:
-     * entry n is taken to be the context of the nth hart described
-     * (platform_init.c), and a source is enabled only in the context of
-     * the CPU it is delivered to (kernel_plic.c).
+     * The supervisor context of each hart described, in hart order:
+     * entry n is the context of the nth hart (platform_init.c), or -1
+     * for a hart without one, and a source is enabled only in the
+     * context of the CPU it is delivered to (kernel_plic.c).
      */
 #define KRN_MAX_PLIC_CONTEXTS   16
     int         plic_contexts[KRN_MAX_PLIC_CONTEXTS];
