@@ -1685,7 +1685,7 @@ static IPTR thunk_dt_GetDTAttrsA(struct M68KEmuContext *ctx, void *cpu)
         if (tag == TAG_IGNORE)
             continue;
         if (tag != PDTA_BitMap && tag != PDTA_DestBitMap && tag != PDTA_BitMapHeader && tag != PDTA_ColorTable &&
-            tag != PDTA_NumColors && tag != DTA_UserData)
+            tag != PDTA_NumColors && tag != PDTA_ModeID && tag != DTA_UserData)
         {
             dt_log(ctx, 16, "GetDTAttrsA tag (not read)", tag);
             continue;
@@ -1706,13 +1706,12 @@ static IPTR thunk_dt_GetDTAttrsA(struct M68KEmuContext *ctx, void *cpu)
             out = dt_pens_out(ctx, b, o, (const UBYTE *)v);
             break;
         case PDTA_NumColors:
-            out = (ULONG)v;
-            break;
-        default:   /* DTA_UserData: the program's own 32-bit value, as SetDTAttrsA stored it */
+        case PDTA_ModeID:
+        default:   /* DTA_UserData also keeps its 32-bit value */
             out = (ULONG)v;
             break;
         }
-        if (v && !out && tag != PDTA_NumColors && tag != DTA_UserData)
+        if (v && !out && tag != PDTA_NumColors && tag != PDTA_ModeID && tag != DTA_UserData)
             continue;   /* nothing the program could use: not counted, nothing written */
         m68k_write32(ctx, ms, out);
         n++;

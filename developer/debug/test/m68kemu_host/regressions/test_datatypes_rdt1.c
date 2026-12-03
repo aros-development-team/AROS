@@ -54,6 +54,7 @@ typedef uintptr_t IPTR; typedef int BOOL; typedef void *APTR; typedef intptr_t B
 #define DTST_RAM 1
 #define DTST_FILE 2
 #define DTST_CLIPBOARD 3
+#define PDTA_ModeID 0x800010c8UL
 #define PDTA_BitMapHeader 0x800010c9UL
 #define PDTA_BitMap 0x800010caUL
 #define PDTA_ColorTable 0x800010ceUL
@@ -243,6 +244,7 @@ static struct BitMap dest_bm, dest_bm2, src_bm, *cur_dest = &dest_bm;
 static struct BitMapHeader bmh = { 168, 24, 0, 0, 5, 2, 1, 128, 31, 1, 1, 800, 600 };
 static UBYTE pens[256];   /* picture.datatype's ColTable[256]: one pen per colour */
 static IPTR numcolors = 32, userdata, free_source; static int remake_on_layout;
+static ULONG modeid;
 static int disposed, layouts, new_calls, get_calls_native, set_calls;
 static APTR layout_ginfo; static LONG layout_initial;
 static IPTR layout_result;
@@ -331,6 +333,7 @@ static ULONG GetDTAttrs(Object *o, ULONG tag, IPTR storage, ULONG end)
     case PDTA_BitMapHeader: *s = (IPTR)&bmh; return 1;
     case PDTA_ColorTable: *s = (IPTR)pens; return 1;
     case PDTA_NumColors: *s = numcolors; return 1;
+    case PDTA_ModeID: *s = modeid; return 1;
     case DTA_UserData: *s = userdata; return 1;
     case PDTA_FreeSourceBitMap: *s = free_source; return 1;
     }
@@ -381,6 +384,7 @@ static void reset(void)
     fail_setup = FALSE;
     picture_bitmap = NULL; bitmap_frees = 0; restored_rasters = FALSE;
     layout_result = 1; dt_method_calls = 0; layout_window = NULL; layout_requester = NULL;
+    modeid = 0;
     heap_next = 0x8000; heap_live = 0; heap_fail_size = 0; logs = low_traps = disposed = layouts = new_calls = get_calls_native = set_calls = 0;
     userdata = 0; numcolors = 32; layout_ginfo = (APTR)1; layout_initial = -5; syncs = 0; cur_dest = &dest_bm; free_source = 0; remake_on_layout = 0;
     for (int i = 0; i < 256; i++) pens[i] = (UBYTE)(200 - i);
@@ -495,6 +499,29 @@ static void datatype_layout_vector(void)
     shadow_register(&ctx, 0x5200, &native_method, 7);
     regs_a[3] = 0x5200;
     CHECK(thunk_dt_DoDTMethodA(&ctx, NULL) == 0x321, "other native messages retain the DoDTMethodA path");
+    thunk_dt_DisposeDTObject(&ctx, NULL);
+}
+
+static void datatype_mode_id(void)
+{
+    const ULONG attrs[] = { PDTA_ModeID, 0x1362 };
+
+    reset();
+    regs_a[0] = new_object();
+    regs_a[2] = tags(0x1600, attrs, 1);
+    memset(memory + 0x1360, 0x7d, 8);
+    modeid = 0xfedcba98;
+    CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1 && get32(0x1362) == modeid &&
+          memory[0x1360] == 0x7d && memory[0x1361] == 0x7d &&
+          memory[0x1366] == 0x7d && memory[0x1367] == 0x7d,
+          "PDTA_ModeID writes exactly one big-endian 32-bit value to even guest storage");
+    modeid = 0;
+    CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1 && get32(0x1362) == 0,
+          "PDTA_ModeID counts zero as a valid scalar");
+    put32(0x1604, 0x1363);
+    modeid = 0x12345678;
+    CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 0 && get32(0x1362) == 0 &&
+          memory[0x1366] == 0x7d, "PDTA_ModeID leaves odd guest storage alone");
     thunk_dt_DisposeDTObject(&ctx, NULL);
 }
 
@@ -844,6 +871,7 @@ int main(void)
     bitmap_handoff(TRUE);
 #endif
     datatype_layout_vector();
+    datatype_mode_id();
     printf("m68kemu datatypes RDT1: %u checks, %u failed\n", checks, failed);
     return failed ? 1 : 0;
 }
