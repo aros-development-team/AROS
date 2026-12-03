@@ -39,7 +39,7 @@ struct TagItem { Tag ti_Tag; IPTR ti_Data; };
 struct M68KEmuLibBase { unsigned unused; };
 struct M68KStructLayout { UWORD shadow_type; };
 struct M68KEmuContext {
-    UBYTE mem[16384]; ULONG bump,m68k_proc,seg_start,m68k_argptr;
+    UBYTE mem[16384]; ULONG bump,m68k_proc,seg_start,m68k_argptr,stack_top,stack_bottom;
     struct Task *emu_task;
     unsigned num_shadows; BOOL shadow_full_logged;
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE streams_valid; BPTR stream_native[3]; ULONG stream_handle[3]; } shadow_map[M68KEMU_MAX_SHADOWS];
@@ -80,6 +80,7 @@ static ULONG read32(struct M68KEmuContext *ctx,ULONG a) {
     assert(a<=sizeof(ctx->mem)-4);
     return ((ULONG)ctx->mem[a]<<24)|((ULONG)ctx->mem[a+1]<<16)|((ULONG)ctx->mem[a+2]<<8)|ctx->mem[a+3];
 }
+static ULONG m68k_read32(struct M68KEmuContext *ctx,ULONG a) {return read32(ctx,a);}
 static void m68k_write32(struct M68KEmuContext *ctx,ULONG a,ULONG v) {
     assert(a<=sizeof(ctx->mem)-4);
     ctx->mem[a]=(UBYTE)(v>>24);ctx->mem[a+1]=(UBYTE)(v>>16);
@@ -117,7 +118,10 @@ static void shadow_sync(struct M68KEmuContext *ctx,const struct M68KStructLayout
     for(i=0;i<sizeof(task_rows)/sizeof(task_rows[0]);i++)
         memset(ctx->mem+a+task_rows[i].off,task_rows[i].off==M68K_TC_USERDATA?0xde:0,task_rows[i].size);
 }
-static void m68k_task_stack(struct M68KEmuContext *ctx,ULONG a,struct Task *task) {(void)ctx;(void)a;(void)task;}
+/* The actual stack-bounds publisher; no task here has a StackSwap() state. */
+struct M68KTaskState {ULONG stk_lower,stk_upper;};
+static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx,struct Task *task) {(void)ctx;(void)task;return NULL;}
+#include "task-stack.inc"
 #include "handles.inc"
 #include "initial.inc"
 #include "process.inc"
@@ -168,7 +172,7 @@ static struct Process *record_create(const struct TagItem *tags) {
 #include "launch.inc"
 
 static void reset(struct M68KEmuContext *ctx) {
-    memset(ctx,0,sizeof(*ctx));ctx->bump=0x1000;
+    memset(ctx,0,sizeof(*ctx));ctx->bump=0x1000;ctx->stack_bottom=0x00f00000;ctx->stack_top=0x01000000;
     memset(&parent,0,sizeof(parent));memset(&other,0,sizeof(other));
     parent.pr_Task.tc_Node.ln_Type=other.pr_Task.tc_Node.ln_Type=NT_PROCESS;
     parent.pr_CLI=1;current=&parent.pr_Task;ctx->emu_task=current;
@@ -391,8 +395,30 @@ static void test_userdata(void) {
     release(&ctx);
     printf("GROUP userdata: %u failed\n",failures-before);
 }
+/* tc_SPLower/tc_SPUpper of the program's own Process: FindTask() publishes
+   the emulated stack's bounds there, but a program that switches stacks by
+   itself (a coroutine package writing ThisTask's bounds, as on AmigaOS) keeps
+   the bounds it wrote through later FindTask() refreshes, so a stack check
+   that compares SP with tc_SPLower sees its own stack. Bounds of 0 are
+   filled in again; another Process's shadow is not touched. */
+static void test_stack_bounds(void) {
+    struct M68KEmuContext ctx;unsigned before=failures;ULONG a,b;
+    a=start(&ctx);
+    check(a&&read32(&ctx,a+58)==ctx.stack_bottom&&read32(&ctx,a+62)==ctx.stack_top&&read32(&ctx,a+54)==ctx.stack_top-4,"the root Process publishes the emulated stack's bounds");
+    m68k_write32(&ctx,a+58,0x00400000);m68k_write32(&ctx,a+62,0x00440034);m68k_write32(&ctx,a+M68K_TC_USERDATA,0x13572468);
+    refresh(&ctx,current,2);
+    check(read32(&ctx,a+58)==0x00400000&&read32(&ctx,a+62)==0x00440034,"bounds the program wrote in its own Process stay through FindTask refreshes");
+    check(read32(&ctx,a+54)==ctx.stack_top-4,"tc_SPReg is still published");
+    check(read32(&ctx,a+M68K_TC_USERDATA)==0x13572468,"tc_UserData is kept as before");
+    m68k_write32(&ctx,a+58,0);refresh(&ctx,current,1);
+    check(read32(&ctx,a+58)==ctx.stack_bottom&&read32(&ctx,a+62)==ctx.stack_top,"a bound of 0 gets the emulated stack's bounds again");
+    b=m68k_process_of(&ctx,&other.pr_Task);
+    check(b&&b!=a&&read32(&ctx,b+58)==0&&read32(&ctx,b+62)==0,"another Process's shadow gets its synced bounds, not the program's stack");
+    release(&ctx);
+    printf("GROUP stack-bounds: %u failed\n",failures-before);
+}
 int main(void) {
-    test_launches();test_projections();test_ownership();test_userdata();
+    test_launches();test_projections();test_ownership();test_userdata();test_stack_bounds();
     printf("process streams: %u checks, %u failed\n",checks,failures);
     return failures?1:0;
 }

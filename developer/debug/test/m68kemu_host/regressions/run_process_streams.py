@@ -157,6 +157,7 @@ def prepare(source, output):
     (output / 'handles.inc').write_text(body)
     (output / 'launch.inc').write_text(extract_function(launch, 'setup_and_execute'))
     (output / 'process.inc').write_text(extract_function(thunks, 'm68k_process_of'))
+    (output / 'task-stack.inc').write_text(extract_function(shadow, 'm68k_task_stack'))
     shadow_text = shadow.read_text()
     start = shadow_text.index('    /* Override ThisTask')
     end = shadow_text.index('    /* Library node fields */', start)
