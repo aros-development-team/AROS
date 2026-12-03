@@ -23,6 +23,7 @@ FILES  := test             \
           graph            \
           loginwindow      \
           busy             \
+          textshorten      \
           hideshow         \
           settings         \
           dynlist          \
