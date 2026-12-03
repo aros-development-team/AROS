@@ -15,10 +15,9 @@
     handle whose slot now holds another kind of value, an address in the
     program's memory and an unaligned value are refused without a native
     call and without touching the slot, reported once per context without a
-    native address. ExAll and ExAllEnd reach native DOS with an owned or
-    borrowed lock (the program directory, a match level's lock, a DevProc's
-    own lock, a Workbench argument's lock), never with NULL or any other
-    value. CurrentDir() preserves lock marks, validates unmarked locks,
+    native address. ExAll and ExAllEnd reach native DOS with an owned,
+    borrowed or validated unmarked lock. They refuse NULL and invalid
+    handles. CurrentDir() preserves lock marks, validates unmarked locks,
     and returns the installed lock on refusal without exchanging it.
     Refusals for reading and for freeing are reported apart.
     SetProgramDir() exchanges the program directory per
@@ -510,9 +509,13 @@ int main()
     call(thunk_dos_UnLock, gone);
     CHECK(ctx.handle_lock[(other - M68KEMU_HANDLE_BASE) / 4] == 0 && other != gone && m68k_bptr_in(&ctx, gone) == BNULL);
     size_t lines = logs.size(), calls = native_exall.size();
-    for (ULONG v : { 0UL, (unsigned long)gone, M68KEMU_HANDLE_BASE + 4UL * (M68KEMU_MAX_HANDLES - 1), 0x80UL, M68KEMU_HANDLE_BASE + 2UL, (unsigned long)other })
+    const ULONG invalid_locks[] = {
+        0, gone, M68KEMU_HANDLE_BASE + 4 * (M68KEMU_MAX_HANDLES - 1),
+        0x80, M68KEMU_HANDLE_BASE + 2, other, bad_type,
+    };
+    for (ULONG v : invalid_locks)
     {
-        CHECK(exall((ULONG)v) == DOSFALSE && io_err == ERROR_INVALID_LOCK && m68k_read32(&ctx, mctl) == 0 && native_exall.size() == calls);
+        CHECK(exall(v) == DOSFALSE && io_err == ERROR_INVALID_LOCK && m68k_read32(&ctx, mctl) == 0 && native_exall.size() == calls);
     }
     CHECK(ctx.handles[(other - M68KEMU_HANDLE_BASE) / 4] == 0x7bc20 && ctx.handle_lock[(other - M68KEMU_HANDLE_BASE) / 4] == 0);
     CHECK(logs.size() == lines + 1 && logs.back() == "ExAll(00000000) from 00001234: not a lock handle; not passed to native code");   /* once per context */
@@ -547,6 +550,7 @@ int main()
     m68k_write32(&ctx, mctl + 4, 0x77); ctx.lock_read_refused_said = FALSE; lines = logs.size();
     call(thunk_dos_ExAllEnd, 0, mbuf, 0x1234, bsize, ED_TYPE, mctl);
     call(thunk_dos_ExAllEnd, gone, mbuf, 0x1234, bsize, ED_TYPE, mctl);
+    call(thunk_dos_ExAllEnd, bad_type, mbuf, 0x1234, bsize, ED_TYPE, mctl);
     CHECK(native_exallend.size() == 2 && m68k_read32(&ctx, mctl + 4) == 0 && logs.size() == lines + 1 && logs.back() == "ExAllEnd(00000000) from 00001234: not a lock handle; not passed to native code");
 
     /* 11i: a match level's lock that MatchNext freed loses its handle and is refused afterwards */
@@ -558,6 +562,24 @@ int main()
     anchor_locks_retired(&ctx, &ap2, was3, 2);
     calls = native_exall.size();
     CHECK(m68k_bptr_in(&ctx, lv2) == BNULL && ctx.handle_lock[(lv2 - M68KEMU_HANDLE_BASE) / 4] == 0 && exall(lv2) == DOSFALSE && io_err == ERROR_INVALID_LOCK && native_exall.size() == calls);
+
+    /* 11j: an unmarked DOS lock reaches both native calls and stays unmarked */
+    BPTR unmarked_native = MKBADDR(&exclusive_lock);
+    ULONG unmarked = m68k_bptr_out(&ctx, unmarked_native);
+    CHECK(unmarked && ctx.handle_lock[(unmarked - M68KEMU_HANDLE_BASE) / 4] == 0);
+    ctx.lock_read_refused_said = FALSE;
+    lines = logs.size();
+    size_t ends = native_exallend.size();
+    IPTR more = exall(unmarked);
+    m68k_write32(&ctx, mctl + 4, 0x77);
+    call(thunk_dos_ExAllEnd, unmarked, mbuf, 0x1234, bsize, ED_TYPE, mctl);
+    CHECK(more == DOSFALSE && io_err == ERROR_NO_MORE_ENTRIES && m68k_read32(&ctx, mctl) == 1 &&
+          native_exall.size() == calls + 1 && native_exall.back() == unmarked_native);
+    CHECK(native_exallend.size() == ends + 1 && native_exallend.back() == unmarked_native &&
+          m68k_read32(&ctx, mctl + 4) == 0);
+    CHECK(logs.size() == lines && m68k_bptr_in(&ctx, unmarked) == unmarked_native &&
+          ctx.handle_lock[(unmarked - M68KEMU_HANDLE_BASE) / 4] == 0);
+
     /* 12: SetProgramDir() hands the old program directory over: owned, also when GetProgramDir() showed it borrowed first */
     ULONG home = call(thunk_dos_GetProgramDir, 0);
     BPTR home_native = prog_dir;
@@ -594,7 +616,7 @@ int main()
     ULONG odd = m68k_native_out(&ctx, reinterpret_cast<APTR>(IPTR(0x7bc40)));   /* a value of another kind put in */
     CHECK(call(thunk_dos_SetProgramDir, odd) == o3 && call(thunk_dos_SetProgramDir, o3) == odd && ctx.handle_lock[(odd - M68KEMU_HANDLE_BASE) / 4] == 0);
     CHECK(call(thunk_dos_SetProgramDir, 0) == o3 && ctx.handle_lock[(o3 - M68KEMU_HANDLE_BASE) / 4] == M68KEMU_LOCK_OWNED && call(thunk_dos_SetProgramDir, 0) == 0);
-    /* ... while CurrentDir() moves no ownership: the program directory it gives back stays borrowed (11c) and a raw handle is promoted as before (9) */
+    /* CurrentDir() preserves the marks of existing handles (9 and 11c). */
 
     /* 13: the Workbench argument locks go back with the startup message, on the program's reply */
     WBArg wargs[3] = { { 0x6400, nullptr }, { 0x6500, nullptr }, { 0x6600, nullptr } };

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compile and run the file-lock handle boundary regression."""
-# Only an owned lock reaches native UnLock, and only an owned or borrowed lock
-# reaches native ExAll/ExAllEnd.
+# Only an owned lock reaches native UnLock for a non-NULL input. ExAll and
+# ExAllEnd also accept borrowed locks and validate unmarked handles.
 # Copyright (C) 2026, The AROS Development Team. All rights reserved.
 # The handle table and lock helpers come verbatim from m68kemu_runtime.c,
 # the Lock, UnLock, CurrentDir, SetProgramDir, GetProgramDir, ExAll and
@@ -9,8 +9,8 @@
 # and AssignLock from m68kemu_thunks_gen.c, and the Workbench startup and
 # program-directory teardown helpers from m68kemu_tasks.c, with native DOS
 # replaced by tokens and mock locks: valid owned routes and NULL work for
-# UnLock; ExAll and ExAllEnd accept owned or borrowed locks and refuse NULL
-# and every other value; a borrowed lock is never the program's to free;
+# UnLock; ExAll and ExAllEnd accept owned, borrowed and validated unmarked
+# locks and refuse NULL or invalid handles; only owned locks may be freed;
 # CurrentDir validates inputs and preserves lock marks; SetProgramDir exchanges the
 # program directory per process (never handing a caller's or unowned lock
 # over as owned); Workbench startup retires argument locks with the reply;

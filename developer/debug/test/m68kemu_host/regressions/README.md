@@ -2006,12 +2006,15 @@ one-line logging for freeing vs. reading on released, borrowed, non-lock,
 containment and unaligned values, `DupLock`, `ParentDir`, lock transfer in
 `OpenFromLock` and `AssignLock`,
 aligned handle drops, `m68k_bptr_drop_native`, `anchor_locks_retired` across
-`MatchNext` steps, `ExAll` and `ExAllEnd` on owned and borrowed locks,
+`MatchNext` steps, `ExAll` and `ExAllEnd` on owned, borrowed and unmarked locks,
 per-process and caller-process `SetProgramDir`/`GetProgramDir` exchanges,
 Workbench startup lock retirement on reply or exit, and process-exit cleanup
 of `pr_HomeDir` and `PRF_FREECURRDIR`. The `CurrentDir` cases check lock
 mark preservation, refusal with `ERROR_INVALID_LOCK` and an unchanged
 current directory, and acceptance of unmarked locks with a valid native
-layout. The fixture uses opaque tokens and mock native locks and ports.
+layout. Group 11 checks that an unmarked handle to a mock `FileLock` reaches
+both `ExAll` and `ExAllEnd` and retains its slot and mark. The two calls still
+refuse `NULL` and an unmarked mock lock with an invalid handler port. The
+fixture uses opaque tokens and mock native locks and ports.
 Sanitized runs disable leak detection by default. `ASAN_OPTIONS` can
 override it.

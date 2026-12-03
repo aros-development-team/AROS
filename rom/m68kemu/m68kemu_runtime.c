@@ -177,27 +177,6 @@ BPTR m68k_lock_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok)
     return BNULL;
 }
 
-/* The native lock behind a value the program gives to a call that
-   only reads it and takes the handler from the lock itself (ExAll,
-   ExAllEnd): a live handle a lock call handed out, owned or borrowed.
-   *ok is FALSE for anything else, NULL included; such a value is not
-   passed to native code and its slot is left as it is. */
-BPTR m68k_lock_read(struct M68KEmuContext *ctx, ULONG v, BOOL *ok)
-{
-    *ok = FALSE;
-    if (v >= M68KEMU_HANDLE_BASE && v < M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4 && !((v - M68KEMU_HANDLE_BASE) & 3))
-    {
-        ULONG i = (v - M68KEMU_HANDLE_BASE) / 4;
-
-        if (ctx->handles && i < ctx->num_handles && ctx->handles[i] != BNULL && ctx->handle_lock[i])
-        {
-            *ok = TRUE;
-            return ctx->handles[i];
-        }
-    }
-    return BNULL;
-}
-
 static BOOL lock_memory_valid(APTR ptr, IPTR size)
 {
     IPTR addr = (IPTR)ptr;
@@ -228,23 +207,35 @@ static BOOL m68k_filelock_valid(BPTR b)
     return TRUE;
 }
 
-/* CurrentDir() accepts NULL, live owned and borrowed handles, and unmarked
-   handles whose native value has the layout of a FileLock. */
-BPTR m68k_lock_current_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok)
+/* ExAll and ExAllEnd take the handler from the lock. Accept live owned and
+   borrowed handles, and unmarked handles with a valid native FileLock layout.
+   No handle mark changes here. *ok is FALSE for invalid inputs, including NULL. */
+BPTR m68k_lock_read(struct M68KEmuContext *ctx, ULONG v, BOOL *ok)
 {
-    *ok = TRUE;
-    if (v == 0)
-        return BNULL;
+    *ok = FALSE;
     if (v >= M68KEMU_HANDLE_BASE && v < M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4 && !((v - M68KEMU_HANDLE_BASE) & 3))
     {
         ULONG i = (v - M68KEMU_HANDLE_BASE) / 4;
 
         if (ctx->handles && i < ctx->num_handles && ctx->handles[i] != BNULL &&
             (ctx->handle_lock[i] || m68k_filelock_valid(ctx->handles[i])))
+        {
+            *ok = TRUE;
             return ctx->handles[i];
+        }
     }
-    *ok = FALSE;
     return BNULL;
+}
+
+/* CurrentDir() also accepts NULL to clear the current directory. */
+BPTR m68k_lock_current_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok)
+{
+    if (v == 0)
+    {
+        *ok = TRUE;
+        return BNULL;
+    }
+    return m68k_lock_read(ctx, v, ok);
 }
 
 /* One line per context for a refused lock value: the value as the program
