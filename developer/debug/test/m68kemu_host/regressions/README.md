@@ -1717,3 +1717,125 @@ unrecorded guest BPTR. The child-projection fixture also runs the
 NP_FreeSeglist handover with an actual LoadSeg record. The fixtures use
 recording doubles for DOS and the heap. The LoadSeg runner can compare
 against the version of the PR before the review changes.
+
+## audio-open-key
+
+Run `make test-audio-open-key` or `make test-audio-open-key-sanitize` from
+`developer/debug/test/m68kemu_host`. The runner accepts `--source-root`
+for running the same fixture against a separate baseline tree.
+
+The real OpenDevice bridge calls a native double that assigns an audio key
+and channel mask. The fixture checks the big-endian key returned to the
+guest and verifies that a failed open leaves the caller's key alone.
+
+## audio-copied-requests
+
+Run `make test-audio-copied-requests` or `make test-audio-copied-requests-sanitize` from
+`developer/debug/test/m68kemu_host`. The runner accepts `--source-root`
+for running the same fixture against a separate baseline tree.
+
+The real guest submission and reply paths run against recording Exec
+operations. The fixture copies an open request, changes its reply port and
+checks distinct native storage, Exec flag replacement, message priority
+and final reply identity. It exercises port changes, reclamation under
+table pressure, preservation of an unread reply, and a fresh open at an
+address previously occupied by a copy.
+
+## audio-write-start-reply
+
+Run `make test-audio-write-start-reply` or `make test-audio-write-start-reply-sanitize` from
+`developer/debug/test/m68kemu_host`. The runner accepts `--source-root`
+for running the same fixture against a separate baseline tree.
+
+The fixture exercises the real audio submission, WaitPort and GetMsg
+thunks. A recording native device posts the embedded start Message and
+later the final reply. It checks both guest addresses, the still-pending
+write after start, ignored stale SendIO flags, the unported message type,
+and cleanup of a copy's uncollected start on owner close.
+
+## audio-paula-dma-enable
+
+Run `make test-audio-paula-dma-enable` or `make test-audio-paula-dma-enable-sanitize` from
+`developer/debug/test/m68kemu_host`. The runner accepts `--source-root`
+for running the same fixture against a separate baseline tree.
+
+The real Paula register handler drives recording Exec calls. The fixture
+checks playback when only the channel bit is set, explicit master
+clear and re-enable, and initial and repeat sample spans at the chip
+RAM boundary, including the zero-length register encoding.
+
+## audio-native-waitcycle
+
+Run `make test-audio-native-waitcycle` or `make test-audio-native-waitcycle-sanitize` from
+`developer/debug/test/m68kemu_host`. The runner accepts `--source-root`
+for running the same fixture against a separate baseline tree.
+
+The real audio worker dispatch runs against a recording Exec list and
+signal fixture. It checks active, idle and invalid cycle waits, an
+active abort, and reset's flush of active, cached, incoming, queued and
+cycle-wait requests. The fixture uses no AHI device or guest bridge.
+
+## Native audio.device cycle-controls regression
+
+Run `make -C developer/debug/test/m68kemu_host test-audio-native-cycle-controls`
+or add `-sanitize` to the target. The fixture checks FINISH, synchronized
+period and volume, and locks across multiple channels. Use
+`--fixture cycle-controls` when calling the runner directly or
+`--fixture waitcycle` for the earlier cycle-wait tests. Pass
+`--source-root /path/to/aros` through `AUDIO_NATIVE_CYCLE_CONTROLS_ARGS`
+to run the same fixture on the parent source tree.
+
+## Native audio.device stop-start regression
+
+Run `make -C developer/debug/test/m68kemu_host test-audio-native-stop-start`
+or add `-sanitize` to the target. The fixture checks pause and resume
+with the active write, queued writes and AHI playback position. A direct
+runner invocation selects the stop-start checks by default. Pass
+`--source-root /path/to/aros` through `AUDIO_NATIVE_STOP_START_ARGS`
+to run the same fixture on the parent source tree. The write-start
+fixture also checks the guest CMD_READ result before, during and after
+a pause.
+
+## Allocating OpenDevice with a locked audio channel
+
+Run `make -C developer/debug/test/m68kemu_host test-audio-open-nowait` or
+add `-sanitize` to the target. The `open-nowait` fixture runs the native
+Open and Close vectors with the real audio worker and a recording Exec
+double. It first submits a higher-priority NOWAIT allocation directly to
+the worker with a fresh lock on its only acceptable channel. It verifies
+that the request completes synchronously without joining the allocation
+queue and that the lock owner's separate port receives
+`ADIOERR_CHANNELSTOLEN`. It also detects a pending allocation at the
+vector's WaitIO while the device semaphore is held, checks the lock
+notification and immediate NOWAIT failure, and retries after the notified
+owner closes. A failed
+open with the existing allocation key must leave the owner's channels
+and worker intact and return failure to the generated device wrapper.
+The fixture also checks cleanup when a first open fails. Pass
+`--source-root /path/to/aros` through `AUDIO_OPEN_NOWAIT_ARGS`
+to check the parent sources. The audio-open-key fixture also checks GIL
+ownership on successful and failed allocating guest opens.
+
+## Cycle waiters across audio STOP and START
+
+Run `make -C developer/debug/test/m68kemu_host test-audio-stop-waitcycle`
+or add `-sanitize` to the target. The `stop-waitcycle` fixture submits
+two waiters on an active write, checks that both stay pending across STOP
+and START, then expects one successful reply each at the resumed cycle
+boundary. It also checks that FLUSH while stopped aborts a pending waiter.
+Pass `--source-root /path/to/aros` through `AUDIO_STOP_WAITCYCLE_ARGS` to
+check the parent sources.
+
+## Reusing a copied IOAudio address across two opens
+
+Run `make -C developer/debug/test/m68kemu_host test-audio-copy-owner` or
+add `-sanitize` to the target. The `--owner-reuse` fixture opens audio
+twice with different keys. It checks that an unread final reply prevents
+resubmission. After collecting that reply, it frees the guest storage via
+FreeMem and gets the same block back via AllocMem. It submits a write
+copied from the second open at that address. Closing the first open must
+leave the write running and its successful final reply must arrive once
+on the second copy's port. The default `test-audio-copied-requests`
+target now runs this scenario as well.
+Pass `--source-root /path/to/aros` through `AUDIO_COPY_OWNER_ARGS` to
+check the parent sources.

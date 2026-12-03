@@ -127,6 +127,11 @@ static struct MsgPort *FindPort(CONST_STRPTR name)
     return strcmp(name, "system port") == 0 ? (struct MsgPort *)native_port : NULL;
 }
 static void DeleteIORequest(APTR io) { last_deleteio_arg = io; native_deleteio++; }
+/* This fixture's mapped requests are open device requests. */
+static BOOL m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *map)
+{
+    return FALSE;
+}
 static void NewMinList(struct MinList *l) { (void)l; native_newminlist++; }
 static struct Task *FindTask(CONST_STRPTR name) { (void)name; return (struct Task *)native_task; }
 static ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *t) { (void)ctx; return t == (struct Task *)native_task ? own_task_m68k : 0; }

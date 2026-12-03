@@ -467,3 +467,117 @@ test-rastport-area-pattern-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_rastport_area_pattern.py" --cc "$(CC)" --sanitize $(RASTPORT_AREA_PATTERN_ARGS)
 
 .PHONY: test-rastport-area-pattern test-rastport-area-pattern-sanitize
+
+# Focused audio-open-key regression.
+test: test-audio-open-key
+
+test-audio-open-key:
+	python3 regressions/run_audio_open_key.py --cc "$(CC)"
+
+test-audio-open-key-sanitize:
+	python3 regressions/run_audio_open_key.py --cc "$(CC)" --sanitize
+
+.PHONY: test-audio-open-key test-audio-open-key-sanitize
+
+# Focused audio-copied-requests regression.
+test: test-audio-copied-requests
+
+test-audio-copied-requests:
+	python3 regressions/run_audio_copied_requests.py --cc "$(CC)"
+
+test-audio-copied-requests-sanitize:
+	python3 regressions/run_audio_copied_requests.py --cc "$(CC)" --sanitize
+
+.PHONY: test-audio-copied-requests test-audio-copied-requests-sanitize
+
+# Focused audio-write-start-reply regression.
+test: test-audio-write-start-reply
+
+test-audio-write-start-reply:
+	python3 regressions/run_audio_write_start_reply.py --cc "$(CC)"
+
+test-audio-write-start-reply-sanitize:
+	python3 regressions/run_audio_write_start_reply.py --cc "$(CC)" --sanitize
+
+.PHONY: test-audio-write-start-reply test-audio-write-start-reply-sanitize
+
+# Focused audio-paula-dma-enable regression.
+test: test-audio-paula-dma-enable
+
+test-audio-paula-dma-enable:
+	python3 regressions/run_audio_paula_dma_enable.py --cc "$(CC)"
+
+test-audio-paula-dma-enable-sanitize:
+	python3 regressions/run_audio_paula_dma_enable.py --cc "$(CC)" --sanitize
+
+.PHONY: test-audio-paula-dma-enable test-audio-paula-dma-enable-sanitize
+
+# Focused audio-native-waitcycle regression.
+test: test-audio-native-waitcycle
+
+test-audio-native-waitcycle:
+	python3 regressions/run_audio_native_waitcycle.py --cc "$(CC)" --fixture waitcycle
+
+test-audio-native-waitcycle-sanitize:
+	python3 regressions/run_audio_native_waitcycle.py --cc "$(CC)" --sanitize --fixture waitcycle
+
+.PHONY: test-audio-native-waitcycle test-audio-native-waitcycle-sanitize
+
+# Focused audio.device cycle-controls regression.
+AUDIO_NATIVE_CYCLE_CONTROLS_ARGS ?=
+test: test-audio-native-cycle-controls
+
+test-audio-native-cycle-controls:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_native_waitcycle.py" --cc "$(CC)" --fixture cycle-controls $(AUDIO_NATIVE_CYCLE_CONTROLS_ARGS)
+
+test-audio-native-cycle-controls-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_native_waitcycle.py" --cc "$(CC)" --sanitize --fixture cycle-controls $(AUDIO_NATIVE_CYCLE_CONTROLS_ARGS)
+
+.PHONY: test-audio-native-cycle-controls test-audio-native-cycle-controls-sanitize
+
+# Focused audio.device stop-start regression.
+AUDIO_NATIVE_STOP_START_ARGS ?=
+test: test-audio-native-stop-start
+
+test-audio-native-stop-start:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_native_waitcycle.py" --cc "$(CC)" --fixture stop-start $(AUDIO_NATIVE_STOP_START_ARGS)
+
+test-audio-native-stop-start-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_native_waitcycle.py" --cc "$(CC)" --sanitize --fixture stop-start $(AUDIO_NATIVE_STOP_START_ARGS)
+
+.PHONY: test-audio-native-stop-start test-audio-native-stop-start-sanitize
+
+# Allocating opens use NOWAIT while the device semaphore is held.
+AUDIO_OPEN_NOWAIT_ARGS ?=
+test: test-audio-open-nowait
+
+test-audio-open-nowait:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_native_waitcycle.py" --cc "$(CC)" --fixture open-nowait $(AUDIO_OPEN_NOWAIT_ARGS)
+
+test-audio-open-nowait-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_native_waitcycle.py" --cc "$(CC)" --fixture open-nowait --sanitize $(AUDIO_OPEN_NOWAIT_ARGS)
+
+.PHONY: test-audio-open-nowait test-audio-open-nowait-sanitize
+
+# An interrupted cycle keeps its waiters across STOP and START.
+AUDIO_STOP_WAITCYCLE_ARGS ?=
+test: test-audio-stop-waitcycle
+
+test-audio-stop-waitcycle:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_native_waitcycle.py" --cc "$(CC)" --fixture stop-waitcycle $(AUDIO_STOP_WAITCYCLE_ARGS)
+
+test-audio-stop-waitcycle-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_native_waitcycle.py" --cc "$(CC)" --fixture stop-waitcycle --sanitize $(AUDIO_STOP_WAITCYCLE_ARGS)
+
+.PHONY: test-audio-stop-waitcycle test-audio-stop-waitcycle-sanitize
+
+# Resubmitting a copied request after reusing its guest address.
+AUDIO_COPY_OWNER_ARGS ?=
+
+test-audio-copy-owner:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_copied_requests.py" --cc "$(CC)" --owner-reuse $(AUDIO_COPY_OWNER_ARGS)
+
+test-audio-copy-owner-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_copied_requests.py" --cc "$(CC)" --owner-reuse --sanitize $(AUDIO_COPY_OWNER_ARGS)
+
+.PHONY: test-audio-copy-owner test-audio-copy-owner-sanitize

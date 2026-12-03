@@ -998,6 +998,8 @@ static IPTR thunk_exec_DeleteIORequest_m(struct M68KEmuContext *ctx, void *cpu)
     for (int i = 0; i < M68KEMU_MAX_IOREQS; i++)
         if (ctx->ioreqs[i].m68k == io && ctx->ioreqs[i].native)
         {
+            if (m68k_release_audio_copy(ctx, &ctx->ioreqs[i]))
+                break;
             m68k_log(ctx, "%s: DeleteIORequest(%08lx) while device is still open: ignored",
                      ctx->program_name[0] ? ctx->program_name : "68k program",
                      (unsigned long)io);
@@ -1682,7 +1684,8 @@ static IPTR thunk_exec_WaitPort(struct M68KEmuContext *ctx, void *cpu)
             m68k_gil_obtain(ctx);
         }
         if (ctx->trace_calls) bug("[m68kemu] WaitPort: woke with %p (sigbit %d task %p)\n", m, port->mp_SigBit, port->mp_SigTask);
-        return m ? (IPTR)mp : 0;        /* non-zero; the program then calls GetMsg */
+        ULONG req = m68k_ioreq_of(ctx, m);
+        return req ? (IPTR)req : m ? (IPTR)mp : 0;
     }
     /* No shadow found — m68k code is using a containment-space port, skip */
     return 0;
@@ -1734,17 +1737,14 @@ static IPTR thunk_exec_GetMsg(struct M68KEmuContext *ctx, void *cpu)
     if (!imsg) return 0;
     if ((mmsg = m68k_msg_from_native(ctx, &imsg->ExecMessage)))
         return mmsg;
+    if ((mmsg = m68k_ioreq_getmsg(ctx, &imsg->ExecMessage)))
+        return mmsg;
     if (ctx->wb_startup && &imsg->ExecMessage == ctx->wb_startup)
         return m68k_wbstartup_in(ctx, &imsg->ExecMessage);
     {
         struct NotifyMessage *nm = (struct NotifyMessage *)imsg;
         if (nm->nm_Class == NOTIFY_CLASS && nm->nm_Code == NOTIFY_CODE)
             return notifymsg_to_m68k(ctx, nm);
-    }
-    /* a device returning one of the program's I/O requests */
-    {
-        ULONG mio = m68k_ioreq_of(ctx, imsg);
-        if (mio) { m68k_ioreq_out(ctx, imsg); return mio; }
     }
     return imsg_to_m68k(ctx, imsg);
 }
