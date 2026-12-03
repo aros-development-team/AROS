@@ -882,6 +882,7 @@ struct M68KChild
     struct M68KEmuContext *ctx;
     ULONG entry, stack, stacksize, exitcode, exitdata;
     ULONG copy;         /* a seglist copied for this child that it gives back at its end, or 0 */
+    struct M68KGuestSeg seg;   /* a LoadSeg() copy it took with NP_FreeSeglist, given back at its end by its record */
     struct Task *parent;
 };
 
@@ -917,6 +918,7 @@ static LONG child_entry(void)
         M68KEmu_FreeHunks(ctx, ch->copy);
         ch->copy = 0;
     }
+    M68KEmu_SegListFreeOwned(ctx, &ch->seg);
     M68KEmu_HeapFree(ctx, ch->stack, ch->stacksize);
     ctx->num_children--;
     m68k_ts_drop(ctx);
@@ -1173,6 +1175,12 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
        stays in the program's memory then, as before. */
     if (mproc && copy && freeseg)
         ch->copy = copy;
+    /* a seglist LoadSeg() copied for the program and given here with
+       NP_FreeSeglist goes to the child the same way, now that it exists:
+       the program may not UnLoadSeg() it any more, as dos has it. A process
+       that is not started leaves it with the program. */
+    else if (mproc && !copy && freeseg && seglist)
+        M68KEmu_SegListTake(ctx, seglist, &ch->seg);
     /* No m68k Process for it: the program is told that there is no child.
        The native process exists already, so it is cancelled while it still
        waits for the lock: it will run neither its entry nor its exit code,

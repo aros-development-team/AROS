@@ -3,6 +3,7 @@
    m68kemu_intern.h by each test. */
 #include <proto/exec.h>
 #include "m68kemu_shadow.h"
+#include "m68kemu_thunks.h"
 static struct ExecBase SysBase_storage = {};
 struct ExecBase *SysBase_stub = &SysBase_storage;
 static char host_task_storage;
@@ -15,11 +16,15 @@ void  m68k_vbl_close(struct M68KEmuContext *) {}
 void  m68k_publish_screens(struct M68KEmuContext *, ULONG, struct Library *) {}
 void  m68k_publish_base(struct M68KEmuContext *, ULONG, const char *) {}
 void  m68k_log(struct M68KEmuContext *, const char *, ...) {}
+ULONG m68k_bptr_out(struct M68KEmuContext *, BPTR b) { return (ULONG)(IPTR)b; }
 void  m68k_gil_init(struct M68KEmuContext *) {}
 void  m68k_context_hold(struct M68KEmuContext *) {}
 void  m68k_boopsi_cleanup(struct M68KEmuContext *) {}
 void  M68KEmu_GuestObjectsFreed(struct M68KEmuContext *, ULONG, ULONG) {}
 void  m68k_paula_free(struct M68KEmuContext *) {}
+/* no math libraries here: M68KEmu_SetupLibBase() finds none of its own */
+const struct M68KLibThunkSet m68kemu_math_libs[] = { { NULL, NULL, 0 } };
+const ULONG m68kemu_math_libs_count = 0;
 /* the optional engine: m68kemu_engine.c is not built here. A test that
    wants one sets eng_ops and eng_domain itself; these two do for it what
    that file does. */
@@ -54,7 +59,6 @@ void  m68k_program_stop(struct M68KEmuContext *ctx, BOOL) { ctx->running = FALSE
 void  m68k_gil_obtain(struct M68KEmuContext *ctx) { ctx->gil.ss_Owner = FindTask(NULL); }
 void  m68k_gil_release(struct M68KEmuContext *ctx) { ctx->gil.ss_Owner = nullptr; }
 void  m68k_gil_yield(struct M68KEmuContext *) {}
-ULONG m68k_bptr_out(struct M68KEmuContext *, BPTR b) { return (ULONG)(IPTR)b; }
 void  m68k_planar_touch(struct M68KEmuContext *, ULONG, ULONG) {}
 BOOL  m68k_vbl_due(struct M68KEmuContext *) { return FALSE; }
 ULONG m68k_eclock_now(struct M68KEmuContext *, ULONG *freq) { if (freq) *freq = 709379; return 0; }

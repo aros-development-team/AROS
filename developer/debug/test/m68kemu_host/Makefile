@@ -215,6 +215,18 @@ test-seglist-copy-sanitize:
 
 .PHONY: test-seglist-copy test-seglist-copy-sanitize
 
+# LoadSeg()/NewLoadSeg() for 68k programs: the seglist in containment and its record. Ordinary fixture in test, sanitizer optional.
+LOADSEG_GUEST_ARGS ?=
+test: test-loadseg-guest
+
+test-loadseg-guest:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_loadseg_guest.py" --cxx "$(CXX)" $(LOADSEG_GUEST_ARGS)
+
+test-loadseg-guest-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_loadseg_guest.py" --cxx "$(CXX)" --sanitize $(LOADSEG_GUEST_ARGS)
+
+.PHONY: test-loadseg-guest test-loadseg-guest-sanitize
+
 # AllocBitMap result projection: ordinary fixture in test, sanitizer optional.
 BITMAP_RESULT_ARGS ?=
 test: test-cgx-bitmap-attr

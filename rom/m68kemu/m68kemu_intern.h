@@ -108,6 +108,19 @@ struct M68KTaskState
     UBYTE   cause_depth, cause_again;     /* ... and which were Caused again meanwhile */
 };
 
+/* A copy LoadSeg() or NewLoadSeg() made for the program: its entry (the
+   data of its first segment) and the heap blocks it was placed in, address
+   and size of each, recorded in native memory as the copy was made. The
+   copy is given back by this record, not by the size and link words in the
+   program's memory, which the program may change. */
+struct M68KGuestSeg
+{
+    ULONG  entry;
+    ULONG  nblocks;
+    ULONG *blocks;      /* nblocks pairs: block address, block size */
+    BPTR   native;      /* DOS seglist retained for RunCommand() and AddSegment() */
+};
+
 struct M68KEmuContext
 {
     UBYTE  *mem;
@@ -277,6 +290,14 @@ struct M68KEmuContext
     #define M68KEMU_HANDLE_BASE  0x7F000000UL
     BPTR   *handles;
     ULONG   num_handles;
+    /* the 68k seglists LoadSeg() and NewLoadSeg() copied into containment
+       for the program, until UnLoadSeg() gives one back or a process that
+       frees its seglist takes it. Only these are freed as the program's,
+       and each by its record. */
+    #define M68KEMU_MAX_GUEST_SEGS 64
+    struct M68KGuestSeg guest_segs[M68KEMU_MAX_GUEST_SEGS];
+    UWORD   num_guest_segs;
+    BOOL    seglist_said;   /* the RunCommand() line for a seglist that is not native, said once */
 
     /* Containment copies of ReadArgs() results, freed by FreeArgs() */
     #define M68KEMU_MAX_RDARGS 16
@@ -579,6 +600,13 @@ ULONG  M68KEmu_LoadHunksFromMemory(struct M68KEmuContext *ctx, UBYTE *data, LONG
 BOOL   M68KEmu_ImageHunk(struct M68KEmuContext *ctx, ULONG data, ULONG *size, ULONG *next);
 void   M68KEmu_FreeImage(struct M68KEmuContext *ctx, ULONG entry);
 void   M68KEmu_FreeHunks(struct M68KEmuContext *ctx, ULONG entry);
+ULONG  M68KEmu_SegListOut(struct M68KEmuContext *ctx, BPTR native);
+BPTR   M68KEmu_SegListNative(struct M68KEmuContext *ctx, ULONG seglist);
+BOOL   M68KEmu_SegListGuest(struct M68KEmuContext *ctx, ULONG seglist);
+BOOL   M68KEmu_SegListTake(struct M68KEmuContext *ctx, ULONG seglist, struct M68KGuestSeg *to);
+BOOL   M68KEmu_SegListRelease(struct M68KEmuContext *ctx, ULONG seglist);
+void   M68KEmu_SegListFreeOwned(struct M68KEmuContext *ctx, struct M68KGuestSeg *seg);
+void   M68KEmu_SegListsDone(struct M68KEmuContext *ctx);
 ULONG  M68KEmu_LoadM68KLibrary(struct M68KEmuContext *ctx, const char *name, ULONG version);
 ULONG  M68KEmu_AddLibrary(struct M68KEmuContext *ctx, ULONG lib);
 ULONG  M68KEmu_MakeFunctions(struct M68KEmuContext *ctx, ULONG target, ULONG array, ULONG disp);

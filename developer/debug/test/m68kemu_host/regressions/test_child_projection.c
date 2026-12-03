@@ -35,6 +35,7 @@ typedef const char *CONST_STRPTR;
 #define FALSE 0
 /* a BPTR is a plain pointer on every target but m68k (AROS_FAST_BPTR) */
 #define BADDR(x) ((APTR)(IPTR)(x))
+#define BNULL ((BPTR)0)
 #ifndef __WORDSIZE
 #define __WORDSIZE (__SIZEOF_POINTER__ * 8)
 #endif
@@ -61,6 +62,10 @@ struct M68KEmuContext {
     APTR native_procs[8];
     LONG num_children;
     UWORD num_shadows;
+#if HAS_GUEST_SEGLIST
+    struct M68KGuestSeg guest_segs[M68KEMU_MAX_GUEST_SEGS];
+    UWORD num_guest_segs;
+#endif
     char program_name[32];
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE streams_valid; BPTR stream_native[3]; ULONG stream_handle[3]; } shadow_map[M68KEMU_MAX_SHADOWS];
 };
@@ -475,6 +480,26 @@ static void CopyMem(const void *src, void *dst, ULONG n)
     memcpy(dst, src, n);
 }
 
+#if HAS_GUEST_SEGLIST
+static unsigned native_unloads;
+static BPTR last_unloaded;
+
+static BOOL UnLoadSeg(BPTR seg)
+{
+    native_unloads++;
+    last_unloaded = seg;
+    return TRUE;
+}
+
+static ULONG m68k_bptr_out(struct M68KEmuContext *ctx, BPTR seg)
+{
+    (void)ctx;
+    return seg == seg_record.seg ? seg_handle : 0;
+}
+
+static void SetIoErr(LONG code) { (void)code; }
+#endif
+
 #include "seglist.inc"
 
 /* Not reached by these cases: a native program that ends. */
@@ -540,6 +565,12 @@ static void reset(struct M68KEmuContext *ctx)
     memset(ctx->shadow_map, 0, sizeof(ctx->shadow_map));
     memset(ctx->native_procs, 0, sizeof(ctx->native_procs));
     ctx->num_shadows = 0;
+#if HAS_GUEST_SEGLIST
+    memset(ctx->guest_segs, 0, sizeof(ctx->guest_segs));
+    ctx->num_guest_segs = 0;
+    native_unloads = 0;
+    last_unloaded = BNULL;
+#endif
     ctx->shadow_full_logged = FALSE;
     ctx->m68k_sysbase = 0x400;
     ctx->m68k_argptr = 0;
@@ -1445,6 +1476,40 @@ static void test_duplicate_freeseglist(struct M68KEmuContext *ctx)
     printf("GROUP duplicate-freeseglist: %u failed\n", failures - before);
 }
 
+#if HAS_GUEST_SEGLIST
+static void test_loadseg_child(struct M68KEmuContext *ctx)
+{
+    for (unsigned freeseg = 0; freeseg <= 1; freeseg++)
+    {
+        reset(ctx);
+        seglist_make(ctx, TRUE, TRUE);
+        unsigned first = heap_blocks;
+        ULONG seg = M68KEmu_SegListOut(ctx, seg_record.seg);
+
+        check(seg && copy_made(ctx, first), "LoadSeg supplies the already relocated guest copy");
+        if (!seg)
+            continue;
+        owned_tags(ctx, seg, 0, 16384, TRUE, freeseg, 0);
+        ULONG child = create_new(ctx);
+        check(child && ctx->num_guest_segs == !freeseg, "child takes the LoadSeg record only with NP_FreeSeglist");
+        if (child)
+            (void)run_child(0);
+        parent_runs();
+        check(guest_runs == 1 && runs[0].entry == (seg << 2) + 4,
+              "child runs the existing guest copy");
+        if (!freeseg)
+        {
+            check(!native_unloads && blocks[first].live && blocks[first + 1].live,
+                  "child exit leaves the parent's guest copy and DOS original live");
+            check(M68KEmu_SegListRelease(ctx, seg), "parent releases the retained record");
+        }
+        check(freed_once(blocks[first].addr) && freed_once(blocks[first + 1].addr) &&
+              native_unloads == 1 && last_unloaded == seg_record.seg && no_double_free(),
+              "the owner frees both guest hunks and unloads the DOS original once");
+    }
+}
+#endif
+
 int main(void)
 {
     static struct M68KEmuContext ctx;
@@ -1461,6 +1526,9 @@ int main(void)
     test_cancelled_copy(&ctx);
     test_owned_copy(&ctx);
     test_duplicate_freeseglist(&ctx);
+#if HAS_GUEST_SEGLIST
+    test_loadseg_child(&ctx);
+#endif
     for (i = 0; i < vec_blocks; i++)
     {
         if (vecs[i].live)
