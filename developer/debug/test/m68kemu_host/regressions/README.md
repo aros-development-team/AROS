@@ -2114,6 +2114,28 @@ The runner also accepts `--source-root` directly. Use
 `--prepare-only --build-dir /tmp/chipset-bus` to retain the selected
 production excerpts without invoking a compiler.
 
+## Chipset register histogram
+
+```sh
+make -C developer/debug/test/m68kemu_host test-chipset-regtrace
+make -C developer/debug/test/m68kemu_host test-chipset-regtrace-sanitize
+make -C developer/debug/test/m68kemu_host test-chipset-regtrace \
+    CHIPSET_REGTRACE_ARGS='--source-root /path/to/aros-at-a946d89f'
+```
+
+The host `test` target runs the ordinary fixture. The sanitizer target adds
+ASan and UBSan. Both use the selected tree's chipset module, interpreter
+memory callbacks and optional engine callbacks with a small stand-in for the
+CPU state. The fixture captures `bug()` output and controls the DOS trace
+setting. It needs Python 3.9+ and a C++20 compiler.
+
+The same checks run on the base and candidate. They cover default silence,
+normal register values, custom byte lanes and ignored writes, CIA mirrors,
+per-program isolation, and the complete sorted report at context close. The
+base is expected to fail the two checks that require a histogram. The runner
+accepts `--prepare-only --build-dir /tmp/chipset-regtrace` for extraction
+without compiling. The fixture needs no Moira checkout.
+
 ## Chipset interrupts in guest child tasks
 
 Run from the repository root.

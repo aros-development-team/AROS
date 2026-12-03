@@ -1301,6 +1301,14 @@ replacement would change which fields a program sees.
   `M68KEMU_TRACE end` records the last 2048 library calls (`ctx->callring`) and
   prints them when the program ends, after 10 seconds in one call, or at 60
   seconds.
+- `Set M68KEMU_TRACE_CHIPSET 1` enables the register histogram for programs
+  launched from that Shell. `SetEnv M68KEMU_TRACE_CHIPSET 1` sets it globally.
+  The interpreter and optional engine count register reads and writes for each
+  program and its guest tasks. Custom byte lanes share a row at the even word
+  address in `$DFF000-$DFF1FE`. CIA mirrors share the canonical address for
+  their register. The serial log shows nonzero rows, busiest first, when the
+  last task using the program's emulation context exits. The trace is off by
+  default.
 - `M68KEMU_CLASSICBORDERS 0` turns off the window growth for the decoration.
 - `M68KEMU_CPU jit` or `auto` runs the program on the optional engine, with one
   line saying so and one with its counters (The Optional Engine, above).

@@ -9,6 +9,7 @@
 #include <devices/timer.h>
 #include <hardware/cia.h>
 #include <hardware/intbits.h>
+#include <proto/dos.h>
 #include <proto/exec.h>
 #include <proto/timer.h>
 #if defined(__AROSEXEC_SMP__)
@@ -38,6 +39,91 @@
 #define CIA_CRB_INPUT   0x60
 #define CIA_CRB_TA      0x40
 #define CIA_TOD_MASK    0xFFFFFF
+
+#define TRACE_CIA_REGS     16
+#define TRACE_CUSTOM_SIZE 0x200
+#define TRACE_CUSTOM_SLOT (2 * TRACE_CIA_REGS)
+#define TRACE_REGS        (TRACE_CUSTOM_SLOT + TRACE_CUSTOM_SIZE / 2)
+
+/* In address order: CIA-B, CIA-A, then the custom register bank. */
+struct M68KChipsetAccess
+{
+    ULONG reads, writes;
+};
+
+struct M68KChipsetTrace
+{
+    struct M68KChipsetAccess reg[TRACE_REGS];
+};
+
+static void chipset_trace_access(struct M68KChipsetTrace *trace, unsigned slot, BOOL write)
+{
+    ULONG *count = write ? &trace->reg[slot].writes : &trace->reg[slot].reads;
+
+    if (*count != (ULONG)-1)
+        (*count)++;
+}
+
+static void chipset_trace_custom(struct M68KChipsetTrace *trace, UWORD reg, BOOL write)
+{
+    if (reg < TRACE_CUSTOM_SIZE)
+        chipset_trace_access(trace, TRACE_CUSTOM_SLOT + reg / 2, write);
+}
+
+static unsigned long long chipset_trace_total(const struct M68KChipsetTrace *trace, unsigned slot)
+{
+    return (unsigned long long)trace->reg[slot].reads + trace->reg[slot].writes;
+}
+
+static inline unsigned long chipset_trace_address(unsigned slot)
+{
+    if (slot < TRACE_CIA_REGS)
+        return 0xBFD000 + slot * 0x100;
+    if (slot < TRACE_CUSTOM_SLOT)
+        return 0xBFE001 + (slot - TRACE_CIA_REGS) * 0x100;
+    return CUSTOM_BASE + (slot - TRACE_CUSTOM_SLOT) * 2;
+}
+
+static void chipset_trace_report(struct M68KEmuContext *ctx)
+{
+    struct M68KChipsetTrace *trace = ctx->chipset.regtrace;
+    UWORD order[TRACE_REGS];
+    unsigned used = 0;
+
+    if (!trace)
+        return;
+
+    /* Sort nonzero rows by activity, keeping address order for ties. */
+    for (unsigned slot = 0; slot < TRACE_REGS; slot++)
+    {
+        unsigned long long total = chipset_trace_total(trace, slot);
+        unsigned at = used;
+
+        if (!total)
+            continue;
+        while (at && total > chipset_trace_total(trace, order[at - 1]))
+        {
+            order[at] = order[at - 1];
+            --at;
+        }
+        order[at] = slot;
+        ++used;
+    }
+
+    bug("[m68kemu] chipset trace %s registers=%u\n",
+        ctx->program_name[0] ? ctx->program_name : "68k program", used);
+    for (unsigned i = 0; i < used; i++)
+    {
+        unsigned long addr = chipset_trace_address(order[i]);
+
+        (void)addr;
+        bug("[m68kemu] chipset %06lX r=%lu w=%lu\n", addr,
+            (unsigned long)trace->reg[order[i]].reads, (unsigned long)trace->reg[order[i]].writes);
+    }
+
+    ctx->chipset.regtrace = NULL;
+    FreeVec(trace);
+}
 
 static const UWORD cia_irq_bit[] = { INTF_PORTS, INTF_EXTER };
 static const UWORD irq_level_mask[] = {
@@ -79,8 +165,26 @@ static UWORD custom_setclr(UWORD old, UWORD value, UWORD mask)
     return (value & INTF_SETCLR) ? old | bits : old & ~bits;
 }
 
+static void chipset_trace_start(struct M68KEmuContext *ctx)
+{
+    char trace[4] = {0};
+    LONG error = IoErr();
+    LONG length = GetVar((CONST_STRPTR)"M68KEMU_TRACE_CHIPSET", (STRPTR)trace, sizeof(trace), 0);
+
+    SetIoErr(error);
+    if (length == 1 && trace[0] == '1')
+    {
+        ctx->chipset.regtrace = AllocVec(sizeof(*ctx->chipset.regtrace), MEMF_CLEAR);
+        if (!ctx->chipset.regtrace)
+            bug("[m68kemu] could not allocate chipset trace\n");
+    }
+}
+
 void m68k_chipset_start(struct M68KEmuContext *ctx)
 {
+    if (!ctx->chipset.regtrace)
+        chipset_trace_start(ctx);
+
     /* Exec starts with both master enables and both CIA servers enabled. */
     ctx->chipset.dmacon = DMA_MASTER;
     ctx->chipset.intena = INTF_INTEN | INTF_PORTS | INTF_EXTER;
@@ -257,6 +361,7 @@ void m68k_vbl_close(struct M68KEmuContext *ctx)
 
 void m68k_chipset_close(struct M68KEmuContext *ctx)
 {
+    chipset_trace_report(ctx);
     for (unsigned source = 0; source <= INTB_INTEN; source++)
     {
         struct M68KIntServer **head = &ctx->chipset.vectors[source].servers;
@@ -1297,6 +1402,8 @@ static void beam_advance(struct M68KEmuContext *ctx, int ticks)
 /* Read custom chip register (word-aligned addr relative to DFF000) */
 UWORD m68k_chipset_read16(struct M68KEmuContext *ctx, UWORD reg)
 {
+    if (ctx->chipset.regtrace)
+        chipset_trace_custom(ctx->chipset.regtrace, reg, FALSE);
     beam_advance(ctx, 2);
     switch (reg)
     {
@@ -1323,6 +1430,8 @@ UWORD m68k_chipset_read16(struct M68KEmuContext *ctx, UWORD reg)
 
 void m68k_chipset_write16(struct M68KEmuContext *ctx, UWORD reg, UWORD val)
 {
+    if (ctx->chipset.regtrace)
+        chipset_trace_custom(ctx->chipset.regtrace, reg, TRUE);
     switch (reg)
     {
         case CUSTOM_DMACON:
@@ -1475,6 +1584,8 @@ BOOL m68k_chipset_read8(struct M68KEmuContext *ctx, ULONG addr, ULONG pc, UBYTE 
     int chip, reg;
     if (cia_decode(addr, &chip, &reg))
     {
+        if (ctx->chipset.regtrace)
+            chipset_trace_access(ctx->chipset.regtrace, (1 - chip) * TRACE_CIA_REGS + reg, FALSE);
         *value = cia_read(ctx, chip, reg);
         cia_trace(ctx, "read", addr, *value, pc);
         return TRUE;
@@ -1493,6 +1604,8 @@ BOOL m68k_chipset_write8(struct M68KEmuContext *ctx, ULONG addr, UBYTE value, UL
     int chip, reg;
     if (cia_decode(addr, &chip, &reg))
     {
+        if (ctx->chipset.regtrace)
+            chipset_trace_access(ctx->chipset.regtrace, (1 - chip) * TRACE_CIA_REGS + reg, TRUE);
         cia_trace(ctx, "write", addr, value, pc);
         cia_write(ctx, chip, reg, value);
         return TRUE;
@@ -1504,6 +1617,8 @@ BOOL m68k_chipset_write8(struct M68KEmuContext *ctx, ULONG addr, UBYTE value, UL
         if (word_reg == CUSTOM_DMACON || word_reg == CUSTOM_INTENA || word_reg == CUSTOM_INTREQ ||
             (word_reg >= PAULA_AUD0 && word_reg < PAULA_AUD0 + 4 * 16))
             m68k_chipset_write16(ctx, word_reg, ((UWORD)value << 8) | value);
+        else if (ctx->chipset.regtrace)
+            chipset_trace_custom(ctx->chipset.regtrace, word_reg, TRUE);
         return TRUE;
     }
     return FALSE;

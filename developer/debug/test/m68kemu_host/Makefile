@@ -718,6 +718,17 @@ test-chipset-bus-sanitize:
 
 .PHONY: test-chipset-bus test-chipset-bus-sanitize
 
+# Per-program custom and CIA register access histogram.
+CHIPSET_REGTRACE_ARGS ?=
+test: test-chipset-regtrace
+test-chipset-regtrace:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_chipset_regtrace.py" --cxx "$(CXX)" $(CHIPSET_REGTRACE_ARGS)
+
+test-chipset-regtrace-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_chipset_regtrace.py" --cxx "$(CXX)" --sanitize $(CHIPSET_REGTRACE_ARGS)
+
+.PHONY: test-chipset-regtrace test-chipset-regtrace-sanitize
+
 # Chipset IRQ delivery on a real guest child CPU.
 CHILD_IRQ_ARGS ?=
 test: test-child-irq

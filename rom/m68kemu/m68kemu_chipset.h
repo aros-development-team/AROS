@@ -11,6 +11,7 @@
 #include <hardware/intbits.h>
 
 struct M68KEmuContext;
+struct M68KChipsetTrace;
 struct M68KPaula;
 struct IORequest;
 
@@ -97,6 +98,7 @@ struct M68KChipset
     UBYTE   beam_lof;   /* long frame flag (toggled each frame) */
 
     ULONG cia_trace;           /* shared with the Image trace limit */
+    struct M68KChipsetTrace *regtrace; /* allocated only when tracing */
 };
 
 /* The byte callbacks skip the device decoder for ordinary memory. */
