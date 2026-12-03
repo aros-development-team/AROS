@@ -1,0 +1,16 @@
+include $(SRCDIR)/config/aros.cfg
+
+#
+# isp.device: the VideoCore ISP (Pi 1-4) behind the <hardware/bcm2708_video.h>
+# memory-to-memory interface: Bayer in, YUV and statistics out.
+#
+#MM- workbench-raspi-aarch64 : workbench-devs-isp-bcm2708
+#MM workbench-devs-isp-bcm2708 : includes linklibs linklibs-vcmmal
+
+USER_LDFLAGS := -static
+
+%build_module mmake=workbench-devs-isp-bcm2708 \
+    modname=isp modtype=device \
+    files="isp" uselibs="vcmmal"
+
+%common
