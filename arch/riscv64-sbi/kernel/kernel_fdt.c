@@ -68,6 +68,8 @@ struct fdt_plic_node
 {
     const uint32_t *reg, *ndev, *compat, *intext;
     uint32_t        compatlen, intextlen;
+    /* The cell sizes of its parent bus, for "reg" */
+    uint32_t        addr_cells, size_cells;
 };
 
 /* More PLICs than this - one per socket - and the rest are ignored */
@@ -95,16 +97,15 @@ static int fdt_plic_scontext(const struct fdt_plic_node *n, uint32_t intc)
 }
 
 static void fdt_read_plic(const struct fdt_plic_node *n,
-                          struct krnFDTInfo *info, uint32_t addr_cells,
-                          uint32_t size_cells, const uint32_t *cpu_intc,
+                          struct krnFDTInfo *info, const uint32_t *cpu_intc,
                           uint32_t boot_intc)
 {
     uint32_t c, ncpus = info->ncpus;
 
     if (n->reg)
     {
-        info->plic_base = read_cells(n->reg, addr_cells);
-        info->plic_size = read_cells(n->reg + addr_cells, size_cells);
+        info->plic_base = read_cells(n->reg, n->addr_cells);
+        info->plic_size = read_cells(n->reg + n->addr_cells, n->size_cells);
     }
     if (n->ndev)
         info->plic_ndev = be32(*n->ndev);
@@ -148,6 +149,8 @@ int krnParseFDT(void *dtb, struct krnFDTInfo *info)
     /* The node names at depth 1/2/3 currently being walked */
     const char *node1 = "", *node2 = "", *node3 = "";
     uint32_t addr_cells = 2, size_cells = 2;
+    /* What the level-1 node being walked (/soc) gives its children */
+    uint32_t bus_addr_cells = 2, bus_size_cells = 2;
     /* Which cpu@ node the hart we booted on is, so the right
        supervisor context can be picked out of the PLIC's list */
     int boot_cpu_index = 0;
@@ -203,7 +206,12 @@ int krnParseFDT(void *dtb, struct krnFDTInfo *info)
 
             depth++;
             if (depth == 2)
+            {
                 node1 = name;
+                /* Until the node says otherwise, as the root has it */
+                bus_addr_cells = addr_cells;
+                bus_size_cells = size_cells;
+            }
             else if (depth == 3)
                 node2 = name;
             else if (depth == 4)
@@ -212,7 +220,11 @@ int krnParseFDT(void *dtb, struct krnFDTInfo *info)
             if (depth == 3 && str_eq(node1, "cpus") && str_prefix(node2, "cpu@"))
                 info->ncpus++;
             if (depth == 3)
+            {
                 plic.reg = plic.ndev = plic.compat = plic.intext = (void *)0;
+                plic.addr_cells = bus_addr_cells;
+                plic.size_cells = bus_size_cells;
+            }
             break;
         }
 
@@ -238,6 +250,14 @@ int krnParseFDT(void *dtb, struct krnFDTInfo *info)
                     addr_cells = be32(*val);
                 else if (str_eq(pname, "#size-cells"))
                     size_cells = be32(*val);
+            }
+            else if (depth == 2 && str_eq(pname, "#address-cells") && len >= 4)
+            {
+                bus_addr_cells = be32(*val);
+            }
+            else if (depth == 2 && str_eq(pname, "#size-cells") && len >= 4)
+            {
+                bus_size_cells = be32(*val);
             }
             else if (depth == 2 && str_prefix(node1, "memory") &&
                      str_eq(pname, "reg"))
@@ -360,8 +380,7 @@ int krnParseFDT(void *dtb, struct krnFDTInfo *info)
     {
         if (fdt_plic_scontext(&plics[n], boot_intc) >= 0)
         {
-            fdt_read_plic(&plics[n], info, addr_cells, size_cells, cpu_intc,
-                          boot_intc);
+            fdt_read_plic(&plics[n], info, cpu_intc, boot_intc);
             break;
         }
     }
