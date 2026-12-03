@@ -126,6 +126,11 @@ static int mj_fetchable(const struct M68KEngDomain *dom, uint32_t at)
     return 1;
 }
 
+static ULONG mj_opcode(const struct M68KEngDomain *dom, uint32_t pc)
+{
+    return mj_fetchable(dom, pc) ? (ULONG)(dom->base[pc] << 8 | dom->base[pc + 1]) : 0;
+}
+
 static uint16_t fetch16(struct HJDec *d)
 {
     uint16_t v = 0;
@@ -149,8 +154,16 @@ static uint32_t fetch32(struct HJDec *d)
     return hi << 16 | fetch16(d);
 }
 
-/* One effective address, if its kind is among 'allowed'. */
-static int decode_ea(struct HJDec *d, int mode, int reg, int size, unsigned allowed, struct HJEA *ea)
+struct HJIndirect
+{
+    uint32_t outer;
+    unsigned iis;
+};
+
+/* One effective address, if its kind is among 'allowed'. The integer
+   emitters accept full indexing without a pointer read. */
+static int decode_ea_full(struct HJDec *d, int mode, int reg, int size, unsigned allowed,
+                          struct HJEA *ea, struct HJIndirect *indirect)
 {
     uint32_t base;
     uint16_t ext;
@@ -186,16 +199,24 @@ static int decode_ea(struct HJDec *d, int mode, int reg, int size, unsigned allo
         ea->scale = (uint8_t)((ext >> 9) & 3);
         if (ext & 0x0100)
         {
-            unsigned bd = (ext >> 4) & 3;
+            unsigned bd = (ext >> 4) & 3, iis = ext & 7;
 
-            /* 68020 full format, without memory indirection (IIS=000).
-               BD=00 and bit 3 are reserved. Keep indirect forms outside
-               the subset rather than treating their pointer as data. */
-            if (!bd || (ext & 0x000F))
+            /* BD=00, bit 3 and IIS=100 are reserved. With index
+               suppression, only the pre-indexed indirect codes remain. */
+            if (!bd || (ext & 8) || iis == 4 || (iis && !indirect) ||
+                ((ext & 0x0040) && iis >= 5))
                 return 0;
             ea->base_suppressed = (uint8_t)((ext >> 7) & 1);
             ea->index_suppressed = (uint8_t)((ext >> 6) & 1);
             ea->disp = bd == 2 ? (int16_t)fetch16(d) : bd == 3 ? (int32_t)fetch32(d) : 0;
+            if (iis)
+            {
+                indirect->iis = iis;
+                if ((iis & 3) == 2)
+                    indirect->outer = (uint32_t)(int32_t)(int16_t)fetch16(d);
+                if ((iis & 3) == 3)
+                    indirect->outer = fetch32(d);
+            }
         }
         else
             ea->disp = (int8_t)(ext & 0xFF);
@@ -204,6 +225,11 @@ static int decode_ea(struct HJDec *d, int mode, int reg, int size, unsigned allo
         break;
     }
     return (allowed & M(ea->mode)) != 0;
+}
+
+static int decode_ea(struct HJDec *d, int mode, int reg, int size, unsigned allowed, struct HJEA *ea)
+{
+    return decode_ea_full(d, mode, reg, size, allowed, ea, NULL);
 }
 
 static const uint8_t cond_use[16] =
@@ -751,6 +777,8 @@ static unsigned translate_into(struct HJBackend *b, uint32_t pc, unsigned max, u
 
     while (n < max)
     {
+        if (n && b->dom->fpu_enabled && mj_fpu_candidate((UWORD)mj_opcode(b->dom, at)))
+            break;
         decode_backend(b->dom, at, &insns[n], 1);
         at = insns[n].next;
         if (is_terminator(insns[n++].kind))
@@ -1286,29 +1314,423 @@ static void mj_text(struct M68KEngExit *x, const char *s)
     x->text[i] = 0;
 }
 
-static ULONG mj_opcode(const struct M68KEngDomain *dom, uint32_t pc)
+/* ---- FMOVE at the Line-F instruction boundary ------------------------- */
+
+enum { FP_LONG, FP_SINGLE, FP_EXTENDED, FP_PACKED, FP_WORD, FP_DOUBLE, FP_BYTE };
+enum { FP_REG_MOVE = 0, FP_LOAD = 2, FP_STORE, FP_CONTROL_LOAD, FP_CONTROL_STORE };
+#define FP_INTEGER_BIT (UINT64_C(1) << 63)
+
+struct HJFloat
 {
-    return mj_fetchable(dom, pc) ? (ULONG)(dom->base[pc] << 8 | dom->base[pc + 1]) : 0;
+    uint64_t sig;
+    uint16_t se;
+};
+
+/* Widen binary and signed integer operands without using host FP.
+   Extended operands go through the raw 80-bit path. */
+static struct HJFloat fpu_decode_scalar(unsigned format, uint64_t bits, unsigned size)
+{
+    struct HJFloat value;
+    int exponent;
+    unsigned sign;
+
+    if (format == FP_SINGLE || format == FP_DOUBLE)
+    {
+        unsigned frac = format == FP_SINGLE ? 23 : 52;
+        unsigned bias = format == FP_SINGLE ? 127 : 1023;
+        unsigned exp = (unsigned)(bits >> frac) & (2 * bias + 1);
+
+        sign = (unsigned)(bits >> (size * 8 - 1));
+        value.sig = (bits & ((UINT64_C(1) << frac) - 1)) << (63 - frac);
+        if (exp == 2 * bias + 1)
+        {
+            value.se = (uint16_t)(sign << 15 | 0x7FFF);
+            return value;
+        }
+        exponent = (int)(exp ? exp : 1) - (int)bias;
+        if (exp)
+            value.sig |= FP_INTEGER_BIT;
+    }
+    else
+    {
+        uint64_t modulus = UINT64_C(1) << (size * 8);
+        uint64_t magnitude;
+
+        sign = bits >= modulus / 2;
+        magnitude = sign ? modulus - bits : bits;
+
+        value.sig = magnitude << (64 - size * 8);
+        exponent = size * 8 - 1;
+    }
+
+    if (value.sig)
+    {
+        while (!(value.sig & FP_INTEGER_BIT))
+        {
+            value.sig <<= 1;
+            exponent--;
+        }
+        value.se = (uint16_t)(sign << 15 | (unsigned)(exponent + 16383));
+    }
+    else
+        value.se = (uint16_t)(sign << 15);
+    return value;
 }
 
-static int mj_fpu_from_block(struct M68KEngCPU *owner, uint32_t pc, UWORD extension)
+/* Return a result only when no bits or range are lost. Check this before
+   resolving an indirect EA, which can read through the host. */
+static int fpu_encode_exact(struct HJFloat value, unsigned format, unsigned size, uint64_t *bits)
+{
+    unsigned exp = value.se & 0x7FFF;
+    unsigned sign = value.se >> 15;
+    int exponent = (int)exp - 16383;
+    unsigned shift;
+
+    if (format == FP_SINGLE || format == FP_DOUBLE)
+    {
+        unsigned frac = format == FP_SINGLE ? 23 : 52;
+        int bias = format == FP_SINGLE ? 127 : 1023;
+        uint64_t fraction = value.sig & ~FP_INTEGER_BIT;
+
+        *bits = (uint64_t)sign << (size * 8 - 1);
+        shift = 63 - frac;
+        if (exp == 0x7FFF)
+        {
+            /* Signaling NaNs need the exception and quieting path. */
+            if (fraction && !(fraction & (FP_INTEGER_BIT >> 1)))
+                return 0;
+            *bits |= (uint64_t)(2 * bias + 1) << frac;
+        }
+        else if (!exp && !value.sig)
+            return 1;
+        else
+        {
+            if (!exp || !(value.sig & FP_INTEGER_BIT) || exponent > bias)
+                return 0;
+            if (exponent >= 1 - bias)
+                *bits |= (uint64_t)(exponent + bias) << frac;
+            else
+            {
+                shift += (unsigned)(1 - bias - exponent);
+                fraction = value.sig;
+            }
+        }
+        if (shift >= 64 || (fraction & ((UINT64_C(1) << shift) - 1)))
+            return 0;
+        *bits |= fraction >> shift;
+        return 1;
+    }
+
+    *bits = 0;
+    if (!exp && !value.sig)
+        return 1;
+    if (exponent < 0 || exponent >= (int)(size * 8) - 1 + (int)sign ||
+        !(value.sig & FP_INTEGER_BIT))
+        return 0;
+    shift = 63 - (unsigned)exponent;
+    if (value.sig & ((UINT64_C(1) << shift) - 1))
+        return 0;
+    *bits = value.sig >> shift;
+    if (sign)
+    {
+        if (*bits > (UINT64_C(1) << (size * 8 - 1)))
+            return 0;
+        *bits = (UINT64_C(1) << (size * 8)) - *bits;
+    }
+    return 1;
+}
+
+static uint64_t fpu_bits(const uint16_t *words, unsigned size)
+{
+    uint64_t value = words[0];
+
+    for (unsigned i = 1; i < size / 2; i++)
+        value = value << 16 | words[i];
+    return size == 1 ? value & 0xFF : value;
+}
+
+static void fpu_words(uint16_t *words, unsigned size, uint64_t bits)
+{
+    unsigned count = size == 1 ? 1 : size / 2;
+
+    for (unsigned i = count; i > 0; i--)
+    {
+        words[i - 1] = (uint16_t)bits;
+        bits >>= 16;
+    }
+}
+
+static uint32_t fpu_address(struct HJCpu *c, const struct M68KEngFPUStep *step,
+                            const struct HJEA *ea, const struct HJIndirect *indirect,
+                            unsigned stride)
+{
+    uint32_t base, index = 0;
+
+    switch (ea->mode)
+    {
+    case EA_ABS:
+    case EA_PCDISP: return ea->value;
+    case EA_PRE: return step->a[ea->reg] - stride;
+    case EA_IND:
+    case EA_POST: return step->a[ea->reg];
+    default: break;
+    }
+    base = ea->mode == EA_PCIDX ? ea->value :
+        (ea->base_suppressed ? 0 : step->a[ea->reg]) + (uint32_t)ea->disp;
+    if ((ea->mode == EA_IDX || ea->mode == EA_PCIDX) && !ea->index_suppressed)
+    {
+        index = ea->xreg < 8 ? step->d[ea->xreg] : step->a[ea->xreg - 8];
+        if (!ea->xlong)
+            index = (uint32_t)(int32_t)(int16_t)index;
+        index <<= ea->scale;
+    }
+    if (!indirect->iis)
+        return base + index;
+    if (indirect->iis < 4)
+    {
+        base += index;
+        index = 0;
+    }
+    return slow_access(c->st, base, 0, SLOW_R32, step->pc) + index + indirect->outer;
+}
+
+static void fpu_transfer_memory(struct HJCpu *c, uint32_t pc, uint32_t addr, unsigned size,
+                                 uint16_t *words, int out, int push_controls)
+{
+    unsigned count = size / 2;
+
+    if (size == 1)
+    {
+        if (out)
+            mj_write(c, addr, 1, words[0] & 0xFF, pc);
+        else
+            words[0] = (uint16_t)mj_read(c, addr, 1, pc);
+    }
+    else if (out && push_controls)
+    {
+        /* Each predecrement pushes a longword. The final image
+           has FPCR, FPSR and FPIAR in ascending addresses. */
+        for (unsigned i = count; i > 0; i -= 2)
+        {
+            mj_write(c, addr + 2 * (i - 2), 2, words[i - 2], pc);
+            mj_write(c, addr + 2 * (i - 1), 2, words[i - 1], pc);
+        }
+    }
+    else
+    {
+        for (unsigned i = 0; i < count; i++)
+        {
+            if (out)
+                mj_write(c, addr + 2 * i, 2, words[i], pc);
+            else
+                words[i] = (uint16_t)mj_read(c, addr + 2 * i, 2, pc);
+        }
+    }
+}
+
+static void fpu_move_status(struct M68KEngFPUState *fpu, struct HJFloat value,
+                             int out, uint32_t pc)
+{
+    unsigned exp = value.se & 0x7FFF;
+    uint32_t cc = (value.se & 0x8000) ? 0x08000000 : 0;
+
+    if (exp == 0x7FFF)
+        cc |= (value.sig & ~FP_INTEGER_BIT) ? 0x01000000 : 0x02000000;
+    else if (!exp && !value.sig)
+        cc |= 0x04000000;
+    fpu->fpsr &= ~0x0000FF00u;    /* clear current exception status */
+    if (!out)
+        fpu->fpsr = (fpu->fpsr & ~0x0F000000u) | cc;
+    fpu->fpiar = pc;
+}
+
+/* Both callers supply the first two words. All further instruction words
+   must be fetchable before a data access or architectural update. */
+LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step)
+{
+    static const unsigned sizes[] = {4, 4, 12, 0, 2, 8, 1, 0};
+    static const uint32_t masks[] = {0x0000FFF0u, 0x0FFFFFF8u, 0xFFFFFFFFu};
+    struct M68KEngFPUState *fpu = &owner->fpu;
+    ULONG *controls[] = {&fpu->fpcr, &fpu->fpsr, &fpu->fpiar};
+    struct HJCpu *c = owner->tr;
+    struct HJDec d = { .dom = owner->domain, .at = step->pc + 4 };
+    struct HJEA ea;
+    struct HJIndirect indirect = {0};
+    struct HJFloat value = {0};
+    uint16_t words[6] = {0};
+    unsigned extension = step->extension, kind = extension >> 13;
+    unsigned mode = (step->opcode >> 3) & 7, reg = step->opcode & 7;
+    unsigned format = (extension >> 10) & 7, fp = (extension >> 7) & 7;
+    unsigned precision = (fpu->fpcr >> 6) & 3;
+    unsigned size = sizes[format], allowed, stride, count;
+    uint32_t addr;
+    int control = kind == FP_CONTROL_LOAD || kind == FP_CONTROL_STORE;
+    int out = kind == FP_STORE || kind == FP_CONTROL_STORE;
+
+    if (kind == FP_REG_MOVE)
+    {
+        uint64_t bits;
+
+        if ((step->opcode & 0x3F) || (extension & 0x7F) || precision == 3)
+            return M68KENG_ERR_UNSUPPORTED;
+        value.sig = fpu->fp_significand[format];
+        value.se = fpu->fp_sign_exp[format];
+        if (precision == 1 && !fpu_encode_exact(value, FP_SINGLE, 4, &bits))
+            return M68KENG_ERR_UNSUPPORTED;
+        if (precision == 2 && !fpu_encode_exact(value, FP_DOUBLE, 8, &bits))
+            return M68KENG_ERR_UNSUPPORTED;
+    }
+    else
+    {
+        if (control)
+        {
+            if (!format || (extension & 0x3FF))
+                return M68KENG_ERR_UNSUPPORTED;
+            size = 4 * ((format >> 2) + ((format >> 1) & 1) + (format & 1));
+        }
+        else if ((kind != FP_LOAD && kind != FP_STORE) || !size || (extension & 0x7F))
+            return M68KENG_ERR_UNSUPPORTED;
+
+        /* Only source formats whose entire precision fits are safe to
+           read under a narrower FPCR setting. */
+        if (!out && !control && (precision == 3 ||
+            (precision && format == FP_EXTENDED) ||
+            (precision == 1 && (format == FP_LONG || format == FP_DOUBLE))))
+            return M68KENG_ERR_UNSUPPORTED;
+
+        allowed = out ? M_MALT : (M_DATA & ~(M(EA_DN) | M(EA_IMM)));
+        if (size <= 4)
+            allowed |= M(EA_DN);
+        if (control && format == 1)
+            allowed |= M(EA_AN);
+        stride = size == 1 && reg == 7 ? 2 : size;
+        count = size == 1 ? 1 : size / 2;
+
+        if (!out && mode == 7 && reg == 4)
+        {
+            ea.mode = EA_IMM;
+            for (unsigned i = 0; i < count; i++)
+                words[i] = fetch16(&d);
+        }
+        else if (!decode_ea_full(&d, mode, reg, size, allowed, &ea, &indirect))
+            return M68KENG_ERR_UNSUPPORTED;
+        if (d.bad)
+            return M68KENG_ERR_UNSUPPORTED;
+
+        if (kind == FP_STORE)
+        {
+            uint64_t bits;
+
+            value.sig = fpu->fp_significand[fp];
+            value.se = fpu->fp_sign_exp[fp];
+            if (format == FP_EXTENDED)
+            {
+                words[0] = value.se;
+                fpu_words(words + 2, 8, value.sig);
+            }
+            else
+            {
+                if (!fpu_encode_exact(value, format, size, &bits))
+                    return M68KENG_ERR_UNSUPPORTED;
+                fpu_words(words, size, bits);
+            }
+        }
+        else if (out)
+        {
+            unsigned n = 0;
+
+            for (unsigned i = 0; i < 3; i++)
+                if (format & (4u >> i))
+                {
+                    fpu_words(words + n, 4, *controls[i] & masks[i]);
+                    n += 2;
+                }
+        }
+
+        c->st->abort = 0;
+        if (ea.mode == EA_AN || ea.mode == EA_DN)
+        {
+            ULONG *dst = ea.mode == EA_AN ? &step->a[reg] : &step->d[reg];
+
+            if (out)
+            {
+                uint32_t mask = UINT32_MAX >> (32 - 8 * size);
+
+                *dst = (*dst & ~mask) | (uint32_t)fpu_bits(words, size);
+            }
+            else
+                fpu_words(words, size, *dst);
+        }
+        else if (ea.mode != EA_IMM)
+        {
+            addr = fpu_address(c, step, &ea, &indirect, stride);
+            fpu_transfer_memory(c, step->pc, addr, size, words, out, control && ea.mode == EA_PRE);
+            if (c->st->abort)
+                return M68KENG_ERR_STATE;  /* terminal, possibly partial transfers */
+
+            if (ea.mode == EA_PRE)
+                step->a[reg] = addr;
+            if (ea.mode == EA_POST)
+                step->a[reg] = addr + stride;
+        }
+
+        if (control && !out)
+        {
+            unsigned n = 0;
+
+            for (unsigned i = 0; i < 3; i++)
+                if (format & (4u >> i))
+                {
+                    *controls[i] = (uint32_t)fpu_bits(words + n, 4) & masks[i];
+                    n += 2;
+                }
+        }
+        else if (!out)
+        {
+            if (format == FP_EXTENDED)
+            {
+                value.se = words[0];
+                value.sig = fpu_bits(words + 2, 8);
+            }
+            else
+                value = fpu_decode_scalar(format, fpu_bits(words, size), size);
+        }
+    }
+
+    if (!control)
+    {
+        if (!out)
+        {
+            fpu->fp_significand[fp] = value.sig;
+            fpu->fp_sign_exp[fp] = value.se;
+        }
+        fpu_move_status(fpu, value, out, step->pc);
+    }
+    step->next_pc = d.at;
+    return M68KENG_OK;
+}
+
+static LONG mj_fpu_from_block(struct M68KEngCPU *owner, uint32_t pc, UWORD opcode, UWORD extension)
 {
     struct HJState *st = owner->tr->st;
     struct M68KEngFPUStep step;
-
-    if (!mj_fpu_candidate(M68KJIT_FPU_STUB_OPCODE, extension))
-        return 0;
+    LONG result;
 
     step.size_of = sizeof(step);
     step.pc = pc;
     memcpy(step.d, st->d, sizeof(step.d));
     memcpy(step.a, st->a, sizeof(step.a));
     step.sr = (UWORD)mj_tr_get_reg(owner, M68KENG_REG_SR);
-    step.opcode = M68KJIT_FPU_STUB_OPCODE;
+    step.opcode = opcode;
     step.extension = extension;
-    mj_fpu_complete(owner, &step);
-    st->pc = step.next_pc;
-    return 1;
+    result = mj_tr_fpu_step(owner, &step);
+    if (result == M68KENG_OK)
+    {
+        memcpy(st->d, step.d, sizeof(step.d));
+        memcpy(st->a, step.a, sizeof(step.a));
+        st->pc = step.next_pc;
+    }
+    return result;
 }
 
 /* The F-line encodings of 68040 integer-unit instructions: CINV, CPUSH,
@@ -1386,6 +1808,7 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x)
     for (;;)
     {
         uint32_t pc = st->pc, reason;
+        ULONG opcode = 0;
         struct HJBlock *blk;
 
         if (pc & 1)
@@ -1399,6 +1822,39 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x)
         {
             mj_exit(x, M68KENG_STOP_PC_OUTSIDE, pc, retired);
             x->address = pc;
+            return;
+        }
+        /* An FP instruction begins in C after the preceding block has
+           committed its integer registers. No FP code is emitted. */
+        if (dom->fpu_enabled)
+            opcode = mj_opcode(dom, pc);
+        if (mj_fpu_candidate((UWORD)opcode))
+        {
+            LONG result;
+
+            if (!mj_fetchable(dom, pc + 2))
+            {
+                mj_exit(x, M68KENG_STOP_UNSUPPORTED, pc, retired);
+                x->opcode = opcode;
+                return;
+            }
+            result = mj_fpu_from_block(owner, pc, (UWORD)opcode, (UWORD)mj_opcode(dom, pc + 2));
+            if (result == M68KENG_OK)
+            {
+                if (++retired >= budget)
+                {
+                    mj_exit(x, M68KENG_STOP_BUDGET, st->pc, retired);
+                    return;
+                }
+                continue;
+            }
+            if (result != M68KENG_ERR_UNSUPPORTED)
+            {
+                mj_exit(x, M68KENG_STOP_HOST, pc, retired);
+                mj_text(x, "an FPU host access asked to stop");
+                return;
+            }
+            mj_classify(dom, x, pc, retired);
             return;
         }
         blk = get_block(c, pc);
@@ -1445,32 +1901,17 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x)
             mj_text(x, "divisor read through the host");
             return;
         }
-        /* The translated stub ended at the FPU opcode without effects.
-           A completed helper owns that instruction and advances the PC.
-           If it declines, Moira still owns the original boundary. */
+        /* A cached BASE block may still end at the old Line-F stub
+           when the host fixture enables the helper on a live domain. */
         pc = st->pc;
-        if (dom->fpu_enabled && mj_opcode(dom, pc) == M68KJIT_FPU_STUB_OPCODE)
+        if (dom->fpu_enabled && mj_fpu_candidate((UWORD)mj_opcode(dom, pc)))
         {
             if (retired >= budget)
             {
                 mj_exit(x, M68KENG_STOP_BUDGET, pc, retired);
                 return;
             }
-            if (!mj_fetchable(dom, pc + 2))
-            {
-                mj_exit(x, M68KENG_STOP_UNSUPPORTED, pc, retired);
-                x->opcode = M68KJIT_FPU_STUB_OPCODE;
-                return;
-            }
-            if (mj_fpu_from_block(owner, pc, (UWORD)mj_opcode(dom, pc + 2)))
-            {
-                if (++retired >= budget)
-                {
-                    mj_exit(x, M68KENG_STOP_BUDGET, st->pc, retired);
-                    return;
-                }
-                continue;
-            }
+            continue;
         }
         mj_classify(dom, x, pc, retired);
         return;

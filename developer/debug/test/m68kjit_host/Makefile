@@ -50,7 +50,7 @@ endif
 
 vpath %.c $(ENGINE) .
 
-.PHONY: all check clean
+.PHONY: all check check-fpu-fmove clean
 
 all: $(BUILD)/asan/m68kjit_host_tests $(BUILD)/o2/m68kjit_host_tests $(BUILD)/o2/m68kjit_moira_compare
 
@@ -69,6 +69,8 @@ $(BUILD)/asan/%.o: %.c $(HEADERS)
 $(BUILD)/o2/%.o: %.c $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(O2FL) -c $< -o $@
+
+$(BUILD)/asan/m68kjit_host_tests.o $(BUILD)/o2/m68kjit_host_tests.o: regressions/test_fpu_fmove.c
 
 $(BUILD)/o2/m68kjit_moira_compare.o: m68kjit_moira_compare.cpp $(HEADERS)
 	@mkdir -p $(@D)
@@ -89,6 +91,12 @@ check: all
 	$(BUILD)/asan/m68kjit_host_tests
 	$(BUILD)/o2/m68kjit_host_tests
 	$(BUILD)/o2/m68kjit_moira_compare $(COMPARE)
+
+check-fpu-fmove: $(BUILD)/asan/m68kjit_host_tests $(BUILD)/o2/m68kjit_host_tests
+	ASAN_OPTIONS=halt_on_error=1:abort_on_error=0:detect_leaks=0 \
+	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+	$(BUILD)/asan/m68kjit_host_tests --fpu-fmove
+	$(BUILD)/o2/m68kjit_host_tests --fpu-fmove
 
 clean:
 	rm -rf $(BUILD)

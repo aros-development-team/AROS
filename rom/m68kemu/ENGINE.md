@@ -150,16 +150,17 @@ IRC, all D and A registers, and the complete guest SR. The base
 
 On the LC040 fallback, Moira calls the Line-F delegate after selecting
 the instruction and before entering the guest exception. Success
-completes one instruction and writes only the even continuation
-`next_pc`. A private C++ return unwinds to the driver, which refills
+completes one instruction and writes the even continuation `next_pc`
+and the committed D/A values. The host applies those values to the active
+register bank. A private C++ return unwinds to the driver, which refills
 prefetch, polls IPL on the second word and preserves the pending trace.
 `ERR_UNSUPPORTED` lets Moira finish its original Line-F exception,
 including delivery through the active guest vector. Other errors
 terminate the run. The operation checks the record size, domain busy
 state and current memory map. The run counter and retired total from
 `get_stats` cover `run()`; the host accounts for interpreter dispatch
-separately. Architectural FPU exceptions and committed integer
-register updates need further ABI support before the profile is offered.
+separately. Architectural FPU exceptions need further ABI support before
+the profile is offered.
 
 A child starts on a fresh engine CPU. Each same-task callback copies the
 outer CPU's architectural FP bank and controls into a CPU reserved for

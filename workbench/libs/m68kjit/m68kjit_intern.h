@@ -76,17 +76,14 @@ const struct M68KEngOps *M68KJit_GetEngineTable(ULONG abi_major);
 void *mj_alloc(size_t size);            /* zeroed; NULL on failure */
 void mj_free(void *p, size_t size);     /* NULL is ignored */
 void mj_count(uint64_t *counter, uint64_t n);
-/* Single encoding reserved for the qualification stub. */
-#define M68KJIT_FPU_STUB_OPCODE 0xF200u
-
-static inline int mj_fpu_candidate(UWORD opcode, UWORD extension)
+/* Coprocessor ID 1, general instruction class. */
+static inline int mj_fpu_candidate(UWORD opcode)
 {
-    return opcode == M68KJIT_FPU_STUB_OPCODE && extension == 0;
+    return (opcode & 0xFFC0u) == 0xF200u;
 }
 
-void mj_fpu_complete(struct M68KEngCPU *cpu, struct M68KEngFPUStep *step);
-
 /* m68kjit_translate.c: the translator as the engine uses it */
+LONG mj_tr_fpu_step(struct M68KEngCPU *cpu, struct M68KEngFPUStep *step);
 int mj_tr_runs(void);
 #ifdef M68KJIT_TEST_SEAMS
 const char *mj_tr_exec_memory_kind(void);       /* for a line of the host checks */

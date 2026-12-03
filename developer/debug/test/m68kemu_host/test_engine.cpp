@@ -169,6 +169,8 @@ static LONG e_fpu_step(struct M68KEngCPU *cpu, struct M68KEngFPUStep *step)
     if (step->opcode != 0xF200 || step->extension != 0)
         return M68KENG_ERR_UNSUPPORTED;
     e_fpu_complete(c, step->pc, step->sr, step->a[7], false);
+    step->d[3] = 0x89ABCDEF;
+    step->a[2] += 12;
     step->next_pc = step->pc + 4;
     return M68KENG_OK;
 }
@@ -478,6 +480,7 @@ static void t_fpu_arbitration()
         cpu.setVBR(vbr);
         cpu.setSR(0xA000);
         cpu.setA(7, ctx->stack_top);
+        cpu.setA(2, 0x1234);
         cpu.engSetPC(entry);
         // Change both words after prefetch. The selected instruction uses IRD/IRC.
         m68k_write16(ctx, entry, 0x4E71);
@@ -489,6 +492,7 @@ static void t_fpu_arbitration()
         fpu_fallback(cpu);
         CHK(d.fpu_attempts == 1 && d.fpu_count == 1 && cpu.getPC0() == entry + 4 &&
             d.fp[0].sr == 0xA000, "traced instruction did not complete once");
+        CHK(cpu.getD(3) == 0x89ABCDEF && cpu.getA(2) == 0x1240, "committed FPU D/A updates");
         CHK(cpu.getPC() == entry + 4 && cpu.getIRD() == 0xF200 && cpu.getIRC() == 0 &&
             cpu.watches == 1 && cpu.breaks == 0, "prefetch or traced breakpoint");
         CHK(!cpu.vector_jumps && !ctx->last_exc && cpu.getA(7) == ctx->stack_top &&

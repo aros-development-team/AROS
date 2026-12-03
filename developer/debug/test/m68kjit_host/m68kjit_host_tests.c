@@ -835,16 +835,9 @@ static void t_fpu_state(void)
     m_close(&m);
 }
 
-static LONG call_fpu_step(struct M68KEngCPU *cpu, struct M68KEngFPUStep *step)
-{
-    if (ops->size_of < M68KENG_V11_SIZE_FPU_STEP_OPS || !ops->fpu_step)
-        return M68KENG_ERR_CAPS;
-    return ops->fpu_step(cpu, step);
-}
-
 static void t_fpu_dispatch(void)
 {
-    const UWORD program[] = {0x702A, 0xF200, 0, 0xF200, 0, 0x4E71};
+    const UWORD program[] = {0x702A, 0xF200, 0x0080, 0xF200, 0x0100, 0x4E71};
     struct M68KEngFPUState want = fpu_reset;
     struct M68KEngFPUStep step =
     {
@@ -862,7 +855,7 @@ static void t_fpu_dispatch(void)
     }
 
     CHECK(ops->caps == M68KENG_CAP_BASE && ops->fpu_profile == M68KENG_FPU_PROFILE_NONE);
-    CHECK(call_fpu_step(m.c, &step) == M68KENG_ERR_UNSUPPORTED);
+    CHECK(ops->fpu_step(m.c, &step) == M68KENG_ERR_UNSUPPORTED);
     CHECK(step.next_pc == 0xABCDEF00);
     x = one(&m, program, sizeof(program) / sizeof(*program), 2);
     CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 11 && x.retired == 1);
@@ -872,7 +865,7 @@ static void t_fpu_dispatch(void)
     x = one(&m, program, sizeof(program) / sizeof(*program), 2);
     CHECK(x.reason == M68KENG_STOP_BUDGET && x.retired == 2 && x.pc == step.pc);
     CHECK(reg(m.c, R_D(0)) == 42 && reg(m.c, M68KENG_REG_PC) == step.pc);
-    want.fpsr = 1;
+    want.fpsr = 0x04000000;  /* FMOVE of positive zero */
     want.fpiar = L_ENTRY + 2;
     expect_fpu(m.c, &want);
 
@@ -885,18 +878,17 @@ static void t_fpu_dispatch(void)
     expect_fpu(m.c, &want);
 
     step.size_of = M68KENG_FPU_V1_SIZE_STEP - 1;
-    CHECK(call_fpu_step(m.c, &step) == M68KENG_ERR_SIZE);
+    CHECK(ops->fpu_step(m.c, &step) == M68KENG_ERR_SIZE);
     step.size_of = sizeof(step);
     step.extension = 1;
-    CHECK(call_fpu_step(m.c, &step) == M68KENG_ERR_UNSUPPORTED);
+    CHECK(ops->fpu_step(m.c, &step) == M68KENG_ERR_UNSUPPORTED);
     CHECK(step.next_pc == 0xABCDEF00);
     expect_fpu(m.c, &want);
 
-    step.extension = 0;
-    CHECK(call_fpu_step(m.c, &step) == M68KENG_OK);
+    step.extension = 0x0100;
+    CHECK(ops->fpu_step(m.c, &step) == M68KENG_OK);
     CHECK(step.next_pc == step.pc + 4 && step.sr == 0x8000 && !m.h.nlog);
     CHECK(reg(m.c, M68KENG_REG_PC) == step.pc && reg(m.c, R_D(0)) == 42);
-    want.fpsr = 2;
     want.fpiar = step.pc;
     expect_fpu(m.c, &want);
     m_close(&m);
@@ -2697,7 +2689,17 @@ static void t_div_host_read(void)
     m_close(&m);
 }
 
-int main(void)
+#include "regressions/test_fpu_fmove.c"
+
+static void check_fmove(void)
+{
+    group("fpu-dispatch", t_fpu_dispatch);
+    group("fpu-exact", t_fpu_exact);
+    group("fpu-bus", t_fpu_bus);
+    group("fpu-control", t_fpu_control);
+}
+
+int main(int argc, char **argv)
 {
     ops = M68KJit_GetEngineTable(M68KENG_ABI_MAJOR);
     if (!ops)
@@ -2710,11 +2712,16 @@ int main(void)
         printf("SKIP: no code generator for this processor (%s): AArch64 Darwin or Linux, x86_64 or riscv64 Linux\n", mj_tr_exec_memory_kind());
         return 1;
     }
+    if (argc == 2 && strcmp(argv[1], "--fpu-fmove") == 0)
+    {
+        check_fmove();
+        return failures ? 1 : 0;
+    }
     group("discovery", t_discovery);                 /* 1 */
     group("size-and-version", t_sizes);              /* 2 */
     group("fpu-profile", t_fpu_profile);
     group("fpu-state", t_fpu_state);
-    group("fpu-dispatch", t_fpu_dispatch);
+    check_fmove();
     group("allocation-failure", t_alloc_failure);    /* 3 */
     group("lifecycle-and-leaks", t_lifecycle);       /* 4 */
     group("registers", t_registers);                 /* 5 */

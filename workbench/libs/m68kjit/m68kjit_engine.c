@@ -333,15 +333,6 @@ static LONG mj_prepare_map(struct M68KEngDomain *dom)
     return M68KENG_OK;
 }
 
-void mj_fpu_complete(struct M68KEngCPU *c, struct M68KEngFPUStep *step)
-{
-    /* Qualification stub for one encoding. This counter witnesses which
-       CPU handled the instruction and how often the dispatch committed. */
-    c->fpu.fpsr++;
-    c->fpu.fpiar = step->pc;
-    step->next_pc = step->pc + 4;
-}
-
 static LONG mj_fpu_step(struct M68KEngCPU *c, struct M68KEngFPUStep *step)
 {
     struct M68KEngDomain *dom;
@@ -356,7 +347,7 @@ static LONG mj_fpu_step(struct M68KEngCPU *c, struct M68KEngFPUStep *step)
     dom = c->domain;
     if (dom->busy)
         return M68KENG_ERR_STATE;
-    if (!dom->fpu_enabled || !mj_fpu_candidate(step->opcode, step->extension))
+    if (!dom->fpu_enabled || !mj_fpu_candidate(step->opcode))
         return M68KENG_ERR_UNSUPPORTED;
     if (step->pc > dom->size - 4)
         return M68KENG_ERR_UNSUPPORTED;
@@ -364,9 +355,9 @@ static LONG mj_fpu_step(struct M68KEngCPU *c, struct M68KEngFPUStep *step)
     if (err != M68KENG_OK)
         return err;
     dom->busy = 1;
-    mj_fpu_complete(c, step);
+    err = mj_tr_fpu_step(c, step);
     dom->busy = 0;
-    return M68KENG_OK;
+    return err;
 }
 
 static LONG mj_run(struct M68KEngCPU *c, ULONG budget, struct M68KEngExit *exit)

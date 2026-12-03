@@ -273,6 +273,11 @@ public:
             engFault("failed to retire the FPU instruction", getPC0(), opcode, "");
             throw LineFReturn{getPC0(), false};
         }
+        for (int i = 0; i < 8; i++)
+        {
+            setD(i, step.d[i]);
+            setA(i, step.a[i]);
+        }
         throw LineFReturn{step.next_pc, true};
     }
 

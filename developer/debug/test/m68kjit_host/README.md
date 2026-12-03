@@ -40,6 +40,23 @@ make ARCH=riscv64 CC="riscv64-linux-gnu-gcc --sysroot=$SYSROOT -march=rv64gc_zba
 qemu-riscv64 -cpu rv64,zba=true,zbb=true -L $SYSROOT/usr/riscv64-linux-gnu build/o2/m68kjit_host_tests
 ```
 
+## FMOVE qualification
+
+`make check-fpu-fmove` runs the focused cases in the native and
+ASan/UBSan builds. It requires the host JIT backend and can run without
+Moira. To use the same fixture with another engine source tree, run
+`python3 regressions/run_fpu_fmove.py --source-root /path/to/aros`.
+`--prepare-only` prints both build and run recipes.
+
+The fixture enables the private FPU seam after creating a BASE domain.
+Expected bits are derived from powers of two, IEEE field layout and
+literal guest memory images. The cases check register and control moves,
+extended payload and padding, exact binary/integer transfers, PC-relative
+and memory-indirect addressing, A7 byte stride, callback order, terminal
+host abort, and the difference between helper retirement and translated
+instruction counts. Reserved and inexact cases follow the existing
+Line-F path. The qualification seam is exercised directly in both builds.
+
 ## What is checked
 
 28 groups. A stub host owns the guest memory (1 MiB in most groups, 16 or

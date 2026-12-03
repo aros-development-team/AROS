@@ -186,7 +186,8 @@ struct M68KEngFPUState
 };
 
 /* Integer boundary for an external FPU step. The instruction words come
-   from the caller's prefetch. A7 is the currently active stack pointer. */
+   from the caller's prefetch. On success d and a include committed updates.
+   A7 is the currently active stack pointer. */
 struct M68KEngFPUStep
 {
     ULONG size_of;
