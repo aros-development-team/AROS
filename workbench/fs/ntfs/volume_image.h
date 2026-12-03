@@ -8,12 +8,14 @@
 #include <stdio.h>
 
 #include "ntfs_record.h"
+#include "ntfs_format.h"
+#include "ntfs_journal_disk.h"
 
 /* First supported raw image profile. Offsets fit in a 32-bit signed long. */
 #define IMAGE_SECTOR 512u
 #define IMAGE_CLUSTER 4096u
 #define IMAGE_RECORD 1024u
-#define IMAGE_MAX_BYTES (1024u * 1024u * 1024u)
+#define IMAGE_MAX_BYTES NTFS_FORMAT_MAX_PARTITION_BYTES
 #define IMAGE_MAX_RECORDS 65536u
 
 #define AT_STANDARD_INFORMATION 0x10u
@@ -62,6 +64,5 @@ static inline int JournalPartitionStartFits(uint64_t start, uint64_t image_bytes
 }
 
 int CheckVolumeImage(FILE *);
-int FormatVolumeImage(FILE *, unsigned mib, const char *label, uint64_t partition_start);
 
 #endif

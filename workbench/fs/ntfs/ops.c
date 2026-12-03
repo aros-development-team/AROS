@@ -74,73 +74,25 @@ LONG OpCopyLock(struct ExtFileLock *lock, struct ExtFileLock **copy)
 
 LONG OpLockParent(struct ExtFileLock *lock, struct ExtFileLock **parent)
 {
+    struct DirEntry entry = {0};
+    struct FSData *volume = glob->data;
     LONG err;
-    struct DirEntry de;
-    struct DirHandle dh;
-    struct NTFSMFTAttr dirattr;
-    struct MFTAttr *attrentry;
 
-    D(bug("[NTFS]: %s(lock @ 0x%p)\n", __func__, lock));
-
-    if (parent == NULL) {
-        D(bug("[NTFS] %s: NULL parent pointer\n", __func__));
+    if (parent == NULL)
         return ERROR_REQUIRED_ARG_MISSING;
-    }
 
-    // the root has no parent, but as a special case we have to return success
-    // with the zero lock
-    if (lock == NULL || lock->gl == &glob->data->info->root_lock) {
+    if (lock == NULL || lock->gl == &volume->info->root_lock) {
         *parent = NULL;
         return 0;
     }
 
-    // if we're in the root directory, then the root is our parent
-    if (lock->gl->dir_cluster == glob->data->info->root_lock.dir_cluster)
+    if (lock->gl->dir_cluster == volume->info->root_lock.dir_cluster)
         return LockRoot(SHARED_LOCK, parent);
 
-    memset(&de, 0, sizeof(struct DirEntry));
-    memset(&dh, 0, sizeof(struct DirHandle));
-
-    // get the parent dir
-    if (lock->gl->attr & ATTR_DIRECTORY) {
-        dh.ioh.mft.mftrec_no = lock->dir->ioh.mft.mftrec_no;
-        if ((err = InitDirHandle(glob->data, &dh, FALSE)) != 0)
-            return err;
-
-        if ((err = GetDirEntryByPath(&dh, "/", 1, &de)) != 0) {
-            ReleaseDirHandle(&dh);
-            return err;
-        }
-    } else {
-        dh.ioh.mft.mftrec_no = lock->gl->dir_cluster / glob->data->mft_size;
-        if ((err = InitDirHandle(glob->data, &dh, FALSE)) != 0)
-            return err;
-
-        INIT_MFTATTRIB(&dirattr, &dh.ioh.mft);
-        attrentry = FindMFTAttrib(&dirattr, AT_FILENAME);
-        attrentry = (struct MFTAttr *)((IPTR)attrentry + AROS_LE2WORD(attrentry->data.resident.value_offset));
-
-        // take us up
-        dh.ioh.mft.mftrec_no = AROS_LE2QUAD(*(UQUAD *)((IPTR)attrentry)) & MFTREF_MASK;
-        if (dh.ioh.mft.mftrec_no == 0x2)
-            dh.ioh.mft.mftrec_no = FILE_ROOT;
-        dh.ioh.first_cluster = dh.ioh.mft.mftrec_no * glob->data->mft_size;
-        D(bug("[NTFS] %s: parent_mft = %u [%u]\n", __func__, (IPTR)(dh.ioh.first_cluster / glob->data->mft_size), (IPTR)dh.ioh.mft.mftrec_no));
-        ReleaseDirHandle(&dh);
-        if ((err = InitDirHandle(dh.ioh.data, &dh, TRUE)) != 0)
-            return err;
-
-        if ((err = GetDirEntryByCluster(&dh, lock->gl->dir_cluster, &de)) != 0) {
-            ReleaseDirHandle(&dh);
-            return err;
-        }
-    }
-
-    D(bug("[NTFS] %s: found parent!\n", __func__));
-
-    ReleaseDirHandle(&dh);
-    err = LockFile(&de, SHARED_LOCK, parent);
-
+    err = GetDirectoryEntry(volume, lock->gl->dir_cluster / volume->mft_size, &entry);
+    if (!err)
+        err = LockFile(&entry, SHARED_LOCK, parent);
+    ReleaseDirEntry(lock->dir, &entry);
     return err;
 }
 
@@ -149,6 +101,41 @@ LONG OpLockParent(struct ExtFileLock *lock, struct ExtFileLock **parent)
  * routine for DOS Open() (ie FINDINPUT/FINDOUTPUT/FINDUPDATE) and as such may
  * only return a lock on a file, never on a dir.
  */
+static LONG ResolveWriteParent(struct ExtFileLock *relative, UBYTE *path, ULONG length,
+                               ULONG *component, struct ExtFileLock **parent)
+{
+    ULONG prefix;
+
+    *parent = relative;
+    *component = length;
+    while (*component && path[*component - 1] != '/' && path[*component - 1] != ':')
+        --*component;
+    if (!*component)
+        return 0;
+    prefix = *component;
+    if (path[prefix - 1] == '/' && prefix > 1 && path[prefix - 2] != '/')
+        --prefix;
+    return LockFileByName(relative, path, prefix, SHARED_LOCK, parent);
+}
+
+static LONG CreateByPath(struct ExtFileLock *relative, UBYTE *path, ULONG length,
+                         BOOL is_directory, struct ExtFileLock **created)
+{
+    struct ExtFileLock *parent;
+    ULONG component;
+    LONG err;
+
+    if (!glob->data->timestamps || glob->data->journal_units != NTFS_JOURNAL_UNITS)
+        return ERROR_DISK_WRITE_PROTECTED;
+    err = ResolveWriteParent(relative, path, length, &component, &parent);
+    if (err)
+        return err;
+    err = CreateJournalEntry(parent, path + component, length - component, is_directory, created);
+    if (component)
+        FreeLock(parent);
+    return err;
+}
+
 LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, LONG action, struct ExtFileLock **filelock)
 {
     LONG err;
@@ -165,10 +152,9 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, LONG ac
         return ERROR_REQUIRED_ARG_MISSING;
     }
 
-#if defined(NTFS_NO_METADATA_WRITES)
-    if (action == ACTION_FINDOUTPUT)
+    if (action == ACTION_FINDOUTPUT &&
+        (!glob->data->timestamps || glob->data->journal_units != NTFS_JOURNAL_UNITS))
         return ERROR_DISK_WRITE_PROTECTED;
-#endif
 
     // no filename means they're trying to open whatever dirlock is (which
     // despite the name may not actually be a dir). since there's already an
@@ -206,38 +192,18 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, LONG ac
             return ERROR_OBJECT_WRONG_TYPE;
         }
 
-        // INPUT/UPDATE use the file as/is
-        if (action != ACTION_FINDOUTPUT) {
-            lock->can_overwrite = action == ACTION_FINDUPDATE && lock->data->overwrite;
-            D(bug("[NTFS] %s: returning the lock\n", __func__));
-            *filelock = lock;
-            return 0;
+        if (action == ACTION_FINDOUTPUT) {
+            err = (lock->gl->protection & FIBF_DELETE) ?
+                ERROR_DELETE_PROTECTED : UpdateJournalFile(lock, NULL, 0, 0, TRUE);
+            if (err) {
+                FreeLock(lock);
+                return err;
+            }
         }
-
-        // whereas OUTPUT truncates it
-        D(bug("[NTFS] %s: handling FINDOUTPUT, so truncating the file\n", __func__));
-
-        if (lock->gl->attr & ATTR_READ_ONLY) {
-            D(bug("[NTFS] %s: file is write protected, doing nothing\n", __func__));
-            FreeLock(lock);
-            return ERROR_WRITE_PROTECTED;
-        }
-
-        // update the dir entry to make the file empty
-        UpdateDirEntry(lock->entry);
-
-        D(bug("[NTFS] %s: set first cluster and size to 0 in directory entry\n", __func__));
-
-        // free the clusters
-        lock->gl->first_cluster = lock->dir->ioh.first_cluster = 0xffffffff;
-        RESET_HANDLE(&lock->dir->ioh);
-        lock->gl->size = 0;
-
-        D(bug("[NTFS] %s: file truncated, returning the lock\n", __func__));
-
-        // file is empty, go
+        lock->can_overwrite = action != ACTION_FINDINPUT &&
+            (lock->data->overwrite ||
+             (lock->data->timestamps && lock->data->journal_units == NTFS_JOURNAL_UNITS));
         *filelock = lock;
-
         return 0;
     }
 
@@ -251,13 +217,8 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, LONG ac
         return ERROR_OBJECT_NOT_FOUND;
     }
 
-    D(bug("[NTFS] %s: trying to create '", __func__); RawPutChars(name, namelen); bug("'\n"));
-
-    if (err == 0) {
-        (*filelock)->do_notify = TRUE;
-        D(bug("[NTFS] %s: returning lock on new file\n", __func__));
-    }
-
+    if (glob->data->timestamps && glob->data->journal_units == NTFS_JOURNAL_UNITS)
+        return CreateByPath(dirlock, name, namelen, FALSE, filelock);
     return err;
 }
 
@@ -265,47 +226,48 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, LONG ac
  * if the file is a directory, it will only be deleted if it's empty */
 LONG OpDeleteFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen)
 {
-    LONG err = 0;
+    struct ExtFileLock *lock;
+    LONG err;
 
-    D(bug("[NTFS]: %s('", __func__); RawPutChars(name, namelen); bug("')\n"));
-
-#if defined(NTFS_NO_METADATA_WRITES)
-    err = ERROR_DISK_WRITE_PROTECTED;
-#else
-
-#endif
-
+    if (!glob->data->timestamps || glob->data->journal_units != NTFS_JOURNAL_UNITS)
+        return ERROR_DISK_WRITE_PROTECTED;
+    if (!namelen)
+        return ERROR_DELETE_PROTECTED;
+    err = LockFileByName(dirlock, name, namelen, EXCLUSIVE_LOCK, &lock);
+    if (err)
+        return err;
+    err = DeleteJournalEntry(lock);
+    FreeLock(lock);
     return err;
 }
 
-LONG OpRenameFile(struct ExtFileLock *sdirlock, UBYTE *sname, ULONG snamelen, struct ExtFileLock *ddirlock, UBYTE *dname, ULONG dnamelen)
+LONG OpRenameFile(struct ExtFileLock *sdirlock, UBYTE *sname, ULONG snamelen,
+                  struct ExtFileLock *ddirlock, UBYTE *dname, ULONG dnamelen)
 {
-    LONG err = 0;
+    struct ExtFileLock *source, *destination;
+    ULONG component;
+    LONG err;
 
-    D(bug("[NTFS]: %s()\n", __func__));
-
-#if defined(NTFS_NO_METADATA_WRITES)
-    err = ERROR_DISK_WRITE_PROTECTED;
-#else
-
-#endif
-
+    if (!glob->data->timestamps || glob->data->journal_units != NTFS_JOURNAL_UNITS)
+        return ERROR_DISK_WRITE_PROTECTED;
+    if (!snamelen || !dnamelen)
+        return ERROR_INVALID_COMPONENT_NAME;
+    err = ResolveWriteParent(ddirlock, dname, dnamelen, &component, &destination);
+    if (err)
+        return err;
+    err = LockFileByName(sdirlock, sname, snamelen, EXCLUSIVE_LOCK, &source);
+    if (!err) {
+        err = RenameJournalEntry(source, destination, dname + component, dnamelen - component);
+        FreeLock(source);
+    }
+    if (component)
+        FreeLock(destination);
     return err;
 }
 
 LONG OpCreateDir(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, struct ExtFileLock **newdirlock)
 {
-    LONG err = 0;
-
-    D(bug("[NTFS]: %s('", __func__); RawPutChars(name, namelen); bug("')\n"));
-
-#if defined(NTFS_NO_METADATA_WRITES)
-    err = ERROR_DISK_WRITE_PROTECTED;
-#else
-
-#endif
-
-    return err;
+    return CreateByPath(dirlock, name, namelen, TRUE, newdirlock);
 }
 
 LONG OpRead(struct ExtFileLock *lock, UBYTE *data, UQUAD want, UQUAD *read)
@@ -321,6 +283,8 @@ LONG OpRead(struct ExtFileLock *lock, UBYTE *data, UQUAD want, UQUAD *read)
     }
 
     *read = 0;
+    if (lock->gl->protection & FIBF_READ)
+        return ERROR_READ_PROTECTED;
     if (want == 0 || lock->pos >= lock->gl->size)
         return 0;
 
@@ -353,6 +317,22 @@ LONG OpWrite(struct ExtFileLock *lock, UBYTE *data, ULONG want, ULONG *written)
     *written = 0;
     if (lock->data != glob->data)
         return ERROR_DEVICE_NOT_MOUNTED;
+    if (lock->can_overwrite && lock->data->timestamps &&
+        lock->data->journal_units == NTFS_JOURNAL_UNITS) {
+        UQUAD end;
+
+        if (!want)
+            return 0;
+        if (want > ~(UQUAD)0 - lock->pos)
+            return ERROR_SEEK_ERROR;
+        end = lock->pos + want;
+        err = UpdateJournalFile(lock, data, want, end > lock->gl->size ? end : lock->gl->size, FALSE);
+        if (!err) {
+            lock->pos = end;
+            *written = want;
+        }
+        return err;
+    }
     if (!lock->data->overwrite || !lock->can_overwrite || lock->fl_Access != EXCLUSIVE_LOCK)
         return ERROR_DISK_WRITE_PROTECTED;
     if (want == 0)
@@ -373,29 +353,72 @@ LONG OpWrite(struct ExtFileLock *lock, UBYTE *data, ULONG want, ULONG *written)
     return err;
 }
 
-LONG OpSetFileSize(struct ExtFileLock *lock, UQUAD offset, LONG offsetfrom, UQUAD *newsize)
+LONG OpSetFileSize(struct ExtFileLock *lock, QUAD offset, LONG offsetfrom, UQUAD *newsize)
 {
-    LONG err = 0;
+    UQUAD base, size;
+    LONG err;
 
-    D(bug("[NTFS]: %s()\n", __func__));
-#if defined(NTFS_NO_METADATA_WRITES)
-    err = ERROR_DISK_WRITE_PROTECTED;
-#else
+    if (!lock || !lock->can_overwrite || !lock->data->timestamps ||
+        lock->data->journal_units != NTFS_JOURNAL_UNITS)
+        return ERROR_DISK_WRITE_PROTECTED;
+    switch (offsetfrom) {
+    case OFFSET_BEGINNING: base = 0; break;
+    case OFFSET_CURRENT: base = lock->pos; break;
+    case OFFSET_END: base = lock->gl->size; break;
+    default: return ERROR_SEEK_ERROR;
+    }
 
-#endif
+    if (offset < 0) {
+        UQUAD distance = 0 - (UQUAD)offset;
+
+        if (distance > base)
+            return ERROR_SEEK_ERROR;
+        size = base - distance;
+    } else {
+        if ((UQUAD)offset > ~(UQUAD)0 - base)
+            return ERROR_SEEK_ERROR;
+        size = base + offset;
+    }
+
+    err = UpdateJournalFile(lock, NULL, 0, size, FALSE);
+    if (!err)
+        *newsize = size;
     return err;
 }
 
 LONG OpSetProtect(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, ULONG prot)
 {
-    LONG err = 0;
+    struct ExtFileLock *lock = dirlock;
+    LONG err;
 
-    D(bug("[NTFS]: %s()\n", __func__));
-#if defined(NTFS_NO_METADATA_WRITES)
-    err = ERROR_DISK_WRITE_PROTECTED;
-#else
+    if (!glob->data->timestamps || glob->data->journal_units != NTFS_JOURNAL_UNITS)
+        return ERROR_DISK_WRITE_PROTECTED;
+    if (namelen) {
+        err = LockFileByName(dirlock, name, namelen, SHARED_LOCK, &lock);
+        if (err)
+            return err;
+    }
+    if (!lock)
+        return ERROR_OBJECT_WRONG_TYPE;
+    err = SetJournalProtection(lock, prot);
+    if (namelen)
+        FreeLock(lock);
+    return err;
+}
 
-#endif
+LONG OpSetMetadata(struct ExtFileLock *relative, UBYTE *name, ULONG namelen,
+                   const UBYTE *comment, ULONG comment_length, ULONG owner)
+{
+    struct ExtFileLock *lock;
+    LONG err;
+
+    if (!glob->data->timestamps || glob->data->journal_units != NTFS_JOURNAL_UNITS)
+        return ERROR_DISK_WRITE_PROTECTED;
+    err = LockFileByName(relative, name, namelen, SHARED_LOCK, &lock);
+    if (err)
+        return err;
+    err = SetJournalMetadata(lock, comment, comment_length, owner);
+    FreeLock(lock);
     return err;
 }
 
@@ -478,18 +501,7 @@ LONG OpAddNotify(struct NotifyRequest *nr)
             D(bug("[NTFS] %s: file doesn't exist\n", __func__));
         }
 
-        if (de.key) {
-            if (de.key->indx && de.key->indx != dh.ioh.mft.buf)
-                FreeMem(de.key->indx, glob->data->idx_size << SECTORSIZE_SHIFT);
-            FreeMem(de.key, sizeof(*de.key));
-        }
-        if (de.entry) {
-            FreeMFTAttrib(&de.entry->attr);
-            if (de.entry->buf)
-                FreeMem(de.entry->buf, glob->data->mft_size << SECTORSIZE_SHIFT);
-            FreeMem(de.entry, sizeof(*de.entry));
-        }
-        FreeVec(de.entryname);
+        ReleaseDirEntry(&dh, &de);
         ReleaseDirHandle(&dh);
         if (err && err != ERROR_OBJECT_NOT_FOUND)
             return err;

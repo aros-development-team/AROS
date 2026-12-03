@@ -3,4 +3,5 @@
 /boot/@arch.dir@/aros-acpi.pkg.@pkg.fmt@
 /boot/aros-base.pkg.@pkg.fmt@
 /boot/aros-fs.pkg.@pkg.fmt@
+/boot/aros-ntfs.pkg.@pkg.fmt@
 /boot/poseidon.pkg.@pkg.fmt@

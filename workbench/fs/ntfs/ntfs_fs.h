@@ -25,7 +25,7 @@
 
 #include <aros/libcall.h>
 #include <devices/trackdisk.h>
-#include <libraries/uuid.h>
+#include <dos/filesystemids.h>
 
 #include "ntfs_struct.h"
 #include "ntfs_constants.h"
@@ -38,7 +38,10 @@
 /* NTFS reserves the first 16 MFT records for metadata. */
 #define MFT_FIRST_USER_RECORD 16
 
-extern struct Globals *glob;
+struct Globals *NTFSGlobals(void);
+#define glob (NTFSGlobals())
+#define DOSBase (glob->dos_base)
+#define UtilityBase (glob->utility_base)
 
 /* Filesystem structures */
 #if !defined(ID_NTFS_DISK)
@@ -82,6 +85,7 @@ struct NTFSMFTEntry
     struct NTFSMFTAttr 		attr;
     UBYTE 			buf_filled;
     UWORD                       indexed_sequence;
+    UQUAD                       index_vcn; /* All ones for a resident key. */
 };
 
 struct NTFSRunLstEntry
@@ -108,12 +112,13 @@ struct IOHandle {
 /* A handle on a directory */
 struct DirHandle {
     struct IOHandle		ioh;
-    UQUAD 			parent_mft;
     UBYTE			*idx_root;
     UBYTE			*idx_root_buf;
     ULONG               idx_root_len;
     struct NTFSMFTAttr		idx_attr;
     ULONG               	cur_no;			/* Last entry returned, for GetNextDirEntry */
+    BOOL                index_stale;
+    ULONG               cursor_record;
 };
 
 struct Index_Key {
@@ -173,6 +178,7 @@ struct GlobalLock {
     ULONG               first_cluster;  		/* First data cluster */
 
     ULONG               attr;           		/* File attributes, from the dir entry */
+    ULONG               protection;
     UQUAD               size;           		/* File size, from the dir entry */
 
     UBYTE 		name[256];  			/* Copy of the name (bstr) */
@@ -196,7 +202,6 @@ struct VolumeInfo {
     struct MinList	notifies;
     APTR		mem_pool;
     struct GlobalLock	root_lock;
-    uuid_t		uuid;
 };
 
 struct VolumeIdentity {
@@ -220,6 +225,10 @@ struct FSData {
     UQUAD                       journal_sector;
     UQUAD                       journal_serial;
     UQUAD                       journal_home[JOURNAL_PAGES];
+    UQUAD                       journal_limit[JOURNAL_PAGES];  /* Exclusive sector limits in v5 */
+    UQUAD                       journal_data_first;
+    UQUAD                       journal_mirror;
+    UQUAD                       journal_root_reserved;
     ULONG                       journal_units;
     BOOL                        timestamps;
     BOOL                        journal_failed;
@@ -241,7 +250,7 @@ struct FSData {
     ULONG			mft_size;
     UQUAD			mft_start;
 
-    uuid_t			uuid;
+    UQUAD                       serial;
 
     struct VolumeIdentity	volume;
 
@@ -250,6 +259,10 @@ struct FSData {
 };
 
 struct Globals {
+    struct DosLibrary *dos_base;
+    struct Library *utility_base;
+    struct DiskChangeData *disk_change;
+
     /* mem/task */
     struct Task *ourtask;
     struct MsgPort *ourport;

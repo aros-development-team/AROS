@@ -2,17 +2,18 @@ include $(SRCDIR)/config/aros.cfg
 
 #MM- workbench-fs-complete : workbench-fs-ntfs workbench-fs-ntfs-volume
 
-#MM workbench-fs-ntfs : workbench-libs-uuid-includes
-
 USER_LDFLAGS := -static
 
-FILES := startup main disk cache packet ntfs ntfs_record journal ops lock direntry charset names timer notify support
+FILES := startup main disk cache packet ntfs ntfs_record ntfs_format journal ops lock direntry charset names timer notify support
 
 DISABLEDFILES :=   file   
 
 %build_prog mmake=workbench-fs-ntfs \
     progname=ntfs-handler targetdir=$(AROSDIR)/Storage \
     files="$(FILES)" usestartup=no
+
+%build_module mmake=kernel-fs-ntfs modname=ntfs modtype=handler \
+    files="$(filter-out startup,$(FILES))" objdir=$(GENDIR)/$(CURDIR)/boot-handler
 
 USER_LDFLAGS :=
 

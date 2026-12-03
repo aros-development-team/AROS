@@ -17,29 +17,13 @@
 ULONG __abox__ = 1;
 #endif
 
-struct ExecBase *SysBase;
-extern void handler(void);
+extern LONG handler(struct ExecBase *);
 
-
-#ifdef __AROS__
 __startup static AROS_PROCH(startup, argstr, argsize, sysBase)
-#else
-#define AROS_PROCFUNC_INIT
-#define AROS_PROCFUNC_EXIT
-#define sysBase (*(struct ExecBase **)4L)
-void startup(void)
-#endif
 {
     AROS_PROCFUNC_INIT
 
-    SysBase = sysBase;
-
-    D(bug("[NTFS]: %s()\n", __func__));
-
-    D(bug("[NTFS] %s: handler starting..\n", __func__));
-    handler();
-
-    return RETURN_OK;
+    return handler(sysBase);
 
     AROS_PROCFUNC_EXIT
 }

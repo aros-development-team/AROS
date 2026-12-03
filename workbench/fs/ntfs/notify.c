@@ -49,13 +49,10 @@ void SendNotify(struct NotifyRequest *nr)
         return;
     }
 
-    /* new message */
-    nr->nr_MsgCount++;
-
-    D(bug("[NTFS] request now has %ld messages outstanding\n", nr->nr_MsgCount));
-
-    /* allocate and build the message */
     nm = AllocVec(sizeof(struct NotifyMessage), MEMF_PUBLIC | MEMF_CLEAR);
+    if (!nm)
+        return;
+    nr->nr_MsgCount++;
     nm->nm_ExecMessage.mn_ReplyPort = glob->notifyport;
     nm->nm_ExecMessage.mn_Length = sizeof(struct NotifyMessage);
     nm->nm_Class = NOTIFY_CLASS;
@@ -90,6 +87,73 @@ void SendNotifyForDate(struct ExtFileLock *lock)
     ForeachNode(&lock->data->info->notifies, node)
         if (node->record == file || node->record == parent)
             SendNotify(node->nr);
+}
+
+static void NotifyNamespaceChange(struct ExtFileLock *lock, UQUAD old_parent, BOOL subtree)
+{
+    struct FSData *volume = lock->data;
+    UQUAD file = lock->entry->entry->mftrec_no;
+    UQUAD parent = lock->gl->dir_cluster / volume->mft_size;
+    UQUAD missing = ~(UQUAD)0;
+    struct NotifyNode *node;
+
+    ForeachNode(&volume->info->notifies, node) {
+        UQUAD previous = node->record;
+
+        if (previous != FILE_ROOT && (subtree || previous == missing || previous == file)) {
+            struct DirHandle dir = {0};
+            struct DirEntry entry = {0};
+
+            dir.ioh.mft.mftrec_no = FILE_ROOT;
+            if (!InitDirHandle(volume, &dir, FALSE)) {
+                LONG err = GetDirEntryByPath(&dir, node->nr->nr_FullName,
+                    strlen((const char *)node->nr->nr_FullName), &entry);
+
+                if (!err && entry.entry) {
+                    node->record = entry.entry->mftrec_no;
+                    if (node->record != previous)
+                        node->gl = NULL;
+                } else if (err == ERROR_OBJECT_NOT_FOUND) {
+                    node->record = missing;
+                    node->gl = NULL;
+                }
+                ReleaseDirEntry(&dir, &entry);
+                ReleaseDirHandle(&dir);
+            }
+        }
+        if (previous != node->record || previous == file || previous == parent || previous == old_parent)
+            SendNotify(node->nr);
+    }
+}
+
+void NotifyEntryAdded(struct ExtFileLock *lock)
+{
+    UQUAD parent = lock->gl->dir_cluster / lock->data->mft_size;
+
+    NotifyNamespaceChange(lock, parent, FALSE);
+}
+
+void NotifyEntryMoved(struct ExtFileLock *lock, UQUAD old_parent, BOOL directory)
+{
+    NotifyNamespaceChange(lock, old_parent, directory);
+}
+
+void NotifyEntryRemoved(struct ExtFileLock *lock)
+{
+    struct NotifyNode *node;
+    UQUAD file = lock->entry->entry->mftrec_no;
+    UQUAD parent = lock->gl->dir_cluster / lock->data->mft_size;
+
+    ForeachNode(&lock->data->info->notifies, node) {
+        BOOL removed = node->record == file;
+
+        if (removed || node->record == parent)
+            SendNotify(node->nr);
+        if (removed) {
+            node->record = ~(UQUAD)0;
+            node->gl = NULL;
+        }
+    }
 }
 
 /* send a notification for the file referenced by the passed dir entry */

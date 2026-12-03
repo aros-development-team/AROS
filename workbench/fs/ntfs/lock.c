@@ -106,7 +106,9 @@ LONG LockFileByName(struct ExtFileLock *fl, UBYTE *name, LONG namelen, LONG acce
     if (fl == NULL) {
         dh->ioh.mft.mftrec_no = FILE_ROOT;
     } else {
-        dh->ioh.mft.mftrec_no = fl->dir->ioh.mft.mftrec_no;
+        ULONG location = fl->gl->attr & ATTR_DIRECTORY ? fl->gl->first_cluster : fl->gl->dir_cluster;
+
+        dh->ioh.mft.mftrec_no = location / glob->data->mft_size;
     }
     err = InitDirHandle(glob->data, dh, FALSE);
     if (err != 0)
@@ -116,20 +118,15 @@ LONG LockFileByName(struct ExtFileLock *fl, UBYTE *name, LONG namelen, LONG acce
 
     memset(&de, 0, sizeof(struct DirEntry));
 
-    /* look for the entry */
-    if ((err = GetDirEntryByPath(dh, name, namelen, &de)) != 0) {
-        D(bug("[NTFS] %s: couldn't get lock\n", __func__));
-        ReleaseDirHandle(dh);
-        return err;
+    err = GetDirEntryByPath(dh, name, namelen, &de);
+    if (!err) {
+        if ((de.entrytype & ATTR_DIRECTORY) && !de.entry)
+            err = LockRoot(access, lock);
+        else
+            err = LockFile(&de, access, lock);
     }
-
+    ReleaseDirEntry(dh, &de);
     ReleaseDirHandle(dh);
-
-    /* found it, do the locking proper */
-    if (de.entrytype & ATTR_DIRECTORY && !de.entry)
-        err = LockRoot(access, lock);
-    else
-        err = LockFile(&de, access, lock);
 
     return err;
 }
@@ -165,14 +162,19 @@ LONG LockFile(struct DirEntry *de, LONG access, struct ExtFileLock **lock)
         return ERROR_NO_FREE_STORE;
 
     if ((fl->dir = _AllocVecPooled(glob->data->info->mem_pool,
-                                   sizeof(struct DirHandle))) == NULL)
+                                   sizeof(struct DirHandle))) == NULL) {
+        _FreeVecPooled(glob->data->info->mem_pool, fl);
         return ERROR_NO_FREE_STORE;
+    }
 
     memset(fl->dir, 0, sizeof(struct DirHandle));
 
     if ((fl->entry = _AllocVecPooled(glob->data->info->mem_pool,
-                                     sizeof(struct DirEntry))) == NULL)
+                                     sizeof(struct DirEntry))) == NULL) {
+        _FreeVecPooled(glob->data->info->mem_pool, fl->dir);
+        _FreeVecPooled(glob->data->info->mem_pool, fl);
         return ERROR_NO_FREE_STORE;
+    }
 
     memset(fl->entry, 0, sizeof(struct DirEntry));
 
@@ -189,6 +191,13 @@ LONG LockFile(struct DirEntry *de, LONG access, struct ExtFileLock **lock)
     fl->entry->data = de->data;		/* filesystem data */
     if (de->entryname) {
         fl->entry->entryname = AllocVec(strlen(de->entryname) + 1, MEMF_ANY|MEMF_CLEAR);
+        if (!fl->entry->entryname) {
+            FreeLockEntry(fl);
+            ReleaseDirHandle(fl->dir);
+            _FreeVecPooled(glob->data->info->mem_pool, fl->dir);
+            _FreeVecPooled(glob->data->info->mem_pool, fl);
+            return ERROR_NO_FREE_STORE;
+        }
         CopyMem(de->entryname, fl->entry->entryname, strlen(de->entryname));
     }
     fl->entry->entrytype = de->entrytype;
@@ -214,6 +223,9 @@ LONG LockFile(struct DirEntry *de, LONG access, struct ExtFileLock **lock)
     if (gl == NULL) {
         if ((gl = _AllocVecPooled(glob->data->info->mem_pool,
                                   sizeof(struct GlobalLock))) == NULL) {
+            FreeLockEntry(fl);
+            ReleaseDirHandle(fl->dir);
+            _FreeVecPooled(glob->data->info->mem_pool, fl->dir);
             _FreeVecPooled(glob->data->info->mem_pool, fl);
             return ERROR_NO_FREE_STORE;
         }
@@ -225,6 +237,7 @@ LONG LockFile(struct DirEntry *de, LONG access, struct ExtFileLock **lock)
         gl->first_cluster = fl->entry->entry->mftrec_no * glob->data->mft_size;
 
         gl->attr = fl->entry->entrytype;
+        gl->protection = NTFSProtection(fl->entry->entry, gl->attr);
         if (fl->entry->entry)
             gl->size = fl->entry->entry->size;
 
@@ -400,7 +413,6 @@ LONG CopyLock(struct ExtFileLock *fl, struct ExtFileLock **lock)
         fl = *lock;
         if (fl->gl->attr & ATTR_DIRECTORY) {
             FreeLockEntry(fl);
-            fl->dir->parent_mft = fl->dir->ioh.mft.mftrec_no;
             fl->dir->ioh.mft.mftrec_no = fl->gl->first_cluster / glob->data->mft_size;
             ReleaseDirHandle(fl->dir);
             ret = InitDirHandle(glob->data, fl->dir, FALSE);
@@ -427,8 +439,12 @@ void FreeLock(struct ExtFileLock *fl)
     D(bug("[NTFS] %s: lock @ 0x%08x\n", __func__, fl));
 
     volume = fl->data;
-    if (fl->do_notify)
-        SendNotifyByLock(fl->dir->ioh.data, fl->gl);
+    if (fl->do_notify) {
+        if (volume->journal_units == NTFS_JOURNAL_UNITS && fl->entry && fl->entry->entry)
+            SendNotifyForDate(fl);
+        else
+            SendNotifyByLock(fl->dir->ioh.data, fl->gl);
+    }
 
     REMOVE(&fl->node);
 

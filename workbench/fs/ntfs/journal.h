@@ -9,17 +9,30 @@
 #include "ntfs_journal_disk.h"
 #define NTFS_JOURNAL_BYTES (NTFS_JOURNAL_SECTORS << SECTORSIZE_SHIFT)
 
+/* Address classes used only by the v5 descriptor. Fixed slots retain their
+ * v4 numbering regardless of the class stored in a v5 slot.
+ */
+enum {
+    JOURNAL_INDEX_BLOCK = JOURNAL_PAGES,
+    JOURNAL_ROOT_RECORD
+};
+
 struct JournalImages {
     UBYTE *before;
     UBYTE *after;
+    UQUAD sector;
+    ULONG kind;
+    ULONG directory;
 };
 
 struct JournalReplay {
-    APTR pin[JOURNAL_PAGES];
-    UBYTE *image[JOURNAL_PAGES];
+    APTR pin[NTFS_JOURNAL_SLOTS];
+    UBYTE *image[NTFS_JOURNAL_SLOTS];
+    UQUAD sector[NTFS_JOURNAL_SLOTS];
     ULONG mask;
 };
 
+BOOL JournalPageFits(const struct FSData *, ULONG kind, UQUAD sector);
 LONG StartJournal(struct FSData *, UQUAD partition_sectors, UQUAD serial,
                   struct JournalReplay *);
 LONG ReplayJournal(struct FSData *, const struct JournalReplay *);

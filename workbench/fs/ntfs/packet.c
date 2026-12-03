@@ -148,9 +148,8 @@ void ProcessPackets(void)
                 break;
 
             if ((err = FillFIB(fl, fib)) == 0) {
-                if (fl->gl->attr & ATTR_DIRECTORY) {
+                if (fl && (fl->gl->attr & ATTR_DIRECTORY)) {
                     FreeLockEntry(fl);
-                    fl->dir->parent_mft = fl->dir->ioh.mft.mftrec_no;
                     fl->dir->ioh.mft.mftrec_no = fl->gl->first_cluster / glob->data->mft_size;
                     ReleaseDirHandle(fl->dir);
                     InitDirHandle(glob->data, fl->dir, FALSE);
@@ -174,23 +173,18 @@ void ProcessPackets(void)
                 break;
 
             memset(&de, 0, sizeof(struct DirEntry));
-            if ((fl->entry != NULL) && (fl->entry->key)) {
-                struct Index_Key searchkey;
-
-                CopyMem(fl->entry->key, &searchkey, sizeof(struct Index_Key));
-                de.key = &searchkey;
-            }
-
             if ((err = GetNextDirEntry(fl->dir, &de, TRUE)) != 0) {
+                ReleaseDirEntry(fl->dir, &de);
                 if (err == ERROR_OBJECT_NOT_FOUND)
                     err = ERROR_NO_MORE_ENTRIES;
                 D(bug("[NTFS] %s: ** EXAMINE_NEXT: no more entries..\n", __func__));
                 break;
             }
 
-            if ((err = LockFile(&de, SHARED_LOCK, &lock)) != 0) {
+            err = LockFile(&de, SHARED_LOCK, &lock);
+            ReleaseDirEntry(fl->dir, &de);
+            if (err)
                 break;
-            }
 
             if (!(err = FillFIB(lock, fib))) {
                 res = DOSTRUE;
@@ -355,34 +349,18 @@ void ProcessPackets(void)
 
         case ACTION_SET_FILE_SIZE: {
             struct ExtFileLock *fl = BADDR(pkt->dp_Arg1);
-            LONG offset = pkt->dp_Arg2;
-#if !defined(NTFS_NO_METADATA_WRITES)
-            LONG offsetfrom = pkt->dp_Arg3;
-            LONG newsize;
-#endif
-            D(bug("[NTFS] %s: ** SET_FILE_SIZE: lock 0x%08x (dir %ld/%ld pos %ld) offset %ld\n", __func__,
-                  pkt->dp_Arg1,
-                  (fl != NULL && fl->dir != NULL) ? fl->dir->ioh.mft.mftrec_no : FILE_ROOT, (fl != NULL && fl->entry != NULL) ? fl->entry->no : -1,
-                  fl->pos,
-                  offset));
+            UQUAD size;
 
-#if defined(NTFS_NO_METADATA_WRITES)
             res = -1;
-            err = ERROR_DISK_WRITE_PROTECTED;
-            (void)fl; // unused
-            (void)offset; // unused
-#else
-            if ((err = TestLock(fl))) {
-                res = -1;
+            if (!fl) {
+                err = ERROR_REQUIRED_ARG_MISSING;
                 break;
             }
-
-            if ((err = OpSetFileSize(fl, offset, offsetfrom, &newsize)) != 0)
-                res = -1;
-            else
-                res = newsize;
-#endif
-
+            if ((err = TestLock(fl)))
+                break;
+            err = OpSetFileSize(fl, (LONG)pkt->dp_Arg2, (LONG)pkt->dp_Arg3, &size);
+            if (!err)
+                res = size;
             break;
         }
 
@@ -509,6 +487,16 @@ void ProcessPackets(void)
             res = DOSTRUE;
             break;
         }
+
+        case ACTION_FORMAT:
+            if (!pkt->dp_Arg1)
+                err = ERROR_REQUIRED_ARG_MISSING;
+            else if (pkt->dp_Arg2 != ID_NTFS_DISK && pkt->dp_Arg2 != ID_AROS_NTFS_DISK)
+                err = ERROR_BAD_NUMBER;
+            else if (!(err = FormatPartitionNTFS(AROS_BSTR_ADDR(pkt->dp_Arg1),
+                                                 AROS_BSTR_strlen(pkt->dp_Arg1))))
+                res = DOSTRUE;
+            break;
 
         case ACTION_FLUSH:
             err = glob->data && glob->data->journal_failed ? ERROR_UNKNOWN : FlushVolume(FALSE);
@@ -710,16 +698,11 @@ void ProcessPackets(void)
                   (fl != NULL && fl->dir != NULL) ? fl->dir->ioh.mft.mftrec_no : FILE_ROOT, (fl != NULL && fl->entry != NULL) ? fl->entry->no : -1);
               RawPutChars(AROS_BSTR_ADDR(name), AROS_BSTR_strlen(name)); bug("'\n"));
 
-#if defined(NTFS_NO_METADATA_WRITES)
-            err = ERROR_DISK_WRITE_PROTECTED;
-            (void)fl; // unused
-            (void)name; // unused
-#else
             if ((err = TestLock(fl)))
                 break;
 
-            err = OpDeleteFile(fl, AROS_BSTR_ADDR(name), AROS_BSTR_strlen(name));
-#endif
+            if ((err = OpDeleteFile(fl, AROS_BSTR_ADDR(name), AROS_BSTR_strlen(name))) == 0)
+                res = DOSTRUE;
             break;
         }
 
@@ -740,47 +723,33 @@ void ProcessPackets(void)
                       dfl != NULL ? dfl->dir->ioh.mft.mftrec_no : 0, dfl != NULL ? dfl->dir->cur_no : -1);
               RawPutChars(AROS_BSTR_ADDR(dname), AROS_BSTR_strlen(dname)); bug("'\n"));
 
-#if defined(NTFS_NO_METADATA_WRITES)
-            err = ERROR_DISK_WRITE_PROTECTED;
-            (void)sfl; // unused
-            (void)dfl; // unused
-            (void)sname; // unused
-            (void)dname; // unused
-#else
             if ((err = TestLock(sfl)) != 0 || (err = TestLock(dfl)) != 0)
                 break;
 
-            err = OpRenameFile(sfl, AROS_BSTR_ADDR(sname), AROS_BSTR_strlen(sname), dfl, AROS_BSTR_ADDR(dname), AROS_BSTR_strlen(dname));
-#endif
+            if ((err = OpRenameFile(sfl, AROS_BSTR_ADDR(sname), AROS_BSTR_strlen(sname),
+                                    dfl, AROS_BSTR_ADDR(dname), AROS_BSTR_strlen(dname))) == 0)
+                res = DOSTRUE;
             break;
         }
 
         case ACTION_CREATE_DIR: {
             struct ExtFileLock *fl = BADDR(pkt->dp_Arg1);
             UBYTE *name = BADDR(pkt->dp_Arg2);
-#if !defined(NTFS_NO_METADATA_WRITES)
             struct ExtFileLock *nl;
             if (name == NULL) {
                 err = ERROR_REQUIRED_ARG_MISSING;
                 break;
             }
-#endif
             D(bug("[NTFS] %s: ** CREATE_DIR: lock 0x%08x (dir %ld/%d) name '", __func__,
                   pkt->dp_Arg1,
                   (fl != NULL && fl->dir != NULL) ? fl->dir->ioh.mft.mftrec_no : FILE_ROOT, (fl != NULL && fl->entry != NULL) ? fl->entry->no : -1);
               RawPutChars(AROS_BSTR_ADDR(name), AROS_BSTR_strlen(name)); bug("'\n"));
 
-#if defined(NTFS_NO_METADATA_WRITES)
-            err = ERROR_DISK_WRITE_PROTECTED;
-            (void)fl; // unused
-            (void)name; // unused
-#else
             if ((err = TestLock(fl)))
                 break;
 
             if ((err = OpCreateDir(fl, AROS_BSTR_ADDR(name), AROS_BSTR_strlen(name), &nl)) == 0)
                 res = (IPTR)MKBADDR(nl);
-#endif
             break;
         }
 
@@ -798,17 +767,42 @@ void ProcessPackets(void)
                   (fl != NULL && fl->dir != NULL) ? fl->dir->ioh.mft.mftrec_no : FILE_ROOT, (fl != NULL && fl->entry != NULL) ? fl->entry->no : -1);
               RawPutChars(AROS_BSTR_ADDR(name), AROS_BSTR_strlen(name)); bug("' prot 0x%08x\n", prot));
 
-#if defined(NTFS_NO_METADATA_WRITES)
-            err = ERROR_DISK_WRITE_PROTECTED;
-            (void)fl; // unused
-            (void)name; // unused
-            (void)prot; // unused
-#else
             if ((err = TestLock(fl)))
                 break;
 
-            err = OpSetProtect(fl, AROS_BSTR_ADDR(name), AROS_BSTR_strlen(name), prot);
-#endif
+            if ((err = OpSetProtect(fl, AROS_BSTR_ADDR(name), AROS_BSTR_strlen(name), prot)) == 0)
+                res = DOSTRUE;
+            break;
+        }
+
+        case ACTION_SET_COMMENT:
+        case ACTION_SET_OWNER: {
+            struct ExtFileLock *fl = BADDR(pkt->dp_Arg2);
+            BSTR name = (BSTR)pkt->dp_Arg3;
+            const UBYTE *comment = NULL;
+            ULONG length = 0, owner = 0;
+
+            if (!name) {
+                err = ERROR_REQUIRED_ARG_MISSING;
+                break;
+            }
+            if (pkt->dp_Type == ACTION_SET_COMMENT) {
+                BSTR value = (BSTR)pkt->dp_Arg4;
+
+                if (!value) {
+                    err = ERROR_REQUIRED_ARG_MISSING;
+                    break;
+                }
+                comment = AROS_BSTR_ADDR(value);
+                length = AROS_BSTR_strlen(value);
+            } else {
+                owner = pkt->dp_Arg4;
+            }
+            if ((err = TestLock(fl)))
+                break;
+            err = OpSetMetadata(fl, AROS_BSTR_ADDR(name), AROS_BSTR_strlen(name), comment, length, owner);
+            if (!err)
+                res = DOSTRUE;
             break;
         }
 

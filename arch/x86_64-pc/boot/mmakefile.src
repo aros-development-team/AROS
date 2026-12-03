@@ -12,7 +12,8 @@ include $(SRCDIR)/config/aros.cfg
 #MM                     kernel-legacy-pc-x86_64-compress        \
 #MM                     kernel-package-base-compress            \
 #MM                     kernel-package-usb-compress             \
-#MM                     kernel-package-fs-compress
+#MM                     kernel-package-fs-compress            \
+#MM                     kernel-package-ntfs-compress
 #MM- workbench-pc-x86_64   :                                    \
 #MM                     workbench-drivers                       \
 #MM                     kernel-pc-i386-trackdisk

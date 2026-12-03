@@ -23,8 +23,14 @@ LONG InitDiskHandler(struct FileSysStartupMsg *);
 void CleanupDiskHandler(void);
 BOOL MountControlIs(const char *);
 BOOL ProbeWriteMedia(struct FSData *);
+LONG NTFSPartitionRange(struct FSData *, UQUAD *);
+LONG FormatPartitionNTFS(const UBYTE *, ULONG);
 ULONG ReadJournalTail(struct FSData *, ULONG unit, UBYTE *);
 ULONG AccessJournalBlock(struct FSData *, BOOL, UQUAD, UBYTE *);
+ULONG WriteValidatedJournalHome(struct FSData *, UQUAD, UBYTE *);
+BOOL JournalIndexSector(struct FSData *, ULONG, UQUAD, UQUAD *, UQUAD *);
+BOOL JournalDataCluster(const struct FSData *, UQUAD lcn);
+ULONG WriteJournalDataCluster(struct FSData *, UQUAD lcn, UBYTE *);
 BOOL FlushJournalDevice(struct FSData *);
 BOOL CheckWriteMedia(struct FSData *);
 LONG FlushVolume(BOOL discard_stale);
@@ -43,6 +49,7 @@ void ReplyPacket(struct DosPacket *);
 LONG InitDirHandle(struct FSData *, struct DirHandle *, BOOL);
 LONG ReleaseDirHandle(struct DirHandle *);
 
+void ReleaseDirEntry(const struct DirHandle *, struct DirEntry *);
 LONG GetDirEntry(struct DirHandle *, ULONG, struct DirEntry *);
 LONG GetNextDirEntry(struct DirHandle *, struct DirEntry *, BOOL);
 LONG GetDirEntryByCluster(struct DirHandle *, UQUAD, struct DirEntry *);
@@ -50,7 +57,7 @@ LONG GetDirEntryByCluster(struct DirHandle *, UQUAD, struct DirEntry *);
 LONG GetDirEntryByName(struct DirHandle *, STRPTR, ULONG, struct DirEntry *);
 LONG GetDirEntryByPath(struct DirHandle *, STRPTR, ULONG, struct DirEntry *);
 
-LONG GetParentDir(struct DirHandle *, struct DirEntry *);
+LONG GetDirectoryEntry(struct FSData *, UQUAD, struct DirEntry *);
 
 LONG UpdateDirEntry(struct DirEntry *);
 
@@ -70,6 +77,14 @@ IPTR ReadMFTAttrib(struct NTFSMFTAttr *, UBYTE *, UQUAD, ULONG, int);
 LONG RecheckOverwriteMFT(struct NTFSMFTEntry *);
 LONG OverwriteMFTData(struct NTFSMFTEntry *, UQUAD, UBYTE *, ULONG, ULONG *);
 BOOL JournalHomePages(struct FSData *, UQUAD mft_home);
+ULONG NTFSProtection(struct NTFSMFTEntry *, ULONG);
+LONG SetJournalProtection(struct ExtFileLock *, ULONG);
+void ReadDOSMetadata(struct NTFSMFTEntry *, struct FileInfoBlock *);
+LONG SetJournalMetadata(struct ExtFileLock *, const UBYTE *, ULONG, ULONG);
+LONG DeleteJournalEntry(struct ExtFileLock *);
+LONG RenameJournalEntry(struct ExtFileLock *, struct ExtFileLock *, const UBYTE *, ULONG);
+LONG CreateJournalEntry(struct ExtFileLock *, UBYTE *, ULONG, BOOL, struct ExtFileLock **);
+LONG UpdateJournalFile(struct ExtFileLock *, const UBYTE *, ULONG, UQUAD size, BOOL replace);
 LONG SetMFTDate(struct ExtFileLock *, const struct DateStamp *, BOOL *changed);
 struct MFTAttr *MapMFTAttrib (struct NTFSMFTAttr *, struct NTFSMFTEntry *, UBYTE);
 struct MFTAttr *FindMFTAttrib(struct NTFSMFTAttr *, UBYTE);
@@ -88,8 +103,9 @@ LONG OpRenameFile(struct ExtFileLock *, UBYTE *, ULONG, struct ExtFileLock *, UB
 LONG OpCreateDir(struct ExtFileLock *, UBYTE *, ULONG, struct ExtFileLock **);
 LONG OpRead(struct ExtFileLock *, UBYTE *, UQUAD, UQUAD *);
 LONG OpWrite(struct ExtFileLock *, UBYTE *, ULONG, ULONG *);
-LONG OpSetFileSize(struct ExtFileLock *, UQUAD, LONG, UQUAD *);
+LONG OpSetFileSize(struct ExtFileLock *, QUAD, LONG, UQUAD *);
 LONG OpSetProtect(struct ExtFileLock *, UBYTE *, ULONG, ULONG);
+LONG OpSetMetadata(struct ExtFileLock *, UBYTE *, ULONG, const UBYTE *, ULONG, ULONG);
 LONG OpSetDate(struct ExtFileLock *, UBYTE *, ULONG, struct DateStamp *);
 LONG OpAddNotify(struct NotifyRequest *);
 LONG OpRemoveNotify(struct NotifyRequest *);
@@ -107,6 +123,9 @@ void FreeLock(struct ExtFileLock *);
 void SendNotify(struct NotifyRequest *);
 void SendNotifyByLock(struct FSData *, struct GlobalLock *);
 void SendNotifyForDate(struct ExtFileLock *);
+void NotifyEntryAdded(struct ExtFileLock *);
+void NotifyEntryRemoved(struct ExtFileLock *);
+void NotifyEntryMoved(struct ExtFileLock *, UQUAD, BOOL);
 void SendNotifyByDirEntry(struct FSData *, struct DirEntry *);
 void ProcessNotify(void); 
 

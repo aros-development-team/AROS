@@ -17,6 +17,7 @@
 #endif
 
 #include "volume_image.h"
+#include "ntfs_format.h"
 #include "ntfs_journal_disk.h"
 
 /* Stage the image in an exclusively created sibling directory. AROS
@@ -76,19 +77,33 @@ static int PublishImage(const char *temporary, const char *path)
 #endif
 }
 
+static int WriteImage(void *context, uint32_t offset, const void *data, uint32_t bytes)
+{
+    FILE *file = context;
+
+    return fseek(file, offset, SEEK_SET) == 0 && fwrite(data, 1, bytes, file) == bytes;
+}
+
+static int FlushImage(void *context)
+{
+    return fflush(context) == 0;
+}
+
 static int CreateImage(const char *path, const char *label, const char *size, const char *start)
 {
     char *end, *directory = NULL, *temporary = NULL;
     unsigned long mib;
     uint64_t partition_start;
     struct stat existing;
+    struct timeval now;
     int ok = 0, reserved = 0;
     FILE *out;
+    struct NTFSFormatOutput output = { .write = WriteImage, .flush = FlushImage };
 
     errno = 0;
     mib = strtoul(size, &end, 10);
-    if (*end || errno || mib < 16 || mib > 512) {
-        fputs("Image size must be 16 to 512 MiB\n", stderr);
+    if (*end || errno || mib < NTFS_FORMAT_MIN_MIB || mib > NTFS_FORMAT_MAX_MIB) {
+        fprintf(stderr, "Image size must be %u to %u MiB\n", NTFS_FORMAT_MIN_MIB, NTFS_FORMAT_MAX_MIB);
         return 0;
     }
     errno = 0;
@@ -99,8 +114,7 @@ static int CreateImage(const char *path, const char *label, const char *size, co
               stderr);
         return 0;
     }
-    if (!*label || strlen(label) > 29 || strspn(label,
-        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_ ") != strlen(label)) {
+    if (!NTFSFormatLabel(label)) {
         fputs("Use a 1 to 29 character label with ASCII letters, digits, spaces, '-' or '_'\n", stderr);
         return 0;
     }
@@ -114,12 +128,21 @@ static int CreateImage(const char *path, const char *label, const char *size, co
         perror(path);
         goto done;
     }
+    output.buffer = malloc(NTFS_FORMAT_BUFFER_BYTES);
+    if (!output.buffer || gettimeofday(&now, NULL) != 0) {
+        perror(temporary);
+        goto done;
+    }
+    output.time = ((uint64_t)now.tv_sec + 11644473600ULL) * 10000000 + now.tv_usec * 10;
+    output.serial = ((uint64_t)now.tv_sec << 32) | ((uint32_t)now.tv_usec << 12) |
+        ((uint32_t)getpid() & 4095u);
     out = fopen(temporary, "w+b");
     if (!out) {
         perror(temporary);
         goto done;
     }
-    ok = FormatVolumeImage(out, (unsigned)mib, label, partition_start) && CheckVolumeImage(out);
+    output.context = out;
+    ok = FormatNTFS(&output, mib * 1024u * 1024u, label, partition_start) && CheckVolumeImage(out);
     if (fclose(out) != 0)
         ok = 0;
     if (!ok)
@@ -128,6 +151,7 @@ static int CreateImage(const char *path, const char *label, const char *size, co
         ok = PublishImage(temporary, path);
 
 done:
+    free(output.buffer);
     if (reserved) {
         remove(temporary);
         rmdir(directory);

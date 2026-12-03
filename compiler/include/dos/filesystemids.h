@@ -52,6 +52,7 @@
 #define ID_FAT32_DISK                   AROS_MAKE_ID('F','A','T',2)
 
 #define ID_NTFS_DISK                    AROS_MAKE_ID('N','T','F','S')
+#define ID_AROS_NTFS_DISK               AROS_MAKE_ID('N','T','F',1)             /* AROS-owned NTFS with journal replay */
 
 #define ID_MAC_DISK                     AROS_MAKE_ID('M','S','H',0)             /* MSH\0 - CrossDos MACDisk ?!                  */
 #define ID_MAC_DISK2                    AROS_MAKE_ID('M','A','C',0)             /* MAC\0 - xfs mac disk                         */

@@ -31,144 +31,131 @@
 
 #include "debug.h"
 
-struct DosLibrary *DOSBase;
-struct Library *UtilityBase;
-struct Library *IntuitionBase;
-struct Library *UUIDBase;
-struct Library *CodesetsBase = NULL;
+struct ExecBase *SysBase;
 
-struct Globals global_data;
-struct Globals *glob = &global_data;
+struct DiskChangeData {
+    struct Interrupt interrupt;
+    struct ExecBase *sys_base;
+    struct Task *task;
+    ULONG signal;
+};
 
 const TEXT version_string[] = "$VER: ntfs.handler 41.53 (11.02.2012)";
 
-void handler(void)
+struct Globals *NTFSGlobals(void)
 {
-    struct Message *msg;
-    struct DosPacket *startuppacket;
-    LONG error = ERROR_NO_FREE_STORE;
-
-    D(bug("[NTFS]: %s()\n", __func__));
-
-    memset(glob, 0, sizeof(struct Globals));
-    NEWLIST(&glob->sblist);
-    glob->ourtask = FindTask(NULL);
-    glob->ourport = &((struct Process *)glob->ourtask)->pr_MsgPort;
-    WaitPort(glob->ourport);
-
-    msg = GetMsg(glob->ourport);
-    startuppacket = (struct DosPacket *) msg->mn_Node.ln_Name;
-    glob->devnode = BADDR(startuppacket->dp_Arg3);
-
-    D(bug("[NTFS] %s: opening libraries.\n", __func__));
-    D(bug("\tFS task: 0x%p, port 0x%p\n", glob->ourtask, glob->ourport));
-
-    glob->notifyport = CreateMsgPort();
-
-    if ((DOSBase = (struct DosLibrary*)OpenLibrary("dos.library", 37))) {
-        if ((IntuitionBase = OpenLibrary("intuition.library", 37))) {
-            if ((UtilityBase = OpenLibrary("utility.library", 37))) {
-                if ((CodesetsBase = OpenLibrary("codesets.library", 0))) {
-                    if ((UUIDBase = OpenLibrary("uuid.library", 0))) {
-                        glob->fssm = BADDR(startuppacket->dp_Arg2);
-
-                        if ((glob->mempool = CreatePool(MEMF_PUBLIC, DEF_POOL_SIZE, DEF_POOL_THRESHOLD))) {
-
-                            error = InitTimer();
-                            if (!error) {
-                                InitCharsetTables();
-                                if ((error = InitDiskHandler(glob->fssm)) == 0) {
-                                    ULONG pktsig = 1 << glob->ourport->mp_SigBit;
-                                    ULONG diskchgsig = 1 << glob->diskchgsig_bit;
-                                    ULONG notifysig = 1 << glob->notifyport->mp_SigBit;
-                                    ULONG timersig = 1 << glob->timerport->mp_SigBit;
-                                    ULONG mask = pktsig | diskchgsig | notifysig | timersig;
-                                    ULONG sigs;
-                                    struct MsgPort *rp;
-
-                                    D(bug("\tInitiated device: %s\n", AROS_BSTR_ADDR(glob->devnode->dol_Name)));
-
-                                    glob->devnode->dol_Task = glob->ourport;
-
-                                    D(bug("[NTFS] %s: returning startup packet\n", __func__));
-
-                                    rp = startuppacket->dp_Port;
-                                    startuppacket->dp_Port = glob->ourport;
-                                    startuppacket->dp_Res1 = DOSTRUE;
-                                    startuppacket->dp_Res2 = 0;
-                                    PutMsg(rp, startuppacket->dp_Link);
-
-                                    D(bug("[NTFS] %s: Handler init finished.\n", __func__));
-
-                                    ProcessDiskChange(); /* insert disk */
-
-                                    while(!glob->quit) {
-                                        sigs = Wait(mask);
-                                        if (sigs & diskchgsig)
-                                            ProcessDiskChange();
-                                        if (sigs & pktsig)
-                                            ProcessPackets();
-                                        if (sigs & notifysig)
-                                            ProcessNotify();
-                                        if (sigs & timersig)
-                                            HandleTimer();
-                                    }
-
-                                    D(bug("\n[NTFS] %s: Handler shutdown initiated\n", __func__));
-
-                                    error = 0;
-                                    startuppacket = NULL;
-
-                                    CleanupDiskHandler();
-                                }
-                                CleanupTimer();
-                            }
-                            DeletePool(glob->mempool);
-                        } else
-                            error = ERROR_NO_FREE_STORE;
-                    }
-                    CloseLibrary(CodesetsBase);
-                }
-                CloseLibrary(UtilityBase);
-            }
-            CloseLibrary(IntuitionBase);
-        }
-        CloseLibrary((struct Library*)DOSBase);
-    }
-
-    DeleteMsgPort(glob->notifyport);
-
-    if (glob->death_packet != NULL)
-        ReplyPacket(glob->death_packet);
-
-    D(bug("[NTFS] %s: The end.\n", __func__));
-    if (startuppacket != NULL) {
-        D(bug("[NTFS] %s: returning startup packet\n", __func__));
-
-        startuppacket->dp_Res1 = DOSTRUE;
-        startuppacket->dp_Res2 = 0;
-        ReplyPacket(startuppacket);
-    }
-
-    return;
+    return FindTask(NULL)->tc_UserData;
 }
 
-static struct IntData {
-    struct Interrupt Interrupt;
-    struct ExecBase *SysBase;
-    struct Task *task;
-    ULONG signal;
-} DiskChangeIntData;
+static void RunHandler(struct Globals *state, struct DosPacket *startup)
+{
+    ULONG packets = 1u << state->ourport->mp_SigBit;
+    ULONG changed = 1u << state->diskchgsig_bit;
+    ULONG notify = 1u << state->notifyport->mp_SigBit;
+    ULONG timer = 1u << state->timerport->mp_SigBit;
+    ULONG mask = packets | changed | notify | timer;
 
-static AROS_INTH1(DiskChangeIntHandler, struct IntData *,  MyIntData)
+    state->devnode->dol_Task = state->ourport;
+    startup->dp_Res1 = DOSTRUE;
+    startup->dp_Res2 = 0;
+    ReplyPacket(startup);
+    ProcessDiskChange();
+
+    while (!state->quit) {
+        ULONG signals = Wait(mask);
+
+        if (signals & changed)
+            ProcessDiskChange();
+        if (signals & packets)
+            ProcessPackets();
+        if (signals & notify)
+            ProcessNotify();
+        if (signals & timer)
+            HandleTimer();
+    }
+}
+
+LONG handler(struct ExecBase *sys_base)
+{
+    struct Process *process;
+    struct DosPacket *startup;
+    struct MsgPort *port;
+    struct Globals *state;
+    struct Message *message;
+    APTR previous;
+    LONG error = ERROR_NO_FREE_STORE;
+
+    SysBase = sys_base;
+    process = (struct Process *)FindTask(NULL);
+    port = &process->pr_MsgPort;
+    WaitPort(port);
+    message = GetMsg(port);
+    startup = (struct DosPacket *)message->mn_Node.ln_Name;
+    state = AllocVec(sizeof(*state) + sizeof(*state->disk_change), MEMF_PUBLIC | MEMF_CLEAR);
+    if (!state)
+        goto reply;
+    previous = process->pr_Task.tc_UserData;
+    process->pr_Task.tc_UserData = state;
+    state->disk_change = (struct DiskChangeData *)(state + 1);
+    state->ourtask = &process->pr_Task;
+    state->ourport = port;
+    state->devnode = BADDR(startup->dp_Arg3);
+    state->fssm = BADDR(startup->dp_Arg2);
+    NEWLIST(&state->sblist);
+
+    state->notifyport = CreateMsgPort();
+    state->mempool = CreatePool(MEMF_PUBLIC, DEF_POOL_SIZE, DEF_POOL_THRESHOLD);
+    state->dos_base = (struct DosLibrary *)TaggedOpenLibrary(TAGGEDOPEN_DOS);
+    state->utility_base = OpenLibrary("utility.library", 37);
+    if (!state->notifyport || !state->mempool || !state->dos_base || !state->utility_base)
+        goto cleanup;
+    error = InitTimer();
+    if (error)
+        goto cleanup;
+    InitCharsetTables();
+    error = InitDiskHandler(state->fssm);
+    if (!error) {
+        RunHandler(state, startup);
+        startup = NULL;
+        CleanupDiskHandler();
+    }
+    CleanupTimer();
+
+cleanup:
+    if (state->death_packet)
+        ReplyPacket(state->death_packet);
+    if (state->utility_base)
+        CloseLibrary(state->utility_base);
+    if (state->dos_base)
+        CloseLibrary((struct Library *)state->dos_base);
+    if (state->mempool)
+        DeletePool(state->mempool);
+    if (state->notifyport)
+        DeleteMsgPort(state->notifyport);
+    process->pr_Task.tc_UserData = previous;
+    FreeVec(state);
+
+reply:
+    if (startup) {
+        struct MsgPort *reply_port = startup->dp_Port;
+
+        startup->dp_Port = port;
+        startup->dp_Res1 = DOSFALSE;
+        startup->dp_Res2 = error;
+        PutMsg(reply_port, startup->dp_Link);
+    }
+    return error ? RETURN_FAIL : RETURN_OK;
+}
+
+static AROS_INTH1(DiskChangeIntHandler, struct DiskChangeData *, change)
 {
     AROS_INTFUNC_INIT
 
-    struct ExecBase *SysBase = MyIntData->SysBase;
+    struct ExecBase *SysBase = change->sys_base;
 
     D(bug("[NTFS]: %s()\n", __func__));
 
-    Signal(MyIntData->task, MyIntData->signal);
+    Signal(change->task, change->signal);
     return 0;
 
     AROS_INTFUNC_EXIT
@@ -177,7 +164,8 @@ static AROS_INTH1(DiskChangeIntHandler, struct IntData *,  MyIntData)
 LONG InitDiskHandler (struct FileSysStartupMsg *fssm)
 {
     LONG err;
-    ULONG diskchgintbit, flags;
+    BYTE diskchgintbit;
+    ULONG flags;
     IPTR unit;
     UBYTE *device;
 
@@ -203,19 +191,19 @@ LONG InitDiskHandler (struct FileSysStartupMsg *fssm)
                         CopyMem(glob->diskioreq, glob->diskchgreq, sizeof(struct IOExtTD));
 
                         /* fill interrupt data */
-                        DiskChangeIntData.SysBase = SysBase;
-                        DiskChangeIntData.task = glob->ourtask;
-                        DiskChangeIntData.signal = 1 << diskchgintbit;
+                        struct DiskChangeData *change = glob->disk_change;
 
-                        DiskChangeIntData.Interrupt.is_Node.ln_Type = NT_INTERRUPT;
-                        DiskChangeIntData.Interrupt.is_Node.ln_Pri = 0;
-                        DiskChangeIntData.Interrupt.is_Node.ln_Name = "NTFS\0";
-                        DiskChangeIntData.Interrupt.is_Data = &DiskChangeIntData;
-                        DiskChangeIntData.Interrupt.is_Code = (void (*)(void))AROS_ASMSYMNAME(DiskChangeIntHandler);
+                        change->sys_base = SysBase;
+                        change->task = glob->ourtask;
+                        change->signal = 1u << diskchgintbit;
+                        change->interrupt.is_Node.ln_Type = NT_INTERRUPT;
+                        change->interrupt.is_Node.ln_Name = "NTFS";
+                        change->interrupt.is_Data = change;
+                        change->interrupt.is_Code = (void (*)(void))AROS_ASMSYMNAME(DiskChangeIntHandler);
 
                         /* fill io request data */
                         glob->diskchgreq->iotd_Req.io_Command = TD_ADDCHANGEINT;
-                        glob->diskchgreq->iotd_Req.io_Data = &DiskChangeIntData.Interrupt;
+                        glob->diskchgreq->iotd_Req.io_Data = &glob->disk_change->interrupt;
                         glob->diskchgreq->iotd_Req.io_Length = sizeof(struct Interrupt);
                         glob->diskchgreq->iotd_Req.io_Flags = 0;
 
@@ -258,7 +246,7 @@ void CleanupDiskHandler(void)
 
     /* remove disk change interrupt */
     glob->diskchgreq->iotd_Req.io_Command = TD_REMCHANGEINT;
-    glob->diskchgreq->iotd_Req.io_Data = &DiskChangeIntData.Interrupt;
+    glob->diskchgreq->iotd_Req.io_Data = &glob->disk_change->interrupt;
     glob->diskchgreq->iotd_Req.io_Length = sizeof(struct Interrupt);
     glob->diskchgreq->iotd_Req.io_Flags = 0;
 

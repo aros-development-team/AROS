@@ -29,4 +29,8 @@ FS_XTRA_HANDLERS := sfs pfs3 fat
 %make_package mmake=kernel-package-fs file=$(AROS_BOOT)/aros-fs.pkg packfmt=$(AROS_PACKAGE_FMT) \
 	      handlers="$(FS_CORE_HANDLERS) $(FS_XTRA_HANDLERS)" libs=$(FS_LIBS)
 
+#MM kernel-package-ntfs : kernel-fs-ntfs
+%make_package mmake=kernel-package-ntfs file=$(AROS_BOOT)/aros-ntfs.pkg packfmt=$(AROS_PACKAGE_FMT) \
+              handlers=ntfs
+
 %common
