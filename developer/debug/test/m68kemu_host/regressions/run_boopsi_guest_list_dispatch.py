@@ -10,7 +10,7 @@ import shlex
 import subprocess  # nosec B404 - developer selects compiler
 import tempfile
 
-from run_guest_objects import write_guest_new_fields
+from run_guest_objects import extract_optional_function, write_guest_new_fields
 
 
 def _mask_c(source):
@@ -68,7 +68,8 @@ def extract_hook(source, name, filename):
     return f'#line {line} "{filename}"\n' + source[match.start():end] + '\n'
 
 
-KINDS = {'define': extract_define, 'function': extract_function, 'hook': extract_hook}
+KINDS = {'define': extract_define, 'function': extract_function,
+         'optional': extract_optional_function, 'hook': extract_hook}
 
 PARTS = {
     'intern.inc': ('m68kemu_intern.h', [
@@ -98,6 +99,7 @@ PARTS = {
         ('function', 'shadow_typed'),
         ('function', 'guest_class'),
         ('function', 'guest_method'),
+        ('optional', 'object_tags_in'),
         ('function', 'native_to_m68k'),
         ('function', 'finish_object_dispose'),
         ('function', 'object_dispose_active'),

@@ -51,18 +51,22 @@ def prepare(source, output):
     generated = path('m68kemu_thunks_gen.c')
     layouts = path('m68kemu_shadow_layouts.h')
     bridge = path('m68kemu_moira.cpp')
+    boopsi = path('m68kemu_boopsi.c')
     native = source / 'compiler/include/exec/memory.h'
     dos = source / 'compiler/include/dos/dos.h'
+    graphics = source / 'compiler/include/graphics/gfx.h'
     # The official headers retain Latin-1 bytes. Keep their raw source
     # unchanged; only ASCII macro lines enter the fixture.
-    text = '\n'.join((header.read_text(), offsets.read_text(),
+    text = '\n'.join((header.read_text(), offsets.read_text(), shadow.read_text(),
                       native.read_text(encoding='latin1'),
-                      dos.read_text(encoding='latin1')))
+                      dos.read_text(encoding='latin1'),
+                      graphics.read_text(encoding='latin1')))
     constants = []
     for name in ('M68KEMU_MAX_SHADOWS', 'M68KEMU_MAX_HANDLES',
                  'M68KEMU_HANDLE_BASE', 'M68K_SCR_BITMAP', 'M68K_SCR_LAYERINFO',
                  'M68K_WIN_RPORT', 'M68K_WIN_WSCREEN',
-                 'MEMB_CLEAR', 'MEMF_CLEAR', 'DOS_EXALLCONTROL', 'DOS_FIB'):
+                 'MEMB_CLEAR', 'MEMF_CLEAR', 'MEMF_ANY', 'DOS_EXALLCONTROL', 'DOS_FIB',
+                 'BMF_STANDARD', 'BMF_DISPLAYABLE', 'BMF_INTERLEAVED', 'BMF_SPECIALFMT'):
         found = re.findall(r'^[ \t]*#define\s+' + re.escape(name) +
                            r'\s+([^\n]+)', text, re.M)
         assert len(found) == 1, (name, found)
@@ -100,28 +104,69 @@ def prepare(source, output):
     second = dispatch.index('for (ULONG j = 0; j < lib->num_gen_thunks; j++)')
     assert first < second and 'return;' in dispatch[first:second]
     constants.append('#define API_FREE ' + free_name)
+    has_planes = 'static BOOL bitmap_allocate_planes(' in thunks.read_text()
+    constants.append('#define HAS_BITMAP_PLANES ' + str(int(has_planes)))
+    for name in ('HIDD_BM_PAD_MAGIC', 'BITMAP_PLANE_CAP'):
+        value = re.findall(r'^#define\s+' + name + r'\s+([^\n]+)',
+                           boopsi.read_text(), re.M)
+        if value:
+            constants.append('#define ' + name + ' ' + value[0])
+        elif name == 'HIDD_BM_PAD_MAGIC':
+            constants.append('#define HIDD_BM_PAD_MAGIC 0x6148')
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
+    layout_source = layouts.read_text()
+    field_lines = layout_source.splitlines(keepends=True)
+    field_macros = []
+    for macro in ('SHADOW_FIELD_TYPE', 'SHADOW_FIELD'):
+        index = next(i for i, line in enumerate(field_lines)
+                     if line.startswith('#define ' + macro + '('))
+        while True:
+            line = field_lines[index]
+            field_macros.append(line)
+            index += 1
+            if not line.rstrip().endswith('\\'):
+                break
+    field_table = re.search(r'(?m)^static const struct M68KFieldMap '
+                            r'shadow_fields_BitMap\[\] = \{[\s\S]*?^\};', layout_source)
+    assert field_table, 'missing generated bitmap field table'
+    (output / 'bitmap-fields.inc').write_text(''.join(field_macros) + field_table[0] + '\n')
     groups = {
         'accessors.inc': [(header, n) for n in (
             'm68k_to_host', 'm68k_to_host_or_shadow', 'm68k_in_mem',
-            'm68k_read16', 'm68k_read32')],
+            'm68k_read16', 'm68k_read32', 'm68k_write_allowed',
+            'm68k_write16', 'm68k_write32')],
         'registry.inc': [(runtime, n) for n in ('m68k_bptr_out', 'm68k_bptr_in')] +
                         [(thunks, n) for n in ('shadow_register', 'shadow_lookup',
                                                'shadow_remove')],
+        'sync-fields.inc': [(shadow, 'sync_fields')],
         'factory.inc': [(shadow, n) for n in ('shadow_create', 'shadow_create_by_name',
                                               'shadow_destroy')],
         'bitmap-consumer.inc': [(thunks, n) for n in (
             'bitmap_view', 'bitmap_native', 'm68k_bitmap_in')],
+        'plane-snapshot.inc': [(boopsi, n) for n in (
+            'm68k_bitmap_classic_planar', 'm68k_bitmap_snapshot')] if has_planes else [],
+        'owned-planes.inc': [(thunks, n) for n in (
+            'bitmap_allocate_planes', 'bitmap_restore_planes', 'bitmap_release_planes',
+            'm68k_bitmap_cleanup')] if has_planes else [],
         'allocation.inc': [(thunks, 'thunk_gfx_AllocBitMap_m')],
         'free-consumer.inc': [(free_source, free_name)],
         'dos-objects.inc': [(thunks, n) for n in (
             'exall_control_new', 'exall_control', 'dos_native_object',
             'thunk_dos_FreeDosObject')],
     }
+    if 'static void bitmap_restore_planes(' not in thunks.read_text():
+        groups['owned-planes.inc'] = [
+            item for item in groups['owned-planes.inc'] if item[1] != 'bitmap_restore_planes'
+        ]
     for name, items in groups.items():
-        (output / name).write_text(
-            '\n'.join(extract_function(source_file, function)
-                      for source_file, function in items))
+        body = '\n'.join(extract_function(source_file, function)
+                         for source_file, function in items)
+        if name == 'owned-planes.inc' and has_planes:
+            declaration = re.search(r'(?m)^struct M68KBitmapPlanes\s*\{[^}]*\};',
+                                    thunks.read_text())
+            assert declaration, 'missing plane ownership record'
+            body = declaration[0] + '\n' + body
+        (output / name).write_text(body)
 
     window = extract_function(thunks, 'setup_window_shadow')
     screen_projection = re.search(r'^    if \(w->WScreen\)\n.*?^    }', window, re.M | re.S)
@@ -133,7 +178,7 @@ def prepare(source, output):
     record = dict(
         source_inputs={str(p): sha(p) for p in (header, offsets, thunks, shadow,
                                                  runtime, generated, layouts, bridge,
-                                                 native, dos)},
+                                                 native, dos, graphics, boopsi)},
         functions={name: [function for _, function in items]
                    for name, items in groups.items()},
         manual_918_registered=True,

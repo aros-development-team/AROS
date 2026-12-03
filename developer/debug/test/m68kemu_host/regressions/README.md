@@ -839,9 +839,10 @@ warning fails the target; the sanitizer target adds ASan and UBSan without
 recovery.
 
 The runner extracts the actual manual `AllocBitMap` thunk, the shadow
-factory, destructor and registry (`shadow_create`, `shadow_destroy`,
+factory, field synchronization, generated BitMap field table, destructor and registry (`shadow_create`, `shadow_destroy`,
 `shadow_register`, `shadow_lookup`, `shadow_remove`), the bitmap
-converters, five memory accessors, the DOS object code of an ExAll control
+converters, memory accessors, the shared planar snapshot helper and owned
+plane allocation/release/cleanup helpers, the DOS object code of an ExAll control
 (`exall_control_new`, `exall_control` and the `FreeDosObject` thunk) and
 the thunk registered for `FreeBitMap`, LVO -924: the manual one when the
 graphics.library table registers it, else the generated one. It passes the
@@ -850,7 +851,7 @@ that the manual thunk is
 the one registered for LVO -918 and, in the dispatcher's source, that
 manual thunks are tried before generated ones. It reads the shadow and
 handle limits, the Screen bitmap offset and the BitMap shadow layout from
-the same source tree, and two memory flags and two DOS object types from
+the same source tree, and the memory/bitmap flags and two DOS object types from
 its public headers. The recording C fixture supplies the native allocation
 and release of bitmaps and of DOS objects, the guest heap and the layout
 lookup over a 32 MiB guest arena; guest `ULONG` is 32-bit and native
@@ -860,11 +861,12 @@ with another size, as bad. The native side hands out the one configured
 bitmap or, for the lifecycle group, bitmaps of a pool, and counts each
 one's releases.
 
-The fixture runs 154 checks in three groups. The 105 contract checks call the
+The fixture defines 205 checks in four groups. The 105 contract checks call the
 thunk with a friend bitmap given as NULL, as a registered shadow, as a
 Screen's bitmap, as a handle and as a guest planar structure, each with
-three native results: a host object, an address below 4 GiB and one above
-it, which needs a 64-bit host. Each time the guest receives the address of
+three distinct, valid native bitmap objects. These replace the old synthetic
+low/high pointers because projection now reads the native bitmap's fields.
+Each time the guest receives the address of
 a registered guest bitmap inside the arena and never the native pointer;
 the width, height, depth, flags and the converted friend reach the native
 call once and unchanged; the shadow is created and synchronized once; the
@@ -905,9 +907,40 @@ each is then freed once by its own call, with the 16 or 40 guest bytes it
 was allocated with. No check of this group stands inside a loop: a loop
 feeds counters and each counter is checked once.
 
+The 51 projection checks exercise native depth-8 planar and depth-24/32
+opaque results through the actual allocation thunk, generated field table
+and field synchronization. Flags and Depth must come from the native
+bitmap, including when its depth differs from the request. Classic planar
+planes are copied into one guest block with the existing bounded snapshot
+helper; the native bitmap then uses the same storage. Both directions of
+pixel writes are immediately visible through the original native bitmap.
+Before native `FreeBitMap`, the original raster pointers are restored;
+the guest structure, copied planes and native ownership record are released
+once even if the guest has changed its metadata or plane pointers. NULL
+and all-ones source planes retain the snapshot helper's zero/one behavior
+and are restored to their original sentinel values before native free.
+
+HIDD, interleaved, special-format and oversized planar controls retain
+native Flags and Depth but export no planes and allocate no plane storage.
+Failure to allocate either the ownership record or the plane block must
+roll back the guest structure, registry and native bitmap. Two projected
+bitmaps freed in allocation order test removal from the ownership list;
+32 repeated native-address reuse cycles check that no guest plane block or
+ownership record stays behind. A bitmap the program never freed is not
+freed at context cleanup either, as before this change: it gets its own
+rasters back, with what the program drew copied into them, and its
+ownership record is released. The existing datatype
+fixture continues to exercise the same helper with read-only snapshots.
+
+The runner accepts the pre-projection source with `--source-root` too:
+absent plane helpers are omitted and context cleanup is a fixture no-op,
+so the added metadata, plane, coherence and rollback checks fail as test
+assertions rather than failing to extract a newly introduced function.
+This supports a before/after run without changing this fixture.
+
 The fixture prints a `FAIL:` line for a failed check, the `contract`,
-`failures` and `lifecycle` group lines and a final
-`bitmap result: 154 checks, <n> failed` line. Its exit status is 1 when
+`failures`, `lifecycle` and `projection` group lines and a final
+`bitmap result: 205 checks, <n> failed` line. Its exit status is 1 when
 any check failed, which make reports as an error. The contract and
 failures groups test the result projection and the rollback that the
 AllocBitMap change introduces: on a tree without that change the manual
@@ -920,7 +953,7 @@ detection by default; `ASAN_OPTIONS` can override it.
 
 `--prepare-only --build-dir /tmp/bitmap-result` emits the actual production
 includes without compiling or executing a test. These focused checks do not
-call graphics.library, model native struct layouts, execute the CPU, or
+call graphics.library, qualify the target ABI, execute the CPU, or
 qualify a complete library or application.
 
 ## CyberGraphX bitmap attribute
@@ -935,6 +968,22 @@ that a registered bitmap and an embedded OpenScreen bitmap reach the native
 call, and that true attributes return the classic guest value
 `0xffffffff`. False and nonboolean results keep their values.
 The runner accepts `--source-root`, `--build-dir` and `--prepare-only`.
+
+## Datatype object lifetime
+
+`make test-datatypes-rdt1` checks the BOOPSI stand-in returned by
+`NewDTObjectA()`, including first-use initialization of its dispatcher
+and synchronization of the Gadget fields. It also checks filename
+validation, clipboard units, sources with no filename, and disposal.
+The optional sanitizer
+target runs the same fixture with ASan and UBSan.
+
+## Datatype attributes and layout
+
+The same fixture checks translation of picture attributes for a 68k
+caller, bitmap headers and colour tables, and invalidation of borrowed
+bitmap stand-ins across layout and disposal. It substitutes native
+datatype calls and does not run a 68k program.
 
 ## Generated shadow layouts
 

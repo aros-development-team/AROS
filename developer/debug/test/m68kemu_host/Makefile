@@ -272,6 +272,17 @@ test-bitmap-result-sanitize:
 
 .PHONY: test-bitmap-result test-bitmap-result-sanitize
 
+DATATYPES_RDT1_ARGS ?=
+test: test-datatypes-rdt1
+
+test-datatypes-rdt1:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_datatypes_rdt1.py" --cc "$(CC)" $(DATATYPES_RDT1_ARGS)
+
+test-datatypes-rdt1-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_datatypes_rdt1.py" --cc "$(CC)" --sanitize $(DATATYPES_RDT1_ARGS)
+
+.PHONY: test-datatypes-rdt1 test-datatypes-rdt1-sanitize
+
 # Generated shadow layouts follow the build: ordinary fixture in test, sanitizer optional.
 SHADOW_LAYOUTS_ARGS ?=
 test: test-cgx-rastport

@@ -22,6 +22,7 @@ void  m68k_context_hold(struct M68KEmuContext *) {}
 void  m68k_boopsi_cleanup(struct M68KEmuContext *) {}
 void  m68k_audio_cleanup(struct M68KEmuContext *) {}
 void  M68KEmu_GuestObjectsFreed(struct M68KEmuContext *, ULONG, ULONG) {}
+void  m68k_bitmap_cleanup(struct M68KEmuContext *) {}
 void  m68k_paula_free(struct M68KEmuContext *) {}
 /* no math libraries here: M68KEmu_SetupLibBase() finds none of its own */
 const struct M68KLibThunkSet m68kemu_math_libs[] = { { NULL, NULL, 0 } };

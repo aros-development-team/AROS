@@ -38,10 +38,14 @@
 #include <gadgets/button.h>
 #include <gadgets/speedbar.h>
 #include <images/label.h>
+#include <datatypes/datatypes.h>
+#include <datatypes/datatypesclass.h>
+#include <datatypes/pictureclass.h>
 #include <proto/exec.h>
 #include <proto/intuition.h>
 #include <proto/utility.h>
 #include <proto/alib.h>
+#include <proto/datatypes.h>
 #include <string.h>
 
 #include "m68kemu_intern.h"
@@ -57,6 +61,11 @@ ULONG m68k_window_shadow(struct M68KEmuContext *ctx, struct Window *w);
 #define SHADOW_BOBJ   31
 #define SHADOW_BCLASS 32
 #define SHADOW_BNODE  33
+#define SHADOW_DTBITMAP 16     /* RDT1: a BitMap a datatype object owns, shown in BitMap layout; FreeBitMap() leaves it */
+#ifndef HIDD_BM_PAD_MAGIC
+#define HIDD_BM_PAD_MAGIC 0x6148   /* RDT2: as hidd/gfx.h, the pad of a HIDD (RTG) BitMap */
+#endif
+#define BITMAP_PLANE_CAP (4UL << 20)  /* at most this many plane bytes copied for one BitMap */
 
 /* m68k layouts */
 #define O_HEADER      12        /* struct _Object: MinNode, o_Class */
@@ -244,11 +253,64 @@ static void sync_gadget(struct M68KEmuContext *ctx, ULONG mo, Object *o)
     m68k_write16(ctx, mo + G_GADGETID, g->GadgetID);
 }
 
+/* RDT1: what a datatype object's attributes were shown as goes with it:
+   the BitMap stand-ins (its BitMaps are its own, native code frees them)
+   and the 68k copies of its header and colour table */
+/* RDT1/RDT2: let go of one BitMap slot of a datatype object (0 PDTA_BitMap,
+   1 PDTA_DestBitMap). The stand-in and its plane snapshot belong to the
+   slot that made them (dt_own); when the other slot shows the same native
+   BitMap through the same stand-in, ownership passes to it and nothing is
+   freed; otherwise the stand-in leaves the shadow table and the snapshot
+   the heap (the native BitMap is the class's: it frees it). */
+static void dt_slot_release(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, int slot)
+{
+    const struct M68KStructLayout *bl = shadow_find_layout("BitMap");
+    ULONG m = b->dt_bm[slot];
+    int other = !slot;
+
+    if (!m)
+        return;
+    if (b->dt_bm[other] == m)
+    {
+        if (b->dt_own[slot])
+        {
+            b->dt_own[other] = 1;
+            b->dt_planes[other] = b->dt_planes[slot];
+            b->dt_planesize[other] = b->dt_planesize[slot];
+        }
+    }
+    else if (b->dt_own[slot])
+    {
+        for (UWORD k = 0; bl && k < ctx->num_shadows; k++)
+            if (ctx->shadow_map[k].m68k_addr == m && ctx->shadow_map[k].type == SHADOW_DTBITMAP)
+            {
+                shadow_destroy(ctx, bl, m);
+                break;
+            }
+        if (b->dt_planes[slot])
+            M68KEmu_HeapFree(ctx, b->dt_planes[slot], 0);
+    }
+    b->dt_bm[slot] = b->dt_planes[slot] = b->dt_planesize[slot] = 0;
+    b->dt_own[slot] = 0;
+}
+
+static void dt_forget(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b)
+{
+    dt_slot_release(ctx, b, 0);
+    dt_slot_release(ctx, b, 1);
+    if (b->dt_bmh)
+        M68KEmu_HeapFree(ctx, b->dt_bmh, 0);
+    if (b->dt_colors)
+        M68KEmu_HeapFree(ctx, b->dt_colors, 0);
+    b->dt_bmh = b->dt_colors = b->dt_colorsize = 0;
+}
+
 static void forget_object(struct M68KEmuContext *ctx, ULONG mo)
 {
     struct M68KBoopsiObj *b = bobj_of(ctx, mo);
     if (b)
     {
+        dt_forget(ctx, b);
         for (int i = 0; i < 8; i++)
             FreeVec(b->owned[i]);
         memset(b, 0, sizeof(*b));
@@ -622,6 +684,17 @@ static BOOL reads_attrs(Class *cl)
     return cl && !(!cl->cl_Super && cl->cl_ID && !strcmp((const char *)cl->cl_ID, "rootclass"));
 }
 
+/* picture.datatype can free an adopted source bitmap from native code.
+   Return its original rasters with the guest's changes before dispatch. */
+static void native_bitmap_tags(struct M68KEmuContext *ctx, struct TagItem *tags)
+{
+    struct TagItem *ti;
+
+    while (ctx->bitmap_planes && (ti = NextTagItem(&tags)))
+        if (ti->ti_Tag == PDTA_BitMap && ti->ti_Data)
+            m68k_bitmap_detach(ctx, (struct BitMap *)ti->ti_Data);
+}
+
 /* a native list kept for a 68k class going on to a native superclass that reads it:
    each item that is such an object becomes NULL (each item by its own value) */
 static void guest_list_withheld(struct M68KEmuContext *ctx, struct TagItem *t)
@@ -637,13 +710,18 @@ static void guest_list_withheld(struct M68KEmuContext *ctx, struct TagItem *t)
         }
 }
 
-/* a message going on from a 68k class to its superclass: when that one is
-   native and reads attributes, its list loses such objects first */
+/* Lists kept for a 68k dispatcher still need the native handoff when
+   the dispatcher forwards the original message to a native superclass. */
 static void native_super_list(struct M68KEmuContext *ctx, Class *super, Msg msg)
 {
     if (reads_attrs(super) && !class_rec(ctx, super) &&
         (msg->MethodID == OM_NEW || msg->MethodID == OM_SET || msg->MethodID == OM_UPDATE || msg->MethodID == OM_NOTIFY))
-        guest_list_withheld(ctx, ((struct opSet *)msg)->ops_AttrList);   /* kept for the 68k class, not for native code */
+    {
+        struct TagItem *tags = ((struct opSet *)msg)->ops_AttrList;
+
+        guest_list_withheld(ctx, tags);
+        native_bitmap_tags(ctx, tags);
+    }
 }
 
 /* what a 68k address stands for, only if it was registered as that kind */
@@ -821,6 +899,20 @@ static struct TagItem *tags_in(struct M68KEmuContext *ctx, ULONG mtags, ULONG mo
     return t;
 }
 
+static struct TagItem *object_tags_in(struct M68KEmuContext *ctx, ULONG mtags, ULONG mo, Class *cl)
+{
+    BOOL keep = ctx->tags_keep_guest;
+    BOOL guest = class_rec(ctx, cl) != NULL;
+    struct TagItem *tags;
+
+    ctx->tags_keep_guest = guest;
+    tags = tags_in(ctx, mtags, mo);
+    ctx->tags_keep_guest = keep;
+    if (!guest && reads_attrs(cl))
+        native_bitmap_tags(ctx, tags);
+    return tags;
+}
+
 /* ---------------------------------------------------------------------- */
 /* attributes read back                                                    */
 
@@ -869,6 +961,61 @@ static ULONG get_attr(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG att
 
 static ULONG node_out(struct M68KEmuContext *ctx, struct Node *n);
 
+/* RDT1: drop the BitMap stand-in of one slot after a layout that may have
+   replaced the native bitmap; the next read makes a fresh one */
+static void dt_retire(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, int slot)
+{
+    if (b)
+        dt_slot_release(ctx, b, slot);
+}
+
+/* RDT1: DTM_PROCLAYOUT { MethodID, gpl_GInfo, gpl_Initial } outside a window,
+   as a program asks a datatype object to lay itself out before it reads the
+   object's bitmap. A GadgetInfo from 68k code is
+   not translated: such a message is refused, logged once.
+   picture.datatype lays out again when gpl_Initial is set (or the object was
+   not laid out yet): it frees DestBM and allocates another, and frees SrcBM
+   too when PDTA_FreeSourceBitMap is set. The stand-ins of the bitmaps it may
+   have replaced go before the program runs again; the header and pen copies
+   and BitMaps the program owns stay. */
+static IPTR dt_proclayout(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG mmsg,
+                          struct Window *win, struct Requester *req)
+{
+    struct M68KBoopsiObj *b = bobj_of(ctx, mo);
+    struct gpLayout m;
+    IPTR dest_before = 0, dest_after = 0, free_source = 0, r;
+
+    if (!m68k_in_mem(ctx, mmsg, 12))
+        return 0;
+    if (m68k_read32(ctx, mmsg + 4))
+    {
+        if (!(ctx->boopsi_logged & 4))
+        {
+            ctx->boopsi_logged |= 4;
+            m68k_log(ctx, "%s: DTM_PROCLAYOUT with a GadgetInfo from 68k code is not supported yet",
+                     ctx->program_name[0] ? ctx->program_name : "68k program");
+        }
+        return 0;
+    }
+    m.MethodID = DTM_PROCLAYOUT;
+    m.gpl_GInfo = NULL;
+    m.gpl_Initial = (LONG)m68k_read32(ctx, mmsg + 8);
+    if (b)
+        GetDTAttrs(o, PDTA_DestBitMap, (IPTR)&dest_before, TAG_DONE);
+    r = (win || req) ? DoDTMethodA(o, win, req, (Msg)&m) : DoMethodA(o, (Msg)&m);
+    if (b && (b->dt_bm[0] || b->dt_bm[1]))
+    {
+        GetDTAttrs(o, PDTA_DestBitMap, (IPTR)&dest_after, TAG_DONE);
+        if (m.gpl_Initial || dest_after != dest_before)
+        {
+            dt_retire(ctx, b, 1);
+            if (GetDTAttrs(o, PDTA_FreeSourceBitMap, (IPTR)&free_source, TAG_DONE) == 1 && free_source)
+                dt_retire(ctx, b, 0);
+        }
+    }
+    return r;
+}
+
 static IPTR do_method(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG mmsg,
                       struct Window *win, struct Requester *req, BOOL gadget)
 {
@@ -880,7 +1027,7 @@ static IPTR do_method(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG mms
     case OM_SET:
     case OM_UPDATE:
     {
-        struct TagItem *t = tags_in(ctx, m68k_read32(ctx, mmsg + 4), mo);
+        struct TagItem *t = object_tags_in(ctx, m68k_read32(ctx, mmsg + 4), mo, OCLASS(o));
         r = win ? SetGadgetAttrsA((struct Gadget *)o, win, req, t) : SetAttrsA(o, t);
         FreeVec(t);
         break;
@@ -947,6 +1094,8 @@ static IPTR do_method(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG mms
     case WM_RETHINK:
         r = DoMethod(o, id);
         break;
+    case DTM_PROCLAYOUT:
+        return dt_proclayout(ctx, mo, o, mmsg, NULL, NULL) ? 1 : 0;
     case LBM_ADDNODE:
     case LBM_EDITNODE:
     case LBM_REMNODE:
@@ -1077,14 +1226,17 @@ static IPTR thunk_boopsi_dispatch(struct M68KEmuContext *ctx, void *cpu)
             case OM_NOTIFY:
             {
                 struct opUpdate m;
-                struct TagItem *t = tags_in(ctx, m68k_read32(ctx, mmsg + 4), mo);
+                struct TagItem *t;
+
+                if (!no)
+                    return 0;
+                t = object_tags_in(ctx, m68k_read32(ctx, mmsg + 4), mo, super);
 
                 m.MethodID = id;
                 m.opu_AttrList = t;
                 m.opu_GInfo = NULL;
                 m.opu_Flags = (id == OM_UPDATE || id == OM_NOTIFY) ? m68k_read32(ctx, mmsg + 12) : 0;
-                if (no)
-                    r = CoerceMethodA(super, no, (Msg)&m);
+                r = CoerceMethodA(super, no, (Msg)&m);
                 FreeVec(t);
                 if (id == OM_NEW)
                     return r ? m68k_object_of(ctx, (Object *)r) : 0;
@@ -1175,6 +1327,455 @@ static IPTR thunk_boopsi_dispatch(struct M68KEmuContext *ctx, void *cpu)
     return do_method(ctx, mo, o, mmsg, NULL, NULL, FALSE);
 }
 
+static void boopsi_init(struct M68KEmuContext *ctx);
+
+/* ---------------------------------------------------------------------- */
+/* datatypes.library (RDT1)                                                */
+
+/* A datatype object is a BOOPSI object: NewDTObjectA hands the program the
+   same m68k stand-in as NewObjectA, so amiga.lib DoMethod() on it reaches
+   thunk_boopsi_dispatch and the native object. Its attributes are read into
+   native IPTR scratch, one at a time, and written to the program as checked
+   big-endian 32-bit values: its BitMaps as BitMap stand-ins that stay the
+   object's, its BitMapHeader and pen table (PDTA_ColorTable: one UBYTE pen
+   per colour, picture.datatype's ColTable[256]) as 68k copies at addresses
+   that stay the same while the object lives. Attributes not listed here are
+   not read for the program (logged once); objects that are no stand-in take
+   the old path. */
+
+/* the native object behind an address that is no stand-in, as the generated
+   thunks resolved it; an address in the program's own memory is no
+   datatype object and is not passed to native code */
+static APTR dt_native(struct M68KEmuContext *ctx, ULONG mo)
+{
+    APTR o = m68k_to_host_or_shadow(ctx, mo);
+
+    if (o && (UBYTE *)o >= ctx->mem && (UBYTE *)o < ctx->mem + ctx->mem_size)
+        return NULL;
+    return o;
+}
+
+static void dt_log(struct M68KEmuContext *ctx, ULONG bit, const char *what, ULONG tag)
+{
+    if (ctx->boopsi_logged & bit)
+        return;
+    ctx->boopsi_logged |= bit;
+    m68k_log(ctx, "%s: %s %08lx from 68k code is not supported yet",
+             ctx->program_name[0] ? ctx->program_name : "68k program", what, (unsigned long)tag);
+}
+
+/* Whether a native BitMap is a classic planar one the program may
+   read with the CPU: BMF_STANDARD, neither BMF_SPECIALFMT nor
+   BMF_INTERLEAVED, not a HIDD (RTG) bitmap, Depth 1 to 8, BytesPerRow even
+   and at most 4094, Rows 1 to 32767, all planes within BITMAP_PLANE_CAP. Those
+   are the bitmaps picture.datatype keeps for PDTA_BitMap when the ILBM class
+   made them (AllocBitMap without a friend). */
+BOOL m68k_bitmap_classic_planar(const struct BitMap *bm)
+{
+    return bm && (bm->Flags & BMF_STANDARD) && !(bm->Flags & (BMF_SPECIALFMT | BMF_INTERLEAVED)) &&
+           bm->pad != HIDD_BM_PAD_MAGIC && bm->Depth >= 1 && bm->Depth <= 8 &&
+           bm->BytesPerRow >= 2 && bm->BytesPerRow <= 4094 && !(bm->BytesPerRow & 1) &&
+           bm->Rows >= 1 && bm->Rows <= 32767 &&
+           (ULONG)bm->Depth * bm->BytesPerRow * bm->Rows <= BITMAP_PLANE_CAP;
+}
+
+/* The snapshot of a classic planar BitMap in the program's
+   memory: one heap block (kept in the slot, reused at the same size) with
+   each plane copied in turn, a NULL plane as zeros and a (PLANEPTR)-1 plane
+   as ones; the stand-in gets Flags (BMF_STANDARD, BMF_DISPLAYABLE), Depth,
+   pad 0 and Planes[] that point into that block, 0 above Depth. Writes of
+   the program to a datatype snapshot are not carried back. AllocBitMap
+   instead makes its native planes share this storage. Any other BitMap
+   keeps what the shadow layout gives (BytesPerRow, Rows, pad) with Flags, Depth and
+   Planes[] 0, and no snapshot.
+   FALSE only when the block could not be had. */
+BOOL m68k_bitmap_snapshot(struct M68KEmuContext *ctx, ULONG *planes, ULONG *planesize,
+                          ULONG m, const struct BitMap *bm)
+{
+    ULONG plane, size, blk;
+    int i;
+
+    if (!m68k_bitmap_classic_planar(bm))
+    {
+        if (*planes)
+            M68KEmu_HeapFree(ctx, *planes, 0);
+        *planes = *planesize = 0;
+        ctx->mem[m + 4] = ctx->mem[m + 5] = 0;   /* nothing for the CPU: no Flags, Depth or Planes, never stale ones */
+        for (i = 0; i < 8; i++)
+            m68k_write32(ctx, m + 8 + 4 * i, 0);
+        return TRUE;
+    }
+    plane = (ULONG)bm->BytesPerRow * bm->Rows;
+    size = plane * bm->Depth;
+    if (*planes && *planesize != size)
+    {
+        M68KEmu_HeapFree(ctx, *planes, 0);
+        *planes = *planesize = 0;
+    }
+    if (!*planes)
+    {
+        if (!(blk = M68KEmu_HeapAlloc(ctx, size, 0)))
+        {
+            ctx->mem[m + 4] = ctx->mem[m + 5] = 0;   /* no snapshot: no Depth, no Planes left to read */
+            for (i = 0; i < 8; i++)
+                m68k_write32(ctx, m + 8 + 4 * i, 0);
+            return FALSE;
+        }
+        *planes = blk;
+        *planesize = size;
+    }
+    blk = *planes;
+    for (i = 0; i < bm->Depth; i++)
+    {
+        if (!bm->Planes[i])
+            memset(ctx->mem + blk + i * plane, 0x00, plane);
+        else if (bm->Planes[i] == (PLANEPTR)-1)
+            memset(ctx->mem + blk + i * plane, 0xFF, plane);
+        else
+            memcpy(ctx->mem + blk + i * plane, bm->Planes[i], plane);
+    }
+    m68k_write16(ctx, m, bm->BytesPerRow);
+    m68k_write16(ctx, m + 2, bm->Rows);
+    ctx->mem[m + 4] = (UBYTE)(bm->Flags & (BMF_STANDARD | BMF_DISPLAYABLE));
+    ctx->mem[m + 5] = bm->Depth;
+    m68k_write16(ctx, m + 6, 0);
+    for (i = 0; i < 8; i++)
+        m68k_write32(ctx, m + 8 + 4 * i, i < bm->Depth ? blk + i * plane : 0);
+    return TRUE;
+}
+
+static BOOL dt_project(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, int slot, ULONG m, const struct BitMap *bm)
+{
+    return m68k_bitmap_snapshot(ctx, &b->dt_planes[slot], &b->dt_planesize[slot], m, bm);
+}
+
+/* The m68k BitMap for a BitMap the object owns, one slot per attribute
+   (0 PDTA_BitMap, 1 PDTA_DestBitMap): in BitMap layout, under its own shadow
+   type so FreeBitMap() does not take it, dropped with the object. The class
+   frees and remakes these bitmaps (DTM_PROCLAYOUT with gpl_Initial frees
+   DestBM and allocates a new one, FreeSourceBitMap frees SrcBM), so each read
+   checks the slot: the same native BitMap is brought up to date in place
+   (RDT2: its plane snapshot re-read), another one replaces the stand-in of
+   the old. The same native BitMap through both attributes shares one
+   stand-in and one snapshot. A BitMap the program has under its own shadow
+   keeps it. When a snapshot cannot be had the read is not done and nothing
+   new is left behind. */
+static ULONG dt_bitmap_out(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, int slot, struct BitMap *bm)
+{
+    const struct M68KStructLayout *bl = shadow_find_layout("BitMap");
+    int other = !slot, owner;
+    ULONG m;
+
+    if (!bl)
+        return 0;
+    if (b->dt_bm[slot])
+    {
+        if (bm && shadow_lookup(ctx, b->dt_bm[slot]) == bm)
+        {
+            owner = b->dt_own[slot] ? slot : other;
+            shadow_sync(ctx, bl, b->dt_bm[slot], bm);
+            if (dt_project(ctx, b, owner, b->dt_bm[slot], bm))
+                return b->dt_bm[slot];
+            dt_slot_release(ctx, b, slot);   /* no snapshot: this slot keeps no mapping */
+            return 0;
+        }
+        dt_slot_release(ctx, b, slot);
+    }
+    if (!bm)
+        return 0;
+    if (b->dt_bm[other] && shadow_lookup(ctx, b->dt_bm[other]) == bm)
+    {
+        b->dt_bm[slot] = b->dt_bm[other];
+        b->dt_own[slot] = 0;
+        shadow_sync(ctx, bl, b->dt_bm[slot], bm);
+        if (dt_project(ctx, b, other, b->dt_bm[slot], bm))
+            return b->dt_bm[slot];
+        dt_slot_release(ctx, b, slot);
+        return 0;
+    }
+    if ((m = native_to_m68k(ctx, bm, bl->shadow_type)))
+        return m;
+    if (!(m = shadow_create(ctx, bl, bm)))
+        return 0;
+    for (UWORD k = 0; k < ctx->num_shadows; k++)
+        if (ctx->shadow_map[k].m68k_addr == m && ctx->shadow_map[k].type == bl->shadow_type)
+        {
+            ctx->shadow_map[k].type = SHADOW_DTBITMAP;
+            break;
+        }
+    b->dt_bm[slot] = m;
+    b->dt_own[slot] = 1;
+    if (!dt_project(ctx, b, slot, m, bm))
+    {
+        dt_slot_release(ctx, b, slot);   /* rollback: the stand-in goes again */
+        return 0;
+    }
+    return m;
+}
+
+/* struct BitMapHeader, 20 bytes in 68k order, kept with the object */
+static ULONG dt_bmh_out(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, const struct BitMapHeader *h)
+{
+    ULONG m;
+
+    if (!h)
+        return 0;
+    if (!b->dt_bmh && !(b->dt_bmh = M68KEmu_HeapAlloc(ctx, 20, MEMF_CLEAR)))
+        return 0;
+    m = b->dt_bmh;
+    m68k_write16(ctx, m, h->bmh_Width);
+    m68k_write16(ctx, m + 2, h->bmh_Height);
+    m68k_write16(ctx, m + 4, (UWORD)h->bmh_Left);
+    m68k_write16(ctx, m + 6, (UWORD)h->bmh_Top);
+    ctx->mem[m + 8] = h->bmh_Depth;
+    ctx->mem[m + 9] = h->bmh_Masking;
+    ctx->mem[m + 10] = h->bmh_Compression;
+    ctx->mem[m + 11] = h->bmh_Pad;
+    m68k_write16(ctx, m + 12, h->bmh_Transparent);
+    ctx->mem[m + 14] = h->bmh_XAspect;
+    ctx->mem[m + 15] = h->bmh_YAspect;
+    m68k_write16(ctx, m + 16, (UWORD)h->bmh_PageWidth);
+    m68k_write16(ctx, m + 18, (UWORD)h->bmh_PageHeight);
+    return m;
+}
+
+/* the pen table (PDTA_ColorTable: one UBYTE pen per colour) for as many
+   entries as the object's PDTA_NumColors says, 1 to 256, in a 256-byte block
+   kept with the object: its address stays the same for every read */
+static ULONG dt_pens_out(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, Object *o, const UBYTE *pens)
+{
+    IPTR count = 0;
+
+    if (!pens || GetDTAttrs(o, PDTA_NumColors, (IPTR)&count, TAG_DONE) != 1 || count < 1 || count > 256)
+        return 0;
+    if (!b->dt_colors)
+    {
+        if (!(b->dt_colors = M68KEmu_HeapAlloc(ctx, 256, MEMF_CLEAR)))
+            return 0;
+        b->dt_colorsize = 256;
+    }
+    memcpy(ctx->mem + b->dt_colors, pens, (size_t)count);
+    return b->dt_colors;
+}
+
+/* -48: NewDTObjectA(D0=name, A0=attrs): the tags as for any native call;
+   the object comes back as a BOOPSI stand-in */
+static IPTR thunk_dt_NewDTObjectA(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG mname = THUNK_D(0), mo;
+    struct TagItem *t;
+    ULONG source_type;
+    APTR name;
+    Object *o;
+
+    boopsi_init(ctx);
+    if (!ctx->boopsi_base)
+        return 0;
+
+    t = m68k_to_native_taglist(ctx, THUNK_A(0));
+    source_type = GetTagData(DTA_SourceType, DTST_FILE, t);
+    if (source_type == DTST_CLIPBOARD)
+        name = (APTR)(IPTR)mname;   /* the clipboard unit is a number, including unit zero */
+    else
+    {
+        name = m68k_to_host(ctx, mname);
+        if ((mname && (!name || !memchr(name, 0, ctx->mem_size - mname))) ||
+            (!name && source_type == DTST_FILE && !GetTagData(DTA_Handle, 0, t) &&
+             !GetTagData(DTA_DataType, 0, t)))
+        {
+            FreeVec(t);
+            return 0;
+        }
+    }
+    native_bitmap_tags(ctx, t);
+    o = (Object *)NewDTObjectA(name, t);
+    FreeVec(t);
+    if (!o)
+        return 0;
+    if (!(mo = m68k_object_of(ctx, o)) || !bobj_of(ctx, mo))
+    {
+        DisposeDTObject(o);
+        if (mo)
+        {
+            forget_object(ctx, mo);
+            M68KEmu_HeapFree(ctx, mo - O_HEADER, 0);
+        }
+        return 0;
+    }
+    sync_gadget(ctx, mo, o);
+    return mo;
+}
+
+/* -54: DisposeDTObject(A0=o) */
+static IPTR thunk_dt_DisposeDTObject(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG mo = THUNK_A(0);
+    struct M68KBoopsiObj *b = bobj_of(ctx, mo);
+
+    if (!b)
+    {
+        APTR o = dt_native(ctx, mo);
+        if (o)
+            DisposeDTObject(o);
+        return 0;
+    }
+    DisposeDTObject((Object *)b->native);
+    forget_object(ctx, mo);
+    M68KEmu_HeapFree(ctx, mo - O_HEADER, 0);
+    return 0;
+}
+
+/* the raw 68k value of the k-th DTA_UserData item of a tag list, walked as
+   m68k_to_native_taglist walks it */
+static ULONG dt_raw_userdata(struct M68KEmuContext *ctx, ULONG p, int k)
+{
+    ULONG guard = 0;
+
+    while (p && m68k_in_mem(ctx, p, 8) && guard++ < 2048)
+    {
+        ULONG tag = m68k_read32(ctx, p), v = m68k_read32(ctx, p + 4);
+
+        if (tag == TAG_DONE)
+            break;
+        if (tag == TAG_MORE) { p = v; continue; }
+        if (tag == TAG_SKIP) { p += 8 * (v + 1); continue; }
+        p += 8;
+        if (tag == DTA_UserData && k-- == 0)
+            return v;
+    }
+    return 0;
+}
+
+/* -60: SetDTAttrsA(A0=o, A1=win, A2=req, A3=attrs): DTA_UserData is the
+   program's own value and is passed as it is; other tags as for any call */
+static IPTR thunk_dt_SetDTAttrsA(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG mo = THUNK_A(0);
+    struct M68KBoopsiObj *b = bobj_of(ctx, mo);
+    Object *o = b ? (Object *)b->native : dt_native(ctx, mo);
+    struct TagItem *t = m68k_to_native_taglist(ctx, THUNK_A(3));
+    struct Window *win = (struct Window *)m68k_to_host_or_shadow(ctx, THUNK_A(1));
+    struct Requester *req = (struct Requester *)m68k_to_host_or_shadow(ctx, THUNK_A(2));
+    IPTR r = 0;
+
+    if (b && t)
+    {
+        int k = 0;
+
+        for (struct TagItem *ti = t; ti->ti_Tag != TAG_DONE; ti++)
+            if (ti->ti_Tag == DTA_UserData)
+                ti->ti_Data = dt_raw_userdata(ctx, THUNK_A(3), k++);
+            else if (ti->ti_Tag != PDTA_BitMap)
+                dt_log(ctx, 32, "SetDTAttrsA tag (passed as for any call)", ti->ti_Tag);
+    }
+    if (o)
+    {
+        if (!class_rec(ctx, OCLASS(o)))
+            native_bitmap_tags(ctx, t);
+        r = SetDTAttrsA(o, win, req, t);
+    }
+    FreeVec(t);
+    return r;
+}
+
+/* -66: GetDTAttrsA(A0=o, A2=attrs) -> D0 the number of attributes read */
+static IPTR thunk_dt_GetDTAttrsA(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG mo = THUNK_A(0), p = THUNK_A(2), n = 0, guard = 0;
+    struct M68KBoopsiObj *b = bobj_of(ctx, mo);
+    Object *o;
+
+    if (!b)
+    {
+        APTR no = dt_native(ctx, mo);
+        struct TagItem *t;
+        IPTR r;
+
+        if (!no)
+            return 0;
+        t = m68k_to_native_taglist(ctx, p);
+        r = GetDTAttrsA(no, t);
+        FreeVec(t);
+        return r;
+    }
+    o = (Object *)b->native;
+    while (p && m68k_in_mem(ctx, p, 8) && guard++ < 256)
+    {
+        ULONG tag = m68k_read32(ctx, p), ms = m68k_read32(ctx, p + 4), out;
+        IPTR v = 0;
+
+        if (tag == TAG_DONE)
+            break;
+        if (tag == TAG_MORE) { p = ms; continue; }
+        if (tag == TAG_SKIP) { p += 8 * (ms + 1); continue; }
+        p += 8;
+        if (tag == TAG_IGNORE)
+            continue;
+        if (tag != PDTA_BitMap && tag != PDTA_DestBitMap && tag != PDTA_BitMapHeader && tag != PDTA_ColorTable &&
+            tag != PDTA_NumColors && tag != PDTA_ModeID && tag != DTA_UserData)
+        {
+            dt_log(ctx, 16, "GetDTAttrsA tag (not read)", tag);
+            continue;
+        }
+        if (!m68k_in_mem(ctx, ms, 4) || (ms & 1) || !m68k_write_allowed(ctx, ms) ||
+            GetDTAttrs(o, tag, (IPTR)&v, TAG_DONE) != 1)
+            continue;
+        switch (tag)
+        {
+        case PDTA_BitMap:
+        case PDTA_DestBitMap:
+            out = dt_bitmap_out(ctx, b, tag == PDTA_DestBitMap, (struct BitMap *)v);
+            break;
+        case PDTA_BitMapHeader:
+            out = dt_bmh_out(ctx, b, (const struct BitMapHeader *)v);
+            break;
+        case PDTA_ColorTable:
+            out = dt_pens_out(ctx, b, o, (const UBYTE *)v);
+            break;
+        case PDTA_NumColors:
+        case PDTA_ModeID:
+        default:   /* DTA_UserData also keeps its 32-bit value */
+            out = (ULONG)v;
+            break;
+        }
+        if (v && !out && tag != PDTA_NumColors && tag != PDTA_ModeID && tag != DTA_UserData)
+            continue;   /* nothing the program could use: not counted, nothing written */
+        m68k_write32(ctx, ms, out);
+        n++;
+    }
+    return n;
+}
+
+/* -90: DoDTMethodA(A0=o, A1=win, A2=req, A3=msg) */
+static IPTR thunk_dt_DoDTMethodA(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG mo = THUNK_A(0), mmsg = THUNK_A(3);
+    Object *o = dt_native(ctx, mo);
+    struct Window *win = m68k_to_host_or_shadow(ctx, THUNK_A(1));
+    struct Requester *req = m68k_to_host_or_shadow(ctx, THUNK_A(2));
+    Msg msg = m68k_to_host_or_shadow(ctx, mmsg);
+
+    if (!o || !msg)
+        return 0;
+    if (msg == m68k_to_host(ctx, mmsg))
+    {
+        if (!m68k_in_mem(ctx, mmsg, 4))
+            return 0;
+        if (m68k_read32(ctx, mmsg) == DTM_PROCLAYOUT)
+            return dt_proclayout(ctx, mo, o, mmsg, win, req);
+    }
+    return DoDTMethodA(o, win, req, msg);
+}
+
+const struct M68KThunkEntry m68kemu_datatypes_manual[] = {
+    { 48, thunk_dt_NewDTObjectA },
+    { 54, thunk_dt_DisposeDTObject },
+    { 60, thunk_dt_SetDTAttrsA },
+    { 66, thunk_dt_GetDTAttrsA },
+    { 90, thunk_dt_DoDTMethodA },
+};
+const ULONG m68kemu_datatypes_manual_count = sizeof(m68kemu_datatypes_manual) / sizeof(m68kemu_datatypes_manual[0]);
+
 static const struct M68KThunkEntry boopsi_tab[] = {
     { 30, thunk_boopsi_dispatch },
 };
@@ -1201,7 +1802,6 @@ IPTR m68k_NewObjectA(struct M68KEmuContext *ctx, void *cpu)
     struct M68KTaskState *ts;
     struct M68KClassRec *rec;
     Class *req;
-    BOOL keep;
 
     boopsi_init(ctx);
     if (THUNK_A(0) && !cl)
@@ -1216,10 +1816,7 @@ IPTR m68k_NewObjectA(struct M68KEmuContext *ctx, void *cpu)
     rec = class_rec(ctx, req);
     if (rec && ts->gnew_count >= sizeof(ts->gnewstack) / sizeof(ts->gnewstack[0]))
         return 0;
-    keep = ctx->tags_keep_guest;
-    ctx->tags_keep_guest = rec != NULL;   /* a 68k class gets the program's list back through its class hook */
-    t = tags_in(ctx, THUNK_A(2), 0);
-    ctx->tags_keep_guest = keep;
+    t = object_tags_in(ctx, THUNK_A(2), 0, req);
     if (rec)
     {
         ts->gnewstack[ts->gnew_count].cl = req;
@@ -1298,14 +1895,10 @@ IPTR m68k_SetAttrsA(struct M68KEmuContext *ctx, void *cpu)
     Object *o = shadow_lookup(ctx, mo);
     struct TagItem *t;
     IPTR r;
-    BOOL keep;
     if (!o)
         return (guest_owned(ctx, mo) || guest_in_new(ctx, mo))
             ? guest_method(ctx, mo, OM_SET, THUNK_A(1), 0) : 0;
-    keep = ctx->tags_keep_guest;
-    ctx->tags_keep_guest = class_rec(ctx, OCLASS(o)) != NULL;   /* as for NewObjectA */
-    t = tags_in(ctx, THUNK_A(1), mo);
-    ctx->tags_keep_guest = keep;
+    t = object_tags_in(ctx, THUNK_A(1), mo, OCLASS(o));
     r = SetAttrsA(o, t);
     FreeVec(t);
     sync_gadget(ctx, mo, o);
@@ -1332,7 +1925,7 @@ IPTR m68k_SetGadgetAttrsA(struct M68KEmuContext *ctx, void *cpu)
     struct TagItem *t;
     IPTR r;
     if (!o) return 0;
-    t = tags_in(ctx, THUNK_A(3), mo);
+    t = object_tags_in(ctx, THUNK_A(3), mo, OCLASS(o));
     r = SetGadgetAttrsA((struct Gadget *)o, w, NULL, t);
     FreeVec(t);
     sync_gadget(ctx, mo, o);

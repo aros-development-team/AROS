@@ -67,6 +67,8 @@ extern const ULONG m68kemu_thunks_utility_manual_count;
 extern const ULONG m68kemu_thunks_locale_manual_count;
 extern const struct M68KThunkEntry m68kemu_thunks_cybergraphics_manual[];
 extern const ULONG m68kemu_thunks_cybergraphics_manual_count;
+extern const struct M68KThunkEntry m68kemu_datatypes_manual[];   /* RDT1, m68kemu_boopsi.c */
+extern const ULONG m68kemu_datatypes_manual_count;
 
 /* ── exec.library thunks ─────────────────────────────────────────── */
 
@@ -166,6 +168,9 @@ ULONG M68KEmu_OpenLibrary(struct M68KEmuContext *ctx, const char *name)
             } else if (strcmp(name, "cybergraphics.library") == 0) {
                 manual = m68kemu_thunks_cybergraphics_manual;
                 manual_count = m68kemu_thunks_cybergraphics_manual_count;
+            } else if (strcmp(name, "datatypes.library") == 0) {
+                manual = m68kemu_datatypes_manual;
+                manual_count = m68kemu_datatypes_manual_count;
             }
             return M68KEmu_SetupLibBase(ctx, ctx->num_libs, name,
                                         m68k_lib_vectors(manual, manual_count, m68kemu_all_gen_libs[i].thunks, m68kemu_all_gen_libs[i].count),
@@ -6908,6 +6913,102 @@ static IPTR thunk_gfx_BltTemplate_m(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+/* Only AllocBitMap owns these native bitmaps. Keep the original raster
+   pointers for FreeBitMap; while the bitmap lives, native and 68k code use
+   the same copied plane bytes. Datatype snapshots keep their own owner. */
+struct M68KBitmapPlanes
+{
+    struct M68KBitmapPlanes *next;
+    struct BitMap *native;
+    ULONG m68k, planes, planesize;
+    PLANEPTR saved[8];
+};
+
+static BOOL bitmap_allocate_planes(struct M68KEmuContext *ctx, ULONG m, struct BitMap *bm)
+{
+    struct M68KBitmapPlanes *p;
+    ULONG plane;
+
+    if (!m68k_bitmap_classic_planar(bm))
+        return TRUE;
+    if (!(p = AllocVec(sizeof(*p), MEMF_ANY | MEMF_CLEAR)))
+        return FALSE;
+    if (!m68k_bitmap_snapshot(ctx, &p->planes, &p->planesize, m, bm))
+    {
+        FreeVec(p);
+        return FALSE;
+    }
+    p->native = bm;
+    p->m68k = m;
+    plane = (ULONG)bm->BytesPerRow * bm->Rows;
+    for (int i = 0; i < 8; i++)
+    {
+        p->saved[i] = bm->Planes[i];
+        if (i < bm->Depth)
+            bm->Planes[i] = ctx->mem + p->planes + i * plane;
+    }
+    p->next = ctx->bitmap_planes;
+    ctx->bitmap_planes = p;
+    return TRUE;
+}
+
+static void bitmap_restore_planes(struct M68KEmuContext *ctx, struct M68KBitmapPlanes *p, BOOL copy)
+{
+    struct BitMap *bm = p->native;
+    ULONG plane = (ULONG)bm->BytesPerRow * bm->Rows;
+
+    for (int i = 0; i < 8; i++)
+    {
+        if (copy && i < bm->Depth && p->saved[i] && p->saved[i] != (PLANEPTR)-1)
+            CopyMem(ctx->mem + p->planes + i * plane, p->saved[i], plane);
+        bm->Planes[i] = p->saved[i];
+    }
+}
+
+static void bitmap_release_planes(struct M68KEmuContext *ctx, const struct BitMap *bm, BOOL copy)
+{
+    struct M68KBitmapPlanes **link = &ctx->bitmap_planes;
+
+    while (*link)
+    {
+        struct M68KBitmapPlanes *p = *link;
+
+        if (p->native == bm)
+        {
+            bitmap_restore_planes(ctx, p, copy);
+            for (int i = 0; i < 8; i++)
+                m68k_write32(ctx, p->m68k + 8 + 4 * i, 0);
+            *link = p->next;
+            M68KEmu_HeapFree(ctx, p->planes, p->planesize);
+            FreeVec(p);
+            return;
+        }
+        link = &p->next;
+    }
+}
+
+/* A native owner can call FreeBitMap directly, so it must receive the
+   original rasters with the current pixels before it sees the bitmap. */
+void m68k_bitmap_detach(struct M68KEmuContext *ctx, struct BitMap *bm)
+{
+    bitmap_release_planes(ctx, bm, TRUE);
+}
+
+/* At teardown, before the program's memory goes: a bitmap the program did
+   not free keeps living natively, as it did before, so give it back its own
+   rasters with what the program last drew in them. */
+void m68k_bitmap_cleanup(struct M68KEmuContext *ctx)
+{
+    while (ctx->bitmap_planes)
+    {
+        struct M68KBitmapPlanes *p = ctx->bitmap_planes;
+
+        bitmap_restore_planes(ctx, p, TRUE);
+        ctx->bitmap_planes = p->next;
+        FreeVec(p);
+    }
+}
+
 /* -918: AllocBitMap(D0=w, D1=h, D2=depth, D3=flags, A0=friend): the friend may
    be a screen's m68k view or the program's own BitMap */
 static IPTR thunk_gfx_AllocBitMap_m(struct M68KEmuContext *ctx, void *cpu)
@@ -6921,8 +7022,20 @@ static IPTR thunk_gfx_AllocBitMap_m(struct M68KEmuContext *ctx, void *cpu)
         return 0;
     /* As in the generated thunk, return a guest struct, not a native pointer. */
     result = shadow_create_by_name(ctx, "BitMap", bitmap);
+    if (result && !bitmap_allocate_planes(ctx, result, bitmap))
+    {
+        shadow_destroy(ctx, shadow_find_layout("BitMap"), result);
+        result = 0;
+    }
     if (!result)
         FreeBitMap(bitmap);
+    else
+    {
+        /* Preserve the native metadata even for chunky/RTG bitmaps; only
+           classic planar bitmaps above have CPU-accessible planes. */
+        ctx->mem[result + 4] = bitmap->Flags;
+        ctx->mem[result + 5] = bitmap->Depth;
+    }
     return result;
 }
 
@@ -6943,6 +7056,7 @@ static IPTR thunk_gfx_FreeBitMap_m(struct M68KEmuContext *ctx, void *cpu)
             {
                 struct BitMap *bitmap = (struct BitMap *)ctx->shadow_map[i].native_ptr;
 
+                bitmap_release_planes(ctx, bitmap, FALSE);
                 shadow_destroy(ctx, layout, mb);
                 FreeBitMap(bitmap);
             }
