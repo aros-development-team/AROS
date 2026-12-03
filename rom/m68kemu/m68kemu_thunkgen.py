@@ -64,6 +64,7 @@ SKIP_FUNCTIONS = {
     "StackSwap", "SumKickData", "SumLibrary", "SuperState", "Supervisor",
     "Switch", "SystemTagList", "UnLoadSeg", "UserState", "VFPrintf",
     "VFWritef", "WaitPkt", "close", "open", "private",
+    "DisownBlitter", "OwnBlitter", "QBSBlit", "QBlit", "WaitBlit",
 }
 
 # ── Functions that return void ──

@@ -20,6 +20,7 @@ static const char *trace_setting;
 static LONG dos_error;
 static std::string serial_log;
 static unsigned checks, failures;
+static constexpr UWORD blitter_dma = 0x0040;
 
 [[maybe_unused]] static LONG trace_get_var(CONST_STRPTR name, STRPTR buffer, LONG size, ULONG flags)
 {
@@ -111,9 +112,11 @@ static void test_disabled(const char *setting)
     trace_setting = setting;
     dos_error = 42;
     m68k_chipset_start(ctx.get());
+    const UWORD initial_blitter_dma = ctx->chipset.dmacon & blitter_dma;
     check("reading the trace setting preserves IoErr", dos_error == 42);
     cpu.write16(0xDFF096, 0x8002);
-    check("DMACON operates with tracing disabled", cpu.read16(0xDFF002) == 0x0202);
+    check("DMACON operates with tracing disabled",
+          cpu.read16(0xDFF002) == (0x0202 | initial_blitter_dma));
     cpu.write8(0xBFE201, 0x39);
     check("CIA operates with tracing disabled", cpu.read8(0xBFE201) == 0x39);
     m68k_chipset_close(ctx.get());
@@ -135,16 +138,19 @@ static void test_histogram()
     trace_setting = "1";
     m68k_chipset_start(ctx.get());
     m68k_chipset_start(other.get());
+    const UWORD initial_blitter_dma = ctx->chipset.dmacon & blitter_dma;
     trace_setting = nullptr;
 
     cpu.write16(0xDFF096, 0x8002);
     check("JIT byte write reaches DMACON",
           M68KEmu_EngineWrite(ctx.get(), &child, 0xDFF097, 1, 0x80, 0x1000) == 0);
-    check("DMACON byte write still drives both lanes", cpu.read16(0xDFF002) == 0x0282);
+    check("DMACON byte write still drives both lanes",
+          cpu.read16(0xDFF002) == (0x0282 | initial_blitter_dma));
     check("JIT byte read uses the lower lane",
           M68KEmu_EngineRead(ctx.get(), &child, 0xDFF003, 1, 0x1000, &value) == 0 && value == 0x82);
     check("JIT word read still sees DMACON",
-          M68KEmu_EngineRead(ctx.get(), &child, 0xDFF002, 2, 0x1000, &value) == 0 && value == 0x0282);
+          M68KEmu_EngineRead(ctx.get(), &child, 0xDFF002, 2, 0x1000, &value) == 0 &&
+          value == (0x0282 | initial_blitter_dma));
 
     cpu.write8(0xDFF059, 0xA5);
     cpu.write16(0xDFF058, 0x1234);

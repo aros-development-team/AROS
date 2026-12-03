@@ -729,6 +729,17 @@ test-chipset-regtrace-sanitize:
 
 .PHONY: test-chipset-regtrace test-chipset-regtrace-sanitize
 
+# Blitter DMA and guest graphics queues.
+CHIPSET_BLITTER_ARGS ?=
+test: test-chipset-blitter
+test-chipset-blitter:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_chipset_blitter.py" --cxx "$(CXX)" $(CHIPSET_BLITTER_ARGS)
+
+test-chipset-blitter-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_chipset_blitter.py" --cxx "$(CXX)" --sanitize $(CHIPSET_BLITTER_ARGS)
+
+.PHONY: test-chipset-blitter test-chipset-blitter-sanitize
+
 # Chipset IRQ delivery on a real guest child CPU.
 CHILD_IRQ_ARGS ?=
 test: test-child-irq

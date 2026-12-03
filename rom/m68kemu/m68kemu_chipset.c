@@ -25,7 +25,34 @@
 #define CUSTOM_INTREQ    0x09C
 #define DMA_CONTROL_BITS 0x07FF
 #define DMA_MASTER      0x0200
+#define DMA_BLITTER     0x0040
+#define DMA_BBUSY       0x4000
+#define DMA_BZERO       0x2000
 #define DMA_AUDIO       0x000F
+#define BLTCON0         0x040
+#define BLTCON1         0x042
+#define BLTAFWM         0x044
+#define BLTALWM         0x046
+#define BLTCPTH         0x048
+#define BLTDPTH         0x054
+#define BLTSIZE         0x058
+#define BLTCON0L        0x05A
+#define BLTSIZV         0x05C
+#define BLTSIZH         0x05E
+#define BLTCMOD         0x060
+#define BLTDMOD         0x066
+#define BLTCDAT         0x070
+#define BLTADAT         0x074
+#define BLT_LINE        0x0001
+#define BLT_DESC        0x0002
+#define BLT_FCI         0x0004
+#define BLT_IFE         0x0008
+#define BLT_EFE         0x0010
+#define BLT_SINGLE      0x0002
+#define BLT_AUL         0x0004
+#define BLT_SUL         0x0008
+#define BLT_SUD         0x0010
+#define BLT_SIGN        0x0040
 #define PAULA_AUD0      0x0A0
 #define PAULA_IRQ_LEVEL 4
 #define PAULA_WAIT_US   1000
@@ -126,6 +153,8 @@ static void chipset_trace_report(struct M68KEmuContext *ctx)
 }
 
 static const UWORD cia_irq_bit[] = { INTF_PORTS, INTF_EXTER };
+enum { BLIT_A, BLIT_B, BLIT_C, BLIT_D };
+static const UBYTE blit_reg_channel[] = { BLIT_C, BLIT_B, BLIT_A, BLIT_D };
 static const UWORD irq_level_mask[] = {
     0,
     INTF_TBE | INTF_DSKBLK | INTF_SOFTINT,
@@ -186,7 +215,7 @@ void m68k_chipset_start(struct M68KEmuContext *ctx)
         chipset_trace_start(ctx);
 
     /* Exec starts with both master enables and both CIA servers enabled. */
-    ctx->chipset.dmacon = DMA_MASTER;
+    ctx->chipset.dmacon = DMA_MASTER | DMA_BLITTER;
     ctx->chipset.intena = INTF_INTEN | INTF_PORTS | INTF_EXTER;
     for (int c = 0; c < 2; c++)
         for (int k = 0; k < 2; k++)
@@ -362,9 +391,25 @@ void m68k_vbl_close(struct M68KEmuContext *ctx)
     }
 }
 
+void m68k_blitter_free_nodes(struct M68KBlitNode *node)
+{
+    while (node)
+    {
+        struct M68KBlitNode *next = node->next;
+        FreeVec(node);
+        node = next;
+    }
+}
+
 void m68k_chipset_close(struct M68KEmuContext *ctx)
 {
     chipset_trace_report(ctx);
+    for (unsigned queue = 0; queue < 2; queue++)
+    {
+        struct M68KBlitQueue *q = &ctx->chipset.blitter.queue[queue];
+        m68k_blitter_free_nodes(q->head);
+        q->head = q->tail = NULL;
+    }
     for (unsigned source = 0; source <= INTB_INTEN; source++)
     {
         struct M68KIntServer **head = &ctx->chipset.vectors[source].servers;
@@ -1240,6 +1285,13 @@ static UWORD paula_wait_pending(struct M68KEmuContext *ctx, ULONG vbr, unsigned 
     return irq_owned(chip, irq_pending(ctx) & irq_level_mask[PAULA_IRQ_LEVEL]);
 }
 
+static UWORD blit_wait_pending(struct M68KEmuContext *ctx, ULONG vbr, unsigned ipl)
+{
+    UWORD pending = irq_owned(&ctx->chipset, irq_pending(ctx) & INTF_BLIT);
+
+    return pending && wait_owns_level(ctx, 3, vbr, ipl) ? pending : 0;
+}
+
 static BOOL vbl_wait_owns(struct M68KEmuContext *ctx, ULONG vbr, unsigned ipl)
 {
     const struct M68KChipset *chip = &ctx->chipset;
@@ -1279,8 +1331,12 @@ unsigned m68k_chipset_wait_irq(struct M68KEmuContext *ctx, ULONG vbr, unsigned i
         UWORD pending = 0;
         if (level == PAULA_IRQ_LEVEL)
             pending = paula_wait_pending(ctx, vbr, ipl);
-        else if (level == 3 && vbl)
-            pending = irq_pending(ctx) & INTF_VERTB;
+        else if (level == 3)
+        {
+            pending = blit_wait_pending(ctx, vbr, ipl);
+            if (vbl)
+                pending |= irq_pending(ctx) & INTF_VERTB;
+        }
         else if (level == 2 || level == 6)
         {
             int c = level == 6;
@@ -1307,7 +1363,7 @@ ULONG m68k_chipset_wait_us(struct M68KEmuContext *ctx, ULONG vbr, unsigned ipl)
         if (vbl_us < us)
             us = vbl_us;
     }
-    if (paula_wait_pending(ctx, vbr, ipl))
+    if (paula_wait_pending(ctx, vbr, ipl) || blit_wait_pending(ctx, vbr, ipl))
         return 0;
     if (p && p->owned && us > PAULA_WAIT_US)
     {
@@ -1395,6 +1451,257 @@ void m68k_paula_free(struct M68KEmuContext *ctx)
     ctx->chipset.paula = NULL;
 }
 
+static BOOL blit_chip_word(struct M68KEmuContext *ctx, long long addr)
+{
+    return addr >= 0 && addr <= M68KEMU_CHIP_END - 2 &&
+           (ULONG)addr < ctx->mem_size && ctx->mem_size - (ULONG)addr >= 2;
+}
+
+static UWORD blit_read(struct M68KEmuContext *ctx, long long addr)
+{
+    return blit_chip_word(ctx, addr) ? m68k_read16(ctx, (ULONG)addr) : 0;
+}
+
+static void blit_write(struct M68KEmuContext *ctx, long long addr, UWORD value)
+{
+    if (!blit_chip_word(ctx, addr) || m68k_guest_write_guarded(ctx, (ULONG)addr, 2))
+        return;
+    ctx->mem[addr] = value >> 8;
+    ctx->mem[addr + 1] = (UBYTE)value;
+    if (ctx->plane_base)
+        m68k_planar_touch(ctx, (ULONG)addr, 2);
+}
+
+static UWORD blit_minterm(UBYTE terms, UWORD a, UWORD b, UWORD c)
+{
+    UWORD result = 0;
+
+    while (terms)
+    {
+        unsigned term = __builtin_ctz((unsigned)terms);
+        result |= (term & 4 ? a : ~a) & (term & 2 ? b : ~b) & (term & 1 ? c : ~c);
+        terms &= terms - 1;
+    }
+    return result;
+}
+
+static UWORD blit_shift(UWORD word, UWORD prev, unsigned shift, BOOL descending)
+{
+    if (descending)
+        return ((ULONG)word << shift) | (prev >> (16 - shift));
+    return (((ULONG)prev << 16) | word) >> shift;
+}
+
+static UWORD blit_fill(UWORD word, BOOL *carry, BOOL inclusive)
+{
+    UWORD edges = word;
+
+    /* Each original one bit toggles carry after it has been filled. */
+    for (unsigned bit = 1; bit < 0x10000; bit <<= 1)
+    {
+        if (*carry)
+        {
+            if (inclusive)
+                word |= bit;
+            else
+                word ^= bit;
+        }
+        if (edges & bit)
+            *carry = !*carry;
+    }
+    return word;
+}
+
+static void blit_area(struct M68KEmuContext *ctx, struct M68KBlitter *blt)
+{
+    const unsigned channels = (blt->con0 >> 8) & 15;
+    const BOOL descending = (blt->con1 & BLT_DESC) != 0;
+    const BOOL store = (channels & 1) != 0;
+    const int step = descending ? -2 : 2;
+    long long addr[4], dst = 0;
+    UWORD prev_a = 0, prev_b = 0, result = 0;
+    BOOL pending = FALSE;
+
+    for (unsigned ch = 0; ch < 4; ch++)
+        addr[ch] = blt->ptr[ch];
+    for (unsigned y = 0; y < blt->height; y++)
+    {
+        BOOL carry = (blt->con1 & BLT_FCI) != 0;
+        for (unsigned x = 0; x < blt->width; x++)
+        {
+            for (unsigned ch = BLIT_A; ch <= BLIT_C; ch++)
+            {
+                if (channels & (8 >> ch))
+                {
+                    blt->data[ch] = blit_read(ctx, addr[ch]);
+                    addr[ch] += step;
+                }
+            }
+
+            /* The D write follows the next source fetches, including at a row boundary. */
+            if (pending)
+                blit_write(ctx, dst, result);
+            UWORD a = blt->data[BLIT_A];
+            if (x == 0) a &= blt->first_mask;
+            if (x + 1 == blt->width) a &= blt->last_mask;
+            UWORD shifted_a = blit_shift(a, prev_a, blt->con0 >> 12, descending);
+            prev_a = a;
+            if (channels & 4)
+            {
+                blt->b_hold = blit_shift(blt->data[BLIT_B], prev_b, blt->con1 >> 12, descending);
+                prev_b = blt->data[BLIT_B];
+            }
+            result = blit_minterm((UBYTE)blt->con0, shifted_a, blt->b_hold, blt->data[BLIT_C]);
+            if (blt->con1 & (BLT_IFE | BLT_EFE))
+                result = blit_fill(result, &carry, (blt->con1 & BLT_EFE) == 0);
+            if (result)
+                blt->zero = FALSE;
+            if (store)
+            {
+                dst = addr[BLIT_D];
+                addr[BLIT_D] += step;
+                pending = TRUE;
+            }
+        }
+        for (unsigned ch = 0; ch < 4; ch++)
+            if (channels & (8 >> ch))
+                addr[ch] += descending ? -blt->mod[ch] : blt->mod[ch];
+    }
+    if (pending)
+        blit_write(ctx, dst, result);
+    blt->data[BLIT_D] = result;
+    for (unsigned ch = 0; ch < 4; ch++)
+        blt->ptr[ch] = (ULONG)addr[ch];
+}
+
+static void blit_line(struct M68KEmuContext *ctx, struct M68KBlitter *blt)
+{
+    const BOOL x_major = (blt->con1 & BLT_SUD) != 0;
+    const int major = (blt->con1 & BLT_AUL) ? -1 : 1;
+    const int minor = (blt->con1 & BLT_SUL) ? -1 : 1;
+    const BOOL use_c = (blt->con0 & 0x0200) != 0;
+    const BOOL use_a = (blt->con0 & 0x0800) != 0;
+    BOOL negative = (blt->con1 & BLT_SIGN) != 0;
+    BOOL first_on_row = TRUE;
+    UWORD error = (UWORD)blt->ptr[BLIT_A];
+    int ash = blt->con0 >> 12;
+    unsigned bsh = blt->con1 >> 12;
+    long long cptr = blt->ptr[BLIT_C], dptr = blt->ptr[BLIT_D];
+
+    for (unsigned i = 0; i < blt->height; i++)
+    {
+        if (use_c)
+            blt->data[BLIT_C] = blit_read(ctx, cptr);
+        UWORD a = (blt->data[BLIT_A] & blt->first_mask) >> ash;
+        UWORD b = (blt->data[BLIT_B] & (1U << bsh)) ? 0xFFFF : 0;
+        if ((blt->con1 & BLT_SINGLE) && !first_on_row)
+            a = 0;
+        UWORD result = blit_minterm((UBYTE)blt->con0, a, b, blt->data[BLIT_C]);
+        blt->data[BLIT_D] = result;
+        if (result)
+            blt->zero = FALSE;
+        /* Line DMA uses C's enable and address. The first write uses BLTDPT. */
+        if (use_c)
+            blit_write(ctx, dptr, result);
+
+        int dx = x_major ? major : (negative ? 0 : minor);
+        int dy = x_major ? (negative ? 0 : minor) : major;
+        ash += dx;
+        if (ash < 0 || ash > 15)
+        {
+            cptr += 2 * dx;
+            ash &= 15;
+        }
+        cptr += dy * blt->mod[BLIT_C];
+        dptr = cptr;
+        first_on_row = dy != 0;
+        if (use_a)
+            error += blt->mod[negative ? BLIT_B : BLIT_A];
+        negative = (error & 0x8000) != 0;
+        bsh = (bsh + 15) & 15;
+    }
+    blt->ptr[BLIT_A] = (blt->ptr[BLIT_A] & 0xFFFF0000) | error;
+    blt->ptr[BLIT_C] = (ULONG)cptr;
+    blt->ptr[BLIT_D] = (ULONG)dptr;
+    blt->con0 = (blt->con0 & 0x0FFF) | ((UWORD)ash << 12);
+    blt->con1 = (blt->con1 & (0x0FFF & ~BLT_SIGN)) |
+                ((UWORD)bsh << 12) | (negative ? BLT_SIGN : 0);
+}
+
+static void blit_run(struct M68KEmuContext *ctx)
+{
+    struct M68KChipset *chip = &ctx->chipset;
+    struct M68KBlitter *blt = &chip->blitter;
+    const UWORD enable = DMA_MASTER | DMA_BLITTER;
+
+    if (!blt->busy || (chip->dmacon & enable) != enable)
+        return;
+    if (blt->con1 & BLT_LINE)
+        blit_line(ctx, blt);
+    else
+        blit_area(ctx, blt);
+    blt->busy = FALSE;
+    if (!(chip->intreq & INTF_BLIT))
+    {
+        chip->intreq |= INTF_BLIT;
+        m68k_chipset_wake_waiters(ctx);
+    }
+}
+
+static void blit_reg_write(struct M68KEmuContext *ctx, UWORD reg, UWORD value)
+{
+    struct M68KBlitter *blt = &ctx->chipset.blitter;
+
+    if (reg >= BLTCPTH && reg <= BLTDPTH + 2)
+    {
+        ULONG *ptr = &blt->ptr[blit_reg_channel[(reg - BLTCPTH) / 4]];
+        if (reg & 2)
+            *ptr = (*ptr & 0xFFFF0000) | (value & 0xFFFE);
+        else
+            *ptr = (*ptr & 0xFFFF) | ((ULONG)value << 16);
+    }
+    else if (reg >= BLTCMOD && reg <= BLTDMOD)
+        blt->mod[blit_reg_channel[(reg - BLTCMOD) / 2]] = (WORD)(value & 0xFFFE);
+    else if (reg >= BLTCDAT && reg <= BLTADAT)
+    {
+        unsigned ch = blit_reg_channel[(reg - BLTCDAT) / 2];
+        if (ch == BLIT_B)
+            blt->b_hold = blit_shift(value, blt->data[ch], blt->con1 >> 12, blt->con1 & BLT_DESC);
+        blt->data[ch] = value;
+    }
+    else
+    {
+        switch (reg)
+        {
+            case BLTCON0: blt->con0 = value; break;
+            case BLTCON1: blt->con1 = value; break;
+            case BLTCON0L: blt->con0 = (blt->con0 & 0xFF00) | (value & 0xFF); break;
+            case BLTAFWM: blt->first_mask = value; break;
+            case BLTALWM: blt->last_mask = value; break;
+            case BLTSIZV:
+                blt->height = value & 0x7FFF;
+                if (!blt->height) blt->height = 0x8000;
+                break;
+            case BLTSIZE:
+                blt->height = value >> 6;
+                if (!blt->height) blt->height = 1024;
+                blt->width = value & 63;
+                if (!blt->width) blt->width = 64;
+                blt->busy = blt->zero = TRUE;
+                blit_run(ctx);
+                break;
+            case BLTSIZH:
+                if (!blt->height) blt->height = 0x8000;
+                blt->width = value & 0x7FF;
+                if (!blt->width) blt->width = 2048;
+                blt->busy = blt->zero = TRUE;
+                blit_run(ctx);
+                break;
+            default: break;
+        }
+    }
+}
+
 /* ── Custom chip register emulation ──────────────────────────── */
 
 /* Advance beam position by 'ticks' color clocks (PAL: 313 lines × 227 clocks) */
@@ -1421,6 +1728,8 @@ UWORD m68k_chipset_read16(struct M68KEmuContext *ctx, UWORD reg)
     beam_advance(ctx, 2);
     switch (reg)
     {
+        case 0x000: /* BLTDDAT */
+            return ctx->chipset.blitter.data[BLIT_D];
         case 0x004: /* VPOSR */
             return ((UWORD)ctx->chipset.beam_lof << 15) |
                    ((ctx->chipset.beam_v >> 8) & 1);  /* PAL Agnus ID = 0x00 */
@@ -1436,7 +1745,9 @@ UWORD m68k_chipset_read16(struct M68KEmuContext *ctx, UWORD reg)
             cia_sync(ctx);
             return ctx->chipset.intreq;
         case 0x002: /* DMACONR */
-            return ctx->chipset.dmacon;
+            return ctx->chipset.dmacon |
+                   (ctx->chipset.blitter.busy ? DMA_BBUSY : 0) |
+                   (ctx->chipset.blitter.zero ? DMA_BZERO : 0);
         default:
             return 0;
     }
@@ -1451,6 +1762,8 @@ void m68k_chipset_write16(struct M68KEmuContext *ctx, UWORD reg, UWORD val)
         case CUSTOM_DMACON:
             paula_wait_idle(ctx);
             ctx->chipset.dmacon = custom_setclr(ctx->chipset.dmacon, val, DMA_CONTROL_BITS);
+            /* Paula can release the GIL while servicing the same write. */
+            blit_run(ctx);
             paula_update_dma(ctx);
             break;
         case CUSTOM_INTENA:
@@ -1487,7 +1800,9 @@ void m68k_chipset_write16(struct M68KEmuContext *ctx, UWORD reg, UWORD val)
             ctx->chipset.beam_h = val & 0xFF;
             break;
         default:
-            if (reg >= PAULA_AUD0 && reg < PAULA_AUD0 + 4 * 16)
+            if (reg >= BLTCON0 && reg <= BLTADAT)
+                blit_reg_write(ctx, reg, val);
+            else if (reg >= PAULA_AUD0 && reg < PAULA_AUD0 + 4 * 16)
                 paula_write(ctx, reg, val);
             break; /* other registers: ignored */
     }
@@ -1655,6 +1970,7 @@ BOOL m68k_chipset_write8(struct M68KEmuContext *ctx, ULONG addr, UBYTE value, UL
         UWORD word_reg = addr & 0xFFE;
         /* On the OCS/ECS custom bus a CPU byte write drives both lanes. */
         if (word_reg == CUSTOM_DMACON || word_reg == CUSTOM_INTENA || word_reg == CUSTOM_INTREQ ||
+            (word_reg >= BLTCON0 && word_reg <= BLTADAT) ||
             (word_reg >= PAULA_AUD0 && word_reg < PAULA_AUD0 + 4 * 16))
             m68k_chipset_write16(ctx, word_reg, ((UWORD)value << 8) | value);
         else if (ctx->chipset.regtrace)

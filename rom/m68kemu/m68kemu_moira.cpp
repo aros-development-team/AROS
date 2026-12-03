@@ -841,7 +841,7 @@ ULONG M68KEmu_GetA(void *cpu, int n) { return static_cast<AROSMoira *>(cpu)->get
    CPU over the program's memory, on the stack below the caller's (outer_cpu,
    or the callback stack when there is none), until it returns. */
 static ULONG call68k(struct M68KEmuContext *ctx, AROSMoira *outer, ULONG entry,
-                    const ULONG regs[15], unsigned ipl)
+                    const ULONG regs[15], unsigned ipl, UWORD *return_sr = nullptr)
 {
     struct M68KTaskState *ts = m68k_ts(ctx);
     ULONG sp, d0;
@@ -915,6 +915,8 @@ static ULONG call68k(struct M68KEmuContext *ctx, AROSMoira *outer, ULONG entry,
         poll_clock = (before >> 10) != (count >> 10);
     }
     ts->nest_depth--;
+    if (return_sr && c.nested_done && !ctx->faulted)
+        *return_sr = c.getSR();
     d0 = c.getD(0);
     return d0;
 }
@@ -923,6 +925,19 @@ ULONG M68KEmu_Call68k(struct M68KEmuContext *ctx, void *outer_cpu, ULONG entry, 
 {
     auto *outer = static_cast<AROSMoira *>(outer_cpu);
     return call68k(ctx, outer, entry, regs, outer ? (outer->getSR() >> 8) & 7 : 0);
+}
+
+/* QBlit continuations return in the condition codes of a level-3 callback. */
+BOOL M68KEmu_CallBlitNode(struct M68KEmuContext *ctx, void *outer_cpu, ULONG entry,
+                         const ULONG regs[15])
+{
+    auto *outer = static_cast<AROSMoira *>(outer_cpu);
+    unsigned ipl = outer ? (outer->getSR() >> 8) & 7 : 0;
+    const UWORD zero_flag = 1U << 2;
+    UWORD sr = zero_flag;
+
+    call68k(ctx, outer, entry, regs, ipl > 3 ? ipl : 3, &sr);
+    return (sr & zero_flag) == 0;
 }
 
 void M68KEmu_ServiceWaitIRQs(struct M68KEmuContext *ctx, void *cpu)

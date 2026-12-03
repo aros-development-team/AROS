@@ -13,6 +13,7 @@
 #include <proto/utility.h>
 #include <utility/date.h>
 #include <graphics/gfxbase.h>
+#include <hardware/blit.h>
 #include <dos/datetime.h>
 #include <dos/filehandler.h>
 #include <aros/asmcall.h>
@@ -8197,7 +8198,210 @@ static IPTR thunk_gfx_WaitTOF_m(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+/* struct bltnode in guest memory has 32-bit pointers and word alignment. */
+enum { BLIT_NEXT = 0, BLIT_FUNCTION = 4, BLIT_STATUS = 8, BLIT_CLEANUP = 14, BLIT_NODE_SIZE = 18 };
+
+struct M68KBlitWaiter
+{
+    struct M68KBlitWaiter *next;
+    struct Task *task;
+};
+
+static void blit_release_owner(struct M68KBlitter *blt)
+{
+    blt->owner = NULL;
+    if (blt->wait_head)
+        Signal(blt->wait_head->task, SIGF_M68KEMU);
+}
+
+void m68k_blitter_task_drop(struct M68KEmuContext *ctx, struct Task *task)
+{
+    struct M68KBlitter *blt = &ctx->chipset.blitter;
+
+    if (blt->owner == task)
+        blit_release_owner(blt);
+}
+
+static BOOL blit_node_valid(struct M68KEmuContext *ctx, ULONG addr)
+{
+    return !(addr & 1) && m68k_in_mem(ctx, addr, BLIT_NODE_SIZE) &&
+           !m68k_chipset_mapped(addr) && !m68k_chipset_mapped(addr + BLIT_NODE_SIZE - 1);
+}
+
+static BOOL blit_enqueue(struct M68KEmuContext *ctx, struct M68KBlitQueue *queue,
+                         ULONG guest, ULONG graphics)
+{
+    struct M68KBlitQueue list = { NULL, NULL };
+    ULONG slow = guest;
+    BOOL advance_slow = FALSE;
+
+    for (; guest; guest = m68k_read32(ctx, guest + BLIT_NEXT))
+    {
+        struct M68KBlitNode *node;
+
+        /* Reject a cyclic list before exposing any of it to callbacks. */
+        if (!blit_node_valid(ctx, guest) || (list.head && guest == slow))
+            goto invalid;
+        node = AllocVec(sizeof(*node), MEMF_ANY | MEMF_CLEAR);
+        if (!node)
+            goto invalid;
+        node->guest = guest;
+        node->graphics = graphics;
+        if (list.tail)
+            list.tail->next = node;
+        else
+            list.head = node;
+        list.tail = node;
+        if (advance_slow)
+            slow = m68k_read32(ctx, slow + BLIT_NEXT);
+        advance_slow = !advance_slow;
+    }
+    if (!list.head)
+        return FALSE;
+    if (queue->tail)
+        queue->tail->next = list.head;
+    else
+        queue->head = list.head;
+    queue->tail = list.tail;
+    return TRUE;
+
+invalid:
+    m68k_blitter_free_nodes(list.head);
+    return FALSE;
+}
+
+static BOOL blit_call_node(struct M68KEmuContext *ctx, void *cpu, ULONG graphics,
+                           ULONG node, ULONG offset)
+{
+    ULONG code = m68k_read32(ctx, node + offset);
+    ULONG regs[15] = {0};
+
+    if ((code & 1) || !m68k_in_mem(ctx, code, 4) ||
+        m68k_chipset_mapped(code) || m68k_chipset_mapped(code + 3))
+        return FALSE;
+    regs[8] = M68KEMU_CUSTOM_BASE;
+    regs[9] = node;
+    regs[14] = graphics;
+    return M68KEmu_CallBlitNode(ctx, cpu, code, regs);
+}
+
+static void blit_wait_idle(struct M68KEmuContext *ctx)
+{
+    /* A busy blit can only be waiting for DMA to be enabled by another task. */
+    while (ctx->chipset.blitter.busy && !ctx->faulted)
+        m68k_delay_ticks(ctx, 1);
+}
+
+static void blit_drain(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct M68KBlitter *blt = &ctx->chipset.blitter;
+
+    if (blt->owner || (!blt->queue[0].head && !blt->queue[1].head))
+        return;
+    blt->owner = FindTask(NULL);
+    blt->draining = TRUE;
+    while (!ctx->faulted)
+    {
+        /* Beam-synchronized work goes first. There is no beam deadline in
+           the synchronous model. Finish a continuing node before advancing. */
+        struct M68KBlitQueue *queue = &blt->queue[blt->queue[1].head != NULL];
+        struct M68KBlitNode *node = queue->head;
+        if (!node)
+            break;
+        queue->head = node->next;
+        if (!queue->head)
+            queue->tail = NULL;
+        if (blit_node_valid(ctx, node->guest))
+        {
+            BOOL again;
+            blit_wait_idle(ctx);
+            do
+            {
+                again = !ctx->faulted &&
+                    blit_call_node(ctx, cpu, node->graphics, node->guest, BLIT_FUNCTION);
+                blit_wait_idle(ctx);
+            } while (again && !ctx->faulted);
+            if (!ctx->faulted && (ctx->mem[node->guest + BLIT_STATUS] & CLEANUP))
+                blit_call_node(ctx, cpu, node->graphics, node->guest, BLIT_CLEANUP);
+        }
+        FreeVec(node);
+    }
+    blt->draining = FALSE;
+    blit_release_owner(blt);
+}
+
+static IPTR thunk_gfx_OwnBlitter(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct M68KBlitter *blt = &ctx->chipset.blitter;
+    struct Task *me = FindTask(NULL);
+
+    if (blt->owner == me)
+        return THUNK_D(0);
+    if (blt->owner || blt->wait_head)
+    {
+        struct M68KBlitWaiter waiter = { NULL, me };
+        if (blt->wait_tail)
+            blt->wait_tail->next = &waiter;
+        else
+            blt->wait_head = &waiter;
+        blt->wait_tail = &waiter;
+        while (blt->owner || blt->wait_head != &waiter)
+        {
+            m68k_gil_release(ctx);
+            Wait(SIGF_M68KEMU);
+            m68k_gil_obtain(ctx);
+        }
+        blt->wait_head = waiter.next;
+        if (!blt->wait_head)
+            blt->wait_tail = NULL;
+    }
+    blit_drain(ctx, cpu);
+    blt->owner = me;
+    return THUNK_D(0);
+}
+
+static IPTR thunk_gfx_DisownBlitter(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct M68KBlitter *blt = &ctx->chipset.blitter;
+
+    if (blt->owner == FindTask(NULL) && !blt->draining)
+    {
+        blt->owner = NULL;
+        if (blt->queue[0].head || blt->queue[1].head)
+            blit_drain(ctx, cpu);
+        else
+            blit_release_owner(blt);
+    }
+    return THUNK_D(0);
+}
+
+static IPTR thunk_gfx_WaitBlit(struct M68KEmuContext *ctx, void *cpu)
+{
+    blit_drain(ctx, cpu);
+    blit_wait_idle(ctx);
+    return THUNK_D(0);
+}
+
+static IPTR thunk_gfx_QBlit(struct M68KEmuContext *ctx, void *cpu)
+{
+    if (blit_enqueue(ctx, &ctx->chipset.blitter.queue[0], THUNK_A(1), THUNK_A(6)))
+        blit_drain(ctx, cpu);
+    return THUNK_D(0);
+}
+
+static IPTR thunk_gfx_QBSBlit(struct M68KEmuContext *ctx, void *cpu)
+{
+    if (blit_enqueue(ctx, &ctx->chipset.blitter.queue[1], THUNK_A(1), THUNK_A(6)))
+        blit_drain(ctx, cpu);
+    return THUNK_D(0);
+}
+
 const struct M68KThunkEntry m68kemu_thunks_graphics_manual[] = {
+    { 228, thunk_gfx_WaitBlit },
+    { 276, thunk_gfx_QBlit },
+    { 294, thunk_gfx_QBSBlit },
+    { 456, thunk_gfx_OwnBlitter },
+    { 462, thunk_gfx_DisownBlitter },
     { 270, thunk_gfx_WaitTOF_m },
     { 30, thunk_gfx_BltBitMap_m },
     { 282, thunk_gfx_InitArea_m },

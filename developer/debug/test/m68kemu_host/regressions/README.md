@@ -2136,6 +2136,28 @@ base is expected to fail the two checks that require a histogram. The runner
 accepts `--prepare-only --build-dir /tmp/chipset-regtrace` for extraction
 without compiling. The fixture needs no Moira checkout.
 
+## Chipset blitter
+
+```sh
+make -C developer/debug/test/m68kemu_host test-chipset-blitter
+make -C developer/debug/test/m68kemu_host test-chipset-blitter-sanitize
+make -C developer/debug/test/m68kemu_host test-chipset-blitter \
+    CHIPSET_BLITTER_ARGS='--source-root /path/to/aros-at-a946d89f'
+```
+
+The fixture exercises the production custom register callbacks against
+independently computed results for copy, all 256 minterms, shifts,
+overlapping descending copy, fill and lines in all octants. It also checks
+chip and mapping boundaries, OCS/ECS size fields, DMA enable, BBUSY, BZERO
+and level-3 interrupt dispatch. The graphics tests select the guest LVOs from
+the production tables. A controlled nested callback stand-in checks
+ownership, queue order, guest callback registers, continuation through Z,
+cleanup and waiting. Both revisions run the same assertions.
+
+The ordinary target is part of `test`. It uses Python 3 and a C++20 compiler.
+Use `--prepare-only --build-dir /tmp/blitter` to prepare the fixture without
+compiling it.
+
 ## Chipset interrupts in guest child tasks
 
 Run from the repository root.

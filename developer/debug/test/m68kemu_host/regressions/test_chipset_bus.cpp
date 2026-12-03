@@ -40,7 +40,9 @@ struct Device { int unused; };
 static Device timer_device, audio_device;
 static struct Task test_task;
 struct Task *m68kemu_host_task = &test_task;
+#ifndef CHIPSET_BLITTER_BUS
 void m68k_chipset_wake_waiters(struct M68KEmuContext *) {}
+#endif
 static ULONG clock_lo;
 static constexpr ULONG clock_frequency = 709379;
 static unsigned checks, failures;
@@ -83,6 +85,10 @@ static DelayedAudioReply *delayed_audio;
 static struct IORequest *delayed_request;
 static constexpr auto audio_timeout = std::chrono::seconds(1);
 
+#ifdef CHIPSET_BLITTER_BUS
+static ULONG Wait(ULONG);
+static void Signal(struct Task *, ULONG);
+#else
 static ULONG Wait(ULONG) { std::abort(); }
 static void Signal(struct Task *, ULONG) { std::abort(); }
 
@@ -101,6 +107,7 @@ void m68k_gil_release(struct M68KEmuContext *ctx)
     if (--ctx->gil.depth == 0)
         ctx->gil.owner = nullptr;
 }
+#endif
 
 static void record_audio(struct IORequest *io)
 {

@@ -73,6 +73,34 @@ struct M68KCia
     BOOL tod_latched, tod_stopped;
 };
 
+struct M68KBlitWaiter;
+
+struct M68KBlitNode
+{
+    struct M68KBlitNode *next;
+    ULONG guest, graphics;
+};
+
+struct M68KBlitQueue
+{
+    struct M68KBlitNode *head, *tail;
+};
+
+struct M68KBlitter
+{
+    ULONG ptr[4];
+    WORD mod[4];
+    UWORD data[4], b_hold;
+    UWORD con0, con1, first_mask, last_mask;
+    UWORD height, width;
+    BOOL busy, zero;
+
+    struct Task *owner;
+    struct M68KBlitWaiter *wait_head, *wait_tail;
+    struct M68KBlitQueue queue[2];
+    BOOL draining;
+};
+
 struct M68KChipset
 {
     /* CIA-A ($BFE001, odd bytes) and CIA-B ($BFD000, even bytes). */
@@ -91,6 +119,7 @@ struct M68KChipset
     ULONG   vbl_efreq;
 
     UWORD   dmacon, intena, intreq;
+    struct M68KBlitter blitter;
 
     /* Custom chip beam position counter (PAL: 313 lines × 227 clocks) */
     UWORD   beam_v;     /* vertical position 0-312 */
@@ -129,6 +158,8 @@ void  m68k_chipset_irq_start(struct M68KEmuContext *ctx, unsigned level);
 BOOL  m68k_chipset_irq_next(struct M68KEmuContext *ctx, unsigned level, ULONG result,
                            struct M68KIrqCall *call);
 void  m68k_chipset_close(struct M68KEmuContext *ctx);
+void  m68k_blitter_free_nodes(struct M68KBlitNode *node);
+void  m68k_blitter_task_drop(struct M68KEmuContext *ctx, struct Task *task);
 BOOL  m68k_vbl_due(struct M68KEmuContext *ctx);
 void  m68k_vbl_close(struct M68KEmuContext *ctx);
 ULONG m68k_eclock_now(struct M68KEmuContext *ctx, ULONG *freq);
