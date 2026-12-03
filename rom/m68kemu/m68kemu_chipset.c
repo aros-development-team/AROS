@@ -24,6 +24,7 @@
 #define PAULA_AUD0      0x0A0
 #define PAULA_IRQ_LEVEL 4
 #define PAULA_WAIT_US   1000
+#define VBL_HZ          50
 #define INT_CONTROL_BITS 0x7FFF
 #define CIA_ECLOCK      709379
 #define CIA_ICR_SOURCES 0x1F
@@ -226,7 +227,7 @@ BOOL m68k_vbl_due(struct M68KEmuContext *ctx)
             bug("[m68kemu] VBL clock: call %lu elapsed %lu ev_lo %lu last %lu\n", (unsigned long)calls,
                 (unsigned long)elapsed, (unsigned long)ev.ev_lo, (unsigned long)ctx->chipset.vbl_last_lo);
     }
-    if (elapsed < ctx->chipset.vbl_efreq / 50)
+    if (elapsed < ctx->chipset.vbl_efreq / VBL_HZ)
         return FALSE;
     if (ctx->chipset.vbl_count < 8 && ctx->trace_calls)
         bug("[m68kemu] VBL clock: due, elapsed %lu E ticks (freq %lu)\n", (unsigned long)elapsed, (unsigned long)ctx->chipset.vbl_efreq);
@@ -439,14 +440,12 @@ static void cia_take(struct M68KChipset *chip, int c, int bit, ULONG *code, ULON
     chip->cia_count++;
 }
 
-/* Wait/Delay can call registered resource vectors while the CPU is parked. */
-static BOOL cia_wait_enabled(struct M68KEmuContext *ctx, int c)
+/* A parked CPU can service Exec's vectors above its current mask. */
+static BOOL wait_owns_level(struct M68KEmuContext *ctx, unsigned level, ULONG vbr, unsigned ipl)
 {
-    struct M68KChipset *chip = &ctx->chipset;
-    UWORD enable = INTF_INTEN | cia_irq_bit[c];
-
-    return !ctx->disable && (chip->intena & enable) == enable &&
-        !(chip->irq_active >> (c ? 6 : 2));
+    return level > ipl && !ctx->disable &&
+        !(ctx->chipset.irq_active >> level) &&
+        m68k_read32(ctx, vbr + (24 + level) * 4) == M68KEMU_IRQ_STUB;
 }
 
 static unsigned long long cia_timer_deadline(const struct M68KCia *cia, int k)
@@ -475,17 +474,20 @@ static UWORD irq_pending(struct M68KEmuContext *ctx)
 
 static void paula_poll(struct M68KEmuContext *ctx, UWORD dispatchable);
 
+static void poll_vblank(struct M68KEmuContext *ctx)
+{
+    if (m68k_vbl_due(ctx))
+    {
+        ctx->chipset.intreq |= INTF_VERTB;
+        ctx->chipset.vbl_count++;
+    }
+}
+
 UBYTE m68k_chipset_poll_irq(struct M68KEmuContext *ctx, BOOL poll_clock, UWORD sr)
 {
-    struct M68KChipset *chip = &ctx->chipset;
-
     if (poll_clock)
     {
-        if (m68k_vbl_due(ctx))
-        {
-            chip->intreq |= INTF_VERTB;
-            chip->vbl_count++;
-        }
+        poll_vblank(ctx);
         cia_sync(ctx);
         paula_poll(ctx, ((sr >> 8) & 7) < PAULA_IRQ_LEVEL ? irq_pending(ctx) : 0);
     }
@@ -636,12 +638,11 @@ BOOL m68k_chipset_irq_next(struct M68KEmuContext *ctx, unsigned level, ULONG res
     }
 }
 
-static BOOL cia_wait_owns(struct M68KEmuContext *ctx, int c, ULONG vbr)
+static BOOL cia_wait_owns(struct M68KEmuContext *ctx, int c, ULONG vbr, unsigned ipl)
 {
-    unsigned level = c ? 6 : 2;
+    UWORD enable = INTF_INTEN | cia_irq_bit[c];
 
-    return cia_wait_enabled(ctx, c) &&
-        m68k_read32(ctx, vbr + (24 + level) * 4) == M68KEMU_IRQ_STUB;
+    return (ctx->chipset.intena & enable) == enable && wait_owns_level(ctx, c ? 6 : 2, vbr, ipl);
 }
 
 static BOOL cia_has_client(struct M68KEmuContext *ctx, int c, unsigned bit)
@@ -651,7 +652,7 @@ static BOOL cia_has_client(struct M68KEmuContext *ctx, int c, unsigned bit)
     return vector->owner || vector->servers || irq_code_valid(ctx, ctx->chipset.cia[c].vector[bit].code);
 }
 
-static ULONG cia_next_us(struct M68KEmuContext *ctx, ULONG vbr)
+static ULONG cia_next_us(struct M68KEmuContext *ctx, ULONG vbr, unsigned ipl)
 {
     ULONG freq = cia_sync(ctx);
     unsigned long long best = 0, host_ticks, us;
@@ -660,7 +661,7 @@ static ULONG cia_next_us(struct M68KEmuContext *ctx, ULONG vbr)
     {
         const struct M68KCia *cia = &ctx->chipset.cia[c];
 
-        if (!cia_wait_owns(ctx, c, vbr)) continue;
+        if (!cia_wait_owns(ctx, c, vbr, ipl)) continue;
         if ((irq_pending(ctx) & cia_irq_bit[c]) && irq_owned(&ctx->chipset, cia_irq_bit[c]))
             return 0;
         for (int k = 0; k < 2; k++)
@@ -994,32 +995,61 @@ static void paula_poll(struct M68KEmuContext *ctx, UWORD dispatchable)
     }
 }
 
-static UWORD paula_wait_pending(struct M68KEmuContext *ctx, ULONG vbr)
+static UWORD paula_wait_pending(struct M68KEmuContext *ctx, ULONG vbr, unsigned ipl)
 {
     struct M68KChipset *chip = &ctx->chipset;
 
-    if (!chip->paula || !chip->paula->owned ||
-        (chip->irq_active & (1U << PAULA_IRQ_LEVEL)) ||
-        m68k_read32(ctx, vbr + (24 + PAULA_IRQ_LEVEL) * 4) != M68KEMU_IRQ_STUB)
+    if (!chip->paula || !chip->paula->owned || !wait_owns_level(ctx, PAULA_IRQ_LEVEL, vbr, ipl))
         return 0;
     return irq_owned(chip, irq_pending(ctx) & irq_level_mask[PAULA_IRQ_LEVEL]);
 }
 
-unsigned m68k_chipset_wait_irq(struct M68KEmuContext *ctx, ULONG vbr)
+static BOOL vbl_wait_owns(struct M68KEmuContext *ctx, ULONG vbr, unsigned ipl)
 {
-    UWORD pending;
+    const struct M68KChipset *chip = &ctx->chipset;
+    const struct M68KIntVector *vector = &chip->vectors[INTB_VERTB];
+    UWORD enable = INTF_INTEN | INTF_VERTB;
+
+    return (vector->owner || vector->servers) && (chip->intena & enable) == enable &&
+        wait_owns_level(ctx, 3, vbr, ipl);
+}
+
+static ULONG vbl_wait_us(struct M68KEmuContext *ctx)
+{
+    ULONG freq, now, elapsed, period;
+
+    if (ctx->chipset.intreq & INTF_VERTB)
+        return 0;
+    now = m68k_eclock_now(ctx, &freq);
+    if (!ctx->chipset.vbl_timerio)
+        return 0xFFFFFFFFu;
+    elapsed = now - ctx->chipset.vbl_last_lo;
+    period = freq / VBL_HZ;
+    if (elapsed >= period)
+        return 0;
+    return ((period - elapsed) * 1000000ULL + freq - 1) / freq;
+}
+
+unsigned m68k_chipset_wait_irq(struct M68KEmuContext *ctx, ULONG vbr, unsigned ipl)
+{
+    BOOL vbl = vbl_wait_owns(ctx, vbr, ipl);
 
     cia_sync(ctx);
-    paula_poll(ctx, paula_wait_pending(ctx, vbr));
-    for (unsigned level = 6; level >= 2; level -= 2)
+    if (vbl)
+        poll_vblank(ctx);
+    paula_poll(ctx, paula_wait_pending(ctx, vbr, ipl));
+    for (unsigned level = 6; level >= 2; level--)
     {
+        UWORD pending = 0;
         if (level == PAULA_IRQ_LEVEL)
-            pending = paula_wait_pending(ctx, vbr);
-        else
+            pending = paula_wait_pending(ctx, vbr, ipl);
+        else if (level == 3 && vbl)
+            pending = irq_pending(ctx) & INTF_VERTB;
+        else if (level == 2 || level == 6)
         {
             int c = level == 6;
             pending = irq_pending(ctx) & cia_irq_bit[c];
-            pending = cia_wait_owns(ctx, c, vbr) ? irq_owned(&ctx->chipset, pending) : 0;
+            pending = cia_wait_owns(ctx, c, vbr, ipl) ? irq_owned(&ctx->chipset, pending) : 0;
         }
         if (pending)
         {
@@ -1030,12 +1060,18 @@ unsigned m68k_chipset_wait_irq(struct M68KEmuContext *ctx, ULONG vbr)
     return 0;
 }
 
-ULONG m68k_chipset_wait_us(struct M68KEmuContext *ctx, ULONG vbr)
+ULONG m68k_chipset_wait_us(struct M68KEmuContext *ctx, ULONG vbr, unsigned ipl)
 {
     const struct M68KPaula *p = ctx->chipset.paula;
-    ULONG us = cia_next_us(ctx, vbr);
+    ULONG us = cia_next_us(ctx, vbr, ipl);
 
-    if (paula_wait_pending(ctx, vbr))
+    if (vbl_wait_owns(ctx, vbr, ipl))
+    {
+        ULONG vbl_us = vbl_wait_us(ctx);
+        if (vbl_us < us)
+            us = vbl_us;
+    }
+    if (paula_wait_pending(ctx, vbr, ipl))
         return 0;
     if (p && p->owned && us > PAULA_WAIT_US)
     {

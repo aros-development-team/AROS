@@ -50,9 +50,10 @@ ULONG shadow_register(struct M68KEmuContext *, ULONG, void *, UWORD) { return 0;
 void  shadow_sync(struct M68KEmuContext *, const struct M68KStructLayout *, ULONG, void *) {}
 const struct M68KStructLayout *shadow_find_layout(const char *) { return nullptr; }
 #ifdef M68KEMU_HOST_WITH_MOIRA
-/* Run the real register decoder with no native clock or audio device. */
+/* Run the real register decoder with host substitutes for native I/O. */
 #include "m68kemu_chipset.c"
 
+#ifndef M68KEMU_HOST_CUSTOM_IO
 struct MsgPort *CreateMsgPort() { return nullptr; }
 void DeleteMsgPort(struct MsgPort *) {}
 struct IORequest *CreateIORequest(struct MsgPort *, ULONG) { return nullptr; }
@@ -70,13 +71,19 @@ ULONG m68kemu_host_read_eclock(struct Device *, struct EClockVal *value)
     *value = {};
     return 0;
 }
+#endif
 
 /* The CPU driver's host hooks. */
 extern "C" {
 struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx) { return &ctx->orphan; }
 void  m68k_ts_main(struct M68KEmuContext *) {}
 void  m68k_ts_drop(struct M68KEmuContext *) {}
-void  m68k_program_stop(struct M68KEmuContext *ctx, BOOL) { ctx->running = FALSE; }
+void  m68k_program_stop(struct M68KEmuContext *ctx, BOOL fault)
+{
+    ctx->running = FALSE;
+    if (fault)
+        ctx->faulted = TRUE;
+}
 /* the program lock has an owner, so that a slice without it is refused */
 void  m68k_gil_obtain(struct M68KEmuContext *ctx) { ctx->gil.ss_Owner = FindTask(NULL); }
 void  m68k_gil_release(struct M68KEmuContext *ctx) { ctx->gil.ss_Owner = nullptr; }

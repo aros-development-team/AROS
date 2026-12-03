@@ -2108,3 +2108,29 @@ fixture needs neither a native SDK nor a Moira checkout.
 The runner also accepts `--source-root` directly. Use
 `--prepare-only --build-dir /tmp/chipset-bus` to retain the selected
 production excerpts without invoking a compiler.
+
+## Chipset interrupts in guest child tasks
+
+Run from the repository root.
+
+```sh
+make -C developer/debug/test/m68kemu_host test-child-irq
+make -C developer/debug/test/m68kemu_host test-child-irq-sanitize
+make -C developer/debug/test/m68kemu_host test-child-irq \
+    CHILD_IRQ_ARGS='--source-root /path/to/aros-at-a5e0f148 --moira-root /path/to/Moira'
+```
+
+The ordinary target is part of `test`. It uses Python 3, a C++20 compiler
+and Moira from `rom/m68kemu/Moira` in the selected source tree. Use
+`--moira-root` to point to a separate checkout. `CHILD_IRQ_ARGS` passes
+runner options to either target. Use `--prepare-only --build-dir /tmp/child-irq`
+to extract the selected Wait code without invoking a compiler.
+
+The fixture runs a real Moira child CPU after its mock parent has registered
+the handler and stopped. The three cases exercise VBlank under `Forbid()`,
+two timed VBlank deliveries during an Exec `Wait()`, and a one-shot CIA-A
+interrupt on a runnable child. The fixture checks the supervisor IPL,
+the guest lock owner, and the callback's CPU context. A deterministic host
+clock and timer replace the native timer device. The runner reports each
+case and exits 1 if any case fails. All three are expected to fail on
+`a5e0f148`.

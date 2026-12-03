@@ -34,20 +34,25 @@ def prepare(root, output, test_cia=False):
     bridge = root / BRIDGE
     baseline = not (bridge / 'm68kemu_chipset.c').is_file()
     moira = bridge / 'm68kemu_moira.cpp'
+    moira_source = moira.read_text()
     thunks = bridge / 'm68kemu_thunks.c'
-    constants = [line for line in moira.read_text().splitlines()
+    constants = [line for line in moira_source.splitlines()
                  if re.match(r'^#define (NEST_SENTINEL|SENTINEL_ADDR)\s', line)]
     assert len(constants) == 2
-    c2 = not baseline and 'm68k_chipset_poll_irq(' in moira.read_text()
+    c2 = not baseline and 'm68k_chipset_poll_irq(' in moira_source
     thunk_source = thunks.read_text()
     c3 = 'static IPTR ciaa_SetICR(' in thunk_source
-    exec_irq = 'void stepChipsetIRQ()' in moira.read_text()
+    exec_irq = 'void stepChipsetIRQ()' in moira_source
+    shared_poll = 'bool pollChipsetIRQ(' in moira_source
     if exec_irq:
         constants.append('#define CHIPSET_EXEC_IRQ 1')
         # Both revisions run the same assertions through their wait entry points.
         if 'm68k_chipset_wait_irq(' in (bridge / 'm68kemu_chipset.c').read_text():
-            constants.extend(('#define m68k_cia_next_us m68k_chipset_wait_us',
-                              '#define m68k_cia_irq_start m68k_chipset_wait_irq'))
+            ipl = ', 0' if shared_poll else ''
+            constants.extend((
+                f'#define m68k_cia_next_us(ctx, vbr) m68k_chipset_wait_us(ctx, vbr{ipl})',
+                f'#define m68k_cia_irq_start(ctx, vbr) m68k_chipset_wait_irq(ctx, vbr{ipl})',
+            ))
     if c2:
         constants.append('#define CHIPSET_CONTROL_REGS 1')
     if c3 or test_cia:
@@ -64,12 +69,17 @@ def prepare(root, output, test_cia=False):
         methods += ' didJumpToVector'
     if exec_irq:
         methods += ' stepChipsetIRQ'
+    if shared_poll:
+        methods += ' pollChipsetIRQ'
     (output / 'methods.inc').write_text(sections(moira, methods))
     (output / 'irq_stub.inc').write_text(sections(moira, 'install_chipset_irq') if exec_irq else '')
     (output / 'engine.inc').write_text(sections(moira, 'M68KEmu_EngineRead M68KEmu_EngineWrite'))
-    irq = between(moira, '            ctx->pc_ring[ctx->pc_ring_pos++ & 511] = pc;\n',
-                  '            if (m68k_read32(ctx, 4) != ctx->m68k_sysbase')
-    (output / 'irq.inc').write_text(irq.split('\n', 1)[1])
+    if shared_poll:
+        irq = '    cpu.pollChipsetIRQ((icount & 0x3FF) == 0 || eng_poll, ctx->irq_stack_top);\n'
+    else:
+        irq = between(moira, '            ctx->pc_ring[ctx->pc_ring_pos++ & 511] = pc;\n',
+                      '            if (m68k_read32(ctx, 4) != ctx->m68k_sysbase').split('\n', 1)[1]
+    (output / 'irq.inc').write_text(irq)
     thunk_names = ('cia_vector cia_able ' if baseline else 'cia_vector ') + (
         'thunk_exec_AddIntServer thunk_exec_RemIntServer ciaa_AddICRVector '
         'ciaa_RemICRVector ciaa_AbleICR ciab_AddICRVector ciab_AbleICR'

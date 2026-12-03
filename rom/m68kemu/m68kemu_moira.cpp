@@ -410,6 +410,8 @@ public:
         ULONG target = m68k_chipset_irq_vector(ctx, vector, addr);
         if (target != addr)
             engSetPC(target);
+        else if (target == M68KEMU_IRQ_STUB && vector > 24 && vector <= 24 + M68KEMU_IRQ_LEVELS)
+            m68k_chipset_irq_start(ctx, vector - 24);
     }
 
     void stepChipsetIRQ()
@@ -423,8 +425,6 @@ public:
             return;
 
         struct M68KIrqCall call;
-        if (pc == M68KEMU_IRQ_FIRST)
-            m68k_chipset_irq_start(ctx, level);
         if (!m68k_chipset_irq_next(ctx, level, pc == M68KEMU_IRQ_RETURN ? getD(0) : 0, &call))
         {
             engSetPC(M68KEMU_IRQ_EXIT);
@@ -437,6 +437,25 @@ public:
         setA(5, call.code);
         setA(6, ctx->m68k_sysbase);
         engSetPC(M68KEMU_IRQ_CALL);
+    }
+
+    bool pollChipsetIRQ(bool poll_clock, ULONG irq_stack = 0)
+    {
+        stepChipsetIRQ();
+        UBYTE level = m68k_chipset_poll_irq(ctx, poll_clock, poll_clock ? getSR() : 0);
+        if (level && level != getIPL() && !(getSR() & 0x2000) && irq_stack)
+            setISP(irq_stack);
+        setIPL(level);
+        return level != 0 || ctx->chipset.irq_active;
+    }
+
+    ULONG runGuestInstructions(bool irq_pending)
+    {
+        ULONG retired;
+        if (ctx->eng_run && engSlice(irq_pending, retired))
+            return retired;
+        execute();
+        return 1;
     }
 
     /*
@@ -784,7 +803,8 @@ ULONG M68KEmu_GetA(void *cpu, int n) { return static_cast<AROSMoira *>(cpu)->get
    regs holds D0-D7/A0-A6 on entry, the result is D0. The code runs on its own
    CPU over the program's memory, on the stack below the caller's (outer_cpu,
    or the callback stack when there is none), until it returns. */
-ULONG M68KEmu_Call68k(struct M68KEmuContext *ctx, void *outer_cpu, ULONG entry, const ULONG regs[15])
+static ULONG call68k(struct M68KEmuContext *ctx, AROSMoira *outer, ULONG entry,
+                    const ULONG regs[15], unsigned ipl)
 {
     struct M68KTaskState *ts = m68k_ts(ctx);
     ULONG sp, d0;
@@ -803,8 +823,8 @@ ULONG M68KEmu_Call68k(struct M68KEmuContext *ctx, void *outer_cpu, ULONG entry, 
         ts->nest_cpu[ts->nest_depth] = cp;
     }
     AROSMoira &c = *cp;
-    if (outer_cpu)
-        sp = (static_cast<AROSMoira *>(outer_cpu)->getA(7) - 256) & ~3u;
+    if (outer)
+        sp = (outer->getA(7) - 256) & ~3u;
     else
     {
         if (!ctx->cb_stack_top)
@@ -820,7 +840,9 @@ ULONG M68KEmu_Call68k(struct M68KEmuContext *ctx, void *outer_cpu, ULONG entry, 
         return 0;
 
     c.reset();
-    c.setSR(0x2000);
+    c.setSR(0x2000 | (ipl << 8));
+    if (outer)
+        c.setVBR(outer->getVBR());
     c.nested_done = false;
     c.eng_hold = false;
     for (int i = 0; i < 8; i++)
@@ -837,8 +859,11 @@ ULONG M68KEmu_Call68k(struct M68KEmuContext *ctx, void *outer_cpu, ULONG entry, 
     c.nested = true;
 
     ts->nest_depth++;
+    unsigned long count = 0;
+    bool poll_clock = true;
     while (!c.nested_done && !ctx->faulted && (ts->task == ctx->emu_task ? ctx->running : ts->running))
     {
+        bool irq_pending = c.pollChipsetIRQ(poll_clock);
         ULONG pc = c.getPC0();
         if (pc >= ctx->mem_size)
         {
@@ -848,17 +873,47 @@ ULONG M68KEmu_Call68k(struct M68KEmuContext *ctx, void *outer_cpu, ULONG entry, 
             return 0;
         }
         ctx->pc_ring[ctx->pc_ring_pos++ & 511] = pc;
-        if (ctx->eng_run)
-        {
-            ULONG done;
-            if (c.engSlice(false, done))
-                continue;
-        }
-        c.execute();
+        unsigned long before = count;
+        count += c.runGuestInstructions(irq_pending);
+        poll_clock = (before >> 10) != (count >> 10);
     }
     ts->nest_depth--;
     d0 = c.getD(0);
     return d0;
+}
+
+ULONG M68KEmu_Call68k(struct M68KEmuContext *ctx, void *outer_cpu, ULONG entry, const ULONG regs[15])
+{
+    auto *outer = static_cast<AROSMoira *>(outer_cpu);
+    return call68k(ctx, outer, entry, regs, outer ? (outer->getSR() >> 8) & 7 : 0);
+}
+
+void M68KEmu_ServiceWaitIRQs(struct M68KEmuContext *ctx, void *cpu)
+{
+    auto *outer = static_cast<AROSMoira *>(cpu);
+    ULONG vbr = outer ? outer->getVBR() : 0;
+    unsigned ipl = outer ? (outer->getSR() >> 8) & 7 : 0;
+
+    /* The outer CPU is inside a native thunk. Run the server chain on
+       this task's nested CPU with the IRQ's supervisor IPL. */
+    for (unsigned n = 0; n < 4 && !ctx->faulted; n++)
+    {
+        unsigned level = m68k_chipset_wait_irq(ctx, vbr, ipl);
+        if (!level)
+            break;
+        struct M68KIrqCall call;
+        ULONG result = 0;
+        while (m68k_chipset_irq_next(ctx, level, result, &call))
+        {
+            ULONG regs[15] = {0};
+            regs[1] = call.mask;
+            regs[8] = M68KEMU_CUSTOM_BASE;
+            regs[9] = call.data;
+            regs[13] = call.code;
+            regs[14] = ctx->m68k_sysbase;
+            result = call68k(ctx, outer, call.code, regs, level);
+        }
+    }
 }
 
 /* a process of the program: its entry runs on a CPU of its own until it
@@ -869,6 +924,7 @@ ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, c
     AROSMoira *cp;
     ULONG sp = (stacktop - 16) & ~3u, d0;
     unsigned long n = 0;
+    bool poll_clock = true;
 
     if (!m || !entry || entry >= ctx->mem_size || ctx->mem_size - entry < 4)
     {
@@ -895,6 +951,7 @@ ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, c
     c.ts->running = TRUE;
     while (!c.nested_done && c.ts->running && !ctx->faulted)
     {
+        bool irq_pending = c.pollChipsetIRQ(poll_clock);
         ULONG pc = c.getPC0();
         if (pc >= ctx->mem_size)
         {
@@ -903,20 +960,10 @@ ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, c
             m68k_program_stop(ctx, TRUE);
             break;
         }
-        if (ctx->eng_run)
-        {
-            ULONG done;
-            if (c.engSlice(false, done))
-            {
-                unsigned long before = n;
-                n += done;
-                if ((before >> 16) != (n >> 16))
-                    m68k_gil_yield(ctx);
-                continue;
-            }
-        }
-        c.execute();
-        if ((++n & 0xFFFF) == 0)
+        unsigned long before = n;
+        n += c.runGuestInstructions(irq_pending);
+        poll_clock = (before >> 10) != (n >> 10);
+        if ((before >> 16) != (n >> 16))
             m68k_gil_yield(ctx);
     }
     d0 = c.getD(0);
@@ -951,7 +998,7 @@ void M68KEmu_FreeNestCpus(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
 void  M68KEmu_SetD(void *cpu, int n, ULONG val) { static_cast<AROSMoira *>(cpu)->setD(n, (u32)val); }
 void  M68KEmu_SetA(void *cpu, int n, ULONG val) { static_cast<AROSMoira *>(cpu)->setA(n, (u32)val); }
 ULONG M68KEmu_GetVBR(void *cpu) { return cpu ? static_cast<AROSMoira *>(cpu)->getVBR() : 0; }
-UWORD M68KEmu_GetSR(void *cpu) { return static_cast<AROSMoira *>(cpu)->getSR(); }
+UWORD M68KEmu_GetSR(void *cpu) { return cpu ? static_cast<AROSMoira *>(cpu)->getSR() : 0; }
 void  M68KEmu_SetSR(void *cpu, UWORD val) { static_cast<AROSMoira *>(cpu)->setSR((u16)val); }
 void  M68KEmu_SetPC(void *cpu, ULONG val) { static_cast<AROSMoira *>(cpu)->setPC((u32)val); }
 
@@ -1079,17 +1126,12 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
         (unsigned)ctx->m68k_argsize, (unsigned)ctx->m68k_sysbase);
     {
         unsigned long icount = 0;
-        bool eng_poll = false;              /* an engine slice went past a multiple of 1024: the polls below are due */
+        bool poll_clock = true;
         while (ctx->running)
         {
-            cpu.stepChipsetIRQ();
+            bool irq_pending = cpu.pollChipsetIRQ(poll_clock, ctx->irq_stack_top);
             ULONG pc = cpu.getPC0();
             ctx->pc_ring[ctx->pc_ring_pos++ & 511] = pc;
-            bool poll_clock = (icount & 0x3FF) == 0 || eng_poll;
-            UBYTE irq_level = m68k_chipset_poll_irq(ctx, poll_clock, poll_clock ? cpu.getSR() : 0);
-            if (irq_level && irq_level != cpu.getIPL() && !(cpu.getSR() & 0x2000) && ctx->irq_stack_top)
-                cpu.setISP(ctx->irq_stack_top);
-            cpu.setIPL(irq_level);
             if (m68k_read32(ctx, 4) != ctx->m68k_sysbase && ctx->low_trap_count < 8)
             {
                 ULONG i;
@@ -1130,27 +1172,13 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
                 m68k_program_stop(ctx, TRUE);
                 break;
             }
-            eng_poll = false;
-            if (ctx->eng_run)
-            {
-                ULONG done;
-                if (cpu.engSlice(irq_level != 0 || ctx->chipset.irq_active, done))
-                {
-                    unsigned long before = icount;
-                    icount += done;
-                    ctx->icount_lo = (ULONG)icount;
-                    if ((before >> 10) != (icount >> 10))
-                        eng_poll = true;
-                    if ((before >> 16) != (icount >> 16))
-                        m68k_gil_yield(ctx);
-                    continue;
-                }
-            }
+            unsigned long before = icount;
+            icount += cpu.runGuestInstructions(irq_pending);
             ctx->icount_lo = (ULONG)icount;
-            cpu.execute();
-            if ((icount & 0xFFFF) == 0)
+            poll_clock = (before >> 10) != (icount >> 10);
+            if ((before >> 16) != (icount >> 16))
                 m68k_gil_yield(ctx);
-            if ((++icount & 0xFFFFF) == 0)
+            if ((before >> 20) != (icount >> 20))
             {
                 static ULONG lastpc = 0xFFFFFFFF;
                 if (ctx->trace_calls) bug("[m68kemu] TRACE %lu instructions, PC %08x SP %08x D0 %08x A6 %08x SR %04x\n",

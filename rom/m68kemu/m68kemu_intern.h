@@ -98,7 +98,7 @@ struct M68KTaskState
     BOOL    running;                      /* a process of the program ends when this is cleared (the program itself: ctx->running) */
     APTR    stash[16];                    /* tag data translated for an object not made yet */
     UWORD   nstash;
-    struct MsgPort *cia_port;             /* timer.device requests that wake its waits for CIA timers */
+    struct MsgPort *cia_port;             /* timer.device requests for chipset IRQs while waiting */
     struct Library *sock_base;            /* bsdsocket.library: this task's native SocketBase (m68kemu_socket.c) */
     ULONG   sock_generation;              /* changes when the native base closes */
     ULONG   sock_opens;                   /* successful guest opens by this task */
@@ -414,7 +414,6 @@ void  m68k_bptr_drop(struct M68KEmuContext *ctx, ULONG v);
 ULONG m68k_native_out(struct M68KEmuContext *ctx, APTR p);
 void  m68k_low_write_trap(struct M68KEmuContext *ctx, ULONG addr, const char *who);
 void  m68k_planar_touch(struct M68KEmuContext *ctx, ULONG addr, ULONG nbytes);
-void  m68k_cia_service(struct M68KEmuContext *ctx, struct M68KTaskState *ts);
 void  m68k_window_flags_in(struct M68KEmuContext *ctx);
 ULONG m68k_wait_sigs(struct M68KEmuContext *ctx, ULONG sigs);        /* m68kemu_tasks.c */
 void  m68k_delay_ticks(struct M68KEmuContext *ctx, ULONG ticks);
@@ -426,6 +425,7 @@ void  m68k_log(struct M68KEmuContext *ctx, const char *fmt, ...);
 void  m68k_sync_windowptr(struct M68KEmuContext *ctx);
 ULONG M68KEmu_GetVBR(void *cpu);
 ULONG M68KEmu_Call68k(struct M68KEmuContext *ctx, void *outer_cpu, ULONG entry, const ULONG regs[15]);
+void  M68KEmu_ServiceWaitIRQs(struct M68KEmuContext *ctx, void *cpu);
 void  M68KEmu_FreeNestCpus(struct M68KEmuContext *ctx, struct M68KTaskState *ts);
 void  M68KEmu_StopCpu(struct M68KEmuContext *ctx, void *cpu);
 void  m68k_restore_windowptr(struct M68KEmuContext *ctx);

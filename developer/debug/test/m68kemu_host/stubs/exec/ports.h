@@ -8,6 +8,13 @@ struct List { struct Node *lh_Head, *lh_Tail, *lh_TailPred; UBYTE lh_Type; UBYTE
 #define NT_MSGPORT 4
 #define NT_MESSAGE 5
 #define PA_IGNORE 2
-struct MsgPort { struct Node mp_Node; UBYTE mp_Flags; struct List mp_MsgList; };
+struct MsgPort
+{
+    struct Node mp_Node;
+    UBYTE mp_Flags;
+    UBYTE mp_SigBit;
+    void *mp_SigTask;
+    struct List mp_MsgList;
+};
 struct Message { struct Node mn_Node; struct MsgPort *mn_ReplyPort; UWORD mn_Length; };
 struct IORequest;

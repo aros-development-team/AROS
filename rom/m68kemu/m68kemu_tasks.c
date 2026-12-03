@@ -103,8 +103,7 @@ void m68k_ts_main(struct M68KEmuContext *ctx)
     ctx->tasks[0].running = TRUE;
 }
 
-/* ── waiting: CIA timers due meanwhile run their vector's code here, as
-   the interrupt would have ── */
+/* ── waiting: the native timer wakes the guest for chipset IRQs ── */
 static BOOL cia_wait_req(struct M68KTaskState *ts)
 {
     if (ts->cia_req)
@@ -144,63 +143,29 @@ void m68k_ts_timers_free(struct M68KTaskState *ts)
     ts->cia_port = NULL;
 }
 
-void m68k_cia_service(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
-{
-    struct M68KIrqCall call;
-    ULONG vbr = M68KEmu_GetVBR(ts->cur_cpu);
-    unsigned level;
-
-    for (unsigned n = 0; n < 4 && (level = m68k_chipset_wait_irq(ctx, vbr)); n++)
-    {
-        ULONG result = 0;
-        while (m68k_chipset_irq_next(ctx, level, result, &call))
-        {
-            ULONG regs[15] = {0};
-            regs[1] = call.mask;            /* D1 */
-            regs[8] = M68KEMU_CUSTOM_BASE;  /* A0 */
-            regs[9] = call.data;            /* A1 */
-            regs[13] = call.code;           /* A5 */
-            regs[14] = ctx->m68k_sysbase;    /* A6 */
-            result = M68KEmu_Call68k(ctx, ts->cur_cpu, call.code, regs);
-        }
-    }
-}
-
 BOOL m68k_chipset_wait_armed(struct M68KEmuContext *ctx, void *cpu)
 {
-    return m68k_chipset_wait_us(ctx, M68KEmu_GetVBR(cpu)) != 0xFFFFFFFFu;
+    return m68k_chipset_wait_us(ctx, M68KEmu_GetVBR(cpu), (M68KEmu_GetSR(cpu) >> 8) & 7) != 0xFFFFFFFFu;
 }
 
 /* Wait() for sigs, or until the request completes, serving the timers */
 static ULONG wait_core(struct M68KEmuContext *ctx, ULONG sigs, struct IORequest *until)
 {
     struct M68KTaskState *ts = m68k_ts(ctx);
-    ULONG r, portsig, vbr = M68KEmu_GetVBR(ts->cur_cpu);
+    ULONG r, vbr = M68KEmu_GetVBR(ts->cur_cpu);
+    unsigned ipl = (M68KEmu_GetSR(ts->cur_cpu) >> 8) & 7;
 
-    if (!m68k_chipset_wait_armed(ctx, ts->cur_cpu) || !cia_wait_req(ts))
-    {
-        m68k_gil_release(ctx);
-        if (until)
-        {
-            WaitIO(until);
-            r = 0;
-        }
-        else
-            r = Wait(sigs);
-        m68k_gil_obtain(ctx);
-        return r;
-    }
-    portsig = 1UL << ts->cia_port->mp_SigBit;
     for (;;)
     {
-        ULONG us = m68k_chipset_wait_us(ctx, vbr);
+        ULONG us = m68k_chipset_wait_us(ctx, vbr, ipl);
 
-        if (us == 0)
-        {
-            m68k_cia_service(ctx, ts);
-            if (until && CheckIO(until)) { WaitIO(until); return 0; }
-            continue;
-        }
+        if (us == 0xFFFFFFFFu || !cia_wait_req(ts))
+            break;
+        ULONG portsig = 1UL << ts->cia_port->mp_SigBit;
+
+        /* Even a pending IRQ goes through Wait so a reasserting source
+           cannot spin with the guest lock or starve a requested signal. */
+        if (us == 0) us = 1;
         if (us > 2000000) us = 2000000;
         ts->cia_req->tr_node.io_Command = TR_ADDREQUEST;
         ts->cia_req->tr_time.tv_secs = us / 1000000;
@@ -211,18 +176,16 @@ static ULONG wait_core(struct M68KEmuContext *ctx, ULONG sigs, struct IORequest 
         m68k_gil_obtain(ctx);
         if (!CheckIO((struct IORequest *)ts->cia_req)) AbortIO((struct IORequest *)ts->cia_req);
         WaitIO((struct IORequest *)ts->cia_req);
-        m68k_cia_service(ctx, ts);
+        M68KEmu_ServiceWaitIRQs(ctx, ts->cur_cpu);
         if (until && CheckIO(until)) { WaitIO(until); SetSignal(0, portsig); return 0; }
+        if (ctx->faulted) return 0;
         if (r & sigs) return r & sigs;
-        if (!m68k_chipset_wait_armed(ctx, ts->cur_cpu))
-        {
-            m68k_gil_release(ctx);
-            if (until) { WaitIO(until); r = 0; }
-            else r = Wait(sigs);
-            m68k_gil_obtain(ctx);
-            return r;
-        }
     }
+    m68k_gil_release(ctx);
+    if (until) { WaitIO(until); r = 0; }
+    else r = Wait(sigs);
+    m68k_gil_obtain(ctx);
+    return r;
 }
 
 ULONG m68k_wait_sigs(struct M68KEmuContext *ctx, ULONG sigs)
@@ -384,11 +347,11 @@ void m68k_gil_release(struct M68KEmuContext *ctx)
     ReleaseSemaphore(&ctx->gil);
 }
 
-/* between instructions: let another task of the program run, unless the
-   program has forbidden task switching */
+/* Between instructions, keep the current task through an Exec IRQ chain,
+   or while it has forbidden task switching. */
 void m68k_gil_yield(struct M68KEmuContext *ctx)
 {
-    if (ctx->forbid || ctx->disable || ctx->gil.ss_QueueCount <= 0)   /* nobody waiting */
+    if (ctx->forbid || ctx->disable || ctx->chipset.irq_active || ctx->gil.ss_QueueCount <= 0)
         return;
     m68k_gil_release(ctx);
     m68k_gil_obtain(ctx);
