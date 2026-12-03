@@ -54,6 +54,7 @@ struct MsgPort { int unused; };
 struct Process { struct Task pr_Task; BPTR pr_CLI; struct MsgPort pr_MsgPort; };
 struct TagItem { Tag ti_Tag; IPTR ti_Data; };
 struct M68KStructLayout { UWORD shadow_type; };
+struct M68KTaskState { BPTR home_borrowed; };
 struct M68KEmuContext {
     UBYTE *mem;
     ULONG mem_size, m68k_sysbase, m68k_argptr, m68k_proc, seg_start, entry_point;
@@ -313,6 +314,8 @@ static void m68k_gil_release(struct M68KEmuContext *ctx)
     lock_owner = NULL;
 }
 
+static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task) { (void)ctx; (void)task; return NULL; }
+static void m68k_home_done(struct M68KEmuContext *ctx, BPTR foreign) { (void)ctx; (void)foreign; }
 static void m68k_ts_drop(struct M68KEmuContext *ctx) { (void)ctx; ++ts_drops; }
 static void m68k_context_hold(struct M68KEmuContext *ctx) { (void)ctx; ++holds; }
 static void m68k_context_release(struct M68KEmuContext *ctx) { (void)ctx; ++releases; }
@@ -509,6 +512,13 @@ static void m68k_native_proc_exit(IPTR rc, IPTR data) { (void)rc; (void)data; ++
 
 /* the data registers of the CPU that calls a dos entry: the test's own array */
 static ULONG M68KEmu_GetD(void *cpu, int n) { return ((const ULONG *)cpu)[n]; }
+
+/* the locks a started process takes over leave the program's handle table */
+#ifndef BNULL
+#define BNULL ((BPTR)0)
+#endif
+static unsigned native_drops;
+static void m68k_bptr_drop_native(struct M68KEmuContext *ctx, BPTR b) { (void)ctx; if (b) ++native_drops; }
 
 /* create_proc does not use its CPU argument. */
 #pragma GCC diagnostic push

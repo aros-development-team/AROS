@@ -45,6 +45,7 @@ struct M68KEmuContext {
     unsigned num_shadows;
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE streams_valid; BPTR stream_native[3]; ULONG stream_handle[3]; } shadow_map[16];
     BPTR *handles; ULONG num_handles;
+    unsigned char handle_lock[1024];   /* m68k_bptr_out/m68k_bptr_drop keep the lock marks (M68KEMU_MAX_HANDLES) */
     char program_name[108];
     void *wb_startup; BOOL wb_queued;
     ULONG entry_point,m68k_argsize,m68k_sysbase;
@@ -126,6 +127,8 @@ static BPTR SetProgramDir(BPTR dir) {(void)dir;return 7;}
 static void PutMsg(struct MsgPort *port,void *message) {(void)port;(void)message;++messages_enqueued;}
 static LONG M68KEmu_Execute(struct M68KEmuContext *ctx) {(void)ctx;++executes;return 17;}
 static void m68k_wbstartup_done(struct M68KEmuContext *ctx) {(void)ctx;++wb_done;}
+static void m68k_home_caller_set(struct M68KEmuContext *ctx, BPTR home) {(void)ctx;(void)home;}
+static void m68k_home_caller_done(struct M68KEmuContext *ctx, BPTR home) {(void)ctx;(void)home;}
 static void UnLock(BPTR dir) {(void)dir;++unlocks;}
 static void m68k_restore_windowptr(struct M68KEmuContext *ctx) {(void)ctx;++restores;}
 static void M68KEmu_AutoOpenLibs(struct M68KEmuContext *ctx) {auto_argptr=ctx->m68k_argptr;auto_argsize=ctx->m68k_argsize;}

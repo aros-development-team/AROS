@@ -1876,6 +1876,8 @@ check the parent sources.
 
 ## exec Remove() on the program's own lists
 
+## DOS file-lock handle boundary
+
 Run from the repository root:
 
 ```sh
@@ -1971,3 +1973,48 @@ IPv4 address and network-order port arguments, reverse lookup without the
 guest lock, h_errno on resolver failure, and guest hostent, servent and
 protoent layouts. It also checks malformed inputs, unknown entries, bounded
 alias copies and isolation from other netdb results.
+
+make -C developer/debug/test/m68kemu_host test-lock-boundary
+make -C developer/debug/test/m68kemu_host test-lock-boundary-sanitize
+```
+
+The ordinary fixture is part of the host Makefile's `test` target. It needs
+Python 3.9+ and a C++17 compiler; ASan/UBSan are optional. `PYTHON` and `CXX`
+select those tools. `LOCK_BOUNDARY_ARGS` passes runner options such as
+`--source-root /path/to/AROS` and `--build-dir /tmp/lock-boundary`. Use a fresh
+build directory; the default temporary directory is removed. The fixture is
+built with `-std=c++17 -Wall -Wextra -Werror`, so a compiler warning fails the
+target; the sanitizer target adds ASan and UBSan without recovery.
+
+The runner extracts the handle table and lock helpers from
+`rom/m68kemu/m68kemu_runtime.c`, `thunk_dos_Lock`, `thunk_dos_UnLock`,
+`thunk_dos_CurrentDir`, `thunk_dos_SetProgramDir`, `thunk_dos_GetProgramDir`,
+`anchor_locks_retired`, `exall_control`, `thunk_dos_ExAll` and
+`thunk_dos_ExAllEnd` from `rom/m68kemu/m68kemu_thunks.c`, `thunk_dos_DupLock`,
+`thunk_dos_ParentDir`, `thunk_dos_OpenFromLock` and `thunk_dos_AssignLock`
+from `rom/m68kemu/m68kemu_thunks_gen.c`, and the Workbench startup and
+program-directory teardown helpers from `rom/m68kemu/m68kemu_tasks.c`, along
+with `M68KEMU_LOCK_OWNED`, `M68KEMU_LOCK_BORROWED` and `SHADOW_EXALL`. It
+checks the source guards for `ACTION_FREE_LOCK`, `AssignAdd`/`AssignAddToList`,
+`m68kemu_thunkgen.py`, manual `SetProgramDir`/`GetProgramDir` wiring,
+`GetDeviceProc`/`FreeDeviceProc`, `MatchFirst`/`MatchEnd`, `SystemTagList`,
+`CreateNewProc`, `WBStartup` locking and process-exit teardown in
+`m68kemu_tasks.c` and `m68kemu_run.c`.
+
+The checks cover owned `Lock`/`UnLock`, `NULL`, refusal and separate
+one-line logging for freeing vs. reading on released, borrowed, non-lock,
+containment and unaligned values, `DupLock`, `ParentDir`, lock transfer in
+`OpenFromLock` and `AssignLock`,
+aligned handle drops, `m68k_bptr_drop_native`, `anchor_locks_retired` across
+`MatchNext` steps, `ExAll` and `ExAllEnd` on owned, borrowed and unmarked locks,
+per-process and caller-process `SetProgramDir`/`GetProgramDir` exchanges,
+Workbench startup lock retirement on reply or exit, and process-exit cleanup
+of `pr_HomeDir` and `PRF_FREECURRDIR`. The `CurrentDir` cases check lock
+mark preservation, refusal with `ERROR_INVALID_LOCK` and an unchanged
+current directory, and acceptance of unmarked locks with a valid native
+layout. Group 11 checks that an unmarked handle to a mock `FileLock` reaches
+both `ExAll` and `ExAllEnd` and retains its slot and mark. The two calls still
+refuse `NULL` and an unmarked mock lock with an invalid handler port. The
+fixture uses opaque tokens and mock native locks and ports.
+Sanitized runs disable leak detection by default. `ASAN_OPTIONS` can
+override it.

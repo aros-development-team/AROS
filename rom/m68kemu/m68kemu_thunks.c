@@ -2573,13 +2573,21 @@ static IPTR thunk_dos_Lock(struct M68KEmuContext *ctx, void *cpu)
     const char *name = (const char *)m68k_to_host(ctx, THUNK_D(1));
     LONG type = (LONG)THUNK_D(2);
     if (!name) return 0;
-    return (IPTR)m68k_bptr_out(ctx, Lock(name, type));
+    return (IPTR)m68k_lock_out(ctx, Lock(name, type));
 }
 
 /* -90: UnLock(D1=lock) */
 static IPTR thunk_dos_UnLock(struct M68KEmuContext *ctx, void *cpu)
 {
-    UnLock(m68k_bptr_in(ctx, THUNK_D(1)));
+    BOOL ok;
+    BPTR l = m68k_lock_in(ctx, THUNK_D(1), &ok);   /* only an owned lock the program holds */
+
+    if (!ok)
+    {
+        m68k_lock_refused(ctx, THUNK_D(1), "UnLock");
+        return 0;
+    }
+    UnLock(l);
     m68k_bptr_drop(ctx, THUNK_D(1));
     return 0;
 }
@@ -2638,7 +2646,58 @@ static IPTR thunk_dos_GetProgramName(struct M68KEmuContext *ctx, void *cpu)
 /* -126: CurrentDir(D1=lock) -> D0=oldLock */
 static IPTR thunk_dos_CurrentDir(struct M68KEmuContext *ctx, void *cpu)
 {
-    return (IPTR)m68k_bptr_out(ctx, CurrentDir(m68k_bptr_in(ctx, THUNK_D(1))));
+    ULONG v = THUNK_D(1);
+    BOOL ok;
+    BPTR lock = m68k_lock_current_in(ctx, v, &ok);
+
+    if (!ok)
+    {
+        struct Task *task = FindTask(NULL);
+
+        m68k_lock_read_refused(ctx, v, "CurrentDir");
+        SetIoErr(ERROR_INVALID_LOCK);
+        if (task && task->tc_Node.ln_Type == NT_PROCESS)
+            return (IPTR)m68k_lock_current_unchanged(ctx, ((struct Process *)task)->pr_CurrentDir);
+        return 0;
+    }
+    return (IPTR)m68k_lock_current(ctx, CurrentDir(lock));
+}
+
+/* -594: SetProgramDir(D1=lock) -> D0=oldLock: an exchange (DOS does not copy
+   the lock). The lock put in is the process's while it is the program
+   directory, so a lock the program owned is borrowed until it comes back;
+   the lock given back is the program's, unless it was put in from a lock
+   the program did not own, or it is the one just put in, or it is the
+   caller's when the program runs in the caller's process: then it keeps
+   the mark it has */
+static IPTR thunk_dos_SetProgramDir(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct M68KTaskState *ts = m68k_ts(ctx);   /* each process has its own program directory */
+    ULONG v = THUNK_D(1), i = (v - M68KEMU_HANDLE_BASE) / 4;
+    BPTR arg_lock = m68k_bptr_in(ctx, v);
+    /* The slot m68k_bptr_in() took the value from, so the lock put in and the claim on it are one */
+    BOOL mine = arg_lock && v >= M68KEMU_HANDLE_BASE && v < M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4
+                && ctx->handles && i < ctx->num_handles && ctx->handle_lock[i] == M68KEMU_LOCK_OWNED;
+    BPTR _ret = SetProgramDir(arg_lock);
+    ULONG r = (_ret && (_ret == ts->home_borrowed || _ret == arg_lock || _ret == ctx->home_kept)) ? m68k_bptr_out(ctx, _ret) : m68k_lock_out(ctx, _ret);   /* not given up: the mark it has stays */
+
+    if (mine)
+        ctx->handle_lock[i] = M68KEMU_LOCK_BORROWED;
+    if (arg_lock != _ret)   /* putting in the one already in changes nothing */
+        ts->home_borrowed = (arg_lock && !mine) ? arg_lock : BNULL;
+    return (IPTR)r;
+}
+
+/* -600: GetProgramDir() -> D0=lock */
+static IPTR thunk_dos_GetProgramDir(struct M68KEmuContext *ctx, void *cpu)
+{
+    BPTR _ret = GetProgramDir();
+    /* Borrowed, not the program's to free; one put in from a value the
+       program did not own keeps the mark its slot has (none for a value
+       of another kind, or for one retired) */
+    if (_ret && _ret == m68k_ts(ctx)->home_borrowed)
+        return (IPTR)m68k_bptr_out(ctx, _ret);
+    return (IPTR)m68k_lock_borrowed(ctx, _ret);
 }
 
 
@@ -3154,7 +3213,8 @@ static IPTR thunk_dos_ExAll(struct M68KEmuContext *ctx, void *cpu)
 {
     /* m68k ExAllData sizes per type; ED_SIZE64 adds ed_Size64 at 40 */
     static const UBYTE recsize[9] = { 8, 8, 12, 16, 20, 32, 36, 40, 48 };
-    BPTR lock = m68k_bptr_in(ctx, THUNK_D(1));
+    BOOL ok;
+    BPTR lock = m68k_lock_read(ctx, THUNK_D(1), &ok);   /* native ExAll takes the handler from the lock */
     ULONG mbuf = THUNK_D(2), size = THUNK_D(3), type = THUNK_D(4), mctl = THUNK_D(5);
     struct ExAllControl *eac = exall_control(ctx, mctl);
     struct ExAllData *ed;
@@ -3165,6 +3225,13 @@ static IPTR thunk_dos_ExAll(struct M68KEmuContext *ctx, void *cpu)
     if (!eac || size < 8 || !m68k_in_mem(ctx, mbuf, size))
     {
         SetIoErr(ERROR_BAD_NUMBER);
+        return DOSFALSE;
+    }
+    if (!ok)   /* no lock the program holds: no native call, no entries */
+    {
+        m68k_lock_read_refused(ctx, THUNK_D(1), "ExAll");
+        m68k_write32(ctx, mctl, 0);
+        SetIoErr(ERROR_INVALID_LOCK);
         return DOSFALSE;
     }
     /* Unknown types get everything up to ED_OWNER, as before */
@@ -3234,11 +3301,19 @@ static IPTR thunk_dos_ExAllEnd(struct M68KEmuContext *ctx, void *cpu)
 {
     struct ExAllControl *eac = exall_control(ctx, THUNK_D(5));
     ULONG size = THUNK_D(3);
+    BOOL ok;
+    BPTR lock = m68k_lock_read(ctx, THUNK_D(1), &ok);   /* as ExAll */
     APTR nbuf;
 
+    if (eac && !ok)   /* no native call without a lock; the scan still ends */
+    {
+        m68k_lock_read_refused(ctx, THUNK_D(1), "ExAllEnd");
+        m68k_write32(ctx, THUNK_D(5) + 4, 0);
+        return 0;
+    }
     if (eac && size >= 8 && (nbuf = AllocVec(size, MEMF_ANY)))
     {
-        ExAllEnd(m68k_bptr_in(ctx, THUNK_D(1)), nbuf, size, THUNK_D(4), eac);
+        ExAllEnd(lock, nbuf, size, THUNK_D(4), eac);
         FreeVec(nbuf);
         m68k_write32(ctx, THUNK_D(5) + 4, 0);
     }
@@ -3287,7 +3362,8 @@ static void anchor_out(struct M68KEmuContext *ctx, int i, struct AnchorPath *ap)
     }
     if (ch && ap->ap_Last)
     {
-        m68k_write32(ctx, ch + 8, ap->ap_Last->an_Lock ? m68k_bptr_out(ctx, ap->ap_Last->an_Lock) : 0);
+        /* The level's lock is borrowed: MatchNext() or MatchEnd() frees it, and the bridge drops it there */
+        m68k_write32(ctx, ch + 8, ap->ap_Last->an_Lock ? m68k_lock_borrowed(ctx, ap->ap_Last->an_Lock) : 0);
         fib_to_m68k(ctx, ch + 12, &ap->ap_Last->an_Info);
         ctx->mem[ch + 272] = ap->ap_Last->an_Flags;
     }
@@ -3309,6 +3385,17 @@ static void anchor_free(struct M68KEmuContext *ctx, int i)
 }
 
 /* dos -822: MatchFirst(D1=pattern, D2=anchor) */
+/* MatchEnd frees every an_Lock of the chain natively (DOS duplicates
+   them, MATCHFUNCS_NO_DUPLOCK is 0): their handles go first */
+static void anchor_locks_dropped(struct M68KEmuContext *ctx, struct AnchorPath *ap)
+{
+    struct AChain *ac;
+
+    for (ac = ap ? ap->ap_Base : NULL; ac; ac = ac->an_Child)
+        if (ac->an_Lock)
+            m68k_bptr_drop_native(ctx, ac->an_Lock);
+}
+
 static IPTR thunk_dos_MatchFirst(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG m = THUNK_D(2), pat = THUNK_D(1);
@@ -3321,6 +3408,7 @@ static IPTR thunk_dos_MatchFirst(struct M68KEmuContext *ctx, void *cpu)
         return ERROR_REQUIRED_ARG_MISSING;
     if ((i = anchor_slot(ctx, m)) >= 0)
     {
+        anchor_locks_dropped(ctx, ctx->anchors[i].native);
         MatchEnd(ctx->anchors[i].native);
         anchor_free(ctx, i);
     }
@@ -3341,17 +3429,47 @@ static IPTR thunk_dos_MatchFirst(struct M68KEmuContext *ctx, void *cpu)
 }
 
 /* dos -828: MatchNext(D1=anchor) */
+/* Native MatchNext frees the lock of a level it finishes (matchnext.c,
+   in a node still linked or one it unlinks) before MatchEnd sees it: each
+   lock of the chain before the step that is no longer in it afterwards
+   loses its handle; a lock still in the chain keeps it. Levels past the
+   first ANCHOR_MAX_LEVELS are not followed. */
+#define ANCHOR_MAX_LEVELS 64
+static void anchor_locks_retired(struct M68KEmuContext *ctx, struct AnchorPath *ap, const BPTR *was, int n)
+{
+    struct AChain *ac;
+    int k;
+
+    for (k = 0; k < n; k++)
+    {
+        BOOL live = FALSE;
+
+        for (ac = ap->ap_Base; ac && !live; ac = ac->an_Child)
+            if (ac->an_Lock == was[k])
+                live = TRUE;
+        if (!live)
+            m68k_bptr_drop_native(ctx, was[k]);
+    }
+}
+
 static IPTR thunk_dos_MatchNext(struct M68KEmuContext *ctx, void *cpu)
 {
     int i = anchor_slot(ctx, THUNK_D(1));
     struct AnchorPath *ap;
+    struct AChain *ac;
+    BPTR was[ANCHOR_MAX_LEVELS];
+    int n = 0;
     LONG r;
 
     if (i < 0)
         return ERROR_NO_MORE_ENTRIES;
     ap = ctx->anchors[i].native;
     anchor_in(ctx, ctx->anchors[i].m68k, ap);
+    for (ac = ap->ap_Base; ac && n < ANCHOR_MAX_LEVELS; ac = ac->an_Child)   /* the locks before the step */
+        if (ac->an_Lock)
+            was[n++] = ac->an_Lock;
     r = MatchNext(ap);
+    anchor_locks_retired(ctx, ap, was, n);
     anchor_out(ctx, i, ap);
     return r;
 }
@@ -3364,6 +3482,7 @@ static IPTR thunk_dos_MatchEnd(struct M68KEmuContext *ctx, void *cpu)
 
     if (i >= 0)
     {
+        anchor_locks_dropped(ctx, ctx->anchors[i].native);
         MatchEnd(ctx->anchors[i].native);
         anchor_free(ctx, i);
         m68k_write32(ctx, m + 0, 0);
@@ -3447,8 +3566,40 @@ static IPTR thunk_dos_SystemTagList(struct M68KEmuContext *ctx, void *cpu)
 {
     CONST_STRPTR cmd = (CONST_STRPTR)m68k_to_host(ctx, THUNK_D(1));
     struct TagItem *tags = m68k_to_native_taglist(ctx, THUNK_D(2));
-    LONG rc = SystemTagList(cmd, tags);
-    if (tags) FreeVec(tags);
+    struct TagItem *cd;
+    BPTR dir_b;
+    LONG rc, witness = -1;   /* SystemTagList writes the shell's task number only once the shell runs */
+    ULONG p = THUNK_D(2), caller_cli = 0, guard = 0, items = 0;
+
+    if (!tags)
+        return SystemTagList(cmd, NULL);
+    cd = FindTagItem(NP_CurrentDir, tags);
+    dir_b = cd ? (BPTR)cd->ti_Data : BNULL;
+    while (p && items < 256 && guard++ < 2048)   /* the program's own SYS_CliNumPtr, the first one, within the 256 items m68k_to_native_taglist converts */
+    {
+        ULONG tag = m68k_read32(ctx, p), v = m68k_read32(ctx, p + 4);
+
+        if (tag == TAG_DONE) break;
+        if (tag == TAG_MORE) { p = v; continue; }
+        if (tag == TAG_SKIP) { p += 8 * (v + 1); continue; }
+        if (tag == TAG_IGNORE) { p += 8; continue; }
+        if (tag == SYS_CliNumPtr) { caller_cli = v; break; }
+        items++;
+        p += 8;
+    }
+    {
+        struct TagItem wrap[2] = { { SYS_CliNumPtr, (IPTR)&witness }, { TAG_MORE, (IPTR)tags } };
+
+        rc = SystemTagList(cmd, wrap);
+    }
+    if (witness != -1)   /* the shell ran: it took NP_CurrentDir, and the program gets its task number in its own byte order */
+    {
+        if (caller_cli && m68k_in_mem(ctx, caller_cli, 4))
+            m68k_write32(ctx, caller_cli, (ULONG)witness);
+        if (dir_b)
+            m68k_bptr_drop_native(ctx, dir_b);
+    }
+    FreeVec(tags);
     return rc;
 }
 
@@ -3641,20 +3792,31 @@ static IPTR thunk_dos_DoPkt(struct M68KEmuContext *ctx, void *cpu)
         old = CurrentDir(m68k_bptr_in(ctx, a1));
         l = Lock((STRPTR)name, a3 == EXCLUSIVE_LOCK ? EXCLUSIVE_LOCK : SHARED_LOCK);
         CurrentDir(old);
-        return l ? m68k_bptr_out(ctx, l) : 0;
+        return l ? m68k_lock_out(ctx, l) : 0;
     }
     case ACTION_FREE_LOCK:
-        UnLock(m68k_bptr_in(ctx, a1));
+    {
+        BOOL ok;
+        BPTR l = m68k_lock_in(ctx, a1, &ok);   /* as UnLock */
+
+        if (!ok)
+        {
+            m68k_lock_refused(ctx, a1, "ACTION_FREE_LOCK");
+            return DOSFALSE;
+        }
+        UnLock(l);
+        m68k_bptr_drop(ctx, a1);   /* released as by UnLock */
         return DOSTRUE;
+    }
     case ACTION_COPY_DIR:
     {
         BPTR l = DupLock(m68k_bptr_in(ctx, a1));
-        return l ? m68k_bptr_out(ctx, l) : 0;
+        return l ? m68k_lock_out(ctx, l) : 0;
     }
     case ACTION_PARENT:
     {
         BPTR l = ParentDir(m68k_bptr_in(ctx, a1));
-        return l ? m68k_bptr_out(ctx, l) : 0;
+        return l ? m68k_lock_out(ctx, l) : 0;
     }
     case ACTION_SAME_LOCK:
         return SameLock(m68k_bptr_in(ctx, a1), m68k_bptr_in(ctx, a2)) == LOCK_SAME ? DOSTRUE : DOSFALSE;
@@ -3695,6 +3857,8 @@ static IPTR thunk_dos_GetDeviceProc_m(struct M68KEmuContext *ctx, void *cpu)
     for (UWORD i = 0; mprev && i < ctx->num_shadows; i++)
         if (ctx->shadow_map[i].m68k_addr == mprev && ctx->shadow_map[i].type == SHADOW_DEVPROC)
             prev = ctx->shadow_map[i].native_ptr;
+    if (prev && (prev->dvp_Flags & DVPF_UNLOCK) && prev->dvp_Lock)   /* GetDeviceProc frees prev's own lock */
+        m68k_bptr_drop_native(ctx, prev->dvp_Lock);
     dp = GetDeviceProc(THUNK_D(1) ? (CONST_STRPTR)m68k_to_host(ctx, THUNK_D(1)) : (CONST_STRPTR)"", prev);
     if (prev)
     {
@@ -3704,7 +3868,12 @@ static IPTR thunk_dos_GetDeviceProc_m(struct M68KEmuContext *ctx, void *cpu)
     if (!dp || !(m = M68KEmu_HeapAlloc(ctx, 16, 0)))
         return 0;
     m68k_write32(ctx, m, dp->dvp_Port ? shadow_create_by_name(ctx, "MsgPort", dp->dvp_Port) : 0);
-    m68k_write32(ctx, m + 4, dp->dvp_Lock ? m68k_bptr_out(ctx, dp->dvp_Lock) : 0);
+    /* A lock the DevProc made for itself lives until FreeDeviceProc()
+       or the next GetDeviceProc() frees it (dropped there): borrowed;
+       so is PROGDIR:'s, the program directory (tracked via SetProgramDir()).
+       An assign's lock lives as long as the assign, which m68kemu does not
+       see end: no lock known */
+    m68k_write32(ctx, m + 4, !dp->dvp_Lock ? 0 : ((dp->dvp_Flags & DVPF_UNLOCK) || (dp->dvp_Lock == GetProgramDir() && dp->dvp_Lock != m68k_ts(ctx)->home_borrowed)) ? m68k_lock_borrowed(ctx, dp->dvp_Lock) : m68k_bptr_out(ctx, dp->dvp_Lock));
     m68k_write32(ctx, m + 8, dp->dvp_Flags);
     m68k_write32(ctx, m + 12, dp->dvp_DevNode ? m68k_doslist_out(ctx, dp->dvp_DevNode) : 0);
     shadow_register(ctx, m, dp, SHADOW_DEVPROC);
@@ -3719,7 +3888,10 @@ static IPTR thunk_dos_FreeDeviceProc_m(struct M68KEmuContext *ctx, void *cpu)
     for (UWORD i = 0; m && i < ctx->num_shadows; i++)
         if (ctx->shadow_map[i].m68k_addr == m && ctx->shadow_map[i].type == SHADOW_DEVPROC)
         {
-            FreeDeviceProc(ctx->shadow_map[i].native_ptr);
+            struct DevProc *dp = ctx->shadow_map[i].native_ptr;
+            if ((dp->dvp_Flags & DVPF_UNLOCK) && dp->dvp_Lock)   /* only its own lock goes, never a shared process lock */
+                m68k_bptr_drop_native(ctx, dp->dvp_Lock);
+            FreeDeviceProc(dp);
             shadow_remove(ctx, m);
             M68KEmu_HeapFree(ctx, m, 16);
             break;
@@ -3988,6 +4160,8 @@ const struct M68KThunkEntry m68kemu_thunks_dos[] = {
     { 198, thunk_dos_Delay },
     { 126, thunk_dos_CurrentDir },
     { 576, thunk_dos_GetProgramName },
+    { 594, thunk_dos_SetProgramDir },
+    { 600, thunk_dos_GetProgramDir },
     { 798, thunk_dos_ReadArgs },
     { 858, thunk_dos_FreeArgs },
     { 0, NULL }

@@ -35,13 +35,13 @@ SKIP_FUNCTIONS = {
     "CloseWindow", "CopyMem", "CreatePool", "CurrentDir", "Delay",
     "DeleteFile", "DeletePool", "Draw", "Examine", "FPuts", "FindName",
     "FindTask", "Forbid", "FreeArgs", "FreeMem", "FreePooled", "FreeVec",
-    "FreeVecPooled2", "GetMsg", "GetProgramName", "InitSemaphore", "Input",
+    "FreeVecPooled2", "GetMsg", "GetProgramDir", "GetProgramName", "InitSemaphore", "Input",
     "IoErr", "Lock", "Move", "ObtainSemaphore", "OldOpenLibrary", "Open",
     "OpenLibrary", "OpenScreen", "OpenWindowTagList", "Output", "Permit",
     "PutStr", "RawDoFmt", "Read", "ReadArgs", "RectFill",
     "ReleaseSemaphore", "RemPort", "Rename", "ReplyMsg", "ScrollRaster",
     "Seek", "SetABPenDrMd", "SetAPen", "SetBPen", "SetDrMd", "SetFont",
-    "SetIoErr", "SetSignal", "Text", "TextLength", "TypeOfMem", "UnLock",
+    "SetIoErr", "SetProgramDir", "SetSignal", "Text", "TextLength", "TypeOfMem", "UnLock",
     "VPrintf", "WaitPort", "Write",
     # AROS keeps these LVOs private - no public C prototype exists for them
     "AddDisplayData", "AddDisplayInfoData", "SetDisplayInfoData",
@@ -208,6 +208,19 @@ SHADOW_DESTROYS = {
 # native address back into the program's (returns_arg_pointer() in
 # m68kemu_moira.cpp), so their thunks return it as it is
 ARG_POINTER_RETURNS = {"FGets", "FilePart", "PathPart", "IDtoStr", "NextPubScreen", "BumpRevision"}
+
+# DOS functions returning an owned FileLock BPTR — mark the handle as a lock
+LOCK_RETURN_FUNCTIONS = {
+    "DupLock", "CreateDir", "ParentDir", "DupLockFromFH", "ParentOfFH",
+}
+
+# DOS functions that take ownership of an input lock argument on success
+LOCK_CONSUME_ARGS = {
+    "OpenFromLock": "arg_lock",
+    "AssignLock": "arg_lock",
+    "AssignAdd": "arg_lock",
+    "AssignAddToList": "arg_lock",
+}
 
 # ── D-register args that are pointers (fallback when no proto info) ──
 DPTR_OVERRIDES = {
@@ -501,7 +514,7 @@ def gen_param_line(funcname, arg, reg, ptype):
     return f"    ULONG arg_{arg} = THUNK_D({rnum});", False
 
 
-def gen_return_block(call, is_void, shadow_ret, cleanup, bptr_ret=False, ptr_ret=False):
+def gen_return_block(call, is_void, shadow_ret, cleanup, bptr_ret=False, ptr_ret=False, lock_ret=False, lock_consume=None):
     """Generate return and cleanup statements for thunk."""
     lines = []
     if is_void:
@@ -515,8 +528,12 @@ def gen_return_block(call, is_void, shadow_ret, cleanup, bptr_ret=False, ptr_ret
         lines.append(f'    return shadow_create_by_name(ctx, "{shadow_ret}", _ret);')
     elif bptr_ret:
         lines.append(f"    BPTR _ret = {call};")
+        if lock_consume:
+            lines.append("    if (_ret)")
+            lines.append(f"        m68k_bptr_drop_native(ctx, {lock_consume});")
         lines.extend(cleanup)
-        lines.append("    return (IPTR)m68k_bptr_out(ctx, _ret);")
+        out_fn = "m68k_lock_out" if lock_ret else "m68k_bptr_out"
+        lines.append(f"    return (IPTR){out_fn}(ctx, _ret);")
     elif ptr_ret and cleanup:
         # a native pointer: the program's own address, or a handle
         lines.append(f"    APTR _ret = (APTR){call};")
@@ -524,6 +541,12 @@ def gen_return_block(call, is_void, shadow_ret, cleanup, bptr_ret=False, ptr_ret
         lines.append("    return m68k_native_out(ctx, _ret);")
     elif ptr_ret:
         lines.append(f"    return m68k_native_out(ctx, (APTR){call});")
+    elif lock_consume:
+        lines.append(f"    BOOL _ok = {call};")
+        lines.extend(cleanup)
+        lines.append(f"    if (_ok && {lock_consume})")
+        lines.append(f"        m68k_bptr_drop_native(ctx, {lock_consume});")
+        lines.append("    return (IPTR)_ok;")
     elif cleanup:
         lines.append(f"    IPTR _ret = (IPTR){call};")
         lines.extend(cleanup)
@@ -602,7 +625,9 @@ def gen_thunk(libname, funcname, bias, args, regs, protos):
         call_args.append(f"arg_{arg}")
 
     call = f"{funcname}({', '.join(call_args)})"
-    lines.extend(gen_return_block(call, is_void, shadow_ret, cleanup, bptr_ret, ptr_ret))
+    lock_ret = funcname in LOCK_RETURN_FUNCTIONS
+    lock_consume = LOCK_CONSUME_ARGS.get(funcname)
+    lines.extend(gen_return_block(call, is_void, shadow_ret, cleanup, bptr_ret, ptr_ret, lock_ret, lock_consume))
     lines.append("}\n")
     return "\n".join(lines)
 

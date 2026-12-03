@@ -830,7 +830,7 @@ ULONG m68k_wbstartup_in(struct M68KEmuContext *ctx, struct Message *msg)
     {
         STRPTR name = wbs->sm_ArgList[i].wa_Name;
 
-        m68k_write32(ctx, args + i * 8, m68k_bptr_out(ctx, wbs->sm_ArgList[i].wa_Lock));
+        m68k_write32(ctx, args + i * 8, m68k_lock_borrowed(ctx, wbs->sm_ArgList[i].wa_Lock));   /* Workbench's, until its message goes back (wbstartup_forget) */
         m68k_write32(ctx, args + i * 8 + 4, name ? pos : 0);
         if (name)
         {
@@ -858,8 +858,71 @@ ULONG m68k_wbstartup_in(struct M68KEmuContext *ctx, struct Message *msg)
     return m;
 }
 
+/* A process of the program ends (a child, or the emulator's own
+   process): DosEntry frees the program directory it has then and a current
+   directory it frees (PRF_FREECURRDIR), so their slots go from the context
+   the program and its children share, whatever their mark. A program
+   directory the process put in from a value it did not own (foreign: its
+   M68KTaskState's home_borrowed) is not the process's to free: it is taken
+   out, so DosEntry frees nothing there, and its slot stays for its owner.
+   Under the program's lock: children that outlive the program may run. */
+void m68k_home_done(struct M68KEmuContext *ctx, BPTR foreign)
+{
+    struct Process *me = (struct Process *)FindTask(NULL);
+
+    if (!me || me->pr_Task.tc_Node.ln_Type != NT_PROCESS)
+        return;
+    ObtainSemaphore(&ctx->gil);
+    if (me->pr_HomeDir && me->pr_HomeDir == foreign)
+        SetProgramDir(BNULL);
+    else
+        m68k_bptr_drop_native(ctx, me->pr_HomeDir);
+    if (me->pr_Flags & PRF_FREECURRDIR)
+        m68k_bptr_drop_native(ctx, me->pr_CurrentDir);
+    ReleaseSemaphore(&ctx->gil);
+}
+
+/* The main task's home_borrowed, read after M68KEmu_Execute()
+   dropped its state: slot 0 is the main task's alone (m68k_ts() gives
+   other tasks slots from 1), and m68k_ts_drop() clears only its task */
+BPTR m68k_main_home_borrowed(struct M68KEmuContext *ctx)
+{
+    return ctx->tasks[0].home_borrowed;
+}
+
+/* The program runs in the caller's process (RunHunk without a
+   stack): the program directory it starts with is the caller's, put in by
+   RunHunk (homeDir) or by whoever started the caller's command. The caller
+   puts it back and frees it by its value, whatever the program exchanges,
+   so SetProgramDir() never gives it to the program as its own. */
+void m68k_home_caller_set(struct M68KEmuContext *ctx, BPTR homeDir)
+{
+    struct Process *me = (struct Process *)FindTask(NULL);
+
+    ctx->home_kept = homeDir ? homeDir : (me && me->pr_Task.tc_Node.ln_Type == NT_PROCESS ? me->pr_HomeDir : BNULL);
+}
+
+/* The program ended in the caller's process. RunHunk frees homeDir,
+   the one it put in, next: its slot goes (under the program's lock, for
+   children that outlive the program). A directory RunHunk did not put in
+   is left as it is: its owner still holds it. */
+void m68k_home_caller_done(struct M68KEmuContext *ctx, BPTR homeDir)
+{
+    ObtainSemaphore(&ctx->gil);
+    if (homeDir)
+        m68k_bptr_drop_native(ctx, homeDir);
+    ctx->home_kept = BNULL;
+    ReleaseSemaphore(&ctx->gil);
+}
+
 static void wbstartup_forget(struct M68KEmuContext *ctx)
 {
+    struct WBStartup *wbs = (struct WBStartup *)ctx->wb_startup;
+
+    /* The argument locks go back to Workbench with its message */
+    if (wbs && wbs->sm_ArgList && ctx->wb_m68k)
+        for (LONG i = 0; i < wbs->sm_NumArgs; i++)
+            m68k_lock_retire(ctx, wbs->sm_ArgList[i].wa_Lock);
     if (ctx->wb_m68k)
         shadow_destroy(ctx, shadow_find_layout("WBStartup"), ctx->wb_m68k);
     if (ctx->wb_args)
@@ -884,10 +947,14 @@ BOOL m68k_wbstartup_reply(struct M68KEmuContext *ctx, ULONG mmsg)
 /* the program ended with the startup message untaken or unreplied */
 void m68k_wbstartup_done(struct M68KEmuContext *ctx)
 {
-    struct Message *msg = ctx->wb_startup;
+    struct Message *msg;
 
-    if (!msg)
+    ObtainSemaphore(&ctx->gil);   /* hold the program's lock: children that outlive it may still run */
+    if (!(msg = ctx->wb_startup))   /* read under it, so a child's reply meanwhile is not replied again */
+    {
+        ReleaseSemaphore(&ctx->gil);
         return;
+    }
     if (ctx->wb_queued)
     {
         Forbid();
@@ -895,6 +962,7 @@ void m68k_wbstartup_done(struct M68KEmuContext *ctx)
         Permit();
     }
     wbstartup_forget(ctx);
+    ReleaseSemaphore(&ctx->gil);
     ReplyMsg(msg);
 }
 
@@ -961,6 +1029,11 @@ static LONG child_entry(void)
     M68KEmu_SegListFreeOwned(ctx, &ch->seg);
     M68KEmu_HeapFree(ctx, ch->stack, ch->stacksize);
     ctx->num_children--;
+    {
+        struct M68KTaskState *ts = m68k_ts_find(ctx, FindTask(NULL));
+
+        m68k_home_done(ctx, ts ? ts->home_borrowed : BNULL);   /* DosEntry frees this child's pr_HomeDir (and pr_CurrentDir) next */
+    }
     m68k_ts_drop(ctx);
     m68k_gil_release(ctx);
     FreeVec(ch);
@@ -1051,6 +1124,8 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
     struct Process *p;
     char *name = NULL;
     ULONG copy = 0;     /* the entry of a seglist copied here for this process */
+    BPTR dir_b = BNULL, home_b = BNULL;   /* the first NP_CurrentDir/NP_HomeDir values (DOS goes by the first), the process's if it starts */
+    BOOL dir_given = FALSE, home_given = FALSE;
     BOOL freeseg_given = FALSE;
     int n = 0;
 
@@ -1092,6 +1167,11 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
         case NP_CurrentDir:
         case NP_HomeDir:
             t[n].ti_Tag = tag; t[n++].ti_Data = (IPTR)m68k_bptr_in(ctx, data);
+            if (tag == NP_CurrentDir ? !dir_given : !home_given)
+            {
+                if (tag == NP_CurrentDir) { dir_b = (BPTR)t[n - 1].ti_Data; dir_given = TRUE; }
+                else { home_b = (BPTR)t[n - 1].ti_Data; home_given = TRUE; }
+            }
             break;
         case NP_FreeSeglist:
             /* passed on as before, every one; a copy made below follows
@@ -1146,6 +1226,8 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
             p = CreateNewProc(t);
             if (p)
             {
+                m68k_bptr_drop_native(ctx, dir_b);   /* the new process owns these locks now */
+                m68k_bptr_drop_native(ctx, home_b);
                 ctx->native_procs[k] = p;
                 /* while nothing else runs: it does not wait for the lock */
                 m68k_process_forget(ctx, &p->pr_Task);
@@ -1193,6 +1275,11 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
     m68k_context_hold(ctx);
     p = CreateNewProc(t);
     FreeVec(name);
+    if (p)   /* the new process owns these locks now, even if it is cancelled below (its native exit frees them) */
+    {
+        m68k_bptr_drop_native(ctx, dir_b);
+        m68k_bptr_drop_native(ctx, home_b);
+    }
     if (!p)
     {
         ctx->num_children--;
