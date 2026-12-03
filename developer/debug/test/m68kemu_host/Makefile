@@ -593,3 +593,16 @@ test-audio-copy-owner-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_copied_requests.py" --cc "$(CC)" --owner-reuse --sanitize $(AUDIO_COPY_OWNER_ARGS)
 
 .PHONY: test-audio-copy-owner test-audio-copy-owner-sanitize
+
+
+# exec ReplyMsg ownership: delivery copies end with the reply, the program's own stay. Ordinary fixture in test, sanitizer optional.
+REPLYMSG_OWNER_ARGS ?=
+test: test-replymsg-owner
+
+test-replymsg-owner:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_replymsg_owner.py" --cc "$(CC)" $(REPLYMSG_OWNER_ARGS)
+
+test-replymsg-owner-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_replymsg_owner.py" --cc "$(CC)" --sanitize $(REPLYMSG_OWNER_ARGS)
+
+.PHONY: test-replymsg-owner test-replymsg-owner-sanitize

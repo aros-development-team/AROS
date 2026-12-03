@@ -1792,24 +1792,39 @@ static ULONG imsg_to_m68k(struct M68KEmuContext *ctx, struct IntuiMessage *imsg)
     return (IPTR)mi;
 }
 
-/* exec -378: ReplyMsg(A1=message) */
+/* exec -378: ReplyMsg(A1=message). Only the copies m68kemu made to
+   deliver a native message (an IntuiMessage or a NotifyMessage, by the type
+   their shadow was registered with) end with the reply: their shadow goes
+   and its memory is given back. Any other message with a native twin is
+   the program's own (an I/O request from CreateIORequest, which a program
+   may reply to itself): it is replied natively and stays, shadow and
+   memory, until the program deletes it. */
 static IPTR thunk_exec_ReplyMsg(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG m_msg = THUNK_A(1);
     const struct M68KStructLayout *nml = shadow_find_layout("NotifyMessage");
-    BOOL notify = FALSE;
+    const struct M68KStructLayout *iml = shadow_find_layout("IntuiMessage");
+    BOOL notify = FALSE, delivered = FALSE;
     struct Message *msg;
 
     if (m68k_wbstartup_reply(ctx, m_msg))
         return 0;
     msg = (struct Message *)shadow_lookup(ctx, m_msg);
-    for (UWORD i = 0; nml && i < ctx->num_shadows; i++)
-        if (ctx->shadow_map[i].m68k_addr == m_msg && ctx->shadow_map[i].type == nml->shadow_type)
-            notify = TRUE;
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == m_msg)
+        {
+            if (nml && ctx->shadow_map[i].type == nml->shadow_type)
+                notify = TRUE;
+            else if (iml && ctx->shadow_map[i].type == iml->shadow_type)
+                delivered = TRUE;
+        }
     if (msg) {
         if (ctx->trace_calls) bug("[m68kemu] ReplyMsg %08lx: a native message %p\n", (unsigned long)m_msg, msg);
         ReplyMsg(msg);
-        shadow_destroy(ctx, notify ? nml : shadow_find_layout("IntuiMessage"), m_msg);
+        if (notify || delivered)
+            shadow_destroy(ctx, notify ? nml : iml, m_msg);
+        else if (ctx->trace_calls || ctx->trace_end)
+            bug("[m68kemu] ReplyMsg %08lx: the program's own message, replied natively and kept\n", (unsigned long)m_msg);
     }
     else
         m68k_reply(ctx, m_msg);         /* a message the program made */

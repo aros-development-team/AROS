@@ -1867,3 +1867,28 @@ on the second copy's port. The default `test-audio-copied-requests`
 target now runs this scenario as well.
 Pass `--source-root /path/to/aros` through `AUDIO_COPY_OWNER_ARGS` to
 check the parent sources.
+
+## exec ReplyMsg() ownership
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-replymsg-owner
+make -C developer/debug/test/m68kemu_host test-replymsg-owner-sanitize
+```
+
+The ordinary fixture is part of the host Makefile's `test` target; the
+sanitizer target is optional. `PYTHON` and `CC` select the tools and
+`REPLYMSG_OWNER_ARGS` passes runner options such as `--build-dir`.
+
+The runner extracts the production `thunk_exec_ReplyMsg` from
+`rom/m68kemu/m68kemu_thunks.c` and runs it with doubles for exec, the shadow
+table and the heap. A copy m68kemu made to deliver a native IntuiMessage or
+NotifyMessage is replied natively and then destroyed with its own layout. A
+message of the program's own with a native twin, such as an I/O request from
+CreateIORequest() that the program replies to itself, is replied natively
+and keeps its shadow and memory until the program deletes it. A message only
+in the program's memory goes to `m68k_reply`, and a Workbench startup reply
+stops at its own handler. The fixture prints one line per check and a final
+`m68kemu ReplyMsg ownership: <n> checks, <f> failed` line. On master before
+this change 3 of the 9 checks fail. No CPU runs.
