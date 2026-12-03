@@ -641,6 +641,31 @@ no native library. A native math library keeps its version and revision, and
 an unrelated missing native library keeps version zero. The runner accepts
 `--source-root`, `--build-dir` and `--prepare-only`.
 
+## Math thunk operand order and condition codes
+
+```sh
+make -C developer/debug/test/m68kemu_host test-math-order
+make -C developer/debug/test/m68kemu_host test-math-order-sanitize
+```
+
+The ordinary fixture runs with `make test`. It uses Python 3.9+ and a C11
+compiler, with ASan/UBSan for the sanitizer target. `PYTHON` and `CC` select
+the tools, and `MATH_ORDER_ARGS` passes runner options. For example,
+`--prepare-only --build-dir /tmp/math-order` writes the extracted source.
+`--source-root` selects another source tree, and `--math-source` selects an
+earlier `m68kemu_math.c` while using the selected tree's thunk declarations.
+
+The runner extracts the math helpers, thunks and library tables verbatim
+from `rom/m68kemu/m68kemu_math.c`. The fixture supplies host register and
+condition-code storage and calls each thunk through its library and LVO.
+The 37 cases check the D0 return and condition codes for FFP subtraction
+and division, all six compare/test calls, IEEE subtraction and division,
+and the three power calls. The expected values follow the AROS math library
+sources under `workbench/libs` and the m68k FFP compare/test implementations
+under `arch/m68k-all/mathffp`. The vectors include a zero divisor, reversed
+operands, an equal comparison and a double comparison whose inputs differ
+only in the low word. This is a function-level host test.
+
 ## 68k library loading bounds
 
 Run from the repository root:
