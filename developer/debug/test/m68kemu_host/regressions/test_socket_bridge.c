@@ -2,7 +2,7 @@
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
     Host test of rom/m68kemu/m68kemu_socket.c (bsdsocket.library for 68k
-    programs, the TCP subset): the production file is compiled as it is, with
+    programs, IPv4): the production file is compiled as it is, with
     the native bsdsocket calls replaced by recording stand-ins. The native
     constants here differ on purpose from the 68k ones, so every check that
     sees a native value also shows the conversion.
@@ -29,6 +29,7 @@ typedef char *STRPTR;
 #define SO_RCVBUF 14
 #define SO_ERROR 15
 #define SO_TYPE 16
+#define SO_EVENTMASK 19
 #define IPPROTO_TCP 17
 #define TCP_NODELAY 18
 #define FIONBIO 0x7001
@@ -37,6 +38,7 @@ typedef char *STRPTR;
 #define EINVAL 22
 #define EINPROGRESS 36
 #define ENOPROTOOPT 42
+#define EOPNOTSUPP 45
 #define EAFNOSUPPORT 47
 #define ENETDOWN 50
 #define EBADF 9
@@ -97,9 +99,23 @@ static void m68k_engine_invalidate(struct M68KEmuContext *c) { (void)c; invalida
 
 /* native library */
 static struct Library native_lib = { 5 };
-static int stack_up = 1, opens, closes, setup_calls, setup_vectors, setup_count;
+#ifndef SOCKET_BRIDGE_FOCUSED
+static int stack_up = 1;     /* the focused fixtures never take the stack down */
+#endif
+static int opens, closes, setup_calls, setup_vectors, setup_count;
 static const struct M68KThunkEntry *setup_table;
-static struct Library *OpenLibrary(CONST_STRPTR n, ULONG v) { (void)v; if (strcmp((const char *)n, "bsdsocket.library") || !stack_up) return NULL; opens++; return &native_lib; }
+static struct Library *OpenLibrary(CONST_STRPTR n, ULONG v)
+{
+    (void)v;
+    if (strcmp((const char *)n, "bsdsocket.library"))
+        return NULL;
+#ifndef SOCKET_BRIDGE_FOCUSED
+    if (!stack_up)
+        return NULL;
+#endif
+    opens++;
+    return &native_lib;
+}
 static void CloseLibrary(struct Library *l) { (void)l; closes++; }
 static ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *c, UWORD id, const char *name, UWORD nvec,
                                   const struct M68KThunkEntry *t, ULONG n, const struct M68KThunkEntry *g, ULONG ng)
@@ -154,6 +170,24 @@ static LONG getdtablesize(void) { native_calls++; return native_dtable; }
 static LONG ObtainSocket(LONG id, LONG d, LONG t, LONG p) { native_calls++; last.req = (ULONG)id; last.d = d; last.t = t; last.p = p; return nret; }
 static LONG ReleaseSocket(LONG sd, LONG id) { native_calls++; last.s = sd; last.req = (ULONG)id; last.name = 1; return nret; }
 static LONG ReleaseCopyOfSocket(LONG sd, LONG id) { native_calls++; last.s = sd; last.req = (ULONG)id; last.name = 2; return nret; }
+static LONG Dup2Socket(LONG oldfd, LONG newfd)
+{
+    native_calls++;
+    last.s = oldfd;
+    last.val = newfd;
+    return nret;
+}
+
+static ULONG native_events;
+static BOOL native_event_dequeued;
+static LONG GetSocketEvents(ULONG *events)
+{
+    native_calls++;
+    if (native_event_dequeued)
+        *events = native_events;
+    return nret;
+}
+
 /* a native in_addr value: its bytes in memory are network order */
 static ULONG net_bytes(int a, int b, int c, int d) { UBYTE x[4] = { (UBYTE)a, (UBYTE)b, (UBYTE)c, (UBYTE)d }; ULONG v; memcpy(&v, x, 4); return v; }
 static char last_name[300];
@@ -699,6 +733,16 @@ static void test_wait_services(void)
     cia_mock = cia_on = cia_due = cia_close_base = FALSE;
 }
 
+#ifdef SOCKET_BRIDGE_FOCUSED
+static void start_socket_fixture(void)
+{
+    CHECK(m68k_socket_open(&ctx, "bsdsocket.library") == 0x9000, "open the guest socket base");
+    reset();
+    R.a[0] = ERRNO_CELL;
+    R.d[0] = 4;
+    CHECK(call_socket(168) == 0, "register a 32-bit guest errno cell");
+}
+#else
 int main(void)
 {
     /* open */
@@ -842,3 +886,4 @@ int main(void)
     printf("m68kemu socket bridge: %u checks, %u failed\n", checks, failed);
     return failed ? 1 : 0;
 }
+#endif

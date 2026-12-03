@@ -64,15 +64,15 @@ def prepare(root, out):
          'thunk_exec_CloseLibrary')))
 
 
-def run(args, out):
+def run(args, out, test_name):
     """Prepare, compile and run the fixture; return its exit status."""
     out.mkdir(parents=True, exist_ok=True)
     prepare(args.source_root, out)
     if args.prepare_only:
         return 0
-    binary = out / 'test_socket_bridge'
+    binary = out / test_name
     cmd = shlex.split(args.cc) + ['-std=c99', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter', '-g', '-O1',
-                                  '-I' + str(out), str(Path(__file__).with_name('test_socket_bridge.c')), '-o', str(binary)]
+                                  '-I' + str(out), str(Path(__file__).with_name(test_name + '.c')), '-o', str(binary)]
     if args.sanitize:
         cmd += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
     subprocess.run(cmd, check=True)  # nosec B603
@@ -81,7 +81,7 @@ def run(args, out):
     return subprocess.run([str(binary)], env=env).returncode  # nosec B603
 
 
-def main():
+def main(test_name='test_socket_bridge'):
     """Parse the options and run."""
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--source-root', type=Path, default=Path(__file__).resolve().parents[5])
@@ -91,9 +91,9 @@ def main():
     p.add_argument('--prepare-only', action='store_true')
     args = p.parse_args()
     if args.build_dir:
-        raise SystemExit(run(args, args.build_dir.resolve()))
+        raise SystemExit(run(args, args.build_dir.resolve(), test_name))
     with tempfile.TemporaryDirectory(prefix='m68kemu-socket-bridge-') as d:
-        raise SystemExit(run(args, Path(d)))
+        raise SystemExit(run(args, Path(d), test_name))
 
 
 if __name__ == '__main__':

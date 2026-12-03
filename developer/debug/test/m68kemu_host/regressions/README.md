@@ -1718,6 +1718,8 @@ BltPattern mask handling. The fixture tests the thunk boundary.
 
 ## bsdsocket.library for 68k programs (TCP subset)
 
+## IPv4 bsdsocket.library for 68k programs
+
 Run from the repository root
 
 ```sh
@@ -1926,7 +1928,21 @@ task-exit cleanup, reopen, errno cells in four sizes, the startup
 SocketBaseTagList tags and the first unsupported tag's index,
 `socket()` for AF_INET only, `connect()` with old and new `sockaddr_in`,
 `send()`/`recv()` bounded by the program's memory and done without the
-program lock, the options and ioctls the subset takes, `CloseSocket()`,
+program lock, IPv4 bind/listen/accept and datagrams, socket names and
+hand-over, supported options and ioctls, `CloseSocket()`,
 `WaitSelect()` with big-endian `fd_set` words, a timeout and a signal mask,
 descriptors above the native set refused, and buffers over the emulator's own
 low memory refused with EFAULT. No CPU and no network run.
+
+### Socket descriptors and events
+
+```sh
+make -C developer/debug/test/m68kemu_host test-socket-descriptors
+make -C developer/debug/test/m68kemu_host test-socket-descriptors-sanitize
+```
+
+The focused fixture calls the -264, -270, -276 and -300 vectors. It checks
+both signed descriptor arguments, native dup errors, event signal and socket
+mask configuration, descriptor zero with an event, an empty queue, and
+rejection of invalid output cells before dequeuing. The message vectors
+report EOPNOTSUPP while guest msghdr conversion is unavailable.

@@ -620,6 +620,8 @@ test-remove-guest-links-sanitize:
 .PHONY: test-remove-guest-links test-remove-guest-links-sanitize
 
 # bsdsocket.library for 68k programs, TCP subset: ordinary fixture in test, sanitizer optional.
+
+# IPv4 bsdsocket.library for 68k programs: ordinary fixtures in test, sanitizers optional.
 SOCKET_BRIDGE_ARGS ?=
 test: test-socket-bridge
 
@@ -630,3 +632,13 @@ test-socket-bridge-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_socket_bridge.py" --cc "$(CC)" --sanitize $(SOCKET_BRIDGE_ARGS)
 
 .PHONY: test-socket-bridge test-socket-bridge-sanitize
+
+test: test-socket-descriptors
+
+test-socket-descriptors:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_socket_descriptors.py" --cc "$(CC)" $(SOCKET_BRIDGE_ARGS)
+
+test-socket-descriptors-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_socket_descriptors.py" --cc "$(CC)" --sanitize $(SOCKET_BRIDGE_ARGS)
+
+.PHONY: test-socket-descriptors test-socket-descriptors-sanitize

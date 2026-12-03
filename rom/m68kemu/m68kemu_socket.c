@@ -50,6 +50,7 @@
 #define M68K_SO_RCVBUF      0x1002
 #define M68K_SO_ERROR       0x1007
 #define M68K_SO_TYPE        0x1008
+#define M68K_SO_EVENTMASK   0x2001
 #define M68K_IPPROTO_TCP    6
 #define M68K_TCP_NODELAY    1
 #define M68K_FIONBIO        0x8004667eUL
@@ -180,6 +181,7 @@ static BOOL sock_option(LONG level, LONG name, int *nlevel, int *nname)
             case M68K_SO_RCVBUF:    *nname = SO_RCVBUF;    return TRUE;
             case M68K_SO_ERROR:     *nname = SO_ERROR;     return TRUE;
             case M68K_SO_TYPE:      *nname = SO_TYPE;      return TRUE;
+            case M68K_SO_EVENTMASK: *nname = SO_EVENTMASK; return TRUE;
         }
         return FALSE;
     }
@@ -965,6 +967,35 @@ static IPTR thunk_socket_getservbyname(struct M68KEmuContext *ctx, void *cpu)
     return h;
 }
 
+/* -264: Dup2Socket(D0=fd1, D1=fd2), including -1 in either register */
+static IPTR thunk_socket_Dup2Socket(struct M68KEmuContext *ctx, void *cpu)
+{
+    SOCK_PROLOGUE;
+    return sock_result(ctx, ts, SocketBase, Dup2Socket((LONG)THUNK_D(0), (LONG)THUNK_D(1)));
+}
+
+/* -270: sendmsg; -276: recvmsg. The guest msghdr is not marshalled. */
+static IPTR thunk_socket_msg_unsupported(struct M68KEmuContext *ctx, void *cpu)
+{
+    (void)cpu;
+    return sock_fail(ctx, m68k_ts(ctx), EOPNOTSUPP);
+}
+
+/* -300: GetSocketEvents(A0=eventsp) */
+static IPTR thunk_socket_GetSocketEvents(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG cell = THUNK_A(0), events;
+    LONG fd;
+    SOCK_PROLOGUE;
+    if (!sock_buffer(ctx, cell, 4, TRUE) || !m68k_write_allowed(ctx, cell))
+        return sock_fail(ctx, ts, EFAULT);
+    events = m68k_read32(ctx, cell);
+    fd = GetSocketEvents(&events);
+    m68k_write32(ctx, cell, events);
+    /* Native -1 means no descriptor was reported and does not set errno. */
+    return (IPTR)(ULONG)fd;
+}
+
 /* -282: gethostname(A0=name, D0=namelen) */
 static IPTR thunk_socket_gethostname(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -1133,8 +1164,12 @@ static const struct M68KThunkEntry m68kemu_socket_thunks[] = {
     { 186, thunk_socket_Inet_LnaOf },
     { 210, thunk_socket_gethostbyname },
     { 234, thunk_socket_getservbyname },
+    { 264, thunk_socket_Dup2Socket },
+    { 270, thunk_socket_msg_unsupported },
+    { 276, thunk_socket_msg_unsupported },
     { 282, thunk_socket_gethostname },
     { 294, thunk_socket_SocketBaseTagList },
+    { 300, thunk_socket_GetSocketEvents },
 };
 
 /* OpenLibrary("bsdsocket.library") from 68k code: a base only while a native
