@@ -7,10 +7,14 @@
     and CPU state for the memory callbacks and IRQ poll.
 */
 #include <array>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 #include <aros/debug.h>
@@ -61,6 +65,41 @@ static unsigned allocated_ports;
 static UBYTE audio_open_mask;
 static BYTE audio_open_priority;
 static constexpr UWORD audio_key = 0x42;
+
+enum class DelayedAudioOp { abort_write, flush, close };
+
+struct DelayedAudioReply
+{
+    DelayedAudioOp op;
+    std::mutex lock;
+    std::condition_variable changed;
+    struct IORequest *waiting = nullptr;
+    bool replied = false, timed_out = false, guest_ran = false;
+    ULONG signal = 0;
+};
+
+static DelayedAudioReply *delayed_audio;
+static struct IORequest *delayed_request;
+static constexpr auto audio_timeout = std::chrono::seconds(1);
+
+static ULONG Wait(ULONG) { std::abort(); }
+static void Signal(struct Task *, ULONG) { std::abort(); }
+
+void m68k_gil_obtain(struct M68KEmuContext *ctx)
+{
+    if (ctx->gil.owner && ctx->gil.owner != FindTask(NULL))
+        std::abort();
+    ctx->gil.owner = FindTask(NULL);
+    ++ctx->gil.depth;
+}
+
+void m68k_gil_release(struct M68KEmuContext *ctx)
+{
+    if (ctx->gil.owner != FindTask(NULL) || !ctx->gil.depth)
+        std::abort();
+    if (--ctx->gil.depth == 0)
+        ctx->gil.owner = nullptr;
+}
 
 static void record_audio(struct IORequest *io)
 {
@@ -122,6 +161,13 @@ LONG OpenDevice(CONST_STRPTR name, ULONG, struct IORequest *io, ULONG)
     return 0;
 }
 
+static void delay_native_reply(struct IORequest *io)
+{
+    delayed_request = io;
+    io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
+    io->io_Flags &= ~IOF_QUICK;
+}
+
 void CloseDevice(struct IORequest *io)
 {
     if (io->io_Device == &audio_device)
@@ -130,6 +176,11 @@ void CloseDevice(struct IORequest *io)
             if (pending)
                 std::abort();
         ++audio_closes;
+        if (delayed_audio && delayed_audio->op == DelayedAudioOp::close)
+        {
+            delay_native_reply(io);
+            WaitIO(io);
+        }
     }
 }
 
@@ -147,7 +198,10 @@ void AbortIO(struct IORequest *io)
     {
         if (pending == io)
         {
-            pending = nullptr;
+            if (delayed_audio && delayed_audio->op == DelayedAudioOp::abort_write)
+                delay_native_reply(io);
+            else
+                pending = nullptr;
             ++audio_aborts;
             return;
         }
@@ -157,6 +211,32 @@ void AbortIO(struct IORequest *io)
 
 void WaitIO(struct IORequest *io)
 {
+    if (io == delayed_request && delayed_audio)
+    {
+        auto &reply = *delayed_audio;
+        auto *port = io->io_Message.mn_ReplyPort;
+        const ULONG mask = 1UL << port->mp_SigBit;
+        std::unique_lock lock(reply.lock);
+        reply.waiting = io;
+        reply.changed.notify_one();
+        while (io->io_Message.mn_Node.ln_Type == NT_MESSAGE)
+        {
+            /* AROS WaitIO sleeps for the port signal. Merely changing the
+               node to NT_REPLYMSG cannot return a task from Exec Wait. */
+            if (!reply.changed.wait_for(lock, audio_timeout, [&] { return reply.signal & mask; }))
+            {
+                reply.timed_out = true;
+                reply.waiting = nullptr;
+                reply.changed.notify_one();
+                for (auto &pending : audio_pending)
+                    if (pending == io)
+                        pending = nullptr;
+                break;
+            }
+        }
+        delayed_request = nullptr;
+        return;
+    }
     if (!CheckIO(io))
         std::abort();
 }
@@ -180,7 +260,15 @@ void SendIO(struct IORequest *io)
     std::abort();
 }
 
-void DoIO(struct IORequest *io) { record_audio(io); }
+void DoIO(struct IORequest *io)
+{
+    record_audio(io);
+    if (delayed_audio && delayed_audio->op == DelayedAudioOp::flush && io->io_Command == CMD_FLUSH)
+    {
+        delay_native_reply(io);
+        WaitIO(io);
+    }
+}
 struct Message *GetMsg(struct MsgPort *) { return nullptr; }
 ULONG m68kemu_host_read_eclock(struct Device *device, struct EClockVal *value)
 {
@@ -1147,6 +1235,107 @@ static void test_register_pcm()
     m68k_chipset_close(ctx.get());
 }
 
+#ifdef TEST_PAULA_WAITIO
+static void run_delayed_audio_case(struct M68KEmuContext *ctx, DelayedAudioOp op,
+                                   const char *label, void (*operation)(struct M68KEmuContext *))
+{
+    DelayedAudioReply reply{};
+    reply.op = op;
+    delayed_audio = &reply;
+    struct Task other_task{};
+    auto *waiting_task = FindTask(NULL);
+    std::thread device([&] {
+        std::unique_lock lock(reply.lock);
+        if (!reply.changed.wait_for(lock, audio_timeout, [&] { return reply.waiting || reply.timed_out; }) ||
+            !reply.waiting)
+            return;
+
+        /* The native device gets to this request only after WaitIO starts.
+           Give a second guest task a turn while the first one sleeps. */
+        if (!ctx->gil.owner && !ctx->gil.depth)
+        {
+            m68kemu_host_task = &other_task;
+            m68k_gil_obtain(ctx);
+            constexpr UWORD set_vertb = INTF_SETCLR | INTF_VERTB;
+            m68k_chipset_write16(ctx, 0x09A, set_vertb);
+            reply.guest_ran = (m68k_chipset_read16(ctx, 0x01C) & INTF_VERTB) != 0;
+            m68k_chipset_write16(ctx, 0x09A, INTF_VERTB);
+            m68k_gil_release(ctx);
+            m68kemu_host_task = waiting_task;
+        }
+
+        auto *io = reply.waiting;
+        for (auto &pending : audio_pending)
+            if (pending == io)
+                pending = nullptr;
+        auto *port = io->io_Message.mn_ReplyPort;
+        io->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
+        reply.replied = true;
+        if ((port->mp_Flags & PF_ACTION) == PA_SIGNAL && port->mp_SigTask == waiting_task)
+            reply.signal = 1UL << port->mp_SigBit;
+        reply.changed.notify_one();
+    });
+    operation(ctx);
+    device.join();
+    delayed_audio = nullptr;
+
+    expect("native device posted the delayed reply", reply.replied, 1);
+    expect(label, reply.timed_out, 0);
+    expect("reply wakes the current waiter on the private bit", reply.signal, SIGF_M68KEMU);
+    expect("another 68k task executes while WaitIO blocks", reply.guest_ran, 1);
+    expect("the original task owns the GIL after WaitIO", ctx->gil.owner == waiting_task, 1);
+    expect("the original GIL nesting depth is restored", ctx->gil.depth, 2);
+}
+
+static void test_delayed_paula_reply()
+{
+    auto ctx = std::make_unique<M68KEmuContext>();
+    std::vector<UBYTE> memory(M68KEMU_CHIP_END);
+    ctx->mem = memory.data();
+    ctx->mem_size = memory.size();
+    audio_memory = ctx->mem;
+    audio_async = true;
+    constexpr ULONG sample = M68KEMU_HEAP_BASE;
+    const unsigned ports_before = allocated_ports;
+
+    m68k_gil_obtain(ctx.get());
+    m68k_chipset_write16(ctx.get(), 0x0A0, sample >> 16);
+    m68k_chipset_write16(ctx.get(), 0x0A2, sample & 0xFFFF);
+    m68k_chipset_write16(ctx.get(), 0x0A4, 4);
+    m68k_chipset_write16(ctx.get(), 0x096, 0x8201);
+    auto *io = audio_pending[0];
+    expect("Paula submitted the write before handing off to another task", io != nullptr, 1);
+    if (!io)
+        std::abort();
+    auto *port = io->io_Message.mn_ReplyPort;
+    expect("Paula's queue has no owner between operations", port->mp_SigTask == nullptr, 1);
+    m68k_gil_release(ctx.get());
+
+    struct Task reclaimer{};
+    reclaimer.tc_SigAlloc = 0xFFFFFFFFu;
+    m68kemu_host_task = &reclaimer;
+    m68k_gil_obtain(ctx.get());
+    m68k_gil_obtain(ctx.get());
+    auto stop = +[](struct M68KEmuContext *c) { m68k_chipset_write16(c, 0x096, 1); };
+    run_delayed_audio_case(ctx.get(), DelayedAudioOp::abort_write,
+                           "aborted Paula write completes before timeout", stop);
+    expect("reclaim leaves the reply port task-neutral", port->mp_SigTask == nullptr, 1);
+    expect("the reclaimed write is idle", io->io_Message.mn_Node.ln_Type, 0);
+
+    m68k_chipset_write16(ctx.get(), 0x096, 0x8001);
+    run_delayed_audio_case(ctx.get(), DelayedAudioOp::flush,
+                           "queued Paula flush completes before timeout", stop);
+    run_delayed_audio_case(ctx.get(), DelayedAudioOp::close,
+                           "Paula device close completes before timeout", m68k_paula_free);
+    expect("the full signal allocation is unchanged", reclaimer.tc_SigAlloc, 0xFFFFFFFFu);
+    expect("Paula allocated no signal port", allocated_ports, ports_before);
+    m68k_gil_release(ctx.get());
+    m68k_gil_release(ctx.get());
+    m68kemu_host_task = &test_task;
+    audio_async = false;
+}
+#endif
+
 int main()
 {
     auto ctx = std::make_unique<M68KEmuContext>();
@@ -1168,6 +1357,9 @@ int main()
     test_exec_irq();
     test_paula(cpu, other_cpu);
     test_register_pcm();
+#ifdef TEST_PAULA_WAITIO
+    test_delayed_paula_reply();
+#endif
     m68k_vbl_close(ctx.get());
     m68k_vbl_close(other.get());
     std::printf("%u/%u chipset observations matched\n", checks - failures, checks);

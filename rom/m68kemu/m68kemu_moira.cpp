@@ -15,6 +15,12 @@
 
 using namespace moira;
 
+struct M68KEngineCPURef
+{
+    struct M68KEngCPU *cpu;
+    M68KEngineCPURef *next;
+};
+
 #define SENTINEL_ADDR 0xFFDEAD00u /* return address of the program itself, outside memory */
 #define NEST_SENTINEL 0xFFDEAE00u /* return address of a call from native code, outside memory */
 #define SV_TRAMP_ADDR 0x000108u   /* supervisor trampoline: skip frame + JMP (A5) */
@@ -59,7 +65,7 @@ public:
      * at without executing it (an A-line call, one it declines, one that
      * raises an exception, one it cannot fetch) is one execute() here.
      */
-    struct M68KEngCPU *ecpu = nullptr; /* the engine's CPU for these registers */
+    M68KEngineCPURef *eng_cpu = nullptr; /* the engine's CPU for these registers */
     bool eng_none = false;          /* it could not be made: this CPU stays with the interpreter */
     bool eng_hold = false;          /* the instruction at PC is the interpreter's */
 
@@ -70,20 +76,33 @@ public:
     /* by the task that holds the program's lock, as every engine call */
     void engDrop()
     {
-        if (ecpu && ctx->eng_ops)
-            ctx->eng_ops->cpu_destroy(ecpu);
-        ecpu = nullptr;
+        if (!eng_cpu)
+            return;
+        if (ctx->eng_active)
+        {
+            eng_cpu->next = ctx->eng_retired;
+            ctx->eng_retired = eng_cpu;
+        }
+        else
+        {
+            ctx->eng_ops->cpu_destroy(eng_cpu->cpu);
+            FreeVec(eng_cpu);
+        }
+        eng_cpu = nullptr;
     }
 
     bool engAttach()
     {
-        if (ecpu)
+        if (eng_cpu)
             return true;
         if (eng_none || !ctx->eng_domain)
             return false;
-        if (ctx->eng_ops->cpu_create(ctx->eng_domain, static_cast<APTR>(this), &ecpu) != M68KENG_OK || !ecpu)
+        eng_cpu = static_cast<M68KEngineCPURef *>(AllocVec(sizeof(*eng_cpu), MEMF_ANY | MEMF_CLEAR));
+        if (!eng_cpu || ctx->eng_ops->cpu_create(ctx->eng_domain, static_cast<APTR>(this),
+                                               &eng_cpu->cpu) != M68KENG_OK || !eng_cpu->cpu)
         {
-            ecpu = nullptr;
+            FreeVec(eng_cpu);
+            eng_cpu = nullptr;
             eng_none = true;
             return false;
         }
@@ -144,7 +163,7 @@ public:
             eng_hold = false;
             return engNo();
         }
-        if (flags || getIPL() || irq_pending || pc < ENG_LOW || (pc & 1) || pc >= ctx->mem_size ||
+        if (ctx->eng_active || flags || getIPL() || irq_pending || pc < ENG_LOW || (pc & 1) || pc >= ctx->mem_size ||
             (sr & M68KENG_SR_MODEL_MASK) != M68KENG_SR_MODEL_VALUE)
             return engNo();
         /* one engine call at a time for the program: only the task that
@@ -163,6 +182,7 @@ public:
         }
         if (!m68k_engine_map(ctx))
             return engNo();
+        struct M68KEngCPU *ecpu = eng_cpu->cpu;
 
         for (int i = 0; i < 8; i++)
         {
@@ -174,7 +194,24 @@ public:
 
         memset(&ex, 0, sizeof(ex));
         ex.size_of = sizeof(ex);
-        if (ops->run(ecpu, ENG_SLICE, &ex) != M68KENG_OK)
+        /* A host MMIO write can drop the GIL to wait for audio I/O. Other
+           tasks use the interpreter until this engine slice returns. */
+        ctx->eng_active = TRUE;
+        LONG status = ops->run(ecpu, ENG_SLICE, &ex);
+        ctx->eng_active = FALSE;
+        while (ctx->eng_retired)
+        {
+            M68KEngineCPURef *retired_cpu = ctx->eng_retired;
+            ctx->eng_retired = retired_cpu->next;
+            ops->cpu_destroy(retired_cpu->cpu);
+            FreeVec(retired_cpu);
+        }
+        if (ctx->eng_invalidate_pending)
+        {
+            ctx->eng_invalidate_pending = FALSE;
+            m68k_engine_invalidate(ctx);
+        }
+        if (status != M68KENG_OK)
         {
             /* nothing ran and nothing changed; the host did something the
                interface does not allow */

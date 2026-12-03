@@ -50,6 +50,10 @@ ULONG shadow_register(struct M68KEmuContext *, ULONG, void *, UWORD) { return 0;
 void  shadow_sync(struct M68KEmuContext *, const struct M68KStructLayout *, ULONG, void *) {}
 const struct M68KStructLayout *shadow_find_layout(const char *) { return nullptr; }
 #ifdef M68KEMU_HOST_WITH_MOIRA
+#ifndef M68KEMU_HOST_CUSTOM_IO
+static ULONG Wait(ULONG) { std::abort(); }
+static void Signal(struct Task *, ULONG) { std::abort(); }
+#endif
 /* Run the real register decoder with host substitutes for native I/O. */
 #include "m68kemu_chipset.c"
 

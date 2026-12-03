@@ -772,6 +772,9 @@ static void audio_close(struct M68KEmuContext *ctx, struct M68KIoMap *m)
                 io_release(copy);
             }
         }
+        /* audio.device can wait for ADCMD_FREE during its native close. */
+        if (m->ownport)
+            io_port_task(m->ownport, FindTask(NULL));
         CloseDevice(m->native);
     }
     io_release(m);

@@ -53,6 +53,7 @@ struct M68KThunkEntry;
 struct RDArgs;
 struct M68KBitmapPlanes;
 struct M68KGilWaiter;
+struct M68KEngineCPURef;
 
 struct M68KGil
 {
@@ -368,6 +369,8 @@ struct M68KEmuContext
     #define M68KCPU_AUTO        3   /* auto: the engine when it is there and works */
     UBYTE   eng_mode;               /* what M68KEMU_CPU asked for, 0 when it is not set */
     BOOL    eng_run;                /* this run uses the engine */
+    BOOL    eng_active;             /* an engine slice may be blocked in a host write */
+    BOOL    eng_invalidate_pending;
     BOOL    eng_fault;              /* the engine failed: the result of the run is 20 */
     BOOL    eng_map_ok;             /* the map tells the engine all the host has to see */
     BOOL    eng_cpu_said;           /* "no engine CPU for a task" was reported */
@@ -378,6 +381,7 @@ struct M68KEmuContext
     struct Library *eng_base;
     const struct M68KEngOps *eng_ops;
     struct M68KEngDomain *eng_domain;
+    struct M68KEngineCPURef *eng_retired;
     struct M68KEngHost eng_host;
     struct M68KEngMap eng_map;
     ULONG   eng_plane_lo, eng_plane_hi;     /* the bitplane range the map has */

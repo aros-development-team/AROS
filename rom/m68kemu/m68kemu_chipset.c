@@ -11,6 +11,9 @@
 #include <hardware/intbits.h>
 #include <proto/exec.h>
 #include <proto/timer.h>
+#if defined(__AROSEXEC_SMP__)
+#include <proto/kernel.h>
+#endif
 #include <string.h>
 
 #include "m68kemu_intern.h"
@@ -692,10 +695,18 @@ struct M68KPaulaChan
     struct IOAudio *one, *rep, *ctl;
 };
 
+struct M68KPaulaWaiter
+{
+    struct M68KPaulaWaiter *next;
+    struct Task *task;
+    BOOL ready;
+};
+
 struct M68KPaula
 {
     BOOL trace;
     struct MsgPort *port;
+    struct M68KPaulaWaiter *waiters;
     struct Device *device;
     struct IORequest *holder;     /* the guest's allocation request */
     struct IOAudio *owned;       /* private open for register-only playback */
@@ -704,18 +715,111 @@ struct M68KPaula
     struct M68KPaulaChan ch[4];
 };
 
+/* A native wait may run inside a nested guest callback. Context teardown
+   can reach the same I/O paths with no owner to release. */
+static ULONG paula_drop_gil(struct M68KEmuContext *ctx)
+{
+    if (__atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) != FindTask(NULL))
+        return 0;
+    ULONG depth = ctx->gil.depth;
+    for (ULONG i = 0; i < depth; i++)
+        m68k_gil_release(ctx);
+    return depth;
+}
+
+static void paula_restore_gil(struct M68KEmuContext *ctx, ULONG depth)
+{
+    for (ULONG i = 0; i < depth; i++)
+        m68k_gil_obtain(ctx);
+}
+
+static void paula_init_port(struct MsgPort *port)
+{
+    port->mp_Node.ln_Type = NT_MSGPORT;
+    port->mp_Flags = PA_SIGNAL;
+    port->mp_SigBit = SIGB_M68KEMU;
+#if defined(__AROSEXEC_SMP__)
+    APTR KernelBase = OpenResource((CONST_STRPTR)"kernel.resource");
+    KrnSpinInit(&port->mp_SpinLock);
+#endif
+    NEWLIST(&port->mp_MsgList);
+}
+
+/* The bound port pins the shared Paula state across a native wait. A second
+   guest task may run, but it must wait before changing or freeing that state. */
+static void paula_wait_idle(struct M68KEmuContext *ctx)
+{
+    struct M68KPaula *p;
+
+    while ((p = ctx->chipset.paula) && p->port->mp_SigTask)
+    {
+        struct M68KPaulaWaiter waiter = { p->waiters, FindTask(NULL), FALSE };
+        p->waiters = &waiter;
+        do
+        {
+            ULONG depth = paula_drop_gil(ctx);
+            Wait(SIGF_M68KEMU);
+            paula_restore_gil(ctx, depth);
+        } while (!waiter.ready);
+    }
+}
+
+static void paula_port_task(struct MsgPort *port, struct Task *task)
+{
+#if defined(__AROSEXEC_SMP__)
+    APTR KernelBase = OpenResource((CONST_STRPTR)"kernel.resource");
+
+    /* Serialize changing the target with ReplyMsg's queue insertion and
+       target snapshot. WaitIO then sees either the reply or its signal. */
+    Disable();
+    KrnSpinLock(&port->mp_SpinLock, NULL, SPINLOCK_MODE_WRITE);
+#endif
+    port->mp_SigTask = task;
+#if defined(__AROSEXEC_SMP__)
+    KrnSpinUnLock(&port->mp_SpinLock);
+    Enable();
+#endif
+}
+
+static void paula_end_wait(struct M68KPaula *p)
+{
+    paula_port_task(p->port, NULL);
+    while (p->waiters)
+    {
+        struct M68KPaulaWaiter *waiter = p->waiters;
+        p->waiters = waiter->next;
+        waiter->ready = TRUE;
+        Signal(waiter->task, SIGF_M68KEMU);
+    }
+}
+
 BOOL m68k_paula_holder(struct M68KEmuContext *ctx, struct IORequest *io)
 {
+    if (!ctx->chipset.paula || ctx->chipset.paula->holder != io)
+        return FALSE;
+    paula_wait_idle(ctx);
     return ctx->chipset.paula && ctx->chipset.paula->holder == io;
 }
 
-static void paula_reclaim(struct M68KPaula *p, struct IOAudio *io)
+static void paula_reclaim(struct M68KEmuContext *ctx, struct M68KPaula *p, struct IOAudio *io)
 {
-    if (!io->ioa_Request.io_Message.mn_Node.ln_Type)
+    struct IORequest *req = &io->ioa_Request;
+
+    if (!req->io_Message.mn_Node.ln_Type)
         return;                                   /* never sent */
-    if (!CheckIO((struct IORequest *)io))
-        AbortIO((struct IORequest *)io);
-    WaitIO((struct IORequest *)io);
+    if (CheckIO(req))
+        WaitIO(req);                              /* dequeue a completed reply */
+    else
+    {
+        paula_port_task(p->port, FindTask(NULL));
+        ULONG depth = paula_drop_gil(ctx);
+        /* AbortIO may itself wait, or leave a queued request to reply later. */
+        if (!CheckIO(req))
+            AbortIO(req);
+        WaitIO(req);
+        paula_restore_gil(ctx, depth);
+        paula_end_wait(p);
+    }
     if (p->trace)
         bug("[m68kemu] paula: unit %lu cmd %u done, error %d\n", (unsigned long)(IPTR)io->ioa_Request.io_Unit,
             io->ioa_Request.io_Command, io->ioa_Request.io_Error);
@@ -737,9 +841,7 @@ static struct M68KPaula *paula_state(struct M68KEmuContext *ctx)
             FreeMem(p, sizeof(*p));
             return NULL;
         }
-        p->port->mp_Node.ln_Type = NT_MSGPORT;
-        p->port->mp_Flags = PA_IGNORE;
-        NEWLIST(&p->port->mp_MsgList);
+        paula_init_port(p->port);
         ctx->chipset.paula = p;
     }
     p->trace = ctx->trace_calls;
@@ -765,13 +867,10 @@ static void paula_open(struct M68KPaula *p)
     UBYTE channels = DMA_AUDIO;
 
     /* audio.device may wait during OpenDevice. Once open, its requests
-       reply to the context-wide PA_IGNORE queue. */
+       reply to the shared Paula queue. */
     memset(&port, 0, sizeof(port));
-    port.mp_Node.ln_Type = NT_MSGPORT;
-    port.mp_Flags = PA_SIGNAL;
-    port.mp_SigBit = SIGB_M68KEMU;
+    paula_init_port(&port);
     port.mp_SigTask = FindTask(NULL);
-    NEWLIST(&port.mp_MsgList);
     io = (struct IOAudio *)CreateIORequest(&port, sizeof(*io));
     if (io)
     {
@@ -801,9 +900,14 @@ static void paula_open(struct M68KPaula *p)
     }
 }
 
-static void paula_close_owned(struct M68KPaula *p)
+static void paula_close_owned(struct M68KEmuContext *ctx, struct M68KPaula *p)
 {
+    /* audio.device can issue and wait for ADCMD_FREE during CloseDevice. */
+    paula_port_task(p->port, FindTask(NULL));
+    ULONG depth = paula_drop_gil(ctx);
     CloseDevice(&p->owned->ioa_Request);
+    paula_restore_gil(ctx, depth);
+    paula_end_wait(p);
     DeleteIORequest(&p->owned->ioa_Request);
     p->owned = NULL;
 }
@@ -824,12 +928,13 @@ static struct IOAudio *paula_bind_request(struct M68KPaula *p, struct IOAudio *i
     return io;
 }
 
-static void paula_stop(struct M68KPaula *p, struct M68KPaulaChan *c);
+static void paula_stop(struct M68KEmuContext *ctx, struct M68KPaula *p, struct M68KPaulaChan *c);
 static void paula_update_dma(struct M68KEmuContext *ctx);
 
 void m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io)
 {
     struct IOAudio *ia = (struct IOAudio *)io;
+    paula_wait_idle(ctx);
     struct M68KPaula *p = paula_state(ctx);
     ULONG mask = (ULONG)(IPTR)io->io_Unit & DMA_AUDIO;
 
@@ -840,10 +945,10 @@ void m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io)
         struct M68KPaulaChan *c = &p->ch[ch];
         if (c->dma && (p->owned || p->device != io->io_Device ||
                         p->key != ia->ioa_AllocKey || !(mask & (1 << ch))))
-            paula_stop(p, c);
+            paula_stop(ctx, p, c);
     }
     if (p->owned)
-        paula_close_owned(p);
+        paula_close_owned(ctx, p);
     p->device = io->io_Device;
     p->holder = io;
     p->key = ia->ioa_AllocKey;
@@ -869,7 +974,7 @@ static BOOL paula_send(struct M68KEmuContext *ctx, struct M68KPaula *p,
 
     if (!length)
         return FALSE;
-    paula_reclaim(p, io);
+    paula_reclaim(ctx, p, io);
     io->ioa_Request.io_Command = CMD_WRITE;
     io->ioa_Request.io_Flags = ADIOF_PERVOL;
     io->ioa_Data = ctx->mem + c->lc;
@@ -886,28 +991,34 @@ static BOOL paula_send(struct M68KEmuContext *ctx, struct M68KPaula *p,
     return TRUE;
 }
 
-static void paula_control(struct M68KPaula *p, struct M68KPaulaChan *c, UWORD cmd)
+static void paula_control(struct M68KEmuContext *ctx, struct M68KPaula *p,
+                          struct M68KPaulaChan *c, UWORD cmd)
 {
     struct IOAudio *io = c->ctl;
     if (!io) return;
-    paula_reclaim(p, io);
+    paula_reclaim(ctx, p, io);
     io->ioa_Request.io_Command = cmd;
     io->ioa_Request.io_Flags = ADIOF_PERVOL;
     io->ioa_Period = c->per ? c->per : 0xFFFF;
     io->ioa_Volume = c->vol;
     io->ioa_Request.io_Message.mn_Node.ln_Type = NT_MESSAGE;
+    /* DoIO can also enter WaitIO when the device clears IOF_QUICK. */
+    paula_port_task(p->port, FindTask(NULL));
+    ULONG depth = paula_drop_gil(ctx);
     DoIO((struct IORequest *)io);
+    paula_restore_gil(ctx, depth);
+    paula_end_wait(p);
     if (p->trace)
         bug("[m68kemu] paula: unit %lu cmd %u per %u vol %u -> error %d\n", (unsigned long)(IPTR)io->ioa_Request.io_Unit,
             cmd, io->ioa_Period, io->ioa_Volume, io->ioa_Request.io_Error);
     io->ioa_Request.io_Message.mn_Node.ln_Type = 0;
 }
 
-static void paula_stop(struct M68KPaula *p, struct M68KPaulaChan *c)
+static void paula_stop(struct M68KEmuContext *ctx, struct M68KPaula *p, struct M68KPaulaChan *c)
 {
-    if (c->one) paula_reclaim(p, c->one);
-    if (c->rep) paula_reclaim(p, c->rep);
-    paula_control(p, c, CMD_FLUSH);
+    if (c->one) paula_reclaim(ctx, p, c->one);
+    if (c->rep) paula_reclaim(ctx, p, c->rep);
+    paula_control(ctx, p, c, CMD_FLUSH);
     c->dma = c->reload = FALSE;
 }
 
@@ -944,7 +1055,7 @@ static void paula_update_dma(struct M68KEmuContext *ctx)
             continue;
         if (!enabled)
         {
-            paula_stop(p, c);
+            paula_stop(ctx, p, c);
             continue;
         }
         if (p->owned)
@@ -966,7 +1077,7 @@ static void paula_poll(struct M68KEmuContext *ctx, UWORD dispatchable)
     struct M68KChipset *chip = &ctx->chipset;
     struct M68KPaula *p = chip->paula;
 
-    if (!p || !p->owned)
+    if (!p || !p->owned || p->port->mp_SigTask)
         return;
     for (int ch = 0; ch < 4; ch++)
     {
@@ -991,7 +1102,7 @@ static void paula_poll(struct M68KEmuContext *ctx, UWORD dispatchable)
         io = &c->one->ioa_Request;
         if (io->io_Message.mn_Node.ln_Type && CheckIO(io))
         {
-            paula_reclaim(p, c->one);
+            paula_reclaim(ctx, p, c->one);
             if (!io->io_Error)
             {
                 chip->intreq |= bit;
@@ -1102,6 +1213,7 @@ static void paula_write(struct M68KEmuContext *ctx, UWORD reg, UWORD val)
 
     if (offset > 8 || (offset & 1))
         return;
+    paula_wait_idle(ctx);
     p = paula_state(ctx);
     if (!p)
         return;
@@ -1128,20 +1240,21 @@ static void paula_write(struct M68KEmuContext *ctx, UWORD reg, UWORD val)
         case 6:
             if (c->per == val) break;
             c->per = val;
-            if (c->dma && !c->reload) paula_control(p, c, ADCMD_PERVOL);
+            if (c->dma && !c->reload) paula_control(ctx, p, c, ADCMD_PERVOL);
             break;
         case 8:
             val &= 0x7F;
             if (val > 64) val = 64;
             if (c->vol == val) break;
             c->vol = val;
-            if (c->dma && !c->reload) paula_control(p, c, ADCMD_PERVOL);
+            if (c->dma && !c->reload) paula_control(ctx, p, c, ADCMD_PERVOL);
             break;
     }
 }
 
 void m68k_paula_free(struct M68KEmuContext *ctx)
 {
+    paula_wait_idle(ctx);
     struct M68KPaula *p = ctx->chipset.paula;
     struct Message *msg;
 
@@ -1149,13 +1262,13 @@ void m68k_paula_free(struct M68KEmuContext *ctx)
     for (int ch = 0; ch < 4; ch++)
     {
         struct M68KPaulaChan *c = &p->ch[ch];
-        if (c->dma) paula_stop(p, c);
+        if (c->dma) paula_stop(ctx, p, c);
         if (c->one) FreeMem(c->one, sizeof(struct IOAudio));
         if (c->rep) FreeMem(c->rep, sizeof(struct IOAudio));
         if (c->ctl) FreeMem(c->ctl, sizeof(struct IOAudio));
     }
     if (p->owned)
-        paula_close_owned(p);
+        paula_close_owned(ctx, p);
     while ((msg = GetMsg(p->port)))
         ;
     FreeMem(p->port, sizeof(struct MsgPort));
@@ -1213,6 +1326,7 @@ void m68k_chipset_write16(struct M68KEmuContext *ctx, UWORD reg, UWORD val)
     switch (reg)
     {
         case CUSTOM_DMACON:
+            paula_wait_idle(ctx);
             ctx->chipset.dmacon = custom_setclr(ctx->chipset.dmacon, val, DMA_CONTROL_BITS);
             paula_update_dma(ctx);
             break;

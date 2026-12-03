@@ -10,6 +10,8 @@
 struct Task
 {
     ULONG tc_SigAlloc;
+    ULONG tc_SigWait;
+    ULONG tc_SigRecvd;
 };
 
 #endif

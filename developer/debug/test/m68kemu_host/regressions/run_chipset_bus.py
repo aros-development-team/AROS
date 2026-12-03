@@ -33,6 +33,7 @@ def prepare(root, output, test_cia=False):
     output.mkdir(parents=True, exist_ok=True)
     bridge = root / BRIDGE
     baseline = not (bridge / 'm68kemu_chipset.c').is_file()
+    chipset_source = '' if baseline else (bridge / 'm68kemu_chipset.c').read_text()
     moira = bridge / 'm68kemu_moira.cpp'
     moira_source = moira.read_text()
     thunks = bridge / 'm68kemu_thunks.c'
@@ -47,7 +48,7 @@ def prepare(root, output, test_cia=False):
     if exec_irq:
         constants.append('#define CHIPSET_EXEC_IRQ 1')
         # Both revisions run the same assertions through their wait entry points.
-        if 'm68k_chipset_wait_irq(' in (bridge / 'm68kemu_chipset.c').read_text():
+        if 'm68k_chipset_wait_irq(' in chipset_source:
             ipl = ', 0' if shared_poll else ''
             constants.extend((
                 f'#define m68k_cia_next_us(ctx, vbr) m68k_chipset_wait_us(ctx, vbr{ipl})',
@@ -55,6 +56,9 @@ def prepare(root, output, test_cia=False):
             ))
     if c2:
         constants.append('#define CHIPSET_CONTROL_REGS 1')
+        if ('static void paula_reclaim(' in chipset_source and
+                'SIGB_M68KEMU' in (bridge / 'm68kemu_intern.h').read_text()):
+            constants.append('#define TEST_PAULA_WAITIO 1')
     if c3 or test_cia:
         constants.append('#define TEST_CIA_ICR 1')
     if not c3:
@@ -121,7 +125,7 @@ def run(args, output):
     executable = output / 'test_chipset_bus'
     command = shlex.split(args.cxx) + [
         '-std=c++20', '-Wall', '-Wextra', '-Werror',
-        '-Wno-unused-parameter', '-Wno-unused-function', '-g',
+        '-Wno-unused-parameter', '-Wno-unused-function', '-g', '-pthread',
         '-I' + str(output), '-I' + str(HERE.parent / 'stubs'),
         '-I' + str(root / BRIDGE), '-idirafter', str(root / 'compiler/include'),
         str(HERE / 'test_chipset_bus.cpp'), '-o', str(executable),
@@ -129,7 +133,7 @@ def run(args, output):
     if args.sanitize:
         command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
     subprocess.run(command, check=True)  # nosec B603
-    return subprocess.run([str(executable)]).returncode  # nosec B603
+    return subprocess.run([str(executable)], timeout=15).returncode  # nosec B603
 
 
 def main():

@@ -256,7 +256,11 @@ void m68k_engine_invalidate(struct M68KEmuContext *ctx)
 
 void m68k_engine_invalidate_range(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
 {
-    if (ctx->eng_domain)
+    /* while a slice is out, the range is not kept: the whole cache goes
+       once the slice is back */
+    if (ctx->eng_active)
+        ctx->eng_invalidate_pending = TRUE;
+    else if (ctx->eng_domain)
         ctx->eng_ops->invalidate(ctx->eng_domain, addr, size);
 }
 
@@ -265,7 +269,7 @@ void m68k_engine_report(struct M68KEmuContext *ctx)
 {
     struct M68KEngStats s;
 
-    if (!ctx->eng_domain || !ctx->eng_run)
+    if (!ctx->eng_domain || !ctx->eng_run || ctx->eng_active)
         return;
     memset(&s, 0, sizeof(s));
     s.size_of = sizeof(s);
