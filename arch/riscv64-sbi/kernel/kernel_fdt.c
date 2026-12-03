@@ -68,7 +68,8 @@ static uint64_t read_cells(const uint32_t *p, uint32_t cells)
 struct fdt_plic_node
 {
     const uint32_t *reg, *ndev, *compat, *intext;
-    uint32_t        compatlen, intextlen;
+    const char     *status;
+    uint32_t        reglen, ndevlen, compatlen, intextlen;
     /* The cell sizes of its parent bus, for "reg" */
     uint32_t        addr_cells, size_cells;
 };
@@ -102,11 +103,18 @@ static int fdt_has_string(const uint32_t *val, uint32_t len, const char *s,
  * lists neither generic one). Current QEMU names it
  * "interrupt-controller@", as it does the APLIC and IMSIC, so that name
  * alone says nothing. Andes' and T-Head's PLICs (andestech,nceplic100,
- * thead,c900-plic) are left out on purpose: they have edge-triggered
- * sources, which this kernel's PLIC code does not handle.
+ * thead,c900-plic) are left out on purpose, whatever the node is named:
+ * they have edge-triggered sources, which this kernel's PLIC code does
+ * not handle. A node whose status says it is not in use is left out too.
  */
 static int fdt_is_plic(const char *name, const struct fdt_plic_node *n)
 {
+    if (n->status && !str_eq(n->status, "okay") && !str_eq(n->status, "ok"))
+        return 0;
+    if (n->compat &&
+        (fdt_has_string(n->compat, n->compatlen, "andestech,nceplic100", 0) ||
+         fdt_has_string(n->compat, n->compatlen, "thead,c900-plic", 0)))
+        return 0;
     if (str_prefix(name, "plic@"))
         return 1;
     if (!n->compat)
@@ -144,12 +152,14 @@ static void fdt_read_plic(const struct fdt_plic_node *n,
 {
     uint32_t c, ncpus = info->ncpus;
 
-    if (n->reg)
+    /* Only as much as the properties hold: a short one would be read
+       into whatever follows it in the blob */
+    if (n->reg && n->reglen >= (n->addr_cells + n->size_cells) * 4)
     {
         info->plic_base = read_cells(n->reg, n->addr_cells);
         info->plic_size = read_cells(n->reg + n->addr_cells, n->size_cells);
     }
-    if (n->ndev)
+    if (n->ndev && n->ndevlen >= 4)
         info->plic_ndev = be32(*n->ndev);
     /* The vendor prefix is enough */
     if (n->compat &&
@@ -254,6 +264,7 @@ int krnParseFDT(void *dtb, struct krnFDTInfo *info)
             if (depth == 3)
             {
                 plic.reg = plic.ndev = plic.compat = plic.intext = (void *)0;
+                plic.status = (void *)0;
                 plic.addr_cells = bus_addr_cells;
                 plic.size_cells = bus_size_cells;
             }
@@ -339,9 +350,17 @@ int krnParseFDT(void *dtb, struct krnFDTInfo *info)
             {
                 /* Kept until the node ends, in case it is the PLIC */
                 if (str_eq(pname, "reg"))
+                {
                     plic.reg = val;
+                    plic.reglen = len;
+                }
                 else if (str_eq(pname, "riscv,ndev"))
+                {
                     plic.ndev = val;
+                    plic.ndevlen = len;
+                }
+                else if (str_eq(pname, "status") && len > 0)
+                    plic.status = (const char *)val;
                 else if (str_eq(pname, "compatible"))
                 {
                     plic.compat = val;
@@ -405,8 +424,7 @@ int krnParseFDT(void *dtb, struct krnFDTInfo *info)
      * supervisor context in: sources are enabled in the boot hart's
      * context until they are given another CPU (kernel_plic.c), so
      * only that one can deliver anything. Devices wired to another
-     * socket's PLIC get no interrupts. If none has a context for the
-     * boot hart, the PLIC stays undescribed.
+     * socket's PLIC get no interrupts.
      */
     for (n = 0; n < nplics; n++)
     {
@@ -414,6 +432,44 @@ int krnParseFDT(void *dtb, struct krnFDTInfo *info)
         {
             fdt_read_plic(&plics[n], info, cpu_intc, boot_intc);
             break;
+        }
+    }
+
+    /*
+     * None has a context for the boot hart. The hart id we were handed
+     * can be wrong - an EFI loader without RISCV_EFI_BOOT_PROTOCOL
+     * reports 0, which on FU740 and JH7110 is the machine-mode-only
+     * monitor hart - so take the first PLIC any cpu has a supervisor
+     * context in, with its first such context standing in for the boot
+     * hart's. Platform_Init() finds the hart we really run on through
+     * HSM, and its entry in plic_contexts[] replaces the stand-in.
+     */
+    if (n == nplics)
+    {
+        uint32_t c, ncpus = info->ncpus;
+
+        if (ncpus > KRN_MAX_HARTS)
+            ncpus = KRN_MAX_HARTS;
+        for (n = 0; n < nplics; n++)
+        {
+            for (c = 0; c < ncpus; c++)
+            {
+                if (fdt_plic_scontext(&plics[n], cpu_intc[c]) >= 0)
+                    break;
+            }
+            if (c < ncpus)
+            {
+                fdt_read_plic(&plics[n], info, cpu_intc, boot_intc);
+                for (c = 0; c < info->plic_ncontexts; c++)
+                {
+                    if (info->plic_contexts[c] >= 0)
+                    {
+                        info->plic_context = info->plic_contexts[c];
+                        break;
+                    }
+                }
+                break;
+            }
         }
     }
 
