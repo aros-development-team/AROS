@@ -899,7 +899,9 @@ int main()
               "recorded by its ln_Name");
         ULONG r = ctx.m68klibs[0].reopen;
         CHECK(ctx.live.count(r) == 1 && ctx.live[r].size == M68K_REOPEN_BYTES, "its reopen code is a block of the heap");
-        CHECK(get16(ctx, r) == 0x2f0e && get32(ctx, r + 4) == LIB && get16(ctx, r + M68K_REOPEN_BYTES - 2) == 0x4e75,
+        CHECK(get16(ctx, r) == 0x48e7 && get16(ctx, r + 2) == 0x3f3e &&
+              get16(ctx, r + 4) == 0x2c7c && get32(ctx, r + 6) == LIB &&
+              get16(ctx, r + M68K_REOPEN_BYTES - 2) == 0x4e75,
               "the reopen code opens this base");
         CHECK(ctx.invalidations == 1, "the engine is told about the reopen code");
         CHECK(beyond_untouched(), "nothing outside containment was written");

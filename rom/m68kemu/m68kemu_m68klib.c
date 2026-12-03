@@ -179,11 +179,8 @@ static BOOL m68k_library_base_valid(struct M68KEmuContext *ctx, ULONG base)
                        M68K_JT_SLOT_SIZE + M68K_SIZEOF_LIBRARY);
 }
 
-/* The reopen code of one 68k library, the loader's again[] below: Open,
-   after the version check, as 68k code with D0 the version asked for; its
-   RTS returns what Open returns, or 0 for a version the library does not
-   have. A block of M68K_REOPEN_BYTES on the program's heap; 0 when there is
-   none in containment. */
+/* Allocate the guest Open trampoline. It receives the requested version
+   in D0 and returns the Open result, or 0 on a version mismatch. */
 static ULONG m68k_reopen_alloc(struct M68KEmuContext *ctx)
 {
     ULONG r = M68KEmu_HeapAlloc(ctx, M68K_REOPEN_BYTES, 0);
@@ -194,20 +191,20 @@ static ULONG m68k_reopen_alloc(struct M68KEmuContext *ctx)
 static void m68k_reopen_write(struct M68KEmuContext *ctx, ULONG r, ULONG base)
 {
     static const UWORD reopen[M68K_REOPEN_BYTES / 2] = {
-        0x2f0e,                     /* move.l a6,-(sp) */
+        0x48e7, 0x3f3e,             /* movem.l d2-d7/a2-a6,-(sp) */
         0x2c7c, 0, 0,               /* movea.l #base,a6 */
         0xb06e, M68K_LIB_VERSION,    /* cmp.w lib_Version(a6),d0 */
         0x6206,                     /* bhi.s reject (unsigned) */
         0x4eae, 0xfffa,             /* jsr -6(a6) */
         0x6002,                     /* bra.s done */
         0x7000,                     /* reject: moveq #0,d0 */
-        0x2c5f,                     /* done: movea.l (sp)+,a6 */
+        0x4cdf, 0x7cfc,             /* done: movem.l (sp)+,d2-d7/a2-a6 */
         0x4e75 };                   /* rts */
 
     for (ULONG i = 0; i < M68K_REOPEN_BYTES / 2; i++)
         m68k_write16(ctx, r + 2 * i, reopen[i]);
-    m68k_write32(ctx, r + 4, base);
-    m68k_engine_invalidate(ctx);       /* the reopen code */
+    m68k_write32(ctx, r + 6, base);
+    m68k_engine_invalidate(ctx);       /* includes any code emitted before the reopen stub */
 }
 
 /* The record of the 68k library at base, or -1 */
@@ -554,13 +551,13 @@ ULONG M68KEmu_LoadM68KLibrary(struct M68KEmuContext *ctx, const char *name, ULON
 
     /* As exec does, the library's init function runs, then its Open
        vector; both as 68k code when the program's OpenLibrary returns, and
-       the result of Open is the OpenLibrary result. The caller's A6 is
-       kept. Check the actual version after init, before Open. An initialized
-       library remains reusable if the first version request is rejected.
-       A later OpenLibrary calls only Open. */
+       the result of Open is the OpenLibrary result. Preserve the caller's
+       D2-D7/A2-A6 across both calls. Check the actual version after init,
+       before Open. An initialized library remains reusable if the first
+       version request is rejected. A later OpenLibrary calls only Open. */
     {
         static const UWORD first[] = {
-            0x2f0e,                     /* move.l a6,-(sp) */
+            0x48e7, 0x3f3e,             /* movem.l d2-d7/a2-a6,-(sp) */
             0x4eb9, 0, 0,               /* jsr init */
             0x4a80,                     /* tst.l d0 */
             0x6716,                     /* beq.s done */
@@ -571,35 +568,23 @@ ULONG M68KEmu_LoadM68KLibrary(struct M68KEmuContext *ctx, const char *name, ULON
             0x4eae, 0xfffa,             /* jsr -6(a6) */
             0x6002,                     /* bra.s done */
             0x7000,                     /* reject: moveq #0,d0 */
-            0x2c5f,                     /* done: movea.l (sp)+,a6 */
+            0x4cdf, 0x7cfc,             /* done: movem.l (sp)+,d2-d7/a2-a6 */
             0x4e75 };                   /* rts */
-        static const UWORD again[] = {
-            0x2f0e,                     /* move.l a6,-(sp) */
-            0x2c7c, 0, 0,               /* movea.l #base,a6 */
-            0xb06e, M68K_LIB_VERSION,    /* cmp.w lib_Version(a6),d0 */
-            0x6206,                     /* bhi.s reject (unsigned) */
-            0x4eae, 0xfffa,             /* jsr -6(a6) */
-            0x6002,                     /* bra.s done */
-            0x7000,                     /* reject: moveq #0,d0 */
-            0x2c5f,                     /* done: movea.l (sp)+,a6 */
-            0x4e75 };                   /* rts */
-        ULONG t = M68KEmu_HeapAlloc(ctx, sizeof(first) + sizeof(again), 0), r;
+        ULONG code_size = sizeof(first) + M68K_REOPEN_BYTES;
+        ULONG t = M68KEmu_HeapAlloc(ctx, code_size, 0), r;
 
         if (!t)
             return m68k_library_abandon(ctx, entry, region, total);
         r = t + sizeof(first);
         for (ULONG i = 0; i < sizeof(first) / sizeof(first[0]); i++)
             m68k_write16(ctx, t + 2 * i, first[i]);
-        for (ULONG i = 0; i < sizeof(again) / sizeof(again[0]); i++)
-            m68k_write16(ctx, r + 2 * i, again[i]);
-        m68k_write32(ctx, t + 4, initFunc);
-        m68k_write32(ctx, t + 16, version);
-        m68k_write32(ctx, r + 4, base);
-        m68k_engine_invalidate(ctx);       /* the jump table and the two pieces of 68k code above */
+        m68k_write32(ctx, t + 6, initFunc);
+        m68k_write32(ctx, t + 18, version);
+        m68k_reopen_write(ctx, r, base);
         if (!m68k_library_record(ctx, name, base, r))
         {
             m68k_log(ctx, "68k library %s: no room to record another 68k library", name);
-            M68KEmu_HeapFree(ctx, t, sizeof(first) + sizeof(again));
+            M68KEmu_HeapFree(ctx, t, code_size);
             return m68k_library_abandon(ctx, entry, region, total);
         }
         ts = m68k_ts(ctx);
