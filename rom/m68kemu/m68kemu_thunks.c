@@ -75,7 +75,6 @@ ULONG shadow_register(struct M68KEmuContext *ctx, ULONG m68k_addr, void *native,
 void *shadow_lookup(struct M68KEmuContext *ctx, ULONG m68k_addr);
 void shadow_remove(struct M68KEmuContext *ctx, ULONG m68k_addr);
 static ULONG setup_window_shadow(struct M68KEmuContext *ctx, struct Window *w);
-static void window_flags_in(struct M68KEmuContext *ctx);
 static void rp_state_out(struct M68KEmuContext *ctx, ULONG mrp, struct RastPort *rp, BOOL font);
 IPTR m68k_NewObjectA(struct M68KEmuContext *ctx, void *cpu);
 IPTR m68k_MakeClass(struct M68KEmuContext *ctx, void *cpu);
@@ -118,6 +117,8 @@ ULONG M68KEmu_OpenLibrary(struct M68KEmuContext *ctx, const char *name)
     ULONG base = M68KEmu_FindLibBase(ctx, name);
     if (base) return base;
 
+    if (strcmp(name, "bsdsocket.library") == 0)
+        return m68k_socket_open(ctx, name);
     if (strcmp(name, m68kemu_wb_lib.name) == 0)
         return M68KEmu_SetupLibBase(ctx, ctx->num_libs, name, m68k_lib_vectors(m68kemu_wb_lib.thunks, m68kemu_wb_lib.count, NULL, 0),
                                     m68kemu_wb_lib.thunks, m68kemu_wb_lib.count, NULL, 0);
@@ -185,7 +186,13 @@ static IPTR open_library(struct M68KEmuContext *ctx, void *cpu, UWORD version)
 
     ULONG base = M68KEmu_OpenLibrary(ctx, name);
     if (base)
-        return m68k_read16(ctx, base + M68K_LIB_VERSION) >= version ? (IPTR)base : 0;
+    {
+        if (m68k_read16(ctx, base + M68K_LIB_VERSION) < version)
+            return 0;
+        if (strcmp(name, "bsdsocket.library") == 0 && !m68k_socket_task_open(ctx))
+            return 0;
+        return base;
+    }
 
     /* a native BOOPSI class library */
     base = m68k_open_class_library(ctx, name, version);
@@ -379,7 +386,11 @@ static IPTR thunk_exec_OpenResource(struct M68KEmuContext *ctx, void *cpu)
 /* -414: CloseLibrary(A1=library) */
 static IPTR thunk_exec_CloseLibrary(struct M68KEmuContext *ctx, void *cpu)
 {
-    return 0; /* no-op for fake libs */
+    ULONG base = THUNK_A(1);
+
+    if (base && base == M68KEmu_FindLibBase(ctx, "bsdsocket.library"))
+        m68k_socket_task_close(ctx);
+    return 0;
 }
 
 /* -198: AllocMem(D0=byteSize, D1=requirements) -> D0=memoryBlock */
@@ -1663,7 +1674,7 @@ static IPTR thunk_intuition_CloseWindow(struct M68KEmuContext *ctx, void *cpu)
 static IPTR thunk_exec_WaitPort(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG mp = THUNK_A(0);
-    window_flags_in(ctx);
+    m68k_window_flags_in(ctx);
     if (ctx->trace_calls) bug("[m68kemu] WaitPort: m68k_port=0x%lx\n", (unsigned long)mp);
     struct MsgPort *port = (struct MsgPort *)shadow_lookup(ctx, mp);
     if (ctx->trace_calls) bug("[m68kemu] WaitPort: native=%p\n", port);
@@ -1704,7 +1715,7 @@ static ULONG notifymsg_to_m68k(struct M68KEmuContext *ctx, struct NotifyMessage 
    Intuition's input handler changes other bits of the same word; then the
    shadow is written from the native window again. */
 #define M68K_WIN_PROGRAM_FLAGS (WFLG_RMBTRAP | WFLG_REPORTMOUSE)
-static void window_flags_in(struct M68KEmuContext *ctx)
+void m68k_window_flags_in(struct M68KEmuContext *ctx)
 {
     for (UWORD i = 0; i < ctx->num_shadows; i++)
     {
@@ -1729,7 +1740,7 @@ static void window_flags_in(struct M68KEmuContext *ctx)
 static IPTR thunk_exec_GetMsg(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG mp = THUNK_A(0), mmsg;
-    window_flags_in(ctx);
+    m68k_window_flags_in(ctx);
     struct MsgPort *port = (struct MsgPort *)shadow_lookup(ctx, mp);
     if (!port)
         return m68k_port_is_68k(ctx, mp) ? m68k_port_getmsg(ctx, mp) : 0;
@@ -1851,7 +1862,7 @@ static IPTR thunk_exec_Wait_m(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG sigs = THUNK_D(0);
 
-    window_flags_in(ctx);
+    m68k_window_flags_in(ctx);
     return m68k_wait_sigs(ctx, sigs);
 }
 
@@ -2603,7 +2614,7 @@ static IPTR thunk_dos_FPuts(struct M68KEmuContext *ctx, void *cpu)
 /* -198: Delay(D1=timeout) */
 static IPTR thunk_dos_Delay(struct M68KEmuContext *ctx, void *cpu)
 {
-    window_flags_in(ctx);
+    m68k_window_flags_in(ctx);
     m68k_delay_ticks(ctx, (ULONG)THUNK_D(1));
     return 0;
 }
@@ -3518,7 +3529,7 @@ static IPTR thunk_dos_Delay_m(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG ticks = THUNK_D(1);
 
-    window_flags_in(ctx);
+    m68k_window_flags_in(ctx);
     m68k_delay_ticks(ctx, ticks);
     return 0;
 }
@@ -7912,7 +7923,7 @@ static IPTR thunk_gfx_BltBitMap_m(struct M68KEmuContext *ctx, void *cpu)
 /* graphics -270: WaitTOF(); the wait of a program that polls instead of reading a port */
 static IPTR thunk_gfx_WaitTOF_m(struct M68KEmuContext *ctx, void *cpu)
 {
-    window_flags_in(ctx);
+    m68k_window_flags_in(ctx);
     if (m68k_cia_armed(ctx))
         m68k_delay_ticks(ctx, 1);
     else

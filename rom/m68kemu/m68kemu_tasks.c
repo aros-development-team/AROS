@@ -144,7 +144,7 @@ void m68k_ts_timers_free(struct M68KTaskState *ts)
     ts->cia_port = NULL;
 }
 
-static void cia_fire_due(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
+void m68k_cia_service(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
 {
     ULONG code, data, regs[15];
     int n = 0;
@@ -185,7 +185,7 @@ static ULONG wait_core(struct M68KEmuContext *ctx, ULONG sigs, struct IORequest 
 
         if (us == 0)
         {
-            cia_fire_due(ctx, ts);
+            m68k_cia_service(ctx, ts);
             if (until && CheckIO(until)) { WaitIO(until); return 0; }
             continue;
         }
@@ -199,7 +199,7 @@ static ULONG wait_core(struct M68KEmuContext *ctx, ULONG sigs, struct IORequest 
         m68k_gil_obtain(ctx);
         if (!CheckIO((struct IORequest *)ts->cia_req)) AbortIO((struct IORequest *)ts->cia_req);
         WaitIO((struct IORequest *)ts->cia_req);
-        cia_fire_due(ctx, ts);
+        m68k_cia_service(ctx, ts);
         if (until && CheckIO(until)) { WaitIO(until); SetSignal(0, portsig); return 0; }
         if (r & sigs) return r & sigs;
         if (!m68k_cia_armed(ctx))
@@ -247,6 +247,7 @@ void m68k_ts_drop(struct M68KEmuContext *ctx)
     if (!ts)
         return;
     m68k_ts_timers_free(ts);
+    m68k_socket_task_end(ctx, ts);
     M68KEmu_FreeNestCpus(ctx, ts);
     if (ts->semsig >= 0)
         FreeSignal(ts->semsig);

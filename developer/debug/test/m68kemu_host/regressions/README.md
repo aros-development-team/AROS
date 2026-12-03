@@ -1716,6 +1716,10 @@ BltPattern mask handling. The fixture tests the thunk boundary.
 
 ## LoadSeg() and NewLoadSeg() for 68k programs
 
+## bsdsocket.library for 68k programs (TCP subset)
+
+## IPv4 bsdsocket.library for 68k programs
+
 Run from the repository root
 
 ```sh
@@ -1880,6 +1884,9 @@ make -C developer/debug/test/m68kemu_host test-replymsg-owner-sanitize
 
 make -C developer/debug/test/m68kemu_host test-remove-guest-links
 make -C developer/debug/test/m68kemu_host test-remove-guest-links-sanitize
+
+make -C developer/debug/test/m68kemu_host test-socket-bridge
+make -C developer/debug/test/m68kemu_host test-socket-bridge-sanitize
 ```
 
 The ordinary fixture is part of the host Makefile's `test` target; the
@@ -1909,3 +1916,58 @@ native list is left as it is, and a node without valid links in the
 program's memory is not touched. The fixture prints one line per check and a
 final `m68kemu Remove on the program's lists: <n> checks, <f> failed` line.
 No CPU runs.
+
+`SOCKET_BRIDGE_ARGS` passes runner options such as `--build-dir`.
+
+The runner compiles `rom/m68kemu/m68kemu_socket.c` as it is, with the native
+bsdsocket calls replaced by recording stand-ins whose constants differ on
+purpose from the 68k ones, so every check that sees a native value also shows
+the conversion. It also exercises the classic Exec library thunks. The checks
+cover library version rejection, nested opens, per-task CloseLibrary and
+task-exit cleanup, reopen, errno cells in four sizes, the startup
+SocketBaseTagList tags and the first unsupported tag's index,
+`socket()` for AF_INET only, `connect()` with old and new `sockaddr_in`,
+`send()`/`recv()` bounded by the program's memory and done without the
+program lock, IPv4 bind/listen/accept and datagrams, socket names and
+hand-over, supported options and ioctls, `CloseSocket()`,
+`WaitSelect()` with big-endian `fd_set` words, a timeout and a signal mask,
+descriptors above the native set refused, and buffers over the emulator's own
+low memory refused with EFAULT. No CPU and no network run.
+
+### Socket descriptors and events
+
+```sh
+make -C developer/debug/test/m68kemu_host test-socket-descriptors
+make -C developer/debug/test/m68kemu_host test-socket-descriptors-sanitize
+```
+
+The focused fixture calls the -264, -270, -276 and -300 vectors. It checks
+both signed descriptor arguments, native dup errors, event signal and socket
+mask configuration, descriptor zero with an event, an empty queue, and
+rejection of invalid output cells before dequeuing. The message vectors
+report EOPNOTSUPP while guest msghdr conversion is unavailable.
+
+### Socket error strings
+
+```sh
+make -C developer/debug/test/m68kemu_host test-socket-error-strings
+make -C developer/debug/test/m68kemu_host test-socket-error-strings-sanitize
+```
+
+The focused fixture exercises the GETVAL tag used by net.lib's strerror
+and the GETREF sequence used by herror. It checks errno 35 against native
+text, bounded copies, guest offsets, independent task and error slots,
+tag errors, and task cleanup.
+
+### Reverse host, service port and protocol lookups
+
+```sh
+make -C developer/debug/test/m68kemu_host test-socket-netdb
+make -C developer/debug/test/m68kemu_host test-socket-netdb-sanitize
+```
+
+The focused fixture checks the -216, -240, -246 and -252 vectors. It verifies
+IPv4 address and network-order port arguments, reverse lookup without the
+guest lock, h_errno on resolver failure, and guest hostent, servent and
+protoent layouts. It also checks malformed inputs, unknown entries, bounded
+alias copies and isolation from other netdb results.

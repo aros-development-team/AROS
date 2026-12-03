@@ -101,6 +101,14 @@ struct M68KTaskState
     APTR    stash[16];                    /* tag data translated for an object not made yet */
     UWORD   nstash;
     struct MsgPort *cia_port;             /* timer.device requests that wake its waits for CIA timers */
+    struct Library *sock_base;            /* bsdsocket.library: this task's native SocketBase (m68kemu_socket.c) */
+    ULONG   sock_generation;              /* changes when the native base closes */
+    ULONG   sock_opens;                   /* successful guest opens by this task */
+    ULONG   sock_errno_ptr;               /* ... where SetErrnoPtr() put the program's errno, 0: nowhere */
+    LONG    sock_errno;                   /* ... the last error, for Errno() */
+    UBYTE   sock_errno_size;              /* ... and its size, 1, 2, 4 or 8 */
+    ULONG   sock_herrno_ptr;              /* guest resolver error cell */
+    ULONG   sock_netdb;                   /* guest netdb result block */
     struct timerequest *cia_req, *delay_req;
     ULONG   stk_lower, stk_upper;         /* the stack StackSwap() put it on, as tc_SPLower/tc_SPUpper; 0: its own */
     ULONG   cause_is[8];                  /* the software interrupts Cause() is running ... */
@@ -413,6 +421,8 @@ void  m68k_cia_timer_control(struct M68KEmuContext *ctx, int chip, int timer, UB
 BOOL  m68k_cia_armed(struct M68KEmuContext *ctx);
 ULONG m68k_cia_next_us(struct M68KEmuContext *ctx);
 BOOL  m68k_cia_due(struct M68KEmuContext *ctx, ULONG *code, ULONG *data);
+void  m68k_cia_service(struct M68KEmuContext *ctx, struct M68KTaskState *ts);
+void  m68k_window_flags_in(struct M68KEmuContext *ctx);
 ULONG m68k_wait_sigs(struct M68KEmuContext *ctx, ULONG sigs);        /* m68kemu_tasks.c */
 void  m68k_delay_ticks(struct M68KEmuContext *ctx, ULONG ticks);
 void  m68k_ts_timers_free(struct M68KTaskState *ts);
@@ -599,6 +609,10 @@ struct M68KEmuContext *M68KEmu_CreateContextWithStack(struct M68KEmuLibBase *bas
 void   M68KEmu_DestroyContext(struct M68KEmuContext *ctx);
 LONG   M68KEmu_Execute(struct M68KEmuContext *ctx);
 ULONG  M68KEmu_HeapAlloc(struct M68KEmuContext *ctx, ULONG size, ULONG requirements);
+ULONG  m68k_socket_open(struct M68KEmuContext *ctx, const char *name);   /* m68kemu_socket.c */
+BOOL   m68k_socket_task_open(struct M68KEmuContext *ctx);
+void   m68k_socket_task_close(struct M68KEmuContext *ctx);
+void   m68k_socket_task_end(struct M68KEmuContext *ctx, struct M68KTaskState *ts);   /* m68kemu_socket.c */
 void   M68KEmu_GuestObjectsFreed(struct M68KEmuContext *ctx, ULONG start, ULONG end);   /* m68kemu_boopsi.c */
 IPTR   M68KEmu_GuestValue(struct M68KEmuContext *ctx, ULONG v, IPTR d);   /* m68kemu_boopsi.c: d, or 0 for an object a 68k class made */
 void   M68KEmu_HeapFree(struct M68KEmuContext *ctx, ULONG addr, ULONG size);

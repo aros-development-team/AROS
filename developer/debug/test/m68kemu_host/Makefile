@@ -618,3 +618,47 @@ test-remove-guest-links-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_remove_guest_links.py" --cc "$(CC)" --sanitize $(REMOVE_GUEST_LINKS_ARGS)
 
 .PHONY: test-remove-guest-links test-remove-guest-links-sanitize
+
+# bsdsocket.library for 68k programs, TCP subset: ordinary fixture in test, sanitizer optional.
+
+# IPv4 bsdsocket.library for 68k programs: ordinary fixtures in test, sanitizers optional.
+SOCKET_BRIDGE_ARGS ?=
+test: test-socket-bridge
+
+test-socket-bridge:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_socket_bridge.py" --cc "$(CC)" $(SOCKET_BRIDGE_ARGS)
+
+test-socket-bridge-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_socket_bridge.py" --cc "$(CC)" --sanitize $(SOCKET_BRIDGE_ARGS)
+
+.PHONY: test-socket-bridge test-socket-bridge-sanitize
+
+test: test-socket-descriptors
+
+test-socket-descriptors:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_socket_descriptors.py" --cc "$(CC)" $(SOCKET_BRIDGE_ARGS)
+
+test-socket-descriptors-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_socket_descriptors.py" --cc "$(CC)" --sanitize $(SOCKET_BRIDGE_ARGS)
+
+.PHONY: test-socket-descriptors test-socket-descriptors-sanitize
+
+test: test-socket-error-strings
+
+test-socket-error-strings:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_socket_error_strings.py" --cc "$(CC)" $(SOCKET_BRIDGE_ARGS)
+
+test-socket-error-strings-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_socket_error_strings.py" --cc "$(CC)" --sanitize $(SOCKET_BRIDGE_ARGS)
+
+.PHONY: test-socket-error-strings test-socket-error-strings-sanitize
+
+test: test-socket-netdb
+
+test-socket-netdb:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_socket_netdb.py" --cc "$(CC)" $(SOCKET_BRIDGE_ARGS)
+
+test-socket-netdb-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_socket_netdb.py" --cc "$(CC)" --sanitize $(SOCKET_BRIDGE_ARGS)
+
+.PHONY: test-socket-netdb test-socket-netdb-sanitize
