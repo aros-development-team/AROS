@@ -19,6 +19,7 @@
 #include <aros/config.h>
 #include <exec/types.h>
 #include <inttypes.h>
+#include <stdarg.h>
 
 #include "tls.h"
 
@@ -64,8 +65,8 @@ struct RISCV_Implementation
     /* Claim and complete every pending device interrupt (kernel_traps.c);
        NULL if the platform expects none - one arriving then is fatal */
     void    (*RVI_ExternalIRQ)(void);
-    /* Write len bytes of debug output in one go - a trap dump's line
-       (kernel_traps.c); NULL: krnPutC() a byte at a time */
+    /* Write len bytes of debug output in one go - a bug() call or a trap
+       dump's line (_bug.c); NULL: krnPutC() a byte at a time */
     void    (*RVI_PutBuf)(const char *buf, unsigned long len);
 };
 
@@ -185,12 +186,18 @@ extern int __riscv_trap_depth;
  * The kernel debug lock (_bug.c), taken with interrupts off: krnBug()
  * holds it for each call, a trap dump for all its lines. The holder's own
  * calls pass. krnRVBugLock() returns what krnRVBugUnlock() needs to undo
- * it; krnRVBugBreak() takes it back from a fault on the holding hart.
- * Only SMP builds (DEBUG_USEATOMIC) lock; elsewhere these do nothing.
+ * it; krnRVBugBreak() takes it back from a fault on the holding hart,
+ * sends what the interrupted print had formatted, and says whether the
+ * fault came from inside a print. Only SMP builds (DEBUG_USEATOMIC) spin
+ * on it; UP builds just turn interrupts off.
  */
 ULONG krnRVBugLock(void);
 void krnRVBugUnlock(ULONG lock);
-void krnRVBugBreak(struct ExceptionContext *ctx);
+BOOL krnRVBugBreak(struct ExceptionContext *ctx);
+
+/* Format and write in one platform call (RVI_PutBuf), without the lock:
+   krnBug() and the trap dump call it with the lock held */
+int krnRVBugVPrint(APTR kernelBase, const char *format, va_list args);
 
 /* The trap dispatch (kernel_traps.c), called by the platform's traps.S */
 void krnTrapHandler(struct ExceptionContext *ctx, unsigned long cause,
