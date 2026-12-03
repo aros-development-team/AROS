@@ -61,6 +61,7 @@ def prepare(source, output):
     constants = []
     for name in ('M68KEMU_MAX_SHADOWS', 'M68KEMU_MAX_HANDLES',
                  'M68KEMU_HANDLE_BASE', 'M68K_SCR_BITMAP', 'M68K_SCR_LAYERINFO',
+                 'M68K_WIN_RPORT', 'M68K_WIN_WSCREEN',
                  'MEMB_CLEAR', 'MEMF_CLEAR', 'DOS_EXALLCONTROL', 'DOS_FIB'):
         found = re.findall(r'^[ \t]*#define\s+' + re.escape(name) +
                            r'\s+([^\n]+)', text, re.M)
@@ -71,6 +72,11 @@ def prepare(source, output):
     assert len(bitmap) == 1, bitmap
     constants += ['#define BITMAP_GUEST_SIZE ' + bitmap[0][0],
                   '#define BITMAP_SHADOW_TYPE ' + bitmap[0][1]]
+    screen = re.search(r'\{\s*"Screen",\s*(\d+),\s*(\d+),\s*shadow_fields_Screen\s*\}',
+                       layouts.read_text())
+    assert screen is not None
+    constants += ['#define SCREEN_GUEST_SIZE ' + screen[1],
+                  '#define SCREEN_SHADOW_TYPE ' + screen[2]]
     # The tag of an ExAll control's registry entry, as the tree defines it.
     # It is passed on as it is: whether it is the BitMap layout's number is
     # for the fixture's checks to show, not for this runner to refuse.
@@ -116,6 +122,11 @@ def prepare(source, output):
         (output / name).write_text(
             '\n'.join(extract_function(source_file, function)
                       for source_file, function in items))
+
+    window = extract_function(thunks, 'setup_window_shadow')
+    screen_projection = re.search(r'^    if \(w->WScreen\)\n.*?^    }', window, re.M | re.S)
+    assert screen_projection, 'setup_window_shadow must project WScreen'
+    (output / 'window-screen.inc').write_text(screen_projection[0] + '\n')
 
     def sha(p):
         return hashlib.sha256(p.read_bytes()).hexdigest()

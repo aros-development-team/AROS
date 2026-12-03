@@ -30,6 +30,7 @@ typedef UBYTE *PLANEPTR;
 struct BitMap { UWORD BytesPerRow,Rows;UBYTE Flags,Depth;UWORD pad;PLANEPTR Planes[8]; };
 struct RastPort { struct BitMap *BitMap; };
 struct Screen {struct RastPort RastPort;};
+struct Window {struct Screen *WScreen;};
 struct DrawInfo {int unused;};struct TextFont {int unused;};
 struct M68KBitMapView {ULONG bpr,rows,depth;ULONG planes[8];};
 struct M68KFieldMap {int unused;};
@@ -82,9 +83,16 @@ static void M68KEmu_HeapFree(struct M68KEmuContext *ctx,ULONG p,ULONG n) {
 BPTR m68k_bptr_in(struct M68KEmuContext *ctx,ULONG value);
 #include "accessors.inc"
 #include "registry.inc"
-static const struct M68KStructLayout *shadow_find_layout(const char *name) {assert(!strcmp(name,"BitMap"));return missing_layout?NULL:&bitmap_layout;}
-static void sync_fields(struct M68KEmuContext *ctx,const struct M68KFieldMap *f,ULONG p,void *native) {(void)ctx;(void)f;assert(p&&native==(void *)last_alloc);++syncs;}
-static void m68k_screen_extras(struct M68KEmuContext *ctx,ULONG p,struct Screen *s) {(void)ctx;(void)p;(void)s;assert(0);}
+static struct M68KStructLayout screen_layout = {"Screen", SCREEN_GUEST_SIZE, SCREEN_SHADOW_TYPE, NULL};
+static const struct M68KStructLayout *shadow_find_layout(const char *name)
+{
+    if (!strcmp(name, "Screen"))
+        return &screen_layout;
+    assert(!strcmp(name, "BitMap"));
+    return missing_layout ? NULL : &bitmap_layout;
+}
+static void sync_fields(struct M68KEmuContext *ctx,const struct M68KFieldMap *f,ULONG p,void *native) {(void)ctx;(void)f;assert(p&&(native==(void *)last_alloc||native==&screen));++syncs;}
+static void m68k_screen_extras(struct M68KEmuContext *ctx,ULONG p,struct Screen *s) {(void)ctx;assert(p && s == &screen);}
 static void m68k_drawinfo_extras(struct M68KEmuContext *ctx,ULONG p,struct DrawInfo *s) {(void)ctx;(void)p;(void)s;assert(0);}
 static void m68k_textfont_extras(struct M68KEmuContext *ctx,ULONG p,struct TextFont *s) {(void)ctx;(void)p;(void)s;assert(0);}
 #include "factory.inc"
@@ -176,6 +184,50 @@ static void test_failures(struct M68KEmuContext *ctx) {
  check(!result,"missing bitmap layout returns zero");check(native_frees==1&&!live_native&&!bad_frees,"missing layout releases native bitmap once");check(!guest_alloc_calls,"missing layout does not allocate a guest block");check(!ctx->num_shadows,"missing layout registers nothing");
  printf("GROUP failures: %u failed\n",failures-before);
 }
+static void test_public_screen_friend(struct M68KEmuContext *ctx)
+{
+    struct Cpu cpu = call_regs();
+
+    reset(ctx);
+    check(shadow_register(ctx, 0x9000, &screen, SCREEN_SHADOW_TYPE) != 0,
+          "register a public screen using the Screen layout");
+    cpu.a[0] = 0x9000 + M68K_SCR_BITMAP;
+    check(m68k_bitmap_in(ctx, cpu.a[0], NULL) == &screen_bitmap,
+          "resolve the public screen's embedded bitmap");
+    IPTR result = thunk_gfx_AllocBitMap_m(ctx, &cpu);
+    check(alloc_calls == 1 && seen_friend == &screen_bitmap,
+          "AllocBitMap receives the public screen's native friend");
+    cpu.a[0] = (ULONG)result;
+    (void)API_FREE(ctx, &cpu);
+}
+
+static void project_window_screen(struct M68KEmuContext *ctx, ULONG mw, struct Window *w)
+{
+#define m68k_write32 put32
+#include "window-screen.inc"
+#undef m68k_write32
+}
+
+static void test_window_screen(struct M68KEmuContext *ctx)
+{
+    const ULONG window = 0x8000, rastport = 0x8800, alias = 0x9000, owned = 0x9800;
+    struct Window native = {&screen};
+
+    reset(ctx);
+    put32(ctx, window + M68K_WIN_RPORT, rastport);
+    shadow_register(ctx, alias, &screen, SCREEN_SHADOW_TYPE);
+    project_window_screen(ctx, window, &native);
+    check(m68k_read32(ctx, window + M68K_WIN_WSCREEN) == alias && ctx->num_shadows == 1,
+          "a public window reuses the existing Screen layout shadow");
+
+    shadow_register(ctx, owned, &screen, 5);
+    project_window_screen(ctx, window, &native);
+    check(m68k_read32(ctx, window + M68K_WIN_WSCREEN) == owned,
+          "WScreen keeps the OpenScreen address when the layout alias comes first");
+    check(m68k_read32(ctx, rastport + 4) == owned + M68K_SCR_BITMAP,
+          "the window RastPort follows the same OpenScreen shadow");
+}
+
 static IPTR alloc_one(struct M68KEmuContext *ctx) {struct Cpu cpu=call_regs();return thunk_gfx_AllocBitMap_m(ctx,&cpu);}
 static void free_one(struct M68KEmuContext *ctx,ULONG guest) {struct Cpu cpu=call_regs();cpu.a[0]=guest;(void)API_FREE(ctx,&cpu);}
 static void dos_free_one(struct M68KEmuContext *ctx,ULONG guest) {struct Cpu cpu=call_regs();cpu.d[1]=DOS_EXALLCONTROL;cpu.d[2]=guest;(void)thunk_dos_FreeDosObject(ctx,&cpu);}
@@ -304,6 +356,6 @@ static void test_lifecycle(struct M68KEmuContext *ctx) {
 }
 int main(void) {
  struct M68KEmuContext ctx={0};ctx.mem_size=32u*1024u*1024u;ctx.mem=calloc(1,ctx.mem_size);assert(ctx.mem);
- test_contract(&ctx);test_failures(&ctx);test_lifecycle(&ctx);free(ctx.handles);free(ctx.mem);
+ test_contract(&ctx);test_public_screen_friend(&ctx);test_window_screen(&ctx);test_failures(&ctx);test_lifecycle(&ctx);free(ctx.handles);free(ctx.mem);
  printf("bitmap result: %u checks, %u failed\n",checks,failures);return failures?1:0;
 }

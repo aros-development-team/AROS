@@ -4458,8 +4458,10 @@ struct BitMap *m68k_bitmap_in(struct M68KEmuContext *ctx, ULONG mb, struct BitMa
         return bm;
     if (mb >= M68KEMU_HANDLE_BASE)
         return (struct BitMap *)m68k_bptr_in(ctx, mb);
+    const struct M68KStructLayout *layout = shadow_find_layout("Screen");
     for (UWORD i = 0; i < ctx->num_shadows; i++)
-        if (ctx->shadow_map[i].type == 5 && ctx->shadow_map[i].m68k_addr + M68K_SCR_BITMAP == mb)
+        if (ctx->shadow_map[i].m68k_addr + M68K_SCR_BITMAP == mb &&
+            (ctx->shadow_map[i].type == 5 || (layout && ctx->shadow_map[i].type == layout->shadow_type)))
             return ((struct Screen *)ctx->shadow_map[i].native_ptr)->RastPort.BitMap;
     if (!scratch || !bitmap_view(ctx, mb, &v))
         return NULL;
