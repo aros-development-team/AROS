@@ -85,6 +85,18 @@ test-math-library-versions-sanitize:
 
 .PHONY: test-math-library-versions test-math-library-versions-sanitize
 
+# Math thunk operand order and condition codes.
+MATH_ORDER_ARGS ?=
+test: test-math-order
+
+test-math-order:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_math_order.py" --cc "$(CC)" $(MATH_ORDER_ARGS)
+
+test-math-order-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_math_order.py" --cc "$(CC)" --sanitize $(MATH_ORDER_ARGS)
+
+.PHONY: test-math-order test-math-order-sanitize
+
 test: test-library-loading-versions
 
 test-library-loading-versions:
