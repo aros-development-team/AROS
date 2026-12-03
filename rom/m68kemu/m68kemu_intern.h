@@ -54,6 +54,7 @@ struct RDArgs;
 struct M68KBitmapPlanes;
 struct M68KGilWaiter;
 struct M68KEngineCPURef;
+struct M68KChipsetWaiter;
 
 struct M68KGil
 {
@@ -272,6 +273,7 @@ struct M68KEmuContext
     ULONG   callring_pos;
     struct M68KGil gil;          /* held by the task whose CPU runs the program's code */
     struct Task *this_task;     /* native task last published in the guest ExecBase */
+    struct M68KChipsetWaiter *chipset_waiters;  /* native Wait calls, under the GIL */
     LONG    forbid;             /* Forbid() nesting of the task holding it */
     LONG    disable;            /* Disable() nesting: no vertical blank meanwhile */
     LONG    num_children;       /* the program's processes still running */
@@ -465,6 +467,7 @@ ULONG M68KEmu_EngineWrite(APTR host_domain, APTR host_cpu, ULONG addr, ULONG wid
 /* m68kemu_tasks.c */
 struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx);       /* this task's state, made on first use */
 struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task);   /* NULL: not a task of the program */
+void  m68k_chipset_wake_waiters(struct M68KEmuContext *ctx);
 void  m68k_ts_main(struct M68KEmuContext *ctx);
 void  m68k_ts_drop(struct M68KEmuContext *ctx);
 void  m68k_context_hold(struct M68KEmuContext *ctx);

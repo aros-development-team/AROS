@@ -20,6 +20,8 @@ extern "C" {
 extern struct Task *m68kemu_host_task;
 BYTE AllocSignal(LONG requested);
 ULONG Wait(ULONG sigs);
+void Signal(struct Task *task, ULONG sigs);
+ULONG SetSignal(ULONG signals, ULONG mask);
 void Delay(ULONG ticks);
 struct MsgPort *CreateMsgPort(void);
 void DeleteMsgPort(struct MsgPort *port);

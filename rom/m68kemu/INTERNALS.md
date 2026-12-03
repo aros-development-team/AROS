@@ -418,6 +418,11 @@ The emulator's state (memory, shadow registry, maps) is shared, so a CPU runs
 timers and guest semaphore handovers share the bit. Guest `Signal`, `SetSignal`
 and `Wait` mask the bit at the thunk boundary.
 
+Chipset waits register under the GIL before releasing it for native `Wait()`.
+An arming change detaches and signals those waiters once. After taking the GIL
+again they serve any due IRQ and recompute the deadline. The native wait mask
+includes the private bit even when there is no timer deadline.
+
 - `m68k_gil_obtain()` takes the lock and moves the task's saved Forbid()/Disable()
   nesting into `ctx->forbid/disable`; `m68k_gil_release()` saves it back. Exec
   keeps a task's own nesting while it waits; the program's nesting travels with

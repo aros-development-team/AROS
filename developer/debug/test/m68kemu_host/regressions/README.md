@@ -2144,7 +2144,7 @@ Run from the repository root.
 make -C developer/debug/test/m68kemu_host test-child-irq
 make -C developer/debug/test/m68kemu_host test-child-irq-sanitize
 make -C developer/debug/test/m68kemu_host test-child-irq \
-    CHILD_IRQ_ARGS='--source-root /path/to/aros-at-a5e0f148 --moira-root /path/to/Moira'
+    CHILD_IRQ_ARGS='--suite child-irq --source-root /path/to/aros-at-a5e0f148 --moira-root /path/to/Moira'
 ```
 
 The ordinary target is part of `test`. It uses Python 3, a C++20 compiler
@@ -2153,11 +2153,29 @@ and Moira from `rom/m68kemu/Moira` in the selected source tree. Use
 runner options to either target. Use `--prepare-only --build-dir /tmp/child-irq`
 to extract the selected Wait code without invoking a compiler.
 
-The fixture runs a real Moira child CPU after its mock parent has registered
-the handler and stopped. The three cases exercise VBlank under `Forbid()`,
+The original cases run a real Moira child CPU after its mock parent has
+registered the handler and stopped. They exercise VBlank under `Forbid()`,
 two timed VBlank deliveries during an Exec `Wait()`, and a one-shot CIA-A
 interrupt on a runnable child. The fixture checks the supervisor IPL,
 the guest lock owner, and the callback's CPU context. A deterministic host
 clock and timer replace the native timer device. The runner reports each
 case and exits 1 if any case fails. All three are expected to fail on
 `a5e0f148`.
+
+## Chipset sources armed during Wait
+
+```sh
+make -C developer/debug/test/m68kemu_host test-chipset-wait-arm
+make -C developer/debug/test/m68kemu_host test-chipset-wait-arm-sanitize
+make -C developer/debug/test/m68kemu_host test-chipset-wait-arm \
+    CHILD_IRQ_ARGS='--source-root /path/to/aros-at-a946d89f --moira-root /path/to/Moira'
+```
+
+The child IRQ fixture also runs four cross-task cases in `test`. When task A
+enters its native Wait, the simulated scheduler runs task B under the GIL.
+Task B installs a VBlank server, enables VBlank in INTENA, or starts a CIA-A
+timer. In the fourth case a VBlank timer is already scheduled, and task B
+starts a CIA-A timer with an earlier deadline. The same cases run against
+either source tree. They check the first guest IRQ's level and simulated
+delivery time, one private wake per arming sequence, and the guest Wait
+return mask. All four are expected to fail on `a946d89f`.

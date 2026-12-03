@@ -739,4 +739,10 @@ test-child-irq:
 test-child-irq-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_child_irq.py" --cc "$(CC)" --cxx "$(CXX)" --sanitize $(CHILD_IRQ_ARGS)
 
-.PHONY: test-child-irq test-child-irq-sanitize
+test-chipset-wait-arm:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_child_irq.py" --cc "$(CC)" --cxx "$(CXX)" $(CHILD_IRQ_ARGS) --suite wait-arm
+
+test-chipset-wait-arm-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_child_irq.py" --cc "$(CC)" --cxx "$(CXX)" $(CHILD_IRQ_ARGS) --suite wait-arm --sanitize
+
+.PHONY: test-child-irq test-child-irq-sanitize test-chipset-wait-arm test-chipset-wait-arm-sanitize

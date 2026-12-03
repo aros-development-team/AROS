@@ -13,6 +13,7 @@
 #include <hardware/cia.h>
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <initializer_list>
 #include <memory>
 #include <vector>
@@ -41,9 +42,14 @@ static constexpr ULONG CHILD = 0x4000, SYS_BASE = 0x5000, CHILD_STACK = 0xF000;
 static constexpr ULONG CIA_SERVER = 0x3500, CONSOLE_NAME = 0x3600, CONSOLE_IO = 0x3700;
 static constexpr ULONG CONSOLE_REPLY_PORT = CONSOLE_IO + 14;
 static constexpr ULONG CLOCK_START = 1000, VBL_US = 20000;
+static constexpr ULONG ARM_AT = CLOCK_START + 5000;
+static constexpr ULONG CIA_LATCH = 1000, CIA_PAL_HZ = 709379;
+static constexpr ULONG CIA_US = ((CIA_LATCH + 1) * 1000000 + CIA_PAL_HZ - 1) / CIA_PAL_HZ;
 static struct Task parent_storage, child_storage;
 static auto *const parent_task = &parent_storage;
 static auto *const child_task = &child_storage;
+
+enum class ArmInWait { none, vblank, intena, cia, earlier_cia };
 
 struct TestHost
 {
@@ -58,6 +64,8 @@ struct TestHost
     void *waiting_cpu = nullptr;
     ULONG timer_at = 0;
     unsigned waits = 0, timer_wakes = 0;
+    ArmInWait arm_in_wait = ArmInWait::none;
+    unsigned arm_signals = 0;
     bool context_ok = true;
     std::vector<ULONG> irq_times;
     std::vector<UWORD> irq_levels;
@@ -193,11 +201,74 @@ ULONG m68kemu_host_read_eclock(struct Device *, struct EClockVal *value)
     return 1000000;
 }
 
+void Signal(struct Task *task, ULONG sigs)
+{
+    assert(host.ctx->gil.owner == parent_task && task == child_task && sigs == SIGF_M68KEMU);
+    ++host.arm_signals;
+    task->tc_SigRecvd |= sigs;
+}
+
+ULONG SetSignal(ULONG signals, ULONG mask)
+{
+    auto &received = FindTask(NULL)->tc_SigRecvd;
+    ULONG old = received;
+    received = (old & ~mask) | (signals & mask);
+    return old;
+}
+
+static void start_cia_timer(M68KEmuContext *ctx)
+{
+    m68k_chipset_write8(ctx, 0xBFEE01, 0x10 | CIACRAF_START | CIACRAF_RUNMODE, CHILD);
+    assert(ctx->chipset.cia[0].timer[0].counter == CIA_LATCH);
+    assert(ctx->chipset.cia[0].timer[0].control & CIACRAF_START);
+}
+
+/* Run task B after task A drops the GIL, before the kernel consumes signals. */
+static void arm_while_waiting()
+{
+    assert(FindTask(NULL) == child_task);
+    assert(!!host.timer == (host.arm_in_wait == ArmInWait::earlier_cia));
+    host.now = ARM_AT;
+    m68kemu_host_task = parent_task;
+    m68k_gil_obtain(host.ctx);
+    switch (host.arm_in_wait)
+    {
+        case ArmInWait::vblank:
+            m68k_chipset_add_int_server(host.ctx, INTB_VERTB, SERVER);
+            m68k_chipset_add_int_server(host.ctx, INTB_VERTB, SERVER);
+            break;
+        case ArmInWait::intena:
+            m68k_chipset_write16(host.ctx, 0x09A, INTF_SETCLR | INTF_VERTB);
+            m68k_chipset_write16(host.ctx, 0x09A, INTF_SETCLR | INTF_VERTB);
+            break;
+        case ArmInWait::cia:
+            start_cia_timer(host.ctx);
+            break;
+        case ArmInWait::earlier_cia:
+            start_cia_timer(host.ctx);
+            m68k_chipset_write8(host.ctx, 0xBFEE01, 0, CHILD);
+            start_cia_timer(host.ctx);
+            break;
+        case ArmInWait::none:
+            std::abort();
+    }
+    m68k_gil_release(host.ctx);
+    m68kemu_host_task = child_task;
+}
+
 ULONG Wait(ULONG sigs)
 {
     ++host.waits;
     assert(host.waits <= 12 && !host.ctx->gil.owner);
     host.waiting_cpu = host.child->cur_cpu;
+    if (host.waits == 1 && host.arm_in_wait != ArmInWait::none)
+        arm_while_waiting();
+    ULONG pending = child_task->tc_SigRecvd & sigs;
+    if (pending)
+    {
+        child_task->tc_SigRecvd &= ~pending;
+        return pending;
+    }
     if (host.timer && host.timer_at < host.app_signal_at)
     {
         auto *port = host.timer->io_Message.mn_ReplyPort;
@@ -254,7 +325,8 @@ static void guest_code(M68KEmuContext *ctx, ULONG addr, std::initializer_list<UW
     }
 }
 
-static bool test_case(const char *label, unsigned level, bool park, bool saturated = false)
+static bool test_case(const char *label, unsigned level, bool park, bool saturated = false,
+                      ArmInWait arm_in_wait = ArmInWait::none)
 {
     struct M68KEmuLibBase base = {};
     auto ctx = std::unique_ptr<M68KEmuContext, decltype(&M68KEmu_DestroyContext)>(
@@ -262,7 +334,9 @@ static bool test_case(const char *label, unsigned level, bool park, bool saturat
     assert(ctx);
     host = {};
     host.ctx = ctx.get();
+    host.arm_in_wait = arm_in_wait;
     parent_task->tc_SigAlloc = child_task->tc_SigAlloc = 0xffff;
+    parent_task->tc_SigRecvd = child_task->tc_SigRecvd = 0;
     m68kemu_host_task = parent_task;
     m68k_ts_main(ctx.get());
     m68kemu_host_task = child_task;
@@ -298,18 +372,19 @@ static bool test_case(const char *label, unsigned level, bool park, bool saturat
 
     m68kemu_host_task = parent_task;
     m68k_gil_obtain(ctx.get());
-    if (level != 2)
+    if (level != 2 && arm_in_wait != ArmInWait::vblank)
         m68k_chipset_add_int_server(ctx.get(), INTB_VERTB, SERVER);
+    if (arm_in_wait == ArmInWait::intena)
+        m68k_chipset_write16(ctx.get(), 0x09A, INTF_VERTB);
     if (level != 3)
     {
         m68k_write32(ctx.get(), CIA_SERVER + 14, COUNTER);
         m68k_write32(ctx.get(), CIA_SERVER + 18, HANDLER);
         m68k_cia_vector(ctx.get(), 0, CIAICRB_TA, CIA_SERVER, TRUE);
-        m68k_chipset_write8(ctx.get(), 0xBFE401, 0xE8, CHILD);
-        m68k_chipset_write8(ctx.get(), 0xBFE501, 0x03, CHILD);
-        m68k_chipset_write8(ctx.get(), 0xBFEE01, 0x10 | CIACRAF_START | CIACRAF_RUNMODE, CHILD);
-        assert(ctx->chipset.cia[0].timer[0].counter == 1000);
-        assert(ctx->chipset.cia[0].timer[0].control & CIACRAF_START);
+        m68k_chipset_write8(ctx.get(), 0xBFE401, CIA_LATCH & 0xFF, CHILD);
+        m68k_chipset_write8(ctx.get(), 0xBFE501, CIA_LATCH >> 8, CHILD);
+        if (arm_in_wait == ArmInWait::none)
+            start_cia_timer(ctx.get());
     }
     m68k_gil_release(ctx.get());
 
@@ -351,12 +426,22 @@ static bool test_case(const char *label, unsigned level, bool park, bool saturat
     m68k_ts_timers_free(host.child);
 
     ULONG count = m68k_read32(ctx.get(), COUNTER);
-    assert(!ctx->faulted && result == count);
+    assert(!ctx->faulted);
     assert(m68k_read32(ctx.get(), COUNTER + 8) == (park ? APP_SIG : 0xFFFF));
     bool ok = count > 0 && result == count && count == host.irq_levels.size() &&
         host.context_ok && !ctx->chipset.irq_active &&
         !host.child->nest_depth && !host.child->cur_cpu;
-    if (saturated)
+    if (arm_in_wait != ArmInWait::none)
+    {
+        bool cia_first = arm_in_wait == ArmInWait::cia || arm_in_wait == ArmInWait::earlier_cia;
+        ULONG first = host.irq_times.empty() ? 0 : host.irq_times.front();
+        ULONG deadline = ARM_AT + (cia_first ? CIA_US : VBL_US);
+        ok &= host.arm_signals == 1 && first >= ARM_AT && first <= deadline &&
+            host.irq_levels.front() == (cia_first ? 2 : 3) && host.waits == host.timer_wakes + 2;
+        std::printf("  first IRQ at %lu us, deadline %lu us, private wakes %u\n",
+                    (unsigned long)first, (unsigned long)deadline, host.arm_signals);
+    }
+    else if (saturated)
     {
         ok &= guest_signals == 15 && child_task->tc_SigAlloc == 0xffffffffu &&
             m68k_read32(ctx.get(), COUNTER + 12) == 0 &&
@@ -372,7 +457,7 @@ static bool test_case(const char *label, unsigned level, bool park, bool saturat
     else
         for (UWORD actual : host.irq_levels)
             ok &= actual == level;
-    if (park && !saturated)
+    if (park && !saturated && arm_in_wait == ArmInWait::none)
         ok &= host.irq_times == std::vector<ULONG>{CLOCK_START + VBL_US, CLOCK_START + 2 * VBL_US} &&
             host.waits == 3 && host.timer_wakes == 2;
     if (level == 2)
@@ -382,11 +467,25 @@ static bool test_case(const char *label, unsigned level, bool park, bool saturat
     return ok;
 }
 
-int main()
+static bool test_wait_arm()
 {
+    bool add = test_case("add VBlank server during untimed Wait", 3, true, false, ArmInWait::vblank);
+    bool ena = test_case("enable VBlank during untimed Wait", 3, true, false, ArmInWait::intena);
+    bool cia = test_case("start CIA-A during untimed Wait", 2, true, false, ArmInWait::cia);
+    bool early = test_case("start CIA-A before the scheduled VBlank", 0, true, false, ArmInWait::earlier_cia);
+    return add && ena && cia && early;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "wait-arm"))
+        return test_wait_arm() ? 0 : 1;
     bool vbl = test_case("runnable VBlank", 3, false);
     bool wait = test_case("blocked Wait", 3, true);
     bool cia = test_case("runnable CIA-A", 2, false);
     bool saturated = test_case("blocked Wait with all user signals allocated", 0, true, true);
-    return vbl && wait && cia && saturated ? 0 : 1;
+    bool ok = vbl && wait && cia && saturated;
+    if (argc == 2 && !strcmp(argv[1], "child-irq"))
+        return ok ? 0 : 1;
+    return test_wait_arm() && ok ? 0 : 1;
 }

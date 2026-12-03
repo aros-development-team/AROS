@@ -29,7 +29,6 @@ static void AddTail(struct List *list, struct Node *node)
     list->lh_TailPred = node;
 }
 
-static ULONG SetSignal(ULONG signals, ULONG mask) { return 0; }
 static void window_flags_in(struct M68KEmuContext *ctx) {}
 
 #define ForeachNode(list, entry) \

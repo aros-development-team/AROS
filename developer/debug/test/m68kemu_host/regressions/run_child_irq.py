@@ -21,13 +21,15 @@ def prepare(bridge, output):
     output.mkdir(parents=True, exist_ok=True)
     tasks = bridge / "m68kemu_tasks.c"
     task_code = tasks.read_text()
-    wait_functions = ["m68k_ts_find", "m68k_ts", "m68k_ts_main", "cia_wait_req",
-                      "m68k_ts_timers_free", "m68k_chipset_wait_armed",
+    wait_functions = ["cia_wait_req", "m68k_ts_timers_free", "m68k_chipset_wait_armed",
                       "wait_core", "m68k_wait_sigs"]
     for helper in ("timer_reap", "chipset_fire_due"):
         if f"static void {helper}(" in task_code:
             wait_functions.insert(wait_functions.index("m68k_ts_timers_free"), helper)
-    wait_code = "".join(extract_function(tasks, name) for name in wait_functions)
+    wait_code = "".join(extract_function(tasks, name) for name in ("m68k_ts_find", "m68k_ts"))
+    wait_code += task_code[task_code.index("void m68k_ts_main("):
+                           task_code.index("static BOOL cia_wait_req(")]
+    wait_code += "".join(extract_function(tasks, name) for name in wait_functions)
     wait_code += extract_function(bridge / "m68kemu_thunks.c", "thunk_exec_Wait_m")
     # Route window synchronization in the extracted code to the fixture hook.
     (output / "wait.inc").write_text(
@@ -77,7 +79,7 @@ def run(args, output):
         str(moira / "Moira/MoiraDebugger.cpp"), str(native_object), "-o", str(binary),
     ]
     subprocess.run(command, check=True)  # nosec B603 - developer-selected compiler argv
-    return subprocess.run([binary], timeout=15).returncode  # nosec B603 - just built above
+    return subprocess.run([binary, args.suite], timeout=15).returncode  # nosec B603 - just built above
 
 
 def main():
@@ -88,6 +90,7 @@ def main():
     parser.add_argument("--cc", default=os.environ.get("CC", "cc"))
     parser.add_argument("--cxx", default=os.environ.get("CXX", "c++"))
     parser.add_argument("--sanitize", action="store_true")
+    parser.add_argument("--suite", choices=("all", "child-irq", "wait-arm"), default="all")
     parser.add_argument("--prepare-only", action="store_true")
     args = parser.parse_args()
     if args.prepare_only and args.build_dir is None:

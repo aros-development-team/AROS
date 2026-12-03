@@ -82,6 +82,7 @@ extern "C" {
 #ifndef M68KEMU_HOST_CUSTOM_TASK_STATE
 struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx) { return &ctx->orphan; }
 void  m68k_ts_main(struct M68KEmuContext *) {}
+void  m68k_chipset_wake_waiters(struct M68KEmuContext *) {}
 #endif
 void  m68k_ts_drop(struct M68KEmuContext *) {}
 void  m68k_program_stop(struct M68KEmuContext *ctx, BOOL fault)

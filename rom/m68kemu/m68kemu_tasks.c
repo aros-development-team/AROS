@@ -102,6 +102,38 @@ void m68k_ts_main(struct M68KEmuContext *ctx)
 }
 
 /* ── waiting: the native timer wakes the guest for chipset IRQs ── */
+struct M68KChipsetWaiter
+{
+    struct M68KChipsetWaiter *next;
+    struct Task *task;
+};
+
+/* The GIL protects the list and the stack records on it. Detach the list so
+   each native Wait gets at most one notification until it recomputes. */
+void m68k_chipset_wake_waiters(struct M68KEmuContext *ctx)
+{
+    struct M68KChipsetWaiter *waiter = ctx->chipset_waiters;
+
+    ctx->chipset_waiters = NULL;
+    for (; waiter; waiter = waiter->next)
+    {
+        Signal(waiter->task, SIGF_M68KEMU);
+        waiter->task = NULL;
+    }
+}
+
+static BOOL chipset_wait_end(struct M68KEmuContext *ctx, struct M68KChipsetWaiter *waiter)
+{
+    struct M68KChipsetWaiter **at = &ctx->chipset_waiters;
+
+    if (!waiter->task)
+        return TRUE;
+    while (*at != waiter)
+        at = &(*at)->next;
+    *at = waiter->next;
+    return FALSE;
+}
+
 static BOOL cia_wait_req(struct M68KTaskState *ts)
 {
     struct Task *task = FindTask(NULL);
@@ -177,31 +209,44 @@ static ULONG wait_core(struct M68KEmuContext *ctx, ULONG sigs, struct IORequest 
     sigs &= ~SIGF_M68KEMU;
     for (;;)
     {
+        struct M68KChipsetWaiter waiter;
+        ULONG us;
+        BOOL timed, changed;
+
         if (until && CheckIO(until))
         {
             timer_reap(until, FALSE);
             SetSignal(0, SIGF_M68KEMU);
             return 0;
         }
-        ULONG us = m68k_chipset_wait_us(ctx, vbr, ipl);
+        us = m68k_chipset_wait_us(ctx, vbr, ipl);
+        timed = us != 0xFFFFFFFFu && cia_wait_req(ts);
 
-        if (us == 0xFFFFFFFFu || !cia_wait_req(ts))
-            break;
-
-        /* Even a pending IRQ goes through Wait so a reasserting source
-           cannot spin with the guest lock or starve a requested signal. */
-        if (us == 0) us = 1;
-        if (us > 2000000) us = 2000000;
-        ts->cia_req->tr_node.io_Command = TR_ADDREQUEST;
-        ts->cia_req->tr_time.tv_secs = us / 1000000;
-        ts->cia_req->tr_time.tv_micro = us % 1000000;
-        SendIO(&ts->cia_req->tr_node);
+        if (timed)
+        {
+            /* Even a pending IRQ goes through Wait so a reasserting source
+               cannot spin with the guest lock or starve a requested signal. */
+            if (us == 0) us = 1;
+            if (us > 2000000) us = 2000000;
+            ts->cia_req->tr_node.io_Command = TR_ADDREQUEST;
+            ts->cia_req->tr_time.tv_secs = us / 1000000;
+            ts->cia_req->tr_time.tv_micro = us % 1000000;
+            SendIO(&ts->cia_req->tr_node);
+        }
+        /* Register before releasing the GIL. Exec retains a signal sent
+           before Wait enters the kernel. */
+        waiter.next = ctx->chipset_waiters;
+        waiter.task = FindTask(NULL);
+        ctx->chipset_waiters = &waiter;
         m68k_gil_release(ctx);
         r = Wait(sigs | SIGF_M68KEMU);
-        timer_reap(&ts->cia_req->tr_node, TRUE);
+        if (timed)
+            timer_reap(&ts->cia_req->tr_node, TRUE);
         SetSignal(0, SIGF_M68KEMU);
         m68k_gil_obtain(ctx);
-        M68KEmu_ServiceWaitIRQs(ctx, ts->cur_cpu);
+        changed = chipset_wait_end(ctx, &waiter);
+        if (timed || changed)
+            M68KEmu_ServiceWaitIRQs(ctx, ts->cur_cpu);
         if (ctx->faulted)
         {
             if (until)
@@ -211,16 +256,6 @@ static ULONG wait_core(struct M68KEmuContext *ctx, ULONG sigs, struct IORequest 
         if (r & sigs)
             return r & sigs;
     }
-    m68k_gil_release(ctx);
-    if (until)
-    {
-        timer_reap(until, FALSE);
-        SetSignal(0, SIGF_M68KEMU);
-        r = 0;
-    }
-    else r = Wait(sigs);
-    m68k_gil_obtain(ctx);
-    return r & sigs;
 }
 
 ULONG m68k_wait_sigs(struct M68KEmuContext *ctx, ULONG sigs)

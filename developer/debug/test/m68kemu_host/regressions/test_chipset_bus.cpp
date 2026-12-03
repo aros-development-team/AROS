@@ -40,6 +40,7 @@ struct Device { int unused; };
 static Device timer_device, audio_device;
 static struct Task test_task;
 struct Task *m68kemu_host_task = &test_task;
+void m68k_chipset_wake_waiters(struct M68KEmuContext *) {}
 static ULONG clock_lo;
 static constexpr ULONG clock_frequency = 709379;
 static unsigned checks, failures;
