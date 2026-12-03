@@ -122,6 +122,8 @@ static void shadow_sync(struct M68KEmuContext *ctx,const struct M68KStructLayout
 struct M68KTaskState {ULONG stk_lower,stk_upper;};
 static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx,struct Task *task) {(void)ctx;(void)task;return NULL;}
 #include "task-stack.inc"
+static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG addr)
+{ (void)ctx; (void)task; (void)addr; }
 #include "handles.inc"
 #include "initial.inc"
 #include "process.inc"

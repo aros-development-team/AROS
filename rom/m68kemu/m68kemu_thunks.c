@@ -427,7 +427,7 @@ ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task)
     const struct M68KStructLayout *layout = shadow_find_layout("Task");
 
     if (!task || !layout) return 0;
-    /* the program's own Process is ExecBase->ThisTask */
+    /* The main task takes over the Process set up with the ExecBase. */
     if (task == ctx->emu_task && ctx->m68k_proc)
     {
         /* Guest stack switches can update the bounds directly in ThisTask. */
@@ -513,6 +513,7 @@ ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task)
         if (ctx->m68k_argptr && task == ctx->emu_task)
             m68k_write32(ctx, m68k + M68K_PR_ARGUMENTS, ctx->m68k_argptr);
     }
+    m68k_gil_publish_task(ctx, task, m68k);
     return m68k;
 }
 

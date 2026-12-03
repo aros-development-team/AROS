@@ -239,8 +239,11 @@ void m68k_delay_ticks(struct M68KEmuContext *ctx, ULONG ticks)
 /* this task is done with the program: its CPUs and signal go */
 void m68k_ts_drop(struct M68KEmuContext *ctx)
 {
-    struct M68KTaskState *ts = m68k_ts_find(ctx, FindTask(NULL));
+    struct Task *me = FindTask(NULL);
+    struct M68KTaskState *ts = m68k_ts_find(ctx, me);
 
+    if (ctx->this_task == me)
+        m68k_gil_publish_task(ctx, NULL, 0);
     if (!ts)
         return;
     m68k_ts_timers_free(ts);
@@ -301,6 +304,41 @@ void m68k_gil_init(struct M68KEmuContext *ctx)
     InitSemaphore(&ctx->gil);
 }
 
+/* Publish a handoff, a new shadow of the current task, or a task's departure.
+   The guest field stays in place across an ordinary release and reacquire. */
+void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG shadow)
+{
+    if (!ctx->m68k_sysbase || !ctx->mem || (task && task != ctx->gil.ss_Owner))
+        return;
+    m68k_write32(ctx, ctx->m68k_sysbase + M68K_EXECBASE_THISTASK, shadow);
+    ctx->this_task = task;
+}
+
+static void gil_switch_task(struct M68KEmuContext *ctx)
+{
+    struct Task *owner = ctx->gil.ss_Owner;
+    ULONG shadow = 0;
+
+    if (owner == ctx->this_task || !ctx->m68k_sysbase)
+        return;
+    if (owner == ctx->emu_task && ctx->m68k_proc)
+        shadow = ctx->m68k_proc;
+    else
+    {
+        const struct M68KStructLayout *layout = shadow_find_layout("Task");
+
+        /* Look up the shadow without refreshing guest fields or allocating.
+           A task without one sees zero until it gets its own shadow. */
+        for (UWORD i = 0; layout && i < ctx->num_shadows; i++)
+            if (ctx->shadow_map[i].native_ptr == owner && ctx->shadow_map[i].type == layout->shadow_type)
+            {
+                shadow = ctx->shadow_map[i].m68k_addr;
+                break;
+            }
+    }
+    m68k_gil_publish_task(ctx, owner, shadow);
+}
+
 /* As exec keeps a task's Forbid() and Disable() nesting while it waits, a
    task of the program that lets go of the lock takes its nesting with it:
    the tasks that run meanwhile are not forbidden by it, and it has its
@@ -314,6 +352,7 @@ void m68k_gil_obtain(struct M68KEmuContext *ctx)
     ctx->forbid = ts->forbid;
     ctx->disable = ts->disable;
     ts->forbid = ts->disable = 0;
+    gil_switch_task(ctx);
     m68k_nest_counts(ctx);      /* the program's ExecBase shows the nesting of the task that runs */
 }
 

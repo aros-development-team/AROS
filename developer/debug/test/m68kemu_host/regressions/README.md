@@ -1459,6 +1459,34 @@ checks do not set up a whole ExecBase, run the CPU or any guest code, take a
 real lock, call exec, or qualify a complete library or application; in
 particular they do not show what a program does with the empty lists.
 
+## ExecBase ThisTask handoffs
+
+Run from the repository root.
+
+```sh
+make -C developer/debug/test/m68kemu_host test-execbase-thistask
+make -C developer/debug/test/m68kemu_host test-execbase-thistask-sanitize
+```
+
+The fixture runs the production GIL functions, Process shadow registry,
+and `FindTask` thunk with a cooperative native scheduler stand-in. Two
+tasks take turns holding the lock. Each reads `ThisTask` through the
+ExecBase pointer at guest address 4 before calling `FindTask(NULL)`. The
+checks cover per-task `tc_UserData`, a callback that waits and resumes,
+nesting restoration, an uncontended reacquire, retirement, and late shadow
+creation after reuse of a native task address. The fixture records writes,
+allocations, and shadow sync calls at the handoff.
+
+The sanitizer target enables ASan and UBSan without recovery. Use
+`EXECBASE_THISTASK_ARGS="--source-root /path/to/clean/master"` with either
+target to run the same checks against a baseline checkout. The previous
+GIL code leaves the main shadow in `ThisTask` while the worker runs, which
+fails the direct read and per-task data checks. The host fixture exercises
+the production C functions with modeled task scheduling.
+
+Use `--prepare-only --build-dir /tmp/execbase-thistask` with the runner to
+generate its production includes without compiling.
+
 ## Font bridge
 
 Run from the repository root:

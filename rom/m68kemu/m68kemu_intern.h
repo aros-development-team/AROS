@@ -239,6 +239,7 @@ struct M68KEmuContext
     struct { const char *lib; ULONG lvo, d0, d1, a0, a1, ret, from; } callring[2048];
     ULONG   callring_pos;
     struct SignalSemaphore gil;  /* held by the task whose CPU runs the program's code */
+    struct Task *this_task;     /* native task last published in the guest ExecBase */
     LONG    forbid;             /* Forbid() nesting of the task holding it */
     LONG    disable;            /* Disable() nesting: no vertical blank meanwhile */
     LONG    num_children;       /* the program's processes still running */
@@ -451,6 +452,7 @@ void  m68k_sem_list(struct M68KEmuContext *ctx, ULONG list, BOOL obtain);
 void  m68k_gfx_disown(struct M68KEmuContext *ctx, APTR p);
 void  m68k_gil_init(struct M68KEmuContext *ctx);
 void  m68k_gil_obtain(struct M68KEmuContext *ctx);
+void  m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG shadow);
 /* IDNestCnt and TDNestCnt of the program's ExecBase follow ctx->disable and ctx->forbid */
 void  m68k_nest_counts(struct M68KEmuContext *ctx);
 void  m68k_gil_release(struct M68KEmuContext *ctx);

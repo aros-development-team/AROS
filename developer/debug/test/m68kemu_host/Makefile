@@ -336,6 +336,18 @@ test-exec-forbid-regs-sanitize:
 
 .PHONY: test-execbase-private test-execbase-private-sanitize test-exec-forbid-regs test-exec-forbid-regs-sanitize
 
+# ExecBase ThisTask follows the guest task that takes the GIL.
+EXECBASE_THISTASK_ARGS ?=
+test: test-execbase-thistask
+
+test-execbase-thistask:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_execbase_thistask.py" --cc "$(CC)" $(EXECBASE_THISTASK_ARGS)
+
+test-execbase-thistask-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_execbase_thistask.py" --cc "$(CC)" --sanitize $(EXECBASE_THISTASK_ARGS)
+
+.PHONY: test-execbase-thistask test-execbase-thistask-sanitize
+
 # The records of the BOOPSI classes a 68k program makes, across their first block
 CLASS_STORAGE_ARGS ?=
 test: test-class-storage

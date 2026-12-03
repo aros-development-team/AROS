@@ -68,6 +68,8 @@ static void shadow_sync(struct M68KEmuContext *ctx,const struct M68KStructLayout
 static void m68k_task_stack(struct M68KEmuContext *ctx,ULONG a,struct Task *task) { (void)ctx;(void)a;(void)task; }
 static void m68k_process_streams(struct M68KEmuContext *ctx,ULONG a,struct Task *task) { (void)ctx;(void)a;(void)task; }
 static struct Task *FindTask(const void *name) { (void)name;return current; }
+static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG addr)
+{ (void)ctx; (void)task; (void)addr; }
 #include "process.inc"
 #include "lifetime.inc"
 static char *native_get(struct M68KEmuContext *ctx,void *cpu) { (void)ctx;(void)cpu;++native_gets;return (char *)native_args; }
