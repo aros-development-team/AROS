@@ -642,3 +642,13 @@ test-socket-descriptors-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_socket_descriptors.py" --cc "$(CC)" --sanitize $(SOCKET_BRIDGE_ARGS)
 
 .PHONY: test-socket-descriptors test-socket-descriptors-sanitize
+
+test: test-socket-error-strings
+
+test-socket-error-strings:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_socket_error_strings.py" --cc "$(CC)" $(SOCKET_BRIDGE_ARGS)
+
+test-socket-error-strings-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_socket_error_strings.py" --cc "$(CC)" --sanitize $(SOCKET_BRIDGE_ARGS)
+
+.PHONY: test-socket-error-strings test-socket-error-strings-sanitize

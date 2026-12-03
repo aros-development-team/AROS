@@ -67,7 +67,10 @@
 #define SOCK_NETDB_HOST     0
 #define SOCK_NETDB_SERV     768
 #define SOCK_NETDB_NTOA     1008
-#define SOCK_NETDB_SIZE     1024
+#define SOCK_ERROR_TEXT_MAX 80
+#define SOCK_NETDB_ERRNO    1024
+#define SOCK_NETDB_HERRNO   (SOCK_NETDB_ERRNO + SOCK_ERROR_TEXT_MAX)
+#define SOCK_NETDB_SIZE     (SOCK_NETDB_HERRNO + SOCK_ERROR_TEXT_MAX)
 
 /* ---------------------------------------------------------------------- */
 /* conversions: pure, no native call                                       */
@@ -324,19 +327,41 @@ static ULONG sock_netdb(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
     return ts->sock_netdb;
 }
 
-/* Transfer scalar tags through a native TagItem, with no guest pointer. */
-static BOOL sock_native_tag(struct Library *SocketBase, ULONG tag, ULONG *value)
+/* Transfer a value through a native TagItem without passing a guest pointer. */
+static BOOL sock_native_tag(struct Library *SocketBase, ULONG tag, IPTR *value)
 {
     struct TagItem tags[] = {
-        { tag, (IPTR)*value },
+        { tag, *value },
         { TAG_DONE, 0 }
     };
 
     (void)SocketBase;
     if (SocketBaseTagList(tags) != 0)
         return FALSE;
-    *value = (ULONG)tags[0].ti_Data;
+    *value = tags[0].ti_Data;
     return TRUE;
+}
+
+/* The native tag returns a pointer. Only the guest copy crosses the bridge. */
+static ULONG sock_error_text(struct M68KEmuContext *ctx, struct M68KTaskState *ts,
+                             ULONG code, ULONG error)
+{
+    struct Library *SocketBase = sock_base(ts);
+    IPTR value = error;
+    const char *text;
+    ULONG b, dest, len;
+
+    if (!SocketBase || !sock_native_tag(SocketBase, SBTM_GETVAL(code), &value) || !value)
+        return 0;
+    if (!(b = sock_netdb(ctx, ts)))
+        return 0;
+    dest = b + (code == SBTC_ERRNOSTRPTR ? SOCK_NETDB_ERRNO : SOCK_NETDB_HERRNO);
+    text = (const char *)value;
+    len = strnlen(text, SOCK_ERROR_TEXT_MAX - 1);
+    memcpy(ctx->mem + dest, text, len);
+    ctx->mem[dest + len] = 0;
+    m68k_engine_invalidate(ctx);
+    return dest;
 }
 
 static void sock_store_herrno(struct M68KEmuContext *ctx, struct M68KTaskState *ts,
@@ -905,7 +930,7 @@ static IPTR thunk_socket_gethostbyname(struct M68KEmuContext *ctx, void *cpu)
     m68k_gil_obtain(ctx);
     if (!he || he->h_addrtype != AF_INET || he->h_length != 4)
     {
-        ULONG error = 0;
+        IPTR error = 0;
 
         if (ts->sock_herrno_ptr && sock_native_tag(SocketBase, SBTM_GETVAL(SBTC_HERRNO), &error))
             sock_store_herrno(ctx, ts, error);
@@ -1055,7 +1080,7 @@ static IPTR thunk_socket_SocketBaseTagList(struct M68KEmuContext *ctx, void *cpu
             BOOL set = (tag & SBTF_SET) != 0;
             ULONG code = SBTM_CODE(tag);
             ULONG cell = (tag & SBTF_REF) ? data : p - 4;
-            ULONG value = 0;
+            IPTR value = 0;
 
             if (!sock_buffer(ctx, cell, 4, !set))
                 return index;
@@ -1069,6 +1094,20 @@ static IPTR thunk_socket_SocketBaseTagList(struct M68KEmuContext *ctx, void *cpu
                     else
                         m68k_write32(ctx, cell, (ULONG)ts->sock_errno);
                     break;
+                case SBTC_ERRNOSTRPTR:
+                case SBTC_HERRNOSTRPTR:
+                {
+                    ULONG text;
+
+                    if (set || !m68k_write_allowed(ctx, cell))
+                        return index;
+                    text = sock_error_text(ctx, ts, code, m68k_read32(ctx, cell));
+                    /* Callers such as net.lib's strerror ignore the tag status. */
+                    m68k_write32(ctx, cell, text);
+                    if (!text)
+                        return index;
+                    break;
+                }
                 case SBTC_ERRNOBYTEPTR:
                 case SBTC_ERRNOWORDPTR:
                 case SBTC_ERRNOLONGPTR:

@@ -130,8 +130,20 @@ static ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *c, UWORD id, const char
 }
 
 /* the program's heap: one block for the task's netdb */
-static int heap_allocs, heap_frees, heap_full; static ULONG heap_freed_size;
-static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *c, ULONG size, ULONG req) { (void)c; (void)size; (void)req; if (heap_full) return 0; heap_allocs++; return 0x8000; }
+static int heap_allocs, heap_frees, heap_full;
+static ULONG heap_allocated_size, heap_freed_size;
+static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *c, ULONG size, ULONG req)
+{
+    ULONG base = current_ts == &the_ts ? 0x8000 : 0xA000;
+
+    if (heap_full || !size || base + size > c->mem_size)
+        return 0;
+    heap_allocs++;
+    heap_allocated_size = size;
+    if (req & MEMF_CLEAR)
+        memset(c->mem + base, 0, size);
+    return base;
+}
 static void M68KEmu_HeapFree(struct M68KEmuContext *c, ULONG a, ULONG size) { (void)c; (void)a; heap_frees++; heap_freed_size = size; }
 
 /* native calls, recording */
@@ -210,12 +222,28 @@ static char last_proto[40];
 static struct servent *getservbyname(const char *n, const char *p) { native_calls++; strcpy(last_name, n); strcpy(last_proto, p ? p : "(null)"); return strcmp(n, "http") ? NULL : &se_http; }
 static LONG gethostname(char *n, size_t l) { native_calls++; if (l) snprintf(n, l, "%s", "aros-qemu"); return nret; }
 static struct TagItem tl_seen[4]; static int tl_calls;
+static const char native_errno_35[] = "Resource temporarily unavailable";
+static const char native_herrno_1[] = "Unknown host";
+static char native_long_error[160];
 static ULONG SocketBaseTagList(struct TagItem *t)
 {
     ULONG code = SBTM_CODE(t[0].ti_Tag);
     tl_seen[tl_calls & 3] = t[0]; tl_calls++;
     if (t[1].ti_Tag != TAG_DONE) return 2;
     if (t[0].ti_Tag & SBTF_SET) return 0;
+    if (code == SBTC_ERRNOSTRPTR || code == SBTC_HERRNOSTRPTR)
+    {
+        const char *text = "Errlist lookup error";
+
+        if (code == SBTC_ERRNOSTRPTR && t[0].ti_Data == 35)
+            text = native_errno_35;
+        else if (code == SBTC_ERRNOSTRPTR && t[0].ti_Data == 61)
+            text = native_long_error;
+        else if (code == SBTC_HERRNOSTRPTR && t[0].ti_Data == 1)
+            text = native_herrno_1;
+        t[0].ti_Data = (IPTR)text;
+        return 0;
+    }
     if (code == SBTC_HERRNO) { t[0].ti_Data = (IPTR)herr_now; return 0; }
     if (code == SBTC_DTABLESIZE) { t[0].ti_Data = (IPTR)native_dtable; return 0; }
     if (code >= SBTC_BREAKMASK && code <= SBTC_SIGEVENTMASK) { t[0].ti_Data = 0x2000; return 0; }
@@ -529,7 +557,7 @@ enum {
     TEST_NETDB_HOST = 0,
     TEST_NETDB_SERV = 768,
     TEST_NETDB_NTOA = 1008,
-    TEST_NETDB_SIZE = 1024
+    TEST_NETDB_SIZE = 1184
 };
 
 static void test_netdb_and_handover(void)

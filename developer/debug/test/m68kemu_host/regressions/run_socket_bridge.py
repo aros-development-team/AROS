@@ -47,6 +47,7 @@ def prepare(root, out):
                  'SBTC_ERRNO', 'SBTC_ERRNOBYTEPTR', 'SBTC_ERRNOWORDPTR',
                  'SBTC_ERRNOLONGPTR', 'SBTC_LOGTAGPTR', 'SBTC_BREAKMASK',
                  'SBTC_HERRNOLONGPTR', 'SBTC_HERRNO', 'SBTC_DTABLESIZE',
+                 'SBTC_ERRNOSTRPTR', 'SBTC_HERRNOSTRPTR',
                  'SBTC_SIGIOMASK', 'SBTC_SIGURGMASK', 'SBTC_SIGEVENTMASK',
                  'M68K_LIB_VERSION')
     text = '\n'.join((root / p).read_text(encoding='latin-1') for p in headers)

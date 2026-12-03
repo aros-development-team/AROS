@@ -1946,3 +1946,15 @@ both signed descriptor arguments, native dup errors, event signal and socket
 mask configuration, descriptor zero with an event, an empty queue, and
 rejection of invalid output cells before dequeuing. The message vectors
 report EOPNOTSUPP while guest msghdr conversion is unavailable.
+
+### Socket error strings
+
+```sh
+make -C developer/debug/test/m68kemu_host test-socket-error-strings
+make -C developer/debug/test/m68kemu_host test-socket-error-strings-sanitize
+```
+
+The focused fixture exercises the GETVAL tag used by net.lib's strerror
+and the GETREF sequence used by herror. It checks errno 35 against native
+text, bounded copies, guest offsets, independent task and error slots,
+tag errors, and task cleanup.
