@@ -9,3 +9,5 @@ Test applications should have these properties:
 - be silent when no error happens
 - return error codes and print additional hints with the bug() function
   in case error happens
+
+Run `make -C developer/debug/test/ahi_filesave_host check` from the source root to check AHI filesave header sizes and offsets on an LP64 host.

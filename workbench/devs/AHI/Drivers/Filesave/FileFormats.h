@@ -43,8 +43,8 @@ typedef struct {
 // 80 bit IEEE Standard 754 floating point number
 
 typedef struct {
-    unsigned short	exponent;		// Exponent, bit #15 is sign bit for mantissa
-    unsigned long	mantissa[2];		// 64 bit mantissa
+    UWORD		exponent;		// Exponent, bit #15 is sign bit for mantissa
+    ULONG		mantissa[2];		// 64 bit mantissa
 } extended;
 
 // Audio Interchange Format chunk data
@@ -59,9 +59,9 @@ typedef struct {
 // "COMM" chunk header
 
 typedef struct {
-    short		numChannels;		// Number of channels
-    unsigned long	numSampleFrames;	// Number of sample frames
-    short		sampleSize;		// Number of bits per sample point
+    WORD		numChannels;		// Number of channels
+    ULONG		numSampleFrames;	// Number of sample frames
+    WORD		sampleSize;		// Number of bits per sample point
     extended	sampleRate;		// Replay rate in samples per second
 } CommonChunk;
 
@@ -70,11 +70,11 @@ typedef struct {
 #define NO_COMPRESSION MAKE_ID('N','O','N','E') // No sound compression
 
 typedef struct {
-    short		numChannels;		// Number of channels
-    unsigned long	numSampleFrames;	// Number of sample frames
-    short		sampleSize;		// Number of bits per sample point
+    WORD		numChannels;		// Number of channels
+    ULONG		numSampleFrames;	// Number of sample frames
+    WORD		sampleSize;		// Number of bits per sample point
     extended	sampleRate;		// Replay rate in samples per second
-    unsigned long	compressionType;	// Compression type
+    ULONG		compressionType;	// Compression type
     char		compressionName[(sizeof("not compressed") + 1) & (~1)];
 } ExtCommonChunk;
 
@@ -82,14 +82,14 @@ typedef struct {
 // "SSND" chunk header
 
 typedef struct {
-    unsigned long	offset, 		// Offset to sound data, for block alignment
-               blockSize;		// Size of block data is aligned to
+    ULONG		offset;			// Offset to sound data, for block alignment
+    ULONG		blockSize;		// Size of block data is aligned to
 } SampledSoundHeader;
 
 // "FVER" chunk header
 
 typedef struct {
-    long		timestamp;		// Format version creation date
+    LONG		timestamp;		// Format version creation date
 } FormatVersionHeader;
 
 #define AIFCVersion1 0xA2805140 		// "AIFC" file format version #1
@@ -152,12 +152,12 @@ struct EIGHTSVXheader {
 
 
 typedef struct {
-    unsigned short	formatTag;
-    unsigned short	numChannels;
-    unsigned long	samplesPerSec;
-    unsigned long	avgBytesPerSec;
-    unsigned short	blockAlign;
-    unsigned short	bitsPerSample;
+    UWORD		formatTag;
+    UWORD		numChannels;
+    ULONG		samplesPerSec;
+    ULONG		avgBytesPerSec;
+    UWORD		blockAlign;
+    UWORD		bitsPerSample;
 } FormatChunk;
 
 #define WAVE_PCM 1
@@ -184,6 +184,22 @@ struct WAVEheader {
 
 #if !defined( __mc68000__)
 #pragma pack()
+#endif
+
+#ifdef __AROS__
+/* The writer uses these sizes for chunk lengths and writes the structs directly. */
+_Static_assert(sizeof(Voice8Header) == 20, "8SVX VHDR chunk size");
+_Static_assert(sizeof(extended) == 10, "AIFF extended sample rate size");
+_Static_assert(sizeof(CommonChunk) == 18, "AIFF COMM chunk size");
+_Static_assert(sizeof(ExtCommonChunk) == 38, "AIFC COMM chunk size");
+_Static_assert(sizeof(SampledSoundHeader) == 8, "AIFF SSND fields before sample data");
+_Static_assert(sizeof(FormatVersionHeader) == 4, "AIFC FVER chunk size");
+_Static_assert(sizeof(FormatChunk) == 16, "WAV PCM fmt chunk size");
+_Static_assert(sizeof(struct EIGHTSVXheader) == 48, "8SVX header size");
+_Static_assert(sizeof(struct AIFFheader) == 54, "AIFF header size");
+_Static_assert(sizeof(struct AIFCheader) == 86, "AIFC header size");
+_Static_assert(sizeof(struct WAVEheader) == 44, "WAV header size");
+_Static_assert(sizeof(struct STUDIO16FILE) == S16FILEHEADERSIZE, "Studio16 header size");
 #endif
 
 #endif /* AHI_Drivers_Filesave_FileFormats_h */
