@@ -50,6 +50,8 @@ def run(args, output):
     ]
     if args.sanitize:
         command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
+    if args.owner_reuse:
+        command += ['-DFIXTURE_TEST_AUDIO_OWNER_REUSE=1']
     subprocess.run(command, check=True)  # nosec B603 - developer-selected compiler or the fixture just built
     return subprocess.run([exe]).returncode  # nosec B603 - developer-selected compiler or the fixture just built
 
@@ -61,6 +63,7 @@ def main():
     parser.add_argument('--build-dir', type=Path)
     parser.add_argument('--cc', default=os.environ.get('CC', 'cc'))
     parser.add_argument('--sanitize', action='store_true')
+    parser.add_argument('--owner-reuse', action='store_true')
     parser.add_argument('--prepare-only', action='store_true')
     args = parser.parse_args()
     if args.build_dir:

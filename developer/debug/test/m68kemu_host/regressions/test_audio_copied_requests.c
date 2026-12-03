@@ -290,7 +290,7 @@ static LONG OpenDevice(CONST_STRPTR name, ULONG unit, struct IORequest *io, ULON
     if (ia->ioa_Length && ia->ioa_Data)
     {
         io->io_Unit = (struct Unit *)(IPTR)ia->ioa_Data[0];
-        ia->ioa_AllocKey = 0x7152;
+        ia->ioa_AllocKey = 0x7151 + opens;
     }
     return 0;
 }
@@ -488,11 +488,85 @@ static void test_copy_lifecycle(struct M68KEmuContext *ctx, struct Cpu *cpu)
     CHECK(thunk_exec_GetMsg(ctx, cpu) == unread);
 }
 
+#ifdef FIXTURE_TEST_AUDIO_OWNER_REUSE
+static void test_owner_reuse(struct M68KEmuContext *ctx, struct Cpu *cpu)
+{
+    const ULONG other = 0x560;
+    struct M68KIoMap *first, *second, *map;
+    struct IORequest *native;
+    unsigned previous_aborts;
+
+    open_audio(ctx, cpu);
+    first = io_find(ctx, REQ);
+    cpu->a[1] = other;
+    m68k_write32(ctx, other + IO_REPLYPORT, DONE_PORT);
+    m68k_write32(ctx, other + IOA_DATA, MASKS + 1);
+    m68k_write32(ctx, other + IOA_LENGTH, 1);
+    ctx->mem[MASKS + 1] = 2;
+    CHECK(m68k_OpenDevice(ctx, cpu) == 0);
+    second = io_find(ctx, other);
+    CHECK(first && second && m68k_read16(ctx, other + IOA_ALLOCKEY) !=
+                             m68k_read16(ctx, REQ + IOA_ALLOCKEY));
+
+    copy_control(ctx, cpu, COPY, START_PORT);
+    map = io_find(ctx, COPY);
+    if (!map)
+    {
+        CHECK(map != NULL);
+        goto close_opens;
+    }
+    native = map->native;
+    CHECK(map->audio_owner == first);
+
+    /* Reusing an address cannot take a request away from its queued reply. */
+    memcpy(ctx->mem + COPY, ctx->mem + other, IOA_SIZE);
+    m68k_write32(ctx, COPY + IO_REPLYPORT, REUSED_PORT);
+    guest_cmd(ctx, COPY, CMD_WRITE, 0);
+    CHECK(m68k_DoIO(ctx, cpu) == (IPTR)(LONG)IOERR_NOCMD);
+    CHECK(map->audio_owner == first && map->native == native);
+    cpu->a[0] = START_PORT;
+    CHECK(thunk_exec_GetMsg(ctx, cpu) == COPY);
+    CHECK(((struct IOAudio *)native)->ioa_AllocKey == m68k_read16(ctx, REQ + IOA_ALLOCKEY));
+
+    memcpy(ctx->mem + COPY, ctx->mem + other, IOA_SIZE);
+    m68k_write32(ctx, COPY + IO_REPLYPORT, REUSED_PORT);
+    m68k_write32(ctx, COPY + IOA_DATA, SAMPLE);
+    m68k_write32(ctx, COPY + IOA_LENGTH, 12);
+    guest_cmd(ctx, COPY, CMD_WRITE, 0);
+    m68k_SendIO(ctx, cpu);
+    CHECK(map->audio_owner == second && map->native == native);
+    CHECK(((struct IOAudio *)native)->ioa_AllocKey == m68k_read16(ctx, other + IOA_ALLOCKEY));
+    CHECK(!CheckIO(native));
+
+close_opens:
+    previous_aborts = aborts;
+    cpu->a[1] = REQ;
+    m68k_CloseDevice(ctx, cpu);
+    CHECK(opens == 1 && aborts == previous_aborts);
+    map = io_find(ctx, COPY);
+    CHECK(map && map->audio_owner == second && !CheckIO(map->native));
+    if (map)
+    {
+        ReplyMsg(&map->native->io_Message);
+        cpu->a[0] = REUSED_PORT;
+        CHECK(thunk_exec_GetMsg(ctx, cpu) == COPY);
+        CHECK(thunk_exec_GetMsg(ctx, cpu) == 0);
+    }
+    cpu->a[1] = other;
+    m68k_CloseDevice(ctx, cpu);
+    CHECK(opens == 0 && io_find(ctx, COPY) == NULL);
+    CHECK(bad_unlinks == 0);
+}
+#endif
+
 int main(void)
 {
     UBYTE mem[4096] = { 0 };
     struct M68KEmuContext ctx = { .mem = mem, .mem_size = sizeof(mem) };
     struct Cpu cpu = { 0 };
+#ifdef FIXTURE_TEST_AUDIO_OWNER_REUSE
+    test_owner_reuse(&ctx, &cpu);
+#else
     struct IORequest *copy;
 
     open_audio(&ctx, &cpu);
@@ -539,6 +613,7 @@ int main(void)
     m68k_CloseDevice(&ctx, &cpu);
     CHECK(opens == 0 && io_find(&ctx, COPY) == NULL);
     CHECK(bad_unlinks == 0);
+#endif
     FreeVec(shadow_lookup(&ctx, DONE_PORT));
     FreeVec(shadow_lookup(&ctx, START_PORT));
     FreeVec(shadow_lookup(&ctx, REUSED_PORT));

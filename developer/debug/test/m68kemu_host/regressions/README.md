@@ -1820,3 +1820,14 @@ and START, then expects one successful reply each at the resumed cycle
 boundary. It also checks that FLUSH while stopped aborts a pending waiter.
 Pass `--source-root /path/to/aros` through `AUDIO_STOP_WAITCYCLE_ARGS` to
 check the parent sources.
+
+## Reusing a copied IOAudio address across two opens
+
+Run `make -C developer/debug/test/m68kemu_host test-audio-copy-owner` or
+add `-sanitize` to the target. The `--owner-reuse` fixture opens audio
+twice with different keys. It checks that an unread final reply prevents
+resubmission, then overwrites the collected copy at the same guest address
+with the second open's key. Closing the first open must leave the write
+running and its final reply must arrive on the second copy's port.
+Pass `--source-root /path/to/aros` through `AUDIO_COPY_OWNER_ARGS` to
+check the parent sources.

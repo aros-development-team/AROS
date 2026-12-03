@@ -301,27 +301,12 @@ static BOOL audio_copy_reply_port(struct M68KEmuContext *ctx, struct M68KIoMap *
     return TRUE;
 }
 
-/* A copied request shares the device open and owns its own native message. */
-static struct M68KIoMap *io_submit_map(struct M68KEmuContext *ctx, ULONG addr)
+static struct M68KIoMap *audio_open_owner(struct M68KEmuContext *ctx, UWORD key,
+                                         struct M68KIoMap *owner)
 {
-    struct M68KIoMap *m = io_find(ctx, addr), *owner = NULL;
-    ULONG base;
-    UWORD key;
+    if (owner && (UWORD)((struct IOAudio *)owner->native)->ioa_AllocKey == key)
+        return owner;
 
-    if (m)
-    {
-        if (m->audio_owner &&
-            (!CheckIO(m->native) || m->native->io_Message.mn_Node.ln_Type == NT_REPLYMSG ||
-             !audio_copy_reply_port(ctx, m)))
-            return NULL;
-        return m;
-    }
-    if (!m68k_in_mem(ctx, addr, IOA_SIZE))
-        return NULL;
-    base = m68k_read32(ctx, addr + IO_DEVICE);
-    if (!base || base != M68KEmu_FindLibBase(ctx, "audio.device"))
-        return NULL;
-    key = m68k_read16(ctx, addr + IOA_ALLOCKEY);
     for (ULONG i = 0; i < M68KEMU_MAX_IOREQS; i++)
     {
         struct M68KIoMap *entry = &ctx->ioreqs[i];
@@ -330,7 +315,38 @@ static struct M68KIoMap *io_submit_map(struct M68KEmuContext *ctx, ULONG addr)
             (!owner || (UWORD)((struct IOAudio *)entry->native)->ioa_AllocKey == key))
             owner = entry;
     }
-    if (!owner || !(m = io_free_slot(ctx)))
+    /* A copy can allocate its own key, or submit before it has one. */
+    return owner;
+}
+
+/* A copied request shares the device open and owns its own native message. */
+static struct M68KIoMap *io_submit_map(struct M68KEmuContext *ctx, ULONG addr)
+{
+    struct M68KIoMap *m = io_find(ctx, addr), *owner;
+    ULONG base;
+
+    if (m && !m->audio_owner)
+        return m;
+    if (!m68k_in_mem(ctx, addr, IOA_SIZE))
+        return NULL;
+    base = m68k_read32(ctx, addr + IO_DEVICE);
+    if (!base || base != M68KEmu_FindLibBase(ctx, "audio.device"))
+        return NULL;
+    owner = audio_open_owner(ctx, m68k_read16(ctx, addr + IOA_ALLOCKEY),
+                             m ? m->audio_owner : NULL);
+    if (!owner)
+        return NULL;
+    if (m)
+    {
+        if (!CheckIO(m->native) || m->native->io_Message.mn_Node.ln_Type == NT_REPLYMSG ||
+            (owner != m->audio_owner && !audio_copy_idle(ctx, m)) ||
+            !audio_copy_reply_port(ctx, m))
+            return NULL;
+        m->audio_owner = owner;
+        m->native->io_Device = owner->native->io_Device;
+        return m;
+    }
+    if (!(m = io_free_slot(ctx)))
         return NULL;
 
     m->native = AllocVec(sizeof(struct IOAudio), MEMF_PUBLIC | MEMF_CLEAR);
