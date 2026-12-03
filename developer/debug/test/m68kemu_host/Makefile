@@ -251,6 +251,16 @@ test-bitmap-result-sanitize:
 
 # Generated shadow layouts follow the build: ordinary fixture in test, sanitizer optional.
 SHADOW_LAYOUTS_ARGS ?=
+test: test-cgx-rastport
+
+test-cgx-rastport:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_cgx_rastport.py" --cc "$(CC)" $(CGX_RASTPORT_ARGS)
+
+test-cgx-rastport-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_cgx_rastport.py" --cc "$(CC)" --sanitize $(CGX_RASTPORT_ARGS)
+
+.PHONY: test-cgx-rastport test-cgx-rastport-sanitize
+
 test: test-shadow-layouts
 
 test-shadow-layouts:
