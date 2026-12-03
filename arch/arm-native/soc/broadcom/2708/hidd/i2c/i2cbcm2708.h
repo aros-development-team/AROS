@@ -30,7 +30,8 @@ extern OOP_AttrBase HiddI2CBCM2708AttrBase;
 
 enum
 {
-    /* 0 = GPIO 0/1 (HAT EEPROM), 1 = GPIO 2/3 (header, default) [I.G] */
+    /* 0 = GPIO 0/1 (HAT EEPROM), 1 = GPIO 2/3 (header, default),
+       2 = GPIO 44/45 (Pi 3 camera connector, BSC0 as unit 0) [I.G] */
     aoHidd_I2C_BCM2708_Unit,
 
     num_Hidd_I2C_BCM2708_Attrs

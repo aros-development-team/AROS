@@ -25,13 +25,15 @@
 #define BSC_BUS_HZ              100000
 #define BSC_SPIN_LIMIT          1000000UL
 
-#define BSC_UNITS               2
+#define BSC_UNITS               3
 
 struct bsc_unit
 {
     struct SignalSemaphore  lock;       /* one transaction at a time */
+    struct SignalSemaphore *ctrl;       /* the controller's: units 0 and 2 share BSC0 */
     IPTR                    base;
     UBYTE                   sda, scl;   /* GPIO pins */
+    UBYTE                   func;       /* their alternate function */
     BOOL                    ready;      /* pins muxed, divider set */
 };
 
@@ -45,6 +47,7 @@ struct bsc_staticdata
     OOP_Class           *i2cDrvClass;
     IPTR                 periiobase;
     struct bsc_unit      unit[BSC_UNITS];
+    struct bsc_unit     *bsc0pins;      /* the unit whose pins BSC0 drives now */
 };
 
 struct i2cbcm2708base
