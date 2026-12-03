@@ -1318,7 +1318,15 @@ static void mj_text(struct M68KEngExit *x, const char *s)
 
 enum { FP_LONG, FP_SINGLE, FP_EXTENDED, FP_PACKED, FP_WORD, FP_DOUBLE, FP_BYTE };
 enum { FP_REG_MOVE = 0, FP_LOAD = 2, FP_STORE, FP_CONTROL_LOAD, FP_CONTROL_STORE };
+enum { FP_NEAREST, FP_TO_ZERO, FP_DOWN, FP_UP };
+enum
+{
+    FP_SNAN = 0x4000, FP_OPERR = 0x2000, FP_OVFL = 0x1000,
+    FP_UNFL = 0x0800, FP_INEX2 = 0x0200
+};
+#define FP_BIAS 16383
 #define FP_INTEGER_BIT (UINT64_C(1) << 63)
+#define FP_QUIET_BIT (FP_INTEGER_BIT >> 1)
 
 struct HJFloat
 {
@@ -1326,8 +1334,30 @@ struct HJFloat
     uint16_t se;
 };
 
-/* Widen binary and signed integer operands without using host FP.
-   Extended operands go through the raw 80-bit path. */
+struct HJFloatFormat
+{
+    unsigned fraction;
+    int min_exp, max_exp;
+};
+
+static const struct HJFloatFormat fpu_precision[] =
+{
+    {63, -FP_BIAS, FP_BIAS}, {23, -126, 127}, {52, -1022, 1023}
+};
+
+/* All operands arrive as integer bits. Normalize finite nonzero magnitudes
+   for numerical work, allowing the exponent to go below the format limit. */
+static int fpu_normalize(uint64_t *sig, int exponent)
+{
+    while (!(*sig & FP_INTEGER_BIT))
+    {
+        *sig <<= 1;
+        exponent--;
+    }
+    return exponent;
+}
+
+/* Exact widening of binary and signed integer sources. */
 static struct HJFloat fpu_decode_scalar(unsigned format, uint64_t bits, unsigned size)
 {
     struct HJFloat value;
@@ -1336,8 +1366,9 @@ static struct HJFloat fpu_decode_scalar(unsigned format, uint64_t bits, unsigned
 
     if (format == FP_SINGLE || format == FP_DOUBLE)
     {
-        unsigned frac = format == FP_SINGLE ? 23 : 52;
-        unsigned bias = format == FP_SINGLE ? 127 : 1023;
+        const struct HJFloatFormat *fmt = &fpu_precision[format == FP_SINGLE ? 1 : 2];
+        unsigned frac = fmt->fraction;
+        unsigned bias = fmt->max_exp;
         unsigned exp = (unsigned)(bits >> frac) & (2 * bias + 1);
 
         sign = (unsigned)(bits >> (size * 8 - 1));
@@ -1365,79 +1396,139 @@ static struct HJFloat fpu_decode_scalar(unsigned format, uint64_t bits, unsigned
 
     if (value.sig)
     {
-        while (!(value.sig & FP_INTEGER_BIT))
-        {
-            value.sig <<= 1;
-            exponent--;
-        }
-        value.se = (uint16_t)(sign << 15 | (unsigned)(exponent + 16383));
+        exponent = fpu_normalize(&value.sig, exponent);
+        value.se = (uint16_t)(sign << 15 | (unsigned)(exponent + FP_BIAS));
     }
     else
         value.se = (uint16_t)(sign << 15);
     return value;
 }
 
-/* Return a result only when no bits or range are lost. Check this before
-   resolving an indirect EA, which can read through the host. */
-static int fpu_encode_exact(struct HJFloat value, unsigned format, unsigned size, uint64_t *bits)
+static int fpu_round_away(unsigned mode, int negative)
 {
+    return negative ? mode == FP_DOWN : mode == FP_UP;
+}
+
+/* Round at the destination quantum. The bits below guard (round and
+   sticky) only need to distinguish a tie from a value above it. */
+static uint64_t fpu_round_sig(uint64_t sig, unsigned shift, unsigned mode,
+                              int negative, unsigned *status)
+{
+    uint64_t kept, guard;
+    int sticky;
+
+    if (!shift)
+        return sig;
+    kept = shift < 64 ? sig >> shift : 0;
+    guard = shift <= 64 ? UINT64_C(1) << (shift - 1) : 0;
+    sticky = shift > 64 ? sig != 0 : (sig & (guard - 1)) != 0;
+    if (!(sig & guard) && !sticky)
+        return kept;
+    *status |= FP_INEX2;
+    if (mode == FP_NEAREST)
+        return kept + ((sig & guard) && (sticky || (kept & 1)));
+    return kept + fpu_round_away(mode, negative);
+}
+
+static struct HJFloat fpu_quiet(struct HJFloat value, unsigned *status)
+{
+    if ((value.se & 0x7FFF) == 0x7FFF && (value.sig & ~FP_INTEGER_BIT) &&
+        !(value.sig & FP_QUIET_BIT))
+    {
+        value.sig |= FP_QUIET_BIT;
+        *status |= FP_SNAN;
+    }
+    return value;
+}
+
+/* Keep the result in extended fields. A narrow subnormal has its
+   destination's minimum exponent and a clear explicit integer bit. */
+static struct HJFloat fpu_round_float(struct HJFloat value, const struct HJFloatFormat *fmt,
+                                      unsigned mode, unsigned *status)
+{
+    unsigned sign = value.se & 0x8000;
+    int exponent = (value.se & 0x7FFF) - FP_BIAS;
+    unsigned low_bits = 63 - fmt->fraction;
+    unsigned shift = low_bits;
+    uint64_t limit = UINT64_MAX >> low_bits;
+
+    if (exponent == FP_BIAS + 1)
+        return fpu_quiet(value, status);
+    if (!value.sig)
+        return (struct HJFloat){0, (uint16_t)sign};
+    exponent = fpu_normalize(&value.sig, exponent);
+    if (exponent < fmt->min_exp)
+    {
+        *status |= FP_UNFL;
+        shift += fmt->min_exp - exponent;
+        exponent = fmt->min_exp;
+    }
+    value.sig = fpu_round_sig(value.sig, shift, mode, sign != 0, status);
+    if (value.sig > limit)
+    {
+        value.sig >>= 1;
+        exponent++;
+    }
+    if (exponent > fmt->max_exp)
+    {
+        *status |= FP_OVFL | FP_INEX2;
+        if (mode == FP_NEAREST || fpu_round_away(mode, sign != 0))
+            return (struct HJFloat){0, (uint16_t)(sign | 0x7FFF)};
+        value.sig = limit;
+        exponent = fmt->max_exp;
+    }
+    value.sig <<= low_bits;
+    value.se = (uint16_t)(sign | (value.sig ? exponent + FP_BIAS : 0));
+    return value;
+}
+
+static uint64_t fpu_binary_bits(struct HJFloat value, const struct HJFloatFormat *fmt)
+{
+    unsigned frac = fmt->fraction;
+    unsigned sign_pos = frac == 23 ? 31 : 63;
     unsigned exp = value.se & 0x7FFF;
-    unsigned sign = value.se >> 15;
-    int exponent = (int)exp - 16383;
-    unsigned shift;
+    uint64_t payload = (value.sig & ~FP_INTEGER_BIT) >> (63 - frac);
 
-    if (format == FP_SINGLE || format == FP_DOUBLE)
+    if (exp == 0x7FFF)
+        exp = 2 * fmt->max_exp + 1;
+    else if (value.sig & FP_INTEGER_BIT)
+        exp = (unsigned)((int)exp - FP_BIAS + fmt->max_exp);
+    else
+        exp = 0;
+    return (uint64_t)(value.se >> 15) << sign_pos | (uint64_t)exp << frac | payload;
+}
+
+static uint64_t fpu_integer_bits(struct HJFloat value, unsigned size, unsigned mode,
+                                 unsigned *status)
+{
+    unsigned width = size * 8;
+    uint64_t bound = UINT64_C(1) << (width - 1);
+    int negative = (value.se & 0x8000) != 0;
+    int exponent = (value.se & 0x7FFF) - FP_BIAS;
+    uint64_t magnitude;
+
+    if (exponent == FP_BIAS + 1 && (value.sig & ~FP_INTEGER_BIT))
     {
-        unsigned frac = format == FP_SINGLE ? 23 : 52;
-        int bias = format == FP_SINGLE ? 127 : 1023;
-        uint64_t fraction = value.sig & ~FP_INTEGER_BIT;
-
-        *bits = (uint64_t)sign << (size * 8 - 1);
-        shift = 63 - frac;
-        if (exp == 0x7FFF)
-        {
-            /* Signaling NaNs need the exception and quieting path. */
-            if (fraction && !(fraction & (FP_INTEGER_BIT >> 1)))
-                return 0;
-            *bits |= (uint64_t)(2 * bias + 1) << frac;
-        }
-        else if (!exp && !value.sig)
-            return 1;
-        else
-        {
-            if (!exp || !(value.sig & FP_INTEGER_BIT) || exponent > bias)
-                return 0;
-            if (exponent >= 1 - bias)
-                *bits |= (uint64_t)(exponent + bias) << frac;
-            else
-            {
-                shift += (unsigned)(1 - bias - exponent);
-                fraction = value.sig;
-            }
-        }
-        if (shift >= 64 || (fraction & ((UINT64_C(1) << shift) - 1)))
-            return 0;
-        *bits |= fraction >> shift;
-        return 1;
+        value = fpu_quiet(value, status);
+        if (!(*status & FP_SNAN))
+            *status |= FP_OPERR;
+        return value.sig >> (64 - width);
     }
-
-    *bits = 0;
-    if (!exp && !value.sig)
-        return 1;
-    if (exponent < 0 || exponent >= (int)(size * 8) - 1 + (int)sign ||
-        !(value.sig & FP_INTEGER_BIT))
+    if (!value.sig && exponent != FP_BIAS + 1)
         return 0;
-    shift = 63 - (unsigned)exponent;
-    if (value.sig & ((UINT64_C(1) << shift) - 1))
-        return 0;
-    *bits = value.sig >> shift;
-    if (sign)
+    if (exponent != FP_BIAS + 1)
     {
-        if (*bits > (UINT64_C(1) << (size * 8 - 1)))
-            return 0;
-        *bits = (UINT64_C(1) << (size * 8)) - *bits;
+        exponent = fpu_normalize(&value.sig, exponent);
+        if (exponent < (int)width)
+        {
+            magnitude = fpu_round_sig(value.sig, 63 - exponent, mode, negative, status);
+            if (magnitude <= bound - !negative)
+                return negative ? (bound * 2 - magnitude) & (bound * 2 - 1) : magnitude;
+        }
     }
-    return 1;
+    /* Invalid integer conversions saturate and suppress current INEX2. */
+    *status = FP_OPERR;
+    return bound - !negative;
 }
 
 static uint64_t fpu_bits(const uint16_t *words, unsigned size)
@@ -1529,16 +1620,23 @@ static void fpu_transfer_memory(struct HJCpu *c, uint32_t pc, uint32_t addr, uns
 }
 
 static void fpu_move_status(struct M68KEngFPUState *fpu, struct HJFloat value,
-                             int out, uint32_t pc)
+                             int out, unsigned status, uint32_t pc)
 {
     unsigned exp = value.se & 0x7FFF;
     uint32_t cc = (value.se & 0x8000) ? 0x08000000 : 0;
+    unsigned accrued = 0;
 
     if (exp == 0x7FFF)
         cc |= (value.sig & ~FP_INTEGER_BIT) ? 0x01000000 : 0x02000000;
-    else if (!exp && !value.sig)
+    else if (!value.sig)
         cc |= 0x04000000;
-    fpu->fpsr &= ~0x0000FF00u;    /* clear current exception status */
+    if (status & (FP_SNAN | FP_OPERR))
+        accrued |= 0x80;
+    if (status & FP_OVFL)
+        accrued |= 0x40;
+    if (status & FP_INEX2)
+        accrued |= (status & FP_UNFL) ? 0x28 : 0x08;
+    fpu->fpsr = (fpu->fpsr & ~0x0000FF00u) | status | accrued;
     if (!out)
         fpu->fpsr = (fpu->fpsr & ~0x0F000000u) | cc;
     fpu->fpiar = pc;
@@ -1561,24 +1659,30 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step)
     unsigned extension = step->extension, kind = extension >> 13;
     unsigned mode = (step->opcode >> 3) & 7, reg = step->opcode & 7;
     unsigned format = (extension >> 10) & 7, fp = (extension >> 7) & 7;
+    unsigned operation = extension & 0x7F;
     unsigned precision = (fpu->fpcr >> 6) & 3;
+    unsigned rounding = (fpu->fpcr >> 4) & 3, status = 0;
     unsigned size = sizes[format], allowed, stride, count;
-    uint32_t addr;
+    uint32_t addr = 0;
+    ULONG *writeback = NULL;
     int control = kind == FP_CONTROL_LOAD || kind == FP_CONTROL_STORE;
     int out = kind == FP_STORE || kind == FP_CONTROL_STORE;
 
+    if (kind == FP_REG_MOVE || kind == FP_LOAD)
+    {
+        if (operation == 0x40)      /* FSMOVE */
+            precision = 1;
+        else if (operation == 0x44) /* FDMOVE */
+            precision = 2;
+        else if (operation || precision == 3)
+            return M68KENG_ERR_UNSUPPORTED;
+    }
     if (kind == FP_REG_MOVE)
     {
-        uint64_t bits;
-
-        if ((step->opcode & 0x3F) || (extension & 0x7F) || precision == 3)
+        if (step->opcode & 0x3F)
             return M68KENG_ERR_UNSUPPORTED;
         value.sig = fpu->fp_significand[format];
         value.se = fpu->fp_sign_exp[format];
-        if (precision == 1 && !fpu_encode_exact(value, FP_SINGLE, 4, &bits))
-            return M68KENG_ERR_UNSUPPORTED;
-        if (precision == 2 && !fpu_encode_exact(value, FP_DOUBLE, 8, &bits))
-            return M68KENG_ERR_UNSUPPORTED;
     }
     else
     {
@@ -1588,14 +1692,7 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step)
                 return M68KENG_ERR_UNSUPPORTED;
             size = 4 * ((format >> 2) + ((format >> 1) & 1) + (format & 1));
         }
-        else if ((kind != FP_LOAD && kind != FP_STORE) || !size || (extension & 0x7F))
-            return M68KENG_ERR_UNSUPPORTED;
-
-        /* Only source formats whose entire precision fits are safe to
-           read under a narrower FPCR setting. */
-        if (!out && !control && (precision == 3 ||
-            (precision && format == FP_EXTENDED) ||
-            (precision == 1 && (format == FP_LONG || format == FP_DOUBLE))))
+        else if ((kind != FP_LOAD && kind != FP_STORE) || !size || (out && operation))
             return M68KENG_ERR_UNSUPPORTED;
 
         allowed = out ? M_MALT : (M_DATA & ~(M(EA_DN) | M(EA_IMM)));
@@ -1625,15 +1722,27 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step)
             value.se = fpu->fp_sign_exp[fp];
             if (format == FP_EXTENDED)
             {
+                value = fpu_quiet(value, &status);
+                if (!(value.se & 0x7FFF) && value.sig && !(value.sig & FP_INTEGER_BIT))
+                    status |= FP_UNFL;
                 words[0] = value.se;
                 fpu_words(words + 2, 8, value.sig);
             }
             else
             {
-                if (!fpu_encode_exact(value, format, size, &bits))
-                    return M68KENG_ERR_UNSUPPORTED;
+                if (format == FP_SINGLE || format == FP_DOUBLE)
+                {
+                    const struct HJFloatFormat *fmt = &fpu_precision[format == FP_SINGLE ? 1 : 2];
+
+                    value = fpu_round_float(value, fmt, rounding, &status);
+                    bits = fpu_binary_bits(value, fmt);
+                }
+                else
+                    bits = fpu_integer_bits(value, size, rounding, &status);
                 fpu_words(words, size, bits);
             }
+            if (status & fpu->fpcr)
+                return M68KENG_ERR_UNSUPPORTED;
         }
         else if (out)
         {
@@ -1663,15 +1772,25 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step)
         }
         else if (ea.mode != EA_IMM)
         {
+            int may_trap = kind == FP_LOAD && (fpu->fpcr & (FP_SNAN | FP_OVFL | FP_UNFL | FP_INEX2));
+
+            /* Enabled FP exceptions still need an architectural handoff.
+               Direct RAM can be inspected without side effects. Leave
+               a possible host callback for the exception-aware path. */
+            if (may_trap && indirect.iis)
+                return M68KENG_ERR_UNSUPPORTED;
             addr = fpu_address(c, step, &ea, &indirect, stride);
+            if (may_trap && !mj_direct(owner->domain, addr, size, M68KENG_RANGE_READ_HOST))
+                return M68KENG_ERR_UNSUPPORTED;
             fpu_transfer_memory(c, step->pc, addr, size, words, out, control && ea.mode == EA_PRE);
             if (c->st->abort)
                 return M68KENG_ERR_STATE;  /* terminal, possibly partial transfers */
-
-            if (ea.mode == EA_PRE)
-                step->a[reg] = addr;
-            if (ea.mode == EA_POST)
-                step->a[reg] = addr + stride;
+            if (ea.mode == EA_PRE || ea.mode == EA_POST)
+            {
+                writeback = &step->a[reg];
+                if (ea.mode == EA_POST)
+                    addr += stride;
+            }
         }
 
         if (control && !out)
@@ -1701,11 +1820,16 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step)
     {
         if (!out)
         {
+            value = fpu_round_float(value, &fpu_precision[precision], rounding, &status);
+            if (status & fpu->fpcr)
+                return M68KENG_ERR_UNSUPPORTED;
             fpu->fp_significand[fp] = value.sig;
             fpu->fp_sign_exp[fp] = value.se;
         }
-        fpu_move_status(fpu, value, out, step->pc);
+        fpu_move_status(fpu, value, out, status, step->pc);
     }
+    if (writeback)
+        *writeback = addr;
     step->next_pc = d.at;
     return M68KENG_OK;
 }

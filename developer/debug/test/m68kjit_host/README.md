@@ -54,8 +54,25 @@ literal guest memory images. The cases check register and control moves,
 extended payload and padding, exact binary/integer transfers, PC-relative
 and memory-indirect addressing, A7 byte stride, callback order, terminal
 host abort, and the difference between helper retirement and translated
-instruction counts. Reserved and inexact cases follow the existing
+instruction counts. Reserved and packed cases follow the existing
 Line-F path. The qualification seam is exercised directly in both builds.
+
+## FMOVE rounding and conversions
+
+`make check-fpu-round` generates the reference vectors with Python 3 and
+runs them with both host builds. It can run without Moira. To compare the
+same fixture with a different engine source tree, run
+`python3 regressions/run_fpu_round.py --source-root /path/to/aros`.
+`--prepare-only` prints the recipes.
+
+The fixture uses exact rational expectations for binary and signed integer
+conversions, including halfway cases, overflow, subnormals and all four
+rounding directions. It also checks FPCR precision and the FSMOVE and FDMOVE
+overrides, NaN payloads, signed zero, infinity, current and accrued FPSR
+fields, and the raw extended value of `1 + 2^-60` across a budget exit.
+The step-path cases exercise writeback, ordered host word stores, and
+effect-free decline before enabled exceptions or a host read that could
+require exception delivery. The engine advertises BASE throughout.
 
 ## What is checked
 

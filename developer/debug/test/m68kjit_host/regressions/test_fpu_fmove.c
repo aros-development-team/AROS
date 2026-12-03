@@ -51,7 +51,8 @@ static void t_fpu_exact(void)
         CHECK(reg(m.c, M68KENG_REG_SR) == 0x271F && m.h.nlog == 0);
         want.fp_sign_exp[1] = cases[i].se;
         want.fp_significand[1] = cases[i].sig;
-        want.fpsr = i < 4 ? 0x08000000 : i == 4 ? 0 : i == 5 ? 0x0C000000 : 0x02000000;
+        /* An exact subnormal store sets current UNFL alone. */
+        want.fpsr = i < 4 ? 0x08000000 : i == 4 ? 0x00000800 : i == 5 ? 0x0C000000 : 0x02000000;
         want.fpiar = L_ENTRY + 4;
         expect_fpu(m.c, &want);
     }
@@ -99,7 +100,7 @@ static void t_fpu_bus(void)
     const ULONG src = L_DATA - 3, dst = L_DATA + 0x100;
     const UWORD program[] = {0xF218, 0x4A00, 0xF221, 0x6A00}; /* .X (A0)+,FP4; FP4,-(A1) */
     const UWORD move_index[] = {0xF230, 0x4480, 0x1B22, 0xFFFC, 0x0006};
-    const UWORD inexact[] = {0xF230, 0x6400, 0x1B22, 0xFFFC, 0x0006};
+    const UWORD packed[] = {0xF230, 0x6C00, 0x1B22, 0xFFFC, 0x0006};
     struct M68KEngFPUState want = fpu_reset;
     struct M68KEngExit x;
     struct M m;
@@ -152,7 +153,7 @@ static void t_fpu_bus(void)
     want.fp_sign_exp[0] = 0xBFFF;
     want.fp_significand[0] = UINT64_C(0x8000000000000008);
     CHECK(ops->fpu_set_state(m.c, &want) == M68KENG_OK);
-    x = one(&m, inexact, 5, 1);   /* -1 - 2^-60 cannot be stored as binary32 */
+    x = one(&m, packed, 5, 1);   /* Packed conversion still follows Line-F. */
     CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 11 && x.retired == 0 && m.h.nlog == 0);
     expect_fpu(m.c, &want);
 

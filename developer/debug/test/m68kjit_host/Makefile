@@ -10,6 +10,7 @@
 
 CC     ?= cc
 CXX    ?= c++
+PYTHON ?= python3
 BUILD  ?= build
 ENGINE ?= ../../../../workbench/libs/m68kjit
 ARCH   ?= $(shell uname -m | sed -e 's/^arm64$$/aarch64/' -e 's/^amd64$$/x86_64/')
@@ -50,7 +51,7 @@ endif
 
 vpath %.c $(ENGINE) .
 
-.PHONY: all check check-fpu-fmove clean
+.PHONY: all check check-fpu-fmove check-fpu-round clean
 
 all: $(BUILD)/asan/m68kjit_host_tests $(BUILD)/o2/m68kjit_host_tests $(BUILD)/o2/m68kjit_moira_compare
 
@@ -70,7 +71,7 @@ $(BUILD)/o2/%.o: %.c $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(O2FL) -c $< -o $@
 
-$(BUILD)/asan/m68kjit_host_tests.o $(BUILD)/o2/m68kjit_host_tests.o: regressions/test_fpu_fmove.c
+$(BUILD)/asan/m68kjit_host_tests.o $(BUILD)/o2/m68kjit_host_tests.o: regressions/test_fpu_fmove.c regressions/test_fpu_round.c
 
 $(BUILD)/o2/m68kjit_moira_compare.o: m68kjit_moira_compare.cpp $(HEADERS)
 	@mkdir -p $(@D)
@@ -85,7 +86,7 @@ $(BUILD)/o2/m68kjit_host_tests: $(NAMES:%=$(BUILD)/o2/%.o)
 $(BUILD)/o2/m68kjit_moira_compare: $(ENGINE_NAMES:%=$(BUILD)/o2/%.o) $(BUILD)/o2/m68kjit_moira_compare.o
 	$(CXX) -o $@ $^
 
-check: all
+check: all check-fpu-round
 	ASAN_OPTIONS=halt_on_error=1:abort_on_error=0:detect_leaks=0 \
 	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 	$(BUILD)/asan/m68kjit_host_tests
@@ -97,6 +98,16 @@ check-fpu-fmove: $(BUILD)/asan/m68kjit_host_tests $(BUILD)/o2/m68kjit_host_tests
 	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 	$(BUILD)/asan/m68kjit_host_tests --fpu-fmove
 	$(BUILD)/o2/m68kjit_host_tests --fpu-fmove
+
+$(BUILD)/fpu-round-vectors.txt: regressions/run_fpu_round.py
+	@mkdir -p $(@D)
+	$(PYTHON) $< --write-vectors $@
+
+check-fpu-round: $(BUILD)/asan/m68kjit_host_tests $(BUILD)/o2/m68kjit_host_tests $(BUILD)/fpu-round-vectors.txt
+	ASAN_OPTIONS=halt_on_error=1:abort_on_error=0:detect_leaks=0 \
+	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+	$(BUILD)/asan/m68kjit_host_tests --fpu-round $(BUILD)/fpu-round-vectors.txt
+	$(BUILD)/o2/m68kjit_host_tests --fpu-round $(BUILD)/fpu-round-vectors.txt
 
 clean:
 	rm -rf $(BUILD)
