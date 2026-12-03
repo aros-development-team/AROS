@@ -199,7 +199,7 @@ BOOL krnRVBugBreak(struct ExceptionContext *ctx);
    krnBug() and the trap dump call it with the lock held */
 int krnRVBugVPrint(APTR kernelBase, const char *format, va_list args);
 
-/* The trap dispatch (kernel_traps.c), called by the platform's traps.S */
+/* The trap dispatch (kernel_traps.c), called by traps.S */
 void krnTrapHandler(struct ExceptionContext *ctx, unsigned long cause,
                     unsigned long tval);
 

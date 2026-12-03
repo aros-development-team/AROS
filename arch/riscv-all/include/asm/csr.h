@@ -7,9 +7,10 @@
 
     Desc: riscv CSR numbers and fields, the names of the kernel's
           privilege mode and the interrupt mask, usable from both RV32
-          and RV64 code. Only prefixed or upper-case names, so code
-          outside the CPU support (exec) can include it; the barrier,
-          wfi and csr_* helpers are in asm/riscv/cpu.h.
+          and RV64 code, and from assembler (the C helpers are left out
+          under __ASSEMBLER__). Only prefixed or upper-case names, so
+          code outside the CPU support (exec) can include it; the
+          barrier, wfi and csr_* helpers are in asm/riscv/cpu.h.
     Lang: english
 */
 
@@ -85,7 +86,10 @@ extern "C" {
 #define RV_CSR_IE               mie
 #define RV_CSR_IP               mip
 #define RV_CSR_EPC              mepc
+#define RV_CSR_CAUSE            mcause
 #define RV_CSR_TVAL             mtval
+#define RV_CSR_SCRATCH          mscratch
+#define RV_TRAP_RET             mret
 #define RV_STATUS_IE            MSTATUS_MIE
 #define RV_STATUS_PIE           MSTATUS_MPIE
 #define RV_STATUS_PP_KERNEL     MSTATUS_MPP
@@ -99,7 +103,10 @@ extern "C" {
 #define RV_CSR_IE               sie
 #define RV_CSR_IP               sip
 #define RV_CSR_EPC              sepc
+#define RV_CSR_CAUSE            scause
 #define RV_CSR_TVAL             stval
+#define RV_CSR_SCRATCH          sscratch
+#define RV_TRAP_RET             sret
 #define RV_STATUS_IE            SSTATUS_SIE
 #define RV_STATUS_PIE           SSTATUS_SPIE
 #define RV_STATUS_PP_KERNEL     SSTATUS_SPP
@@ -136,6 +143,7 @@ extern "C" {
 #define __rv_csr_str(csr)   #csr
 #define rv_csr_name(csr)    __rv_csr_str(csr)
 
+#ifndef __ASSEMBLER__
 /*
  * Mask interrupts on this hart and return whether they were enabled;
  * rv_intr_restore() enables them again only if they were, so the pair
@@ -156,6 +164,7 @@ static inline void rv_intr_restore(unsigned int prev)
         asm volatile("csrs " rv_csr_name(RV_CSR_STATUS) ", %0"
                      : : "rK"(RV_STATUS_IE) : "memory");
 }
+#endif /* !__ASSEMBLER__ */
 
 #ifdef __cplusplus
 }

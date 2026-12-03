@@ -1,8 +1,8 @@
 /*
     Copyright (c) 2026, The AROS Development Team. All rights reserved.
 
-    Desc: Trap dispatch for native RISC-V kernels; the platform's
-          traps.S calls krnTrapHandler(). A dump is printed under the
+    Desc: Trap dispatch for native RISC-V kernels; traps.S calls
+          krnTrapHandler(). A dump is printed under the
           kernel debug lock (_bug.c), so another hart's output can't land
           inside it, one platform write per line (RVI_PutBuf); without
           one, through krnPutC(), which must work from the first trap on,
