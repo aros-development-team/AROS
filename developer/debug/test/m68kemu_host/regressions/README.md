@@ -443,7 +443,9 @@ takes the top-level definitions of those thunks, `CopyMem` and the accessors
 they use verbatim (after self-testing its extractor) and compiles them with
 `test_exec_ports.c`. The fixture supplies the context
 fields, the CPU registers, a heap and the native calls the thunks reach, and
-records them.
+records them. The runner also checks that Exec installs the manual table and
+that dispatch completes a manual LVO before trying the generated table.
+This protects -654, which exists in both tables.
 
 The 89 checks: `AddPort` makes the message list of a port in the program's
 memory empty, sets its type and names it for `FindPort`, once; a shadow that
