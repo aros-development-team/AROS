@@ -10,6 +10,8 @@ import shlex
 import subprocess  # nosec B404 - developer selects compiler
 import tempfile
 
+from run_guest_objects import write_guest_new_fields
+
 
 def _mask_c(source):
     return re.sub(
@@ -110,8 +112,12 @@ PARTS = {
 
 def prepare(args, output):
     output.mkdir(parents=True, exist_ok=True)
+    write_guest_new_fields((args.source_root / 'rom/m68kemu/m68kemu_intern.h').read_text(encoding='latin-1'), output)
     for inc, (filename, parts) in PARTS.items():
         source = (args.source_root / 'rom/m68kemu' / filename).read_text(encoding='latin-1')
+        if inc == 'boopsi.inc' and re.search(r'^static BOOL guest_in_new\s*\(', source, re.M):
+            dispatch = parts.index(('function', 'thunk_boopsi_dispatch'))
+            parts = parts[:dispatch] + [('function', 'guest_in_new')] + parts[dispatch:]
         text = [KINDS[kind](source, name, filename) for kind, name in parts]
         (output / inc).write_text('\n'.join(text), encoding='latin-1')
 

@@ -664,6 +664,34 @@ static struct M68KClassRec *guest_class(struct M68KEmuContext *ctx, ULONG mc)
     return rec && rec->m68k == mc ? rec : NULL;
 }
 
+/* A guest-made object can be used by any enclosing OM_NEW. Until its
+   dispatcher returns the address, the live class in its header is all
+   we have to match it to an active constructor. */
+static BOOL guest_in_new(struct M68KEmuContext *ctx, ULONG mo)
+{
+    struct M68KTaskState *ts = m68k_ts_find(ctx, FindTask(NULL));
+    struct M68KClassRec *rec;
+
+    if (!ts || !ts->gnew_count || (mo & 1) || mo < O_HEADER ||
+        mo >= ctx->mem_size || !m68k_in_mem(ctx, mo - O_HEADER, O_HEADER))
+        return FALSE;
+    rec = guest_class(ctx, m68k_read32(ctx, mo - 4));
+    if (!rec)
+        return FALSE;
+
+    for (UWORD i = ts->gnew_count; i > 0; i--)
+    {
+        UWORD depth = ts->gnewstack[i - 1].depth;
+        ULONG obj = ts->gnewstack[i - 1].obj;
+
+        if (rec->native == ts->gnewstack[i - 1].cl && (!obj || obj == mo) &&
+            depth < ts->msgdepth && ts->msgstack[depth].obj == (APTR)rec->native &&
+            ((Msg)ts->msgstack[depth].native)->MethodID == OM_NEW)
+            return TRUE;
+    }
+    return FALSE;
+}
+
 /* a method of such an object, run by its own 68k class while that class
    lives: A0 = the class, A1 = the message, A2 = the object */
 static ULONG guest_method(struct M68KEmuContext *ctx, ULONG mo, ULONG id, ULONG a, ULONG b)
@@ -1089,13 +1117,13 @@ static IPTR thunk_boopsi_dispatch(struct M68KEmuContext *ctx, void *cpu)
                     ULONG ml, pred, node;
 
                     if (mo < O_HEADER || (mo & 1) || mo >= ctx->mem_size ||
-                        !guest_owned(ctx, mo) ||
+                        !(guest_owned(ctx, mo) || guest_in_new(ctx, mo)) ||
                         !m68k_in_mem(ctx, mo - O_HEADER, O_HEADER) ||
                         !guest_class(ctx, m68k_read32(ctx, mo - 4)) ||
                         !m68k_in_mem(ctx, mmsg, 8))
                         return 0;
                     ml = m68k_read32(ctx, mmsg + 4);
-                    if (!ml || (ml & 1) || shadow_lookup(ctx, ml) || !m68k_in_mem(ctx, ml, 12))
+                    if (!ml || (ml & 1) || !!shadow_lookup(ctx, ml) || !m68k_in_mem(ctx, ml, 12))
                         return 0;
                     pred = m68k_read32(ctx, ml + 8);
                     if (!pred || (pred & 1) || !m68k_in_mem(ctx, pred, 8))
@@ -1118,7 +1146,7 @@ static IPTR thunk_boopsi_dispatch(struct M68KEmuContext *ctx, void *cpu)
                     ULONG node, succ, pred;
 
                     if (mo < O_HEADER || (mo & 1) || mo >= ctx->mem_size ||
-                        !guest_owned(ctx, mo) ||
+                        !(guest_owned(ctx, mo) || guest_in_new(ctx, mo)) ||
                         !m68k_in_mem(ctx, mo - O_HEADER, O_HEADER) ||
                         !guest_class(ctx, m68k_read32(ctx, mo - 4)))
                         return 0;
@@ -1168,9 +1196,8 @@ IPTR m68k_NewObjectA(struct M68KEmuContext *ctx, void *cpu)
     CONST_STRPTR id = THUNK_A(1) ? (CONST_STRPTR)m68k_to_host(ctx, THUNK_A(1)) : NULL;
     struct TagItem *t;
     Object *o;
-    ULONG mo, gnew, mine;
-    UWORD stashed, gdepth;
-    APTR gclass;
+    ULONG mo, mine = 0;
+    UWORD stashed;
     struct M68KTaskState *ts;
     struct M68KClassRec *rec;
     Class *req;
@@ -1187,21 +1214,22 @@ IPTR m68k_NewObjectA(struct M68KEmuContext *ctx, void *cpu)
     stashed = ts->nstash;
     req = cl ? cl : (id ? FindClass((ClassID)id) : NULL);   /* by name: the public class it names */
     rec = class_rec(ctx, req);
+    if (rec && ts->gnew_count >= sizeof(ts->gnewstack) / sizeof(ts->gnewstack[0]))
+        return 0;
     keep = ctx->tags_keep_guest;
     ctx->tags_keep_guest = rec != NULL;   /* a 68k class gets the program's list back through its class hook */
     t = tags_in(ctx, THUNK_A(2), 0);
     ctx->tags_keep_guest = keep;
-    gclass = ts->gnew_class;   /* a NewObjectA from a 68k dispatcher nests in this one */
-    gdepth = ts->gnew_depth;
-    gnew = ts->gnew;
-    ts->gnew_class = req;
-    ts->gnew_depth = ts->msgdepth;
-    ts->gnew = 0;
+    if (rec)
+    {
+        ts->gnewstack[ts->gnew_count].cl = req;
+        ts->gnewstack[ts->gnew_count].depth = ts->msgdepth;
+        ts->gnewstack[ts->gnew_count].obj = 0;
+        ts->gnew_count++;
+    }
     o = NewObjectA(cl, cl ? NULL : (UBYTE *)id, t);
-    mine = ts->gnew;
-    ts->gnew_class = gclass;
-    ts->gnew_depth = gdepth;
-    ts->gnew = gnew;
+    if (rec)
+        mine = ts->gnewstack[--ts->gnew_count].obj;
     if (ctx->trace_calls)
     {
         bug("[m68kemu] NewObject %s -> %p\n", cl ? (cl->cl_ID ? (const char *)cl->cl_ID : "(private)") : (id ? (const char *)id : "?"), o);
@@ -1258,6 +1286,8 @@ IPTR m68k_DisposeObject(struct M68KEmuContext *ctx, void *cpu)
         guest_disown(ctx, mo);
         guest_method(ctx, mo, OM_DISPOSE, 0, 0);
     }
+    else if (guest_in_new(ctx, mo))
+        guest_method(ctx, mo, OM_DISPOSE, 0, 0);
     return 0;
 }
 
@@ -1269,7 +1299,9 @@ IPTR m68k_SetAttrsA(struct M68KEmuContext *ctx, void *cpu)
     struct TagItem *t;
     IPTR r;
     BOOL keep;
-    if (!o) return guest_owned(ctx, mo) ? guest_method(ctx, mo, OM_SET, THUNK_A(1), 0) : 0;
+    if (!o)
+        return (guest_owned(ctx, mo) || guest_in_new(ctx, mo))
+            ? guest_method(ctx, mo, OM_SET, THUNK_A(1), 0) : 0;
     keep = ctx->tags_keep_guest;
     ctx->tags_keep_guest = class_rec(ctx, OCLASS(o)) != NULL;   /* as for NewObjectA */
     t = tags_in(ctx, THUNK_A(1), mo);
@@ -1285,7 +1317,9 @@ IPTR m68k_GetAttr(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG mo = THUNK_A(0);
     Object *o = shadow_lookup(ctx, mo);
-    if (!o) return guest_owned(ctx, mo) ? guest_method(ctx, mo, OM_GET, THUNK_D(0), THUNK_A(1)) : 0;
+    if (!o)
+        return (guest_owned(ctx, mo) || guest_in_new(ctx, mo))
+            ? guest_method(ctx, mo, OM_GET, THUNK_D(0), THUNK_A(1)) : 0;
     return get_attr(ctx, mo, o, THUNK_D(0), THUNK_A(1));
 }
 
@@ -1701,13 +1735,16 @@ AROS_UFH3(static IPTR, m68k_class_hook,
     if (msg->MethodID == OM_NEW)
     {
         void *no = r ? shadow_typed(ctx, r, SHADOW_BOBJ) : NULL;
+        UWORD count = ts->gnew_count;
 
         /* made by the 68k class in 68k memory itself: native Intuition gets
            no object; the NewObjectA from 68k code that asked hands it on.
            Only a BOOPSI object's stand-in is a native object; an address
            standing for anything else is none, and none of the program's */
-        if (r && !no && !shadow_lookup(ctx, r) && ts->gnew_class == (APTR)o && ts->gnew_depth == ts->msgdepth)
-            ts->gnew = r;
+        if (r && !no && !shadow_lookup(ctx, r) && count &&
+            ts->gnewstack[count - 1].cl == (APTR)o &&
+            ts->gnewstack[count - 1].depth == ts->msgdepth)
+            ts->gnewstack[count - 1].obj = r;
         return (IPTR)no;
     }
     if (msg->MethodID == OM_DISPOSE && !object_dispose_active(ts, o))

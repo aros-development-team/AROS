@@ -88,9 +88,8 @@ struct M68KTaskState
     UWORD   nest_depth;
     struct { ULONG m68k; APTR native; APTR obj; } msgstack[16];   /* methods passed to 68k dispatchers */
     UWORD   msgdepth;
-    APTR    gnew_class;                   /* NewObjectA from 68k code: the class it asked for ... */
-    UWORD   gnew_depth;                   /* ... at this method depth ... */
-    ULONG   gnew;                         /* ... and the object its 68k class made in 68k memory itself */
+    struct { APTR cl; ULONG obj; UWORD depth; } gnewstack[16];   /* guest NewObjectA requests */
+    UWORD   gnew_count;
     ULONG   tail_pc;                      /* after this thunk, continue in 68k code here ... */
     ULONG   tail_d0, tail_a0, tail_a6;    /* ... with these registers; its RTS returns to the caller */
     BOOL    ccr_valid;                    /* a thunk set the caller's condition codes */

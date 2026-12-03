@@ -1276,6 +1276,12 @@ superclasses while keeping them for 68k dispatchers. Sanitized runs disable
 leak detection by default; `ASAN_OPTIONS` can override it. These focused
 checks do not run native `intuition.library` or any 68k code.
 
+The constructor case calls `SetAttrsA()`, `GetAttr()` and `DisposeObject()`
+from `OM_NEW` on an object that has yet to enter the guest registry. It checks
+guest dispatch and rejects an object of a different class, an odd address
+and calls on the unregistered object after construction has ended.
+Use `--prepare-only` to extract the source without running the compiler.
+
 ## BOOPSI guest-memory list methods (OM_ADDTAIL and OM_REMOVE)
 
 Run from the repository root:

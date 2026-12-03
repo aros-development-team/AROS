@@ -15,6 +15,8 @@ import shlex
 import subprocess  # nosec B404 - this developer test must run a compiler
 import tempfile
 
+from run_guest_objects import write_guest_new_fields
+
 
 def extract_function(source, name, filename='m68kemu_boopsi.c'):
     masked = re.sub(
@@ -56,12 +58,17 @@ def run(args, output):
         text += [extract_define(source, name) for name in ('SHADOW_BCLASS', 'CL_ENTRY', 'CL_SIZE')]
         text += [extract_function(source, name) for name in ('gobj_block', 'gobj_slot', 'gobj_room', 'gobj_drop_at', 'guest_owned', 'guest_own', 'guest_disown', 'shadow_typed',
                                                              'guest_class', 'guest_method')]
+        if re.search(r'^static BOOL guest_in_new\s*\(', source, re.M):   # objects still inside OM_NEW
+            text.append(extract_function(source, 'guest_in_new'))
     text += [extract_function(source, name) for name in ('native_to_m68k', 'bobj_of', 'mirror_free', 'native_base', 'class_body',
                                                          'm68k_object_of', 'sync_gadget', 'forget_object', 'finish_object_dispose',
                                                          'm68k_NewObjectA',
                                                          'm68k_DisposeObject', 'm68k_SetAttrsA')]
     output.mkdir(parents=True, exist_ok=True)
+    write_guest_new_fields(intern, output)
     (output / 'functions.inc').write_text('\n'.join(text), encoding='latin-1')
+    if args.prepare_only:
+        return
     command = shlex.split(args.cxx) + [
         '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
         '-g', '-O1', '-I' + str(output),
@@ -85,6 +92,8 @@ def main():
     parser.add_argument('--build-dir', type=Path)
     parser.add_argument('--cxx', default=os.environ.get('CXX', 'c++'))
     parser.add_argument('--sanitize', action='store_true')
+    parser.add_argument('--prepare-only', action='store_true',
+                        help='extract the sources without running the compiler')
     args = parser.parse_args()
     if args.build_dir:
         run(args, args.build_dir.resolve())

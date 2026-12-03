@@ -56,6 +56,8 @@ using CONST_STRPTR = const char *;
 #define OM_DISPOSE 0x102UL
 #define OM_SET     0x103UL
 #define OM_GET     0x104UL
+#define OM_ADDTAIL 0x105UL
+#define OM_REMOVE  0x106UL
 #define OM_NOTIFY  0x107UL
 #define OM_UPDATE  0x108UL
 #define M68KEMU_GOBJ_BLOCK 512
@@ -137,11 +139,9 @@ struct M68KTaskState
 {
     void *cur_cpu;
     UWORD nest_depth;
-    struct { ULONG m68k; void *native; void *obj; } msgstack[16];
+    struct { ULONG m68k; Msg native; void *obj; } msgstack[16];
     UWORD msgdepth;
-    APTR gnew_class;
-    UWORD gnew_depth;
-    ULONG gnew;
+#include "guest_new_fields.inc"
     UWORD nstash;
 };
 struct M68KClassRec { struct M68KEmuContext *ctx; ULONG m68k; struct IClass *native; ULONG body; char *id; };
@@ -208,6 +208,11 @@ static void DisposeObject(Object *) { native_dispose++; }
 static IPTR SetAttrsA(Object *, TagItem *) { return ++native_setattrs; }
 static ULONG get_attr(M68KEmuContext *, ULONG, Object *, ULONG, ULONG) { return ++native_getattr; }
 static IPTR DoSuperMethodA(Class *, Object *, Msg) { return ++super_calls; }
+static IPTR CoerceMethodA(Class *, APTR, Msg) { std::abort(); }
+static IPTR CoerceMethod(Class *, APTR, ULONG) { std::abort(); }
+struct Window;
+struct Requester;
+static IPTR do_method(M68KEmuContext *, ULONG, Object *, ULONG, Window *, Requester *, BOOL) { std::abort(); }
 static void keep_discard(M68KEmuContext *, UWORD) { keep_discards++; }
 static void keep_adopt(M68KEmuContext *, UWORD, ULONG) { keep_adopts++; }
 static void sync_gadget(M68KEmuContext *, ULONG, Object *) {}
@@ -258,6 +263,7 @@ static ULONG M68KEmu_GetA(void *cpu, int n) { return static_cast<FakeCpu *>(cpu)
 
 static IPTR m68k_class_hook(struct Hook *h, Object *o, Msg msg);
 static Class *public_class;   /* the class FindClass finds by the name "Pub" */
+static Class *constructor_override;
 static Class *FindClass(const char *id) { return id && !std::strcmp(id, "Pub") ? public_class : nullptr; }
 typedef const char *ClassID;
 /* native Intuition NewObjectA: the class's dispatcher (the class hook for a 68k class) with OM_NEW */
@@ -271,6 +277,8 @@ static Object *NewObjectA(Class *cl, unsigned char *id, TagItem *t)
         cl = FindClass(reinterpret_cast<const char *>(id));
     if (!cl || !class_rec(nullptr, cl))
         return nullptr;   /* a native class: only what it got is looked at */
+    if (constructor_override)
+        cl = constructor_override;
     opSet m = { OM_NEW, t, nullptr };
     IPTR r = m68k_class_hook(&cl->cl_Dispatcher, reinterpret_cast<Object *>(cl), reinterpret_cast<Msg>(&m));
     native_results.push_back(r);
@@ -349,7 +357,7 @@ int main()
     IPTR mo = new_object(0x0e00);
     CHECK(mo == 0x7000 && guest_owned(&ctx, 0x7000));
     CHECK(native_results.size() == 1 && native_results[0] == 0 && native_dispose == 0 && keep_discards == 1 && keep_adopts == 0);
-    CHECK(the_ts->gnew == 0 && the_ts->gnew_class == nullptr);   /* the request is closed */
+    CHECK(the_ts->msgdepth == 0);
 
     /* 2: GetAttr and SetAttrsA run OM_GET and OM_SET in G, with the program's own storage and tags */
     w32(0x3000, 0);
@@ -392,15 +400,15 @@ int main()
     };
     mo = new_object(0x0e00);
     CHECK(inner && guest_owned(&ctx, inner) && mo && mo != inner && guest_owned(&ctx, mo) && m68k_read32(&ctx, mo - 4) == 0x0e00);
-    CHECK(the_ts->gnew == 0 && the_ts->gnew_class == nullptr && the_ts->msgdepth == 0);
+    CHECK(the_ts->msgdepth == 0);
 
     /* 8: an OM_NEW the class hook runs for another class than the one asked for is not handed on */
-    the_ts->gnew_class = g;
-    the_ts->gnew_depth = 0;
-    the_ts->gnew = 0;
-    opSet m = { OM_NEW, nullptr, nullptr };
-    CHECK(m68k_class_hook(&g2->cl_Dispatcher, reinterpret_cast<Object *>(g2), reinterpret_cast<Msg>(&m)) == 0 && the_ts->gnew == 0);
-    the_ts->gnew_class = nullptr;
+    ULONG wrong_class_result = 0;
+    dispatchers[0x9100] = [&](const ULONG *) { return wrong_class_result = alloc_obj(0x0e40); };
+    constructor_override = g2;
+    CHECK(new_object(0x0e00) == 0 && wrong_class_result && !guest_owned(&ctx, wrong_class_result) && logs.empty());
+    constructor_override = nullptr;
+    dispatchers[0x9100] = guest(0x0e40);
 
     /* 9: only an object of the class asked for, with its header in 68k memory, is handed out */
     dispatchers[0x9000] = [&](const ULONG *r) -> ULONG {
@@ -596,5 +604,111 @@ int main()
     for (int i = 0; i < M68KEMU_GOBJ_BLOCKS - 1; i++) { FreeVec(ctx.gobj_more[i]); ctx.gobj_more[i] = nullptr; }
     ctx.num_gobjs = 0;
     (void)h;
+    /* The constructor can use an object before it enters the guest registry. */
+    const ULONG pending = alloc_obj(0x0e00);
+    const ULONG other = alloc_obj(0x0e40);
+    auto dispatch_g = guest(0x0e00);
+    dispatchers[0x9000] = [&](const ULONG *r) -> ULONG {
+        if (m68k_read32(&ctx, r[9]) != OM_NEW)
+            return dispatch_g(r);
+        CHECK(!guest_owned(&ctx, pending));
+        const size_t before = seen.size();
+        w32(0x3000, 0);
+        CHECK(call(m68k_SetAttrsA, pending, 0x2400) == 7);
+        CHECK(call(m68k_GetAttr, pending, 0x3000, 0x8042dc1b) == 1);
+        CHECK(m68k_read32(&ctx, 0x3000) == 0x55);
+        CHECK(call(m68k_SetAttrsA, other, 0x2400) == 0);
+        CHECK(call(m68k_GetAttr, pending + 1, 0x3000, 1) == 0);
+        call(m68k_DisposeObject, other);
+        call(m68k_DisposeObject, pending);
+        CHECK(seen.size() == before + 3);
+        CHECK(seen[before].id == OM_SET && seen[before].obj == pending && seen[before].a == 0x2400);
+        CHECK(seen[before + 1].id == OM_GET && seen[before + 1].obj == pending &&
+              seen[before + 1].a == 0x8042dc1b && seen[before + 1].b == 0x3000);
+        CHECK(seen[before + 2].id == OM_DISPOSE && seen[before + 2].obj == pending);
+        return 0;  /* Construction was abandoned after disposing of the object. */
+    };
+    CHECK(new_object(0x0e00) == 0 && !guest_owned(&ctx, pending));
+    const size_t after_new = seen.size();
+    CHECK(call(m68k_SetAttrsA, pending, 0x2400) == 0);
+    CHECK(call(m68k_GetAttr, pending, 0x3000, 1) == 0);
+    call(m68k_DisposeObject, pending);
+    CHECK(seen.size() == after_new);
+
+    /* IBrowse's page OM_NEW creates a Scrollgroup whose OM_NEW uses the page. */
+    const ULONG page = 0x10000, group = 0x10100;
+    const ULONG root_class = 0x0f40, list = group + 0x20, list_msg = 0x3100;
+    const ULONG group_tags = 0x3200, contents_tag = 0x80421261;
+    static Class root = { { nullptr, nullptr }, nullptr, "rootclass", root_class };
+    add_shadow(root_class, &root, SHADOW_BCLASS);
+    auto list_method = [&](ULONG method, ULONG object) {
+        FakeCpu cpu = {};
+        cpu.a[0] = root_class;
+        cpu.a[1] = list_msg;
+        cpu.a[2] = object;
+        w32(list_msg, method);
+        w32(list_msg + 4, list);
+        return thunk_boopsi_dispatch(&ctx, &cpu);
+    };
+    dispatchers[0x9000] = [&](const ULONG *r) -> ULONG {
+        if (m68k_read32(&ctx, r[9]) != OM_NEW)
+            return dispatch_g(r);
+        w32(page - 4, 0x0e00);
+        w32(group_tags, contents_tag);
+        w32(group_tags + 4, page);
+        CHECK(new_object(0x0e40, group_tags) == group && guest_owned(&ctx, group));
+        CHECK(!guest_owned(&ctx, page));
+        return page;
+    };
+    IPTR add_result = 0, remove_result = 0, get_result = 0, set_result = 0;
+    bool linked = false, unlinked = false;
+    dispatchers[0x9100] = [&](const ULONG *r) -> ULONG {
+        const ULONG tags = m68k_read32(&ctx, r[9] + 4);
+        const ULONG contents = m68k_read32(&ctx, tags + 4);
+        CHECK(m68k_read32(&ctx, tags) == contents_tag && contents == page);
+        w32(group - 4, 0x0e40);
+        w32(list, list + 4);
+        w32(list + 4, 0);
+        w32(list + 8, list);
+        w32(0x3000, 0);
+        CHECK(!guest_owned(&ctx, contents));
+        add_result = list_method(OM_ADDTAIL, contents);
+        linked = m68k_read32(&ctx, list) == contents - O_HEADER &&
+                 m68k_read32(&ctx, list + 8) == contents - O_HEADER;
+        get_result = call(m68k_GetAttr, contents, 0x3000, 0x8042dc1b);
+        set_result = call(m68k_SetAttrsA, contents, 0x2400);
+        remove_result = list_method(OM_REMOVE, contents);
+        unlinked = m68k_read32(&ctx, list) == list + 4 &&
+                   m68k_read32(&ctx, list + 8) == list &&
+                   m68k_read32(&ctx, contents - O_HEADER) == 0 &&
+                   m68k_read32(&ctx, contents - O_HEADER + 4) == 0;
+        return group;
+    };
+    CHECK(new_object(0x0e00) == page && guest_owned(&ctx, page));
+    CHECK(add_result == TRUE && linked);
+    CHECK(remove_result == TRUE && unlinked);
+    CHECK(get_result == 1 && m68k_read32(&ctx, 0x3000) == 0x55);
+    CHECK(set_result == 7);
+
+    /* Fill the constructor stack, refuse one more request before calling
+       native Intuition, then unwind and reuse the stack. */
+    constexpr ULONG depth_limit = 16, depth_objects = 0x11000;
+    unsigned constructors = 0;
+    const size_t native_before = native_results.size();
+    const int super_before = super_calls;
+    dispatchers[0x9000] = [&](const ULONG *) -> ULONG {
+        ULONG depth = ++constructors;
+        IPTR child = new_object(0x0e00);
+        CHECK(child == (depth == depth_limit ? 0 : depth_objects + depth * 0x100));
+        const ULONG self = depth_objects + (depth - 1) * 0x100;
+        w32(self - 4, 0x0e00);
+        return self;
+    };
+    CHECK(new_object(0x0e00) == depth_objects && constructors == depth_limit);
+    CHECK(native_results.size() == native_before + depth_limit && super_calls == super_before);
+    dispatchers[0x9000] = dispatch_g;
+    CHECK(the_ts->msgdepth == 0 && call(m68k_GetAttr, pending, 0x3000, 1) == 0);
+    CHECK(new_object(0x0e00) != 0);
+
     std::printf("m68kemu guest objects: %u checks, 0 failed\n", checks);
 }

@@ -128,9 +128,7 @@ struct M68KTaskState
     UWORD nest_depth;
     struct { ULONG m68k; Msg native; void *obj; } msgstack[16];
     UWORD msgdepth;
-    APTR gnew_class;
-    UWORD gnew_depth;
-    ULONG gnew;
+#include "guest_new_fields.inc"
     UWORD nstash;
 };
 struct M68KClassRec { struct M68KEmuContext *ctx; ULONG m68k; struct IClass *native; ULONG body; char *id; };

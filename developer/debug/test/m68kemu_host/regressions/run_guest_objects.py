@@ -83,7 +83,20 @@ def extract_thunk(source, name, filename):
     return extract_body(source, match.start(), name, filename)
 
 
-KINDS = {'struct': extract_struct, 'define': extract_define, 'function': extract_function, 'hook': extract_hook, 'thunk': extract_thunk}
+def extract_optional_function(source, name, filename):
+    if re.search(r'^static BOOL ' + re.escape(name) + r'\s*\(', source, re.M):
+        return extract_function(source, name, filename)
+    return ''  # Allow the same fixture to run on the parent.
+
+
+def write_guest_new_fields(intern, output):
+    match = re.search(r'(?ms)^    UWORD +msgdepth;[^\n]*\n(.*?)^    ULONG +tail_pc;', intern)
+    if not match:
+        raise ValueError('BOOPSI constructor fields not found in m68kemu_intern.h')
+    (output / 'guest_new_fields.inc').write_text(match[1], encoding='latin-1')
+
+
+KINDS = {'struct': extract_struct, 'define': extract_define, 'function': extract_function, 'optional': extract_optional_function, 'hook': extract_hook, 'thunk': extract_thunk}
 
 # in source order within each file
 PARTS = {
@@ -91,14 +104,16 @@ PARTS = {
                                         ('function', 'm68k_write_allowed'), ('function', 'm68k_write32'), ('function', 'm68k_to_host_or_shadow')]),
     'shadow.inc': ('m68kemu_shadow.c', [('function', 'm68k_to_native_taglist')]),
     'boopsi.inc': ('m68kemu_boopsi.c', [('define', 'SHADOW_BOBJ'), ('define', 'SHADOW_BCLASS'), ('define', 'O_HEADER'), ('define', 'CL_ENTRY'), ('define', 'CL_SIZE'),
+                                        ('function', 'mirror_free'),
                                         ('function', 'gobj_block'), ('function', 'gobj_slot'), ('function', 'gobj_room'), ('function', 'gobj_drop_at'), ('function', 'guest_owned'), ('function', 'guest_own'), ('function', 'guest_disown'),
                                         ('function', 'M68KEmu_GuestObjectsFreed'), ('function', 'guest_class_gone'),
                                         ('function', 'guest_withheld_said'), ('function', 'M68KEmu_GuestValue'), ('function', 'reads_attrs'),
                                         ('function', 'guest_list_withheld'), ('function', 'native_super_list'), ('function', 'shadow_typed'), ('function', 'guest_class'),
                                         ('function', 'guest_method'), ('function', 'm68k_tag_item'), ('function', 'tags_in'),
-                                        ('function', 'm68k_NewObjectA'),
                                         ('function', 'native_to_m68k'), ('function', 'finish_object_dispose'),
                                         ('function', 'object_dispose_active'),
+                                        ('optional', 'guest_in_new'),
+                                        ('function', 'thunk_boopsi_dispatch'), ('function', 'm68k_NewObjectA'),
                                         ('function', 'm68k_DisposeObject'), ('function', 'm68k_SetAttrsA'), ('function', 'm68k_GetAttr'),
                                         ('function', 'tags_out'), ('hook', 'm68k_class_hook')]),
 }
@@ -121,10 +136,13 @@ def run(args, output):
         raise ValueError('M68KEmu_HeapFree no longer forgets objects in a freed block')
     if '        return FALSE;\n    guest_class_gone(ctx, mc);\n' not in boopsi:
         raise ValueError('m68k_FreeClass no longer forgets the objects of the class')
+    write_guest_new_fields((args.source_root / 'rom/m68kemu/m68kemu_intern.h').read_text(encoding='latin-1'), output)
     for inc, (filename, parts) in PARTS.items():
         source = (args.source_root / 'rom/m68kemu' / filename).read_text(encoding='latin-1')
         text = [KINDS[kind](source, name, filename) for kind, name in parts]
         (output / inc).write_text('\n'.join(text), encoding='latin-1')
+    if args.prepare_only:
+        return
     command = shlex.split(args.cxx) + [
         '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
         '-Wno-missing-field-initializers',   # C's { 0 } for a struct, compiled as C++
@@ -149,6 +167,8 @@ def main():
     parser.add_argument('--build-dir', type=Path)
     parser.add_argument('--cxx', default=os.environ.get('CXX', 'c++'))
     parser.add_argument('--sanitize', action='store_true')
+    parser.add_argument('--prepare-only', action='store_true',
+                        help='extract the sources without running the compiler')
     args = parser.parse_args()
     if args.build_dir:
         run(args, args.build_dir.resolve())
