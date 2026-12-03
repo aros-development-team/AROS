@@ -26,6 +26,19 @@
 #include "pthread_intern.h"
 #include "debug.h"
 
+// A cancellation point inside a condition wait: the mutex is held again,
+// as POSIX requires. pthread_exit() needs to know which mutex that is.
+static void CondCancelPoint(pthread_mutex_t *mutex)
+{
+    ThreadInfo *inf = GetThreadInfo(pthread_self());
+
+    if (inf)
+        inf->condmutex = mutex;
+    pthread_testcancel();
+    if (inf)
+        inf->condmutex = NULL;
+}
+
 int _pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const struct timespec *abstime, BOOL relative)
 {
     CondWaiter waiter;
@@ -168,12 +181,12 @@ int _pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const 
         if (sigs & (1 << timermp.mp_SigBit))
             return ETIMEDOUT;
         else if (sigs & SIGBREAKF_CTRL_C)
-            pthread_testcancel();
+            CondCancelPoint(mutex);
     }
     else
     {
         if (sigs & SIGBREAKF_CTRL_C)
-            pthread_testcancel();
+            CondCancelPoint(mutex);
     }
 
     return 0;

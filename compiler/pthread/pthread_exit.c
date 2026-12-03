@@ -87,5 +87,16 @@
         if (handler->routine)
             handler->routine(handler->arg);
 
+    // At program exit every thread still running is cancelled, including
+    // those of programs that never cancel a thread and so push no handler
+    // to unlock the mutex of a condition wait. A thread cancelled there
+    // would end holding it, and the next thread waiting on the same
+    // condition would block in pthread_mutex_lock() for good, so the
+    // program would never end. Release it if no handler did.
+    if (__pthread_exiting && inf->condmutex
+        && SemaphoreIsMine(&inf->condmutex->semaphore))
+        pthread_mutex_unlock(inf->condmutex);
+    inf->condmutex = NULL;
+
     longjmp(inf->jmp, 1);
 }
