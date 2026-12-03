@@ -29,17 +29,19 @@
 #define GPIO_FSEL_IN            0
 #define GPIO_FSEL_OUT           1
 #define GPIO_FSEL_ALT0          4
+#define GPIO_FSEL_ALT1          5
 
 APTR KernelBase __attribute__((used)) = NULL;
 
 static const struct
 {
     ULONG   offset;
-    UBYTE   sda, scl;
+    UBYTE   sda, scl, func;
 } bsc_units[BSC_UNITS] =
 {
-    { 0x205000, 0, 1 },     /* BSC0 */
-    { 0x804000, 2, 3 },     /* BSC1 */
+    { 0x205000,  0,  1, GPIO_FSEL_ALT0 },   /* BSC0 */
+    { 0x804000,  2,  3, GPIO_FSEL_ALT0 },   /* BSC1 */
+    { 0x205000, 44, 45, GPIO_FSEL_ALT1 },   /* BSC0 on the camera connector */
 };
 
 /* Core (VPU) clock feeds the BSC divider; 0 if the firmware won't say. */
@@ -119,8 +121,42 @@ static void bsc_bus_clear(struct bsc_unit *u)
     D(bug("[I2C-BCM2708] SDA was stuck low; %d clocks, now %u\n",
           i, GPIOGet(u->sda)));
 
-    GPIOSetFunc(u->sda, GPIO_FSEL_ALT0);
-    GPIOSetFunc(u->scl, GPIO_FSEL_ALT0);
+    GPIOSetFunc(u->sda, u->func);
+    GPIOSetFunc(u->scl, u->func);
+}
+
+/* BSC0 drives one pin pair at a time: the other goes to input */
+static void bsc_pins(struct bsc_staticdata *psd, struct bsc_unit *u)
+{
+    APTR GPIOBase;
+    struct bsc_unit *was = psd->bsc0pins;
+    ULONG n;
+
+    if ((u->base != psd->unit[0].base) || (was == u) || !(GPIOBase = OpenResource("gpio.resource")))
+        return;
+    if (was)
+    {
+        GPIOSetFunc(was->sda, GPIO_FSEL_IN);
+        GPIOSetFunc(was->scl, GPIO_FSEL_IN);
+    }
+    else
+    {
+        /* the first use: a pair the firmware left on BSC0 */
+        for (n = 0; n < BSC_UNITS; n++)
+        {
+            struct bsc_unit *o = &psd->unit[n];
+
+            if ((o == u) || (o->base != u->base))
+                continue;
+            if (GPIOGetFunc(o->sda) == o->func)
+                GPIOSetFunc(o->sda, GPIO_FSEL_IN);
+            if (GPIOGetFunc(o->scl) == o->func)
+                GPIOSetFunc(o->scl, GPIO_FSEL_IN);
+        }
+    }
+    GPIOSetFunc(u->sda, u->func);
+    GPIOSetFunc(u->scl, u->func);
+    psd->bsc0pins = u;
 }
 
 static void bsc_unit_setup(struct bsc_staticdata *psd, ULONG n)
@@ -133,10 +169,11 @@ static void bsc_unit_setup(struct bsc_staticdata *psd, ULONG n)
         return;
 
     GPIOBase = OpenResource("gpio.resource");
+    bsc_pins(psd, u);
     if (GPIOBase)
     {
-        GPIOSetFunc(u->sda, GPIO_FSEL_ALT0);
-        GPIOSetFunc(u->scl, GPIO_FSEL_ALT0);
+        GPIOSetFunc(u->sda, u->func);
+        GPIOSetFunc(u->scl, u->func);
     }
     bsc_bus_clear(u);
 
@@ -259,7 +296,7 @@ static BOOL bsc_transfer(struct bsc_unit *u, UBYTE addr,
 OOP_Object *I2CBCM2708__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New *msg)
 {
     struct bsc_staticdata *psd = PSD(cl);
-    static CONST_STRPTR names[BSC_UNITS] = { "bsc0", "bsc1" };
+    static CONST_STRPTR names[BSC_UNITS] = { "bsc0", "bsc1", "bsc0cam" };
     struct pRoot_New superMsg;
     struct TagItem superTags[2];
     OOP_Object *bus;
@@ -283,9 +320,9 @@ OOP_Object *I2CBCM2708__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New
 
         data->unit = &psd->unit[n];
 
-        ObtainSemaphore(&data->unit->lock);
+        ObtainSemaphore(data->unit->ctrl);
         bsc_unit_setup(psd, n);
-        ReleaseSemaphore(&data->unit->lock);
+        ReleaseSemaphore(data->unit->ctrl);
     }
 
     return bus;
@@ -301,11 +338,12 @@ BOOL I2CBCM2708__Hidd_I2C__WriteRead(OOP_Class *cl, OOP_Object *o, struct pHidd_
         OOP_GetAttr(msg->device, aHidd_I2CDevice_Address, &address);
 
     /* hidd.i2c carries the address with the R/W bit; the BSC wants 7 bits */
-    ObtainSemaphore(&data->unit->lock);
+    ObtainSemaphore(data->unit->ctrl);
+    bsc_pins(PSD(cl), data->unit);
     ok = bsc_transfer(data->unit, (UBYTE)((address >> 1) & 0x7f),
                       msg->writeBuffer, msg->writeLength,
                       msg->readBuffer, msg->readLength);
-    ReleaseSemaphore(&data->unit->lock);
+    ReleaseSemaphore(data->unit->ctrl);
 
     return ok;
 }
@@ -316,10 +354,11 @@ BOOL I2CBCM2708__Hidd_I2C__ProbeAddress(OOP_Class *cl, OOP_Object *o, struct pHi
     UBYTE dummy;
     BOOL ok;
 
-    ObtainSemaphore(&data->unit->lock);
+    ObtainSemaphore(data->unit->ctrl);
+    bsc_pins(PSD(cl), data->unit);
     ok = bsc_transfer(data->unit, (UBYTE)((msg->address >> 1) & 0x7f),
                       NULL, 0, &dummy, 1);
-    ReleaseSemaphore(&data->unit->lock);
+    ReleaseSemaphore(data->unit->ctrl);
 
     return ok;
 }
@@ -386,10 +425,15 @@ static int I2CBCM2708_Init(LIBBASETYPEPTR LIBBASE)
     for (n = 0; n < BSC_UNITS; n++)
     {
         InitSemaphore(&psd->unit[n].lock);
+        psd->unit[n].ctrl  = &psd->unit[n].lock;
         psd->unit[n].base  = psd->periiobase + bsc_units[n].offset;
         psd->unit[n].sda   = bsc_units[n].sda;
         psd->unit[n].scl   = bsc_units[n].scl;
+        psd->unit[n].func  = bsc_units[n].func;
         psd->unit[n].ready = FALSE;
+        /* the same controller as an earlier unit: its lock */
+        if (psd->unit[n].base == psd->unit[0].base)
+            psd->unit[n].ctrl = &psd->unit[0].lock;
     }
 
     return TRUE;
