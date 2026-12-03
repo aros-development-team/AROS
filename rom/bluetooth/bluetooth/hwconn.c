@@ -4379,20 +4379,21 @@ BOOL bConnHandleRequest(struct BtHWCore *hc, struct BtChannel *bch)
         case BTPRI_OPENCHANNEL:
         case BTPRI_CLOSECHANNEL: {
             struct BtEndpoint *bep = (struct BtEndpoint *) bch->bch_Data;
-            cn = bep ? BD_CONN(bd, (bep->bep_Type == BEPT_GATT_CHAR) ? BDLT_LE : BDLT_ACL) : NULL;
-            if(cn && bep && (cn->cn_State == HCNS_CONNECTED)) {
-                struct BtHWEndpoint *hep = bFindHWEndpoint(cn, bep);
-                if(hep) {
-                    if(bch->bch_Request == BTPRI_CLOSECHANNEL) {
-                        if(hep->hep_UseCnt) {
-                            hep->hep_UseCnt--;
-                        }
-                        if(!hep->hep_UseCnt) {
-                            hep->hep_CloseTick = hc->hc_Tick + HC_CHANCLOSE_MS;
-                        }
-                    } else {
-                        hep->hep_UseCnt++;
-                        hep->hep_CloseTick = 0;
+            if(bep) {
+                /* counted on the endpoint, so channels allocated while the
+                   link is down count too */
+                if(bch->bch_Request == BTPRI_CLOSECHANNEL) {
+                    if(bep->bep_UseCnt) {
+                        bep->bep_UseCnt--;
+                    }
+                } else {
+                    bep->bep_UseCnt++;
+                }
+                cn = BD_CONN(bd, (bep->bep_Type == BEPT_GATT_CHAR) ? BDLT_LE : BDLT_ACL);
+                if(cn && (cn->cn_State == HCNS_CONNECTED)) {
+                    struct BtHWEndpoint *hep = bFindHWEndpoint(cn, bep);
+                    if(hep) {
+                        hep->hep_CloseTick = bep->bep_UseCnt ? 0 : hc->hc_Tick + HC_CHANCLOSE_MS;
                     }
                 }
             }
@@ -4800,7 +4801,8 @@ void bConnTick(struct BtHWCore *hc)
         }
         for(en = cn->cn_Endpoints.mlh_Head; (enext = en->mln_Succ); en = enext) {
             struct BtHWEndpoint *hep = (struct BtHWEndpoint *) en;
-            if(hep->hep_CloseTick && !hep->hep_UseCnt && ((LONG) (hc->hc_Tick - hep->hep_CloseTick) >= 0)) {
+            if(hep->hep_CloseTick && !hep->hep_Endpoint->bep_UseCnt &&
+               ((LONG) (hc->hc_Tick - hep->hep_CloseTick) >= 0)) {
                 hep->hep_CloseTick = 0;
                 if((hep->hep_Endpoint->bep_Type == BEPT_L2CAP) ||
                    (hep->hep_Endpoint->bep_Type == BEPT_RFCOMM)) {

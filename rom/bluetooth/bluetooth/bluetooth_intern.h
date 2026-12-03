@@ -581,6 +581,7 @@ struct BtEndpoint
     UBYTE               bep_UUID[16];
     STRPTR              bep_Name;
     struct BtHWEndpoint *bep_Chan;        /* open channel state (hwconn.c private) */
+    ULONG               bep_UseCnt;       /* BtChannels allocated on it (hardware task) */
 };
 
 /* Flags for bch_Flags */
