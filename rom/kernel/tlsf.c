@@ -1287,7 +1287,7 @@ void bzero(void *ptr, IPTR len)
 }
 #endif
 
-void * tlsf_init(struct MemHeaderExt * mhe)
+static void * tlsf_init(struct MemHeaderExt *mhe, BOOL embed_state)
 {
     tlsf_t *tlsf = NULL;
     void * ptr = mhe->mhe_MemHeader.mh_Lower;
@@ -1300,8 +1300,7 @@ void * tlsf_init(struct MemHeaderExt * mhe)
 
     region_size = (IPTR)ptr < upper ? upper - (IPTR)ptr : 0;
 
-    /* Is there enough room for tlsf in the mem header itself? */
-    if (region_size >= TLSF_EMBED_MIN_SIZE)
+    if (embed_state && region_size >= TLSF_EMBED_MIN_SIZE)
     {
         /* tlsf will be stored inside handled memory */
         tlsf = (tlsf_t *)ptr;
@@ -1467,7 +1466,8 @@ static VOID release_ram(void * data, APTR ptr, IPTR size)
 
 static void * init_Pool(struct MemHeaderExt *mhe, IPTR puddleSize, IPTR initialSize)
 {
-    tlsf_t *tlsf = tlsf_init(mhe);
+    /* Exec sizes the puddle for its payload and the pool's headers. */
+    tlsf_t *tlsf = tlsf_init(mhe, FALSE);
 
     if (tlsf)
     {
@@ -1555,7 +1555,7 @@ void krnCreateTLSFMemHeader(CONST_STRPTR name, BYTE pri, APTR start, IPTR size, 
 
     D(nbug("[Kernel:TLSF] %s: 0x%p -> 0x%p\n", __PRETTY_FUNCTION__, mhe->mhe_MemHeader.mh_Lower, mhe->mhe_MemHeader.mh_Upper));
 
-    tlsf_init(mhe);
+    tlsf_init(mhe, TRUE);
 }
 
 struct MemHeader * krnConvertMemHeaderToTLSF(struct MemHeader * source)
