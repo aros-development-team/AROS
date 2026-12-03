@@ -882,7 +882,7 @@ static void t_fpu_dispatch(void)
     step.size_of = M68KENG_FPU_V1_SIZE_STEP - 1;
     CHECK(ops->fpu_step(m.c, &step) == M68KENG_ERR_SIZE);
     step.size_of = sizeof(step);
-    step.extension = 1;
+    step.extension = 0x0026; /* FSCALE FP0,FP0 requires FPSP support. */
     CHECK(ops->fpu_step(m.c, &step) == M68KENG_ERR_UNSUPPORTED);
     CHECK(step.next_pc == 0xABCDEF00);
     expect_fpu(m.c, &want);
@@ -2696,6 +2696,7 @@ static void t_div_host_read(void)
 #include "regressions/test_fpu_arith.c"
 #include "regressions/test_fpu_cond.c"
 #include "regressions/test_fpu_fmovem.c"
+#include "regressions/test_fpu_misc.c"
 
 static void check_fmove(void)
 {
@@ -2768,6 +2769,16 @@ int main(int argc, char **argv)
         group("fpu-fmovem-decode", t_fpu_fmovem_decode);
         group("fpu-null-frame", t_fpu_null_frame);
         printf("m68kjit FMOVEM and null frames: %u checks, %u failed\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+    if (argc == 3 && strcmp(argv[1], "--fpu-misc") == 0)
+    {
+        fpu_arith_vectors_path = argv[2];
+        group("fpu-misc-vectors", t_fpu_misc_vectors);
+        group("fpu-misc-ea", t_fpu_misc_ea);
+        group("fpu-misc-exceptions", t_fpu_misc_exceptions);
+        group("fpu-misc-fpsp", t_fpu_misc_fpsp);
+        printf("m68kjit FPU miscellaneous operations: %u checks, %u failed\n", checks, failures);
         return failures ? 1 : 0;
     }
     group("discovery", t_discovery);                 /* 1 */

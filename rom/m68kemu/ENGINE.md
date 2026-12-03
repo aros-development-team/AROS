@@ -175,6 +175,18 @@ needed for it must be readable from direct RAM so the engine can decline a
 non-null frame before a host read. The prefetched step declines both
 instructions in user mode.
 
+The experimental helper also completes the FPSP operations `FINT` and
+`FINTRZ` in extended precision. `FSGLMUL` and `FSGLDIV` truncate each
+significand to 24 bits and round their result with 24-bit precision and
+the extended exponent range. The four operations leave the FPSR quotient
+byte intact.
+
+`FMOVECR`, `FSCALE`, `FGETEXP`, `FGETMAN`, `FMOD` and `FREM` require
+the 68040 FPSP. The experimental run path reports `STOP_UNSUPPORTED`
+with an FPSP diagnostic before operand access. The prefetched step
+returns `ERR_UNSUPPORTED` before effects. Delivery to the FPSP requires
+the format-2 CPU frame and the unimplemented FPU save frame.
+
 A child starts on a fresh engine CPU. Each same-task callback copies the
 outer CPU's architectural FP bank and controls into a CPU reserved for
 that nesting level, with fresh internal state. A callback without a

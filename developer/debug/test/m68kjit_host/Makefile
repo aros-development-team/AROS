@@ -51,7 +51,8 @@ endif
 
 vpath %.c $(ENGINE) .
 
-.PHONY: all check check-fpu-fmove check-fpu-round check-fpu-arith check-fpu-muldiv check-fpu-cond check-fpu-fmovem clean
+.PHONY: all check check-fpu-fmove check-fpu-round check-fpu-arith check-fpu-muldiv check-fpu-cond \
+        check-fpu-fmovem check-fpu-misc clean
 
 all: $(BUILD)/asan/m68kjit_host_tests $(BUILD)/o2/m68kjit_host_tests $(BUILD)/o2/m68kjit_moira_compare
 
@@ -73,7 +74,7 @@ $(BUILD)/o2/%.o: %.c $(HEADERS)
 
 $(BUILD)/asan/m68kjit_host_tests.o $(BUILD)/o2/m68kjit_host_tests.o: \
     regressions/test_fpu_fmove.c regressions/test_fpu_round.c regressions/test_fpu_arith.c \
-    regressions/test_fpu_cond.c regressions/test_fpu_fmovem.c
+    regressions/test_fpu_cond.c regressions/test_fpu_fmovem.c regressions/test_fpu_misc.c
 
 $(BUILD)/o2/m68kjit_moira_compare.o: m68kjit_moira_compare.cpp $(HEADERS)
 	@mkdir -p $(@D)
@@ -88,7 +89,7 @@ $(BUILD)/o2/m68kjit_host_tests: $(NAMES:%=$(BUILD)/o2/%.o)
 $(BUILD)/o2/m68kjit_moira_compare: $(ENGINE_NAMES:%=$(BUILD)/o2/%.o) $(BUILD)/o2/m68kjit_moira_compare.o
 	$(CXX) -o $@ $^
 
-check: all check-fpu-round check-fpu-arith check-fpu-muldiv check-fpu-cond check-fpu-fmovem
+check: all check-fpu-round check-fpu-arith check-fpu-muldiv check-fpu-cond check-fpu-fmovem check-fpu-misc
 	ASAN_OPTIONS=halt_on_error=1:abort_on_error=0:detect_leaks=0 \
 	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 	$(BUILD)/asan/m68kjit_host_tests
@@ -150,6 +151,17 @@ check-fpu-fmovem: $(BUILD)/asan/m68kjit_host_tests $(BUILD)/o2/m68kjit_host_test
 	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 	$(BUILD)/asan/m68kjit_host_tests --fpu-fmovem $(BUILD)/fpu-fmovem-vectors.txt
 	$(BUILD)/o2/m68kjit_host_tests --fpu-fmovem $(BUILD)/fpu-fmovem-vectors.txt
+
+$(BUILD)/fpu-misc-vectors.txt: regressions/run_fpu_misc.py regressions/run_fpu_muldiv.py \
+                              regressions/run_fpu_arith.py regressions/run_fpu_round.py
+	@mkdir -p $(@D)
+	$(PYTHON) -B $< --write-vectors $@
+
+check-fpu-misc: $(BUILD)/asan/m68kjit_host_tests $(BUILD)/o2/m68kjit_host_tests $(BUILD)/fpu-misc-vectors.txt
+	ASAN_OPTIONS=halt_on_error=1:abort_on_error=0:detect_leaks=0 \
+	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+	$(BUILD)/asan/m68kjit_host_tests --fpu-misc $(BUILD)/fpu-misc-vectors.txt
+	$(BUILD)/o2/m68kjit_host_tests --fpu-misc $(BUILD)/fpu-misc-vectors.txt
 
 clean:
 	rm -rf $(BUILD)

@@ -1330,8 +1330,11 @@ enum
 };
 enum
 {
-    FP_MOVE = 0, FP_SQRT = 0x04, FP_ABS = 0x18, FP_NEG = 0x1A, FP_DIV = 0x20,
-    FP_ADD = 0x22, FP_MUL = 0x23, FP_SUB = 0x28, FP_CMP = 0x38, FP_TST = 0x3A
+    FP_MOVE = 0, FP_INT = 0x01, FP_INTRZ = 0x03, FP_SQRT = 0x04,
+    FP_ABS = 0x18, FP_NEG = 0x1A, FP_GETEXP = 0x1E, FP_GETMAN = 0x1F,
+    FP_DIV = 0x20, FP_MOD = 0x21, FP_ADD = 0x22, FP_MUL = 0x23,
+    FP_SGLDIV = 0x24, FP_REM = 0x25, FP_SCALE = 0x26, FP_SGLMUL = 0x27,
+    FP_SUB = 0x28, FP_CMP = 0x38, FP_TST = 0x3A
 };
 enum { FP_NEAREST, FP_TO_ZERO, FP_DOWN, FP_UP };
 enum
@@ -1360,6 +1363,7 @@ static const struct HJFloatFormat fpu_precision[] =
 {
     {63, -FP_BIAS, FP_BIAS}, {23, -126, 127}, {52, -1022, 1023}
 };
+static const struct HJFloatFormat fpu_sgl_format = {23, -FP_BIAS, FP_BIAS};
 
 /* All operands arrive as integer bits. Normalize finite nonzero magnitudes
    for numerical work, allowing the exponent to go below the format limit. */
@@ -1502,6 +1506,10 @@ static struct HJFloat fpu_round_finite(uint64_t sig, unsigned tail, int exponent
         *status |= FP_OVFL | FP_INEX2;
         if (mode == FP_NEAREST || fpu_round_away(mode, sign != 0))
             return (struct HJFloat){0, (uint16_t)(sign | 0x7FFF)};
+        /* The 040 FPSP uses full extended precision for the finite
+           saturation result of FSGLMUL and FSGLDIV. */
+        if (fmt == &fpu_sgl_format)
+            return (struct HJFloat){UINT64_MAX, (uint16_t)(sign | 0x7FFE)};
         sig = limit;
         exponent = fmt->max_exp;
     }
@@ -1548,6 +1556,38 @@ static int fpu_magnitude_exp(struct HJFloat *value)
     if (!value->sig)
         return -FP_BIAS - 64;  /* Less than even the least extended denormal. */
     return fpu_normalize(&value->sig, exponent);
+}
+
+static struct HJFloat fpu_round_integer(struct HJFloat value, unsigned mode, unsigned *status)
+{
+    unsigned sign = value.se & 0x8000;
+    int exponent;
+
+    if (fpu_special(value))
+        return fpu_quiet(value, status);
+    if (!value.sig)
+        return (struct HJFloat){0, (uint16_t)sign};
+    exponent = fpu_magnitude_exp(&value);
+    if (exponent < 63)
+    {
+        value.sig = fpu_round_sig(value.sig, 0, 63 - exponent, mode, sign != 0, status);
+        if (!value.sig)
+            return (struct HJFloat){0, (uint16_t)sign};
+        exponent = fpu_normalize(&value.sig, 63);
+    }
+    value.se = (uint16_t)(sign | (unsigned)(exponent + FP_BIAS));
+    return value;
+}
+
+static int fpu_muldiv_exp(struct HJFloat *value, const struct HJFloatFormat *fmt)
+{
+    int exponent = fpu_magnitude_exp(value);
+
+    /* FSGLMUL and FSGLDIV discard low input bits before the operation.
+       Only rounding the resulting product or quotient can set INEX2. */
+    if (fmt == &fpu_sgl_format)
+        value->sig &= UINT64_MAX << (63 - fmt->fraction);
+    return exponent;
 }
 
 static int fpu_magnitude_cmp(int a_exp, uint64_t a, int b_exp, uint64_t b)
@@ -1673,8 +1713,8 @@ static struct HJFloat fpu_mul(struct HJFloat dst, struct HJFloat src,
     if (!dst.sig || !src.sig)
         return (struct HJFloat){0, (uint16_t)sign};
 
-    dst_exp = fpu_magnitude_exp(&dst);
-    src_exp = fpu_magnitude_exp(&src);
+    dst_exp = fpu_muldiv_exp(&dst, fmt);
+    src_exp = fpu_muldiv_exp(&src, fmt);
     exponent = dst_exp + src_exp;
     /* A 64-by-64 product has its leading bit in position 126 or 127. */
     product = (__uint128_t)dst.sig * src.sig;
@@ -1714,8 +1754,8 @@ static struct HJFloat fpu_div(struct HJFloat dst, struct HJFloat src,
     if (!dst.sig)
         return (struct HJFloat){0, (uint16_t)sign};
 
-    dst_exp = fpu_magnitude_exp(&dst);
-    src_exp = fpu_magnitude_exp(&src);
+    dst_exp = fpu_muldiv_exp(&dst, fmt);
+    src_exp = fpu_muldiv_exp(&src, fmt);
     exponent = dst_exp - src_exp;
     rem = dst.sig;
     if (dst.sig < src.sig)
@@ -2084,10 +2124,10 @@ static int fpu_condition(unsigned predicate, uint32_t fpsr)
     return (truth[predicate & 15] >> cc) & 1;
 }
 
-/* Internal outcome for run(). The ABI 1.1 prefetched step has no way to
-   return a pending CPU exception and declines a taken FTRAPcc or an odd
-   branch target. A non-NULL trap_pc selects the run() path. */
-enum { MJ_FPU_TRAPCC = -1 };
+/* Internal outcomes for run(). The ABI 1.1 prefetched step has no way to
+   return a pending CPU exception or a diagnostic. A non-NULL trap_pc
+   selects the run() path. */
+enum { MJ_FPU_TRAPCC = -1, MJ_FPU_FPSP = -2 };
 
 static LONG fpu_cond_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step,
                           uint32_t *trap_pc)
@@ -2215,6 +2255,8 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, uint3
     unsigned possible = FP_SNAN;
     uint32_t addr = 0, cc = 0;
     ULONG *writeback = NULL;
+    const LONG fpsp_decline = trap_pc ? MJ_FPU_FPSP : M68KENG_ERR_UNSUPPORTED;
+    int fpsp = 0;
     int control = kind == FP_CONTROL_LOAD || kind == FP_CONTROL_STORE;
     int out = kind == FP_STORE || kind == FP_CONTROL_STORE;
 
@@ -2224,6 +2266,10 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, uint3
         return fpu_cond_step(owner, step, trap_pc);
     if (kind == FP_MOVEM_LOAD || kind == FP_MOVEM_STORE)
         return fpu_movem_step(owner, step);
+
+    /* FMOVECR has an immediate ROM selector in place of an operand. */
+    if ((extension & 0xFC00u) == 0x5C00u && !(step->opcode & 0x3Fu))
+        return fpsp_decline;
 
     if (kind == FP_REG || kind == FP_LOAD)
     {
@@ -2247,27 +2293,43 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, uint3
         case FP_DIV: case FP_ADD: case FP_MUL: case FP_SUB:
         case FP_CMP: case FP_TST:
             break;
+        case FP_INT: case FP_INTRZ:  /* Experimental FPSP completion. */
+            precision = 0;
+            break;
+        case FP_SGLMUL: case FP_SGLDIV:
+            precision = 0;  /* Use fpu_sgl_format below, independent of FPCR. */
+            break;
+        case FP_GETEXP: case FP_GETMAN: case FP_MOD: case FP_REM: case FP_SCALE:
+            fpsp = 1;
+            if (kind == FP_LOAD && format == FP_PACKED)
+                size = 12;
+            break;
         default:
             return M68KENG_ERR_UNSUPPORTED;
         }
         if (operation == FP_TST && fp)
             return M68KENG_ERR_UNSUPPORTED;
-        if (operation != FP_CMP && operation != FP_TST)
+        if (operation == FP_INT || operation == FP_INTRZ)
+            possible |= FP_INEX2;
+        else if (!fpsp && operation != FP_CMP && operation != FP_TST)
         {
             if (precision == 3)
                 return M68KENG_ERR_UNSUPPORTED;
             possible |= FP_OVFL | FP_UNFL | FP_INEX2;
         }
         if (operation == FP_ADD || operation == FP_SUB || operation == FP_MUL ||
-            operation == FP_DIV || operation == FP_SQRT)
+            operation == FP_DIV || operation == FP_SQRT ||
+            operation == FP_SGLMUL || operation == FP_SGLDIV)
             possible |= FP_OPERR;
-        if (operation == FP_DIV)
+        if (operation == FP_DIV || operation == FP_SGLDIV)
             possible |= FP_DZ;
     }
     if (kind == FP_REG)
     {
         if (step->opcode & 0x3F)
             return M68KENG_ERR_UNSUPPORTED;
+        if (fpsp)
+            return fpsp_decline;
         value.sig = fpu->fp_significand[format];
         value.se = fpu->fp_sign_exp[format];
     }
@@ -2300,6 +2362,8 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, uint3
             return M68KENG_ERR_UNSUPPORTED;
         if (d.bad)
             return M68KENG_ERR_UNSUPPORTED;
+        if (fpsp)
+            return fpsp_decline;
 
         if (kind == FP_STORE)
         {
@@ -2420,6 +2484,13 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, uint3
                 value = fpu_mul(dst, value, &fpu_precision[precision], rounding, &status);
             else if (operation == FP_DIV)
                 value = fpu_div(dst, value, &fpu_precision[precision], rounding, &status);
+            else if (operation == FP_SGLMUL)
+                value = fpu_mul(dst, value, &fpu_sgl_format, rounding, &status);
+            else if (operation == FP_SGLDIV)
+                value = fpu_div(dst, value, &fpu_sgl_format, rounding, &status);
+            else if (operation == FP_INT || operation == FP_INTRZ)
+                value = fpu_round_integer(value, operation == FP_INTRZ ? FP_TO_ZERO : rounding,
+                                          &status);
             else if (operation == FP_SQRT)
                 value = fpu_sqrt(value, &fpu_precision[precision], rounding, &status);
             else
@@ -2601,6 +2672,13 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x)
                 x->vector = 7;
                 x->address = trap_pc;
                 mj_text(x, "FTRAPcc");
+                return;
+            }
+            if (result == MJ_FPU_FPSP)
+            {
+                mj_exit(x, M68KENG_STOP_UNSUPPORTED, pc, retired);
+                x->opcode = opcode;
+                mj_text(x, "68040 unimplemented FPU instruction requires FPSP");
                 return;
             }
             if (result != M68KENG_ERR_UNSUPPORTED)

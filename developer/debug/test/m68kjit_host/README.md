@@ -82,6 +82,15 @@ in both host builds. It can run without Moira. The fixture also checks the
 order of word callbacks and partial transfers on a host stop, and exercises
 null frames, non-null frame decline and user-mode decline.
 
+## Integer rounding and single-significand arithmetic
+
+`make check-fpu-misc` runs 3,708 Python rational reference vectors in
+both host builds. The vectors check `FINT`, `FINTRZ`, `FSGLMUL` and
+`FSGLDIV`, including input truncation, precision overrides, signed zero,
+special values, and extended range. The C fixture also checks the
+prefetched step, routed operands, enabled exceptions and the six FPSP
+declines. This target can run without Moira.
+
 ## What is checked
 
 28 groups. A stub host owns the guest memory (1 MiB in most groups, 16 or
