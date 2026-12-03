@@ -2691,6 +2691,7 @@ static void t_div_host_read(void)
 
 #include "regressions/test_fpu_fmove.c"
 #include "regressions/test_fpu_round.c"
+#include "regressions/test_fpu_arith.c"
 
 static void check_fmove(void)
 {
@@ -2724,6 +2725,16 @@ int main(int argc, char **argv)
         group("fpu-round-vectors", t_fpu_round_vectors);
         group("fpu-round-boundaries", t_fpu_round_boundaries);
         printf("m68kjit FMOVE rounding: %u checks, %u failed\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+    if (argc == 3 && strcmp(argv[1], "--fpu-arith") == 0)
+    {
+        fpu_arith_vectors_path = argv[2];
+        group("fpu-arith-vectors", t_fpu_arith_vectors);
+        group("fpu-arith-ea", t_fpu_arith_ea);
+        group("fpu-arith-boundaries", t_fpu_arith_boundaries);
+        group("fpu-arith-decline", t_fpu_arith_decline);
+        printf("m68kjit FPU arithmetic: %u checks, %u failed\n", checks, failures);
         return failures ? 1 : 0;
     }
     group("discovery", t_discovery);                 /* 1 */
