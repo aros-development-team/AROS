@@ -11,6 +11,14 @@
 #include <sys/socket.h>
 #include <utility/tagitem.h>
 
+struct AddressAllocationMessage;
+struct addrinfo;
+struct Hook;
+struct in_addr;
+struct List;
+struct Process;
+struct rt_msghdr;
+
 #if defined(__CONFIG_ROADSHOW__)
 #define BSDSOCKET_ROADSHOW_BPF
 #define BSDSOCKET_ROADSHOW_ROUTING
