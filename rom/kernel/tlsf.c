@@ -964,7 +964,8 @@ void * tlsf_realloc(struct MemHeaderExt *mhe, APTR ptr, IPTR new_size)
         if (FREE_BLOCK(bnext) && new_size <= GET_SIZE(b) + GET_SIZE(bnext) + ROUNDUP(sizeof(hdr_t)))
         {
             bhdr_t *b1;
-            IPTR rest_size = ROUNDUP(sizeof(hdr_t)) + GET_SIZE(bnext) + GET_SIZE(b) - new_size;
+            IPTR old_size = GET_SIZE(b);
+            IPTR rest_size = ROUNDUP(sizeof(hdr_t)) + GET_SIZE(bnext) + old_size - new_size;
 
             MAPPING_INSERT(GET_SIZE(bnext), &fl, &sl);
 
@@ -998,6 +999,9 @@ void * tlsf_realloc(struct MemHeaderExt *mhe, APTR ptr, IPTR new_size)
                 bnext->header.prev = b;
                 SET_BUSY_PREV_BLOCK(bnext);
             }
+
+            /* Charge the actual payload growth, including any absorbed header. */
+            tlsf->free_size -= GET_SIZE(b) - old_size;
         }
         else
         {
