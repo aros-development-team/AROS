@@ -355,7 +355,7 @@ static LONG mj_fpu_step(struct M68KEngCPU *c, struct M68KEngFPUStep *step)
     if (err != M68KENG_OK)
         return err;
     dom->busy = 1;
-    err = mj_tr_fpu_step(c, step);
+    err = mj_tr_fpu_step(c, step, NULL);
     dom->busy = 0;
     return err;
 }

@@ -2692,6 +2692,7 @@ static void t_div_host_read(void)
 #include "regressions/test_fpu_fmove.c"
 #include "regressions/test_fpu_round.c"
 #include "regressions/test_fpu_arith.c"
+#include "regressions/test_fpu_cond.c"
 
 static void check_fmove(void)
 {
@@ -2744,6 +2745,16 @@ int main(int argc, char **argv)
         group("fpu-muldiv-ea", t_fpu_muldiv_ea);
         group("fpu-muldiv-decline", t_fpu_muldiv_decline);
         printf("m68kjit FPU multiply/divide/square root: %u checks, %u failed\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+    if (argc == 3 && strcmp(argv[1], "--fpu-cond") == 0)
+    {
+        fpu_cond_vectors_path = argv[2];
+        group("fpu-condition-vectors", t_fpu_cond_vectors);
+        group("fpu-condition-flow", t_fpu_cond_flow);
+        group("fpu-condition-ea", t_fpu_cond_ea);
+        group("fpu-condition-decode", t_fpu_cond_decode);
+        printf("m68kjit FPU conditions: %u checks, %u failed\n", checks, failures);
         return failures ? 1 : 0;
     }
     group("discovery", t_discovery);                 /* 1 */

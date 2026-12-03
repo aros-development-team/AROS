@@ -160,7 +160,8 @@ terminate the run. The operation checks the record size, domain busy
 state and current memory map. The run counter and retired total from
 `get_stats` cover `run()`; the host accounts for interpreter dispatch
 separately. Architectural FPU exceptions need further ABI support before
-the profile is offered.
+the profile is offered. The prefetched step declines a taken `FTRAPcc`
+and a branch to an odd PC because its result has no exception outcome.
 
 A child starts on a fresh engine CPU. Each same-task callback copies the
 outer CPU's architectural FP bank and controls into a CPU reserved for
@@ -283,13 +284,13 @@ it was published from another core.
 | `STOP_BUDGET` | after the last retired instruction | yes, unchanged |
 | `STOP_ALINE` | PC at the A-line opcode (`opcode`), nothing of it done | yes, after setting PC |
 | `STOP_PC_OUTSIDE` | PC at the instruction whose fetch failed (`address`) | yes, after changing PC |
-| `STOP_EXCEPTION` | PC at the instruction; it raises `vector`; nothing done | yes, after emulating or changing state |
+| `STOP_EXCEPTION` | PC at the instruction; it raises `vector`; see below for FP status | yes, after emulating or changing state |
 | `STOP_UNSUPPORTED` | PC at the instruction (`opcode`); nothing done; `text` says why | yes, after emulating it |
 | `STOP_HOST` | a host access returned 1; some boundary at or after the start of that instruction | no: read registers, then destroy or set every register |
 | `STOP_FAULT` | engine failure (`text`) | no, as `STOP_HOST` |
 
-`STOP_EXCEPTION` is reported only when the engine has determined the
-architectural exception of the 68040 integer unit: illegal opcodes and
+For the base profile, `STOP_EXCEPTION` reports a determined exception of
+the 68040 integer unit: illegal opcodes and
 ILLEGAL (4), F-line opcodes that are not integer-unit instructions on the
 LC040 model (11), TRAP #n (32 + n), TRAPV with V set (7), CHK/CHK2 out of
 bounds (6), division by zero (5), odd PC (3). The engine never delivers
@@ -297,6 +298,14 @@ an exception itself in version 1.0. For any instruction it does not
 execute it may answer `STOP_UNSUPPORTED`; that is always a legal answer.
 A-line opcodes always end the run with `STOP_ALINE`, inside or outside the
 host's library tables.
+
+For the experimental FPU execution path, a taken `FTRAPcc` reports
+`STOP_EXCEPTION` with vector 7 and keeps `pc` and `opcode` at the
+instruction. `address` holds the continuation after the entire instruction,
+including any optional operand. The host uses it as the saved next PC and
+uses `pc` as the instruction address in a format 2 frame. `retired`
+excludes the trapping instruction. The engine may have set masked BSUN
+status in FPSR. The host owns delivery of the CPU exception frame.
 
 ## 7. Calls, ownership and concurrency
 

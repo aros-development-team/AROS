@@ -51,7 +51,7 @@ endif
 
 vpath %.c $(ENGINE) .
 
-.PHONY: all check check-fpu-fmove check-fpu-round check-fpu-arith check-fpu-muldiv clean
+.PHONY: all check check-fpu-fmove check-fpu-round check-fpu-arith check-fpu-muldiv check-fpu-cond clean
 
 all: $(BUILD)/asan/m68kjit_host_tests $(BUILD)/o2/m68kjit_host_tests $(BUILD)/o2/m68kjit_moira_compare
 
@@ -72,7 +72,8 @@ $(BUILD)/o2/%.o: %.c $(HEADERS)
 	$(CC) $(O2FL) -c $< -o $@
 
 $(BUILD)/asan/m68kjit_host_tests.o $(BUILD)/o2/m68kjit_host_tests.o: \
-    regressions/test_fpu_fmove.c regressions/test_fpu_round.c regressions/test_fpu_arith.c
+    regressions/test_fpu_fmove.c regressions/test_fpu_round.c regressions/test_fpu_arith.c \
+    regressions/test_fpu_cond.c
 
 $(BUILD)/o2/m68kjit_moira_compare.o: m68kjit_moira_compare.cpp $(HEADERS)
 	@mkdir -p $(@D)
@@ -87,7 +88,7 @@ $(BUILD)/o2/m68kjit_host_tests: $(NAMES:%=$(BUILD)/o2/%.o)
 $(BUILD)/o2/m68kjit_moira_compare: $(ENGINE_NAMES:%=$(BUILD)/o2/%.o) $(BUILD)/o2/m68kjit_moira_compare.o
 	$(CXX) -o $@ $^
 
-check: all check-fpu-round check-fpu-arith check-fpu-muldiv
+check: all check-fpu-round check-fpu-arith check-fpu-muldiv check-fpu-cond
 	ASAN_OPTIONS=halt_on_error=1:abort_on_error=0:detect_leaks=0 \
 	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 	$(BUILD)/asan/m68kjit_host_tests
@@ -129,6 +130,16 @@ check-fpu-muldiv: $(BUILD)/asan/m68kjit_host_tests $(BUILD)/o2/m68kjit_host_test
 	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 	$(BUILD)/asan/m68kjit_host_tests --fpu-muldiv $(BUILD)/fpu-muldiv-vectors.txt
 	$(BUILD)/o2/m68kjit_host_tests --fpu-muldiv $(BUILD)/fpu-muldiv-vectors.txt
+
+$(BUILD)/fpu-cond-vectors.txt: regressions/run_fpu_cond.py
+	@mkdir -p $(@D)
+	$(PYTHON) -B $< --write-vectors $@
+
+check-fpu-cond: $(BUILD)/asan/m68kjit_host_tests $(BUILD)/o2/m68kjit_host_tests $(BUILD)/fpu-cond-vectors.txt
+	ASAN_OPTIONS=halt_on_error=1:abort_on_error=0:detect_leaks=0 \
+	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+	$(BUILD)/asan/m68kjit_host_tests --fpu-cond $(BUILD)/fpu-cond-vectors.txt
+	$(BUILD)/o2/m68kjit_host_tests --fpu-cond $(BUILD)/fpu-cond-vectors.txt
 
 clean:
 	rm -rf $(BUILD)

@@ -145,7 +145,7 @@ struct M68KEngExit
     ULONG retired;            /* instructions completed by this run */
     ULONG opcode;             /* first word at pc: ALINE, EXCEPTION, UNSUPPORTED */
     ULONG vector;             /* EXCEPTION: 68k vector number */
-    ULONG address;            /* PC_OUTSIDE: the fetch address that failed */
+    ULONG address;            /* PC_OUTSIDE: failed fetch; FTRAPcc: stacked next PC */
     char  text[M68KENG_TEXT_SIZE];   /* NUL-terminated ASCII, "" if none */
 };
 

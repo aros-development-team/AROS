@@ -1326,8 +1326,8 @@ enum
 enum { FP_NEAREST, FP_TO_ZERO, FP_DOWN, FP_UP };
 enum
 {
-    FP_SNAN = 0x4000, FP_OPERR = 0x2000, FP_OVFL = 0x1000,
-    FP_UNFL = 0x0800, FP_DZ = 0x0400, FP_INEX2 = 0x0200
+    FP_BSUN = 0x8000, FP_SNAN = 0x4000, FP_OPERR = 0x2000, FP_OVFL = 0x1000,
+    FP_UNFL = 0x0800, FP_DZ = 0x0400, FP_INEX2 = 0x0200, FP_AIOP = 0x80
 };
 enum { FP_N = 0x08000000, FP_Z = 0x04000000, FP_I = 0x02000000, FP_NAN = 0x01000000 };
 #define FP_BIAS 16383
@@ -1928,9 +1928,130 @@ static void fpu_update_status(struct M68KEngFPUState *fpu, uint32_t cc,
     fpu->fpiar = pc;
 }
 
+/* The signaling predicates have the same truth values as the IEEE-aware
+   predicates. Index each truth mask by N:Z:NAN, omitting I. Use all three
+   bits independently because software can write FPSR directly. */
+static int fpu_condition(unsigned predicate, uint32_t fpsr)
+{
+    static const uint8_t truth[] =
+    {
+        0x00, 0xCC, 0x01, 0xCD, 0x10, 0xDC, 0x11, 0x55, /* F through OR */
+        0xAA, 0xEE, 0xAB, 0xEF, 0xBA, 0xFE, 0x33, 0xFF  /* UN through T */
+    };
+    unsigned cc = ((fpsr >> 25) & 6) | ((fpsr >> 24) & 1);
+
+    return (truth[predicate & 15] >> cc) & 1;
+}
+
+/* Internal outcome for run(). The ABI 1.1 prefetched step has no way to
+   return a pending CPU exception and declines a taken FTRAPcc or an odd
+   branch target. A non-NULL trap_pc selects the run() path. */
+enum { MJ_FPU_TRAPCC = -1 };
+
+static LONG fpu_cond_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step,
+                          uint32_t *trap_pc)
+{
+    struct M68KEngFPUState *fpu = &owner->fpu;
+    struct HJCpu *c = owner->tr;
+    struct HJDec d = { .dom = owner->domain, .at = step->pc + 4 };
+    unsigned opcode = step->opcode, mode = (opcode >> 3) & 7, reg = opcode & 7;
+    unsigned form = opcode & 0xC0;
+    unsigned predicate = form == 0x40 ? step->extension : opcode & 0x3F;
+    unsigned status = 0;
+    uint32_t next;
+    int take;
+
+    if (predicate >= 32)
+        return M68KENG_ERR_UNSUPPORTED;
+    if ((predicate & 16) && (fpu->fpsr & FP_NAN))
+    {
+        if (fpu->fpcr & FP_BSUN)
+            return M68KENG_ERR_UNSUPPORTED;
+        status = FP_BSUN | FP_AIOP;
+    }
+    take = fpu_condition(predicate, fpu->fpsr);
+    if (form != 0x40) /* FBcc.W (including FNOP) or FBcc.L */
+    {
+        uint32_t disp = (uint32_t)(int32_t)(int16_t)step->extension;
+
+        if (form == 0xC0)
+            disp = (uint32_t)step->extension << 16 | fetch16(&d);
+        if (d.bad)
+            return M68KENG_ERR_UNSUPPORTED;
+        next = take ? step->pc + 2 + disp : d.at;
+        if (!trap_pc && (next & 1u))
+            return M68KENG_ERR_UNSUPPORTED;
+    }
+    else if (mode == 1) /* FDBcc */
+    {
+        uint32_t base = d.at;
+        int16_t disp = (int16_t)fetch16(&d);
+
+        if (d.bad)
+            return M68KENG_ERR_UNSUPPORTED;
+        next = d.at;
+        if (!take)
+        {
+            uint16_t count = (uint16_t)(step->d[reg] - 1);
+
+            if (count != 0xFFFFu)
+                next = base + (uint32_t)(int32_t)disp;
+            if (!trap_pc && (next & 1u))
+                return M68KENG_ERR_UNSUPPORTED;
+            step->d[reg] = (step->d[reg] & 0xFFFF0000u) | count;
+        }
+    }
+    else if (mode == 7 && reg >= 2 && reg <= 4) /* FTRAPcc */
+    {
+        if (reg == 2)
+            fetch16(&d);
+        else if (reg == 3)
+            fetch32(&d);
+        if (d.bad || (take && !trap_pc))
+            return M68KENG_ERR_UNSUPPORTED;
+        if (take)
+        {
+            fpu->fpsr |= status;
+            *trap_pc = d.at;
+            return MJ_FPU_TRAPCC;
+        }
+        next = d.at;
+    }
+    else /* FScc.B */
+    {
+        struct HJEA ea;
+        struct HJIndirect indirect = {0};
+        unsigned value = take ? 0xFF : 0;
+        unsigned stride = reg == 7 ? 2 : 1;
+
+        if (!decode_ea_full(&d, mode, reg, 1, M_DALT, &ea, &indirect) || d.bad)
+            return M68KENG_ERR_UNSUPPORTED;
+        if (ea.mode == EA_DN)
+            step->d[reg] = (step->d[reg] & 0xFFFFFF00u) | value;
+        else
+        {
+            uint32_t addr;
+
+            c->st->abort = 0;
+            addr = fpu_address(c, step, &ea, &indirect, stride);
+            mj_write(c, addr, 1, value, step->pc);
+            if (c->st->abort)
+                return M68KENG_ERR_STATE;
+            if (ea.mode == EA_PRE)
+                step->a[reg] = addr;
+            else if (ea.mode == EA_POST)
+                step->a[reg] = addr + stride;
+        }
+        next = d.at;
+    }
+    fpu->fpsr |= status;
+    step->next_pc = next;
+    return M68KENG_OK;
+}
+
 /* Both callers supply the first two words. All further instruction words
    must be fetchable before a data access or architectural update. */
-LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step)
+LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, uint32_t *trap_pc)
 {
     static const unsigned sizes[] = {4, 4, 12, 0, 2, 8, 1, 0};
     static const uint32_t masks[] = {0x0000FFF0u, 0x0FFFFFF8u, 0xFFFFFFFFu};
@@ -1954,6 +2075,9 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step)
     ULONG *writeback = NULL;
     int control = kind == FP_CONTROL_LOAD || kind == FP_CONTROL_STORE;
     int out = kind == FP_STORE || kind == FP_CONTROL_STORE;
+
+    if (step->opcode & 0xC0u)
+        return fpu_cond_step(owner, step, trap_pc);
 
     if (kind == FP_REG || kind == FP_LOAD)
     {
@@ -2180,7 +2304,8 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step)
     return M68KENG_OK;
 }
 
-static LONG mj_fpu_from_block(struct M68KEngCPU *owner, uint32_t pc, UWORD opcode, UWORD extension)
+static LONG mj_fpu_from_block(struct M68KEngCPU *owner, uint32_t pc, UWORD opcode,
+                              UWORD extension, uint32_t *trap_pc)
 {
     struct HJState *st = owner->tr->st;
     struct M68KEngFPUStep step;
@@ -2193,7 +2318,7 @@ static LONG mj_fpu_from_block(struct M68KEngCPU *owner, uint32_t pc, UWORD opcod
     step.sr = (UWORD)mj_tr_get_reg(owner, M68KENG_REG_SR);
     step.opcode = opcode;
     step.extension = extension;
-    result = mj_tr_fpu_step(owner, &step);
+    result = mj_tr_fpu_step(owner, &step, trap_pc);
     if (result == M68KENG_OK)
     {
         memcpy(st->d, step.d, sizeof(step.d));
@@ -2300,6 +2425,7 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x)
             opcode = mj_opcode(dom, pc);
         if (mj_fpu_candidate((UWORD)opcode))
         {
+            uint32_t trap_pc = 0;
             LONG result;
 
             if (!mj_fetchable(dom, pc + 2))
@@ -2308,7 +2434,8 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x)
                 x->opcode = opcode;
                 return;
             }
-            result = mj_fpu_from_block(owner, pc, (UWORD)opcode, (UWORD)mj_opcode(dom, pc + 2));
+            result = mj_fpu_from_block(owner, pc, (UWORD)opcode,
+                                       (UWORD)mj_opcode(dom, pc + 2), &trap_pc);
             if (result == M68KENG_OK)
             {
                 if (++retired >= budget)
@@ -2317,6 +2444,15 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x)
                     return;
                 }
                 continue;
+            }
+            if (result == MJ_FPU_TRAPCC)
+            {
+                mj_exit(x, M68KENG_STOP_EXCEPTION, pc, retired);
+                x->opcode = opcode;
+                x->vector = 7;
+                x->address = trap_pc;
+                mj_text(x, "FTRAPcc");
+                return;
             }
             if (result != M68KENG_ERR_UNSUPPORTED)
             {
