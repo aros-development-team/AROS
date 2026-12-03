@@ -11,6 +11,7 @@
 #include <hardware/intbits.h>
 #include <proto/exec.h>
 #include <proto/timer.h>
+#include <string.h>
 
 #include "m68kemu_intern.h"
 #include "m68kemu_offsets.h"
@@ -759,13 +760,19 @@ static ULONG paula_length(struct M68KEmuContext *ctx, const struct M68KPaula *p,
 
 static void paula_open(struct M68KPaula *p)
 {
-    struct MsgPort *port = CreateMsgPort();
+    struct MsgPort port;
     struct IOAudio *io;
     UBYTE channels = DMA_AUDIO;
 
-    if (!port)
-        return;
-    io = (struct IOAudio *)CreateIORequest(port, sizeof(*io));
+    /* audio.device may wait during OpenDevice. Once open, its requests
+       reply to the context-wide PA_IGNORE queue. */
+    memset(&port, 0, sizeof(port));
+    port.mp_Node.ln_Type = NT_MSGPORT;
+    port.mp_Flags = PA_SIGNAL;
+    port.mp_SigBit = SIGB_M68KEMU;
+    port.mp_SigTask = FindTask(NULL);
+    NEWLIST(&port.mp_MsgList);
+    io = (struct IOAudio *)CreateIORequest(&port, sizeof(*io));
     if (io)
     {
         /* Reserve one combination so later DMACON writes can select any
@@ -792,7 +799,6 @@ static void paula_open(struct M68KPaula *p)
         if (!p->owned)
             DeleteIORequest(&io->ioa_Request);
     }
-    DeleteMsgPort(port);
 }
 
 static void paula_close_owned(struct M68KPaula *p)

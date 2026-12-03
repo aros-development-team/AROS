@@ -57,7 +57,6 @@ struct M68KEmuContext *M68KEmu_CreateContextWithStack(struct M68KEmuLibBase *bas
     m68k_gil_init(ctx);
     NEWLIST(&ctx->more_tasks);
     NEWLIST(&ctx->gfx_owned);
-    ctx->orphan.semsig = -1;
     ctx->emuBase = base;
     m68k_context_hold(ctx);         /* the caller's: released when its program has returned */
 

@@ -89,7 +89,6 @@ struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx)
     Permit();
     if (!ts)
         return &ctx->orphan;
-    ts->semsig = AllocSignal(-1);
     ts->running = TRUE;
     return ts;
 }
@@ -99,17 +98,28 @@ void m68k_ts_main(struct M68KEmuContext *ctx)
 {
     ctx->emu_task = FindTask(NULL);
     ctx->tasks[0].task = ctx->emu_task;
-    ctx->tasks[0].semsig = AllocSignal(-1);
     ctx->tasks[0].running = TRUE;
 }
 
 /* ── waiting: the native timer wakes the guest for chipset IRQs ── */
 static BOOL cia_wait_req(struct M68KTaskState *ts)
 {
+    struct Task *task = FindTask(NULL);
+
+    /* A timer port belongs to the task that blocks on it. The unbound
+       startup state and the shared allocation-failure state cannot own one. */
+    if (ts->task != task)
+        return FALSE;
     if (ts->cia_req)
         return TRUE;
-    if (!(ts->cia_port = CreateMsgPort()))
+    ts->cia_port = AllocMem(sizeof(*ts->cia_port), MEMF_PUBLIC | MEMF_CLEAR);
+    if (!ts->cia_port)
         return FALSE;
+    ts->cia_port->mp_Node.ln_Type = NT_MSGPORT;
+    ts->cia_port->mp_Flags = PA_SIGNAL;
+    ts->cia_port->mp_SigBit = SIGB_M68KEMU;
+    ts->cia_port->mp_SigTask = task;
+    NEWLIST(&ts->cia_port->mp_MsgList);
     ts->cia_req = (struct timerequest *)CreateIORequest(ts->cia_port, sizeof(struct timerequest));
     ts->delay_req = (struct timerequest *)CreateIORequest(ts->cia_port, sizeof(struct timerequest));
     if (!ts->cia_req || !ts->delay_req ||
@@ -117,7 +127,7 @@ static BOOL cia_wait_req(struct M68KTaskState *ts)
     {
         if (ts->cia_req) DeleteIORequest((struct IORequest *)ts->cia_req);
         if (ts->delay_req) DeleteIORequest((struct IORequest *)ts->delay_req);
-        DeleteMsgPort(ts->cia_port);
+        FreeMem(ts->cia_port, sizeof(*ts->cia_port));
         ts->cia_req = ts->delay_req = NULL;
         ts->cia_port = NULL;
         return FALSE;
@@ -127,18 +137,27 @@ static BOOL cia_wait_req(struct M68KTaskState *ts)
     return TRUE;
 }
 
+static void timer_reap(struct IORequest *io, BOOL cancel)
+{
+    if (!io->io_Message.mn_Node.ln_Type)
+        return;
+    if (cancel && !CheckIO(io))
+        AbortIO(io);
+    WaitIO(io);
+    io->io_Message.mn_Node.ln_Type = 0;
+}
+
 void m68k_ts_timers_free(struct M68KTaskState *ts)
 {
     if (!ts->cia_req)
         return;
-    if (!CheckIO((struct IORequest *)ts->cia_req)) AbortIO((struct IORequest *)ts->cia_req);
-    WaitIO((struct IORequest *)ts->cia_req);
-    if (!CheckIO((struct IORequest *)ts->delay_req)) AbortIO((struct IORequest *)ts->delay_req);
-    WaitIO((struct IORequest *)ts->delay_req);
+    timer_reap(&ts->cia_req->tr_node, TRUE);
+    timer_reap(&ts->delay_req->tr_node, TRUE);
+    SetSignal(0, SIGF_M68KEMU);
     CloseDevice((struct IORequest *)ts->cia_req);
     DeleteIORequest((struct IORequest *)ts->cia_req);
     DeleteIORequest((struct IORequest *)ts->delay_req);
-    DeleteMsgPort(ts->cia_port);
+    FreeMem(ts->cia_port, sizeof(*ts->cia_port));
     ts->cia_req = ts->delay_req = NULL;
     ts->cia_port = NULL;
 }
@@ -155,13 +174,19 @@ static ULONG wait_core(struct M68KEmuContext *ctx, ULONG sigs, struct IORequest 
     ULONG r, vbr = M68KEmu_GetVBR(ts->cur_cpu);
     unsigned ipl = (M68KEmu_GetSR(ts->cur_cpu) >> 8) & 7;
 
+    sigs &= ~SIGF_M68KEMU;
     for (;;)
     {
+        if (until && CheckIO(until))
+        {
+            timer_reap(until, FALSE);
+            SetSignal(0, SIGF_M68KEMU);
+            return 0;
+        }
         ULONG us = m68k_chipset_wait_us(ctx, vbr, ipl);
 
         if (us == 0xFFFFFFFFu || !cia_wait_req(ts))
             break;
-        ULONG portsig = 1UL << ts->cia_port->mp_SigBit;
 
         /* Even a pending IRQ goes through Wait so a reasserting source
            cannot spin with the guest lock or starve a requested signal. */
@@ -170,19 +195,29 @@ static ULONG wait_core(struct M68KEmuContext *ctx, ULONG sigs, struct IORequest 
         ts->cia_req->tr_node.io_Command = TR_ADDREQUEST;
         ts->cia_req->tr_time.tv_secs = us / 1000000;
         ts->cia_req->tr_time.tv_micro = us % 1000000;
-        SendIO((struct IORequest *)ts->cia_req);
+        SendIO(&ts->cia_req->tr_node);
         m68k_gil_release(ctx);
-        r = Wait(sigs | portsig);
+        r = Wait(sigs | SIGF_M68KEMU);
+        timer_reap(&ts->cia_req->tr_node, TRUE);
+        SetSignal(0, SIGF_M68KEMU);
         m68k_gil_obtain(ctx);
-        if (!CheckIO((struct IORequest *)ts->cia_req)) AbortIO((struct IORequest *)ts->cia_req);
-        WaitIO((struct IORequest *)ts->cia_req);
         M68KEmu_ServiceWaitIRQs(ctx, ts->cur_cpu);
-        if (until && CheckIO(until)) { WaitIO(until); SetSignal(0, portsig); return 0; }
-        if (ctx->faulted) return 0;
-        if (r & sigs) return r & sigs;
+        if (ctx->faulted)
+        {
+            if (until)
+                timer_reap(until, TRUE);
+            return 0;
+        }
+        if (r & sigs)
+            return r & sigs;
     }
     m68k_gil_release(ctx);
-    if (until) { WaitIO(until); r = 0; }
+    if (until)
+    {
+        timer_reap(until, FALSE);
+        SetSignal(0, SIGF_M68KEMU);
+        r = 0;
+    }
     else r = Wait(sigs);
     m68k_gil_obtain(ctx);
     return r;
@@ -211,7 +246,7 @@ void m68k_delay_ticks(struct M68KEmuContext *ctx, ULONG ticks)
     wait_core(ctx, 0, (struct IORequest *)ts->delay_req);
 }
 
-/* this task is done with the program: its CPUs and signal go */
+/* this task is done with the program: its CPUs and timers go */
 void m68k_ts_drop(struct M68KEmuContext *ctx)
 {
     struct Task *me = FindTask(NULL);
@@ -224,8 +259,6 @@ void m68k_ts_drop(struct M68KEmuContext *ctx)
     m68k_ts_timers_free(ts);
     m68k_socket_task_end(ctx, ts);
     M68KEmu_FreeNestCpus(ctx, ts);
-    if (ts->semsig >= 0)
-        FreeSignal(ts->semsig);
     for (int i = 0; i < ts->nstash; i++)
         FreeVec(ts->stash[i]);
     ts->task = NULL;
@@ -450,7 +483,6 @@ static void sem_handover(struct M68KEmuContext *ctx, ULONG ss)
         ULONG waiter = m68k_read32(ctx, head + SR_WAITER);
         BOOL shared = (waiter & 1) != 0;
         struct Task *t;
-        struct M68KTaskState *ts;
 
         if (granted && !shared)
             break;
@@ -459,8 +491,8 @@ static void sem_handover(struct M68KEmuContext *ctx, ULONG ss)
             m68k_write32(ctx, ss + SS_OWNER, waiter);
         m68k_write32(ctx, req + SR_WAITER, 0);
         granted++;
-        if ((t = (struct Task *)shadow_lookup(ctx, waiter & ~1UL)) && (ts = m68k_ts_find(ctx, t)) && ts->semsig >= 0)
-            Signal(t, 1UL << ts->semsig);
+        if ((t = (struct Task *)shadow_lookup(ctx, waiter & ~1UL)))
+            Signal(t, SIGF_M68KEMU);
         if (!shared)
             break;
     }
@@ -470,7 +502,6 @@ static void sem_handover(struct M68KEmuContext *ctx, ULONG ss)
 /* queue a request and wait, letting the program's other tasks run */
 static void sem_wait(struct M68KEmuContext *ctx, ULONG ss, BOOL shared)
 {
-    struct M68KTaskState *ts = m68k_ts(ctx);
     ULONG req = M68KEmu_HeapAlloc(ctx, SR_SIZE, MEMF_CLEAR);
 
     if (!req)
@@ -480,10 +511,8 @@ static void sem_wait(struct M68KEmuContext *ctx, ULONG ss, BOOL shared)
     while (m68k_read32(ctx, req + SR_WAITER))
     {
         m68k_gil_release(ctx);
-        if (ts->semsig >= 0)
-            Wait(1UL << ts->semsig);
-        else
-            Delay(1);
+        /* A timer reply can share this wake bit. The field is the grant. */
+        Wait(SIGF_M68KEMU);
         m68k_gil_obtain(ctx);
     }
     M68KEmu_HeapFree(ctx, req, SR_SIZE);

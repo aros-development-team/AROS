@@ -22,6 +22,7 @@
 #if defined(__AROSEXEC_SMP__)
 #include <proto/kernel.h>
 #endif
+#include <proto/dos.h>
 #include <proto/timer.h>
 #define __CONSOLE_NOLIBBASE__
 #include <proto/console.h>
@@ -238,6 +239,47 @@ struct MsgPort *m68k_port_twin(struct M68KEmuContext *ctx, ULONG mport, BOOL *ow
     return port;
 }
 
+/* A NULL guest reply port still needs a native queue. Bind its wakeup
+   only while a synchronous native call may wait for a reply. */
+static void io_port_task(struct MsgPort *port, struct Task *task)
+{
+#if defined(__AROSEXEC_SMP__)
+    APTR KernelBase = OpenResource((CONST_STRPTR)"kernel.resource");
+
+    /* ReplyMsg snapshots the port's action and task under this lock. */
+    Disable();
+    KrnSpinLock(&port->mp_SpinLock, NULL, SPINLOCK_MODE_WRITE);
+#endif
+    port->mp_SigTask = task;
+    port->mp_Flags = task ? PA_SIGNAL : PA_IGNORE;
+#if defined(__AROSEXEC_SMP__)
+    KrnSpinUnLock(&port->mp_SpinLock);
+    Enable();
+#endif
+}
+
+static struct MsgPort *io_reply_port(struct M68KEmuContext *ctx, ULONG addr, BOOL *own)
+{
+    struct MsgPort *port;
+
+    if (addr)
+        return m68k_port_twin(ctx, addr, own);
+    *own = TRUE;
+    port = AllocVec(sizeof(*port), MEMF_PUBLIC | MEMF_CLEAR);
+    if (port)
+    {
+        port->mp_Node.ln_Type = NT_MSGPORT;
+        port->mp_SigBit = SIGB_M68KEMU;
+#if defined(__AROSEXEC_SMP__)
+        APTR KernelBase = OpenResource((CONST_STRPTR)"kernel.resource");
+        KrnSpinInit(&port->mp_SpinLock);
+#endif
+        NEWLIST(&port->mp_MsgList);
+        io_port_task(port, NULL);
+    }
+    return port;
+}
+
 static BOOL audio_copy_idle(struct M68KEmuContext *ctx, struct M68KIoMap *m)
 {
     if (!m->audio_owner || ((struct IOAudio *)m->native)->ioa_WriteMsg.mn_Node.ln_Type == NT_REPLYMSG)
@@ -289,11 +331,11 @@ static BOOL audio_copy_reply_port(struct M68KEmuContext *ctx, struct M68KIoMap *
         return TRUE;
     if (addr && !m68k_in_mem(ctx, addr, 34))
         return FALSE;
-    twin = m68k_port_twin(ctx, addr, &own);
+    twin = io_reply_port(ctx, addr, &own);
     if (!twin)
         return FALSE;
     if (m->ownport)
-        DeleteMsgPort(m->ownport);
+        FreeVec(m->ownport);
     m->ownport = own ? twin : NULL;
     m->native->io_Message.mn_ReplyPort = twin;
     return TRUE;
@@ -591,9 +633,9 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
     const char *name = mname ? (const char *)m68k_to_host(ctx, mname) : NULL;
     struct MsgPort *port;
     struct M68KIoMap *slot;
-    BOOL own;
     struct IORequest *io;
     ULONG i, kind, size, devbase;
+    BOOL own;
     BYTE err;
 
     if (!name || !mio) return (IPTR)(LONG)IOERR_OPENFAIL;
@@ -611,16 +653,19 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
          : kind == DEV_AUDIO ? sizeof(struct IOAudio) : sizeof(struct IOStdReq);
     slot = io_open_slot(ctx, mio);
     if (!slot) return (IPTR)(LONG)IOERR_OPENFAIL;
-    port = m68k_port_twin(ctx, m68k_read32(ctx, mio + IO_REPLYPORT), &own);
-    if (!port) return (IPTR)(LONG)IOERR_OPENFAIL;
+
     io = AllocVec(size, MEMF_PUBLIC | MEMF_CLEAR);
-    if (!io)
+    if (!io) return (IPTR)(LONG)IOERR_OPENFAIL;
+
+    port = io_reply_port(ctx, m68k_read32(ctx, mio + IO_REPLYPORT), &own);
+    if (!port)
     {
-        if (own) DeleteMsgPort(port);
+        FreeVec(io);
         return (IPTR)(LONG)IOERR_OPENFAIL;
     }
     slot->ownport = own ? port : NULL;
-    io->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
+    if (!own)
+        io->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
     io->io_Message.mn_ReplyPort = port;
     io->io_Message.mn_Length = size;
     slot->m68k = mio;
@@ -629,13 +674,17 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
     slot->pending = FALSE;
     io_in(ctx, slot);
 
+    if (own)
+        io_port_task(port, FindTask(NULL));
     err = OpenDevice((CONST_STRPTR)name, M68KEmu_GetD(cpu, 0), io, M68KEmu_GetD(cpu, 1));
+    if (own)
+        io_port_task(port, NULL);
     if (err)
     {
         slot->native = NULL;
         slot->m68k = 0;
         FreeVec(io);
-        if (slot->ownport) DeleteMsgPort(slot->ownport);
+        if (own) FreeVec(port);
         slot->ownport = NULL;
         ctx->mem[mio + IO_ERROR] = (UBYTE)err;
         return (IPTR)(LONG)err;
@@ -664,6 +713,16 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+static BYTE io_wait(struct M68KIoMap *m)
+{
+    /* A reply can arrive on the private queue without waking a task.
+       Let Exec dequeue it once complete, even on a different task. */
+    if (m->ownport)
+        while (!CheckIO(m->native))
+            Delay(1);
+    return WaitIO(m->native);
+}
+
 static void audio_drain(struct M68KIoMap *m)
 {
     struct IORequest *io = m->native;
@@ -671,7 +730,7 @@ static void audio_drain(struct M68KIoMap *m)
     if (!CheckIO(io))
         AbortIO(io);
     if (io->io_Message.mn_Node.ln_Type == NT_REPLYMSG || !CheckIO(io))
-        WaitIO(io);
+        io_wait(m);
     audio_discard_write_msg(&((struct IOAudio *)io)->ioa_WriteMsg);
 }
 
@@ -679,7 +738,7 @@ static void io_release(struct M68KIoMap *m)
 {
     FreeVec(m->native);
     if (m->ownport)
-        DeleteMsgPort(m->ownport);
+        FreeVec(m->ownport);
     memset(m, 0, sizeof(*m));
 }
 
@@ -742,7 +801,7 @@ IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu)
     }
     CloseDevice(m->native);
     FreeVec(m->native);
-    if (m->ownport) DeleteMsgPort(m->ownport);
+    if (m->ownport) FreeVec(m->ownport);
     m->ownport = NULL;
     m->native = NULL;
     m->m68k = 0;
@@ -803,9 +862,13 @@ IPTR m68k_DoIO(struct M68KEmuContext *ctx, void *cpu)
     io_in(ctx, m);
     if (m->kind == DEV_AUDIO)
     {
+        if (m->ownport)
+            io_port_task(m->ownport, FindTask(NULL));
         audio_begin(ctx, m, IOF_QUICK);
         m68k_gil_release(ctx);
         err = WaitIO(m->native);
+        if (m->ownport)
+            io_port_task(m->ownport, NULL);
         m68k_gil_obtain(ctx);
         if (m->pending)
             m68k_ioreq_out(ctx, m->native);
@@ -814,8 +877,12 @@ IPTR m68k_DoIO(struct M68KEmuContext *ctx, void *cpu)
     }
     if (input_request(ctx, m))
         return 0;
+    if (m->ownport)
+        io_port_task(m->ownport, FindTask(NULL));
     m68k_gil_release(ctx);
     err = DoIO(m->native);
+    if (m->ownport)
+        io_port_task(m->ownport, NULL);
     m68k_gil_obtain(ctx);
     m68k_ioreq_out(ctx, m->native);
     return (IPTR)(LONG)err;
@@ -857,7 +924,7 @@ IPTR m68k_WaitIO(struct M68KEmuContext *ctx, void *cpu)
     BYTE err;
     if (!m) return (IPTR)(LONG)IOERR_NOCMD;
     m68k_gil_release(ctx);
-    err = WaitIO(m->native);
+    err = io_wait(m);
     m68k_gil_obtain(ctx);
     if (m->kind != DEV_AUDIO || m->pending)
         m68k_ioreq_out(ctx, m->native);

@@ -1,10 +1,17 @@
 #pragma once
+#ifdef __cplusplus
 #include <cstdlib>
 #include <cstring>
 struct aros_alloc_t { void *p; template<class T> operator T*() const { return (T*)p; } };
 #define AllocMem(size, flags) (aros_alloc_t{calloc(1, size)})
-#define FreeMem(ptr, size) free(ptr)
 #define AllocVec(size, flags) (aros_alloc_t{calloc(1, size)})
+#else
+#include <stdlib.h>
+#include <string.h>
+#define AllocMem(size, flags) calloc(1, size)
+#define AllocVec(size, flags) calloc(1, size)
+#endif
+#define FreeMem(ptr, size) free(ptr)
 #define FreeVec(ptr) free(ptr)
 #define CopyMem(src, dst, n) memcpy(dst, src, n)
 #include <exec/libraries.h>
@@ -28,6 +35,7 @@ extern struct Task *m68kemu_host_task;
 #define IsMinListEmpty(l) (((struct MinList *)(l))->mlh_TailPred == (struct MinNode *)(l))
 
 /* Native I/O entry points used by the chipset module. */
+#ifndef M68KEMU_HOST_CUSTOM_IO
 struct MsgPort *CreateMsgPort();
 void DeleteMsgPort(struct MsgPort *);
 struct IORequest *CreateIORequest(struct MsgPort *, ULONG);
@@ -40,3 +48,4 @@ void WaitIO(struct IORequest *);
 void SendIO(struct IORequest *);
 void DoIO(struct IORequest *);
 struct Message *GetMsg(struct MsgPort *);
+#endif

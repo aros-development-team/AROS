@@ -370,6 +370,12 @@ void m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io);
 void m68k_paula_free(struct M68KEmuContext *ctx);
 #endif
 BOOL m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);
+static void Delay(ULONG ticks)
+{
+    /* The fixture only waits for replies it has already completed. */
+    abort();
+}
+
 #include "audio_bridge.inc"
 
 

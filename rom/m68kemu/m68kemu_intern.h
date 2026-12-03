@@ -53,6 +53,14 @@ struct M68KThunkEntry;
 struct RDArgs;
 struct M68KBitmapPlanes;
 
+/* m68kemu's private wakeups use exec signal bit 2: exec reserves bits 0-15
+   (tc_SigAlloc = 0xFFFF), and AROS leaves bit 2 unused, so the emulator never
+   spends one of the program's 16 user bits on its own bookkeeping. */
+#ifndef SIGB_M68KEMU
+#define SIGB_M68KEMU 2
+#define SIGF_M68KEMU (1L << SIGB_M68KEMU)
+#endif
+
 #define M68KEMU_MAX_LIBS        64
 #define M68KEMU_MAX_LVO         512
 
@@ -94,7 +102,6 @@ struct M68KTaskState
     UBYTE   ccr_val;
     ULONG   sv_redirect;                  /* Supervisor() user function, 0 = none */
     LONG    forbid, disable;              /* its nesting while it does not hold the program's lock */
-    BYTE    semsig;                       /* the signal a released semaphore wakes it with, -1 = none */
     BOOL    running;                      /* a process of the program ends when this is cleared (the program itself: ctx->running) */
     APTR    stash[16];                    /* tag data translated for an object not made yet */
     UWORD   nstash;

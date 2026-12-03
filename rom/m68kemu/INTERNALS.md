@@ -396,7 +396,7 @@ the program's code has a `struct M68KTaskState` (`m68kemu_intern.h`,
 | `ccr_valid`, `ccr_val` | condition codes set by a thunk |
 | `sv_redirect` | pending `Supervisor()` user function |
 | `forbid`, `disable` | the task's Forbid()/Disable() nesting while it does not hold the lock |
-| `semsig` | the signal a released 68k semaphore wakes it with |
+| `cia_port`, `cia_req`, `delay_req` | native timer requests for chipset deadlines during waits |
 | `running` | cleared when a process of the program ends (`Exit()`) |
 | `stash[16]`, `nstash` | tag data translated for a BOOPSI object not made yet |
 
@@ -404,7 +404,11 @@ the program's code has a `struct M68KTaskState` (`m68kemu_intern.h`,
 `emu_task` is set (library setup done by whichever task), `tasks[0]`; then a
 free slot of `tasks[M68KEMU_MAX_TASKS]`, or an `AllocMem()`ed state on
 `more_tasks`, or `ctx->orphan` when even that fails. `m68k_ts_drop()` frees the
-nested CPUs, the signal and the stash when a task is done with the program.
+nested CPUs, timer requests and stash when a task is done with the program.
+The reply port belongs to the native task in that state and uses the
+Exec-reserved `SIGB_M68KEMU`. Guest semaphore handovers use the same bit and
+check the queued request for the grant. Native Exec semaphores use
+`SIGB_SINGLE` independently.
 
 ### The Program Lock
 
@@ -513,8 +517,9 @@ used natively, with the lock released while waiting.
 - `ObtainSemaphore`/`ObtainSemaphoreShared`: taken at once when free, owned by
   the caller, or shared with no owner and no queue; otherwise a 12-byte
   `SemaphoreRequest` (`sr_Waiter` = the caller's m68k Process, bit 0 set for a
-  shared request) is queued and the task waits on its `semsig` with the lock
-  released. `AttemptSemaphore`/`AttemptSemaphoreShared` return FALSE instead.
+  shared request) is queued and the task waits on `SIGF_M68KEMU` with the lock
+  released until the request is granted. `AttemptSemaphore` and
+  `AttemptSemaphoreShared` return FALSE instead.
 - `ReleaseSemaphore`: when the nest count reaches 0, `sem_handover()` grants the
   head of the queue (one exclusive request, or every shared request in a row)
   and signals those tasks.
@@ -1125,6 +1130,12 @@ in before each call (`io_in()`: `io_Command`, `io_Flags`, and per kind
 `tr_time`, the `IOAudio` fields, or `io_Length/io_Data/io_Offset`) and out after
 it (`m68k_ioreq_out()`: `io_Error`, `io_Flags`, `io_Actual` or the time, the
 audio key and length).
+
+A request with a NULL guest reply port owns a private native queue. During
+`OpenDevice` or `DoIO`, the queue can wake the current native caller on
+`SIGB_M68KEMU`. Otherwise it stays in `PA_IGNORE` mode without a task owner.
+For asynchronous replies, `WaitIO` checks completion with the guest lock
+released and calls native `WaitIO` to remove the completed reply.
 
 Only devices in `known_devices[]` open: `timer.device`, `audio.device`,
 `console.device`, `input.device`, `keyboard.device`, `gameport.device`,

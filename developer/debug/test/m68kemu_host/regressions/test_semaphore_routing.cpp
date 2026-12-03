@@ -51,14 +51,18 @@ static UBYTE arena[0x10000];
 static IPTR handle_table[4];
 static M68KEmuContext ctx = { arena, sizeof(arena), 0, {}, 0, handle_table, 4 };
 static M68KTaskState ts_main = { -1 };
-static Task me_task;
-static Task *FindTask(const void *) { return &me_task; }
-static ULONG m68k_process_of(M68KEmuContext *, Task *) { return 0x5000; }   /* the program's process */
+static Task me_task, peer_task;
+static Task *current_task = &me_task;
+static Task *FindTask(const void *) { return current_task; }
+static ULONG m68k_process_of(M68KEmuContext *, Task *task) { return task == &me_task ? 0x5000 : 0x5100; }
 static M68KTaskState *m68k_ts(M68KEmuContext *) { return &ts_main; }
 static M68KTaskState *m68k_ts_find(M68KEmuContext *, Task *) { return &ts_main; }
-static void Signal(Task *, ULONG) {}
-static ULONG Wait(ULONG s) { return s; }
-static void Delay(ULONG) {}
+static Task *signalled_task;
+static ULONG signalled_mask, waited_mask, contended_sem;
+static unsigned waits, delays;
+static void Signal(Task *task, ULONG mask) { signalled_task = task; signalled_mask = mask; }
+static ULONG Wait(ULONG mask);
+static void Delay(ULONG);
 static int gil_releases;
 static void m68k_gil_release(M68KEmuContext *) { gil_releases++; }
 static void m68k_gil_obtain(M68KEmuContext *) {}
@@ -109,6 +113,36 @@ static unsigned checks;
     std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #condition); std::exit(1); } } while (0)
 
 static WORD w16(ULONG a) { return (WORD)m68k_read16(&ctx, a); }
+
+static void release_from_owner()
+{
+    CHECK(current_task == &peer_task && contended_sem);
+    current_task = &me_task;
+    m68k_sem_release(&ctx, contended_sem);
+    current_task = &peer_task;
+}
+
+static ULONG Wait(ULONG mask)
+{
+    waited_mask = mask;
+    if (++waits == 1)
+    {
+        /* Simulate a private timer wake before the semaphore is granted. */
+        CHECK(m68k_read32(&ctx, contended_sem + SS_OWNER) == 0x5000);
+    }
+    else
+    {
+        CHECK(waits == 2);
+        release_from_owner();
+    }
+    return mask;
+}
+
+static void Delay(ULONG)
+{
+    ++delays;
+    release_from_owner();
+}
 
 int main()
 {
@@ -177,6 +211,21 @@ int main()
 
     /* 7: no address and an address outside the program's memory without a handle reach no semaphore */
     CHECK(!m68k_sem_obtain(&ctx, 0, FALSE, FALSE) && !m68k_sem_obtain(&ctx, 0x00f00000, FALSE, FALSE) && native_obtain.size() == 4);
+
+    /* 8: a task with no spare signal waits until the grant survives a timer wake. */
+    contended_sem = 0x3800;
+    add_shadow(0x5100, &peer_task, 1);
+    m68k_sem_init(&ctx, contended_sem);
+    CHECK(m68k_sem_obtain(&ctx, contended_sem, FALSE, FALSE));
+    current_task = &peer_task;
+    CHECK(m68k_sem_obtain(&ctx, contended_sem, FALSE, FALSE));
+    CHECK(waits == 2 && delays == 0);
+#ifdef SIGF_M68KEMU
+    CHECK(waited_mask == SIGF_M68KEMU && signalled_mask == waited_mask && signalled_task == &peer_task);
+#endif
+    CHECK(m68k_read32(&ctx, contended_sem + SS_OWNER) == 0x5100 && w16(contended_sem + SS_NESTCOUNT) == 1);
+    m68k_sem_release(&ctx, contended_sem);
+    CHECK(w16(contended_sem + SS_QUEUECOUNT) == -1);
 
     std::printf("m68kemu semaphore routing: %u checks, 0 failed\n", checks);
     return 0;

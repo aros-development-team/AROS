@@ -164,7 +164,7 @@ static void requests(void) {
         struct M68KEmuContext *c;reset();c=requested(&b,cases[i][0]);check(c!=NULL,"valid requested stack creates a context");
         if(!c)continue;
         geometry(c,cases[i][1]);heap_and_shadow(c,cases[i][1]);
-        check(c->emuBase==&b&&c->classic_borders&&c->orphan.semsig==-1,"non-stack constructor state preserved");cleanup(c);
+        check(c->emuBase==&b&&c->classic_borders&&c->orphan.task==NULL,"non-stack constructor state preserved");cleanup(c);
     }
     printf("GROUP requests: %u failed\n",failures-before);
 }

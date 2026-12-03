@@ -16,6 +16,7 @@
 #include <aros/debug.h>
 #include <devices/audio.h>
 #include <devices/timer.h>
+#include <exec/tasks.h>
 #include <hardware/intbits.h>
 #include <proto/exec.h>
 #include <proto/timer.h>
@@ -33,6 +34,8 @@ using u32 = ULONG;
 
 struct Device { int unused; };
 static Device timer_device, audio_device;
+static struct Task test_task;
+struct Task *m68kemu_host_task = &test_task;
 static ULONG clock_lo;
 static constexpr ULONG clock_frequency = 709379;
 static unsigned checks, failures;
@@ -54,6 +57,7 @@ static UBYTE *audio_memory;
 static std::array<struct IORequest *, ADHARD_CHANNELS> audio_pending;
 static bool audio_async, audio_busy;
 static unsigned audio_opens, audio_closes, audio_aborts;
+static unsigned allocated_ports;
 static UBYTE audio_open_mask;
 static BYTE audio_open_priority;
 static constexpr UWORD audio_key = 0x42;
@@ -73,7 +77,10 @@ struct MsgPort *CreateMsgPort()
 {
     auto *port = static_cast<struct MsgPort *>(std::calloc(1, sizeof(struct MsgPort)));
     if (port)
+    {
+        ++allocated_ports;
         port->mp_Node.ln_Type = NT_MSGPORT;
+    }
     return port;
 }
 
@@ -1024,6 +1031,7 @@ static void test_register_pcm()
     audio_memory = ctx->mem;
     audio_async = true;
     audio_busy = true;
+    unsigned ports_before_open = allocated_ports;
 
     auto set_sample = [&](ULONG reg, ULONG addr, UWORD words) {
         cpu.write16(reg, addr >> 16);
@@ -1063,6 +1071,7 @@ static void test_register_pcm()
     cpu.write16(dmacon, dma_master);
     cpu.write16(dmacon, dma_set | dma_master | dma_aud0);
     expect("a new DMA enable retries the allocation", audio_opens, 2);
+    expect("register-driven audio open allocates no user signal port", allocated_ports, ports_before_open);
     expect("native open requests the four Paula channels", audio_open_mask, 0x0F);
     expect("native open does not preempt another allocation", audio_open_priority - ADALLOC_MINPREC, 0);
     expect("AUD0 DMA alone submits one native write", audio_events.size(), 1);

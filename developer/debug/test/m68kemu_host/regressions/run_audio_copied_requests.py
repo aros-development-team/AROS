@@ -31,6 +31,9 @@ def prepare(root, output):
     # The stubs supply the host Exec calls. Keep the device map, dispatch
     # table and the request paths wired together as in production.
     bridge = source[source.index('void *shadow_lookup'):]
+    signal = re.search(r'^#define SIGB_M68KEMU [^\n]+', intern, re.M)
+    if signal:
+        bridge = signal[0] + '\n' + bridge
     (output / 'audio_bridge.inc').write_text(bridge)
     thunks = (root / 'rom/m68kemu/m68kemu_thunks.c').read_text()
     names = ('thunk_exec_GetMsg', 'thunk_exec_DeleteIORequest_m',

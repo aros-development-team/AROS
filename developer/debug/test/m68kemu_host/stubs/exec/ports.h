@@ -7,6 +7,9 @@ struct Node { struct Node *ln_Succ, *ln_Pred; UBYTE ln_Type; signed char ln_Pri;
 struct List { struct Node *lh_Head, *lh_Tail, *lh_TailPred; UBYTE lh_Type; UBYTE l_pad; };
 #define NT_MSGPORT 4
 #define NT_MESSAGE 5
+#define NT_FREEMSG 6
+#define NT_REPLYMSG 7
+#define PA_SIGNAL 0
 #define PA_IGNORE 2
 struct MsgPort
 {
