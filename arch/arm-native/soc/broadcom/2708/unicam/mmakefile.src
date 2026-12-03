@@ -1,0 +1,18 @@
+include $(SRCDIR)/config/aros.cfg
+
+#
+# unicam.device: the Pi 3/4 camera connector (Unicam1 CSI-2 receiver and
+# the sensor on it) behind <hardware/bcm2708_video.h>.
+#
+#MM- workbench-raspi-aarch64 : workbench-devs-unicam-bcm2708
+#MM workbench-devs-unicam-bcm2708 : includes linklibs kernel-mbox-bcm2708-includes \
+#MM     hidd-camera hidd-camera-imx708 hidd-i2c-bcm2708
+
+USER_CPPFLAGS := -D__OOP_NOATTRBASES__ -D__OOP_NOMETHODBASES__
+USER_LDFLAGS := -static
+
+%build_module mmake=workbench-devs-unicam-bcm2708 \
+    modname=unicam modtype=device \
+    files="unicam"
+
+%common
