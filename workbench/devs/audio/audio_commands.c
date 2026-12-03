@@ -1238,7 +1238,6 @@ static void audio_transport(struct IOAudio *audio, ETASK *eta)
                 else
                     audio_cycle_done(unit, eta, error);
             }
-            abort_audio_waiters(unit);
         }
     }
     reply_audio_command(audio);

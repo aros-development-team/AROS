@@ -558,3 +558,15 @@ test-audio-open-nowait-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_native_waitcycle.py" --cc "$(CC)" --fixture open-nowait --sanitize $(AUDIO_OPEN_NOWAIT_ARGS)
 
 .PHONY: test-audio-open-nowait test-audio-open-nowait-sanitize
+
+# An interrupted cycle keeps its waiters across STOP and START.
+AUDIO_STOP_WAITCYCLE_ARGS ?=
+test: test-audio-stop-waitcycle
+
+test-audio-stop-waitcycle:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_native_waitcycle.py" --cc "$(CC)" --fixture stop-waitcycle $(AUDIO_STOP_WAITCYCLE_ARGS)
+
+test-audio-stop-waitcycle-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_native_waitcycle.py" --cc "$(CC)" --fixture stop-waitcycle --sanitize $(AUDIO_STOP_WAITCYCLE_ARGS)
+
+.PHONY: test-audio-stop-waitcycle test-audio-stop-waitcycle-sanitize

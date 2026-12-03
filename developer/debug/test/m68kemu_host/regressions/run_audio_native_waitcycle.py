@@ -106,6 +106,8 @@ def run(args, output):
             command += ['-DFIXTURE_TEST_STOP_START=1']
     if args.fixture == 'open-nowait':
         command += ['-DFIXTURE_TEST_OPEN_NOWAIT=1']
+    if args.fixture == 'stop-waitcycle':
+        command += ['-DFIXTURE_TEST_STOP_WAITCYCLE=1']
         if 'FIXTURE_WAITCYCLE_BASE' in (output / 'audio_worker_config.inc').read_text():
             command += ['-Wno-pointer-sign']  # The preceding worker's AllocateProc uses BYTE * for UBYTE data.
     subprocess.run(command, check=True)  # nosec B603 - developer-selected compiler or the fixture just built
@@ -119,7 +121,9 @@ def main():
     parser.add_argument('--build-dir', type=Path)
     parser.add_argument('--cc', default=os.environ.get('CC', 'cc'))
     parser.add_argument('--sanitize', action='store_true')
-    parser.add_argument('--fixture', choices=('waitcycle', 'cycle-controls', 'stop-start', 'open-nowait'),
+    parser.add_argument('--fixture',
+                        choices=('waitcycle', 'cycle-controls', 'stop-start',
+                                 'open-nowait', 'stop-waitcycle'),
                         default='stop-start', help='select the native audio.device regression (default: %(default)s)')
     parser.add_argument('--prepare-only', action='store_true')
     args = parser.parse_args()

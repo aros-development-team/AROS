@@ -784,8 +784,7 @@ static void test_stop_start(void)
     audio_STOP(&stop);
     CHECK(unit->eu_usingme == &first && unit->eu_status & UNIT_STOP);
     CHECK(!CheckIO(&first.ioa_Request) && unit->eu_actcycles == 1);
-    check_reply(&fixture.reply, &wait, IOERR_ABORTED);
-    /* STOP replies to the cycle waiter while the active write stays pending. */
+    CHECK(!CheckIO(&wait.ioa_Request));
     CHECK(GetMsg(&fixture.reply) == NULL);
     audio_READ(&read);
     CHECK(read.ioa_Data == NULL);
@@ -806,6 +805,7 @@ static void test_stop_start(void)
     CHECK(ahi_starts == submissions + 1 && unit->eu_audioio == &next);
     complete_cycle(&fixture, 0);
     check_reply(&fixture.reply, &first, 0);
+    check_reply(&fixture.reply, &wait, 0);
     CHECK(unit->eu_usingme == &next);
     complete_cycle(&fixture, 0);
     check_reply(&fixture.reply, &next, 0);
@@ -843,6 +843,44 @@ static void test_stop_edge_cases(void)
     CHECK(GetMsg(&fixture.reply) == NULL);
 }
 #endif
+
+#ifdef FIXTURE_TEST_STOP_WAITCYCLE
+static void test_stop_waitcycle(void)
+{
+    struct AudioFixture fixture = { 0 };
+    EUNIT *unit = &fixture.units[0];
+    struct IOAudio write = fixture_request(&fixture, CMD_WRITE, 1, ADIOF_PERVOL);
+    struct IOAudio first = fixture_request(&fixture, ADCMD_WAITCYCLE, 1, IOF_QUICK);
+    struct IOAudio second = fixture_request(&fixture, ADCMD_WAITCYCLE, 1, 0);
+    struct IOAudio stop = fixture_request(&fixture, CMD_STOP, 1, IOF_QUICK);
+    struct IOAudio start = fixture_request(&fixture, CMD_START, 1, IOF_QUICK);
+    struct IOAudio flush = fixture_request(&fixture, CMD_FLUSH, 1, IOF_QUICK);
+
+    init_fixture(&fixture);
+    _CMD_WRITE(&write, &fixture.eta, unit);
+    audio_WAITCYCLE(&first);
+    audio_WAITCYCLE(&second);
+    audio_STOP(&stop);
+    CHECK(!CheckIO(&first.ioa_Request) && !CheckIO(&second.ioa_Request));
+    CHECK(GetMsg(&fixture.reply) == NULL);
+    audio_START(&start);
+    CHECK(!CheckIO(&first.ioa_Request) && !CheckIO(&second.ioa_Request));
+    CHECK(GetMsg(&fixture.reply) == NULL);
+    complete_cycle(&fixture, 0);
+    check_reply(&fixture.reply, &first, 0);
+    check_reply(&fixture.reply, &second, 0);
+    CHECK(!CheckIO(&write.ioa_Request) && GetMsg(&fixture.reply) == NULL);
+
+    first = fixture_request(&fixture, ADCMD_WAITCYCLE, 1, IOF_QUICK);
+    audio_WAITCYCLE(&first);
+    audio_STOP(&stop);
+    CHECK(!CheckIO(&first.ioa_Request));
+    audio_FLUSH(&flush);
+    check_reply(&fixture.reply, &write, IOERR_ABORTED);
+    check_reply(&fixture.reply, &first, IOERR_ABORTED);
+    CHECK(GetMsg(&fixture.reply) == NULL);
+}
+#endif
 #endif
 
 int main(void)
@@ -850,6 +888,8 @@ int main(void)
 #ifdef FIXTURE_TEST_CONTROLS
 #if defined(FIXTURE_TEST_OPEN_NOWAIT)
     test_open_nowait();
+#elif defined(FIXTURE_TEST_STOP_WAITCYCLE)
+    test_stop_waitcycle();
 #elif defined(FIXTURE_TEST_STOP_START)
     test_stop_start();
     test_stop_edge_cases();

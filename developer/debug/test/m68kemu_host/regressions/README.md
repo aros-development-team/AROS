@@ -1810,3 +1810,13 @@ The fixture also checks cleanup when a first open fails. Pass
 `--source-root /path/to/aros` through `AUDIO_OPEN_NOWAIT_ARGS`
 to check the parent sources. The audio-open-key fixture also checks GIL
 ownership on successful and failed allocating guest opens.
+
+## Cycle waiters across audio STOP and START
+
+Run `make -C developer/debug/test/m68kemu_host test-audio-stop-waitcycle`
+or add `-sanitize` to the target. The `stop-waitcycle` fixture submits
+two waiters on an active write, checks that both stay pending across STOP
+and START, then expects one successful reply each at the resumed cycle
+boundary. It also checks that FLUSH while stopped aborts a pending waiter.
+Pass `--source-root /path/to/aros` through `AUDIO_STOP_WAITCYCLE_ARGS` to
+check the parent sources.
