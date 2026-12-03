@@ -61,7 +61,8 @@ static uint64_t read_cells(const uint32_t *p, uint32_t cells)
 
 /*
  * A depth-3 node that may be the PLIC, kept until the walk ends: only
- * then are the cpus' interrupt controllers known, which its contexts
+ * then is it known (QEMU puts "compatible" after the other properties)
+ * and are the cpus' interrupt controllers known, which its contexts
  * name.
  */
 struct fdt_plic_node
@@ -74,6 +75,47 @@ struct fdt_plic_node
 
 /* More PLICs than this - one per socket - and the rest are ignored */
 #define FDT_MAX_PLICS   8
+
+/*
+ * A list of NUL-separated strings: is one of them s, or, with prefix
+ * set, does one start with s?
+ */
+static int fdt_has_string(const uint32_t *val, uint32_t len, const char *s,
+                          int prefix)
+{
+    const char *c = (const char *)val, *e = c + len;
+
+    while (c < e)
+    {
+        if (prefix ? str_prefix(c, s) : str_eq(c, s))
+            return 1;
+        while (c < e && *c)
+            c++;
+        c++;
+    }
+    return 0;
+}
+
+/*
+ * Is this node the PLIC? Either it is named "plic@", or its compatible
+ * list names one: the two generic strings, or UltraRISC's (its binding
+ * lists neither generic one). Current QEMU names it
+ * "interrupt-controller@", as it does the APLIC and IMSIC, so that name
+ * alone says nothing. Andes' and T-Head's PLICs (andestech,nceplic100,
+ * thead,c900-plic) are left out on purpose: they have edge-triggered
+ * sources, which this kernel's PLIC code does not handle.
+ */
+static int fdt_is_plic(const char *name, const struct fdt_plic_node *n)
+{
+    if (str_prefix(name, "plic@"))
+        return 1;
+    if (!n->compat)
+        return 0;
+    return fdt_has_string(n->compat, n->compatlen, "riscv,plic0", 0) ||
+           fdt_has_string(n->compat, n->compatlen, "sifive,plic-1.0.0", 0) ||
+           fdt_has_string(n->compat, n->compatlen, "ultrarisc,cp100-plic", 0) ||
+           fdt_has_string(n->compat, n->compatlen, "ultrarisc,dp1000-plic", 0);
+}
 
 /*
  * The PLIC context through which the hart whose interrupt controller
@@ -109,20 +151,10 @@ static void fdt_read_plic(const struct fdt_plic_node *n,
     }
     if (n->ndev)
         info->plic_ndev = be32(*n->ndev);
-    if (n->compat)
-    {
-        /* A list of NUL-separated strings; the vendor prefix is enough */
-        const char *s = (const char *)n->compat, *e = s + n->compatlen;
-
-        while (s < e)
-        {
-            if (str_prefix(s, "ultrarisc,"))
-                info->plic_quirks |= KRN_PLIC_QUIRK_CLAIM;
-            while (s < e && *s)
-                s++;
-            s++;
-        }
-    }
+    /* The vendor prefix is enough */
+    if (n->compat &&
+        fdt_has_string(n->compat, n->compatlen, "ultrarisc,", 1))
+        info->plic_quirks |= KRN_PLIC_QUIRK_CLAIM;
 
     /*
      * One entry per cpu node, by its interrupt controller: a cpu without
@@ -229,7 +261,7 @@ int krnParseFDT(void *dtb, struct krnFDTInfo *info)
         }
 
         case FDT_END_NODE:
-            if (depth == 3 && nplics < FDT_MAX_PLICS && str_prefix(node2, "plic@"))
+            if (depth == 3 && nplics < FDT_MAX_PLICS && fdt_is_plic(node2, &plic))
                 plics[nplics++] = plic;
             depth--;
             break;
