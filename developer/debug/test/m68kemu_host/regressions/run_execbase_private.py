@@ -48,7 +48,8 @@ def prepare(source, output):
     nodes = source / 'compiler/include/exec/nodes.h'
     # The official headers retain Latin-1 bytes. Keep their raw source
     # unchanged; only ASCII macro lines enter the fixture.
-    text = '\n'.join((offsets.read_text(), thunks.read_text(),
+    thunk_text = thunks.read_text()
+    text = '\n'.join((offsets.read_text(), thunk_text,
                       nodes.read_text(encoding='latin1')))
     constants = []
     wanted = ['M68K_EXECBASE_THISTASK', 'M68K_EXECBASE_ATTNFLAGS', 'M68K_EXECBASE_MEMLIST',
@@ -97,12 +98,20 @@ def prepare(source, output):
     # FindName() on PortList goes through FindPort(): a tree with a
     # hand-written FindPort thunk calls it, and the fixture compiles it too
     findport = ['thunk_exec_FindPort'] if re.search(
-        r'^static IPTR thunk_exec_FindPort\(', thunks.read_text(), re.M) else []
+        r'^static IPTR thunk_exec_FindPort\(', thunk_text, re.M) else []
     (output / 'thunks.inc').write_text('\n'.join(
         extract_function(thunks, name) for name in (
             'thunk_exec_Forbid', 'thunk_exec_Disable_m', 'thunk_exec_Enable_m', 'thunk_exec_Permit',
             *findport, 'thunk_exec_FindName')))
     (output / 'tasks.inc').write_text(extract_function(tasks, 'm68k_gil_obtain'))
+    table = re.search(r'm68kemu_thunks_exec\[\]\s*=\s*\{(.*?)\n\};', thunk_text, re.S)[1]
+    entries = []
+    for vector in (120, 126, 132, 138):
+        entry = re.search(r'\{\s*%d\s*,\s*\w+\s*\},' % vector, table)
+        if not entry:
+            raise ValueError(f'Missing manual Exec thunk for -{vector}')
+        entries.append(entry[0])
+    (output / 'register_thunks.inc').write_text('\n'.join(entries) + '\n')
 
 
 def run(args, output):
@@ -118,7 +127,10 @@ def run(args, output):
     subprocess.run(command, check=True)  # nosec B603 - explicit compiler argument list
     env = os.environ.copy()
     env.setdefault('ASAN_OPTIONS', 'detect_leaks=0')
-    subprocess.run([str(output / 'test_execbase_private')], check=True, env=env)  # nosec B603
+    fixture = [str(output / 'test_execbase_private')]
+    if args.registers_only:
+        fixture.append('--registers-only')
+    return subprocess.run(fixture, env=env).returncode  # nosec B603
 
 
 def main():
@@ -127,17 +139,18 @@ def main():
     parser.add_argument('--build-dir', type=Path)
     parser.add_argument('--cc', default=os.environ.get('CC', 'cc'))
     parser.add_argument('--sanitize', action='store_true')
+    parser.add_argument('--registers-only', action='store_true',
+                        help='run only the four Exec register preservation cases')
     parser.add_argument('--prepare-only', action='store_true',
                         help='retain includes for a native C compiler; needs --build-dir')
     args = parser.parse_args()
     if args.prepare_only and not args.build_dir:
         parser.error('--prepare-only requires --build-dir')
     if args.build_dir:
-        run(args, args.build_dir.resolve())
-    else:
-        with tempfile.TemporaryDirectory(prefix='m68kemu-execbase-private-') as path:
-            run(args, Path(path) / 'build')
+        return run(args, args.build_dir.resolve())
+    with tempfile.TemporaryDirectory(prefix='m68kemu-execbase-private-') as path:
+        return run(args, Path(path) / 'build')
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

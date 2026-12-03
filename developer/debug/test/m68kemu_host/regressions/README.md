@@ -1330,6 +1330,15 @@ The fixture is built with `-std=c99 -Wall -Wextra -Werror`, so a compiler
 warning fails the target; the sanitizer target adds ASan and UBSan without
 recovery.
 
+To run just the Exec register preservation checks, use
+`make -C developer/debug/test/m68kemu_host test-exec-forbid-regs` or
+`make -C developer/debug/test/m68kemu_host test-exec-forbid-regs-sanitize`.
+The fixture takes the four vectors from the manual Exec thunk table, calls
+the extracted thunks, and writes each return value to D0 as the dispatcher
+does. It checks D0 and D1 after each call in a balanced Forbid, Disable,
+Enable, Permit sequence, using distinct 32-bit values including D0 values
+with the high bit set. The ordinary ExecBase target also runs these checks.
+
 On an SMP build exec keeps `IntrList`, `PortList`, `TaskReady`, `TaskWait`
 and `SemaphoreList` behind private locks, the running tasks on a private
 list, and `ThisTask`, `Quantum`, `Elapsed`, `IDNestCnt`, `TDNestCnt`,

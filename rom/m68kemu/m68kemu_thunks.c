@@ -513,21 +513,23 @@ static IPTR thunk_exec_FindTask(struct M68KEmuContext *ctx, void *cpu)
     return m68k_process_of(ctx, FindTask(name));
 }
 
+/* These four Exec calls preserve all guest registers. The dispatcher puts
+   the thunk result in D0, so return the caller's D0. */
 /* -132: Forbid() */
-static IPTR thunk_exec_Forbid(struct M68KEmuContext *ctx, void *cpu) { ctx->forbid++; m68k_nest_counts(ctx); return 0; }
+static IPTR thunk_exec_Forbid(struct M68KEmuContext *ctx, void *cpu) { ctx->forbid++; m68k_nest_counts(ctx); return THUNK_D(0); }
 
 /* -120: Disable() / -126: Enable(): the program's own tasks and its
    vertical blank wait; native interrupts are never turned off for it */
-static IPTR thunk_exec_Disable_m(struct M68KEmuContext *ctx, void *cpu) { ctx->forbid++; ctx->disable++; m68k_nest_counts(ctx); return 0; }
+static IPTR thunk_exec_Disable_m(struct M68KEmuContext *ctx, void *cpu) { ctx->forbid++; ctx->disable++; m68k_nest_counts(ctx); return THUNK_D(0); }
 static IPTR thunk_exec_Enable_m(struct M68KEmuContext *ctx, void *cpu)
 {
     if (ctx->disable > 0) { ctx->disable--; if (ctx->forbid > 0) ctx->forbid--; }
     m68k_nest_counts(ctx);
-    return 0;
+    return THUNK_D(0);
 }
 
 /* -138: Permit() */
-static IPTR thunk_exec_Permit(struct M68KEmuContext *ctx, void *cpu) { if (ctx->forbid > 0) ctx->forbid--; m68k_nest_counts(ctx); return 0; }
+static IPTR thunk_exec_Permit(struct M68KEmuContext *ctx, void *cpu) { if (ctx->forbid > 0) ctx->forbid--; m68k_nest_counts(ctx); return THUNK_D(0); }
 
 /* -624: CopyMem(A0=source, A1=dest, D0=size), and -630: CopyMemQuick with
    the same registers. Both spans must lie wholly in the program's memory,
