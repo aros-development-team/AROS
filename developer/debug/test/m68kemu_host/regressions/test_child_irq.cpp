@@ -30,6 +30,7 @@ ULONG M68KEmu_LoadM68KLibrary(struct M68KEmuContext *, const char *, ULONG) { re
 }
 
 static constexpr ULONG APP_SIG = 1u << 16;
+static constexpr ULONG WAIT_SIGS = APP_SIG | SIGF_M68KEMU;
 static constexpr ULONG COUNTER = 0x3000, SERVER = 0x3200, HANDLER = 0x3400;
 static constexpr ULONG CHILD = 0x4000, SYS_BASE = 0x5000, CHILD_STACK = 0xF000;
 static constexpr ULONG CIA_SERVER = 0x3500, CONSOLE_NAME = 0x3600, CONSOLE_IO = 0x3700;
@@ -190,7 +191,7 @@ ULONG m68kemu_host_read_eclock(struct Device *, struct EClockVal *value)
 ULONG Wait(ULONG sigs)
 {
     ++host.waits;
-    assert(host.waits <= 12 && !host.ctx->gil.ss_Owner);
+    assert(host.waits <= 12 && !host.ctx->gil.owner);
     host.waiting_cpu = host.child->cur_cpu;
     if (host.timer && host.timer_at < host.app_signal_at)
     {
@@ -205,12 +206,13 @@ ULONG Wait(ULONG sigs)
     }
     assert(sigs & APP_SIG);
     host.now = host.app_signal_at;
-    return APP_SIG;
+    /* Model a private wake pending when the guest signal arrives. */
+    return sigs & WAIT_SIGS;
 }
 
 void Delay(ULONG ticks)
 {
-    assert(ticks == 1 && host.console_pending && !host.ctx->gil.ss_Owner);
+    assert(ticks == 1 && host.console_pending && !host.ctx->gil.owner);
     host.console_pending->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
     host.console_pending = nullptr;
     ++host.console_sleeps;
@@ -224,7 +226,7 @@ static IPTR probe_irq(M68KEmuContext *ctx, void *cpu)
     host.irq_times.push_back(host.now);
     host.irq_levels.push_back(level);
     host.context_ok &= (sr & 0x2000) && (ctx->chipset.irq_active & (1u << level)) &&
-        ctx->gil.ss_Owner == child_task && host.child->cur_cpu == cpu &&
+        ctx->gil.owner == child_task && host.child->cur_cpu == cpu &&
         host.child->task == child_task && host.child->nest_depth == depth &&
         cpu != host.waiting_cpu && !ctx->running;
     return 0;
@@ -309,11 +311,11 @@ static bool test_case(const char *label, unsigned level, bool park, bool saturat
     if (saturated)
     {
         strcpy(reinterpret_cast<char *>(ctx->mem + CONSOLE_NAME), "console.device");
-        /* OpenDevice(console, -1, zeroed IO); Wait(APP_SIG). */
+        /* OpenDevice(console, -1, zeroed IO); Wait(APP_SIG | SIGF_M68KEMU). */
         guest_code(ctx.get(), CHILD, {
             0x207c, 0, CONSOLE_NAME, 0x227c, 0, CONSOLE_IO, 0x70ff, 0x7200,
             0x4eae, 0xfe44, 0x2540, 0x000c,
-            0x203c, APP_SIG >> 16, 0, 0x4eae, 0xfec2, 0x2540, 0x0008,
+            0x203c, WAIT_SIGS >> 16, WAIT_SIGS & 0xFFFF, 0x4eae, 0xfec2, 0x2540, 0x0008,
             /* On open success: DoIO, SendIO, WaitIO, CloseDevice. */
             0x4aaa, 0x000c, 0x6618,
             0x227c, 0, CONSOLE_IO, 0x4eae, 0xfe38, 0x4eae, 0xfe32,
@@ -323,8 +325,8 @@ static bool test_case(const char *label, unsigned level, bool park, bool saturat
     }
     else if (park)
     {
-        /* MOVE.L #APP_SIG,D0; JSR -318(A6); MOVE.L D0,8(A2); MOVE.L (A2),D0; RTS */
-        guest_code(ctx.get(), CHILD, {0x203c, APP_SIG >> 16, 0, 0x4eae, 0xfec2, 0x2540, 0x0008, 0x2012, 0x4e75});
+        /* Save Wait's return mask and return the IRQ count. */
+        guest_code(ctx.get(), CHILD, {0x203c, WAIT_SIGS >> 16, WAIT_SIGS & 0xFFFF, 0x4eae, 0xfec2, 0x2540, 0x0008, 0x2012, 0x4e75});
     }
     else
     {

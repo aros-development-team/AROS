@@ -87,8 +87,8 @@ void  m68k_program_stop(struct M68KEmuContext *ctx, BOOL fault)
         ctx->faulted = TRUE;
 }
 /* the program lock has an owner, so that a slice without it is refused */
-void  m68k_gil_obtain(struct M68KEmuContext *ctx) { ctx->gil.ss_Owner = FindTask(NULL); }
-void  m68k_gil_release(struct M68KEmuContext *ctx) { ctx->gil.ss_Owner = nullptr; }
+void  m68k_gil_obtain(struct M68KEmuContext *ctx) { ctx->gil.owner = FindTask(NULL); }
+void  m68k_gil_release(struct M68KEmuContext *ctx) { ctx->gil.owner = nullptr; }
 void  m68k_gil_yield(struct M68KEmuContext *) {}
 void  m68k_planar_touch(struct M68KEmuContext *, ULONG, ULONG) {}
 void  m68k_watchdog_start(struct M68KEmuContext *) {}

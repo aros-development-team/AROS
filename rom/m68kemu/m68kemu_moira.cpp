@@ -149,7 +149,7 @@ public:
             return engNo();
         /* one engine call at a time for the program: only the task that
            holds the program's lock makes one */
-        if (ctx->gil.ss_Owner != FindTask(NULL))
+        if (__atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) != FindTask(NULL))
             return engNo();
         if (!engAttach())
         {

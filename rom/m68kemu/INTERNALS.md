@@ -413,14 +413,17 @@ check the queued request for the grant. Native Exec semaphores use
 ### The Program Lock
 
 The emulator's state (memory, shadow registry, maps) is shared, so a CPU runs
-68k code only while its task holds `ctx->gil`, a native `SignalSemaphore`.
+68k code only while its task holds `ctx->gil`. Its FIFO wait queue uses
+`SIGF_M68KEMU`. Each waiter checks its own grant after a wake because chipset
+timers and guest semaphore handovers share the bit. Guest `Signal`, `SetSignal`
+and `Wait` mask the bit at the thunk boundary.
 
 - `m68k_gil_obtain()` takes the lock and moves the task's saved Forbid()/Disable()
   nesting into `ctx->forbid/disable`; `m68k_gil_release()` saves it back. Exec
   keeps a task's own nesting while it waits; the program's nesting travels with
   the task that owns it, so the other tasks are not forbidden by it.
 - `m68k_gil_yield()` releases and re-obtains the lock between instructions
-  (every 65536) when another task is queued (`ss_QueueCount > 0`) and the program
+  (every 65536) when another task is queued and the program
   has not called Forbid() or Disable().
 - Calls that wait release the lock around the native call: `Wait`, `WaitPort` on
   a native port, `Delay`, `DoIO`, `WaitIO`, `ObtainSemaphore` on a native

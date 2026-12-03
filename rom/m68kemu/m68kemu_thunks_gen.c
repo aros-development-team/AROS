@@ -1848,7 +1848,7 @@ static IPTR thunk_dos_AssignAddToList(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)_ok;
 }
 
-/* ── exec.library (79 thunks) ── */
+/* ── exec.library (78 thunks) ── */
 
 /* -96: FindResident(name=a1) */
 static IPTR thunk_exec_FindResident(struct M68KEmuContext *ctx, void *cpu)
@@ -2011,15 +2011,6 @@ static IPTR thunk_exec_Wait(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG arg_signalSet = THUNK_D(0);
     return (IPTR)Wait(arg_signalSet);
-}
-
-/* -324: Signal(task=a1, signalSet=d0) */
-static IPTR thunk_exec_Signal(struct M68KEmuContext *ctx, void *cpu)
-{
-    struct Task *arg_task = (struct Task *)m68k_to_host_or_shadow(ctx, THUNK_A(1));
-    ULONG arg_signalSet = THUNK_D(0);
-    Signal(arg_task, arg_signalSet);
-    return 0;
 }
 
 /* -330: AllocSignal(signalNum=d0) */
@@ -7396,7 +7387,6 @@ const struct M68KThunkEntry m68kemu_thunks_exec_gen[] = {
     { 300, thunk_exec_SetTaskPri },
     { 312, thunk_exec_SetExcept },
     { 318, thunk_exec_Wait },
-    { 324, thunk_exec_Signal },
     { 330, thunk_exec_AllocSignal },
     { 336, thunk_exec_FreeSignal },
     { 342, thunk_exec_AllocTrap },
@@ -7457,7 +7447,7 @@ const struct M68KThunkEntry m68kemu_thunks_exec_gen[] = {
     { 1056, thunk_exec_NewAddTask },
     { 0, NULL }
 };
-const ULONG m68kemu_thunks_exec_gen_count = 79;
+const ULONG m68kemu_thunks_exec_gen_count = 78;
 
 const struct M68KThunkEntry m68kemu_thunks_expansion_gen[] = {
     { 30, thunk_expansion_AddConfigDev },
@@ -8036,4 +8026,4 @@ const struct M68KLibThunkSet m68kemu_all_gen_libs[] = {
 };
 const ULONG m68kemu_all_gen_libs_count = 17;
 
-/* Total: 787 auto-generated thunks across 17 libraries */
+/* Total: 786 auto-generated thunks across 17 libraries */

@@ -1990,7 +1990,18 @@ static IPTR thunk_exec_UserState(struct M68KEmuContext *ctx, void *cpu)
 /* exec -306: SetSignal(D0=newSignals, D1=signalSet) -> D0=oldSignals */
 static IPTR thunk_exec_SetSignal(struct M68KEmuContext *ctx, void *cpu)
 {
-    return (IPTR)SetSignal(THUNK_D(0), THUNK_D(1));
+    ULONG mask = ~(ULONG)SIGF_M68KEMU;
+
+    return (IPTR)(SetSignal(THUNK_D(0) & mask, THUNK_D(1) & mask) & mask);
+}
+
+/* exec -324: Signal(A1=task, D0=signalSet) */
+static IPTR thunk_exec_Signal(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct Task *task = (struct Task *)m68k_to_host_or_shadow(ctx, THUNK_A(1));
+
+    Signal(task, THUNK_D(0) & ~SIGF_M68KEMU);
+    return 0;
 }
 
 /* Exec lists in the program's memory have 32-bit big-endian links: the
@@ -2354,6 +2365,7 @@ const struct M68KThunkEntry m68kemu_thunks_exec[] = {
     { 372, thunk_exec_GetMsg },
     { 378, thunk_exec_ReplyMsg },
     { 306, thunk_exec_SetSignal },
+    { 324, thunk_exec_Signal },
     { 276, thunk_exec_FindName },
     { 522, thunk_exec_RawDoFmt },
     { 558, thunk_exec_InitSemaphore },

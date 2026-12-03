@@ -1499,13 +1499,18 @@ unknown name and no name, `SemaphoreList`, the three lists that stay empty,
 and the unchanged cases: `LibList`, `DeviceList` and `ResourceList`, and a
 list in the program's memory.
 
-The fixture prints a `FAIL:` line for a failed check, the `layout`, `nesting`
-and `lookup` group lines and a final `execbase private: 69 checks, <n> failed`
+The GIL signal checks suspend a waiter, send guest `SIGF_SINGLE`, inject a
+private timer wake, then release the lock. They check that the waiter needs
+the handover and still receives the guest signal. The fixture also exercises
+the native masks and the guest-visible result of `Signal()` and `SetSignal()`.
+
+The fixture prints a `FAIL:` line for a failed check, the `layout`, `nesting`,
+`lookup` and `GIL signals` group lines and a final `execbase private` summary
 line. Its exit status is 1 when any check failed, which make reports as an
 error. On a tree that maps the five lists to the native ExecBase, the runner
 prepares the functions that exist, the fixture stands in for the missing ones
 the way that tree behaves (the lists registered as shadows, nothing written,
-no count kept), and 62 of the 69 checks fail. Sanitized runs disable leak
+no count kept). Sanitized runs disable leak
 detection by default; `ASAN_OPTIONS` can override it.
 
 `--prepare-only --build-dir /tmp/execbase-private` emits the actual

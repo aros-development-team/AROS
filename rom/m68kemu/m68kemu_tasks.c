@@ -220,7 +220,7 @@ static ULONG wait_core(struct M68KEmuContext *ctx, ULONG sigs, struct IORequest 
     }
     else r = Wait(sigs);
     m68k_gil_obtain(ctx);
-    return r;
+    return r & sigs;
 }
 
 ULONG m68k_wait_sigs(struct M68KEmuContext *ctx, ULONG sigs)
@@ -308,16 +308,38 @@ void m68k_program_stop(struct M68KEmuContext *ctx, BOOL fault)
 /* ---------------------------------------------------------------------- */
 /* the program's lock                                                     */
 
+struct M68KGilWaiter
+{
+    struct M68KGilWaiter *next;
+    struct Task *task;
+    BOOL granted;
+};
+
+/* Forbid keeps another task on this CPU from spinning on our guard.
+   The atomic guard serializes the queue across CPUs. */
+static void gil_lock(struct M68KGil *gil)
+{
+    Forbid();
+    while (__atomic_exchange_n(&gil->guard, 1, __ATOMIC_ACQUIRE))
+        ;
+}
+
+static void gil_unlock(struct M68KGil *gil)
+{
+    __atomic_store_n(&gil->guard, 0, __ATOMIC_RELEASE);
+    Permit();
+}
+
 void m68k_gil_init(struct M68KEmuContext *ctx)
 {
-    InitSemaphore(&ctx->gil);
+    ctx->gil = (struct M68KGil){0};
 }
 
 /* Publish a handoff, a new shadow of the current task, or a task's departure.
    The guest field stays in place across an ordinary release and reacquire. */
 void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG shadow)
 {
-    if (!ctx->m68k_sysbase || !ctx->mem || (task && task != ctx->gil.ss_Owner))
+    if (!ctx->m68k_sysbase || !ctx->mem || (task && task != __atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED)))
         return;
     m68k_write32(ctx, ctx->m68k_sysbase + M68K_EXECBASE_THISTASK, shadow);
     ctx->this_task = task;
@@ -325,7 +347,7 @@ void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG 
 
 static void gil_switch_task(struct M68KEmuContext *ctx)
 {
-    struct Task *owner = ctx->gil.ss_Owner;
+    struct Task *owner = __atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED);
     ULONG shadow = 0;
 
     if (owner == ctx->this_task || !ctx->m68k_sysbase)
@@ -352,11 +374,69 @@ static void gil_switch_task(struct M68KEmuContext *ctx)
    task of the program that lets go of the lock takes its nesting with it:
    the tasks that run meanwhile are not forbidden by it, and it has its
    nesting back when it holds the lock again */
+/* Take the lock itself: TRUE when this call made the task the owner, FALSE
+   when the task already held it (the depth grows either way). */
+static BOOL gil_take(struct M68KGil *gil, struct Task *me)
+{
+    gil_lock(gil);
+    if (gil->owner == me)
+    {
+        gil->depth++;
+        gil_unlock(gil);
+        return FALSE;
+    }
+    if (!gil->owner)
+        __atomic_store_n(&gil->owner, me, __ATOMIC_RELAXED);
+    else
+    {
+        struct M68KGilWaiter waiter = { .task = me };
+
+        if (gil->tail)
+            gil->tail->next = &waiter;
+        else
+            gil->head = &waiter;
+        gil->tail = &waiter;
+        while (!waiter.granted)
+        {
+            gil_unlock(gil);
+            /* Timer replies and guest semaphore handovers can also wake us. */
+            Wait(SIGF_M68KEMU);
+            gil_lock(gil);
+        }
+    }
+    gil->depth = 1;
+    gil_unlock(gil);
+    return TRUE;
+}
+
+/* Hand the lock to the next waiter, or leave it free */
+static void gil_give(struct M68KGil *gil)
+{
+    struct M68KGilWaiter *waiter;
+
+    gil_lock(gil);
+    waiter = gil->head;
+    if (waiter)
+    {
+        gil->head = waiter->next;
+        if (!gil->head)
+            gil->tail = NULL;
+        __atomic_store_n(&gil->owner, waiter->task, __ATOMIC_RELAXED);
+        waiter->granted = TRUE;
+        /* Keep the waiter in the acquire path until Signal is issued. */
+        Signal(waiter->task, SIGF_M68KEMU);
+    }
+    else
+        __atomic_store_n(&gil->owner, NULL, __ATOMIC_RELAXED);
+    gil_unlock(gil);
+}
+
 void m68k_gil_obtain(struct M68KEmuContext *ctx)
 {
     struct M68KTaskState *ts;
 
-    ObtainSemaphore(&ctx->gil);
+    if (!gil_take(&ctx->gil, FindTask(NULL)))
+        return;
     ts = m68k_ts(ctx);
     ctx->forbid = ts->forbid;
     ctx->disable = ts->disable;
@@ -367,24 +447,54 @@ void m68k_gil_obtain(struct M68KEmuContext *ctx)
 
 void m68k_gil_release(struct M68KEmuContext *ctx)
 {
+    struct M68KGil *gil = &ctx->gil;
+    struct Task *me = FindTask(NULL);
     struct M68KTaskState *ts;
 
-    if (ctx->gil.ss_Owner != FindTask(NULL))
+    if (__atomic_load_n(&gil->owner, __ATOMIC_RELAXED) != me)
         return;
-    if ((ts = m68k_ts_find(ctx, FindTask(NULL))))     /* none once the task has left */
+    if (--gil->depth)
+        return;
+    if ((ts = m68k_ts_find(ctx, me)))     /* none once the task has left */
     {
         ts->forbid = ctx->forbid;
         ts->disable = ctx->disable;
     }
     ctx->forbid = ctx->disable = 0;
-    ReleaseSemaphore(&ctx->gil);
+    gil_give(gil);
+}
+
+/* The lock alone, for a task that is leaving the program: no Forbid() or
+   Disable() nesting is taken or given back and ThisTask is not published,
+   as the task may already have dropped its state. Nested in a task that
+   holds the lock, only the depth changes. */
+void m68k_gil_hold(struct M68KEmuContext *ctx)
+{
+    gil_take(&ctx->gil, FindTask(NULL));
+}
+
+void m68k_gil_unhold(struct M68KEmuContext *ctx)
+{
+    struct M68KGil *gil = &ctx->gil;
+
+    if (__atomic_load_n(&gil->owner, __ATOMIC_RELAXED) != FindTask(NULL))
+        return;
+    if (!--gil->depth)
+        gil_give(gil);
 }
 
 /* Between instructions, keep the current task through an Exec IRQ chain,
    or while it has forbidden task switching. */
 void m68k_gil_yield(struct M68KEmuContext *ctx)
 {
-    if (ctx->forbid || ctx->disable || ctx->chipset.irq_active || ctx->gil.ss_QueueCount <= 0)
+    BOOL queued;
+
+    if (ctx->forbid || ctx->disable || ctx->chipset.irq_active || ctx->gil.depth != 1)
+        return;
+    gil_lock(&ctx->gil);
+    queued = ctx->gil.head != NULL;
+    gil_unlock(&ctx->gil);
+    if (!queued)
         return;
     m68k_gil_release(ctx);
     m68k_gil_obtain(ctx);
@@ -876,14 +986,14 @@ void m68k_home_done(struct M68KEmuContext *ctx, BPTR foreign)
 
     if (!me || me->pr_Task.tc_Node.ln_Type != NT_PROCESS)
         return;
-    ObtainSemaphore(&ctx->gil);
+    m68k_gil_hold(ctx);
     if (me->pr_HomeDir && me->pr_HomeDir == foreign)
         SetProgramDir(BNULL);
     else
         m68k_bptr_drop_native(ctx, me->pr_HomeDir);
     if (me->pr_Flags & PRF_FREECURRDIR)
         m68k_bptr_drop_native(ctx, me->pr_CurrentDir);
-    ReleaseSemaphore(&ctx->gil);
+    m68k_gil_unhold(ctx);
 }
 
 /* The main task's home_borrowed, read after M68KEmu_Execute()
@@ -912,11 +1022,11 @@ void m68k_home_caller_set(struct M68KEmuContext *ctx, BPTR homeDir)
    is left as it is: its owner still holds it. */
 void m68k_home_caller_done(struct M68KEmuContext *ctx, BPTR homeDir)
 {
-    ObtainSemaphore(&ctx->gil);
+    m68k_gil_hold(ctx);
     if (homeDir)
         m68k_bptr_drop_native(ctx, homeDir);
     ctx->home_kept = BNULL;
-    ReleaseSemaphore(&ctx->gil);
+    m68k_gil_unhold(ctx);
 }
 
 static void wbstartup_forget(struct M68KEmuContext *ctx)
@@ -953,10 +1063,10 @@ void m68k_wbstartup_done(struct M68KEmuContext *ctx)
 {
     struct Message *msg;
 
-    ObtainSemaphore(&ctx->gil);   /* hold the program's lock: children that outlive it may still run */
+    m68k_gil_hold(ctx);   /* hold the program's lock: children that outlive it may still run */
     if (!(msg = ctx->wb_startup))   /* read under it, so a child's reply meanwhile is not replied again */
     {
-        ReleaseSemaphore(&ctx->gil);
+        m68k_gil_unhold(ctx);
         return;
     }
     if (ctx->wb_queued)
@@ -966,7 +1076,7 @@ void m68k_wbstartup_done(struct M68KEmuContext *ctx)
         Permit();
     }
     wbstartup_forget(ctx);
-    ReleaseSemaphore(&ctx->gil);
+    m68k_gil_unhold(ctx);
     ReplyMsg(msg);
 }
 

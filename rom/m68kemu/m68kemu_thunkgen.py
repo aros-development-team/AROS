@@ -41,7 +41,7 @@ SKIP_FUNCTIONS = {
     "PutStr", "RawDoFmt", "Read", "ReadArgs", "RectFill",
     "ReleaseSemaphore", "RemPort", "Rename", "ReplyMsg", "ScrollRaster",
     "Seek", "SetABPenDrMd", "SetAPen", "SetBPen", "SetDrMd", "SetFont",
-    "SetIoErr", "SetProgramDir", "SetSignal", "Text", "TextLength", "TypeOfMem", "UnLock",
+    "SetIoErr", "SetProgramDir", "SetSignal", "Signal", "Text", "TextLength", "TypeOfMem", "UnLock",
     "VPrintf", "WaitPort", "Write",
     # AROS keeps these LVOs private - no public C prototype exists for them
     "AddDisplayData", "AddDisplayInfoData", "SetDisplayInfoData",

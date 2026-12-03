@@ -52,6 +52,15 @@ struct M68KHeapRegion
 struct M68KThunkEntry;
 struct RDArgs;
 struct M68KBitmapPlanes;
+struct M68KGilWaiter;
+
+struct M68KGil
+{
+    struct Task *owner;
+    struct M68KGilWaiter *head, *tail;
+    ULONG guard;
+    ULONG depth;                /* used by the owner only */
+};
 
 /* m68kemu's private wakeups use exec signal bit 2: exec reserves bits 0-15
    (tc_SigAlloc = 0xFFFF), and AROS leaves bit 2 unused, so the emulator never
@@ -260,7 +269,7 @@ struct M68KEmuContext
     BOOL    trace_end;          /* M68KEMU_TRACE=end: the last library calls, printed when the program ends */
     struct { const char *lib; ULONG lvo, d0, d1, a0, a1, ret, from; } callring[2048];
     ULONG   callring_pos;
-    struct SignalSemaphore gil;  /* held by the task whose CPU runs the program's code */
+    struct M68KGil gil;          /* held by the task whose CPU runs the program's code */
     struct Task *this_task;     /* native task last published in the guest ExecBase */
     LONG    forbid;             /* Forbid() nesting of the task holding it */
     LONG    disable;            /* Disable() nesting: no vertical blank meanwhile */
@@ -471,6 +480,8 @@ void  m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG
 /* IDNestCnt and TDNestCnt of the program's ExecBase follow ctx->disable and ctx->forbid */
 void  m68k_nest_counts(struct M68KEmuContext *ctx);
 void  m68k_gil_release(struct M68KEmuContext *ctx);
+void  m68k_gil_hold(struct M68KEmuContext *ctx);     /* the lock alone, for a task leaving the program */
+void  m68k_gil_unhold(struct M68KEmuContext *ctx);
 void  m68k_gil_yield(struct M68KEmuContext *ctx);
 BOOL  m68k_port_is_68k(struct M68KEmuContext *ctx, ULONG mport);
 ULONG m68k_port_getmsg(struct M68KEmuContext *ctx, ULONG mport);
