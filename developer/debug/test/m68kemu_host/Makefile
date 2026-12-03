@@ -546,3 +546,15 @@ test-audio-native-stop-start-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_native_waitcycle.py" --cc "$(CC)" --sanitize --fixture stop-start $(AUDIO_NATIVE_STOP_START_ARGS)
 
 .PHONY: test-audio-native-stop-start test-audio-native-stop-start-sanitize
+
+# Allocating opens use NOWAIT while the device semaphore is held.
+AUDIO_OPEN_NOWAIT_ARGS ?=
+test: test-audio-open-nowait
+
+test-audio-open-nowait:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_native_waitcycle.py" --cc "$(CC)" --fixture open-nowait $(AUDIO_OPEN_NOWAIT_ARGS)
+
+test-audio-open-nowait-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_native_waitcycle.py" --cc "$(CC)" --fixture open-nowait --sanitize $(AUDIO_OPEN_NOWAIT_ARGS)
+
+.PHONY: test-audio-open-nowait test-audio-open-nowait-sanitize

@@ -1795,3 +1795,18 @@ runner invocation selects the stop-start checks by default. Pass
 to run the same fixture on the parent source tree. The write-start
 fixture also checks the guest CMD_READ result before, during and after
 a pause.
+
+## Allocating OpenDevice with a locked audio channel
+
+Run `make -C developer/debug/test/m68kemu_host test-audio-open-nowait` or
+add `-sanitize` to the target. The `open-nowait` fixture runs the native
+Open and Close vectors with the real audio worker and a recording Exec
+double. It detects a pending allocation at the vector's WaitIO while
+the device semaphore is held, checks the lock notification and immediate
+NOWAIT failure, and retries after the notified owner closes. A failed
+open with the existing allocation key must leave the owner's channels
+and worker intact and return failure to the generated device wrapper.
+The fixture also checks cleanup when a first open fails. Pass
+`--source-root /path/to/aros` through `AUDIO_OPEN_NOWAIT_ARGS`
+to check the parent sources. The audio-open-key fixture also checks GIL
+ownership on successful and failed allocating guest opens.

@@ -609,11 +609,12 @@ static void test_lock(void)
     CHECK((IPTR)lock.ioa_Request.io_Unit == 3);
     CHECK(!CheckIO(&steal.ioa_Request) && fixture.units[0].eu_allockey == 9);
     audio_ALLOCATE(&nowait);
-    CHECK(!CheckIO(&nowait.ioa_Request));
+    CHECK(CheckIO(&nowait.ioa_Request) && nowait.ioa_Request.io_Error == ADIOERR_ALLOCFAILED);
+    CHECK(fixture.eta.et_allocated == 1);
     CHECK(fixture.units[0].eu_allockey == 9 && GetMsg(&fixture.reply) == NULL);
     audio_FREE(&release);
     check_reply(&fixture.reply, &steal, 0);
-    check_reply(&fixture.reply, &nowait, ADIOERR_ALLOCFAILED);
+    CHECK(GetMsg(&fixture.reply) == NULL);
     CHECK(fixture.eta.et_unitmask == 3 && fixture.units[0].eu_allockey != 9);
 
     lock = fixture_request(&fixture, ADCMD_LOCK, 2, IOF_QUICK);
@@ -632,6 +633,127 @@ static void test_lock(void)
     CHECK(GetMsg(&fixture.reply) == NULL);
 }
 
+#ifdef FIXTURE_TEST_OPEN_NOWAIT
+#define IOERR_OPENFAIL -1
+#define DEVF_DELEXP 1
+#define OKEY TRUE
+#define GM_UNIQUENAME(name) fixture_##name
+
+struct AudioBase
+{
+    struct { struct { unsigned lib_OpenCnt; } dd_Library; } Dev;
+    ULONG DevState;
+};
+typedef struct AudioBase *LIBBASETYPEPTR;
+struct SignalSemaphore { unsigned depth; };
+static struct { struct SignalSemaphore es_devsem; } emasys0;
+static unsigned blocked_open_waits, free_commands, worker_shutdowns;
+
+static void ObtainSemaphore(struct SignalSemaphore *sem) { sem->depth++; }
+static void ReleaseSemaphore(struct SignalSemaphore *sem) { sem->depth--; }
+static BOOL InitESYS(void) { return OKEY; }
+static BOOL InitSLAVE(struct IOAudio *audio) { return OKEY; }
+static void FreeESYS(void) {}
+static void FreeSLAVE(struct IOAudio *audio) { worker_shutdowns++; }
+
+static void device_begin_io(struct IORequest *io)
+{
+    CHECK(emasys0.es_devsem.depth != 0);
+    io->io_Error = 0;
+    io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
+    if (io->io_Command == ADCMD_ALLOCATE)
+        audio_ALLOCATE((struct IOAudio *)io);
+    else if (io->io_Command == ADCMD_FREE)
+    {
+        free_commands++;
+        audio_FREE((struct IOAudio *)io);
+    }
+}
+
+static BYTE device_wait_io(struct IORequest *io)
+{
+    if (!CheckIO(io))
+    {
+        CHECK(io->io_Command == ADCMD_ALLOCATE && emasys0.es_devsem.depth != 0);
+        blocked_open_waits++;
+        /* Cancel the blocked request so the baseline test completes. */
+        audio_ABORTIO((struct IOAudio *)io, global_eta);
+    }
+    if (io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
+        Remove(&io->io_Message.mn_Node);
+    return io->io_Error;
+}
+
+#define BeginIO device_begin_io
+#define WaitIO device_wait_io
+#include "audio_open_vectors.inc"
+#undef WaitIO
+#undef BeginIO
+
+static void test_open_nowait(void)
+{
+    struct AudioFixture fixture = { 0 };
+    struct AudioBase base = { .Dev.dd_Library.lib_OpenCnt = 1 };
+    struct IOAudio owner = fixture_request(&fixture, CMD_READ, 3, 0);
+    struct IOAudio lock = fixture_request(&fixture, ADCMD_LOCK, 1, IOF_QUICK);
+    struct IOAudio opening = fixture_request(&fixture, CMD_READ, 0, ADIOF_PERVOL);
+    struct IOAudio poll = fixture_request(&fixture, ADCMD_ALLOCATE, 0, ADIOF_NOWAIT);
+    UBYTE combination = 1;
+
+    init_fixture(&fixture);
+    owner.ioa_Request.io_Device = (struct Device *)&base;
+    opening.ioa_Data = poll.ioa_Data = &combination;
+    opening.ioa_Length = poll.ioa_Length = 1;
+    opening.ioa_Request.io_Message.mn_Node.ln_Pri = 10;
+    poll.ioa_Request.io_Message.mn_Node.ln_Pri = 10;
+    poll.ioa_AllocKey = 0;
+
+    /* A failed open can carry the existing allocation's key. */
+    audio_LOCK(&lock);
+    CHECK(!fixture_Open(&base, (struct IORequest *)&opening, 0, 0));
+    CHECK(blocked_open_waits == 0 && emasys0.es_devsem.depth == 0);
+    CHECK(opening.ioa_Request.io_Error == ADIOERR_ALLOCFAILED);
+    CHECK(opening.ioa_Request.io_Command == CMD_READ);
+    CHECK(opening.ioa_Request.io_Flags == ADIOF_PERVOL);
+    CHECK(opening.ioa_Request.io_Unit == NULL && opening.ioa_AllocKey == 9);
+    CHECK(free_commands == 0 && fixture.units[0].eu_allockey == 9);
+    CHECK(worker_shutdowns == 0);
+    CHECK(fixture.eta.et_heldlocks == 1 && fixture.eta.et_allocated == 0);
+    check_reply(&fixture.reply, &lock, ADIOERR_CHANNELSTOLEN);
+    CHECK(GetMsg(&fixture.reply) == NULL);
+
+    audio_ALLOCATE(&poll);
+    CHECK(fixture.eta.et_allocated == 0);
+    if (CheckIO(&poll.ioa_Request))
+        check_reply(&fixture.reply, &poll, ADIOERR_ALLOCFAILED);
+    else
+    {
+        CHECK(FALSE);
+        audio_ABORTIO(&poll, &fixture.eta);
+        GetMsg(&fixture.reply);
+    }
+    CHECK(GetMsg(&fixture.reply) == NULL);
+
+    CHECK(fixture_Close(&base, &owner.ioa_Request));
+    /* The generated device wrapper decrements the count after Close. */
+    base.Dev.dd_Library.lib_OpenCnt--;
+    CHECK(emasys0.es_devsem.depth == 0 && free_commands == 1);
+    CHECK(fixture.eta.et_heldlocks == 0 && fixture.units[0].eu_allockey == 0);
+    CHECK(worker_shutdowns == 1);
+
+    opening.ioa_Data = NULL;
+    CHECK(!fixture_Open(&base, (struct IORequest *)&opening, 0, 0));
+    CHECK(opening.ioa_Request.io_Error == IOERR_BADADDRESS);
+    CHECK(worker_shutdowns == 2 && free_commands == 1);
+
+    opening.ioa_Data = &combination;
+    opening.ioa_AllocKey = 0;
+    CHECK(fixture_Open(&base, (struct IORequest *)&opening, 0, 0));
+    CHECK(opening.ioa_Request.io_Error == 0 && opening.ioa_AllocKey != 0);
+    CHECK((IPTR)opening.ioa_Request.io_Unit == 1);
+    CHECK(emasys0.es_devsem.depth == 0 && GetMsg(&fixture.reply) == NULL);
+}
+#endif
 
 #ifdef FIXTURE_TEST_STOP_START
 static void test_stop_start(void)
@@ -726,7 +848,9 @@ static void test_stop_edge_cases(void)
 int main(void)
 {
 #ifdef FIXTURE_TEST_CONTROLS
-#ifdef FIXTURE_TEST_STOP_START
+#if defined(FIXTURE_TEST_OPEN_NOWAIT)
+    test_open_nowait();
+#elif defined(FIXTURE_TEST_STOP_START)
     test_stop_start();
     test_stop_edge_cases();
 #else

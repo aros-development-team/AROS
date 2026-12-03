@@ -577,7 +577,7 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
     const char *name = mname ? (const char *)m68k_to_host(ctx, mname) : NULL;
     struct MsgPort *port;
     struct M68KIoMap *slot;
-    BOOL own, allocating_audio;
+    BOOL own;
     struct IORequest *io;
     ULONG i, kind, size, devbase;
     BYTE err;
@@ -615,13 +615,7 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
     slot->pending = FALSE;
     io_in(ctx, slot);
 
-    /* A higher-precedence allocating open can wait for a locked channel. */
-    allocating_audio = kind == DEV_AUDIO && ((struct IOAudio *)io)->ioa_Length;
-    if (allocating_audio)
-        m68k_gil_release(ctx);
     err = OpenDevice((CONST_STRPTR)name, M68KEmu_GetD(cpu, 0), io, M68KEmu_GetD(cpu, 1));
-    if (allocating_audio)
-        m68k_gil_obtain(ctx);
     if (err)
     {
         slot->native = NULL;

@@ -127,9 +127,10 @@ static struct Device audio;
 static struct Task task;
 static struct IORequest *attached;
 static BYTE open_error;
+static unsigned gil_transitions;
 
-static void m68k_gil_release(struct M68KEmuContext *ctx) {}
-static void m68k_gil_obtain(struct M68KEmuContext *ctx) {}
+static void m68k_gil_release(struct M68KEmuContext *ctx) { gil_transitions++; }
+static void m68k_gil_obtain(struct M68KEmuContext *ctx) { gil_transitions++; }
 static void m68k_log(struct M68KEmuContext *ctx, const char *format, ...) {}
 static APTR AllocVec(size_t size, ULONG flags) { return calloc(1, size); }
 static void FreeVec(APTR ptr) { free(ptr); }
@@ -258,6 +259,7 @@ int main(void)
 
     m68k_write16(&ctx, REQ + IOA_ALLOCKEY, 0x1234);
     open_audio(&ctx, &cpu);
+    CHECK(gil_transitions == 0);
     CHECK(attached == ctx.ioreqs[0].native);
     CHECK(m68k_read32(&ctx, REQ + IO_UNIT) == 1);
     CHECK(m68k_read16(&ctx, REQ + IOA_ALLOCKEY) == 0x7152);
@@ -268,6 +270,14 @@ int main(void)
     CHECK((LONG)m68k_OpenDevice(&ctx, &cpu) == IOERR_OPENFAIL);
     CHECK((BYTE)mem[COPY + IO_ERROR] == IOERR_OPENFAIL);
     CHECK(m68k_read16(&ctx, COPY + IOA_ALLOCKEY) == 0x4321);
+
+    m68k_write32(&ctx, COPY + IOA_DATA, MASKS);
+    m68k_write32(&ctx, COPY + IOA_LENGTH, 1);
+    open_error = ADIOERR_ALLOCFAILED;
+    CHECK((LONG)m68k_OpenDevice(&ctx, &cpu) == ADIOERR_ALLOCFAILED);
+    CHECK((BYTE)mem[COPY + IO_ERROR] == ADIOERR_ALLOCFAILED);
+    CHECK(m68k_read16(&ctx, COPY + IOA_ALLOCKEY) == 0x4321);
+    CHECK(gil_transitions == 0);
 
     FreeVec(ctx.ioreqs[0].native);
     FreeVec(shadow_lookup(&ctx, DONE_PORT));

@@ -35,6 +35,12 @@ def prepare(root, output, fixture):
     elif controls:
         config += '#define FIXTURE_WAITCYCLE_BASE 1\n'
     (output / 'audio_worker_config.inc').write_text(config)
+    if fixture == 'open-nowait':
+        vectors = (root / 'workbench/devs/audio/libfunctions.c').read_text(encoding='latin-1')
+        start = (vectors.index('static void FreeAudioSystem') if 'static void FreeAudioSystem' in vectors
+                 else vectors.index('static int DevClose'))
+        end = vectors.index('ADD2INITLIB', start)
+        (output / 'audio_open_vectors.inc').write_text(vectors[start:end])
     if extended:
         names = ('UnitReWrite', 'audio_LOCK', 'audio_FINISH', 'audio_PERVOL',
                  'ReplyWaitCycles', 'audio_WAITCYCLE', 'wait_audio_cycle',
@@ -98,6 +104,8 @@ def run(args, output):
         command += ['-DFIXTURE_TEST_CONTROLS=1']
         if args.fixture == 'stop-start':
             command += ['-DFIXTURE_TEST_STOP_START=1']
+    if args.fixture == 'open-nowait':
+        command += ['-DFIXTURE_TEST_OPEN_NOWAIT=1']
         if 'FIXTURE_WAITCYCLE_BASE' in (output / 'audio_worker_config.inc').read_text():
             command += ['-Wno-pointer-sign']  # The preceding worker's AllocateProc uses BYTE * for UBYTE data.
     subprocess.run(command, check=True)  # nosec B603 - developer-selected compiler or the fixture just built
@@ -111,7 +119,7 @@ def main():
     parser.add_argument('--build-dir', type=Path)
     parser.add_argument('--cc', default=os.environ.get('CC', 'cc'))
     parser.add_argument('--sanitize', action='store_true')
-    parser.add_argument('--fixture', choices=('waitcycle', 'cycle-controls', 'stop-start'),
+    parser.add_argument('--fixture', choices=('waitcycle', 'cycle-controls', 'stop-start', 'open-nowait'),
                         default='stop-start', help='select the native audio.device regression (default: %(default)s)')
     parser.add_argument('--prepare-only', action='store_true')
     args = parser.parse_args()

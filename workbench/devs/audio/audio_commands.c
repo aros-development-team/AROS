@@ -201,15 +201,14 @@ static BOOL AllocateProc(struct IOAudio *audio, ETASK *eta)
     }
     set_audio_mask(audio, 0);
     io->io_Error = ADIOERR_ALLOCFAILED;
-    if (!blocked && (io->io_Flags & ADIOF_NOWAIT))
+    if (blocked)
+        notify_audio_locks(eta, blocked);
+    if (io->io_Flags & ADIOF_NOWAIT)
         return TRUE;
 
-    /* A lock delays an otherwise successful allocation, even with NOWAIT. */
     io->io_Flags &= ~IOF_QUICK;
     AddTail(&eta->et_allocatelist, &io->io_Message.mn_Node);
     eta->et_allocated++;
-    if (blocked)
-        notify_audio_locks(eta, blocked);
     return FALSE;
 }
 
