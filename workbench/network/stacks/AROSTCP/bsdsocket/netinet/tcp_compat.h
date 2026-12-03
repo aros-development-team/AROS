@@ -17,10 +17,11 @@ extern int	tcp_ccgen;		/* global connection count */
 
 /*
  * RFC 6528: Generate a cryptographic per-connection ISN.
- * ISN = tcp_iss (monotonic clock) + hash(local, remote, secret)
+ * ISN = tcp_isn_clock() + hash(local, remote, secret)
  */
 struct inpcb;
 tcp_seq	tcp_new_isn(struct inpcb *inp);
+tcp_seq	tcp_isn_clock(void);
 
 /*
  * RFC 7323 section 5.4: a per-connection timestamp offset, from a key of

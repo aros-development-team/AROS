@@ -453,10 +453,17 @@ syncache_fill(struct syncache *sc, struct socket *lso, struct sc_key *k,
     sc->sc_wnd = (u_int16_t)win;
 }
 
+/* 1: a request gets an entry, and not a SYN cookie */
+int
+syncache_stateful(void)
+{
+    return !syncache_cookiesonly();
+}
+
 void
 syncache_add(struct socket *lso, const struct inetfamily *inf,
     const union inp_addr *src, const union inp_addr *dst, tcp_ahdr_t *th,
-    u_char *optp, int optlen, struct mbuf *m)
+    u_char *optp, int optlen, struct mbuf *m, const tcp_seq *above)
 {
     struct syncache_bucket *sch;
     struct syncache *sc;
@@ -518,7 +525,9 @@ syncache_add(struct socket *lso, const struct inetfamily *inf,
         tcpstat.tcps_sc_bucketoverflow++;
     }
 
-    if (syncache_cookiesonly()) {
+    /* not for one that replaced a TIME_WAIT: no cookie is above its ISN, and
+     * the bucket has room again if it was this one that filled it */
+    if (syncache_cookiesonly() && above == NULL) {
         /* Stateless: encode the connection in the SYN-ACK ISN. */
         struct syncache scs;
         bzero((caddr_t)&scs, sizeof(scs));
@@ -534,7 +543,7 @@ syncache_add(struct socket *lso, const struct inetfamily *inf,
     sc = (struct syncache *)bsd_malloc(sizeof(*sc), M_PCB, M_NOWAIT);
     if (sc == NULL) {
         tcpstat.tcps_sc_zonefail++;
-        if (tcp_syncookies) {
+        if (tcp_syncookies && above == NULL) {
             struct syncache scs;
             bzero((caddr_t)&scs, sizeof(scs));
             syncache_fill(&scs, lso, &key, th, peer_mss, 0, 0, 0);
@@ -549,8 +558,10 @@ syncache_add(struct socket *lso, const struct inetfamily *inf,
 
     bzero((caddr_t)sc, sizeof(*sc));
     syncache_fill(sc, lso, &key, th, peer_mss, scflags, s_scale, ts);
-    sc->sc_iss = (tcp_seq)tcp_iss + tcp_conn_hash(tcp_secret_key, TCPH_ISN,
+    sc->sc_iss = tcp_isn_clock() + tcp_conn_hash(tcp_secret_key, TCPH_ISN,
         SCK_HASHADDRS(&key), key.lport, key.fport, 0);
+    if (above != NULL && SEQ_LEQ(sc->sc_iss, *above))
+        sc->sc_iss = *above + 65537;        /* beyond its window too */
     sc->sc_rxttick = tcp_now + 1 + SYNCACHE_RXTBASE;   /* a tick more: never early */
 
     LIST_INSERT_HEAD(&sch->sch_bucket, sc, sc_hash);

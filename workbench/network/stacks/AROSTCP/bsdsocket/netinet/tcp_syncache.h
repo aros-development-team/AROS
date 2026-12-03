@@ -51,7 +51,8 @@ void syncache_init(void);
 int  syncache_listen(void);
 void syncache_add(struct socket *lso, const struct inetfamily *inf,
         const union inp_addr *src, const union inp_addr *dst, struct tcphdr *th,
-        u_char *optp, int optlen, struct mbuf *m);
+        u_char *optp, int optlen, struct mbuf *m, const tcp_seq *above);
+int  syncache_stateful(void);
 int  syncache_expand(struct socket *lso, const struct inetfamily *inf,
         const union inp_addr *src, const union inp_addr *dst, struct tcphdr *th,
         u_char *optp, int optlen, struct mbuf *m, struct socket **sop);

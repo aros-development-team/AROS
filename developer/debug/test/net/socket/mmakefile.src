@@ -77,6 +77,7 @@ CUNITSOCKETTESTFILES := \
     cunit-net-tcpmss6 \
     cunit-net-tcpsyn6 \
     cunit-net-tcpsynopt \
+    cunit-net-tcpreopen \
     cunit-net-timestamp \
     cunit-net-udp \
     cunit-net-udpio \

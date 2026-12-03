@@ -166,14 +166,28 @@ tcp_conn_hash(const u_int32_t *key, int use, int addrlen, const void *laddr,
         (const void *)&(inp)->inp_la, (const void *)&(inp)->inp_fa
 
 /*
+ * The clock of the ISNs: 4 microseconds on the monotonic clock (RFC 9293
+ * section 3.4.1). tcp_iss, which the SYN cookies count by, stands still for
+ * 500 ms at a time: a connection reopened within that got the ISN it had.
+ */
+tcp_seq
+tcp_isn_clock(void)
+{
+	struct timeval tv;
+
+	GetUpTime(&tv);
+	return (tcp_seq)tv.tv_sec * 250000 + (tcp_seq)tv.tv_usec / 4;
+}
+
+/*
  * Generate a per-connection ISN per RFC 6528:
  *   ISN = M + F(localip, localport, remoteip, remoteport, secret_key)
- * where M is the monotonic tcp_iss clock component.
+ * where M is tcp_isn_clock().
  */
 tcp_seq
 tcp_new_isn(struct inpcb *inp)
 {
-	return ((tcp_seq)tcp_iss + tcp_conn_hash(tcp_secret_key, TCPH_ISN,
+	return (tcp_isn_clock() + tcp_conn_hash(tcp_secret_key, TCPH_ISN,
 	    INP_HASHADDRS(inp), inp->inp_lport, inp->inp_fport, 0));
 }
 
