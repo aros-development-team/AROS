@@ -60,6 +60,16 @@ test-native-returns-sanitize:
 
 .PHONY: test-native-returns test-native-returns-sanitize
 
+# input.device guest handler registration, event chains and teardown.
+INPUT_HANDLERS_ARGS ?=
+test: test-input-handlers
+test-input-handlers:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_input_handlers.py" --cc "$(CC)" $(INPUT_HANDLERS_ARGS)
+test-input-handlers-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_input_handlers.py" --cc "$(CC)" --sanitize $(INPUT_HANDLERS_ARGS)
+
+.PHONY: test-input-handlers test-input-handlers-sanitize
+
 test-memheader:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_memheader.py" --cc "$(CC)" $(MEMHEADER_ARGS)
 

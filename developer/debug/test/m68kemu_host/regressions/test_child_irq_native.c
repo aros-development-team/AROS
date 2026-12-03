@@ -10,6 +10,7 @@
 #include "test_child_irq_native.h"
 #include <assert.h>
 #include <devices/audio.h>
+#include <devices/input.h>
 #include <devices/timer.h>
 #include <exec/errors.h>
 #include <exec/memory.h>
@@ -46,7 +47,8 @@ IPTR child_irq_wait_thunk(struct M68KEmuContext *ctx, void *cpu)
 /* The console fixture opens a request with no guest reply port or input handler. */
 static void *shadow_lookup(struct M68KEmuContext *ctx, ULONG addr) { return NULL; }
 static ULONG shadow_register(struct M68KEmuContext *ctx, ULONG addr, void *ptr, UWORD type) { return 0; }
-static BOOL input_request(struct M68KEmuContext *ctx, struct M68KIoMap *io) { return FALSE; }
+static BOOL input_request(struct M68KEmuContext *ctx, struct M68KIoMap *io, UBYTE flags) { return FALSE; }
+static void input_remove_handlers(struct M68KEmuContext *ctx, struct M68KIoMap *m, struct Task *task) { assert(0); }
 static void Disable(void) { assert(0); }
 static void Enable(void) { assert(0); }
 static void Remove(struct Node *node) { assert(0); }

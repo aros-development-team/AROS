@@ -2245,3 +2245,19 @@ starts a CIA-A timer with an earlier deadline. The same cases run against
 either source tree. They check the first guest IRQ's level and simulated
 delivery time, one private wake per arming sequence, and the guest Wait
 return mask. All four are expected to fail on `a946d89f`.
+
+## input.device handlers
+
+`make test-input-handlers` runs the host fixture against the actual handler
+bridge, the Exec Signal thunk and the program lock's queue, with doubles for
+the input device, the guest tasks' side of the lock and guest invocation. It checks signed native priority, duplicate and failed
+registration, DoIO/SendIO/BeginIO completion, chain removal, modification and
+insertion, tablet payloads, malformed results, GIL contention, faulted and
+stopped tasks, and removal through CloseDevice, child exit and context teardown.
+`test_moira_exec` also exercises the callback CPU with 68k instructions for
+Signal, a returned chain head, the instruction limit and a refused Wait.
+
+`make test-input-handlers-sanitize` runs the focused fixture with AddressSanitizer
+and UndefinedBehaviorSanitizer. Use `run_input_handlers.py --source-root PATH`
+to test another checkout. The master stub completes DoIO successfully and
+fails the check for an installed native handler.

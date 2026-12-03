@@ -128,6 +128,7 @@ static void m68k_library_table_done(struct M68KEmuContext *ctx)
 void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
 {
     if (!ctx) return;
+    m68k_input_cleanup(ctx);
     m68k_audio_cleanup(ctx);
     m68k_chipset_close(ctx);
     for (int i = 0; i < M68KEMU_MAX_TASKS; i++)

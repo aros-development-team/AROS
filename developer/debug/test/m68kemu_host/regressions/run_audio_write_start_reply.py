@@ -11,14 +11,7 @@ import shlex
 import subprocess  # nosec B404 - this developer test runs a selected compiler
 import tempfile
 
-
-def function(source, name):
-    """Extract one top-level AROS C definition, including its body."""
-    start = re.search(r"^\w[^\n]*\b" + name + r"\([^\n]*\)\n\{", source, re.M)
-    if start is None:
-        raise ValueError(f"definition missing: {name}")
-    end = source.index("\n}", start.end()) + 2
-    return source[start.start():end]
+from run_audio_copied_requests import audio_device_bridge, function
 
 
 def prepare(root, output):
@@ -28,13 +21,7 @@ def prepare(root, output):
     fields = re.search(r'struct M68KIoMap\s*\{[^}]*\}', intern, re.S).group()
     separate_paula = '#define FIXTURE_SEPARATE_PAULA 1\n' if 'm68k_paula_holder(' in source else ''
     (output / 'audio_map.inc').write_text(separate_paula + fields + ';\n')
-    # The stubs supply the host Exec calls. Keep the device map, dispatch
-    # table and the request paths wired together as in production.
-    bridge = source[source.index('void *shadow_lookup'):]
-    signal = re.search(r'^#define SIGB_M68KEMU [^\n]+', intern, re.M)
-    if signal:
-        bridge = signal[0] + '\n' + bridge
-    (output / 'audio_bridge.inc').write_text(bridge)
+    (output / 'audio_bridge.inc').write_text(audio_device_bridge(source, intern))
     thunks = (root / 'rom/m68kemu/m68kemu_thunks.c').read_text()
     names = ('thunk_exec_GetMsg', 'thunk_exec_WaitPort')
     (output / 'audio_thunks.inc').write_text(

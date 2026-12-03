@@ -23,6 +23,7 @@ void  m68k_gil_init(struct M68KEmuContext *) {}
 void  m68k_context_hold(struct M68KEmuContext *) {}
 void  m68k_boopsi_cleanup(struct M68KEmuContext *) {}
 void  m68k_audio_cleanup(struct M68KEmuContext *) {}
+void  m68k_input_cleanup(struct M68KEmuContext *) {}
 void  M68KEmu_GuestObjectsFreed(struct M68KEmuContext *, ULONG, ULONG) {}
 void  m68k_bitmap_cleanup(struct M68KEmuContext *) {}
 /* no math libraries here: M68KEmu_SetupLibBase() finds none of its own */
@@ -83,10 +84,15 @@ ULONG m68kemu_host_read_eclock(struct Device *, struct EClockVal *value)
 extern "C" {
 #ifndef M68KEMU_HOST_CUSTOM_TASK_STATE
 struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx) { return &ctx->orphan; }
+struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task)
+{
+    return task == FindTask(NULL) ? &ctx->orphan : nullptr;
+}
 void  m68k_ts_main(struct M68KEmuContext *) {}
 void  m68k_chipset_wake_waiters(struct M68KEmuContext *) {}
 #endif
 void  m68k_ts_drop(struct M68KEmuContext *) {}
+void  m68k_input_task_end(struct M68KEmuContext *) {}
 void  m68k_program_stop(struct M68KEmuContext *ctx, BOOL fault)
 {
     ctx->running = FALSE;

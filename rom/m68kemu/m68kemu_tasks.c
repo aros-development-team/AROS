@@ -532,6 +532,28 @@ void m68k_gil_unhold(struct M68KEmuContext *ctx)
         gil_give(gil);
 }
 
+/* The lock alone for a native task outside the program, such as the one of
+   input.device, that runs 68k code briefly on its behalf, only if the lock
+   is free: TRUE when it is now held, to be given back with m68k_gil_unhold.
+   A free lock has no waiters, as a release hands it to the first one. Never
+   nested: a task that already holds it is also refused, as the callback it
+   would run is already running. */
+BOOL m68k_gil_try_hold(struct M68KEmuContext *ctx)
+{
+    struct M68KGil *gil = &ctx->gil;
+    BOOL taken = FALSE;
+
+    gil_lock(gil);
+    if (!gil->owner)
+    {
+        __atomic_store_n(&gil->owner, FindTask(NULL), __ATOMIC_RELAXED);
+        gil->depth = 1;
+        taken = TRUE;
+    }
+    gil_unlock(gil);
+    return taken;
+}
+
 /* Between instructions, keep the current task through an Exec IRQ chain,
    or while it has forbidden task switching. */
 void m68k_gil_yield(struct M68KEmuContext *ctx)
@@ -1181,6 +1203,7 @@ static LONG child_entry(void)
             M68KEmu_RunTask(ctx, ch->exitcode, ch->stack + ch->stacksize, regs);
         }
     }
+    m68k_input_task_end(ctx);
     /* A copy this child owns: its entry and its exit code have returned,
        nothing of it runs any more. Given back while the lock is held,
        before the stack and the rest. */

@@ -8,12 +8,14 @@
 */
 
 #include <aros/debug.h>
+#include <aros/asmcall.h>
 #include <exec/types.h>
 #include <exec/memory.h>
 #include <exec/io.h>
 #include <exec/lists.h>
 #include <exec/ports.h>
 #include <exec/errors.h>
+#include <exec/interrupts.h>
 #include <devices/timer.h>
 #include <devices/audio.h>
 #include <devices/input.h>
@@ -101,7 +103,16 @@ ULONG m68k_ioreq_of(struct M68KEmuContext *ctx, APTR native)
     return 0;
 }
 
-static BOOL input_request(struct M68KEmuContext *ctx, struct M68KIoMap *m);
+static BOOL input_request(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags);
+static void input_handler_complete(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags);
+static void input_remove_handlers(struct M68KEmuContext *ctx, struct M68KIoMap *m, struct Task *task);
+
+static BOOL input_handler_command(const struct M68KIoMap *m)
+{
+    return m->kind == DEV_INPUT &&
+           (m->native->io_Command == IND_ADDHANDLER || m->native->io_Command == IND_REMHANDLER);
+}
+
 static void io_in(struct M68KEmuContext *ctx, struct M68KIoMap *m)
 {
     struct IORequest *io = m->native;
@@ -182,7 +193,11 @@ void m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native)
             m68k_paula_free(ctx);
     }
     else
+    {
+        if (input_handler_command(&ctx->ioreqs[i]))
+            ctx->mem[a + IO_MSGTYPE] = io->io_Message.mn_Node.ln_Type;
         m68k_write32(ctx, a + IO_ACTUAL, ((struct IOStdReq *)io)->io_Actual);
+    }
 }
 
 /* The start and final replies refer to distinct guest messages. */
@@ -496,7 +511,7 @@ static IPTR dev_BeginIO(struct M68KEmuContext *ctx, void *cpu)
         audio_begin(ctx, m, m->native->io_Flags);
         return 0;
     }
-    if (input_request(ctx, m))
+    if (input_request(ctx, m, m->native->io_Flags))
         return 0;
     m->pending = TRUE;
     BeginIO(m->native);
@@ -804,6 +819,12 @@ IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu)
         audio_close(ctx, m);
         return 0;
     }
+    if (m->kind == DEV_INPUT)
+    {
+        input_remove_handlers(ctx, m, NULL);
+        if (input_handler_command(m) && m->native->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
+            WaitIO(m->native);
+    }
     CloseDevice(m->native);
     FreeVec(m->native);
     if (m->ownport) FreeVec(m->ownport);
@@ -813,48 +834,482 @@ IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
-/* input.device requests carrying 68k structures. A handler (IND_ADDHANDLER)
-   is 68k code input.device would call as native code: it is accepted and not
-   installed, so the program's handler sees no events. Events written with
-   IND_WRITEEVENT are made native: m68k struct InputEvent: ie_NextEvent 0,
-   ie_Class 4, ie_SubClass 5, ie_Code 6, ie_Qualifier 8, ie_X/ie_Y 10/12,
-   ie_TimeStamp 14 */
+/* The m68k InputEvent union is four bytes, even when it holds an address.
+   The payload area after each shadow holds the largest known 68k payload
+   (IENewTablet, 32 bytes). Input task work and storage are bounded. */
+enum {
+    IE_NEXT = 0, IE_CLASS = 4, IE_SUBCLASS = 5, IE_CODE = 6, IE_QUALIFIER = 8,
+    IE_POSITION = 10, IE_SECONDS = 14, IE_MICROS = 18, IE_SIZE = 22,
+    IE_STRIDE = IE_SIZE + 32, INPUT_CHAIN_LIMIT = 64
+};
+
+union InputPayload
+{
+    struct IEPointerPixel pixel;
+    struct IEPointerTablet tablet;
+    struct IENewTablet newtablet;
+};
+
+struct M68KInputHandler
+{
+    struct Interrupt interrupt;
+    struct M68KInputHandler *next;
+    struct M68KEmuContext *ctx;
+    struct M68KIoMap *open;
+    struct Task *task;
+    ULONG guest, code, data, events;
+    struct InputEvent *original[INPUT_CHAIN_LIMIT];
+    struct {
+        ULONG guest;
+        struct InputEvent *origin;
+        struct InputEvent event;
+        union InputPayload payload;
+    } output[INPUT_CHAIN_LIMIT];
+};
+
+static BOOL input_has_xy(const struct InputEvent *event)
+{
+    return event->ie_Class == IECLASS_RAWMOUSE || event->ie_Class == IECLASS_POINTERPOS ||
+           event->ie_Class == IECLASS_NEWMOUSE ||
+           (event->ie_Class == IECLASS_NEWPOINTERPOS && event->ie_SubClass == IESUBCLASS_COMPATIBLE);
+}
+
+static void input_event_to_guest(struct M68KEmuContext *ctx, ULONG addr, const struct InputEvent *event)
+{
+    ULONG pos = addr + IE_POSITION;
+
+    ctx->mem[addr + IE_CLASS] = event->ie_Class;
+    ctx->mem[addr + IE_SUBCLASS] = event->ie_SubClass;
+    m68k_write16(ctx, addr + IE_CODE, event->ie_Code);
+    m68k_write16(ctx, addr + IE_QUALIFIER, event->ie_Qualifier);
+    m68k_write32(ctx, addr + IE_SECONDS, event->ie_TimeStamp.tv_secs);
+    m68k_write32(ctx, addr + IE_MICROS, event->ie_TimeStamp.tv_micro);
+    m68k_write32(ctx, pos, 0);
+
+    if (event->ie_Class == IECLASS_RAWKEY)
+    {
+        ctx->mem[pos] = event->ie_Prev1DownCode;
+        ctx->mem[pos + 1] = event->ie_Prev1DownQual;
+        ctx->mem[pos + 2] = event->ie_Prev2DownCode;
+        ctx->mem[pos + 3] = event->ie_Prev2DownQual;
+    }
+    else if (input_has_xy(event))
+    {
+        m68k_write16(ctx, pos, event->ie_X);
+        m68k_write16(ctx, pos + 2, event->ie_Y);
+    }
+    else if (event->ie_Class == IECLASS_NEWPOINTERPOS && event->ie_EventAddress)
+    {
+        ULONG payload = addr + IE_SIZE;
+
+        /* Pointer fields within a payload stay on the native side. */
+        switch (event->ie_SubClass)
+        {
+        case IESUBCLASS_PIXEL:
+        {
+            const struct IEPointerPixel *p = event->ie_EventAddress;
+            m68k_write32(ctx, payload, 0);
+            m68k_write16(ctx, payload + 4, p->iepp_Position.X);
+            m68k_write16(ctx, payload + 6, p->iepp_Position.Y);
+            break;
+        }
+        case IESUBCLASS_TABLET:
+        {
+            const struct IEPointerTablet *p = event->ie_EventAddress;
+            m68k_write16(ctx, payload, p->iept_Range.X);
+            m68k_write16(ctx, payload + 2, p->iept_Range.Y);
+            m68k_write16(ctx, payload + 4, p->iept_Value.X);
+            m68k_write16(ctx, payload + 6, p->iept_Value.Y);
+            m68k_write16(ctx, payload + 8, p->iept_Pressure);
+            break;
+        }
+        case IESUBCLASS_NEWTABLET:
+        {
+            const struct IENewTablet *p = event->ie_EventAddress;
+            m68k_write32(ctx, payload, 0);
+            m68k_write16(ctx, payload + 4, p->ient_ScaledX);
+            m68k_write16(ctx, payload + 6, p->ient_ScaledY);
+            m68k_write16(ctx, payload + 8, p->ient_ScaledXFraction);
+            m68k_write16(ctx, payload + 10, p->ient_ScaledYFraction);
+            m68k_write32(ctx, payload + 12, p->ient_TabletX);
+            m68k_write32(ctx, payload + 16, p->ient_TabletY);
+            m68k_write32(ctx, payload + 20, p->ient_RangeX);
+            m68k_write32(ctx, payload + 24, p->ient_RangeY);
+            m68k_write32(ctx, payload + 28, 0);
+            break;
+        }
+        default:
+            return;
+        }
+        m68k_write32(ctx, pos, payload);
+    }
+}
+
+static BOOL input_payload_from_guest(struct M68KInputHandler *handler, ULONG addr,
+                                     struct InputEvent *event, union InputPayload *payload, ULONG count)
+{
+    struct M68KEmuContext *ctx = handler->ctx;
+    APTR source = NULL;
+
+    /* A pointer into our payload area can borrow the native-only fields
+       of the corresponding event. An arbitrary guest address cannot. */
+    if (addr >= handler->events + IE_SIZE)
+    {
+        ULONG offset = addr - handler->events - IE_SIZE;
+        ULONG index = offset / IE_STRIDE;
+        if (index < count && offset % IE_STRIDE == 0 &&
+            handler->original[index]->ie_Class == event->ie_Class &&
+            handler->original[index]->ie_SubClass == event->ie_SubClass)
+            source = handler->original[index]->ie_EventAddress;
+    }
+    if (addr & 1)
+        return FALSE;
+    switch (event->ie_SubClass)
+    {
+    case IESUBCLASS_PIXEL:
+        if (!source || !m68k_in_mem(ctx, addr, 8))
+            return FALSE;
+        payload->pixel.iepp_Screen = ((struct IEPointerPixel *)source)->iepp_Screen;
+        if (!payload->pixel.iepp_Screen)
+            return FALSE;
+        payload->pixel.iepp_Position.X = (WORD)m68k_read16(ctx, addr + 4);
+        payload->pixel.iepp_Position.Y = (WORD)m68k_read16(ctx, addr + 6);
+        event->ie_EventAddress = &payload->pixel;
+        return TRUE;
+    case IESUBCLASS_TABLET:
+        if (!m68k_in_mem(ctx, addr, 10))
+            return FALSE;
+        payload->tablet.iept_Range.X = m68k_read16(ctx, addr);
+        payload->tablet.iept_Range.Y = m68k_read16(ctx, addr + 2);
+        payload->tablet.iept_Value.X = m68k_read16(ctx, addr + 4);
+        payload->tablet.iept_Value.Y = m68k_read16(ctx, addr + 6);
+        payload->tablet.iept_Pressure = (WORD)m68k_read16(ctx, addr + 8);
+        event->ie_EventAddress = &payload->tablet;
+        return TRUE;
+    case IESUBCLASS_NEWTABLET:
+        if (!m68k_in_mem(ctx, addr, 32))
+            return FALSE;
+        memset(&payload->newtablet, 0, sizeof(payload->newtablet));
+        if (source)
+        {
+            payload->newtablet.ient_CallBack = ((struct IENewTablet *)source)->ient_CallBack;
+            payload->newtablet.ient_TagList = ((struct IENewTablet *)source)->ient_TagList;
+        }
+        payload->newtablet.ient_ScaledX = m68k_read16(ctx, addr + 4);
+        payload->newtablet.ient_ScaledY = m68k_read16(ctx, addr + 6);
+        payload->newtablet.ient_ScaledXFraction = m68k_read16(ctx, addr + 8);
+        payload->newtablet.ient_ScaledYFraction = m68k_read16(ctx, addr + 10);
+        payload->newtablet.ient_TabletX = m68k_read32(ctx, addr + 12);
+        payload->newtablet.ient_TabletY = m68k_read32(ctx, addr + 16);
+        payload->newtablet.ient_RangeX = m68k_read32(ctx, addr + 20);
+        payload->newtablet.ient_RangeY = m68k_read32(ctx, addr + 24);
+        if (!payload->newtablet.ient_RangeX || !payload->newtablet.ient_RangeY)
+            return FALSE;
+        event->ie_EventAddress = &payload->newtablet;
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+static BOOL input_event_from_guest(struct M68KInputHandler *handler, ULONG addr,
+                                   ULONG slot, ULONG count)
+{
+    struct M68KEmuContext *ctx = handler->ctx;
+    struct InputEvent *event = &handler->output[slot].event;
+    ULONG pos = addr + IE_POSITION;
+
+    memset(event, 0, sizeof(*event));
+    event->ie_Class = ctx->mem[addr + IE_CLASS];
+    event->ie_SubClass = ctx->mem[addr + IE_SUBCLASS];
+    event->ie_Code = m68k_read16(ctx, addr + IE_CODE);
+    event->ie_Qualifier = m68k_read16(ctx, addr + IE_QUALIFIER);
+    event->ie_TimeStamp.tv_secs = m68k_read32(ctx, addr + IE_SECONDS);
+    event->ie_TimeStamp.tv_micro = m68k_read32(ctx, addr + IE_MICROS);
+
+    if (event->ie_Class == IECLASS_RAWKEY)
+    {
+        event->ie_Prev1DownCode = ctx->mem[pos];
+        event->ie_Prev1DownQual = ctx->mem[pos + 1];
+        event->ie_Prev2DownCode = ctx->mem[pos + 2];
+        event->ie_Prev2DownQual = ctx->mem[pos + 3];
+    }
+    else if (input_has_xy(event))
+    {
+        event->ie_X = (WORD)m68k_read16(ctx, pos);
+        event->ie_Y = (WORD)m68k_read16(ctx, pos + 2);
+    }
+    else
+    {
+        ULONG pointer = m68k_read32(ctx, pos);
+        if (pointer)
+            return event->ie_Class == IECLASS_NEWPOINTERPOS &&
+                   input_payload_from_guest(handler, pointer, event, &handler->output[slot].payload, count);
+        if (event->ie_Class == IECLASS_NEWPOINTERPOS)
+        {
+            if (event->ie_SubClass == IESUBCLASS_PIXEL)
+                return FALSE; /* Intuition dereferences the pixel payload and screen. */
+            if (event->ie_SubClass == IESUBCLASS_TABLET || event->ie_SubClass == IESUBCLASS_NEWTABLET)
+                return TRUE;
+        }
+
+        /* Keep opaque native addresses attached to the original event.
+           Never reinterpret guest data as a native object pointer. */
+        struct InputEvent *original = handler->output[slot].origin;
+        if (original && original->ie_Class == event->ie_Class && original->ie_SubClass == event->ie_SubClass)
+            event->ie_EventAddress = original->ie_EventAddress;
+        else if (event->ie_Class != IECLASS_NULL && event->ie_Class != IECLASS_TIMER &&
+                 event->ie_Class != IECLASS_DISKINSERTED && event->ie_Class != IECLASS_DISKREMOVED &&
+                 event->ie_Class != IECLASS_NEWPREFS)
+            return FALSE;
+    }
+    return TRUE;
+}
+
+static struct InputEvent *input_dispatch(struct M68KInputHandler *handler, struct InputEvent *head)
+{
+    struct M68KEmuContext *ctx = handler->ctx;
+    struct M68KTaskState *owner = m68k_ts_find(ctx, handler->task);
+    ULONG regs[15] = {0};
+    ULONG in = 0, out = 0, addr;
+    struct InputEvent *event;
+
+    if (ctx->faulted || !owner ||
+        !(handler->task == ctx->emu_task ? ctx->running : owner->running))
+        return head;
+
+    for (event = head; event && in < INPUT_CHAIN_LIMIT; event = event->ie_NextEvent, in++)
+    {
+        addr = handler->events + in * IE_STRIDE;
+        handler->original[in] = event;
+        input_event_to_guest(ctx, addr, event);
+        m68k_write32(ctx, addr + IE_NEXT, event->ie_NextEvent ? addr + IE_STRIDE : 0);
+    }
+    if (event)
+        return head;
+    regs[8] = head ? handler->events : 0;
+    regs[9] = handler->data;
+    regs[14] = ctx->m68k_sysbase;
+    if (!M68KEmu_CallInputCallback(ctx, handler->code, regs, &addr) || ctx->faulted)
+        return head;
+
+    /* Validate and stage the entire result before changing any native node. */
+    while (addr)
+    {
+        ULONG offset = addr - handler->events;
+        ULONG index = offset / IE_STRIDE;
+        if (out == INPUT_CHAIN_LIMIT || (addr & 1) || !m68k_in_mem(ctx, addr, IE_SIZE))
+            return head;
+        for (ULONG i = 0; i < out; i++)
+            if (handler->output[i].guest == addr)
+                return head;
+        handler->output[out].guest = addr;
+        handler->output[out].origin = index < in && offset % IE_STRIDE == 0 ? handler->original[index] : NULL;
+        if (!input_event_from_guest(handler, addr, out, in))
+            return head;
+        out++;
+        addr = m68k_read32(ctx, addr + IE_NEXT);
+    }
+    event = NULL;
+    while (out)
+    {
+        --out;
+        struct InputEvent *next = handler->output[out].origin;
+        if (!next)
+            next = &handler->output[out].event;
+        else
+            *next = handler->output[out].event;
+        next->ie_NextEvent = event;
+        event = next;
+    }
+    return event;
+}
+
+static AROS_UFH2(struct InputEvent *, input_handler_entry,
+    AROS_UFHA(struct InputEvent *, head, A0),
+    AROS_UFHA(APTR, data, A1))
+{
+    AROS_USERFUNC_INIT
+    struct M68KInputHandler *handler = data;
+    struct M68KEmuContext *ctx = handler->ctx;
+
+    /* The device's own task is not a guest task. Take the program's lock
+       without waiting or publishing it as the guest's ThisTask. */
+    if (m68k_gil_try_hold(ctx))
+    {
+        head = input_dispatch(handler, head);
+        m68k_gil_unhold(ctx);
+    }
+    return head;
+    AROS_USERFUNC_EXIT
+}
+
+static BYTE input_handler_io(struct M68KInputHandler *handler, UWORD command)
+{
+    struct IOStdReq req = {0};
+    struct MsgPort port = {0};
+
+    /* A private reply port also works during teardown from a different
+       task, after the guest's original reply port may have gone away. */
+    port.mp_Node.ln_Type = NT_MSGPORT;
+    port.mp_Flags = PA_SIGNAL;
+    port.mp_SigBit = SIGB_SINGLE;
+    port.mp_SigTask = FindTask(NULL);
+    NEWLIST(&port.mp_MsgList);
+    req.io_Message.mn_ReplyPort = &port;
+    req.io_Message.mn_Length = sizeof(req);
+    req.io_Device = handler->open->native->io_Device;
+    req.io_Unit = handler->open->native->io_Unit;
+    req.io_Command = command;
+    req.io_Data = &handler->interrupt;
+
+    /* input.device serializes this request with its callback traversal.
+       Keep the GIL to serialize registration, CloseDevice and task exit.
+       Our callback's try-lock also lets the device finish earlier events. */
+    return (BYTE)DoIO((struct IORequest *)&req);
+}
+
+static void input_unlink_handler(struct M68KInputHandler **link)
+{
+    struct M68KInputHandler *handler = *link;
+
+    *link = handler->next;
+    M68KEmu_HeapFree(handler->ctx, handler->events, INPUT_CHAIN_LIMIT * IE_STRIDE);
+    FreeVec(handler);
+}
+
+static void input_remove_handlers(struct M68KEmuContext *ctx, struct M68KIoMap *m, struct Task *task)
+{
+    struct M68KInputHandler **link = &ctx->input_handlers;
+
+    while (*link)
+    {
+        struct M68KInputHandler *handler = *link;
+        if ((!m || handler->open == m) && (!task || handler->task == task))
+        {
+            /* AROS input.device accepts removal of an installed node for
+               the lifetime of the open and replies after unlinking it. */
+            input_handler_io(handler, IND_REMHANDLER);
+            input_unlink_handler(link);
+        }
+        else
+            link = &handler->next;
+    }
+}
+
+void m68k_input_task_end(struct M68KEmuContext *ctx)
+{
+    input_remove_handlers(ctx, NULL, FindTask(NULL));
+}
+
+void m68k_input_cleanup(struct M68KEmuContext *ctx)
+{
+    input_remove_handlers(ctx, NULL, NULL);
+    M68KEmu_FreeInputCallback(ctx);
+}
+
+static BYTE input_handler_request(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    /* m68k Interrupt: Node at 0, signed priority at 9, is_Data/is_Code at 14/18. */
+    ULONG guest = m68k_read32(ctx, m->m68k + IO_DATA);
+    struct M68KInputHandler **link = &ctx->input_handlers;
+    struct M68KInputHandler *handler;
+    ULONG code;
+    BYTE error;
+
+    while (*link && (*link)->guest != guest)
+        link = &(*link)->next;
+    if (m->native->io_Command == IND_REMHANDLER)
+    {
+        if (!*link)
+            return IOERR_BADADDRESS;
+        error = input_handler_io(*link, IND_REMHANDLER);
+        if (!error)
+            input_unlink_handler(link);
+        return error;
+    }
+    if (*link)
+        return IOERR_UNITBUSY;
+    if ((guest & 1) || !m68k_in_mem(ctx, guest, 22))
+        return IOERR_BADADDRESS;
+    code = m68k_read32(ctx, guest + 18);
+    if ((code & 1) || !m68k_in_mem(ctx, code, 4))
+        return IOERR_BADADDRESS;
+    handler = AllocVec(sizeof(*handler), MEMF_PUBLIC | MEMF_CLEAR);
+    if (!handler)
+        return IOERR_OPENFAIL;
+    handler->ctx = ctx;
+    handler->events = M68KEmu_HeapAlloc(ctx, INPUT_CHAIN_LIMIT * IE_STRIDE, 0);
+    if (!handler->events || !M68KEmu_PrepareInputCallback(ctx))
+    {
+        if (handler->events)
+            M68KEmu_HeapFree(ctx, handler->events, INPUT_CHAIN_LIMIT * IE_STRIDE);
+        FreeVec(handler);
+        return IOERR_OPENFAIL;
+    }
+    handler->open = m;
+    handler->task = FindTask(NULL);
+    handler->guest = guest;
+    handler->code = code;
+    handler->data = m68k_read32(ctx, guest + 14);
+    handler->interrupt.is_Node.ln_Type = NT_INTERRUPT;
+    handler->interrupt.is_Node.ln_Name = (STRPTR)"m68kemu input handler";
+    handler->interrupt.is_Node.ln_Pri = (BYTE)ctx->mem[guest + 9];
+    handler->interrupt.is_Data = handler;
+    handler->interrupt.is_Code = (VOID_FUNC)input_handler_entry;
+    error = input_handler_io(handler, IND_ADDHANDLER);
+    handler->next = ctx->input_handlers;
+    ctx->input_handlers = handler;
+    if (error)
+        input_unlink_handler(&ctx->input_handlers);
+    return error;
+}
+
+static void input_handler_complete(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags)
+{
+    struct IORequest *io = m->native;
+
+    io->io_Error = input_handler_request(ctx, m);
+    io->io_Flags = flags;
+    io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+    if (!(flags & IOF_QUICK))
+        ReplyMsg(&io->io_Message);
+    m68k_ioreq_out(ctx, io);
+}
+
+/* Events written with IND_WRITEEVENT are translated before submission. */
 static struct InputEvent input_events[16];
 
-static BOOL input_request(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+/* A handler command completes here, replied with the given flags: TRUE.
+   Other commands go on to input.device, events to write translated first. */
+static BOOL input_request(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags)
 {
     struct IOStdReq *sr = (struct IOStdReq *)m->native;
     ULONG a = m->m68k, e;
     int n = 0;
 
-    if (m->kind != DEV_INPUT)
-        return FALSE;
-    switch (m68k_read16(ctx, a + IO_COMMAND))
+    if (input_handler_command(m))
     {
-    case IND_ADDHANDLER:
-    case IND_REMHANDLER:
-        if (ctx->trace_calls || ctx->trace_end)
-            bug("[m68kemu] input.device: a 68k input handler is not installed\n");
-        ctx->mem[a + IO_ERROR] = 0;
+        input_handler_complete(ctx, m, flags);
         return TRUE;
-    case IND_WRITEEVENT:
-        for (e = m68k_read32(ctx, a + IO_DATA); m68k_in_mem(ctx, e, 22) && n < 16; e = m68k_read32(ctx, e), n++)
-        {
-            struct InputEvent *ie = &input_events[n];
-            memset(ie, 0, sizeof(*ie));
-            ie->ie_Class = ctx->mem[e + 4];
-            ie->ie_SubClass = ctx->mem[e + 5];
-            ie->ie_Code = m68k_read16(ctx, e + 6);
-            ie->ie_Qualifier = m68k_read16(ctx, e + 8);
-            ie->ie_X = (WORD)m68k_read16(ctx, e + 10);
-            ie->ie_Y = (WORD)m68k_read16(ctx, e + 12);
-            if (n)
-                input_events[n - 1].ie_NextEvent = ie;
-        }
-        sr->io_Data = n ? &input_events[0] : NULL;
-        sr->io_Length = sizeof(struct InputEvent);
-        return FALSE;
     }
+    if (m->kind != DEV_INPUT || m->native->io_Command != IND_WRITEEVENT)
+        return FALSE;
+    for (e = m68k_read32(ctx, a + IO_DATA); m68k_in_mem(ctx, e, 22) && n < 16; e = m68k_read32(ctx, e), n++)
+    {
+        struct InputEvent *ie = &input_events[n];
+        memset(ie, 0, sizeof(*ie));
+        ie->ie_Class = ctx->mem[e + 4];
+        ie->ie_SubClass = ctx->mem[e + 5];
+        ie->ie_Code = m68k_read16(ctx, e + 6);
+        ie->ie_Qualifier = m68k_read16(ctx, e + 8);
+        ie->ie_X = (WORD)m68k_read16(ctx, e + 10);
+        ie->ie_Y = (WORD)m68k_read16(ctx, e + 12);
+        if (n)
+            input_events[n - 1].ie_NextEvent = ie;
+    }
+    sr->io_Data = n ? &input_events[0] : NULL;
+    sr->io_Length = sizeof(struct InputEvent);
     return FALSE;
 }
 
@@ -880,8 +1335,8 @@ IPTR m68k_DoIO(struct M68KEmuContext *ctx, void *cpu)
         m->native->io_Message.mn_Node.ln_Type = NT_FREEMSG;
         return (IPTR)(LONG)err;
     }
-    if (input_request(ctx, m))
-        return 0;
+    if (input_request(ctx, m, IOF_QUICK))
+        return (IPTR)(LONG)m->native->io_Error;
     if (m->ownport)
         io_port_task(m->ownport, FindTask(NULL));
     m68k_gil_release(ctx);
@@ -904,7 +1359,7 @@ IPTR m68k_SendIO(struct M68KEmuContext *ctx, void *cpu)
         audio_begin(ctx, m, 0);
         return 0;
     }
-    if (input_request(ctx, m))
+    if (input_request(ctx, m, 0))
         return 0;
     m->pending = TRUE;
     SendIO(m->native);
@@ -928,6 +1383,14 @@ IPTR m68k_WaitIO(struct M68KEmuContext *ctx, void *cpu)
     struct M68KIoMap *m = io_find(ctx, M68KEmu_GetA(cpu, 1));
     BYTE err;
     if (!m) return (IPTR)(LONG)IOERR_NOCMD;
+    if (input_handler_command(m))
+    {
+        /* Handler controls complete before the submission thunk returns. */
+        err = WaitIO(m->native);
+        m->native->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+        m68k_ioreq_out(ctx, m->native);
+        return (IPTR)(LONG)err;
+    }
     m68k_gil_release(ctx);
     err = io_wait(m);
     m68k_gil_obtain(ctx);

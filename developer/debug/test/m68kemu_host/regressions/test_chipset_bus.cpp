@@ -359,6 +359,10 @@ struct AROSMoira : MemoryCallbacks
     ULONG d0 = 0, d1 = 0, a0 = 0, a1 = 0, a5 = 0, a6 = 0, isp = 0;
     unsigned ipl = 0;
     bool nested = false, nested_done = false;
+    /* The program's own CPU: the input handler guards let every access through. */
+    M68KTaskState task_state = {};
+    M68KTaskState *ts = &task_state;
+    mutable bool input_failed = false;
 
     explicit AROSMoira(M68KEmuContext *context) : ctx(context) {}
     u32 getPC0() const { return pc0; }

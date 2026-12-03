@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
-from run_chipset_bus import sections
+from run_chipset_bus import input_guards, sections
 
 HERE = Path(__file__).resolve().parent
 
@@ -27,7 +27,8 @@ def run(args, output):
     if len(definitions) != 2:
         raise ValueError('Could not extract both CPU return sentinel definitions')
     (output / 'regtrace_methods.inc').write_text('\n'.join(definitions) + '\n' + sections(
-        moira, 'customRead16 customWrite16 read8 read16 write8 write16'))
+        moira, 'customRead16 customWrite16 read8 read16 write8 write16'
+        + input_guards(moira.read_text())))
     (output / 'regtrace_engine.inc').write_text(sections(
         moira, 'M68KEmu_EngineRead M68KEmu_EngineWrite'))
     (output / 'regtrace_launch.inc').write_text(sections(

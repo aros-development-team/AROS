@@ -101,6 +101,7 @@ struct M68KFakeLibBase
 #define M68KEMU_MAX_NEST  8
 #define M68KEMU_MAX_TASKS 32
 struct timerequest;
+struct M68KInputHandler;
 
 struct M68KTaskState
 {
@@ -217,6 +218,9 @@ struct M68KEmuContext
         struct MsgPort *ownport;
         struct M68KIoMap *audio_owner;
     } ioreqs[M68KEMU_MAX_IOREQS];
+    struct M68KInputHandler *input_handlers;
+    void *input_cpu;               /* native input task's bounded callback CPU */
+    ULONG input_stack;
     ULONG   pubsems[16];           /* AddSemaphore()d m68k semaphores, for FindSemaphore */
     ULONG   pubports[16];          /* AddPort()ed m68k message ports, for FindPort */
 
@@ -448,6 +452,8 @@ ULONG m68k_wait_sigs(struct M68KEmuContext *ctx, ULONG sigs);        /* m68kemu_
 void  m68k_delay_ticks(struct M68KEmuContext *ctx, ULONG ticks);
 void  m68k_ts_timers_free(struct M68KTaskState *ts);
 void  m68k_audio_cleanup(struct M68KEmuContext *ctx);
+void  m68k_input_task_end(struct M68KEmuContext *ctx);
+void  m68k_input_cleanup(struct M68KEmuContext *ctx);
 BOOL  m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);
 void  m68k_watchdog_start(struct M68KEmuContext *ctx);
 void  m68k_log(struct M68KEmuContext *ctx, const char *fmt, ...);
@@ -457,6 +463,9 @@ ULONG M68KEmu_Call68k(struct M68KEmuContext *ctx, void *outer_cpu, ULONG entry, 
 BOOL  M68KEmu_CallBlitNode(struct M68KEmuContext *ctx, void *outer_cpu, ULONG entry,
                           const ULONG regs[15]);
 void  M68KEmu_ServiceWaitIRQs(struct M68KEmuContext *ctx, void *cpu);
+BOOL  M68KEmu_PrepareInputCallback(struct M68KEmuContext *ctx);
+BOOL  M68KEmu_CallInputCallback(struct M68KEmuContext *ctx, ULONG entry, const ULONG regs[15], ULONG *result);
+void  M68KEmu_FreeInputCallback(struct M68KEmuContext *ctx);
 void  M68KEmu_FreeNestCpus(struct M68KEmuContext *ctx, struct M68KTaskState *ts);
 void  M68KEmu_StopCpu(struct M68KEmuContext *ctx, void *cpu);
 void  m68k_restore_windowptr(struct M68KEmuContext *ctx);
@@ -498,6 +507,7 @@ void  m68k_nest_counts(struct M68KEmuContext *ctx);
 void  m68k_gil_release(struct M68KEmuContext *ctx);
 void  m68k_gil_hold(struct M68KEmuContext *ctx);     /* the lock alone, for a task leaving the program */
 void  m68k_gil_unhold(struct M68KEmuContext *ctx);
+BOOL  m68k_gil_try_hold(struct M68KEmuContext *ctx); /* the lock alone if free, for a native task */
 void  m68k_gil_yield(struct M68KEmuContext *ctx);
 BOOL  m68k_port_is_68k(struct M68KEmuContext *ctx, ULONG mport);
 ULONG m68k_port_getmsg(struct M68KEmuContext *ctx, ULONG mport);
