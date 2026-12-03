@@ -301,7 +301,7 @@ static void t_fpu_cond_decode(void)
         {0xF240, 0x800F},           /* Reserved extension bits. */
         {0xF27D, 0x000F},           /* Reserved EA. */
         {0xF0C0, 0},                /* Wrong coprocessor. */
-        {0xF30F, 0}                 /* FSAVE still follows Line-F. */
+        {0xF38F, 0}                 /* Reserved coprocessor 1 type. */
     };
     static const UWORD missing[][4] =
     {

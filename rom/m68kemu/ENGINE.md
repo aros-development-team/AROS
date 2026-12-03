@@ -163,6 +163,18 @@ separately. Architectural FPU exceptions need further ABI support before
 the profile is offered. The prefetched step declines a taken `FTRAPcc`
 and a branch to an odd PC because its result has no exception outcome.
 
+On a terminal host stop during an experimental `FMOVEM.X`, earlier
+memory writes and complete FP register loads remain visible. A partial
+register load leaves that register intact. The D/A values and PC stay at
+the instruction boundary. Each register transfer uses six word accesses.
+
+Experimental supervisor-mode `FSAVE` emits the four-byte null internal
+state. `FRESTORE` of a null frame initializes FP0 through FP7 to quiet NaNs
+and clears FPCR, FPSR and FPIAR. Frame recognition and any indirect pointer
+needed for it must be readable from direct RAM so the engine can decline a
+non-null frame before a host read. The prefetched step declines both
+instructions in user mode.
+
 A child starts on a fresh engine CPU. Each same-task callback copies the
 outer CPU's architectural FP bank and controls into a CPU reserved for
 that nesting level, with fresh internal state. A callback without a

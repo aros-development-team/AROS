@@ -349,7 +349,7 @@ static LONG mj_fpu_step(struct M68KEngCPU *c, struct M68KEngFPUStep *step)
         return M68KENG_ERR_STATE;
     if (!dom->fpu_enabled || !mj_fpu_candidate(step->opcode))
         return M68KENG_ERR_UNSUPPORTED;
-    if (step->pc > dom->size - 4)
+    if (step->pc > dom->size - (mj_fpu_frame(step->opcode) ? 2 : 4))
         return M68KENG_ERR_UNSUPPORTED;
     err = mj_prepare_map(dom);
     if (err != M68KENG_OK)

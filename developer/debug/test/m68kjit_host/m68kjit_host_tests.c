@@ -25,6 +25,8 @@
     nothing done, an empty host log); direct divisors still divide.
 */
 
+#define _POSIX_C_SOURCE 200809L
+
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -2693,6 +2695,7 @@ static void t_div_host_read(void)
 #include "regressions/test_fpu_round.c"
 #include "regressions/test_fpu_arith.c"
 #include "regressions/test_fpu_cond.c"
+#include "regressions/test_fpu_fmovem.c"
 
 static void check_fmove(void)
 {
@@ -2755,6 +2758,16 @@ int main(int argc, char **argv)
         group("fpu-condition-ea", t_fpu_cond_ea);
         group("fpu-condition-decode", t_fpu_cond_decode);
         printf("m68kjit FPU conditions: %u checks, %u failed\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+    if (argc == 3 && strcmp(argv[1], "--fpu-fmovem") == 0)
+    {
+        fpu_fmovem_vectors_path = argv[2];
+        group("fpu-fmovem-vectors", t_fpu_fmovem_vectors);
+        group("fpu-fmovem-fault", t_fpu_fmovem_fault);
+        group("fpu-fmovem-decode", t_fpu_fmovem_decode);
+        group("fpu-null-frame", t_fpu_null_frame);
+        printf("m68kjit FMOVEM and null frames: %u checks, %u failed\n", checks, failures);
         return failures ? 1 : 0;
     }
     group("discovery", t_discovery);                 /* 1 */

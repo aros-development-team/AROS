@@ -109,6 +109,7 @@ struct HJDec
     uint32_t at;
     int bad;
     uint32_t bad_at;
+    const UWORD *prefetched;
 };
 
 /* Instruction fetch is always direct: from guest memory and never from a
@@ -135,7 +136,12 @@ static uint16_t fetch16(struct HJDec *d)
 {
     uint16_t v = 0;
 
-    if (!mj_fetchable(d->dom, d->at))
+    if (d->prefetched)
+    {
+        v = *d->prefetched;
+        d->prefetched = NULL;
+    }
+    else if (!mj_fetchable(d->dom, d->at))
     {
         if (!d->bad)
             d->bad_at = d->at;
@@ -401,7 +407,7 @@ static int decode_misc(struct HJDec *d, uint16_t op, struct HJInsn *in)
 
 static int decode_insn(const struct M68KEngDomain *dom, uint32_t pc, struct HJInsn *in)
 {
-    struct HJDec d = { dom, pc, 0, 0 };
+    struct HJDec d = { .dom = dom, .at = pc };
     uint16_t op;
     int mode, reg, size, ok = 1;
 
@@ -1317,7 +1323,11 @@ static void mj_text(struct M68KEngExit *x, const char *s)
 /* ---- FPU at the Line-F instruction boundary --------------------------- */
 
 enum { FP_LONG, FP_SINGLE, FP_EXTENDED, FP_PACKED, FP_WORD, FP_DOUBLE, FP_BYTE };
-enum { FP_REG = 0, FP_LOAD = 2, FP_STORE, FP_CONTROL_LOAD, FP_CONTROL_STORE };
+enum
+{
+    FP_REG = 0, FP_LOAD = 2, FP_STORE, FP_CONTROL_LOAD, FP_CONTROL_STORE,
+    FP_MOVEM_LOAD, FP_MOVEM_STORE
+};
 enum
 {
     FP_MOVE = 0, FP_SQRT = 0x04, FP_ABS = 0x18, FP_NEG = 0x1A, FP_DIV = 0x20,
@@ -1843,7 +1853,7 @@ static void fpu_words(uint16_t *words, unsigned size, uint64_t bits)
 
 static uint32_t fpu_address(struct HJCpu *c, const struct M68KEngFPUStep *step,
                             const struct HJEA *ea, const struct HJIndirect *indirect,
-                            unsigned stride)
+                            unsigned stride, int *blocked)
 {
     uint32_t base, index = 0;
 
@@ -1871,6 +1881,11 @@ static uint32_t fpu_address(struct HJCpu *c, const struct M68KEngFPUStep *step,
     {
         base += index;
         index = 0;
+    }
+    if (blocked && !mj_direct(c->owner->domain, base, 4, M68KENG_RANGE_READ_HOST))
+    {
+        *blocked = 1;
+        return 0;
     }
     return slow_access(c->st, base, 0, SLOW_R32, step->pc) + index + indirect->outer;
 }
@@ -1907,6 +1922,132 @@ static void fpu_transfer_memory(struct HJCpu *c, uint32_t pc, uint32_t addr, uns
                 words[i] = (uint16_t)mj_read(c, addr + 2 * i, 2, pc);
         }
     }
+}
+
+static LONG fpu_movem_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step)
+{
+    struct M68KEngFPUState *fpu = &owner->fpu;
+    struct HJCpu *c = owner->tr;
+    struct HJDec d = { .dom = owner->domain, .at = step->pc + 4 };
+    struct HJEA ea;
+    struct HJIndirect indirect = {0};
+    unsigned extension = step->extension, reg = step->opcode & 7;
+    unsigned mode = (step->opcode >> 3) & 7, mask = extension & 0xFFu, allowed;
+    int out = (extension >> 13) == FP_MOVEM_STORE;
+    int pre = !(extension & 0x1000u);
+    uint32_t addr;
+
+    if ((extension & 0x0700u) || (pre && !out))
+        return M68KENG_ERR_UNSUPPORTED;
+    if (extension & 0x0800u)
+    {
+        if (extension & 0x008Fu)
+            return M68KENG_ERR_UNSUPPORTED;
+        mask = step->d[(extension >> 4) & 7] & 0xFFu;
+    }
+    /* Predecrement is a store form. The other format uses control
+       alterable EAs, plus postincrement for a load. */
+    allowed = pre ? M(EA_PRE) : out ? M_CALT : M_CALT | M(EA_POST);
+    if (!decode_ea_full(&d, mode, reg, 12, allowed, &ea, &indirect) || d.bad)
+        return M68KENG_ERR_UNSUPPORTED;
+    if (!mask)
+    {
+        step->next_pc = d.at;
+        return M68KENG_OK;
+    }
+
+    c->st->abort = 0;
+    addr = fpu_address(c, step, &ea, &indirect, 0, NULL);
+    if (c->st->abort)
+        return M68KENG_ERR_STATE;
+    for (unsigned i = 0; i < 8; i++)
+    {
+        unsigned fp = pre ? 7 - i : i;
+        uint16_t words[6] = {0};
+
+        /* In both formats bit 7 selects the first register transferred.
+           Each register has an exponent word, padding and a significand. */
+        if (!(mask & (0x80u >> i)))
+            continue;
+        if (pre)
+            addr -= 12;
+        if (out)
+        {
+            words[0] = fpu->fp_sign_exp[fp];
+            fpu_words(words + 2, 8, fpu->fp_significand[fp]);
+        }
+        fpu_transfer_memory(c, step->pc, addr, 12, words, out, 0);
+        if (c->st->abort)
+            return M68KENG_ERR_STATE;
+        if (!out)
+        {
+            fpu->fp_sign_exp[fp] = words[0];
+            fpu->fp_significand[fp] = fpu_bits(words + 2, 8);
+        }
+        if (!pre)
+            addr += 12;
+    }
+    /* A terminal host stop keeps completed transfers. The FPU step
+       commits its integer writeback only after the whole instruction. */
+    if (pre || ea.mode == EA_POST)
+        step->a[reg] = addr;
+    step->next_pc = d.at;
+    return M68KENG_OK;
+}
+
+static LONG fpu_frame_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, int prefetched)
+{
+    struct M68KEngFPUState *fpu = &owner->fpu;
+    struct HJCpu *c = owner->tr;
+    struct HJDec d =
+    {
+        .dom = owner->domain, .at = step->pc + 2,
+        .prefetched = prefetched ? &step->extension : NULL
+    };
+    struct HJEA ea;
+    struct HJIndirect indirect = {0};
+    unsigned reg = step->opcode & 7, mode = (step->opcode >> 3) & 7;
+    int restore = (step->opcode & 0x0040u) != 0, blocked = 0;
+    unsigned allowed = restore ? M_CTRL | M(EA_POST) : M_CALT | M(EA_PRE);
+    uint32_t addr;
+
+    if (!(step->sr & 0x2000u) ||
+        !decode_ea_full(&d, mode, reg, 4, allowed, &ea, &indirect) || d.bad)
+        return M68KENG_ERR_UNSUPPORTED;
+    c->st->abort = 0;
+    addr = fpu_address(c, step, &ea, &indirect, 4, restore ? &blocked : NULL);
+    if (c->st->abort)
+        return M68KENG_ERR_STATE;
+    if (restore)
+    {
+        /* The null frame has version zero. Identify it without a host
+           callback so an unsupported frame leaves no guest side effects. */
+        if (blocked || !mj_direct(owner->domain, addr, 2, M68KENG_RANGE_READ_HOST) ||
+            (mj_read(c, addr, 2, step->pc) & 0xFF00u))
+            return M68KENG_ERR_UNSUPPORTED;
+        mj_read(c, addr + 2, 2, step->pc);
+        if (c->st->abort)
+            return M68KENG_ERR_STATE;
+        for (unsigned i = 0; i < 8; i++)
+        {
+            fpu->fp_sign_exp[i] = 0x7FFF;
+            fpu->fp_significand[i] = UINT64_MAX;
+        }
+        fpu->fpcr = fpu->fpsr = fpu->fpiar = 0;
+    }
+    else
+    {
+        /* The work-in-progress model has only null internal state. */
+        slow_access(c->st, addr, 0, SLOW_W32, step->pc);
+        if (c->st->abort)
+            return M68KENG_ERR_STATE;
+    }
+    if (ea.mode == EA_PRE)
+        step->a[reg] = addr;
+    else if (ea.mode == EA_POST)
+        step->a[reg] = addr + 4;
+    step->next_pc = d.at;
+    return M68KENG_OK;
 }
 
 static void fpu_update_status(struct M68KEngFPUState *fpu, uint32_t cc,
@@ -2033,7 +2174,7 @@ static LONG fpu_cond_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step,
             uint32_t addr;
 
             c->st->abort = 0;
-            addr = fpu_address(c, step, &ea, &indirect, stride);
+            addr = fpu_address(c, step, &ea, &indirect, stride, NULL);
             mj_write(c, addr, 1, value, step->pc);
             if (c->st->abort)
                 return M68KENG_ERR_STATE;
@@ -2049,8 +2190,9 @@ static LONG fpu_cond_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step,
     return M68KENG_OK;
 }
 
-/* Both callers supply the first two words. All further instruction words
-   must be fetchable before a data access or architectural update. */
+/* Both callers supply the opcode and its command or displacement word.
+   Frames have an opcode followed immediately by any EA words. Only the
+   external step has already fetched the first of those words. */
 LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, uint32_t *trap_pc)
 {
     static const unsigned sizes[] = {4, 4, 12, 0, 2, 8, 1, 0};
@@ -2076,8 +2218,12 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, uint3
     int control = kind == FP_CONTROL_LOAD || kind == FP_CONTROL_STORE;
     int out = kind == FP_STORE || kind == FP_CONTROL_STORE;
 
+    if (mj_fpu_frame(step->opcode))
+        return fpu_frame_step(owner, step, !trap_pc);
     if (step->opcode & 0xC0u)
         return fpu_cond_step(owner, step, trap_pc);
+    if (kind == FP_MOVEM_LOAD || kind == FP_MOVEM_STORE)
+        return fpu_movem_step(owner, step);
 
     if (kind == FP_REG || kind == FP_LOAD)
     {
@@ -2220,7 +2366,7 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, uint3
                a possible host callback for the exception-aware path. */
             if (may_trap && indirect.iis)
                 return M68KENG_ERR_UNSUPPORTED;
-            addr = fpu_address(c, step, &ea, &indirect, stride);
+            addr = fpu_address(c, step, &ea, &indirect, stride, NULL);
             if (may_trap && !mj_direct(owner->domain, addr, size, M68KENG_RANGE_READ_HOST))
                 return M68KENG_ERR_UNSUPPORTED;
             fpu_transfer_memory(c, step->pc, addr, size, words, out, control && ea.mode == EA_PRE);
@@ -2426,16 +2572,19 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x)
         if (mj_fpu_candidate((UWORD)opcode))
         {
             uint32_t trap_pc = 0;
+            int frame = mj_fpu_frame((UWORD)opcode);
+            UWORD extension = 0;
             LONG result;
 
-            if (!mj_fetchable(dom, pc + 2))
+            if (!frame && !mj_fetchable(dom, pc + 2))
             {
                 mj_exit(x, M68KENG_STOP_UNSUPPORTED, pc, retired);
                 x->opcode = opcode;
                 return;
             }
-            result = mj_fpu_from_block(owner, pc, (UWORD)opcode,
-                                       (UWORD)mj_opcode(dom, pc + 2), &trap_pc);
+            if (!frame)
+                extension = (UWORD)mj_opcode(dom, pc + 2);
+            result = mj_fpu_from_block(owner, pc, (UWORD)opcode, extension, &trap_pc);
             if (result == M68KENG_OK)
             {
                 if (++retired >= budget)
@@ -2460,7 +2609,14 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x)
                 mj_text(x, "an FPU host access asked to stop");
                 return;
             }
-            mj_classify(dom, x, pc, retired);
+            if (frame)
+            {
+                mj_exit(x, M68KENG_STOP_UNSUPPORTED, pc, retired);
+                x->opcode = opcode;
+                mj_text(x, "FPU frame or addressing mode outside the library JIT model");
+            }
+            else
+                mj_classify(dom, x, pc, retired);
             return;
         }
         blk = get_block(c, pc);

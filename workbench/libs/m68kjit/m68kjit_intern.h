@@ -76,10 +76,16 @@ const struct M68KEngOps *M68KJit_GetEngineTable(ULONG abi_major);
 void *mj_alloc(size_t size);            /* zeroed; NULL on failure */
 void mj_free(void *p, size_t size);     /* NULL is ignored */
 void mj_count(uint64_t *counter, uint64_t n);
-/* Coprocessor ID 1, general and conditional instruction classes. */
+/* Coprocessor ID 1, save and restore have no command word. */
+static inline int mj_fpu_frame(UWORD opcode)
+{
+    return (opcode & 0xFF80u) == 0xF300u;
+}
+
+/* Coprocessor ID 1, general, conditional, save and restore classes. */
 static inline int mj_fpu_candidate(UWORD opcode)
 {
-    return (opcode & 0xFF00u) == 0xF200u;
+    return (opcode & 0xFF00u) == 0xF200u || mj_fpu_frame(opcode);
 }
 
 /* m68kjit_translate.c: the translator as the engine uses it */
