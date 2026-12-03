@@ -22,6 +22,7 @@ CUNITSOCKETTESTFILES := \
     cunit-net-canforward \
     cunit-net-clockstep \
     cunit-net-cmsg \
+    cunit-net-config \
     cunit-net-demand \
     cunit-net-dontwait \
     cunit-net-filter6 \

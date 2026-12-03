@@ -85,7 +85,7 @@
 int
 ultoa(unsigned long ul, char *buffer)
 {
-    static char buf[10];
+    static char buf[3 * sizeof(ul) + 2];        /* a NUL and the digits */
     char *p;
     int len;
 
