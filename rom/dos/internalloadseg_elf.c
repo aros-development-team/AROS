@@ -1306,7 +1306,12 @@ static int relocate
                  * bad fixup is caught here rather than as a wild jump
                  * later (an IPrefs boot crash jumped 2.4MB below
                  * .text through one of these). Silent when correct.
+                 * An undefined weak symbol is skipped: it is address 0,
+                 * out of a call's reach from RAM above 2 GB, and the
+                 * code tests the address before it ever calls it (C++
+                 * thread_local init functions give hundreds of these).
                  * Temporary - not for staging. */
+                if (sym->shindex != SHN_UNDEF)
                 {
                     SIPTR dec = (SIPTR)(LONG)(*(ULONG *)p & 0xFFFFF000) +
                                 ((SIPTR)(LONG)(*((ULONG *)p + 1) & 0xFFF00000) >> 20);
