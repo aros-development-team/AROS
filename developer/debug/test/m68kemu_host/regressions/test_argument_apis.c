@@ -70,6 +70,9 @@ static void m68k_process_streams(struct M68KEmuContext *ctx,ULONG a,struct Task 
 static struct Task *FindTask(const void *name) { (void)name;return current; }
 static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG addr)
 { (void)ctx; (void)task; (void)addr; }
+/* The guest pr_MsgPort bytes are checked by the process port regression. */
+static void m68k_process_port(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task)
+{ (void)ctx; (void)mproc; (void)task; }
 #include "process.inc"
 #include "lifetime.inc"
 static char *native_get(struct M68KEmuContext *ctx,void *cpu) { (void)ctx;(void)cpu;++native_gets;return (char *)native_args; }

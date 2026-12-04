@@ -158,6 +158,34 @@ void m68k_process_streams(struct M68KEmuContext *ctx, ULONG mproc, struct Task *
     ctx->shadow_map[e].streams_valid = TRUE;
 }
 
+/* A Process's own port, pr_MsgPort, in the guest Process. Its bytes are
+   written from the native port when a lookup makes a guest Process, when
+   the main Process is set up with the 68k ExecBase, and again when the
+   main task first looks it up: ln_Type NT_MSGPORT, the native mp_Flags
+   and mp_SigBit (a program waits on 1 << mp_SigBit itself), mp_SigTask
+   pointing at this guest Process, and a valid empty list that stays
+   empty, because native messages are not shown here. GetMsg and WaitPort
+   reach the native port only once the port is registered: for a Process
+   made by a lookup, at once; for the main Process, only at that first
+   lookup of the main task (FindTask and friends). Until then a program
+   that takes the Process from SysBase->ThisTask and waits on its
+   pr_MsgPort wakes on the right signal but never gets the message. */
+void m68k_process_port(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task)
+{
+    struct MsgPort *port = &((struct Process *)task)->pr_MsgPort;
+    ULONG mport = mproc + M68K_PR_MSGPORT, l = mport + 20;
+
+    memset(ctx->mem + mport, 0, M68K_SIZEOF_MSGPORT);
+    ctx->mem[mport + 8]  = NT_MSGPORT;          /* ln_Type */
+    ctx->mem[mport + 14] = port->mp_Flags;
+    ctx->mem[mport + 15] = port->mp_SigBit;
+    m68k_write32(ctx, mport + 16, mproc);       /* mp_SigTask */
+    m68k_write32(ctx, l + 0, l + 4);            /* mp_MsgList: lh_Head */
+    m68k_write32(ctx, l + 4, 0);                /* lh_Tail */
+    m68k_write32(ctx, l + 8, l);                /* lh_TailPred */
+    ctx->mem[l + 12] = NT_MESSAGE;              /* lh_Type */
+}
+
 /* SelectInput() (which 0) or SelectOutput() (which 1) chose a stream for
    this Process: its guest Process shows the choice at once, also over a
    value the program had stored in the field itself. */
@@ -996,6 +1024,7 @@ ULONG shadow_init_execbase(struct M68KEmuContext *ctx, ULONG m68k_base, void *na
                 }
                 m68k_write32(ctx, m68k_proc + M68K_PR_WINDOWPTR, 0);
                 ctx->m68k_proc = m68k_proc;
+                m68k_process_port(ctx, m68k_proc, task);
                 /* pr_Arguments (offset 204) */
                 if (ctx->m68k_argptr)
                     m68k_write32(ctx, m68k_proc + M68K_PR_ARGUMENTS, ctx->m68k_argptr);

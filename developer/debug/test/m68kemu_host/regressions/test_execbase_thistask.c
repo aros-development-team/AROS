@@ -183,6 +183,9 @@ static void m68k_process_streams(struct M68KEmuContext *ctx, ULONG addr, struct 
 #define m68k_write32 record_write32
 #include "nesting.inc"
 #include "gil.inc"
+/* The guest pr_MsgPort bytes are checked by the process port regression. */
+static __attribute__((unused)) void m68k_process_port(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task)
+{ (void)ctx; (void)mproc; (void)task; }
 #include "process.inc"
 #include "lifetime.inc"
 #undef m68k_write32

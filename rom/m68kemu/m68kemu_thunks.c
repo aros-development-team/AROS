@@ -461,8 +461,11 @@ ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task)
         }
         m68k_process_streams(ctx, ctx->m68k_proc, task);
         if (task->tc_Node.ln_Type == NT_PROCESS && !shadow_lookup(ctx, ctx->m68k_proc + M68K_PR_MSGPORT))
+        {
             shadow_register(ctx, ctx->m68k_proc + M68K_PR_MSGPORT, &((struct Process *)task)->pr_MsgPort,
                             shadow_find_layout("MsgPort")->shadow_type);
+            m68k_process_port(ctx, ctx->m68k_proc, task);
+        }
         return ctx->m68k_proc;
     }
     /* one shadow per task: programs call FindTask(NULL) in their loops */
@@ -496,6 +499,7 @@ ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task)
             M68KEmu_HeapFree(ctx, m68k, M68K_SIZEOF_PROCESS);
             return 0;
         }
+        m68k_process_port(ctx, m68k, task);
     }
     shadow_sync(ctx, layout, m68k, task);
     m68k_task_stack(ctx, m68k, task);

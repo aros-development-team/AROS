@@ -126,6 +126,9 @@ static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx,struct Task
 static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG addr)
 { (void)ctx; (void)task; (void)addr; }
 #include "handles.inc"
+/* The guest pr_MsgPort bytes are checked by the process port regression. */
+static void m68k_process_port(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task)
+{ (void)ctx; (void)mproc; (void)task; }
 #include "initial.inc"
 #include "process.inc"
 #include "cli.inc"
