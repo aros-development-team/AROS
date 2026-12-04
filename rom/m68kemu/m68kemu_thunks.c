@@ -12,6 +12,7 @@
 #include <proto/locale.h>
 #include <proto/utility.h>
 #include <utility/date.h>
+#include <graphics/gfx.h>
 #include <graphics/gfxbase.h>
 #include <hardware/blit.h>
 #include <dos/datetime.h>
@@ -7044,6 +7045,28 @@ static IPTR thunk_gfx_FreeBitMap_m(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+/* -492: AllocRaster(D0=width, D1=height) -> D0=plane. The program writes
+   the plane itself and names it in a BitMap, so it is chip memory of its
+   own, of the size native AllocRaster() asks AllocMem() for. Like there,
+   the plane is not cleared. */
+static IPTR thunk_gfx_AllocRaster_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG size = RASSIZE(THUNK_D(0), THUNK_D(1));
+
+    return size ? M68KEmu_HeapAlloc(ctx, size, MEMF_CHIP) : 0;
+}
+
+/* -498: FreeRaster(A0=plane, D0=width, D1=height): a FreeMem() of the same
+   size, as in native code, so a plane from AllocMem() may come here too. */
+static IPTR thunk_gfx_FreeRaster_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG plane = THUNK_A(0);
+
+    if (plane)
+        M68KEmu_HeapFree(ctx, plane, RASSIZE(THUNK_D(0), THUNK_D(1)));
+    return 0;
+}
+
 /* ── calls whose arguments point at small structures or arrays in the
    program's memory, which native code would read or write in host order ── */
 
@@ -8431,6 +8454,8 @@ const struct M68KThunkEntry m68kemu_thunks_graphics_manual[] = {
     { 636, thunk_gfx_BltMaskBitMapRastPort_m },
     { 198, thunk_gfx_InitRastPort_m },
     { 390, thunk_gfx_InitBitMap_m },
+    { 492, thunk_gfx_AllocRaster_m },
+    { 498, thunk_gfx_FreeRaster_m },
     { 36,  thunk_gfx_BltTemplate_m },
     { 918, thunk_gfx_AllocBitMap_m },
     { 924, thunk_gfx_FreeBitMap_m },
