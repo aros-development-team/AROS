@@ -32,7 +32,7 @@ def run(args, output):
                  if re.search(r'\b' + name + r'\s*\(', memory)]
     functions += [helper.extract_function(source, name, 'm68kemu_m68klib.c')
                   for name in ('m68k_init_struct', 'm68k_count_vectors', 'm68k_put_vectors',
-                               'm68k_library_abandon', 'm68k_library_capacity', 'm68k_library_has_room',
+                               'm68k_library_abandon', 'm68k_library_capacity', 'm68k_library_has_room', 'm68k_library_ensure_room',
                                'm68k_library_base_valid', 'm68k_reopen_alloc', 'm68k_reopen_write', 'm68k_library_find_base',
                                'm68k_library_record', 'm68k_library_manual', 'M68KEmu_LoadM68KLibrary',
                                'M68KEmu_AddLibrary')
@@ -45,6 +45,7 @@ def run(args, output):
     if 'M68KEmu_SegListRelease(' in unload:
         functions.insert(0, '#define FIXTURE_GUEST_SEGLIST_RELEASE 1')
     intern = (bridge / 'm68kemu_intern.h').read_text()
+    helper.extract_library_records(intern, output)
     for name in ('M68KEMU_HANDLE_BASE', 'M68KEMU_MAX_HANDLES'):
         found = re.findall(r'^\s*#define\s+' + name + r'\s+(\S+)', intern, re.M)
         if len(found) != 1:

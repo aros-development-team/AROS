@@ -28,12 +28,12 @@ def prepare(args, output):
     functions += [helper.extract_function(library, name, 'm68kemu_m68klib.c')
                   for name in ('m68k_init_struct', 'm68k_count_vectors', 'm68k_put_vectors',
                                'm68k_library_abandon', 'm68k_library_capacity',
-                               'm68k_library_has_room', 'm68k_library_base_valid',
+                               'm68k_library_has_room', 'm68k_library_ensure_room', 'm68k_library_base_valid',
                                'm68k_reopen_alloc', 'm68k_reopen_write',
                                'm68k_library_find_base', 'm68k_library_record',
                                'm68k_library_manual', 'M68KEmu_LoadM68KLibrary',
                                'M68KEmu_AddLibrary')
-                  if name != 'm68k_library_base_valid' or re.search(r'\b' + name + r'\s*\(', library)]
+                  if re.search(r'\b' + name + r'\s*\(', library)]
     (output / 'library_loading.inc').write_text('\n'.join(functions))
     fixture = (here / 'test_manual_library_slots.cpp').read_text()
     required = set(re.findall(r'\bM68K_[A-Z0-9_]+\b', library + fixture))
@@ -52,6 +52,7 @@ def prepare(args, output):
     (output / 'library_constants.inc').write_text(
         '\n'.join(definitions[name] for name in sorted(required)) + '\n')
     source = (bridge / 'm68kemu_intern.h').read_text()
+    helper.extract_library_records(source, output)
     names = ['m68k_in_mem', 'm68k_read16', 'm68k_read32']
     if re.search(r'^static inline BOOL m68k_write_allowed\s*\(', source, re.M):
         names.append('m68k_write_allowed')
@@ -61,23 +62,23 @@ def prepare(args, output):
     return here
 
 
-def run(args, output):
-    here = prepare(args, output)
+def run(args, output, fixture='test_manual_library_slots', prepare_fixture=prepare):
+    here = prepare_fixture(args, output)
     if args.prepare_only:
         return
     sanitizer = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all'] if args.sanitize else []
     command = shlex.split(args.cxx) + [
         '-std=c++20', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
         '-Wno-unused-parameter', '-g', '-O1', '-I' + str(output),
-        str(here / 'test_manual_library_slots.cpp'),
-        '-o', str(output / 'test_manual_library_slots')] + sanitizer
+        str(here / (fixture + '.cpp')),
+        '-o', str(output / fixture)] + sanitizer
     subprocess.run(command, check=True)  # nosec B603 - developer-selected compiler argv
     env = os.environ.copy()
     env.setdefault('ASAN_OPTIONS', 'detect_leaks=0')
-    subprocess.run([str(output / 'test_manual_library_slots')], check=True, env=env)  # nosec B603 - binary built above
+    subprocess.run([str(output / fixture)], check=True, env=env)  # nosec B603 - binary built above
 
 
-def main():
+def main(run_fixture=run, prefix='m68kemu-manual-slots-'):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source-root', type=Path, default=Path(__file__).resolve().parents[5])
     parser.add_argument('--build-dir', type=Path)
@@ -87,10 +88,10 @@ def main():
                         help='write the extracted sources and stop: no compiler, no run')
     args = parser.parse_args()
     if args.build_dir:
-        run(args, args.build_dir.resolve())
+        run_fixture(args, args.build_dir.resolve())
     else:
-        with tempfile.TemporaryDirectory(prefix='m68kemu-manual-slots-') as path:
-            run(args, Path(path))
+        with tempfile.TemporaryDirectory(prefix=prefix) as path:
+            run_fixture(args, Path(path))
 
 
 if __name__ == '__main__':

@@ -119,6 +119,13 @@ struct M68KEmuContext *M68KEmu_CreateContext(struct M68KEmuLibBase *base)
     return M68KEmu_CreateContextWithStack(base, 0);
 }
 
+static void m68k_library_table_done(struct M68KEmuContext *ctx)
+{
+    FreeVec(ctx->m68klibs);
+    ctx->m68klibs = NULL;
+    ctx->num_m68klibs = ctx->reserved_m68klibs = ctx->cap_m68klibs = 0;
+}
+
 void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
 {
     if (!ctx) return;
@@ -168,6 +175,7 @@ void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
         if (ctx->own_rps[i])
             FreeVec(ctx->own_rps[i]);
     M68KEmu_SegListsDone(ctx);         /* the records of the copies the program still holds */
+    m68k_library_table_done(ctx);
     /* an engine that kept its domain still points into the memory and the map */
     if (ctx->eng_kept)
         return;

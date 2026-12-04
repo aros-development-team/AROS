@@ -45,7 +45,9 @@ static unsigned checks;
 #define CHECK(c, label) do { ++checks; if (!(c)) { \
     std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, label); std::exit(1); } } while (0)
 struct M68KTaskState { ULONG tail_pc = 0, tail_d0 = 0, tail_a0 = 0, tail_a6 = 0; void *cur_cpu = nullptr; };
-struct M68KEmuContext
+#include "library_record_fixture.h"
+
+struct M68KEmuContext : LibraryRecordFixture
 {
     std::vector<UBYTE> storage = std::vector<UBYTE>(65536);
     UBYTE *mem = storage.data();
@@ -56,9 +58,6 @@ struct M68KEmuContext
     bool trace_calls = false, low_guard = false;
     bool add_in_init = false;   /* the init calls AddLibrary() for the base it returns */
     M68KTaskState task;
-    struct { char name[64]; ULONG base, reopen; } m68klibs[16] = {};
-    UWORD num_m68klibs = 0;
-    UWORD reserved_m68klibs = 0;
     char program_name[32] = "loader-fixture";
 };
 struct Process { APTR pr_WindowPtr = reinterpret_cast<APTR>(0x1234); };
@@ -274,7 +273,7 @@ static void manual_case(ULONG requested, ULONG init_at, ULONG init_result,
     M68KEmuContext ctx; active = &ctx;
     const ULONG rt = 0x1000, base = 0x1A00;
     ctx.add_in_init = add_in_init;
-    if (full) ctx.num_m68klibs = 16;
+    if (full) ctx.simulate_full_table();
     m68k_write32(&ctx, base + M68K_LIB_LNNAME, 0x1B00);
     std::memcpy(ctx.mem + 0x1B00, "manual.library", 15);
     m68k_write16(&ctx, rt, M68K_RTC_MATCHWORD);
@@ -310,7 +309,7 @@ static void manual_case(ULONG requested, ULONG init_at, ULONG init_result,
     if (full)
     {
         CHECK(!got && !ctx.calls68k && ctx.num_m68klibs == 16 && !ctx.task.tail_pc,
-              "a full table: refused before the init runs, so no later open initialises it again");
+              "a full table without growth: refused before the init runs, so no later open initialises it again");
         CHECK(ctx.heap_frees == 1 && ctx.heap_calls == 0, "the image is given back, nothing else was taken");
         return;
     }

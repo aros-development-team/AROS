@@ -174,7 +174,7 @@ MemHeaders' chunk lists, so a program that walks `MemList` sees the real state;
 | BOOPSI objects / classes / lists | 512 / 64 / 64 | `M68KEMU_MAX_BOBJS`, `M68KEMU_MAX_BCLASSES`, `M68KEMU_MAX_BLISTS` |
 | Class libraries | 32 | `M68KEMU_MAX_CLIBS` |
 | Classes written in 68k code | 1024 (32 blocks of 32, the first in the context) | `M68KEMU_CLASS_BLOCK`, `M68KEMU_CLASS_BLOCKS` |
-| 68k libraries loaded from disk | 16 | `ctx->m68klibs` |
+| Registered 68k libraries | Grows on demand up to 65535 records | `ctx->m68klibs` |
 | Public 68k semaphores | 16 | `ctx->pubsems` |
 | Native processes started from seglists | 8 | `ctx->native_procs` |
 | ReadArgs result blocks | 16 | `M68KEMU_MAX_RDARGS` |
@@ -1113,7 +1113,12 @@ sets `pr_WindowPtr = -1` so no requester appears. Then:
    result. A later `OpenLibrary` of the same name runs only the Open vector
    (`m68klibs[].reopen`) after checking `lib_Version` against the requested one.
 
-Up to 16 such libraries are remembered per program (`ctx->m68klibs`).
+Disk-loaded libraries and libraries registered with `AddLibrary()` share a
+per-program table (`ctx->m68klibs`). Its first 16 records are allocated on
+demand, and capacity doubles as needed up to the 16-bit count limit. A manual
+Resident reserves a slot across its init so nested registrations cannot take
+it. Growth moves only the host records. The library bases and reopen stubs
+stay at their original guest addresses. The table is freed at context teardown.
 
 ## Device I/O Path
 

@@ -234,6 +234,18 @@ test-manual-library-slots-sanitize:
 
 .PHONY: test-manual-library-slots test-manual-library-slots-sanitize
 
+# 68k library table growth and cached OpenLibrary
+M68KLIB_TABLE_ARGS ?=
+test: test-m68klib-table
+
+test-m68klib-table:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_m68klib_table.py" --cxx "$(CXX)" $(M68KLIB_TABLE_ARGS)
+
+test-m68klib-table-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_m68klib_table.py" --cxx "$(CXX)" --sanitize $(M68KLIB_TABLE_ARGS)
+
+.PHONY: test-m68klib-table test-m68klib-table-sanitize
+
 # Hunk files read into containment, well-formed and malformed: ordinary fixture in test, sanitizer optional.
 HUNK_FILE_LOADER_ARGS ?=
 test: test-hunk-file-loader

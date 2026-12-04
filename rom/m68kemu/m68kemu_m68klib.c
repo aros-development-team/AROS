@@ -14,6 +14,7 @@
 
 #include <exec/nodes.h>
 #include <exec/libraries.h>
+#include <exec/memory.h>
 #include "m68kemu_intern.h"
 #include "m68kemu_offsets.h"
 
@@ -156,17 +157,31 @@ static ULONG m68k_library_abandon(struct M68KEmuContext *ctx, ULONG entry, ULONG
     return 0;
 }
 
-static ULONG m68k_library_capacity(const struct M68KEmuContext *ctx)
+/* Make room for one more record as well as the slots reserved by manual
+   inits. Nothing keeps a pointer into this host table across guest calls:
+   bases and reopen stubs are addresses in guest memory. */
+static BOOL m68k_library_ensure_room(struct M68KEmuContext *ctx)
 {
-    return (ULONG)(sizeof(ctx->m68klibs) / sizeof(ctx->m68klibs[0]));
-}
+    ULONG used = (ULONG)ctx->num_m68klibs + ctx->reserved_m68klibs;
+    ULONG capacity = ctx->cap_m68klibs;
+    struct M68KLibraryRecord *records;
 
-/* Slots already recorded plus slots reserved by manual library inits
-   currently running must stay within the table, so a nested load or
-   AddLibrary() cannot take the slot reserved for an enclosing init. */
-static BOOL m68k_library_has_room(const struct M68KEmuContext *ctx)
-{
-    return (ULONG)ctx->num_m68klibs + (ULONG)ctx->reserved_m68klibs < m68k_library_capacity(ctx);
+    if (used < capacity)
+        return TRUE;
+    if (used >= 0xffffu)     /* count and capacity are UWORDs */
+        return FALSE;
+    capacity = capacity ? capacity * 2 : 16;
+    if (capacity > 0xffffu)
+        capacity = 0xffffu;
+    records = (struct M68KLibraryRecord *)AllocVec(capacity * sizeof(*records), MEMF_ANY);
+    if (!records)
+        return FALSE;
+    if (ctx->num_m68klibs)
+        memcpy(records, ctx->m68klibs, ctx->num_m68klibs * sizeof(*records));
+    FreeVec(ctx->m68klibs);
+    ctx->m68klibs = records;
+    ctx->cap_m68klibs = capacity;
+    return TRUE;
 }
 
 /* A 68k library base usable with the reopen code: even, with both its
@@ -220,7 +235,7 @@ static LONG m68k_library_find_base(struct M68KEmuContext *ctx, ULONG base)
    FALSE when the table has no unreserved room. */
 static BOOL m68k_library_record(struct M68KEmuContext *ctx, const char *name, ULONG base, ULONG reopen)
 {
-    if (!m68k_library_has_room(ctx))
+    if ((ULONG)ctx->num_m68klibs + ctx->reserved_m68klibs >= ctx->cap_m68klibs)
         return FALSE;
     snprintf(ctx->m68klibs[ctx->num_m68klibs].name, sizeof(ctx->m68klibs[0].name), "%s", (const char *)FilePart((STRPTR)name));
     ctx->m68klibs[ctx->num_m68klibs].base = base;
@@ -261,12 +276,12 @@ static ULONG m68k_library_manual(struct M68KEmuContext *ctx, const char *name, U
         m68k_log(ctx, "68k library %s: its init is not 68k code in memory", name);
         return m68k_library_abandon(ctx, entry, 0, 0);
     }
-    if (!m68k_library_has_room(ctx))
+    if (!m68k_library_ensure_room(ctx))
     {
         m68k_log(ctx, "68k library %s: no room to record another 68k library", name);
         return m68k_library_abandon(ctx, entry, 0, 0);
     }
-    /* the reopen code first: nothing can fail after the init has run */
+    /* Secure the reopen code before init can make guest-visible changes. */
     r = m68k_reopen_alloc(ctx);
     if (!r)
         return m68k_library_abandon(ctx, entry, 0, 0);
@@ -455,7 +470,7 @@ ULONG M68KEmu_LoadM68KLibrary(struct M68KEmuContext *ctx, const char *name, ULON
     if (!(rt_Flags & M68K_RTF_AUTOINIT))
         return m68k_library_manual(ctx, name, version, entry, rt_Init);
 
-    if (!m68k_library_has_room(ctx))
+    if (!m68k_library_ensure_room(ctx))
     {
         m68k_log(ctx, "68k library %s: no room to record another 68k library", name);
         return m68k_library_abandon(ctx, entry, 0, 0);
@@ -862,12 +877,13 @@ ULONG M68KEmu_AddLibrary(struct M68KEmuContext *ctx, ULONG lib)
     }
     if (m68k_library_find_base(ctx, lib) >= 0)
         return lib;
-    if (!m68k_library_has_room(ctx) || !(r = m68k_reopen_alloc(ctx)))
+    if (!m68k_library_ensure_room(ctx) || !(r = m68k_reopen_alloc(ctx)))
     {
         m68k_log(ctx, "AddLibrary: no room to record %s", name);
         return lib;
     }
     m68k_reopen_write(ctx, r, lib);
-    m68k_library_record(ctx, name, lib, r);
+    if (!m68k_library_record(ctx, name, lib, r))
+        M68KEmu_HeapFree(ctx, r, M68K_REOPEN_BYTES);
     return lib;
 }
