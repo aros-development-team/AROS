@@ -7509,6 +7509,22 @@ static IPTR thunk_gfx_TextFit_m(struct M68KEmuContext *ctx, void *cpu)
     return r;
 }
 
+/* graphics -762: FontExtent(A0=font, A1=fontExtent). Only a font the program
+   opened has a native TextFont: one it built in its own memory is not given to
+   native code, which follows the pointers to the glyph tables. */
+static IPTR thunk_gfx_FontExtent_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct TextFont *font = shadow_lookup(ctx, THUNK_A(0));
+    struct TextExtent te;
+
+    if (font && m68k_in_mem(ctx, THUNK_A(1), 12))
+    {
+        FontExtent(font, &te);
+        textextent_out(ctx, THUNK_A(1), &te);
+    }
+    return 0;
+}
+
 /* graphics -474: AskFont(A1=rp, A0=textAttr): the name as a 68k string */
 static IPTR thunk_gfx_AskFont(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -8418,6 +8434,7 @@ const struct M68KThunkEntry m68kemu_thunks_graphics_manual[] = {
     { 474, thunk_gfx_AskFont },
     { 690, thunk_gfx_TextExtent_m },
     { 696, thunk_gfx_TextFit_m },
+    { 762, thunk_gfx_FontExtent_m },
     { 192, thunk_gfx_LoadRGB4 },
     { 900, thunk_gfx_GetRGB32 },
     { 960, thunk_gfx_GetBitMapAttr_m },
