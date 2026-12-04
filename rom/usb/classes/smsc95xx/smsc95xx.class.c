@@ -76,6 +76,10 @@ static inline void *callcopy(APTR routine, APTR to, APTR from, ULONG len)
 
 #define callfilter(hook, obj, msg) CALLHOOKPKT((hook), (obj), (msg))
 
+#if defined(__AROSEXEC_SMP__)
+APTR KernelBase;
+#endif
+
 static int libInit(LIBBASETYPEPTR nh)
 {
     struct NepClassEth *ncp;
@@ -89,6 +93,10 @@ static int libInit(LIBBASETYPEPTR nh)
     }
 
     NewList(&nh->nh_Units);
+#if defined(__AROSEXEC_SMP__)
+    if (!(KernelBase = OpenResource("kernel.resource")))
+        return (FALSE);
+#endif
 
     nh->nh_DevBase = (struct NepEthDevBase *)MakeLibrary((APTR)DevFuncTable, NULL, (APTR)devInit,
                                                          sizeof(struct NepEthDevBase), NULL);
@@ -236,6 +244,10 @@ struct NepClassEth *usbForceDeviceBinding(struct NepEthBase *nh, struct PsdDevic
         NewList(&ncp->ncp_EventList);
         NewList(&ncp->ncp_TrackList);
         NewList(&ncp->ncp_Multicasts);
+        NewList((struct List *)&ncp->ncp_OpenWaiters);
+#if defined(__AROSEXEC_SMP__)
+        KrnSpinInit(&ncp->ncp_Lock);
+#endif
         strncpy((char *)ncp->ncp_DevIDString, (const char *)devidstr, sizeof(ncp->ncp_DevIDString) - 1);
         AddTail(&nh->nh_Units, &ncp->ncp_Unit.unit_MsgPort.mp_Node);
     }
@@ -594,11 +606,14 @@ AROS_UFH0(void, nEthTask)
                             ioreq->ios2_Req.io_Error = S2ERR_TX_FAILURE;
                             ioreq->ios2_WireError = S2WERR_GENERIC_ERROR;
                         } else {
-                            struct Sana2PacketTypeStats *stats = FindPacketTypeStats(ncp, ioreq->ios2_PacketType);
-                            if (stats) {
+                            struct Sana2PacketTypeStats *stats;
+
+                            ETH_LOCK(ncp);
+                            if ((stats = FindPacketTypeStats(ncp, ioreq->ios2_PacketType))) {
                                 stats->PacketsSent++;
                                 stats->BytesSent += (ULONG)ioreq->ios2_DataLength;
                             }
+                            ETH_UNLOCK(ncp);
                             ncp->ncp_DeviceStats.PacketsSent++;
                             ioreq->ios2_Req.io_Error = 0;
                         }
@@ -686,14 +701,14 @@ AROS_UFH0(void, nEthTask)
                 }
             }
 
-            Disable();
+            ETH_LOCK(ncp);
             while (!ncp->ncp_WritePending && ncp->ncp_WriteQueue.lh_Head->ln_Succ) {
                 ioreq = (struct IOSana2Req *)RemHead(&ncp->ncp_WriteQueue);
-                Enable();
+                ETH_UNLOCK(ncp);
                 nWritePacket(ncp, ioreq);
-                Disable();
+                ETH_LOCK(ncp);
             }
-            Enable();
+            ETH_UNLOCK(ncp);
 
             /* After the TX drain: pacing must not delay an outgoing packet. */
             if (idlepace) {
@@ -959,13 +974,15 @@ void nSetOnline(struct NepClassEth *ncp)
 
 /*
  * Receive filter, as in BSD smsc_iff(). dev.c's UpdateMulticastHash()
- * already builds the chip's 64-bit table (top 6 bits of the BE CRC).
+ * builds the chip's 64-bit table (top 6 bits of the BE CRC).
  */
 void nUpdateRXMode(struct NepClassEth *ncp)
 {
     const UBYTE *mc = ncp->ncp_MulticastArray;
     ULONG hashl;
     ULONG hashh;
+
+    UpdateMulticastHash(ncp);
 
     ncp->ncp_MacCsr &= ~(SMSC_MAC_CSR_HPFILT | SMSC_MAC_CSR_MCPAS | SMSC_MAC_CSR_PRMS);
     if (ncp->ncp_OpenFlags & SANA2OPF_PROM) {
@@ -989,17 +1006,16 @@ void nDoEvent(struct NepClassEth *ncp, ULONG events)
     struct IOSana2Req *worknode;
     struct IOSana2Req *nextnode;
 
-    Disable();
+    ETH_LOCK(ncp);
     worknode = (struct IOSana2Req *)ncp->ncp_EventList.lh_Head;
     while ((nextnode = (struct IOSana2Req *)(((struct Node *)worknode)->ln_Succ))) {
         if (worknode->ios2_WireError & events) {
             Remove(&worknode->ios2_Req.io_Message.mn_Node);
-            worknode->ios2_Req.io_Message.mn_Node.ln_Type = NT_REPLYMSG;
             ReplyMsg(&worknode->ios2_Req.io_Message);
         }
         worknode = nextnode;
     }
-    Enable();
+    ETH_UNLOCK(ncp);
 }
 
 BOOL nWritePacket(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
@@ -1088,12 +1104,14 @@ BOOL nWritePacket(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
     return (TRUE);
 }
 
+/* Copy one packet into a read that is off its queue; called unlocked. */
 static UWORD nReadIOReq(struct NepClassEth *ncp, struct EtherPacketHeader *eph, UWORD datasize,
-                        struct IOSana2Req *ioreq, UWORD flags)
+                        struct IOSana2Req *ioreq, BOOL filter)
 {
     struct BufMan *bufman = (struct BufMan *)ioreq->ios2_BufferManagement;
     UBYTE *copyfrom;
     UWORD cnt;
+    UWORD res = 0;
 
     if (ioreq->ios2_Req.io_Flags & SANA2IOF_RAW) {
         /* FCS already stripped by smsc_handle_rx_buffer() */
@@ -1110,9 +1128,8 @@ static UWORD nReadIOReq(struct NepClassEth *ncp, struct EtherPacketHeader *eph, 
     }
     ioreq->ios2_DataLength = datasize;
 
-    if ((flags & PACKETFILTER) && bufman && bufman->bm_PacketFilter &&
-        !callfilter(bufman->bm_PacketFilter, ioreq, copyfrom)) {
-        return (flags);
+    if (filter && bufman && bufman->bm_PacketFilter && !callfilter(bufman->bm_PacketFilter, ioreq, copyfrom)) {
+        return (RXFILTERED);
     }
 
     if (ioreq->ios2_DstAddr[0] & 1) {
@@ -1123,20 +1140,15 @@ static UWORD nReadIOReq(struct NepClassEth *ncp, struct EtherPacketHeader *eph, 
             ioreq->ios2_Req.io_Flags |= SANA2IOF_MCAST;
     }
 
-    if (callcopy(bufman->bm_CopyToBuf, ioreq->ios2_Data, copyfrom, ioreq->ios2_DataLength)) {
-        flags &= ~DROPPED;
-    } else {
-        nDoEvent(ncp, S2EVENT_ERROR | S2EVENT_RX | S2EVENT_BUFF);
+    if (!callcopy(bufman->bm_CopyToBuf, ioreq->ios2_Data, copyfrom, ioreq->ios2_DataLength)) {
+        res = RXBUFERR;
         ioreq->ios2_DataLength = 0;
         ioreq->ios2_Req.io_Error = S2ERR_NO_RESOURCES;
         ioreq->ios2_WireError = S2WERR_BUFF_ERROR;
     }
 
-    Disable();
-    Remove((struct Node *)ioreq);
-    Enable();
     ReplyMsg((struct Message *)ioreq);
-    return (flags);
+    return (res);
 }
 
 BOOL nReadPacket(struct NepClassEth *ncp, UBYTE *pktptr, ULONG pktlen)
@@ -1145,8 +1157,11 @@ BOOL nReadPacket(struct NepClassEth *ncp, UBYTE *pktptr, ULONG pktlen)
     struct BufMan *bufman;
     struct IOSana2Req *worknode, *nextnode;
     struct Sana2PacketTypeStats *stats;
-    UWORD flags;
+    struct List readers;
+    UWORD type;
     UWORD datasize;
+    UWORD res;
+    BOOL bufferr = FALSE;
     BOOL delivered = FALSE;
 
     if (pktlen < sizeof(struct EtherPacketHeader)) {
@@ -1156,8 +1171,7 @@ BOOL nReadPacket(struct NepClassEth *ncp, UBYTE *pktptr, ULONG pktlen)
 
     ncp->ncp_DeviceStats.PacketsReceived++;
     eph = (struct EtherPacketHeader *)pktptr;
-    stats = FindPacketTypeStats(ncp, (ULONG)AROS_BE2WORD(eph->eph_Type));
-    flags = DROPPED | PACKETFILTER;
+    type = AROS_BE2WORD(eph->eph_Type);
     datasize = pktlen - sizeof(struct EtherPacketHeader);
 
     if (pktlen > ETHER_MAX_LEN) {
@@ -1165,45 +1179,64 @@ BOOL nReadPacket(struct NepClassEth *ncp, UBYTE *pktptr, ULONG pktlen)
         return (FALSE);
     }
 
-    if (stats) {
+    /* Take the first matching read of each opener off its queue. CopyToBuf
+     * may block (AROSTCP's MGET takes a semaphore), so it runs unlocked. */
+    NewList(&readers);
+    ETH_LOCK(ncp);
+    if ((stats = FindPacketTypeStats(ncp, type))) {
         stats->PacketsReceived++;
         stats->BytesReceived += datasize;
     }
-
-    Disable();
     bufman = (struct BufMan *)ncp->ncp_BufManList.lh_Head;
     while (((struct Node *)bufman)->ln_Succ) {
         worknode = (struct IOSana2Req *)bufman->bm_RXQueue.lh_Head;
         while ((nextnode = (struct IOSana2Req *)(((struct Node *)worknode)->ln_Succ))) {
-            if (worknode->ios2_PacketType == AROS_BE2WORD(eph->eph_Type) ||
-                (AROS_BE2WORD(eph->eph_Type) < ETHERPKT_SIZE && worknode->ios2_PacketType < ETHERPKT_SIZE)) {
-                flags = nReadIOReq(ncp, eph, datasize, worknode, flags);
+            if (worknode->ios2_PacketType == type || (type < ETHERPKT_SIZE && worknode->ios2_PacketType < ETHERPKT_SIZE)) {
+                Remove((struct Node *)worknode);
+                AddTail(&readers, (struct Node *)worknode);
                 break;
             }
             worknode = nextnode;
         }
         bufman = (struct BufMan *)(((struct Node *)bufman)->ln_Succ);
     }
-    Enable();
+    ETH_UNLOCK(ncp);
 
-    if (flags & DROPPED) {
-        Disable();
-        worknode = (struct IOSana2Req *)ncp->ncp_OrphanQueue.lh_Head;
-        while ((nextnode = (struct IOSana2Req *)(((struct Node *)worknode)->ln_Succ))) {
-            nReadIOReq(ncp, eph, datasize, worknode, 0);
-            worknode = nextnode;
+    while ((worknode = (struct IOSana2Req *)RemHead(&readers))) {
+        res = nReadIOReq(ncp, eph, datasize, worknode, TRUE);
+        if (res & RXFILTERED) {
+            /* Not for this reader: back on its queue */
+            ETH_LOCK(ncp);
+            AddHead((struct List *)&((struct BufMan *)worknode->ios2_BufferManagement)->bm_RXQueue,
+                    (struct Node *)worknode);
+            ETH_UNLOCK(ncp);
+        } else if (res & RXBUFERR) {
+            bufferr = TRUE;
+        } else {
+            delivered = TRUE;
         }
-        Enable();
-    } else {
-        delivered = TRUE;
     }
 
     if (!delivered) {
+        /* Every orphan read gets a copy */
+        ETH_LOCK(ncp);
+        while ((worknode = (struct IOSana2Req *)RemHead(&ncp->ncp_OrphanQueue)))
+            AddTail(&readers, (struct Node *)worknode);
         ncp->ncp_DeviceStats.UnknownTypesReceived++;
-        if (stats)
+        if ((stats = FindPacketTypeStats(ncp, type)))
             stats->PacketsDropped++;
-        nDoEvent(ncp, S2EVENT_ERROR | S2EVENT_RX);
+        ETH_UNLOCK(ncp);
+
+        while ((worknode = (struct IOSana2Req *)RemHead(&readers))) {
+            if (nReadIOReq(ncp, eph, datasize, worknode, FALSE) & RXBUFERR)
+                bufferr = TRUE;
+        }
     }
+
+    if (bufferr)
+        nDoEvent(ncp, S2EVENT_ERROR | S2EVENT_RX | S2EVENT_BUFF);
+    if (!delivered)
+        nDoEvent(ncp, S2EVENT_ERROR | S2EVENT_RX);
 
     return (delivered);
 }
@@ -1381,11 +1414,14 @@ static BOOL smsc_pick_interface(struct NepClassEth *ncp)
 /* Release a devOpen() that waits for the station address. */
 static void smsc_hw_ready(struct NepClassEth *ncp)
 {
-    Forbid();
+    struct OpenWaiter *ow;
+
+    ETH_LOCK(ncp);
     ncp->ncp_HwReady = TRUE;
-    if (ncp->ncp_OpenWaiter)
-        Signal(ncp->ncp_OpenWaiter, SIGF_SINGLE);
-    Permit();
+    for (ow = (struct OpenWaiter *)ncp->ncp_OpenWaiters.mlh_Head; ow->ow_Node.mln_Succ;
+         ow = (struct OpenWaiter *)ow->ow_Node.mln_Succ)
+        Signal(ow->ow_Task, SIGF_SINGLE);
+    ETH_UNLOCK(ncp);
 }
 
 static void smsc_signal_ready(struct NepClassEth *ncp)
