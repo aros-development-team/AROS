@@ -38,6 +38,7 @@
 #include <proto/keymap.h>
 #include <proto/iffparse.h>
 #include <cybergraphx/cybergraphics.h>
+#include <diskfont/diskfont.h>
 #include <graphics/layers.h>
 #include <graphics/scale.h>
 #include <graphics/sprite.h>
@@ -10147,10 +10148,222 @@ const struct M68KThunkEntry m68kemu_thunks_locale_manual[] = {
 };
 const ULONG m68kemu_thunks_locale_manual_count = 4;
 
+/* Write the AvailFonts() result in the 68k layout: the count word, the
+   records of 10 bytes (14 with a tag pointer), the tag lists on word
+   boundaries after the records, and the names packed backwards from 'end'.
+   Without a buffer nothing is written; if 'fit_out' and 'fit_used_out' are
+   given, record the longest prefix whose layout fits in 'limit' bytes.
+   Native copies the names into its buffer, which ends at 'native_end'; a
+   name is read only up to there and up to MAXFONTPATH - 1 characters, and
+   a name pointer outside the buffer counts as an empty name.
+   Returns the bytes the full layout takes. */
+static ULONG availfonts_out(struct M68KEmuContext *ctx, ULONG buffer,
+                            const UBYTE *native, const UBYTE *native_end,
+                            UWORD count, BOOL tagged, ULONG end, ULONG limit,
+                            UWORD *fit_out, ULONG *fit_used_out)
+{
+    const UBYTE *records = native;
+
+    ULONG stride = tagged ? 14 : 10;
+    ULONG tags = 2 + count * stride, names = 0;
+    ULONG total = 2, fit_used = 2;
+    UWORD fit = 0;
+    BOOL fits = (limit >= 2);
+
+    for (ULONG i = 0, record = 2; i < count; i++, record += stride)
+    {
+        struct TAvailFonts font = {0};
+        ULONG len, rec_tags = 0;
+
+        /* The native records start after a two byte header: copy them out */
+        if (tagged)
+        {
+            memcpy(&font, native, sizeof(font));
+            native += sizeof(font);
+        }
+        else
+        {
+            struct AvailFonts plain;
+
+            memcpy(&plain, native, sizeof(plain));
+            native += sizeof(plain);
+            font.taf_Type = plain.af_Type;
+            font.taf_Attr.tta_Name = plain.af_Attr.ta_Name;
+            font.taf_Attr.tta_YSize = plain.af_Attr.ta_YSize;
+            font.taf_Attr.tta_Style = plain.af_Attr.ta_Style;
+            font.taf_Attr.tta_Flags = plain.af_Attr.ta_Flags;
+        }
+
+        const UBYTE *fname = (const UBYTE *)font.taf_Attr.tta_Name;
+        ULONG max = 0;
+
+        if (fname && fname >= records && fname < native_end)
+            max = (ULONG)(native_end - fname) < MAXFONTPATH - 1 ?
+                  (ULONG)(native_end - fname) : MAXFONTPATH - 1;
+        for (len = 0; len < max && fname[len] != '\0'; len++)
+            ;
+        names += len + 1;
+        if (buffer)
+        {
+            end -= len + 1;
+            if (len)
+                memcpy(ctx->mem + buffer + end, fname, len);
+            ctx->mem[buffer + end + len] = '\0';
+            m68k_write16(ctx, buffer + record, font.taf_Type);
+            m68k_write32(ctx, buffer + record + 2, buffer + end);
+            m68k_write16(ctx, buffer + record + 6, font.taf_Attr.tta_YSize);
+            ctx->mem[buffer + record + 8] = font.taf_Attr.tta_Style;
+            ctx->mem[buffer + record + 9] = font.taf_Attr.tta_Flags;
+            if (tagged)
+                m68k_write32(ctx, buffer + record + 10, font.taf_Attr.tta_Tags ? buffer + tags : 0);
+        }
+
+        if (font.taf_Attr.tta_Tags)
+        {
+            /* Native copies the tag list right below the name. Only the
+               tag whose data is a plain number is passed on. */
+            const UBYTE *items = (const UBYTE *)font.taf_Attr.tta_Tags;
+            ULONG n = (items >= records && fname && fname > items && fname < native_end)
+                ? (ULONG)((fname - items) / sizeof(struct TagItem))
+                : 0;
+
+            for (ULONG j = 0; j < n; j++)
+            {
+                struct TagItem item;
+
+                memcpy(&item, items + j * sizeof(item), sizeof(item));
+                if (item.ti_Tag == TAG_DONE)
+                    break;
+                if (item.ti_Tag != TA_DeviceDPI)
+                    continue;
+                if (buffer)
+                {
+                    m68k_write32(ctx, buffer + tags, TA_DeviceDPI);
+                    m68k_write32(ctx, buffer + tags + 4, item.ti_Data);
+                }
+                tags += 8;
+                rec_tags += 8;
+            }
+            if (buffer)
+            {
+                m68k_write32(ctx, buffer + tags, TAG_DONE);
+                m68k_write32(ctx, buffer + tags + 4, 0);
+            }
+            tags += 8;
+            rec_tags += 8;
+        }
+
+        total += stride + rec_tags + len + 1;
+        if (fits && total <= limit)
+        {
+            fit = (UWORD)(i + 1);
+            fit_used = total;
+        }
+        else
+            fits = FALSE;
+    }
+    if (fit_out)
+        *fit_out = fit;
+    if (fit_used_out)
+        *fit_used_out = fit_used;
+    return tags + names;
+}
+
+/* diskfont -36: AvailFonts(A0=buffer, D0=bufBytes, D1=flags) -> D0=shortage.
+   The native call fills a buffer of its own with native records, which are
+   then written to the program's buffer in the 68k layout. When the buffer is
+   too small for all fonts, the longest prefix that fits is written (count 0
+   when not even the first font fits, untouched when shorter than 2 bytes)
+   and the bytes still missing are returned. On a bridge-side failure, a
+   usable buffer gets count 0 and 0 is returned so retry loops do not spin. */
+static IPTR thunk_diskfont_AvailFonts_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG buffer = THUNK_A(0);
+    LONG bytes = (LONG)THUNK_D(0), flags = (LONG)THUNK_D(1);
+    BOOL tagged = (flags & AFF_TAGGED) != 0;
+    BOOL usable = (buffer != 0 && bytes >= 2);
+    LONG size;
+    struct AvailFontsHeader *native = NULL;
+    ULONG used, fit_used = 2;
+    UWORD fit = 0;
+
+    if (bytes < 0 || (bytes > 0 && (!m68k_in_mem(ctx, buffer, (ULONG)bytes) ||
+                                    (ctx->low_guard && buffer < 0x400))))
+        return 0;
+
+    /* Start with an estimate so typical font lists complete in one scan. */
+    size = 4096;
+    if (bytes > 0)
+    {
+        ULONG est = (ULONG)bytes <= (16UL << 20) / 3 ? (ULONG)bytes * 3 : (16UL << 20);
+        if (est > (ULONG)size)
+            size = (LONG)est;
+    }
+
+    /* Ask native how much is missing and grow until the list fits */
+    for (int tries = 0; tries < 8; tries++)
+    {
+        /* With AFF_TAGGED native counts a record without tags at the plain
+           size and writes the tagged one. The extra room keeps those
+           records inside the allocation, and records that reached the
+           names and tags count as bytes missing. */
+        ULONG pad = tagged ? ((ULONG)size / sizeof(struct AvailFonts)) *
+            (sizeof(struct TAvailFonts) - sizeof(struct AvailFonts)) : 0;
+        LONG shortage;
+
+        if (size < 0 || (ULONG)size > (16UL << 20) || pad > (16UL << 20))
+            goto fail;
+        if (!(native = AllocVec((ULONG)size + pad, MEMF_ANY)))
+            goto fail;
+        shortage = AvailFonts((STRPTR)native, size, flags);
+        if (!shortage && tagged && native->afh_NumEntries)
+        {
+            struct TAvailFonts last;
+            const UBYTE *rows_end = (const UBYTE *)(native + 1) +
+                native->afh_NumEntries * sizeof(last);
+            const UBYTE *low;
+
+            /* The last record's tags, or its name, are the lowest */
+            memcpy(&last, rows_end - sizeof(last), sizeof(last));
+            low = last.taf_Attr.tta_Tags ? (const UBYTE *)last.taf_Attr.tta_Tags
+                                         : (const UBYTE *)last.taf_Attr.tta_Name;
+            if (low && low < rows_end)
+                shortage = (LONG)(rows_end - low);
+        }
+        if (!shortage)
+            break;
+        FreeVec(native);
+        native = NULL;
+        if (shortage < 0 || size > (LONG)(16UL << 20) - shortage)
+            goto fail;
+        size += shortage;
+    }
+    if (!native)
+        goto fail;
+
+    used = availfonts_out(ctx, 0, (const UBYTE *)(native + 1), (const UBYTE *)native + size,
+                          native->afh_NumEntries, tagged, 0, (ULONG)bytes, &fit, &fit_used);
+    if (usable)
+    {
+        m68k_write16(ctx, buffer, fit);
+        if (fit)
+            availfonts_out(ctx, buffer, (const UBYTE *)(native + 1), (const UBYTE *)native + size,
+                           fit, tagged, fit_used, 0, NULL, NULL);
+    }
+    FreeVec(native);
+    return used > (ULONG)bytes ? used - (ULONG)bytes : 0;
+
+fail:
+    if (usable)
+        m68k_write16(ctx, buffer, 0);
+    return 0;
+}
+
 const struct M68KThunkEntry m68kemu_thunks_diskfont_manual[] = {
     { 30, thunk_diskfont_OpenDiskFont_m },
+    { 36, thunk_diskfont_AvailFonts_m },
 };
-const ULONG m68kemu_thunks_diskfont_manual_count = 1;
+const ULONG m68kemu_thunks_diskfont_manual_count = 2;
 
 /* keymap -42: MapRawKey(A0=event, A1=buffer, D1=length, A2=keyMap) */
 static IPTR thunk_keymap_MapRawKey_m(struct M68KEmuContext *ctx, void *cpu)

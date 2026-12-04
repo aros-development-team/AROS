@@ -2588,3 +2588,18 @@ shadow, a native HIDD or screen BitMap, and a native DBufInfo handle forward to
 native `ChangeVPBitMap()`, while 68k structures, shadows of other types given
 as ViewPort or DBufInfo, invalid handles, non-HIDD planar BitMaps, and NULL
 arguments make no native call.
+
+## diskfont AvailFonts() 68k layout
+
+```sh
+make -C developer/debug/test/m68kemu_host test-availfonts
+make -C developer/debug/test/m68kemu_host test-availfonts-sanitize
+```
+
+Both targets are part of `test`; `AVAILFONTS_ARGS` passes runner options such
+as `--source-root PATH`. The fixture extracts the active diskfont -36 thunk
+(`thunk_diskfont_AvailFonts_m` or generated fallback) with `availfonts_out()`
+and verifies plain and `AFF_TAGGED` 68k layouts, partial-prefix fill and count
+on shortage, `TA_DeviceDPI` filtering, `AvailFonts(NULL, 0)` size queries,
+low-memory guard refusal, single-scan typical scratch sizing, bounded growth
+and tagged overlap retry, and zero-count bridge failure handling.
