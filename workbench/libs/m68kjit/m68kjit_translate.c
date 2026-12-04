@@ -1331,6 +1331,7 @@ enum
 enum
 {
     FP_MOVE = 0, FP_INT = 0x01, FP_INTRZ = 0x03, FP_SQRT = 0x04,
+    FP_TWOTOX = 0x11, FP_LOG2 = 0x16,
     FP_ABS = 0x18, FP_NEG = 0x1A, FP_GETEXP = 0x1E, FP_GETMAN = 0x1F,
     FP_DIV = 0x20, FP_MOD = 0x21, FP_ADD = 0x22, FP_MUL = 0x23,
     FP_SGLDIV = 0x24, FP_REM = 0x25, FP_SCALE = 0x26, FP_SGLMUL = 0x27,
@@ -1565,6 +1566,310 @@ static int fpu_magnitude_exp(struct HJFloat *value)
     if (!value->sig)
         return -FP_BIAS - 64;  /* Less than even the least extended denormal. */
     return fpu_normalize(&value->sig, exponent);
+}
+
+/* The defined MC68881/MC68882 ROM selectors (FMOVECR instruction table).
+   These are the mathematical values truncated to 64 bits, with guard,
+   round and sticky bits for rounding once to the FPCR destination.
+   The powers use exact integers, including those above the extended
+   significand's capacity. The zero selector is handled separately. */
+enum { FP_ROM_ZERO = 0x0F };
+static const struct
+{
+    uint64_t sig;
+    int exponent;
+    unsigned tail;
+} fpu_rom[] =
+{
+    [0x00] = {UINT64_C(0xC90FDAA22168C234),     1, 7}, /* pi */
+    [0x0B] = {UINT64_C(0x9A209A84FBCFF798),    -2, 5}, /* log10(2) */
+    [0x0C] = {UINT64_C(0xADF85458A2BB4A9A),     1, 5}, /* e */
+    [0x0D] = {UINT64_C(0xB8AA3B295C17F0BB),     0, 5}, /* log2(e) */
+    [0x0E] = {UINT64_C(0xDE5BD8A937287195),    -2, 1}, /* log10(e) */
+    [0x30] = {UINT64_C(0xB17217F7D1CF79AB),    -1, 7}, /* ln(2) */
+    [0x31] = {UINT64_C(0x935D8DDDAAA8AC16),     1, 7}, /* ln(10) */
+    [0x32] = {UINT64_C(0x8000000000000000),     0, 0}, /* 10^0 */
+    [0x33] = {UINT64_C(0xA000000000000000),     3, 0}, /* 10^1 */
+    [0x34] = {UINT64_C(0xC800000000000000),     6, 0}, /* 10^2 */
+    [0x35] = {UINT64_C(0x9C40000000000000),    13, 0}, /* 10^4 */
+    [0x36] = {UINT64_C(0xBEBC200000000000),    26, 0}, /* 10^8 */
+    [0x37] = {UINT64_C(0x8E1BC9BF04000000),    53, 0}, /* 10^16 */
+    [0x38] = {UINT64_C(0x9DC5ADA82B70B59D),   106, 7}, /* 10^32 */
+    [0x39] = {UINT64_C(0xC2781F49FFCFA6D5),   212, 1}, /* 10^64 */
+    [0x3A] = {UINT64_C(0x93BA47C980E98CDF),   425, 7}, /* 10^128 */
+    [0x3B] = {UINT64_C(0xAA7EEBFB9DF9DE8D),   850, 7}, /* 10^256 */
+    [0x3C] = {UINT64_C(0xE319A0AEA60E91C6),  1700, 7}, /* 10^512 */
+    [0x3D] = {UINT64_C(0xC976758681750C17),  3401, 3}, /* 10^1024 */
+    [0x3E] = {UINT64_C(0x9E8B3B5DC53D5DE4),  6803, 5}, /* 10^2048 */
+    [0x3F] = {UINT64_C(0xC46052028A20979A), 13606, 7}  /* 10^4096 */
+};
+
+static struct HJFloat fpu_movecr(unsigned selector, const struct HJFloatFormat *fmt,
+                                unsigned mode, unsigned *status,
+                                struct HJFloatIntermediate *intermediate)
+{
+    if (selector == FP_ROM_ZERO)
+        return (struct HJFloat){0};
+    return fpu_round_finite(fpu_rom[selector].sig, fpu_rom[selector].tail,
+                            fpu_rom[selector].exponent, 0, fmt, mode, status, intermediate);
+}
+
+/* Unsigned fixed point with eight fractional words and one integer word,
+   least significant first. All operations below truncate toward zero. */
+enum { FP_FIXED_FRAC = 8, FP_FIXED_WORDS = FP_FIXED_FRAC + 1, FP_FIXED_ERROR = 2048 };
+struct HJFixed
+{
+    uint32_t word[FP_FIXED_WORDS];
+};
+
+static const struct HJFixed fpu_fixed_one = {{[FP_FIXED_FRAC] = 1}};
+/* Floors of ln(2) and 1/ln(2) times 2^256. */
+static const struct HJFixed fpu_fixed_ln2 =
+{{
+    0x8BAAFA2Bu, 0x8A0D175Bu, 0x7298B62Du, 0x40F34326u,
+    0x03F2F6AFu, 0xC9E3B398u, 0xD1CF79ABu, 0xB17217F7u
+}};
+static const struct HJFixed fpu_fixed_log2e =
+{{
+    0xA342648Fu, 0x164A2CD9u, 0xBAD2B4B1u, 0xD6AEF551u,
+    0xD23A7D11u, 0x7D0FFDA0u, 0xB82FE177u, 0x71547652u, 1
+}};
+
+static struct HJFixed fpu_fixed_add(struct HJFixed a, struct HJFixed b)
+{
+    uint64_t sum = 0;
+
+    for (unsigned i = 0; i < FP_FIXED_WORDS; i++)
+    {
+        sum = (sum >> 32) + a.word[i] + b.word[i];
+        a.word[i] = (uint32_t)sum;
+    }
+    return a;
+}
+
+/* a >= b */
+static struct HJFixed fpu_fixed_sub(struct HJFixed a, struct HJFixed b)
+{
+    uint64_t difference = 0;
+
+    for (unsigned i = 0; i < FP_FIXED_WORDS; i++)
+    {
+        difference = (uint64_t)a.word[i] - b.word[i] - (difference >> 63);
+        a.word[i] = (uint32_t)difference;
+    }
+    return a;
+}
+
+static struct HJFixed fpu_fixed_mul(struct HJFixed a, struct HJFixed b)
+{
+    uint32_t product[2 * FP_FIXED_WORDS] = {0};
+
+    for (unsigned i = 0; i < FP_FIXED_WORDS; i++)
+    {
+        uint64_t sum = 0;
+
+        for (unsigned j = 0; j < FP_FIXED_WORDS; j++)
+        {
+            sum = (sum >> 32) + (uint64_t)a.word[i] * b.word[j] + product[i + j];
+            product[i + j] = (uint32_t)sum;
+        }
+        product[i + FP_FIXED_WORDS] = (uint32_t)(sum >> 32);
+    }
+    memcpy(a.word, product + FP_FIXED_FRAC, sizeof(a.word));
+    return a;
+}
+
+static struct HJFixed fpu_fixed_div_small(struct HJFixed a, unsigned divisor)
+{
+    uint64_t rem = 0;
+
+    for (unsigned i = FP_FIXED_WORDS; i-- > 0;)
+    {
+        uint64_t digit = (rem << 32) | a.word[i];
+
+        a.word[i] = (uint32_t)(digit / divisor);
+        rem = digit % divisor;
+    }
+    return a;
+}
+
+static struct HJFixed fpu_fixed_log_fraction(uint64_t sig)
+{
+    /* For m = sig / 2^63, ln(m) = 2 * atanh((m - 1) / (m + 1)). */
+    __uint128_t denominator = (__uint128_t)sig + FP_INTEGER_BIT;
+    __uint128_t remainder = sig - FP_INTEGER_BIT;
+    struct HJFixed y = {{0}}, term, square, sum;
+
+    for (unsigned i = 32 * FP_FIXED_FRAC; i-- > 0;)
+    {
+        remainder <<= 1;
+        if (remainder >= denominator)
+        {
+            remainder -= denominator;
+            y.word[i / 32] |= UINT32_C(1) << (i % 32);
+        }
+    }
+    square = fpu_fixed_mul(y, y);
+    sum = term = y;
+    for (unsigned odd = 3; odd <= 167; odd += 2)
+    {
+        term = fpu_fixed_mul(term, square);
+        sum = fpu_fixed_add(sum, fpu_fixed_div_small(term, odd));
+    }
+    return fpu_fixed_mul(fpu_fixed_add(sum, sum), fpu_fixed_log2e);
+}
+
+static struct HJFixed fpu_fixed_exp_fraction(struct HJFixed fraction)
+{
+    struct HJFixed z = fpu_fixed_mul(fraction, fpu_fixed_ln2);
+    struct HJFixed term = fpu_fixed_one, sum = term;
+
+    for (unsigned i = 1; i <= 56; i++)
+    {
+        term = fpu_fixed_div_small(fpu_fixed_mul(term, z), i);
+        sum = fpu_fixed_add(sum, term);
+    }
+    return sum;
+}
+
+/* The magnitudes here are in [2^-65, 2^15]. Noninteger logarithms and
+   exponentials are irrational for these dyadic inputs, so their true
+   bits beyond any fixed-point endpoint include a sticky bit. */
+static struct HJFloat fpu_fixed_round(struct HJFixed magnitude, int scale, unsigned sign,
+                                    const struct HJFloatFormat *fmt, unsigned mode,
+                                    unsigned *status, struct HJFloatIntermediate *intermediate)
+{
+    unsigned i = FP_FIXED_FRAC;
+    unsigned lead;
+    __uint128_t bits;
+    int exponent;
+
+    while (!magnitude.word[i])
+        i--;
+    lead = __builtin_clz(magnitude.word[i]);
+    exponent = scale + (int)i * 32 + 31 - (int)lead - 32 * FP_FIXED_FRAC;
+    bits = (__uint128_t)magnitude.word[i] << 96 | (__uint128_t)magnitude.word[i - 1] << 64 |
+           (__uint128_t)magnitude.word[i - 2] << 32 | magnitude.word[i - 3];
+    bits <<= lead;
+    return fpu_round_finite((uint64_t)(bits >> 64), 1u | (unsigned)((bits >> 61) & 6),
+                            exponent, sign, fmt, mode, status, intermediate);
+}
+
+static struct HJFloat fpu_fixed_interval(struct HJFixed low, int scale, unsigned sign,
+                                        const struct HJFloatFormat *fmt, unsigned mode,
+                                        unsigned *status, struct HJFloatIntermediate *intermediate)
+{
+    /* Error in units of 2^-256. For log, y <= 1/3 bounds the error
+       in each successive odd power by two units. Division costs one
+       more, and the 84-term tail contributes less than one unit.
+       Doubling the series and multiplying by log2(e) costs fewer
+       than 800 units in all. For exp, z < 0.7 has error < 2 units,
+       each of 56 terms has error < 4 units, and the tail is < 1 unit. */
+    const struct HJFixed error = {{FP_FIXED_ERROR}};
+    unsigned low_status = 0, high_status = 0;
+    struct HJFloatIntermediate high_intermediate;
+    struct HJFloat a = fpu_fixed_round(low, scale, sign, fmt, mode, &low_status, intermediate);
+    struct HJFloat b = fpu_fixed_round(fpu_fixed_add(low, error), scale, sign, fmt, mode,
+                                      &high_status, &high_intermediate);
+
+    if (a.sig == b.sig && a.se == b.se && low_status == high_status)
+    {
+        *status |= low_status;
+        return a;
+    }
+    /* If the enclosure straddles a rounding boundary its width is
+       still less than one destination step. Round its midpoint. */
+    return fpu_fixed_round(fpu_fixed_add(low, (struct HJFixed){{FP_FIXED_ERROR / 2}}),
+                           scale, sign, fmt, mode, status, intermediate);
+}
+
+static struct HJFloat fpu_log2(struct HJFloat src, const struct HJFloatFormat *fmt,
+                              unsigned mode, unsigned *status,
+                              struct HJFloatIntermediate *intermediate)
+{
+    unsigned sign = src.se & 0x8000;
+    int exponent;
+    struct HJFixed integer = {{0}}, fraction;
+
+    if (fpu_is_nan(src))
+        return fpu_quiet(src, status);
+    if (!fpu_special(src) && !src.sig)
+    {
+        *status |= FP_DZ;
+        return (struct HJFloat){0, 0xFFFF};
+    }
+    if (sign)
+        return fpu_invalid(status);
+    if (fpu_special(src))
+        return src;
+
+    exponent = fpu_magnitude_exp(&src);
+    if (src.sig == FP_INTEGER_BIT)
+        return fpu_round_float(fpu_decode_scalar(FP_LONG, (uint32_t)exponent, 4),
+                               fmt, mode, status, intermediate);
+
+    fraction = fpu_fixed_log_fraction(src.sig);
+    if (exponent >= 0)
+    {
+        integer.word[FP_FIXED_FRAC] = (unsigned)exponent;
+        return fpu_fixed_interval(fpu_fixed_add(integer, fraction), 0, 0,
+                                  fmt, mode, status, intermediate);
+    }
+    integer.word[FP_FIXED_FRAC] = (unsigned)-exponent;
+    fraction = fpu_fixed_add(fraction, (struct HJFixed){{FP_FIXED_ERROR}});
+    return fpu_fixed_interval(fpu_fixed_sub(integer, fraction), 0, 0x8000,
+                              fmt, mode, status, intermediate);
+}
+
+static struct HJFloat fpu_twotox(struct HJFloat src, const struct HJFloatFormat *fmt,
+                                unsigned mode, unsigned *status,
+                                struct HJFloatIntermediate *intermediate)
+{
+    unsigned negative = src.se >> 15;
+    int exponent, integer;
+    unsigned offset;
+    __uint128_t bits;
+    struct HJFixed fraction = {{0}};
+
+    if (fpu_is_nan(src))
+        return fpu_quiet(src, status);
+    if (fpu_special(src))
+        return negative ? (struct HJFloat){0} : src;
+    if (!src.sig)
+        return (struct HJFloat){FP_INTEGER_BIT, FP_BIAS};
+
+    exponent = fpu_magnitude_exp(&src);
+    if (exponent >= 15)
+    {
+        int far_exp = negative ? fmt->min_exp - (int)fmt->fraction - 2 : fmt->max_exp + 1;
+
+        return fpu_round_finite(FP_INTEGER_BIT, 1, far_exp, 0, fmt, mode, status, intermediate);
+    }
+    /* For |x| < 2^-65, 2^x lies closer to 1 than to the midpoint on
+       either side, even in extended precision. It is still inexact. */
+    if (exponent < -65)
+        return fpu_round_finite(negative ? UINT64_MAX : FP_INTEGER_BIT, negative ? 7 : 1,
+                                -(int)negative, 0, fmt, mode, status, intermediate);
+
+    /* Place the input bits exactly, then split x = integer + fraction
+       with 0 <= fraction < 1, also for negative x. */
+    offset = 32 * FP_FIXED_FRAC + exponent - 63;
+    bits = (__uint128_t)src.sig << (offset % 32);
+    for (unsigned i = offset / 32; bits; i++, bits >>= 32)
+        fraction.word[i] = (uint32_t)bits;
+    integer = (int)fraction.word[FP_FIXED_FRAC];
+    fraction.word[FP_FIXED_FRAC] = 0;
+    if (negative)
+        integer = -integer;
+    if (!memcmp(fraction.word, (const uint32_t[FP_FIXED_WORDS]){0}, sizeof(fraction.word)))
+        return fpu_round_finite(FP_INTEGER_BIT, 0, integer, 0, fmt, mode, status, intermediate);
+    if (negative)
+    {
+        integer--;
+        fraction = fpu_fixed_sub(fpu_fixed_one, fraction);
+    }
+    return fpu_fixed_interval(fpu_fixed_exp_fraction(fraction), integer, 0,
+                              fmt, mode, status, intermediate);
 }
 
 static struct HJFloat fpu_round_integer(struct HJFloat value, unsigned mode, unsigned *status)
@@ -2378,6 +2683,7 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, struc
     unsigned mode = (step->opcode >> 3) & 7, reg = step->opcode & 7;
     unsigned format = (extension >> 10) & 7, fp = (extension >> 7) & 7;
     unsigned operation = extension & 0x7F;
+    int movecr = (extension & 0xFC00u) == 0x5C00u;
     unsigned precision = (fpu->fpcr >> 6) & 3;
     unsigned rounding = (fpu->fpcr >> 4) & 3, status = 0;
     unsigned size = sizes[format], allowed, stride, count;
@@ -2397,10 +2703,15 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, struc
         return fpu_movem_step(owner, step);
 
     /* FMOVECR has an immediate ROM selector in place of an operand. */
-    if ((extension & 0xFC00u) == 0x5C00u && !(step->opcode & 0x3Fu))
-        return fpsp_decline;
-
-    if (kind == FP_REG || kind == FP_LOAD)
+    if (movecr)
+    {
+        if ((step->opcode & 0x3Fu) || precision == 3)
+            return M68KENG_ERR_UNSUPPORTED;
+        if (operation != FP_ROM_ZERO &&
+            (operation >= sizeof(fpu_rom) / sizeof(*fpu_rom) || !fpu_rom[operation].sig))
+            return fpsp_decline;
+    }
+    else if (kind == FP_REG || kind == FP_LOAD)
     {
         switch (operation)
         {
@@ -2420,7 +2731,7 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, struc
             break;
         case FP_MOVE: case FP_SQRT: case FP_ABS: case FP_NEG:
         case FP_DIV: case FP_ADD: case FP_MUL: case FP_SUB:
-        case FP_CMP: case FP_TST:
+        case FP_CMP: case FP_TST: case FP_LOG2: case FP_TWOTOX:
             break;
         case FP_INT: case FP_INTRZ:  /* Experimental FPSP completion. */
             precision = 0;
@@ -2444,16 +2755,18 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, struc
         {
             if (precision == 3)
                 return M68KENG_ERR_UNSUPPORTED;
-            possible |= FP_OVFL | FP_UNFL | FP_INEX2;
+            possible |= FP_INEX2;
+            if (operation != FP_LOG2)
+                possible |= FP_OVFL | FP_UNFL;
         }
         if (operation == FP_ADD || operation == FP_SUB || operation == FP_MUL ||
             operation == FP_DIV || operation == FP_SQRT ||
-            operation == FP_SGLMUL || operation == FP_SGLDIV)
+            operation == FP_SGLMUL || operation == FP_SGLDIV || operation == FP_LOG2)
             possible |= FP_OPERR;
-        if (operation == FP_DIV || operation == FP_SGLDIV)
+        if (operation == FP_DIV || operation == FP_SGLDIV || operation == FP_LOG2)
             possible |= FP_DZ;
     }
-    if (kind == FP_REG)
+    if (!movecr && kind == FP_REG)
     {
         if (step->opcode & 0x3F)
             return M68KENG_ERR_UNSUPPORTED;
@@ -2462,7 +2775,7 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, struc
         value.sig = fpu->fp_significand[format];
         value.se = fpu->fp_sign_exp[format];
     }
-    else
+    else if (!movecr)
     {
         if (control)
         {
@@ -2605,7 +2918,10 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, struc
         {
             dst = (struct HJFloat){fpu->fp_significand[fp], fpu->fp_sign_exp[fp]};
             src = value;
-            if (operation == FP_CMP)
+            if (movecr)
+                value = fpu_movecr(operation, &fpu_precision[precision], rounding,
+                                   &status, &intermediate);
+            else if (operation == FP_CMP)
                 cc = fpu_compare(dst, value, &status);
             else if (operation == FP_TST)
                 cc = fpu_cc(fpu_quiet(value, &status));
@@ -2627,6 +2943,10 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, struc
             else if (operation == FP_INT || operation == FP_INTRZ)
                 value = fpu_round_integer(value, operation == FP_INTRZ ? FP_TO_ZERO : rounding,
                                           &status);
+            else if (operation == FP_LOG2)
+                value = fpu_log2(value, &fpu_precision[precision], rounding, &status, &intermediate);
+            else if (operation == FP_TWOTOX)
+                value = fpu_twotox(value, &fpu_precision[precision], rounding, &status, &intermediate);
             else if (operation == FP_SQRT)
                 value = fpu_sqrt(value, &fpu_precision[precision], rounding,
                                 &status, &intermediate);
@@ -2648,7 +2968,7 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, struc
             /* A trapped register operation writes a result only when
                rounding completed and inexact was selected. */
             completed = !exception || (exception & (FP_INEX1 | FP_INEX2));
-            if (completed && operation != FP_CMP && operation != FP_TST)
+            if (completed && (movecr || (operation != FP_CMP && operation != FP_TST)))
             {
                 fpu->fp_significand[fp] = value.sig;
                 fpu->fp_sign_exp[fp] = value.se;

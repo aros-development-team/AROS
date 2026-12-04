@@ -195,17 +195,47 @@ resuming the hardware pipeline after restore requires further work.
 On a host abort, partial stores remain visible and the frame and EA
 register stay at the instruction boundary.
 
-The experimental helper also completes the FPSP operations `FINT` and
-`FINTRZ` in extended precision. `FSGLMUL` and `FSGLDIV` truncate each
-significand to 24 bits and round their result with 24-bit precision and
-the extended exponent range. The four operations leave the FPSR quotient
-byte intact.
+The experimental engine provides a software service for `FINT`,
+`FINTRZ`, `FSGLMUL`, `FSGLDIV`, `FMOVECR`, `FLOG2` and `FTWOTOX`.
+`FINT` and `FINTRZ` use extended precision. `FSGLMUL` and `FSGLDIV`
+truncate both input significands to 24 bits and round their result with
+24-bit precision and the extended exponent range.
 
-`FMOVECR`, `FSCALE`, `FGETEXP`, `FGETMAN`, `FMOD` and `FREM` require
-the 68040 FPSP. The experimental run path reports `STOP_UNSUPPORTED`
-with an FPSP diagnostic before operand access. The prefetched step
-returns `ERR_UNSUPPORTED` before effects. Delivery to the FPSP requires
-the format-2 CPU frame and the unimplemented FPU save frame.
+`FMOVECR` uses the 22 defined MC68881/MC68882 ROM selectors. It rounds
+the mathematical constants once to the FPCR precision and rounding mode,
+using the destination's exponent range. The result can be inexact or
+overflow in a narrower format. `FLOG2` and `FTWOTOX` use the same FPCR
+controls. Their instruction suffix selects the source format. They have
+no separate forced-destination-precision opmodes.
+
+`FLOG2` handles powers of two exactly, including denormal powers.
+Signed zero produces negative infinity and DZ. A negative argument
+other than zero or NaN produces OPERR. `FTWOTOX` computes integer
+powers of two exactly before destination rounding. It returns one for
+either zero and positive zero for negative infinity. Both operations
+pass through positive infinity and quiet signaling NaNs with SNAN.
+Transcendental results use INEX2 for inexact rounding. Finite results
+outside the destination range use the engine's OVFL and UNFL handling,
+including UNFL for a tiny exact result and accrued underflow only when
+it is also inexact. The quotient byte is preserved. Enabled exceptions
+use the experimental engine exception path described above.
+
+The two transcendental operations use unsigned fixed point with 256
+fraction bits. Argument reduction and series error bounds enclose each
+inexact result in an interval of width at most 2^-245 before the final
+power-of-two scaling in `FTWOTOX`. An interval whose endpoints round
+identically guarantees correct rounding. If the interval crosses a
+rounding boundary, rounding its midpoint limits the error to one
+destination step. The service has no exhaustive proof that all inputs
+avoid this fallback. The arithmetic uses neither host floating point
+nor a host math library.
+
+Undefined `FMOVECR` selectors and `FSCALE`, `FGETEXP`, `FGETMAN`, `FMOD`
+and `FREM` still decline. The experimental run path reports
+`STOP_UNSUPPORTED` with an FPSP diagnostic before operand access. The
+prefetched step returns `ERR_UNSUPPORTED` before effects. Delivery to
+the FPSP requires the format-2 CPU frame and the unimplemented FPU
+save frame.
 
 A child starts on a fresh engine CPU. Each same-task callback copies the
 outer CPU's architectural FP bank and controls into a CPU reserved for

@@ -17,7 +17,9 @@ static void t_fpu_misc_ea(void)
         {0x01, 0xC000, UINT64_C(0x8000000000000000), 0x08000000}, /* FINT(-2) */
         {0x03, 0xC000, UINT64_C(0x8000000000000000), 0x08000000}, /* FINTRZ(-2) */
         {0x24, 0xBFFF, UINT64_C(0xC000000000000000), 0x08000000}, /* 3 / -2 = -1.5 */
-        {0x27, 0xC001, UINT64_C(0xC000000000000000), 0x08000000}  /* 3 * -2 = -6 */
+        {0x27, 0xC001, UINT64_C(0xC000000000000000), 0x08000000}, /* 3 * -2 = -6 */
+        {0x11, 0x3FFD, UINT64_C(0x8000000000000000), 0},          /* 2^-2 = 0.25 */
+        {0x16, 0x7FFF, UINT64_MAX, 0x01002080}                  /* log2(-2) */
     };
 
     check_fpu_arith_ea(cases, sizeof(cases) / sizeof(*cases));
@@ -108,7 +110,7 @@ static void check_fpu_fpsp_decline(struct M *m, const UWORD *code, unsigned n,
 
 static void t_fpu_misc_fpsp(void)
 {
-    const UWORD movecr[] = {0xF200, 0x5C80}; /* FMOVECR #0,FP1 */
+    const UWORD movecr[] = {0xF200, 0x5C81}; /* Reserved FMOVECR selector. */
     static const UWORD operations[] = {0x1E, 0x1F, 0x21, 0x25, 0x26};
     static const struct
     {
@@ -164,5 +166,33 @@ static void t_fpu_misc_fpsp(void)
     x = one(&m, (const UWORD[]){0xF200, 0x489F}, 2, 1); /* .X from D0 is reserved. */
     CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 11 && !x.retired);
     CHECK(x.pc == L_ENTRY && !strstr(x.text, "requires FPSP") && !m.h.nlog);
+
+    /* A prefetched FMOVECR has no EA and observes enabled INEX2. */
+    {
+        struct M68KEngFPUStep step =
+        {
+            .size_of = sizeof(step), .pc = L_ENTRY, .opcode = 0xF200, .extension = 0x5C80,
+            .next_pc = 0xBADC0FFE, .d = {0xFEDCBA98}, .a = {[0] = L_DATA}, .sr = 0x271F
+        };
+        struct M68KEngFPUStep before;
+
+        memcpy(&before, &step, sizeof(step));
+        want.fpcr = 0x0270; /* Single, round up, INEX2 enabled. */
+        CHECK(ops->fpu_set_state(m.c, &want) == M68KENG_OK);
+        CHECK(ops->fpu_step(m.c, &step) == M68KENG_ERR_UNSUPPORTED);
+        CHECK(!memcmp(&step, &before, sizeof(step)) && !m.h.nlog);
+        expect_fpu(m.c, &want);
+
+        want.fpcr &= ~0x0200u;
+        CHECK(ops->fpu_set_state(m.c, &want) == M68KENG_OK);
+        CHECK(ops->fpu_step(m.c, &step) == M68KENG_OK);
+        before.next_pc = L_ENTRY + 4;
+        CHECK(!memcmp(&step, &before, sizeof(step)) && !m.h.nlog);
+        want.fp_sign_exp[1] = 0x4000;
+        want.fp_significand[1] = UINT64_C(0xC90FDB0000000000);
+        want.fpsr = 0x00350218;
+        want.fpiar = L_ENTRY;
+        expect_fpu(m.c, &want);
+    }
     m_close(&m);
 }
