@@ -2298,6 +2298,38 @@ case "$target_os" in
         esac
         ;;
 
+    virt)
+        aros_flavour="standalone"
+        aros_target_arch="virt"
+        aros_isa_flags="$""(ISA_RISCV_FLAGS)"
+        aros_shared_default="no"
+        llvm_target_cpu="RISCV"
+        aros_kernel_toolchain=$aros_toolchain
+        kernel_toolchain_c_compiler=$toolchain_c_compiler
+        kernel_toolchain_cxx_compiler=$toolchain_cxx_compiler
+        if test "$aros_kernel_toolchain" = "llvm"; then
+            aros_kernel_llvmwrapper=yes
+        fi
+        dnl The kernel runs with paging off, so kernel_mm and its
+        dnl allocator have nothing to drive.
+        aros_enable_mmu=no
+        dnl QEMU's virt machine is started with no firmware (-bios none):
+        dnl the kernel is entered in machine mode and stays there.
+        PLATFORM_RISCVMMODE="#define __AROSPLATFORM_RISCV_MMODE__"
+        case "$target_cpu" in
+            *riscv64*)
+                AC_MSG_ERROR("Unsupported CPU '$target_cpu' for virt (RV32 only)")
+                ;;
+            *riscv*)
+                aros_target_cpu="riscv"
+                aros_object_format="riscvelf_aros"
+                ;;
+            *)
+                AC_MSG_ERROR("Unsupported CPU '$target_cpu' for virt")
+                ;;
+        esac
+        ;;
+
     stm32f7_discovery)
         aros_flavour="standalone"
         aros_target_arch="stm32f7_discovery"
