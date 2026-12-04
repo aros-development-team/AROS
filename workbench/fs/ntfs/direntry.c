@@ -20,6 +20,8 @@
 #include "cache.h"
 
 #include "ntfs_fs.h"
+#include "charset.h"
+#include "journal.h"
 #include "ntfs_protos.h"
 #include "ntfs_record.h"
 
@@ -51,12 +53,19 @@ LONG InitDirHandle(struct FSData *fs_data, struct DirHandle *dh, BOOL reuse)
         FreeMFTAttrib(&dh->ioh.mft.attr);
         FreeVec(dh->idx_root_buf);
         FreeVec(dh->ioh.bitmap);
+        FreeVec(dh->listed_records);
+        FreeVec(dh->listed_names);
     } else {
         dh->ioh.data = fs_data;
         dh->ioh.mft.cblock = NULL;
     }
     dh->index_stale = FALSE;
-    dh->cursor_record = ~(ULONG)0;
+    dh->listed_records = NULL;
+    dh->listed_bytes = 0;
+    dh->listed_names = NULL;
+    dh->listed_name_count = 0;
+    dh->listed_name_limit = 0;
+    dh->listing_reordered = FALSE;
     dh->idx_root_buf = NULL;
     dh->idx_root = NULL;
     dh->idx_root_len = 0;
@@ -195,6 +204,10 @@ LONG ReleaseDirHandle(struct DirHandle *dh)
     D(bug("[NTFS] %s: releasing dir handle (cluster %ld)\n", __func__, dh->ioh.first_cluster));
 
     RESET_DIRHANDLE(dh);
+    FreeVec(dh->listed_records);
+    dh->listed_records = NULL;
+    FreeVec(dh->listed_names);
+    dh->listed_names = NULL;
 
     if (dh->idx_attr.mft == &dh->ioh.mft) {
         FreeMFTAttrib(&dh->idx_attr);
@@ -249,20 +262,32 @@ void ReleaseDirEntry(const struct DirHandle *dir, struct DirEntry *entry)
 static LONG RefreshDirHandle(struct DirHandle *dir)
 {
     struct FSData *volume = dir->ioh.data;
-    ULONG cursor = dir->cur_no, record = dir->cursor_record;
+    ULONG cursor = dir->cur_no, listed_bytes = dir->listed_bytes;
+    UBYTE *listed_records = dir->listed_records;
+    struct ListedName *listed_names = dir->listed_names;
+    ULONG listed_name_count = dir->listed_name_count, listed_name_limit = dir->listed_name_limit;
+    BOOL listing_reordered = dir->listing_reordered;
     LONG err;
 
     if (!dir->index_stale)
         return 0;
+    dir->listed_records = NULL;
+    dir->listed_names = NULL;
     ReleaseDirHandle(dir);
     err = InitDirHandle(volume, dir, FALSE);
     dir->index_stale = err != 0;
     dir->cur_no = cursor;
-    dir->cursor_record = record;
+    dir->listed_records = listed_records;
+    dir->listed_bytes = listed_bytes;
+    dir->listed_names = listed_names;
+    dir->listed_name_count = listed_name_count;
+    dir->listed_name_limit = listed_name_limit;
+    dir->listing_reordered = listing_reordered;
     return err;
 }
 
-LONG GetDirEntry(struct DirHandle *dh, ULONG no, struct DirEntry *de)
+static LONG ReadDirEntry(struct DirHandle *dh, ULONG no, struct DirEntry *de,
+                         struct NTFSNameLookup *lookup)
 {
     ULONG *count = &dh->cur_no;
     LONG ret = ~0;
@@ -290,7 +315,7 @@ LONG GetDirEntry(struct DirHandle *dh, ULONG no, struct DirEntry *de)
     if (de->key->indx == dh->ioh.mft.buf) {
         while (de->key->pos != NULL) {
             ret = ProcessFSEntry(&dh->ioh.mft, de, &count,
-                dh->idx_root_buf, dh->idx_root_len);
+                dh->idx_root_buf, dh->idx_root_len, lookup);
             if (ret != 0 && ret != 1)
                 goto done;
             if (de->key->pos != NULL)
@@ -340,7 +365,7 @@ LONG GetDirEntry(struct DirHandle *dh, ULONG no, struct DirEntry *de)
                     de->key->pos = &de->key->indx[0x18 + AROS_LE2WORD(*((UWORD *)(de->key->indx + 0x18)))];
                 }
                 ret = ProcessFSEntry(&dh->ioh.mft, de, &count,
-                    de->key->indx, dh->ioh.data->idx_size << SECTORSIZE_SHIFT);
+                    de->key->indx, dh->ioh.data->idx_size << SECTORSIZE_SHIFT, lookup);
                 if (ret)
                     goto done;
             }
@@ -373,11 +398,126 @@ done:
     return ret == ~0 ? ERROR_OBJECT_NOT_FOUND : ret;
 }
 
+LONG GetDirEntry(struct DirHandle *dh, ULONG no, struct DirEntry *de)
+{
+    return ReadDirEntry(dh, no, de, NULL);
+}
+
+static struct ListedName *ListedNameSlot(struct ListedName *names, ULONG limit,
+                                          struct ListedName name)
+{
+    ULONG hash = (ULONG)name.reference ^ (ULONG)(name.reference >> 32) ^
+                 (ULONG)name.instance * 2654435761u ^ (ULONG)(name.instance >> 32);
+    ULONG slot = (hash ^ (hash >> 16)) & (limit - 1);
+
+    while (names[slot].reference &&
+           (names[slot].reference != name.reference || names[slot].instance != name.instance))
+        slot = (slot + 1) & (limit - 1);
+    return names + slot;
+}
+
+static LONG RememberListedName(struct DirHandle *dir, struct ListedName name, BOOL *seen)
+{
+    struct ListedName *slot;
+
+    *seen = FALSE;
+    if (dir->listed_name_limit) {
+        slot = ListedNameSlot(dir->listed_names, dir->listed_name_limit, name);
+        if (slot->reference) {
+            *seen = TRUE;
+            return 0;
+        }
+    }
+    if (dir->listed_name_count >= dir->listed_name_limit / 2) {
+        ULONG limit = dir->listed_name_limit ? 2 * dir->listed_name_limit : 8, i;
+        struct ListedName *names;
+
+        if (limit <= dir->listed_name_limit || limit > UINT32_MAX / sizeof(*names))
+            return ERROR_NO_FREE_STORE;
+        names = AllocVec(limit * sizeof(*names), MEMF_CLEAR);
+        if (!names)
+            return ERROR_NO_FREE_STORE;
+        for (i = 0; i < dir->listed_name_limit; ++i) {
+            struct ListedName previous = dir->listed_names[i];
+
+            if (previous.reference)
+                *ListedNameSlot(names, limit, previous) = previous;
+        }
+        FreeVec(dir->listed_names);
+        dir->listed_names = names;
+        dir->listed_name_limit = limit;
+    }
+    *ListedNameSlot(dir->listed_names, dir->listed_name_limit, name) = name;
+    ++dir->listed_name_count;
+    return 0;
+}
+
+LONG UpdateListedLink(struct DirHandle *dir, UQUAD parent, struct ListedName name, BOOL multiple)
+{
+    UQUAD record = name.reference & MFTREF_MASK;
+    UBYTE *entry, bit = 1u << (record % 8);
+    BOOL seen;
+
+    if (dir->ioh.first_cluster != parent || !dir->listed_records || record / 8 >= dir->listed_bytes)
+        return 0;
+    entry = &dir->listed_records[record / 8];
+    if (multiple) {
+        if (*entry & bit)
+            return RememberListedName(dir, name, &seen);
+    } else {
+        if (dir->listed_name_limit &&
+            ListedNameSlot(dir->listed_names, dir->listed_name_limit, name)->reference)
+            *entry |= bit;
+        else
+            *entry &= ~bit;
+    }
+    return 0;
+}
+
+static LONG TrackListedName(struct DirHandle *dir, const struct DirEntry *entry, BOOL *seen)
+{
+    UQUAD record = entry->entry->mftrec_no;
+
+    *seen = FALSE;
+    if (!(entry->entrytype & ATTR_DIRECTORY) && NTFSGet16(entry->entry->buf + 18) > 1) {
+        struct ListedName name = { .reference = record | ((UQUAD)entry->entry->indexed_sequence << 48) };
+
+        if (!name.reference || !GetIndexNameInstance(dir, entry, &name.instance))
+            return 0;
+        return RememberListedName(dir, name, seen);
+    }
+    if (record / 8 < dir->listed_bytes) {
+        UBYTE bit = 1u << (record % 8);
+
+        *seen = (dir->listed_records[record / 8] & bit) != 0;
+        dir->listed_records[record / 8] |= bit;
+    }
+    return 0;
+}
+
 LONG GetNextDirEntry(struct DirHandle *dh, struct DirEntry *de, BOOL skipsys)
 {
     LONG err;
 
+    struct FSData *volume = dh->ioh.data;
+
     D(bug("[NTFS] %s: looking for next entry after #%ld\n", __func__, dh->cur_no));
+
+    if (skipsys && volume->timestamps && volume->journal_units == NTFS_JOURNAL_UNITS) {
+        ULONG bytes = (volume->journal_mft_records + 7) / 8;
+
+        if (bytes > dh->listed_bytes) {
+            UBYTE *listed = AllocVec(bytes, MEMF_CLEAR);
+
+            if (!listed)
+                return ERROR_NO_FREE_STORE;
+            if (dh->listed_records)
+                memcpy(listed, dh->listed_records, dh->listed_bytes);
+            FreeVec(dh->listed_records);
+            dh->listed_records = listed;
+            dh->listed_bytes = bytes;
+        }
+    }
 
     while ((err = GetDirEntry(dh, dh->cur_no + 1, de)) == 0) {
         if (dh->ioh.first_cluster == (FILE_ROOT * dh->ioh.data->mft_size)) {
@@ -416,20 +556,19 @@ LONG GetNextDirEntry(struct DirHandle *dh, struct DirEntry *de, BOOL skipsys)
                     }
                 }
             }
-
-            if (de->entryname[0] == '$' && de->entryname[1] == 'R' && de->entryname[2] == 'e' && de->entryname[3] == 'c' && de->entryname[4] == 'y' && de->entryname[5] == 'c' && de->entryname[6] == 'l' && de->entryname[7] == 'e'  && de->entryname[8] == '.' && de->entryname[9] == 'B' && de->entryname[10] == 'i' && de->entryname[11] == 'n' && de->entryname[12] == '\0')
-                // $Recycle.Bin
-            {
-                char *fixedname = AllocVec(strlen(de->entryname), MEMF_ANY|MEMF_CLEAR);
-                CopyMem(de->entryname + 1, fixedname, strlen(de->entryname) - 1);
-                FreeVec(de->entryname);
-                de->entryname = fixedname;
-            }
         }
 
         D(bug("[NTFS] %s: returning entry #%u\n", __func__, dh->cur_no));
 
-        dh->cursor_record = de->entry->mftrec_no;
+        if (skipsys && dh->listed_records) {
+            BOOL seen;
+
+            err = TrackListedName(dh, de, &seen);
+            if (err)
+                return err;
+            if (dh->listing_reordered && seen)
+                continue;
+        }
         return 0;
     }
 
@@ -527,21 +666,33 @@ LONG GetDirEntryByCluster(struct DirHandle *dh, UQUAD cluster, struct DirEntry *
     return err;
 }
 
-LONG GetDirEntryByName(struct DirHandle *dh, STRPTR name, ULONG namelen, struct DirEntry *de)
+static LONG GetDirEntryByName(struct DirHandle *dh, STRPTR name, ULONG length, struct DirEntry *de)
 {
+    struct FSData *volume = dh->ioh.data;
+    struct NTFSNameLookup lookup = { .name = (const UBYTE *)name, .length = length };
+    UBYTE encoded[2 * NTFS_MAX_NAME_UNITS];
     LONG err;
 
-    D(bug("[NTFS]: %s('", __func__); RawPutChars(name, namelen) ; bug("')\n"));
-
-    // loop through the entries until we find a match
-    while ((err = GetNextDirEntry(dh, de, FALSE)) == 0) {
-        if ((strnicmp((char *) name, de->entryname, namelen) == 0) &&
-                (strlen(de->entryname) == namelen)) {
-            D(bug("[NTFS] %s: matched name '%s' at entry %ld, returning\n", __func__, de->entryname, de->no));
-            break;
-        }
+    if (volume->utf8_names || (volume->timestamps && volume->upcase_sector)) {
+        lookup.length = NTFSNameToDisk(volume, lookup.name, length, encoded, FALSE);
+        if (!lookup.length)
+            return ERROR_OBJECT_NOT_FOUND;
+        lookup.name = encoded;
+        lookup.utf16 = TRUE;
     }
 
+    ReleaseIndexKey(dh, de);
+    RESET_DIRHANDLE(dh);
+    err = ReadDirEntry(dh, 0, de, &lookup);
+    if (err == ERROR_OBJECT_NOT_FOUND && lookup.alias_reference && !lookup.ambiguous_alias) {
+        /* Names in the DOS namespace are alternate paths to a visible key.
+         * Resolve the full reference so both names use the same DOS lock.
+         */
+        lookup.by_reference = TRUE;
+        ReleaseIndexKey(dh, de);
+        RESET_DIRHANDLE(dh);
+        err = ReadDirEntry(dh, 0, de, &lookup);
+    }
     return err;
 }
 
@@ -669,6 +820,21 @@ LONG UpdateDirEntry(struct DirEntry *de)
 
 #define fs_data glob->data
 
+LONG FillDirEntryFIB(struct DirEntry *entry, struct FileInfoBlock *fib)
+{
+    struct GlobalLock info = {0};
+    struct ExtFileLock view = { .gl = &info, .entry = entry, .data = entry->data };
+    ULONG length;
+
+    if (!entry->entry || !entry->entryname)
+        return ERROR_OBJECT_WRONG_TYPE;
+    info.size = entry->entry->size;
+    info.protection = NTFSProtection(entry->entry, entry->entrytype);
+    length = NTFSNamePrefix(entry->data, entry->entryname, strlen(entry->entryname), sizeof(info.name) - 1);
+    memcpy(info.name, entry->entryname, length);
+    return FillFIB(&view, fib);
+}
+
 LONG FillFIB (struct ExtFileLock *fl, struct FileInfoBlock *fib)
 {
     struct GlobalLock *gl = (fl != NULL ? fl->gl : &fs_data->info->root_lock);
@@ -737,8 +903,9 @@ LONG FillFIB (struct ExtFileLock *fl, struct FileInfoBlock *fib)
         D(bug("[NTFS] %s:\t Date: days %ld minutes %ld ticks %ld\n", __func__, fib->fib_Date.ds_Days, fib->fib_Date.ds_Minute, fib->fib_Date.ds_Tick));
     }
 
-    len = gl->name[0] <= 106 ? gl->name[0] : 106;
-    CopyMem(gl->name, fib->fib_FileName, len + 1);
+    len = NTFSNamePrefix(fs_data, gl->name, strlen(gl->name), sizeof(fib->fib_FileName) - 2);
+    fib->fib_FileName[0] = len;
+    memcpy(fib->fib_FileName + 1, gl->name, len);
     fib->fib_FileName[len + 1] = '\0';
     D(bug("[NTFS] %s:\t\tname (len %ld) %s\n", __func__, len, fib->fib_FileName + 1));
 

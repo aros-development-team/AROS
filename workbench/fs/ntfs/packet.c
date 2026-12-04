@@ -12,6 +12,7 @@
 #include <exec/types.h>
 #include <exec/execbase.h>
 #include <dos/dosextens.h>
+#include <dos/dos64.h>
 #include <dos/filehandler.h>
 #include <dos/notify.h>
 #include <devices/inputevent.h>
@@ -27,6 +28,44 @@
 #include "support.h"
 
 #include "debug.h"
+
+static LONG FileControl64(BPTR handle, LONG action, QUAD offset, LONG mode, QUAD *result)
+{
+    struct ExtFileLock *lock = BADDR(handle);
+    UQUAD value;
+    LONG err;
+
+    if (!lock)
+        return ERROR_REQUIRED_ARG_MISSING;
+    if ((err = TestLock(lock)))
+        return err;
+    switch (action) {
+    case ACTION_GET_FILE_POSITION64:
+        value = lock->pos;
+        break;
+    case ACTION_GET_FILE_SIZE64:
+        value = lock->gl->size;
+        break;
+    case ACTION_CHANGE_FILE_POSITION64:
+        err = OpSeek(lock, offset, mode, &value);
+        break;
+    case ACTION_CHANGE_FILE_SIZE64:
+        err = OpSetFileSize(lock, offset, mode, &value);
+        break;
+    default:
+        return ERROR_ACTION_NOT_KNOWN;
+    }
+
+    if (!err) {
+        if (action == ACTION_CHANGE_FILE_POSITION64 || action == ACTION_CHANGE_FILE_SIZE64)
+            *result = DOSTRUE;
+        else if (value <= INT64_MAX)
+            *result = value;
+        else
+            return ERROR_OBJECT_TOO_LARGE;
+    }
+    return err;
+}
 
 void ProcessPackets(void)
 {
@@ -129,9 +168,36 @@ void ProcessPackets(void)
 
             err = 0;
 
-            if (fl1 == fl2 || fl1->gl == fl2->gl)
+            if (fl1 == fl2 || (fl1 && fl2 && fl1->data == fl2->data &&
+                fl1->gl->first_cluster == fl2->gl->first_cluster))
                 res = DOSTRUE;
 
+            break;
+        }
+
+        case ACTION_CHANGE_MODE: {
+            struct ExtFileLock *lock;
+
+            if (!pkt->dp_Arg2) {
+                err = ERROR_REQUIRED_ARG_MISSING;
+                break;
+            }
+            if (pkt->dp_Arg1 == CHANGE_LOCK) {
+                lock = BADDR(pkt->dp_Arg2);
+            } else if (pkt->dp_Arg1 == CHANGE_FH) {
+                const struct FileHandle *fh = BADDR(pkt->dp_Arg2);
+
+                lock = BADDR(fh->fh_Arg1);
+            } else {
+                err = ERROR_BAD_NUMBER;
+                break;
+            }
+            if (!lock) {
+                err = ERROR_REQUIRED_ARG_MISSING;
+                break;
+            }
+            if (!(err = TestLock(lock)) && !(err = ChangeLockMode(lock, pkt->dp_Arg3)))
+                res = DOSTRUE;
             break;
         }
 
@@ -161,7 +227,7 @@ void ProcessPackets(void)
         }
 
         case ACTION_EXAMINE_NEXT: {
-            struct ExtFileLock *fl = BADDR(pkt->dp_Arg1), *lock = NULL;
+            struct ExtFileLock *fl = BADDR(pkt->dp_Arg1);
             struct FileInfoBlock *fib = BADDR(pkt->dp_Arg2);
             struct DirEntry de;
 
@@ -181,17 +247,34 @@ void ProcessPackets(void)
                 break;
             }
 
-            err = LockFile(&de, SHARED_LOCK, &lock);
+            err = FillDirEntryFIB(&de, fib);
             ReleaseDirEntry(fl->dir, &de);
-            if (err)
-                break;
-
-            if (!(err = FillFIB(lock, fib))) {
+            if (!err)
                 res = DOSTRUE;
+
+            break;
+        }
+
+        case ACTION_FH_FROM_LOCK: {
+            struct FileHandle *fh = BADDR(pkt->dp_Arg1);
+            struct ExtFileLock *lock = BADDR(pkt->dp_Arg2);
+
+            if (!fh || !lock) {
+                err = ERROR_REQUIRED_ARG_MISSING;
+                break;
+            }
+            if ((err = TestLock(lock)))
+                break;
+            if (lock->gl->attr & ATTR_DIRECTORY) {
+                err = ERROR_OBJECT_WRONG_TYPE;
+                break;
             }
 
-            FreeLock(lock);
-
+            lock->can_overwrite = (lock->data->timestamps && lock->data->journal_units == NTFS_JOURNAL_UNITS) ||
+                (lock->data->overwrite && lock->fl_Access == EXCLUSIVE_LOCK);
+            fh->fh_Arg1 = pkt->dp_Arg2;
+            fh->fh_Port = DOSFALSE;
+            res = DOSTRUE;
             break;
         }
 
@@ -289,134 +372,79 @@ void ProcessPackets(void)
             break;
         }
 
-        case ACTION_SEEK: {
-            struct ExtFileLock *fl = BADDR(pkt->dp_Arg1);
-            LONG offset = pkt->dp_Arg2;
-            ULONG offsetfrom = pkt->dp_Arg3;
-
-            D(
-                bug("[NTFS] %s: ** SEEK: lock 0x%08x (dir %ld/%ld)\n", __func__, pkt->dp_Arg1,
-                    (fl != NULL && fl->dir != NULL) ? fl->dir->ioh.mft.mftrec_no : FILE_ROOT, (fl != NULL && fl->entry != NULL) ? fl->entry->no : -1);
-                bug("[NTFS] %s: ** SEEK: offset %d, current pos %u \n", __func__, offset, fl->pos);
-            )
-
-            if ((err = TestLock(fl))) {
-                res = -1;
-                break;
-            }
-
-            res = fl->pos;
-            err = 0;
-
-            if (offsetfrom == OFFSET_BEGINNING &&
-                    offset >= 0 &&
-                    offset <= fl->gl->size) {
-                D(bug("[NTFS] %s: ** SEEK: from BEGINNING\n", __func__));
-                fl->pos = offset;
-            } else if (offsetfrom == OFFSET_CURRENT &&
-                       offset + fl->pos >= 0 &&
-                       offset + fl->pos <= fl->gl->size) {
-                D(bug("[NTFS] %s: ** SEEK: from CURRENT\n", __func__));
-                fl->pos += offset;
-            } else if (offsetfrom == OFFSET_END
-                       && offset <= 0
-                       && fl->gl->size + offset >= 0) {
-                D(bug("[NTFS] %s: ** SEEK: from END\n", __func__));
-                fl->pos = fl->gl->size + offset;
-            } else {
-                res = -1;
-                err = ERROR_SEEK_ERROR;
-            }
-
-            break;
-        }
-
-#if defined(ACTION_CHANGE_FILE_POSITION64)
-        case ACTION_CHANGE_FILE_POSITION64: {
-            D(bug("[NTFS] %s: ** CHANGE_FILE_POSITION64\n", __func__));
-            res = DOSFALSE;
-            break;
-        }
-#endif
-
-#if defined(ACTION_GET_FILE_POSITION64)
-        case ACTION_GET_FILE_POSITION64: {
-            D(bug("[NTFS] %s: ** GET_FILE_POSITION64\n", __func__));
-            res = DOSFALSE;
-            break;
-        }
-#endif
-
+        case ACTION_SEEK:
         case ACTION_SET_FILE_SIZE: {
-            struct ExtFileLock *fl = BADDR(pkt->dp_Arg1);
-            UQUAD size;
+            struct ExtFileLock *lock = BADDR(pkt->dp_Arg1);
+            UQUAD value;
 
             res = -1;
-            if (!fl) {
+            if (!lock) {
                 err = ERROR_REQUIRED_ARG_MISSING;
                 break;
             }
-            if ((err = TestLock(fl)))
+            if ((err = TestLock(lock)))
                 break;
-            err = OpSetFileSize(fl, (LONG)pkt->dp_Arg2, (LONG)pkt->dp_Arg3, &size);
+            if (pkt->dp_Type == ACTION_SEEK)
+                err = OpSeek(lock, (LONG)pkt->dp_Arg2, (LONG)pkt->dp_Arg3, &value);
+            else
+                err = OpSetFileSize(lock, (LONG)pkt->dp_Arg2, (LONG)pkt->dp_Arg3, &value);
             if (!err)
-                res = size;
+                res = value;
             break;
         }
 
-#if defined(ACTION_CHANGE_FILE_SIZE64)
-        case ACTION_CHANGE_FILE_SIZE64: {
-            struct ExtFileLock *fl = BADDR(pkt->dp_Arg1);
-            UQUAD offset = pkt->dp_Arg2;
-            LONG offsetfrom = pkt->dp_Arg3;
-#if !defined(NTFS_NO_METADATA_WRITES)
-            UQUAD newsize;
-#endif
-            D(bug("[NTFS] %s: ** CHANGE_FILE_SIZE64: lock 0x%08x (dir %ld/%ld pos %ld) offset %lld offsetfrom %s\n", __func__,
-                  pkt->dp_Arg1,
-                  (fl != NULL && fl->dir != NULL) ? fl->dir->ioh.mft.mftrec_no : FILE_ROOT, (fl != NULL && fl->entry != NULL) ? fl->entry->no : -1,
-                  fl->pos,
-                  offset,
-                  offsetfrom == OFFSET_BEGINNING ? "BEGINNING" :
-                  offsetfrom == OFFSET_END       ? "END"       :
-                  offsetfrom == OFFSET_CURRENT   ? "CURRENT"   :
-                  "(unknown)"));
+        case ACTION_SEEK64:
+        case ACTION_SET_FILE_SIZE64: {
+            struct ExtFileLock *lock = BADDR(pkt->dp_Arg1);
+            const QUAD *input = (const QUAD *)pkt->dp_Arg2;
+            QUAD *output = (QUAD *)pkt->dp_Arg4;
+            UQUAD value;
 
-#if defined(NTFS_NO_METADATA_WRITES)
-            res = -1;
-            err = ERROR_DISK_WRITE_PROTECTED;
-            (void)fl; // unused
-            (void)offsetfrom; // unused
-            (void)offset; // unused
-#else
-            if ((err = TestLock(fl))) {
-                res = -1;
+            if (!lock || !input || !output) {
+                err = ERROR_REQUIRED_ARG_MISSING;
                 break;
             }
-
-            if ((err = OpSetFileSize(fl, offset, offsetfrom, &newsize)) != 0)
-                res = -1;
+            if ((err = TestLock(lock)))
+                break;
+            if (pkt->dp_Type == ACTION_SEEK64)
+                err = OpSeek(lock, *input, (LONG)pkt->dp_Arg3, &value);
             else
-                res = newsize;
-#endif
+                err = OpSetFileSize(lock, *input, (LONG)pkt->dp_Arg3, &value);
+            if (!err) {
+                *output = value;
+                res = DOSTRUE;
+            }
             break;
         }
-#endif
 
-#if defined(ACTION_GET_FILE_SIZE64)
+        case ACTION_CHANGE_FILE_POSITION64:
+        case ACTION_GET_FILE_POSITION64:
+        case ACTION_CHANGE_FILE_SIZE64:
         case ACTION_GET_FILE_SIZE64: {
-            struct ExtFileLock *fl = BADDR(pkt->dp_Arg1);
+            QUAD value = pkt->dp_Type == ACTION_GET_FILE_POSITION64 ||
+                pkt->dp_Type == ACTION_GET_FILE_SIZE64 ? -1 : DOSFALSE;
 
-            D(bug("[NTFS] %s: ** GET_FILE_SIZE64: lock 0x%08x (dir %ld/%ld)\n", __func__,
-                  pkt->dp_Arg1,
-                  (fl != NULL && fl->dir != NULL) ? fl->dir->ioh.mft.mftrec_no : FILE_ROOT, (fl != NULL && fl->entry != NULL) ? fl->entry->no : -1));
+#if (__WORDSIZE == 64)
+            err = FileControl64((BPTR)pkt->dp_Arg1, pkt->dp_Type, pkt->dp_Arg2, pkt->dp_Arg3, &value);
+            res = value;
+#else
+            struct DosPacket64 *wide = (struct DosPacket64 *)pkt;
 
-            if ((fl->entry) && (fl->gl))
-                res = (IPTR)&fl->gl->size;
-
+            if (pkt->dp_Res1 != DP64_INIT || msg->mn_Length < sizeof(*wide)) {
+                res = value;
+                err = ERROR_ACTION_NOT_KNOWN;
+                break;
+            }
+            err = FileControl64((BPTR)(IPTR)wide->dp_Arg1, pkt->dp_Type, wide->dp_Arg2, wide->dp_Arg3, &value);
+            /* Preserve dp_Res0, which overlays the legacy dp_Res1. */
+            wide->dp_Res1 = value;
+            wide->dp_Res2 = err;
+            ReplyPacket(pkt);
+            RestartTimer();
+            continue;
+#endif
             break;
         }
-#endif
 
         case ACTION_END: {
             struct ExtFileLock *fl = BADDR(pkt->dp_Arg1);
@@ -667,15 +695,9 @@ void ProcessPackets(void)
             if (err != 0)
                 break;
 
-#ifdef AROS_FAST_BPTR
-            /* ReadFATSuper() sets a null byte after the
-             * string, so this should be fine */
-            CopyMem(glob->data->volume.name + 1, glob->data->doslist->dol_Name,
-                    glob->data->volume.name[0] + 1);
-#else
-            CopyMem(glob->data->volume.name, BADDR(glob->data->doslist->dol_Name),
-                    glob->data->volume.name[0] + 2);
-#endif
+            CopyMem(glob->data->volume.name + 1, AROS_BSTR_ADDR(glob->data->doslist->dol_Name),
+                    glob->data->volume.name[0]);
+            AROS_BSTR_setstrlen(glob->data->doslist->dol_Name, glob->data->volume.name[0]);
 
             SendEvent(IECLASS_DISKINSERTED);
 
@@ -728,6 +750,32 @@ void ProcessPackets(void)
 
             if ((err = OpRenameFile(sfl, AROS_BSTR_ADDR(sname), AROS_BSTR_strlen(sname),
                                     dfl, AROS_BSTR_ADDR(dname), AROS_BSTR_strlen(dname))) == 0)
+                res = DOSTRUE;
+            break;
+        }
+
+        case ACTION_MAKE_LINK: {
+            struct ExtFileLock *relative = BADDR(pkt->dp_Arg1);
+            UBYTE *name = BADDR(pkt->dp_Arg2);
+            struct ExtFileLock *target;
+
+            if (pkt->dp_Arg4 != LINK_HARD) {
+                err = ERROR_ACTION_NOT_KNOWN;
+                break;
+            }
+            target = BADDR(pkt->dp_Arg3);
+            if (!name || !target) {
+                err = ERROR_REQUIRED_ARG_MISSING;
+                break;
+            }
+            if (target->fl_Task != glob->ourport) {
+                err = ERROR_RENAME_ACROSS_DEVICES;
+                break;
+            }
+            if ((err = TestLock(relative)) || (err = TestLock(target)))
+                break;
+            err = OpMakeHardLink(relative, AROS_BSTR_ADDR(name), AROS_BSTR_strlen(name), target);
+            if (!err)
                 res = DOSTRUE;
             break;
         }

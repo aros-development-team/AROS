@@ -140,6 +140,8 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, LONG ac
 {
     LONG err;
     struct ExtFileLock *lock;
+    BOOL journal = glob->data->timestamps && glob->data->journal_units == NTFS_JOURNAL_UNITS;
+    BOOL exclusive = action == ACTION_FINDOUTPUT || (action == ACTION_FINDUPDATE && !journal);
 
     D(bug("[NTFS]: %s('", __func__); RawPutChars(name, namelen); bug("')\n"));
     D(bug("[NTFS] %s: action = %s\n", __func__,
@@ -152,34 +154,21 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, LONG ac
         return ERROR_REQUIRED_ARG_MISSING;
     }
 
-    if (action == ACTION_FINDOUTPUT &&
-        (!glob->data->timestamps || glob->data->journal_units != NTFS_JOURNAL_UNITS))
+    if (action == ACTION_FINDOUTPUT && !journal)
         return ERROR_DISK_WRITE_PROTECTED;
 
-    // no filename means they're trying to open whatever dirlock is (which
-    // despite the name may not actually be a dir). since there's already an
-    // extant lock, it's never going to be possible to get an exclusive lock,
-    // so this will only work for FINDINPUT (read-only)
-    if (namelen == 0) {
-        D(bug("[NTFS] %s: trying to copy passed dir lock\n", __func__));
-
-        if (action != ACTION_FINDINPUT) {
-            D(bug("[NTFS] %s: can't copy lock for write (exclusive)\n", __func__));
+    if (!namelen) {
+        if (exclusive)
             return ERROR_OBJECT_IN_USE;
-        }
-
-        // dirs can't be opened
-        if (dirlock == NULL || dirlock->gl->attr & ATTR_DIRECTORY) {
-            D(bug("[NTFS] %s: dir lock is a directory, which can't be opened\n", __func__));
+        if (!dirlock || (dirlock->gl->attr & ATTR_DIRECTORY))
             return ERROR_OBJECT_WRONG_TYPE;
-        }
-
-        // it's a file, just copy the lock
-        return CopyLock(dirlock, filelock);
+        err = CopyLock(dirlock, filelock);
+        if (!err && journal)
+            (*filelock)->can_overwrite = TRUE;
+        return err;
     }
 
-    // lock the file
-    err = LockFileByName(dirlock, name, namelen, action == ACTION_FINDINPUT ? SHARED_LOCK : EXCLUSIVE_LOCK, &lock);
+    err = LockFileByName(dirlock, name, namelen, exclusive ? EXCLUSIVE_LOCK : SHARED_LOCK, &lock);
 
     // found it
     if (err == 0) {
@@ -200,9 +189,7 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, LONG ac
                 return err;
             }
         }
-        lock->can_overwrite = action != ACTION_FINDINPUT &&
-            (lock->data->overwrite ||
-             (lock->data->timestamps && lock->data->journal_units == NTFS_JOURNAL_UNITS));
+        lock->can_overwrite = journal || (action != ACTION_FINDINPUT && lock->data->overwrite);
         *filelock = lock;
         return 0;
     }
@@ -217,8 +204,13 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, LONG ac
         return ERROR_OBJECT_NOT_FOUND;
     }
 
-    if (glob->data->timestamps && glob->data->journal_units == NTFS_JOURNAL_UNITS)
-        return CreateByPath(dirlock, name, namelen, FALSE, filelock);
+    if (journal) {
+        err = CreateByPath(dirlock, name, namelen, FALSE, filelock);
+        if (!err && !exclusive) {
+            (*filelock)->fl_Access = SHARED_LOCK;
+            (*filelock)->gl->access = SHARED_LOCK;
+        }
+    }
     return err;
 }
 
@@ -265,6 +257,26 @@ LONG OpRenameFile(struct ExtFileLock *sdirlock, UBYTE *sname, ULONG snamelen,
     return err;
 }
 
+LONG OpMakeHardLink(struct ExtFileLock *relative, UBYTE *path, ULONG length,
+                    struct ExtFileLock *target)
+{
+    struct ExtFileLock *parent;
+    ULONG component;
+    LONG err;
+
+    if (!glob->data->timestamps || glob->data->journal_units != NTFS_JOURNAL_UNITS)
+        return ERROR_DISK_WRITE_PROTECTED;
+    if (!length)
+        return ERROR_INVALID_COMPONENT_NAME;
+    err = ResolveWriteParent(relative, path, length, &component, &parent);
+    if (err)
+        return err;
+    err = LinkJournalEntry(parent, path + component, length - component, target);
+    if (component)
+        FreeLock(parent);
+    return err;
+}
+
 LONG OpCreateDir(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, struct ExtFileLock **newdirlock)
 {
     return CreateByPath(dirlock, name, namelen, TRUE, newdirlock);
@@ -273,7 +285,8 @@ LONG OpCreateDir(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, struct
 LONG OpRead(struct ExtFileLock *lock, UBYTE *data, UQUAD want, UQUAD *read)
 {
     LONG err = 0;
-    struct NTFSMFTAttr dataatrr;
+    struct NTFSMFTAttr data_attr = {0};
+    const struct MFTAttr *attr;
     D(bug("[NTFS]: %s()\n", __func__));
     D(bug("[NTFS] %s: %u bytes, pos %u\n", __func__, (IPTR)want, (IPTR)lock->pos));
 
@@ -293,12 +306,28 @@ LONG OpRead(struct ExtFileLock *lock, UBYTE *data, UQUAD want, UQUAD *read)
         D(bug("[NTFS] %s: full read would take us past end-of-file, adjusted want to %u bytes\n", __func__, (IPTR)want));
     }
 
-    INIT_MFTATTRIB(&dataatrr, lock->entry->entry);
-    if (MapMFTAttrib (&dataatrr, lock->entry->entry, AT_DATA)) {
-        err = ReadMFTAttrib(&dataatrr, data, lock->pos, want, 0);
+    attr = MapMFTAttrib(&data_attr, lock->entry->entry, AT_DATA);
+    if (attr && (AROS_LE2WORD(attr->attrflags) & FLAG_ENCRYPTED)) {
+        err = ERROR_READ_PROTECTED;
+    } else if (attr) {
+        UQUAD initialized = want;
+
+        /* Only the base extent supplies the initialized length of a stream. */
+        if (attr->residentflag == ATTR_NONRESIDENT_FORM && !attr->data.non_resident.lowest_vcn) {
+            UQUAD valid = AROS_LE2QUAD(attr->data.non_resident.valid_size);
+
+            if (lock->pos >= valid)
+                initialized = 0;
+            else if (initialized > valid - lock->pos)
+                initialized = valid - lock->pos;
+        }
+        if (initialized)
+            err = ReadMFTAttrib(&data_attr, data, lock->pos, initialized, 0);
         if (err < 0)
             err = ERROR_OBJECT_WRONG_TYPE;
         if (err == 0) {
+            if (initialized < want)
+                memset(data + initialized, 0, want - initialized);
             *read = want;
             lock->pos = lock->pos + want;
             D(bug("[NTFS] %s: read %u bytes, new file pos is %u\n", __func__, (IPTR)want, (IPTR)lock->pos));
@@ -306,7 +335,7 @@ LONG OpRead(struct ExtFileLock *lock, UBYTE *data, UQUAD want, UQUAD *read)
     } else {
         err = ERROR_OBJECT_WRONG_TYPE;
     }
-    FreeMFTAttrib(&dataatrr);
+    FreeMFTAttrib(&data_attr);
     return err;
 }
 
@@ -353,15 +382,11 @@ LONG OpWrite(struct ExtFileLock *lock, UBYTE *data, ULONG want, ULONG *written)
     return err;
 }
 
-LONG OpSetFileSize(struct ExtFileLock *lock, QUAD offset, LONG offsetfrom, UQUAD *newsize)
+static LONG FileOffset(const struct ExtFileLock *lock, QUAD offset, LONG mode, UQUAD *result)
 {
-    UQUAD base, size;
-    LONG err;
+    UQUAD base;
 
-    if (!lock || !lock->can_overwrite || !lock->data->timestamps ||
-        lock->data->journal_units != NTFS_JOURNAL_UNITS)
-        return ERROR_DISK_WRITE_PROTECTED;
-    switch (offsetfrom) {
+    switch (mode) {
     case OFFSET_BEGINNING: base = 0; break;
     case OFFSET_CURRENT: base = lock->pos; break;
     case OFFSET_END: base = lock->gl->size; break;
@@ -373,13 +398,57 @@ LONG OpSetFileSize(struct ExtFileLock *lock, QUAD offset, LONG offsetfrom, UQUAD
 
         if (distance > base)
             return ERROR_SEEK_ERROR;
-        size = base - distance;
+        *result = base - distance;
     } else {
         if ((UQUAD)offset > ~(UQUAD)0 - base)
             return ERROR_SEEK_ERROR;
-        size = base + offset;
+        *result = base + offset;
     }
+    return 0;
+}
 
+LONG OpSeek(struct ExtFileLock *lock, QUAD offset, LONG mode, UQUAD *previous)
+{
+    UQUAD pos;
+    LONG err = FileOffset(lock, offset, mode, &pos);
+
+    if (err)
+        return err;
+    if (pos > lock->gl->size || pos > INT64_MAX || lock->pos > INT64_MAX)
+        return ERROR_SEEK_ERROR;
+    *previous = lock->pos;
+    lock->pos = pos;
+    return 0;
+}
+
+LONG OpSetFileSize(struct ExtFileLock *lock, QUAD offset, LONG offsetfrom, UQUAD *newsize)
+{
+    UQUAD size;
+    LONG err;
+
+    if (!lock || !lock->can_overwrite || !lock->data->timestamps ||
+        lock->data->journal_units != NTFS_JOURNAL_UNITS)
+        return ERROR_DISK_WRITE_PROTECTED;
+    err = FileOffset(lock, offset, offsetfrom, &size);
+    if (err)
+        return err;
+    if (size < lock->gl->size && lock->fl_Access == SHARED_LOCK) {
+        struct GlobalLock *file;
+
+        /* DOS keeps other open file positions valid when a shared handle shrinks a file. */
+        ForeachNode(&lock->data->info->locks, file) {
+            struct MinNode *node;
+
+            if (file->first_cluster != lock->gl->first_cluster)
+                continue;
+            ForeachNode(&file->locks, node) {
+                struct ExtFileLock *peer = LOCKFROMNODE(node);
+
+                if (peer != lock && peer->pos > size)
+                    size = peer->pos;
+            }
+        }
+    }
     err = UpdateJournalFile(lock, NULL, 0, size, FALSE);
     if (!err)
         *newsize = size;

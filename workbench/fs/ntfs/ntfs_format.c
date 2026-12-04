@@ -35,7 +35,7 @@
 #define FILE_VIEW_INDEX 0x20000000u
 
 struct Layout {
-    uint32_t bytes;
+    uint64_t bytes;
     uint32_t clusters;
     uint32_t records;
     uint32_t mirror;
@@ -67,12 +67,12 @@ static uint32_t Align8(uint32_t size)
     return (size + 7) & ~7u;
 }
 
-static uint32_t ClustersFor(uint32_t size)
+static uint32_t ClustersFor(uint64_t size)
 {
     return (size + IMAGE_CLUSTER - 1) / IMAGE_CLUSTER;
 }
 
-static int WriteAt(const struct NTFSFormatOutput *out, uint32_t offset, const void *data, uint32_t size)
+static int WriteAt(const struct NTFSFormatOutput *out, uint64_t offset, const void *data, uint32_t size)
 {
     return out->write(out->context, offset, data, size);
 }
@@ -184,7 +184,7 @@ static unsigned RunWidth(uint32_t value)
 }
 
 static int Nonresident(struct Record *file, unsigned type, const char *name,
-                       uint32_t lcn, uint32_t clusters, uint32_t size, int sparse)
+                       uint32_t lcn, uint32_t clusters, uint64_t size, int sparse)
 {
     unsigned count_width = RunWidth(clusters << 1);
     unsigned lcn_width = sparse ? 0 : RunWidth(lcn << 1);
@@ -210,7 +210,7 @@ static int Nonresident(struct Record *file, unsigned type, const char *name,
     return 1;
 }
 
-static uint32_t FileDataSize(const struct Layout *layout, unsigned number)
+static uint64_t FileDataSize(const struct Layout *layout, unsigned number)
 {
     switch (number) {
     case 0: return layout->records * IMAGE_RECORD;
@@ -219,7 +219,7 @@ static uint32_t FileDataSize(const struct Layout *layout, unsigned number)
     case 4: return 2560;
     case 6: return layout->bitmap_size;
     case 7: return 2 * IMAGE_CLUSTER;
-    case 8: return layout->clusters * IMAGE_CLUSTER;
+    case 8: return (uint64_t)layout->clusters * IMAGE_CLUSTER;
     case 9: return SDS_BYTES;
     case 10: return UPCASE_BYTES;
     default: return 0;
@@ -228,14 +228,14 @@ static uint32_t FileDataSize(const struct Layout *layout, unsigned number)
 
 static uint32_t FillName(uint8_t *data, const struct Layout *layout, unsigned number)
 {
-    uint32_t size = number == 8 || number == 9 ? 0 : FileDataSize(layout, number);
+    uint64_t size = number == 8 || number == 9 ? 0 : FileDataSize(layout, number);
     uint32_t length = strlen(names[number]);
 
     memset(data, 0, FILE_NAME_FIXED + 2 * length);
     NTFSPut64(data, FileReference(ROOT_RECORD));
     SetTimes(data + 8, layout->time);
     NTFSPut64(data + 40, number == 0 ? layout->records * IMAGE_RECORD :
-              ClustersFor(size) * IMAGE_CLUSTER);
+              (uint64_t)ClustersFor(size) * IMAGE_CLUSTER);
     NTFSPut64(data + 48, size);
     NTFSPut32(data + 56, FileFlags(number));
     data[64] = length;
@@ -358,7 +358,7 @@ static int FileAttributes(struct Record *file, const struct Layout *layout, unsi
 {
     uint8_t value[128] = {0};
     unsigned size;
-    uint32_t bytes = FileDataSize(layout, number);
+    uint64_t bytes = FileDataSize(layout, number);
 
     if (number >= RESERVED_RECORDS)
         return 1;
@@ -442,7 +442,7 @@ static int WriteRecords(const struct NTFSFormatOutput *out, const struct Layout 
         if (NTFSEncodeRecord(file.data, encoded, IMAGE_RECORD, "FILE") != NTFS_RECORD_OK ||
             !WriteAt(out, MFT_LCN * IMAGE_CLUSTER + i * IMAGE_RECORD, encoded, IMAGE_RECORD))
             return 0;
-        if (i < 4 && !WriteAt(out, layout->mirror * IMAGE_CLUSTER + i * IMAGE_RECORD, encoded, IMAGE_RECORD))
+        if (i < 4 && !WriteAt(out, (uint64_t)layout->mirror * IMAGE_CLUSTER + i * IMAGE_RECORD, encoded, IMAGE_RECORD))
             return 0;
     }
     return 1;
@@ -537,15 +537,24 @@ static int WriteSystemStreams(const struct NTFSFormatOutput *out, const struct L
         !WriteAttributeDefinitions(out, layout, buffer) || !WriteRoot(out, layout, buffer))
         return 0;
 
-    memset(buffer, 0, layout->bitmap_size);
-    for (i = 0; i < layout->metadata_end; ++i)
-        if (i != 3)
-            BitmapSet(buffer, i);
-    BitmapSet(buffer, layout->mirror);
-    for (i = layout->clusters; i < layout->bitmap_size * 8; ++i)
-        BitmapSet(buffer, i);
-    if (!WriteAt(out, layout->bitmap * IMAGE_CLUSTER, buffer, layout->bitmap_size))
-        return 0;
+    for (i = 0; i < layout->bitmap_size; i += UPCASE_BYTES) {
+        uint32_t size = layout->bitmap_size - i;
+        uint32_t first = i * 8, end, cluster;
+
+        if (size > UPCASE_BYTES)
+            size = UPCASE_BYTES;
+        end = first + size * 8;
+        memset(buffer, 0, size);
+        for (cluster = first; cluster < end && cluster < layout->metadata_end; ++cluster)
+            if (cluster != 3)
+                BitmapSet(buffer, cluster - first);
+        if (layout->mirror >= first && layout->mirror < end)
+            BitmapSet(buffer, layout->mirror - first);
+        for (cluster = layout->clusters > first ? layout->clusters : first; cluster < end; ++cluster)
+            BitmapSet(buffer, cluster - first);
+        if (!WriteAt(out, (uint64_t)layout->bitmap * IMAGE_CLUSTER + i, buffer, size))
+            return 0;
+    }
 
     for (i = 0; i < 65536u; ++i)
         NTFSPut16(buffer + 2 * i, i);
@@ -614,16 +623,15 @@ int NTFSFormatLabel(const char *label)
         strspn(label, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_ ") == length;
 }
 
-int FormatNTFS(const struct NTFSFormatOutput *out, uint32_t bytes, const char *label,
+int FormatNTFS(const struct NTFSFormatOutput *out, uint64_t bytes, const char *label,
                uint64_t partition_start)
 {
     struct Layout layout;
-    uint32_t left, size, offset = IMAGE_CLUSTER;
+    uint64_t end = bytes + NTFS_JOURNAL_UNITS * IMAGE_CLUSTER;
     uint8_t *buffer = out->buffer;
 
     if (bytes < NTFS_FORMAT_MIN_BYTES || bytes > NTFS_FORMAT_MAX_BYTES ||
-        bytes % IMAGE_CLUSTER || !JournalPartitionStartFits(partition_start,
-            bytes + NTFS_JOURNAL_UNITS * IMAGE_CLUSTER) ||
+        bytes % IMAGE_CLUSTER || !JournalPartitionStartFits(partition_start, end) ||
         !NTFSFormatLabel(label) || !buffer)
         return 0;
 
@@ -650,15 +658,21 @@ int FormatNTFS(const struct NTFSFormatOutput *out, uint32_t bytes, const char *l
     /* Invalidate the previous primary boot sector before replacing metadata.
      * WriteBoot publishes the new one only after a successful flush.
      */
-    if (!WriteAt(out, 0, buffer, offset) || !out->flush(out->context))
+    if (!WriteAt(out, 0, buffer, IMAGE_CLUSTER) || !out->flush(out->context))
         return 0;
-    left = layout.bytes + NTFS_JOURNAL_UNITS * IMAGE_CLUSTER - offset;
-    while (left) {
-        size = left < UPCASE_BYTES ? left : UPCASE_BYTES;
-        if (!WriteAt(out, offset, buffer, size))
+    if (out->extend) {
+        if (!out->extend(out->context, end))
             return 0;
-        offset += size;
-        left -= size;
+    } else {
+        uint64_t offset;
+
+        for (offset = IMAGE_CLUSTER; offset < end;) {
+            uint32_t size = end - offset < UPCASE_BYTES ? end - offset : UPCASE_BYTES;
+
+            if (!WriteAt(out, offset, buffer, size))
+                return 0;
+            offset += size;
+        }
     }
     return WriteRecords(out, &layout, label) && WriteSystemStreams(out, &layout, buffer) &&
         WriteBoot(out, &layout, buffer, partition_start);

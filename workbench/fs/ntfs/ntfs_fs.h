@@ -58,7 +58,6 @@ struct Globals *NTFSGlobals(void);
 
 #define SECTORSIZE_SHIFT 	9
 
-#define RLEFLAG_COMPR		(1 << 0)
 #define RLEFLAG_SPARSE		(1 << 1)
 
 struct NTFSMFTAttr
@@ -69,8 +68,6 @@ struct NTFSMFTAttr
     struct MFTAttr 		*attr_nxt;
     struct MFTAttr 		*attr_end;
     struct NTFSMFTEntry 	*mft;
-    struct MFTAttr 		*sbuf;
-    ULONG 			save_pos;
     UBYTE 			flags;
 };
 
@@ -109,6 +106,11 @@ struct IOHandle {
     UQUAD			bitmap_len;
 };
 
+struct ListedName {
+    UQUAD reference;
+    UQUAD instance;
+};
+
 /* A handle on a directory */
 struct DirHandle {
     struct IOHandle		ioh;
@@ -118,19 +120,36 @@ struct DirHandle {
     struct NTFSMFTAttr		idx_attr;
     ULONG               	cur_no;			/* Last entry returned, for GetNextDirEntry */
     BOOL                index_stale;
-    ULONG               cursor_record;
+    UBYTE              *listed_records;
+    ULONG               listed_bytes;
+    struct ListedName  *listed_names;
+    ULONG               listed_name_count;
+    ULONG               listed_name_limit;
+    BOOL                listing_reordered;
 };
 
 struct Index_Key {
     UBYTE 			*indx;
     UBYTE			*bitmap;
     UBYTE			*pos;			/* Byte offset within index record that the entry came from */
+    const UBYTE         *name;              /* UTF-16LE name of the returned key */
+    UBYTE               name_length;
     ULONG               	current;		/* Index no. of this entry */
     UQUAD			i;
     UWORD 			v;
 };
 
 /* Single directory entry */
+/* Name lookups can consume a DOS alias without giving it a listing ordinal. */
+struct NTFSNameLookup {
+    const UBYTE *name;
+    ULONG length;
+    BOOL utf16;
+    BOOL by_reference;
+    BOOL ambiguous_alias;
+    UQUAD alias_reference;
+};
+
 struct DirEntry {
     struct FSData      		*data;			/* Filesystem data */
     struct Index_Key		*key;
@@ -170,18 +189,18 @@ struct ExtFileLock {
 struct GlobalLock {
     struct MinNode      node;
 
-    ULONG               dir_cluster;    		/* First cluster of the directory we're in */
+    UQUAD               dir_cluster;    		/* First cluster of the directory we're in */
     ULONG               dir_entry;      		/* This is our dir entry within dir_cluster */
 
     LONG                access;         		/* Access mode, shared or exclusive */
 
-    ULONG               first_cluster;  		/* First data cluster */
+    UQUAD               first_cluster;  		/* First data cluster */
 
     ULONG               attr;           		/* File attributes, from the dir entry */
     ULONG               protection;
     UQUAD               size;           		/* File size, from the dir entry */
 
-    UBYTE 		name[256];  			/* Copy of the name (bstr) */
+    char                name[256];              /* Bounded copy for Examine */
 
     struct MinList      locks;          		/* List of ExtFileLocks opened on this file */
 };
@@ -209,6 +228,20 @@ struct VolumeIdentity {
     struct DateStamp    create_time;
 };
 
+struct DataRun {
+    UQUAD lcn;
+    UQUAD clusters;
+};
+
+struct NTFSCompressionCache {
+    UQUAD record;
+    UQUAD vcn;
+    UWORD sequence;
+    UWORD instance;
+    BOOL valid;
+    UBYTE data[];
+};
+
 struct FSData {
     struct Node			node;
     struct DosList		*doslist;
@@ -226,11 +259,17 @@ struct FSData {
     UQUAD                       journal_serial;
     UQUAD                       journal_home[JOURNAL_PAGES];
     UQUAD                       journal_limit[JOURNAL_PAGES];  /* Exclusive sector limits in v5 */
+    struct DataRun             *journal_mft_runs;
+    ULONG                       journal_mft_run_count;
+    ULONG                       journal_mft_records;
     UQUAD                       journal_data_first;
     UQUAD                       journal_mirror;
+    UQUAD                       upcase_sector;
+    BOOL                        ascii_upcase;
     UQUAD                       journal_root_reserved;
     ULONG                       journal_units;
     BOOL                        timestamps;
+    BOOL                        utf8_names;
     BOOL                        journal_failed;
 
     ULONG			sectorsize;
@@ -249,6 +288,7 @@ struct FSData {
     ULONG			idx_size;
     ULONG			mft_size;
     UQUAD			mft_start;
+    UQUAD                       mft_mirror_sector;
 
     UQUAD                       serial;
 
@@ -256,6 +296,7 @@ struct FSData {
 
     UQUAD			total_sectors;
     UQUAD			used_sectors;
+    struct NTFSCompressionCache *compressed;
 };
 
 struct Globals {
@@ -330,7 +371,7 @@ struct Globals {
         tmpattr->mft = (mftentry);   \
         tmpattr->flags = (tmpattr->mft == &tmpattr->mft->data->mft) ? AF_MMFT : 0;   \
         tmpattr->attr_nxt = (struct MFTAttr *)(tmpattr->mft->buf + AROS_LE2WORD(*((UWORD *)(tmpattr->mft->buf + MFT_RECORD_ATTRS_OFFSET))));   \
-        tmpattr->attr_end = tmpattr->emft_buf = tmpattr->edat_buf = tmpattr->sbuf = NULL; \
+        tmpattr->attr_end = tmpattr->emft_buf = tmpattr->edat_buf = NULL; \
     } while(0)
 
 #endif /* NTFS_FS_H */

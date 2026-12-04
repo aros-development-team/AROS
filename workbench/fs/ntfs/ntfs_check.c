@@ -5,6 +5,9 @@
  * Read-only checker for the bounded NTFS 3.1 image profile.
  */
 
+#define _FILE_OFFSET_BITS 64
+#define _XOPEN_SOURCE 700
+
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,13 +15,19 @@
 #include "volume_image.h"
 #include "ntfs_journal_disk.h"
 
+#define COMPRESSION_CLUSTERS 16u
+#define FILE_NAME_TYPE_FLAGS 0x30000400u
+#define FILE_NAMES_PER_RECORD (IMAGE_RECORD / (24u + FILE_NAME_FIXED + 2u))
+
+_Static_assert(FILE_NAMES_PER_RECORD <= 16, "The filename index mask must fit in uint16_t");
+
 struct Attribute {
     const uint8_t *raw;
     const uint8_t *name;
     const uint8_t *value;
     uint32_t type;
     uint32_t length;
-    uint32_t size;
+    uint64_t size;
     unsigned name_length;
     unsigned flags;
     int nonresident;
@@ -26,19 +35,19 @@ struct Attribute {
 
 struct Stream {
     uint32_t lcn;
-    uint32_t size;
-    uint32_t initialized;
+    uint64_t size;
+    uint64_t initialized;
     uint32_t clusters;
 };
 
 struct FileState {
-    uint32_t references;
-    uint32_t parent;
+    uint32_t parent; /* Visible parent of a directory. */
     uint32_t security;
-    uint8_t reachable;
+    uint16_t indexed_names;
     uint16_t sequence;
     uint16_t links;
     uint16_t flags;
+    uint8_t reachable;
 };
 
 struct Image {
@@ -46,6 +55,7 @@ struct Image {
     uint32_t clusters;
     uint32_t records;
     uint32_t mft;
+    uint32_t *mft_map;
     uint32_t mirror;
     uint32_t journal_home;
     unsigned journal_units;
@@ -60,9 +70,15 @@ struct Image {
     struct FileState *state;
 };
 
-static int ReadAt(FILE *file, uint32_t offset, void *out, uint32_t size)
+static int ReadAt(FILE *file, uint64_t offset, void *out, uint32_t size)
 {
-    return fseek(file, offset, SEEK_SET) == 0 && fread(out, 1, size, file) == size;
+#ifdef __AROS__
+    if (fseeko64(file, offset, SEEK_SET) != 0)
+#else
+    if (fseeko(file, offset, SEEK_SET) != 0)
+#endif
+        return 0;
+    return fread(out, 1, size, file) == size;
 }
 
 static int Filled(const uint8_t *data, uint32_t size, uint8_t value)
@@ -164,7 +180,17 @@ static int DecodeFile(uint8_t *record, uint32_t id)
 
 static int ReadRecord(const struct Image *image, uint32_t id, uint8_t *record)
 {
-    return ReadAt(image->file, image->mft * IMAGE_CLUSTER + id * IMAGE_RECORD,
+    const unsigned per_cluster = IMAGE_CLUSTER / IMAGE_RECORD;
+    uint32_t lcn = image->mft;
+
+    if (image->mft_map) {
+        if (id >= image->records)
+            return 0;
+        lcn = image->mft_map[id / per_cluster];
+    } else if (id) {
+        return 0;
+    }
+    return ReadAt(image->file, (uint64_t)lcn * IMAGE_CLUSTER + (id % per_cluster) * IMAGE_RECORD,
                   record, IMAGE_RECORD);
 }
 
@@ -177,15 +203,17 @@ static uint64_t RunValue(const uint8_t *bytes, unsigned count)
     return value;
 }
 
-/* Walk one base attribute's runs. The only sparse stream in this profile
- * is the system file $BadClus:$Bad.
+/* Walk one base attribute's runs. Sparse runs consume virtual clusters
+ * without claiming any space in the volume bitmap.
  */
 static int WalkStream(const struct Image *image, const struct Attribute *a, int sparse_ok,
                       uint8_t *claimed, struct Stream *single, uint32_t *map, uint32_t blocks)
 {
     const uint8_t *p = a->value, *end = a->raw + a->length;
     uint64_t lcn = 0, vcn = 0, mapped = 0;
+    uint64_t limit = sparse_ok && !a->name_length ? NTFS_FORMAT_MAX_BYTES / IMAGE_CLUSTER : image->clusters;
     unsigned runs = 0;
+    int compressed = sparse_ok && a->flags == 1, previous_hole = 0;
 
     while (p < end && *p) {
         unsigned sizes = *p++;
@@ -197,12 +225,16 @@ static int WalkStream(const struct Image *image, const struct Attribute *a, int 
             return 0;
         count = RunValue(p, count_bytes);
         p += count_bytes;
-        if (!count || count > image->clusters - vcn)
+        if (!count || count > limit - vcn)
             return 0;
         if (!offset_bytes) {
             if (!sparse_ok || single || map)
                 return 0;
+            previous_hole = 1;
         } else {
+            if (compressed && previous_hole && vcn % COMPRESSION_CLUSTERS)
+                return 0;
+            previous_hole = 0;
             delta = RunValue(p, offset_bytes);
             if (p[offset_bytes - 1] & 0x80) {
                 if (offset_bytes < 8)
@@ -241,6 +273,14 @@ static int WalkStream(const struct Image *image, const struct Attribute *a, int 
         a->size > vcn * IMAGE_CLUSTER || blocks > vcn ||
         (!sparse_ok && NTFSGet64(a->raw + 40) != mapped * IMAGE_CLUSTER))
         return 0;
+    if (sparse_ok && !a->name_length &&
+        (a->value - a->raw < 72 || NTFSGet64(a->raw + 40) != vcn * IMAGE_CLUSTER ||
+         (NTFSGet16(a->raw + 34) != 0 && NTFSGet16(a->raw + 34) != 4) ||
+         NTFSGet64(a->raw + 64) != mapped * IMAGE_CLUSTER))
+        return 0;
+    if (compressed && (NTFSGet16(a->raw + 34) != 4 || vcn % COMPRESSION_CLUSTERS ||
+        (vcn - COMPRESSION_CLUSTERS) * IMAGE_CLUSTER >= a->size))
+        return 0;
     if (single) {
         single->size = a->size;
         single->initialized = NTFSGet64(a->raw + 56);
@@ -270,14 +310,14 @@ static uint8_t *LoadStream(const struct Image *image, const struct Attribute *a,
         return data;
     }
     if (WalkRuns(image, a, 0, NULL, &run) && run.initialized == run.size &&
-        ReadAt(image->file, run.lcn * IMAGE_CLUSTER, data, run.size))
+        ReadAt(image->file, (uint64_t)run.lcn * IMAGE_CLUSTER, data, run.size))
         return data;
     free(data);
     return NULL;
 }
 
-static int ImageEnvelope(struct Image *image, const uint8_t *boot, uint32_t length,
-                         uint32_t volume_bytes)
+static int ImageEnvelope(struct Image *image, const uint8_t *boot, uint64_t length,
+                         uint64_t volume_bytes)
 {
     uint8_t block[IMAGE_CLUSTER];
     uint64_t home;
@@ -323,10 +363,18 @@ static int Geometry(struct Image *image)
 {
     uint8_t boot[IMAGE_SECTOR], backup[IMAGE_SECTOR];
     uint64_t sectors;
-    long length;
+    int64_t length;
 
-    if (fseek(image->file, 0, SEEK_END) != 0 || (length = ftell(image->file)) < 0 ||
-        length > IMAGE_MAX_BYTES || !ReadAt(image->file, 0, boot, sizeof(boot)))
+#ifdef __AROS__
+    if (fseeko64(image->file, 0, SEEK_END) != 0)
+        return 0;
+    length = ftello64(image->file);
+#else
+    if (fseeko(image->file, 0, SEEK_END) != 0)
+        return 0;
+    length = ftello(image->file);
+#endif
+    if (length < 0 || (uint64_t)length > IMAGE_MAX_BYTES || !ReadAt(image->file, 0, boot, sizeof(boot)))
         return 0;
 
     if (memcmp(boot + 3, "NTFS    ", 8) || NTFSGet16(boot + 510) != 0xaa55 ||
@@ -354,36 +402,42 @@ static int LoadMetadata(struct Image *image)
 {
     uint8_t record[IMAGE_RECORD], mirror[IMAGE_RECORD];
     struct Attribute a;
-    struct Stream mft, stream;
-    uint32_t i;
+    struct Stream stream;
+    uint32_t i, clusters;
 
     if (!ReadRecord(image, 0, record) || !DecodeFile(record, 0) ||
         !FindAttr(record, AT_DATA, "", &a) || !a.nonresident ||
-        !WalkRuns(image, &a, 0, NULL, &mft) || mft.lcn != image->mft ||
-        mft.size % IMAGE_RECORD || mft.size != mft.initialized ||
-        mft.size / IMAGE_RECORD < RESERVED_RECORDS || mft.size / IMAGE_RECORD > IMAGE_MAX_RECORDS)
+        a.size % IMAGE_RECORD || a.size != NTFSGet64(a.raw + 56) ||
+        a.size / IMAGE_RECORD < RESERVED_RECORDS || a.size / IMAGE_RECORD > IMAGE_MAX_RECORDS)
         return 0;
-    image->records = mft.size / IMAGE_RECORD;
+    image->records = a.size / IMAGE_RECORD;
+    clusters = (a.size + IMAGE_CLUSTER - 1) / IMAGE_CLUSTER;
+    image->mft_map = malloc((size_t)clusters * sizeof(*image->mft_map));
+    if (!image->mft_map || !WalkStream(image, &a, 0, NULL, NULL, image->mft_map, clusters) ||
+        image->mft_map[0] != image->mft)
+        return 0;
     if (image->journal_home &&
-        (image->journal_home < mft.lcn + RESERVED_RECORDS * IMAGE_RECORD / IMAGE_CLUSTER ||
-         image->journal_home - mft.lcn >= mft.initialized / IMAGE_CLUSTER))
+        (image->journal_home < image->mft + RESERVED_RECORDS * IMAGE_RECORD / IMAGE_CLUSTER ||
+         image->journal_home - image->mft >= clusters ||
+         image->mft_map[image->journal_home - image->mft] != image->journal_home))
         return 0;
     if (!FindAttr(record, AT_BITMAP, "", &a) || a.size < BitmapBytes(image->records))
         return 0;
     if (image->journal_units >= NTFS_JOURNAL_V4_UNITS &&
-        (!a.nonresident || !WalkRuns(image, &a, 0, NULL, &stream) || stream.clusters != 1))
+        (!a.nonresident || !WalkRuns(image, &a, 0, NULL, &stream) ||
+         (image->journal_units == NTFS_JOURNAL_V4_UNITS && stream.clusters != 1)))
         return 0;
-    image->file_bitmap_size = a.size;
     image->files = LoadStream(image, &a, BitmapBytes(IMAGE_MAX_RECORDS));
     if (!image->files)
         return 0;
+    image->file_bitmap_size = a.size;
     for (i = image->records; i < image->file_bitmap_size * 8; ++i)
         if (BitmapTest(image->files, i))
             return 0;
 
     for (i = 0; i < IMAGE_CLUSTER / IMAGE_RECORD; ++i) {
         if (!ReadRecord(image, i, record) ||
-            !ReadAt(image->file, image->mirror * IMAGE_CLUSTER + i * IMAGE_RECORD,
+            !ReadAt(image->file, (uint64_t)image->mirror * IMAGE_CLUSTER + i * IMAGE_RECORD,
                     mirror, IMAGE_RECORD) ||
             !DecodeFile(mirror, i) || !DecodeFile(record, i))
             return 0;
@@ -407,8 +461,10 @@ static int LoadMetadata(struct Image *image)
         return 0;
     if (image->journal_units >= NTFS_JOURNAL_V4_UNITS && !a.nonresident)
         return 0;
-    image->cluster_bitmap_size = a.size;
     image->disk_used = LoadStream(image, &a, BitmapBytes(image->clusters) + 8);
+    if (!image->disk_used)
+        return 0;
+    image->cluster_bitmap_size = a.size;
     if (!ReadRecord(image, 10, record) || !DecodeFile(record, 10) ||
         !FindAttr(record, AT_DATA, "", &a) || a.size != 65536 * 2)
         return 0;
@@ -416,9 +472,11 @@ static int LoadMetadata(struct Image *image)
     if (!ReadRecord(image, 9, record) || !DecodeFile(record, 9) ||
         !FindAttr(record, AT_DATA, "$SDS", &a))
         return 0;
-    image->sds_size = a.size;
     image->sds = LoadStream(image, &a, 512 * 1024);
-    return image->disk_used && image->upcase && image->sds;
+    if (!image->sds)
+        return 0;
+    image->sds_size = a.size;
+    return image->upcase != NULL;
 }
 
 static int CheckSystemStreams(const struct Image *image)
@@ -438,7 +496,7 @@ static int CheckSystemStreams(const struct Image *image)
     if (!ReadRecord(image, 8, record) || !DecodeFile(record, 8) ||
         !FindAttr(record, AT_DATA, "", &a) || a.nonresident || a.size ||
         !FindAttr(record, AT_DATA, "$Bad", &a) || !a.nonresident ||
-        a.size != image->clusters * IMAGE_CLUSTER || NTFSGet64(a.raw + 56) ||
+        a.size != (uint64_t)image->clusters * IMAGE_CLUSTER || NTFSGet64(a.raw + 56) ||
         (a.value[0] >> 4) || !WalkRuns(image, &a, 1, NULL, NULL) ||
         a.value[1 + (a.value[0] & 15)] != 0)
         return 0;
@@ -449,7 +507,7 @@ static int CheckSystemStreams(const struct Image *image)
         return 0;
     /* This profile starts with the uninitialized native NTFS log. */
     for (pos = 0; pos < run.size; pos += sizeof(scratch))
-        if (!ReadAt(image->file, run.lcn * IMAGE_CLUSTER + pos, scratch, sizeof(scratch)) ||
+        if (!ReadAt(image->file, (uint64_t)run.lcn * IMAGE_CLUSTER + pos, scratch, sizeof(scratch)) ||
             !Filled(scratch, sizeof(scratch), 255))
             return 0;
     if (!ReadRecord(image, 4, record) || !DecodeFile(record, 4) ||
@@ -523,13 +581,39 @@ static int CheckDescriptor(const uint8_t *sd, uint32_t bytes)
         (!dacl || ((NTFSGet16(sd + 2) & 4) && CheckAcl(sd, bytes, dacl)));
 }
 
+struct RecordName {
+    uint64_t parent;
+    uint8_t space;
+};
+
+/* A Win32 name may exist without an alias. Every DOS name needs a partner. */
+static int CheckAliasParents(const struct RecordName *names, unsigned count)
+{
+    unsigned i, paired = 0;
+
+    for (i = 0; i < count; ++i) {
+        unsigned j;
+
+        if (names[i].space != 2)
+            continue;
+        for (j = 0; j < count; ++j)
+            if (!(paired & (1u << j)) && names[j].space == 1 && names[i].parent == names[j].parent)
+                break;
+        if (j == count)
+            return 0;
+        paired |= 1u << j;
+    }
+    return 1;
+}
+
 static int CheckFile(struct Image *image, uint32_t id)
 {
     uint8_t record[IMAGE_RECORD];
     struct Attribute a;
     struct FileState *state = &image->state[id];
     uint32_t pos, used, previous = 0;
-    unsigned names = 0, instance_count = 0;
+    unsigned names = 0, visible = 0, instance_count = 0;
+    struct RecordName expected[FILE_NAMES_PER_RECORD];
     uint16_t seen[IMAGE_RECORD / 24];
     int allocated = BitmapTest(image->files, id);
     int have_info = 0, have_sd = 0;
@@ -558,9 +642,11 @@ static int CheckFile(struct Image *image, uint32_t id)
         unsigned k;
 
         if (a.type == AT_END) {
-            unsigned expected = id < 12 || id >= RESERVED_RECORDS ? 1 : 0;
-            return have_info && (id == 0 || state->security || have_sd) && names == expected &&
-                state->links == expected && pos + 8 == used;
+            unsigned minimum = id < 12 || id >= RESERVED_RECORDS ? 1 : 0;
+            int multiple = id >= RESERVED_RECORDS && !(state->flags & RECORD_DIRECTORY);
+            return have_info && (id == 0 || state->security || have_sd) && names == state->links &&
+                visible >= minimum && (multiple || visible == minimum) &&
+                CheckAliasParents(expected, names) && pos + 8 == used;
         }
         if (a.type < previous || a.type == AT_ATTRIBUTE_LIST || a.type == 0xc0)
             break;
@@ -573,17 +659,20 @@ static int CheckFile(struct Image *image, uint32_t id)
 
             if (NTFSGet16(earlier + 14) == instance)
                 return 0;
-            if (NTFSGet32(earlier) == a.type && earlier[9] == a.name_length &&
+            if (a.type != AT_FILE_NAME && NTFSGet32(earlier) == a.type && earlier[9] == a.name_length &&
                 (!a.name_length || !memcmp(earlier + NTFSGet16(earlier + 10),
                                             a.name, 2 * a.name_length)))
                 return 0;
         }
         seen[instance_count++] = pos;
         if (a.type == AT_FILE_NAME) {
-            if (a.nonresident || a.size < FILE_NAME_FIXED || a.value[65] == 2 ||
-                a.value[65] > 3 || a.size != FILE_NAME_FIXED + 2u * a.value[64])
+            if (a.nonresident || a.name_length || a.flags || a.size < FILE_NAME_FIXED ||
+                !a.value[64] || a.value[65] > 3 || a.size != FILE_NAME_FIXED + 2u * a.value[64] ||
+                names == FILE_NAMES_PER_RECORD)
                 break;
-            ++names;
+            expected[names++] = (struct RecordName){ NTFSGet64(a.value), a.value[65] };
+            if (a.value[65] != 2)
+                ++visible;
         }
         if (a.type == AT_SECURITY_DESCRIPTOR) {
             uint8_t *descriptor = LoadStream(image, &a, 65536);
@@ -602,7 +691,11 @@ static int CheckFile(struct Image *image, uint32_t id)
         }
         if (a.nonresident) {
             int bad = id == 8 && a.type == AT_DATA && AttrName(&a, "$Bad");
-            if ((!bad && a.flags) || !WalkRuns(image, &a, bad, image->used, NULL))
+            int optional_allocation = a.type == AT_DATA && (a.flags == 0x8000 || a.flags == 1) &&
+                id >= RESERVED_RECORDS && !a.name_length && !(state->flags & RECORD_DIRECTORY);
+
+            if ((!bad && !optional_allocation && a.flags) ||
+                !WalkRuns(image, &a, bad || optional_allocation, image->used, NULL))
                 break;
         }
         pos += a.length;
@@ -633,6 +726,7 @@ static int CheckNameRecord(struct Image *image, uint64_t reference, uint32_t par
     uint8_t record[IMAGE_RECORD];
     struct Attribute a;
     uint32_t offset, used;
+    unsigned name_index = 0;
 
     if (id >= image->records || !(image->state[id].flags & RECORD_USED) ||
         (reference >> 48) != image->state[id].sequence ||
@@ -643,16 +737,27 @@ static int CheckNameRecord(struct Image *image, uint64_t reference, uint32_t par
     offset = NTFSGet16(record + 20);
     used = NTFSGet32(record + 24);
     while (offset < used && AttributeAt(record + offset, used - offset, &a) && a.type != AT_END) {
+        /* Writers can update attributes in the index before refreshing the name copy. */
         if (a.type == AT_FILE_NAME && !a.nonresident && a.size == key_size &&
-            NTFSGet64(a.value) == p && NTFSGet32(a.value + 56) == NTFSGet32(key + 56) &&
+            NTFSGet64(a.value) == p &&
+            !((NTFSGet32(a.value + 56) ^ NTFSGet32(key + 56)) & FILE_NAME_TYPE_FLAGS) &&
             !memcmp(a.value + FILE_NAME_FIXED - 2, key + FILE_NAME_FIXED - 2,
                     key_size - (FILE_NAME_FIXED - 2))) {
-            if (image->state[id].references)
+            struct FileState *state = &image->state[id];
+            unsigned bit;
+
+            if (name_index >= state->links)
                 return 0;
-            image->state[id].references = 1;
-            image->state[id].parent = parent;
+            bit = 1u << name_index;
+            if (state->indexed_names & bit)
+                return 0;
+            state->indexed_names |= bit;
+            if ((state->flags & RECORD_DIRECTORY) && key[65] != 2)
+                state->parent = parent;
             return 1;
         }
+        if (a.type == AT_FILE_NAME)
+            ++name_index;
         offset += a.length;
     }
     return 0;
@@ -682,7 +787,7 @@ static int CheckIndexChild(struct DirectoryTree *tree, uint64_t vcn, unsigned le
     index = malloc(IMAGE_CLUSTER);
     if (!index)
         return 0;
-    ok = ReadAt(tree->image->file, tree->map[vcn] * IMAGE_CLUSTER, index, IMAGE_CLUSTER) &&
+    ok = ReadAt(tree->image->file, (uint64_t)tree->map[vcn] * IMAGE_CLUSTER, index, IMAGE_CLUSTER) &&
         NTFSDecodeRecord(index, IMAGE_CLUSTER, "INDX") == NTFS_RECORD_OK &&
         NTFSGet64(index + 16) == vcn &&
         (uint64_t)NTFSGet32(index + 24) + 24 >= NTFSGet16(index + 4) + 2u * NTFSGet16(index + 6) &&
@@ -734,7 +839,7 @@ static int CheckIndexEntries(struct DirectoryTree *tree, const uint8_t *header,
             length != ((16 + key_size + 7) & ~7u) + child_bytes)
             return 0;
         name_length = key[64];
-        if (!name_length || key[65] == 2 || key[65] > 3 || key_size != FILE_NAME_FIXED + 2 * name_length)
+        if (!name_length || key[65] > 3 || key_size != FILE_NAME_FIXED + 2 * name_length)
             return 0;
         if (branch && !CheckIndexChild(tree, NTFSGet64(entry + length - 8), level + 1))
             return 0;
@@ -777,7 +882,7 @@ static int CheckDirectory(struct Image *image, uint32_t id)
 
     if (root.value[28] != 1 || !FindAttr(record, AT_INDEX_ALLOCATION, "$I30", &allocation) ||
         !allocation.nonresident || allocation.size % IMAGE_CLUSTER || !allocation.size ||
-        allocation.size > image->clusters * IMAGE_CLUSTER ||
+        allocation.size > (uint64_t)image->clusters * IMAGE_CLUSTER ||
         NTFSGet64(allocation.raw + 56) != allocation.size ||
         !FindAttr(record, AT_BITMAP, "$I30", &bitmap))
         return 0;
@@ -911,7 +1016,7 @@ static int CheckReachability(struct Image *image)
 {
     uint32_t i;
 
-    if (image->state[ROOT_RECORD].references != 1 ||
+    if (!(image->state[ROOT_RECORD].flags & RECORD_DIRECTORY) ||
         image->state[ROOT_RECORD].parent != ROOT_RECORD)
         return 0;
     image->state[ROOT_RECORD].reachable = 1;
@@ -920,10 +1025,15 @@ static int CheckReachability(struct Image *image)
 
         if (!(image->state[i].flags & RECORD_USED) || (i >= 12 && i < RESERVED_RECORDS))
             continue;
+        if (image->state[i].indexed_names != ((1u << image->state[i].links) - 1u))
+            return 0;
+        /* Every file name was reached through a directory index. Each directory
+         * still needs a path to the root, through its one visible parent. */
+        if (!(image->state[i].flags & RECORD_DIRECTORY))
+            continue;
         id = i;
         while (!image->state[id].reachable) {
-            if (image->state[id].references != 1 ||
-                !(image->state[image->state[id].parent].flags & RECORD_DIRECTORY))
+            if (!(image->state[image->state[id].parent].flags & RECORD_DIRECTORY))
                 return 0;
             image->state[id].reachable = 2;
             id = image->state[id].parent;
@@ -999,6 +1109,7 @@ int CheckVolumeImage(FILE *file)
 
 done:
     free(image.state);
+    free(image.mft_map);
     free(image.used);
     free(image.files);
     free(image.disk_used);

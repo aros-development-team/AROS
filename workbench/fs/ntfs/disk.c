@@ -201,7 +201,7 @@ void DoDiskInsert(void)
                         vol_info->root_lock.first_cluster = FILE_ROOT * fs_data->mft_size;
                         vol_info->root_lock.attr = ATTR_DIRECTORY;
                         vol_info->root_lock.size = 0;
-                        CopyMem(fs_data->volume.name, vol_info->root_lock.name,
+                        CopyMem(fs_data->volume.name + 1, vol_info->root_lock.name,
                                 fs_data->volume.name[0] + 1);
                         NEWLIST(&vol_info->root_lock.locks);
                     }
@@ -218,16 +218,12 @@ void DoDiskInsert(void)
 
                         newvol->dol_misc.dol_volume.dol_DiskType = ID_NTFS_DISK;
 
-                        if ((newvol->dol_Name = MKBADDR(_AllocVecPooled(pool, fs_data->volume.name[0] + 2)))) {
-#ifdef AROS_FAST_BPTR
-                            /* ReadBootSector() sets a null byte after the string, so this should be fine */
-                            CopyMem(fs_data->volume.name + 1, newvol->dol_Name,
-                                    fs_data->volume.name[0] + 1);
-#else
-                            CopyMem(fs_data->volume.name, BADDR(newvol->dol_Name),
-                                    fs_data->volume.name[0] + 2);
-#endif
+                        ULONG name_length = fs_data->volume.name[0];
 
+                        newvol->dol_Name = MKBADDR(_AllocVecPooled(pool, AROS_BSTR_MEMSIZE4LEN(name_length)));
+                        if (newvol->dol_Name) {
+                            CopyMem(fs_data->volume.name + 1, AROS_BSTR_ADDR(newvol->dol_Name), name_length);
+                            AROS_BSTR_setstrlen(newvol->dol_Name, name_length);
                             fs_data->doslist = newvol;
                         }
                     }
@@ -595,7 +591,10 @@ BOOL JournalDataCluster(const struct FSData *volume, UQUAD lcn)
 {
     return volume->journal_data_first && lcn >= volume->journal_data_first &&
         lcn < volume->total_sectors / NTFS_JOURNAL_SECTORS &&
-        lcn != volume->journal_mirror && lcn != volume->journal_home[JOURNAL_ROOT_INDEX] / NTFS_JOURNAL_SECTORS;
+        lcn != volume->journal_mirror && lcn != volume->journal_home[JOURNAL_ROOT_INDEX] / NTFS_JOURNAL_SECTORS &&
+        ((volume->journal_mft_run_count <= 1 &&
+          volume->journal_limit[JOURNAL_MFT_BITMAP] / NTFS_JOURNAL_SECTORS <= volume->journal_data_first) ||
+         !JournalMFTExtentOverlap(volume, lcn, 1));
 }
 
 ULONG WriteJournalDataCluster(struct FSData *volume, UQUAD lcn, UBYTE *data)
@@ -635,15 +634,16 @@ struct DeviceFormat {
     UBYTE scratch[1u << SECTORSIZE_SHIFT];
 };
 
-static int WriteFormatDevice(void *context, uint32_t offset, const void *data, uint32_t size)
+static int WriteFormatDevice(void *context, uint64_t offset, const void *data, uint32_t size)
 {
     struct DeviceFormat *format = context;
     struct FSData *volume = &format->volume;
     ULONG block_size = sizeof(format->scratch);
-    ULONG sector = offset / block_size, within = offset % block_size;
+    UQUAD sector = offset / block_size, limit = (UQUAD)format->sectors * block_size;
+    ULONG within = offset % block_size;
     const UBYTE *source = data;
 
-    if (!size || offset >= format->sectors * block_size || size > format->sectors * block_size - offset) {
+    if (!size || offset >= limit || size > limit - offset) {
         format->error = ERROR_SEEK_ERROR;
         return 0;
     }

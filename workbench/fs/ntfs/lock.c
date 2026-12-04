@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "ntfs_fs.h"
+#include "charset.h"
 #include "ntfs_protos.h"
 #include "support.h"
 
@@ -43,8 +44,8 @@ void DumpLocks(struct FSData *fs_data)
 
     ForeachNode(&fs_data->info->locks, gl) {
         ListLength(&gl->locks, count);
-        bug("[NTFS] %s:\t    (%ld/%ld) ", __func__, gl->dir_cluster / glob->data->mft_size, gl->dir_entry);
-        RawPutChars(&(gl->name[1]), gl->name[0]);
+        bug("[NTFS] %s:\t    (%ld/%ld) ", __func__, (IPTR)(gl->dir_cluster / glob->data->mft_size), gl->dir_entry);
+        RawPutChars(gl->name, strlen(gl->name));
         bug(": %ld references\n",  count);
     }
 }
@@ -106,7 +107,7 @@ LONG LockFileByName(struct ExtFileLock *fl, UBYTE *name, LONG namelen, LONG acce
     if (fl == NULL) {
         dh->ioh.mft.mftrec_no = FILE_ROOT;
     } else {
-        ULONG location = fl->gl->attr & ATTR_DIRECTORY ? fl->gl->first_cluster : fl->gl->dir_cluster;
+        UQUAD location = fl->gl->attr & ATTR_DIRECTORY ? fl->gl->first_cluster : fl->gl->dir_cluster;
 
         dh->ioh.mft.mftrec_no = location / glob->data->mft_size;
     }
@@ -135,23 +136,23 @@ LONG LockFile(struct DirEntry *de, LONG access, struct ExtFileLock **lock)
 {
     struct GlobalLock *node, *gl;
     struct ExtFileLock *fl;
+    UQUAD record = de->entry ? de->entry->mftrec_no * glob->data->mft_size : 0;
     LONG err;
 
     D(bug("[NTFS]: %s(entry @ 0x%p) (%s)\n", __func__, de, access == SHARED_LOCK ? "shared" : "exclusive"));
 
-    /* first see if we already have a global lock for this file */
+    /* Keep each directory entry's path, but share exclusive access across its hard links. */
     gl = NULL;
-    ForeachNode(&glob->data->info->locks, node)
-    if (node->dir_cluster == de->cluster && node->dir_entry == de->no) {
-        D(bug("[NTFS] %s: using GlobalLock @ 0x%p\n", __func__, node));
-        gl = node;
-        break;
-    }
+    ForeachNode(&glob->data->info->locks, node) {
+        BOOL same_entry = node->dir_cluster == de->cluster && node->dir_entry == de->no;
 
-    /* if we do and we're trying for an exclusive lock, then bail out */
-    if (gl != NULL && access == EXCLUSIVE_LOCK) {
-        D(bug("[NTFS] %s: can't obtain exclusive lock on already-locked file\n", __func__));
-        return ERROR_OBJECT_IN_USE;
+        if ((same_entry || (record && node->first_cluster == record)) &&
+            (access == EXCLUSIVE_LOCK || node->access == EXCLUSIVE_LOCK))
+            return ERROR_OBJECT_IN_USE;
+        if (same_entry) {
+            gl = node;
+            break;
+        }
     }
 
     /* allocate space for the lock. we do this first so that we don't go to
@@ -241,16 +242,20 @@ LONG LockFile(struct DirEntry *de, LONG access, struct ExtFileLock **lock)
         if (fl->entry->entry)
             gl->size = fl->entry->entry->size;
 
+        gl->name[0] = '\0';
         if (fl->entry->entryname) {
-            gl->name[0] = strlen(fl->entry->entryname) + 1;
-            CopyMem(fl->entry->entryname, &gl->name[1], gl->name[0]);
+            ULONG length = NTFSNamePrefix(fl->data, fl->entry->entryname, strlen(fl->entry->entryname),
+                                          sizeof(gl->name) - 1);
+
+            memcpy(gl->name, fl->entry->entryname, length);
+            gl->name[length] = '\0';
         }
 
         NEWLIST(&gl->locks);
 
         ADDTAIL(&glob->data->info->locks, gl);
 
-        D(bug("[NTFS] %s: created new global lock for '%s'\n", __func__, &gl->name[1]));
+        D(bug("[NTFS] %s: created new global lock for '%s'\n", __func__, gl->name));
 
         /* TODO : look through the notify list. if there's any in there that aren't
          * currently attached to a global lock, expand them and if they are
@@ -376,6 +381,31 @@ void FreeLockEntry(struct ExtFileLock *fl)
     fl->entry = NULL;
 }
 
+LONG ChangeLockMode(struct ExtFileLock *lock, LONG mode)
+{
+    if (mode != SHARED_LOCK && mode != EXCLUSIVE_LOCK)
+        return ERROR_BAD_NUMBER;
+    if (mode == lock->fl_Access)
+        return 0;
+    if (mode == EXCLUSIVE_LOCK) {
+        struct GlobalLock *file;
+        struct MinNode *node;
+
+        if (lock->gl == &lock->data->info->root_lock)
+            return ERROR_OBJECT_IN_USE;
+        ForeachNode(&lock->data->info->locks, file) {
+            if (file->first_cluster != lock->gl->first_cluster)
+                continue;
+            ForeachNode(&file->locks, node)
+                if (node != &lock->node)
+                    return ERROR_OBJECT_IN_USE;
+        }
+    }
+    lock->fl_Access = mode;
+    lock->gl->access = mode;
+    return 0;
+}
+
 LONG CopyLock(struct ExtFileLock *fl, struct ExtFileLock **lock)
 {
     struct DirEntry de;
@@ -391,7 +421,7 @@ LONG CopyLock(struct ExtFileLock *fl, struct ExtFileLock **lock)
         return ERROR_OBJECT_IN_USE;
     }
 
-    D(bug("[NTFS] %s: copying lock (dir %ld; entry %ld)\n", __func__, fl->gl->dir_cluster / glob->data->mft_size, fl->gl->dir_entry));
+    D(bug("[NTFS] %s: copying lock (dir %ld; entry %ld)\n", __func__, (IPTR)(fl->gl->dir_cluster / glob->data->mft_size), fl->gl->dir_entry));
 
     memset(&de, 0, sizeof(struct DirEntry));
 

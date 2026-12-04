@@ -68,9 +68,8 @@
 #define AF_MMFT		2
 #define AF_GPOS		4
 
-#define COM_LEN		4096
-#define COM_LOG_LEN	12
-#define COM_SEC		(COM_LEN >> 9)
+#define LZNT1_CHUNK_BYTES        4096
+#define NTFS_COMPRESSION_CLUSTERS 16
 
 #define INDEX_ENTRY_NODE 1
 #define INDEX_ENTRY_END 2

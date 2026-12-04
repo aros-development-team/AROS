@@ -3,6 +3,7 @@
  * Distributed under the same terms as AROS itself.
  */
 
+#define _FILE_OFFSET_BITS 64
 #define _XOPEN_SOURCE 700
 
 #include <errno.h>
@@ -77,12 +78,27 @@ static int PublishImage(const char *temporary, const char *path)
 #endif
 }
 
-static int WriteImage(void *context, uint32_t offset, const void *data, uint32_t bytes)
+static int WriteImage(void *context, uint64_t offset, const void *data, uint32_t bytes)
 {
     FILE *file = context;
 
-    return fseek(file, offset, SEEK_SET) == 0 && fwrite(data, 1, bytes, file) == bytes;
+#ifdef __AROS__
+    if (fseeko64(file, offset, SEEK_SET) != 0)
+#else
+    if (fseeko(file, offset, SEEK_SET) != 0)
+#endif
+        return 0;
+    return fwrite(data, 1, bytes, file) == bytes;
 }
+
+#ifndef __AROS__
+static int ExtendImage(void *context, uint64_t bytes)
+{
+    FILE *file = context;
+
+    return ftruncate(fileno(file), bytes) == 0;
+}
+#endif
 
 static int FlushImage(void *context)
 {
@@ -93,7 +109,7 @@ static int CreateImage(const char *path, const char *label, const char *size, co
 {
     char *end, *directory = NULL, *temporary = NULL;
     unsigned long mib;
-    uint64_t partition_start;
+    uint64_t bytes, partition_start;
     struct stat existing;
     struct timeval now;
     int ok = 0, reserved = 0;
@@ -106,10 +122,14 @@ static int CreateImage(const char *path, const char *label, const char *size, co
         fprintf(stderr, "Image size must be %u to %u MiB\n", NTFS_FORMAT_MIN_MIB, NTFS_FORMAT_MAX_MIB);
         return 0;
     }
+    bytes = (uint64_t)mib * 1024 * 1024;
+#ifndef __AROS__
+    output.extend = ExtendImage;
+#endif
     errno = 0;
     partition_start = strtoull(start, &end, 10);
     if (!*start || *end || errno || strspn(start, "0123456789") != strlen(start) ||
-        !JournalPartitionStartFits(partition_start, mib * 1024u * 1024u + NTFS_JOURNAL_UNITS * IMAGE_CLUSTER)) {
+        !JournalPartitionStartFits(partition_start, bytes + NTFS_JOURNAL_UNITS * IMAGE_CLUSTER)) {
         fputs("Partition start must be a decimal 512-byte sector on a 4 KiB boundary within the device address range\n",
               stderr);
         return 0;
@@ -142,7 +162,7 @@ static int CreateImage(const char *path, const char *label, const char *size, co
         goto done;
     }
     output.context = out;
-    ok = FormatNTFS(&output, mib * 1024u * 1024u, label, partition_start) && CheckVolumeImage(out);
+    ok = FormatNTFS(&output, bytes, label, partition_start) && CheckVolumeImage(out);
     if (fclose(out) != 0)
         ok = 0;
     if (!ok)

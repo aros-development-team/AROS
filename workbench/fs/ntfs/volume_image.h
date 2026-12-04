@@ -11,12 +11,12 @@
 #include "ntfs_format.h"
 #include "ntfs_journal_disk.h"
 
-/* First supported raw image profile. Offsets fit in a 32-bit signed long. */
+/* Supported raw image geometry. */
 #define IMAGE_SECTOR 512u
 #define IMAGE_CLUSTER 4096u
 #define IMAGE_RECORD 1024u
 #define IMAGE_MAX_BYTES NTFS_FORMAT_MAX_PARTITION_BYTES
-#define IMAGE_MAX_RECORDS 65536u
+#define IMAGE_MAX_RECORDS NTFS_PROFILE_MAX_MFT_RECORDS
 
 #define AT_STANDARD_INFORMATION 0x10u
 #define AT_ATTRIBUTE_LIST 0x20u

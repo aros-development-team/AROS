@@ -14,7 +14,9 @@
  */
 enum {
     JOURNAL_INDEX_BLOCK = JOURNAL_PAGES,
-    JOURNAL_ROOT_RECORD
+    JOURNAL_ROOT_RECORD,
+    JOURNAL_MFT_HEADER,
+    JOURNAL_MFT_MIRROR
 };
 
 struct JournalImages {
@@ -30,6 +32,7 @@ struct JournalReplay {
     UBYTE *image[NTFS_JOURNAL_SLOTS];
     UQUAD sector[NTFS_JOURNAL_SLOTS];
     ULONG mask;
+    BOOL grows_mft;
 };
 
 BOOL JournalPageFits(const struct FSData *, ULONG kind, UQUAD sector);
