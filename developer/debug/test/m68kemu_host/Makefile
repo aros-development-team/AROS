@@ -492,6 +492,18 @@ test-deletemsgport-shadow-sanitize:
 
 .PHONY: test-deletemsgport-shadow test-deletemsgport-shadow-sanitize
 
+# SetWindowTitles keeps the window and screen title sentinels independently.
+SETWINDOWTITLES_ARGS ?=
+test: test-setwindowtitles test-setwindowtitles-sanitize
+
+test-setwindowtitles:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_setwindowtitles.py" --cc "$(CC)" $(SETWINDOWTITLES_ARGS)
+
+test-setwindowtitles-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_setwindowtitles.py" --cc "$(CC)" --sanitize $(SETWINDOWTITLES_ARGS)
+
+.PHONY: test-setwindowtitles test-setwindowtitles-sanitize
+
 # commodities CreateCxObj object types handed to native code: ordinary fixture in test, sanitizer optional.
 CX_OBJECTS_ARGS ?=
 test: test-cx-objects
