@@ -24,6 +24,7 @@
 #include "m68kemu_intern.h"
 #include "m68kemu_offsets.h"
 #include "m68kemu_shadow.h"
+#include "m68kemu_thunks.h"
 
 /* Shadow table ops (defined in m68kemu_thunks.c) */
 extern ULONG shadow_register(struct M68KEmuContext *ctx, ULONG m68k_addr, void *native, UWORD type);
@@ -102,20 +103,78 @@ static void sync_fields(struct M68KEmuContext *ctx,
     }
 }
 
-/* The program's own task: its stack is the emulated one. Startup code that
-   copies its stack to a bigger one reads the bounds from tc_SPLower and
-   tc_SPUpper (a NULL there made it copy through all memory). */
+/* DOS describes the allocation. Exec describes the active stack, which
+   StackSwap can replace. A native-only task has no guest stack addresses,
+   so its native pr_StackSize stays as copied by layout. */
 void m68k_task_stack(struct M68KEmuContext *ctx, ULONG mtask, struct Task *task)
 {
+    ULONG lower = 0, upper = 0, sp = 0;
     struct M68KTaskState *ts;
 
-    if (!mtask || task != FindTask(NULL))
+    if (!mtask)
         return;
-    /* a stack StackSwap() put the task on is the one it has until it swaps back */
+    if (task == ctx->emu_task || (!ctx->emu_task && task == FindTask(NULL)))
+    {
+        lower = ctx->stack_bottom;
+        upper = ctx->stack_top;
+        if (upper)
+            sp = upper - 4;
+    }
+    else
+    {
+        for (UWORD i = 0; i < ctx->num_shadows; i++)
+            if (ctx->shadow_map[i].native_ptr == task && ctx->shadow_map[i].child_stack_upper)
+            {
+                lower = ctx->shadow_map[i].child_stack_lower;
+                upper = ctx->shadow_map[i].child_stack_upper;
+                sp = upper - M68KEMU_CHILD_STACK_RESERVE - 4;
+                break;
+            }
+    }
+    if (task->tc_Node.ln_Type == NT_PROCESS)
+    {
+        if (upper)
+            m68k_write32(ctx, mtask + M68K_PR_STACKSIZE, upper - lower);
+        m68k_write32(ctx, mtask + M68K_PR_STACKBASE, upper >> 2);
+    }
     ts = m68k_ts_find(ctx, task);
-    m68k_write32(ctx, mtask + 54, ctx->stack_top - 4);   /* tc_SPReg */
-    m68k_write32(ctx, mtask + 58, ts && ts->stk_upper ? ts->stk_lower : ctx->stack_bottom);   /* tc_SPLower */
-    m68k_write32(ctx, mtask + 62, ts && ts->stk_upper ? ts->stk_upper : ctx->stack_top);      /* tc_SPUpper */
+    if (ts)
+    {
+        if (ts->stk_upper)
+        {
+            lower = ts->stk_lower;
+            upper = ts->stk_upper;
+        }
+        if (upper)
+        {
+            if (ctx->eng_active && ctx->eng_caller == task)
+                sp = 0;
+            else
+            {
+                void *cpu = ts->cur_cpu ? ts->cur_cpu : ts->run_cpu;
+                if (cpu)
+                    sp = M68KEmu_GetA(cpu, 7);
+            }
+        }
+    }
+    m68k_write32(ctx, mtask + M68K_TC_SPREG, sp);
+    m68k_write32(ctx, mtask + M68K_TC_SPLOWER, lower);
+    m68k_write32(ctx, mtask + M68K_TC_SPUPPER, upper);
+}
+
+void m68k_set_child_stack(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task,
+                          ULONG lower, ULONG upper)
+{
+    for (UWORD i = 0; mproc && i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == mproc && ctx->shadow_map[i].native_ptr == task)
+        {
+            ctx->shadow_map[i].child_stack_lower = lower;
+            ctx->shadow_map[i].child_stack_upper = upper;
+            if (!upper && task->tc_Node.ln_Type == NT_PROCESS)
+                m68k_write32(ctx, mproc + M68K_PR_STACKSIZE, 0);
+            m68k_task_stack(ctx, mproc, task);
+            return;
+        }
 }
 
 /* Process streams use the same handles as Input() and Output(). Each

@@ -58,6 +58,7 @@ def prepare(source, output):
     header = path('m68kemu_intern.h')
     offsets = path('m68kemu_offsets.h')
     thunks = path('m68kemu_thunks.c')
+    shadow = path('m68kemu_shadow.c')
     tasks = path('m68kemu_tasks.c')
     tags = path('m68kemu_tags.c')
     memory = path('m68kemu_memory.c')
@@ -116,6 +117,15 @@ def prepare(source, output):
     (output / 'registry.inc').write_text('\n'.join(
         extract_function(thunks, name) for name in registry))
     (output / 'process.inc').write_text(extract_function(thunks, 'm68k_process_of'))
+    shadow_text = shadow.read_text()
+    start = shadow_text.index('void m68k_task_stack(')
+    end = shadow_text.index('void m68k_process_streams(', start)
+    line = shadow_text[:start].count('\n') + 1
+    (output / 'task-stack.inc').write_text(
+        f'#line {line} "{shadow.name}"\n' + shadow_text[start:end])
+    exec_stack = ['thunk_exec_FindTask', 'thunk_exec_StackSwap']
+    (output / 'exec-stack.inc').write_text('\n'.join(
+        extract_function(thunks, name) for name in exec_stack))
     lifetime = ['m68k_forget_entry', 'm68k_process_forget']
     (output / 'lifetime.inc').write_text('\n'.join(
         extract_function(tasks, name) for name in lifetime))
@@ -177,9 +187,10 @@ def prepare(source, output):
     def sha(p):
         return hashlib.sha256(p.read_bytes()).hexdigest()
     record = dict(
-        source_inputs={str(p): sha(p) for p in (header, offsets, thunks, tasks, tags, memory, runtime,
+        source_inputs={str(p): sha(p) for p in (header, offsets, thunks, shadow, tasks, tags, memory, runtime,
                                                 *native, doshunks, bptr)},
         actual_functions=children + ['m68k_process_of', 'm68k_bptr_in'] + registry + lifetime + walker + list(seglist),
+        stack_functions=['m68k_task_stack'] + exec_stack,
         actual_structure='struct M68KChild',
         relocation_list='struct HunkRelocGroup, HUNKRELOC_*, struct HunkRelocTable',
         generated={p.name: sha(p) for p in output.glob('*.inc')},
@@ -191,15 +202,15 @@ def prepare(source, output):
     (output / 'source-record.local.json').write_text(json.dumps(record, indent=2) + '\n')
 
 
-def run(args, output):
+def run(args, output, test_name='child_projection'):
     prepare(args.source_root.resolve(), output)
     if args.prepare_only:
         return 0
     command = shlex.split(args.cc) + [
         '-std=c99', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
         '-O1', '-g', '-I' + str(output),
-        str(Path(__file__).with_name('test_child_projection.c')),
-        '-o', str(output / 'test_child_projection'),
+        str(Path(__file__).with_name(f'test_{test_name}.c')),
+        '-o', str(output / f'test_{test_name}'),
     ]
     if args.sanitize:
         command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all',
@@ -209,14 +220,14 @@ def run(args, output):
     env = os.environ.copy()
     env.setdefault('ASAN_OPTIONS', 'detect_leaks=0')
     # Preserve the fixture's failure code; compiler failures raise above.
-    run_args = [str(output / 'test_child_projection')]
+    run_args = [str(output / f'test_{test_name}')]
     if args.projected_input:
         run_args.append('--projected-input')
     return subprocess.run(run_args, env=env).returncode  # nosec B603
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(test_name='child_projection', description=__doc__):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument('--source-root', type=Path,
                         default=Path(__file__).resolve().parents[5])
     parser.add_argument('--build-dir', type=Path)
@@ -228,9 +239,9 @@ def main():
     if args.prepare_only and args.build_dir is None:
         parser.error('--prepare-only requires --build-dir')
     if args.build_dir:
-        return run(args, args.build_dir.resolve())
-    with tempfile.TemporaryDirectory(prefix='m68kemu-child-projection-') as name:
-        return run(args, Path(name) / 'case')
+        return run(args, args.build_dir.resolve(), test_name)
+    with tempfile.TemporaryDirectory(prefix=f'm68kemu-{test_name}-') as name:
+        return run(args, Path(name) / 'case', test_name)
 
 
 if __name__ == '__main__':

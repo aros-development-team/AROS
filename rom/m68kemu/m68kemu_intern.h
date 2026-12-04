@@ -35,6 +35,7 @@ struct M68KLibraryRecord
 #define M68KEMU_LIBBASE_SIZE    0x010000
 #define M68KEMU_HEAP_BASE       0x010400
 #define M68KEMU_STACK_SIZE      (64 * 1024)
+#define M68KEMU_CHILD_STACK_RESERVE 16  /* space above the entry return address */
 #define M68KEMU_ROM_BASE        0xF80000
 #define M68KEMU_ROM_SIZE        0x080000
 #define M68KEMU_ROM_END         (M68KEMU_ROM_BASE + M68KEMU_ROM_SIZE)
@@ -109,6 +110,7 @@ struct M68KTaskState
     struct MinNode node;                  /* on more_tasks when not in the table */
     struct Task *task;                    /* NULL: slot free */
     void   *cur_cpu;                      /* the CPU whose library call is running */
+    void   *run_cpu;                      /* the entry CPU, also visible while the task waits */
     void   *nest_cpu[M68KEMU_MAX_NEST];   /* CPUs for calls from native code into 68k code */
     UWORD   nest_depth;
     struct { ULONG m68k; APTR native; APTR obj; } msgstack[16];   /* methods passed to 68k dispatchers */
@@ -425,6 +427,7 @@ struct M68KEmuContext
         ULONG stream_handle[3];
         UBYTE curdir_valid;
         BPTR  curdir_native;
+        ULONG child_stack_lower, child_stack_upper;   /* a 68k child's allocated stack */
     } shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_shadows;
 
@@ -610,6 +613,7 @@ void  m68k_port_twins_cleanup(struct M68KEmuContext *ctx);
 ULONG m68k_msg_from_native(struct M68KEmuContext *ctx, struct Message *m);
 void  m68k_reply(struct M68KEmuContext *ctx, ULONG mmsg);
 ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task);
+void  m68k_task_stack(struct M68KEmuContext *ctx, ULONG mtask, struct Task *task);
 ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, const ULONG regs[15]);
 ULONG m68k_ioreq_of(struct M68KEmuContext *ctx, APTR native);
 void  m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native);

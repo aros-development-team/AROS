@@ -24,11 +24,13 @@ typedef int BOOL;
 static void fixture_bug(const char *format,...){(void)format;}
 #define bug(...) fixture_bug(__VA_ARGS__)
 #include "constants.inc"
+#include "test_process_stack_abi.h"
 
 struct M68KEmuLibBase { unsigned unused; };
 struct M68KHeapRegion { ULONG start,end,free,avail,mh; };
-struct Task { unsigned id; };
-struct M68KTaskState { struct Task *task; ULONG stk_lower,stk_upper; signed char semsig; };
+#define NT_PROCESS 13
+struct Task { unsigned id; struct { UBYTE ln_Type; } tc_Node; };
+struct M68KTaskState { struct Task *task; ULONG stk_lower,stk_upper; signed char semsig; void *cur_cpu,*run_cpu; };
 struct M68KEmuContext {
     UBYTE *mem; ULONG mem_size;
     struct M68KEmuLibBase *emuBase;
@@ -41,15 +43,20 @@ struct M68KEmuContext {
     UWORD num_own_rps;
     UWORD num_port_twins;
     ULONG m68k_proc;
+    struct Task *emu_task;
+    BOOL eng_active;
+    struct Task *eng_caller;
+    UWORD num_shadows;
+    struct { struct Task *native_ptr; ULONG child_stack_lower,child_stack_upper; } shadow_map[1];
 };
 static struct { struct { UWORD lib_Version,lib_Revision; } LibNode; } execbase={{50,7}};
 #define SysBase (&execbase)
 static unsigned checks,failures,alloc_calls,free_calls,fail_at,gil_calls,hold_calls,list_calls,var_calls;
 static struct { void *p; ULONG size; } blocks[8];
 static unsigned live;
-static struct Task current_task={1},other_task={2},third_task={3};
+static struct Task current_task={1,{NT_PROCESS}},other_task={2,{NT_PROCESS}},third_task={3,{NT_PROCESS}};
 /* the program's tasks with a state of their own; FindTask answers the running one */
-static struct M68KTaskState states[2]={{&current_task,0,0,0},{&other_task,0,0,0}};
+static struct M68KTaskState states[2]={{.task=&current_task},{.task=&other_task}};
 static struct Task *running=&current_task;
 static unsigned find_calls;
 static void check(int ok,const char *label) {
@@ -150,7 +157,8 @@ static void heap_and_shadow(struct M68KEmuContext *c,ULONG expected) {
     check(c->rgn[RGN_FAST].avail==fast&&c->rgn[RGN_CHIP].avail==chip,"allocation/free restores both region counts");
     check(!memcmp(rom,c->mem+M68KEMU_ROM_BASE,16)&&!memcmp(stack,c->mem+c->stack_bottom,64),"heap operations preserve ROM and stack sentinel");
     memset(c->mem+0x8000,0xCC,80);memcpy(task,c->mem+0x8000,80);
-    m68k_task_stack(c,0x8000,&other_task);check(!memcmp(task,c->mem+0x8000,80),"other task shadow is not overwritten");
+    m68k_task_stack(c,0x8000,&other_task);
+    check(!memcmp(task,c->mem+0x8000,54)&&!memcmp(task+66,c->mem+0x8000+66,14),"other task's non-stack fields are preserved");
     m68k_task_stack(c,0x8000,&current_task);
     check(m68k_read32(c,0x8000+54)==33554432u-4&&m68k_read32(c,0x8000+58)==33554432u-expected&&m68k_read32(c,0x8000+62)==33554432u,"actual task shadow publishes requested bounds");
 }
@@ -206,17 +214,21 @@ static void stackswap(void) {
     reset();c=requested(&b,1048576u);check(c!=NULL,"context for the swaps");if(!c)return;
     memset(&r,0,sizeof(r));L0=c->stack_bottom;U0=c->stack_top;
     running=&current_task;states[0].stk_lower=states[0].stk_upper=states[1].stk_lower=states[1].stk_upper=0;
+    c->emu_task=&current_task;
     c->m68k_proc=mtask_of(&current_task);   /* the program's own Process */
     m68k_process_of(c,&current_task);check(bounds(c,&current_task,L0,U0),"no swap: the root stack is published");
     l1=M68KEmu_HeapAlloc(c,4096,0);l2=M68KEmu_HeapAlloc(c,2048,0);s1=M68KEmu_HeapAlloc(c,12,0);s2=M68KEmu_HeapAlloc(c,12,0);
     check(l1&&l2&&s1&&s2,"the caller's stacks and StackSwapStructs");
+    c->num_shadows=1;c->shadow_map[0].native_ptr=&other_task;
+    c->shadow_map[0].child_stack_lower=l2;c->shadow_map[0].child_stack_upper=l2+2048;
+    states[0].cur_cpu=&r;
     sp0=U0-64;sss_set(c,s1,l1,l1+4096,l1+4096);sss_set(c,s2,l2,l2+2048,l2+2048);
     r.a[7]=sp0;swap(c,&r,s1);
     check(r.a[7]==l1+4096,"the first StackSwap moves to the new stack");
     check(rd(c,s1)==L0&&rd(c,s1+4)==U0&&rd(c,s1+8)==sp0,"the structure now holds the old bounds and pointer");
     check(bounds(c,&current_task,l1,l1+4096),"the task publishes the new bounds");
     m68k_process_of(c,&current_task);check(bounds(c,&current_task,l1,l1+4096),"and keeps them through a FindTask refresh");
-    running=&other_task;m68k_process_of(c,&other_task);check(bounds(c,&other_task,L0,U0),"another task still publishes its own");
+    running=&other_task;m68k_process_of(c,&other_task);check(bounds(c,&other_task,l2,l2+2048),"another task still publishes its own");
     running=&current_task;
     r.a[7]=l1+4000;swap(c,&r,s2);
     check(r.a[7]==l2+2048&&bounds(c,&current_task,l2,l2+2048),"a nested StackSwap moves on");
@@ -231,6 +243,7 @@ static void stackswap(void) {
     check(r.a[7]==l1+4096&&rd(c,s1)==l1&&rd(c,s1+4)==l1+4096&&!c->orphan.stk_upper,"the shared fallback state keeps no bounds");
     running=&current_task;
     r.a[7]=sp0;swap(c,&r,0);check(r.a[7]==sp0&&bounds(c,&current_task,L0,U0),"StackSwap(NULL) changes nothing");
+    states[0].cur_cpu=NULL;
     cleanup(c);
     printf("GROUP stackswap: %u failed\n",failures-before);
 }

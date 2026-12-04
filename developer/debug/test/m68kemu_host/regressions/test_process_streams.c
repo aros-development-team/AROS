@@ -27,6 +27,7 @@ typedef int BOOL;
 #define BNULL ((BPTR)0)
 #define MKBADDR(p) ((BPTR)(uintptr_t)(p))
 #include "constants.inc"
+#include "test_process_stack_abi.h"
 struct Node { UBYTE ln_Type; };
 struct Task { struct Node tc_Node; };
 struct MsgPort { unsigned unused; };
@@ -45,8 +46,17 @@ struct M68KEmuContext {
     UBYTE mem[16384]; ULONG bump,m68k_proc,seg_start,m68k_argptr,stack_top,stack_bottom;
     ULONG pc_ring[512]; ULONG pc_ring_pos; BOOL fh_refused_said;
     struct Task *emu_task;
+    BOOL eng_active; struct Task *eng_caller;
     unsigned num_shadows; BOOL shadow_full_logged;
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE streams_valid; BPTR stream_native[3]; ULONG stream_handle[3]; } shadow_map[M68KEMU_MAX_SHADOWS];
+    struct {
+        ULONG m68k_addr;
+        void *native_ptr;
+        UWORD type;
+        UBYTE streams_valid;
+        BPTR stream_native[3];
+        ULONG stream_handle[3];
+        ULONG child_stack_lower, child_stack_upper;
+    } shadow_map[M68KEMU_MAX_SHADOWS];
     BPTR *handles; ULONG num_handles;
     unsigned char handle_lock[1024];   /* m68k_bptr_out/m68k_bptr_drop keep the lock marks (M68KEMU_MAX_HANDLES) */
     char program_name[108];
@@ -124,8 +134,9 @@ static void shadow_sync(struct M68KEmuContext *ctx,const struct M68KStructLayout
         memset(ctx->mem+a+task_rows[i].off,task_rows[i].off==M68K_TC_USERDATA?0xde:0,task_rows[i].size);
 }
 /* The actual stack-bounds publisher; no task here has a StackSwap() state. */
-struct M68KTaskState {ULONG stk_lower,stk_upper;};
+struct M68KTaskState {ULONG stk_lower,stk_upper;void *cur_cpu,*run_cpu;};
 static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx,struct Task *task) {(void)ctx;(void)task;return NULL;}
+static ULONG M68KEmu_GetA(void *cpu,int n) {(void)cpu;(void)n;abort();}
 #include "task-stack.inc"
 static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG addr)
 { (void)ctx; (void)task; (void)addr; }
@@ -424,6 +435,8 @@ static void test_stack_bounds(void) {
     struct M68KEmuContext ctx;unsigned before=failures;ULONG a,b;
     a=start(&ctx);
     check(a&&read32(&ctx,a+58)==ctx.stack_bottom&&read32(&ctx,a+62)==ctx.stack_top&&read32(&ctx,a+54)==ctx.stack_top-4,"the root Process publishes the emulated stack's bounds");
+    check(a&&read32(&ctx,a+M68K_PR_STACKSIZE)==ctx.stack_top-ctx.stack_bottom&&
+          read32(&ctx,a+M68K_PR_STACKBASE)==ctx.stack_top/4,"the initial ExecBase Process publishes the emulated allocation");
     m68k_write32(&ctx,a+58,0x00400000);m68k_write32(&ctx,a+62,0x00440034);m68k_write32(&ctx,a+M68K_TC_USERDATA,0x13572468);
     refresh(&ctx,current,2);
     check(read32(&ctx,a+58)==0x00400000&&read32(&ctx,a+62)==0x00440034,"bounds the program wrote in its own Process stay through FindTask refreshes");

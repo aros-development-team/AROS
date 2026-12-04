@@ -48,15 +48,23 @@ typedef char seg_size_before_next[(offsetof(struct AROSSegment, seg_Size) + size
 typedef char seg_data_at_header[(offsetof(struct AROSSegment, seg_Data) == AROS_SEG_HEADER) ? 1 : -1];
 #include "constants.inc"
 #include "file-record.inc"
+#include "test_process_stack_abi.h"
 /* struct HunkRelocGroup, the HUNKRELOC_* kinds, struct HunkRelocTable */
 #include "relocs.inc"
 struct Node { UBYTE ln_Type; };
-struct Task { struct Node tc_Node; APTR tc_UserData; };
+struct Task { struct Node tc_Node; APTR tc_UserData; ULONG native_sp[3]; };
 struct MsgPort { int unused; };
 struct Process { struct Task pr_Task; BPTR pr_CLI; struct MsgPort pr_MsgPort; };
 struct TagItem { Tag ti_Tag; IPTR ti_Data; };
 struct M68KStructLayout { UWORD shadow_type; };
-struct M68KTaskState { BPTR home_borrowed; BOOL process; ULONG handler_port[2]; struct MsgPort *handler_native[2]; };
+struct M68KTaskState {
+    BPTR home_borrowed;
+    BOOL process;
+    ULONG handler_port[2];
+    struct MsgPort *handler_native[2];
+    ULONG stk_lower, stk_upper;
+    void *cur_cpu, *run_cpu;
+};
 struct M68KEmuContext {
     UBYTE *mem;
     BPTR *handles;
@@ -67,9 +75,12 @@ struct M68KEmuContext {
     BOOL fh_refused_said;
     struct M68KFileHandle *files;
     ULONG mem_size, m68k_sysbase, m68k_argptr, m68k_proc, seg_start, entry_point;
-    BOOL low_guard, shadow_full_logged, trace_calls, trace_end, faulted;
+    ULONG stack_bottom, stack_top;
+    BOOL low_guard, shadow_full_logged, trace_calls, trace_end, faulted, eng_active;
     APTR emu_task;
+    struct Task *eng_caller;
     APTR native_procs[8];
+    struct M68KTaskState orphan;
     LONG num_children;
     UWORD num_shadows;
 #if HAS_GUEST_SEGLIST
@@ -77,7 +88,15 @@ struct M68KEmuContext {
     UWORD num_guest_segs;
 #endif
     char program_name[32];
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE streams_valid; BPTR stream_native[3]; ULONG stream_handle[3]; } shadow_map[M68KEMU_MAX_SHADOWS];
+    struct {
+        ULONG m68k_addr;
+        void *native_ptr;
+        UWORD type;
+        UBYTE streams_valid;
+        BPTR stream_native[3];
+        ULONG stream_handle[3];
+        ULONG child_stack_lower, child_stack_upper;
+    } shadow_map[M68KEMU_MAX_SHADOWS];
 };
 
 /* where the test puts things in the program's memory */
@@ -98,8 +117,11 @@ static unsigned checks, failures;
 static unsigned logs, low_traps, bugs, unexpected, forbids, permits;
 static struct M68KStructLayout task_layout = { 1 }, port_layout = { 4 };
 static struct Process root, pool[CHILDREN];
+static struct M68KTaskState root_state, child_states[CHILDREN];
 static struct Task *current;        /* the native task that runs now */
 static struct Task *lock_owner;     /* the task that holds the program's lock */
+static struct Task *named_task;
+static void (*guest_probe)(struct M68KEmuContext *, ULONG, ULONG);
 
 /* the program's heap: every block, and whether it is still allocated */
 static struct { ULONG addr, size; BOOL live; unsigned frees, order; struct Task *holder; } blocks[BLOCKS];
@@ -281,22 +303,53 @@ static BOOL vec_is_live(IPTR p)
     return FALSE;
 }
 
-/* The Task field sync, the stack bounds and the stream fields are not under test here. */
-static void shadow_sync(struct M68KEmuContext *ctx, const struct M68KStructLayout *layout, ULONG a, void *native) { (void)ctx; (void)layout; (void)a; (void)native; }
-static void m68k_task_stack(struct M68KEmuContext *ctx, ULONG a, struct Task *task) { (void)ctx; (void)a; (void)task; }
+/* Model the native Task layout's three stack rows. The stream fields are
+   covered in their own fixture. */
+static void shadow_sync(struct M68KEmuContext *ctx, const struct M68KStructLayout *layout, ULONG a, void *native)
+{
+    struct Task *task = native;
+
+    assert(layout == &task_layout);
+    m68k_write32(ctx, a + M68K_TC_SPREG, task->native_sp[0]);
+    m68k_write32(ctx, a + M68K_TC_SPLOWER, task->native_sp[1]);
+    m68k_write32(ctx, a + M68K_TC_SPUPPER, task->native_sp[2]);
+}
 static void m68k_process_streams(struct M68KEmuContext *ctx, ULONG a, struct Task *task) { (void)ctx; (void)a; (void)task; }
 void m68k_process_windowptr(struct M68KEmuContext *ctx, ULONG a, struct Process *proc)
 { (void)ctx; (void)a; (void)proc; }
 APTR m68k_windowptr_in(struct M68KEmuContext *ctx, ULONG a)
 { (void)ctx; (void)a; abort(); } /* This fixture supplies no NP_WindowPtr. */
 static void m68k_process_curdir(struct M68KEmuContext *ctx, ULONG a, struct Task *task) { (void)ctx; (void)a; (void)task; }
-static struct Task *FindTask(const void *name) { (void)name; return current; }
+static struct Task *FindTask(const void *name) { return name ? named_task : current; }
+static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task)
+{
+    (void)ctx;
+    if (task == &root.pr_Task)
+        return &root_state;
+    for (unsigned i = 0; i < CHILDREN; i++)
+        if (task == &pool[i].pr_Task)
+            return &child_states[i];
+    return NULL;
+}
+static struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx)
+{
+    struct M68KTaskState *state = m68k_ts_find(ctx, current);
+    return state ? state : &ctx->orphan;
+}
+struct FixtureCpu { ULONG a[8]; };
+static ULONG M68KEmu_GetA(void *cpu, int n) { return ((struct FixtureCpu *)cpu)->a[n]; }
+static void M68KEmu_SetA(void *cpu, int n, ULONG value) { ((struct FixtureCpu *)cpu)->a[n] = value; }
+#define THUNK_A(n) M68KEmu_GetA(cpu, n)
+#define THUNK_SET_A(n, value) M68KEmu_SetA(cpu, n, value)
+#define THUNK_PTR(n) (THUNK_A(n) ? m68k_to_host(ctx, THUNK_A(n)) : NULL)
+#include "task-stack.inc"
 static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG addr)
 { (void)ctx; (void)task; (void)addr; }
 /* The guest pr_MsgPort bytes are checked by the process port regression. */
 static void m68k_process_port(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task)
 { (void)ctx; (void)mproc; (void)task; }
 #include "process.inc"
+#include "exec-stack.inc"
 #include "lifetime.inc"
 #include "tags.inc"
 
@@ -332,10 +385,6 @@ static void m68k_gil_release(struct M68KEmuContext *ctx)
     lock_owner = NULL;
 }
 
-static struct M68KTaskState parent_state, child_ts;
-static struct Task *state_owner;   /* the one task with a task state here: parent_state */
-static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task) { (void)ctx; return task && task == state_owner ? &parent_state : NULL; }
-static struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx) { (void)ctx; return &child_ts; }
 static void m68k_home_done(struct M68KEmuContext *ctx, BPTR foreign) { (void)ctx; (void)foreign; }
 static void m68k_ts_drop(struct M68KEmuContext *ctx) { (void)ctx; ++ts_drops; }
 static void m68k_input_task_end(struct M68KEmuContext *ctx) { (void)ctx; }
@@ -359,6 +408,8 @@ static ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stac
     runs[guest_runs].found = guest_of(ctx, current);
     runs[guest_runs].watched_live = watch_row >= 0 && blocks[watch_row].live && blocks[watch_row + 1].live;
     ++guest_runs;
+    if (guest_probe)
+        guest_probe(ctx, entry, stacktop);
     return run_result;
 }
 
@@ -634,10 +685,14 @@ static void reset(struct M68KEmuContext *ctx)
     memset(runs, 0, sizeof(runs));
     memset(pool, 0, sizeof(pool));
     memset(&root, 0, sizeof(root));
+    memset(&root_state, 0, sizeof(root_state));
+    memset(child_states, 0, sizeof(child_states));
     memset(ctx->mem, 0, ctx->mem_size);
     memset(ctx->shadow_map, 0, sizeof(ctx->shadow_map));
     memset(ctx->native_procs, 0, sizeof(ctx->native_procs));
     ctx->num_shadows = 0;
+    ctx->eng_active = FALSE;
+    ctx->eng_caller = NULL;
 #if HAS_GUEST_SEGLIST
     memset(ctx->guest_segs, 0, sizeof(ctx->guest_segs));
     ctx->num_guest_segs = 0;
@@ -649,12 +704,16 @@ static void reset(struct M68KEmuContext *ctx)
     ctx->m68k_argptr = 0;
     ctx->seg_start = 0;
     ctx->entry_point = 0;
+    ctx->stack_top = MEMORY;
+    ctx->stack_bottom = MEMORY - 0x18008;
     ctx->low_guard = TRUE;
     ctx->trace_calls = ctx->trace_end = ctx->faulted = FALSE;
     ctx->num_children = 0;
     ctx->program_name[0] = 0;
     root.pr_Task.tc_Node.ln_Type = NT_PROCESS;
     current = &root.pr_Task;
+    named_task = NULL;
+    guest_probe = NULL;
     lock_owner = current;
     ctx->emu_task = current;
     ctx->m68k_proc = ROOT;
@@ -1638,22 +1697,19 @@ static void test_handler_pair(struct M68KEmuContext *ctx)
     static struct MsgPort console, filesys;
 
     reset(ctx);
-    parent_state.handler_port[0] = 0x5000;
-    parent_state.handler_native[0] = &console;
-    parent_state.handler_port[1] = 0x5040;
-    parent_state.handler_native[1] = &filesys;
-    memset(&child_ts, 0, sizeof(child_ts));
-    state_owner = &root.pr_Task;
+    root_state.handler_port[0] = 0x5000;
+    root_state.handler_native[0] = &console;
+    root_state.handler_port[1] = 0x5040;
+    root_state.handler_native[1] = &filesys;
     tags_begin();
     tag(ctx, NP_Entry, ENTRY);
     tag(ctx, TAG_DONE, 0);
     check(create(ctx) != 0, "a child is created by a process that set fh_Type ports");
     (void)run_child(0);
-    check(child_ts.handler_port[0] == 0x5000 && child_ts.handler_native[0] == &console &&
-          child_ts.handler_port[1] == 0x5040 && child_ts.handler_native[1] == &filesys,
+    check(child_states[0].handler_port[0] == 0x5000 && child_states[0].handler_native[0] == &console &&
+          child_states[0].handler_port[1] == 0x5040 && child_states[0].handler_native[1] == &filesys,
           "the child starts with its creator's console and file system pairs");
-    state_owner = NULL;
-    memset(&parent_state, 0, sizeof(parent_state));
+    memset(&root_state, 0, sizeof(root_state));
 }
 
 int main(int argc, char **argv)

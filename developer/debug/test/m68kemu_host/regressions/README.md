@@ -208,6 +208,21 @@ compile the native launch translation unit, model native struct layouts or
 locks, execute the CPU, or qualify a complete library or application.
 
 
+## Process stack fields
+
+I use `make test-process-stack` to check the guest Process stack projection
+and `make test-process-stack-sanitize` to run the same cases with ASan and
+UBSan. I can point the runner at a different source tree with
+`PROCESS_STACK_ARGS="--source-root /path/to/AROS"`.
+
+The fixture uses the real Process lookup, stack publisher, CreateNewProc,
+CreateProc, child entry, FindTask and StackSwap bridge code. I check the
+root allocation and launcher handoff, the child's stack before it runs and
+from its entry and exit code, named lookups, a swap and restore, and cleared
+addresses after the child returns. I use a modeled native scheduler and
+guest A7 register for these checks.
+
+
 ## Pointers returned by native functions
 
 Run from the repository root:

@@ -507,13 +507,24 @@ ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task)
     }
     /* one shadow per task: programs call FindTask(NULL) in their loops */
     for (UWORD i = 0; i < ctx->num_shadows; i++)
-        if (ctx->shadow_map[i].native_ptr == task && ctx->shadow_map[i].type == layout->shadow_type)
+        if (ctx->shadow_map[i].native_ptr == task && ctx->shadow_map[i].type == layout->shadow_type &&
+            (!ctx->emu_task || ctx->shadow_map[i].m68k_addr != ctx->m68k_proc))
         {
-            shadow_sync(ctx, layout, ctx->shadow_map[i].m68k_addr, task);
-            m68k_task_stack(ctx, ctx->shadow_map[i].m68k_addr, task);
-            m68k_process_streams(ctx, ctx->shadow_map[i].m68k_addr, task);
-            m68k_process_curdir(ctx, ctx->shadow_map[i].m68k_addr, task);
-            return ctx->shadow_map[i].m68k_addr;
+            ULONG m68k = ctx->shadow_map[i].m68k_addr;
+            /* Keep bounds the guest program wrote directly in its Task. */
+            ULONG lower = m68k_read32(ctx, m68k + 58);
+            ULONG upper = m68k_read32(ctx, m68k + 62);
+
+            shadow_sync(ctx, layout, m68k, task);
+            m68k_task_stack(ctx, m68k, task);
+            if (lower && upper)
+            {
+                m68k_write32(ctx, m68k + 58, lower);
+                m68k_write32(ctx, m68k + 62, upper);
+            }
+            m68k_process_streams(ctx, m68k, task);
+            m68k_process_curdir(ctx, m68k, task);
+            return m68k;
         }
     ULONG m68k = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_PROCESS, 0); /* m68k Process size */
     if (!m68k) return 0;
@@ -582,6 +593,24 @@ static IPTR thunk_exec_FindTask(struct M68KEmuContext *ctx, void *cpu)
 {
     CONST_STRPTR name = (CONST_STRPTR)THUNK_PTR(1);
     return m68k_process_of(ctx, FindTask(name));
+}
+
+static IPTR thunk_exec_FindTaskByPID_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    return m68k_process_of(ctx, FindTaskByPID(THUNK_D(0)));
+}
+
+static IPTR thunk_dos_FindCliProc_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct Process *proc = FindCliProc(THUNK_D(1));
+    ULONG mproc;
+
+    if (!proc)
+        return 0;
+    /* Keep FindCliProc's full Process projection, then translate its stack. */
+    mproc = shadow_create_by_name(ctx, "Process", proc);
+    m68k_task_stack(ctx, mproc, &proc->pr_Task);
+    return mproc;
 }
 
 /* These four Exec calls preserve all guest registers. The dispatcher puts
@@ -2097,31 +2126,31 @@ static IPTR thunk_dos_EndNotify_m(struct M68KEmuContext *ctx, void *cpu)
 static IPTR thunk_exec_StackSwap(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG sss = THUNK_A(0);
-    ULONG newsp, sp = THUNK_A(7);
+    ULONG newsp, sp, proc;
     struct M68KTaskState *ts;
 
-    if (!sss) return 0;
+    if (!sss || !m68k_in_mem(ctx, sss, 12))
+        return 0;
+    sp = THUNK_A(7);
     newsp = m68k_read32(ctx, sss + 8);
     m68k_write32(ctx, sss + 8, sp);
-    THUNK_SET_A(7, newsp);
     /* exec exchanges the bounds too: stk_Lower/stk_Upper with the task's
-       tc_SPLower/tc_SPUpper, so the second call puts both back. They are
-       kept with the task's own state and published explicitly below. */
+       tc_SPLower/tc_SPUpper, so the second call puts both back. Obtain the
+       old bounds before changing A7 or publishing the new stack. */
     ts = m68k_ts(ctx);
-    if (ts != &ctx->orphan && m68k_in_mem(ctx, sss, 12))
+    if (ts != &ctx->orphan && (proc = m68k_process_of(ctx, FindTask(NULL))))
     {
         ULONG lower = m68k_read32(ctx, sss), upper = m68k_read32(ctx, sss + 4);
 
-        m68k_write32(ctx, sss, ts->stk_upper ? ts->stk_lower : ctx->stack_bottom);
-        m68k_write32(ctx, sss + 4, ts->stk_upper ? ts->stk_upper : ctx->stack_top);
+        m68k_write32(ctx, sss, m68k_read32(ctx, proc + M68K_TC_SPLOWER));
+        m68k_write32(ctx, sss + 4, m68k_read32(ctx, proc + M68K_TC_SPUPPER));
         ts->stk_lower = lower;
         ts->stk_upper = upper;
-
-        struct Task *task = FindTask(NULL);
-        ULONG proc = m68k_process_of(ctx, task);
-        if (proc == ctx->m68k_proc)
-            m68k_task_stack(ctx, proc, task);
+        m68k_write32(ctx, proc + M68K_TC_SPLOWER, lower);
+        m68k_write32(ctx, proc + M68K_TC_SPUPPER, upper);
+        m68k_write32(ctx, proc + M68K_TC_SPREG, newsp);
     }
+    THUNK_SET_A(7, newsp);
     return 0;
 }
 
@@ -2511,6 +2540,7 @@ const struct M68KThunkEntry m68kemu_thunks_exec[] = {
     {  90, thunk_exec_MakeFunctions },
     { 396, thunk_exec_AddLibrary },
     { 294, thunk_exec_FindTask },
+    { 996, thunk_exec_FindTaskByPID_m },
     { 132, thunk_exec_Forbid },
     { 120, thunk_exec_Disable_m },
     { 126, thunk_exec_Enable_m },
@@ -4459,6 +4489,7 @@ static IPTR thunk_dos_StrToDate_m(struct M68KEmuContext *ctx, void *cpu)
 const struct M68KThunkEntry m68kemu_thunks_dos[] = {
     { 534, thunk_dos_GetArgStr_m },
     { 540, thunk_dos_SetArgStr_m },
+    { 546, thunk_dos_FindCliProc_m },
     { 294, thunk_dos_SelectInput_m },
     { 300, thunk_dos_SelectOutput_m },
     { 192, thunk_dos_DateStamp_m },

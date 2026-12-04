@@ -105,6 +105,8 @@ struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task
 void  m68k_ts_main(struct M68KEmuContext *) {}
 void  m68k_chipset_wake_waiters(struct M68KEmuContext *) {}
 #endif
+ULONG m68k_process_of(struct M68KEmuContext *, struct Task *) { return 0; }
+void  m68k_task_stack(struct M68KEmuContext *, ULONG, struct Task *) {}
 void  m68k_ts_drop(struct M68KEmuContext *) {}
 void  m68k_input_task_end(struct M68KEmuContext *) {}
 void  m68k_program_stop(struct M68KEmuContext *ctx, BOOL fault)

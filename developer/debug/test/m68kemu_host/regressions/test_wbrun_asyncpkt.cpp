@@ -214,7 +214,7 @@ BPTR m68k_main_home_borrowed(struct M68KEmuContext *) { return BNULL; }
 void m68k_home_caller_set(struct M68KEmuContext *, BPTR) {}
 void m68k_home_caller_done(struct M68KEmuContext *, BPTR) {}
 void m68k_restore_windowptr(struct M68KEmuContext *) {}
-void shadow_init_execbase(struct M68KEmuContext *, ULONG, struct ExecBase *) {}
+ULONG shadow_init_execbase(struct M68KEmuContext *, ULONG, void *) { return 0; }
 void shadow_destroy(struct M68KEmuContext *, const struct M68KStructLayout *, ULONG) {}
 
 void m68k_watchdog_start(struct M68KEmuContext *ctx)
