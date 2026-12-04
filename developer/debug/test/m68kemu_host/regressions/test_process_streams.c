@@ -153,6 +153,7 @@ static void PutMsg(struct MsgPort *port,void *message) {(void)port;(void)message
 static LONG M68KEmu_Execute(struct M68KEmuContext *ctx) {(void)ctx;++executes;return 17;}
 static void m68k_wbstartup_done(struct M68KEmuContext *ctx) {(void)ctx;++wb_done;}
 static void m68k_home_caller_set(struct M68KEmuContext *ctx, BPTR home) {(void)ctx;(void)home;}
+static void m68k_chipset_settings(struct M68KEmuContext *ctx) {(void)ctx;}
 static void m68k_home_caller_done(struct M68KEmuContext *ctx, BPTR home) {(void)ctx;(void)home;}
 static void UnLock(BPTR dir) {(void)dir;++unlocks;}
 static void m68k_restore_windowptr(struct M68KEmuContext *ctx) {(void)ctx;++restores;}

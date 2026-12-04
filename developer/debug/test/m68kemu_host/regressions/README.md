@@ -2154,9 +2154,11 @@ setting. It needs Python 3.9+ and a C++20 compiler.
 The same checks run on the base and candidate. They cover default silence,
 normal register values, custom byte lanes and ignored writes, CIA mirrors,
 per-program isolation, and the complete sorted report at context close. The
-base is expected to fail the two checks that require a histogram. The runner
-accepts `--prepare-only --build-dir /tmp/chipset-regtrace` for extraction
-without compiling. The fixture needs no Moira checkout.
+fixture also runs both Workbench launch paths and checks that the trace
+setting is read once before the startup message is queued. A second start
+still resets DMACON and preserves the trace choice. The runner accepts
+`--prepare-only --build-dir /tmp/chipset-regtrace` for extraction without
+compiling. The fixture needs no Moira checkout.
 
 ## Chipset blitter
 

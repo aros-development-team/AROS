@@ -17,15 +17,18 @@
 #include "m68kemu_offsets.h"
 
 static const char *trace_setting;
+static const char *trace_setting_after_queue;
 static LONG dos_error;
 static std::string serial_log;
 static unsigned checks, failures;
+static unsigned trace_reads, trace_reads_at_queue;
 static constexpr UWORD blitter_dma = 0x0040;
 
 [[maybe_unused]] static LONG trace_get_var(CONST_STRPTR name, STRPTR buffer, LONG size, ULONG flags)
 {
     if (std::strcmp(reinterpret_cast<const char *>(name), "M68KEMU_TRACE_CHIPSET") != 0 || flags != 0)
         std::abort();
+    ++trace_reads;
     dos_error = 123;
     if (!trace_setting)
         return -1;
@@ -105,6 +108,145 @@ static void expect_log(const char *label, const char *expected)
         std::fprintf(stderr, "Expected:\n%sActual:\n%s\n", expected, serial_log.c_str());
     check(label, serial_log == expected);
     serial_log.clear();
+}
+
+/* Process and DOS substitutes for the extracted launch functions. */
+struct Process
+{
+    struct
+    {
+        Node tc_Node;
+        APTR tc_UserData;
+    } pr_Task;
+    MsgPort pr_MsgPort;
+    BPTR pr_CLI, pr_CES;
+};
+
+static Process caller_process;
+static Process *current_process = &caller_process;
+static Message *queued_message;
+static constexpr UBYTE NT_PROCESS = 13;
+static constexpr ULONG TAG_IGNORE = 1, TAG_USER = 1UL << 31;
+/* dos/dostags.h values. The host stub header carries only the seglist tags. */
+static constexpr ULONG NP_Dummy = TAG_USER + 1000;
+static constexpr ULONG NP_FreeSeglist = NP_Dummy + 2, NP_Entry = NP_Dummy + 3, NP_Input = NP_Dummy + 4,
+                       NP_Output = NP_Dummy + 5, NP_CloseInput = NP_Dummy + 6, NP_CloseOutput = NP_Dummy + 7,
+                       NP_Error = NP_Dummy + 8, NP_CloseError = NP_Dummy + 9, NP_CurrentDir = NP_Dummy + 10,
+                       NP_Name = NP_Dummy + 12, NP_HomeDir = NP_Dummy + 16, NP_Cli = NP_Dummy + 18,
+                       NP_Arguments = NP_Dummy + 21, NP_Synchronous = NP_Dummy + 23, NP_UserData = NP_Dummy + 26;
+
+#undef FindTask
+#define FindTask(name) (current_process)
+
+static void PutMsg(MsgPort *port, Message *message)
+{
+    if (port != &current_process->pr_MsgPort || queued_message || !message)
+        std::abort();
+    trace_reads_at_queue = trace_reads;
+    queued_message = message;
+    trace_setting = trace_setting_after_queue;
+}
+
+static Process *CreateNewProc(const TagItem *tags)
+{
+    Process child = {};
+    LONG (*entry)() = nullptr;
+
+    for (const TagItem *tag = tags; tag->ti_Tag != TAG_DONE; ++tag)
+    {
+        if (tag->ti_Tag == NP_Entry)
+            entry = reinterpret_cast<LONG (*)()>(tag->ti_Data);
+        if (tag->ti_Tag == NP_UserData)
+            child.pr_Task.tc_UserData = reinterpret_cast<APTR>(tag->ti_Data);
+    }
+    if (!entry || !child.pr_Task.tc_UserData)
+        std::abort();
+    current_process = &child;
+    entry();
+    current_process = &caller_process;
+    return current_process;
+}
+
+static BPTR SetProgramDir(BPTR) { return BNULL; }
+static BPTR CurrentDir(BPTR) { return BNULL; }
+static BPTR DupLock(BPTR lock) { return lock; }
+static BPTR Input() { return BNULL; }
+static BPTR Output() { return BNULL; }
+static void UnLock(BPTR) {}
+
+const M68KThunkEntry m68kemu_thunks_exec[] = {{0, nullptr}};
+const M68KThunkEntry m68kemu_thunks_dos[] = {{0, nullptr}};
+const M68KThunkEntry m68kemu_thunks_exec_gen[] = {{0, nullptr}};
+const M68KThunkEntry m68kemu_thunks_dos_gen[] = {{0, nullptr}};
+const ULONG m68kemu_thunks_exec_count = 0, m68kemu_thunks_dos_count = 0;
+const ULONG m68kemu_thunks_exec_gen_count = 0, m68kemu_thunks_dos_gen_count = 0;
+
+ULONG M68KEmu_SetupLibBase(M68KEmuContext *, UWORD, const char *, UWORD,
+                          const M68KThunkEntry *, ULONG, const M68KThunkEntry *, ULONG)
+{
+    return 0x400;
+}
+
+ULONG M68KEmu_HeapAlloc(M68KEmuContext *, ULONG, ULONG) { std::abort(); }
+void M68KEmu_AutoOpenLibs(M68KEmuContext *) {}
+ULONG shadow_init_execbase(M68KEmuContext *, ULONG, void *) { return 0; }
+void m68k_low_write_trap(M68KEmuContext *, ULONG, const char *) { std::abort(); }
+BPTR m68k_main_home_borrowed(M68KEmuContext *) { return BNULL; }
+void m68k_home_done(M68KEmuContext *, BPTR) {}
+void m68k_home_caller_set(M68KEmuContext *, BPTR) {}
+void m68k_home_caller_done(M68KEmuContext *, BPTR) {}
+void m68k_restore_windowptr(M68KEmuContext *) {}
+
+void m68k_wbstartup_done(M68KEmuContext *ctx)
+{
+    queued_message = nullptr;
+    ctx->wb_queued = FALSE;
+}
+
+LONG M68KEmu_Execute(M68KEmuContext *ctx)
+{
+    check("execution begins with the Workbench startup message queued",
+          ctx->wb_queued && queued_message == ctx->wb_startup && queued_message);
+    m68k_chipset_start(ctx);
+    return 17;
+}
+
+#include "regtrace_launch.inc"
+#undef FindTask
+
+static void test_workbench_launch(ULONG stack_size, bool enabled)
+{
+    auto ctx = std::make_unique<M68KEmuContext>();
+    AROSMoira cpu(ctx.get());
+    M68KEmuLibBase base = {};
+    Message startup = {};
+    UBYTE ram[8] = {};
+
+    ctx->mem = ram;
+    ctx->mem_size = sizeof(ram);
+    ctx->wb_startup = &startup;
+    trace_setting = enabled ? "1" : "0";
+    trace_setting_after_queue = enabled ? "0" : "1";
+    trace_reads = trace_reads_at_queue = 0;
+
+    check("Workbench launch returns the execution result",
+          setup_and_execute(ctx.get(), 0x800, nullptr, 0, stack_size, nullptr, BNULL, &base) == 17);
+    check("Workbench launch reads the trace setting before PutMsg", trace_reads_at_queue == 1);
+    check("chipset start makes no GetVar call with the message queued",
+          trace_reads == trace_reads_at_queue);
+
+    cpu.write8(0xBFE201, 0x39);
+    const unsigned reads_after_launch = trace_reads;
+    const UWORD initial_dmacon = ctx->chipset.dmacon;
+    ctx->chipset.dmacon = 0;
+    m68k_chipset_start(ctx.get());
+    check("a second start makes no GetVar call", trace_reads == reads_after_launch);
+    check("a second start resets DMACON", initial_dmacon && ctx->chipset.dmacon == initial_dmacon);
+    cpu.write8(0xBFE201, 0x39);
+    m68k_chipset_close(ctx.get());
+    expect_log("the pre-queue trace setting controls the report",
+               enabled ? "[m68kemu] chipset trace 68k program registers=1\n"
+                         "[m68kemu] chipset BFE201 r=0 w=2\n" : "");
 }
 
 static void test_disabled(const char *setting)
@@ -198,6 +340,10 @@ int main()
     test_disabled("0");
     test_disabled("10");
     test_histogram();
+    test_workbench_launch(0, true);
+    test_workbench_launch(0, false);
+    test_workbench_launch(4096, true);
+    test_workbench_launch(4096, false);
     std::printf("%u/%u chipset register trace checks passed\n", checks - failures, checks);
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

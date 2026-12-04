@@ -127,6 +127,7 @@ struct M68KChipset
     UBYTE   beam_lof;   /* long frame flag (toggled each frame) */
 
     ULONG cia_trace;           /* shared with the Image trace limit */
+    UBYTE regtrace_read;
     struct M68KChipsetTrace *regtrace; /* allocated only when tracing */
 };
 
@@ -141,6 +142,8 @@ static inline BOOL m68k_chipset_mapped(ULONG addr)
 extern "C" {
 #endif
 
+/* Read DOS settings before queueing a Workbench startup message. */
+void  m68k_chipset_settings(struct M68KEmuContext *ctx);
 void  m68k_chipset_start(struct M68KEmuContext *ctx);
 /* Byte accesses decode CIA and custom chip addresses. Word accesses are
    custom chip only and take the word-aligned offset in the custom page. */

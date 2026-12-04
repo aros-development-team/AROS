@@ -195,12 +195,17 @@ static UWORD custom_setclr(UWORD old, UWORD value, UWORD mask)
     return (value & INTF_SETCLR) ? old | bits : old & ~bits;
 }
 
-static void chipset_trace_start(struct M68KEmuContext *ctx)
+void m68k_chipset_settings(struct M68KEmuContext *ctx)
 {
     char trace[4] = {0};
-    LONG error = IoErr();
-    LONG length = GetVar((CONST_STRPTR)"M68KEMU_TRACE_CHIPSET", (STRPTR)trace, sizeof(trace), 0);
+    LONG error, length;
 
+    if (ctx->chipset.regtrace_read)
+        return;
+    ctx->chipset.regtrace_read = TRUE;
+
+    error = IoErr();
+    length = GetVar((CONST_STRPTR)"M68KEMU_TRACE_CHIPSET", (STRPTR)trace, sizeof(trace), 0);
     SetIoErr(error);
     if (length == 1 && trace[0] == '1')
     {
@@ -212,8 +217,7 @@ static void chipset_trace_start(struct M68KEmuContext *ctx)
 
 void m68k_chipset_start(struct M68KEmuContext *ctx)
 {
-    if (!ctx->chipset.regtrace)
-        chipset_trace_start(ctx);
+    m68k_chipset_settings(ctx);
 
     /* Exec starts with both master enables and both CIA servers enabled. */
     ctx->chipset.dmacon = DMA_MASTER | DMA_BLITTER;
