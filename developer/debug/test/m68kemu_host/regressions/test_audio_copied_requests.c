@@ -469,6 +469,7 @@ static void M68KEmu_HeapFree(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
     if (addr == COPY && size == IOA_SIZE)
         copy_storage_in_use = FALSE;
 }
+static void imsg_copy_freed(struct M68KEmuContext *ctx, ULONG addr) {}
 #include "audio_thunks.inc"
 
 static void send_copy(struct M68KEmuContext *ctx, struct Cpu *cpu)

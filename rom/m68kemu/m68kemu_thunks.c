@@ -365,11 +365,34 @@ static IPTR thunk_exec_AllocMem(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)M68KEmu_HeapAlloc(ctx, size, reqs);
 }
 
+/* A program that frees the copy of an IntuiMessage it took gives the
+   message up. The copy has an entry only between the take and the reply,
+   so the native message has not been replied: it is replied now and the
+   entry goes. Otherwise the entry would outlive the block, and the next
+   copy given the same address would find the old message first. The
+   layout is looked up only for a freed address that has an entry. */
+static void imsg_copy_freed(struct M68KEmuContext *ctx, ULONG addr)
+{
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == addr)
+        {
+            const struct M68KStructLayout *iml = shadow_find_layout("IntuiMessage");
+
+            if (iml && ctx->shadow_map[i].type == iml->shadow_type)
+            {
+                ReplyMsg((struct Message *)ctx->shadow_map[i].native_ptr);
+                ctx->shadow_map[i] = ctx->shadow_map[--ctx->num_shadows];
+                return;
+            }
+        }
+}
+
 /* -210: FreeMem(A1=memoryBlock, D0=byteSize) */
 static IPTR thunk_exec_FreeMem(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG addr = THUNK_A(1);
     ULONG size = THUNK_D(0);
+    imsg_copy_freed(ctx, addr);
     M68KEmu_HeapFree(ctx, addr, size);
     return 0;
 }
@@ -1133,7 +1156,11 @@ static IPTR thunk_exec_AllocVec(struct M68KEmuContext *ctx, void *cpu)
 static IPTR thunk_exec_FreeVec(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG addr = THUNK_A(1);
-    if (addr) M68KEmu_HeapFree(ctx, addr, 0);
+    if (addr)
+    {
+        imsg_copy_freed(ctx, addr);
+        M68KEmu_HeapFree(ctx, addr, 0);
+    }
     return 0;
 }
 

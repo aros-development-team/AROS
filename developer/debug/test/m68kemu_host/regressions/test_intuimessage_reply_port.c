@@ -3,8 +3,9 @@
 
     The 68k copy of a native IntuiMessage and its reply port. The copy shows a reply port when the native message has one:
     the same 68k address for the same native port every time, a copy that reads as an empty MsgPort, and PutMsg() to it reaches
-    the native port. A message without a reply port shows 0. ReplyMsg on a copy replies once. imsg_to_m68k, the shadow table
-    and the exec message thunks are the production ones; exec, the heap and shadow_create (whose field sync writes 0 into a
+    the native port. A message without a reply port shows 0. ReplyMsg on a copy replies once. A copy the program frees with
+    FreeVec() or FreeMem() replies its message once and leaves no entry, so the next copy at that address and its reply name
+    the next message. imsg_to_m68k, the shadow table and the exec message and memory thunks are the production ones; exec, the heap and shadow_create (whose field sync writes 0 into a
     pointer field it has no entry for) are doubles. No CPU runs. This is not an AROS image test.
 */
 #include <stdint.h>
@@ -18,6 +19,7 @@ typedef intptr_t IPTR; typedef void *APTR; typedef int BOOL;
 #define NT_MESSAGE 5
 #define NT_MSGPORT 4
 #define IDCMP_MENUPICK 0x100
+#define IDCMP_MENUVERIFY 0x2000
 #define IDCMP_MOUSEBUTTONS 0x8
 
 struct Node { struct Node *ln_Succ, *ln_Pred; UBYTE ln_Type; BYTE ln_Pri; char *ln_Name; };
@@ -43,8 +45,9 @@ struct M68KEmuContext
     ULONG num_gadmap, num_menumap;
 };
 
-static ULONG regs_a[2];
+static ULONG regs_a[2], regs_d[1];
 #define THUNK_A(n) regs_a[n]
+#define THUNK_D(n) regs_d[n]
 
 static void bug(const char *f, ...) { (void)f; }
 static void m68k_log(struct M68KEmuContext *ctx, const char *f, ...) { (void)ctx; (void)f; }
@@ -53,6 +56,7 @@ static void m68k_write32(struct M68KEmuContext *ctx, ULONG a, ULONG v)
     ctx->mem[a] = (UBYTE)(v >> 24); ctx->mem[a + 1] = (UBYTE)(v >> 16); ctx->mem[a + 2] = (UBYTE)(v >> 8); ctx->mem[a + 3] = (UBYTE)v;
 }
 static void m68k_write16(struct M68KEmuContext *ctx, ULONG a, UWORD v) { ctx->mem[a] = (UBYTE)(v >> 8); ctx->mem[a + 1] = (UBYTE)v; }
+static UWORD m68k_read16(struct M68KEmuContext *ctx, ULONG a) { return (UWORD)(ctx->mem[a] << 8 | ctx->mem[a + 1]); }
 static ULONG m68k_read32(struct M68KEmuContext *ctx, ULONG a)
 {
     return (ULONG)ctx->mem[a] << 24 | (ULONG)ctx->mem[a + 1] << 16 | (ULONG)ctx->mem[a + 2] << 8 | ctx->mem[a + 3];
@@ -62,7 +66,7 @@ static ULONG m68k_read32(struct M68KEmuContext *ctx, ULONG a)
 #define HEAP_BASE 0x1000
 #define HEAP_SLOTS 64
 static BOOL slot_used[HEAP_SLOTS];
-static int bad_frees;
+static int heap_frees, bad_frees;
 static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *ctx, ULONG size, ULONG req)
 {
     (void)ctx; (void)req;
@@ -78,6 +82,7 @@ static void M68KEmu_HeapFree(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
     if (addr < HEAP_BASE || (addr - HEAP_BASE) % 64 || (addr - HEAP_BASE) / 64 >= HEAP_SLOTS || !slot_used[(addr - HEAP_BASE) / 64])
         { bad_frees++; return; }
     slot_used[(addr - HEAP_BASE) / 64] = FALSE;
+    heap_frees++;
 }
 static BOOL heap_is_free(ULONG addr) { return !slot_used[(addr - HEAP_BASE) / 64]; }
 
@@ -153,7 +158,7 @@ static unsigned checks, failed;
 
 static struct M68KEmuContext ctx;
 static struct MsgPort intui_port;
-static struct IntuiMessage msg_a, msg_b, msg_c, msg_d;
+static struct IntuiMessage msg_a, msg_b, msg_c, msg_d, msg_e, msg_f;
 
 static void native_msg(struct IntuiMessage *m, struct MsgPort *reply)
 {
@@ -166,7 +171,8 @@ static void reply_msg(ULONG m) { regs_a[1] = m; thunk_exec_ReplyMsg(&ctx, NULL);
 
 int main(void)
 {
-    ULONG ma, mb, mc, md, rp;
+    ULONG ma, mb, mc, md, me, mf, plain, rp;
+    int frees;
 
     ctx.mem_size = sizeof ctx.mem;
     intui_port.mp_Node.ln_Type = NT_MSGPORT;
@@ -174,6 +180,7 @@ int main(void)
     intui_port.mp_SigBit = 9;
     native_msg(&msg_a, &intui_port); native_msg(&msg_b, &intui_port);
     native_msg(&msg_c, NULL); native_msg(&msg_d, &intui_port);
+    native_msg(&msg_e, &intui_port); native_msg(&msg_f, &intui_port);
 
     ma = imsg_to_m68k(&ctx, &msg_a);
     rp = m68k_read32(&ctx, ma + 14);
@@ -206,6 +213,38 @@ int main(void)
     thunk_exec_PutMsg_m(&ctx, NULL);
     CHECK(put_count == 1 && put_port == &intui_port && put_msg == &msg_d.ExecMessage && m68k_puts == 0,
           "PutMsg() by hand to mn_ReplyPort reaches the native port with the native message");
+
+    /* the program frees a copy instead of replying to it */
+    frees = heap_frees;
+    regs_a[1] = ma;
+    thunk_exec_FreeVec(&ctx, NULL);
+    CHECK(replies_of(&msg_a) == 1, "FreeVec() of a copy replies its native message once");
+    CHECK(shadow_lookup(&ctx, ma) == NULL, "and leaves no entry for the freed block");
+    CHECK(heap_frees == frees + 1 && heap_is_free(ma), "the block itself is freed once");
+
+    me = imsg_to_m68k(&ctx, &msg_e);
+    CHECK(me == ma, "the next copy is given the freed address");
+    CHECK(shadow_lookup(&ctx, me) == &msg_e, "and that address names the next message");
+    reply_msg(me);
+    CHECK(replies_of(&msg_e) == 1 && replies_of(&msg_a) == 1, "ReplyMsg on it replies the next message, not the freed one again");
+    CHECK(shadow_lookup(&ctx, me) == NULL, "after the reply no entry is left at that address");
+
+    mf = imsg_to_m68k(&ctx, &msg_f);
+    frees = heap_frees;
+    regs_a[1] = mf; regs_d[0] = 52;
+    thunk_exec_FreeMem(&ctx, NULL);
+    CHECK(replies_of(&msg_f) == 1 && shadow_lookup(&ctx, mf) == NULL && heap_frees == frees + 1,
+          "FreeMem() of a copy replies once, drops the entry and frees the block");
+
+    plain = M68KEmu_HeapAlloc(&ctx, 16, 0);
+    {
+        int replies = num_replied;
+        regs_a[1] = plain;
+        thunk_exec_FreeVec(&ctx, NULL);
+        CHECK(num_replied == replies && heap_is_free(plain), "FreeVec() of other memory replies nothing");
+    }
+    CHECK(rp && shadow_lookup(&ctx, rp) == &intui_port, "the reply port copy outlives the messages");
+    CHECK(replies_of(&msg_b) == 1 && replies_of(&msg_c) == 0 && replies_of(&msg_d) == 0, "no message was replied twice or by mistake");
 
     CHECK(bad_frees == 0, "no block was freed that the heap did not hand out");
     printf("m68kemu IntuiMessage reply port: %u checks, %u failed\n", checks, failed);

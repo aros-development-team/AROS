@@ -655,7 +655,7 @@ test-replymsg-owner-sanitize:
 
 .PHONY: test-replymsg-owner test-replymsg-owner-sanitize
 
-# The reply port of the 68k IntuiMessage copy. Plain and sanitizer fixtures both in test.
+# The reply port of the 68k IntuiMessage copy, and copies the program frees. Plain and sanitizer fixtures both in test.
 INTUIMESSAGE_REPLY_PORT_ARGS ?=
 test: test-intuimessage-reply-port test-intuimessage-reply-port-sanitize
 

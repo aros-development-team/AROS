@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the production IntuiMessage copy on messages with and without a reply port, then reply to them and PutMsg() them by hand."""
+"""Run the production IntuiMessage copy on messages with and without a reply port, then reply, PutMsg() and free the copies."""
 # Copyright (C) 2026, The AROS Development Team. All rights reserved.
 # imsg_to_m68k, its reply port helper and the exec message thunks come verbatim from m68kemu_thunks.c; exec, the heap and
 # the shadow layouts are fixture doubles.
@@ -14,8 +14,8 @@ import tempfile
 
 TABLE = ('shadow_register', 'shadow_lookup', 'shadow_remove')
 REQUIRED = ('imsg_to_m68k',
-            'thunk_exec_ReplyMsg', 'thunk_exec_PutMsg_m')
-OPTIONAL = ('imsg_reply_port',)
+            'thunk_exec_ReplyMsg', 'thunk_exec_PutMsg_m', 'thunk_exec_FreeVec', 'thunk_exec_FreeMem')
+OPTIONAL = ('imsg_reply_port', 'imsg_copy_freed')
 OFFSETS = ('M68K_IMSG_IDCMPWINDOW', 'M68K_WIN_MOUSEY', 'M68K_WIN_MOUSEX')
 
 
