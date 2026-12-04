@@ -1272,6 +1272,33 @@ production includes without compiling or executing a test. These focused
 checks do not create a native process, take a real lock, execute the CPU or
 any guest code, or qualify a complete library or application.
 
+## String gadget extension flags
+
+Run from the repository root.
+
+```sh
+make -C developer/debug/test/m68kemu_host test-string-extend-flag
+make -C developer/debug/test/m68kemu_host test-string-extend-flag-sanitize
+```
+
+The ordinary fixture also runs with `make test`. It needs Python 3 and a
+C99 compiler. The optional sanitizer target enables ASan and UBSan.
+Set `PYTHON` and `CC` to select tools. Use
+`STRING_EXTEND_FLAG_ARGS="--source-root /path/to/aros"` to extract the
+production functions from a different source tree. The fixture and its
+layout definitions come from the checkout containing the runner.
+
+The fixture exercises `gadgets_from_m68k()` and `gadgets_sync_back()` with
+the V37 and V36 string extension bits separately and together, a plain
+string, a boolean gadget carrying both bit values, and a string with an
+invalid text buffer. It checks that native strings have a NULL
+`StringInfo.Extension` and both extension bits clear, that the boolean
+gadget retains its bits, and that the guest Flags and Activation words
+match their original values after conversion and writeback. The invalid
+buffer yields a native boolean gadget with NULL `SpecialInfo`. Its native
+Flags retain `GFLG_RELWIDTH | GFLG_SELECTED` and its Activation retains
+`GACT_RELVERIFY`.
+
 ## BOOPSI class stand-ins with the shadow table full
 
 Run from the repository root:
