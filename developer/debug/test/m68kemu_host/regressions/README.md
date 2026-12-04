@@ -2277,7 +2277,8 @@ through the bridge's own stream hook and leave the handle ready for a new
 stream, except over a buffered chunk of unknown size.
 Chunk reads check the full destination span. `IDtoStr` checks its buffer
 and returns the guest address. Scalar chunk registration requires an
-allocated handle. Guest hooks are refused.
+allocated handle, and pair registration checks big-endian longs and bounds.
+Guest hooks are refused.
 
 ## Custom chip and CIA bus parity
 

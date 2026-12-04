@@ -11308,6 +11308,47 @@ static IPTR thunk_iffparse_FreeIFF_m(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+/* PropChunks, StopChunks, CollectionChunks: the (type, id) pairs are
+   big-endian longs in the program's memory, the native call reads a native
+   copy of them. As natively, a count below 1 registers nothing; an array
+   that does not lie in the program's memory is refused. */
+static IPTR iff_pairs(struct M68KEmuContext *ctx, void *cpu, int which)
+{
+    struct IFFHandle *iff;
+    ULONG a = THUNK_A(1);
+    LONG n = (LONG)THUNK_D(0), r, *pairs;
+
+    if (n <= 0)
+        return 0;
+    if (!(iff = iff_in(ctx, THUNK_A(0))) || (ULONG)n > ctx->mem_size / 8 ||
+        !m68k_in_mem(ctx, a, (ULONG)n * 8) || !(pairs = AllocVec((ULONG)n * 8, MEMF_ANY)))
+        return (IPTR)IFFERR_NOMEM;
+    for (LONG i = 0; i < n * 2; i++)
+        pairs[i] = (LONG)m68k_read32(ctx, a + (ULONG)i * 4);
+    r = which == 0 ? PropChunks(iff, pairs, n) :
+        which == 1 ? StopChunks(iff, pairs, n) : CollectionChunks(iff, pairs, n);
+    FreeVec(pairs);
+    return (IPTR)r;
+}
+
+/* -120: PropChunks(A0=iff, A1=propArray, D0=numPairs) */
+static IPTR thunk_iffparse_PropChunks_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    return iff_pairs(ctx, cpu, 0);
+}
+
+/* -132: StopChunks(A0=iff, A1=propArray, D0=numPairs) */
+static IPTR thunk_iffparse_StopChunks_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    return iff_pairs(ctx, cpu, 1);
+}
+
+/* -144: CollectionChunks(A0=iff, A1=propArray, D0=numPairs) */
+static IPTR thunk_iffparse_CollectionChunks_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    return iff_pairs(ctx, cpu, 2);
+}
+
 void m68k_iffparse_cleanup(struct M68KEmuContext *ctx)
 {
     const struct M68KStructLayout *l = shadow_find_layout("IFFHandle");
@@ -11354,8 +11395,11 @@ const struct M68KThunkEntry m68kemu_thunks_iffparse_manual[] = {
     { 102, thunk_iffparse_EntryHandler_m },
     { 108, thunk_iffparse_ExitHandler_m },
     { 114, thunk_iffparse_PropChunk_m },
+    { 120, thunk_iffparse_PropChunks_m },
     { 126, thunk_iffparse_StopChunk_m },
+    { 132, thunk_iffparse_StopChunks_m },
     { 138, thunk_iffparse_CollectionChunk_m },
+    { 144, thunk_iffparse_CollectionChunks_m },
     { 150, thunk_iffparse_StopOnExit_m },
     { 198, thunk_iffparse_SetLocalItemPurge_m },
     { 228, thunk_iffparse_InitIFF_m },

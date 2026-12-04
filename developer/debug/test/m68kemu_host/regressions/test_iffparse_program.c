@@ -989,6 +989,69 @@ static void test_scalar_chunks(void)
     call_a0(54, iff);
 }
 
+static void put_pairs(const ULONG *v, int n)
+{
+    for (int i = 0; i < 2 * n; i++)
+        m68k_write32(&emu, PAIRS + 4 * (ULONG)i, v[i]);
+}
+
+/* the (type, id) arrays of PropChunks, StopChunks and CollectionChunks */
+static void test_pairs(void)
+{
+    static const ULONG props[] = { ID_ILBM, ID_BMHD, ID_ILBM, ID_CMAP };
+    static const ULONG stops[] = { ID_ILBM, ID_BODY }, colls[] = { ID_ILBM, ID_CRNG };
+    int live = heap_live(), absurd = absurd_pairs;
+    ULONG iff = (ULONG)call(30);
+    LONG r;
+
+    put_pairs(props, 2);
+    npairs_seen = 0;
+    regs_a[1] = PAIRS;
+    regs_d[0] = 2;
+    r = (LONG)call_a0(120, iff);
+    CHECK(r == 0 && npairs_seen == 2 && pairs_seen[0][0] == ID_ILBM && pairs_seen[0][1] == ID_BMHD &&
+          pairs_seen[1][0] == ID_ILBM && pairs_seen[1][1] == ID_CMAP,
+          "PropChunks registers the program's pairs (rc %ld, first %#lx %#lx)", (long)r,
+          (unsigned long)pairs_seen[0][0], (unsigned long)pairs_seen[0][1]);
+    put_pairs(stops, 1);
+    npairs_seen = 0;
+    regs_a[1] = PAIRS;
+    regs_d[0] = 1;
+    r = (LONG)call_a0(132, iff);
+    CHECK(r == 0 && npairs_seen == 1 && pairs_seen[0][0] == ID_ILBM && pairs_seen[0][1] == ID_BODY,
+          "StopChunks registers the program's pair (%#lx %#lx)", (unsigned long)pairs_seen[0][0], (unsigned long)pairs_seen[0][1]);
+    put_pairs(colls, 1);
+    npairs_seen = 0;
+    regs_a[1] = PAIRS;
+    regs_d[0] = 1;
+    r = (LONG)call_a0(144, iff);
+    CHECK(r == 0 && npairs_seen == 1 && pairs_seen[0][0] == ID_ILBM && pairs_seen[0][1] == ID_CRNG,
+          "CollectionChunks registers the program's pair (%#lx %#lx)", (unsigned long)pairs_seen[0][0], (unsigned long)pairs_seen[0][1]);
+
+    /* as natively, a count below 1 registers nothing and is no error */
+    npairs_seen = 0;
+    regs_a[1] = PAIRS;
+    regs_d[0] = 0;
+    r = (LONG)call_a0(120, iff);
+    CHECK(r == 0 && npairs_seen == 0, "PropChunks with no pairs: rc %ld, %d registered", (long)r, npairs_seen);
+    regs_d[0] = (ULONG)-1;
+    r = (LONG)call_a0(120, iff);
+    CHECK(r == 0 && npairs_seen == 0, "PropChunks with a negative count: rc %ld, %d registered", (long)r, npairs_seen);
+
+    /* an array that does not lie in the program's memory is refused */
+    regs_d[0] = 0x10000000;
+    r = (LONG)call_a0(120, iff);
+    CHECK(r == IFFERR_NOMEM && absurd_pairs == absurd, "PropChunks with an absurd count is refused (rc %ld)", (long)r);
+    regs_a[1] = MEM_SIZE - 8;
+    regs_d[0] = 2;
+    r = (LONG)call_a0(144, iff);
+    CHECK(r == IFFERR_NOMEM && npairs_seen == 0, "CollectionChunks with pairs past the end of memory is refused (rc %ld)", (long)r);
+    CHECK(null_pairs == 0, "a native call got no array %d times", null_pairs);
+
+    call_a0(54, iff);
+    CHECK(heap_live() == live, "PropChunks and the others leave no block behind");
+}
+
 int main(void)
 {
     emu.mem = memory;
@@ -1002,6 +1065,7 @@ int main(void)
     test_dead_streams();
     test_stream_kinds_and_id();
     test_scalar_chunks();
+    test_pairs();
     CHECK(unsafe_closes == 0 && bad_io_calls == 0, "only valid arguments reached native cleanup and I/O");
     CHECK(heap_errors == 0, "the heap saw %d bad frees", heap_errors);
     printf("%d checks, %d failures\n", checks, failures);
