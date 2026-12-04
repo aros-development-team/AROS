@@ -2633,8 +2633,8 @@ static IPTR thunk_dos_UnLock(struct M68KEmuContext *ctx, void *cpu)
         m68k_lock_refused(ctx, THUNK_D(1), "UnLock");
         return 0;
     }
-    UnLock(l);
-    m68k_bptr_drop(ctx, THUNK_D(1));
+    UnLock(l);   /* every time: native DOS counts the holders of a lock it shares */
+    m68k_lock_release(ctx, THUNK_D(1));
     return 0;
 }
 
@@ -3851,7 +3851,7 @@ static IPTR thunk_dos_DoPkt(struct M68KEmuContext *ctx, void *cpu)
             return DOSFALSE;
         }
         UnLock(l);
-        m68k_bptr_drop(ctx, a1);   /* released as by UnLock */
+        m68k_lock_release(ctx, a1);   /* released as by UnLock */
         return DOSTRUE;
     }
     case ACTION_COPY_DIR:

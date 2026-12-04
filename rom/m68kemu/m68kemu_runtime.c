@@ -85,7 +85,9 @@ void m68k_lock_retire(struct M68KEmuContext *ctx, BPTR b)
 /* Native DOS freed a value itself (FreeDeviceProc with DVPF_UNLOCK,
    MatchEnd, a process that took its lock): the slot that holds it goes, so
    the value is neither passed on later nor taken for a lock if native
-   memory hands the same address out again */
+   memory hands the same address out again. A lock the program was given
+   more than once is shared by native DOS, which counts its holders, so
+   it is still alive: one hold goes and the slot stays */
 void m68k_bptr_drop_native(struct M68KEmuContext *ctx, BPTR b)
 {
     ULONG i;
@@ -95,6 +97,11 @@ void m68k_bptr_drop_native(struct M68KEmuContext *ctx, BPTR b)
     for (i = 0; i < ctx->num_handles; i++)
         if (ctx->handles[i] == b)
         {
+            if (ctx->handle_lock[i] == M68KEMU_LOCK_OWNED && ctx->handle_owned[i] > 1)
+            {
+                ctx->handle_owned[i]--;
+                return;
+            }
             ctx->handles[i] = BNULL;
             ctx->handle_lock[i] = 0;
             return;
@@ -103,13 +110,25 @@ void m68k_bptr_drop_native(struct M68KEmuContext *ctx, BPTR b)
 
 /* A lock a DOS call hands to the program: its handle is marked as owned
    (also a lock the program saw borrowed before, such as the old program
-   directory SetProgramDir() gives up to it) */
+   directory SetProgramDir() gives up to it). Native DOS can return a
+   lock the program already owns (a handler that shares one structure
+   between shared locks): the handle is the same and counts one more hold */
 ULONG m68k_lock_out(struct M68KEmuContext *ctx, BPTR b)
 {
     ULONG v = m68k_bptr_out(ctx, b);
 
     if (v)
-        ctx->handle_lock[(v - M68KEMU_HANDLE_BASE) / 4] = M68KEMU_LOCK_OWNED;
+    {
+        ULONG i = (v - M68KEMU_HANDLE_BASE) / 4;
+
+        if (ctx->handle_lock[i] != M68KEMU_LOCK_OWNED)
+        {
+            ctx->handle_lock[i] = M68KEMU_LOCK_OWNED;
+            ctx->handle_owned[i] = 1;
+        }
+        else if (ctx->handle_owned[i] < 0xFFFF)
+            ctx->handle_owned[i]++;
+    }
     return v;
 }
 
@@ -127,7 +146,10 @@ static ULONG lock_current_out(struct M68KEmuContext *ctx, BPTR b, UBYTE mark)
 
     v = m68k_bptr_out(ctx, b);
     if (v)
+    {
         ctx->handle_lock[(v - M68KEMU_HANDLE_BASE) / 4] = mark;
+        ctx->handle_owned[(v - M68KEMU_HANDLE_BASE) / 4] = 1;   /* read only while owned */
+    }
     return v;
 }
 
@@ -176,6 +198,26 @@ BPTR m68k_lock_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok)
     }
     *ok = FALSE;
     return BNULL;
+}
+
+/* The program freed a lock m68k_lock_in() accepted, and native UnLock()
+   has had it: one hold goes; the slot goes with the last */
+void m68k_lock_release(struct M68KEmuContext *ctx, ULONG v)
+{
+    if (v >= M68KEMU_HANDLE_BASE && v < M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4 && !((v - M68KEMU_HANDLE_BASE) & 3))
+    {
+        ULONG i = (v - M68KEMU_HANDLE_BASE) / 4;
+
+        if (!ctx->handles || i >= ctx->num_handles)
+            return;
+        if (ctx->handle_lock[i] == M68KEMU_LOCK_OWNED && ctx->handle_owned[i] > 1)
+        {
+            ctx->handle_owned[i]--;
+            return;
+        }
+        ctx->handles[i] = BNULL;
+        ctx->handle_lock[i] = 0;
+    }
 }
 
 static BOOL lock_memory_valid(APTR ptr, IPTR size)

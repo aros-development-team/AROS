@@ -328,6 +328,11 @@ struct M68KEmuContext
     #define M68KEMU_LOCK_OWNED     1
     #define M68KEMU_LOCK_BORROWED  2
     UBYTE   handle_lock[M68KEMU_MAX_HANDLES];
+    /* For an owned slot: how many times the program was given the lock
+       and has not freed it yet. Native DOS can hand out the same lock
+       for two holders (a handler that shares one lock structure between
+       shared locks and counts them), so the slot stays until the last */
+    UWORD   handle_owned[M68KEMU_MAX_HANDLES];
     BOOL    lock_refused_said;
     BOOL    lock_read_refused_said;   /* one refusal line for calls that read a lock */
     BPTR    home_kept;                /* run in the caller's process: the program directory the caller puts back and frees by its value */
@@ -428,6 +433,7 @@ BPTR  m68k_main_home_borrowed(struct M68KEmuContext *ctx);
 void  m68k_home_caller_set(struct M68KEmuContext *ctx, BPTR homeDir);
 void  m68k_home_caller_done(struct M68KEmuContext *ctx, BPTR homeDir);
 BPTR  m68k_lock_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok);
+void  m68k_lock_release(struct M68KEmuContext *ctx, ULONG v);
 BPTR  m68k_lock_read(struct M68KEmuContext *ctx, ULONG v, BOOL *ok);
 BPTR  m68k_lock_current_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok);
 void  m68k_lock_refused(struct M68KEmuContext *ctx, ULONG v, const char *what);
