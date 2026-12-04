@@ -377,6 +377,10 @@ struct M68KEmuContext
     #define M68KEMU_LOCK_OWNED     1
     #define M68KEMU_LOCK_BORROWED  2
     UBYTE   handle_lock[M68KEMU_MAX_HANDLES];
+    /* How many times each slot was released (m68k_bptr_drop and the lock
+       releases): a file or clipboard closed and reopened in the same slot
+       at the same native address is not taken for the one it replaced */
+    ULONG   handle_releases[M68KEMU_MAX_HANDLES];
     /* For an owned slot: how many times the program was given the lock
        and has not freed it yet. Native DOS can hand out the same lock
        for two holders (a handler that shares one lock structure between
@@ -416,7 +420,10 @@ struct M68KEmuContext
     LONG    exit_code;
     /* Shadow struct mapping: m68k addr <-> native ptr. The entry of a
        Process also keeps what m68k_process_streams() and m68k_process_curdir()
-       last wrote into its stream and pr_CurrentDir fields. */
+       last wrote into its stream and pr_CurrentDir fields. The entry of an
+       IFFHandle keeps in the first stream fields the iff_Stream last
+       carried in and in the second ones the stream that opened. The third
+       handle field records that slot's release count (m68kemu_thunks.c). */
     #define M68KEMU_MAX_SHADOWS 1024
     struct {
         ULONG m68k_addr; void *native_ptr; UWORD type;
@@ -753,6 +760,7 @@ void m68k_bitmap_detach(struct M68KEmuContext *ctx, struct BitMap *bm);
 void m68k_bitmap_cleanup(struct M68KEmuContext *ctx);
 void m68k_sysrequest_cleanup(struct M68KEmuContext *ctx);
 void m68k_pens_cleanup(struct M68KEmuContext *ctx);
+void m68k_iffparse_cleanup(struct M68KEmuContext *ctx);
 struct M68KHeapRegion *M68KEmu_HeapRegion(struct M68KEmuContext *ctx, ULONG addr);
 ULONG  M68KEmu_HeapAllocAbs(struct M68KEmuContext *ctx, ULONG size, ULONG addr);
 void   m68k_publish_base(struct M68KEmuContext *ctx, ULONG base, const char *name);

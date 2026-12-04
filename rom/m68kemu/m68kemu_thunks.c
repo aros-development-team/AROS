@@ -3,6 +3,7 @@
     Author: Fabian Schmieder (@metaneutrons)
     m68kemu.library — native thunk implementations for exec and dos
 */
+#include <stddef.h>
 #include <stdio.h>
 #include <exec/types.h>
 #include <exec/memory.h>
@@ -36,6 +37,7 @@
 #include <proto/cybergraphics.h>
 #include <proto/diskfont.h>
 #include <proto/keymap.h>
+#include <proto/iffparse.h>
 #include <cybergraphx/cybergraphics.h>
 #include <graphics/layers.h>
 #include <graphics/scale.h>
@@ -82,6 +84,8 @@ extern const struct M68KThunkEntry m68kemu_thunks_cybergraphics_manual[];
 extern const ULONG m68kemu_thunks_cybergraphics_manual_count;
 extern const struct M68KThunkEntry m68kemu_datatypes_manual[];   /* RDT1, m68kemu_boopsi.c */
 extern const ULONG m68kemu_datatypes_manual_count;
+extern const struct M68KThunkEntry m68kemu_thunks_iffparse_manual[];
+extern const ULONG m68kemu_thunks_iffparse_manual_count;
 
 /* ── exec.library thunks ─────────────────────────────────────────── */
 
@@ -193,6 +197,9 @@ ULONG M68KEmu_OpenLibrary(struct M68KEmuContext *ctx, const char *name)
             } else if (strcmp(name, "datatypes.library") == 0) {
                 manual = m68kemu_datatypes_manual;
                 manual_count = m68kemu_datatypes_manual_count;
+            } else if (strcmp(name, "iffparse.library") == 0) {
+                manual = m68kemu_thunks_iffparse_manual;
+                manual_count = m68kemu_thunks_iffparse_manual_count;
             }
             return M68KEmu_SetupLibBase(ctx, ctx->num_libs, name,
                                         m68k_lib_vectors(manual, manual_count, m68kemu_all_gen_libs[i].thunks, m68kemu_all_gen_libs[i].count),
@@ -10850,3 +10857,513 @@ void m68k_planar_touch(struct M68KEmuContext *ctx, ULONG addr, ULONG nbytes)
     }
     WriteChunkyPixels(&scr->RastPort, x, y, x + n - 1, y, pens, n);
 }
+
+/* -- iffparse.library manual thunks --
+   The program stores its stream in iff_Stream and reads iff_Flags and
+   iff_Depth. AllocIFF gives it a 68k IFFHandle tied to a native one. */
+extern const struct M68KThunkEntry m68kemu_thunks_iffparse_gen[];
+
+enum IFFStreamKind { IFF_STREAM_NONE, IFF_STREAM_DOS, IFF_STREAM_CLIP };
+
+static UWORD iff_shadow_index(struct M68KEmuContext *ctx, ULONG m, const char *name)
+{
+    const struct M68KStructLayout *l = shadow_find_layout(name);
+
+    for (UWORD i = 0; l && m && i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == m && ctx->shadow_map[i].type == l->shadow_type)
+            return i;
+    return ctx->num_shadows;
+}
+
+static ULONG iff_handle_slot(ULONG h)
+{
+    ULONG off = h - M68KEMU_HANDLE_BASE;
+
+    return off < M68KEMU_MAX_HANDLES * 4 && !(off & 3) ? off / 4 : M68KEMU_MAX_HANDLES;
+}
+
+static BPTR iff_handle_in(struct M68KEmuContext *ctx, ULONG h)
+{
+    return iff_handle_slot(h) < M68KEMU_MAX_HANDLES ? m68k_bptr_in(ctx, h) : BNULL;
+}
+
+/* the mapping record of an Open() FileHandle the program holds, or NULL */
+static struct M68KFileHandle *iff_file(struct M68KEmuContext *ctx, ULONG h)
+{
+    for (struct M68KFileHandle *file = ctx->files; h && file; file = file->next)
+        if ((file->guest >> 2) == h)
+            return file;
+    return NULL;
+}
+
+/* what tells the stream bound at OpenIFF from a later one with the same
+   value and native address: the token of an Open() FileHandle, otherwise
+   the release count of the handle slot */
+static ULONG iff_stream_mark(struct M68KEmuContext *ctx, ULONG h)
+{
+    struct M68KFileHandle *file = iff_file(ctx, h);
+
+    if (file)
+        return file->token;
+    return iff_handle_slot(h) < M68KEMU_MAX_HANDLES ? ctx->handle_releases[iff_handle_slot(h)] : 0;
+}
+
+static BPTR iff_stream_in(struct M68KEmuContext *ctx, ULONG h, enum IFFStreamKind kind)
+{
+    struct M68KFileHandle *file = kind == IFF_STREAM_DOS ? iff_file(ctx, h) : NULL;
+    BPTR stream;
+
+    if (file)
+        return file->native;
+    if (!(stream = iff_handle_in(ctx, h)))
+        return BNULL;
+    if (kind == IFF_STREAM_CLIP)
+    {
+        UWORD i = iff_shadow_index(ctx, h, "ClipboardHandle");
+
+        return i < ctx->num_shadows && ctx->shadow_map[i].native_ptr == BADDR(stream) ? stream : BNULL;
+    }
+    if (kind == IFF_STREAM_DOS && !ctx->handle_lock[iff_handle_slot(h)])
+    {
+        struct FileHandle *fh = BADDR(stream);
+        IPTR addr = (IPTR)fh;
+        SIPTR magic;
+
+        /* DOS puts this signature in every allocated file handle. The
+           table can also hold locks and other native objects. */
+        if (!(addr & (sizeof(IPTR) - 1)) && addr <= ~(IPTR)0 - (sizeof(*fh) - 1) &&
+            TypeOfMem(fh) && TypeOfMem((APTR)(addr + sizeof(*fh) - 1)))
+        {
+            memcpy(&magic, (const UBYTE *)fh + offsetof(struct FileHandle, fh_Func2), sizeof(magic));
+            if (magic == (SIPTR)MAKE_ID('F', 'h', 'n', 'd'))
+                return stream;
+        }
+    }
+    return BNULL;
+}
+
+static BOOL iff_open_stream_live(struct M68KEmuContext *ctx, UWORD i)
+{
+    ULONG h = ctx->shadow_map[i].stream_handle[1];
+    BPTR stream = ctx->shadow_map[i].stream_native[1];
+    struct M68KFileHandle *file = iff_file(ctx, h);
+
+    if (file)
+        return stream && file->native == stream && file->token == ctx->shadow_map[i].stream_handle[2];
+    return stream && iff_handle_in(ctx, h) == stream &&
+        ctx->handle_releases[iff_handle_slot(h)] == ctx->shadow_map[i].stream_handle[2];
+}
+
+/* Keep the stream that OpenIFF bound until CloseIFF. A buffer stream can
+   temporarily occupy native iff_Stream while writing an unknown-size chunk. */
+static struct IFFHandle *iff_in(struct M68KEmuContext *ctx, ULONG m)
+{
+    UWORD i = iff_shadow_index(ctx, m, "IFFHandle");
+    struct IFFHandle *iff;
+    ULONG h;
+    BPTR stream;
+
+    if (i == ctx->num_shadows)
+        return NULL;
+    iff = ctx->shadow_map[i].native_ptr;
+    if (ctx->shadow_map[i].stream_native[1])
+        return iff_open_stream_live(ctx, i) ? iff : NULL;
+    h = m68k_read32(ctx, m);
+    stream = iff_stream_in(ctx, h, ctx->shadow_map[i].streams_valid);
+    if (ctx->shadow_map[i].streams_valid == IFF_STREAM_DOS)
+    {
+        ULONG seek = IFFF_FSEEK | IFFF_RSEEK;
+
+        iff->iff_Flags = (iff->iff_Flags & ~seek) | (m68k_read32(ctx, m + 4) & seek);
+    }
+    iff->iff_Stream = ctx->shadow_map[i].streams_valid == IFF_STREAM_CLIP ?
+        (IPTR)BADDR(stream) : (IPTR)stream;
+    ctx->shadow_map[i].stream_handle[0] = h;
+    ctx->shadow_map[i].stream_native[0] = stream;
+    return iff;
+}
+
+static void iff_out(struct M68KEmuContext *ctx, ULONG m, struct IFFHandle *iff)
+{
+    m68k_write32(ctx, m + 4, iff->iff_Flags);
+    m68k_write32(ctx, m + 8, (ULONG)iff->iff_Depth);
+}
+
+/* A stream hook that answers every command with success and touches no
+   stream, for a handle whose stream the program closed before CloseIFF */
+AROS_UFH3(static IPTR, iff_dead_stream,
+    AROS_UFHA(struct Hook *, hook, A0),
+    AROS_UFHA(APTR, object, A2),
+    AROS_UFHA(APTR, message, A1))
+{
+    AROS_USERFUNC_INIT
+    (void)hook;
+    (void)object;
+    (void)message;
+    return 0;
+    AROS_USERFUNC_EXIT
+}
+
+static struct Hook iff_dead_stream_hook = { .h_Entry = (HOOKFUNC)iff_dead_stream };
+
+/* CloseIFF on a stream the program closed first. Native CloseIFF pops
+   every context with PopChunk and then sends IFFCMD_CLEANUP to the stream
+   hook; PopChunk reaches the stream only on a handle opened for writing
+   (the size of a chunk of unknown size, a pad byte). InitIFF(iff, 0, hook)
+   sets no flag and only replaces the stream hook, so with the hook above
+   CloseIFF pops the contexts and purges their items without touching the
+   closed stream. The stream's own hook and the program's flag bits go
+   back afterwards; the library keeps its own bits (IFFF_RESERVED).
+   A chunk of unknown size on a stream without IFFF_RSEEK is buffered by
+   the library in place of iff_Stream: the pop that ends it puts back the
+   stream's own hook and writes the buffer to the closed stream, and no
+   library call drops the buffer short of FreeIFF. Then nothing is done
+   and FALSE is returned. */
+static BOOL iff_close_dead(struct M68KEmuContext *ctx, UWORD i)
+{
+    struct IFFHandle *iff = ctx->shadow_map[i].native_ptr;
+    BPTR stream = ctx->shadow_map[i].stream_native[1];
+    BOOL clip = ctx->shadow_map[i].streams_valid == IFF_STREAM_CLIP;
+    ULONG flags = iff->iff_Flags;
+
+    if (iff->iff_Stream != (clip ? (IPTR)BADDR(stream) : (IPTR)stream))
+        return FALSE;
+    InitIFF(iff, 0, &iff_dead_stream_hook);
+    CloseIFF(iff);
+    if (clip)
+        InitIFFasClip(iff);
+    else
+        InitIFFasDOS(iff);
+    iff->iff_Flags = (iff->iff_Flags & IFFF_RESERVED) | (flags & ~IFFF_RESERVED);
+    iff->iff_Stream = 0;
+    ctx->shadow_map[i].stream_native[1] = BNULL;
+    return TRUE;
+}
+
+/* the generated thunk at lvo makes the call; a handle AllocIFF did not
+   give out gets IFFERR_NOMEM, as OpenIFF answers a NULL one */
+static IPTR iff_around(struct M68KEmuContext *ctx, void *cpu, ULONG lvo)
+{
+    ULONG m = THUNK_A(0);
+    struct IFFHandle *iff = iff_in(ctx, m);
+    IPTR r = (IPTR)IFFERR_NOMEM;
+    UWORD slot;
+    ULONG stream_handle = 0;
+    BPTR stream = BNULL;
+
+    if (!iff && lvo == 48 && (slot = iff_shadow_index(ctx, m, "IFFHandle")) < ctx->num_shadows)
+    {
+        /* CloseIFF after the program closed the stream: see iff_close_dead */
+        iff = ctx->shadow_map[slot].native_ptr;
+        iff_close_dead(ctx, slot);
+        iff_out(ctx, m, iff);
+        return 0;
+    }
+    if (!iff)
+        return r;
+    slot = iff_shadow_index(ctx, m, "IFFHandle");
+    if (lvo == 36)                    /* OpenIFF */
+    {
+        if (ctx->shadow_map[slot].stream_native[1])
+            return (IPTR)IFFERR_NOSCOPE;
+        stream_handle = ctx->shadow_map[slot].stream_handle[0];
+        stream = ctx->shadow_map[slot].stream_native[0];
+        if (ctx->shadow_map[slot].streams_valid != IFF_STREAM_NONE && !stream)
+            return (IPTR)(THUNK_D(0) == IFFF_WRITE ? IFFERR_WRITE : IFFERR_READ);
+    }
+    if ((lvo == 234 || lvo == 240) && ctx->shadow_map[slot].stream_native[1])
+        return 0;
+    for (ULONG i = 0; m68kemu_thunks_iffparse_gen[i].thunk; i++)
+        if (m68kemu_thunks_iffparse_gen[i].lvo == lvo)
+        {
+            r = m68kemu_thunks_iffparse_gen[i].thunk(ctx, cpu);
+            break;
+        }
+    if (lvo == 36 && r == 0 && stream)
+    {
+        ctx->shadow_map[slot].stream_handle[1] = stream_handle;
+        ctx->shadow_map[slot].stream_native[1] = stream;
+        ctx->shadow_map[slot].stream_handle[2] = iff_stream_mark(ctx, stream_handle);
+    }
+    else if (lvo == 48)
+        ctx->shadow_map[slot].stream_native[1] = BNULL;
+    else if (lvo == 234)
+        ctx->shadow_map[slot].streams_valid = IFF_STREAM_DOS;
+    else if (lvo == 240)
+        ctx->shadow_map[slot].streams_valid = IFF_STREAM_CLIP;
+    iff_out(ctx, m, iff);
+    return r;
+}
+
+#define IFF_AROUND(name, lvo) \
+    static IPTR thunk_iffparse_##name##_m(struct M68KEmuContext *ctx, void *cpu) \
+    { return iff_around(ctx, cpu, lvo); }
+IFF_AROUND(OpenIFF, 36)
+IFF_AROUND(ParseIFF, 42)
+IFF_AROUND(CloseIFF, 48)
+IFF_AROUND(PushChunk, 84)
+IFF_AROUND(PopChunk, 90)
+IFF_AROUND(PropChunk, 114)
+IFF_AROUND(StopChunk, 126)
+IFF_AROUND(CollectionChunk, 138)
+IFF_AROUND(StopOnExit, 150)
+IFF_AROUND(InitIFFasDOS, 234)
+IFF_AROUND(InitIFFasClip, 240)
+
+/* -60: ReadChunkBytes(A0=iff, A1=buf, D0=numBytes) */
+static IPTR thunk_iffparse_ReadChunkBytes_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG m = THUNK_A(0), buf = THUNK_A(1);
+    LONG n = (LONG)THUNK_D(0), r;
+    struct IFFHandle *iff = iff_in(ctx, m);
+
+    if (!iff)
+        return (IPTR)IFFERR_NOMEM;
+    if (n <= 0)
+        return 0;
+    if (!m68k_in_mem(ctx, buf, (ULONG)n) || m68k_guest_write_guarded(ctx, buf, (ULONG)n))
+        return (IPTR)IFFERR_READ;
+    r = ReadChunkBytes(iff, ctx->mem + buf, n);
+    iff_out(ctx, m, iff);
+    return (IPTR)r;
+}
+
+/* -66: WriteChunkBytes(A0=iff, A1=buf, D0=numBytes) */
+static IPTR thunk_iffparse_WriteChunkBytes_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG m = THUNK_A(0), buf = THUNK_A(1);
+    LONG n = (LONG)THUNK_D(0), r;
+    struct IFFHandle *iff = iff_in(ctx, m);
+
+    if (!iff)
+        return (IPTR)IFFERR_NOMEM;
+    if (n <= 0)
+        return 0;
+    if (!m68k_in_mem(ctx, buf, (ULONG)n))
+        return (IPTR)IFFERR_WRITE;
+    r = WriteChunkBytes(iff, ctx->mem + buf, n);
+    iff_out(ctx, m, iff);
+    return (IPTR)r;
+}
+
+/* -72: ReadChunkRecords(A0=iff, A1=buf, D0=bytesPerRecord, D1=numRecords) */
+static IPTR thunk_iffparse_ReadChunkRecords_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG m = THUNK_A(0), buf = THUNK_A(1);
+    LONG bpr = (LONG)THUNK_D(0), nr = (LONG)THUNK_D(1), r;
+    struct IFFHandle *iff = iff_in(ctx, m);
+
+    if (!iff)
+        return (IPTR)IFFERR_NOMEM;
+    if (bpr <= 0 || nr <= 0)
+        return 0;
+    if ((ULONG)bpr > ctx->mem_size / (ULONG)nr ||
+        !m68k_in_mem(ctx, buf, (ULONG)bpr * (ULONG)nr) ||
+        m68k_guest_write_guarded(ctx, buf, (ULONG)bpr * (ULONG)nr))
+        return (IPTR)IFFERR_READ;
+    r = ReadChunkRecords(iff, ctx->mem + buf, bpr, nr);
+    iff_out(ctx, m, iff);
+    return (IPTR)r;
+}
+
+/* -78: WriteChunkRecords(A0=iff, A1=buf, D0=bytesPerRecord, D1=numRecords) */
+static IPTR thunk_iffparse_WriteChunkRecords_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG m = THUNK_A(0), buf = THUNK_A(1);
+    LONG bpr = (LONG)THUNK_D(0), nr = (LONG)THUNK_D(1), r;
+    struct IFFHandle *iff = iff_in(ctx, m);
+
+    if (!iff)
+        return (IPTR)IFFERR_NOMEM;
+    if (bpr <= 0 || nr <= 0)
+        return 0;
+    if ((ULONG)bpr > ctx->mem_size / (ULONG)nr ||
+        !m68k_in_mem(ctx, buf, (ULONG)bpr * (ULONG)nr))
+        return (IPTR)IFFERR_WRITE;
+    r = WriteChunkRecords(iff, ctx->mem + buf, bpr, nr);
+    iff_out(ctx, m, iff);
+    return (IPTR)r;
+}
+
+/* -102/-108/-198: 68k hooks cannot be called directly by native iffparse. */
+static IPTR thunk_iffparse_EntryHandler_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    (void)ctx; (void)cpu;
+    return (IPTR)IFFERR_NOHOOK;
+}
+
+static IPTR thunk_iffparse_ExitHandler_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    (void)ctx; (void)cpu;
+    return (IPTR)IFFERR_NOHOOK;
+}
+
+static IPTR thunk_iffparse_SetLocalItemPurge_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    (void)ctx; (void)cpu;
+    return 0;
+}
+
+/* -228: InitIFF(A0=iff, D0=flags, A1=streamHook): never pass a 68k Hook
+   pointer to native iffparse; pass NULL so OpenIFF fails with IFFERR_NOHOOK
+   instead of jumping to 68k code. */
+static IPTR thunk_iffparse_InitIFF_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG m = THUNK_A(0);
+    UWORD i = iff_shadow_index(ctx, m, "IFFHandle");
+    struct IFFHandle *iff;
+
+    if (i == ctx->num_shadows || ctx->shadow_map[i].stream_native[1])
+        return 0;
+    iff = ctx->shadow_map[i].native_ptr;
+    ctx->shadow_map[i].streams_valid = IFF_STREAM_NONE;
+    InitIFF(iff, (LONG)THUNK_D(0) & (IFFF_FSEEK | IFFF_RSEEK), NULL);
+    iff_out(ctx, m, iff);
+    return 0;
+}
+
+/* Keep the clipboard's type and lifetime alongside its opaque handle. */
+static IPTR thunk_iffparse_OpenClipboard_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    const struct M68KStructLayout *l = shadow_find_layout("ClipboardHandle");
+    struct ClipboardHandle *clip;
+    ULONG h;
+
+    if (!l || !(clip = OpenClipboard((LONG)THUNK_D(0))))
+        return 0;
+    h = m68k_bptr_out(ctx, MKBADDR(clip));
+    if (!h || !shadow_register(ctx, h, clip, l->shadow_type))
+    {
+        m68k_bptr_drop(ctx, h);
+        CloseClipboard(clip);
+        return 0;
+    }
+    return h;
+}
+
+static void iff_clip_close(struct M68KEmuContext *ctx, ULONG h)
+{
+    UWORD i = iff_shadow_index(ctx, h, "ClipboardHandle");
+
+    if (i < ctx->num_shadows)
+    {
+        struct ClipboardHandle *clip = ctx->shadow_map[i].native_ptr;
+
+        if (iff_handle_in(ctx, h) == MKBADDR(clip))
+            m68k_bptr_drop(ctx, h);
+        shadow_remove(ctx, h);
+        CloseClipboard(clip);
+    }
+}
+
+/* -252: CloseClipboard(A0=clipHandle) */
+static IPTR thunk_iffparse_CloseClipboard_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    iff_clip_close(ctx, THUNK_A(0));
+    return 0;
+}
+
+/* -270: IDtoStr(D0=id, A0=buf) */
+static IPTR thunk_iffparse_IDtoStr_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG m = THUNK_A(0);
+
+    if (!m68k_in_mem(ctx, m, 5) || m68k_guest_write_guarded(ctx, m, 5))
+        return 0;
+    IDtoStr((LONG)THUNK_D(0), (STRPTR)(ctx->mem + m));
+    return m;
+}
+
+/* -30: AllocIFF() */
+static IPTR thunk_iffparse_AllocIFF_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    const struct M68KStructLayout *l = shadow_find_layout("IFFHandle");
+    struct IFFHandle *iff;
+    ULONG m;
+
+    if (!l || !(iff = AllocIFF()))
+        return 0;
+    if (!(m = shadow_create(ctx, l, iff)))
+    {
+        FreeIFF(iff);
+        return 0;
+    }
+    m68k_write32(ctx, m, 0);
+    iff_out(ctx, m, iff);
+    return m;
+}
+
+/* -54: FreeIFF(A0=iff) */
+static IPTR thunk_iffparse_FreeIFF_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG m = THUNK_A(0);
+    UWORD i = iff_shadow_index(ctx, m, "IFFHandle");
+    struct IFFHandle *iff;
+
+    if (i == ctx->num_shadows)
+        return 0;
+    iff = ctx->shadow_map[i].native_ptr;
+    FreeIFF(iff);
+    shadow_destroy(ctx, shadow_find_layout("IFFHandle"), m);
+    return 0;
+}
+
+void m68k_iffparse_cleanup(struct M68KEmuContext *ctx)
+{
+    const struct M68KStructLayout *l = shadow_find_layout("IFFHandle");
+    const struct M68KStructLayout *clip_layout = shadow_find_layout("ClipboardHandle");
+    UWORD i = 0;
+
+    while (l && i < ctx->num_shadows)
+    {
+        if (ctx->shadow_map[i].type == l->shadow_type)
+        {
+            ULONG m = ctx->shadow_map[i].m68k_addr;
+            struct IFFHandle *iff = ctx->shadow_map[i].native_ptr;
+
+            if (iff_open_stream_live(ctx, i))
+                CloseIFF(iff);
+            else if (ctx->shadow_map[i].stream_native[1])
+                iff_close_dead(ctx, i);
+            FreeIFF(iff);
+            shadow_destroy(ctx, l, m);
+            i = 0;
+        }
+        else
+            i++;
+    }
+    for (i = 0; clip_layout && i < ctx->num_shadows; )
+        if (ctx->shadow_map[i].type == clip_layout->shadow_type)
+            iff_clip_close(ctx, ctx->shadow_map[i].m68k_addr);
+        else
+            i++;
+}
+
+const struct M68KThunkEntry m68kemu_thunks_iffparse_manual[] = {
+    { 30, thunk_iffparse_AllocIFF_m },
+    { 36, thunk_iffparse_OpenIFF_m },
+    { 42, thunk_iffparse_ParseIFF_m },
+    { 48, thunk_iffparse_CloseIFF_m },
+    { 54, thunk_iffparse_FreeIFF_m },
+    { 60, thunk_iffparse_ReadChunkBytes_m },
+    { 66, thunk_iffparse_WriteChunkBytes_m },
+    { 72, thunk_iffparse_ReadChunkRecords_m },
+    { 78, thunk_iffparse_WriteChunkRecords_m },
+    { 84, thunk_iffparse_PushChunk_m },
+    { 90, thunk_iffparse_PopChunk_m },
+    { 102, thunk_iffparse_EntryHandler_m },
+    { 108, thunk_iffparse_ExitHandler_m },
+    { 114, thunk_iffparse_PropChunk_m },
+    { 126, thunk_iffparse_StopChunk_m },
+    { 138, thunk_iffparse_CollectionChunk_m },
+    { 150, thunk_iffparse_StopOnExit_m },
+    { 198, thunk_iffparse_SetLocalItemPurge_m },
+    { 228, thunk_iffparse_InitIFF_m },
+    { 234, thunk_iffparse_InitIFFasDOS_m },
+    { 240, thunk_iffparse_InitIFFasClip_m },
+    { 246, thunk_iffparse_OpenClipboard_m },
+    { 252, thunk_iffparse_CloseClipboard_m },
+    { 270, thunk_iffparse_IDtoStr_m },
+};
+const ULONG m68kemu_thunks_iffparse_manual_count =
+    sizeof(m68kemu_thunks_iffparse_manual) / sizeof(m68kemu_thunks_iffparse_manual[0]);

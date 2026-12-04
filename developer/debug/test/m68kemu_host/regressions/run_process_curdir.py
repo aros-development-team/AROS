@@ -74,7 +74,8 @@ def prepare(root, output):
     prod = ''
     for fn in ('m68k_bptr_out', 'm68k_bptr_in', 'm68k_lock_out', 'm68k_lock_taken',
                'lock_current_out', 'm68k_lock_current', 'm68k_lock_current_unchanged',
-               'm68k_lock_borrowed', 'lock_slot_end', 'lock_hold_end', 'm68k_lock_retire',
+               'm68k_lock_borrowed', 'handle_slot_release', 'lock_slot_end', 'lock_hold_end',
+               'm68k_lock_retire',
                'm68k_lock_native_freed', 'm68k_bptr_drop_native',
                'm68k_lock_take_owned',
                'm68k_lock_in', 'm68k_lock_release', 'm68k_lock_owned_last',

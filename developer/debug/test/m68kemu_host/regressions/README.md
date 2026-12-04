@@ -2255,6 +2255,30 @@ first new assertion is the Open result's guest FileHandle address. Use
 `--prepare-only --build-dir /tmp/filehandle-packets` to extract sources
 without compiling.
 
+## iffparse.library for 68k programs
+
+```sh
+make -C developer/debug/test/m68kemu_host test-iffparse-program
+make -C developer/debug/test/m68kemu_host test-iffparse-program-sanitize
+```
+
+Both targets are part of `test`; `IFFPARSE_PROGRAM_ARGS` passes runner options
+such as `--source-root PATH`. The runner extracts the memory accessors,
+handle helpers, the `FileHandle` that `Open` builds, DOS `Open` and `Close`
+thunks, the manual and generated
+iffparse thunks, and the layout rows used by the bridge. It checks where
+context teardown calls the cleanup hook.
+
+The fixture checks the 12-byte `IFFHandle`, DOS seek flags, stream kinds,
+and native buffering. Teardown cases cover live streams, an already closed
+clipboard, a reused DOS slot, and a DOS reopen at the same native address.
+`CloseIFF` after the file or clipboard was closed must pop the contexts
+through the bridge's own stream hook and leave the handle ready for a new
+stream, except over a buffered chunk of unknown size.
+Chunk reads check the full destination span. `IDtoStr` checks its buffer
+and returns the guest address. Scalar chunk registration requires an
+allocated handle. Guest hooks are refused.
+
 ## Custom chip and CIA bus parity
 
 Run from the repository root.

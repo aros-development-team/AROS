@@ -62,6 +62,16 @@ ULONG m68k_bptr_out(struct M68KEmuContext *ctx, BPTR b)
     return M68KEMU_HANDLE_BASE + free_slot * 4;
 }
 
+/* Every release of a slot goes through here. The count of releases
+   tells a holder of a handle value whether the slot still holds what it
+   held, also when native memory handed the same address out again */
+static void handle_slot_release(struct M68KEmuContext *ctx, ULONG i)
+{
+    ctx->handles[i] = BNULL;
+    ctx->handle_lock[i] = 0;
+    ctx->handle_releases[i]++;
+}
+
 /* Slot i holds a lock nobody of the program holds or lends any more: it
    goes, unless native DOS still uses the same lock for a process of the
    program or for the pending Workbench arguments (a handler that returns
@@ -76,8 +86,7 @@ static void lock_slot_end(struct M68KEmuContext *ctx, ULONG i, BOOL taken)
         ctx->handle_lock[i] = M68KEMU_LOCK_BORROWED;
         return;
     }
-    ctx->handles[i] = BNULL;
-    ctx->handle_lock[i] = 0;
+    handle_slot_release(ctx, i);
 }
 
 /* The program's last hold on slot i goes. A lock lent to the program
@@ -465,10 +474,7 @@ void m68k_bptr_drop(struct M68KEmuContext *ctx, ULONG v)
     {
         ULONG i = (v - M68KEMU_HANDLE_BASE) / 4;
         if (ctx->handles && i < ctx->num_handles)
-        {
-            ctx->handles[i] = BNULL;
-            ctx->handle_lock[i] = 0;
-        }
+            handle_slot_release(ctx, i);
     }
 }
 
