@@ -1731,6 +1731,32 @@ static IPTR thunk_exec_GetMsg(struct M68KEmuContext *ctx, void *cpu)
     return imsg_to_m68k(ctx, imsg);
 }
 
+/* The port a native message is replied to, as the program sees it in
+   mn_ReplyPort: one copy per native port, so it does not change from one
+   message to the next. Programs test it to tell a message they must reply
+   from one they may free. The entry is a MsgPort one, as for other ports
+   the program does not own: PutMsg() to it reaches the native port, and
+   DeleteMsgPort() leaves it alone. The copy reads as an empty port; the
+   native list is not the program's to walk. */
+static ULONG imsg_reply_port(struct M68KEmuContext *ctx, struct MsgPort *port)
+{
+    const struct M68KStructLayout *pl = shadow_find_layout("MsgPort");
+    ULONG mp;
+
+    if (!port || !pl)
+        return 0;
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].native_ptr == port && ctx->shadow_map[i].type == pl->shadow_type)
+            return ctx->shadow_map[i].m68k_addr;
+    if ((mp = shadow_create(ctx, pl, port)))
+    {
+        m68k_write32(ctx, mp + 20, mp + 24);    /* mp_MsgList: lh_Head */
+        m68k_write32(ctx, mp + 24, 0);          /* lh_Tail */
+        m68k_write32(ctx, mp + 28, mp + 20);    /* lh_TailPred */
+    }
+    return mp;
+}
+
 /* the program's view of a message: IntuiMessage layout, window and gadget
    named by their m68k addresses; ReplyMsg/GT_ReplyIMsg drop it again */
 static ULONG imsg_to_m68k(struct M68KEmuContext *ctx, struct IntuiMessage *imsg)
@@ -1740,6 +1766,7 @@ static ULONG imsg_to_m68k(struct M68KEmuContext *ctx, struct IntuiMessage *imsg)
 
     ULONG mi = shadow_create(ctx, shadow_find_layout("IntuiMessage"), imsg);
     if (!mi) return 0;
+    m68k_write32(ctx, mi + 14, imsg_reply_port(ctx, imsg->ExecMessage.mn_ReplyPort));
 
     /* IDCMPWindow — reverse lookup for the window shadow */
     ULONG m68k_win = 0;
