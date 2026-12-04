@@ -235,7 +235,7 @@ BPTR InternalLoadSeg_AOS(BPTR fh,
   struct SRBuffer srbbuf, *srb;
   struct HunkReader hr;
 #ifndef __mc68000
-  struct HunkRelocList relocacc = { NULL, 0, 0, NULL, 0, 0, FALSE };
+  struct HunkRelocList relocacc = { 0 };
 #endif
 #if DEBUG
   static STRPTR segtypes[] = { "CODE", "DATA", "BSS", };
@@ -297,7 +297,22 @@ BPTR InternalLoadSeg_AOS(BPTR fh,
   last = AROS_BE2LONG(last);
 
   D(bug("\tLast hunk: %ld\n", last));
-        
+
+#ifndef __mc68000
+  if (DOSBase && !table && first <= last && first <= numhunks)
+  {
+    /* Slots before first and after last do not appear in the chain. */
+    ULONG count = (last < numhunks ? last : numhunks) - first + 1;
+
+    if (count && count <= (~(IPTR)0 >> 1) / sizeof(*relocacc.memreq))
+    {
+      relocacc.memreq = AllocVec(count * sizeof(*relocacc.memreq), MEMF_ANY);
+      if (relocacc.memreq)
+        relocacc.nmem = count;
+    }
+  }
+#endif
+
   for (i = first; i <= numhunks; i++) {
     UBYTE *hunkptr;
     ULONG hunksize;
@@ -344,6 +359,10 @@ BPTR InternalLoadSeg_AOS(BPTR fh,
     if (!hunkptr)
       ERROR(ERROR_NO_FREE_STORE);
     hunktab[i] = MKBADDR(hunkptr);
+#ifndef __mc68000
+    if (relocacc.memreq)
+      relocacc.memreq[i - first] = req & (MEMF_CHIP | MEMF_FAST);
+#endif
     D(bug(" @%p\n", hunkptr));
     if (!firsthunk)
       firsthunk = hunktab[i];
@@ -674,6 +693,9 @@ done:
         h[4] = (ULONG)overlaytable;
         h[5] = (ULONG)MKBADDR(hunktab);
         D(bug("overlay loaded!\n"));
+#ifndef __mc68000
+        FreeVec(relocacc.memreq);
+#endif
         return (BPTR)(-(LONG)MKBADDR(h));
 #endif
       }
@@ -700,6 +722,7 @@ end:
 #ifndef __mc68000
   FreeVec(relocacc.groups);
   FreeVec(relocacc.offsets);
+  FreeVec(relocacc.memreq);
 #endif
   if (hunktab != NULL)
   {
