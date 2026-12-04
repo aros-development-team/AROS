@@ -398,6 +398,17 @@ test-datatypes-rdt1-sanitize:
 
 .PHONY: test-datatypes-rdt1 test-datatypes-rdt1-sanitize
 
+PREFERENCES_FIELDS_ARGS ?=
+test: test-preferences-fields test-preferences-fields-sanitize
+
+test-preferences-fields:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_preferences_fields.py" --cc "$(CC)" $(PREFERENCES_FIELDS_ARGS)
+
+test-preferences-fields-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_preferences_fields.py" --cc "$(CC)" --sanitize $(PREFERENCES_FIELDS_ARGS)
+
+.PHONY: test-preferences-fields test-preferences-fields-sanitize
+
 # Generated shadow layouts follow the build: ordinary fixture in test, sanitizer optional.
 SHADOW_LAYOUTS_ARGS ?=
 test: test-cgx-rastport
