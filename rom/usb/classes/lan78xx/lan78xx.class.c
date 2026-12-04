@@ -1831,6 +1831,16 @@ static LONG lan78xx_chip_init(struct NepClassEth *ncp)
         }
     }
 
+    /* Advertise pause so the switch backs off before the RX FIFO overflows */
+    {
+        UWORD anar = 0, bmcr = 0;
+
+        if (!lan78xx_phy_read(ncp, LAN78XX_MII_ANAR, &anar) && !lan78xx_phy_read(ncp, LAN78XX_MII_BMCR, &bmcr)) {
+            lan78xx_phy_write(ncp, LAN78XX_MII_ANAR, anar | LAN78XX_ANAR_PAUSE | LAN78XX_ANAR_PAUSE_ASYM);
+            lan78xx_phy_write(ncp, LAN78XX_MII_BMCR, bmcr | LAN78XX_BMCR_AUTOEN | LAN78XX_BMCR_STARTNEG);
+        }
+    }
+
     /* LAN7801 uses RGMII — its MAC_CR is configured differently. */
     if (ncp->ncp_UnitProdID == LAN78XX_USB_PRODUCT_ID_7801) {
         if (lan78xx_read_reg(ncp, LAN78XX_REG_MAC_CR, &val))
@@ -1969,16 +1979,22 @@ static void lan78xx_link_poll(struct NepClassEth *ncp)
 
     up = (bmsr & LAN78XX_BMSR_LSTATUS) ? TRUE : FALSE;
 
-    /* The driver never writes the PHY, so we run at whatever it defaults to. */
     if (up && !ncp->ncp_LinkUp) {
         UWORD bmcr = 0, anar = 0, anlpar = 0, stat1000 = 0;
+        ULONG flow = 0;
 
         lan78xx_phy_read(ncp, LAN78XX_MII_BMCR, &bmcr);
         lan78xx_phy_read(ncp, LAN78XX_MII_ANAR, &anar);
         lan78xx_phy_read(ncp, LAN78XX_MII_ANLPAR, &anlpar);
         lan78xx_phy_read(ncp, LAN78XX_MII_STAT1000, &stat1000);
-        KPrintF("[LAN78XX] phy bmcr=%04lx bmsr=%04lx anar=%04lx anlpar=%04lx stat1000=%04lx\n",
-            (ULONG)bmcr, (ULONG)bmsr, (ULONG)anar, (ULONG)anlpar, (ULONG)stat1000);
+
+        /* Symmetric pause negotiated: send and honour pause frames */
+        if (anar & anlpar & LAN78XX_ANAR_PAUSE)
+            flow = LAN78XX_FLOW_TX_FCEN | LAN78XX_FLOW_RX_FCEN | LAN78XX_FLOW_PAUSE_TIME;
+        lan78xx_write_reg(ncp, LAN78XX_REG_FLOW, flow);
+
+        KPrintF("[LAN78XX] phy bmcr=%04lx bmsr=%04lx anar=%04lx anlpar=%04lx stat1000=%04lx flow=%08lx\n",
+            (ULONG)bmcr, (ULONG)bmsr, (ULONG)anar, (ULONG)anlpar, (ULONG)stat1000, flow);
     }
 
     if (up && !ncp->ncp_LinkUp) {
