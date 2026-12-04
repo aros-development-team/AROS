@@ -35,6 +35,10 @@
    kernel.resource instead of from the general memory pool.          */
 @PLATFORM_EXECWXSEG@
 
+/* Defined when a RISC-V kernel runs in machine mode (M-mode) rather than
+   supervisor mode: asm/riscv/csr.h then names the machine-mode CSRs. */
+@PLATFORM_RISCVMMODE@
+
 /* DEBUG options                                                        */
 
 // use atomic's to lock access when outputting debug

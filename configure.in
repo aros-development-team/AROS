@@ -1224,6 +1224,7 @@ target_bootloader="none"
 PLATFORM_EXECSMP=
 ENABLE_EXECSMP=
 PLATFORM_EXECWXSEG=
+PLATFORM_RISCVMMODE=
 
 #-----------------------------------------------------------------------------
 # Classic variant is possible for Amiga target.
@@ -2238,6 +2239,34 @@ case "$target_os" in
                 ;;
             *)
                 AC_MSG_ERROR("Unsupported CPU '$target_cpu' for SBI")
+                ;;
+        esac
+        ;;
+
+    virt)
+        aros_flavour="standalone"
+        aros_target_arch="virt"
+        dnl QEMU's virt machine with no firmware: the kernel runs in M-mode
+        PLATFORM_RISCVMMODE="#define __AROSPLATFORM_RISCV_MMODE__"
+        aros_isa_flags="$""(ISA_RISCV_FLAGS)"
+        aros_shared_default="no"
+        llvm_target_cpu="RISCV"
+        aros_kernel_toolchain=$aros_toolchain
+        kernel_toolchain_c_compiler=$toolchain_c_compiler
+        kernel_toolchain_cxx_compiler=$toolchain_cxx_compiler
+        if test "$aros_kernel_toolchain" = "llvm"; then
+            aros_kernel_llvmwrapper=yes
+        fi
+        case "$target_cpu" in
+            *riscv64*)
+                AC_MSG_ERROR("Unsupported CPU '$target_cpu' for virt (RV32 only)")
+                ;;
+            *riscv*)
+                aros_target_cpu="riscv"
+                aros_object_format="riscvelf_aros"
+                ;;
+            *)
+                AC_MSG_ERROR("Unsupported CPU '$target_cpu' for virt")
                 ;;
         esac
         ;;
@@ -4506,6 +4535,7 @@ AC_SUBST(aros_serial_debug)
 AC_SUBST(PLATFORM_EXECSMP)
 AC_SUBST(ENABLE_EXECSMP)
 AC_SUBST(PLATFORM_EXECWXSEG)
+AC_SUBST(PLATFORM_RISCVMMODE)
 
 # MMU related
 AC_SUBST(aros_enable_mmu)
