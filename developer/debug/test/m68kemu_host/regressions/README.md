@@ -1707,7 +1707,7 @@ These checks do not run commodities, the CPU or any guest code; they show
 what the thunk hands to the native function, not what a program then does
 with the object.
 
-## 68k library search paths
+## OpenLibrary path lookup
 
 Run from the repository root:
 
@@ -1721,15 +1721,20 @@ sanitizer target is optional. `PYTHON` and `CXX` select the tools and
 `LIBRARY_SEARCH_PATHS_ARGS` passes runner options such as `--build-dir` or
 `--prepare-only`.
 
-The runner extracts `M68KEmu_LoadM68KLibrary` and its helpers from
-`rom/m68kemu/m68kemu_m68klib.c` and `rom/m68kemu/m68kemu_memory.c` and runs
-them against a small path-aware stand-in for DOS. A name without a colon is
+The runner extracts the `OpenLibrary` thunk, the projected library lookup,
+and `M68KEmu_LoadM68KLibrary` and its helpers. The fixture checks that a
+path and a bare name share one projected base, including on the first open,
+and that the version check and per-task socket open also apply to path
+aliases. It passes explicit `LIBS:` and `PROGDIR:Libs/` requests for 68k
+libraries and a missing library through the thunk to a path-aware DOS stub.
+
+A disk lookup for a name without a colon is
 looked for as lddemon looks for a native library: in the current directory,
 its `Libs/`, `PROGDIR:` and `PROGDIR:Libs/`, then in `LIBS68K:`,
 `SYS:Libs68k/`, `LIBS:m68k/` and `LIBS:`. A name with a colon is opened as it
 is and nowhere else.
 
-The 25 cases cover each place on its own and the order between them, a
+The disk loader cases cover each place on its own and the order between them, a
 relative path with a slash, a volume or assign path that is missing or holds
 a native library, a native library or a short file passed over for a later 68k
 one, a seek, allocation or read failure on a found file, an empty name, a name too long for some of the prefixes, the requester switched off
@@ -1737,8 +1742,8 @@ for every probe and `pr_WindowPtr` put back, and the caller's `IoErr()` kept
 when the library is found and when it is not. The fixture prints `ok` or
 `FAIL` per case and a final
 `m68kemu 68k library search paths: <cases> cases, <n> failed, <checks> checks`
-line, and exits 1 when a case failed. On master before this change 21 of
-the 25 cases fail. No CPU, no real DOS and no 68k program run.
+line, and exits 1 when a case failed. The fixture uses synthetic libraries
+and runs without an emulated CPU or a native DOS environment.
 
 ## RastPort area pattern regression
 
