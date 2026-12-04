@@ -6035,6 +6035,18 @@ static IPTR thunk_intuition_OffGadget_t(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+/* -462: ActivateGadget(A0=gadget, A1=window, A2=requester) */
+static IPTR thunk_intuition_ActivateGadget_t(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct Gadget *g = gadget_native(ctx, THUNK_A(0));
+    struct Window *w = (struct Window *)shadow_lookup(ctx, THUNK_A(1));
+    BOOL result;
+    if (!g) return FALSE;
+    result = ActivateGadget(g, w, NULL);
+    gadgets_sync_back(ctx);
+    return (IPTR)result;
+}
+
 
 /* ── Menus: a program's m68k Menu/MenuItem strip (big-endian, 32-bit
    pointers) is copied into native structures for SetMenuStrip. The map
@@ -7062,6 +7074,7 @@ const struct M68KThunkEntry m68kemu_thunks_intuition_manual[] = {
     { 468, thunk_intuition_NewModifyProp_t },
     { 186, thunk_intuition_OnGadget_t },
     { 174, thunk_intuition_OffGadget_t },
+    { 462, thunk_intuition_ActivateGadget_t },
     { 216, thunk_intuition_PrintIText },
     { 330, thunk_intuition_IntuiTextLength },
     { 114, thunk_intuition_DrawImage },
