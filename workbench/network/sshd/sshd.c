@@ -2,15 +2,15 @@
  * Copyright (C) 2026, The AROS Development Team. All rights reserved.
  * Author: Fabian Schmieder (@metaneutrons)
  *
- * AROS SSH Server (sshd) using libssh 0.12.0 + mbedTLS 3.6.6
+ * AROS SSH server using libssh and mbedTLS
  *
  * Features:
  *   - Host key generation on first run (RSA 2048)
  *   - Public-key auth (ENVARC:SSH/authorized_keys, OpenSSH format)
  *   - Password auth (SHA-256 hash in ENVARC:SSH/password)
- *   - Concurrent sessions via CreateNewProc
+ *   - One program instance per session
  *   - Interactive shell: the session task is the new CLI's console
- *   - Commands (ssh host cmd): output through a T: file, exit status kept
+ *   - Remote commands with streamed standard I/O and exit status
  *   - CTRL-C signal to shutdown
  */
 
@@ -45,12 +45,14 @@ struct Library *__libssh_SocketBase(void);
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/sha256.h>
 #include <mbedtls/error.h>
+#include <mbedtls/version.h>
 
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-static const char __attribute__((used)) verstag[] = "\0$VER: sshd 0.1 (19.8.2026)\r\n";
+#define SSHD_VERSION "0.2"
+static const char __attribute__((used)) verstag[] = "\0$VER: sshd " SSHD_VERSION " (4.12.2026)\r\n";
 
 #define SSHD_PORT           22
 
@@ -69,7 +71,7 @@ ULONG __stack = 131072;
  * mbedTLS state); below this much free memory a new connection is turned
  * away at once instead of failing somewhere in the middle */
 #define SSHD_MIN_FREE       (2UL * 1024 * 1024)
-#define SSHD_BANNER         "AROS SSH Server 0.1"
+#define SSHD_BANNER         "AROS SSH Server " SSHD_VERSION
 #define RSA_KEY_BITS        2048
 #define MAX_LINE            1024
 #define BUF_SIZE            4096
@@ -1330,12 +1332,13 @@ int main(int argc, char **argv)
             session_id = atol(argv[++i]);
         else if (strcmp(argv[i], "-V") == 0 || strcmp(argv[i], "--version") == 0)
         {
-            Printf("AROS SSH Server 0.1 (libssh 0.12.0, mbedTLS 3.6.7)\n");
+            Printf(SSHD_BANNER " (libssh %s, mbedTLS %s)\n",
+                   (IPTR)ssh_version(0), (IPTR)MBEDTLS_VERSION_STRING);
             return RETURN_OK;
         }
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "?") == 0)
         {
-            Printf("AROS SSH Server 0.1\n");
+            Printf(SSHD_BANNER "\n");
             Printf("Usage: sshd [-p port] [-V]\n");
             return RETURN_OK;
         }

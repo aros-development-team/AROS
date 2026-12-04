@@ -2,7 +2,7 @@
  * Copyright (C) 2026, The AROS Development Team. All rights reserved.
  * Author: Fabian Schmieder (@metaneutrons)
  *
- * AROS SSH Client using libssh 0.12.0 + mbedTLS 3.6.6
+ * AROS SSH client using libssh and mbedTLS
  *
  * Usage: ssh [-i keyfile] [-p port] [-get file] [-put file] [user@]host [command]
  *
@@ -24,6 +24,7 @@
 
 #include <libssh/libssh.h>
 #include <libssh/sftp.h>
+#include <mbedtls/version.h>
 
 #include <string.h>
 #include <stdio.h>
@@ -433,7 +434,8 @@ int main(int argc, char **argv)
             scp_put_file = argv[++i];
         else if (strcmp(argv[i], "-V") == 0 || strcmp(argv[i], "--version") == 0)
         {
-            Printf("AROS SSH Client 0.1 (libssh 0.12.0, mbedTLS 3.6.7)\n");
+            Printf("AROS SSH Client 0.1 (libssh %s, mbedTLS %s)\n",
+                   (IPTR)ssh_version(0), (IPTR)MBEDTLS_VERSION_STRING);
             return RETURN_OK;
         }
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "?") == 0)

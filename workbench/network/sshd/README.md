@@ -1,12 +1,13 @@
 # AROS SSH Suite
 
-Secure Shell server, client, and key generation for AROS, built on libssh 0.12.0 + mbedTLS 3.6.6.
+Secure Shell server, client, and key generation for AROS, built on libssh 0.12.2 + mbedTLS 3.6.7.
 
 ## Components
 
 | Program | Description |
 |---------|-------------|
-| `sshd` | SSH server — accepts incoming connections on port 22 |
+| `sshd` | SSH server with interactive sessions, remote commands, and SFTP |
+| `scp` | Server-side command for classic SCP transfers |
 | `ssh` | SSH client — connect to remote hosts |
 | `ssh-keygen` | Generate RSA key pairs for authentication |
 
@@ -18,8 +19,8 @@ Generating RSA 2048-bit key pair...
 Private key: ENVARC:SSH/id_rsa
 Public key:  ENVARC:SSH/id_rsa.pub
 
-1> sshd
-sshd: listening on port 22
+1> SYS:System/Network/Services/sshd
+sshd: AROS SSH Server 0.2 listening on port 22
 
 1> ssh root@192.168.1.100
 Connected to 192.168.1.100.
@@ -91,11 +92,24 @@ Examples:
 ### sshd
 
 ```
-sshd                                  ; Start on port 22 (foreground)
-run >NIL: sshd                        ; Start as background daemon
+SYS:System/Network/Services/sshd              ; Start on port 22 (foreground)
+Run >NIL: SYS:System/Network/Services/sshd     ; Start as background daemon
 ```
 
-Shutdown: send CTRL-C or `Break` the sshd process.
+Send Ctrl-C or use `Break` on the `sshd` process to shut down the service.
+
+### File transfer
+
+OpenSSH 9 and later use the SFTP subsystem for `scp` by default. SFTP clients use paths
+such as `/RAM/example.txt` and `/SYS/Prefs`.
+
+```sh
+scp example.txt root@aros:/RAM/example.txt
+scp root@aros:/RAM/example.txt ./example-copy.txt
+```
+
+OpenSSH `scp -O` and the AROS client's `ssh -put` and `ssh -get` use the
+classic SCP protocol. The server handles these transfers through `C:scp`.
 
 ### ssh-keygen
 
@@ -108,18 +122,18 @@ ssh-keygen -t rsa -f SYS:mykey       ; Custom output path
 
 ```
 +-------------+     +--------------+     +--------------+
-|   ssh (C:)  |     |  sshd (C:)   |     | ssh-keygen   |
+|   ssh (C:)  |     |     sshd     |     | ssh-keygen   |
 +------+------+     +------+-------+     +------+-------+
        |                   |                     |
        v                   v                     v
 +------------------------------------------------------+
-|                   libssh 0.12.0                      |
+|                   libssh 0.12.2                      |
 |        (session, channel, auth, scp, ed25519)        |
 +----------------------------+-------------------------+
                              |
                              v
 +------------------------------------------------------+
-|                   mbedTLS 3.6.6                      |
+|                   mbedTLS 3.6.7                      |
 |          (TLS, RSA, ECDH, SHA-256, AES)              |
 +----------------------------+-------------------------+
                              |
@@ -144,9 +158,9 @@ session task itself: a read is answered with what the client has typed
 (a pipe would hold every read until it had filled its buffer), the handles
 are interactive so the shell prompts, and with a pty the session echoes and
 edits the line and turns `^C` into a break for the shell's command. A
-command given to `ssh` (`ssh aros List`) runs to its end with its output in
-a `T:` file that is then sent, with the command's return code as the exit
-status.
+command given to `ssh` (`ssh aros List`) streams standard input, output,
+and error over the channel and returns the command's exit status. Each
+connection runs in a separate `sshd` process with its own socket and library state.
 
 ## Security Notes
 
@@ -169,8 +183,3 @@ Requires: `workbench-libs-libssh` and `workbench-libs-mbedtls` built first.
 - No SSH agent forwarding
 - No X11 forwarding
 - No port forwarding / tunneling
-- File transfer: the classic scp protocol through `C:scp`, which sshd runs
-  like any other command (`scp -O` with OpenSSH 9 and later; AROS's own
-  `ssh -put`/`-get`), and the sftp subsystem through libssh's SFTP server
-  (sftp, WinSCP, OpenSSH 9's default scp), which sees Unix-style paths
-  (`/RAM/x`, `/SYS/Prefs`).
