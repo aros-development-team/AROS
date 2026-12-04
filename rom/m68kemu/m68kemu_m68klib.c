@@ -650,6 +650,106 @@ ULONG M68KEmu_MakeFunctions(struct M68KEmuContext *ctx, ULONG target, ULONG arra
     return size + M68K_JT_SLOT_SIZE;
 }
 
+/* SumLibrary for a just-changed guest table. As in exec, keep CHANGED until
+   checksumming is enabled and no other sum is in progress. Some guest tables
+   have a final word without longword padding; sum it with zero padding. */
+static void m68k_sum_changed_library(struct M68KEmuContext *ctx, ULONG lib, ULONG negsize)
+{
+    UBYTE *flags = ctx->mem + lib + M68K_LIB_FLAGS;
+    ULONG sum = 0, pos = lib - negsize;
+
+    if ((*flags & (LIBF_SUMUSED | LIBF_SUMMING)) != LIBF_SUMUSED)
+        return;
+
+    while (lib - pos >= 4)
+    {
+        sum += m68k_read32(ctx, pos);
+        pos += 4;
+    }
+    if (pos != lib)
+        sum += (ULONG)m68k_read16(ctx, pos) << 16;
+    m68k_write32(ctx, lib + M68K_LIB_SUM, sum);
+    *flags &= ~LIBF_CHANGED;
+}
+
+/* Preserve the native thunk behind its own callable 68k address. One A-line
+   word per vector is allocated on first use and belongs to the context.
+   The dispatcher recovers the original LVO from the word's address. */
+static BOOL m68k_keep_original_thunks(struct M68KEmuContext *ctx, struct M68KFakeLibBase *lib)
+{
+    ULONG size = lib->num_vectors * 2u;
+    ULONG start = M68KEmu_HeapAlloc(ctx, size, 0);
+
+    if (!m68k_in_mem(ctx, start, size))
+        return FALSE;
+    for (ULONG pos = start; pos < start + size; pos += 2)
+        m68k_write16(ctx, pos, M68K_OP_ALINE);
+    lib->original_thunks = start;
+    m68k_engine_invalidate_range(ctx, start, size);
+    return TRUE;
+}
+
+/* Called with the program's lock held. Only its own guest vectors and
+   library metadata are written. */
+ULONG M68KEmu_SetFunction(struct M68KEmuContext *ctx, ULONG lib, LONG offset, ULONG function)
+{
+    struct M68KFakeLibBase *projected = NULL;
+    ULONG distance = 0u - (ULONG)offset;
+    ULONG negsize, slot, previous;
+    UWORD opcode;
+
+    if (offset >= 0 || distance % M68K_JT_SLOT_SIZE || !m68k_library_base_valid(ctx, lib))
+        goto refused;
+    for (UWORD i = 0; i < ctx->num_libs; i++)
+    {
+        if (ctx->libs[i].m68k_addr == lib)
+        {
+            projected = &ctx->libs[i];
+            break;
+        }
+    }
+    negsize = projected ? lib - projected->jt_start : m68k_read16(ctx, lib + M68K_LIB_NEGSIZE);
+    if (distance > negsize || (negsize & 1) || negsize >= lib)
+        goto refused;
+    slot = lib - distance;
+    if (ctx->low_guard && slot < M68KEMU_LIBBASE_REGION)
+        goto refused;
+
+    opcode = m68k_read16(ctx, slot);
+    if (opcode != M68K_OP_JMP_ABS_L && !(projected && opcode == M68K_OP_ALINE))
+        goto refused;
+
+    Forbid();
+    if (opcode == M68K_OP_ALINE)
+    {
+        if (!projected->original_thunks && !m68k_keep_original_thunks(ctx, projected))
+        {
+            Permit();
+            goto refused;
+        }
+        previous = projected->original_thunks + (distance / M68K_JT_SLOT_SIZE - 1) * 2u;
+    }
+    else
+        previous = m68k_read32(ctx, slot + 2);
+
+    ctx->mem[lib + M68K_LIB_FLAGS] |= LIBF_CHANGED;
+    m68k_write16(ctx, slot, M68K_OP_JMP_ABS_L);
+    m68k_write32(ctx, slot + 2, function);
+    m68k_engine_invalidate_range(ctx, slot, M68K_JT_SLOT_SIZE);
+    m68k_sum_changed_library(ctx, lib, negsize);
+    Permit();
+    return previous;
+
+refused:
+    if (!ctx->setfunction_refused_said)
+    {
+        ctx->setfunction_refused_said = TRUE;
+        m68k_log(ctx, "SetFunction: cannot patch offset %ld at library 0x%lx",
+                 (long)offset, (unsigned long)lib);
+    }
+    return 0;
+}
+
 /* exec MakeLibrary() for 68k code. As exec does: the jump table, from a
    table of addresses or, when it starts with the WORD -1, of displacements
    from it; lib_NegSize, the table's size rounded up to a LONG, and

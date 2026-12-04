@@ -691,14 +691,21 @@ public:
             return;
         }
 
-        /* Find which library jump table this PC falls in */
+        /* Dispatch from a projected jump table or its original thunk entries. */
         for (UWORD i = 0; i < ctx->num_libs; i++)
         {
             struct M68KFakeLibBase *lib = &ctx->libs[i];
+            ULONG vector_pc = pc;
 
-            if (pc >= lib->jt_start && pc < lib->m68k_addr)
+            if (lib->original_thunks && pc >= lib->original_thunks &&
+                pc - lib->original_thunks < lib->num_vectors * 2u &&
+                !((pc - lib->original_thunks) & 1))
+                vector_pc = lib->m68k_addr -
+                    ((pc - lib->original_thunks) / 2 + 1) * M68K_JT_SLOT_SIZE;
+
+            if (vector_pc >= lib->jt_start && vector_pc < lib->m68k_addr)
             {
-                ULONG lvo_offset = lib->m68k_addr - pc;
+                ULONG lvo_offset = lib->m68k_addr - vector_pc;
 
                 m68k_sync_windowptr(ctx);
 

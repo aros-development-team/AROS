@@ -63,6 +63,7 @@ struct M68KFakeLibBase
 {
     ULONG   m68k_addr;          /* library base address in m68k space */
     ULONG   jt_start;           /* first byte of jump table (lowest addr) */
+    ULONG   original_thunks;    /* one A-line word per vector, if SetFunction patched this base */
     UWORD   lib_id;
     UWORD   num_vectors;
     UWORD   pos_size;
@@ -340,6 +341,7 @@ struct M68KEmuContext
 
     struct M68KFakeLibBase libs[M68KEMU_MAX_LIBS];
     UWORD   num_libs;
+    BOOL    setfunction_refused_said;
 
     struct M68KEmuLibBase *emuBase;
 
@@ -477,6 +479,7 @@ void  m68k_dump_callring(struct M68KEmuContext *ctx);
 LONG  m68k_engine_select(struct M68KEmuContext *ctx);      /* M68KEMU_CPU; -1: the program is not run */
 void  m68k_engine_close(struct M68KEmuContext *ctx);
 void  m68k_engine_invalidate(struct M68KEmuContext *ctx);  /* 68k code was written */
+void  m68k_engine_invalidate_range(struct M68KEmuContext *ctx, ULONG addr, ULONG size);
 BOOL  m68k_engine_map(struct M68KEmuContext *ctx);
 void  m68k_engine_report(struct M68KEmuContext *ctx);
 void  m68k_engine_say(struct M68KEmuContext *ctx, const char *fmt, ...);
@@ -671,6 +674,7 @@ void   M68KEmu_SegListsDone(struct M68KEmuContext *ctx);
 ULONG  M68KEmu_LoadM68KLibrary(struct M68KEmuContext *ctx, const char *name, ULONG version);
 ULONG  M68KEmu_AddLibrary(struct M68KEmuContext *ctx, ULONG lib);
 ULONG  M68KEmu_MakeFunctions(struct M68KEmuContext *ctx, ULONG target, ULONG array, ULONG disp);
+ULONG  M68KEmu_SetFunction(struct M68KEmuContext *ctx, ULONG lib, LONG offset, ULONG function);
 ULONG  M68KEmu_MakeLibrary(struct M68KEmuContext *ctx, ULONG funcInit, ULONG structInit, ULONG libInit,
                            ULONG dataSize, ULONG segList);
 ULONG  M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, UWORD lib_id,

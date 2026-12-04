@@ -599,6 +599,26 @@ them. `m68k_publish_base()` names the base and links it into the ExecBase
 `LibList`, `DeviceList` or `ResourceList`. Devices get a base with 16 vectors at
 `OpenDevice()`, class libraries one with 24, the BOOPSI pseudo-library one with 8.
 
+### Guest library patches
+
+The Exec `SetFunction` thunk (LVO -420) installs a `JMP abs.l` at a
+valid negative vector offset in the supplied guest base. A 68k library
+returns the address from its previous jump instruction. The first patch
+of a projected vector returns a callable A-line entry in a per-library
+table of original thunks. The dispatcher uses that entry to reach the
+same original thunk even after subsequent patches of the vector.
+
+The patch and the guest checksum update run under `Forbid()`. As in
+`SumLibrary()`, a library with `LIBF_SUMUSED` and no `LIBF_SUMMING`
+gets a new `lib_Sum` and has `LIBF_CHANGED` cleared. The engine
+invalidates the modified guest code ranges.
+
+68k calls through the guest base use the patched vector. Calls from native
+code into the native library are not redirected. The guest decides when
+to restore its patch and must do so before freeing the replacement code.
+The guest base and the original thunk entries are released with the emulation
+context.
+
 ### Manual Thunk Priority
 
 When both tables hold the same LVO, the manual thunk wins: `willExecute` searches
@@ -612,7 +632,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 
 | Table | Library | Entries | File |
 |-------|---------|---------|------|
-| `m68kemu_thunks_exec` | exec.library | 74 | `m68kemu_thunks.c` |
+| `m68kemu_thunks_exec` | exec.library | 76 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_dos` | dos.library | 70 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_intuition_manual` | intuition.library | 49 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_graphics_manual` | graphics.library | 44 | `m68kemu_thunks.c` |

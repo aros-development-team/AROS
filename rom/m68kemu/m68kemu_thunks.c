@@ -435,6 +435,12 @@ static IPTR thunk_exec_MakeFunctions(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)M68KEmu_MakeFunctions(ctx, THUNK_A(0), THUNK_A(1), THUNK_A(2));
 }
 
+/* -420: SetFunction(A1=library, A0=funcOffset, D0=newFunction) -> D0=oldFunction */
+static IPTR thunk_exec_SetFunction(struct M68KEmuContext *ctx, void *cpu)
+{
+    return (IPTR)M68KEmu_SetFunction(ctx, THUNK_A(1), (LONG)THUNK_A(0), THUNK_D(0));
+}
+
 /* -294: FindTask(A1=name) -> D0=task */
 /* the m68k Process standing in for a native task, made on first sight;
    a process's pr_MsgPort is a port the program can use */
@@ -2405,6 +2411,7 @@ const struct M68KThunkEntry m68kemu_thunks_exec[] = {
     { 354, thunk_exec_AddPort },
     { 360, thunk_exec_RemPort },
     { 390, thunk_exec_FindPort },
+    { 420, thunk_exec_SetFunction },
     { 630, thunk_exec_CopyMem },
     { 654, thunk_exec_CreateIORequest_m },
     { 660, thunk_exec_DeleteIORequest_m },

@@ -118,6 +118,18 @@ test-library-loading-versions-sanitize:
 
 .PHONY: test-library-loading-versions test-library-loading-versions-sanitize
 
+# Patch and chain to projected and 68k library vectors.
+SETFUNCTION_ARGS ?=
+test: test-setfunction
+
+test-setfunction:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_setfunction.py" --cxx "$(CXX)" $(SETFUNCTION_ARGS)
+
+test-setfunction-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_setfunction.py" --cxx "$(CXX)" --sanitize $(SETFUNCTION_ARGS)
+
+.PHONY: test-setfunction test-setfunction-sanitize
+
 # Requested root-stack reservation: ordinary fixture in test, sanitizer optional.
 REQUESTED_STACK_ARGS ?=
 test: test-requested-stack

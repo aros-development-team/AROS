@@ -86,10 +86,12 @@
 /* ── Library struct offsets (m68k) ───────────────────────────────── */
 
 #define M68K_LIB_LNNAME            10
+#define M68K_LIB_FLAGS             14
 #define M68K_LIB_NEGSIZE           16
 #define M68K_LIB_POSSIZE           18
 #define M68K_LIB_VERSION           20
 #define M68K_LIB_REVISION          22
+#define M68K_LIB_SUM               28
 
 /* ── NewWindow struct offsets (m68k) ─────────────────────────────── */
 
