@@ -26,6 +26,8 @@
 
 #include "lan78xx.class.h"
 
+#include <proto/openfirmware.h>
+
 static const STRPTR libname = MOD_NAME_STRING;
 
 static const APTR DevFuncTable[] = {
@@ -45,6 +47,7 @@ static void lan78xx_signal_ready(struct NepClassEth *ncp);
 static void lan78xx_seed_mac(struct NepClassEth *ncp);
 static BOOL lan78xx_mac_valid(const UBYTE *mac);
 static void lan78xx_store_mac(struct NepClassEth *ncp, ULONG lo, ULONG hi);
+static void lan78xx_mac_from_dt(struct NepClassEth *ncp);
 static BOOL lan78xx_wait_reg_clear(struct NepClassEth *ncp, UWORD reg, ULONG mask);
 static BOOL lan78xx_wait_reg_set(struct NepClassEth *ncp, UWORD reg, ULONG mask);
 static LONG lan78xx_chip_init(struct NepClassEth *ncp);
@@ -321,7 +324,7 @@ AROS_LH3(LONG, usbGetAttrsA, AROS_LHA(ULONG, type, D0), AROS_LHA(APTR, usbstruct
             count++;
         }
         if ((ti = FindTagItem(UCCA_Description, tags))) {
-            *((STRPTR *)ti->ti_Data) = "Clean-room LAN78xx USB ethernet class via usblan78xx.device";
+            *((STRPTR *)ti->ti_Data) = "Microchip LAN78xx USB ethernet class via usblan78xx.device";
             count++;
         }
         if ((ti = FindTagItem(UCCA_HasClassCfgGUI, tags))) {
@@ -931,7 +934,7 @@ BOOL nInitHardware(struct NepClassEth *ncp)
     }
 
     /* Seed MAC — try EEPROM first, then the chip's own RX_ADDR registers,
-     * then fall back to a synthetic locally-administered address.  The
+     * then the device tree, then a synthetic locally-administered address.  The
      * chip holds a reasonable default in RX_ADDRL/H after reset on many
      * modules even when no SPI EEPROM is fitted. */
     if (ncp->ncp_EepromPresent) {
@@ -947,6 +950,10 @@ BOOL nInitHardware(struct NepClassEth *ncp)
             !lan78xx_read_reg(ncp, LAN78XX_REG_RX_ADDRH, &machi)) {
             lan78xx_store_mac(ncp, maclo, machi);
         }
+    }
+
+    if (!lan78xx_mac_valid(ncp->ncp_ROMAddress)) {
+        lan78xx_mac_from_dt(ncp);
     }
 
     lan78xx_seed_mac(ncp);
@@ -1573,6 +1580,33 @@ static void lan78xx_store_mac(struct NepClassEth *ncp, ULONG lo, ULONG hi)
     ncp->ncp_ROMAddress[4] = (UBYTE)(hi & 0xff);
     ncp->ncp_ROMAddress[5] = (UBYTE)((hi >> 8) & 0xff);
     CopyMem(ncp->ncp_ROMAddress, ncp->ncp_MacAddress, ETHER_ADDR_SIZE);
+}
+
+/* Pi 3B+: the firmware puts the board MAC in the DT node behind ethernet0. */
+static void lan78xx_mac_from_dt(struct NepClassEth *ncp)
+{
+    APTR OpenFirmwareBase = OpenResource("openfirmware.resource");
+    void *key;
+    void *prop;
+
+    if (!OpenFirmwareBase)
+        return;
+    if (!(key = OF_OpenKey("/aliases")) || !(prop = OF_FindProperty(key, "ethernet0")))
+        return;
+    if (!(key = OF_OpenKey(OF_GetPropValue(prop))))
+        return;
+    /* On a Pi 4/5 ethernet0 is the SoC MAC; only take it for the on-board chip */
+    prop = OF_FindProperty(key, "compatible");
+    if (!prop || strcmp(OF_GetPropValue(prop), "usb424,7800"))
+        return;
+
+    prop = OF_FindProperty(key, "local-mac-address");
+    if (!prop || OF_GetPropLen(prop) != ETHER_ADDR_SIZE)
+        prop = OF_FindProperty(key, "mac-address");
+    if (prop && OF_GetPropLen(prop) == ETHER_ADDR_SIZE && lan78xx_mac_valid(OF_GetPropValue(prop))) {
+        CopyMem(OF_GetPropValue(prop), ncp->ncp_ROMAddress, ETHER_ADDR_SIZE);
+        CopyMem(ncp->ncp_ROMAddress, ncp->ncp_MacAddress, ETHER_ADDR_SIZE);
+    }
 }
 
 static BOOL lan78xx_wait_reg_clear(struct NepClassEth *ncp, UWORD reg, ULONG mask)
