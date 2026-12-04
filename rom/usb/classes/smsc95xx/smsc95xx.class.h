@@ -170,6 +170,7 @@ struct NepClassEth {
     ULONG ncp_ChipID;
     ULONG ncp_MacCsr; /* shadow of MAC_CSR */
     UBYTE ncp_LinkUp;
+    UBYTE ncp_Promisc; /* SANA2OPF_PROM as last programmed */
     UBYTE ncp_HwReady;            /* nInitHardware done, MAC known */
     struct MinList ncp_OpenWaiters; /* struct OpenWaiter, under ncp_Lock */
 #if defined(__AROSEXEC_SMP__)
