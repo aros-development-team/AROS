@@ -192,6 +192,7 @@ struct NepEthBase {
     struct List nh_Units;
 
     struct NepClassEth nh_DummyNCP;
+    struct NepClassEth *nh_DTMacUnit; /* the unit that took the board MAC */
 };
 
 struct NepClassEth *usbAttemptDeviceBinding(struct NepEthBase *nh, struct PsdDevice *pd);
