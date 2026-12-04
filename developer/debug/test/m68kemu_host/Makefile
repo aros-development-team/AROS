@@ -76,6 +76,18 @@ test-heap-alignment-sanitize:
 
 .PHONY: test-heap-alignment test-heap-alignment-sanitize
 
+# Intuition Remember lists in program memory.
+REMEMBER_GUEST_ARGS ?=
+test: test-remember-guest test-remember-guest-sanitize
+
+test-remember-guest:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_remember_guest.py" --cc "$(CC)" $(REMEMBER_GUEST_ARGS)
+
+test-remember-guest-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_remember_guest.py" --cc "$(CC)" --sanitize $(REMEMBER_GUEST_ARGS)
+
+.PHONY: test-remember-guest test-remember-guest-sanitize
+
 clean:
 	rm -f $(TESTS)
 

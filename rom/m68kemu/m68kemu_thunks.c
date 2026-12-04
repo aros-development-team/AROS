@@ -5879,6 +5879,58 @@ static IPTR thunk_intuition_OffMenu_t(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+/* intuition -396: AllocRemember(A0=key, D0=size, D1=flags).
+   A 68k Remember holds the next pointer, size and block pointer. */
+static IPTR thunk_intuition_AllocRemember(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG key = THUNK_A(0), size = THUNK_D(0);
+    ULONG node, block;
+
+    if (!m68k_in_mem(ctx, key, 4) || !m68k_write_allowed(ctx, key))
+        return 0;
+    node = M68KEmu_HeapAlloc(ctx, 12, MEMF_ANY);
+    if (!node)
+        return 0;
+    block = M68KEmu_HeapAlloc(ctx, size, THUNK_D(1));
+    if (!block)
+    {
+        M68KEmu_HeapFree(ctx, node, 12);
+        return 0;
+    }
+
+    m68k_write32(ctx, node, m68k_read32(ctx, key));
+    m68k_write32(ctx, node + 4, size);
+    m68k_write32(ctx, node + 8, block);
+    m68k_write32(ctx, key, node);
+    return block;
+}
+
+/* intuition -408: FreeRemember(A0=key, D0=reallyForget).
+   reallyForget is a BOOL: only the low word of D0 counts. */
+static IPTR thunk_intuition_FreeRemember(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG key = THUNK_A(0), node;
+    BOOL really_forget = (UWORD)THUNK_D(0) != 0;
+
+    if (!m68k_in_mem(ctx, key, 4) || !m68k_write_allowed(ctx, key))
+        return 0;
+    node = m68k_read32(ctx, key);
+    while (m68k_in_mem(ctx, node, 12) && m68k_write_allowed(ctx, node))
+    {
+        ULONG next = m68k_read32(ctx, node);
+
+        /* A chain that loops comes back to a node with no link and ends;
+           the heap ignores a block that is already free. */
+        m68k_write32(ctx, node, 0);
+        if (really_forget)
+            M68KEmu_HeapFree(ctx, m68k_read32(ctx, node + 8), m68k_read32(ctx, node + 4));
+        M68KEmu_HeapFree(ctx, node, 12);
+        node = next;
+    }
+    m68k_write32(ctx, key, 0);
+    return 0;
+}
+
 
 /* ── GadTools menus: native GadTools builds the strip from the program's
    NewMenu array; the program gets an m68k mirror of it (with the UserData
@@ -6527,6 +6579,8 @@ const struct M68KThunkEntry m68kemu_thunks_intuition_manual[] = {
     { 108, thunk_intuition_DrawBorder },
     { 204, thunk_intuition_OpenWindow },
     { 348, thunk_intuition_AutoRequest },
+    { 396, thunk_intuition_AllocRemember },
+    { 408, thunk_intuition_FreeRemember },
     { 588, thunk_intuition_EasyRequestArgs },
     { 426, thunk_intuition_GetScreenData_m },
     { 636, m68k_NewObjectA },
