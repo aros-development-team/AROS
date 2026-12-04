@@ -1451,11 +1451,15 @@ static void smsc_mac_from_dt(struct NepClassEth *ncp)
     void *key;
     void *prop;
 
-    if (!OpenFirmwareBase || ncp->ncp_UnitProdID != SMSC_PRODUCT_ID_9512_14)
+    if (!OpenFirmwareBase)
         return;
     if (!(key = OF_OpenKey("/aliases")) || !(prop = OF_FindProperty(key, "ethernet0")))
         return;
     if (!(key = OF_OpenKey(OF_GetPropValue(prop))))
+        return;
+    /* On a Pi 4/5 ethernet0 is the SoC MAC; only take it for the on-board chip */
+    prop = OF_FindProperty(key, "compatible");
+    if (!prop || strcmp(OF_GetPropValue(prop), "usb424,ec00"))
         return;
 
     prop = OF_FindProperty(key, "local-mac-address");
