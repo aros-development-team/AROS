@@ -271,6 +271,7 @@ struct NepClassEth *usbForceDeviceBinding(struct NepEthBase *nh, struct PsdDevic
 
     psdSafeRawDoFmt(buf, sizeof(buf), "lan78xx.class<%08lx>", ncp);
     ncp->ncp_HwReady = FALSE;
+    ncp->ncp_LinkUp = 0; /* a rebind redoes the link-up setup */
     ncp->ncp_ReadySignal = SIGB_SINGLE;
     ncp->ncp_ReadySigTask = FindTask(NULL);
     SetSignal(0, SIGF_SINGLE);
@@ -541,6 +542,9 @@ AROS_UFH0(void, nEthTask)
          * USB bus before AROSTCP has any reason to listen.  We go online
          * when the stack issues S2_CONFIGINTERFACE or S2_ONLINE. */
         nInitHardware(ncp);
+        /* Rebound while online: program the new chip's filter */
+        if (ncp->ncp_StateFlags & DDF_ONLINE)
+            nUpdateRXMode(ncp);
         lan78xx_hw_ready(ncp);
         lan78xx_signal_ready(ncp);
 
@@ -651,6 +655,10 @@ AROS_UFH0(void, nEthTask)
                 timerPending = FALSE;
 
                 lan78xx_link_poll(ncp);
+                /* devOpen()/devClose() may have changed SANA2OPF_PROM */
+                if ((ncp->ncp_StateFlags & DDF_ONLINE) &&
+                    ncp->ncp_Promisc != ((ncp->ncp_OpenFlags & SANA2OPF_PROM) ? 1 : 0))
+                    nUpdateRXMode(ncp);
 
                 timerReq->tr_node.io_Command = TR_ADDREQUEST;
                 timerReq->tr_time.tv_secs = 1;
@@ -1027,6 +1035,7 @@ void nUpdateRXMode(struct NepClassEth *ncp)
 
     if (lan78xx_read_reg(ncp, rfe_reg, &rxfilt))
         return;
+    ncp->ncp_Promisc = promisc;
 
     rxfilt &=
         ~(LAN78XX_RFE_CTL_PERFECT | LAN78XX_RFE_CTL_MCAST_HASH | LAN78XX_RFE_CTL_UNICAST | LAN78XX_RFE_CTL_MULTICAST);
@@ -1292,13 +1301,19 @@ BOOL nReadPacket(struct NepClassEth *ncp, UBYTE *pktptr, ULONG pktlen)
         while ((worknode = (struct IOSana2Req *)RemHead(&ncp->ncp_OrphanQueue)))
             AddTail(&readers, (struct Node *)worknode);
         ncp->ncp_DeviceStats.UnknownTypesReceived++;
-        if ((stats = FindPacketTypeStats(ncp, type)))
-            stats->PacketsDropped++;
         ETH_UNLOCK(ncp);
 
         while ((worknode = (struct IOSana2Req *)RemHead(&readers))) {
             if (nReadIOReq(ncp, eph, datasize, worknode, FALSE) & RXBUFERR)
                 bufferr = TRUE;
+            else
+                delivered = TRUE;
+        }
+        if (!delivered) {
+            ETH_LOCK(ncp);
+            if ((stats = FindPacketTypeStats(ncp, type)))
+                stats->PacketsDropped++;
+            ETH_UNLOCK(ncp);
         }
     }
 

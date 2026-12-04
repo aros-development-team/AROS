@@ -179,6 +179,7 @@ struct NepClassEth {
     UWORD ncp_LinkSpeed;
     UBYTE ncp_FullDuplex;
     UBYTE ncp_LinkUp;
+    UBYTE ncp_Promisc; /* SANA2OPF_PROM as last programmed */
     UBYTE ncp_HwReady;            /* nInitHardware done, MAC known */
     struct MinList ncp_OpenWaiters; /* struct OpenWaiter, under ncp_Lock */
 #if defined(__AROSEXEC_SMP__)
