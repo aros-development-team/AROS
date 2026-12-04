@@ -464,8 +464,9 @@ program's memory (up to 12 tags are passed on):
   first active one decides who owns a copied 68k seglist).
 
 The parent counts the child in `ctx->num_children` before it runs and takes a
-hold on the context (below). `Cli()` returns the `pr_CLI` of the caller's m68k
-Process; `FindTask()` returns one m68k Process stand-in per native task, re-synced
+hold on the context (below). `Cli()` decodes the caller's guest `pr_CLI` BPTR
+to the byte address of its CLI structure. `FindTask()` returns one m68k
+Process stand-in per native task, re-synced
 on every call, with `pr_MsgPort` registered as a shadow of the native port and a
 68k CLI structure when the task has one.
 

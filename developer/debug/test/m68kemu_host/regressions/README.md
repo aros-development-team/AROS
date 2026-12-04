@@ -271,7 +271,8 @@ complete initial Process block of the ExecBase shadow, the `Input` and
 `SelectOutput` (LVO -300): the manual ones when the dos.library table
 registers both, else the generated ones. When the tree has it, it also
 extracts the handling of a new process at an ended one's native address
-(`m68k_process_forget`). It checks in the dispatcher's source that manual
+(`m68k_process_forget`). It also extracts the manual `Cli` thunk registered
+for LVO -492. It checks in the dispatcher's source that manual
 thunks are tried before generated ones. It reads the handle and registry
 limits, the Process and CLI offsets and the `NP_` and tag constants from
 the same source tree and its public headers.
@@ -343,9 +344,14 @@ through `FindTask()` refreshes, `tc_SPReg` and `tc_UserData` keep their
 behaviour, a bound of 0 is filled in again, and another Process's shadow
 keeps its synced bounds.
 
+The 5 CLI checks use the initial and on-demand Process projections. With
+a CLI, the thunk returns the byte address encoded by `pr_CLI` and the
+fixture reads the guest `cli_Module` there. A Process without a CLI returns
+zero on either path. A plain Task also returns zero.
+
 The fixture prints a `FAIL:` line for a failed check, one
 `GROUP <name>: <n> failed` line per group and a final
-`process streams: 113 checks, <n> failed` line. Its exit status is 1 when
+`process streams: <total> checks, <n> failed` line. Its exit status is 1 when
 any check failed, which make reports as an error. The launch and
 projection groups test the behaviour that the Process stream change
 introduces: on a tree without that change the runner still prepares the
