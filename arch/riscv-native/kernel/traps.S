@@ -8,7 +8,7 @@
     Saves the interrupted state as a struct ExceptionContext
     (see aros/riscv/cpucontext.h) on the current stack - on SMP, a
     trap from task context first moves to the hart's own stack - and calls
-    krnTrapHandler(ctx, cause, tval). On return the (possibly
+    krnPlatformTrapHandler(ctx, cause, tval). On return the (possibly
     modified) context is restored and execution resumes via the mode's
     trap return (sret or mret).
 
@@ -49,7 +49,12 @@
 #endif
 
 	.text
+#if defined(__AROSPLATFORM_RISCV_MMODE__)
+	/* CLIC machine-mode entries use mtvec[XLEN-1:6] as the base. */
+	.balign	64
+#else
 	.balign	4
+#endif
 	.globl	__trap_entry
 	.type	__trap_entry,%function
 __trap_entry:
@@ -121,7 +126,7 @@ __trap_entry:
 	mv	a0, sp			/* ctx    */
 	csrr	a1, RV_CSR_CAUSE
 	csrr	a2, RV_CSR_TVAL
-	call	krnTrapHandler
+	call	krnPlatformTrapHandler
 
 	/* restore (the handler may have modified the context).
 
