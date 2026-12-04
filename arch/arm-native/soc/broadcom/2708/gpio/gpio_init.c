@@ -13,8 +13,35 @@
 #include <proto/gpio.h>
 
 #include "gpio_private.h"
+#include "rp1.h"
 
 APTR KernelBase __attribute__((used)) = NULL;
+
+static inline ULONG rd(IPTR reg)
+{
+    return AROS_LE2LONG(*(volatile ULONG *)reg);
+}
+
+static inline void wr(IPTR reg, ULONG val)
+{
+    *(volatile ULONG *)reg = AROS_LONG2LE(val);
+}
+
+/* RP1's window; rp1.resource starts after us, so it is looked up on first use */
+static IPTR rp1_window(struct GPIOBase *GPIOBase)
+{
+    if (GPIOBase->gpio_is2712 && !GPIOBase->gpio_rp1_bar1)
+    {
+        struct RP1Base *rp1 = OpenResource("rp1.resource");
+
+        if (rp1 && rp1->rp1_Present)
+        {
+            GPIOBase->gpio_rp1_bar1 = rp1->rp1_BAR1;
+            D(bug("[GPIO] RP1 window 0x%p\n", (APTR)GPIOBase->gpio_rp1_bar1));
+        }
+    }
+    return GPIOBase->gpio_rp1_bar1;
+}
 
 static int gpio_init(struct GPIOBase *GPIOBase)
 {
@@ -27,12 +54,7 @@ static int gpio_init(struct GPIOBase *GPIOBase)
     if ((GPIOBase->gpio_periiobase = KrnGetSystemAttr(KATTR_PeripheralBase)) != 0)
     {
         InitSemaphore(&GPIOBase->gpio_Sem);
-        GPIOBase->gpio_rp1_bar1 = 0;
-
-        if (GPIOBase->gpio_periiobase == BCM2712_PERIIOBASE)
-        {
-            GPIOBase->gpio_rp1_bar1 = 0x1F00000000ULL;
-        }
+        GPIOBase->gpio_is2712 = (GPIOBase->gpio_periiobase == BCM2712_PERIIOBASE);
 
         D(bug("[GPIO] %s: Initialised Semaphore @ 0x%p\n", __PRETTY_FUNCTION__, &GPIOBase->gpio_Sem));
 
@@ -57,11 +79,11 @@ static int gpio_init(struct GPIOBase *GPIOBase)
 
     INPUTS
         pin - GPIO controller number, not a connector pin number. The
-              legacy controller path accepts 0 through 53.
+              legacy controller path accepts 0 through 53, RP1 0 through 27.
         val - Zero requests low; any nonzero value requests high.
 
     RESULT
-        None. A pin above 53 is ignored. No hardware or range error is
+        None. A pin out of range is ignored. No hardware or range error is
         reported, and the requested level is not read back.
 
     NOTES
@@ -75,12 +97,6 @@ static int gpio_init(struct GPIOBase *GPIOBase)
         protected by the resource semaphore; a sequence of GPIO calls is
         not one atomic operation. There is no pulse-width or timing guarantee.
 
-    BUGS
-        BCM2712/RP1 operation is not supported correctly in this version.
-        The peripheral base is stored in a 32-bit field, so comparison with
-        the BCM2712 base cannot select the RP1 path. GPIOSetFunc() describes
-        the shared platform limitation. Do not use this call on BCM2712.
-
     SEE ALSO
         GPIOSetFunc(), GPIOGet(), GPIOSetPull()
 
@@ -88,23 +104,20 @@ static int gpio_init(struct GPIOBase *GPIOBase)
 {
     AROS_LIBFUNC_INIT
 
-    volatile unsigned int reg;
+    IPTR reg;
     unsigned int bit;
 
     D(bug("[GPIO] %s(#%d,%d)\n", __PRETTY_FUNCTION__, pin, val));
 
-    if (GPIOBase->gpio_rp1_bar1 && (pin <= 27))
+    if (GPIOBase->gpio_is2712)
     {
-        /* RP1 SYS_RIO0: SET=0x04, CLR=0x08 */
-        IPTR rio_base = GPIOBase->gpio_rp1_bar1 + 0x0E0000;
-        reg = val ? (rio_base + 0x04) : (rio_base + 0x08);
-        bit = 1 << pin;
+        IPTR rp1 = rp1_window(GPIOBase);
 
-        ObtainSemaphore(&GPIOBase->gpio_Sem);
-        *(volatile unsigned int *)reg = AROS_LONG2LE(bit);
-        ReleaseSemaphore(&GPIOBase->gpio_Sem);
+        /* the set/clear aliases make this atomic */
+        if (rp1 && pin < GPIO_INT_PINS)
+            wr(rp1 + RP1_SYS_RIO0 + (val ? RP1_ALIAS_SET : RP1_ALIAS_CLR) + RP1_RIO_OUT, 1 << pin);
     }
-    else if (GPIOBase->gpio_periiobase && (pin <= 53))
+    else if (pin <= 53)
     {
         reg = val? GPSET0: GPCLR0;
         reg += (pin >> 5) << 2; /* (pin / 32) << 2 */
@@ -136,13 +149,16 @@ static int gpio_init(struct GPIOBase *GPIOBase)
         Select the hardware function assigned to a GPIO pin.
 
     INPUTS
-        pin - GPIO controller number from 0 through 53 on the legacy path.
+        pin - GPIO controller number from 0 through 53 on the legacy path,
+              0 through 27 on RP1.
         func - Legacy function code: 0 input, 1 output, 4 ALT0, 5 ALT1,
                6 ALT2, 7 ALT3, 3 ALT4 or 2 ALT5. Only the low three bits
                are used. Select an alternate function valid for this pin.
+               On RP1, ALTn selects RP1 function n; ALT5 is RP1's own GPIO
+               function, so it keeps the current direction.
 
     RESULT
-        None. A pin above 53 is ignored. Unsupported function/pin
+        None. A pin out of range is ignored. Unsupported function/pin
         combinations are not detected or reported.
 
     NOTES
@@ -158,11 +174,7 @@ static int gpio_init(struct GPIOBase *GPIOBase)
         be coordinated separately.
 
     BUGS
-        The 32-bit saved peripheral base truncates the BCM2712 address
-        before RP1 detection. All GPIO calls consequently take the wrong
-        controller path on that platform. The dormant RP1 code also uses
-        a different function model without translating these legacy codes.
-        Its presence must not be taken as working BCM2712/RP1 support.
+        RP1 functions 6 to 8 cannot be selected with a legacy code.
 
     SEE ALSO
         GPIOSet(), GPIOGet(), GPIOSetPull()
@@ -171,28 +183,38 @@ static int gpio_init(struct GPIOBase *GPIOBase)
 {
     AROS_LIBFUNC_INIT
 
-    volatile unsigned int reg;
+    IPTR reg;
 
     D(bug("[GPIO] %s(#%d,%d)\n", __PRETTY_FUNCTION__, pin, func));
 
-    if (GPIOBase->gpio_rp1_bar1 && (pin <= 27))
+    if (GPIOBase->gpio_is2712)
     {
-        /* RP1 IO_BANK0 pin ctrl: offset (pin * 8) + 4; SYS_RIO0 offset 0x0E0000 */
-        IPTR bank0_ctrl = GPIOBase->gpio_rp1_bar1 + 0x0D0000 + (pin * 8) + 4;
-        IPTR rio_base = GPIOBase->gpio_rp1_bar1 + 0x0E0000;
+        /* RP1 function for each legacy code; input and output are RIO */
+        static const UBYTE rp1_fsel[8] = { RP1_FSEL_RIO, RP1_FSEL_RIO, 5, 4, 0, 1, 2, 3 };
+        IPTR rp1 = rp1_window(GPIOBase);
 
-        ObtainSemaphore(&GPIOBase->gpio_Sem);
+        if (rp1 && pin < GPIO_INT_PINS)
+        {
+            IPTR ctrl = rp1 + RP1_IO_BANK0 + RP1_GPIO_CTRL(pin);
+            IPTR pad = rp1 + RP1_PADS_BANK0 + pin * 4;
+            IPTR oe = rp1 + RP1_SYS_RIO0 + RP1_RIO_OE;
 
-        *(volatile unsigned int *)bank0_ctrl = AROS_LONG2LE(func & 0x1F);
+            func &= 7;
 
-        if (func == 1)
-            *(volatile unsigned int *)(rio_base + 0x14) = AROS_LONG2LE(1 << pin); /* RIO_OE_SET */
-        else if (func == 0)
-            *(volatile unsigned int *)(rio_base + 0x18) = AROS_LONG2LE(1 << pin); /* RIO_OE_CLR */
+            ObtainSemaphore(&GPIOBase->gpio_Sem);
 
-        ReleaseSemaphore(&GPIOBase->gpio_Sem);
+            if (func == 1)
+                wr(oe + RP1_ALIAS_SET, 1 << pin);
+            else if (func == 0)
+                wr(oe + RP1_ALIAS_CLR, 1 << pin);
+
+            wr(pad, (rd(pad) & ~RP1_PAD_OUT_DIS) | RP1_PAD_IN_EN);
+            wr(ctrl, (rd(ctrl) & ~(RP1_CTRL_FUNCSEL_MASK | RP1_CTRL_OVER_MASK)) | rp1_fsel[func]);
+
+            ReleaseSemaphore(&GPIOBase->gpio_Sem);
+        }
     }
-    else if (GPIOBase->gpio_periiobase && (pin <= 53))
+    else if (pin <= 53)
     {
         unsigned int val;
 
@@ -236,12 +258,12 @@ static int gpio_init(struct GPIOBase *GPIOBase)
         Read the sampled level of a GPIO pin on the legacy controller.
 
     INPUTS
-        pin - GPIO controller number from 0 through 53, not a connector
-              pin number.
+        pin - GPIO controller number from 0 through 53 (0 through 27 on
+              RP1), not a connector pin number.
 
     RESULT
         1 for a high sampled level or 0 for a low sampled level. A pin
-        above 53, or a missing peripheral base, also returns 0; the result
+        out of range, or a missing controller, also returns 0; the result
         does not distinguish an invalid request from a low level.
 
     NOTES
@@ -250,11 +272,6 @@ static int gpio_init(struct GPIOBase *GPIOBase)
         It performs a single register read without acquiring the resource
         semaphore. Concurrent function changes are not excluded. The value
         is a sample, not an edge count, debounced state or future guarantee.
-
-    BUGS
-        The BCM2712 peripheral base is truncated before RP1 detection.
-        Do not use the returned value as a GPIO measurement on BCM2712.
-        See GPIOSetFunc() for the platform limitation.
 
     SEE ALSO
         GPIOSet(), GPIOSetFunc(), GPIOSetPull()
@@ -267,14 +284,14 @@ static int gpio_init(struct GPIOBase *GPIOBase)
 
     D(bug("[GPIO] %s(#%d)\n", __PRETTY_FUNCTION__, pin));
 
-    if (GPIOBase->gpio_rp1_bar1 && (pin <= 27))
+    if (GPIOBase->gpio_is2712)
     {
-        /* RP1 SYS_RIO0: IN is at offset 0x00 */
-        IPTR rio_in = GPIOBase->gpio_rp1_bar1 + 0x0E0000;
-        unsigned int reg_val = AROS_LE2LONG(*(volatile unsigned int *)rio_in);
-        val = (reg_val >> pin) & 1;
+        IPTR rp1 = rp1_window(GPIOBase);
+
+        if (rp1 && pin < GPIO_INT_PINS)
+            val = (rd(rp1 + RP1_SYS_RIO0 + RP1_RIO_IN) >> pin) & 1;
     }
-    else if (GPIOBase->gpio_periiobase && (pin <= 53))
+    else if (pin <= 53)
     {
         IPTR reg = GPLEV0 + ((pin >> 5) << 2);
         unsigned int reg_val = AROS_LE2LONG(*(volatile unsigned int *)reg);
@@ -301,12 +318,12 @@ static int gpio_init(struct GPIOBase *GPIOBase)
         Configure the internal pull resistor using the BCM2711 register layout.
 
     INPUTS
-        pin - GPIO controller number from 0 through 53.
+        pin - GPIO controller number from 0 through 53 (0 through 27 on RP1).
         pull - 0 disables both pulls, 1 selects pull-up, and 2 selects
-               pull-down on BCM2711. Other values also disable both pulls.
+               pull-down. Other values also disable both pulls.
 
     RESULT
-        None. A pin above 53 is ignored. The function does not report
+        None. A pin out of range is ignored. The function does not report
         unsupported hardware or verify the resulting pin level.
 
     NOTES
@@ -323,10 +340,6 @@ static int gpio_init(struct GPIOBase *GPIOBase)
         It does not implement the GPPUD/GPPUDCLK sequence required by
         BCM2835-class controllers. Do not use it to configure their pulls.
 
-        BCM2712/RP1 selection is broken as described in GPIOSetFunc(). The
-        dormant RP1 branch also reverses the pull-up and pull-down bits and
-        reads the pad register before acquiring the semaphore.
-
     SEE ALSO
         GPIOSetFunc(), GPIOSet(), GPIOGet()
 
@@ -336,22 +349,26 @@ static int gpio_init(struct GPIOBase *GPIOBase)
 
     D(bug("[GPIO] %s(#%d,%d)\n", __PRETTY_FUNCTION__, pin, pull));
 
-    if (GPIOBase->gpio_rp1_bar1 && (pin <= 27))
+    if (GPIOBase->gpio_is2712)
     {
-        /* RP1 PADS_BANK0: offset 0x0F0000 + (pin * 4) + 4 */
-        IPTR pad_reg = GPIOBase->gpio_rp1_bar1 + 0x0F0000 + (pin * 4) + 4;
-        unsigned int val = AROS_LE2LONG(*(volatile unsigned int *)pad_reg);
+        IPTR rp1 = rp1_window(GPIOBase);
 
-        /* Bit 2 = PullUp (PUE), Bit 3 = PullDown (PDE) */
-        val &= ~(0x0C);
-        if (pull == 1) val |= (1 << 2);      /* Pull-Up */
-        else if (pull == 2) val |= (1 << 3); /* Pull-Down */
+        if (rp1 && pin < GPIO_INT_PINS)
+        {
+            IPTR pad = rp1 + RP1_PADS_BANK0 + pin * 4;
+            ULONG val;
 
-        ObtainSemaphore(&GPIOBase->gpio_Sem);
-        *(volatile unsigned int *)pad_reg = AROS_LONG2LE(val);
-        ReleaseSemaphore(&GPIOBase->gpio_Sem);
+            ObtainSemaphore(&GPIOBase->gpio_Sem);
+            val = rd(pad) & ~RP1_PAD_PULL_MASK;
+            if (pull == 1)
+                val |= RP1_PAD_PULL_UP;
+            else if (pull == 2)
+                val |= RP1_PAD_PULL_DOWN;
+            wr(pad, val);
+            ReleaseSemaphore(&GPIOBase->gpio_Sem);
+        }
     }
-    else if (GPIOBase->gpio_periiobase && (pin <= 53))
+    else if (pin <= 53)
     {
         /* BCM2711 / BCM2835 Pull configuration */
         IPTR gppup_reg = GPIO_BASE + 0xE4 + ((pin >> 4) << 2); /* GPPUPPDN0..3 on BCM2711 */
@@ -383,12 +400,14 @@ static int gpio_init(struct GPIOBase *GPIOBase)
         Read the hardware function selected for a GPIO pin.
 
     INPUTS
-        pin - GPIO controller number from 0 through 53 on the legacy path.
+        pin - GPIO controller number from 0 through 53 on the legacy path,
+              0 through 27 on RP1.
 
     RESULT
         The function code as GPIOSetFunc() takes it: 0 input, 1 output,
-        4 ALT0, 5 ALT1, 6 ALT2, 7 ALT3, 3 ALT4 or 2 ALT5. A pin above 53,
-        or a missing peripheral base, returns 0, the same as an input.
+        4 ALT0, 5 ALT1, 6 ALT2, 7 ALT3, 3 ALT4 or 2 ALT5. A pin out of
+        range, or a missing controller, returns 0, the same as an input.
+        On RP1, GPIO reads as 0 or 1 by direction, never as ALT5.
 
     NOTES
         Open gpio.resource before calling. The call is a single register
@@ -396,7 +415,7 @@ static int gpio_init(struct GPIOBase *GPIOBase)
         is not excluded.
 
     BUGS
-        See GPIOSetFunc() for the BCM2712/RP1 limitation.
+        RP1 functions 6 to 8 and "none" also read as 0.
 
     SEE ALSO
         GPIOSetFunc()
@@ -409,14 +428,22 @@ static int gpio_init(struct GPIOBase *GPIOBase)
 
     D(bug("[GPIO] %s(#%d)\n", __PRETTY_FUNCTION__, pin));
 
-    if (GPIOBase->gpio_rp1_bar1 && (pin <= 27))
+    if (GPIOBase->gpio_is2712)
     {
-        /* RP1 IO_BANK0 pin ctrl, as GPIOSetFunc() writes it */
-        IPTR bank0_ctrl = GPIOBase->gpio_rp1_bar1 + 0x0D0000 + (pin * 8) + 4;
+        static const UBYTE legacy[5] = { 4, 5, 6, 7, 3 };
+        IPTR rp1 = rp1_window(GPIOBase);
 
-        val = AROS_LE2LONG(*(volatile unsigned int *)bank0_ctrl) & 0x1F;
+        if (rp1 && pin < GPIO_INT_PINS)
+        {
+            ULONG fsel = rd(rp1 + RP1_IO_BANK0 + RP1_GPIO_CTRL(pin)) & RP1_CTRL_FUNCSEL_MASK;
+
+            if (fsel == RP1_FSEL_RIO)
+                val = (rd(rp1 + RP1_SYS_RIO0 + RP1_RIO_OE) >> pin) & 1;
+            else if (fsel < 5)
+                val = legacy[fsel];
+        }
     }
-    else if (GPIOBase->gpio_periiobase && (pin <= 53))
+    else if (pin <= 53)
     {
         /* ten pins to a GPFSEL, three bits each */
         IPTR reg = GPFSEL0 + ((pin / 10) << 2);
