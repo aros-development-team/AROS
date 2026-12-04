@@ -5,7 +5,7 @@
 #if defined(P4_BOARD_JC1060P470C) && P4_BOARD_JC1060P470C == 1
 #include "jc1060p470c.h"
 #else
-#error No supported ESP32-P4 board profile was selected
+_Static_assert(0, "No supported ESP32-P4 board profile was selected");
 #endif
 
 #endif
