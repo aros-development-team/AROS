@@ -71,6 +71,7 @@ static int GetVar(CONST_STRPTR name,STRPTR value,ULONG length,ULONG flags) {
     (void)name;(void)value;(void)length;(void)flags;++var_calls;return -1;
 }
 static void m68k_gil_init(struct M68KEmuContext *c){(void)c;++gil_calls;}
+static void m68k_input_init(struct M68KEmuContext *c){(void)c;}
 static void m68k_context_hold(struct M68KEmuContext *c){(void)c;++hold_calls;}
 static struct Task *FindTask(const void *name){(void)name;++find_calls;return running;}
 static void m68k_low_write_trap(struct M68KEmuContext *c,ULONG a,const char *s){(void)c;(void)a;(void)s;}

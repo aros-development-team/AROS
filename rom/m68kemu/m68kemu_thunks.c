@@ -1427,7 +1427,7 @@ static ULONG setup_window_shadow(struct M68KEmuContext *ctx, struct Window *w)
     /* m68k Window shadow */
     ULONG mw = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_WINDOW_SHADOW, 0);
     if (!mw) { CloseWindow(w); return 0; }
-    shadow_register(ctx, mw, w, 1);
+    shadow_register(ctx, mw, w, M68K_SHADOW_WINDOW);
 
     /* Sync scalar fields */
     m68k_write16(ctx, mw + M68K_WIN_LEFTEDGE, (UWORD)w->LeftEdge);
@@ -4445,7 +4445,7 @@ static ULONG open_screen(struct M68KEmuContext *ctx, const struct screen_req *r,
     /* Allocate full m68k Screen (346 bytes) */
     ULONG ms = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_SCREEN, 0);
     if (!ms) { CloseScreen(scr); return 0; }
-    shadow_register(ctx, ms, scr, 5);
+    shadow_register(ctx, ms, scr, M68K_SHADOW_SCREEN);
 
     /* Sync scalar fields at correct m68k offsets */
     m68k_write16(ctx, ms + M68K_SCR_LEFTEDGE, (UWORD)scr->LeftEdge);

@@ -23,6 +23,7 @@ void  m68k_gil_init(struct M68KEmuContext *) {}
 void  m68k_context_hold(struct M68KEmuContext *) {}
 void  m68k_boopsi_cleanup(struct M68KEmuContext *) {}
 void  m68k_audio_cleanup(struct M68KEmuContext *) {}
+void  m68k_input_init(struct M68KEmuContext *) {}
 void  m68k_input_cleanup(struct M68KEmuContext *) {}
 void  M68KEmu_GuestObjectsFreed(struct M68KEmuContext *, ULONG, ULONG) {}
 void  m68k_bitmap_cleanup(struct M68KEmuContext *) {}

@@ -218,6 +218,7 @@ struct M68KEmuContext
         struct MsgPort *ownport;
         struct M68KIoMap *audio_owner;
     } ioreqs[M68KEMU_MAX_IOREQS];
+    struct SignalSemaphore input_control;   /* registration, removal and input.device close */
     struct M68KInputHandler *input_handlers;
     void *input_cpu;               /* native input task's bounded callback CPU */
     ULONG input_stack;
@@ -452,6 +453,7 @@ ULONG m68k_wait_sigs(struct M68KEmuContext *ctx, ULONG sigs);        /* m68kemu_
 void  m68k_delay_ticks(struct M68KEmuContext *ctx, ULONG ticks);
 void  m68k_ts_timers_free(struct M68KTaskState *ts);
 void  m68k_audio_cleanup(struct M68KEmuContext *ctx);
+void  m68k_input_init(struct M68KEmuContext *ctx);
 void  m68k_input_task_end(struct M68KEmuContext *ctx);
 void  m68k_input_cleanup(struct M68KEmuContext *ctx);
 BOOL  m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);
@@ -508,6 +510,7 @@ void  m68k_gil_release(struct M68KEmuContext *ctx);
 void  m68k_gil_hold(struct M68KEmuContext *ctx);     /* the lock alone, for a task leaving the program */
 void  m68k_gil_unhold(struct M68KEmuContext *ctx);
 BOOL  m68k_gil_try_hold(struct M68KEmuContext *ctx); /* the lock alone if free, for a native task */
+BOOL  m68k_gil_hold_until(struct M68KEmuContext *ctx, struct IORequest *until);
 void  m68k_gil_yield(struct M68KEmuContext *ctx);
 BOOL  m68k_port_is_68k(struct M68KEmuContext *ctx, ULONG mport);
 ULONG m68k_port_getmsg(struct M68KEmuContext *ctx, ULONG mport);

@@ -1146,6 +1146,16 @@ void M68KEmu_FreeInputCallback(struct M68KEmuContext *ctx)
     }
 }
 
+/* An input task waiting on the GIL has a short deadline. Check more often
+   while a handler is installed, keeping the normal guest scheduling
+   interval when there are no handlers. */
+static inline bool gil_poll_due(const struct M68KEmuContext *ctx,
+                                unsigned long before, unsigned long after)
+{
+    return (before >> 10) != (after >> 10) &&
+           (ctx->input_handlers || (before >> 16) != (after >> 16));
+}
+
 /* a process of the program: its entry runs on a CPU of its own until it
    returns, taking turns with the program's other tasks */
 ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, const ULONG regs[15])
@@ -1193,7 +1203,7 @@ ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, c
         unsigned long before = n;
         n += c.runGuestInstructions(irq_pending);
         poll_clock = (before >> 10) != (n >> 10);
-        if ((before >> 16) != (n >> 16))
+        if (gil_poll_due(ctx, before, n))
             m68k_gil_yield(ctx);
     }
     d0 = c.getD(0);
@@ -1406,7 +1416,7 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
             icount += cpu.runGuestInstructions(irq_pending);
             ctx->icount_lo = (ULONG)icount;
             poll_clock = (before >> 10) != (icount >> 10);
-            if ((before >> 16) != (icount >> 16))
+            if (gil_poll_due(ctx, before, icount))
                 m68k_gil_yield(ctx);
             if ((before >> 20) != (icount >> 20))
             {

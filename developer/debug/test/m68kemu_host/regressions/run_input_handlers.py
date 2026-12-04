@@ -17,7 +17,7 @@ ROOT = FIXTURE.parents[5]
 
 
 def definition(source, name):
-    start = re.search(r"^\w[^\n]*\b" + name + r"\([^\n]*\)\n\{", source, re.M)
+    start = re.search(r"^\w[^\n]*\b" + name + r"\([^)]*\)\n\{", source, re.M)
     if start is None:
         raise ValueError(f"definition missing: {name}")
     end = source.index("\n}", start.end()) + 2
@@ -34,6 +34,8 @@ def prepare(root, output):
     setup += devices[devices.index('#define IO_MSGTYPE'):devices.index('/* m68k IOAudio')]
     if has_bridge:
         setup += '#define FIXTURE_INPUT_BRIDGE 1\n'
+    if 'void m68k_input_init(' in devices:
+        setup += '#define FIXTURE_INPUT_TIMED_HANDOFF 1\n'
     (output / 'input_setup.inc').write_text(setup)
 
     memory = ('m68k_in_mem', 'm68k_read16', 'm68k_read32', 'm68k_write_allowed',
@@ -52,9 +54,21 @@ def prepare(root, output):
     (output / 'input_gil_type.inc').write_text(gil_type + '\n' + signal + '\n')
     waiter = re.search(r'^struct M68KGilWaiter\n\{[^}]+\};', tasks, re.M)[0]
     names = ['gil_lock', 'gil_unlock', 'gil_enqueue', 'gil_give', 'm68k_gil_unhold']
-    names += [n for n in ('m68k_gil_try_hold',) if f'BOOL {n}(' in tasks]
+    names += [n for n in ('gil_withdraw',) if f'void {n}(' in tasks]
+    names += [n for n in ('m68k_gil_try_hold', 'm68k_gil_hold_until') if f'BOOL {n}(' in tasks]
     (output / 'input_gil.inc').write_text(
         waiter + '\n' + '\n'.join(definition(tasks, n) for n in names) + '\n')
+    moira = (rom / 'm68kemu_moira.cpp').read_text()
+    cadence = definition(moira, 'gil_poll_due') if 'bool gil_poll_due(' in moira else ''
+    (output / 'input_yield.inc').write_text(definition(tasks, 'm68k_gil_yield') + '\n' + cadence)
+    shadow = (rom / 'm68kemu_shadow.c').read_text()
+    projection = ''
+    if 'void m68k_input_refresh_mouse(' in shadow:
+        projection = '\n'.join((
+            definition((rom / 'm68kemu_thunks.c').read_text(), 'shadow_lookup'),
+            definition(shadow, 'm68k_input_refresh_mouse'),
+        ))
+    (output / 'input_shadows.inc').write_text(projection)
 
     start = devices.index('enum {\n    IE_NEXT' if has_bridge else 'static struct InputEvent input_events')
     end = devices.index('/* exec -456:', start)
@@ -76,7 +90,7 @@ def run(args, output):
         '-std=c99', '-Wall', '-Wextra', '-Werror', '-Wno-cast-function-type',
         '-Wno-unused-function', '-g', '-O1', '-I' + str(output),
         '-I' + str(FIXTURE.parent.parent / 'stubs'),
-        '-I' + str(ROOT / 'compiler/include'),
+        '-I' + str(ROOT / 'compiler/include'), '-I' + str(ROOT / 'rom/m68kemu'),
         str(FIXTURE.with_name('test_input_handlers.c')), '-o', str(exe),
     ]
     if args.sanitize:

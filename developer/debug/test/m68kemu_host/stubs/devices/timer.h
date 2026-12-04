@@ -4,6 +4,7 @@
 */
 #pragma once
 #include <exec/io.h>
+#define TIMERNAME "timer.device"
 #define UNIT_MICROHZ 0
 #define UNIT_ECLOCK 2
 #define TR_ADDREQUEST CMD_NONSTD

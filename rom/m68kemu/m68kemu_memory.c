@@ -55,6 +55,7 @@ struct M68KEmuContext *M68KEmu_CreateContextWithStack(struct M68KEmuLibBase *bas
         return NULL;
     }
     m68k_gil_init(ctx);
+    m68k_input_init(ctx);
     NEWLIST(&ctx->more_tasks);
     NEWLIST(&ctx->gfx_owned);
     ctx->emuBase = base;

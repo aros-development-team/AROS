@@ -32,6 +32,7 @@
 #include <string.h>
 
 #include "m68kemu_intern.h"
+#include "m68kemu_shadow.h"
 #include "m68kemu_thunks.h"
 
 void *shadow_lookup(struct M68KEmuContext *ctx, ULONG m68k_addr);
@@ -812,7 +813,9 @@ void m68k_audio_cleanup(struct M68KEmuContext *ctx)
 /* exec -450: CloseDevice(A1=ioRequest) */
 IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu)
 {
-    struct M68KIoMap *m = io_find(ctx, M68KEmu_GetA(cpu, 1));
+    ULONG addr = M68KEmu_GetA(cpu, 1);
+    struct M68KIoMap *m = io_find(ctx, addr);
+
     if (!m) return 0;
     if (m->kind == DEV_AUDIO)
     {
@@ -821,7 +824,11 @@ IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu)
     }
     if (m->kind == DEV_INPUT)
     {
+        struct IORequest *io = m->native;
+
         input_remove_handlers(ctx, m, NULL);
+        if (m->native != io || m->m68k != addr || m->kind != DEV_INPUT)
+            return 0;
         if (input_handler_command(m) && m->native->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
             WaitIO(m->native);
     }
@@ -857,7 +864,8 @@ struct M68KInputHandler
     struct M68KEmuContext *ctx;
     struct M68KIoMap *open;
     struct Task *task;
-    ULONG guest, code, data, events;
+    ULONG guest, events;
+    struct timerequest timer;   /* used only by the input.device task */
     struct InputEvent *original[INPUT_CHAIN_LIMIT];
     struct {
         ULONG guest;
@@ -866,6 +874,20 @@ struct M68KInputHandler
         union InputPayload payload;
     } output[INPUT_CHAIN_LIMIT];
 };
+
+/* Interrupt offsets in the 68k ABI. The program can replace is_Data
+   and is_Code at any time while the Interrupt is installed. */
+enum { INPUT_PRI = 9, INPUT_DATA = 14, INPUT_CODE = 18, INPUT_INTERRUPT_SIZE = 22 };
+
+static ULONG input_guest_code(struct M68KEmuContext *ctx, ULONG guest)
+{
+    ULONG code;
+
+    if ((guest & 1) || !m68k_in_mem(ctx, guest, INPUT_INTERRUPT_SIZE))
+        return 0;
+    code = m68k_read32(ctx, guest + INPUT_CODE);
+    return !(code & 1) && m68k_in_mem(ctx, code, 4) ? code : 0;
+}
 
 static BOOL input_has_xy(const struct InputEvent *event)
 {
@@ -1071,11 +1093,13 @@ static struct InputEvent *input_dispatch(struct M68KInputHandler *handler, struc
     struct M68KEmuContext *ctx = handler->ctx;
     struct M68KTaskState *owner = m68k_ts_find(ctx, handler->task);
     ULONG regs[15] = {0};
-    ULONG in = 0, out = 0, addr;
+    ULONG in = 0, out = 0, addr, code;
     struct InputEvent *event;
 
     if (ctx->faulted || !owner ||
         !(handler->task == ctx->emu_task ? ctx->running : owner->running))
+        return head;
+    if (!(code = input_guest_code(ctx, handler->guest)))
         return head;
 
     for (event = head; event && in < INPUT_CHAIN_LIMIT; event = event->ie_NextEvent, in++)
@@ -1088,9 +1112,10 @@ static struct InputEvent *input_dispatch(struct M68KInputHandler *handler, struc
     if (event)
         return head;
     regs[8] = head ? handler->events : 0;
-    regs[9] = handler->data;
+    regs[9] = m68k_read32(ctx, handler->guest + INPUT_DATA);
     regs[14] = ctx->m68k_sysbase;
-    if (!M68KEmu_CallInputCallback(ctx, handler->code, regs, &addr) || ctx->faulted)
+    m68k_input_refresh_mouse(ctx);
+    if (!M68KEmu_CallInputCallback(ctx, code, regs, &addr) || ctx->faulted)
         return head;
 
     /* Validate and stage the entire result before changing any native node. */
@@ -1125,6 +1150,49 @@ static struct InputEvent *input_dispatch(struct M68KInputHandler *handler, struc
     return event;
 }
 
+/* The caller zeroes its stack port, including the unlocked SMP spinlock. */
+static void input_reply_port(struct MsgPort *port)
+{
+    port->mp_Node.ln_Type = NT_MSGPORT;
+    port->mp_Flags = PA_SIGNAL;
+    port->mp_SigBit = SIGB_SINGLE;
+    port->mp_SigTask = FindTask(NULL);
+    NEWLIST(&port->mp_MsgList);
+}
+
+static struct InputEvent *input_wait_dispatch(struct M68KInputHandler *handler, struct InputEvent *head)
+{
+    struct M68KEmuContext *ctx = handler->ctx;
+    struct IORequest *timer = &handler->timer.tr_node;
+    struct MsgPort port = {0};
+
+    /* The timer reply wakes the bid on the lock's private bit. */
+    input_reply_port(&port);
+    port.mp_SigBit = SIGB_M68KEMU;
+    timer->io_Message.mn_ReplyPort = &port;
+    timer->io_Command = TR_ADDREQUEST;
+    handler->timer.tr_time.tv_secs = 0;
+    handler->timer.tr_time.tv_micro = 20000;
+
+    /* The bid waits in the lock's FIFO queue, which the instruction-boundary
+       yield sees. The timer lets input.device make progress if the guest is
+       in Forbid, Disable, or a native call that itself needs input.device. */
+    SendIO(timer);
+    if (m68k_gil_hold_until(ctx, timer))
+    {
+        if (!CheckIO(timer))
+            AbortIO(timer);
+        WaitIO(timer);
+        head = input_dispatch(handler, head);
+        m68k_gil_unhold(ctx);
+    }
+    else
+        WaitIO(timer);
+    SetSignal(0, SIGF_M68KEMU);
+    timer->io_Message.mn_ReplyPort = NULL;
+    return head;
+}
+
 static AROS_UFH2(struct InputEvent *, input_handler_entry,
     AROS_UFHA(struct InputEvent *, head, A0),
     AROS_UFHA(APTR, data, A1))
@@ -1140,22 +1208,40 @@ static AROS_UFH2(struct InputEvent *, input_handler_entry,
         head = input_dispatch(handler, head);
         m68k_gil_unhold(ctx);
     }
+    else
+        head = input_wait_dispatch(handler, head);
     return head;
     AROS_USERFUNC_EXIT
 }
 
+void m68k_input_init(struct M68KEmuContext *ctx)
+{
+    InitSemaphore(&ctx->input_control);
+}
+
+/* Keep handler records and their open requests stable across native DoIO.
+   Never wait for the control semaphore while holding the program lock. */
+static void input_control_obtain(struct M68KEmuContext *ctx)
+{
+    if (!AttemptSemaphore(&ctx->input_control))
+    {
+        m68k_gil_release(ctx);
+        ObtainSemaphore(&ctx->input_control);
+        m68k_gil_obtain(ctx);
+    }
+}
+
 static BYTE input_handler_io(struct M68KInputHandler *handler, UWORD command)
 {
+    struct M68KEmuContext *ctx = handler->ctx;
     struct IOStdReq req = {0};
     struct MsgPort port = {0};
+    BOOL held;
+    BYTE error;
 
     /* A private reply port also works during teardown from a different
        task, after the guest's original reply port may have gone away. */
-    port.mp_Node.ln_Type = NT_MSGPORT;
-    port.mp_Flags = PA_SIGNAL;
-    port.mp_SigBit = SIGB_SINGLE;
-    port.mp_SigTask = FindTask(NULL);
-    NEWLIST(&port.mp_MsgList);
+    input_reply_port(&port);
     req.io_Message.mn_ReplyPort = &port;
     req.io_Message.mn_Length = sizeof(req);
     req.io_Device = handler->open->native->io_Device;
@@ -1163,10 +1249,16 @@ static BYTE input_handler_io(struct M68KInputHandler *handler, UWORD command)
     req.io_Command = command;
     req.io_Data = &handler->interrupt;
 
-    /* input.device serializes this request with its callback traversal.
-       Keep the GIL to serialize registration, CloseDevice and task exit.
-       Our callback's try-lock also lets the device finish earlier events. */
-    return (BYTE)DoIO((struct IORequest *)&req);
+    /* input.device processes this request on the same task as callbacks.
+       Let callbacks take the program lock while the command is in flight.
+       Final context destruction may arrive without any guest task left. */
+    held = __atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) == port.mp_SigTask;
+    if (held)
+        m68k_gil_release(ctx);
+    error = (BYTE)DoIO((struct IORequest *)&req);
+    if (held)
+        m68k_gil_obtain(ctx);
+    return error;
 }
 
 static void input_unlink_handler(struct M68KInputHandler **link)
@@ -1174,6 +1266,7 @@ static void input_unlink_handler(struct M68KInputHandler **link)
     struct M68KInputHandler *handler = *link;
 
     *link = handler->next;
+    CloseDevice(&handler->timer.tr_node);
     M68KEmu_HeapFree(handler->ctx, handler->events, INPUT_CHAIN_LIMIT * IE_STRIDE);
     FreeVec(handler);
 }
@@ -1181,6 +1274,20 @@ static void input_unlink_handler(struct M68KInputHandler **link)
 static void input_remove_handlers(struct M68KEmuContext *ctx, struct M68KIoMap *m, struct Task *task)
 {
     struct M68KInputHandler **link = &ctx->input_handlers;
+    BOOL lock = m || task;
+
+    if (lock)
+    {
+        struct IORequest *io = m ? m->native : NULL;
+        ULONG addr = m ? m->m68k : 0;
+
+        input_control_obtain(ctx);
+        if (m && (m->native != io || m->m68k != addr || m->kind != DEV_INPUT))
+        {
+            ReleaseSemaphore(&ctx->input_control);
+            return;
+        }
+    }
 
     while (*link)
     {
@@ -1195,6 +1302,10 @@ static void input_remove_handlers(struct M68KEmuContext *ctx, struct M68KIoMap *
         else
             link = &handler->next;
     }
+    /* A CloseDevice caller still owns the GIL and can close its open
+       before another control command can access the request. */
+    if (lock)
+        ReleaseSemaphore(&ctx->input_control);
 }
 
 void m68k_input_task_end(struct M68KEmuContext *ctx)
@@ -1210,11 +1321,9 @@ void m68k_input_cleanup(struct M68KEmuContext *ctx)
 
 static BYTE input_handler_request(struct M68KEmuContext *ctx, struct M68KIoMap *m)
 {
-    /* m68k Interrupt: Node at 0, signed priority at 9, is_Data/is_Code at 14/18. */
     ULONG guest = m68k_read32(ctx, m->m68k + IO_DATA);
     struct M68KInputHandler **link = &ctx->input_handlers;
     struct M68KInputHandler *handler;
-    ULONG code;
     BYTE error;
 
     while (*link && (*link)->guest != guest)
@@ -1230,10 +1339,7 @@ static BYTE input_handler_request(struct M68KEmuContext *ctx, struct M68KIoMap *
     }
     if (*link)
         return IOERR_UNITBUSY;
-    if ((guest & 1) || !m68k_in_mem(ctx, guest, 22))
-        return IOERR_BADADDRESS;
-    code = m68k_read32(ctx, guest + 18);
-    if ((code & 1) || !m68k_in_mem(ctx, code, 4))
+    if (!input_guest_code(ctx, guest))
         return IOERR_BADADDRESS;
     handler = AllocVec(sizeof(*handler), MEMF_PUBLIC | MEMF_CLEAR);
     if (!handler)
@@ -1250,11 +1356,16 @@ static BYTE input_handler_request(struct M68KEmuContext *ctx, struct M68KIoMap *
     handler->open = m;
     handler->task = FindTask(NULL);
     handler->guest = guest;
-    handler->code = code;
-    handler->data = m68k_read32(ctx, guest + 14);
+    handler->timer.tr_node.io_Message.mn_Length = sizeof(handler->timer);
+    if (OpenDevice(TIMERNAME, UNIT_MICROHZ, &handler->timer.tr_node, 0))
+    {
+        M68KEmu_HeapFree(ctx, handler->events, INPUT_CHAIN_LIMIT * IE_STRIDE);
+        FreeVec(handler);
+        return IOERR_OPENFAIL;
+    }
     handler->interrupt.is_Node.ln_Type = NT_INTERRUPT;
     handler->interrupt.is_Node.ln_Name = (STRPTR)"m68kemu input handler";
-    handler->interrupt.is_Node.ln_Pri = (BYTE)ctx->mem[guest + 9];
+    handler->interrupt.is_Node.ln_Pri = (BYTE)ctx->mem[guest + INPUT_PRI];
     handler->interrupt.is_Data = handler;
     handler->interrupt.is_Code = (VOID_FUNC)input_handler_entry;
     error = input_handler_io(handler, IND_ADDHANDLER);
@@ -1268,13 +1379,19 @@ static BYTE input_handler_request(struct M68KEmuContext *ctx, struct M68KIoMap *
 static void input_handler_complete(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags)
 {
     struct IORequest *io = m->native;
+    ULONG addr = m->m68k;
 
-    io->io_Error = input_handler_request(ctx, m);
-    io->io_Flags = flags;
-    io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
-    if (!(flags & IOF_QUICK))
-        ReplyMsg(&io->io_Message);
-    m68k_ioreq_out(ctx, io);
+    input_control_obtain(ctx);
+    if (m->native == io && m->m68k == addr && m->kind == DEV_INPUT)
+    {
+        io->io_Error = input_handler_request(ctx, m);
+        io->io_Flags = flags;
+        io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+        if (!(flags & IOF_QUICK))
+            ReplyMsg(&io->io_Message);
+        m68k_ioreq_out(ctx, io);
+    }
+    ReleaseSemaphore(&ctx->input_control);
 }
 
 /* Events written with IND_WRITEEVENT are translated before submission. */
@@ -1335,8 +1452,16 @@ IPTR m68k_DoIO(struct M68KEmuContext *ctx, void *cpu)
         m->native->io_Message.mn_Node.ln_Type = NT_FREEMSG;
         return (IPTR)(LONG)err;
     }
-    if (input_request(ctx, m, IOF_QUICK))
-        return (IPTR)(LONG)m->native->io_Error;
+    {
+        struct IORequest *io = m->native;
+        ULONG addr = m->m68k;
+
+        /* A handler command can let go of the program's lock: a request
+           another task closed meanwhile has no result left to give. */
+        if (input_request(ctx, m, IOF_QUICK))
+            return (IPTR)(LONG)(m->native == io && m->m68k == addr && m->kind == DEV_INPUT ?
+                                io->io_Error : IOERR_NOCMD);
+    }
     if (m->ownport)
         io_port_task(m->ownport, FindTask(NULL));
     m68k_gil_release(ctx);
