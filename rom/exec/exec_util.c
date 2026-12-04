@@ -258,6 +258,7 @@ Exec_CleanupETask(struct Task *task, struct ExecBase *SysBase)
 {
     struct ETask *et, *child, *nextchild, *parent;
     struct Node *tmpNode;
+    IPTR *slots;
     BOOL expunge = TRUE;
 
     if(!(task->tc_Flags & TF_ETASK) ||
@@ -267,6 +268,22 @@ Exec_CleanupETask(struct Task *task, struct ExecBase *SysBase)
     D(bug("[EXEC:ETask] Cleanup: Task @ 0x%p, ETask @ 0x%p\n", task, et);)
 
     Forbid();
+
+    /* A stopped task cannot replace the table. Its children can still
+     * read it through GetParentTaskStorageSlot(), so use the same lock
+     * as the readers when detaching it. */
+#if defined(__AROSEXEC_SMP__)
+    Disable();
+    EXEC_SPINLOCK_LOCK(&IntETask(et)->iet_TaskLock, NULL, SPINLOCK_MODE_WRITE);
+#endif
+    slots = (IPTR *)et->et_Reserved[ETASK_RSVD_SLOTID];
+    et->et_Reserved[ETASK_RSVD_SLOTID] = NULL;
+#if defined(__AROSEXEC_SMP__)
+    EXEC_SPINLOCK_UNLOCK(&IntETask(et)->iet_TaskLock);
+    Enable();
+#endif
+    if (slots)
+        FreeMem(slots, slots[__TS_FIRSTSLOT] * sizeof(*slots));
 
 #if defined(__AROSEXEC_SMP__)
     /*
