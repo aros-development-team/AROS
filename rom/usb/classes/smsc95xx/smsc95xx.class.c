@@ -60,6 +60,7 @@ static void smsc_seed_mac(struct NepClassEth *ncp);
 static BOOL smsc_mac_valid(const UBYTE *mac);
 static void smsc_store_mac(struct NepClassEth *ncp, ULONG lo, ULONG hi);
 static void smsc_mac_from_dt(struct NepClassEth *ncp);
+static BOOL smsc_claim_dt_mac(struct NepClassEth *ncp);
 static void smsc_set_macaddr(struct NepClassEth *ncp);
 static BOOL smsc_wait_reg_clear(struct NepClassEth *ncp, UWORD reg, ULONG mask);
 static LONG smsc_phy_init(struct NepClassEth *ncp);
@@ -652,6 +653,7 @@ AROS_UFH0(void, nEthTask)
             while ((ioreq = (struct IOSana2Req *)GetMsg(&ncp->ncp_Unit.unit_MsgPort))) {
                 switch (ioreq->ios2_Req.io_Command) {
                 case S2_CONFIGINTERFACE:
+                    smsc_set_macaddr(ncp);
                     ncp->ncp_StateFlags |= DDF_CONFIGURED;
                     if (!(ncp->ncp_StateFlags & DDF_ONLINE))
                         nSetOnline(ncp);
@@ -1451,7 +1453,7 @@ static void smsc_mac_from_dt(struct NepClassEth *ncp)
     void *key;
     void *prop;
 
-    if (!OpenFirmwareBase)
+    if (!OpenFirmwareBase || ncp->ncp_UnitProdID != SMSC_PRODUCT_ID_9512_14)
         return;
     if (!(key = OF_OpenKey("/aliases")) || !(prop = OF_FindProperty(key, "ethernet0")))
         return;
@@ -1465,10 +1467,21 @@ static void smsc_mac_from_dt(struct NepClassEth *ncp)
     prop = OF_FindProperty(key, "local-mac-address");
     if (!prop || OF_GetPropLen(prop) != ETHER_ADDR_SIZE)
         prop = OF_FindProperty(key, "mac-address");
-    if (prop && OF_GetPropLen(prop) == ETHER_ADDR_SIZE && smsc_mac_valid(OF_GetPropValue(prop))) {
+    if (prop && OF_GetPropLen(prop) == ETHER_ADDR_SIZE && smsc_mac_valid(OF_GetPropValue(prop)) &&
+        smsc_claim_dt_mac(ncp)) {
         CopyMem(OF_GetPropValue(prop), ncp->ncp_ROMAddress, ETHER_ADDR_SIZE);
         CopyMem(ncp->ncp_ROMAddress, ncp->ncp_MacAddress, ETHER_ADDR_SIZE);
     }
+}
+
+/* Only one unit gets the board MAC; a rebind of that unit keeps it. */
+static BOOL smsc_claim_dt_mac(struct NepClassEth *ncp)
+{
+    struct NepClassEth *owner = NULL;
+
+    return (__atomic_compare_exchange_n(&ncp->ncp_ClsBase->nh_DTMacUnit, &owner, ncp, FALSE, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE) ||
+            owner == ncp);
 }
 
 static void smsc_set_macaddr(struct NepClassEth *ncp)
