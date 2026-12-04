@@ -43,6 +43,15 @@ static IPTR rp1_window(struct GPIOBase *GPIOBase)
     return GPIOBase->gpio_rp1_bar1;
 }
 
+/* Busy-wait on the 1 MHz system timer */
+static void gpio_udelay(struct GPIOBase *GPIOBase, ULONG us)
+{
+    ULONG start = rd(SYSTIMER_CLO);
+
+    while (rd(SYSTIMER_CLO) - start <= us)
+        ;
+}
+
 static int gpio_init(struct GPIOBase *GPIOBase)
 {
     int retval = FALSE;
@@ -315,7 +324,7 @@ static int gpio_init(struct GPIOBase *GPIOBase)
 /*  LOCATION */
                         struct GPIOBase *, GPIOBase, 4, Gpio)
 /*  FUNCTION
-        Configure the internal pull resistor using the BCM2711 register layout.
+        Configure the internal pull resistor of a GPIO pin.
 
     INPUTS
         pin - GPIO controller number from 0 through 53 (0 through 27 on RP1).
@@ -330,15 +339,14 @@ static int gpio_init(struct GPIOBase *GPIOBase)
         Open gpio.resource before calling. Coordinate pin ownership with
         other drivers. Pull selection does not change the output latch or
         function. On BCM2711, the function updates the selected two-bit
-        field while preserving other pins in the same register.
+        field while preserving other pins in the same register. On
+        BCM2835-class controllers it runs the GPPUD/GPPUDCLK sequence,
+        which busy-waits a few microseconds.
 
-        Call from task context where waiting is permitted. The BCM2711
-        read-modify-write is protected by the resource semaphore.
+        Call from task context where waiting is permitted. The register
+        sequence is protected by the resource semaphore.
 
-    BUGS
-        The legacy branch always uses the BCM2711 pull-register layout.
-        It does not implement the GPPUD/GPPUDCLK sequence required by
-        BCM2835-class controllers. Do not use it to configure their pulls.
+        BCM2835-class pull settings cannot be read back.
 
     SEE ALSO
         GPIOSetFunc(), GPIOSet(), GPIOGet()
@@ -368,9 +376,24 @@ static int gpio_init(struct GPIOBase *GPIOBase)
             ReleaseSemaphore(&GPIOBase->gpio_Sem);
         }
     }
+    else if (pin <= 53 && GPIOBase->gpio_periiobase != BCM2711_PERIIOBASE)
+    {
+        /* BCM2835: GPPUD 1 = down, 2 = up, clocked into the pin by GPPUDCLK */
+        IPTR clk = GPPUDCLK0 + ((pin >> 5) << 2);
+        ULONG ctl = (pull == 1) ? 2 : ((pull == 2) ? 1 : 0);
+
+        ObtainSemaphore(&GPIOBase->gpio_Sem);
+        wr(GPPUD, ctl);
+        gpio_udelay(GPIOBase, 2);       /* >= 150 core cycles */
+        wr(clk, 1 << (pin & 0x1F));
+        gpio_udelay(GPIOBase, 2);
+        wr(GPPUD, 0);
+        wr(clk, 0);
+        ReleaseSemaphore(&GPIOBase->gpio_Sem);
+    }
     else if (pin <= 53)
     {
-        /* BCM2711 / BCM2835 Pull configuration */
+        /* BCM2711 pull configuration */
         IPTR gppup_reg = GPIO_BASE + 0xE4 + ((pin >> 4) << 2); /* GPPUPPDN0..3 on BCM2711 */
         unsigned int shift = (pin & 0x0F) << 1;
         unsigned int pull_val = (pull == 1) ? 1 : ((pull == 2) ? 2 : 0);
