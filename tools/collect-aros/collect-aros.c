@@ -387,6 +387,22 @@ int main(int argc, char *argv[])
         }
     }
 
+    /* --version and --help make ld report and exit without linking anything,
+       so there is nothing for us to collect: run ld once and be done. Going
+       through the passes below would leave the first pass with an empty
+       output file, which the pass after it then fails to read. Build systems
+       probe the linker this way - mozjs does - so this has to work. */
+    for (cnt = 1; argv[cnt] != NULL; cnt++)
+    {
+        if (strcmp(argv[cnt], "--version") == 0
+         || strcmp(argv[cnt], "--help") == 0)
+        {
+            argv[0] = ld_name;
+            docommandvp(ld_name, argv);
+            return 0;
+        }
+    }
+
     ldargs = xmalloc(sizeof(char *) * (argc + EXTRA_ARG_CNT
         + ((incremental == 1) ? 0 : 2) + 1));
 
