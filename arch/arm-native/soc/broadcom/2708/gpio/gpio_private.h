@@ -7,9 +7,11 @@
 
 #include <exec/nodes.h>
 #include <exec/semaphores.h>
+#include <exec/interrupts.h>
+#include <aros/types/spinlock_s.h>
 #include <inttypes.h>
 
-/* RP1 bank 0: GPIO 0-27, the 40-pin header */
+/* Interrupts cover the first bank: GPIO 0-27, the 40-pin header */
 #define GPIO_INT_PINS           28
 
 struct GPIOBase {
@@ -17,7 +19,13 @@ struct GPIOBase {
     struct SignalSemaphore      gpio_Sem;
     IPTR		        gpio_periiobase;
     IPTR                        gpio_rp1_bar1;      /* RP1 window, 0 until rp1.resource has one */
+    ULONG                       gpio_rp1_irq;
     BOOL                        gpio_is2712;
+
+    APTR                        gpio_IRQ;           /* KrnAddIRQHandler handle */
+    ULONG                       gpio_IntMask;       /* pins with a handler */
+    struct Interrupt           *gpio_Handlers[GPIO_INT_PINS];
+    spinlock_t                  gpio_IntLock;       /* handlers vs. the ISR on another CPU */
 };
 
 #define ARM_PERIIOBASE GPIOBase->gpio_periiobase
@@ -33,6 +41,12 @@ struct GPIOBase {
 #define RP1_GPIO_CTRL(n)        ((n) * 8 + 4)
 #define  RP1_CTRL_FUNCSEL_MASK  0x1F
 #define  RP1_CTRL_OVER_MASK     (0xF << 12)     /* OUTOVER, OEOVER */
+#define  RP1_CTRL_IRQ_MASK      (0xFF << 20)
+#define  RP1_CTRL_IRQ_FALLING   (1 << 20)
+#define  RP1_CTRL_IRQ_RISING    (1 << 21)
+#define  RP1_CTRL_IRQRESET      (1 << 28)
+#define RP1_GPIO_INTE           0x11C
+#define RP1_GPIO_INTS           0x124
 #define RP1_FSEL_RIO            5
 
 #define RP1_RIO_OUT             0x00

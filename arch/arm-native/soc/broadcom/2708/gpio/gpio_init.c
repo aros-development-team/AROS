@@ -17,6 +17,14 @@
 
 APTR KernelBase __attribute__((used)) = NULL;
 
+#if defined(__AROSEXEC_SMP__)
+#define INT_LOCK(b)     KrnSpinLock(&(b)->gpio_IntLock, NULL, SPINLOCK_MODE_WRITE)
+#define INT_UNLOCK(b)   KrnSpinUnLock(&(b)->gpio_IntLock)
+#else
+#define INT_LOCK(b)
+#define INT_UNLOCK(b)
+#endif
+
 static inline ULONG rd(IPTR reg)
 {
     return AROS_LE2LONG(*(volatile ULONG *)reg);
@@ -36,8 +44,10 @@ static IPTR rp1_window(struct GPIOBase *GPIOBase)
 
         if (rp1 && rp1->rp1_Present)
         {
+            GPIOBase->gpio_rp1_irq = rp1->rp1_GPIOIrq0;
             GPIOBase->gpio_rp1_bar1 = rp1->rp1_BAR1;
-            D(bug("[GPIO] RP1 window 0x%p\n", (APTR)GPIOBase->gpio_rp1_bar1));
+            D(bug("[GPIO] RP1 window 0x%p, bank 0 INTID %u\n",
+                  (APTR)GPIOBase->gpio_rp1_bar1, (unsigned)GPIOBase->gpio_rp1_irq));
         }
     }
     return GPIOBase->gpio_rp1_bar1;
@@ -63,6 +73,9 @@ static int gpio_init(struct GPIOBase *GPIOBase)
     if ((GPIOBase->gpio_periiobase = KrnGetSystemAttr(KATTR_PeripheralBase)) != 0)
     {
         InitSemaphore(&GPIOBase->gpio_Sem);
+#if defined(__AROSEXEC_SMP__)
+        KrnSpinInit(&GPIOBase->gpio_IntLock);
+#endif
         GPIOBase->gpio_is2712 = (GPIOBase->gpio_periiobase == BCM2712_PERIIOBASE);
 
         D(bug("[GPIO] %s: Initialised Semaphore @ 0x%p\n", __PRETTY_FUNCTION__, &GPIOBase->gpio_Sem));
@@ -282,6 +295,8 @@ static int gpio_init(struct GPIOBase *GPIOBase)
         semaphore. Concurrent function changes are not excluded. The value
         is a sample, not an edge count, debounced state or future guarantee.
 
+        Safe to call from a GPIOAddIntHandler() handler.
+
     SEE ALSO
         GPIOSet(), GPIOSetFunc(), GPIOSetPull()
 
@@ -475,6 +490,237 @@ static int gpio_init(struct GPIOBase *GPIOBase)
     }
 
     return val;
+
+    AROS_LIBFUNC_EXIT
+}
+
+/* Bank 0 interrupt: ack the latched edges, then run the handlers */
+static void gpio_irq(void *data, void *unused)
+{
+    struct GPIOBase *GPIOBase = data;
+    IPTR rp1 = GPIOBase->gpio_rp1_bar1;
+    ULONG pending;
+    unsigned int pin;
+#ifdef __aarch64__
+    UQUAD daif;
+
+    /* Signal() in a handler unmasks IRQs; stay masked, as pl011bt does */
+    asm volatile ("mrs %0, daif; msr daifset, #3" : "=r" (daif));
+#endif
+
+    INT_LOCK(GPIOBase);
+
+    if (rp1)
+    {
+        pending = rd(rp1 + RP1_IO_BANK0 + RP1_GPIO_INTS) & GPIOBase->gpio_IntMask;
+        for (pin = 0; pin < GPIO_INT_PINS; pin++)
+            if (pending & (1 << pin))
+                wr(rp1 + RP1_IO_BANK0 + RP1_ALIAS_SET + RP1_GPIO_CTRL(pin), RP1_CTRL_IRQRESET);
+    }
+    else
+    {
+        /* Clear every bank 0 event, or a stray one holds the line high */
+        pending = rd(GPEDS0) & ((1 << GPIO_INT_PINS) - 1);
+        wr(GPEDS0, pending);
+        pending &= GPIOBase->gpio_IntMask;
+    }
+
+    for (pin = 0; pending; pin++, pending >>= 1)
+    {
+        struct Interrupt *is = GPIOBase->gpio_Handlers[pin];
+
+        if ((pending & 1) && is)
+            AROS_INTC1(is->is_Code, is->is_Data);
+    }
+
+    INT_UNLOCK(GPIOBase);
+
+    /* RP1 resends the message if the bank is still asserted */
+    if (rp1)
+        wr(rp1 + RP1_PCIE_REG_SET + RP1_PCIE_MSIX_CFG(RP1_INT_IO_BANK0), RP1_MSIX_CFG_IACK);
+
+#ifdef __aarch64__
+    asm volatile ("msr daif, %0" :: "r" (daif));
+#endif
+}
+
+/* Installed on first use, from task context: KrnAddIRQHandler allocates */
+static BOOL gpio_irq_up(struct GPIOBase *GPIOBase)
+{
+    if (!GPIOBase->gpio_IRQ)
+    {
+        ULONG irq = IRQ_GPIO0;
+
+        if (GPIOBase->gpio_is2712)
+            irq = GPIOBase->gpio_rp1_irq;
+        else if (GPIOBase->gpio_periiobase == BCM2711_PERIIOBASE)
+            irq += BCM271X_GPUIRQ_OFFSET;
+
+        if (irq)
+            GPIOBase->gpio_IRQ = KrnAddIRQHandler(irq, gpio_irq, GPIOBase, NULL);
+
+        D(bug("[GPIO] irq %u, handle 0x%p\n", (unsigned)irq, GPIOBase->gpio_IRQ));
+    }
+    return GPIOBase->gpio_IRQ != NULL;
+}
+
+static void set_handler(struct GPIOBase *GPIOBase, unsigned int pin, struct Interrupt *is)
+{
+    Disable();
+    INT_LOCK(GPIOBase);
+    GPIOBase->gpio_Handlers[pin] = is;
+    if (is)
+        GPIOBase->gpio_IntMask |= 1 << pin;
+    else
+        GPIOBase->gpio_IntMask &= ~(1 << pin);
+    INT_UNLOCK(GPIOBase);
+    Enable();
+}
+
+/* Edge detection for one pin; edges 0 turns it off. gpio_Sem held. */
+static void set_edges(struct GPIOBase *GPIOBase, unsigned int pin, unsigned int edges)
+{
+    IPTR rp1 = GPIOBase->gpio_rp1_bar1;
+    ULONG bit = 1 << pin;
+
+    if (rp1)
+    {
+        IPTR io = rp1 + RP1_IO_BANK0;
+        ULONG ctrl = rd(io + RP1_GPIO_CTRL(pin)) & ~RP1_CTRL_IRQ_MASK;
+
+        if (!edges)
+            wr(io + RP1_ALIAS_CLR + RP1_GPIO_INTE, bit);
+        if (edges & GPIO_EDGE_RISING)
+            ctrl |= RP1_CTRL_IRQ_RISING;
+        if (edges & GPIO_EDGE_FALLING)
+            ctrl |= RP1_CTRL_IRQ_FALLING;
+        wr(io + RP1_GPIO_CTRL(pin), ctrl);
+        wr(io + RP1_ALIAS_SET + RP1_GPIO_CTRL(pin), RP1_CTRL_IRQRESET);
+        if (edges)
+            wr(io + RP1_ALIAS_SET + RP1_GPIO_INTE, bit);
+    }
+    else
+    {
+        ULONG ren = rd(GPREN0) & ~bit;
+        ULONG fen = rd(GPFEN0) & ~bit;
+
+        if (edges & GPIO_EDGE_RISING)
+            ren |= bit;
+        if (edges & GPIO_EDGE_FALLING)
+            fen |= bit;
+        wr(GPEDS0, bit);
+        wr(GPREN0, ren);
+        wr(GPFEN0, fen);
+    }
+}
+
+/*****************************************************************************
+
+    NAME */
+        AROS_LH3(BOOL, GPIOAddIntHandler,
+
+/*  SYNOPSIS */
+                        AROS_LHA( unsigned int, pin, D0),
+                        AROS_LHA( unsigned int, edges, D1),
+                        AROS_LHA( struct Interrupt *, handler, A0),
+
+/*  LOCATION */
+                        struct GPIOBase *, GPIOBase, 6, Gpio)
+/*  FUNCTION
+        Call a handler whenever the pin sees the given edges.
+
+    INPUTS
+        pin - GPIO controller number from 0 through 27.
+        edges - GPIO_EDGE_RISING, GPIO_EDGE_FALLING or GPIO_EDGE_BOTH.
+        handler - is_Code is called as an AROS_INTH1 server with is_Data.
+
+    RESULT
+        TRUE if installed. FALSE if the pin is out of range or already has
+        a handler, edges is empty, or the platform has no GPIO interrupt.
+
+    NOTES
+        One handler per pin; the first caller owns the pin's interrupt.
+        The handler runs in interrupt context with IRQs masked: keep it
+        short, Signal() a task and read the level with GPIOGet() if needed.
+        It must not call any other gpio.resource function.
+
+        Edges are not debounced. Configure the pin as input (and pull)
+        with GPIOSetFunc() and GPIOSetPull() first.
+
+    SEE ALSO
+        GPIORemIntHandler(), GPIOGet()
+
+*****************************************************************************/
+{
+    AROS_LIBFUNC_INIT
+
+    BOOL ok = FALSE;
+
+    D(bug("[GPIO] %s(#%d,%d)\n", __PRETTY_FUNCTION__, pin, edges));
+
+    if (pin >= GPIO_INT_PINS || !handler || !(edges & GPIO_EDGE_BOTH))
+        return FALSE;
+    if (GPIOBase->gpio_is2712 && !rp1_window(GPIOBase))
+        return FALSE;
+
+    ObtainSemaphore(&GPIOBase->gpio_Sem);
+    if (!GPIOBase->gpio_Handlers[pin] && gpio_irq_up(GPIOBase))
+    {
+        set_handler(GPIOBase, pin, handler);
+        set_edges(GPIOBase, pin, edges & GPIO_EDGE_BOTH);
+        ok = TRUE;
+    }
+    ReleaseSemaphore(&GPIOBase->gpio_Sem);
+
+    return ok;
+
+    AROS_LIBFUNC_EXIT
+}
+
+/*****************************************************************************
+
+    NAME */
+        AROS_LH2(void, GPIORemIntHandler,
+
+/*  SYNOPSIS */
+                        AROS_LHA( unsigned int, pin, D0),
+                        AROS_LHA( struct Interrupt *, handler, A0),
+
+/*  LOCATION */
+                        struct GPIOBase *, GPIOBase, 7, Gpio)
+/*  FUNCTION
+        Stop edge detection on a pin and remove its handler.
+
+    INPUTS
+        pin - GPIO controller number from 0 through 27.
+        handler - The handler GPIOAddIntHandler() installed on the pin.
+
+    RESULT
+        None. Nothing happens if handler is not the pin's handler.
+
+    NOTES
+        On return the handler is not running and will not be called again,
+        so its memory may be freed.
+
+    SEE ALSO
+        GPIOAddIntHandler()
+
+*****************************************************************************/
+{
+    AROS_LIBFUNC_INIT
+
+    D(bug("[GPIO] %s(#%d)\n", __PRETTY_FUNCTION__, pin));
+
+    if (pin >= GPIO_INT_PINS || !handler)
+        return;
+
+    ObtainSemaphore(&GPIOBase->gpio_Sem);
+    if (GPIOBase->gpio_Handlers[pin] == handler)
+    {
+        set_edges(GPIOBase, pin, 0);
+        set_handler(GPIOBase, pin, NULL);
+    }
+    ReleaseSemaphore(&GPIOBase->gpio_Sem);
 
     AROS_LIBFUNC_EXIT
 }
