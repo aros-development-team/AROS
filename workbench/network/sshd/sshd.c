@@ -1229,17 +1229,18 @@ static int run_session(LONG socket_id)
 static char self_path[512];
 
 /* Use a candidate path if a file is there */
-static BOOL try_self(const char *path)
+static BOOL try_self(const char *path, size_t capacity)
 {
+    const char *end = memchr(path, '\0', capacity);
     BPTR lock;
 
-    if (path == NULL || !*path || strlen(path) >= sizeof(self_path))
+    if (end == NULL || end == path || (size_t)(end - path) >= sizeof(self_path))
         return FALSE;
     lock = Lock(path, SHARED_LOCK);
     if (lock == BNULL)
         return FALSE;
     UnLock(lock);
-    strcpy(self_path, path);
+    memcpy(self_path, path, end - path + 1);
     return TRUE;
 }
 
@@ -1249,25 +1250,25 @@ static BOOL try_self(const char *path)
  * else where the service is installed. */
 static BOOL find_self(void)
 {
-    char name[256], path[512];
+    char name[256];
 
     self_path[0] = 0;
     if (GetProgramName(name, sizeof(name)))
     {
-        if (strchr(name, ':') && try_self(name))
+        char path[512];
+
+        if (strchr(name, ':') && try_self(name, sizeof(name)))
             return TRUE;
         if (NameFromLock(GetProgramDir(), path, sizeof(path)) &&
-            AddPart(path, FilePart(name), sizeof(path)) && try_self(path))
+            AddPart(path, FilePart(name), sizeof(path)) && try_self(path, sizeof(path)))
             return TRUE;
     }
-    return try_self(SSHD_SELF_DEFAULT);
+    return try_self(SSHD_SELF_DEFAULT, sizeof(SSHD_SELF_DEFAULT));
 }
 
 static void spawn_session(ssh_bind sshbind, LONG fd)
 {
-    char cmd[sizeof(self_path) + 32];
     LONG socket_id;
-    BPTR in, out;
     LONG rc = -1;
 
     if (AvailMem(MEMF_ANY) < SSHD_MIN_FREE)
@@ -1287,6 +1288,9 @@ static void spawn_session(ssh_bind sshbind, LONG fd)
 
     if (self_path[0])
     {
+        char cmd[sizeof(self_path) + 32];
+        BPTR in, out;
+
         snprintf(cmd, sizeof(cmd), "\"%s\" -session %ld",
                  self_path, (long)socket_id);
         in = Open("NIL:", MODE_OLDFILE);

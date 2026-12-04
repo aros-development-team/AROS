@@ -155,7 +155,6 @@ static int read_line(char *line, int max)
 static int read_ack(void)
 {
     UBYTE c;
-    char line[SCP_LINE];
 
     if (Read(in, &c, 1) != 1)
         return -1;
@@ -163,6 +162,8 @@ static int read_ack(void)
         return 0;
     if (c == 1 || c == 2)
     {
+        char line[SCP_LINE];
+
         if (read_line(line, sizeof(line)) && opt_v)
             note("scp: remote: ", line);
         return c;
@@ -272,26 +273,15 @@ static int sink(const char *target, int depth)
             return 0;
         }
 
-        if (target_dir)
+        if (snprintf(path, sizeof(path), "%s", target) >= (int)sizeof(path) ||
+            (target_dir && !AddPart(path, name, sizeof(path))))
         {
-            strncpy(path, target, sizeof(path) - 1);
-            path[sizeof(path) - 1] = 0;
-            if (!AddPart(path, name, sizeof(path)))
-            {
-                report(1, "path too long", name);
-                return 0;
-            }
-        }
-        else
-        {
-            strncpy(path, target, sizeof(path) - 1);
-            path[sizeof(path) - 1] = 0;
+            report(1, "path too long", name);
+            return 0;
         }
 
         if (line[0] == 'D')
         {
-            BPTR lock;
-
             if (!opt_r)
             {
                 report(1, "received a directory without -r", name);
@@ -301,7 +291,9 @@ static int sink(const char *target, int depth)
             {
                 /* A warning, not the end: the sender sees it as the answer
                    to its D line and leaves this directory out */
-                if ((lock = CreateDir(path)) == BNULL)
+                BPTR lock = CreateDir(path);
+
+                if (lock == BNULL)
                 {
                     report(0, dos_error(), path);
                     have_time = 0;
@@ -355,14 +347,14 @@ static int sink(const char *target, int depth)
                 if (!failed && Write(fh, buf, chunk) != chunk)
                 {
                     failed = 1;
-                    strncpy(err, dos_error(), sizeof(err) - 1);
+                    snprintf(err, sizeof(err), "%s", dos_error());
                 }
                 left -= chunk;
             }
             if (!Close(fh) && !failed)
             {
                 failed = 1;
-                strncpy(err, dos_error(), sizeof(err) - 1);
+                snprintf(err, sizeof(err), "%s", dos_error());
             }
             if (read_ack() < 0)
                 return 0;
@@ -426,9 +418,8 @@ static int send_dir(const char *path, const char *as, BPTR lock,
         {
             char child[SCP_LINE];
 
-            strncpy(child, path, sizeof(child) - 1);
-            child[sizeof(child) - 1] = 0;
-            if (AddPart(child, entry->fib_FileName, sizeof(child)))
+            if (snprintf(child, sizeof(child), "%s", path) < (int)sizeof(child) &&
+                AddPart(child, entry->fib_FileName, sizeof(child)))
                 ok = source(child, entry->fib_FileName);
         }
     }
@@ -451,7 +442,6 @@ static int source(const char *path, const char *as)
     }
     lock = Lock(path, SHARED_LOCK);
     struct FileInfoBlock *fib;
-    char line[SCP_LINE];
     int ok = 1;
 
     if (!lock)
@@ -479,8 +469,6 @@ static int source(const char *path, const char *as)
     {
         BPTR dup = DupLock(lock);
         BPTR fh = dup ? OpenFromLock(dup) : BNULL;
-        ULONG left = fib->fib_Size;
-        int n;
 
         if (fh == BNULL)
         {
@@ -492,13 +480,15 @@ static int source(const char *path, const char *as)
         {
             int rc = 0, readerr = 0;
             char err[80] = "";
+            ULONG left = fib->fib_Size;
 
             if (opt_p)
                 rc = send_times(fib);
             if (rc == 0)
             {
-                n = snprintf(line, sizeof(line), "C0644 %lu %s\n",
-                             (unsigned long)fib->fib_Size, as);
+                char line[SCP_LINE];
+                int n = snprintf(line, sizeof(line), "C0644 %lu %s\n",
+                                 (unsigned long)fib->fib_Size, as);
                 rc = write_full(line, n) ? read_ack() : -1;
             }
             /* rc 1: the receiver refused this file; leave it, go on */
@@ -515,9 +505,8 @@ static int source(const char *path, const char *as)
                     if (!readerr)
                     {
                         readerr = 1;
-                        strncpy(err, got < 0 ? dos_error() :
-                                "file shrank while being read",
-                                sizeof(err) - 1);
+                        snprintf(err, sizeof(err), "%s", got < 0 ? dos_error() :
+                                 "file shrank while being read");
                     }
                     memset(buf + (got > 0 ? got : 0), 0,
                            chunk - (got > 0 ? got : 0));
@@ -620,16 +609,15 @@ static int split_args(char *str, char **av, int max)
    are. */
 static char *remote_path(char *s)
 {
-    char *slash;
-
     if (!strcmp(s, "."))
         return s + 1;                   /* "": the current directory */
     while (s[0] == '.' && s[1] == '/')
         s += 2;
     if (s[0] == '/' && s[1] && !strchr(s, ':'))
     {
-        s++;
-        if ((slash = strchr(s, '/')) != NULL)
+        char *slash = strchr(++s, '/');
+
+        if (slash != NULL)
             *slash = ':';
         else
         {
@@ -660,8 +648,8 @@ int main(void)
     in = Input();
     out = Output();
 
-    strncpy(args, raw ? (char *)raw : "", sizeof(args) - 1);
-    args[sizeof(args) - 1] = 0;
+    if (snprintf(args, sizeof(args), "%s", raw ? (char *)raw : "") >= (int)sizeof(args))
+        return RETURN_ERROR;
     ac = split_args(args, av, SCP_MAXARGS);
 
     for (i = 0; i < ac && av[i][0] == '-' && av[i][1]; i++)
@@ -706,8 +694,11 @@ int main(void)
            asked for (OpenSSH checks the reply against that) */
         static char name[SCP_LINE];
 
-        strncpy(name, last_part(av[i]), sizeof(name) - 1);
-        name[sizeof(name) - 1] = 0;
+        if (snprintf(name, sizeof(name), "%s", last_part(av[i])) >= (int)sizeof(name))
+        {
+            report(1, "name too long", NULL);
+            return RETURN_ERROR;
+        }
         if (!source(remote_path(av[i]), name))
             return RETURN_ERROR;
     }
