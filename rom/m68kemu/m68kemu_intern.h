@@ -439,6 +439,7 @@ BPTR  m68k_lock_current_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok);
 void  m68k_lock_refused(struct M68KEmuContext *ctx, ULONG v, const char *what);
 void  m68k_lock_read_refused(struct M68KEmuContext *ctx, ULONG v, const char *what);
 void  m68k_bptr_drop_native(struct M68KEmuContext *ctx, BPTR b);
+void  m68k_lock_native_freed(struct M68KEmuContext *ctx, BPTR b);
 /* m68kemu_tasks.c: the Workbench startup message in the program's layout, its reply */
 ULONG m68k_wbstartup_in(struct M68KEmuContext *ctx, struct Message *msg);
 BOOL  m68k_wbstartup_reply(struct M68KEmuContext *ctx, ULONG mmsg);

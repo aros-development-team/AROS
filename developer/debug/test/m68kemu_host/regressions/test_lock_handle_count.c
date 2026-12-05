@@ -3,7 +3,8 @@
 
     Host fixture for a lock handle the program holds more than once,
     through the production handle table and lock helpers of
-    m68kemu_runtime.c, the Lock, UnLock, Examine, Open and Close thunks of
+    m68kemu_runtime.c, the Lock, UnLock, Examine, Open, Close, GetDeviceProc
+    and FreeDeviceProc thunks and the pattern match lock helpers of
     m68kemu_thunks.c, and DupLock, ParentDir, CreateDir, DupLockFromFH,
     ParentOfFH, OpenFromLock and AssignLock of m68kemu_thunks_gen.c. Native
     DOS is a mock handler that returns the same lock for the same object,
@@ -13,7 +14,9 @@
     given it, every UnLock reaches native DOS, and one more is refused. A
     lock held once, a reused slot, a borrowed lock and file handles behave
     as before; a call that takes the lock (OpenFromLock, AssignLock) takes
-    one hold.
+    one hold. A lock of its own that native DOS frees (the lock of a pattern
+    match level, the lock a DevProc made for itself) is the same lock when
+    the handler shares it: the program's handle and its holds stay.
 */
 #include <stdarg.h>
 #include <stddef.h>
@@ -37,6 +40,11 @@ struct Node { struct Node *ln_Succ, *ln_Pred; UBYTE ln_Type; };
 struct MsgPort { struct Node mp_Node; UBYTE mp_Flags, mp_SigBit; APTR mp_SigTask; };
 struct FileLock { BPTR fl_Link; IPTR fl_Key; LONG fl_Access; struct MsgPort *fl_Task; BPTR fl_Volume; };
 struct FileInfoBlock { LONG fib_DiskKey; };
+struct AChain { struct AChain *an_Child; BPTR an_Lock; };
+struct AnchorPath { struct AChain *ap_Base; };
+struct DosList;
+struct DevProc { struct MsgPort *dvp_Port; BPTR dvp_Lock; ULONG dvp_Flags; struct DosList *dvp_DevNode; };
+struct M68KTaskState { BPTR home_borrowed; };
 
 #define TRUE  1
 #define FALSE 0
@@ -46,6 +54,7 @@ struct FileInfoBlock { LONG fib_DiskKey; };
 #define EXCLUSIVE_LOCK (-1)
 #define MODE_OLDFILE 1005
 #define MEMF_CLEAR (1UL << 16)
+#define DVPF_UNLOCK 1UL
 #define M68KEMU_MAX_HANDLES 1024
 #define M68KEMU_HANDLE_BASE 0x7F000000UL
 #define BADDR(b) ((APTR)((IPTR)(b) << 2))
@@ -64,6 +73,8 @@ struct M68KEmuContext
     UWORD handle_owned[M68KEMU_MAX_HANDLES];   /* used by the tree that counts holds */
     BOOL lock_refused_said;
     BOOL lock_read_refused_said;
+    struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[4];
+    UWORD num_shadows;
 };
 
 struct FakeCpu { ULONG d[8]; };
@@ -87,6 +98,52 @@ static ULONG TypeOfMem(APTR p) { (void)p; return 0; }
 static void *m68k_to_host(struct M68KEmuContext *c, ULONG a) { return a && a < c->mem_size ? c->mem + a : NULL; }
 static BOOL m68k_in_mem(struct M68KEmuContext *c, ULONG a, ULONG n) { return a && (uint64_t)a + n <= c->mem_size; }
 static ULONG M68KEmu_GetD(void *cpu, int n) { return ((struct FakeCpu *)cpu)->d[n]; }
+static void m68k_write32(struct M68KEmuContext *c, ULONG a, ULONG v)
+{
+    c->mem[a] = (UBYTE)(v >> 24); c->mem[a + 1] = (UBYTE)(v >> 16); c->mem[a + 2] = (UBYTE)(v >> 8); c->mem[a + 3] = (UBYTE)v;
+}
+static ULONG m68k_read32(struct M68KEmuContext *c, ULONG a)
+{
+    return (ULONG)c->mem[a] << 24 | (ULONG)c->mem[a + 1] << 16 | (ULONG)c->mem[a + 2] << 8 | c->mem[a + 3];
+}
+
+/* What the DevProc thunks need around them: a heap that hands out 16-byte
+   blocks of the program's memory, the table of native structures behind
+   them, and no port, DosList or program directory */
+static ULONG heap_next = 0x800;
+static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *c, ULONG size, ULONG flags)
+{
+    ULONG a = heap_next;
+    (void)flags;
+    if (size != 16 || a + size > c->mem_size)
+        return 0;
+    heap_next += size;
+    return a;
+}
+static void M68KEmu_HeapFree(struct M68KEmuContext *c, ULONG a, ULONG size) { (void)c; (void)a; (void)size; }
+static ULONG shadow_register(struct M68KEmuContext *c, ULONG a, void *native, UWORD type)
+{
+    if (c->num_shadows == sizeof(c->shadow_map) / sizeof(c->shadow_map[0]))
+        return 0;
+    c->shadow_map[c->num_shadows].m68k_addr = a;
+    c->shadow_map[c->num_shadows].native_ptr = native;
+    c->shadow_map[c->num_shadows++].type = type;
+    return a;
+}
+static void shadow_remove(struct M68KEmuContext *c, ULONG a)
+{
+    for (UWORD i = 0; i < c->num_shadows; i++)
+        if (c->shadow_map[i].m68k_addr == a)
+        {
+            c->shadow_map[i] = c->shadow_map[--c->num_shadows];
+            return;
+        }
+}
+static ULONG shadow_create_by_name(struct M68KEmuContext *c, const char *name, void *native) { (void)c; (void)name; (void)native; return 0; }
+static ULONG m68k_doslist_out(struct M68KEmuContext *c, struct DosList *dol) { (void)c; (void)dol; return 0; }
+static struct M68KTaskState task_state;
+static struct M68KTaskState *m68k_ts(struct M68KEmuContext *c) { (void)c; return &task_state; }
+static BPTR GetProgramDir(void) { return BNULL; }
 
 /* The mock handler: one lock value per object, shared by its holders */
 enum { OBJ_RAM, OBJ_WORK, OBJ_OTHER, OBJ_WB, OBJ_COUNT };
@@ -153,6 +210,27 @@ static BOOL AssignLock(CONST_STRPTR name, BPTR l)
         return FALSE;
     holders[k]--;   /* the assign has the lock now */
     return TRUE;
+}
+/* A DevProc for a name: its dvp_Lock is a lock of its own on the object,
+   freed with it. The name has one entry, so asking for the next frees the
+   one given and finds none. */
+static struct DevProc devproc;
+static void FreeDeviceProc(struct DevProc *dp)
+{
+    if (dp->dvp_Flags & DVPF_UNLOCK)
+        UnLock(dp->dvp_Lock);
+    dp->dvp_Lock = BNULL;
+}
+static struct DevProc *GetDeviceProc(CONST_STRPTR name, struct DevProc *prev)
+{
+    if (prev)
+    {
+        FreeDeviceProc(prev);
+        return NULL;
+    }
+    devproc.dvp_Lock = Lock(name, SHARED_LOCK);
+    devproc.dvp_Flags = DVPF_UNLOCK;
+    return devproc.dvp_Lock ? &devproc : NULL;
 }
 
 #include "defines.inc"
@@ -221,9 +299,57 @@ static void release_all(ULONG h, int k, int n)
     unlock_refused(h, "a released or unused handle");
 }
 
+/* Native DOS frees a lock of its own on an object the program holds n
+   times. The handler shares the lock, so native's lock has the value of
+   the program's: the program's handle and its holds stay, Examine still
+   gets the lock, and each UnLock of the program reaches native DOS */
+enum { BY_MATCHEND, BY_MATCHNEXT, BY_FREEDEVICEPROC, BY_NEXT_DEVICEPROC, BY_COUNT };
+static void native_frees_its_own(int by, int n)
+{
+    struct AChain level = { NULL, BNULL };
+    struct AnchorPath ap = { &level };
+    ULONG h = 0, m;
+    BPTR was[1];
+
+    for (int i = 0; i < n; i++)
+        h = call(thunk_dos_Lock, M_RAM, (ULONG)SHARED_LOCK);
+    CHECK(h >= M68KEMU_HANDLE_BASE && holders[OBJ_RAM] == n);
+    switch (by)
+    {
+    case BY_MATCHEND:   /* the base directory of a match, freed by MatchEnd */
+        level.an_Lock = hold(OBJ_RAM);
+        anchor_locks_dropped(&ctx, &ap);
+        UnLock(level.an_Lock);
+        break;
+    case BY_MATCHNEXT:   /* a level MatchNext finished: its lock is freed and no longer in the chain */
+        was[0] = hold(OBJ_RAM);
+        UnLock(was[0]);
+        anchor_locks_retired(&ctx, &ap, was, 1);
+        break;
+    default:   /* the lock a DevProc made for itself, freed with it or by the request for the next one */
+        m = call(thunk_dos_GetDeviceProc_m, M_RAM, 0);
+        CHECK(m && m68k_read32(&ctx, m + 4) == h);   /* dvp_Lock reads as the handle the program holds */
+        CHECK(holders[OBJ_RAM] == n + 1);
+        if (by == BY_FREEDEVICEPROC)
+            call(thunk_dos_FreeDeviceProc_m, m, 0);
+        else
+            CHECK(call(thunk_dos_GetDeviceProc_m, M_RAM, m) == 0);
+        break;
+    }
+    CHECK(holders[OBJ_RAM] == n);   /* native's hold went, the program's are left */
+    examined = (BPTR)-1;
+    CHECK(m68k_bptr_in(&ctx, h) == obj_lock[OBJ_RAM]);
+    CHECK(call(thunk_dos_Examine, h, M_FIB) == TRUE);
+    CHECK(examined == obj_lock[OBJ_RAM]);   /* not BNULL, the current directory */
+    release_all(h, OBJ_RAM, n);
+}
+
 int main(void)
 {
-    ULONG h, h2, w, f1, f2, fh, b;
+    struct AChain level = { NULL, BNULL };
+    struct AnchorPath ap = { &level };
+    ULONG h, h2, w, f1, f2, fh, b, m;
+    BPTR was[1];
     unsigned before;
 
     ctx.mem = arena;
@@ -340,6 +466,36 @@ int main(void)
     CHECK(call(thunk_dos_AssignLock, M_ASSIGN, h) == TRUE);
     CHECK(holders[OBJ_RAM] == 1);
     release_all(h, OBJ_RAM, 1);
+
+    /* A lock of its own that native DOS frees, shared with a lock the
+       program holds once and twice */
+    for (int by = 0; by < BY_COUNT; by++)
+    {
+        native_frees_its_own(by, 1);
+        native_frees_its_own(by, 2);
+    }
+
+    /* A lock of native's own that the program does not hold: it reads it
+       borrowed and cannot free it, and the handle goes when native frees
+       the lock, as before */
+    m = call(thunk_dos_GetDeviceProc_m, M_OTHER, 0);
+    b = m68k_read32(&ctx, m + 4);
+    CHECK(b >= M68KEMU_HANDLE_BASE && m68k_bptr_in(&ctx, b) == obj_lock[OBJ_OTHER]);
+    unlock_refused(b, "a borrowed lock");
+    call(thunk_dos_FreeDeviceProc_m, m, 0);
+    CHECK(m68k_bptr_in(&ctx, b) == BNULL && holders[OBJ_OTHER] == 0);
+    level.an_Lock = hold(OBJ_WB);
+    b = m68k_lock_borrowed(&ctx, level.an_Lock);
+    anchor_locks_dropped(&ctx, &ap);
+    UnLock(level.an_Lock);
+    CHECK(m68k_bptr_in(&ctx, b) == BNULL && holders[OBJ_WB] == 0);
+    /* and a handle that was never marked */
+    level.an_Lock = BNULL;
+    was[0] = hold(OBJ_WB);
+    b = m68k_bptr_out(&ctx, was[0]);
+    UnLock(was[0]);
+    anchor_locks_retired(&ctx, &ap, was, 1);
+    CHECK(m68k_bptr_in(&ctx, b) == BNULL && holders[OBJ_WB] == 0);
 
     printf("lock handle count: %u checks passed\n", checks);
     free(ctx.handles);

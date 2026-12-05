@@ -6,13 +6,16 @@
 # shares one lock structure between shared locks counts the holders itself.
 # The program then holds one handle twice. The handle table and lock helpers
 # come verbatim from m68kemu_runtime.c, their declarations from
-# m68kemu_intern.h, the Lock, UnLock, Examine, Open and Close thunks from
+# m68kemu_intern.h, the Lock, UnLock, Examine, Open, Close, GetDeviceProc and
+# FreeDeviceProc thunks and the pattern match lock helpers from
 # m68kemu_thunks.c, and DupLock, ParentDir, CreateDir, DupLockFromFH,
 # ParentOfFH, OpenFromLock and AssignLock from m68kemu_thunks_gen.c, with
 # native DOS replaced by a mock handler that returns the same lock for the
 # same object and counts its holders. A handle held twice must stay valid
 # until the program has freed it twice, and every UnLock must reach native
-# DOS. No AROS SDK, Moira checkout or emulated machine is needed.
+# DOS. A lock of its own that native DOS frees (a pattern match level, a
+# DevProc) must leave the program's handle for the same shared lock as it
+# is. No AROS SDK, Moira checkout or emulated machine is needed.
 
 import argparse
 import os
@@ -55,17 +58,21 @@ def extract_function(source, name, filename):
     return located(source, match.start(), block_end(source, match.start()), filename)
 
 
-PARTS = (('thunks.inc', 'm68kemu_thunks.c', ['thunk_dos_Lock', 'thunk_dos_UnLock', 'thunk_dos_Examine', 'thunk_dos_Open', 'thunk_dos_Close']),
+PARTS = (('thunks.inc', 'm68kemu_thunks.c', ['thunk_dos_Lock', 'thunk_dos_UnLock', 'thunk_dos_Examine', 'thunk_dos_Open', 'thunk_dos_Close',
+                                             'anchor_locks_dropped', 'anchor_locks_retired',
+                                             'thunk_dos_GetDeviceProc_m', 'thunk_dos_FreeDeviceProc_m']),
          ('gen.inc', 'm68kemu_thunks_gen.c', ['thunk_dos_DupLock', 'thunk_dos_ParentDir', 'thunk_dos_CreateDir',
                                               'thunk_dos_DupLockFromFH', 'thunk_dos_ParentOfFH',
                                               'thunk_dos_OpenFromLock', 'thunk_dos_AssignLock']))
 # The handle helpers whose declarations the thunks see; the counted release
-# is absent before the change (the test then fails at run time).
+# and the helper for a lock of native's own are absent before the change
+# (the test then fails at run time).
 PROTOTYPES = ['m68k_bptr_out', 'm68k_lock_out', 'm68k_lock_current', 'm68k_lock_current_unchanged',
               'm68k_lock_borrowed', 'm68k_lock_retire', 'm68k_lock_in', 'm68k_lock_release',
               'm68k_lock_read', 'm68k_lock_current_in', 'm68k_lock_refused', 'm68k_lock_read_refused',
-              'm68k_bptr_drop_native', 'm68k_bptr_in', 'm68k_bptr_drop', 'm68k_native_out']
-OPTIONAL = {'m68k_lock_release'}
+              'm68k_bptr_drop_native', 'm68k_lock_native_freed', 'm68k_bptr_in', 'm68k_bptr_drop',
+              'm68k_native_out']
+OPTIONAL = {'m68k_lock_release', 'm68k_lock_native_freed'}
 
 
 def _extract(root, output):
@@ -93,6 +100,11 @@ def _extract(root, output):
         if not match:
             raise ValueError(f'#define {name} not found in m68kemu_intern.h')
         defines.append(located(header, match.start(), match.end(), 'm68kemu_intern.h'))
+    thunks = (root / 'm68kemu_thunks.c').read_text(encoding='latin-1')
+    match = re.search(r'(?m)^#define SHADOW_DEVPROC\b.*$', thunks)
+    if not match:
+        raise ValueError('#define SHADOW_DEVPROC not found in m68kemu_thunks.c')
+    defines.append(located(thunks, match.start(), match.end(), 'm68kemu_thunks.c'))
     (output / 'defines.inc').write_text(''.join(defines), encoding='latin-1')
 
     for inc, filename, names in PARTS:

@@ -109,10 +109,11 @@ def _check_sources(root, gil_type):
                 raise ValueError(what)
     tasks = (root / 'm68kemu_tasks.c').read_text(encoding='latin-1')
     run_src = (root / 'm68kemu_run.c').read_text(encoding='latin-1')
+    freed = 'm68k_lock_native_freed' if 'm68k_lock_native_freed' in thunks else 'm68k_bptr_drop_native'   # a lock of native's own, or the one drop before it
     if 'm68k_bptr_drop_native' in thunks:   # native teardown and process transfer, checked in the source
         for text, needle, n, what in (
-                (thunks, 'if ((dp->dvp_Flags & DVPF_UNLOCK) && dp->dvp_Lock)   /* only its own lock goes, never a shared process lock */\n                m68k_bptr_drop_native(ctx, dp->dvp_Lock);\n            FreeDeviceProc(dp);', 1, 'FreeDeviceProc is not bound to DVPF_UNLOCK'),
-                (thunks, 'if (prev && (prev->dvp_Flags & DVPF_UNLOCK) && prev->dvp_Lock)   /* GetDeviceProc frees prev\'s own lock */\n        m68k_bptr_drop_native(ctx, prev->dvp_Lock);\n    dp = GetDeviceProc(', 1, 'GetDeviceProc(prev) keeps the freed lock'),
+                (thunks, 'if ((dp->dvp_Flags & DVPF_UNLOCK) && dp->dvp_Lock)   /* only its own lock goes, never a shared process lock */\n                ' + freed + '(ctx, dp->dvp_Lock);\n            FreeDeviceProc(dp);', 1, 'FreeDeviceProc is not bound to DVPF_UNLOCK'),
+                (thunks, 'if (prev && (prev->dvp_Flags & DVPF_UNLOCK) && prev->dvp_Lock)   /* GetDeviceProc frees prev\'s own lock */\n        ' + freed + '(ctx, prev->dvp_Lock);\n    dp = GetDeviceProc(', 1, 'GetDeviceProc(prev) keeps the freed lock'),
                 (thunks, 'anchor_locks_dropped(ctx, ctx->anchors[i].native);\n        MatchEnd(ctx->anchors[i].native);', 2, 'MatchFirst/MatchEnd keep the chain locks'),
                 (thunks, 'struct TagItem wrap[2] = { { SYS_CliNumPtr, (IPTR)&witness }, { TAG_MORE, (IPTR)tags } };', 1, 'SystemTagList has no launch witness'),
                 (thunks, '    if (witness != -1)   /* the shell ran', 1, 'SystemTagList does not go by the witness'),

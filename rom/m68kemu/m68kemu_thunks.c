@@ -3432,14 +3432,16 @@ static void anchor_free(struct M68KEmuContext *ctx, int i)
 
 /* dos -822: MatchFirst(D1=pattern, D2=anchor) */
 /* MatchEnd frees every an_Lock of the chain natively (DOS duplicates
-   them, MATCHFUNCS_NO_DUPLOCK is 0): their handles go first */
+   them, MATCHFUNCS_NO_DUPLOCK is 0): their handles go first. A handle
+   the program owns for the same lock (a handler that shares one lock
+   structure) is the program's and stays */
 static void anchor_locks_dropped(struct M68KEmuContext *ctx, struct AnchorPath *ap)
 {
     struct AChain *ac;
 
     for (ac = ap ? ap->ap_Base : NULL; ac; ac = ac->an_Child)
         if (ac->an_Lock)
-            m68k_bptr_drop_native(ctx, ac->an_Lock);
+            m68k_lock_native_freed(ctx, ac->an_Lock);
 }
 
 static IPTR thunk_dos_MatchFirst(struct M68KEmuContext *ctx, void *cpu)
@@ -3478,8 +3480,9 @@ static IPTR thunk_dos_MatchFirst(struct M68KEmuContext *ctx, void *cpu)
 /* Native MatchNext frees the lock of a level it finishes (matchnext.c,
    in a node still linked or one it unlinks) before MatchEnd sees it: each
    lock of the chain before the step that is no longer in it afterwards
-   loses its handle; a lock still in the chain keeps it. Levels past the
-   first ANCHOR_MAX_LEVELS are not followed. */
+   loses its handle, unless the program owns it; a lock still in the
+   chain keeps it. Levels past the first ANCHOR_MAX_LEVELS are not
+   followed. */
 #define ANCHOR_MAX_LEVELS 64
 static void anchor_locks_retired(struct M68KEmuContext *ctx, struct AnchorPath *ap, const BPTR *was, int n)
 {
@@ -3494,7 +3497,7 @@ static void anchor_locks_retired(struct M68KEmuContext *ctx, struct AnchorPath *
             if (ac->an_Lock == was[k])
                 live = TRUE;
         if (!live)
-            m68k_bptr_drop_native(ctx, was[k]);
+            m68k_lock_native_freed(ctx, was[k]);
     }
 }
 
@@ -3904,7 +3907,7 @@ static IPTR thunk_dos_GetDeviceProc_m(struct M68KEmuContext *ctx, void *cpu)
         if (ctx->shadow_map[i].m68k_addr == mprev && ctx->shadow_map[i].type == SHADOW_DEVPROC)
             prev = ctx->shadow_map[i].native_ptr;
     if (prev && (prev->dvp_Flags & DVPF_UNLOCK) && prev->dvp_Lock)   /* GetDeviceProc frees prev's own lock */
-        m68k_bptr_drop_native(ctx, prev->dvp_Lock);
+        m68k_lock_native_freed(ctx, prev->dvp_Lock);
     dp = GetDeviceProc(THUNK_D(1) ? (CONST_STRPTR)m68k_to_host(ctx, THUNK_D(1)) : (CONST_STRPTR)"", prev);
     if (prev)
     {
@@ -3936,7 +3939,7 @@ static IPTR thunk_dos_FreeDeviceProc_m(struct M68KEmuContext *ctx, void *cpu)
         {
             struct DevProc *dp = ctx->shadow_map[i].native_ptr;
             if ((dp->dvp_Flags & DVPF_UNLOCK) && dp->dvp_Lock)   /* only its own lock goes, never a shared process lock */
-                m68k_bptr_drop_native(ctx, dp->dvp_Lock);
+                m68k_lock_native_freed(ctx, dp->dvp_Lock);
             FreeDeviceProc(dp);
             shadow_remove(ctx, m);
             M68KEmu_HeapFree(ctx, m, 16);

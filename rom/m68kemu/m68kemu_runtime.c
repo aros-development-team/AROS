@@ -82,12 +82,38 @@ void m68k_lock_retire(struct M68KEmuContext *ctx, BPTR b)
         }
 }
 
-/* Native DOS freed a value itself (FreeDeviceProc with DVPF_UNLOCK,
-   MatchEnd, a process that took its lock): the slot that holds it goes, so
-   the value is neither passed on later nor taken for a lock if native
-   memory hands the same address out again. A lock the program was given
-   more than once is shared by native DOS, which counts its holders, so
-   it is still alive: one hold goes and the slot stays */
+/* Native DOS freed a lock of its own (the lock of a pattern match level
+   at MatchNext or MatchEnd, the lock a DevProc made for itself): a slot
+   that holds the value borrowed or unmarked goes, so the value is neither
+   passed on later nor taken for a lock if native memory hands the same
+   address out again. A slot the program owns stays as it is. Native's
+   lock has the value of a lock the program owns only when the handler
+   shares one structure between shared locks, and then the program's
+   holds keep the structure alive: its handle and its count are its own */
+void m68k_lock_native_freed(struct M68KEmuContext *ctx, BPTR b)
+{
+    ULONG i;
+
+    if (b == BNULL || !ctx->handles)
+        return;
+    for (i = 0; i < ctx->num_handles; i++)
+        if (ctx->handles[i] == b)
+        {
+            if (ctx->handle_lock[i] != M68KEMU_LOCK_OWNED)
+            {
+                ctx->handles[i] = BNULL;
+                ctx->handle_lock[i] = 0;
+            }
+            return;
+        }
+}
+
+/* Native DOS took a value the program held (OpenFromLock, AssignLock, a
+   process that took its lock): the slot that holds it goes, so the value
+   is neither passed on later nor taken for a lock if native memory hands
+   the same address out again. A lock the program was given more than
+   once is shared by native DOS, which counts its holders, so it is still
+   alive: the call took one hold, and the slot stays for the others */
 void m68k_bptr_drop_native(struct M68KEmuContext *ctx, BPTR b)
 {
     ULONG i;
