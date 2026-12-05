@@ -295,8 +295,9 @@ static void writefuncstub(struct config *cfg, int is_rel, FILE *out, struct func
                 funclistit->name, cfg->libbase, cfg->libbase, funclistit->version
         );
 
-        fprintf(out, "AROS_GM_%sLIBFUNCSTUB(%s, %s, %d)\n",
+        fprintf(out, "AROS_GM_%sLIBFUNCSTUB%s(%s, %s, %d)\n",
                 is_rel ? "REL" : "",
+                funcsretsuffix(funclistit),
                 funclistit->name, cfg->libbase, funclistit->lvo
         );
     }
