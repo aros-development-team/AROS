@@ -96,10 +96,11 @@ def _check_sources(root, gil_type):
     thunks = (root / 'm68kemu_thunks.c').read_text(encoding='latin-1')
     gen = (root / 'm68kemu_thunks_gen.c').read_text(encoding='latin-1')
     thunkgen = (root / 'm68kemu_thunkgen.py').read_text(encoding='utf-8')
+    release = 'm68k_lock_release' if 'm68k_lock_release' in thunks else 'm68k_bptr_drop'   # a counted release, or the plain drop before it
     if 'm68k_lock_in' in thunks:   # the DoPkt route, other assigns and thunk generator, checked in the source
         for text, needle, what in (
                 (thunks, 'BPTR l = m68k_lock_in(ctx, a1, &ok);   /* as UnLock */', 'DoPkt ACTION_FREE_LOCK is not gated'),
-                (thunks, '        UnLock(l);\n        m68k_bptr_drop(ctx, a1);   /* released as by UnLock */\n        return DOSTRUE;', 'DoPkt ACTION_FREE_LOCK does not release the handle'),
+                (thunks, '        UnLock(l);\n        ' + release + '(ctx, a1);   /* released as by UnLock */\n        return DOSTRUE;', 'DoPkt ACTION_FREE_LOCK does not release the handle'),
                 (gen, 'BOOL _ok = AssignAdd(arg_name, arg_lock);\n    if (_ok && arg_lock)\n        m68k_bptr_drop_native(ctx, arg_lock);', 'AssignAdd keeps the handle'),
                 (gen, 'BOOL _ok = AssignAddToList(arg_name, arg_lock, arg_position);\n    if (_ok && arg_lock)\n        m68k_bptr_drop_native(ctx, arg_lock);', 'AssignAddToList keeps the handle'),
                 (thunkgen, 'LOCK_RETURN_FUNCTIONS = {', 'm68kemu_thunkgen.py lacks LOCK_RETURN_FUNCTIONS'),
@@ -108,10 +109,11 @@ def _check_sources(root, gil_type):
                 raise ValueError(what)
     tasks = (root / 'm68kemu_tasks.c').read_text(encoding='latin-1')
     run_src = (root / 'm68kemu_run.c').read_text(encoding='latin-1')
+    freed = 'm68k_lock_native_freed' if 'm68k_lock_native_freed' in thunks else 'm68k_bptr_drop_native'   # a lock of native's own, or the one drop before it
     if 'm68k_bptr_drop_native' in thunks:   # native teardown and process transfer, checked in the source
         for text, needle, n, what in (
-                (thunks, 'if ((dp->dvp_Flags & DVPF_UNLOCK) && dp->dvp_Lock)   /* only its own lock goes, never a shared process lock */\n                m68k_bptr_drop_native(ctx, dp->dvp_Lock);\n            FreeDeviceProc(dp);', 1, 'FreeDeviceProc is not bound to DVPF_UNLOCK'),
-                (thunks, 'if (prev && (prev->dvp_Flags & DVPF_UNLOCK) && prev->dvp_Lock)   /* GetDeviceProc frees prev\'s own lock */\n        m68k_bptr_drop_native(ctx, prev->dvp_Lock);\n    dp = GetDeviceProc(', 1, 'GetDeviceProc(prev) keeps the freed lock'),
+                (thunks, 'if ((dp->dvp_Flags & DVPF_UNLOCK) && dp->dvp_Lock)   /* only its own lock goes, never a shared process lock */\n                ' + freed + '(ctx, dp->dvp_Lock);\n            FreeDeviceProc(dp);', 1, 'FreeDeviceProc is not bound to DVPF_UNLOCK'),
+                (thunks, 'if (prev && (prev->dvp_Flags & DVPF_UNLOCK) && prev->dvp_Lock)   /* GetDeviceProc frees prev\'s own lock */\n        ' + freed + '(ctx, prev->dvp_Lock);\n    dp = GetDeviceProc(', 1, 'GetDeviceProc(prev) keeps the freed lock'),
                 (thunks, 'anchor_locks_dropped(ctx, ctx->anchors[i].native);\n        MatchEnd(ctx->anchors[i].native);', 2, 'MatchFirst/MatchEnd keep the chain locks'),
                 (thunks, 'struct TagItem wrap[2] = { { SYS_CliNumPtr, (IPTR)&witness }, { TAG_MORE, (IPTR)tags } };', 1, 'SystemTagList has no launch witness'),
                 (thunks, '    if (witness != -1)   /* the shell ran', 1, 'SystemTagList does not go by the witness'),

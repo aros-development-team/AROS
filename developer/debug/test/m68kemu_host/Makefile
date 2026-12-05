@@ -189,6 +189,18 @@ test-process-streams-sanitize:
 
 .PHONY: test-process-streams test-process-streams-sanitize
 
+# DOS lock handle the program holds more than once (native DOS returned the same lock): both fixtures in test.
+LOCK_HANDLE_COUNT_ARGS ?=
+test: test-lock-handle-count test-lock-handle-count-sanitize
+
+test-lock-handle-count:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_lock_handle_count.py" --cc "$(CC)" $(LOCK_HANDLE_COUNT_ARGS)
+
+test-lock-handle-count-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_lock_handle_count.py" --cc "$(CC)" --sanitize $(LOCK_HANDLE_COUNT_ARGS)
+
+.PHONY: test-lock-handle-count test-lock-handle-count-sanitize
+
 # Exec ports, I/O requests, tasks, CopyMem and NewMinList: ordinary fixture in test, sanitizer optional.
 EXEC_PORTS_ARGS ?=
 test: test-exec-ports
