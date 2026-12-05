@@ -284,6 +284,15 @@ static BOOL bsc_transfer(struct bsc_unit *u, UBYTE addr,
         D(bug("[I2C-BCM2708] %02x failed: wleft %u, got %u/%u, S=%08x DLEN=%u\n",
               addr, wlen, got, rlen, s, bsc_rd(b, BSC_DLEN)));
 
+    /* After a NACK the BSC is still sending the STOP; the next transfer would cut it off */
+    for (spins = 0; !ok && spins < BSC_STOP_WAIT; spins++)
+    {
+        s = bsc_rd(b, BSC_S);
+        if ((s & BSC_STATUS_DONE) || !(s & BSC_STATUS_TA))
+            break;
+        bsc_delay(b);
+    }
+
     bsc_wr(b, BSC_C, BSC_CONTROL_CLEAR);
     bsc_wr(b, BSC_S, BSC_CLEAR);
 

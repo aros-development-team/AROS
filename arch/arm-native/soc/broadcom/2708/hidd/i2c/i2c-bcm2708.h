@@ -24,6 +24,7 @@
 
 #define BSC_BUS_HZ              100000
 #define BSC_SPIN_LIMIT          1000000UL
+#define BSC_STOP_WAIT           1000        /* bsc_delay()s, about a millisecond */
 
 #define BSC_UNITS               3
 
