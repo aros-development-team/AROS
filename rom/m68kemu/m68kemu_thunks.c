@@ -1819,7 +1819,8 @@ static ULONG imsg_to_m68k(struct M68KEmuContext *ctx, struct IntuiMessage *imsg)
         ULONG mg = gadget_m68k(ctx, imsg->IAddress);
         if (mg) m68k_write32(ctx, mi + 28, mg);
         if (ctx->num_gadmap) gadgets_sync_back(ctx);
-        if (imsg->Class == IDCMP_MENUPICK && ctx->num_menumap) menus_sync_back(ctx);
+        if ((imsg->Class == IDCMP_MENUPICK || imsg->Class == IDCMP_MENUVERIFY) && ctx->num_menumap)
+            menus_sync_back(ctx);
         if (ctx->trace_calls)
             bug("[m68kemu] IntuiMessage class %08lx code %04x iaddr %p -> %08lx\n",
                 (unsigned long)imsg->Class, (unsigned)imsg->Code, imsg->IAddress, (unsigned long)mg);
@@ -1855,6 +1856,12 @@ static IPTR thunk_exec_ReplyMsg(struct M68KEmuContext *ctx, void *cpu)
         }
     if (msg) {
         if (ctx->trace_calls) bug("[m68kemu] ReplyMsg %08lx: a native message %p\n", (unsigned long)m_msg, msg);
+        if (delivered)
+        {
+            struct IntuiMessage *imsg = (struct IntuiMessage *)msg;
+            if (imsg->Class == IDCMP_MENUVERIFY)
+                imsg->Code = m68k_read16(ctx, m_msg + 24);
+        }
         ReplyMsg(msg);
         if (notify || delivered)
             shadow_destroy(ctx, notify ? nml : iml, m_msg);
@@ -5835,7 +5842,7 @@ static ULONG menu_m68k_of(struct M68KEmuContext *ctx, APTR native)
     return 0;
 }
 
-/* After MENUPICK: copy Flags (CHECKED etc.) and NextSelect into the program's items */
+/* After MENUPICK or MENUVERIFY: copy Flags (CHECKED etc.) and NextSelect into the program's items */
 static void menus_sync_back(struct M68KEmuContext *ctx)
 {
     ULONG i;
@@ -6182,6 +6189,8 @@ static IPTR thunk_gadtools_GT_ReplyIMsg_t(struct M68KEmuContext *ctx, void *cpu)
     struct IntuiMessage *imsg = (struct IntuiMessage *)shadow_lookup(ctx, m);
     if (imsg)
     {
+        if (imsg->Class == IDCMP_MENUVERIFY)
+            imsg->Code = m68k_read16(ctx, m + 24);
         GT_ReplyIMsg(imsg);
         shadow_destroy(ctx, shadow_find_layout("IntuiMessage"), m);
     }
