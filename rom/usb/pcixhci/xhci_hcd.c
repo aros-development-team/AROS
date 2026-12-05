@@ -2714,6 +2714,75 @@ static void xhciHandleClearFeatureEndpointHalt(struct PCIController *hc,
 static void xhciRetireAbandonedRequests(struct PCIController *hc, struct PCIUnit *unit,
                                         struct timerequest *timerreq);
 
+/*
+ * Deliver one already-received RTISO IN service payload using Poseidon's
+ * scatter/gather contract. UBFF_CONTBUFFER continues with the remaining
+ * bytes of this same USB service, not with another USB transaction.
+ */
+static void xhciDeliverRTIsoIn(struct RTIsoNode *rtn, APTR data,
+        ULONG actual, ULONG frame)
+{
+    struct IOUsbHWRTIso *urti;
+    struct IOUsbHWBufferReq *bufreq;
+    UBYTE *src;
+    ULONG remaining;
+
+    if(!rtn || !(urti = rtn->rtn_RTIso))
+        return;
+
+    bufreq = &rtn->rtn_BufferReq;
+    src = (UBYTE *)data;
+    remaining = actual;
+
+    if(!urti->urti_InReqHook) {
+        bufreq->ubr_Buffer = data;
+        bufreq->ubr_Length = actual;
+        bufreq->ubr_Frame = frame;
+        bufreq->ubr_Flags &= ~UBFF_CONTBUFFER;
+
+        if(urti->urti_InDoneHook)
+            CallHookPkt(urti->urti_InDoneHook, urti, bufreq);
+        return;
+    }
+
+    do {
+        ULONG copied;
+        BOOL cont;
+
+        bufreq->ubr_Length = remaining;
+        bufreq->ubr_Frame = frame;
+        bufreq->ubr_Flags &= ~UBFF_CONTBUFFER;
+
+        CallHookPkt(urti->urti_InReqHook, urti, bufreq);
+
+        copied = bufreq->ubr_Length;
+        if(copied > remaining)
+            copied = remaining;
+
+        if(copied && bufreq->ubr_Buffer)
+            CopyMem(src, bufreq->ubr_Buffer, copied);
+        else if(copied)
+            copied = 0;
+
+        bufreq->ubr_Length = copied;
+
+        if(urti->urti_InDoneHook)
+            CallHookPkt(urti->urti_InDoneHook, urti, bufreq);
+
+        cont = (bufreq->ubr_Flags & UBFF_CONTBUFFER) != 0;
+
+        if(bufreq->ubr_Buffer)
+            bufreq->ubr_Buffer = (UBYTE *)bufreq->ubr_Buffer + copied;
+
+        src += copied;
+        remaining -= copied;
+        bufreq->ubr_Flags &= ~UBFF_CONTBUFFER;
+
+        if(!cont || !remaining || !copied)
+            break;
+    } while(remaining);
+}
+
 void xhciHandleFinishedTDs(struct PCIController *hc, struct timerequest *timerreq)
 {
     struct PCIUnit *unit = hc->hc_Unit;
@@ -2813,14 +2882,15 @@ void xhciHandleFinishedTDs(struct PCIController *hc, struct timerequest *timerre
             if(rtn && rtn->rtn_RTIso) {
                 struct IOUsbHWRTIso *urti = rtn->rtn_RTIso;
                 struct IOUsbHWBufferReq *bufreq = ptd ? &ptd->ptd_BufferReq : &rtn->rtn_BufferReq;
-                bufreq->ubr_Length = actual;
-                bufreq->ubr_Frame = ioreq->iouh_Frame;
+
                 if(ioreq->iouh_Dir == UHDIR_IN) {
-                    if(urti->urti_InDoneHook)
-                        CallHookPkt(urti->urti_InDoneHook, rtn, bufreq);
+                    xhciDeliverRTIsoIn(rtn, ioreq->iouh_Data, actual,
+                                       ioreq->iouh_Frame);
                 } else {
+                    bufreq->ubr_Length = actual;
+                    bufreq->ubr_Frame = ioreq->iouh_Frame;
                     if(urti->urti_OutDoneHook)
-                        CallHookPkt(urti->urti_OutDoneHook, rtn, bufreq);
+                        CallHookPkt(urti->urti_OutDoneHook, urti, bufreq);
                 }
 
 #if defined(__AROSEXEC_SMP__)
@@ -4755,10 +4825,15 @@ static void xhciFreeEndpointContext(struct PCIController *hc,
                                     BOOL stopEndpoint,
                                     struct timerequest *timerreq)
 {
+    BOOL controllerReleased = FALSE;
+    UBYTE releasedSlot;
+
     pciusbXHCIDebug("xHCI", DEBUGFUNCCOLOR_SET "%s(0x%p, 0x%p, %u)" DEBUGCOLOR_RESET" \n", __func__, hc, devCtx, epid);
 
     if(!devCtx || (epid >= MAX_DEVENDPOINTS))
         return;
+
+    releasedSlot = devCtx->dc_SlotID;
 
     if(devCtx->dc_EPAllocs[epid].dmaa_Ptr) {
         /*
@@ -4775,10 +4850,19 @@ static void xhciFreeEndpointContext(struct PCIController *hc,
              * of them is legal from where it is now - a device pulled
              * mid-transfer leaves its endpoints Halted, not Running.
              */
-            if(epstate == XHCI_EP_STATE_HALTED)
-                (void)xhciCmdEndpointReset(hc, devCtx->dc_SlotID, epid, 0, timerreq);
-            else if(epstate == XHCI_EP_STATE_RUNNING)
-                (void)xhciCmdEndpointStop(hc, devCtx->dc_SlotID, epid, TRUE, timerreq);
+            if(epstate == XHCI_EP_STATE_HALTED) {
+                controllerReleased =
+                    (xhciCmdEndpointReset(hc, devCtx->dc_SlotID, epid, 0,
+                                          timerreq) == TRB_CC_SUCCESS);
+            } else if(epstate == XHCI_EP_STATE_RUNNING) {
+                controllerReleased =
+                    (xhciCmdEndpointStop(hc, devCtx->dc_SlotID, epid, TRUE,
+                                         timerreq) == TRB_CC_SUCCESS);
+            } else if((epstate == XHCI_EP_STATE_STOPPED) ||
+                      (epstate == XHCI_EP_STATE_ERROR) ||
+                      (epstate == XHCI_EP_STATE_DISABLED)) {
+                controllerReleased = TRUE;
+            }
 
             /*
              * EP0 (EPID=1) is mandatory and must not be dropped via Configure
@@ -4823,6 +4907,8 @@ static void xhciFreeEndpointContext(struct PCIController *hc,
                                "Configure Endpoint (drop EPID %lu) failed, cc=%ld"
                                DEBUGCOLOR_RESET" \n",
                                (unsigned long)epid, (long)cc);
+                } else {
+                    controllerReleased = TRUE;
                 }
             }
         }
@@ -4870,6 +4956,9 @@ static void xhciFreeEndpointContext(struct PCIController *hc,
 #endif
     }
 
+    if(controllerReleased && releasedSlot)
+        xhciReleaseDeferredIsoPTDs(hc, releasedSlot, (UBYTE)epid);
+
 }
 
 void xhciFreeDeviceCtx(struct PCIController *hc,
@@ -4878,14 +4967,18 @@ void xhciFreeDeviceCtx(struct PCIController *hc,
                        struct timerequest *timerreq)
 {
     struct XhciHCPrivate *xhcic = xhciGetHCPrivate(hc);
+    UBYTE releasedSlot;
+    BOOL slotReleased = FALSE;
 
     pciusbXHCIDebug("xHCI", DEBUGFUNCCOLOR_SET "%s(0x%p, 0x%p)" DEBUGCOLOR_RESET" \n", __func__, hc, devCtx);
 
     if(!devCtx)
         return;
 
-    if(disableSlot && devCtx->dc_SlotID)
-        xhciCmdSlotDisable(hc, devCtx->dc_SlotID, timerreq);
+    releasedSlot = devCtx->dc_SlotID;
+    if(disableSlot && releasedSlot)
+        slotReleased =
+            (xhciCmdSlotDisable(hc, releasedSlot, timerreq) == TRB_CC_SUCCESS);
 
 #if defined(__AROSEXEC_SMP__)
     /*
@@ -4944,6 +5037,9 @@ void xhciFreeDeviceCtx(struct PCIController *hc,
         devCtx->dc_SlotCtx.dmaa_Ptr = NULL;
         devCtx->dc_SlotCtx.dmaa_DMA = NULL;
     }
+
+    if(slotReleased && releasedSlot)
+        xhciReleaseDeferredIsoPTDs(hc, releasedSlot, 0xff);
 
     FreeMem(devCtx, sizeof(struct pciusbXHCIDevice));
 }

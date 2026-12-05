@@ -131,6 +131,7 @@ struct XhciHCPrivate {
      * through each block's first word.
      */
     APTR                                xhc_FreeBounce;
+    struct PTDNode                     *xhc_DeferredIsoPTDs;
     struct pciusbXHCIDevice            *xhc_Devices[USB_DEV_MAX];
     volatile struct pciusbXHCITRBParams xhc_CmdResults[USB_DEV_MAX];
     UBYTE                               xhc_PortProtocol[MAX_ROOT_PORTS];
