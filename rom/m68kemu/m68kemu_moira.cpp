@@ -48,6 +48,14 @@ static bool returns_arg_pointer(const char *lib, ULONG lvo)
 
 class AROSMoira : public Moira
 {
+    /* A host return from the void Line-F delegate. Moira catches
+       std::exception for guest bus/address faults. This stays in C++. */
+    struct LineFReturn
+    {
+        u32 next_pc;
+        bool completed;
+    };
+
 public:
     struct M68KEmuContext *ctx;
     struct M68KTaskState *ts;       /* the task this CPU runs for */
@@ -187,6 +195,129 @@ public:
             (unsigned long)pc, (unsigned long)opcode, text[0] ? ": " : "", text);
         ctx->eng_fault = TRUE;
         m68k_program_stop(ctx, TRUE);
+    }
+
+    bool engFPU() const
+    {
+        const struct M68KEngOps *ops = ctx->eng_ops;
+        return ctx->eng_run && ctx->eng_host.fpu_profile == M68KENG_FPU_PROFILE_68040 &&
+            ops && ops->abi_minor >= M68KENG_ABI_MINOR_FPU &&
+            ops->size_of >= M68KENG_V11_SIZE_FPU_STEP_OPS &&
+            (ops->caps & M68KENG_CAP_FPU) && ops->fpu_profile == ctx->eng_host.fpu_profile &&
+            ops->fpu_get_state && ops->fpu_set_state && ops->fpu_step;
+    }
+
+    bool engAttachFPU()
+    {
+        if (__atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) == FindTask(NULL) && engAttach())
+            return true;
+        engFault("could not attach the FPU CPU", getPC0(), getIRD(), "");
+        return false;
+    }
+
+    bool engInitCallbackFPU(const AROSMoira *outer)
+    {
+        if (!engFPU())
+            return true;
+        if (!engAttachFPU())
+            return false;
+
+        const struct M68KEngOps *ops = ctx->eng_ops;
+        struct M68KEngFPUState state = {};
+        state.size_of = sizeof(state);
+        state.version = M68KENG_FPU_STATE_V1;
+        if (outer && outer->ctx == ctx && outer->ts == ts &&
+            (!outer->eng_cpu || ops->fpu_get_state(outer->eng_cpu->cpu, &state) != M68KENG_OK))
+        {
+            engFault("could not read the caller's FPU state", getPC0(), getIRD(), "");
+            return false;
+        }
+        /* Copy the architectural bank and controls only. Any pending
+           exception and its internal frame belong to the suspended CPU. */
+        state.internal_size = 0;
+        state.internal_version = M68KENG_FPU_INTERNAL_V1;
+        if (ops->fpu_set_state(eng_cpu->cpu, &state) != M68KENG_OK)
+        {
+            engFault("could not initialize the callback FPU", getPC0(), getIRD(), "");
+            return false;
+        }
+        return true;
+    }
+
+    void engStepLineF(u16 opcode)
+    {
+        if (!engAttachFPU())
+            throw LineFReturn{getPC0(), false};
+        if (!m68k_engine_map(ctx))
+        {
+            engFault("could not map memory for the FPU", getPC0(), opcode, "");
+            throw LineFReturn{getPC0(), false};
+        }
+
+        struct M68KEngFPUStep step = {};
+        step.size_of = sizeof(step);
+        step.pc = getPC0();
+        step.sr = getSR();
+        step.opcode = opcode;
+        step.extension = getIRC();
+        for (int i = 0; i < 8; i++)
+        {
+            step.d[i] = getD(i);
+            step.a[i] = getA(i);
+        }
+        LONG result = ctx->eng_ops->fpu_step(eng_cpu->cpu, &step);
+        if (result == M68KENG_ERR_UNSUPPORTED)
+            return;
+        if (result != M68KENG_OK || (step.next_pc & 1))
+        {
+            engFault("failed to retire the FPU instruction", getPC0(), opcode, "");
+            throw LineFReturn{getPC0(), false};
+        }
+        for (int i = 0; i < 8; i++)
+        {
+            setD(i, step.d[i]);
+            setA(i, step.a[i]);
+        }
+        throw LineFReturn{step.next_pc, true};
+    }
+
+    void engFallback()
+    {
+        try
+        {
+            execute();
+        }
+        catch (const LineFReturn &ret)
+        {
+            setPC(ret.next_pc);
+            if (!ret.completed)
+                return;
+
+            /* LC040 full prefetch. Poll between the two reads, before the
+               second bus callback. Preserve Moira's pending trace flag. */
+            setIRC(lineFReadProgram(ret.next_pc, false));
+            setPC0(ret.next_pc);
+            setIRD(getIRC());
+            setIRC(lineFReadProgram(ret.next_pc + 2, true));
+            readBuffer = getIRC();
+
+            if ((flags & (State::CHECK_BP | State::TRACE_EXC)) == State::CHECK_BP)
+            {
+                if (debugger.softstopMatches(getPC0())) didReachSoftstop(getPC0());
+                if (debugger.breakpointMatches(getPC0())) didReachBreakpoint(getPC0());
+            }
+        }
+    }
+
+    u16 lineFReadProgram(u32 addr, bool poll)
+    {
+        if constexpr (MOIRA_EMULATE_FC)
+            fcl = FC::USER_PROG;
+        if ((flags & State::CHECK_WP) && debugger.watchpointMatches(addr, Word))
+            didReachWatchpoint(addr);
+        if (poll)
+            reg.ipl = getIPL();
+        return read16(addr);
     }
 
     /* The interpreter takes the next instruction: counted, so that a run on
@@ -619,7 +750,7 @@ public:
         ULONG retired;
         if (ctx->eng_run && engSlice(irq_pending, retired))
             return retired;
-        execute();
+        engFallback();
         return 1;
     }
 
@@ -649,6 +780,12 @@ public:
             failInput("CPU exception");
             return;
         }
+        /* Moira has selected the instruction. A completed step unwinds
+           to engFallback before Moira changes SR, SP or the guest vector. */
+        if (exc == M68kException::LINEF && cpuModel == Model::M68LC040 &&
+            (getIRD() & 0xFE00) == 0xF200 && engFPU())
+            engStepLineF(getIRD());
+
         if (exc != M68kException::LINEA)
         {
             /* a program may point VBR at its own table (CPU probes do) */
@@ -1027,6 +1164,8 @@ static ULONG call68k(struct M68KEmuContext *ctx, AROSMoira *outer, ULONG entry,
     c.startNested(entry, sp, regs, 0x2000 | (ipl << 8));
     if (outer)
         c.setVBR(outer->getVBR());
+    if (!c.engInitCallbackFPU(outer))
+        return 0;
 
     ts->nest_depth++;
     unsigned long count = 0;
@@ -1210,6 +1349,8 @@ ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, c
     c.setIRC(m68k_read16(ctx, entry + 2));
     c.nested = true;
     c.ts->running = TRUE;
+    if (c.engFPU() && !c.engAttachFPU())
+        c.ts->running = FALSE;
     while (!c.nested_done && c.ts->running && !ctx->faulted)
     {
         bool irq_pending = c.pollChipsetIRQ(poll_clock);

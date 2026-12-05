@@ -334,6 +334,7 @@ int main(void)
         host.read = host_read;
         host.write = host_write;
         host.log = NULL;
+        host.fpu_profile = M68KENG_FPU_PROFILE_NONE;
         map.size_of = sizeof(map);
         map.generation = 1;
         map.base = mem;
