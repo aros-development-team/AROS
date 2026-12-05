@@ -126,7 +126,7 @@ static struct MsgPort *WorkerReply;
 static ULONG WorkerToken;
 static BOOL WorkerObtained;
 
-static BOOL send_to_admission_port(CONST_STRPTR name, struct Message *msg)
+static BOOL send_to_admission_port(CONST_STRPTR name, struct AdmissionNotice *notice)
 {
     struct MsgPort *port;
 
@@ -140,7 +140,7 @@ static BOOL send_to_admission_port(CONST_STRPTR name, struct Message *msg)
 #endif
     port = (struct MsgPort *)FindName(&SysBase->PortList, name);
     if (port)
-        PutMsg(port, msg);
+        PutMsg(port, &notice->msg);
 #if defined(__AROSPLATFORM_SMP__)
     ReleaseSystemLock(&SysBase->PortList, LOCKF_FORBID);
 #else
@@ -234,7 +234,7 @@ static LONG worker_notice(BOOL ready)
     notice.ready = ready;
     notice.obtained = WorkerObtained;
     notice.socket_id = -1;
-    if (send_to_admission_port(AdmissionPortName, &notice.msg))
+    if (send_to_admission_port(AdmissionPortName, &notice))
     {
         WaitPort(WorkerReply);
         GetMsg(WorkerReply);
@@ -446,8 +446,6 @@ static int auth_pubkey_cb(ssh_session session, const char *user,
                           struct ssh_key_struct *pubkey,
                           char signature_state, void *userdata)
 {
-    struct SessionCtx *ctx = userdata;
-
     (void)session;
 
     if (strcmp(user, "root") != 0)
@@ -509,7 +507,7 @@ static int auth_pubkey_cb(ssh_session session, const char *user,
 
     Close(fh);
     if (found)
-        mark_authenticated(ctx);
+        mark_authenticated(userdata);
     return found ? SSH_AUTH_SUCCESS : SSH_AUTH_DENIED;
 }
 
@@ -517,8 +515,6 @@ static int auth_pubkey_cb(ssh_session session, const char *user,
 static int auth_password_cb(ssh_session session, const char *user,
                             const char *password, void *userdata)
 {
-    struct SessionCtx *ctx = userdata;
-
     (void)session;
 
     if (strcmp(user, "root") != 0)
@@ -553,7 +549,7 @@ static int auth_password_cb(ssh_session session, const char *user,
             diff |= (unsigned char)(computed_hash[k] ^ stored_hash[k]);
         if (diff == 0)
         {
-            mark_authenticated(ctx);
+            mark_authenticated(userdata);
             return SSH_AUTH_SUCCESS;
         }
     }
@@ -1046,7 +1042,6 @@ static void handle_shell(ssh_session session, ssh_channel channel, ssh_event eve
     int fd = ssh_get_fd(session);
     BOOL in_eof_seen = FALSE, starter_done = FALSE, client_lost = FALSE;
     LONG last_break = -1;
-    LONG sel;
     struct Process *starter = NULL;
     ULONG starter_id;
     struct ShellStart start = {0};
@@ -1182,7 +1177,7 @@ static void handle_shell(ssh_session session, ssh_channel channel, ssh_event eve
             if (ssh_channel_poll(channel, 0) > 0)
                 tv.tv_usec = 0;
         }
-        sel = WaitSelect(watch_socket ? fd + 1 : 0,
+        LONG sel = WaitSelect(watch_socket ? fd + 1 : 0,
                          watch_socket ? &rfds : NULL, NULL, NULL, &tv, &sigs);
         if (sel < 0)
         {
@@ -1223,9 +1218,8 @@ static void handle_shell(ssh_session session, ssh_channel channel, ssh_event eve
         LONG status = cmd ? start.rc : con->exit_rc;
         if (start.rc == -1)
         {
-            const char *error = cmd ? "Error: cannot execute command\r\n" :
-                                      "Error: cannot start shell\r\n";
-            ssh_channel_write(channel, error, strlen(error));
+            static const char error[] = "Error: cannot start remote command or shell\r\n";
+            ssh_channel_write(channel, error, sizeof(error) - 1);
             status = 127;
         }
         ssh_channel_request_send_exit_status(channel, status);
