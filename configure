@@ -675,6 +675,7 @@ host_has_libelf
 host_has_lzma
 target_grub2_version
 aros_enable_mmu
+PLATFORM_RISCVMMODE
 PLATFORM_EXECWXSEG
 ENABLE_EXECSMP
 PLATFORM_EXECSMP
@@ -10232,6 +10233,7 @@ target_bootloader="none"
 PLATFORM_EXECSMP=
 ENABLE_EXECSMP=
 PLATFORM_EXECWXSEG=
+PLATFORM_RISCVMMODE=
 
 #-----------------------------------------------------------------------------
 # Classic variant is possible for Amiga target.
@@ -11402,6 +11404,33 @@ printf '%s\n' "$darwin_sdk_path" >&6; }
                 ;;
             *)
                 as_fn_error $? "\"Unsupported CPU '$target_cpu' for SBI\"" "$LINENO" 5
+                ;;
+        esac
+        ;;
+
+    virt)
+        aros_flavour="standalone"
+        aros_target_arch="virt"
+                PLATFORM_RISCVMMODE="#define __AROSPLATFORM_RISCV_MMODE__"
+        aros_isa_flags="$""(ISA_RISCV_FLAGS)"
+        aros_shared_default="no"
+        llvm_target_cpu="RISCV"
+        aros_kernel_toolchain=$aros_toolchain
+        kernel_toolchain_c_compiler=$toolchain_c_compiler
+        kernel_toolchain_cxx_compiler=$toolchain_cxx_compiler
+        if test "$aros_kernel_toolchain" = "llvm"; then
+            aros_kernel_llvmwrapper=yes
+        fi
+        case "$target_cpu" in
+            *riscv64*)
+                as_fn_error $? "\"Unsupported CPU '$target_cpu' for virt (RV32 only)\"" "$LINENO" 5
+                ;;
+            *riscv*)
+                aros_target_cpu="riscv"
+                aros_object_format="riscvelf_aros"
+                ;;
+            *)
+                as_fn_error $? "\"Unsupported CPU '$target_cpu' for virt\"" "$LINENO" 5
                 ;;
         esac
         ;;
@@ -20153,6 +20182,7 @@ fi
 
 
 # Native version related
+
 
 
 
