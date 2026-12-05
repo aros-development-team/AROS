@@ -523,6 +523,48 @@ static void test_beam(AROSMoira &cpu, AROSMoira &other)
     expect("beam state belongs to this context", other.read16(0xDFF006), 0x0002);
 }
 
+#ifdef CHIPSET_CONTROL_REGS
+static void test_adkcon()
+{
+    constexpr ULONG adkcon = 0xDFF09E, adkconr = 0xDFF010;
+    constexpr UWORD setclr = 0x8000, control_bits = 0x7FFF;
+    auto ctx = std::make_unique<M68KEmuContext>();
+    AROSMoira cpu(ctx.get());
+
+    m68k_chipset_start(ctx.get());
+    expect("ADKCONR starts clear", cpu.read16(adkconr), 0);
+    cpu.write16(adkcon, setclr | 1);
+    expect("ADKCONR reads the bit ADKCON set", cpu.read16(adkconr), 1);
+    m68k_chipset_start(ctx.get());
+    expect("a chipset start clears ADKCON", cpu.read16(adkconr), 0);
+
+    cpu.write16(adkcon, setclr | 0x0005);
+    cpu.write16(adkcon, setclr | 0x4100);
+    expect("ADKCON word sets preserve previously set bits", cpu.read16(adkconr), 0x4105);
+    cpu.write16(adkcon, 0x0104);
+    expect("ADKCON word clear preserves unrelated bits", cpu.read16(adkconr), 0x4001);
+    cpu.write16(adkcon, setclr | control_bits);
+    expect("ADKCONR reads all control bits without SET/CLR", cpu.read16(adkconr), control_bits);
+
+    cpu.write16(adkcon, control_bits);
+    const ULONG byte_status = M68KEmu_EngineWrite(nullptr, &cpu, adkcon + 1, 1, 0xC5, 0x800);
+    const UWORD mirrored = cpu.read16(adkconr);
+    expect("odd engine ADKCON byte sets bits in both lanes", byte_status == 0 && mirrored == 0x45C5, 1);
+    cpu.write8(adkcon, 0x44);
+    expect("even ADKCON byte clears bits in both lanes", cpu.read16(adkconr), 0x0181);
+
+    ULONG saved = 0;
+    const ULONG read_status = M68KEmu_EngineRead(nullptr, &cpu, adkconr, 2, 0x802, &saved);
+    cpu.write16(adkcon, control_bits);
+    const UWORD cleared = cpu.read16(adkconr);
+    const ULONG write_status = M68KEmu_EngineWrite(nullptr, &cpu, adkcon, 2, setclr | saved, 0x804);
+    const ULONG restored = cpu.read16(adkconr);
+    expect("ADKCONR save, clear and restore", read_status == 0 && write_status == 0 &&
+           saved == 0x0181 && cleared == 0 && restored == saved, 1);
+    m68k_chipset_close(ctx.get());
+}
+#endif
+
 static void test_cia_registers(AROSMoira &cpu, AROSMoira &other)
 {
     clock_lo = 0x345;
@@ -1591,6 +1633,9 @@ int main(int argc, char **argv)
     if (!paula_only)
     {
         test_beam(cpu, other_cpu);
+#ifdef CHIPSET_CONTROL_REGS
+        test_adkcon();
+#endif
         test_cia_registers(cpu, other_cpu);
         test_custom_irq(cpu, other_cpu);
 #ifdef TEST_CIA_ICR
