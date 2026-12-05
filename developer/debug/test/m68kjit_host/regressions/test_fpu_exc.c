@@ -269,4 +269,83 @@ static void t_fpu_exception_access(void)
     m_close(&m);
 }
 
+/* A domain of the FPU profile, without the test seam's arithmetic traps:
+   run() declines an instruction that raises an enabled arithmetic
+   exception before any effect, as the prefetched step does, and still
+   reports BSUN and a taken FTRAPcc. */
+static void t_fpu_profile_declines(void)
+{
+    const UWORD load[] = {0xF218, 0x48A0};  /* FDIV.X (A0)+,FP1 */
+    const UWORD store[] = {0xF218, 0x6400}; /* FMOVE.S FP0,(A0)+ */
+    const UWORD ftrap[] = {0xF27A, 0x000F, 0x1234}; /* FTRAPT.W #$1234 */
+    struct M68KEngFPUState want = fpu_reset;
+    struct M68KEngExit x;
+    struct M m;
+
+    if (!m_open(&m, MIB, 0, 0))
+    {
+        CHECK(0);
+        m_close(&m);
+        return;
+    }
+    m.d->fpu_enabled = 1;
+    for (unsigned i = 0; i < sizeof(fpu_exception_cases) / sizeof(*fpu_exception_cases); i++)
+    {
+        const struct FPUExceptionCase *test = &fpu_exception_cases[i];
+        struct M68KEngFPUState initial = fpu_reset;
+        const int bsun = test->vector == 48;
+        unsigned before = failures;
+
+        initial.fpcr = test->enables;
+        initial.fpsr = test->initial_fpsr;
+        initial.fpiar = 0x12345678;
+        initial.fp_sign_exp[0] = test->src_se;
+        initial.fp_significand[0] = test->src_sig;
+        initial.fp_sign_exp[1] = test->dst_se;
+        initial.fp_significand[1] = test->dst_sig;
+        CHECK(ops->fpu_set_state(m.c, &initial) == M68KENG_OK);
+        put32(&m, L_DATA, 0x12345678);
+        set(m.c, R_A(0), L_DATA);
+        x = one(&m, test->code, 2, 1);
+        CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.pc == L_ENTRY && !x.retired);
+        CHECK(x.vector == (bsun ? 48u : 11u) && reg(m.c, M68KENG_REG_PC) == L_ENTRY);
+        CHECK(reg(m.c, R_A(0)) == L_DATA && get32(&m, L_DATA) == 0x12345678u);
+        if (!bsun)
+            expect_fpu(m.c, &initial);
+        if (before != failures)
+            printf("  profile decline %s\n", test->name);
+    }
+
+    /* No host read for an operand that could raise. */
+    want.fpcr = 0x0400;
+    want.fp_sign_exp[1] = 0x3FFF;
+    want.fp_significand[1] = EXC_ONE;
+    CHECK(ops->fpu_set_state(m.c, &want) == M68KENG_OK);
+    add_range(&m.h, L_DATA, L_DATA + 12, M68KENG_RANGE_READ_HOST);
+    m.h.map.generation++;
+    set(m.c, R_A(0), L_DATA);
+    x = one(&m, load, 2, 1);
+    CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 11 && !x.retired);
+    CHECK(m.h.nlog == 0 && reg(m.c, R_A(0)) == L_DATA);
+    expect_fpu(m.c, &want);
+
+    /* An inexact store is not written. */
+    want.fpcr = 0x0200;
+    want.fp_sign_exp[0] = 0x3FFF;
+    want.fp_significand[0] = EXC_ONE | 1;
+    CHECK(ops->fpu_set_state(m.c, &want) == M68KENG_OK);
+    set(m.c, R_A(0), L_DATA + 0x100);
+    put32(&m, L_DATA + 0x100, 0x12345678);
+    x = one(&m, store, 2, 1);
+    CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 11 && !x.retired);
+    CHECK(reg(m.c, R_A(0)) == L_DATA + 0x100 && get32(&m, L_DATA + 0x100) == 0x12345678u);
+    expect_fpu(m.c, &want);
+
+    /* A taken FTRAPcc is still reported. */
+    x = one(&m, ftrap, 3, 1);
+    CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 7 && !x.retired);
+    CHECK(x.pc == L_ENTRY && x.address == L_ENTRY + 6);
+    m_close(&m);
+}
+
 #undef EXC_ONE

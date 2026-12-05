@@ -52,6 +52,10 @@ struct M68KEngDomain
     ULONG cpus;                   /* live CPU objects */
     int busy;                     /* inside run() or fpu_step() */
     int fpu_enabled;              /* currently set only by host tests */
+    /* Set only by host tests: run() reports an enabled arithmetic FP
+       exception after its effects. Without it run() declines such an
+       instruction before any effect, as the prefetched step does. */
+    int fpu_traps;
     struct M68KJitCounters counters;
     struct HJBackend *code;
 };
@@ -146,6 +150,7 @@ void m68kjit_test_preset_counters(struct M68KEngDomain *dom, uint64_t counts, ui
 static inline void m68kjit_test_enable_fpu(struct M68KEngDomain *dom)
 {
     dom->fpu_enabled = 1;
+    dom->fpu_traps = 1;
 }
 #endif
 

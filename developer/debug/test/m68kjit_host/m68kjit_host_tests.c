@@ -2802,6 +2802,7 @@ int main(int argc, char **argv)
     {
         group("fpu-enabled-exceptions", t_fpu_exceptions);
         group("fpu-exception-access", t_fpu_exception_access);
+        group("fpu-profile-declines", t_fpu_profile_declines);
         printf("m68kjit FPU exceptions: %u checks, %u failed\n", checks, failures);
         return failures ? 1 : 0;
     }

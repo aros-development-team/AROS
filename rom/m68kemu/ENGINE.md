@@ -393,9 +393,14 @@ uses `pc` as the instruction address in a format 2 frame. `retired`
 excludes the trapping instruction. The engine may have set masked BSUN
 status in FPSR. The host owns delivery of the CPU exception frame.
 
-Enabled FP exceptions in an experimental `run()` also report
-`STOP_EXCEPTION`. The engine reports the highest-priority bit set in
-both the current exception and enable bytes.
+An instruction that raises an enabled arithmetic FP exception (vectors
+49 to 54) is declined by `run()` before any effect, as by the prefetched
+step: `STOP_EXCEPTION` with vector 11, nothing retired, no host access
+made for its operand. The host cannot deliver these yet (see below). The
+experimental exit described in the rest of this section is reached only
+through the host test seam of the engine. There, enabled FP exceptions in
+`run()` also report `STOP_EXCEPTION`. The engine reports the
+highest-priority bit set in both the current exception and enable bytes.
 
 | Priority (highest first) | Vector |
 | --- | --- |

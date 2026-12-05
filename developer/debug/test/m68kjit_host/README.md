@@ -94,6 +94,14 @@ special values, and extended range. The C fixture also checks the
 prefetched step, routed operands, enabled exceptions and the six FPSP
 declines. This target can run without Moira.
 
+## Enabled exceptions
+
+`make check-fpu-exc` runs in both host builds and can run without Moira.
+The private seam makes `run()` report the arithmetic exceptions with
+their internal frames. A domain with the FPU alone, as the profile gives
+it, declines those instructions before any effect and still reports BSUN
+and a taken `FTRAPcc`; the `fpu-profile-declines` group checks that.
+
 ## What is checked
 
 28 groups. A stub host owns the guest memory (1 MiB in most groups, 16 or
