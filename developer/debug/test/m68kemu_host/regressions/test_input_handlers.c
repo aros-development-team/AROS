@@ -46,7 +46,6 @@ struct MsgPort
     UBYTE mp_Flags, mp_SigBit;
     struct Task *mp_SigTask;
     struct List mp_MsgList;
-    struct Message *reply, *next_reply;
 };
 struct Message
 {
@@ -457,23 +456,13 @@ static LONG DoIO(struct IORequest *io)
 
 static void ReplyMsg(struct Message *msg)
 {
-    struct MsgPort *port = msg->mn_ReplyPort;
-
-    check(port && !port->next_reply, "at most two replies on the timer port");
-    if (port->reply)
-        port->next_reply = msg;
-    else
-        port->reply = msg;
     msg->mn_Node.ln_Type = NT_REPLYMSG;
+    ADDTAIL(&msg->mn_ReplyPort->mp_MsgList, &msg->mn_Node);
 }
 
 static struct Message *GetMsg(struct MsgPort *port)
 {
-    struct Message *msg = port->reply;
-
-    port->reply = port->next_reply;
-    port->next_reply = NULL;
-    return msg;
+    return (struct Message *)REMHEAD(&port->mp_MsgList);
 }
 
 static void AbortIO(struct IORequest *io)
@@ -513,9 +502,7 @@ static ULONG Wait(ULONG mask)
 static LONG WaitIO(struct IORequest *io)
 {
     if (io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
-    {
-        check(GetMsg(io->io_Message.mn_ReplyPort) == &io->io_Message, "WaitIO consumes the request reply");
-    }
+        (void)REMOVE(&io->io_Message.mn_Node);
     return io->io_Error;
 }
 
@@ -579,8 +566,17 @@ static void io_in(struct M68KEmuContext *ctx, struct M68KIoMap *m)
     m->native->io_Flags = ctx->mem[m->m68k + IO_FLAGS];
 }
 
-static void m68k_ioreq_out(struct M68KEmuContext *ctx, struct IORequest *io)
+static ULONG m68k_ioreq_of(struct M68KEmuContext *ctx, APTR native)
 {
+    for (unsigned i = 0; i < 2; ++i)
+        if (ctx->ioreqs[i].native == native)
+            return ctx->ioreqs[i].m68k;
+    return 0;
+}
+
+static void m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native)
+{
+    struct IORequest *io = native;
     struct M68KIoMap *m = ctx->ioreqs[0].native == io ? &ctx->ioreqs[0] : &ctx->ioreqs[1];
     ctx->mem[m->m68k + IO_FLAGS] = io->io_Flags;
     ctx->mem[m->m68k + IO_ERROR] = (UBYTE)io->io_Error;
@@ -662,6 +658,7 @@ int main(void)
     };
     struct CPU cpu = {{0, REQUEST}, {0}};
     struct MsgPort port = {0};
+    struct Message second_reply = { .mn_ReplyPort = &port }, *reply;
     struct InputEvent key = {
         .ie_Class = IECLASS_RAWKEY, .ie_SubClass = 3, .ie_Code = 0x34, .ie_Qualifier = 0x8001,
         .ie_TimeStamp = {0x01020304, 999}
@@ -675,6 +672,7 @@ int main(void)
     unsigned before;
 
     context = &ctx;
+    NEWLIST(&port.mp_MsgList);
     m68k_input_init(&ctx);
     m68k_gil_obtain(&ctx);
     check(!gil_poll_due(&ctx, 1023, 1024) && gil_poll_due(&ctx, 65535, 65536),
@@ -889,7 +887,8 @@ int main(void)
     m68k_SendIO(&ctx, &cpu);
     check(handler_count == 2 && handlers[0]->is_Node.ln_Pri == 20 && handlers[1]->is_Node.ln_Pri == -15,
           "native device sees both priorities and runs the higher one first");
-    check(port.reply && m68k_CheckIO(&ctx, &cpu) == OTHER_REQUEST && m68k_WaitIO(&ctx, &cpu) == 0 && !port.reply,
+    check(!IsMsgPortEmpty(&port) && m68k_CheckIO(&ctx, &cpu) == OTHER_REQUEST &&
+          m68k_WaitIO(&ctx, &cpu) == 0 && IsMsgPortEmpty(&port),
           "SendIO queues a completion consumable by CheckIO and WaitIO");
 
     mode = IDENTITY;
@@ -918,9 +917,17 @@ int main(void)
     m68k_write32(&ctx, REQUEST + IO_DATA, FIRST);
     mem[REQUEST + IO_FLAGS] = IOF_QUICK;
     dev_BeginIO(&ctx, &cpu);
-    check(handler_count == 1 && !port.reply, "quick BeginIO registers and completes without a reply");
+    check(handler_count == 1 && IsMsgPortEmpty(&port), "quick BeginIO registers and completes without a reply");
+
+    m68k_write32(&ctx, REQUEST + IO_DATA, SECOND);
+    m68k_SendIO(&ctx, &cpu);
+    reply = GetMsg(&port);
+    check(reply && m68k_ioreq_getmsg(&ctx, reply) == REQUEST,
+          "GetMsg returns the handler command reply");
+    ReplyMsg(&second_reply);
     m68k_CloseDevice(&ctx, &cpu);
     check(handler_count == 0 && closes == 1, "CloseDevice withdraws its handlers before closing");
+    check(GetMsg(&port) == &second_reply, "CloseDevice preserves the next reply after GetMsg");
 
     cpu.a[1] = OTHER_REQUEST;
     check(control(&ctx, &cpu, IND_ADDHANDLER, SECOND) == 0 && handler_count == 1,

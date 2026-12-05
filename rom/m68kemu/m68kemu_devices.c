@@ -214,7 +214,7 @@ ULONG m68k_ioreq_getmsg(struct M68KEmuContext *ctx, struct Message *msg)
     {
         if (m->kind != DEV_AUDIO || m->pending)
             m68k_ioreq_out(ctx, msg);
-        if (m->kind != DEV_AUDIO)
+        if (m->kind != DEV_AUDIO && !input_handler_command(m))
             return addr;
     }
     ctx->mem[addr + IO_MSGTYPE] = msg->mn_Node.ln_Type;
