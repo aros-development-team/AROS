@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2017-2023, The AROS Development Team. All rights reserved.
+    Copyright (C) 2017-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <exec/alerts.h>
@@ -27,6 +27,11 @@
 #include "exec_intern.h"
 
 #include "apic.h"
+
+/* Overridden by exec's, which reports the overrun; without exec the task is only parked */
+void __attribute__((weak)) Exec_StackProbe(struct Task *task, struct ExecBase *SysBase)
+{
+}
 
 #define LOWSTACKWARN
 #define SCHEDULERASCII_DEBUG
@@ -270,9 +275,11 @@ void core_Switch(void)
 
     /* if the current task has gone out of stack bounds, suspend it to prevent further damage to the system */
     if (
-#if defined(__AROSEXEC_SMP__)
         /* not one that is being removed: it goes on no list again */
+#if defined(__AROSEXEC_SMP__)
         (newState != TS_TOMBSTONED) &&
+#else
+        (newState != TS_REMOVED) &&
 #endif
         (task->tc_SPReg <= task->tc_SPLower || task->tc_SPReg > task->tc_SPUpper))
     {
@@ -351,7 +358,7 @@ void core_Switch(void)
 #endif
 
     if (showAlert)
-        Alert(showAlert);
+        Exec_StackProbe(task, SysBase);
 }
 
 /* Dispatch a "new" ready task on this cpu */
