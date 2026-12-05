@@ -16,8 +16,10 @@
 #include <stddef.h>
 
 #include <intuition/intuition.h>
+#include <intuition/intuitionbase.h>
 #include <intuition/screens.h>
 #include <graphics/displayinfo.h>
+#include <graphics/gfxbase.h>
 #include <libraries/asl.h>
 #include "m68kemu_intern.h"
 #include "m68kemu_offsets.h"
@@ -248,6 +250,47 @@ static void screen_layerinfo_register(struct M68KEmuContext *ctx, ULONG ms, stru
         shadow_register(ctx, ms + M68K_SCR_LAYERINFO, &scr->LayerInfo, lil->shadow_type);
 }
 
+void m68k_input_refresh_mouse(struct M68KEmuContext *ctx)
+{
+    ULONG ib = M68KEmu_FindLibBase(ctx, "intuition.library");
+    const struct IntuitionBase *ibase = ib ? shadow_lookup(ctx, ib) : NULL;
+
+    if (!ibase)
+        return;
+
+    /* The input task already serializes Intuition's focus and close actions.
+       The GIL protects the guest shadow map. Only copy mouse fields and
+       resolve existing shadows here, without taking Intuition locks. */
+    const struct Window *win = ibase->ActiveWindow;
+    const struct Screen *scr = ibase->ActiveScreen;
+    const struct M68KStructLayout *wl = win ? shadow_find_layout("Window") : NULL;
+    const struct M68KStructLayout *sl = scr ? shadow_find_layout("Screen") : NULL;
+    ULONG active = 0;
+
+    m68k_write16(ctx, ib + M68K_IB_MOUSEY, (UWORD)ibase->MouseY);
+    m68k_write16(ctx, ib + M68K_IB_MOUSEX, (UWORD)ibase->MouseX);
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+    {
+        const void *native = ctx->shadow_map[i].native_ptr;
+        ULONG guest = ctx->shadow_map[i].m68k_addr;
+        UWORD type = ctx->shadow_map[i].type;
+
+        if (win && native == win && (type == M68K_SHADOW_WINDOW || (wl && type == wl->shadow_type)))
+        {
+            if (!active || type == M68K_SHADOW_WINDOW)
+                active = guest;
+            m68k_write16(ctx, guest + M68K_WIN_MOUSEY, (UWORD)win->MouseY);
+            m68k_write16(ctx, guest + M68K_WIN_MOUSEX, (UWORD)win->MouseX);
+        }
+        if (scr && native == scr && (type == M68K_SHADOW_SCREEN || (sl && type == sl->shadow_type)))
+        {
+            m68k_write16(ctx, guest + M68K_SCR_MOUSEY, (UWORD)scr->MouseY);
+            m68k_write16(ctx, guest + M68K_SCR_MOUSEX, (UWORD)scr->MouseX);
+        }
+    }
+    m68k_write32(ctx, ib + M68K_IB_ACTIVEWINDOW, active);
+}
+
 void m68k_screen_extras(struct M68KEmuContext *ctx, ULONG ms, struct Screen *scr)
 {
     const struct M68KStructLayout *cml = shadow_find_layout("ColorMap");
@@ -259,8 +302,8 @@ void m68k_screen_extras(struct M68KEmuContext *ctx, ULONG ms, struct Screen *scr
     m68k_write16(ctx, ms + 10, (UWORD)scr->TopEdge);
     m68k_write16(ctx, ms + 12, (UWORD)scr->Width);
     m68k_write16(ctx, ms + 14, (UWORD)scr->Height);
-    m68k_write16(ctx, ms + 16, (UWORD)scr->MouseY);
-    m68k_write16(ctx, ms + 18, (UWORD)scr->MouseX);
+    m68k_write16(ctx, ms + M68K_SCR_MOUSEY, (UWORD)scr->MouseY);
+    m68k_write16(ctx, ms + M68K_SCR_MOUSEX, (UWORD)scr->MouseX);
     m68k_write16(ctx, ms + 20, scr->Flags);
     ctx->mem[ms + 30] = scr->BarHeight;
     ctx->mem[ms + 31] = scr->BarVBorder;
@@ -518,6 +561,9 @@ void shadow_sync(struct M68KEmuContext *ctx,
                  ULONG m68k_addr, void *native)
 {
     sync_fields(ctx, layout->fields, m68k_addr, native);
+    /* Bridged blits do not have the original chipset's size limit. */
+    if (layout->fields == shadow_fields_GfxBase)
+        ctx->mem[m68k_addr + M68K_GB_CHIPREVBITS0] |= GFXF_BIG_BLITS;
 }
 
 void shadow_destroy(struct M68KEmuContext *ctx,

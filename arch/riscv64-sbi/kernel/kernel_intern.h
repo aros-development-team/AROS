@@ -71,7 +71,7 @@ void krnSBIPutHex32(uint32_t val);
 void krnSBIPutHex8(unsigned char val);
 void krnSBIPutDec(uint64_t val);
 
-/* S-mode trap entry (traps.S; the dispatch is riscv-native's) */
+/* The trap entry (riscv-native's traps.S) */
 extern void __trap_entry(void);
 
 /*

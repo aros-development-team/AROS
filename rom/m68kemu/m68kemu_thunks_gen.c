@@ -1848,7 +1848,7 @@ static IPTR thunk_dos_AssignAddToList(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)_ok;
 }
 
-/* ── exec.library (79 thunks) ── */
+/* ── exec.library (78 thunks) ── */
 
 /* -96: FindResident(name=a1) */
 static IPTR thunk_exec_FindResident(struct M68KEmuContext *ctx, void *cpu)
@@ -2011,15 +2011,6 @@ static IPTR thunk_exec_Wait(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG arg_signalSet = THUNK_D(0);
     return (IPTR)Wait(arg_signalSet);
-}
-
-/* -324: Signal(task=a1, signalSet=d0) */
-static IPTR thunk_exec_Signal(struct M68KEmuContext *ctx, void *cpu)
-{
-    struct Task *arg_task = (struct Task *)m68k_to_host_or_shadow(ctx, THUNK_A(1));
-    ULONG arg_signalSet = THUNK_D(0);
-    Signal(arg_task, arg_signalSet);
-    return 0;
 }
 
 /* -330: AllocSignal(signalNum=d0) */
@@ -3120,13 +3111,6 @@ static IPTR thunk_graphics_LoadView(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
-/* -228: WaitBlit() */
-static IPTR thunk_graphics_WaitBlit(struct M68KEmuContext *ctx, void *cpu)
-{
-    WaitBlit();
-    return 0;
-}
-
 /* -234: SetRast(rp=a1, pen=d0) */
 static IPTR thunk_graphics_SetRast(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -3168,14 +3152,6 @@ static IPTR thunk_graphics_WaitTOF(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
-/* -276: QBlit(bn=a1) */
-static IPTR thunk_graphics_QBlit(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_bn = THUNK_PTR(1);
-    QBlit(arg_bn);
-    return 0;
-}
-
 /* -282: InitArea(areainfo=a0, buffer=a1, maxvectors=d0) */
 static IPTR thunk_graphics_InitArea(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -3195,14 +3171,6 @@ static IPTR thunk_graphics_SetRGB4(struct M68KEmuContext *ctx, void *cpu)
     ULONG arg_g = THUNK_D(2);
     ULONG arg_b = THUNK_D(3);
     SetRGB4(arg_vp, arg_n, arg_r, arg_g, arg_b);
-    return 0;
-}
-
-/* -294: QBSBlit(bn=a1) */
-static IPTR thunk_graphics_QBSBlit(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_bn = THUNK_PTR(1);
-    QBSBlit(arg_bn);
     return 0;
 }
 
@@ -3395,20 +3363,6 @@ static IPTR thunk_graphics_CopySBitMap(struct M68KEmuContext *ctx, void *cpu)
 {
     struct Layer *arg_l = (struct Layer *)m68k_to_host_or_shadow(ctx, THUNK_A(0));
     CopySBitMap(arg_l);
-    return 0;
-}
-
-/* -456: OwnBlitter() */
-static IPTR thunk_graphics_OwnBlitter(struct M68KEmuContext *ctx, void *cpu)
-{
-    OwnBlitter();
-    return 0;
-}
-
-/* -462: DisownBlitter() */
-static IPTR thunk_graphics_DisownBlitter(struct M68KEmuContext *ctx, void *cpu)
-{
-    DisownBlitter();
     return 0;
 }
 
@@ -7396,7 +7350,6 @@ const struct M68KThunkEntry m68kemu_thunks_exec_gen[] = {
     { 300, thunk_exec_SetTaskPri },
     { 312, thunk_exec_SetExcept },
     { 318, thunk_exec_Wait },
-    { 324, thunk_exec_Signal },
     { 330, thunk_exec_AllocSignal },
     { 336, thunk_exec_FreeSignal },
     { 342, thunk_exec_AllocTrap },
@@ -7457,7 +7410,7 @@ const struct M68KThunkEntry m68kemu_thunks_exec_gen[] = {
     { 1056, thunk_exec_NewAddTask },
     { 0, NULL }
 };
-const ULONG m68kemu_thunks_exec_gen_count = 79;
+const ULONG m68kemu_thunks_exec_gen_count = 78;
 
 const struct M68KThunkEntry m68kemu_thunks_expansion_gen[] = {
     { 30, thunk_expansion_AddConfigDev },
@@ -7536,16 +7489,13 @@ const struct M68KThunkEntry m68kemu_thunks_graphics_gen[] = {
     { 210, thunk_graphics_MrgCop },
     { 216, thunk_graphics_MakeVPort },
     { 222, thunk_graphics_LoadView },
-    { 228, thunk_graphics_WaitBlit },
     { 234, thunk_graphics_SetRast },
     { 252, thunk_graphics_AreaMove },
     { 258, thunk_graphics_AreaDraw },
     { 264, thunk_graphics_AreaEnd },
     { 270, thunk_graphics_WaitTOF },
-    { 276, thunk_graphics_QBlit },
     { 282, thunk_graphics_InitArea },
     { 288, thunk_graphics_SetRGB4 },
-    { 294, thunk_graphics_QBSBlit },
     { 300, thunk_graphics_BltClear },
     { 312, thunk_graphics_BltPattern },
     { 318, thunk_graphics_ReadPixel },
@@ -7567,8 +7517,6 @@ const struct M68KThunkEntry m68kemu_thunks_graphics_gen[] = {
     { 438, thunk_graphics_UnlockLayerRom },
     { 444, thunk_graphics_SyncSBitMap },
     { 450, thunk_graphics_CopySBitMap },
-    { 456, thunk_graphics_OwnBlitter },
-    { 462, thunk_graphics_DisownBlitter },
     { 468, thunk_graphics_InitTmpRas },
     { 480, thunk_graphics_AddFont },
     { 486, thunk_graphics_RemFont },
@@ -7678,7 +7626,7 @@ const struct M68KThunkEntry m68kemu_thunks_graphics_gen[] = {
     { 1206, thunk_graphics_UpdateBitMap },
     { 0, NULL }
 };
-const ULONG m68kemu_thunks_graphics_gen_count = 167;
+const ULONG m68kemu_thunks_graphics_gen_count = 162;
 
 const struct M68KThunkEntry m68kemu_thunks_icon_gen[] = {
     { 54, thunk_icon_FreeFreeList },
@@ -8036,4 +7984,4 @@ const struct M68KLibThunkSet m68kemu_all_gen_libs[] = {
 };
 const ULONG m68kemu_all_gen_libs_count = 17;
 
-/* Total: 787 auto-generated thunks across 17 libraries */
+/* Total: 786 auto-generated thunks across 17 libraries */

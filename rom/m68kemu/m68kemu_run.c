@@ -29,6 +29,7 @@ static LONG emu_proc_entry(void)
     /* the Workbench startup message, where the program waits for it */
     if (ctx->wb_startup)
     {
+        m68k_chipset_settings(ctx);
         ctx->wb_queued = TRUE;
         PutMsg(&me->pr_MsgPort, ctx->wb_startup);
     }
@@ -110,6 +111,7 @@ static LONG setup_and_execute(struct M68KEmuContext *ctx, ULONG entry,
 
         if (ctx->wb_startup)
         {
+            m68k_chipset_settings(ctx);
             ctx->wb_queued = TRUE;
             PutMsg(&((struct Process *)FindTask(NULL))->pr_MsgPort, ctx->wb_startup);
         }

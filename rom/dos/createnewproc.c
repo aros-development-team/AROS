@@ -867,13 +867,29 @@ static void DosEntry(void)
         struct TagItem htags[] = { { GSLI_68KHUNK, (IPTR)&hunkinfo }, { TAG_DONE, 0 } };
         if (segArray[3] && GetSegListInfo(segArray[3], htags) && hunkinfo)
         {
-            struct Library *M68KEmuBase = OpenLibrary("m68kemu.library", 0);
+            struct Message *wb = NULL;
+            struct Library *M68KEmuBase;
+
+            /* A process started from Workbench has its startup message on
+               pr_MsgPort before its first DOS call. Loading the library
+               from disk sends DOS packets through that port, so take the
+               message first and put it back for RunHunk(). */
+            if (!me->pr_CLI)
+            {
+                WaitPort(&me->pr_MsgPort);
+                wb = GetMsg(&me->pr_MsgPort);
+            }
+            M68KEmuBase = OpenLibrary("m68kemu.library", 0);
             if (M68KEmuBase) {
+                if (wb)
+                    PutMsg(&me->pr_MsgPort, wb);
                 result = RunHunk(segArray[3], me->pr_StackSize, me->pr_Arguments, argSize);
                 CloseLibrary(M68KEmuBase);
             }
             else
             {
+                if (wb)
+                    ReplyMsg(wb);
                 result = RETURN_FAIL;
                 SetIoErr(ERROR_INVALID_RESIDENT_LIBRARY);
             }

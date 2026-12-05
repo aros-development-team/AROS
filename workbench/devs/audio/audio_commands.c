@@ -41,10 +41,12 @@ BYTE writechn[] =
 #define AUDIO_CHANNELS 0x0f
 #define CYCLE_FINISH (1 << 0)
 #define CYCLE_PERVOL (1 << 1)
+#define SEGMENTS_PER_SECOND 200 // An AHI write carries about 5 ms of a cycle.
 
 static void abort_audio_reply(struct IOAudio *io);
 static void UnitReWrite(EUNIT *unit);
 static void audio_cycle_done(EUNIT *unit, ETASK *eta, BYTE error);
+static void fold_pervol(void);
 
 static UBYTE audio_mask(const struct IOAudio *audio)
 {
@@ -281,18 +283,66 @@ static void UnitAHIPerVol(EUNIT *unit, UWORD period, UWORD volume)
     unit->eu_repvolume = unit->eu_volume;
 }
 
+static struct AHIRequest *segment_request(EUNIT *unit, UBYTE slot)
+{
+    return slot ? &unit->eu_ahilink : &unit->eu_ahireq;
+}
+
+/*
+ * A cycle plays as a chain of short AHI writes, each linked to the one
+ * before it, so period and volume changes are heard within a segment or
+ * two and the next cycle follows without a gap. At most two writes are in
+ * flight: the one playing and the one queued behind it.
+ */
+
+static BOOL UnitQueueSegment(EUNIT *unit)
+{
+    struct AHIRequest *ahi, *link = NULL;
+    ULONG start = unit->eu_offset, length = unit->eu_replen - start, segment;
+    UBYTE slot;
+
+    if (!unit->eu_usingme || (unit->eu_status & UNIT_STOP) || unit->eu_segments == 2)
+        return FALSE;
+    if (!unit->eu_segments)
+        unit->eu_seghead = 0;
+    else if (!start && ((unit->eu_cycleflags & CYCLE_FINISH) ||
+                        (unit->eu_savecycles && unit->eu_actcycles <= 1)))
+        return FALSE; // The cycle playing is the last one.
+    if (!start)
+        fold_pervol();
+    if (!start && (unit->eu_cycleflags & CYCLE_PERVOL))
+    {
+        unit->eu_cycleflags &= ~CYCLE_PERVOL;
+        UnitAHIPerVol(unit, unit->eu_nextperiod, unit->eu_nextvolume);
+    }
+    segment = unit->eu_repfreq / SEGMENTS_PER_SECOND;
+    if (segment && length >= segment + segment / 2)
+        length = segment; // A shorter tail stays with the segment before it.
+
+    slot = (unit->eu_seghead + unit->eu_segments) & 1;
+    if (unit->eu_segments)
+        link = segment_request(unit, unit->eu_seghead);
+    ahi = segment_request(unit, slot);
+    ahi->ahir_Std.io_Data = unit->eu_repdata + start;
+    ahi->ahir_Std.io_Length = length;
+    ahi->ahir_Std.io_Actual = 0;
+    ahi->ahir_Std.io_Offset = 0;
+    ahi->ahir_Std.io_Flags = 0;
+    ahi->ahir_Link = link;
+    ahi->ahir_Frequency = unit->eu_repfreq;
+    ahi->ahir_Volume = unit->eu_repvolume;
+    unit->eu_segstart[slot] = start;
+    unit->eu_segend[slot] = start + length;
+    unit->eu_offset = start + length < unit->eu_replen ? start + length : 0;
+    unit->eu_segments++;
+    BeginIO((struct IORequest *)ahi);
+    return TRUE;
+}
+
 static void UnitInitRepAhi(EUNIT *unit)
 {
-    unit->eu_ahireq.ahir_Std.io_Data = unit->eu_offset
-        ? unit->eu_repdata + unit->eu_offset : unit->eu_repdata;
-    unit->eu_ahireq.ahir_Std.io_Length = unit->eu_replen - unit->eu_offset;
-    unit->eu_ahireq.ahir_Std.io_Actual = 0;
-    unit->eu_ahireq.ahir_Std.io_Offset = 0;
-    unit->eu_ahireq.ahir_Std.io_Flags = 0;
-    unit->eu_ahireq.ahir_Link = NULL;
-    unit->eu_ahireq.ahir_Frequency = unit->eu_repfreq;
-    unit->eu_ahireq.ahir_Volume = unit->eu_repvolume;
-    BeginIO((struct IORequest *)&unit->eu_ahireq);
+    while (UnitQueueSegment(unit))
+        ;
 }
 
 static void UnitInitAhi(EUNIT *unit)
@@ -332,16 +382,40 @@ static void abort_audio_reply(struct IOAudio *io)
     ReplyMsg(&io->ioa_Request.io_Message);
 }
 
-static BYTE stop_audio_write(EUNIT *unit)
+static void abort_segments(EUNIT *unit)
 {
-    struct IORequest *ahi = (struct IORequest *)&unit->eu_ahireq;
-    BYTE error;
+    /* Abort the playing request first: AHI then ends the one linked to it. */
+    for (UBYTE n = 0; n < 2; n++)
+    {
+        struct IORequest *ahi = (struct IORequest *)segment_request(unit, unit->eu_seghead ^ n);
+        UBYTE type = ahi->io_Message.mn_Node.ln_Type;
 
-    if (!CheckIO(ahi))
-        AbortIO(ahi);
-    error = WaitIO(ahi);
-    ahi->io_Message.mn_Node.ln_Type = NT_FREEMSG;
-    return error;
+        if (type == NT_MESSAGE || type == NT_REPLYMSG)
+        {
+            if (!CheckIO(ahi))
+                AbortIO(ahi);
+            WaitIO(ahi);
+        }
+        ahi->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+    }
+}
+
+static void stop_audio_write(EUNIT *unit)
+{
+    abort_segments(unit);
+    unit->eu_segments = 0;
+}
+
+static EUNIT *segment_unit(ETASK *eta, struct AHIRequest *ahi)
+{
+    for (unsigned ch = 0; ch < 4; ch++)
+    {
+        EUNIT *unit = eta->et_units[ch];
+
+        if (ahi == &unit->eu_ahireq || ahi == &unit->eu_ahilink)
+            return unit;
+    }
+    return NULL;
 }
 
 static void abort_audio_waiters(EUNIT *unit)
@@ -626,6 +700,36 @@ VOID process_UnitsCmd(struct IOAudio* MyIORequest, ETASK *eta)
 }
 
 /*
+ * Period and volume changes already waiting on the worker port are applied
+ * before a cycle starts, so its first segment carries them. Only the
+ * ADCMD_PERVOL requests at the head of the port are handled, in order. The
+ * first other command can end the write being started: it is held for the
+ * main loop, which takes it before the port.
+ */
+
+static struct IOAudio *next_units_command(ETASK *eta)
+{
+    struct IOAudio *audio = eta->et_heldcmd;
+
+    eta->et_heldcmd = NULL;
+    return audio ? audio : (struct IOAudio *)GetMsg(eta->et_portunits);
+}
+
+static void fold_pervol(void)
+{
+    ETASK *eta = global_eta;
+    struct IOAudio *audio;
+
+    while (!eta->et_heldcmd && (audio = (struct IOAudio *)GetMsg(eta->et_portunits)))
+    {
+        if (audio->ioa_Request.io_Command == ADCMD_PERVOL)
+            process_UnitsCmd(audio, eta);
+        else
+            eta->et_heldcmd = audio;
+    }
+}
+
+/*
  *  free_ETask
  * ------------
  *
@@ -677,6 +781,7 @@ ETASK *init_ETask( VOID)
         eta->et_key = 1;
         eta->et_unitmask = 0;
         eta->et_heldlocks = 0;
+        eta->et_heldcmd = NULL;
         NewList(&eta->et_locklist);
 
         if ((eta->et_portunit0 = (struct MsgPort*) CreateMsgPort()))
@@ -850,6 +955,10 @@ VOID free_EUnit(ETASK *estruct, EUNIT *unit)
     {
         AbortIO((struct IORequest *) &unit->eu_ahireq);
     }
+    if (!(CheckIO((struct IORequest *) &unit->eu_ahilink)))
+    {
+        AbortIO((struct IORequest *) &unit->eu_ahilink);
+    }
 
     DeleteIORequest((struct IORequest *) &unit->eu_ahireq);
 }
@@ -899,6 +1008,7 @@ EUNIT *init_EUnit(ETASK *estruct, UBYTE channel, struct MsgPort *myport)
         {
             unit->eu_ahireq.ahir_Position = 0; // left.
         }
+        unit->eu_ahilink = unit->eu_ahireq;
 
         return unit;
     }
@@ -984,18 +1094,20 @@ VOID TaskBody( VOID)
             //--------------------------------------------------------------------------------------------------------------------------
             if (signalset & (1 << eta->et_portahi->mp_SigBit)) // AHI REPLY PORT.
             {
-                while ((unit = (EUNIT *)GetMsg(eta->et_portahi)))
+                struct AHIRequest *ahi;
+
+                while ((ahi = (struct AHIRequest *)GetMsg(eta->et_portahi)))
                 {
-                    unit->eu_ahireq.ahir_Std.io_Message.mn_Node.ln_Type = NT_FREEMSG;
-                    audio_cycle_done(unit, eta, unit->eu_ahireq.ahir_Std.io_Error);
+                    ahi->ahir_Std.io_Message.mn_Node.ln_Type = NT_FREEMSG;
+                    if ((unit = segment_unit(eta, ahi)))
+                        audio_cycle_done(unit, eta, ahi->ahir_Std.io_Error);
                 }
 
             }
             //--------------------------------------------------------------------------------------------------------------------------
-            if (signalset & (1 << eta->et_portunits->mp_SigBit)) // ALL THE PORTS.
+            if (eta->et_heldcmd || (signalset & (1 << eta->et_portunits->mp_SigBit))) // ALL THE PORTS.
             {
-                while ((ioaudioreq
-                        = (struct IOAudio*) GetMsg(eta->et_portunits)))
+                while ((ioaudioreq = next_units_command(eta)))
                 {
                     UWORD command = ioaudioreq->ioa_Request.io_Command;
                     process_UnitsCmd(ioaudioreq, eta);
@@ -1116,30 +1228,44 @@ static void audio_cycle_command(struct IOAudio *audio, ETASK *eta)
     reply_audio_command(audio);
 }
 
+/* The playing segment has completed. Only the last segment of a cycle ends it. */
 static void audio_cycle_done(EUNIT *unit, ETASK *eta, BYTE error)
 {
-    if (!unit->eu_usingme)
+    UBYTE slot = unit->eu_seghead;
+
+    if (!unit->eu_usingme || !unit->eu_segments)
         return;
-    unit->eu_offset = 0;
+    unit->eu_seghead ^= 1;
+    unit->eu_segments--;
     if (error)
     {
+        stop_audio_write(unit);
         complete_audio_write(unit, error);
         abort_audio_waiters(unit);
         UnitReWrite(unit);
         return;
     }
-    if (unit->eu_cycleflags & CYCLE_PERVOL)
-        UnitAHIPerVol(unit, unit->eu_nextperiod, unit->eu_nextvolume);
-    if (unit->eu_savecycles && --unit->eu_actcycles == 0)
-        complete_audio_write(unit, 0);
-    else if (unit->eu_cycleflags & CYCLE_FINISH)
-        complete_audio_write(unit, IOERR_ABORTED);
-    unit->eu_cycleflags = 0;
-    ReplyWaitCycles(unit, eta);
-    if (!unit->eu_usingme)
-        UnitReWrite(unit);
-    else if (!(unit->eu_status & UNIT_STOP))
-        UnitInitRepAhi(unit);
+    if (unit->eu_segend[slot] == unit->eu_replen)
+    {
+        BOOL last = unit->eu_savecycles && --unit->eu_actcycles == 0;
+
+        if (last || (unit->eu_cycleflags & CYCLE_FINISH))
+        {
+            /* A change for the next cycle still reaches the unit. */
+            if (unit->eu_cycleflags & CYCLE_PERVOL)
+                UnitAHIPerVol(unit, unit->eu_nextperiod, unit->eu_nextvolume);
+            complete_audio_write(unit, last ? 0 : IOERR_ABORTED);
+        }
+        ReplyWaitCycles(unit, eta);
+        if (!unit->eu_usingme)
+        {
+            /* ADIOF_SYNCCYCLE FINISH can leave the next cycle queued. */
+            stop_audio_write(unit);
+            UnitReWrite(unit);
+            return;
+        }
+    }
+    UnitInitRepAhi(unit);
 }
 
 /*
@@ -1219,24 +1345,26 @@ static void audio_transport(struct IOAudio *audio, ETASK *eta)
         else
         {
             unit->eu_status |= UNIT_STOP;
-            if (unit->eu_usingme)
+            abort_segments(unit);
+            /* Account for the segments that completed, then keep the position. */
+            while (unit->eu_usingme && unit->eu_segments)
             {
-                BYTE error = stop_audio_write(unit);
-                struct IOStdReq *ahi = &unit->eu_ahireq.ahir_Std;
+                UBYTE slot = unit->eu_seghead;
+                struct IOStdReq *ahi = &segment_request(unit, slot)->ahir_Std;
                 ULONG actual = 0;
 
                 /* AHI v6 reports the byte position on AbortIO. */
-                if (ahi->io_Device->dd_Library.lib_Version >= 6)
+                if (unit->eu_ahireq.ahir_Std.io_Device->dd_Library.lib_Version >= 6)
                     actual = ahi->io_Actual;
-                if (error == IOERR_ABORTED)
+                if (ahi->io_Error == IOERR_ABORTED &&
+                    actual < unit->eu_segend[slot] - unit->eu_segstart[slot])
                 {
-                    if (actual < unit->eu_replen - unit->eu_offset)
-                        unit->eu_offset += actual;
-                    else
-                        audio_cycle_done(unit, eta, 0);
+                    unit->eu_offset = unit->eu_segstart[slot] + actual;
+                    unit->eu_segments = 0;
                 }
                 else
-                    audio_cycle_done(unit, eta, error);
+                    audio_cycle_done(unit, eta,
+                                     ahi->io_Error == IOERR_ABORTED ? 0 : ahi->io_Error);
             }
         }
     }

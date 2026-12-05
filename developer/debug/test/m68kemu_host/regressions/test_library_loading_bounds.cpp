@@ -65,7 +65,9 @@ struct M68KTaskState { ULONG tail_pc = 0, tail_d0 = 0, tail_a0 = 0, tail_a6 = 0;
 /* What the fixture heap hands out: address and size of every live block */
 struct Block { ULONG size; bool image; };
 
-struct M68KEmuContext
+#include "library_record_fixture.h"
+
+struct M68KEmuContext : LibraryRecordFixture
 {
     UBYTE *mem = host.data();
     ULONG mem_size = ARENA;
@@ -74,9 +76,6 @@ struct M68KEmuContext
     bool trace_calls = false, low_guard = false;
     ULONG m68k_sysbase = 0x0000F000;
     M68KTaskState task;
-    struct { char name[64]; ULONG base, reopen; } m68klibs[16] = {};
-    UWORD num_m68klibs = 0;
-    UWORD reserved_m68klibs = 0;
 
     /* the fixture's own state */
     ULONG heap = HEAP_BASE, file_pos = 0;
@@ -899,7 +898,9 @@ int main()
               "recorded by its ln_Name");
         ULONG r = ctx.m68klibs[0].reopen;
         CHECK(ctx.live.count(r) == 1 && ctx.live[r].size == M68K_REOPEN_BYTES, "its reopen code is a block of the heap");
-        CHECK(get16(ctx, r) == 0x2f0e && get32(ctx, r + 4) == LIB && get16(ctx, r + M68K_REOPEN_BYTES - 2) == 0x4e75,
+        CHECK(get16(ctx, r) == 0x48e7 && get16(ctx, r + 2) == 0x3f3e &&
+              get16(ctx, r + 4) == 0x2c7c && get32(ctx, r + 6) == LIB &&
+              get16(ctx, r + M68K_REOPEN_BYTES - 2) == 0x4e75,
               "the reopen code opens this base");
         CHECK(ctx.invalidations == 1, "the engine is told about the reopen code");
         CHECK(beyond_untouched(), "nothing outside containment was written");
@@ -941,21 +942,22 @@ int main()
         }
     });
 
-    run("AddLibrary: no record when the table is full or the heap has no block", [&] {
+    run("AddLibrary: no record when the table cannot grow or the heap has no block", [&] {
         M68KEmuContext ctx;
         library(ctx, LIBF_SUMUSED);
-        ctx.num_m68klibs = 16;
-        CHECK(M68KEmu_AddLibrary(&ctx, LIB) == LIB && ctx.num_m68klibs == 16 && ctx.heap_calls == 0, "a full table: no record");
+        ctx.simulate_full_table();
+        CHECK(M68KEmu_AddLibrary(&ctx, LIB) == LIB && ctx.num_m68klibs == 16 && ctx.heap_calls == 0, "a full table without growth: no record");
         CHECK(ctx.mem[LIB + 8] == NT_LIBRARY, "the library is still marked as exec marks it");
+        ctx.fail_library_allocation = false;
         M68KEmuContext none;
         library(none, LIBF_SUMUSED);
         none.fail_call = 1;
         CHECK(M68KEmu_AddLibrary(&none, LIB) == LIB && none.num_m68klibs == 0 && none.live.empty(), "no reopen code: no record");
     });
 
-    run("a Resident without AUTOINIT and a full table: refused before its init", [&] {
+    run("a manual Resident with a full table that cannot grow: refused before init", [&] {
         M68KEmuContext ctx;
-        ctx.num_m68klibs = 16;
+        ctx.simulate_full_table();
         Outcome out = load(ctx, one, [](M68KEmuContext &c, const std::vector<ULONG> &a) {
             standard(c, a[0]);
             c.mem[a[0] + RT + M68K_RT_FLAGS] = 0;

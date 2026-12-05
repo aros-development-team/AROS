@@ -4222,6 +4222,10 @@ BOOL bConnHandleRequest(struct BtHWCore *hc, struct BtChannel *bch)
             cn = bEnsureConnection(hc, bd, BDLT_NONE, CONN_NOW, &pending, &err);
             if(!cn) {
                 bReplyChannel(BluetoothBase, bch, err, 0);
+            } else if((cn->cn_PairState != PAIR_IDLE) && !cn->cn_PairReq) {
+                /* the device asked for security first and that pairing is
+                   running: the caller gets its outcome */
+                cn->cn_PairReq = bch;
             } else if(cn->cn_PairState != PAIR_IDLE) {
                 bReplyChannel(BluetoothBase, bch, IOERR_UNITBUSY, 0);
             } else {

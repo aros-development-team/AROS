@@ -537,7 +537,7 @@ static IPTR thunk_socket_WaitSelect(struct M68KEmuContext *ctx, void *cpu)
     ULONG mask = 0, signals = 0, generation;
     unsigned long long remaining = 0;
     fd_set read_in, write_in, except_in;
-    BOOL cia;
+    BOOL chipset_armed;
     SOCK_PROLOGUE;
     generation = ts->sock_generation;
     if (nfds < 0 || nfds > SOCK_FD_MAX)
@@ -563,15 +563,14 @@ static IPTR thunk_socket_WaitSelect(struct M68KEmuContext *ctx, void *cpu)
     for (;;)
     {
         unsigned long long interval = remaining;
-        ULONG start = 0, freq = 0;
+        ULONG next, start = 0, freq = 0;
         BOOL sliced = FALSE;
 
         m68k_window_flags_in(ctx);
-        cia = m68k_cia_armed(ctx);
-        if (cia)
+        next = m68k_chipset_wait_us(ctx, M68KEmu_GetVBR(cpu), (M68KEmu_GetSR(cpu) >> 8) & 7);
+        chipset_armed = next != 0xFFFFFFFFu;
+        if (chipset_armed)
         {
-            ULONG next = m68k_cia_next_us(ctx);
-
             if (next > 2000000)
                 next = 2000000;
             if (!mt || next < remaining)
@@ -599,7 +598,9 @@ static IPTR thunk_socket_WaitSelect(struct M68KEmuContext *ctx, void *cpu)
         if (r != 0 || mask || !sliced)
             break;
 
-        m68k_cia_service(ctx, ts);
+        M68KEmu_ServiceWaitIRQs(ctx, cpu);
+        if (ctx->faulted)
+            return 0;
         if (ts->sock_generation != generation)
             return sock_fail(ctx, ts, EBADF);
         if (mt)
@@ -627,8 +628,8 @@ static IPTR thunk_socket_WaitSelect(struct M68KEmuContext *ctx, void *cpu)
         m68k_write32(ctx, mm, mask);
     if (r < 0)
         return sock_result(ctx, ts, SocketBase, r);
-    if (cia)
-        m68k_cia_service(ctx, ts);
+    if (chipset_armed)
+        M68KEmu_ServiceWaitIRQs(ctx, cpu);
     return (IPTR)(ULONG)r;
 }
 

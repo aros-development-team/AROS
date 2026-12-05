@@ -1,6 +1,7 @@
 /* Definitions for what m68kemu_memory.c reaches outside itself; the host
    tests have no tasks, shadows, screens, sound or log. Included after
    m68kemu_intern.h by each test. */
+#include <proto/alib.h>
 #include <proto/exec.h>
 #include "m68kemu_shadow.h"
 #include "m68kemu_thunks.h"
@@ -11,8 +12,9 @@ struct Task *m68kemu_host_task = (struct Task *)&host_task_storage;
 extern "C" {
 #ifndef M68KEMU_HOST_WITH_MOIRA
 void  M68KEmu_FreeNestCpus(struct M68KEmuContext *, struct M68KTaskState *) {}
+void  m68k_chipset_close(struct M68KEmuContext *) {}
+void  m68k_paula_free(struct M68KEmuContext *) {}
 #endif
-void  m68k_vbl_close(struct M68KEmuContext *) {}
 void  m68k_publish_screens(struct M68KEmuContext *, ULONG, struct Library *) {}
 void  m68k_publish_base(struct M68KEmuContext *, ULONG, const char *) {}
 void  m68k_log(struct M68KEmuContext *, const char *, ...) {}
@@ -21,9 +23,10 @@ void  m68k_gil_init(struct M68KEmuContext *) {}
 void  m68k_context_hold(struct M68KEmuContext *) {}
 void  m68k_boopsi_cleanup(struct M68KEmuContext *) {}
 void  m68k_audio_cleanup(struct M68KEmuContext *) {}
+void  m68k_input_init(struct M68KEmuContext *) {}
+void  m68k_input_cleanup(struct M68KEmuContext *) {}
 void  M68KEmu_GuestObjectsFreed(struct M68KEmuContext *, ULONG, ULONG) {}
 void  m68k_bitmap_cleanup(struct M68KEmuContext *) {}
-void  m68k_paula_free(struct M68KEmuContext *) {}
 /* no math libraries here: M68KEmu_SetupLibBase() finds none of its own */
 const struct M68KLibThunkSet m68kemu_math_libs[] = { { NULL, NULL, 0 } };
 const ULONG m68kemu_math_libs_count = 0;
@@ -50,28 +53,62 @@ ULONG shadow_register(struct M68KEmuContext *, ULONG, void *, UWORD) { return 0;
 void  shadow_sync(struct M68KEmuContext *, const struct M68KStructLayout *, ULONG, void *) {}
 const struct M68KStructLayout *shadow_find_layout(const char *) { return nullptr; }
 #ifdef M68KEMU_HOST_WITH_MOIRA
-/* the CPU driver's task, time, window and chip hooks: one task, no clock,
-   no windows, no CIA timers, no Paula */
+#ifndef M68KEMU_HOST_CUSTOM_IO
+static ULONG Wait(ULONG) { std::abort(); }
+static void Signal(struct Task *, ULONG) { std::abort(); }
+#endif
+/* Run the real register decoder with host substitutes for native I/O. */
+#include "m68kemu_chipset.c"
+
+#ifndef M68KEMU_HOST_CUSTOM_IO
+struct MsgPort *CreateMsgPort() { return nullptr; }
+void DeleteMsgPort(struct MsgPort *) {}
+struct IORequest *CreateIORequest(struct MsgPort *, ULONG) { return nullptr; }
+void DeleteIORequest(struct IORequest *) {}
+LONG OpenDevice(CONST_STRPTR, ULONG, struct IORequest *, ULONG) { return -1; }
+void CloseDevice(struct IORequest *) {}
+struct IORequest *CheckIO(struct IORequest *io) { return io; }
+void AbortIO(struct IORequest *) {}
+void WaitIO(struct IORequest *) {}
+void BeginIO(struct IORequest *) {}
+void SendIO(struct IORequest *) {}
+void DoIO(struct IORequest *) {}
+struct Message *GetMsg(struct MsgPort *) { return nullptr; }
+ULONG m68kemu_host_read_eclock(struct Device *, struct EClockVal *value)
+{
+    *value = {};
+    return 0;
+}
+#endif
+
+/* The CPU driver's host hooks. */
 extern "C" {
+#ifndef M68KEMU_HOST_CUSTOM_TASK_STATE
 struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx) { return &ctx->orphan; }
+struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task)
+{
+    return task == FindTask(NULL) ? &ctx->orphan : nullptr;
+}
 void  m68k_ts_main(struct M68KEmuContext *) {}
+void  m68k_chipset_wake_waiters(struct M68KEmuContext *) {}
+#endif
 void  m68k_ts_drop(struct M68KEmuContext *) {}
-void  m68k_program_stop(struct M68KEmuContext *ctx, BOOL) { ctx->running = FALSE; }
+void  m68k_input_task_end(struct M68KEmuContext *) {}
+void  m68k_program_stop(struct M68KEmuContext *ctx, BOOL fault)
+{
+    ctx->running = FALSE;
+    if (fault)
+        ctx->faulted = TRUE;
+}
 /* the program lock has an owner, so that a slice without it is refused */
-void  m68k_gil_obtain(struct M68KEmuContext *ctx) { ctx->gil.ss_Owner = FindTask(NULL); }
-void  m68k_gil_release(struct M68KEmuContext *ctx) { ctx->gil.ss_Owner = nullptr; }
+void  m68k_gil_obtain(struct M68KEmuContext *ctx) { ctx->gil.owner = FindTask(NULL); }
+void  m68k_gil_release(struct M68KEmuContext *ctx) { ctx->gil.owner = nullptr; }
 void  m68k_gil_yield(struct M68KEmuContext *) {}
 void  m68k_planar_touch(struct M68KEmuContext *, ULONG, ULONG) {}
-BOOL  m68k_vbl_due(struct M68KEmuContext *) { return FALSE; }
-ULONG m68k_eclock_now(struct M68KEmuContext *, ULONG *freq) { if (freq) *freq = 709379; return 0; }
 void  m68k_watchdog_start(struct M68KEmuContext *) {}
 void  m68k_watchdog_stop(struct M68KEmuContext *) {}
 void  m68k_sync_windowptr(struct M68KEmuContext *) {}
 void  m68k_dump_callring(struct M68KEmuContext *) {}
-void  m68k_cia_timer_control(struct M68KEmuContext *, int, int, UBYTE) {}
-BOOL  m68k_cia_due(struct M68KEmuContext *, ULONG *, ULONG *) { return FALSE; }
-void  m68k_paula_write(struct M68KEmuContext *, UWORD, UWORD) {}
-UWORD m68k_paula_dmacon(struct M68KEmuContext *) { return 0; }
 BOOL  m68k_engine_map(struct M68KEmuContext *) { return TRUE; }
 void  m68k_engine_report(struct M68KEmuContext *) {}
 void  m68k_engine_say(struct M68KEmuContext *, const char *, ...) {}
