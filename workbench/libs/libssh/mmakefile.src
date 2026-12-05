@@ -52,7 +52,8 @@ LIBSSH_PUBLIC_HEADERS := callbacks.h libssh.h ssh2.h legacy.h libsshpp.hpp \
 # Keep follow-up patches separate so existing port trees apply them too.
 LIBSSH_PATCHES := libssh-0.12.2-aros-sftpserver.diff:$(LIBSSH_ARCHBASE):-p1 \
                   libssh-0.12.2-aros-sftp-framing.diff:$(LIBSSH_ARCHBASE):-p1 \
-                  libssh-0.12.2-aros-sftp-mode.diff:$(LIBSSH_ARCHBASE):-p1
+                  libssh-0.12.2-aros-sftp-mode.diff:$(LIBSSH_ARCHBASE):-p1 \
+                  libssh-0.12.2-aros-sftp-handles.diff:$(LIBSSH_ARCHBASE):-p1
 %fetch mmake=libssh-fetch archive=$(LIBSSH_ARCHBASE) \
     destination=$(PORTSDIR)/libssh suffixes=$(LIBSSH_SUFFIXES) \
     location=$(PORTSSOURCEDIR) archive_origins=$(LIBSSH_REPOSITORIES) \
@@ -110,7 +111,7 @@ USER_CPPFLAGS := -DMBEDTLS_CONFIG_FILE='"mbedtls_aros_config.h"' \
 
 # libssh_threads_aros.c replaces src/threads/mbedtls.c (see that file);
 # libssh_net_aros.c supplies if_nametoindex()
-LIBSSH_GLUE := libssh_threads_aros libssh_net_aros
+LIBSSH_GLUE := libssh_threads_aros libssh_net_aros libssh_sftp_aros
 LIBSSH_GLUE_OBJ := $(addsuffix .o,$(addprefix $(GENDIR)/$(CURDIR)/libssh/,$(LIBSSH_GLUE)))
 
 %rule_compile_multi mmake=linklibs-ssh-glue \
