@@ -472,16 +472,20 @@ static bool start_irq(AROSMoira &cpu, unsigned level)
 #endif
 }
 
-static bool return_irq(AROSMoira &cpu, unsigned level, ULONG result)
+/* A server returns D0 and the condition codes of its last instruction:
+   moveq leaves Z set exactly when D0 is zero, unless zero says otherwise. */
+static bool return_irq(AROSMoira &cpu, unsigned level, ULONG result, int zero = -1)
 {
 #ifdef CHIPSET_EXEC_IRQ
-    cpu.sr = 0x2000 | (level << 8);
+    constexpr UWORD zero_flag = 1U << 2;
+    cpu.sr = 0x2000 | (level << 8) | ((zero < 0 ? result == 0 : zero != 0) ? zero_flag : 0);
     cpu.d0 = result;
     cpu.setPC0(M68KEMU_IRQ_RETURN);
     cpu.stepChipsetIRQ();
     return cpu.getPC0() == M68KEMU_IRQ_CALL;
 #else
     (void)result;
+    (void)zero;
     if (level == 3)
         cpu.write16(0xDFF09C, INTF_VERTB);
     else
@@ -1028,6 +1032,18 @@ static void test_exec_irq()
     expect("negative priority handler is selected", cpu.a5, 0x804);
     expect("a duplicate registration did not add a callback", return_irq(cpu, 3, 0), 0);
     expect("Exec acknowledges VBlank at the end", cpu.read16(intreqr), 0);
+
+    /* Exec tests the Z flag after jsr (a5), not D0. */
+    cpu.write16(intreq, INTF_SETCLR | INTF_VERTB);
+    expect("the flag cases start the VBlank chain", start_irq(cpu, 3), 1);
+    expect("D0 = 0 with Z clear claims the chain", return_irq(cpu, 3, 0, 0), 0);
+    expect("the chain claimed by Z clear is acknowledged", cpu.read16(intreqr), 0);
+    cpu.write16(intreq, INTF_SETCLR | INTF_VERTB);
+    expect("the VBlank chain starts again", start_irq(cpu, 3), 1);
+    expect("D0 != 0 with Z set continues the chain", return_irq(cpu, 3, 1, 1), 1);
+    expect("the next server follows the Z set return", cpu.a5, 0x844);
+    expect("the last server runs after it", return_irq(cpu, 3, 0), 1);
+    expect("the chain ends after the last server", return_irq(cpu, 3, 0), 0);
 
     exec_irq(cpu, 174, INTB_VERTB, extra);
     cpu.write16(intreq, INTF_SETCLR | INTF_VERTB);

@@ -461,8 +461,10 @@ public:
         if (!level || level > M68KEMU_IRQ_LEVELS)
             return;
 
+        /* Exec ends a server chain on the Z flag after jsr (a5). */
         struct M68KIrqCall call;
-        if (!m68k_chipset_irq_next(ctx, level, pc == M68KEMU_IRQ_RETURN ? getD(0) : 0, &call))
+        ULONG claimed = pc == M68KEMU_IRQ_RETURN && !(getSR() & 0x0004);
+        if (!m68k_chipset_irq_next(ctx, level, claimed, &call))
         {
             engSetPC(M68KEMU_IRQ_EXIT);
             return;
@@ -947,7 +949,9 @@ void M68KEmu_ServiceWaitIRQs(struct M68KEmuContext *ctx, void *cpu)
     unsigned ipl = outer ? (outer->getSR() >> 8) & 7 : 0;
 
     /* The outer CPU is inside a native thunk. Run the server chain on
-       this task's nested CPU with the IRQ's supervisor IPL. */
+       this task's nested CPU with the IRQ's supervisor IPL. As in Exec,
+       a server claims the chain by returning with the Z flag clear. */
+    const UWORD zero_flag = 1U << 2;
     for (unsigned n = 0; n < 4 && !ctx->faulted; n++)
     {
         unsigned level = m68k_chipset_wait_irq(ctx, vbr, ipl);
@@ -963,7 +967,9 @@ void M68KEmu_ServiceWaitIRQs(struct M68KEmuContext *ctx, void *cpu)
             regs[9] = call.data;
             regs[13] = call.code;
             regs[14] = ctx->m68k_sysbase;
-            result = call68k(ctx, outer, call.code, regs, level);
+            UWORD sr = zero_flag;
+            call68k(ctx, outer, call.code, regs, level, &sr);
+            result = (sr & zero_flag) == 0;
         }
     }
 }

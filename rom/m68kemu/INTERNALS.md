@@ -87,11 +87,15 @@ stack lowers `stack_bottom` and the Fast region's end together.
 0x000000 - 0x0003FF   Exception vectors (M68KEMU_VECTORS_SIZE)
   0x000004              AbsExecBase (restored every instruction if a program changes it)
   0x000028              LINEA vector (M68K_VEC_LINEA) → RTE_ADDR
-  0x00006C              Level 3 autovector → M68KEMU_VBL_STUB
+  0x000064 - 0x000078   Level 1-6 autovectors → M68KEMU_IRQ_STUB
   0x000100              RTE instruction (RTE_ADDR)
   0x000108              Supervisor trampoline: ADDQ.L #8,SP; JMP (A5) (SV_TRAMP_ADDR)
-  0x000140 - 0x000161   Vertical blank stub (M68KEMU_VBL_STUB, 34 bytes)
-  0x000170 / 0x000174   is_Data / is_Code cells of the VBL server
+  0x000140 - 0x00014F   Interrupt stub (M68KEMU_IRQ_STUB, 16 bytes):
+  0x000140                movem.l d0-d7/a0-a6,-(sp)
+  0x000144                NOP, the host picks the first call (M68KEMU_IRQ_FIRST)
+  0x000146                jsr (a5) (M68KEMU_IRQ_CALL)
+  0x000148                NOP, the host picks the next call (M68KEMU_IRQ_RETURN)
+  0x00014A                movem.l (sp)+,d0-d7/a0-a6; rte (M68KEMU_IRQ_EXIT)
   0x000180              addq.l #4,2(sp); rte (M68KEMU_SKIP4_STUB)
   0x000188              A-line $A0FF, the "unhandled exception" marker (M68KEMU_FAULT_STUB)
 0x000400 - 0x0103FF   Library base region (M68KEMU_LIBBASE_REGION, M68KEMU_LIBBASE_SIZE 64 KB)
@@ -218,8 +222,9 @@ M68KEmu_Execute(ctx):
   6. Plant RTE at 0x100, the Supervisor trampoline at 0x108, LINEA vector → 0x100
   7. Push SENTINEL_ADDR as the program's return address
   8. A0 = argptr, D0 = argsize, A6 = m68k SysBase
-  9. Plant the VBL stub (0x140), SKIP4 (0x180) and FAULT (0x188) stubs,
-     point vectors 2–47 (except 10 and 27) at the FAULT stub, allocate the 8 KB interrupt stack
+  9. Plant the SKIP4 (0x180) and FAULT (0x188) stubs, point vectors 2–47
+     (except 10) at the FAULT stub, then plant the interrupt stub (0x140) and
+     point the level 1–6 autovectors (25–30) at it; allocate the 8 KB interrupt stack
   10. running = TRUE, low_guard = TRUE, m68k_gil_obtain()
   11. while (ctx->running):
         record PC in pc_ring[512]
@@ -367,17 +372,30 @@ After the thunk returns, `willExecute` calls `dispatchSupervisor(ret_addr)`:
 `SuperState()` answers with the current stack pointer and `UserState()` does
 nothing, for the same reason. `StackSwap()` exchanges SP with `stk_Pointer`.
 
-### Vertical Blank Interrupt
+### Exec Interrupts
 
-`AddIntServer(INTB_VERTB, is)` (`thunk_exec_AddIntServer`) records `is_Data` and
-`is_Code` in `ctx->vbl_data/vbl_code` and in the cells at 0x170/0x174; other
-interrupt numbers are ignored. `m68k_vbl_due()` opens `timer.device`
-(`UNIT_ECLOCK`) once and compares `ReadEClock()` with the last tick: the server
-runs at 50 Hz (`vbl_efreq / 50`). The run loop checks every 1024 instructions
-while `ctx->disable` is 0, switches to the interrupt stack when the CPU is in
-user mode, and raises IPL 3; the stub at 0x140 saves D0–D1/A0–A1/A5–A6, loads
-A0 = $DFF000, A1 = `is_Data`, A5 = `is_Code`, A6 = SysBase, calls the server and
-returns with RTE. `RemIntServer(INTB_VERTB)` clears the server. ExecBase's
+`SetIntVector()` records one handler per Paula source and `AddIntServer()`
+inserts a server, by priority, in the chain of its source
+(`m68k_chipset_set_int_vector()`, `m68k_chipset_add_int_server()`); CIA
+resource vectors hang off the PORTS and EXTER chains. `m68k_vbl_due()` opens
+`timer.device` (`UNIT_ECLOCK`) once and latches VERTB in INTREQ at 50 Hz
+(`vbl_efreq / 50`). The run loop advances the chipset clocks every 1024
+instructions and checks the interrupt level before every instruction:
+`m68k_chipset_poll_irq()` raises the IPL of the highest pending and
+enabled level, except a level at or below one already in service
+(`irq_active`). When the CPU takes the autovector, `didJumpToVector()` asks
+`m68k_chipset_irq_vector()` where to go: a guest vector stays in control; at
+the stub, a level with nothing pending returns through the RTE at 0x100, and
+a pending PORTS, COPER, VERTB or EXTER request with no handler is an empty
+server chain, acknowledged before the same RTE; a vector source with no
+handler goes to the FAULT stub. Otherwise the stub runs: at IRQ_FIRST and
+IRQ_RETURN `stepChipsetIRQ()` asks `m68k_chipset_irq_next()` for the next
+call and loads D1 = the pending request mask, A0 = $DFF000, A1 = `is_Data`,
+A5 = `is_Code`, A6 = SysBase before `jsr (a5)`. As in Exec, a server returning
+with the Z flag clear ends its chain; a sole vector handler gets its request
+already acknowledged, and a chain acknowledges its request at the end. When no
+call is left the stub jumps to IRQ_EXIT. A task parked in a native `Wait()`
+runs the same chains on a nested CPU (`M68KEmu_ServiceWaitIRQs()`). ExecBase's
 `VBlankFrequency` and `PowerSupplyFrequency` read 50.
 
 ## Tasks and the Program Lock
