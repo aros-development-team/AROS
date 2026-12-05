@@ -607,6 +607,18 @@ test-audio-native-stop-start-sanitize:
 
 .PHONY: test-audio-native-stop-start test-audio-native-stop-start-sanitize
 
+# audio.device cycles played as short linked AHI writes.
+AUDIO_NATIVE_PERVOL_ARGS ?=
+test: test-audio-native-pervol
+
+test-audio-native-pervol:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_native_waitcycle.py" --cc "$(CC)" --fixture pervol $(AUDIO_NATIVE_PERVOL_ARGS)
+
+test-audio-native-pervol-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_native_waitcycle.py" --cc "$(CC)" --sanitize --fixture pervol $(AUDIO_NATIVE_PERVOL_ARGS)
+
+.PHONY: test-audio-native-pervol test-audio-native-pervol-sanitize
+
 # Allocating opens use NOWAIT while the device semaphore is held.
 AUDIO_OPEN_NOWAIT_ARGS ?=
 test: test-audio-open-nowait

@@ -120,6 +120,9 @@ typedef struct
     UBYTE *eu_data, *eu_repdata;
     UWORD eu_cycles, eu_savecycles, eu_actcycles, eu_nextperiod, eu_nextvolume;
     UBYTE eu_cycleflags;
+    struct AHIRequest eu_ahilink;
+    ULONG eu_segstart[2], eu_segend[2];
+    UBYTE eu_seghead, eu_segments;
 } EUNIT;
 typedef struct
 {
@@ -137,11 +140,19 @@ static struct Task caller, recipient;
 static UBYTE writechn[] = { 0, 0, 1, 0, 2, 0, 1, 0, 3, 0, 1, 0, 2, 0, 1, 0 };
 #endif
 static unsigned invalid_links, ahi_aborts, ahi_waits;
+static struct IORequest *ahi_aborted[8];
 #ifdef FIXTURE_AUDIO_EXTENDED
 #ifndef FIXTURE_AUDIO_CANDIDATE
 static struct { struct Task *ts_calltask; } task_system, *ematsys = &task_system;
 #endif
 static unsigned ahi_starts;
+struct WriteLog
+{
+    struct AHIRequest *req, *link;
+    UBYTE *data;
+    ULONG length, frequency, volume;
+};
+static struct WriteLog ahi_log[64];
 #ifdef FIXTURE_TEST_CONTROLS
 static struct Device backend = { .dd_Library.lib_Version = 6 };
 #endif
@@ -200,6 +211,9 @@ static void BeginIO(struct IORequest *io)
 {
     struct AHIRequest *ahi = (struct AHIRequest *)io;
 
+    if (ahi_starts < 64)
+        ahi_log[ahi_starts] = (struct WriteLog){ ahi, ahi->ahir_Link, ahi->ahir_Std.io_Data,
+            ahi->ahir_Std.io_Length, ahi->ahir_Frequency, ahi->ahir_Volume };
     ahi_starts++;
     ahi->ahir_Std.io_Message.mn_Node.ln_Type = NT_MESSAGE;
     ahi->ahir_Std.io_Error = 0;
@@ -263,9 +277,26 @@ static struct IORequest *CheckIO(struct IORequest *io)
 
 static void AbortIO(struct IORequest *ahi)
 {
+    if (ahi_aborts < 8)
+        ahi_aborted[ahi_aborts] = ahi;
     ahi_aborts++;
     ahi->io_Error = IOERR_ABORTED;
     ahi->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
+    /* ahi.device also ends the write that waits linked behind this one. */
+    for (unsigned ch = 0; global_eta && ch < 4; ch++)
+    {
+        EUNIT *unit = global_eta->et_units[ch];
+        struct AHIRequest *linked[2] = { unit ? &unit->eu_ahireq : NULL,
+                                         unit ? &unit->eu_ahilink : NULL };
+
+        for (unsigned n = 0; n < 2; n++)
+            if (linked[n] && linked[n]->ahir_Link == (struct AHIRequest *)ahi &&
+                linked[n]->ahir_Std.io_Message.mn_Node.ln_Type == NT_MESSAGE)
+            {
+                linked[n]->ahir_Std.io_Error = IOERR_ABORTED;
+                linked[n]->ahir_Std.io_Message.mn_Node.ln_Type = NT_REPLYMSG;
+            }
+    }
 }
 
 static BYTE WaitIO(struct IORequest *ahi)
@@ -504,11 +535,17 @@ static struct IOAudio fixture_request(struct AudioFixture *fixture, UWORD cmd,
     return audio;
 }
 
+static struct AHIRequest *playing_request(EUNIT *unit)
+{
+    return unit->eu_seghead ? &unit->eu_ahilink : &unit->eu_ahireq;
+}
+
+/* The AHI write playing on the channel completes. */
 static void complete_cycle(struct AudioFixture *fixture, unsigned channel)
 {
     EUNIT *unit = &fixture->units[channel];
 
-    unit->eu_ahireq.ahir_Std.io_Message.mn_Node.ln_Type = NT_FREEMSG;
+    playing_request(unit)->ahir_Std.io_Message.mn_Node.ln_Type = NT_FREEMSG;
     fixture_cycle_done(unit, &fixture->eta);
 }
 
@@ -814,7 +851,7 @@ static void test_stop_start(void)
     complete_cycle(&fixture, 0);
     CHECK(unit->eu_actcycles == 1);
     audio_WAITCYCLE(&wait);
-    unit->eu_ahireq.ahir_Std.io_Actual = 5;
+    playing_request(unit)->ahir_Std.io_Actual = 5;
     audio_STOP(&stop);
     CHECK(unit->eu_usingme == &first && unit->eu_status & UNIT_STOP);
     CHECK(!CheckIO(&first.ioa_Request) && unit->eu_actcycles == 1);
@@ -860,6 +897,7 @@ static void test_stop_edge_cases(void)
     unsigned submissions;
 
     init_fixture(&fixture);
+    first.ioa_Cycles = second.ioa_Cycles = 1;
     submissions = ahi_starts;
     audio_STOP(&stop);
     _CMD_WRITE(&first, &fixture.eta, unit);
@@ -915,6 +953,10 @@ static void test_stop_waitcycle(void)
     CHECK(GetMsg(&fixture.reply) == NULL);
 }
 #endif
+
+#ifdef FIXTURE_TEST_PERVOL
+#include "test_audio_native_pervol_cases.inc"
+#endif
 #endif
 
 int main(void)
@@ -928,6 +970,13 @@ int main(void)
 #elif defined(FIXTURE_TEST_STOP_START)
     test_stop_start();
     test_stop_edge_cases();
+#elif defined(FIXTURE_TEST_PERVOL)
+    test_segmented_cycle();
+    test_short_cycles();
+    test_live_pervol();
+    test_synccycle_segments();
+    test_abort_segments();
+    test_stop_segments();
 #else
     test_finish();
     test_synccycle();
