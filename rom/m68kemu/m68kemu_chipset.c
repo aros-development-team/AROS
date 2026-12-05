@@ -668,7 +668,7 @@ UBYTE m68k_chipset_poll_irq(struct M68KEmuContext *ctx, BOOL poll_clock, UWORD s
     /* A level in service owns its own dispatch state: neither it nor a
        lower level starts again before its RTE, whatever the SR says. */
     level = custom_irq_level(irq_pending(ctx));
-    return ctx->chipset.irq_active >> level ? 0 : level;
+    return (ctx->chipset.irq_active >> level) ? 0 : level;
 }
 
 static UWORD irq_owned(const struct M68KChipset *chip, UWORD pending)
