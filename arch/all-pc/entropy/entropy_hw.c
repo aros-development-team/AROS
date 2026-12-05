@@ -104,7 +104,11 @@ static int hw_word(int use_seed, xword *v)
 
     for (tries = 0; tries < 64; tries++)
     {
-        if (use_seed ? hw_rdseed(v) : hw_rdrand(v))
+        /* RDSEED's 0 is taken for no answer: the 16- and 32-bit forms of some
+           CPUs give it with the carry set when there is none (AMD-SB-7055;
+           i386 uses the 32-bit form). A good RDSEED gives it too, once in
+           2^32 or 2^64 words, and the two cannot be told apart. */
+        if (use_seed ? (hw_rdseed(v) && *v != 0) : hw_rdrand(v))
             return 1;
         hw_pause();
     }
@@ -127,10 +131,11 @@ static ULONG x86_hw_gather(struct EntropyBase *EntropyBase,
         if (!hw_word(use_seed, &v))
         {
             /* RDSEED can be scarcer than RDRAND; if it stalls, top up the
-               remainder from RDRAND rather than returning short. */
+               remainder from RDRAND rather than returning short. It is not
+               asked again for this request: it was, 64 times. */
             if (use_seed && (caps & X86ENT_RDRAND) && hw_word(0, &v))
             {
-                /* fall through with v from RDRAND */
+                use_seed = 0;   /* fall through with v from RDRAND */
             }
             else
                 break;
@@ -181,20 +186,17 @@ void Entropy_HW_Init(struct EntropyBase *EntropyBase)
         return;
     }
 
-    /* Confirm the advertised instruction actually delivers data. */
+    /* Confirm that the advertised instruction delivers data. RDRAND that has
+       none after many tries is not going to (Intel recommends 10). Of RDSEED
+       that says nothing: others may be taking all there is just then, and for
+       how long is not known. It stays, and is asked again the next time. */
     use_seed = have_rdseed;
-    if (!hw_word(use_seed, &test))
+    if (!hw_word(use_seed, &test) && have_rdrand && !hw_word(0, &test))
+        caps &= ~X86ENT_RDRAND;
+    if (!caps)
     {
-        /* Advertised but non-functional - try the other one before giving up. */
-        if (have_rdrand && have_rdseed && hw_word(0, &test))
-        {
-            caps &= ~X86ENT_RDSEED;                 /* RDSEED unusable */
-        }
-        else
-        {
-            D(bug("[entropy] RDRAND/RDSEED present but non-functional\n"));
-            return;
-        }
+        D(bug("[entropy] RDRAND present but non-functional\n"));
+        return;
     }
     test = 0;
     (void)test;
