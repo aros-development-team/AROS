@@ -62,6 +62,7 @@ struct TestDomain
     ULONG cpus, made, runs, retired, invalidations, destroyed;
     ULONG native_fpu_pc, fpu_count, fpu_attempts;
     FPUObservation fp[16];
+    ULONG fp_exit_pc, fp_vector, fp_address, fp_exits;  /* an FPU exception exit */
 };
 
 struct TestCPU
@@ -235,6 +236,18 @@ static LONG e_run(struct M68KEngCPU *cpu, ULONG budget, struct M68KEngExit *x)
             break;
         }
         op = m68k_read16(d->ctx, pc);
+        if (pc == d->fp_exit_pc && d->fp_vector)
+        {
+            /* work the instruction committed before it raised: A2 as an
+               (A2)+ operand leaves it; the host must not do it again */
+            c->reg[M68KENG_REG_A0 + 2] += 12;
+            x->reason = M68KENG_STOP_EXCEPTION;
+            x->vector = d->fp_vector;
+            x->opcode = op;
+            x->address = d->fp_address;
+            d->fp_exits++;
+            break;
+        }
         if (pc == d->native_fpu_pc && op == 0xF200 && m68k_read16(d->ctx, pc + 2) == 0)
         {
             e_fpu_complete(c, pc, c->reg[M68KENG_REG_SR], c->reg[M68KENG_REG_A7], true);
@@ -567,6 +580,88 @@ static void t_fpu_arbitration()
     OK();
 }
 
+/* An FPU exception exit is delivered by the host once, with the 68040
+   frame, and the instruction is not given to the interpreter again. */
+static ULONG fpu_steps_until(AROSMoira &cpu, ULONG pc)
+{
+    ULONG n = 0;
+    while (n < 8 && cpu.getPC0() != pc && cpu.ctx->running)
+    {
+        cpu.runGuestInstructions(false);
+        n++;
+    }
+    return cpu.getPC0();
+}
+
+/* the exit the stand-in engine reports for the next FPU instruction */
+static void fp_exit(TestDomain &d, ULONG pc, ULONG vector, ULONG address)
+{
+    d.fp_exit_pc = pc;
+    d.fp_vector = vector;
+    d.fp_address = address;
+}
+
+static void t_fpu_exception_exits()
+{
+    TEST("FPU exits: FTRAPcc and BSUN frames, no replay");
+    struct M68KEmuLibBase base = {};
+    TestDomain d = {};
+    auto *ctx = with_fpu(&base, &d);
+    CHK(ctx, "ctx null");
+    /* NOP; FTRAPT.W #$1234; NOP; FBGT.W *+4; NOP; FDIV.X FP0,FP0 */
+    const UWORD program[] = {0x4E71, 0xF27A, 0x000F, 0x1234, 0x4E71, 0xF292, 0x0002, 0x4E71,
+                             0xF200, 0x0020};
+    const UWORD rte[] = {0x4E73, 0x4E71};
+    ULONG entry = words(ctx, program, sizeof(program) / sizeof(*program));
+    ULONG handler = words(ctx, rte, 2);
+    ULONG vbr = M68KEmu_HeapAlloc(ctx, 256, 0);
+    CHK(entry && handler && vbr, "alloc failed");
+    for (unsigned v : {7u, 11u, 48u, 50u})
+        m68k_write32(ctx, vbr + v * 4, handler);
+    m68k_gil_obtain(ctx);
+    ctx->running = TRUE;
+    {
+        AROSMoira cpu(ctx);
+        cpu.setModel(Model::M68LC040);
+        cpu.reset();
+        cpu.setVBR(vbr);
+        cpu.setSR(0x2000);
+        cpu.setA(7, ctx->stack_top);
+        cpu.setA(2, 0x2000);
+        cpu.engSetPC(entry);
+
+        fp_exit(d, entry + 2, 7, entry + 8);
+        ULONG sp = ctx->stack_top - 12;
+        CHK(fpu_steps_until(cpu, handler) == handler, "FTRAPcc did not reach its handler");
+        CHK(ctx->last_exc == 7 && d.fp_exits == 1 && d.fpu_attempts == 0 && cpu.getA(2) == 0x200C,
+            "FTRAPcc went through Line-F or ran twice");
+        CHK(cpu.getA(7) == sp && m68k_read16(ctx, sp) == 0x2000 && m68k_read32(ctx, sp + 2) == entry + 8 &&
+            m68k_read16(ctx, sp + 6) == 0x201C && m68k_read32(ctx, sp + 8) == entry + 2,
+            "FTRAPcc format 2 frame");
+        CHK(fpu_steps_until(cpu, entry + 8) == entry + 8 && cpu.getA(7) == ctx->stack_top,
+            "RTE from the FTRAPcc frame");
+
+        fp_exit(d, entry + 10, 48, entry + 10);
+        sp = ctx->stack_top - 8;
+        CHK(fpu_steps_until(cpu, handler) == handler, "BSUN did not reach its handler");
+        CHK(ctx->last_exc == 48 && d.fp_exits == 2 && d.fpu_attempts == 0 && cpu.getA(2) == 0x2018,
+            "BSUN went through Line-F or ran twice");
+        CHK(cpu.getA(7) == sp && m68k_read16(ctx, sp) == 0x2000 && m68k_read32(ctx, sp + 2) == entry + 10 &&
+            m68k_read16(ctx, sp + 6) == 0x00C0, "BSUN format 0 frame");
+        CHK(fpu_steps_until(cpu, entry + 10) == entry + 10 && cpu.getA(7) == ctx->stack_top,
+            "RTE from the BSUN frame retries the instruction");
+
+        /* no frame for the arithmetic exceptions: the program stops */
+        fp_exit(d, entry + 16, 50, entry + 20);
+        cpu.engSetPC(entry + 14);
+        fpu_steps_until(cpu, handler);
+        CHK(ctx->eng_fault && ctx->faulted && d.fp_exits == 3 && d.fpu_attempts == 0 &&
+            cpu.getPC0() != handler, "an undelivered FPU exception must stop the program");
+    }
+    M68KEmu_DestroyContext(ctx);
+    OK();
+}
+
 /* ---- the tests ------------------------------------------------------------ */
 
 void t_decline_42()
@@ -716,6 +811,7 @@ int main()
     t_fpu_root();
     t_fpu_child_and_callbacks();
     t_fpu_arbitration();
+    t_fpu_exception_exits();
     printf("%d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
 }

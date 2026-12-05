@@ -290,6 +290,10 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   the engine declines, one that raises an exception, a fetch outside memory. So
   `Supervisor()`, RTE, exception handlers of the program, MOVEC, the 68040 cache
   instructions and the interrupts are the code of this chapter, unchanged.
+  The exception: with the FPU profile, a taken `FTRAPcc` (vector 7, format
+  2 frame) or BSUN (vector 48, format 0 frame) that the engine reports is
+  entered by `engFPUException()` without running the instruction again;
+  vectors 49 to 54 from an FPU instruction stop the program.
 - **Memory**: the engine reads and writes the containment buffer itself except
   in the ranges of its map, where it calls `M68KEmu_EngineRead()` and
   `M68KEmu_EngineWrite()`, which call `read8/read16/write8/write16` of that CPU:

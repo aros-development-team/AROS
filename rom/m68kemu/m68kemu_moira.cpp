@@ -320,6 +320,50 @@ public:
         return read16(addr);
     }
 
+    /*
+     * An exception of an FPU instruction in a run with the FPU profile. The
+     * engine may have committed part of the instruction (FPSR, FPIAR), and
+     * the interpreter must not run it again: through Line-F it would replay
+     * that work and reach the guest as vector 11. The host enters the
+     * guest's handler itself, as the 68040 does: a taken FTRAPcc with a
+     * format 2 frame (the PC after the instruction and the instruction's
+     * address), BSUN with a format 0 frame (the instruction, to retry). The
+     * host builds no frame for the arithmetic exceptions (vectors 49 to 54):
+     * they stop the program. False: the exit is not one of these, and the
+     * interpreter takes the instruction as for any other exception.
+     */
+    bool engFPUException(const struct M68KEngExit &ex)
+    {
+        u16 op = (u16)ex.opcode;
+        bool ftrap = ex.vector == 7 && (op & 0xFFF8) == 0xF278 && (op & 7) >= 2 && (op & 7) <= 4;
+
+        if ((op & 0xFE00) != 0xF200 || !engFPU() || (ex.vector != 7 && (ex.vector < 48 || ex.vector > 54)))
+            return false;
+        if (!ftrap && ex.vector != 48)
+        {
+            engFault("raised an FPU exception the host does not deliver", ex.pc, op, "");
+            return true;
+        }
+        /* the engine ran in its model: supervisor, no trace, A7 the
+           interrupt stack, so the frame goes where A7 points */
+        u16 sr = getSR();
+        u32 sp = getA(7) - (ftrap ? 12 : 8);
+        setPC0(ex.pc);
+        willExecute(ftrap ? M68kException::TRAPV : static_cast<M68kException>(ex.vector), (u16)ex.vector);
+        write16(sp, sr);
+        write16(sp + 2, (u16)(ex.address >> 16));
+        write16(sp + 4, (u16)ex.address);
+        write16(sp + 6, (u16)((ftrap ? 0x2000 : 0x0000) | ex.vector * 4));
+        if (ftrap)
+        {
+            write16(sp + 8, (u16)(ex.pc >> 16));
+            write16(sp + 10, (u16)ex.pc);
+        }
+        setA(7, sp);
+        engSetPC(m68k_read32(ctx, getVBR() + ex.vector * 4));
+        return true;
+    }
+
     /* The interpreter takes the next instruction: counted, so that a run on
        the engine says how much of it the engine did */
     bool engNo()
@@ -434,6 +478,8 @@ public:
         }
         ops->get_reg(ecpu, M68KENG_REG_PC, &v);
         engSetPC((u32)v);
+        if (ex.reason == M68KENG_STOP_EXCEPTION && engFPUException(ex))
+            return true;
         if (ex.reason != M68KENG_STOP_BUDGET || !ex.retired)
             eng_hold = true;                /* A-line, declined, exception, no fetch: Moira's */
         return true;

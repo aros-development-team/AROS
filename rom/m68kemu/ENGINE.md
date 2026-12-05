@@ -548,6 +548,16 @@ tries an engine slice before it interprets an instruction:
   `Supervisor()`, RTE, exceptions with a guest handler, MOVEC, CINV, CPUSH,
   MOVE16 and the vertical blank and CIA interrupts are the interpreter's
   code, unchanged.
+- With the FPU profile, `STOP_EXCEPTION` for a coprocessor 1 opcode is not
+  given to the interpreter: the engine may have committed part of the
+  instruction, and Line-F would replay it and reach the guest as vector
+  11. The host enters the guest's handler itself: a taken `FTRAPcc`
+  (vector 7) with a format 2 frame holding `address` as the PC and `pc` as
+  the instruction address, BSUN (vector 48) with a format 0 frame holding
+  `address`, the instruction to retry. A vector of 0 becomes the host's
+  fault stub, as for the interpreter's exceptions. The host builds no
+  frame for vectors 49 to 54 (section 6): such an exit stops the program
+  as a fault.
 - `STOP_HOST`, `STOP_FAULT`, or a `run()` that does not answer `M68KENG_OK`,
   stop the program as a fault (`m68k_program_stop(ctx, TRUE)`) with a
   diagnostic giving PC, opcode and text, and the result of the run is 20.
