@@ -301,7 +301,7 @@ distfiles-raspi-aarch64le-bootimg-quick: $(AROSDIR)/aros-$(AROS_TARGET_CPU)-rasp
 # hdmi_drive=2: HDMI rather than DVI signalling, which carries no audio. The
 # Pi 3 firmware picks DVI for some sinks, and only it sets that mode there.
 $(AROSDIR)/config.txt: $(AROSDIR)/$(ARM_BSP) $(SRCDIR)/$(CURDIR)/mmakefile.src
-	@printf "kernel=aros-$(AROS_TARGET_CPU)-raspi.img\nkernel_address=0x80000\ninitramfs $(ARM_BSP) 0x00800000\narm_64bit=1\nenable_uart=1\nframebuffer_depth=32\nframebuffer_ignore_alpha=1\ndisable_overscan=1\ngpu_mem=128\n[pi3]\nhdmi_drive=2\n[pi4]\nmax_framebuffer_width=3840\nmax_framebuffer_height=2160\n[pi5]\nenable_rp1_uart=1\npciex4_reset=0\ndtparam=nvme\nframebuffer_swap=0\n" > $@
+	@printf "kernel=aros-$(AROS_TARGET_CPU)-raspi.img\nkernel_address=0x80000\ninitramfs $(ARM_BSP) 0x00800000\narm_64bit=1\nenable_uart=1\ndtparam=i2c_arm=on\nframebuffer_depth=32\nframebuffer_ignore_alpha=1\ndisable_overscan=1\ngpu_mem=128\n[pi3]\nhdmi_drive=2\n[pi4]\nmax_framebuffer_width=3840\nmax_framebuffer_height=2160\n[pi5]\nenable_rp1_uart=1\npciex4_reset=0\ndtparam=nvme\nframebuffer_swap=0\n" > $@
 
 # .d depfiles are only generated for C sources, not startup64.S
 $(AROSDIR)/aros-aarch64-raspi.img: $(TARGETDIR)/core.bin.o $(foreach f, $(FILES), $(TARGETDIR)/$(f).o) $(foreach f, $(filter-out startup64,$(FILES)), $(TARGETDIR)/$(f).d)
