@@ -107,7 +107,9 @@ MC68040 FPU. The two `M68KENG_V11_SIZE_*` prefixes end at these fields.
 The current engine offers `BASE | FPU` with the 68040 profile and makes
 a domain requested with `FPU` execute the FPU instructions; a domain
 requested with `BASE` alone keeps the LC040 Line-F stop. The current
-host requests base execution. FPU execution and FPU exit records require
+host requests `BASE | FPU` with the 68040 profile when the engine offers
+it with `fpu_get_state`, `fpu_set_state` and `fpu_step`, and base
+execution otherwise. FPU execution and FPU exit records require
 a negotiated profile. The map, exit and stats records use the 1.0 sizes.
 
 ### ABI 1.1 FPU snapshots
@@ -597,7 +599,11 @@ first, then global):
 | anything else, or a value too long for the host's buffer | the call returns -1 with a diagnostic |
 
 With the variable set, one line per run says what runs the program: the
-engine's `name` and interface version, or the interpreter and why. After a
+engine's `name` and interface version, with the MC68040 FPU when the
+profile was selected (section 2), or the interpreter and why. With the
+profile, FPU instructions run on the engine in its slices and through
+`fpu_step` from the interpreter's Line-F; without it they are Line-F
+exceptions, as on an LC040. `AttnFlags` does not change with the profile. After a
 run with the engine a second line gives its counters (`get_stats`) and the
 number of instructions the interpreter ran, so that a run is never reported
 as more of the engine's than it was. An engine CPU that cannot be made for

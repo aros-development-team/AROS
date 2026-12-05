@@ -1627,9 +1627,10 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
             }
         }
         if (ctx->eng_run)
-            m68k_engine_say(ctx, "%s runs on %s, interface %lu.%lu, with the interpreter for what it leaves (M68KEMU_CPU is %s)",
+            m68k_engine_say(ctx, "%s runs on %s, interface %lu.%lu%s, with the interpreter for what it leaves (M68KEMU_CPU is %s)",
                 name, reinterpret_cast<const char *>(ctx->eng_ops->name), (unsigned long)ctx->eng_ops->abi_major,
-                (unsigned long)ctx->eng_ops->abi_minor, mode);
+                (unsigned long)ctx->eng_ops->abi_minor,
+                ctx->eng_host.fpu_profile == M68KENG_FPU_PROFILE_68040 ? " with the MC68040 FPU" : "", mode);
         else if (!eng_refused)
             m68k_engine_say(ctx, "%s runs on the interpreter (M68KEMU_CPU is %s%s%s)", name, mode,
                 ctx->eng_why ? ": " : "", ctx->eng_why ? ctx->eng_why : "");

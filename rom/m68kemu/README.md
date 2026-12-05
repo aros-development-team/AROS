@@ -44,7 +44,9 @@ The m68k CPU is emulated by [Moira](https://github.com/dirkwhoffmann/Moira),
 a cycle-accurate Motorola 680x0 emulator written by Dirk W. Hoffmann. Moira is
 integrated as a git submodule and provides instruction-level emulation of the
 M68040 instruction set. The emulator runs as an M68LC040 (no FPU: F-line
-instructions trap, and a program's own FPU emulator gets them) with a proper
+instructions trap, and a program's own FPU emulator gets them; with
+`M68KEMU_CPU` set to `jit` or `auto` and an engine with the FPU profile, the
+engine executes the MC68040 FPU instructions) with a proper
 `Supervisor()` implementation that executes user functions in supervisor
 mode, enabling CPU detection code used by programs like SysInfo.
 

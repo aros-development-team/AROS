@@ -207,7 +207,9 @@ MemHeaders' chunk lists, so a program that walks `MemList` sees the real state;
 
 The CPU model is `Model::M68LC040` for every CPU the emulator creates: Moira
 executes no FPU instructions, so F-line instructions trap as on an LC040 and a
-program's own FPU emulator can take them. `AttnFlags` is set to
+program's own FPU emulator can take them. With an engine that has the FPU
+profile (The Optional Engine, below), the engine executes them instead and
+only the instructions it declines trap. `AttnFlags` is set to
 `M68K_ATTNFLAGS_040FPU` (0x000F: 68010–68040, no FPU bit).
 
 ### Run Loop
@@ -273,7 +275,9 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   `ERROR_INVALID_RESIDENT_LIBRARY` and a line, before any 68k instruction;
   `auto` is the engine when the library opens and takes the program, the
   interpreter otherwise, with the reason in the line; anything else, or a value
-  of 31 characters or more, is -1.
+  of 31 characters or more, is -1. The engine's domain is made with the
+  MC68040 FPU profile when the engine offers it (`ENGINE.md`, section 2),
+  otherwise with the base profile.
 - **Every CPU stays an `AROSMoira`.** It keeps the registers the thunks use and
   takes every exception, interrupt and library call. With the engine it also has
   an engine CPU (`ecpu`), made by the task that holds the program lock.
@@ -1473,5 +1477,9 @@ Further limitations visible in the code:
   messages fills it, and further native objects are refused with a log message.
 - The shadow layouts tell a pointer by a native member of 8 bytes; 32-bit
   targets need a generator that recognises 4-byte pointers.
-- No FPU: the CPU is an LC040, and a program without its own FPU emulator
-  faults on F-line instructions.
+- No FPU without an engine that has the FPU profile: the CPU is an LC040,
+  and a program without its own FPU emulator faults on F-line instructions.
+  With the profile, an instruction that would raise an enabled arithmetic
+  FP exception (vectors 49 to 54), and one the engine does not implement
+  (FSIN and the other FPSP instructions of a 68040), still is a Line-F
+  exception, vector 11.
