@@ -167,6 +167,7 @@ static const UWORD irq_level_mask[] = {
 };
 
 #define CIA_SERVER_PRIORITY 120
+#define IRQ_SERVER_SOURCES (INTF_PORTS | INTF_COPER | INTF_VERTB | INTF_EXTER)
 
 /* struct Interrupt with the 68k Node layout and 32-bit addresses. */
 #define IRQ_NODE_PRI  9
@@ -684,16 +685,28 @@ static UWORD irq_owned(const struct M68KChipset *chip, UWORD pending)
     return owned;
 }
 
+static void irq_ack(struct M68KChipset *chip, UWORD bit);
+
 ULONG m68k_chipset_irq_vector(struct M68KEmuContext *ctx, int vector, ULONG addr)
 {
-    UWORD pending;
+    UWORD pending, empty;
 
     if (addr != M68KEMU_IRQ_STUB || vector <= 24 || vector > 24 + M68KEMU_IRQ_LEVELS)
         return addr;
     pending = irq_pending(ctx) & irq_level_mask[vector - 24];
     if (!pending)
         return M68KEMU_RTE_ADDR;
-    return irq_owned(&ctx->chipset, pending) ? addr : M68KEMU_FAULT_STUB;
+    if (irq_owned(&ctx->chipset, pending))
+        return addr;
+    /* Exec serves PORTS, COPER, VERTB and EXTER through server chains. An
+       empty chain only acknowledges the request; VERTB is latched every
+       frame whatever INTENA says, so enabling it must not stop the program.
+       A vector source without a handler keeps the fault path. */
+    empty = pending & IRQ_SERVER_SOURCES;
+    if (!empty)
+        return M68KEMU_FAULT_STUB;
+    irq_ack(&ctx->chipset, empty);
+    return M68KEMU_RTE_ADDR;
 }
 
 static void irq_start(struct M68KEmuContext *ctx, unsigned level, UWORD pending)

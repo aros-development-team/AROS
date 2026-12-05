@@ -914,8 +914,27 @@ static void test_custom_irq(AROSMoira &cpu, AROSMoira &other)
     expect("idle default IRQ is spurious", enter_vector(cpu, 27, vbl_entry), M68KEMU_RTE_ADDR);
     cpu.write16(intena, INTF_SETCLR | INTF_COPER);
     cpu.write16(intreq, INTF_SETCLR | INTF_COPER);
-    expect("unhandled pending source uses the fault path", enter_vector(cpu, 27, vbl_entry), M68KEMU_FAULT_STUB);
-    cpu.write16(intreq, INTF_COPER);
+    expect("an empty COPER chain returns at once", enter_vector(cpu, 27, vbl_entry), M68KEMU_RTE_ADDR);
+    expect("an empty COPER chain acknowledges the request", cpu.read16(intreqr) & INTF_COPER, 0);
+    /* move.w #$C020,$DFF09A with the level 3 vector still at the stub. */
+    cpu.write16(intreq, INTF_SETCLR | INTF_VERTB);
+    cpu.write16(intena, INTF_SETCLR | INTF_INTEN | INTF_VERTB);
+    poll(cpu, 0x800, 1);
+    expect("a pending VERTB with no server raises level 3", cpu.ipl, 3);
+    expect("an empty VERTB chain keeps the program running", enter_vector(cpu, 27, vbl_entry), M68KEMU_RTE_ADDR);
+    expect("an empty VERTB chain acknowledges the request", cpu.read16(intreqr) & INTF_VERTB, 0);
+    poll(cpu, 0x800, 1);
+    expect("the acknowledged VERTB lowers IPL", cpu.ipl, 0);
+    cpu.write16(intena, INTF_SETCLR | INTF_PORTS | INTF_EXTER);
+    cpu.write16(intreq, INTF_SETCLR | INTF_PORTS | INTF_EXTER);
+    expect("an empty EXTER chain returns at once", enter_vector(cpu, 30, vbl_entry), M68KEMU_RTE_ADDR);
+    expect("an empty PORTS chain returns at once", enter_vector(cpu, 26, vbl_entry), M68KEMU_RTE_ADDR);
+    expect("empty CIA chains acknowledge their requests", cpu.read16(intreqr) & (INTF_PORTS | INTF_EXTER), 0);
+    cpu.write16(intena, INTF_SETCLR | INTF_BLIT);
+    cpu.write16(intreq, INTF_SETCLR | INTF_BLIT);
+    expect("a vector source with no handler uses the fault path", enter_vector(cpu, 27, vbl_entry), M68KEMU_FAULT_STUB);
+    expect("the fault path leaves the request pending", cpu.read16(intreqr) & INTF_BLIT, INTF_BLIT);
+    cpu.write16(intreq, INTF_BLIT);
 #else
     expect("unused VBlank stub uses existing fault path", enter_vector(cpu, 27, M68KEMU_VBL_STUB), M68KEMU_FAULT_STUB);
     expect("unused CIA stub uses existing fault path", enter_vector(cpu, 30, M68KEMU_CIA_STUB), M68KEMU_FAULT_STUB);
