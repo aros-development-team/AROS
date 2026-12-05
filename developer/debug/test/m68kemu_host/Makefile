@@ -1,5 +1,6 @@
 TEST_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 M68KEMU_DIR := $(abspath $(TEST_DIR)/../../../../rom/m68kemu)
+AROS_INCLUDE := $(abspath $(TEST_DIR)/../../../../compiler/include)
 PYTHON ?= python3
 OPENLIBRARY_ARGS ?=
 MEMHEADER_ARGS ?=
@@ -7,22 +8,26 @@ HEAP_ALIGNMENT_ARGS ?=
 MEMORY_BOUNDS_ARGS ?=
 
 CXXFLAGS = -std=c++20 -Wall -Wextra -Wno-unused-parameter -g \
-           -I$(TEST_DIR)/stubs -I$(M68KEMU_DIR) -I$(M68KEMU_DIR)/Moira
+           -I$(TEST_DIR)/stubs -I$(M68KEMU_DIR) -I$(M68KEMU_DIR)/Moira \
+           -idirafter $(AROS_INCLUDE)
 
 TESTS = test_m68kemu test_moira_exec test_hello_thunks test_engine
 
 all: $(TESTS)
 
+CHIPSET_DEPS := $(M68KEMU_DIR)/m68kemu_chipset.c $(M68KEMU_DIR)/m68kemu_chipset.h \
+                $(TEST_DIR)/stubs/m68kemu_host_stubs.inc
+
 test_m68kemu: $(TEST_DIR)/test_m68kemu.cpp
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
-test_moira_exec: $(TEST_DIR)/test_moira_exec.cpp
+test_moira_exec: $(TEST_DIR)/test_moira_exec.cpp $(CHIPSET_DEPS)
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
-test_hello_thunks: $(TEST_DIR)/test_hello_thunks.cpp
+test_hello_thunks: $(TEST_DIR)/test_hello_thunks.cpp $(CHIPSET_DEPS)
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
-test_engine: $(TEST_DIR)/test_engine.cpp
+test_engine: $(TEST_DIR)/test_engine.cpp $(CHIPSET_DEPS)
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
 test: all test-memory-bounds test-openlibrary-versions test-memheader
@@ -560,10 +565,10 @@ test-audio-write-start-reply-sanitize:
 test: test-audio-paula-dma-enable
 
 test-audio-paula-dma-enable:
-	python3 regressions/run_audio_paula_dma_enable.py --cc "$(CC)"
+	python3 regressions/run_audio_paula_dma_enable.py --cc "$(CC)" --cxx "$(CXX)"
 
 test-audio-paula-dma-enable-sanitize:
-	python3 regressions/run_audio_paula_dma_enable.py --cc "$(CC)" --sanitize
+	python3 regressions/run_audio_paula_dma_enable.py --cc "$(CC)" --cxx "$(CXX)" --sanitize
 
 .PHONY: test-audio-paula-dma-enable test-audio-paula-dma-enable-sanitize
 
@@ -721,3 +726,60 @@ test-lock-boundary-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_lock_boundary.py" --cxx "$(CXX)" --sanitize $(LOCK_BOUNDARY_ARGS)
 
 .PHONY: test-lock-boundary test-lock-boundary-sanitize
+
+# Custom and CIA register behavior, timer IRQs and Paula I/O.
+CHIPSET_BUS_ARGS ?=
+test: test-chipset-bus
+test-chipset-bus:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_chipset_bus.py" --cxx "$(CXX)" $(CHIPSET_BUS_ARGS)
+
+test-chipset-bus-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_chipset_bus.py" --cxx "$(CXX)" --sanitize $(CHIPSET_BUS_ARGS)
+
+test-paula-beginio:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_chipset_bus.py" --cxx "$(CXX)" --paula-only $(CHIPSET_BUS_ARGS)
+
+test-paula-beginio-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_chipset_bus.py" --cxx "$(CXX)" --paula-only --sanitize $(CHIPSET_BUS_ARGS)
+
+.PHONY: test-chipset-bus test-chipset-bus-sanitize test-paula-beginio test-paula-beginio-sanitize
+
+# Per-program custom and CIA register access histogram.
+CHIPSET_REGTRACE_ARGS ?=
+test: test-chipset-regtrace
+test-chipset-regtrace:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_chipset_regtrace.py" --cxx "$(CXX)" $(CHIPSET_REGTRACE_ARGS)
+
+test-chipset-regtrace-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_chipset_regtrace.py" --cxx "$(CXX)" --sanitize $(CHIPSET_REGTRACE_ARGS)
+
+.PHONY: test-chipset-regtrace test-chipset-regtrace-sanitize
+
+# Blitter DMA and guest graphics queues.
+CHIPSET_BLITTER_ARGS ?=
+test: test-chipset-blitter
+test-chipset-blitter:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_chipset_blitter.py" --cxx "$(CXX)" $(CHIPSET_BLITTER_ARGS)
+
+test-chipset-blitter-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_chipset_blitter.py" --cxx "$(CXX)" --sanitize $(CHIPSET_BLITTER_ARGS)
+
+.PHONY: test-chipset-blitter test-chipset-blitter-sanitize
+
+# Chipset IRQ delivery on a real guest child CPU.
+CHILD_IRQ_ARGS ?=
+test: test-child-irq
+
+test-child-irq:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_child_irq.py" --cc "$(CC)" --cxx "$(CXX)" $(CHILD_IRQ_ARGS)
+
+test-child-irq-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_child_irq.py" --cc "$(CC)" --cxx "$(CXX)" --sanitize $(CHILD_IRQ_ARGS)
+
+test-chipset-wait-arm:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_child_irq.py" --cc "$(CC)" --cxx "$(CXX)" $(CHILD_IRQ_ARGS) --suite wait-arm
+
+test-chipset-wait-arm-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_child_irq.py" --cc "$(CC)" --cxx "$(CXX)" $(CHILD_IRQ_ARGS) --suite wait-arm --sanitize
+
+.PHONY: test-child-irq test-child-irq-sanitize test-chipset-wait-arm test-chipset-wait-arm-sanitize

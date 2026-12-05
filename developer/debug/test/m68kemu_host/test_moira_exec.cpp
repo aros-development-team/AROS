@@ -148,7 +148,7 @@ void t_exec_memory_access()
    belongs to custom registers; the page at $01DFF000 is ordinary RAM. */
 static std::array<ULONG, 3> beam_state(const M68KEmuContext &ctx)
 {
-    return {ctx.beam_v, ctx.beam_h, ctx.beam_lof};
+    return {ctx.chipset.beam_v, ctx.chipset.beam_h, ctx.chipset.beam_lof};
 }
 
 void t_custom_address_decode()
@@ -172,11 +172,11 @@ void t_custom_address_decode()
     check("High RAM: byte reads and lanes",
           cpu.read8(high) == 0xA5 && cpu.read8(high + 1) == 0x5A &&
           cpu.read8(0x01DFFFFF) == 0x93 && beam_state(ctx) == idle_beam);
-    ctx.beam_v = ctx.beam_h = 0;
+    ctx.chipset.beam_v = ctx.chipset.beam_h = 0;
     check("High RAM: word reads and page end",
           cpu.read16(high) == 0xA55A && cpu.read16(0x01DFFFFE) == 0x6C93 &&
           beam_state(ctx) == idle_beam);
-    ctx.beam_v = ctx.beam_h = 0;
+    ctx.chipset.beam_v = ctx.chipset.beam_h = 0;
     cpu.write8(high, 0x12);
     cpu.write8(high + 1, 0x34);
     check("High RAM: byte writes and lanes", m68k_read16(&ctx, high) == 0x1234);
@@ -184,15 +184,15 @@ void t_custom_address_decode()
     check("High RAM: word write does not touch VPOSW",
           m68k_read16(&ctx, high + 0x14) == 1 && beam_state(ctx) == idle_beam);
 
-    ctx.beam_v = ctx.beam_h = 0;
+    ctx.chipset.beam_v = ctx.chipset.beam_h = 0;
     check("Beyond arena: byte aliases read zero",
           cpu.read8(outside) == 0 && cpu.read8(0xFFDFF016) == 0 &&
           beam_state(ctx) == idle_beam);
-    ctx.beam_v = ctx.beam_h = 0;
+    ctx.chipset.beam_v = ctx.chipset.beam_h = 0;
     check("Beyond arena: word aliases read zero",
           cpu.read16(outside) == 0 && cpu.read16(0xFFDFF016) == 0 &&
           beam_state(ctx) == idle_beam);
-    ctx.beam_v = ctx.beam_h = 0;
+    ctx.chipset.beam_v = ctx.chipset.beam_h = 0;
     const auto before = memory;
     cpu.write8(outside, 0x56);
     cpu.write8(0xFFDFF017, 0x78);
@@ -211,11 +211,11 @@ void t_custom_address_decode()
     cpu.write8(CUSTOM_BASE + 0x16, 0x12);
     cpu.write8(CUSTOM_BASE + 0x17, 0x34);
     cpu.write16(CUSTOM_BASE + 0x16, 0x5678);
-    ctx.beam_v = ctx.beam_h = 0;
+    ctx.chipset.beam_v = ctx.chipset.beam_h = 0;
     cpu.write16(CUSTOM_BASE + 0x2A, 1);
     check("Custom page: writes stay on custom registers",
           m68k_read16(&ctx, CUSTOM_BASE + 0x16) == 0xA55A &&
-          m68k_read16(&ctx, CUSTOM_BASE + 0x2A) == 0 && ctx.beam_v == 0x100);
+          m68k_read16(&ctx, CUSTOM_BASE + 0x2A) == 0 && ctx.chipset.beam_v == 0x100);
 }
 
 void t_exec_high_ram()
@@ -242,6 +242,43 @@ void t_exec_high_ram()
     OK();
 }
 
+void t_custom_autovector()
+{
+    TEST("Pending AUD0 reaches level 4 and is acknowledged once");
+    struct M68KEmuLibBase base = {};
+    auto *ctx = M68KEmu_CreateContext(&base);
+    CHK(ctx, "ctx null");
+
+    const UWORD handler[] = {
+        0x5280,                          /* ADDQ.L #1,D0 */
+        0x33FC, INTF_AUD0, 0x00DF, 0xF09C, /* MOVE.W #AUD0,INTREQ */
+        0x4E73                           /* RTE */
+    };
+    ULONG vector = M68KEmu_HeapAlloc(ctx, sizeof(handler), 0);
+    const UWORD program[] = {
+        0x21FC, UWORD(vector >> 16), UWORD(vector), 0x0070, /* MOVE.L #handler,$70.w */
+        0x33FC, INTF_SETCLR | INTF_AUD0, 0x00DF, 0xF09C,   /* request while masked */
+        0x3239, 0x00DF, 0xF01E,                            /* MOVE.W INTREQR,D1 */
+        0x33FC, INTF_SETCLR | INTF_AUD0, 0x00DF, 0xF09A,   /* enable AUD0 */
+        0x4E71, 0x4E71,                                    /* allow IPL to be sampled */
+        0xD041, 0x4E75                                     /* ADD.W D1,D0; RTS */
+    };
+    ULONG code = M68KEmu_HeapAlloc(ctx, sizeof(program), 0);
+    if (!vector || !code) { M68KEmu_DestroyContext(ctx); NG("alloc failed"); }
+    for (unsigned i = 0; i < sizeof(handler) / sizeof(handler[0]); i++)
+        m68k_write16(ctx, vector + i * 2, handler[i]);
+    for (unsigned i = 0; i < sizeof(program) / sizeof(program[0]); i++)
+        m68k_write16(ctx, code + i * 2, program[i]);
+    ctx->entry_point = code;
+
+    LONG result = M68KEmu_Execute(ctx);
+    UWORD pending = m68k_chipset_read16(ctx, 0x01E);
+    M68KEmu_DestroyContext(ctx);
+    CHK(result == INTF_AUD0 + 1, "expected pending bit plus one level 4 invocation");
+    CHK(!(pending & INTF_AUD0), "RTE left the acknowledged request pending");
+    OK();
+}
+
 int main()
 {
     printf("m68kemu Moira execution tests\n");
@@ -252,6 +289,7 @@ int main()
     t_exec_memory_access();
     t_custom_address_decode();
     t_exec_high_ram();
+    t_custom_autovector();
     printf("\n%d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
 }

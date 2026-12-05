@@ -13,6 +13,7 @@
 #include <proto/utility.h>
 #include <utility/date.h>
 #include <graphics/gfxbase.h>
+#include <hardware/blit.h>
 #include <dos/datetime.h>
 #include <dos/filehandler.h>
 #include <aros/asmcall.h>
@@ -249,93 +250,46 @@ static IPTR thunk_exec_OldOpenLibrary(struct M68KEmuContext *ctx, void *cpu)
     return open_library(ctx, cpu, 0);
 }
 
-/* -168: AddIntServer(D0=intNum, A1=interrupt). Only the vertical blank
-   server is run: the CPU loop raises a level 3 autovector at 50 Hz and a
-   stub in low memory calls is_Code with the Amiga register convention. */
+/* -162: SetIntVector(D0=intNum, A1=interrupt) -> D0=previous interrupt */
+static IPTR thunk_exec_SetIntVector(struct M68KEmuContext *ctx, void *cpu)
+{
+    return m68k_chipset_set_int_vector(ctx, THUNK_D(0), THUNK_A(1));
+}
+
+/* -168: AddIntServer(D0=intNum, A1=interrupt) */
 static IPTR thunk_exec_AddIntServer(struct M68KEmuContext *ctx, void *cpu)
 {
-    ULONG is = THUNK_A(1);
-    if (THUNK_D(0) == 5 && is)      /* INTB_VERTB */
-    {
-        ctx->vbl_data = m68k_read32(ctx, is + 14);
-        ctx->vbl_code = m68k_read32(ctx, is + 18);
-        m68k_write32(ctx, M68KEMU_VBL_DATA, ctx->vbl_data);
-        m68k_write32(ctx, M68KEMU_VBL_CODE, ctx->vbl_code);
-        if (ctx->trace_calls) bug("[m68kemu] VBL server installed: code %08lx data %08lx\n",
-            (unsigned long)ctx->vbl_code, (unsigned long)ctx->vbl_data);
-    }
+    m68k_chipset_add_int_server(ctx, THUNK_D(0), THUNK_A(1));
     return 0;
 }
 
 /* -174: RemIntServer(D0=intNum, A1=interrupt) */
 static IPTR thunk_exec_RemIntServer(struct M68KEmuContext *ctx, void *cpu)
 {
-    if (THUNK_D(0) == 5)
-    {
-        if (ctx->trace_calls) bug("[m68kemu] VBL server removed after %lu VBLs\n", (unsigned long)ctx->vbl_count);
-        ctx->vbl_code = 0;
-        ctx->vbl_data = 0;
-    }
+    m68k_chipset_rem_int_server(ctx, THUNK_D(0), THUNK_A(1));
     return 0;
 }
 
-/* ── ciaa.resource, ciab.resource: AddICRVector(D0=bit, A1=interrupt) gives
-   a timer its code, which runs each time the timer reaches zero (the
-   emulator's CIA timers count the E clock); the other sources never fire ── */
 static IPTR cia_vector(struct M68KEmuContext *ctx, void *cpu, int chip, BOOL add)
 {
-    ULONG bit = THUNK_D(0) & 7, is = THUNK_A(1);
-    struct M68KCiaTimer *t;
-
-    if (bit > 1 || !is)
-        return 0;
-    t = &ctx->cia_timer[chip][bit];
-    if (add)
-    {
-        if (t->owner)
-            return t->owner;
-        t->owner = is;
-        t->code = m68k_read32(ctx, is + 18);
-        t->data = m68k_read32(ctx, is + 14);
-        ctx->cia_icr_enable[chip] |= 1 << bit;
-        if (ctx->trace_calls)
-            bug("[m68kemu] cia%c timer %c vector: code %08lx data %08lx\n", 'a' + chip, 'A' + bit,
-                (unsigned long)t->code, (unsigned long)t->data);
-        return 0;
-    }
-    if (t->owner == is)
-    {
-        t->owner = t->code = t->data = 0;
-        t->armed = FALSE;
-    }
-    return 0;
-}
-
-static IPTR cia_able(struct M68KEmuContext *ctx, void *cpu, int chip)
-{
-    ULONG mask = THUNK_D(0);
-    UBYTE old = ctx->cia_icr_enable[chip];
-
-    if (mask & 0x80)
-        ctx->cia_icr_enable[chip] |= mask & 0x1F;
-    else
-        ctx->cia_icr_enable[chip] &= ~(mask & 0x1F);
-    return old;
+    ULONG bit = (UWORD)THUNK_D(0), is = THUNK_A(1);
+    return m68k_cia_vector(ctx, chip, bit, is, add);
 }
 
 static IPTR ciaa_AddICRVector(struct M68KEmuContext *ctx, void *cpu) { return cia_vector(ctx, cpu, 0, TRUE); }
 static IPTR ciaa_RemICRVector(struct M68KEmuContext *ctx, void *cpu) { return cia_vector(ctx, cpu, 0, FALSE); }
-static IPTR ciaa_AbleICR(struct M68KEmuContext *ctx, void *cpu) { return cia_able(ctx, cpu, 0); }
+static IPTR ciaa_AbleICR(struct M68KEmuContext *ctx, void *cpu) { return m68k_cia_able(ctx, 0, THUNK_D(0)); }
+static IPTR ciaa_SetICR(struct M68KEmuContext *ctx, void *cpu) { return m68k_cia_set(ctx, 0, THUNK_D(0)); }
 static IPTR ciab_AddICRVector(struct M68KEmuContext *ctx, void *cpu) { return cia_vector(ctx, cpu, 1, TRUE); }
 static IPTR ciab_RemICRVector(struct M68KEmuContext *ctx, void *cpu) { return cia_vector(ctx, cpu, 1, FALSE); }
-static IPTR ciab_AbleICR(struct M68KEmuContext *ctx, void *cpu) { return cia_able(ctx, cpu, 1); }
-static IPTR cia_SetICR(struct M68KEmuContext *ctx, void *cpu) { return 0; }
+static IPTR ciab_AbleICR(struct M68KEmuContext *ctx, void *cpu) { return m68k_cia_able(ctx, 1, THUNK_D(0)); }
+static IPTR ciab_SetICR(struct M68KEmuContext *ctx, void *cpu) { return m68k_cia_set(ctx, 1, THUNK_D(0)); }
 
 static const struct M68KThunkEntry cia_a_tab[] = {
-    { 6, ciaa_AddICRVector }, { 12, ciaa_RemICRVector }, { 18, ciaa_AbleICR }, { 24, cia_SetICR },
+    { 6, ciaa_AddICRVector }, { 12, ciaa_RemICRVector }, { 18, ciaa_AbleICR }, { 24, ciaa_SetICR },
 };
 static const struct M68KThunkEntry cia_b_tab[] = {
-    { 6, ciab_AddICRVector }, { 12, ciab_RemICRVector }, { 18, ciab_AbleICR }, { 24, cia_SetICR },
+    { 6, ciab_AddICRVector }, { 12, ciab_RemICRVector }, { 18, ciab_AbleICR }, { 24, ciab_SetICR },
 };
 
 /* -180: Cause(A1=interrupt): the software interrupt's code runs now, with
@@ -2037,7 +1991,18 @@ static IPTR thunk_exec_UserState(struct M68KEmuContext *ctx, void *cpu)
 /* exec -306: SetSignal(D0=newSignals, D1=signalSet) -> D0=oldSignals */
 static IPTR thunk_exec_SetSignal(struct M68KEmuContext *ctx, void *cpu)
 {
-    return (IPTR)SetSignal(THUNK_D(0), THUNK_D(1));
+    ULONG mask = ~(ULONG)SIGF_M68KEMU;
+
+    return (IPTR)(SetSignal(THUNK_D(0) & mask, THUNK_D(1) & mask) & mask);
+}
+
+/* exec -324: Signal(A1=task, D0=signalSet) */
+static IPTR thunk_exec_Signal(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct Task *task = (struct Task *)m68k_to_host_or_shadow(ctx, THUNK_A(1));
+
+    Signal(task, THUNK_D(0) & ~SIGF_M68KEMU);
+    return 0;
 }
 
 /* Exec lists in the program's memory have 32-bit big-endian links: the
@@ -2365,6 +2330,7 @@ const struct M68KThunkEntry m68kemu_thunks_exec[] = {
     { 408, thunk_exec_OldOpenLibrary },
     { 498, thunk_exec_OpenResource },
     { 180, thunk_exec_Cause },
+    { 162, thunk_exec_SetIntVector },
     { 168, thunk_exec_AddIntServer },
     { 174, thunk_exec_RemIntServer },
     { 414, thunk_exec_CloseLibrary },
@@ -2400,6 +2366,7 @@ const struct M68KThunkEntry m68kemu_thunks_exec[] = {
     { 372, thunk_exec_GetMsg },
     { 378, thunk_exec_ReplyMsg },
     { 306, thunk_exec_SetSignal },
+    { 324, thunk_exec_Signal },
     { 276, thunk_exec_FindName },
     { 522, thunk_exec_RawDoFmt },
     { 558, thunk_exec_InitSemaphore },
@@ -5168,9 +5135,9 @@ static struct Image *image_from_m68k(struct M68KEmuContext *ctx, ULONG mi, int d
             im->ImageData = copy;
         }
     }
-    if (ctx->trace_calls && ctx->cia_trace < 40)
+    if (ctx->trace_calls && ctx->chipset.cia_trace < 40)
     {
-        ctx->cia_trace++;
+        ctx->chipset.cia_trace++;
         bug("[m68kemu] Image %08lx: %d,%d %dx%d depth %d pick %02x onoff %02x data %08lx words %lu: %04x %04x %04x %04x\n",
             (unsigned long)mi, im->LeftEdge, im->TopEdge, im->Width, im->Height, im->Depth, im->PlanePick, im->PlaneOnOff,
             (unsigned long)data, (unsigned long)words,
@@ -8224,14 +8191,217 @@ static IPTR thunk_gfx_BltBitMap_m(struct M68KEmuContext *ctx, void *cpu)
 static IPTR thunk_gfx_WaitTOF_m(struct M68KEmuContext *ctx, void *cpu)
 {
     m68k_window_flags_in(ctx);
-    if (m68k_cia_armed(ctx))
+    if (m68k_chipset_wait_armed(ctx, cpu))
         m68k_delay_ticks(ctx, 1);
     else
         WaitTOF();
     return 0;
 }
 
+/* struct bltnode in guest memory has 32-bit pointers and word alignment. */
+enum { BLIT_NEXT = 0, BLIT_FUNCTION = 4, BLIT_STATUS = 8, BLIT_CLEANUP = 14, BLIT_NODE_SIZE = 18 };
+
+struct M68KBlitWaiter
+{
+    struct M68KBlitWaiter *next;
+    struct Task *task;
+};
+
+static void blit_release_owner(struct M68KBlitter *blt)
+{
+    blt->owner = NULL;
+    if (blt->wait_head)
+        Signal(blt->wait_head->task, SIGF_M68KEMU);
+}
+
+void m68k_blitter_task_drop(struct M68KEmuContext *ctx, struct Task *task)
+{
+    struct M68KBlitter *blt = &ctx->chipset.blitter;
+
+    if (blt->owner == task)
+        blit_release_owner(blt);
+}
+
+static BOOL blit_node_valid(struct M68KEmuContext *ctx, ULONG addr)
+{
+    return !(addr & 1) && m68k_in_mem(ctx, addr, BLIT_NODE_SIZE) &&
+           !m68k_chipset_mapped(addr) && !m68k_chipset_mapped(addr + BLIT_NODE_SIZE - 1);
+}
+
+static BOOL blit_enqueue(struct M68KEmuContext *ctx, struct M68KBlitQueue *queue,
+                         ULONG guest, ULONG graphics)
+{
+    struct M68KBlitQueue list = { NULL, NULL };
+    ULONG slow = guest;
+    BOOL advance_slow = FALSE;
+
+    for (; guest; guest = m68k_read32(ctx, guest + BLIT_NEXT))
+    {
+        struct M68KBlitNode *node;
+
+        /* Reject a cyclic list before exposing any of it to callbacks. */
+        if (!blit_node_valid(ctx, guest) || (list.head && guest == slow))
+            goto invalid;
+        node = AllocVec(sizeof(*node), MEMF_ANY | MEMF_CLEAR);
+        if (!node)
+            goto invalid;
+        node->guest = guest;
+        node->graphics = graphics;
+        if (list.tail)
+            list.tail->next = node;
+        else
+            list.head = node;
+        list.tail = node;
+        if (advance_slow)
+            slow = m68k_read32(ctx, slow + BLIT_NEXT);
+        advance_slow = !advance_slow;
+    }
+    if (!list.head)
+        return FALSE;
+    if (queue->tail)
+        queue->tail->next = list.head;
+    else
+        queue->head = list.head;
+    queue->tail = list.tail;
+    return TRUE;
+
+invalid:
+    m68k_blitter_free_nodes(list.head);
+    return FALSE;
+}
+
+static BOOL blit_call_node(struct M68KEmuContext *ctx, void *cpu, ULONG graphics,
+                           ULONG node, ULONG offset)
+{
+    ULONG code = m68k_read32(ctx, node + offset);
+    ULONG regs[15] = {0};
+
+    if ((code & 1) || !m68k_in_mem(ctx, code, 4) ||
+        m68k_chipset_mapped(code) || m68k_chipset_mapped(code + 3))
+        return FALSE;
+    regs[8] = M68KEMU_CUSTOM_BASE;
+    regs[9] = node;
+    regs[14] = graphics;
+    return M68KEmu_CallBlitNode(ctx, cpu, code, regs);
+}
+
+static void blit_wait_idle(struct M68KEmuContext *ctx)
+{
+    /* A busy blit can only be waiting for DMA to be enabled by another task. */
+    while (ctx->chipset.blitter.busy && !ctx->faulted)
+        m68k_delay_ticks(ctx, 1);
+}
+
+static void blit_drain(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct M68KBlitter *blt = &ctx->chipset.blitter;
+
+    if (blt->owner || (!blt->queue[0].head && !blt->queue[1].head))
+        return;
+    blt->owner = FindTask(NULL);
+    blt->draining = TRUE;
+    while (!ctx->faulted)
+    {
+        /* Beam-synchronized work goes first. There is no beam deadline in
+           the synchronous model. Finish a continuing node before advancing. */
+        struct M68KBlitQueue *queue = &blt->queue[blt->queue[1].head != NULL];
+        struct M68KBlitNode *node = queue->head;
+        if (!node)
+            break;
+        queue->head = node->next;
+        if (!queue->head)
+            queue->tail = NULL;
+        if (blit_node_valid(ctx, node->guest))
+        {
+            BOOL again;
+            blit_wait_idle(ctx);
+            do
+            {
+                again = !ctx->faulted &&
+                    blit_call_node(ctx, cpu, node->graphics, node->guest, BLIT_FUNCTION);
+                blit_wait_idle(ctx);
+            } while (again && !ctx->faulted);
+            if (!ctx->faulted && (ctx->mem[node->guest + BLIT_STATUS] & CLEANUP))
+                blit_call_node(ctx, cpu, node->graphics, node->guest, BLIT_CLEANUP);
+        }
+        FreeVec(node);
+    }
+    blt->draining = FALSE;
+    blit_release_owner(blt);
+}
+
+static IPTR thunk_gfx_OwnBlitter(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct M68KBlitter *blt = &ctx->chipset.blitter;
+    struct Task *me = FindTask(NULL);
+
+    if (blt->owner == me)
+        return THUNK_D(0);
+    if (blt->owner || blt->wait_head)
+    {
+        struct M68KBlitWaiter waiter = { NULL, me };
+        if (blt->wait_tail)
+            blt->wait_tail->next = &waiter;
+        else
+            blt->wait_head = &waiter;
+        blt->wait_tail = &waiter;
+        while (blt->owner || blt->wait_head != &waiter)
+        {
+            m68k_gil_release(ctx);
+            Wait(SIGF_M68KEMU);
+            m68k_gil_obtain(ctx);
+        }
+        blt->wait_head = waiter.next;
+        if (!blt->wait_head)
+            blt->wait_tail = NULL;
+    }
+    blit_drain(ctx, cpu);
+    blt->owner = me;
+    return THUNK_D(0);
+}
+
+static IPTR thunk_gfx_DisownBlitter(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct M68KBlitter *blt = &ctx->chipset.blitter;
+
+    if (blt->owner == FindTask(NULL) && !blt->draining)
+    {
+        blt->owner = NULL;
+        if (blt->queue[0].head || blt->queue[1].head)
+            blit_drain(ctx, cpu);
+        else
+            blit_release_owner(blt);
+    }
+    return THUNK_D(0);
+}
+
+static IPTR thunk_gfx_WaitBlit(struct M68KEmuContext *ctx, void *cpu)
+{
+    blit_drain(ctx, cpu);
+    blit_wait_idle(ctx);
+    return THUNK_D(0);
+}
+
+static IPTR thunk_gfx_QBlit(struct M68KEmuContext *ctx, void *cpu)
+{
+    if (blit_enqueue(ctx, &ctx->chipset.blitter.queue[0], THUNK_A(1), THUNK_A(6)))
+        blit_drain(ctx, cpu);
+    return THUNK_D(0);
+}
+
+static IPTR thunk_gfx_QBSBlit(struct M68KEmuContext *ctx, void *cpu)
+{
+    if (blit_enqueue(ctx, &ctx->chipset.blitter.queue[1], THUNK_A(1), THUNK_A(6)))
+        blit_drain(ctx, cpu);
+    return THUNK_D(0);
+}
+
 const struct M68KThunkEntry m68kemu_thunks_graphics_manual[] = {
+    { 228, thunk_gfx_WaitBlit },
+    { 276, thunk_gfx_QBlit },
+    { 294, thunk_gfx_QBSBlit },
+    { 456, thunk_gfx_OwnBlitter },
+    { 462, thunk_gfx_DisownBlitter },
     { 270, thunk_gfx_WaitTOF_m },
     { 30, thunk_gfx_BltBitMap_m },
     { 282, thunk_gfx_InitArea_m },

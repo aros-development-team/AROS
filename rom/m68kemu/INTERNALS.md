@@ -87,11 +87,15 @@ stack lowers `stack_bottom` and the Fast region's end together.
 0x000000 - 0x0003FF   Exception vectors (M68KEMU_VECTORS_SIZE)
   0x000004              AbsExecBase (restored every instruction if a program changes it)
   0x000028              LINEA vector (M68K_VEC_LINEA) → RTE_ADDR
-  0x00006C              Level 3 autovector → M68KEMU_VBL_STUB
+  0x000064 - 0x000078   Level 1-6 autovectors → M68KEMU_IRQ_STUB
   0x000100              RTE instruction (RTE_ADDR)
   0x000108              Supervisor trampoline: ADDQ.L #8,SP; JMP (A5) (SV_TRAMP_ADDR)
-  0x000140 - 0x000161   Vertical blank stub (M68KEMU_VBL_STUB, 34 bytes)
-  0x000170 / 0x000174   is_Data / is_Code cells of the VBL server
+  0x000140 - 0x00014F   Interrupt stub (M68KEMU_IRQ_STUB, 16 bytes):
+  0x000140                movem.l d0-d7/a0-a6,-(sp)
+  0x000144                NOP, the host picks the first call (M68KEMU_IRQ_FIRST)
+  0x000146                jsr (a5) (M68KEMU_IRQ_CALL)
+  0x000148                NOP, the host picks the next call (M68KEMU_IRQ_RETURN)
+  0x00014A                movem.l (sp)+,d0-d7/a0-a6; rte (M68KEMU_IRQ_EXIT)
   0x000180              addq.l #4,2(sp); rte (M68KEMU_SKIP4_STUB)
   0x000188              A-line $A0FF, the "unhandled exception" marker (M68KEMU_FAULT_STUB)
 0x000400 - 0x0103FF   Library base region (M68KEMU_LIBBASE_REGION, M68KEMU_LIBBASE_SIZE 64 KB)
@@ -218,8 +222,9 @@ M68KEmu_Execute(ctx):
   6. Plant RTE at 0x100, the Supervisor trampoline at 0x108, LINEA vector → 0x100
   7. Push SENTINEL_ADDR as the program's return address
   8. A0 = argptr, D0 = argsize, A6 = m68k SysBase
-  9. Plant the VBL stub (0x140), SKIP4 (0x180) and FAULT (0x188) stubs,
-     point vectors 2–47 (except 10 and 27) at the FAULT stub, allocate the 8 KB interrupt stack
+  9. Plant the SKIP4 (0x180) and FAULT (0x188) stubs, point vectors 2–47
+     (except 10) at the FAULT stub, then plant the interrupt stub (0x140) and
+     point the level 1–6 autovectors (25–30) at it; allocate the 8 KB interrupt stack
   10. running = TRUE, low_guard = TRUE, m68k_gil_obtain()
   11. while (ctx->running):
         record PC in pc_ring[512]
@@ -367,17 +372,30 @@ After the thunk returns, `willExecute` calls `dispatchSupervisor(ret_addr)`:
 `SuperState()` answers with the current stack pointer and `UserState()` does
 nothing, for the same reason. `StackSwap()` exchanges SP with `stk_Pointer`.
 
-### Vertical Blank Interrupt
+### Exec Interrupts
 
-`AddIntServer(INTB_VERTB, is)` (`thunk_exec_AddIntServer`) records `is_Data` and
-`is_Code` in `ctx->vbl_data/vbl_code` and in the cells at 0x170/0x174; other
-interrupt numbers are ignored. `m68k_vbl_due()` opens `timer.device`
-(`UNIT_ECLOCK`) once and compares `ReadEClock()` with the last tick: the server
-runs at 50 Hz (`vbl_efreq / 50`). The run loop checks every 1024 instructions
-while `ctx->disable` is 0, switches to the interrupt stack when the CPU is in
-user mode, and raises IPL 3; the stub at 0x140 saves D0–D1/A0–A1/A5–A6, loads
-A0 = $DFF000, A1 = `is_Data`, A5 = `is_Code`, A6 = SysBase, calls the server and
-returns with RTE. `RemIntServer(INTB_VERTB)` clears the server. ExecBase's
+`SetIntVector()` records one handler per Paula source and `AddIntServer()`
+inserts a server, by priority, in the chain of its source
+(`m68k_chipset_set_int_vector()`, `m68k_chipset_add_int_server()`); CIA
+resource vectors hang off the PORTS and EXTER chains. `m68k_vbl_due()` opens
+`timer.device` (`UNIT_ECLOCK`) once and latches VERTB in INTREQ at 50 Hz
+(`vbl_efreq / 50`). The run loop advances the chipset clocks every 1024
+instructions and checks the interrupt level before every instruction:
+`m68k_chipset_poll_irq()` raises the IPL of the highest pending and
+enabled level, except a level at or below one already in service
+(`irq_active`). When the CPU takes the autovector, `didJumpToVector()` asks
+`m68k_chipset_irq_vector()` where to go: a guest vector stays in control; at
+the stub, a level with nothing pending returns through the RTE at 0x100, and
+a pending PORTS, COPER, VERTB or EXTER request with no handler is an empty
+server chain, acknowledged before the same RTE; a vector source with no
+handler goes to the FAULT stub. Otherwise the stub runs: at IRQ_FIRST and
+IRQ_RETURN `stepChipsetIRQ()` asks `m68k_chipset_irq_next()` for the next
+call and loads D1 = the pending request mask, A0 = $DFF000, A1 = `is_Data`,
+A5 = `is_Code`, A6 = SysBase before `jsr (a5)`. As in Exec, a server returning
+with the Z flag clear ends its chain; a sole vector handler gets its request
+already acknowledged, and a chain acknowledges its request at the end. When no
+call is left the stub jumps to IRQ_EXIT. A task parked in a native `Wait()`
+runs the same chains on a nested CPU (`M68KEmu_ServiceWaitIRQs()`). ExecBase's
 `VBlankFrequency` and `PowerSupplyFrequency` read 50.
 
 ## Tasks and the Program Lock
@@ -396,7 +414,7 @@ the program's code has a `struct M68KTaskState` (`m68kemu_intern.h`,
 | `ccr_valid`, `ccr_val` | condition codes set by a thunk |
 | `sv_redirect` | pending `Supervisor()` user function |
 | `forbid`, `disable` | the task's Forbid()/Disable() nesting while it does not hold the lock |
-| `semsig` | the signal a released 68k semaphore wakes it with |
+| `cia_port`, `cia_req`, `delay_req` | native timer requests for chipset deadlines during waits |
 | `running` | cleared when a process of the program ends (`Exit()`) |
 | `stash[16]`, `nstash` | tag data translated for a BOOPSI object not made yet |
 
@@ -404,19 +422,31 @@ the program's code has a `struct M68KTaskState` (`m68kemu_intern.h`,
 `emu_task` is set (library setup done by whichever task), `tasks[0]`; then a
 free slot of `tasks[M68KEMU_MAX_TASKS]`, or an `AllocMem()`ed state on
 `more_tasks`, or `ctx->orphan` when even that fails. `m68k_ts_drop()` frees the
-nested CPUs, the signal and the stash when a task is done with the program.
+nested CPUs, timer requests and stash when a task is done with the program.
+The reply port belongs to the native task in that state and uses the
+Exec-reserved `SIGB_M68KEMU`. Guest semaphore handovers use the same bit and
+check the queued request for the grant. Native Exec semaphores use
+`SIGB_SINGLE` independently.
 
 ### The Program Lock
 
 The emulator's state (memory, shadow registry, maps) is shared, so a CPU runs
-68k code only while its task holds `ctx->gil`, a native `SignalSemaphore`.
+68k code only while its task holds `ctx->gil`. Its FIFO wait queue uses
+`SIGF_M68KEMU`. Each waiter checks its own grant after a wake because chipset
+timers and guest semaphore handovers share the bit. Guest `Signal`, `SetSignal`
+and `Wait` mask the bit at the thunk boundary.
+
+Chipset waits register under the GIL before releasing it for native `Wait()`.
+An arming change detaches and signals those waiters once. After taking the GIL
+again they serve any due IRQ and recompute the deadline. The native wait mask
+includes the private bit even when there is no timer deadline.
 
 - `m68k_gil_obtain()` takes the lock and moves the task's saved Forbid()/Disable()
   nesting into `ctx->forbid/disable`; `m68k_gil_release()` saves it back. Exec
   keeps a task's own nesting while it waits; the program's nesting travels with
   the task that owns it, so the other tasks are not forbidden by it.
 - `m68k_gil_yield()` releases and re-obtains the lock between instructions
-  (every 65536) when another task is queued (`ss_QueueCount > 0`) and the program
+  (every 65536) when another task is queued and the program
   has not called Forbid() or Disable().
 - Calls that wait release the lock around the native call: `Wait`, `WaitPort` on
   a native port, `Delay`, `DoIO`, `WaitIO`, `ObtainSemaphore` on a native
@@ -513,8 +543,9 @@ used natively, with the lock released while waiting.
 - `ObtainSemaphore`/`ObtainSemaphoreShared`: taken at once when free, owned by
   the caller, or shared with no owner and no queue; otherwise a 12-byte
   `SemaphoreRequest` (`sr_Waiter` = the caller's m68k Process, bit 0 set for a
-  shared request) is queued and the task waits on its `semsig` with the lock
-  released. `AttemptSemaphore`/`AttemptSemaphoreShared` return FALSE instead.
+  shared request) is queued and the task waits on `SIGF_M68KEMU` with the lock
+  released until the request is granted. `AttemptSemaphore` and
+  `AttemptSemaphoreShared` return FALSE instead.
 - `ReleaseSemaphore`: when the nest count reaches 0, `sem_handover()` grants the
   head of the queue (one exclusive request, or every shared request in a row)
   and signals those tasks.
@@ -1131,6 +1162,12 @@ in before each call (`io_in()`: `io_Command`, `io_Flags`, and per kind
 it (`m68k_ioreq_out()`: `io_Error`, `io_Flags`, `io_Actual` or the time, the
 audio key and length).
 
+A request with a NULL guest reply port owns a private native queue. During
+`OpenDevice` or `DoIO`, the queue can wake the current native caller on
+`SIGB_M68KEMU`. Otherwise it stays in `PA_IGNORE` mode without a task owner.
+For asynchronous replies, `WaitIO` checks completion with the guest lock
+released and calls native `WaitIO` to remove the completed reply.
+
 Only devices in `known_devices[]` open: `timer.device`, `audio.device`,
 `console.device`, `input.device`, `keyboard.device`, `gameport.device`,
 `trackdisk.device`, `clipboard.device`. Anything else fails with
@@ -1292,6 +1329,14 @@ replacement would change which fields a program sees.
   `M68KEMU_TRACE end` records the last 2048 library calls (`ctx->callring`) and
   prints them when the program ends, after 10 seconds in one call, or at 60
   seconds.
+- `Set M68KEMU_TRACE_CHIPSET 1` enables the register histogram for programs
+  launched from that Shell. `SetEnv M68KEMU_TRACE_CHIPSET 1` sets it globally.
+  The interpreter and optional engine count register reads and writes for each
+  program and its guest tasks. Custom byte lanes share a row at the even word
+  address in `$DFF000-$DFF1FE`. CIA mirrors share the canonical address for
+  their register. The serial log shows nonzero rows, busiest first, when the
+  last task using the program's emulation context exits. The trace is off by
+  default.
 - `M68KEMU_CLASSICBORDERS 0` turns off the window growth for the decoration.
 - `M68KEMU_CPU jit` or `auto` runs the program on the optional engine, with one
   line saying so and one with its counters (The Optional Engine, above).

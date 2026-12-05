@@ -52,7 +52,8 @@ def extract_define(source, name, filename):
 KINDS = {'define': extract_define, 'function': extract_function}
 
 # in source order within each file
-INTERN = ('m68kemu_intern.h', [('function', 'm68k_to_host_or_shadow'), ('function', 'm68k_in_mem'), ('function', 'm68k_read16'),
+INTERN = ('m68kemu_intern.h', [('define', 'SIGB_M68KEMU'), ('define', 'SIGF_M68KEMU'),
+                               ('function', 'm68k_to_host_or_shadow'), ('function', 'm68k_in_mem'), ('function', 'm68k_read16'),
                                ('function', 'm68k_read32'), ('function', 'm68k_write_allowed'), ('function', 'm68k_write16'),
                                ('function', 'm68k_write32')])
 TASKS = ('m68kemu_tasks.c', [('define', 'LN_TYPE'), ('define', 'SS_NESTCOUNT'), ('define', 'SS_WAITQUEUE'), ('define', 'SS_OWNER'),
@@ -61,7 +62,8 @@ TASKS = ('m68kemu_tasks.c', [('define', 'LN_TYPE'), ('define', 'SS_NESTCOUNT'), 
                              ('function', 'sem_at_boopsi'), ('function', 'sem_native'), ('function', 'm68k_sem_init'),
                              ('function', 'm68k_sem_obtain'), ('function', 'm68k_sem_release'), ('function', 'm68k_sem_list'),
                              ('function', 'list_addtail'), ('function', 'list_remhead')])
-OPTIONAL = {'SEM_SHADOW_BOBJ', 'SEM_SHADOW_BCLASS', 'sem_at_boopsi'}   # absent before the change: the test then fails at its checks
+# Older source revisions omit these definitions and reach the regression assertions.
+OPTIONAL = {'SIGB_M68KEMU', 'SIGF_M68KEMU', 'SEM_SHADOW_BOBJ', 'SEM_SHADOW_BCLASS', 'sem_at_boopsi'}
 
 
 def value(source, name):
@@ -69,9 +71,9 @@ def value(source, name):
     return int(match[1]) if match else None
 
 
-def run(args, output):
+def prepare(source_root, output):
     output.mkdir(parents=True, exist_ok=True)
-    root = args.source_root / 'rom/m68kemu'
+    root = source_root / 'rom/m68kemu'
     tasks = (root / 'm68kemu_tasks.c').read_text(encoding='latin-1')
     boopsi = (root / 'm68kemu_boopsi.c').read_text(encoding='latin-1')
     mine = value(tasks, 'SEM_SHADOW_BOBJ')
@@ -88,6 +90,11 @@ def run(args, output):
                 if name not in OPTIONAL:
                     raise
         (output / inc).write_text('\n'.join(text), encoding='latin-1')
+    return mine is None
+
+
+def run(args, output):
+    no_sem_at_boopsi = prepare(args.source_root, output)
     command = shlex.split(args.cxx) + [
         '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
         '-g', '-O1', '-I' + str(output),
@@ -96,7 +103,7 @@ def run(args, output):
     ]
     if args.sanitize:
         command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
-    if mine is None:
+    if no_sem_at_boopsi:
         command += ['-DNO_SEM_AT_BOOPSI']
     # Argument lists avoid a shell; the developer selects the compiler.
     subprocess.run(command, check=True)  # nosec B603

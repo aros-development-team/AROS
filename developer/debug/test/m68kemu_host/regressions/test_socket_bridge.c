@@ -71,7 +71,7 @@ struct Library { UWORD lib_Version; };
 struct M68KEmuContext {
     UBYTE *mem;
     ULONG mem_size;
-    BOOL low_guard, trace_calls;
+    BOOL low_guard, trace_calls, faulted;
     UWORD num_libs, num_m68klibs;
     ULONG socket_base;
     struct { char name[64]; ULONG base, reopen; } m68klibs[1];
@@ -85,7 +85,7 @@ struct M68KTaskState {
     ULONG tail_pc, tail_d0, tail_a0, tail_a6;
 };
 struct M68KThunkEntry { UWORD lvo; IPTR (*fn)(struct M68KEmuContext *, void *); };
-struct Regs { ULONG d[8], a[8]; };
+struct Regs { ULONG d[8], a[8], vbr; UWORD sr; };
 #define THUNK_D(n) (((struct Regs *)cpu)->d[n])
 #define THUNK_A(n) (((struct Regs *)cpu)->a[n])
 
@@ -287,19 +287,27 @@ static ULONG SocketBaseTagList(struct TagItem *t)
     return 1;
 }
 static BOOL cia_mock, cia_due, cia_on;
-static ULONG cia_clock, cia_at, cia_extra, cia_signal;
+static ULONG cia_clock, cia_at, cia_extra, cia_signal, cia_vbr;
 static unsigned cia_calls, wait_calls, window_syncs;
-static BOOL wait_saw_sync, cia_unlocked, cia_close_base;
+static BOOL wait_saw_sync, cia_unlocked, cia_close_base, cia_fault;
+static void *cia_cpu;
 
-static BOOL m68k_cia_armed(struct M68KEmuContext *ctx)
+static ULONG M68KEmu_GetVBR(void *cpu)
 {
-    (void)ctx;
-    return cia_on;
+    return ((struct Regs *)cpu)->vbr;
 }
 
-static ULONG m68k_cia_next_us(struct M68KEmuContext *ctx)
+static UWORD M68KEmu_GetSR(void *cpu)
+{
+    return ((struct Regs *)cpu)->sr;
+}
+
+static ULONG m68k_chipset_wait_us(struct M68KEmuContext *ctx, ULONG vbr, unsigned ipl)
 {
     (void)ctx;
+    cia_vbr = vbr;
+    if (!cia_on || ipl >= 2)
+        return UINT32_MAX;
     return cia_due ? 0 : cia_at - cia_clock;
 }
 
@@ -311,17 +319,20 @@ static ULONG m68k_eclock_now(struct M68KEmuContext *ctx, ULONG *freq)
     return cia_clock;
 }
 
-static void m68k_cia_service(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
+static void M68KEmu_ServiceWaitIRQs(struct M68KEmuContext *ctx, void *cpu)
 {
-    (void)ctx;
-    (void)ts;
     cia_unlocked |= !gil_held;
-    if (cia_on && cia_due)
+    if (cia_on && cia_due && ((M68KEmu_GetSR(cpu) >> 8) & 7) < 2)
     {
+        cia_cpu = cpu;
         cia_calls++;
         cia_on = FALSE;
+        if (cia_fault)
+            ctx->faulted = TRUE;
         if (cia_close_base)
         {
+            struct M68KTaskState *ts = m68k_ts(ctx);
+
             ts->sock_base = NULL;
             ts->sock_generation++;
         }
@@ -349,7 +360,7 @@ static LONG WaitSelect(LONG n, fd_set *r, fd_set *w, fd_set *e, struct timeval *
     {
         ULONG duration = t ? (ULONG)t->tv_sec * 1000000 + (ULONG)t->tv_usec : 0;
 
-        wait_saw_sync = window_syncs > wait_calls;
+        wait_saw_sync &= window_syncs == wait_calls + 1;
         wait_calls++;
         if (m)
             *m = maskin & cia_signal;
@@ -757,6 +768,8 @@ static void test_wait_services(void)
 
     reset();
     cia_mock = cia_on = TRUE;
+    cia_calls = wait_calls = window_syncs = 0;
+    wait_saw_sync = TRUE;
     cia_clock = 0xFFFFFF00u;
     cia_at = cia_clock + 400;
     cia_extra = 50;
@@ -764,6 +777,7 @@ static void test_wait_services(void)
     R.a[0] = read_set;
     R.a[3] = timeout;
     R.d[1] = mask;
+    R.vbr = 0x1600;
     w32(read_set, 1u << 3);
     w32(timeout, 0);
     w32(timeout + 4, 1000);
@@ -771,6 +785,8 @@ static void test_wait_services(void)
     CHECK(call_socket(126) == 0 && wait_calls == 2 && cia_calls == 1 &&
           !blocked_with_gil && !cia_unlocked && wait_saw_sync,
           "WaitSelect services an armed timer with the lock held and syncs before each native wait");
+    CHECK(cia_vbr == 0x1600 && cia_cpu == &R,
+          "WaitSelect uses the guest CPU for the chipset deadline and IRQ service");
     CHECK(tvin.tv_sec == 0 && tvin.tv_usec == 550 && T_ISSET(3, &rin) &&
           maskin == 0x100 && r32(mask) == 0 && r32(timeout + 4) == 1000,
           "the retry restores its inputs and spends only the remaining caller timeout");
@@ -780,6 +796,7 @@ static void test_wait_services(void)
     cia_at = cia_clock;
     cia_signal = 0x100;
     cia_calls = wait_calls = window_syncs = 0;
+    wait_saw_sync = TRUE;
     R.d[1] = mask;
     w32(mask, cia_signal);
     CHECK(call_socket(126) == 0 && wait_calls == 1 && cia_calls == 1 &&
@@ -788,8 +805,38 @@ static void test_wait_services(void)
 
     reset();
     cia_signal = 0;
+    cia_on = cia_due = TRUE;
+    cia_calls = wait_calls = window_syncs = 0;
+    wait_saw_sync = TRUE;
+    R.a[3] = timeout;
+    R.sr = 0x2200;
+    CHECK(call_socket(126) == 0 && wait_calls == 1 && cia_calls == 0 &&
+          tvin.tv_sec == 0 && tvin.tv_usec == 1000 && wait_saw_sync,
+          "CIA-A masked by the guest IPL does not shorten the caller timeout");
+
+    reset();
+    cia_calls = wait_calls = window_syncs = 0;
+    wait_saw_sync = TRUE;
+    R.a[3] = timeout;
+    cia_due = FALSE;
+    cia_at = cia_clock + 1000;
+    CHECK(call_socket(126) == 0 && wait_calls == 1 && cia_calls == 1 &&
+          tvin.tv_sec == 0 && tvin.tv_usec == 1000 && wait_saw_sync,
+          "CIA-A due at the caller timeout is serviced before returning");
+
+    reset();
+    cia_on = cia_due = cia_fault = TRUE;
+    cia_at = cia_clock;
+    cia_calls = wait_calls = window_syncs = 0;
+    CHECK(call_socket(126) == 0 && ctx.faulted && wait_calls == 1 && cia_calls == 1,
+          "a fault in the CIA handler ends an otherwise indefinite wait");
+    ctx.faulted = cia_fault = FALSE;
+
+    reset();
+    cia_signal = 0;
     cia_on = cia_due = cia_close_base = TRUE;
-    cia_calls = wait_calls = 0;
+    cia_calls = wait_calls = window_syncs = 0;
+    wait_saw_sync = TRUE;
     CHECK(call_socket(126) == 0xFFFFFFFFu && wait_calls == 1 && cia_calls == 1 &&
           r32(ERRNO_CELL) == EBADF,
           "closing the socket base in a CIA callback aborts a timer-only retry");

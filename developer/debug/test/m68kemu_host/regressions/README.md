@@ -1519,13 +1519,18 @@ unknown name and no name, `SemaphoreList`, the three lists that stay empty,
 and the unchanged cases: `LibList`, `DeviceList` and `ResourceList`, and a
 list in the program's memory.
 
-The fixture prints a `FAIL:` line for a failed check, the `layout`, `nesting`
-and `lookup` group lines and a final `execbase private: 69 checks, <n> failed`
+The GIL signal checks suspend a waiter, send guest `SIGF_SINGLE`, inject a
+private timer wake, then release the lock. They check that the waiter needs
+the handover and still receives the guest signal. The fixture also exercises
+the native masks and the guest-visible result of `Signal()` and `SetSignal()`.
+
+The fixture prints a `FAIL:` line for a failed check, the `layout`, `nesting`,
+`lookup` and `GIL signals` group lines and a final `execbase private` summary
 line. Its exit status is 1 when any check failed, which make reports as an
 error. On a tree that maps the five lists to the native ExecBase, the runner
 prepares the functions that exist, the fixture stands in for the missing ones
 the way that tree behaves (the lists registered as shadows, nothing written,
-no count kept), and 62 of the 69 checks fail. Sanitized runs disable leak
+no count kept). Sanitized runs disable leak
 detection by default; `ASAN_OPTIONS` can override it.
 
 `--prepare-only --build-dir /tmp/execbase-private` emits the actual
@@ -1871,10 +1876,12 @@ Run `make test-audio-paula-dma-enable` or `make test-audio-paula-dma-enable-sani
 `developer/debug/test/m68kemu_host`. The runner accepts `--source-root`
 for running the same fixture against a separate baseline tree.
 
-The real Paula register handler drives recording Exec calls. The fixture
-checks playback when only the channel bit is set, explicit master
-clear and re-enable, and initial and repeat sample spans at the chip
-RAM boundary, including the zero-length register encoding.
+On the chipset series, the fixture drives the same scenarios through
+the chipset bus callbacks with recording native I/O. It checks playback
+when only the channel bit is set, explicit master clear and re-enable,
+and initial and repeat sample spans at the chip RAM boundary, including
+the zero-length register encoding. The older bridge runs through its
+original standalone C fixture.
 
 ## audio-native-waitcycle
 
@@ -2098,3 +2105,143 @@ refuse `NULL` and an unmarked mock lock with an invalid handler port. The
 fixture uses opaque tokens and mock native locks and ports.
 Sanitized runs disable leak detection by default. `ASAN_OPTIONS` can
 override it.
+
+## Custom chip and CIA bus parity
+
+Run from the repository root.
+
+```sh
+make -C developer/debug/test/m68kemu_host test-chipset-bus
+make -C developer/debug/test/m68kemu_host test-chipset-bus-sanitize
+make -C developer/debug/test/m68kemu_host test-chipset-bus \
+    CHIPSET_BUS_ARGS='--source-root /path/to/aros-master'
+```
+
+The ordinary target is part of the host Makefile's `test` target. It needs
+Python 3.9+ and a C++20 compiler. The optional sanitizer target uses ASan
+and UBSan. `PYTHON` and `CXX` select the tools. `CHIPSET_BUS_ARGS` passes
+runner options to either target.
+
+The fixture includes observations derived from master at `9a0c82c1` and
+regressions for later chipset changes. The sequence covers custom and CIA byte
+and word accesses, beam rollover, IRQ priority and cadence, CIA masks and
+timer deadlines, Paula DMA requests and isolation between contexts.
+The runner uses the chipset module when present. For master it extracts the
+equivalent clock, CIA and Paula code from their original files. Both paths
+use the selected tree's CPU callbacks and interrupt polling code with a
+fake CPU state, deterministic E clock and recording audio I/O. The
+fixture needs neither a native SDK nor a Moira checkout.
+
+The runner also accepts `--source-root` directly. Use
+`--prepare-only --build-dir /tmp/chipset-bus` to retain the selected
+production excerpts without invoking a compiler.
+
+## Paula native audio requests
+
+```sh
+make -C developer/debug/test/m68kemu_host test-paula-beginio
+make -C developer/debug/test/m68kemu_host test-paula-beginio-sanitize
+make -C developer/debug/test/m68kemu_host test-paula-beginio \
+    CHIPSET_BUS_ARGS='--source-root /path/to/aros-at-cbfa7f45'
+```
+
+These targets select the Paula cases from the chipset bus fixture. The
+audio.device stub records flags, period and volume at BeginIO entry.
+The SendIO and DoIO stubs overwrite flags as Exec does. DMA writes must
+arrive with ADIOF_PERVOL and controls must carry ADIOF_PERVOL | IOF_QUICK.
+The checks cover the initial write, later writes and changes to period
+and volume while DMA is active. A quick period or volume update must
+skip WaitIO. The delayed flush exercises the shared control path after
+the device clears IOF_QUICK and checks reply signalling and GIL restoration.
+At `cbfa7f45`, the device sees zero flags on writes and only IOF_QUICK on
+controls. No Moira checkout or native audio device is required.
+
+## Chipset register histogram
+
+```sh
+make -C developer/debug/test/m68kemu_host test-chipset-regtrace
+make -C developer/debug/test/m68kemu_host test-chipset-regtrace-sanitize
+make -C developer/debug/test/m68kemu_host test-chipset-regtrace \
+    CHIPSET_REGTRACE_ARGS='--source-root /path/to/aros-at-a946d89f'
+```
+
+The host `test` target runs the ordinary fixture. The sanitizer target adds
+ASan and UBSan. Both use the selected tree's chipset module, interpreter
+memory callbacks and optional engine callbacks with a small stand-in for the
+CPU state. The fixture captures `bug()` output and controls the DOS trace
+setting. It needs Python 3.9+ and a C++20 compiler.
+
+The same checks run on the base and candidate. They cover default silence,
+normal register values, custom byte lanes and ignored writes, CIA mirrors,
+per-program isolation, and the complete sorted report at context close. The
+fixture also runs both Workbench launch paths and checks that the trace
+setting is read once before the startup message is queued. A second start
+still resets DMACON and preserves the trace choice. The runner accepts
+`--prepare-only --build-dir /tmp/chipset-regtrace` for extraction without
+compiling. The fixture needs no Moira checkout.
+
+## Chipset blitter
+
+```sh
+make -C developer/debug/test/m68kemu_host test-chipset-blitter
+make -C developer/debug/test/m68kemu_host test-chipset-blitter-sanitize
+make -C developer/debug/test/m68kemu_host test-chipset-blitter \
+    CHIPSET_BLITTER_ARGS='--source-root /path/to/aros-at-a946d89f'
+```
+
+The fixture exercises the production custom register callbacks against
+independently computed results for copy, all 256 minterms, shifts,
+overlapping descending copy, fill and lines in all octants. It also checks
+chip and mapping boundaries, OCS/ECS size fields, DMA enable, BBUSY, BZERO
+and level-3 interrupt dispatch. The graphics tests select the guest LVOs from
+the production tables. A controlled nested callback stand-in checks
+ownership, queue order, guest callback registers, continuation through Z,
+cleanup and waiting. Both revisions run the same assertions.
+
+The ordinary target is part of `test`. It uses Python 3 and a C++20 compiler.
+Use `--prepare-only --build-dir /tmp/blitter` to prepare the fixture without
+compiling it.
+
+## Chipset interrupts in guest child tasks
+
+Run from the repository root.
+
+```sh
+make -C developer/debug/test/m68kemu_host test-child-irq
+make -C developer/debug/test/m68kemu_host test-child-irq-sanitize
+make -C developer/debug/test/m68kemu_host test-child-irq \
+    CHILD_IRQ_ARGS='--suite child-irq --source-root /path/to/aros-at-a5e0f148 --moira-root /path/to/Moira'
+```
+
+The ordinary target is part of `test`. It uses Python 3, a C++20 compiler
+and Moira from `rom/m68kemu/Moira` in the selected source tree. Use
+`--moira-root` to point to a separate checkout. `CHILD_IRQ_ARGS` passes
+runner options to either target. Use `--prepare-only --build-dir /tmp/child-irq`
+to extract the selected Wait code without invoking a compiler.
+
+The original cases run a real Moira child CPU after its mock parent has
+registered the handler and stopped. They exercise VBlank under `Forbid()`,
+two timed VBlank deliveries during an Exec `Wait()`, and a one-shot CIA-A
+interrupt on a runnable child. The fixture checks the supervisor IPL,
+the guest lock owner, and the callback's CPU context. A deterministic host
+clock and timer replace the native timer device. The runner reports each
+case and exits 1 if any case fails. All three are expected to fail on
+`a5e0f148`.
+
+## Chipset sources armed during Wait
+
+```sh
+make -C developer/debug/test/m68kemu_host test-chipset-wait-arm
+make -C developer/debug/test/m68kemu_host test-chipset-wait-arm-sanitize
+make -C developer/debug/test/m68kemu_host test-chipset-wait-arm \
+    CHILD_IRQ_ARGS='--source-root /path/to/aros-at-a946d89f --moira-root /path/to/Moira'
+```
+
+The child IRQ fixture also runs four cross-task cases in `test`. When task A
+enters its native Wait, the simulated scheduler runs task B under the GIL.
+Task B installs a VBlank server, enables VBlank in INTENA, or starts a CIA-A
+timer. In the fourth case a VBlank timer is already scheduled, and task B
+starts a CIA-A timer with an earlier deadline. The same cases run against
+either source tree. They check the first guest IRQ's level and simulated
+delivery time, one private wake per arming sequence, and the guest Wait
+return mask. All four are expected to fail on `a946d89f`.

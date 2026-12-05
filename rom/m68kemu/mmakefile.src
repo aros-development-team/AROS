@@ -55,6 +55,7 @@ M68KEMU_FILES := \
     m68kemu_tags \
     m68kemu_icon \
     m68kemu_tasks \
+    m68kemu_chipset \
     m68kemu_devices \
     m68kemu_boopsi \
     m68kemu_socket \

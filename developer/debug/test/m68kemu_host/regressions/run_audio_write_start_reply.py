@@ -26,10 +26,14 @@ def prepare(root, output):
 
     intern = (root / 'rom/m68kemu/m68kemu_intern.h').read_text()
     fields = re.search(r'struct M68KIoMap\s*\{[^}]*\}', intern, re.S).group()
-    (output / 'audio_map.inc').write_text(fields + ';\n')
+    separate_paula = '#define FIXTURE_SEPARATE_PAULA 1\n' if 'm68k_paula_holder(' in source else ''
+    (output / 'audio_map.inc').write_text(separate_paula + fields + ';\n')
     # The stubs supply the host Exec calls. Keep the device map, dispatch
     # table and the request paths wired together as in production.
     bridge = source[source.index('void *shadow_lookup'):]
+    signal = re.search(r'^#define SIGB_M68KEMU [^\n]+', intern, re.M)
+    if signal:
+        bridge = signal[0] + '\n' + bridge
     (output / 'audio_bridge.inc').write_text(bridge)
     thunks = (root / 'rom/m68kemu/m68kemu_thunks.c').read_text()
     names = ('thunk_exec_GetMsg', 'thunk_exec_WaitPort')

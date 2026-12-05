@@ -12,6 +12,7 @@
 #include <exec/ports.h>
 #include <dos/bptr.h>
 
+#include "m68kemu_chipset.h"
 #include "m68kemu_engine.h"            /* the interface of the optional engine (m68kemu_engine.c) */
 
 struct M68KEmuLibBase
@@ -42,10 +43,6 @@ struct M68KLibraryRecord
 #define RGN_CHIP 0
 #define RGN_FAST 1
 #define M68KEMU_CHIP_END 0x200000
-#define M68KEMU_CIA_BASE    0xBFD000    /* CIA-B page, CIA-A page */
-#define M68KEMU_CIA_END     0xBFF000
-#define M68KEMU_CUSTOM_BASE 0xDFF000
-#define M68KEMU_CUSTOM_END  0xE00000
 struct M68KHeapRegion
 {
     ULONG start, end;           /* address range */
@@ -61,6 +58,25 @@ struct M68KHeapRegion
 struct M68KThunkEntry;
 struct RDArgs;
 struct M68KBitmapPlanes;
+struct M68KGilWaiter;
+struct M68KEngineCPURef;
+struct M68KChipsetWaiter;
+
+struct M68KGil
+{
+    struct Task *owner;
+    struct M68KGilWaiter *head, *tail;
+    ULONG guard;
+    ULONG depth;                /* used by the owner only */
+};
+
+/* m68kemu's private wakeups use exec signal bit 2: exec reserves bits 0-15
+   (tc_SigAlloc = 0xFFFF), and AROS leaves bit 2 unused, so the emulator never
+   spends one of the program's 16 user bits on its own bookkeeping. */
+#ifndef SIGB_M68KEMU
+#define SIGB_M68KEMU 2
+#define SIGF_M68KEMU (1L << SIGB_M68KEMU)
+#endif
 
 #define M68KEMU_MAX_LIBS        64
 #define M68KEMU_MAX_LVO         512
@@ -85,7 +101,6 @@ struct M68KFakeLibBase
 #define M68KEMU_MAX_NEST  8
 #define M68KEMU_MAX_TASKS 32
 struct timerequest;
-struct M68KPaula;
 
 struct M68KTaskState
 {
@@ -104,11 +119,10 @@ struct M68KTaskState
     UBYTE   ccr_val;
     ULONG   sv_redirect;                  /* Supervisor() user function, 0 = none */
     LONG    forbid, disable;              /* its nesting while it does not hold the program's lock */
-    BYTE    semsig;                       /* the signal a released semaphore wakes it with, -1 = none */
     BOOL    running;                      /* a process of the program ends when this is cleared (the program itself: ctx->running) */
     APTR    stash[16];                    /* tag data translated for an object not made yet */
     UWORD   nstash;
-    struct MsgPort *cia_port;             /* timer.device requests that wake its waits for CIA timers */
+    struct MsgPort *cia_port;             /* timer.device requests for chipset IRQs while waiting */
     struct Library *sock_base;            /* bsdsocket.library: this task's native SocketBase (m68kemu_socket.c) */
     ULONG   sock_generation;              /* changes when the native base closes */
     ULONG   sock_opens;                   /* successful guest opens by this task */
@@ -160,9 +174,6 @@ struct M68KEmuContext
 
     /* Vertical blank interrupt server (AddIntServer INTB_VERTB): the one
        server programs install for timing; raised as a level 3 autovector */
-    #define M68KEMU_VBL_STUB     0x140   /* 68k stub: save, call server, restore, rte */
-    #define M68KEMU_VBL_DATA     0x170   /* cell: is_Data (the stub is 34 bytes, 0x140-0x161) */
-    #define M68KEMU_VBL_CODE     0x174   /* cell: is_Code */
     /* Default exception handling: a MOVEC the core does not implement is
        skipped (addq.l #4,2(sp); rte), any other exception a program did not
        install a handler for stops the emulation with a message */
@@ -170,7 +181,6 @@ struct M68KEmuContext
     #define M68KEMU_FAULT_STUB   0x188
     ULONG   last_exc;
     ULONG   last_exc_pc;
-    ULONG   cia_trace;
     BOOL    pc_exit_dumped;
 
     /* Planar bitplanes behind the program's screen: classic programs draw
@@ -268,8 +278,9 @@ struct M68KEmuContext
     BOOL    trace_end;          /* M68KEMU_TRACE=end: the last library calls, printed when the program ends */
     struct { const char *lib; ULONG lvo, d0, d1, a0, a1, ret, from; } callring[2048];
     ULONG   callring_pos;
-    struct SignalSemaphore gil;  /* held by the task whose CPU runs the program's code */
+    struct M68KGil gil;          /* held by the task whose CPU runs the program's code */
     struct Task *this_task;     /* native task last published in the guest ExecBase */
+    struct M68KChipsetWaiter *chipset_waiters;  /* native Wait calls, under the GIL */
     LONG    forbid;             /* Forbid() nesting of the task holding it */
     LONG    disable;            /* Disable() nesting: no vertical blank meanwhile */
     LONG    num_children;       /* the program's processes still running */
@@ -288,31 +299,8 @@ struct M68KEmuContext
     APTR    windowptr_native;   /* the native process's own pr_WindowPtr, restored at the end */
     BOOL    windowptr_set;
 
-    /* CIA-A ($BFE001, odd bytes) and CIA-B ($BFD000, even bytes): ports,
-       timers and TOD derived from the E clock on every read; writes only
-       keep latches and control registers. */
-    struct { UWORD ta_latch, tb_latch; UBYTE cra, crb, pra, prb, ddra, ddrb; ULONG tod_base; } cia[2];
-    /* CIA timer interrupts (AddICRVector on the cia resources): a running
-       timer that reaches zero runs the vector's code, as a level 6
-       autovector while 68k code runs, from the thunk the program waits in
-       otherwise */
-    #define M68KEMU_CIA_STUB     0x190   /* 68k stub (34 bytes, 0x190-0x1B1) */
-    #define M68KEMU_CIA_DATA     0x1B4   /* cell: is_Data of the firing vector */
-    #define M68KEMU_CIA_CODE     0x1B8   /* cell: is_Code */
-    struct M68KCiaTimer { ULONG owner, code, data, next_e, period; BOOL armed; } cia_timer[2][2];
-    UBYTE   cia_icr_enable[2];
-    BOOL    cia_irq;            /* level 6 asserted, waiting for the stub to start */
-    ULONG   cia_count;
-    struct M68KPaula *paula;    /* the audio registers, forwarded to audio.device */
-    ULONG   vbl_code;
-    ULONG   vbl_data;
-    BOOL    vbl_irq;            /* level 3 asserted, waiting for the stub to start */
-    ULONG   vbl_count;
+    struct M68KChipset chipset;
     ULONG   irq_stack_top;      /* containment stack for the interrupt frame in user mode */
-    APTR    vbl_timerport;
-    APTR    vbl_timerio;
-    ULONG   vbl_last_lo, vbl_last_hi;
-    ULONG   vbl_efreq;
 
     /* Native BPTRs (file handles, locks, seglists) the m68k side holds, by
        index: a native BPTR is a 64-bit pointer and does not fit a register */
@@ -382,11 +370,6 @@ struct M68KEmuContext
     char    program_name[256];
 
 
-    /* Custom chip beam position counter (PAL: 313 lines × 227 clocks) */
-    UWORD   beam_v;     /* vertical position 0-312 */
-    UBYTE   beam_h;     /* horizontal position 0-226 */
-    UBYTE   beam_lof;   /* long frame flag (toggled each frame) */
-
     /* The optional engine (m68kemu_engine.c): it runs the program's code
        between the instructions the interpreter has to take. All of this
        stays 0 without M68KEMU_CPU. */
@@ -395,6 +378,8 @@ struct M68KEmuContext
     #define M68KCPU_AUTO        3   /* auto: the engine when it is there and works */
     UBYTE   eng_mode;               /* what M68KEMU_CPU asked for, 0 when it is not set */
     BOOL    eng_run;                /* this run uses the engine */
+    BOOL    eng_active;             /* an engine slice may be blocked in a host write */
+    BOOL    eng_invalidate_pending;
     BOOL    eng_fault;              /* the engine failed: the result of the run is 20 */
     BOOL    eng_map_ok;             /* the map tells the engine all the host has to see */
     BOOL    eng_cpu_said;           /* "no engine CPU for a task" was reported */
@@ -405,6 +390,7 @@ struct M68KEmuContext
     struct Library *eng_base;
     const struct M68KEngOps *eng_ops;
     struct M68KEngDomain *eng_domain;
+    struct M68KEngineCPURef *eng_retired;
     struct M68KEngHost eng_host;
     struct M68KEngMap eng_map;
     ULONG   eng_plane_lo, eng_plane_hi;     /* the bitplane range the map has */
@@ -457,28 +443,20 @@ void  m68k_bptr_drop(struct M68KEmuContext *ctx, ULONG v);
 ULONG m68k_native_out(struct M68KEmuContext *ctx, APTR p);
 void  m68k_low_write_trap(struct M68KEmuContext *ctx, ULONG addr, const char *who);
 void  m68k_planar_touch(struct M68KEmuContext *ctx, ULONG addr, ULONG nbytes);
-void  m68k_cia_timer_control(struct M68KEmuContext *ctx, int chip, int timer, UBYTE cr);
-BOOL  m68k_cia_armed(struct M68KEmuContext *ctx);
-ULONG m68k_cia_next_us(struct M68KEmuContext *ctx);
-BOOL  m68k_cia_due(struct M68KEmuContext *ctx, ULONG *code, ULONG *data);
-void  m68k_cia_service(struct M68KEmuContext *ctx, struct M68KTaskState *ts);
 void  m68k_window_flags_in(struct M68KEmuContext *ctx);
 ULONG m68k_wait_sigs(struct M68KEmuContext *ctx, ULONG sigs);        /* m68kemu_tasks.c */
 void  m68k_delay_ticks(struct M68KEmuContext *ctx, ULONG ticks);
 void  m68k_ts_timers_free(struct M68KTaskState *ts);
-void  m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io);   /* m68kemu_devices.c */
-void  m68k_paula_write(struct M68KEmuContext *ctx, UWORD reg, UWORD val);
-UWORD m68k_paula_dmacon(struct M68KEmuContext *ctx);
-void  m68k_paula_free(struct M68KEmuContext *ctx);
 void  m68k_audio_cleanup(struct M68KEmuContext *ctx);
 BOOL  m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);
-BOOL  m68k_vbl_due(struct M68KEmuContext *ctx);
-void  m68k_vbl_close(struct M68KEmuContext *ctx);
-ULONG m68k_eclock_now(struct M68KEmuContext *ctx, ULONG *freq);
 void  m68k_watchdog_start(struct M68KEmuContext *ctx);
 void  m68k_log(struct M68KEmuContext *ctx, const char *fmt, ...);
 void  m68k_sync_windowptr(struct M68KEmuContext *ctx);
+ULONG M68KEmu_GetVBR(void *cpu);
 ULONG M68KEmu_Call68k(struct M68KEmuContext *ctx, void *outer_cpu, ULONG entry, const ULONG regs[15]);
+BOOL  M68KEmu_CallBlitNode(struct M68KEmuContext *ctx, void *outer_cpu, ULONG entry,
+                          const ULONG regs[15]);
+void  M68KEmu_ServiceWaitIRQs(struct M68KEmuContext *ctx, void *cpu);
 void  M68KEmu_FreeNestCpus(struct M68KEmuContext *ctx, struct M68KTaskState *ts);
 void  M68KEmu_StopCpu(struct M68KEmuContext *ctx, void *cpu);
 void  m68k_restore_windowptr(struct M68KEmuContext *ctx);
@@ -498,6 +476,7 @@ ULONG M68KEmu_EngineWrite(APTR host_domain, APTR host_cpu, ULONG addr, ULONG wid
 /* m68kemu_tasks.c */
 struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx);       /* this task's state, made on first use */
 struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task);   /* NULL: not a task of the program */
+void  m68k_chipset_wake_waiters(struct M68KEmuContext *ctx);
 void  m68k_ts_main(struct M68KEmuContext *ctx);
 void  m68k_ts_drop(struct M68KEmuContext *ctx);
 void  m68k_context_hold(struct M68KEmuContext *ctx);
@@ -517,6 +496,8 @@ void  m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG
 /* IDNestCnt and TDNestCnt of the program's ExecBase follow ctx->disable and ctx->forbid */
 void  m68k_nest_counts(struct M68KEmuContext *ctx);
 void  m68k_gil_release(struct M68KEmuContext *ctx);
+void  m68k_gil_hold(struct M68KEmuContext *ctx);     /* the lock alone, for a task leaving the program */
+void  m68k_gil_unhold(struct M68KEmuContext *ctx);
 void  m68k_gil_yield(struct M68KEmuContext *ctx);
 BOOL  m68k_port_is_68k(struct M68KEmuContext *ctx, ULONG mport);
 ULONG m68k_port_getmsg(struct M68KEmuContext *ctx, ULONG mport);

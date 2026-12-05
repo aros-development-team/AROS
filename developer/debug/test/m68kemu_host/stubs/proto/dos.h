@@ -10,6 +10,7 @@ struct DosLibrary { struct Library lib; };
 /* The core host tests have no native DOS seglists or process IoErr. */
 static inline LONG GetSegListInfo(BPTR, const struct TagItem *) { return 0; }
 static inline BOOL UnLoadSeg(BPTR) { return FALSE; }
+static inline LONG IoErr(void) { return 0; }
 static inline SIPTR SetIoErr(SIPTR) { return 0; }
 
 #define MatchEnd(ap) ((void)0)
