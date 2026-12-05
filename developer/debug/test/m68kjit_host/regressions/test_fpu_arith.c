@@ -26,7 +26,7 @@ static void check_fpu_arith_vectors(unsigned count, ULONG accrued)
         fclose(input);
         return;
     }
-    CHECK(ops->caps == M68KENG_CAP_BASE && ops->fpu_profile == M68KENG_FPU_PROFILE_NONE);
+    CHECK((ops->caps & M68KENG_CAP_BASE) != 0);
     m68kjit_test_enable_fpu(m.d);
     set(m.c, M68KENG_REG_SR, 0x271F);
     for (;;)

@@ -11,7 +11,8 @@ aarch64, x86_64 and riscv64. Each one's is in `arch/<cpu>-all/m68kjit`.
 ## What it is
 
 The interface between the two libraries is the one `m68kemu.library` has
-for an engine, version 1.1 with the 1.0 base profile:
+for an engine, version 1.1, with the 1.0 base profile and the MC68040
+FPU profile:
 `rom/m68kemu/m68kemu_engine.h`, specified in
 `rom/m68kemu/ENGINE.md`. The library has one function, `M68KJit_GetEngine()`
 at LVO -30, which returns a table of twelve operations: the nine of the
@@ -59,8 +60,13 @@ The checks are in `developer/debug/test/m68kjit_host` (on a host) and
 ## What it covers
 
 The base profile is for one processor, in supervisor mode with the interrupt
-stack, the mode `m68kemu.library` gives every CPU. It has no FPU, no MMU
-and no interrupts of its own. An instruction outside what it translates
+stack, the mode `m68kemu.library` gives every CPU. It has no MMU and no
+interrupts of its own. A domain created with the FPU profile also executes
+the MC68040 FPU instructions in software (`rom/m68kemu/ENGINE.md`,
+section 2), outside translated blocks; an instruction that would raise an
+enabled arithmetic FP exception is declined before it does anything, and
+BSUN and a taken FTRAPcc end the run for the host. A domain without the
+profile stops at every FPU instruction with the LC040 Line-F exception. An instruction outside what it translates
 ends the run before anything of it is done, and the host executes it.
 
 The engine declines a division whose divisor it would have to read through

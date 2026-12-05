@@ -2487,6 +2487,7 @@ struct MJFPUTrap
     uint32_t stacked_pc;
     unsigned vector;
     int completed;
+    int arithmetic;     /* enabled vectors 49 to 54 may be reported too */
 };
 
 static unsigned fpu_enabled_exception(unsigned status, ULONG fpcr)
@@ -2715,6 +2716,7 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
     uint32_t addr = 0, cc = 0;
     ULONG *writeback = NULL;
     const LONG fpsp_decline = trap ? MJ_FPU_FPSP : M68KENG_ERR_UNSUPPORTED;
+    const int report = trap && trap->arithmetic;
     int fpsp = 0, completed = 1;
     int control = kind == FP_CONTROL_LOAD || kind == FP_CONTROL_STORE;
     int out = kind == FP_STORE || kind == FP_CONTROL_STORE;
@@ -2858,7 +2860,7 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
                 fpu_words(words, size, bits);
             }
             exception = fpu_enabled_exception(status, fpu->fpcr);
-            if (exception && !trap)
+            if (exception && !report)
                 return M68KENG_ERR_UNSUPPORTED;
         }
         else if (out)
@@ -2889,10 +2891,11 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
         }
         else if (ea.mode != EA_IMM)
         {
-            int guarded = !trap && kind == FP_LOAD && (fpu->fpcr & possible);
+            int guarded = !report && kind == FP_LOAD && (fpu->fpcr & possible);
 
             /* The prefetched route may have to decline after looking at
-               the operand. Only run() can report a trap after bus reads. */
+               the operand. Only a run() that reports arithmetic traps
+               can report one after bus reads. */
             if (guarded && indirect.iis)
                 return M68KENG_ERR_UNSUPPORTED;
             addr = fpu_address(c, step, &ea, &indirect, stride, NULL);
@@ -2985,7 +2988,7 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
                                 &status, &intermediate);
             }
             exception = fpu_enabled_exception(status, fpu->fpcr);
-            if (exception && !trap)
+            if (exception && !report)
                 return M68KENG_ERR_UNSUPPORTED;
             /* A trapped register operation writes a result only when
                rounding completed and inexact was selected. */
@@ -3134,6 +3137,7 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x)
             UWORD extension = 0;
             LONG result;
 
+            trap.arithmetic = dom->fpu_traps;
             if (!frame && !mj_fetchable(dom, pc + 2))
             {
                 mj_exit(x, M68KENG_STOP_UNSUPPORTED, pc, retired);

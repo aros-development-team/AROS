@@ -62,6 +62,7 @@ struct TestDomain
     ULONG cpus, made, runs, retired, invalidations, destroyed;
     ULONG native_fpu_pc, fpu_count, fpu_attempts;
     FPUObservation fp[16];
+    ULONG fp_exit_pc, fp_vector, fp_address, fp_exits;  /* an FPU exception exit */
 };
 
 struct TestCPU
@@ -166,6 +167,8 @@ static LONG e_fpu_step(struct M68KEngCPU *cpu, struct M68KEngFPUStep *step)
     c->dom->fpu_attempts++;
     if (step->size_of < M68KENG_FPU_V1_SIZE_STEP)
         return M68KENG_ERR_SIZE;
+    if (step->opcode == 0xF200 && step->extension == 2)
+        return M68KENG_ERR_STATE;       /* a step that fails: the program stops */
     if (step->opcode != 0xF200 || step->extension != 0)
         return M68KENG_ERR_UNSUPPORTED;
     e_fpu_complete(c, step->pc, step->sr, step->a[7], false);
@@ -235,6 +238,18 @@ static LONG e_run(struct M68KEngCPU *cpu, ULONG budget, struct M68KEngExit *x)
             break;
         }
         op = m68k_read16(d->ctx, pc);
+        if (pc == d->fp_exit_pc && d->fp_vector)
+        {
+            /* work the instruction committed before it raised: A2 as an
+               (A2)+ operand leaves it; the host must not do it again */
+            c->reg[M68KENG_REG_A0 + 2] += 12;
+            x->reason = M68KENG_STOP_EXCEPTION;
+            x->vector = d->fp_vector;
+            x->opcode = op;
+            x->address = d->fp_address;
+            d->fp_exits++;
+            break;
+        }
         if (pc == d->native_fpu_pc && op == 0xF200 && m68k_read16(d->ctx, pc + 2) == 0)
         {
             e_fpu_complete(c, pc, c->reg[M68KENG_REG_SR], c->reg[M68KENG_REG_A7], true);
@@ -436,7 +451,9 @@ class FPUCheckCPU : public AROSMoira
 public:
     using AROSMoira::AROSMoira;
     unsigned vector_jumps = 0, breaks = 0, watches = 0;
-    void didJumpToVector(int, u32) override { vector_jumps++; }
+    /* The host's own Line-F entry for a completed step goes to RTE_ADDR
+       and is undone by engFallback(): it is no guest vector call. */
+    void didJumpToVector(int, u32 addr) override { if (addr != M68KEMU_RTE_ADDR) vector_jumps++; }
     void didReachBreakpoint(u32) override { breaks++; }
     void didReachWatchpoint(u32) override { watches++; }
     void sampleIPL(u8 level)
@@ -562,6 +579,179 @@ static void t_fpu_arbitration()
         CHK(ctx->last_exc == 14 && cpu.getPC0() == handler &&
             cpu.getA(7) == frame - 8 && m68k_read16(ctx, frame + 6) == 0x30DC,
             "pinned core reports format error for format 3");
+    }
+    M68KEmu_DestroyContext(ctx);
+    OK();
+}
+
+/* An FPU exception exit is delivered by the host once, with the 68040
+   frame, and the instruction is not given to the interpreter again. */
+static ULONG fpu_steps_until(AROSMoira &cpu, ULONG pc)
+{
+    ULONG n = 0;
+    while (n < 8 && cpu.getPC0() != pc && cpu.ctx->running)
+    {
+        cpu.runGuestInstructions(false);
+        n++;
+    }
+    return cpu.getPC0();
+}
+
+/* the exit the stand-in engine reports for the next FPU instruction */
+static void fp_exit(TestDomain &d, ULONG pc, ULONG vector, ULONG address)
+{
+    d.fp_exit_pc = pc;
+    d.fp_vector = vector;
+    d.fp_address = address;
+}
+
+static void t_fpu_exception_exits()
+{
+    TEST("FPU exits: FTRAPcc and BSUN frames, no replay");
+    struct M68KEmuLibBase base = {};
+    TestDomain d = {};
+    auto *ctx = with_fpu(&base, &d);
+    CHK(ctx, "ctx null");
+    /* NOP; FTRAPT.W #$1234; NOP; FBGT.W *+4; NOP; FDIV.X FP0,FP0 */
+    const UWORD program[] = {0x4E71, 0xF27A, 0x000F, 0x1234, 0x4E71, 0xF292, 0x0002, 0x4E71,
+                             0xF200, 0x0020};
+    const UWORD rte[] = {0x4E73, 0x4E71};
+    ULONG entry = words(ctx, program, sizeof(program) / sizeof(*program));
+    ULONG handler = words(ctx, rte, 2);
+    ULONG vbr = M68KEmu_HeapAlloc(ctx, 256, 0);
+    CHK(entry && handler && vbr, "alloc failed");
+    for (unsigned v : {7u, 11u, 48u, 50u})
+        m68k_write32(ctx, vbr + v * 4, handler);
+    m68k_gil_obtain(ctx);
+    ctx->running = TRUE;
+    {
+        AROSMoira cpu(ctx);
+        cpu.setModel(Model::M68LC040);
+        cpu.reset();
+        cpu.setVBR(vbr);
+        cpu.setSR(0x2000);
+        cpu.setA(7, ctx->stack_top);
+        cpu.setA(2, 0x2000);
+        cpu.engSetPC(entry);
+
+        fp_exit(d, entry + 2, 7, entry + 8);
+        ULONG sp = ctx->stack_top - 12;
+        CHK(fpu_steps_until(cpu, handler) == handler, "FTRAPcc did not reach its handler");
+        CHK(ctx->last_exc == 7 && d.fp_exits == 1 && d.fpu_attempts == 0 && cpu.getA(2) == 0x200C,
+            "FTRAPcc went through Line-F or ran twice");
+        CHK(cpu.getA(7) == sp && m68k_read16(ctx, sp) == 0x2000 && m68k_read32(ctx, sp + 2) == entry + 8 &&
+            m68k_read16(ctx, sp + 6) == 0x201C && m68k_read32(ctx, sp + 8) == entry + 2,
+            "FTRAPcc format 2 frame");
+        CHK(fpu_steps_until(cpu, entry + 8) == entry + 8 && cpu.getA(7) == ctx->stack_top,
+            "RTE from the FTRAPcc frame");
+
+        fp_exit(d, entry + 10, 48, entry + 10);
+        sp = ctx->stack_top - 8;
+        CHK(fpu_steps_until(cpu, handler) == handler, "BSUN did not reach its handler");
+        CHK(ctx->last_exc == 48 && d.fp_exits == 2 && d.fpu_attempts == 0 && cpu.getA(2) == 0x2018,
+            "BSUN went through Line-F or ran twice");
+        CHK(cpu.getA(7) == sp && m68k_read16(ctx, sp) == 0x2000 && m68k_read32(ctx, sp + 2) == entry + 10 &&
+            m68k_read16(ctx, sp + 6) == 0x00C0, "BSUN format 0 frame");
+        CHK(fpu_steps_until(cpu, entry + 10) == entry + 10 && cpu.getA(7) == ctx->stack_top,
+            "RTE from the BSUN frame retries the instruction");
+
+        /* no frame for the arithmetic exceptions: the program stops */
+        fp_exit(d, entry + 16, 50, entry + 20);
+        cpu.engSetPC(entry + 14);
+        fpu_steps_until(cpu, handler);
+        CHK(ctx->eng_fault && ctx->faulted && d.fp_exits == 3 && d.fpu_attempts == 0 &&
+            cpu.getPC0() != handler, "an undelivered FPU exception must stop the program");
+    }
+    M68KEmu_DestroyContext(ctx);
+    OK();
+}
+
+/* A Line-F FPU step leaves no trace of the Line-F exception it replaces:
+   SR, the three stack pointers, the guest's vector 11 and the vector
+   table, the stack below the supervisor stack pointer, and the PC after
+   the instruction. A failed step stops the program at the instruction
+   without an exception. */
+static void t_fpu_step_undo()
+{
+    TEST("FPU Line-F step: no exception left behind");
+    struct M68KEmuLibBase base = {};
+    TestDomain d = {};
+    auto *ctx = with_fpu(&base, &d);
+    CHK(ctx, "ctx null");
+    /* FMOVE FP0,FP0 (completed by the stub); RTE; the stub's failing step */
+    const UWORD program[] = {0xF200, 0, 0x4E71, 0x4E71, 0xF200, 2, 0x4E71};
+    const UWORD rte[] = {0x4E73, 0x4E71};
+    ULONG entry = words(ctx, program, sizeof(program) / sizeof(*program));
+    ULONG rte_at = words(ctx, rte, 2);
+    ULONG vbr = M68KEmu_HeapAlloc(ctx, 256, 0);
+    CHK(entry && rte_at && vbr, "alloc failed");
+    UBYTE table[256], below[16];
+    ULONG ssp = ctx->stack_top, usp = ctx->stack_top - 512;
+    m68k_gil_obtain(ctx);
+    ctx->running = TRUE;
+    {
+        FPUCheckCPU cpu(ctx);
+        cpu.setModel(Model::M68LC040);
+        cpu.reset();
+        cpu.setVBR(vbr);
+        cpu.setSR(0x2000);
+        cpu.setA(7, ssp);
+        cpu.setUSP(usp);
+        cpu.setA(2, 0x3000);
+        for (unsigned i = 0; i < 256; i += 4)
+            m68k_write32(ctx, vbr + i, 0x00F00000 + i);
+        memcpy(below, ctx->mem + ssp - 16, 16);
+
+        const ULONG vectors[] = {rte_at, 0x00012345, 0};      /* a handler, odd, zero */
+        for (unsigned v = 0; v < 3; v++)
+        {
+            /* user mode */
+            m68k_write32(ctx, vbr + 11 * 4, vectors[v]);
+            memcpy(table, ctx->mem + vbr, 256);
+            ULONG attempts = d.fpu_attempts;
+            cpu.setSR(0x0000);
+            cpu.engSetPC(entry);
+            fpu_fallback(cpu);
+            CHK(d.fpu_attempts == attempts + 1 && d.fpu_count == attempts + 1, "user step did not complete");
+            CHK(cpu.getPC0() == entry + 4 && cpu.getPC() == entry + 4 && cpu.getIRD() == 0x4E71,
+                "user step PC or prefetch");
+            CHK(cpu.getSR() == 0x0000 && cpu.getA(7) == usp && cpu.getUSP() == usp && cpu.getISP() == ssp,
+                "user step changed SR or a stack pointer");
+            CHK(!memcmp(table, ctx->mem + vbr, 256) && !memcmp(below, ctx->mem + ssp - 16, 16),
+                "user step changed the vector table or the supervisor stack");
+            CHK(!ctx->last_exc && !cpu.vector_jumps, "user step took an exception");
+
+            /* supervisor, the first instruction after an RTE */
+            cpu.setSR(0x2000);
+            cpu.setA(7, ssp - 8);
+            m68k_write16(ctx, ssp - 8, 0x2000);
+            m68k_write32(ctx, ssp - 6, entry);
+            m68k_write16(ctx, ssp - 2, 0x0000);
+            memcpy(below, ctx->mem + ssp - 16, 16);
+            cpu.engSetPC(rte_at);
+            fpu_fallback(cpu);
+            CHK(cpu.getPC0() == entry && cpu.getA(7) == ssp, "RTE");
+            fpu_fallback(cpu);
+            CHK(d.fpu_attempts == attempts + 2 && cpu.getPC0() == entry + 4 && cpu.getIRD() == 0x4E71,
+                "step after RTE did not complete");
+            CHK(cpu.getSR() == 0x2000 && cpu.getA(7) == ssp && cpu.getUSP() == usp,
+                "step after RTE changed SR or a stack pointer");
+            CHK(!memcmp(table, ctx->mem + vbr, 256) && !memcmp(below, ctx->mem + ssp - 16, 16),
+                "step after RTE changed the vector table or the stack");
+            CHK(!ctx->last_exc && !cpu.vector_jumps, "step after RTE took an exception");
+        }
+
+        /* a failed step: the program stops at the instruction, nothing taken */
+        m68k_write32(ctx, vbr + 11 * 4, rte_at);
+        memcpy(table, ctx->mem + vbr, 256);
+        cpu.setSR(0x2000);
+        cpu.setA(7, ssp);
+        cpu.engSetPC(entry + 8);
+        fpu_fallback(cpu);
+        CHK(ctx->eng_fault && ctx->faulted && cpu.getPC0() == entry + 8 && cpu.getPC() == entry + 8,
+            "failed step must stop at the instruction");
+        CHK(cpu.getSR() == 0x2000 && cpu.getA(7) == ssp && !ctx->last_exc && !cpu.vector_jumps &&
+            !memcmp(table, ctx->mem + vbr, 256), "failed step took an exception");
     }
     M68KEmu_DestroyContext(ctx);
     OK();
@@ -716,6 +906,8 @@ int main()
     t_fpu_root();
     t_fpu_child_and_callbacks();
     t_fpu_arbitration();
+    t_fpu_exception_exits();
+    t_fpu_step_undo();
     printf("%d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
 }

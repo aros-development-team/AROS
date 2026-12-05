@@ -134,6 +134,7 @@ static const char *eng_open(struct M68KEmuContext *ctx)
 {
     const struct M68KEngOps *ops;
     struct M68KEngDomain *domain = NULL;
+    ULONG caps = M68KENG_CAP_BASE;
 
     ctx->eng_base = OpenLibrary((CONST_STRPTR)M68KEMU_ENGINE_LIBRARY, M68KEMU_ENGINE_VERSION);
     if (!ctx->eng_base)
@@ -155,9 +156,18 @@ static const char *eng_open(struct M68KEmuContext *ctx)
     ctx->eng_host.write = M68KEmu_EngineWrite;
     ctx->eng_host.log = eng_log;
     ctx->eng_host.fpu_profile = M68KENG_FPU_PROFILE_NONE;
+    /* The MC68040 FPU when the engine offers it with every operation the
+       slice and the Line-F step use (ENGINE.md, section 2), else BASE */
+    if (ops->abi_minor >= M68KENG_ABI_MINOR_FPU && ops->size_of >= M68KENG_V11_SIZE_FPU_STEP_OPS &&
+        (ops->caps & M68KENG_CAP_FPU) && ops->fpu_profile == M68KENG_FPU_PROFILE_68040 &&
+        ops->fpu_get_state && ops->fpu_set_state && ops->fpu_step)
+    {
+        ctx->eng_host.fpu_profile = M68KENG_FPU_PROFILE_68040;
+        caps |= M68KENG_CAP_FPU;
+    }
     m68k_engine_map(ctx);
 
-    ctx->eng_status = ops->domain_create(&ctx->eng_host, ctx, &ctx->eng_map, M68KENG_CAP_BASE, &domain);
+    ctx->eng_status = ops->domain_create(&ctx->eng_host, ctx, &ctx->eng_map, caps, &domain);
     if (ctx->eng_status != M68KENG_OK || !domain)
         return ctx->eng_status == M68KENG_ERR_NOMEM  ? "the engine has no memory for the program" :
                ctx->eng_status == M68KENG_ERR_NOHOST ? "the engine cannot run on this machine" :
