@@ -96,15 +96,22 @@ AROS_LH3(DEVBASETYPEPTR, devOpen, AROS_LHA(struct IOSana2Req *, ioreq, A1), AROS
             KPRINTF(1, ("devOpen: no matching unit %lu found for %s\n", unit, DEVNAME));
         } else {
             /* Bound but not initialised yet: the MAC is still zero. */
-            while (!ncp->ncp_HwReady) {
-                ncp->ncp_OpenWaiter = FindTask(NULL);
-                SetSignal(0, SIGF_SINGLE);
-                if (!ncp->ncp_HwReady)
-                    Wait(SIGF_SINGLE);
-            }
-            ncp->ncp_OpenWaiter = NULL;
+            {
+                struct OpenWaiter ow;
 
-            ncp->ncp_OpenFlags |= flags;
+                ow.ow_Task = FindTask(NULL);
+                ETH_LOCK(ncp);
+                while (!ncp->ncp_HwReady) {
+                    SetSignal(0, SIGF_SINGLE);
+                    AddTail((struct List *)&ncp->ncp_OpenWaiters, (struct Node *)&ow.ow_Node);
+                    ETH_UNLOCK(ncp);
+                    Wait(SIGF_SINGLE);
+                    ETH_LOCK(ncp);
+                    Remove((struct Node *)&ow.ow_Node);
+                }
+                ncp->ncp_OpenFlags |= flags;
+                ETH_UNLOCK(ncp);
+            }
 
             /* Got taglist? (don't fail if not available!) */
             taglist = (struct TagItem *)ioreq->ios2_BufferManagement;
@@ -129,9 +136,9 @@ AROS_LH3(DEVBASETYPEPTR, devOpen, AROS_LHA(struct IOSana2Req *, ioreq, A1), AROS
 
                     /* Add the new bufman to global bufmanlist */
                     KPRINTF(5, ("Open_Unit: added bufman at 0x%p\n", (void *)bufman));
-                    Disable();
+                    ETH_LOCK(ncp);
                     AddHead((struct List *)&ncp->ncp_BufManList, (struct Node *)bufman);
-                    Enable();
+                    ETH_UNLOCK(ncp);
 
                     ioreq->ios2_BufferManagement = bufman;
 
@@ -180,10 +187,12 @@ AROS_LH1(BPTR, devClose, AROS_LHA(struct IOSana2Req *, ioreq, A1), DEVBASETYPEPT
 
     ret = BNULL;
 
+    ETH_LOCK(ncp);
     ncp->ncp_Unit.unit_OpenCnt--;
     if (ncp->ncp_Unit.unit_OpenCnt == 0) {
         ncp->ncp_OpenFlags = 0; // clear all flags, if all units are closed
     }
+    ETH_UNLOCK(ncp);
 
     ioreq->ios2_Req.io_Unit = (APTR)-1;
     ioreq->ios2_Req.io_Device = (APTR)-1;
@@ -193,13 +202,13 @@ AROS_LH1(BPTR, devClose, AROS_LHA(struct IOSana2Req *, ioreq, A1), DEVBASETYPEPT
         KPRINTF(5, ("Close_Unit: remove bufman at 0x%p\n", (void *)bufman));
         ioreq->ios2_BufferManagement = NULL;
 
-        Disable();
+        ETH_LOCK(ncp);
         /* Drain any reads/writes still queued against this opener so we
          * don't leave dangling ioreqs pointing at memory we're about to
          * free. */
         AbortRW(ncp, bufman, deverror(IOERR_ABORTED, S2WERR_GENERIC_ERROR));
         Remove((struct Node *)bufman);
-        Enable();
+        ETH_UNLOCK(ncp);
         FreeVec(bufman);
     }
 
@@ -302,9 +311,9 @@ WORD cmdRead(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
     ioreq->ios2_Req.io_Flags &= ~IOF_QUICK;
 
     /* Add to this ioreq's bufman rxqueue */
-    Disable();
+    ETH_LOCK(ncp);
     AddTail((struct List *)&bufman->bm_RXQueue, (struct Node *)ioreq);
-    Enable();
+    ETH_UNLOCK(ncp);
     /* Don't reply the ioreq, it's pending
      */
     return RC_DONTREPLY;
@@ -360,12 +369,12 @@ WORD cmdWrite(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
 
     /* Must be queued */
     ioreq->ios2_Req.io_Flags &= ~IOF_QUICK;
-    Disable();
+    ETH_LOCK(ncp);
     AddTail(&ncp->ncp_WriteQueue, &ioreq->ios2_Req.io_Message.mn_Node);
     if (ncp->ncp_Unit.unit_MsgPort.mp_SigTask) {
         Signal(ncp->ncp_Unit.unit_MsgPort.mp_SigTask, 1L << (ncp->ncp_Unit.unit_MsgPort.mp_SigBit));
     }
-    Enable();
+    ETH_UNLOCK(ncp);
     /* Don't reply the ioreq, it's pending */
     return RC_DONTREPLY;
 }
@@ -389,10 +398,10 @@ WORD cmdFlush(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
 
     bufman = ioreq->ios2_BufferManagement;
     if (bufman) {
-        Disable();
+        ETH_LOCK(ncp);
         AbortRW(ncp, bufman, deverror(IOERR_ABORTED, S2WERR_GENERIC_ERROR));
         AbortList(ncp, &ncp->ncp_EventList, bufman, deverror(IOERR_ABORTED, S2WERR_GENERIC_ERROR));
-        Enable();
+        ETH_UNLOCK(ncp);
     }
 
     /* Return success */
@@ -412,7 +421,7 @@ WORD cmdFlush(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
 
 static const struct Sana2DeviceQuery DeviceQueryBlock[] = {{sizeof(struct Sana2DeviceQuery),
                                                             sizeof(struct Sana2DeviceQuery), 0, 0, ETHER_ADDR_SIZE * 8,
-                                                            ETHERPKT_SIZE, 10000000, S2WireType_Ethernet}};
+                                                            ETHERPKT_SIZE, ETH_BPS, S2WireType_Ethernet}};
 
 WORD cmdDeviceQuery(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
 {
@@ -484,9 +493,9 @@ WORD cmdConfigInterface(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
     KPRINTF(1, ("S2_CONFIGINTERFACE ioreq: 0x%p\n", (void *)ioreq));
 
     /* This stuff must be atomic */
-    Disable();
+    ETH_LOCK(ncp);
     if (ncp->ncp_StateFlags & DDF_CONFIGURED) {
-        Enable();
+        ETH_UNLOCK(ncp);
         /* Copy the address (reverse direction) */
         for (cnt = 0; cnt < ETHER_ADDR_SIZE; cnt++) {
             ioreq->ios2_SrcAddr[cnt] = ncp->ncp_MacAddress[cnt];
@@ -495,9 +504,9 @@ WORD cmdConfigInterface(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
         return deverror(S2ERR_BAD_STATE, S2WERR_IS_CONFIGURED);
     }
 
-    /* Check for valid address */
-    if (ioreq->ios2_SrcAddr[0] & 0x80) {
-        Enable();
+    /* Reject multicast source addresses */
+    if (ioreq->ios2_SrcAddr[0] & 0x01) {
+        ETH_UNLOCK(ncp);
         return deverror(S2ERR_BAD_ADDRESS, S2WERR_SRC_ADDRESS);
     }
 
@@ -509,7 +518,7 @@ WORD cmdConfigInterface(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
     /* Must be queued */
     ioreq->ios2_Req.io_Flags &= ~IOF_QUICK;
     PutMsg(&ncp->ncp_Unit.unit_MsgPort, (struct Message *)ioreq);
-    Enable();
+    ETH_UNLOCK(ncp);
     /* Don't reply the ioreq, it's pending */
     return RC_DONTREPLY;
 }
@@ -561,7 +570,7 @@ WORD AddMCastRange(struct NepClassEth *ncp, struct IOSana2Req *ioreq, UBYTE *low
         return deverror(S2ERR_BAD_ADDRESS, S2WERR_BAD_MULTICAST);
     }
 
-    /* Pre-allocate outside Disable() since AllocVec() may block */
+    /* Pre-allocate outside the lock since AllocVec() may block */
     {
         struct MulticastAddressRange *newmar;
         newmar = AllocVec(sizeof(struct MulticastAddressRange), MEMF_CLEAR | MEMF_PUBLIC);
@@ -570,7 +579,7 @@ WORD AddMCastRange(struct NepClassEth *ncp, struct IOSana2Req *ioreq, UBYTE *low
         }
 
         /* Lock access to list */
-        Disable();
+        ETH_LOCK(ncp);
 
         /* Find matching node */
         mar = (struct MulticastAddressRange *)ncp->ncp_Multicasts.lh_Head;
@@ -591,11 +600,9 @@ WORD AddMCastRange(struct NepClassEth *ncp, struct IOSana2Req *ioreq, UBYTE *low
             mar->mar_UseCount = 1;
             AddTail(&ncp->ncp_Multicasts, (struct Node *)mar);
 
-            Enable();
+            ETH_UNLOCK(ncp);
 
-            UpdateMulticastHash(ncp);
-
-            /* Must be queued */
+            /* Must be queued; the task rebuilds the filter */
             ioreq->ios2_Req.io_Flags &= ~IOF_QUICK;
             PutMsg(&ncp->ncp_Unit.unit_MsgPort, (struct Message *)ioreq);
 
@@ -603,7 +610,7 @@ WORD AddMCastRange(struct NepClassEth *ncp, struct IOSana2Req *ioreq, UBYTE *low
             return RC_DONTREPLY;
         }
         mar->mar_UseCount++;
-        Enable();
+        ETH_UNLOCK(ncp);
 
         /* Existing range found, free unused pre-allocated node */
         FreeVec(newmar);
@@ -618,7 +625,7 @@ WORD DelMCastRange(struct NepClassEth *ncp, struct IOSana2Req *ioreq, UBYTE *low
     struct MulticastAddressRange *mar;
 
     /* Lock access to list */
-    Disable();
+    ETH_LOCK(ncp);
 
     /* Find matching node */
     mar = (struct MulticastAddressRange *)ncp->ncp_Multicasts.lh_Head;
@@ -626,23 +633,22 @@ WORD DelMCastRange(struct NepClassEth *ncp, struct IOSana2Req *ioreq, UBYTE *low
         if (mcmp(lower, mar->mar_LowerAddr) && mcmp(upper, mar->mar_UpperAddr)) {
             if (!--mar->mar_UseCount) {
                 Remove((struct Node *)mar);
-                Enable();
+                ETH_UNLOCK(ncp);
                 FreeVec(mar);
 
-                UpdateMulticastHash(ncp);
-                /* Must be queued */
+                /* Must be queued; the task rebuilds the filter */
                 ioreq->ios2_Req.io_Flags &= ~IOF_QUICK;
                 PutMsg(&ncp->ncp_Unit.unit_MsgPort, (struct Message *)ioreq);
 
                 /* Don't reply the ioreq, it's pending */
                 return RC_DONTREPLY;
             }
-            Enable();
+            ETH_UNLOCK(ncp);
             return RC_OK;
         }
         mar = (struct MulticastAddressRange *)mar->mar_Node.ln_Succ;
     }
-    Enable();
+    ETH_UNLOCK(ncp);
 
     /* Return with failure */
     return deverror(S2ERR_BAD_STATE, S2WERR_BAD_MULTICAST);
@@ -693,7 +699,7 @@ ULONG ether_crc(LONG length, UBYTE *data)
  *  as of 1.2beta4 multicasts can be a address range, also single
  *  addresses are defined with lower = upper.
  *
- *  multicasts list must be locked!
+ *  Called by the class task only; takes ncp_Lock for the list walk.
  *
  *==============================================================
  * hash multicast address
@@ -715,6 +721,7 @@ void UpdateMulticastHash(struct NepClassEth *ncp)
 
     KPRINTF(1, ("nic_update_multicasts\n"));
 
+    ETH_LOCK(ncp);
     /* Is promiscuous mode? */
     if (ncp->ncp_OpenFlags & SANA2OPF_PROM) {
         /* "Promiscuous Physical." ... "In addition, the multicast hashing
@@ -726,12 +733,19 @@ void UpdateMulticastHash(struct NepClassEth *ncp)
         memset(ncp->ncp_MulticastArray, 0x00, sizeof(ncp->ncp_MulticastArray));
         mar = (struct MulticastAddressRange *)ncp->ncp_Multicasts.lh_Head;
         while (mar->mar_Node.ln_Succ) {
+            ULONG n = 0;
+
             memcpy(addr, mar->mar_LowerAddr, ETHER_ADDR_SIZE);
             do {
                 UBYTE hash;
                 hash = ether_crc(ETHER_ADDR_SIZE, addr) >> 26;
                 ncp->ncp_MulticastArray[hash >> 3] |= 1 << (hash & 7);
                 if (mcmp(addr, mar->mar_UpperAddr)) {
+                    break;
+                }
+                /* Wide range: accept all multicast rather than spin under the lock */
+                if (++n == 1024) {
+                    memset(ncp->ncp_MulticastArray, 0xff, sizeof(ncp->ncp_MulticastArray));
                     break;
                 }
                 if (!++addr[5])
@@ -744,6 +758,7 @@ void UpdateMulticastHash(struct NepClassEth *ncp)
             mar = (struct MulticastAddressRange *)mar->mar_Node.ln_Succ;
         }
     }
+    ETH_UNLOCK(ncp);
 }
 
 WORD cmdMulticast(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
@@ -781,13 +796,13 @@ WORD cmdTrackType(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
 
     KPRINTF(1, ("S2_TRACKTYPE ioreq: 0x%p type: %lu\n", (void *)ioreq, ioreq->ios2_PacketType));
 
-    /* Pre-allocate outside Disable() since AllocVec() may block */
+    /* Pre-allocate outside the lock since AllocVec() may block */
     pts = (struct PacketTypeStats *)AllocVec(sizeof(struct PacketTypeStats), MEMF_CLEAR | MEMF_PUBLIC);
     if (!pts) {
         return deverror(S2ERR_NO_RESOURCES, S2WERR_NOT_TRACKED);
     }
 
-    Disable();
+    ETH_LOCK(ncp);
     /* Find matching node */
     {
         struct PacketTypeStats *existing;
@@ -795,7 +810,7 @@ WORD cmdTrackType(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
         while (existing->pts_Node.ln_Succ) {
             /* Our packet type? */
             if (existing->pts_PacketType == ioreq->ios2_PacketType) {
-                Enable();
+                ETH_UNLOCK(ncp);
                 FreeVec(pts);
                 return deverror(S2ERR_BAD_STATE, S2WERR_ALREADY_TRACKED);
             }
@@ -813,7 +828,7 @@ WORD cmdTrackType(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
     } else if (pts->pts_PacketType == 2054) {
         ncp->ncp_TypeStats2054 = &pts->pts_Stats;
     }
-    Enable();
+    ETH_UNLOCK(ncp);
 
     /* Return success */
     return RC_OK;
@@ -824,7 +839,7 @@ WORD cmdUntrackType(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
     struct PacketTypeStats *pts;
     KPRINTF(1, ("S2_UNTRACKTYPE ioreq: 0x%p type: %lu\n", (void *)ioreq, ioreq->ios2_PacketType));
 
-    Disable();
+    ETH_LOCK(ncp);
     /* Find matching node */
     pts = (struct PacketTypeStats *)ncp->ncp_TrackList.lh_Head;
     while (pts->pts_Node.ln_Succ) {
@@ -836,13 +851,13 @@ WORD cmdUntrackType(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
             } else if (pts->pts_PacketType == 2054) {
                 ncp->ncp_TypeStats2054 = NULL;
             }
-            Enable();
+            ETH_UNLOCK(ncp);
             FreeVec(pts);
             return RC_OK;
         }
         pts = (struct PacketTypeStats *)pts->pts_Node.ln_Succ;
     }
-    Enable();
+    ETH_UNLOCK(ncp);
     /* Return failure */
     return deverror(S2ERR_BAD_STATE, S2WERR_NOT_TRACKED);
 }
@@ -860,17 +875,17 @@ WORD cmdGetTypeStats(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
         return deverror(S2ERR_BAD_ARGUMENT, S2WERR_NULL_POINTER);
     }
 
-    Disable();
+    ETH_LOCK(ncp);
     fromstats = FindPacketTypeStats(ncp, ioreq->ios2_PacketType);
     if (fromstats) {
         /* Copy the stats */
         CopyMem(fromstats, tostats, sizeof(struct Sana2PacketTypeStats));
-        Enable();
+        ETH_UNLOCK(ncp);
 
         /* Return success */
         return RC_OK;
     }
-    Enable();
+    ETH_UNLOCK(ncp);
 
     /* Return error */
     return deverror(S2ERR_BAD_STATE, S2WERR_NOT_TRACKED);
@@ -934,7 +949,8 @@ WORD cmdGetGlobalStats(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
 }
 
 #define KNOWN_EVENTS                                                                                                   \
-    (S2EVENT_ERROR | S2EVENT_TX | S2EVENT_RX | S2EVENT_ONLINE | S2EVENT_OFFLINE | S2EVENT_BUFF | S2EVENT_HARDWARE)
+    (S2EVENT_ERROR | S2EVENT_TX | S2EVENT_RX | S2EVENT_ONLINE | S2EVENT_OFFLINE | S2EVENT_BUFF | S2EVENT_HARDWARE |  \
+     S2EVENT_CONNECT | S2EVENT_DISCONNECT)
 
 WORD cmdOnEvent(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
 {
@@ -967,9 +983,9 @@ WORD cmdOnEvent(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
     ioreq->ios2_Req.io_Flags &= ~IOF_QUICK;
 
     /* Queue the ioreq */
-    Disable();
+    ETH_LOCK(ncp);
     AddTail((struct List *)&ncp->ncp_EventList, (struct Node *)ioreq);
-    Enable();
+    ETH_UNLOCK(ncp);
 
     /* Don't reply the ioreq, it's pending */
     return RC_DONTREPLY;
@@ -1001,9 +1017,9 @@ WORD cmdReadOrphan(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
     ioreq->ios2_Req.io_Flags &= ~IOF_QUICK;
 
     /* Queue the ioreq */
-    Disable();
+    ETH_LOCK(ncp);
     AddTail((struct List *)&ncp->ncp_OrphanQueue, (struct Node *)ioreq);
-    Enable();
+    ETH_UNLOCK(ncp);
 
     /* Don't reply the ioreq, it's pending */
     return RC_DONTREPLY;
@@ -1013,12 +1029,12 @@ WORD cmdOnline(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
 {
     KPRINTF(1, ("S2_ONLINE ioreq: 0x%p\n", (void *)ioreq));
 
-    Disable();
+    ETH_LOCK(ncp);
     /* Already online? */
     if (!(ncp->ncp_StateFlags & DDF_ONLINE)) {
         /* Configured? */
         if (!(ncp->ncp_StateFlags & DDF_CONFIGURED)) {
-            Enable();
+            ETH_UNLOCK(ncp);
             return deverror(S2ERR_BAD_STATE, S2WERR_NOT_CONFIGURED);
         }
 
@@ -1028,13 +1044,13 @@ WORD cmdOnline(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
         /* Must be queued */
         ioreq->ios2_Req.io_Flags &= ~IOF_QUICK;
         PutMsg(&ncp->ncp_Unit.unit_MsgPort, (struct Message *)ioreq);
-        Enable();
+        ETH_UNLOCK(ncp);
 
         /* Don't reply the ioreq, it's pending */
         return RC_DONTREPLY;
     }
 
-    Enable();
+    ETH_UNLOCK(ncp);
     /* Return success */
     return RC_OK;
 }
@@ -1044,7 +1060,7 @@ WORD cmdOffline(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
 {
     KPRINTF(1, ("S2_OFFLINE ioreq: 0x%p\n", (void *)ioreq));
 
-    Disable();
+    ETH_LOCK(ncp);
     /* Mark being offline */
     ncp->ncp_StateFlags |= DDF_OFFLINE;
 
@@ -1060,17 +1076,17 @@ WORD cmdOffline(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
             AbortRW(ncp, ioreq->ios2_BufferManagement, deverror(S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE));
         }
 
-        /* Trigger any OFFLINE events */
-        nDoEvent(ncp, S2EVENT_OFFLINE);
-
         /* Must be queued */
         ioreq->ios2_Req.io_Flags &= ~IOF_QUICK;
         PutMsg(&ncp->ncp_Unit.unit_MsgPort, (struct Message *)ioreq);
-        Enable();
+        ETH_UNLOCK(ncp);
+
+        /* Trigger any OFFLINE events */
+        nDoEvent(ncp, S2EVENT_OFFLINE);
         /* Don't reply the ioreq, it's pending */
         return RC_DONTREPLY;
     }
-    Enable();
+    ETH_UNLOCK(ncp);
 
     /* Return success */
     return RC_OK;
@@ -1215,7 +1231,7 @@ AROS_LH1(LONG, devAbortIO, AROS_LHA(struct IOSana2Req *, ioreq, A1), DEVBASETYPE
     KPRINTF(5, ("devAbortIO ioreq: 0x%p\n", (void *)ioreq));
 
     /* Is it pending? */
-    Disable();
+    ETH_LOCK(ncp);
     if (ioreq->ios2_Req.io_Message.mn_Node.ln_Type == NT_MESSAGE) {
 
         switch (ioreq->ios2_Req.io_Command) {
@@ -1241,16 +1257,8 @@ AROS_LH1(LONG, devAbortIO, AROS_LHA(struct IOSana2Req *, ioreq, A1), DEVBASETYPE
             AbortReq(ncp, &ncp->ncp_WriteQueue, ioreq);
             break;
 
-        // these commands may dispatch their ioreq to the USB task; catch from the message port
-        case S2_ONLINE:
-        case S2_OFFLINE:
-        case S2_CONFIGINTERFACE:
-        case S2_ADDMULTICASTADDRESS:
-        case S2_DELMULTICASTADDRESS:
-        case S2_ADDMULTICASTADDRESSES:
-        case S2_DELMULTICASTADDRESSES:
-            AbortReq(ncp, &ncp->ncp_Unit.unit_MsgPort.mp_MsgList, ioreq);
-            break;
+        /* Requests on the unit's port (S2_ONLINE etc.) are left to the task,
+         * which replies them promptly; the port list is under exec's lock. */
 
         case S2_ONEVENT:
             AbortReq(ncp, &ncp->ncp_EventList, ioreq);
@@ -1261,7 +1269,7 @@ AROS_LH1(LONG, devAbortIO, AROS_LHA(struct IOSana2Req *, ioreq, A1), DEVBASETYPE
             break;
         }
     }
-    Enable();
+    ETH_UNLOCK(ncp);
     return (-1);
 
     AROS_LIBFUNC_EXIT
@@ -1347,7 +1355,6 @@ LONG AbortReq(struct NepClassEth *ncp, struct List *list, struct IOSana2Req *ior
     for (node = list->lh_Head; node->ln_Succ; node = node->ln_Succ) {
         if (node == (struct Node *)ioreq) {
             Remove(&ioreq->ios2_Req.io_Message.mn_Node);
-            ioreq->ios2_Req.io_Message.mn_Node.ln_Type = NT_REPLYMSG;
             ioreq->ios2_Req.io_Error = IOERR_ABORTED;
             ReplyMsg(&ioreq->ios2_Req.io_Message);
 
