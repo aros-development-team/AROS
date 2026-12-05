@@ -2809,11 +2809,13 @@ BOOL bParseReport(struct BTHidBinding *nhb, struct BtHidReport *nhr)
                         break;
 
                     default:
+                        /* A reserved Main item says nothing about the reports
+                           around it, so skip it, as Linux does. Some report
+                           maps carry one as padding (the Satechi R2 remote has
+                           a stray 00 between two collections). */
                         KPRINTF(1, ("Reserved_%02lx(%lx)\n", itag, data));
-                        btAddErrorMsg(RETURN_FAIL, (STRPTR) GM_UNIQUENAME(libname),
-                                       "HID Error at %04lx: Reserved_MAIN_%02lx(%lx)", reportpos, itag, data);
-                        bDebugReport(nhb, nhr);
-                        rptr = NULL;
+                        btAddErrorMsg(RETURN_WARN, (STRPTR) GM_UNIQUENAME(libname),
+                                       "HID report map: reserved Main item %02lx(%lx) at %04lx skipped.", itag, data, reportpos);
                         break;
                 }
                 /* Remove remaining usages */
