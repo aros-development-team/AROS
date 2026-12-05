@@ -116,6 +116,11 @@ ULONG M68KEmu_OpenLibrary(struct M68KEmuContext *ctx, const char *name)
 {
     if (!name) return 0;
 
+    /* As in lddemon, look up the library by its file part. The caller
+       still has the full path for the 68k disk loader on a miss. */
+    name = (const char *)FilePart((STRPTR)name);
+    if (!*name) return 0;
+
     ULONG base = M68KEmu_FindLibBase(ctx, name);
     if (base) return base;
 
@@ -194,7 +199,7 @@ static IPTR open_library(struct M68KEmuContext *ctx, void *cpu, UWORD version)
     {
         if (m68k_read16(ctx, base + M68K_LIB_VERSION) < version)
             return 0;
-        if (strcmp(name, "bsdsocket.library") == 0 && !m68k_socket_task_open(ctx))
+        if (strcmp((const char *)FilePart((STRPTR)name), "bsdsocket.library") == 0 && !m68k_socket_task_open(ctx))
             return 0;
         return base;
     }
