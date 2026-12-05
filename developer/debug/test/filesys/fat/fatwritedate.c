@@ -535,6 +535,11 @@ static int test(CONST_STRPTR handler, CONST_STRPTR first)
             fails++;
             continue;
         }
+        if (file_date(cases[i].name) != old_date)
+        {
+            printf("FAIL: %s: setting an even second changed its value\n", cases[i].name);
+            fails++;
+        }
         changed_at[i][0] = now();
         if (!change(i))
         {

@@ -122,7 +122,17 @@ void ProcessPackets(struct Globals *glob)
                 if ((err = TestLock(fl, glob)))
                     break;
 
-                if ((err = OpCopyLock(fl, &lock, glob)) == 0)
+                /* A FAT update handle already permits shared readers. Give
+                 * its owner the same shared lock by directory entry, without
+                 * resolving a name or changing the writer's access mode. */
+                if (pkt->dp_Type == ACTION_COPY_DIR_FH && fl != NULL &&
+                    fl->fl_Access == EXCLUSIVE_LOCK)
+                    err = LockFile(fl->gl->dir_cluster, fl->gl->dir_entry,
+                        SHARED_LOCK, &lock, glob);
+                else
+                    err = OpCopyLock(fl, &lock, glob);
+
+                if (err == 0)
                     res = (IPTR) MKBADDR(lock);
 
                 break;

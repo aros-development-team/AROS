@@ -1305,6 +1305,56 @@ done:
     return err;
 }
 
+/* Resolve a metadata target from either a relative path or the object held by
+ * an empty-name lock. On success, dh remains initialized for the caller. */
+static LONG GetMetadataEntry(struct ExtFileLock *dirlock, UBYTE *name,
+    ULONG namelen, struct DirHandle *dh, struct DirEntry *de,
+    struct Globals *glob)
+{
+    LONG err;
+
+    if (namelen == 0)
+    {
+        /* An empty name targets the object represented by the lock. A file
+         * lock's IO handle starts at the file data cluster, so use its stable
+         * GlobalLock identity to read the directory entry instead. */
+        if (dirlock == NULL || dirlock->gl == &glob->sb->info->root_lock)
+        {
+            D(bug("[fat] can't set metadata on root dir\n"));
+            return ERROR_INVALID_LOCK;
+        }
+
+        InitDirHandle(glob->sb, dirlock->gl->dir_cluster, dh, FALSE, glob);
+        err = GetDirEntry(dh, dirlock->gl->dir_entry, de, glob);
+    }
+    else
+    {
+        /* Get the dir handle */
+        InitDirHandle(glob->sb,
+            dirlock != NULL ? dirlock->ioh.first_cluster : 0, dh, FALSE, glob);
+
+        /* Get down to the correct subdir */
+        err = MoveToSubdir(dh, &name, &namelen, glob);
+
+        /* Can't change metadata on the root */
+        if (err == 0 && dh->ioh.first_cluster == dh->ioh.sb->rootdir_cluster
+            && namelen == 0)
+        {
+            D(bug("[fat] can't set metadata on root dir\n"));
+            err = ERROR_INVALID_LOCK;
+        }
+
+        /* Get the entry */
+        if (err == 0)
+            err = GetDirEntryByName(dh, name, namelen, de, glob);
+    }
+
+    if (err != 0)
+        ReleaseDirHandle(dh, glob);
+
+    return err;
+}
+
 LONG OpSetProtect(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
     ULONG prot, struct Globals *glob)
 {
@@ -1312,31 +1362,8 @@ LONG OpSetProtect(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
     struct DirHandle dh;
     struct DirEntry de;
 
-    /* Get the dir handle */
-    InitDirHandle(glob->sb,
-        dirlock != NULL ? dirlock->ioh.first_cluster : 0, &dh, FALSE, glob);
-
-    /* Get down to the correct subdir */
-    if ((err = MoveToSubdir(&dh, &name, &namelen, glob)) != 0)
-    {
-        ReleaseDirHandle(&dh, glob);
+    if ((err = GetMetadataEntry(dirlock, name, namelen, &dh, &de, glob)) != 0)
         return err;
-    }
-
-    /* Can't change permissions on the root */
-    if (dh.ioh.first_cluster == dh.ioh.sb->rootdir_cluster && namelen == 0)
-    {
-        D(bug("[fat] can't set protection on root dir\n"));
-        ReleaseDirHandle(&dh, glob);
-        return ERROR_INVALID_LOCK;
-    }
-
-    /* Get the entry */
-    if ((err = GetDirEntryByName(&dh, name, namelen, &de, glob)) != 0)
-    {
-        ReleaseDirHandle(&dh, glob);
-        return err;
-    }
 
     /* Set the attributes */
     de.e.entry.attr &= ~(ATTR_ARCHIVE | ATTR_READ_ONLY);
@@ -1386,31 +1413,8 @@ LONG OpSetDate(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
     struct DirEntry de;
     UWORD wdate, wtime;
 
-    /* Get the dir handle */
-    InitDirHandle(glob->sb,
-        dirlock != NULL ? dirlock->ioh.first_cluster : 0, &dh, FALSE, glob);
-
-    /* Get down to the correct subdir */
-    if ((err = MoveToSubdir(&dh, &name, &namelen, glob)) != 0)
-    {
-        ReleaseDirHandle(&dh, glob);
+    if ((err = GetMetadataEntry(dirlock, name, namelen, &dh, &de, glob)) != 0)
         return err;
-    }
-
-    /* Can't set date on the root */
-    if (dh.ioh.first_cluster == dh.ioh.sb->rootdir_cluster && namelen == 0)
-    {
-        D(bug("[fat] can't set date on root dir\n"));
-        ReleaseDirHandle(&dh, glob);
-        return ERROR_INVALID_LOCK;
-    }
-
-    /* Get the entry */
-    if ((err = GetDirEntryByName(&dh, name, namelen, &de, glob)) != 0)
-    {
-        ReleaseDirHandle(&dh, glob);
-        return err;
-    }
 
     /* Set and update the date */
     wdate = de.e.entry.write_date;
