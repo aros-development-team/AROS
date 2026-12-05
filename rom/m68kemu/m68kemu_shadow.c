@@ -18,6 +18,7 @@
 #include <intuition/intuition.h>
 #include <intuition/screens.h>
 #include <graphics/displayinfo.h>
+#include <graphics/gfxbase.h>
 #include <libraries/asl.h>
 #include "m68kemu_intern.h"
 #include "m68kemu_offsets.h"
@@ -518,6 +519,9 @@ void shadow_sync(struct M68KEmuContext *ctx,
                  ULONG m68k_addr, void *native)
 {
     sync_fields(ctx, layout->fields, m68k_addr, native);
+    /* Bridged blits do not have the original chipset's size limit. */
+    if (layout->fields == shadow_fields_GfxBase)
+        ctx->mem[m68k_addr + M68K_GB_CHIPREVBITS0] |= GFXF_BIG_BLITS;
 }
 
 void shadow_destroy(struct M68KEmuContext *ctx,

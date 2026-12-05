@@ -528,6 +528,18 @@ test-rastport-area-pattern-sanitize:
 
 .PHONY: test-rastport-area-pattern test-rastport-area-pattern-sanitize
 
+# Guest GfxBase chip revision and its graphics vector.
+GFXBASE_CHIPREV_ARGS ?=
+test: test-gfxbase-chiprev test-gfxbase-chiprev-sanitize
+
+test-gfxbase-chiprev:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_gfxbase_chiprev.py" --cc "$(CC)" $(GFXBASE_CHIPREV_ARGS)
+
+test-gfxbase-chiprev-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_gfxbase_chiprev.py" --cc "$(CC)" --sanitize $(GFXBASE_CHIPREV_ARGS)
+
+.PHONY: test-gfxbase-chiprev test-gfxbase-chiprev-sanitize
+
 # Focused audio-open-key regression.
 test: test-audio-open-key
 
