@@ -251,8 +251,13 @@ const char *m68k_engine_name(struct M68KEmuContext *ctx)
    Called by the task that holds the program's lock, or before any CPU. */
 void m68k_engine_invalidate(struct M68KEmuContext *ctx)
 {
+    m68k_engine_invalidate_range(ctx, 0, M68KENG_INVALIDATE_ALL);
+}
+
+void m68k_engine_invalidate_range(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
+{
     if (ctx->eng_domain)
-        ctx->eng_ops->invalidate(ctx->eng_domain, 0, M68KENG_INVALIDATE_ALL);
+        ctx->eng_ops->invalidate(ctx->eng_domain, addr, size);
 }
 
 /* after a run on the engine: what it did, and what the interpreter did */
