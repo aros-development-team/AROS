@@ -374,6 +374,16 @@ test-alloc-raster-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_alloc_raster.py" --cc "$(CC)" --sanitize $(ALLOC_RASTER_ARGS)
 
 .PHONY: test-alloc-raster test-alloc-raster-sanitize
+BITMAP_SCALE_ARGS ?=
+test: test-bitmap-scale test-bitmap-scale-sanitize
+
+test-bitmap-scale:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_bitmap_scale.py" --cc "$(CC)" $(BITMAP_SCALE_ARGS)
+
+test-bitmap-scale-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_bitmap_scale.py" --cc "$(CC)" --sanitize $(BITMAP_SCALE_ARGS)
+
+.PHONY: test-bitmap-scale test-bitmap-scale-sanitize
 
 DATATYPES_RDT1_ARGS ?=
 test: test-datatypes-rdt1
