@@ -31,7 +31,7 @@ def prepare(args, output):
                  if re.search(r'\b' + name + r'\s*\(', memory)]
     functions += [helper.extract_function(library, name, 'm68kemu_m68klib.c')
                   for name in ('m68k_init_struct', 'm68k_count_vectors', 'm68k_put_vectors',
-                               'm68k_library_abandon', 'm68k_library_capacity', 'm68k_library_has_room',
+                               'm68k_library_abandon', 'm68k_library_capacity', 'm68k_library_has_room', 'm68k_library_ensure_room',
                                'm68k_library_base_valid', 'm68k_reopen_alloc', 'm68k_reopen_write',
                                'm68k_library_find_base', 'm68k_library_record', 'm68k_library_manual',
                                'M68KEmu_LoadM68KLibrary', 'M68KEmu_AddLibrary')
@@ -61,6 +61,7 @@ def prepare(args, output):
     (output / 'library_constants.inc').write_text(
         '\n'.join(definitions[name] for name in sorted(required)) + '\n')
 
+    helper.extract_library_records(intern, output)
     names = ['m68k_in_mem', 'm68k_read16', 'm68k_read32']
     if re.search(r'^static inline BOOL m68k_write_allowed\s*\(', intern, re.M):
         names.append('m68k_write_allowed')

@@ -21,6 +21,12 @@ struct M68KEmuLibBase
     struct DosLibrary      *dosBase;
 };
 
+struct M68KLibraryRecord
+{
+    char name[64];
+    ULONG base, reopen;
+};
+
 #define M68KEMU_MEM_SIZE        (32 * 1024 * 1024)
 #define M68KEMU_VECTORS_BASE    0x000000
 #define M68KEMU_VECTORS_SIZE    0x000400
@@ -235,9 +241,10 @@ struct M68KEmuContext
     WORD    grow_dw, grow_dh;   /* what classic_grow just added */
     ULONG   rexx_id;            /* "REXX", the ln_Name of the program's RexxMsgs */
     ULONG   m68k_proc;          /* the program's 68k Process */
-    struct { char name[64]; ULONG base, reopen; } m68klibs[16];   /* 68k libraries loaded from disk */
+    struct M68KLibraryRecord *m68klibs;   /* disk loads and AddLibrary() */
     UWORD   num_m68klibs;
     UWORD   reserved_m68klibs;   /* slots reserved by manual library inits currently running */
+    UWORD   cap_m68klibs;
     struct { ULONG m68k; struct NotifyRequest *nr; } notify[64];   /* the program's file notifications */
     UWORD   num_notify;
     ULONG   cb_stack_top;       /* stack for 68k callbacks made with no 68k caller */

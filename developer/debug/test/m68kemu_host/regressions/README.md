@@ -745,7 +745,7 @@ sanitizer target is optional. `PYTHON` and `CXX` select the tools and
 the extracted sources and stops before the compiler.
 
 The runner extracts `M68KEmu_LoadM68KLibrary`, `M68KEmu_AddLibrary`,
-`m68k_library_manual`, `m68k_library_capacity`, `m68k_library_has_room`,
+`m68k_library_manual`, `m68k_library_ensure_room`,
 `m68k_library_base_valid`, `m68k_reopen_alloc`, `m68k_reopen_write`,
 `m68k_library_find_base`, `m68k_library_record`, `m68k_library_abandon`,
 `m68k_init_struct`, `m68k_count_vectors` and `m68k_put_vectors` from
@@ -753,7 +753,8 @@ The runner extracts `M68KEmu_LoadM68KLibrary`, `M68KEmu_AddLibrary`,
 `m68kemu_memory.c`, the memory accessors from `m68kemu_intern.h` and the
 `M68K_*` constants they use from `m68kemu_offsets.h`. DOS, the heap, hunk
 placement and `M68KEmu_Call68k()` are recording fixtures; no CPU runs.
-The 18 cases (233 checks) verify the `num_m68klibs + reserved_m68klibs <= 16`
+For capacity cases, the fixture fills or nearly fills a 16-record table and
+disables growth allocation. The 18 cases (233 checks) verify the
 slot-reservation invariant across nested `AddLibrary()`, nested manual
 `!RTF_AUTOINIT` loads, nested `RTF_AUTOINIT` loads, depth-2 nesting,
 self-`AddLibrary()` deduplication, failed/invalid `rt_Init` slot release, rollback of
@@ -763,6 +764,25 @@ wild out-of-containment reopen allocations, full 16/16 refusals, and
 boundaries 2/4/6/7 vs 8, upper boundaries, wraparound, and `low_guard`).
 The fixture prints `m68kemu manual library slots: <cases> cases, <checks>
 checks, <n> failed`; it exits with 1 when any case failed.
+
+## 68k library table growth
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-m68klib-table
+make -C developer/debug/test/m68kemu_host test-m68klib-table-sanitize
+```
+
+The ordinary fixture is part of the host Makefile's `test` target.
+`M68KLIB_TABLE_ARGS` accepts runner options such as `--source-root` for
+testing a baseline tree and `--prepare-only` for extraction without a compiler.
+The runner uses the production disk loader, AddLibrary, OpenLibrary lookup
+and table cleanup with synthetic Residents and host allocator stubs. It opens
+and reopens 36 distinct libraries, forces growth during a nested manual init,
+injects allocation failures and checks recovery, and checks that cleanup
+frees the host table. It inspects the queued reopen code and guest addresses.
+The fixture does not run a guest CPU or require Moira.
 
 ## Hunk file loader
 

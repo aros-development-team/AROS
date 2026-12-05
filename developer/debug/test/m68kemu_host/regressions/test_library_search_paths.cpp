@@ -76,7 +76,9 @@ struct OpenHandle
     bool closed = false;
 };
 
-struct M68KEmuContext
+#include "library_record_fixture.h"
+
+struct M68KEmuContext : LibraryRecordFixture
 {
     std::vector<UBYTE> storage = std::vector<UBYTE>(ARENA);
     UBYTE *mem = storage.data();
@@ -88,9 +90,6 @@ struct M68KEmuContext
     struct { char name[64]; ULONG m68k_addr; } libs[4] = {};
     UWORD num_libs = 0;
     unsigned socket_opens = 0;
-    struct { char name[64]; ULONG base, reopen; } m68klibs[16] = {};
-    UWORD num_m68klibs = 0;
-    UWORD reserved_m68klibs = 0;   /* used by the loader where library inits reserve slots */
 
     /* Virtual DOS and recording state */
     ULONG heap = HEAP_BASE;
