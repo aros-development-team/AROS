@@ -14,6 +14,9 @@
 #include <strings.h>
 #include <stdlib.h>
 
+/* POSIX, used by the socket bridge; glibc hides it in strict C99 mode */
+size_t strnlen(const char *s, size_t maxlen);
+
 typedef uint8_t UBYTE; typedef uint16_t UWORD; typedef int16_t WORD; typedef uint32_t ULONG; typedef int32_t LONG;
 typedef uintptr_t IPTR; typedef int BOOL; typedef const unsigned char *CONST_STRPTR;
 typedef char *STRPTR;

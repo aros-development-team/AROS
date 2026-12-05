@@ -39,7 +39,10 @@ def run(args, output):
                   if re.search(r'\b' + name + r'\s*\(', source)]
     # A library gives its segList back with UnLoadSeg(): the thunk that takes it.
     thunks = (bridge / 'm68kemu_thunks.c').read_text(encoding='latin1')
-    functions.append(helper.extract_function(thunks, 'thunk_dos_UnLoadSeg', 'm68kemu_thunks.c'))
+    unload = helper.extract_function(thunks, 'thunk_dos_UnLoadSeg', 'm68kemu_thunks.c')
+    functions.append(unload)
+    if 'M68KEmu_SegListRelease(' in unload:
+        functions.insert(0, '#define FIXTURE_GUEST_SEGLIST_RELEASE 1')
     intern = (bridge / 'm68kemu_intern.h').read_text()
     for name in ('M68KEMU_HANDLE_BASE', 'M68KEMU_MAX_HANDLES'):
         found = re.findall(r'^\s*#define\s+' + name + r'\s+(\S+)', intern, re.M)
@@ -63,8 +66,12 @@ def run(args, output):
             if dependency not in required:
                 required.add(dependency)
                 pending.append(dependency)
+    dos = (args.source_root / 'compiler/include/dos/dos.h').read_text(encoding='latin1')
+    dostrue = re.search(r'^#define\s+DOSTRUE\s+[^\n]+', dos, re.M)
+    if not dostrue:
+        raise ValueError('Missing production DOS constant: DOSTRUE')
     (output / 'library_constants.inc').write_text(
-        '\n'.join(definitions[name] for name in sorted(required)) + '\n')
+        '\n'.join([dostrue[0], *(definitions[name] for name in sorted(required))]) + '\n')
     source = (bridge / 'm68kemu_intern.h').read_text()
     names = ['m68k_in_mem', 'm68k_read16', 'm68k_read32']
     if re.search(r'^static inline BOOL m68k_write_allowed\s*\(', source, re.M):
