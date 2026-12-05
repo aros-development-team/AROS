@@ -771,7 +771,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 | `m68kemu_thunks_gadtools_manual` | gadtools.library | 15 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_utility_manual` | utility.library | 20 | `m68kemu_thunks.c`, `m68kemu_tags.c` |
 | `m68kemu_thunks_locale_manual` | locale.library | 4 | `m68kemu_thunks.c` |
-| `m68kemu_thunks_diskfont_manual` | diskfont.library | 2 | `m68kemu_thunks.c` |
+| `m68kemu_thunks_diskfont_manual` | diskfont.library | 4 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_iffparse_manual` | iffparse.library | 38 | `m68kemu_thunks.c` |
 | `m68kemu_icon_manual` | icon.library | 15 | `m68kemu_icon.c` |
 | `m68kemu_cx_manual` | commodities.library | 2 | `m68kemu_math.c` |
@@ -985,11 +985,15 @@ a gadget.
   other types, non-HIDD planar BitMaps, and NULL (handles are untyped, so a
   handle of the wrong type cannot be told apart)
 - Text and fonts: `Text`, `TextLength`, `TextExtent`, `TextFit`, `SetFont`,
-  `OpenFont`, `AskFont` (and diskfont `OpenDiskFont`, `AvailFonts`); `TextAttr`
-  is read from the program's memory, `TextExtent` written back, and `AvailFonts`
-  fills a native scratch buffer and translates records, names, and `TA_DeviceDPI`
-  tags into the 68k layout (writing the longest prefix that fits on shortage, or
-  count 0 on bridge failure)
+  `OpenFont`, `AskFont` (and diskfont `OpenDiskFont`, `AvailFonts`,
+  `NewFontContents`, `DisposeFontContents`); `TextAttr` is read from the
+  program's memory, `TextExtent` written back, `AvailFonts` fills a native
+  scratch buffer and translates records, names, and `TA_DeviceDPI` tags into
+  the 68k layout (writing the longest prefix that fits on shortage, or count 0
+  on bridge failure), and `NewFontContents` validates `fontName` within
+  `MAXFONTNAME`, copies the header, entries, and non-indirect embedded tags into
+  program memory (disposing the native copy immediately), and records each copy so
+  `DisposeFontContents` frees only bridge-owned copies
 - Area fill: `InitArea`, `InitTmpRas`, `AreaMove`, `AreaDraw`, `AreaEllipse`,
   `AreaEnd`, `Flood` with native `AreaInfo`/`TmpRas` twins; `PolyDraw`
 - Regions: `AndRectRegion`, `OrRectRegion`, `XorRectRegion`, `ClearRectRegion`

@@ -1430,3 +1430,15 @@ test-availfonts-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_availfonts.py" --cc "$(CC)" --sanitize $(AVAILFONTS_ARGS)
 
 .PHONY: test-availfonts test-availfonts-sanitize
+
+# diskfont NewFontContents: a copy the program can read.
+NEWFONTCONTENTS_ARGS ?=
+test: test-newfontcontents test-newfontcontents-sanitize
+
+test-newfontcontents:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_newfontcontents.py" --cc "$(CC)" $(NEWFONTCONTENTS_ARGS)
+
+test-newfontcontents-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_newfontcontents.py" --cc "$(CC)" --sanitize $(NEWFONTCONTENTS_ARGS)
+
+.PHONY: test-newfontcontents test-newfontcontents-sanitize

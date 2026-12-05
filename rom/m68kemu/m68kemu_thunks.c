@@ -39,6 +39,7 @@
 #include <proto/iffparse.h>
 #include <cybergraphx/cybergraphics.h>
 #include <diskfont/diskfont.h>
+#include <diskfont/diskfonttag.h>
 #include <graphics/layers.h>
 #include <graphics/scale.h>
 #include <graphics/sprite.h>
@@ -9793,6 +9794,164 @@ static IPTR thunk_diskfont_OpenDiskFont_m(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)mfont;
 }
 
+/* Write the name and the embedded tags of one TFontContents entry at
+   'addr'. Native keeps the tags as native TagItems that end where
+   tfc_TagCount ends, each value a big-endian long read from the font file;
+   a 68k entry has 8-byte items in the same place. All value tags up to
+   TAG_DONE are copied, skipping control tags and OT_Indirect tags.
+   Returns FALSE when the tag count does not fit in the entry: native has
+   then written its tags over the name, so the name is lost and the copy
+   gets an empty name and no tags. */
+static BOOL fontcontents_tags_out(struct M68KEmuContext *ctx, ULONG addr, const struct FontContents *entry)
+{
+    const struct TFontContents *tfc = (const struct TFontContents *)entry;
+    const UBYTE *src = (const UBYTE *)entry;
+    ULONG end = sizeof(entry->fc_FileName), name_bytes = sizeof(tfc->tfc_FileName);
+    ULONG n = tfc->tfc_TagCount, i, out_count = 0;
+    ULONG out_tags[MAXFONTPATH / 8], out_data[MAXFONTPATH / 8];
+    BOOL tags = FALSE;
+
+    if ((entry->fc_Style & FSF_TAGGED) && n > end / sizeof(struct TagItem))
+    {
+        m68k_write16(ctx, addr + 254, 0);
+        return FALSE;
+    }
+    if ((entry->fc_Style & FSF_TAGGED) && n)
+    {
+        ULONG limit = n - 1;
+
+        if (limit > (end / 8) - 1)
+            limit = (end / 8) - 1;
+        tags = TRUE;
+        name_bytes = end - n * sizeof(struct TagItem);
+        for (i = 0; i < n; i++)
+        {
+            struct TagItem item;
+            ULONG tag;
+
+            memcpy(&item, src + name_bytes + i * sizeof(item), sizeof(item));
+            if (item.ti_Tag == TAG_DONE)
+                break;
+            tag = AROS_BE2LONG((ULONG)item.ti_Tag);
+            if (tag == TAG_IGNORE || tag == TAG_MORE || tag == TAG_SKIP || (tag & OT_Indirect))
+                continue;
+            if (out_count < limit)
+            {
+                out_tags[out_count] = tag;
+                out_data[out_count] = AROS_BE2LONG((ULONG)item.ti_Data);
+                out_count++;
+            }
+        }
+    }
+
+    /* the block is cleared, so the name stays terminated */
+    if (name_bytes > 1)
+        memcpy(ctx->mem + addr, src, name_bytes - 1);
+    if (tags)
+    {
+        ULONG total_tags = out_count + 1;
+        ULONG tag_addr = addr + end - total_tags * 8;
+
+        for (i = 0; i < out_count; i++, tag_addr += 8)
+        {
+            m68k_write32(ctx, tag_addr, out_tags[i]);
+            m68k_write32(ctx, tag_addr + 4, out_data[i]);
+        }
+        /* the data of TAG_DONE lies over the count and is not written */
+        m68k_write32(ctx, tag_addr, TAG_DONE);
+        m68k_write16(ctx, addr + 254, (UWORD)total_tags);
+    }
+    else
+        m68k_write16(ctx, addr + 254, 0);
+    return TRUE;
+}
+
+/* diskfont -42: NewFontContents(A0=fontsLock, A1=fontName) -> D0=header.
+   A program reads the block and may write it to a file, so it gets a copy
+   in its own memory: a header of two words and entries of 260 bytes, the
+   same sizes as native, with the words big-endian. */
+static IPTR thunk_diskfont_NewFontContents_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    BPTR lock = m68k_bptr_in(ctx, THUNK_A(0));
+    ULONG mname = THUNK_A(1);
+    const char *name = (const char *)m68k_to_host(ctx, mname);
+    ULONG max_len, len, slot, addr;
+    struct FontContentsHeader *native;
+
+    if (!name)
+        return 0;
+    max_len = ctx->mem_size - mname;
+    if (max_len > MAXFONTNAME)
+        max_len = MAXFONTNAME;
+    for (len = 0; len < max_len && name[len] != '\0'; len++)
+        ;
+    if (len == max_len)
+        return 0;
+
+    for (slot = 0; slot < M68KEMU_MAX_FONTCONTENTS && ctx->font_contents[slot]; slot++)
+        ;
+    if (slot == M68KEMU_MAX_FONTCONTENTS)
+    {
+        m68k_log(ctx, "%s: NewFontContents: too many live copies",
+                 ctx->program_name[0] ? ctx->program_name : "68k program");
+        return 0;
+    }
+
+    native = NewFontContents(lock, (STRPTR)name);
+    if (!native)
+        return 0;
+
+    addr = M68KEmu_HeapAlloc(ctx, 4 + native->fch_NumEntries * 260, MEMF_PUBLIC | MEMF_CLEAR);
+    if (addr)
+    {
+        const struct FontContents *entry = (const struct FontContents *)(native + 1);
+        BOOL tagged = native->fch_FileID == TFCH_ID || native->fch_FileID == OFCH_ID;
+        ULONG out = addr + 4;
+        UWORD i;
+
+        m68k_write16(ctx, addr, native->fch_FileID);
+        m68k_write16(ctx, addr + 2, native->fch_NumEntries);
+        for (i = 0; i < native->fch_NumEntries; i++, entry++, out += 260)
+        {
+            UBYTE style = entry->fc_Style;
+
+            /* a tag count too large for the entry leaves the copy untagged
+               and without a name */
+            if (tagged && !fontcontents_tags_out(ctx, out, entry))
+                style &= ~FSF_TAGGED;
+            else if (!tagged)
+                memcpy(ctx->mem + out, entry->fc_FileName, sizeof(entry->fc_FileName));
+            m68k_write16(ctx, out + 256, entry->fc_YSize);
+            ctx->mem[out + 258] = style;
+            ctx->mem[out + 259] = entry->fc_Flags;
+        }
+        ctx->font_contents[slot] = addr;
+    }
+    DisposeFontContents(native);
+    return addr;
+}
+
+/* diskfont -48: DisposeFontContents(A1=header): free only a copy NewFontContents made */
+static IPTR thunk_diskfont_DisposeFontContents_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG addr = THUNK_A(1);
+
+    if (!addr)
+        return 0;
+    for (ULONG i = 0; i < M68KEMU_MAX_FONTCONTENTS; i++)
+    {
+        if (ctx->font_contents[i] == addr)
+        {
+            ctx->font_contents[i] = 0;
+            M68KEmu_HeapFree(ctx, addr, 0);
+            return 0;
+        }
+    }
+    m68k_log(ctx, "%s: DisposeFontContents(%08lx): not a bridge copy, ignored",
+             ctx->program_name[0] ? ctx->program_name : "68k program", (unsigned long)addr);
+    return 0;
+}
+
 /* ── character hooks: native code formats, the program's hook gets the
    characters. The native call collects them; a small 68k routine run after
    the thunk (tail_pc) calls the 68k hook once per character, the closing NUL
@@ -10362,8 +10521,10 @@ fail:
 const struct M68KThunkEntry m68kemu_thunks_diskfont_manual[] = {
     { 30, thunk_diskfont_OpenDiskFont_m },
     { 36, thunk_diskfont_AvailFonts_m },
+    { 42, thunk_diskfont_NewFontContents_m },
+    { 48, thunk_diskfont_DisposeFontContents_m },
 };
-const ULONG m68kemu_thunks_diskfont_manual_count = 2;
+const ULONG m68kemu_thunks_diskfont_manual_count = 4;
 
 /* keymap -42: MapRawKey(A0=event, A1=buffer, D1=length, A2=keyMap) */
 static IPTR thunk_keymap_MapRawKey_m(struct M68KEmuContext *ctx, void *cpu)
