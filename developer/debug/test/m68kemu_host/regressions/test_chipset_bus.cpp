@@ -73,7 +73,7 @@ static UBYTE audio_open_mask;
 static BYTE audio_open_priority;
 static constexpr UWORD audio_key = 0x42;
 
-enum class DelayedAudioOp { abort_write, flush, close };
+enum class DelayedAudioOp { abort_write, flush, close, pervol };
 
 struct DelayedAudioReply
 {
@@ -287,7 +287,8 @@ void BeginIO(struct IORequest *io)
     record_audio(io);
     io->io_Error = 0;
     io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
-    if (delayed_audio && delayed_audio->op == DelayedAudioOp::flush && io->io_Command == CMD_FLUSH)
+    if (delayed_audio && ((delayed_audio->op == DelayedAudioOp::flush && io->io_Command == CMD_FLUSH) ||
+                          (delayed_audio->op == DelayedAudioOp::pervol && io->io_Command == ADCMD_PERVOL)))
     {
         delay_native_reply(io);
         return;
@@ -1299,7 +1300,8 @@ static void test_register_pcm()
 
 #ifdef TEST_PAULA_WAITIO
 static void run_delayed_audio_case(struct M68KEmuContext *ctx, DelayedAudioOp op,
-                                   const char *label, void (*operation)(struct M68KEmuContext *))
+                                   const char *label, void (*operation)(struct M68KEmuContext *),
+                                   bool guest_may_run = true)
 {
     DelayedAudioReply reply{};
     reply.op = op;
@@ -1344,7 +1346,8 @@ static void run_delayed_audio_case(struct M68KEmuContext *ctx, DelayedAudioOp op
     expect("native device posted the delayed reply", reply.replied, 1);
     expect(label, reply.timed_out, 0);
     expect("reply wakes the current waiter on the private bit", reply.signal, SIGF_M68KEMU);
-    expect("another 68k task executes while WaitIO blocks", reply.guest_ran, 1);
+    expect(guest_may_run ? "another 68k task executes while WaitIO blocks" :
+           "no other 68k task runs while the lock must stay", reply.guest_ran, guest_may_run);
     expect("the original task owns the GIL after WaitIO", ctx->gil.owner == waiting_task, 1);
     expect("the original GIL nesting depth is restored", ctx->gil.depth, 2);
 }
@@ -1387,6 +1390,37 @@ static void test_delayed_paula_reply()
     m68k_chipset_write16(ctx.get(), 0x096, 0x8001);
     run_delayed_audio_case(ctx.get(), DelayedAudioOp::flush,
                            "queued Paula flush completes before timeout", stop);
+
+    /* A CIA-B replay writes AUD0VOL from its level 6 handler. The native
+       request completes, but a second task queued on the lock must not run
+       until the RTE. The same holds under Forbid() and Disable(). */
+    m68k_chipset_write16(ctx.get(), 0x096, 0x8001);
+    expect("AUD0 plays again before the handler cases", io->io_Message.mn_Node.ln_Type != 0, 1);
+    static UWORD volume = 10;
+    auto set_volume = +[](struct M68KEmuContext *c) { m68k_chipset_write16(c, 0x0A8, ++volume); };
+    ctx->chipset.irq_active = 1U << 6;
+    run_delayed_audio_case(ctx.get(), DelayedAudioOp::pervol,
+                           "AUD0VOL from a level 6 handler completes before timeout", set_volume, false);
+    ctx->chipset.intena = INTF_INTEN | INTF_VERTB;
+    ctx->chipset.intreq = INTF_VERTB;
+    expect("a level 6 handler keeps level 3 from starting", m68k_chipset_poll_irq(ctx.get(), FALSE, 0x2000), 0);
+    ctx->chipset.irq_active = 1U << 3;
+    expect("a level 3 handler keeps level 3 from starting again", m68k_chipset_poll_irq(ctx.get(), FALSE, 0x2000), 0);
+    ctx->chipset.irq_active = 1U << 2;
+    expect("a level 2 handler lets level 3 in", m68k_chipset_poll_irq(ctx.get(), FALSE, 0x2000), 3);
+    ctx->chipset.intena = ctx->chipset.intreq = 0;
+    ctx->chipset.irq_active = 0;
+    ctx->forbid = 1;
+    run_delayed_audio_case(ctx.get(), DelayedAudioOp::pervol,
+                           "AUD0VOL under Forbid completes before timeout", set_volume, false);
+    ctx->forbid = 0;
+    ctx->disable = 1;
+    run_delayed_audio_case(ctx.get(), DelayedAudioOp::pervol,
+                           "AUD0VOL under Disable completes before timeout", set_volume, false);
+    ctx->disable = 0;
+    run_delayed_audio_case(ctx.get(), DelayedAudioOp::pervol,
+                           "AUD0VOL after the RTE completes before timeout", set_volume);
+    m68k_chipset_write16(ctx.get(), 0x096, 1);
     run_delayed_audio_case(ctx.get(), DelayedAudioOp::close,
                            "Paula device close completes before timeout", m68k_paula_free);
     expect("the full signal allocation is unchanged", reclaimer.tc_SigAlloc, 0xFFFFFFFFu);

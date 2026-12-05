@@ -655,6 +655,8 @@ static void poll_vblank(struct M68KEmuContext *ctx)
 
 UBYTE m68k_chipset_poll_irq(struct M68KEmuContext *ctx, BOOL poll_clock, UWORD sr)
 {
+    UBYTE level;
+
     if (poll_clock)
     {
         poll_vblank(ctx);
@@ -662,7 +664,10 @@ UBYTE m68k_chipset_poll_irq(struct M68KEmuContext *ctx, BOOL poll_clock, UWORD s
         paula_poll(ctx, ((sr >> 8) & 7) < PAULA_IRQ_LEVEL ? irq_pending(ctx) : 0);
     }
 
-    return custom_irq_level(irq_pending(ctx));
+    /* A level in service owns its own dispatch state: neither it nor a
+       lower level starts again before its RTE, whatever the SR says. */
+    level = custom_irq_level(irq_pending(ctx));
+    return ctx->chipset.irq_active >> level ? 0 : level;
 }
 
 static UWORD irq_owned(const struct M68KChipset *chip, UWORD pending)
@@ -883,7 +888,7 @@ struct M68KPaula
 
 /* A native wait may run inside a nested guest callback. Context teardown
    can reach the same I/O paths with no owner to release. */
-static ULONG paula_drop_gil(struct M68KEmuContext *ctx)
+static ULONG paula_release_gil(struct M68KEmuContext *ctx)
 {
     if (__atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) != FindTask(NULL))
         return 0;
@@ -891,6 +896,17 @@ static ULONG paula_drop_gil(struct M68KEmuContext *ctx)
     for (ULONG i = 0; i < depth; i++)
         m68k_gil_release(ctx);
     return depth;
+}
+
+/* Around native audio I/O. Inside an Exec interrupt, or under Forbid() or
+   Disable(), the lock stays with this task, as in m68k_gil_yield(): another
+   task must not run in the middle of the handler. The native I/O completes
+   without the lock. */
+static ULONG paula_drop_gil(struct M68KEmuContext *ctx)
+{
+    if (ctx->forbid || ctx->disable || ctx->chipset.irq_active)
+        return 0;
+    return paula_release_gil(ctx);
 }
 
 static void paula_restore_gil(struct M68KEmuContext *ctx, ULONG depth)
@@ -924,7 +940,10 @@ static void paula_wait_idle(struct M68KEmuContext *ctx)
         p->waiters = &waiter;
         do
         {
-            ULONG depth = paula_drop_gil(ctx);
+            /* The task that has the queue bound takes the lock back before
+               it lets go of the queue, so this wait gives the lock up even
+               inside a handler or under Forbid(). */
+            ULONG depth = paula_release_gil(ctx);
             Wait(SIGF_M68KEMU);
             paula_restore_gil(ctx, depth);
         } while (!waiter.ready);
