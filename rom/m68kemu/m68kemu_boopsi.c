@@ -255,7 +255,7 @@ static void sync_gadget(struct M68KEmuContext *ctx, ULONG mo, Object *o)
 
 /* RDT1: what a datatype object's attributes were shown as goes with it:
    the BitMap stand-ins (its BitMaps are its own, native code frees them)
-   and the 68k copies of its header and colour table */
+   and the 68k copies of its header, pen table and source palette */
 /* RDT1/RDT2: let go of one BitMap slot of a datatype object (0 PDTA_BitMap,
    1 PDTA_DestBitMap). The stand-in and its plane snapshot belong to the
    slot that made them (dt_own); when the other slot shows the same native
@@ -302,6 +302,12 @@ static void dt_forget(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b)
         M68KEmu_HeapFree(ctx, b->dt_bmh, 0);
     if (b->dt_colors)
         M68KEmu_HeapFree(ctx, b->dt_colors, 0);
+    for (int slot = 0; slot < 2; slot++)
+        if (b->dt_palette[slot])
+        {
+            M68KEmu_HeapFree(ctx, b->dt_palette[slot], 0);
+            b->dt_palette[slot] = b->dt_palettesize[slot] = 0;
+        }
     b->dt_bmh = b->dt_colors = b->dt_colorsize = 0;
 }
 
@@ -947,10 +953,84 @@ static ULONG attr_out(struct M68KEmuContext *ctx, ULONG mo, ULONG attr, IPTR v)
     return value_to_m68k(ctx, v);
 }
 
+/* Source palettes are read-only snapshots. Native picture loaders own and
+   populate the arrays. Guest writes are discarded on refresh. Each copy
+   grows with NumColors up to picture.datatype's 256-colour limit. Its
+   address stays valid until the copy grows or the object is disposed. */
+static BOOL dt_palette_out(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b,
+                           ULONG tag, ULONG *out)
+{
+    Object *o = (Object *)b->native;
+    BOOL wide = tag == PDTA_CRegs;
+    int slot = wide ? 0 : 1;
+    ULONG m = b->dt_palette[slot], capacity = b->dt_palettesize[slot];
+    IPTR native = 0, count = 0;
+    ULONG size;
+
+    if (!GetAttr(tag, o, &native) ||
+        (native && (!GetAttr(PDTA_NumColors, o, &count) || count > 256)))
+        return FALSE;
+    size = (ULONG)count * (wide ? 12 : 3);
+    if (size > capacity)
+    {
+        m = M68KEmu_HeapAlloc(ctx, size, MEMF_CLEAR);
+        if (!m)
+            return FALSE;
+    }
+    if (size && wide)
+    {
+        const ULONG *rgb = (const ULONG *)native;
+        for (ULONG i = 0; i < (ULONG)count * 3; i++)
+            m68k_write32(ctx, m + 4 * i, rgb[i]);
+    }
+    else if (size)
+    {
+        const struct ColorRegister *rgb = (const struct ColorRegister *)native;
+        UBYTE *dst = ctx->mem + m;
+        for (ULONG i = 0; i < count; i++)
+        {
+            *dst++ = rgb[i].red;
+            *dst++ = rgb[i].green;
+            *dst++ = rgb[i].blue;
+        }
+    }
+    if (m != b->dt_palette[slot])
+    {
+        if (b->dt_palette[slot])
+            M68KEmu_HeapFree(ctx, b->dt_palette[slot], 0);
+        b->dt_palette[slot] = m;
+        b->dt_palettesize[slot] = size;
+    }
+    else if (size < capacity)
+        memset(ctx->mem + m + size, 0, capacity - size);
+    *out = size ? m : 0;
+    return TRUE;
+}
+
+static BOOL dt_palette_get(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b,
+                           ULONG tag, ULONG storage)
+{
+    ULONG out;
+
+    if (!m68k_in_mem(ctx, storage, 4) || (storage & 1) ||
+        !m68k_write_allowed(ctx, storage) || !dt_palette_out(ctx, b, tag, &out))
+        return FALSE;
+    m68k_write32(ctx, storage, out);
+    return TRUE;
+}
+
 static ULONG get_attr(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG attr, ULONG storage)
 {
     IPTR v = 0;
-    ULONG r = GetAttr(attr, o, &v);
+    ULONG r;
+
+    if (attr == PDTA_CRegs || attr == PDTA_ColorRegisters)
+    {
+        struct M68KBoopsiObj *b = bobj_of(ctx, mo);
+        if (b && b->dt_object)
+            return dt_palette_get(ctx, b, attr, storage);
+    }
+    r = GetAttr(attr, o, &v);
     if (storage)
         m68k_write32(ctx, storage, attr_out(ctx, mo, attr, v));
     return r;
@@ -977,7 +1057,7 @@ static void dt_retire(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, int s
    not laid out yet): it frees DestBM and allocates another, and frees SrcBM
    too when PDTA_FreeSourceBitMap is set. The stand-ins of the bitmaps it may
    have replaced go before the program runs again; the header and pen copies
-   and BitMaps the program owns stay. */
+   and BitMaps the program owns stay. Refresh any exposed source palettes. */
 static IPTR dt_proclayout(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG mmsg,
                           struct Window *win, struct Requester *req)
 {
@@ -1012,6 +1092,15 @@ static IPTR dt_proclayout(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG
             if (GetDTAttrs(o, PDTA_FreeSourceBitMap, (IPTR)&free_source, TAG_DONE) == 1 && free_source)
                 dt_retire(ctx, b, 0);
         }
+    }
+    if (b)
+    {
+        ULONG snapshot;
+
+        if (b->dt_palette[0])
+            dt_palette_out(ctx, b, PDTA_CRegs, &snapshot);
+        if (b->dt_palette[1])
+            dt_palette_out(ctx, b, PDTA_ColorRegisters, &snapshot);
     }
     return r;
 }
@@ -1339,7 +1428,8 @@ static void boopsi_init(struct M68KEmuContext *ctx);
    big-endian 32-bit values: its BitMaps as BitMap stand-ins that stay the
    object's, its BitMapHeader and pen table (PDTA_ColorTable: one UBYTE pen
    per colour, picture.datatype's ColTable[256]) as 68k copies at addresses
-   that stay the same while the object lives. Attributes not listed here are
+   that stay the same while the object lives, and its source palettes as
+   refreshed snapshots. Attributes not listed here are
    not read for the program (logged once); objects that are no stand-in take
    the old path. */
 
@@ -1563,6 +1653,7 @@ static ULONG dt_pens_out(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, Ob
 static IPTR thunk_dt_NewDTObjectA(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG mname = THUNK_D(0), mo;
+    struct M68KBoopsiObj *b;
     struct TagItem *t;
     ULONG source_type;
     APTR name;
@@ -1592,7 +1683,7 @@ static IPTR thunk_dt_NewDTObjectA(struct M68KEmuContext *ctx, void *cpu)
     FreeVec(t);
     if (!o)
         return 0;
-    if (!(mo = m68k_object_of(ctx, o)) || !bobj_of(ctx, mo))
+    if (!(mo = m68k_object_of(ctx, o)) || !(b = bobj_of(ctx, mo)))
     {
         DisposeDTObject(o);
         if (mo)
@@ -1602,6 +1693,7 @@ static IPTR thunk_dt_NewDTObjectA(struct M68KEmuContext *ctx, void *cpu)
         }
         return 0;
     }
+    b->dt_object = TRUE;
     sync_gadget(ctx, mo, o);
     return mo;
 }
@@ -1711,6 +1803,11 @@ static IPTR thunk_dt_GetDTAttrsA(struct M68KEmuContext *ctx, void *cpu)
         p += 8;
         if (tag == TAG_IGNORE)
             continue;
+        if (tag == PDTA_CRegs || tag == PDTA_ColorRegisters)
+        {
+            n += dt_palette_get(ctx, b, tag, ms);
+            continue;
+        }
         if (tag != PDTA_BitMap && tag != PDTA_DestBitMap && tag != PDTA_BitMapHeader && tag != PDTA_ColorTable &&
             tag != PDTA_NumColors && tag != PDTA_ModeID && tag != DTA_UserData)
         {

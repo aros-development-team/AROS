@@ -214,6 +214,7 @@ struct M68KEmuContext
     ULONG   bclasses[M68KEMU_MAX_BCLASSES];
     struct M68KBoopsiObj { ULONG m68k; APTR native; ULONG strbuf, strsize, boxbuf, boxsize; APTR owned[8];
                            ULONG dt_bmh, dt_colors, dt_colorsize, dt_bm[2];
+                           ULONG dt_palette[2], dt_palettesize[2]; BOOL dt_object;
                            ULONG dt_planes[2], dt_planesize[2]; UBYTE dt_own[2]; } bobjs[M68KEMU_MAX_BOBJS];   /* dt_*: RDT1/RDT2, a datatype object's 68k copies, BitMaps and plane snapshots */
     struct { ULONG m68k; struct List *native; } blists[M68KEMU_MAX_BLISTS];
     struct M68KClassLib { ULONG m68k; struct Library *native; UBYTE kind; char name[32]; } clibs[M68KEMU_MAX_CLIBS];

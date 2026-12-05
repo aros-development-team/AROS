@@ -20,14 +20,14 @@ DEFINES = ('O_HEADER', 'O_BODY', 'CL_SIZE', 'CL_ENTRY', 'CL_ID', 'SHADOW_BOBJ',
           'SHADOW_BCLASS', 'G_GADGETID')
 BOOPSI = ('native_to_m68k', 'bobj_of', 'class_slot', 'class_rec', 'mirror_free', 'native_base',
          'class_body', 'm68k_class_of', 'm68k_object_of', 'sync_gadget', 'dt_slot_release',
-         'dt_forget', 'forget_object', 'boopsi_init', 'value_to_m68k', 'dt_retire',
-         'dt_proclayout')
+         'dt_forget', 'forget_object', 'boopsi_init', 'value_to_m68k', 'dt_palette_out',
+         'dt_palette_get', 'get_attr', 'm68k_GetAttr', 'dt_retire', 'dt_proclayout')
 VECTORS = ((48, 'NewDTObjectA'), (54, 'DisposeDTObject'), (60, 'SetDTAttrsA'),
            (66, 'GetDTAttrsA'), (90, 'DoDTMethodA'))
 
 
 def macro(source, name):
-    return re.search(r'^#define ' + re.escape(name) + r'\b[^\n]*',
+    return re.search(r'^#define\s+' + re.escape(name) + r'\b[^\n]*',
                      source, re.M)[0] + '\n'
 
 
@@ -53,6 +53,14 @@ def run(args, output):
             'const struct M68KThunkEntry m68kemu_datatypes_manual[] = {', 1)[1].split('};', 1)[0]
 
     output.mkdir(parents=True, exist_ok=True)
+    headers = args.source_root / 'compiler/include'
+    picture = (headers / 'datatypes/pictureclass.h').read_text(encoding='latin-1')
+    dt_class = (headers / 'datatypes/datatypesclass.h').read_text(encoding='latin-1')
+    tagitem = (headers / 'utility/tagitem.h').read_text(encoding='latin-1')
+    (output / 'rdt1_palette.inc').write_text(
+        macro(tagitem, 'TAG_USER') + macro(dt_class, 'DTA_Dummy') +
+        macro(picture, 'PDTA_CRegs') + macro(picture, 'PDTA_ColorRegisters') +
+        re.search(r'^struct ColorRegister\s*\{[^}]*\};', picture, re.M)[0] + '\n')
     (output / 'rdt1_access.inc').write_text(''.join(
         extract_function(intern, name) for name in ACCESSORS))
     body = [macro(source, name) for name in DEFINES]
@@ -70,12 +78,17 @@ def run(args, output):
 
     # Compile the same assertions against the previous source, where
     # DTM_PROCLAYOUT goes through do_method's unsupported-method path.
+    method = extract_function(boopsi, 'do_method')
+    get_dispatch = re.search(r'case OM_GET:\n\s*r = ([^\n;]+);', method)[1]
     body.extend(extract_function(boopsi, name) for name in BOOPSI
-                if layout or name not in ('dt_forget', 'dt_retire', 'dt_proclayout'))
+                if (layout or name not in ('dt_forget', 'dt_retire', 'dt_proclayout')) and
+                (name not in ('dt_palette_out', 'dt_palette_get') or
+                 re.search(r'^static BOOL ' + name + r'\(', source, re.M)))
+    body.append('static IPTR dispatch_get(struct M68KEmuContext *ctx, ULONG mo,'
+                ' Object *o, ULONG mmsg)\n{\n    return ' + get_dispatch + ';\n}\n')
     if layout:
         dispatch = layout[1]
     else:
-        method = extract_function(boopsi, 'do_method')
         dispatch = ('    ULONG id = m68k_read32(ctx, mmsg);\n' +
                     method.split('    default:\n', 1)[1].split('        return 0;', 1)[0] +
                     '        return 0;')
