@@ -836,6 +836,28 @@ static void test_cia_icr()
     expect("VBlank request stays pending for its stub", cpu.read16(intreqr), INTF_VERTB);
     expect("VBlank chain finishes", return_irq(cpu, 3, 0), 0);
     expect("VBlank ack clears delivery", run(), 0);
+
+    /* One-shot timers start on the high byte write, with START clear. */
+    write(1, 15, 0x08);
+    read_cia(1, 13);
+    write(1, 6, 5);
+    expect("a one-shot TBLO write does not start timer B", read_cia(1, 15), 0x08);
+    write(1, 7, 0);
+    expect("a one-shot TBHI write starts timer B", read_cia(1, 15), 0x09);
+    expect("TBHI loads the latch into timer B", read_cia(1, 6), 5);
+    clock_lo += 6;
+    expect("the started one-shot timer B underflows", read_cia(1, 13) & 0x02, 0x02);
+    expect("timer B clears START after its one shot", read_cia(1, 15), 0x08);
+    write(1, 14, 0x08);
+    read_cia(1, 13);
+    write(1, 4, 3);
+    write(1, 5, 0);
+    expect("a one-shot TAHI write starts timer A", read_cia(1, 14), 0x09);
+    clock_lo += 4;
+    expect("the started one-shot timer A underflows", read_cia(1, 13) & 0x01, 0x01);
+    expect("timer A clears START after its one shot", read_cia(1, 14), 0x08);
+    write(1, 14, 0);
+    write(1, 15, 0);
 #ifdef CHIPSET_EXEC_IRQ
     m68k_chipset_close(ctx.get());
 #else

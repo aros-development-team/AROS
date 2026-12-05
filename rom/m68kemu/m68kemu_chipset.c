@@ -1936,7 +1936,16 @@ static void cia_write(struct M68KEmuContext *ctx, int chip, int reg, UBYTE val)
             if (reg & 1)
             {
                 t->latch = (t->latch & 0x00FF) | ((UWORD)val << 8);
-                if (!(t->control & CIACRAF_START)) t->counter = t->latch;
+                /* In one-shot mode a high byte write loads the latch and
+                   starts the timer, even with START clear. */
+                if (t->control & CIACRAF_RUNMODE)
+                {
+                    t->counter = t->latch;
+                    t->control |= CIACRAF_START;
+                    m68k_chipset_wake_waiters(ctx);
+                }
+                else if (!(t->control & CIACRAF_START))
+                    t->counter = t->latch;
             }
             else
                 t->latch = (t->latch & 0xFF00) | val;
