@@ -19,6 +19,7 @@ struct IOStdReq {
     UBYTE io_Flags;
     BYTE io_Error;
     ULONG io_Actual;
+    ULONG io_Length;
 };
 
 #define CMD_RESET 1

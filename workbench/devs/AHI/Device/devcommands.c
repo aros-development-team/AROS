@@ -1551,7 +1551,17 @@ void
 UpdateSilentPlayers(struct AHIDevUnit *iounit,
                     struct AHIBase *AHIBase)
 {
+    struct AHIPrivAudioCtrl *audioctrl = (struct AHIPrivAudioCtrl *) iounit->AudioCtrl;
     struct AHIRequest *ioreq;
+    ULONG playerfreq;
+
+    // A late PlaySignal can arrive after the hardware is gone.
+    if(audioctrl == NULL)
+        return;
+
+    // How often the PlayerFunc is called: a whole number of Hz, stored as
+    // 16.16. The unit asks for no rate of its own, so this is AHI's default.
+    playerfreq = audioctrl->ac.ahiac_PlayerFreq >> 16;
 
     for(ioreq = (struct AHIRequest *)iounit->SilentList.mlh_Head;
             ioreq->ahir_Std.io_Message.mn_Node.ln_Succ;
@@ -1559,7 +1569,7 @@ UpdateSilentPlayers(struct AHIDevUnit *iounit,
 
     {
         // Update io_Actual
-        ioreq->ahir_Std.io_Actual += ((ioreq->ahir_Frequency << 14) / PLAYERFREQ) >> 14;
+        ioreq->ahir_Std.io_Actual += ioreq->ahir_Frequency / playerfreq;
 
         // Check if the whole sample has been "played"
         if(ioreq->ahir_Std.io_Actual >= ioreq->ahir_Std.io_Length) {
