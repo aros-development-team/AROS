@@ -126,10 +126,13 @@ carries `internal_version = M68KENG_FPU_INTERNAL_V1` and
 project the architectural registers. Importing one clears the internal
 frame. Transfer that frame separately using guest FSAVE and FRESTORE.
 
-A fresh CPU starts with zero register bits and null internal state.
-Set a version 1 snapshot with those values to reset the FPU of a reused
-CPU. Snapshot and restore leave the integer registers unchanged. Integer
-register writes, runs, map changes and invalidation preserve the FP bank.
+A fresh CPU starts with the FPU reset image and null internal state:
+FP0 through FP7 are quiet NaNs with all significand bits set, and FPCR,
+FPSR and FPIAR are zero. Importing a snapshot always takes the FPU out of
+its reset state, so a snapshot cannot return a reused CPU to it; a guest
+`FRESTORE` of a null frame does. Snapshot and restore leave the integer
+registers unchanged. Integer register writes, runs, map changes and
+invalidation preserve the FP bank.
 
 Both operations check for NULL arguments (`ERR_ARG`) and a buffer
 shorter than `M68KENG_FPU_V1_SIZE_STATE` (`ERR_SIZE`). Set then checks
@@ -172,11 +175,15 @@ register load leaves that register intact. The D/A values and PC stay at
 the instruction boundary. Each register transfer uses six word accesses.
 
 Experimental supervisor-mode `FSAVE` emits a pending exception frame
-and clears it after a successful transfer. The earlier null-only
-behavior applies when there is no pending frame. `FRESTORE` of a null
-frame initializes FP0 through FP7 to quiet NaNs and clears FPCR, FPSR and
-FPIAR. Restoring a supported exception frame reinstates its internal
-bytes. FP register and control values are transferred separately.
+and clears it after a successful transfer. With no pending frame it
+writes a null frame while the FPU is in its reset state and an idle
+frame (`$41000000`) once it has left it. The FPU leaves the reset state
+when an FP instruction other than `FSAVE` completes or takes its FP
+exception, and when a snapshot is imported. `FRESTORE` of a null frame
+returns to the reset state: it initializes FP0 through FP7 to quiet NaNs
+and clears FPCR, FPSR and FPIAR. `FRESTORE` of an idle frame (`$4100` or
+`$4000` with a zero size byte) leaves the registers as they are.
+Restoring a supported exception frame reinstates its internal bytes. FP register and control values are transferred separately.
 Frame recognition and any indirect pointer needed for it must be
 readable from direct RAM so an unsupported header can be declined
 before a host read. The prefetched step declines both instructions in
