@@ -107,9 +107,18 @@ struct RastPort {
     UBYTE FgPen;
     UBYTE BgPen;
     UBYTE DrawMode;
+    UBYTE Mask;
+    BYTE AOlPen;
+    BYTE linpatcnt;
+    UWORD Flags;
+    UWORD LinePtrn;
     WORD cp_x;
     WORD cp_y;
+    WORD PenWidth;
+    WORD PenHeight;
     struct TextFont *Font;
+    UBYTE AlgoStyle;
+    WORD TxSpacing;
     APTR RP_Extra;
 };
 
@@ -128,6 +137,12 @@ struct M68KTaskState {
 };
 
 #include "constants.inc"
+
+/* a tree from before the resolver copied RastPort fields in has none */
+#ifndef M68KEMU_RP_SEEN_SIZE
+#define M68KEMU_RP_SEEN_SIZE 42
+#define M68KEMU_RP_SEEN_MAX 16
+#endif
 
 struct M68KHeapRegion {
     ULONG start;
@@ -153,6 +168,8 @@ struct M68KEmuContext {
        against both the unpatched base (RED) and the patched tree (GREEN). */
     APTR own_rps[32];
     UWORD num_own_rps;
+    struct { ULONG mrp; APTR rp; UBYTE seen[M68KEMU_RP_SEEN_SIZE]; } rp_seen[M68KEMU_RP_SEEN_MAX];
+    UBYTE rp_seen_next;
     UWORD num_port_twins;   /* port twins are not under test here */
     BPTR *handles;
     ULONG num_handles;

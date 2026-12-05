@@ -37,10 +37,19 @@ struct RastPort
     const UWORD *AreaPtrn;
     struct TmpRas *TmpRas;
     struct AreaInfo *AreaInfo;
-    BYTE AreaPtSz;
-    WORD cp_x, cp_y;
+    UBYTE Mask;
+    BYTE AOlPen, AreaPtSz, linpatcnt;
+    UWORD Flags, LinePtrn;
+    WORD cp_x, cp_y, PenWidth, PenHeight;
     struct TextFont *Font;
+    UBYTE AlgoStyle;
+    WORD TxSpacing;
 };
+
+#ifndef M68KEMU_RP_SEEN_SIZE
+#define M68KEMU_RP_SEEN_SIZE 42
+#define M68KEMU_RP_SEEN_MAX 16
+#endif
 
 struct M68KEmuContext
 {
@@ -55,6 +64,8 @@ struct M68KEmuContext
         UWORD type;
     } shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_own_rps;
+    struct { ULONG mrp; APTR rp; UBYTE seen[M68KEMU_RP_SEEN_SIZE]; } rp_seen[M68KEMU_RP_SEEN_MAX];
+    UBYTE rp_seen_next;
 };
 
 struct FakeCPU { ULONG a[8], d[8]; };

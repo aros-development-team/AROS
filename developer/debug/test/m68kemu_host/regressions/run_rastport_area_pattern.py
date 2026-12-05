@@ -48,21 +48,23 @@ def prepare(source, output):
     defines = '\n'.join((header.read_text(), (m68k / 'm68kemu_offsets.h').read_text(),
                          thunk_text))
     constants = []
+    # An older tree has neither the pattern offsets nor the RastPort field state.
+    optional = ('M68K_RP_AREAPTRN', 'M68K_RP_AREAPTSZ', 'SHADOW_NATIVE_RP',
+                'M68KEMU_RP_SEEN_SIZE', 'M68KEMU_RP_SEEN_MAX', 'M68K_RP_FLAGS_PUBLIC')
     for name in ('M68KEMU_MAX_SHADOWS', 'M68KEMU_HANDLE_BASE', 'SHADOW_OWNRP',
-                 'M68K_SIZEOF_RASTPORT', 'M68K_RP_TMPRAS', 'M68K_RP_AREAINFO',
-                 'M68K_RP_AREAPTRN', 'M68K_RP_AREAPTSZ'):
+                 'M68K_SIZEOF_RASTPORT', 'M68K_RP_TMPRAS', 'M68K_RP_AREAINFO') + optional:
         match = re.search(r'(?m)^[ \t]*#define[ \t]+' + name + r'\b[^\n]*', defines)
-        # The pattern offsets are new. Master has no consumers of them.
         if match:
             constants.append(match[0].lstrip())
-        elif name not in ('M68K_RP_AREAPTRN', 'M68K_RP_AREAPTSZ'):
+        elif name not in optional:
             raise ValueError(f'Missing constant {name}')
 
     parts = [extract_function(header, name) for name in (
         'm68k_in_mem', 'm68k_read16', 'm68k_read32', 'm68k_to_host_or_shadow')]
     parts.append(re.search(r'(?m)^struct M68KOwnRP\b[^\n]*', thunk_text)[0])
+    fields = ('rp_seen', 'rp_fields_in') if 'rp_fields_in(' in thunk_text else ()
     parts.extend(extract_function(thunks, name) for name in (
-        'shadow_lookup', 'own_rp_in', 'resolve_rp', 'area_rp'))
+        'shadow_lookup',) + fields + ('own_rp_in', 'resolve_rp', 'area_rp'))
     pattern_state = re.search(r'(?m)^struct M68KRPAreaPtrn\b[^}]*\};', thunk_text)
     if pattern_state:
         parts.append(pattern_state[0])

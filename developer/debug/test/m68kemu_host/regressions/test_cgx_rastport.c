@@ -14,10 +14,12 @@ typedef int32_t LONG;
 typedef uint16_t UWORD;
 typedef int16_t WORD;
 typedef uint8_t UBYTE;
+typedef int8_t BYTE;
 typedef uintptr_t IPTR;
 typedef void *APTR;
 typedef int BOOL;
 #define TRUE 1
+#define FALSE 0
 #define MEMF_CLEAR (1UL << 16)
 #include "constants.inc"
 
@@ -30,9 +32,18 @@ struct RastPort
     struct Layer *Layer;
     struct BitMap *BitMap;
     struct TextFont *Font;
-    UBYTE fg, bg, mode;
-    WORD cp_x, cp_y;
+    UBYTE fg, bg, mode, Mask;
+    BYTE AOlPen, linpatcnt;
+    UWORD Flags, LinePtrn;
+    WORD cp_x, cp_y, PenWidth, PenHeight;
+    UBYTE AlgoStyle;
+    WORD TxSpacing;
 };
+
+#ifndef M68KEMU_RP_SEEN_SIZE
+#define M68KEMU_RP_SEEN_SIZE 42
+#define M68KEMU_RP_SEEN_MAX 16
+#endif
 
 struct M68KEmuContext
 {
@@ -42,6 +53,8 @@ struct M68KEmuContext
     UWORD num_shadows;
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[4];
     UWORD num_own_rps;
+    struct { ULONG mrp; APTR rp; UBYTE seen[M68KEMU_RP_SEEN_SIZE]; } rp_seen[M68KEMU_RP_SEEN_MAX];
+    UBYTE rp_seen_next;
 };
 
 struct M68KThunkEntry

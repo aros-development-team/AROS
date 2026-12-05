@@ -1875,6 +1875,27 @@ and native field restoration on window and program-owned RastPorts. It also
 checks original big-endian pattern bytes, mono and multicolor bounds, and
 BltPattern mask handling. The fixture tests the thunk boundary.
 
+## RastPort fields written by the program
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-rastport-fields-in
+make -C developer/debug/test/m68kemu_host test-rastport-fields-in-sanitize
+```
+
+The ordinary regression also runs with `make test`; `RASTPORT_FIELDS_IN_ARGS`
+passes runner options as for the area pattern regression. The runner
+compiles the production RastPort resolver, `rp_state_out()`, the Draw thunk
+and the SetWriteMask and SetOutlinePen thunks from the graphics tables with
+native calls that change the RastPort as rom/graphics does. On a window's
+shadowed RastPort and on a program-owned one it applies the gfxmacros.h
+SetOPen, BNDRYOFF, SetDrPt and old SetWrMsk to the 68k copy, with direct
+pen, DrawMode, position, pen size, AlgoStyle and TxSpacing writes, and
+checks what Draw receives. It also checks that 68k bytes the program left
+alone do not undo native changes (SetWriteMask, SetOutlinePen, the line
+pattern counter and FRST_DOT of Draw, AROS's private Flags bits).
+
 ## LoadSeg() and NewLoadSeg() for 68k programs
 
 ## bsdsocket.library for 68k programs (TCP subset)

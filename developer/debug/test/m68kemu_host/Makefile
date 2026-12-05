@@ -792,6 +792,18 @@ test-colormap-shadow-sanitize:
 
 .PHONY: test-colormap-shadow test-colormap-shadow-sanitize
 
+# Guest RastPort fields written by the program: ordinary fixture in test, sanitizer optional.
+RASTPORT_FIELDS_IN_ARGS ?=
+test: test-rastport-fields-in test-rastport-fields-in-sanitize
+
+test-rastport-fields-in:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_rastport_fields_in.py" --cc "$(CC)" $(RASTPORT_FIELDS_IN_ARGS)
+
+test-rastport-fields-in-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_rastport_fields_in.py" --cc "$(CC)" --sanitize $(RASTPORT_FIELDS_IN_ARGS)
+
+.PHONY: test-rastport-fields-in test-rastport-fields-in-sanitize
+
 # Focused audio-open-key regression.
 test: test-audio-open-key
 

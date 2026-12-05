@@ -5129,9 +5129,91 @@ struct BitMap *m68k_bitmap_in(struct M68KEmuContext *ctx, ULONG mb, struct BitMa
    gets a native twin, made once; the program's fields are copied in before
    every call, and rp_state_out() copies pens and text state back after */
 #define SHADOW_OWNRP 14
-struct M68KOwnRP { struct RastPort rp; struct BitMap bm; };
+#define SHADOW_NATIVE_RP 3  /* a Window's or a Screen's RastPort */
+struct M68KOwnRP { struct RastPort rp; struct BitMap bm; UBYTE seen[M68KEMU_RP_SEEN_SIZE]; };
 
-static struct RastPort *own_rp_in(struct M68KEmuContext *ctx, ULONG mrp, struct M68KOwnRP *own)
+/* Where the bridge keeps what it last saw or wrote in a 68k RastPort:
+   in the twin of the program's own one, else for a window's or screen's
+   in a small table (NULL for any other shadow). A missing entry starts
+   from the bytes there now, so nothing is copied in that the program has
+   not changed since. */
+static UBYTE *rp_seen(struct M68KEmuContext *ctx, ULONG mrp, struct RastPort *rp)
+{
+    UWORD i;
+
+    for (i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == mrp)
+        {
+            if (ctx->shadow_map[i].type == SHADOW_OWNRP)
+                return ((struct M68KOwnRP *)ctx->shadow_map[i].native_ptr)->seen;
+            if (ctx->shadow_map[i].type != SHADOW_NATIVE_RP)
+                return NULL;
+            break;
+        }
+    for (i = 0; i < M68KEMU_RP_SEEN_MAX; i++)
+        if (ctx->rp_seen[i].mrp == mrp && ctx->rp_seen[i].rp == rp)
+            return ctx->rp_seen[i].seen;
+    i = ctx->rp_seen_next++ % M68KEMU_RP_SEEN_MAX;
+    ctx->rp_seen[i].mrp = mrp;
+    ctx->rp_seen[i].rp = rp;
+    memcpy(ctx->rp_seen[i].seen, ctx->mem + mrp + 24, M68KEMU_RP_SEEN_SIZE);
+    return ctx->rp_seen[i].seen;
+}
+
+/* The scalars a program writes straight into a RastPort: the gfxmacros.h
+   SetOPen, BNDRYOFF and SetDrPt, the old SetWrMsk, and pens, DrawMode,
+   pen size, AlgoStyle, TxSpacing and the pen position. Native calls
+   change the RastPort too without the 68k copy following (InitRastPort,
+   SetWriteMask, SetOutlinePen, the line pattern counter and FRST_DOT of
+   Draw), so a field is copied in only when its 68k bytes differ from
+   seen[], and of Flags only the public bits that differ; force copies
+   them all into a new twin. */
+#define M68K_RP_FLAGS_PUBLIC 0x003F
+
+static void rp_fields_in(struct M68KEmuContext *ctx, ULONG mrp, struct RastPort *rp,
+                         UBYTE *seen, BOOL force)
+{
+#define RP_CHANGED(o, n) (force || memcmp(g + (o), seen + (o) - 24, (n)))
+    const UBYTE *g = ctx->mem + mrp;
+    UWORD flags = m68k_read16(ctx, mrp + 32);
+    UWORD bits = (flags ^ ((seen[8] << 8) | seen[9])) & M68K_RP_FLAGS_PUBLIC;
+    BYTE cnt = rp->linpatcnt;
+
+    if (RP_CHANGED(25, 2) || RP_CHANGED(28, 1))
+    {
+        /* the setter, as it also ends AROS's pen-less mode */
+        SetABPenDrMd(rp, g[25], g[26], g[28]);
+        rp->linpatcnt = cnt;
+    }
+    if (RP_CHANGED(24, 1))
+        rp->Mask = g[24];
+    if (RP_CHANGED(27, 1))
+        rp->AOlPen = (BYTE)g[27];
+    if (RP_CHANGED(30, 1))
+        rp->linpatcnt = (BYTE)g[30];
+    if (force)
+        bits = M68K_RP_FLAGS_PUBLIC;
+    rp->Flags = (rp->Flags & ~bits) | (flags & bits);
+    if (RP_CHANGED(34, 2))
+        rp->LinePtrn = m68k_read16(ctx, mrp + 34);
+    if (RP_CHANGED(36, 2))
+        rp->cp_x = (WORD)m68k_read16(ctx, mrp + 36);
+    if (RP_CHANGED(38, 2))
+        rp->cp_y = (WORD)m68k_read16(ctx, mrp + 38);
+    if (RP_CHANGED(48, 2))
+        rp->PenWidth = (WORD)m68k_read16(ctx, mrp + 48);
+    if (RP_CHANGED(50, 2))
+        rp->PenHeight = (WORD)m68k_read16(ctx, mrp + 50);
+    if (RP_CHANGED(56, 1))
+        rp->AlgoStyle = g[56];
+    if (RP_CHANGED(64, 2))
+        rp->TxSpacing = (WORD)m68k_read16(ctx, mrp + 64);
+    memcpy(seen, g + 24, M68KEMU_RP_SEEN_SIZE);
+#undef RP_CHANGED
+}
+
+static struct RastPort *own_rp_in(struct M68KEmuContext *ctx, ULONG mrp, struct M68KOwnRP *own,
+                                  BOOL fresh)
 {
     struct RastPort *rp = &own->rp;
     struct TextFont *tf = (struct TextFont *)shadow_lookup(ctx, m68k_read32(ctx, mrp + 52));
@@ -5139,11 +5221,9 @@ static struct RastPort *own_rp_in(struct M68KEmuContext *ctx, ULONG mrp, struct 
 
     rp->BitMap = m68k_bitmap_in(ctx, m68k_read32(ctx, mrp + 4), &own->bm);
     rp->Layer = ml ? (struct Layer *)shadow_lookup(ctx, ml) : NULL;
-    SetABPenDrMd(rp, ctx->mem[mrp + 25], ctx->mem[mrp + 26], ctx->mem[mrp + 28]);
     if (tf && rp->Font != tf)
         SetFont(rp, tf);
-    rp->cp_x = (WORD)m68k_read16(ctx, mrp + 36);
-    rp->cp_y = (WORD)m68k_read16(ctx, mrp + 38);
+    rp_fields_in(ctx, mrp, rp, own->seen, fresh);
     return rp;
 }
 
@@ -5154,9 +5234,13 @@ struct RastPort *resolve_rp(struct M68KEmuContext *ctx, ULONG m68k_rp)
     for (UWORD i = 0; i < ctx->num_shadows; i++)
         if (ctx->shadow_map[i].m68k_addr == m68k_rp)
         {
+            struct RastPort *rp = (struct RastPort *)ctx->shadow_map[i].native_ptr;
+
             if (ctx->shadow_map[i].type == SHADOW_OWNRP)
-                return own_rp_in(ctx, m68k_rp, (struct M68KOwnRP *)ctx->shadow_map[i].native_ptr);
-            return (struct RastPort *)ctx->shadow_map[i].native_ptr;
+                return own_rp_in(ctx, m68k_rp, (struct M68KOwnRP *)rp, FALSE);
+            if (ctx->shadow_map[i].type == SHADOW_NATIVE_RP && m68k_in_mem(ctx, m68k_rp, M68K_SIZEOF_RASTPORT))
+                rp_fields_in(ctx, m68k_rp, rp, rp_seen(ctx, m68k_rp, rp), FALSE);
+            return rp;
         }
     if (!m68k_in_mem(ctx, m68k_rp, 100) || m68k_rp >= M68KEMU_HANDLE_BASE)
         return NULL;
@@ -5169,7 +5253,7 @@ struct RastPort *resolve_rp(struct M68KEmuContext *ctx, ULONG m68k_rp)
         return NULL;
     }
     ctx->num_own_rps++;
-    return own_rp_in(ctx, m68k_rp, own);
+    return own_rp_in(ctx, m68k_rp, own, TRUE);
 }
 
 static void own_rp_free(struct M68KOwnRP *own)
@@ -5234,14 +5318,23 @@ void m68k_own_rps_cleanup(struct M68KEmuContext *ctx)
    m68k RastPort shadow. A RastPort in the program's memory is its own. */
 static void rp_state_out(struct M68KEmuContext *ctx, ULONG mrp, struct RastPort *rp, BOOL font)
 {
+    UBYTE *seen;
+
     if (!mrp || !rp || shadow_lookup(ctx, mrp) != rp)
         return;
+    ctx->mem[mrp + 24] = rp->Mask;
     ctx->mem[mrp + 25] = rp->FgPen;
     ctx->mem[mrp + 26] = rp->BgPen;
     ctx->mem[mrp + 27] = rp->AOlPen;
     ctx->mem[mrp + 28] = rp->DrawMode;
+    ctx->mem[mrp + 30] = rp->linpatcnt;
+    m68k_write16(ctx, mrp + 32, (m68k_read16(ctx, mrp + 32) & ~M68K_RP_FLAGS_PUBLIC) |
+                                (rp->Flags & M68K_RP_FLAGS_PUBLIC));
+    m68k_write16(ctx, mrp + 34, rp->LinePtrn);
     m68k_write16(ctx, mrp + 36, rp->cp_x);
     m68k_write16(ctx, mrp + 38, rp->cp_y);
+    m68k_write16(ctx, mrp + 48, rp->PenWidth);
+    m68k_write16(ctx, mrp + 50, rp->PenHeight);
     if (font)
         m68k_write32(ctx, mrp + 52, rp->Font ? shadow_create_by_name(ctx, "TextFont", rp->Font) : 0);
     ctx->mem[mrp + 56] = rp->AlgoStyle;
@@ -5250,6 +5343,8 @@ static void rp_state_out(struct M68KEmuContext *ctx, ULONG mrp, struct RastPort 
     m68k_write16(ctx, mrp + 60, rp->TxWidth);
     m68k_write16(ctx, mrp + 62, rp->TxBaseline);
     m68k_write16(ctx, mrp + 64, rp->TxSpacing);
+    if ((seen = rp_seen(ctx, mrp, rp)))
+        memcpy(seen, ctx->mem + mrp + 24, M68KEMU_RP_SEEN_SIZE);
 }
 
 /* graphics -240: Move(A1=rp, D0=x, D1=y) */
