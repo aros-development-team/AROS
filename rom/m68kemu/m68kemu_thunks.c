@@ -6288,7 +6288,11 @@ static struct TagItem *gt_tags_in(struct M68KEmuContext *ctx, ULONG mtags)
 
     while (tags && (ti = NextTagItem(&tstate)))
     {
-        if ((ti->ti_Tag == GTCY_Labels || ti->ti_Tag == GTMX_Labels) && ti->ti_Data)
+        /* Listview compares these pointer sentinels at native width. */
+        if ((ti->ti_Tag == GTLV_Labels || ti->ti_Tag == GTLV_ShowSelected) &&
+            ti->ti_Data == (IPTR)0xFFFFFFFFUL)
+            ti->ti_Data = (IPTR)-1;
+        else if ((ti->ti_Tag == GTCY_Labels || ti->ti_Tag == GTMX_Labels) && ti->ti_Data)
         {
             ULONG ma = host_to_m68k(ctx, (APTR)ti->ti_Data), n = 0, i;
             STRPTR *labels;

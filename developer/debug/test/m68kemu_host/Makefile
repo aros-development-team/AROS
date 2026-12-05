@@ -487,6 +487,18 @@ test-boopsi-gobj-capacity-sanitize:
 
 .PHONY: test-boopsi-gobj-capacity test-boopsi-gobj-capacity-sanitize
 
+# Native-width listview tag sentinels.
+GTLV_LABELS_ARGS ?=
+test: test-gtlv-labels test-gtlv-labels-sanitize
+
+test-gtlv-labels:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_gtlv_labels.py" --cc "$(CC)" $(GTLV_LABELS_ARGS)
+
+test-gtlv-labels-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_gtlv_labels.py" --cc "$(CC)" --sanitize $(GTLV_LABELS_ARGS)
+
+.PHONY: test-gtlv-labels test-gtlv-labels-sanitize
+
 # Font bridge (TextAttr/TTextAttr and TextFont names): ordinary fixture in test, sanitizer optional.
 FONT_BRIDGE_ARGS ?=
 test: test-font-bridge
