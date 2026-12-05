@@ -10,6 +10,8 @@ import tempfile
 import time
 import uuid
 
+from sftp_handles import check_sftp
+
 
 def run(argv, **kwargs):
     return subprocess.run(argv, capture_output=True, timeout=60, **kwargs)  # nosec B603 - argument vector, no shell
@@ -130,6 +132,7 @@ def main():
     parser.add_argument("-F", dest="config", help="OpenSSH configuration file")
     parser.add_argument("--large-file", action="store_true",
                         help="also check a 2 GiB + 17 byte file at SYS:ssh-size-test.bin")
+    parser.add_argument("--fat-volume", help="also run SFTP handle checks on this writable DOS volume")
     args = parser.parse_args()
     if args.host.startswith("-"):
         parser.error("the host alias cannot start with a dash")
@@ -144,6 +147,9 @@ def main():
         check_large_file(ssh)
     check_requesters(ssh, name)
     check_sessions(ssh)
+    check_sftp(ssh)
+    if args.fat_volume:
+        check_sftp(ssh, args.fat_volume, check_permissions=False)
     check_transfers(ssh, scp, args.host, name)
 
 
