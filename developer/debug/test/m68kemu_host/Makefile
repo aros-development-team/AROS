@@ -896,3 +896,11 @@ test-chipset-wait-arm-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_child_irq.py" --cc "$(CC)" --cxx "$(CXX)" $(CHILD_IRQ_ARGS) --suite wait-arm --sanitize
 
 .PHONY: test-child-irq test-child-irq-sanitize test-chipset-wait-arm test-chipset-wait-arm-sanitize
+
+# The CPU driver must not unwind: AROS registers no unwind tables for it.
+test: test-no-unwind
+
+test-no-unwind:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_no_unwind.py"
+
+.PHONY: test-no-unwind

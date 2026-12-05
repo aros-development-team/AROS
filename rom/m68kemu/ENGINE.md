@@ -156,8 +156,13 @@ On the LC040 fallback, Moira calls the Line-F delegate after selecting
 the instruction and before entering the guest exception. Success
 completes one instruction and writes the even continuation `next_pc`
 and the committed D/A values. The host applies those values to the active
-register bank. A private C++ return unwinds to the driver, which refills
-prefetch, polls IPL on the second word and preserves the pending trace.
+register bank. Nothing unwinds: on AROS nothing registers the
+library's unwind tables, so a C++ exception would end the task. The
+delegate returns, Moira enters its Line-F exception with vector 11
+pointed at the host's RTE for that entry, and the driver takes the entry
+back after the instruction: it pops the frame and restores the stack
+bytes, the guest's vector, SR (only when it changed) and the pending
+trace. It then refills prefetch and polls IPL on the second word.
 `ERR_UNSUPPORTED` lets Moira finish its original Line-F exception,
 including delivery through the active guest vector. Other errors
 terminate the run. The operation checks the record size, domain busy

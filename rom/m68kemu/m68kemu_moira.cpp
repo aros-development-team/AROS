@@ -48,13 +48,20 @@ static bool returns_arg_pointer(const char *lib, ULONG lvo)
 
 class AROSMoira : public Moira
 {
-    /* A host return from the void Line-F delegate. Moira catches
-       std::exception for guest bus/address faults. This stays in C++. */
-    struct LineFReturn
+    /* What a Line-F FPU step left for engFallback(). The delegate cannot
+       leave Moira early: nothing registers the library's unwind tables on
+       AROS, so no C++ exception may cross it. Moira enters the Line-F
+       exception as usual and engFallback() takes that entry back. */
+    enum class LineFStep { NONE, COMPLETED, FAILED };
+    struct
     {
-        u32 next_pc;
-        bool completed;
-    };
+        LineFStep outcome;
+        u32 next_pc, pc0, vector_at, vector, frame_at;
+        u16 sr, ird, irc;
+        int exception;
+        bool trace_exc, frame_kept;
+        u8 frame[8];
+    } linef = {};
 
 public:
     struct M68KEmuContext *ctx;
@@ -244,14 +251,17 @@ public:
         return true;
     }
 
-    void engStepLineF(u16 opcode)
+    /* The engine's step of the FPU instruction Moira selected: NONE when
+       it declines (Moira takes the Line-F exception), FAILED after
+       engFault() (the instruction is not run), COMPLETED with next_pc. */
+    LineFStep engStepLineF(u16 opcode)
     {
         if (!engAttachFPU())
-            throw LineFReturn{getPC0(), false};
+            return LineFStep::FAILED;
         if (!m68k_engine_map(ctx))
         {
             engFault("could not map memory for the FPU", getPC0(), opcode, "");
-            throw LineFReturn{getPC0(), false};
+            return LineFStep::FAILED;
         }
 
         struct M68KEngFPUStep step = {};
@@ -267,45 +277,93 @@ public:
         }
         LONG result = ctx->eng_ops->fpu_step(eng_cpu->cpu, &step);
         if (result == M68KENG_ERR_UNSUPPORTED)
-            return;
+            return LineFStep::NONE;
         if (result != M68KENG_OK || (step.next_pc & 1))
         {
             engFault("failed to retire the FPU instruction", getPC0(), opcode, "");
-            throw LineFReturn{getPC0(), false};
+            return LineFStep::FAILED;
         }
         for (int i = 0; i < 8; i++)
         {
             setD(i, step.d[i]);
             setA(i, step.a[i]);
         }
-        throw LineFReturn{step.next_pc, true};
+        linef.next_pc = step.next_pc;
+        return LineFStep::COMPLETED;
     }
 
+    /* Called from willExecute() before Moira's Line-F entry, for a step
+       that completed or failed. Keep what engFallback() needs to take the
+       entry back, and point vector 11 at the host's RTE for its duration:
+       the guest's vector may be zero or odd, and an odd one would send
+       Moira into its address error path. */
+    void engKeepLineF(LineFStep outcome)
+    {
+        linef.outcome = outcome;
+        linef.sr = getSR();
+        linef.trace_exc = (flags & State::TRACE_EXC) != 0;
+        linef.exception = exception;
+        linef.pc0 = getPC0();
+        linef.ird = getIRD();
+        linef.irc = getIRC();
+        /* Moira's frame goes to the supervisor stack it is about to use */
+        linef.frame_at = (getSR() & 0x2000) ? getA(7) - 8 : ((getSR() & 0x1000) ? getMSP() : getISP()) - 8;
+        linef.frame_kept = m68k_in_mem(ctx, linef.frame_at, 8);
+        if (linef.frame_kept)
+            memcpy(linef.frame, ctx->mem + linef.frame_at, 8);
+        linef.vector_at = getVBR() + 11 * 4;
+        linef.vector = m68k_read32(ctx, linef.vector_at);
+        m68k_write32(ctx, linef.vector_at, M68KEMU_RTE_ADDR);
+    }
+
+    /* One interpreter instruction. After a Line-F FPU step, Moira has
+       entered the Line-F exception: SR to supervisor without trace, a
+       format 0 frame of 8 bytes, a jump to M68KEMU_RTE_ADDR with its
+       prefetch. Take all of it back, then continue at the step's next PC
+       or, for a failed step, stay at the instruction. */
     void engFallback()
     {
-        try
+        execute();
+        if (linef.outcome == LineFStep::NONE)
+            return;
+        LineFStep outcome = linef.outcome;
+        linef.outcome = LineFStep::NONE;
+
+        setA(7, getA(7) + 8);
+        if (linef.frame_kept)
+            memcpy(ctx->mem + linef.frame_at, linef.frame, 8);
+        m68k_write32(ctx, linef.vector_at, linef.vector);
+        /* In the usual supervisor case SR has not changed: setSR() would
+           only set CHECK_IRQ and keep the next instructions slow. */
+        if (getSR() != linef.sr)
+            setSR(linef.sr);
+        if (linef.trace_exc)
+            flags |= State::TRACE_EXC;
+        exception = linef.exception;
+
+        if (outcome == LineFStep::FAILED)
         {
-            execute();
+            setPC0(linef.pc0);
+            setPC(linef.pc0);
+            setIRD(linef.ird);
+            setIRC(linef.irc);
+            return;
         }
-        catch (const LineFReturn &ret)
+
+        /* LC040 full prefetch. Poll between the two reads, before the
+           second bus callback. */
+        u32 next = linef.next_pc;
+        setPC(next);
+        setIRC(lineFReadProgram(next, false));
+        setPC0(next);
+        setIRD(getIRC());
+        setIRC(lineFReadProgram(next + 2, true));
+        readBuffer = getIRC();
+
+        if ((flags & (State::CHECK_BP | State::TRACE_EXC)) == State::CHECK_BP)
         {
-            setPC(ret.next_pc);
-            if (!ret.completed)
-                return;
-
-            /* LC040 full prefetch. Poll between the two reads, before the
-               second bus callback. Preserve Moira's pending trace flag. */
-            setIRC(lineFReadProgram(ret.next_pc, false));
-            setPC0(ret.next_pc);
-            setIRD(getIRC());
-            setIRC(lineFReadProgram(ret.next_pc + 2, true));
-            readBuffer = getIRC();
-
-            if ((flags & (State::CHECK_BP | State::TRACE_EXC)) == State::CHECK_BP)
-            {
-                if (debugger.softstopMatches(getPC0())) didReachSoftstop(getPC0());
-                if (debugger.breakpointMatches(getPC0())) didReachBreakpoint(getPC0());
-            }
+            if (debugger.softstopMatches(getPC0())) didReachSoftstop(getPC0());
+            if (debugger.breakpointMatches(getPC0())) didReachBreakpoint(getPC0());
         }
     }
 
@@ -826,11 +884,19 @@ public:
             failInput("CPU exception");
             return;
         }
-        /* Moira has selected the instruction. A completed step unwinds
-           to engFallback before Moira changes SR, SP or the guest vector. */
+        /* Moira has selected the instruction. For a step that completed
+           or failed, Moira's Line-F entry follows and engFallback() takes
+           it back: nothing else of an exception happens here. */
         if (exc == M68kException::LINEF && cpuModel == Model::M68LC040 &&
             (getIRD() & 0xFE00) == 0xF200 && engFPU())
-            engStepLineF(getIRD());
+        {
+            LineFStep outcome = engStepLineF(getIRD());
+            if (outcome != LineFStep::NONE)
+            {
+                engKeepLineF(outcome);
+                return;
+            }
+        }
 
         if (exc != M68kException::LINEA)
         {
