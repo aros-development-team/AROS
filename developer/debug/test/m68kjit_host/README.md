@@ -72,7 +72,8 @@ overrides, NaN payloads, signed zero, infinity, current and accrued FPSR
 fields, and the raw extended value of `1 + 2^-60` across a budget exit.
 The step-path cases exercise writeback, ordered host word stores, and
 effect-free decline before enabled exceptions or a host read that could
-require exception delivery. The engine advertises BASE throughout.
+require exception delivery. These fixtures use a BASE domain with the
+private FPU seam.
 
 ## FMOVEM, null and idle frames
 

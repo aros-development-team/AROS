@@ -104,9 +104,11 @@ MC68040 FPU. The two `M68KENG_V11_SIZE_*` prefixes end at these fields.
   matches the nonzero offered profile (`ERR_CAPS`). It checks required
   capabilities before creating any domain.
 
-The current host requests base execution and the current engine offers
-only `BASE`. FPU execution and FPU exit records require a negotiated
-profile. The map, exit and stats records use the 1.0 sizes.
+The current engine offers `BASE | FPU` with the 68040 profile and makes
+a domain requested with `FPU` execute the FPU instructions; a domain
+requested with `BASE` alone keeps the LC040 Line-F stop. The current
+host requests base execution. FPU execution and FPU exit records require
+a negotiated profile. The map, exit and stats records use the 1.0 sizes.
 
 ### ABI 1.1 FPU snapshots
 
@@ -168,8 +170,7 @@ including delivery through the active guest vector. Other errors
 terminate the run. The operation checks the record size, domain busy
 state and current memory map. The run counter and retired total from
 `get_stats` cover `run()`; the host accounts for interpreter dispatch
-separately. Architectural FPU exceptions need further ABI support before
-the profile is offered. The prefetched step declines enabled FP
+separately. The step has no exception result: it declines enabled FP
 exceptions, taken `FTRAPcc`, and branches to an odd PC before effects.
 A load that could raise an enabled exception on this path requires a
 direct RAM operand and an EA without a memory-indirect read.
@@ -435,7 +436,8 @@ selection, effective-address metadata for move-out frames and RTE
 remain host integration work. INEX1 participates in selection and
 accrual. Binary arithmetic and conversions currently generate INEX2.
 A decimal producer and the vector 55 unsupported-data path require
-their own FPSP work. The advertised profile is BASE.
+their own FPSP work. The engine advertises the 68040 FPU profile beside
+BASE.
 
 ## 7. Calls, ownership and concurrency
 

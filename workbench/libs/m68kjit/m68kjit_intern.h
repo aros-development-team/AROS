@@ -51,7 +51,7 @@ struct M68KEngDomain
     ULONG pages_generation;       /* changes whenever pages change */
     ULONG cpus;                   /* live CPU objects */
     int busy;                     /* inside run() or fpu_step() */
-    int fpu_enabled;              /* currently set only by host tests */
+    int fpu_enabled;              /* the FPU profile: domain_create for BASE | FPU, or the host tests */
     /* Set only by host tests: run() reports an enabled arithmetic FP
        exception after its effects. Without it run() declines such an
        instruction before any effect, as the prefetched step does. */
