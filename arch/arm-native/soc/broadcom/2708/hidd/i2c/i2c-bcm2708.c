@@ -140,7 +140,8 @@ static void bsc_discover(struct bsc_staticdata *psd)
     }
 }
 
-/* Core (VPU) clock feeds the BSC divider; 0 if the firmware won't say. */
+/* Core (VPU) clock feeds the BSC divider. The maximum, as the firmware may raise it
+   under load, so the bus never runs faster than asked; 0 if the firmware won't say. */
 static ULONG bsc_core_clock(IPTR peri)
 {
     APTR MBoxBase = OpenResource("mbox.resource");
@@ -156,7 +157,7 @@ static ULONG bsc_core_clock(IPTR peri)
 
     msg[0] = AROS_LONG2LE(8 * sizeof(ULONG));
     msg[1] = AROS_LONG2LE(VCTAG_REQ);
-    msg[2] = AROS_LONG2LE(VCTAG_GETCLKRATE);
+    msg[2] = AROS_LONG2LE(VCTAG_GETMAXCLKRATE);
     msg[3] = AROS_LONG2LE(2 * sizeof(ULONG));
     msg[4] = 0;
     msg[5] = AROS_LONG2LE(VCCLOCK_CORE);
