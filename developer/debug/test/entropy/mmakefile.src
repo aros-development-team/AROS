@@ -4,7 +4,8 @@ include $(SRCDIR)/config/aros.cfg
 CUNITEXEDIR := $(AROS_TESTS)/cunit/entropy
 
 CUNITENTROPYTESTFILES := \
-    cunit-entropy
+    cunit-entropy \
+    cunit-entropy-mix
 
 #MM- test : test-entropy
 #MM- test-quick : test-entropy-quick
@@ -20,7 +21,7 @@ CUNITENTROPYTESTFILES := \
 
 #MM test-entropy-yes-cunit : includes includes-copy linklibs linklibs-cunit
 
-USER_INCLUDES := -I$(AROS_CONTRIB_INCLUDES)
+USER_INCLUDES := -I$(AROS_CONTRIB_INCLUDES) -I$(SRCDIR)/rom/entropy
 USER_LDFLAGS := -L$(AROS_CONTRIB_LIB)
 
 %build_progs mmake=test-entropy-yes-cunit \
