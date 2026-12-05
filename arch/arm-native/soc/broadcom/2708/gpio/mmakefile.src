@@ -1,5 +1,6 @@
-
 include $(SRCDIR)/config/aros.cfg
+
+USER_INCLUDES := -I$(SRCDIR)/arch/arm-native/soc/broadcom/2712/rp1
 
 %build_module mmake=kernel-gpio-bcm2708 	\
   modname=gpio modtype=resource		\
