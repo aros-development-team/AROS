@@ -522,6 +522,17 @@ test-font-bridge-sanitize:
 
 .PHONY: test-font-bridge test-font-bridge-sanitize
 
+FONT_EXTENT_ARGS ?=
+test: test-font-extent test-font-extent-sanitize
+
+test-font-extent:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_font_extent.py" --cc "$(CC)" $(FONT_EXTENT_ARGS)
+
+test-font-extent-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_font_extent.py" --cc "$(CC)" --sanitize $(FONT_EXTENT_ARGS)
+
+.PHONY: test-font-extent test-font-extent-sanitize
+
 # locale.library FormatString() from 68k code: ordinary fixture in test, sanitizer optional.
 LOCALE_FORMATSTRING_ARGS ?=
 test: test-locale-formatstring
