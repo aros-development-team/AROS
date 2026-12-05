@@ -118,7 +118,7 @@ struct M68KChipset
     ULONG   vbl_last_lo, vbl_last_hi;
     ULONG   vbl_efreq;
 
-    UWORD   dmacon, intena, intreq;
+    UWORD   dmacon, intena, intreq, adkcon;
     struct M68KBlitter blitter;
 
     /* Custom chip beam position counter (PAL: 313 lines × 227 clocks) */

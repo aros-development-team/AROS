@@ -24,6 +24,8 @@
 #define CUSTOM_DMACON    0x096
 #define CUSTOM_INTENA    0x09A
 #define CUSTOM_INTREQ    0x09C
+#define CUSTOM_ADKCON    0x09E
+#define ADK_CONTROL_BITS 0x7FFF
 #define DMA_CONTROL_BITS 0x07FF
 #define DMA_MASTER      0x0200
 #define DMA_BLITTER     0x0040
@@ -223,6 +225,7 @@ void m68k_chipset_start(struct M68KEmuContext *ctx)
     /* Exec starts with both master enables and both CIA servers enabled. */
     ctx->chipset.dmacon = DMA_MASTER | DMA_BLITTER;
     ctx->chipset.intena = INTF_INTEN | INTF_PORTS | INTF_EXTER;
+    ctx->chipset.adkcon = 0;
     for (int c = 0; c < 2; c++)
         for (int k = 0; k < 2; k++)
             ctx->chipset.cia[c].timer[k].counter = ctx->chipset.cia[c].timer[k].latch = 0xFFFF;
@@ -1782,7 +1785,7 @@ UWORD m68k_chipset_read16(struct M68KEmuContext *ctx, UWORD reg)
         case 0x006: /* VHPOSR */
             return ((UWORD)(ctx->chipset.beam_v & 0xFF) << 8) | ctx->chipset.beam_h;
         case 0x010: /* ADKCONR */
-            return 0;
+            return ctx->chipset.adkcon;
         case 0x016: /* POTGOR/POTINP */
             return POTGOR_DEFAULT; /* no buttons pressed */
         case 0x01C: /* INTENAR */
@@ -1835,6 +1838,9 @@ void m68k_chipset_write16(struct M68KEmuContext *ctx, UWORD reg, UWORD val)
                 m68k_chipset_wake_waiters(ctx);
             break;
         }
+        case CUSTOM_ADKCON:
+            ctx->chipset.adkcon = custom_setclr(ctx->chipset.adkcon, val, ADK_CONTROL_BITS);
+            break;
         case 0x02A: /* VPOSW */
             ctx->chipset.beam_lof = (val >> 15) & 1;
             ctx->chipset.beam_v =
@@ -2024,7 +2030,8 @@ BOOL m68k_chipset_write8(struct M68KEmuContext *ctx, ULONG addr, UBYTE value, UL
     {
         UWORD word_reg = addr & 0xFFE;
         /* On the OCS/ECS custom bus a CPU byte write drives both lanes. */
-        if (word_reg == CUSTOM_DMACON || word_reg == CUSTOM_INTENA || word_reg == CUSTOM_INTREQ ||
+        if (word_reg == CUSTOM_DMACON || word_reg == CUSTOM_INTENA ||
+            word_reg == CUSTOM_INTREQ || word_reg == CUSTOM_ADKCON ||
             (word_reg >= BLTCON0 && word_reg <= BLTADAT) ||
             (word_reg >= PAULA_AUD0 && word_reg < PAULA_AUD0 + 4 * 16))
             m68k_chipset_write16(ctx, word_reg, ((UWORD)value << 8) | value);

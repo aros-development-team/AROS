@@ -1249,8 +1249,10 @@ up to 16 chained `InputEvent`s.
 ## Custom Chip and CIA Emulation
 
 Accesses to `$DFF000–$DFFFFF` are intercepted in `read8/read16/write8/write16`.
-A byte read returns the high or low half of the word register; byte writes to
-the range are ignored.
+A byte read returns the high or low half of the word register. A byte write
+to DMACON, INTENA, INTREQ, ADKCON, a blitter register or a Paula channel
+register drives both lanes of the word register, as on OCS/ECS. Other byte
+writes are ignored.
 
 ### Read Registers
 
@@ -1259,7 +1261,7 @@ the range are ignored.
 | 0x002 | DMACONR | 0 |
 | 0x004 | VPOSR | `(beam_lof << 15) \| ((beam_v >> 8) & 1)` (PAL Agnus ID 0) |
 | 0x006 | VHPOSR | `((beam_v & 0xFF) << 8) \| beam_h` |
-| 0x010 | ADKCONR | 0 |
+| 0x010 | ADKCONR | Stored ADKCON value. The stored bits have no effect yet. |
 | 0x016 | POTGOR | `POTGOR_DEFAULT` 0xFF00 (no buttons pressed) |
 | 0x01C | INTREQR | 0 |
 | 0x01E | INTENA | 0 |
@@ -1273,6 +1275,7 @@ Every read calls `beamAdvance(2)`: 2 colour clocks per register access.
 |--------|------|--------|
 | 0x02A | VPOSW | sets `beam_lof` from bit 15, merges V8 into `beam_v` |
 | 0x02C | VHPOSW | sets `beam_v[7:0]` and `beam_h` |
+| 0x09E | ADKCON | sets selected bits when bit 15 is set and clears them otherwise. Only bits 0–14 are stored. |
 | other | — | ignored |
 
 ### Beam Counter

@@ -92,7 +92,10 @@ address range and provides:
   227 color clocks per frame) with LOF bit and PAL Agnus chip ID
 - **VPOSW/VHPOSW** (`$DFF02A`/`$DFF02C`): Writable beam position
 - **POTGOR** (`$DFF016`): Returns `$FF00` (no buttons pressed)
-- **DMACONR, INTREQR, INTENA, ADKCONR**: Return 0
+- **DMACONR, INTREQR, INTENA**: Return 0
+- **ADKCON/ADKCONR** (`$DFF09E`/`$DFF010`): ADKCON stores the selected bits
+  using bit 15 to choose set or clear. ADKCONR reads the stored value. The
+  stored bits have no effect yet.
 
 The beam counter advances by 2 color clocks per custom chip register read,
 providing changing values for polling loops and RNG seeding. There is no
