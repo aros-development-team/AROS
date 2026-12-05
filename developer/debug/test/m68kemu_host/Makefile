@@ -179,6 +179,15 @@ test-exec-ports-sanitize:
 
 .PHONY: test-exec-ports test-exec-ports-sanitize
 
+MENUVERIFY_CODE_ARGS ?=
+test: test-menuverify-code test-menuverify-code-sanitize
+test-menuverify-code:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_menuverify_code.py" --cc "$(CC)" $(MENUVERIFY_CODE_ARGS)
+test-menuverify-code-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_menuverify_code.py" --cc "$(CC)" --sanitize $(MENUVERIFY_CODE_ARGS)
+
+.PHONY: test-menuverify-code test-menuverify-code-sanitize
+
 # Semaphore routing between guest memory and native Exec: ordinary fixture in test, sanitizer optional.
 SEMAPHORE_ROUTING_ARGS ?=
 test: test-semaphore-routing

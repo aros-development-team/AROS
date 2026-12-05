@@ -9,13 +9,16 @@
 */
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef uint8_t UBYTE; typedef uint16_t UWORD; typedef uint32_t ULONG; typedef intptr_t IPTR; typedef int BOOL;
 #define TRUE 1
 #define FALSE 0
+#define IDCMP_MENUVERIFY (1UL << 13)
 
 struct Message { int dummy; };
+struct IntuiMessage { struct Message ExecMessage; ULONG Class; UWORD Code; };
 struct M68KStructLayout { const char *name; ULONG m68k_size; UWORD shadow_type; };
 struct ShadowEntry { ULONG m68k_addr; void *native_ptr; UWORD type; };
 struct M68KEmuContext { struct ShadowEntry shadow_map[8]; UWORD num_shadows; BOOL trace_calls, trace_end; };
@@ -45,6 +48,12 @@ static void m68k_reply(struct M68KEmuContext *ctx, ULONG m) { (void)ctx; (void)m
 static ULONG wb_msg;
 static BOOL m68k_wbstartup_reply(struct M68KEmuContext *ctx, ULONG m) { (void)ctx; if (m && m == wb_msg) { wb_replied++; return TRUE; } return FALSE; }
 static void bug(const char *f, ...) { (void)f; }
+static UWORD m68k_read16(struct M68KEmuContext *ctx, ULONG addr)
+{
+    (void)ctx;
+    (void)addr;
+    abort(); /* This fixture only delivers an IntuiMessage of another class. */
+}
 
 #include "replymsg.inc"
 
@@ -53,6 +62,7 @@ static unsigned checks, failed;
 
 static struct M68KEmuContext ctx;
 static struct Message native_a, native_b;
+static struct IntuiMessage native_imsg;
 static void reset(void) { memset(&ctx, 0, sizeof ctx); replied = destroyed = m68k_replied = wb_replied = freed_size = 0; destroyed_with = NULL; wb_msg = 0; }
 static void add(ULONG a, void *n, UWORD t) { ctx.shadow_map[ctx.num_shadows].m68k_addr = a; ctx.shadow_map[ctx.num_shadows].native_ptr = n; ctx.shadow_map[ctx.num_shadows++].type = t; }
 
@@ -65,7 +75,7 @@ int main(void)
     thunk_exec_ReplyMsg(&ctx, NULL); thunk_exec_ReplyMsg(&ctx, NULL);
     CHECK(replied == 3 && destroyed == 0 && shadow_lookup(&ctx, 0x00a01b00) == &native_a, "replied to itself again and again, it stays the same object");
 
-    reset(); add(0x00a02000, &native_b, L_IMSG.shadow_type); regs_a1 = 0x00a02000;
+    reset(); add(0x00a02000, &native_imsg.ExecMessage, L_IMSG.shadow_type); regs_a1 = 0x00a02000;
     thunk_exec_ReplyMsg(&ctx, NULL);
     CHECK(replied == 1 && destroyed == 1 && destroyed_with == &L_IMSG && freed_size == 52, "a delivered IntuiMessage copy is replied and destroyed with its layout");
     CHECK(shadow_lookup(&ctx, 0x00a02000) == NULL, "its shadow is gone");
