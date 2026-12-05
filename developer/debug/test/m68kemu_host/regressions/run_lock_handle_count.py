@@ -15,7 +15,12 @@
 # until the program has freed it twice, and every UnLock must reach native
 # DOS. A lock of its own that native DOS frees (a pattern match level, a
 # DevProc) must leave the program's handle for the same shared lock as it
-# is. No AROS SDK, Moira checkout or emulated machine is needed.
+# is. The CurrentDir and SetProgramDir thunks, CreateNewProc and the process
+# directory helpers from m68kemu_tasks.c run with mock processes: a lock that
+# goes to a process as its current or program directory, and comes back from
+# an exchange, keeps the holds the program has, and DosEntry frees no hold of
+# the program's at a process's end. No AROS SDK, Moira checkout or emulated
+# machine is needed.
 
 import argparse
 import os
@@ -60,10 +65,13 @@ def extract_function(source, name, filename):
 
 PARTS = (('thunks.inc', 'm68kemu_thunks.c', ['thunk_dos_Lock', 'thunk_dos_UnLock', 'thunk_dos_Examine', 'thunk_dos_Open', 'thunk_dos_Close',
                                              'anchor_locks_dropped', 'anchor_locks_retired',
-                                             'thunk_dos_GetDeviceProc_m', 'thunk_dos_FreeDeviceProc_m']),
+                                             'thunk_dos_GetDeviceProc_m', 'thunk_dos_FreeDeviceProc_m',
+                                             'thunk_dos_CurrentDir', 'thunk_dos_SetProgramDir']),
          ('gen.inc', 'm68kemu_thunks_gen.c', ['thunk_dos_DupLock', 'thunk_dos_ParentDir', 'thunk_dos_CreateDir',
                                               'thunk_dos_DupLockFromFH', 'thunk_dos_ParentOfFH',
-                                              'thunk_dos_OpenFromLock', 'thunk_dos_AssignLock']))
+                                              'thunk_dos_OpenFromLock', 'thunk_dos_AssignLock']),
+         ('tasks.inc', 'm68kemu_tasks.c', ['m68k_home_done', 'm68k_main_home_borrowed', 'm68k_home_caller_set',
+                                           'm68k_home_caller_done', 'create_proc', 'm68k_dos_CreateNewProc']))
 # The handle helpers whose declarations the thunks see; the counted release
 # and the helper for a lock of native's own are absent before the change
 # (the test then fails at run time).
@@ -106,6 +114,12 @@ def _extract(root, output):
         raise ValueError('#define SHADOW_DEVPROC not found in m68kemu_thunks.c')
     defines.append(located(thunks, match.start(), match.end(), 'm68kemu_thunks.c'))
     (output / 'defines.inc').write_text(''.join(defines), encoding='latin-1')
+
+    tasks = (root / 'm68kemu_tasks.c').read_text(encoding='latin-1')
+    match = re.search(r'(?m)^struct M68KChild\n\{[^}]*\n\};$', tasks)
+    if not match:
+        raise ValueError('struct M68KChild not found in m68kemu_tasks.c')
+    (output / 'child.inc').write_text(located(tasks, match.start(), match.end(), 'm68kemu_tasks.c'), encoding='latin-1')
 
     for inc, filename, names in PARTS:
         source = (root / filename).read_text(encoding='latin-1')

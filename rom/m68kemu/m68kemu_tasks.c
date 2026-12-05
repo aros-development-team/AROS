@@ -1231,25 +1231,36 @@ ULONG m68k_wbstartup_in(struct M68KEmuContext *ctx, struct Message *msg)
 
 /* A process of the program ends (a child, or the emulator's own
    process): DosEntry frees the program directory it has then and a current
-   directory it frees (PRF_FREECURRDIR), so their slots go from the context
-   the program and its children share, whatever their mark. A program
-   directory the process put in from a value it did not own (foreign: its
-   M68KTaskState's home_borrowed) is not the process's to free: it is taken
-   out, so DosEntry frees nothing there, and its slot stays for its owner.
-   Under the program's lock: children that outlive the program may run. */
+   directory it frees (PRF_FREECURRDIR). A program directory the process put
+   in from a value it did not own (foreign: its M68KTaskState's
+   home_borrowed) is not the process's to free: it is taken out, so DosEntry
+   frees nothing there, and its slot stays for its owner. Otherwise DosEntry
+   frees a hold that is counted for nobody (one native DOS put in, a
+   NP_CurrentDir or NP_HomeDir whose hold CreateNewProc took, a program
+   directory SetProgramDir() took a hold for), unless the program put the
+   current directory in with CurrentDir(): that hold is still counted in its
+   handle and goes now. A borrowed or unmarked slot of a lock DosEntry frees
+   goes; a slot the program owns for the same lock (a handler that shares
+   one lock structure) is the program's and stays. Under the program's
+   lock: children that outlive the program may run. */
 void m68k_home_done(struct M68KEmuContext *ctx, BPTR foreign)
 {
     struct Process *me = (struct Process *)FindTask(NULL);
+    struct M68KTaskState *ts;
 
     if (!me || me->pr_Task.tc_Node.ln_Type != NT_PROCESS)
         return;
     m68k_gil_hold(ctx);
+    /* the emulator's own process ends after its state went: slot 0 keeps it */
+    ts = (APTR)me == ctx->emu_task ? &ctx->tasks[0] : m68k_ts_find(ctx, &me->pr_Task);
     if (me->pr_HomeDir && me->pr_HomeDir == foreign)
         SetProgramDir(BNULL);
     else
-        m68k_bptr_drop_native(ctx, me->pr_HomeDir);
-    if (me->pr_Flags & PRF_FREECURRDIR)
+        m68k_lock_native_freed(ctx, me->pr_HomeDir);
+    if ((me->pr_Flags & PRF_FREECURRDIR) && me->pr_CurrentDir && ts && me->pr_CurrentDir == ts->curdir_put)
         m68k_bptr_drop_native(ctx, me->pr_CurrentDir);
+    else if (me->pr_Flags & PRF_FREECURRDIR)
+        m68k_lock_native_freed(ctx, me->pr_CurrentDir);
     m68k_gil_unhold(ctx);
 }
 
@@ -1275,13 +1286,14 @@ void m68k_home_caller_set(struct M68KEmuContext *ctx, BPTR homeDir)
 
 /* The program ended in the caller's process. RunHunk frees homeDir,
    the one it put in, next: its slot goes (under the program's lock, for
-   children that outlive the program). A directory RunHunk did not put in
-   is left as it is: its owner still holds it. */
+   children that outlive the program), unless the program owns the same
+   lock (a handler that shares one lock structure). A directory RunHunk
+   did not put in is left as it is: its owner still holds it. */
 void m68k_home_caller_done(struct M68KEmuContext *ctx, BPTR homeDir)
 {
     m68k_gil_hold(ctx);
     if (homeDir)
-        m68k_bptr_drop_native(ctx, homeDir);
+        m68k_lock_native_freed(ctx, homeDir);
     ctx->home_kept = BNULL;
     m68k_gil_unhold(ctx);
 }

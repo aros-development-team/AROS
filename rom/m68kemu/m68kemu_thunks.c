@@ -2734,7 +2734,21 @@ static IPTR thunk_dos_CurrentDir(struct M68KEmuContext *ctx, void *cpu)
             return (IPTR)m68k_lock_current_unchanged(ctx, ((struct Process *)task)->pr_CurrentDir);
         return 0;
     }
-    return (IPTR)m68k_lock_current(ctx, CurrentDir(lock));
+    {
+        struct M68KTaskState *ts = m68k_ts(ctx);   /* each process has its own current directory */
+        BPTR old = CurrentDir(lock);
+        BOOL put = old == ts->curdir_put;
+
+        if (old == lock)   /* putting in the one already in changes nothing */
+            return (IPTR)m68k_lock_current(ctx, old);
+        ts->curdir_put = lock;
+        /* A directory the program put in is still counted in its handle. One
+           native DOS put in (the process's first, NP_CurrentDir) was counted
+           for nobody: it is the program's now, one hold more if the program
+           holds the same lock already (a handler that shares one lock
+           structure between shared locks) */
+        return (IPTR)(old && !put ? m68k_lock_out(ctx, old) : m68k_lock_current(ctx, old));
+    }
 }
 
 /* -594: SetProgramDir(D1=lock) -> D0=oldLock: an exchange (DOS does not copy
@@ -2743,7 +2757,9 @@ static IPTR thunk_dos_CurrentDir(struct M68KEmuContext *ctx, void *cpu)
    the lock given back is the program's, unless it was put in from a lock
    the program did not own, or it is the one just put in, or it is the
    caller's when the program runs in the caller's process: then it keeps
-   the mark it has */
+   the mark it has. A lock the program holds more than once (a handler
+   that shares one lock structure) gives one hold to the process and stays
+   owned for the others */
 static IPTR thunk_dos_SetProgramDir(struct M68KEmuContext *ctx, void *cpu)
 {
     struct M68KTaskState *ts = m68k_ts(ctx);   /* each process has its own program directory */
@@ -2755,7 +2771,9 @@ static IPTR thunk_dos_SetProgramDir(struct M68KEmuContext *ctx, void *cpu)
     BPTR _ret = SetProgramDir(arg_lock);
     ULONG r = (_ret && (_ret == ts->home_borrowed || _ret == arg_lock || _ret == ctx->home_kept)) ? m68k_bptr_out(ctx, _ret) : m68k_lock_out(ctx, _ret);   /* not given up: the mark it has stays */
 
-    if (mine)
+    if (mine && arg_lock != _ret && ctx->handle_owned[i] > 1)
+        ctx->handle_owned[i]--;
+    else if (mine && arg_lock != _ret)
         ctx->handle_lock[i] = M68KEMU_LOCK_BORROWED;
     if (arg_lock != _ret)   /* putting in the one already in changes nothing */
         ts->home_borrowed = (arg_lock && !mine) ? arg_lock : BNULL;

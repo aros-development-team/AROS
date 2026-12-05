@@ -70,7 +70,7 @@ struct Process { struct Task pr_Task; BPTR pr_HomeDir; BPTR pr_CurrentDir; ULONG
 #define PRF_FREECURRDIR (1L << 2)
 struct SignalSemaphore { ULONG depth; };
 #include "gil_type.inc"
-struct M68KTaskState { BPTR home_borrowed; };
+struct M68KTaskState { BPTR home_borrowed; BPTR curdir_put; };
 struct Message { struct Node mn_Node; };
 struct WBArg { BPTR wa_Lock; STRPTR wa_Name; };
 struct WBStartup { struct Message sm_Message; LONG sm_NumArgs; struct WBArg *sm_ArgList; };
@@ -104,6 +104,7 @@ struct M68KEmuContext
     BOOL wb_queued;
     ULONG wb_m68k, wb_args, wb_argsize;
 #include "gil_member.inc"
+    APTR emu_task;
     BPTR home_kept;
     struct M68KTaskState tasks[2];   /* slot 0 is the main task's */
 };
@@ -137,6 +138,7 @@ static M68KTaskState *cur_ts = &ts_a;
 #define prog_dir (cur_proc->pr_HomeDir)
 static Task *FindTask(const void *) { return task_override ? task_override : &cur_proc->pr_Task; }
 static M68KTaskState *m68k_ts(M68KEmuContext *) { return cur_ts; }
+static M68KTaskState *m68k_ts_find(M68KEmuContext *, Task *) { return cur_ts; }
 static std::vector<BPTR> native_unlock, native_currentdir;
 static MsgPort handler_port = { { nullptr, nullptr, NT_MSGPORT }, 0, 0, nullptr, {} };
 static MsgPort doslist_port = { { nullptr, nullptr, NT_MSGPORT }, 0, 0, nullptr, {} };
@@ -678,7 +680,10 @@ int main()
     cur_proc = &proc_b; cur_ts = &ts_b;
     ULONG pd_b = call(thunk_dos_GetProgramDir, 0);
     CHECK(pd_b == ob);
-    ULONG cd_b = m68k_lock_out(&ctx, 0x71);                   /* B's current directory, held as B's own after a CurrentDir() round trip */
+    ULONG xb = call(thunk_dos_Lock, 0x200, (ULONG)-2);
+    ULONG cd_b = call(thunk_dos_CurrentDir, xb);              /* B's current directory, held as B's own after a CurrentDir() round trip */
+    CHECK(m68k_bptr_in(&ctx, cd_b) == 0x71 && call(thunk_dos_CurrentDir, cd_b) == xb && proc_b.pr_CurrentDir == 0x71);
+    call(thunk_dos_UnLock, xb);
     m68k_gil_hold(&ctx);   /* child_entry already owns the GIL */
     ULONG depth0 = ctx.gil.depth; gil_max = 0;
     m68k_home_done(&ctx, ts_b.home_borrowed);
