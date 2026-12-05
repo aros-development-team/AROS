@@ -70,7 +70,24 @@ struct M68KEngCPU
     struct M68KEngFPUState fpu;
     unsigned fpu_frame_size;
     UWORD fpu_frame[MJ_FPU_BUSY_FRAME / 2];
+    /* Clear while the FPU is in its reset state: on a new CPU and after
+       FRESTORE of a null frame. Any other FP instruction, or a snapshot
+       import, sets it. FSAVE then writes an idle frame, not a null one. */
+    int fpu_live;
 };
+
+/* The reset image of the 68040 FPU: FP0 through FP7 quiet NaNs with all
+   significand bits set, FPCR, FPSR and FPIAR zero. A new CPU starts with
+   it and FRESTORE of a null frame returns to it. */
+static inline void mj_fpu_reset(struct M68KEngFPUState *fpu)
+{
+    for (unsigned i = 0; i < 8; i++)
+    {
+        fpu->fp_sign_exp[i] = 0x7FFF;
+        fpu->fp_significand[i] = UINT64_MAX;
+    }
+    fpu->fpcr = fpu->fpsr = fpu->fpiar = 0;
+}
 
 #ifdef __cplusplus
 extern "C" {

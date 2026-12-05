@@ -14,7 +14,8 @@ The interface between the two libraries is the one `m68kemu.library` has
 for an engine, version 1.1 with the 1.0 base profile:
 `rom/m68kemu/m68kemu_engine.h`, specified in
 `rom/m68kemu/ENGINE.md`. The library has one function, `M68KJit_GetEngine()`
-at LVO -30, which returns a table of nine operations.
+at LVO -30, which returns a table of twelve operations: the nine of the
+1.0 base profile and the three FPU operations of 1.1.
 
 The engine executes 68k instructions on guest memory the host owns and
 returns to the host wherever the host has to act: an A-line opcode (a
@@ -34,7 +35,7 @@ engine stops at without executing it is one step of the interpreter.
 | --- | --- |
 | `m68kjit.conf` | The library: one function |
 | `m68kjit_library.c` | That function |
-| `m68kjit_engine.c` | The nine operations, the memory map and the counters |
+| `m68kjit_engine.c` | The twelve operations, the memory map and the counters |
 | `m68kjit_translate.c` | The translator's core: the 68k decoder, the blocks of a domain and their code memory, the slow path of guest accesses, the run loop |
 | `m68kjit_intern.h` | The private interface between the engine and the core, and the test seams |
 | `m68kjit_backend.h` | The interface between the core and a processor's code generator: the state translated code works on, the decoded instructions, the glue |

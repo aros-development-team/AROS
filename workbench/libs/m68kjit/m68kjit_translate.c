@@ -2388,7 +2388,9 @@ static LONG fpu_frame_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step
         if (blocked || !mj_direct(owner->domain, addr, 2, M68KENG_RANGE_READ_HOST))
             return M68KENG_ERR_UNSUPPORTED;
         header = (uint16_t)mj_read(c, addr, 2, step->pc);
-        if (!(header & 0xFF00u))
+        /* Version zero is the null frame. Version $41, or $40, with a
+           zero size byte is the idle frame: one long word in all. */
+        if (!(header & 0xFF00u) || header == 0x4100u || header == 0x4000u)
             size = 4;
         else if (header == 0x4130u)
             size = MJ_FPU_SHORT_FRAME;
@@ -2400,28 +2402,34 @@ static LONG fpu_frame_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step
         fpu_transfer_memory(c, step->pc, addr + 2, size - 2, words + 1, 0, 0);
         if (c->st->abort)
             return M68KENG_ERR_STATE;
-        if (size == 4)
+        if (!(header & 0xFF00u))
         {
-            for (unsigned i = 0; i < 8; i++)
-            {
-                fpu->fp_sign_exp[i] = 0x7FFF;
-                fpu->fp_significand[i] = UINT64_MAX;
-            }
-            fpu->fpcr = fpu->fpsr = fpu->fpiar = 0;
+            /* Null: back to the reset state. */
+            mj_fpu_reset(fpu);
             owner->fpu_frame_size = 0;
+            owner->fpu_live = 0;
+        }
+        else if (size == 4)
+        {
+            /* Idle: no internal state, the registers stay as they are. */
+            owner->fpu_frame_size = 0;
+            owner->fpu_live = 1;
         }
         else
         {
             memcpy(owner->fpu_frame, words, size);
             owner->fpu_frame_size = size;
+            owner->fpu_live = 1;
         }
     }
     else
     {
+        /* A pending exception frame, else idle once any FP instruction
+           has run, else null for an FPU still in its reset state. */
         if (owner->fpu_frame_size)
             fpu_transfer_memory(c, step->pc, addr, size, owner->fpu_frame, 1, 0);
         else
-            slow_access(c->st, addr, 0, SLOW_W32, step->pc);
+            slow_access(c->st, addr, owner->fpu_live ? 0x41000000u : 0, SLOW_W32, step->pc);
         if (c->st->abort)
             return M68KENG_ERR_STATE;
         owner->fpu_frame_size = 0;
@@ -2663,10 +2671,26 @@ static LONG fpu_cond_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step,
     return M68KENG_OK;
 }
 
+static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, struct MJFPUTrap *trap);
+
 /* Both callers supply the opcode and its command or displacement word.
    Frames have an opcode followed immediately by any EA words. Only the
    external step has already fetched the first of those words. */
 LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, struct MJFPUTrap *trap)
+{
+    LONG result;
+
+    if (mj_fpu_frame(step->opcode))
+        return fpu_frame_step(owner, step, !trap);
+    /* An instruction that completed or took its FP exception leaves the
+       FPU out of its reset state. A decline has had no effect. */
+    result = fpu_execute(owner, step, trap);
+    if (result == M68KENG_OK || result == MJ_FPU_EXCEPTION)
+        owner->fpu_live = 1;
+    return result;
+}
+
+static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, struct MJFPUTrap *trap)
 {
     static const unsigned sizes[] = {4, 4, 12, 0, 2, 8, 1, 0};
     static const uint32_t masks[] = {0x0000FFF0u, 0x0FFFFFF8u, 0xFFFFFFFFu};
@@ -2695,8 +2719,6 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, struc
     int control = kind == FP_CONTROL_LOAD || kind == FP_CONTROL_STORE;
     int out = kind == FP_STORE || kind == FP_CONTROL_STORE;
 
-    if (mj_fpu_frame(step->opcode))
-        return fpu_frame_step(owner, step, !trap);
     if (step->opcode & 0xC0u)
         return fpu_cond_step(owner, step, trap);
     if (kind == FP_MOVEM_LOAD || kind == FP_MOVEM_STORE)

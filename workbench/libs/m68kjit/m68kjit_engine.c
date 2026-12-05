@@ -235,10 +235,12 @@ static LONG mj_cpu_create(struct M68KEngDomain *dom, APTR host_cpu, struct M68KE
         return M68KENG_ERR_NOMEM;
     c->domain = dom;
     c->host_cpu = host_cpu;
-    /* mj_alloc zeroes the registers and the internal payload length. */
+    /* mj_alloc zeroes the internal payload length and the reset-state
+       flag. The FP registers start with the image of a null FRESTORE. */
     c->fpu.size_of = sizeof(c->fpu);
     c->fpu.version = M68KENG_FPU_STATE_V1;
     c->fpu.internal_version = M68KENG_FPU_INTERNAL_V1;
+    mj_fpu_reset(&c->fpu);
     rc = mj_tr_cpu_create(c);
     if (rc != M68KENG_OK)
     {
@@ -313,6 +315,9 @@ static LONG mj_fpu_set_state(struct M68KEngCPU *c, const struct M68KEngFPUState 
     memcpy((UBYTE *)&c->fpu + from, (const UBYTE *)state + from,
            M68KENG_FPU_V1_SIZE_STATE - from);
     c->fpu_frame_size = 0;
+    /* An imported state is live FP state: a later FSAVE writes an idle
+       frame, so the guest's save and restore keep it. */
+    c->fpu_live = 1;
     return M68KENG_OK;
 }
 

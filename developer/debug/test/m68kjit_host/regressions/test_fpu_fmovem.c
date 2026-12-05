@@ -2,7 +2,7 @@
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
     Author: Michele Dipace (@kaffeine1)
 
-    Raw FMOVEM image, terminal host access and null frame checks.
+    Raw FMOVEM image, terminal host access, null and idle frame checks.
 */
 
 #define FMOVEM_IMAGE_SIZE (8 * 12)
@@ -264,7 +264,7 @@ static void t_fpu_fmovem_decode(void)
         CHECK(reg(m.c, R_A(2)) == data && m.h.nlog == 0);
         for (unsigned j = 0; j < 24; j++)
             CHECK(m.h.mem[data - 12 + j] == 0xA5);
-        expect_fpu(m.c, &fpu_reset);
+        expect_fpu(m.c, &fpu_fresh);
     }
 
     /* Replace the old code range. An empty list skips the indirect
@@ -279,12 +279,12 @@ static void t_fpu_fmovem_decode(void)
     x = one(&m, empty, 3, 1);
     CHECK(x.reason == M68KENG_STOP_BUDGET && x.retired == 1 && x.pc == L_ENTRY + 6);
     CHECK(m.h.nlog == 0 && reg(m.c, R_A(2)) == data);
-    expect_fpu(m.c, &fpu_reset);
+    expect_fpu(m.c, &fpu_fresh);
     x = one(&m, indirect, 3, 1);
     CHECK(x.reason == M68KENG_STOP_BUDGET && x.retired == 1 && x.pc == L_ENTRY + 6);
     CHECK(m.h.nlog == 2 && logged(&m.h, 0, 0, data, 2) && logged(&m.h, 1, 0, data + 2, 2));
     {
-        struct M68KEngFPUState want = fpu_reset;
+        struct M68KEngFPUState want = fpu_fresh;
 
         want.fp_sign_exp[0] = 0x3FFFu;
         want.fp_significand[0] = UINT64_C(0x8000000000000042);
@@ -296,10 +296,13 @@ static void t_fpu_fmovem_decode(void)
 static void t_fpu_null_frame(void)
 {
     static const UWORD program[] = {0x7401, 0xF327, 0xF35F, 0x7402};
-    static const ULONG unsupported[] = {0x40000000u, 0x41000000u, 0x40600000u, 0xFFFFFFFFu};
+    static const ULONG unsupported[] = {0x40600000u, 0x41010000u, 0x42000000u, 0xFFFFFFFFu};
+    static const ULONG idle[] = {0x41000000u, 0x40000000u, 0x41005A5Au};
     const ULONG data = FMOVEM_DATA;
     const UWORD restore[] = {0xF35F};
-    struct M68KEngFPUState initial = fpu_reset, null_frame = fpu_reset;
+    const UWORD save[] = {0xF327};
+    struct M68KEngFPUState initial = fpu_reset;
+    const struct M68KEngFPUState *null_frame = &fpu_fresh;
     struct M68KEngFPUStep step =
     {
         .size_of = sizeof(step), .pc = L_ENTRY, .opcode = 0xF35Fu,
@@ -318,12 +321,20 @@ static void t_fpu_null_frame(void)
     x = one(&m, program + 1, 1, 1);
     CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 11 && x.opcode == program[1]);
     m68kjit_test_enable_fpu(m.d);
+
+    /* A new CPU is in the reset state: FSAVE writes the null frame and
+       leaves the reset image alone. */
+    put32(&m, data, 0xFFFFFFFFu);
+    set(m.c, R_A(7), data + 4);
+    x = one(&m, save, 1, 1);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.retired == 1 && x.pc == L_ENTRY + 2);
+    CHECK(reg(m.c, R_A(7)) == data && get32(&m, data) == 0);
+    expect_fpu(m.c, &fpu_fresh);
+
     for (unsigned i = 0; i < 8; i++)
     {
         initial.fp_sign_exp[i] = 0x3FFFu + i;
         initial.fp_significand[i] = UINT64_C(0x8000000000000000) | i;
-        null_frame.fp_sign_exp[i] = 0x7FFF;
-        null_frame.fp_significand[i] = UINT64_MAX;
     }
     initial.fpcr = 0x0000FFF0u;
     initial.fpsr = 0x095D23A8u;
@@ -334,17 +345,19 @@ static void t_fpu_null_frame(void)
     m.h.mem[data + 4] = 0xE2;
     set(m.c, R_A(7), data + 4);
 
+    /* Live FP state: FSAVE writes the idle frame and FRESTORE of it keeps
+       every register, so the usual save and restore pair loses nothing. */
     x = one(&m, program, 4, 2);
     CHECK(x.reason == M68KENG_STOP_BUDGET && x.retired == 2 && x.pc == L_ENTRY + 4);
     CHECK(reg(m.c, R_A(7)) == data && reg(m.c, R_D(2)) == 1);
-    CHECK(get32(&m, data) == 0 && m.h.mem[data - 1] == 0xE1 && m.h.mem[data + 4] == 0xE2);
+    CHECK(get32(&m, data) == 0x41000000u && m.h.mem[data - 1] == 0xE1 && m.h.mem[data + 4] == 0xE2);
     expect_fpu(m.c, &initial);
     x.size_of = sizeof(x);
     CHECK(ops->run(m.c, 2, &x) == M68KENG_OK);
     /* The final MOVEQ's block reaches the A-line appended by one(). */
     CHECK(ended(&x) && x.opcode == 0xA000 && x.retired == 2 && x.pc == L_ENTRY + 8);
     CHECK(reg(m.c, R_A(7)) == data + 4 && reg(m.c, R_D(2)) == 2 && m.h.nlog == 0);
-    expect_fpu(m.c, &null_frame);
+    expect_fpu(m.c, &initial);
 
     /* A version-zero header is the null frame even with nonzero
        reserved bytes. The prefetched step uses its own active A7. */
@@ -355,7 +368,46 @@ static void t_fpu_null_frame(void)
     CHECK(ops->fpu_step(m.c, &step) == M68KENG_OK);
     CHECK(step.a[7] == data + 4 && step.next_pc == L_ENTRY + 2 && step.sr == 0x271F);
     CHECK(reg(m.c, R_A(7)) == data + 16 && get32(&m, data) == 0x00A51234u);
-    expect_fpu(m.c, &null_frame);
+    expect_fpu(m.c, null_frame);
+
+    /* The null FRESTORE put the FPU back in its reset state: FSAVE writes
+       the null frame again. */
+    put32(&m, data, 0xFFFFFFFFu);
+    set(m.c, R_A(7), data + 4);
+    x = one(&m, save, 1, 1);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.retired == 1 && x.pc == L_ENTRY + 2);
+    CHECK(reg(m.c, R_A(7)) == data && get32(&m, data) == 0);
+    expect_fpu(m.c, null_frame);
+
+    /* An idle frame written by hand, format $41 or $40 with a zero size
+       byte and any reserved word, keeps the registers and takes the FPU
+       out of its reset state, from live state and from the reset image. */
+    for (unsigned i = 0; i < sizeof(idle) / sizeof(*idle); i++)
+    {
+        CHECK(ops->fpu_set_state(m.c, &initial) == M68KENG_OK);
+        put32(&m, data, idle[i]);
+        set(m.c, R_A(7), data);
+        x = one(&m, restore, 1, 1);
+        CHECK(x.reason == M68KENG_STOP_BUDGET && x.retired == 1 && x.pc == L_ENTRY + 2);
+        CHECK(reg(m.c, R_A(7)) == data + 4 && get32(&m, data) == idle[i] && m.h.nlog == 0);
+        expect_fpu(m.c, &initial);
+
+        put32(&m, data, 0);
+        set(m.c, R_A(7), data);
+        x = one(&m, restore, 1, 1);
+        CHECK(x.reason == M68KENG_STOP_BUDGET && x.retired == 1);
+        expect_fpu(m.c, null_frame);
+        put32(&m, data, idle[i]);
+        set(m.c, R_A(7), data);
+        x = one(&m, restore, 1, 1);
+        CHECK(x.reason == M68KENG_STOP_BUDGET && x.retired == 1 && reg(m.c, R_A(7)) == data + 4);
+        expect_fpu(m.c, null_frame);
+        put32(&m, data, 0xFFFFFFFFu);
+        x = one(&m, save, 1, 1);
+        CHECK(x.reason == M68KENG_STOP_BUDGET && x.retired == 1 && reg(m.c, R_A(7)) == data);
+        CHECK(get32(&m, data) == 0x41000000u);
+        expect_fpu(m.c, null_frame);
+    }
 
     /* Non-null rejects before the second word could reach a callback. */
     add_range(&m.h, data + 2, data + 4, RW);
@@ -385,14 +437,13 @@ static void t_fpu_null_frame(void)
     expect_fpu(m.c, &initial);
 
     {
-        const UWORD save[] = {0xF327};
-
         put32(&m, data, 0x44331234u);
         set(m.c, R_A(7), data + 4);
         x = one(&m, save, 1, 1);
         CHECK(x.reason == M68KENG_STOP_HOST && x.pc == L_ENTRY && x.retired == 0);
         CHECK(reg(m.c, R_A(7)) == data + 4 && m.h.nlog == 1 && logged(&m.h, 0, 1, data + 2, 2));
-        CHECK(get32(&m, data) == 0x00001234u);
+        /* The idle header's high word reached RAM before the host stop. */
+        CHECK(get32(&m, data) == 0x41001234u);
         expect_fpu(m.c, &initial);
     }
     m.h.stop_armed = 0;
@@ -420,7 +471,7 @@ static void t_fpu_null_frame(void)
         x = one(&m, indexed_restore, 2, 1);
         CHECK(x.reason == M68KENG_STOP_BUDGET && x.retired == 1 && x.pc == L_ENTRY + 4);
         CHECK(reg(m.c, R_A(2)) == data && m.h.nlog == 0);
-        expect_fpu(m.c, &null_frame);
+        expect_fpu(m.c, null_frame);
         CHECK(ops->fpu_set_state(m.c, &initial) == M68KENG_OK);
     }
     step.sr = 0x001Fu;
@@ -441,7 +492,7 @@ static void t_fpu_null_frame(void)
     CHECK(ops->invalidate(m.d, MIB - 2, 2) == M68KENG_OK);
     x = run_at(m.c, MIB - 2);
     CHECK(x.reason == M68KENG_STOP_PC_OUTSIDE && x.pc == MIB && x.retired == 1);
-    CHECK(get32(&m, data) == 0 && reg(m.c, R_A(7)) == data);
+    CHECK(get32(&m, data) == 0x41000000u && reg(m.c, R_A(7)) == data);
     step.opcode = 0xF339;
     step.sr = 0x271Fu;
     step.extension = 0;
@@ -449,16 +500,17 @@ static void t_fpu_null_frame(void)
     put16(&m, L_ENTRY + 4, data);
     put32(&m, data, 0xABCDEF01u);
     CHECK(ops->fpu_step(m.c, &step) == M68KENG_OK);
-    CHECK(step.next_pc == L_ENTRY + 6 && get32(&m, data) == 0);
+    CHECK(step.next_pc == L_ENTRY + 6 && get32(&m, data) == 0x41000000u);
     expect_fpu(m.c, &initial);
 
     /* PC-relative frame restore uses the address of the EA word. */
     {
         const UWORD pc_relative[] = {0xF37A, data - (L_ENTRY + 2)};
 
+        put32(&m, data, 0);
         x = one(&m, pc_relative, 2, 1);
         CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 && x.retired == 1);
-        expect_fpu(m.c, &null_frame);
+        expect_fpu(m.c, null_frame);
     }
     m_close(&m);
 }

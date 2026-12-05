@@ -26,7 +26,7 @@ static void t_fpu_exact(void)
         {0x4480, 0x6480, 0x80000000, 0xDEADBEEF, 0x80000000, 0x8000, 0},
         {0x4480, 0x6480, 0x7F800000, 0xDEADBEEF, 0x7F800000, 0x7FFF, 0}
     };
-    struct M68KEngFPUState want = fpu_reset;
+    struct M68KEngFPUState want = fpu_fresh;  /* A new CPU's registers. */
     struct M68KEngStats stats = { .size_of = sizeof(stats) };
     struct M68KEngExit x;
     struct M m;
@@ -101,7 +101,7 @@ static void t_fpu_bus(void)
     const UWORD program[] = {0xF218, 0x4A00, 0xF221, 0x6A00}; /* .X (A0)+,FP4; FP4,-(A1) */
     const UWORD move_index[] = {0xF230, 0x4480, 0x1B22, 0xFFFC, 0x0006};
     const UWORD packed[] = {0xF230, 0x6C00, 0x1B22, 0xFFFC, 0x0006};
-    struct M68KEngFPUState want = fpu_reset;
+    struct M68KEngFPUState want = fpu_fresh;  /* A new CPU's registers. */
     struct M68KEngExit x;
     struct M m;
 
@@ -179,7 +179,7 @@ static void t_fpu_control(void)
         .size_of = sizeof(step), .pc = L_ENTRY, .opcode = 0xF21F, .extension = 0x5900,
         .a = {[7] = L_DATA + 24}, .sr = 0x801F, .next_pc = 0xABCDEF00
     };
-    struct M68KEngFPUState want = fpu_reset;
+    struct M68KEngFPUState want = fpu_fresh;  /* A new CPU's registers. */
     struct M68KEngExit x;
     struct M m;
 

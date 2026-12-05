@@ -74,13 +74,16 @@ The step-path cases exercise writeback, ordered host word stores, and
 effect-free decline before enabled exceptions or a host read that could
 require exception delivery. The engine advertises BASE throughout.
 
-## FMOVEM and null frames
+## FMOVEM, null and idle frames
 
 `make check-fpu-fmovem` uses Python 3 to generate 3,072 raw extended
 memory and register images, then checks them through the run and step APIs
 in both host builds. It can run without Moira. The fixture also checks the
 order of word callbacks and partial transfers on a host stop, and exercises
-null frames, non-null frame decline and user-mode decline.
+null and idle frames, the decline of other frames and user-mode decline.
+FSAVE writes the null frame only while the FPU is in its reset state (a
+new CPU, or after FRESTORE of a null frame) and the idle frame otherwise;
+FRESTORE of an idle frame keeps the registers.
 
 ## Integer rounding and single-significand arithmetic
 

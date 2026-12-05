@@ -690,6 +690,20 @@ static const struct M68KEngFPUState fpu_reset =
     .internal_version = M68KENG_FPU_INTERNAL_V1
 };
 
+/* What a new CPU holds and FRESTORE of a null frame produces: the 68040
+   reset image, quiet NaNs with every significand bit set. */
+#define FPU_NAN {0x7FFF, 0x7FFF, 0x7FFF, 0x7FFF, 0x7FFF, 0x7FFF, 0x7FFF, 0x7FFF}
+static const struct M68KEngFPUState fpu_fresh =
+{
+    .size_of = M68KENG_FPU_V1_SIZE_STATE,
+    .version = M68KENG_FPU_STATE_V1,
+    .internal_version = M68KENG_FPU_INTERNAL_V1,
+    .fp_significand = {UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX,
+                       UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX},
+    .fp_sign_exp = FPU_NAN
+};
+#undef FPU_NAN
+
 static void expect_fpu(struct M68KEngCPU *cpu, const struct M68KEngFPUState *want)
 {
     struct FPUStatePlus
@@ -755,7 +769,7 @@ static void t_fpu_state(void)
         return;
     }
 
-    expect_fpu(m.c, &fpu_reset);
+    expect_fpu(m.c, &fpu_fresh);
     CHECK(ops->fpu_set_state(m.c, &pattern) == M68KENG_OK);
     in = fpu_reset;
     CHECK(ops->fpu_get_state(NULL, &in) == M68KENG_ERR_ARG);
@@ -791,7 +805,7 @@ static void t_fpu_state(void)
     {
         struct M68KEngFPUState outer = pattern;
 
-        expect_fpu(m.nested, &fpu_reset);
+        expect_fpu(m.nested, &fpu_fresh);
         put32(&m, L_HOOK + 8, L_HOOK_CODE);
         put16(&m, L_HOOK_CODE, 0x7007);      /* MOVEQ #7,D0 */
         put16(&m, L_HOOK_CODE + 2, 0x4E75);  /* RTS */
@@ -861,8 +875,10 @@ static void t_fpu_dispatch(void)
     CHECK(step.next_pc == 0xABCDEF00);
     x = one(&m, program, sizeof(program) / sizeof(*program), 2);
     CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 11 && x.retired == 1);
-    expect_fpu(m.c, &want);
+    expect_fpu(m.c, &fpu_fresh);
 
+    /* Zero registers in place of the reset NaNs, so FP0 moves +0. */
+    CHECK(ops->fpu_set_state(m.c, &want) == M68KENG_OK);
     m68kjit_test_enable_fpu(m.d);
     x = one(&m, program, sizeof(program) / sizeof(*program), 2);
     CHECK(x.reason == M68KENG_STOP_BUDGET && x.retired == 2 && x.pc == step.pc);

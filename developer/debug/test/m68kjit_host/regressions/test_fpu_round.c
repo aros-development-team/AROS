@@ -96,7 +96,7 @@ static void t_fpu_round_boundaries(void)
     const UWORD program[] = {0xF23C, 0x4800, 0x3FFF, 0xFFFF, 0x8000, 0, 0, 8,
                              0xF200, 0x0080};
     const UWORD x_store[] = {0xF210, 0x6900};  /* FMOVE.X FP2,(A0). */
-    struct M68KEngFPUState want = fpu_reset;
+    struct M68KEngFPUState want = fpu_fresh;  /* A new CPU's registers. */
     struct M68KEngFPUStep step =
     {
         .size_of = sizeof(step), .pc = L_ENTRY + 0x20, .opcode = 0xF218, .extension = 0x6400,
