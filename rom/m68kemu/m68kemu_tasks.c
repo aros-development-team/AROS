@@ -1338,10 +1338,10 @@ IPTR m68k_dos_CreateProc(struct M68KEmuContext *ctx, void *cpu)
     return proc ? proc + M68K_PR_MSGPORT : 0;
 }
 
-/* dos -492: Cli(): the program's CommandLineInterface, a BPTR */
+/* dos -492: Cli(): return the guest byte address encoded in pr_CLI. */
 IPTR m68k_dos_Cli(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG mp = m68k_process_of(ctx, FindTask(NULL));
     (void)cpu;
-    return mp ? m68k_read32(ctx, mp + M68K_PR_CLI) : 0;
+    return mp ? m68k_read32(ctx, mp + M68K_PR_CLI) << 2 : 0;
 }
