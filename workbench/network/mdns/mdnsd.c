@@ -36,6 +36,9 @@
 
 #include "mdnsd.h"
 
+static const char version_tag[] __attribute__((used)) =
+    "\0$VER: mdnsd 42.0 (21.11.2026)";
+
 /* Seconds between looks at the stack's interfaces. */
 #define MDNSD_RESCAN_SECONDS 3
 /* Seconds between looks for clients that ended without closing the

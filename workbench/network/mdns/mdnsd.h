@@ -349,6 +349,7 @@ struct MDNSCacheEntry
     UWORD           ce_DataLength;
     UBYTE           ce_Flags;
     UBYTE           ce_Refresh;     /* refreshes asked: 0-4 */
+    ULONG           ce_Seq;         /* the order records came in, from 1 */
 };
 
 /* Told of a record that matches a watch as it comes (added) and goes. */
@@ -363,6 +364,14 @@ ULONG mdnsCacheTick(struct MDNSDaemon *md);
 void mdnsCacheLinksChanged(const struct MDNSDaemon *md);
 APTR mdnsCacheWatch(const struct MDNSDaemon *md, const UBYTE *name, UWORD type,
     ULONG link, MDNSCacheNotify notify, APTR data);
+/* The same, telling what is known already only as mdnsCacheReplay() asks:
+ * for a watch that may match more records than its reader takes at once
+ * (a browse: B81). */
+APTR mdnsCacheWatchPaced(const struct MDNSDaemon *md, const UBYTE *name,
+    UWORD type, ULONG link, MDNSCacheNotify notify, APTR data);
+/* Tells a paced watch up to budget more of the records it found; TRUE
+ * while some are left. */
+BOOL mdnsCacheReplay(const struct MDNSDaemon *md, APTR watch, ULONG budget);
 void mdnsCacheUnwatch(const struct MDNSDaemon *md, APTR watch);
 void mdnsCacheDropLocal(const struct MDNSDaemon *md, const UBYTE *owner,
     const UBYTE *target);
