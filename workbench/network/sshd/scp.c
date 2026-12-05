@@ -28,7 +28,9 @@
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <dos/dos.h>
+#include <dos/dos64.h>
 #include <dos/dosextens.h>
+#include <proto/dos64.h>
 
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +40,39 @@ static const char version[] __attribute__((used)) = "$VER: scp 1.0 (29.11.2026)"
 
 #define SCP_BUF     8192
 #define SCP_LINE    1024
+#define SCP_MAX_DEPTH 64
+
+/* Recursive directory transfers keep their sizeable line/path buffers here,
+   rather than consuming another couple of kilobytes of task stack per level. */
+struct ScpLevel
+{
+    char line[SCP_LINE];
+    char path[SCP_LINE];
+};
+
+static struct ScpLevel *levels[SCP_MAX_DEPTH + 1];
+
+static int ensure_level(int depth)
+{
+    if (depth < 0 || depth > SCP_MAX_DEPTH)
+        return 0;
+    if (levels[depth] == NULL)
+        levels[depth] = AllocVec(sizeof(*levels[depth]), MEMF_ANY | MEMF_CLEAR);
+    return levels[depth] != NULL;
+}
+
+static void free_levels(void)
+{
+    int depth;
+
+    for (depth = 0; depth <= SCP_MAX_DEPTH; depth++)
+        if (levels[depth] != NULL)
+            FreeVec(levels[depth]);
+}
+
+/* sshd starts commands with the shell's default stack. Keep the bounded
+   directory recursion on a stack sized for its small per-level frames. */
+ULONG __stack = 65536;
 
 /* Seconds between the Unix epoch and AROS's (1 January 1978) */
 #define UNIX_TO_AROS    252460800UL
@@ -46,6 +81,9 @@ static BPTR in, out;
 static int  opt_r, opt_p, opt_v, opt_d;
 static int  errors;
 static UBYTE buf[SCP_BUF];
+static char report_msg[SCP_LINE];
+static char ack_line[SCP_LINE];
+struct Library *DOS64Base;
 
 /* --- the stream --- */
 
@@ -103,15 +141,15 @@ static int ack(void)
    error (\2) that ends the transfer */
 static void report(int fatal, const char *what, const char *name)
 {
-    char msg[SCP_LINE];
-    int n = snprintf(msg, sizeof(msg), "%cscp: %s: %s\n",
+    char *msg = report_msg;
+    int n = snprintf(msg, SCP_LINE, "%cscp: %s: %s\n",
                      fatal ? 2 : 1, name ? name : "", what);
 
     int i;
 
-    if (n > (int)sizeof(msg) - 1)
+    if (n > SCP_LINE - 1)
     {
-        n = sizeof(msg) - 1;
+        n = SCP_LINE - 1;
         msg[n - 1] = '\n';
     }
     /* One record: a newline inside a name would end it early and the rest
@@ -162,10 +200,8 @@ static int read_ack(void)
         return 0;
     if (c == 1 || c == 2)
     {
-        char line[SCP_LINE];
-
-        if (read_line(line, sizeof(line)) && opt_v)
-            note("scp: remote: ", line);
+        if (read_line(ack_line, sizeof(ack_line)) && opt_v)
+            note("scp: remote: ", ack_line);
         return c;
     }
     return 2;
@@ -214,10 +250,18 @@ static int safe_name(const char *name)
 
 static int sink(const char *target, int depth)
 {
-    char line[SCP_LINE];
-    int target_dir = is_dir(target);
+    struct ScpLevel *level;
+    int target_dir;
     ULONG mtime = 0;
     int have_time = 0;
+
+    if (!ensure_level(depth))
+    {
+        report(depth == 0 ? 2 : 0, "not enough memory for transfer", target);
+        return depth != 0;
+    }
+    level = levels[depth];
+    target_dir = is_dir(target);
 
     if (opt_d && !target_dir)
     {
@@ -226,18 +270,18 @@ static int sink(const char *target, int depth)
     }
     ack();
 
-    while (read_line(line, sizeof(line)))
+    while (read_line(level->line, sizeof(level->line)))
     {
-        char path[SCP_LINE];
+        char *path = level->path;
         char *p, *name;
         unsigned long long size;
 
-        switch (line[0])
+        switch (level->line[0])
         {
         case 1:                         /* warnings and errors of the other end */
         case 2:
-            note("scp: remote: ", line + 1);
-            if (line[0] == 2)
+            note("scp: remote: ", level->line + 1);
+            if (level->line[0] == 2)
                 return 0;
             continue;
 
@@ -246,7 +290,7 @@ static int sink(const char *target, int depth)
             return 1;
 
         case 'T':
-            mtime = strtoul(line + 1, NULL, 10);
+            mtime = strtoul(level->line + 1, NULL, 10);
             have_time = 1;
             ack();
             continue;
@@ -256,12 +300,12 @@ static int sink(const char *target, int depth)
             break;
 
         default:
-            report(1, "protocol error", line);
+            report(1, "protocol error", level->line);
             return 0;
         }
 
         /* <mode> <size> <name> */
-        p = line + 1;
+        p = level->line + 1;
         strtoul(p, &p, 8);
         size = strtoull(p, &p, 10);
         while (*p == ' ')
@@ -273,19 +317,27 @@ static int sink(const char *target, int depth)
             return 0;
         }
 
-        if (snprintf(path, sizeof(path), "%s", target) >= (int)sizeof(path) ||
-            (target_dir && !AddPart(path, name, sizeof(path))))
+        if (snprintf(path, SCP_LINE, "%s", target) >= SCP_LINE ||
+            (target_dir && !AddPart(path, name, SCP_LINE)))
         {
             report(1, "path too long", name);
             return 0;
         }
 
-        if (line[0] == 'D')
+        if (level->line[0] == 'D')
         {
             if (!opt_r)
             {
                 report(1, "received a directory without -r", name);
                 return 0;
+            }
+            if (depth >= SCP_MAX_DEPTH)
+            {
+                /* This answers the D record; its sender then leaves the
+                   whole directory out and continues with the next entry. */
+                report(0, "directory nesting limit exceeded", name);
+                have_time = 0;
+                continue;
             }
             if (!is_dir(path))
             {
@@ -394,19 +446,24 @@ static int send_times(const struct FileInfoBlock *fib)
     return write_full(line, n) ? read_ack() : -1;
 }
 
-static int source(const char *path, const char *as);
+static int source(const char *path, const char *as, int depth);
 
 static int send_dir(const char *path, const char *as, BPTR lock,
-                    struct FileInfoBlock *fib)
+                    struct FileInfoBlock *fib, int depth)
 {
-    char line[SCP_LINE];
+    struct ScpLevel *level = levels[depth];
     struct FileInfoBlock *entry;
     int n, rc, ok = 1;
 
     if (opt_p && (rc = send_times(fib)) != 0)
         return rc == 1;
-    n = snprintf(line, sizeof(line), "D0755 0 %s\n", as);
-    rc = write_full(line, n) ? read_ack() : -1;
+    n = snprintf(level->line, sizeof(level->line), "D0755 0 %s\n", as);
+    if (n < 0 || n >= (int)sizeof(level->line))
+    {
+        report(0, "directory name too long, left out", path);
+        return 1;
+    }
+    rc = write_full(level->line, n) ? read_ack() : -1;
     if (rc != 0)
         return rc == 1;             /* a refused directory: the rest goes on */
 
@@ -416,11 +473,21 @@ static int send_dir(const char *path, const char *as, BPTR lock,
     {
         while (ok && ExNext(lock, entry))
         {
-            char child[SCP_LINE];
+            char *child = level->path;
+            int path_len;
 
-            if (snprintf(child, sizeof(child), "%s", path) < (int)sizeof(child) &&
-                AddPart(child, entry->fib_FileName, sizeof(child)))
-                ok = source(child, entry->fib_FileName);
+            if (entry->fib_DirEntryType == ST_SOFTLINK)
+            {
+                report(0, "soft link omitted", entry->fib_FileName);
+                continue;
+            }
+
+            path_len = snprintf(child, SCP_LINE, "%s", path);
+            if (path_len >= 0 && path_len < SCP_LINE &&
+                AddPart(child, entry->fib_FileName, SCP_LINE))
+                ok = source(child, entry->fib_FileName, depth + 1);
+            else
+                report(0, "path too long", entry->fib_FileName);
         }
     }
     FreeDosObject(DOS_FIB, entry);
@@ -429,9 +496,19 @@ static int send_dir(const char *path, const char *as, BPTR lock,
 
 /* "as" is the name the other end gets: what follows the last '/' of what
    it asked for, which an OpenSSH client checks the reply against. */
-static int source(const char *path, const char *as)
+static int source(const char *path, const char *as, int depth)
 {
     BPTR lock;
+    char *line;
+
+    if (!ensure_level(depth))
+    {
+        report(depth == 0 ? 2 : 0,
+               depth > SCP_MAX_DEPTH ? "directory nesting limit exceeded" :
+               "not enough memory for transfer", path);
+        return depth != 0;
+    }
+    line = levels[depth]->line;
 
     /* A name is sent on a protocol line: one with a line end in it cannot
        be, and is left out with a warning */
@@ -449,7 +526,8 @@ static int source(const char *path, const char *as)
         report(0, dos_error(), path);
         return 1;                       /* a warning: go on with the rest */
     }
-    if ((fib = AllocDosObject(DOS_FIB, NULL)) == NULL || !Examine(lock, fib))
+    if ((fib = AllocDosObject(DOS_FIB, NULL)) == NULL ||
+        (DOS64Base != NULL ? !Examine64(lock, fib, NULL) : !Examine(lock, fib)))
     {
         report(0, dos_error(), path);
         if (fib)
@@ -461,14 +539,25 @@ static int source(const char *path, const char *as)
     if (fib->fib_DirEntryType > 0)
     {
         if (opt_r)
-            ok = send_dir(path, as, lock, fib);
+        {
+            if (depth >= SCP_MAX_DEPTH)
+                report(0, "directory nesting limit exceeded", path);
+            else
+                ok = send_dir(path, as, lock, fib, depth);
+        }
         else
             report(0, "is a directory (use -r)", path);
+    }
+    else if (DOS64Base != NULL && fib->fib_Size64 > (UQUAD)~(ULONG)0)
+    {
+        report(0, "file too large", path);
     }
     else
     {
         BPTR dup = DupLock(lock);
         BPTR fh = dup ? OpenFromLock(dup) : BNULL;
+        ULONG file_size = DOS64Base != NULL ? (ULONG)fib->fib_Size64 :
+                                                (ULONG)fib->fib_Size;
 
         if (fh == BNULL)
         {
@@ -480,16 +569,23 @@ static int source(const char *path, const char *as)
         {
             int rc = 0, readerr = 0;
             char err[80] = "";
-            ULONG left = fib->fib_Size;
+            /* fib_Size is a signed LONG in the classic FIB, but its wire
+               representation is an unsigned 32-bit file size. */
+            ULONG left = file_size;
 
             if (opt_p)
                 rc = send_times(fib);
             if (rc == 0)
             {
-                char line[SCP_LINE];
-                int n = snprintf(line, sizeof(line), "C0644 %lu %s\n",
-                                 (unsigned long)fib->fib_Size, as);
-                rc = write_full(line, n) ? read_ack() : -1;
+                int n = snprintf(line, SCP_LINE, "C0644 %lu %s\n",
+                                 (unsigned long)file_size, as);
+                if (n < 0 || n >= SCP_LINE)
+                {
+                    report(0, "file name too long, left out", path);
+                    rc = 1;
+                }
+                else
+                    rc = write_full(line, n) ? read_ack() : -1;
             }
             /* rc 1: the receiver refused this file; leave it, go on */
             ok = rc == 0 || rc == 1;
@@ -642,7 +738,7 @@ int main(void)
 {
     static char args[SCP_LINE * 2];
     char *av[SCP_MAXARGS];
-    int ac, to = 0, from = 0, i;
+    int ac, to = 0, from = 0, i, result;
     STRPTR raw = GetArgStr();
 
     in = Input();
@@ -684,10 +780,19 @@ int main(void)
     }
 
     if (to)
-        return sink(remote_path(av[i]), 0) && !errors ? RETURN_OK : RETURN_ERROR;
+    {
+        result = sink(remote_path(av[i]), 0) && !errors ? RETURN_OK : RETURN_ERROR;
+        free_levels();
+        return result;
+    }
 
+    DOS64Base = OpenLibrary("dos64.library", 51);
     if (read_ack() != 0)                /* the receiver is ready */
+    {
+        if (DOS64Base != NULL)
+            CloseLibrary(DOS64Base);
         return RETURN_ERROR;
+    }
     for (; i < ac; i++)
     {
         /* The name the other end gets: after the last '/' of what it
@@ -697,10 +802,20 @@ int main(void)
         if (snprintf(name, sizeof(name), "%s", last_part(av[i])) >= (int)sizeof(name))
         {
             report(1, "name too long", NULL);
-            return RETURN_ERROR;
+            result = RETURN_ERROR;
+            goto done;
         }
-        if (!source(remote_path(av[i]), name))
-            return RETURN_ERROR;
+        if (!source(remote_path(av[i]), name, 0))
+        {
+            result = RETURN_ERROR;
+            goto done;
+        }
     }
-    return errors ? RETURN_ERROR : RETURN_OK;
+    result = errors ? RETURN_ERROR : RETURN_OK;
+
+done:
+    free_levels();
+    if (DOS64Base != NULL)
+        CloseLibrary(DOS64Base);
+    return result;
 }
