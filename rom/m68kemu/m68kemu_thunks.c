@@ -8176,6 +8176,15 @@ static IPTR thunk_gfx_Flood_m(struct M68KEmuContext *ctx, void *cpu)
     return rc;
 }
 
+/* graphics -888: report the chip revision advertised in the 68k GfxBase. */
+static IPTR thunk_gfx_SetChipRev_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG base = M68KEmu_FindLibBase(ctx, "graphics.library");
+
+    (void)cpu;
+    return base ? ctx->mem[base + M68K_GB_CHIPREVBITS0] : 0;
+}
+
 /* The program's bitplanes behind its screen changed in a rectangle: put the
    recomposed pixels on the native screen in one go. */
 static void planar_refresh(struct M68KEmuContext *ctx, LONG x0, LONG y0, LONG w, LONG h)
@@ -8554,6 +8563,7 @@ const struct M68KThunkEntry m68kemu_thunks_graphics_manual[] = {
     { 690, thunk_gfx_TextExtent_m },
     { 696, thunk_gfx_TextFit_m },
     { 192, thunk_gfx_LoadRGB4 },
+    { 888, thunk_gfx_SetChipRev_m },
     { 900, thunk_gfx_GetRGB32 },
     { 960, thunk_gfx_GetBitMapAttr_m },
     { 336, thunk_gfx_PolyDraw_m },
