@@ -32,6 +32,7 @@ class Attributes(NamedTuple):
 
 class Session:
     def __init__(self, client, reader):
+        """Negotiate SFTP v3 on an open SSH subsystem connection."""
         self.client = client
         self.reader = reader
         self.number = 0
@@ -132,20 +133,23 @@ def check_sftp(ssh, volume="RAM", check_permissions=True):
     if not re.fullmatch(r"[A-Za-z0-9_-]+", volume):
         raise ValueError("Expected a simple DOS volume label")
     root = PurePosixPath("/", volume, "ssh-sftp-" + uuid.uuid4().hex)
-    client, peer = socket.socketpair()
-    with ExitStack() as fixtures, client, peer, ExitStack() as cleanup:
-        proc = cleanup.enter_context(subprocess.Popen(  # nosec B603 - explicit OpenSSH arguments
-            [*ssh[:-1], "-s", ssh[-1], "sftp"], stdin=peer, stdout=peer))
-        cleanup.callback(lambda: proc.kill() if proc.poll() is None else None)
-        peer.close()
-        client.settimeout(20)
-        reader = cleanup.enter_context(client.makefile("rb"))
-        session = Session(client, reader)
-        session.request(14, string(root) + uint32(0))
-        fixtures.callback(subprocess.run, [*ssh, f"Delete {volume}:{root.name} ALL QUIET"],  # nosec B603
-                         check=True, timeout=30)
-        check_entry(session, root / "file", False, check_permissions)
-        check_entry(session, root / "directory", True, check_permissions)
-        client.shutdown(socket.SHUT_WR)
-        if proc.wait(timeout=20):
-            raise RuntimeError("OpenSSH failed to close the SFTP subsystem")
+    with ExitStack() as fixtures:
+        with ExitStack() as cleanup:
+            client, peer = socket.socketpair()
+            cleanup.enter_context(client)
+            cleanup.enter_context(peer)
+            proc = cleanup.enter_context(subprocess.Popen(  # nosec B603 - explicit OpenSSH arguments
+                [*ssh[:-1], "-s", ssh[-1], "sftp"], stdin=peer, stdout=peer))
+            cleanup.callback(lambda: proc.kill() if proc.poll() is None else None)
+            peer.close()
+            client.settimeout(20)
+            reader = cleanup.enter_context(client.makefile("rb"))
+            session = Session(client, reader)
+            session.request(14, string(root) + uint32(0))
+            fixtures.callback(subprocess.run, [*ssh, f"Delete {volume}:{root.name} ALL QUIET"],  # nosec B603
+                             check=True, timeout=30)
+            check_entry(session, root / "file", False, check_permissions)
+            check_entry(session, root / "directory", True, check_permissions)
+            client.shutdown(socket.SHUT_WR)
+            if proc.wait(timeout=20):
+                raise RuntimeError("OpenSSH failed to close the SFTP subsystem")
