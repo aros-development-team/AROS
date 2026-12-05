@@ -28,6 +28,7 @@
 #define MDNSD_ERR_NOMEM         (-2)
 #define MDNSD_ERR_DUPLICATE     (-4)
 #define MDNSD_ERR_NOTFOUND      (-5)
+#define MDNSD_ERR_BADNAME       (-6)
 
 /* The longest time to live a client may give its records (RFC 6762
  * section 10: 75 minutes, the longest the defaults are). */
@@ -483,7 +484,7 @@ LONG mdnsResponseBegin(struct MDNSDaemon *md, UBYTE *pkt);
 BOOL mdnsReplyIsUnicast(const struct MDNSDaemon *md);
 
 /* mdns_reg.c */
-LONG mdnsRegAddCanonical(struct MDNSDaemon *md, const struct dnssd_reg *reg,
+LONG mdnsRegAdd(struct MDNSDaemon *md, const struct dnssd_reg_parts *parts,
     const UBYTE *txt, UWORD txtLength, ULONG ttl,
     MDNSRegNotify notify, APTR data, APTR *ref);
 LONG mdnsRegUpdateRef(struct MDNSDaemon *md, APTR ref, const UBYTE *txt,
