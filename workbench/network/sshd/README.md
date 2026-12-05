@@ -46,6 +46,12 @@ All config lives in `ENVARC:SSH/`:
 1. **Public key** (preferred): Client presents a key listed in `ENVARC:SSH/authorized_keys`
 2. **Password** (fallback): Only enabled if `ENVARC:SSH/password` exists. File contains a 64-char lowercase SHA-256 hex hash.
 
+The listener admits up to four sessions awaiting authentication. A successful
+login frees its slot for the next client. Before starting a worker, the
+listener reserves one eighth of the free memory measured at startup (at least
+2 MiB), plus 512 KiB per pending session. A worker has ten seconds to claim
+its socket.
+
 Username is always `root` — AROS is a single-user system.
 
 To set the password, on AROS:
@@ -110,6 +116,10 @@ scp root@aros:/RAM/example.txt ./example-copy.txt
 
 OpenSSH `scp -O` and the AROS client's `ssh -put` and `ssh -get` use the
 classic SCP protocol. The server handles these transfers through `C:scp`.
+
+Recursive classic SCP transfers support up to 64 directory levels. When
+sending a directory, `C:scp` skips soft links and reports a warning to
+the client. Classic SCP supports files up to 4 GiB minus one byte.
 
 ### ssh-keygen
 

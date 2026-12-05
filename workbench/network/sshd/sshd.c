@@ -25,14 +25,28 @@ struct Library *__libssh_SocketBase(void);
 #include <proto/dos.h>
 #include <proto/socket.h>
 #include <proto/netservice.h>
+#include <proto/timer.h>
 #include <libraries/bsdsocket.h>
+#include <exec/ports.h>
+#include <exec/execbase.h>
 #include <exec/types.h>
+#include <devices/timer.h>
 #include <dos/dostags.h>
 #include <dos/cliinit.h>     /* CLI_NEWCLI */
 #include <dos/dos.h>
 #include <libraries/netservice.h>
 #include <utility/tagitem.h>
+#include <sys/socket.h>
+#include <errno.h>
 
+#if defined(__AROSPLATFORM_SMP__)
+#include <aros/types/spinlock_s.h>
+#include <proto/execlock.h>
+#include <resources/execlock.h>
+#endif
+
+/* libssh exposes the server-side SFTP lifetime API under this guard. */
+#define WITH_SERVER 1
 #include <libssh/libssh.h>
 #include <libssh/server.h>
 #include <libssh/callbacks.h>
@@ -67,10 +81,13 @@ ULONG __stack = 131072;
 #define SSHD_HOME_VAR       "SSH/Home"  /* ENV: variable: where sessions start */
 #define SSHD_HOME_DEFAULT   "SYS:"
 #define SSHD_SELF_DEFAULT   "SYS:System/Network/Services/sshd"
-/* A session instance needs about half a megabyte (code, stack, libssh and
- * mbedTLS state); below this much free memory a new connection is turned
- * away at once instead of failing somewhere in the middle */
-#define SSHD_MIN_FREE       (2UL * 1024 * 1024)
+#define SSHD_MAX_UNAUTHENTICATED 4
+#define SSHD_MIN_MEMORY_FLOOR    (2UL * 1024 * 1024)
+#define SSHD_MEMORY_SHARE        8UL
+#define SSHD_SESSION_MEMORY_EST  (512UL * 1024)
+#define SSHD_HANDOFF_TIMEOUT     10UL
+#define SSHD_KEX_TIMEOUT         60L
+#define SSHD_PORT_NAME           "sshd.auth.%08lx"
 #define SSHD_BANNER         "AROS SSH Server " SSHD_VERSION
 #define RSA_KEY_BITS        2048
 #define MAX_LINE            1024
@@ -81,6 +98,56 @@ ULONG __stack = 131072;
  * instances of their own, none of them does. */
 static struct Task *DaemonTask;
 static struct Library *DaemonSocketBase;
+
+/* Only the listener mutates slots. A worker first requests its socket,
+ * then releases its slot on authentication or startup failure. */
+struct AdmissionNotice {
+    struct Message msg;
+    ULONG token, worker_id;
+    LONG socket_id;
+    BOOL ready, obtained;
+};
+
+struct PendingAdmission {
+    ULONG token, worker_id, since;
+    LONG accepted_fd, socket_id;
+};
+
+static struct PendingAdmission PendingAdmissions[SSHD_MAX_UNAUTHENTICATED];
+static struct MsgPort *AdmissionPort;
+static char AdmissionPortName[32];
+struct Device *TimerBase;
+static struct timerequest AdmissionTimerReq;
+static IPTR AdmissionMemoryFloor;
+static ULONG NextAdmissionToken;
+
+/* These globals belong to the independently loaded worker. */
+static struct MsgPort *WorkerReply;
+static ULONG WorkerToken;
+static BOOL WorkerObtained;
+
+static BOOL send_to_admission_port(CONST_STRPTR name, struct Message *msg)
+{
+    struct MsgPort *port;
+
+#if defined(__AROSPLATFORM_SMP__)
+    void *ExecLockBase = OpenResource("execlock.resource");
+    if (ExecLockBase == NULL)
+        return FALSE;
+    ObtainSystemLock(&SysBase->PortList, SPINLOCK_MODE_READ, LOCKF_FORBID);
+#else
+    Forbid();
+#endif
+    port = (struct MsgPort *)FindName(&SysBase->PortList, name);
+    if (port)
+        PutMsg(port, msg);
+#if defined(__AROSPLATFORM_SMP__)
+    ReleaseSystemLock(&SysBase->PortList, LOCKF_FORBID);
+#else
+    Permit();
+#endif
+    return port != NULL;
+}
 
 /* netlib's strerror() asks bsdsocket.library through the global SocketBase,
  * which this daemon never sets (each task has its own base, above), so any
@@ -102,6 +169,162 @@ struct Library *__libssh_SocketBase(void)
 }
 struct Library *NetServicesBase;        /* optional: set when run as a managed service */
 static volatile BOOL g_shutdown = FALSE;
+
+static ULONG admission_now(void)
+{
+    struct timeval tv;
+
+    GetUpTime(&tv);
+    return (ULONG)tv.tv_secs;
+}
+
+static struct PendingAdmission *find_pending(ULONG token)
+{
+    for (unsigned i = 0; i < SSHD_MAX_UNAUTHENTICATED; i++)
+        if (PendingAdmissions[i].token == token)
+            return &PendingAdmissions[i];
+    return NULL;
+}
+
+/* EWOULDBLOCK means the worker already took the unique ID. Other errors,
+ * e.g. a temporarily full descriptor table, must leave the ID for retry. */
+static void retire_admission(struct PendingAdmission *slot)
+{
+    if (slot->accepted_fd >= 0)
+        CloseSocket(slot->accepted_fd);
+    if (slot->socket_id >= 0)
+    {
+        LONG fd = ObtainSocket(slot->socket_id, 0, 0, 0);
+        if (fd < 0 && Errno() != EWOULDBLOCK)
+            return;
+        if (fd >= 0)
+            CloseSocket(fd);
+    }
+    slot->token = 0;
+}
+
+static BOOL create_admission_port(void)
+{
+    ULONG daemon_id = GetETaskID(DaemonTask);
+
+#if defined(__AROSPLATFORM_SMP__)
+    if (OpenResource("execlock.resource") == NULL)
+        return FALSE;
+#endif
+    snprintf(AdmissionPortName, sizeof(AdmissionPortName),
+             SSHD_PORT_NAME, (unsigned long)daemon_id);
+    AdmissionPort = CreateMsgPort();
+    if (AdmissionPort == NULL)
+        return FALSE;
+
+    AdmissionPort->mp_Node.ln_Name = (STRPTR)AdmissionPortName;
+    AddPort(AdmissionPort);
+    return TRUE;
+}
+
+/* Synchronous replies keep both the request and its reply port alive. */
+static LONG worker_notice(BOOL ready)
+{
+    struct AdmissionNotice notice = {0};
+
+    notice.msg.mn_Length = sizeof(notice);
+    notice.msg.mn_ReplyPort = WorkerReply;
+    notice.token = WorkerToken;
+    notice.worker_id = GetETaskID(DaemonTask);
+    notice.ready = ready;
+    notice.obtained = WorkerObtained;
+    notice.socket_id = -1;
+    if (send_to_admission_port(AdmissionPortName, &notice.msg))
+    {
+        WaitPort(WorkerReply);
+        GetMsg(WorkerReply);
+    }
+    return notice.socket_id;
+}
+
+static void finish_admission(void)
+{
+    if (WorkerReply)
+    {
+        worker_notice(FALSE);
+        DeleteMsgPort(WorkerReply);
+        WorkerReply = NULL;
+    }
+}
+
+static void service_admissions(void)
+{
+    struct AdmissionNotice *notice;
+    ULONG now = admission_now();
+
+    while ((notice = (struct AdmissionNotice *)GetMsg(AdmissionPort)))
+    {
+        struct PendingAdmission *slot = NULL;
+        if (notice->msg.mn_Length == sizeof(*notice) && notice->token)
+            slot = find_pending(notice->token);
+        if (slot)
+        {
+            if (notice->ready && slot->accepted_fd >= 0 &&
+                now - slot->since < SSHD_HANDOFF_TIMEOUT)
+            {
+                notice->socket_id = ReleaseSocket(slot->accepted_fd, UNIQUE_ID);
+                if (notice->socket_id >= 0)
+                {
+                    slot->accepted_fd = -1;
+                    slot->socket_id = notice->socket_id;
+                    slot->worker_id = notice->worker_id;
+                    slot->since = now;
+                }
+                else
+                    retire_admission(slot);
+            }
+            else if (!notice->ready && slot->worker_id == notice->worker_id)
+            {
+                if (notice->obtained)
+                    slot->socket_id = -1;
+                retire_admission(slot);
+            }
+        }
+        ReplyMsg(&notice->msg);
+    }
+
+    for (unsigned i = 0; i < SSHD_MAX_UNAUTHENTICATED; i++)
+    {
+        struct PendingAdmission *slot = &PendingAdmissions[i];
+        if (!slot->token || now - slot->since < SSHD_HANDOFF_TIMEOUT)
+            continue;
+        if (slot->accepted_fd >= 0 || !FindTaskByPID(slot->worker_id))
+            retire_admission(slot);
+        else if (slot->socket_id >= 0)
+        {
+            LONG fd = ObtainSocket(slot->socket_id, 0, 0, 0);
+            if (fd >= 0)
+            {
+                CloseSocket(fd);
+                slot->token = 0;
+            }
+            else if (Errno() == EWOULDBLOCK)
+                slot->socket_id = -1; /* still counts until auth or exit */
+        }
+    }
+}
+
+static void destroy_admission_port(void)
+{
+    if (AdmissionPort)
+    {
+        struct Message *msg;
+
+        RemPort(AdmissionPort);
+        while ((msg = GetMsg(AdmissionPort)))
+            ReplyMsg(msg); /* READY requests start with a refused socket ID */
+        DeleteMsgPort(AdmissionPort);
+        for (unsigned i = 0; i < SSHD_MAX_UNAUTHENTICATED; i++)
+            if (PendingAdmissions[i].token)
+                retire_admission(&PendingAdmissions[i]);
+        CloseDevice((struct IORequest *)&AdmissionTimerReq);
+    }
+}
 
 /* --- Utility: SHA-256 hex digest --- */
 static void sha256_hex(const char *input, char *output)
@@ -209,6 +432,15 @@ struct SessionCtx {
     struct ShellCon *con;               /* the console of the shell or command */
 };
 
+static void mark_authenticated(struct SessionCtx *ctx)
+{
+    if (!ctx->authenticated)
+    {
+        ctx->authenticated = 1;
+        finish_admission();
+    }
+}
+
 /* --- Public key authentication callback --- */
 static int auth_pubkey_cb(ssh_session session, const char *user,
                           struct ssh_key_struct *pubkey,
@@ -277,7 +509,7 @@ static int auth_pubkey_cb(ssh_session session, const char *user,
 
     Close(fh);
     if (found)
-        ctx->authenticated = 1;
+        mark_authenticated(ctx);
     return found ? SSH_AUTH_SUCCESS : SSH_AUTH_DENIED;
 }
 
@@ -321,7 +553,7 @@ static int auth_password_cb(ssh_session session, const char *user,
             diff |= (unsigned char)(computed_hash[k] ^ stored_hash[k]);
         if (diff == 0)
         {
-            ctx->authenticated = 1;
+            mark_authenticated(ctx);
             return SSH_AUTH_SUCCESS;
         }
     }
@@ -497,29 +729,31 @@ static LONG con_interactive(struct ShellCon *con)
  * found that way. A queued read also identifies a live task until we reply. */
 static void con_break(struct ShellCon *con)
 {
+    struct RootNode *root = DOSBase->dl_Root;
     struct Task *t = NULL;
     ULONG i, max;
 
-    Forbid();
+    /* Keep a matched process alive through Signal(), including on SMP.
+     * Inspect process fields only: DOS can already be freeing its CLI. */
+    ObtainSemaphore(&root->rn_RootLock);
     max = MaxCli();
-    for (i = 1; i <= max && t == NULL; i++)
+    for (i = 1; i <= max && !t; i++)
     {
         struct Process *pr = FindCliProc(i);
-        struct CommandLineInterface *cli = pr ? BADDR(pr->pr_CLI) : NULL;
-
-        if (cli && con->in_fh && cli->cli_StandardInput == con->in_fh)
+        if (pr && (pr->pr_ConsoleTask == con->port ||
+                   (con->in_fh && pr->pr_CIS == con->in_fh)))
         {
             t = (struct Task *)pr;
             Signal(t, SIGBREAKF_CTRL_C);
         }
     }
+    ReleaseSemaphore(&root->rn_RootLock);
     if (!t && con->nread && con->readq[0]->dp_Port)
     {
         t = con->readq[0]->dp_Port->mp_SigTask;
         if (t)
             Signal(t, SIGBREAKF_CTRL_C);
     }
-    Permit();
 }
 
 /* The return code a shell holds, sampled from a packet's sender: a CLI
@@ -1095,8 +1329,8 @@ done:
 
 /* --- Sessions ---
  * Every session runs as a program instance of its own: the daemon parks the
- * accepted socket in the stack with ReleaseSocket() and runs this program
- * again as "sshd -session <id>", which adopts it with ObtainSocket(). A
+ * accepted socket with ReleaseSocket() once the new instance is ready
+ * to adopt it with ObtainSocket(). A
  * process sharing the daemon's code would share its C library bases (the
  * posixc descriptor table, its path mode), libssh's globals and mbedTLS's
  * random generator, none of them made for several processes at once: under
@@ -1107,10 +1341,18 @@ done:
 static void serve_socket(ssh_bind sshbind, LONG fd)
 {
     ssh_session session = ssh_new();
+    long kex_timeout = SSHD_KEX_TIMEOUT;
 
     if (session == NULL)
     {
         CloseSocket(fd);
+        return;
+    }
+
+    if (ssh_options_set(session, SSH_OPTIONS_TIMEOUT, &kex_timeout) != SSH_OK)
+    {
+        CloseSocket(fd);
+        ssh_free(session);
         return;
     }
 
@@ -1143,7 +1385,7 @@ static void enter_home(void)
         UnLock(CurrentDir(lock));
 }
 
-/* The session instance: "sshd -session <id>". */
+/* Adopt the descriptor in this process's socket base. */
 static int run_session(LONG socket_id)
 {
     ssh_bind sshbind;
@@ -1162,7 +1404,10 @@ static int run_session(LONG socket_id)
 
     fd = ObtainSocket(socket_id, 0, 0, 0);
     if (fd >= 0)
+    {
+        WorkerObtained = TRUE;
         serve_socket(sshbind, fd);      /* imports the host key itself */
+    }
     else
         Printf("sshd: ObtainSocket failed (%ld)\n", (long)Errno());
 
@@ -1214,55 +1459,48 @@ static BOOL find_self(void)
 
 static void spawn_session(ssh_bind sshbind, LONG fd)
 {
-    LONG socket_id;
+    struct PendingAdmission *slot = find_pending(0);
+    IPTR reserve = SSHD_SESSION_MEMORY_EST;
+    char cmd[sizeof(self_path) + 64];
+    BPTR in, out;
     LONG rc = -1;
 
-    if (AvailMem(MEMF_ANY) < SSHD_MIN_FREE)
-    {
-        Printf("sshd: too little free memory for another session; "
-               "connection refused\n");
-        CloseSocket(fd);
-        return;
-    }
-
-    socket_id = ReleaseSocket(fd, UNIQUE_ID);
-    if (socket_id < 0)
+    for (unsigned i = 0; i < SSHD_MAX_UNAUTHENTICATED; i++)
+        if (PendingAdmissions[i].token)
+            reserve += SSHD_SESSION_MEMORY_EST;
+    if (!slot || AvailMem(MEMF_ANY) < AdmissionMemoryFloor + reserve)
     {
         CloseSocket(fd);
         return;
     }
-
-    if (self_path[0])
+    if (!AdmissionPort)
     {
-        char cmd[sizeof(self_path) + 32];
-        BPTR in, out;
-
-        snprintf(cmd, sizeof(cmd), "\"%s\" -session %ld",
-                 self_path, (long)socket_id);
-        in = Open("NIL:", MODE_OLDFILE);
-        out = Open("NIL:", MODE_NEWFILE);
-        if (in && out)
-            rc = SystemTags(cmd,
-                SYS_Input,      (IPTR)in,
-                SYS_Output,     (IPTR)out,
-                SYS_Asynch,     TRUE,
-                NP_Name,        (IPTR)"sshd_session",
-                TAG_DONE);
-        if (rc == -1)
-        {
-            /* not started: the handles are still ours */
-            if (in) Close(in);
-            if (out) Close(out);
-        }
+        serve_socket(sshbind, fd);
+        return;
     }
 
+    do {
+        NextAdmissionToken++;
+    } while (!NextAdmissionToken || find_pending(NextAdmissionToken));
+    slot->token = NextAdmissionToken;
+    slot->worker_id = 0;
+    slot->accepted_fd = fd;
+    slot->socket_id = -1;
+    slot->since = admission_now();
+
+    snprintf(cmd, sizeof(cmd), "\"%s\" -session-worker %lu %lu",
+             self_path, (unsigned long)GetETaskID(DaemonTask),
+             (unsigned long)slot->token);
+    in = Open("NIL:", MODE_OLDFILE);
+    out = Open("NIL:", MODE_NEWFILE);
+    if (in && out)
+        rc = SystemTags(cmd, SYS_Input, (IPTR)in, SYS_Output, (IPTR)out,
+                        SYS_Asynch, TRUE, NP_Name, (IPTR)"sshd_session", TAG_DONE);
     if (rc == -1)
     {
-        /* No instance: take the socket back and serve it here */
-        Printf("sshd: cannot start a session instance; serving inline\n");
-        fd = ObtainSocket(socket_id, 0, 0, 0);
-        if (fd >= 0)
-            serve_socket(sshbind, fd);
+        if (in) Close(in);
+        if (out) Close(out);
+        retire_admission(slot);
     }
 }
 
@@ -1271,6 +1509,7 @@ int main(int argc, char **argv)
 {
     int port = SSHD_PORT;
     LONG session_id = -1;
+    ULONG daemon_id = 0;
     int i;
 
     /* Parse arguments */
@@ -1278,6 +1517,15 @@ int main(int argc, char **argv)
     {
         if (strcmp(argv[i], "-p") == 0 && i + 1 < argc)
             port = atoi(argv[++i]);
+        else if (strcmp(argv[i], "-session-worker") == 0)
+        {
+            if (i + 2 >= argc)
+                return RETURN_ERROR;
+            daemon_id = strtoul(argv[++i], NULL, 10);
+            WorkerToken = strtoul(argv[++i], NULL, 10);
+            if (!daemon_id || !WorkerToken)
+                return RETURN_ERROR;
+        }
         else if (strcmp(argv[i], "-session") == 0 && i + 1 < argc)
             session_id = atol(argv[++i]);
         else if (strcmp(argv[i], "-V") == 0 || strcmp(argv[i], "--version") == 0)
@@ -1302,10 +1550,19 @@ int main(int argc, char **argv)
         return RETURN_FAIL;
     }
 
-    if (session_id >= 0)
+    if (daemon_id || session_id >= 0)
     {
-        int rc = run_session(session_id);
-
+        int rc = RETURN_FAIL;
+        if (daemon_id)
+        {
+            snprintf(AdmissionPortName, sizeof(AdmissionPortName),
+                     SSHD_PORT_NAME, (unsigned long)daemon_id);
+            WorkerReply = CreateMsgPort();
+            session_id = WorkerReply ? worker_notice(TRUE) : -1;
+        }
+        if (session_id >= 0)
+            rc = run_session(session_id);
+        finish_admission();
         CloseLibrary(DaemonSocketBase);
         return rc;
     }
@@ -1346,6 +1603,20 @@ int main(int argc, char **argv)
         return RETURN_FAIL;
     }
 
+    AdmissionMemoryFloor = AvailMem(MEMF_ANY) / SSHD_MEMORY_SHARE;
+    if (AdmissionMemoryFloor < SSHD_MIN_MEMORY_FLOOR)
+        AdmissionMemoryFloor = SSHD_MIN_MEMORY_FLOOR;
+
+    if (self_path[0] && OpenDevice(TIMERNAME, UNIT_MICROHZ,
+                                   (struct IORequest *)&AdmissionTimerReq, 0) == 0)
+    {
+        TimerBase = AdmissionTimerReq.tr_node.io_Device;
+        if (!create_admission_port())
+            CloseDevice((struct IORequest *)&AdmissionTimerReq);
+    }
+    if (!AdmissionPort)
+        Printf("sshd: serving one connection at a time\n");
+
     Printf("sshd: " SSHD_BANNER " listening on port %ld\n", (long)port);
 
     /*
@@ -1363,6 +1634,7 @@ int main(int argc, char **argv)
     ULONG mStop  = (sStop  >= 0) ? (1UL << sStop)  : 0;
     ULONG mBegin = (sBegin >= 0) ? (1UL << sBegin) : 0;
     ULONG mEnd   = (sEnd   >= 0) ? (1UL << sEnd)   : 0;
+    ULONG mAdmission = AdmissionPort ? (1UL << AdmissionPort->mp_SigBit) : 0;
     APTR  nshandle = NULL;
     BOOL  paused = FALSE;
 
@@ -1388,20 +1660,18 @@ int main(int argc, char **argv)
     while (!g_shutdown)
     {
         ULONG sigs;
+        int bind_fd = -1;
+        int sel = 0;
+        fd_set rfds;
 
         if (paused)
-        {
-            /* Quiesced during a stack reconfigure: wait only on signals. */
             sigs = Wait(mStop | mBegin | mEnd | SIGBREAKF_CTRL_C);
-        }
         else
         {
-            int bind_fd = ssh_bind_get_fd(sshbind);
-            fd_set rfds;
             struct timeval tv;
-            ULONG sigmask = mStop | mBegin | mEnd | SIGBREAKF_CTRL_C;
-            int sel;
+            ULONG sigmask = mStop | mBegin | mEnd | mAdmission | SIGBREAKF_CTRL_C;
 
+            bind_fd = ssh_bind_get_fd(sshbind);
             FD_ZERO(&rfds);
             FD_SET(bind_fd, &rfds);
             tv.tv_sec = 1;
@@ -1411,26 +1681,29 @@ int main(int argc, char **argv)
              * sigmask comes back holding the signals that were received. */
             sel = WaitSelect(bind_fd + 1, &rfds, NULL, NULL, &tv, &sigmask);
             sigs = sigmask;
-
-            if (sel > 0 && FD_ISSET(bind_fd, &rfds))
-            {
-                LONG fd = accept(bind_fd, NULL, NULL);
-
-                if (fd >= 0)
-                    spawn_session(sshbind, fd);
-            }
         }
 
         if (sigs & (mStop | SIGBREAKF_CTRL_C))
-        {
-            Printf("sshd: Shutdown requested\n");
             break;
-        }
         if (sigs & mBegin)
-            paused = TRUE;      /* reconfigure beginning - stop touching the stack */
+            paused = TRUE;
         if (sigs & mEnd)
-            paused = FALSE;     /* reconfigure done - resume accepting */
+            paused = FALSE;
+        if (paused)
+            continue;
+
+        if (AdmissionPort)
+            service_admissions();
+        if (sel > 0 && FD_ISSET(bind_fd, &rfds))
+        {
+            LONG fd = accept(bind_fd, NULL, NULL);
+            if (fd >= 0)
+                spawn_session(sshbind, fd);
+        }
     }
+
+    ssh_bind_free(sshbind); /* free a descriptor before reclaiming handoffs */
+    destroy_admission_port();
 
     if (nshandle)
         UnregisterNetService(nshandle);
@@ -1440,7 +1713,6 @@ int main(int argc, char **argv)
     if (sBegin >= 0) FreeSignal(sBegin);
     if (sEnd   >= 0) FreeSignal(sEnd);
 
-    ssh_bind_free(sshbind);
     ssh_finalize();
     CloseLibrary(DaemonSocketBase);
 
