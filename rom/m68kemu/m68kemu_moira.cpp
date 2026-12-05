@@ -480,6 +480,20 @@ public:
 
     bool pollChipsetIRQ(bool poll_clock, ULONG irq_stack = 0)
     {
+        /* Most instructions have nothing to deliver. Without a clock poll,
+           a level in service or a stub address, the slow path would find no
+           request that is both pending and enabled: bit 14 is the master
+           enable in INTENA but a level 6 request in INTREQ, so it counts. */
+        const struct M68KChipset *chip = &ctx->chipset;
+        if (!poll_clock && !chip->irq_active && !(chip->intena & chip->intreq & 0x7FFF))
+        {
+            ULONG pc = getPC0();
+            if (pc != M68KEMU_IRQ_FIRST && pc != M68KEMU_IRQ_RETURN)
+            {
+                setIPL(0);
+                return false;
+            }
+        }
         stepChipsetIRQ();
         UBYTE level = m68k_chipset_poll_irq(ctx, poll_clock, poll_clock ? getSR() : 0);
         if (level && level != getIPL() && !(getSR() & 0x2000) && irq_stack)
