@@ -6501,6 +6501,23 @@ static IPTR thunk_intuition_SizeWindow_w(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+static CONST_STRPTR window_title_in(struct M68KEmuContext *ctx, ULONG addr)
+{
+    if (addr == 0xFFFFFFFFUL)
+        return (CONST_STRPTR)~(IPTR)0;
+    if (addr < ctx->mem_size)
+        return m68k_to_host(ctx, addr);
+    return m68k_to_host_or_shadow(ctx, addr);
+}
+
+/* -276: SetWindowTitles(A0=window, A1=windowTitle, A2=screenTitle) */
+static IPTR thunk_intuition_SetWindowTitles_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct Window *w = (struct Window *)m68k_to_host_or_shadow(ctx, THUNK_A(0));
+    SetWindowTitles(w, window_title_in(ctx, THUNK_A(1)), window_title_in(ctx, THUNK_A(2)));
+    return 0;
+}
+
 const struct M68KThunkEntry m68kemu_thunks_intuition_manual[] = {
     { 84,  thunk_intuition_CurrentTime_m },
     { 618, thunk_intuition_DrawImageState_m },
@@ -6550,6 +6567,7 @@ const struct M68KThunkEntry m68kemu_thunks_intuition_manual[] = {
     { 66, thunk_intuition_CloseScreen },
     { 150, thunk_intuition_ModifyIDCMP_p },
     { 168, thunk_intuition_MoveWindow_w },
+    { 276, thunk_intuition_SetWindowTitles_m },
     { 288, thunk_intuition_SizeWindow_w },
     { 0, NULL }
 };
