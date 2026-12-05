@@ -232,7 +232,7 @@ M68KEmu_Execute(ctx):
         put AbsExecBase back if the program overwrote it
         stop with a message if PC is outside memory
         cpu.execute()
-        every 65536 instructions: m68k_gil_yield()
+        every 65536 instructions (1024 with input handlers): m68k_gil_yield()
   12. exit_code = D0; m68k_ts_drop(); m68k_gil_release(); stop the watchdog
 ```
 
@@ -446,8 +446,16 @@ includes the private bit even when there is no timer deadline.
   keeps a task's own nesting while it waits; the program's nesting travels with
   the task that owns it, so the other tasks are not forbidden by it.
 - `m68k_gil_yield()` releases and re-obtains the lock between instructions
-  (every 65536) when another task is queued and the program
+  (every 65536, or every 1024 while an input handler is installed) when
+  another task is queued and the program
   has not called Forbid() or Disable().
+- `m68k_gil_try_hold()` takes a free lock for a native task outside the
+  program (the input.device task running a 68k input handler): the lock
+  alone, as `m68k_gil_hold()`, without nesting, `ThisTask` or a wait. It is
+  given back with `m68k_gil_unhold()`. `m68k_gil_hold_until()` waits for a
+  busy lock in the FIFO queue until a timer request completes, so the owner's
+  next yield hands it over; a bid that times out leaves the queue, and a
+  grant that races the timeout is handed on to the next waiter.
 - Calls that wait release the lock around the native call: `Wait`, `WaitPort` on
   a native port, `Delay`, `DoIO`, `WaitIO`, `ObtainSemaphore` on a native
   semaphore, and the 68k semaphore and port waits.
@@ -1192,9 +1200,22 @@ m68k: GetMsg(replyport)                   a replied request is recognised (m68k_
 m68k: CloseDevice(io)                     native CloseDevice, twin and own port freed
 ```
 
-`input.device` requests are special-cased: `IND_ADDHANDLER`/`IND_REMHANDLER`
-succeed but install nothing (a 68k handler cannot be called by the native
-device), `IND_WRITEEVENT` translates up to 16 chained `InputEvent`s.
+`IND_ADDHANDLER` installs a native input handler at the guest priority.
+The input task tries the program lock and runs the handler on a dedicated
+interpreter CPU and guest stack. The handler gets the guest event chain in
+A0 and its data in A1, and returns the head in D0. It can Signal a task of
+the program. The instruction budget and the thunk boundary keep device
+or library waits off the input task. If the lock is busy, the owner has
+stopped, or the handler cannot finish, the chain passes through unchanged.
+
+The bridge projects up to 64 events, including raw-key history and the
+scalar fields of pixel, tablet and new-tablet payloads. Opaque native
+pointers stay on the native side. The entire returned chain is validated
+before its links or fields are applied. Inserted events and translated
+payloads are backed by native storage for the rest of the dispatch.
+`IND_REMHANDLER`, `CloseDevice`, and task exit wait for the input task to
+remove the handler before freeing that storage. `IND_WRITEEVENT` translates
+up to 16 chained `InputEvent`s.
 
 ### IORequest Shadow Layouts
 

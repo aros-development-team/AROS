@@ -120,6 +120,11 @@
 #define M68K_WIN_HEIGHT             10
 #define M68K_WIN_MOUSEY             12
 #define M68K_WIN_MOUSEX             14
+#define M68K_SCR_MOUSEY             16
+#define M68K_SCR_MOUSEX             18
+#define M68K_IB_ACTIVEWINDOW        52
+#define M68K_IB_MOUSEY              68
+#define M68K_IB_MOUSEX              70
 #define M68K_WIN_FLAGS              24
 #define M68K_WIN_TITLE              32
 #define M68K_WIN_FIRSTGADGET        62

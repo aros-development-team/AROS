@@ -23,6 +23,12 @@ def sections(path, names):
     return ''.join(extract_function(path, name) for name in names.split())
 
 
+def input_guards(source):
+    """Name the input handler guards that the bus callbacks call, if any."""
+    return ''.join(f' {name}' for name in ('inputBlocksChipset', 'inputBlocksPlaneWrite')
+                   if re.search(rf'^\s*bool {name}\s*\(', source, re.M))
+
+
 def between(path, start, end):
     source = path.read_text()
     start_at = source.index(start)
@@ -69,6 +75,7 @@ def prepare(root, output, test_cia=False, paula_only=False):
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
     methods = ('beamAdvance ciaTrace ciaDecode ciaRead ciaWrite ' if baseline else '')
     methods += 'customRead16 customWrite16 read8 read16 write8 write16'
+    methods += input_guards(moira_source)
     if c2:
         methods += ' didJumpToVector'
     if exec_irq:

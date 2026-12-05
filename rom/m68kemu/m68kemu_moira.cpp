@@ -52,8 +52,68 @@ public:
     struct M68KEmuContext *ctx;
     struct M68KTaskState *ts;       /* the task this CPU runs for */
     bool nested = false, nested_done = false;
+    mutable const char *input_failure = nullptr;
+    bool input_failure_logged = false;
 
-    explicit AROSMoira(struct M68KEmuContext *c) : ctx(c), ts(m68k_ts(c)) {}
+    explicit AROSMoira(struct M68KEmuContext *c, bool input_callback = false)
+        : ctx(c), ts(input_callback ? nullptr : m68k_ts(c)) {}
+
+    void failInput(const char *reason) const
+    {
+        if (!input_failure)
+            input_failure = reason;
+    }
+
+    void startNested(ULONG entry, ULONG sp, const ULONG regs[15], u16 sr = 0x2000)
+    {
+        reset();
+        setSR(sr);
+        nested_done = false;
+        input_failure = nullptr;
+        eng_hold = false;
+        for (int i = 0; i < 8; i++)
+            setD(i, regs[i]);
+        for (int i = 0; i < 7; i++)
+            setA(i, regs[8 + i]);
+        sp -= 4;
+        m68k_write32(ctx, sp, NEST_SENTINEL);
+        setA(7, sp);
+        setPC0(entry);
+        setPC(entry);
+        setIRD(m68k_read16(ctx, entry));
+        setIRC(m68k_read16(ctx, entry + 2));
+        nested = true;
+    }
+
+    void inputThunk(const struct M68KFakeLibBase &lib, ULONG lvo)
+    {
+        /* input.device cannot sleep in a guest thunk or borrow a program
+           task's native/DOS state. Signal is safe from this context. */
+        const bool is_signal = lib.m68k_addr == ctx->m68k_sysbase && lvo == 324;
+        if (is_signal)
+        {
+            struct Task *target = static_cast<struct Task *>(m68k_to_host_or_shadow(ctx, getA(1)));
+            /* the hand-written table first, as for the program's own calls */
+            const struct M68KThunkEntry *found = nullptr;
+            for (ULONG i = 0; !found && i < lib.num_thunks; i++)
+                if (lib.thunks[i].lvo == lvo && lib.thunks[i].thunk)
+                    found = &lib.thunks[i];
+            for (ULONG i = 0; !found && i < lib.num_gen_thunks; i++)
+                if (lib.gen_thunks[i].lvo == lvo && lib.gen_thunks[i].thunk)
+                    found = &lib.gen_thunks[i];
+            if (found && target && m68k_ts_find(ctx, target))
+            {
+                ULONG sp = getA(7);
+                ULONG ret = m68k_read32(ctx, sp);
+                setA(7, sp + 4);
+                setD(0, (ULONG)found->thunk(ctx, this));
+                setPC0(ret);
+                setPC(ret + 2);
+                return;
+            }
+        }
+        failInput(is_signal ? "Signal could not be delivered" : "unsupported library call");
+    }
 
     /* ── The optional engine (m68kemu_engine.c) ─────────────────────── */
 
@@ -248,9 +308,28 @@ public:
         return true;
     }
 
-    /* The CPU callbacks keep the RAM and device paths separate. */
-    u16 customRead16(u16 reg) const { return m68k_chipset_read16(ctx, reg); }
-    void customWrite16(u16 reg, u16 val) const { m68k_chipset_write16(ctx, reg, val); }
+    /* The CPU callbacks keep the RAM and device paths separate. The chipset
+       can wait for Paula or the blitter and keeps state that only the
+       program's own tasks change, so an input handler callback gets none of it. */
+    u16 customRead16(u16 reg) const
+    {
+        if (!ts)
+        {
+            failInput("custom register read");
+            return 0;
+        }
+        return m68k_chipset_read16(ctx, reg);
+    }
+
+    void customWrite16(u16 reg, u16 val) const
+    {
+        if (!ts)
+        {
+            failInput("custom register write");
+            return;
+        }
+        m68k_chipset_write16(ctx, reg, val);
+    }
 
     /*
      * Supervisor() redirect: push an exception frame for the caller's
@@ -360,9 +439,23 @@ public:
         reg.cacr &= 0x80008000;
     }
 
+    /* Byte accesses reach the CIAs as well as the custom chips. */
+    bool inputBlocksChipset(u32 addr, bool write) const
+    {
+        if (ts || !m68k_chipset_mapped(addr))
+            return false;
+        if (addr >= M68KEMU_CIA_BASE && addr < M68KEMU_CIA_END)
+            failInput(write ? "CIA register write" : "CIA register read");
+        else
+            failInput(write ? "custom register write" : "custom register read");
+        return true;
+    }
+
     u8 read8(u32 addr) const override
     {
         u8 value;
+        if (inputBlocksChipset(addr, false))
+            return 0;
         if (m68k_chipset_mapped(addr) && m68k_chipset_read8(ctx, addr, getPC0(), &value))
             return value;
         if (addr >= ctx->mem_size) return 0;
@@ -379,7 +472,10 @@ public:
         }
         if (addr >= SENTINEL_ADDR && addr < SENTINEL_ADDR + 2)
         {
-            const_cast<AROSMoira*>(this)->ctx->running = FALSE;
+            if (ts)
+                const_cast<AROSMoira*>(this)->ctx->running = FALSE;
+            else
+                failInput("reached the program exit sentinel");
             return M68K_OP_STOP;
         }
         if ((addr & CUSTOM_MASK) == CUSTOM_BASE)
@@ -388,18 +484,31 @@ public:
         return ((u16)ctx->mem[addr] << 8) | ctx->mem[addr + 1];
     }
 
+    bool inputBlocksPlaneWrite(u32 addr) const
+    {
+        /* Plane writes can call WriteChunkyPixels on a native screen. */
+        if (ts || !ctx->plane_base || addr < ctx->plane_base ||
+            addr - ctx->plane_base >= ctx->plane_size * ctx->plane_depth)
+            return false;
+        failInput("screen plane write");
+        return true;
+    }
+
     void write8(u32 addr, u8 val) const override
     {
+        if (inputBlocksChipset(addr, true))
+            return;
         if (m68k_chipset_mapped(addr) && m68k_chipset_write8(ctx, addr, val, getPC0()))
             return;
         if (addr >= ctx->mem_size) return;
         if (ctx->low_guard && (addr < 8 || (addr >= 0x100 && addr < 0x1C0)))
         {
-            if (ctx->low_trap_count++ < 8 && ctx->trace_calls)
+            if (ts && ctx->low_trap_count++ < 8 && ctx->trace_calls)
                 bug("[m68kemu] CPU wrote into the vector table at %08x from PC %08x (dropped)\n",
                     (unsigned)addr, (unsigned)getPC0());
             return;
         }
+        if (inputBlocksPlaneWrite(addr)) return;
         ctx->mem[addr] = val;
         if (ctx->plane_base) m68k_planar_touch(ctx, addr, 1);
     }
@@ -414,11 +523,12 @@ public:
         if (addr >= ctx->mem_size || ctx->mem_size - addr < 2) return;
         if (ctx->low_guard && (addr < 8 || (addr >= 0x100 && addr < 0x1C0)))
         {
-            if (ctx->low_trap_count++ < 8 && ctx->trace_calls)
+            if (ts && ctx->low_trap_count++ < 8 && ctx->trace_calls)
                 bug("[m68kemu] CPU wrote into the vector table at %08x from PC %08x (dropped)\n",
                     (unsigned)addr, (unsigned)getPC0());
             return;
         }
+        if (inputBlocksPlaneWrite(addr)) return;
         ctx->mem[addr]     = (u8)(val >> 8);
         ctx->mem[addr + 1] = (u8)(val);
         if (ctx->plane_base) m68k_planar_touch(ctx, addr, 2);
@@ -444,6 +554,8 @@ public:
 
     void didJumpToVector(int vector, u32 addr) override
     {
+        if (!ts)
+            return;                         /* an input callback stops at its exception */
         ULONG target = m68k_chipset_irq_vector(ctx, vector, addr);
         if (target != addr)
             engSetPC(target);
@@ -532,6 +644,11 @@ public:
      */
     void willExecute(M68kException exc, u16 vector) override
     {
+        if (!ts && exc != M68kException::LINEA)
+        {
+            failInput("CPU exception");
+            return;
+        }
         if (exc != M68kException::LINEA)
         {
             /* a program may point VBR at its own table (CPU probes do) */
@@ -622,6 +739,11 @@ public:
 
         if (pc == M68KEMU_FAULT_STUB)
         {
+            if (!ts)
+            {
+                failInput("reached the exception fault stub");
+                return;
+            }
             ULONG i;
             m68k_log(ctx, "%s: unhandled exception %lu at PC %08lx, program stopped%s",
                 ctx->program_name[0] ? ctx->program_name : "68k program",
@@ -669,6 +791,11 @@ public:
             {
                 ULONG lvo_offset = lib->m68k_addr - vector_pc;
 
+                if (!ts)
+                {
+                    inputThunk(*lib, lvo_offset);
+                    return;
+                }
                 m68k_sync_windowptr(ctx);
 
                 /* CacheClearU(), CacheClearE(), CacheControl(): the program
@@ -813,11 +940,16 @@ public:
 
         /* Not in any library — unknown A-line. Let Moira handle it normally.
          * Point LINEA vector to RTE so it just returns. */
+        if (!ts)
+            failInput("unrecognized A-line instruction");
     }
 
     void cpuDidHalt() override
     {
-        m68k_program_stop(ctx, TRUE);
+        if (ts)
+            m68k_program_stop(ctx, TRUE);
+        else
+            failInput("CPU halted");
     }
 };
 
@@ -892,24 +1024,9 @@ static ULONG call68k(struct M68KEmuContext *ctx, AROSMoira *outer, ULONG entry,
     if (sp < 64 || sp > ctx->mem_size)
         return 0;
 
-    c.reset();
-    c.setSR(0x2000 | (ipl << 8));
+    c.startNested(entry, sp, regs, 0x2000 | (ipl << 8));
     if (outer)
         c.setVBR(outer->getVBR());
-    c.nested_done = false;
-    c.eng_hold = false;
-    for (int i = 0; i < 8; i++)
-        c.setD(i, regs[i]);
-    for (int i = 0; i < 7; i++)
-        c.setA(i, regs[8 + i]);
-    sp -= 4;
-    m68k_write32(ctx, sp, NEST_SENTINEL);
-    c.setA(7, sp);
-    c.setPC0(entry);
-    c.setPC(entry);
-    c.setIRD(m68k_read16(ctx, entry));
-    c.setIRC(m68k_read16(ctx, entry + 2));
-    c.nested = true;
 
     ts->nest_depth++;
     unsigned long count = 0;
@@ -988,6 +1105,78 @@ void M68KEmu_ServiceWaitIRQs(struct M68KEmuContext *ctx, void *cpu)
     }
 }
 
+#define INPUT_STACK_SIZE 8192
+
+BOOL M68KEmu_PrepareInputCallback(struct M68KEmuContext *ctx)
+{
+    if (ctx->input_cpu)
+        return TRUE;
+    void *mem = AllocVec(sizeof(AROSMoira), MEMF_ANY | MEMF_CLEAR);
+    if (!mem)
+        return FALSE;
+    ctx->input_stack = M68KEmu_HeapAlloc(ctx, INPUT_STACK_SIZE, 0);
+    if (!ctx->input_stack)
+    {
+        FreeVec(mem);
+        return FALSE;
+    }
+    AROSMoira *cpu = new (mem) AROSMoira(ctx, true);
+    cpu->setModel(Model::M68LC040);
+    ctx->input_cpu = cpu;
+    return TRUE;
+}
+
+BOOL M68KEmu_CallInputCallback(struct M68KEmuContext *ctx, ULONG entry, const ULONG regs[15], ULONG *result)
+{
+    AROSMoira *cpu = static_cast<AROSMoira *>(ctx->input_cpu);
+
+    cpu->startNested(entry, ctx->input_stack + INPUT_STACK_SIZE - 16, regs);
+    for (unsigned i = 0; i < 8192 && !cpu->input_failure && !ctx->faulted; i++)
+    {
+        if (cpu->nested_done)
+        {
+            *result = cpu->getD(0);
+            return TRUE;
+        }
+        if (!m68k_in_mem(ctx, cpu->getPC0(), 2))
+        {
+            cpu->failInput("PC outside the program's memory");
+            break;
+        }
+        cpu->execute();
+    }
+    if (!cpu->input_failure && !ctx->faulted)
+        cpu->failInput("instruction budget exhausted");
+    if (cpu->input_failure && !cpu->input_failure_logged)
+    {
+        cpu->input_failure_logged = true;
+        m68k_log(ctx, "input handler callback failed (%s)", cpu->input_failure);
+    }
+    return FALSE;
+}
+
+void M68KEmu_FreeInputCallback(struct M68KEmuContext *ctx)
+{
+    if (ctx->input_cpu)
+    {
+        static_cast<AROSMoira *>(ctx->input_cpu)->~AROSMoira();
+        FreeVec(ctx->input_cpu);
+        ctx->input_cpu = nullptr;
+        M68KEmu_HeapFree(ctx, ctx->input_stack, INPUT_STACK_SIZE);
+        ctx->input_stack = 0;
+    }
+}
+
+/* An input task waiting on the GIL has a short deadline. Check more often
+   while a handler is installed, keeping the normal guest scheduling
+   interval when there are no handlers. */
+static inline bool gil_poll_due(const struct M68KEmuContext *ctx,
+                                unsigned long before, unsigned long after)
+{
+    return (before >> 10) != (after >> 10) &&
+           (ctx->input_handlers || (before >> 16) != (after >> 16));
+}
+
 /* a process of the program: its entry runs on a CPU of its own until it
    returns, taking turns with the program's other tasks */
 ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, const ULONG regs[15])
@@ -1035,7 +1224,7 @@ ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, c
         unsigned long before = n;
         n += c.runGuestInstructions(irq_pending);
         poll_clock = (before >> 10) != (n >> 10);
-        if ((before >> 16) != (n >> 16))
+        if (gil_poll_due(ctx, before, n))
             m68k_gil_yield(ctx);
     }
     d0 = c.getD(0);
@@ -1248,7 +1437,7 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
             icount += cpu.runGuestInstructions(irq_pending);
             ctx->icount_lo = (ULONG)icount;
             poll_clock = (before >> 10) != (icount >> 10);
-            if ((before >> 16) != (icount >> 16))
+            if (gil_poll_due(ctx, before, icount))
                 m68k_gil_yield(ctx);
             if ((before >> 20) != (icount >> 20))
             {
@@ -1269,6 +1458,7 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
         ctx->exit_code = 20;                /* the engine failed: not whatever D0 held */
     if (eng_refused)
         ctx->exit_code = -1;
+    m68k_input_task_end(ctx);
     cpu.engDrop();                          /* the engine's CPU goes before this task's state */
     m68k_engine_report(ctx);
     m68k_ts_drop(ctx);

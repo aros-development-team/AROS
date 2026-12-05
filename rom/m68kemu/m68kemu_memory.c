@@ -55,6 +55,7 @@ struct M68KEmuContext *M68KEmu_CreateContextWithStack(struct M68KEmuLibBase *bas
         return NULL;
     }
     m68k_gil_init(ctx);
+    m68k_input_init(ctx);
     NEWLIST(&ctx->more_tasks);
     NEWLIST(&ctx->gfx_owned);
     ctx->emuBase = base;
@@ -128,6 +129,7 @@ static void m68k_library_table_done(struct M68KEmuContext *ctx)
 void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
 {
     if (!ctx) return;
+    m68k_input_cleanup(ctx);
     m68k_audio_cleanup(ctx);
     m68k_chipset_close(ctx);
     for (int i = 0; i < M68KEMU_MAX_TASKS; i++)

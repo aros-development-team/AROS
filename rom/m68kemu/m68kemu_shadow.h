@@ -9,6 +9,10 @@
 #include <exec/types.h>
 #include <dos/bptr.h>
 
+/* Manual shadow types used by the Intuition open thunks. */
+#define M68K_SHADOW_WINDOW 1
+#define M68K_SHADOW_SCREEN 5
+
 /* Field types */
 enum {
     SF_END = 0,  /* terminator */
@@ -62,6 +66,7 @@ void m68k_msgport_destroy(struct M68KEmuContext *ctx, ULONG m68k_port);
 
 /* Find a generated layout by struct name (e.g. "Window", "Library") */
 const struct M68KStructLayout *shadow_find_layout(const char *name);
+void m68k_input_refresh_mouse(struct M68KEmuContext *ctx);
 
 /* Create shadow by struct name — convenience wrapper */
 ULONG shadow_create_by_name(struct M68KEmuContext *ctx,

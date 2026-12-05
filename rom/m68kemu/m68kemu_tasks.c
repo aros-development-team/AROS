@@ -532,6 +532,95 @@ void m68k_gil_unhold(struct M68KEmuContext *ctx)
         gil_give(gil);
 }
 
+/* The lock alone for a native task outside the program, such as the one of
+   input.device, that runs 68k code briefly on its behalf, only if the lock
+   is free: TRUE when it is now held, to be given back with m68k_gil_unhold.
+   A free lock has no waiters, as a release hands it to the first one. Never
+   nested: a task that already holds it is also refused, as the callback it
+   would run is already running. */
+BOOL m68k_gil_try_hold(struct M68KEmuContext *ctx)
+{
+    struct M68KGil *gil = &ctx->gil;
+    BOOL taken = FALSE;
+
+    gil_lock(gil);
+    if (!gil->owner)
+    {
+        __atomic_store_n(&gil->owner, FindTask(NULL), __ATOMIC_RELAXED);
+        gil->depth = 1;
+        taken = TRUE;
+    }
+    gil_unlock(gil);
+    return taken;
+}
+
+/* Called under the guard: take a waiter that was not granted the lock out
+   of the queue, before its stack goes away. */
+static void gil_withdraw(struct M68KGil *gil, struct M68KGilWaiter *waiter)
+{
+    struct M68KGilWaiter **at = &gil->head, *prev = NULL;
+
+    while (*at != waiter)
+    {
+        prev = *at;
+        at = &prev->next;
+    }
+    *at = waiter->next;
+    if (gil->tail == waiter)
+        gil->tail = prev;
+}
+
+/* As m68k_gil_try_hold, but a busy lock is waited for in its FIFO queue, so
+   the owner's next m68k_gil_yield hands it over, until the request `until`
+   completes. The caller has sent `until` with a reply port that signals
+   SIGB_M68KEMU on this task. TRUE when the lock is held. A grant that
+   races the completion is handed on to the next waiter, as a release
+   would: the bid either holds the lock or has left the queue, never both. */
+BOOL m68k_gil_hold_until(struct M68KEmuContext *ctx, struct IORequest *until)
+{
+    struct M68KGil *gil = &ctx->gil;
+    struct Task *me = FindTask(NULL);
+    struct M68KGilWaiter waiter = { .task = me };
+    BOOL late;
+
+    gil_lock(gil);
+    if (!gil->owner)
+    {
+        __atomic_store_n(&gil->owner, me, __ATOMIC_RELAXED);
+        gil->depth = 1;
+        gil_unlock(gil);
+        return TRUE;
+    }
+    if (gil->owner == me || CheckIO(until))
+    {
+        gil_unlock(gil);
+        return FALSE;
+    }
+    gil_enqueue(gil, &waiter);
+    /* gil_give marks the grant under the guard; the deadline is read under
+       it too, so the two cannot cross unseen */
+    while (!(late = CheckIO(until) != NULL) && !waiter.granted)
+    {
+        gil_unlock(gil);
+        Wait(SIGF_M68KEMU);
+        gil_lock(gil);
+    }
+    if (!waiter.granted)
+    {
+        gil_withdraw(gil, &waiter);
+        gil_unlock(gil);
+        return FALSE;
+    }
+    gil->depth = 1;
+    gil_unlock(gil);
+    if (late)
+    {
+        gil_give(gil);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 /* Between instructions, keep the current task through an Exec IRQ chain,
    or while it has forbidden task switching. */
 void m68k_gil_yield(struct M68KEmuContext *ctx)
@@ -1181,6 +1270,7 @@ static LONG child_entry(void)
             M68KEmu_RunTask(ctx, ch->exitcode, ch->stack + ch->stacksize, regs);
         }
     }
+    m68k_input_task_end(ctx);
     /* A copy this child owns: its entry and its exit code have returned,
        nothing of it runs any more. Given back while the lock is held,
        before the stack and the rest. */

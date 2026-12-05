@@ -317,6 +317,7 @@ static void m68k_gil_release(struct M68KEmuContext *ctx)
 static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task) { (void)ctx; (void)task; return NULL; }
 static void m68k_home_done(struct M68KEmuContext *ctx, BPTR foreign) { (void)ctx; (void)foreign; }
 static void m68k_ts_drop(struct M68KEmuContext *ctx) { (void)ctx; ++ts_drops; }
+static void m68k_input_task_end(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_context_hold(struct M68KEmuContext *ctx) { (void)ctx; ++holds; }
 static void m68k_context_release(struct M68KEmuContext *ctx) { (void)ctx; ++releases; }
 static void Forbid(void) { ++forbids; }
