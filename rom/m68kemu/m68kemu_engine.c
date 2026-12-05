@@ -141,7 +141,7 @@ static const char *eng_open(struct M68KEmuContext *ctx)
     ops = eng_table(ctx->eng_base);
     if (!ops)
         return M68KEMU_ENGINE_LIBRARY " has no engine for interface 1";
-    /* the minor of interface 1.0 is 0: every minor is at least that */
+    /* The base profile uses M68KENG_ABI_MINOR_BASE (0) and the 1.0 prefix. */
     if (ops->size_of < M68KENG_V1_SIZE_OPS || ops->abi_major != M68KENG_ABI_MAJOR ||
         !(ops->caps & M68KENG_CAP_BASE) || !ops->max_block_insns || ops->max_block_insns > M68KENG_MAX_BLOCK_INSNS ||
         !ops->name || !ops->domain_create || !ops->domain_destroy || !ops->invalidate || !ops->cpu_create ||
@@ -154,6 +154,7 @@ static const char *eng_open(struct M68KEmuContext *ctx)
     ctx->eng_host.read = M68KEmu_EngineRead;
     ctx->eng_host.write = M68KEmu_EngineWrite;
     ctx->eng_host.log = eng_log;
+    ctx->eng_host.fpu_profile = M68KENG_FPU_PROFILE_NONE;
     m68k_engine_map(ctx);
 
     ctx->eng_status = ops->domain_create(&ctx->eng_host, ctx, &ctx->eng_map, M68KENG_CAP_BASE, &domain);
@@ -251,8 +252,17 @@ const char *m68k_engine_name(struct M68KEmuContext *ctx)
    Called by the task that holds the program's lock, or before any CPU. */
 void m68k_engine_invalidate(struct M68KEmuContext *ctx)
 {
-    if (ctx->eng_domain)
-        ctx->eng_ops->invalidate(ctx->eng_domain, 0, M68KENG_INVALIDATE_ALL);
+    m68k_engine_invalidate_range(ctx, 0, M68KENG_INVALIDATE_ALL);
+}
+
+void m68k_engine_invalidate_range(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
+{
+    /* while a slice is out, the range is not kept: the whole cache goes
+       once the slice is back */
+    if (ctx->eng_active)
+        ctx->eng_invalidate_pending = TRUE;
+    else if (ctx->eng_domain)
+        ctx->eng_ops->invalidate(ctx->eng_domain, addr, size);
 }
 
 /* after a run on the engine: what it did, and what the interpreter did */
@@ -260,7 +270,7 @@ void m68k_engine_report(struct M68KEmuContext *ctx)
 {
     struct M68KEngStats s;
 
-    if (!ctx->eng_domain || !ctx->eng_run)
+    if (!ctx->eng_domain || !ctx->eng_run || ctx->eng_active)
         return;
     memset(&s, 0, sizeof(s));
     s.size_of = sizeof(s);

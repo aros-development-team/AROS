@@ -33,6 +33,25 @@ def extract_function(source, name, filename="m68kemu_thunks.c"):
     return f'#line {line} "{filename}"\n' + source[match.start():end] + '\n'
 
 
+def extract_library_records(source, output):
+    """Keep the loader fixtures' registry layout in sync with the source under test."""
+    record = re.search(r'^struct M68KLibraryRecord\s*\{[^}]+\};', source, re.M)
+    if record:
+        (output / 'library_record_type.inc').write_text(
+            '#define HOST_GROWING_M68KLIBS\n' + record[0] + '\n')
+    else:
+        (output / 'library_record_type.inc').write_text('')
+    members = re.findall(
+        r'^\s*([^\n]*\b(?:m68klibs(?:\[\d+\])?|num_m68klibs|'
+        r'reserved_m68klibs|cap_m68klibs));[^\n]*$', source, re.M)
+    if not record and not any('reserved_m68klibs' in member for member in members):
+        members.append('UWORD reserved_m68klibs')
+    if len(members) != (4 if record else 3):
+        raise ValueError('68k library table members not found in m68kemu_intern.h')
+    (output / 'library_record_members.inc').write_text(
+        ''.join(member.strip() + '{};\n' for member in members))
+
+
 def run(args, output):
     source = (args.source_root / 'rom/m68kemu/m68kemu_thunks.c').read_text()
     names = ('open_library', 'thunk_exec_OpenLibrary',

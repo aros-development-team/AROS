@@ -55,9 +55,9 @@ struct M68KEmuContext *M68KEmu_CreateContextWithStack(struct M68KEmuLibBase *bas
         return NULL;
     }
     m68k_gil_init(ctx);
+    m68k_input_init(ctx);
     NEWLIST(&ctx->more_tasks);
     NEWLIST(&ctx->gfx_owned);
-    ctx->orphan.semsig = -1;
     ctx->emuBase = base;
     m68k_context_hold(ctx);         /* the caller's: released when its program has returned */
 
@@ -119,11 +119,19 @@ struct M68KEmuContext *M68KEmu_CreateContext(struct M68KEmuLibBase *base)
     return M68KEmu_CreateContextWithStack(base, 0);
 }
 
+static void m68k_library_table_done(struct M68KEmuContext *ctx)
+{
+    FreeVec(ctx->m68klibs);
+    ctx->m68klibs = NULL;
+    ctx->num_m68klibs = ctx->reserved_m68klibs = ctx->cap_m68klibs = 0;
+}
+
 void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
 {
     if (!ctx) return;
+    m68k_input_cleanup(ctx);
     m68k_audio_cleanup(ctx);
-    m68k_vbl_close(ctx);
+    m68k_chipset_close(ctx);
     for (int i = 0; i < M68KEMU_MAX_TASKS; i++)
         M68KEmu_FreeNestCpus(ctx, &ctx->tasks[i]);
     while (!IsMinListEmpty(&ctx->more_tasks))
@@ -168,6 +176,7 @@ void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
         if (ctx->own_rps[i])
             FreeVec(ctx->own_rps[i]);
     M68KEmu_SegListsDone(ctx);         /* the records of the copies the program still holds */
+    m68k_library_table_done(ctx);
     /* an engine that kept its domain still points into the memory and the map */
     if (ctx->eng_kept)
         return;

@@ -192,6 +192,7 @@ void xhciFreeIsochIO(struct PCIController *hc, struct RTIsoNode *rtn);
 BOOL xhciStartIsochIO(struct PCIController *hc, struct RTIsoNode *rtn);
 UWORD xhciRefillIsochIO(struct PCIController *hc, struct RTIsoNode *rtn, BOOL starting);
 void xhciStopIsochIO(struct PCIController *hc, struct RTIsoNode *rtn);
+void xhciReleaseDeferredIsoPTDs(struct PCIController *hc, UBYTE slot, UBYTE epid);
 
 // xhcihw.c
 LONG xhciCmdSubmit(struct PCIController *hc, APTR inctx_dma, ULONG trbflags, ULONG *resflags,

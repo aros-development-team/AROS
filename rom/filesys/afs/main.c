@@ -429,7 +429,7 @@ LONG AFS_work(struct ExecBase *SysBase)
                 ok = TRUE;
                 break;
             case ACTION_IS_FILESYSTEM:
-                ok = TRUE;
+                ok = DOSTRUE;
                 break;
             case ACTION_IS_SECFS:
                 ok = afsSecIsActive(handler) ? DOSTRUE : DOSFALSE;

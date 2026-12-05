@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Host regression test for m68kemu 68k disk library search-path order."""
+"""Host regression test for m68kemu OpenLibrary path lookup."""
 # Copyright (C) 2026, The AROS Development Team. All rights reserved.
 #
-# Extracts M68KEmu_LoadM68KLibrary and its helpers verbatim from
-# rom/m68kemu/m68kemu_m68klib.c and rom/m68kemu/m68kemu_memory.c and runs
-# path-aware virtual-DOS search-order, native-ELF-skip, pr_WindowPtr, and
-# IoErr preservation tests on the host (plain or ASan/UBSan).
+# Extracts OpenLibrary and disk loader functions verbatim from rom/m68kemu.
+# Tests projected native names and virtual-DOS search paths on the host.
 import argparse
 import importlib.util
 import os
@@ -26,23 +24,31 @@ def prepare(args, output):
     output.mkdir(parents=True, exist_ok=True)
     library = (bridge / 'm68kemu_m68klib.c').read_text()
     memory = (bridge / 'm68kemu_memory.c').read_text()
+    thunks = (bridge / 'm68kemu_thunks.c').read_text()
+    intern = (bridge / 'm68kemu_intern.h').read_text()
     functions = [helper.extract_function(memory, name, 'm68kemu_memory.c')
                  for name in ('M68KEmu_ImageHunk', 'M68KEmu_FreeImage')
                  if re.search(r'\b' + name + r'\s*\(', memory)]
     functions += [helper.extract_function(library, name, 'm68kemu_m68klib.c')
                   for name in ('m68k_init_struct', 'm68k_count_vectors', 'm68k_put_vectors',
-                               'm68k_library_abandon', 'm68k_library_capacity', 'm68k_library_has_room',
+                               'm68k_library_abandon', 'm68k_library_capacity', 'm68k_library_has_room', 'm68k_library_ensure_room',
                                'm68k_library_base_valid', 'm68k_reopen_alloc', 'm68k_reopen_write',
                                'm68k_library_find_base', 'm68k_library_record', 'm68k_library_manual',
                                'M68KEmu_LoadM68KLibrary', 'M68KEmu_AddLibrary')
                   if re.search(r'\b' + name + r'\s*\(', library)]
     (output / 'library_loading.inc').write_text('\n'.join(functions))
 
+    functions = [helper.extract_function(memory, 'M68KEmu_FindLibBase', 'm68kemu_memory.c')]
+    functions += [helper.extract_function(thunks, name) for name in (
+        'm68k_lib_vectors', 'M68KEmu_OpenLibrary', 'open_library', 'thunk_exec_OpenLibrary')]
+    (output / 'open_library.inc').write_text('\n'.join(functions))
+
     fixture = (here / 'test_library_search_paths.cpp').read_text()
     required = set(re.findall(r'\bM68K_[A-Z0-9_]+\b', library + fixture))
-    offsets = (bridge / 'm68kemu_offsets.h').read_text()
+    required.add('M68KEMU_MAX_LVO')
+    headers = (bridge / 'm68kemu_offsets.h').read_text() + '\n' + intern
     definitions = {m[1]: m[0] for m in re.finditer(
-        r'^#define\s+(M68K_\w+)\s+[^\n]+', offsets, re.M)}
+        r'^#define\s+(M68K_\w+|M68KEMU_MAX_LVO)\s+[^\n]+', headers, re.M)}
     pending = list(required)
     while pending:
         name = pending.pop()
@@ -55,7 +61,7 @@ def prepare(args, output):
     (output / 'library_constants.inc').write_text(
         '\n'.join(definitions[name] for name in sorted(required)) + '\n')
 
-    intern = (bridge / 'm68kemu_intern.h').read_text()
+    helper.extract_library_records(intern, output)
     names = ['m68k_in_mem', 'm68k_read16', 'm68k_read32']
     if re.search(r'^static inline BOOL m68k_write_allowed\s*\(', intern, re.M):
         names.append('m68k_write_allowed')

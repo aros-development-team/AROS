@@ -28,8 +28,11 @@ struct M68KEmuContext
     UBYTE *mem = nullptr;
     ULONG mem_size = 0;
     bool running = true, low_guard = false, trace_calls = false;
-    ULONG low_trap_count = 0, plane_base = 0, guard_calls = 0;
+    ULONG low_trap_count = 0, guard_calls = 0;
+    ULONG plane_base = 0, plane_size = 0, plane_depth = 0;
 };
+
+struct M68KTaskState {};
 
 static void m68k_low_write_trap(M68KEmuContext *ctx, ULONG, const char *)
 {
@@ -52,10 +55,14 @@ struct MemoryCallbacks
 struct AROSMoira : MemoryCallbacks
 {
     M68KEmuContext *ctx;
+    M68KTaskState task_state;
+    M68KTaskState *ts = &task_state;
+    mutable const char *input_failure = nullptr;
     mutable bool nested = false, nested_done = false;
     mutable unsigned custom_writes = 0;
 
     explicit AROSMoira(M68KEmuContext *c) : ctx(c) {}
+    void failInput(const char *reason) const { if (!input_failure) input_failure = reason; }
     u16 customRead16(u16) const { return 0xBEEF; }
     void customWrite16(u16, u16) const { custom_writes++; }
     u32 getPC0() const { return 0; }

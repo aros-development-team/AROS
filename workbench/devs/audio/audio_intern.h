@@ -160,7 +160,7 @@ struct emaunit
     ULONG eu_repvolume; // used by ahi the volume when infinite loop.
     UBYTE eu_cycleflags; // Controls scheduled for the active write.
     UWORD eu_nextperiod, eu_nextvolume;
-    ULONG eu_offset; // Byte offset of a paused AHI cycle.
+    ULONG eu_offset; // Byte offset in the cycle of the next AHI segment.
     ULONG eu_replen; // used by ahi as the lenght when infinite loop.
     UBYTE *eu_repdata; // used as data by ahi when infinite loop.
     ULONG eu_clock; // The clock costant.
@@ -168,6 +168,10 @@ struct emaunit
     struct IOAudio *eu_usingme; // The one which is effectively running on unit.
     struct List eu_writewaitlist; // The list with all the IOAudio under writing (both precached or effective).
     struct List eu_waitcyclelist; // The list with all the IOAudio under waitcycle command.
+    struct AHIRequest eu_ahilink; // The second AHI request, linked to the first.
+    ULONG eu_segstart[2], eu_segend[2]; // Cycle byte range sent with each request.
+    UBYTE eu_seghead; // The request playing: 0 eu_ahireq, 1 eu_ahilink.
+    UBYTE eu_segments; // The requests in flight, at most two.
 };
 typedef struct emaunit EUNIT;
 
@@ -188,6 +192,7 @@ struct etask
     struct MsgPort *et_portunit2; // Channel 2.
     struct MsgPort *et_portunit3; // Channel 3.
     struct MsgPort *et_portunits; // All channels.
+    struct IOAudio *et_heldcmd; // A command taken from et_portunits that the main loop handles next.
     struct MsgPort *et_portahi; // Used to communicate with ahi.device.
     struct AHIRequest *et_openahireq; // Used to open the device and to get the device's data.
     EUNIT *et_units[4]; // The units.

@@ -4,6 +4,7 @@
     Production loader and real Moira instruction execution. DOS, heap and
     hunk placement are recording fixtures; this is not an AROS image test.
 */
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -43,8 +44,10 @@ using BOOL = int;
 static unsigned checks;
 #define CHECK(c, label) do { ++checks; if (!(c)) { \
     std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, label); std::exit(1); } } while (0)
-struct M68KTaskState { ULONG tail_pc = 0, tail_d0 = 0, tail_a0 = 0; void *cur_cpu = nullptr; };
-struct M68KEmuContext
+struct M68KTaskState { ULONG tail_pc = 0, tail_d0 = 0, tail_a0 = 0, tail_a6 = 0; void *cur_cpu = nullptr; };
+#include "library_record_fixture.h"
+
+struct M68KEmuContext : LibraryRecordFixture
 {
     std::vector<UBYTE> storage = std::vector<UBYTE>(65536);
     UBYTE *mem = storage.data();
@@ -55,9 +58,6 @@ struct M68KEmuContext
     bool trace_calls = false, low_guard = false;
     bool add_in_init = false;   /* the init calls AddLibrary() for the base it returns */
     M68KTaskState task;
-    struct { char name[64]; ULONG base, reopen; } m68klibs[16] = {};
-    UWORD num_m68klibs = 0;
-    UWORD reserved_m68klibs = 0;
     char program_name[32] = "loader-fixture";
 };
 struct Process { APTR pr_WindowPtr = reinterpret_cast<APTR>(0x1234); };
@@ -67,13 +67,22 @@ static void fixture_bug(const char *, ...) {}
 #define bug(...) fixture_bug(__VA_ARGS__)
 static unsigned logs;
 static void m68k_log(M68KEmuContext *, const char *, ...) { ++logs; }
+struct ThunkCpu { ULONG d[8], a[8]; };
+#define THUNK_D(n) (static_cast<ThunkCpu *>(cpu)->d[n])
+#define THUNK_A(n) (static_cast<ThunkCpu *>(cpu)->a[n])
+#define THUNK_PTR(n) (ctx->mem + THUNK_A(n))
+static ULONG M68KEmu_OpenLibrary(M68KEmuContext *, const char *) { return 0; }
+static ULONG m68k_open_class_library(M68KEmuContext *, const char *, ULONG) { return 0; }
+static bool m68k_socket_task_open(M68KEmuContext *) { std::abort(); }
 /* UnLoadSeg() of native dos, and the BPTR translation in front of it */
-static unsigned native_unloads;
+static unsigned native_unloads, dropped_handles;
 static BPTR last_unload;
-static void UnLoadSeg(BPTR seg) { ++native_unloads; last_unload = seg; }
+static ULONG last_drop;
+static BOOL UnLoadSeg(BPTR seg) { ++native_unloads; last_unload = seg; return TRUE; }
 static BPTR m68k_bptr_in(M68KEmuContext *, ULONG v) { return v ? static_cast<BPTR>(0x100000000ull + v) : BNULL; }
-struct UnloadCpu { ULONG d[8]; };
-#define THUNK_D(n) (static_cast<UnloadCpu *>(cpu)->d[n])
+static void m68k_bptr_drop(M68KEmuContext *, ULONG v) { ++dropped_handles; last_drop = v; }
+/* The library init borrows its image segList. This fixture owns no LoadSeg records. */
+static BOOL M68KEmu_SegListRelease(M68KEmuContext *, ULONG) { return FALSE; }
 static void m68k_engine_invalidate(M68KEmuContext *) {}    /* no engine here */
 static void m68k_low_write_trap(M68KEmuContext *, ULONG, const char *) { std::abort(); }
 static M68KTaskState *m68k_ts(M68KEmuContext *ctx) { return &ctx->task; }
@@ -234,7 +243,7 @@ static void run_case(UBYTE resident, int data_version, int init_version,
         CHECK(m68k_read32(&ctx, 0x210C) == (0x1000 - 4) >> 2,
               "autoinit initFunc gets A0 = image segList BPTR");
         /* the library gives that segList back, from its Expunge or a failed init */
-        UnloadCpu regs = {};
+        ThunkCpu regs = {};
         unsigned unloads = native_unloads, logged = logs;
         regs.d[1] = m68k_read32(&ctx, 0x210C);
         thunk_dos_UnLoadSeg(&ctx, &regs);
@@ -264,7 +273,7 @@ static void manual_case(ULONG requested, ULONG init_at, ULONG init_result,
     M68KEmuContext ctx; active = &ctx;
     const ULONG rt = 0x1000, base = 0x1A00;
     ctx.add_in_init = add_in_init;
-    if (full) ctx.num_m68klibs = 16;
+    if (full) ctx.simulate_full_table();
     m68k_write32(&ctx, base + M68K_LIB_LNNAME, 0x1B00);
     std::memcpy(ctx.mem + 0x1B00, "manual.library", 15);
     m68k_write16(&ctx, rt, M68K_RTC_MATCHWORD);
@@ -300,7 +309,7 @@ static void manual_case(ULONG requested, ULONG init_at, ULONG init_result,
     if (full)
     {
         CHECK(!got && !ctx.calls68k && ctx.num_m68klibs == 16 && !ctx.task.tail_pc,
-              "a full table: refused before the init runs, so no later open initialises it again");
+              "a full table without growth: refused before the init runs, so no later open initialises it again");
         CHECK(ctx.heap_frees == 1 && ctx.heap_calls == 0, "the image is given back, nothing else was taken");
         return;
     }
@@ -342,7 +351,7 @@ static void manual_case(ULONG requested, ULONG init_at, ULONG init_result,
 }
 
 /* Standalone M68KEmu_AddLibrary() without M68KEmu_LoadM68KLibrary(): execute
-   the 26-byte reopen stub on Moira across version boundaries, including
+   the reopen stub on Moira across version boundaries, including
    unsigned high-bit comparisons (bhi.s), verifying Open receives A6 == base
    and D0 == requested while caller A6 and stack are restored on both accept
    and reject paths. */
@@ -383,7 +392,7 @@ static void addlibrary_reopen_case(UWORD lib_ver, ULONG requested)
     }
 }
 
-int main()
+static void run_version_cases()
 {
     run_case(2, -1, -1, 3);
     run_case(2, -1, -1, 2);
@@ -399,17 +408,29 @@ int main()
     run_case(1, -1, 0x8000, 0xFFFF);
     run_case(1, -1, 0xFFFF, 0x8000);
     run_case(2, -1, -1, 0x12340002u);
-    {   /* a segList from LoadSeg() comes as a handle and goes to native dos; NULL does nothing */
+    {   /* A native segList handle still reaches DOS after the guest release check. */
         M68KEmuContext ctx;
-        UnloadCpu regs = {};
+        ThunkCpu regs = {};
         unsigned unloads = native_unloads, logged = logs;
         regs.d[1] = M68KEMU_HANDLE_BASE + 8;
-        thunk_dos_UnLoadSeg(&ctx, &regs);
+        const IPTR result = thunk_dos_UnLoadSeg(&ctx, &regs);
         CHECK(native_unloads == unloads + 1 && last_unload == static_cast<BPTR>(0x100000000ull + M68KEMU_HANDLE_BASE + 8) &&
-              logs == logged, "UnLoadSeg of a handle from LoadSeg() reaches native dos");
+              logs == logged, "UnLoadSeg of a native handle reaches DOS");
+#ifdef FIXTURE_GUEST_SEGLIST_RELEASE
+        CHECK(result == static_cast<IPTR>(DOSTRUE) && dropped_handles == 1 && last_drop == regs.d[1],
+              "successful native UnLoadSeg returns DOSTRUE and retires its handle");
+#else
+        (void)result;
+#endif
         regs.d[1] = 0;
-        thunk_dos_UnLoadSeg(&ctx, &regs);
+        const IPTR null_result = thunk_dos_UnLoadSeg(&ctx, &regs);
+#ifdef FIXTURE_GUEST_SEGLIST_RELEASE
+        CHECK(null_result == 0 && native_unloads == unloads + 1 && dropped_handles == 1 && logs == logged,
+              "UnLoadSeg(NULL) does not call DOS or retire another handle");
+#else
+        (void)null_result;
         CHECK(native_unloads == unloads + 2 && last_unload == BNULL && logs == logged, "UnLoadSeg(NULL) is passed on as before");
+#endif
     }
     manual_case(2, 0x1900, 0x1A00);        /* init makes the library, Open opens it */
     manual_case(5, 0x1900, 0x1A00);        /* a version the library does not have */
@@ -425,5 +446,203 @@ int main()
     addlibrary_reopen_case(0x8000, 0xFFFF); /* unsigned comparison: 0xFFFF > 0x8000 rejected */
     addlibrary_reopen_case(0xFFFF, 0x8000); /* unsigned comparison: 0x8000 <= 0xFFFF accepted */
     addlibrary_reopen_case(2, 0x12340002u); /* cmp.w checks low 16 bits of requested version */
-    std::printf("m68kemu loaded-library versions: %u checks, 0 failed\n", checks);
+}
+
+static constexpr ULONG name_addr = 0x1B00, init_code = 0x1900, open_code = 0x1800;
+static constexpr ULONG init_calls = 0x2104, open_calls = 0x2100;
+static constexpr UWORD init_poison = 0x20, open_poison = 0x40;
+static unsigned failures;
+
+/* Guest code: addq.l #1,counter; trash D1-D7 and A0-A5 with moveq/movea. */
+static ULONG emit_clobber(M68KEmuContext &ctx, ULONG pc, ULONG counter, UWORD poison)
+{
+    m68k_write16(&ctx, pc, 0x52B9);
+    m68k_write32(&ctx, pc + 2, counter);
+    pc += 6;
+    for (UWORD i = 1; i < 8; ++i, pc += 2)
+        m68k_write16(&ctx, pc, 0x7000 | (i << 9) | (poison + i));
+    for (UWORD i = 0; i < 6; ++i, pc += 6)
+    {
+        m68k_write16(&ctx, pc, 0x207C | (i << 9));
+        m68k_write32(&ctx, pc + 2, poison + i);
+    }
+    return pc;
+}
+
+enum class Init { Auto, Fail, None, Manual };
+
+static void install_register_library(M68KEmuContext &ctx, Init kind, bool open_fails = false)
+{
+    constexpr ULONG rt = 0x1000, table = 0x1100, funcs = 0x1200, manual_base = 0x1A00;
+    std::copy_n("registers.library", sizeof("registers.library"), ctx.mem + name_addr);
+    m68k_write16(&ctx, rt, M68K_RTC_MATCHWORD);
+    m68k_write32(&ctx, rt + M68K_RT_MATCHTAG, rt);
+    ctx.mem[rt + M68K_RT_TYPE] = NT_LIBRARY;
+    ctx.mem[rt + M68K_RT_VERSION] = 7;
+    if (kind == Init::Manual)
+    {
+        m68k_write32(&ctx, rt + M68K_RT_INIT, init_code);
+        m68k_write16(&ctx, manual_base + M68K_LIB_VERSION, 3);
+        m68k_write16(&ctx, manual_base - 6, M68K_OP_JMP_ABS_L);
+        m68k_write32(&ctx, manual_base - 4, open_code);
+    }
+    else
+    {
+        ctx.mem[rt + M68K_RT_FLAGS] = M68K_RTF_AUTOINIT;
+        m68k_write32(&ctx, rt + M68K_RT_INIT, table);
+        m68k_write32(&ctx, table + M68K_AUTOINIT_DATASIZE, 64);
+        m68k_write32(&ctx, table + M68K_AUTOINIT_FUNCTABLE, funcs);
+        m68k_write32(&ctx, table + M68K_AUTOINIT_INITFUNC, kind == Init::None ? 0 : init_code);
+        m68k_write32(&ctx, funcs, open_code);
+        m68k_write32(&ctx, funcs + 4, 0xFFFFFFFFu);
+    }
+
+    ULONG pc = init_code;
+    if (kind == Init::Auto)
+    {
+        /* movea.l d0,a0; move.w #3,lib_Version(a0) */
+        m68k_write16(&ctx, pc, 0x2040);
+        m68k_write16(&ctx, pc + 2, 0x317C);
+        m68k_write16(&ctx, pc + 4, 3);
+        m68k_write16(&ctx, pc + 6, M68K_LIB_VERSION);
+        pc += 8;
+    }
+    pc = emit_clobber(ctx, pc, init_calls, init_poison);
+    if (kind == Init::Manual)
+    {
+        m68k_write16(&ctx, pc, 0x203C);     /* move.l #manual_base,d0 */
+        m68k_write32(&ctx, pc + 2, manual_base);
+        pc += 6;
+    }
+    if (kind == Init::Fail)
+    {
+        m68k_write16(&ctx, pc, 0x7000);     /* moveq #0,d0 */
+        pc += 2;
+    }
+    m68k_write16(&ctx, pc, 0x4E75);        /* rts */
+
+    pc = emit_clobber(ctx, open_code, open_calls, open_poison);
+    m68k_write16(&ctx, pc, open_fails ? 0x7000 : 0x200E); /* moveq #0,d0 / move.l a6,d0 */
+    m68k_write16(&ctx, pc + 2, 0x4E75);    /* rts */
+}
+
+static bool check_open_case(bool ok, const char *path, const char *message)
+{
+    ++checks;
+    if (!ok)
+    {
+        ++failures;
+        std::fprintf(stderr, "FAIL %s: %s\n", path, message);
+    }
+    return ok;
+}
+
+static void check_register(const char *path, char bank, unsigned reg, ULONG got, ULONG expected)
+{
+    ++checks;
+    if (got != expected)
+    {
+        ++failures;
+        std::fprintf(stderr, "FAIL %s: %c%u = %08x, expected %08x\n", path, bank, reg, got, expected);
+    }
+}
+
+static void check_open_registers(M68KEmuContext &ctx, const char *path, UWORD version,
+                                 bool dispatch, bool success, ULONG inits, ULONG opens, UWORD poison = 0)
+{
+    constexpr ULONG stack = 0xF000, return_pc = 0x300;
+    active = &ctx;
+    ThunkCpu regs = {};
+    for (unsigned i = 0; i < 8; ++i)
+    {
+        regs.d[i] = 0xD0000000u | (0x1234u + i);
+        regs.a[i] = 0xA0000000u | (0x5678u + i);
+    }
+    regs.d[0] = version;
+    regs.a[1] = name_addr;
+    regs.a[6] = ctx.m68k_sysbase;
+    const ThunkCpu sentinels = regs;
+    ULONG result = thunk_exec_OpenLibrary(&ctx, &regs);
+    if (!check_open_case((ctx.task.tail_pc != 0) == dispatch, path,
+                         dispatch ? "OpenLibrary did not queue a guest trampoline"
+                                  : "OpenLibrary unexpectedly queued a guest trampoline"))
+        return;
+    if (dispatch)
+    {
+        m68k_write32(&ctx, 0, stack);
+        m68k_write32(&ctx, 4, ctx.task.tail_pc);
+        m68k_write32(&ctx, stack - 4, return_pc);
+        CPU cpu(ctx); cpu.reset();
+        for (unsigned i = 0; i < 8; ++i) cpu.setD(i, regs.d[i]);
+        for (unsigned i = 0; i < 7; ++i) cpu.setA(i, regs.a[i]);
+        /* The production dispatcher enters the tail with these arguments. */
+        cpu.setD(0, ctx.task.tail_d0);
+        cpu.setA(0, ctx.task.tail_a0);
+        cpu.setA(6, ctx.task.tail_a6);
+        cpu.setA(7, stack - 4);
+        ctx.task.tail_pc = 0;
+        unsigned steps = 0;
+        while (cpu.getPC() != return_pc && steps++ < 64) cpu.execute();
+        if (!check_open_case(cpu.getPC() == return_pc && cpu.getA(7) == stack, path,
+                             "guest trampoline did not return with the caller's stack"))
+            return;
+        for (unsigned i = 2; i < 8; ++i) regs.d[i] = cpu.getD(i);
+        for (unsigned i = 2; i < 7; ++i) regs.a[i] = cpu.getA(i);
+        if (poison)
+        {
+            check_register(path, 'D', 1, cpu.getD(1), poison + 1);
+            check_register(path, 'A', 0, cpu.getA(0), poison);
+            check_register(path, 'A', 1, cpu.getA(1), poison + 1);
+        }
+        result = cpu.getD(0);
+    }
+    for (unsigned i = 2; i < 8; ++i) check_register(path, 'D', i, regs.d[i], sentinels.d[i]);
+    for (unsigned i = 2; i < 7; ++i) check_register(path, 'A', i, regs.a[i], sentinels.a[i]);
+    check_open_case(success ? ctx.num_m68klibs == 1 && result && result == ctx.m68klibs[0].base
+                            : result == 0,
+                    path, "unexpected OpenLibrary result");
+    check_open_case(m68k_read32(&ctx, init_calls) == inits && m68k_read32(&ctx, open_calls) == opens,
+                    path, "unexpected init or Open call count");
+}
+
+static void run_open_register_cases()
+{
+    M68KEmuContext disk;
+    install_register_library(disk, Init::Auto);
+    check_open_registers(disk, "first load", 3, true, true, 1, 1, open_poison);
+    check_open_registers(disk, "cached reopen", 3, true, true, 1, 2, open_poison);
+    check_open_registers(disk, "cached version reject", 4, false, false, 1, 2);
+    check_open_case(disk.opens == 1, "cached reopen", "cached calls reloaded the library");
+
+    M68KEmuContext cold_reject;
+    install_register_library(cold_reject, Init::Auto);
+    check_open_registers(cold_reject, "first-load version reject", 4, true, false, 1, 0, init_poison);
+    check_open_registers(cold_reject, "reopen after first-load reject", 3, true, true, 1, 1, open_poison);
+
+    M68KEmuContext init_failure;
+    install_register_library(init_failure, Init::Fail);
+    check_open_registers(init_failure, "init returns zero", 3, true, false, 1, 0, init_poison);
+
+    M68KEmuContext open_failure;
+    install_register_library(open_failure, Init::None, true);
+    check_open_registers(open_failure, "no init, Open returns zero", 3, true, false, 0, 1, open_poison);
+
+    M68KEmuContext manual, manual_reject;
+    install_register_library(manual, Init::Manual);
+    check_open_registers(manual, "manual resident first Open", 3, true, true, 1, 1, open_poison);
+    install_register_library(manual_reject, Init::Manual);
+    check_open_registers(manual_reject, "manual resident version reject", 4, true, false, 1, 0);
+}
+
+int main()
+{
+    run_open_register_cases();
+#ifdef TEST_OPEN_REGISTERS_ONLY
+    const char *suite = "library Open registers";
+#else
+    run_version_cases();
+    const char *suite = "loaded-library versions";
+#endif
+    std::printf("m68kemu %s: %u checks, %u failed\n", suite, checks, failures);
+    return failures != 0;
 }
