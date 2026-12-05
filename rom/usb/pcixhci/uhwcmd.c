@@ -1452,6 +1452,7 @@ WORD cmdAddIsoHandler(struct IOUsbHWReq *ioreq,
         requested_ptds = 2;
 
     if(rtn->rtn_PTDs && rtn->rtn_PTDCount != requested_ptds) {
+        xhciFreeIsochIO(hc, rtn);
         FreeMem(rtn->rtn_PTDs, rtn->rtn_PTDCount * sizeof(struct PTDNode *));
         rtn->rtn_PTDs = NULL;
         rtn->rtn_PTDCount = 0;
@@ -1467,34 +1468,6 @@ WORD cmdAddIsoHandler(struct IOUsbHWReq *ioreq,
         AddTail((struct List *) &unit->hu_FreeRTIsoNodes, (struct Node *) &rtn->rtn_Node);
         Enable();
         return UHIOERR_OUTOFMEMORY;
-    }
-
-    for(UWORD ptdidx = 0; ptdidx < rtn->rtn_PTDCount; ptdidx++) {
-        struct PTDNode *ptd = rtn->rtn_PTDs[ptdidx];
-
-        if(!ptd) {
-            ptd = AllocMem(sizeof(*ptd), MEMF_CLEAR);
-            if(!ptd) {
-                for(UWORD freectr = 0; freectr < ptdidx; freectr++) {
-                    if(rtn->rtn_PTDs[freectr])
-                        FreeMem(rtn->rtn_PTDs[freectr], sizeof(struct PTDNode));
-                    rtn->rtn_PTDs[freectr] = NULL;
-                }
-                Disable();
-                AddTail((struct List *) &unit->hu_FreeRTIsoNodes, (struct Node *) &rtn->rtn_Node);
-                Enable();
-                return UHIOERR_OUTOFMEMORY;
-            }
-            rtn->rtn_PTDs[ptdidx] = ptd;
-        } else {
-            bzero(ptd, sizeof(*ptd));
-            rtn->rtn_PTDs[ptdidx] = ptd;
-        }
-
-        ptd->ptd_Length = ioreq->iouh_MaxPktSize;
-        ptd->ptd_PktCount = 1;
-        ptd->ptd_PktLength[0] = ioreq->iouh_MaxPktSize;
-        ptd->ptd_Flags = (ioreq->iouh_Flags & UHFF_SPLITTRANS) ? PTDF_SITD : 0;
     }
 
     rtn->rtn_PTDCount = requested_ptds;
@@ -1559,6 +1532,7 @@ WORD cmdRemIsoHandler(struct IOUsbHWReq *ioreq,
 {
     struct PCIController *hc;
     struct RTIsoNode *rtn;
+    struct IOUsbHWRTIso *urti;
 
     pciusbDebug("UHW", DEBUGCOLOR_SET "%s(0x%p, 0x%p)" DEBUGCOLOR_RESET "\n", __func__, ioreq, unit);
 
@@ -1567,6 +1541,8 @@ WORD cmdRemIsoHandler(struct IOUsbHWReq *ioreq,
     if(!hc) {
         return(UHIOERR_HOSTERROR);
     }
+
+    ObtainSemaphore(&xhciGetHCPrivate(hc)->xhc_DevLock);
 
     Disable();
     rtn = (struct RTIsoNode *) hc->hc_RTIsoHandlers.mlh_Head;
@@ -1578,15 +1554,19 @@ WORD cmdRemIsoHandler(struct IOUsbHWReq *ioreq,
     }
     if(!rtn->rtn_Node.mln_Succ) {
         Enable();
+        ReleaseSemaphore(&xhciGetHCPrivate(hc)->xhc_DevLock);
         KPRINTF(200, "UHCMD_REMISOHANDLER unable to find RTIso handler\n", ioreq);
         return(UHIOERR_BADPARAMS);
     }
-    Remove((struct Node *) rtn);
 
-    rtn->rtn_RTIso->urti_DriverPrivate1 = NULL;
-    rtn->rtn_RTIso = NULL;
+    Remove((struct Node *) rtn);
+    urti = rtn->rtn_RTIso;
+    if(urti)
+        urti->urti_DriverPrivate1 = NULL;
+    Enable();
 
     xhciFreeIsochIO(hc, rtn);
+    rtn->rtn_RTIso = NULL;
 
     if(rtn->rtn_PTDs) {
         FreeMem(rtn->rtn_PTDs, rtn->rtn_PTDCount * sizeof(struct PTDNode *));
@@ -1594,8 +1574,11 @@ WORD cmdRemIsoHandler(struct IOUsbHWReq *ioreq,
         rtn->rtn_PTDCount = 0;
     }
 
+    Disable();
     AddHead((struct List *) &unit->hu_FreeRTIsoNodes, (struct Node *) &rtn->rtn_Node);
     Enable();
+
+    ReleaseSemaphore(&xhciGetHCPrivate(hc)->xhc_DevLock);
 
     KPRINTF(10, "UHCMD_REMISOHANDLER processed ioreq: 0x%08lx\n", ioreq);
     return(RC_OK);

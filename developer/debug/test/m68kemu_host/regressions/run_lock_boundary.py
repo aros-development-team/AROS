@@ -91,7 +91,7 @@ OPTIONAL = {'anchor_locks_retired',
 DEFINES = (('m68kemu_intern.h', ['M68KEMU_LOCK_OWNED', 'M68KEMU_LOCK_BORROWED']), ('m68kemu_thunks.c', ['SHADOW_EXALL']))
 
 
-def _check_sources(root):
+def _check_sources(root, gil_type):
     """Refuse a source tree whose lock routes this fixture cannot see."""
     thunks = (root / 'm68kemu_thunks.c').read_text(encoding='latin-1')
     gen = (root / 'm68kemu_thunks_gen.c').read_text(encoding='latin-1')
@@ -122,6 +122,7 @@ def _check_sources(root):
             if text.count(needle) != n:
                 raise ValueError(what)
     if 'm68k_lock_borrowed' in thunks:   # borrowed locks whose life m68kemu sees end, plus manual wiring, checked in the source
+        startup_hold = 'm68k_gil_hold(ctx);' if gil_type == 'M68KGil' else 'ObtainSemaphore(&ctx->gil);'
         for text, needle, n, what in (
                 (thunks, '((dp->dvp_Flags & DVPF_UNLOCK) || (dp->dvp_Lock == GetProgramDir() && dp->dvp_Lock != m68k_ts(ctx)->home_borrowed)) ? m68k_lock_borrowed(ctx, dp->dvp_Lock) : m68k_bptr_out(ctx, dp->dvp_Lock)', 1, 'a DevProc lock is not borrowed by DVPF_UNLOCK or PROGDIR:'),
                 (thunks, 'ap->ap_Last->an_Lock ? m68k_lock_borrowed(ctx, ap->ap_Last->an_Lock) : 0', 1, 'a match level lock is not borrowed'),
@@ -131,7 +132,7 @@ def _check_sources(root):
                 (run_src, '    m68k_home_done(ctx, m68k_main_home_borrowed(ctx));   /* this process', 1, 'the emulator process keeps its program directory handles'),
                 (run_src, '        m68k_home_caller_done(ctx, homeDir);   /* homeDir', 1, 'RunHunk frees homeDir before its handle goes'),
                 (run_src, '        m68k_home_caller_set(ctx, homeDir);   /* the caller', 1, 'RunHunk does not mark the caller program directory'),
-                (tasks, '    ObtainSemaphore(&ctx->gil);   /* hold the program\'s lock: children that outlive it may still run */\n    if (!(msg = ctx->wb_startup))', 1, 'the startup message is read before the lock'),
+                (tasks, f'    {startup_hold}   /* hold the program\'s lock: children that outlive it may still run */\n    if (!(msg = ctx->wb_startup))', 1, 'the startup message is read before the lock'),
                 (thunks, '{ 594, thunk_dos_SetProgramDir },', 1, 'm68kemu_thunks_dos lacks SetProgramDir'),
                 (thunks, '{ 600, thunk_dos_GetProgramDir },', 1, 'm68kemu_thunks_dos lacks GetProgramDir'),
                 (thunkgen, '"SetProgramDir"', 1, 'm68kemu_thunkgen.py does not skip SetProgramDir'),
@@ -141,7 +142,17 @@ def _check_sources(root):
 
 
 def _extract(root, output):
-    """Write the extracted functions and defines; False if one is missing."""
+    """Write the fixture includes and return optional-code availability and GIL type."""
+    filename = 'm68kemu_intern.h'
+    source = (root / filename).read_text(encoding='latin-1')
+    gil_member = re.search(r'^    struct (\w+)\s+gil;', source, re.M)
+    if not gil_member:
+        raise ValueError(f'GIL member not found in {filename}')
+    gil_type = gil_member[1]
+    (output / 'gil_member.inc').write_text(located(source, gil_member.start(), gil_member.end(), filename))
+    (output / 'gil_type.inc').write_text(
+        extract_struct(source, gil_type, filename) if gil_type == 'M68KGil' else '', encoding='latin-1')
+
     # Keep the handle table and its helpers together, so the same fixture
     # exercises CurrentDir on either side of the change.
     filename = 'm68kemu_runtime.c'
@@ -173,14 +184,13 @@ def _extract(root, output):
             except ValueError:
                 have = False
     (output / 'defines.inc').write_text('\n'.join(text), encoding='latin-1')
-    return have
+    return have, gil_type
 
 
 def run(args, output):
     output.mkdir(parents=True, exist_ok=True)
     root = args.source_root / 'rom/m68kemu'
-    _check_sources(root)
-    have = _extract(root, output)
+    have, gil_type = _extract(root, output)
     command = shlex.split(args.cxx) + [
         '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter',
         '-g', '-O1', '-I' + str(output),
@@ -193,6 +203,8 @@ def run(args, output):
         command += ['-DNO_LOCK_BOUNDARY']
     # Argument lists avoid a shell; the developer selects the compiler.
     subprocess.run(command, check=True)  # nosec B603
+    # Compile first so a stale native semaphore call reports its type mismatch.
+    _check_sources(root, gil_type)
     env = os.environ.copy()
     env.setdefault('ASAN_OPTIONS', 'detect_leaks=0')
     # Execute only the test binary built above in the selected build directory.

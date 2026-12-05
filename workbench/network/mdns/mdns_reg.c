@@ -16,8 +16,8 @@
  * it stands in for. Its names are kept built, as wire names, and compared
  * with the wire names of what comes in (struct MDNSQuestion's qwire,
  * struct MDNSRecord's wire): no name goes through text here. dnssd.library's
- * front end (dnssd_server.c) makes the registration and calls
- * mdnsRegAddCanonical().
+ * front end (dnssd_server.c) gives the registration's parts to
+ * mdnsRegAdd().
  */
 
 #include <exec/types.h>
@@ -1851,7 +1851,10 @@ mdnsRegFind(const struct MDNSDaemon *md, CONST_APTR ref)
 }
 
 /*
- * A service from its registration (dnssd_reg_init() has checked it): its
+ * A service from a registration's parts, checked and made into the
+ * registration by dnssd_reg_init() in the service's own storage (not on
+ * the stack: struct dnssd_reg is some 1.3 KB): MDNSD_ERR_BADPARAM or
+ * MDNSD_ERR_BADNAME as it finds them. Its
  * TXT data as it goes on the wire (txtLength bytes, 0 for one empty
  * string) and the time to live of its own records (0 for the defaults). The name
  * is probed first; mdnsRegTick() announces it about a second from now, and
@@ -1860,25 +1863,47 @@ mdnsRegFind(const struct MDNSDaemon *md, CONST_APTR ref)
  * *ref names it to mdnsRegUpdateRef()/mdnsRegRemoveRef().
  */
 LONG
-mdnsRegAddCanonical(struct MDNSDaemon *md, const struct dnssd_reg *reg,
+mdnsRegAdd(struct MDNSDaemon *md, const struct dnssd_reg_parts *parts,
     const UBYTE *txt, UWORD txtLength, ULONG ttl,
     MDNSRegNotify notify, APTR data, APTR *ref)
 {
     struct MDNSRegisteredService *rs;
-    struct Node *n;
+    const struct dnssd_reg *reg;
+    LONG rc;
 
-    if (reg == NULL || ref == NULL || txtLength > MDNS_TXT_DATA_MAX ||
+    if (parts == NULL || ref == NULL || txtLength > MDNS_TXT_DATA_MAX ||
         ttl > MDNSD_TTL_MAX || (txt == NULL && txtLength != 0)) {
         return MDNSD_ERR_BADPARAM;
     }
+    rs = (struct MDNSRegisteredService *)AllocMem(sizeof(*rs), MEMF_CLEAR);
+    if (rs == NULL) {
+        return MDNSD_ERR_NOMEM;
+    }
+    reg = &rs->rs_Reg;
+    switch (dnssd_reg_init(&rs->rs_Reg, parts)) {
+    case DNSSD_REG_OK:
+        rc = MDNSD_OK;
+        break;
+    case DNSSD_REG_BAD_ARGUMENT:
+        rc = MDNSD_ERR_BADPARAM;
+        break;
+    default:
+        rc = MDNSD_ERR_BADNAME;
+        break;
+    }
     /* one instance name per type on this host */
-    FOR_SERVICES(md, n) {
-        if (dnssd_reg_same_service(&((struct MDNSRegisteredService *)n)->rs_Reg, reg)) {
-            return MDNSD_ERR_DUPLICATE;
+    if (rc == MDNSD_OK) {
+        struct Node *n;
+
+        FOR_SERVICES(md, n) {
+            if (dnssd_reg_same_service(&((struct MDNSRegisteredService *)n)->rs_Reg, reg)) {
+                rc = MDNSD_ERR_DUPLICATE;
+                break;
+            }
         }
     }
     /* a host it stands in for is not this host, by its name now or its first */
-    if (reg->host_len != 0) {
+    if (rc == MDNSD_OK && reg->host_len != 0) {
         UBYTE own[256];
         LONG base = mdnsTextLength(md->md_HostBase, MDNSD_HOST_MAX);
 
@@ -1886,18 +1911,16 @@ mdnsRegAddCanonical(struct MDNSDaemon *md, const struct dnssd_reg *reg,
              Strnicmp((STRPTR)own + 1, (STRPTR)reg->host, reg->host_len) == 0) ||
             (base == reg->host_len &&
              Strnicmp((STRPTR)md->md_HostBase, (STRPTR)reg->host, reg->host_len) == 0)) {
-            return MDNSD_ERR_BADPARAM;
+            rc = MDNSD_ERR_BADPARAM;
         }
     }
-    rs = (struct MDNSRegisteredService *)AllocMem(sizeof(*rs), MEMF_CLEAR);
-    if (rs == NULL) {
-        return MDNSD_ERR_NOMEM;
+    if (rc == MDNSD_OK && !txt_set(rs, txt, txtLength)) {
+        rc = MDNSD_ERR_NOMEM;
     }
-    if (!txt_set(rs, txt, txtLength)) {
+    if (rc != MDNSD_OK) {
         FreeMem(rs, sizeof(*rs));
-        return MDNSD_ERR_NOMEM;
+        return rc;
     }
-    rs->rs_Reg = *reg;
     rs->rs_Reg.state = DNSSD_REG_PENDING;
     names_build(rs);
     rs->rs_TTL = ttl;
@@ -1973,23 +1996,9 @@ mdnsRegUpdateRef(struct MDNSDaemon *md, APTR ref, const UBYTE *txt,
             addrCount > DNSSD_REG_ADDRESSES))) {
         return MDNSD_ERR_BADPARAM;
     }
-    if (addrCount > 0) {
-        /* checked as a registration's are (the parts are the
-         * registration's own; check is where they are copied to) */
-        const struct dnssd_reg *r = &rs->rs_Reg;
-        struct dnssd_reg check;
-        struct dnssd_reg_parts p;
-
-        memset(&p, 0, sizeof(p));
-        p.instance = r->instance;       p.instance_len = r->instance_len;
-        p.type = r->type;               p.type_len = r->type_len;
-        p.domain = r->domain;           p.domain_len = r->domain_len;
-        p.host = r->host;               p.host_len = r->host_len;
-        p.addresses = addrs;            p.address_count = (uint32_t)addrCount;
-        p.port = r->port;
-        if (dnssd_reg_init(&check, &p) != DNSSD_REG_OK) {
-            return MDNSD_ERR_BADPARAM;
-        }
+    /* checked as a registration's are; the rest of it is as it was */
+    if (addrCount > 0 && !dnssd_reg_addresses_ok(addrs, (uint32_t)addrCount)) {
+        return MDNSD_ERR_BADPARAM;
     }
     if (txt != NULL && (txtLength != rs->rs_TXTLength ||
             (txtLength != 0 && memcmp(txt, rs->rs_TXT, txtLength) != 0))) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the focused audio-native-waitcycle regression against an AROS source tree."""
+"""Run native audio.device regressions against an AROS source tree."""
 # Copyright (C) 2026, The AROS Development Team. All rights reserved.
 # Author: Michele Dipace (@kaffeine1)
 
@@ -75,8 +75,12 @@ def prepare(root, output, fixture):
     common = ('ReplyWaitCycles', 'FlushUnit', 'ResetUnit', 'process_UnitsCmd',
               'audio_WAITCYCLE', 'audio_ABORTIO')
     if start >= 0:
-        helpers = ('abort_audio_reply', 'stop_audio_write', 'wait_audio_cycle',
-                   'abort_unit_write', 'unlink_audio_request', 'abort_audio_request')
+        # Segmented writes stop through two helpers defined before stop_audio_write.
+        segments = tuple(name for name in ('segment_request', 'abort_segments')
+                         if re.search(r"\b" + name + r"\([^\n]*\)\n\{", source))
+        helpers = ('abort_audio_reply',) + segments + (
+            'stop_audio_write', 'wait_audio_cycle',
+            'abort_unit_write', 'unlink_audio_request', 'abort_audio_request')
         control = source[start:source.index('VOID process_UnitsCmd', start)]
     else:
         helpers = ('_ADCMD_WAITCYCLE', 'AbortIOUnit', '_CMD_ABORTIO')
@@ -110,6 +114,8 @@ def run(args, output):
         command += ['-DFIXTURE_TEST_STOP_WAITCYCLE=1']
         if 'FIXTURE_WAITCYCLE_BASE' in (output / 'audio_worker_config.inc').read_text():
             command += ['-Wno-pointer-sign']  # The preceding worker's AllocateProc uses BYTE * for UBYTE data.
+    if args.fixture == 'pervol':
+        command += ['-DFIXTURE_TEST_PERVOL=1']
     subprocess.run(command, check=True)  # nosec B603 - developer-selected compiler or the fixture just built
     return subprocess.run([exe]).returncode  # nosec B603 - developer-selected compiler or the fixture just built
 
@@ -123,7 +129,7 @@ def main():
     parser.add_argument('--sanitize', action='store_true')
     parser.add_argument('--fixture',
                         choices=('waitcycle', 'cycle-controls', 'stop-start',
-                                 'open-nowait', 'stop-waitcycle'),
+                                 'open-nowait', 'stop-waitcycle', 'pervol'),
                         default='stop-start', help='select the native audio.device regression (default: %(default)s)')
     parser.add_argument('--prepare-only', action='store_true')
     args = parser.parse_args()

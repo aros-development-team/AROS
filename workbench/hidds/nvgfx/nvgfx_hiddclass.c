@@ -388,6 +388,11 @@ static BOOL HIDDNVGfxReleaseBootDisplays(struct pci_dev *pdev,
  * intuition's final screen.
  */
 volatile int nouveau_shutting_down;
+
+/* exec sets this in ln_Type when it calls the reset chain in supervisor
+   mode, Disable()d (rom/exec/doresetcallbacks.c); exec/pm.h has no name
+   for it */
+#define NVGFX_SD_SUPERVISOR 0x80
 extern int nouveau_window_planes;
 
 static struct CardData *nouveau_shutdown_carddata;
@@ -397,6 +402,18 @@ static AROS_INTH1(HIDDNVGfxShutdownHandler, struct Interrupt *, handler)
     AROS_INTFUNC_INIT
 
     UBYTE action = handler->is_Node.ln_Type & SD_ACTION_MASK;
+
+    /*
+     * The teardown below sleeps and waits for the GPU and GSP-RM to
+     * answer, which needs interrupts and the scheduler. When exec runs
+     * the chain in supervisor mode with interrupts disabled (a reboot
+     * asked for from an interrupt, such as the PS/2 keyboard driver's
+     * Ctrl-Alt-Del), or as an emergency, none of that can complete:
+     * leave the card as it is, so the reboot still happens, and let the
+     * next boot recover a GSP that was not unloaded.
+     */
+    if (handler->is_Node.ln_Type & (NVGFX_SD_SUPERVISOR | SD_FLAG_EMERGENCY))
+        return FALSE;
 
     /* Bitwise: covers cold, warm and the combined SD_ACTION_REBOOT */
     if (action & SD_ACTION_REBOOT)

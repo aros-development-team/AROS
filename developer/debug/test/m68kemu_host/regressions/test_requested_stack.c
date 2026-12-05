@@ -71,6 +71,7 @@ static int GetVar(CONST_STRPTR name,STRPTR value,ULONG length,ULONG flags) {
     (void)name;(void)value;(void)length;(void)flags;++var_calls;return -1;
 }
 static void m68k_gil_init(struct M68KEmuContext *c){(void)c;++gil_calls;}
+static void m68k_input_init(struct M68KEmuContext *c){(void)c;}
 static void m68k_context_hold(struct M68KEmuContext *c){(void)c;++hold_calls;}
 static struct Task *FindTask(const void *name){(void)name;++find_calls;return running;}
 static void m68k_low_write_trap(struct M68KEmuContext *c,ULONG a,const char *s){(void)c;(void)a;(void)s;}
@@ -164,7 +165,7 @@ static void requests(void) {
         struct M68KEmuContext *c;reset();c=requested(&b,cases[i][0]);check(c!=NULL,"valid requested stack creates a context");
         if(!c)continue;
         geometry(c,cases[i][1]);heap_and_shadow(c,cases[i][1]);
-        check(c->emuBase==&b&&c->classic_borders&&c->orphan.semsig==-1,"non-stack constructor state preserved");cleanup(c);
+        check(c->emuBase==&b&&c->classic_borders&&c->orphan.task==NULL,"non-stack constructor state preserved");cleanup(c);
     }
     printf("GROUP requests: %u failed\n",failures-before);
 }

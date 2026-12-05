@@ -419,7 +419,8 @@ int __open(int wanted_fd, const char *pathname, int flags, int mode)
      * In case of file system, test existance of file. Non-file system handlers (i.e CON:)
      * support opening a file while not supporting locking.
      */
-    if(IsFileSystem(pathname) == DOSTRUE)
+    /* (handlers differ in how they say yes: DOSTRUE, or just non-zero) */
+    if(IsFileSystem(pathname) != DOSFALSE)
     {
         lock = Lock((char *)pathname, SHARED_LOCK);
         if (!lock)

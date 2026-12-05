@@ -12,7 +12,7 @@ import shutil
 import subprocess  # nosec B404 - this developer test runs a selected compiler
 import tempfile
 
-from run_execbase_private import extract_function
+from run_execbase_private import extract_function, extract_gil_queue
 
 
 def prepare(source, output):
@@ -34,6 +34,13 @@ def prepare(source, output):
         if not match:
             raise ValueError(f'No numeric definition found for {name}')
         constants.append(match[0].lstrip())
+    constants.extend(re.findall(r'^#define SIG[BF]_M68KEMU [^\n]+', intern, re.M))
+    gil_type = re.search(r'^struct M68KGil\n\{[^}]+\};', intern, re.M)
+    (output / 'gil_type.inc').write_text(gil_type[0] + '\n' if gil_type else '')
+    if gil_type:
+        constants.append('#define FIXTURE_GIL_QUEUE 1')
+    if 'm68k_blitter_task_drop(' in tasks.read_text():
+        constants.append('#define FIXTURE_BLITTER 1')
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
     shutil.copyfile(emu / 'm68kemu_offsets.h', output / 'm68kemu_offsets.h')
     write_functions('accessors.inc', header, ('m68k_read32', 'm68k_write_allowed', 'm68k_write32'))
@@ -42,12 +49,13 @@ def prepare(source, output):
         'shadow_register', 'shadow_lookup', 'shadow_remove', 'm68k_process_of', 'thunk_exec_FindTask'))
     write_functions('lifetime.inc', tasks, ('m68k_ts_drop', 'm68k_forget_entry', 'm68k_process_forget'))
 
-    # Keep the whole lock section, including its private helpers, on either revision.
-    code = tasks.read_text()
-    start = code.index('void m68k_gil_init(')
-    end = code.index('/* native memory that stays with the program', start)
-    line = code.count('\n', 0, start) + 1
-    (output / 'gil.inc').write_text(f'#line {line} "{tasks.name}"\n' + code[start:end])
+    # Exercise the native lock implementation on this revision, including
+    # the real ThisTask publisher and all its lock dependencies.
+    gil = extract_gil_queue(tasks) if gil_type else ''
+    gil += ''.join(extract_function(tasks, name) for name in (
+        'm68k_gil_init', 'm68k_gil_publish_task', 'gil_switch_task',
+        'm68k_gil_obtain', 'm68k_gil_release'))
+    (output / 'gil.inc').write_text(gil)
 
 
 def run(args, output):

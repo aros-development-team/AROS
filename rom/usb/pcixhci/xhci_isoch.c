@@ -52,6 +52,114 @@ static struct PTDNode *xhciNextIsoPTD(struct RTIsoNode *rtn)
     return NULL;
 }
 
+/*
+ * Return the complete payload capacity of one RTISO IN service opportunity.
+ * High-speed endpoints may carry up to three transactions per microframe;
+ * SuperSpeed endpoints carry their companion-descriptor service payload.
+ */
+static ULONG xhciRTIsoServiceLength(const struct IOUsbHWReq *ioreq)
+{
+    ULONG length;
+
+    if(!ioreq)
+        return 0;
+
+    length = ioreq->iouh_MaxPktSize;
+    if(!length)
+        return 0;
+
+    if(ioreq->iouh_Flags & UHFF_SUPERSPEED) {
+        if(ioreq->iouh_SS_BytesPerInterval)
+            return ioreq->iouh_SS_BytesPerInterval;
+
+        length *= (ULONG)(ioreq->iouh_SS_MaxBurst + 1);
+        length *= (ULONG)(ioreq->iouh_SS_Mult + 1);
+    } else if(ioreq->iouh_Flags & UHFF_HIGHSPEED) {
+        if((ioreq->iouh_Flags & UHFF_MULTI_3) == UHFF_MULTI_3)
+            length *= 3;
+        else if(ioreq->iouh_Flags & UHFF_MULTI_2)
+            length *= 2;
+    }
+
+    return length;
+}
+
+static void xhciFreeIsoPTD(struct PCIController *hc, struct PTDNode *ptd)
+{
+    if(!ptd)
+        return;
+
+    if(ptd->ptd_BounceBuffer)
+        FREEPCIMEM(hc, hc->hc_PCIDriverObject, ptd->ptd_BounceBuffer);
+
+    if(ptd->ptd_Descriptor)
+        FreeMem(ptd->ptd_Descriptor, sizeof(struct pciusbXHCITRBParams));
+
+    FreeMem(ptd, sizeof(*ptd));
+}
+
+static void xhciDeferIsoPTD(struct PCIController *hc, struct PTDNode *ptd)
+{
+    struct XhciHCPrivate *xhcic = xhciGetHCPrivate(hc);
+
+    if(!xhcic || !ptd)
+        return;
+
+    ObtainSemaphore(&xhcic->xhc_DevLock);
+    ptd->ptd_NextPTD = xhcic->xhc_DeferredIsoPTDs;
+    xhcic->xhc_DeferredIsoPTDs = ptd;
+    ReleaseSemaphore(&xhcic->xhc_DevLock);
+}
+
+void xhciReleaseDeferredIsoPTDs(struct PCIController *hc, UBYTE slot, UBYTE epid)
+{
+    struct XhciHCPrivate *xhcic = xhciGetHCPrivate(hc);
+    struct PTDNode **link;
+    struct PTDNode *ready = NULL;
+
+    if(!xhcic || !slot)
+        return;
+
+    ObtainSemaphore(&xhcic->xhc_DevLock);
+    link = &xhcic->xhc_DeferredIsoPTDs;
+
+    while(*link) {
+        struct PTDNode *scan = *link;
+        BOOL match = (scan->ptd_DeferredSlot == slot) &&
+                     ((epid == 0xff) || (scan->ptd_DeferredEPID == epid));
+
+        if(match) {
+            *link = scan->ptd_NextPTD;
+            scan->ptd_NextPTD = ready;
+            ready = scan;
+        } else {
+            link = &scan->ptd_NextPTD;
+        }
+    }
+
+    ReleaseSemaphore(&xhcic->xhc_DevLock);
+
+    while(ready) {
+        struct PTDNode *next = ready->ptd_NextPTD;
+
+        xhciFreeIsoPTD(hc, ready);
+        ready = next;
+    }
+}
+
+static void xhciDisposeIsoPTD(struct PCIController *hc, struct PTDNode *ptd)
+{
+    if(!ptd)
+        return;
+
+    if(ptd->ptd_BounceBuffer && ptd->ptd_DeferredSlot) {
+        xhciDeferIsoPTD(hc, ptd);
+        return;
+    }
+
+    xhciFreeIsoPTD(hc, ptd);
+}
+
 void xhciScheduleIsoTDs(struct PCIController *hc)
 {
     struct PCIUnit *unit = hc->hc_Unit;
@@ -162,19 +270,26 @@ void xhciScheduleIsoTDs(struct PCIController *hc)
 
 WORD xhciInitIsochIO(struct PCIController *hc, struct RTIsoNode *rtn)
 {
+    ULONG inlen = 0;
+
     pciusbXHCIDebug("xHCI", DEBUGFUNCCOLOR_SET "%s()" DEBUGCOLOR_RESET" \n", __func__);
 
     if(!rtn->rtn_PTDs || !rtn->rtn_PTDCount)
         return UHIOERR_BADPARAMS;
 
+    if(rtn->rtn_RTIso && (rtn->rtn_IOReq.iouh_Dir == UHDIR_IN)) {
+        inlen = xhciRTIsoServiceLength(&rtn->rtn_IOReq);
+        if(!inlen)
+            return UHIOERR_BADPARAMS;
+    }
+
+    xhciStopIsochIO(hc, rtn);
+
     for(UWORD idx = 0; idx < rtn->rtn_PTDCount; idx++) {
         struct PTDNode *ptd = rtn->rtn_PTDs[idx];
 
         if(ptd) {
-            if(ptd->ptd_Descriptor)
-                FreeMem(ptd->ptd_Descriptor, sizeof(struct pciusbXHCITRBParams));
-
-            FreeMem(ptd, sizeof(struct PTDNode));
+            xhciDisposeIsoPTD(hc, ptd);
             rtn->rtn_PTDs[idx] = NULL;
         }
 
@@ -195,6 +310,18 @@ WORD xhciInitIsochIO(struct PCIController *hc, struct RTIsoNode *rtn)
         ptd->ptd_IOReq.iouh_Req.io_Message.mn_Node.ln_Succ = NULL;
         ptd->ptd_IOReq.iouh_Req.io_Message.mn_Node.ln_Pred = NULL;
         ptd->ptd_RTIsoNode = rtn;
+
+        if(inlen) {
+            ptd->ptd_BounceBuffer =
+                ALLOCPCIMEM(hc, hc->hc_PCIDriverObject, inlen);
+            if(!ptd->ptd_BounceBuffer) {
+                FreeMem(ptd->ptd_Descriptor, sizeof(struct pciusbXHCITRBParams));
+                FreeMem(ptd, sizeof(*ptd));
+                rtn->rtn_PTDs[idx] = NULL;
+                goto fail;
+            }
+            ptd->ptd_BounceLength = inlen;
+        }
 
         rtn->rtn_PTDs[idx] = ptd;
     }
@@ -236,11 +363,21 @@ WORD xhciQueueIsochIO(struct PCIController *hc, struct RTIsoNode *rtn)
         if(!(rtn->rtn_Flags & RTISO_FLAG_EXPLICIT_FRAME))
             bufreq->ubr_Frame = 0;
         if(ioreq->iouh_Dir == UHDIR_IN) {
-            if(urti->urti_InReqHook)
-                CallHookPkt(urti->urti_InReqHook, rtn, bufreq);
+            /*
+             * RTISO IN is post-receive scatter/gather. Receive one complete
+             * service payload into HCD-owned storage first; the client hooks
+             * consume it after the actual byte count is known.
+             */
+            if(!ptd->ptd_BounceBuffer || !ptd->ptd_BounceLength)
+                return UHIOERR_OUTOFMEMORY;
+
+            bufreq->ubr_Buffer = ptd->ptd_BounceBuffer;
+            bufreq->ubr_Length = ptd->ptd_BounceLength;
+            bufreq->ubr_Frame = 0;
+            bufreq->ubr_Flags = 0;
         } else {
             if(urti->urti_OutReqHook)
-                CallHookPkt(urti->urti_OutReqHook, rtn, bufreq);
+                CallHookPkt(urti->urti_OutReqHook, urti, bufreq);
         }
     } else {
         bufreq->ubr_Buffer = ioreq->iouh_Data;
@@ -287,12 +424,15 @@ WORD xhciQueueIsochIO(struct PCIController *hc, struct RTIsoNode *rtn)
 
     ptd->ptd_FrameIdx = bufreq->ubr_Frame;
     ptd->ptd_Flags |= PTDF_BUFFER_VALID;
-    rtn->rtn_BufferReq = *bufreq;
-    /* RT iso contract (cf. denebusb): after each request the client buffer
-       pointer advances by the length transferred, so the next request hook
-       continues from the following data unless it supplies a new buffer. */
-    if(urti)
-        rtn->rtn_BufferReq.ubr_Buffer += bufreq->ubr_Length;
+    /*
+     * RTISO IN keeps rtn_BufferReq as client scatter state. The staging
+     * buffer is PTD-private and must not replace that state.
+     */
+    if(!urti || (ioreq->iouh_Dir != UHDIR_IN)) {
+        rtn->rtn_BufferReq = *bufreq;
+        if(urti)
+            rtn->rtn_BufferReq.ubr_Buffer += bufreq->ubr_Length;
+    }
 
     return RC_OK;
 }
@@ -356,6 +496,17 @@ BOOL xhciStartIsochIO(struct PCIController *hc, struct RTIsoNode *rtn)
         if(!xhciInitIOTRBTransfer(hc, ioreq, &hc->hc_IsoXFerQueue, UHCMD_ISOXFER, FALSE,
                                   hc->hc_Unit->hu_TimerReq, &driprivate))
             return FALSE;
+    }
+
+    if(ptd->ptd_BounceBuffer && ioreq->iouh_DriverPrivate1) {
+        struct pciusbXHCIIODevPrivate *dp =
+            (struct pciusbXHCIIODevPrivate *)ioreq->iouh_DriverPrivate1;
+
+        if(dp->dpDevice && dp->dpDevice->dc_SlotID &&
+                (dp->dpEPID < MAX_DEVENDPOINTS)) {
+            ptd->ptd_DeferredSlot = dp->dpDevice->dc_SlotID;
+            ptd->ptd_DeferredEPID = (UBYTE)dp->dpEPID;
+        }
     }
 
     /* Queue it on the ISO path. */
@@ -464,8 +615,19 @@ void xhciStopIsochIO(struct PCIController *hc, struct RTIsoNode *rtn)
     xhciUnitLock(hc->hc_Unit);
     for(UWORD idx = 0; idx < rtn->rtn_PTDCount; idx++) {
         struct PTDNode *ptd = rtn->rtn_PTDs[idx];
-        if(ptd && ptd->ptd_IOReq.iouh_DriverPrivate1)
+
+        if(ptd && ptd->ptd_IOReq.iouh_DriverPrivate1) {
+            struct pciusbXHCIIODevPrivate *dp =
+                (struct pciusbXHCIIODevPrivate *)ptd->ptd_IOReq.iouh_DriverPrivate1;
+
+            if(ptd->ptd_BounceBuffer && dp->dpDevice &&
+                    dp->dpDevice->dc_SlotID && (dp->dpEPID < MAX_DEVENDPOINTS)) {
+                ptd->ptd_DeferredSlot = dp->dpDevice->dc_SlotID;
+                ptd->ptd_DeferredEPID = (UBYTE)dp->dpEPID;
+            }
+
             xhciFreePeriodicContext(hc, hc->hc_Unit, &ptd->ptd_IOReq);
+        }
     }
     for(UWORD idx = 0; idx < rtn->rtn_PTDCount; idx++) {
         struct PTDNode *ptd = rtn->rtn_PTDs[idx];
@@ -493,10 +655,7 @@ void xhciFreeIsochIO(struct PCIController *hc, struct RTIsoNode *rtn)
     for(UWORD idx = 0; idx < rtn->rtn_PTDCount; idx++) {
         struct PTDNode *ptd = rtn->rtn_PTDs[idx];
         if(ptd) {
-            if(ptd->ptd_Descriptor)
-                FreeMem(ptd->ptd_Descriptor, sizeof(struct pciusbXHCITRBParams));
-
-            FreeMem(ptd, sizeof(*ptd));
+            xhciDisposeIsoPTD(hc, ptd);
             rtn->rtn_PTDs[idx] = NULL;
         }
     }

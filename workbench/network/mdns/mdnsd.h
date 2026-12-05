@@ -28,6 +28,7 @@
 #define MDNSD_ERR_NOMEM         (-2)
 #define MDNSD_ERR_DUPLICATE     (-4)
 #define MDNSD_ERR_NOTFOUND      (-5)
+#define MDNSD_ERR_BADNAME       (-6)
 
 /* The longest time to live a client may give its records (RFC 6762
  * section 10: 75 minutes, the longest the defaults are). */
@@ -349,6 +350,7 @@ struct MDNSCacheEntry
     UWORD           ce_DataLength;
     UBYTE           ce_Flags;
     UBYTE           ce_Refresh;     /* refreshes asked: 0-4 */
+    ULONG           ce_Seq;         /* the order records came in, from 1 */
 };
 
 /* Told of a record that matches a watch as it comes (added) and goes. */
@@ -363,6 +365,14 @@ ULONG mdnsCacheTick(struct MDNSDaemon *md);
 void mdnsCacheLinksChanged(const struct MDNSDaemon *md);
 APTR mdnsCacheWatch(const struct MDNSDaemon *md, const UBYTE *name, UWORD type,
     ULONG link, MDNSCacheNotify notify, APTR data);
+/* The same, telling what is known already only as mdnsCacheReplay() asks:
+ * for a watch that may match more records than its reader takes at once
+ * (a browse: B81). */
+APTR mdnsCacheWatchPaced(const struct MDNSDaemon *md, const UBYTE *name,
+    UWORD type, ULONG link, MDNSCacheNotify notify, APTR data);
+/* Tells a paced watch up to budget more of the records it found; TRUE
+ * while some are left. */
+BOOL mdnsCacheReplay(const struct MDNSDaemon *md, APTR watch, ULONG budget);
 void mdnsCacheUnwatch(const struct MDNSDaemon *md, APTR watch);
 void mdnsCacheDropLocal(const struct MDNSDaemon *md, const UBYTE *owner,
     const UBYTE *target);
@@ -474,7 +484,7 @@ LONG mdnsResponseBegin(struct MDNSDaemon *md, UBYTE *pkt);
 BOOL mdnsReplyIsUnicast(const struct MDNSDaemon *md);
 
 /* mdns_reg.c */
-LONG mdnsRegAddCanonical(struct MDNSDaemon *md, const struct dnssd_reg *reg,
+LONG mdnsRegAdd(struct MDNSDaemon *md, const struct dnssd_reg_parts *parts,
     const UBYTE *txt, UWORD txtLength, ULONG ttl,
     MDNSRegNotify notify, APTR data, APTR *ref);
 LONG mdnsRegUpdateRef(struct MDNSDaemon *md, APTR ref, const UBYTE *txt,

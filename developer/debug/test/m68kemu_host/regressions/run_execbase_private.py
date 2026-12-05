@@ -37,6 +37,18 @@ def extract_function(path, name):
     return f'#line {line} "{path.name}"\n' + source[match.start():end] + '\n'
 
 
+def extract_gil_queue(tasks):
+    source = tasks.read_text()
+    waiter = re.search(r'^struct M68KGilWaiter\n\{[^}]+\};', source, re.M)[0]
+    names = ('gil_lock', 'gil_unlock')
+    if re.search(r'^static void gil_enqueue\(', source, re.M):
+        names += ('gil_enqueue',)
+    if re.search(r'^void m68k_gil_hold\(', source, re.M):
+        waiter += '\n#define HAVE_GIL_HOLD 1'
+        names += ('gil_take', 'gil_give', 'm68k_gil_hold', 'm68k_gil_unhold')
+    return waiter + '\n' + ''.join(extract_function(tasks, name) for name in names)
+
+
 def prepare(source, output):
     assert not output.exists(), 'Use a fresh build directory'
     output.mkdir(parents=True)
@@ -45,6 +57,7 @@ def prepare(source, output):
         return source / 'rom/m68kemu' / name
     header, offsets = path('m68kemu_intern.h'), path('m68kemu_offsets.h')
     shadow, thunks, tasks = path('m68kemu_shadow.c'), path('m68kemu_thunks.c'), path('m68kemu_tasks.c')
+    generated = path('m68kemu_thunks_gen.c')
     nodes = source / 'compiler/include/exec/nodes.h'
     # The official headers retain Latin-1 bytes. Keep their raw source
     # unchanged; only ASCII macro lines enter the fixture.
@@ -73,6 +86,11 @@ def prepare(source, output):
     native = re.findall(r'^#define ML_NATIVE\(a\)[^\n]*', text, re.M)
     assert len(native) == 1, native
     constants.append(native[0])
+    intern = header.read_text()
+    constants.extend(re.findall(r'^#define SIG[BF]_M68KEMU [^\n]+', intern, re.M))
+    gil_type = re.search(r'^struct M68KGil\n\{[^}]+\};', intern, re.M)
+    constants.append('#define HAVE_GIL_WAIT_QUEUE ' + ('1' if gil_type else '0'))
+    (output / 'gil_type.inc').write_text(gil_type[0] + '\n' if gil_type else '')
     shadow_text = shadow.read_text()
     private = bool(re.search(r'^static void m68k_execbase_private\(', shadow_text, re.M))
     # A tree that maps the lists registers each one as a shadow of the
@@ -99,11 +117,15 @@ def prepare(source, output):
     # hand-written FindPort thunk calls it, and the fixture compiles it too
     findport = ['thunk_exec_FindPort'] if re.search(
         r'^static IPTR thunk_exec_FindPort\(', thunk_text, re.M) else []
+    signal_source = thunks if gil_type else generated
     (output / 'thunks.inc').write_text('\n'.join(
         extract_function(thunks, name) for name in (
             'thunk_exec_Forbid', 'thunk_exec_Disable_m', 'thunk_exec_Enable_m', 'thunk_exec_Permit',
-            *findport, 'thunk_exec_FindName')))
-    (output / 'tasks.inc').write_text(extract_function(tasks, 'm68k_gil_obtain'))
+            *findport, 'thunk_exec_FindName', 'thunk_exec_SetSignal')) +
+        extract_function(signal_source, 'thunk_exec_Signal'))
+    gil_code = extract_gil_queue(tasks) if gil_type else ''
+    (output / 'tasks.inc').write_text(gil_code + ''.join(extract_function(tasks, name) for name in (
+        'm68k_gil_init', 'm68k_gil_obtain', 'm68k_gil_release')))
     table = re.search(r'm68kemu_thunks_exec\[\]\s*=\s*\{(.*?)\n\};', thunk_text, re.S)[1]
     entries = []
     for vector in (120, 126, 132, 138):
