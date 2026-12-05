@@ -160,10 +160,13 @@ static LONG wait_edge(struct Library *GPIOBase, ULONG pin, CONST_STRPTR edge_str
                 ret = RETURN_WARN;
                 break;
             }
-            /* wait until no edge arrives for a whole period */
+            /* wait until no edge arrives for a whole period; a pin that never
+               settles must still let Ctrl-C through */
             while (ticks) {
                 SetSignal(0, wd.sigmask);
                 Delay(ticks);
+                if (SetSignal(0, 0) & SIGBREAKF_CTRL_C)
+                    break;
                 if (!(SetSignal(0, 0) & wd.sigmask))
                     break;
             }
