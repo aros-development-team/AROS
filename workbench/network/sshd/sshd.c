@@ -454,10 +454,10 @@ static ssh_channel chan_open_cb(ssh_session session, void *userdata)
  * breaks the shell's command. */
 
 #define CON_INMAX   2048
-/* fh_Arg1 of a console handle comes back in every packet as dp_Arg1; its
- * low bit (the ShellCon is allocated aligned) marks the error stream, which
- * goes out as the channel's stderr when there is no pty. */
+/* DOS returns fh_Arg1 in dp_Arg1. Tag the original input handle so a
+ * later CLI cannot be mistaken for this one after its input is closed. */
 #define CON_STDERR  1
+#define CON_STDIN   2
 #define CON_READQ   8
 
 struct ShellCon {
@@ -470,8 +470,6 @@ struct ShellCon {
     int               nread;
     int               opens;            /* handles of ours still open */
     BOOL              eof;              /* no more input */
-    struct Task      *breaktask;        /* gets ^C: the console's last reader */
-    struct Task      *writer;           /* the last task that wrote, if none read */
     LONG              exit_rc;          /* the shell's return code as it closed */
     BOOL              linewise;         /* a read gets one line at most */
     BPTR              in_fh;            /* the input handle given to the shell or command */
@@ -496,7 +494,7 @@ static LONG con_interactive(struct ShellCon *con)
 /* ^C to what runs on the console. That is the CLI process whose standard
  * input is this console's handle: the command, or the shell a command runs
  * in. A command that neither reads nor writes the console (Wait 60) is
- * found only that way. Failing that, the last reader or writer. */
+ * found that way. A queued read also identifies a live task until we reply. */
 static void con_break(struct ShellCon *con)
 {
     struct Task *t = NULL;
@@ -515,13 +513,13 @@ static void con_break(struct ShellCon *con)
             Signal(t, SIGBREAKF_CTRL_C);
         }
     }
-    Permit();
-    if (t == NULL)
+    if (!t && con->nread && con->readq[0]->dp_Port)
     {
-        t = con->breaktask ? con->breaktask : con->writer;
+        t = con->readq[0]->dp_Port->mp_SigTask;
         if (t)
             Signal(t, SIGBREAKF_CTRL_C);
     }
+    Permit();
 }
 
 /* The return code a shell holds, sampled from a packet's sender: a CLI
@@ -571,6 +569,12 @@ static void con_serve_reads(struct ShellCon *con)
     }
 }
 
+/* Reserve space for the pending terminal line when Return submits it. */
+static int con_input_room(const struct ShellCon *con)
+{
+    return CON_INMAX - con->ilen - con->len;
+}
+
 static void con_queue_input(struct ShellCon *con, const char *s, int n)
 {
     if (n > CON_INMAX - con->ilen)
@@ -617,8 +621,7 @@ static void con_input(struct ShellCon *con, const char *in, int n)
         {
             ssh_channel_write(con->channel, "^C\r\n", 4);
             con->len = 0;
-            if (con->breaktask)
-                Signal(con->breaktask, SIGBREAKF_CTRL_C);
+            con_break(con);
         }
         else if (c == 0x04)                         /* ^D on an empty line: the end */
         {
@@ -669,10 +672,6 @@ static void con_packets(struct ShellCon *con)
         {
         case ACTION_READ:
             con_sample_rc(con, dp);
-            /* ^C goes to whoever reads the console: the shell, and so
-             * the command it runs (as con-handler does) */
-            if (dp->dp_Port && dp->dp_Port->mp_SigTask)
-                con->breaktask = dp->dp_Port->mp_SigTask;
             if (con->nread < CON_READQ)
             {
                 con->readq[con->nread++] = dp;
@@ -682,8 +681,11 @@ static void con_packets(struct ShellCon *con)
                 ReplyPkt(dp, -1, ERROR_OBJECT_IN_USE);
             break;
         case ACTION_WRITE:
-            if (dp->dp_Port && dp->dp_Port->mp_SigTask)
-                con->writer = dp->dp_Port->mp_SigTask;
+            if (con->channel == NULL)
+            {
+                ReplyPkt(dp, dp->dp_Arg3, 0);
+                break;
+            }
             if ((dp->dp_Arg1 & CON_STDERR) && !con->ctx->pty)
                 /* the command's error output, apart from its output */
                 ssh_channel_write_stderr(con->channel,
@@ -709,6 +711,8 @@ static void con_packets(struct ShellCon *con)
             break;
         }
         case ACTION_END:
+            if (dp->dp_Arg1 & CON_STDIN)
+                con->in_fh = BNULL;
             con_sample_rc(con, dp);
             con->opens--;
             ReplyPkt(dp, DOSTRUE, 0);
@@ -729,16 +733,16 @@ static void con_packets(struct ShellCon *con)
     }
 }
 
-/* One of the console's handles; see CON_STDERR. */
+/* One of the handles served by this console. */
 
-static BPTR con_handle(struct ShellCon *con, int is_stderr)
+static BPTR con_handle(struct ShellCon *con, int stream_flag)
 {
     struct FileHandle *fh = AllocDosObject(DOS_FILEHANDLE, NULL);
 
     if (fh == NULL)
         return BNULL;
     fh->fh_Type = con->port;
-    fh->fh_Arg1 = (SIPTR)con | (is_stderr ? CON_STDERR : 0);
+    fh->fh_Arg1 = (SIPTR)con | stream_flag;
     fh->fh_Interactive = con_interactive(con);
     con->opens++;
     return MKBADDR(fh);
@@ -770,6 +774,7 @@ static void shell_starter_entry(void)
             SYS_Input,      (IPTR)ss->in,
             SYS_Output,     (IPTR)ss->out,
             SYS_Error,      (IPTR)ss->err,
+            NP_WindowPtr,   (IPTR)-1,
             TAG_DONE);
         if (ss->rc != -1)
         {
@@ -777,7 +782,6 @@ static void shell_starter_entry(void)
             Close(ss->out);
             Close(ss->err);
         }
-        ReplyMsg(&ss->msg);
         return;
     }
     /* A new interactive CLI (CLI_NEWCLI) that takes its commands from its
@@ -789,8 +793,8 @@ static void shell_starter_entry(void)
         SYS_Error,      (IPTR)ss->err,
         SYS_CliType,    CLI_NEWCLI,
         SYS_UserShell,  TRUE,
+        NP_WindowPtr,   (IPTR)-1,
         TAG_DONE);
-    ReplyMsg(&ss->msg);
 }
 
 /* --- A shell or a command over the channel ---
@@ -799,20 +803,18 @@ static void shell_starter_entry(void)
  * ways while it runs (scp needs that) and binary data passes unchanged
  * when the client asked for no pty. Window changes arrive through
  * chan_winch_cb() while the channel is read, and land in ctx. */
-static void handle_shell(ssh_session session, ssh_channel channel,
+static void handle_shell(ssh_session session, ssh_channel channel, ssh_event event,
                          struct SessionCtx *ctx, const char *cmd)
 {
     struct ShellCon *con;
     BPTR in, out, err;
     char buf[BUF_SIZE];
     int fd = ssh_get_fd(session);
-    BOOL in_eof_seen = FALSE, started = FALSE;
-    int gone_polls = 0;
-    BOOL client_lost = FALSE;
-    ssh_event event = NULL;
+    BOOL in_eof_seen = FALSE, starter_done = FALSE, client_lost = FALSE;
+    LONG last_break = -1;
     LONG sel;
-    struct MsgPort *starter_reply = NULL;
     struct Process *starter = NULL;
+    ULONG starter_id;
     struct ShellStart start = {0};
 
     if ((con = AllocVec(sizeof(*con), MEMF_ANY | MEMF_CLEAR)) == NULL ||
@@ -825,16 +827,16 @@ static void handle_shell(ssh_session session, ssh_channel channel,
     con->channel = channel;
     con->ctx = ctx;
     con->linewise = (cmd == NULL);
-    ctx->con = con;
-    in = con_handle(con, 0);
+    in = con_handle(con, CON_STDIN);
     con->in_fh = in;
     out = con_handle(con, 0);
-    err = con_handle(con, 1);
-    starter_reply = CreateMsgPort();
-    if (in && out && err && starter_reply)
+    err = con_handle(con, CON_STDERR);
+    if (in && out && err)
         starter = CreateNewProcTags(
             NP_Entry,     (IPTR)shell_starter_entry,
             NP_Name,      (IPTR)"sshd_shell_start",
+            NP_WindowPtr, (IPTR)-1,
+            NP_NotifyOnDeath, TRUE,
             NP_StackSize, 16384,
             TAG_DONE);
     if (starter == NULL)
@@ -843,12 +845,12 @@ static void handle_shell(ssh_session session, ssh_channel channel,
         if (in) FreeDosObject(DOS_FILEHANDLE, BADDR(in));
         if (out) FreeDosObject(DOS_FILEHANDLE, BADDR(out));
         if (err) FreeDosObject(DOS_FILEHANDLE, BADDR(err));
-        if (starter_reply) DeleteMsgPort(starter_reply);
         DeleteMsgPort(con->port);
         FreeVec(con);
         return;
     }
-    start.msg.mn_ReplyPort = starter_reply;
+    ctx->con = con;
+    starter_id = GetETaskID(starter);
     start.msg.mn_Length = sizeof(start);
     start.in = in;
     start.out = out;
@@ -856,71 +858,41 @@ static void handle_shell(ssh_session session, ssh_channel channel,
     start.cmd = cmd;
     PutMsg(&starter->pr_MsgPort, &start.msg);
 
-    /* Serve the console while the shell starts. A command is not waited
-       for here: it runs while the loop below serves its console. */
-    while (!started && !cmd)
-    {
-        con_packets(con);
-        if (GetMsg(starter_reply))
-            started = TRUE;
-        else
-            Wait((1UL << con->port->mp_SigBit) | (1UL << starter_reply->mp_SigBit));
-    }
-    if (!cmd)
-        DeleteMsgPort(starter_reply);
-    if (!cmd && start.rc == -1)
-    {
-        /* no shell: the handles were not taken */
-        ssh_channel_write(channel, "Error: cannot start shell\r\n", 27);
-        FreeDosObject(DOS_FILEHANDLE, BADDR(in));
-        FreeDosObject(DOS_FILEHANDLE, BADDR(out));
-        FreeDosObject(DOS_FILEHANDLE, BADDR(err));
-        DeleteMsgPort(con->port);
-        FreeVec(con);
-        return;
-    }
-
-    /* For libssh's own packet handling below; without it, the command
-       would simply not see a vanished client sooner */
-    event = ssh_event_new();
-    if (event)
-        ssh_event_add_session(event, session);
-
-    /* Until the shell has closed its console, or the command has ended */
-    while (cmd ? !started : con->opens > 0)
+    /* The starter can still execute this program's code after SystemTags
+     * returns. Wait for its actual exit and for every console handle. */
+    for (;;)
     {
         fd_set rfds;
         struct timeval tv = { 0, 200000 };
-        ULONG sigs = (1UL << con->port->mp_SigBit) | SIGBREAKF_CTRL_C;
+        ULONG sigs = (1UL << con->port->mp_SigBit) | SIGF_CHILD | SIGBREAKF_CTRL_C;
+        BOOL watch_socket;
 
-        if (cmd)
+        con_packets(con);
+        if (!starter_done && ChildStatus(starter_id) == CHILD_EXITED)
         {
-            sigs |= 1UL << starter_reply->mp_SigBit;
-            con_packets(con);
-            if (GetMsg(starter_reply))
+            ChildFree(starter_id);
+            starter_done = TRUE;
+            if (start.rc == -1)
             {
-                started = TRUE;
-                break;
+                /* DOS did not take the three handles on launch failure. */
+                FreeDosObject(DOS_FILEHANDLE, BADDR(in));
+                FreeDosObject(DOS_FILEHANDLE, BADDR(out));
+                FreeDosObject(DOS_FILEHANDLE, BADDR(err));
+                con->opens -= 3;
             }
         }
-        else
-        {
-            con_packets(con);
-            if (con->opens <= 0)
-                break;
-        }
+        if (starter_done && con->opens == 0)
+            break;
 
-        if (ssh_channel_is_open(channel))
+        if (!client_lost && ssh_channel_is_open(channel))
         {
             /* Only what the console can hold: a command that reads slowly
              * (an upload to a file) holds the client back instead of
              * losing what it sent */
-            int room = CON_INMAX - con->ilen;
+            int room = con_input_room(con);
             int nbytes = 0;
 
-            if (con->ctx->pty)
-                room = sizeof(buf);
-            else if (room > (int)sizeof(buf))
+            if (room > (int)sizeof(buf))
                 room = sizeof(buf);
             if (room > 0)
                 nbytes = ssh_channel_read_nonblocking(channel, buf, room, 0);
@@ -945,42 +917,45 @@ static void handle_shell(ssh_session session, ssh_channel channel,
             con_serve_reads(con);
         }
 
-        /* The client is gone (it was interrupted, or its connection was):
-         * ^C to what still runs, as a dropped terminal would - again every
-         * second, as the command may not have been running yet when the
-         * client went - and after thirty seconds its console is left to
-         * it. */
-        if (ssh_get_status(session) & (SSH_CLOSED | SSH_CLOSED_ERROR))
-            client_lost = TRUE;
         if (client_lost || !ssh_channel_is_open(channel) ||
-            !ssh_is_connected(session))
+            !ssh_is_connected(session) ||
+            (ssh_get_status(session) & (SSH_CLOSED | SSH_CLOSED_ERROR)))
         {
-            if (gone_polls % 5 == 0)
+            struct DateStamp now;
+            LONG second;
+
+            client_lost = TRUE;
+            con->channel = NULL;
+            con->ilen = 0;
+            con->eof = TRUE;
+            DateStamp(&now);
+            second = now.ds_Minute * 60 + now.ds_Tick / TICKS_PER_SECOND;
+            if (second != last_break)
+            {
                 con_break(con);
-            if (++gone_polls > 150)
-                break;
-            /* Rounds of a fixed 200 ms from here: a closed socket would
-               end every wait at once, and the counts above are meant as
-               time */
-            Delay(10);
-            continue;
+                last_break = second;
+            }
+            con_serve_reads(con);
         }
 
+        /* Leave a readable socket alone until the command makes room.
+         * Console packets and the timer still wake WaitSelect(). */
+        watch_socket = !client_lost && con_input_room(con) > 0;
         FD_ZERO(&rfds);
-        FD_SET(fd, &rfds);
-        /* No waiting while libssh holds channel data already read from
-           the socket: the socket would not wake us for it */
-        if (ssh_channel_is_open(channel) &&
-            ssh_channel_poll(channel, 0) > 0 && con->ilen < CON_INMAX)
+        if (watch_socket)
         {
-            tv.tv_sec = 0;
-            tv.tv_usec = 0;
+            FD_SET(fd, &rfds);
+            if (ssh_channel_poll(channel, 0) > 0)
+                tv.tv_usec = 0;
         }
-        sel = WaitSelect(fd + 1, &rfds, NULL, NULL, &tv, &sigs);
+        sel = WaitSelect(watch_socket ? fd + 1 : 0,
+                         watch_socket ? &rfds : NULL, NULL, NULL, &tv, &sigs);
         if (sel < 0)
         {
             /* The socket failed: the client is gone; the console is still
                served (above) until what runs on it ends */
+            if (client_lost)
+                Delay(10); /* the socket library itself may be shutting down */
             client_lost = TRUE;
             sigs = 0;
         }
@@ -995,9 +970,9 @@ static void handle_shell(ssh_session session, ssh_channel channel,
              * with nothing in it is the peer's close itself. */
             char c;
 
-            if ((in_eof_seen && event &&
+            if ((in_eof_seen &&
                  ssh_event_dopoll(event, 0) == SSH_ERROR) ||
-                recv(fd, &c, 1, MSG_PEEK) == 0)
+                recv(fd, &c, 1, MSG_PEEK | MSG_DONTWAIT) == 0)
                 client_lost = TRUE;
         }
         if (sigs & SIGBREAKF_CTRL_C)
@@ -1009,50 +984,18 @@ static void handle_shell(ssh_session session, ssh_channel channel,
         }
     }
 
-    if (event)
+    if (!client_lost && ssh_channel_is_open(channel))
     {
-        ssh_event_remove_session(event, session);
-        ssh_event_free(event);
-    }
-
-    if (cmd)
-    {
-        if (!started)
-        {
-            /* The session is going away under a running command: its
-               console must stay for it. */
-            Printf("sshd: a command did not end; its console is left open\n");
-            return;
-        }
-        DeleteMsgPort(starter_reply);
-        con_packets(con);                   /* the closes, answered */
+        LONG status = cmd ? start.rc : con->exit_rc;
         if (start.rc == -1)
         {
-            ssh_channel_write(channel, "Error: cannot execute command\r\n", 30);
-            FreeDosObject(DOS_FILEHANDLE, BADDR(in));
-            FreeDosObject(DOS_FILEHANDLE, BADDR(out));
-            FreeDosObject(DOS_FILEHANDLE, BADDR(err));
-            con->opens -= 3;                /* never taken by a command */
+            const char *error = cmd ? "Error: cannot execute command\r\n" :
+                                      "Error: cannot start shell\r\n";
+            ssh_channel_write(channel, error, strlen(error));
+            status = 127;
         }
-        ssh_channel_request_send_exit_status(channel,
-                                             start.rc == -1 ? 127 : start.rc);
-        if (con->opens > 0)
-        {
-            Printf("sshd: a command's console is still open\n");
-            return;
-        }
-        ctx->con = NULL;
-        DeleteMsgPort(con->port);
-        FreeVec(con);
-        return;
+        ssh_channel_request_send_exit_status(channel, status);
     }
-    if (con->opens > 0)
-    {
-        /* The shell still has its console: the port must stay for it. */
-        Printf("sshd: the shell did not end; its console is left open\n");
-        return;
-    }
-    ssh_channel_request_send_exit_status(channel, con->exit_rc);
     ctx->con = NULL;
     DeleteMsgPort(con->port);
     FreeVec(con);
@@ -1088,7 +1031,11 @@ static void handle_session(ssh_session session)
      * all arrive through the callbacks: run the session until a shell or a
      * command is asked for, for a minute at most. */
     ssh_event event = ssh_event_new();
-    ssh_event_add_session(event, session);
+    if (event == NULL || ssh_event_add_session(event, session) != SSH_OK)
+    {
+        ssh_event_free(event);
+        goto done;
+    }
 
     int polls = 0;
     while (!ctx.got_shell && polls++ < 60)
@@ -1111,13 +1058,11 @@ static void handle_session(ssh_session session)
            (OpenSSH's scp then returns 1 for a good transfer) */
         if (ssh_channel_is_open(ctx.channel))
             ssh_channel_request_send_exit_status(ctx.channel, 0);
-        ssh_event_free(event);
-        sftp_free(ctx.sftp);
+        /* sftp_server_new() borrows the session channel. */
+        sftp_server_free(ctx.sftp);
         ctx.sftp = NULL;
         goto cleanup_channel;
     }
-
-    ssh_event_free(event);
 
     if (!ctx.authenticated)
     {
@@ -1130,10 +1075,11 @@ static void handle_session(ssh_session session)
     if (!channel || !ctx.got_shell) goto cleanup_channel;
 
     /* A command, or an interactive shell when none was given */
-    handle_shell(session, channel, &ctx, exec_cmd);
-
+    handle_shell(session, channel, event, &ctx, exec_cmd);
 
 cleanup_channel:
+    ssh_event_remove_session(event, session);
+    ssh_event_free(event);
     if (ctx.channel)
     {
         ssh_channel_send_eof(ctx.channel);
