@@ -124,7 +124,7 @@
 #define DWI2C_ENABLE_TRIES      100
 
 /* More than this many controllers on one board is not worth planning for */
-#define DWI2C_MAX_CTRL          8
+#define DWI2C_MAX_CTRL          12
 
 /* FIFO depth to assume when IC_COMP_PARAM_1 reads back as nothing */
 #define DWI2C_DEFAULT_FIFO      8

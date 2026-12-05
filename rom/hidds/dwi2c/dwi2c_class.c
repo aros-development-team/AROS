@@ -83,7 +83,8 @@ OOP_Object *DWI2C__Root__New(OOP_Class *cl, OOP_Object *o,
         }
     }
 
-    if (unit >= (IPTR)psd->ctrlCount)
+    /* Unit numbers may have gaps: an unused slot has no base */
+    if (unit >= (IPTR)psd->ctrlCount || !psd->ctrl[unit].base)
     {
         D(bug("[DWI2C:Bus] %s: no unit %ld to be a bus for\n", __func__,
               (LONG)unit);)
