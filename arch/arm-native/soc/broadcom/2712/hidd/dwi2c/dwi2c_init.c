@@ -32,7 +32,7 @@
 #define RP1_I2C_CLOCK       200000000   /* clk_sys */
 #define RP1_BANK0_PINS      28
 #define GPIO_FSEL_ALT3      7           /* RP1 function 3: i2c on bank 0 */
-#define GPIO_PULL_UP        2
+#define GPIO_PULL_UP        1
 
 /* The pins of each bus */
 static struct
