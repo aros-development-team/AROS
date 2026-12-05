@@ -118,6 +118,14 @@ test-library-loading-versions-sanitize:
 
 .PHONY: test-library-loading-versions test-library-loading-versions-sanitize
 
+test-library-open-registers:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_library_loading_versions.py" --cxx "$(CXX)" --registers-only $(LIBRARY_LOADING_ARGS)
+
+test-library-open-registers-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_library_loading_versions.py" --cxx "$(CXX)" --registers-only --sanitize $(LIBRARY_LOADING_ARGS)
+
+.PHONY: test-library-open-registers test-library-open-registers-sanitize
+
 # Patch and chain to projected and 68k library vectors.
 SETFUNCTION_ARGS ?=
 test: test-setfunction

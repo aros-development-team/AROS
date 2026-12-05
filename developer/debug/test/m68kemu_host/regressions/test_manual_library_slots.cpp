@@ -664,9 +664,9 @@ int main()
             CHECK(M68KEmu_AddLibrary(&ctx, MIN_VALID_BASE) == MIN_VALID_BASE && ctx.num_m68klibs == 1,
                   "AddLibrary accepts minimum valid base 8");
             ULONG r = ctx.m68klibs[0].reopen;
-            CHECK(ctx.m68klibs[0].base == MIN_VALID_BASE && m68k_read32(&ctx, r + 4) == MIN_VALID_BASE,
+            CHECK(ctx.m68klibs[0].base == MIN_VALID_BASE && m68k_read32(&ctx, r + 6) == MIN_VALID_BASE,
                   "reopen stub embeds base 8");
-            CHECK(m68k_read16(&ctx, r + 14) == 0x4EAE && m68k_read16(&ctx, r + 16) == 0xFFFA,
+            CHECK(m68k_read16(&ctx, r + 16) == 0x4EAE && m68k_read16(&ctx, r + 18) == 0xFFFA,
                   "reopen stub emits jsr -6(a6)");
         }
         {
@@ -682,7 +682,7 @@ int main()
             ULONG got = M68KEmu_LoadM68KLibrary(&ctx, "minmanual.library", 1);
             CHECK(got == MIN_VALID_BASE && ctx.num_m68klibs == 1 && ctx.reserved_m68klibs == 0,
                   "manual loader accepts minimum valid base 8");
-            CHECK(m68k_read32(&ctx, ctx.m68klibs[0].reopen + 4) == MIN_VALID_BASE,
+            CHECK(m68k_read32(&ctx, ctx.m68klibs[0].reopen + 6) == MIN_VALID_BASE,
                   "manual reopen stub embeds base 8");
         }
         {

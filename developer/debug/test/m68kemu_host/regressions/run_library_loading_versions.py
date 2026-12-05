@@ -37,8 +37,9 @@ def run(args, output):
                                'm68k_library_record', 'm68k_library_manual', 'M68KEmu_LoadM68KLibrary',
                                'M68KEmu_AddLibrary')
                   if re.search(r'\b' + name + r'\s*\(', source)]
-    # A library gives its segList back with UnLoadSeg(): the thunk that takes it.
     thunks = (bridge / 'm68kemu_thunks.c').read_text(encoding='latin1')
+    functions.extend(helper.extract_function(thunks, name, 'm68kemu_thunks.c')
+                     for name in ('open_library', 'thunk_exec_OpenLibrary'))
     unload = helper.extract_function(thunks, 'thunk_dos_UnLoadSeg', 'm68kemu_thunks.c')
     functions.append(unload)
     if 'M68KEmu_SegListRelease(' in unload:
@@ -79,6 +80,8 @@ def run(args, output):
     names += ['m68k_write16', 'm68k_write32']
     (output / 'accessors.inc').write_text('\n'.join(
         helper.extract_function(source, name, 'm68kemu_intern.h') for name in names))
+    if args.prepare_only:
+        return
     compiler = shlex.split(args.cxx)
     sanitizer = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all'] if args.sanitize else []
     # Build the unchanged CPU separately at O0: no expensive whole-CPU
@@ -96,7 +99,10 @@ def run(args, output):
         '-Wno-unused-parameter', '-g', '-O1', '-I' + str(output),
         '-I' + str(bridge), '-isystem', str(moira),
         str(here / 'test_library_loading_versions.cpp'), *objects,
-        '-o', str(output / 'test_library_loading_versions')] + sanitizer
+        '-o', str(output / 'test_library_loading_versions')]
+    if args.registers_only:
+        command.append('-DTEST_OPEN_REGISTERS_ONLY')
+    command += sanitizer
     subprocess.run(command, check=True)  # nosec B603 - developer-selected compiler argv
     env = os.environ.copy()
     env.setdefault('ASAN_OPTIONS', 'detect_leaks=0')
@@ -110,6 +116,9 @@ def main():
     parser.add_argument('--build-dir', type=Path)
     parser.add_argument('--cxx', default=os.environ.get('CXX', 'c++'))
     parser.add_argument('--sanitize', action='store_true')
+    parser.add_argument('--registers-only', action='store_true',
+                        help='run only the OpenLibrary register-preservation cases')
+    parser.add_argument('--prepare-only', action='store_true')
     args = parser.parse_args()
     if args.build_dir:
         run(args, args.build_dir.resolve())
