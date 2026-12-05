@@ -38,19 +38,23 @@ static inline void wr(IPTR reg, ULONG val)
 /* RP1's window; rp1.resource starts after us, so it is looked up on first use */
 static IPTR rp1_window(struct GPIOBase *GPIOBase)
 {
-    if (GPIOBase->gpio_is2712 && !GPIOBase->gpio_rp1_bar1)
+    IPTR bar1 = __atomic_load_n(&GPIOBase->gpio_rp1_bar1, __ATOMIC_ACQUIRE);
+
+    if (GPIOBase->gpio_is2712 && !bar1)
     {
         struct RP1Base *rp1 = OpenResource("rp1.resource");
 
         if (rp1 && rp1->rp1_Present)
         {
+            /* Published after the INTID: a CPU that sees the window sees it too */
             GPIOBase->gpio_rp1_irq = rp1->rp1_GPIOIrq0;
-            GPIOBase->gpio_rp1_bar1 = rp1->rp1_BAR1;
+            bar1 = rp1->rp1_BAR1;
+            __atomic_store_n(&GPIOBase->gpio_rp1_bar1, bar1, __ATOMIC_RELEASE);
             D(bug("[GPIO] RP1 window 0x%p, bank 0 INTID %u\n",
-                  (APTR)GPIOBase->gpio_rp1_bar1, (unsigned)GPIOBase->gpio_rp1_irq));
+                  (APTR)bar1, (unsigned)GPIOBase->gpio_rp1_irq));
         }
     }
-    return GPIOBase->gpio_rp1_bar1;
+    return bar1;
 }
 
 /* Busy-wait on the 1 MHz system timer */
