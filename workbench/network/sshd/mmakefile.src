@@ -14,6 +14,7 @@ USER_CFLAGS := $(CFLAGS_GNU99)
 #MM- workbench-network: workbench-network-sshd
 
 #MM- workbench-network-sshd : \
+#MM      workbench-network-scp \
 #MM      network-includes-copy \
 #MM      arostcp-linklibs-netlib \
 #MM      workbench-libs-libssh \
@@ -22,15 +23,25 @@ USER_CFLAGS := $(CFLAGS_GNU99)
 # The sshd daemon installs alongside the other managed network services
 # (matching dhcpd); the ssh/ssh-keygen client tools stay in C:.
 # netlib provides SocketBase (+ auto-open) for libssh's bsdsocket bindings.
+# nix=yes: Unix-style paths in the C library, which libssh's SFTP server
+# hands to the clients and gets back from them ("/RAM/x", "."). The
+# daemon's own AmigaDOS paths (ENVARC:SSH/...) pass through unchanged.
 %build_prog mmake=workbench-network-sshd \
     progname=sshd targetdir=$(AROS_SYSTEM)/Network/Services \
-    files="sshd" uselibs="ssh mbedtls mbedx509 mbedcrypto net"
+    files="sshd" uselibs="ssh mbedtls mbedx509 mbedcrypto net" nix=yes
 
 #MM workbench-network-ssh : workbench-libs-libssh workbench-libs-mbedtls \
 #MM  network-includes-copy arostcp-linklibs-netlib
 %build_prog mmake=workbench-network-ssh \
     progname=ssh targetdir=$(AROS_C) \
     files="ssh" uselibs="ssh mbedtls mbedx509 mbedcrypto net"
+
+# The remote end of scp, run by sshd as an ordinary command. Built and
+# kept together with sshd, whose command streaming it relies on.
+#MM workbench-network-scp : includes linklibs
+%build_prog mmake=workbench-network-scp \
+    progname=scp targetdir=$(AROS_C) \
+    files="scp"
 
 #MM workbench-network-ssh-keygen : workbench-libs-libssh workbench-libs-mbedtls \
 #MM  network-includes-copy arostcp-linklibs-netlib

@@ -83,8 +83,9 @@ void ConvertDOSDate(struct DateStamp *ds, UWORD * date, UWORD * time,
     secs = ds->ds_Days * 60 * 60 * 24 + ds->ds_Minute * 60
         + ds->ds_Tick / TICKS_PER_SECOND;
 
-    /* Round up to next even second because of FAT's two-second granularity */
-    secs = (secs & ~1) + 2;
+    /* Round odd seconds up. Already representable timestamps must survive
+     * a read followed by a write unchanged. */
+    secs = (secs + 1) & ~1UL;
 
     /* Convert seconds since 1978 to calendar/time data */
     Amiga2Date(secs, &clock_data);

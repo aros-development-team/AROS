@@ -42,9 +42,22 @@ LIBSSH_PUBLIC_HEADERS := callbacks.h libssh.h ssh2.h legacy.h libsshpp.hpp \
 %copy_includes mmake=workbench-libs-libssh-includes-copy \
     dir=$(LIBSSH_INCDIR)/libssh includes=$(LIBSSH_PUBLIC_HEADERS) path=libssh
 
+# libssh-0.12.2-aros-sftpserver.diff, the SFTP server (sftpserver.c):
+#  - the default data callback consumed nothing when an incomplete packet
+#    followed whole ones, so those were served twice;
+#  - rename, fsetstat, fstat and the posix-rename and hardlink extensions
+#    it advertises were refused as unsupported;
+#  - SYMLINK takes OpenSSH clients' argument order;
+#  - chown on a file system without owners is "unsupported", not "failure".
+# Keep follow-up patches separate so existing port trees apply them too.
+LIBSSH_PATCHES := libssh-0.12.2-aros-sftpserver.diff:$(LIBSSH_ARCHBASE):-p1 \
+                  libssh-0.12.2-aros-sftp-framing.diff:$(LIBSSH_ARCHBASE):-p1 \
+                  libssh-0.12.2-aros-sftp-mode.diff:$(LIBSSH_ARCHBASE):-p1 \
+                  libssh-0.12.2-aros-sftp-handles.diff:$(LIBSSH_ARCHBASE):-p1
 %fetch mmake=libssh-fetch archive=$(LIBSSH_ARCHBASE) \
     destination=$(PORTSDIR)/libssh suffixes=$(LIBSSH_SUFFIXES) \
-    location=$(PORTSSOURCEDIR) archive_origins=$(LIBSSH_REPOSITORIES)
+    location=$(PORTSSOURCEDIR) archive_origins=$(LIBSSH_REPOSITORIES) \
+    patches_specs=$(LIBSSH_PATCHES)
 
 # libssh.h includes <libssh/libssh_version.h>, which cmake generates from
 # the template in the archive; substitute the version numbers ourselves.
@@ -98,7 +111,7 @@ USER_CPPFLAGS := -DMBEDTLS_CONFIG_FILE='"mbedtls_aros_config.h"' \
 
 # libssh_threads_aros.c replaces src/threads/mbedtls.c (see that file);
 # libssh_net_aros.c supplies if_nametoindex()
-LIBSSH_GLUE := libssh_threads_aros libssh_net_aros
+LIBSSH_GLUE := libssh_threads_aros libssh_net_aros libssh_sftp_aros
 LIBSSH_GLUE_OBJ := $(addsuffix .o,$(addprefix $(GENDIR)/$(CURDIR)/libssh/,$(LIBSSH_GLUE)))
 
 %rule_compile_multi mmake=linklibs-ssh-glue \
