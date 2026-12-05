@@ -131,6 +131,7 @@ typedef struct
     UBYTE et_unitmask, et_heldlocks;
     WORD et_key;
     struct MsgPort *et_portunits;
+    struct IOAudio *et_heldcmd;
     ULONG et_allocated;
 } ETASK;
 
@@ -977,6 +978,7 @@ int main(void)
     test_synccycle_segments();
     test_abort_segments();
     test_stop_segments();
+    test_queued_pervol();
 #else
     test_finish();
     test_synccycle();

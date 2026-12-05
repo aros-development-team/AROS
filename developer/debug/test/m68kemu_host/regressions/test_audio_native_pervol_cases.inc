@@ -314,3 +314,63 @@ static void test_stop_segments(void)
     check_reply(&fixture.reply, &write, IOERR_ABORTED);
     CHECK(in_flight(unit) == 0 && GetMsg(&fixture.reply) == NULL);
 }
+
+static void test_queued_pervol(void)
+{
+    struct AudioFixture fixture = { 0 };
+    EUNIT *unit = &fixture.units[0];
+    struct MsgPort *port = &fixture.control;
+    struct IOAudio write = long_write(&fixture, 440, 1);
+    struct IOAudio pervol = fixture_request(&fixture, ADCMD_PERVOL, 1, 0);
+    struct IOAudio read = fixture_request(&fixture, CMD_READ, 1, IOF_QUICK);
+    struct IOAudio flush = fixture_request(&fixture, CMD_FLUSH, 1, IOF_QUICK);
+    struct AudioControl change = { 0 }, query = { 0 };
+    unsigned first = ahi_starts;
+
+    init_fixture(&fixture);
+    recipient.signals = 0;
+    /* A placeholder period, then the real one already waiting on the port. */
+    write.ioa_Period = 1;
+    pervol.ioa_Period = 428;
+    pervol.ioa_Volume = 32;
+    change.command.ioa_Request.io_Command = ADCMD_PERVOL;
+    change.target = &pervol;
+    change.caller = &recipient;
+    PutMsg(port, &change.command.ioa_Request.io_Message);
+    _CMD_WRITE(&write, &fixture.eta, unit);
+    CHECK(change.done && (recipient.signals & STOLEN_SIG));
+    check_reply(&fixture.reply, &pervol, 0);
+    CHECK(GetMsg(port) == NULL && ahi_starts == first + 2);
+    CHECK(logged_segment(first, 0, unit->eu_clock / 428 / 200, unit->eu_clock / 428));
+    CHECK(logged(first).volume == 32 * 1024 && logged(first + 1).frequency == unit->eu_clock / 428);
+    audio_FLUSH(&flush);
+    check_reply(&fixture.reply, &write, IOERR_ABORTED);
+
+    /* A waiting command other than PERVOL keeps its place and what follows it. */
+    write = long_write(&fixture, 440, 1);
+    write.ioa_Period = 1;
+    pervol = fixture_request(&fixture, ADCMD_PERVOL, 1, IOF_QUICK);
+    pervol.ioa_Period = 428;
+    change = (struct AudioControl){ 0 };
+    change.command.ioa_Request.io_Command = ADCMD_PERVOL;
+    change.target = &pervol;
+    change.caller = &recipient;
+    query.command.ioa_Request.io_Command = CMD_READ;
+    query.target = &read;
+    query.caller = &recipient;
+    PutMsg(port, &query.command.ioa_Request.io_Message);
+    PutMsg(port, &change.command.ioa_Request.io_Message);
+    first = ahi_starts;
+    _CMD_WRITE(&write, &fixture.eta, unit);
+    CHECK(!query.done && !change.done && logged(first).frequency == unit->eu_clock / 124);
+    /* The worker holds it for its main loop; what follows stays on the port. */
+    CHECK(fixture.eta.et_heldcmd == &query.command);
+    fixture.eta.et_heldcmd = NULL;
+    CHECK(GetMsg(port) == &change.command.ioa_Request.io_Message && GetMsg(port) == NULL);
+    process_UnitsCmd(&query.command, &fixture.eta);
+    process_UnitsCmd(&change.command, &fixture.eta);
+    CHECK(query.done && change.done && read.ioa_Data == (UBYTE *)&write);
+    audio_FLUSH(&flush);
+    check_reply(&fixture.reply, &write, IOERR_ABORTED);
+    CHECK(in_flight(unit) == 0 && GetMsg(&fixture.reply) == NULL);
+}

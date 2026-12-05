@@ -1929,8 +1929,10 @@ next cycle of the same write waits linked behind it. The checks cover an
 immediate period and volume change reaching the next segment, a
 synchronized change starting with the next cycle, FINISH with and
 without SYNCCYCLE, an abort ending both writes in flight, and a pause
-and resume inside a segment. Write and cycle-wait replies and the cycle
-count stay as they were. No AHI device runs.
+and resume inside a segment. An ADCMD_PERVOL already waiting on the
+worker port when a cycle starts is applied to its first segment, while a
+different command waiting first keeps the order. Write and cycle-wait
+replies and the cycle count stay as they were. No AHI device runs.
 
 ## Allocating OpenDevice with a locked audio channel
 

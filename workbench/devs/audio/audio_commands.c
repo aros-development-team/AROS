@@ -46,6 +46,7 @@ BYTE writechn[] =
 static void abort_audio_reply(struct IOAudio *io);
 static void UnitReWrite(EUNIT *unit);
 static void audio_cycle_done(EUNIT *unit, ETASK *eta, BYTE error);
+static void fold_pervol(void);
 
 static UBYTE audio_mask(const struct IOAudio *audio)
 {
@@ -307,6 +308,8 @@ static BOOL UnitQueueSegment(EUNIT *unit)
     else if (!start && ((unit->eu_cycleflags & CYCLE_FINISH) ||
                         (unit->eu_savecycles && unit->eu_actcycles <= 1)))
         return FALSE; // The cycle playing is the last one.
+    if (!start)
+        fold_pervol();
     if (!start && (unit->eu_cycleflags & CYCLE_PERVOL))
     {
         unit->eu_cycleflags &= ~CYCLE_PERVOL;
@@ -697,6 +700,36 @@ VOID process_UnitsCmd(struct IOAudio* MyIORequest, ETASK *eta)
 }
 
 /*
+ * Period and volume changes already waiting on the worker port are applied
+ * before a cycle starts, so its first segment carries them. Only the
+ * ADCMD_PERVOL requests at the head of the port are handled, in order. The
+ * first other command can end the write being started: it is held for the
+ * main loop, which takes it before the port.
+ */
+
+static struct IOAudio *next_units_command(ETASK *eta)
+{
+    struct IOAudio *audio = eta->et_heldcmd;
+
+    eta->et_heldcmd = NULL;
+    return audio ? audio : (struct IOAudio *)GetMsg(eta->et_portunits);
+}
+
+static void fold_pervol(void)
+{
+    ETASK *eta = global_eta;
+    struct IOAudio *audio;
+
+    while (!eta->et_heldcmd && (audio = (struct IOAudio *)GetMsg(eta->et_portunits)))
+    {
+        if (audio->ioa_Request.io_Command == ADCMD_PERVOL)
+            process_UnitsCmd(audio, eta);
+        else
+            eta->et_heldcmd = audio;
+    }
+}
+
+/*
  *  free_ETask
  * ------------
  *
@@ -748,6 +781,7 @@ ETASK *init_ETask( VOID)
         eta->et_key = 1;
         eta->et_unitmask = 0;
         eta->et_heldlocks = 0;
+        eta->et_heldcmd = NULL;
         NewList(&eta->et_locklist);
 
         if ((eta->et_portunit0 = (struct MsgPort*) CreateMsgPort()))
@@ -1071,10 +1105,9 @@ VOID TaskBody( VOID)
 
             }
             //--------------------------------------------------------------------------------------------------------------------------
-            if (signalset & (1 << eta->et_portunits->mp_SigBit)) // ALL THE PORTS.
+            if (eta->et_heldcmd || (signalset & (1 << eta->et_portunits->mp_SigBit))) // ALL THE PORTS.
             {
-                while ((ioaudioreq
-                        = (struct IOAudio*) GetMsg(eta->et_portunits)))
+                while ((ioaudioreq = next_units_command(eta)))
                 {
                     UWORD command = ioaudioreq->ioa_Request.io_Command;
                     process_UnitsCmd(ioaudioreq, eta);

@@ -192,6 +192,7 @@ struct etask
     struct MsgPort *et_portunit2; // Channel 2.
     struct MsgPort *et_portunit3; // Channel 3.
     struct MsgPort *et_portunits; // All channels.
+    struct IOAudio *et_heldcmd; // A command taken from et_portunits that the main loop handles next.
     struct MsgPort *et_portahi; // Used to communicate with ahi.device.
     struct AHIRequest *et_openahireq; // Used to open the device and to get the device's data.
     EUNIT *et_units[4]; // The units.
