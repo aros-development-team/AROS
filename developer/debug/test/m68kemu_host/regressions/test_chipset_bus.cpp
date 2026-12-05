@@ -362,9 +362,10 @@ struct AROSMoira : MemoryCallbacks
     /* The program's own CPU: the input handler guards let every access through. */
     M68KTaskState task_state = {};
     M68KTaskState *ts = &task_state;
-    mutable bool input_failed = false;
+    mutable const char *input_failure = nullptr;
 
     explicit AROSMoira(M68KEmuContext *context) : ctx(context) {}
+    void failInput(const char *reason) const { if (!input_failure) input_failure = reason; }
     u32 getPC0() const { return pc0; }
     void setPC0(u32 pc) { pc0 = pc; }
     u16 getSR() const { return sr; }

@@ -52,17 +52,24 @@ public:
     struct M68KEmuContext *ctx;
     struct M68KTaskState *ts;       /* the task this CPU runs for */
     bool nested = false, nested_done = false;
-    mutable bool input_failed = false;
+    mutable const char *input_failure = nullptr;
+    bool input_failure_logged = false;
 
     explicit AROSMoira(struct M68KEmuContext *c, bool input_callback = false)
         : ctx(c), ts(input_callback ? nullptr : m68k_ts(c)) {}
+
+    void failInput(const char *reason) const
+    {
+        if (!input_failure)
+            input_failure = reason;
+    }
 
     void startNested(ULONG entry, ULONG sp, const ULONG regs[15], u16 sr = 0x2000)
     {
         reset();
         setSR(sr);
         nested_done = false;
-        input_failed = false;
+        input_failure = nullptr;
         eng_hold = false;
         for (int i = 0; i < 8; i++)
             setD(i, regs[i]);
@@ -82,7 +89,8 @@ public:
     {
         /* input.device cannot sleep in a guest thunk or borrow a program
            task's native/DOS state. Signal is safe from this context. */
-        if (lib.m68k_addr == ctx->m68k_sysbase && lvo == 324)
+        const bool is_signal = lib.m68k_addr == ctx->m68k_sysbase && lvo == 324;
+        if (is_signal)
         {
             struct Task *target = static_cast<struct Task *>(m68k_to_host_or_shadow(ctx, getA(1)));
             /* the hand-written table first, as for the program's own calls */
@@ -104,7 +112,7 @@ public:
                 return;
             }
         }
-        input_failed = true;
+        failInput(is_signal ? "Signal could not be delivered" : "unsupported library call");
     }
 
     /* ── The optional engine (m68kemu_engine.c) ─────────────────────── */
@@ -307,7 +315,7 @@ public:
     {
         if (!ts)
         {
-            input_failed = true;
+            failInput("custom register read");
             return 0;
         }
         return m68k_chipset_read16(ctx, reg);
@@ -317,7 +325,7 @@ public:
     {
         if (!ts)
         {
-            input_failed = true;
+            failInput("custom register write");
             return;
         }
         m68k_chipset_write16(ctx, reg, val);
@@ -432,18 +440,21 @@ public:
     }
 
     /* Byte accesses reach the CIAs as well as the custom chips. */
-    bool inputBlocksChipset(u32 addr) const
+    bool inputBlocksChipset(u32 addr, bool write) const
     {
         if (ts || !m68k_chipset_mapped(addr))
             return false;
-        input_failed = true;
+        if (addr >= M68KEMU_CIA_BASE && addr < M68KEMU_CIA_END)
+            failInput(write ? "CIA register write" : "CIA register read");
+        else
+            failInput(write ? "custom register write" : "custom register read");
         return true;
     }
 
     u8 read8(u32 addr) const override
     {
         u8 value;
-        if (inputBlocksChipset(addr))
+        if (inputBlocksChipset(addr, false))
             return 0;
         if (m68k_chipset_mapped(addr) && m68k_chipset_read8(ctx, addr, getPC0(), &value))
             return value;
@@ -464,7 +475,7 @@ public:
             if (ts)
                 const_cast<AROSMoira*>(this)->ctx->running = FALSE;
             else
-                input_failed = true;
+                failInput("reached the program exit sentinel");
             return M68K_OP_STOP;
         }
         if ((addr & CUSTOM_MASK) == CUSTOM_BASE)
@@ -479,13 +490,13 @@ public:
         if (ts || !ctx->plane_base || addr < ctx->plane_base ||
             addr - ctx->plane_base >= ctx->plane_size * ctx->plane_depth)
             return false;
-        input_failed = true;
+        failInput("screen plane write");
         return true;
     }
 
     void write8(u32 addr, u8 val) const override
     {
-        if (inputBlocksChipset(addr))
+        if (inputBlocksChipset(addr, true))
             return;
         if (m68k_chipset_mapped(addr) && m68k_chipset_write8(ctx, addr, val, getPC0()))
             return;
@@ -635,7 +646,7 @@ public:
     {
         if (!ts && exc != M68kException::LINEA)
         {
-            input_failed = true;
+            failInput("CPU exception");
             return;
         }
         if (exc != M68kException::LINEA)
@@ -730,7 +741,7 @@ public:
         {
             if (!ts)
             {
-                input_failed = true;
+                failInput("reached the exception fault stub");
                 return;
             }
             ULONG i;
@@ -930,7 +941,7 @@ public:
         /* Not in any library — unknown A-line. Let Moira handle it normally.
          * Point LINEA vector to RTE so it just returns. */
         if (!ts)
-            input_failed = true;
+            failInput("unrecognized A-line instruction");
     }
 
     void cpuDidHalt() override
@@ -938,7 +949,7 @@ public:
         if (ts)
             m68k_program_stop(ctx, TRUE);
         else
-            input_failed = true;
+            failInput("CPU halted");
     }
 };
 
@@ -1120,7 +1131,7 @@ BOOL M68KEmu_CallInputCallback(struct M68KEmuContext *ctx, ULONG entry, const UL
     AROSMoira *cpu = static_cast<AROSMoira *>(ctx->input_cpu);
 
     cpu->startNested(entry, ctx->input_stack + INPUT_STACK_SIZE - 16, regs);
-    for (unsigned i = 0; i < 8192 && !cpu->input_failed && !ctx->faulted; i++)
+    for (unsigned i = 0; i < 8192 && !cpu->input_failure && !ctx->faulted; i++)
     {
         if (cpu->nested_done)
         {
@@ -1128,8 +1139,18 @@ BOOL M68KEmu_CallInputCallback(struct M68KEmuContext *ctx, ULONG entry, const UL
             return TRUE;
         }
         if (!m68k_in_mem(ctx, cpu->getPC0(), 2))
+        {
+            cpu->failInput("PC outside the program's memory");
             break;
+        }
         cpu->execute();
+    }
+    if (!cpu->input_failure && !ctx->faulted)
+        cpu->failInput("instruction budget exhausted");
+    if (cpu->input_failure && !cpu->input_failure_logged)
+    {
+        cpu->input_failure_logged = true;
+        m68k_log(ctx, "input handler callback failed (%s)", cpu->input_failure);
     }
     return FALSE;
 }

@@ -57,11 +57,12 @@ struct AROSMoira : MemoryCallbacks
     M68KEmuContext *ctx;
     M68KTaskState task_state;
     M68KTaskState *ts = &task_state;
-    mutable bool input_failed = false;
+    mutable const char *input_failure = nullptr;
     mutable bool nested = false, nested_done = false;
     mutable unsigned custom_writes = 0;
 
     explicit AROSMoira(M68KEmuContext *c) : ctx(c) {}
+    void failInput(const char *reason) const { if (!input_failure) input_failure = reason; }
     u16 customRead16(u16) const { return 0xBEEF; }
     void customWrite16(u16, u16) const { custom_writes++; }
     u32 getPC0() const { return 0; }
