@@ -8553,6 +8553,18 @@ static IPTR thunk_intuition_UnlockPubScreenList_m(struct M68KEmuContext *ctx, vo
     return 0;
 }
 
+/* intuition -492: SetEditHook(A0=hook) is not passed on. The hook would
+   become the edit hook of every string gadget in the system, and the input
+   handler would call its 68k code as native code. Answers no previous hook,
+   so the program restores with NULL, which is not passed on either: native
+   would put back the default hook over one another program installed. */
+static IPTR thunk_intuition_SetEditHook_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    (void)ctx;
+    (void)cpu;
+    return 0;
+}
+
 const struct M68KThunkEntry m68kemu_thunks_intuition_manual[] = {
     { 84,  thunk_intuition_CurrentTime_m },
     { 126, thunk_intuition_GetDefPrefs_m },
@@ -8561,6 +8573,7 @@ const struct M68KThunkEntry m68kemu_thunks_intuition_manual[] = {
     { 324, thunk_intuition_SetPrefs_m },
     { 618, thunk_intuition_DrawImageState_m },
     { 474, thunk_intuition_QueryOverscan_m },
+    { 492, thunk_intuition_SetEditHook_m },
     { 264, thunk_intuition_SetMenuStrip_t },
     { 702, thunk_intuition_SetMenuStrip_t },
     { 54,  thunk_intuition_ClearMenuStrip_t },
