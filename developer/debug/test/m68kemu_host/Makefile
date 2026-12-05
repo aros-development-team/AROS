@@ -677,6 +677,18 @@ test-replymsg-owner-sanitize:
 
 .PHONY: test-replymsg-owner test-replymsg-owner-sanitize
 
+# The reply port of the 68k IntuiMessage copy, and copies the program frees. Plain and sanitizer fixtures both in test.
+INTUIMESSAGE_REPLY_PORT_ARGS ?=
+test: test-intuimessage-reply-port test-intuimessage-reply-port-sanitize
+
+test-intuimessage-reply-port:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_intuimessage_reply_port.py" --cc "$(CC)" $(INTUIMESSAGE_REPLY_PORT_ARGS)
+
+test-intuimessage-reply-port-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_intuimessage_reply_port.py" --cc "$(CC)" --sanitize $(INTUIMESSAGE_REPLY_PORT_ARGS)
+
+.PHONY: test-intuimessage-reply-port test-intuimessage-reply-port-sanitize
+
 # exec Remove on the program's own lists : a node is unlinked where the program linked it, a native twin or not. Ordinary fixture in test, sanitizer optional.
 REMOVE_GUEST_LINKS_ARGS ?=
 test: test-remove-guest-links

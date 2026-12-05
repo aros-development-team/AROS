@@ -44,6 +44,12 @@ static void M68KEmu_GuestObjectsFreed(struct M68KEmuContext *ctx, ULONG start, U
     (void)end;
 }
 
+static void imsg_copy_freed(struct M68KEmuContext *ctx, ULONG addr)
+{
+    (void)ctx;
+    (void)addr;
+}
+
 #include "accessors.inc"
 #include "memheader.inc"
 #include "heap.inc"
