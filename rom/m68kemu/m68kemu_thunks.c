@@ -5614,6 +5614,42 @@ static IPTR thunk_intuition_DrawImage(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+/* -624: PointInImage(D0=point, A0=image) -> D0=BOOL. No image counts as a hit. */
+static IPTR thunk_intuition_PointInImage_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG mi = THUNK_A(0);
+    struct Image *im;
+    BOOL result;
+
+    if (!mi)
+        return TRUE;
+    if ((im = shadow_lookup(ctx, mi)))
+        return PointInImage(THUNK_D(0), im);
+    if (!(im = image_from_m68k(ctx, mi, 64)))
+        return FALSE;
+    result = PointInImage(THUNK_D(0), im);
+    image_free(im);
+    return result;
+}
+
+/* -630: EraseImage(A0=rp, A1=image, D0=left, D1=top) */
+static IPTR thunk_intuition_EraseImage_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct RastPort *rp = resolve_rp(ctx, THUNK_A(0));
+    struct Image *im;
+
+    if (!rp || !THUNK_A(1))
+        return 0;
+    if ((im = shadow_lookup(ctx, THUNK_A(1))))
+        EraseImage(rp, im, (LONG)THUNK_D(0), (LONG)THUNK_D(1));
+    else if ((im = image_from_m68k(ctx, THUNK_A(1), 64)))
+    {
+        EraseImage(rp, im, (LONG)THUNK_D(0), (LONG)THUNK_D(1));
+        image_free(im);
+    }
+    return 0;
+}
+
 /* -108: DrawBorder(A0=rp, A1=border, D0=left, D1=top) */
 static IPTR thunk_intuition_DrawBorder(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -7008,6 +7044,8 @@ const struct M68KThunkEntry m68kemu_thunks_intuition_manual[] = {
     { 216, thunk_intuition_PrintIText },
     { 330, thunk_intuition_IntuiTextLength },
     { 114, thunk_intuition_DrawImage },
+    { 624, thunk_intuition_PointInImage_m },
+    { 630, thunk_intuition_EraseImage_m },
     { 108, thunk_intuition_DrawBorder },
     { 204, thunk_intuition_OpenWindow },
     { 348, thunk_intuition_AutoRequest },

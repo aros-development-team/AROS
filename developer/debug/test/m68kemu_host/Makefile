@@ -398,6 +398,17 @@ test-cgx-rastport-sanitize:
 
 .PHONY: test-cgx-rastport test-cgx-rastport-sanitize
 
+IMAGE_POINT_ERASE_ARGS ?=
+test: test-image-point-erase test-image-point-erase-sanitize
+
+test-image-point-erase:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_image_point_erase.py" --cc "$(CC)" $(IMAGE_POINT_ERASE_ARGS)
+
+test-image-point-erase-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_image_point_erase.py" --cc "$(CC)" --sanitize $(IMAGE_POINT_ERASE_ARGS)
+
+.PHONY: test-image-point-erase test-image-point-erase-sanitize
+
 test: test-shadow-layouts
 
 test-shadow-layouts:
