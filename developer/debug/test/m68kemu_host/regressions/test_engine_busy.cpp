@@ -1810,7 +1810,9 @@ static void group4_fault_and_stop()
         check(root_done.load(), "4b: root waiter woke after clean stop");
         check(!ctx->running && !ctx->faulted && !ctx->eng_fault,
               "4b: clean stop did not turn into a fault");
-        check(d.post_stop_ops == 0 && d.fpu_steps == 0 && d.err_state_count == 0,
+        check(d.count(&TestDomain::post_stop_ops) == 0 &&
+              d.count(&TestDomain::fpu_steps) == 0 &&
+              d.count(&TestDomain::err_state_count) == 0,
               "4b: root waiter did not attach or run FPU after clean stop");
 
         destroy_ctx_clean(ctx);
@@ -1892,11 +1894,9 @@ static void group5_fpu_step_dmacon()
     });
     tb.join();
 
-    {
-        std::lock_guard<std::mutex> lk(d.mu);
-        check(d.destroyed_cpus == destroy_before && d.invalidations == inv_before,
-              "5: neither cpu_destroy nor invalidate ran while fpu_step() was active");
-    }
+    check(d.count(&TestDomain::destroyed_cpus) == destroy_before &&
+          d.count(&TestDomain::invalidations) == inv_before,
+          "5: neither cpu_destroy nor invalidate ran while fpu_step() was active");
 
     /* Task C tries a peer Line-F step while Task A is still in fpu_step() -> must wait. */
     std::atomic<bool> c_done{false};
@@ -1927,7 +1927,9 @@ static void group5_fpu_step_dmacon()
           "5: fpu_step() DMACON write and peer completed with zero fault and zero ERR_STATE");
     check(ctx->eng_retired == nullptr && !ctx->eng_invalidate_pending && !ctx->eng_active,
           "5: engLeave() drained eng_retired and flushed eng_invalidate_pending");
-    check(d.destroyed_cpus > destroy_before && d.invalidations == inv_before + 1 && d.fpu_steps == 2,
+    check(d.count(&TestDomain::destroyed_cpus) > destroy_before &&
+          d.count(&TestDomain::invalidations) == inv_before + 1 &&
+          d.count(&TestDomain::fpu_steps) == 2,
           "5: retired CPU destroyed, invalidation flushed, and peer fpu_step() completed");
 
     /* Verify exact cleanup order in event log: fpu_step:leave -> cpu_destroy -> invalidate -> next op. */
@@ -2462,7 +2464,8 @@ static void group5d_eng_waiter_handoff()
 
         check(a_result == 42 && !ctx->faulted && !ctx->eng_fault && d.err_state_count == 0,
               "5d: the caller returned and both peers finished without an engine fault");
-        check(d.mmio_runs == 16 && d.fpu_steps == (caller == Caller::Slice ? 1U : 2U),
+        check(d.count(&TestDomain::mmio_runs) == 16 &&
+              d.count(&TestDomain::fpu_steps) == (caller == Caller::Slice ? 1U : 2U),
               "5d: the engine ran all 16 MMIO slices and the expected Line-F steps");
         check(b_mmio_runs == (caller == Caller::Slice ? 1U : 0U) && c_mmio_runs == b_mmio_runs,
               "5d: the outer loop handed off at its first boundary before the next MMIO slice");
@@ -2907,7 +2910,8 @@ static void group8_fpu_reset_and_retry()
           d.fp_log[before].pc == fpu_pc && d.fp_log[before].reset_bank &&
           d.fp_log[before].null_frame,
           "8b: callback of a caller with a failed attach got reset FPU state");
-    check(ret == 55 && d.create_attempts == attempts + 3 && d.fp_log.size() == before + 2 &&
+    check(ret == 55 && d.count(&TestDomain::create_attempts) == attempts + 3 &&
+          d.fp_log.size() == before + 2 &&
           d.fp_log[before + 1].pc == retry_pc + 6 && d.fp_log[before + 1].reset_bank,
           "8c: caller retried create at its own FPU instruction and returned 55");
 
@@ -2922,7 +2926,8 @@ static void group8_fpu_reset_and_retry()
         setup_cpu_at(outer, run_pc, child_stack);
         ret = M68KEmu_Call68k(ctx, &outer, retry_cb_pc, regs);
     }
-    check(ret == 42 && d.create_attempts == attempts + 2 && d.fp_log.size() == before + 1 &&
+    check(ret == 42 && d.count(&TestDomain::create_attempts) == attempts + 2 &&
+          d.fp_log.size() == before + 1 &&
           d.fp_log.back().pc == retry_cb_pc + 4 && d.fp_log.back().reset_bank &&
           d.fp_log.back().null_frame && d.fp_log.back().runs == runs_before,
           "8d: callback retried its own failed create at its FPU instruction");
