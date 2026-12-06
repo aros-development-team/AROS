@@ -713,7 +713,8 @@ void m68k_gil_yield(struct M68KEmuContext *ctx)
 {
     BOOL queued;
 
-    if (ctx->forbid || ctx->disable || ctx->chipset.irq_active || ctx->gil.depth != 1)
+    if (ctx->forbid || ctx->disable || m68k_chipset_irq_active_for(&ctx->chipset, FindTask(NULL)) ||
+        ctx->gil.depth != 1)
         return;
     gil_lock(&ctx->gil);
     queued = ctx->gil.head != NULL;

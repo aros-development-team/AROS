@@ -697,11 +697,15 @@ static void irq_ack(struct M68KChipset *chip, UWORD bit);
 
 ULONG m68k_chipset_irq_vector(struct M68KEmuContext *ctx, int vector, ULONG addr)
 {
+    unsigned level;
     UWORD pending, empty;
 
     if (addr != M68KEMU_IRQ_STUB || vector <= 24 || vector > 24 + M68KEMU_IRQ_LEVELS)
         return addr;
-    pending = irq_pending(ctx) & irq_level_mask[vector - 24];
+    level = vector - 24;
+    if (ctx->chipset.irq_active & (1U << level))
+        return M68KEMU_RTE_ADDR;
+    pending = irq_pending(ctx) & irq_level_mask[level];
     if (!pending)
         return M68KEMU_RTE_ADDR;
     if (irq_owned(&ctx->chipset, pending))
@@ -728,6 +732,7 @@ static void irq_start(struct M68KEmuContext *ctx, unsigned level, UWORD pending)
     irq->shared = 0;
     irq->cia = -1;
     irq->cia_pending = 0;
+    irq->owner = FindTask(NULL);
     chip->irq_active |= 1U << level;
 }
 
@@ -795,6 +800,7 @@ BOOL m68k_chipset_irq_next(struct M68KEmuContext *ctx, unsigned level, ULONG res
         }
         if (!irq->pending)
         {
+            irq->owner = NULL;
             chip->irq_active &= ~(1U << level);
             return FALSE;
         }
@@ -925,7 +931,7 @@ static ULONG paula_release_gil(struct M68KEmuContext *ctx)
    without the lock. */
 static ULONG paula_drop_gil(struct M68KEmuContext *ctx)
 {
-    if (ctx->forbid || ctx->disable || ctx->chipset.irq_active)
+    if (ctx->forbid || ctx->disable || m68k_chipset_irq_active_for(&ctx->chipset, FindTask(NULL)))
         return 0;
     return paula_release_gil(ctx);
 }

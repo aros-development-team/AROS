@@ -956,8 +956,16 @@ public:
         if (!level || level > M68KEMU_IRQ_LEVELS)
             return;
 
-        /* A server may have yielded. Wait before selecting the next one. */
-        if (ctx->eng_active && ctx->eng_caller != FindTask(NULL) && !m68k_eng_wait_idle(ctx))
+        struct Task *me = FindTask(NULL);
+        const struct M68KChipset &chip = ctx->chipset;
+        const struct M68KIrqDispatch &irq = chip.irq[level];
+        auto foreign_dispatch = [&] {
+            return (chip.irq_active & (1U << level)) && irq.owner && irq.owner != me;
+        };
+        /* A server may have yielded. Check the owner again if waiting for
+           the engine gives another task a turn. */
+        if (foreign_dispatch() || (ctx->eng_active && ctx->eng_caller != me &&
+                                  (!m68k_eng_wait_idle(ctx) || foreign_dispatch())))
         {
             engSetPC(M68KEMU_IRQ_EXIT);
             return;
@@ -982,20 +990,18 @@ public:
 
     bool pollChipsetIRQ(bool poll_clock, ULONG irq_stack = 0)
     {
-        /* The chipset also withholds the external level during a peer's
-           engine call. Discard a level Moira sampled before the switch. */
-        if (reg.ipl && ctx->eng_active && ctx->eng_caller != FindTask(NULL))
-            reg.ipl = 0;
         /* Most instructions have nothing to deliver. Without a clock poll,
            a level in service or a stub address, the slow path would find no
            request that is both pending and enabled: bit 14 is the master
            enable in INTENA but a level 6 request in INTREQ, so it counts. */
         const struct M68KChipset *chip = &ctx->chipset;
-        if (!poll_clock && !chip->irq_active && !(chip->intena & chip->intreq & 0x7FFF))
+        BOOL irq_here = m68k_chipset_irq_active_for(chip, FindTask(NULL));
+        if (!poll_clock && !irq_here && !(chip->intena & chip->intreq & 0x7FFF))
         {
             ULONG pc = getPC0();
             if (pc != M68KEMU_IRQ_FIRST && pc != M68KEMU_IRQ_RETURN)
             {
+                reg.ipl = 0;
                 setIPL(0);
                 return false;
             }
@@ -1004,8 +1010,12 @@ public:
         UBYTE level = m68k_chipset_poll_irq(ctx, poll_clock, poll_clock ? getSR() : 0);
         if (level && level != getIPL() && !(getSR() & 0x2000) && irq_stack)
             setISP(irq_stack);
+        /* Dropping the external level also discards the previous sample.
+           An eligible request is reported again at the next poll. */
+        if (!level)
+            reg.ipl = 0;
         setIPL(level);
-        return level != 0 || ctx->chipset.irq_active;
+        return level != 0 || m68k_chipset_irq_active_for(chip, FindTask(NULL));
     }
 
     ULONG runGuestInstructions(bool irq_pending)

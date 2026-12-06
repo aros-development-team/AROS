@@ -2314,6 +2314,11 @@ wake two waiters, which then do not start; an FPU store to `DMACON` through
 `fpu_step()`, with the retired CPUs, the pending invalidation and the wake-up
 in order; and a VBL request and `Cause()` held until the engine returns.
 Engine exit wakes a guest in `Wait()` to service the pending VBL.
+The interrupt ownership checks cover a stale level sample, an autovector for
+a level already in service, and an attempt by another task to advance the
+server chain. They also check that the owner keeps the lock during an audio
+wait and when it attempts to yield with another task confirmed queued, while
+a non-owner can give up the lock in both cases.
 
 Two more groups check the late attach: an integer callback, in a fresh and in a
 reused slot, returns while the audio wait is still held, and a child task

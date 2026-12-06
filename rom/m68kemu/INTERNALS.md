@@ -331,7 +331,10 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   `Forbid()`/`Disable()` scope for any task other than `ctx->eng_caller`.
   `engLeave()` clears `eng_active`/`eng_caller`, drains `eng_retired`, flushes
   `eng_invalidate_pending`, and wakes `eng_waiters` in that order. It also
-  wakes chipset waiters if an interrupt was held back.
+  wakes chipset waiters if an interrupt was held back. Each interrupt level
+  in service records the task that serves it (`irq[level].owner`), so a
+  handler that waits does not keep another task from yielding or from
+  dropping the lock across audio I/O.
 - **Failure**: an engine `run()` that fails or ends with a fault stops the
   program (`m68k_program_stop(ctx, TRUE)`) with a line, and the result is 20.
 - **The end**: an engine CPU is destroyed with its `AROSMoira`, the program's
@@ -415,9 +418,11 @@ resource vectors hang off the PORTS and EXTER chains. `m68k_vbl_due()` opens
 instructions and checks the interrupt level before every instruction:
 `m68k_chipset_poll_irq()` raises the IPL of the highest pending and
 enabled level, except a level at or below one already in service
-(`irq_active`). When the CPU takes the autovector, `didJumpToVector()` asks
+(`irq_active`). A poll that reports no level also clears the CPU's previous
+sample. When the CPU takes the autovector, `didJumpToVector()` asks
 `m68k_chipset_irq_vector()` where to go: a guest vector stays in control; at
-the stub, a level with nothing pending returns through the RTE at 0x100, and
+the stub, a level already in service or with nothing pending returns through
+the RTE at 0x100, and
 a pending PORTS, COPER, VERTB or EXTER request with no handler is an empty
 server chain, acknowledged before the same RTE; a vector source with no
 handler goes to the FAULT stub. Otherwise the stub runs: at IRQ_FIRST and
@@ -425,8 +430,9 @@ IRQ_RETURN `stepChipsetIRQ()` asks `m68k_chipset_irq_next()` for the next
 call and loads D1 = the pending request mask, A0 = $DFF000, A1 = `is_Data`,
 A5 = `is_Code`, A6 = SysBase before `jsr (a5)`. As in Exec, a server returning
 with the Z flag clear ends its chain; a sole vector handler gets its request
-already acknowledged, and a chain acknowledges its request at the end. When no
-call is left the stub jumps to IRQ_EXIT. A task parked in a native `Wait()`
+already acknowledged, and a chain acknowledges its request at the end. The
+stub jumps to IRQ_EXIT when no call is left or when another task owns the
+level in service. A task parked in a native `Wait()`
 runs the same chains on a nested CPU (`M68KEmu_ServiceWaitIRQs()`). ExecBase's
 `VBlankFrequency` and `PowerSupplyFrequency` read 50.
 

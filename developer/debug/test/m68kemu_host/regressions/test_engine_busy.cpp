@@ -228,6 +228,8 @@ struct AudioGate
     bool hold_next = false;
     bool in_wait = false;
     bool release = false;
+    bool manual_release = false;
+    bool finished = false;
     unsigned wait_entries = 0;
 
     void reset()
@@ -236,21 +238,41 @@ struct AudioGate
         hold_next = false;
         in_wait = false;
         release = false;
+        manual_release = false;
+        finished = false;
         wait_entries = 0;
     }
 
-    void arm()
+    void arm(bool manual = false)
     {
         std::lock_guard<std::mutex> lk(mu);
         hold_next = true;
         in_wait = false;
         release = false;
+        manual_release = manual;
+        finished = false;
     }
 
     bool wait_for_entry(int ms = 500)
     {
         std::unique_lock<std::mutex> lk(mu);
         return cv.wait_for(lk, std::chrono::milliseconds(ms), [&] { return in_wait; });
+    }
+
+    bool wait_for_entry_or_finish()
+    {
+        std::unique_lock<std::mutex> lk(mu);
+        cv.wait(lk, [&] { return in_wait || finished; });
+        return in_wait;
+    }
+
+    void finish()
+    {
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            finished = true;
+        }
+        cv.notify_all();
     }
 
     bool held()
@@ -356,8 +378,11 @@ void WaitIO(struct IORequest *io)
         g_audio_gate.in_wait = true;
         g_audio_gate.wait_entries++;
         g_audio_gate.cv.notify_all();
-        g_audio_gate.cv.wait_for(lk, std::chrono::milliseconds(1500),
-                                 [&] { return g_audio_gate.release; });
+        auto released = [] { return g_audio_gate.release; };
+        if (g_audio_gate.manual_release)
+            g_audio_gate.cv.wait(lk, released);
+        else
+            g_audio_gate.cv.wait_for(lk, std::chrono::milliseconds(1500), released);
         g_audio_gate.in_wait = false;
     }
     io->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
@@ -430,6 +455,9 @@ struct TestDomain
     ULONG invalidations = 0;
     ULONG fpu_steps = 0;
     ULONG runs = 0;
+    ULONG mmio_runs = 0;
+    bool callback_returned = false;
+    bool callback_kept_yield_request = false;
     ULONG state_gets = 0;
     ULONG state_sets = 0;
     ULONG post_stop_ops = 0;
@@ -439,6 +467,7 @@ struct TestDomain
     ULONG mmio_run_pc = 0;
     ULONG mmio_run_addr = 0;
     UWORD mmio_run_val = 0;
+    int mmio_run_repeat = 0;
     bool mmio_run_fault = false;
 
     ULONG mmio_fpu_pc = 0;
@@ -635,7 +664,13 @@ static LONG eng_run(M68KEngCPU *cpu, ULONG, M68KEngExit *ex)
             mmio_addr = d->mmio_run_addr;
             mmio_val = d->mmio_run_val;
             do_fault = d->mmio_run_fault;
-            d->mmio_run_pc = 0;
+            if (d->mmio_run_repeat > 0)
+            {
+                d->mmio_run_repeat--;
+                d->mmio_run_val = static_cast<UWORD>((d->mmio_run_val + 1) & 63);
+            }
+            else
+                d->mmio_run_pc = 0;
             d->mmio_run_fault = false;
         }
         d->log_event("run:enter");
@@ -645,6 +680,10 @@ static LONG eng_run(M68KEngCPU *cpu, ULONG, M68KEngExit *ex)
     {
         /* Host MMIO write to Paula register: may drop the GIL and block in WaitIO. */
         d->host->write(d->host_domain, c->host_cpu, mmio_addr, 2, mmio_val, pc);
+        {
+            std::lock_guard<std::mutex> lk(d->mu);
+            d->mmio_runs++;
+        }
         if (do_fault)
         {
             {
@@ -658,9 +697,15 @@ static LONG eng_run(M68KEngCPU *cpu, ULONG, M68KEngExit *ex)
             std::snprintf(ex->text, sizeof(ex->text), "injected fault during MMIO");
             return M68KENG_OK;
         }
-        c->reg[M68KENG_REG_PC] = pc + 2;
+        bool repeat_stay = false;
+        {
+            std::lock_guard<std::mutex> lk(d->mu);
+            repeat_stay = (d->mmio_run_pc == pc);
+        }
+        ULONG next_pc = repeat_stay ? pc : pc + 2;
+        c->reg[M68KENG_REG_PC] = next_pc;
         ex->reason = M68KENG_STOP_BUDGET;
-        ex->pc = pc + 2;
+        ex->pc = next_pc;
         ex->retired = 1;
         {
             std::lock_guard<std::mutex> lk(d->mu);
@@ -903,6 +948,19 @@ static void wait_blocked_or_done(HostTask &ht, std::atomic<bool> &done,
     g_event_cv.wait_for(lk, std::chrono::milliseconds(600), [&] {
         return done.load() || is_task_waiting(ht, mask, min_count);
     });
+}
+
+static void publish_checkpoint(std::atomic<bool> &checkpoint)
+{
+    std::lock_guard<std::mutex> lk(g_event_mu);
+    checkpoint.store(true);
+    g_event_cv.notify_all();
+}
+
+static void wait_for_checkpoint(const std::function<bool()> &reached)
+{
+    std::unique_lock<std::mutex> lk(g_event_mu);
+    g_event_cv.wait(lk, reached);
 }
 
 /* macOS secondary pthreads default to 512 KB, which Moira::createJumpTable
@@ -1161,7 +1219,7 @@ static void group1_fpu_callbacks()
                 tls_task = &task_b;
                 m68k_gil_obtain(ctx);
                 if (mode == 0)
-                    ctx->chipset.irq_active = 1;
+                    ctx->chipset.irq_active = (1U << 3);
                 else
                     outer_b->setSR(0x2700);
                 ULONG regs[15] = {};
@@ -2032,6 +2090,225 @@ static void group5b_deferred_interrupts()
     finish_group("group5b deferred interrupts");
 }
 
+/* ---- Group 5c: An interrupt level in service belongs to its task ----------- */
+
+class SampledIrqCPU : public AROSMoira
+{
+public:
+    using AROSMoira::AROSMoira;
+    UBYTE sampled_ipl() const { return reg.ipl; }
+};
+
+static void group5c_irq_owner_yield()
+{
+    M68KEmuLibBase base = {};
+    TestDomain d;
+    g_audio_gate.reset();
+    reset_host_task(main_host_task);
+    auto *ctx = make_ctx(&base, &d);
+
+    const UWORD nop_prog[] = {0x4E71, 0x4E71, 0x4E71};
+    ULONG run_pc = write_words(ctx, nop_prog, 3);
+    ULONG dummy_code = write_words(ctx, nop_prog, 1);
+    ULONG dummy_is = M68KEmu_HeapAlloc(ctx, IRQ_IS_SIZE, MEMF_CLEAR);
+    ULONG second_is = M68KEmu_HeapAlloc(ctx, IRQ_IS_SIZE, MEMF_CLEAR);
+    m68k_write32(ctx, dummy_is + IRQ_IS_CODE, dummy_code);
+    m68k_write32(ctx, second_is + IRQ_IS_CODE, dummy_code);
+
+    HostTask task_a, task_b, task_c;
+    reset_host_task(task_a);
+    reset_host_task(task_b);
+    reset_host_task(task_c);
+
+    /* Task B enters a real level-3 VBL dispatch via m68k_chipset_irq_start()
+       and then gives up the GIL (as in a fallback wait or paula_wait_idle()). */
+    WorkerThread tb_start([&] {
+        tls_task = &task_b;
+        m68k_gil_obtain(ctx);
+        m68k_chipset_add_int_server(ctx, INTB_VERTB, dummy_is);
+        m68k_chipset_add_int_server(ctx, INTB_VERTB, second_is);
+        ctx->chipset.intena |= INTF_SETCLR | INTF_INTEN | INTF_VERTB;
+        ctx->chipset.intreq |= INTF_VERTB;
+        m68k_chipset_irq_start(ctx, 3);
+        M68KIrqCall call;
+        check(m68k_chipset_irq_next(ctx, 3, 0, &call) && ctx->chipset.irq[3].next &&
+              ctx->chipset.irq[3].owner == &task_b.task,
+              "5c: task B entered a level 3 server with another server queued");
+        m68k_gil_release(ctx);
+    });
+    tb_start.join();
+
+    /* Task A can yield while task B handles the level. It cannot start or
+       advance that dispatch. */
+    std::atomic<bool> a_ready{false}, c_done{false}, c_ran_during_yield{false};
+    bool a_poll_pending = true, c_queued = false;
+    UBYTE a_poll_lvl = 99;
+    WorkerThread ta1([&] {
+        tls_task = &task_a;
+        m68k_gil_obtain(ctx);
+        {
+            SampledIrqCPU cpu_a(ctx);
+            setup_cpu_at(cpu_a, run_pc, ctx->stack_top - 0x200, 0x2300);
+            cpu_a.setIPL(3);
+            cpu_a.execute();
+            bool sampled = cpu_a.sampled_ipl() == 3;
+            cpu_a.setSR(0x2000);
+            ctx->chipset.intreq |= INTF_VERTB;
+            a_poll_lvl = m68k_chipset_poll_irq(ctx, FALSE, 0);
+            a_poll_pending = cpu_a.pollChipsetIRQ(false);
+            check(sampled && cpu_a.getIPL() == 0 && cpu_a.sampled_ipl() == 0,
+                  "5c: a poll blocked by the in-service level clears the sampled level");
+
+            UWORD requests = ctx->chipset.intreq;
+            ctx->chipset.intreq = 0;
+            cpu_a.engSetPC(run_pc);
+            cpu_a.setSR(0x2300);
+            cpu_a.setIPL(3);
+            cpu_a.execute();
+            sampled = cpu_a.sampled_ipl() == 3;
+            check(sampled && !cpu_a.pollChipsetIRQ(false) && cpu_a.getIPL() == 0 && cpu_a.sampled_ipl() == 0,
+                  "5c: a poll with no requests clears the sampled level on the fast path");
+            ctx->chipset.intreq = requests;
+
+            const auto &irq = ctx->chipset.irq[3];
+            const auto saved = irq;
+            UWORD cia_requests = ctx->chipset.cia_requests;
+            auto dispatch_unchanged = [&] {
+                return (ctx->chipset.irq_active & (1U << 3)) && irq.owner == saved.owner &&
+                       irq.next == saved.next && irq.mask == saved.mask &&
+                       irq.pending == saved.pending && irq.shared == saved.shared &&
+                       irq.cia == saved.cia && irq.cia_pending == saved.cia_pending &&
+                       ctx->chipset.intreq == requests && ctx->chipset.cia_requests == cia_requests;
+            };
+            cpu_a.engSetPC(M68KEMU_IRQ_STUB);
+            cpu_a.didJumpToVector(27, M68KEMU_IRQ_STUB);
+            check(cpu_a.getPC0() == M68KEMU_RTE_ADDR && dispatch_unchanged(),
+                  "5c: an in-service autovector returns through RTE without replacing the dispatch");
+
+            cpu_a.setSR(0x2300);
+            for (ULONG stub : {M68KEMU_IRQ_FIRST, M68KEMU_IRQ_RETURN})
+            {
+                cpu_a.engSetPC(stub);
+                cpu_a.stepChipsetIRQ();
+                check(cpu_a.getPC0() == M68KEMU_IRQ_EXIT && dispatch_unchanged(),
+                      stub == M68KEMU_IRQ_FIRST ? "5c: a foreign IRQ_FIRST leaves the dispatch alone" :
+                                                "5c: a foreign IRQ_RETURN leaves the dispatch alone");
+            }
+
+            ctx->chipset.intena |= INTF_PORTS;
+            ctx->chipset.intreq |= INTF_PORTS;
+            check(m68k_chipset_poll_irq(ctx, FALSE, 0) == 0,
+                  "5c: a lower request stays pending behind the in-service level");
+            publish_checkpoint(a_ready);
+            wait_for_checkpoint([&] { return c_done.load() || is_task_waiting(task_c, SIGF_M68KEMU); });
+            c_queued = is_task_waiting(task_c, SIGF_M68KEMU);
+            m68k_gil_yield(ctx);
+            c_ran_during_yield.store(c_done.load());
+            cpu_a.engDrop();
+        }
+        m68k_gil_release(ctx);
+    });
+    wait_for_checkpoint([&] { return a_ready.load(); });
+    WorkerThread tc1([&] {
+        tls_task = &task_c;
+        m68k_gil_obtain(ctx);
+        publish_checkpoint(c_done);
+        m68k_gil_release(ctx);
+    });
+    ta1.join();
+    tc1.join();
+
+    check(a_poll_lvl == 0, "5c: the in-service mask prevents overlapping level 3 dispatch on task A");
+    check(!a_poll_pending, "5c: task A reports no interrupt work while task B owns the level");
+    check(c_queued && c_ran_during_yield.load(), "5c: task A yielded to queued task C");
+
+    /* Task A can drop the lock for audio I/O while task B owns level 3. */
+    g_audio_gate.arm(true);
+    WorkerThread ta2([&] {
+        tls_task = &task_a;
+        m68k_gil_obtain(ctx);
+        m68k_chipset_write16(ctx, 0x0A8, 28);
+        m68k_gil_release(ctx);
+        g_audio_gate.finish();
+    });
+    check(g_audio_gate.wait_for_entry_or_finish(), "5c: non-owner Task A reached Paula WaitIO");
+    bool gil_free_in_paula = (__atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) == nullptr);
+    g_audio_gate.release_io();
+    ta2.join();
+    check(gil_free_in_paula, "5c: paula_drop_gil() released GIL on non-owner Task A despite Task B's level-3 IRQ");
+
+    /* Task B sees work in service and keeps the lock during a yield or audio wait. */
+    std::atomic<bool> b_ready{false}, c2_done{false}, c2_ran_during_b_yield{false};
+    bool b_poll_pending = false, c2_queued = false;
+    bool b_kept_gil_in_paula = false;
+    unsigned c_waits_before = 0;
+    {
+        std::lock_guard<std::mutex> lk(task_c.mu);
+        c_waits_before = task_c.wait_count;
+    }
+    WorkerThread tb_check([&] {
+        tls_task = &task_b;
+        m68k_gil_obtain(ctx);
+        {
+            AROSMoira cpu_b(ctx);
+            setup_cpu_at(cpu_b, run_pc, ctx->stack_top - 0x400);
+            b_poll_pending = cpu_b.pollChipsetIRQ(false);
+            publish_checkpoint(b_ready);
+            wait_for_checkpoint([&] {
+                return c2_done.load() || is_task_waiting(task_c, SIGF_M68KEMU, c_waits_before + 1);
+            });
+            c2_queued = is_task_waiting(task_c, SIGF_M68KEMU, c_waits_before + 1);
+            m68k_gil_yield(ctx);
+            c2_ran_during_b_yield.store(c2_done.load());
+            cpu_b.engDrop();
+        }
+        m68k_gil_release(ctx);
+    });
+    wait_for_checkpoint([&] { return b_ready.load(); });
+    WorkerThread tc2([&] {
+        tls_task = &task_c;
+        m68k_gil_obtain(ctx);
+        publish_checkpoint(c2_done);
+        m68k_gil_release(ctx);
+    });
+    tb_check.join();
+    tc2.join();
+
+    g_audio_gate.arm(true);
+    WorkerThread tb_paula([&] {
+        tls_task = &task_b;
+        m68k_gil_obtain(ctx);
+        m68k_chipset_write16(ctx, 0x0A8, 34);
+        /* Drain level-3 dispatch cleanly before teardown. */
+        struct M68KIrqCall call;
+        while (m68k_chipset_irq_next(ctx, 3, 1, &call))
+            ;
+        m68k_gil_release(ctx);
+        g_audio_gate.finish();
+    });
+    check(g_audio_gate.wait_for_entry_or_finish(), "5c: owner Task B reached Paula WaitIO");
+    b_kept_gil_in_paula = (__atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) == &task_b.task);
+    g_audio_gate.release_io();
+    tb_paula.join();
+
+    check(b_poll_pending, "5c: owner Task B still sees active level-3 in pollChipsetIRQ()");
+    check(c2_queued && !c2_ran_during_b_yield.load(), "5c: owner task B kept the lock with task C queued");
+    check(b_kept_gil_in_paula, "5c: owner Task B still keeps GIL across Paula WaitIO");
+    check(!ctx->chipset.irq_active && !ctx->chipset.irq[3].owner,
+          "5c: draining level 3 clears both the in-service bit and the owner");
+    m68k_gil_obtain(ctx);
+    {
+        AROSMoira cpu(ctx);
+        setup_cpu_at(cpu, run_pc, ctx->stack_top - 0x200);
+        check(cpu.pollChipsetIRQ(false) && cpu.getIPL() == 2,
+              "5c: the next poll reports the lower request once level 3 drains");
+    }
+    m68k_gil_release(ctx);
+
+    destroy_ctx_clean(ctx);
+    finish_group("group5c irq owner isolation");
+}
+
 /* ---- Group 6: Integer callback while engine is out in Paula MMIO write ---- */
 
 static void group6_int_callback()
@@ -2408,6 +2685,7 @@ int main()
     group4_fault_and_stop();
     group5_fpu_step_dmacon();
     group5b_deferred_interrupts();
+    group5c_irq_owner_yield();
     group6_int_callback();
     group7_child_start();
     group8_fpu_reset_and_retry();

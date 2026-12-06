@@ -85,13 +85,19 @@ static void set_active_window(struct IntuitionBase *base, struct Window *window)
 #include "input_setup.inc"
 
 struct M68KInputHandler;
+struct InputTestChipset { BOOL irq_active; };
+static BOOL m68k_chipset_irq_active_for(const struct InputTestChipset *chip, struct Task *task)
+{
+    (void)task;
+    return chip->irq_active != FALSE;
+}
 struct M68KEmuContext
 {
     struct M68KIoMap ioreqs[2];
     struct M68KInputHandler *input_handlers;
     struct M68KGil gil;
     struct SignalSemaphore input_control;
-    struct { BOOL irq_active; } chipset;
+    struct InputTestChipset chipset;
     struct Task *emu_task;
     UBYTE *mem;
     ULONG mem_size, m68k_sysbase;

@@ -645,6 +645,7 @@ Limits of this host side:
 - The instruction ring of `M68KEMU_TRACE` has one entry per engine slice.
 - An interrupt can be late by one slice, or until a peer's engine call
   returns if it released the program lock.
+- A task that ends inside an interrupt handler leaves its level in service.
 - Code that a program stores into memory it already ran, without a cache
   call, is stale under the engine and fresh under the interpreter (section
   8).
