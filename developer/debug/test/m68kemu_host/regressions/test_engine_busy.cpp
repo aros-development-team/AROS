@@ -2945,9 +2945,32 @@ static void group8_fpu_reset_and_retry()
           d.count(&TestDomain::state_sets) == sets_before + 1 &&
           d.fp_log.size() == before + 1 &&
           d.fp_log.back().cpu_id == slot_id && d.fp_log.back().pc == fpu_pc &&
-          d.fp_log.back().cleared_bank,
+          d.fp_log.back().cleared_bank && !d.fp_log.back().null_frame,
           "8e: callback without a same-task caller reused its CPU with a cleared FPU bank");
     m68k_gil_release(ctx);
+
+    /* First entry on a task with an empty callback slot also imports the
+       all-zero bank (idle frame, not reset NaN/null frame). */
+    HostTask task_orphan;
+    reset_host_task(task_orphan);
+    ULONG orphan_ret = 0;
+    before = d.fp_log.size();
+    attempts = d.count(&TestDomain::create_attempts);
+    sets_before = d.count(&TestDomain::state_sets);
+    WorkerThread orphan_run([&] {
+        tls_task = &task_orphan;
+        m68k_gil_obtain(ctx);
+        orphan_ret = M68KEmu_Call68k(ctx, nullptr, fpu_pc, regs);
+        m68k_gil_release(ctx);
+    });
+    orphan_run.join();
+    check(orphan_ret == 42 && d.count(&TestDomain::create_attempts) == attempts + 1 &&
+          d.count(&TestDomain::state_sets) == sets_before + 1 &&
+          d.fp_log.size() == before + 1 &&
+          d.fp_log.back().pc == fpu_pc && d.fp_log.back().cleared_bank &&
+          !d.fp_log.back().null_frame,
+          "8f: first callback without a same-task caller also starts from a cleared FPU bank");
+
     check(!ctx->faulted && d.err_state_count == 0, "8: no fault or busy-engine calls");
     destroy_ctx_clean(ctx);
     finish_group("group8 FPU reset and retry");

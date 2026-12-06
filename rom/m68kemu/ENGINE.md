@@ -254,9 +254,12 @@ save frame.
 
 A child starts on a fresh engine CPU. Each same-task callback copies the
 outer CPU's architectural FP bank and controls into a CPU reserved for
-that nesting level, with fresh internal state. A callback without a
-same-task outer starts with reset state on each entry. Nested FP changes
-stay with the nested CPU and are discarded on reuse.
+that nesting level, with fresh internal state (or starts on a fresh engine
+CPU in the reset state if that outer CPU has none). A callback without a
+same-task outer reuses that nesting level's CPU if present and imports an
+all-zero FP register bank and controls (leaving the FPU in its idle frame,
+not its reset null frame). Nested FP changes stay with the nested CPU and
+are discarded on reuse.
 
 ## 3. Fixed widths
 
