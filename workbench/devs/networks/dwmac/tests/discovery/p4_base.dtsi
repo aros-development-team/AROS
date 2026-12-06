@@ -1,0 +1,40 @@
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+	model = "JC1060P470C";
+	compatible = "espressif,esp32p4";
+	interrupt-parent = <&clic>;
+
+	clic: interrupt-controller@20800000 {
+		compatible = "espressif,esp32p4-clic";
+		reg = <0x20800000 0x2000>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		phandle = <2>;
+	};
+
+	clock: sysclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <360000000>;
+		phandle = <1>;
+	};
+
+	ethernet@50098000 {
+		compatible = "espressif,esp32p4-gmac", "snps,dwmac-3.70a";
+		reg = <0x50098000 0x2000>;
+		interrupts = <23>;
+		clocks = <&clock>;
+		clock-names = "stmmaceth";
+		phy-mode = "rmii";
+		max-speed = <100>;
+		rx-fifo-depth = <256>;
+
+		mdio {
+			compatible = "snps,dwmac-mdio";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			ethernet-phy@1 { reg = <1>; };
+		};
+	};
+};
