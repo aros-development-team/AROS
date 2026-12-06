@@ -52,7 +52,7 @@ static void TimerInt(struct TimerBase *LIBBASE, struct ExecBase *SysBase)
      * Sync up with the hardware, we need the proper time value in order to
      * process our requests correctly.
      */
-    EClockUpdate(LIBBASE);
+    TimerClockRead(LIBBASE, TRUE, NULL, NULL);
     DTICK(bug("[Timer] %s: Tick = %04x (diff == %04x)\n", __func__, prevtick, prevtick - LIBBASE->tb_prev_tick);)
 
     /*
@@ -124,6 +124,7 @@ static int hw_Init(struct TimerBase *LIBBASE)
     {
         LIBBASE->tb_ExecLockBase = ExecLockBase;
         LIBBASE->tb_ListLock = AllocLock();
+        LIBBASE->tb_ClockLock = AllocLock();
     }
 #endif
 
