@@ -10094,6 +10094,51 @@ static IPTR thunk_graphics_GetVPModeID_checked(struct M68KEmuContext *ctx, void 
     return (IPTR)GetVPModeID(vp);
 }
 
+/* -942: ChangeVPBitMap(A0=vp, A1=bm, A2=db). Native ChangeVPBitMap() stores
+   bm in vp->RasInfo->BitMap past the call and replies through db's native
+   messages, so only a native ViewPort (a handle, or the type-6 shadow that
+   open_screen() registers at ms + M68K_SCR_VIEWPORT), a native HIDD BitMap
+   (including a screen's sc_BitMap) and a native DBufInfo handle may reach it.
+   Structures in program memory, shadows of other types, non-HIDD planar BitMaps
+   and NULL make no native call. Handles are untyped, so a handle of the wrong
+   type cannot be told apart here. */
+static IPTR thunk_gfx_ChangeVPBitMap_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG mvp = THUNK_A(0), mbm = THUNK_A(1), mdb = THUNK_A(2);
+    struct ViewPort *vp = NULL;
+    struct BitMap *bm;
+    struct DBufInfo *db = NULL;
+
+    if (!mvp || !mdb)
+        return 0;
+    if (mvp >= M68KEMU_HANDLE_BASE)
+    {
+        if (((mvp - M68KEMU_HANDLE_BASE) & 3) == 0 &&
+            (mvp - M68KEMU_HANDLE_BASE) / 4 < ctx->num_handles && ctx->handles)
+            vp = (struct ViewPort *)ctx->handles[(mvp - M68KEMU_HANDLE_BASE) / 4];
+    }
+    else
+    {
+        for (UWORD i = 0; i < ctx->num_shadows; i++)
+        {
+            if (ctx->shadow_map[i].m68k_addr == mvp && ctx->shadow_map[i].type == 6)
+            {
+                vp = (struct ViewPort *)ctx->shadow_map[i].native_ptr;
+                break;
+            }
+        }
+    }
+    if (mdb >= M68KEMU_HANDLE_BASE &&
+        ((mdb - M68KEMU_HANDLE_BASE) & 3) == 0 &&
+        (mdb - M68KEMU_HANDLE_BASE) / 4 < ctx->num_handles && ctx->handles)
+        db = (struct DBufInfo *)ctx->handles[(mdb - M68KEMU_HANDLE_BASE) / 4];
+    bm = m68k_bitmap_in(ctx, mbm, NULL);
+    if (!vp || !bm || bm->pad != HIDD_BM_PAD_MAGIC || !db)
+        return 0;
+    ChangeVPBitMap(vp, bm, db);
+    return 0;
+}
+
 /* Area fills: the program's AreaInfo and TmpRas are m68k structures it
    hangs on its own RastPort. They get native twins (InitArea/InitTmpRas),
    and the twins are put on the native RastPort before each area call. */
@@ -10812,6 +10857,7 @@ const struct M68KThunkEntry m68kemu_thunks_graphics_manual[] = {
     { 264, thunk_gfx_AreaEnd_m },
     { 330, thunk_gfx_Flood_m },
     { 792, thunk_graphics_GetVPModeID_checked },
+    { 942, thunk_gfx_ChangeVPBitMap_m },
     { 726, thunk_graphics_FindDisplayInfo_h },
     { 756, thunk_graphics_GetDisplayInfoData_m },
     { 72,  thunk_gfx_OpenFont },

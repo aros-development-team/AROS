@@ -490,6 +490,17 @@ test-preferences-fields-sanitize:
 
 .PHONY: test-preferences-fields test-preferences-fields-sanitize
 
+CHANGE_VP_BITMAP_ARGS ?=
+test: test-change-vp-bitmap test-change-vp-bitmap-sanitize
+
+test-change-vp-bitmap:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_change_vp_bitmap.py" --cc "$(CC)" $(CHANGE_VP_BITMAP_ARGS)
+
+test-change-vp-bitmap-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_change_vp_bitmap.py" --cc "$(CC)" --sanitize $(CHANGE_VP_BITMAP_ARGS)
+
+.PHONY: test-change-vp-bitmap test-change-vp-bitmap-sanitize
+
 # Generated shadow layouts follow the build: ordinary fixture in test, sanitizer optional.
 SHADOW_LAYOUTS_ARGS ?=
 test: test-cgx-rastport

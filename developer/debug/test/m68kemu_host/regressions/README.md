@@ -2572,3 +2572,19 @@ and verifies that shadowed/handle/screen HIDD BitMaps forward to native
 `UpdateBitMap()`, mirrored screen planar BitMaps call `planar_refresh()`, and
 non-HIDD planar BitMaps, 68k BitMaps, NULL, and truncated pointers make no
 native call.
+
+## ChangeVPBitMap() native structure filter
+
+```sh
+make -C developer/debug/test/m68kemu_host test-change-vp-bitmap
+make -C developer/debug/test/m68kemu_host test-change-vp-bitmap-sanitize
+```
+
+Both targets are part of `test`; `CHANGE_VP_BITMAP_ARGS` passes runner options
+such as `--source-root PATH`. The fixture extracts the active graphics -942
+thunk (`thunk_gfx_ChangeVPBitMap_m` or generated fallback) with
+`m68k_bitmap_in()` and verifies that a ViewPort handle or type-6 ViewPort
+shadow, a native HIDD or screen BitMap, and a native DBufInfo handle forward to
+native `ChangeVPBitMap()`, while 68k structures, shadows of other types given
+as ViewPort or DBufInfo, invalid handles, non-HIDD planar BitMaps, and NULL
+arguments make no native call.
