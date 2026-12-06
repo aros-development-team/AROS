@@ -7,7 +7,7 @@ include $(SRCDIR)/config/aros.cfg
 # found through the platform's device tree rather than a probeable bus.
 #
 
-FILES := dwmac_dt dwmac_hw dwmac_unit dwmac_handler
+FILES := dwmac_dt dwmac_hw dwmac_unit dwmac_unit_hw dwmac_handler
 
 USER_INCLUDES := -I$(SRCDIR)/arch/riscv-all/linklibs/fdt/include
 
