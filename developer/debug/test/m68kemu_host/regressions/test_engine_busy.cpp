@@ -463,6 +463,14 @@ struct TestDomain
     ULONG post_stop_ops = 0;
     bool record_post_stop = false;
 
+    /* The counters change inside the callbacks of the double, on whatever
+       thread calls the engine. Read one under the lock. */
+    ULONG count(ULONG TestDomain::*field)
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        return this->*field;
+    }
+
     /* Per-scenario actions triggered inside run() or fpu_step(). */
     ULONG mmio_run_pc = 0;
     ULONG mmio_run_addr = 0;
@@ -1713,7 +1721,9 @@ static void group4_fault_and_stop()
 
         check(b_done.load() && c_done.load(), "4a: both waiters woke after engine fault");
         check(ctx->faulted && ctx->eng_fault && !ctx->eng_active, "4a: program faulted cleanly");
-        check(d.post_stop_ops == 0 && d.fpu_steps == 0 && d.err_state_count == 0,
+        check(d.count(&TestDomain::post_stop_ops) == 0 &&
+              d.count(&TestDomain::fpu_steps) == 0 &&
+              d.count(&TestDomain::err_state_count) == 0,
               "4a: neither waiter attached or called the engine after waking on fault");
         check(c_ret == 0, "4a: child waiter did not execute FPU or return 42");
 #if HAVE_ENG_WAIT_IDLE
@@ -2625,7 +2635,8 @@ static void group6_int_callback()
 
     /* Task B must finish BEFORE Task A's audio I/O is released, with zero attach attempts. */
     check(cb_ret == 77, "6a: integer callback completed at once with D0=77");
-    check(d.made == made_before, "6a: integer callback made no cpu_create attempt");
+    check(d.count(&TestDomain::made) == made_before,
+          "6a: integer callback made no cpu_create attempt");
     check(!ctx->eng_fault && !ctx->faulted, "6a: no fault during integer callback");
     check(d.err_state_count == 0, "6a: zero engine ERR_STATE calls");
 
@@ -2679,8 +2690,11 @@ static void group6_int_callback()
         tb2.join();
         check(cb_ret2 == 77 && returned_while_held,
               "6b: reused slot integer callback returned 77 while audio was held");
-        check(d.create_attempts == attempts_before && d.fpu_steps == steps_before &&
-              d.runs == runs_before && d.state_gets == gets_before && d.state_sets == sets_before,
+        check(d.count(&TestDomain::create_attempts) == attempts_before &&
+              d.count(&TestDomain::fpu_steps) == steps_before &&
+              d.count(&TestDomain::runs) == runs_before &&
+              d.count(&TestDomain::state_gets) == gets_before &&
+              d.count(&TestDomain::state_sets) == sets_before,
               "6b: reused slot integer callback made no engine calls");
         check(d.err_state_count == 0 && !ctx->faulted, "6b: zero ERR_STATE and no fault");
 
@@ -2889,7 +2903,7 @@ static void group8_fpu_reset_and_retry()
     ULONG attempts = d.create_attempts;
     d.fail_creates = 1;
     ULONG ret = M68KEmu_RunTask(ctx, retry_pc, child_stack, regs);
-    check(d.fail_creates == 0 && d.fp_log.size() == before + 2 &&
+    check(d.count(&TestDomain::fail_creates) == 0 && d.fp_log.size() == before + 2 &&
           d.fp_log[before].pc == fpu_pc && d.fp_log[before].reset_bank &&
           d.fp_log[before].null_frame,
           "8b: callback of a caller with a failed attach got reset FPU state");
@@ -2922,8 +2936,9 @@ static void group8_fpu_reset_and_retry()
     attempts = d.create_attempts;
     ULONG sets_before = d.state_sets;
     ret = M68KEmu_Call68k(ctx, nullptr, fpu_pc, regs);
-    check(ret == 42 && slot_id && d.create_attempts == attempts &&
-          d.state_sets == sets_before + 1 && d.fp_log.size() == before + 1 &&
+    check(ret == 42 && slot_id && d.count(&TestDomain::create_attempts) == attempts &&
+          d.count(&TestDomain::state_sets) == sets_before + 1 &&
+          d.fp_log.size() == before + 1 &&
           d.fp_log.back().cpu_id == slot_id && d.fp_log.back().pc == fpu_pc &&
           d.fp_log.back().cleared_bank,
           "8e: callback without a same-task caller reused its CPU with a cleared FPU bank");

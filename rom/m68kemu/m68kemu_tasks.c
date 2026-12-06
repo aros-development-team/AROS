@@ -520,6 +520,16 @@ BOOL m68k_eng_wake_waiters(struct M68KEmuContext *ctx)
     return TRUE;
 }
 
+/* Put the record of a task at the head of the tasks that wait for the engine
+   call. The record is on the stack of that task, which stays in the wait
+   until m68k_eng_wake_waiters() has moved it to the queue of the lock and
+   the lock was granted. */
+static void eng_waiter_add(struct M68KEmuContext *ctx, struct M68KEngWaiter *waiter)
+{
+    waiter->next = ctx->eng_waiters;
+    ctx->eng_waiters = waiter;
+}
+
 /* Called under the raw GIL (owner == me) before the task's saved
    Forbid()/Disable() counts are moved into ctx. Drops and retakes only the
    raw lock (preserving gil->depth), leaving ts->forbid/disable untouched and
@@ -531,9 +541,9 @@ static void gil_wait_engine_raw(struct M68KEmuContext *ctx, struct Task *me)
 
     while (ctx->eng_active && ctx->eng_caller != me)
     {
-        struct M68KEngWaiter waiter = { .next = ctx->eng_waiters, .gil = { .task = me } };
+        struct M68KEngWaiter waiter = { .gil = { .task = me } };
 
-        ctx->eng_waiters = &waiter;
+        eng_waiter_add(ctx, &waiter);
         ctx->eng_yield_needed = FALSE;
         gil->depth = 0;
         gil_give(gil);

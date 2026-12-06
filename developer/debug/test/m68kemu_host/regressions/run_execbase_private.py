@@ -50,6 +50,8 @@ def extract_gil_queue(tasks):
         waiter += '\n#define HAVE_GIL_HOLD 1'
         names += ('gil_take', 'gil_give', 'm68k_gil_hold', 'm68k_gil_unhold')
     if re.search(r'^static void gil_wait_engine_raw\(', source, re.M):
+        if re.search(r'^static void eng_waiter_add\(', source, re.M):
+            names += ('eng_waiter_add',)
         names += ('gil_wait_engine_raw',)
     return waiter + '\n' + ''.join(extract_function(tasks, name) for name in names)
 
