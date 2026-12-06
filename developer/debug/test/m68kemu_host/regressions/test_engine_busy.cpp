@@ -2032,6 +2032,374 @@ static void group5b_deferred_interrupts()
     finish_group("group5b deferred interrupts");
 }
 
+/* ---- Group 6: Integer callback while engine is out in Paula MMIO write ---- */
+
+static void group6_int_callback()
+{
+    M68KEmuLibBase base = {};
+    TestDomain d;
+    g_audio_gate.reset();
+    reset_host_task(main_host_task);
+    auto *ctx = make_ctx(&base, &d);
+
+    const UWORD nop_prog[] = {0x4E71, 0x4E71, 0x4E71};
+    const UWORD int_cb[] = {0x704D, 0x4E75};     /* MOVEQ #77,D0; RTS */
+    const UWORD fpu_cb[] = {0xF200, 0x0000, 0x702A, 0x4E75};
+    ULONG run_pc = write_words(ctx, nop_prog, 3);
+    ULONG int_pc = write_words(ctx, int_cb, 2);
+    ULONG fpu_pc = write_words(ctx, fpu_cb, 4);
+
+    HostTask task_a, task_b;
+    reset_host_task(task_a);
+    reset_host_task(task_b);
+
+    /* Case 6a: fresh callback slot runs integer-only while Task A is in AUD0VOL WaitIO. */
+    d.mmio_run_pc = run_pc + 2;
+    d.mmio_run_addr = 0xDFF0A8;
+    d.mmio_run_val = 32;
+    g_audio_gate.arm();
+
+    WorkerThread ta([&] {
+        tls_task = &task_a;
+        m68k_gil_obtain(ctx);
+        {
+            AROSMoira cpu_a(ctx);
+            setup_cpu_at(cpu_a, run_pc, ctx->stack_top - 0x200);
+            run_mmio_slice(cpu_a, run_pc);
+            cpu_a.engDrop();
+        }
+        m68k_gil_release(ctx);
+    });
+
+    check(g_audio_gate.wait_for_entry(), "6a: Task A reached Paula WaitIO with GIL released");
+    check(ctx->eng_active != FALSE, "6a: ctx->eng_active set during run() MMIO wait");
+    ULONG made_before = d.made;
+
+    ULONG cb_ret = 0;
+    WorkerThread tb([&] {
+        tls_task = &task_b;
+        m68k_gil_obtain(ctx);
+        {
+            AROSMoira outer_b(ctx);
+            setup_cpu_at(outer_b, int_pc, ctx->stack_top - 0x400);
+            ULONG regs[15] = {};
+            cb_ret = M68KEmu_Call68k(ctx, &outer_b, int_pc, regs);
+            outer_b.engDrop();
+        }
+        m68k_gil_release(ctx);
+    });
+    tb.join();
+
+    /* Task B must finish BEFORE Task A's audio I/O is released, with zero attach attempts. */
+    check(cb_ret == 77, "6a: integer callback completed at once with D0=77");
+    check(d.made == made_before, "6a: integer callback made no cpu_create attempt");
+    check(!ctx->eng_fault && !ctx->faulted, "6a: no fault during integer callback");
+    check(d.err_state_count == 0, "6a: zero engine ERR_STATE calls");
+
+    g_audio_gate.release_io();
+    ta.join();
+
+    /* Case 6b: reused nest_cpu[0] slot (previously used for FPU) invoked integer-only during eng_active. */
+    if (!ctx->faulted)
+    {
+        WorkerThread tb_prime([&] {
+            tls_task = &task_b;
+            m68k_gil_obtain(ctx);
+            ULONG regs[15] = {};
+            ULONG r = M68KEmu_Call68k(ctx, nullptr, fpu_pc, regs);
+            check(r == 42, "6b: primed callback slot with FPU call");
+            m68k_gil_release(ctx);
+        });
+        tb_prime.join();
+
+        ULONG steps_before = d.fpu_steps;
+        d.mmio_run_pc = run_pc + 2;
+        d.mmio_run_addr = 0xDFF0A8;
+        d.mmio_run_val = 40;
+        g_audio_gate.arm();
+
+        WorkerThread ta2([&] {
+            tls_task = &task_a;
+            m68k_gil_obtain(ctx);
+            {
+                AROSMoira cpu_a(ctx);
+                setup_cpu_at(cpu_a, run_pc, ctx->stack_top - 0x200);
+                run_mmio_slice(cpu_a, run_pc);
+                cpu_a.engDrop();
+            }
+            m68k_gil_release(ctx);
+        });
+
+        check(g_audio_gate.wait_for_entry(), "6b: Task A reached second Paula WaitIO");
+        ULONG attempts_before = d.create_attempts, runs_before = d.runs;
+        ULONG gets_before = d.state_gets, sets_before = d.state_sets;
+        ULONG cb_ret2 = 0;
+        bool returned_while_held = false;
+        WorkerThread tb2([&] {
+            tls_task = &task_b;
+            m68k_gil_obtain(ctx);
+            ULONG regs[15] = {};
+            cb_ret2 = M68KEmu_Call68k(ctx, nullptr, int_pc, regs);
+            returned_while_held = g_audio_gate.held();
+            m68k_gil_release(ctx);
+        });
+        tb2.join();
+        check(cb_ret2 == 77 && returned_while_held,
+              "6b: reused slot integer callback returned 77 while audio was held");
+        check(d.create_attempts == attempts_before && d.fpu_steps == steps_before &&
+              d.runs == runs_before && d.state_gets == gets_before && d.state_sets == sets_before,
+              "6b: reused slot integer callback made no engine calls");
+        check(d.err_state_count == 0 && !ctx->faulted, "6b: zero ERR_STATE and no fault");
+
+        g_audio_gate.release_io();
+        ta2.join();
+    }
+
+    destroy_ctx_clean(ctx);
+    finish_group("group6 integer callback");
+}
+
+/* ---- Group 7: Child started while engine is out in Paula MMIO write ------- */
+
+static std::atomic<bool> g_child_ran_int{false};
+
+static IPTR child_marker_thunk(M68KEmuContext *, void *)
+{
+    g_child_ran_int.store(true);
+    std::lock_guard<std::mutex> elk(g_event_mu);
+    g_event_cv.notify_all();
+    return 0;
+}
+
+static void group7_child_start()
+{
+    M68KEmuLibBase base = {};
+    TestDomain d;
+    g_audio_gate.reset();
+    g_child_ran_int.store(false);
+    reset_host_task(main_host_task);
+    auto *ctx = make_ctx(&base, &d);
+
+    const UWORD nop_prog[] = {0x4E71, 0x4E71, 0x4E71};
+    /* JSR (A0) [marker]; FPU; MOVEQ #55,D0; RTS */
+    const UWORD child_prog[] = {0x4E90, 0xF200, 0x0000, 0x7037, 0x4E75};
+    const UWORD thunk_code[] = {0xA000, 0x0000, 0x0000, 0x0000};
+    const M68KThunkEntry thunks[] = {{6, child_marker_thunk}};
+
+    ULONG run_pc = write_words(ctx, nop_prog, 3);
+    ULONG child_pc = write_words(ctx, child_prog, 5);
+    ULONG thunk_pc = write_words(ctx, thunk_code, 4);
+    ULONG child_stack = M68KEmu_HeapAlloc(ctx, 4096, MEMF_CLEAR) + 4096;
+
+    ctx->num_libs = 1;
+    ctx->libs[0].jt_start = thunk_pc;
+    ctx->libs[0].m68k_addr = thunk_pc + 6;
+    ctx->libs[0].thunks = thunks;
+    ctx->libs[0].num_thunks = 1;
+
+    HostTask task_a, task_child;
+    reset_host_task(task_a);
+    reset_host_task(task_child);
+
+    d.mmio_run_pc = run_pc + 2;
+    d.mmio_run_addr = 0xDFF0A8;
+    d.mmio_run_val = 28;
+    g_audio_gate.arm();
+
+    WorkerThread ta([&] {
+        tls_task = &task_a;
+        m68k_gil_obtain(ctx);
+        {
+            AROSMoira cpu_a(ctx);
+            setup_cpu_at(cpu_a, run_pc, ctx->stack_top - 0x200);
+            run_mmio_slice(cpu_a, run_pc);
+            cpu_a.engDrop();
+        }
+        m68k_gil_release(ctx);
+    });
+    check(g_audio_gate.wait_for_entry(), "7: Task A in Paula WaitIO");
+
+    std::atomic<bool> child_done{false};
+    ULONG child_ret = 0;
+    WorkerThread tc([&] {
+        tls_task = &task_child;
+        m68k_gil_obtain(ctx);
+        ULONG regs[15] = {};
+        regs[8] = thunk_pc; /* A0 = marker thunk */
+        child_ret = M68KEmu_RunTask(ctx, child_pc, child_stack, regs);
+        m68k_gil_release(ctx);
+        child_done.store(true);
+        std::lock_guard<std::mutex> elk(g_event_mu);
+        g_event_cv.notify_all();
+    });
+
+    wait_blocked_or_done(task_child, child_done);
+    check(g_child_ran_int.load(), "7: child started and ran integer code while engine active");
+    check(is_task_waiting(task_child, SIGF_M68KEMU) && !child_done.load(),
+          "7: child blocked at its first FPU instruction");
+
+    g_audio_gate.release_io();
+    ta.join();
+    tc.join();
+
+    check(child_ret == 55 && !ctx->faulted && d.err_state_count == 0,
+          "7: child completed FPU instruction and returned 55 without ERR_STATE");
+    check(d.fp_log.size() == 1 && d.fp_log[0].fpsr == 0 &&
+          d.fp_log[0].fpcr == 0 && d.fp_log[0].fp0 == UINT64_MAX &&
+          d.fp_log[0].reset_bank && d.fp_log[0].null_frame,
+          "7: child attached with fresh reset FPU state");
+
+    destroy_ctx_clean(ctx);
+    finish_group("group7 child start");
+}
+
+/* ---- Group 8: Reset on reuse and retry after an optional attach fails ----- */
+
+static void group8_fpu_reset_and_retry()
+{
+    M68KEmuLibBase base = {};
+    TestDomain d;
+    g_audio_gate.reset();
+    reset_host_task(main_host_task);
+    auto *ctx = make_ctx(&base, &d);
+
+    const UWORD nop_prog[] = {0x4E71, 0x4E71, 0x4E71};
+    const UWORD thunk_code[] = {0xA000, 0x0000, 0x0000, 0x0000};
+    const UWORD cause_prog[] = {0x4E90, 0x4E75}; /* JSR (A0); RTS */
+    const UWORD fpu_prog[] = {0xF200, 0x0000, 0x702A, 0x4E75};
+    /* Two NOPs give the integer path a slice before Cause, followed by FPU. */
+    const UWORD retry_prog[] = {0x4E71, 0x4E71, 0x4E90, 0xF200, 0x0000, 0x7037, 0x4E75};
+    const UWORD retry_cb[] = {0x4E71, 0x4E71, 0xF200, 0x0000, 0x702A, 0x4E75};
+    const M68KThunkEntry thunks[] = {{6, engine_busy_thunk_Cause}};
+    ULONG run_pc = write_words(ctx, nop_prog, 3);
+    ULONG thunk_pc = write_words(ctx, thunk_code, 4);
+    ULONG cause_pc = write_words(ctx, cause_prog, 2);
+    ULONG fpu_pc = write_words(ctx, fpu_prog, 4);
+    ULONG retry_pc = write_words(ctx, retry_prog, 7);
+    ULONG retry_cb_pc = write_words(ctx, retry_cb, 6);
+    ULONG interrupt = M68KEmu_HeapAlloc(ctx, IRQ_IS_SIZE, MEMF_CLEAR);
+    m68k_write32(ctx, interrupt + IRQ_IS_CODE, fpu_pc);
+    ULONG child_stack = M68KEmu_HeapAlloc(ctx, 4096, MEMF_CLEAR) + 4096;
+    ULONG regs[15] = {};
+    regs[8] = thunk_pc;
+    regs[9] = interrupt;
+
+    ctx->num_libs = 1;
+    ctx->libs[0].jt_start = thunk_pc;
+    ctx->libs[0].m68k_addr = thunk_pc + 6;
+    ctx->libs[0].thunks = thunks;
+    ctx->libs[0].num_thunks = 1;
+
+    HostTask task_a, task_child;
+    ULONG old_id = 0;
+    AROSMoira *slot = nullptr;
+    WorkerThread prime([&] {
+        tls_task = &task_child;
+        m68k_gil_obtain(ctx);
+        M68KEmu_RunTask(ctx, cause_pc, child_stack, regs);
+        slot = static_cast<AROSMoira *>(m68k_ts(ctx)->nest_cpu[0]);
+        if (slot && slot->eng_cpu)
+        {
+            auto *cpu = reinterpret_cast<TestCPU *>(slot->eng_cpu->cpu);
+            old_id = cpu->id;
+            cpu->fpu.fpcr = 0x30;
+            cpu->fpu.fp_significand[0] = 0x800000000000BEEFULL;
+        }
+        m68k_gil_release(ctx);
+    });
+    prime.join();
+    check(old_id && d.fp_log.size() == 1, "8a: child Cause primed an FPU callback slot");
+    size_t before = d.fp_log.size();
+
+    d.mmio_run_pc = run_pc + 2;
+    d.mmio_run_addr = 0xDFF0A8;
+    d.mmio_run_val = 32;
+    g_audio_gate.arm();
+    WorkerThread ta([&] {
+        tls_task = &task_a;
+        m68k_gil_obtain(ctx);
+        {
+            AROSMoira cpu(ctx);
+            setup_cpu_at(cpu, run_pc, ctx->stack_top - 0x200);
+            run_mmio_slice(cpu, run_pc);
+        }
+        m68k_gil_release(ctx);
+    });
+    check(g_audio_gate.wait_for_entry(), "8a: engine call reached Paula WaitIO");
+
+    std::atomic<bool> exit_done{false};
+    bool reused_slot = false;
+    WorkerThread exit_run([&] {
+        tls_task = &task_child;
+        m68k_gil_obtain(ctx);
+        /* Task teardown runs the exit routine on a fresh RunTask CPU. */
+        M68KEmu_RunTask(ctx, cause_pc, child_stack, regs);
+        reused_slot = slot && slot == m68k_ts(ctx)->nest_cpu[0];
+        m68k_gil_release(ctx);
+        exit_done.store(true);
+        std::lock_guard<std::mutex> lk(g_event_mu);
+        g_event_cv.notify_all();
+    });
+    wait_blocked_or_done(task_child, exit_done);
+    check(is_task_waiting(task_child, SIGF_M68KEMU) && g_audio_gate.held(),
+          "8a: exit routine reached Cause before it could attach");
+    g_audio_gate.release_io();
+    ta.join();
+    exit_run.join();
+    check(reused_slot && d.fp_log.size() == before + 1 &&
+          d.fp_log.back().cpu_id != old_id && d.fp_log.back().pc == fpu_pc &&
+          d.fp_log.back().reset_bank && d.fp_log.back().null_frame,
+          "8a: reused slot started on a new CPU with reset registers and a null frame");
+
+    m68k_gil_obtain(ctx);
+    before = d.fp_log.size();
+    ULONG attempts = d.create_attempts;
+    d.fail_creates = 1;
+    ULONG ret = M68KEmu_RunTask(ctx, retry_pc, child_stack, regs);
+    check(d.fail_creates == 0 && d.fp_log.size() == before + 2 &&
+          d.fp_log[before].pc == fpu_pc && d.fp_log[before].reset_bank &&
+          d.fp_log[before].null_frame,
+          "8b: callback of a caller with a failed attach got reset FPU state");
+    check(ret == 55 && d.create_attempts == attempts + 3 && d.fp_log.size() == before + 2 &&
+          d.fp_log[before + 1].pc == retry_pc + 6 && d.fp_log[before + 1].reset_bank,
+          "8c: caller retried create at its own FPU instruction and returned 55");
+
+    before = d.fp_log.size();
+    attempts = d.create_attempts;
+    ULONG runs_before = d.runs;
+    d.fail_creates = 1;
+    {
+        /* This same-task caller has no engine CPU. The callback must replace
+           the slot's CPU, and its first optional create will fail. */
+        AROSMoira outer(ctx);
+        setup_cpu_at(outer, run_pc, child_stack);
+        ret = M68KEmu_Call68k(ctx, &outer, retry_cb_pc, regs);
+    }
+    check(ret == 42 && d.create_attempts == attempts + 2 && d.fp_log.size() == before + 1 &&
+          d.fp_log.back().pc == retry_cb_pc + 4 && d.fp_log.back().reset_bank &&
+          d.fp_log.back().null_frame && d.fp_log.back().runs == runs_before,
+          "8d: callback retried its own failed create at its FPU instruction");
+
+    /* The previous callback used this slot's FPU. With no caller, the next
+       callback should import a cleared bank into the same engine CPU. */
+    auto *main_slot = static_cast<AROSMoira *>(m68k_ts(ctx)->nest_cpu[0]);
+    ULONG slot_id = main_slot && main_slot->eng_cpu
+        ? reinterpret_cast<TestCPU *>(main_slot->eng_cpu->cpu)->id : 0;
+    before = d.fp_log.size();
+    attempts = d.create_attempts;
+    ULONG sets_before = d.state_sets;
+    ret = M68KEmu_Call68k(ctx, nullptr, fpu_pc, regs);
+    check(ret == 42 && slot_id && d.create_attempts == attempts &&
+          d.state_sets == sets_before + 1 && d.fp_log.size() == before + 1 &&
+          d.fp_log.back().cpu_id == slot_id && d.fp_log.back().pc == fpu_pc &&
+          d.fp_log.back().cleared_bank,
+          "8e: callback without a same-task caller reused its CPU with a cleared FPU bank");
+    m68k_gil_release(ctx);
+    check(!ctx->faulted && d.err_state_count == 0, "8: no fault or busy-engine calls");
+    destroy_ctx_clean(ctx);
+    finish_group("group8 FPU reset and retry");
+}
+
 int main()
 {
     group1_fpu_callbacks();
@@ -2040,6 +2408,9 @@ int main()
     group4_fault_and_stop();
     group5_fpu_step_dmacon();
     group5b_deferred_interrupts();
+    group6_int_callback();
+    group7_child_start();
+    group8_fpu_reset_and_retry();
     std::printf("engine busy total: %u checks, %u failed\n", g_total_checks, g_total_failures);
     return g_total_failures ? 1 : 0;
 }

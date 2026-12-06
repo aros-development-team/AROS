@@ -87,6 +87,8 @@ public:
         nested_done = false;
         input_failure = nullptr;
         eng_hold = false;
+        eng_cb_pending = false;
+        eng_cb_outer = nullptr;
         for (int i = 0; i < 8; i++)
             setD(i, regs[i]);
         for (int i = 0; i < 7; i++)
@@ -142,8 +144,10 @@ public:
      * raises an exception, one it cannot fetch) is one execute() here.
      */
     M68KEngineCPURef *eng_cpu = nullptr; /* the engine's CPU for these registers */
-    bool eng_none = false;          /* it could not be made: this CPU stays with the interpreter */
+    bool eng_none = false;          /* create failed: only a required FPU step retries */
     bool eng_hold = false;          /* the instruction at PC is the interpreter's */
+    bool eng_cb_pending = false;    /* callback FPU state has not been seeded yet */
+    const AROSMoira *eng_cb_outer = nullptr; /* suspended caller on this task's stack while in call68k() */
 
     ~AROSMoira() override { engDrop(); }
     AROSMoira(const AROSMoira &) = delete;          /* the engine CPU has one owner */
@@ -167,8 +171,10 @@ public:
         eng_cpu = nullptr;
     }
 
-    bool engAttach()
+    bool engAttach(bool reset = false)
     {
+        if (reset && eng_cpu)
+            engDrop();
         if (eng_cpu)
             return true;
         if (eng_none || !ctx->eng_domain)
@@ -198,6 +204,8 @@ public:
 
     void engFault(const char *what, u32 pc, u32 opcode, const char *text)
     {
+        eng_cb_pending = false;
+        eng_cb_outer = nullptr;
         m68k_engine_say(ctx, "%s: the engine %s at PC %08lx (opcode %04lx%s%s), program stopped",
             m68k_engine_name(ctx), what,
             (unsigned long)pc, (unsigned long)opcode, text[0] ? ": " : "", text);
@@ -284,29 +292,69 @@ public:
         return true;
     }
 
-    bool engAttachFPU()
+    bool engAttachFPU(bool reset = false)
     {
         if (!engWaitIdle("could not attach the FPU CPU", getIRD()))
             return false;
-        if (__atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) == FindTask(NULL) && engAttach())
-            return true;
+        if (__atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) == FindTask(NULL))
+        {
+            eng_none = false;
+            if (engAttach(reset))
+                return true;
+        }
         engFault("could not attach the FPU CPU", getPC0(), getIRD(), "");
         return false;
     }
 
-    bool engInitCallbackFPU(const AROSMoira *outer)
+    void engBeginCallbackFPU(const AROSMoira *outer)
     {
-        if (!engFPU())
+        eng_cb_pending = engFPU();
+        eng_cb_outer = (eng_cb_pending && outer && outer->ctx == ctx && outer->ts == ts) ? outer : nullptr;
+    }
+
+    void engEndCallbackFPU()
+    {
+        eng_cb_pending = false;
+        eng_cb_outer = nullptr;
+    }
+
+    /* Lazily attach and seed a callback's engine CPU on its first engine slice
+       or Line-F FPU step. Follows eng_cb_outer past any intermediate callback
+       that ran integer-only, so a nested callback sees its direct caller's
+       FP registers. A caller without an engine CPU has reset state. */
+    bool engEnsureCallbackFPU(bool required)
+    {
+        if (!eng_cb_pending)
             return true;
-        if (!engAttachFPU())
+        if (!engFPU())
+        {
+            engEndCallbackFPU();
+            return true;
+        }
+        const AROSMoira *src = eng_cb_outer;
+        while (src && src->eng_cb_pending)
+            src = src->eng_cb_outer;
+        /* A caller that has no engine CPU never ran an FPU instruction:
+           its FPU is in the reset state, which only a new engine CPU has.
+           A callback with no caller on this task starts from a cleared
+           state, as before. */
+        bool reset = src && !src->eng_cpu;
+
+        /* engSlice already checked for idle. A Line-F step waits for idle
+           before replacing a reused CPU, so engDrop destroys it at once. */
+        if (!(required ? engAttachFPU(reset) : engAttach(reset)))
             return false;
+        if (reset)
+        {
+            engEndCallbackFPU();
+            return true;
+        }
 
         const struct M68KEngOps *ops = ctx->eng_ops;
         struct M68KEngFPUState state = {};
         state.size_of = sizeof(state);
         state.version = M68KENG_FPU_STATE_V1;
-        if (outer && outer->ctx == ctx && outer->ts == ts &&
-            (!outer->eng_cpu || ops->fpu_get_state(outer->eng_cpu->cpu, &state) != M68KENG_OK))
+        if (src && ops->fpu_get_state(src->eng_cpu->cpu, &state) != M68KENG_OK)
         {
             engFault("could not read the caller's FPU state", getPC0(), getIRD(), "");
             return false;
@@ -320,6 +368,7 @@ public:
             engFault("could not initialize the callback FPU", getPC0(), getIRD(), "");
             return false;
         }
+        engEndCallbackFPU();
         return true;
     }
 
@@ -328,7 +377,7 @@ public:
        engFault() (the instruction is not run), COMPLETED with next_pc. */
     LineFStep engStepLineF(u16 opcode)
     {
-        if (!engAttachFPU())
+        if (eng_cb_pending ? !engEnsureCallbackFPU(true) : !engAttachFPU())
             return LineFStep::FAILED;
         if (!m68k_engine_map(ctx))
         {
@@ -564,7 +613,16 @@ public:
            holds the program's lock makes one */
         if (__atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) != FindTask(NULL))
             return engNo();
-        if (!engAttach())
+        if (eng_cb_pending)
+        {
+            if (!engEnsureCallbackFPU(false))
+            {
+                if (ctx->faulted)
+                    return true;
+                return engNo();
+            }
+        }
+        else if (!engAttach())
         {
             if (!ctx->eng_cpu_said)
             {
@@ -1377,8 +1435,7 @@ static ULONG call68k(struct M68KEmuContext *ctx, AROSMoira *outer, ULONG entry,
     c.startNested(entry, sp, regs, 0x2000 | (ipl << 8));
     if (outer)
         c.setVBR(outer->getVBR());
-    if (!c.engInitCallbackFPU(outer))
-        return 0;
+    c.engBeginCallbackFPU(outer);
 
     ts->nest_depth++;
     unsigned long count = 0;
@@ -1391,6 +1448,7 @@ static ULONG call68k(struct M68KEmuContext *ctx, AROSMoira *outer, ULONG entry,
         {
             m68k_log(ctx, "%s: a callback jumped to %08lx outside its memory",
                      ctx->program_name[0] ? ctx->program_name : "68k program", (unsigned long)pc);
+            c.engEndCallbackFPU();
             ts->nest_depth--;
             return 0;
         }
@@ -1399,6 +1457,7 @@ static ULONG call68k(struct M68KEmuContext *ctx, AROSMoira *outer, ULONG entry,
         count += c.runGuestInstructions(irq_pending);
         poll_clock = (before >> 10) != (count >> 10);
     }
+    c.engEndCallbackFPU();
     ts->nest_depth--;
     if (return_sr && c.nested_done && !ctx->faulted)
         *return_sr = c.getSR();
@@ -1563,8 +1622,6 @@ ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, c
     c.setIRC(m68k_read16(ctx, entry + 2));
     c.nested = true;
     c.ts->running = TRUE;
-    if (c.engFPU() && !c.engAttachFPU())
-        c.ts->running = FALSE;
     while (!c.nested_done && c.ts->running && !ctx->faulted)
     {
         bool irq_pending = c.pollChipsetIRQ(poll_clock);

@@ -538,9 +538,15 @@ This section describes the host side (`m68kemu_engine.c`,
 interpreter CPU (`AROSMoira`): it keeps the registers the thunks read and
 write, takes every exception and interrupt and makes every library call as
 it does without an engine. With the engine selected, each of those objects
-also has an engine CPU, and each of the host's three execution loops (the
-program, a process of the program, a call from native code into 68k code)
-tries an engine slice before it interprets an instruction:
+can also attach an engine CPU (eagerly for the root, lazily on first engine
+slice or FPU instruction for child tasks and callbacks), and each of the
+host's three execution loops (the program, a process of the program, a call
+from native code into 68k code) tries an engine slice before it interprets an
+instruction. If an optional create fails, the same CPU tries again when it
+needs the FPU. When a same-task caller has no engine CPU, its callback
+starts with a fresh engine CPU in the reset FPU state with a null frame.
+A callback without a same-task caller reuses its slot's engine CPU if
+present and imports an all-zero register bank and controls.
 
 - The engine takes over only at a plain instruction boundary: nothing
   pending in the interpreter core (stopped, trace, an interrupt to check),

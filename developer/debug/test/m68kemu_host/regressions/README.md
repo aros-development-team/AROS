@@ -2314,3 +2314,13 @@ wake two waiters, which then do not start; an FPU store to `DMACON` through
 `fpu_step()`, with the retired CPUs, the pending invalidation and the wake-up
 in order; and a VBL request and `Cause()` held until the engine returns.
 Engine exit wakes a guest in `Wait()` to service the pending VBL.
+
+Two more groups check the late attach: an integer callback, in a fresh and in a
+reused slot, returns while the audio wait is still held, and a child task
+starts at once and has the reset FPU state at its first FPU instruction. The
+reused integer slot makes no state transfers, slices or FPU steps. A final
+group checks that a callback whose same-task caller has no engine CPU gets
+a fresh engine CPU with a reset bank and null frame, even in a reused slot.
+It also checks successful retries at the first FPU instruction of a child
+and of a callback, and that a callback without a same-task caller reuses
+its slot's engine CPU and imports a cleared bank.

@@ -280,7 +280,19 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   otherwise with the base profile.
 - **Every CPU stays an `AROSMoira`.** It keeps the registers the thunks use and
   takes every exception, interrupt and library call. With the engine it also has
-  an engine CPU (`ecpu`), made by the task that holds the program lock.
+  an engine CPU (`eng_cpu`), made by the task that holds the program lock. Child
+  tasks (`M68KEmu_RunTask()`) and callbacks (`call68k()`) attach their engine
+  CPU lazily on their first engine slice or FPU instruction rather than at
+  entry. Ordinary integer callbacks and child startup can run on the
+  interpreter while another task is blocked inside an engine MMIO write.
+  A callback keeps a pointer to its suspended caller on the same task's stack
+  only for the duration of `call68k()` (cleared on return or fault), and walks
+  past intermediate callbacks whose FP state has yet to be set up. A same-task
+  caller with no engine CPU has reset FP state. Its callback starts with a
+  fresh engine CPU and a null frame, replacing any engine CPU in the reused
+  slot. A callback without a same-task caller keeps any engine CPU in its
+  slot and imports an all-zero register bank and controls.
+  A failed optional create is retried once when an FPU instruction needs it.
 - **The slice** (`AROSMoira::engSlice()`), tried by the three loops before
   `execute()`: only when nothing is pending in the core (`flags == 0`), no
   interrupt level is asserted or raised and not yet taken, SR is supervisor
