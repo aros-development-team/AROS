@@ -424,6 +424,17 @@ test-bitmap-result-sanitize:
 
 .PHONY: test-bitmap-result test-bitmap-result-sanitize
 
+UPDATE_BITMAP_ARGS ?=
+test: test-update-bitmap test-update-bitmap-sanitize
+
+test-update-bitmap:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_update_bitmap.py" --cc "$(CC)" $(UPDATE_BITMAP_ARGS)
+
+test-update-bitmap-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_update_bitmap.py" --cc "$(CC)" --sanitize $(UPDATE_BITMAP_ARGS)
+
+.PHONY: test-update-bitmap test-update-bitmap-sanitize
+
 ALLOC_RASTER_ARGS ?=
 test: test-alloc-raster test-alloc-raster-sanitize
 

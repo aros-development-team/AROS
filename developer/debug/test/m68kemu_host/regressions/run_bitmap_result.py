@@ -110,7 +110,7 @@ def prepare(source, output):
     constants.append('#define HAS_BITMAP_PLANES ' + str(int(has_planes)))
     for name in ('HIDD_BM_PAD_MAGIC', 'BITMAP_PLANE_CAP'):
         value = re.findall(r'^#define\s+' + name + r'\s+([^\n]+)',
-                           boopsi.read_text(), re.M)
+                           header.read_text() + '\n' + boopsi.read_text(), re.M)
         if value:
             constants.append('#define ' + name + ' ' + value[0])
         elif name == 'HIDD_BM_PAD_MAGIC':

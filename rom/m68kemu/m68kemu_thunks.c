@@ -10448,6 +10448,29 @@ static IPTR thunk_gfx_BitMapScale_m(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+/* -1206: UpdateBitMap(A0=bitmap, D0=x, D1=y, D2=width, D3=height).
+   Native UpdateBitMap() requires a HIDD BitMap (bm->pad == HIDD_BM_PAD_MAGIC).
+   Resolve shadowed, handle and screen BitMaps; refresh mirrored screen planes
+   when given the screen's planar BitMap; ignore non-HIDD planar BitMaps. */
+static IPTR thunk_gfx_UpdateBitMap_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    UWORD x = (UWORD)THUNK_D(0), y = (UWORD)THUNK_D(1);
+    UWORD w = (UWORD)THUNK_D(2), h = (UWORD)THUNK_D(3);
+    struct BitMap scratch, *bm = m68k_bitmap_in(ctx, THUNK_A(0), &scratch);
+
+    if (!bm)
+        return 0;
+    if (bm == &scratch)
+    {
+        if (ctx->plane_base && scratch.Planes[0] == ctx->mem + ctx->plane_base)
+            planar_refresh(ctx, x, y, w, h);
+        return 0;
+    }
+    if (bm->pad == HIDD_BM_PAD_MAGIC)
+        UpdateBitMap(bm, x, y, w, h);
+    return 0;
+}
+
 /* graphics -270: WaitTOF(); the wait of a program that polls instead of reading a port */
 static IPTR thunk_gfx_WaitTOF_m(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -10805,6 +10828,7 @@ const struct M68KThunkEntry m68kemu_thunks_graphics_manual[] = {
     { 954, thunk_gfx_ObtainPen_m },
     { 576, thunk_gfx_FreeColorMap_m },
     { 960, thunk_gfx_GetBitMapAttr_m },
+    { 1206, thunk_gfx_UpdateBitMap_m },
     { 336, thunk_gfx_PolyDraw_m },
     { 510, thunk_gfx_OrRectRegion_m },
     { 504, thunk_gfx_AndRectRegion_m },

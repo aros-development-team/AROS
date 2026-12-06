@@ -2557,3 +2557,18 @@ screens, freed ColorMaps, and `CloseWorkBench()` (while keeping records when
 (`M68KEMU_MAX_PENS`), `ULONG` count saturation, NULL `IntuitionBase` handling,
 and `m68k_pens_cleanup()` idempotence. Pass `--source-root PATH` to test another
 checkout.
+
+## UpdateBitMap() displayable BitMap filter
+
+```sh
+make -C developer/debug/test/m68kemu_host test-update-bitmap
+make -C developer/debug/test/m68kemu_host test-update-bitmap-sanitize
+```
+
+Both targets are part of `test`; `UPDATE_BITMAP_ARGS` passes runner options
+such as `--source-root PATH`. The fixture extracts the active graphics -1206
+thunk (`thunk_gfx_UpdateBitMap_m` or generated fallback) with `m68k_bitmap_in()`
+and verifies that shadowed/handle/screen HIDD BitMaps forward to native
+`UpdateBitMap()`, mirrored screen planar BitMaps call `planar_refresh()`, and
+non-HIDD planar BitMaps, 68k BitMaps, NULL, and truncated pointers make no
+native call.
