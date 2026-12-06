@@ -340,9 +340,29 @@ static LONG mj_prepare_map(struct M68KEngDomain *dom)
     return M68KENG_OK;
 }
 
+/* Minimum bytes an FPU step instruction occupies before the decoder reads
+   step->extension. Non-frame opcodes carry a 16-bit command or displacement
+   word (4 bytes); FSAVE/FRESTORE only have EA extension words for modes 5..7
+   (4 bytes for displacement, index or abs.w, 6 for abs.l). */
+static ULONG mj_fpu_step_bytes(UWORD opcode)
+{
+    unsigned mode, reg;
+
+    if (!mj_fpu_frame(opcode))
+        return 4;
+    mode = (opcode >> 3) & 7u;
+    reg = opcode & 7u;
+    if (mode < 5u)
+        return 2;
+    if (mode == 7u && reg == 1u)
+        return 6;
+    return 4;
+}
+
 static LONG mj_fpu_step(struct M68KEngCPU *c, struct M68KEngFPUStep *step)
 {
     struct M68KEngDomain *dom;
+    ULONG need;
     LONG err;
 
     if (!c || !step)
@@ -356,7 +376,8 @@ static LONG mj_fpu_step(struct M68KEngCPU *c, struct M68KEngFPUStep *step)
         return M68KENG_ERR_STATE;
     if (!dom->fpu_enabled || !mj_fpu_candidate(step->opcode))
         return M68KENG_ERR_UNSUPPORTED;
-    if (step->pc > dom->size - (mj_fpu_frame(step->opcode) ? 2 : 4))
+    need = mj_fpu_step_bytes(step->opcode);
+    if (dom->size < need || step->pc > dom->size - need)
         return M68KENG_ERR_UNSUPPORTED;
     err = mj_prepare_map(dom);
     if (err != M68KENG_OK)
