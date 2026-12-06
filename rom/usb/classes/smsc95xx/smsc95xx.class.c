@@ -677,7 +677,9 @@ AROS_UFH0(void, nEthTask)
                 switch (ioreq->ios2_Req.io_Command) {
                 case S2_CONFIGINTERFACE:
                     smsc_set_macaddr(ncp);
+                    ETH_LOCK(ncp);
                     ncp->ncp_StateFlags |= DDF_CONFIGURED;
+                    ETH_UNLOCK(ncp);
                     if (!(ncp->ncp_StateFlags & DDF_ONLINE))
                         nSetOnline(ncp);
                     ReplyMsg((struct Message *)ioreq);
@@ -697,8 +699,10 @@ AROS_UFH0(void, nEthTask)
                     break;
 
                 case S2_OFFLINE:
+                    ETH_LOCK(ncp);
                     ncp->ncp_StateFlags &= ~DDF_ONLINE;
                     ncp->ncp_StateFlags |= DDF_OFFLINE;
+                    ETH_UNLOCK(ncp);
                     ReplyMsg((struct Message *)ioreq);
                     break;
 
@@ -873,18 +877,19 @@ void nFreeEth(struct NepClassEth *ncp)
 {
     struct IOSana2Req *ioreq;
 
-    Forbid();
+    /* Under the lock: dev.c fails requests for a port without a task */
+    ETH_LOCK(ncp);
     ncp->ncp_Unit.unit_MsgPort.mp_SigTask = NULL;
     ncp->ncp_Unit.unit_MsgPort.mp_Flags = PA_IGNORE;
-    if (ncp->ncp_Unit.unit_MsgPort.mp_SigBit != (UBYTE)-1) {
-        FreeSignal((LONG)ncp->ncp_Unit.unit_MsgPort.mp_SigBit);
-        ncp->ncp_Unit.unit_MsgPort.mp_SigBit = (UBYTE)-1;
-    }
     while ((ioreq = (struct IOSana2Req *)GetMsg(&ncp->ncp_Unit.unit_MsgPort))) {
         ioreq->ios2_Req.io_Error = IOERR_ABORTED;
         ReplyMsg((struct Message *)ioreq);
     }
-    Permit();
+    ETH_UNLOCK(ncp);
+    if (ncp->ncp_Unit.unit_MsgPort.mp_SigBit != (UBYTE)-1) {
+        FreeSignal((LONG)ncp->ncp_Unit.unit_MsgPort.mp_SigBit);
+        ncp->ncp_Unit.unit_MsgPort.mp_SigBit = (UBYTE)-1;
+    }
 
     {
         int slot;
@@ -947,6 +952,11 @@ BOOL nInitHardware(struct NepClassEth *ncp)
 {
     ULONG maclo = 0;
     ULONG machi = 0;
+    UBYTE cfgmac[ETHER_ADDR_SIZE];
+    BOOL configured = (ncp->ncp_StateFlags & DDF_CONFIGURED) ? TRUE : FALSE;
+
+    if (configured)
+        CopyMem(ncp->ncp_MacAddress, cfgmac, ETHER_ADDR_SIZE);
 
     /* A fitted EEPROM has already loaded MAC_ADDRL/H; the Pi has none. */
     if (!smsc_read_reg(ncp, SMSC_MAC_ADDRL, &maclo) && !smsc_read_reg(ncp, SMSC_MAC_ADDRH, &machi)) {
@@ -956,6 +966,9 @@ BOOL nInitHardware(struct NepClassEth *ncp)
         smsc_mac_from_dt(ncp);
     }
     smsc_seed_mac(ncp);
+    /* A rebind keeps the address the stack configured */
+    if (configured)
+        CopyMem(cfgmac, ncp->ncp_MacAddress, ETHER_ADDR_SIZE);
 
     if (smsc_chip_init(ncp) != 0) {
         psdAddErrorMsg(RETURN_FAIL, (STRPTR)libname, "LAN95xx chip initialisation failed");
@@ -971,8 +984,10 @@ BOOL nInitHardware(struct NepClassEth *ncp)
 
 void nSetOnline(struct NepClassEth *ncp)
 {
+    ETH_LOCK(ncp);
     ncp->ncp_StateFlags |= DDF_ONLINE;
     ncp->ncp_StateFlags &= ~DDF_OFFLINE;
+    ETH_UNLOCK(ncp);
 
     nUpdateRXMode(ncp);
 
@@ -1214,10 +1229,13 @@ BOOL nReadPacket(struct NepClassEth *ncp, UBYTE *pktptr, ULONG pktlen)
     while ((worknode = (struct IOSana2Req *)RemHead(&readers))) {
         res = nReadIOReq(ncp, eph, datasize, worknode, TRUE);
         if (res & RXFILTERED) {
-            /* Not for this reader: back on its queue */
+            /* Not for this reader: back on its queue, unless devAbortIO() came meanwhile */
             ETH_LOCK(ncp);
-            AddHead((struct List *)&((struct BufMan *)worknode->ios2_BufferManagement)->bm_RXQueue,
-                    (struct Node *)worknode);
+            if (worknode->ios2_Req.io_Error == IOERR_ABORTED)
+                ReplyMsg((struct Message *)worknode);
+            else
+                AddHead((struct List *)&((struct BufMan *)worknode->ios2_BufferManagement)->bm_RXQueue,
+                        (struct Node *)worknode);
             ETH_UNLOCK(ncp);
         } else if (res & RXBUFERR) {
             bufferr = TRUE;
@@ -1528,11 +1546,23 @@ static void smsc_mac_from_dt(struct NepClassEth *ncp)
 /* Only one unit gets the board MAC; a rebind of that unit keeps it. */
 static BOOL smsc_claim_dt_mac(struct NepClassEth *ncp)
 {
+#if defined(__AROSEXEC_SMP__)
     struct NepClassEth *owner = NULL;
 
     return (__atomic_compare_exchange_n(&ncp->ncp_ClsBase->nh_DTMacUnit, &owner, ncp, FALSE, __ATOMIC_ACQ_REL,
                                         __ATOMIC_ACQUIRE) ||
             owner == ncp);
+#else
+    /* No compare-and-swap on the 68000 */
+    BOOL mine;
+
+    Forbid();
+    if (!ncp->ncp_ClsBase->nh_DTMacUnit)
+        ncp->ncp_ClsBase->nh_DTMacUnit = ncp;
+    mine = (ncp->ncp_ClsBase->nh_DTMacUnit == ncp);
+    Permit();
+    return (mine);
+#endif
 }
 
 static void smsc_set_macaddr(struct NepClassEth *ncp)

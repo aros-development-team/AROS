@@ -35,6 +35,7 @@
 #define RXBUFERR (1 << 1)   /* CopyToBuf failed; replied with an error */
 
 #define ETH_BPS 100000000
+#define ETH_LINK_BPS(ncp) ETH_BPS
 
 /*
  * Per-unit lock for the lists and state shared by the class task and
