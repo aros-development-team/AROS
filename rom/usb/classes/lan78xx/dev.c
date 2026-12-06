@@ -207,6 +207,7 @@ AROS_LH1(BPTR, devClose, AROS_LHA(struct IOSana2Req *, ioreq, A1), DEVBASETYPEPT
          * don't leave dangling ioreqs pointing at memory we're about to
          * free. */
         AbortRW(ncp, bufman, deverror(IOERR_ABORTED, S2WERR_GENERIC_ERROR));
+        AbortList(ncp, &ncp->ncp_EventList, bufman, deverror(IOERR_ABORTED, S2WERR_GENERIC_ERROR));
         Remove((struct Node *)bufman);
         ETH_UNLOCK(ncp);
         FreeVec(bufman);
@@ -285,6 +286,19 @@ AROS_LH0(DEVBASETYPEPTR, devReserved, DEVBASETYPEPTR, base, 4, dev)
  * arrive, or if user abort the request with AbortIO().
  *
  */
+
+/*
+ * Queue a request for the class task, under ncp_Lock. After an unplug the
+ * port has no task and nobody would reply, so return notask instead.
+ */
+static WORD QueueForTask(struct NepClassEth *ncp, struct IOSana2Req *ioreq, WORD notask)
+{
+    if (!ncp->ncp_Unit.unit_MsgPort.mp_SigTask)
+        return notask;
+    ioreq->ios2_Req.io_Flags &= ~IOF_QUICK;
+    PutMsg(&ncp->ncp_Unit.unit_MsgPort, (struct Message *)ioreq);
+    return RC_DONTREPLY;
+}
 
 WORD cmdRead(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
 {
@@ -446,6 +460,7 @@ WORD cmdDeviceQuery(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
 
     CopyMem(&((struct Sana2DeviceQuery *)DeviceQueryBlock)->SizeSupplied, &query->SizeSupplied,
             sizeof(struct Sana2DeviceQuery) - sizeof(ULONG));
+    query->BPS = ETH_LINK_BPS(ncp);
 
     /* Return success */
     return RC_OK;
@@ -488,6 +503,7 @@ WORD cmdGetStationAddress(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
 
 WORD cmdConfigInterface(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
 {
+    WORD ret;
     UWORD cnt;
 
     KPRINTF(1, ("S2_CONFIGINTERFACE ioreq: 0x%p\n", (void *)ioreq));
@@ -510,17 +526,20 @@ WORD cmdConfigInterface(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
         return deverror(S2ERR_BAD_ADDRESS, S2WERR_SRC_ADDRESS);
     }
 
+    if (!ncp->ncp_Unit.unit_MsgPort.mp_SigTask) {
+        ETH_UNLOCK(ncp);
+        return deverror(S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE);
+    }
+
     /* Copy the address */
     for (cnt = 0; cnt < ETHER_ADDR_SIZE; cnt++) {
         ncp->ncp_MacAddress[cnt] = ioreq->ios2_SrcAddr[cnt];
     }
 
     /* Must be queued */
-    ioreq->ios2_Req.io_Flags &= ~IOF_QUICK;
-    PutMsg(&ncp->ncp_Unit.unit_MsgPort, (struct Message *)ioreq);
+    ret = QueueForTask(ncp, ioreq, RC_OK);
     ETH_UNLOCK(ncp);
-    /* Don't reply the ioreq, it's pending */
-    return RC_DONTREPLY;
+    return ret;
 }
 
 WORD cmdAddMulticastAddress(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
@@ -562,6 +581,7 @@ WORD cmdDelMulticastAddresses(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
 
 WORD AddMCastRange(struct NepClassEth *ncp, struct IOSana2Req *ioreq, UBYTE *lower, UBYTE *upper)
 {
+    WORD ret;
     struct MulticastAddressRange *mar;
     WORD cnt;
 
@@ -600,14 +620,10 @@ WORD AddMCastRange(struct NepClassEth *ncp, struct IOSana2Req *ioreq, UBYTE *low
             mar->mar_UseCount = 1;
             AddTail(&ncp->ncp_Multicasts, (struct Node *)mar);
 
+            /* The task rebuilds the filter; a rebind does it too */
+            ret = QueueForTask(ncp, ioreq, RC_OK);
             ETH_UNLOCK(ncp);
-
-            /* Must be queued; the task rebuilds the filter */
-            ioreq->ios2_Req.io_Flags &= ~IOF_QUICK;
-            PutMsg(&ncp->ncp_Unit.unit_MsgPort, (struct Message *)ioreq);
-
-            /* Don't reply the ioreq, it's pending */
-            return RC_DONTREPLY;
+            return ret;
         }
         mar->mar_UseCount++;
         ETH_UNLOCK(ncp);
@@ -622,6 +638,7 @@ WORD AddMCastRange(struct NepClassEth *ncp, struct IOSana2Req *ioreq, UBYTE *low
 
 WORD DelMCastRange(struct NepClassEth *ncp, struct IOSana2Req *ioreq, UBYTE *lower, UBYTE *upper)
 {
+    WORD ret;
     struct MulticastAddressRange *mar;
 
     /* Lock access to list */
@@ -633,15 +650,11 @@ WORD DelMCastRange(struct NepClassEth *ncp, struct IOSana2Req *ioreq, UBYTE *low
         if (mcmp(lower, mar->mar_LowerAddr) && mcmp(upper, mar->mar_UpperAddr)) {
             if (!--mar->mar_UseCount) {
                 Remove((struct Node *)mar);
+                /* The task rebuilds the filter; a rebind does it too */
+                ret = QueueForTask(ncp, ioreq, RC_OK);
                 ETH_UNLOCK(ncp);
                 FreeVec(mar);
-
-                /* Must be queued; the task rebuilds the filter */
-                ioreq->ios2_Req.io_Flags &= ~IOF_QUICK;
-                PutMsg(&ncp->ncp_Unit.unit_MsgPort, (struct Message *)ioreq);
-
-                /* Don't reply the ioreq, it's pending */
-                return RC_DONTREPLY;
+                return ret;
             }
             ETH_UNLOCK(ncp);
             return RC_OK;
@@ -1027,6 +1040,8 @@ WORD cmdReadOrphan(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
 
 WORD cmdOnline(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
 {
+    WORD ret;
+
     KPRINTF(1, ("S2_ONLINE ioreq: 0x%p\n", (void *)ioreq));
 
     ETH_LOCK(ncp);
@@ -1038,16 +1053,12 @@ WORD cmdOnline(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
             return deverror(S2ERR_BAD_STATE, S2WERR_NOT_CONFIGURED);
         }
 
+        ret = QueueForTask(ncp, ioreq, deverror(S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE));
         /* Mark no longer offline */
-        ncp->ncp_StateFlags &= ~DDF_OFFLINE;
-
-        /* Must be queued */
-        ioreq->ios2_Req.io_Flags &= ~IOF_QUICK;
-        PutMsg(&ncp->ncp_Unit.unit_MsgPort, (struct Message *)ioreq);
+        if (ret == RC_DONTREPLY)
+            ncp->ncp_StateFlags &= ~DDF_OFFLINE;
         ETH_UNLOCK(ncp);
-
-        /* Don't reply the ioreq, it's pending */
-        return RC_DONTREPLY;
+        return ret;
     }
 
     ETH_UNLOCK(ncp);
@@ -1058,6 +1069,8 @@ WORD cmdOnline(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
 WORD cmdOffline(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
 
 {
+    WORD ret;
+
     KPRINTF(1, ("S2_OFFLINE ioreq: 0x%p\n", (void *)ioreq));
 
     ETH_LOCK(ncp);
@@ -1076,15 +1089,13 @@ WORD cmdOffline(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
             AbortRW(ncp, ioreq->ios2_BufferManagement, deverror(S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE));
         }
 
-        /* Must be queued */
-        ioreq->ios2_Req.io_Flags &= ~IOF_QUICK;
-        PutMsg(&ncp->ncp_Unit.unit_MsgPort, (struct Message *)ioreq);
+        /* Without a task the flags above are all there is to do */
+        ret = QueueForTask(ncp, ioreq, RC_OK);
         ETH_UNLOCK(ncp);
 
         /* Trigger any OFFLINE events */
         nDoEvent(ncp, S2EVENT_OFFLINE);
-        /* Don't reply the ioreq, it's pending */
-        return RC_DONTREPLY;
+        return ret;
     }
     ETH_UNLOCK(ncp);
 
@@ -1245,6 +1256,9 @@ AROS_LH1(LONG, devAbortIO, AROS_LHA(struct IOSana2Req *, ioreq, A1), DEVBASETYPE
                 }
                 worknode = nextnode;
             }
+            /* In nReadPacket() off its queue: it replies the read instead of requeueing it */
+            if (!nextnode)
+                ioreq->ios2_Req.io_Error = IOERR_ABORTED;
             break;
 
         case S2_READORPHAN:
@@ -1258,7 +1272,7 @@ AROS_LH1(LONG, devAbortIO, AROS_LHA(struct IOSana2Req *, ioreq, A1), DEVBASETYPE
             break;
 
         /* Requests on the unit's port (S2_ONLINE etc.) are left to the task,
-         * which replies them promptly; the port list is under exec's lock. */
+         * or to nFreeEth(); the port list is under exec's lock. */
 
         case S2_ONEVENT:
             AbortReq(ncp, &ncp->ncp_EventList, ioreq);

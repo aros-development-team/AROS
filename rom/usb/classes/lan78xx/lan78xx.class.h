@@ -35,6 +35,8 @@
 #define RXBUFERR (1 << 1)   /* CopyToBuf failed; replied with an error */
 
 #define ETH_BPS 1000000000
+/* S2_DEVICEQUERY: the negotiated speed once the link is up */
+#define ETH_LINK_BPS(ncp) ((ncp)->ncp_LinkUp ? (ULONG)(ncp)->ncp_LinkSpeed * 1000000 : ETH_BPS)
 
 /*
  * Per-unit lock for the lists and state shared by the class task and
