@@ -592,10 +592,13 @@ present and imports an all-zero register bank and controls.
   needs an engine call (`cpu_create`, `fpu_get_state`, `fpu_set_state`,
   `fpu_step`) or enters or restores `Forbid()`/`Disable()` waits on the
   engine's waiter list until the active call leaves, drains retired CPUs,
-  flushes deferred invalidation, and wakes all waiters. No interrupt
-  service starts on another task during that window: a pending request
-  stays pending, and the return of the call wakes the tasks that wait on
-  the chipset.
+  flushes deferred invalidation, and moves those waiters onto `ctx->gil`.
+  The caller yields at its next boundary where it may yield. A callback,
+  `Forbid()`, `Disable()`, an interrupt the task serves, or a nested hold of
+  the lock can delay that boundary. The waiters then get the lock in
+  arrival order behind any task already queued. The caller queues behind
+  all of them. A pending interrupt waits for the active call to return,
+  and that return wakes the tasks that wait on the chipset.
 
 The map (section 4) has the first page as a range written through the host
 (the low-memory guard and the host's stubs), the CIA and custom chip pages

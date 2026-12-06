@@ -114,7 +114,7 @@ BOOL  m68k_eng_wait_idle(struct M68KEmuContext *ctx)
     return __atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) == FindTask(NULL) &&
         !ctx->eng_active && !ctx->faulted;
 }
-void  m68k_eng_wake_waiters(struct M68KEmuContext *) {}
+BOOL  m68k_eng_wake_waiters(struct M68KEmuContext *) { return FALSE; }
 #endif
 void  m68k_planar_touch(struct M68KEmuContext *, ULONG, ULONG) {}
 void  m68k_watchdog_start(struct M68KEmuContext *) {}

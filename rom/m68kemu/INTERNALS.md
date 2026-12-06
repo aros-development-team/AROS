@@ -330,8 +330,14 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   `Wait(SIGF_M68KEMU)`). `m68k_gil_obtain()` waits before restoring a saved
   `Forbid()`/`Disable()` scope for any task other than `ctx->eng_caller`.
   `engLeave()` clears `eng_active`/`eng_caller`, drains `eng_retired`, flushes
-  `eng_invalidate_pending`, and wakes `eng_waiters` in that order. It also
-  wakes chipset waiters if an interrupt was held back. Each interrupt level
+  `eng_invalidate_pending`, moves `eng_waiters` onto the lock queue, and sets
+  `ctx->eng_yield_needed` if it moved any. The main and process loops check it
+  so the caller yields at its next boundary where it may yield. A callback,
+  `Forbid()`, `Disable()`, an interrupt the task serves, or a nested hold of
+  the lock can delay that boundary. The waiters then get the lock in arrival
+  order behind any task already queued, and the caller queues behind all of
+  them. `engLeave()` also wakes chipset waiters if an interrupt was held
+  back. Each interrupt level
   in service records the task that serves it (`irq[level].owner`), so a
   handler that waits does not keep another task from yielding or from
   dropping the lock across audio I/O.

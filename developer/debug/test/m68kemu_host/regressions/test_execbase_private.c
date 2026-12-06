@@ -40,7 +40,7 @@ struct M68KEmuContext
     UBYTE *mem; ULONG mem_size; BOOL low_guard;
     LONG forbid, disable;
     ULONG m68k_sysbase;
-    BOOL eng_active, faulted;
+    BOOL eng_active, eng_yield_needed, faulted;
     struct Task *eng_caller;
     struct M68KEngWaiter *eng_waiters;
 #if HAVE_GIL_WAIT_QUEUE

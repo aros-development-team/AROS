@@ -2320,6 +2320,20 @@ server chain. They also check that the owner keeps the lock during an audio
 wait and when it attempts to yield with another task confirmed queued, while
 a non-owner can give up the lock in both cases.
 
+The caller yields at its next boundary where it may yield. A callback,
+`Forbid()`, `Disable()`, an interrupt the task serves, or a nested hold of the
+lock can delay that boundary. The waiters then get the lock in arrival order
+behind any task already queued, and the caller queues behind all of them.
+The process loop tests this after an audio write in a slice, in a Line-F
+step, and in a callback. The test releases the audio wait once both peers
+have parked. The callback keeps the request set through its
+remaining instructions, and a second callback starts with the request
+already set. Both return before either waiter runs. The first waiter runs a
+short program to its end before the second gets the lock.
+The checks count MMIO slices executed by the double. A separate wait made
+two lock levels deep checks the saved and restored `Forbid()` and `Disable()`
+counts, the published task, and the ExecBase nesting bytes on return.
+
 Two more groups check the late attach: an integer callback, in a fresh and in a
 reused slot, returns while the audio wait is still held, and a child task
 starts at once and has the reset FPU state at its first FPU instruction. The

@@ -254,7 +254,8 @@ public:
             ctx->eng_invalidate_pending = FALSE;
             m68k_engine_invalidate(ctx);
         }
-        m68k_eng_wake_waiters(ctx);
+        if (m68k_eng_wake_waiters(ctx))
+            ctx->eng_yield_needed = TRUE;
         if (ctx->eng_irq_deferred)
         {
             ctx->eng_irq_deferred = FALSE;
@@ -1018,6 +1019,19 @@ public:
         return level != 0 || m68k_chipset_irq_active_for(chip, FindTask(NULL));
     }
 
+    /* Check at each outer loop boundary, even when the periodic yield is
+       not due. A callback leaves this request for its enclosing loop. */
+    void engYieldWaiters()
+    {
+        if (!ctx->eng_yield_needed || ctx->faulted)
+            return;
+        if (ctx->forbid || ctx->disable || m68k_chipset_irq_active_for(&ctx->chipset, FindTask(NULL)) ||
+            ctx->gil.depth != 1)
+            return;
+        ctx->eng_yield_needed = FALSE;
+        m68k_gil_yield(ctx);
+    }
+
     ULONG runGuestInstructions(bool irq_pending)
     {
         ULONG retired;
@@ -1648,6 +1662,8 @@ ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, c
         poll_clock = (before >> 10) != (n >> 10);
         if (gil_poll_due(ctx, before, n))
             m68k_gil_yield(ctx);
+        else
+            c.engYieldWaiters();
     }
     d0 = c.getD(0);
     c.~AROSMoira();
@@ -1862,6 +1878,8 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
             poll_clock = (before >> 10) != (icount >> 10);
             if (gil_poll_due(ctx, before, icount))
                 m68k_gil_yield(ctx);
+            else
+                cpu.engYieldWaiters();
             if ((before >> 20) != (icount >> 20))
             {
                 static ULONG lastpc = 0xFFFFFFFF;

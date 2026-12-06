@@ -103,7 +103,7 @@ struct M68KEmuContext
     ULONG mem_size, m68k_sysbase;
     UWORD forbid, disable, num_shadows;
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[6];
-    BOOL running, faulted, low_guard, trace_calls, trace_end;
+    BOOL running, faulted, low_guard, trace_calls, trace_end, eng_yield_needed;
 };
 
 static void m68k_low_write_trap(struct M68KEmuContext *ctx, ULONG addr, const char *what)

@@ -2309,6 +2309,262 @@ static void group5c_irq_owner_yield()
     finish_group("group5c irq owner isolation");
 }
 
+/* ---- Group 5d: The lock goes to the engine waiters in arrival order ------- */
+
+static IPTR handoff_callback_thunk(M68KEmuContext *ctx, void *cpu)
+{
+    auto *d = reinterpret_cast<TestDomain *>(ctx->eng_domain);
+    ULONG regs[15] = {};
+    ULONG result = M68KEmu_Call68k(ctx, cpu, M68KEmu_GetA(cpu, 1), regs);
+    bool request_on_entry = ctx->eng_yield_needed;
+    ULONG follow_up = M68KEmu_Call68k(ctx, cpu, M68KEmu_GetA(cpu, 2), regs);
+    d->callback_kept_yield_request = request_on_entry && follow_up == 43 && ctx->eng_yield_needed &&
+        __atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) == FindTask(NULL);
+    d->callback_returned = true;
+    return result;
+}
+
+static void group5d_eng_waiter_handoff()
+{
+    enum class Caller { Slice, LineF, Callback };
+    for (Caller caller : {Caller::Slice, Caller::LineF, Caller::Callback})
+    {
+        M68KEmuLibBase base = {};
+        TestDomain d;
+        g_audio_gate.reset();
+        reset_host_task(main_host_task);
+        auto *ctx = make_ctx(&base, &d);
+
+        const UWORD run_prog[] = {0x4E71, 0x4E71, 0x702A, 0x4E75};  /* NOPs, MOVEQ #42, RTS */
+        const UWORD fpu_prog[] = {0xF200, 0x0000, 0x4E71};
+        const UWORD line_f_prog[] = {0xF200, 0x0000, 0x4E71, 0x4E71, 0x702A, 0x4E75};
+        const UWORD call_prog[] = {0x4E90, 0x4E71, 0x4E71, 0x4E71, 0x4E75};  /* JSR (A0), NOPs, RTS */
+        const UWORD thunk_code[] = {0xA000, 0x0000, 0x0000, 0x0000};
+        const UWORD peer_prog[] = {0x4E71, 0x4E71, 0x4E71, 0x702B, 0x4E75};
+        const M68KThunkEntry thunks[] = {{6, handoff_callback_thunk}};
+        ULONG run_pc = write_words(ctx, run_prog, 4);
+        ULONG fpu_pc = write_words(ctx, fpu_prog, 3);
+        ULONG line_f_pc = write_words(ctx, line_f_prog, 6);
+        ULONG call_pc = write_words(ctx, call_prog, 5);
+        ULONG thunk_pc = write_words(ctx, thunk_code, 4);
+        ULONG peer_pc = write_words(ctx, peer_prog, 5);
+        ULONG caller_pc = run_pc;
+        ULONG regs_a[15] = {};
+
+        ctx->num_libs = 1;
+        ctx->libs[0].jt_start = thunk_pc;
+        ctx->libs[0].m68k_addr = thunk_pc + 6;
+        ctx->libs[0].thunks = thunks;
+        ctx->libs[0].num_thunks = 1;
+        regs_a[8] = thunk_pc;
+        regs_a[9] = line_f_pc;
+        regs_a[10] = peer_pc;
+
+        HostTask task_a, task_b, task_c;
+        reset_host_task(task_a);
+        reset_host_task(task_b);
+        reset_host_task(task_c);
+
+        d.mmio_run_pc = run_pc + 2;
+        d.mmio_run_addr = 0xDFF0A8;
+        d.mmio_run_val = 20;
+        d.mmio_run_repeat = 15;
+        if (caller != Caller::Slice)
+        {
+            d.mmio_fpu_pc = line_f_pc;
+            d.mmio_fpu_addr = 0xDFF0A8;
+            d.mmio_fpu_val = 19;
+            if (caller == Caller::LineF)
+            {
+                caller_pc = line_f_pc;
+                d.mmio_run_pc = line_f_pc + 6;
+            }
+            else
+            {
+                caller_pc = call_pc;
+                d.mmio_run_pc = call_pc + 6;
+            }
+        }
+        g_audio_gate.arm(true);
+
+        int order_seq = 0, b_seq = 0, c_seq = 0;
+        ULONG a_result = 0, b_result = 0;
+        ULONG b_mmio_runs = 0, c_mmio_runs = 0;
+        bool b_saw_callback_return = false, c_saw_callback_return = false;
+        bool b_kept_turn = false;
+
+        WorkerThread ta([&] {
+            tls_task = &task_a;
+            m68k_gil_obtain(ctx);
+            a_result = M68KEmu_RunTask(ctx, caller_pc, ctx->stack_top - 0x200, regs_a);
+            m68k_gil_release(ctx);
+            g_audio_gate.finish();
+        });
+        check(g_audio_gate.wait_for_entry_or_finish(), "5d: task A reached the scripted Paula wait");
+
+        std::atomic<bool> b_done{false}, c_done{false};
+        WorkerThread tb([&] {
+            tls_task = &task_b;
+            m68k_gil_obtain(ctx);
+            {
+                AROSMoira cpu_b(ctx);
+                setup_cpu_at(cpu_b, fpu_pc, ctx->stack_top - 0x400);
+                cpu_b.engFallback();
+                b_mmio_runs = d.mmio_runs;
+                b_saw_callback_return = d.callback_returned;
+                b_seq = ++order_seq;
+                cpu_b.engDrop();
+            }
+            ULONG regs[15] = {};
+            b_result = M68KEmu_RunTask(ctx, peer_pc, ctx->stack_top - 0x400, regs);
+            b_kept_turn = c_seq == 0;
+            m68k_gil_release(ctx);
+            publish_checkpoint(b_done);
+        });
+        wait_for_checkpoint([&] { return b_done.load() || is_task_waiting(task_b, SIGF_M68KEMU); });
+        check(is_task_waiting(task_b, SIGF_M68KEMU) && !b_done.load(),
+              "5d: Task B (FPU) queued first on eng_waiters");
+
+        WorkerThread tc([&] {
+            tls_task = &task_c;
+            m68k_gil_obtain(ctx);
+            {
+                AROSMoira cpu_c(ctx);
+                setup_cpu_at(cpu_c, fpu_pc, ctx->stack_top - 0x600);
+                engine_busy_thunk_Forbid(ctx, &cpu_c);
+                c_mmio_runs = d.mmio_runs;
+                c_saw_callback_return = d.callback_returned;
+                c_seq = ++order_seq;
+                engine_busy_thunk_Permit(ctx, &cpu_c);
+                cpu_c.engDrop();
+            }
+            m68k_gil_release(ctx);
+            publish_checkpoint(c_done);
+        });
+        wait_for_checkpoint([&] { return c_done.load() || is_task_waiting(task_c, SIGF_M68KEMU); });
+        check(is_task_waiting(task_c, SIGF_M68KEMU) && !c_done.load(),
+              "5d: Task C (Forbid) queued second on eng_waiters");
+
+        g_audio_gate.release_io();
+        ta.join();
+        tb.join();
+        tc.join();
+
+        check(a_result == 42 && !ctx->faulted && !ctx->eng_fault && d.err_state_count == 0,
+              "5d: the caller returned and both peers finished without an engine fault");
+        check(d.mmio_runs == 16 && d.fpu_steps == (caller == Caller::Slice ? 1U : 2U),
+              "5d: the engine ran all 16 MMIO slices and the expected Line-F steps");
+        check(b_mmio_runs == (caller == Caller::Slice ? 1U : 0U) && c_mmio_runs == b_mmio_runs,
+              "5d: the outer loop handed off at its first boundary before the next MMIO slice");
+        check(b_seq == 1 && c_seq == 2 && b_result == 43 && b_kept_turn,
+              "5d: the waiters ran in arrival order and the first ran its program to the end first");
+        if (caller != Caller::Slice)
+            check(d.saw_active_in_fpu_step && d.saw_caller_in_fpu_step,
+                  "5d: the caller did the blocking write in its Line-F step");
+        if (caller == Caller::Callback)
+            check(d.callback_kept_yield_request && b_saw_callback_return && c_saw_callback_return,
+                  "5d: both callbacks finished with the request set before either waiter ran");
+
+        destroy_ctx_clean(ctx);
+    }
+
+    /* A Line-F wait saves and restores a nested lock and both guest counts. */
+    {
+        M68KEmuLibBase base = {};
+        TestDomain d;
+        g_audio_gate.reset();
+        reset_host_task(main_host_task);
+        auto *ctx = make_ctx(&base, &d);
+
+        const UWORD nop_prog[] = {0x4E71, 0x4E71, 0x4E71};
+        const UWORD fpu_prog[] = {0xF200, 0x0000, 0x4E71};
+        ULONG run_pc = write_words(ctx, nop_prog, 3);
+        ULONG fpu_pc = write_words(ctx, fpu_prog, 3);
+
+        HostTask task_a, task_b;
+        reset_host_task(task_a);
+        reset_host_task(task_b);
+
+        d.mmio_run_pc = run_pc + 2;
+        d.mmio_run_addr = 0xDFF0A8;
+        d.mmio_run_val = 26;
+        g_audio_gate.arm(true);
+
+        WorkerThread ta([&] {
+            tls_task = &task_a;
+            m68k_gil_obtain(ctx);
+            {
+                AROSMoira cpu_a(ctx);
+                setup_cpu_at(cpu_a, run_pc, ctx->stack_top - 0x200);
+                run_mmio_slice(cpu_a, run_pc);
+                cpu_a.engDrop();
+            }
+            m68k_gil_release(ctx);
+            g_audio_gate.finish();
+        });
+        check(g_audio_gate.wait_for_entry_or_finish(), "5d-depth: task A parked in Paula WaitIO");
+
+        std::atomic<bool> b_done{false};
+        ULONG depth_after = 0;
+        LONG forbid_after = -1, disable_after = -1, ts_forbid_after = -1, ts_disable_after = -1;
+        UBYTE idnest_after = 0, tdnest_after = 0;
+        bool published_b = false;
+        WorkerThread tb([&] {
+            tls_task = &task_b;
+            m68k_gil_obtain(ctx);
+            m68k_gil_obtain(ctx); /* nested depth == 2 */
+            auto *ts_b = m68k_ts(ctx);
+            /* Seed two levels each of Forbid and Disable. Disable counts as both internally. */
+            ctx->forbid = 4;
+            ctx->disable = 2;
+            m68k_nest_counts(ctx);
+            {
+                AROSMoira cpu_b(ctx);
+                setup_cpu_at(cpu_b, fpu_pc, ctx->stack_top - 0x400);
+                cpu_b.engFallback();
+                depth_after = ctx->gil.depth;
+                forbid_after = ctx->forbid;
+                disable_after = ctx->disable;
+                ts_forbid_after = ts_b->forbid;
+                ts_disable_after = ts_b->disable;
+                idnest_after = ctx->mem[ctx->m68k_sysbase + M68K_EXECBASE_IDNESTCNT];
+                tdnest_after = ctx->mem[ctx->m68k_sysbase + M68K_EXECBASE_TDNESTCNT];
+                published_b = ctx->this_task == &task_b.task;
+                engine_busy_thunk_Enable(ctx, &cpu_b);
+                engine_busy_thunk_Enable(ctx, &cpu_b);
+                engine_busy_thunk_Permit(ctx, &cpu_b);
+                engine_busy_thunk_Permit(ctx, &cpu_b);
+                cpu_b.engDrop();
+            }
+            m68k_gil_release(ctx);
+            m68k_gil_release(ctx);
+            publish_checkpoint(b_done);
+        });
+        wait_for_checkpoint([&] { return b_done.load() || is_task_waiting(task_b, SIGF_M68KEMU); });
+        check(is_task_waiting(task_b, SIGF_M68KEMU) && !b_done.load(),
+              "5d-depth: nested Task B blocked on eng_waiters");
+        m68k_gil_obtain(ctx);
+        const auto *parked = m68k_ts_find(ctx, &task_b.task);
+        check(ctx->forbid == 0 && ctx->disable == 0 && parked &&
+              parked->forbid == 4 && parked->disable == 2,
+              "5d-depth: both counts were saved in the parked task state");
+        m68k_gil_release(ctx);
+
+        g_audio_gate.release_io();
+        ta.join();
+        tb.join();
+
+        check(depth_after == 2 && forbid_after == 4 && disable_after == 2 &&
+              ts_forbid_after == 0 && ts_disable_after == 0 && !ctx->faulted && d.err_state_count == 0,
+              "5d-depth: the waiter got back depth two and both counts and cleared its saved counts");
+        check(published_b && idnest_after == 1 && tdnest_after == 1,
+              "5d-depth: the waiter was published with both ExecBase nesting bytes restored");
+        destroy_ctx_clean(ctx);
+    }
+
+    finish_group("group5d eng waiter handoff");
+}
+
 /* ---- Group 6: Integer callback while engine is out in Paula MMIO write ---- */
 
 static void group6_int_callback()
@@ -2686,6 +2942,7 @@ int main()
     group5_fpu_step_dmacon();
     group5b_deferred_interrupts();
     group5c_irq_owner_yield();
+    group5d_eng_waiter_handoff();
     group6_int_callback();
     group7_child_start();
     group8_fpu_reset_and_retry();
