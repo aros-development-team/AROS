@@ -52,7 +52,7 @@
  * register reads; these give roughly half a second / two seconds. */
 #define HVS_SPIN_LATCH  5000000
 #define HVS_SPIN_HOLD   10000000
-#define HVS_SPIN_PROBEBIT 100000    /* ~2-4 frames per probed INTEN bit */
+#define HVS_PROBE_US    60000       /* per probed INTEN bit, >= 3 frames at 50 Hz */
 #define HVS_SPIN_FLIP   500000      /* flip-latch wait bound, ~3 frames */
 
 /* Every register below is VideoCore IV's; HVS5/HVS6 have their own
@@ -1145,7 +1145,7 @@ static void hvs_vsync_start(struct vc4_hvs_state *st)
         ULONG vertb = pv_rd(VC4_PV2_BASE, PV_VERTB);
         ULONG vtot = (verta & 0xffff) + (verta >> 16)
                    + (vertb & 0xffff) + (vertb >> 16);
-        ULONG line_max = 0, expect;
+        ULONG line_max = 0, expect, t0;
 
         bug("[VC4HVS] vsync: per-bit IRQ probe, vtot=%u\n", vtot);
 
@@ -1155,7 +1155,9 @@ static void hvs_vsync_start(struct vc4_hvs_state *st)
             st->hvs_VSyncMask = 1UL << b;       /* handler counts this bit */
             pv_wr(VC4_PV2_BASE, PV_INTSTAT, 0x3ff);
             pv_wr(VC4_PV2_BASE, PV_INTEN, 1UL << b);
-            for (i = 0; i < HVS_SPIN_PROBEBIT; i++)
+            t0 = hvs_now_us();
+            for (i = 0; i < HVS_SPIN_LATCH
+                        && hvs_now_us() - t0 < HVS_PROBE_US; i++)
                 (void)pv_rd(VC4_PV2_BASE, PV_STAT);     /* pace */
             pv_wr(VC4_PV2_BASE, PV_INTEN, 0);
             pv_wr(VC4_PV2_BASE, PV_INTSTAT, 0x3ff);
