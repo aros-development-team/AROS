@@ -20,30 +20,36 @@
 
 #include <fdt.h>
 
+#include <string.h>
+
 #include "dwmac.h"
 
-/*
- * The parts this driver can drive. A 3.x core answers to "snps,dwmac"
- * as well but has a different register map, so only the generations
- * sharing the 4.x/5.x layout are listed.
- */
-static CONST_STRPTR const dwmac_compatible[] =
-{
+/* The unversioned "snps,dwmac" cannot distinguish the register layouts. */
+static const CONST_STRPTR dwmac_matches[] = {
     "snps,dwmac-5.10a",
     "snps,dwmac-5.00a",
     "snps,dwmac-4.20a",
     "snps,dwmac-4.10a",
-    "snps,dwmac-4.00",
-    NULL
+    "snps,dwmac-4.00"
 };
+
+#define DWMAC_P4_GMAC_COMPATIBLE "espressif,esp32p4-gmac"
+#define DWMAC_P4_GMAC_VERSION    "snps,dwmac-3.70a"
+#define DWMAC_P4_CLIC_COMPATIBLE "espressif,esp32p4-clic"
+/* Exclusive end of the last GMAC3 DMA register used at offset 0x101c. */
+#define DWMAC_GMAC3_REG_SIZE_MIN   0x1020
 
 static fdt_node_t dwmac_findphandle(ULONG phandle)
 {
     fdt_node_t n;
 
+    if (!phandle)
+        return FDT_NONE;
+
     for (n = FDT_Root(); n != FDT_NONE; n = FDT_NextNode(n))
     {
-        if (FDT_GetPropU32(n, "phandle", 0) == phandle)
+        if (FDT_GetPropU32(n, "phandle", 0) == phandle ||
+            FDT_GetPropU32(n, "linux,phandle", 0) == phandle)
             return n;
     }
     return FDT_NONE;
@@ -93,47 +99,153 @@ static ULONG dwmac_csrclock(fdt_node_t node)
     return 0;
 }
 
-/*
- * The PHY hangs off an mdio child node; its "reg" is the address to
- * talk to it on. Absent that, address 0 is the usual place and probing
- * will find out soon enough.
- */
-static ULONG dwmac_phyaddress(fdt_node_t node)
-{
-    fdt_node_t n;
-    ULONG depth = 0;
-
-    for (n = FDT_NextNode(node); n != FDT_NONE; n = FDT_NextNode(n))
-    {
-        UQUAD addr = 0, size = 0;
-
-        if (FDT_HasProp(n, "compatible") &&
-            FDT_IsCompatible(n, "snps,dwmac-mdio"))
-        {
-            depth = 1;
-            continue;
-        }
-
-        if (depth && FDT_HasProp(n, "reg") &&
-            FDT_GetReg(n, 0, &addr, &size))
-            return (ULONG)addr;
-
-        if (depth)
-            break;
-    }
-
-    return 0;
-}
-
 static BOOL dwmac_enabled(fdt_node_t node)
 {
     CONST_STRPTR status = FDT_GetPropStr(node, "status");
 
-    /* Absent means usable; anything but "ok"/"okay" means it is not */
+    /* Absent means usable; anything but "ok"/"okay" means it is not. */
     if (!status)
         return TRUE;
 
-    return (status[0] == 'o' && status[1] == 'k');
+    return !strcmp(status, "ok") || !strcmp(status, "okay");
+}
+
+static BOOL dwmac_phyaddr(fdt_node_t phy, ULONG *phyAddr)
+{
+    UQUAD addr, size;
+
+    if (!FDT_GetReg(phy, 0, &addr, &size) || addr > 31)
+        return FALSE;
+
+    *phyAddr = (ULONG)addr;
+    return TRUE;
+}
+
+/*
+ * Honor an explicit phy-handle when present. P4 firmware can also identify
+ * its PHY by having exactly one enabled MDIO child. Keep the older first-PHY
+ * fallback for GMAC4/5, and use address zero when the tree has no usable PHY.
+ */
+static BOOL dwmac_phyaddress(fdt_node_t node, BOOL singleFallback,
+                             ULONG *phyAddr)
+{
+    const ULONG *handle;
+    ULONG len = 0, phandle = 0, found = 0, candidate = 0;
+    fdt_node_t phy, mdio, selected = FDT_NONE;
+
+    handle = FDT_GetProp(node, "phy-handle", &len);
+    if (handle)
+    {
+        if (len != 4)
+            return FALSE;
+
+        phandle = (ULONG)FDT_ReadCells(handle, 1);
+        selected = dwmac_findphandle(phandle);
+        if (selected == FDT_NONE || !dwmac_enabled(selected))
+            return FALSE;
+    }
+
+    for (mdio = FDT_FirstChild(node); mdio != FDT_NONE;
+         mdio = FDT_NextSibling(mdio))
+    {
+        if (!FDT_IsCompatible(mdio, "snps,dwmac-mdio") ||
+            !dwmac_enabled(mdio))
+            continue;
+
+        for (phy = FDT_FirstChild(mdio); phy != FDT_NONE;
+             phy = FDT_NextSibling(phy))
+        {
+            if (!dwmac_enabled(phy))
+                continue;
+
+            if (selected != FDT_NONE)
+            {
+                if (phy == selected)
+                    return dwmac_phyaddr(phy, phyAddr);
+                continue;
+            }
+
+            /* GMAC4/5 retain their legacy skip-over-missing-reg fallback. */
+            if (!singleFallback && !FDT_HasProp(phy, "reg"))
+                continue;
+
+            if (!dwmac_phyaddr(phy, &candidate))
+            {
+                if (singleFallback)
+                    return FALSE;
+                continue;
+            }
+
+            if (!singleFallback)
+            {
+                *phyAddr = candidate;
+                return TRUE;
+            }
+
+            found++;
+            if (found > 1)
+                return FALSE;
+        }
+    }
+
+    if (selected != FDT_NONE)
+        return FALSE;
+
+    *phyAddr = found ? candidate : 0;
+    return TRUE;
+}
+
+static BOOL dwmac_p4_irq(fdt_node_t node, ULONG *irq)
+{
+    fdt_node_t root, parent;
+    const ULONG *prop;
+    ULONG len, phandle;
+
+    /* P4's generated tree inherits its one-cell CLIC from the root. */
+    root = FDT_Root();
+    if (!FDT_IsCompatible(root, "espressif,esp32p4"))
+        return FALSE;
+
+    prop = FDT_GetProp(node, "interrupt-parent", &len);
+    if (!prop)
+        prop = FDT_GetProp(root, "interrupt-parent", &len);
+    if (!prop || len != 4)
+        return FALSE;
+
+    phandle = (ULONG)FDT_ReadCells(prop, 1);
+    parent = dwmac_findphandle(phandle);
+    if (parent == FDT_NONE ||
+        !dwmac_enabled(parent) ||
+        !FDT_IsCompatible(parent, DWMAC_P4_CLIC_COMPATIBLE) ||
+        FDT_GetPropU32(parent, "#interrupt-cells", 0) != 1)
+        return FALSE;
+
+    prop = FDT_GetProp(node, "interrupts", &len);
+    if (!prop || len != 4)
+        return FALSE;
+
+    *irq = (ULONG)FDT_ReadCells(prop, 1);
+    return TRUE;
+}
+
+static fdt_node_t dwmac_find_p4_gmac(void)
+{
+    fdt_node_t root, node;
+
+    root = FDT_Root();
+    if (!FDT_IsCompatible(root, "espressif,esp32p4"))
+        return FDT_NONE;
+
+    for (node = FDT_FirstChild(root); node != FDT_NONE;
+         node = FDT_NextSibling(node))
+    {
+        if (dwmac_enabled(node) &&
+            FDT_IsCompatible(node, DWMAC_P4_GMAC_COMPATIBLE) &&
+            FDT_IsCompatible(node, DWMAC_P4_GMAC_VERSION))
+            return node;
+    }
+
+    return FDT_NONE;
 }
 
 #undef UtilityBase
@@ -157,42 +269,85 @@ BOOL DWMAC_Discover(struct DWMACBase *base, struct dwmac_hw *hw)
         return FALSE;
     }
 
-    for (i = 0; dwmac_compatible[i]; i++)
+    for (i = 0; i < sizeof(dwmac_matches) / sizeof(dwmac_matches[0]); ++i)
     {
-        node = FDT_FindCompatible(FDT_Root(), dwmac_compatible[i]);
+        node = FDT_NONE;
+        do {
+            node = FDT_FindCompatible(node, dwmac_matches[i]);
+        } while (node != FDT_NONE && !dwmac_enabled(node));
         if (node != FDT_NONE)
             break;
     }
-
+    if (node != FDT_NONE)
+        hw->gmac3 = FALSE;
+    else
+    {
+        node = dwmac_find_p4_gmac();
+        if (node != FDT_NONE)
+            hw->gmac3 = TRUE;
+    }
     if (node == FDT_NONE)
     {
-        D(bug("[dwmac] no controller of a generation this drives\n");)
+        D(bug("[dwmac] no enabled controller with a supported register map\n");)
         return FALSE;
     }
-
-    if (!dwmac_enabled(node))
-    {
-        D(bug("[dwmac] %s is disabled\n", FDT_NodeName(node));)
-        return FALSE;
-    }
-
     if (!FDT_GetReg(node, 0, &addr, &size) || !addr || !size)
     {
         D(bug("[dwmac] %s has no registers\n", FDT_NodeName(node));)
         return FALSE;
     }
 
+    if (hw->gmac3 &&
+        (FDT_ParentAddressCells(node) != 1 ||
+         addr > 0xffffffffULL || size < DWMAC_GMAC3_REG_SIZE_MIN ||
+         size > 0xffffffffULL || size > 0x100000000ULL - addr))
+    {
+        D(bug("[dwmac] %s has an unsupported P4 register range\n",
+              FDT_NodeName(node));)
+        return FALSE;
+    }
+
+    if (hw->gmac3)
+    {
+        if (!dwmac_p4_irq(node, &hw->irq))
+        {
+            D(bug("[dwmac] %s has an unsupported P4 interrupt encoding\n",
+                  FDT_NodeName(node));)
+            return FALSE;
+        }
+    }
+    else
+    {
+        /* First cell of "interrupts" is the source at the controller. */
+        hw->irq = 0;
+        prop = FDT_GetProp(node, "interrupts", &len);
+        if (prop && len >= 4)
+            hw->irq = (ULONG)FDT_ReadCells(&prop[0], 1);
+    }
+
     hw->phys = (IPTR)addr;
     hw->size = (IPTR)size;
 
-    /* First cell of "interrupts" is the source at the controller */
-    hw->irq = 0;
-    prop = FDT_GetProp(node, "interrupts", &len);
-    if (prop && len >= 4)
-        hw->irq = (ULONG)FDT_ReadCells(&prop[0], 1);
-
-    hw->phyAddr = dwmac_phyaddress(node);
+    if (!dwmac_phyaddress(node, hw->gmac3, &hw->phyAddr))
+    {
+        D(bug("[dwmac] %s has an ambiguous or invalid PHY description\n",
+              FDT_NodeName(node));)
+        return FALSE;
+    }
     hw->csrClock = dwmac_csrclock(node);
+
+    hw->maxSpeed = 1000;
+    if (hw->gmac3)
+    {
+        CONST_STRPTR mode = FDT_GetPropStr(node, "phy-mode");
+        hw->maxSpeed = FDT_GetPropU32(node, "max-speed", 1000);
+        if (hw->maxSpeed != 10 && hw->maxSpeed != 100 && hw->maxSpeed != 1000)
+            hw->maxSpeed = 1000;
+        if (mode && !strcmp(mode, "rmii") && hw->maxSpeed > 100)
+            hw->maxSpeed = 100;
+        hw->rxFifo = FDT_GetPropU32(node, "rx-fifo-depth", 0);
+        hw->txFifo = FDT_GetPropU32(node, "tx-fifo-depth", 0);
+    }
 
     /* Firmware sometimes leaves the address it used in the tree */
     hw->haveMacAddr = FALSE;

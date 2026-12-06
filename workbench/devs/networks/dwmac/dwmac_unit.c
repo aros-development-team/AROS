@@ -22,6 +22,7 @@
 #include <proto/utility.h>
 #include <proto/dos.h>
 
+#include "dwmac.h"
 #include "dwmac_unit_hw.h"
 
 #undef UtilityBase
@@ -36,6 +37,12 @@ static void DWMAC_UnitTask(void);
 #define DWMAC_TASK_STACK 32768
 
 /* == small helpers ====================================================== */
+
+static ULONG dwmac_next_index(ULONG index, ULONG count)
+{
+    index++;
+    return (index == count) ? 0 : index;
+}
 
 static BOOL dwmac_sameaddr(const UBYTE *a, const UBYTE *b)
 {
@@ -274,7 +281,7 @@ void DWMAC_CopyPacket(struct DWMACBase *base, struct DWMACUnit *unit,
 }
 
 void DWMAC_RXPacket(struct DWMACBase *base, struct DWMACUnit *unit,
-                           struct eth_frame *frame, ULONG length)
+                    struct eth_frame *frame, ULONG length)
 {
     struct Opener *opener, *opener_tail;
     struct IOSana2Req *request, *request_tail;
@@ -357,19 +364,18 @@ void DWMAC_RXPacket(struct DWMACBase *base, struct DWMACUnit *unit,
 
 /* == the transmit ring ================================================== */
 
-static AROS_INTH1(DWMAC_TXIntF, struct DWMACUnit *, unit)
+static void dwmac_transmit(struct DWMACUnit *unit)
 {
-    AROS_INTFUNC_INIT
-
     struct DWMACBase *base = unit->dwu_Base;
     struct MsgPort *port = unit->dwu_RequestPorts[WRITE_QUEUE];
     const struct DWMACUnitOps *ops = unit->dwu_Ops;
+    ULONG tx_count = ops->tx_count;
     BOOL proceed = TRUE;
 
     while (proceed && !IsListEmpty(&port->mp_MsgList))
     {
         ULONG slot = unit->dwu_TXHead;
-        ULONG next = (slot + 1) % DWMAC_TXDESC;
+        ULONG next = dwmac_next_index(slot, tx_count);
         UBYTE *buffer = unit->dwu_TXBuf + slot * unit->dwu_BufSize;
         struct IOSana2Req *request;
         struct Opener *opener;
@@ -470,12 +476,27 @@ static AROS_INTH1(DWMAC_TXIntF, struct DWMACUnit *, unit)
     {
         port->mp_Flags = PA_IGNORE;
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
-        if ((unit->dwu_TXHead + 1) % DWMAC_TXDESC != unit->dwu_TXTail)
+        if (dwmac_next_index(unit->dwu_TXHead, tx_count) != unit->dwu_TXTail)
         {
             port->mp_Flags = PA_SOFTINT;
             Cause(&unit->dwu_TXInt);
         }
     }
+}
+
+static AROS_INTH1(DWMAC_TXIntF, struct DWMACUnit *, unit)
+{
+    AROS_INTFUNC_INIT
+
+    if (unit->dwu_HW->gmac3)
+    {
+        DWMAC_SpinLock(unit->dwu_Base, &unit->dwu_DMAGate);
+        if (unit->dwu_DMARunning)
+            dwmac_transmit(unit);
+        DWMAC_SpinUnlock(unit->dwu_Base, &unit->dwu_DMAGate);
+    }
+    else
+        dwmac_transmit(unit);
 
     return FALSE;
 
@@ -498,13 +519,13 @@ static void DWMAC_TXComplete(struct DWMACUnit *unit)
         if (error)
             unit->dwu_SpecialStats[S2SS_ETHERNET_RETRIES & 0xffff]++;
 
-        unit->dwu_TXTail = (slot + 1) % DWMAC_TXDESC;
+        unit->dwu_TXTail = dwmac_next_index(slot, ops->tx_count);
     }
 
     /* Publish the freed slots before looking at the port (see DWMAC_TXIntF) */
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     if (port->mp_Flags == PA_IGNORE &&
-        (unit->dwu_TXHead + 1) % DWMAC_TXDESC != unit->dwu_TXTail)
+        dwmac_next_index(unit->dwu_TXHead, ops->tx_count) != unit->dwu_TXTail)
     {
         port->mp_Flags = PA_SOFTINT;
         Cause(&unit->dwu_TXInt);
@@ -518,7 +539,25 @@ static AROS_INTH1(DWMAC_IntHandlerF, struct DWMACUnit *, unit)
     AROS_INTFUNC_INIT
 
     struct DWMACBase *base = unit->dwu_Base;
-    ULONG events = unit->dwu_Ops->interrupt(unit);
+    ULONG events;
+
+    if (unit->dwu_HW->gmac3)
+    {
+        DWMAC_SpinLock(base, &unit->dwu_DMAGate);
+        if (!unit->dwu_DMARunning)
+            goto done;
+    }
+    events = unit->dwu_Ops->interrupt(unit);
+    if ((events & DWMAC_IRQ_FATAL) && unit->dwu_HW->gmac3)
+    {
+        /* Do not touch descriptors from the failed engine. The unit task
+         * drains requests and stops DMA under the normal request semaphore. */
+        DWMAC_GMAC3MaskInterrupts(unit);
+        unit->dwu_DMARunning = FALSE;
+        __atomic_store_n(&unit->dwu_DMAFault, TRUE, __ATOMIC_RELEASE);
+        Signal(unit->dwu_Task, SIGBREAKF_CTRL_E);
+        goto done;
+    }
 
     if (events & DWMAC_IRQ_RX_OVERRUN)
         unit->dwu_Stats.Overruns++;
@@ -529,6 +568,9 @@ static AROS_INTH1(DWMAC_IntHandlerF, struct DWMACUnit *, unit)
     if (events & DWMAC_IRQ_FATAL)
         DWMAC_ReportEvents(base, unit, S2EVENT_ERROR | S2EVENT_HARDWARE);
 
+done:
+    if (unit->dwu_HW->gmac3)
+        DWMAC_SpinUnlock(base, &unit->dwu_DMAGate);
     return FALSE;
 
     AROS_INTFUNC_EXIT
@@ -536,9 +578,23 @@ static AROS_INTH1(DWMAC_IntHandlerF, struct DWMACUnit *, unit)
 
 /* == bringing the interface up and down ================================= */
 
-void DWMAC_GoOnline(struct DWMACBase *base, struct DWMACUnit *unit)
+BOOL DWMAC_GoOnline(struct DWMACBase *base, struct DWMACUnit *unit)
 {
     struct dwmac_hw *hw = unit->dwu_HW;
+
+    if (hw->gmac3)
+    {
+        /* A fresh reset also resets the internal descriptor cursors and
+         * discards any pre-offline FIFO contents. Nothing can use the rings
+         * until start below publishes them to the new DMA run. */
+        if (!DWMAC_HWInit(hw))
+        {
+            unit->dwu_DMAStopFailed = TRUE;
+            return FALSE;
+        }
+        unit->dwu_DMAStopFailed = FALSE;
+        unit->dwu_Ops->init_rings(unit);
+    }
 
     unit->dwu_Stats.PacketsSent = 0;
     unit->dwu_Stats.PacketsReceived = 0;
@@ -551,24 +607,48 @@ void DWMAC_GoOnline(struct DWMACBase *base, struct DWMACUnit *unit)
     unit->dwu_Ops->set_filter(unit, (unit->dwu_Flags & IFF_PROMISC) != 0);
     unit->dwu_Ops->set_speed(unit, unit->dwu_SpeedMbps,
                              unit->dwu_FullDuplex);
+    if (hw->gmac3)
+    {
+        DWMAC_SpinLock(base, &unit->dwu_DMAGate);
+        unit->dwu_RequestPorts[WRITE_QUEUE]->mp_Flags = PA_SOFTINT;
+        unit->dwu_DMARunning = TRUE;
+    }
     unit->dwu_Ops->start(unit);
-
     unit->dwu_Flags |= IFF_UP;
+    if (hw->gmac3)
+        DWMAC_SpinUnlock(base, &unit->dwu_DMAGate);
 
     D(bug("[dwmac] online, %u Mbit %s duplex%s\n", unit->dwu_SpeedMbps,
           unit->dwu_FullDuplex ? "full" : "half",
           unit->dwu_LinkUp ? "" : " (link still negotiating)");)
 
     DWMAC_ReportEvents(base, unit, S2EVENT_ONLINE);
+    return TRUE;
 }
 
-void DWMAC_GoOffline(struct DWMACBase *base, struct DWMACUnit *unit)
+BOOL DWMAC_GoOffline(struct DWMACBase *base, struct DWMACUnit *unit)
 {
     struct IOSana2Req *request;
 
-    unit->dwu_Flags &= ~IFF_UP;
+    ULONG events = S2EVENT_OFFLINE;
 
-    unit->dwu_Ops->stop(unit);
+    unit->dwu_Flags &= ~IFF_UP;
+    if (unit->dwu_HW->gmac3)
+    {
+        DWMAC_SpinLock(base, &unit->dwu_DMAGate);
+        unit->dwu_DMARunning = FALSE;
+        unit->dwu_RequestPorts[WRITE_QUEUE]->mp_Flags = PA_IGNORE;
+        DWMAC_GMAC3MaskInterrupts(unit);
+        if (__atomic_exchange_n(&unit->dwu_DMAFault, FALSE, __ATOMIC_ACQ_REL))
+            events |= S2EVENT_ERROR | S2EVENT_HARDWARE;
+        DWMAC_SpinUnlock(base, &unit->dwu_DMAGate);
+    }
+
+    /* After an incomplete reset the status register alone cannot prove idle. */
+    if (unit->dwu_DMAStopFailed)
+        unit->dwu_DMAStopFailed = !DWMAC_HWInit(unit->dwu_HW);
+    else
+        unit->dwu_DMAStopFailed = !unit->dwu_Ops->stop(unit);
 
     while ((request = (struct IOSana2Req *)
                 GetMsg(unit->dwu_RequestPorts[WRITE_QUEUE])) != NULL)
@@ -578,7 +658,10 @@ void DWMAC_GoOffline(struct DWMACBase *base, struct DWMACUnit *unit)
         ReplyMsg((APTR)request);
     }
 
-    DWMAC_ReportEvents(base, unit, S2EVENT_OFFLINE);
+    if (unit->dwu_DMAStopFailed)
+        events |= S2EVENT_ERROR | S2EVENT_HARDWARE;
+    DWMAC_ReportEvents(base, unit, events);
+    return !unit->dwu_DMAStopFailed;
 }
 
 void DWMAC_FlushUnit(struct DWMACBase *base, struct DWMACUnit *unit,
@@ -590,6 +673,8 @@ void DWMAC_FlushUnit(struct DWMACBase *base, struct DWMACUnit *unit,
 
     for (i = 0; i <= last_queue; i++)
     {
+        if (!unit->dwu_RequestPorts[i])
+            continue;
         while ((request = (struct IOSana2Req *)
                     GetMsg(unit->dwu_RequestPorts[i])) != NULL)
         {
@@ -611,7 +696,7 @@ void DWMAC_FlushUnit(struct DWMACBase *base, struct DWMACUnit *unit,
 
 /* == the unit process =================================================== */
 
-static void DWMAC_CheckLink(struct DWMACBase *base, struct DWMACUnit *unit)
+static void DWMAC_CheckLink(struct DWMACUnit *unit)
 {
     ULONG mbps = unit->dwu_SpeedMbps;
     BOOL fullduplex = unit->dwu_FullDuplex;
@@ -635,8 +720,6 @@ static void DWMAC_CheckLink(struct DWMACBase *base, struct DWMACUnit *unit)
     D(bug("[dwmac] link %s, %u Mbit %s duplex\n", up ? "up" : "down",
           mbps, fullduplex ? "full" : "half");)
 }
-
-
 
 static void DWMAC_UnitTask(void)
 {
@@ -677,10 +760,18 @@ static void DWMAC_UnitTask(void)
 
     while (running)
     {
-        sigs = Wait(inputsig | timersig | SIGBREAKF_CTRL_C);
+        sigs = Wait(inputsig | timersig | SIGBREAKF_CTRL_C | SIGBREAKF_CTRL_E);
 
         if (sigs & SIGBREAKF_CTRL_C)
             running = FALSE;
+
+        if (sigs & SIGBREAKF_CTRL_E)
+        {
+            ObtainSemaphore(&unit->dwu_Lock);
+            if (__atomic_load_n(&unit->dwu_DMAFault, __ATOMIC_ACQUIRE))
+                DWMAC_GoOffline(base, unit);
+            ReleaseSemaphore(&unit->dwu_Lock);
+        }
 
         if (sigs & inputsig)
         {
@@ -698,7 +789,8 @@ static void DWMAC_UnitTask(void)
                 timerpending = FALSE;
 
                 ObtainSemaphore(&unit->dwu_Lock);
-                DWMAC_CheckLink(base, unit);
+                if (!unit->dwu_DMAStopFailed)
+                    DWMAC_CheckLink(unit);
                 ReleaseSemaphore(&unit->dwu_Lock);
 
                 if (running)
@@ -771,6 +863,7 @@ static BOOL dwmac_validmac(const UBYTE *addr)
 static void DWMAC_ConfigMTU(struct DWMACUnit *unit)
 {
     ULONG mtu = ETH_MTU;
+    ULONG max_mtu = unit->dwu_Ops->max_mtu;
     struct Library *DOSBase;
 
     if ((DOSBase = OpenLibrary((CONST_STRPTR)"dos.library", 36)) != NULL)
@@ -792,14 +885,17 @@ static void DWMAC_ConfigMTU(struct DWMACUnit *unit)
         CloseLibrary(DOSBase);
     }
 
-    if (mtu > DWMAC_MAX_MTU)
+    if (mtu > max_mtu)
     {
         D(bug("[dwmac] MTU %lu exceeds maximum %lu - clamping\n",
-              (unsigned long)mtu, (unsigned long)DWMAC_MAX_MTU);)
-        mtu = DWMAC_MAX_MTU;
+              (unsigned long)mtu, (unsigned long)max_mtu);)
+        mtu = max_mtu;
     }
 
-    mtu = unit->dwu_Ops->limit_mtu(unit, mtu);
+    if (unit->dwu_Ops->limit_mtu)
+    {
+        mtu = unit->dwu_Ops->limit_mtu(unit, mtu);
+    }
 
     unit->dwu_MTU      = mtu;
     unit->dwu_FrameMax = mtu + ETH_HEADERSIZE + ETH_CRCSIZE;
@@ -812,6 +908,13 @@ static void DWMAC_ConfigMTU(struct DWMACUnit *unit)
           (unsigned long)unit->dwu_BufSize);)
 }
 
+/* P4 uses identity-mapped, 32-bit bus addresses. Check the last byte
+ * without overflowing even if the CPU address is wider than the bus. */
+static BOOL gmac3_dma_range_fits(IPTR address, ULONG bytes)
+{
+    return (UQUAD)address <= (1ULL << 32) - bytes;
+}
+
 struct DWMACUnit *DWMAC_CreateUnit(struct DWMACBase *base)
 {
     struct DWMACUnit *unit;
@@ -819,7 +922,13 @@ struct DWMACUnit *DWMAC_CreateUnit(struct DWMACBase *base)
     struct Task *task;
     struct MemList *ml;
     UBYTE *stack;
-    ULONG i;
+    const struct DWMACUnitOps *ops;
+    ULONG i, tx_count, rx_count, stride;
+
+#if defined(__AROSEXEC_SMP__)
+    if (hw->gmac3 && !base->dwm_ExecLockBase)
+        return NULL;
+#endif
 
     unit = AllocMem(sizeof(struct DWMACUnit), MEMF_PUBLIC | MEMF_CLEAR);
     if (!unit)
@@ -827,7 +936,11 @@ struct DWMACUnit *DWMAC_CreateUnit(struct DWMACBase *base)
 
     unit->dwu_Base = base;
     unit->dwu_HW = hw;
-    unit->dwu_Ops = &DWMAC_GMAC45_Ops;
+    unit->dwu_Ops = hw->gmac3 ? &DWMAC_GMAC3_Ops : &DWMAC_GMAC45_Ops;
+    ops = unit->dwu_Ops;
+    tx_count = ops->tx_count;
+    rx_count = ops->rx_count;
+    stride = ops->desc_stride;
 
     InitSemaphore(&unit->dwu_Lock);
     NEWLIST(&unit->dwu_Openers);
@@ -835,7 +948,7 @@ struct DWMACUnit *DWMAC_CreateUnit(struct DWMACBase *base)
     NEWLIST(&unit->dwu_TypeTrackers);
 
     /* Until the PHY reports in, assume the fastest the part can do */
-    unit->dwu_SpeedMbps = 1000;
+    unit->dwu_SpeedMbps = hw->maxSpeed;
     unit->dwu_FullDuplex = TRUE;
 
     unit->dwu_TXInt.is_Node.ln_Type = NT_INTERRUPT;
@@ -862,25 +975,32 @@ struct DWMACUnit *DWMAC_CreateUnit(struct DWMACBase *base)
     DWMAC_ConfigMTU(unit);
 
     unit->dwu_DescMemSize =
-        (DWMAC_TXDESC + DWMAC_RXDESC) * DWMAC_DESC_STRIDE + 63;
+        (tx_count + rx_count) * stride + 63;
     unit->dwu_DescMem = AllocMem(unit->dwu_DescMemSize,
-                                 MEMF_PUBLIC | MEMF_CLEAR);
+                                 ops->dma_memf);
     unit->dwu_BufMemSize =
-        (DWMAC_TXDESC + DWMAC_RXDESC) * unit->dwu_BufSize + 63;
+        (tx_count + rx_count) * unit->dwu_BufSize + 63;
     unit->dwu_BufMem = AllocMem(unit->dwu_BufMemSize,
-                                MEMF_PUBLIC | MEMF_CLEAR);
+                                ops->dma_memf);
     if (!unit->dwu_DescMem || !unit->dwu_BufMem)
     {
         DWMAC_DeleteUnit(base, unit);
         return NULL;
     }
 
-    unit->dwu_TXDesc = (struct dwmac_desc *)
+    if (hw->gmac3 &&
+        (!gmac3_dma_range_fits((IPTR)unit->dwu_DescMem, unit->dwu_DescMemSize) ||
+         !gmac3_dma_range_fits((IPTR)unit->dwu_BufMem, unit->dwu_BufMemSize)))
+    {
+        DWMAC_DeleteUnit(base, unit);
+        return NULL;
+    }
+
+    unit->dwu_TXDesc = (UBYTE *)
         (((IPTR)unit->dwu_DescMem + 63) & ~63);
-    unit->dwu_RXDesc = (struct dwmac_desc *)
-        ((UBYTE *)unit->dwu_TXDesc + DWMAC_TXDESC * DWMAC_DESC_STRIDE);
+    unit->dwu_RXDesc = unit->dwu_TXDesc + tx_count * stride;
     unit->dwu_TXBuf = (UBYTE *)(((IPTR)unit->dwu_BufMem + 63) & ~63);
-    unit->dwu_RXBuf = unit->dwu_TXBuf + DWMAC_TXDESC * unit->dwu_BufSize;
+    unit->dwu_RXBuf = unit->dwu_TXBuf + tx_count * unit->dwu_BufSize;
 
     /*
      * The tree's word beats the filter registers, which beat nothing -
@@ -904,18 +1024,21 @@ struct DWMACUnit *DWMAC_CreateUnit(struct DWMACBase *base)
           unit->dwu_OrgAddr[0], unit->dwu_OrgAddr[1], unit->dwu_OrgAddr[2],
           unit->dwu_OrgAddr[3], unit->dwu_OrgAddr[4], unit->dwu_OrgAddr[5]);)
 
-    if (!DWMAC_HWInit(hw))
+    if (!DWMAC_HWInit(hw) ||
+        (hw->gmac3 && !DWMAC_PHYInit(hw)))
     {
         DWMAC_DeleteUnit(base, unit);
         return NULL;
     }
 
     DWMAC_SetMACAddress(hw, unit->dwu_DevAddr);
-    unit->dwu_Ops->probe(unit);
-    unit->dwu_Ops->init_rings(unit);
-    D(bug("[dwmac] rings ready, tx %p rx %p\n",
-          unit->dwu_TXDesc, unit->dwu_RXDesc);)
-    DWMAC_PHYInit(hw);
+    if (ops->probe)
+        ops->probe(unit);
+    if (!hw->gmac3)
+    {
+        ops->init_rings(unit);
+        DWMAC_PHYInit(hw);
+    }
 
     unit->dwu_Sana2Info.SizeAvailable = sizeof(struct Sana2DeviceQuery);
     unit->dwu_Sana2Info.SizeSupplied = sizeof(struct Sana2DeviceQuery);
@@ -941,7 +1064,8 @@ struct DWMACUnit *DWMAC_CreateUnit(struct DWMACBase *base)
     unit->dwu_IRQAdded = TRUE;
     D(bug("[dwmac] interrupt server on source %u\n", hw->irq);)
 
-    unit->dwu_RequestPorts[WRITE_QUEUE]->mp_Flags = PA_SOFTINT;
+    if (!hw->gmac3)
+        unit->dwu_RequestPorts[WRITE_QUEUE]->mp_Flags = PA_SOFTINT;
 
     /*
      * The service task. Its stack and control block ride on
@@ -1005,16 +1129,26 @@ struct DWMACUnit *DWMAC_CreateUnit(struct DWMACBase *base)
     return unit;
 }
 
-void DWMAC_DeleteUnit(struct DWMACBase *base, struct DWMACUnit *unit)
+BOOL DWMAC_DeleteUnit(struct DWMACBase *base, struct DWMACUnit *unit)
 {
     BOOL alive;
     ULONG i;
 
     if (!unit)
-        return;
+        return TRUE;
 
-    if (unit->dwu_Flags & IFF_UP)
-        DWMAC_GoOffline(base, unit);
+    ObtainSemaphore(&unit->dwu_Lock);
+    if (((unit->dwu_Flags & IFF_UP) || unit->dwu_DMAStopFailed) &&
+        !DWMAC_GoOffline(base, unit))
+    {
+        /* Expunge may retry. The bus master still has these addresses. */
+        ReleaseSemaphore(&unit->dwu_Lock);
+        return FALSE;
+    }
+    ReleaseSemaphore(&unit->dwu_Lock);
+    if (unit->dwu_HW->gmac3 &&
+        unit->dwu_TXInt.is_Node.ln_Type != NT_INTERRUPT)
+        return FALSE; /* Exec still owns the queued or running soft interrupt. */
 
     unit->dwu_DeathWatch = FindTask(NULL);
     Forbid();
@@ -1042,4 +1176,5 @@ void DWMAC_DeleteUnit(struct DWMACBase *base, struct DWMACUnit *unit)
         FreeMem(unit->dwu_BufMem, unit->dwu_BufMemSize);
 
     FreeMem(unit, sizeof(struct DWMACUnit));
+    return TRUE;
 }
