@@ -15,20 +15,54 @@
 #define DEBUG 0
 #include <aros/debug.h>
 
-// convert timeval pair to 64-bit e-clock unit or 32-bit vblank
+/*
+ * UNIT_VBLANK (and so dos.library's Delay()) and UNIT_WAITUNTIL wait in real
+ * time, as on AmigaOS, whatever the refresh rate of the display. They used
+ * to count vertical blanks at a rate fixed at boot (50 or 60 Hz): on a
+ * display refreshing at another rate (e.g. 24 to 60 Hz on SAGA, or a VGA
+ * mode) Delay(150) lasted from 2.5 to 6.3 s. Now a request's tr_time holds
+ * its deadline on the uptime clock (GetUpTime()'s: seconds and the e-clock
+ * ticks into them, see ClockRead()), and the VERTB interrupt replies to
+ * every request whose deadline has passed: the resolution stays one
+ * refresh, the timing is the e-clock's.
+ */
+
+// convert timeval pair to 64-bit e-clock unit, or for UNIT_VBLANK to
+// seconds and e-clock ticks into them (an uptime interval)
 void convertunits(struct TimerBase *TimerBase, struct timeval *tr, int unit)
 {
         if (unit == UNIT_VBLANK) {
-                ULONG v = tr->tv_secs * TimerBase->tb_vblank_rate;
-                v += tr->tv_micro / TimerBase->tb_vblank_micros;
-                tr->tv_secs = 0;
-                tr->tv_micro = v;
+                ULONG secs = tr->tv_secs + tr->tv_micro / 1000000;
+                ULONG ticks = (ULONG)(((long long)(tr->tv_micro % 1000000) * TimerBase->tb_micro_eclock_mult) >> 15);
+                if (ticks >= TimerBase->tb_eclock_rate) {
+                        ticks -= TimerBase->tb_eclock_rate;
+                        secs++;
+                }
+                tr->tv_secs = secs;
+                tr->tv_micro = ticks;
         } else if (unit == UNIT_MICROHZ) {
                 long long v = (long long)tr->tv_secs * TimerBase->tb_eclock_rate;
                 v += ((long long)tr->tv_micro * TimerBase->tb_micro_eclock_mult) >> 15;
                 tr->tv_secs = v >> 32;
                 tr->tv_micro = v;
         }
+}
+
+// dst += src, both seconds and e-clock ticks into them
+void addticks(struct TimerBase *TimerBase, struct timeval *dst, struct timeval *src)
+{
+        dst->tv_secs += src->tv_secs;
+        dst->tv_micro += src->tv_micro;
+        if (dst->tv_micro >= TimerBase->tb_eclock_rate) {
+                dst->tv_micro -= TimerBase->tb_eclock_rate;
+                dst->tv_secs++;
+        }
+}
+
+// the uptime now, in seconds and e-clock ticks; Disable() assumed
+void vb_now(struct TimerBase *TimerBase, struct timeval *now)
+{
+        ClockRead(TimerBase, TimerBase->tb_Elapsed.tv_secs, now, &TimerBase->tb_vb_count, FALSE);
 }
 
 // dst++
@@ -300,16 +334,17 @@ AROS_INTH1(cia_vbint, struct TimerBase *, TimerBase)
         
         struct timerequest *tr;
         struct MinList expired;
+        struct timeval now;
 
         if (TimerBase->tb_vblank_on == FALSE)
                 return 0;
-        inc64(&TimerBase->tb_vb_count);
 
         NEWLIST(&expired);
         Disable();
+        vb_now(TimerBase, &now);
         while ((tr = (struct timerequest *)TimerBase->tb_Lists[UNIT_VBLANK].mlh_Head)->
                 tr_node.io_Message.mn_Node.ln_Succ) {
-                if (cmp64(&TimerBase->tb_vb_count, &tr->tr_time)) {
+                if (cmp64(&now, &tr->tr_time)) {
                         Remove((struct Node *)tr);
                         tr->tr_time.tv_secs = tr->tr_time.tv_micro = 0;
                         tr->tr_node.io_Error = 0;
