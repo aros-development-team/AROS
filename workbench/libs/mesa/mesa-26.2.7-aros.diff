@@ -2015,19 +2015,74 @@ diff -ruN mesa-26.2.7/src/util/log.c mesa-26.2.7.aros/src/util/log.c
     /* flags */
     { "wait", MESA_LOG_CONTROL_WAIT },
     { NULL, 0 },
-@@ -129,6 +131,11 @@
+@@ -120,6 +122,11 @@
+       /* pick the default loggers */
+ #if DETECT_OS_ANDROID
+       mesa_log_control |= MESA_LOG_CONTROL_ANDROID;
++#elif defined(__AROS__)
++      /* Not the file logger: this code is in modules that stay in memory
++       * between programs, and such a module's stderr is that of the program
++       * that loaded it first. Once that program has ended, writing there
++       * hangs or crashes the next one. (MESA_LOG=file still selects it.) */
+ #else
+       mesa_log_control |= MESA_LOG_CONTROL_FILE;
+ #endif
+@@ -129,6 +136,10 @@
         * visible, so communicate with the debugger instead */
        mesa_log_control |= MESA_LOG_CONTROL_WINDBG;
  #endif
 +#ifdef __AROS__
-+      /* a driver module's stderr goes nowhere: the debug output is where
-+       * its messages can be read */
++      /* the debug output is where a module's messages can be read */
 +      mesa_log_control |= MESA_LOG_CONTROL_SERIAL;
 +#endif
     }
  
     mesa_max_log_level = MESA_DEFAULT_LOG_LEVEL;
-@@ -397,8 +404,38 @@
+@@ -140,9 +151,16 @@
+       debug_get_flags_option("MESA_LOG_PREFIX", log_prefix_options,
+                              LOGGER_VASNPRINTF_AFFIX_TAG | LOGGER_VASNPRINTF_AFFIX_LEVEL);
+ 
++#ifdef __AROS__
++   /* A stream belongs to the program that has it open, and this code is in
++    * modules that stay in memory when that program has ended: none is kept
++    * here, and MESA_LOG_FILE is not used. */
++   mesa_log_file = NULL;
++#else
+    mesa_log_file = stderr;
++#endif
+ 
+-#if !DETECT_OS_WINDOWS
++#if !DETECT_OS_WINDOWS && !defined(__AROS__)
+    if (__normal_user()) {
+       FILE *fp = NULL;
+ 
+@@ -296,13 +314,24 @@
+    return buf;
+ }
+ 
++/* The stream the file logger writes to. */
++static inline FILE *
++mesa_log_current_file(void)
++{
++#ifdef __AROS__
++   return stderr;
++#else
++   return mesa_log_file;
++#endif
++}
++
+ static void
+ logger_file(enum mesa_log_level level,
+             const char *tag,
+             const char *format,
+             va_list va)
+ {
+-   FILE *fp = mesa_log_file;
++   FILE *fp = mesa_log_current_file();
+    char local_msg[1024];
+    char *msg = logger_vasnprintf(local_msg, sizeof(local_msg),
+          mesa_log_file_affixes |
+@@ -397,8 +426,38 @@
  
  #endif /* DETECT_OS_ANDROID */
  
@@ -2066,7 +2121,16 @@ diff -ruN mesa-26.2.7/src/util/log.c mesa-26.2.7.aros/src/util/log.c
  static void
  logger_windbg(enum mesa_log_level level,
                const char *tag,
-@@ -461,6 +498,9 @@
+@@ -427,7 +486,7 @@
+ mesa_log_get_file(void)
+ {
+    mesa_log_init();
+-   return mesa_log_file;
++   return mesa_log_current_file();
+ }
+ 
+ void
+@@ -461,6 +520,9 @@
  #if DETECT_OS_WINDOWS
        { MESA_LOG_CONTROL_WINDBG, logger_windbg },
  #endif
