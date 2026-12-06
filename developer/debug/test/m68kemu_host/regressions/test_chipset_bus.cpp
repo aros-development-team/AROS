@@ -44,6 +44,7 @@ struct Task *m68kemu_host_task = &test_task;
 #ifndef CHIPSET_BLITTER_BUS
 void m68k_chipset_wake_waiters(struct M68KEmuContext *) {}
 #endif
+BOOL m68k_eng_wait_idle(struct M68KEmuContext *) { std::abort(); }
 static ULONG clock_lo;
 static constexpr ULONG clock_frequency = 709379;
 static unsigned checks, failures;
@@ -358,6 +359,7 @@ struct AROSMoira : MemoryCallbacks
     u32 pc0 = 0;
     ULONG d0 = 0, d1 = 0, a0 = 0, a1 = 0, a5 = 0, a6 = 0, isp = 0;
     unsigned ipl = 0;
+    struct { unsigned ipl; } reg = {};
     bool nested = false, nested_done = false;
     /* The program's own CPU: the input handler guards let every access through. */
     M68KTaskState task_state = {};

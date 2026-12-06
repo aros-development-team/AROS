@@ -916,3 +916,15 @@ test-engine-profile-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_engine_profile.py" --cc "$(CC)" --sanitize $(ENGINE_PROFILE_ARGS)
 
 .PHONY: test-engine-profile test-engine-profile-sanitize
+
+# Engine calls of other tasks while one is out in a host write with the lock released.
+ENGINE_BUSY_ARGS ?=
+test: test-engine-busy
+
+test-engine-busy:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_engine_busy.py" --cc "$(CC)" --cxx "$(CXX)" $(ENGINE_BUSY_ARGS)
+
+test-engine-busy-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_engine_busy.py" --cc "$(CC)" --cxx "$(CXX)" --sanitize $(ENGINE_BUSY_ARGS)
+
+.PHONY: test-engine-busy test-engine-busy-sanitize

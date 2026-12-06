@@ -579,6 +579,17 @@ tries an engine slice before it interprets an instruction:
   diagnostic giving PC, opcode and text, and the result of the run is 20.
   The host's callbacks never ask for a stop, so `STOP_HOST` is an engine
   defect.
+- Both `run()` and `fpu_step()` are marked active on the context while a call
+  is out (`eng_active`, `eng_caller`). A host MMIO write to Paula audio
+  registers may release the program lock while waiting on native audio I/O;
+  other tasks stay on the interpreter during that window, and any peer that
+  needs an engine call (`cpu_create`, `fpu_get_state`, `fpu_set_state`,
+  `fpu_step`) or enters or restores `Forbid()`/`Disable()` waits on the
+  engine's waiter list until the active call leaves, drains retired CPUs,
+  flushes deferred invalidation, and wakes all waiters. No interrupt
+  service starts on another task during that window: a pending request
+  stays pending, and the return of the call wakes the tasks that wait on
+  the chipset.
 
 The map (section 4) has the first page as a range written through the host
 (the low-memory guard and the host's stubs), the CIA and custom chip pages
@@ -626,7 +637,8 @@ Limits of this host side:
 
 - The interpreter stays linked and needed.
 - The instruction ring of `M68KEMU_TRACE` has one entry per engine slice.
-- An interrupt can be late by one slice.
+- An interrupt can be late by one slice, or until a peer's engine call
+  returns if it released the program lock.
 - Code that a program stores into memory it already ran, without a cache
   call, is stale under the engine and fresh under the interpreter (section
   8).

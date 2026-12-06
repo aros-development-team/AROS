@@ -654,6 +654,14 @@ static void poll_vblank(struct M68KEmuContext *ctx)
     }
 }
 
+static BOOL irq_deferred(struct M68KEmuContext *ctx)
+{
+    if (!ctx->eng_active || ctx->eng_caller == FindTask(NULL))
+        return FALSE;
+    ctx->eng_irq_deferred = TRUE;
+    return TRUE;
+}
+
 UBYTE m68k_chipset_poll_irq(struct M68KEmuContext *ctx, BOOL poll_clock, UWORD sr)
 {
     UBYTE level;
@@ -668,7 +676,7 @@ UBYTE m68k_chipset_poll_irq(struct M68KEmuContext *ctx, BOOL poll_clock, UWORD s
     /* A level in service owns its own dispatch state: neither it nor a
        lower level starts again before its RTE, whatever the SR says. */
     level = custom_irq_level(irq_pending(ctx));
-    return (ctx->chipset.irq_active >> level) ? 0 : level;
+    return level && !(ctx->chipset.irq_active >> level) && !irq_deferred(ctx) ? level : 0;
 }
 
 static UWORD irq_owned(const struct M68KChipset *chip, UWORD pending)
@@ -1391,6 +1399,8 @@ unsigned m68k_chipset_wait_irq(struct M68KEmuContext *ctx, ULONG vbr, unsigned i
         }
         if (pending)
         {
+            if (irq_deferred(ctx))
+                return 0;
             irq_start(ctx, level, pending);
             return level;
         }
@@ -1410,7 +1420,11 @@ ULONG m68k_chipset_wait_us(struct M68KEmuContext *ctx, ULONG vbr, unsigned ipl)
             us = vbl_us;
     }
     if (paula_wait_pending(ctx, vbr, ipl) || blit_wait_pending(ctx, vbr, ipl))
-        return 0;
+        us = 0;
+    /* A due request cannot run until engLeave(). Keep timer-based waits
+       (including WaitSelect) from retrying with an immediate deadline. */
+    if (!us && irq_deferred(ctx))
+        return 1000;
     if (p && p->owned && us > PAULA_WAIT_US)
     {
         /* Native completions arrive on a task-neutral port. Use the wait

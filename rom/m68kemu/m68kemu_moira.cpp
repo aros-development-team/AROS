@@ -215,8 +215,79 @@ public:
             ops->fpu_get_state && ops->fpu_set_state && ops->fpu_step;
     }
 
+    /* Mark an engine call (ops->run or ops->fpu_step) active on this task.
+       A host MMIO write inside it may release the GIL to wait for audio I/O;
+       while active, other tasks stay off the engine and wait on eng_waiters
+       before entering it or starting a Forbid()/Disable() scope. */
+    void engEnter()
+    {
+        ctx->eng_active = TRUE;
+        ctx->eng_caller = FindTask(NULL);
+    }
+
+    /* Leave an engine call unconditionally, even on error or fault:
+       clear active/caller, drain retired CPUs, flush deferred invalidation,
+       then wake the engine waiters and any deferred chipset waiters. */
+    void engLeave()
+    {
+        const struct M68KEngOps *ops = ctx->eng_ops;
+
+        ctx->eng_active = FALSE;
+        ctx->eng_caller = NULL;
+        while (ctx->eng_retired)
+        {
+            M68KEngineCPURef *retired_cpu = ctx->eng_retired;
+            ctx->eng_retired = retired_cpu->next;
+            ops->cpu_destroy(retired_cpu->cpu);
+            FreeVec(retired_cpu);
+        }
+        if (ctx->eng_invalidate_pending)
+        {
+            ctx->eng_invalidate_pending = FALSE;
+            m68k_engine_invalidate(ctx);
+        }
+        m68k_eng_wake_waiters(ctx);
+        if (ctx->eng_irq_deferred)
+        {
+            ctx->eng_irq_deferred = FALSE;
+            m68k_chipset_wake_waiters(ctx);
+        }
+    }
+
+    bool engCanRun() const
+    {
+        return !ctx->faulted && ts && (ts->task == ctx->emu_task ? ctx->running : ts->running);
+    }
+
+    /* Wait until no other task is inside ops->run() or ops->fpu_step().
+       The task inside the engine call takes the lock back before it leaves
+       and wakes eng_waiters, so this wait gives up the lock even inside an
+       interrupt handler or under guest-raised IPL, as in paula_wait_idle().
+       True when the engine is idle and this CPU may proceed; false when the
+       program faulted or stopped while waiting (do not attach or fault again),
+       or on self-reentry / missing lock. */
+    bool engWaitIdle(const char *what, u16 opcode)
+    {
+        if (ctx->faulted)
+            return false;
+        if (ctx->eng_active)
+        {
+            if (!m68k_eng_wait_idle(ctx))
+            {
+                if (!ctx->faulted && engCanRun())
+                    engFault(what, getPC0(), opcode, "");
+                return false;
+            }
+            if (!engCanRun())
+                return false;
+        }
+        return true;
+    }
+
     bool engAttachFPU()
     {
+        if (!engWaitIdle("could not attach the FPU CPU", getIRD()))
+            return false;
         if (__atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) == FindTask(NULL) && engAttach())
             return true;
         engFault("could not attach the FPU CPU", getPC0(), getIRD(), "");
@@ -276,7 +347,9 @@ public:
             step.d[i] = getD(i);
             step.a[i] = getA(i);
         }
+        engEnter();
         LONG result = ctx->eng_ops->fpu_step(eng_cpu->cpu, &step);
+        engLeave();
         if (result == M68KENG_ERR_UNSUPPORTED)
             return LineFStep::NONE;
         if (result != M68KENG_OK || (step.next_pc & 1))
@@ -516,22 +589,11 @@ public:
         memset(&ex, 0, sizeof(ex));
         ex.size_of = sizeof(ex);
         /* A host MMIO write can drop the GIL to wait for audio I/O. Other
-           tasks use the interpreter until this engine slice returns. */
-        ctx->eng_active = TRUE;
+           tasks use the interpreter or wait on eng_waiters until this engine
+           call returns. */
+        engEnter();
         LONG status = ops->run(ecpu, ENG_SLICE, &ex);
-        ctx->eng_active = FALSE;
-        while (ctx->eng_retired)
-        {
-            M68KEngineCPURef *retired_cpu = ctx->eng_retired;
-            ctx->eng_retired = retired_cpu->next;
-            ops->cpu_destroy(retired_cpu->cpu);
-            FreeVec(retired_cpu);
-        }
-        if (ctx->eng_invalidate_pending)
-        {
-            ctx->eng_invalidate_pending = FALSE;
-            m68k_engine_invalidate(ctx);
-        }
+        engLeave();
         if (status != M68KENG_OK)
         {
             /* nothing ran and nothing changed; the host did something the
@@ -836,6 +898,13 @@ public:
         if (!level || level > M68KEMU_IRQ_LEVELS)
             return;
 
+        /* A server may have yielded. Wait before selecting the next one. */
+        if (ctx->eng_active && ctx->eng_caller != FindTask(NULL) && !m68k_eng_wait_idle(ctx))
+        {
+            engSetPC(M68KEMU_IRQ_EXIT);
+            return;
+        }
+
         /* Exec ends a server chain on the Z flag after jsr (a5). */
         struct M68KIrqCall call;
         ULONG claimed = pc == M68KEMU_IRQ_RETURN && !(getSR() & 0x0004);
@@ -855,6 +924,10 @@ public:
 
     bool pollChipsetIRQ(bool poll_clock, ULONG irq_stack = 0)
     {
+        /* The chipset also withholds the external level during a peer's
+           engine call. Discard a level Moira sampled before the switch. */
+        if (reg.ipl && ctx->eng_active && ctx->eng_caller != FindTask(NULL))
+            reg.ipl = 0;
         /* Most instructions have nothing to deliver. Without a clock poll,
            a level in service or a stub address, the slow path would find no
            request that is both pending and enabled: bit 14 is the master
@@ -1369,7 +1442,8 @@ void M68KEmu_ServiceWaitIRQs(struct M68KEmuContext *ctx, void *cpu)
             break;
         struct M68KIrqCall call;
         ULONG result = 0;
-        while (m68k_chipset_irq_next(ctx, level, result, &call))
+        while ((!ctx->eng_active || ctx->eng_caller == FindTask(NULL) || m68k_eng_wait_idle(ctx)) &&
+               m68k_chipset_irq_next(ctx, level, result, &call))
         {
             ULONG regs[15] = {0};
             regs[1] = call.mask;

@@ -308,6 +308,18 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   a library base or a stub is written, at exec `CacheClearU`, `CacheClearE` and
   `CacheControl`, and at CINV and CPUSH. Stores into code that already ran,
   without one of those, are not seen by the engine.
+- **Concurrent engine busy wait**: both `ops->run()` and `ops->fpu_step()` are
+  bracketed by `engEnter()`/`engLeave()` (`ctx->eng_active`, `ctx->eng_caller`).
+  When a host MMIO write drops `ctx->gil` (Paula audio I/O), another task may
+  run integer instructions on the interpreter; before calling into the engine
+  (`cpu_create`, `fpu_get_state`, `fpu_set_state`, `fpu_step`) or entering a
+  `Forbid()`/`Disable()` scope, that task waits on `ctx->eng_waiters`
+  (`m68k_eng_wait_idle()`, releasing the full lock depth around
+  `Wait(SIGF_M68KEMU)`). `m68k_gil_obtain()` waits before restoring a saved
+  `Forbid()`/`Disable()` scope for any task other than `ctx->eng_caller`.
+  `engLeave()` clears `eng_active`/`eng_caller`, drains `eng_retired`, flushes
+  `eng_invalidate_pending`, and wakes `eng_waiters` in that order. It also
+  wakes chipset waiters if an interrupt was held back.
 - **Failure**: an engine `run()` that fails or ends with a fault stops the
   program (`m68k_program_stop(ctx, TRUE)`) with a line, and the result is 20.
 - **The end**: an engine CPU is destroyed with its `AROSMoira`, the program's
@@ -406,6 +418,13 @@ call is left the stub jumps to IRQ_EXIT. A task parked in a native `Wait()`
 runs the same chains on a nested CPU (`M68KEmu_ServiceWaitIRQs()`). ExecBase's
 `VBlankFrequency` and `PowerSupplyFrequency` read 50.
 
+No interrupt service starts while another task's engine call is out (see
+the engine section): `m68k_chipset_poll_irq()` and `m68k_chipset_wait_irq()`
+report nothing and leave the request pending, a server chain that gave up
+the lock waits before it takes its next server, and `Cause()` and the
+QBlit/QBSBlit callbacks wait before they start. `engLeave()` wakes the tasks
+that wait on the chipset, so a request held back is taken at once.
+
 ## Tasks and the Program Lock
 
 A program is no longer one task: it may `CreateNewProc()` processes of its own,
@@ -452,7 +471,11 @@ includes the private bit even when there is no timer deadline.
 - `m68k_gil_obtain()` takes the lock and moves the task's saved Forbid()/Disable()
   nesting into `ctx->forbid/disable`; `m68k_gil_release()` saves it back. Exec
   keeps a task's own nesting while it waits; the program's nesting travels with
-  the task that owns it, so the other tasks are not forbidden by it.
+  the task that owns it, so the other tasks are not forbidden by it. If a task
+  other than `ctx->eng_caller` has saved `Forbid()`/`Disable()` nesting while
+  an engine call is out on a host MMIO wait, `m68k_gil_obtain()` waits on
+  `ctx->eng_waiters` (releasing only the raw lock so `ts->forbid/disable` stay
+  intact and `ctx->forbid/disable` stay zero) before restoring them.
 - `m68k_gil_yield()` releases and re-obtains the lock between instructions
   (every 65536, or every 1024 while an input handler is installed) when
   another task is queued and the program

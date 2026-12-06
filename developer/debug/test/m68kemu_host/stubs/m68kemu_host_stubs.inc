@@ -19,7 +19,9 @@ void  m68k_publish_screens(struct M68KEmuContext *, ULONG, struct Library *) {}
 void  m68k_publish_base(struct M68KEmuContext *, ULONG, const char *) {}
 void  m68k_log(struct M68KEmuContext *, const char *, ...) {}
 ULONG m68k_bptr_out(struct M68KEmuContext *, BPTR b) { return (ULONG)(IPTR)b; }
+#ifndef M68KEMU_HOST_CUSTOM_GIL
 void  m68k_gil_init(struct M68KEmuContext *) {}
+#endif
 void  m68k_context_hold(struct M68KEmuContext *) {}
 void  m68k_boopsi_cleanup(struct M68KEmuContext *) {}
 void  m68k_audio_cleanup(struct M68KEmuContext *) {}
@@ -35,7 +37,9 @@ const ULONG m68kemu_math_libs_count = 0;
    that file does. */
 void  m68k_engine_invalidate(struct M68KEmuContext *ctx)
 {
-    if (ctx->eng_domain)
+    if (ctx->eng_active)
+        ctx->eng_invalidate_pending = TRUE;
+    else if (ctx->eng_domain)
         ctx->eng_ops->invalidate(ctx->eng_domain, 0, M68KENG_INVALIDATE_ALL);
 }
 void  m68k_engine_close(struct M68KEmuContext *ctx)
@@ -100,10 +104,18 @@ void  m68k_program_stop(struct M68KEmuContext *ctx, BOOL fault)
     if (fault)
         ctx->faulted = TRUE;
 }
+#ifndef M68KEMU_HOST_CUSTOM_GIL
 /* the program lock has an owner, so that a slice without it is refused */
 void  m68k_gil_obtain(struct M68KEmuContext *ctx) { ctx->gil.owner = FindTask(NULL); }
 void  m68k_gil_release(struct M68KEmuContext *ctx) { ctx->gil.owner = nullptr; }
 void  m68k_gil_yield(struct M68KEmuContext *) {}
+BOOL  m68k_eng_wait_idle(struct M68KEmuContext *ctx)
+{
+    return __atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) == FindTask(NULL) &&
+        !ctx->eng_active && !ctx->faulted;
+}
+void  m68k_eng_wake_waiters(struct M68KEmuContext *) {}
+#endif
 void  m68k_planar_touch(struct M68KEmuContext *, ULONG, ULONG) {}
 void  m68k_watchdog_start(struct M68KEmuContext *) {}
 void  m68k_watchdog_stop(struct M68KEmuContext *) {}
