@@ -95,6 +95,21 @@ void UpdateDisk(struct Globals *glob)
     }
 }
 
+/* The system is shutting down and its shutdown handler (main.c) is waiting:
+ * put the volume on disk now, and from here on write every change at once */
+void ShutdownDisk(struct Globals *glob)
+{
+    glob->shutting_down = TRUE;
+    if (glob->sb != NULL && glob->disk_inhibited == 0)
+        UpdateDisk(glob);
+
+    if (glob->shutdown_waiter != NULL)
+    {
+        Signal(glob->shutdown_waiter, SIGF_SINGLE);
+        glob->shutdown_waiter = NULL;
+    }
+}
+
 /* Probe the device to determine 64-bit support */
 void Probe64BitSupport(struct Globals *glob)
 {

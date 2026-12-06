@@ -15,6 +15,7 @@
 #include <exec/types.h>
 #include <exec/execbase.h>
 #include <exec/memory.h>
+#include <exec/pm.h>
 #include <dos/dos.h>
 #include <dos/dosextens.h>
 #include <dos/dostags.h>
@@ -36,6 +37,8 @@
 
 static LONG InitDiskHandler(struct Globals *glob);
 static void CleanupDiskHandler(struct Globals *glob);
+static BOOL InitShutdown(struct Globals *glob);
+static void CleanupShutdown(struct Globals *glob);
 
 static void InitCharsetTables(struct Globals *glob)
 {
@@ -90,7 +93,9 @@ static struct Globals *fat_init(struct Process *proc, struct DosPacket *dp,
                         InitCharsetTables(glob);
                         if ((error = InitDiskHandler(glob)) == 0)
                         {
-                            return glob;
+                            if (InitShutdown(glob))
+                                return glob;
+                            CleanupDiskHandler(glob);
                         }
 
                         CleanupTimer(glob);
@@ -113,6 +118,7 @@ static struct Globals *fat_init(struct Process *proc, struct DosPacket *dp,
 static void fat_exit(struct Globals *glob)
 {
     struct ExecBase *SysBase = glob->gl_SysBase;
+    CleanupShutdown(glob);
     CleanupDiskHandler(glob);
     CleanupTimer(glob);
     DeletePool(glob->mempool);
@@ -157,7 +163,8 @@ LONG handler(struct ExecBase *SysBase)
         ULONG diskchgsig = 1 << glob->diskchgsig_bit;
         ULONG notifysig = 1 << glob->notifyport->mp_SigBit;
         ULONG timersig = 1 << glob->timerport->mp_SigBit;
-        ULONG mask = pktsig | diskchgsig | notifysig | timersig;
+        ULONG shutdownsig = 1UL << glob->shutdown_sigbit;
+        ULONG mask = pktsig | diskchgsig | notifysig | timersig | shutdownsig;
         ULONG sigs;
 
         D(bug("\tInitiated device: %s\n",
@@ -182,11 +189,20 @@ LONG handler(struct ExecBase *SysBase)
             if (sigs & diskchgsig)
                 ProcessDiskChange(glob);
             if (sigs & pktsig)
+            {
                 ProcessPackets(glob);
+                /* Once the system is shutting down, nothing waits in the
+                   cache for the flush timer */
+                if (glob->shutting_down && glob->sb != NULL
+                    && glob->disk_inhibited == 0)
+                    UpdateDisk(glob);
+            }
             if (sigs & notifysig)
                 ProcessNotify(glob);
             if (sigs & timersig)
                 HandleTimer(glob);
+            if (sigs & shutdownsig)
+                ShutdownDisk(glob);
         }
 
         D(bug("\nHandler shutdown initiated\n"));
@@ -201,6 +217,55 @@ LONG handler(struct ExecBase *SysBase)
     D(bug("The end.\n"));
 
     return RETURN_OK;
+}
+
+/*
+ * System shutdown. Exec calls this, at the filesystem level (SD_PRI_DOS),
+ * from a task of its own before the storage drivers and the power-off or
+ * reboot below them, one handler at a time; it may wait. The cache and the
+ * volume state belong to the handler process, so it is asked to write them
+ * and this waits until it has. A shutdown run in supervisor mode cannot
+ * wait for anything, so it gets no flush.
+ */
+static AROS_INTH1(ShutdownHandler, struct Globals *, glob)
+{
+    AROS_INTFUNC_INIT
+
+    struct ExecBase *SysBase = glob->gl_SysBase;
+
+    if (glob->shutdown_int.is_Node.ln_Type & 0x80)
+        return FALSE;
+
+    glob->shutdown_waiter = FindTask(NULL);
+    SetSignal(0, SIGF_SINGLE);
+    Signal(glob->ourtask, 1UL << glob->shutdown_sigbit);
+    Wait(SIGF_SINGLE);
+
+    return FALSE;
+
+    AROS_INTFUNC_EXIT
+}
+
+static BOOL InitShutdown(struct Globals *glob)
+{
+    struct ExecBase *SysBase = glob->gl_SysBase;
+
+    if ((glob->shutdown_sigbit = AllocSignal(-1)) < 0)
+        return FALSE;
+    glob->shutdown_int.is_Node.ln_Pri = SD_PRI_DOS;
+    glob->shutdown_int.is_Node.ln_Name = "fat-handler";
+    glob->shutdown_int.is_Code = (VOID_FUNC)ShutdownHandler;
+    glob->shutdown_int.is_Data = glob;
+    AddResetCallback(&glob->shutdown_int);
+    return TRUE;
+}
+
+static void CleanupShutdown(struct Globals *glob)
+{
+    struct ExecBase *SysBase = glob->gl_SysBase;
+
+    RemResetCallback(&glob->shutdown_int);
+    FreeSignal(glob->shutdown_sigbit);
 }
 
 static AROS_INTH1(DiskChangeIntHandler, struct IntData *, MyIntData)
