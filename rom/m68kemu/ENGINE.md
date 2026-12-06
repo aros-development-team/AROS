@@ -569,9 +569,11 @@ tries an engine slice before it interprets an instruction:
   (vector 7) with a format 2 frame holding `address` as the PC and `pc` as
   the instruction address, BSUN (vector 48) with a format 0 frame holding
   `address`, the instruction to retry. A vector of 0 becomes the host's
-  fault stub, as for the interpreter's exceptions. The host builds no
-  frame for vectors 49 to 54 (section 6): such an exit stops the program
-  as a fault.
+  fault stub, as for the interpreter's exceptions; the host reads the
+  vector itself, as the low-memory guard refuses its write of the stub
+  into the table. An odd handler address stops the program as a fault.
+  The host builds no frame for vectors 49 to 54 (section 6): such an exit
+  stops the program as a fault.
 - `STOP_HOST`, `STOP_FAULT`, or a `run()` that does not answer `M68KENG_OK`,
   stop the program as a fault (`m68k_program_stop(ctx, TRUE)`) with a
   diagnostic giving PC, opcode and text, and the result of the run is 20.

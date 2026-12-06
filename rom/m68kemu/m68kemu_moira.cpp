@@ -11,6 +11,7 @@
 #include "m68kemu_thunks.h"
 #include "Moira/Moira.h"
 #include <new>
+#include <stdio.h>
 #include <string.h>
 
 using namespace moira;
@@ -418,8 +419,35 @@ public:
             write16(sp + 10, (u16)ex.pc);
         }
         setA(7, sp);
-        engSetPC(m68k_read32(ctx, getVBR() + ex.vector * 4));
+        engEnterHandler(ex.vector, ex.pc, op);
         return true;
+    }
+
+    /*
+     * The jump to the guest's handler of an exception the host enters
+     * itself. willExecute() points a zero vector at the fault stub, but
+     * with the low-memory guard on that write is refused for the vectors
+     * the start does not fill (48 and up at VBR 0), and a guest may clear
+     * a vector itself. So the vector is read here: zero goes to the fault
+     * stub, which reports the exception and its PC and stops the program;
+     * an odd handler address stops it too, as nothing may run from there.
+     */
+    void engEnterHandler(ULONG vector, ULONG pc, u16 opcode)
+    {
+        u32 handler = m68k_read32(ctx, getVBR() + vector * 4);
+
+        if (!handler)
+            handler = M68KEMU_FAULT_STUB;
+        if (handler & 1)
+        {
+            char text[48];
+
+            snprintf(text, sizeof(text), "vector %lu holds the odd address %08lx",
+                     (unsigned long)vector, (unsigned long)handler);
+            engFault("raised an FPU exception whose handler is odd", pc, opcode, text);
+            return;
+        }
+        engSetPC(handler);
     }
 
     /* The interpreter takes the next instruction: counted, so that a run on

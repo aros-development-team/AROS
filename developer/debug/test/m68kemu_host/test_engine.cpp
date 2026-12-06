@@ -63,6 +63,7 @@ struct TestDomain
     ULONG native_fpu_pc, fpu_count, fpu_attempts;
     FPUObservation fp[16];
     ULONG fp_exit_pc, fp_vector, fp_address, fp_exits;  /* an FPU exception exit */
+    bool  zero_trap;        /* at that exit, ILLEGAL at address 0: a jump there shows */
 };
 
 struct TestCPU
@@ -243,6 +244,11 @@ static LONG e_run(struct M68KEngCPU *cpu, ULONG budget, struct M68KEngExit *x)
             /* work the instruction committed before it raised: A2 as an
                (A2)+ operand leaves it; the host must not do it again */
             c->reg[M68KENG_REG_A0 + 2] += 12;
+            if (d->zero_trap)
+            {
+                d->ctx->mem[0] = 0x4A;
+                d->ctx->mem[1] = 0xFC;
+            }
             x->reason = M68KENG_STOP_EXCEPTION;
             x->vector = d->fp_vector;
             x->opcode = op;
@@ -757,6 +763,45 @@ static void t_fpu_step_undo()
     OK();
 }
 
+/* As in production: VBR at 0, the table filled by the start for vectors
+   2 to 47 only, and the low-memory guard on, so the host cannot write
+   the fault stub into vector 48. A BSUN the host enters with that vector
+   unset reaches the fault stub, which names vector 48 and the
+   instruction; an odd handler address stops the program before any
+   fetch from it. */
+static void t_fpu_unset_vector()
+{
+    TEST("FPU exits: an unset or odd vector at VBR 0, guard on");
+    for (int odd = 0; odd < 2; odd++)
+    {
+        struct M68KEmuLibBase base = {};
+        TestDomain d = {};
+        auto *ctx = with_fpu(&base, &d);
+        CHK(ctx, "ctx null");
+        /* NOP; FBGT.W *+4; NOP; MOVEQ #42,D0; RTS */
+        const UWORD program[] = {0x4E71, 0xF292, 0x0002, 0x4E71, 0x702A, 0x4E75};
+        const UWORD odd_code[] = {0x7063, 0x4E75, 0x4E71};  /* MOVEQ #99,D0; RTS */
+        ctx->entry_point = words(ctx, program, sizeof(program) / sizeof(*program));
+        ULONG code = words(ctx, odd_code, 3);
+        CHK(ctx->entry_point && code, "alloc failed");
+        /* a vector the program itself set to an odd address */
+        if (odd)
+            for (unsigned i = 0; i < 4; i++)
+                ctx->mem[48 * 4 + i] = (UBYTE)((code + 1) >> (24 - 8 * i));
+        fp_exit(d, ctx->entry_point + 2, 48, ctx->entry_point + 2);
+        d.zero_trap = true;
+        LONG result = M68KEmu_Execute(ctx);
+        CHK(d.fp_exits == 1 && ctx->faulted, "the program must stop as a fault");
+        if (odd)
+            CHK(ctx->eng_fault && result == 20, "an odd handler must stop the program before it runs");
+        else
+            CHK(!ctx->eng_fault && ctx->last_exc == 48 && ctx->last_exc_pc == ctx->entry_point + 2,
+                "an unset vector must reach the fault stub for vector 48 at the instruction");
+        M68KEmu_DestroyContext(ctx);
+    }
+    OK();
+}
+
 /* ---- the tests ------------------------------------------------------------ */
 
 void t_decline_42()
@@ -908,6 +953,7 @@ int main()
     t_fpu_arbitration();
     t_fpu_exception_exits();
     t_fpu_step_undo();
+    t_fpu_unset_vector();
     printf("%d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
 }
