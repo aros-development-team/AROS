@@ -73,7 +73,7 @@ do { \
     unsigned long temp; int result; \
     __asm__ __volatile__("dmb\n1: ldrexb %0, [%3]; and %0, %0, %4; strexb %1, %0, [%3]; teq %1, #0; bne 1b; dmb" \
                         :"=&r"(result), "=&r"(temp), "+Qo"(var) \
-                        :"r"(&var), "I"(mask) \
+                        :"r"(&var), "Ir"(mask) \
                         :"memory", "cc"); \
 } while(0)
 #define __AROS_ATOMIC_AND_W(var, mask) \
@@ -98,7 +98,7 @@ do { \
     unsigned long temp; int result; \
     __asm__ __volatile__("dmb\n1: ldrexb %0, [%3]; orr %0, %0, %4; strexb %1, %0, [%3]; teq %1, #0; bne 1b; dmb" \
                         :"=&r"(result), "=&r"(temp), "+Qo"(var) \
-                        :"r"(&var), "I"(mask) \
+                        :"r"(&var), "Ir"(mask) \
                         :"memory", "cc"); \
 } while(0)
 #define __AROS_ATOMIC_OR_W(var, mask) \
