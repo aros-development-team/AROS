@@ -73,7 +73,8 @@ def prepare(source, output):
                       nodes.read_text(encoding='latin1')))
     constants = []
     wanted = ['M68K_EXECBASE_THISTASK', 'M68K_EXECBASE_ATTNFLAGS', 'M68K_EXECBASE_MEMLIST',
-              'M68K_EXECBASE_RESOURCELIST', 'M68K_EXECBASE_DEVICELIST', 'M68K_EXECBASE_LIBLIST']
+              'M68K_EXECBASE_RESOURCELIST', 'M68K_EXECBASE_DEVICELIST', 'M68K_EXECBASE_LIBLIST',
+              'M68K_LIB_LNNAME']
     wanted += ['M68K_EXECBASE_' + name for name in LISTS]
     wanted += ['NT_TASK', 'NT_INTERRUPT', 'NT_DEVICE', 'NT_MSGPORT', 'NT_LIBRARY', 'NT_SEMAPHORE']
     for name in wanted:
@@ -121,7 +122,8 @@ def prepare(source, output):
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
     (output / 'accessors.inc').write_text('\n'.join(
         extract_function(header, name) for name in (
-            'm68k_to_host', 'm68k_read32', 'm68k_write_allowed', 'm68k_write16', 'm68k_write32')))
+            'm68k_to_host', 'm68k_in_mem', 'm68k_read32', 'm68k_write_allowed',
+            'm68k_write16', 'm68k_write32')))
     # FindName() on PortList goes through FindPort(): a tree with a
     # hand-written FindPort thunk calls it, and the fixture compiles it too
     findport = ['thunk_exec_FindPort'] if re.search(

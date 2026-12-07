@@ -438,6 +438,18 @@ test-exec-forbid-regs-sanitize:
 
 .PHONY: test-execbase-private test-execbase-private-sanitize test-exec-forbid-regs test-exec-forbid-regs-sanitize
 
+# Exec FindName() on the guest library registry.
+FINDNAME_M68KLIBS_ARGS ?=
+test: test-findname-m68klibs
+
+test-findname-m68klibs:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_findname_m68klibs.py" --cc "$(CC)" $(FINDNAME_M68KLIBS_ARGS)
+
+test-findname-m68klibs-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_findname_m68klibs.py" --cc "$(CC)" --sanitize $(FINDNAME_M68KLIBS_ARGS)
+
+.PHONY: test-findname-m68klibs test-findname-m68klibs-sanitize
+
 # ExecBase ThisTask follows the guest task that takes the GIL.
 EXECBASE_THISTASK_ARGS ?=
 test: test-execbase-thistask
