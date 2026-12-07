@@ -30,7 +30,11 @@ def run(args, output):
     scale = (root / 'compiler/include/graphics/scale.h').read_text(encoding='latin-1')
     (output / 'args.inc').write_text(re.search(r'struct BitScaleArgs \{[^}]*\};', scale)[0] + '\n')
     parts = [extract_function(header, name) for name in (
-        'm68k_in_mem', 'm68k_read16', 'm68k_read32', 'm68k_write_allowed', 'm68k_write16')]
+        'host_to_m68k', 'm68k_in_mem', 'm68k_read16', 'm68k_read32', 'm68k_write_allowed',
+        'm68k_write16')]
+    parts.append(extract_function(thunks, 'bitmap_native'))
+    if 'scale_bitmap_ok(' in path.read_text():
+        parts.append(extract_function(path, 'scale_bitmap_ok'))
     (output / 'thunk.inc').write_text(''.join(parts) + extract_function(path, name) +
                                      f'#define CALL_BITMAP_SCALE {name}\n')
     exe = output / 'test_bitmap_scale'
