@@ -6746,6 +6746,42 @@ static IPTR thunk_intuition_SetWindowTitles_m(struct M68KEmuContext *ctx, void *
     return 0;
 }
 
+/* intuition -270: SetPointer(A0=window, A1=sprite, D0-D3=height, width, offsets) */
+static IPTR thunk_intuition_SetPointer_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct Window *w = (struct Window *)shadow_lookup(ctx, THUNK_A(0));
+    ULONG data = THUNK_A(1);
+    WORD height = (WORD)THUNK_D(0), width = (WORD)THUNK_D(1);
+    WORD x = (WORD)THUNK_D(2), y = (WORD)THUNK_D(3);
+    UWORD empty[2] = { 0, 0 };
+    UWORD *sprite = NULL;
+
+    if (!w) return 0;
+
+    if (height >= 0)
+    {
+        /* Native skips the position/control pair, reads two words per row,
+           and copies the pixels during the call. A zero-height sprite is blank. */
+        ULONG words = 2 + 2 * (ULONG)height;
+        ULONG bytes = words * sizeof(UWORD);
+        if (m68k_in_mem(ctx, data, bytes))
+        {
+            if (height == 0)
+                sprite = empty;
+            else if ((sprite = AllocVec(bytes, MEMF_ANY)))
+            {
+                sprite[0] = sprite[1] = 0;
+                for (ULONG i = 2; i < words; i++)
+                    sprite[i] = m68k_read16(ctx, data + i * sizeof(UWORD));
+            }
+        }
+    }
+
+    SetPointer(w, sprite, height, width, x, y);
+    if (sprite && sprite != empty) FreeVec(sprite);
+    return 0;
+}
+
 const struct M68KThunkEntry m68kemu_thunks_intuition_manual[] = {
     { 84,  thunk_intuition_CurrentTime_m },
     { 618, thunk_intuition_DrawImageState_m },
@@ -6797,6 +6833,7 @@ const struct M68KThunkEntry m68kemu_thunks_intuition_manual[] = {
     { 66, thunk_intuition_CloseScreen },
     { 150, thunk_intuition_ModifyIDCMP_p },
     { 168, thunk_intuition_MoveWindow_w },
+    { 270, thunk_intuition_SetPointer_m },
     { 276, thunk_intuition_SetWindowTitles_m },
     { 288, thunk_intuition_SizeWindow_w },
     { 0, NULL }
