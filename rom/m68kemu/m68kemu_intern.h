@@ -138,6 +138,7 @@ struct M68KTaskState
     ULONG   cause_is[8];                  /* the software interrupts Cause() is running ... */
     UBYTE   cause_depth, cause_again;     /* ... and which were Caused again meanwhile */
     BPTR    home_borrowed;                /* this process's program directory, when SetProgramDir() installed a lock it did not own */
+    BPTR    curdir_put;                   /* this process's current directory, when CurrentDir() put it in for the program: its hold is still counted in its handle */
 };
 
 /* A copy LoadSeg() or NewLoadSeg() made for the program: its entry (the

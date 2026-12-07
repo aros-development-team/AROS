@@ -16,7 +16,17 @@
     as before; a call that takes the lock (OpenFromLock, AssignLock) takes
     one hold. A lock of its own that native DOS frees (the lock of a pattern
     match level, the lock a DevProc made for itself) is the same lock when
-    the handler shares it: the program's handle and its holds stay.
+    the handler shares it: the program's handle and its holds stay. The
+    CurrentDir and SetProgramDir thunks, CreateNewProc and the process
+    directory helpers of m68kemu_tasks.c run with mock processes: a lock
+    the program holds twice and gives to a child as its current or program
+    directory, a child that changes directory and frees the one it was
+    given, a program that exchanges its own current directory for a lock it
+    also holds and back, a program directory put in from a lock held twice,
+    and a program directory RunHunk put in that the program also holds.
+    DosEntry frees what the process has at its end; the program's handle
+    stays valid for the holds it has left, and the handler's count ends at
+    nought when the program has freed them.
 */
 #include <stdarg.h>
 #include <stddef.h>
@@ -44,7 +54,11 @@ struct AChain { struct AChain *an_Child; BPTR an_Lock; };
 struct AnchorPath { struct AChain *ap_Base; };
 struct DosList;
 struct DevProc { struct MsgPort *dvp_Port; BPTR dvp_Lock; ULONG dvp_Flags; struct DosList *dvp_DevNode; };
-struct M68KTaskState { BPTR home_borrowed; };
+struct M68KTaskState { BPTR home_borrowed; BPTR curdir_put; };   /* the second is read by the tree that records it */
+struct Task { struct Node tc_Node; };
+struct Process { struct Task pr_Task; BPTR pr_CurrentDir; BPTR pr_HomeDir; ULONG pr_Flags; };
+struct TagItem { IPTR ti_Tag; IPTR ti_Data; };
+struct M68KGuestSeg { ULONG entry; };
 
 #define TRUE  1
 #define FALSE 0
@@ -55,6 +69,30 @@ struct M68KTaskState { BPTR home_borrowed; };
 #define MODE_OLDFILE 1005
 #define MEMF_CLEAR (1UL << 16)
 #define DVPF_UNLOCK 1UL
+#define NT_PROCESS 13
+#define PRF_FREECURRDIR (1L << 2)
+#define ERROR_INVALID_LOCK 211
+#define TAG_DONE 0UL
+#define NP_Dummy (0x80000000UL + 1000)
+#define NP_Seglist (NP_Dummy + 1)
+#define NP_FreeSeglist (NP_Dummy + 2)
+#define NP_Entry (NP_Dummy + 3)
+#define NP_Input (NP_Dummy + 4)
+#define NP_Output (NP_Dummy + 5)
+#define NP_CloseInput (NP_Dummy + 6)
+#define NP_CloseOutput (NP_Dummy + 7)
+#define NP_Error (NP_Dummy + 8)
+#define NP_CloseError (NP_Dummy + 9)
+#define NP_CurrentDir (NP_Dummy + 10)
+#define NP_StackSize (NP_Dummy + 11)
+#define NP_Name (NP_Dummy + 12)
+#define NP_Priority (NP_Dummy + 13)
+#define NP_HomeDir (NP_Dummy + 16)
+#define NP_Cli (NP_Dummy + 18)
+#define NP_ExitCode (NP_Dummy + 24)
+#define NP_ExitData (NP_Dummy + 25)
+#define NP_UserData (NP_Dummy + 26)
+#define GSLI_68KHUNK 5
 #define M68KEMU_MAX_HANDLES 1024
 #define M68KEMU_HANDLE_BASE 0x7F000000UL
 #define BADDR(b) ((APTR)((IPTR)(b) << 2))
@@ -75,6 +113,13 @@ struct M68KEmuContext
     BOOL lock_read_refused_said;
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[4];
     UWORD num_shadows;
+    APTR emu_task;
+    BPTR home_kept;
+    struct M68KTaskState tasks[2];   /* slot 0 is the main task's */
+    BOOL trace_calls, trace_end;
+    LONG num_children;
+    APTR native_procs[8];
+    ULONG entry_point, seg_start;
 };
 
 struct FakeCpu { ULONG d[8]; };
@@ -84,6 +129,7 @@ static char last_log[512];
 static unsigned log_count;
 
 static void *AllocVec(size_t n, ULONG flags) { (void)flags; return calloc(1, n); }
+static void FreeVec(void *p) { free(p); }
 static void bug(const char *fmt, ...) { (void)fmt; }
 static void m68k_log(struct M68KEmuContext *c, const char *fmt, ...)
 {
@@ -115,7 +161,9 @@ static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *c, ULONG size, ULONG flags
 {
     ULONG a = heap_next;
     (void)flags;
-    if (size != 16 || a + size > c->mem_size)
+    if (size != 16)
+        return 0x20000;   /* a child's stack: CreateNewProc only keeps its address */
+    if (a + size > c->mem_size)
         return 0;
     heap_next += size;
     return a;
@@ -141,9 +189,46 @@ static void shadow_remove(struct M68KEmuContext *c, ULONG a)
 }
 static ULONG shadow_create_by_name(struct M68KEmuContext *c, const char *name, void *native) { (void)c; (void)name; (void)native; return 0; }
 static ULONG m68k_doslist_out(struct M68KEmuContext *c, struct DosList *dol) { (void)c; (void)dol; return 0; }
-static struct M68KTaskState task_state;
-static struct M68KTaskState *m68k_ts(struct M68KEmuContext *c) { (void)c; return &task_state; }
-static BPTR GetProgramDir(void) { return BNULL; }
+
+/* The program's processes: the emulator's own (the main task, state in
+   slot 0) and one child at a time, each with its own directories */
+static struct Process proc_main = { { { NULL, NULL, NT_PROCESS } }, BNULL, BNULL, PRF_FREECURRDIR };
+static struct Process child_proc;
+static struct Process *cur_proc = &proc_main;
+static struct M68KTaskState ts_child;
+static struct M68KTaskState *cur_ts = &ctx.tasks[0];
+static void *child_data;
+static struct Task *FindTask(const void *name) { (void)name; return &cur_proc->pr_Task; }
+static struct M68KTaskState *m68k_ts(struct M68KEmuContext *c) { (void)c; return cur_ts; }
+static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *c, struct Task *t) { (void)c; (void)t; return cur_ts; }
+static BPTR GetProgramDir(void) { return cur_proc->pr_HomeDir; }
+static BPTR SetProgramDir(BPTR l) { BPTR old = cur_proc->pr_HomeDir; cur_proc->pr_HomeDir = l; return old; }
+static BPTR CurrentDir(BPTR l) { BPTR old = cur_proc->pr_CurrentDir; cur_proc->pr_CurrentDir = l; return old; }
+static LONG io_err;
+static LONG SetIoErr(LONG e) { LONG old = io_err; io_err = e; return old; }
+static void m68k_gil_hold(struct M68KEmuContext *c) { (void)c; }
+static void m68k_gil_unhold(struct M68KEmuContext *c) { (void)c; }
+static void Forbid(void) {}
+static void Permit(void) {}
+static void m68k_context_hold(struct M68KEmuContext *c) { (void)c; }
+static void m68k_context_release(struct M68KEmuContext *c) { (void)c; }
+static void m68k_process_forget(struct M68KEmuContext *c, struct Task *t) { (void)c; (void)t; }
+static ULONG m68k_process_of(struct M68KEmuContext *c, struct Task *t) { (void)c; (void)t; return 0x900; }
+static char *proc_name(struct M68KEmuContext *c, ULONG data) { (void)c; (void)data; return NULL; }
+static ULONG m68k_next_tag(struct M68KEmuContext *c, ULONG *state)
+{
+    ULONG ti = *state;
+    if (!ti || m68k_read32(c, ti) == TAG_DONE)
+        return *state = 0;
+    *state = ti + 8;
+    return ti;
+}
+static LONG GetSegListInfo(BPTR seg, struct TagItem *t) { (void)seg; (void)t; return 0; }
+static ULONG M68KEmu_LoadHunks(struct M68KEmuContext *c, BPTR seg) { (void)c; (void)seg; return 0; }
+static void M68KEmu_FreeHunks(struct M68KEmuContext *c, ULONG entry) { (void)c; (void)entry; }
+static BOOL M68KEmu_SegListTake(struct M68KEmuContext *c, ULONG seglist, struct M68KGuestSeg *to) { (void)c; (void)seglist; (void)to; return FALSE; }
+static LONG child_entry(void) { return 0; }
+static void m68k_native_proc_exit(IPTR rc, IPTR data) { (void)rc; (void)data; }
 
 /* The mock handler: one lock value per object, shared by its holders */
 enum { OBJ_RAM, OBJ_WORK, OBJ_OTHER, OBJ_WB, OBJ_COUNT };
@@ -177,13 +262,15 @@ static BPTR DupLock(BPTR b) { int k = obj_of(b); return k < 0 ? BNULL : hold(k);
 static BPTR ParentDir(BPTR b) { return obj_of(b) == OBJ_WORK ? hold(OBJ_RAM) : BNULL; }   /* WORK: lies in RAM: here */
 static BPTR DupLockFromFH(BPTR fh) { return fh ? hold(OBJ_RAM) : BNULL; }   /* every file lies in RAM: */
 static BPTR ParentOfFH(BPTR fh) { return fh ? hold(OBJ_RAM) : BNULL; }
+static BOOL freed_twice;
 static void UnLock(BPTR b)
 {
     int k = obj_of(b);
     native_unlocks++;
     if (k >= 0)
     {
-        holders[k]--;
+        if (--holders[k] < 0)
+            freed_twice = TRUE;
         unlocks[k]++;
     }
 }
@@ -233,11 +320,44 @@ static struct DevProc *GetDeviceProc(CONST_STRPTR name, struct DevProc *prev)
     return devproc.dvp_Lock ? &devproc : NULL;
 }
 
+/* Native CreateNewProc: the first NP_CurrentDir and NP_HomeDir, else a
+   lock of the parent's on the same directory (the handler shares it);
+   PRF_FREECURRDIR with a current directory */
+static struct Process *CreateNewProc(struct TagItem *t)
+{
+    BPTR cd = (BPTR)-1, home = (BPTR)-1;
+
+    for (; t->ti_Tag != TAG_DONE; t++)
+    {
+        if (t->ti_Tag == NP_CurrentDir && cd == (BPTR)-1)
+            cd = t->ti_Data;
+        if (t->ti_Tag == NP_HomeDir && home == (BPTR)-1)
+            home = t->ti_Data;
+        if (t->ti_Tag == NP_UserData)
+            child_data = (void *)t->ti_Data;
+    }
+    memset(&child_proc, 0, sizeof(child_proc));
+    child_proc.pr_Task.tc_Node.ln_Type = NT_PROCESS;
+    child_proc.pr_CurrentDir = cd != (BPTR)-1 ? cd : DupLock(cur_proc->pr_CurrentDir);
+    child_proc.pr_HomeDir = home != (BPTR)-1 ? home : DupLock(cur_proc->pr_HomeDir);
+    child_proc.pr_Flags = child_proc.pr_CurrentDir ? PRF_FREECURRDIR : 0;
+    return &child_proc;
+}
+/* DosEntry at a process's end */
+static void dos_entry_end(struct Process *p)
+{
+    if (p->pr_Flags & PRF_FREECURRDIR)
+        UnLock(p->pr_CurrentDir);
+    UnLock(p->pr_HomeDir);
+}
+
 #include "defines.inc"
 #include "protos.inc"
+#include "child.inc"
 #include "runtime.inc"
 #include "thunks.inc"
 #include "gen.inc"
+#include "tasks.inc"
 
 static unsigned checks;
 #define CHECK(condition) do { ++checks; if (!(condition)) { \
@@ -344,6 +464,50 @@ static void native_frees_its_own(int by, int n)
     release_all(h, OBJ_RAM, n);
 }
 
+/* The handle still reads as the lock and Examine() gets it */
+static void still_held(ULONG h, int k)
+{
+    examined = (BPTR)-1;
+    CHECK(m68k_bptr_in(&ctx, h) == obj_lock[k]);
+    CHECK(call(thunk_dos_Examine, h, M_FIB) == TRUE);
+    CHECK(examined == obj_lock[k]);   /* not BNULL, the current directory */
+}
+
+/* The program starts a child with one directory tag, as CreateNewProc() */
+#define M_TAGS  0x600
+#define M_ENTRY 0x700
+static void child_starts(ULONG tag, ULONG lock)
+{
+    m68k_write32(&ctx, M_TAGS, NP_Entry);
+    m68k_write32(&ctx, M_TAGS + 4, M_ENTRY);
+    m68k_write32(&ctx, M_TAGS + 8, tag);
+    m68k_write32(&ctx, M_TAGS + 12, lock);
+    m68k_write32(&ctx, M_TAGS + 16, TAG_DONE);
+    CHECK(call(m68k_dos_CreateNewProc, M_TAGS, 0) != 0);
+    cur_proc = &child_proc;
+    memset(&ts_child, 0, sizeof(ts_child));
+    cur_ts = &ts_child;
+}
+
+/* The child ends as child_entry() and DosEntry end it */
+static void child_ends(void)
+{
+    m68k_home_done(&ctx, ts_child.home_borrowed);
+    dos_entry_end(&child_proc);
+    cur_proc = &proc_main;
+    cur_ts = &ctx.tasks[0];
+    free(child_data);
+    child_data = NULL;
+}
+
+/* A lock the program holds twice (Lock and DupLock, the same lock) */
+static ULONG held_twice(ULONG name, int k)
+{
+    ULONG h = call(thunk_dos_Lock, name, (ULONG)SHARED_LOCK);
+    CHECK(h >= M68KEMU_HANDLE_BASE && call(thunk_dos_DupLock, h, 0) == h && holders[k] == 2);
+    return h;
+}
+
 int main(void)
 {
     struct AChain level = { NULL, BNULL };
@@ -351,6 +515,7 @@ int main(void)
     ULONG h, h2, w, f1, f2, fh, b, m;
     BPTR was[1];
     unsigned before;
+    int was_unlocks;
 
     ctx.mem = arena;
     ctx.mem_size = sizeof(arena);
@@ -497,6 +662,119 @@ int main(void)
     anchor_locks_retired(&ctx, &ap, was, 1);
     CHECK(m68k_bptr_in(&ctx, b) == BNULL && holders[OBJ_WB] == 0);
 
+    /* Process directories */
+    ctx.emu_task = &proc_main.pr_Task;
+
+    /* A child gets one hold as NP_CurrentDir and ends in it: DosEntry frees
+       that hold, the parent keeps its own */
+    h = held_twice(M_RAM, OBJ_RAM);
+    child_starts(NP_CurrentDir, h);
+    CHECK(child_proc.pr_CurrentDir == obj_lock[OBJ_RAM] && holders[OBJ_RAM] == 2);
+    child_ends();
+    CHECK(holders[OBJ_RAM] == 1);
+    still_held(h, OBJ_RAM);
+    release_all(h, OBJ_RAM, 1);
+
+    /* The child changes to a lock of its own and frees the directory it was
+       given; DosEntry frees the child's lock and its handle goes */
+    h = held_twice(M_RAM, OBJ_RAM);
+    child_starts(NP_CurrentDir, h);
+    w = call(thunk_dos_Lock, M_WORK, (ULONG)SHARED_LOCK);
+    CHECK(call(thunk_dos_CurrentDir, w, 0) == h);
+    was_unlocks = unlocks[OBJ_RAM];
+    call(thunk_dos_UnLock, h, 0);
+    CHECK(unlocks[OBJ_RAM] == was_unlocks + 1 && holders[OBJ_RAM] == 1);
+    child_ends();
+    CHECK(holders[OBJ_WORK] == 0 && m68k_bptr_in(&ctx, w) == BNULL);
+    still_held(h, OBJ_RAM);
+    release_all(h, OBJ_RAM, 1);
+
+    /* The child goes back to the directory it was given and frees its own */
+    h = held_twice(M_RAM, OBJ_RAM);
+    child_starts(NP_CurrentDir, h);
+    w = call(thunk_dos_Lock, M_WORK, (ULONG)SHARED_LOCK);
+    CHECK(call(thunk_dos_CurrentDir, w, 0) == h);
+    CHECK(call(thunk_dos_CurrentDir, h, 0) == w);
+    release_all(w, OBJ_WORK, 1);
+    child_ends();
+    CHECK(holders[OBJ_RAM] == 1);
+    still_held(h, OBJ_RAM);
+    release_all(h, OBJ_RAM, 1);
+
+    /* The emulator's process exchanges the directory it started in for a
+       lock of its own; the program holds that directory too. It frees its
+       own Lock(), uses the directory it got back, exchanges back and ends */
+    memset(&ctx.tasks[0], 0, sizeof(ctx.tasks[0]));
+    proc_main.pr_CurrentDir = hold(OBJ_OTHER);   /* RunHunk's DupLock of the caller's */
+    h = call(thunk_dos_Lock, M_OTHER, (ULONG)SHARED_LOCK);
+    w = call(thunk_dos_Lock, M_WORK, (ULONG)SHARED_LOCK);
+    CHECK(holders[OBJ_OTHER] == 2 && call(thunk_dos_CurrentDir, w, 0) == h);
+    was_unlocks = unlocks[OBJ_OTHER];
+    call(thunk_dos_UnLock, h, 0);
+    CHECK(unlocks[OBJ_OTHER] == was_unlocks + 1);
+    still_held(h, OBJ_OTHER);
+    CHECK(call(thunk_dos_CurrentDir, h, 0) == w);
+    release_all(w, OBJ_WORK, 1);
+    m68k_home_done(&ctx, m68k_main_home_borrowed(&ctx));
+    dos_entry_end(&proc_main);
+    CHECK(holders[OBJ_OTHER] == 0 && m68k_bptr_in(&ctx, h) == BNULL);
+    /* the same where it frees the directory it got back and ends in its own */
+    memset(&ctx.tasks[0], 0, sizeof(ctx.tasks[0]));
+    proc_main.pr_CurrentDir = hold(OBJ_OTHER);
+    h = call(thunk_dos_Lock, M_OTHER, (ULONG)SHARED_LOCK);
+    w = call(thunk_dos_Lock, M_WORK, (ULONG)SHARED_LOCK);
+    CHECK(call(thunk_dos_CurrentDir, w, 0) == h);
+    release_all(h, OBJ_OTHER, 2);
+    m68k_home_done(&ctx, m68k_main_home_borrowed(&ctx));
+    dos_entry_end(&proc_main);
+    CHECK(holders[OBJ_WORK] == 0 && m68k_bptr_in(&ctx, w) == BNULL);
+    proc_main.pr_CurrentDir = BNULL;
+
+    /* A child gets one hold as NP_HomeDir and ends with it */
+    memset(&ctx.tasks[0], 0, sizeof(ctx.tasks[0]));
+    h = held_twice(M_RAM, OBJ_RAM);
+    child_starts(NP_HomeDir, h);
+    CHECK(child_proc.pr_HomeDir == obj_lock[OBJ_RAM] && holders[OBJ_RAM] == 2);
+    child_ends();
+    CHECK(holders[OBJ_RAM] == 1);
+    still_held(h, OBJ_RAM);
+    release_all(h, OBJ_RAM, 1);
+
+    /* SetProgramDir() of a lock held twice: one hold goes in, the other
+       stays the program's to free; the exchange back gives the one put in
+       back as the program's */
+    proc_main.pr_HomeDir = hold(OBJ_WB);   /* the program directory RunHunk gave the process */
+    h = held_twice(M_RAM, OBJ_RAM);
+    b = call(thunk_dos_SetProgramDir, h, 0);
+    CHECK(m68k_bptr_in(&ctx, b) == obj_lock[OBJ_WB] && proc_main.pr_HomeDir == obj_lock[OBJ_RAM]);
+    still_held(h, OBJ_RAM);
+    was_unlocks = unlocks[OBJ_RAM];
+    call(thunk_dos_UnLock, h, 0);
+    CHECK(unlocks[OBJ_RAM] == was_unlocks + 1 && holders[OBJ_RAM] == 1);
+    h = call(thunk_dos_SetProgramDir, b, 0);
+    release_all(h, OBJ_RAM, 1);
+    m68k_home_done(&ctx, m68k_main_home_borrowed(&ctx));
+    dos_entry_end(&proc_main);
+    CHECK(holders[OBJ_WB] == 0 && m68k_bptr_in(&ctx, b) == BNULL);
+    proc_main.pr_HomeDir = BNULL;
+
+    /* The program runs in the caller's process, and RunHunk put in a
+       program directory the program also holds: RunHunk frees its own, the
+       program's handle stays (a child that outlives the program uses it) */
+    memset(&ctx.tasks[0], 0, sizeof(ctx.tasks[0]));
+    proc_main.pr_HomeDir = hold(OBJ_RAM);
+    m68k_home_caller_set(&ctx, proc_main.pr_HomeDir);
+    h = call(thunk_dos_Lock, M_RAM, (ULONG)SHARED_LOCK);
+    CHECK(holders[OBJ_RAM] == 2);
+    m68k_home_caller_done(&ctx, obj_lock[OBJ_RAM]);
+    UnLock(SetProgramDir(BNULL));   /* RunHunk puts the caller's back and frees homeDir */
+    CHECK(holders[OBJ_RAM] == 1);
+    still_held(h, OBJ_RAM);
+    release_all(h, OBJ_RAM, 1);
+
+    CHECK(!freed_twice);
+    for (int k = 0; k < OBJ_COUNT; k++)
+        CHECK(holders[k] == 0);
     printf("lock handle count: %u checks passed\n", checks);
     free(ctx.handles);
     return 0;
