@@ -222,6 +222,18 @@ test-menuverify-code-sanitize:
 
 .PHONY: test-menuverify-code test-menuverify-code-sanitize
 
+# InitStruct through exec's manual and generated lookup.
+EXEC_INITSTRUCT_ARGS ?=
+test: test-exec-initstruct test-exec-initstruct-sanitize
+
+test-exec-initstruct:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_exec_initstruct.py" --cc "$(CC)" $(EXEC_INITSTRUCT_ARGS)
+
+test-exec-initstruct-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_exec_initstruct.py" --cc "$(CC)" --sanitize $(EXEC_INITSTRUCT_ARGS)
+
+.PHONY: test-exec-initstruct test-exec-initstruct-sanitize
+
 # Semaphore routing between guest memory and native Exec: ordinary fixture in test, sanitizer optional.
 SEMAPHORE_ROUTING_ARGS ?=
 test: test-semaphore-routing

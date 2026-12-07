@@ -692,6 +692,7 @@ void   M68KEmu_SegListFreeOwned(struct M68KEmuContext *ctx, struct M68KGuestSeg 
 void   M68KEmu_SegListsDone(struct M68KEmuContext *ctx);
 ULONG  M68KEmu_LoadM68KLibrary(struct M68KEmuContext *ctx, const char *name, ULONG version);
 ULONG  M68KEmu_AddLibrary(struct M68KEmuContext *ctx, ULONG lib);
+BOOL   M68KEmu_InitStruct(struct M68KEmuContext *ctx, ULONG tab, ULONG mem);
 ULONG  M68KEmu_MakeFunctions(struct M68KEmuContext *ctx, ULONG target, ULONG array, ULONG disp);
 ULONG  M68KEmu_SetFunction(struct M68KEmuContext *ctx, ULONG lib, LONG offset, ULONG function);
 ULONG  M68KEmu_MakeLibrary(struct M68KEmuContext *ctx, ULONG funcInit, ULONG structInit, ULONG libInit,
