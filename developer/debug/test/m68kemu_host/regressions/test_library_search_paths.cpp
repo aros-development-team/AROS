@@ -309,6 +309,7 @@ EMPTY_THUNK_TABLE(m68kemu_thunks_intuition_manual);
 EMPTY_THUNK_TABLE(m68kemu_thunks_graphics_manual);
 EMPTY_THUNK_TABLE(m68kemu_thunks_gadtools_manual);
 EMPTY_THUNK_TABLE(m68kemu_thunks_diskfont_manual);
+EMPTY_THUNK_TABLE(m68kemu_thunks_keymap_manual);
 EMPTY_THUNK_TABLE(m68kemu_thunks_utility_manual);
 EMPTY_THUNK_TABLE(m68kemu_icon_manual);
 EMPTY_THUNK_TABLE(m68kemu_thunks_locale_manual);

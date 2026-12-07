@@ -840,6 +840,18 @@ test-remove-guest-links-sanitize:
 
 .PHONY: test-remove-guest-links test-remove-guest-links-sanitize
 
+# MapRawKey: reconstruct the native event and bound the program's output buffer.
+MAPRAWKEY_ARGS ?=
+test: test-maprawkey test-maprawkey-sanitize
+
+test-maprawkey:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_maprawkey.py" --cc "$(CC)" $(MAPRAWKEY_ARGS)
+
+test-maprawkey-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_maprawkey.py" --cc "$(CC)" --sanitize $(MAPRAWKEY_ARGS)
+
+.PHONY: test-maprawkey test-maprawkey-sanitize
+
 # bsdsocket.library for 68k programs, TCP subset: ordinary fixture in test, sanitizer optional.
 
 # IPv4 bsdsocket.library for 68k programs: ordinary fixtures in test, sanitizers optional.
