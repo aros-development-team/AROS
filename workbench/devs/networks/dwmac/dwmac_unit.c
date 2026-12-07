@@ -22,43 +22,13 @@
 #include <proto/utility.h>
 #include <proto/dos.h>
 
-#include "dwmac.h"
+#include "dwmac_unit_hw.h"
 
 #undef UtilityBase
 
 static const UBYTE dwmac_broadcast[ETH_ADDRESSSIZE] =
     { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
 
-/*
- * Everything the engine reads or writes goes through RAM, and the port
- * is cache coherent - but the descriptor handover still needs ordering,
- * or a descriptor could be owned before its contents are visible.
- * CacheClearE is the exec spelling of that fence.
- */
-/*
- * Cache maintenance for the non-coherent engine (see dwmac.h). The exec
- * calls are the platform's: Zicbom clean/flush on the Titan, fences where
- * the caches are coherent anyway.
- *   DWMAC_TO_DEVICE: the CPU wrote it, push it out (clean).
- *   DWMAC_FROM_DEVICE: the engine wrote it, drop the CPU's copy (flush of
- *   a line the CPU never dirtied = invalidate; descriptors are cleaned
- *   right after every CPU write, so theirs are never dirty here).
- */
-static inline void DWMAC_TO_DEVICE(APTR addr, ULONG len)
-{
-    ULONG l = len;
-
-    CachePreDMA(addr, &l, DMA_ReadFromRAM);
-}
-static inline void DWMAC_FROM_DEVICE(APTR addr, ULONG len)
-{
-    ULONG l = len;
-
-    CachePostDMA(addr, &l, 0);
-}
-#define DWMAC_SYNC(addr, len) CacheClearE((APTR)(addr), (len), CACRF_ClearD)
-
-static void DWMAC_RXProcess(struct DWMACUnit *unit);
 static void DWMAC_TXComplete(struct DWMACUnit *unit);
 static void DWMAC_UnitTask(void);
 
@@ -303,7 +273,7 @@ void DWMAC_CopyPacket(struct DWMACBase *base, struct DWMACUnit *unit,
     ReplyMsg((APTR)request);
 }
 
-static void DWMAC_RXPacket(struct DWMACBase *base, struct DWMACUnit *unit,
+void DWMAC_RXPacket(struct DWMACBase *base, struct DWMACUnit *unit,
                            struct eth_frame *frame, ULONG length)
 {
     struct Opener *opener, *opener_tail;
@@ -385,60 +355,6 @@ static void DWMAC_RXPacket(struct DWMACBase *base, struct DWMACUnit *unit,
     }
 }
 
-/* == the receive ring =================================================== */
-
-static void DWMAC_RXProcess(struct DWMACUnit *unit)
-{
-    struct DWMACBase *base = unit->dwu_Base;
-    struct dwmac_hw *hw = unit->dwu_HW;
-
-    for (;;)
-    {
-        ULONG slot = unit->dwu_RXCurrent;
-        volatile struct dwmac_desc *desc = DWMAC_RXD(unit, slot);
-        UBYTE *buf = unit->dwu_RXBuf + slot * unit->dwu_BufSize;
-        ULONG des3;
-
-        /* The engine may have written the descriptor back: fresh read */
-        DWMAC_FROM_DEVICE((APTR)desc, sizeof(*desc));
-        des3 = desc->des3;
-
-        if (des3 & DWMAC_RDES3_OWN)
-            break;
-
-        /* and the frame it put in the buffer */
-        DWMAC_FROM_DEVICE(buf, unit->dwu_BufSize);
-
-        if ((des3 & (DWMAC_RDES3_FD | DWMAC_RDES3_LD)) ==
-            (DWMAC_RDES3_FD | DWMAC_RDES3_LD) && !(des3 & DWMAC_RDES3_ES))
-        {
-            ULONG length = des3 & DWMAC_RDES3_LEN_MASK;
-
-            if (length > unit->dwu_BufSize)
-                length = unit->dwu_BufSize;
-
-            if (length >= ETH_HEADERSIZE)
-                DWMAC_RXPacket(base, unit, (struct eth_frame *)buf, length);
-        }
-        else
-            unit->dwu_Stats.BadData++;
-
-        desc->des0 = (ULONG)(IPTR)buf;
-        desc->des1 = (ULONG)((UQUAD)(IPTR)buf >> 32);
-        desc->des2 = 0;
-        desc->des3 = DWMAC_RDES3_OWN | DWMAC_RDES3_IOC | DWMAC_RDES3_BUF1V;
-        DWMAC_TO_DEVICE((APTR)desc, sizeof(*desc));
-
-        /*
-         * The tail is the freshest refilled slot; the engine stops just
-         * short of it, so the ring can never be overrun.
-         */
-        DWMAC_Write(hw, DWMAC_DMA_CH0_RXDESC_TAIL, (ULONG)(IPTR)desc);
-
-        unit->dwu_RXCurrent = (slot + 1) % DWMAC_RXDESC;
-    }
-}
-
 /* == the transmit ring ================================================== */
 
 static AROS_INTH1(DWMAC_TXIntF, struct DWMACUnit *, unit)
@@ -446,15 +362,14 @@ static AROS_INTH1(DWMAC_TXIntF, struct DWMACUnit *, unit)
     AROS_INTFUNC_INIT
 
     struct DWMACBase *base = unit->dwu_Base;
-    struct dwmac_hw *hw = unit->dwu_HW;
     struct MsgPort *port = unit->dwu_RequestPorts[WRITE_QUEUE];
+    const struct DWMACUnitOps *ops = unit->dwu_Ops;
     BOOL proceed = TRUE;
 
     while (proceed && !IsListEmpty(&port->mp_MsgList))
     {
         ULONG slot = unit->dwu_TXHead;
         ULONG next = (slot + 1) % DWMAC_TXDESC;
-        volatile struct dwmac_desc *desc = DWMAC_TXD(unit, slot);
         UBYTE *buffer = unit->dwu_TXBuf + slot * unit->dwu_BufSize;
         struct IOSana2Req *request;
         struct Opener *opener;
@@ -515,19 +430,12 @@ static AROS_INTH1(DWMAC_TXIntF, struct DWMACUnit *, unit)
 
             packet_type = ((UWORD)buffer[12] << 8) | buffer[13];
 
-            /* The frame first, then the descriptor that points at it */
-            DWMAC_TO_DEVICE(buffer, packet_size);
-            desc->des0 = (ULONG)(IPTR)buffer;
-            desc->des1 = (ULONG)((UQUAD)(IPTR)buffer >> 32);
-            desc->des2 = DWMAC_TDES2_IOC |
-                         (packet_size & DWMAC_TDES2_B1L_MASK);
-            desc->des3 = DWMAC_TDES3_OWN | DWMAC_TDES3_FD | DWMAC_TDES3_LD |
-                         (packet_size & DWMAC_TDES3_LEN_MASK);
-            DWMAC_TO_DEVICE((APTR)desc, sizeof(*desc));
+            /* Publish the descriptor before updating the software head. */
+            ops->tx_submit(unit, slot, buffer, packet_size);
 
             unit->dwu_TXHead = next;
-            DWMAC_Write(hw, DWMAC_DMA_CH0_TXDESC_TAIL,
-                        (ULONG)(IPTR)DWMAC_TXD(unit, next));
+            /* The new head must be visible before a completion can interrupt. */
+            ops->tx_kick(unit, next);
 
             unit->dwu_Stats.PacketsSent++;
             DWMAC_LIST_LOCK(base, unit);
@@ -577,21 +485,17 @@ static AROS_INTH1(DWMAC_TXIntF, struct DWMACUnit *, unit)
 static void DWMAC_TXComplete(struct DWMACUnit *unit)
 {
     struct MsgPort *port = unit->dwu_RequestPorts[WRITE_QUEUE];
+    const struct DWMACUnitOps *ops = unit->dwu_Ops;
 
     while (unit->dwu_TXTail != unit->dwu_TXHead)
     {
         ULONG slot = unit->dwu_TXTail;
-        volatile struct dwmac_desc *desc = DWMAC_TXD(unit, slot);
-        ULONG des3;
+        BOOL error;
 
-        /* The engine clears OWN in memory; a cached copy says nothing */
-        DWMAC_FROM_DEVICE((APTR)desc, sizeof(*desc));
-        des3 = desc->des3;
-
-        if (des3 & DWMAC_TDES3_OWN)
+        /* The backend invalidates and checks the generation-specific status. */
+        if (!ops->tx_complete(unit, slot, &error))
             break;
-
-        if (des3 & DWMAC_TDES3_ES)
+        if (error)
             unit->dwu_SpecialStats[S2SS_ETHERNET_RETRIES & 0xffff]++;
 
         unit->dwu_TXTail = (slot + 1) % DWMAC_TXDESC;
@@ -614,27 +518,15 @@ static AROS_INTH1(DWMAC_IntHandlerF, struct DWMACUnit *, unit)
     AROS_INTFUNC_INIT
 
     struct DWMACBase *base = unit->dwu_Base;
-    struct dwmac_hw *hw = unit->dwu_HW;
-    ULONG status = DWMAC_Read(hw, DWMAC_DMA_CH0_STATUS);
+    ULONG events = unit->dwu_Ops->interrupt(unit);
 
-    if ((status & (DWMAC_DMA_STAT_NIS | DWMAC_DMA_STAT_AIS)) == 0)
-        return FALSE;
-
-    /* Every bit is write-one-to-clear */
-    DWMAC_Write(hw, DWMAC_DMA_CH0_STATUS, status);
-
-    if (status & (DWMAC_DMA_STAT_RI | DWMAC_DMA_STAT_RBU))
-    {
-        if (status & DWMAC_DMA_STAT_RBU)
-            unit->dwu_Stats.Overruns++;
-        DWMAC_RXProcess(unit);
-    }
-
-    if (status & (DWMAC_DMA_STAT_TI | DWMAC_DMA_STAT_TBU |
-                  DWMAC_DMA_STAT_TPS))
+    if (events & DWMAC_IRQ_RX_OVERRUN)
+        unit->dwu_Stats.Overruns++;
+    if (events & DWMAC_IRQ_RX)
+        unit->dwu_Ops->rx_process(unit);
+    if (events & DWMAC_IRQ_TX)
         DWMAC_TXComplete(unit);
-
-    if (status & DWMAC_DMA_STAT_FBE)
+    if (events & DWMAC_IRQ_FATAL)
         DWMAC_ReportEvents(base, unit, S2EVENT_ERROR | S2EVENT_HARDWARE);
 
     return FALSE;
@@ -644,27 +536,9 @@ static AROS_INTH1(DWMAC_IntHandlerF, struct DWMACUnit *, unit)
 
 /* == bringing the interface up and down ================================= */
 
-static void dwmac_setspeed(struct dwmac_hw *hw, ULONG mbps, BOOL fullduplex)
-{
-    ULONG cfg = DWMAC_Read(hw, DWMAC_MAC_CONFIG);
-
-    cfg &= ~(DWMAC_CONFIG_PS | DWMAC_CONFIG_FES | DWMAC_CONFIG_DM);
-    if (mbps != 1000)
-    {
-        cfg |= DWMAC_CONFIG_PS;
-        if (mbps == 100)
-            cfg |= DWMAC_CONFIG_FES;
-    }
-    if (fullduplex)
-        cfg |= DWMAC_CONFIG_DM;
-
-    DWMAC_Write(hw, DWMAC_MAC_CONFIG, cfg);
-}
-
 void DWMAC_GoOnline(struct DWMACBase *base, struct DWMACUnit *unit)
 {
     struct dwmac_hw *hw = unit->dwu_HW;
-    ULONG filter;
 
     unit->dwu_Stats.PacketsSent = 0;
     unit->dwu_Stats.PacketsReceived = 0;
@@ -674,39 +548,10 @@ void DWMAC_GoOnline(struct DWMACBase *base, struct DWMACUnit *unit)
 
     DWMAC_SetMACAddress(hw, unit->dwu_DevAddr);
 
-    filter = DWMAC_FILTER_PM;
-    if (unit->dwu_Flags & IFF_PROMISC)
-        filter |= DWMAC_FILTER_PR;
-    DWMAC_Write(hw, DWMAC_MAC_PKT_FILTER, filter);
-
-    dwmac_setspeed(hw, unit->dwu_SpeedMbps, unit->dwu_FullDuplex);
-    {
-        ULONG cfg = DWMAC_Read(hw, DWMAC_MAC_CONFIG) | DWMAC_CONFIG_ACS |
-                    DWMAC_CONFIG_CST | DWMAC_CONFIG_TE | DWMAC_CONFIG_RE;
-        /*
-         * For a jumbo MTU, JE lifts the giant-packet limit to 9018 bytes and
-         * JD/WD stop the transmit-jabber and receive-watchdog timers from
-         * cutting an oversized frame short.  Cleared for a standard MTU.
-         */
-        if (unit->dwu_MTU > ETH_MTU)
-            cfg |= DWMAC_CONFIG_JE | DWMAC_CONFIG_JD | DWMAC_CONFIG_WD;
-        else
-            cfg &= ~(DWMAC_CONFIG_JE | DWMAC_CONFIG_JD | DWMAC_CONFIG_WD);
-        DWMAC_Write(hw, DWMAC_MAC_CONFIG, cfg);
-    }
-
-    DWMAC_Write(hw, DWMAC_DMA_CH0_INT_ENABLE,
-                DWMAC_DMA_INT_NIE | DWMAC_DMA_INT_AIE | DWMAC_DMA_INT_RIE |
-                DWMAC_DMA_INT_TIE | DWMAC_DMA_INT_RBUE | DWMAC_DMA_INT_FBEE);
-
-    DWMAC_Write(hw, DWMAC_DMA_CH0_TX_CONTROL,
-                DWMAC_Read(hw, DWMAC_DMA_CH0_TX_CONTROL) | DWMAC_DMA_TX_ST);
-    DWMAC_Write(hw, DWMAC_DMA_CH0_RX_CONTROL,
-                DWMAC_Read(hw, DWMAC_DMA_CH0_RX_CONTROL) | DWMAC_DMA_RX_SR);
-
-    /* Nudge receive into its ring */
-    DWMAC_Write(hw, DWMAC_DMA_CH0_RXDESC_TAIL,
-                (ULONG)(IPTR)DWMAC_RXD(unit, DWMAC_RXDESC - 1));
+    unit->dwu_Ops->set_filter(unit, (unit->dwu_Flags & IFF_PROMISC) != 0);
+    unit->dwu_Ops->set_speed(unit, unit->dwu_SpeedMbps,
+                             unit->dwu_FullDuplex);
+    unit->dwu_Ops->start(unit);
 
     unit->dwu_Flags |= IFF_UP;
 
@@ -719,19 +564,11 @@ void DWMAC_GoOnline(struct DWMACBase *base, struct DWMACUnit *unit)
 
 void DWMAC_GoOffline(struct DWMACBase *base, struct DWMACUnit *unit)
 {
-    struct dwmac_hw *hw = unit->dwu_HW;
     struct IOSana2Req *request;
 
     unit->dwu_Flags &= ~IFF_UP;
 
-    DWMAC_Write(hw, DWMAC_DMA_CH0_INT_ENABLE, 0);
-    DWMAC_Write(hw, DWMAC_DMA_CH0_TX_CONTROL,
-                DWMAC_Read(hw, DWMAC_DMA_CH0_TX_CONTROL) & ~DWMAC_DMA_TX_ST);
-    DWMAC_Write(hw, DWMAC_DMA_CH0_RX_CONTROL,
-                DWMAC_Read(hw, DWMAC_DMA_CH0_RX_CONTROL) & ~DWMAC_DMA_RX_SR);
-    DWMAC_Write(hw, DWMAC_MAC_CONFIG,
-                DWMAC_Read(hw, DWMAC_MAC_CONFIG) &
-                ~(DWMAC_CONFIG_TE | DWMAC_CONFIG_RE));
+    unit->dwu_Ops->stop(unit);
 
     while ((request = (struct IOSana2Req *)
                 GetMsg(unit->dwu_RequestPorts[WRITE_QUEUE])) != NULL)
@@ -772,113 +609,6 @@ void DWMAC_FlushUnit(struct DWMACBase *base, struct DWMACUnit *unit,
     }
 }
 
-/* == the rings ========================================================== */
-
-static void DWMAC_InitRings(struct DWMACUnit *unit)
-{
-    struct dwmac_hw *hw = unit->dwu_HW;
-    ULONG i;
-
-    for (i = 0; i < DWMAC_TXDESC; i++)
-    {
-        volatile struct dwmac_desc *d = DWMAC_TXD(unit, i);
-
-        d->des0 = 0;
-        d->des1 = 0;
-        d->des2 = 0;
-        d->des3 = 0;
-    }
-
-    for (i = 0; i < DWMAC_RXDESC; i++)
-    {
-        volatile struct dwmac_desc *d = DWMAC_RXD(unit, i);
-        IPTR buf = (IPTR)(unit->dwu_RXBuf + i * unit->dwu_BufSize);
-
-        d->des0 = (ULONG)buf;
-        d->des1 = (ULONG)((UQUAD)buf >> 32);
-        d->des2 = 0;
-        d->des3 = DWMAC_RDES3_OWN | DWMAC_RDES3_IOC | DWMAC_RDES3_BUF1V;
-    }
-
-    unit->dwu_TXHead = 0;
-    unit->dwu_TXTail = 0;
-    unit->dwu_RXCurrent = 0;
-
-    DWMAC_TO_DEVICE(unit->dwu_TXDesc,
-                    (DWMAC_TXDESC + DWMAC_RXDESC) * DWMAC_DESC_STRIDE);
-
-    /* The engine steps DWMAC_DESC_STRIDE between descriptors too */
-    DWMAC_Write(hw, DWMAC_DMA_CH0_CONTROL,
-                unit->dwu_DSL << DWMAC_DMA_CH0_DSL_SHIFT);
-    DWMAC_Write(hw, DWMAC_DMA_CH0_TX_CONTROL,
-                (8 << DWMAC_DMA_TX_PBL_SHIFT) | DWMAC_DMA_TX_OSF);
-    DWMAC_Write(hw, DWMAC_DMA_CH0_RX_CONTROL,
-                (8 << DWMAC_DMA_RX_PBL_SHIFT) |
-                (unit->dwu_BufSize << DWMAC_DMA_RX_RBSZ_SHIFT));
-
-    DWMAC_Write(hw, DWMAC_DMA_CH0_TXDESC_HI,
-                (ULONG)((UQUAD)(IPTR)unit->dwu_TXDesc >> 32));
-    DWMAC_Write(hw, DWMAC_DMA_CH0_TXDESC_LO, (ULONG)(IPTR)unit->dwu_TXDesc);
-    DWMAC_Write(hw, DWMAC_DMA_CH0_RXDESC_HI,
-                (ULONG)((UQUAD)(IPTR)unit->dwu_RXDesc >> 32));
-    DWMAC_Write(hw, DWMAC_DMA_CH0_RXDESC_LO, (ULONG)(IPTR)unit->dwu_RXDesc);
-
-    DWMAC_Write(hw, DWMAC_DMA_CH0_TXDESC_RINGLEN, DWMAC_TXDESC - 1);
-    DWMAC_Write(hw, DWMAC_DMA_CH0_RXDESC_RINGLEN, DWMAC_RXDESC - 1);
-
-    DWMAC_Write(hw, DWMAC_DMA_CH0_TXDESC_TAIL,
-                (ULONG)(IPTR)DWMAC_TXD(unit, 0));
-    DWMAC_Write(hw, DWMAC_DMA_CH0_RXDESC_TAIL,
-                (ULONG)(IPTR)DWMAC_RXD(unit, DWMAC_RXDESC - 1));
-}
-
-/*
- * The descriptor skip length is counted in bus words, and the bus width
- * is not in a register this driver knows. Probe: with a wrong DSL the
- * engine fetches the wrong 16 bytes as its first receive descriptor -
- * zeros, OWN clear - and raises RBU at once; with the right one it owns
- * all DWMAC_RXDESC descriptors and stays quiet. Tried from the widest
- * bus down, before the unit is ever online.
- */
-static void DWMAC_ProbeDSL(struct DWMACUnit *unit)
-{
-    struct dwmac_hw *hw = unit->dwu_HW;
-    static const ULONG try[] = { 3, 6 };    /* 128-bit, 64-bit buses */
-    ULONG i;
-
-    for (i = 0; i < sizeof(try) / sizeof(try[0]); i++)
-    {
-        ULONG spins;
-        BOOL rbu = FALSE;
-
-        unit->dwu_DSL = try[i];
-        DWMAC_InitRings(unit);
-        DWMAC_Write(hw, DWMAC_DMA_CH0_STATUS, 0xffffffff);
-        DWMAC_Write(hw, DWMAC_DMA_CH0_RX_CONTROL,
-                    DWMAC_Read(hw, DWMAC_DMA_CH0_RX_CONTROL) | DWMAC_DMA_RX_SR);
-        DWMAC_Write(hw, DWMAC_DMA_CH0_RXDESC_TAIL,
-                    (ULONG)(IPTR)DWMAC_RXD(unit, DWMAC_RXDESC - 1));
-        /* a few ms: the first descriptor fetch is immediate */
-        for (spins = 0; spins < 200000 && !rbu; spins++)
-            if (DWMAC_Read(hw, DWMAC_DMA_CH0_STATUS) & DWMAC_DMA_STAT_RBU)
-                rbu = TRUE;
-        DWMAC_Write(hw, DWMAC_DMA_CH0_RX_CONTROL,
-                    DWMAC_Read(hw, DWMAC_DMA_CH0_RX_CONTROL) & ~DWMAC_DMA_RX_SR);
-        DWMAC_Write(hw, DWMAC_DMA_CH0_STATUS, 0xffffffff);
-        if (!rbu)
-        {
-            bug("[dwmac] descriptor skip %lu (%lu-bit bus): one descriptor per %u-byte line\n",
-                (unsigned long)try[i],
-                (unsigned long)((DWMAC_DESC_STRIDE - sizeof(struct dwmac_desc)) / try[i] * 8),
-                DWMAC_DESC_STRIDE);
-            return;
-        }
-    }
-    bug("[dwmac] WARNING: no descriptor skip length accepted (RBU on every try) - keeping %lu\n",
-        (unsigned long)try[0]);
-    unit->dwu_DSL = try[0];
-}
-
 /* == the unit process =================================================== */
 
 static void DWMAC_CheckLink(struct DWMACBase *base, struct DWMACUnit *unit)
@@ -899,7 +629,7 @@ static void DWMAC_CheckLink(struct DWMACBase *base, struct DWMACUnit *unit)
         unit->dwu_SpeedMbps = mbps;
         unit->dwu_FullDuplex = fullduplex;
         unit->dwu_Sana2Info.BPS = mbps * 1000000UL;
-        dwmac_setspeed(unit->dwu_HW, mbps, fullduplex);
+        unit->dwu_Ops->set_speed(unit, mbps, fullduplex);
     }
 
     D(bug("[dwmac] link %s, %u Mbit %s duplex\n", up ? "up" : "down",
@@ -1069,33 +799,7 @@ static void DWMAC_ConfigMTU(struct DWMACUnit *unit)
         mtu = DWMAC_MAX_MTU;
     }
 
-    /*
-     * Store-and-forward (§DWMAC_HWInit) needs the whole frame to fit the MTL
-     * FIFO, so a jumbo MTU is only honoured up to what the smaller of the
-     * TX/RX FIFOs (from HW_FEATURE1) can buffer.  The standard MTU always
-     * fits and is never clamped below.
-     */
-    {
-        ULONG feat1 = DWMAC_Read(unit->dwu_HW, DWMAC_MAC_HW_FEATURE1);
-        ULONG txf   = 128UL << DWMAC_HWFEAT1_TXFIFO(feat1);
-        ULONG rxf   = 128UL << DWMAC_HWFEAT1_RXFIFO(feat1);
-        ULONG fifo  = (txf < rxf) ? txf : rxf;
-
-        if (mtu + ETH_HEADERSIZE + ETH_CRCSIZE > fifo)
-        {
-            ULONG cap = (fifo > ETH_HEADERSIZE + ETH_CRCSIZE)
-                        ? fifo - ETH_HEADERSIZE - ETH_CRCSIZE : ETH_MTU;
-            if (cap < ETH_MTU)
-                cap = ETH_MTU;
-            if (mtu > cap)
-            {
-                D(bug("[dwmac] MTU %lu exceeds FIFO capacity %lu - "
-                      "clamping to %lu\n", (unsigned long)mtu,
-                      (unsigned long)fifo, (unsigned long)cap);)
-                mtu = cap;
-            }
-        }
-    }
+    mtu = unit->dwu_Ops->limit_mtu(unit, mtu);
 
     unit->dwu_MTU      = mtu;
     unit->dwu_FrameMax = mtu + ETH_HEADERSIZE + ETH_CRCSIZE;
@@ -1123,6 +827,7 @@ struct DWMACUnit *DWMAC_CreateUnit(struct DWMACBase *base)
 
     unit->dwu_Base = base;
     unit->dwu_HW = hw;
+    unit->dwu_Ops = &DWMAC_GMAC45_Ops;
 
     InitSemaphore(&unit->dwu_Lock);
     NEWLIST(&unit->dwu_Openers);
@@ -1206,8 +911,8 @@ struct DWMACUnit *DWMAC_CreateUnit(struct DWMACBase *base)
     }
 
     DWMAC_SetMACAddress(hw, unit->dwu_DevAddr);
-    DWMAC_ProbeDSL(unit);
-    DWMAC_InitRings(unit);
+    unit->dwu_Ops->probe(unit);
+    unit->dwu_Ops->init_rings(unit);
     D(bug("[dwmac] rings ready, tx %p rx %p\n",
           unit->dwu_TXDesc, unit->dwu_RXDesc);)
     DWMAC_PHYInit(hw);
