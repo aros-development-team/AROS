@@ -186,6 +186,7 @@ struct M68KEmuContext {
     BOOL shadow_full_logged;
     UWORD num_gobjs;
     UWORD num_own_rps;
+    UWORD num_port_twins;
     ULONG fontnames[16];
     M68KFakeLibBase libs[8];
     UWORD num_libs;
@@ -243,6 +244,7 @@ static void bug(const char *, ...) {}
 static void m68k_log(struct M68KEmuContext *, const char *, ...) {}
 #define D(x) do { (void)0; } while (0)
 static void M68KEmu_GuestObjectsFreed(struct M68KEmuContext *, ULONG, ULONG) {}
+static void m68k_port_twins_freed(struct M68KEmuContext *, ULONG, ULONG) {}
 static void m68k_screen_extras(struct M68KEmuContext *, ULONG, struct Screen *) {}
 static void m68k_drawinfo_extras(struct M68KEmuContext *, ULONG, struct DrawInfo *) {}
 static void m68k_own_rps_freed(struct M68KEmuContext *, ULONG, ULONG) {}

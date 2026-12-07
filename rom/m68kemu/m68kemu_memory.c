@@ -151,6 +151,7 @@ void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
         FreeVec(ctx->notify[i].nr);
     }
     ctx->num_notify = 0;
+    m68k_port_twins_cleanup(ctx);
     for (int i = 0; i < 16; i++)
         if (ctx->fibs[i].native)
             FreeDosObject(DOS_FIB, ctx->fibs[i].native);
@@ -402,6 +403,14 @@ void M68KEmu_HeapFree(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
         M68KEmu_GuestObjectsFreed(ctx, blk, blk + blk_size);   /* objects 68k classes made in this block are gone */
     if (ctx->num_own_rps)
         m68k_own_rps_freed(ctx, blk, blk + blk_size);
+    /* This removes shadow_map[] entries. msgport_invalidate_aliases() calls
+       here from inside its own walk of shadow_map[]; that is safe only
+       because the block it frees is a MsgPort shadow the emulator made,
+       which a port twin never lies inside (m68k_port_twin() finds the
+       shadow first). A new caller that walks shadow_map[] around this call
+       must allow for entries moving. */
+    if (ctx->num_port_twins)
+        m68k_port_twins_freed(ctx, blk, blk + blk_size);
 
     /* Insert in address order */
     prev = 0;

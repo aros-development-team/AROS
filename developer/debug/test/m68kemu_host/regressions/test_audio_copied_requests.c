@@ -52,6 +52,7 @@ typedef bool BOOL;
 #define NT_MESSAGE 5
 #define NT_FREEMSG 6
 #define NT_REPLYMSG 7
+#define PF_ACTION 3
 #define PA_SIGNAL 0
 #define PA_IGNORE 2
 #define IND_ADDHANDLER 9
@@ -119,6 +120,8 @@ struct M68KEmuContext {
     BOOL trace_calls, trace_end;
     char program_name[32];
     struct M68KIoMap ioreqs[M68KEMU_MAX_IOREQS];
+    struct MsgPort *retired_twins;
+    UWORD num_port_twins;
     struct M68KPaula *paula;
     struct IORequest *paula_holder;
     struct Message *wb_startup;

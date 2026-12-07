@@ -108,7 +108,7 @@ struct InputEvent {
 #include "audio_map.inc"
 struct M68KEmuContext {
     UBYTE *mem;
-    ULONG mem_size, num_libs, num_shadows;
+    ULONG mem_size, num_libs, num_shadows, num_port_twins;
     BOOL trace_calls, trace_end;
     char program_name[32];
     struct M68KIoMap ioreqs[M68KEMU_MAX_IOREQS];

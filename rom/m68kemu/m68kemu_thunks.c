@@ -1453,6 +1453,7 @@ static void window_userport_in(struct M68KEmuContext *ctx, ULONG mw, struct Wind
 
     if (mport && !(port = (struct MsgPort *)shadow_lookup(ctx, mport)))
         port = m68k_port_twin(ctx, mport, &own);
+    m68k_port_twin_pin(ctx, port);
     w->UserPort = port;
 }
 
@@ -4030,6 +4031,8 @@ static IPTR thunk_dos_SendPkt(struct M68KEmuContext *ctx, void *cpu)
                  ctx->program_name[0] ? ctx->program_name : "68k program");
         return 0;
     }
+    m68k_port_twin_pin(ctx, port);
+    m68k_port_twin_pin(ctx, reply);
     SendPkt(dp, port, reply);
     return 0;
 }

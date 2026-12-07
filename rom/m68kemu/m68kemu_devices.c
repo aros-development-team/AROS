@@ -53,6 +53,9 @@ void *shadow_lookup(struct M68KEmuContext *ctx, ULONG m68k_addr);
 #define IO_DATA      40
 #define IO_OFFSET    44
 
+/* Distinct from Intuition's Window->UserPort (4), ExecBase list (17) and generated layouts (20+) */
+#define SHADOW_PORT_TWIN 19
+
 enum { DEV_STD, DEV_TIMER, DEV_AUDIO, DEV_INPUT, DEV_CONSOLE };
 
 /* m68k IOAudio after the IORequest: ioa_AllocKey 32, ioa_Data 34,
@@ -246,13 +249,40 @@ struct MsgPort *m68k_port_twin(struct M68KEmuContext *ctx, ULONG mport, BOOL *ow
     port->mp_Flags = PA_SIGNAL;
     port->mp_SigBit = ctx->mem[mport + 15];
     port->mp_SigTask = FindTask(NULL);
+#if defined(__AROSEXEC_SMP__)
+    {
+        APTR KernelBase = OpenResource((CONST_STRPTR)"kernel.resource");
+        (void)KernelBase;   /* used by the KrnSpinInit() macro */
+        KrnSpinInit(&port->mp_SpinLock);
+    }
+#endif
     NEWLIST(&port->mp_MsgList);
-    if (!shadow_register(ctx, mport, port, 4))
+    if (!shadow_register(ctx, mport, port, SHADOW_PORT_TWIN))
     {
         FreeVec(port);
         return NULL;
     }
+    ctx->num_port_twins++;
     return port;
+}
+
+/* Mark a port twin that an untracked native holder (Window->UserPort,
+   commodities object, WBStartup carrier, SendPkt) adopted: if its guest block
+   is freed it is still forgotten and disarmed, but it stays allocated past
+   M68KEmu_DestroyContext() because context teardown does not close those.
+   A twin is on no Exec list, so its node is free for this: ln_Pri is the pin
+   flag and ln_Succ links the retired twins. */
+void m68k_port_twin_pin(struct M68KEmuContext *ctx, struct MsgPort *port)
+{
+    if (!port)
+        return;
+    for (ULONG i = 0; i < (ULONG)ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].type == SHADOW_PORT_TWIN &&
+            ctx->shadow_map[i].native_ptr == port)
+        {
+            port->mp_Node.ln_Pri = 1;
+            return;
+        }
 }
 
 /* A NULL guest reply port still needs a native queue. Bind its wakeup
@@ -273,6 +303,87 @@ static void io_port_task(struct MsgPort *port, struct Task *task)
     KrnSpinUnLock(&port->mp_SpinLock);
     Enable();
 #endif
+}
+
+/* Guest memory [start, end) is returning to the heap. Forget any native port
+   twin whose guest MsgPort lived in that range so a later port allocated at
+   the same address gets a fresh twin on the new task and signal bit. Keep the
+   old native port allocated and disarmed (PA_IGNORE, mp_SigTask NULL) so any
+   late reply from an in-flight request or external native caller lands safely
+   without signalling the old task or using freed memory. Unpinned twins go on
+   ctx->retired_twins to be freed in M68KEmu_DestroyContext() once teardown has
+   stopped what can still reply to them. */
+void m68k_port_twins_freed(struct M68KEmuContext *ctx, ULONG start, ULONG end)
+{
+    ULONG i = 0;
+    UWORD left = 0;
+
+    while (i < (ULONG)ctx->num_shadows)
+    {
+        ULONG addr = ctx->shadow_map[i].m68k_addr;
+
+        if (ctx->shadow_map[i].type == SHADOW_PORT_TWIN &&
+            addr >= start && addr < end)
+        {
+            struct MsgPort *port = (struct MsgPort *)ctx->shadow_map[i].native_ptr;
+
+            ctx->shadow_map[i] = ctx->shadow_map[--ctx->num_shadows];
+            if (port)
+            {
+                io_port_task(port, NULL);
+                if (!port->mp_Node.ln_Pri)
+                {
+                    port->mp_Node.ln_Succ = (struct Node *)ctx->retired_twins;
+                    ctx->retired_twins = port;
+                }
+            }
+            continue;
+        }
+        if (ctx->shadow_map[i].type == SHADOW_PORT_TWIN)
+            left++;
+        i++;
+    }
+    /* The walk saw every entry: the count is exact again, even if a
+       shadow_remove() elsewhere dropped a twin without counting it. */
+    ctx->num_port_twins = left;
+}
+
+static BOOL port_twin_in_ioreqs(struct M68KEmuContext *ctx, struct MsgPort *port)
+{
+    for (ULONG i = 0; i < M68KEMU_MAX_IOREQS; i++)
+    {
+        struct M68KIoMap *m = &ctx->ioreqs[i];
+
+        if (!m->native)
+            continue;
+        if (m->native->io_Message.mn_ReplyPort == port)
+            return TRUE;
+        if (m->kind == DEV_AUDIO &&
+            ((struct IOAudio *)m->native)->ioa_WriteMsg.mn_ReplyPort == port)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* Called from M68KEmu_DestroyContext() after input handlers, audio requests
+   and DOS notifications have ended. Free every unpinned retired twin that no
+   remaining open IORequest still names as its reply port; non-audio devices
+   left open are not closed by context teardown, so twins they still name stay
+   allocated and disarmed. */
+void m68k_port_twins_cleanup(struct M68KEmuContext *ctx)
+{
+    struct MsgPort *port = ctx->retired_twins;
+
+    ctx->retired_twins = NULL;
+    while (port)
+    {
+        struct MsgPort *next = (struct MsgPort *)port->mp_Node.ln_Succ;
+
+        port->mp_Node.ln_Succ = NULL;
+        if (!port_twin_in_ioreqs(ctx, port))
+            FreeVec(port);
+        port = next;
+    }
 }
 
 static struct MsgPort *io_reply_port(struct M68KEmuContext *ctx, ULONG addr, BOOL *own)
@@ -377,14 +488,46 @@ static struct M68KIoMap *audio_open_owner(struct M68KEmuContext *ctx, UWORD key,
     return owner;
 }
 
-/* A copied request shares the device open and owns its own native message. */
+/* A non-audio request keeps the native reply port m68k_OpenDevice() gave
+   it, and io_in() does not read mn_ReplyPort. The program may set another
+   port between requests, or free its port and build a new one at the same
+   address, whose old twin m68k_port_twins_freed() has disarmed. So look
+   the guest port up again each time the request is handed to the device,
+   but only while the device does not hold it: not pending (set at submit,
+   cleared when the result is copied out) and complete by CheckIO(). A
+   request opened with no reply port keeps the bridge's own port, and a
+   guest port that is now zero or outside memory leaves the native one as
+   it is. If no native port can be had (no memory, shadow table full) the
+   old one stays: the request still has a live port to be replied to. */
+static void io_refresh_reply_port(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    struct MsgPort *port;
+    ULONG addr;
+    BOOL own;
+
+    if (m->ownport || m->pending || !CheckIO(m->native))
+        return;
+    addr = m68k_read32(ctx, m->m68k + IO_REPLYPORT);
+    if (!addr || !m68k_in_mem(ctx, addr, 34))
+        return;
+    port = m68k_port_twin(ctx, addr, &own);
+    if (port && port != m->native->io_Message.mn_ReplyPort)
+        m->native->io_Message.mn_ReplyPort = port;
+}
+
+/* A copied request shares the device open and owns its own native message.
+   Every submit path (BeginIO, DoIO, SendIO) starts here. */
 static struct M68KIoMap *io_submit_map(struct M68KEmuContext *ctx, ULONG addr)
 {
     struct M68KIoMap *m = io_find(ctx, addr), *owner;
     ULONG base;
 
     if (m && !m->audio_owner)
+    {
+        if (m->kind != DEV_AUDIO)
+            io_refresh_reply_port(ctx, m);
         return m;
+    }
     if (!m68k_in_mem(ctx, addr, IOA_SIZE))
         return NULL;
     base = m68k_read32(ctx, addr + IO_DEVICE);
@@ -733,9 +876,12 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
 
 static BYTE io_wait(struct M68KIoMap *m)
 {
-    /* A reply can arrive on the private queue without waking a task.
-       Let Exec dequeue it once complete, even on a different task. */
-    if (m->ownport)
+    struct MsgPort *rp = m->native->io_Message.mn_ReplyPort;
+
+    /* A reply can arrive on the private queue or a disarmed port twin without
+       waking this task. Let Exec dequeue it once complete, even on another task. */
+    if (m->ownport || (rp && ((rp->mp_Flags & PF_ACTION) == PA_IGNORE ||
+                              rp->mp_SigTask != FindTask(NULL))))
         while (!CheckIO(m->native))
             Delay(1);
     return WaitIO(m->native);

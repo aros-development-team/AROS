@@ -1009,3 +1009,14 @@ test-setpointer-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_setpointer.py" --cc "$(CC)" --sanitize $(SETPOINTER_ARGS)
 
 .PHONY: test-setpointer test-setpointer-sanitize
+# Native MsgPort twins when guest memory is freed and reused by another task.
+PORT_TWIN_REUSE_ARGS ?=
+test: test-port-twin-reuse
+
+test-port-twin-reuse:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_port_twin_reuse.py" --cc "$(CC)" $(PORT_TWIN_REUSE_ARGS)
+
+test-port-twin-reuse-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_port_twin_reuse.py" --cc "$(CC)" --sanitize $(PORT_TWIN_REUSE_ARGS)
+
+.PHONY: test-port-twin-reuse test-port-twin-reuse-sanitize
