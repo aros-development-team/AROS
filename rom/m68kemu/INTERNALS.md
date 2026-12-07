@@ -1099,8 +1099,8 @@ RastPort, ColorMap, BitMap), `m68k_drawinfo_extras()` (pens, font),
 ## Shadow Struct Layouts
 
 `m68kemu_shadow_layouts.h` is generated and holds 297 layouts
-(`SHADOW_GEN_LAYOUT_COUNT`) with 3,169 field mappings; on a 64-bit target 1,295
-are `SF_PTR`, 573 `SF_LONG`, 754 `SF_WORD` and 547 `SF_BYTE`. Only the m68k
+(`SHADOW_GEN_LAYOUT_COUNT`) with 3,172 field mappings; on a 64-bit target 1,295
+are `SF_PTR`, 574 `SF_LONG`, 756 `SF_WORD` and 547 `SF_BYTE`. Only the m68k
 offsets are numbers. Each row is `SHADOW_FIELD(m68k offset, m68k size, Struct,
 member)`, and the compiler of the target fills in the native side: the offset by
 `offsetof()`, and for a 4-byte field whether the native member has 8 bytes and
@@ -1133,7 +1133,7 @@ The full list is the `shadow_gen_layouts[]` table at the end of
 
 ### Missing Structs
 
-`m68k_offsets.txt` describes 298 structs in 3,314 field lines. 3,169 of them name
+`m68k_offsets.txt` describes 298 structs in 3,317 field lines. 3,172 of them name
 a native member and are mapped; the other 145 are not, among them the six of
 **RegionRectangle**, the one struct without a layout.
 
@@ -1398,6 +1398,13 @@ of the header before they were lines of the file, and 143 lines name no member
 because the header never carried them; the two `tc_UserData` lines name none on
 purpose (see Missing Structs). New lines are merged into it; a plain
 replacement would change which fields a program sees.
+
+The three `DrawInfo` lines after `dri_Depth` (`dri_Resolution.X`,
+`dri_Resolution.Y`, `dri_Flags`) are merged lines of that kind. The extractor
+reads a struct body up to its first closing brace, which in `DrawInfo` is the
+one of the unnamed struct of `dri_Resolution`, and it skips every field named
+`X` or `Y`; it never probes them. `dri_CheckMark` and `dri_AmigaKey` have no
+line: they point at native Images, and the program finds 0 there.
 
 ## Diagnostics
 

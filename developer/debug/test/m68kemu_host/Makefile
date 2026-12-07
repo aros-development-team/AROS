@@ -629,6 +629,18 @@ test-gfxbase-chiprev-sanitize:
 
 .PHONY: test-gfxbase-chiprev test-gfxbase-chiprev-sanitize
 
+# Guest DrawInfo from GetScreenDrawInfo(): its resolution and flags.
+DRAWINFO_SHADOW_ARGS ?=
+test: test-drawinfo-shadow test-drawinfo-shadow-sanitize
+
+test-drawinfo-shadow:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_drawinfo_shadow.py" --cc "$(CC)" $(DRAWINFO_SHADOW_ARGS)
+
+test-drawinfo-shadow-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_drawinfo_shadow.py" --cc "$(CC)" --sanitize $(DRAWINFO_SHADOW_ARGS)
+
+.PHONY: test-drawinfo-shadow test-drawinfo-shadow-sanitize
+
 # Focused audio-open-key regression.
 test: test-audio-open-key
 
