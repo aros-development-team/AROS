@@ -1654,14 +1654,12 @@ static struct TagItem *window_tags_from_m68k(struct M68KEmuContext *ctx, ULONG m
             break;
         }
         case WA_BackFill:
-            if (v <= 1)
-            {
-                d = (IPTR)(v ? LAYERS_NOBACKFILL : LAYERS_BACKFILL);
-                break;
-            }
-            /* fall through */
+            /* a 68k hook is not supported yet: it becomes the default
+               backfill, so that the last tag of a list still wins */
+            d = (IPTR)(v == 1 ? LAYERS_NOBACKFILL : LAYERS_BACKFILL);
+            break;
         case WA_SuperBitMap:
-            /* a 68k bitmap or hook: not supported yet, open without it */
+            /* a 68k bitmap: not supported yet, open without it */
             p += 8;
             continue;
         }
@@ -4467,11 +4465,10 @@ static IPTR thunk_intuition_OpenScreenTagList(struct M68KEmuContext *ctx, void *
         case SA_Title:     r.title = data ? (CONST_STRPTR)m68k_to_host(ctx, data) : NULL; break;
         case SA_ErrorCode: errp = data; break;
         case SA_BackFill:
-            if (data <= 1)
-            {
-                t[n].ti_Tag = tag;
-                t[n++].ti_Data = (IPTR)(data ? LAYERS_NOBACKFILL : LAYERS_BACKFILL);
-            }
+            /* a 68k hook is not supported yet: it becomes the default
+               backfill, so that the last tag of a list still wins */
+            t[n].ti_Tag = tag;
+            t[n++].ti_Data = (IPTR)(data == 1 ? LAYERS_NOBACKFILL : LAYERS_BACKFILL);
             break;
         case SA_PubName:
             if (m68k_in_mem(ctx, data, 1) && no < 4)
@@ -4628,10 +4625,11 @@ static ULONG open_screen(struct M68KEmuContext *ctx, const struct screen_req *r,
 
     /* Paint the whole screen once: the display driver pushes damaged regions
        only, and a new screen's untouched area would keep whatever the
-       framebuffer held (the boot console). Honor the final backfill tag. */
-    const struct TagItem *backfill = tag_find(more, SA_BackFill);
-    if (!backfill || (struct Hook *)backfill->ti_Data == LAYERS_BACKFILL)
-        SetRast(&scr->RastPort, 0);
+       framebuffer held (the boot console). With LAYERS_NOBACKFILL too:
+       native leaves the screen alone there to keep a bitmap passed with
+       SA_BitMap, but that tag is not bridged and the screen always gets a
+       fresh native bitmap. */
+    SetRast(&scr->RastPort, 0);
 
     /* Allocate full m68k Screen (346 bytes) */
     ULONG ms = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_SCREEN, 0);

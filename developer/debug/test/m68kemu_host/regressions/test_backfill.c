@@ -205,10 +205,12 @@ struct Scenario {
 static const struct Scenario cases[] = {
     { "default sentinel", 1, 1, { 0, 0 } },
     { "no-backfill sentinel", 1, 1, { 1, 0 } },
-    { "guest hook", 1, 0, { GUEST_HOOK, 0 } },
+    { "guest hook", 1, 1, { GUEST_HOOK, 0 } },
     { "tag absent", 0, 0, { 0, 0 } },
     { "no-backfill last", 2, 2, { 0, 1 } },
     { "default last", 2, 2, { 1, 0 } },
+    { "guest hook last", 2, 2, { 1, GUEST_HOOK } },
+    { "no-backfill after guest hook", 2, 2, { GUEST_HOOK, 1 } },
 };
 
 static unsigned checks, failures;
@@ -247,16 +249,17 @@ static void check_backfill(const char *call, const struct Scenario *s)
     BOOL match = seen.backfill_count == s->expected_count;
     for (unsigned i = 0; match && i < s->expected_count; i++)
     {
-        IPTR expected = (IPTR)(s->guest_value[i] ? LAYERS_NOBACKFILL : LAYERS_BACKFILL);
+        /* A guest hook reaches native as the default backfill. */
+        IPTR expected = (IPTR)(s->guest_value[i] == 1 ? LAYERS_NOBACKFILL : LAYERS_BACKFILL);
         match = seen.backfill[i] == expected;
     }
     check(match, call, s->label, "exact native backfill tag count and values");
 }
 
-static void check_clear(const char *call, const char *scenario, BOOL expect_clear)
+/* The bridge clears every new screen once, whatever its backfill. */
+static void check_clear(const char *call, const char *scenario)
 {
-    check(seen.clears == (unsigned)expect_clear &&
-          (!expect_clear || (seen.cleared_port == &screen.RastPort && seen.clear_pen == 0)),
+    check(seen.clears == 1 && seen.cleared_port == &screen.RastPort && seen.clear_pen == 0,
           call, scenario, "bridge clear count, destination and pen");
 }
 
@@ -278,7 +281,6 @@ static void test_window(const struct Scenario *s, ULONG nw)
 static void test_screen(const struct Scenario *s)
 {
     const char *call = "OpenScreenTagList";
-    BOOL expect_clear = !s->expected_count || s->guest_value[s->expected_count - 1] == 0;
     memset(&seen, 0, sizeof(seen));
     fixture_tags(s, TRUE);
     regs_a[0] = 0;
@@ -289,7 +291,7 @@ static void test_screen(const struct Scenario *s)
     check_backfill(call, s);
     check(seen.title == (IPTR)(memory + GUEST_TITLE), call, s->label, "title before backfill converted");
     check(seen.next == (IPTR)&task, call, s->label, "public task after backfill converted");
-    check_clear(call, s->label, expect_clear);
+    check_clear(call, s->label);
 }
 
 static void test_plain_screen(void)
@@ -303,7 +305,7 @@ static void test_plain_screen(void)
     IPTR result = CALL_OpenScreen(&ctx, NULL);
     check(result && seen.opens == 1, call, scenario, "native screen opened once");
     check(seen.backfill_count == 0, call, scenario, "no native backfill tag");
-    check_clear(call, scenario, TRUE);
+    check_clear(call, scenario);
 }
 
 int main(void)
@@ -311,13 +313,12 @@ int main(void)
     memcpy(memory + GUEST_TITLE, "title", sizeof("title"));
     memcpy(memory + GUEST_SUBTITLE, "screen title", sizeof("screen title"));
     m68k_write32(&ctx, GUEST_HOOK + 8, 0x800); /* h_Entry in guest memory */
-    for (unsigned i = 0; i < 4; i++)
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
     {
         test_window(&cases[i], 0);
         test_window(&cases[i], GUEST_NEW);
-    }
-    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
         test_screen(&cases[i]);
+    }
     test_plain_screen();
     printf("%u checks, %u failures\n", checks, failures);
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
