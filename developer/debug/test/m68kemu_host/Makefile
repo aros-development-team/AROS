@@ -987,3 +987,13 @@ test-process-port-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_process_port.py" --cc "$(CC)" --sanitize $(PROCESS_PORT_ARGS)
 
 .PHONY: test-process-port test-process-port-sanitize
+SETPOINTER_ARGS ?=
+test: test-setpointer test-setpointer-sanitize
+
+test-setpointer:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_setpointer.py" --cc "$(CC)" $(SETPOINTER_ARGS)
+
+test-setpointer-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_setpointer.py" --cc "$(CC)" --sanitize $(SETPOINTER_ARGS)
+
+.PHONY: test-setpointer test-setpointer-sanitize
