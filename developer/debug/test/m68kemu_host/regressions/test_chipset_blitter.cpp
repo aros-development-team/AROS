@@ -495,9 +495,50 @@ static void queues()
     expect("none of the five LVOs falls through to native graphics", native_blitter_calls, 0);
 }
 
+static void odd_vbr_wait_dispatch()
+{
+    Fixture f;
+    constexpr ULONG interrupt = 0x26000, handler = 0x27000, data = 0x28000;
+    constexpr ULONG vbr = 0x10000;
+    constexpr ULONG slot3 = (24 + 3) * 4;
+    m68k_write32(f.ctx.get(), interrupt + 14, data);
+    m68k_write32(f.ctx.get(), interrupt + 18, handler);
+    m68k_chipset_set_int_vector(f.ctx.get(), INTB_BLIT, interrupt);
+    f.put(reg::ena, INTF_SETCLR | INTF_BLIT);
+    f.put(reg::con0, 0x09F0);
+    f.ptr(reg::a, src);
+    f.ptr(reg::d, dst);
+    f.start(1, 1);
+
+    /* Odd VBR: Moira masks bit 0, so slot 27 is at vbr + 27 * 4. */
+    m68k_write32(f.ctx.get(), vbr + slot3, M68KEMU_IRQ_STUB);
+    m68k_write32(f.ctx.get(), vbr + slot3 + 4, 0);
+    expect("odd VBR wait_us reads masked slot 27", m68k_chipset_wait_us(f.ctx.get(), vbr | 1, 0), 0);
+
+    /* Shifted bytes one byte late spell M68KEMU_IRQ_STUB (0x00000140), while
+       the true masked slot holds a program vector: must not claim ownership. */
+    m68k_write32(f.ctx.get(), vbr + slot3, 0x11000001u);
+    m68k_write32(f.ctx.get(), vbr + slot3 + 4, 0x40223344u);
+    expect("odd VBR wait_us ignores unmasked shifted bytes",
+           m68k_chipset_wait_us(f.ctx.get(), vbr | 1, 0), 0xFFFFFFFFu);
+    expect("odd VBR wait_irq ignores unmasked shifted bytes",
+           m68k_chipset_wait_irq(f.ctx.get(), vbr | 1, 0), 0);
+
+    /* Odd VBR near end of RAM: masked slot 27 is the last 4 bytes [mem_size-4..mem_size-1];
+       an unmasked read at mem_size - 3 would fall outside bounds. */
+    const ULONG end_vbr = f.ctx->mem_size - slot3 - 3;
+    m68k_write32(f.ctx.get(), f.ctx->mem_size - 4, M68KEMU_IRQ_STUB);
+    expect("odd VBR at end-of-RAM boundary wait_us", m68k_chipset_wait_us(f.ctx.get(), end_vbr, 0), 0);
+    expect("odd VBR at end-of-RAM boundary wait_irq", m68k_chipset_wait_irq(f.ctx.get(), end_vbr, 0), 3);
+    M68KIrqCall call{};
+    expect("odd VBR dispatched BLIT callback", m68k_chipset_irq_next(f.ctx.get(), 3, 0, &call), TRUE);
+    expect("odd VBR BLIT callback finished", m68k_chipset_irq_next(f.ctx.get(), 3, 0, &call), FALSE);
+}
+
 int main()
 {
     copy_and_irq();
+    odd_vbr_wait_dispatch();
     all_minterms();
     shifts(false);
     shifts(true);
