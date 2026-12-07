@@ -11451,12 +11451,87 @@ static IPTR thunk_gfx_QBSBlit(struct M68KEmuContext *ctx, void *cpu)
     return THUNK_D(0);
 }
 
+/* -120: InitGels(A0=head, A1=tail, A2=GelsInfo) */
+static IPTR thunk_gfx_InitGels_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    enum { vsprite_size = 60, gelsinfo_size = 38 };
+    ULONG head = THUNK_A(0), tail = THUNK_A(1), info = THUNK_A(2);
+    ULONG collision;
+
+    if (((head | tail | info) & 1) ||
+        !m68k_in_mem(ctx, head, vsprite_size) ||
+        !m68k_in_mem(ctx, tail, vsprite_size) ||
+        !m68k_in_mem(ctx, info, gelsinfo_size))
+        return 0;
+
+    if ((head < tail + vsprite_size && tail < head + vsprite_size) ||
+        (head < info + gelsinfo_size && info < head + vsprite_size) ||
+        (tail < info + gelsinfo_size && info < tail + vsprite_size))
+        return 0;
+
+    /* Reject protected low addresses up front to avoid partial writes. */
+    if (ctx->low_guard && (head < 0x400 || tail < 0x400 || info < 0x400))
+        return 0;
+
+    collision = m68k_read32(ctx, info + 18);
+
+    /* 68k VSprite: next, previous, draw path, clear path, old and new Y/X. */
+    m68k_write32(ctx, head, tail);
+    m68k_write32(ctx, head + 4, 0);
+    m68k_write32(ctx, head + 8, 0);
+    m68k_write32(ctx, head + 12, tail);
+    m68k_write16(ctx, head + 16, 0x8000);
+    m68k_write16(ctx, head + 18, 0x8000);
+    m68k_write16(ctx, head + 22, 0x8000);
+    m68k_write16(ctx, head + 24, 0x8000);
+
+    m68k_write32(ctx, tail, 0);
+    m68k_write32(ctx, tail + 4, head);
+    m68k_write32(ctx, tail + 8, 0);
+    m68k_write16(ctx, tail + 16, 0x7fff);
+    m68k_write16(ctx, tail + 18, 0x7fff);
+    m68k_write16(ctx, tail + 22, 0x7fff);
+    m68k_write16(ctx, tail + 24, 0x7fff);
+
+    m68k_write32(ctx, info + 2, head);
+    m68k_write32(ctx, info + 6, tail);
+    if (!(collision & 1) && m68k_in_mem(ctx, collision, 4) &&
+        (!ctx->low_guard || collision >= 0x400))
+        m68k_write32(ctx, collision, 0);
+
+    return 0;
+}
+
+/* 68k GELS lists have no native bridge, so nothing is drawn. Keep native
+   graphics from reading the 68k bytes as its own structures. */
+static IPTR thunk_gfx_GelsNoOp(struct M68KEmuContext *ctx, void *cpu)
+{
+    (void)ctx;
+    (void)cpu;
+    return FALSE; /* GetGBuffers result. */
+}
+
 const struct M68KThunkEntry m68kemu_thunks_graphics_manual[] = {
     { 228, thunk_gfx_WaitBlit },
     { 276, thunk_gfx_QBlit },
     { 294, thunk_gfx_QBSBlit },
     { 456, thunk_gfx_OwnBlitter },
     { 462, thunk_gfx_DisownBlitter },
+    { 96,  thunk_gfx_GelsNoOp }, /* AddBob */
+    { 102, thunk_gfx_GelsNoOp }, /* AddVSprite */
+    { 108, thunk_gfx_GelsNoOp }, /* DoCollision */
+    { 114, thunk_gfx_GelsNoOp }, /* DrawGList */
+    { 120, thunk_gfx_InitGels_m },
+    { 126, thunk_gfx_GelsNoOp }, /* InitMasks */
+    { 132, thunk_gfx_GelsNoOp }, /* RemIBob */
+    { 138, thunk_gfx_GelsNoOp }, /* RemVSprite */
+    { 144, thunk_gfx_GelsNoOp }, /* SetCollision */
+    { 150, thunk_gfx_GelsNoOp }, /* SortGList */
+    { 156, thunk_gfx_GelsNoOp }, /* AddAnimOb */
+    { 162, thunk_gfx_GelsNoOp }, /* Animate */
+    { 168, thunk_gfx_GelsNoOp }, /* GetGBuffers */
+    { 174, thunk_gfx_GelsNoOp }, /* InitGMasks */
+    { 600, thunk_gfx_GelsNoOp }, /* FreeGBuffers */
     { 270, thunk_gfx_WaitTOF_m },
     { 30, thunk_gfx_BltBitMap_m },
     { 678, thunk_gfx_BitMapScale_m },
