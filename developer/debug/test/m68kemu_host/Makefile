@@ -1043,3 +1043,15 @@ test-buildeasyrequest-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_buildeasyrequest.py" --cc "$(CC)" --sanitize $(BUILDEASYREQUEST_ARGS)
 
 .PHONY: test-buildeasyrequest test-buildeasyrequest-sanitize
+
+# InitRequester must clear exactly the 68k Requester in both fixture modes.
+INITREQUESTER_ARGS ?=
+test: test-initrequester test-initrequester-sanitize
+
+test-initrequester:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_initrequester.py" --cc "$(CC)" $(INITREQUESTER_ARGS)
+
+test-initrequester-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_initrequester.py" --cc "$(CC)" --sanitize $(INITREQUESTER_ARGS)
+
+.PHONY: test-initrequester test-initrequester-sanitize

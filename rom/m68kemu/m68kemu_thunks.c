@@ -6985,8 +6985,20 @@ static IPTR thunk_intuition_SetPointer_m(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+/* intuition -138: InitRequester(A0=requester) */
+static IPTR thunk_intuition_InitRequester_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG requester = THUNK_A(0);
+    const struct M68KStructLayout *layout = shadow_find_layout("Requester");
+
+    if (layout && m68k_in_mem(ctx, requester, layout->m68k_size))
+        memset(ctx->mem + requester, 0, layout->m68k_size);
+    return 0;
+}
+
 const struct M68KThunkEntry m68kemu_thunks_intuition_manual[] = {
     { 84,  thunk_intuition_CurrentTime_m },
+    { 138, thunk_intuition_InitRequester_m },
     { 618, thunk_intuition_DrawImageState_m },
     { 474, thunk_intuition_QueryOverscan_m },
     { 264, thunk_intuition_SetMenuStrip_t },
