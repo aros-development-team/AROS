@@ -69,7 +69,7 @@ static const struct OOP_ABDescr attrbases[] =
     {NULL, NULL }
 };
 
-const TEXT version_string[] = "$VER: IntelGMA 3.14 (29.11.2026)\n";
+const TEXT version_string[] = "$VER: IntelGMA 3.15 (07.12.2026)\n";
 
 extern struct WBStartup *WBenchMsg;
 int __nocommandline = 1;
