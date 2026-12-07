@@ -1403,6 +1403,34 @@ diff -ruN gcc-9.5.0/gcc/ginclude/stddef.h gcc-9.5.0.aros/gcc/ginclude/stddef.h
  #endif
  #endif
  #endif
+diff -ruN gcc-9.5.0/gcc/lra-assigns.c gcc-9.5.0.aros/gcc/lra-assigns.c
+--- gcc-9.5.0/gcc/lra-assigns.c	2022-05-27 07:21:11.727383326 +0000
++++ gcc-9.5.0.aros/gcc/lra-assigns.c	2019-05-21 16:44:41.624247600 +0000
+@@ -1723,18 +1723,18 @@
+     {
+       for (prev_insn = PREV_INSN (start_insn),
+ 	     next_insn = NEXT_INSN (start_insn);
+-	   n != 1 && (prev_insn != NULL || next_insn != NULL); )
++	   n != 1 && (prev_insn != NULL
++		      || (next_insn != NULL && second_insn == NULL)); )
+ 	{
+-	  if (prev_insn != NULL && first_insn == NULL)
++	  if (prev_insn != NULL)
+ 	    {
+-	      if (! bitmap_bit_p (&lra_reg_info[regno].insn_bitmap,
+-				  INSN_UID (prev_insn)))
+-		prev_insn = PREV_INSN (prev_insn);
+-	      else
++	      if (bitmap_bit_p (&lra_reg_info[regno].insn_bitmap,
++				INSN_UID (prev_insn)))
+ 		{
+ 		  first_insn = prev_insn;
+ 		  n--;
+ 		}
++	      prev_insn = PREV_INSN (prev_insn);
+ 	    }
+ 	  if (next_insn != NULL && second_insn == NULL)
+ 	    {
 diff -ruN gcc-9.5.0/gcc/system.h gcc-9.5.0.aros/gcc/system.h
 --- gcc-9.5.0/gcc/system.h	2022-05-27 07:21:11.727383326 +0000
 +++ gcc-9.5.0.aros/gcc/system.h	2019-05-21 16:44:41.624247600 +0000
