@@ -1032,3 +1032,14 @@ test-port-twin-reuse-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_port_twin_reuse.py" --cc "$(CC)" --sanitize $(PORT_TWIN_REUSE_ARGS)
 
 .PHONY: test-port-twin-reuse test-port-twin-reuse-sanitize
+# Pollable Intuition requesters.
+BUILDEASYREQUEST_ARGS ?=
+test: test-buildeasyrequest test-buildeasyrequest-sanitize
+
+test-buildeasyrequest:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_buildeasyrequest.py" --cc "$(CC)" $(BUILDEASYREQUEST_ARGS)
+
+test-buildeasyrequest-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_buildeasyrequest.py" --cc "$(CC)" --sanitize $(BUILDEASYREQUEST_ARGS)
+
+.PHONY: test-buildeasyrequest test-buildeasyrequest-sanitize
