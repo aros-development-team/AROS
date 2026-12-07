@@ -37,8 +37,15 @@ static void check(int ok, const char *what)
         failures++;
 }
 
-/* index of the HUNK_RELOC32 count in image[] */
+/* indexes in image[]: the HUNK_RELOC32 count, target hunk and offset, and
+   the count/target and offset/end words of the two 16-bit groups */
 #define RELOC32_COUNT 12
+#define RELOC32_TARGET 13
+#define RELOC32_OFFSET 14
+#define ABSRELOC16_GROUP 17
+#define ABSRELOC16_OFFSET 18
+#define RELRELOC32_GROUP 25
+#define RELRELOC32_OFFSET 26
 
 static BPTR load_image(CONST_STRPTR name, const ULONG *img, ULONG longs)
 {
@@ -58,6 +65,16 @@ static BPTR load_image(CONST_STRPTR name, const ULONG *img, ULONG longs)
     seg = LoadSeg(name);
     DeleteFile(name);
     return seg;
+}
+
+/* image[] with one longword changed must not load */
+static void check_refused(CONST_STRPTR name, ULONG index, ULONG value, const char *what)
+{
+    ULONG bad[sizeof(image) / sizeof(ULONG)];
+
+    memcpy(bad, image, sizeof(image));
+    bad[index] = value;
+    check(load_image(name, bad, sizeof(bad) / sizeof(ULONG)) == BNULL, what);
 }
 
 int main(void)
@@ -117,6 +134,17 @@ int main(void)
     check(load_image(name, bad, sizeof(bad) / sizeof(ULONG)) == BNULL, "relocation count above 2^31 fails the load");
     bad[RELOC32_COUNT] = 0x40000001;
     check(load_image(name, bad, sizeof(bad) / sizeof(ULONG)) == BNULL, "relocation count above 2^30 fails the load");
+
+    /* a relocation outside the hunk it patches, or towards a hunk the file
+       does not have, must fail the load too. Both hunks are 8 bytes long. */
+    check_refused(name, RELOC32_OFFSET, 8, "32-bit relocation after the end of its hunk fails the load");
+    check_refused(name, RELOC32_OFFSET, 6, "32-bit relocation across the end of its hunk fails the load");
+    check_refused(name, RELOC32_TARGET, 2, "32-bit relocation towards a missing hunk fails the load");
+    check_refused(name, RELOC32_TARGET, 0x10000, "32-bit relocation towards a hunk number out of range fails the load");
+    check_refused(name, ABSRELOC16_OFFSET, 0x00080000, "16-bit relocation after the end of its hunk fails the load");
+    check_refused(name, ABSRELOC16_GROUP, 0x00010002, "16-bit relocation towards a missing hunk fails the load");
+    check_refused(name, RELRELOC32_OFFSET, 0x00060000, "hunk-relative relocation across the end of its hunk fails the load");
+    check_refused(name, RELRELOC32_GROUP, 0x0001ffff, "hunk-relative relocation towards a hunk number out of range fails the load");
 
     printf("SEGLISTRELOCS %s\n", failures ? "FAIL" : "PASS");
     return failures ? 10 : 0;
