@@ -1225,15 +1225,6 @@ LONG OpSetFileSize(struct ExtFileLock *lock, LONG offset, LONG whence,
         return 0;
     }
 
-    /* Other handles may be open on the file, since MODE_OLDFILE gives a
-     * shared lock. The size is not cut under another handle's position */
-    ForeachNode(&lock->gl->locks, node)
-    {
-        other = LOCKFROMNODE(node);
-        if (other != lock && other->pos > size)
-            return ERROR_OBJECT_IN_USE;
-    }
-
     InitDirHandle(sb, lock->gl->dir_cluster, &dh, FALSE, glob);
     err = GetDirEntry(&dh, lock->gl->dir_entry, &de, glob);
     if (err != 0)
@@ -1334,17 +1325,17 @@ LONG OpSetFileSize(struct ExtFileLock *lock, LONG offset, LONG whence,
     lock->gl->first_cluster = first ? first : 0xffffffff;
 
     /* Every handle on the file drops its cached place in the chain, which
-     * may be in clusters freed below */
+     * may be in clusters freed below, and moves to the new end if it was
+     * past it */
     ForeachNode(&lock->gl->locks, node)
     {
         other = LOCKFROMNODE(node);
         other->ioh.first_cluster = lock->gl->first_cluster;
         RESET_HANDLE(&other->ioh);
+        if (other->pos > (ULONG)size)
+            other->pos = (ULONG)size;
     }
 
-    /* A position past the new end moves to the end */
-    if (lock->pos > size)
-        lock->pos = size;
     *newsize = size;
     lock->do_notify = TRUE;
     if (tail >= 2 && tail < sb->eoc_mark - 7)

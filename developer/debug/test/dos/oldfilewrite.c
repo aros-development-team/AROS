@@ -232,20 +232,21 @@ int main(int argc, char **argv)
         && Read(fh2, bigback, 20) == 10 && memcmp(bigback, big, 10) == 0,
         "a new handle reads those 10 bytes at 65536 and no more");
 
-    /* Shrink below another handle's position. Filesystems differ: the
-       call may be refused with ERROR_OBJECT_IN_USE and change nothing,
-       or succeed and move the other handle to the new end */
+    /* Shrink below another handle's position: the other handle moves to
+       the new end, as on RAM: and SFS */
     Seek(fh2, 0, OFFSET_END);
     r = SetFileSize(fh, 5, OFFSET_BEGINNING);
-    if (r == -1)
-        check(IoErr() == ERROR_OBJECT_IN_USE && fh_size(fh) == CUT + 10
-            && Seek(fh2, 0, OFFSET_CURRENT) == CUT + 10,
-            "a shrink below the other handle is refused with"
-            " ERROR_OBJECT_IN_USE and changes nothing");
-    else
-        check(r == 5 && fh_size(fh) == 5
-            && Seek(fh2, 0, OFFSET_CURRENT) == 5,
-            "a shrink below the other handle moves it to the new end");
+    check(r == 5 && fh_size(fh) == 5 && fh_size(fh2) == 5
+        && Seek(fh2, 0, OFFSET_CURRENT) == 5,
+        "a shrink below the other handle moves it to the new end");
+    check(Read(fh2, back, 10) == 0,
+        "the clamped handle reads 0 bytes at the new end");
+    check(Write(fh2, data + 5, 5) == 5 && fh_size(fh) == 10,
+        "the clamped handle writes 5 bytes from the new end");
+    memset(back, 0, 10);
+    check(Seek(fh, 5, OFFSET_BEGINNING) != -1 && Read(fh, back, 10) == 5
+        && memcmp(back, data + 5, 5) == 0,
+        "the first handle reads those 5 bytes at offset 5");
 
     /* Truncate to zero through one handle, then write through the other */
     Seek(fh2, 0, OFFSET_BEGINNING);
