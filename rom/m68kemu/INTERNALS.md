@@ -1303,59 +1303,127 @@ up to 16 chained `InputEvent`s.
 
 ## Custom Chip and CIA Emulation
 
-Accesses to `$DFF000–$DFFFFF` are intercepted in `read8/read16/write8/write16`.
-A byte read returns the high or low half of the word register. A byte write
-to DMACON, INTENA, INTREQ, ADKCON, a blitter register or a Paula channel
-register drives both lanes of the word register, as on OCS/ECS. Other byte
-writes are ignored.
+Accesses to `$DFF000-$DFFFFF` (`(addr & CUSTOM_MASK) == CUSTOM_BASE`, with
+`CUSTOM_MASK = 0xFFFFF000`) are intercepted in `read8/read16/write8/write16` and
+dispatched to `m68kemu_chipset.c` with word offset `reg = addr & 0xFFE` (offsets
+`0x200-0xFFE` are not mirrored back to `0x000-0x1FE`). A custom byte read calls
+`m68k_chipset_read16(ctx, addr & 0xFFE)` (which still advances the beam by 2
+clocks) and returns the high byte on an even address or the low byte on an odd
+address. A custom byte write to `DMACON`, `INTENA`, `INTREQ`, `ADKCON`, a
+blitter register (`0x040-0x074`), or a Paula channel register (`0x0A0-0x0DF`)
+duplicates the byte into both lanes (`(val << 8) | val`) and calls
+`m68k_chipset_write16()`, as on the OCS/ECS bus; other custom byte writes are
+ignored (and recorded by `M68KEMU_TRACE_CHIPSET=1` only below offset `0x200`).
+Input handler callbacks (`!ts`) cannot access custom or CIA registers.
+
+At startup (`m68k_chipset_start()`), `dmacon` is `$0240` (`DMAEN | BLTEN`),
+`intena` is `$6008` (`INTEN | EXTER | PORTS`), `adkcon` is `0`, and all four CIA
+timer counters and latches start at `$FFFF`.
 
 ### Read Registers
 
 | Offset | Name | Value |
 |--------|------|-------|
-| 0x002 | DMACONR | 0 |
+| 0x000 | BLTDDAT | read-only; `blitter.data[BLIT_D]` (last computed D result, stored or not) |
+| 0x002 | DMACONR | `dmacon` (bits 0-10) OR `0x4000` (`BBUSY`, set on size write until completion) OR `0x2000` (`BZERO`, set on size write and cleared on any nonzero computed result, stored or not) |
 | 0x004 | VPOSR | `(beam_lof << 15) \| ((beam_v >> 8) & 1)` (PAL Agnus ID 0) |
 | 0x006 | VHPOSR | `((beam_v & 0xFF) << 8) \| beam_h` |
-| 0x010 | ADKCONR | Stored ADKCON value. The stored bits have no effect yet. |
-| 0x016 | POTGOR | `POTGOR_DEFAULT` 0xFF00 (no buttons pressed) |
-| 0x01C | INTREQR | 0 |
-| 0x01E | INTENA | 0 |
-| other | — | 0 |
+| 0x010 | ADKCONR | stored `adkcon` (bits 0-14; stored bits have no effect yet) |
+| 0x016 | POTGOR | `POTGOR_DEFAULT` (`0xFF00`, no buttons pressed) |
+| 0x01C | INTENAR | stored `intena` (bits 0-14: bit 14 `INTEN` master enable, bits 0-13 sources) |
+| 0x01E | INTREQR | syncs CIAs (`cia_sync()`), then returns `intreq` (bits 0-14) |
+| other | - | 0 (includes `JOY*DAT`, `CLXDAT`, `DSK*`, `SERDATR`, `POT0/1DAT`, and `0x200-0xFFE`) |
 
-Every read calls `beamAdvance(2)`: 2 colour clocks per register access.
+Every read calls `beam_advance(ctx, 2)`: 2 colour clocks per register access.
 
 ### Write Registers
 
 | Offset | Name | Effect |
 |--------|------|--------|
-| 0x02A | VPOSW | sets `beam_lof` from bit 15, merges V8 into `beam_v` |
-| 0x02C | VHPOSW | sets `beam_v[7:0]` and `beam_h` |
-| 0x09E | ADKCON | sets selected bits when bit 15 is set and clears them otherwise. Only bits 0–14 are stored. |
-| other | — | ignored |
+| 0x02A | VPOSW | sets `beam_lof` from bit 15, merges bit 0 into bit 8 of `beam_v` |
+| 0x02C | VHPOSW | sets `beam_v[7:0]` from bits 15-8 and `beam_h` from bits 7-0 |
+| 0x040 | BLTCON0 | stores full 16-bit word (`ASH[15:12]`, `USEA/B/C/D[11:8]`, minterm `LF[7:0]`) |
+| 0x042 | BLTCON1 | stores full 16-bit word (`BSH[15:12]`, line/area/fill/desc flags) |
+| 0x044, 0x046 | BLTAFWM, BLTALWM | stores first-word and last-word masks for channel A |
+| 0x048-0x056 | BLTxPTH / BLTxPTL | sets high word (`[31:16]`) or word-aligned low word (`val & 0xFFFE`) of channel C (`0x048/04A`), B (`0x04C/04E`), A (`0x050/052`), D (`0x054/056`) pointer |
+| 0x058 | BLTSIZE | OCS start: `height = val >> 6` (`0 -> 1024`), `width = val & 63` (`0 -> 64`), sets `busy = zero = TRUE`, runs `blit_run()` if `DMAEN \| BLTEN` enabled |
+| 0x05A | BLTCON0L | writes low byte (`LF[7:0]`) of `BLTCON0`, preserving upper byte |
+| 0x05C | BLTSIZV | ECS height: `val & 0x7FFF` (`0 -> 32768`); does not start a blit |
+| 0x05E | BLTSIZH | ECS start: `width = val & 0x7FF` (`0 -> 2048`; if `height == 0` uses `32768`), sets `busy = zero = TRUE`, runs `blit_run()` if `DMAEN \| BLTEN` enabled |
+| 0x060-0x066 | BLTxMOD | signed 16-bit word-aligned modulo `(WORD)(val & 0xFFFE)` for C, B, A, D (`0x068-0x06E` ignored) |
+| 0x070-0x074 | BLTxDAT | stores data word for C (`0x070`), B (`0x072`, also updates shifted `b_hold`), A (`0x074`) |
+| 0x096 | DMACON | set/clear (bit 15) on bits 0-10 (`0x07FF`); waits for Paula port idle, runs any pending blit if `DMAEN \| BLTEN` are now set, updates Paula audio DMA channels 0-3. Other DMA bits are stored for readback only |
+| 0x09A | INTENA | set/clear (bit 15) on bits 0-14 (`0x7FFF`); wakes chipset waiters if any bit became newly enabled |
+| 0x09C | INTREQ | syncs CIAs, set/clear (bit 15) on bits 0-14 (`0x7FFF`), masks `cia_requests &= intreq`, re-asserts active CIA `/IRQ` lines, wakes chipset waiters if any bit became newly set |
+| 0x09E | ADKCON | set/clear (bit 15) on bits 0-14 (`0x7FFF`); stored for `ADKCONR` readback only, no hardware effect yet |
+| 0x0A0-0x0DF | AUD0-3 LCH/LCL/LEN/PER/VOL | per channel `ch = 0..3` at `0x0A0 + ch * 0x10`: `+0` `LCH` (bits 4-0 -> 21-bit chip addr), `+2` `LCL` (`val & 0xFFFE`; reevaluates DMA start if no guest holder, DMA off, and `LEN` written), `+4` `LEN` (stores raw word, marks valid; submits repeat write if guest-held with DMA on, else reevaluates DMA start if DMA off; `0 -> 65536` words), `+6` `PER` (stores raw word, `0 -> 0xFFFF` in native requests), `+8` `VOL` (`val & 0x7F` clamped to 64); `+0xA` (`AUDxDAT`), `+0xC`, `+0xE` ignored |
+| other | - | ignored (includes copper `COP*`, disk `DSK*`, serial `SER*`, `POTGO`, display/bitplane `BPL*`/`DIW*`/`DDF*`/`FMODE`, sprites `SPR*`, `COLOR00-31`, and `0x200-0xFFE`) |
+
+`PER` and `VOL` send `ADCMD_PERVOL` only when the effective stored value changes,
+DMA is active, and no reload is pending. Custom register tracing
+(`M68KEMU_TRACE_CHIPSET=1`) records offsets below `0x200` only; ignored writes at
+`0x200-0xFFE` are not counted.
+
+### Blitter and Paula Audio
+
+- **Blitter**: `blit_run()` completes synchronously when both `DMAEN` (`0x0200`)
+  and `BLTEN` (`0x0040`) are set in `dmacon`; if either is clear, `blitter.busy`
+  remains set (`DMACONR` bit 14) until a `DMACON` write enables both. Supports
+  area mode (ascending/descending, A/B/C/D channels, shifts, masks, minterms,
+  inclusive/exclusive fill with `FCI`, `BZERO`) and line mode (`SUD`/`AUL`/
+  `SUL`/`SIGN`/`SING`). Out-of-range reads (outside `[0, M68KEMU_CHIP_END - 2]`
+  or `ctx->mem_size`) return 0; out-of-range or `low_guard`-protected writes are
+  dropped; successful writes call `m68k_planar_touch()` only when
+  `ctx->plane_base` is set. Completion sets `INTF_BLIT` in `intreq`.
+- **Paula audio**: uses the program's `audio.device` allocation when attached
+  via `m68k_paula_attach()`, or opens a private 4-channel `audio.device`
+  allocation (node priority `ADALLOC_MINPREC`, request flag `ADIOF_NOWAIT`) for
+  register-only players. Both paths submit a `cycles = 1` write on DMA start,
+  but `paula_poll()` only polls the private allocation, latching `INTF_AUD0..3`
+  in `intreq` after a successful completion.
 
 ### Beam Counter
 
-PAL timing: `PAL_LINES_PER_FRAME` 313 × `PAL_CLOCKS_PER_LINE` 227.
-`beamAdvance(ticks)` adds to `beam_h`, wraps at 227 incrementing `beam_v`, wraps
-`beam_v` at 313 toggling `beam_lof`. The beam only advances on register reads,
-not per instruction.
+PAL timing: `PAL_LINES_PER_FRAME` 313 x `PAL_CLOCKS_PER_LINE` 227.
+`beam_advance(ctx, ticks)` adds `ticks` to 8-bit `beam_h`, wraps at 227
+incrementing `beam_v`, and wraps `beam_v` at 313 toggling `beam_lof`. If
+`VHPOSW` writes `$FE` or `$FF` into `beam_h`, the next custom read (`+2`) rolls
+8-bit `beam_h` over before the 227 check and leaves `beam_v` unchanged. The beam
+only advances on register reads, not per instruction.
 
 ### CIA-A and CIA-B
 
-Byte accesses to the odd addresses `$BFEx01` (CIA-A) and the even addresses
-`$BFDx00` (CIA-B) are decoded by `ciaDecode()` (register = bits 8–11). Reads are
-derived from the E clock of `timer.device` (`m68k_eclock_now()`, 709379 Hz when
-the timer reports no frequency):
+Canonical byte addresses `$BFEx01` (CIA-A, level 2 `INTF_PORTS`) and `$BFDx00`
+(CIA-B, level 6 `INTF_EXTER`) are decoded by `cia_decode()`: bits 1-7 are
+ignored, so any odd byte in `$BFE000-$BFEFFF` or even byte in `$BFD000-$BFDFFF`
+selects register `(addr >> 8) & 15`. Wrong-lane bytes and word accesses in
+`$BFD000-$BFEFFF` fall through to guest memory. Native `timer.device`
+`ReadEClock()` ticks drive both clocks: timers scale elapsed native ticks to the
+PAL E-clock (709379 Hz) when E-clock input is selected, while TOD scales elapsed
+native ticks directly to 50 Hz (CIA-A) or 15625 Hz (CIA-B).
 
-- PRA reads 0xFF (no buttons, no disk change) unless written; PRB, DDRA, DDRB
-  read back what was written
-- Timers A and B count down from their latch (0xFFFF when unset) at the E rate
-- TOD counts at 50 Hz on CIA-A and 15625 Hz (horizontal rate) on CIA-B, plus
-  `tod_base`
-- SDR and ICR read 0; CRA/CRB read back what was written
+| Reg | Name | Read | Write |
+|-----|------|------|-------|
+| 0 | PRA | `pra` if nonzero, else `0xFF` (no buttons, no disk change) | stores `pra` (no hardware pin side effects) |
+| 1-3 | PRB, DDRA, DDRB | stored byte | stores byte (no hardware pin side effects) |
+| 4-7 | TALO, TAHI, TBLO, TBHI | syncs CIA, returns current 16-bit counter low/high byte | syncs CIA, writes latch low/high byte; high-byte write in one-shot (`RUNMODE`) always reloads `counter = latch`, sets `START`, and wakes waiters (even if already started), or reloads if stopped in continuous mode; decreasing Timer A latch wakes waiters if `START` is set on both timers and B counts A underflows |
+| 8-10 | TODLO, TODMID, TODHI | syncs CIA; reading `TODHI` latches the 24-bit count until `TODLO` is read (50 Hz CIA-A, 15625 Hz CIA-B) | syncs CIA; discards value if `CRB` bit 7 (`ALARM`) is set (no TOD alarm); otherwise writes byte of 24-bit TOD; writing `TODHI` stops TOD, writing `TODLO` resumes TOD with `tod_phase = 0` |
+| 11, 12 | unused, SDR | syncs CIA, returns 0 | syncs CIA, discards value (no serial shift register or SP interrupt) |
+| 13 | ICR | syncs CIA, returns `icr_pending \| (icr_irq ? 0x80 : 0)`, clears `icr_pending` and `icr_irq` (does not clear Paula `INTREQ`) | syncs CIA, set/clear (bit 7) on enable mask bits 0-4 (`m68k_cia_able()`), asserts/reasserts `PORTS`/`EXTER` if an enabled source is pending or `icr_irq` is already set, wakes waiters if any enable bit changed from 0 to 1 |
+| 14, 15 | CRA, CRB | syncs CIA, returns stored control byte (bit 4 `LOAD` always 0) | syncs CIA; bit 4 (`LOAD`) reloads `counter = latch` (strobe-only, not stored); stores `val & ~0x10`; wakes waiters if running and mode/start/input changed or counter decreased |
 
-Writes only keep the port, latch and control registers; TOD, SDR and ICR mask
-writes are ignored. No CIA interrupt is ever raised.
+All reads and writes at register indices 4-15 call `cia_sync()` first (including
+index 11, `SDR`, and discarded `ALARM` TOD writes), which can advance timers and
+latch interrupt requests. Timer A counts E-clock ticks when `CRA` bit 5
+(`INMODE`) is clear (0 ticks when set: external `CNT` is not emulated). Timer B
+counts E-clock (`CRB[6:5] == 00`), Timer A underflows (`10`), or 0 ticks
+(`01`/`11`). Timer underflows set `CIAICRB_TA` (bit 0) or `CIAICRB_TB` (bit 1)
+in `icr_pending`, and `icr_enable` gates setting `icr_irq` and latching
+`INTF_PORTS` (CIA-A) or `INTF_EXTER` (CIA-B) in Paula `intreq`. Delivering that
+latched request to `ciaa.resource`/`ciab.resource` `AddICRVector` handlers or
+Exec interrupt chains also depends on Paula `INTENA`, CPU interrupt state, and
+the installed vector or chain (and during `Wait`/`Delay`, on the emulator's IRQ
+stub remaining installed for that level).
 
 ## Thunk Generator Toolchain
 
