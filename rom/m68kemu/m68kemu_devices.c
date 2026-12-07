@@ -666,8 +666,9 @@ static IPTR dev_BeginIO(struct M68KEmuContext *ctx, void *cpu)
 static IPTR dev_AbortIO(struct M68KEmuContext *ctx, void *cpu)
 {
     struct M68KIoMap *m = io_find(ctx, M68KEmu_GetA(cpu, 1));
-    /* only a request in flight: aborting an idle one is a no-op on AmigaOS */
-    if (m && m->pending && (m->kind == DEV_AUDIO || m->native->io_Unit) &&
+    /* only a request in flight: aborting an idle one is a no-op on AmigaOS;
+       timer.device encodes UNIT_MICROHZ (0) as io_Unit == NULL */
+    if (m && m->pending && (m->kind == DEV_AUDIO || m->kind == DEV_TIMER || m->native->io_Unit) &&
         !CheckIO(m->native))
         AbortIO(m->native);
     return 0;
@@ -1676,8 +1677,9 @@ IPTR m68k_WaitIO(struct M68KEmuContext *ctx, void *cpu)
 IPTR m68k_AbortIO(struct M68KEmuContext *ctx, void *cpu)
 {
     struct M68KIoMap *m = io_find(ctx, M68KEmu_GetA(cpu, 1));
-    /* only a request in flight: aborting an idle one is a no-op on AmigaOS */
-    if (m && m->pending && (m->kind == DEV_AUDIO || m->native->io_Unit) &&
+    /* only a request in flight: aborting an idle one is a no-op on AmigaOS;
+       timer.device encodes UNIT_MICROHZ (0) as io_Unit == NULL */
+    if (m && m->pending && (m->kind == DEV_AUDIO || m->kind == DEV_TIMER || m->native->io_Unit) &&
         !CheckIO(m->native))
         AbortIO(m->native);
     return 0;
