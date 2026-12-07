@@ -4880,6 +4880,64 @@ static struct Window *sysrequest_window(struct M68KEmuContext *ctx, ULONG mw)
     return mw <= 1 ? (struct Window *)(IPTR)mw : (struct Window *)shadow_lookup(ctx, mw);
 }
 
+/* Intuition borrows the body chain and gadget label strings until close. */
+struct M68KSysRequestText
+{
+    struct M68KSysRequestText *next;
+    ULONG window;
+    struct IntuiText text[3];
+};
+
+static void free_sysrequest_text(struct M68KSysRequestText *texts)
+{
+    for (unsigned i = 0; i < 3; i++)
+        free_intuitext_chain(&texts->text[i]);
+    FreeMem(texts, sizeof(*texts));
+}
+
+/* intuition -360: BuildSysRequest(A0=window, A1=body, A2=positive, A3=negative,
+                                    D0=IDCMP, D1=width, D2=height) */
+static IPTR thunk_intuition_BuildSysRequest(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct Window *win = (struct Window *)shadow_lookup(ctx, THUNK_A(0));
+    struct M68KSysRequestText *texts = AllocMem(sizeof(*texts), MEMF_CLEAR);
+    const ULONG guest_text[3] = { THUNK_A(1), THUNK_A(2), THUNK_A(3) };
+    struct IntuiText *native_text[3] = { NULL, NULL, NULL };
+    struct Window *req;
+    IPTR result;
+
+    if (!texts)
+        return 0;
+    for (unsigned i = 0; i < 3; i++)
+    {
+        if (guest_text[i])
+        {
+            native_text[i] = &texts->text[i];
+            translate_intuitext(ctx, guest_text[i], native_text[i], i == 0 ? 8 : 1);
+        }
+    }
+    req = BuildSysRequest(win, native_text[0], native_text[1], native_text[2],
+                          THUNK_D(0), (WORD)THUNK_D(1), (WORD)THUNK_D(2));
+    if ((IPTR)req <= 1)
+    {
+        free_sysrequest_text(texts);
+        return (IPTR)req;
+    }
+    /* as in BuildEasyRequestArgs(), a requester the program cannot be
+       given is freed as a requester, and only then its texts */
+    if (!(result = setup_window_shadow(ctx, req)))
+    {
+        FreeSysRequest(req);
+        free_sysrequest_text(texts);
+        return 0;
+    }
+
+    texts->window = (ULONG)result;
+    texts->next = ctx->sysrequest_texts;
+    ctx->sysrequest_texts = texts;
+    return result;
+}
+
 /* intuition -600: SysReqHandler(A0=window, A1=IDCMP_ptr, D0=wait) */
 static IPTR thunk_intuition_SysReqHandler_m(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -4900,11 +4958,39 @@ static IPTR thunk_intuition_FreeSysRequest_m(struct M68KEmuContext *ctx, void *c
 {
     ULONG mw = THUNK_A(0);
     struct Window *req = sysrequest_window(ctx, mw);
+    struct M68KSysRequestText *texts = NULL;
 
+    if ((IPTR)req > 1)
+    {
+        struct M68KSysRequestText **entry = &ctx->sysrequest_texts;
+        while (*entry && (*entry)->window != mw)
+            entry = &(*entry)->next;
+        if ((texts = *entry))
+            *entry = texts->next;
+    }
     FreeSysRequest(req);
+    if (texts)
+        free_sysrequest_text(texts);
     if ((IPTR)req > 1)
         shadow_destroy(ctx, shadow_find_layout("Window"), mw);
     return 0;
+}
+
+/* At teardown, while the Window shadows still resolve and before the
+   program's memory goes: a system requester the program did not free is
+   freed as a requester, then its texts. */
+void m68k_sysrequest_cleanup(struct M68KEmuContext *ctx)
+{
+    while (ctx->sysrequest_texts)
+    {
+        struct M68KSysRequestText *texts = ctx->sysrequest_texts;
+        struct Window *req = (struct Window *)shadow_lookup(ctx, texts->window);
+
+        ctx->sysrequest_texts = texts->next;
+        if (req)
+            FreeSysRequest(req);
+        free_sysrequest_text(texts);
+    }
 }
 
 /* ── Graphics shadow-aware thunks ──────────────────────────────── */
@@ -6925,6 +7011,7 @@ const struct M68KThunkEntry m68kemu_thunks_intuition_manual[] = {
     { 108, thunk_intuition_DrawBorder },
     { 204, thunk_intuition_OpenWindow },
     { 348, thunk_intuition_AutoRequest },
+    { 360, thunk_intuition_BuildSysRequest },
     { 396, thunk_intuition_AllocRemember },
     { 408, thunk_intuition_FreeRemember },
     { 588, thunk_intuition_EasyRequestArgs },

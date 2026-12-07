@@ -373,6 +373,8 @@ struct M68KEmuContext
     } shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_shadows;
 
+    struct M68KSysRequestText *sysrequest_texts;
+
     /* Native MsgPorts created by CreateMsgPort() in this context, tracked
        separately from shadow_map[] so DeleteMsgPort() destroys only owned
        ports and invalidates every shadow alias pointing to the freed port. */
@@ -680,6 +682,7 @@ BOOL m68k_bitmap_snapshot(struct M68KEmuContext *ctx, ULONG *planes, ULONG *plan
                           ULONG m, const struct BitMap *bm);
 void m68k_bitmap_detach(struct M68KEmuContext *ctx, struct BitMap *bm);
 void m68k_bitmap_cleanup(struct M68KEmuContext *ctx);
+void m68k_sysrequest_cleanup(struct M68KEmuContext *ctx);
 struct M68KHeapRegion *M68KEmu_HeapRegion(struct M68KEmuContext *ctx, ULONG addr);
 ULONG  M68KEmu_HeapAllocAbs(struct M68KEmuContext *ctx, ULONG size, ULONG addr);
 void   m68k_publish_base(struct M68KEmuContext *ctx, ULONG base, const char *name);

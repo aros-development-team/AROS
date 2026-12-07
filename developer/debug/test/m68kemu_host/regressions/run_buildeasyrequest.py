@@ -11,6 +11,22 @@ import tempfile
 from run_openlibrary_versions import extract_function
 
 
+def destroy_requesters(directory, manual):
+    """The requester cleanup, and whether the real teardown runs it in time."""
+    if 'void m68k_sysrequest_cleanup(' not in manual:
+        return ('#define FX_DESTROY_ORDER_OK 0\n'
+                'static void fx_destroy_requesters(struct M68KEmuContext *ctx) { (void)ctx; }\n')
+    memory = (directory / 'm68kemu_memory.c').read_text()
+    destroy = extract_function(memory, 'M68KEmu_DestroyContext', 'm68kemu_memory.c')
+    call = destroy.find('m68k_sysrequest_cleanup(ctx);')
+    # before the kept-engine return and before the program's memory is freed
+    in_time = 0 <= call < destroy.find('ctx->eng_kept') and call < destroy.find('FreeMem(ctx->mem')
+    return (extract_function(manual, 'm68k_sysrequest_cleanup') +
+            f'#define FX_DESTROY_ORDER_OK {int(in_time)}\n'
+            'static void fx_destroy_requesters(struct M68KEmuContext *ctx)\n'
+            '{ m68k_sysrequest_cleanup(ctx); }\n')
+
+
 def extract(root):
     directory = root / 'rom/m68kemu'
     sources = {}
@@ -25,13 +41,19 @@ def extract(root):
     manual = sources['m68kemu_thunks.c']
     intern = (directory / 'm68kemu_intern.h').read_text()
     parts = [extract_function(intern, name, 'm68kemu_intern.h')
-             for name in ('m68k_in_mem', 'm68k_read32', 'm68k_to_host', 'm68k_to_host_or_shadow')]
+             for name in ('m68k_in_mem', 'm68k_read16', 'm68k_read32', 'm68k_to_host', 'm68k_to_host_or_shadow')]
     parts.append(extract_function(manual, 'm68k_to_native_fmt_stream'))
     if 'static BOOL prepare_easy_request(' in manual:
         parts.extend(extract_function(manual, name)
                      for name in ('prepare_easy_request', 'sysrequest_window'))
+    if 360 in rows and rows[360][0] == 'm68kemu_thunks.c':
+        parts.append('struct M68KSysRequestText\n' +
+                     manual.split('struct M68KSysRequestText\n', 1)[1].split('};', 1)[0] + '};\n')
+        parts.extend(extract_function(manual, name) for name in
+                     ('translate_intuitext', 'free_intuitext_chain', 'free_sysrequest_text'))
+    parts.append(destroy_requesters(directory, manual))
     entries = []
-    for lvo in (588, 594, 600, 372):
+    for lvo in (588, 594, 600, 360, 372):
         if lvo in rows:
             filename, name = rows[lvo]
             parts.append(extract_function(sources[filename], name, filename))
