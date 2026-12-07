@@ -4,7 +4,7 @@
     Desc: controller.hidd devices for the XInput gamepad class.
 
     controller.hidd lives on disk. This class is ROM resident, so pads seen
-    before DOS is available are not bound until then (arosxCtrlDeferBinding);
+    before DOS is available are not bound until then (xbidCtrlDeferBinding);
     the class scan that follows DOS startup binds them. When DOS is up and
     controller.hidd still cannot be opened the binding proceeds without a
     controller device, i.e. with the class' own gamepad structure only.
@@ -14,8 +14,8 @@
 #define __OOP_NOMETHODBASES__
 
 #include "debug.h"
-#include "arosx.class.h"
-#include "arosxcontroller.h"
+#include "xbid.class.h"
+#include "xbidcontroller.h"
 
 #include <hidd/hidd.h>
 #include <hidd/input.h>
@@ -33,16 +33,16 @@
 #undef HWBase
 #undef HiddControllerBase
 #undef HWControllerBase
-#define HiddAttrBase        (arosxb->CtrlAB[0])
-#define HiddControllerAB    (arosxb->CtrlAB[1])
-#define HWAttrBase          (arosxb->CtrlAB[2])
-#define HWBase              (arosxb->CtrlMB[0])
-#define HiddControllerBase  (arosxb->CtrlMB[1])
-#define HWControllerBase    (arosxb->CtrlMB[2])
+#define HiddAttrBase        (xbidb->CtrlAB[0])
+#define HiddControllerAB    (xbidb->CtrlAB[1])
+#define HWAttrBase          (xbidb->CtrlAB[2])
+#define HWBase              (xbidb->CtrlMB[0])
+#define HiddControllerBase  (xbidb->CtrlMB[1])
+#define HWControllerBase    (xbidb->CtrlMB[2])
 
-struct AROSXCtrlDev
+struct XBIDCtrlDev
 {
-    struct AROSXClassController *Binding;
+    struct XBIDClassController *Binding;
 };
 
 /*****************************************************************************************
@@ -51,16 +51,16 @@ struct AROSXCtrlDev
 
 static OOP_Object *XCtrl__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New *msg)
 {
-    struct AROSXClassBase *arosxb = (struct AROSXClassBase *)cl->UserData;
-    struct AROSXClassController *arosxc = (struct AROSXClassController *)GetTagData(aHidd_DriverData, 0, msg->attrList);
+    struct XBIDClassBase *xbidb = (struct XBIDClassBase *)cl->UserData;
+    struct XBIDClassController *xbidc = (struct XBIDClassController *)GetTagData(aHidd_DriverData, 0, msg->attrList);
 
-    if (!arosxc)
+    if (!xbidc)
         return NULL;
     o = (OOP_Object *)OOP_DoSuperMethod(cl, o, (OOP_Msg)msg);
     if (o)
     {
-        struct AROSXCtrlDev *data = OOP_INST_DATA(cl, o);
-        data->Binding = arosxc;
+        struct XBIDCtrlDev *data = OOP_INST_DATA(cl, o);
+        data->Binding = xbidc;
     }
     return o;
 }
@@ -71,29 +71,29 @@ static VOID XCtrl__Root__Dispose(OOP_Class *cl, OOP_Object *o, OOP_Msg msg)
 }
 
 /* Hand an output request to the pad's task, which owns the pipes */
-static void arosxCtrlSignalTask(struct AROSXClassController *arosxc)
+static void xbidCtrlSignalTask(struct XBIDClassController *xbidc)
 {
-    if (arosxc->Task && arosxc->TaskMsgPort)
-        Signal(arosxc->Task, 1L << arosxc->TaskMsgPort->mp_SigBit);
+    if (xbidc->Task && xbidc->TaskMsgPort)
+        Signal(xbidc->Task, 1L << xbidc->TaskMsgPort->mp_SigBit);
 }
 
 static BOOL XCtrl__Hidd_Controller__SetRumble(OOP_Class *cl, OOP_Object *o, struct pHidd_Controller_SetRumble *msg)
 {
-    struct AROSXCtrlDev *data = OOP_INST_DATA(cl, o);
-    struct AROSXClassController *arosxc = data->Binding;
-    struct AROSXCtrl *ctrl;
+    struct XBIDCtrlDev *data = OOP_INST_DATA(cl, o);
+    struct XBIDClassController *xbidc = data->Binding;
+    struct XBIDCtrl *ctrl;
 
-    if (!msg->params || !arosxc)
+    if (!msg->params || !xbidc)
         return FALSE;
 
     Forbid();
-    ctrl = arosxc->Ctrl;
+    ctrl = xbidc->Ctrl;
     if (ctrl)
     {
         ctrl->RumbleLow = msg->params->low;
         ctrl->RumbleHigh = msg->params->high;
         ctrl->RumblePending = TRUE;
-        arosxCtrlSignalTask(arosxc);
+        xbidCtrlSignalTask(xbidc);
     }
     Permit();
 
@@ -102,20 +102,20 @@ static BOOL XCtrl__Hidd_Controller__SetRumble(OOP_Class *cl, OOP_Object *o, stru
 
 static BOOL XCtrl__Hidd_Controller__SetPlayerIndex(OOP_Class *cl, OOP_Object *o, struct pHidd_Controller_SetPlayerIndex *msg)
 {
-    struct AROSXCtrlDev *data = OOP_INST_DATA(cl, o);
-    struct AROSXClassController *arosxc = data->Binding;
-    struct AROSXCtrl *ctrl;
+    struct XBIDCtrlDev *data = OOP_INST_DATA(cl, o);
+    struct XBIDClassController *xbidc = data->Binding;
+    struct XBIDCtrl *ctrl;
 
-    if (!arosxc)
+    if (!xbidc)
         return FALSE;
 
     Forbid();
-    ctrl = arosxc->Ctrl;
+    ctrl = xbidc->Ctrl;
     if (ctrl)
     {
         ctrl->Player = msg->index;
         ctrl->LEDPending = TRUE;
-        arosxCtrlSignalTask(arosxc);
+        xbidCtrlSignalTask(xbidc);
     }
     Permit();
 
@@ -126,26 +126,26 @@ static BOOL XCtrl__Hidd_Controller__SetPlayerIndex(OOP_Class *cl, OOP_Object *o,
     class level setup
 *****************************************************************************************/
 
-BOOL arosxCtrlInit(struct AROSXClassBase *arosxb)
+BOOL xbidCtrlInit(struct XBIDClassBase *xbidb)
 {
     BOOL ok = FALSE;
 
-    ObtainSemaphore(&arosxb->CtrlLock);
-    if (arosxb->CtrlClass)
+    ObtainSemaphore(&xbidb->CtrlLock);
+    if (xbidb->CtrlClass)
     {
-        ReleaseSemaphore(&arosxb->CtrlLock);
+        ReleaseSemaphore(&xbidb->CtrlLock);
         return TRUE;
     }
 
-    if (!arosxb->CtrlHiddBase)
-        arosxb->CtrlHiddBase = OpenLibrary("controller.hidd", 0);
-    if (arosxb->CtrlHiddBase)
+    if (!xbidb->CtrlHiddBase)
+        xbidb->CtrlHiddBase = OpenLibrary("controller.hidd", 0);
+    if (xbidb->CtrlHiddBase)
     {
         struct OOP_ABDescr attrbases[] =
         {
-            { IID_Hidd,            (OOP_AttrBase *)&arosxb->CtrlAB[0] },
-            { IID_Hidd_Controller, (OOP_AttrBase *)&arosxb->CtrlAB[1] },
-            { IID_HW,              (OOP_AttrBase *)&arosxb->CtrlAB[2] },
+            { IID_Hidd,            (OOP_AttrBase *)&xbidb->CtrlAB[0] },
+            { IID_Hidd_Controller, (OOP_AttrBase *)&xbidb->CtrlAB[1] },
+            { IID_HW,              (OOP_AttrBase *)&xbidb->CtrlAB[2] },
             { NULL,                NULL                                 }
         };
 
@@ -153,12 +153,12 @@ BOOL arosxCtrlInit(struct AROSXClassBase *arosxb)
         {
             OOP_AttrBase MetaAttrBase = OOP_ObtainAttrBase(IID_Meta);
 
-            arosxb->CtrlMB[0] = OOP_GetMethodID(IID_HW, 0);
-            arosxb->CtrlMB[1] = OOP_GetMethodID(IID_Hidd_Controller, 0);
-            arosxb->CtrlMB[2] = OOP_GetMethodID(IID_HW_Controller, 0);
-            arosxb->CtrlHW = OOP_NewObject(NULL, CLID_HW_Controller, NULL);
+            xbidb->CtrlMB[0] = OOP_GetMethodID(IID_HW, 0);
+            xbidb->CtrlMB[1] = OOP_GetMethodID(IID_Hidd_Controller, 0);
+            xbidb->CtrlMB[2] = OOP_GetMethodID(IID_HW_Controller, 0);
+            xbidb->CtrlHW = OOP_NewObject(NULL, CLID_HW_Controller, NULL);
 
-            if (MetaAttrBase && arosxb->CtrlHW)
+            if (MetaAttrBase && xbidb->CtrlHW)
             {
                 struct OOP_MethodDescr root_descr[] =
                 {
@@ -182,15 +182,15 @@ BOOL arosxCtrlInit(struct AROSXClassBase *arosxb)
                 {
                     { aMeta_SuperID,        (IPTR)CLID_Hidd_Controller    },
                     { aMeta_InterfaceDescr, (IPTR)ifdescr                 },
-                    { aMeta_InstSize,       sizeof(struct AROSXCtrlDev)   },
+                    { aMeta_InstSize,       sizeof(struct XBIDCtrlDev)   },
                     { TAG_DONE,             0                             }
                 };
                 OOP_Class *cl = OOP_NewObject(NULL, CLID_HiddMeta, tags);
 
                 if (cl)
                 {
-                    cl->UserData = arosxb;
-                    arosxb->CtrlClass = cl;
+                    cl->UserData = xbidb;
+                    xbidb->CtrlClass = cl;
                     ok = TRUE;
                 }
             }
@@ -201,71 +201,71 @@ BOOL arosxCtrlInit(struct AROSXClassBase *arosxb)
         }
         if (!ok)
         {
-            CloseLibrary(arosxb->CtrlHiddBase);
-            arosxb->CtrlHiddBase = NULL;
+            CloseLibrary(xbidb->CtrlHiddBase);
+            xbidb->CtrlHiddBase = NULL;
         }
     }
-    ReleaseSemaphore(&arosxb->CtrlLock);
+    ReleaseSemaphore(&xbidb->CtrlLock);
     return ok;
 }
 
-void arosxCtrlExit(struct AROSXClassBase *arosxb)
+void xbidCtrlExit(struct XBIDClassBase *xbidb)
 {
-    ObtainSemaphore(&arosxb->CtrlLock);
-    if (arosxb->CtrlClass)
+    ObtainSemaphore(&xbidb->CtrlLock);
+    if (xbidb->CtrlClass)
     {
         struct OOP_ABDescr attrbases[] =
         {
-            { IID_Hidd,            (OOP_AttrBase *)&arosxb->CtrlAB[0] },
-            { IID_Hidd_Controller, (OOP_AttrBase *)&arosxb->CtrlAB[1] },
-            { IID_HW,              (OOP_AttrBase *)&arosxb->CtrlAB[2] },
+            { IID_Hidd,            (OOP_AttrBase *)&xbidb->CtrlAB[0] },
+            { IID_Hidd_Controller, (OOP_AttrBase *)&xbidb->CtrlAB[1] },
+            { IID_HW,              (OOP_AttrBase *)&xbidb->CtrlAB[2] },
             { NULL,                NULL                                 }
         };
 
-        OOP_DisposeObject((OOP_Object *)arosxb->CtrlClass);
-        arosxb->CtrlClass = NULL;
+        OOP_DisposeObject((OOP_Object *)xbidb->CtrlClass);
+        xbidb->CtrlClass = NULL;
         OOP_ReleaseAttrBases(attrbases);
     }
-    if (arosxb->CtrlHiddBase)
+    if (xbidb->CtrlHiddBase)
     {
-        CloseLibrary(arosxb->CtrlHiddBase);
-        arosxb->CtrlHiddBase = NULL;
+        CloseLibrary(xbidb->CtrlHiddBase);
+        xbidb->CtrlHiddBase = NULL;
     }
-    ReleaseSemaphore(&arosxb->CtrlLock);
+    ReleaseSemaphore(&xbidb->CtrlLock);
 }
 
 /*
  * Every interface this class binds is a game controller, so before DOS is
  * available (controller.hidd out of reach) no binding is made at all.
  */
-BOOL arosxCtrlDeferBinding(struct AROSXClassBase *arosxb)
+BOOL xbidCtrlDeferBinding(struct XBIDClassBase *xbidb)
 {
-    if (arosxCtrlInit(arosxb))
+    if (xbidCtrlInit(xbidb))
         return FALSE;
-    return arosxb->DOSAvailable ? FALSE : TRUE;
+    return xbidb->DOSAvailable ? FALSE : TRUE;
 }
 
 /* DOS is up: ask every bound pad without a controller device to (re)try, in its own task */
-void arosxCtrlDOSAvailable(struct AROSXClassBase *arosxb)
+void xbidCtrlDOSAvailable(struct XBIDClassBase *xbidb)
 {
-    struct AROSXClassController *pads[4];
+    struct XBIDClassController *pads[4];
     ULONG i;
 
-    arosxb->DOSAvailable = TRUE;
-    pads[0] = arosxb->arosxc_0;
-    pads[1] = arosxb->arosxc_1;
-    pads[2] = arosxb->arosxc_2;
-    pads[3] = arosxb->arosxc_3;
+    xbidb->DOSAvailable = TRUE;
+    pads[0] = xbidb->xbidc_0;
+    pads[1] = xbidb->xbidc_1;
+    pads[2] = xbidb->xbidc_2;
+    pads[3] = xbidb->xbidc_3;
 
     Forbid();
     for (i = 0; i < 4; i++)
     {
-        struct AROSXClassController *arosxc = pads[i];
+        struct XBIDClassController *xbidc = pads[i];
 
-        if (arosxc && arosxc->status.connected && !arosxc->Ctrl && arosxc->Task && arosxc->TaskMsgPort)
+        if (xbidc && xbidc->status.connected && !xbidc->Ctrl && xbidc->Task && xbidc->TaskMsgPort)
         {
-            arosxc->CtrlWanted = TRUE;
-            Signal(arosxc->Task, 1L << arosxc->TaskMsgPort->mp_SigBit);
+            xbidc->CtrlWanted = TRUE;
+            Signal(xbidc->Task, 1L << xbidc->TaskMsgPort->mp_SigBit);
         }
     }
     Permit();
@@ -275,27 +275,27 @@ void arosxCtrlDOSAvailable(struct AROSXClassBase *arosxb)
     attach / detach (pad task context)
 *****************************************************************************************/
 
-void arosxCtrlAttach(struct AROSXClassController *arosxc)
+void xbidCtrlAttach(struct XBIDClassController *xbidc)
 {
-    struct AROSXClassBase *arosxb = arosxc->arosxb;
-    struct Library *ps = arosxc->Base;
-    struct AROSXCtrl *ctrl;
+    struct XBIDClassBase *xbidb = xbidc->xbidb;
+    struct Library *ps = xbidc->Base;
+    struct XBIDCtrl *ctrl;
     IPTR vendid = 0, prodid = 0, version = 0, manufacturer = 0, product = 0, serial = 0, ifidstr = 0;
 
-    if (arosxc->Ctrl)
+    if (xbidc->Ctrl)
         return;
-    if (!arosxCtrlInit(arosxb))
+    if (!xbidCtrlInit(xbidb))
     {
         mybug(10, ("controller.hidd not available\n"));
         return;
     }
 
-    ctrl = psdAllocVec(sizeof(struct AROSXCtrl));
+    ctrl = psdAllocVec(sizeof(struct XBIDCtrl));
     if (!ctrl)
         return;
     ctrl->Player = -1;
 
-    psdGetAttrs(PGA_DEVICE, arosxc->Device,
+    psdGetAttrs(PGA_DEVICE, xbidc->Device,
                 DA_VendorID, &vendid,
                 DA_ProductID, &prodid,
                 DA_Version, &version,
@@ -303,14 +303,14 @@ void arosxCtrlAttach(struct AROSXClassController *arosxc)
                 DA_ProductName, &product,
                 DA_SerialNumber, &serial,
                 TAG_END);
-    psdGetAttrs(PGA_INTERFACE, arosxc->Interface, IFA_IDString, &ifidstr, TAG_END);
+    psdGetAttrs(PGA_INTERFACE, xbidc->Interface, IFA_IDString, &ifidstr, TAG_END);
 
     {
         struct TagItem tags[] =
         {
-            { aHidd_Name,                    (IPTR)"arosx.class"                            },
+            { aHidd_Name,                    (IPTR)"xbid.class"                            },
             { aHidd_HardwareName,            product ? product : (IPTR)"XInput Gamepad"     },
-            { aHidd_DriverData,              (IPTR)arosxc                                   },
+            { aHidd_DriverData,              (IPTR)xbidc                                   },
             { aHidd_Controller_Manufacturer, manufacturer                                   },
             { aHidd_Controller_Serial,       serial                                         },
             { aHidd_Controller_VendorID,     vendid                                         },
@@ -319,16 +319,16 @@ void arosxCtrlAttach(struct AROSXClassController *arosxc)
             { aHidd_Controller_Bus,          vHidd_Controller_Bus_USB                       },
             { aHidd_Controller_Family,       vHidd_Controller_Family_Proprietary            },
             { aHidd_Controller_Type,         vHidd_Controller_Type_Gamepad                  },
-            { aHidd_Controller_Connection,   arosxc->status.wireless ? vHidd_Controller_Conn_Wireless
+            { aHidd_Controller_Connection,   xbidc->status.wireless ? vHidd_Controller_Conn_Wireless
                                                                      : vHidd_Controller_Conn_Wired },
             { aHidd_Controller_Path,         ifidstr                                        },
-            { aHidd_Controller_ControlTable, (IPTR)arosxctrl_Controls                       },
-            { aHidd_Controller_OutputTable,  (IPTR)arosxctrl_Outputs                        },
-            { aHidd_Controller_BindingTable, (IPTR)arosxctrl_Bindings                       },
+            { aHidd_Controller_ControlTable, (IPTR)xbidctrl_Controls                       },
+            { aHidd_Controller_OutputTable,  (IPTR)xbidctrl_Outputs                        },
+            { aHidd_Controller_BindingTable, (IPTR)xbidctrl_Bindings                       },
             { TAG_DONE,                      0                                              }
         };
 
-        ctrl->Device = HW_AddDriver((OOP_Object *)arosxb->CtrlHW, (OOP_Class *)arosxb->CtrlClass, tags);
+        ctrl->Device = HW_AddDriver((OOP_Object *)xbidb->CtrlHW, (OOP_Class *)xbidb->CtrlClass, tags);
     }
 
     if (!ctrl->Device)
@@ -339,26 +339,26 @@ void arosxCtrlAttach(struct AROSXClassController *arosxc)
     }
 
     Forbid();
-    arosxc->Ctrl = ctrl;
+    xbidc->Ctrl = ctrl;
     Permit();
     psdAddErrorMsg(RETURN_OK, (STRPTR)libname, "Registered game controller '%s' (%ld buttons, %ld axes).",
-                   arosxc->name, (LONG)XINPUT_BUTTON_COUNT, (LONG)XINPUT_AXIS_COUNT);
+                   xbidc->name, (LONG)XINPUT_BUTTON_COUNT, (LONG)XINPUT_AXIS_COUNT);
 }
 
-void arosxCtrlDetach(struct AROSXClassController *arosxc)
+void xbidCtrlDetach(struct XBIDClassController *xbidc)
 {
-    struct AROSXClassBase *arosxb = arosxc->arosxb;
-    struct Library *ps = arosxc->Base;
-    struct AROSXCtrl *ctrl;
+    struct XBIDClassBase *xbidb = xbidc->xbidb;
+    struct Library *ps = xbidc->Base;
+    struct XBIDCtrl *ctrl;
 
     Forbid();
-    ctrl = arosxc->Ctrl;
-    arosxc->Ctrl = NULL;
+    ctrl = xbidc->Ctrl;
+    xbidc->Ctrl = NULL;
     Permit();
     if (!ctrl)
         return;
     if (ctrl->Device)
-        HW_RemoveDriver((OOP_Object *)arosxb->CtrlHW, (OOP_Object *)ctrl->Device);
+        HW_RemoveDriver((OOP_Object *)xbidb->CtrlHW, (OOP_Object *)ctrl->Device);
     psdFreeVec(ctrl);
 }
 
@@ -366,26 +366,26 @@ void arosxCtrlDetach(struct AROSXClassController *arosxc)
     input and output (pad task context)
 *****************************************************************************************/
 
-void arosxCtrlHandleReport(struct AROSXClassController *arosxc, UBYTE *buf, ULONG len)
+void xbidCtrlHandleReport(struct XBIDClassController *xbidc, UBYTE *buf, ULONG len)
 {
-    struct AROSXClassBase *arosxb = arosxc->arosxb;
-    struct AROSXCtrl *ctrl = arosxc->Ctrl;
+    struct XBIDClassBase *xbidb = xbidc->xbidb;
+    struct XBIDCtrl *ctrl = xbidc->Ctrl;
 
     if (!ctrl || !ctrl->Device)
         return;
-    if (arosxctrl_Decode(buf, len, &ctrl->Raw))
+    if (xbidctrl_Decode(buf, len, &ctrl->Raw))
         HIDD_Controller_PushReport((OOP_Object *)ctrl->Device, &ctrl->Raw);
 }
 
-void arosxCtrlFlushOutput(struct AROSXClassController *arosxc)
+void xbidCtrlFlushOutput(struct XBIDClassController *xbidc)
 {
-    struct Library *ps = arosxc->Base;
-    struct AROSXCtrl *ctrl = arosxc->Ctrl;
+    struct Library *ps = xbidc->Base;
+    struct XBIDCtrl *ctrl = xbidc->Ctrl;
     UWORD low = 0, high = 0;
     WORD player = -1;
     BOOL rumble, led;
 
-    if (!ctrl || !arosxc->EPOutPipe)
+    if (!ctrl || !xbidc->EPOutPipe)
         return;
 
     Forbid();
@@ -400,15 +400,15 @@ void arosxCtrlFlushOutput(struct AROSXClassController *arosxc)
 
     if (rumble)
     {
-        ULONG n = arosxctrl_BuildRumble(arosxc->EPOutBuf, low, high);
-        LONG ioerr = psdDoPipe(arosxc->EPOutPipe, arosxc->EPOutBuf, n);
+        ULONG n = xbidctrl_BuildRumble(xbidc->EPOutBuf, low, high);
+        LONG ioerr = psdDoPipe(xbidc->EPOutPipe, xbidc->EPOutBuf, n);
         if (ioerr)
             mybug(1, ("Rumble command failed %ld\n", ioerr));
     }
     if (led)
     {
-        ULONG n = arosxctrl_BuildLED(arosxc->EPOutBuf, player);
-        LONG ioerr = psdDoPipe(arosxc->EPOutPipe, arosxc->EPOutBuf, n);
+        ULONG n = xbidctrl_BuildLED(xbidc->EPOutBuf, player);
+        LONG ioerr = psdDoPipe(xbidc->EPOutPipe, xbidc->EPOutBuf, n);
         if (ioerr)
             mybug(1, ("LED command failed %ld\n", ioerr));
     }

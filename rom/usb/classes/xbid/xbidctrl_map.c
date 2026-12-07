@@ -2,10 +2,10 @@
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
     Desc: XInput gamepad protocol -> controller.hidd control table and values.
-          See arosxctrl_map.h for the report layout this is based on.
+          See xbidctrl_map.h for the report layout this is based on.
 */
 
-#include "arosxctrl_map.h"
+#include "xbidctrl_map.h"
 
 /* ControlDesc field order: kind, index, flags, usage_page, usage, min, max, flat, fuzz, label, locality, companion, name */
 #define BTN(i, lbl, nm)                 { vHidd_Controller_Ctl_Button, (i), 0, 0x09, (i) + 1, 0, 1, 0, 0, (lbl), 0, 0, (nm) }
@@ -24,7 +24,7 @@
 #define GP(n)   vHidd_Controller_Std_Button(vHidd_Controller_GP_##n)
 #define GPA(n)  vHidd_Controller_Std_Axis(vHidd_Controller_GPA_##n)
 
-const struct Hidd_Controller_ControlDesc arosxctrl_Controls[] =
+const struct Hidd_Controller_ControlDesc xbidctrl_Controls[] =
 {
     BTN(XINPUT_IDX_A,           vHidd_Controller_Label_A,         "A"),
     BTN(XINPUT_IDX_B,           vHidd_Controller_Label_B,         "B"),
@@ -50,7 +50,7 @@ const struct Hidd_Controller_ControlDesc arosxctrl_Controls[] =
     CTL_END
 };
 
-const struct Hidd_Controller_OutputDesc arosxctrl_Outputs[] =
+const struct Hidd_Controller_OutputDesc xbidctrl_Outputs[] =
 {
     OUT(vHidd_Controller_Out_RumbleLow,  0, vHidd_Controller_Loc_Left,  0, "Left motor"),
     OUT(vHidd_Controller_Out_RumbleHigh, 0, vHidd_Controller_Loc_Right, 0, "Right motor"),
@@ -58,7 +58,7 @@ const struct Hidd_Controller_OutputDesc arosxctrl_Outputs[] =
     OUT_END
 };
 
-const struct Hidd_Controller_Binding arosxctrl_Bindings[] =
+const struct Hidd_Controller_Binding xbidctrl_Bindings[] =
 {
     B_BTN(GP(South), XINPUT_IDX_A), B_BTN(GP(East), XINPUT_IDX_B), B_BTN(GP(West), XINPUT_IDX_X), B_BTN(GP(North), XINPUT_IDX_Y),
     B_BTN(GP(LeftShoulder), XINPUT_IDX_LB), B_BTN(GP(RightShoulder), XINPUT_IDX_RB),
@@ -73,7 +73,7 @@ const struct Hidd_Controller_Binding arosxctrl_Bindings[] =
 };
 
 /* wire bit of each raw button index */
-static const UWORD arosxctrl_Bits[XINPUT_BUTTON_COUNT] =
+static const UWORD xbidctrl_Bits[XINPUT_BUTTON_COUNT] =
 {
     XINPUT_BTN_A, XINPUT_BTN_B, XINPUT_BTN_X, XINPUT_BTN_Y,
     XINPUT_BTN_LB, XINPUT_BTN_RB, XINPUT_BTN_BACK, XINPUT_BTN_START,
@@ -81,63 +81,63 @@ static const UWORD arosxctrl_Bits[XINPUT_BUTTON_COUNT] =
     XINPUT_BTN_DPAD_UP, XINPUT_BTN_DPAD_DOWN, XINPUT_BTN_DPAD_LEFT, XINPUT_BTN_DPAD_RIGHT
 };
 
-UWORD arosxctrl_ButtonBit(ULONG index)
+UWORD xbidctrl_ButtonBit(ULONG index)
 {
-    return index < XINPUT_BUTTON_COUNT ? arosxctrl_Bits[index] : 0;
+    return index < XINPUT_BUTTON_COUNT ? xbidctrl_Bits[index] : 0;
 }
 
-BOOL arosxctrl_IsInputReport(const UBYTE *buf, ULONG len)
+BOOL xbidctrl_IsInputReport(const UBYTE *buf, ULONG len)
 {
     return buf && len >= XINPUT_REPORT_MINLEN && buf[0] == XINPUT_MSG_INPUT && buf[1] == XINPUT_INPUT_LEN;
 }
 
-static LONG arosxctrl_S16(const UBYTE *p)
+static LONG xbidctrl_S16(const UBYTE *p)
 {
     return (LONG)(WORD)((UWORD)p[0] | ((UWORD)p[1] << 8));
 }
 
-BOOL arosxctrl_Decode(const UBYTE *buf, ULONG len, struct pHidd_Controller_RawReport *r)
+BOOL xbidctrl_Decode(const UBYTE *buf, ULONG len, struct pHidd_Controller_RawReport *r)
 {
     UWORD wire;
     ULONG i;
 
-    if (!arosxctrl_IsInputReport(buf, len))
+    if (!xbidctrl_IsInputReport(buf, len))
         return FALSE;
 
     wire = (UWORD)buf[2] | ((UWORD)buf[3] << 8);
     r->buttons[0] = 0;
     r->buttons[1] = 0;
     for (i = 0; i < XINPUT_BUTTON_COUNT; i++)
-        if (wire & arosxctrl_Bits[i])
+        if (wire & xbidctrl_Bits[i])
             r->buttons[0] |= 1UL << i;
 
     r->axes[XINPUT_AXIS_LT] = buf[4];
     r->axes[XINPUT_AXIS_RT] = buf[5];
-    r->axes[XINPUT_AXIS_LX] = arosxctrl_S16(buf + 6);
-    r->axes[XINPUT_AXIS_LY] = arosxctrl_S16(buf + 8);
-    r->axes[XINPUT_AXIS_RX] = arosxctrl_S16(buf + 10);
-    r->axes[XINPUT_AXIS_RY] = arosxctrl_S16(buf + 12);
+    r->axes[XINPUT_AXIS_LX] = xbidctrl_S16(buf + 6);
+    r->axes[XINPUT_AXIS_LY] = xbidctrl_S16(buf + 8);
+    r->axes[XINPUT_AXIS_RX] = xbidctrl_S16(buf + 10);
+    r->axes[XINPUT_AXIS_RY] = xbidctrl_S16(buf + 12);
 
     r->timestamp = 0;
     r->valid = vHidd_Controller_RR_Buttons | vHidd_Controller_RR_Axes;
     return TRUE;
 }
 
-BOOL arosxctrl_SignalLost(const UBYTE *buf, ULONG len)
+BOOL xbidctrl_SignalLost(const UBYTE *buf, ULONG len)
 {
     if (!buf || len < 15)
         return TRUE;
     return (buf[14] & (1 << 4)) ? FALSE : TRUE;
 }
 
-BOOL arosxctrl_Wireless(const UBYTE *caps, ULONG len)
+BOOL xbidctrl_Wireless(const UBYTE *caps, ULONG len)
 {
     if (!caps || len < 19)
         return FALSE;
     return (caps[18] & (1 << 0)) ? TRUE : FALSE;
 }
 
-ULONG arosxctrl_BuildRumble(UBYTE *out, UWORD low, UWORD high)
+ULONG xbidctrl_BuildRumble(UBYTE *out, UWORD low, UWORD high)
 {
     ULONG i;
 
@@ -149,7 +149,7 @@ ULONG arosxctrl_BuildRumble(UBYTE *out, UWORD low, UWORD high)
     return XINPUT_RUMBLE_CMD_LEN;
 }
 
-ULONG arosxctrl_BuildLED(UBYTE *out, WORD player)
+ULONG xbidctrl_BuildLED(UBYTE *out, WORD player)
 {
     ULONG i;
 

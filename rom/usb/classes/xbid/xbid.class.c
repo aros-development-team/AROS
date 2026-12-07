@@ -12,58 +12,58 @@
 
 #include "debug.h"
 
-#include "arosx.class.h"
-#include "arosxcontroller.h"
+#include "xbid.class.h"
+#include "xbidcontroller.h"
 
-struct AROSXClassController *AROSXClass_CreateController(LIBBASETYPEPTR arosxb, UBYTE id);
-struct AROSXClassController *AROSXClass_ConnectController(LIBBASETYPEPTR arosxb, UBYTE type);
-void AROSXClass_DisconnectController(LIBBASETYPEPTR arosxb, struct AROSXClassController *arosxc);
-void AROSXClass_DestroyController(LIBBASETYPEPTR arosxb, struct AROSXClassController *arosxc);
+struct XBIDClassController *XBIDClass_CreateController(LIBBASETYPEPTR xbidb, UBYTE id);
+struct XBIDClassController *XBIDClass_ConnectController(LIBBASETYPEPTR xbidb, UBYTE type);
+void XBIDClass_DisconnectController(LIBBASETYPEPTR xbidb, struct XBIDClassController *xbidc);
+void XBIDClass_DestroyController(LIBBASETYPEPTR xbidb, struct XBIDClassController *xbidc);
 
 
 
 /* /// "Lib Stuff" */
-static int libInit(LIBBASETYPEPTR arosxb)
+static int libInit(LIBBASETYPEPTR xbidb)
 {
 
-    mybug(0, ("libInit arosxb: 0x%08lx SysBase: 0x%08lx\n", arosxb, SysBase));
+    mybug(0, ("libInit xbidb: 0x%08lx SysBase: 0x%08lx\n", xbidb, SysBase));
 
-    arosxb->tv_secs = 0;
-    arosxb->tv_micro = 0;
+    xbidb->tv_secs = 0;
+    xbidb->tv_micro = 0;
 
-    arosxb->arosxc_count = 0;
+    xbidb->xbidc_count = 0;
 
-    arosxb->arosxc_0 = AROSXClass_CreateController(arosxb, 0);
-    arosxb->arosxc_1 = AROSXClass_CreateController(arosxb, 1);
-    arosxb->arosxc_2 = AROSXClass_CreateController(arosxb, 2);
-    arosxb->arosxc_3 = AROSXClass_CreateController(arosxb, 3);
+    xbidb->xbidc_0 = XBIDClass_CreateController(xbidb, 0);
+    xbidb->xbidc_1 = XBIDClass_CreateController(xbidb, 1);
+    xbidb->xbidc_2 = XBIDClass_CreateController(xbidb, 2);
+    xbidb->xbidc_3 = XBIDClass_CreateController(xbidb, 3);
 
-        InitSemaphore(&arosxb->arosxc_lock);
-    InitSemaphore(&arosxb->event_lock);
+        InitSemaphore(&xbidb->xbidc_lock);
+    InitSemaphore(&xbidb->event_lock);
 
-    memset(&arosxb->event_reply_port, 0, sizeof(arosxb->event_reply_port));
-    arosxb->event_reply_port.mp_Flags = PA_IGNORE;
-    NewList(&arosxb->event_reply_port.mp_MsgList);
+    memset(&xbidb->event_reply_port, 0, sizeof(xbidb->event_reply_port));
+    xbidb->event_reply_port.mp_Flags = PA_IGNORE;
+    NewList(&xbidb->event_reply_port.mp_MsgList);
 
-    NewList(&arosxb->event_port_list);
+    NewList(&xbidb->event_port_list);
 
-    InitSemaphore(&arosxb->CtrlLock);
+    InitSemaphore(&xbidb->CtrlLock);
 
     mybug(0, ("libInit: Ok\n"));
 
     return(TRUE);
 }
 
-static int libOpen(LIBBASETYPEPTR arosxb)
+static int libOpen(LIBBASETYPEPTR xbidb)
 {
-    mybug(0, ("libOpen arosxb: 0x%08lx\n", arosxb));
+    mybug(0, ("libOpen xbidb: 0x%08lx\n", xbidb));
     return(TRUE);
 }
 
-static int libExpunge(LIBBASETYPEPTR arosxb)
+static int libExpunge(LIBBASETYPEPTR xbidb)
 {
-    mybug(10, ("libExpunge arosxb: 0x%08lx\n", arosxb));
-    arosxCtrlExit(arosxb);
+    mybug(10, ("libExpunge xbidb: 0x%08lx\n", xbidb));
+    xbidCtrlExit(xbidb);
     return(TRUE);
 }
 
@@ -80,11 +80,11 @@ ADD2EXPUNGELIB(libExpunge, 0)
 
 #define ps ps
 /* /// "usbAttemptInterfaceBinding()" */
-struct AROSXClassController * usbAttemptInterfaceBinding(struct AROSXClassBase *arosxb, struct PsdInterface *pif)
+struct XBIDClassController * usbAttemptInterfaceBinding(struct XBIDClassBase *xbidb, struct PsdInterface *pif)
 {
     struct Library *ps;
 
-    struct AROSXClassController *arosxc;
+    struct XBIDClassController *xbidc;
     
     IPTR ifclass;
     IPTR subclass;
@@ -157,7 +157,7 @@ struct AROSXClassController * usbAttemptInterfaceBinding(struct AROSXClassBase *
             controller.hidd is disk based: until DOS is available the pad stays unbound
             and is picked up by the class scan that follows DOS startup.
         */
-        if(arosxCtrlDeferBinding(arosxb))
+        if(xbidCtrlDeferBinding(xbidb))
         {
             psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
                            "Gamepad binding deferred until controller.hidd is available.");
@@ -165,36 +165,36 @@ struct AROSXClassController * usbAttemptInterfaceBinding(struct AROSXClassBase *
             return(NULL);
         }
 
-        if((arosxc = AROSXClass_ConnectController(arosxb, AROSX_CONTROLLER_TYPE_GAMEPAD)))
+        if((xbidc = XBIDClass_ConnectController(xbidb, XBID_CONTROLLER_TYPE_GAMEPAD)))
         {
 
-            arosxc->Device = pd;
-            arosxc->Interface = pif;
+            xbidc->Device = pd;
+            xbidc->Interface = pif;
 
-            psdSafeRawDoFmt(buf, 64, "arosx.class.gamepad.%01x", arosxc->id);
-            arosxc->ReadySignal = SIGB_SINGLE;
-            arosxc->ReadySigTask = FindTask(NULL);
+            psdSafeRawDoFmt(buf, 64, "xbid.class.gamepad.%01x", xbidc->id);
+            xbidc->ReadySignal = SIGB_SINGLE;
+            xbidc->ReadySigTask = FindTask(NULL);
             SetSignal(0, SIGF_SINGLE);
-            if((tmptask = psdSpawnSubTask(buf, nHidTask, arosxc)))
+            if((tmptask = psdSpawnSubTask(buf, nHidTask, xbidc)))
             {
-                psdBorrowLocksWait(tmptask, 1UL<<arosxc->ReadySignal);
-                if(arosxc->Task)
+                psdBorrowLocksWait(tmptask, 1UL<<xbidc->ReadySignal);
+                if(xbidc->Task)
                 {
-                    arosxc->ReadySigTask = NULL;
-                    //FreeSignal(arosxc->ReadySignal);
-                    psdGetAttrs(PGA_DEVICE, pd, DA_ProductName, &arosxc->devname, TAG_END);
+                    xbidc->ReadySigTask = NULL;
+                    //FreeSignal(xbidc->ReadySignal);
+                    psdGetAttrs(PGA_DEVICE, pd, DA_ProductName, &xbidc->devname, TAG_END);
 
-                                        psdSafeRawDoFmt(arosxc->name, 64, "%s (%01x)", arosxc->devname, arosxc->id);
+                                        psdSafeRawDoFmt(xbidc->name, 64, "%s (%01x)", xbidc->devname, xbidc->id);
 
-                    psdAddErrorMsg(RETURN_OK, (STRPTR) libname, "Play it again, '%s'!", arosxc->name);
+                    psdAddErrorMsg(RETURN_OK, (STRPTR) libname, "Play it again, '%s'!", xbidc->name);
 
                     CloseLibrary(ps);
-                    return(arosxc);
+                    return(xbidc);
                 }
             }
-            arosxc->ReadySigTask = NULL;
-            //FreeSignal(arosxc->ReadySignal);
-            AROSXClass_DisconnectController(arosxb, arosxc);;
+            xbidc->ReadySigTask = NULL;
+            //FreeSignal(xbidc->ReadySignal);
+            XBIDClass_DisconnectController(xbidb, xbidc);;
         }
         CloseLibrary(ps);
     }
@@ -204,42 +204,42 @@ struct AROSXClassController * usbAttemptInterfaceBinding(struct AROSXClassBase *
 /* \\\ */
 
 /* /// "usbReleaseInterfaceBinding()" */
-void usbReleaseInterfaceBinding(struct AROSXClassBase *arosxb, struct AROSXClassController *arosxc)
+void usbReleaseInterfaceBinding(struct XBIDClassBase *xbidb, struct XBIDClassController *xbidc)
 {
     struct Library *ps;
     struct PsdConfig *pc;
     struct PsdDevice *pd;
     STRPTR devname;
 
-    mybug(0, ("nepHidReleaseInterfaceBinding(%08lx)\n", arosxc));
+    mybug(0, ("nepHidReleaseInterfaceBinding(%08lx)\n", xbidc));
 
     /* Kill the GUITask */
-    if(arosxc->GUITask)
+    if(xbidc->GUITask)
     {
-        Signal(arosxc->GUITask, SIGBREAKF_CTRL_C);
+        Signal(xbidc->GUITask, SIGBREAKF_CTRL_C);
     }
 
     if((ps = OpenLibrary("poseidon.library", 4)))
     {
         Forbid();
-        arosxc->ReadySignal = SIGB_SINGLE;
-        arosxc->ReadySigTask = FindTask(NULL);
-        if(arosxc->Task)
+        xbidc->ReadySignal = SIGB_SINGLE;
+        xbidc->ReadySigTask = FindTask(NULL);
+        if(xbidc->Task)
         {
-            Signal(arosxc->Task, SIGBREAKF_CTRL_C);
+            Signal(xbidc->Task, SIGBREAKF_CTRL_C);
         }
         Permit();
-        while(arosxc->Task)
+        while(xbidc->Task)
         {
-            Wait(1L<<arosxc->ReadySignal);
+            Wait(1L<<xbidc->ReadySignal);
         }
-        //FreeSignal(arosxc->ReadySignal);
-        psdGetAttrs(PGA_INTERFACE, arosxc->Interface, IFA_Config, &pc, TAG_END);
+        //FreeSignal(xbidc->ReadySignal);
+        psdGetAttrs(PGA_INTERFACE, xbidc->Interface, IFA_Config, &pc, TAG_END);
         psdGetAttrs(PGA_CONFIG, pc, CA_Device, &pd, TAG_END);
         psdGetAttrs(PGA_DEVICE, pd, DA_ProductName, &devname, TAG_END);
         psdAddErrorMsg(RETURN_OK, (STRPTR) libname, "'%s' fell silent!", devname);
 
-        AROSXClass_DisconnectController(arosxb, arosxc);
+        XBIDClass_DisconnectController(xbidb, xbidc);
 
         CloseLibrary(ps);
     }
@@ -251,7 +251,7 @@ AROS_LH3(LONG, usbGetAttrsA,
          AROS_LHA(ULONG, type, D0),
          AROS_LHA(APTR, usbstruct, A0),
          AROS_LHA(struct TagItem *, tags, A1),
-         LIBBASETYPEPTR, arosxb, 5, nep)
+         LIBBASETYPEPTR, xbidb, 5, nep)
 {
     AROS_LIBFUNC_INIT
 
@@ -306,7 +306,7 @@ AROS_LH3(LONG, usbSetAttrsA,
          AROS_LHA(ULONG, type, D0),
          AROS_LHA(APTR, usbstruct, A0),
          AROS_LHA(struct TagItem *, tags, A1),
-         LIBBASETYPEPTR, arosxb, 6, nep)
+         LIBBASETYPEPTR, xbidb, 6, nep)
 {
     AROS_LIBFUNC_INIT
     return(0);
@@ -318,7 +318,7 @@ AROS_LH3(LONG, usbSetAttrsA,
 AROS_LH2(IPTR, usbDoMethodA,
          AROS_LHA(ULONG, methodid, D0),
          AROS_LHA(IPTR *, methoddata, A1),
-         LIBBASETYPEPTR, arosxb, 7, nep)
+         LIBBASETYPEPTR, xbidb, 7, nep)
 {
     AROS_LIBFUNC_INIT
 
@@ -326,20 +326,20 @@ AROS_LH2(IPTR, usbDoMethodA,
     switch(methodid)
     {
         case UCM_AttemptInterfaceBinding:
-            return((IPTR) usbAttemptInterfaceBinding(arosxb, (struct PsdInterface *) methoddata[0]));
+            return((IPTR) usbAttemptInterfaceBinding(xbidb, (struct PsdInterface *) methoddata[0]));
 
         case UCM_ForceInterfaceBinding:
-            return((IPTR) usbAttemptInterfaceBinding(arosxb, (struct PsdInterface *) methoddata[0]));
+            return((IPTR) usbAttemptInterfaceBinding(xbidb, (struct PsdInterface *) methoddata[0]));
 
         case UCM_ReleaseInterfaceBinding:
-            usbReleaseInterfaceBinding(arosxb, (struct AROSXClassController *) methoddata[0]);
+            usbReleaseInterfaceBinding(xbidb, (struct XBIDClassController *) methoddata[0]);
             return(TRUE);
 
         case UCM_OpenBindingCfgWindow:
-            return(nOpenCfgWindow((struct AROSXClassController *) methoddata[0]));
+            return(nOpenCfgWindow((struct XBIDClassController *) methoddata[0]));
 
         case UCM_DOSAvailableEvent:
-            arosxCtrlDOSAvailable(arosxb);
+            xbidCtrlDOSAvailable(xbidb);
             return(TRUE);
 
         default:
@@ -352,58 +352,58 @@ AROS_LH2(IPTR, usbDoMethodA,
 
 
 
-struct AROSXClassController *AROSXClass_CreateController(LIBBASETYPEPTR arosxb, UBYTE id) {
+struct XBIDClassController *XBIDClass_CreateController(LIBBASETYPEPTR xbidb, UBYTE id) {
 
-    struct AROSXClassController *arosxc;
+    struct XBIDClassController *xbidc;
 
-    arosxc = AllocVec(sizeof(struct AROSXClassController), MEMF_ANY|MEMF_CLEAR);
+    xbidc = AllocVec(sizeof(struct XBIDClassController), MEMF_ANY|MEMF_CLEAR);
 
-    if(arosxc == NULL) {
-        mybug(-1, ("[AROSXClass] AROSXClass_CreateController: Failed to create new controller structure for controller %01x\n", id));
+    if(xbidc == NULL) {
+        mybug(-1, ("[XBIDClass] XBIDClass_CreateController: Failed to create new controller structure for controller %01x\n", id));
         return NULL;
     } else {
-        arosxc->id = id;
+        xbidc->id = id;
 
-        arosxc->status.connected = FALSE;
-        arosxc->status.wireless = FALSE;
-        arosxc->status.signallost = FALSE;
+        xbidc->status.connected = FALSE;
+        xbidc->status.wireless = FALSE;
+        xbidc->status.signallost = FALSE;
 
-        arosxc->arosxb = arosxb;
+        xbidc->xbidb = xbidb;
 
-        mybug(-1, ("[AROSXClass] AROSXClass_CreateController: Created new controller structure %04lx for controller %01x\n", arosxc, arosxc->id));
+        mybug(-1, ("[XBIDClass] XBIDClass_CreateController: Created new controller structure %04lx for controller %01x\n", xbidc, xbidc->id));
 
-        if (arosxc->TimerMP = CreatePort(NULL, 0)) {
-            if (arosxc->TimerIO = (struct timerequest *)CreateExtIO(arosxc->TimerMP, sizeof(struct timerequest))) {
-                if (!(OpenDevice(TIMERNAME, UNIT_MICROHZ, (struct IORequest *)arosxc->TimerIO, 0))) {
-                    arosxc->TimerBase = arosxc->TimerIO->tr_node.io_Device;
+        if (xbidc->TimerMP = CreatePort(NULL, 0)) {
+            if (xbidc->TimerIO = (struct timerequest *)CreateExtIO(xbidc->TimerMP, sizeof(struct timerequest))) {
+                if (!(OpenDevice(TIMERNAME, UNIT_MICROHZ, (struct IORequest *)xbidc->TimerIO, 0))) {
+                    xbidc->TimerBase = xbidc->TimerIO->tr_node.io_Device;
 
                     /*
                         Timestamp starts from zero once the first controller structure gets build
                     */
-                    if((arosxb->tv_secs == 0) && (arosxb->tv_micro == 0)) {
+                    if((xbidb->tv_secs == 0) && (xbidb->tv_micro == 0)) {
                         #undef  TimerBase
-                        #define TimerBase arosxc->TimerBase
+                        #define TimerBase xbidc->TimerBase
                         struct timeval current;
                         GetSysTime(&current);
-                        arosxb->tv_secs = current.tv_secs;
-                        arosxb->tv_micro = current.tv_micro;
+                        xbidb->tv_secs = current.tv_secs;
+                        xbidb->tv_micro = current.tv_micro;
 
-                        mybug(-1,("Initial timestamp %u %u\n", arosxb->tv_secs, arosxb->tv_micro));
+                        mybug(-1,("Initial timestamp %u %u\n", xbidb->tv_secs, xbidb->tv_micro));
                     }
 
-                    arosxc->initial_tv_secs = arosxb->tv_secs;
-                    arosxc->initial_tv_micro = arosxb->tv_micro;
+                    xbidc->initial_tv_secs = xbidb->tv_secs;
+                    xbidc->initial_tv_micro = xbidb->tv_micro;
 
-                    FreeSignal(arosxc->TimerMP->mp_SigBit);
-                    return arosxc;
+                    FreeSignal(xbidc->TimerMP->mp_SigBit);
+                    return xbidc;
                 }
-                DeleteExtIO((struct IORequest *)arosxc->TimerIO);
+                DeleteExtIO((struct IORequest *)xbidc->TimerIO);
             }
-            DeletePort(arosxc->TimerMP);
+            DeletePort(xbidc->TimerMP);
         }
     }
 
-    FreeVec(arosxc);
+    FreeVec(xbidc);
 
     return NULL;
 
@@ -413,69 +413,69 @@ struct AROSXClassController *AROSXClass_CreateController(LIBBASETYPEPTR arosxb, 
     Just does a FreeVec, no checks to see if someone is using it...
      - Implemented some sanity
 */
-void AROSXClass_DestroyController(LIBBASETYPEPTR arosxb, struct AROSXClassController *arosxc) {
+void XBIDClass_DestroyController(LIBBASETYPEPTR xbidb, struct XBIDClassController *xbidc) {
 
     UBYTE id;
 
-    if(arosxc != NULL) {
-        id = arosxc->id;
+    if(xbidc != NULL) {
+        id = xbidc->id;
 
-        ObtainSemaphore(&arosxb->arosxc_lock);
+        ObtainSemaphore(&xbidb->xbidc_lock);
         if(id == 0) {
-            FreeVec(arosxb->arosxc_0);
-            arosxb->arosxc_0 = NULL;
+            FreeVec(xbidb->xbidc_0);
+            xbidb->xbidc_0 = NULL;
         }else if(id == 1) {
-            FreeVec(arosxb->arosxc_1);
-            arosxb->arosxc_1 = NULL;
+            FreeVec(xbidb->xbidc_1);
+            xbidb->xbidc_1 = NULL;
         }else if(id == 2) {
-            FreeVec(arosxb->arosxc_2);
-            arosxb->arosxc_2 = NULL;
+            FreeVec(xbidb->xbidc_2);
+            xbidb->xbidc_2 = NULL;
         }else if(id == 3) {
-            FreeVec(arosxb->arosxc_3);
-            arosxb->arosxc_3 = NULL;
+            FreeVec(xbidb->xbidc_3);
+            xbidb->xbidc_3 = NULL;
         }
-        ReleaseSemaphore(&arosxb->arosxc_lock);
+        ReleaseSemaphore(&xbidb->xbidc_lock);
     }else{
-        mybug(-1, ("[AROSXClass] AROSXClass_DestroyController: Called on non existing controller...\n"));
+        mybug(-1, ("[XBIDClass] XBIDClass_DestroyController: Called on non existing controller...\n"));
     }
 }
 
-struct AROSXClassController *AROSXClass_ConnectController(LIBBASETYPEPTR arosxb, UBYTE type) {
+struct XBIDClassController *XBIDClass_ConnectController(LIBBASETYPEPTR xbidb, UBYTE type) {
 
-    struct AROSXClassController *arosxc;
-    arosxc = NULL;
+    struct XBIDClassController *xbidc;
+    xbidc = NULL;
 
-    ObtainSemaphore(&arosxb->arosxc_lock);
+    ObtainSemaphore(&xbidb->xbidc_lock);
 
-    if(arosxb->arosxc_count != 4) {
-        if(arosxb->arosxc_0->status.connected == FALSE) {
-            arosxc = arosxb->arosxc_0;
-            mybug(-1, ("[AROSXClass] AROSXClass_ConnectController: Assigned to controller number 0\n"));
-        }else if(arosxb->arosxc_1->status.connected == FALSE) {
-            arosxc = arosxb->arosxc_1;
-            mybug(-1, ("[AROSXClass] AROSXClass_ConnectController: Assigned to controller number 1\n"));
-        }else if(arosxb->arosxc_2->status.connected == FALSE) {
-            arosxc = arosxb->arosxc_2;
-            mybug(-1, ("[AROSXClass] AROSXClass_ConnectController: Assigned to controller number 2\n"));
-        }else if(arosxb->arosxc_3->status.connected == FALSE) {
-            arosxc = arosxb->arosxc_3;
-            mybug(-1, ("[AROSXClass] AROSXClass_ConnectController: Assigned to controller number 3\n"));
+    if(xbidb->xbidc_count != 4) {
+        if(xbidb->xbidc_0->status.connected == FALSE) {
+            xbidc = xbidb->xbidc_0;
+            mybug(-1, ("[XBIDClass] XBIDClass_ConnectController: Assigned to controller number 0\n"));
+        }else if(xbidb->xbidc_1->status.connected == FALSE) {
+            xbidc = xbidb->xbidc_1;
+            mybug(-1, ("[XBIDClass] XBIDClass_ConnectController: Assigned to controller number 1\n"));
+        }else if(xbidb->xbidc_2->status.connected == FALSE) {
+            xbidc = xbidb->xbidc_2;
+            mybug(-1, ("[XBIDClass] XBIDClass_ConnectController: Assigned to controller number 2\n"));
+        }else if(xbidb->xbidc_3->status.connected == FALSE) {
+            xbidc = xbidb->xbidc_3;
+            mybug(-1, ("[XBIDClass] XBIDClass_ConnectController: Assigned to controller number 3\n"));
         }else {
-            ReleaseSemaphore(&arosxb->arosxc_lock);
-            mybug(-1, ("[AROSXClass] AROSXClass_ConnectController: How did you get here? Failing...\n"));
+            ReleaseSemaphore(&xbidb->xbidc_lock);
+            mybug(-1, ("[XBIDClass] XBIDClass_ConnectController: How did you get here? Failing...\n"));
             return NULL;
         }
     }else {
-        ReleaseSemaphore(&arosxb->arosxc_lock);
-        mybug(-1, ("[AROSXClass] AROSXClass_ConnectController: Controller count exceeded, failing...\n"));
+        ReleaseSemaphore(&xbidb->xbidc_lock);
+        mybug(-1, ("[XBIDClass] XBIDClass_ConnectController: Controller count exceeded, failing...\n"));
         return NULL;
     }
 
-    arosxb->arosxc_count++;
+    xbidb->xbidc_count++;
 
-    arosxc->controller_type = type;
+    xbidc->controller_type = type;
 
-    arosxc->status.connected = TRUE;
+    xbidc->status.connected = TRUE;
 
     /*
         Send connect event from this controller.
@@ -483,75 +483,75 @@ struct AROSXClassController *AROSXClass_ConnectController(LIBBASETYPEPTR arosxb,
          - New connect event is sent when event handler is created including this controller
     */
 
-    if(AROSXClass_SendEvent(arosxb, ((((1L<<arosxc->id))<<28) | ((arosxc->controller_type)<<20) | AROSX_EHMF_CONNECT), (APTR)1, (APTR)2)) {
+    if(XBIDClass_SendEvent(xbidb, ((((1L<<xbidc->id))<<28) | ((xbidc->controller_type)<<20) | XBID_EHMF_CONNECT), (APTR)1, (APTR)2)) {
         mybug(-1,("Attach event sent\n"));
     } else {
         mybug(-1,("Attach event not sent\n"));
     }
 
-    ReleaseSemaphore(&arosxb->arosxc_lock);
+    ReleaseSemaphore(&xbidb->xbidc_lock);
 
-    return arosxc;
+    return xbidc;
 
 }
 
-void AROSXClass_DisconnectController(LIBBASETYPEPTR arosxb, struct AROSXClassController *arosxc) {
+void XBIDClass_DisconnectController(LIBBASETYPEPTR xbidb, struct XBIDClassController *xbidc) {
 
-    if(arosxc != NULL) {
-        ObtainSemaphore(&arosxb->arosxc_lock);
+    if(xbidc != NULL) {
+        ObtainSemaphore(&xbidb->xbidc_lock);
 
-        arosxb->arosxc_count--;
+        xbidb->xbidc_count--;
 
-        arosxc->status.connected = FALSE;
+        xbidc->status.connected = FALSE;
 
-        if(AROSXClass_SendEvent(arosxb, ((((1L<<arosxc->id))<<28) | AROSX_EHMF_DISCONNECT), (APTR)1, (APTR)2)) {
+        if(XBIDClass_SendEvent(xbidb, ((((1L<<xbidc->id))<<28) | XBID_EHMF_DISCONNECT), (APTR)1, (APTR)2)) {
             mybug(-1,("Detach event sent\n"));
         } else {
             mybug(-1,("Detach event not sent\n"));
         }
 
-        arosxc->controller_type = AROSX_CONTROLLER_TYPE_UNKNOWN;
-        ReleaseSemaphore(&arosxb->arosxc_lock);
+        xbidc->controller_type = XBID_CONTROLLER_TYPE_UNKNOWN;
+        ReleaseSemaphore(&xbidb->xbidc_lock);
 
-        mybug(-1, ("[AROSXClass] AROSXClass_DisconnectController: Disconnected controller number %01x\n", arosxc->id));
+        mybug(-1, ("[XBIDClass] XBIDClass_DisconnectController: Disconnected controller number %01x\n", xbidc->id));
     }
 
 }
 
-BOOL AROSXClass_SendEvent(LIBBASETYPEPTR arosxb, ULONG ehmt, APTR param1, APTR param2) {
+BOOL XBIDClass_SendEvent(LIBBASETYPEPTR xbidb, ULONG ehmt, APTR param1, APTR param2) {
 
-    struct AROSX_EventNote *en;
-    struct AROSX_EventHook *eh;
+    struct XBID_EventNote *en;
+    struct XBID_EventHook *eh;
     ULONG msgmask = ehmt;
 
     BOOL ret = FALSE;
 
-    while((en = (struct AROSX_EventNote *) GetMsg(&arosxb->event_reply_port))) {
+    while((en = (struct XBID_EventNote *) GetMsg(&xbidb->event_reply_port))) {
         mybug(0, ("    Free SendEvent (%p)\n", en));
         FreeVec(en);
     }
 
-    ObtainSemaphore(&arosxb->event_lock);
-    eh = (struct AROSX_EventHook *) arosxb->event_port_list.lh_Head;
+    ObtainSemaphore(&xbidb->event_lock);
+    eh = (struct XBID_EventHook *) xbidb->event_port_list.lh_Head;
     while(eh->eh_Node.ln_Succ) {
         /*
             TODO: Make message event mask differentiate controller type also
         */
         if((eh->eh_MsgMask>>28) & (msgmask)>>28) {
-            if((en = AllocVec(sizeof(struct AROSX_EventNote), MEMF_CLEAR|MEMF_ANY))) {
-                en->en_Msg.mn_ReplyPort = &arosxb->event_reply_port;
-                en->en_Msg.mn_Length = sizeof(struct AROSX_EventNote);
+            if((en = AllocVec(sizeof(struct XBID_EventNote), MEMF_CLEAR|MEMF_ANY))) {
+                en->en_Msg.mn_ReplyPort = &xbidb->event_reply_port;
+                en->en_Msg.mn_Length = sizeof(struct XBID_EventNote);
                 en->en_Event = ehmt;
                 en->en_Param1 = param1;
                 en->en_Param2 = param2;
-                mybug(0, ("[AROSXClass] SendEvent(%p, %p, %p)\n", ehmt, param1, param2));
+                mybug(0, ("[XBIDClass] SendEvent(%p, %p, %p)\n", ehmt, param1, param2));
                 PutMsg(eh->eh_MsgPort, &en->en_Msg);
                 ret = TRUE;
             }
         }
-        eh = (struct AROSX_EventHook *) eh->eh_Node.ln_Succ;
+        eh = (struct XBID_EventHook *) eh->eh_Node.ln_Succ;
     }
-    ReleaseSemaphore(&arosxb->event_lock);
+    ReleaseSemaphore(&xbidb->event_lock);
 
     if(ret) {
             mybug(0,("Event sent\n"));
@@ -567,67 +567,67 @@ BOOL AROSXClass_SendEvent(LIBBASETYPEPTR arosxb, ULONG ehmt, APTR param1, APTR p
 
 
 /*
-    Event handlers, formerly exported by arosx.library. Only the class' own
+    Event handlers, formerly exported by xbid.library. Only the class' own
     binding GUI uses them; applications use controller.hidd.
 */
-struct AROSX_EventHook *AROSXClass_AddEventHandler(LIBBASETYPEPTR arosxb, struct MsgPort *mp, ULONG msgmask) {
+struct XBID_EventHook *XBIDClass_AddEventHandler(LIBBASETYPEPTR xbidb, struct MsgPort *mp, ULONG msgmask) {
 
-    struct AROSXClassController *pads[4];
-    struct AROSX_EventHook *eh = NULL;
+    struct XBIDClassController *pads[4];
+    struct XBID_EventHook *eh = NULL;
     ULONG i;
 
-    mybug(-1, ("AROSXClass_AddEventHandler(%p, %p)\n", mp, msgmask));
+    mybug(-1, ("XBIDClass_AddEventHandler(%p, %p)\n", mp, msgmask));
 
     if(mp) {
-        if((eh = AllocVec(sizeof(struct AROSX_EventHook), (MEMF_CLEAR|MEMF_ANY)))) {
+        if((eh = AllocVec(sizeof(struct XBID_EventHook), (MEMF_CLEAR|MEMF_ANY)))) {
             eh->eh_MsgPort = mp;
             eh->eh_MsgMask = msgmask;
-            ObtainSemaphore(&arosxb->event_lock);
-            AddTail(&arosxb->event_port_list, &eh->eh_Node);
-            ReleaseSemaphore(&arosxb->event_lock);
+            ObtainSemaphore(&xbidb->event_lock);
+            AddTail(&xbidb->event_port_list, &eh->eh_Node);
+            ReleaseSemaphore(&xbidb->event_lock);
 
             /*
                 Send connect events from those controllers that are already connected and included in the mask
             */
-            pads[0] = arosxb->arosxc_0;
-            pads[1] = arosxb->arosxc_1;
-            pads[2] = arosxb->arosxc_2;
-            pads[3] = arosxb->arosxc_3;
+            pads[0] = xbidb->xbidc_0;
+            pads[1] = xbidb->xbidc_1;
+            pads[2] = xbidb->xbidc_2;
+            pads[3] = xbidb->xbidc_3;
 
-            ObtainSemaphore(&arosxb->arosxc_lock);
+            ObtainSemaphore(&xbidb->xbidc_lock);
             for(i = 0; i < 4; i++) {
-                struct AROSXClassController *arosxc = pads[i];
-                if( arosxc && (((msgmask>>28) & (1<<i)) && (arosxc->status.connected)) ) {
-                    AROSXClass_SendEvent(arosxb, (((1<<i)<<28) | ((arosxc->controller_type)<<20) | AROSX_EHMF_CONNECT), (APTR)1, (APTR)2);
+                struct XBIDClassController *xbidc = pads[i];
+                if( xbidc && (((msgmask>>28) & (1<<i)) && (xbidc->status.connected)) ) {
+                    XBIDClass_SendEvent(xbidb, (((1<<i)<<28) | ((xbidc->controller_type)<<20) | XBID_EHMF_CONNECT), (APTR)1, (APTR)2);
                     mybug(-1, ("Sent connect event for %ld\n", i));
                 }
             }
-            ReleaseSemaphore(&arosxb->arosxc_lock);
+            ReleaseSemaphore(&xbidb->xbidc_lock);
         }
     }
 
     return(eh);
 }
 
-void AROSXClass_RemEventHandler(LIBBASETYPEPTR arosxb, struct AROSX_EventHook *eh) {
+void XBIDClass_RemEventHandler(LIBBASETYPEPTR xbidb, struct XBID_EventHook *eh) {
 
     struct Message *msg;
-    struct AROSX_EventNote *en;
+    struct XBID_EventNote *en;
 
-    mybug(-1, ("AROSXClass_RemEventHandler(%p)\n", eh));
+    mybug(-1, ("XBIDClass_RemEventHandler(%p)\n", eh));
     if(!eh) {
         return;
     }
 
-    ObtainSemaphore(&arosxb->event_lock);
+    ObtainSemaphore(&xbidb->event_lock);
     Remove(&eh->eh_Node);
     while((msg = GetMsg(eh->eh_MsgPort))) {
         ReplyMsg(msg);
     }
-    ReleaseSemaphore(&arosxb->event_lock);
+    ReleaseSemaphore(&xbidb->event_lock);
 
-    while((en = (struct AROSX_EventNote *) GetMsg(&arosxb->event_reply_port))) {
-        mybug(-1, ("    Free AROSX_EventNote(%p)\n", en));
+    while((en = (struct XBID_EventNote *) GetMsg(&xbidb->event_reply_port))) {
+        mybug(-1, ("    Free XBID_EventNote(%p)\n", en));
         FreeVec(en);
     }
 
@@ -637,17 +637,17 @@ void AROSXClass_RemEventHandler(LIBBASETYPEPTR arosxb, struct AROSX_EventHook *e
 /**************************************************************************/
 
 #undef  ps
-#define ps arosxc->Base
+#define ps xbidc->Base
 #undef  TimerBase
-#define TimerBase arosxc->TimerBase
+#define TimerBase xbidc->TimerBase
 
 /* /// "nHidTask()" */
 AROS_UFH0(void, nHidTask)
 {
     AROS_USERFUNC_INIT
 
-    struct AROSXClassController *arosxc;
-    struct AROSXClassBase *arosxb;
+    struct XBIDClassController *xbidc;
+    struct XBIDClassBase *xbidb;
 
     struct PsdPipe *pp;
 
@@ -661,43 +661,43 @@ AROS_UFH0(void, nHidTask)
     ULONG len;
 
     /*
-        This does not allocate arosxc, it is already present. It only fetches it from the task tc_UserData.
+        This does not allocate xbidc, it is already present. It only fetches it from the task tc_UserData.
          - Currently code assumes controller to be a gamepad
     */
-    if((arosxc = nAllocHid()))
+    if((xbidc = nAllocHid()))
     {
 
-        arosxb = arosxc->arosxb;
+        xbidb = xbidc->xbidb;
 
-        arosxc->TimerMP->mp_SigBit = AllocSignal(-1);
-        arosxc->TimerIO->tr_node.io_Message.mn_ReplyPort->mp_SigBit = arosxc->TimerMP->mp_SigBit;
-        arosxc->TimerIO->tr_node.io_Message.mn_ReplyPort->mp_SigTask = FindTask(NULL);
+        xbidc->TimerMP->mp_SigBit = AllocSignal(-1);
+        xbidc->TimerIO->tr_node.io_Message.mn_ReplyPort->mp_SigBit = xbidc->TimerMP->mp_SigBit;
+        xbidc->TimerIO->tr_node.io_Message.mn_ReplyPort->mp_SigTask = FindTask(NULL);
 
-        epinbuf = arosxc->EPInBuf;
-                ep0buf  = arosxc->EP0Buf;
+        epinbuf = xbidc->EPInBuf;
+                ep0buf  = xbidc->EP0Buf;
 
-        arosxc->status.signallost = TRUE;
+        xbidc->status.signallost = TRUE;
 
         Forbid();
-        if(arosxc->ReadySigTask)
+        if(xbidc->ReadySigTask)
         {
-            Signal(arosxc->ReadySigTask, 1L<<arosxc->ReadySignal);
+            Signal(xbidc->ReadySigTask, 1L<<xbidc->ReadySignal);
         }
         Permit();
-        sigmask = (1L<<arosxc->TaskMsgPort->mp_SigBit)|SIGBREAKF_CTRL_C;
+        sigmask = (1L<<xbidc->TaskMsgPort->mp_SigBit)|SIGBREAKF_CTRL_C;
 
         psdDelayMS(2000);
 
-        psdPipeSetup(arosxc->EP0Pipe, URTF_IN|URTF_VENDOR|URTF_INTERFACE, 0x01, 0x0100, 0x00);
+        psdPipeSetup(xbidc->EP0Pipe, URTF_IN|URTF_VENDOR|URTF_INTERFACE, 0x01, 0x0100, 0x00);
         do {
-                ioerr = psdDoPipe(arosxc->EP0Pipe, ep0buf, 20);
+                ioerr = psdDoPipe(xbidc->EP0Pipe, ep0buf, 20);
         } while(ioerr);
 
         mybug(0, ("EP0: %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx\n",
                     ep0buf[0], ep0buf[1], ep0buf[2], ep0buf[3], ep0buf[4], ep0buf[5], ep0buf[6], ep0buf[7], ep0buf[8], ep0buf[9], ep0buf[10],
                         ep0buf[11], ep0buf[12], ep0buf[13], ep0buf[14], ep0buf[15], ep0buf[16], ep0buf[17], ep0buf[18], ep0buf[19]));
 
-        arosxc->status.wireless = (ep0buf[18]&(1<<0))? TRUE:FALSE;
+        xbidc->status.wireless = (ep0buf[18]&(1<<0))? TRUE:FALSE;
 
                 /*
                         :) First
@@ -742,11 +742,11 @@ AROS_UFH0(void, nHidTask)
         */
 
         UBYTE *bufout;
-        bufout = arosxc->EPOutBuf;
+        bufout = xbidc->EPOutBuf;
 
         bufout[0] = 0x01;
         bufout[1] = 0x03;
-        bufout[2] = arosxc->id + 2;
+        bufout[2] = xbidc->id + 2;
         bufout[3] = 0x00;
         bufout[4] = 0x00;
         bufout[5] = 0x00;
@@ -757,35 +757,35 @@ AROS_UFH0(void, nHidTask)
         bufout[10] = 0x00;
                 bufout[11] = 0x00;
 
-        psdDoPipe(arosxc->EPOutPipe, bufout, 12);
+        psdDoPipe(xbidc->EPOutPipe, bufout, 12);
 
         /* the receiver type is known now, register the pad with controller.hidd */
-        arosxCtrlAttach(arosxc);
+        xbidCtrlAttach(xbidc);
 
-        psdSendPipe(arosxc->EPInPipe, epinbuf, 20);
+        psdSendPipe(xbidc->EPInPipe, epinbuf, 20);
         do
         {
             sigs = Wait(sigmask);
-            while((pp = (struct PsdPipe *) GetMsg(arosxc->TaskMsgPort)))
+            while((pp = (struct PsdPipe *) GetMsg(xbidc->TaskMsgPort)))
             {
-                if(pp == arosxc->EPInPipe)
+                if(pp == xbidc->EPInPipe)
                 {
                     if(!(ioerr = psdGetPipeError(pp)))
                     {
                         len = psdGetPipeActual(pp);
 
-                        if(Gamepad_ParseMsg(arosxc, epinbuf, len)) {
-                            AROSXClass_SendEvent(arosxb, (((1L<<(arosxc->id)))<<28), (APTR)1, (APTR)2);
-                            mybug(0,("Timestamp %u #%x\n", arosxc->arosx_gamepad.Timestamp, arosxc->id));
+                        if(Gamepad_ParseMsg(xbidc, epinbuf, len)) {
+                            XBIDClass_SendEvent(xbidb, (((1L<<(xbidc->id)))<<28), (APTR)1, (APTR)2);
+                            mybug(0,("Timestamp %u #%x\n", xbidc->xbid_gamepad.Timestamp, xbidc->id));
                         }
-                        arosxCtrlHandleReport(arosxc, epinbuf, len);
+                        xbidCtrlHandleReport(xbidc, epinbuf, len);
 
                         /* Wait */
                         /*
-                        arosxc->TimerIO->tr_node.io_Command = TR_ADDREQUEST;
-                        arosxc->TimerIO->tr_time.tv_secs = 0;
-                        arosxc->TimerIO->tr_time.tv_micro = 1000;
-                        DoIO((struct IORequest *)arosxc->TimerIO);
+                        xbidc->TimerIO->tr_node.io_Command = TR_ADDREQUEST;
+                        xbidc->TimerIO->tr_time.tv_secs = 0;
+                        xbidc->TimerIO->tr_time.tv_micro = 1000;
+                        DoIO((struct IORequest *)xbidc->TimerIO);
                         */
 
                     } else {
@@ -797,23 +797,23 @@ AROS_UFH0(void, nHidTask)
                                    - Check if response is the same and not much time has elapsed between and set some babble flag and force wait between calls
                     */
                     //psdDelayMS(1);
-                    psdSendPipe(arosxc->EPInPipe, epinbuf, 20);
+                    psdSendPipe(xbidc->EPInPipe, epinbuf, 20);
                     break;
                 }
             }
-            if(arosxc->CtrlWanted)
+            if(xbidc->CtrlWanted)
             {
-                arosxc->CtrlWanted = FALSE;
-                arosxCtrlAttach(arosxc);
+                xbidc->CtrlWanted = FALSE;
+                xbidCtrlAttach(xbidc);
             }
-            arosxCtrlFlushOutput(arosxc);
+            xbidCtrlFlushOutput(xbidc);
         } while(!(sigs & SIGBREAKF_CTRL_C));
 
-        mybug(-1, ("(%d) Going down the river!\n", arosxc->id));
-        arosxCtrlDetach(arosxc);
-        psdAbortPipe(arosxc->EPInPipe);
-        psdWaitPipe(arosxc->EPInPipe);
-        nFreeHid(arosxc);
+        mybug(-1, ("(%d) Going down the river!\n", xbidc->id));
+        xbidCtrlDetach(xbidc);
+        psdAbortPipe(xbidc->EPInPipe);
+        psdWaitPipe(xbidc->EPInPipe);
+        nFreeHid(xbidc);
     }
     
     AROS_USERFUNC_EXIT
@@ -821,12 +821,12 @@ AROS_UFH0(void, nHidTask)
 /* \\\ */
 
 /* /// "Gamepad_ParseMsg()" */
-BOOL Gamepad_ParseMsg(struct AROSXClassController *arosxc, UBYTE *buf, ULONG len) {
+BOOL Gamepad_ParseMsg(struct XBIDClassController *xbidc, UBYTE *buf, ULONG len) {
 
-    struct AROSX_GAMEPAD  arosx_gamepad_new;
+    struct XBID_GAMEPAD  xbid_gamepad_new;
 
-    struct AROSX_GAMEPAD *arosx_gamepad;
-    arosx_gamepad = &arosxc->arosx_gamepad;
+    struct XBID_GAMEPAD *xbid_gamepad;
+    xbid_gamepad = &xbidc->xbid_gamepad;
 
     struct timeval current;
 
@@ -883,57 +883,57 @@ BOOL Gamepad_ParseMsg(struct AROSXClassController *arosxc, UBYTE *buf, ULONG len
     /*
         Works at least with Logitech F710
     */
-        arosxc->status.signallost = (buf[14]&(1<<4))? FALSE:TRUE;
+        xbidc->status.signallost = (buf[14]&(1<<4))? FALSE:TRUE;
 
         /*
         This will map everything according to Microsoft game controller API
         Check if our gamepad needs a timestamp (change on inputs)
     */
-    arosx_gamepad_new.Buttons = (UWORD)(buf[2]<<0) | (buf[3]<<8);
-    if(arosx_gamepad_new.Buttons != arosx_gamepad->Buttons) {
-        arosx_gamepad->Buttons = arosx_gamepad_new.Buttons;
+    xbid_gamepad_new.Buttons = (UWORD)(buf[2]<<0) | (buf[3]<<8);
+    if(xbid_gamepad_new.Buttons != xbid_gamepad->Buttons) {
+        xbid_gamepad->Buttons = xbid_gamepad_new.Buttons;
         ret = TRUE;
     }
 
-    arosx_gamepad_new.LeftTrigger = (UBYTE)(buf[4]);
-    if(arosx_gamepad_new.LeftTrigger != arosx_gamepad->LeftTrigger) {
-        arosx_gamepad->LeftTrigger = arosx_gamepad_new.LeftTrigger;
+    xbid_gamepad_new.LeftTrigger = (UBYTE)(buf[4]);
+    if(xbid_gamepad_new.LeftTrigger != xbid_gamepad->LeftTrigger) {
+        xbid_gamepad->LeftTrigger = xbid_gamepad_new.LeftTrigger;
         ret = TRUE;
     }
 
-    arosx_gamepad_new.RightTrigger = (UBYTE)(buf[5]);
-    if(arosx_gamepad_new.RightTrigger != arosx_gamepad->RightTrigger) {
-        arosx_gamepad->RightTrigger = arosx_gamepad_new.RightTrigger;
+    xbid_gamepad_new.RightTrigger = (UBYTE)(buf[5]);
+    if(xbid_gamepad_new.RightTrigger != xbid_gamepad->RightTrigger) {
+        xbid_gamepad->RightTrigger = xbid_gamepad_new.RightTrigger;
         ret = TRUE;
     }
 
-    arosx_gamepad_new.ThumbLX = (WORD)((buf[6])  | (buf[7]<<8));
-    if(arosx_gamepad_new.ThumbLX != arosx_gamepad->ThumbLX) {
-        arosx_gamepad->ThumbLX = arosx_gamepad_new.ThumbLX;
+    xbid_gamepad_new.ThumbLX = (WORD)((buf[6])  | (buf[7]<<8));
+    if(xbid_gamepad_new.ThumbLX != xbid_gamepad->ThumbLX) {
+        xbid_gamepad->ThumbLX = xbid_gamepad_new.ThumbLX;
         ret = TRUE;
     }
 
-    arosx_gamepad_new.ThumbLY = (WORD)((buf[8])  | (buf[9]<<8));
-    if(arosx_gamepad_new.ThumbLY != arosx_gamepad->ThumbLY) {
-        arosx_gamepad->ThumbLY = arosx_gamepad_new.ThumbLY;
+    xbid_gamepad_new.ThumbLY = (WORD)((buf[8])  | (buf[9]<<8));
+    if(xbid_gamepad_new.ThumbLY != xbid_gamepad->ThumbLY) {
+        xbid_gamepad->ThumbLY = xbid_gamepad_new.ThumbLY;
         ret = TRUE;
     }
 
-    arosx_gamepad_new.ThumbRX = (WORD)((buf[10]) | (buf[11]<<8));
-    if(arosx_gamepad_new.ThumbRX != arosx_gamepad->ThumbRX) {
-        arosx_gamepad->ThumbRX = arosx_gamepad_new.ThumbRX;
+    xbid_gamepad_new.ThumbRX = (WORD)((buf[10]) | (buf[11]<<8));
+    if(xbid_gamepad_new.ThumbRX != xbid_gamepad->ThumbRX) {
+        xbid_gamepad->ThumbRX = xbid_gamepad_new.ThumbRX;
         ret = TRUE;
     }
 
-    arosx_gamepad_new.ThumbRY = (WORD)((buf[12]) | (buf[13]<<8));
-    if(arosx_gamepad_new.ThumbRY != arosx_gamepad->ThumbRY) {
-        arosx_gamepad->ThumbRY = arosx_gamepad_new.ThumbRY;
+    xbid_gamepad_new.ThumbRY = (WORD)((buf[12]) | (buf[13]<<8));
+    if(xbid_gamepad_new.ThumbRY != xbid_gamepad->ThumbRY) {
+        xbid_gamepad->ThumbRY = xbid_gamepad_new.ThumbRY;
         ret = TRUE;
     }
 
     /* Rumble effect
     UBYTE *bufout;
-    bufout = arosxc->EPOutBuf;
+    bufout = xbidc->EPOutBuf;
 
     bufout[0] = 0x00;
     bufout[1] = 0x08;
@@ -943,12 +943,12 @@ BOOL Gamepad_ParseMsg(struct AROSXClassController *arosxc, UBYTE *buf, ULONG len
     bufout[5] = 0x00;
     bufout[6] = 0x00;
     bufout[7] = 0x00;
-    psdDoPipe(arosxc->EPOutPipe, bufout, 8);
+    psdDoPipe(xbidc->EPOutPipe, bufout, 8);
     */
 
     if(ret) {
         GetSysTime(&current);
-        arosx_gamepad->Timestamp = (ULONG)((((current.tv_secs-arosxc->initial_tv_secs) * 1000000) + (current.tv_micro-arosxc->initial_tv_micro))/1000);
+        xbid_gamepad->Timestamp = (ULONG)((((current.tv_secs-xbidc->initial_tv_secs) * 1000000) + (current.tv_micro-xbidc->initial_tv_micro))/1000);
     }
 
     return ret;
@@ -957,131 +957,131 @@ BOOL Gamepad_ParseMsg(struct AROSXClassController *arosxc, UBYTE *buf, ULONG len
 /* \\\ */
 
 /* /// "nAllocHid()" */
-struct AROSXClassController * nAllocHid(void)
+struct XBIDClassController * nAllocHid(void)
 {
     struct Task *thistask;
-    struct AROSXClassController *arosxc;
+    struct XBIDClassController *xbidc;
 
     thistask = FindTask(NULL);
-    arosxc = thistask->tc_UserData;
+    xbidc = thistask->tc_UserData;
     do
     {
-        if(!(arosxc->Base = OpenLibrary("poseidon.library", 4)))
+        if(!(xbidc->Base = OpenLibrary("poseidon.library", 4)))
         {
             Alert(AG_OpenLib);
             break;
         }
-        psdGetAttrs(PGA_INTERFACE, arosxc->Interface,
-                    IFA_Config, &arosxc->Config,
-                    IFA_InterfaceNum, &arosxc->IfNum,
+        psdGetAttrs(PGA_INTERFACE, xbidc->Interface,
+                    IFA_Config, &xbidc->Config,
+                    IFA_InterfaceNum, &xbidc->IfNum,
                     TAG_END);
-        psdGetAttrs(PGA_CONFIG, arosxc->Config,
-                    CA_Device, &arosxc->Device,
+        psdGetAttrs(PGA_CONFIG, xbidc->Config,
+                    CA_Device, &xbidc->Device,
                     TAG_END);
 
-        arosxc->EPIn = psdFindEndpoint(arosxc->Interface, NULL,
+        xbidc->EPIn = psdFindEndpoint(xbidc->Interface, NULL,
                                        EA_IsIn, TRUE,
                                        EA_TransferType, USEAF_INTERRUPT,
                                        TAG_END);
 
-        arosxc->EPOut = psdFindEndpoint(arosxc->Interface, NULL,
+        xbidc->EPOut = psdFindEndpoint(xbidc->Interface, NULL,
                                        EA_IsIn, FALSE,
                                        EA_TransferType, USEAF_INTERRUPT,
                                        TAG_END);
 
-        if((!arosxc->EPIn)|(!arosxc->EPOut))
+        if((!xbidc->EPIn)|(!xbidc->EPOut))
         {
             mybug(1, ("Ooops!?! No Endpoints defined?\n"));
             psdAddErrorMsg(RETURN_FAIL, (STRPTR) libname,
                            "Failed to get endpoints!");
             break;
         }
-        if((arosxc->InpMsgPort = CreateMsgPort()))
+        if((xbidc->InpMsgPort = CreateMsgPort()))
         {
-            if((arosxc->InpIOReq = (struct IOStdReq *) CreateIORequest(arosxc->InpMsgPort, sizeof(struct IOStdReq))))
+            if((xbidc->InpIOReq = (struct IOStdReq *) CreateIORequest(xbidc->InpMsgPort, sizeof(struct IOStdReq))))
             {
-                if(!OpenDevice("input.device", 0, (struct IORequest *) arosxc->InpIOReq, 0))
+                if(!OpenDevice("input.device", 0, (struct IORequest *) xbidc->InpIOReq, 0))
                 {
-                    arosxc->InputBase = (struct Library *) arosxc->InpIOReq->io_Device;
-                    if((arosxc->TaskMsgPort = CreateMsgPort()))
+                    xbidc->InputBase = (struct Library *) xbidc->InpIOReq->io_Device;
+                    if((xbidc->TaskMsgPort = CreateMsgPort()))
                     {
-                        if((arosxc->EP0Pipe = psdAllocPipe(arosxc->Device, arosxc->TaskMsgPort, NULL)))
+                        if((xbidc->EP0Pipe = psdAllocPipe(xbidc->Device, xbidc->TaskMsgPort, NULL)))
                         {
-                            if((arosxc->EPInPipe = psdAllocPipe(arosxc->Device, arosxc->TaskMsgPort, arosxc->EPIn)))
+                            if((xbidc->EPInPipe = psdAllocPipe(xbidc->Device, xbidc->TaskMsgPort, xbidc->EPIn)))
                             {
-                                psdSetAttrs(PGA_PIPE, arosxc->EPInPipe,
+                                psdSetAttrs(PGA_PIPE, xbidc->EPInPipe,
                                             PPA_NakTimeout, FALSE,
                                             PPA_AllowRuntPackets, TRUE,
                                             TAG_END);
 
-                                if((arosxc->EP0Buf = psdAllocVec(100)))
+                                if((xbidc->EP0Buf = psdAllocVec(100)))
                                 {
-                                        if((arosxc->EPInBuf = psdAllocVec(100)))
+                                        if((xbidc->EPInBuf = psdAllocVec(100)))
                                         {
-                                        if((arosxc->EPOutPipe = psdAllocPipe(arosxc->Device, arosxc->TaskMsgPort, arosxc->EPOut)))
+                                        if((xbidc->EPOutPipe = psdAllocPipe(xbidc->Device, xbidc->TaskMsgPort, xbidc->EPOut)))
                                         {
-                                                psdSetAttrs(PGA_PIPE, arosxc->EPOutPipe,
+                                                psdSetAttrs(PGA_PIPE, xbidc->EPOutPipe,
                                                 PPA_NakTimeout, FALSE,
                                                 PPA_AllowRuntPackets, TRUE,
                                                         TAG_END);
 
-                                                if((arosxc->EPOutBuf = psdAllocVec(100)))
+                                                if((xbidc->EPOutBuf = psdAllocVec(100)))
                                                 {
-                                                arosxc->Task = thistask;
-                                                return(arosxc);
+                                                xbidc->Task = thistask;
+                                                return(xbidc);
                                                 }
-                                                psdFreePipe(arosxc->EPOutPipe);
+                                                psdFreePipe(xbidc->EPOutPipe);
                                         }
-                                        psdFreeVec(arosxc->EPInBuf);
+                                        psdFreeVec(xbidc->EPInBuf);
                                         }
-                                        psdFreeVec(arosxc->EP0Buf);
+                                        psdFreeVec(xbidc->EP0Buf);
                                 }
-                                psdFreePipe(arosxc->EPInPipe);
+                                psdFreePipe(xbidc->EPInPipe);
                             }
-                            psdFreePipe(arosxc->EP0Pipe);
+                            psdFreePipe(xbidc->EP0Pipe);
                         }
-                        DeleteMsgPort(arosxc->TaskMsgPort);
+                        DeleteMsgPort(xbidc->TaskMsgPort);
                     }
-                    CloseDevice((struct IORequest *) arosxc->InpIOReq);
+                    CloseDevice((struct IORequest *) xbidc->InpIOReq);
                 }
-                DeleteIORequest((struct IORequest *) arosxc->InpIOReq);
+                DeleteIORequest((struct IORequest *) xbidc->InpIOReq);
             }
-            DeleteMsgPort(arosxc->InpMsgPort);
+            DeleteMsgPort(xbidc->InpMsgPort);
         }
     } while(FALSE);
-    CloseLibrary(arosxc->Base);
+    CloseLibrary(xbidc->Base);
     Forbid();
-    arosxc->Task = NULL;
-    if(arosxc->ReadySigTask)
+    xbidc->Task = NULL;
+    if(xbidc->ReadySigTask)
     {
-        Signal(arosxc->ReadySigTask, 1L<<arosxc->ReadySignal);
+        Signal(xbidc->ReadySigTask, 1L<<xbidc->ReadySignal);
     }
     return(NULL);
 }
 /* \\\ */
 
 /* /// "nFreeHid()" */
-void nFreeHid(struct AROSXClassController *arosxc)
+void nFreeHid(struct XBIDClassController *xbidc)
 {
-    psdFreeVec(arosxc->EPOutBuf);
-    psdFreeVec(arosxc->EPInBuf);
+    psdFreeVec(xbidc->EPOutBuf);
+    psdFreeVec(xbidc->EPInBuf);
 
-    psdFreePipe(arosxc->EPOutPipe);
-    psdFreePipe(arosxc->EPInPipe);
-    psdFreePipe(arosxc->EP0Pipe);
+    psdFreePipe(xbidc->EPOutPipe);
+    psdFreePipe(xbidc->EPInPipe);
+    psdFreePipe(xbidc->EP0Pipe);
 
-    DeleteMsgPort(arosxc->TaskMsgPort);
-    CloseDevice((struct IORequest *) arosxc->InpIOReq);
-    DeleteIORequest((struct IORequest *) arosxc->InpIOReq);
-    DeleteMsgPort(arosxc->InpMsgPort);
+    DeleteMsgPort(xbidc->TaskMsgPort);
+    CloseDevice((struct IORequest *) xbidc->InpIOReq);
+    DeleteIORequest((struct IORequest *) xbidc->InpIOReq);
+    DeleteMsgPort(xbidc->InpMsgPort);
 
-    CloseLibrary(arosxc->Base);
+    CloseLibrary(xbidc->Base);
 
     Forbid();
-    arosxc->Task = NULL;
-    if(arosxc->ReadySigTask)
+    xbidc->Task = NULL;
+    if(xbidc->ReadySigTask)
     {
-        Signal(arosxc->ReadySigTask, 1L<<arosxc->ReadySignal);
+        Signal(xbidc->ReadySigTask, 1L<<xbidc->ReadySignal);
     }
 }
 /* \\\ */
@@ -1091,7 +1091,7 @@ void nFreeHid(struct AROSXClassController *arosxc)
 #undef ps
 
 /* /// "nOpenCfgWindow()" */
-LONG nOpenCfgWindow(struct AROSXClassController *arosxc)
+LONG nOpenCfgWindow(struct XBIDClassController *xbidc)
 {
     struct Library *ps;
     mybug(10, ("Opening GUI...\n"));
@@ -1100,9 +1100,9 @@ LONG nOpenCfgWindow(struct AROSXClassController *arosxc)
         return(FALSE);
     }
     Forbid();
-    if(!arosxc->GUITask)
+    if(!xbidc->GUITask)
     {
-        if((arosxc->GUITask = psdSpawnSubTask(MOD_NAME_STRING " GUI", nGUITask, arosxc)))
+        if((xbidc->GUITask = psdSpawnSubTask(MOD_NAME_STRING " GUI", nGUITask, xbidc)))
         {
             Permit();
             CloseLibrary(ps);

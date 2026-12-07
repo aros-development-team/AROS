@@ -1,12 +1,12 @@
-#ifndef AROSXClass_H
-#define AROSXClass_H
+#ifndef XBIDClass_H
+#define XBIDClass_H
 
-struct AROSXCtrl;
+struct XBIDCtrl;
 
 #include <libraries/mui.h>
 #include <sys/time.h>
 
-#include "include/arosx.h"
+#include "include/xbid.h"
 
 #define ID_ABOUT        0x55555555
 #define ID_STORE_CONFIG 0xaaaaaaaa
@@ -20,7 +20,7 @@ struct ClsGlobalCfg
     ULONG cgc_AutoKeyUp;
 };
 
-struct AROSXClassBase
+struct XBIDClassBase
 {
     struct Library               Library;     /* standard */
 
@@ -30,20 +30,20 @@ struct AROSXClassBase
     ULONG                        tv_secs;
     ULONG                        tv_micro;
 
-    UBYTE                        arosxc_count;
+    UBYTE                        xbidc_count;
 
-    struct SignalSemaphore       arosxc_lock;
+    struct SignalSemaphore       xbidc_lock;
 
-    struct AROSXClassController *arosxc_0;
-    struct AROSXClassController *arosxc_1;
-    struct AROSXClassController *arosxc_2;
-    struct AROSXClassController *arosxc_3;
+    struct XBIDClassController *xbidc_0;
+    struct XBIDClassController *xbidc_1;
+    struct XBIDClassController *xbidc_2;
+    struct XBIDClassController *xbidc_3;
 
     struct SignalSemaphore       event_lock;
     struct List                  event_port_list;
     struct MsgPort               event_reply_port;
 
-    /* controller.hidd integration (arosxcontroller.c) */
+    /* controller.hidd integration (xbidcontroller.c) */
     struct SignalSemaphore       CtrlLock;
     BOOL                         DOSAvailable;   /* UCM_DOSAvailableEvent seen */
     struct Library              *CtrlHiddBase;   /* controller.hidd */
@@ -53,7 +53,7 @@ struct AROSXClassBase
     IPTR                         CtrlMB[3];      /* method bases: HW, Hidd_Controller, HW_Controller */
 };
 
-struct AROSXClassController
+struct XBIDClassController
 {
     struct Node         Node;         /* Node linkage */
 
@@ -65,7 +65,7 @@ struct AROSXClassController
     ULONG                        initial_tv_secs;
     ULONG                        initial_tv_micro;
 
-    struct AROSXClassController_status {
+    struct XBIDClassController_status {
         BOOL    connected;
 
         BOOL    wireless;
@@ -76,14 +76,14 @@ struct AROSXClassController
     } status;
 
     union {
-        struct AROSX_GAMEPAD arosx_gamepad;
+        struct XBID_GAMEPAD xbid_gamepad;
     };
 
     struct Device               *TimerBase;
     struct MsgPort              *TimerMP;
     struct timerequest          *TimerIO;
 
-    struct AROSXClassBase  *arosxb;      /* Up linkage */
+    struct XBIDClassBase  *xbidb;      /* Up linkage */
 
     struct Library     *Base;         /* Poseidon base */
     struct PsdDevice   *Device;       /* Up linkage */
@@ -119,8 +119,8 @@ struct AROSXClassController
 
     struct Task        *GUITask;       /* GUI Task */
 
-    struct AROSXCtrl   *Ctrl;          /* controller.hidd device (arosxcontroller.c) */
+    struct XBIDCtrl   *Ctrl;          /* controller.hidd device (xbidcontroller.c) */
     BOOL                CtrlWanted;    /* attach requested from another context */
 };
 
-#endif /* AROSXClass_H */
+#endif /* XBIDClass_H */

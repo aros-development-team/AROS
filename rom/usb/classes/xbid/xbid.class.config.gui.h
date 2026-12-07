@@ -1,7 +1,7 @@
-#ifndef AROSXClassGUI_H
-#define AROSXClassGUI_H
+#ifndef XBIDClassGUI_H
+#define XBIDClassGUI_H
 
-struct AROSXClassConfigGUI {
+struct XBIDClassConfigGUI {
     Object             *App;
     Object             *MainWindow;
     Object             *UseObj;
@@ -37,4 +37,4 @@ struct AROSXClassConfigGUI {
     Object             *MUIPrefsMI;
 };
 
-#endif /* AROSXClassConfigGUI_H */
+#endif /* XBIDClassConfigGUI_H */

@@ -32,7 +32,8 @@ include $(SRCDIR)/config/aros.cfg
 #MM     kernel-usb-classes-simplemidi           \
 #MM     kernel-usb-classes-stir4200             \
 #MM     kernel-usb-classes-rndis                \
-#MM     kernel-usb-classes-felsunxi
+#MM     kernel-usb-classes-felsunxi             \
+#MM     kernel-usb-classes-xbid
 
 # Build complete set of classes on disk
 #MM kernel-usb-classes :                        \
