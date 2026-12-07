@@ -25,6 +25,7 @@ struct M68KEmuContext
     struct M68KHeapRegion rgn[2];
     BOOL low_guard, trace_calls;
     unsigned num_gobjs;
+    unsigned num_own_rps;
 };
 struct Regs { ULONG d[2], a[2]; };
 #define THUNK_D(n) (((struct Regs *)cpu)->d[n])
@@ -38,6 +39,13 @@ static void m68k_low_write_trap(struct M68KEmuContext *ctx, ULONG addr, const ch
 }
 
 static void M68KEmu_GuestObjectsFreed(struct M68KEmuContext *ctx, ULONG start, ULONG end)
+{
+    (void)ctx;
+    (void)start;
+    (void)end;
+}
+
+static void m68k_own_rps_freed(struct M68KEmuContext *ctx, ULONG start, ULONG end)
 {
     (void)ctx;
     (void)start;

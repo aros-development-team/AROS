@@ -165,7 +165,7 @@ struct M68KEmuContext
     ULONG   cacr;               /* CacheControl() bits the program sees */
     ULONG   pch_stub;           /* 68k routine feeding characters to a hook */
     ULONG   fmt_stub;           /* 68k routine feeding characters to a PutChProc */
-    APTR    own_rps[32];        /* native twins of the program's own RastPorts */
+    UWORD   num_own_rps;        /* live SHADOW_OWNRP twins in shadow_map[] */
 
     ULONG   entry_point;
     ULONG   trace_exc;
@@ -541,6 +541,8 @@ ULONG m68k_ioreq_getmsg(struct M68KEmuContext *ctx, struct Message *msg);
 void  m68k_watchdog_stop(struct M68KEmuContext *ctx);
 /* m68kemu_thunks.c */
 void  m68k_publish_screens(struct M68KEmuContext *ctx, ULONG ib, struct Library *native);
+void  m68k_own_rps_freed(struct M68KEmuContext *ctx, ULONG start, ULONG end);
+void  m68k_own_rps_cleanup(struct M68KEmuContext *ctx);
 #ifdef __cplusplus
 }
 #endif

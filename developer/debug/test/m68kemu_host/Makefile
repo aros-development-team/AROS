@@ -940,3 +940,15 @@ test-engine-busy-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_engine_busy.py" --cc "$(CC)" --cxx "$(CXX)" --sanitize $(ENGINE_BUSY_ARGS)
 
 .PHONY: test-engine-busy test-engine-busy-sanitize
+
+# SHADOW_OWNRP twin eviction on M68KEmu_HeapFree() and teardown cleanup.
+OWNRP_FREED_ARGS ?=
+test: test-ownrp-freed
+
+test-ownrp-freed:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_ownrp_freed.py" --cc "$(CC)" $(OWNRP_FREED_ARGS)
+
+test-ownrp-freed-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_ownrp_freed.py" --cc "$(CC)" --sanitize $(OWNRP_FREED_ARGS)
+
+.PHONY: test-ownrp-freed test-ownrp-freed-sanitize

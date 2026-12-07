@@ -38,6 +38,7 @@ struct M68KEmuContext {
     struct M68KTaskState orphan;
     BOOL classic_borders,low_guard,trace_calls;
     UWORD num_gobjs;
+    UWORD num_own_rps;
     ULONG m68k_proc;
 };
 static struct { struct { UWORD lib_Version,lib_Revision; } LibNode; } execbase={{50,7}};
@@ -76,6 +77,7 @@ static void m68k_context_hold(struct M68KEmuContext *c){(void)c;++hold_calls;}
 static struct Task *FindTask(const void *name){(void)name;++find_calls;return running;}
 static void m68k_low_write_trap(struct M68KEmuContext *c,ULONG a,const char *s){(void)c;(void)a;(void)s;}
 static void M68KEmu_GuestObjectsFreed(struct M68KEmuContext *c,ULONG s,ULONG e){(void)c;(void)s;(void)e;}
+static void m68k_own_rps_freed(struct M68KEmuContext *c,ULONG s,ULONG e){(void)c;(void)s;(void)e;}
 static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *c,struct Task *t){
     (void)c;for(unsigned i=0;i<2;i++)if(states[i].task==t)return &states[i];return NULL;
 }

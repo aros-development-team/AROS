@@ -4843,9 +4843,64 @@ struct RastPort *resolve_rp(struct M68KEmuContext *ctx, ULONG m68k_rp)
         FreeVec(own);
         return NULL;
     }
-    for (int i = 0; i < 32; i++)
-        if (!ctx->own_rps[i]) { ctx->own_rps[i] = own; break; }
+    ctx->num_own_rps++;
     return own_rp_in(ctx, m68k_rp, own);
+}
+
+static void own_rp_free(struct M68KOwnRP *own)
+{
+    if (!own)
+        return;
+    /* SetRPAttrsA() may attach driver data in RP_Extra whose first field
+       names the owning RastPort; free it only when it belongs to this twin. */
+    if (own->rp.RP_Extra && *(struct RastPort **)own->rp.RP_Extra == &own->rp)
+    {
+        FreeVec(own->rp.RP_Extra);
+        own->rp.RP_Extra = NULL;
+    }
+    FreeVec(own);
+}
+
+/* Guest heap memory [start, end) was freed: evict any SHADOW_OWNRP twins
+   registered inside it so recycled addresses do not resolve to a stale
+   M68KOwnRP, and free each twin (and any owned RP_Extra) once. */
+void m68k_own_rps_freed(struct M68KEmuContext *ctx, ULONG start, ULONG end)
+{
+    if (!ctx->num_own_rps)
+        return;
+    for (UWORD i = 0; i < ctx->num_shadows; )
+    {
+        if (ctx->shadow_map[i].type == SHADOW_OWNRP &&
+            ctx->shadow_map[i].m68k_addr >= start &&
+            ctx->shadow_map[i].m68k_addr < end)
+        {
+            struct M68KOwnRP *own = (struct M68KOwnRP *)ctx->shadow_map[i].native_ptr;
+            ctx->shadow_map[i] = ctx->shadow_map[--ctx->num_shadows];
+            ctx->num_own_rps--;
+            own_rp_free(own);
+            if (!ctx->num_own_rps)
+                break;
+        }
+        else
+            i++;
+    }
+}
+
+/* Context teardown: free every remaining SHADOW_OWNRP twin in shadow_map[]. */
+void m68k_own_rps_cleanup(struct M68KEmuContext *ctx)
+{
+    for (UWORD i = 0; i < ctx->num_shadows; )
+    {
+        if (ctx->shadow_map[i].type == SHADOW_OWNRP)
+        {
+            struct M68KOwnRP *own = (struct M68KOwnRP *)ctx->shadow_map[i].native_ptr;
+            ctx->shadow_map[i] = ctx->shadow_map[--ctx->num_shadows];
+            own_rp_free(own);
+        }
+        else
+            i++;
+    }
+    ctx->num_own_rps = 0;
 }
 
 /* After a call that changes a RastPort the program reads back (its own
