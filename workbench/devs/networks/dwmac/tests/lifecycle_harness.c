@@ -25,9 +25,13 @@ APTR CachePreDMA(APTR address, ULONG *length, ULONG flags)
 
 void CachePostDMA(APTR address, ULONG *length, ULONG flags)
 {
-    (void)address;
-    (void)length;
+    IPTR offset = (IPTR)address - (IPTR)descriptors;
+
     assert(flags == 0);
+    if (offset < sizeof(descriptors)) {
+        assert(offset % GMAC3_DESC_STRIDE == 0);
+        assert(*length == GMAC3_DESC_STRIDE);
+    }
     cache_from_count++;
 }
 
@@ -383,6 +387,21 @@ static void test_offline_reopen_with_pending_ti(void)
     }
 }
 
+static void test_tx_completion_cache_line(void)
+{
+    BOOL error;
+    volatile struct gmac3_desc *desc;
+
+    reset_fixture();
+    DWMAC_GMAC3_Ops.init_rings(&unit);
+    desc = GMAC3_TXD(&unit, 1);
+    desc->des0 = GMAC3_TDES0_OWN;
+    assert(!DWMAC_GMAC3_Ops.tx_complete(&unit, 1, &error));
+    desc->des0 = GMAC3_TDES0_ES;
+    assert(DWMAC_GMAC3_Ops.tx_complete(&unit, 1, &error));
+    assert(error && cache_from_count == 2);
+}
+
 static void test_fatal_offline_restart(void)
 {
     struct IOSana2Req write = {0};
@@ -465,6 +484,7 @@ int main(void)
     test_delayed_stop();
     test_stuck_stop_reset_fallback();
     test_rx_bounds();
+    test_tx_completion_cache_line();
     test_offline_reopen_with_pending_ti();
     test_fatal_offline_restart();
     test_delete_retries_failed_reset();

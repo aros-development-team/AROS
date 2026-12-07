@@ -5,7 +5,8 @@ from pathlib import Path
 import os
 import re
 import shlex
-import subprocess
+# This host test runs the developer's compiler and its generated test binary.
+import subprocess  # nosec B404
 import tempfile
 
 
@@ -95,7 +96,7 @@ void lifecycle_run_irq(struct DWMACUnit *unit)
             + wrappers
         )
         compiler = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run(
+        subprocess.run(  # nosec B603
             compiler
             + [
                 "-std=c11",
@@ -114,7 +115,7 @@ void lifecycle_run_irq(struct DWMACUnit *unit)
             ],
             check=True,
         )
-        subprocess.run([str(binary)], check=True)
+        subprocess.run([str(binary)], check=True)  # nosec B603
 
 
 if __name__ == "__main__":

@@ -60,9 +60,10 @@ static inline BOOL gmac3_rx_fetch(struct DWMACUnit *unit, ULONG slot,
 {
     volatile struct gmac3_desc *desc = GMAC3_RXD(unit, slot);
     UBYTE *buffer = unit->dwu_RXBuf + slot * unit->dwu_BufSize;
-    ULONG status, frame_length;
+    ULONG status;
 
-    DWMAC_FROM_DEVICE((APTR)desc, sizeof(*desc));
+    /* The P4 cache API invalidates full lines; each descriptor owns one slot. */
+    DWMAC_FROM_DEVICE((APTR)desc, GMAC3_DESC_STRIDE);
     status = desc->des0;
     if (status & GMAC3_RDES0_OWN)
         return FALSE;
@@ -75,8 +76,8 @@ static inline BOOL gmac3_rx_fetch(struct DWMACUnit *unit, ULONG slot,
         !(status & GMAC3_RDES0_ES))
     {
         /* Gen3 includes the FCS in the frame-length field. */
-        frame_length = (status >> GMAC3_RDES0_FL_SHIFT) &
-                       GMAC3_RDES0_FL_MASK;
+        ULONG frame_length = (status >> GMAC3_RDES0_FL_SHIFT) &
+                             GMAC3_RDES0_FL_MASK;
         /* Validate the on-wire length, including FCS, against the DMA slot. */
         if (frame_length < ETH_HEADERSIZE + ETH_CRCSIZE ||
             frame_length > unit->dwu_BufSize)
@@ -150,7 +151,7 @@ static BOOL gmac3_tx_complete(struct DWMACUnit *unit, ULONG slot, BOOL *error)
     volatile struct gmac3_desc *desc = GMAC3_TXD(unit, slot);
     ULONG status;
 
-    DWMAC_FROM_DEVICE((APTR)desc, sizeof(*desc));
+    DWMAC_FROM_DEVICE((APTR)desc, GMAC3_DESC_STRIDE);
     status = desc->des0;
     if (status & GMAC3_TDES0_OWN)
         return FALSE;

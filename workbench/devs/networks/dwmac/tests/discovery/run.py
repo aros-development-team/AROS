@@ -2,7 +2,8 @@
 
 import os
 import pathlib
-import subprocess
+# This host test runs the developer's compiler and local tools.
+import subprocess  # nosec B404
 import tempfile
 
 
@@ -14,7 +15,7 @@ INCLUDE = TEST_DIR / "include"
 
 
 def run(command, cwd=None):
-    subprocess.run(command, check=True, cwd=cwd)
+    subprocess.run(command, check=True, cwd=cwd)  # nosec B603
 
 
 def main():
