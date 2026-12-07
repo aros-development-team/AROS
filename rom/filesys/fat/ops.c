@@ -1003,6 +1003,24 @@ create_failed:
     return err;
 }
 
+/*
+ * Several handles can be open on one file, each with its own position and
+ * its own cached place in the cluster chain. The size and the first cluster
+ * belong to the file and live in the global lock. A handle that still caches
+ * an older first cluster (the file was empty when it was opened, and another
+ * handle has since written to it, or SetFileSize() changed it) drops its
+ * cached place and follows the global lock.
+ */
+static void SyncHandle(struct ExtFileLock *lock)
+{
+    if (!(lock->gl->attr & ATTR_DIRECTORY)
+        && lock->ioh.first_cluster != lock->gl->first_cluster)
+    {
+        lock->ioh.first_cluster = lock->gl->first_cluster;
+        RESET_HANDLE(&lock->ioh);
+    }
+}
+
 LONG OpRead(struct ExtFileLock *lock, UBYTE *data, ULONG want,
     ULONG *read, struct Globals *glob)
 {
@@ -1018,6 +1036,8 @@ LONG OpRead(struct ExtFileLock *lock, UBYTE *data, ULONG want,
         *read = 0;
         return 0;
     }
+
+    SyncHandle(lock);
 
     if (want + lock->pos > lock->gl->size)
     {
@@ -1040,7 +1060,8 @@ LONG OpWrite(struct ExtFileLock *lock, UBYTE *data, ULONG want,
     ULONG *written, struct Globals *glob)
 {
     LONG err;
-    BOOL update_entry = FALSE;
+    BOOL update_entry = FALSE, new_chain;
+    ULONG old_pos;
     struct DirHandle dh;
     struct DirEntry de;
     UWORD wdate, wtime;
@@ -1048,12 +1069,10 @@ LONG OpWrite(struct ExtFileLock *lock, UBYTE *data, ULONG want,
     D(bug("[fat] request to write %ld bytes to file pos %ld\n", want,
         lock->pos));
 
-    /* Need an exclusive lock */
-    if (lock->gl->access != EXCLUSIVE_LOCK)
-    {
-        D(bug("[fat] can't modify global attributes via a shared lock\n"));
-        return ERROR_OBJECT_IN_USE;
-    }
+    /* Locks on directories are shared too, so a packet made by hand can
+     * bring one here */
+    if (lock->gl->attr & ATTR_DIRECTORY)
+        return ERROR_OBJECT_WRONG_TYPE;
 
     /* Don't modify the file if it's protected */
     if (lock->gl->attr & ATTR_READ_ONLY)
@@ -1068,10 +1087,16 @@ LONG OpWrite(struct ExtFileLock *lock, UBYTE *data, ULONG want,
         return 0;
     }
 
+    /* A handle opened with MODE_OLDFILE has a shared lock and may write,
+     * as on other filesystems, so other handles can be open on the file */
+    SyncHandle(lock);
+
     /* If this is the first write, make a note as we'll have to store the
      * first cluster in the directory entry later */
-    if (lock->ioh.first_cluster == 0xffffffff)
+    new_chain = (lock->ioh.first_cluster == 0xffffffff);
+    if (new_chain)
         update_entry = TRUE;
+    old_pos = lock->pos;
 
     if ((err = WriteFileChunk(&(lock->ioh), lock->pos, want, data,
         written)) == 0)
@@ -1113,7 +1138,7 @@ LONG OpWrite(struct ExtFileLock *lock, UBYTE *data, ULONG want,
         if (err != 0)
         {
             ReleaseDirHandle(&dh, glob);
-            return err;
+            goto failed;
         }
         CurrentWriteDate(&wdate, &wtime, glob);
         if (!(de.e.entry.attr & ATTR_ARCHIVE)
@@ -1139,13 +1164,26 @@ LONG OpWrite(struct ExtFileLock *lock, UBYTE *data, ULONG want,
         }
         ReleaseDirHandle(&dh, glob);
         if (err != 0)
-            return err;
+            goto failed;
         if (update_entry)
         {
             lock->gl->first_cluster = lock->ioh.first_cluster;
             lock->gl->attr |= ATTR_ARCHIVE;
         }
         lock->gl->size = size;
+    }
+
+failed:
+    /* A first cluster that this write allocated is in no directory entry
+     * and not in the global lock. Keeping it for this handle alone would
+     * let another handle allocate a second chain for the same file, so it
+     * is freed, and the position goes back to where the write started */
+    if (err != 0 && new_chain && lock->ioh.first_cluster != 0xffffffff)
+    {
+        FreeClusterChain(lock->ioh.sb, lock->ioh.first_cluster);
+        lock->ioh.first_cluster = 0xffffffff;
+        RESET_HANDLE(&lock->ioh);
+        lock->pos = old_pos;
     }
 
     return err;
@@ -1164,9 +1202,11 @@ LONG OpSetFileSize(struct ExtFileLock *lock, LONG offset, LONG whence,
     ULONG keep_next = 0;
     ULONG added = 0, added_last = 0, last = 0, original_next = 0;
     BOOL linked = FALSE;
+    struct MinNode *node;
+    struct ExtFileLock *other;
 
-    if (lock->gl->access != EXCLUSIVE_LOCK)
-        return ERROR_OBJECT_IN_USE;
+    if (lock->gl->attr & ATTR_DIRECTORY)
+        return ERROR_OBJECT_WRONG_TYPE;
     if (lock->gl->attr & ATTR_READ_ONLY)
         return ERROR_WRITE_PROTECTED;
     if (whence == OFFSET_BEGINNING)
@@ -1184,6 +1224,16 @@ LONG OpSetFileSize(struct ExtFileLock *lock, LONG offset, LONG whence,
         *newsize = size;
         return 0;
     }
+
+    /* Other handles may be open on the file, since MODE_OLDFILE gives a
+     * shared lock. The size is not cut under another handle's position */
+    ForeachNode(&lock->gl->locks, node)
+    {
+        other = LOCKFROMNODE(node);
+        if (other != lock && other->pos > size)
+            return ERROR_OBJECT_IN_USE;
+    }
+
     InitDirHandle(sb, lock->gl->dir_cluster, &dh, FALSE, glob);
     err = GetDirEntry(&dh, lock->gl->dir_entry, &de, glob);
     if (err != 0)
@@ -1281,8 +1331,20 @@ LONG OpSetFileSize(struct ExtFileLock *lock, LONG offset, LONG whence,
     lock->gl->attr |= ATTR_ARCHIVE;
 
     lock->gl->size = size;
-    lock->gl->first_cluster = lock->ioh.first_cluster = first ? first : 0xffffffff;
-    RESET_HANDLE(&lock->ioh);
+    lock->gl->first_cluster = first ? first : 0xffffffff;
+
+    /* Every handle on the file drops its cached place in the chain, which
+     * may be in clusters freed below */
+    ForeachNode(&lock->gl->locks, node)
+    {
+        other = LOCKFROMNODE(node);
+        other->ioh.first_cluster = lock->gl->first_cluster;
+        RESET_HANDLE(&other->ioh);
+    }
+
+    /* A position past the new end moves to the end */
+    if (lock->pos > size)
+        lock->pos = size;
     *newsize = size;
     lock->do_notify = TRUE;
     if (tail >= 2 && tail < sb->eoc_mark - 7)
@@ -1311,6 +1373,7 @@ LONG OpSetProtect(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
     LONG err;
     struct DirHandle dh;
     struct DirEntry de;
+    struct GlobalLock *gl = NULL;
 
     /* Get the dir handle */
     InitDirHandle(glob->sb,
@@ -1352,6 +1415,14 @@ LONG OpSetProtect(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
     }
 
     D(bug("[fat] new protection is 0x%08x\n", de.e.entry.attr));
+
+    /* Handles already open on the object follow the new protection, so a
+     * file made read-only refuses further writes through them */
+    ForeachNode(&glob->sb->info->locks, gl)
+    {
+        if (gl->dir_cluster == de.cluster && gl->dir_entry == de.index)
+            gl->attr = de.e.entry.attr;
+    }
 
     SendNotifyByDirEntry(glob->sb, &de);
     SendNotifyByParent(glob->sb, de.cluster);
