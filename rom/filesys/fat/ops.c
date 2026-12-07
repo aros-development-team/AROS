@@ -1039,7 +1039,13 @@ LONG OpRead(struct ExtFileLock *lock, UBYTE *data, ULONG want,
 
     SyncHandle(lock);
 
-    if (want + lock->pos > lock->gl->size)
+    if (lock->pos >= lock->gl->size)
+    {
+        *read = 0;
+        return 0;
+    }
+
+    if (want > lock->gl->size - lock->pos)
     {
         want = lock->gl->size - lock->pos;
         D(bug("[fat] full read would take us past end-of-file,"
@@ -1174,14 +1180,17 @@ LONG OpWrite(struct ExtFileLock *lock, UBYTE *data, ULONG want,
     }
 
 failed:
-    /* A first cluster that this write allocated is in no directory entry
-     * and not in the global lock. Keeping it for this handle alone would
-     * let another handle allocate a second chain for the same file, so it
-     * is freed, and the position goes back to where the write started */
-    if (err != 0 && new_chain && lock->ioh.first_cluster != 0xffffffff)
+    if (err != 0)
     {
-        FreeClusterChain(lock->ioh.sb, lock->ioh.first_cluster);
-        lock->ioh.first_cluster = 0xffffffff;
+        /* A first cluster that this write allocated is in no directory entry
+         * and not in the global lock. Keeping it for this handle alone would
+         * let another handle allocate a second chain for the same file, so it
+         * is freed */
+        if (new_chain && lock->ioh.first_cluster != 0xffffffff)
+        {
+            FreeClusterChain(lock->ioh.sb, lock->ioh.first_cluster);
+            lock->ioh.first_cluster = 0xffffffff;
+        }
         RESET_HANDLE(&lock->ioh);
         lock->pos = old_pos;
     }
