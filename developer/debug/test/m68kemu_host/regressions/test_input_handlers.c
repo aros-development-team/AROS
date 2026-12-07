@@ -85,19 +85,25 @@ static void set_active_window(struct IntuitionBase *base, struct Window *window)
 #include "input_setup.inc"
 
 struct M68KInputHandler;
+struct InputTestChipset { BOOL irq_active; };
+static BOOL m68k_chipset_irq_active_for(const struct InputTestChipset *chip, struct Task *task)
+{
+    (void)task;
+    return chip->irq_active != FALSE;
+}
 struct M68KEmuContext
 {
     struct M68KIoMap ioreqs[2];
     struct M68KInputHandler *input_handlers;
     struct M68KGil gil;
     struct SignalSemaphore input_control;
-    struct { BOOL irq_active; } chipset;
+    struct InputTestChipset chipset;
     struct Task *emu_task;
     UBYTE *mem;
     ULONG mem_size, m68k_sysbase;
     UWORD forbid, disable, num_shadows;
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[6];
-    BOOL running, faulted, low_guard, trace_calls, trace_end;
+    BOOL running, faulted, low_guard, trace_calls, trace_end, eng_yield_needed;
 };
 
 static void m68k_low_write_trap(struct M68KEmuContext *ctx, ULONG addr, const char *what)

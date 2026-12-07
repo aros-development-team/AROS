@@ -2280,3 +2280,66 @@ Signal, a returned chain head, the instruction limit and a refused Wait.
 and UndefinedBehaviorSanitizer. Use `run_input_handlers.py --source-root PATH`
 to test another checkout. The master stub completes DoIO successfully and
 fails the check for an installed native handler.
+
+## Engine calls while another one is out
+
+Run from the repository root.
+
+```sh
+make -C developer/debug/test/m68kemu_host test-engine-busy
+make -C developer/debug/test/m68kemu_host test-engine-busy-sanitize
+```
+
+The ordinary target is part of `test`. It uses Python 3, a C11/C++20 compiler
+with pthreads and Moira from `rom/m68kemu/Moira` (or `--moira-root`).
+`ENGINE_BUSY_ARGS` passes runner options such as `--source-root PATH` or
+`--build-dir PATH`.
+
+The runner compiles the production `m68kemu_moira.cpp` and `m68kemu_chipset.c`
+with the lock and the engine and chipset waits extracted from
+`m68kemu_tasks.c`, the nesting counts from `m68kemu_shadow.c` and the
+`Forbid`, `Disable`, `Enable`, `Permit` and `Cause` thunks from
+`m68kemu_thunks.c`. Host tasks are threads, and the engine is a double that
+answers `M68KENG_ERR_STATE` to any call made while another is out, as a real
+domain does. The busy cases park a task's engine call in a Paula register
+write with the program's lock released.
+
+The groups check: FPU callbacks (direct, nested through an integer callback,
+nested through an FPU callback, inside an interrupt and with the interrupt level
+raised) that wait and then see their caller's FP registers; a Line-F step of
+another task; `Forbid()` and `Disable()` that stay in their thunks until the
+engine returns, the saved `Forbid()` that `m68k_gil_obtain()` gives back, and
+the order of the wait for a bound audio port; a fault and a clean stop that
+wake two waiters, which then do not start; an FPU store to `DMACON` through
+`fpu_step()`, with the retired CPUs, the pending invalidation and the wake-up
+in order; and a VBL request and `Cause()` held until the engine returns.
+Engine exit wakes a guest in `Wait()` to service the pending VBL.
+The interrupt ownership checks cover a stale level sample, an autovector for
+a level already in service, and an attempt by another task to advance the
+server chain. They also check that the owner keeps the lock during an audio
+wait and when it attempts to yield with another task confirmed queued, while
+a non-owner can give up the lock in both cases.
+
+The caller yields at its next boundary where it may yield. A callback,
+`Forbid()`, `Disable()`, an interrupt the task serves, or a nested hold of the
+lock can delay that boundary. The waiters then get the lock in arrival order
+behind any task already queued, and the caller queues behind all of them.
+The process loop tests this after an audio write in a slice, in a Line-F
+step, and in a callback. The test releases the audio wait once both peers
+have parked. The callback keeps the request set through its
+remaining instructions, and a second callback starts with the request
+already set. Both return before either waiter runs. The first waiter runs a
+short program to its end before the second gets the lock.
+The checks count MMIO slices executed by the double. A separate wait made
+two lock levels deep checks the saved and restored `Forbid()` and `Disable()`
+counts, the published task, and the ExecBase nesting bytes on return.
+
+Two more groups check the late attach: an integer callback, in a fresh and in a
+reused slot, returns while the audio wait is still held, and a child task
+starts at once and has the reset FPU state at its first FPU instruction. The
+reused integer slot makes no state transfers, slices or FPU steps. A final
+group checks that a callback whose same-task caller has no engine CPU gets
+a fresh engine CPU with a reset bank and null frame, even in a reused slot.
+It also checks successful retries at the first FPU instruction of a child
+and of a callback, and that a callback without a same-task caller reuses
+its slot's engine CPU and imports a cleared bank.

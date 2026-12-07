@@ -357,6 +357,12 @@ struct M68KGilWaiter
     BOOL granted;
 };
 
+struct M68KEngWaiter
+{
+    struct M68KEngWaiter *next;
+    struct M68KGilWaiter gil;
+};
+
 /* Forbid keeps another task on this CPU from spinning on our guard.
    The atomic guard serializes the queue across CPUs. */
 static void gil_lock(struct M68KGil *gil)
@@ -480,13 +486,90 @@ static void gil_give(struct M68KGil *gil)
     gil_unlock(gil);
 }
 
+/* Move every task waiting for the active engine call directly onto the GIL's
+   FIFO queue (preserving arrival order) so the caller's yield hands the lock
+   to them before a tight MMIO loop can re-enter the engine. Called under the
+   GIL right after ctx->eng_active is cleared. Returns TRUE if any waiter was
+   moved. */
+BOOL m68k_eng_wake_waiters(struct M68KEmuContext *ctx)
+{
+    struct M68KEngWaiter *waiter = ctx->eng_waiters, *fifo = NULL;
+
+    if (!waiter)
+        return FALSE;
+    ctx->eng_waiters = NULL;
+    while (waiter)
+    {
+        struct M68KEngWaiter *next = waiter->next;
+
+        waiter->next = fifo;
+        fifo = waiter;
+        waiter = next;
+    }
+    gil_lock(&ctx->gil);
+    while (fifo)
+    {
+        struct M68KEngWaiter *next = fifo->next;
+
+        fifo->next = NULL;
+        fifo->gil.next = NULL;
+        gil_enqueue(&ctx->gil, &fifo->gil);
+        fifo = next;
+    }
+    gil_unlock(&ctx->gil);
+    return TRUE;
+}
+
+/* Put the record of a task at the head of the tasks that wait for the engine
+   call. The record is on the stack of that task, which stays in the wait
+   until m68k_eng_wake_waiters() has moved it to the queue of the lock and
+   the lock was granted. */
+static void eng_waiter_add(struct M68KEmuContext *ctx, struct M68KEngWaiter *waiter)
+{
+    waiter->next = ctx->eng_waiters;
+    ctx->eng_waiters = waiter;
+}
+
+/* Called under the raw GIL (owner == me) before the task's saved
+   Forbid()/Disable() counts are moved into ctx. Drops and retakes only the
+   raw lock (preserving gil->depth), leaving ts->forbid/disable untouched and
+   ctx->forbid/disable zero while another task can run. */
+static void gil_wait_engine_raw(struct M68KEmuContext *ctx, struct Task *me)
+{
+    struct M68KGil *gil = &ctx->gil;
+    ULONG depth = gil->depth;
+
+    while (ctx->eng_active && ctx->eng_caller != me)
+    {
+        struct M68KEngWaiter waiter = { .gil = { .task = me } };
+
+        eng_waiter_add(ctx, &waiter);
+        ctx->eng_yield_needed = FALSE;
+        gil->depth = 0;
+        gil_give(gil);
+
+        gil_lock(gil);
+        while (!waiter.gil.granted)
+        {
+            gil_unlock(gil);
+            Wait(SIGF_M68KEMU);
+            gil_lock(gil);
+        }
+        gil->depth = depth;
+        gil_unlock(gil);
+    }
+}
+
 void m68k_gil_obtain(struct M68KEmuContext *ctx)
 {
+    struct Task *me = FindTask(NULL);
     struct M68KTaskState *ts;
 
-    if (!gil_take(&ctx->gil, FindTask(NULL)))
+    if (!gil_take(&ctx->gil, me))
         return;
     ts = m68k_ts(ctx);
+    if ((ts->forbid || ts->disable) && ctx->eng_active && ctx->eng_caller != me)
+        gil_wait_engine_raw(ctx, me);
     ctx->forbid = ts->forbid;
     ctx->disable = ts->disable;
     ts->forbid = ts->disable = 0;
@@ -504,6 +587,7 @@ void m68k_gil_release(struct M68KEmuContext *ctx)
         return;
     if (--gil->depth)
         return;
+    ctx->eng_yield_needed = FALSE;
     if ((ts = m68k_ts_find(ctx, me)))     /* none once the task has left */
     {
         ts->forbid = ctx->forbid;
@@ -511,6 +595,36 @@ void m68k_gil_release(struct M68KEmuContext *ctx)
     }
     ctx->forbid = ctx->disable = 0;
     gil_give(gil);
+}
+
+/* Wait until no other task is inside an engine call (run() or fpu_step()).
+   The task inside the engine call takes the lock back before it leaves the
+   engine and moves this list onto ctx->gil, so this wait gives up the full
+   GIL depth. In a handler this is only a fallback after the handler has
+   itself dropped the lock, or when guest code set its own IPL. Returns TRUE
+   when idle, this task holds the GIL, and the program has not faulted. */
+BOOL m68k_eng_wait_idle(struct M68KEmuContext *ctx)
+{
+    struct Task *me = FindTask(NULL);
+    struct M68KTaskState *ts;
+
+    if (__atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) != me)
+        return FALSE;
+    if (!ctx->eng_active)
+        return !ctx->faulted;
+    if (ctx->eng_caller == me)
+        return FALSE;
+    ts = m68k_ts(ctx);
+    ts->forbid = ctx->forbid;
+    ts->disable = ctx->disable;
+    ctx->forbid = ctx->disable = 0;
+    gil_wait_engine_raw(ctx, me);
+    ctx->forbid = ts->forbid;
+    ctx->disable = ts->disable;
+    ts->forbid = ts->disable = 0;
+    gil_switch_task(ctx);
+    m68k_nest_counts(ctx);
+    return !ctx->faulted;
 }
 
 /* The lock alone, for a task that is leaving the program: no Forbid() or
@@ -529,7 +643,10 @@ void m68k_gil_unhold(struct M68KEmuContext *ctx)
     if (__atomic_load_n(&gil->owner, __ATOMIC_RELAXED) != FindTask(NULL))
         return;
     if (!--gil->depth)
+    {
+        ctx->eng_yield_needed = FALSE;
         gil_give(gil);
+    }
 }
 
 /* The lock alone for a native task outside the program, such as the one of
@@ -615,6 +732,7 @@ BOOL m68k_gil_hold_until(struct M68KEmuContext *ctx, struct IORequest *until)
     gil_unlock(gil);
     if (late)
     {
+        ctx->eng_yield_needed = FALSE;
         gil_give(gil);
         return FALSE;
     }
@@ -627,7 +745,8 @@ void m68k_gil_yield(struct M68KEmuContext *ctx)
 {
     BOOL queued;
 
-    if (ctx->forbid || ctx->disable || ctx->chipset.irq_active || ctx->gil.depth != 1)
+    if (ctx->forbid || ctx->disable || m68k_chipset_irq_active_for(&ctx->chipset, FindTask(NULL)) ||
+        ctx->gil.depth != 1)
         return;
     gil_lock(&ctx->gil);
     queued = ctx->gil.head != NULL;

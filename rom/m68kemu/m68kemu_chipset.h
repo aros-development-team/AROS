@@ -14,6 +14,7 @@ struct M68KEmuContext;
 struct M68KChipsetTrace;
 struct M68KPaula;
 struct IORequest;
+struct Task;
 
 #define M68KEMU_CIA_BASE    0xBFD000    /* CIA-B page, CIA-A page */
 #define M68KEMU_CIA_END     0xBFF000
@@ -40,6 +41,7 @@ struct M68KIntVector
 struct M68KIrqDispatch
 {
     struct M68KIntServer *next;
+    struct Task *owner;
     UWORD mask, pending, shared;
     BYTE cia;
     UBYTE cia_pending;
@@ -130,6 +132,22 @@ struct M68KChipset
     UBYTE regtrace_read;
     struct M68KChipsetTrace *regtrace; /* allocated only when tracing */
 };
+
+/* TRUE when task is currently servicing a chipset IRQ level (or an unowned
+   synthetic level bit is set). Distinct from global chip->irq_active, which
+   also keeps other tasks from entering an in-service or lower level while
+   its owner waits on the GIL. */
+static inline BOOL m68k_chipset_irq_active_for(const struct M68KChipset *chip, struct Task *task)
+{
+    UBYTE active = chip->irq_active;
+
+    if (!active)
+        return FALSE;
+    for (unsigned level = 1; level <= M68KEMU_IRQ_LEVELS; level++)
+        if ((active & (1U << level)) && (!chip->irq[level].owner || chip->irq[level].owner == task))
+            return TRUE;
+    return FALSE;
+}
 
 /* The byte callbacks skip the device decoder for ordinary memory. */
 static inline BOOL m68k_chipset_mapped(ULONG addr)

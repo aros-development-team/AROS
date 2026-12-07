@@ -304,7 +304,6 @@ static IPTR thunk_exec_Cause(struct M68KEmuContext *ctx, void *cpu)
     if (!is || !m68k_in_mem(ctx, is, 22))
         return 0;
     code = m68k_read32(ctx, is + 18);
-    data = m68k_read32(ctx, is + 14);
     if (!code || !m68k_in_mem(ctx, code, 2))
         return 0;
     /* Caused while it runs: once more after it returns, as exec queues it */
@@ -316,6 +315,16 @@ static IPTR thunk_exec_Cause(struct M68KEmuContext *ctx, void *cpu)
         }
     if (ts->cause_depth >= 8)
         return 0;
+    /* Keep this synchronous Cause pending in its thunk until it can start. */
+    if (ctx->eng_active && ctx->eng_caller != FindTask(NULL))
+    {
+        if (!m68k_eng_wait_idle(ctx))
+            return 0;
+        code = m68k_read32(ctx, is + 18);
+        if (!code || !m68k_in_mem(ctx, code, 2))
+            return 0;
+    }
+    data = m68k_read32(ctx, is + 14);
     i = ts->cause_depth++;
     ts->cause_is[i] = is;
     do
@@ -326,7 +335,8 @@ static IPTR thunk_exec_Cause(struct M68KEmuContext *ctx, void *cpu)
         regs[13] = code;
         regs[14] = ctx->m68k_sysbase;
         M68KEmu_Call68k(ctx, cpu, code, regs);
-    } while (ts->cause_again & (1 << i));
+    } while ((ts->cause_again & (1 << i)) &&
+             (!ctx->eng_active || ctx->eng_caller == FindTask(NULL) || m68k_eng_wait_idle(ctx)));
     ts->cause_depth--;
     return 0;
 }
@@ -531,12 +541,30 @@ static IPTR thunk_exec_FindTask(struct M68KEmuContext *ctx, void *cpu)
 
 /* These four Exec calls preserve all guest registers. The dispatcher puts
    the thunk result in D0, so return the caller's D0. */
-/* -132: Forbid() */
-static IPTR thunk_exec_Forbid(struct M68KEmuContext *ctx, void *cpu) { ctx->forbid++; m68k_nest_counts(ctx); return THUNK_D(0); }
+/* -132: Forbid(). A task that starts a Forbid() or Disable() scope first
+   lets another task's engine call return: inside the scope it could not wait
+   for it. The count goes up in any case, also when the program stopped
+   during the wait. */
+static IPTR thunk_exec_Forbid(struct M68KEmuContext *ctx, void *cpu)
+{
+    if (!ctx->forbid && ctx->eng_active && ctx->eng_caller != FindTask(NULL))
+        m68k_eng_wait_idle(ctx);
+    ctx->forbid++;
+    m68k_nest_counts(ctx);
+    return THUNK_D(0);
+}
 
 /* -120: Disable() / -126: Enable(): the program's own tasks and its
    vertical blank wait; native interrupts are never turned off for it */
-static IPTR thunk_exec_Disable_m(struct M68KEmuContext *ctx, void *cpu) { ctx->forbid++; ctx->disable++; m68k_nest_counts(ctx); return THUNK_D(0); }
+static IPTR thunk_exec_Disable_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    if (!ctx->disable && ctx->eng_active && ctx->eng_caller != FindTask(NULL))
+        m68k_eng_wait_idle(ctx);
+    ctx->forbid++;
+    ctx->disable++;
+    m68k_nest_counts(ctx);
+    return THUNK_D(0);
+}
 static IPTR thunk_exec_Enable_m(struct M68KEmuContext *ctx, void *cpu)
 {
     if (ctx->disable > 0) { ctx->disable--; if (ctx->forbid > 0) ctx->forbid--; }
@@ -8463,9 +8491,12 @@ invalid:
 static BOOL blit_call_node(struct M68KEmuContext *ctx, void *cpu, ULONG graphics,
                            ULONG node, ULONG offset)
 {
-    ULONG code = m68k_read32(ctx, node + offset);
+    ULONG code;
     ULONG regs[15] = {0};
 
+    if (ctx->eng_active && ctx->eng_caller != FindTask(NULL) && !m68k_eng_wait_idle(ctx))
+        return FALSE;
+    code = m68k_read32(ctx, node + offset);
     if ((code & 1) || !m68k_in_mem(ctx, code, 4) ||
         m68k_chipset_mapped(code) || m68k_chipset_mapped(code + 3))
         return FALSE;

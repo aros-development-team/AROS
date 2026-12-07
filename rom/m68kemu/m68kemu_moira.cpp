@@ -11,6 +11,7 @@
 #include "m68kemu_thunks.h"
 #include "Moira/Moira.h"
 #include <new>
+#include <stdio.h>
 #include <string.h>
 
 using namespace moira;
@@ -48,13 +49,20 @@ static bool returns_arg_pointer(const char *lib, ULONG lvo)
 
 class AROSMoira : public Moira
 {
-    /* A host return from the void Line-F delegate. Moira catches
-       std::exception for guest bus/address faults. This stays in C++. */
-    struct LineFReturn
+    /* What a Line-F FPU step left for engFallback(). The delegate cannot
+       leave Moira early: nothing registers the library's unwind tables on
+       AROS, so no C++ exception may cross it. Moira enters the Line-F
+       exception as usual and engFallback() takes that entry back. */
+    enum class LineFStep { NONE, COMPLETED, FAILED };
+    struct
     {
-        u32 next_pc;
-        bool completed;
-    };
+        LineFStep outcome;
+        u32 next_pc, pc0, vector_at, vector, frame_at;
+        u16 sr, ird, irc;
+        int exception;
+        bool trace_exc, frame_kept;
+        u8 frame[8];
+    } linef = {};
 
 public:
     struct M68KEmuContext *ctx;
@@ -79,6 +87,8 @@ public:
         nested_done = false;
         input_failure = nullptr;
         eng_hold = false;
+        eng_cb_pending = false;
+        eng_cb_outer = nullptr;
         for (int i = 0; i < 8; i++)
             setD(i, regs[i]);
         for (int i = 0; i < 7; i++)
@@ -134,8 +144,10 @@ public:
      * raises an exception, one it cannot fetch) is one execute() here.
      */
     M68KEngineCPURef *eng_cpu = nullptr; /* the engine's CPU for these registers */
-    bool eng_none = false;          /* it could not be made: this CPU stays with the interpreter */
+    bool eng_none = false;          /* create failed: only a required FPU step retries */
     bool eng_hold = false;          /* the instruction at PC is the interpreter's */
+    bool eng_cb_pending = false;    /* callback FPU state has not been seeded yet */
+    const AROSMoira *eng_cb_outer = nullptr; /* suspended caller on this task's stack while in call68k() */
 
     ~AROSMoira() override { engDrop(); }
     AROSMoira(const AROSMoira &) = delete;          /* the engine CPU has one owner */
@@ -159,8 +171,10 @@ public:
         eng_cpu = nullptr;
     }
 
-    bool engAttach()
+    bool engAttach(bool reset = false)
     {
+        if (reset && eng_cpu)
+            engDrop();
         if (eng_cpu)
             return true;
         if (eng_none || !ctx->eng_domain)
@@ -190,6 +204,8 @@ public:
 
     void engFault(const char *what, u32 pc, u32 opcode, const char *text)
     {
+        eng_cb_pending = false;
+        eng_cb_outer = nullptr;
         m68k_engine_say(ctx, "%s: the engine %s at PC %08lx (opcode %04lx%s%s), program stopped",
             m68k_engine_name(ctx), what,
             (unsigned long)pc, (unsigned long)opcode, text[0] ? ": " : "", text);
@@ -207,27 +223,139 @@ public:
             ops->fpu_get_state && ops->fpu_set_state && ops->fpu_step;
     }
 
-    bool engAttachFPU()
+    /* Mark an engine call (ops->run or ops->fpu_step) active on this task.
+       A host MMIO write inside it may release the GIL to wait for audio I/O;
+       while active, other tasks stay off the engine and wait on eng_waiters
+       before entering it or starting a Forbid()/Disable() scope. */
+    void engEnter()
     {
-        if (__atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) == FindTask(NULL) && engAttach())
-            return true;
+        ctx->eng_active = TRUE;
+        ctx->eng_caller = FindTask(NULL);
+    }
+
+    /* Leave an engine call unconditionally, even on error or fault:
+       clear active/caller, drain retired CPUs, flush deferred invalidation,
+       then wake the engine waiters and any deferred chipset waiters. */
+    void engLeave()
+    {
+        const struct M68KEngOps *ops = ctx->eng_ops;
+
+        ctx->eng_active = FALSE;
+        ctx->eng_caller = NULL;
+        while (ctx->eng_retired)
+        {
+            M68KEngineCPURef *retired_cpu = ctx->eng_retired;
+            ctx->eng_retired = retired_cpu->next;
+            ops->cpu_destroy(retired_cpu->cpu);
+            FreeVec(retired_cpu);
+        }
+        if (ctx->eng_invalidate_pending)
+        {
+            ctx->eng_invalidate_pending = FALSE;
+            m68k_engine_invalidate(ctx);
+        }
+        if (m68k_eng_wake_waiters(ctx))
+            ctx->eng_yield_needed = TRUE;
+        if (ctx->eng_irq_deferred)
+        {
+            ctx->eng_irq_deferred = FALSE;
+            m68k_chipset_wake_waiters(ctx);
+        }
+    }
+
+    bool engCanRun() const
+    {
+        return !ctx->faulted && ts && (ts->task == ctx->emu_task ? ctx->running : ts->running);
+    }
+
+    /* Wait until no other task is inside ops->run() or ops->fpu_step().
+       The task inside the engine call takes the lock back before it leaves
+       and wakes eng_waiters, so this wait gives up the lock even inside an
+       interrupt handler or under guest-raised IPL, as in paula_wait_idle().
+       True when the engine is idle and this CPU may proceed; false when the
+       program faulted or stopped while waiting (do not attach or fault again),
+       or on self-reentry / missing lock. */
+    bool engWaitIdle(const char *what, u16 opcode)
+    {
+        if (ctx->faulted)
+            return false;
+        if (ctx->eng_active)
+        {
+            if (!m68k_eng_wait_idle(ctx))
+            {
+                if (!ctx->faulted && engCanRun())
+                    engFault(what, getPC0(), opcode, "");
+                return false;
+            }
+            if (!engCanRun())
+                return false;
+        }
+        return true;
+    }
+
+    bool engAttachFPU(bool reset = false)
+    {
+        if (!engWaitIdle("could not attach the FPU CPU", getIRD()))
+            return false;
+        if (__atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) == FindTask(NULL))
+        {
+            eng_none = false;
+            if (engAttach(reset))
+                return true;
+        }
         engFault("could not attach the FPU CPU", getPC0(), getIRD(), "");
         return false;
     }
 
-    bool engInitCallbackFPU(const AROSMoira *outer)
+    void engBeginCallbackFPU(const AROSMoira *outer)
     {
-        if (!engFPU())
+        eng_cb_pending = engFPU();
+        eng_cb_outer = (eng_cb_pending && outer && outer->ctx == ctx && outer->ts == ts) ? outer : nullptr;
+    }
+
+    void engEndCallbackFPU()
+    {
+        eng_cb_pending = false;
+        eng_cb_outer = nullptr;
+    }
+
+    /* Lazily attach and seed a callback's engine CPU on its first engine slice
+       or Line-F FPU step. Follows eng_cb_outer past any intermediate callback
+       that ran integer-only, so a nested callback sees its direct caller's
+       FP registers. A caller without an engine CPU has reset state. */
+    bool engEnsureCallbackFPU(bool required)
+    {
+        if (!eng_cb_pending)
             return true;
-        if (!engAttachFPU())
+        if (!engFPU())
+        {
+            engEndCallbackFPU();
+            return true;
+        }
+        const AROSMoira *src = eng_cb_outer;
+        while (src && src->eng_cb_pending)
+            src = src->eng_cb_outer;
+        /* A caller that has no engine CPU never ran an FPU instruction:
+           its FPU is in the reset state, which only a new engine CPU has.
+           A callback with no caller on this task starts from a cleared
+           state, as before. */
+        bool reset = src && !src->eng_cpu;
+
+        /* engSlice already checked for idle. A Line-F step waits for idle
+           before replacing a reused CPU, so engDrop destroys it at once. */
+        if (!(required ? engAttachFPU(reset) : engAttach(reset)))
             return false;
+        if (reset)
+        {
+            engEndCallbackFPU();
+            return true;
+        }
 
         const struct M68KEngOps *ops = ctx->eng_ops;
         struct M68KEngFPUState state = {};
         state.size_of = sizeof(state);
         state.version = M68KENG_FPU_STATE_V1;
-        if (outer && outer->ctx == ctx && outer->ts == ts &&
-            (!outer->eng_cpu || ops->fpu_get_state(outer->eng_cpu->cpu, &state) != M68KENG_OK))
+        if (src && ops->fpu_get_state(src->eng_cpu->cpu, &state) != M68KENG_OK)
         {
             engFault("could not read the caller's FPU state", getPC0(), getIRD(), "");
             return false;
@@ -241,17 +369,21 @@ public:
             engFault("could not initialize the callback FPU", getPC0(), getIRD(), "");
             return false;
         }
+        engEndCallbackFPU();
         return true;
     }
 
-    void engStepLineF(u16 opcode)
+    /* The engine's step of the FPU instruction Moira selected: NONE when
+       it declines (Moira takes the Line-F exception), FAILED after
+       engFault() (the instruction is not run), COMPLETED with next_pc. */
+    LineFStep engStepLineF(u16 opcode)
     {
-        if (!engAttachFPU())
-            throw LineFReturn{getPC0(), false};
+        if (eng_cb_pending ? !engEnsureCallbackFPU(true) : !engAttachFPU())
+            return LineFStep::FAILED;
         if (!m68k_engine_map(ctx))
         {
             engFault("could not map memory for the FPU", getPC0(), opcode, "");
-            throw LineFReturn{getPC0(), false};
+            return LineFStep::FAILED;
         }
 
         struct M68KEngFPUStep step = {};
@@ -265,47 +397,97 @@ public:
             step.d[i] = getD(i);
             step.a[i] = getA(i);
         }
+        engEnter();
         LONG result = ctx->eng_ops->fpu_step(eng_cpu->cpu, &step);
+        engLeave();
         if (result == M68KENG_ERR_UNSUPPORTED)
-            return;
+            return LineFStep::NONE;
         if (result != M68KENG_OK || (step.next_pc & 1))
         {
             engFault("failed to retire the FPU instruction", getPC0(), opcode, "");
-            throw LineFReturn{getPC0(), false};
+            return LineFStep::FAILED;
         }
         for (int i = 0; i < 8; i++)
         {
             setD(i, step.d[i]);
             setA(i, step.a[i]);
         }
-        throw LineFReturn{step.next_pc, true};
+        linef.next_pc = step.next_pc;
+        return LineFStep::COMPLETED;
     }
 
+    /* Called from willExecute() before Moira's Line-F entry, for a step
+       that completed or failed. Keep what engFallback() needs to take the
+       entry back, and point vector 11 at the host's RTE for its duration:
+       the guest's vector may be zero or odd, and an odd one would send
+       Moira into its address error path. */
+    void engKeepLineF(LineFStep outcome)
+    {
+        linef.outcome = outcome;
+        linef.sr = getSR();
+        linef.trace_exc = (flags & State::TRACE_EXC) != 0;
+        linef.exception = exception;
+        linef.pc0 = getPC0();
+        linef.ird = getIRD();
+        linef.irc = getIRC();
+        /* Moira's frame goes to the supervisor stack it is about to use */
+        linef.frame_at = (getSR() & 0x2000) ? getA(7) - 8 : ((getSR() & 0x1000) ? getMSP() : getISP()) - 8;
+        linef.frame_kept = m68k_in_mem(ctx, linef.frame_at, 8);
+        if (linef.frame_kept)
+            memcpy(linef.frame, ctx->mem + linef.frame_at, 8);
+        linef.vector_at = getVBR() + 11 * 4;
+        linef.vector = m68k_read32(ctx, linef.vector_at);
+        m68k_write32(ctx, linef.vector_at, M68KEMU_RTE_ADDR);
+    }
+
+    /* One interpreter instruction. After a Line-F FPU step, Moira has
+       entered the Line-F exception: SR to supervisor without trace, a
+       format 0 frame of 8 bytes, a jump to M68KEMU_RTE_ADDR with its
+       prefetch. Take all of it back, then continue at the step's next PC
+       or, for a failed step, stay at the instruction. */
     void engFallback()
     {
-        try
+        execute();
+        if (linef.outcome == LineFStep::NONE)
+            return;
+        LineFStep outcome = linef.outcome;
+        linef.outcome = LineFStep::NONE;
+
+        setA(7, getA(7) + 8);
+        if (linef.frame_kept)
+            memcpy(ctx->mem + linef.frame_at, linef.frame, 8);
+        m68k_write32(ctx, linef.vector_at, linef.vector);
+        /* In the usual supervisor case SR has not changed: setSR() would
+           only set CHECK_IRQ and keep the next instructions slow. */
+        if (getSR() != linef.sr)
+            setSR(linef.sr);
+        if (linef.trace_exc)
+            flags |= State::TRACE_EXC;
+        exception = linef.exception;
+
+        if (outcome == LineFStep::FAILED)
         {
-            execute();
+            setPC0(linef.pc0);
+            setPC(linef.pc0);
+            setIRD(linef.ird);
+            setIRC(linef.irc);
+            return;
         }
-        catch (const LineFReturn &ret)
+
+        /* LC040 full prefetch. Poll between the two reads, before the
+           second bus callback. */
+        u32 next = linef.next_pc;
+        setPC(next);
+        setIRC(lineFReadProgram(next, false));
+        setPC0(next);
+        setIRD(getIRC());
+        setIRC(lineFReadProgram(next + 2, true));
+        readBuffer = getIRC();
+
+        if ((flags & (State::CHECK_BP | State::TRACE_EXC)) == State::CHECK_BP)
         {
-            setPC(ret.next_pc);
-            if (!ret.completed)
-                return;
-
-            /* LC040 full prefetch. Poll between the two reads, before the
-               second bus callback. Preserve Moira's pending trace flag. */
-            setIRC(lineFReadProgram(ret.next_pc, false));
-            setPC0(ret.next_pc);
-            setIRD(getIRC());
-            setIRC(lineFReadProgram(ret.next_pc + 2, true));
-            readBuffer = getIRC();
-
-            if ((flags & (State::CHECK_BP | State::TRACE_EXC)) == State::CHECK_BP)
-            {
-                if (debugger.softstopMatches(getPC0())) didReachSoftstop(getPC0());
-                if (debugger.breakpointMatches(getPC0())) didReachBreakpoint(getPC0());
-            }
+            if (debugger.softstopMatches(getPC0())) didReachSoftstop(getPC0());
+            if (debugger.breakpointMatches(getPC0())) didReachBreakpoint(getPC0());
         }
     }
 
@@ -318,6 +500,77 @@ public:
         if (poll)
             reg.ipl = getIPL();
         return read16(addr);
+    }
+
+    /*
+     * An exception of an FPU instruction in a run with the FPU profile. The
+     * engine may have committed part of the instruction (FPSR, FPIAR), and
+     * the interpreter must not run it again: through Line-F it would replay
+     * that work and reach the guest as vector 11. The host enters the
+     * guest's handler itself, as the 68040 does: a taken FTRAPcc with a
+     * format 2 frame (the PC after the instruction and the instruction's
+     * address), BSUN with a format 0 frame (the instruction, to retry). The
+     * host builds no frame for the arithmetic exceptions (vectors 49 to 54):
+     * they stop the program. False: the exit is not one of these, and the
+     * interpreter takes the instruction as for any other exception.
+     */
+    bool engFPUException(const struct M68KEngExit &ex)
+    {
+        u16 op = (u16)ex.opcode;
+        bool ftrap = ex.vector == 7 && (op & 0xFFF8) == 0xF278 && (op & 7) >= 2 && (op & 7) <= 4;
+
+        if ((op & 0xFE00) != 0xF200 || !engFPU() || (ex.vector != 7 && (ex.vector < 48 || ex.vector > 54)))
+            return false;
+        if (!ftrap && ex.vector != 48)
+        {
+            engFault("raised an FPU exception the host does not deliver", ex.pc, op, "");
+            return true;
+        }
+        /* the engine ran in its model: supervisor, no trace, A7 the
+           interrupt stack, so the frame goes where A7 points */
+        u16 sr = getSR();
+        u32 sp = getA(7) - (ftrap ? 12 : 8);
+        setPC0(ex.pc);
+        willExecute(ftrap ? M68kException::TRAPV : static_cast<M68kException>(ex.vector), (u16)ex.vector);
+        write16(sp, sr);
+        write16(sp + 2, (u16)(ex.address >> 16));
+        write16(sp + 4, (u16)ex.address);
+        write16(sp + 6, (u16)((ftrap ? 0x2000 : 0x0000) | ex.vector * 4));
+        if (ftrap)
+        {
+            write16(sp + 8, (u16)(ex.pc >> 16));
+            write16(sp + 10, (u16)ex.pc);
+        }
+        setA(7, sp);
+        engEnterHandler(ex.vector, ex.pc, op);
+        return true;
+    }
+
+    /*
+     * The jump to the guest's handler of an exception the host enters
+     * itself. willExecute() points a zero vector at the fault stub, but
+     * with the low-memory guard on that write is refused for the vectors
+     * the start does not fill (48 and up at VBR 0), and a guest may clear
+     * a vector itself. So the vector is read here: zero goes to the fault
+     * stub, which reports the exception and its PC and stops the program;
+     * an odd handler address stops it too, as nothing may run from there.
+     */
+    void engEnterHandler(ULONG vector, ULONG pc, u16 opcode)
+    {
+        u32 handler = m68k_read32(ctx, getVBR() + vector * 4);
+
+        if (!handler)
+            handler = M68KEMU_FAULT_STUB;
+        if (handler & 1)
+        {
+            char text[48];
+
+            snprintf(text, sizeof(text), "vector %lu holds the odd address %08lx",
+                     (unsigned long)vector, (unsigned long)handler);
+            engFault("raised an FPU exception whose handler is odd", pc, opcode, text);
+            return;
+        }
+        engSetPC(handler);
     }
 
     /* The interpreter takes the next instruction: counted, so that a run on
@@ -361,7 +614,16 @@ public:
            holds the program's lock makes one */
         if (__atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) != FindTask(NULL))
             return engNo();
-        if (!engAttach())
+        if (eng_cb_pending)
+        {
+            if (!engEnsureCallbackFPU(false))
+            {
+                if (ctx->faulted)
+                    return true;
+                return engNo();
+            }
+        }
+        else if (!engAttach())
         {
             if (!ctx->eng_cpu_said)
             {
@@ -386,22 +648,11 @@ public:
         memset(&ex, 0, sizeof(ex));
         ex.size_of = sizeof(ex);
         /* A host MMIO write can drop the GIL to wait for audio I/O. Other
-           tasks use the interpreter until this engine slice returns. */
-        ctx->eng_active = TRUE;
+           tasks use the interpreter or wait on eng_waiters until this engine
+           call returns. */
+        engEnter();
         LONG status = ops->run(ecpu, ENG_SLICE, &ex);
-        ctx->eng_active = FALSE;
-        while (ctx->eng_retired)
-        {
-            M68KEngineCPURef *retired_cpu = ctx->eng_retired;
-            ctx->eng_retired = retired_cpu->next;
-            ops->cpu_destroy(retired_cpu->cpu);
-            FreeVec(retired_cpu);
-        }
-        if (ctx->eng_invalidate_pending)
-        {
-            ctx->eng_invalidate_pending = FALSE;
-            m68k_engine_invalidate(ctx);
-        }
+        engLeave();
         if (status != M68KENG_OK)
         {
             /* nothing ran and nothing changed; the host did something the
@@ -434,6 +685,8 @@ public:
         }
         ops->get_reg(ecpu, M68KENG_REG_PC, &v);
         engSetPC((u32)v);
+        if (ex.reason == M68KENG_STOP_EXCEPTION && engFPUException(ex))
+            return true;
         if (ex.reason != M68KENG_STOP_BUDGET || !ex.retired)
             eng_hold = true;                /* A-line, declined, exception, no fetch: Moira's */
         return true;
@@ -704,6 +957,21 @@ public:
         if (!level || level > M68KEMU_IRQ_LEVELS)
             return;
 
+        struct Task *me = FindTask(NULL);
+        const struct M68KChipset &chip = ctx->chipset;
+        const struct M68KIrqDispatch &irq = chip.irq[level];
+        auto foreign_dispatch = [&] {
+            return (chip.irq_active & (1U << level)) && irq.owner && irq.owner != me;
+        };
+        /* A server may have yielded. Check the owner again if waiting for
+           the engine gives another task a turn. */
+        if (foreign_dispatch() || (ctx->eng_active && ctx->eng_caller != me &&
+                                  (!m68k_eng_wait_idle(ctx) || foreign_dispatch())))
+        {
+            engSetPC(M68KEMU_IRQ_EXIT);
+            return;
+        }
+
         /* Exec ends a server chain on the Z flag after jsr (a5). */
         struct M68KIrqCall call;
         ULONG claimed = pc == M68KEMU_IRQ_RETURN && !(getSR() & 0x0004);
@@ -728,11 +996,13 @@ public:
            request that is both pending and enabled: bit 14 is the master
            enable in INTENA but a level 6 request in INTREQ, so it counts. */
         const struct M68KChipset *chip = &ctx->chipset;
-        if (!poll_clock && !chip->irq_active && !(chip->intena & chip->intreq & 0x7FFF))
+        BOOL irq_here = m68k_chipset_irq_active_for(chip, FindTask(NULL));
+        if (!poll_clock && !irq_here && !(chip->intena & chip->intreq & 0x7FFF))
         {
             ULONG pc = getPC0();
             if (pc != M68KEMU_IRQ_FIRST && pc != M68KEMU_IRQ_RETURN)
             {
+                reg.ipl = 0;
                 setIPL(0);
                 return false;
             }
@@ -741,8 +1011,25 @@ public:
         UBYTE level = m68k_chipset_poll_irq(ctx, poll_clock, poll_clock ? getSR() : 0);
         if (level && level != getIPL() && !(getSR() & 0x2000) && irq_stack)
             setISP(irq_stack);
+        /* Dropping the external level also discards the previous sample.
+           An eligible request is reported again at the next poll. */
+        if (!level)
+            reg.ipl = 0;
         setIPL(level);
-        return level != 0 || ctx->chipset.irq_active;
+        return level != 0 || m68k_chipset_irq_active_for(chip, FindTask(NULL));
+    }
+
+    /* Check at each outer loop boundary, even when the periodic yield is
+       not due. A callback leaves this request for its enclosing loop. */
+    void engYieldWaiters()
+    {
+        if (!ctx->eng_yield_needed || ctx->faulted)
+            return;
+        if (ctx->forbid || ctx->disable || m68k_chipset_irq_active_for(&ctx->chipset, FindTask(NULL)) ||
+            ctx->gil.depth != 1)
+            return;
+        ctx->eng_yield_needed = FALSE;
+        m68k_gil_yield(ctx);
     }
 
     ULONG runGuestInstructions(bool irq_pending)
@@ -780,11 +1067,19 @@ public:
             failInput("CPU exception");
             return;
         }
-        /* Moira has selected the instruction. A completed step unwinds
-           to engFallback before Moira changes SR, SP or the guest vector. */
+        /* Moira has selected the instruction. For a step that completed
+           or failed, Moira's Line-F entry follows and engFallback() takes
+           it back: nothing else of an exception happens here. */
         if (exc == M68kException::LINEF && cpuModel == Model::M68LC040 &&
             (getIRD() & 0xFE00) == 0xF200 && engFPU())
-            engStepLineF(getIRD());
+        {
+            LineFStep outcome = engStepLineF(getIRD());
+            if (outcome != LineFStep::NONE)
+            {
+                engKeepLineF(outcome);
+                return;
+            }
+        }
 
         if (exc != M68kException::LINEA)
         {
@@ -1164,8 +1459,7 @@ static ULONG call68k(struct M68KEmuContext *ctx, AROSMoira *outer, ULONG entry,
     c.startNested(entry, sp, regs, 0x2000 | (ipl << 8));
     if (outer)
         c.setVBR(outer->getVBR());
-    if (!c.engInitCallbackFPU(outer))
-        return 0;
+    c.engBeginCallbackFPU(outer);
 
     ts->nest_depth++;
     unsigned long count = 0;
@@ -1178,6 +1472,7 @@ static ULONG call68k(struct M68KEmuContext *ctx, AROSMoira *outer, ULONG entry,
         {
             m68k_log(ctx, "%s: a callback jumped to %08lx outside its memory",
                      ctx->program_name[0] ? ctx->program_name : "68k program", (unsigned long)pc);
+            c.engEndCallbackFPU();
             ts->nest_depth--;
             return 0;
         }
@@ -1186,6 +1481,7 @@ static ULONG call68k(struct M68KEmuContext *ctx, AROSMoira *outer, ULONG entry,
         count += c.runGuestInstructions(irq_pending);
         poll_clock = (before >> 10) != (count >> 10);
     }
+    c.engEndCallbackFPU();
     ts->nest_depth--;
     if (return_sr && c.nested_done && !ctx->faulted)
         *return_sr = c.getSR();
@@ -1229,7 +1525,8 @@ void M68KEmu_ServiceWaitIRQs(struct M68KEmuContext *ctx, void *cpu)
             break;
         struct M68KIrqCall call;
         ULONG result = 0;
-        while (m68k_chipset_irq_next(ctx, level, result, &call))
+        while ((!ctx->eng_active || ctx->eng_caller == FindTask(NULL) || m68k_eng_wait_idle(ctx)) &&
+               m68k_chipset_irq_next(ctx, level, result, &call))
         {
             ULONG regs[15] = {0};
             regs[1] = call.mask;
@@ -1349,8 +1646,6 @@ ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, c
     c.setIRC(m68k_read16(ctx, entry + 2));
     c.nested = true;
     c.ts->running = TRUE;
-    if (c.engFPU() && !c.engAttachFPU())
-        c.ts->running = FALSE;
     while (!c.nested_done && c.ts->running && !ctx->faulted)
     {
         bool irq_pending = c.pollChipsetIRQ(poll_clock);
@@ -1367,6 +1662,8 @@ ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, c
         poll_clock = (before >> 10) != (n >> 10);
         if (gil_poll_due(ctx, before, n))
             m68k_gil_yield(ctx);
+        else
+            c.engYieldWaiters();
     }
     d0 = c.getD(0);
     c.~AROSMoira();
@@ -1515,9 +1812,10 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
             }
         }
         if (ctx->eng_run)
-            m68k_engine_say(ctx, "%s runs on %s, interface %lu.%lu, with the interpreter for what it leaves (M68KEMU_CPU is %s)",
+            m68k_engine_say(ctx, "%s runs on %s, interface %lu.%lu%s, with the interpreter for what it leaves (M68KEMU_CPU is %s)",
                 name, reinterpret_cast<const char *>(ctx->eng_ops->name), (unsigned long)ctx->eng_ops->abi_major,
-                (unsigned long)ctx->eng_ops->abi_minor, mode);
+                (unsigned long)ctx->eng_ops->abi_minor,
+                ctx->eng_host.fpu_profile == M68KENG_FPU_PROFILE_68040 ? " with the MC68040 FPU" : "", mode);
         else if (!eng_refused)
             m68k_engine_say(ctx, "%s runs on the interpreter (M68KEMU_CPU is %s%s%s)", name, mode,
                 ctx->eng_why ? ": " : "", ctx->eng_why ? ctx->eng_why : "");
@@ -1580,6 +1878,8 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
             poll_clock = (before >> 10) != (icount >> 10);
             if (gil_poll_due(ctx, before, icount))
                 m68k_gil_yield(ctx);
+            else
+                cpu.engYieldWaiters();
             if ((before >> 20) != (icount >> 20))
             {
                 static ULONG lastpc = 0xFFFFFFFF;

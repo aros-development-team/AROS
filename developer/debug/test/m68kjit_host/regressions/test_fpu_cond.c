@@ -192,7 +192,7 @@ static void t_fpu_cond_flow(void)
         m_close(&m);
         return;
     }
-    CHECK(ops->caps == M68KENG_CAP_BASE && ops->fpu_profile == M68KENG_FPU_PROFILE_NONE);
+    CHECK((ops->caps & M68KENG_CAP_BASE) != 0);
     x = one(&m, program, 6, 4);
     CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 11 && x.pc == L_ENTRY + 2 && x.retired == 1);
     m68kjit_test_enable_fpu(m.d);

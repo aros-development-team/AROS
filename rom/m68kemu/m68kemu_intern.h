@@ -61,6 +61,7 @@ struct M68KBitmapPlanes;
 struct M68KGilWaiter;
 struct M68KEngineCPURef;
 struct M68KChipsetWaiter;
+struct M68KEngWaiter;
 
 struct M68KGil
 {
@@ -388,7 +389,11 @@ struct M68KEmuContext
     #define M68KCPU_AUTO        3   /* auto: the engine when it is there and works */
     UBYTE   eng_mode;               /* what M68KEMU_CPU asked for, 0 when it is not set */
     BOOL    eng_run;                /* this run uses the engine */
-    BOOL    eng_active;             /* an engine slice may be blocked in a host write */
+    BOOL    eng_active;             /* an engine call (run or fpu_step) is out */
+    BOOL    eng_yield_needed;       /* engLeave() queued waiters on ctx->gil: yield at next boundary */
+    struct Task *eng_caller;        /* task inside that engine call, NULL when none */
+    struct M68KEngWaiter *eng_waiters; /* tasks that wait for that call to return */
+    BOOL    eng_irq_deferred;       /* a chipset request held back during the call */
     BOOL    eng_invalidate_pending;
     BOOL    eng_fault;              /* the engine failed: the result of the run is 20 */
     BOOL    eng_map_ok;             /* the map tells the engine all the host has to see */
@@ -519,6 +524,8 @@ void  m68k_gil_unhold(struct M68KEmuContext *ctx);
 BOOL  m68k_gil_try_hold(struct M68KEmuContext *ctx); /* the lock alone if free, for a native task */
 BOOL  m68k_gil_hold_until(struct M68KEmuContext *ctx, struct IORequest *until);
 void  m68k_gil_yield(struct M68KEmuContext *ctx);
+BOOL  m68k_eng_wait_idle(struct M68KEmuContext *ctx);
+BOOL  m68k_eng_wake_waiters(struct M68KEmuContext *ctx);
 BOOL  m68k_port_is_68k(struct M68KEmuContext *ctx, ULONG mport);
 ULONG m68k_port_getmsg(struct M68KEmuContext *ctx, ULONG mport);
 ULONG m68k_port_wait(struct M68KEmuContext *ctx, ULONG mport);

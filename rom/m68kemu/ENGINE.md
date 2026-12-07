@@ -104,9 +104,13 @@ MC68040 FPU. The two `M68KENG_V11_SIZE_*` prefixes end at these fields.
   matches the nonzero offered profile (`ERR_CAPS`). It checks required
   capabilities before creating any domain.
 
-The current host requests base execution and the current engine offers
-only `BASE`. FPU execution and FPU exit records require a negotiated
-profile. The map, exit and stats records use the 1.0 sizes.
+The current engine offers `BASE | FPU` with the 68040 profile and makes
+a domain requested with `FPU` execute the FPU instructions; a domain
+requested with `BASE` alone keeps the LC040 Line-F stop. The current
+host requests `BASE | FPU` with the 68040 profile when the engine offers
+it with `fpu_get_state`, `fpu_set_state` and `fpu_step`, and base
+execution otherwise. FPU execution and FPU exit records require
+a negotiated profile. The map, exit and stats records use the 1.0 sizes.
 
 ### ABI 1.1 FPU snapshots
 
@@ -156,15 +160,19 @@ On the LC040 fallback, Moira calls the Line-F delegate after selecting
 the instruction and before entering the guest exception. Success
 completes one instruction and writes the even continuation `next_pc`
 and the committed D/A values. The host applies those values to the active
-register bank. A private C++ return unwinds to the driver, which refills
-prefetch, polls IPL on the second word and preserves the pending trace.
+register bank. Nothing unwinds: on AROS nothing registers the
+library's unwind tables, so a C++ exception would end the task. The
+delegate returns, Moira enters its Line-F exception with vector 11
+pointed at the host's RTE for that entry, and the driver takes the entry
+back after the instruction: it pops the frame and restores the stack
+bytes, the guest's vector, SR (only when it changed) and the pending
+trace. It then refills prefetch and polls IPL on the second word.
 `ERR_UNSUPPORTED` lets Moira finish its original Line-F exception,
 including delivery through the active guest vector. Other errors
 terminate the run. The operation checks the record size, domain busy
 state and current memory map. The run counter and retired total from
 `get_stats` cover `run()`; the host accounts for interpreter dispatch
-separately. Architectural FPU exceptions need further ABI support before
-the profile is offered. The prefetched step declines enabled FP
+separately. The step has no exception result: it declines enabled FP
 exceptions, taken `FTRAPcc`, and branches to an odd PC before effects.
 A load that could raise an enabled exception on this path requires a
 direct RAM operand and an EA without a memory-indirect read.
@@ -246,9 +254,12 @@ save frame.
 
 A child starts on a fresh engine CPU. Each same-task callback copies the
 outer CPU's architectural FP bank and controls into a CPU reserved for
-that nesting level, with fresh internal state. A callback without a
-same-task outer starts with reset state on each entry. Nested FP changes
-stay with the nested CPU and are discarded on reuse.
+that nesting level, with fresh internal state (or starts on a fresh engine
+CPU in the reset state if that outer CPU has none). A callback without a
+same-task outer reuses that nesting level's CPU if present and imports an
+all-zero FP register bank and controls (leaving the FPU in its idle frame,
+not its reset null frame). Nested FP changes stay with the nested CPU and
+are discarded on reuse.
 
 ## 3. Fixed widths
 
@@ -388,9 +399,14 @@ uses `pc` as the instruction address in a format 2 frame. `retired`
 excludes the trapping instruction. The engine may have set masked BSUN
 status in FPSR. The host owns delivery of the CPU exception frame.
 
-Enabled FP exceptions in an experimental `run()` also report
-`STOP_EXCEPTION`. The engine reports the highest-priority bit set in
-both the current exception and enable bytes.
+An instruction that raises an enabled arithmetic FP exception (vectors
+49 to 54) is declined by `run()` before any effect, as by the prefetched
+step: `STOP_EXCEPTION` with vector 11, nothing retired, no host access
+made for its operand. The host cannot deliver these yet (see below). The
+experimental exit described in the rest of this section is reached only
+through the host test seam of the engine. There, enabled FP exceptions in
+`run()` also report `STOP_EXCEPTION`. The engine reports the
+highest-priority bit set in both the current exception and enable bytes.
 
 | Priority (highest first) | Vector |
 | --- | --- |
@@ -425,7 +441,8 @@ selection, effective-address metadata for move-out frames and RTE
 remain host integration work. INEX1 participates in selection and
 accrual. Binary arithmetic and conversions currently generate INEX2.
 A decimal producer and the vector 55 unsupported-data path require
-their own FPSP work. The advertised profile is BASE.
+their own FPSP work. The engine advertises the 68040 FPU profile beside
+BASE.
 
 ## 7. Calls, ownership and concurrency
 
@@ -524,9 +541,15 @@ This section describes the host side (`m68kemu_engine.c`,
 interpreter CPU (`AROSMoira`): it keeps the registers the thunks read and
 write, takes every exception and interrupt and makes every library call as
 it does without an engine. With the engine selected, each of those objects
-also has an engine CPU, and each of the host's three execution loops (the
-program, a process of the program, a call from native code into 68k code)
-tries an engine slice before it interprets an instruction:
+can also attach an engine CPU (eagerly for the root, lazily on first engine
+slice or FPU instruction for child tasks and callbacks), and each of the
+host's three execution loops (the program, a process of the program, a call
+from native code into 68k code) tries an engine slice before it interprets an
+instruction. If an optional create fails, the same CPU tries again when it
+needs the FPU. When a same-task caller has no engine CPU, its callback
+starts with a fresh engine CPU in the reset FPU state with a null frame.
+A callback without a same-task caller reuses its slot's engine CPU if
+present and imports an all-zero register bank and controls.
 
 - The engine takes over only at a plain instruction boundary: nothing
   pending in the interpreter core (stopped, trace, an interrupt to check),
@@ -548,11 +571,37 @@ tries an engine slice before it interprets an instruction:
   `Supervisor()`, RTE, exceptions with a guest handler, MOVEC, CINV, CPUSH,
   MOVE16 and the vertical blank and CIA interrupts are the interpreter's
   code, unchanged.
+- With the FPU profile, `STOP_EXCEPTION` for a coprocessor 1 opcode is not
+  given to the interpreter: the engine may have committed part of the
+  instruction, and Line-F would replay it and reach the guest as vector
+  11. The host enters the guest's handler itself: a taken `FTRAPcc`
+  (vector 7) with a format 2 frame holding `address` as the PC and `pc` as
+  the instruction address, BSUN (vector 48) with a format 0 frame holding
+  `address`, the instruction to retry. A vector of 0 becomes the host's
+  fault stub, as for the interpreter's exceptions; the host reads the
+  vector itself, as the low-memory guard refuses its write of the stub
+  into the table. An odd handler address stops the program as a fault.
+  The host builds no frame for vectors 49 to 54 (section 6): such an exit
+  stops the program as a fault.
 - `STOP_HOST`, `STOP_FAULT`, or a `run()` that does not answer `M68KENG_OK`,
   stop the program as a fault (`m68k_program_stop(ctx, TRUE)`) with a
   diagnostic giving PC, opcode and text, and the result of the run is 20.
   The host's callbacks never ask for a stop, so `STOP_HOST` is an engine
   defect.
+- Both `run()` and `fpu_step()` are marked active on the context while a call
+  is out (`eng_active`, `eng_caller`). A host MMIO write to Paula audio
+  registers may release the program lock while waiting on native audio I/O;
+  other tasks stay on the interpreter during that window, and any peer that
+  needs an engine call (`cpu_create`, `fpu_get_state`, `fpu_set_state`,
+  `fpu_step`) or enters or restores `Forbid()`/`Disable()` waits on the
+  engine's waiter list until the active call leaves, drains retired CPUs,
+  flushes deferred invalidation, and moves those waiters onto `ctx->gil`.
+  The caller yields at its next boundary where it may yield. A callback,
+  `Forbid()`, `Disable()`, an interrupt the task serves, or a nested hold of
+  the lock can delay that boundary. The waiters then get the lock in
+  arrival order behind any task already queued. The caller queues behind
+  all of them. A pending interrupt waits for the active call to return,
+  and that return wakes the tasks that wait on the chipset.
 
 The map (section 4) has the first page as a range written through the host
 (the low-memory guard and the host's stubs), the CIA and custom chip pages
@@ -575,7 +624,11 @@ first, then global):
 | anything else, or a value too long for the host's buffer | the call returns -1 with a diagnostic |
 
 With the variable set, one line per run says what runs the program: the
-engine's `name` and interface version, or the interpreter and why. After a
+engine's `name` and interface version, with the MC68040 FPU when the
+profile was selected (section 2), or the interpreter and why. With the
+profile, FPU instructions run on the engine in its slices and through
+`fpu_step` from the interpreter's Line-F; without it they are Line-F
+exceptions, as on an LC040. `AttnFlags` does not change with the profile. After a
 run with the engine a second line gives its counters (`get_stats`) and the
 number of instructions the interpreter ran, so that a run is never reported
 as more of the engine's than it was. An engine CPU that cannot be made for
@@ -596,7 +649,9 @@ Limits of this host side:
 
 - The interpreter stays linked and needed.
 - The instruction ring of `M68KEMU_TRACE` has one entry per engine slice.
-- An interrupt can be late by one slice.
+- An interrupt can be late by one slice, or until a peer's engine call
+  returns if it released the program lock.
+- A task that ends inside an interrupt handler leaves its level in service.
 - Code that a program stores into memory it already ran, without a cache
   call, is stale under the engine and fresh under the interpreter (section
   8).

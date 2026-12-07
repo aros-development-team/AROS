@@ -908,3 +908,35 @@ test-chipset-wait-arm-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_child_irq.py" --cc "$(CC)" --cxx "$(CXX)" $(CHILD_IRQ_ARGS) --suite wait-arm --sanitize
 
 .PHONY: test-child-irq test-child-irq-sanitize test-chipset-wait-arm test-chipset-wait-arm-sanitize
+
+# The CPU driver must not unwind: AROS registers no unwind tables for it.
+test: test-no-unwind
+
+test-no-unwind:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_no_unwind.py"
+
+.PHONY: test-no-unwind
+
+# The profile the host asks of the engine.
+ENGINE_PROFILE_ARGS ?=
+test: test-engine-profile
+
+test-engine-profile:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_engine_profile.py" --cc "$(CC)" $(ENGINE_PROFILE_ARGS)
+
+test-engine-profile-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_engine_profile.py" --cc "$(CC)" --sanitize $(ENGINE_PROFILE_ARGS)
+
+.PHONY: test-engine-profile test-engine-profile-sanitize
+
+# Engine calls of other tasks while one is out in a host write with the lock released.
+ENGINE_BUSY_ARGS ?=
+test: test-engine-busy
+
+test-engine-busy:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_engine_busy.py" --cc "$(CC)" --cxx "$(CXX)" $(ENGINE_BUSY_ARGS)
+
+test-engine-busy-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_engine_busy.py" --cc "$(CC)" --cxx "$(CXX)" --sanitize $(ENGINE_BUSY_ARGS)
+
+.PHONY: test-engine-busy test-engine-busy-sanitize

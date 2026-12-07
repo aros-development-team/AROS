@@ -72,7 +72,8 @@ overrides, NaN payloads, signed zero, infinity, current and accrued FPSR
 fields, and the raw extended value of `1 + 2^-60` across a budget exit.
 The step-path cases exercise writeback, ordered host word stores, and
 effect-free decline before enabled exceptions or a host read that could
-require exception delivery. The engine advertises BASE throughout.
+require exception delivery. These fixtures use a BASE domain with the
+private FPU seam.
 
 ## FMOVEM, null and idle frames
 
@@ -93,6 +94,14 @@ both host builds. The vectors check `FINT`, `FINTRZ`, `FSGLMUL` and
 special values, and extended range. The C fixture also checks the
 prefetched step, routed operands, enabled exceptions and the six FPSP
 declines. This target can run without Moira.
+
+## Enabled exceptions
+
+`make check-fpu-exc` runs in both host builds and can run without Moira.
+The private seam makes `run()` report the arithmetic exceptions with
+their internal frames. A domain with the FPU alone, as the profile gives
+it, declines those instructions before any effect and still reports BSUN
+and a taken `FTRAPcc`; the `fpu-profile-declines` group checks that.
 
 ## What is checked
 

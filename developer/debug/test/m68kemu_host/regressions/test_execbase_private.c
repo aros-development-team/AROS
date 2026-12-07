@@ -31,6 +31,7 @@ struct List { struct Node *lh_Head, *lh_Tail, *lh_TailPred; UBYTE lh_Type, l_pad
 struct MsgPort { struct Node mp_Node; };
 struct M68KTaskState { LONG forbid, disable; };
 struct Task { ULONG signals; struct M68KTaskState state; };
+struct M68KEngWaiter;
 #if !HAVE_GIL_WAIT_QUEUE
 struct SignalSemaphore { struct Task *ss_Owner; };
 #endif
@@ -39,6 +40,9 @@ struct M68KEmuContext
     UBYTE *mem; ULONG mem_size; BOOL low_guard;
     LONG forbid, disable;
     ULONG m68k_sysbase;
+    BOOL eng_active, eng_yield_needed, faulted;
+    struct Task *eng_caller;
+    struct M68KEngWaiter *eng_waiters;
 #if HAVE_GIL_WAIT_QUEUE
     struct M68KGil gil;
 #else
@@ -157,6 +161,9 @@ static void gil_switch_task(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_execbase_private(struct M68KEmuContext *ctx, ULONG base)
 { (void)ctx; (void)base; lists_mapped = TRUE; }
 static void m68k_nest_counts(struct M68KEmuContext *ctx) { (void)ctx; }
+#endif
+#if HAVE_ENG_WAIT_IDLE
+BOOL m68k_eng_wait_idle(struct M68KEmuContext *ctx);
 #endif
 /* the thunks take the CPU state whether they read it or not */
 #pragma GCC diagnostic push

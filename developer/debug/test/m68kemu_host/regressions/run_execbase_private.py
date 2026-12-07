@@ -40,12 +40,19 @@ def extract_function(path, name):
 def extract_gil_queue(tasks):
     source = tasks.read_text()
     waiter = re.search(r'^struct M68KGilWaiter\n\{[^}]+\};', source, re.M)[0]
+    eng_waiter = re.search(r'^struct M68KEngWaiter\n\{[^}]+\};', source, re.M)
+    if eng_waiter:
+        waiter += '\n' + eng_waiter[0]
     names = ('gil_lock', 'gil_unlock')
     if re.search(r'^static void gil_enqueue\(', source, re.M):
         names += ('gil_enqueue',)
     if re.search(r'^void m68k_gil_hold\(', source, re.M):
         waiter += '\n#define HAVE_GIL_HOLD 1'
         names += ('gil_take', 'gil_give', 'm68k_gil_hold', 'm68k_gil_unhold')
+    if re.search(r'^static void gil_wait_engine_raw\(', source, re.M):
+        if re.search(r'^static void eng_waiter_add\(', source, re.M):
+            names += ('eng_waiter_add',)
+        names += ('gil_wait_engine_raw',)
     return waiter + '\n' + ''.join(extract_function(tasks, name) for name in names)
 
 
@@ -109,6 +116,8 @@ def prepare(source, output):
         assert maps, 'neither m68k_execbase_private nor the mapping of the lists was found'
         (output / 'private.inc').write_text('')
     constants.append('#define HAVE_EXECBASE_PRIVATE ' + ('1' if private else '0'))
+    eng_wait = bool(re.search(r'^BOOL m68k_eng_wait_idle\(', tasks.read_text(), re.M))
+    constants.append('#define HAVE_ENG_WAIT_IDLE ' + ('1' if eng_wait else '0'))
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
     (output / 'accessors.inc').write_text('\n'.join(
         extract_function(header, name) for name in (
@@ -124,8 +133,10 @@ def prepare(source, output):
             *findport, 'thunk_exec_FindName', 'thunk_exec_SetSignal')) +
         extract_function(signal_source, 'thunk_exec_Signal'))
     gil_code = extract_gil_queue(tasks) if gil_type else ''
-    (output / 'tasks.inc').write_text(gil_code + ''.join(extract_function(tasks, name) for name in (
-        'm68k_gil_init', 'm68k_gil_obtain', 'm68k_gil_release')))
+    task_names = ['m68k_gil_init', 'm68k_gil_obtain', 'm68k_gil_release']
+    if eng_wait:
+        task_names.append('m68k_eng_wait_idle')
+    (output / 'tasks.inc').write_text(gil_code + ''.join(extract_function(tasks, name) for name in task_names))
     table = re.search(r'm68kemu_thunks_exec\[\]\s*=\s*\{(.*?)\n\};', thunk_text, re.S)[1]
     entries = []
     for vector in (120, 126, 132, 138):

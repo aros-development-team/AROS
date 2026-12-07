@@ -207,7 +207,9 @@ MemHeaders' chunk lists, so a program that walks `MemList` sees the real state;
 
 The CPU model is `Model::M68LC040` for every CPU the emulator creates: Moira
 executes no FPU instructions, so F-line instructions trap as on an LC040 and a
-program's own FPU emulator can take them. `AttnFlags` is set to
+program's own FPU emulator can take them. With an engine that has the FPU
+profile (The Optional Engine, below), the engine executes them instead and
+only the instructions it declines trap. `AttnFlags` is set to
 `M68K_ATTNFLAGS_040FPU` (0x000F: 68010–68040, no FPU bit).
 
 ### Run Loop
@@ -273,10 +275,24 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   `ERROR_INVALID_RESIDENT_LIBRARY` and a line, before any 68k instruction;
   `auto` is the engine when the library opens and takes the program, the
   interpreter otherwise, with the reason in the line; anything else, or a value
-  of 31 characters or more, is -1.
+  of 31 characters or more, is -1. The engine's domain is made with the
+  MC68040 FPU profile when the engine offers it (`ENGINE.md`, section 2),
+  otherwise with the base profile.
 - **Every CPU stays an `AROSMoira`.** It keeps the registers the thunks use and
   takes every exception, interrupt and library call. With the engine it also has
-  an engine CPU (`ecpu`), made by the task that holds the program lock.
+  an engine CPU (`eng_cpu`), made by the task that holds the program lock. Child
+  tasks (`M68KEmu_RunTask()`) and callbacks (`call68k()`) attach their engine
+  CPU lazily on their first engine slice or FPU instruction rather than at
+  entry. Ordinary integer callbacks and child startup can run on the
+  interpreter while another task is blocked inside an engine MMIO write.
+  A callback keeps a pointer to its suspended caller on the same task's stack
+  only for the duration of `call68k()` (cleared on return or fault), and walks
+  past intermediate callbacks whose FP state has yet to be set up. A same-task
+  caller with no engine CPU has reset FP state. Its callback starts with a
+  fresh engine CPU and a null frame, replacing any engine CPU in the reused
+  slot. A callback without a same-task caller keeps any engine CPU in its
+  slot and imports an all-zero register bank and controls.
+  A failed optional create is retried once when an FPU instruction needs it.
 - **The slice** (`AROSMoira::engSlice()`), tried by the three loops before
   `execute()`: only when nothing is pending in the core (`flags == 0`), no
   interrupt level is asserted or raised and not yet taken, SR is supervisor
@@ -290,6 +306,10 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   the engine declines, one that raises an exception, a fetch outside memory. So
   `Supervisor()`, RTE, exception handlers of the program, MOVEC, the 68040 cache
   instructions and the interrupts are the code of this chapter, unchanged.
+  The exception: with the FPU profile, a taken `FTRAPcc` (vector 7, format
+  2 frame) or BSUN (vector 48, format 0 frame) that the engine reports is
+  entered by `engFPUException()` without running the instruction again;
+  vectors 49 to 54 from an FPU instruction stop the program.
 - **Memory**: the engine reads and writes the containment buffer itself except
   in the ranges of its map, where it calls `M68KEmu_EngineRead()` and
   `M68KEmu_EngineWrite()`, which call `read8/read16/write8/write16` of that CPU:
@@ -300,6 +320,27 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   a library base or a stub is written, at exec `CacheClearU`, `CacheClearE` and
   `CacheControl`, and at CINV and CPUSH. Stores into code that already ran,
   without one of those, are not seen by the engine.
+- **Concurrent engine busy wait**: both `ops->run()` and `ops->fpu_step()` are
+  bracketed by `engEnter()`/`engLeave()` (`ctx->eng_active`, `ctx->eng_caller`).
+  When a host MMIO write drops `ctx->gil` (Paula audio I/O), another task may
+  run integer instructions on the interpreter; before calling into the engine
+  (`cpu_create`, `fpu_get_state`, `fpu_set_state`, `fpu_step`) or entering a
+  `Forbid()`/`Disable()` scope, that task waits on `ctx->eng_waiters`
+  (`m68k_eng_wait_idle()`, releasing the full lock depth around
+  `Wait(SIGF_M68KEMU)`). `m68k_gil_obtain()` waits before restoring a saved
+  `Forbid()`/`Disable()` scope for any task other than `ctx->eng_caller`.
+  `engLeave()` clears `eng_active`/`eng_caller`, drains `eng_retired`, flushes
+  `eng_invalidate_pending`, moves `eng_waiters` onto the lock queue, and sets
+  `ctx->eng_yield_needed` if it moved any. The main and process loops check it
+  so the caller yields at its next boundary where it may yield. A callback,
+  `Forbid()`, `Disable()`, an interrupt the task serves, or a nested hold of
+  the lock can delay that boundary. The waiters then get the lock in arrival
+  order behind any task already queued, and the caller queues behind all of
+  them. `engLeave()` also wakes chipset waiters if an interrupt was held
+  back. Each interrupt level
+  in service records the task that serves it (`irq[level].owner`), so a
+  handler that waits does not keep another task from yielding or from
+  dropping the lock across audio I/O.
 - **Failure**: an engine `run()` that fails or ends with a fault stops the
   program (`m68k_program_stop(ctx, TRUE)`) with a line, and the result is 20.
 - **The end**: an engine CPU is destroyed with its `AROSMoira`, the program's
@@ -383,9 +424,11 @@ resource vectors hang off the PORTS and EXTER chains. `m68k_vbl_due()` opens
 instructions and checks the interrupt level before every instruction:
 `m68k_chipset_poll_irq()` raises the IPL of the highest pending and
 enabled level, except a level at or below one already in service
-(`irq_active`). When the CPU takes the autovector, `didJumpToVector()` asks
+(`irq_active`). A poll that reports no level also clears the CPU's previous
+sample. When the CPU takes the autovector, `didJumpToVector()` asks
 `m68k_chipset_irq_vector()` where to go: a guest vector stays in control; at
-the stub, a level with nothing pending returns through the RTE at 0x100, and
+the stub, a level already in service or with nothing pending returns through
+the RTE at 0x100, and
 a pending PORTS, COPER, VERTB or EXTER request with no handler is an empty
 server chain, acknowledged before the same RTE; a vector source with no
 handler goes to the FAULT stub. Otherwise the stub runs: at IRQ_FIRST and
@@ -393,10 +436,18 @@ IRQ_RETURN `stepChipsetIRQ()` asks `m68k_chipset_irq_next()` for the next
 call and loads D1 = the pending request mask, A0 = $DFF000, A1 = `is_Data`,
 A5 = `is_Code`, A6 = SysBase before `jsr (a5)`. As in Exec, a server returning
 with the Z flag clear ends its chain; a sole vector handler gets its request
-already acknowledged, and a chain acknowledges its request at the end. When no
-call is left the stub jumps to IRQ_EXIT. A task parked in a native `Wait()`
+already acknowledged, and a chain acknowledges its request at the end. The
+stub jumps to IRQ_EXIT when no call is left or when another task owns the
+level in service. A task parked in a native `Wait()`
 runs the same chains on a nested CPU (`M68KEmu_ServiceWaitIRQs()`). ExecBase's
 `VBlankFrequency` and `PowerSupplyFrequency` read 50.
+
+No interrupt service starts while another task's engine call is out (see
+the engine section): `m68k_chipset_poll_irq()` and `m68k_chipset_wait_irq()`
+report nothing and leave the request pending, a server chain that gave up
+the lock waits before it takes its next server, and `Cause()` and the
+QBlit/QBSBlit callbacks wait before they start. `engLeave()` wakes the tasks
+that wait on the chipset, so a request held back is taken at once.
 
 ## Tasks and the Program Lock
 
@@ -444,7 +495,11 @@ includes the private bit even when there is no timer deadline.
 - `m68k_gil_obtain()` takes the lock and moves the task's saved Forbid()/Disable()
   nesting into `ctx->forbid/disable`; `m68k_gil_release()` saves it back. Exec
   keeps a task's own nesting while it waits; the program's nesting travels with
-  the task that owns it, so the other tasks are not forbidden by it.
+  the task that owns it, so the other tasks are not forbidden by it. If a task
+  other than `ctx->eng_caller` has saved `Forbid()`/`Disable()` nesting while
+  an engine call is out on a host MMIO wait, `m68k_gil_obtain()` waits on
+  `ctx->eng_waiters` (releasing only the raw lock so `ts->forbid/disable` stay
+  intact and `ctx->forbid/disable` stay zero) before restoring them.
 - `m68k_gil_yield()` releases and re-obtains the lock between instructions
   (every 65536, or every 1024 while an input handler is installed) when
   another task is queued and the program
@@ -1472,5 +1527,9 @@ Further limitations visible in the code:
   messages fills it, and further native objects are refused with a log message.
 - The shadow layouts tell a pointer by a native member of 8 bytes; 32-bit
   targets need a generator that recognises 4-byte pointers.
-- No FPU: the CPU is an LC040, and a program without its own FPU emulator
-  faults on F-line instructions.
+- No FPU without an engine that has the FPU profile: the CPU is an LC040,
+  and a program without its own FPU emulator faults on F-line instructions.
+  With the profile, an instruction that would raise an enabled arithmetic
+  FP exception (vectors 49 to 54), and one the engine does not implement
+  (FSIN and the other FPSP instructions of a 68040), still is a Line-F
+  exception, vector 11.

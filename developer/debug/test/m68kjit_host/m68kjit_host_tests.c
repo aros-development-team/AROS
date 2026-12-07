@@ -506,9 +506,9 @@ static void t_discovery(void)
     CHECK(M68KJit_GetEngineTable(2) == NULL);
     CHECK(ops->size_of >= M68KENG_V11_SIZE_OPS);
     CHECK(ops->abi_major == 1 && ops->abi_minor == M68KENG_ABI_MINOR_FPU);
-    CHECK(ops->caps == M68KENG_CAP_BASE);
+    CHECK(ops->caps == (M68KENG_CAP_BASE | M68KENG_CAP_FPU));
     if (ops->size_of >= M68KENG_V11_SIZE_OPS)
-        CHECK(ops->fpu_profile == M68KENG_FPU_PROFILE_NONE);
+        CHECK(ops->fpu_profile == M68KENG_FPU_PROFILE_68040);
     CHECK(ops->max_block_insns == 64);
     CHECK(ops->max_block_insns >= 1 && ops->max_block_insns <= M68KENG_MAX_BLOCK_INSNS);
     CHECK(ops->name != NULL && ops->name[0] != 0);
@@ -673,7 +673,7 @@ static void t_fpu_profile(void)
         h.services.size_of = M68KENG_V11_SIZE_HOST - 1;
         CHECK(try_create(&h.services, &h.map, fpu) == M68KENG_ERR_SIZE);
         h.services.size_of = M68KENG_V11_SIZE_HOST;
-        CHECK(try_create(&h.services, &h.map, fpu) == M68KENG_ERR_CAPS);
+        CHECK(try_create(&h.services, &h.map, fpu) == M68KENG_OK);
         CHECK(try_create(&h.services, &h.map, M68KENG_CAP_FPU) == M68KENG_ERR_CAPS);
         CHECK(try_create(&h.services, &h.map, M68KENG_CAP_BASE) == M68KENG_OK);
         h.services.fpu_profile = 0xFFFFFFFFUL;
@@ -681,6 +681,56 @@ static void t_fpu_profile(void)
         free(h.mem);
     }
     free(old_host);
+}
+
+/* The offered profile: a domain created for BASE | FPU executes FPU
+   instructions in run() and fpu_step(); a BASE domain of the same engine
+   keeps the LC040 Line-F stop. */
+static void t_fpu_profile_domain(void)
+{
+    struct Host h;
+    struct M68KEngDomain *d[2] = {NULL, NULL};
+    struct M68KEngCPU *c[2] = {NULL, NULL};
+    const ULONG caps[2] = {M68KENG_CAP_BASE, M68KENG_CAP_BASE | M68KENG_CAP_FPU};
+
+    host_init(&h, 0x2000, 0);
+    h.services.fpu_profile = M68KENG_FPU_PROFILE_68040;
+    h.mem[0x1000] = 0x70; h.mem[0x1001] = 42;           /* MOVEQ #42,D0 */
+    h.mem[0x1002] = 0xF2; h.mem[0x1004] = 0x00; h.mem[0x1005] = 0x80; /* FMOVE.X FP0,FP1 */
+    h.mem[0x1006] = 0xA0;                               /* A-line */
+    for (unsigned i = 0; i < 2; i++)
+    {
+        struct M68KEngExit x;
+        struct M68KEngFPUStep step;
+
+        CHECK(ops->domain_create(&h.services, &h, &h.map, caps[i], &d[i]) == M68KENG_OK && d[i]);
+        if (!d[i])
+            continue;
+        CHECK(ops->cpu_create(d[i], NULL, &c[i]) == M68KENG_OK && c[i]);
+        if (!c[i])
+            continue;
+        set(c[i], M68KENG_REG_PC, 0x1000);
+        memset(&x, 0, sizeof(x));
+        x.size_of = sizeof(x);
+        CHECK(ops->run(c[i], 16, &x) == M68KENG_OK);
+        if (i)
+            CHECK(x.reason == M68KENG_STOP_ALINE && x.retired == 2 && x.pc == 0x1006);
+        else
+            CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 11 && x.retired == 1 && x.pc == 0x1002);
+        memset(&step, 0, sizeof(step));
+        step.size_of = sizeof(step);
+        step.pc = 0x1002;
+        step.sr = 0x2000;
+        step.opcode = 0xF200;
+        step.extension = 0x0080;
+        CHECK(ops->fpu_step(c[i], &step) == (i ? M68KENG_OK : M68KENG_ERR_UNSUPPORTED));
+        CHECK(!i || step.next_pc == 0x1006);
+        CHECK(ops->cpu_destroy(c[i]) == M68KENG_OK);
+    }
+    for (unsigned i = 0; i < 2; i++)
+        if (d[i])
+            CHECK(ops->domain_destroy(d[i]) == M68KENG_OK);
+    free(h.mem);
 }
 
 static const struct M68KEngFPUState fpu_reset =
@@ -870,7 +920,6 @@ static void t_fpu_dispatch(void)
         return;
     }
 
-    CHECK(ops->caps == M68KENG_CAP_BASE && ops->fpu_profile == M68KENG_FPU_PROFILE_NONE);
     CHECK(ops->fpu_step(m.c, &step) == M68KENG_ERR_UNSUPPORTED);
     CHECK(step.next_pc == 0xABCDEF00);
     x = one(&m, program, sizeof(program) / sizeof(*program), 2);
@@ -2802,12 +2851,14 @@ int main(int argc, char **argv)
     {
         group("fpu-enabled-exceptions", t_fpu_exceptions);
         group("fpu-exception-access", t_fpu_exception_access);
+        group("fpu-profile-declines", t_fpu_profile_declines);
         printf("m68kjit FPU exceptions: %u checks, %u failed\n", checks, failures);
         return failures ? 1 : 0;
     }
     group("discovery", t_discovery);                 /* 1 */
     group("size-and-version", t_sizes);              /* 2 */
     group("fpu-profile", t_fpu_profile);
+    group("fpu-profile-domain", t_fpu_profile_domain);
     group("fpu-state", t_fpu_state);
     check_fmove();
     group("allocation-failure", t_alloc_failure);    /* 3 */
