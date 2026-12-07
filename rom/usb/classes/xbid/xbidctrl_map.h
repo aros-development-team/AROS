@@ -1,5 +1,5 @@
-#ifndef AROSXCTRL_MAP_H
-#define AROSXCTRL_MAP_H
+#ifndef XBIDCTRL_MAP_H
+#define XBIDCTRL_MAP_H
 
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
@@ -8,7 +8,7 @@
 
     This unit depends on nothing but the controller.hidd public header, so it
     can be unit tested without Poseidon (developer/debug/test/controller/
-    xinput_test.c compiles it in). arosxcontroller.c uses it to describe a pad
+    xinput_test.c compiles it in). xbidcontroller.c uses it to describe a pad
     and to translate its interrupt reports and output commands.
 
     The layout follows the XInput gamepad report as documented for the Xbox
@@ -72,27 +72,27 @@ enum {
 #define XINPUT_CAPS_LEN         20
 
 /* the tables the driver registers with controller.hidd */
-extern const struct Hidd_Controller_ControlDesc arosxctrl_Controls[];
-extern const struct Hidd_Controller_OutputDesc  arosxctrl_Outputs[];
-extern const struct Hidd_Controller_Binding     arosxctrl_Bindings[];
+extern const struct Hidd_Controller_ControlDesc xbidctrl_Controls[];
+extern const struct Hidd_Controller_OutputDesc  xbidctrl_Outputs[];
+extern const struct Hidd_Controller_Binding     xbidctrl_Bindings[];
 
 /* Wire bit of raw button index (XINPUT_IDX_*) */
-UWORD arosxctrl_ButtonBit(ULONG index);
+UWORD xbidctrl_ButtonBit(ULONG index);
 
 /* TRUE when buf holds a gamepad input message (type 0x00, length 0x14) */
-BOOL arosxctrl_IsInputReport(const UBYTE *buf, ULONG len);
+BOOL xbidctrl_IsInputReport(const UBYTE *buf, ULONG len);
 
 /* Fill a raw report from an input message; returns FALSE if buf is not one */
-BOOL arosxctrl_Decode(const UBYTE *buf, ULONG len, struct pHidd_Controller_RawReport *r);
+BOOL xbidctrl_Decode(const UBYTE *buf, ULONG len, struct pHidd_Controller_RawReport *r);
 
 /* Byte 14 bit 4 clear: the (wireless) pad is asleep or out of range */
-BOOL arosxctrl_SignalLost(const UBYTE *buf, ULONG len);
+BOOL xbidctrl_SignalLost(const UBYTE *buf, ULONG len);
 
 /* Byte 18 bit 0 of the capability answer: wireless receiver */
-BOOL arosxctrl_Wireless(const UBYTE *caps, ULONG len);
+BOOL xbidctrl_Wireless(const UBYTE *caps, ULONG len);
 
 /* Build output commands; both return the number of bytes to send */
-ULONG arosxctrl_BuildRumble(UBYTE *out, UWORD low, UWORD high);
-ULONG arosxctrl_BuildLED(UBYTE *out, WORD player);
+ULONG xbidctrl_BuildRumble(UBYTE *out, UWORD low, UWORD high);
+ULONG xbidctrl_BuildLED(UBYTE *out, WORD player);
 
-#endif /* AROSXCTRL_MAP_H */
+#endif /* XBIDCTRL_MAP_H */

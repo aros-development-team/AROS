@@ -5,11 +5,11 @@
 */
 
 #include "debug.h"
-#include "arosx.class.h"
+#include "xbid.class.h"
 
-#include "arosx.class.config.gui.h"
+#include "xbid.class.config.gui.h"
 
-#include "include/arosx.h"
+#include "include/xbid.h"
 
 #undef ps
 #undef MUIMasterBase
@@ -22,46 +22,46 @@ AROS_UFH0(void, nGUITask)
     AROS_USERFUNC_INIT
 
     struct Task *thistask;
-    struct AROSXClassBase *arosxb;
-    struct AROSXClassController *arosxc;
+    struct XBIDClassBase *xbidb;
+    struct XBIDClassController *xbidc;
 
     struct Library *MUIBase;
     struct Library *PsdBase;
 
-    struct AROSXClassConfigGUI *gui;
+    struct XBIDClassConfigGUI *gui;
 
     thistask = FindTask(NULL);
-    arosxc = thistask->tc_UserData;
-    arosxb = arosxc->arosxb;
+    xbidc = thistask->tc_UserData;
+    xbidb = xbidc->xbidb;
 
-    struct AROSX_GAMEPAD *arosx_gamepad;
-    arosx_gamepad = &arosxc->arosx_gamepad;
+    struct XBID_GAMEPAD *xbid_gamepad;
+    xbid_gamepad = &xbidc->xbid_gamepad;
 
     /*
         TODO: Make use of OpenLibrary/CloseLibrary to keep track of lib open count...
     */
-    ++arosxb->Library.lib_OpenCnt;
+    ++xbidb->Library.lib_OpenCnt;
 
-    struct AROSX_EventHook *arosx_eventhook;
-    struct MsgPort         *arosx_eventport;
+    struct XBID_EventHook *xbid_eventhook;
+    struct MsgPort         *xbid_eventport;
 
-    if(gui = AllocVec(sizeof(struct AROSXClassConfigGUI), MEMF_CLEAR|MEMF_ANY)) {
+    if(gui = AllocVec(sizeof(struct XBIDClassConfigGUI), MEMF_CLEAR|MEMF_ANY)) {
 
         {
-            arosx_eventport = CreateMsgPort();
-            if(!arosx_eventport)
+            xbid_eventport = CreateMsgPort();
+            if(!xbid_eventport)
             {
                 FreeVec(gui);
                 Forbid();
-                arosxc->GUITask = NULL;
-                --arosxb->Library.lib_OpenCnt;
+                xbidc->GUITask = NULL;
+                --xbidb->Library.lib_OpenCnt;
                 return;
             }
-            arosx_eventhook = AROSXClass_AddEventHandler(arosxb, arosx_eventport, (((1<<arosxc->id))<<28));
+            xbid_eventhook = XBIDClass_AddEventHandler(xbidb, xbid_eventport, (((1<<xbidc->id))<<28));
             /*
                 Set to listen every controller
             */
-            //arosx_eventhook = AROSXClass_AddEventHandler(arosxb, arosx_eventport, (0xf<<28));
+            //xbid_eventhook = XBIDClass_AddEventHandler(xbidb, xbid_eventport, (0xf<<28));
 
         if((MUIMasterBase = OpenLibrary(MUIMASTER_NAME, MUIMASTER_VMIN)))
         {
@@ -73,8 +73,8 @@ AROS_UFH0(void, nGUITask)
                 MUIA_Application_Version    , (IPTR)VERSION_STRING,
                 MUIA_Application_Copyright  , (IPTR)"(C)2018-2026 The AROS Development Team",
                 MUIA_Application_Author     , (IPTR)"The AROS Development Team",
-                MUIA_Application_Description, (IPTR)"Settings for the arosx.class",
-                MUIA_Application_Base       , (IPTR)"AROSX",
+                MUIA_Application_Description, (IPTR)"Settings for the xbid.class",
+                MUIA_Application_Base       , (IPTR)"XBID",
                 MUIA_Application_HelpFile   , (IPTR)"HELP:Poseidon.guide",
                 MUIA_Application_Menustrip  , (IPTR)MenustripObject,
                     Child, (IPTR)MenuObjectT((IPTR)"Project"),
@@ -100,7 +100,7 @@ AROS_UFH0(void, nGUITask)
 
                 SubWindow, (IPTR)(gui->MainWindow = WindowObject,
                     MUIA_Window_ID   , MAKE_ID('M','A','I','N'),
-                    MUIA_Window_Title, (IPTR)arosxc->name,
+                    MUIA_Window_Title, (IPTR)xbidc->name,
                     MUIA_HelpNode, (IPTR)libname,
 
                     WindowContents, (IPTR)VGroup,
@@ -320,7 +320,7 @@ AROS_UFH0(void, nGUITask)
 
                     if((isopen || (!iconify)))
                     {
-                        sigmask = (1UL<<arosx_eventport->mp_SigBit);
+                        sigmask = (1UL<<xbid_eventport->mp_SigBit);
                         do
                         {
                             retid = DoMethod(gui->App, MUIM_Application_NewInput, &sigs);
@@ -342,59 +342,59 @@ AROS_UFH0(void, nGUITask)
                                     break;
                                 }
 
-                                if(sigs & (1UL<<arosx_eventport->mp_SigBit)) {
-                                    mybug(-1,("(%d) I may have received an event...\n", arosxc->id));
-                                    struct AROSX_EventNote *en;
-                                    while((en = (struct AROSX_EventNote *)GetMsg(arosx_eventport))) {
+                                if(sigs & (1UL<<xbid_eventport->mp_SigBit)) {
+                                    mybug(-1,("(%d) I may have received an event...\n", xbidc->id));
+                                    struct XBID_EventNote *en;
+                                    while((en = (struct XBID_EventNote *)GetMsg(xbid_eventport))) {
  
                                         mybug(-1,("    event %08lx\n", en->en_Event));
 
                                         /* TODO: GUI is disabled until we get the first message even on wired controllers... */
-                                        if((arosxc->status.wireless)&&(arosxc->status.signallost)) {
+                                        if((xbidc->status.wireless)&&(xbidc->status.signallost)) {
                                             set(gui->GamepadGroupObject, MUIA_Disabled, TRUE);
                                         } else {
                                             set(gui->GamepadGroupObject, MUIA_Disabled, FALSE);
 
-                                            set(gui->GamepadObject_button_a, MUIA_Selected, (arosx_gamepad->Buttons & AROSX_GAMEPAD_A));
-                                            set(gui->GamepadObject_button_b, MUIA_Selected, (arosx_gamepad->Buttons & AROSX_GAMEPAD_B));
-                                            set(gui->GamepadObject_button_x, MUIA_Selected, (arosx_gamepad->Buttons & AROSX_GAMEPAD_X));
-                                            set(gui->GamepadObject_button_y, MUIA_Selected, (arosx_gamepad->Buttons & AROSX_GAMEPAD_Y));
-                                            set(gui->GamepadObject_button_ls, MUIA_Selected, (arosx_gamepad->Buttons & AROSX_GAMEPAD_LEFT_SHOULDER));
-                                            set(gui->GamepadObject_button_rs, MUIA_Selected, (arosx_gamepad->Buttons & AROSX_GAMEPAD_RIGHT_SHOULDER));
-                                            set(gui->GamepadObject_left_thumb, MUIA_Selected, (arosx_gamepad->Buttons & AROSX_GAMEPAD_LEFT_THUMB));
-                                            set(gui->GamepadObject_right_thumb, MUIA_Selected, (arosx_gamepad->Buttons & AROSX_GAMEPAD_RIGHT_THUMB));
-                                            set(gui->GamepadObject_dpad_left, MUIA_Selected, (arosx_gamepad->Buttons & AROSX_GAMEPAD_DPAD_LEFT));
-                                            set(gui->GamepadObject_dpad_right, MUIA_Selected, (arosx_gamepad->Buttons & AROSX_GAMEPAD_DPAD_RIGHT));
-                                            set(gui->GamepadObject_dpad_up, MUIA_Selected, (arosx_gamepad->Buttons & AROSX_GAMEPAD_DPAD_UP));
-                                            set(gui->GamepadObject_dpad_down, MUIA_Selected, (arosx_gamepad->Buttons & AROSX_GAMEPAD_DPAD_DOWN));
-                                            set(gui->GamepadObject_button_back, MUIA_Selected, (arosx_gamepad->Buttons & AROSX_GAMEPAD_BACK));
-                                            set(gui->GamepadObject_button_start, MUIA_Selected, (arosx_gamepad->Buttons & AROSX_GAMEPAD_START));
+                                            set(gui->GamepadObject_button_a, MUIA_Selected, (xbid_gamepad->Buttons & XBID_GAMEPAD_A));
+                                            set(gui->GamepadObject_button_b, MUIA_Selected, (xbid_gamepad->Buttons & XBID_GAMEPAD_B));
+                                            set(gui->GamepadObject_button_x, MUIA_Selected, (xbid_gamepad->Buttons & XBID_GAMEPAD_X));
+                                            set(gui->GamepadObject_button_y, MUIA_Selected, (xbid_gamepad->Buttons & XBID_GAMEPAD_Y));
+                                            set(gui->GamepadObject_button_ls, MUIA_Selected, (xbid_gamepad->Buttons & XBID_GAMEPAD_LEFT_SHOULDER));
+                                            set(gui->GamepadObject_button_rs, MUIA_Selected, (xbid_gamepad->Buttons & XBID_GAMEPAD_RIGHT_SHOULDER));
+                                            set(gui->GamepadObject_left_thumb, MUIA_Selected, (xbid_gamepad->Buttons & XBID_GAMEPAD_LEFT_THUMB));
+                                            set(gui->GamepadObject_right_thumb, MUIA_Selected, (xbid_gamepad->Buttons & XBID_GAMEPAD_RIGHT_THUMB));
+                                            set(gui->GamepadObject_dpad_left, MUIA_Selected, (xbid_gamepad->Buttons & XBID_GAMEPAD_DPAD_LEFT));
+                                            set(gui->GamepadObject_dpad_right, MUIA_Selected, (xbid_gamepad->Buttons & XBID_GAMEPAD_DPAD_RIGHT));
+                                            set(gui->GamepadObject_dpad_up, MUIA_Selected, (xbid_gamepad->Buttons & XBID_GAMEPAD_DPAD_UP));
+                                            set(gui->GamepadObject_dpad_down, MUIA_Selected, (xbid_gamepad->Buttons & XBID_GAMEPAD_DPAD_DOWN));
+                                            set(gui->GamepadObject_button_back, MUIA_Selected, (xbid_gamepad->Buttons & XBID_GAMEPAD_BACK));
+                                            set(gui->GamepadObject_button_start, MUIA_Selected, (xbid_gamepad->Buttons & XBID_GAMEPAD_START));
 
-                                            set(gui->GamepadObject_left_trigger, MUIA_Gauge_Current, (arosx_gamepad->LeftTrigger));
-                                            set(gui->GamepadObject_right_trigger, MUIA_Gauge_Current, (arosx_gamepad->RightTrigger));
+                                            set(gui->GamepadObject_left_trigger, MUIA_Gauge_Current, (xbid_gamepad->LeftTrigger));
+                                            set(gui->GamepadObject_right_trigger, MUIA_Gauge_Current, (xbid_gamepad->RightTrigger));
 
-                                            if(arosx_gamepad->ThumbLX>=0x8000) {
-                                                set(gui->GamepadObject_left_stick_x, MUIA_Gauge_Current, (arosx_gamepad->ThumbLX-0x8000));
+                                            if(xbid_gamepad->ThumbLX>=0x8000) {
+                                                set(gui->GamepadObject_left_stick_x, MUIA_Gauge_Current, (xbid_gamepad->ThumbLX-0x8000));
                                             } else {
-                                                set(gui->GamepadObject_left_stick_x, MUIA_Gauge_Current, (0x8000+arosx_gamepad->ThumbLX));
+                                                set(gui->GamepadObject_left_stick_x, MUIA_Gauge_Current, (0x8000+xbid_gamepad->ThumbLX));
                                             }
 
-                                            if(arosx_gamepad->ThumbLY>=0x8000) {
-                                                set(gui->GamepadObject_left_stick_y, MUIA_Gauge_Current, (arosx_gamepad->ThumbLY-0x8000));
+                                            if(xbid_gamepad->ThumbLY>=0x8000) {
+                                                set(gui->GamepadObject_left_stick_y, MUIA_Gauge_Current, (xbid_gamepad->ThumbLY-0x8000));
                                             } else {
-                                                set(gui->GamepadObject_left_stick_y, MUIA_Gauge_Current, (0x8000+arosx_gamepad->ThumbLY));
+                                                set(gui->GamepadObject_left_stick_y, MUIA_Gauge_Current, (0x8000+xbid_gamepad->ThumbLY));
                                             }
 
-                                            if(arosx_gamepad->ThumbRX>=0x8000) {
-                                                set(gui->GamepadObject_right_stick_x, MUIA_Gauge_Current, (arosx_gamepad->ThumbRX-0x8000));
+                                            if(xbid_gamepad->ThumbRX>=0x8000) {
+                                                set(gui->GamepadObject_right_stick_x, MUIA_Gauge_Current, (xbid_gamepad->ThumbRX-0x8000));
                                             } else {
-                                                set(gui->GamepadObject_right_stick_x, MUIA_Gauge_Current, (0x8000+arosx_gamepad->ThumbRX));
+                                                set(gui->GamepadObject_right_stick_x, MUIA_Gauge_Current, (0x8000+xbid_gamepad->ThumbRX));
                                             }
 
-                                            if(arosx_gamepad->ThumbRY>=0x8000) {
-                                                set(gui->GamepadObject_right_stick_y, MUIA_Gauge_Current, (arosx_gamepad->ThumbRY-0x8000));
+                                            if(xbid_gamepad->ThumbRY>=0x8000) {
+                                                set(gui->GamepadObject_right_stick_y, MUIA_Gauge_Current, (xbid_gamepad->ThumbRY-0x8000));
                                             } else {
-                                                set(gui->GamepadObject_right_stick_y, MUIA_Gauge_Current, (0x8000+arosx_gamepad->ThumbRY));
+                                                set(gui->GamepadObject_right_stick_y, MUIA_Gauge_Current, (0x8000+xbid_gamepad->ThumbRY));
                                             }
                                         }
 
@@ -428,15 +428,15 @@ AROS_UFH0(void, nGUITask)
         }
         }
 
-        AROSXClass_RemEventHandler(arosxb, arosx_eventhook);
-        DeleteMsgPort(arosx_eventport);
+        XBIDClass_RemEventHandler(xbidb, xbid_eventhook);
+        DeleteMsgPort(xbid_eventport);
 
         FreeVec(gui);
 
         Forbid();
 
-        arosxc->GUITask = NULL;
-        --arosxb->Library.lib_OpenCnt;
+        xbidc->GUITask = NULL;
+        --xbidb->Library.lib_OpenCnt;
 
     }
 

@@ -1,7 +1,7 @@
 
 #include "debug.h"
 
-#include "arosx.class.h"
+#include "xbid.class.h"
 
 void nDebugMem(struct Library *ps, UBYTE *rptr, ULONG rptlen) {
     char  fmtstr[108];

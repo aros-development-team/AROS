@@ -17,7 +17,7 @@ TARGETDIR := $(AROS_TESTS)/controller
 #MM test-controller-hidlayout : workbench-hidds-controller-includes
 #MM test-controller-xinput : workbench-hidds-controller-includes
 
-USER_INCLUDES := -I$(SRCDIR)/$(CURDIR)/include -I$(TARGETDIR)/$(AROS_DIR_DEVELOPER)/$(AROS_DIR_INCLUDE) -I$(SRCDIR)/rom/usb/classes/hid -I$(SRCDIR)/rom/usb/classes/arosx
+USER_INCLUDES := -I$(SRCDIR)/$(CURDIR)/include -I$(TARGETDIR)/$(AROS_DIR_DEVELOPER)/$(AROS_DIR_INCLUDE) -I$(SRCDIR)/rom/usb/classes/hid -I$(SRCDIR)/rom/usb/classes/xbid
 
 # The simulated controller driver: a public class derived from CLID_Hidd_Controller
 VPAD_FILES := virtualpad_init virtualpad virtualpad_profiles
