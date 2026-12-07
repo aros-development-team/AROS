@@ -802,6 +802,63 @@ static void t_fpu_unset_vector()
     OK();
 }
 
+/* Odd VBR: engKeepLineF() and engEnterHandler() must address the same
+   masked vector slot (VBR & ~1) + vector * 4 that Moira uses. */
+static void t_fpu_odd_vbr()
+{
+    TEST("FPU odd VBR: Line-F step undo and host-entered handler");
+    struct M68KEmuLibBase base = {};
+    TestDomain d = {};
+    auto *ctx = with_fpu(&base, &d);
+    CHK(ctx, "ctx null");
+    const UWORD program[] = {0xF200, 0, 0x4E71, 0x4E71};
+    const UWORD rte[] = {0x4E73, 0x4E71};
+    ULONG entry = words(ctx, program, 4);
+    ULONG rte_at = words(ctx, rte, 2);
+    ULONG vbr = M68KEmu_HeapAlloc(ctx, 256, 0);
+    CHK(entry && rte_at && vbr, "alloc failed");
+    UBYTE table[256] = {};
+    ULONG ssp = ctx->stack_top, usp = ctx->stack_top - 512;
+    m68k_gil_obtain(ctx);
+    ctx->running = TRUE;
+    {
+        FPUCheckCPU cpu(ctx);
+        cpu.setModel(Model::M68LC040);
+        cpu.reset();
+        cpu.setVBR(vbr | 1U);
+        cpu.setSR(0x0000);
+        cpu.setA(7, usp);
+        cpu.setISP(ssp);
+        cpu.setA(2, 0x3000);
+        for (unsigned i = 0; i < 256; i += 4)
+            m68k_write32(ctx, vbr + i, 0x00F00000 + i);
+        m68k_write32(ctx, vbr + 11 * 4, 0x00012345);
+        m68k_write32(ctx, vbr + 48 * 4, rte_at);
+        m68k_write32(ctx, vbr + 49 * 4, 0xAABBCCDDu);
+        memcpy(table, ctx->mem + vbr, 256);
+
+        /* 1. engKeepLineF(): must temporarily redirect masked slot 11 (not slot 11 + 1)
+              and restore the whole vector table intact afterwards. */
+        ULONG attempts = d.fpu_attempts;
+        cpu.engSetPC(entry);
+        fpu_fallback(cpu);
+        CHK(d.fpu_attempts == attempts + 1 && d.fpu_count == attempts + 1,
+            "odd VBR Line-F step did not complete");
+        CHK(cpu.getPC0() == entry + 4 && !ctx->last_exc && !cpu.vector_jumps,
+            "odd VBR Line-F step took an exception or wrong PC");
+        CHK(!memcmp(table, ctx->mem + vbr, 256),
+            "odd VBR Line-F step corrupted vector table");
+
+        /* 2. engEnterHandler(): must read masked slot 48 (rte_at), not shifted
+              bytes ending in 0xAA from slot 49. */
+        cpu.engEnterHandler(48, entry, 0xF292);
+        CHK(!ctx->eng_fault && !ctx->faulted && cpu.getPC() == rte_at,
+            "odd VBR engEnterHandler read wrong vector slot");
+    }
+    M68KEmu_DestroyContext(ctx);
+    OK();
+}
+
 /* ---- the tests ------------------------------------------------------------ */
 
 void t_decline_42()
@@ -954,6 +1011,7 @@ int main()
     t_fpu_exception_exits();
     t_fpu_step_undo();
     t_fpu_unset_vector();
+    t_fpu_odd_vbr();
     printf("%d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
 }

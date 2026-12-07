@@ -339,6 +339,142 @@ static void t_input_callback()
     OK();
 }
 
+void t_odd_vbr_vectors()
+{
+    TEST("Odd VBR: willExecute masks bit 0 for all vector slots");
+    struct M68KEmuLibBase base = {};
+    auto *ctx = M68KEmu_CreateContext(&base);
+    CHK(ctx, "ctx null");
+
+    ULONG vbr = M68KEmu_HeapAlloc(ctx, 256, 0);
+    ULONG code = M68KEmu_HeapAlloc(ctx, 64, 0);
+    CHK(vbr && code, "alloc failed");
+    memset(ctx->mem + vbr, 0, 256);
+    ULONG exit_at = code + 48;
+    m68k_write16(ctx, exit_at, 0x4E71);               /* NOP sentinel */
+    m68k_write16(ctx, M68KEMU_RTE_ADDR, 0x4E73);      /* RTE */
+    m68k_write16(ctx, M68KEMU_FAULT_STUB, 0x4E75);    /* RTS */
+
+    /* Helper: run one short 68k sequence in supervisor mode with VBR = vbr | 1. */
+    auto run_with_odd_vbr = [&](const UWORD *prog, size_t nwords, bool &faulted, ULONG &last_exc) -> ULONG {
+        for (size_t i = 0; i < nwords; ++i)
+            m68k_write16(ctx, code + static_cast<ULONG>(i) * 2, prog[i]);
+        ctx->faulted = FALSE;
+        ctx->last_exc = 0;
+        ctx->running = TRUE;
+        AROSMoira cpu(ctx);
+        cpu.setModel(Model::M68020);
+        cpu.reset();
+        cpu.setVBR(vbr | 1U);
+        cpu.setSR(0x2000);
+        ULONG sp = ctx->stack_top - 16;
+        m68k_write32(ctx, sp, exit_at);
+        cpu.setA(7, sp);
+        cpu.engSetPC(code);
+        for (int step = 0; step < 64 && !ctx->faulted; ++step)
+        {
+            ULONG pc = cpu.getPC0();
+            if (pc == exit_at)
+                break;
+            if (pc == M68KEMU_FAULT_STUB)
+            {
+                ctx->faulted = TRUE;
+                break;
+            }
+            cpu.execute();
+        }
+        faulted = ctx->faulted != FALSE;
+        last_exc = ctx->last_exc;
+        return cpu.getD(0);
+    };
+
+    /* 1. Unimplemented 68040 MOVEC TC,D0 (vector 4): writes RTE to masked slot 4,
+          leaves adjacent slot 5 sentinel untouched, sets D0 = 0 and continues. */
+    m68k_write32(ctx, vbr + 4 * 4, 0);
+    m68k_write32(ctx, vbr + 5 * 4, 0xAABBCCDDu);
+    const UWORD movec_prog[] = { 0x70FF, 0x4E7A, 0x0003, 0x5E80, 0x4E75 }; /* MOVEQ #-1,D0; MOVEC TC,D0; ADDQ.L #7,D0; RTS */
+    bool faulted = false;
+    ULONG last_exc = 0;
+    ULONG d0 = run_with_odd_vbr(movec_prog, 5, faulted, last_exc);
+    CHK(!faulted && d0 == 7 &&
+        m68k_read32(ctx, vbr + 4 * 4) == M68KEMU_RTE_ADDR &&
+        m68k_read32(ctx, vbr + 5 * 4) == 0xAABBCCDDu,
+        "odd VBR MOVEC wrote wrong slot or corrupted adjacent slot");
+
+    /* 2. 68040 CPUSHA BC F-line (vector 11): writes RTE to masked slot 11,
+          leaves slot 12 sentinel untouched, continues cleanly. */
+    m68k_write32(ctx, vbr + 11 * 4, 0);
+    m68k_write32(ctx, vbr + 12 * 4, 0xAABBCCDDu);
+    const UWORD cpush_prog[] = { 0x7009, 0xF4F8, 0x5280, 0x4E75 }; /* MOVEQ #9,D0; CPUSHA BC; ADDQ.L #1,D0; RTS */
+    d0 = run_with_odd_vbr(cpush_prog, 4, faulted, last_exc);
+    CHK(!faulted && d0 == 10 &&
+        m68k_read32(ctx, vbr + 11 * 4) == M68KEMU_RTE_ADDR &&
+        m68k_read32(ctx, vbr + 12 * 4) == 0xAABBCCDDu,
+        "odd VBR CPUSHA wrote wrong slot or corrupted adjacent slot");
+
+    /* 3. Unhandled ILLEGAL (vector 4): with slot 4 == 0 and non-zero adjacent slot 5,
+          willExecute must see vec == 0 at masked slot 4 and write M68KEMU_FAULT_STUB there. */
+    m68k_write32(ctx, vbr + 4 * 4, 0);
+    m68k_write32(ctx, vbr + 5 * 4, 0xAABBCCDDu);
+    const UWORD ill_prog[] = { 0x4AFC, 0x4E75 }; /* ILLEGAL; RTS */
+    run_with_odd_vbr(ill_prog, 2, faulted, last_exc);
+    CHK(faulted && last_exc == 4 &&
+        m68k_read32(ctx, vbr + 4 * 4) == M68KEMU_FAULT_STUB &&
+        m68k_read32(ctx, vbr + 5 * 4) == 0xAABBCCDDu,
+        "odd VBR ILLEGAL missed zero masked slot or corrupted slot 5");
+
+    /* 4. Unhandled TRAP #0 (vector 32): with slot 32 == 0 and non-zero adjacent slot 33,
+          willExecute's generic vec == 0 branch must write M68KEMU_FAULT_STUB to masked slot 32. */
+    m68k_write32(ctx, vbr + 32 * 4, 0);
+    m68k_write32(ctx, vbr + 33 * 4, 0xAABBCCDDu);
+    const UWORD trap_prog[] = { 0x4E40, 0x4E75 }; /* TRAP #0; RTS */
+    run_with_odd_vbr(trap_prog, 2, faulted, last_exc);
+    CHK(faulted && last_exc == 32 &&
+        m68k_read32(ctx, vbr + 32 * 4) == M68KEMU_FAULT_STUB &&
+        m68k_read32(ctx, vbr + 33 * 4) == 0xAABBCCDDu,
+        "odd VBR TRAP #0 missed zero masked slot or corrupted slot 33");
+
+    /* 5. Model::M68000 ignores VBR even if reg.vbr is nonzero (e.g. setModel without reset):
+          willExecute must address vector 32 at base 0 and leave vbr + 32*4 untouched. */
+    m68k_write32(ctx, 32 * 4, 0);
+    m68k_write32(ctx, vbr + 32 * 4, 0x11223344u);
+    {
+        for (size_t i = 0; i < 2; ++i)
+            m68k_write16(ctx, code + static_cast<ULONG>(i) * 2, trap_prog[i]);
+        ctx->faulted = FALSE;
+        ctx->last_exc = 0;
+        ctx->running = TRUE;
+        AROSMoira cpu(ctx);
+        cpu.setModel(Model::M68000);
+        cpu.reset();
+        cpu.setVBR(vbr);
+        cpu.setSR(0x2000);
+        ULONG sp = ctx->stack_top - 16;
+        m68k_write32(ctx, sp, exit_at);
+        cpu.setA(7, sp);
+        cpu.engSetPC(code);
+        for (int step = 0; step < 32 && !ctx->faulted; ++step)
+        {
+            ULONG pc = cpu.getPC0();
+            if (pc == exit_at)
+                break;
+            if (pc == M68KEMU_FAULT_STUB)
+            {
+                ctx->faulted = TRUE;
+                break;
+            }
+            cpu.execute();
+        }
+        CHK(ctx->faulted && ctx->last_exc == 32 &&
+            m68k_read32(ctx, 32 * 4) == M68KEMU_FAULT_STUB &&
+            m68k_read32(ctx, vbr + 32 * 4) == 0x11223344u,
+            "68000 TRAP #0 used reg.vbr instead of base 0");
+    }
+
+    M68KEmu_DestroyContext(ctx);
+    OK();
+}
+
 int main()
 {
     printf("m68kemu Moira execution tests\n");
@@ -351,6 +487,7 @@ int main()
     t_exec_high_ram();
     t_custom_autovector();
     t_input_callback();
+    t_odd_vbr_vectors();
     printf("\n%d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
 }

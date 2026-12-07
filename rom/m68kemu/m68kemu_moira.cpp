@@ -416,6 +416,13 @@ public:
         return LineFStep::COMPLETED;
     }
 
+    /* Match Moira::jumpToVector(): 68000 ignores VBR, later models mask bit 0. */
+    u32 vectorSlot(ULONG vector) const
+    {
+        u32 vbr = cpuModel == Model::M68000 ? 0 : (getVBR() & ~1u);
+        return vbr + static_cast<u32>(vector) * 4;
+    }
+
     /* Called from willExecute() before Moira's Line-F entry, for a step
        that completed or failed. Keep what engFallback() needs to take the
        entry back, and point vector 11 at the host's RTE for its duration:
@@ -435,7 +442,7 @@ public:
         linef.frame_kept = m68k_in_mem(ctx, linef.frame_at, 8);
         if (linef.frame_kept)
             memcpy(linef.frame, ctx->mem + linef.frame_at, 8);
-        linef.vector_at = getVBR() + 11 * 4;
+        linef.vector_at = vectorSlot(11);
         linef.vector = m68k_read32(ctx, linef.vector_at);
         m68k_write32(ctx, linef.vector_at, M68KEMU_RTE_ADDR);
     }
@@ -557,7 +564,7 @@ public:
      */
     void engEnterHandler(ULONG vector, ULONG pc, u16 opcode)
     {
-        u32 handler = m68k_read32(ctx, getVBR() + vector * 4);
+        u32 handler = m68k_read32(ctx, vectorSlot(vector));
 
         if (!handler)
             handler = M68KEMU_FAULT_STUB;
@@ -1084,7 +1091,8 @@ public:
         if (exc != M68kException::LINEA)
         {
             /* a program may point VBR at its own table (CPU probes do) */
-            ULONG vec = m68k_read32(ctx, getVBR() + (ULONG)vector * 4);
+            ULONG slot = vectorSlot(static_cast<ULONG>(vector));
+            ULONG vec = m68k_read32(ctx, slot);
 
             ctx->last_exc = (ULONG)exc;
             ctx->last_exc_pc = getPC0();
@@ -1111,10 +1119,10 @@ public:
                         setPC0(next);
                         setPC(next + 2);
                     }
-                    m68k_write32(ctx, getVBR() + (ULONG)vector * 4, M68KEMU_RTE_ADDR);
+                    m68k_write32(ctx, slot, M68KEMU_RTE_ADDR);
                 }
                 else
-                    m68k_write32(ctx, getVBR() + (ULONG)vector * 4, M68KEMU_FAULT_STUB);
+                    m68k_write32(ctx, slot, M68KEMU_FAULT_STUB);
             }
             /* The 68040 cache instructions trap as F-line in the core: there
                are no caches to flush, so CINV and CPUSH do nothing, and
@@ -1123,9 +1131,9 @@ public:
             else if (exc == M68kException::LINEF &&
                      (vec == 0 || vec == M68KEMU_RTE_ADDR || vec == M68KEMU_SKIP4_STUB || vec == M68KEMU_FAULT_STUB) &&
                      emulate040(getPC0()))
-                m68k_write32(ctx, getVBR() + (ULONG)vector * 4, M68KEMU_RTE_ADDR);
+                m68k_write32(ctx, slot, M68KEMU_RTE_ADDR);
             else if (vec == 0)
-                m68k_write32(ctx, getVBR() + (ULONG)vector * 4, M68KEMU_FAULT_STUB);
+                m68k_write32(ctx, slot, M68KEMU_FAULT_STUB);
 
             if (ctx->trace_calls && ctx->trace_exc < 40)
             {
@@ -1149,10 +1157,10 @@ public:
                         (unsigned)m68k_read32(ctx, getA(7) + 16), (unsigned)m68k_read32(ctx, getA(7) + 20));
                     bug("[m68kemu]   SR %04x vectors 2-15:", (unsigned)getSR());
                     for (i = 2; i < 16; i++)
-                        bug(" %08x", (unsigned)m68k_read32(ctx, i * 4));
+                        bug(" %08x", static_cast<unsigned>(m68k_read32(ctx, vectorSlot(i))));
                     bug("\n");
                     {
-                        ULONG h = m68k_read32(ctx, vector * 4);
+                        ULONG h = m68k_read32(ctx, slot);
                         bug("[m68kemu]   handler %08x:", (unsigned)h);
                         for (i = 0; i < 16; i++)
                             bug(" %04x", (unsigned)m68k_read16(ctx, h + i * 2));

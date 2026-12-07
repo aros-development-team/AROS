@@ -389,7 +389,8 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
 
 ### Other Exceptions (willExecute, non-LINEA)
 
-The vector is read through VBR (programs may install their own table).
+The vector is read where the core reads it, `vectorSlot()`: VBR with bit 0
+clear, base 0 on a 68000 (programs may install their own table).
 
 - **ILLEGAL on MOVEC** (`0x4E7A`/`0x4E7B`) with no program handler: the
   instruction is skipped and the destination register reads 0, as an MMU that is
