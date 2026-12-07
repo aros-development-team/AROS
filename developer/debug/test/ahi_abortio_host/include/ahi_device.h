@@ -2,7 +2,7 @@
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
     Author: Michele Dipace (@kaffeine1)
 
-    Host-only fields referenced by the extracted AbortIO and TermIO sections.
+    Host-only fields referenced by the extracted device commands.
 */
 
 #ifndef AHI_ABORTIO_HOST_DEVICE_H
@@ -26,6 +26,7 @@ struct AHIRequest {
     struct IOStdReq ahir_Std;
     IPTR ahir_Extras;
     ULONG ahir_Type;
+    ULONG ahir_Frequency;
     struct AHIRequest *ahir_Link;
 };
 
@@ -44,15 +45,23 @@ struct Voice {
 };
 
 struct AHIAudioCtrl;
-struct AHIAudioCtrlDrv;
 struct Library;
 
+struct AHIAudioCtrlDrv {
+    int32_t ahiac_PlayerFreq;
+};
+
 struct AHIPrivAudioCtrl {
+    struct AHIAudioCtrlDrv ac;
     struct Library *ahiac_SubLib;
 };
 
 struct SignalSemaphore {
     UBYTE unused;
+};
+
+struct Task {
+    ULONG signals;
 };
 
 struct AHIDevUnit {
@@ -64,6 +73,8 @@ struct AHIDevUnit {
     struct MinList WaitingList;
     struct Voice *Voices;
     struct AHIAudioCtrl *AudioCtrl;
+    struct Task *Master;
+    BYTE SampleSignal;
     UBYTE Sounds[MAXSOUNDS];
 };
 
