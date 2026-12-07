@@ -233,6 +233,21 @@ static UQUAD p4_ReadTime(void)
 }
 
 /*
+ * An earlier boot stage may leave a peripheral mapped to a line AROS
+ * assigns to a different device. Clear every inherited route before
+ * enabling interrupts, with the IPI as the only initial source.
+ */
+static void p4_InitInterruptRoutes(unsigned int hart)
+{
+    unsigned int source;
+
+    for (source = 0; source < P4_SMP_INTMTX_SOURCES; source++)
+        p4_w32(P4_SMP_INTMTX_ROUTE(hart, source),
+               source == P4_SMP_IPI_SOURCE(hart) ? P4_SMP_IPI_LINE : 0);
+    fence();
+}
+
+/*
  * RVI_StartCPU: start hart 1 from internal SRAM (__p4_smp_entry,
  * secondary_smp.S) with the release sequence ESP-IDF uses. It sees only
  * its inter-hart interrupt.
@@ -240,7 +255,6 @@ static UQUAD p4_ReadTime(void)
 static int p4_StartCPU(uint32_t cpu, tls_t *tls)
 {
     unsigned long mtvec;
-    unsigned int s;
 
     if (cpu >= P4_HARTS)
         return -1;
@@ -257,9 +271,7 @@ static int p4_StartCPU(uint32_t cpu, tls_t *tls)
     krnP4CacheWritebackData(tls, sizeof(*tls));
     krnP4SyncCode(__p4_smp_entry, __p4_smp_entry_end - __p4_smp_entry);
 
-    for (s = 0; s < P4_SMP_INTMTX_SOURCES; s++)
-        p4_w32(P4_SMP_INTMTX_ROUTE(cpu, s),
-               s == P4_SMP_IPI_SOURCE(cpu) ? P4_SMP_IPI_LINE : 0);
+    p4_InitInterruptRoutes(cpu);
     p4_w32(P4_SMP_IPI_FROM(cpu), 0);
     __p4_ipi_work[cpu] = 0;
 
@@ -301,7 +313,7 @@ void krnP4PlatformHooks(void)
 
     p4_w32(P4_SMP_IPI_FROM(0), 0);
     __p4_ipi_work[0] = 0;
-    p4_w32(P4_SMP_INTMTX_ROUTE(0, P4_SMP_IPI_SOURCE(0)), P4_SMP_IPI_LINE);
+    p4_InitInterruptRoutes(0);
     krnCLICEnable(P4_SMP_IPI_LINE, 0);
 }
 
