@@ -1,0 +1,77 @@
+
+include $(SRCDIR)/config/aros.cfg
+
+%set_archincludes mainmmake=kernel-kernel maindir=rom/kernel \
+  modname=kernel pri=10 arch=virt-riscv \
+  includes="-I$(SRCDIR)/$(CURDIR)"
+
+%get_archincludes modname=kernel \
+    includeflag=TARGET_KERNEL_INCLUDES maindir=rom/kernel
+
+%get_archincludes modname=exec \
+    includeflag=TARGET_EXEC_INCLUDES maindir=rom/exec
+
+PRIV_KERNEL_INCLUDES = \
+    $(TARGET_KERNEL_INCLUDES) \
+	-I$(SRCDIR)/rom/kernel \
+	$(TARGET_EXEC_INCLUDES) \
+	-I$(SRCDIR)/rom/exec
+
+# Platform files; a name shared with rom/kernel replaces that file
+# (kernel_debug, maygetchar)
+CFILES := \
+        kernel_startup \
+        kernel_console \
+        kernel_debug \
+        kernel_timer \
+        kernel_tests \
+        maygetchar
+
+AFILES := \
+        startup
+
+# One static image, no loader or package: everything exec needs to come
+# up, scanned for romtags in place (kernel_startup.c). task.resource
+# opens utility.library at coldstart.
+BSP_RES  := kernel task
+BSP_LIBS := exec utility
+
+BSP_KOBJS := \
+    $(addprefix $(KOBJSDIR)/, $(addsuffix _resource.o, $(BSP_RES))) \
+    $(addprefix $(KOBJSDIR)/, $(addsuffix _library.o, $(BSP_LIBS)))
+
+#MM kernel-virt-riscv: kernel-kernel-kobj kernel-exec-kobj kernel-task-kobj kernel-utility-kobj
+#MM
+kernel-virt-riscv: $(OSGENDIR)/boot/core.elf
+		$(Q)$(NOP)
+
+#MM- kernel-virt-riscv-quick: kernel-kernel-kobj-quick kernel-exec-kobj-quick kernel-task-kobj-quick kernel-utility-kobj-quick kernel-virt-riscv
+
+ELFCORELIBS := -L$(AROS_LIB) -larossupport -lautoinit -lamiga -llibinit -lstdc.static
+ifeq ("$(AROS_TOOLCHAIN)","gnu")
+ELFCORELIBS += -L$(CROSSTOOLSDIR)/lib/gcc/$(AROS_TARGET_CPU)-aros/$(TARGET_GCC_VER) -lgcc
+endif
+
+# Kept unstripped (QEMU loads the ELF; the symbols serve a crash dump)
+$(OSGENDIR)/boot/core.elf: $(BSP_KOBJS) $(SRCDIR)/$(CURDIR)/ldscript.lds
+		@$(ECHO) "Creating   $@"
+		%mkdirs_q $(OSGENDIR)/boot
+		@$(KERNEL_LD) -Map $(OSGENDIR)/boot/core.map -T $(SRCDIR)/$(CURDIR)/ldscript.lds -o $@ $(filter %.o,$^) $(ELFCORELIBS)
+
+#MM kernel-kernel-virt-riscv : includes
+
+# The virt platform builds the native RISC-V code (riscv-native).
+#MM- kernel-kernel-virt : kernel-kernel-native-riscv
+#MM- kernel-kernel-virt-quick : kernel-kernel-native-riscv-quick
+#MM- kernel-kernel-virt-linklib : kernel-kernel-native-riscv-linklib
+#MM- kernel-kernel-virt-set-archincludes : kernel-kernel-native-riscv-set-archincludes
+
+USER_INCLUDES := $(PRIV_KERNEL_INCLUDES) -I$(GENINCDIR) -I$(AROS_DEVELOPER)/include
+USER_AFLAGS := $(PRIV_KERNEL_INCLUDES) -I$(GENINCDIR)
+USER_CPPFLAGS += -DAROS_ARCHITECTURE="\"$(AROS_TARGET_PLATFORM)\""
+
+%build_archspecific \
+  mainmmake=kernel-kernel modname=kernel maindir=rom/kernel arch=virt-riscv \
+  files="$(CFILES)" asmfiles="$(AFILES)" compiler=kernel
+
+%common
