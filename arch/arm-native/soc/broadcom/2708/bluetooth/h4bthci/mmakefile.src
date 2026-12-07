@@ -18,7 +18,8 @@ FILES := h4bthci_device h4bthci_unit
 
 USER_INCLUDES := -I$(SRCDIR)/rom/bluetooth/stack/include
 
-#MM kernel-h4bthci-bcm2708 : kernel-bluetooth-library-includes kernel-pl011bt-bcm2708-includes
+#MM kernel-h4bthci-bcm2708 : kernel-bluetooth-library-includes kernel-pl011bt-bcm2708-includes \
+#MM     kernel-bcm7271bt-bcm2712-includes
 
 %build_module mmake=kernel-h4bthci-bcm2708 \
     modname=h4bthci modtype=device \

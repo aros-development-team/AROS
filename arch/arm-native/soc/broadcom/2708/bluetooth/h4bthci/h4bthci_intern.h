@@ -15,7 +15,8 @@
 /*
  * The Bluetooth stack talks to HCI devices in DEVS:Bluetooth; upstream ships
  * one, vbthci, and it is virtual. This is the other kind: a real controller,
- * reached over the PL011 that pl011bt.resource beside this one owns.
+ * reached over the PL011 that pl011bt.resource beside this one owns, or on a
+ * BCM2712 the UARTA that bcm7271bt.resource owns.
  *
  * The division of labour is the one that resource's README already states and
  * this file does not revisit. Everything below the HCI boundary -- pin muxing,
