@@ -49,6 +49,8 @@ struct M68KEmuContext
     struct SignalSemaphore gil;
 #endif
     ULONG pubports[16];     /* the program's AddPort()ed ports: none here */
+    struct { ULONG base; } *m68klibs; /* no guest libraries in this fixture */
+    UWORD num_m68klibs;
 };
 struct TestCPU { ULONG d[8], a[8]; };
 #define THUNK_A(n) (((struct TestCPU *)cpu)->a[n])

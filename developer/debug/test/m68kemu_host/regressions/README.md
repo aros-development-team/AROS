@@ -1539,6 +1539,32 @@ checks do not set up a whole ExecBase, run the CPU or any guest code, take a
 real lock, call exec, or qualify a complete library or application; in
 particular they do not show what a program does with the empty lists.
 
+## FindName on recorded 68k libraries
+
+Run from the repository root.
+
+```sh
+make -C developer/debug/test/m68kemu_host test-findname-m68klibs
+make -C developer/debug/test/m68kemu_host test-findname-m68klibs-sanitize
+```
+
+The runner extracts the Exec `FindName`, `OpenLibrary`, and `OldOpenLibrary`
+thunks and their guest memory accessors. The fixture supplies sample disk
+and `AddLibrary()` records, guest library headers, and a projected Exec base.
+It checks exact matches by live `ln_Name`, case and prefix mismatches, a renamed
+node, and missing or unterminated names. Hits preserve the guest library
+open counts, tail dispatch state, and guest list links. A lookup beyond the
+old 16-record capacity uses a pointer-backed fixture. The same tests check
+projected library fallback and the existing reopen behavior, including path,
+case, and version handling.
+
+The plain target is part of `make test`. Pass
+`FINDNAME_M68KLIBS_ARGS='--source-root /path/to/AROS'` to either target to
+use source from a different tree. All checks run on either source. Use
+`--prepare-only --build-dir /tmp/findname-m68klibs` to inspect the extracted
+sources without compiling. The fixture records guest tail dispatch requests
+without running 68k code.
+
 ## ExecBase ThisTask handoffs
 
 Run from the repository root.

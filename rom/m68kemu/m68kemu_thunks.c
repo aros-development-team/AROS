@@ -2314,14 +2314,33 @@ static IPTR thunk_exec_FindName(struct M68KEmuContext *ctx, void *cpu)
     CONST_STRPTR name;
     struct Node *node;
 
-    /* The lists in the fake ExecBase hold nothing; a program that looks a
-       library up there instead of opening it (SysInfo: expansion.library)
-       gets the thunked base. Devices and resources have no m68k base. */
     if (m68k_list == ctx->m68k_sysbase + M68K_EXECBASE_LIBLIST)
     {
-        name = (CONST_STRPTR)m68k_to_host(ctx, THUNK_A(1));
-        return name ? (IPTR)M68KEmu_OpenLibrary(ctx, (const char *)name) : 0;
+        ULONG query_addr = THUNK_A(1);
+        const char *query = m68k_to_host(ctx, query_addr);
+        const char *end;
+        ULONG len;
+
+        if (!query || !(end = memchr(query, 0, ctx->mem_size - query_addr)))
+            return 0;
+        len = (ULONG)(end - query) + 1;
+
+        /* Registered 68k libraries are kept off the projected LibList.
+           FindName matches the live ln_Name, including its terminator.
+           The recorded basename is the key for OpenLibrary's reopen path. */
+        for (UWORD i = 0; i < ctx->num_m68klibs; i++)
+        {
+            ULONG base = ctx->m68klibs[i].base;
+            ULONG node_name = m68k_read32(ctx, base + M68K_LIB_LNNAME);
+
+            if (m68k_in_mem(ctx, node_name, len) &&
+                memcmp(ctx->mem + node_name, query, len) == 0)
+                return base;
+        }
+        /* Preserve the fallback for libraries provided by the bridge. */
+        return (IPTR)M68KEmu_OpenLibrary(ctx, query);
     }
+    /* The bridge has no registry of guest devices or resources. */
     if (m68k_list == ctx->m68k_sysbase + M68K_EXECBASE_DEVICELIST ||
         m68k_list == ctx->m68k_sysbase + M68K_EXECBASE_RESOURCELIST)
         return 0;

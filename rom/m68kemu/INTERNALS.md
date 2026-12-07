@@ -766,7 +766,12 @@ The library tables together hold 405 entries.
   `CacheClearU` no-op;
   `CacheControl` keeps the bits in `ctx->cacr`
 - Lists: `Insert`..`Enqueue`, `NewMinList`, `FindName` in the program's memory (`FindName` on
-  the ExecBase `LibList` opens the named library and returns its base; on
+  the ExecBase `LibList` first compares the whole name, case sensitive as exec
+  does, with the node names of the 68k libraries the program loaded from disk
+  or added with `AddLibrary()`, and returns a matching base without opening it:
+  no open count, no init; with no match it falls back to `M68KEmu_OpenLibrary()`,
+  the lookup `OpenLibrary` uses, which returns the thunked base of a library the
+  bridge provides, set up on first use, or 0; on
   `DeviceList`/`ResourceList` it returns 0, since those have no m68k base; on
   `PortList` it is the `FindPort` thunk and on `SemaphoreList` the
   `FindSemaphore` thunk: the program's own first, then exec's, which take
