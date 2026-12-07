@@ -257,6 +257,7 @@
  * Address from ESP-IDF's esp32p4.rom.ld.
  */
 #define P4_ROM_GET_RESET_REASON 0x4FC00018UL
+#define P4_ROM_SOFTWARE_RESET   0x4FC00094UL
 
 /*
  * Internal SRAM, as the address map sees it. How much of this the kernel

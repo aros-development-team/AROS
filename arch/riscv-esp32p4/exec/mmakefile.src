@@ -2,10 +2,10 @@
 include $(SRCDIR)/config/aros.cfg
 include $(SRCDIR)/arch/riscv-esp32p4/board/board.mk
 
-# Only the cache maintenance is the ESP32-P4's own (cpu_init.c); the idle
-# task, SuperState() and exec's SMP support come from riscv-native.
+# Cache maintenance and cold reset are platform-specific. The idle task,
+# SuperState() and SMP support come from riscv-native.
 CFILES          := \
-        cpu_init
+        cpu_init platform_init
 
 #MM- kernel-exec-esp32p4 : kernel-exec-native-riscv
 #MM- kernel-exec-esp32p4-quick : kernel-exec-native-riscv-quick

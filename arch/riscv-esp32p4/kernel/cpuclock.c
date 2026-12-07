@@ -43,7 +43,7 @@
  * Bounded, because a bring-up step that can hang is worse than one that
  * reports failure, and this one runs before there is anything to report with.
  */
-static int p4_clk_commit(void)
+P4_SRAMCODE static int p4_clk_commit(void)
 {
     unsigned int spin = 100000;
 
@@ -56,14 +56,14 @@ static int p4_clk_commit(void)
     return spin != 0;
 }
 
-static void p4_set_field(unsigned long reg, unsigned long mask,
+P4_SRAMCODE static void p4_set_field(unsigned long reg, unsigned long mask,
                          unsigned int shift, unsigned long value)
 {
     p4_w32(reg, (p4_r32(reg) & ~mask) | ((value << shift) & mask));
 }
 
 /* The dividers as the registers hold them, which is the value less one. */
-void krnP4CPUClockRead(struct P4CPUClock *out)
+P4_SRAMCODE void krnP4CPUClockRead(struct P4CPUClock *out)
 {
     unsigned long c0 = p4_r32(P4_CLKRST_ROOT_CLK_CTRL0);
     unsigned long c1 = p4_r32(P4_CLKRST_ROOT_CLK_CTRL1);
@@ -98,7 +98,7 @@ void krnP4CPUClockRead(struct P4CPUClock *out)
  * not attempt to verify the resulting frequency; the caller does that by
  * measurement, which is the only check that means anything here.
  */
-int krnP4CPUClockSet(unsigned int mhz)
+P4_SRAMCODE int krnP4CPUClockSet(unsigned int mhz)
 {
     unsigned int cpu_div, mem_div, apb_div;
     struct P4CPUClock now;
@@ -119,7 +119,8 @@ int krnP4CPUClockSet(unsigned int mhz)
         return 0;
 
     if (now.cpu_div == cpu_div && now.mem_div == mem_div
-        && now.apb_div == apb_div)
+        && now.sys_div == 1 && now.apb_div == apb_div
+        && !now.cpu_numerator && !now.cpu_denominator)
         return 1;
 
     if (cpu_div < now.cpu_div)
@@ -173,7 +174,40 @@ int krnP4CPUClockSet(unsigned int mhz)
 
     krnP4CPUClockRead(&now);
     return now.cpu_div == cpu_div && now.mem_div == mem_div
-           && now.apb_div == apb_div;
+           && now.sys_div == 1 && now.apb_div == apb_div
+           && !now.cpu_numerator && !now.cpu_denominator;
+}
+
+/*
+ * Retain the CPLL bootloader profile when possible. If the root is already
+ * different or a divider update failed, switch the mux to XTAL first and
+ * install the hardware's power-on ratios (40/20/20/10 MHz).
+ */
+P4_SRAMCODE int krnP4CPUClockReset(void)
+{
+    struct P4CPUClock now;
+
+    if (krnP4CPUClockSet(90))
+        return 1;
+
+    p4_set_field(P4_LP_CLKRST_HP_CLK_CTRL_R, P4_HP_ROOT_SRC_MASK, 0,
+                 P4_HP_ROOT_SRC_XTAL);
+    p4_w32(P4_CLKRST_ROOT_CLK_CTRL0, p4_r32(P4_CLKRST_ROOT_CLK_CTRL0) &
+           ~(P4_CPU_CLK_DIV_NUM_MASK | P4_CPU_CLK_DIV_NUMER_MASK |
+             P4_CPU_CLK_DIV_DENOM_MASK));
+    p4_set_field(P4_CLKRST_ROOT_CLK_CTRL1, P4_MEM_CLK_DIV_NUM_MASK,
+                 P4_MEM_CLK_DIV_NUM_SHIFT, 1);
+    p4_set_field(P4_CLKRST_ROOT_CLK_CTRL1, P4_SYS_CLK_DIV_NUM_MASK,
+                 P4_SYS_CLK_DIV_NUM_SHIFT, 0);
+    p4_set_field(P4_CLKRST_ROOT_CLK_CTRL2, P4_APB_CLK_DIV_NUM_MASK,
+                 P4_APB_CLK_DIV_NUM_SHIFT, 1);
+    if (!p4_clk_commit())
+        return 0;
+
+    krnP4CPUClockRead(&now);
+    return now.source == P4_HP_ROOT_SRC_XTAL && now.cpu_div == 1
+           && now.mem_div == 2 && now.sys_div == 1 && now.apb_div == 2
+           && !now.cpu_numerator && !now.cpu_denominator;
 }
 
 /*

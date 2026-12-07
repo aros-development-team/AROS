@@ -59,6 +59,9 @@ extern struct MemHeader *__esp32p4_mh_high;
 
 /* Stop a display scanout the previous firmware left running (kernel_quiesce.c) */
 void krnP4ScanoutQuiesce(void);
+void krnP4ScanoutStopBridge(void);
+void krnP4Reset(void) __attribute__((noreturn));
+int krnP4CPUClockReset(void);
 
 /* The SoC clock-tree root dividers, as read back from the registers. */
 unsigned char krnP4SupplyLevel(void);
