@@ -200,7 +200,7 @@ static void test_launches(void) {
     check(unlocks==2&&!caller_stream_closes,"failure releases directory locks and keeps caller streams");release(&ctx);
     reset(&ctx);ctx.wb_startup=&parent;
     check(setup_and_execute(&ctx,0x800,NULL,0,0,"io-fixture",9,&base)==17,"zero stack keeps direct route");
-    check(!creates&&executes==1&&messages_enqueued==1&&wb_done==1&&restores==1&&unlocks==1,"direct route ownership unchanged");release(&ctx);
+    check(!creates&&executes==1&&messages_enqueued==0&&wb_done==1&&restores==1&&unlocks==1,"direct route leaves wb_startup queuing to M68KEmu_Execute");release(&ctx);
     reset(&ctx);execbase_fail=1;
     check(setup_and_execute(&ctx,0x800,NULL,0,4096,NULL,0,&base)==-1&&!creates&&!executes,"early setup failure does not launch");release(&ctx);
     printf("GROUP launch: %u failed\n",failures-before);

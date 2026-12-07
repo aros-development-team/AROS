@@ -227,7 +227,10 @@ M68KEmu_Execute(ctx):
   9. Plant the SKIP4 (0x180) and FAULT (0x188) stubs, point vectors 2–47
      (except 10) at the FAULT stub, then plant the interrupt stub (0x140) and
      point the level 1–6 autovectors (25–30) at it; allocate the 8 KB interrupt stack
-  10. running = TRUE, low_guard = TRUE, m68k_gil_obtain()
+  10. running = TRUE, low_guard = TRUE, m68k_gil_obtain(); attach engine if
+      selected; if still running, m68k_wbstartup_queue() puts wb_startup on
+      pr_MsgPort (after all host setup DOS calls such as watchdog and chipset
+      settings have finished)
   11. while (ctx->running):
         record PC in pc_ring[512]
         raise the vertical blank (level 3) when due and not Disable()d

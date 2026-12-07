@@ -124,8 +124,11 @@ BOOL  m68k_eng_wait_idle(struct M68KEmuContext *ctx)
 BOOL  m68k_eng_wake_waiters(struct M68KEmuContext *) { return FALSE; }
 #endif
 void  m68k_planar_touch(struct M68KEmuContext *, ULONG, ULONG) {}
+#ifndef M68KEMU_HOST_CUSTOM_WBSTARTUP
+void  m68k_wbstartup_queue(struct M68KEmuContext *) {}
 void  m68k_watchdog_start(struct M68KEmuContext *) {}
 void  m68k_watchdog_stop(struct M68KEmuContext *) {}
+#endif
 void  m68k_sync_windowptr(struct M68KEmuContext *) {}
 void  m68k_dump_callring(struct M68KEmuContext *) {}
 BOOL  m68k_engine_map(struct M68KEmuContext *) { return TRUE; }

@@ -673,6 +673,18 @@ test-cx-objects-sanitize:
 
 .PHONY: test-cx-objects test-cx-objects-sanitize
 
+# WBStartup queued only after host setup DOS calls finish: ordinary fixture in test, sanitizer optional.
+WBRUN_ASYNCPKT_ARGS ?=
+test: test-wbrun-asyncpkt
+
+test-wbrun-asyncpkt:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_wbrun_asyncpkt.py" --cxx "$(CXX)" $(WBRUN_ASYNCPKT_ARGS)
+
+test-wbrun-asyncpkt-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_wbrun_asyncpkt.py" --cxx "$(CXX)" --sanitize $(WBRUN_ASYNCPKT_ARGS)
+
+.PHONY: test-wbrun-asyncpkt test-wbrun-asyncpkt-sanitize
+
 # 68k disk library search order, as lddemon's: ordinary fixture in test, sanitizer optional.
 LIBRARY_SEARCH_PATHS_ARGS ?=
 test: test-library-search-paths
