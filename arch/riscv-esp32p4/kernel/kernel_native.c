@@ -253,9 +253,14 @@ static int p4_StartCPU(uint32_t cpu, tls_t *tls)
     __p4_smp_boot[1] = (ULONG)(IPTR)tls;
     __p4_smp_boot[2] = (ULONG)(IPTR)cpu_Register;
     fence();
-    krnP4CacheWritebackData((void *)__p4_smp_boot, sizeof(__p4_smp_boot));
-    krnP4CacheWritebackData(tls, sizeof(*tls));
-    krnP4SyncCode(__p4_smp_entry, __p4_smp_entry_end - __p4_smp_entry);
+    if (krnP4CacheWritebackData((void *)__p4_smp_boot, sizeof(__p4_smp_boot)) !=
+            sizeof(__p4_smp_boot) ||
+        krnP4CacheWritebackData(tls, sizeof(*tls)) != sizeof(*tls) ||
+        !krnP4SyncCode(__p4_smp_entry, __p4_smp_entry_end - __p4_smp_entry))
+    {
+        krnP4PutStr("[smp] secondary entry cache synchronization failed\n");
+        return -1;
+    }
 
     for (s = 0; s < P4_SMP_INTMTX_SOURCES; s++)
         p4_w32(P4_SMP_INTMTX_ROUTE(cpu, s),

@@ -13,6 +13,8 @@
 #ifndef ESP32P4_HARDWARE_H
 #define ESP32P4_HARDWARE_H
 
+#include <stdint.h>
+
 #include "../board/board.h"
 
 /*
@@ -699,6 +701,33 @@
  * compiles.
  */
 #define P4_ALWAYS_INLINE __attribute__((always_inline)) static inline
+
+/* The bootloader configures how much of the high SRAM window is L2. */
+P4_ALWAYS_INLINE unsigned long p4_l2_cache_size(void)
+{
+    uint32_t conf = *(volatile uint32_t *)(P4_CACHE_BASE + P4_L2_CACHESIZE_CONF);
+
+    if (conf & P4_L2_CACHESIZE_512)
+        return 512 * 1024;
+    if (conf & P4_L2_CACHESIZE_256)
+        return 256 * 1024;
+    return 128 * 1024;
+}
+
+/* ROM cache maintenance entry points from both ESP32-P4 ROM link scripts. */
+#define P4_ROM_CACHE_INVALIDATE_ADDR 0x4FC003E4UL
+#define P4_ROM_CACHE_WRITEBACK_ADDR  0x4FC003F4UL
+
+/* Explicit ordering around ROM cache maintenance calls and code publication. */
+P4_ALWAYS_INLINE void p4_fence_rw(void)
+{
+    __asm__ volatile("fence rw, rw" ::: "memory");
+}
+
+P4_ALWAYS_INLINE void p4_fence_i(void)
+{
+    __asm__ volatile("fence.i" ::: "memory");
+}
 
 P4_ALWAYS_INLINE void p4_w32(unsigned long a, unsigned long v)
 {

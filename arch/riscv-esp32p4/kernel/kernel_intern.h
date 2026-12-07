@@ -86,8 +86,12 @@ int  krnTimerWait(unsigned long ticks);
 extern volatile unsigned long __esp32p4_ticks;
 
 /* Cache maintenance shared by Exec and the secondary-hart boot code. */
-void krnP4SyncCode(void *addr, unsigned long len);
-void krnP4CacheWritebackData(void *addr, unsigned long len);
+BOOL krnP4SyncCode(void *addr, unsigned long len);
+BOOL krnP4CacheClearAll(void);
+unsigned long krnP4CacheWritebackData(void *addr, unsigned long len);
+unsigned long krnP4CacheSyncData(void *addr, unsigned long len);
+unsigned long krnP4CacheCleanInvalidateData(void *addr, unsigned long len);
+unsigned long krnP4CacheInvalidateData(void *addr, unsigned long len);
 extern unsigned long __esp32p4_psram_size;
 
 /* Machine setup that has to happen before anything else (platform_init.c) */

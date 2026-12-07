@@ -31,25 +31,9 @@ struct MemHeader *__esp32p4_mh_high;
 
 static IPTR low_base, low_size, high_base, high_size;
 
-/*
- * How much of the top of SRAM the L2 cache is holding. Read from the
- * controller: the size is a software decision, and the software that
- * made it was the ROM, not this kernel.
- */
-static IPTR krnL2CacheSize(void)
-{
-    uint32_t conf = *(volatile uint32_t *)(P4_CACHE_BASE + P4_L2_CACHESIZE_CONF);
-
-    if (conf & P4_L2_CACHESIZE_512)
-        return 512 * 1024;
-    if (conf & P4_L2_CACHESIZE_256)
-        return 256 * 1024;
-    return 128 * 1024;
-}
-
 void krnRAMInit(void)
 {
-    IPTR l2 = krnL2CacheSize();
+    IPTR l2 = p4_l2_cache_size();
 
     /* Immediately above this image, up to the ROM's own variables */
     low_base = ((IPTR)__kernel_end + 15) & ~(IPTR)15;
@@ -106,7 +90,7 @@ void krnRAMInit(void)
 void krnRAMReport(void)
 {
     krnP4PutStr("[kernel] l2     ");
-    krnP4PutDec((uint32_t)(krnL2CacheSize() / 1024));
+    krnP4PutDec((uint32_t)(p4_l2_cache_size() / 1024));
     krnP4PutStr(" KB cache at the top of SRAM\n");
 
     krnP4PutStr("[kernel] heap   ");
