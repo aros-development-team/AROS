@@ -73,6 +73,9 @@ static BOOL m68k_init_struct(struct M68KEmuContext *ctx, ULONG tab, ULONG mem, U
             p += 3;
         }
         if (sz > 1 && (p & 1)) p++;
+        /* exec word aligns the place of WORD and LONG items that follow on;
+           an offset command says exactly where they go */
+        if (sz > 1 && kind < 2 && ((mem + off) & 1)) off++;
 
         /* the items of this command, and the place they go to */
         bytes = count * sz;
@@ -93,6 +96,13 @@ static BOOL m68k_init_struct(struct M68KEmuContext *ctx, ULONG tab, ULONG mem, U
         if (p & 1) p++;
     }
     return TRUE;
+}
+
+/* exec InitStruct() for the program: the table may write anywhere from mem
+   to the end of memory. */
+BOOL M68KEmu_InitStruct(struct M68KEmuContext *ctx, ULONG tab, ULONG mem)
+{
+    return m68k_init_struct(ctx, tab, mem, ctx->mem_size - mem);
 }
 
 /* The vectors of a function table, as exec's MakeFunctions() reads them:

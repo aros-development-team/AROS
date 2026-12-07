@@ -742,7 +742,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 
 | Table | Library | Entries | File |
 |-------|---------|---------|------|
-| `m68kemu_thunks_exec` | exec.library | 76 | `m68kemu_thunks.c` |
+| `m68kemu_thunks_exec` | exec.library | 86 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_dos` | dos.library | 70 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_intuition_manual` | intuition.library | 49 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_graphics_manual` | graphics.library | 44 | `m68kemu_thunks.c` |
@@ -779,7 +779,12 @@ The library tables together hold 405 entries.
   and cells (0x100-0x1BF) is refused whole, any other is copied to, so a vector
   the program may write with `MOVE.L` it may also copy to;
   `CacheClearU` no-op;
-  `CacheControl` keeps the bits in `ctx->cacr`
+  `CacheControl` keeps the bits in `ctx->cacr`;
+  `InitStruct` clears the number of bytes in the low word of D0, as the 68k
+  exec does, then applies the init table with the routine that reads a 68k
+  library's init table (`M68KEmu_InitStruct()`, `m68k_init_struct`), which may
+  write up to the end of the program's memory; under `low_guard` a structure
+  below 0x400 is refused and reported by `m68k_low_write_trap()`
 - Lists: `Insert`..`Enqueue`, `NewMinList`, `FindName` in the program's memory (`FindName` on
   the ExecBase `LibList` first compares the whole name, case sensitive as exec
   does, with the node names of the 68k libraries the program loaded from disk

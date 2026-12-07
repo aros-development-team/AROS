@@ -408,6 +408,27 @@ static IPTR thunk_exec_FreeMem(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+/* -78: InitStruct(A1=initTable, A2=memory, D0=size). The 68k exec takes the
+   low word of D0 as the number of bytes to clear before the table is
+   applied; the table may write past them. */
+static IPTR thunk_exec_InitStruct(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG tab = THUNK_A(1), mem = THUNK_A(2);
+    ULONG size = THUNK_D(0) & 0xFFFF;
+
+    if (!m68k_in_mem(ctx, tab, 1) || !m68k_in_mem(ctx, mem, size))
+        return 0;
+    /* no structure lives among the vectors and the emulator's cells */
+    if (ctx->low_guard && mem < 0x400)
+    {
+        m68k_low_write_trap(ctx, mem, "InitStruct");
+        return 0;
+    }
+    memset(ctx->mem + mem, 0, size);
+    M68KEmu_InitStruct(ctx, tab, mem);
+    return 0;
+}
+
 /* -84: MakeLibrary(A0=funcInit, A1=structInit, A2=libInit, D0=dataSize, D1=segList) -> D0=library;
    the library is built in the program's memory, and its init runs as 68k code */
 static IPTR thunk_exec_MakeLibrary(struct M68KEmuContext *ctx, void *cpu)
@@ -2450,6 +2471,7 @@ const struct M68KThunkEntry m68kemu_thunks_exec[] = {
     { 414, thunk_exec_CloseLibrary },
     { 198, thunk_exec_AllocMem },
     { 210, thunk_exec_FreeMem },
+    {  78, thunk_exec_InitStruct },
     {  84, thunk_exec_MakeLibrary },
     {  90, thunk_exec_MakeFunctions },
     { 396, thunk_exec_AddLibrary },
