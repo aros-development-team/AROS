@@ -95,6 +95,7 @@ struct M68KEmuContext
     BPTR *handles;
     ULONG num_handles;
     UBYTE handle_lock[M68KEMU_MAX_HANDLES];
+    UWORD handle_owned[M68KEMU_MAX_HANDLES];
     BOOL lock_refused_said;
     BOOL lock_read_refused_said;
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[8];
