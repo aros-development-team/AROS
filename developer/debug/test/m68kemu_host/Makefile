@@ -976,3 +976,14 @@ test-ownrp-freed-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_ownrp_freed.py" --cc "$(CC)" --sanitize $(OWNRP_FREED_ARGS)
 
 .PHONY: test-ownrp-freed test-ownrp-freed-sanitize
+# The port of a guest Process, pr_MsgPort, for child and main Process.
+PROCESS_PORT_ARGS ?=
+test: test-process-port test-process-port-sanitize
+
+test-process-port:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_process_port.py" --cc "$(CC)" $(PROCESS_PORT_ARGS)
+
+test-process-port-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_process_port.py" --cc "$(CC)" --sanitize $(PROCESS_PORT_ARGS)
+
+.PHONY: test-process-port test-process-port-sanitize
