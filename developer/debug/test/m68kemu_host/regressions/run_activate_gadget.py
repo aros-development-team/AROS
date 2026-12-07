@@ -31,13 +31,25 @@ def main():
     first = dispatch.index('for (ULONG j = 0; j < lib->num_thunks; j++)')
     second = dispatch.index('for (ULONG j = 0; j < lib->num_gen_thunks; j++)')
     assert first < second and 'return;' in dispatch[first:second]
-    parts = [extract_function(manual, 'shadow_lookup'),
-             extract_function(rom / 'm68kemu_intern.h', 'm68k_to_host_or_shadow')]
+    header = rom / 'm68kemu_intern.h'
+    manual_source = manual.read_text()
+    # The program's gadget offsets and the type of a BOOPSI object's shadow,
+    # taken from the sources so the fixture cannot drift from them.
+    defines = re.findall(r'(?m)^#define (?:M68K_GAD_\w+|GAD_SHADOW_BOBJ)\s+\d+', manual_source)
+    defines += re.findall(r'(?m)^#define SHADOW_BOBJ\s+\d+', (rom / 'm68kemu_boopsi.c').read_text())
+    parts = [''.join(line + '\n' for line in defines)]
+    parts += [extract_function(header, name) for name in
+              ('m68k_to_host_or_shadow', 'm68k_read16', 'm68k_read32',
+               'm68k_write_allowed', 'm68k_write16')]
+    parts += [extract_function(manual, 'shadow_lookup'),
+              extract_function(manual, 'gadgets_sync_back')]
     for path, kind in ((manual, 'manual'), (generated, 'gen')):
         row = vector(path, kind)
         if row:
             if kind == 'manual':
                 parts.append(extract_function(manual, 'gadget_native'))
+                if re.search(r'(?m)^static [^;{]*\bgadget_boopsi_native\s*\(', manual_source):
+                    parts.append(extract_function(manual, 'gadget_boopsi_native'))
             parts.append(extract_function(path, row[1]))
         elif kind == 'gen':
             raise ValueError('missing generated ActivateGadget vector')
