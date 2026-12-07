@@ -23,6 +23,7 @@
 #include "debug.h"
 #include "hid.class.h"
 #include "hidcontroller.h"
+#include "hidctrl_layout.h"
 
 #include <hidd/hidd.h>
 #include <hidd/input.h>
@@ -30,6 +31,8 @@
 #include <oop/oop.h>
 #include <proto/oop.h>
 #include <proto/exec.h>
+#include <proto/dos.h>
+#include <dos/dosextens.h>
 #include <proto/utility.h>
 #include <proto/poseidon.h>
 
@@ -363,10 +366,98 @@ void nCtrlDOSAvailable(struct NepHidBase *nh)
     attach / detach (hid task context)
 *****************************************************************************************/
 
+/* The layout DEVS:Controllers/USB has for this device, or NULL. Its glyphs are put into the control table. */
+static struct HidCtrlLayout *nCtrlLoadLayout(struct NepClassHid *nch, UWORD vendor, UWORD product,
+                                             struct HidCtrlTable *t)
+{
+    struct Library *ps = nch->nch_Base;
+    struct Library *DOSBase;
+    struct HidCtrlLayout *layout;
+    STRPTR line;
+    BOOL found = FALSE, skip = FALSE;
+
+    if (FindTask(NULL)->tc_Node.ln_Type != NT_PROCESS)
+        return NULL;
+    if (!(DOSBase = OpenLibrary("dos.library", 39)))
+        return NULL;
+    layout = psdAllocVec(sizeof(struct HidCtrlLayout));
+    line = psdAllocVec(HIDCTRL_LAYOUT_MAXLINE);
+    if (layout && line)
+    {
+        struct Process *me = (struct Process *)FindTask(NULL);
+        APTR oldwin = me->pr_WindowPtr;
+        BPTR fh;
+
+        me->pr_WindowPtr = (APTR)-1;
+        if ((fh = Open(HIDCTRL_LAYOUT_FILE, MODE_OLDFILE)))
+        {
+            while (!found && FGets(fh, line, HIDCTRL_LAYOUT_MAXLINE))
+            {
+                ULONG len = strlen(line);
+                BOOL whole = len && line[len - 1] == '\n';
+
+                /* a line that does not fit is not used, nor is what is left of it */
+                if (skip || (!whole && len == HIDCTRL_LAYOUT_MAXLINE - 1))
+                {
+                    if (!skip)
+                        psdAddErrorMsg(RETURN_WARN, (STRPTR)"hid.class",
+                                       "A line in " HIDCTRL_LAYOUT_FILE " is too long and is not used.");
+                    skip = !whole;
+                    continue;
+                }
+                switch (hidctrl_ParseLayout(line, vendor, product, t->hct_Buttons, t->hct_Axes, t->hct_Hats, layout))
+                {
+                case HIDCTRL_LINE_MATCH:
+                    found = TRUE;
+                    break;
+                case HIDCTRL_LINE_BAD:
+                    psdAddErrorMsg(RETURN_WARN, (STRPTR)"hid.class",
+                                   "The line for %04lx:%04lx in " HIDCTRL_LAYOUT_FILE " is not understood.",
+                                   (ULONG)vendor, (ULONG)product);
+                    break;
+                }
+            }
+            Close(fh);
+        }
+        me->pr_WindowPtr = oldwin;
+    }
+    if (line)
+        psdFreeVec(line);
+    CloseLibrary(DOSBase);
+
+    if (found)
+    {
+        ULONG i, n;
+
+        for (n = 0; n < layout->hl_LabelCount; n++)
+        {
+            const struct HidCtrlLayoutLabel *l = &layout->hl_Labels[n];
+
+            for (i = 0; i < t->hct_ControlCount; i++)
+            {
+                struct Hidd_Controller_ControlDesc *cd = &t->hct_Controls[i];
+
+                if (cd->kind == vHidd_Controller_Ctl_Button && cd->index == l->hll_Button)
+                {
+                    cd->label = l->hll_Label;
+                    if (l->hll_Name)
+                        cd->name = (CONST_STRPTR)&layout->hl_Names[l->hll_Name];
+                    break;
+                }
+            }
+        }
+        return layout;
+    }
+    if (layout)
+        psdFreeVec(layout);
+    return NULL;
+}
+
 static void nCtrlFree(struct NepClassHid *nch, struct NepHidCtrl *ctrl)
 {
     struct Library *ps = nch->nch_Base;
 
+    if (ctrl->hc_Layout)  psdFreeVec(ctrl->hc_Layout);
     if (ctrl->hc_Table)   psdFreeVec(ctrl->hc_Table);
     if (ctrl->hc_Items)   psdFreeVec(ctrl->hc_Items);
     if (ctrl->hc_Outputs) psdFreeVec(ctrl->hc_Outputs);
@@ -463,6 +554,7 @@ void nCtrlAttach(struct NepClassHid *nch)
             { aHidd_Controller_Path,         (IPTR)nch->nch_IfIDString            },
             { aHidd_Controller_ControlTable, (IPTR)ctrl->hc_Table->hct_Controls   },
             { aHidd_Controller_OutputTable,  (IPTR)ctrl->hc_Outputs               },
+            { TAG_IGNORE,                    0                                    },
             { TAG_DONE,                      0                                    }
         };
 
@@ -480,6 +572,13 @@ void nCtrlAttach(struct NepClassHid *nch)
         tags[5].ti_Data = vendid;
         tags[6].ti_Data = prodid;
         tags[7].ti_Data = version;
+
+        ctrl->hc_Layout = nCtrlLoadLayout(nch, (UWORD)vendid, (UWORD)prodid, ctrl->hc_Table);
+        if (ctrl->hc_Layout)
+        {
+            tags[15].ti_Tag = aHidd_Controller_BindingTable;
+            tags[15].ti_Data = (IPTR)ctrl->hc_Layout->hl_Bindings;
+        }
 
         ctrl->hc_Device = HW_AddDriver((OOP_Object *)nh->nh_CtrlHW, (OOP_Class *)nh->nh_CtrlClass, tags);
     }
