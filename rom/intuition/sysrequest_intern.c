@@ -374,24 +374,23 @@ static BOOL buildsysreq_calculatedims(struct IntReqDims *dims,
     LONG  currentgadget = 0;
     WORD  itextwidth, itextheight;
     UWORD textboxwidth = 0, gadgetswidth; /* width of upper/lower part */
-    UWORD textboxheight;
+    UWORD chromeheight, textboxheight;
 
     /* calculate height of requester */
     dims->fontheight = scr->RastPort.Font->tf_YSize;
 
     ReqITextSize(scr, itext, &itextwidth, &itextheight, IntuitionBase);
 
-    textboxheight = scr->WBorTop + dims->fontheight + 1 +
+    dims->textheight = TEXTBOXBORDER_Y + itextheight + TEXTBOXBORDER_Y;
+    chromeheight = scr->WBorTop + dims->fontheight + 1 +
                    OUTERSPACING_Y +
-                   TEXTBOXBORDER_Y +
-                   itextheight +
-                   TEXTBOXBORDER_Y +
                    TEXTGADGETSPACING +
                    BUTTONBORDER_Y +
                    dims->fontheight +
                    BUTTONBORDER_Y +
                    OUTERSPACING_Y +
                    scr->WBorBottom;
+    textboxheight = chromeheight + dims->textheight;
 
     /*
      * Ensure that text fits into requested height.
@@ -405,6 +404,8 @@ static BOOL buildsysreq_calculatedims(struct IntReqDims *dims,
 
     if (dims->height > scr->Height)
         return FALSE;
+
+    dims->disptextheight = dims->height - chromeheight;
 
     textboxwidth = itextwidth + TEXTBOXBORDER_X * 2;
 
