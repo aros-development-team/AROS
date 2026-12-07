@@ -1,0 +1,25 @@
+include $(SRCDIR)/config/aros.cfg
+
+#
+# SPI bus driver for the Synopsys DesignWare SSI (DW_apb_ssi), a hidd.spi
+# subclass. Finding the controllers is machine specific: an arch replaces
+# dwspi_init.c.
+#
+
+INCLUDE_FILES := $(call WILDCARD, include/*.h)
+%copy_includes path=hidd dir=include
+
+USER_INCLUDES := -I$(SRCDIR)/$(CURDIR)/include
+USER_CPPFLAGS := \
+               -D__OOP_NOLIBBASE__ \
+               -D__OOP_NOATTRBASES__ \
+               -D__OOP_NOMETHODBASES__
+USER_LDFLAGS := -static
+
+#MM kernel-hidd-dwspi : includes hidd-spi-includes
+
+%build_module mmake=kernel-hidd-dwspi \
+    modname=dwspi modtype=hidd \
+    files="dwspi_init dwspi_class dwspi_hw" archspecific=yes
+
+%common
