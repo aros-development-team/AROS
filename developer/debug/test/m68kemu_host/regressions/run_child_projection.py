@@ -13,6 +13,8 @@ import shlex
 import subprocess  # nosec B404 - this developer test runs a selected compiler
 import tempfile
 
+from run_seglist_copy import hunk_memory_record
+
 
 def extract_function(path, name):
     source = path.read_text()
@@ -161,7 +163,7 @@ def prepare(source, output):
         relocs.append(found[0])
     if not all(part.isascii() for part in relocs):
         raise ValueError(f'{doshunks}: the relocation list is not plain ASCII')
-    (output / 'relocs.inc').write_text('\n'.join(relocs) + '\n')
+    (output / 'relocs.inc').write_text('\n'.join(relocs + [hunk_memory_record()]) + '\n')
 
     def sha(p):
         return hashlib.sha256(p.read_bytes()).hexdigest()

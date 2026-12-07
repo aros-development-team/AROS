@@ -472,9 +472,12 @@ ULONG M68KEmu_LoadHunks(struct M68KEmuContext *ctx, BPTR segList)
     UBYTE **host;
     ULONG *cont, *size;
     struct HunkRelocTable *relocs = NULL;
+    const struct HunkMemTable *memory = NULL;
+    const ULONG *requirements = NULL;
     struct TagItem tags[] =
     {
-        { GSLI_68KRELOCS, (IPTR)&relocs },
+        { GSLI_68KRELOCS,  (IPTR)&relocs },
+        { GSLI_68KHUNKMEM, (IPTR)&memory },
         { TAG_DONE,       0             }
     };
 
@@ -569,12 +572,15 @@ ULONG M68KEmu_LoadHunks(struct M68KEmuContext *ctx, BPTR segList)
         }
     }
 
+    if (memory && memory->hmt_Count == nseg)
+        requirements = memory->hmt_Requirements;
+
     /* Place the copies as LoadSeg() lays a segment out: ULONG size, BPTR
-       next, data - programs walk their own seglist through the link before
-       their code. */
+       next, data. A required memory region must have room for the hunk. */
     for (i = 0; i < nseg; i++)
     {
-        ULONG block = M68KEmu_HeapAlloc(ctx, size[i] + 8, MEMF_CLEAR);
+        ULONG req = requirements ? requirements[i] : 0;
+        ULONG block = M68KEmu_HeapAlloc(ctx, size[i] + 8, req | MEMF_CLEAR);
 
         /* filled below without the accessors: what the heap answers has to
            be a span of containment */

@@ -1195,6 +1195,14 @@ hunk; `HUNKRELOC_ABS`, `HUNKRELOC_REL` (relative to the longword) and
 `hrt_Groups` is `0xFFFFFFFF` means dos could not keep the list; loading fails with
 a message, as it does for a group or offset that points outside the segments.
 
+The same copy asks for `GetSegListInfo(GSLI_68KHUNKMEM)` to get DOS's
+`HunkMemTable` of memory requirements in seglist order. Chip hunks must fit
+below `M68KEMU_CHIP_END` and Fast hunks must fit in Fast RAM. If a required
+region is full, the copy fails and gives back the blocks already placed.
+A missing table or a count that differs from the chain uses the default
+Fast-first heap policy. The common copy serves `RunHunk()`, guest
+`LoadSeg()`/`NewLoadSeg()` and child creation from a native seglist.
+
 `RunFile()` and the 68k library loader use `M68KEmu_LoadHunksFromMemory()`
 instead, a hunk file parser: `HUNK_HEADER` with resident names skipped, at most
 100 hunks, memory requirement bits 30/31 (Chip, Fast, or an explicit requirement
