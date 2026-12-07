@@ -47,19 +47,29 @@ static auto *const child_task = &child_storage;
 
 enum class ArmInWait { none, vblank, intena, cia, earlier_cia };
 
+struct PendingTimer
+{
+    struct IORequest *io;
+    ULONG at;
+};
+
 struct TestHost
 {
     M68KEmuContext *ctx = nullptr;
     ULONG now = CLOCK_START, read_step = 0;
     ULONG app_signal_at = CLOCK_START + 45000;
     struct M68KTaskState *child = nullptr;
-    struct IORequest *timer = nullptr;
+    std::vector<PendingTimer> timers;
     struct IORequest *console = nullptr, *console_pending = nullptr;
     unsigned console_opens = 0, console_closes = 0, console_sleeps = 0;
     bool console_signalless = false;
     void *waiting_cpu = nullptr;
-    ULONG timer_at = 0;
     unsigned waits = 0, timer_wakes = 0;
+    unsigned max_waits = 12;
+    unsigned delay_double_submits = 0;
+    unsigned ioreq_allocs = 0, ioreq_frees = 0;
+    unsigned native_delays = 0;
+    bool fail_next_ioreq = false;
     ArmInWait arm_in_wait = ArmInWait::none;
     unsigned arm_signals = 0;
     bool context_ok = true;
@@ -112,13 +122,26 @@ void DeleteMsgPort(struct MsgPort *port)
 
 struct IORequest *CreateIORequest(struct MsgPort *port, ULONG size)
 {
+    if (host.fail_next_ioreq)
+    {
+        host.fail_next_ioreq = false;
+        return nullptr;
+    }
     auto *io = static_cast<struct IORequest *>(calloc(1, size));
     if (io)
+    {
         io->io_Message.mn_ReplyPort = port;
+        ++host.ioreq_allocs;
+    }
     return io;
 }
 
-void DeleteIORequest(struct IORequest *io) { free(io); }
+void DeleteIORequest(struct IORequest *io)
+{
+    if (io)
+        ++host.ioreq_frees;
+    free(io);
+}
 
 LONG OpenDevice(CONST_STRPTR name, ULONG unit, struct IORequest *io, ULONG)
 {
@@ -151,11 +174,30 @@ void CloseDevice(struct IORequest *io)
         host.console = nullptr;
     }
 }
+static bool timer_is_pending(struct IORequest *io)
+{
+    for (const auto &entry : host.timers)
+        if (entry.io == io)
+            return true;
+    return false;
+}
+
 struct IORequest *CheckIO(struct IORequest *io)
 {
-    return io == host.timer || io == host.console_pending ? nullptr : io;
+    return timer_is_pending(io) || io == host.console_pending ? nullptr : io;
 }
-void AbortIO(struct IORequest *io) { if (io == host.timer) host.timer = nullptr; }
+
+void AbortIO(struct IORequest *io)
+{
+    for (auto it = host.timers.begin(); it != host.timers.end(); ++it)
+        if (it->io == io)
+        {
+            host.timers.erase(it);
+            io->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
+            return;
+        }
+}
+
 LONG WaitIO(struct IORequest *io)
 {
     assert(CheckIO(io));
@@ -176,19 +218,34 @@ void BeginIO(struct IORequest *) { std::abort(); }
 
 void SendIO(struct IORequest *io)
 {
-    io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
     if (io == host.console)
     {
+        io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
         auto *port = io->io_Message.mn_ReplyPort;
         assert(port->mp_Flags == PA_IGNORE && !port->mp_SigTask && !host.console_pending);
         host.console_pending = io;
         return;
     }
-    assert(io->io_Command == TR_ADDREQUEST && !host.timer);
+    assert(io->io_Command == TR_ADDREQUEST);
     auto *req = reinterpret_cast<struct timerequest *>(io);
-    host.timer_at = host.now + req->tr_time.tv_secs * 1000000 + req->tr_time.tv_micro;
-    assert(host.timer_at > host.now);
-    host.timer = io;
+    ULONG deadline = host.now + req->tr_time.tv_secs * 1000000 + req->tr_time.tv_micro;
+    assert(deadline > host.now);
+    if (timer_is_pending(io) || io->io_Message.mn_Node.ln_Type == NT_MESSAGE ||
+        io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
+    {
+        ++host.delay_double_submits;
+        io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
+        for (auto &entry : host.timers)
+            if (entry.io == io)
+            {
+                entry.at = deadline;
+                return;
+            }
+        host.timers.push_back({io, deadline});
+        return;
+    }
+    io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
+    host.timers.push_back({io, deadline});
 }
 
 ULONG m68kemu_host_read_eclock(struct Device *, struct EClockVal *value)
@@ -225,7 +282,7 @@ static void start_cia_timer(M68KEmuContext *ctx)
 static void arm_while_waiting()
 {
     assert(FindTask(NULL) == child_task);
-    assert(!!host.timer == (host.arm_in_wait == ArmInWait::earlier_cia));
+    assert(!host.timers.empty() == (host.arm_in_wait == ArmInWait::earlier_cia));
     host.now = ARM_AT;
     m68kemu_host_task = parent_task;
     m68k_gil_obtain(host.ctx);
@@ -257,7 +314,7 @@ static void arm_while_waiting()
 ULONG Wait(ULONG sigs)
 {
     ++host.waits;
-    assert(host.waits <= 12 && !host.ctx->gil.owner);
+    assert(host.waits <= host.max_waits && !host.ctx->gil.owner);
     host.waiting_cpu = host.child->cur_cpu;
     if (host.waits == 1 && host.arm_in_wait != ArmInWait::none)
         arm_while_waiting();
@@ -267,16 +324,33 @@ ULONG Wait(ULONG sigs)
         child_task->tc_SigRecvd &= ~pending;
         return pending;
     }
-    if (host.timer && host.timer_at < host.app_signal_at)
+    if (!host.timers.empty())
     {
-        auto *port = host.timer->io_Message.mn_ReplyPort;
-        ULONG mask = 1u << port->mp_SigBit;
-        assert((sigs & mask) && port->mp_Flags == PA_SIGNAL && port->mp_SigTask == child_task);
-        host.now = host.timer_at;
-        host.timer->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
-        host.timer = nullptr;
-        host.timer_wakes++;
-        return mask;
+        ULONG earliest = host.timers.front().at;
+        for (const auto &entry : host.timers)
+            if (entry.at < earliest)
+                earliest = entry.at;
+        if (!(sigs & APP_SIG) || earliest < host.app_signal_at)
+        {
+            host.now = earliest;
+            ULONG mask = 0;
+            for (auto it = host.timers.begin(); it != host.timers.end();)
+            {
+                if (it->at <= host.now)
+                {
+                    auto *port = it->io->io_Message.mn_ReplyPort;
+                    ULONG bit = 1u << port->mp_SigBit;
+                    assert((sigs & bit) && port->mp_Flags == PA_SIGNAL && port->mp_SigTask == child_task);
+                    it->io->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
+                    mask |= bit;
+                    it = host.timers.erase(it);
+                }
+                else
+                    ++it;
+            }
+            host.timer_wakes++;
+            return mask;
+        }
     }
     assert(sigs & APP_SIG);
     host.now = host.app_signal_at;
@@ -286,10 +360,35 @@ ULONG Wait(ULONG sigs)
 
 void Delay(ULONG ticks)
 {
-    assert(ticks == 1 && host.console_pending && !host.ctx->gil.owner);
-    host.console_pending->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
-    host.console_pending = nullptr;
-    ++host.console_sleeps;
+    assert(!host.ctx->gil.owner);
+    if (host.console_pending)
+    {
+        assert(ticks == 1);
+        host.console_pending->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
+        host.console_pending = nullptr;
+        ++host.console_sleeps;
+        return;
+    }
+    ++host.native_delays;
+    host.now += ticks * 20000;
+}
+
+static IPTR clear_blitter_busy(M68KEmuContext *ctx, void *)
+{
+    ctx->chipset.blitter.busy = FALSE;
+    return 0;
+}
+
+static IPTR arm_oom_ioreq(M68KEmuContext *, void *)
+{
+    host.fail_next_ioreq = true;
+    return 0;
+}
+
+static IPTR fault_program(M68KEmuContext *ctx, void *)
+{
+    m68k_program_stop(ctx, TRUE);
+    return 0;
 }
 
 static IPTR probe_irq(M68KEmuContext *ctx, void *cpu)
@@ -307,12 +406,18 @@ static IPTR probe_irq(M68KEmuContext *ctx, void *cpu)
 }
 
 const struct M68KThunkEntry m68kemu_thunks_exec[] = {
-    {6, probe_irq}, {318, child_irq_wait_thunk}, {444, m68k_OpenDevice},
+    {6, probe_irq}, {12, clear_blitter_busy}, {18, arm_oom_ioreq}, {24, fault_program},
+    {318, child_irq_wait_thunk}, {444, m68k_OpenDevice},
     {450, m68k_CloseDevice}, {456, m68k_DoIO}, {462, m68k_SendIO}, {474, m68k_WaitIO}
 };
 const ULONG m68kemu_thunks_exec_count = sizeof(m68kemu_thunks_exec) / sizeof(*m68kemu_thunks_exec);
-const struct M68KThunkEntry m68kemu_thunks_dos[] = {{0, nullptr}};
-const ULONG m68kemu_thunks_dos_count = 0;
+const struct M68KThunkEntry m68kemu_thunks_dos[] = {
+    {198, child_irq_delay_thunk}
+};
+const ULONG m68kemu_thunks_dos_count = sizeof(m68kemu_thunks_dos) / sizeof(*m68kemu_thunks_dos);
+static const struct M68KThunkEntry child_irq_gfx_thunks[] = {
+    {228, child_irq_waitblit_thunk}
+};
 
 static void guest_code(M68KEmuContext *ctx, ULONG addr, std::initializer_list<UWORD> words)
 {
@@ -474,6 +579,222 @@ static bool test_wait_arm()
     return add && ena && cia && early;
 }
 
+enum class NestedDelayMode { waitblit_outer_short, delay_outer_long, delay_nested_oom, delay_nested_fault };
+
+static bool test_nested_delay_case(const char *label, NestedDelayMode mode)
+{
+    static constexpr ULONG DOS_BASE = 0x5400, GFX_BASE = 0x5800;
+    static constexpr ULONG VBL_FLAG = 0x3020, VBL_AFTER = 0x3024, L6_COUNT = 0x3028;
+    static constexpr ULONG VBL_CODE = 0x3240, L6_SERVER = 0x3540, L6_CODE = 0x3580;
+    static constexpr UWORD CIAB_LATCH = 14187; /* ~20001 us at 709379 Hz: due at 26001 us from 6000 us */
+
+    struct M68KEmuLibBase base = {};
+    auto ctx = std::unique_ptr<M68KEmuContext, decltype(&M68KEmu_DestroyContext)>(
+        M68KEmu_CreateContext(&base), M68KEmu_DestroyContext);
+    assert(ctx);
+    host = {};
+    host.ctx = ctx.get();
+    host.max_waits = 32;
+    parent_task->tc_SigAlloc = child_task->tc_SigAlloc = 0xffff;
+    parent_task->tc_SigRecvd = child_task->tc_SigRecvd = 0;
+    m68kemu_host_task = parent_task;
+    m68k_ts_main(ctx.get());
+    m68kemu_host_task = child_task;
+    host.child = m68k_ts(ctx.get());
+
+    ctx->m68k_sysbase = SYS_BASE;
+    ctx->num_libs = 3;
+    auto &exec = ctx->libs[0];
+    strcpy(exec.name, "exec.library");
+    exec.jt_start = SYS_BASE - 474;
+    exec.m68k_addr = SYS_BASE;
+    exec.thunks = m68kemu_thunks_exec;
+    exec.num_thunks = m68kemu_thunks_exec_count;
+    for (const auto &thunk : m68kemu_thunks_exec)
+        guest_code(ctx.get(), SYS_BASE - thunk.lvo, {0xA000});
+
+    auto &dos = ctx->libs[1];
+    strcpy(dos.name, "dos.library");
+    dos.jt_start = DOS_BASE - 198;
+    dos.m68k_addr = DOS_BASE;
+    dos.thunks = m68kemu_thunks_dos;
+    dos.num_thunks = m68kemu_thunks_dos_count;
+    guest_code(ctx.get(), DOS_BASE - 198, {0xA000});
+
+    auto &gfx = ctx->libs[2];
+    strcpy(gfx.name, "graphics.library");
+    gfx.jt_start = GFX_BASE - 228;
+    gfx.m68k_addr = GFX_BASE;
+    gfx.thunks = child_irq_gfx_thunks;
+    gfx.num_thunks = sizeof(child_irq_gfx_thunks) / sizeof(*child_irq_gfx_thunks);
+    guest_code(ctx.get(), GFX_BASE - 228, {0xA000});
+
+    m68k_write32(ctx.get(), 0, CHILD_STACK);
+    m68k_write32(ctx.get(), 4, SYS_BASE);
+    m68k_write32(ctx.get(), 10 * 4, M68KEMU_RTE_ADDR);
+    guest_code(ctx.get(), M68KEMU_RTE_ADDR, {0x4E73});
+    install_chipset_irq(ctx.get());
+    m68k_chipset_start(ctx.get());
+    m68k_vbl_due(ctx.get()); /* VBlank epoch at 1000 us -> next VBlank at 21000 us. */
+    assert(ctx->chipset.vbl_timerio);
+    host.ioreq_allocs = 0;
+    host.ioreq_frees = 0;
+
+    /* Advance to 6000 us so next VBlank (21000 us, +15000 us) arrives before
+       even a 1-tick outer WaitBlit/Delay (26000 us, +20000 us). */
+    host.now = CLOCK_START + 5000;
+
+    m68k_write32(ctx.get(), VBL_FLAG, 1);
+    m68k_write32(ctx.get(), VBL_AFTER, 0);
+    m68k_write32(ctx.get(), L6_COUNT, 0);
+
+    const UWORD nested_ticks = (mode == NestedDelayMode::waitblit_outer_short ||
+                                mode == NestedDelayMode::delay_nested_fault) ? 2 : 1;
+    auto emit16 = [&](ULONG &p, UWORD w) { m68k_write16(ctx.get(), p, w); p += 2; };
+    auto emit32 = [&](ULONG &p, ULONG v) { emit16(p, UWORD(v >> 16)); emit16(p, UWORD(v)); };
+
+    /* L3 VBlank server: on first firing, optionally arm OOM, call DOS Delay(nested_ticks),
+       record VBL_AFTER, optionally clear blitter.busy, return Z=1. */
+    {
+        ULONG p = VBL_CODE;
+        emit16(p, 0x4AB9); emit32(p, VBL_FLAG);      /* TST.L VBL_FLAG */
+        ULONG beq_at = p;
+        emit16(p, 0x6700);                           /* BEQ.S done */
+        emit16(p, 0x42B9); emit32(p, VBL_FLAG);      /* CLR.L VBL_FLAG */
+        if (mode == NestedDelayMode::delay_nested_oom)
+        {
+            emit16(p, 0x2C7C); emit32(p, SYS_BASE);  /* MOVEA.L #SYS_BASE,A6 */
+            emit16(p, 0x4EAE); emit16(p, 0xFFEE);    /* JSR -18(A6) [arm_oom_ioreq] */
+        }
+        emit16(p, 0x7200 | nested_ticks);            /* MOVEQ #nested_ticks,D1 */
+        emit16(p, 0x2C7C); emit32(p, DOS_BASE);      /* MOVEA.L #DOS_BASE,A6 */
+        emit16(p, 0x4EAE); emit16(p, 0xFF3A);        /* JSR -198(A6) [Delay] */
+        emit16(p, 0x52B9); emit32(p, VBL_AFTER);     /* ADDQ.L #1,VBL_AFTER */
+        if (mode == NestedDelayMode::waitblit_outer_short)
+        {
+            emit16(p, 0x2C7C); emit32(p, SYS_BASE);  /* MOVEA.L #SYS_BASE,A6 */
+            emit16(p, 0x4EAE); emit16(p, 0xFFF4);    /* JSR -12(A6) [clear_blitter_busy] */
+        }
+        ULONG done_at = p;
+        emit16(p, 0x7000);                           /* MOVEQ #0,D0 (Z=1) */
+        emit16(p, 0x4E75);                           /* RTS */
+        m68k_write16(ctx.get(), beq_at, UWORD(0x6700u | ((done_at - (beq_at + 2)) & 0xFFu)));
+    }
+    m68k_write32(ctx.get(), SERVER + 14, COUNTER);
+    m68k_write32(ctx.get(), SERVER + 18, VBL_CODE);
+
+    /* L6 CIA-B Timer A server: count firing, and in fault mode jump outside RAM. */
+    {
+        ULONG p = L6_CODE;
+        emit16(p, 0x52B9); emit32(p, L6_COUNT);      /* ADDQ.L #1,L6_COUNT */
+        if (mode == NestedDelayMode::delay_nested_fault)
+        {
+            emit16(p, 0x2C7C); emit32(p, SYS_BASE);  /* MOVEA.L #SYS_BASE,A6 */
+            emit16(p, 0x4EAE); emit16(p, 0xFFE8);    /* JSR -24(A6) [fault_program] */
+            emit16(p, 0x7000);                       /* MOVEQ #0,D0 */
+            emit16(p, 0x4E75);                       /* RTS */
+        }
+        else
+        {
+            emit16(p, 0x7000);                       /* MOVEQ #0,D0 */
+            emit16(p, 0x4E75);                       /* RTS */
+        }
+    }
+    m68k_write32(ctx.get(), L6_SERVER + 14, L6_COUNT);
+    m68k_write32(ctx.get(), L6_SERVER + 18, L6_CODE);
+
+    /* Child task entry: WaitBlit() or Delay(5), then return sentinel. */
+    {
+        ULONG p = CHILD;
+        if (mode == NestedDelayMode::waitblit_outer_short)
+        {
+            emit16(p, 0x2C7C); emit32(p, GFX_BASE);  /* MOVEA.L #GFX_BASE,A6 */
+            emit16(p, 0x4EAE); emit16(p, 0xFF1C);    /* JSR -228(A6) [WaitBlit] */
+            emit16(p, 0x7007);                       /* MOVEQ #7,D0 */
+            emit16(p, 0x4E75);
+        }
+        else
+        {
+            emit16(p, 0x7205);                       /* MOVEQ #5,D1 (100000 us -> 106000 us) */
+            emit16(p, 0x2C7C); emit32(p, DOS_BASE);  /* MOVEA.L #DOS_BASE,A6 */
+            emit16(p, 0x4EAE); emit16(p, 0xFF3A);    /* JSR -198(A6) [Delay] */
+            emit16(p, 0x7009);                       /* MOVEQ #9,D0 */
+            emit16(p, 0x4E75);
+        }
+    }
+
+    m68kemu_host_task = parent_task;
+    m68k_gil_obtain(ctx.get());
+    m68k_chipset_add_int_server(ctx.get(), INTB_VERTB, SERVER);
+    /* Arm L6 CIA-B Timer A one-shot (~20001 us -> fires at 26001 us, keeping
+       m68k_chipset_wait_armed() TRUE at IPL 3 when VBlank fires at 21000 us). */
+    m68k_cia_vector(ctx.get(), 1, CIAICRB_TA, L6_SERVER, TRUE);
+    m68k_chipset_write8(ctx.get(), 0xBFD400, CIAB_LATCH & 0xFF, CHILD);
+    m68k_chipset_write8(ctx.get(), 0xBFD500, CIAB_LATCH >> 8, CHILD);
+    m68k_chipset_write8(ctx.get(), 0xBFDE00, 0x10 | CIACRAF_START | CIACRAF_RUNMODE, CHILD);
+    if (mode == NestedDelayMode::waitblit_outer_short)
+        ctx->chipset.blitter.busy = TRUE;
+    m68k_gil_release(ctx.get());
+
+    ULONG regs[15] = {};
+    regs[14] = SYS_BASE;
+    m68kemu_host_task = child_task;
+    m68k_gil_obtain(ctx.get());
+    ULONG result = M68KEmu_RunTask(ctx.get(), CHILD, CHILD_STACK, regs);
+    m68k_gil_release(ctx.get());
+
+    bool no_pending_before_free = host.timers.empty();
+    bool delay_reaped_before_free =
+        host.child->delay_req && host.child->delay_req->tr_node.io_Message.mn_Node.ln_Type == 0;
+    m68k_ts_timers_free(host.child);
+
+    ULONG vbl_after = m68k_read32(ctx.get(), VBL_AFTER);
+    ULONG l6_hits = m68k_read32(ctx.get(), L6_COUNT);
+    bool ok = host.delay_double_submits == 0 && no_pending_before_free &&
+        delay_reaped_before_free && host.timers.empty() &&
+        host.ioreq_allocs == host.ioreq_frees &&
+        !ctx->chipset.irq_active && !host.child->nest_depth && !host.child->cur_cpu;
+
+    switch (mode)
+    {
+        case NestedDelayMode::waitblit_outer_short:
+            ok &= !ctx->faulted && result == 7 && vbl_after == 1 && l6_hits == 1 &&
+                host.now == 61000 && host.ioreq_allocs == 3 && host.native_delays == 0;
+            break;
+        case NestedDelayMode::delay_outer_long:
+            ok &= !ctx->faulted && result == 9 && vbl_after == 1 && l6_hits == 1 &&
+                host.now == 106000 && host.ioreq_allocs == 3 && host.native_delays == 0;
+            break;
+        case NestedDelayMode::delay_nested_oom:
+            ok &= !ctx->faulted && result == 9 && vbl_after == 1 && l6_hits == 1 &&
+                host.now == 106000 && host.ioreq_allocs == 2 && host.native_delays == 1;
+            break;
+        case NestedDelayMode::delay_nested_fault:
+            ok &= ctx->faulted && vbl_after == 0 && l6_hits == 1 &&
+                host.now == 26001 && host.ioreq_allocs == 3 && host.native_delays == 0;
+            break;
+    }
+
+    std::printf("%s: %s (double_submits %u, now %lu us, vbl_after %lu, l6 %lu, ioreqs %u/%u, pending %zu)\n",
+                ok ? "PASS" : "FAIL", label, host.delay_double_submits, (unsigned long)host.now,
+                (unsigned long)vbl_after, (unsigned long)l6_hits,
+                host.ioreq_allocs, host.ioreq_frees, host.timers.size());
+    return ok;
+}
+
+static bool test_nested_delay()
+{
+    bool a = test_nested_delay_case("WaitBlit -> VBlank Delay(2) with L6 CIA (outer expires during nested)",
+                                    NestedDelayMode::waitblit_outer_short);
+    bool b = test_nested_delay_case("Delay(5) -> VBlank Delay(1) with L6 CIA (outer expires on time after nested)",
+                                    NestedDelayMode::delay_outer_long);
+    bool c = test_nested_delay_case("Delay(5) -> VBlank Delay(1) nested CreateIORequest OOM fallback",
+                                    NestedDelayMode::delay_nested_oom);
+    bool d = test_nested_delay_case("Delay(5) -> VBlank Delay(2) fault reaps both timer requests",
+                                    NestedDelayMode::delay_nested_fault);
+    return a && b && c && d;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "wait-arm"))
@@ -482,7 +803,8 @@ int main(int argc, char **argv)
     bool wait = test_case("blocked Wait", 3, true);
     bool cia = test_case("runnable CIA-A", 2, false);
     bool saturated = test_case("blocked Wait with all user signals allocated", 0, true, true);
-    bool ok = vbl && wait && cia && saturated;
+    bool nested = test_nested_delay();
+    bool ok = vbl && wait && cia && saturated && nested;
     if (argc == 2 && !strcmp(argv[1], "child-irq"))
         return ok ? 0 : 1;
     return test_wait_arm() && ok ? 0 : 1;

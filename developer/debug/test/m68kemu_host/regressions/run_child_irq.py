@@ -22,7 +22,7 @@ def prepare(bridge, output):
     tasks = bridge / "m68kemu_tasks.c"
     task_code = tasks.read_text()
     wait_functions = ["cia_wait_req", "m68k_ts_timers_free", "m68k_chipset_wait_armed",
-                      "wait_core", "m68k_wait_sigs"]
+                      "wait_core", "m68k_wait_sigs", "m68k_delay_ticks"]
     for helper in ("timer_reap", "chipset_fire_due"):
         if f"static void {helper}(" in task_code:
             wait_functions.insert(wait_functions.index("m68k_ts_timers_free"), helper)
@@ -30,7 +30,11 @@ def prepare(bridge, output):
     wait_code += task_code[task_code.index("void m68k_ts_main("):
                            task_code.index("static BOOL cia_wait_req(")]
     wait_code += "".join(extract_function(tasks, name) for name in wait_functions)
-    wait_code += extract_function(bridge / "m68kemu_thunks.c", "thunk_exec_Wait_m")
+    thunks = bridge / "m68kemu_thunks.c"
+    wait_code += "".join(
+        extract_function(thunks, name)
+        for name in ("thunk_exec_Wait_m", "thunk_dos_Delay_m", "blit_wait_idle")
+    )
     # Route window synchronization in the extracted code to the fixture hook.
     (output / "wait.inc").write_text(
         "#define m68k_window_flags_in window_flags_in\n" + wait_code

@@ -272,6 +272,8 @@ ULONG m68k_wait_sigs(struct M68KEmuContext *ctx, ULONG sigs)
 void m68k_delay_ticks(struct M68KEmuContext *ctx, ULONG ticks)
 {
     struct M68KTaskState *ts = m68k_ts(ctx);
+    struct timerequest *req;
+    BOOL nested = FALSE;
 
     if (!m68k_chipset_wait_armed(ctx, ts->cur_cpu) || !cia_wait_req(ts))
     {
@@ -280,11 +282,33 @@ void m68k_delay_ticks(struct M68KEmuContext *ctx, ULONG ticks)
         m68k_gil_obtain(ctx);
         return;
     }
-    ts->delay_req->tr_node.io_Command = TR_ADDREQUEST;
-    ts->delay_req->tr_time.tv_secs = ticks / 50;
-    ts->delay_req->tr_time.tv_micro = (ticks % 50) * 20000;
-    SendIO((struct IORequest *)ts->delay_req);
-    wait_core(ctx, 0, (struct IORequest *)ts->delay_req);
+    /* An outer wait may already have ts->delay_req in flight when an
+       interrupt server it serviced calls Delay() with a higher-level
+       source armed. Use a separate request so the outer one stays intact. */
+    if (ts->delay_req->tr_node.io_Message.mn_Node.ln_Type)
+    {
+        req = (struct timerequest *)CreateIORequest(ts->cia_port, sizeof(*req));
+        if (!req)
+        {
+            m68k_gil_release(ctx);
+            Delay(ticks);
+            m68k_gil_obtain(ctx);
+            return;
+        }
+        req->tr_node.io_Device = ts->cia_req->tr_node.io_Device;
+        req->tr_node.io_Unit = ts->cia_req->tr_node.io_Unit;
+        nested = TRUE;
+    }
+    else
+        req = ts->delay_req;
+    req->tr_node.io_Command = TR_ADDREQUEST;
+    req->tr_time.tv_secs = ticks / 50;
+    req->tr_time.tv_micro = (ticks % 50) * 20000;
+    SendIO((struct IORequest *)req);
+    wait_core(ctx, 0, (struct IORequest *)req);
+    timer_reap((struct IORequest *)req, TRUE);
+    if (nested)
+        DeleteIORequest((struct IORequest *)req);
 }
 
 /* this task is done with the program: its CPUs and timers go */
