@@ -2,16 +2,18 @@
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 */
 
-/* Writes through handles opened with MODE_OLDFILE, which have a shared
-   lock, as a program that rewrites its settings file in place does.
+/* Tests shared-lock writes through MODE_OLDFILE and MODE_READWRITE
+   handles.
 
    Usage: oldfilewrite [directory]     (default T:, give a FAT volume to
                                         test the FAT handler)
 
-   The test makes its own scratch file in the directory and refuses to
-   run if a file of that name is already there. Returns 0 if every check
-   passed, 10 if a check failed and 20 if the test could not set itself
-   up (no memory, cannot create or protect its file). */
+   The test creates two scratch files in the directory
+   (oldfilewrite.<task>.tmp and oldfilewrite.<task>.rw.tmp) and refuses
+   to run without touching anything if either name already exists.
+   Returns 0 if every check passed, 10 if a check failed and 20 if the
+   test could not set itself up (no memory, cannot create or protect its
+   files). */
 
 #include <exec/memory.h>
 #include <dos/dos.h>
@@ -107,34 +109,53 @@ static void fill(UBYTE *buf, LONG len, ULONG seed)
     }
 }
 
+/* Build a scratch path and refuse to touch it if the name already exists */
+static int build_scratch_path(char *dst, size_t dstsize, const char *basedir,
+    const char *leaf)
+{
+    BPTR lock;
+
+    dst[0] = '\0';
+    if (!AddPart(dst, basedir, dstsize) || !AddPart(dst, leaf, dstsize))
+    {
+        printf("SETUP: directory name too long\n");
+        return 0;
+    }
+    if ((lock = Lock(dst, SHARED_LOCK)) != BNULL)
+    {
+        UnLock(lock);
+        printf("SETUP: %s already exists, not touching it\n", dst);
+        return 0;
+    }
+    if (IoErr() == ERROR_OBJECT_IN_USE)
+    {
+        printf("SETUP: %s already exists and is in use, not touching it\n",
+            dst);
+        return 0;
+    }
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     UBYTE data[SIZE], back[SIZE], *big = NULL, *bigback = NULL;
-    BPTR fh = BNULL, fh2 = BNULL, lock;
+    BPTR fh = BNULL, fh2 = BNULL;
     LONG r, size;
     int setup_failed = 1, created = 0;
-    char own[40];
+    const char *basedir = argc > 1 ? argv[1] : "T:";
+    unsigned long taskid = (unsigned long)(IPTR)FindTask(NULL);
+    char own[40], rwown[48], rwpath[256];
 
     if (argc > 2)
     {
         printf("Usage: %s [directory]\n", argv[0]);
         return RETURN_FAIL;
     }
-    sprintf(own, "oldfilewrite.%08lx.tmp",
-        (unsigned long)(IPTR)FindTask(NULL));
-    name[0] = '\0';
-    if (!AddPart(name, argc > 1 ? argv[1] : "T:", sizeof(name)) ||
-        !AddPart(name, own, sizeof(name)))
-    {
-        printf("SETUP: directory name too long\n");
+    sprintf(own, "oldfilewrite.%08lx.tmp", taskid);
+    sprintf(rwown, "oldfilewrite.%08lx.rw.tmp", taskid);
+    if (!build_scratch_path(name, sizeof(name), basedir, own)
+        || !build_scratch_path(rwpath, sizeof(rwpath), basedir, rwown))
         return RETURN_FAIL;
-    }
-    if ((lock = Lock(name, SHARED_LOCK)) != BNULL)
-    {
-        UnLock(lock);
-        printf("SETUP: %s already exists, not touching it\n", name);
-        return RETURN_FAIL;
-    }
     big = AllocVec(BIG, MEMF_ANY);
     bigback = AllocVec(BIG, MEMF_ANY);
     if (big == NULL || bigback == NULL)
@@ -291,6 +312,106 @@ int main(int argc, char **argv)
         printf("SETUP: cannot unprotect %s (error %ld)\n", name,
             (long)IoErr());
         goto out;
+    }
+
+    /* MODE_READWRITE takes a shared lock, matching RAM: and SFS, both on an
+       existing file and when creating a new one */
+    if ((fh = setup_open(MODE_READWRITE)) == BNULL)
+        goto out;
+    {
+        BPTR sh = Lock(name, SHARED_LOCK);
+
+        check(sh != BNULL,
+            "Lock(SHARED_LOCK) succeeds while MODE_READWRITE is open");
+        if (sh != BNULL)
+        {
+            BPTR olddir = CurrentDir(sh);
+            BPTR empty = Open("", MODE_READWRITE);
+
+            CurrentDir(olddir);
+            check(empty != BNULL,
+                "Open(\"\", MODE_READWRITE) on a shared file lock succeeds");
+            if (empty != BNULL)
+                Close(empty);
+            UnLock(sh);
+        }
+    }
+    {
+        BPTR rd = Open(name, MODE_OLDFILE);
+
+        memset(back, 0, SIZE);
+        check(rd != BNULL && Read(rd, back, SIZE) == SIZE
+            && memcmp(back, data, SIZE) == 0,
+            "Open(MODE_OLDFILE) reads 133 bytes while MODE_READWRITE is open");
+        if (rd != BNULL)
+            Close(rd);
+    }
+    {
+        BPTR rw2 = Open(name, MODE_READWRITE);
+
+        check(rw2 != BNULL && Write(rw2, big, 10) == 10,
+            "second Open(MODE_READWRITE) succeeds and writes 10 bytes");
+        if (rw2 != BNULL)
+            Close(rw2);
+        memset(back, 0, 10);
+        check(Seek(fh, 0, OFFSET_BEGINNING) != -1
+            && Read(fh, back, 10) == 10 && memcmp(back, big, 10) == 0,
+            "first MODE_READWRITE handle reads the 10 bytes written by second");
+    }
+    {
+        BPTR ex = Lock(name, EXCLUSIVE_LOCK);
+
+        check(ex == BNULL && IoErr() == ERROR_OBJECT_IN_USE,
+            "Lock(EXCLUSIVE_LOCK) while MODE_READWRITE is open fails with"
+            " ERROR_OBJECT_IN_USE");
+        if (ex != BNULL)
+            UnLock(ex);
+    }
+    close_fh(&fh, "Close() of the existing MODE_READWRITE handle");
+
+    {
+        BPTR rwf = Open(rwpath, MODE_READWRITE);
+
+        check(rwf != BNULL && Write(rwf, data, SIZE) == SIZE,
+            "MODE_READWRITE creates a new file and writes 133 bytes");
+        if (rwf != BNULL)
+        {
+            BPTR sh = Lock(rwpath, SHARED_LOCK);
+
+            check(sh != BNULL,
+                "Lock(SHARED_LOCK) succeeds on file created by MODE_READWRITE");
+            if (sh != BNULL)
+                UnLock(sh);
+            {
+                BPTR rd = Open(rwpath, MODE_OLDFILE);
+
+                memset(back, 0, SIZE);
+                check(rd != BNULL && Read(rd, back, SIZE) == SIZE
+                    && memcmp(back, data, SIZE) == 0,
+                    "Open(MODE_OLDFILE) reads file created by MODE_READWRITE");
+                if (rd != BNULL)
+                    Close(rd);
+            }
+            {
+                BPTR rw2 = Open(rwpath, MODE_READWRITE);
+
+                check(rw2 != BNULL,
+                    "second Open(MODE_READWRITE) succeeds on newly created file");
+                if (rw2 != BNULL)
+                    Close(rw2);
+            }
+            {
+                BPTR ex = Lock(rwpath, EXCLUSIVE_LOCK);
+
+                check(ex == BNULL && IoErr() == ERROR_OBJECT_IN_USE,
+                    "Lock(EXCLUSIVE_LOCK) fails on file created by MODE_READWRITE");
+                if (ex != BNULL)
+                    UnLock(ex);
+            }
+            check(Close(rwf), "Close() of the created MODE_READWRITE handle");
+            check(DeleteFile(rwpath),
+                "DeleteFile() removes the MODE_READWRITE scratch file");
+        }
     }
 
     setup_failed = 0;
