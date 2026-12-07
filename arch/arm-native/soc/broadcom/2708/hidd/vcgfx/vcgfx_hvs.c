@@ -1113,21 +1113,14 @@ void vc4_hvs_init(struct VideoCoreGfx_staticdata *xsd)
 /* Called with ownership established. First time: find the per-frame
  * INTSTAT bit empirically — the documented bit numbering is wrong on
  * real HW (the assumed VFP_START bit 7 fires at LINE rate). INTSTAT
- * latches events even while INTEN is masked, and the vertical total
- * from PV_VERTA/B gives the expected line/frame ratio, so a poll+W1C
- * sampling window self-calibrates without a timer: line-rate bits
- * count ~vtot times more than frame-rate bits. Then arm the chosen
- * bit (a firmware mode set clears PV_INTEN, so re-arm on every
- * takeover) and verify ticks arrive. */
-/* Find the per-frame interrupt bit empirically. INTSTAT does NOT latch
- * events for masked sources (verified: all-zero across a full masked
- * sampling window), so passive profiling is impossible — instead each
- * bit is armed alone for a short window and the IRQ handler counts its
- * deliveries. Line-rate bits count thousands of times more than
- * frame-rate bits over the same window; the vertical total from
- * PV_VERTA/B gives the expected ratio, so no timer is needed. A short
- * burst of line-rate interrupts is known-survivable (bit 7 ran at
- * 67 kHz for a whole session during bring-up). */
+ * does NOT latch masked sources, so each bit is armed alone for
+ * HVS_PROBE_US of system timer and the IRQ handler counts it. The
+ * window spans several frames; a read-count spin did not (MMIO read
+ * speed varies). Line-rate bits count ~vtot times more than frame-rate
+ * bits, vtot from PV_VERTA/B. A short line-rate burst is survivable
+ * (bit 7 ran at 67 kHz for a whole session during bring-up). Then arm
+ * the chosen bit (a firmware mode set clears PV_INTEN, so re-arm on
+ * every takeover) and verify ticks arrive. */
 static void hvs_vsync_start(struct vc4_hvs_state *st)
 {
     ULONG c0, i, b;
