@@ -52,7 +52,7 @@
  * register reads; these give roughly half a second / two seconds. */
 #define HVS_SPIN_LATCH  5000000
 #define HVS_SPIN_HOLD   10000000
-#define HVS_SPIN_PROBEBIT 100000    /* ~2-4 frames per probed INTEN bit */
+#define HVS_PROBE_US    60000       /* per probed INTEN bit, >= 3 frames at 50 Hz */
 #define HVS_SPIN_FLIP   500000      /* flip-latch wait bound, ~3 frames */
 
 /* Every register below is VideoCore IV's; HVS5/HVS6 have their own
@@ -1113,21 +1113,14 @@ void vc4_hvs_init(struct VideoCoreGfx_staticdata *xsd)
 /* Called with ownership established. First time: find the per-frame
  * INTSTAT bit empirically — the documented bit numbering is wrong on
  * real HW (the assumed VFP_START bit 7 fires at LINE rate). INTSTAT
- * latches events even while INTEN is masked, and the vertical total
- * from PV_VERTA/B gives the expected line/frame ratio, so a poll+W1C
- * sampling window self-calibrates without a timer: line-rate bits
- * count ~vtot times more than frame-rate bits. Then arm the chosen
- * bit (a firmware mode set clears PV_INTEN, so re-arm on every
- * takeover) and verify ticks arrive. */
-/* Find the per-frame interrupt bit empirically. INTSTAT does NOT latch
- * events for masked sources (verified: all-zero across a full masked
- * sampling window), so passive profiling is impossible — instead each
- * bit is armed alone for a short window and the IRQ handler counts its
- * deliveries. Line-rate bits count thousands of times more than
- * frame-rate bits over the same window; the vertical total from
- * PV_VERTA/B gives the expected ratio, so no timer is needed. A short
- * burst of line-rate interrupts is known-survivable (bit 7 ran at
- * 67 kHz for a whole session during bring-up). */
+ * does NOT latch masked sources, so each bit is armed alone for
+ * HVS_PROBE_US of system timer and the IRQ handler counts it. The
+ * window spans several frames; a read-count spin did not (MMIO read
+ * speed varies). Line-rate bits count ~vtot times more than frame-rate
+ * bits, vtot from PV_VERTA/B. A short line-rate burst is survivable
+ * (bit 7 ran at 67 kHz for a whole session during bring-up). Then arm
+ * the chosen bit (a firmware mode set clears PV_INTEN, so re-arm on
+ * every takeover) and verify ticks arrive. */
 static void hvs_vsync_start(struct vc4_hvs_state *st)
 {
     ULONG c0, i, b;
@@ -1145,7 +1138,7 @@ static void hvs_vsync_start(struct vc4_hvs_state *st)
         ULONG vertb = pv_rd(VC4_PV2_BASE, PV_VERTB);
         ULONG vtot = (verta & 0xffff) + (verta >> 16)
                    + (vertb & 0xffff) + (vertb >> 16);
-        ULONG line_max = 0, expect;
+        ULONG line_max = 0, expect, t0;
 
         bug("[VC4HVS] vsync: per-bit IRQ probe, vtot=%u\n", vtot);
 
@@ -1155,7 +1148,9 @@ static void hvs_vsync_start(struct vc4_hvs_state *st)
             st->hvs_VSyncMask = 1UL << b;       /* handler counts this bit */
             pv_wr(VC4_PV2_BASE, PV_INTSTAT, 0x3ff);
             pv_wr(VC4_PV2_BASE, PV_INTEN, 1UL << b);
-            for (i = 0; i < HVS_SPIN_PROBEBIT; i++)
+            t0 = hvs_now_us();
+            for (i = 0; i < HVS_SPIN_LATCH
+                        && hvs_now_us() - t0 < HVS_PROBE_US; i++)
                 (void)pv_rd(VC4_PV2_BASE, PV_STAT);     /* pace */
             pv_wr(VC4_PV2_BASE, PV_INTEN, 0);
             pv_wr(VC4_PV2_BASE, PV_INTSTAT, 0x3ff);
