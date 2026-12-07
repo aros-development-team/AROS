@@ -25,12 +25,14 @@
 #include <dos/rdargs.h>
 #include <dos/dosextens.h>
 #include <dos/dostags.h>
+#include <devices/inputevent.h>
 #include <string.h>
 
 #include <proto/intuition.h>
 #include <proto/graphics.h>
 #include <proto/cybergraphics.h>
 #include <proto/diskfont.h>
+#include <proto/keymap.h>
 #include <cybergraphx/cybergraphics.h>
 #include <graphics/text.h>
 #include <intuition/intuition.h>
@@ -61,6 +63,8 @@ extern const ULONG m68kemu_thunks_gadtools_manual_count;
 extern const ULONG m68kemu_thunks_graphics_manual_count;
 extern const struct M68KThunkEntry m68kemu_thunks_diskfont_manual[];
 extern const ULONG m68kemu_thunks_diskfont_manual_count;
+extern const struct M68KThunkEntry m68kemu_thunks_keymap_manual[];
+extern const ULONG m68kemu_thunks_keymap_manual_count;
 extern const struct M68KThunkEntry m68kemu_thunks_locale_manual[];
 extern const struct M68KThunkEntry m68kemu_thunks_utility_manual[];
 extern const struct M68KThunkEntry m68kemu_icon_manual[];
@@ -161,6 +165,9 @@ ULONG M68KEmu_OpenLibrary(struct M68KEmuContext *ctx, const char *name)
             } else if (strcmp(name, "diskfont.library") == 0) {
                 manual = m68kemu_thunks_diskfont_manual;
                 manual_count = m68kemu_thunks_diskfont_manual_count;
+            } else if (strcmp(name, "keymap.library") == 0) {
+                manual = m68kemu_thunks_keymap_manual;
+                manual_count = m68kemu_thunks_keymap_manual_count;
             } else if (strcmp(name, "utility.library") == 0) {
                 manual = m68kemu_thunks_utility_manual;
                 manual_count = m68kemu_thunks_utility_manual_count;
@@ -8499,6 +8506,48 @@ const struct M68KThunkEntry m68kemu_thunks_diskfont_manual[] = {
     { 30, thunk_diskfont_OpenDiskFont_m },
 };
 const ULONG m68kemu_thunks_diskfont_manual_count = 1;
+
+/* keymap -42: MapRawKey(A0=event, A1=buffer, D1=length, A2=keyMap) */
+static IPTR thunk_keymap_MapRawKey_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG mevent = THUNK_A(0), mbuffer = THUNK_A(1), mkeymap = THUNK_A(2);
+    LONG length = (LONG)THUNK_D(1);
+    struct InputEvent event = { 0 };
+    struct KeyMap *keymap;
+    UWORD classes;
+    ULONG previous;
+
+    if (!m68k_in_mem(ctx, mevent, 22))
+        return 0;
+    if (length < 0 || !m68k_in_mem(ctx, mbuffer, (ULONG)length))
+        return (IPTR)(LONG)-1;
+
+    /* Native MapRawKey reads a single event and ignores ie_NextEvent. */
+    classes = m68k_read16(ctx, mevent + 4);
+    event.ie_Class = (UBYTE)(classes >> 8);
+    event.ie_SubClass = (UBYTE)classes;
+    event.ie_Code = m68k_read16(ctx, mevent + 6);
+    event.ie_Qualifier = m68k_read16(ctx, mevent + 8);
+    previous = m68k_read32(ctx, mevent + 10);
+    event.ie_Prev1DownCode = (UBYTE)(previous >> 24);
+    event.ie_Prev1DownQual = (UBYTE)(previous >> 16);
+    event.ie_Prev2DownCode = (UBYTE)(previous >> 8);
+    event.ie_Prev2DownQual = (UBYTE)previous;
+    event.ie_TimeStamp.tv_secs = m68k_read32(ctx, mevent + 14);
+    event.ie_TimeStamp.tv_micro = m68k_read32(ctx, mevent + 18);
+
+    keymap = m68k_to_host_or_shadow(ctx, mkeymap);
+    /* Use the default for a program-owned KeyMap. Its tables hold 68k pointers. */
+    if (keymap == m68k_to_host(ctx, mkeymap))
+        keymap = NULL;
+
+    return (IPTR)(LONG)MapRawKey(&event, m68k_to_host(ctx, mbuffer), length, keymap);
+}
+
+const struct M68KThunkEntry m68kemu_thunks_keymap_manual[] = {
+    { 42, thunk_keymap_MapRawKey_m },
+};
+const ULONG m68kemu_thunks_keymap_manual_count = 1;
 
 /* ── Graphics manual thunks (shadow RastPort) ── */
 /* -792: GetVPModeID(A0=vp) -> D0=modeID. A ViewPort the program found through
