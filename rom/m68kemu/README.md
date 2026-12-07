@@ -85,23 +85,46 @@ with the default stack; nonzero sizes retain the native-process launch path.
 
 ### Custom Chip Register Emulation
 
-Programs that poll Amiga custom chip registers (e.g., busy-waiting on the video
-beam position via VHPOSR at `$DFF006`) are supported through a minimal custom
-chip emulation layer. The emulator intercepts reads/writes to the `$DFF000-$DFFFFF`
-address range and provides:
+Programs that touch Amiga custom chip registers (`$DFF000-$DFFFFF`) and the two
+CIAs (canonical `$BFEx01` CIA-A odd bytes and `$BFDx00` CIA-B even bytes; bits
+1-7 ignored, wrong-lane bytes and word accesses fall through to guest memory)
+are served by `m68kemu_chipset.c`:
 
-- **VPOSR/VHPOSR** (`$DFF004`/`$DFF006`): PAL beam position counter (313 lines ×
-  227 color clocks per frame) with LOF bit and PAL Agnus chip ID
-- **VPOSW/VHPOSW** (`$DFF02A`/`$DFF02C`): Writable beam position
-- **POTGOR** (`$DFF016`): Returns `$FF00` (no buttons pressed)
-- **DMACONR, INTREQR, INTENA**: Return 0
-- **ADKCON/ADKCONR** (`$DFF09E`/`$DFF010`): ADKCON stores the selected bits
-  using bit 15 to choose set or clear. ADKCONR reads the stored value. The
-  stored bits have no effect yet.
-
-The beam counter advances by 2 color clocks per custom chip register read,
-providing changing values for polling loops and RNG seeding. There is no
-per-instruction cycle counting — the beam only advances on register access.
+- **Beam position**: **VPOSR/VHPOSR** (`$DFF004`/`$DFF006`) and
+  **VPOSW/VHPOSW** (`$DFF02A`/`$DFF02C`), PAL 313 lines x 227 color clocks with
+  LOF bit and PAL Agnus ID 0. Each custom register read advances the beam by 2
+  color clocks (there is no per-instruction cycle counting).
+- **DMA, interrupt and ADK control**: **DMACONR/DMACON** (`$DFF002`/`$DFF096`),
+  **INTENAR/INTENA** (`$DFF01C`/`$DFF09A`), **INTREQR/INTREQ**
+  (`$DFF01E`/`$DFF09C`), and **ADKCONR/ADKCON** (`$DFF010`/`$DFF09E`); writes to
+  `DMACON`, `INTENA`, `INTREQ`, and `ADKCON` use bit 15 set/clear semantics,
+  while the paired read registers return stored bits or status. Startup state
+  sets `DMACON` to `$0240` (`DMAEN | BLTEN`) and `INTENA` to `$6008`
+  (`INTEN | EXTER | PORTS`). `ADKCON` stores bits 0-14 and reads them back via
+  `ADKCONR`; the stored bits have no effect yet.
+- **Blitter**: **BLTDDAT** (`$DFF000`, read-only), **BLTCON0/BLTCON1/BLTCON0L**,
+  **BLTAFWM/BLTALWM**, **BLTxPTH/L**, **BLTxMOD**, **BLTxDAT**, **BLTSIZE**,
+  and ECS **BLTSIZV/BLTSIZH** (`$DFF040-$DFF074`). Supports area mode (ascending
+  and descending, shifts, masks, minterms, fill, `BZERO`) and line mode; runs
+  synchronously when `DMAEN | BLTEN` are set and raises `INTF_BLIT` on
+  completion.
+- **Paula audio**: **AUD0..3 LCH/LCL/LEN/PER/VOL** (`$DFF0A0-$DFF0D8`),
+  forwarded to native `audio.device` (either the program's allocated channels or
+  a private allocation for register-only players); on the private allocation,
+  single-buffer completion latches `INTF_AUD0..3` in `INTREQ`. `AUDxDAT` (PIO
+  audio) is ignored.
+- **POTGOR** (`$DFF016`): Returns `$FF00` (no buttons pressed).
+- **CIA-A and CIA-B**: Port registers (`PRA/PRB/DDRA/DDRB`), 16-bit timers A and
+  B scaled from native `timer.device` E-clock ticks to the 709379 Hz PAL E-clock,
+  24-bit TOD counters scaled directly from native E-clock ticks (50 Hz CIA-A,
+  15625 Hz CIA-B, with latch/stop-resume), `ICR` mask and pending status that
+  latch `PORTS` (level 2) and `EXTER` (level 6) requests in Paula `INTREQ`
+  (delivered according to `INTENA`, CPU mask, and installed handlers), and
+  `CRA/CRB` control registers. `SDR` and TOD alarm interrupts are not emulated.
+- **Byte accesses**: Custom byte reads return the high or low byte of the word
+  register; custom byte writes to `DMACON`, `INTENA`, `INTREQ`, `ADKCON`,
+  blitter, and Paula channel registers mirror the byte into both lanes (OCS/ECS
+  bus behavior). See `INTERNALS.md` for the full register tables.
 
 ### A-Line Trap Mechanism
 
@@ -346,9 +369,18 @@ within the emulator.
 
 ### Custom Chips
 
-- Only beam position (VPOSR/VHPOSR) and POTGOR are functional
-- No blitter, copper, audio, sprites, or DMA emulation
-- Beam advances only on register reads, not per-instruction
+- No copper, bitplane/display/playfield (`BPL*`, `DIW*`, `DDF*`, `FMODE`),
+  sprite (`SPR*`), color palette (`COLOR00-31`), disk (`DSK*`), serial/UART
+  (`SER*`), joystick/mouse/pot (`JOY*`, `POT0/1DAT`, `POTGO`), collision
+  (`CLX*`), or PIO audio (`AUDxDAT`) emulation
+- `ADKCON` stores bits 0-14 for readback via `ADKCONR`, with no effect on
+  audio modulation, disk, or UART
+- Non-blitter/non-audio `DMACON` bits (copper, bitplane, sprite, disk, `BLTPRI`)
+  are stored and read back in `DMACONR` with no hardware effect
+- Blitter executes synchronously when `DMAEN | BLTEN` are set; beam advances
+  only on register reads (2 color clocks per read), not per-instruction
+- CIA `SDR` serial shift register, external `CNT` pulses, TOD alarm writes/IRQs,
+  and physical port-pin side effects (LED, overlay, disk motor) are not emulated
 
 ### Hunk Loader
 
