@@ -28,6 +28,7 @@ POSIXCTESTFILES := \
         open \
         opendir \
         pipe \
+        random_state_release \
         statfs \
         strptime \
         strtok_r \
@@ -45,6 +46,7 @@ POSIXCTESTFILES := \
 
 POSIXCGNUTESTFILES := \
         random \
+        random_state_release_child \
         randtest \
         posix_memalign
 
@@ -76,7 +78,12 @@ CUNITEXEDIR := $(AROS_TESTS)/cunit/crt/posixc
 #MM- test-crt-posixc : test-crt-posixc-general test-crt-posixc-gnu test-crt-posixc-mempool test-crt-posixc-remove-errno test-crt-posixc-open-errno test-crt-posixc-pipe-no-reader test-crt-posixc-fd-concurrent test-crt-posixc-2k8 test-crt-posixc-nix test-crt-posixc-posix1 test-crt-posixc-$(TARGET_UNITTESTS)-cunit test-crt-posixc-$(TARGET_UNITTESTS)-cunit-uselocale
 #MM- test-crt-posixc-quick : test-crt-posixc-general-quick test-crt-posixc-gnu-quick test-crt-posixc-mempool-quick test-crt-posixc-remove-errno-quick test-crt-posixc-open-errno-quick test-crt-posixc-pipe-no-reader-quick test-crt-posixc-fd-concurrent-quick test-crt-posixc-2k8-quick test-crt-posixc-nix-quick test-crt-posixc-posix1-quick test-crt-posixc-$(TARGET_UNITTESTS)-cunit-quick test-crt-posixc-$(TARGET_UNITTESTS)-cunit-uselocale-quick
 
-#MM test-crt-posixc-general : includes includes-copy linklibs kernel
+#MM- test-crt-posixc-general-quick : test-crt-posixc-randomhold-quick
+#MM test-crt-posixc-randomhold : includes linklibs
+%build_module mmake=test-crt-posixc-randomhold \
+    modname=randomhold modtype=library files=randomhold prefix=$(EXEDIR)
+
+#MM test-crt-posixc-general : test-crt-posixc-randomhold includes includes-copy linklibs kernel
 #MM test-crt-posixc-2k8 : includes includes-copy linklibs kernel
 #MM test-crt-posixc-gnu : includes includes-copy linklibs kernel
 #MM test-crt-posixc-nix : includes includes-copy linklibs kernel
