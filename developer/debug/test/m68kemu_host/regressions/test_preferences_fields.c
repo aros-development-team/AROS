@@ -2,6 +2,7 @@
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
     Author: Michele Dipace (@kaffeine1)
 */
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -53,6 +54,7 @@ static struct M68KEmuContext ctx = { .mem = backing.bytes, .mem_size = GUEST_SIZ
 static struct Preferences current, defaults;
 static LONG set_size;
 static BOOL set_inform;
+static unsigned set_colors;
 
 static ULONG M68KEmu_GetA(void *cpu, int n) { return ((struct Registers *)cpu)->a[n]; }
 static ULONG M68KEmu_GetD(void *cpu, int n) { return ((struct Registers *)cpu)->d[n]; }
@@ -100,6 +102,9 @@ static struct Preferences *SetPrefs(struct Preferences *buffer, LONG size, BOOL 
         size_t count = (size_t)size;
         set_size = size;
         set_inform = inform;
+        /* Native rewrites the screen colours only when the size reaches them. */
+        if (count > offsetof(struct Preferences, color3))
+            set_colors++;
         memcpy(&current, buffer, count < sizeof(current) ? count : sizeof(current));
     }
     return buffer;
@@ -267,12 +272,30 @@ static void check_setter(void)
     image[0] = 0x18;
     image[1] = 3;
     image[2] = 0xab;
+    set_colors = 0;
     CHECK(call(lvo, GUEST_ADDR, 3, 0) == GUEST_ADDR);
-    CHECK(set_size == PREFS_SIZE);
+    /* The size native sees is the program's, rounded up to the long that
+       holds the cut word; a short call must not reach the colours. */
+    CHECK(set_size == 4);
+    CHECK(set_colors == 0);
     CHECK(set_inform == 0);
     CHECK(current.FontHeight == 0x18 && current.PrinterPort == 3);
     CHECK(current.BaudRate == 0xab22);
     CHECK(memcmp(&current, &short_expected, sizeof(current)) == 0);
+
+    /* The colour side effect follows the program's size: color3 ends at 118. */
+    current = sample(0x22);
+    memcpy(image, full_image, sizeof(full_image));
+    CHECK(call(lvo, GUEST_ADDR, 116, 0) == GUEST_ADDR);
+    CHECK(set_size == 116);
+    CHECK(set_colors == 0);
+    CHECK(current.color2 == full_expected.color2 && current.color3 == sample(0x22).color3);
+    CHECK(call(lvo, GUEST_ADDR, 117, 0) == GUEST_ADDR);
+    CHECK(set_size == 120);
+    CHECK(set_colors == 1);
+    CHECK(call(lvo, GUEST_ADDR, 5, 0) == GUEST_ADDR);
+    CHECK(set_size == 8);
+    CHECK(set_colors == 1);
 
     memcpy(ctx.mem + exact_end, full_image, sizeof(full_image));
     CHECK(call(lvo, exact_end, PREFS_SIZE + 40, 0) == exact_end);

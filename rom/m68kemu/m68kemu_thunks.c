@@ -7127,8 +7127,12 @@ static IPTR thunk_intuition_GetPrefs_m(struct M68KEmuContext *ctx, void *cpu)
 }
 
 /* intuition -324: SetPrefs(A0=buffer, D0=size, D1=inform). Native copies
-   the first size bytes over the preferences it holds: do the same in 68k
-   order and hand native the whole structure. */
+   the first size bytes over the preferences it holds, and applies the key
+   repeat rates, the pointer and the colours only when the size reaches
+   them. Do the copy in 68k order over a snapshot and pass the program's
+   size on, rounded up to a long: every long sits at a multiple of 4 and
+   every word at an even offset, so the field holding the last byte is
+   copied whole, and its other bytes come from the snapshot. */
 static IPTR thunk_intuition_SetPrefs_m(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG addr = THUNK_A(0);
@@ -7142,7 +7146,7 @@ static IPTR thunk_intuition_SetPrefs_m(struct M68KEmuContext *ctx, void *cpu)
     prefs_swap(&prefs);
     memcpy(&prefs, ctx->mem + addr, size);
     prefs_swap(&prefs);
-    SetPrefs(&prefs, sizeof(prefs), (BOOL)THUNK_D(1));
+    SetPrefs(&prefs, (size + 3) & ~(ULONG)3, (BOOL)THUNK_D(1));
     return addr;
 }
 
