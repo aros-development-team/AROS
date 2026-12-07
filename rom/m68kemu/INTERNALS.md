@@ -1632,8 +1632,9 @@ Messages the code prints mark the first group.
   (`m68kemu_boopsi.c`).
 - Commodities object types that need a 68k callback (`CX_CUSTOM`) are not
   created; `CX_TRANSLATE` swallows its events (`m68kemu_math.c`).
-- `WA_SuperBitMap` and `WA_BackFill` are dropped from `OpenWindowTagList`
-  (`m68kemu_thunks.c`).
+- The window and screen tag bridges pass `LAYERS_BACKFILL` and
+  `LAYERS_NOBACKFILL`. They drop real 68k backfill hooks, and the window
+  bridge drops `WA_SuperBitMap` (`m68kemu_thunks.c`).
 - `ReadArgs` with a caller-supplied `RDArgs` returns 0 (`m68kemu_thunks.c`).
 
 Further limitations visible in the code:

@@ -1135,3 +1135,14 @@ test-activate-gadget-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_activate_gadget.py" --cc "$(CC)" --sanitize $(ACTIVATE_GADGET_ARGS)
 
 .PHONY: test-activate-gadget test-activate-gadget-sanitize
+
+BACKFILL_ARGS ?=
+test: test-backfill test-backfill-sanitize
+
+test-backfill:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_backfill.py" --cc "$(CC)" $(BACKFILL_ARGS)
+
+test-backfill-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_backfill.py" --cc "$(CC)" --sanitize $(BACKFILL_ARGS)
+
+.PHONY: test-backfill test-backfill-sanitize
