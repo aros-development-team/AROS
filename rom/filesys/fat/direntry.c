@@ -769,3 +769,36 @@ LONG FillFIB(struct ExtFileLock *fl, struct FileInfoBlock *fib,
 
     return 0;
 }
+
+LONG FillFIBFromDirEntry(struct DirEntry *de, struct FileInfoBlock *fib,
+    struct Globals *glob)
+{
+    UBYTE name[FAT_MAX_LONG_FILENAME + 2];
+    struct DateStamp date;
+    ULONG size = AROS_LE2LONG(de->e.entry.file_size);
+    ULONG attr = de->e.entry.attr;
+    ULONG len = 0;
+    const UBYTE *shortname = NULL;
+    ULONG short_len = 0;
+#if DEBUG_NAMES
+    UBYTE shortbuf[FAT_MAX_SHORT_NAME + 2];
+#endif
+
+    D(bug("\tFilling FIB data from dir entry.\n"));
+
+    ConvertFATDate(de->e.entry.write_date, de->e.entry.write_time,
+        &date, glob);
+    GetDirEntryShortName(de, (STRPTR)&name[1], &len, glob);
+#if DEBUG_NAMES
+    CopyMem(&name[1], &shortbuf[1], len);
+    shortname = &shortbuf[1];
+    short_len = len;
+#endif
+    GetDirEntryLongName(de, (STRPTR)&name[1], &len);
+
+    fill_fib_common(glob, fib,
+        (attr & ATTR_DIRECTORY) ? ST_USERDIR : ST_FILE,
+        attr, size, &name[1], len, &date, shortname, short_len);
+
+    return 0;
+}

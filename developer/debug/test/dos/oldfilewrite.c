@@ -3,18 +3,20 @@
 */
 
 /* Tests shared-lock writes through MODE_OLDFILE and MODE_READWRITE
-   handles and FileInfoBlock name clamping on long filenames.
+   handles, FileInfoBlock name clamping on long filenames, and
+   exclusive-lock refusal alongside ExNext() directory listing.
 
    Usage: oldfilewrite [directory]     (default T:, give a FAT volume to
                                         test the FAT handler)
 
-   The test creates up to three scratch files in the directory
-   (oldfilewrite.<task>.tmp, oldfilewrite.<task>.rw.tmp and a
-   120-character oldfilewrite.<task>.aaa... name where supported) and
-   refuses to run without touching anything if any of those names
-   already exists. Returns 0 if every check passed, 10 if a check failed
-   and 20 if the test could not set itself up (no memory, cannot create
-   or protect its files). */
+   The test creates up to four scratch files in the directory
+   (oldfilewrite.<task>.tmp, oldfilewrite.<task>.rw.tmp,
+   oldfilewrite.<task>.ex.tmp and a 120-character
+   oldfilewrite.<task>.aaa... name where supported) and refuses to run
+   without touching anything if any of those names already exists.
+   Returns 0 if every check passed, 10 if a check failed and 20 if the
+   test could not set itself up (no memory, cannot create or protect its
+   files). */
 
 #include <exec/memory.h>
 #include <dos/dos.h>
@@ -146,6 +148,7 @@ int main(int argc, char **argv)
     const char *basedir = argc > 1 ? argv[1] : "T:";
     unsigned long taskid = (unsigned long)(IPTR)FindTask(NULL);
     char own[40], rwown[48], rwpath[256], longown[124], longpath[256];
+    char rw2own[48], rw2path[256];
     size_t plen;
 
     if (argc > 2)
@@ -159,9 +162,11 @@ int main(int argc, char **argv)
     plen = strlen(longown);
     memset(longown + plen, 'a', 120 - plen);
     longown[120] = '\0';
+    sprintf(rw2own, "oldfilewrite.%08lx.ex.tmp", taskid);
     if (!build_scratch_path(name, sizeof(name), basedir, own)
         || !build_scratch_path(rwpath, sizeof(rwpath), basedir, rwown)
-        || !build_scratch_path(longpath, sizeof(longpath), basedir, longown))
+        || !build_scratch_path(longpath, sizeof(longpath), basedir, longown)
+        || !build_scratch_path(rw2path, sizeof(rw2path), basedir, rw2own))
         return RETURN_FAIL;
     big = AllocVec(BIG, MEMF_ANY);
     bigback = AllocVec(BIG, MEMF_ANY);
@@ -478,6 +483,141 @@ int main(int argc, char **argv)
                 FreeDosObject(DOS_FIB, fib);
             check(DeleteFile(longpath),
                 "DeleteFile() removes the 120-character scratch file");
+        }
+    }
+
+    /* An exclusive lock refuses any shared or exclusive lock on the same
+       file, while directory listing still sees both MODE_NEWFILE and
+       MODE_READWRITE open files */
+    if ((fh = setup_open(MODE_NEWFILE)) == BNULL)
+        goto out;
+    check(Write(fh, data, SIZE) == SIZE,
+        "Write() of 133 bytes through MODE_NEWFILE");
+    {
+        BPTR dup = Open(name, MODE_OLDFILE);
+
+        check(dup == BNULL && IoErr() == ERROR_OBJECT_IN_USE,
+            "Open(MODE_OLDFILE) while MODE_NEWFILE is open fails with"
+            " ERROR_OBJECT_IN_USE");
+        if (dup != BNULL)
+            Close(dup);
+    }
+    {
+        BPTR rw = Open(name, MODE_READWRITE);
+
+        check(rw == BNULL && IoErr() == ERROR_OBJECT_IN_USE,
+            "Open(MODE_READWRITE) while MODE_NEWFILE is open fails with"
+            " ERROR_OBJECT_IN_USE");
+        if (rw != BNULL)
+            Close(rw);
+    }
+    {
+        BPTR sh = Lock(name, SHARED_LOCK);
+
+        check(sh == BNULL && IoErr() == ERROR_OBJECT_IN_USE,
+            "Lock(SHARED_LOCK) while MODE_NEWFILE is open fails with"
+            " ERROR_OBJECT_IN_USE");
+        if (sh != BNULL)
+            UnLock(sh);
+    }
+    {
+        BPTR ex = Lock(name, EXCLUSIVE_LOCK);
+
+        check(ex == BNULL && IoErr() == ERROR_OBJECT_IN_USE,
+            "Lock(EXCLUSIVE_LOCK) while MODE_NEWFILE is open fails with"
+            " ERROR_OBJECT_IN_USE");
+        if (ex != BNULL)
+            UnLock(ex);
+    }
+    {
+        BPTR dup = DupLockFromFH(fh);
+
+        check(dup == BNULL && IoErr() == ERROR_OBJECT_IN_USE,
+            "DupLockFromFH() on a MODE_NEWFILE handle fails with"
+            " ERROR_OBJECT_IN_USE");
+        if (dup != BNULL)
+            UnLock(dup);
+    }
+    {
+        BPTR rwf = Open(rw2path, MODE_READWRITE);
+        BPTR dir = BNULL;
+        struct FileInfoBlock *fib = NULL;
+        int found_new = 0, found_rw = 0, exnext_ok = 0;
+
+        check(rwf != BNULL && Write(rwf, data, SIZE) == SIZE,
+            "open and write second file with MODE_READWRITE for ExNext()");
+        dir = ParentOfFH(fh);
+        fib = AllocDosObject(DOS_FIB, NULL);
+        if (dir != BNULL && fib != NULL && Examine(dir, fib))
+        {
+            while (ExNext(dir, fib))
+            {
+                if (strcmp((char *)fib->fib_FileName, own) == 0
+                    && fib->fib_Size == SIZE)
+                    found_new = 1;
+                if (strcmp((char *)fib->fib_FileName, rw2own) == 0
+                    && fib->fib_Size == SIZE)
+                    found_rw = 1;
+            }
+            if (IoErr() == ERROR_NO_MORE_ENTRIES)
+                exnext_ok = 1;
+        }
+        check(dir != BNULL && found_new && found_rw && exnext_ok,
+            "ExNext() lists both MODE_NEWFILE and MODE_READWRITE open files");
+        if (fib != NULL)
+            FreeDosObject(DOS_FIB, fib);
+        if (dir != BNULL)
+            UnLock(dir);
+        if (rwf != BNULL)
+        {
+            check(Close(rwf), "Close() of the ExNext() MODE_READWRITE file");
+            check(DeleteFile(rw2path),
+                "DeleteFile() removes the ExNext() scratch file");
+        }
+    }
+    close_fh(&fh, "Close() of the MODE_NEWFILE handle");
+
+    {
+        BPTR ex = Lock(name, EXCLUSIVE_LOCK);
+
+        check(ex != BNULL, "Lock(EXCLUSIVE_LOCK) succeeds once closed");
+        if (ex != BNULL)
+        {
+            BPTR open_sh = Open(name, MODE_OLDFILE);
+
+            check(open_sh == BNULL && IoErr() == ERROR_OBJECT_IN_USE,
+                "Open(MODE_OLDFILE) while exclusively locked fails with"
+                " ERROR_OBJECT_IN_USE");
+            if (open_sh != BNULL)
+                Close(open_sh);
+            {
+                BPTR open_rw = Open(name, MODE_READWRITE);
+
+                check(open_rw == BNULL && IoErr() == ERROR_OBJECT_IN_USE,
+                    "Open(MODE_READWRITE) while exclusively locked fails with"
+                    " ERROR_OBJECT_IN_USE");
+                if (open_rw != BNULL)
+                    Close(open_rw);
+            }
+            {
+                BPTR lock_sh = Lock(name, SHARED_LOCK);
+
+                check(lock_sh == BNULL && IoErr() == ERROR_OBJECT_IN_USE,
+                    "Lock(SHARED_LOCK) while exclusively locked fails with"
+                    " ERROR_OBJECT_IN_USE");
+                if (lock_sh != BNULL)
+                    UnLock(lock_sh);
+            }
+            {
+                BPTR dup = DupLock(ex);
+
+                check(dup == BNULL && IoErr() == ERROR_OBJECT_IN_USE,
+                    "DupLock() on an exclusive lock fails with"
+                    " ERROR_OBJECT_IN_USE");
+                if (dup != BNULL)
+                    UnLock(dup);
+            }
+            UnLock(ex);
         }
     }
 
