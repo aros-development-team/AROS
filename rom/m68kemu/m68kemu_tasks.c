@@ -1576,6 +1576,9 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
         case NP_Cli:
             t[n].ti_Tag = tag; t[n++].ti_Data = data;
             break;
+        case NP_WindowPtr:
+            t[n].ti_Tag = tag; t[n++].ti_Data = (IPTR)m68k_windowptr_in(ctx, data);
+            break;
         }
     }
     /* a segment of the program itself, its code after the link (a program

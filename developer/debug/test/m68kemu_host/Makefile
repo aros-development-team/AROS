@@ -432,6 +432,18 @@ test-child-projection-sanitize:
 
 .PHONY: test-child-projection test-child-projection-sanitize
 
+# Requester Window pointers at CreateNewProc and initial Process projection.
+WINDOWPTR_ARGS ?=
+test: test-windowptr test-windowptr-sanitize
+
+test-windowptr:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_windowptr.py" --cc "$(CC)" $(WINDOWPTR_ARGS)
+
+test-windowptr-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_windowptr.py" --cc "$(CC)" --sanitize $(WINDOWPTR_ARGS)
+
+.PHONY: test-windowptr test-windowptr-sanitize
+
 # ExecBase lists and scheduler fields kept out of the native SysBase: ordinary fixture in test, sanitizer optional.
 EXECBASE_PRIVATE_ARGS ?=
 test: test-execbase-private

@@ -74,7 +74,7 @@ def prepare(source, output):
              'NP_Dummy', 'NP_Seglist', 'NP_FreeSeglist', 'NP_Entry', 'NP_Input',
              'NP_Output', 'NP_CloseInput', 'NP_CloseOutput', 'NP_Error',
              'NP_CloseError', 'NP_CurrentDir', 'NP_StackSize', 'NP_Name',
-             'NP_Priority', 'NP_HomeDir', 'NP_Cli', 'NP_ExitCode', 'NP_ExitData',
+             'NP_Priority', 'NP_HomeDir', 'NP_Cli', 'NP_WindowPtr', 'NP_ExitCode', 'NP_ExitData',
              'NP_UserData', 'GSLI_Dummy', 'GSLI_68KHUNK', 'GSLI_68KRELOCS', 'NT_PROCESS',
              'MEMF_ANY', 'MEMB_CLEAR', 'MEMF_CLEAR')
     constants = []

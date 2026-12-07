@@ -179,6 +179,8 @@ static void m68k_task_stack(struct M68KEmuContext *ctx, ULONG addr, struct Task 
 { (void)ctx; (void)addr; (void)task; }
 static void m68k_process_streams(struct M68KEmuContext *ctx, ULONG addr, struct Task *task)
 { (void)ctx; (void)addr; (void)task; }
+void m68k_process_windowptr(struct M68KEmuContext *ctx, ULONG addr, struct Process *proc)
+{ (void)ctx; (void)addr; (void)proc; }
 
 #define m68k_write32 record_write32
 #include "nesting.inc"

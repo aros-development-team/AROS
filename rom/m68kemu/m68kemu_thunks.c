@@ -529,6 +529,8 @@ ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task)
     if (task->tc_Node.ln_Type == NT_PROCESS)
     {
         struct Process *proc = (struct Process *)task;
+
+        m68k_process_windowptr(ctx, m68k, proc);
         if (proc->pr_CLI)
         {
             ULONG m68k_cli = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_CLI, 0);
