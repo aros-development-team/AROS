@@ -102,6 +102,9 @@ static void shadow_sync(struct M68KEmuContext *ctx, const struct M68KStructLayou
 static void m68k_task_stack(struct M68KEmuContext *ctx, ULONG a, struct Task *task) { (void)ctx; (void)a; (void)task; }
 static void m68k_process_streams(struct M68KEmuContext *ctx, ULONG a, struct Task *task) { (void)ctx; (void)a; (void)task; }
 static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG addr) { (void)ctx; (void)task; (void)addr; }
+/* The guest pr_WindowPtr is checked by the windowptr regression. */
+static void m68k_process_windowptr(struct M68KEmuContext *ctx, ULONG mproc, struct Process *proc)
+{ (void)ctx; (void)mproc; (void)proc; }
 #include "port.inc"
 #include "initial.inc"
 #include "process.inc"

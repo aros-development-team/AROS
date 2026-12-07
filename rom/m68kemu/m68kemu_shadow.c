@@ -1022,7 +1022,7 @@ ULONG shadow_init_execbase(struct M68KEmuContext *ctx, ULONG m68k_base, void *na
                         }
                     }
                 }
-                m68k_write32(ctx, m68k_proc + M68K_PR_WINDOWPTR, 0);
+                m68k_process_windowptr(ctx, m68k_proc, proc);
                 ctx->m68k_proc = m68k_proc;
                 m68k_process_port(ctx, m68k_proc, task);
                 /* pr_Arguments (offset 204) */
@@ -1125,6 +1125,42 @@ ULONG shadow_init_execbase(struct M68KEmuContext *ctx, ULONG m68k_base, void *na
     m68k_execbase_private(ctx, m68k_base);
 
     return m68k_base;
+}
+
+static BOOL is_window_shadow(UWORD type)
+{
+    /* Intuition's manual Window shadows use type 1. */
+    return type == 1 || type == shadow_find_layout("Window")->shadow_type;
+}
+
+APTR m68k_windowptr_in(struct M68KEmuContext *ctx, ULONG mwin)
+{
+    if (mwin == 0xffffffff)
+        return (APTR)(SIPTR)-1;
+    if (mwin)
+        for (UWORD i = 0; i < ctx->num_shadows; i++)
+            if (ctx->shadow_map[i].m68k_addr == mwin)
+                return is_window_shadow(ctx->shadow_map[i].type) ? ctx->shadow_map[i].native_ptr : NULL;
+    /* DOS uses its default screen when there is no Window in this context. */
+    return NULL;
+}
+
+/* Initialize the guest field once so later writes by the program survive. */
+void m68k_process_windowptr(struct M68KEmuContext *ctx, ULONG mproc, struct Process *proc)
+{
+    APTR window = proc->pr_WindowPtr;
+    ULONG mwin = 0;
+
+    if (window == (APTR)(SIPTR)-1)
+        mwin = 0xffffffff;
+    else if (window)
+        for (UWORD i = 0; i < ctx->num_shadows; i++)
+            if (ctx->shadow_map[i].native_ptr == window && is_window_shadow(ctx->shadow_map[i].type))
+            {
+                mwin = ctx->shadow_map[i].m68k_addr;
+                break;
+            }
+    m68k_write32(ctx, mproc + M68K_PR_WINDOWPTR, mwin);
 }
 
 /* A program sets pr_WindowPtr in its Process to choose where DOS puts its
