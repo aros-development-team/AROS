@@ -122,7 +122,8 @@ ELF2IMAGE = $(ESPTOOL) --chip esp32p4 elf2image --flash-mode dio \
 	    --min-rev-full $(ESP32P4_REV_MIN) --max-rev-full $(ESP32P4_REV_MAX)
 
 #MM kernel-esp32p4-riscv : kernel-kernel-kobj kernel-exec-kobj kernel-task-kobj \
-#MM     kernel-debug-kobj kernel-utility-kobj kernel-timer-kobj
+#MM     kernel-debug-kobj kernel-utility-kobj kernel-timer-kobj \
+#MM     hidd-i2c kernel-hidd-i2c-esp32p4
 #MM
 kernel-esp32p4-riscv: $(OSGENDIR)/boot/aros-esp32p4.bin
 	$(Q)$(NOP)
