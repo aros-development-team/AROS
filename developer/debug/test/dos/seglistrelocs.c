@@ -6,6 +6,7 @@
 #include <dos/dos.h>
 #include <dos/doshunks.h>
 #include <dos/dostags.h>
+#include <exec/memory.h>
 #include <proto/dos.h>
 #include <proto/exec.h>
 
@@ -28,6 +29,23 @@ static const ULONG image[] =
     HUNK_END
 };
 
+#ifndef __mc68000
+/* File indexes 0 through 4 form the whole chain, with unused trailing slots. */
+static const ULONG memory_image[] =
+{
+    HUNK_HEADER, 0, 6, 0, 4,
+    HUNKF_CHIP | 2, HUNKF_FAST | 1,
+    HUNKF_CHIP | HUNKF_FAST | 1, MEMF_CHIP | MEMF_PUBLIC | MEMF_CLEAR,
+    1,
+    HUNKF_CHIP | HUNKF_FAST | 1, MEMF_FAST | MEMF_PUBLIC | MEMF_CLEAR,
+    HUNK_DATA, 2, 0x11, 0, HUNK_END,
+    HUNK_DATA, 1, 0x22, HUNK_END,
+    HUNK_DATA, 1, 0x33, HUNK_END,
+    HUNK_DATA, 1, 0x44, HUNK_END,
+    HUNK_DATA, 1, 0x55, HUNK_END
+};
+#endif
+
 static int failures;
 
 static void check(int ok, const char *what)
@@ -49,7 +67,7 @@ static void check(int ok, const char *what)
 
 static BPTR load_image(CONST_STRPTR name, const ULONG *img, ULONG longs)
 {
-    ULONG file[sizeof(image) / sizeof(ULONG)];
+    ULONG file[longs];
     BPTR fh, seg;
     ULONG i;
 
@@ -77,19 +95,67 @@ static void check_refused(CONST_STRPTR name, ULONG index, ULONG value, const cha
     check(load_image(name, bad, sizeof(bad) / sizeof(ULONG)) == BNULL, what);
 }
 
+#ifndef __mc68000
+static void check_memory(CONST_STRPTR name)
+{
+    static const ULONG want[] = { MEMF_CHIP, MEMF_FAST, MEMF_CHIP, 0, MEMF_FAST };
+    const ULONG nhunks = sizeof(want) / sizeof(want[0]);
+    const struct HunkMemTable *memory = NULL;
+    struct HunkRelocTable *relocs = NULL;
+    struct TagItem tags[] =
+    {
+        { GSLI_68KHUNKMEM, (IPTR)&memory },
+        { GSLI_68KRELOCS,  (IPTR)&relocs },
+        { TAG_DONE,       0 }
+    };
+    BPTR hunk, seg = load_image(name, memory_image, sizeof(memory_image) / sizeof(ULONG));
+    ULONG got, i;
+
+    check(seg != BNULL, "LoadSeg() with hunk memory requirements");
+    if (!seg)
+        return;
+
+    got = GetSegListInfo(seg, tags);
+    check(got == 2 && memory && relocs, "memory requirements and relocations answered together");
+    check(relocs && relocs->hrt_Groups == 0, "the image has no relocation groups");
+    check(memory && memory->hmt_Count == nhunks, "one requirement per linked hunk");
+
+    for (hunk = seg, i = 0; hunk && i < nhunks; hunk = AROS_SEG_NEXT(hunk), i++)
+    {
+        char what[64];
+
+        sprintf(what, "seglist hunk %lu has the expected data and requirement", (unsigned long)i);
+        check(AROS_BE2LONG(*(const ULONG *)AROS_SEG_DATA(hunk)) == 0x11 * (i + 1) &&
+              memory && memory->hmt_Requirements && i < memory->hmt_Count &&
+              memory->hmt_Requirements[i] == want[i], what);
+    }
+    check(!hunk && i == nhunks, "the seglist ends after its fifth hunk");
+    UnLoadSeg(seg);
+}
+#endif
+
 int main(void)
 {
     CONST_STRPTR name = (CONST_STRPTR)"T:seglistrelocs.hunk";
     ULONG bad[sizeof(image) / sizeof(ULONG)];
     BPTR seg;
+#ifndef __mc68000
     ULONG i;
+#endif
 
     seg = load_image(name, image, sizeof(image) / sizeof(ULONG));
     check(seg != BNULL, "LoadSeg() of the hunk file");
     if (seg)
     {
-        struct HunkRelocTable *table = NULL;
-        struct TagItem tags[] = { { GSLI_68KRELOCS, (IPTR)&table }, { TAG_DONE, 0 } };
+        /* static: GetSegListInfo() answers through the tags */
+        static struct HunkRelocTable *table;
+        static const struct HunkMemTable *memory;
+        struct TagItem tags[] =
+        {
+            { GSLI_68KRELOCS,  (IPTR)&table },
+            { GSLI_68KHUNKMEM, (IPTR)&memory },
+            { TAG_DONE,       0 }
+        };
         ULONG *h0 = (ULONG *)AROS_SEG_DATA(seg);
         BPTR seg1 = AROS_SEG_NEXT(seg);
         ULONG *h1 = (ULONG *)AROS_SEG_DATA(seg1);
@@ -100,10 +166,14 @@ int main(void)
         check(AROS_BE2LONG(h0[1]) == (ULONG)((IPTR)h1 - ((IPTR)h0 + 4)), "relative relocation applied");
         check(AROS_BE2LONG(h1[1]) == (ULONG)(4 + (IPTR)h0 - (IPTR)h1), "hunk-relative relocation applied");
 #ifdef __mc68000
-        check(got == 0 && table == NULL, "GSLI_68KRELOCS is not answered on 68k");
+        check(got == 0 && table == NULL && memory == NULL, "neither metadata tag is answered on 68k");
 #else
-        check(got == 1 && table != NULL, "GSLI_68KRELOCS answered");
-        if (table)
+        check(got == 2 && table != NULL && memory != NULL, "both metadata tags answered");
+        check(memory && memory->hmt_Count == 2 && memory->hmt_Requirements &&
+              memory->hmt_Requirements[0] == 0 && memory->hmt_Requirements[1] == 0,
+              "plain hunks with relocations have no memory requirements");
+        check(table && table->hrt_Groups == 3 && table->hrt_Group, "three relocation groups");
+        if (table && table->hrt_Groups == 3 && table->hrt_Group)
         {
             static const struct { ULONG hunk, target, kind, offset; } want[] =
             {
@@ -111,8 +181,7 @@ int main(void)
                 { 0, 1, HUNKRELOC_REL,  4 },
                 { 1, 0, HUNKRELOC_BASE, 4 },
             };
-            check(table->hrt_Groups == 3, "three relocation groups");
-            for (i = 0; i < 3 && i < table->hrt_Groups; i++)
+            for (i = 0; i < 3; i++)
             {
                 const struct HunkRelocGroup *g = &table->hrt_Group[i];
                 char what[64];
@@ -145,6 +214,9 @@ int main(void)
     check_refused(name, ABSRELOC16_GROUP, 0x00010002, "16-bit relocation towards a missing hunk fails the load");
     check_refused(name, RELRELOC32_OFFSET, 0x00060000, "hunk-relative relocation across the end of its hunk fails the load");
     check_refused(name, RELRELOC32_GROUP, 0x0001ffff, "hunk-relative relocation towards a hunk number out of range fails the load");
+#ifndef __mc68000
+    check_memory(name);
+#endif
 
     printf("SEGLISTRELOCS %s\n", failures ? "FAIL" : "PASS");
     return failures ? 10 : 0;

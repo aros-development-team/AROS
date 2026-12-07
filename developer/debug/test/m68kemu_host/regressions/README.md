@@ -838,6 +838,29 @@ These three fixtures, like the others here, are function-level host tests:
 they do not run a CPU, load a real file or seglist through dos, or qualify
 a complete library, emulator or application.
 
+## Memory placement of DOS hunks
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-hunk-memflags
+make -C developer/debug/test/m68kemu_host test-hunk-memflags-sanitize
+```
+
+`run_hunk_memflags.py` extracts the seglist copy, the guest heap, and the
+memory accessors. The fixture supplies `GSLI_68KHUNKMEM` and
+`GSLI_68KRELOCS` through a DOS double and runs seven cases. It checks Chip
+placement below the DMA limit and a relocation into the copied Chip hunk,
+strict Fast placement, default placement with Fast preference and Chip
+fallback, explicit requirements in chain order, absent or mismatched
+tables, and rollback when Chip RAM is full.
+
+The ordinary fixture is part of the host Makefile's `test` target.
+Pass `--source-root /path/to/aros` to the runner or through
+`HUNK_MEMFLAGS_ARGS` to use another checkout. The fixture supplies the
+same metadata and runs all seven cases against either source. The native
+DOS test `seglistrelocs` checks how DOS populates the tables from a hunk image.
+
 ## AllocBitMap result projection
 
 Run from the repository root:

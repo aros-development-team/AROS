@@ -17,6 +17,8 @@ import shlex
 import subprocess  # nosec B404 - the developer explicitly selects a compiler
 import tempfile
 
+from run_seglist_copy import hunk_memory_record
+
 
 def cut(text, pattern, what):
     match = re.search(pattern, text, re.M | re.S)
@@ -78,6 +80,7 @@ def prepare(args, output):
         cut(dostags, r'^#define GSLI_68KRELOCS\b[^\n]*$', 'GSLI_68KRELOCS'),
         cut(doshunks, r'^struct HunkRelocGroup\s*\{.*?^struct HunkRelocTable\s*\{.*?^\};',
             'the relocation list of dos/doshunks.h'),
+        hunk_memory_record(),
         cut(bptr, r'^struct AROSSegment\s*\{.*?^\}[^\n;]*;', 'struct AROSSegment'),
         cut(bptr, r'^#define AROS_SEG_PREFIX\b.*?^#define AROS_SEG_DATALEN\(seg\)[^\n]*\n[^\n]*$',
             'the segment macros of dos/bptr.h'),

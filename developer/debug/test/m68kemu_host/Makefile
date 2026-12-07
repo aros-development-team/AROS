@@ -330,6 +330,18 @@ test-seglist-copy-sanitize:
 
 .PHONY: test-seglist-copy test-seglist-copy-sanitize
 
+# Memory placement of copied DOS hunks. Ordinary fixture in test, sanitizer optional.
+HUNK_MEMFLAGS_ARGS ?=
+test: test-hunk-memflags
+
+test-hunk-memflags:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_hunk_memflags.py" --cc "$(CC)" $(HUNK_MEMFLAGS_ARGS)
+
+test-hunk-memflags-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_hunk_memflags.py" --cc "$(CC)" --sanitize $(HUNK_MEMFLAGS_ARGS)
+
+.PHONY: test-hunk-memflags test-hunk-memflags-sanitize
+
 # LoadSeg()/NewLoadSeg() for 68k programs: the seglist in containment and its record. Ordinary fixture in test, sanitizer optional.
 LOADSEG_GUEST_ARGS ?=
 test: test-loadseg-guest

@@ -23,6 +23,16 @@ def cut(text, pattern, what):
     return match[0]
 
 
+def hunk_memory_record():
+    # Keep our DOS double's ABI the same even for source trees that do not
+    # query hunk placement. The existing fixtures leave the tag unanswered.
+    stubs = Path(__file__).resolve().parents[1] / 'stubs/dos'
+    return '\n'.join((
+        cut((stubs / 'dostags.h').read_text(), r'^#define GSLI_68KHUNKMEM\b[^\n]*$', 'GSLI_68KHUNKMEM'),
+        cut((stubs / 'doshunks.h').read_text(), r'^struct HunkMemTable\s*\{.*?^\};', 'struct HunkMemTable'),
+    ))
+
+
 def prepare(args, output):
     here = Path(__file__).resolve().parent
     spec = importlib.util.spec_from_file_location('openlibrary_test_functions',
@@ -66,6 +76,7 @@ def prepare(args, output):
         cut(dostags, r'^#define GSLI_68KRELOCS\b[^\n]*$', 'GSLI_68KRELOCS'),
         cut(doshunks, r'^struct HunkRelocGroup\s*\{.*?^struct HunkRelocTable\s*\{.*?^\};',
             'the relocation list of dos/doshunks.h'),
+        hunk_memory_record(),
     ]) + '\n'
     if not record.isascii():
         raise ValueError('The parts cut out of the headers are not plain ASCII')
