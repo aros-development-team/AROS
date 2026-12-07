@@ -661,6 +661,18 @@ test-setwindowtitles-sanitize:
 
 .PHONY: test-setwindowtitles test-setwindowtitles-sanitize
 
+# CloseScreen must keep shadow, planes, and base links intact when native refuses.
+CLOSESCREEN_REFUSED_ARGS ?=
+test: test-closescreen-refused test-closescreen-refused-sanitize
+
+test-closescreen-refused:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_closescreen_refused.py" --cc "$(CC)" $(CLOSESCREEN_REFUSED_ARGS)
+
+test-closescreen-refused-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_closescreen_refused.py" --cc "$(CC)" --sanitize $(CLOSESCREEN_REFUSED_ARGS)
+
+.PHONY: test-closescreen-refused test-closescreen-refused-sanitize
+
 # commodities CreateCxObj object types handed to native code: ordinary fixture in test, sanitizer optional.
 CX_OBJECTS_ARGS ?=
 test: test-cx-objects
