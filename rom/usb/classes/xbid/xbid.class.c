@@ -98,6 +98,7 @@ struct XBIDClassController * usbAttemptInterfaceBinding(struct XBIDClassBase *xb
 
     UBYTE buf[64];
     struct Task *tmptask;
+    BOOL gip;
 
     mybug(0, ("nepHidAttemptInterfaceBinding(%08lx)\n", pif));
 
@@ -121,7 +122,19 @@ struct XBIDClassController * usbAttemptInterfaceBinding(struct XBIDClassBase *xb
                but for now it's only XInput Gamepad
         */
         pdd = psdFindDescriptor(pd, NULL, DDA_DescriptorType, 33, DDA_Interface, pif, TAG_END);
-        if(((ifclass != 255) || (subclass != 93) || (proto != 1) || (pdd == NULL)))
+        gip = ((ifclass == 255) && (subclass == 71) && (proto == 208));
+        if(gip)
+        {
+            /* the controller is interface 0; the others carry audio */
+            IPTR ifnum = ~0;
+            psdGetAttrs(PGA_INTERFACE, pif, IFA_InterfaceNum, &ifnum, TAG_END);
+            if(ifnum != 0)
+            {
+                CloseLibrary(ps);
+                return(NULL);
+            }
+        }
+        else if(((ifclass != 255) || (subclass != 93) || (proto != 1) || (pdd == NULL)))
         {
             mybug(0, ("nepHidAttemptInterfaceBinding(%08lx) %d %d %d Nope!\n", pif, ifclass, subclass, proto));
             CloseLibrary(ps);
@@ -138,19 +151,23 @@ struct XBIDClassController * usbAttemptInterfaceBinding(struct XBIDClassBase *xb
             TODO: Make the class bailout earlier if the interface isn't what we want and clean this mess
         */
 
-        psdGetAttrs(PGA_DESCRIPTOR, pdd, DDA_DescriptorData, &xinput_desc, TAG_END);
-
-        UBYTE nibble_check;
-        nibble_check = ( (( (xinput_desc[5]>>1) + (xinput_desc[5] & 1) ) - 2) );
-
-        mybug(0, ("nepHidAttemptInterfaceBinding(%08lx) Nibble check %d\n", pif, nibble_check));
-        nDebugMem(ps, xinput_desc, xinput_desc[0]);
-
-        if( (xinput_desc[6] != 129) | (nibble_check != xinput_desc[0]) )
+        if(!gip)
         {
-            mybug(-1, ("nepHidAttemptInterfaceBinding(%08lx) Not a gamepad! (that we know of...)\n", pif));
-            CloseLibrary(ps);
-            return(NULL);
+            UBYTE nibble_check;
+
+            psdGetAttrs(PGA_DESCRIPTOR, pdd, DDA_DescriptorData, &xinput_desc, TAG_END);
+
+            nibble_check = ( (( (xinput_desc[5]>>1) + (xinput_desc[5] & 1) ) - 2) );
+
+            mybug(0, ("nepHidAttemptInterfaceBinding(%08lx) Nibble check %d\n", pif, nibble_check));
+            nDebugMem(ps, xinput_desc, xinput_desc[0]);
+
+            if( (xinput_desc[6] != 129) | (nibble_check != xinput_desc[0]) )
+            {
+                mybug(-1, ("nepHidAttemptInterfaceBinding(%08lx) Not a gamepad! (that we know of...)\n", pif));
+                CloseLibrary(ps);
+                return(NULL);
+            }
         }
 
         /*
@@ -170,6 +187,7 @@ struct XBIDClassController * usbAttemptInterfaceBinding(struct XBIDClassBase *xb
 
             xbidc->Device = pd;
             xbidc->Interface = pif;
+            xbidc->protocol = gip ? XBID_PROTOCOL_GIP : XBID_PROTOCOL_XINPUT;
 
             psdSafeRawDoFmt(buf, 64, "xbid.class.gamepad.%01x", xbidc->id);
             xbidc->ReadySignal = SIGB_SINGLE;
@@ -641,6 +659,171 @@ void XBIDClass_RemEventHandler(LIBBASETYPEPTR xbidb, struct XBID_EventHook *eh) 
 #undef  TimerBase
 #define TimerBase xbidc->TimerBase
 
+/* /// "GIP (Xbox One and Series controllers)" */
+
+/*
+    A message is: command, flags, sequence, payload length, payload. The controller announces itself (0x02)
+    until it is told to power on (0x05); then it sends its state (0x20) when something changes, and the
+    guide button in a message of its own (0x07). Flag 0x10 asks for an acknowledge (0x01).
+
+    The state is rewritten in the XInput report layout, which the rest of the class works with:
+        buttons: sync 0x0001, menu 0x0004, view 0x0008, A B X Y 0x0010.., dpad 0x0100.., LB RB LS RS 0x1000..
+        triggers 0..1023, sticks -32768..32767 with up positive
+*/
+
+#define GIP_CMD_ACK         0x01
+#define GIP_CMD_ANNOUNCE    0x02
+#define GIP_CMD_POWER       0x05
+#define GIP_CMD_GUIDE       0x07
+#define GIP_CMD_INPUT       0x20
+#define GIP_FLAG_ACK        0x10
+#define GIP_FLAG_INTERNAL   0x20
+
+static void nGipFeed(struct XBIDClassController *xbidc)
+{
+    struct XBIDClassBase *xbidb = xbidc->xbidb;
+
+    if(Gamepad_ParseMsg(xbidc, xbidc->gip_report, 20))
+    {
+        XBIDClass_SendEvent(xbidb, (((1L<<(xbidc->id)))<<28), (APTR)1, (APTR)2);
+    }
+    xbidCtrlHandleReport(xbidc, xbidc->gip_report, 20);
+}
+
+static void nGipMessage(struct XBIDClassController *xbidc, UBYTE *msg, ULONG len)
+{
+    UBYTE *xr = xbidc->gip_report;
+    UBYTE *out = xbidc->EPOutBuf;
+    LONG ioerr;
+
+    if(len < 4)
+    {
+        return;
+    }
+
+    if(msg[1] & GIP_FLAG_ACK)
+    {
+        out[0] = GIP_CMD_ACK;
+        out[1] = GIP_FLAG_INTERNAL;
+        out[2] = msg[2];
+        out[3] = 9;
+        out[4] = 0x00;
+        out[5] = msg[0];
+        out[6] = GIP_FLAG_INTERNAL;
+        out[7] = msg[3];
+        out[8] = out[9] = out[10] = out[11] = out[12] = 0x00;
+        if((ioerr = psdDoPipe(xbidc->EPOutPipe, out, 13)))
+        {
+            mybug(1, ("GIP acknowledge failed %ld\n", ioerr));
+        }
+    }
+
+    switch(msg[0])
+    {
+        case GIP_CMD_ANNOUNCE:
+            out[0] = GIP_CMD_POWER;
+            out[1] = GIP_FLAG_INTERNAL;
+            out[2] = ++xbidc->gip_seq;
+            out[3] = 1;
+            out[4] = 0x00;
+            /* the controller announces itself again if this did not arrive */
+            if((ioerr = psdDoPipe(xbidc->EPOutPipe, out, 5)))
+            {
+                mybug(1, ("GIP power on failed %ld\n", ioerr));
+            }
+            return;
+    }
+
+    /* anything else means the controller is powered on (it may have been before we came) */
+    if(!xbidc->gip_awake)
+    {
+        xbidc->gip_awake = TRUE;
+        xbidCtrlAttach(xbidc);
+    }
+
+    switch(msg[0])
+    {
+
+        case GIP_CMD_INPUT:
+            if(len >= 18)
+            {
+                UWORD lt = msg[6] | (msg[7] << 8);
+                UWORD rt = msg[8] | (msg[9] << 8);
+                UBYTE guide = xr[3] & 0x04;
+
+                xr[2] = (msg[5] & 0x0f)                 /* dpad */
+                      | ((msg[4] & 0x04) ? 0x10 : 0)    /* menu -> start */
+                      | ((msg[4] & 0x08) ? 0x20 : 0)    /* view -> back */
+                      | (msg[5] & 0xc0);                /* stick buttons */
+                xr[3] = ((msg[5] & 0x10) ? 0x01 : 0)    /* LB */
+                      | ((msg[5] & 0x20) ? 0x02 : 0)    /* RB */
+                      | guide
+                      | (msg[4] & 0xf0);                /* A B X Y */
+                xr[4] = (lt > 1023 ? 1023 : lt) >> 2;
+                xr[5] = (rt > 1023 ? 1023 : rt) >> 2;
+                CopyMem(msg + 10, xr + 6, 8);           /* sticks, same form */
+                nGipFeed(xbidc);
+            }
+            break;
+
+        case GIP_CMD_GUIDE:
+            if(len >= 5)
+            {
+                xr[3] = (xr[3] & ~0x04) | ((msg[4] & 0x01) ? 0x04 : 0);
+                nGipFeed(xbidc);
+            }
+            break;
+    }
+}
+
+static void nGipRun(struct XBIDClassController *xbidc, ULONG sigmask)
+{
+    struct PsdPipe *pp;
+    UBYTE *epinbuf = xbidc->EPInBuf;
+    ULONG sigs, i;
+    LONG ioerr;
+
+    xbidc->status.wireless = FALSE;
+    xbidc->gip_awake = FALSE;
+    xbidc->gip_seq = 0;
+    for(i = 0; i < sizeof(xbidc->gip_report); i++)
+    {
+        xbidc->gip_report[i] = 0;
+    }
+    xbidc->gip_report[1] = 0x14;
+    xbidc->gip_report[14] = (1<<4);    /* signal present */
+
+    psdSendPipe(xbidc->EPInPipe, epinbuf, 64);
+    do
+    {
+        sigs = Wait(sigmask);
+        while((pp = (struct PsdPipe *) GetMsg(xbidc->TaskMsgPort)))
+        {
+            if(pp == xbidc->EPInPipe)
+            {
+                if(!(ioerr = psdGetPipeError(pp)))
+                {
+                    nGipMessage(xbidc, epinbuf, psdGetPipeActual(pp));
+                } else {
+                    mybug(1, ("Int Pipe failed %ld\n", ioerr));
+                    psdDelayMS(200);
+                }
+                psdSendPipe(xbidc->EPInPipe, epinbuf, 64);
+                break;
+            }
+        }
+        if(xbidc->CtrlWanted)
+        {
+            xbidc->CtrlWanted = FALSE;
+            if(xbidc->gip_awake)
+            {
+                xbidCtrlAttach(xbidc);
+            }
+        }
+    } while(!(sigs & SIGBREAKF_CTRL_C));
+}
+/* \\\ */
+
 /* /// "nHidTask()" */
 AROS_UFH0(void, nHidTask)
 {
@@ -685,6 +868,12 @@ AROS_UFH0(void, nHidTask)
         }
         Permit();
         sigmask = (1L<<xbidc->TaskMsgPort->mp_SigBit)|SIGBREAKF_CTRL_C;
+
+        if(xbidc->protocol == XBID_PROTOCOL_GIP)
+        {
+            nGipRun(xbidc, sigmask);
+            goto down;
+        }
 
         psdDelayMS(2000);
 
@@ -809,6 +998,7 @@ AROS_UFH0(void, nHidTask)
             xbidCtrlFlushOutput(xbidc);
         } while(!(sigs & SIGBREAKF_CTRL_C));
 
+down:
         mybug(-1, ("(%d) Going down the river!\n", xbidc->id));
         xbidCtrlDetach(xbidc);
         psdAbortPipe(xbidc->EPInPipe);

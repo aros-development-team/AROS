@@ -53,6 +53,9 @@ struct XBIDClassBase
     IPTR                         CtrlMB[3];      /* method bases: HW, Hidd_Controller, HW_Controller */
 };
 
+#define XBID_PROTOCOL_XINPUT   0   /* interface 255/93/1 */
+#define XBID_PROTOCOL_GIP      1   /* interface 255/71/208: Xbox One and Series controllers */
+
 struct XBIDClassController
 {
     struct Node         Node;         /* Node linkage */
@@ -61,6 +64,10 @@ struct XBIDClassController
     UBYTE   name[64];
 
     UBYTE   controller_type;
+    UBYTE   protocol;           /* XBID_PROTOCOL_* */
+    UBYTE   gip_seq;
+    BOOL    gip_awake;
+    UBYTE   gip_report[20];     /* the last input, in the XInput report layout */
 
     ULONG                        initial_tv_secs;
     ULONG                        initial_tv_micro;

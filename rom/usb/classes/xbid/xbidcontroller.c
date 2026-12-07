@@ -323,7 +323,9 @@ void xbidCtrlAttach(struct XBIDClassController *xbidc)
                                                                      : vHidd_Controller_Conn_Wired },
             { aHidd_Controller_Path,         ifidstr                                        },
             { aHidd_Controller_ControlTable, (IPTR)xbidctrl_Controls                       },
-            { aHidd_Controller_OutputTable,  (IPTR)xbidctrl_Outputs                        },
+            /* rumble and the LED are not driven on GIP yet */
+            { xbidc->protocol == XBID_PROTOCOL_GIP ? TAG_IGNORE : aHidd_Controller_OutputTable,
+                                             (IPTR)xbidctrl_Outputs                        },
             { aHidd_Controller_BindingTable, (IPTR)xbidctrl_Bindings                       },
             { TAG_DONE,                      0                                              }
         };
