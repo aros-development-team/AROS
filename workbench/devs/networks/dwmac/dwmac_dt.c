@@ -122,15 +122,43 @@ static BOOL dwmac_phyaddr(fdt_node_t phy, ULONG *phyAddr)
 }
 
 /*
- * Honor an explicit phy-handle when present. P4 firmware can also identify
- * its PHY by having exactly one enabled MDIO child. Keep the older first-PHY
- * fallback for GMAC4/5, and use address zero when the tree has no usable PHY.
+ * The PHY hangs off an mdio child node; its "reg" is the address to
+ * talk to it on. Absent that, address 0 is the usual place and probing
+ * will find out soon enough.
  */
-static BOOL dwmac_phyaddress(fdt_node_t node, BOOL singleFallback,
-                             ULONG *phyAddr)
+static ULONG dwmac_gmac45_phyaddress(fdt_node_t node)
+{
+    fdt_node_t n;
+    ULONG depth = 0;
+
+    for (n = FDT_NextNode(node); n != FDT_NONE; n = FDT_NextNode(n))
+    {
+        UQUAD addr = 0, size = 0;
+
+        if (FDT_HasProp(n, "compatible") &&
+            FDT_IsCompatible(n, "snps,dwmac-mdio"))
+        {
+            depth = 1;
+            continue;
+        }
+
+        if (depth && FDT_HasProp(n, "reg") &&
+            FDT_GetReg(n, 0, &addr, &size))
+            return (ULONG)addr;
+
+        if (depth)
+            break;
+    }
+
+    return 0;
+}
+
+/* The P4 binding requires a local PHY or a single enabled fallback. */
+static BOOL dwmac_p4_phyaddress(fdt_node_t node, ULONG *phyAddr)
 {
     const ULONG *handle;
-    ULONG len = 0, phandle = 0, found = 0, candidate = 0;
+    ULONG len = 0, candidate = 0;
+    BOOL found = FALSE;
     fdt_node_t phy, mdio, selected = FDT_NONE;
 
     handle = FDT_GetProp(node, "phy-handle", &len);
@@ -138,9 +166,7 @@ static BOOL dwmac_phyaddress(fdt_node_t node, BOOL singleFallback,
     {
         if (len != 4)
             return FALSE;
-
-        phandle = (ULONG)FDT_ReadCells(handle, 1);
-        selected = dwmac_findphandle(phandle);
+        selected = dwmac_findphandle((ULONG)FDT_ReadCells(handle, 1));
         if (selected == FDT_NONE || !dwmac_enabled(selected))
             return FALSE;
     }
@@ -148,8 +174,7 @@ static BOOL dwmac_phyaddress(fdt_node_t node, BOOL singleFallback,
     for (mdio = FDT_FirstChild(node); mdio != FDT_NONE;
          mdio = FDT_NextSibling(mdio))
     {
-        if (!FDT_IsCompatible(mdio, "snps,dwmac-mdio") ||
-            !dwmac_enabled(mdio))
+        if (!FDT_IsCompatible(mdio, "snps,dwmac-mdio") || !dwmac_enabled(mdio))
             continue;
 
         for (phy = FDT_FirstChild(mdio); phy != FDT_NONE;
@@ -157,7 +182,6 @@ static BOOL dwmac_phyaddress(fdt_node_t node, BOOL singleFallback,
         {
             if (!dwmac_enabled(phy))
                 continue;
-
             if (selected != FDT_NONE)
             {
                 if (phy == selected)
@@ -165,50 +189,33 @@ static BOOL dwmac_phyaddress(fdt_node_t node, BOOL singleFallback,
                 continue;
             }
 
-            /* GMAC4/5 retain their legacy skip-over-missing-reg fallback. */
-            if (!singleFallback && !FDT_HasProp(phy, "reg"))
-                continue;
-
-            if (!dwmac_phyaddr(phy, &candidate))
-            {
-                if (singleFallback)
-                    return FALSE;
-                continue;
-            }
-
-            if (!singleFallback)
-            {
-                *phyAddr = candidate;
-                return TRUE;
-            }
-
-            found++;
-            if (found > 1)
+            if (found || !dwmac_phyaddr(phy, &candidate))
                 return FALSE;
+            found = TRUE;
         }
     }
 
     if (selected != FDT_NONE)
         return FALSE;
 
-    *phyAddr = found ? candidate : 0;
+    *phyAddr = candidate;
     return TRUE;
 }
 
 static BOOL dwmac_p4_irq(fdt_node_t node, ULONG *irq)
 {
-    fdt_node_t root, parent;
+    fdt_node_t ancestor, parent;
     const ULONG *prop;
     ULONG len, phandle;
 
-    /* P4's generated tree inherits its one-cell CLIC from the root. */
-    root = FDT_Root();
-    if (!FDT_IsCompatible(root, "espressif,esp32p4"))
-        return FALSE;
-
-    prop = FDT_GetProp(node, "interrupt-parent", &len);
-    if (!prop)
-        prop = FDT_GetProp(root, "interrupt-parent", &len);
+    /* The generated tree inherits its one-cell CLIC from the root. */
+    prop = NULL;
+    for (ancestor = node; ancestor != FDT_NONE; ancestor = FDT_Parent(ancestor))
+    {
+        prop = FDT_GetProp(ancestor, "interrupt-parent", &len);
+        if (prop)
+            break;
+    }
     if (!prop || len != 4)
         return FALSE;
 
@@ -230,22 +237,92 @@ static BOOL dwmac_p4_irq(fdt_node_t node, ULONG *irq)
 
 static fdt_node_t dwmac_find_p4_gmac(void)
 {
-    fdt_node_t root, node;
+    fdt_node_t node = FDT_NONE;
 
-    root = FDT_Root();
-    if (!FDT_IsCompatible(root, "espressif,esp32p4"))
+    if (!FDT_IsCompatible(FDT_Root(), "espressif,esp32p4"))
         return FDT_NONE;
 
-    for (node = FDT_FirstChild(root); node != FDT_NONE;
-         node = FDT_NextSibling(node))
+    while ((node = FDT_FindCompatible(node, DWMAC_P4_GMAC_COMPATIBLE)) != FDT_NONE)
     {
-        if (dwmac_enabled(node) &&
-            FDT_IsCompatible(node, DWMAC_P4_GMAC_COMPATIBLE) &&
-            FDT_IsCompatible(node, DWMAC_P4_GMAC_VERSION))
-            return node;
-    }
+        fdt_node_t ancestor;
 
+        if (!FDT_IsCompatible(node, DWMAC_P4_GMAC_VERSION))
+            continue;
+        for (ancestor = node; ancestor != FDT_NONE && dwmac_enabled(ancestor);
+             ancestor = FDT_Parent(ancestor))
+            if (ancestor == FDT_Root())
+                return node;
+    }
     return FDT_NONE;
+}
+
+static BOOL dwmac_p4_translate_bus(fdt_node_t node, fdt_node_t bus,
+                                  UQUAD *addr, UQUAD size)
+{
+    ULONG child_cells = FDT_ParentAddressCells(node);
+    ULONG parent_cells = FDT_ParentAddressCells(bus);
+    ULONG size_cells = FDT_ParentSizeCells(node);
+    const ULONG *ranges;
+    ULONG len, stride, i;
+    BOOL found = FALSE;
+    UQUAD translated = 0;
+
+    if (!FDT_IsCompatible(bus, "simple-bus") ||
+        !child_cells || child_cells > 2 || !parent_cells || parent_cells > 2 ||
+        !size_cells || size_cells > 2)
+        return FALSE;
+
+    ranges = FDT_GetProp(bus, "ranges", &len);
+    if (!ranges)
+        return FALSE;
+    if (!len)
+        return TRUE;
+
+    stride = child_cells + parent_cells + size_cells;
+    if (len % (stride * sizeof(*ranges)))
+        return FALSE;
+
+    for (i = 0; i < len / sizeof(*ranges); i += stride)
+    {
+        const ULONG *entry = ranges + i;
+        UQUAD child = FDT_ReadCells(entry, child_cells);
+        UQUAD parent = FDT_ReadCells(entry + child_cells, parent_cells);
+        UQUAD extent = FDT_ReadCells(entry + child_cells + parent_cells, size_cells);
+        UQUAD offset;
+
+        if (*addr < child)
+            continue;
+        offset = *addr - child;
+        if (offset >= extent || size > extent - offset)
+            continue;
+        if (found || offset > ~(UQUAD)0 - parent ||
+            size - 1 > ~(UQUAD)0 - (parent + offset))
+            return FALSE;
+
+        translated = parent + offset;
+        found = TRUE;
+    }
+    if (found)
+        *addr = translated;
+    return found;
+}
+
+static BOOL dwmac_p4_reg(fdt_node_t node, UQUAD *addr, UQUAD *size)
+{
+    fdt_node_t root = FDT_Root();
+    fdt_node_t bus = FDT_Parent(node);
+    ULONG ac = FDT_ParentAddressCells(node);
+    ULONG sc = FDT_ParentSizeCells(node);
+
+    if (bus == FDT_NONE || !ac || ac > 2 || !sc || sc > 2 ||
+        !FDT_GetReg(node, 0, addr, size) || *size < DWMAC_GMAC3_REG_SIZE_MIN)
+        return FALSE;
+    for (; bus != root; node = bus, bus = FDT_Parent(bus))
+        if (bus == FDT_NONE || !dwmac_p4_translate_bus(node, bus, addr, *size))
+            return FALSE;
+
+    return *addr && *addr <= 0xffffffffULL && *size <= 0xffffffffULL &&
+           *size <= 0x100000000ULL - *addr;
 }
 
 #undef UtilityBase
@@ -291,19 +368,10 @@ BOOL DWMAC_Discover(struct DWMACBase *base, struct dwmac_hw *hw)
         D(bug("[dwmac] no enabled controller with a supported register map\n");)
         return FALSE;
     }
-    if (!FDT_GetReg(node, 0, &addr, &size) || !addr || !size)
+    if (hw->gmac3 ? !dwmac_p4_reg(node, &addr, &size) :
+        (!FDT_GetReg(node, 0, &addr, &size) || !addr || !size))
     {
-        D(bug("[dwmac] %s has no registers\n", FDT_NodeName(node));)
-        return FALSE;
-    }
-
-    if (hw->gmac3 &&
-        (FDT_ParentAddressCells(node) != 1 ||
-         addr > 0xffffffffULL || size < DWMAC_GMAC3_REG_SIZE_MIN ||
-         size > 0xffffffffULL || size > 0x100000000ULL - addr))
-    {
-        D(bug("[dwmac] %s has an unsupported P4 register range\n",
-              FDT_NodeName(node));)
+        D(bug("[dwmac] %s has an unsupported register range\n", FDT_NodeName(node));)
         return FALSE;
     }
 
@@ -328,26 +396,23 @@ BOOL DWMAC_Discover(struct DWMACBase *base, struct dwmac_hw *hw)
     hw->phys = (IPTR)addr;
     hw->size = (IPTR)size;
 
-    if (!dwmac_phyaddress(node, hw->gmac3, &hw->phyAddr))
-    {
-        D(bug("[dwmac] %s has an ambiguous or invalid PHY description\n",
-              FDT_NodeName(node));)
-        return FALSE;
-    }
     hw->csrClock = dwmac_csrclock(node);
-
     hw->maxSpeed = 1000;
     if (hw->gmac3)
     {
-        CONST_STRPTR mode = FDT_GetPropStr(node, "phy-mode");
-        hw->maxSpeed = FDT_GetPropU32(node, "max-speed", 1000);
-        if (hw->maxSpeed != 10 && hw->maxSpeed != 100 && hw->maxSpeed != 1000)
-            hw->maxSpeed = 1000;
-        if (mode && !strcmp(mode, "rmii") && hw->maxSpeed > 100)
-            hw->maxSpeed = 100;
+        if (!dwmac_p4_phyaddress(node, &hw->phyAddr))
+        {
+            D(bug("[dwmac] %s has an ambiguous or invalid PHY description\n",
+                  FDT_NodeName(node));)
+            return FALSE;
+        }
+
+        hw->maxSpeed = FDT_GetPropU32(node, "max-speed", 100) == 10 ? 10 : 100;
         hw->rxFifo = FDT_GetPropU32(node, "rx-fifo-depth", 0);
         hw->txFifo = FDT_GetPropU32(node, "tx-fifo-depth", 0);
     }
+    else
+        hw->phyAddr = dwmac_gmac45_phyaddress(node);
 
     /* Firmware sometimes leaves the address it used in the tree */
     hw->haveMacAddr = FALSE;

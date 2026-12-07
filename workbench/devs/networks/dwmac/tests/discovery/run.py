@@ -40,6 +40,11 @@ def main():
         "disabled_phy_handle",
         "bad_p4_range",
         "short_p4_range",
+        "dwmac4_external_phy_handle",
+        "dwmac4_malformed_phy_handle",
+        "p4_mii_default_speed",
+        "p4_nested_bus",
+        "p4_nested_short_window",
     ]
 
     with tempfile.TemporaryDirectory(prefix="dwmac-discovery-") as temp_name:

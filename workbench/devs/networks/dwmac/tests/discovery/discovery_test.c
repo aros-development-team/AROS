@@ -171,14 +171,14 @@ int main(int argc, char **argv)
 {
     APTR baseline;
 
-    if (argc != 20)
+    if (argc != 25)
     {
         fprintf(stderr,
                 "usage: discovery_test BASELINE TWO AMBIGUOUS DISABLED "
                 "BADPHY BADIRQ BADPARENT BADCELLS DW4 DW4PHY DW4NOIRQ "
                 "DW5 DISABLEDFALLBACK GENERIC BADHANDLE NONMDIO "
                 "DISABLEDHANDLE BADDRANGE "
-                "SHORT\n");
+                "SHORT EXTERNALPHY MALFORMEDPHY MIIDEFAULT NESTED SHORTWINDOW\n");
         return 2;
     }
 
@@ -203,6 +203,15 @@ int main(int argc, char **argv)
     test_file(argv[17], FALSE, FALSE, 0, 0);
     test_file(argv[18], FALSE, FALSE, 0, 0);
     test_file(argv[19], FALSE, FALSE, 0, 0);
+    test_file(argv[20], TRUE, FALSE, 5, 3);
+    test_file(argv[21], TRUE, FALSE, 5, 3);
+    baseline = read_file(argv[22]);
+    expect_p4_baseline(baseline);
+    free(baseline);
+    baseline = read_file(argv[23]);
+    expect_p4_baseline(baseline);
+    free(baseline);
+    test_file(argv[24], FALSE, FALSE, 0, 0);
 
     puts("discovery regression tests passed");
     return 0;

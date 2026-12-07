@@ -1,0 +1,32 @@
+/dts-v1/;
+
+/ {
+    #address-cells = <1>;
+    #size-cells = <1>;
+    compatible = "example,board";
+    interrupt-parent = <&intc>;
+
+    intc: interrupt-controller {
+        compatible = "example,intc";
+        interrupt-controller;
+        #interrupt-cells = <1>;
+        phandle = <1>;
+    };
+
+    external: external-phy { status = "okay"; };
+
+    ethernet@10000000 {
+        compatible = "snps,dwmac-4.20a";
+        reg = <0x10000000 0x2000>;
+        interrupts = <5>;
+        phy-handle = <&external>;
+
+        mdio {
+            compatible = "snps,dwmac-mdio";
+            #address-cells = <1>;
+            #size-cells = <0>;
+            ethernet-phy@3 { reg = <3>; };
+            ethernet-phy@7 { reg = <7>; };
+        };
+    };
+};

@@ -90,7 +90,7 @@ static ULONG dwmac_csrrange(ULONG hz, ULONG maxRange)
     if (maxRange > 5 && mhz >= 300 && mhz < 500)
         return 6;
 
-    /* Nothing sensible to go on - the slowest divider is the safe one */
+    /* Fall back to the slowest divider supported by this register map. */
     return maxRange;
 }
 
@@ -296,6 +296,12 @@ BOOL DWMAC_PHYInit(struct dwmac_hw *hw)
     LONG bmcr, bmsr;
     UWORD advertised = ANAR_CSMA | ANAR_10HD | ANAR_10FD;
     BOOL ok;
+
+    /* The P4's slowest divider is /124. Above this CSR frequency even
+       that divider exceeds the Clause 22 limit. */
+    if (hw->gmac3 && hw->csrClock > 2500000UL * 124)
+        bug("[dwmac] WARNING: CSR clock %lu Hz exceeds 2.5 MHz MDC at /124\n",
+            (unsigned long)hw->csrClock);
 
     if (!DWMAC_MDIOWrite(hw, phy, MII_BMCR, BMCR_RESET))
         return FALSE;
