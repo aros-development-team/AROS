@@ -3,17 +3,18 @@
 */
 
 /* Tests shared-lock writes through MODE_OLDFILE and MODE_READWRITE
-   handles.
+   handles and FileInfoBlock name clamping on long filenames.
 
    Usage: oldfilewrite [directory]     (default T:, give a FAT volume to
                                         test the FAT handler)
 
-   The test creates two scratch files in the directory
-   (oldfilewrite.<task>.tmp and oldfilewrite.<task>.rw.tmp) and refuses
-   to run without touching anything if either name already exists.
-   Returns 0 if every check passed, 10 if a check failed and 20 if the
-   test could not set itself up (no memory, cannot create or protect its
-   files). */
+   The test creates up to three scratch files in the directory
+   (oldfilewrite.<task>.tmp, oldfilewrite.<task>.rw.tmp and a
+   120-character oldfilewrite.<task>.aaa... name where supported) and
+   refuses to run without touching anything if any of those names
+   already exists. Returns 0 if every check passed, 10 if a check failed
+   and 20 if the test could not set itself up (no memory, cannot create
+   or protect its files). */
 
 #include <exec/memory.h>
 #include <dos/dos.h>
@@ -144,7 +145,8 @@ int main(int argc, char **argv)
     int setup_failed = 1, created = 0;
     const char *basedir = argc > 1 ? argv[1] : "T:";
     unsigned long taskid = (unsigned long)(IPTR)FindTask(NULL);
-    char own[40], rwown[48], rwpath[256];
+    char own[40], rwown[48], rwpath[256], longown[124], longpath[256];
+    size_t plen;
 
     if (argc > 2)
     {
@@ -153,8 +155,13 @@ int main(int argc, char **argv)
     }
     sprintf(own, "oldfilewrite.%08lx.tmp", taskid);
     sprintf(rwown, "oldfilewrite.%08lx.rw.tmp", taskid);
+    sprintf(longown, "oldfilewrite.%08lx.", taskid);
+    plen = strlen(longown);
+    memset(longown + plen, 'a', 120 - plen);
+    longown[120] = '\0';
     if (!build_scratch_path(name, sizeof(name), basedir, own)
-        || !build_scratch_path(rwpath, sizeof(rwpath), basedir, rwown))
+        || !build_scratch_path(rwpath, sizeof(rwpath), basedir, rwown)
+        || !build_scratch_path(longpath, sizeof(longpath), basedir, longown))
         return RETURN_FAIL;
     big = AllocVec(BIG, MEMF_ANY);
     bigback = AllocVec(BIG, MEMF_ANY);
@@ -411,6 +418,66 @@ int main(int argc, char **argv)
             check(Close(rwf), "Close() of the created MODE_READWRITE handle");
             check(DeleteFile(rwpath),
                 "DeleteFile() removes the MODE_READWRITE scratch file");
+        }
+    }
+
+    /* Examine() and ExamineFH() on a name longer than 106 characters must
+       clamp fib_FileName without corrupting following FileInfoBlock fields */
+    {
+        BPTR lfh = Open(longpath, MODE_NEWFILE);
+
+        if (lfh == BNULL && IoErr() == ERROR_INVALID_COMPONENT_NAME)
+        {
+            check(1,
+                "filesystem refuses filenames longer than 107 characters");
+        }
+        else if (lfh == BNULL)
+        {
+            check(0, "create a 120-character filename");
+        }
+        else
+        {
+            struct FileInfoBlock *fib = AllocDosObject(DOS_FIB, NULL);
+            BPTR llock;
+
+            check(fib != NULL && Write(lfh, data, SIZE) == SIZE,
+                "write 133 bytes to a 120-character filename");
+            if (fib != NULL)
+            {
+                memset(fib, 0x5a, sizeof(*fib));
+                check(ExamineFH(lfh, fib)
+                    && strlen((char *)fib->fib_FileName) == 106
+                    && memcmp(fib->fib_FileName, longown, 106) == 0
+                    && fib->fib_EntryType == ST_FILE
+                    && fib->fib_Size == SIZE
+                    && fib->fib_Comment[0] == '\0',
+                    "ExamineFH() clamps a 120-character name to 106 without"
+                    " corrupting FileInfoBlock fields");
+            }
+            check(Close(lfh), "Close() of the 120-character file");
+            llock = Lock(longpath, SHARED_LOCK);
+            if (llock != BNULL && fib != NULL)
+            {
+                memset(fib, 0x5a, sizeof(*fib));
+                check(Examine(llock, fib)
+                    && strlen((char *)fib->fib_FileName) == 106
+                    && memcmp(fib->fib_FileName, longown, 106) == 0
+                    && fib->fib_EntryType == ST_FILE
+                    && fib->fib_Size == SIZE
+                    && fib->fib_Comment[0] == '\0',
+                    "Examine() clamps a 120-character name to 106 without"
+                    " corrupting FileInfoBlock fields");
+            }
+            else
+            {
+                check(0, "Lock() of the 120-character file for Examine()");
+            }
+            if (llock != BNULL)
+                UnLock(llock);
+            if (fib != NULL)
+                FreeDosObject(DOS_FIB, fib);
+            check(DeleteFile(longpath),
+                "DeleteFile() removes the 120-character scratch file");
         }
     }
 
