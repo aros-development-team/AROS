@@ -190,7 +190,7 @@ void ProcessPackets(struct Globals *glob)
 
         case ACTION_EXAMINE_NEXT:
             {
-                struct ExtFileLock *fl = BADDR(pkt->dp_Arg1), *lock;
+                struct ExtFileLock *fl = BADDR(pkt->dp_Arg1);
                 struct FileInfoBlock *fib = BADDR(pkt->dp_Arg2);
                 struct DirHandle dh;
                 struct DirEntry de;
@@ -216,20 +216,12 @@ void ProcessPackets(struct Globals *glob)
                     break;
                 }
 
-                if ((err = LockFile(fl->ioh.first_cluster, dh.cur_index,
-                    SHARED_LOCK, &lock, glob)) != 0)
-                {
-                    ReleaseDirHandle(&dh, glob);
-                    break;
-                }
-
-                if (!(err = FillFIB(lock, fib, glob)))
+                if (!(err = FillFIBFromDirEntry(&de, fib, glob)))
                 {
                     fib->fib_DiskKey = dh.cur_index;
                     res = DOSTRUE;
                 }
 
-                FreeLock(lock, glob);
                 ReleaseDirHandle(&dh, glob);
 
                 break;

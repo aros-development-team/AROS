@@ -240,6 +240,7 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
     LONG action, struct ExtFileLock **filelock, struct Globals *glob)
 {
     LONG err;
+    LONG access = (action == ACTION_FINDOUTPUT) ? EXCLUSIVE_LOCK : SHARED_LOCK;
     struct ExtFileLock *lock;
     struct DirHandle dh;
     struct DirEntry de;
@@ -261,12 +262,12 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
     /* No filename means they're trying to open whatever dirlock is (which
      * despite the name may not actually be a dir). Since there's already an
      * extant lock, it's never going to be possible to get an exclusive lock,
-     * so this will only work for FINDINPUT (read-only) */
+     * so this only works for shared opens (FINDINPUT and FINDUPDATE) */
     if (namelen == 0)
     {
         D(bug("[fat] trying to copy passed dir lock\n"));
 
-        if (action != ACTION_FINDINPUT)
+        if (access == EXCLUSIVE_LOCK)
         {
             D(bug("[fat] can't copy lock for write (exclusive)\n"));
             return ERROR_OBJECT_IN_USE;
@@ -284,9 +285,7 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
     }
 
     /* Lock the file */
-    err = LockFileByName(dirlock, name, namelen,
-        action == ACTION_FINDINPUT ? SHARED_LOCK : EXCLUSIVE_LOCK, &lock,
-        glob);
+    err = LockFileByName(dirlock, name, namelen, access, &lock, glob);
 
     /* Found it */
     if (err == 0)
@@ -423,7 +422,7 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
     }
 
     /* Lock the new file */
-    err = LockFile(de.cluster, de.index, EXCLUSIVE_LOCK, filelock, glob);
+    err = LockFile(de.cluster, de.index, access, filelock, glob);
 
     /* Done */
     ReleaseDirHandle(&dh, glob);

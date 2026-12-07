@@ -50,6 +50,8 @@ void FillDirEntry(struct DirEntry *de, UBYTE attr, ULONG cluster,
 LONG DeleteDirEntry(struct DirEntry *de, struct Globals *glob);
 LONG FillFIB(struct ExtFileLock *fl, struct FileInfoBlock *fib,
     struct Globals *glob);
+LONG FillFIBFromDirEntry(struct DirEntry *de, struct FileInfoBlock *fib,
+    struct Globals *glob);
 
 /* names.c */
 LONG GetDirEntryShortName(struct DirEntry *de, STRPTR name, ULONG *len,
