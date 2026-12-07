@@ -364,6 +364,7 @@ struct DWMACUnit
     /* Serialize GMAC3 ring users with transitions between online and offline. */
     spinlock_t          dwu_DMAGate;
     BOOL                dwu_DMARunning;
+    ULONG                dwu_DMAGeneration;
     ULONG               dwu_DMAFault;       /* ISR to unit task */
     BOOL                dwu_DMAStopFailed;  /* DMA memory must remain allocated */
 

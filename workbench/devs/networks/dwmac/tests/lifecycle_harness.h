@@ -152,6 +152,7 @@ struct DWMACUnit {
     struct Interrupt dwu_TXInt, dwu_IRQHandler;
     spinlock_t dwu_DMAGate;
     BOOL dwu_DMARunning;
+    ULONG dwu_DMAGeneration;
     ULONG dwu_DMAFault;
     BOOL dwu_DMAStopFailed;
     BOOL dwu_IRQAdded;
@@ -205,10 +206,8 @@ BOOL DWMAC_DeleteUnit(struct DWMACBase *, struct DWMACUnit *);
 void lifecycle_run_tx_softint(struct DWMACUnit *);
 void lifecycle_run_irq(struct DWMACUnit *);
 
-static inline void DWMAC_SpinLock(struct DWMACBase *base, spinlock_t *lock)
-{ (void)base; (void)lock; }
-static inline void DWMAC_SpinUnlock(struct DWMACBase *base, spinlock_t *lock)
-{ (void)base; (void)lock; }
+void DWMAC_SpinLock(struct DWMACBase *base, spinlock_t *lock);
+void DWMAC_SpinUnlock(struct DWMACBase *base, spinlock_t *lock);
 
 #define IsListEmpty(list) ((list)->head == NULL)
 

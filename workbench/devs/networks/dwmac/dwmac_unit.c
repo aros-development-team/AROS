@@ -370,20 +370,34 @@ static void dwmac_transmit(struct DWMACUnit *unit)
     struct MsgPort *port = unit->dwu_RequestPorts[WRITE_QUEUE];
     const struct DWMACUnitOps *ops = unit->dwu_Ops;
     ULONG tx_count = ops->tx_count;
-    BOOL proceed = TRUE;
+    BOOL guarded = unit->dwu_HW->gmac3;
+    BOOL proceed = TRUE, reschedule = FALSE;
 
     while (proceed && !IsListEmpty(&port->mp_MsgList))
     {
-        ULONG slot = unit->dwu_TXHead;
-        ULONG next = dwmac_next_index(slot, tx_count);
-        UBYTE *buffer = unit->dwu_TXBuf + slot * unit->dwu_BufSize;
+        ULONG slot, next, generation = 0;
+        UBYTE *buffer;
         struct IOSana2Req *request;
         struct Opener *opener;
         ULONG data_size, packet_size, wire_error = 0;
         BYTE error = 0;
 
+        if (guarded)
+        {
+            DWMAC_SpinLock(base, &unit->dwu_DMAGate);
+            if (!unit->dwu_DMARunning)
+            {
+                DWMAC_SpinUnlock(base, &unit->dwu_DMAGate);
+                return;
+            }
+            generation = unit->dwu_DMAGeneration;
+        }
+        slot = unit->dwu_TXHead;
+        next = dwmac_next_index(slot, tx_count);
         if (next == unit->dwu_TXTail)
         {
+            if (guarded)
+                DWMAC_SpinUnlock(base, &unit->dwu_DMAGate);
             proceed = FALSE;
             break;
         }
@@ -393,8 +407,15 @@ static void dwmac_transmit(struct DWMACUnit *unit)
         DWMAC_PORT_LOCK(base, port);
         request = (APTR)RemHead(&port->mp_MsgList);
         DWMAC_PORT_UNLOCK(base, port);
+        if (guarded)
+            DWMAC_SpinUnlock(base, &unit->dwu_DMAGate);
         if (!request)
             break;
+
+        /* Exec serializes this soft interrupt. An unpublished TX buffer
+           stays CPU-owned across a ring reset. Expunge waits for the
+           soft interrupt to finish before freeing it. */
+        buffer = unit->dwu_TXBuf + slot * unit->dwu_BufSize;
         data_size = packet_size = request->ios2_DataLength;
         opener = request->ios2_BufferManagement;
 
@@ -436,23 +457,41 @@ static void dwmac_transmit(struct DWMACUnit *unit)
 
             packet_type = ((UWORD)buffer[12] << 8) | buffer[13];
 
-            /* Publish the descriptor before updating the software head. */
-            ops->tx_submit(unit, slot, buffer, packet_size);
+            if (guarded)
+                DWMAC_SpinLock(base, &unit->dwu_DMAGate);
 
-            unit->dwu_TXHead = next;
-            /* The new head must be visible before a completion can interrupt. */
-            ops->tx_kick(unit, next);
-
-            unit->dwu_Stats.PacketsSent++;
-            DWMAC_LIST_LOCK(base, unit);
-            tracker = DWMAC_FindTypeStats(&unit->dwu_TypeTrackers,
-                                          packet_type);
-            if (tracker)
+            /* Offline, a fatal error, or a restart can occur during the
+               copy. Never submit that request to a different DMA run. */
+            if (guarded && (!unit->dwu_DMARunning ||
+                            generation != unit->dwu_DMAGeneration))
             {
-                tracker->stats.PacketsSent++;
-                tracker->stats.BytesSent += packet_size;
+                error = S2ERR_OUTOFSERVICE;
+                wire_error = S2WERR_UNIT_OFFLINE;
             }
-            DWMAC_LIST_UNLOCK(base, unit);
+            else
+            {
+                ops->tx_submit(unit, slot, buffer, packet_size);
+                unit->dwu_TXHead = next;
+                /* Publish the head before a completion can interrupt. */
+                ops->tx_kick(unit, next);
+                unit->dwu_Stats.PacketsSent++;
+            }
+
+            if (guarded)
+                DWMAC_SpinUnlock(base, &unit->dwu_DMAGate);
+
+            if (!error)
+            {
+                DWMAC_LIST_LOCK(base, unit);
+                tracker = DWMAC_FindTypeStats(&unit->dwu_TypeTrackers,
+                                              packet_type);
+                if (tracker)
+                {
+                    tracker->stats.PacketsSent++;
+                    tracker->stats.BytesSent += packet_size;
+                }
+                DWMAC_LIST_UNLOCK(base, unit);
+            }
         }
 
         request->ios2_Req.io_Error = error;
@@ -470,6 +509,16 @@ static void dwmac_transmit(struct DWMACUnit *unit)
      * pair with DWMAC_TXComplete(), which frees slots before it looks at
      * the port, so one side always sees the other.
      */
+    if (guarded)
+    {
+        DWMAC_SpinLock(base, &unit->dwu_DMAGate);
+        if (!unit->dwu_DMARunning)
+        {
+            DWMAC_SpinUnlock(base, &unit->dwu_DMAGate);
+            return;
+        }
+    }
+
     if (proceed)
         port->mp_Flags = PA_SOFTINT;
     else
@@ -479,24 +528,20 @@ static void dwmac_transmit(struct DWMACUnit *unit)
         if (dwmac_next_index(unit->dwu_TXHead, tx_count) != unit->dwu_TXTail)
         {
             port->mp_Flags = PA_SOFTINT;
-            Cause(&unit->dwu_TXInt);
+            reschedule = TRUE;
         }
     }
+    if (guarded)
+        DWMAC_SpinUnlock(base, &unit->dwu_DMAGate);
+    if (reschedule)
+        Cause(&unit->dwu_TXInt);
 }
 
 static AROS_INTH1(DWMAC_TXIntF, struct DWMACUnit *, unit)
 {
     AROS_INTFUNC_INIT
 
-    if (unit->dwu_HW->gmac3)
-    {
-        DWMAC_SpinLock(unit->dwu_Base, &unit->dwu_DMAGate);
-        if (unit->dwu_DMARunning)
-            dwmac_transmit(unit);
-        DWMAC_SpinUnlock(unit->dwu_Base, &unit->dwu_DMAGate);
-    }
-    else
-        dwmac_transmit(unit);
+    dwmac_transmit(unit);
 
     return FALSE;
 
@@ -611,6 +656,7 @@ BOOL DWMAC_GoOnline(struct DWMACBase *base, struct DWMACUnit *unit)
     {
         DWMAC_SpinLock(base, &unit->dwu_DMAGate);
         unit->dwu_RequestPorts[WRITE_QUEUE]->mp_Flags = PA_SOFTINT;
+        unit->dwu_DMAGeneration++;
         unit->dwu_DMARunning = TRUE;
     }
     unit->dwu_Ops->start(unit);

@@ -15,6 +15,20 @@ static ULONG last_events, rx_deliveries, rx_lengths[8], signals, signal_mask;
 static ULONG hw_init_calls, free_calls, free_sizes[16];
 static BOOL hw_init_ok = TRUE;
 static ULONG cache_to_count, cache_from_count;
+static BOOL dma_gate_held;
+
+void DWMAC_SpinLock(struct DWMACBase *which, spinlock_t *lock)
+{
+    assert(which == &base && lock == &unit.dwu_DMAGate && !dma_gate_held);
+    dma_gate_held = TRUE;
+}
+
+void DWMAC_SpinUnlock(struct DWMACBase *which, spinlock_t *lock)
+{
+    assert(which == &base && lock == &unit.dwu_DMAGate && dma_gate_held);
+    dma_gate_held = FALSE;
+}
+
 
 APTR CachePreDMA(APTR address, ULONG *length, ULONG flags)
 {
@@ -138,7 +152,7 @@ struct Node *RemHead(struct List *list)
 
 void ReplyMsg(APTR message)
 {
-    assert(message != NULL);
+    assert(message != NULL && !dma_gate_held);
     replies++;
 }
 
@@ -186,6 +200,7 @@ void CopyMem(const APTR source, APTR destination, ULONG size)
 
 static BOOL copy_payload(APTR destination, APTR source, ULONG length)
 {
+    assert(!dma_gate_held);
     memcpy(destination, source, length);
     return TRUE;
 }
@@ -193,6 +208,7 @@ static BOOL copy_payload(APTR destination, APTR source, ULONG length)
 static void reset_fixture(void)
 {
     ULONG i;
+    assert(!dma_gate_held);
     memset(&unit, 0, sizeof(unit));
     memset(ports, 0, sizeof(ports));
     memset(descriptors, 0, sizeof(descriptors));
@@ -387,6 +403,64 @@ static void test_offline_reopen_with_pending_ti(void)
     }
 }
 
+enum CopyTransition {
+    COPY_OFFLINE,
+    COPY_REOPEN,
+    COPY_FATAL
+};
+static enum CopyTransition transition;
+
+static BOOL copy_across_dma_transition(APTR destination, APTR source, ULONG length)
+{
+    assert(copy_payload(destination, source, length));
+
+    if (transition == COPY_FATAL)
+    {
+        registers[GMAC3_DMA_STATUS / 4] = GMAC3_DMA_STAT_FBE | GMAC3_DMA_STAT_AIS;
+        lifecycle_run_irq(&unit);
+    }
+    else
+    {
+        assert(DWMAC_GoOffline(&base, &unit));
+        if (transition == COPY_REOPEN)
+            assert(DWMAC_GoOnline(&base, &unit));
+    }
+
+    return TRUE;
+}
+
+static void test_dma_transition_during_copy(enum CopyTransition mode)
+{
+    struct Opener opener = { .tx_function = copy_across_dma_transition };
+    UBYTE payload[20];
+    struct IOSana2Req request;
+
+    reset_fixture();
+    assert(DWMAC_GoOnline(&base, &unit));
+    transition = mode;
+    request = make_write_request(&opener, payload, sizeof(payload), 1);
+    queue_request(&ports[WRITE_QUEUE], &request);
+    lifecycle_run_tx_softint(&unit);
+
+    assert(request.ios2_Req.io_Error == S2ERR_OUTOFSERVICE);
+    assert(request.ios2_WireError == S2WERR_UNIT_OFFLINE);
+    assert(tx_polls == 0 && replies == 1 && unit.dwu_TXHead == 0);
+    assert(!(GMAC3_TXD(&unit, 0)->des0 & GMAC3_TDES0_OWN));
+    assert(unit.dwu_DMARunning == (mode == COPY_REOPEN));
+
+    if (mode == COPY_FATAL)
+        assert(unit.dwu_DMAFault && DWMAC_GoOffline(&base, &unit));
+    if (mode != COPY_REOPEN)
+        assert(DWMAC_GoOnline(&base, &unit));
+
+    opener.tx_function = copy_payload;
+    request = make_write_request(&opener, payload, sizeof(payload), 2);
+    queue_request(&ports[WRITE_QUEUE], &request);
+    lifecycle_run_tx_softint(&unit);
+    assert(request.ios2_Req.io_Error == 0 && replies == 2 && tx_polls == 1);
+    assert(unit.dwu_TXHead == 1 && (GMAC3_TXD(&unit, 0)->des0 & GMAC3_TDES0_OWN));
+}
+
 static void test_tx_completion_cache_line(void)
 {
     BOOL error;
@@ -487,7 +561,10 @@ int main(void)
     test_tx_completion_cache_line();
     test_offline_reopen_with_pending_ti();
     test_fatal_offline_restart();
+    test_dma_transition_during_copy(COPY_OFFLINE);
+    test_dma_transition_during_copy(COPY_REOPEN);
+    test_dma_transition_during_copy(COPY_FATAL);
     test_delete_retries_failed_reset();
-    puts("DWMAC lifecycle, DMA stop/recovery, RX bounds, and reopen TX: passed");
+    puts("DWMAC lifecycle, DMA stop/recovery, RX bounds, and TX across DMA transitions: passed");
     return 0;
 }
