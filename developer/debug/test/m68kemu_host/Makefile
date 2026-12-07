@@ -641,6 +641,18 @@ test-drawinfo-shadow-sanitize:
 
 .PHONY: test-drawinfo-shadow test-drawinfo-shadow-sanitize
 
+# Guest ColorMap from GetColorMap(): its Flags.
+COLORMAP_SHADOW_ARGS ?=
+test: test-colormap-shadow test-colormap-shadow-sanitize
+
+test-colormap-shadow:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_colormap_shadow.py" --cc "$(CC)" $(COLORMAP_SHADOW_ARGS)
+
+test-colormap-shadow-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_colormap_shadow.py" --cc "$(CC)" --sanitize $(COLORMAP_SHADOW_ARGS)
+
+.PHONY: test-colormap-shadow test-colormap-shadow-sanitize
+
 # Focused audio-open-key regression.
 test: test-audio-open-key
 

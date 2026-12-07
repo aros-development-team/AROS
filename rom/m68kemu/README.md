@@ -388,7 +388,7 @@ within the emulator.
 |------|-------------|
 | `m68kemu_shadow.h` | Field type enums (SF_BYTE/WORD/LONG/PTR), M68KFieldMap, M68KStructLayout |
 | `m68kemu_shadow.c` | Generic shadow engine: create/sync/destroy with recursive sub-layouts |
-| `m68kemu_shadow_layouts.h` | **Generated**: 297 struct layouts, 3,172 field mappings; native offsets by `offsetof()` |
+| `m68kemu_shadow_layouts.h` | **Generated**: 297 struct layouts, 3,173 field mappings; native offsets by `offsetof()` |
 
 ### Shadow Layout Toolchain
 
@@ -396,7 +396,7 @@ within the emulator.
 |------|-------------|
 | `gen_offset_extractor.py` | Scans NDK headers → emits C file with `offsetof()` + `sizeof()` for every struct field |
 | `gen_shadow_layouts.py` | Reads `m68k_offsets.txt` and emits `m68kemu_shadow_layouts.h` |
-| `m68k_offsets.txt` | m68k struct offsets (3,317 field lines, 298 structs), each mapped field with its native member; checked in |
+| `m68k_offsets.txt` | m68k struct offsets (3,318 field lines, 298 structs), each mapped field with its native member; checked in |
 
 #### Regenerating Shadow Layouts
 

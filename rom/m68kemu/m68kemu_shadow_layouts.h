@@ -609,8 +609,9 @@ static const struct M68KFieldMap shadow_fields_ColorFontColors[] = {
     {    0,    0, SF_END  , 0, 0, NULL }
 };
 
-/* ColorMap: m68k=52B, 19 fields */
+/* ColorMap: m68k=52B, 20 fields */
 static const struct M68KFieldMap shadow_fields_ColorMap[] = {
+    SHADOW_FIELD(   0, 1, ColorMap, Flags),
     SHADOW_FIELD(   1, 1, ColorMap, Type),
     SHADOW_FIELD(   2, 2, ColorMap, Count),
     SHADOW_FIELD(   4, 4, ColorMap, ColorTable),

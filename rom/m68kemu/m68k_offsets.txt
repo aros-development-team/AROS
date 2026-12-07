@@ -360,6 +360,7 @@ OFF|ColorFontColors|cfc_Reserved|0|2|cfc_Reserved|
 OFF|ColorFontColors|cfc_Count|2|2|cfc_Count|
 OFF|ColorFontColors|cfc_ColorTable|4|4|cfc_ColorTable|
 SIZ|ColorFontColors|8|graphics/text.h|
+OFF|ColorMap|Flags|0|1|Flags|
 OFF|ColorMap|Type|1|1|Type|
 OFF|ColorMap|Count|2|2|Count|
 OFF|ColorMap|ColorTable|4|4|ColorTable|
