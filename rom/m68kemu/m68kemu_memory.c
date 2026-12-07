@@ -172,9 +172,7 @@ void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
             FreeVec(*(APTR *)(n + 1));
         FreeVec(n);
     }
-    for (int i = 0; i < 32; i++)
-        if (ctx->own_rps[i])
-            FreeVec(ctx->own_rps[i]);
+    m68k_own_rps_cleanup(ctx);
     M68KEmu_SegListsDone(ctx);         /* the records of the copies the program still holds */
     m68k_library_table_done(ctx);
     /* an engine that kept its domain still points into the memory and the map */
@@ -402,6 +400,8 @@ void M68KEmu_HeapFree(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
     r->avail += blk_size;
     if (ctx->num_gobjs)
         M68KEmu_GuestObjectsFreed(ctx, blk, blk + blk_size);   /* objects 68k classes made in this block are gone */
+    if (ctx->num_own_rps)
+        m68k_own_rps_freed(ctx, blk, blk + blk_size);
 
     /* Insert in address order */
     prev = 0;

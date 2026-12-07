@@ -24,6 +24,7 @@ struct M68KEmuContext
     ULONG mem_size, heap_start, heap_end;
     BOOL low_guard, trace_calls;
     ULONG num_gobjs;
+    UWORD num_own_rps;
     struct M68KHeapRegion rgn[2];
 };
 
@@ -60,6 +61,13 @@ static void M68KEmu_GuestObjectsFreed(struct M68KEmuContext *ctx, ULONG start, U
     (void)start;
     (void)end;
     abort();
+}
+
+static void m68k_own_rps_freed(struct M68KEmuContext *ctx, ULONG start, ULONG end)
+{
+    (void)ctx;
+    (void)start;
+    (void)end;
 }
 
 static void bug(const char *format, ...)

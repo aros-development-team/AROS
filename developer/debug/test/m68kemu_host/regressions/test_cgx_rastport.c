@@ -41,7 +41,7 @@ struct M68KEmuContext
     IPTR *handles;
     UWORD num_shadows;
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[4];
-    void *own_rps[32];
+    UWORD num_own_rps;
 };
 
 struct M68KThunkEntry
@@ -183,7 +183,7 @@ static void call_pixel(struct M68KEmuContext *ctx, const struct M68KThunkEntry *
     IPTR result = entry->thunk(ctx, &cpu);
     if (port == OWN_RP)
     {
-        native = ctx->own_rps[0];
+        native = shadow_lookup(ctx, OWN_RP);
         check(native && native->BitMap == &bitmap && native->fg == 9, lvo,
               "guest RastPort must create a native twin and copy its fields");
     }
@@ -231,11 +231,12 @@ int main(void)
     {
         const struct M68KThunkEntry *entry = &tested_thunks[i];
         call_pixel(&ctx, entry, OWN_RP, NULL);
-        if (ctx.own_rps[0])
+        void *own = shadow_lookup(&ctx, OWN_RP);
+        if (own)
         {
-            free(ctx.own_rps[0]);
-            ctx.own_rps[0] = NULL;
+            free(own);
             --ctx.num_shadows;
+            --ctx.num_own_rps;
         }
         call_pixel(&ctx, entry, SHADOW_RP, &shadow_rp);
         call_pixel(&ctx, entry, M68KEMU_HANDLE_BASE, &handled_rp);

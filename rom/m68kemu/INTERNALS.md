@@ -891,9 +891,16 @@ a gadget.
 
 - RastPorts: `resolve_rp()` returns the native RastPort behind a shadow, or
   gives a RastPort in the program's own memory (`InitRastPort` on its own BitMap)
-  a native twin (`SHADOW_OWNRP`, `ctx->own_rps[32]`) whose fields are copied in
-  before each call and back afterwards (`rp_state_out()`: pens, draw mode, pen
-  position, font, text metrics)
+  a native twin (`SHADOW_OWNRP`, counted in `ctx->num_own_rps`) whose fields are
+  copied in before each call and back afterwards (`rp_state_out()`: pens, draw
+  mode, pen position, font, text metrics); when `ctx->num_own_rps` is nonzero,
+  `M68KEmu_HeapFree()` calls `m68k_own_rps_freed()` to evict and free twins
+  whose guest memory was released (also freeing any `RP_Extra` owned by the
+  twin), and `M68KEmu_DestroyContext()` calls `m68k_own_rps_cleanup()` to free
+  all remaining `SHADOW_OWNRP` entries in `shadow_map[]`. Limit: a RastPort on
+  the stack or in the program's static data never passes through
+  `M68KEmu_HeapFree()`, so its twin stays until the context ends and a later
+  structure at that address still resolves to it
 - BitMaps: `m68k_bitmap_in()` accepts a native BitMap (shadow or handle), a
   screen's `sc_BitMap`, or planes in the program's memory, for which a native
   planar BitMap is built; `BltBitMap`, `BltBitMapRastPort`,
