@@ -30,7 +30,7 @@ extern ULONG shadow_register(struct M68KEmuContext *ctx, ULONG m68k_addr, void *
 extern void *shadow_lookup(struct M68KEmuContext *ctx, ULONG m68k_addr);
 extern void  shadow_remove(struct M68KEmuContext *ctx, ULONG m68k_addr);
 
-/* ── Generated layout tables (297 structs, 3169 fields) ── */
+/* ── Generated layout tables (297 structs, 3173 fields) ── */
 /*
  * An SMP exec keeps the running task, the quantum and the nest counts per
  * CPU. ExecBase has placeholders of the same size and position there.

@@ -2343,3 +2343,24 @@ a fresh engine CPU with a reset bank and null frame, even in a reused slot.
 It also checks successful retries at the first FPU instruction of a child
 and of a callback, and that a callback without a same-task caller reuses
 its slot's engine CPU and imports a cleared bank.
+
+## GetScreenDrawInfo() shadow
+
+```sh
+make -C developer/debug/test/m68kemu_host test-drawinfo-shadow
+make -C developer/debug/test/m68kemu_host test-drawinfo-shadow-sanitize
+```
+
+Both targets are part of `test`; `DRAWINFO_SHADOW_ARGS` passes runner options
+such as `--source-root PATH`. The runner extracts `sync_fields()`,
+`m68k_drawinfo_extras()`, `shadow_create()`, the intuition -690 entry of the
+manual table, the `DrawInfo` rows of `m68kemu_shadow_layouts.h` and the native
+`struct DrawInfo` of `compiler/include/intuition/screens.h`. The fixture
+supplies the heap, the shadow table and a native DrawInfo.
+
+It reads the 68k DrawInfo the program gets: version, pens, font and depth,
+`dri_Resolution.X/Y` at +14 and +16 and `dri_Flags` at +18, big-endian. The
+native Image pointers of `dri_CheckMark` and `dri_AmigaKey` must not reach the
+program, so +22 to +49 must stay clear, and no byte past the 50 of the
+structure or the pen table may change. A second call must return the same
+shadow and hold no second reference.
