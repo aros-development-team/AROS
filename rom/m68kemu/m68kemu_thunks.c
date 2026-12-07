@@ -40,6 +40,7 @@
 #include <cybergraphx/cybergraphics.h>
 #include <graphics/layers.h>
 #include <graphics/scale.h>
+#include <graphics/sprite.h>
 #include <graphics/text.h>
 #include <intuition/intuition.h>
 #include <intuition/screens.h>
@@ -9100,6 +9101,105 @@ static IPTR thunk_gfx_FreeBitMap_m(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+/* -1020: AllocSpriteDataA(A2=bitmap, A1=tagList) -> D0=ExtSprite handle.
+   Parse SPRITEA_* tags directly as numbers, resolve a 68k BitMap via
+   m68k_bitmap_in() when SPRITEA_OldDataFormat is absent or FALSE, and copy
+   big-endian old-format sprite words into host order when TRUE. */
+static IPTR thunk_gfx_AllocSpriteDataA_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG mbm = THUNK_A(2), mtags = THUNK_A(1);
+    struct TagItem tags[7];
+    ULONG ntags = 0, height = 0;
+    BOOL have_width = FALSE, have_xrep = FALSE, have_yrep = FALSE;
+    BOOL have_height = FALSE, have_attached = FALSE, have_old = FALSE;
+    BOOL old_data = FALSE;
+    ULONG width = 0, attached = 0;
+    LONG xrep = 0, yrep = 0;
+    struct ExtSprite *ret = NULL;
+
+    if (!mbm)
+        return 0;
+    if (mtags)
+    {
+        ULONG state = mtags, ti, guard = 0;
+        if (!m68k_in_mem(ctx, mtags, 8))
+            return 0;
+        while ((ti = m68k_next_tag(ctx, &state)) != 0)
+        {
+            ULONG tag, data;
+            if (++guard > 1024)
+                return 0;
+            tag = m68k_read32(ctx, ti);
+            data = m68k_read32(ctx, ti + 4);
+            switch (tag)
+            {
+            case SPRITEA_Width:         have_width = TRUE; width = data; break;
+            case SPRITEA_XReplication:  have_xrep = TRUE; xrep = (LONG)data; break;
+            case SPRITEA_YReplication:  have_yrep = TRUE; yrep = (LONG)data; break;
+            case SPRITEA_OutputHeight:  have_height = TRUE; height = data; break;
+            /* native fails as soon as any of these items is non-zero */
+            case SPRITEA_Attached:      have_attached = TRUE; if (data) attached = data; break;
+            case SPRITEA_OldDataFormat: have_old = TRUE; old_data = (data != 0); break;
+            default: break;
+            }
+        }
+        /* Native AllocSpriteDataA() shifts SCALE_NORMAL by +/-xrep and +/-yrep;
+           reject out-of-range replication values before they hit shift UB or 0. */
+        if ((have_xrep && (xrep < -2 || xrep > 2)) ||
+            (have_yrep && (yrep < -2 || yrep > 2)))
+            return 0;
+        if (have_width)                { tags[ntags].ti_Tag = SPRITEA_Width;         tags[ntags++].ti_Data = (IPTR)width; }
+        if (have_xrep)                 { tags[ntags].ti_Tag = SPRITEA_XReplication;  tags[ntags++].ti_Data = (IPTR)xrep; }
+        if (have_yrep)                 { tags[ntags].ti_Tag = SPRITEA_YReplication;  tags[ntags++].ti_Data = (IPTR)yrep; }
+        if (have_height)               { tags[ntags].ti_Tag = SPRITEA_OutputHeight;  tags[ntags++].ti_Data = (IPTR)height; }
+        if (have_attached)             { tags[ntags].ti_Tag = SPRITEA_Attached;      tags[ntags++].ti_Data = (IPTR)attached; }
+        if (have_old)                  { tags[ntags].ti_Tag = SPRITEA_OldDataFormat; tags[ntags++].ti_Data = old_data; }
+        tags[ntags].ti_Tag = TAG_DONE;
+        tags[ntags].ti_Data = 0;
+    }
+
+    if (old_data)
+    {
+        ULONG nwords, i;
+        UWORD *words;
+
+        if (height > 0xFFFF)
+            return 0;
+        nwords = 2 + 2 * (height ? height : 1);
+        if (!m68k_in_mem(ctx, mbm, nwords * 2))
+            return 0;
+        words = (UWORD *)AllocVec(nwords * sizeof(UWORD), MEMF_ANY);
+        if (!words)
+            return 0;
+        for (i = 0; i < nwords; i++)
+            words[i] = m68k_read16(ctx, mbm + i * 2);
+        ret = AllocSpriteDataA((struct BitMap *)(void *)words, mtags ? tags : NULL);
+        FreeVec(words);
+    }
+    else
+    {
+        struct BitMap scratch, *bm = m68k_bitmap_in(ctx, mbm, &scratch);
+        if (!bm)
+            return 0;
+        /* Native AllocSpriteDataA() scales a plain 68k BitMap through
+           BitMapScale(), which walks all Depth planes without bounds checks. */
+        if (bm == &scratch)
+        {
+            ULONG plane_size = (ULONG)scratch.BytesPerRow * scratch.Rows;
+            if (!plane_size || !scratch.Depth)
+                return 0;
+            for (ULONG i = 0; i < scratch.Depth; i++)
+            {
+                PLANEPTR pl = scratch.Planes[i];
+                if (!pl || pl == (PLANEPTR)-1 || !m68k_in_mem(ctx, host_to_m68k(ctx, pl), plane_size))
+                    return 0;
+            }
+        }
+        ret = AllocSpriteDataA(bm, mtags ? tags : NULL);
+    }
+    return m68k_native_out(ctx, (APTR)ret);
+}
+
 /* -492: AllocRaster(D0=width, D1=height) -> D0=plane. The program writes
    the plane itself and names it in a BitMap, so it is chip memory of its
    own, of the size native AllocRaster() asks AllocMem() for. Like there,
@@ -10820,6 +10920,7 @@ const struct M68KThunkEntry m68kemu_thunks_graphics_manual[] = {
     { 36,  thunk_gfx_BltTemplate_m },
     { 918, thunk_gfx_AllocBitMap_m },
     { 924, thunk_gfx_FreeBitMap_m },
+    { 1020, thunk_gfx_AllocSpriteDataA_m },
     { 882, thunk_gfx_LoadRGB32 },
     { 240, thunk_gfx_Move },
     { 60,  thunk_gfx_Text },

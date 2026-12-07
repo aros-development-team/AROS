@@ -445,6 +445,17 @@ test-bitmap-scale-sanitize:
 
 .PHONY: test-bitmap-scale test-bitmap-scale-sanitize
 
+ALLOC_SPRITE_DATA_ARGS ?=
+test: test-alloc-sprite-data test-alloc-sprite-data-sanitize
+
+test-alloc-sprite-data:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_alloc_sprite_data.py" --cc "$(CC)" $(ALLOC_SPRITE_DATA_ARGS)
+
+test-alloc-sprite-data-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_alloc_sprite_data.py" --cc "$(CC)" --sanitize $(ALLOC_SPRITE_DATA_ARGS)
+
+.PHONY: test-alloc-sprite-data test-alloc-sprite-data-sanitize
+
 DATATYPES_RDT1_ARGS ?=
 test: test-datatypes-rdt1
 
