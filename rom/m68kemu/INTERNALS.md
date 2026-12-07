@@ -586,10 +586,12 @@ A 68k seglist copied for it is given back inside the call, before
 program it started. `m68k_context_hold()` increments it and the library's
 `lib_OpenCnt`; `m68k_context_release()` decrements, and the last release calls
 `M68KEmu_DestroyContext()`, which closes the VBL timer, frees all CPUs and task
-states, ends file notifications, frees FIBs, pattern-match anchors (`MatchEnd`),
-handles, BOOPSI state, the `gfx_owned` list, native RastPort twins and the memory
-buffer. The library stays open while any of them runs, so a child process can
-still execute the library's code after `RunHunk` has returned.
+states, frees the system requesters the program left open (`FreeSysRequest`,
+then their converted texts), ends file notifications, frees FIBs, pattern-match
+anchors (`MatchEnd`), handles, BOOPSI state, the `gfx_owned` list, native
+RastPort twins and the memory buffer. The library stays open while any of them
+runs, so a child process can still execute the library's code after `RunHunk`
+has returned.
 
 ## Semaphores, Ports and Messages
 

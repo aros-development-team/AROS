@@ -276,6 +276,7 @@ static void FreeDosObject(ULONG type, APTR p) { (void)type; (void)p; }
 static void MatchEnd(APTR ap) { (void)ap; }
 static void m68k_boopsi_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_bitmap_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }
+static void m68k_sysrequest_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }
 static void M68KEmu_SegListsDone(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_library_table_done(struct M68KEmuContext *ctx) { (void)ctx; }
 /* Port twins are not under test here. */

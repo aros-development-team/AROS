@@ -79,6 +79,7 @@ ULONG shadow_register(struct M68KEmuContext *ctx, ULONG m68k_addr, void *native,
 void *shadow_lookup(struct M68KEmuContext *ctx, ULONG m68k_addr);
 void shadow_remove(struct M68KEmuContext *ctx, ULONG m68k_addr);
 static ULONG setup_window_shadow(struct M68KEmuContext *ctx, struct Window *w);
+ULONG m68k_window_shadow(struct M68KEmuContext *ctx, struct Window *w);
 static void rp_state_out(struct M68KEmuContext *ctx, ULONG mrp, struct RastPort *rp, BOOL font);
 IPTR m68k_NewObjectA(struct M68KEmuContext *ctx, void *cpu);
 IPTR m68k_MakeClass(struct M68KEmuContext *ctx, void *cpu);
@@ -1455,13 +1456,15 @@ static IPTR thunk_intuition_OpenWindow(struct M68KEmuContext *ctx, void *cpu)
             w->WScreen->WBorLeft, w->WScreen->WBorTop, w->WScreen->WBorRight, w->WScreen->WBorBottom,
             w->WScreen->BarHeight, w->WScreen->Font ? w->WScreen->Font->ta_YSize : -1);
     if (!w) return 0;
-    return (IPTR)setup_window_shadow(ctx, w);
+    return (IPTR)m68k_window_shadow(ctx, w);
 }
 
 /* Common Window shadow setup — used by OpenWindow and OpenWindowTagList */
 ULONG m68k_window_shadow(struct M68KEmuContext *ctx, struct Window *w)
 {
-    return setup_window_shadow(ctx, w);
+    ULONG mw = setup_window_shadow(ctx, w);
+    if (!mw) CloseWindow(w);
+    return mw;
 }
 
 /* A shared IDCMP port: the program set Window->UserPort itself (its own port,
@@ -1504,11 +1507,13 @@ static void window_userport_sync(struct M68KEmuContext *ctx, ULONG mw, struct Wi
     }
 }
 
+/* 0 when the program's heap has no room: the window stays open then, for
+   the caller to free as it was made */
 static ULONG setup_window_shadow(struct M68KEmuContext *ctx, struct Window *w)
 {
     /* m68k Window shadow */
     ULONG mw = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_WINDOW_SHADOW, 0);
-    if (!mw) { CloseWindow(w); return 0; }
+    if (!mw) return 0;
     shadow_register(ctx, mw, w, M68K_SHADOW_WINDOW);
 
     /* Sync scalar fields */
@@ -1693,7 +1698,7 @@ static IPTR thunk_intuition_OpenWindowTagList(struct M68KEmuContext *ctx, void *
                 w->WScreen->BarHeight, w->WScreen->Font ? w->WScreen->Font->ta_YSize : -1);
     }
     if (!w) return 0;
-    return (IPTR)setup_window_shadow(ctx, w);
+    return (IPTR)m68k_window_shadow(ctx, w);
 }
 
 /* intuition -72: CloseWindow(A0=window) */
@@ -4788,39 +4793,48 @@ static IPTR thunk_intuition_GetScreenData_m(struct M68KEmuContext *ctx, void *cp
     return ms ? TRUE : FALSE;
 }
 
-/* intuition -588: EasyRequestArgs(A0=window, A1=easyStruct, A2=IDCMP_ptr, A3=args)
-   The arguments of TextFormat and then GadgetFormat are one m68k datastream. */
-static IPTR thunk_intuition_EasyRequestArgs(struct M68KEmuContext *ctx, void *cpu)
+/* The arguments of TextFormat and then GadgetFormat are one m68k datastream. */
+static BOOL prepare_easy_request(struct M68KEmuContext *ctx, ULONG mes, ULONG margs,
+                                struct EasyStruct *es, STRPTR *format, APTR *stream, ULONG *size)
 {
-    struct Window *win = THUNK_A(0) ? (struct Window *)shadow_lookup(ctx, THUNK_A(0)) : NULL;
-    ULONG mes = THUNK_A(1), midcmp = THUNK_A(2), margs = THUNK_A(3);
-    struct EasyStruct es;
-    ULONG idcmp = 0, size = 0;
-    APTR stream = NULL;
-    STRPTR both = NULL;
-    LONG r;
-
     if (!mes)
-        return 0;
-    memset(&es, 0, sizeof(es));
-    es.es_StructSize   = sizeof(es);
-    es.es_Flags        = m68k_read32(ctx, mes + 4);
-    es.es_Title        = (CONST_STRPTR)m68k_to_host(ctx, m68k_read32(ctx, mes + 8));
-    es.es_TextFormat   = (CONST_STRPTR)m68k_to_host(ctx, m68k_read32(ctx, mes + 12));
-    es.es_GadgetFormat = (CONST_STRPTR)m68k_to_host(ctx, m68k_read32(ctx, mes + 16));
-    if (!es.es_TextFormat || !es.es_GadgetFormat)
-        return 0;
+        return FALSE;
+    memset(es, 0, sizeof(*es));
+    es->es_StructSize   = sizeof(*es);
+    es->es_Flags        = m68k_read32(ctx, mes + 4);
+    es->es_Title        = (CONST_STRPTR)m68k_to_host(ctx, m68k_read32(ctx, mes + 8));
+    es->es_TextFormat   = (CONST_STRPTR)m68k_to_host(ctx, m68k_read32(ctx, mes + 12));
+    es->es_GadgetFormat = (CONST_STRPTR)m68k_to_host(ctx, m68k_read32(ctx, mes + 16));
+    if (!es->es_TextFormat || !es->es_GadgetFormat)
+        return FALSE;
 
     if (margs)
     {
-        ULONG lt = strlen(es.es_TextFormat), lg = strlen(es.es_GadgetFormat);
-        if ((both = AllocVec(lt + lg + 1, MEMF_ANY)))
+        ULONG lt = strlen(es->es_TextFormat), lg = strlen(es->es_GadgetFormat);
+        STRPTR both = AllocVec(lt + lg + 1, MEMF_ANY);
+        if (both)
         {
-            CopyMem(es.es_TextFormat, both, lt);
-            CopyMem(es.es_GadgetFormat, both + lt, lg + 1);
-            stream = m68k_to_native_fmt_stream(ctx, both, margs, &size);
+            CopyMem(es->es_TextFormat, both, lt);
+            CopyMem(es->es_GadgetFormat, both + lt, lg + 1);
+            *stream = m68k_to_native_fmt_stream(ctx, both, margs, size);
+            *format = both;
         }
     }
+    return TRUE;
+}
+
+/* intuition -588: EasyRequestArgs(A0=window, A1=easyStruct, A2=IDCMP_ptr, A3=args) */
+static IPTR thunk_intuition_EasyRequestArgs(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct Window *win = THUNK_A(0) ? (struct Window *)shadow_lookup(ctx, THUNK_A(0)) : NULL;
+    ULONG midcmp = THUNK_A(2), idcmp = 0, size = 0;
+    struct EasyStruct es;
+    STRPTR format = NULL;
+    APTR stream = NULL;
+    LONG r;
+
+    if (!prepare_easy_request(ctx, THUNK_A(1), THUNK_A(3), &es, &format, &stream, &size))
+        return 0;
     if (midcmp)
         idcmp = m68k_read32(ctx, midcmp);
 
@@ -4830,8 +4844,153 @@ static IPTR thunk_intuition_EasyRequestArgs(struct M68KEmuContext *ctx, void *cp
         m68k_write32(ctx, midcmp, idcmp);
     if (stream)
         FreeMem(stream, size);
-    FreeVec(both);
+    FreeVec(format);
     return (IPTR)(ULONG)r;
+}
+
+/* intuition -594: BuildEasyRequestArgs(A0=window, A1=easyStruct, D0=IDCMP, A3=args)
+   The program gets the requester as a Window of its own kind, so that it
+   can wait on the UserPort itself; 0 and 1 are results, not windows. */
+static IPTR thunk_intuition_BuildEasyRequestArgs(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct Window *win = THUNK_A(0) ? (struct Window *)shadow_lookup(ctx, THUNK_A(0)) : NULL;
+    struct Window *req;
+    struct EasyStruct es;
+    STRPTR format = NULL;
+    APTR stream = NULL;
+    ULONG size = 0, result;
+
+    if (!prepare_easy_request(ctx, THUNK_A(1), THUNK_A(3), &es, &format, &stream, &size))
+        return 0;
+    req = BuildEasyRequestArgs(win, &es, THUNK_D(0), (RAWARG)stream);
+    if (stream)
+        FreeMem(stream, size);
+    FreeVec(format);
+    if ((IPTR)req <= 1)
+        return (IPTR)req;
+    /* with no room for the Window, the requester goes as it came: a plain
+       CloseWindow() would leave intuition's requester data behind */
+    if (!(result = setup_window_shadow(ctx, req)))
+        FreeSysRequest(req);
+    return result;
+}
+
+static struct Window *sysrequest_window(struct M68KEmuContext *ctx, ULONG mw)
+{
+    return mw <= 1 ? (struct Window *)(IPTR)mw : (struct Window *)shadow_lookup(ctx, mw);
+}
+
+/* Intuition borrows the body chain and gadget label strings until close. */
+struct M68KSysRequestText
+{
+    struct M68KSysRequestText *next;
+    ULONG window;
+    struct IntuiText text[3];
+};
+
+static void free_sysrequest_text(struct M68KSysRequestText *texts)
+{
+    for (unsigned i = 0; i < 3; i++)
+        free_intuitext_chain(&texts->text[i]);
+    FreeMem(texts, sizeof(*texts));
+}
+
+/* intuition -360: BuildSysRequest(A0=window, A1=body, A2=positive, A3=negative,
+                                    D0=IDCMP, D1=width, D2=height) */
+static IPTR thunk_intuition_BuildSysRequest(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct Window *win = (struct Window *)shadow_lookup(ctx, THUNK_A(0));
+    struct M68KSysRequestText *texts = AllocMem(sizeof(*texts), MEMF_CLEAR);
+    const ULONG guest_text[3] = { THUNK_A(1), THUNK_A(2), THUNK_A(3) };
+    struct IntuiText *native_text[3] = { NULL, NULL, NULL };
+    struct Window *req;
+    IPTR result;
+
+    if (!texts)
+        return 0;
+    for (unsigned i = 0; i < 3; i++)
+    {
+        if (guest_text[i])
+        {
+            native_text[i] = &texts->text[i];
+            translate_intuitext(ctx, guest_text[i], native_text[i], i == 0 ? 8 : 1);
+        }
+    }
+    req = BuildSysRequest(win, native_text[0], native_text[1], native_text[2],
+                          THUNK_D(0), (WORD)THUNK_D(1), (WORD)THUNK_D(2));
+    if ((IPTR)req <= 1)
+    {
+        free_sysrequest_text(texts);
+        return (IPTR)req;
+    }
+    /* as in BuildEasyRequestArgs(), a requester the program cannot be
+       given is freed as a requester, and only then its texts */
+    if (!(result = setup_window_shadow(ctx, req)))
+    {
+        FreeSysRequest(req);
+        free_sysrequest_text(texts);
+        return 0;
+    }
+
+    texts->window = (ULONG)result;
+    texts->next = ctx->sysrequest_texts;
+    ctx->sysrequest_texts = texts;
+    return result;
+}
+
+/* intuition -600: SysReqHandler(A0=window, A1=IDCMP_ptr, D0=wait) */
+static IPTR thunk_intuition_SysReqHandler_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG midcmp = THUNK_A(1), idcmp = 0;
+    BOOL has = midcmp && m68k_in_mem(ctx, midcmp, 4);
+    LONG result;
+
+    if (has)
+        idcmp = m68k_read32(ctx, midcmp);
+    result = SysReqHandler(sysrequest_window(ctx, THUNK_A(0)), has ? &idcmp : NULL, THUNK_D(0));
+    if (has)
+        m68k_write32(ctx, midcmp, idcmp);
+    return (IPTR)result;
+}
+
+/* intuition -372: FreeSysRequest(A0=window) */
+static IPTR thunk_intuition_FreeSysRequest_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG mw = THUNK_A(0);
+    struct Window *req = sysrequest_window(ctx, mw);
+    struct M68KSysRequestText *texts = NULL;
+
+    if ((IPTR)req > 1)
+    {
+        struct M68KSysRequestText **entry = &ctx->sysrequest_texts;
+        while (*entry && (*entry)->window != mw)
+            entry = &(*entry)->next;
+        if ((texts = *entry))
+            *entry = texts->next;
+    }
+    FreeSysRequest(req);
+    if (texts)
+        free_sysrequest_text(texts);
+    if ((IPTR)req > 1)
+        shadow_destroy(ctx, shadow_find_layout("Window"), mw);
+    return 0;
+}
+
+/* At teardown, while the Window shadows still resolve and before the
+   program's memory goes: a system requester the program did not free is
+   freed as a requester, then its texts. */
+void m68k_sysrequest_cleanup(struct M68KEmuContext *ctx)
+{
+    while (ctx->sysrequest_texts)
+    {
+        struct M68KSysRequestText *texts = ctx->sysrequest_texts;
+        struct Window *req = (struct Window *)shadow_lookup(ctx, texts->window);
+
+        ctx->sysrequest_texts = texts->next;
+        if (req)
+            FreeSysRequest(req);
+        free_sysrequest_text(texts);
+    }
 }
 
 /* ── Graphics shadow-aware thunks ──────────────────────────────── */
@@ -6852,9 +7011,13 @@ const struct M68KThunkEntry m68kemu_thunks_intuition_manual[] = {
     { 108, thunk_intuition_DrawBorder },
     { 204, thunk_intuition_OpenWindow },
     { 348, thunk_intuition_AutoRequest },
+    { 360, thunk_intuition_BuildSysRequest },
     { 396, thunk_intuition_AllocRemember },
     { 408, thunk_intuition_FreeRemember },
     { 588, thunk_intuition_EasyRequestArgs },
+    { 594, thunk_intuition_BuildEasyRequestArgs },
+    { 600, thunk_intuition_SysReqHandler_m },
+    { 372, thunk_intuition_FreeSysRequest_m },
     { 426, thunk_intuition_GetScreenData_m },
     { 636, m68k_NewObjectA },
     { 690, thunk_intuition_GetScreenDrawInfo_m },
