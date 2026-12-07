@@ -634,7 +634,22 @@ A message the program makes lives in its memory in 68k layout. `m68k_deliver()`
 
 A port the program built itself and passes to a native call (a reply port for
 `OpenDevice`, a commodities `CX_SEND` object) gets a native twin on the same task
-and signal bit (`m68k_port_twin()`), registered as its shadow. A `WBStartup`
+and signal bit (`m68k_port_twin()`), registered as its shadow under tag 19
+(`SHADOW_PORT_TWIN`). When `M68KEmu_HeapFree()` frees the guest block holding
+such a port, `m68k_port_twins_freed()` drops its shadow entry and atomically
+disarms the old native port (`PA_IGNORE`, `mp_SigTask = NULL`) so a later port
+at that address gets a fresh twin for the new task while any in-flight reply
+still lands safely without signalling the old task; unpinned retired twins stay
+on `ctx->retired_twins` until `M68KEmu_DestroyContext()` frees those no longer
+named by an open `IORequest`, while twins adopted by untracked native holders
+(`Window->UserPort`, commodities objects, `WBStartup`, `SendPkt`) stay pinned.
+An open device request picks up the new twin the next time it is submitted
+(see Device I/O Path). `ctx->num_port_twins` counts the twin entries, so
+`M68KEmu_HeapFree()` walks `shadow_map[]` for them only when there are some.
+Each walk recounts them, so a twin a plain `shadow_remove()` dropped leaves
+the count too high until then, never too low.
+
+A `WBStartup`
 message sent to a native program the program started is rebuilt natively with
 its lock, segment and up to 64 `WBArg`s (`deliver_wbstartup()`), and the reply
 comes back as the program's own message.
@@ -1085,7 +1100,7 @@ UWORD num_shadows;
 
 Hand-assigned type tags: 1 Window, 3 RastPort, 4 MsgPort, 5 Screen, 6 ViewPort,
 9 DrawInfo pen table, 12 DosList copy, 13 font glyph block, 14 program-owned
-RastPort twin, 17 ExecBase list, 18 ExAllControl, 30 Layer, 31 BOOPSI object,
+RastPort twin, 17 ExecBase list, 18 ExAllControl, 19 port twin, 30 Layer, 31 BOOPSI object,
 32 BOOPSI class, 33 BOOPSI label node, 34 DiskObject, 36 DevProc, 40 AreaInfo,
 41 TmpRas, 42 TextAttr. The generated layouts are numbered 20–316 in table order
 (`gen_shadow_layouts.py` reserves 0–19), so the hand-assigned tags from 30 up
@@ -1243,6 +1258,20 @@ A request with a NULL guest reply port owns a private native queue. During
 For asynchronous replies, `WaitIO` checks completion with the guest lock
 released and calls native `WaitIO` to remove the completed reply.
 
+A request keeps the native reply port `OpenDevice` resolved, and `io_in()`
+does not copy `mn_ReplyPort`. For a non-audio request, `io_submit_map()`,
+which `BeginIO`, `DoIO` and `SendIO` all go through, calls
+`io_refresh_reply_port()`: if the request was opened with a guest reply port
+and is idle (not `pending`, which is set at submit and cleared when the
+result is copied out, and complete by `CheckIO()`), the guest `mn_ReplyPort`
+is resolved again with `m68k_port_twin()`. A port the program set since, or a
+new port built where a freed one was (whose old twin is disarmed), then gets
+the reply. A request in flight, one on the bridge's own port, a guest port
+that is zero or outside memory, or a lookup that fails (no memory, shadow
+table full) keeps the native port it has. Copied audio requests re-read the
+port in `audio_copy_reply_port()`; the request that opened `audio.device`
+keeps the one `OpenDevice` gave it.
+
 Only devices in `known_devices[]` open: `timer.device`, `audio.device`,
 `console.device`, `input.device`, `keyboard.device`, `gameport.device`,
 `trackdisk.device`, `clipboard.device`. Anything else fails with
@@ -1259,8 +1288,10 @@ m68k: OpenDevice(name, unit, io, flags)   reply port → native port (shadow or 
                                           BeginIO/AbortIO (and timer.device's AddTime, SubTime,
                                           CmpTime, ReadEClock, GetSysTime; console.device's
                                           RawKeyConvert) are thunks; io_Unit as a handle
-m68k: DoIO / WaitIO                       io_in; lock released around the native call; io_out
-m68k: SendIO / BeginIO                    io_in; native call; io_out at once for IOF_QUICK
+m68k: DoIO / WaitIO                       DoIO: reply port resolved again if idle; io_in;
+                                          lock released around the native call; io_out
+m68k: SendIO / BeginIO                    reply port resolved again if idle; io_in; native
+                                          call; io_out at once for IOF_QUICK
 m68k: CheckIO                             io_out when done, returns the m68k request
 m68k: AbortIO                             only for a request in flight
 m68k: GetMsg(replyport)                   a replied request is recognised (m68k_ioreq_of) and io_out run

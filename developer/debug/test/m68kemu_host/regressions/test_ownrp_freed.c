@@ -153,6 +153,7 @@ struct M68KEmuContext {
        against both the unpatched base (RED) and the patched tree (GREEN). */
     APTR own_rps[32];
     UWORD num_own_rps;
+    UWORD num_port_twins;   /* port twins are not under test here */
     BPTR *handles;
     ULONG num_handles;
     UWORD num_gobjs;
@@ -277,6 +278,10 @@ static void m68k_boopsi_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_bitmap_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }
 static void M68KEmu_SegListsDone(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_library_table_done(struct M68KEmuContext *ctx) { (void)ctx; }
+/* Port twins are not under test here. */
+static inline void m68k_port_twins_freed(struct M68KEmuContext *ctx, ULONG s, ULONG e)
+{ (void)ctx; (void)s; (void)e; }
+static inline void m68k_port_twins_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }
 
 #include "production.inc"
 

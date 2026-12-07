@@ -26,6 +26,7 @@ struct M68KEmuContext
     BOOL low_guard, trace_calls;
     unsigned num_gobjs;
     unsigned num_own_rps;
+    unsigned num_port_twins;
 };
 struct Regs { ULONG d[2], a[2]; };
 #define THUNK_D(n) (((struct Regs *)cpu)->d[n])
@@ -46,6 +47,13 @@ static void M68KEmu_GuestObjectsFreed(struct M68KEmuContext *ctx, ULONG start, U
 }
 
 static void m68k_own_rps_freed(struct M68KEmuContext *ctx, ULONG start, ULONG end)
+{
+    (void)ctx;
+    (void)start;
+    (void)end;
+}
+
+static void m68k_port_twins_freed(struct M68KEmuContext *ctx, ULONG start, ULONG end)
 {
     (void)ctx;
     (void)start;

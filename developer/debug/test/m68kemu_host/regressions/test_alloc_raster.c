@@ -25,6 +25,7 @@ struct M68KEmuContext
     BOOL low_guard, trace_calls;
     ULONG num_gobjs;
     UWORD num_own_rps;
+    UWORD num_port_twins;
     struct M68KHeapRegion rgn[2];
 };
 
@@ -64,6 +65,13 @@ static void M68KEmu_GuestObjectsFreed(struct M68KEmuContext *ctx, ULONG start, U
 }
 
 static void m68k_own_rps_freed(struct M68KEmuContext *ctx, ULONG start, ULONG end)
+{
+    (void)ctx;
+    (void)start;
+    (void)end;
+}
+
+static void m68k_port_twins_freed(struct M68KEmuContext *ctx, ULONG start, ULONG end)
 {
     (void)ctx;
     (void)start;

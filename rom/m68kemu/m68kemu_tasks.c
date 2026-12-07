@@ -1095,7 +1095,10 @@ static BOOL deliver_wbstartup(struct M68KEmuContext *ctx, struct MsgPort *port, 
     if (!(c = AllocVec(sizeof(*c) + nargs * sizeof(struct WBArg), MEMF_PUBLIC | MEMF_CLEAR)))
         return FALSE;
     if ((mreply = m68k_read32(ctx, mmsg + MN_REPLY)))
+    {
         reply = m68k_port_twin(ctx, mreply, &own);
+        m68k_port_twin_pin(ctx, reply);
+    }
     c->wbs.sm_Message.mn_Node.ln_Type = NT_MESSAGE;
     c->wbs.sm_Message.mn_Node.ln_Name = (STRPTR)wbcarrier_name;
     c->wbs.sm_Message.mn_Length = sizeof(struct WBStartup);

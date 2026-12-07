@@ -20,6 +20,7 @@
 
 #define M68KEMU_HOST_WITH_MOIRA
 #define M68KEMU_HOST_CUSTOM_IO
+#define M68KEMU_HOST_CUSTOM_PORT_TWINS
 #define M68KEMU_HOST_CUSTOM_TASK_STATE
 #include "m68kemu_host_stubs.inc"
 #include "m68kemu_memory.c"
