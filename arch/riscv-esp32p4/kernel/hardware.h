@@ -377,6 +377,7 @@
 #define   P4_I2C_RXFIFO_CNT_S   8
 #define   P4_I2C_RXFIFO_CNT_M   0x3FUL
 #define P4_I2C_TO               0x0C
+#define   P4_I2C_TIME_OUT_MAX   0x1FUL
 #define   P4_I2C_TIME_OUT_EN    (1UL << 5)
 #define P4_I2C_FIFO_ST          0x14
 #define P4_I2C_FIFO_CONF        0x18
@@ -404,6 +405,9 @@
 #define P4_I2C_SCL_STOP_SETUP   0x4C
 #define P4_I2C_FILTER_CFG       0x50
 #define P4_I2C_COMD(n)          (0x58 + (n) * 4)
+#define P4_I2C_SCL_SP_CONF      0x80
+#define   P4_I2C_SCL_RST_SLV_EN (1UL << 0)
+#define   P4_I2C_SCL_RST_SLV_NUM_S 1
 
 /* The command opcodes, in bits 13:11 of a COMD entry. */
 #define P4_I2C_CMD_RSTART       6
