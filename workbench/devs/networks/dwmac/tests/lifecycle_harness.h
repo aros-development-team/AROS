@@ -172,8 +172,8 @@ APTR CachePreDMA(APTR, ULONG *, ULONG);
 void CachePostDMA(APTR, ULONG *, ULONG);
 
 #define DWMAC_H 1
-#include "gmac3_regs.h"
-#include "dwmac_unit_hw.h"
+#include "../gmac3_regs.h"
+#include "../dwmac_unit_hw.h"
 
 ULONG DWMAC_Read(struct dwmac_hw *, ULONG);
 void DWMAC_Write(struct dwmac_hw *, ULONG, ULONG);
