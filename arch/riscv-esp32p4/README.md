@@ -38,3 +38,25 @@ The P4 USB Serial/JTAG connector carries the console. After a reset,
 look for the PSRAM size, the Exec cold-start message and a successful
 `timer.device` VBlank request from each hart. The core remains running
 with serial diagnostics and no DOS shell.
+
+## DMA buffer alignment
+
+On the P4, a device writing into RAM must own complete cache lines for
+the whole transfer. Use 64-byte alignment in internal SRAM and 128-byte
+alignment in PSRAM, including the end of the range. If necessary, the
+driver can use an aligned bounce buffer for an unaligned destination.
+
+Check the address and length returned by `CachePreDMA()` before
+programming the device. It returns a null address and zero length if it
+cannot prepare any bytes. It can also return a shorter contiguous range
+at a memory boundary or before a partial cache line. For device writes,
+pass the same accepted range to `CachePostDMA()`, even if the device
+actually wrote fewer bytes. Keep the CPU out of those lines until the
+post-DMA invalidate completes. Device reads do not require alignment.
+
+With `CacheClearE()`, `CACRF_InvalidateD` discards exclusively owned,
+aligned data cache lines. Combining it with `CACRF_ClearD` writes back
+before discarding. If a discard is refused, the requested data
+writeback or instruction clear still runs. Only length `~0` requests a
+whole-cache clear. Range and whole-cache maintenance release the cache
+lock between chunks of up to 64 KiB.

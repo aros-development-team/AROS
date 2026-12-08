@@ -21,8 +21,9 @@
     On this SoC reconciling the two sides is three steps, not one, and
     kernel.resource already does all three in krnP4SyncCode(): write back
     the data caches so the bytes reach memory, invalidate both L1
-    instruction caches and the L2 so the fetch goes out again, and fence.i
-    so the hart's own fetch pipeline is flushed.  exec and kernel.resource
+    instruction caches for executable ranges, then execute fence.i to flush
+    the current hart's fetch pipeline. The high SRAM bank gets data
+    writeback only because it is not executable. Exec and kernel.resource
     are linked into the same kickstart image, so this calls it directly.
 */
 
@@ -37,8 +38,23 @@
 #include <defines/exec_LVO.h>
 
 #include "hardware.h"
-#include "psram.h"
 #include "kernel_intern.h"
+
+enum P4CacheFailure
+{
+    P4_CACHE_INVALIDATE_FAILED = 1U << 0,
+    P4_CACHE_CLEAR_FAILED = 1U << 1,
+    P4_CACHE_POST_DMA_FAILED = 1U << 2
+};
+
+/* These vectors are callable from interrupt context. Log each class once. */
+static void report_cache_failure(ULONG flag, const char *message)
+{
+    static ULONG reported;
+
+    if (!(__atomic_fetch_or(&reported, flag, __ATOMIC_RELAXED) & flag))
+        krnP4PutStr(message);
+}
 
 AROS_LH3(void, CacheClearE_P4,
     AROS_LHA(APTR,  address, A0),
@@ -48,16 +64,44 @@ AROS_LH3(void, CacheClearE_P4,
 {
     AROS_LIBFUNC_INIT
 
-    __asm__ __volatile__ ("fence rw, rw" ::: "memory");
+    p4_fence_rw();
 
-    /*
-     * A caller asking only for a data invalidate is asking about a DMA
-     * buffer, not about code, and krnP4SyncCode() would write the buffer
-     * back over whatever a device had just put there.  So only the
-     * clear/flush cases reach it.
-     */
-    if ((caches & (CACRF_ClearI | CACRF_ClearD)) && length)
-        krnP4SyncCode(address, (unsigned long)length);
+    if (length && (caches & CACRF_InvalidateD))
+    {
+        unsigned long done = 0;
+
+        /* Data invalidation requires a finite range of exclusively owned lines. */
+        if (length != (IPTR)~0UL)
+        {
+            if (caches & CACRF_ClearD)
+                done = krnP4CacheCleanInvalidateData(address, length);
+            else
+                done = krnP4CacheInvalidateData(address, length);
+        }
+        if (done != length)
+        {
+            report_cache_failure(P4_CACHE_INVALIDATE_FAILED,
+                                 "[Exec] esp32p4: data cache invalidation refused or failed\n");
+        }
+        else
+            caches &= ~CACRF_ClearD;
+    }
+
+    if (length && (caches & (CACRF_ClearI | CACRF_ClearD)))
+    {
+        BOOL success;
+
+        if (length == (IPTR)~0UL)
+            success = krnP4CacheClearAll();
+        else if (caches & CACRF_ClearI)
+            success = krnP4SyncCode(address, length);
+        else
+            success = krnP4CacheClearData(address, length);
+
+        if (!success)
+            report_cache_failure(P4_CACHE_CLEAR_FAILED,
+                                 "[Exec] esp32p4: cache clear refused or failed\n");
+    }
 
     AROS_LIBFUNC_EXIT
 }
@@ -67,18 +111,56 @@ AROS_LH0(void, CacheClearU_P4,
 {
     AROS_LIBFUNC_INIT
 
+    if (!krnP4CacheClearAll())
+        krnP4PutStr("[Exec] esp32p4: whole-cache clear failed\n");
+
+    AROS_LIBFUNC_EXIT
+}
+
+/*
+ * The P4 DMA masters are outside the CPU cache-coherence domain. The ROM
+ * cache routines push or discard the relevant L1D/L2 range through the
+ * kernel helpers, which serialize the shared maintenance unit across harts.
+ */
+AROS_LH3(APTR, CachePreDMA_P4,
+    AROS_LHA(APTR,    address, A0),
+    AROS_LHA(ULONG *, length,  A1),
+    AROS_LHA(ULONG,   flags,   D0),
+    struct ExecBase *, SysBase, 127, Exec)
+{
+    AROS_LIBFUNC_INIT
+
+    if (!length)
+        return NULL;
+
+    if (flags & DMA_ReadFromRAM)
+        *length = krnP4CacheWritebackData(address, *length);
+    else
+        *length = krnP4CacheSyncData(address, *length);
+
+    /* RAM is identity mapped. Zero bytes means the driver must not start DMA. */
+    return *length ? address : NULL;
+
+    AROS_LIBFUNC_EXIT
+}
+
+AROS_LH3(void, CachePostDMA_P4,
+    AROS_LHA(APTR,    address, A0),
+    AROS_LHA(ULONG *, length,  A1),
+    AROS_LHA(ULONG,   flags,   D0),
+    struct ExecBase *, SysBase, 128, Exec)
+{
+    AROS_LIBFUNC_INIT
+
     /*
-     * CacheClearU() names no range, and the ROM helpers krnP4SyncCode()
-     * uses take one.  Rather than invent a range, the whole of the memory
-     * this port can execute from is covered: the internal SRAM the
-     * kickstart and the general pool live in, and the external window the
-     * package modules are relocated into.  Both are stated by the link
-     * script and the PSRAM probe, so neither is a guess.
+     * For device writes, invalidate only: a writeback after the transfer
+     * could replace received data with a dirty CPU line. Pass the aligned
+     * range accepted by CachePreDMA even if the device wrote fewer bytes.
      */
-    krnP4SyncCode((void *)P4_SRAM_BASE, P4_SRAM_END - P4_SRAM_BASE);
-    if (__esp32p4_psram_size)
-        krnP4SyncCode((void *)P4_PSRAM_WINDOW_BASE,
-                      (unsigned long)__esp32p4_psram_size);
+    if (length && *length && !(flags & (DMA_ReadFromRAM | DMA_NoModify)) &&
+        krnP4CacheInvalidateData(address, *length) != *length)
+        report_cache_failure(P4_CACHE_POST_DMA_FAILED,
+                             "[Exec] esp32p4: post-DMA cache invalidation refused or failed\n");
 
     AROS_LIBFUNC_EXIT
 }
@@ -86,16 +168,18 @@ AROS_LH0(void, CacheClearU_P4,
 static int cpu_Init(struct ExecBase *SysBase)
 {
     /*
-     * Unconditional, unlike the SBI and Zicbom cases other RISC-V ports
-     * have to probe for: this is one known SoC, its ROM cache routines are
-     * at fixed addresses in both the base and the ECO5 ROM link scripts,
-     * and the build already requires zifencei in -march.  There is nothing
-     * to detect.
+     * The Guition image targets the ESP32-P4 v1.x memory layout. The ROM
+     * cache entry points are fixed for this target and -march requires
+     * zifencei.
      */
     SetFunction(&SysBase->LibNode, -LVOCacheClearE * LIB_VECTSIZE,
                 AROS_SLIB_ENTRY(CacheClearE_P4, Exec, LVOCacheClearE));
     SetFunction(&SysBase->LibNode, -LVOCacheClearU * LIB_VECTSIZE,
                 AROS_SLIB_ENTRY(CacheClearU_P4, Exec, LVOCacheClearU));
+    SetFunction(&SysBase->LibNode, -LVOCachePreDMA * LIB_VECTSIZE,
+                AROS_SLIB_ENTRY(CachePreDMA_P4, Exec, LVOCachePreDMA));
+    SetFunction(&SysBase->LibNode, -LVOCachePostDMA * LIB_VECTSIZE,
+                AROS_SLIB_ENTRY(CachePostDMA_P4, Exec, LVOCachePostDMA));
 
     D(bug("[Exec] esp32p4: instruction fetch reconciled through the ROM"
           " cache routines\n"));

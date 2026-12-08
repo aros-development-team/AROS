@@ -44,6 +44,11 @@
         DMA must follow a call to CachePreDMA() and must be followed
         by a call to CachePostDMA().
 
+        On ESP32-P4, pass exactly the address and extent prepared by
+        CachePreDMA() for this part of the transfer, even if the device
+        wrote fewer bytes. An invalid range is reported through the
+        platform console.
+
     EXAMPLE
 
     BUGS
