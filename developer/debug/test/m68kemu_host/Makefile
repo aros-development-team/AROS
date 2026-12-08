@@ -638,6 +638,18 @@ test-gtlv-labels-sanitize:
 
 .PHONY: test-gtlv-labels test-gtlv-labels-sanitize
 
+# GadTools INTEGER_KIND and STRING_KIND StringInfo mirroring.
+GADTOOLS_STRINGINFO_ARGS ?=
+test: test-gadtools-stringinfo test-gadtools-stringinfo-sanitize
+
+test-gadtools-stringinfo:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_gadtools_stringinfo.py" --cc "$(CC)" $(GADTOOLS_STRINGINFO_ARGS)
+
+test-gadtools-stringinfo-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_gadtools_stringinfo.py" --cc "$(CC)" --sanitize $(GADTOOLS_STRINGINFO_ARGS)
+
+.PHONY: test-gadtools-stringinfo test-gadtools-stringinfo-sanitize
+
 # Font bridge (TextAttr/TTextAttr and TextFont names): ordinary fixture in test, sanitizer optional.
 FONT_BRIDGE_ARGS ?=
 test: test-font-bridge

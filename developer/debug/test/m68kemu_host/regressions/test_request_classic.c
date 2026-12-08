@@ -60,7 +60,7 @@ struct M68KEmuContext
     UWORD num_shadows;
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[M68KEMU_MAX_SHADOWS];
     ULONG num_gadmap;
-    struct { ULONG m68k; APTR native; UWORD gt; } gadmap[M68KEMU_MAX_GADGETS];
+    struct { ULONG m68k; APTR native; UWORD gt; ULONG msi; UWORD msi_maxc; void *msi_buffer, *msi_undo; } gadmap[M68KEMU_MAX_GADGETS];
     ULONG num_menumap;
     UWORD num_requesters, num_ended_requesters;
 };
@@ -429,6 +429,8 @@ static BOOL fx_activate_gadget(struct Gadget *g, struct Window *w, struct Reques
 #define EndRequest fx_end
 #define SetDMRequest fx_set
 #define ClearDMRequest fx_clear
+/* no GadTools gadgets here: their StringInfo copy is not under test */
+static void gt_strinfo_sync_one(struct M68KEmuContext *ctx, ULONG i) { (void)ctx; (void)i; }
 #include "request_classic_thunks.inc"
 
 static IPTR fx_call_regs(ULONG lvo, ULONG *regs)

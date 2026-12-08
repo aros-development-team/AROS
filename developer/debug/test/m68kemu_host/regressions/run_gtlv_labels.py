@@ -81,6 +81,8 @@ def prepare(root, output):
     body = [extract_function(emu / 'm68kemu_intern.h', name) for name in ACCESSORS]
     shadow = emu / 'm68kemu_shadow.c'
     thunk_source = thunks.read_text(encoding='latin-1')
+    if 'static void gt_strinfo_sync_gadget(' in thunk_source:
+        definitions.append('#define HAS_GT_STRINFO 1')
     if 'static BOOL gt_numeric_tag(' in thunk_source:
         body.append(extract_function(shadow, 'm68k_to_native_taglist_typed'))
         body.append(extract_function(thunks, 'gt_numeric_tag'))

@@ -106,6 +106,22 @@ static void m68k_log(struct M68KEmuContext *ctx, const char *format, ...)
     abort();
 }
 
+/* The StringInfo mirror has its own test: here no gadget has one. */
+#ifdef HAS_GT_STRINFO
+static void gt_strinfo_sync_gadget(struct M68KEmuContext *ctx, ULONG mg)
+{
+    (void)ctx;
+    (void)mg;
+}
+
+static ULONG gt_strinfo_buf(struct M68KEmuContext *ctx, ULONG mg)
+{
+    (void)ctx;
+    (void)mg;
+    return 0;
+}
+#endif
+
 enum
 {
     GADGET = M68KEMU_HEAP_BASE,

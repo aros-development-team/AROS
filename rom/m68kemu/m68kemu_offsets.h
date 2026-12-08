@@ -340,3 +340,4 @@
 #define M68K_SI_CLEFT               20
 #define M68K_SI_CTOP                22
 #define M68K_SI_LONGINT             28
+#define M68K_SIZEOF_STRINGINFO      36

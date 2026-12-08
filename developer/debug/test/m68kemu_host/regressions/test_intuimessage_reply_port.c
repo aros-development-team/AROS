@@ -24,6 +24,7 @@ typedef intptr_t IPTR; typedef void *APTR; typedef int BOOL;
 #define GENERIC_KIND 0
 #define M68KEMU_MAX_GADGETS 4
 #define M68K_SIZEOF_GADGET 44
+#define M68K_SIZEOF_STRINGINFO 36
 #define M68K_GAD_NEXT 0
 #define M68K_GAD_FLAGS 12
 #define M68K_GAD_SPECIAL 34
@@ -61,7 +62,7 @@ struct M68KEmuContext
     UWORD num_shadows;
     BOOL shadow_full_logged, trace_calls, trace_end, trace_after_msg;
     char program_name[16];
-    struct { ULONG m68k; APTR native; UWORD gt; } gadmap[M68KEMU_MAX_GADGETS];
+    struct { ULONG m68k; APTR native; UWORD gt; ULONG msi; UWORD msi_maxc; } gadmap[M68KEMU_MAX_GADGETS];
     ULONG num_gadmap, num_menumap;
 };
 
