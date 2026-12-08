@@ -24,9 +24,9 @@ USER_CPPFLAGS := \
 # A kickstart module cannot auto-open stdc.library, so anything it needs
 # from libc has to come from the static one at link time
 USER_LDFLAGS := -static
-ifeq ($(ARCH),sbi)
-    USER_LDFLAGS += -lfdt
-endif
+
+# Link options an arch's dwi2c_init needs
+-include $(SRCDIR)/arch/$(CPU)-$(ARCH)/hidd/dwi2c/make.opts
 
 %copy_includes path=hidd
 
