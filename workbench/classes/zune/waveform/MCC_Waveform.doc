@@ -1,0 +1,69 @@
+Waveform.mcc
+
+Waveform.mcc/MUIC_Waveform
+Waveform.mcc/MUIM_Waveform_SetSamples
+Waveform.mcc/MUIA_Waveform_Position
+Waveform.mcc/MUIA_Waveform_Selected
+
+Waveform.mcc/MUIC_Waveform
+
+    SUPERCLASS
+        Area.mui
+
+    DESCRIPTION
+        Display one signed 16-bit signal using a minimum/maximum envelope.
+        Every supplied sample contributes to one of at most 4096 bins.
+        Several bins may be merged into a display column. The original
+        samples and finer detail are not retained. Use one object per
+        signal channel. The class owns its envelope; no timer, file,
+        audio device, frequency analysis or playback is involved.
+
+    EXAMPLE
+        WORD samples[] = { -32768, -1000, 0, 1000, 32767 };
+        Object *wave = MUI_NewObject(MUIC_Waveform, TAG_DONE);
+        if (wave)
+        {
+            if (DoMethod(wave, MUIM_Waveform_SetSamples, samples, 5UL))
+                SetAttrs(wave, MUIA_Waveform_Position, 32768UL,
+                    TAG_DONE);
+            /* Add wave to an Application-owned group or dispose it. */
+        }
+
+    NOTES
+        Call from the owning Application task. The class uses the
+        current MUI theme pens. No sample rate or duration is required.
+
+Waveform.mcc/MUIM_Waveform_SetSamples
+
+    SYNOPSIS
+        BOOL ok = DoMethod(obj, MUIM_Waveform_SetSamples, samples, count);
+
+    INPUTS
+        Samples - Readable native WORD array, valid during this call.
+        Count   - Number of samples, at most 2147483647. Zero clears
+                  the envelope; Samples may then be NULL.
+
+    RESULT
+        TRUE if replaced or cleared. FALSE on invalid arguments or
+        allocation failure; the previous envelope is preserved.
+        The class does not retain the pointer or change Position.
+
+Waveform.mcc/MUIA_Waveform_Position
+
+    FUNCTION
+        [ISG], ULONG. Application-controlled marker. The range 0..65535
+        represents the left..right edge. Other values hide the marker.
+        Default MUIV_Waveform_Position_None. No marker is drawn without
+        signal data. No time unit is implied.
+
+Waveform.mcc/MUIA_Waveform_Selected
+
+    FUNCTION
+        [.SG], ULONG. Last requested normalized position; default
+        MUIV_Waveform_Position_None. A primary-button press inside the
+        visible, enabled signal sets this attribute and uses ordinary
+        MUI notifications. It does not update Position or play anything.
+        The application can accept, transform or ignore the selection.
+
+    SEE ALSO
+        MUIA_Waveform_Position, MUIM_Notify
