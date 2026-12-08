@@ -243,11 +243,13 @@ struct M68KEmuContext
     UWORD   num_ended_requesters;   /* of those, ended ones kept for queued messages */
 
     /* m68k Menu/MenuItem <-> native copy (SetMenuStrip translates the strip) */
-    #define M68KEMU_MAX_MENUITEMS 512
+    #define M68KEMU_MAX_MENUITEMS  512
+    #define M68KEMU_MAX_MENUSTRIPS 32
+    #define M68KEMU_MAX_GTMENUS    32
     struct { ULONG m68k; APTR native; UBYTE is_menu; } menumap[M68KEMU_MAX_MENUITEMS];
     ULONG   num_menumap;
-    struct { APTR window; APTR strip; } menustrips[8];
-    struct { ULONG m68k; APTR native; } gtmenus[16];   /* GadTools-built strips: native owned by gadtools */
+    struct { APTR window; APTR strip; BOOL owned; } menustrips[M68KEMU_MAX_MENUSTRIPS];
+    struct { ULONG m68k; APTR native; } gtmenus[M68KEMU_MAX_GTMENUS];   /* GadTools-built strips: native owned by gadtools */
 
     /* m68k IORequest <-> native twin (m68kemu_devices.c) */
     #define M68KEMU_MAX_IOREQS 64

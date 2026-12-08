@@ -961,7 +961,10 @@ a gadget.
 program a 44-byte m68k mirror of each (in `gadmap`, flagged `gt`);
 `CreateMenusA`, `FreeMenus`, `LayoutMenusA`, `LayoutMenuItemsA` build the strip
 natively and mirror it item by item with the `UserData` slots
-(`ctx->gtmenus[16]`); `GT_GetIMsg`, `GT_ReplyIMsg`, `GT_FilterIMsg`,
+(`ctx->gtmenus[M68KEMU_MAX_GTMENUS]`); `ctx->menustrips[]` records strip
+ownership explicitly and `FreeMenus()` detaches any window still carrying the
+strip with `ClearMenuStrip()` before freeing the native menus; `GT_GetIMsg`,
+`GT_ReplyIMsg`, `GT_FilterIMsg`,
 `GT_PostFilterIMsg`; `GetVisualInfoA`/`FreeVisualInfo` return handles.
 
 **utility.library**: the tag item functions (`FindTagItem` .. `FilterTagItems`,
