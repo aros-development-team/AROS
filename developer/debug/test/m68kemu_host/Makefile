@@ -968,6 +968,18 @@ test-lock-boundary-sanitize:
 
 .PHONY: test-lock-boundary test-lock-boundary-sanitize
 
+# DOS MakeLink target translation in both plain and sanitizer modes.
+MAKELINK_ARGS ?=
+test: test-makelink test-makelink-sanitize
+
+test-makelink:
+	$(PYTHON) -B "$(TEST_DIR)/regressions/run_makelink.py" --cc "$(CC)" $(MAKELINK_ARGS)
+
+test-makelink-sanitize:
+	$(PYTHON) -B "$(TEST_DIR)/regressions/run_makelink.py" --cc "$(CC)" --sanitize $(MAKELINK_ARGS)
+
+.PHONY: test-makelink test-makelink-sanitize
+
 # Custom and CIA register behavior, timer IRQs and Paula I/O.
 CHIPSET_BUS_ARGS ?=
 test: test-chipset-bus
