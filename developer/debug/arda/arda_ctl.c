@@ -55,14 +55,33 @@ static void ctl_dos_err(struct Arda *a, const char *what)
 }
 
 /* first word of args into word (cap bytes), rest returned trimmed */
+/*
+ * One word of args. Whitespace separates words, but a word may be given in
+ * double quotes so that a name with a space in it can be passed: AROS file
+ * names often have one ("Fallout - Misc.bsa"). The quotes are not part of
+ * the word, "" is an empty word, and an unterminated quote runs to the end
+ * of the line. There is no escape character: a name holding a double quote
+ * cannot be given this way.
+ */
 static char *ctl_word(char *args, char *word, ULONG cap)
 {
     ULONG i = 0;
 
     while (*args == ' ' || *args == '\t')
         args++;
-    while (*args && *args != ' ' && *args != '\t' && i + 1 < cap)
-        word[i++] = *args++;
+    if (*args == '"')
+    {
+        args++;
+        while (*args && *args != '"' && i + 1 < cap)
+            word[i++] = *args++;
+        if (*args == '"')
+            args++;
+    }
+    else
+    {
+        while (*args && *args != ' ' && *args != '\t' && i + 1 < cap)
+            word[i++] = *args++;
+    }
     word[i] = '\0';
     while (*args == ' ' || *args == '\t')
         args++;

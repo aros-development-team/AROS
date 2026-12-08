@@ -55,9 +55,9 @@ struct M68KEmuContext *M68KEmu_CreateContextWithStack(struct M68KEmuLibBase *bas
         return NULL;
     }
     m68k_gil_init(ctx);
+    m68k_input_init(ctx);
     NEWLIST(&ctx->more_tasks);
     NEWLIST(&ctx->gfx_owned);
-    ctx->orphan.semsig = -1;
     ctx->emuBase = base;
     m68k_context_hold(ctx);         /* the caller's: released when its program has returned */
 
@@ -119,11 +119,19 @@ struct M68KEmuContext *M68KEmu_CreateContext(struct M68KEmuLibBase *base)
     return M68KEmu_CreateContextWithStack(base, 0);
 }
 
+static void m68k_library_table_done(struct M68KEmuContext *ctx)
+{
+    FreeVec(ctx->m68klibs);
+    ctx->m68klibs = NULL;
+    ctx->num_m68klibs = ctx->reserved_m68klibs = ctx->cap_m68klibs = 0;
+}
+
 void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
 {
     if (!ctx) return;
+    m68k_input_cleanup(ctx);
     m68k_audio_cleanup(ctx);
-    m68k_vbl_close(ctx);
+    m68k_chipset_close(ctx);
     for (int i = 0; i < M68KEMU_MAX_TASKS; i++)
         M68KEmu_FreeNestCpus(ctx, &ctx->tasks[i]);
     while (!IsMinListEmpty(&ctx->more_tasks))
@@ -135,6 +143,8 @@ void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
     M68KEmu_FreeNestCpus(ctx, &ctx->orphan);
     /* the engine goes after the last CPU and before the program's memory */
     m68k_engine_close(ctx);
+    /* system requesters the program left open, while their shadows resolve */
+    m68k_sysrequest_cleanup(ctx);
     /* notifications the program left running would signal a port that is gone */
     for (UWORD i = 0; i < ctx->num_notify; i++)
     {
@@ -143,6 +153,7 @@ void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
         FreeVec(ctx->notify[i].nr);
     }
     ctx->num_notify = 0;
+    m68k_port_twins_cleanup(ctx);
     for (int i = 0; i < 16; i++)
         if (ctx->fibs[i].native)
             FreeDosObject(DOS_FIB, ctx->fibs[i].native);
@@ -164,10 +175,9 @@ void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
             FreeVec(*(APTR *)(n + 1));
         FreeVec(n);
     }
-    for (int i = 0; i < 32; i++)
-        if (ctx->own_rps[i])
-            FreeVec(ctx->own_rps[i]);
+    m68k_own_rps_cleanup(ctx);
     M68KEmu_SegListsDone(ctx);         /* the records of the copies the program still holds */
+    m68k_library_table_done(ctx);
     /* an engine that kept its domain still points into the memory and the map */
     if (ctx->eng_kept)
         return;
@@ -393,6 +403,16 @@ void M68KEmu_HeapFree(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
     r->avail += blk_size;
     if (ctx->num_gobjs)
         M68KEmu_GuestObjectsFreed(ctx, blk, blk + blk_size);   /* objects 68k classes made in this block are gone */
+    if (ctx->num_own_rps)
+        m68k_own_rps_freed(ctx, blk, blk + blk_size);
+    /* This removes shadow_map[] entries. msgport_invalidate_aliases() calls
+       here from inside its own walk of shadow_map[]; that is safe only
+       because the block it frees is a MsgPort shadow the emulator made,
+       which a port twin never lies inside (m68k_port_twin() finds the
+       shadow first). A new caller that walks shadow_map[] around this call
+       must allow for entries moving. */
+    if (ctx->num_port_twins)
+        m68k_port_twins_freed(ctx, blk, blk + blk_size);
 
     /* Insert in address order */
     prev = 0;
@@ -452,9 +472,12 @@ ULONG M68KEmu_LoadHunks(struct M68KEmuContext *ctx, BPTR segList)
     UBYTE **host;
     ULONG *cont, *size;
     struct HunkRelocTable *relocs = NULL;
+    const struct HunkMemTable *memory = NULL;
+    const ULONG *requirements = NULL;
     struct TagItem tags[] =
     {
-        { GSLI_68KRELOCS, (IPTR)&relocs },
+        { GSLI_68KRELOCS,  (IPTR)&relocs },
+        { GSLI_68KHUNKMEM, (IPTR)&memory },
         { TAG_DONE,       0             }
     };
 
@@ -549,12 +572,15 @@ ULONG M68KEmu_LoadHunks(struct M68KEmuContext *ctx, BPTR segList)
         }
     }
 
+    if (memory && memory->hmt_Count == nseg)
+        requirements = memory->hmt_Requirements;
+
     /* Place the copies as LoadSeg() lays a segment out: ULONG size, BPTR
-       next, data - programs walk their own seglist through the link before
-       their code. */
+       next, data. A required memory region must have room for the hunk. */
     for (i = 0; i < nseg; i++)
     {
-        ULONG block = M68KEmu_HeapAlloc(ctx, size[i] + 8, MEMF_CLEAR);
+        ULONG req = requirements ? requirements[i] : 0;
+        ULONG block = M68KEmu_HeapAlloc(ctx, size[i] + 8, req | MEMF_CLEAR);
 
         /* filled below without the accessors: what the heap answers has to
            be a span of containment */

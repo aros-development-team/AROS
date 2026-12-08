@@ -11,6 +11,8 @@ import shlex
 import subprocess  # nosec B404 - this developer test runs a selected compiler
 import tempfile
 
+from run_chipset_bus import run as run_chipset_bus
+
 
 def function(source, name):
     """Extract one top-level AROS C definition, including its body."""
@@ -30,6 +32,9 @@ def prepare(root, output):
 
 
 def run(args, output):
+    if (args.source_root / 'rom/m68kemu/m68kemu_chipset.c').is_file():
+        return run_chipset_bus(args, output, dma_enable=True)
+
     output.mkdir(parents=True, exist_ok=True)
     prepare(args.source_root, output)
     if args.prepare_only:
@@ -52,6 +57,7 @@ def main():
                         default=Path(__file__).resolve().parents[5])
     parser.add_argument('--build-dir', type=Path)
     parser.add_argument('--cc', default=os.environ.get('CC', 'cc'))
+    parser.add_argument('--cxx', default=os.environ.get('CXX', 'c++'))
     parser.add_argument('--sanitize', action='store_true')
     parser.add_argument('--prepare-only', action='store_true')
     args = parser.parse_args()

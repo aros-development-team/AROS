@@ -1,4 +1,8 @@
 #!/bin/sh
 export PKG_CONFIG_LIBDIR="@AROS_BUILDDIR@/bin/@aros_target_arch@-@aros_target_cpu@@aros_target_suffix@/AROS/Developer/lib/pkgconfig"
 export PKG_CONFIG_SYSROOT_DIR="@AROS_BUILDDIR@/bin/@aros_target_arch@-@aros_target_cpu@@aros_target_suffix@/AROS"
-exec pkg-config "$@"
+# AROS links everything statically, so a package's Requires.private and
+# Libs.private are as much a part of its link line as its public Libs.
+# Without --static pkg-config leaves them out and the link fails on the
+# symbols of libraries the package itself depends on.
+exec pkg-config --static "$@"

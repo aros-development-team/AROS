@@ -4,7 +4,8 @@ Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
 # m68kemu.library: the interface of an optional execution engine, version 1
 
-Version 1.0 of the interface. The host side is in this directory
+Version 1.1 of the interface, with 1.0 as the base compatibility floor.
+The host side is in this directory
 (`m68kemu_engine.c` and the slice in `m68kemu_moira.cpp`); section 10 here
 and `INTERNALS.md` describe it.
 
@@ -41,13 +42,14 @@ callbacks and opaque cookies.
    engine for ABI major 1.
 3. It checks the returned `struct M68KEngOps`: `size_of >=
    M68KENG_V1_SIZE_OPS`, `abi_major == 1`, `abi_minor >=` the minor it
-   needs (its own `M68KENG_ABI_MINOR`, 0), `caps & M68KENG_CAP_BASE`,
+   needs (`M68KENG_ABI_MINOR_BASE`, 0, for base execution),
+   `caps & M68KENG_CAP_BASE`,
    `1 <= max_block_insns <= M68KENG_MAX_BLOCK_INSNS`, `name` and each of the
    nine operations not NULL. Any failure: incompatible.
 4. `domain_create` makes the engine check the host's side (section 7 gives
    the order): `host->size_of >= M68KENG_V1_SIZE_HOST`, `host->abi_major ==
    1`, `read` and `write` not NULL, `map->size_of >= M68KENG_V1_SIZE_MAP`, and
-   that `required_caps` is a subset of `caps`.
+   the profile request and that `required_caps` is a subset of `caps`.
 
 Size rule. Every versioned record of the interface (`struct M68KEngOps`,
 `M68KEngHost`, `M68KEngMap`, `M68KEngExit` and `M68KEngStats`) starts with
@@ -78,6 +80,186 @@ cross targets or pointer widths.
 
 The ops table and `name` belong to the engine library and stay valid while
 the host keeps the library open.
+
+### ABI 1.1 FPU profile selection
+
+`M68KEngOps.fpu_profile` identifies the engine's offered FPU profile, or
+`M68KENG_FPU_PROFILE_NONE` (0). `M68KEngHost.fpu_profile` selects the
+profile for a domain. `M68KENG_FPU_PROFILE_68040` identifies the integrated
+MC68040 FPU. The two `M68KENG_V11_SIZE_*` prefixes end at these fields.
+
+- For base execution the host requests `M68KENG_CAP_BASE`. Both parties
+  use the 1.0 prefixes and ignore the FPU profile fields. A 1.0 host can
+  use a 1.1 engine and a 1.1 host can use a 1.0 engine this way.
+- A host requiring the FPU checks the engine minor against
+  `M68KENG_ABI_MINOR_FPU`, then the table size against `M68KENG_V11_SIZE_OPS`,
+  then `M68KENG_CAP_FPU` and the offered profile. These checks yield
+  `ERR_VERSION`, `ERR_SIZE` and `ERR_CAPS` respectively on failure. Before
+  requesting the profile it also checks that every required operation
+  fits inside `size_of` and is non-NULL. It sets `host->fpu_profile` and
+  requests `BASE | FPU` in `domain_create`.
+- For a request containing `FPU`, after the base map checks the engine
+  checks the host minor (`ERR_VERSION`), then `M68KENG_V11_SIZE_HOST`
+  (`ERR_SIZE`), then that `BASE` was requested and the selected profile
+  matches the nonzero offered profile (`ERR_CAPS`). It checks required
+  capabilities before creating any domain.
+
+The current engine offers `BASE | FPU` with the 68040 profile and makes
+a domain requested with `FPU` execute the FPU instructions; a domain
+requested with `BASE` alone keeps the LC040 Line-F stop. The current
+host requests `BASE | FPU` with the 68040 profile when the engine offers
+it with `fpu_get_state`, `fpu_set_state` and `fpu_step`, and base
+execution otherwise. FPU execution and FPU exit records require
+a negotiated profile. The map, exit and stats records use the 1.0 sizes.
+
+### ABI 1.1 FPU snapshots
+
+The optional `fpu_get_state` and `fpu_set_state` operations transfer
+per-CPU FPU state between engine calls under the program lock. Check the
+minor, `M68KENG_V11_SIZE_FPU_OPS` and both pointers before calling them.
+They may be provided for lifecycle and diagnostics on a base domain.
+Their presence leaves profile selection and instruction support to the
+capability checks above.
+
+In version 1, each pair of array entries gives an FP register's 16-bit
+sign/exponent and its 64-bit significand with the explicit integer bit.
+The three 32-bit control, status and instruction address registers follow.
+The transfer preserves all these bits exactly. The version 1 record
+carries `internal_version = M68KENG_FPU_INTERNAL_V1` and
+`internal_size = 0`. On the experimental exception path, snapshots
+project the architectural registers. Importing one clears the internal
+frame. Transfer that frame separately using guest FSAVE and FRESTORE.
+
+A fresh CPU starts with the FPU reset image and null internal state:
+FP0 through FP7 are quiet NaNs with all significand bits set, and FPCR,
+FPSR and FPIAR are zero. Importing a snapshot always takes the FPU out of
+its reset state, so a snapshot cannot return a reused CPU to it; a guest
+`FRESTORE` of a null frame does. Snapshot and restore leave the integer
+registers unchanged. Integer register writes, runs, map changes and
+invalidation preserve the FP bank.
+
+Both operations check for NULL arguments (`ERR_ARG`) and a buffer
+shorter than `M68KENG_FPU_V1_SIZE_STATE` (`ERR_SIZE`). Set then checks
+the state and internal versions (`ERR_VERSION`) and that the payload
+length is zero (`ERR_SIZE`). Both reject calls during a run in the CPU's
+domain (`ERR_STATE`). Errors leave the CPU and the buffer untouched.
+Get writes the versions and state, retaining `size_of` and every byte
+beyond the version 1 prefix. Set reads only the known prefix.
+
+### ABI 1.1 FPU dispatch
+
+The optional `fpu_step` tail runs a single instruction at a boundary
+selected by the interpreter. Before enabling the route, the host checks
+the negotiated profile, `M68KENG_V11_SIZE_FPU_STEP_OPS` and the snapshot
+and step pointers. The call uses the same engine CPU as translated
+execution, under the program lock. The step record supplies PC, IRD,
+IRC, all D and A registers, and the complete guest SR. The base
+`get_reg`, `set_reg` and `run` SR model still applies to those operations.
+
+On the LC040 fallback, Moira calls the Line-F delegate after selecting
+the instruction and before entering the guest exception. Success
+completes one instruction and writes the even continuation `next_pc`
+and the committed D/A values. The host applies those values to the active
+register bank. Nothing unwinds: on AROS nothing registers the
+library's unwind tables, so a C++ exception would end the task. The
+delegate returns, Moira enters its Line-F exception with vector 11
+pointed at the host's RTE for that entry, and the driver takes the entry
+back after the instruction: it pops the frame and restores the stack
+bytes, the guest's vector, SR (only when it changed) and the pending
+trace. It then refills prefetch and polls IPL on the second word.
+`ERR_UNSUPPORTED` lets Moira finish its original Line-F exception,
+including delivery through the active guest vector. Other errors
+terminate the run. The operation checks the record size, domain busy
+state and current memory map. The run counter and retired total from
+`get_stats` cover `run()`; the host accounts for interpreter dispatch
+separately. The step has no exception result: it declines enabled FP
+exceptions, taken `FTRAPcc`, and branches to an odd PC before effects.
+A load that could raise an enabled exception on this path requires a
+direct RAM operand and an EA without a memory-indirect read.
+
+On a terminal host stop during an experimental `FMOVEM.X`, earlier
+memory writes and complete FP register loads remain visible. A partial
+register load leaves that register intact. The D/A values and PC stay at
+the instruction boundary. Each register transfer uses six word accesses.
+
+Experimental supervisor-mode `FSAVE` emits a pending exception frame
+and clears it after a successful transfer. With no pending frame it
+writes a null frame while the FPU is in its reset state and an idle
+frame (`$41000000`) once it has left it. The FPU leaves the reset state
+when an FP instruction other than `FSAVE` completes or takes its FP
+exception, and when a snapshot is imported. `FRESTORE` of a null frame
+returns to the reset state: it initializes FP0 through FP7 to quiet NaNs
+and clears FPCR, FPSR and FPIAR. `FRESTORE` of an idle frame (`$4100` or
+`$4000` with a zero size byte) leaves the registers as they are.
+Restoring a supported exception frame reinstates its internal bytes. FP register and control values are transferred separately.
+Frame recognition and any indirect pointer needed for it must be
+readable from direct RAM so an unsupported header can be declined
+before a host read. The prefetched step declines both instructions in
+user mode.
+
+The exception frames use the MC68040 revision `$41` short format
+(`41 30`, 52 bytes) for E1 and busy format (`41 60`, 100 bytes) for E3.
+The Motorola FPSP sources describe the revision, sizes, and the E1/E3,
+command, operand, and writeback field locations. The engine derives
+the bytes it can represent from the instruction, FP state and
+intermediate result. It initializes unmodeled microsequencer fields
+to zero. These images need hardware comparison before native FPSP
+use. Restore accepts these two headers and preserves their full byte
+images, including handler edits. Reissuing a pending exception or
+resuming the hardware pipeline after restore requires further work.
+On a host abort, partial stores remain visible and the frame and EA
+register stay at the instruction boundary.
+
+The experimental engine provides a software service for `FINT`,
+`FINTRZ`, `FSGLMUL`, `FSGLDIV`, `FMOVECR`, `FLOG2` and `FTWOTOX`.
+`FINT` and `FINTRZ` use extended precision. `FSGLMUL` and `FSGLDIV`
+truncate both input significands to 24 bits and round their result with
+24-bit precision and the extended exponent range.
+
+`FMOVECR` uses the 22 defined MC68881/MC68882 ROM selectors. It rounds
+the mathematical constants once to the FPCR precision and rounding mode,
+using the destination's exponent range. The result can be inexact or
+overflow in a narrower format. `FLOG2` and `FTWOTOX` use the same FPCR
+controls. Their instruction suffix selects the source format. They have
+no separate forced-destination-precision opmodes.
+
+`FLOG2` handles powers of two exactly, including denormal powers.
+Signed zero produces negative infinity and DZ. A negative argument
+other than zero or NaN produces OPERR. `FTWOTOX` computes integer
+powers of two exactly before destination rounding. It returns one for
+either zero and positive zero for negative infinity. Both operations
+pass through positive infinity and quiet signaling NaNs with SNAN.
+Transcendental results use INEX2 for inexact rounding. Finite results
+outside the destination range use the engine's OVFL and UNFL handling,
+including UNFL for a tiny exact result and accrued underflow only when
+it is also inexact. The quotient byte is preserved. Enabled exceptions
+use the experimental engine exception path described above.
+
+The two transcendental operations use unsigned fixed point with 256
+fraction bits. Argument reduction and series error bounds enclose each
+inexact result in an interval of width at most 2^-245 before the final
+power-of-two scaling in `FTWOTOX`. An interval whose endpoints round
+identically guarantees correct rounding. If the interval crosses a
+rounding boundary, rounding its midpoint limits the error to one
+destination step. The service has no exhaustive proof that all inputs
+avoid this fallback. The arithmetic uses neither host floating point
+nor a host math library.
+
+Undefined `FMOVECR` selectors and `FSCALE`, `FGETEXP`, `FGETMAN`, `FMOD`
+and `FREM` still decline. The experimental run path reports
+`STOP_UNSUPPORTED` with an FPSP diagnostic before operand access. The
+prefetched step returns `ERR_UNSUPPORTED` before effects. Delivery to
+the FPSP requires the format-2 CPU frame and the unimplemented FPU
+save frame.
+
+A child starts on a fresh engine CPU. Each same-task callback copies the
+outer CPU's architectural FP bank and controls into a CPU reserved for
+that nesting level, with fresh internal state (or starts on a fresh engine
+CPU in the reset state if that outer CPU has none). A callback without a
+same-task outer reuses that nesting level's CPU if present and imports an
+all-zero FP register bank and controls (leaving the FPU in its idle frame,
+not its reset null frame). Nested FP changes stay with the nested CPU and
+are discarded on reuse.
 
 ## 3. Fixed widths
 
@@ -194,13 +376,13 @@ it was published from another core.
 | `STOP_BUDGET` | after the last retired instruction | yes, unchanged |
 | `STOP_ALINE` | PC at the A-line opcode (`opcode`), nothing of it done | yes, after setting PC |
 | `STOP_PC_OUTSIDE` | PC at the instruction whose fetch failed (`address`) | yes, after changing PC |
-| `STOP_EXCEPTION` | PC at the instruction; it raises `vector`; nothing done | yes, after emulating or changing state |
+| `STOP_EXCEPTION` | PC at the instruction; it raises `vector`; see below for FP status | yes, after emulating or changing state |
 | `STOP_UNSUPPORTED` | PC at the instruction (`opcode`); nothing done; `text` says why | yes, after emulating it |
 | `STOP_HOST` | a host access returned 1; some boundary at or after the start of that instruction | no: read registers, then destroy or set every register |
 | `STOP_FAULT` | engine failure (`text`) | no, as `STOP_HOST` |
 
-`STOP_EXCEPTION` is reported only when the engine has determined the
-architectural exception of the 68040 integer unit: illegal opcodes and
+For the base profile, `STOP_EXCEPTION` reports a determined exception of
+the 68040 integer unit: illegal opcodes and
 ILLEGAL (4), F-line opcodes that are not integer-unit instructions on the
 LC040 model (11), TRAP #n (32 + n), TRAPV with V set (7), CHK/CHK2 out of
 bounds (6), division by zero (5), odd PC (3). The engine never delivers
@@ -209,13 +391,67 @@ execute it may answer `STOP_UNSUPPORTED`; that is always a legal answer.
 A-line opcodes always end the run with `STOP_ALINE`, inside or outside the
 host's library tables.
 
+For the experimental FPU execution path, a taken `FTRAPcc` reports
+`STOP_EXCEPTION` with vector 7 and keeps `pc` and `opcode` at the
+instruction. `address` holds the continuation after the entire instruction,
+including any optional operand. The host uses it as the saved next PC and
+uses `pc` as the instruction address in a format 2 frame. `retired`
+excludes the trapping instruction. The engine may have set masked BSUN
+status in FPSR. The host owns delivery of the CPU exception frame.
+
+An instruction that raises an enabled arithmetic FP exception (vectors
+49 to 54) is declined by `run()` before any effect, as by the prefetched
+step: `STOP_EXCEPTION` with vector 11, nothing retired, no host access
+made for its operand. The host cannot deliver these yet (see below). The
+experimental exit described in the rest of this section is reached only
+through the host test seam of the engine. There, enabled FP exceptions in
+`run()` also report `STOP_EXCEPTION`. The engine reports the
+highest-priority bit set in both the current exception and enable bytes.
+
+| Priority (highest first) | Vector |
+| --- | --- |
+| BSUN | 48 |
+| SNAN | 54 |
+| OPERR | 52 |
+| OVFL | 53 |
+| UNFL | 51 |
+| DZ | 50 |
+| INEX2, then INEX1 | 49 |
+
+`pc` and `opcode` identify the raising instruction and the engine PC
+stays there. `address` holds the PC to stack. For BSUN this is the
+instruction to retry. For the arithmetic and conversion traps it is
+the continuation after all extension words. The engine has updated
+FPSR and FPIAR, which identifies the raising instruction. Source
+memory reads and their completed address updates are visible.
+
+BSUN stops before any condition-dependent effect. For a register
+operation, SNAN, OPERR, DZ, OVFL, and UNFL preserve the FP destination
+and its condition-code byte. An inexact trap leaves the rounded
+result and its condition codes. A move out commits the existing
+deterministic conversion result and preserves the FPSR condition
+codes. This uses the subset's conversion rules where bare hardware
+may write unspecified bits. Only completed conversion stores and
+inexact register results contribute to `retired` at this exit. A host
+must deliver the event without replaying those instructions.
+
+The engine posts E3 outcomes in the same `run()` that encounters the
+arithmetic instruction. Native deferred delivery, CPU stack format
+selection, effective-address metadata for move-out frames and RTE
+remain host integration work. INEX1 participates in selection and
+accrual. Binary arithmetic and conversions currently generate INEX2.
+A decimal producer and the vector 55 unsupported-data path require
+their own FPSP work. The engine advertises the 68040 FPU profile beside
+BASE.
+
 ## 7. Calls, ownership and concurrency
 
 | Operation | Allowed when | Effect and failure |
 | --- | --- | --- |
-| `domain_create(host, host_domain, map, required_caps, &domain)` | before any guest instruction of the domain | `OK`: a domain with no CPU; else `NULL` stored (when `domain` is not NULL) and nothing allocated. First failing check wins: `host`, `map` or `domain` NULL `ERR_ARG`; `host->size_of` `ERR_SIZE`; `host->abi_major` `ERR_VERSION`; `read` or `write` NULL `ERR_ARG`; `map->size_of` `ERR_SIZE`; map contents (base NULL, size below 0x1000, more than 16 ranges, unsorted, overlapping, empty, `hi > size`, no flag) `ERR_ARG`; `required_caps` `ERR_CAPS`; no usable machine `ERR_NOHOST`; allocation `ERR_NOMEM` |
+| `domain_create(host, host_domain, map, required_caps, &domain)` | before any guest instruction of the domain | `OK`: a domain with no CPU; else `NULL` stored (when `domain` is not NULL) and nothing allocated. First failing check wins: `host`, `map` or `domain` NULL `ERR_ARG`; `host->size_of` `ERR_SIZE`; `host->abi_major` `ERR_VERSION`; `read` or `write` NULL `ERR_ARG`; `map->size_of` `ERR_SIZE`; invalid map contents `ERR_ARG`; FPU request checks (section 2); `required_caps` `ERR_CAPS`; no usable machine `ERR_NOHOST`; allocation `ERR_NOMEM` |
 | `cpu_create(domain, host_cpu, &cpu)` | no `run()` of the domain active | `OK`; else `NULL` stored (when `cpu` is not NULL) and nothing allocated. Checks in order: `domain` or `cpu` NULL `ERR_ARG`; a `run()` active `ERR_STATE`; allocation `ERR_NOMEM` |
 | `set_reg`, `get_reg` | the CPU is not inside `run()` | as section 5 |
+| `fpu_get_state`, `fpu_set_state` | no `run()` of the domain active | as section 2 |
 | `run(cpu, budget, exit)` | no other `run()` of the domain active, not from a host callback | as section 6, check order included |
 | `invalidate(domain, addr, size)` | no `run()` of the domain active | `OK`; afterwards no CPU of the domain executes code derived from the old bytes of `[addr, addr + size)`; `size` 0 changes nothing; a range past 0xFFFFFFFF ends at the top of the address space, it does not wrap; `addr` 0 with `M68KENG_INVALIDATE_ALL` is all memory; the engine may drop more |
 | `cpu_destroy(cpu)` | the CPU is not inside `run()` | `OK`; everything the engine held for that CPU is released |
@@ -227,7 +463,7 @@ host's library tables.
 Ownership:
 
 - The host owns guest memory, the map, the host services, the cookies, the
-  exit and stats buffers and the library reference. Map and services stay
+  exit, stats and FPU snapshot buffers and the library reference. Map and services stay
   valid until `domain_destroy` returns.
 - The engine owns domains, CPUs, its counters and what it makes of the
   program's code. An engine that generates code allocates the memory for it
@@ -305,9 +541,15 @@ This section describes the host side (`m68kemu_engine.c`,
 interpreter CPU (`AROSMoira`): it keeps the registers the thunks read and
 write, takes every exception and interrupt and makes every library call as
 it does without an engine. With the engine selected, each of those objects
-also has an engine CPU, and each of the host's three execution loops (the
-program, a process of the program, a call from native code into 68k code)
-tries an engine slice before it interprets an instruction:
+can also attach an engine CPU (eagerly for the root, lazily on first engine
+slice or FPU instruction for child tasks and callbacks), and each of the
+host's three execution loops (the program, a process of the program, a call
+from native code into 68k code) tries an engine slice before it interprets an
+instruction. If an optional create fails, the same CPU tries again when it
+needs the FPU. When a same-task caller has no engine CPU, its callback
+starts with a fresh engine CPU in the reset FPU state with a null frame.
+A callback without a same-task caller reuses its slot's engine CPU if
+present and imports an all-zero register bank and controls.
 
 - The engine takes over only at a plain instruction boundary: nothing
   pending in the interpreter core (stopped, trace, an interrupt to check),
@@ -329,11 +571,37 @@ tries an engine slice before it interprets an instruction:
   `Supervisor()`, RTE, exceptions with a guest handler, MOVEC, CINV, CPUSH,
   MOVE16 and the vertical blank and CIA interrupts are the interpreter's
   code, unchanged.
+- With the FPU profile, `STOP_EXCEPTION` for a coprocessor 1 opcode is not
+  given to the interpreter: the engine may have committed part of the
+  instruction, and Line-F would replay it and reach the guest as vector
+  11. The host enters the guest's handler itself: a taken `FTRAPcc`
+  (vector 7) with a format 2 frame holding `address` as the PC and `pc` as
+  the instruction address, BSUN (vector 48) with a format 0 frame holding
+  `address`, the instruction to retry. A vector of 0 becomes the host's
+  fault stub, as for the interpreter's exceptions; the host reads the
+  vector itself, as the low-memory guard refuses its write of the stub
+  into the table. An odd handler address stops the program as a fault.
+  The host builds no frame for vectors 49 to 54 (section 6): such an exit
+  stops the program as a fault.
 - `STOP_HOST`, `STOP_FAULT`, or a `run()` that does not answer `M68KENG_OK`,
   stop the program as a fault (`m68k_program_stop(ctx, TRUE)`) with a
   diagnostic giving PC, opcode and text, and the result of the run is 20.
   The host's callbacks never ask for a stop, so `STOP_HOST` is an engine
   defect.
+- Both `run()` and `fpu_step()` are marked active on the context while a call
+  is out (`eng_active`, `eng_caller`). A host MMIO write to Paula audio
+  registers may release the program lock while waiting on native audio I/O;
+  other tasks stay on the interpreter during that window, and any peer that
+  needs an engine call (`cpu_create`, `fpu_get_state`, `fpu_set_state`,
+  `fpu_step`) or enters or restores `Forbid()`/`Disable()` waits on the
+  engine's waiter list until the active call leaves, drains retired CPUs,
+  flushes deferred invalidation, and moves those waiters onto `ctx->gil`.
+  The caller yields at its next boundary where it may yield. A callback,
+  `Forbid()`, `Disable()`, an interrupt the task serves, or a nested hold of
+  the lock can delay that boundary. The waiters then get the lock in
+  arrival order behind any task already queued. The caller queues behind
+  all of them. A pending interrupt waits for the active call to return,
+  and that return wakes the tasks that wait on the chipset.
 
 The map (section 4) has the first page as a range written through the host
 (the low-memory guard and the host's stubs), the CIA and custom chip pages
@@ -356,7 +624,11 @@ first, then global):
 | anything else, or a value too long for the host's buffer | the call returns -1 with a diagnostic |
 
 With the variable set, one line per run says what runs the program: the
-engine's `name` and interface version, or the interpreter and why. After a
+engine's `name` and interface version, with the MC68040 FPU when the
+profile was selected (section 2), or the interpreter and why. With the
+profile, FPU instructions run on the engine in its slices and through
+`fpu_step` from the interpreter's Line-F; without it they are Line-F
+exceptions, as on an LC040. `AttnFlags` does not change with the profile. After a
 run with the engine a second line gives its counters (`get_stats`) and the
 number of instructions the interpreter ran, so that a run is never reported
 as more of the engine's than it was. An engine CPU that cannot be made for
@@ -377,7 +649,9 @@ Limits of this host side:
 
 - The interpreter stays linked and needed.
 - The instruction ring of `M68KEMU_TRACE` has one entry per engine slice.
-- An interrupt can be late by one slice.
+- An interrupt can be late by one slice, or until a peer's engine call
+  returns if it released the program lock.
+- A task that ends inside an interrupt handler leaves its level in service.
 - Code that a program stores into memory it already ran, without a cache
   call, is stale under the engine and fresh under the interpreter (section
   8).

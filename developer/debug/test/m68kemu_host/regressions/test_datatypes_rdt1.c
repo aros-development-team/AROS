@@ -10,7 +10,8 @@
     stand-ins kept apart from FreeBitMap, refreshed when the class remakes the
     bitmap), PDTA_BitMapHeader (a 68k copy), PDTA_ColorTable (the one-byte pen
     table, as picture.datatype's ColTable[256], copied for PDTA_NumColors
-    entries at a stable address), PDTA_NumColors and DTA_UserData (the
+    entries at a stable address), PDTA_CRegs and PDTA_ColorRegisters
+    (read-only RGB32 and RGB8 snapshots), PDTA_NumColors and DTA_UserData (the
     program's raw value both ways), and returns how many it read; other tags
     are not read and nothing is written for them; objects that are no stand-in
     take the old path. RDT2: a classic planar BitMap (BMF_STANDARD, not
@@ -66,7 +67,10 @@ typedef uintptr_t IPTR; typedef int BOOL; typedef void *APTR; typedef intptr_t B
 #define PDTA_DestMode 0x800010fbUL
 #define PDTA_UseFriendBitMap 0x800010ffUL
 #define PDTA_MaskPlane 0x80001102UL
+#define OM_GET 0x104UL
 #define DTM_PROCLAYOUT 0x602UL
+
+#include "rdt1_palette.inc"
 
 struct TagItem { ULONG ti_Tag; IPTR ti_Data; };
 struct Hook { APTR h_MinNode[2]; APTR h_Entry; APTR h_SubEntry; APTR h_Data; };
@@ -80,7 +84,6 @@ typedef struct { ULONG MethodID; } *Msg;
 struct gpLayout { ULONG MethodID; APTR gpl_GInfo; LONG gpl_Initial; };
 struct BitMapHeader { UWORD bmh_Width, bmh_Height; WORD bmh_Left, bmh_Top; UBYTE bmh_Depth, bmh_Masking, bmh_Compression, bmh_Pad;
                       UWORD bmh_Transparent; UBYTE bmh_XAspect, bmh_YAspect; WORD bmh_PageWidth, bmh_PageHeight; };
-struct ColorRegister { UBYTE red, green, blue; };
 typedef UBYTE *PLANEPTR;
 struct BitMap { UWORD BytesPerRow, Rows; UBYTE Flags, Depth; UWORD pad; PLANEPTR Planes[8]; };
 #define BMF_CLEAR (1L<<0)
@@ -103,6 +106,7 @@ struct M68KEmuContext {
     ULONG bclasses[M68KEMU_MAX_BCLASSES];
     struct M68KBoopsiObj { ULONG m68k; APTR native; ULONG strbuf, strsize, boxbuf, boxsize; APTR owned[8];
                            ULONG dt_bmh, dt_colors, dt_colorsize, dt_bm[2];
+                           ULONG dt_palette[2], dt_palettesize[2]; BOOL dt_object;
                            ULONG dt_planes[2], dt_planesize[2]; UBYTE dt_own[2]; } bobjs[M68KEMU_MAX_BOBJS];
     struct M68KClassRec { struct M68KEmuContext *ctx; ULONG m68k; struct IClass *native; ULONG body; char *id; } m68kclasses[M68KEMU_CLASS_BLOCK];
     struct M68KClassRec *m68kclass_more[M68KEMU_CLASS_BLOCKS - 1];
@@ -243,6 +247,10 @@ static struct { struct _Object hdr; struct Gadget gadget; } nobj = {
 static struct BitMap dest_bm, dest_bm2, src_bm, *cur_dest = &dest_bm;
 static struct BitMapHeader bmh = { 168, 24, 0, 0, 5, 2, 1, 128, 31, 1, 1, 800, 600 };
 static UBYTE pens[256];   /* picture.datatype's ColTable[256]: one pen per colour */
+static ULONG cregs[2][256 * 3];
+static struct ColorRegister colorregs[2][256];
+static BOOL replace_palette_on_layout;
+static unsigned palette;
 static IPTR numcolors = 32, userdata, free_source; static int remake_on_layout;
 static ULONG modeid;
 static int disposed, layouts, new_calls, get_calls_native, set_calls;
@@ -338,6 +346,8 @@ static ULONG GetDTAttrs(Object *o, ULONG tag, IPTR storage, ULONG end)
     case PDTA_BitMap: *s = (IPTR)&src_bm; return 1;
     case PDTA_BitMapHeader: *s = (IPTR)&bmh; return 1;
     case PDTA_ColorTable: *s = (IPTR)pens; return 1;
+    case PDTA_CRegs: *s = (IPTR)cregs[palette]; return 1;
+    case PDTA_ColorRegisters: *s = (IPTR)colorregs[palette]; return 1;
     case PDTA_NumColors: *s = numcolors; return 1;
     case PDTA_ModeID: *s = modeid; return 1;
     case DTA_UserData: *s = userdata; return 1;
@@ -345,6 +355,18 @@ static ULONG GetDTAttrs(Object *o, ULONG tag, IPTR storage, ULONG end)
     }
     return 0;
 }
+static ULONG GetAttr(ULONG tag, Object *o, IPTR *storage)
+{
+    return GetDTAttrs(o, tag, (IPTR)storage, TAG_DONE);
+}
+static ULONG attr_out(struct M68KEmuContext *c, ULONG mo, ULONG tag, IPTR v)
+{
+    /* No native pointer can be read as a guest palette in this fallback. */
+    return v ? MEM_SIZE : 0;
+}
+static BOOL guest_owned(struct M68KEmuContext *c, ULONG mo) { return FALSE; }
+static BOOL guest_in_new(struct M68KEmuContext *c, ULONG mo) { return FALSE; }
+static ULONG guest_method(struct M68KEmuContext *c, ULONG mo, ULONG method, ULONG tag, ULONG storage) { return 0; }
 static ULONG GetDTAttrsA(APTR o, struct TagItem *t) { (void)o; (void)t; get_calls_native++; return 0; }
 static ULONG SetDTAttrsA(APTR o, struct Window *w, struct Requester *r, struct TagItem *t)
 {
@@ -362,6 +384,8 @@ static IPTR DoMethodA(Object *o, Msg m)
     layouts++; layout_ginfo = g->gpl_GInfo; layout_initial = g->gpl_Initial;
     if (remake_on_layout && g->gpl_Initial)   /* as picture.datatype: FreeDest, AllocDestBM (FreeSource when asked) */
         cur_dest = cur_dest == &dest_bm ? &dest_bm2 : &dest_bm;
+    if (replace_palette_on_layout)
+        palette = !palette;
     return layout_result;
 }
 
@@ -391,6 +415,8 @@ static void reset(void)
     picture_bitmap = NULL; bitmap_frees = 0; restored_rasters = FALSE;
     layout_result = 1; dt_method_calls = 0; layout_window = NULL; layout_requester = NULL;
     modeid = 0;
+    palette = 0;
+    replace_palette_on_layout = FALSE;
     heap_next = 0x8000; heap_live = 0; heap_fail_size = 0; logs = low_traps = disposed = layouts = new_calls = get_calls_native = set_calls = 0;
     userdata = 0; numcolors = 32; layout_ginfo = (APTR)1; layout_initial = -5; syncs = 0; cur_dest = &dest_bm; free_source = 0; remake_on_layout = 0;
     for (int i = 0; i < 256; i++) pens[i] = (UBYTE)(200 - i);
@@ -529,6 +555,138 @@ static void datatype_mode_id(void)
     CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 0 && get32(0x1362) == 0 &&
           memory[0x1366] == 0x7d, "PDTA_ModeID leaves odd guest storage alone");
     thunk_dt_DisposeDTObject(&ctx, NULL);
+}
+
+static BOOL palette_matches(ULONG wide, ULONG packed, ULONG count)
+{
+    if (!m68k_in_mem(&ctx, wide, count * 12) || !m68k_in_mem(&ctx, packed, count * 3))
+        return FALSE;
+    for (ULONG i = 0; i < count; i++)
+    {
+        const ULONG *rgb = &cregs[palette][3 * i];
+        const struct ColorRegister *color = &colorregs[palette][i];
+        if (get32(wide + 12 * i) != rgb[0] || get32(wide + 12 * i + 4) != rgb[1] ||
+            get32(wide + 12 * i + 8) != rgb[2] || memory[packed + 3 * i] != color->red ||
+            memory[packed + 3 * i + 1] != color->green || memory[packed + 3 * i + 2] != color->blue)
+            return FALSE;
+    }
+    return TRUE;
+}
+
+static void datatype_source_palette(void)
+{
+    const ULONG attrs[] = { PDTA_CRegs, 0x1362, PDTA_ColorRegisters, 0x1368 };
+    const ULONG bad_storage[] = { 0x1363, MEM_SIZE - 2, MEM_SIZE, 0x200, 0 };
+    const ULONG sentinel = 0x7d7d7d7d;
+
+    reset();
+    for (unsigned bank = 0; bank < 2; bank++)
+        for (ULONG i = 0; i < 256; i++)
+        {
+            cregs[bank][3 * i] = 0x80000000 | (i << 8) | bank;
+            cregs[bank][3 * i + 1] = 0xfedcba98 ^ i ^ bank;
+            cregs[bank][3 * i + 2] = 0x89abcdef ^ (i << 16) ^ bank;
+            colorregs[bank][i] = (struct ColorRegister){ (UBYTE)(0x80 + i + bank),
+                                                        (UBYTE)(0xfe - i), (UBYTE)(0xde ^ i) };
+        }
+    ULONG mo = new_object();
+    Object *o = shadow_lookup(&ctx, mo);
+    regs_a[0] = mo;
+    regs_a[2] = tags(0x1600, attrs, 2);
+    ULONG live = heap_live;
+    memset(memory + 0x1360, 0x7d, 14);
+    numcolors = 0;
+    CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 2 && !get32(0x1362) &&
+          !get32(0x1368) && heap_live == live, "empty palettes return NULL without allocation");
+
+    numcolors = 1;
+    IPTR read = thunk_dt_GetDTAttrsA(&ctx, NULL);
+    ULONG wide = get32(0x1362), packed = get32(0x1368);
+    BOOL have_one = read == 2 && palette_matches(wide, packed, 1);
+    CHECK(have_one && wide != packed && heap_live == live + 2 &&
+          memory[0x1361] == 0x7d && memory[0x1366] == 0x7d &&
+          memory[0x1367] == 0x7d && memory[0x136c] == 0x7d,
+          "one colour uses RGB32 big-endian longs and packed RGB8 bytes with checked result stores");
+
+    for (unsigned i = 0; i < sizeof bad_storage / sizeof bad_storage[0]; i++)
+    {
+        put32(0x1604, bad_storage[i]);
+        put32(0x1362, sentinel);
+        memset(memory + MEM_SIZE - 2, 0x7d, 2);
+        memset(memory + 0x200, 0x7d, 4);
+        CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1 && get32(0x1362) == sentinel &&
+              memory[0x1366] == 0x7d && get32(0x1368) == packed &&
+              memory[MEM_SIZE - 2] == 0x7d && memory[MEM_SIZE - 1] == 0x7d &&
+              get32(0x200) == sentinel && !low_traps && heap_live == live + 2,
+              "GetDTAttrsA rejects invalid palette storage and still reads the other attribute");
+    }
+    put32(0x1604, 0x1362);
+
+    cregs[0][1] ^= 0x4321;
+    colorregs[0][0].green = 0xc3;
+    CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 2 && get32(0x1362) == wide &&
+          get32(0x1368) == packed && palette_matches(wide, packed, 1),
+          "GetDTAttrsA refreshes both palettes in place when native data changes");
+
+    regs_d[0] = PDTA_CRegs;
+    regs_a[1] = 0x1372;
+    cregs[0][0] ^= 0x1234;
+    BOOL direct = m68k_GetAttr(&ctx, NULL) == 1 && get32(0x1372) == wide;
+    regs_a[1] = 0x1373;
+    CHECK(direct && m68k_GetAttr(&ctx, NULL) == 0 && get32(0x1372) == wide &&
+          palette_matches(wide, packed, 1), "GetAttr refreshes the same snapshot and checks its storage");
+    put32(0x1200, OM_GET);
+    put32(0x1204, PDTA_ColorRegisters);
+    put32(0x1208, 0x1378);
+    colorregs[0][0].blue = 0xe7;
+    CHECK(dispatch_get(&ctx, mo, o, 0x1200) == 1 && get32(0x1378) == packed &&
+          palette_matches(wide, packed, 1), "OM_GET uses the same refreshed snapshot");
+
+    if (have_one)
+    {
+        put32(wide, 0);
+        memory[packed] = 0;
+    }
+    const ULONG set[] = { DTA_UserData, 0x1234 };
+    regs_a[3] = tags(0x1620, set, 1);
+    CHECK(have_one && thunk_dt_SetDTAttrsA(&ctx, NULL) == 1 && userdata == 0x1234 &&
+          (cregs[0][0] & 0x80000000) && colorregs[0][0].red == 0x80,
+          "SetDTAttrsA does not copy guest edits to either source palette");
+
+    put32(0x1200, DTM_PROCLAYOUT);
+    put32(0x1204, 0);
+    put32(0x1208, 1);
+    regs_a[3] = 0x1200;
+    replace_palette_on_layout = TRUE;
+    CHECK(thunk_dt_DoDTMethodA(&ctx, NULL) == 1 && palette == 1 &&
+          palette_matches(wide, packed, 1) && (cregs[0][0] & 0x80000000) &&
+          colorregs[0][0].red == 0x80, "layout refreshes exposed copies from replacement native arrays without copying back");
+
+    put32(0x1362, sentinel);
+    put32(0x1368, sentinel);
+    numcolors = 257;
+    CHECK(have_one && thunk_dt_GetDTAttrsA(&ctx, NULL) == 0 && get32(0x1362) == sentinel &&
+          get32(0x1368) == sentinel && heap_live == live + 2, "oversized palettes leave both snapshots undisturbed");
+    numcolors = 256;
+    heap_fail_size = 3072;
+    CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 1 && get32(0x1362) == sentinel &&
+          heap_live == live + 2 && palette_matches(wide, get32(0x1368), 1),
+          "failed RGB32 growth keeps the old allocation and result storage");
+    heap_fail_size = 0;
+    read = thunk_dt_GetDTAttrsA(&ctx, NULL);
+    ULONG grown_wide = get32(0x1362), grown_packed = get32(0x1368);
+    BOOL have_full = read == 2 && palette_matches(grown_wide, grown_packed, 256);
+    CHECK(have_full && grown_wide != wide && grown_packed != packed && heap_live == live + 2,
+          "256 colours copy all 768 components and all 256 packed entries after retry");
+
+    numcolors = 1;
+    CHECK(thunk_dt_GetDTAttrsA(&ctx, NULL) == 2 && get32(0x1362) == grown_wide &&
+          get32(0x1368) == grown_packed && palette_matches(grown_wide, grown_packed, 1) &&
+          !get32(grown_wide + 12) && !memory[grown_packed + 3] && heap_live == live + 2,
+          "shrinking refreshes both palettes in place and clears the old tail");
+    thunk_dt_DisposeDTObject(&ctx, NULL);
+    CHECK(have_full && disposed == 1 && heap_live == live - 1 && !shadow_lookup(&ctx, mo),
+          "disposing the datatype releases both palette allocations and the stand-in");
 }
 
 int main(void)
@@ -878,6 +1036,7 @@ int main(void)
 #endif
     datatype_layout_vector();
     datatype_mode_id();
+    datatype_source_palette();
     printf("m68kemu datatypes RDT1: %u checks, %u failed\n", checks, failed);
     return failed ? 1 : 0;
 }

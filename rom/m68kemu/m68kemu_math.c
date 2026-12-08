@@ -353,6 +353,7 @@ static IPTR cx_Broker(struct M68KEmuContext *ctx, void *cpu)
     n.nb_Flags   = (WORD)m68k_read16(ctx, nb + 16);
     n.nb_Pri     = (BYTE)ctx->mem[nb + 18];
     n.nb_Port    = (struct MsgPort *)shadow_lookup(ctx, m68k_read32(ctx, nb + 20));
+    m68k_port_twin_pin(ctx, n.nb_Port);
     n.nb_ReservedChannel = (WORD)m68k_read16(ctx, nb + 24);
     co = CxBroker(&n, &err);
     if (errp && errp < ctx->mem_size) m68k_write32(ctx, errp, (ULONG)err);
@@ -371,7 +372,9 @@ static IPTR cx_Create(struct M68KEmuContext *ctx, void *cpu)
     case CX_SEND:
     {
         BOOL own;
-        return m68k_native_out(ctx, CreateCxObj(type, (IPTR)m68k_port_twin(ctx, a1, &own), a2));
+        struct MsgPort *port = m68k_port_twin(ctx, a1, &own);
+        m68k_port_twin_pin(ctx, port);
+        return m68k_native_out(ctx, CreateCxObj(type, (IPTR)port, a2));
     }
     case CX_SIGNAL:     return m68k_native_out(ctx, CreateCxObj(type, (IPTR)FindTask(NULL), a2));   /* the program's task is this process */
     case CX_TRANSLATE:  return m68k_native_out(ctx, CreateCxObj(type, 0, 0));                        /* NULL translation: swallow */

@@ -264,6 +264,7 @@ endif
 
 ifeq (%(compiler),target)
     %(mmake)-cfg-env := %(config_env_extra) \
+        PKG_CONFIG="$(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config" \
         PKG_CONFIG_LIBDIR="$(AROS_DEVELOPER)/lib/pkgconfig" \
         PKG_CONFIG_SYSROOT_DIR="$(AROSDIR)"
 ifeq (%(crossbuild),yes)

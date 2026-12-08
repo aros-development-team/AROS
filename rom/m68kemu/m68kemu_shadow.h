@@ -9,6 +9,10 @@
 #include <exec/types.h>
 #include <dos/bptr.h>
 
+/* Manual shadow types used by the Intuition open thunks. */
+#define M68K_SHADOW_WINDOW 1
+#define M68K_SHADOW_SCREEN 5
+
 /* Field types */
 enum {
     SF_END = 0,  /* terminator */
@@ -38,6 +42,7 @@ struct M68KStructLayout {
 
 struct M68KEmuContext;
 struct MsgPort;
+struct Process;
 
 /* Create a shadow: alloc m68k space, register, sync all fields */
 ULONG shadow_create(struct M68KEmuContext *ctx,
@@ -62,6 +67,7 @@ void m68k_msgport_destroy(struct M68KEmuContext *ctx, ULONG m68k_port);
 
 /* Find a generated layout by struct name (e.g. "Window", "Library") */
 const struct M68KStructLayout *shadow_find_layout(const char *name);
+void m68k_input_refresh_mouse(struct M68KEmuContext *ctx);
 
 /* Create shadow by struct name — convenience wrapper */
 ULONG shadow_create_by_name(struct M68KEmuContext *ctx,
@@ -77,7 +83,10 @@ void free_native_taglist(struct TagItem *tags);
 void *m68k_to_native_struct(struct M68KEmuContext *ctx,
                             const char *struct_name, ULONG m68k_addr);
 void m68k_task_stack(struct M68KEmuContext *ctx, ULONG mtask, struct Task *task);
+APTR m68k_windowptr_in(struct M68KEmuContext *ctx, ULONG mwin);
+void m68k_process_windowptr(struct M68KEmuContext *ctx, ULONG mproc, struct Process *proc);
 void m68k_process_streams(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task);
+void m68k_process_port(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task);
 void m68k_process_stream_selected(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task,
                                   int which, BPTR stream);
 void m68k_screen_extras(struct M68KEmuContext *ctx, ULONG ms, struct Screen *scr);

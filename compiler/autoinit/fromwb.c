@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2009, The AROS Development Team. All rights reserved.
+    Copyright (C) 2009-2026, The AROS Development Team. All rights reserved.
 
     Desc: autoinit library - handle program started from workbench.
 */
@@ -36,9 +36,20 @@ static void __startup_fromwb(struct ExecBase *SysBase)
         __argv = (char **) WBenchMsg;
         __argc = 0;
 
-        /* WB started processes' pr_CurrentDir = BNULL */
-        curdir = DupLock(WBenchMsg->sm_ArgList->wa_Lock);
-        CurrentDir(curdir);
+        /*
+         * WB started processes' pr_CurrentDir = BNULL.
+         *
+         * Neither the message nor an argument list is certain: GetMsg()
+         * answers NULL when the port was woken without one, and a WBStartup
+         * may carry no arguments (sm_ArgList == NULL). A program started
+         * with neither a CLI nor a Workbench message - from a debug agent,
+         * say - took a null pointer here.
+         */
+        if (WBenchMsg && WBenchMsg->sm_ArgList)
+        {
+            curdir = DupLock(WBenchMsg->sm_ArgList->wa_Lock);
+            CurrentDir(curdir);
+        }
 
         D(bug("[startup] Started from Workbench\n"));
     }

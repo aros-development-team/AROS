@@ -87,11 +87,15 @@ stack lowers `stack_bottom` and the Fast region's end together.
 0x000000 - 0x0003FF   Exception vectors (M68KEMU_VECTORS_SIZE)
   0x000004              AbsExecBase (restored every instruction if a program changes it)
   0x000028              LINEA vector (M68K_VEC_LINEA) → RTE_ADDR
-  0x00006C              Level 3 autovector → M68KEMU_VBL_STUB
+  0x000064 - 0x000078   Level 1-6 autovectors → M68KEMU_IRQ_STUB
   0x000100              RTE instruction (RTE_ADDR)
   0x000108              Supervisor trampoline: ADDQ.L #8,SP; JMP (A5) (SV_TRAMP_ADDR)
-  0x000140 - 0x000161   Vertical blank stub (M68KEMU_VBL_STUB, 34 bytes)
-  0x000170 / 0x000174   is_Data / is_Code cells of the VBL server
+  0x000140 - 0x00014F   Interrupt stub (M68KEMU_IRQ_STUB, 16 bytes):
+  0x000140                movem.l d0-d7/a0-a6,-(sp)
+  0x000144                NOP, the host picks the first call (M68KEMU_IRQ_FIRST)
+  0x000146                jsr (a5) (M68KEMU_IRQ_CALL)
+  0x000148                NOP, the host picks the next call (M68KEMU_IRQ_RETURN)
+  0x00014A                movem.l (sp)+,d0-d7/a0-a6; rte (M68KEMU_IRQ_EXIT)
   0x000180              addq.l #4,2(sp); rte (M68KEMU_SKIP4_STUB)
   0x000188              A-line $A0FF, the "unhandled exception" marker (M68KEMU_FAULT_STUB)
 0x000400 - 0x0103FF   Library base region (M68KEMU_LIBBASE_REGION, M68KEMU_LIBBASE_SIZE 64 KB)
@@ -174,7 +178,7 @@ MemHeaders' chunk lists, so a program that walks `MemList` sees the real state;
 | BOOPSI objects / classes / lists | 512 / 64 / 64 | `M68KEMU_MAX_BOBJS`, `M68KEMU_MAX_BCLASSES`, `M68KEMU_MAX_BLISTS` |
 | Class libraries | 32 | `M68KEMU_MAX_CLIBS` |
 | Classes written in 68k code | 1024 (32 blocks of 32, the first in the context) | `M68KEMU_CLASS_BLOCK`, `M68KEMU_CLASS_BLOCKS` |
-| 68k libraries loaded from disk | 16 | `ctx->m68klibs` |
+| Registered 68k libraries | Grows on demand up to 65535 records | `ctx->m68klibs` |
 | Public 68k semaphores | 16 | `ctx->pubsems` |
 | Native processes started from seglists | 8 | `ctx->native_procs` |
 | ReadArgs result blocks | 16 | `M68KEMU_MAX_RDARGS` |
@@ -203,7 +207,9 @@ MemHeaders' chunk lists, so a program that walks `MemList` sees the real state;
 
 The CPU model is `Model::M68LC040` for every CPU the emulator creates: Moira
 executes no FPU instructions, so F-line instructions trap as on an LC040 and a
-program's own FPU emulator can take them. `AttnFlags` is set to
+program's own FPU emulator can take them. With an engine that has the FPU
+profile (The Optional Engine, below), the engine executes them instead and
+only the instructions it declines trap. `AttnFlags` is set to
 `M68K_ATTNFLAGS_040FPU` (0x000F: 68010–68040, no FPU bit).
 
 ### Run Loop
@@ -218,8 +224,9 @@ M68KEmu_Execute(ctx):
   6. Plant RTE at 0x100, the Supervisor trampoline at 0x108, LINEA vector → 0x100
   7. Push SENTINEL_ADDR as the program's return address
   8. A0 = argptr, D0 = argsize, A6 = m68k SysBase
-  9. Plant the VBL stub (0x140), SKIP4 (0x180) and FAULT (0x188) stubs,
-     point vectors 2–47 (except 10 and 27) at the FAULT stub, allocate the 8 KB interrupt stack
+  9. Plant the SKIP4 (0x180) and FAULT (0x188) stubs, point vectors 2–47
+     (except 10) at the FAULT stub, then plant the interrupt stub (0x140) and
+     point the level 1–6 autovectors (25–30) at it; allocate the 8 KB interrupt stack
   10. running = TRUE, low_guard = TRUE, m68k_gil_obtain()
   11. while (ctx->running):
         record PC in pc_ring[512]
@@ -227,7 +234,7 @@ M68KEmu_Execute(ctx):
         put AbsExecBase back if the program overwrote it
         stop with a message if PC is outside memory
         cpu.execute()
-        every 65536 instructions: m68k_gil_yield()
+        every 65536 instructions (1024 with input handlers): m68k_gil_yield()
   12. exit_code = D0; m68k_ts_drop(); m68k_gil_release(); stop the watchdog
 ```
 
@@ -268,10 +275,24 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   `ERROR_INVALID_RESIDENT_LIBRARY` and a line, before any 68k instruction;
   `auto` is the engine when the library opens and takes the program, the
   interpreter otherwise, with the reason in the line; anything else, or a value
-  of 31 characters or more, is -1.
+  of 31 characters or more, is -1. The engine's domain is made with the
+  MC68040 FPU profile when the engine offers it (`ENGINE.md`, section 2),
+  otherwise with the base profile.
 - **Every CPU stays an `AROSMoira`.** It keeps the registers the thunks use and
   takes every exception, interrupt and library call. With the engine it also has
-  an engine CPU (`ecpu`), made by the task that holds the program lock.
+  an engine CPU (`eng_cpu`), made by the task that holds the program lock. Child
+  tasks (`M68KEmu_RunTask()`) and callbacks (`call68k()`) attach their engine
+  CPU lazily on their first engine slice or FPU instruction rather than at
+  entry. Ordinary integer callbacks and child startup can run on the
+  interpreter while another task is blocked inside an engine MMIO write.
+  A callback keeps a pointer to its suspended caller on the same task's stack
+  only for the duration of `call68k()` (cleared on return or fault), and walks
+  past intermediate callbacks whose FP state has yet to be set up. A same-task
+  caller with no engine CPU has reset FP state. Its callback starts with a
+  fresh engine CPU and a null frame, replacing any engine CPU in the reused
+  slot. A callback without a same-task caller keeps any engine CPU in its
+  slot and imports an all-zero register bank and controls.
+  A failed optional create is retried once when an FPU instruction needs it.
 - **The slice** (`AROSMoira::engSlice()`), tried by the three loops before
   `execute()`: only when nothing is pending in the core (`flags == 0`), no
   interrupt level is asserted or raised and not yet taken, SR is supervisor
@@ -285,6 +306,10 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   the engine declines, one that raises an exception, a fetch outside memory. So
   `Supervisor()`, RTE, exception handlers of the program, MOVEC, the 68040 cache
   instructions and the interrupts are the code of this chapter, unchanged.
+  The exception: with the FPU profile, a taken `FTRAPcc` (vector 7, format
+  2 frame) or BSUN (vector 48, format 0 frame) that the engine reports is
+  entered by `engFPUException()` without running the instruction again;
+  vectors 49 to 54 from an FPU instruction stop the program.
 - **Memory**: the engine reads and writes the containment buffer itself except
   in the ranges of its map, where it calls `M68KEmu_EngineRead()` and
   `M68KEmu_EngineWrite()`, which call `read8/read16/write8/write16` of that CPU:
@@ -295,6 +320,27 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   a library base or a stub is written, at exec `CacheClearU`, `CacheClearE` and
   `CacheControl`, and at CINV and CPUSH. Stores into code that already ran,
   without one of those, are not seen by the engine.
+- **Concurrent engine busy wait**: both `ops->run()` and `ops->fpu_step()` are
+  bracketed by `engEnter()`/`engLeave()` (`ctx->eng_active`, `ctx->eng_caller`).
+  When a host MMIO write drops `ctx->gil` (Paula audio I/O), another task may
+  run integer instructions on the interpreter; before calling into the engine
+  (`cpu_create`, `fpu_get_state`, `fpu_set_state`, `fpu_step`) or entering a
+  `Forbid()`/`Disable()` scope, that task waits on `ctx->eng_waiters`
+  (`m68k_eng_wait_idle()`, releasing the full lock depth around
+  `Wait(SIGF_M68KEMU)`). `m68k_gil_obtain()` waits before restoring a saved
+  `Forbid()`/`Disable()` scope for any task other than `ctx->eng_caller`.
+  `engLeave()` clears `eng_active`/`eng_caller`, drains `eng_retired`, flushes
+  `eng_invalidate_pending`, moves `eng_waiters` onto the lock queue, and sets
+  `ctx->eng_yield_needed` if it moved any. The main and process loops check it
+  so the caller yields at its next boundary where it may yield. A callback,
+  `Forbid()`, `Disable()`, an interrupt the task serves, or a nested hold of
+  the lock can delay that boundary. The waiters then get the lock in arrival
+  order behind any task already queued, and the caller queues behind all of
+  them. `engLeave()` also wakes chipset waiters if an interrupt was held
+  back. Each interrupt level
+  in service records the task that serves it (`irq[level].owner`), so a
+  handler that waits does not keep another task from yielding or from
+  dropping the lock across audio I/O.
 - **Failure**: an engine `run()` that fails or ends with a fault stops the
   program (`m68k_program_stop(ctx, TRUE)`) with a line, and the result is 20.
 - **The end**: an engine CPU is destroyed with its `AROSMoira`, the program's
@@ -367,18 +413,41 @@ After the thunk returns, `willExecute` calls `dispatchSupervisor(ret_addr)`:
 `SuperState()` answers with the current stack pointer and `UserState()` does
 nothing, for the same reason. `StackSwap()` exchanges SP with `stk_Pointer`.
 
-### Vertical Blank Interrupt
+### Exec Interrupts
 
-`AddIntServer(INTB_VERTB, is)` (`thunk_exec_AddIntServer`) records `is_Data` and
-`is_Code` in `ctx->vbl_data/vbl_code` and in the cells at 0x170/0x174; other
-interrupt numbers are ignored. `m68k_vbl_due()` opens `timer.device`
-(`UNIT_ECLOCK`) once and compares `ReadEClock()` with the last tick: the server
-runs at 50 Hz (`vbl_efreq / 50`). The run loop checks every 1024 instructions
-while `ctx->disable` is 0, switches to the interrupt stack when the CPU is in
-user mode, and raises IPL 3; the stub at 0x140 saves D0–D1/A0–A1/A5–A6, loads
-A0 = $DFF000, A1 = `is_Data`, A5 = `is_Code`, A6 = SysBase, calls the server and
-returns with RTE. `RemIntServer(INTB_VERTB)` clears the server. ExecBase's
+`SetIntVector()` records one handler per Paula source and `AddIntServer()`
+inserts a server, by priority, in the chain of its source
+(`m68k_chipset_set_int_vector()`, `m68k_chipset_add_int_server()`); CIA
+resource vectors hang off the PORTS and EXTER chains. `m68k_vbl_due()` opens
+`timer.device` (`UNIT_ECLOCK`) once and latches VERTB in INTREQ at 50 Hz
+(`vbl_efreq / 50`). The run loop advances the chipset clocks every 1024
+instructions and checks the interrupt level before every instruction:
+`m68k_chipset_poll_irq()` raises the IPL of the highest pending and
+enabled level, except a level at or below one already in service
+(`irq_active`). A poll that reports no level also clears the CPU's previous
+sample. When the CPU takes the autovector, `didJumpToVector()` asks
+`m68k_chipset_irq_vector()` where to go: a guest vector stays in control; at
+the stub, a level already in service or with nothing pending returns through
+the RTE at 0x100, and
+a pending PORTS, COPER, VERTB or EXTER request with no handler is an empty
+server chain, acknowledged before the same RTE; a vector source with no
+handler goes to the FAULT stub. Otherwise the stub runs: at IRQ_FIRST and
+IRQ_RETURN `stepChipsetIRQ()` asks `m68k_chipset_irq_next()` for the next
+call and loads D1 = the pending request mask, A0 = $DFF000, A1 = `is_Data`,
+A5 = `is_Code`, A6 = SysBase before `jsr (a5)`. As in Exec, a server returning
+with the Z flag clear ends its chain; a sole vector handler gets its request
+already acknowledged, and a chain acknowledges its request at the end. The
+stub jumps to IRQ_EXIT when no call is left or when another task owns the
+level in service. A task parked in a native `Wait()`
+runs the same chains on a nested CPU (`M68KEmu_ServiceWaitIRQs()`). ExecBase's
 `VBlankFrequency` and `PowerSupplyFrequency` read 50.
+
+No interrupt service starts while another task's engine call is out (see
+the engine section): `m68k_chipset_poll_irq()` and `m68k_chipset_wait_irq()`
+report nothing and leave the request pending, a server chain that gave up
+the lock waits before it takes its next server, and `Cause()` and the
+QBlit/QBSBlit callbacks wait before they start. `engLeave()` wakes the tasks
+that wait on the chipset, so a request held back is taken at once.
 
 ## Tasks and the Program Lock
 
@@ -396,7 +465,7 @@ the program's code has a `struct M68KTaskState` (`m68kemu_intern.h`,
 | `ccr_valid`, `ccr_val` | condition codes set by a thunk |
 | `sv_redirect` | pending `Supervisor()` user function |
 | `forbid`, `disable` | the task's Forbid()/Disable() nesting while it does not hold the lock |
-| `semsig` | the signal a released 68k semaphore wakes it with |
+| `cia_port`, `cia_req`, `delay_req` | native timer requests for chipset deadlines during waits |
 | `running` | cleared when a process of the program ends (`Exit()`) |
 | `stash[16]`, `nstash` | tag data translated for a BOOPSI object not made yet |
 
@@ -404,20 +473,44 @@ the program's code has a `struct M68KTaskState` (`m68kemu_intern.h`,
 `emu_task` is set (library setup done by whichever task), `tasks[0]`; then a
 free slot of `tasks[M68KEMU_MAX_TASKS]`, or an `AllocMem()`ed state on
 `more_tasks`, or `ctx->orphan` when even that fails. `m68k_ts_drop()` frees the
-nested CPUs, the signal and the stash when a task is done with the program.
+nested CPUs, timer requests and stash when a task is done with the program.
+The reply port belongs to the native task in that state and uses the
+Exec-reserved `SIGB_M68KEMU`. Guest semaphore handovers use the same bit and
+check the queued request for the grant. Native Exec semaphores use
+`SIGB_SINGLE` independently.
 
 ### The Program Lock
 
 The emulator's state (memory, shadow registry, maps) is shared, so a CPU runs
-68k code only while its task holds `ctx->gil`, a native `SignalSemaphore`.
+68k code only while its task holds `ctx->gil`. Its FIFO wait queue uses
+`SIGF_M68KEMU`. Each waiter checks its own grant after a wake because chipset
+timers and guest semaphore handovers share the bit. Guest `Signal`, `SetSignal`
+and `Wait` mask the bit at the thunk boundary.
+
+Chipset waits register under the GIL before releasing it for native `Wait()`.
+An arming change detaches and signals those waiters once. After taking the GIL
+again they serve any due IRQ and recompute the deadline. The native wait mask
+includes the private bit even when there is no timer deadline.
 
 - `m68k_gil_obtain()` takes the lock and moves the task's saved Forbid()/Disable()
   nesting into `ctx->forbid/disable`; `m68k_gil_release()` saves it back. Exec
   keeps a task's own nesting while it waits; the program's nesting travels with
-  the task that owns it, so the other tasks are not forbidden by it.
+  the task that owns it, so the other tasks are not forbidden by it. If a task
+  other than `ctx->eng_caller` has saved `Forbid()`/`Disable()` nesting while
+  an engine call is out on a host MMIO wait, `m68k_gil_obtain()` waits on
+  `ctx->eng_waiters` (releasing only the raw lock so `ts->forbid/disable` stay
+  intact and `ctx->forbid/disable` stay zero) before restoring them.
 - `m68k_gil_yield()` releases and re-obtains the lock between instructions
-  (every 65536) when another task is queued (`ss_QueueCount > 0`) and the program
+  (every 65536, or every 1024 while an input handler is installed) when
+  another task is queued and the program
   has not called Forbid() or Disable().
+- `m68k_gil_try_hold()` takes a free lock for a native task outside the
+  program (the input.device task running a 68k input handler): the lock
+  alone, as `m68k_gil_hold()`, without nesting, `ThisTask` or a wait. It is
+  given back with `m68k_gil_unhold()`. `m68k_gil_hold_until()` waits for a
+  busy lock in the FIFO queue until a timer request completes, so the owner's
+  next yield hands it over; a bid that times out leaves the queue, and a
+  grant that races the timeout is handed on to the next waiter.
 - Calls that wait release the lock around the native call: `Wait`, `WaitPort` on
   a native port, `Delay`, `DoIO`, `WaitIO`, `ObtainSemaphore` on a native
   semaphore, and the 68k semaphore and port waits.
@@ -464,8 +557,9 @@ program's memory (up to 12 tags are passed on):
   first active one decides who owns a copied 68k seglist).
 
 The parent counts the child in `ctx->num_children` before it runs and takes a
-hold on the context (below). `Cli()` returns the `pr_CLI` of the caller's m68k
-Process; `FindTask()` returns one m68k Process stand-in per native task, re-synced
+hold on the context (below). `Cli()` decodes the caller's guest `pr_CLI` BPTR
+to the byte address of its CLI structure. `FindTask()` returns one m68k
+Process stand-in per native task, re-synced
 on every call, with `pr_MsgPort` registered as a shadow of the native port and a
 68k CLI structure when the task has one.
 
@@ -492,10 +586,12 @@ A 68k seglist copied for it is given back inside the call, before
 program it started. `m68k_context_hold()` increments it and the library's
 `lib_OpenCnt`; `m68k_context_release()` decrements, and the last release calls
 `M68KEmu_DestroyContext()`, which closes the VBL timer, frees all CPUs and task
-states, ends file notifications, frees FIBs, pattern-match anchors (`MatchEnd`),
-handles, BOOPSI state, the `gfx_owned` list, native RastPort twins and the memory
-buffer. The library stays open while any of them runs, so a child process can
-still execute the library's code after `RunHunk` has returned.
+states, frees the system requesters the program left open (`FreeSysRequest`,
+then their converted texts), ends file notifications, frees FIBs, pattern-match
+anchors (`MatchEnd`), handles, BOOPSI state, the `gfx_owned` list, native
+RastPort twins and the memory buffer. The library stays open while any of them
+runs, so a child process can still execute the library's code after `RunHunk`
+has returned.
 
 ## Semaphores, Ports and Messages
 
@@ -512,8 +608,9 @@ used natively, with the lock released while waiting.
 - `ObtainSemaphore`/`ObtainSemaphoreShared`: taken at once when free, owned by
   the caller, or shared with no owner and no queue; otherwise a 12-byte
   `SemaphoreRequest` (`sr_Waiter` = the caller's m68k Process, bit 0 set for a
-  shared request) is queued and the task waits on its `semsig` with the lock
-  released. `AttemptSemaphore`/`AttemptSemaphoreShared` return FALSE instead.
+  shared request) is queued and the task waits on `SIGF_M68KEMU` with the lock
+  released until the request is granted. `AttemptSemaphore` and
+  `AttemptSemaphoreShared` return FALSE instead.
 - `ReleaseSemaphore`: when the nest count reaches 0, `sem_handover()` grants the
   head of the queue (one exclusive request, or every shared request in a row)
   and signals those tasks.
@@ -539,7 +636,22 @@ A message the program makes lives in its memory in 68k layout. `m68k_deliver()`
 
 A port the program built itself and passes to a native call (a reply port for
 `OpenDevice`, a commodities `CX_SEND` object) gets a native twin on the same task
-and signal bit (`m68k_port_twin()`), registered as its shadow. A `WBStartup`
+and signal bit (`m68k_port_twin()`), registered as its shadow under tag 19
+(`SHADOW_PORT_TWIN`). When `M68KEmu_HeapFree()` frees the guest block holding
+such a port, `m68k_port_twins_freed()` drops its shadow entry and atomically
+disarms the old native port (`PA_IGNORE`, `mp_SigTask = NULL`) so a later port
+at that address gets a fresh twin for the new task while any in-flight reply
+still lands safely without signalling the old task; unpinned retired twins stay
+on `ctx->retired_twins` until `M68KEmu_DestroyContext()` frees those no longer
+named by an open `IORequest`, while twins adopted by untracked native holders
+(`Window->UserPort`, commodities objects, `WBStartup`, `SendPkt`) stay pinned.
+An open device request picks up the new twin the next time it is submitted
+(see Device I/O Path). `ctx->num_port_twins` counts the twin entries, so
+`M68KEmu_HeapFree()` walks `shadow_map[]` for them only when there are some.
+Each walk recounts them, so a twin a plain `shadow_remove()` dropped leaves
+the count too high until then, never too low.
+
+A `WBStartup`
 message sent to a native program the program started is rebuilt natively with
 its lock, segment and up to 64 `WBArg`s (`deliver_wbstartup()`), and the reply
 comes back as the program's own message.
@@ -599,6 +711,26 @@ them. `m68k_publish_base()` names the base and links it into the ExecBase
 `LibList`, `DeviceList` or `ResourceList`. Devices get a base with 16 vectors at
 `OpenDevice()`, class libraries one with 24, the BOOPSI pseudo-library one with 8.
 
+### Guest library patches
+
+The Exec `SetFunction` thunk (LVO -420) installs a `JMP abs.l` at a
+valid negative vector offset in the supplied guest base. A 68k library
+returns the address from its previous jump instruction. The first patch
+of a projected vector returns a callable A-line entry in a per-library
+table of original thunks. The dispatcher uses that entry to reach the
+same original thunk even after subsequent patches of the vector.
+
+The patch and the guest checksum update run under `Forbid()`. As in
+`SumLibrary()`, a library with `LIBF_SUMUSED` and no `LIBF_SUMMING`
+gets a new `lib_Sum` and has `LIBF_CHANGED` cleared. The engine
+invalidates the modified guest code ranges.
+
+68k calls through the guest base use the patched vector. Calls from native
+code into the native library are not redirected. The guest decides when
+to restore its patch and must do so before freeing the replacement code.
+The guest base and the original thunk entries are released with the emulation
+context.
+
 ### Manual Thunk Priority
 
 When both tables hold the same LVO, the manual thunk wins: `willExecute` searches
@@ -612,7 +744,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 
 | Table | Library | Entries | File |
 |-------|---------|---------|------|
-| `m68kemu_thunks_exec` | exec.library | 74 | `m68kemu_thunks.c` |
+| `m68kemu_thunks_exec` | exec.library | 86 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_dos` | dos.library | 70 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_intuition_manual` | intuition.library | 49 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_graphics_manual` | graphics.library | 44 | `m68kemu_thunks.c` |
@@ -649,9 +781,19 @@ The library tables together hold 405 entries.
   and cells (0x100-0x1BF) is refused whole, any other is copied to, so a vector
   the program may write with `MOVE.L` it may also copy to;
   `CacheClearU` no-op;
-  `CacheControl` keeps the bits in `ctx->cacr`
+  `CacheControl` keeps the bits in `ctx->cacr`;
+  `InitStruct` clears the number of bytes in the low word of D0, as the 68k
+  exec does, then applies the init table with the routine that reads a 68k
+  library's init table (`M68KEmu_InitStruct()`, `m68k_init_struct`), which may
+  write up to the end of the program's memory; under `low_guard` a structure
+  below 0x400 is refused and reported by `m68k_low_write_trap()`
 - Lists: `Insert`..`Enqueue`, `NewMinList`, `FindName` in the program's memory (`FindName` on
-  the ExecBase `LibList` opens the named library and returns its base; on
+  the ExecBase `LibList` first compares the whole name, case sensitive as exec
+  does, with the node names of the 68k libraries the program loaded from disk
+  or added with `AddLibrary()`, and returns a matching base without opening it:
+  no open count, no init; with no match it falls back to `M68KEmu_OpenLibrary()`,
+  the lookup `OpenLibrary` uses, which returns the thunked base of a library the
+  bridge provides, set up on first use, or 0; on
   `DeviceList`/`ResourceList` it returns 0, since those have no m68k base; on
   `PortList` it is the `FindPort` thunk and on `SemaphoreList` the
   `FindSemaphore` thunk: the program's own first, then exec's, which take
@@ -776,9 +918,16 @@ a gadget.
 
 - RastPorts: `resolve_rp()` returns the native RastPort behind a shadow, or
   gives a RastPort in the program's own memory (`InitRastPort` on its own BitMap)
-  a native twin (`SHADOW_OWNRP`, `ctx->own_rps[32]`) whose fields are copied in
-  before each call and back afterwards (`rp_state_out()`: pens, draw mode, pen
-  position, font, text metrics)
+  a native twin (`SHADOW_OWNRP`, counted in `ctx->num_own_rps`) whose fields are
+  copied in before each call and back afterwards (`rp_state_out()`: pens, draw
+  mode, pen position, font, text metrics); when `ctx->num_own_rps` is nonzero,
+  `M68KEmu_HeapFree()` calls `m68k_own_rps_freed()` to evict and free twins
+  whose guest memory was released (also freeing any `RP_Extra` owned by the
+  twin), and `M68KEmu_DestroyContext()` calls `m68k_own_rps_cleanup()` to free
+  all remaining `SHADOW_OWNRP` entries in `shadow_map[]`. Limit: a RastPort on
+  the stack or in the program's static data never passes through
+  `M68KEmu_HeapFree()`, so its twin stays until the context ends and a later
+  structure at that address still resolves to it
 - BitMaps: `m68k_bitmap_in()` accepts a native BitMap (shadow or handle), a
   screen's `sc_BitMap`, or planes in the program's memory, for which a native
   planar BitMap is built; `BltBitMap`, `BltBitMapRastPort`,
@@ -958,7 +1107,7 @@ UWORD num_shadows;
 
 Hand-assigned type tags: 1 Window, 3 RastPort, 4 MsgPort, 5 Screen, 6 ViewPort,
 9 DrawInfo pen table, 12 DosList copy, 13 font glyph block, 14 program-owned
-RastPort twin, 17 ExecBase list, 18 ExAllControl, 30 Layer, 31 BOOPSI object,
+RastPort twin, 17 ExecBase list, 18 ExAllControl, 19 port twin, 30 Layer, 31 BOOPSI object,
 32 BOOPSI class, 33 BOOPSI label node, 34 DiskObject, 36 DevProc, 40 AreaInfo,
 41 TmpRas, 42 TextAttr. The generated layouts are numbered 20–316 in table order
 (`gen_shadow_layouts.py` reserves 0–19), so the hand-assigned tags from 30 up
@@ -984,8 +1133,8 @@ RastPort, ColorMap, BitMap), `m68k_drawinfo_extras()` (pens, font),
 ## Shadow Struct Layouts
 
 `m68kemu_shadow_layouts.h` is generated and holds 297 layouts
-(`SHADOW_GEN_LAYOUT_COUNT`) with 3,169 field mappings; on a 64-bit target 1,295
-are `SF_PTR`, 573 `SF_LONG`, 754 `SF_WORD` and 547 `SF_BYTE`. Only the m68k
+(`SHADOW_GEN_LAYOUT_COUNT`) with 3,173 field mappings; on a 64-bit target 1,295
+are `SF_PTR`, 574 `SF_LONG`, 756 `SF_WORD` and 548 `SF_BYTE`. Only the m68k
 offsets are numbers. Each row is `SHADOW_FIELD(m68k offset, m68k size, Struct,
 member)`, and the compiler of the target fills in the native side: the offset by
 `offsetof()`, and for a 4-byte field whether the native member has 8 bytes and
@@ -1018,7 +1167,7 @@ The full list is the `shadow_gen_layouts[]` table at the end of
 
 ### Missing Structs
 
-`m68k_offsets.txt` describes 298 structs in 3,314 field lines. 3,169 of them name
+`m68k_offsets.txt` describes 298 structs in 3,318 field lines. 3,173 of them name
 a native member and are mapped; the other 145 are not, among them the six of
 **RegionRectangle**, the one struct without a layout.
 
@@ -1045,6 +1194,14 @@ hunk; `HUNKRELOC_ABS`, `HUNKRELOC_REL` (relative to the longword) and
 `HUNKRELOC_BASE` (relative to the holding hunk) are handled. A table whose
 `hrt_Groups` is `0xFFFFFFFF` means dos could not keep the list; loading fails with
 a message, as it does for a group or offset that points outside the segments.
+
+The same copy asks for `GetSegListInfo(GSLI_68KHUNKMEM)` to get DOS's
+`HunkMemTable` of memory requirements in seglist order. Chip hunks must fit
+below `M68KEMU_CHIP_END` and Fast hunks must fit in Fast RAM. If a required
+region is full, the copy fails and gives back the blocks already placed.
+A missing table or a count that differs from the chain uses the default
+Fast-first heap policy. The common copy serves `RunHunk()`, guest
+`LoadSeg()`/`NewLoadSeg()` and child creation from a native seglist.
 
 `RunFile()` and the 68k library loader use `M68KEmu_LoadHunksFromMemory()`
 instead, a hunk file parser: `HUNK_HEADER` with resident names skipped, at most
@@ -1092,7 +1249,12 @@ sets `pr_WindowPtr = -1` so no requester appears. Then:
    result. A later `OpenLibrary` of the same name runs only the Open vector
    (`m68klibs[].reopen`) after checking `lib_Version` against the requested one.
 
-Up to 16 such libraries are remembered per program (`ctx->m68klibs`).
+Disk-loaded libraries and libraries registered with `AddLibrary()` share a
+per-program table (`ctx->m68klibs`). Its first 16 records are allocated on
+demand, and capacity doubles as needed up to the 16-bit count limit. A manual
+Resident reserves a slot across its init so nested registrations cannot take
+it. Growth moves only the host records. The library bases and reopen stubs
+stay at their original guest addresses. The table is freed at context teardown.
 
 ## Device I/O Path
 
@@ -1104,6 +1266,26 @@ in before each call (`io_in()`: `io_Command`, `io_Flags`, and per kind
 `tr_time`, the `IOAudio` fields, or `io_Length/io_Data/io_Offset`) and out after
 it (`m68k_ioreq_out()`: `io_Error`, `io_Flags`, `io_Actual` or the time, the
 audio key and length).
+
+A request with a NULL guest reply port owns a private native queue. During
+`OpenDevice` or `DoIO`, the queue can wake the current native caller on
+`SIGB_M68KEMU`. Otherwise it stays in `PA_IGNORE` mode without a task owner.
+For asynchronous replies, `WaitIO` checks completion with the guest lock
+released and calls native `WaitIO` to remove the completed reply.
+
+A request keeps the native reply port `OpenDevice` resolved, and `io_in()`
+does not copy `mn_ReplyPort`. For a non-audio request, `io_submit_map()`,
+which `BeginIO`, `DoIO` and `SendIO` all go through, calls
+`io_refresh_reply_port()`: if the request was opened with a guest reply port
+and is idle (not `pending`, which is set at submit and cleared when the
+result is copied out, and complete by `CheckIO()`), the guest `mn_ReplyPort`
+is resolved again with `m68k_port_twin()`. A port the program set since, or a
+new port built where a freed one was (whose old twin is disarmed), then gets
+the reply. A request in flight, one on the bridge's own port, a guest port
+that is zero or outside memory, or a lookup that fails (no memory, shadow
+table full) keeps the native port it has. Copied audio requests re-read the
+port in `audio_copy_reply_port()`; the request that opened `audio.device`
+keeps the one `OpenDevice` gave it.
 
 Only devices in `known_devices[]` open: `timer.device`, `audio.device`,
 `console.device`, `input.device`, `keyboard.device`, `gameport.device`,
@@ -1121,17 +1303,32 @@ m68k: OpenDevice(name, unit, io, flags)   reply port → native port (shadow or 
                                           BeginIO/AbortIO (and timer.device's AddTime, SubTime,
                                           CmpTime, ReadEClock, GetSysTime; console.device's
                                           RawKeyConvert) are thunks; io_Unit as a handle
-m68k: DoIO / WaitIO                       io_in; lock released around the native call; io_out
-m68k: SendIO / BeginIO                    io_in; native call; io_out at once for IOF_QUICK
+m68k: DoIO / WaitIO                       DoIO: reply port resolved again if idle; io_in;
+                                          lock released around the native call; io_out
+m68k: SendIO / BeginIO                    reply port resolved again if idle; io_in; native
+                                          call; io_out at once for IOF_QUICK
 m68k: CheckIO                             io_out when done, returns the m68k request
 m68k: AbortIO                             only for a request in flight
 m68k: GetMsg(replyport)                   a replied request is recognised (m68k_ioreq_of) and io_out run
 m68k: CloseDevice(io)                     native CloseDevice, twin and own port freed
 ```
 
-`input.device` requests are special-cased: `IND_ADDHANDLER`/`IND_REMHANDLER`
-succeed but install nothing (a 68k handler cannot be called by the native
-device), `IND_WRITEEVENT` translates up to 16 chained `InputEvent`s.
+`IND_ADDHANDLER` installs a native input handler at the guest priority.
+The input task tries the program lock and runs the handler on a dedicated
+interpreter CPU and guest stack. The handler gets the guest event chain in
+A0 and its data in A1, and returns the head in D0. It can Signal a task of
+the program. The instruction budget and the thunk boundary keep device
+or library waits off the input task. If the lock is busy, the owner has
+stopped, or the handler cannot finish, the chain passes through unchanged.
+
+The bridge projects up to 64 events, including raw-key history and the
+scalar fields of pixel, tablet and new-tablet payloads. Opaque native
+pointers stay on the native side. The entire returned chain is validated
+before its links or fields are applied. Inserted events and translated
+payloads are backed by native storage for the rest of the dispatch.
+`IND_REMHANDLER`, `CloseDevice`, and task exit wait for the input task to
+remove the handler before freeing that storage. `IND_WRITEEVENT` translates
+up to 16 chained `InputEvent`s.
 
 ### IORequest Shadow Layouts
 
@@ -1164,56 +1361,127 @@ device), `IND_WRITEEVENT` translates up to 16 chained `InputEvent`s.
 
 ## Custom Chip and CIA Emulation
 
-Accesses to `$DFF000–$DFFFFF` are intercepted in `read8/read16/write8/write16`.
-A byte read returns the high or low half of the word register; byte writes to
-the range are ignored.
+Accesses to `$DFF000-$DFFFFF` (`(addr & CUSTOM_MASK) == CUSTOM_BASE`, with
+`CUSTOM_MASK = 0xFFFFF000`) are intercepted in `read8/read16/write8/write16` and
+dispatched to `m68kemu_chipset.c` with word offset `reg = addr & 0xFFE` (offsets
+`0x200-0xFFE` are not mirrored back to `0x000-0x1FE`). A custom byte read calls
+`m68k_chipset_read16(ctx, addr & 0xFFE)` (which still advances the beam by 2
+clocks) and returns the high byte on an even address or the low byte on an odd
+address. A custom byte write to `DMACON`, `INTENA`, `INTREQ`, `ADKCON`, a
+blitter register (`0x040-0x074`), or a Paula channel register (`0x0A0-0x0DF`)
+duplicates the byte into both lanes (`(val << 8) | val`) and calls
+`m68k_chipset_write16()`, as on the OCS/ECS bus; other custom byte writes are
+ignored (and recorded by `M68KEMU_TRACE_CHIPSET=1` only below offset `0x200`).
+Input handler callbacks (`!ts`) cannot access custom or CIA registers.
+
+At startup (`m68k_chipset_start()`), `dmacon` is `$0240` (`DMAEN | BLTEN`),
+`intena` is `$6008` (`INTEN | EXTER | PORTS`), `adkcon` is `0`, and all four CIA
+timer counters and latches start at `$FFFF`.
 
 ### Read Registers
 
 | Offset | Name | Value |
 |--------|------|-------|
-| 0x002 | DMACONR | 0 |
+| 0x000 | BLTDDAT | read-only; `blitter.data[BLIT_D]` (last computed D result, stored or not) |
+| 0x002 | DMACONR | `dmacon` (bits 0-10) OR `0x4000` (`BBUSY`, set on size write until completion) OR `0x2000` (`BZERO`, set on size write and cleared on any nonzero computed result, stored or not) |
 | 0x004 | VPOSR | `(beam_lof << 15) \| ((beam_v >> 8) & 1)` (PAL Agnus ID 0) |
 | 0x006 | VHPOSR | `((beam_v & 0xFF) << 8) \| beam_h` |
-| 0x010 | ADKCONR | 0 |
-| 0x016 | POTGOR | `POTGOR_DEFAULT` 0xFF00 (no buttons pressed) |
-| 0x01C | INTREQR | 0 |
-| 0x01E | INTENA | 0 |
-| other | — | 0 |
+| 0x010 | ADKCONR | stored `adkcon` (bits 0-14; stored bits have no effect yet) |
+| 0x016 | POTGOR | `POTGOR_DEFAULT` (`0xFF00`, no buttons pressed) |
+| 0x01C | INTENAR | stored `intena` (bits 0-14: bit 14 `INTEN` master enable, bits 0-13 sources) |
+| 0x01E | INTREQR | syncs CIAs (`cia_sync()`), then returns `intreq` (bits 0-14) |
+| other | - | 0 (includes `JOY*DAT`, `CLXDAT`, `DSK*`, `SERDATR`, `POT0/1DAT`, and `0x200-0xFFE`) |
 
-Every read calls `beamAdvance(2)`: 2 colour clocks per register access.
+Every read calls `beam_advance(ctx, 2)`: 2 colour clocks per register access.
 
 ### Write Registers
 
 | Offset | Name | Effect |
 |--------|------|--------|
-| 0x02A | VPOSW | sets `beam_lof` from bit 15, merges V8 into `beam_v` |
-| 0x02C | VHPOSW | sets `beam_v[7:0]` and `beam_h` |
-| other | — | ignored |
+| 0x02A | VPOSW | sets `beam_lof` from bit 15, merges bit 0 into bit 8 of `beam_v` |
+| 0x02C | VHPOSW | sets `beam_v[7:0]` from bits 15-8 and `beam_h` from bits 7-0 |
+| 0x040 | BLTCON0 | stores full 16-bit word (`ASH[15:12]`, `USEA/B/C/D[11:8]`, minterm `LF[7:0]`) |
+| 0x042 | BLTCON1 | stores full 16-bit word (`BSH[15:12]`, line/area/fill/desc flags) |
+| 0x044, 0x046 | BLTAFWM, BLTALWM | stores first-word and last-word masks for channel A |
+| 0x048-0x056 | BLTxPTH / BLTxPTL | sets high word (`[31:16]`) or word-aligned low word (`val & 0xFFFE`) of channel C (`0x048/04A`), B (`0x04C/04E`), A (`0x050/052`), D (`0x054/056`) pointer |
+| 0x058 | BLTSIZE | OCS start: `height = val >> 6` (`0 -> 1024`), `width = val & 63` (`0 -> 64`), sets `busy = zero = TRUE`, runs `blit_run()` if `DMAEN \| BLTEN` enabled |
+| 0x05A | BLTCON0L | writes low byte (`LF[7:0]`) of `BLTCON0`, preserving upper byte |
+| 0x05C | BLTSIZV | ECS height: `val & 0x7FFF` (`0 -> 32768`); does not start a blit |
+| 0x05E | BLTSIZH | ECS start: `width = val & 0x7FF` (`0 -> 2048`; if `height == 0` uses `32768`), sets `busy = zero = TRUE`, runs `blit_run()` if `DMAEN \| BLTEN` enabled |
+| 0x060-0x066 | BLTxMOD | signed 16-bit word-aligned modulo `(WORD)(val & 0xFFFE)` for C, B, A, D (`0x068-0x06E` ignored) |
+| 0x070-0x074 | BLTxDAT | stores data word for C (`0x070`), B (`0x072`, also updates shifted `b_hold`), A (`0x074`) |
+| 0x096 | DMACON | set/clear (bit 15) on bits 0-10 (`0x07FF`); waits for Paula port idle, runs any pending blit if `DMAEN \| BLTEN` are now set, updates Paula audio DMA channels 0-3. Other DMA bits are stored for readback only |
+| 0x09A | INTENA | set/clear (bit 15) on bits 0-14 (`0x7FFF`); wakes chipset waiters if any bit became newly enabled |
+| 0x09C | INTREQ | syncs CIAs, set/clear (bit 15) on bits 0-14 (`0x7FFF`), masks `cia_requests &= intreq`, re-asserts active CIA `/IRQ` lines, wakes chipset waiters if any bit became newly set |
+| 0x09E | ADKCON | set/clear (bit 15) on bits 0-14 (`0x7FFF`); stored for `ADKCONR` readback only, no hardware effect yet |
+| 0x0A0-0x0DF | AUD0-3 LCH/LCL/LEN/PER/VOL | per channel `ch = 0..3` at `0x0A0 + ch * 0x10`: `+0` `LCH` (bits 4-0 -> 21-bit chip addr), `+2` `LCL` (`val & 0xFFFE`; reevaluates DMA start if no guest holder, DMA off, and `LEN` written), `+4` `LEN` (stores raw word, marks valid; submits repeat write if guest-held with DMA on, else reevaluates DMA start if DMA off; `0 -> 65536` words), `+6` `PER` (stores raw word, `0 -> 0xFFFF` in native requests), `+8` `VOL` (`val & 0x7F` clamped to 64); `+0xA` (`AUDxDAT`), `+0xC`, `+0xE` ignored |
+| other | - | ignored (includes copper `COP*`, disk `DSK*`, serial `SER*`, `POTGO`, display/bitplane `BPL*`/`DIW*`/`DDF*`/`FMODE`, sprites `SPR*`, `COLOR00-31`, and `0x200-0xFFE`) |
+
+`PER` and `VOL` send `ADCMD_PERVOL` only when the effective stored value changes,
+DMA is active, and no reload is pending. Custom register tracing
+(`M68KEMU_TRACE_CHIPSET=1`) records offsets below `0x200` only; ignored writes at
+`0x200-0xFFE` are not counted.
+
+### Blitter and Paula Audio
+
+- **Blitter**: `blit_run()` completes synchronously when both `DMAEN` (`0x0200`)
+  and `BLTEN` (`0x0040`) are set in `dmacon`; if either is clear, `blitter.busy`
+  remains set (`DMACONR` bit 14) until a `DMACON` write enables both. Supports
+  area mode (ascending/descending, A/B/C/D channels, shifts, masks, minterms,
+  inclusive/exclusive fill with `FCI`, `BZERO`) and line mode (`SUD`/`AUL`/
+  `SUL`/`SIGN`/`SING`). Out-of-range reads (outside `[0, M68KEMU_CHIP_END - 2]`
+  or `ctx->mem_size`) return 0; out-of-range or `low_guard`-protected writes are
+  dropped; successful writes call `m68k_planar_touch()` only when
+  `ctx->plane_base` is set. Completion sets `INTF_BLIT` in `intreq`.
+- **Paula audio**: uses the program's `audio.device` allocation when attached
+  via `m68k_paula_attach()`, or opens a private 4-channel `audio.device`
+  allocation (node priority `ADALLOC_MINPREC`, request flag `ADIOF_NOWAIT`) for
+  register-only players. Both paths submit a `cycles = 1` write on DMA start,
+  but `paula_poll()` only polls the private allocation, latching `INTF_AUD0..3`
+  in `intreq` after a successful completion.
 
 ### Beam Counter
 
-PAL timing: `PAL_LINES_PER_FRAME` 313 × `PAL_CLOCKS_PER_LINE` 227.
-`beamAdvance(ticks)` adds to `beam_h`, wraps at 227 incrementing `beam_v`, wraps
-`beam_v` at 313 toggling `beam_lof`. The beam only advances on register reads,
-not per instruction.
+PAL timing: `PAL_LINES_PER_FRAME` 313 x `PAL_CLOCKS_PER_LINE` 227.
+`beam_advance(ctx, ticks)` adds `ticks` to 8-bit `beam_h`, wraps at 227
+incrementing `beam_v`, and wraps `beam_v` at 313 toggling `beam_lof`. If
+`VHPOSW` writes `$FE` or `$FF` into `beam_h`, the next custom read (`+2`) rolls
+8-bit `beam_h` over before the 227 check and leaves `beam_v` unchanged. The beam
+only advances on register reads, not per instruction.
 
 ### CIA-A and CIA-B
 
-Byte accesses to the odd addresses `$BFEx01` (CIA-A) and the even addresses
-`$BFDx00` (CIA-B) are decoded by `ciaDecode()` (register = bits 8–11). Reads are
-derived from the E clock of `timer.device` (`m68k_eclock_now()`, 709379 Hz when
-the timer reports no frequency):
+Canonical byte addresses `$BFEx01` (CIA-A, level 2 `INTF_PORTS`) and `$BFDx00`
+(CIA-B, level 6 `INTF_EXTER`) are decoded by `cia_decode()`: bits 1-7 are
+ignored, so any odd byte in `$BFE000-$BFEFFF` or even byte in `$BFD000-$BFDFFF`
+selects register `(addr >> 8) & 15`. Wrong-lane bytes and word accesses in
+`$BFD000-$BFEFFF` fall through to guest memory. Native `timer.device`
+`ReadEClock()` ticks drive both clocks: timers scale elapsed native ticks to the
+PAL E-clock (709379 Hz) when E-clock input is selected, while TOD scales elapsed
+native ticks directly to 50 Hz (CIA-A) or 15625 Hz (CIA-B).
 
-- PRA reads 0xFF (no buttons, no disk change) unless written; PRB, DDRA, DDRB
-  read back what was written
-- Timers A and B count down from their latch (0xFFFF when unset) at the E rate
-- TOD counts at 50 Hz on CIA-A and 15625 Hz (horizontal rate) on CIA-B, plus
-  `tod_base`
-- SDR and ICR read 0; CRA/CRB read back what was written
+| Reg | Name | Read | Write |
+|-----|------|------|-------|
+| 0 | PRA | `pra` if nonzero, else `0xFF` (no buttons, no disk change) | stores `pra` (no hardware pin side effects) |
+| 1-3 | PRB, DDRA, DDRB | stored byte | stores byte (no hardware pin side effects) |
+| 4-7 | TALO, TAHI, TBLO, TBHI | syncs CIA, returns current 16-bit counter low/high byte | syncs CIA, writes latch low/high byte; high-byte write in one-shot (`RUNMODE`) always reloads `counter = latch`, sets `START`, and wakes waiters (even if already started), or reloads if stopped in continuous mode; decreasing Timer A latch wakes waiters if `START` is set on both timers and B counts A underflows |
+| 8-10 | TODLO, TODMID, TODHI | syncs CIA; reading `TODHI` latches the 24-bit count until `TODLO` is read (50 Hz CIA-A, 15625 Hz CIA-B) | syncs CIA; discards value if `CRB` bit 7 (`ALARM`) is set (no TOD alarm); otherwise writes byte of 24-bit TOD; writing `TODHI` stops TOD, writing `TODLO` resumes TOD with `tod_phase = 0` |
+| 11, 12 | unused, SDR | syncs CIA, returns 0 | syncs CIA, discards value (no serial shift register or SP interrupt) |
+| 13 | ICR | syncs CIA, returns `icr_pending \| (icr_irq ? 0x80 : 0)`, clears `icr_pending` and `icr_irq` (does not clear Paula `INTREQ`) | syncs CIA, set/clear (bit 7) on enable mask bits 0-4 (`m68k_cia_able()`), asserts/reasserts `PORTS`/`EXTER` if an enabled source is pending or `icr_irq` is already set, wakes waiters if any enable bit changed from 0 to 1 |
+| 14, 15 | CRA, CRB | syncs CIA, returns stored control byte (bit 4 `LOAD` always 0) | syncs CIA; bit 4 (`LOAD`) reloads `counter = latch` (strobe-only, not stored); stores `val & ~0x10`; wakes waiters if running and mode/start/input changed or counter decreased |
 
-Writes only keep the port, latch and control registers; TOD, SDR and ICR mask
-writes are ignored. No CIA interrupt is ever raised.
+All reads and writes at register indices 4-15 call `cia_sync()` first (including
+index 11, `SDR`, and discarded `ALARM` TOD writes), which can advance timers and
+latch interrupt requests. Timer A counts E-clock ticks when `CRA` bit 5
+(`INMODE`) is clear (0 ticks when set: external `CNT` is not emulated). Timer B
+counts E-clock (`CRB[6:5] == 00`), Timer A underflows (`10`), or 0 ticks
+(`01`/`11`). Timer underflows set `CIAICRB_TA` (bit 0) or `CIAICRB_TB` (bit 1)
+in `icr_pending`, and `icr_enable` gates setting `icr_irq` and latching
+`INTF_PORTS` (CIA-A) or `INTF_EXTER` (CIA-B) in Paula `intreq`. Delivering that
+latched request to `ciaa.resource`/`ciab.resource` `AddICRVector` handlers or
+Exec interrupt chains also depends on Paula `INTENA`, CPU interrupt state, and
+the installed vector or chain (and during `Wait`/`Delay`, on the emulator's IRQ
+stub remaining installed for that level).
 
 ## Thunk Generator Toolchain
 
@@ -1257,6 +1525,17 @@ because the header never carried them; the two `tc_UserData` lines name none on
 purpose (see Missing Structs). New lines are merged into it; a plain
 replacement would change which fields a program sees.
 
+The three `DrawInfo` lines after `dri_Depth` (`dri_Resolution.X`,
+`dri_Resolution.Y`, `dri_Flags`) are merged lines of that kind. The extractor
+reads a struct body up to its first closing brace, which in `DrawInfo` is the
+one of the unnamed struct of `dri_Resolution`, and it skips every field named
+`X` or `Y`; it never probes them. `dri_CheckMark` and `dri_AmigaKey` have no
+line: they point at native Images, and the program finds 0 there.
+
+The `ColorMap` line for `Flags` at +0 is merged as well. The extractor skips
+every field named `Flags`, so the program found 0 where the native ColorMap
+keeps its `CMF_` bits, which have the same values in both headers.
+
 ## Diagnostics
 
 - `SetEnv M68KEMU_TRACE 1`: per-call trace lines (`CALL`/`GEN` with registers and
@@ -1266,6 +1545,14 @@ replacement would change which fields a program sees.
   `M68KEMU_TRACE end` records the last 2048 library calls (`ctx->callring`) and
   prints them when the program ends, after 10 seconds in one call, or at 60
   seconds.
+- `Set M68KEMU_TRACE_CHIPSET 1` enables the register histogram for programs
+  launched from that Shell. `SetEnv M68KEMU_TRACE_CHIPSET 1` sets it globally.
+  The interpreter and optional engine count register reads and writes for each
+  program and its guest tasks. Custom byte lanes share a row at the even word
+  address in `$DFF000-$DFF1FE`. CIA mirrors share the canonical address for
+  their register. The serial log shows nonzero rows, busiest first, when the
+  last task using the program's emulation context exits. The trace is off by
+  default.
 - `M68KEMU_CLASSICBORDERS 0` turns off the window growth for the decoration.
 - `M68KEMU_CPU jit` or `auto` runs the program on the optional engine, with one
   line saying so and one with its counters (The Optional Engine, above).
@@ -1377,5 +1664,9 @@ Further limitations visible in the code:
   messages fills it, and further native objects are refused with a log message.
 - The shadow layouts tell a pointer by a native member of 8 bytes; 32-bit
   targets need a generator that recognises 4-byte pointers.
-- No FPU: the CPU is an LC040, and a program without its own FPU emulator
-  faults on F-line instructions.
+- No FPU without an engine that has the FPU profile: the CPU is an LC040,
+  and a program without its own FPU emulator faults on F-line instructions.
+  With the profile, an instruction that would raise an enabled arithmetic
+  FP exception (vectors 49 to 54), and one the engine does not implement
+  (FSIN and the other FPSP instructions of a 68040), still is a Line-F
+  exception, vector 11.

@@ -67,9 +67,14 @@ static void M68KEmu_HeapFree(struct M68KEmuContext *ctx,ULONG a,ULONG n) { (void
 static void shadow_sync(struct M68KEmuContext *ctx,const struct M68KStructLayout *layout,ULONG a,void *native) { (void)ctx;(void)layout;(void)a;(void)native; }
 static void m68k_task_stack(struct M68KEmuContext *ctx,ULONG a,struct Task *task) { (void)ctx;(void)a;(void)task; }
 static void m68k_process_streams(struct M68KEmuContext *ctx,ULONG a,struct Task *task) { (void)ctx;(void)a;(void)task; }
+void m68k_process_windowptr(struct M68KEmuContext *ctx, ULONG a, struct Process *proc)
+{ (void)ctx; (void)a; (void)proc; }
 static struct Task *FindTask(const void *name) { (void)name;return current; }
 static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG addr)
 { (void)ctx; (void)task; (void)addr; }
+/* The guest pr_MsgPort bytes are checked by the process port regression. */
+static void m68k_process_port(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task)
+{ (void)ctx; (void)mproc; (void)task; }
 #include "process.inc"
 #include "lifetime.inc"
 static char *native_get(struct M68KEmuContext *ctx,void *cpu) { (void)ctx;(void)cpu;++native_gets;return (char *)native_args; }

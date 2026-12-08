@@ -86,10 +86,15 @@
 /* ── Library struct offsets (m68k) ───────────────────────────────── */
 
 #define M68K_LIB_LNNAME            10
+#define M68K_LIB_FLAGS             14
 #define M68K_LIB_NEGSIZE           16
 #define M68K_LIB_POSSIZE           18
 #define M68K_LIB_VERSION           20
 #define M68K_LIB_REVISION          22
+#define M68K_LIB_SUM               28
+
+/* GfxBase offset (m68k) */
+#define M68K_GB_CHIPREVBITS0       236
 
 /* ── NewWindow struct offsets (m68k) ─────────────────────────────── */
 
@@ -118,6 +123,11 @@
 #define M68K_WIN_HEIGHT             10
 #define M68K_WIN_MOUSEY             12
 #define M68K_WIN_MOUSEX             14
+#define M68K_SCR_MOUSEY             16
+#define M68K_SCR_MOUSEX             18
+#define M68K_IB_ACTIVEWINDOW        52
+#define M68K_IB_MOUSEY              68
+#define M68K_IB_MOUSEX              70
 #define M68K_WIN_FLAGS              24
 #define M68K_WIN_TITLE              32
 #define M68K_WIN_FIRSTGADGET        62
@@ -287,7 +297,7 @@
 
 #define M68K_FUNCTABLE_END          0xFFFFFFFF
 #define M68K_MAX_VECTORS            8191   /* 49146 bytes of vectors fit in lib_NegSize */
-#define M68K_REOPEN_BYTES           26      /* the loader's reopen code of one 68k library */
+#define M68K_REOPEN_BYTES           30      /* the loader's reopen code of one 68k library */
 /* exec's empty vector on m68k (aros/cpu.h): an odd address, ORed with the
    vector's number shifted left by 8, so that a call of it stops at once */
 #define M68K_EMPTY_VECTOR           0xC0ED0001

@@ -1,0 +1,30 @@
+; Layouts of USB game controllers that hid.class cannot work out by itself.
+;
+; A HID report descriptor says how many buttons and axes a controller has,
+; not which is which. For the devices listed here hid.class hands
+; controller.hidd the layout and the glyphs printed on the buttons.
+;
+; One line per controller:
+;
+;   vendor:product,buttons/axes/hats,name,element:control,...,bN=label,...
+;
+;   element   a standard element of hidd/controller.h without its prefix:
+;             South East West North Back Guide Start LeftStick RightStick
+;             LeftShoulder RightShoulder DpadUp DpadDown DpadLeft DpadRight
+;             Misc1..Misc6 Touchpad RightPaddle1 LeftPaddle1 RightPaddle2
+;             LeftPaddle2 LeftX LeftY RightX RightY LeftTrigger RightTrigger
+;   control   the raw control that feeds it: bN (button), aN (axis),
+;             +aN / -aN (the positive / negative half of an axis),
+;             aN~ (inverted; also +aN~ and -aN~),
+;             hN.up hN.right hN.down hN.left (hat direction)
+;             +element / -element feed one half of a standard axis
+;   bN=label  the glyph on raw button N, a vHidd_Controller_Label_ name
+;             (Cross, L1, Share ...); "/text" after it replaces the name shown
+;
+; A line is used for a device with that vendor and product number that also
+; has exactly that number of buttons, axes and hats. A device that is not
+; listed keeps the layout controller.hidd derives by itself, and a mapping
+; set by the user comes first in any case.
+
+; Sony DualSense. Buttons 6 and 7 are the digital halves of the triggers on axes 4 and 5.
+054C:0CE6,15/6/1,DualSense Wireless Controller,West:b0,South:b1,East:b2,North:b3,LeftShoulder:b4,RightShoulder:b5,Back:b8,Start:b9,LeftStick:b10,RightStick:b11,Guide:b12,Touchpad:b13,Misc1:b14,DpadUp:h0.up,DpadDown:h0.down,DpadLeft:h0.left,DpadRight:h0.right,LeftX:a0,LeftY:a1,RightX:a2,RightY:a3,LeftTrigger:a4,RightTrigger:a5,b0=Square,b1=Cross,b2=Circle,b3=Triangle,b4=L1,b5=R1,b6=L2,b7=R2,b8=Share/Create,b9=Options,b10=L3,b11=R3,b12=Home/PS,b13=Touchpad,b14=Misc/Mute

@@ -40,6 +40,69 @@ make ARCH=riscv64 CC="riscv64-linux-gnu-gcc --sysroot=$SYSROOT -march=rv64gc_zba
 qemu-riscv64 -cpu rv64,zba=true,zbb=true -L $SYSROOT/usr/riscv64-linux-gnu build/o2/m68kjit_host_tests
 ```
 
+## FMOVE qualification
+
+`make check-fpu-fmove` runs the focused cases in the native and
+ASan/UBSan builds. It requires the host JIT backend and can run without
+Moira. To use the same fixture with another engine source tree, run
+`python3 regressions/run_fpu_fmove.py --source-root /path/to/aros`.
+`--prepare-only` prints both build and run recipes.
+
+The fixture enables the private FPU seam after creating a BASE domain.
+Expected bits are derived from powers of two, IEEE field layout and
+literal guest memory images. The cases check register and control moves,
+extended payload and padding, exact binary/integer transfers, PC-relative
+and memory-indirect addressing, A7 byte stride, callback order, terminal
+host abort, and the difference between helper retirement and translated
+instruction counts. Reserved and packed cases follow the existing
+Line-F path. The qualification seam is exercised directly in both builds.
+
+## FMOVE rounding and conversions
+
+`make check-fpu-round` generates the reference vectors with Python 3 and
+runs them with both host builds. It can run without Moira. To compare the
+same fixture with a different engine source tree, run
+`python3 regressions/run_fpu_round.py --source-root /path/to/aros`.
+`--prepare-only` prints the recipes.
+
+The fixture uses exact rational expectations for binary and signed integer
+conversions, including halfway cases, overflow, subnormals and all four
+rounding directions. It also checks FPCR precision and the FSMOVE and FDMOVE
+overrides, NaN payloads, signed zero, infinity, current and accrued FPSR
+fields, and the raw extended value of `1 + 2^-60` across a budget exit.
+The step-path cases exercise writeback, ordered host word stores, and
+effect-free decline before enabled exceptions or a host read that could
+require exception delivery. These fixtures use a BASE domain with the
+private FPU seam.
+
+## FMOVEM, null and idle frames
+
+`make check-fpu-fmovem` uses Python 3 to generate 3,072 raw extended
+memory and register images, then checks them through the run and step APIs
+in both host builds. It can run without Moira. The fixture also checks the
+order of word callbacks and partial transfers on a host stop, and exercises
+null and idle frames, the decline of other frames and user-mode decline.
+FSAVE writes the null frame only while the FPU is in its reset state (a
+new CPU, or after FRESTORE of a null frame) and the idle frame otherwise;
+FRESTORE of an idle frame keeps the registers.
+
+## Integer rounding and single-significand arithmetic
+
+`make check-fpu-misc` runs 3,708 Python rational reference vectors in
+both host builds. The vectors check `FINT`, `FINTRZ`, `FSGLMUL` and
+`FSGLDIV`, including input truncation, precision overrides, signed zero,
+special values, and extended range. The C fixture also checks the
+prefetched step, routed operands, enabled exceptions and the six FPSP
+declines. This target can run without Moira.
+
+## Enabled exceptions
+
+`make check-fpu-exc` runs in both host builds and can run without Moira.
+The private seam makes `run()` report the arithmetic exceptions with
+their internal frames. A domain with the FPU alone, as the profile gives
+it, declines those instructions before any effect and still reports BSUN
+and a taken `FTRAPcc`; the `fpu-profile-declines` group checks that.
+
 ## What is checked
 
 28 groups. A stub host owns the guest memory (1 MiB in most groups, 16 or

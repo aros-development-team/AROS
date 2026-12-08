@@ -271,7 +271,8 @@ complete initial Process block of the ExecBase shadow, the `Input` and
 `SelectOutput` (LVO -300): the manual ones when the dos.library table
 registers both, else the generated ones. When the tree has it, it also
 extracts the handling of a new process at an ended one's native address
-(`m68k_process_forget`). It checks in the dispatcher's source that manual
+(`m68k_process_forget`). It also extracts the manual `Cli` thunk registered
+for LVO -492. It checks in the dispatcher's source that manual
 thunks are tried before generated ones. It reads the handle and registry
 limits, the Process and CLI offsets and the `NP_` and tag constants from
 the same source tree and its public headers.
@@ -343,9 +344,14 @@ through `FindTask()` refreshes, `tc_SPReg` and `tc_UserData` keep their
 behaviour, a bound of 0 is filled in again, and another Process's shadow
 keeps its synced bounds.
 
+The 5 CLI checks use the initial and on-demand Process projections. With
+a CLI, the thunk returns the byte address encoded by `pr_CLI` and the
+fixture reads the guest `cli_Module` there. A Process without a CLI returns
+zero on either path. A plain Task also returns zero.
+
 The fixture prints a `FAIL:` line for a failed check, one
 `GROUP <name>: <n> failed` line per group and a final
-`process streams: 113 checks, <n> failed` line. Its exit status is 1 when
+`process streams: <total> checks, <n> failed` line. Its exit status is 1 when
 any check failed, which make reports as an error. The launch and
 projection groups test the behaviour that the Process stream change
 introduces: on a tree without that change the runner still prepares the
@@ -739,7 +745,7 @@ sanitizer target is optional. `PYTHON` and `CXX` select the tools and
 the extracted sources and stops before the compiler.
 
 The runner extracts `M68KEmu_LoadM68KLibrary`, `M68KEmu_AddLibrary`,
-`m68k_library_manual`, `m68k_library_capacity`, `m68k_library_has_room`,
+`m68k_library_manual`, `m68k_library_ensure_room`,
 `m68k_library_base_valid`, `m68k_reopen_alloc`, `m68k_reopen_write`,
 `m68k_library_find_base`, `m68k_library_record`, `m68k_library_abandon`,
 `m68k_init_struct`, `m68k_count_vectors` and `m68k_put_vectors` from
@@ -747,7 +753,8 @@ The runner extracts `M68KEmu_LoadM68KLibrary`, `M68KEmu_AddLibrary`,
 `m68kemu_memory.c`, the memory accessors from `m68kemu_intern.h` and the
 `M68K_*` constants they use from `m68kemu_offsets.h`. DOS, the heap, hunk
 placement and `M68KEmu_Call68k()` are recording fixtures; no CPU runs.
-The 18 cases (233 checks) verify the `num_m68klibs + reserved_m68klibs <= 16`
+For capacity cases, the fixture fills or nearly fills a 16-record table and
+disables growth allocation. The 18 cases (233 checks) verify the
 slot-reservation invariant across nested `AddLibrary()`, nested manual
 `!RTF_AUTOINIT` loads, nested `RTF_AUTOINIT` loads, depth-2 nesting,
 self-`AddLibrary()` deduplication, failed/invalid `rt_Init` slot release, rollback of
@@ -757,6 +764,25 @@ wild out-of-containment reopen allocations, full 16/16 refusals, and
 boundaries 2/4/6/7 vs 8, upper boundaries, wraparound, and `low_guard`).
 The fixture prints `m68kemu manual library slots: <cases> cases, <checks>
 checks, <n> failed`; it exits with 1 when any case failed.
+
+## 68k library table growth
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-m68klib-table
+make -C developer/debug/test/m68kemu_host test-m68klib-table-sanitize
+```
+
+The ordinary fixture is part of the host Makefile's `test` target.
+`M68KLIB_TABLE_ARGS` accepts runner options such as `--source-root` for
+testing a baseline tree and `--prepare-only` for extraction without a compiler.
+The runner uses the production disk loader, AddLibrary, OpenLibrary lookup
+and table cleanup with synthetic Residents and host allocator stubs. It opens
+and reopens 36 distinct libraries, forces growth during a nested manual init,
+injects allocation failures and checks recovery, and checks that cleanup
+frees the host table. It inspects the queued reopen code and guest addresses.
+The fixture does not run a guest CPU or require Moira.
 
 ## Hunk file loader
 
@@ -811,6 +837,29 @@ and `m68kemu seglist copy: <cases> cases, <n> failed, <checks> checks`.
 These three fixtures, like the others here, are function-level host tests:
 they do not run a CPU, load a real file or seglist through dos, or qualify
 a complete library, emulator or application.
+
+## Memory placement of DOS hunks
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-hunk-memflags
+make -C developer/debug/test/m68kemu_host test-hunk-memflags-sanitize
+```
+
+`run_hunk_memflags.py` extracts the seglist copy, the guest heap, and the
+memory accessors. The fixture supplies `GSLI_68KHUNKMEM` and
+`GSLI_68KRELOCS` through a DOS double and runs seven cases. It checks Chip
+placement below the DMA limit and a relocation into the copied Chip hunk,
+strict Fast placement, default placement with Fast preference and Chip
+fallback, explicit requirements in chain order, absent or mismatched
+tables, and rollback when Chip RAM is full.
+
+The ordinary fixture is part of the host Makefile's `test` target.
+Pass `--source-root /path/to/aros` to the runner or through
+`HUNK_MEMFLAGS_ARGS` to use another checkout. The fixture supplies the
+same metadata and runs all seven cases against either source. The native
+DOS test `seglistrelocs` checks how DOS populates the tables from a hunk image.
 
 ## AllocBitMap result projection
 
@@ -1493,13 +1542,18 @@ unknown name and no name, `SemaphoreList`, the three lists that stay empty,
 and the unchanged cases: `LibList`, `DeviceList` and `ResourceList`, and a
 list in the program's memory.
 
-The fixture prints a `FAIL:` line for a failed check, the `layout`, `nesting`
-and `lookup` group lines and a final `execbase private: 69 checks, <n> failed`
+The GIL signal checks suspend a waiter, send guest `SIGF_SINGLE`, inject a
+private timer wake, then release the lock. They check that the waiter needs
+the handover and still receives the guest signal. The fixture also exercises
+the native masks and the guest-visible result of `Signal()` and `SetSignal()`.
+
+The fixture prints a `FAIL:` line for a failed check, the `layout`, `nesting`,
+`lookup` and `GIL signals` group lines and a final `execbase private` summary
 line. Its exit status is 1 when any check failed, which make reports as an
 error. On a tree that maps the five lists to the native ExecBase, the runner
 prepares the functions that exist, the fixture stands in for the missing ones
 the way that tree behaves (the lists registered as shadows, nothing written,
-no count kept), and 62 of the 69 checks fail. Sanitized runs disable leak
+no count kept). Sanitized runs disable leak
 detection by default; `ASAN_OPTIONS` can override it.
 
 `--prepare-only --build-dir /tmp/execbase-private` emits the actual
@@ -1507,6 +1561,32 @@ production includes without compiling or executing a test. These focused
 checks do not set up a whole ExecBase, run the CPU or any guest code, take a
 real lock, call exec, or qualify a complete library or application; in
 particular they do not show what a program does with the empty lists.
+
+## FindName on recorded 68k libraries
+
+Run from the repository root.
+
+```sh
+make -C developer/debug/test/m68kemu_host test-findname-m68klibs
+make -C developer/debug/test/m68kemu_host test-findname-m68klibs-sanitize
+```
+
+The runner extracts the Exec `FindName`, `OpenLibrary`, and `OldOpenLibrary`
+thunks and their guest memory accessors. The fixture supplies sample disk
+and `AddLibrary()` records, guest library headers, and a projected Exec base.
+It checks exact matches by live `ln_Name`, case and prefix mismatches, a renamed
+node, and missing or unterminated names. Hits preserve the guest library
+open counts, tail dispatch state, and guest list links. A lookup beyond the
+old 16-record capacity uses a pointer-backed fixture. The same tests check
+projected library fallback and the existing reopen behavior, including path,
+case, and version handling.
+
+The plain target is part of `make test`. Pass
+`FINDNAME_M68KLIBS_ARGS='--source-root /path/to/AROS'` to either target to
+use source from a different tree. All checks run on either source. Use
+`--prepare-only --build-dir /tmp/findname-m68klibs` to inspect the extracted
+sources without compiling. The fixture records guest tail dispatch requests
+without running 68k code.
 
 ## ExecBase ThisTask handoffs
 
@@ -1707,7 +1787,7 @@ These checks do not run commodities, the CPU or any guest code; they show
 what the thunk hands to the native function, not what a program then does
 with the object.
 
-## 68k library search paths
+## OpenLibrary path lookup
 
 Run from the repository root:
 
@@ -1721,15 +1801,20 @@ sanitizer target is optional. `PYTHON` and `CXX` select the tools and
 `LIBRARY_SEARCH_PATHS_ARGS` passes runner options such as `--build-dir` or
 `--prepare-only`.
 
-The runner extracts `M68KEmu_LoadM68KLibrary` and its helpers from
-`rom/m68kemu/m68kemu_m68klib.c` and `rom/m68kemu/m68kemu_memory.c` and runs
-them against a small path-aware stand-in for DOS. A name without a colon is
+The runner extracts the `OpenLibrary` thunk, the projected library lookup,
+and `M68KEmu_LoadM68KLibrary` and its helpers. The fixture checks that a
+path and a bare name share one projected base, including on the first open,
+and that the version check and per-task socket open also apply to path
+aliases. It passes explicit `LIBS:` and `PROGDIR:Libs/` requests for 68k
+libraries and a missing library through the thunk to a path-aware DOS stub.
+
+A disk lookup for a name without a colon is
 looked for as lddemon looks for a native library: in the current directory,
 its `Libs/`, `PROGDIR:` and `PROGDIR:Libs/`, then in `LIBS68K:`,
 `SYS:Libs68k/`, `LIBS:m68k/` and `LIBS:`. A name with a colon is opened as it
 is and nowhere else.
 
-The 25 cases cover each place on its own and the order between them, a
+The disk loader cases cover each place on its own and the order between them, a
 relative path with a slash, a volume or assign path that is missing or holds
 a native library, a native library or a short file passed over for a later 68k
 one, a seek, allocation or read failure on a found file, an empty name, a name too long for some of the prefixes, the requester switched off
@@ -1737,8 +1822,8 @@ for every probe and `pr_WindowPtr` put back, and the caller's `IoErr()` kept
 when the library is found and when it is not. The fixture prints `ok` or
 `FAIL` per case and a final
 `m68kemu 68k library search paths: <cases> cases, <n> failed, <checks> checks`
-line, and exits 1 when a case failed. On master before this change 21 of
-the 25 cases fail. No CPU, no real DOS and no 68k program run.
+line, and exits 1 when a case failed. The fixture uses synthetic libraries
+and runs without an emulated CPU or a native DOS environment.
 
 ## RastPort area pattern regression
 
@@ -1840,10 +1925,12 @@ Run `make test-audio-paula-dma-enable` or `make test-audio-paula-dma-enable-sani
 `developer/debug/test/m68kemu_host`. The runner accepts `--source-root`
 for running the same fixture against a separate baseline tree.
 
-The real Paula register handler drives recording Exec calls. The fixture
-checks playback when only the channel bit is set, explicit master
-clear and re-enable, and initial and repeat sample spans at the chip
-RAM boundary, including the zero-length register encoding.
+On the chipset series, the fixture drives the same scenarios through
+the chipset bus callbacks with recording native I/O. It checks playback
+when only the channel bit is set, explicit master clear and re-enable,
+and initial and repeat sample spans at the chip RAM boundary, including
+the zero-length register encoding. The older bridge runs through its
+original standalone C fixture.
 
 ## audio-native-waitcycle
 
@@ -1876,6 +1963,25 @@ runner invocation selects the stop-start checks by default. Pass
 to run the same fixture on the parent source tree. The write-start
 fixture also checks the guest CMD_READ result before, during and after
 a pause.
+
+## Native audio.device segmented cycles regression
+
+Run `make -C developer/debug/test/m68kemu_host test-audio-native-pervol`
+or add `-sanitize` to the target. Pass `--source-root /path/to/aros`
+through `AUDIO_NATIVE_PERVOL_ARGS` to run the same fixture on another
+tree. The fixture records every AHI write the real audio worker sends.
+
+A cycle longer than a segment, about 5 ms of sound, is sent as linked
+writes of that length, at most two in flight, each linked to the one
+before it. A cycle shorter than a segment stays a single write, and the
+next cycle of the same write waits linked behind it. The checks cover an
+immediate period and volume change reaching the next segment, a
+synchronized change starting with the next cycle, FINISH with and
+without SYNCCYCLE, an abort ending both writes in flight, and a pause
+and resume inside a segment. An ADCMD_PERVOL already waiting on the
+worker port when a cycle starts is applied to its first segment, while a
+different command waiting first keeps the order. Write and cycle-wait
+replies and the cycle count stay as they were. No AHI device runs.
 
 ## Allocating OpenDevice with a locked audio channel
 
@@ -2067,3 +2173,243 @@ refuse `NULL` and an unmarked mock lock with an invalid handler port. The
 fixture uses opaque tokens and mock native locks and ports.
 Sanitized runs disable leak detection by default. `ASAN_OPTIONS` can
 override it.
+
+## Custom chip and CIA bus parity
+
+Run from the repository root.
+
+```sh
+make -C developer/debug/test/m68kemu_host test-chipset-bus
+make -C developer/debug/test/m68kemu_host test-chipset-bus-sanitize
+make -C developer/debug/test/m68kemu_host test-chipset-bus \
+    CHIPSET_BUS_ARGS='--source-root /path/to/aros-master'
+```
+
+The ordinary target is part of the host Makefile's `test` target. It needs
+Python 3.9+ and a C++20 compiler. The optional sanitizer target uses ASan
+and UBSan. `PYTHON` and `CXX` select the tools. `CHIPSET_BUS_ARGS` passes
+runner options to either target.
+
+The fixture includes observations derived from master at `9a0c82c1` and
+regressions for later chipset changes. The sequence covers custom and CIA byte
+and word accesses, beam rollover, IRQ priority and cadence, CIA masks and
+timer deadlines, Paula DMA requests and isolation between contexts.
+The runner uses the chipset module when present. For master it extracts the
+equivalent clock, CIA and Paula code from their original files. Both paths
+use the selected tree's CPU callbacks and interrupt polling code with a
+fake CPU state, deterministic E clock and recording audio I/O. The
+fixture needs neither a native SDK nor a Moira checkout.
+
+The runner also accepts `--source-root` directly. Use
+`--prepare-only --build-dir /tmp/chipset-bus` to retain the selected
+production excerpts without invoking a compiler.
+
+## Paula native audio requests
+
+```sh
+make -C developer/debug/test/m68kemu_host test-paula-beginio
+make -C developer/debug/test/m68kemu_host test-paula-beginio-sanitize
+make -C developer/debug/test/m68kemu_host test-paula-beginio \
+    CHIPSET_BUS_ARGS='--source-root /path/to/aros-at-cbfa7f45'
+```
+
+These targets select the Paula cases from the chipset bus fixture. The
+audio.device stub records flags, period and volume at BeginIO entry.
+The SendIO and DoIO stubs overwrite flags as Exec does. DMA writes must
+arrive with ADIOF_PERVOL and controls must carry ADIOF_PERVOL | IOF_QUICK.
+The checks cover the initial write, later writes and changes to period
+and volume while DMA is active. A quick period or volume update must
+skip WaitIO. The delayed flush exercises the shared control path after
+the device clears IOF_QUICK and checks reply signalling and GIL restoration.
+At `cbfa7f45`, the device sees zero flags on writes and only IOF_QUICK on
+controls. No Moira checkout or native audio device is required.
+
+## Chipset register histogram
+
+```sh
+make -C developer/debug/test/m68kemu_host test-chipset-regtrace
+make -C developer/debug/test/m68kemu_host test-chipset-regtrace-sanitize
+make -C developer/debug/test/m68kemu_host test-chipset-regtrace \
+    CHIPSET_REGTRACE_ARGS='--source-root /path/to/aros-at-a946d89f'
+```
+
+The host `test` target runs the ordinary fixture. The sanitizer target adds
+ASan and UBSan. Both use the selected tree's chipset module, interpreter
+memory callbacks and optional engine callbacks with a small stand-in for the
+CPU state. The fixture captures `bug()` output and controls the DOS trace
+setting. It needs Python 3.9+ and a C++20 compiler.
+
+The same checks run on the base and candidate. They cover default silence,
+normal register values, custom byte lanes and ignored writes, CIA mirrors,
+per-program isolation, and the complete sorted report at context close. The
+fixture also runs both Workbench launch paths and checks that the trace
+setting is read once before the startup message is queued. A second start
+still resets DMACON and preserves the trace choice. The runner accepts
+`--prepare-only --build-dir /tmp/chipset-regtrace` for extraction without
+compiling. The fixture needs no Moira checkout.
+
+## Chipset blitter
+
+```sh
+make -C developer/debug/test/m68kemu_host test-chipset-blitter
+make -C developer/debug/test/m68kemu_host test-chipset-blitter-sanitize
+make -C developer/debug/test/m68kemu_host test-chipset-blitter \
+    CHIPSET_BLITTER_ARGS='--source-root /path/to/aros-at-a946d89f'
+```
+
+The fixture exercises the production custom register callbacks against
+independently computed results for copy, all 256 minterms, shifts,
+overlapping descending copy, fill and lines in all octants. It also checks
+chip and mapping boundaries, OCS/ECS size fields, DMA enable, BBUSY, BZERO
+and level-3 interrupt dispatch. The graphics tests select the guest LVOs from
+the production tables. A controlled nested callback stand-in checks
+ownership, queue order, guest callback registers, continuation through Z,
+cleanup and waiting. Both revisions run the same assertions.
+
+The ordinary target is part of `test`. It uses Python 3 and a C++20 compiler.
+Use `--prepare-only --build-dir /tmp/blitter` to prepare the fixture without
+compiling it.
+
+## Chipset interrupts in guest child tasks
+
+Run from the repository root.
+
+```sh
+make -C developer/debug/test/m68kemu_host test-child-irq
+make -C developer/debug/test/m68kemu_host test-child-irq-sanitize
+make -C developer/debug/test/m68kemu_host test-child-irq \
+    CHILD_IRQ_ARGS='--suite child-irq --source-root /path/to/aros-at-a5e0f148 --moira-root /path/to/Moira'
+```
+
+The ordinary target is part of `test`. It uses Python 3, a C++20 compiler
+and Moira from `rom/m68kemu/Moira` in the selected source tree. Use
+`--moira-root` to point to a separate checkout. `CHILD_IRQ_ARGS` passes
+runner options to either target. Use `--prepare-only --build-dir /tmp/child-irq`
+to extract the selected Wait code without invoking a compiler.
+
+The original cases run a real Moira child CPU after its mock parent has
+registered the handler and stopped. They exercise VBlank under `Forbid()`,
+two timed VBlank deliveries during an Exec `Wait()`, and a one-shot CIA-A
+interrupt on a runnable child. The fixture checks the supervisor IPL,
+the guest lock owner, and the callback's CPU context. A deterministic host
+clock and timer replace the native timer device. The runner reports each
+case and exits 1 if any case fails. All three are expected to fail on
+`a5e0f148`.
+
+## Chipset sources armed during Wait
+
+```sh
+make -C developer/debug/test/m68kemu_host test-chipset-wait-arm
+make -C developer/debug/test/m68kemu_host test-chipset-wait-arm-sanitize
+make -C developer/debug/test/m68kemu_host test-chipset-wait-arm \
+    CHILD_IRQ_ARGS='--source-root /path/to/aros-at-a946d89f --moira-root /path/to/Moira'
+```
+
+The child IRQ fixture also runs four cross-task cases in `test`. When task A
+enters its native Wait, the simulated scheduler runs task B under the GIL.
+Task B installs a VBlank server, enables VBlank in INTENA, or starts a CIA-A
+timer. In the fourth case a VBlank timer is already scheduled, and task B
+starts a CIA-A timer with an earlier deadline. The same cases run against
+either source tree. They check the first guest IRQ's level and simulated
+delivery time, one private wake per arming sequence, and the guest Wait
+return mask. All four are expected to fail on `a946d89f`.
+
+## input.device handlers
+
+`make test-input-handlers` runs the host fixture against the actual handler
+bridge, the Exec Signal thunk and the program lock's queue, with doubles for
+the input device, the guest tasks' side of the lock and guest invocation. It checks signed native priority, duplicate and failed
+registration, DoIO/SendIO/BeginIO completion, chain removal, modification and
+insertion, tablet payloads, malformed results, GIL contention, faulted and
+stopped tasks, and removal through CloseDevice, child exit and context teardown.
+`test_moira_exec` also exercises the callback CPU with 68k instructions for
+Signal, a returned chain head, the instruction limit and a refused Wait.
+
+`make test-input-handlers-sanitize` runs the focused fixture with AddressSanitizer
+and UndefinedBehaviorSanitizer. Use `run_input_handlers.py --source-root PATH`
+to test another checkout. The master stub completes DoIO successfully and
+fails the check for an installed native handler.
+
+## Engine calls while another one is out
+
+Run from the repository root.
+
+```sh
+make -C developer/debug/test/m68kemu_host test-engine-busy
+make -C developer/debug/test/m68kemu_host test-engine-busy-sanitize
+```
+
+The ordinary target is part of `test`. It uses Python 3, a C11/C++20 compiler
+with pthreads and Moira from `rom/m68kemu/Moira` (or `--moira-root`).
+`ENGINE_BUSY_ARGS` passes runner options such as `--source-root PATH` or
+`--build-dir PATH`.
+
+The runner compiles the production `m68kemu_moira.cpp` and `m68kemu_chipset.c`
+with the lock and the engine and chipset waits extracted from
+`m68kemu_tasks.c`, the nesting counts from `m68kemu_shadow.c` and the
+`Forbid`, `Disable`, `Enable`, `Permit` and `Cause` thunks from
+`m68kemu_thunks.c`. Host tasks are threads, and the engine is a double that
+answers `M68KENG_ERR_STATE` to any call made while another is out, as a real
+domain does. The busy cases park a task's engine call in a Paula register
+write with the program's lock released.
+
+The groups check: FPU callbacks (direct, nested through an integer callback,
+nested through an FPU callback, inside an interrupt and with the interrupt level
+raised) that wait and then see their caller's FP registers; a Line-F step of
+another task; `Forbid()` and `Disable()` that stay in their thunks until the
+engine returns, the saved `Forbid()` that `m68k_gil_obtain()` gives back, and
+the order of the wait for a bound audio port; a fault and a clean stop that
+wake two waiters, which then do not start; an FPU store to `DMACON` through
+`fpu_step()`, with the retired CPUs, the pending invalidation and the wake-up
+in order; and a VBL request and `Cause()` held until the engine returns.
+Engine exit wakes a guest in `Wait()` to service the pending VBL.
+The interrupt ownership checks cover a stale level sample, an autovector for
+a level already in service, and an attempt by another task to advance the
+server chain. They also check that the owner keeps the lock during an audio
+wait and when it attempts to yield with another task confirmed queued, while
+a non-owner can give up the lock in both cases.
+
+The caller yields at its next boundary where it may yield. A callback,
+`Forbid()`, `Disable()`, an interrupt the task serves, or a nested hold of the
+lock can delay that boundary. The waiters then get the lock in arrival order
+behind any task already queued, and the caller queues behind all of them.
+The process loop tests this after an audio write in a slice, in a Line-F
+step, and in a callback. The test releases the audio wait once both peers
+have parked. The callback keeps the request set through its
+remaining instructions, and a second callback starts with the request
+already set. Both return before either waiter runs. The first waiter runs a
+short program to its end before the second gets the lock.
+The checks count MMIO slices executed by the double. A separate wait made
+two lock levels deep checks the saved and restored `Forbid()` and `Disable()`
+counts, the published task, and the ExecBase nesting bytes on return.
+
+Two more groups check the late attach: an integer callback, in a fresh and in a
+reused slot, returns while the audio wait is still held, and a child task
+starts at once and has the reset FPU state at its first FPU instruction. The
+reused integer slot makes no state transfers, slices or FPU steps. A final
+group checks that a callback whose same-task caller has no engine CPU gets
+a fresh engine CPU with a reset bank and null frame, even in a reused slot.
+It also checks successful retries at the first FPU instruction of a child
+and of a callback, and that a callback without a same-task caller reuses
+its slot's engine CPU and imports a cleared bank.
+
+## GetScreenDrawInfo() shadow
+
+```sh
+make -C developer/debug/test/m68kemu_host test-drawinfo-shadow
+make -C developer/debug/test/m68kemu_host test-drawinfo-shadow-sanitize
+```
+
+Both targets are part of `test`; `DRAWINFO_SHADOW_ARGS` passes runner options
+such as `--source-root PATH`. The runner extracts `sync_fields()`,
+`m68k_drawinfo_extras()`, `shadow_create()`, the intuition -690 entry of the
+manual table, the `DrawInfo` rows of `m68kemu_shadow_layouts.h` and the native
+`struct DrawInfo` of `compiler/include/intuition/screens.h`. The fixture
+supplies the heap, the shadow table and a native DrawInfo.
+
+It reads the 68k DrawInfo the program gets: version, pens, font and depth,
+`dri_Resolution.X/Y` at +14 and +16 and `dri_Flags` at +18, big-endian. The
+native Image pointers of `dri_CheckMark` and `dri_AmigaKey` must not reach the
+program, so +22 to +49 must stay clear, and no byte past the 50 of the
+structure or the pen table may change. A second call must return the same
+shadow and hold no second reference.

@@ -112,6 +112,7 @@ endif
         %(mmake)-pkgdir      := $(HOSTGENDIR)/$(CURDIR)/%(package)
     endif
 else
+    %(mmake)-cmake-env += PKG_CONFIG="$(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config"
     %(mmake)-cmake-env += PKG_CONFIG_LIBDIR="$(AROS_DEVELOPER)/lib/pkgconfig"
     %(mmake)-cmake-env += PKG_CONFIG_SYSROOT_DIR="$(AROSDIR)"
     %(mmake)-cmake-env += LDFLAGS="$(strip $(TARGET_ISA_LDFLAGS) $(LDFLAGS) %(extraldflags))"

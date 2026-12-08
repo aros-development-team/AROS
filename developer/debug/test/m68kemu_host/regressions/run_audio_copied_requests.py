@@ -21,16 +21,42 @@ def function(source, name):
     return source[start.start():end]
 
 
+def audio_device_bridge(source, intern):
+    # The stubs supply the host Exec calls. Keep the device map, dispatch
+    # table and the audio request paths wired together as in production.
+    bridge = source[source.index('void *shadow_lookup'):]
+    signal = re.search(r'^#define SIGB_M68KEMU [^\n]+', intern, re.M)
+    if signal:
+        bridge = signal[0] + '\n' + bridge
+    if 'struct M68KInputHandler\n{' not in bridge:
+        return bridge
+    start = bridge.index('/* The m68k InputEvent union')
+    end = bridge.index('static struct InputEvent input_events', start)
+    # A call to either input-only operation is a dispatch error in these tests.
+    stubs = '''static void input_remove_handlers(struct M68KEmuContext *ctx,
+                                  struct M68KIoMap *map, struct Task *task)
+{
+    abort();
+}
+
+static void input_handler_complete(struct M68KEmuContext *ctx,
+                                   struct M68KIoMap *map, UBYTE flags)
+{
+    abort();
+}
+
+'''
+    return bridge[:start] + stubs + bridge[end:]
+
+
 def prepare(root, output):
     source = (root / 'rom/m68kemu/m68kemu_devices.c').read_text()
 
     intern = (root / 'rom/m68kemu/m68kemu_intern.h').read_text()
     fields = re.search(r'struct M68KIoMap\s*\{[^}]*\}', intern, re.S).group()
-    (output / 'audio_map.inc').write_text(fields + ';\n')
-    # The stubs supply the host Exec calls. Keep the device map, dispatch
-    # table and the request paths wired together as in production.
-    bridge = source[source.index('void *shadow_lookup'):]
-    (output / 'audio_bridge.inc').write_text(bridge)
+    separate_paula = '#define FIXTURE_SEPARATE_PAULA 1\n' if 'm68k_paula_holder(' in source else ''
+    (output / 'audio_map.inc').write_text(separate_paula + fields + ';\n')
+    (output / 'audio_bridge.inc').write_text(audio_device_bridge(source, intern))
     thunks = (root / 'rom/m68kemu/m68kemu_thunks.c').read_text()
     names = ('thunk_exec_GetMsg', 'thunk_exec_DeleteIORequest_m',
              'thunk_exec_AllocMem', 'thunk_exec_FreeMem')

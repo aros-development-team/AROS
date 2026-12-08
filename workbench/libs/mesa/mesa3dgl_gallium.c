@@ -597,14 +597,6 @@ VOID MESA3DGLCheckAndUpdateBufferSize(struct mesa3dgl_drawable * d)
     }
 }
 
-static int MESA3DGLStManagerGetParam(struct pipe_frontend_screen *smapi,
-                enum st_manager_param param)
-{
-    D(bug("[MESA3DGL] %s()\n", __func__));
-
-    return 0;
-}
-
 struct pipe_frontend_screen * MESA3DGLNewStManager(struct pipe_screen * pscreen)
 {
     D(bug("[MESA3DGL] %s()\n", __func__));
@@ -614,8 +606,9 @@ struct pipe_frontend_screen * MESA3DGLNewStManager(struct pipe_screen * pscreen)
 
     if (stmanager)
     {
+        /* broken_invalidate stays FALSE (MEMF_CLEAR): the framebuffer
+         * stamp tells the state tracker about every resize */
         stmanager->screen = pscreen;
-        stmanager->get_param = MESA3DGLStManagerGetParam;
     }
     
     return stmanager;

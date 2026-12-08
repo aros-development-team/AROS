@@ -1,0 +1,118 @@
+diff -ruN ADFlib-0.10.7/src/adf_bitm.c ADFlib-0.10.7.aros/src/adf_bitm.c
+--- ADFlib-0.10.7/src/adf_bitm.c	2026-04-15 21:32:09.000000000 +0100
++++ ADFlib-0.10.7.aros/src/adf_bitm.c	2026-12-07 01:30:46.325890813 +0000
+@@ -96,7 +96,13 @@
+     if ( rc != ADF_RC_OK )
+         return rc;
+ 
+-    for ( int i = vol->firstBlock + 2; i <= vol->lastBlock - vol->firstBlock; i++ )
++    /* AROS: start with all blocks used (no uninitialised bits past the end
++       of the volume), then free all but the boot blocks - the bitmap is
++       indexed by block number relative to the volume */
++    for ( uint32_t i = 0; i < vol->bitmap.size; i++ )
++        memset( vol->bitmap.table[ i ], 0, sizeof(struct AdfBitmapBlock) );
++
++    for ( int i = 2; i <= vol->lastBlock - vol->firstBlock; i++ )
+         adfSetBlockFree( vol, i );
+ 
+     return rc;
+@@ -409,8 +415,9 @@
+         struct AdfBitmapExtBlock bitme;
+         while ( nBlock < vol->bitmap.size ) {
+             int i = 0;
++            memset( &bitme, 0, sizeof(bitme) );
+             while ( i < ADF_BM_PAGES_EXT_SIZE && nBlock < vol->bitmap.size ) {
+-                bitme.bmPages[ i ] = vol->bitmap.blocks[ nBlock ] = sectList[ i ];
++                bitme.bmPages[ i ] = vol->bitmap.blocks[ nBlock ] = sectList[ nBlock ];
+                 i++;
+                 nBlock++;
+             }
+diff -ruN ADFlib-0.10.7/src/adf_dev_driver_dump.c ADFlib-0.10.7.aros/src/adf_dev_driver_dump.c
+--- ADFlib-0.10.7/src/adf_dev_driver_dump.c	2026-04-15 21:32:09.000000000 +0100
++++ ADFlib-0.10.7.aros/src/adf_dev_driver_dump.c	2026-12-07 01:45:41.142846643 +0000
+@@ -21,6 +21,9 @@
+  *
+  */
+ 
++/* AROS: 64-bit file offsets, also on 32-bit hosts */
++#define _FILE_OFFSET_BITS 64
++
+ #include "adf_dev_driver_dump.h"
+ 
+ #include "adf_blk.h"
+@@ -32,6 +35,19 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/types.h>
++
++/* AROS: block * blockSize was computed in 32 bits, so every access at or
++   beyond 4GiB wrapped to the start of the image or device. */
++#if defined(_WIN32) && !defined(__CYGWIN__)
++typedef __int64 adf_off_t;
++#define adf_fseek(f, o, w) _fseeki64(f, o, w)
++#define adf_ftell(f)       _ftelli64(f)
++#else
++typedef off_t adf_off_t;
++#define adf_fseek(f, o, w) fseeko(f, o, w)
++#define adf_ftell(f)       ftello(f)
++#endif
+ 
+ 
+ struct DevDumpData {
+@@ -80,9 +96,9 @@
+ /*    for(i=0; i<cylinders*heads*sectors; i++)
+         fwrite(buf, sizeof(uint8_t), 512 , nDev->fd);
+ */
+-    long lastBlockOffset = ( ( cylinders * heads * sectors ) - 1 ) *
+-        ADF_LOGICAL_BLOCK_SIZE;
+-    r = fseek( *fd, lastBlockOffset, SEEK_SET );
++    const adf_off_t lastBlockOffset =
++        ( (adf_off_t) cylinders * heads * sectors - 1 ) * ADF_LOGICAL_BLOCK_SIZE;
++    r = adf_fseek( *fd, lastBlockOffset, SEEK_SET );
+     if ( r == -1 ) {
+         fclose( *fd );
+         free( dev->drvData );
+@@ -166,9 +182,9 @@
+     dev->geometry.blockSize = ADF_DEV_BLOCK_SIZE;
+ 
+     /* determines size */
+-    fseek( *fd, 0, SEEK_END );
+-    dev->sizeBlocks = (uint32_t)( ftell( *fd ) / dev->geometry.blockSize );
+-    fseek( *fd, 0, SEEK_SET );
++    adf_fseek( *fd, 0, SEEK_END );
++    dev->sizeBlocks = (uint32_t)( adf_ftell( *fd ) / dev->geometry.blockSize );
++    adf_fseek( *fd, 0, SEEK_SET );
+ 
+     dev->class = adfDevGetClassBySizeBlocks( dev->sizeBlocks );
+     dev->type  = ADF_DEVTYPE_UNKNOWN; // geometry unknown
+@@ -213,7 +229,7 @@
+         return ADF_RC_ERROR;
+ 
+     FILE * const fd = ( (struct DevDumpData *) dev->drvData )->fd;
+-    int pos = fseek( fd, dev->geometry.blockSize * block, SEEK_SET );
++    int pos = adf_fseek( fd, (adf_off_t) dev->geometry.blockSize * block, SEEK_SET );
+     if ( pos == -1 )
+         return ADF_RC_ERROR;
+ 
+@@ -237,7 +253,7 @@
+         return ADF_RC_ERROR;
+ 
+     FILE * const fd = ( (struct DevDumpData *) dev->drvData )->fd;
+-    int r = fseek( fd, dev->geometry.blockSize * block, SEEK_SET );
++    int r = adf_fseek( fd, (adf_off_t) dev->geometry.blockSize * block, SEEK_SET );
+     if ( r == -1 )
+         return ADF_RC_ERROR;
+ 
+diff -ruN ADFlib-0.10.7/src/CMakeLists.txt ADFlib-0.10.7.aros/src/CMakeLists.txt
+--- ADFlib-0.10.7/src/CMakeLists.txt	2026-04-15 21:32:09.000000000 +0100
++++ ADFlib-0.10.7.aros/src/CMakeLists.txt	2026-12-07 01:08:24.469203526 +0000
+@@ -103,7 +103,7 @@
+ 
+ set_target_properties ( adf PROPERTIES
+     #PUBLIC_HEADER "adflib.h"
+-    PUBLIC_HEADER "adflib.h;adf_bitm.h;adf_blk.h;adf_blk_hd.h;adf_cache.h;adf_dev_driver_dump.h;adf_dev_driver_nativ.h;adf_dev_driver_ramdisk.h;adf_dev_flop.h;adf_dev.h;adf_dev_hd.h;adf_dev_hdfile.h;adf_dev_type.h;adf_dir.h;adf_env.h;adf_err.h;adf_file_block.h;adf_file.h;adf_file_util.h;adf_limits.h;adf_prefix.h;adf_raw.h;adf_salv.h;adf_str.h;adf_types.h;adf_vector.h;adf_version.h;adf_vol.h"
++    PUBLIC_HEADER "adflib.h;adf_bitm.h;adf_blk.h;adf_blk_hd.h;adf_cache.h;adf_dev_driver.h;adf_dev_driver_dump.h;adf_dev_driver_nativ.h;adf_dev_driver_ramdisk.h;adf_dev_drivers.h;adf_dev_flop.h;adf_dev.h;adf_dev_hd.h;adf_dev_hdfile.h;adf_dev_type.h;adf_dir.h;adf_env.h;adf_err.h;adf_file_block.h;adf_file.h;adf_file_util.h;adf_limits.h;adf_prefix.h;adf_raw.h;adf_salv.h;adf_str.h;adf_types.h;adf_vector.h;adf_version.h;adf_vol.h"
+     PRIVATE_HEADER "adf_byteorder.h;adf_debug.h;adf_util.h"
+     VERSION ${CMAKE_PROJECT_VERSION}
+ #    SOVERSION ${PROJECT_VERSION_MAJOR}

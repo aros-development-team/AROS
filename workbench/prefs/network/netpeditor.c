@@ -544,26 +544,27 @@ static void proto_slot_load(struct ProtocolAddress *slot,
     slot->pa_mode         = (fam == PROTO_FAMILY_IPV6) ? IP_MODE_AUTO
                                                        : IP_MODE_DHCP;
 
+    /* All of the node's settings, the DNS servers included: copied whole, so
+     * that no field a plugin keeps is lost between the interface and the
+     * window. The slot is no list's member: its links stay clear. */
     if (pa)
     {
-        slot->pa_mode   = pa->pa_mode;
-        slot->pa_prefix = pa->pa_prefix;
-        strlcpy(slot->pa_addr, pa->pa_addr, sizeof(slot->pa_addr));
-        strlcpy(slot->pa_mask, pa->pa_mask, sizeof(slot->pa_mask));
-        strlcpy(slot->pa_gate, pa->pa_gate, sizeof(slot->pa_gate));
+        *slot = *pa;
+        slot->pa_node.ln_Succ = slot->pa_node.ln_Pred = NULL;
+        slot->pa_node.ln_Type = id;
+        slot->pa_family       = fam;
     }
 }
 
-/* Copy one working slot's fields into a list node. */
+/* Copy one working slot's settings into a list node, whole (the DNS servers
+ * too), keeping the node's own links and name. */
 static void proto_node_store(struct ProtocolAddress *pa,
                              struct ProtocolAddress *slot)
 {
-    pa->pa_family = slot->pa_family;
-    pa->pa_mode   = slot->pa_mode;
-    pa->pa_prefix = slot->pa_prefix;
-    strlcpy(pa->pa_addr, slot->pa_addr, sizeof(pa->pa_addr));
-    strlcpy(pa->pa_mask, slot->pa_mask, sizeof(pa->pa_mask));
-    strlcpy(pa->pa_gate, slot->pa_gate, sizeof(pa->pa_gate));
+    struct Node node = pa->pa_node;
+
+    *pa = *slot;
+    pa->pa_node = node;
 }
 
 /* (Re)build iface->protoAddrs as a fresh, independent list holding a node for

@@ -336,10 +336,13 @@ struct AddressRange
 #define IFF_CONFIGURED                  0x0002
 #define IFF_PROMISC                     0x0004
 
+struct DWMACUnitOps;
+
 struct DWMACUnit
 {
     struct DWMACBase   *dwu_Base;
     struct dwmac_hw    *dwu_HW;
+    const struct DWMACUnitOps *dwu_Ops;
 
     struct SignalSemaphore dwu_Lock;
     struct MinList      dwu_Openers;

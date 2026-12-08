@@ -132,6 +132,7 @@ static BOOL nvme_sector_rw(struct IORequest *io, UQUAD off64, BOOL is_write)
     ioehandle.ceh_Task = nvmeq->q_IOTask;
     ioehandle.ceh_SigSet = SIGF_SINGLE;
     ioehandle.ceh_Msg = io;
+    ioehandle.ceh_LBA = lba;
 
     if (is_write) {
         cmdio.rw.op.opcode = nvme_cmd_write;

@@ -681,69 +681,124 @@ LONG DeleteDirEntry(struct DirEntry *de, struct Globals *glob)
     return err;
 }
 
+static void fill_fib_common(struct Globals *glob, struct FileInfoBlock *fib,
+    LONG entry_type, ULONG attr, ULONG size, const UBYTE *name, ULONG name_len,
+    const struct DateStamp *date, const UBYTE *shortname, ULONG short_len)
+{
+    struct FSSuper *sb = glob->sb;
+    int copylen;
+
+    fib->fib_DirEntryType = entry_type;
+    fib->fib_Size = size;
+    fib->fib_NumBlocks = ((size + (sb->clustersize - 1))
+        >> sb->clustersize_bits) << sb->cluster_sectors_bits;
+    fib->fib_EntryType = entry_type;
+    fib->fib_DiskKey = 0xfffffffflu;
+
+    CopyMem((APTR)date, &fib->fib_Date, sizeof(struct DateStamp));
+
+    copylen = name_len <= 106 ? (int)name_len : 106;
+    fib->fib_FileName[0] = (UBYTE)copylen;
+    CopyMem((APTR)name, &fib->fib_FileName[1], copylen);
+    fib->fib_FileName[copylen + 1] = '\0';
+    D(bug("\t\tname (len %ld) %s\n", (long)copylen, fib->fib_FileName + 1));
+
+    fib->fib_Protection = 0;
+    if (attr & ATTR_READ_ONLY)
+        fib->fib_Protection |= (FIBF_DELETE | FIBF_WRITE);
+    if (attr & ATTR_ARCHIVE)
+        fib->fib_Protection |= FIBF_ARCHIVE;
+
+    fib->fib_Comment[0] = 0;
+#if DEBUG_NAMES
+    if (shortname != NULL)
+    {
+        copylen = short_len <= 78 ? (int)short_len : 78;
+        fib->fib_Comment[0] = (UBYTE)copylen;
+        CopyMem((APTR)shortname, &fib->fib_Comment[1], copylen);
+        fib->fib_Comment[copylen + 1] = '\0';
+    }
+#else
+    (void)shortname;
+    (void)short_len;
+#endif
+}
+
 LONG FillFIB(struct ExtFileLock *fl, struct FileInfoBlock *fib,
     struct Globals *glob)
 {
     struct FSSuper *sb = glob->sb;
     struct GlobalLock *gl = (fl != NULL ? fl->gl : &sb->info->root_lock);
-    struct DirHandle dh;
-    struct DirEntry de;
-    LONG result = 0;
-    int len;
+    struct DateStamp date;
+    LONG entry_type;
+    const UBYTE *shortname = NULL;
+    ULONG short_len = 0;
 
     D(bug("\tFilling FIB data.\n"));
+    memset(&date, 0, sizeof(date));
 
     if (gl == &sb->info->root_lock)
     {
         D(bug("\t\ttype: root directory\n"));
-        fib->fib_DirEntryType = ST_ROOT;
-    }
-    else if (gl->attr & ATTR_DIRECTORY)
-    {
-        D(bug("\t\ttype: directory\n"));
-        fib->fib_DirEntryType = ST_USERDIR;
+        entry_type = ST_ROOT;
+        CopyMem(&sb->volume.create_time, &date, sizeof(struct DateStamp));
     }
     else
     {
-        D(bug("\t\ttype: file\n"));
-        fib->fib_DirEntryType = ST_FILE;
-    }
+        struct DirHandle dh;
+        struct DirEntry de;
 
-    D(bug("\t\tsize: %ld\n", gl->size));
+        entry_type = (gl->attr & ATTR_DIRECTORY) ? ST_USERDIR : ST_FILE;
+        D(bug("\t\ttype: %s\n",
+            entry_type == ST_USERDIR ? "directory" : "file"));
 
-    fib->fib_Size = gl->size;
-    fib->fib_NumBlocks = ((gl->size + (sb->clustersize - 1))
-        >> sb->clustersize_bits) << sb->cluster_sectors_bits;
-    fib->fib_EntryType = fib->fib_DirEntryType;
-    fib->fib_DiskKey = 0xfffffffflu;    //fl->entry;
-
-    if (fib->fib_DirEntryType == ST_ROOT)
-        CopyMem(&sb->volume.create_time, &fib->fib_Date,
-            sizeof(struct DateStamp));
-    else
-    {
         InitDirHandle(sb, gl->dir_cluster, &dh, FALSE, glob);
-        GetDirEntry(&dh, gl->dir_entry, &de, glob);
-        ConvertFATDate(de.e.entry.write_date, de.e.entry.write_time,
-            &fib->fib_Date, glob);
+        if (GetDirEntry(&dh, gl->dir_entry, &de, glob) == 0)
+            ConvertFATDate(de.e.entry.write_date, de.e.entry.write_time,
+                &date, glob);
         ReleaseDirHandle(&dh, glob);
     }
 
-    len = gl->name[0] <= 106 ? gl->name[0] : 106;
-    CopyMem(gl->name, fib->fib_FileName, len + 1);
-    fib->fib_FileName[len + 1] = '\0';
-    D(bug("\t\tname (len %ld) %s\n", len, fib->fib_FileName + 1));
-
-    fib->fib_Protection = 0;
-    if (gl->attr & ATTR_READ_ONLY)
-        fib->fib_Protection |= (FIBF_DELETE | FIBF_WRITE);
-    if (gl->attr & ATTR_ARCHIVE)
-        fib->fib_Protection |= FIBF_ARCHIVE;
-
-    fib->fib_Comment[0] = 0;
+    D(bug("\t\tsize: %ld\n", gl->size));
 #if DEBUG_NAMES
-    CopyMem(gl->shortname, fib->fib_Comment, gl->shortname[0] + 1);
+    shortname = &gl->shortname[1];
+    short_len = gl->shortname[0];
+#endif
+    fill_fib_common(glob, fib, entry_type, gl->attr, gl->size,
+        &gl->name[1], gl->name[0], &date, shortname, short_len);
+
+    return 0;
+}
+
+LONG FillFIBFromDirEntry(struct DirEntry *de, struct FileInfoBlock *fib,
+    struct Globals *glob)
+{
+    UBYTE name[FAT_MAX_LONG_FILENAME + 2];
+    struct DateStamp date;
+    ULONG size = AROS_LE2LONG(de->e.entry.file_size);
+    ULONG attr = de->e.entry.attr;
+    ULONG len = 0;
+    const UBYTE *shortname = NULL;
+    ULONG short_len = 0;
+#if DEBUG_NAMES
+    UBYTE shortbuf[FAT_MAX_SHORT_NAME + 2];
 #endif
 
-    return result;
+    D(bug("\tFilling FIB data from dir entry.\n"));
+
+    ConvertFATDate(de->e.entry.write_date, de->e.entry.write_time,
+        &date, glob);
+    GetDirEntryShortName(de, (STRPTR)&name[1], &len, glob);
+#if DEBUG_NAMES
+    CopyMem(&name[1], &shortbuf[1], len);
+    shortname = &shortbuf[1];
+    short_len = len;
+#endif
+    GetDirEntryLongName(de, (STRPTR)&name[1], &len);
+
+    fill_fib_common(glob, fib,
+        (attr & ATTR_DIRECTORY) ? ST_USERDIR : ST_FILE,
+        attr, size, &name[1], len, &date, shortname, short_len);
+
+    return 0;
 }

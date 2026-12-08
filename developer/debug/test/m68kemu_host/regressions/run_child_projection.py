@@ -13,6 +13,8 @@ import shlex
 import subprocess  # nosec B404 - this developer test runs a selected compiler
 import tempfile
 
+from run_seglist_copy import hunk_memory_record
+
 
 def extract_function(path, name):
     source = path.read_text()
@@ -74,7 +76,7 @@ def prepare(source, output):
              'NP_Dummy', 'NP_Seglist', 'NP_FreeSeglist', 'NP_Entry', 'NP_Input',
              'NP_Output', 'NP_CloseInput', 'NP_CloseOutput', 'NP_Error',
              'NP_CloseError', 'NP_CurrentDir', 'NP_StackSize', 'NP_Name',
-             'NP_Priority', 'NP_HomeDir', 'NP_Cli', 'NP_ExitCode', 'NP_ExitData',
+             'NP_Priority', 'NP_HomeDir', 'NP_Cli', 'NP_WindowPtr', 'NP_ExitCode', 'NP_ExitData',
              'NP_UserData', 'GSLI_Dummy', 'GSLI_68KHUNK', 'GSLI_68KRELOCS', 'NT_PROCESS',
              'MEMF_ANY', 'MEMB_CLEAR', 'MEMF_CLEAR')
     constants = []
@@ -161,7 +163,7 @@ def prepare(source, output):
         relocs.append(found[0])
     if not all(part.isascii() for part in relocs):
         raise ValueError(f'{doshunks}: the relocation list is not plain ASCII')
-    (output / 'relocs.inc').write_text('\n'.join(relocs) + '\n')
+    (output / 'relocs.inc').write_text('\n'.join(relocs + [hunk_memory_record()]) + '\n')
 
     def sha(p):
         return hashlib.sha256(p.read_bytes()).hexdigest()

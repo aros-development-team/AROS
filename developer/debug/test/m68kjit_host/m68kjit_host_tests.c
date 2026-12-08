@@ -25,6 +25,8 @@
     nothing done, an empty host log); direct divisors still divide.
 */
 
+#define _POSIX_C_SOURCE 200809L
+
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -87,6 +89,7 @@ struct Host
     int stop_armed;
     struct M68KEngCPU *probe_cpu;          /* engine calls tried from a callback */
     LONG probe_get_reg, probe_run;
+    struct M68KEngFPUState *probe_fpu;
 };
 
 static int in_custom(ULONG a) { return (a & 0xFFF000u) == 0xDFF000u; }
@@ -119,6 +122,11 @@ static void probe_engine(struct Host *h)
         x.size_of = sizeof(x);
         h->probe_get_reg = ops->get_reg(h->probe_cpu, R_D(0), &v);
         h->probe_run = ops->run(h->probe_cpu, 1, &x);
+        if (h->probe_fpu)
+        {
+            CHECK(ops->fpu_get_state(h->probe_cpu, h->probe_fpu) == M68KENG_ERR_STATE);
+            CHECK(ops->fpu_set_state(h->probe_cpu, h->probe_fpu) == M68KENG_ERR_STATE);
+        }
     }
 }
 
@@ -496,9 +504,11 @@ static void t_discovery(void)
     CHECK(M68KJit_GetEngineTable(1) == ops);
     CHECK(M68KJit_GetEngineTable(0) == NULL);
     CHECK(M68KJit_GetEngineTable(2) == NULL);
-    CHECK(ops->size_of >= M68KENG_V1_SIZE_OPS);
-    CHECK(ops->abi_major == 1 && ops->abi_minor == 0);
-    CHECK(ops->caps == M68KENG_CAP_BASE);
+    CHECK(ops->size_of >= M68KENG_V11_SIZE_OPS);
+    CHECK(ops->abi_major == 1 && ops->abi_minor == M68KENG_ABI_MINOR_FPU);
+    CHECK(ops->caps == (M68KENG_CAP_BASE | M68KENG_CAP_FPU));
+    if (ops->size_of >= M68KENG_V11_SIZE_OPS)
+        CHECK(ops->fpu_profile == M68KENG_FPU_PROFILE_68040);
     CHECK(ops->max_block_insns == 64);
     CHECK(ops->max_block_insns >= 1 && ops->max_block_insns <= M68KENG_MAX_BLOCK_INSNS);
     CHECK(ops->name != NULL && ops->name[0] != 0);
@@ -613,6 +623,342 @@ static void t_sizes(void)
     CHECK(try_create(&hp.s, &mpp.m, 0) == M68KENG_OK);
     CHECK(try_create(&h.services, &h.map, M68KENG_CAP_BASE) == M68KENG_OK);
     free(h.mem);
+}
+
+static void t_fpu_profile(void)
+{
+    struct Host h;
+    struct M68KEngHost hs;
+    struct M68KEngHost *old_host = malloc(M68KENG_V1_SIZE_HOST);
+    struct M68KEngExit old_exit;
+    struct M68KEngDomain *d = NULL;
+    struct M68KEngCPU *c = NULL;
+    const ULONG fpu = M68KENG_CAP_BASE | M68KENG_CAP_FPU;
+
+    CHECK(old_host != NULL);
+    if (old_host)
+    {
+        host_init(&h, 0x1000, 0);
+        hs = h.services;
+        hs.size_of = M68KENG_V1_SIZE_HOST;
+        hs.abi_minor = M68KENG_ABI_MINOR_BASE;
+        memcpy(old_host, &hs, M68KENG_V1_SIZE_HOST);
+        old_exit.size_of = M68KENG_V1_SIZE_EXIT;
+        h.mem[0] = 0x70; h.mem[1] = 42; /* MOVEQ #42,D0 */
+        h.mem[2] = 0xF2; h.mem[4] = 0xB0; /* F-line */
+
+        const LONG create_rc = ops->domain_create(old_host, &h, &h.map, M68KENG_CAP_BASE, &d);
+        CHECK(create_rc == M68KENG_OK && d != NULL);
+        if (d)
+        {
+            CHECK(ops->cpu_create(d, NULL, &c) == M68KENG_OK && c != NULL);
+            if (c)
+            {
+                const LONG run_rc = ops->run(c, 16, &old_exit);
+                CHECK(run_rc == M68KENG_OK && old_exit.size_of == M68KENG_V1_SIZE_EXIT &&
+                      old_exit.reason == M68KENG_STOP_EXCEPTION && old_exit.vector == 11 &&
+                      old_exit.pc == 2 && old_exit.retired == 1 && reg(c, R_D(0)) == 42);
+                CHECK(ops->cpu_destroy(c) == M68KENG_OK);
+            }
+            CHECK(ops->domain_destroy(d) == M68KENG_OK);
+        }
+
+        CHECK(try_create(old_host, &h.map, fpu) == M68KENG_ERR_VERSION);
+        hs.abi_minor = M68KENG_ABI_MINOR_FPU;
+        memcpy(old_host, &hs, M68KENG_V1_SIZE_HOST);
+        CHECK(try_create(old_host, &h.map, fpu) == M68KENG_ERR_SIZE);
+        CHECK(try_create(old_host, &h.map, M68KENG_CAP_BASE) == M68KENG_OK);
+        CHECK(try_create(&h.services, &h.map, fpu) == M68KENG_ERR_CAPS);
+        h.services.fpu_profile = M68KENG_FPU_PROFILE_68040;
+        h.services.size_of = M68KENG_V11_SIZE_HOST - 1;
+        CHECK(try_create(&h.services, &h.map, fpu) == M68KENG_ERR_SIZE);
+        h.services.size_of = M68KENG_V11_SIZE_HOST;
+        CHECK(try_create(&h.services, &h.map, fpu) == M68KENG_OK);
+        CHECK(try_create(&h.services, &h.map, M68KENG_CAP_FPU) == M68KENG_ERR_CAPS);
+        CHECK(try_create(&h.services, &h.map, M68KENG_CAP_BASE) == M68KENG_OK);
+        h.services.fpu_profile = 0xFFFFFFFFUL;
+        CHECK(try_create(&h.services, &h.map, fpu) == M68KENG_ERR_CAPS);
+        free(h.mem);
+    }
+    free(old_host);
+}
+
+/* The offered profile: a domain created for BASE | FPU executes FPU
+   instructions in run() and fpu_step(); a BASE domain of the same engine
+   keeps the LC040 Line-F stop. */
+static void t_fpu_profile_domain(void)
+{
+    struct Host h;
+    struct M68KEngDomain *d[2] = {NULL, NULL};
+    struct M68KEngCPU *c[2] = {NULL, NULL};
+    const ULONG caps[2] = {M68KENG_CAP_BASE, M68KENG_CAP_BASE | M68KENG_CAP_FPU};
+
+    host_init(&h, 0x2000, 0);
+    h.services.fpu_profile = M68KENG_FPU_PROFILE_68040;
+    h.mem[0x1000] = 0x70; h.mem[0x1001] = 42;           /* MOVEQ #42,D0 */
+    h.mem[0x1002] = 0xF2; h.mem[0x1004] = 0x00; h.mem[0x1005] = 0x80; /* FMOVE.X FP0,FP1 */
+    h.mem[0x1006] = 0xA0;                               /* A-line */
+    for (unsigned i = 0; i < 2; i++)
+    {
+        struct M68KEngExit x;
+        struct M68KEngFPUStep step;
+
+        CHECK(ops->domain_create(&h.services, &h, &h.map, caps[i], &d[i]) == M68KENG_OK && d[i]);
+        if (!d[i])
+            continue;
+        CHECK(ops->cpu_create(d[i], NULL, &c[i]) == M68KENG_OK && c[i]);
+        if (!c[i])
+            continue;
+        set(c[i], M68KENG_REG_PC, 0x1000);
+        memset(&x, 0, sizeof(x));
+        x.size_of = sizeof(x);
+        CHECK(ops->run(c[i], 16, &x) == M68KENG_OK);
+        if (i)
+            CHECK(x.reason == M68KENG_STOP_ALINE && x.retired == 2 && x.pc == 0x1006);
+        else
+            CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 11 && x.retired == 1 && x.pc == 0x1002);
+        memset(&step, 0, sizeof(step));
+        step.size_of = sizeof(step);
+        step.pc = 0x1002;
+        step.sr = 0x2000;
+        step.opcode = 0xF200;
+        step.extension = 0x0080;
+        CHECK(ops->fpu_step(c[i], &step) == (i ? M68KENG_OK : M68KENG_ERR_UNSUPPORTED));
+        CHECK(!i || step.next_pc == 0x1006);
+        CHECK(ops->cpu_destroy(c[i]) == M68KENG_OK);
+    }
+    for (unsigned i = 0; i < 2; i++)
+        if (d[i])
+            CHECK(ops->domain_destroy(d[i]) == M68KENG_OK);
+    free(h.mem);
+}
+
+static const struct M68KEngFPUState fpu_reset =
+{
+    .size_of = M68KENG_FPU_V1_SIZE_STATE,
+    .version = M68KENG_FPU_STATE_V1,
+    .internal_version = M68KENG_FPU_INTERNAL_V1
+};
+
+/* What a new CPU holds and FRESTORE of a null frame produces: the 68040
+   reset image, quiet NaNs with every significand bit set. */
+#define FPU_NAN {0x7FFF, 0x7FFF, 0x7FFF, 0x7FFF, 0x7FFF, 0x7FFF, 0x7FFF, 0x7FFF}
+static const struct M68KEngFPUState fpu_fresh =
+{
+    .size_of = M68KENG_FPU_V1_SIZE_STATE,
+    .version = M68KENG_FPU_STATE_V1,
+    .internal_version = M68KENG_FPU_INTERNAL_V1,
+    .fp_significand = {UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX,
+                       UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX},
+    .fp_sign_exp = FPU_NAN
+};
+#undef FPU_NAN
+
+static void expect_fpu(struct M68KEngCPU *cpu, const struct M68KEngFPUState *want)
+{
+    struct FPUStatePlus
+    {
+        UQUAD head;
+        struct M68KEngFPUState state;
+        UBYTE tail[12];
+    } buf;
+    const UBYTE *bytes = (const UBYTE *)&buf;
+    const size_t start = offsetof(struct FPUStatePlus, state);
+    size_t i;
+
+    memset(&buf, 0xA5, sizeof(buf));
+    buf.state.size_of = sizeof(buf) - start;
+    CHECK(ops->fpu_get_state(cpu, &buf.state) == M68KENG_OK);
+    CHECK(buf.head == UINT64_C(0xA5A5A5A5A5A5A5A5));
+    CHECK(buf.state.size_of == sizeof(buf) - start);
+    for (i = start + M68KENG_FPU_V1_SIZE_STATE; i < sizeof(buf); i++)
+        CHECK(bytes[i] == 0xA5);
+    CHECK(buf.state.version == want->version && buf.state.internal_version == want->internal_version &&
+          buf.state.internal_size == want->internal_size);
+    for (i = 0; i < 8; i++)
+    {
+        CHECK(buf.state.fp_significand[i] == want->fp_significand[i]);
+        CHECK(buf.state.fp_sign_exp[i] == want->fp_sign_exp[i]);
+    }
+    CHECK(buf.state.fpcr == want->fpcr && buf.state.fpsr == want->fpsr && buf.state.fpiar == want->fpiar);
+}
+
+static void t_fpu_state(void)
+{
+    static const struct M68KEngFPUState pattern =
+    {
+        .size_of = M68KENG_FPU_V1_SIZE_STATE,
+        .version = M68KENG_FPU_STATE_V1,
+        .internal_version = M68KENG_FPU_INTERNAL_V1,
+        /* Signed zeros, low extended precision bits, infinities, small
+           significand and distinct NaN payloads, kept as raw bits. */
+        .fp_significand = {0, 0, UINT64_C(0x8000000000000008), UINT64_C(0x8000000000000000),
+                           UINT64_C(0x8000000000000000), 1, UINT64_C(0xC0123456789ABCDE),
+                           UINT64_C(0x80123456789ABCDF)},
+        .fp_sign_exp = {0, 0x8000, 0x3FFF, 0x7FFF, 0xFFFF, 0, 0x7FFF, 0xFFFF},
+        .fpcr = 0x12345678, .fpsr = 0x89ABCDEF, .fpiar = 0xFEDCBA98
+    };
+    const UWORD line_f[] = {0x702A, 0xF200, 0};  /* MOVEQ #42,D0; F-line */
+    const UWORD read_data[] = {0x3010};          /* MOVE.W (A0),D0 */
+    const UWORD loop[] = {0x60FE};               /* BRA.S to self */
+    struct M68KEngFPUState in, saved;
+    struct M68KEngExit x;
+    struct M m;
+
+    /* A short table or missing operations fail the test before any tail call. */
+    CHECK(ops->size_of >= M68KENG_V11_SIZE_FPU_OPS);
+    if (ops->size_of < M68KENG_V11_SIZE_FPU_OPS)
+        return;
+    CHECK(ops->fpu_get_state && ops->fpu_set_state);
+    if (!ops->fpu_get_state || !ops->fpu_set_state)
+        return;
+    if (!m_open(&m, MIB, 0, 0))
+    {
+        CHECK(0);
+        m_close(&m);
+        return;
+    }
+
+    expect_fpu(m.c, &fpu_fresh);
+    CHECK(ops->fpu_set_state(m.c, &pattern) == M68KENG_OK);
+    in = fpu_reset;
+    CHECK(ops->fpu_get_state(NULL, &in) == M68KENG_ERR_ARG);
+    CHECK(ops->fpu_get_state(m.c, NULL) == M68KENG_ERR_ARG);
+    CHECK(ops->fpu_set_state(NULL, &fpu_reset) == M68KENG_ERR_ARG);
+    CHECK(ops->fpu_set_state(m.c, NULL) == M68KENG_ERR_ARG);
+    in.size_of--;
+    memcpy(&saved, &in, sizeof(in));
+    CHECK(ops->fpu_get_state(m.c, &in) == M68KENG_ERR_SIZE);
+    CHECK(memcmp(&in, &saved, sizeof(in)) == 0);
+    CHECK(ops->fpu_set_state(m.c, &in) == M68KENG_ERR_SIZE);
+    in.size_of = sizeof(in);
+    in.version++;
+    CHECK(ops->fpu_set_state(m.c, &in) == M68KENG_ERR_VERSION);
+    in.version--;
+    in.internal_version++;
+    CHECK(ops->fpu_set_state(m.c, &in) == M68KENG_ERR_VERSION);
+    in.internal_version--;
+    in.internal_size++;
+    CHECK(ops->fpu_set_state(m.c, &in) == M68KENG_ERR_SIZE);
+    expect_fpu(m.c, &pattern);
+
+    x = one(&m, loop, 1, 1);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.retired == 1);
+    m.h.map.generation++;
+    x = one(&m, line_f, 3, 16);
+    CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 11 &&
+          x.pc == L_ENTRY + 2 && x.retired == 1 && reg(m.c, R_D(0)) == 42);
+    expect_fpu(m.c, &pattern);
+
+    CHECK(ops->cpu_create(m.d, &m, &m.nested) == M68KENG_OK);
+    if (m.nested)
+    {
+        struct M68KEngFPUState outer = pattern;
+
+        expect_fpu(m.nested, &fpu_fresh);
+        put32(&m, L_HOOK + 8, L_HOOK_CODE);
+        put16(&m, L_HOOK_CODE, 0x7007);      /* MOVEQ #7,D0 */
+        put16(&m, L_HOOK_CODE + 2, 0x4E75);  /* RTS */
+        set(m.c, R_A(0), L_HOOK);
+        set(m.c, R_A(7), L_STACK);
+        for (unsigned i = 0; i < 2; i++)
+        {
+            outer.fp_significand[2]++;
+            outer.fpcr++;
+            CHECK(ops->fpu_set_state(m.c, &outer) == M68KENG_OK);
+            saved.size_of = M68KENG_FPU_V1_SIZE_STATE;
+            CHECK(ops->fpu_get_state(m.c, &saved) == M68KENG_OK);
+            CHECK(ops->fpu_set_state(m.nested, &saved) == M68KENG_OK);
+            CHECK(call_hook(&m, m.c) == 7);
+            expect_fpu(m.nested, &outer);
+            CHECK(ops->fpu_set_state(m.nested, &pattern) == M68KENG_OK);
+            expect_fpu(m.c, &outer);
+        }
+
+        /* A leaf call cannot snapshot either CPU while the domain is busy. */
+        in = fpu_reset;
+        memcpy(&saved, &in, sizeof(in));
+        m.h.probe_cpu = m.nested;
+        m.h.probe_fpu = &in;
+        add_range(&m.h, L_DATA, L_DATA + 2, M68KENG_RANGE_READ_HOST);
+        m.h.map.generation++;
+        set(m.c, R_A(0), L_DATA);
+        x = one(&m, read_data, 1, 16);
+        CHECK(ended(&x) && x.retired == 1 && m.h.nlog == 1);
+        m.h.probe_cpu = NULL;
+        m.h.probe_fpu = NULL;
+        CHECK(memcmp(&in, &saved, sizeof(in)) == 0);
+        expect_fpu(m.nested, &pattern);
+
+        /* Reuse the slot for an invocation without an outer FP context. */
+        CHECK(ops->fpu_set_state(m.nested, &fpu_reset) == M68KENG_OK);
+        CHECK(reg(m.nested, R_D(0)) == 7 && reg(m.nested, M68KENG_REG_PC) == NEST_SENTINEL);
+        set(m.c, R_A(0), L_HOOK);
+        CHECK(call_hook(&m, m.c) == 7);
+        expect_fpu(m.nested, &fpu_reset);
+        expect_fpu(m.c, &outer);
+    }
+    m_close(&m);
+}
+
+static void t_fpu_dispatch(void)
+{
+    const UWORD program[] = {0x702A, 0xF200, 0x0080, 0xF200, 0x0100, 0x4E71};
+    struct M68KEngFPUState want = fpu_reset;
+    struct M68KEngFPUStep step =
+    {
+        .size_of = sizeof(step), .pc = L_ENTRY + 6, .sr = 0x8000,
+        .opcode = 0xF200, .next_pc = 0xABCDEF00
+    };
+    struct M68KEngExit x;
+    struct M m;
+
+    if (!m_open(&m, MIB, 0, 0))
+    {
+        CHECK(0);
+        m_close(&m);
+        return;
+    }
+
+    CHECK(ops->fpu_step(m.c, &step) == M68KENG_ERR_UNSUPPORTED);
+    CHECK(step.next_pc == 0xABCDEF00);
+    x = one(&m, program, sizeof(program) / sizeof(*program), 2);
+    CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 11 && x.retired == 1);
+    expect_fpu(m.c, &fpu_fresh);
+
+    /* Zero registers in place of the reset NaNs, so FP0 moves +0. */
+    CHECK(ops->fpu_set_state(m.c, &want) == M68KENG_OK);
+    m68kjit_test_enable_fpu(m.d);
+    x = one(&m, program, sizeof(program) / sizeof(*program), 2);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.retired == 2 && x.pc == step.pc);
+    CHECK(reg(m.c, R_D(0)) == 42 && reg(m.c, M68KENG_REG_PC) == step.pc);
+    want.fpsr = 0x04000000;  /* FMOVE of positive zero */
+    want.fpiar = L_ENTRY + 2;
+    expect_fpu(m.c, &want);
+
+    add_range(&m.h, step.pc + 2, step.pc + 4, M68KENG_RANGE_READ_HOST);
+    m.h.map.generation++;
+    x.size_of = sizeof(x);
+    CHECK(ops->run(m.c, 2, &x) == M68KENG_OK);
+    CHECK(x.reason == M68KENG_STOP_UNSUPPORTED && x.retired == 0 &&
+          x.pc == step.pc && m.h.nlog == 0);
+    expect_fpu(m.c, &want);
+
+    step.size_of = M68KENG_FPU_V1_SIZE_STEP - 1;
+    CHECK(ops->fpu_step(m.c, &step) == M68KENG_ERR_SIZE);
+    step.size_of = sizeof(step);
+    step.extension = 0x0026; /* FSCALE FP0,FP0 requires FPSP support. */
+    CHECK(ops->fpu_step(m.c, &step) == M68KENG_ERR_UNSUPPORTED);
+    CHECK(step.next_pc == 0xABCDEF00);
+    expect_fpu(m.c, &want);
+
+    step.extension = 0x0100;
+    CHECK(ops->fpu_step(m.c, &step) == M68KENG_OK);
+    CHECK(step.next_pc == step.pc + 4 && step.sr == 0x8000 && !m.h.nlog);
+    CHECK(reg(m.c, M68KENG_REG_PC) == step.pc && reg(m.c, R_D(0)) == 42);
+    want.fpiar = step.pc;
+    expect_fpu(m.c, &want);
+    m_close(&m);
 }
 
 /* ---- 3. allocation failure ---------------------------------------------------- */
@@ -2410,7 +2756,23 @@ static void t_div_host_read(void)
     m_close(&m);
 }
 
-int main(void)
+#include "regressions/test_fpu_fmove.c"
+#include "regressions/test_fpu_round.c"
+#include "regressions/test_fpu_arith.c"
+#include "regressions/test_fpu_cond.c"
+#include "regressions/test_fpu_fmovem.c"
+#include "regressions/test_fpu_misc.c"
+#include "regressions/test_fpu_exc.c"
+
+static void check_fmove(void)
+{
+    group("fpu-dispatch", t_fpu_dispatch);
+    group("fpu-exact", t_fpu_exact);
+    group("fpu-bus", t_fpu_bus);
+    group("fpu-control", t_fpu_control);
+}
+
+int main(int argc, char **argv)
 {
     ops = M68KJit_GetEngineTable(M68KENG_ABI_MAJOR);
     if (!ops)
@@ -2423,8 +2785,82 @@ int main(void)
         printf("SKIP: no code generator for this processor (%s): AArch64 Darwin or Linux, x86_64 or riscv64 Linux\n", mj_tr_exec_memory_kind());
         return 1;
     }
+    if (argc == 2 && strcmp(argv[1], "--fpu-fmove") == 0)
+    {
+        check_fmove();
+        return failures ? 1 : 0;
+    }
+    if (argc == 3 && strcmp(argv[1], "--fpu-round") == 0)
+    {
+        fpu_vectors_path = argv[2];
+        group("fpu-round-vectors", t_fpu_round_vectors);
+        group("fpu-round-boundaries", t_fpu_round_boundaries);
+        printf("m68kjit FMOVE rounding: %u checks, %u failed\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+    if (argc == 3 && strcmp(argv[1], "--fpu-arith") == 0)
+    {
+        fpu_arith_vectors_path = argv[2];
+        group("fpu-arith-vectors", t_fpu_arith_vectors);
+        group("fpu-arith-ea", t_fpu_arith_ea);
+        group("fpu-arith-boundaries", t_fpu_arith_boundaries);
+        group("fpu-arith-decline", t_fpu_arith_decline);
+        printf("m68kjit FPU arithmetic: %u checks, %u failed\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+    if (argc == 3 && strcmp(argv[1], "--fpu-muldiv") == 0)
+    {
+        fpu_arith_vectors_path = argv[2];
+        group("fpu-muldiv-vectors", t_fpu_muldiv_vectors);
+        group("fpu-muldiv-ea", t_fpu_muldiv_ea);
+        group("fpu-muldiv-decline", t_fpu_muldiv_decline);
+        printf("m68kjit FPU multiply/divide/square root: %u checks, %u failed\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+    if (argc == 3 && strcmp(argv[1], "--fpu-cond") == 0)
+    {
+        fpu_cond_vectors_path = argv[2];
+        group("fpu-condition-vectors", t_fpu_cond_vectors);
+        group("fpu-condition-flow", t_fpu_cond_flow);
+        group("fpu-condition-ea", t_fpu_cond_ea);
+        group("fpu-condition-decode", t_fpu_cond_decode);
+        printf("m68kjit FPU conditions: %u checks, %u failed\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+    if (argc == 3 && strcmp(argv[1], "--fpu-fmovem") == 0)
+    {
+        fpu_fmovem_vectors_path = argv[2];
+        group("fpu-fmovem-vectors", t_fpu_fmovem_vectors);
+        group("fpu-fmovem-fault", t_fpu_fmovem_fault);
+        group("fpu-fmovem-decode", t_fpu_fmovem_decode);
+        group("fpu-null-frame", t_fpu_null_frame);
+        printf("m68kjit FMOVEM and null frames: %u checks, %u failed\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+    if (argc == 3 && strcmp(argv[1], "--fpu-misc") == 0)
+    {
+        fpu_arith_vectors_path = argv[2];
+        group("fpu-misc-vectors", t_fpu_misc_vectors);
+        group("fpu-misc-ea", t_fpu_misc_ea);
+        group("fpu-misc-exceptions", t_fpu_misc_exceptions);
+        group("fpu-misc-fpsp", t_fpu_misc_fpsp);
+        printf("m68kjit FPU miscellaneous operations: %u checks, %u failed\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "--fpu-exc") == 0)
+    {
+        group("fpu-enabled-exceptions", t_fpu_exceptions);
+        group("fpu-exception-access", t_fpu_exception_access);
+        group("fpu-profile-declines", t_fpu_profile_declines);
+        printf("m68kjit FPU exceptions: %u checks, %u failed\n", checks, failures);
+        return failures ? 1 : 0;
+    }
     group("discovery", t_discovery);                 /* 1 */
     group("size-and-version", t_sizes);              /* 2 */
+    group("fpu-profile", t_fpu_profile);
+    group("fpu-profile-domain", t_fpu_profile_domain);
+    group("fpu-state", t_fpu_state);
+    check_fmove();
     group("allocation-failure", t_alloc_failure);    /* 3 */
     group("lifecycle-and-leaks", t_lifecycle);       /* 4 */
     group("registers", t_registers);                 /* 5 */

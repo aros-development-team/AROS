@@ -44,6 +44,12 @@
                 segments and relocates them again. The table lives as long
                 as the seglist. Not answered on 68k, where the segments run
                 where they were loaded.
+            GSLI_68KHUNKMEM (const struct HunkMemTable **) - the requested
+                guest memory type of each segment in seglist order. See
+                dos/doshunks.h for the flag bits. The read-only table lives
+                as long as the seglist. Answered independently of the
+                relocation table, on non-68k hosts when DOS kept the
+                requirements for the seglist.
 
     RESULT
         returns number of tags acknowledged.
@@ -113,6 +119,19 @@
                             IPTR *storage = (IPTR *)tag->ti_Data;
                             *storage = (IPTR)&((struct HunkSegNode *)segfound)->hsn_Relocs;
                             count++;
+                        }
+                        break;
+
+                    case GSLI_68KHUNKMEM:
+                        if ((tag->ti_Data) && (segfound->ln_Type == SEGTYPE_HUNK))
+                        {
+                            const struct HunkMemTable *memory = &((struct HunkSegNode *)segfound)->hsn_Memory;
+
+                            if (memory->hmt_Requirements)
+                            {
+                                *(const struct HunkMemTable **)tag->ti_Data = memory;
+                                count++;
+                            }
                         }
                         break;
 #endif

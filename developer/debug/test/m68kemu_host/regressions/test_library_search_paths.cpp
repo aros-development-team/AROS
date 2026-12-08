@@ -1,8 +1,8 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    Path-aware host regression test for M68KEmu_LoadM68KLibrary():
-    verifies search-path order (CurrentDir, CurrentDir/Libs, PROGDIR:,
+    Path-aware host regression test for OpenLibrary and M68KEmu_LoadM68KLibrary():
+    verifies native projections and disk search order (CurrentDir, CurrentDir/Libs, PROGDIR:,
     PROGDIR:Libs, LIBS68K:, SYS:Libs68k/, LIBS:m68k/, LIBS:), direct volume
     paths, native ELF rejection, pr_WindowPtr requester suppression, and
     IoErr() preservation across success and failure paths.
@@ -23,6 +23,7 @@ using UWORD = uint16_t;
 using WORD = int16_t;
 using ULONG = uint32_t;
 using LONG = int32_t;
+using IPTR = uintptr_t;
 using BPTR = uintptr_t;
 using APTR = void *;
 using STRPTR = char *;
@@ -75,7 +76,9 @@ struct OpenHandle
     bool closed = false;
 };
 
-struct M68KEmuContext
+#include "library_record_fixture.h"
+
+struct M68KEmuContext : LibraryRecordFixture
 {
     std::vector<UBYTE> storage = std::vector<UBYTE>(ARENA);
     UBYTE *mem = storage.data();
@@ -84,9 +87,9 @@ struct M68KEmuContext
     ULONG m68k_sysbase = 0xF000;
     bool trace_calls = false, low_guard = false;
     M68KTaskState task;
-    struct { char name[64]; ULONG base, reopen; } m68klibs[16] = {};
-    UWORD num_m68klibs = 0;
-    UWORD reserved_m68klibs = 0;   /* used by the loader where library inits reserve slots */
+    struct { char name[64]; ULONG m68k_addr; } libs[4] = {};
+    UWORD num_libs = 0;
+    unsigned socket_opens = 0;
 
     /* Virtual DOS and recording state */
     ULONG heap = HEAP_BASE;
@@ -287,6 +290,74 @@ static ULONG M68KEmu_LoadHunksFromMemory(M68KEmuContext *ctx, UBYTE *data, LONG 
 
 #include "library_loading.inc"
 
+/* Small native catalogue. The production resolver chooses and caches its bases. */
+struct M68KThunkEntry { UWORD lvo; };
+struct M68KLibThunkSet { const char *name; const M68KThunkEntry *thunks; ULONG count; };
+static const M68KLibThunkSet m68kemu_all_gen_libs[] = {
+    {"diskfont.library", nullptr, 0}, {"intuition.library", nullptr, 0}
+};
+static const ULONG m68kemu_all_gen_libs_count = sizeof(m68kemu_all_gen_libs) / sizeof(*m68kemu_all_gen_libs);
+static const M68KLibThunkSet m68kemu_wb_lib = {"workbench.library", nullptr, 0};
+static const M68KLibThunkSet m68kemu_rexx_lib = {"rexxsyslib.library", nullptr, 0};
+static const M68KLibThunkSet m68kemu_math_libs[] = {{"mathffp.library", nullptr, 0}};
+static const ULONG m68kemu_math_libs_count = 1;
+
+#define EMPTY_THUNK_TABLE(name) \
+    static const M68KThunkEntry *const name = nullptr; \
+    static const ULONG name##_count = 0
+EMPTY_THUNK_TABLE(m68kemu_thunks_intuition_manual);
+EMPTY_THUNK_TABLE(m68kemu_thunks_graphics_manual);
+EMPTY_THUNK_TABLE(m68kemu_thunks_gadtools_manual);
+EMPTY_THUNK_TABLE(m68kemu_thunks_diskfont_manual);
+EMPTY_THUNK_TABLE(m68kemu_thunks_keymap_manual);
+EMPTY_THUNK_TABLE(m68kemu_thunks_utility_manual);
+EMPTY_THUNK_TABLE(m68kemu_icon_manual);
+EMPTY_THUNK_TABLE(m68kemu_thunks_locale_manual);
+EMPTY_THUNK_TABLE(m68kemu_cx_manual);
+EMPTY_THUNK_TABLE(m68kemu_thunks_cybergraphics_manual);
+EMPTY_THUNK_TABLE(m68kemu_datatypes_manual);
+#undef EMPTY_THUNK_TABLE
+
+static ULONG M68KEmu_SetupLibBase(M68KEmuContext *ctx, UWORD id, const char *name, UWORD,
+                                const M68KThunkEntry *, ULONG, const M68KThunkEntry *, ULONG)
+{
+    CHECK(id == ctx->num_libs && id < sizeof(ctx->libs) / sizeof(*ctx->libs), "projection slot fits");
+    ULONG base = M68KEmu_HeapAlloc(ctx, 64, 0);
+    std::snprintf(ctx->libs[id].name, sizeof(ctx->libs[id].name), "%s", name);
+    ctx->libs[id].m68k_addr = base;
+    ++ctx->num_libs;
+    m68k_write16(ctx, base + M68K_LIB_VERSION, 34);
+    return base;
+}
+
+static ULONG m68k_socket_open(M68KEmuContext *ctx, const char *name)
+{
+    return M68KEmu_SetupLibBase(ctx, ctx->num_libs, name, 0, nullptr, 0, nullptr, 0);
+}
+
+static BOOL m68k_socket_task_open(M68KEmuContext *ctx)
+{
+    ++ctx->socket_opens;
+    return TRUE;
+}
+
+static ULONG m68k_open_class_library(M68KEmuContext *, const char *, ULONG) { return 0; }
+
+struct TestCPU { const char *name; ULONG version; };
+#define THUNK_PTR(n) (static_cast<TestCPU *>(cpu)->name)
+#define THUNK_D(n) (static_cast<TestCPU *>(cpu)->version)
+#define THUNK_A(n) (ctx->m68k_sysbase)
+#include "open_library.inc"
+#undef THUNK_A
+#undef THUNK_D
+#undef THUNK_PTR
+
+static IPTR guest_open_library(M68KEmuContext &ctx, const char *name, ULONG version)
+{
+    TestCPU cpu{name, version};
+    return thunk_exec_OpenLibrary(&ctx, &cpu);
+}
+
 static void check_all_closed_and_quiet(const M68KEmuContext &ctx, APTR expected_win)
 {
     CHECK(process.pr_WindowPtr == expected_win, "pr_WindowPtr restored after load");
@@ -341,6 +412,55 @@ int main()
         "LIBS:m68k/foo.library",
         "LIBS:foo.library"
     };
+
+    struct { const char *path; const char *basename; bool path_first; } projected[] = {
+        {"LIBS:diskfont.library", "diskfont.library", false},
+        {"libs:intuition.library", "intuition.library", true},
+        {"SYS:Libs/diskfont.library", "diskfont.library", false},
+        {"sys:lIbS/diskfont.library", "diskfont.library", true},
+        {"LIBS:bsdsocket.library", "bsdsocket.library", false}
+    };
+    for (const auto &alias : projected)
+    {
+        std::string title = std::string("projected library at ") + alias.path;
+        run_test(title.c_str(), [&] {
+            M68KEmuContext ctx; active = &ctx;
+            ctx.vfs[alias.path] = {FileKind::NativeElf};
+            const char *first = alias.path_first ? alias.path : alias.basename;
+            const char *second = alias.path_first ? alias.basename : alias.path;
+            IPTR base = guest_open_library(ctx, first, 34);
+            CHECK(base != 0, "first open resolves the projected base");
+            CHECK(guest_open_library(ctx, second, 34) == base, "path and bare name share one base");
+            CHECK(guest_open_library(ctx, alias.path, 35) == 0, "path honors the minimum version");
+            CHECK(ctx.num_libs == 1 && ctx.num_m68klibs == 0, "one projected library");
+            CHECK(ctx.probed_paths.empty(), "projected name needs no disk probe");
+            if (!std::strcmp(alias.basename, "bsdsocket.library"))
+                CHECK(ctx.socket_opens == 2, "path alias opens the socket stack for the task");
+        });
+    }
+
+    for (const char *path : {"LIBS:x.library", "PROGDIR:Libs/x.library"})
+    {
+        std::string title = std::string("guest library at ") + path;
+        run_test(title.c_str(), [&] {
+            M68KEmuContext ctx; active = &ctx;
+            ctx.vfs[path] = {FileKind::Hunk, 42};
+            IPTR base = guest_open_library(ctx, path, 34);
+            CHECK(base != 0 && ctx.num_m68klibs == 1, "loaded a 68k library");
+            CHECK(ctx.loaded_path == path, "loaded the requested file");
+            CHECK(m68k_read16(&ctx, static_cast<ULONG>(base) + M68K_LIB_VERSION) == 42,
+                  "base carries the hunk resident version");
+            check_paths_eq(ctx.probed_paths, {path}, "only the original explicit path is probed");
+        });
+    }
+
+    run_test("missing path through OpenLibrary", [&] {
+        M68KEmuContext ctx; active = &ctx;
+        const char *path = "PROGDIR:Libs/missing.library";
+        CHECK(guest_open_library(ctx, path, 0) == 0, "missing path returns zero");
+        CHECK(ctx.num_libs == 0 && ctx.num_m68klibs == 0, "no library was registered");
+        check_paths_eq(ctx.probed_paths, {path}, "only the original missing path is probed");
+    });
 
     /* 1. Direct explicit volume/assign path controls */
     run_test("direct volume path found (1 probe, no double-colon fallback)", [&] {

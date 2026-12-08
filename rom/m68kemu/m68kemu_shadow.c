@@ -16,8 +16,10 @@
 #include <stddef.h>
 
 #include <intuition/intuition.h>
+#include <intuition/intuitionbase.h>
 #include <intuition/screens.h>
 #include <graphics/displayinfo.h>
+#include <graphics/gfxbase.h>
 #include <libraries/asl.h>
 #include "m68kemu_intern.h"
 #include "m68kemu_offsets.h"
@@ -28,7 +30,7 @@ extern ULONG shadow_register(struct M68KEmuContext *ctx, ULONG m68k_addr, void *
 extern void *shadow_lookup(struct M68KEmuContext *ctx, ULONG m68k_addr);
 extern void  shadow_remove(struct M68KEmuContext *ctx, ULONG m68k_addr);
 
-/* ── Generated layout tables (297 structs, 3169 fields) ── */
+/* ── Generated layout tables (297 structs, 3173 fields) ── */
 /*
  * An SMP exec keeps the running task, the quantum and the nest counts per
  * CPU. ExecBase has placeholders of the same size and position there.
@@ -156,6 +158,34 @@ void m68k_process_streams(struct M68KEmuContext *ctx, ULONG mproc, struct Task *
     ctx->shadow_map[e].streams_valid = TRUE;
 }
 
+/* A Process's own port, pr_MsgPort, in the guest Process. Its bytes are
+   written from the native port when a lookup makes a guest Process, when
+   the main Process is set up with the 68k ExecBase, and again when the
+   main task first looks it up: ln_Type NT_MSGPORT, the native mp_Flags
+   and mp_SigBit (a program waits on 1 << mp_SigBit itself), mp_SigTask
+   pointing at this guest Process, and a valid empty list that stays
+   empty, because native messages are not shown here. GetMsg and WaitPort
+   reach the native port only once the port is registered: for a Process
+   made by a lookup, at once; for the main Process, only at that first
+   lookup of the main task (FindTask and friends). Until then a program
+   that takes the Process from SysBase->ThisTask and waits on its
+   pr_MsgPort wakes on the right signal but never gets the message. */
+void m68k_process_port(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task)
+{
+    struct MsgPort *port = &((struct Process *)task)->pr_MsgPort;
+    ULONG mport = mproc + M68K_PR_MSGPORT, l = mport + 20;
+
+    memset(ctx->mem + mport, 0, M68K_SIZEOF_MSGPORT);
+    ctx->mem[mport + 8]  = NT_MSGPORT;          /* ln_Type */
+    ctx->mem[mport + 14] = port->mp_Flags;
+    ctx->mem[mport + 15] = port->mp_SigBit;
+    m68k_write32(ctx, mport + 16, mproc);       /* mp_SigTask */
+    m68k_write32(ctx, l + 0, l + 4);            /* mp_MsgList: lh_Head */
+    m68k_write32(ctx, l + 4, 0);                /* lh_Tail */
+    m68k_write32(ctx, l + 8, l);                /* lh_TailPred */
+    ctx->mem[l + 12] = NT_MESSAGE;              /* lh_Type */
+}
+
 /* SelectInput() (which 0) or SelectOutput() (which 1) chose a stream for
    this Process: its guest Process shows the choice at once, also over a
    value the program had stored in the field itself. */
@@ -248,6 +278,47 @@ static void screen_layerinfo_register(struct M68KEmuContext *ctx, ULONG ms, stru
         shadow_register(ctx, ms + M68K_SCR_LAYERINFO, &scr->LayerInfo, lil->shadow_type);
 }
 
+void m68k_input_refresh_mouse(struct M68KEmuContext *ctx)
+{
+    ULONG ib = M68KEmu_FindLibBase(ctx, "intuition.library");
+    const struct IntuitionBase *ibase = ib ? shadow_lookup(ctx, ib) : NULL;
+
+    if (!ibase)
+        return;
+
+    /* The input task already serializes Intuition's focus and close actions.
+       The GIL protects the guest shadow map. Only copy mouse fields and
+       resolve existing shadows here, without taking Intuition locks. */
+    const struct Window *win = ibase->ActiveWindow;
+    const struct Screen *scr = ibase->ActiveScreen;
+    const struct M68KStructLayout *wl = win ? shadow_find_layout("Window") : NULL;
+    const struct M68KStructLayout *sl = scr ? shadow_find_layout("Screen") : NULL;
+    ULONG active = 0;
+
+    m68k_write16(ctx, ib + M68K_IB_MOUSEY, (UWORD)ibase->MouseY);
+    m68k_write16(ctx, ib + M68K_IB_MOUSEX, (UWORD)ibase->MouseX);
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+    {
+        const void *native = ctx->shadow_map[i].native_ptr;
+        ULONG guest = ctx->shadow_map[i].m68k_addr;
+        UWORD type = ctx->shadow_map[i].type;
+
+        if (win && native == win && (type == M68K_SHADOW_WINDOW || (wl && type == wl->shadow_type)))
+        {
+            if (!active || type == M68K_SHADOW_WINDOW)
+                active = guest;
+            m68k_write16(ctx, guest + M68K_WIN_MOUSEY, (UWORD)win->MouseY);
+            m68k_write16(ctx, guest + M68K_WIN_MOUSEX, (UWORD)win->MouseX);
+        }
+        if (scr && native == scr && (type == M68K_SHADOW_SCREEN || (sl && type == sl->shadow_type)))
+        {
+            m68k_write16(ctx, guest + M68K_SCR_MOUSEY, (UWORD)scr->MouseY);
+            m68k_write16(ctx, guest + M68K_SCR_MOUSEX, (UWORD)scr->MouseX);
+        }
+    }
+    m68k_write32(ctx, ib + M68K_IB_ACTIVEWINDOW, active);
+}
+
 void m68k_screen_extras(struct M68KEmuContext *ctx, ULONG ms, struct Screen *scr)
 {
     const struct M68KStructLayout *cml = shadow_find_layout("ColorMap");
@@ -259,8 +330,8 @@ void m68k_screen_extras(struct M68KEmuContext *ctx, ULONG ms, struct Screen *scr
     m68k_write16(ctx, ms + 10, (UWORD)scr->TopEdge);
     m68k_write16(ctx, ms + 12, (UWORD)scr->Width);
     m68k_write16(ctx, ms + 14, (UWORD)scr->Height);
-    m68k_write16(ctx, ms + 16, (UWORD)scr->MouseY);
-    m68k_write16(ctx, ms + 18, (UWORD)scr->MouseX);
+    m68k_write16(ctx, ms + M68K_SCR_MOUSEY, (UWORD)scr->MouseY);
+    m68k_write16(ctx, ms + M68K_SCR_MOUSEX, (UWORD)scr->MouseX);
     m68k_write16(ctx, ms + 20, scr->Flags);
     ctx->mem[ms + 30] = scr->BarHeight;
     ctx->mem[ms + 31] = scr->BarVBorder;
@@ -518,6 +589,9 @@ void shadow_sync(struct M68KEmuContext *ctx,
                  ULONG m68k_addr, void *native)
 {
     sync_fields(ctx, layout->fields, m68k_addr, native);
+    /* Bridged blits do not have the original chipset's size limit. */
+    if (layout->fields == shadow_fields_GfxBase)
+        ctx->mem[m68k_addr + M68K_GB_CHIPREVBITS0] |= GFXF_BIG_BLITS;
 }
 
 void shadow_destroy(struct M68KEmuContext *ctx,
@@ -948,8 +1022,9 @@ ULONG shadow_init_execbase(struct M68KEmuContext *ctx, ULONG m68k_base, void *na
                         }
                     }
                 }
-                m68k_write32(ctx, m68k_proc + M68K_PR_WINDOWPTR, 0);
+                m68k_process_windowptr(ctx, m68k_proc, proc);
                 ctx->m68k_proc = m68k_proc;
+                m68k_process_port(ctx, m68k_proc, task);
                 /* pr_Arguments (offset 204) */
                 if (ctx->m68k_argptr)
                     m68k_write32(ctx, m68k_proc + M68K_PR_ARGUMENTS, ctx->m68k_argptr);
@@ -1050,6 +1125,42 @@ ULONG shadow_init_execbase(struct M68KEmuContext *ctx, ULONG m68k_base, void *na
     m68k_execbase_private(ctx, m68k_base);
 
     return m68k_base;
+}
+
+static BOOL is_window_shadow(UWORD type)
+{
+    /* Intuition's manual Window shadows use type 1. */
+    return type == 1 || type == shadow_find_layout("Window")->shadow_type;
+}
+
+APTR m68k_windowptr_in(struct M68KEmuContext *ctx, ULONG mwin)
+{
+    if (mwin == 0xffffffff)
+        return (APTR)(SIPTR)-1;
+    if (mwin)
+        for (UWORD i = 0; i < ctx->num_shadows; i++)
+            if (ctx->shadow_map[i].m68k_addr == mwin)
+                return is_window_shadow(ctx->shadow_map[i].type) ? ctx->shadow_map[i].native_ptr : NULL;
+    /* DOS uses its default screen when there is no Window in this context. */
+    return NULL;
+}
+
+/* Initialize the guest field once so later writes by the program survive. */
+void m68k_process_windowptr(struct M68KEmuContext *ctx, ULONG mproc, struct Process *proc)
+{
+    APTR window = proc->pr_WindowPtr;
+    ULONG mwin = 0;
+
+    if (window == (APTR)(SIPTR)-1)
+        mwin = 0xffffffff;
+    else if (window)
+        for (UWORD i = 0; i < ctx->num_shadows; i++)
+            if (ctx->shadow_map[i].native_ptr == window && is_window_shadow(ctx->shadow_map[i].type))
+            {
+                mwin = ctx->shadow_map[i].m68k_addr;
+                break;
+            }
+    m68k_write32(ctx, mproc + M68K_PR_WINDOWPTR, mwin);
 }
 
 /* A program sets pr_WindowPtr in its Process to choose where DOS puts its

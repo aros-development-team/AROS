@@ -54,7 +54,7 @@ struct M68KEmuContext
         void *native_ptr;
         UWORD type;
     } shadow_map[M68KEMU_MAX_SHADOWS];
-    void *own_rps[32];
+    UWORD num_own_rps;
 };
 
 struct FakeCPU { ULONG a[8], d[8]; };
@@ -306,8 +306,9 @@ int main(void)
     seen.call = NO_CALL;
     CALL_RECTFILL(&ctx, &cpu);
     check(seen.call == NO_CALL, "RectFill ignores a missing RastPort");
-    for (size_t i = 0; i < sizeof(ctx.own_rps) / sizeof(ctx.own_rps[0]); i++)
-        free(ctx.own_rps[i]);
+    for (UWORD i = 0; i < ctx.num_shadows; i++)
+        if (ctx.shadow_map[i].type == SHADOW_OWNRP)
+            free(ctx.shadow_map[i].native_ptr);
     free(ctx.mem);
     printf("RastPort area pattern: %u checks, %u failed\n", checks, failures);
     return failures ? 1 : 0;

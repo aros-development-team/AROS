@@ -139,7 +139,7 @@ void Timer0Setup(struct TimerBase *TimerBase)
     UWORD current_tick;
     ULONG flags;
     struct timerequest *tr;
-    struct timeval time;
+    struct timeval time, elapsed;
 
     D(bug("[Timer] %s(0x%p)\n", __func__, TimerBase));
 
@@ -155,7 +155,8 @@ void Timer0Setup(struct TimerBase *TimerBase)
 #if (0)
         EClockUpdate(TimerBase);
 #endif
-        SUBTIME(&time, &TimerBase->tb_Elapsed);
+        TimerClockRead(TimerBase, FALSE, NULL, &elapsed);
+        SUBTIME(&time, &elapsed);
 
         if ((LONG)time.tv_secs < 0)
         {
@@ -182,6 +183,7 @@ void Timer0Setup(struct TimerBase *TimerBase)
      * We are going to reload the counter. By this moment, some time has passed after the last EClockUpdate()pdate.
      * In order to keep up with the precision, we pick up this time here.
      */
+    TimerClockLock(TimerBase);
     flags = PITLock(TimerBase);
     outb(CH0|ACCESS_LATCH, PIT_CONTROL);        /* Latch the current time value */
     current_tick = ch_read(PIT_CH0);	    	/* Read out current 16-bit time */
@@ -197,4 +199,5 @@ void Timer0Setup(struct TimerBase *TimerBase)
     /* tb_prev_tick is used by EClockAdd(), so restore it now */
     TimerBase->tb_prev_tick = delay;
     PITUnlock(flags, TimerBase);
+    TimerClockUnlock(TimerBase);
 }

@@ -38,6 +38,8 @@ struct M68KEmuContext {
     struct M68KTaskState orphan;
     BOOL classic_borders,low_guard,trace_calls;
     UWORD num_gobjs;
+    UWORD num_own_rps;
+    UWORD num_port_twins;
     ULONG m68k_proc;
 };
 static struct { struct { UWORD lib_Version,lib_Revision; } LibNode; } execbase={{50,7}};
@@ -71,10 +73,13 @@ static int GetVar(CONST_STRPTR name,STRPTR value,ULONG length,ULONG flags) {
     (void)name;(void)value;(void)length;(void)flags;++var_calls;return -1;
 }
 static void m68k_gil_init(struct M68KEmuContext *c){(void)c;++gil_calls;}
+static void m68k_input_init(struct M68KEmuContext *c){(void)c;}
 static void m68k_context_hold(struct M68KEmuContext *c){(void)c;++hold_calls;}
 static struct Task *FindTask(const void *name){(void)name;++find_calls;return running;}
 static void m68k_low_write_trap(struct M68KEmuContext *c,ULONG a,const char *s){(void)c;(void)a;(void)s;}
 static void M68KEmu_GuestObjectsFreed(struct M68KEmuContext *c,ULONG s,ULONG e){(void)c;(void)s;(void)e;}
+static void m68k_own_rps_freed(struct M68KEmuContext *c,ULONG s,ULONG e){(void)c;(void)s;(void)e;}
+static void m68k_port_twins_freed(struct M68KEmuContext *c,ULONG s,ULONG e){(void)c;(void)s;(void)e;}
 static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *c,struct Task *t){
     (void)c;for(unsigned i=0;i<2;i++)if(states[i].task==t)return &states[i];return NULL;
 }
@@ -164,7 +169,7 @@ static void requests(void) {
         struct M68KEmuContext *c;reset();c=requested(&b,cases[i][0]);check(c!=NULL,"valid requested stack creates a context");
         if(!c)continue;
         geometry(c,cases[i][1]);heap_and_shadow(c,cases[i][1]);
-        check(c->emuBase==&b&&c->classic_borders&&c->orphan.semsig==-1,"non-stack constructor state preserved");cleanup(c);
+        check(c->emuBase==&b&&c->classic_borders&&c->orphan.task==NULL,"non-stack constructor state preserved");cleanup(c);
     }
     printf("GROUP requests: %u failed\n",failures-before);
 }

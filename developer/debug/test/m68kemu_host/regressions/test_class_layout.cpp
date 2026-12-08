@@ -59,6 +59,7 @@ struct Gadget { WORD LeftEdge, TopEdge, Width, Height; UWORD Flags; UWORD Gadget
 
 struct M68KBoopsiObj { ULONG m68k; APTR native; ULONG strbuf, strsize, boxbuf, boxsize; APTR owned[8];
                        ULONG dt_bmh, dt_colors, dt_colorsize, dt_bm[2];
+                       ULONG dt_palette[2], dt_palettesize[2]; BOOL dt_object;
                        ULONG dt_planes[2], dt_planesize[2]; UBYTE dt_own[2]; };   /* dt_*: RDT1/RDT2, unused by these classes */
 struct M68KEmuContext
 {

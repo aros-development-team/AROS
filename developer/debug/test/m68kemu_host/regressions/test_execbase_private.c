@@ -21,26 +21,41 @@ typedef char *STRPTR;
 typedef const char *CONST_STRPTR;
 #define TRUE 1
 #define FALSE 0
+#define SIGF_SINGLE (1u << 4)
+
+#include "constants.inc"
+#include "gil_type.inc"
 
 struct Node { struct Node *ln_Succ, *ln_Pred; UBYTE ln_Type; BYTE ln_Pri; char *ln_Name; };
 struct List { struct Node *lh_Head, *lh_Tail, *lh_TailPred; UBYTE lh_Type, l_pad; };
 struct MsgPort { struct Node mp_Node; };
-struct SignalSemaphore { int taken; };
 struct M68KTaskState { LONG forbid, disable; };
+struct Task { ULONG signals; struct M68KTaskState state; };
+struct M68KEngWaiter;
+#if !HAVE_GIL_WAIT_QUEUE
+struct SignalSemaphore { struct Task *ss_Owner; };
+#endif
 struct M68KEmuContext
 {
     UBYTE *mem; ULONG mem_size; BOOL low_guard;
     LONG forbid, disable;
     ULONG m68k_sysbase;
+    BOOL eng_active, eng_yield_needed, faulted;
+    struct Task *eng_caller;
+    struct M68KEngWaiter *eng_waiters;
+#if HAVE_GIL_WAIT_QUEUE
+    struct M68KGil gil;
+#else
     struct SignalSemaphore gil;
+#endif
     ULONG pubports[16];     /* the program's AddPort()ed ports: none here */
+    struct { ULONG base; } *m68klibs; /* no guest libraries in this fixture */
+    UWORD num_m68klibs;
 };
 struct TestCPU { ULONG d[8], a[8]; };
-#define THUNK_D(n) (((struct TestCPU *)cpu)->d[n])
 #define THUNK_A(n) (((struct TestCPU *)cpu)->a[n])
+#define THUNK_D(n) (((struct TestCPU *)cpu)->d[n])
 #define THUNK_PTR(n) test_native(ctx, THUNK_A(n))
-
-#include "constants.inc"
 
 #define ARENA 8192u
 #define BASE 2048u              /* the program's ExecBase */
@@ -102,9 +117,40 @@ static ULONG M68KEmu_OpenLibrary(struct M68KEmuContext *ctx, const char *name)
 { (void)ctx; (void)name; ++openlibrary_calls; return 0x00ABCDEFu; }
 static ULONG M68KEmu_FindLibBase(struct M68KEmuContext *ctx, const char *name)
 { (void)ctx; (void)name; return 0; }
-static struct M68KTaskState task_state;
-static struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx) { (void)ctx; return &task_state; }
-static void ObtainSemaphore(struct SignalSemaphore *sem) { ++sem->taken; }
+static struct Task owner_task, waiting_task;
+static struct Task *current;
+static unsigned forbid_depth, wait_steps;
+static BOOL schedule_owner, handover;
+
+static struct Task *FindTask(CONST_STRPTR name) { (void)name; return current; }
+static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task)
+{ (void)ctx; return &task->state; }
+static struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx) { return m68k_ts_find(ctx, current); }
+static void Forbid(void) { ++forbid_depth; }
+static void Permit(void) { assert(forbid_depth); --forbid_depth; }
+static void Signal(struct Task *task, ULONG mask) { task->signals |= mask; }
+static ULONG SetSignal(ULONG signals, ULONG mask)
+{
+    ULONG old = current->signals;
+    current->signals = (old & ~mask) | (signals & mask);
+    return old;
+}
+static void *m68k_to_host_or_shadow(struct M68KEmuContext *ctx, ULONG addr)
+{ (void)ctx; assert(addr == 1); return &waiting_task; }
+static ULONG Wait(ULONG mask);
+
+#if !HAVE_GIL_WAIT_QUEUE
+static void InitSemaphore(struct SignalSemaphore *sem) { sem->ss_Owner = NULL; }
+static void ObtainSemaphore(struct SignalSemaphore *sem)
+{
+    if (sem->ss_Owner && sem->ss_Owner != current)
+        Wait(SIGF_SINGLE);       /* UP Exec can return before the handover */
+    else
+        sem->ss_Owner = current;
+}
+static void ReleaseSemaphore(struct SignalSemaphore *sem) { sem->ss_Owner = NULL; }
+#endif
+
 /* This fixture exercises nesting. The handoff has its own fixture. */
 static void gil_switch_task(struct M68KEmuContext *ctx) { (void)ctx; }
 
@@ -118,12 +164,55 @@ static void m68k_execbase_private(struct M68KEmuContext *ctx, ULONG base)
 { (void)ctx; (void)base; lists_mapped = TRUE; }
 static void m68k_nest_counts(struct M68KEmuContext *ctx) { (void)ctx; }
 #endif
+#if HAVE_ENG_WAIT_IDLE
+BOOL m68k_eng_wait_idle(struct M68KEmuContext *ctx);
+#endif
 /* the thunks take the CPU state whether they read it or not */
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "thunks.inc"
 #pragma GCC diagnostic pop
 #include "tasks.inc"
+
+static void (*owner_release)(struct M68KEmuContext *) = m68k_gil_release;
+
+static struct Task *gil_owner(void)
+{
+#if HAVE_GIL_WAIT_QUEUE
+    return context.gil.owner;
+#else
+    return context.gil.ss_Owner;
+#endif
+}
+
+/* Run the owner while its peer waits. The first handshaking signal comes
+   from the guest. The next private wake models a timer reply, then the
+   owner releases the lock on the following wait. */
+static ULONG Wait(ULONG mask)
+{
+    assert(!forbid_depth);
+    if (schedule_owner && current == &waiting_task && !(current->signals & mask) && !handover)
+    {
+        current = &owner_task;
+        if (++wait_steps == 1)
+        {
+            struct TestCPU cpu = { .d = {SIGF_SINGLE}, .a = {[1] = 1} };
+
+            thunk_exec_Signal(&context, &cpu);
+            if (!(waiting_task.signals & mask))
+                Signal(&waiting_task, SIGF_M68KEMU);
+        }
+        else
+        {
+            handover = TRUE;
+            owner_release(&context);
+        }
+        current = &waiting_task;
+    }
+    ULONG received = current->signals & mask;
+    current->signals &= ~mask;
+    return received;
+}
 
 static void put32(ULONG at, ULONG v)
 {
@@ -143,7 +232,13 @@ static void reset(void)
     memset(arena, 0xA5, sizeof(arena));
     memset(&context, 0, sizeof(context));
     context.mem = arena; context.mem_size = ARENA; context.m68k_sysbase = BASE;
-    memset(&task_state, 0, sizeof(task_state));
+    memset(&owner_task, 0, sizeof(owner_task));
+    memset(&waiting_task, 0, sizeof(waiting_task));
+    current = &owner_task;
+    forbid_depth = wait_steps = 0;
+    schedule_owner = handover = FALSE;
+    owner_release = m68k_gil_release;
+    m68k_gil_init(&context);
     lists_mapped = FALSE; dropped = 0;
     lookups_of_private = native_findname = findport_calls = findsem_calls = shadows_made = native_pointers = 0;
     openlibrary_calls = 0;
@@ -240,14 +335,17 @@ static void nesting(void)
     thunk_exec_Permit(&context, &cpu);     check(id() == -1 && td() == -1, "and the Permit() ends the nesting");
     /* a task of the program that takes the lock brings its own nesting */
     reset(); m68k_execbase_private(&context, BASE);
-    task_state.forbid = 2; task_state.disable = 1;
+    owner_task.state.forbid = 2; owner_task.state.disable = 1;
     m68k_gil_obtain(&context);
-    check(context.forbid == 2 && context.disable == 1 && !task_state.forbid && !task_state.disable && context.gil.taken == 1,
+    check(context.forbid == 2 && context.disable == 1 && !owner_task.state.forbid &&
+          !owner_task.state.disable && gil_owner() == &owner_task,
           "the task that takes the lock gets its nesting back");
     check(id() == 0 && td() == 0, "and the ExecBase shows that task's nesting");
-    task_state.forbid = task_state.disable = 0;
+    m68k_gil_release(&context);
+    current = &waiting_task;
     m68k_gil_obtain(&context);
     check(id() == -1 && td() == -1, "a task without nesting shows -1 again");
+    m68k_gil_release(&context);
     /* no ExecBase yet, or no memory: nothing is written */
     reset(); memcpy(saved, arena, ARENA);
     context.m68k_sysbase = 0; context.forbid = 3;
@@ -361,6 +459,64 @@ static void lookup(void)
     printf("lookup: %u checks, %u failed\n", checks - before, failures - failed);
 }
 
+static void gil_signals(void)
+{
+    unsigned before = checks, failed = failures;
+
+    reset();
+    m68k_gil_obtain(&context);
+    current = &waiting_task;
+    schedule_owner = TRUE;
+    m68k_gil_obtain(&context);
+    schedule_owner = FALSE;
+    check(handover && wait_steps == 2 && gil_owner() == &waiting_task,
+          "guest SIGF_SINGLE and a timer wake leave the task waiting for the GIL grant");
+    check(Wait(SIGF_SINGLE) == SIGF_SINGLE, "the guest still receives its SIGF_SINGLE after acquiring the GIL");
+    if (handover)
+    {
+        m68k_gil_release(&context);
+        check(gil_owner() == NULL, "the waiter can release the GIL after handover");
+    }
+
+    reset();
+    struct TestCPU cpu = { .d = {SIGF_SINGLE | SIGF_M68KEMU}, .a = {[1] = 1} };
+    thunk_exec_Signal(&context, &cpu);
+    check(waiting_task.signals == SIGF_SINGLE, "guest Signal sends its bit and discards bit 2");
+    current = &waiting_task;
+    cpu.d[1] = SIGF_SINGLE | SIGF_M68KEMU;
+    thunk_exec_SetSignal(&context, &cpu);
+    check(waiting_task.signals == SIGF_SINGLE, "guest SetSignal cannot set bit 2");
+    Signal(&waiting_task, SIGF_M68KEMU);
+    cpu.d[0] = 0;
+    cpu.d[1] = 0;
+    check(thunk_exec_SetSignal(&context, &cpu) == SIGF_SINGLE, "SetSignal query hides pending bit 2");
+    cpu.d[1] = SIGF_SINGLE | SIGF_M68KEMU;
+    check(thunk_exec_SetSignal(&context, &cpu) == SIGF_SINGLE && waiting_task.signals == SIGF_M68KEMU,
+          "guest SetSignal clears its bit and preserves the pending private wake");
+    printf("GIL signals: %u checks, %u failed\n", checks - before, failures - failed);
+}
+
+#ifdef HAVE_GIL_HOLD
+static void gil_hold_handoff(void)
+{
+    reset();
+    m68k_gil_hold(&context);
+    check(gil_owner() == &owner_task && context.gil.depth == 1, "lock-only hold owns a free GIL");
+
+    current = &waiting_task;
+    schedule_owner = TRUE;
+    owner_release = m68k_gil_unhold;
+    m68k_gil_obtain(&context);
+    schedule_owner = FALSE;
+    check(handover && wait_steps == 2 && gil_owner() == &waiting_task && context.gil.depth == 1,
+          "lock-only unhold hands the GIL to the waiting guest");
+    check(!context.gil.head && !context.gil.tail, "the grant removes the waiter from the queue");
+    check(Wait(SIGF_SINGLE) == SIGF_SINGLE, "the waiter retains its guest signal");
+    m68k_gil_release(&context);
+    check(!gil_owner() && !context.gil.depth && !forbid_depth, "the waiter returns the GIL to its free state");
+}
+#endif
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--registers-only"))
@@ -372,6 +528,10 @@ int main(int argc, char **argv)
     nesting();
     register_preservation();
     lookup();
+    gil_signals();
+#ifdef HAVE_GIL_HOLD
+    gil_hold_handoff();
+#endif
     printf("execbase private: %u checks, %u failed\n", checks, failures);
     return failures ? 1 : 0;
 }

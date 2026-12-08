@@ -53,6 +53,7 @@ static ULONG M68KEmu_GetD(void *cpu, int n) { return static_cast<TestCPU *>(cpu)
 static ULONG M68KEmu_GetA(void *cpu, int n) { return static_cast<TestCPU *>(cpu)->a[n]; }
 static void *m68k_to_host(M68KEmuContext *ctx, ULONG a) { return a == 0x200 ? ctx->text : nullptr; }
 static MsgPort *m68k_port_twin(M68KEmuContext *, ULONG a, BOOL *own) { *own = 0; return a == 0x300 ? PORT_TWIN : nullptr; }
+static void m68k_port_twin_pin(M68KEmuContext *, MsgPort *) {}
 static Task *FindTask(const void *) { return THIS_TASK; }
 
 static CxObj *CreateCxObj(ULONG type, IPTR a1, IPTR a2)

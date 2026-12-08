@@ -609,8 +609,9 @@ static const struct M68KFieldMap shadow_fields_ColorFontColors[] = {
     {    0,    0, SF_END  , 0, 0, NULL }
 };
 
-/* ColorMap: m68k=52B, 19 fields */
+/* ColorMap: m68k=52B, 20 fields */
 static const struct M68KFieldMap shadow_fields_ColorMap[] = {
+    SHADOW_FIELD(   0, 1, ColorMap, Flags),
     SHADOW_FIELD(   1, 1, ColorMap, Type),
     SHADOW_FIELD(   2, 2, ColorMap, Count),
     SHADOW_FIELD(   4, 4, ColorMap, ColorTable),
@@ -1394,13 +1395,16 @@ static const struct M68KFieldMap shadow_fields_DosPacket[] = {
     {    0,    0, SF_END  , 0, 0, NULL }
 };
 
-/* DrawInfo: m68k=50B, 5 fields */
+/* DrawInfo: m68k=50B, 8 fields */
 static const struct M68KFieldMap shadow_fields_DrawInfo[] = {
     SHADOW_FIELD(   0, 2, DrawInfo, dri_Version),
     SHADOW_FIELD(   2, 2, DrawInfo, dri_NumPens),
     SHADOW_FIELD(   4, 4, DrawInfo, dri_Pens),
     SHADOW_FIELD(   8, 4, DrawInfo, dri_Font),
     SHADOW_FIELD(  12, 2, DrawInfo, dri_Depth),
+    SHADOW_FIELD(  14, 2, DrawInfo, dri_Resolution.X),
+    SHADOW_FIELD(  16, 2, DrawInfo, dri_Resolution.Y),
+    SHADOW_FIELD(  18, 4, DrawInfo, dri_Flags),
     {    0,    0, SF_END  , 0, 0, NULL }
 };
 

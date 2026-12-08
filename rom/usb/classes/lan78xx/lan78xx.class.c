@@ -26,6 +26,8 @@
 
 #include "lan78xx.class.h"
 
+#include <proto/openfirmware.h>
+
 static const STRPTR libname = MOD_NAME_STRING;
 
 static const APTR DevFuncTable[] = {
@@ -45,6 +47,8 @@ static void lan78xx_signal_ready(struct NepClassEth *ncp);
 static void lan78xx_seed_mac(struct NepClassEth *ncp);
 static BOOL lan78xx_mac_valid(const UBYTE *mac);
 static void lan78xx_store_mac(struct NepClassEth *ncp, ULONG lo, ULONG hi);
+static void lan78xx_mac_from_dt(struct NepClassEth *ncp);
+static BOOL lan78xx_claim_dt_mac(struct NepClassEth *ncp);
 static BOOL lan78xx_wait_reg_clear(struct NepClassEth *ncp, UWORD reg, ULONG mask);
 static BOOL lan78xx_wait_reg_set(struct NepClassEth *ncp, UWORD reg, ULONG mask);
 static LONG lan78xx_chip_init(struct NepClassEth *ncp);
@@ -66,6 +70,10 @@ static inline void *callcopy(APTR routine, APTR to, APTR from, ULONG len)
 
 #define callfilter(hook, obj, msg) CALLHOOKPKT((hook), (obj), (msg))
 
+#if defined(__AROSEXEC_SMP__)
+APTR KernelBase;
+#endif
+
 static int libInit(LIBBASETYPEPTR nh)
 {
     struct NepClassEth *ncp;
@@ -79,6 +87,10 @@ static int libInit(LIBBASETYPEPTR nh)
     }
 
     NewList(&nh->nh_Units);
+#if defined(__AROSEXEC_SMP__)
+    if (!(KernelBase = OpenResource("kernel.resource")))
+        return (FALSE);
+#endif
 
     nh->nh_DevBase = (struct NepEthDevBase *)MakeLibrary((APTR)DevFuncTable, NULL, (APTR)devInit,
                                                          sizeof(struct NepEthDevBase), NULL);
@@ -226,6 +238,10 @@ struct NepClassEth *usbForceDeviceBinding(struct NepEthBase *nh, struct PsdDevic
         NewList(&ncp->ncp_EventList);
         NewList(&ncp->ncp_TrackList);
         NewList(&ncp->ncp_Multicasts);
+        NewList((struct List *)&ncp->ncp_OpenWaiters);
+#if defined(__AROSEXEC_SMP__)
+        KrnSpinInit(&ncp->ncp_Lock);
+#endif
         strncpy((char *)ncp->ncp_DevIDString, (const char *)devidstr, sizeof(ncp->ncp_DevIDString) - 1);
         AddTail(&nh->nh_Units, &ncp->ncp_Unit.unit_MsgPort.mp_Node);
     }
@@ -255,6 +271,7 @@ struct NepClassEth *usbForceDeviceBinding(struct NepEthBase *nh, struct PsdDevic
 
     psdSafeRawDoFmt(buf, sizeof(buf), "lan78xx.class<%08lx>", ncp);
     ncp->ncp_HwReady = FALSE;
+    ncp->ncp_LinkUp = 0; /* a rebind redoes the link-up setup */
     ncp->ncp_ReadySignal = SIGB_SINGLE;
     ncp->ncp_ReadySigTask = FindTask(NULL);
     SetSignal(0, SIGF_SINGLE);
@@ -321,7 +338,7 @@ AROS_LH3(LONG, usbGetAttrsA, AROS_LHA(ULONG, type, D0), AROS_LHA(APTR, usbstruct
             count++;
         }
         if ((ti = FindTagItem(UCCA_Description, tags))) {
-            *((STRPTR *)ti->ti_Data) = "Clean-room LAN78xx USB ethernet class via usblan78xx.device";
+            *((STRPTR *)ti->ti_Data) = "Microchip LAN78xx USB ethernet class via usblan78xx.device";
             count++;
         }
         if ((ti = FindTagItem(UCCA_HasClassCfgGUI, tags))) {
@@ -525,6 +542,9 @@ AROS_UFH0(void, nEthTask)
          * USB bus before AROSTCP has any reason to listen.  We go online
          * when the stack issues S2_CONFIGINTERFACE or S2_ONLINE. */
         nInitHardware(ncp);
+        /* Rebound while online: program the new chip's filter */
+        if (ncp->ncp_StateFlags & DDF_ONLINE)
+            nUpdateRXMode(ncp);
         lan78xx_hw_ready(ncp);
         lan78xx_signal_ready(ncp);
 
@@ -584,11 +604,14 @@ AROS_UFH0(void, nEthTask)
                             ioreq->ios2_Req.io_Error = S2ERR_TX_FAILURE;
                             ioreq->ios2_WireError = S2WERR_GENERIC_ERROR;
                         } else {
-                            struct Sana2PacketTypeStats *stats = FindPacketTypeStats(ncp, ioreq->ios2_PacketType);
-                            if (stats) {
+                            struct Sana2PacketTypeStats *stats;
+
+                            ETH_LOCK(ncp);
+                            if ((stats = FindPacketTypeStats(ncp, ioreq->ios2_PacketType))) {
                                 stats->PacketsSent++;
                                 stats->BytesSent += (ULONG)ioreq->ios2_DataLength;
                             }
+                            ETH_UNLOCK(ncp);
                             ncp->ncp_DeviceStats.PacketsSent++;
                             ioreq->ios2_Req.io_Error = 0;
                         }
@@ -632,6 +655,10 @@ AROS_UFH0(void, nEthTask)
                 timerPending = FALSE;
 
                 lan78xx_link_poll(ncp);
+                /* devOpen()/devClose() may have changed SANA2OPF_PROM */
+                if ((ncp->ncp_StateFlags & DDF_ONLINE) &&
+                    ncp->ncp_Promisc != ((ncp->ncp_OpenFlags & SANA2OPF_PROM) ? 1 : 0))
+                    nUpdateRXMode(ncp);
 
                 timerReq->tr_node.io_Command = TR_ADDREQUEST;
                 timerReq->tr_time.tv_secs = 1;
@@ -643,7 +670,10 @@ AROS_UFH0(void, nEthTask)
             while ((ioreq = (struct IOSana2Req *)GetMsg(&ncp->ncp_Unit.unit_MsgPort))) {
                 switch (ioreq->ios2_Req.io_Command) {
                 case S2_CONFIGINTERFACE:
+                    lan78xx_set_macaddr(ncp);
+                    ETH_LOCK(ncp);
                     ncp->ncp_StateFlags |= DDF_CONFIGURED;
+                    ETH_UNLOCK(ncp);
                     if (!(ncp->ncp_StateFlags & DDF_ONLINE))
                         nSetOnline(ncp);
                     ReplyMsg((struct Message *)ioreq);
@@ -663,8 +693,10 @@ AROS_UFH0(void, nEthTask)
                     break;
 
                 case S2_OFFLINE:
+                    ETH_LOCK(ncp);
                     ncp->ncp_StateFlags &= ~DDF_ONLINE;
                     ncp->ncp_StateFlags |= DDF_OFFLINE;
+                    ETH_UNLOCK(ncp);
                     ReplyMsg((struct Message *)ioreq);
                     break;
 
@@ -675,14 +707,14 @@ AROS_UFH0(void, nEthTask)
                 }
             }
 
-            Disable();
+            ETH_LOCK(ncp);
             while (!ncp->ncp_WritePending && ncp->ncp_WriteQueue.lh_Head->ln_Succ) {
                 ioreq = (struct IOSana2Req *)RemHead(&ncp->ncp_WriteQueue);
-                Enable();
+                ETH_UNLOCK(ncp);
                 nWritePacket(ncp, ioreq);
-                Disable();
+                ETH_LOCK(ncp);
             }
-            Enable();
+            ETH_UNLOCK(ncp);
 
             /* After the TX drain: pacing must not delay an outgoing packet. */
             if (idlepace) {
@@ -839,18 +871,19 @@ void nFreeEth(struct NepClassEth *ncp)
 {
     struct IOSana2Req *ioreq;
 
-    Forbid();
+    /* Under the lock: dev.c fails requests for a port without a task */
+    ETH_LOCK(ncp);
     ncp->ncp_Unit.unit_MsgPort.mp_SigTask = NULL;
     ncp->ncp_Unit.unit_MsgPort.mp_Flags = PA_IGNORE;
-    if (ncp->ncp_Unit.unit_MsgPort.mp_SigBit != (UBYTE)-1) {
-        FreeSignal((LONG)ncp->ncp_Unit.unit_MsgPort.mp_SigBit);
-        ncp->ncp_Unit.unit_MsgPort.mp_SigBit = (UBYTE)-1;
-    }
     while ((ioreq = (struct IOSana2Req *)GetMsg(&ncp->ncp_Unit.unit_MsgPort))) {
         ioreq->ios2_Req.io_Error = IOERR_ABORTED;
         ReplyMsg((struct Message *)ioreq);
     }
-    Permit();
+    ETH_UNLOCK(ncp);
+    if (ncp->ncp_Unit.unit_MsgPort.mp_SigBit != (UBYTE)-1) {
+        FreeSignal((LONG)ncp->ncp_Unit.unit_MsgPort.mp_SigBit);
+        ncp->ncp_Unit.unit_MsgPort.mp_SigBit = (UBYTE)-1;
+    }
 
     {
         int slot;
@@ -913,7 +946,12 @@ BOOL nInitHardware(struct NepClassEth *ncp)
 {
     ULONG maclo = 0;
     ULONG machi = 0;
+    UBYTE cfgmac[ETHER_ADDR_SIZE];
+    BOOL configured = (ncp->ncp_StateFlags & DDF_CONFIGURED) ? TRUE : FALSE;
     UBYTE ind = 0;
+
+    if (configured)
+        CopyMem(ncp->ncp_MacAddress, cfgmac, ETHER_ADDR_SIZE);
 
     ncp->ncp_ChipFlags = lan78xx_flags_from_product((IPTR)ncp->ncp_UnitProdID);
     ncp->ncp_PhyNo = LAN78XX_PHY_INTERNAL;
@@ -931,7 +969,7 @@ BOOL nInitHardware(struct NepClassEth *ncp)
     }
 
     /* Seed MAC — try EEPROM first, then the chip's own RX_ADDR registers,
-     * then fall back to a synthetic locally-administered address.  The
+     * then the device tree, then a synthetic locally-administered address.  The
      * chip holds a reasonable default in RX_ADDRL/H after reset on many
      * modules even when no SPI EEPROM is fitted. */
     if (ncp->ncp_EepromPresent) {
@@ -949,7 +987,14 @@ BOOL nInitHardware(struct NepClassEth *ncp)
         }
     }
 
+    if (!lan78xx_mac_valid(ncp->ncp_ROMAddress)) {
+        lan78xx_mac_from_dt(ncp);
+    }
+
     lan78xx_seed_mac(ncp);
+    /* A rebind keeps the address the stack configured */
+    if (configured)
+        CopyMem(cfgmac, ncp->ncp_MacAddress, ETHER_ADDR_SIZE);
 
     /* Program the MAC back into the chip's address filter. */
     lan78xx_set_macaddr(ncp);
@@ -965,8 +1010,10 @@ BOOL nInitHardware(struct NepClassEth *ncp)
 
 void nSetOnline(struct NepClassEth *ncp)
 {
+    ETH_LOCK(ncp);
     ncp->ncp_StateFlags |= DDF_ONLINE;
     ncp->ncp_StateFlags &= ~DDF_OFFLINE;
+    ETH_UNLOCK(ncp);
 
     /* Refresh the receive filter so any promisc/multicast state set
      * before going online is reflected in the chip. */
@@ -1003,6 +1050,7 @@ void nUpdateRXMode(struct NepClassEth *ncp)
 
     if (lan78xx_read_reg(ncp, rfe_reg, &rxfilt))
         return;
+    ncp->ncp_Promisc = promisc;
 
     rxfilt &=
         ~(LAN78XX_RFE_CTL_PERFECT | LAN78XX_RFE_CTL_MCAST_HASH | LAN78XX_RFE_CTL_UNICAST | LAN78XX_RFE_CTL_MULTICAST);
@@ -1022,7 +1070,7 @@ void nUpdateRXMode(struct NepClassEth *ncp)
          * lower bound — iterating across a full range could be millions
          * of addresses and we'd block the task loop; clients that need
          * exact range coverage should enable promiscuous mode. */
-        Disable();
+        ETH_LOCK(ncp);
         mar = (struct MulticastAddressRange *)ncp->ncp_Multicasts.lh_Head;
         while (mar->mar_Node.ln_Succ) {
             ULONG crc = lan78xx_ether_crc32_be(mar->mar_LowerAddr, ETHER_ADDR_SIZE);
@@ -1030,7 +1078,7 @@ void nUpdateRXMode(struct NepClassEth *ncp)
             hashtbl[h >> 5] |= 1UL << (h & 31);
             mar = (struct MulticastAddressRange *)mar->mar_Node.ln_Succ;
         }
-        Enable();
+        ETH_UNLOCK(ncp);
     }
 
     lan78xx_dataport_write(ncp, LAN78XX_DP_SEL_VHF, LAN78XX_DP_SEL_VHF_VLAN_LEN, LAN78XX_DP_SEL_VHF_HASH_LEN, hashtbl);
@@ -1045,17 +1093,16 @@ void nDoEvent(struct NepClassEth *ncp, ULONG events)
     struct IOSana2Req *worknode;
     struct IOSana2Req *nextnode;
 
-    Disable();
+    ETH_LOCK(ncp);
     worknode = (struct IOSana2Req *)ncp->ncp_EventList.lh_Head;
     while ((nextnode = (struct IOSana2Req *)(((struct Node *)worknode)->ln_Succ))) {
         if (worknode->ios2_WireError & events) {
             Remove(&worknode->ios2_Req.io_Message.mn_Node);
-            worknode->ios2_Req.io_Message.mn_Node.ln_Type = NT_REPLYMSG;
             ReplyMsg(&worknode->ios2_Req.io_Message);
         }
         worknode = nextnode;
     }
-    Enable();
+    ETH_UNLOCK(ncp);
 }
 
 BOOL nWritePacket(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
@@ -1149,12 +1196,14 @@ BOOL nWritePacket(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
     return (TRUE);
 }
 
+/* Copy one packet into a read that is off its queue; called unlocked. */
 static UWORD nReadIOReq(struct NepClassEth *ncp, struct EtherPacketHeader *eph, UWORD datasize,
-                        struct IOSana2Req *ioreq, UWORD flags)
+                        struct IOSana2Req *ioreq, BOOL filter)
 {
     struct BufMan *bufman = (struct BufMan *)ioreq->ios2_BufferManagement;
     UBYTE *copyfrom;
     UWORD cnt;
+    UWORD res = 0;
 
     if (ioreq->ios2_Req.io_Flags & SANA2IOF_RAW) {
         copyfrom = (UBYTE *)eph;
@@ -1172,9 +1221,8 @@ static UWORD nReadIOReq(struct NepClassEth *ncp, struct EtherPacketHeader *eph, 
     }
     ioreq->ios2_DataLength = datasize;
 
-    if ((flags & PACKETFILTER) && bufman && bufman->bm_PacketFilter &&
-        !callfilter(bufman->bm_PacketFilter, ioreq, copyfrom)) {
-        return (flags);
+    if (filter && bufman && bufman->bm_PacketFilter && !callfilter(bufman->bm_PacketFilter, ioreq, copyfrom)) {
+        return (RXFILTERED);
     }
 
     if (ioreq->ios2_DstAddr[0] & 1) {
@@ -1185,20 +1233,15 @@ static UWORD nReadIOReq(struct NepClassEth *ncp, struct EtherPacketHeader *eph, 
             ioreq->ios2_Req.io_Flags |= SANA2IOF_MCAST;
     }
 
-    if (callcopy(bufman->bm_CopyToBuf, ioreq->ios2_Data, copyfrom, ioreq->ios2_DataLength)) {
-        flags &= ~DROPPED;
-    } else {
-        nDoEvent(ncp, S2EVENT_ERROR | S2EVENT_RX | S2EVENT_BUFF);
+    if (!callcopy(bufman->bm_CopyToBuf, ioreq->ios2_Data, copyfrom, ioreq->ios2_DataLength)) {
+        res = RXBUFERR;
         ioreq->ios2_DataLength = 0;
         ioreq->ios2_Req.io_Error = S2ERR_NO_RESOURCES;
         ioreq->ios2_WireError = S2WERR_BUFF_ERROR;
     }
 
-    Disable();
-    Remove((struct Node *)ioreq);
-    Enable();
     ReplyMsg((struct Message *)ioreq);
-    return (flags);
+    return (res);
 }
 
 BOOL nReadPacket(struct NepClassEth *ncp, UBYTE *pktptr, ULONG pktlen)
@@ -1207,8 +1250,11 @@ BOOL nReadPacket(struct NepClassEth *ncp, UBYTE *pktptr, ULONG pktlen)
     struct BufMan *bufman;
     struct IOSana2Req *worknode, *nextnode;
     struct Sana2PacketTypeStats *stats;
-    UWORD flags;
+    struct List readers;
+    UWORD type;
     UWORD datasize;
+    UWORD res;
+    BOOL bufferr = FALSE;
     BOOL delivered = FALSE;
 
     if (pktlen < sizeof(struct EtherPacketHeader)) {
@@ -1218,8 +1264,7 @@ BOOL nReadPacket(struct NepClassEth *ncp, UBYTE *pktptr, ULONG pktlen)
 
     ncp->ncp_DeviceStats.PacketsReceived++;
     eph = (struct EtherPacketHeader *)pktptr;
-    stats = FindPacketTypeStats(ncp, (ULONG)AROS_BE2WORD(eph->eph_Type));
-    flags = DROPPED | PACKETFILTER;
+    type = AROS_BE2WORD(eph->eph_Type);
     datasize = pktlen - sizeof(struct EtherPacketHeader);
 
     if (pktlen > ETHER_MAX_LEN) {
@@ -1227,45 +1272,73 @@ BOOL nReadPacket(struct NepClassEth *ncp, UBYTE *pktptr, ULONG pktlen)
         return (FALSE);
     }
 
-    if (stats) {
+    /* Take the first matching read of each opener off its queue. CopyToBuf
+     * may block (AROSTCP's MGET takes a semaphore), so it runs unlocked. */
+    NewList(&readers);
+    ETH_LOCK(ncp);
+    if ((stats = FindPacketTypeStats(ncp, type))) {
         stats->PacketsReceived++;
         stats->BytesReceived += datasize;
     }
-
-    Disable();
     bufman = (struct BufMan *)ncp->ncp_BufManList.lh_Head;
     while (((struct Node *)bufman)->ln_Succ) {
         worknode = (struct IOSana2Req *)bufman->bm_RXQueue.lh_Head;
         while ((nextnode = (struct IOSana2Req *)(((struct Node *)worknode)->ln_Succ))) {
-            if (worknode->ios2_PacketType == AROS_BE2WORD(eph->eph_Type) ||
-                (AROS_BE2WORD(eph->eph_Type) < ETHERPKT_SIZE && worknode->ios2_PacketType < ETHERPKT_SIZE)) {
-                flags = nReadIOReq(ncp, eph, datasize, worknode, flags);
+            if (worknode->ios2_PacketType == type || (type < ETHERPKT_SIZE && worknode->ios2_PacketType < ETHERPKT_SIZE)) {
+                Remove((struct Node *)worknode);
+                AddTail(&readers, (struct Node *)worknode);
                 break;
             }
             worknode = nextnode;
         }
         bufman = (struct BufMan *)(((struct Node *)bufman)->ln_Succ);
     }
-    Enable();
+    ETH_UNLOCK(ncp);
 
-    if (flags & DROPPED) {
-        Disable();
-        worknode = (struct IOSana2Req *)ncp->ncp_OrphanQueue.lh_Head;
-        while ((nextnode = (struct IOSana2Req *)(((struct Node *)worknode)->ln_Succ))) {
-            nReadIOReq(ncp, eph, datasize, worknode, 0);
-            worknode = nextnode;
+    while ((worknode = (struct IOSana2Req *)RemHead(&readers))) {
+        res = nReadIOReq(ncp, eph, datasize, worknode, TRUE);
+        if (res & RXFILTERED) {
+            /* Not for this reader: back on its queue, unless devAbortIO() came meanwhile */
+            ETH_LOCK(ncp);
+            if (worknode->ios2_Req.io_Error == IOERR_ABORTED)
+                ReplyMsg((struct Message *)worknode);
+            else
+                AddHead((struct List *)&((struct BufMan *)worknode->ios2_BufferManagement)->bm_RXQueue,
+                        (struct Node *)worknode);
+            ETH_UNLOCK(ncp);
+        } else if (res & RXBUFERR) {
+            bufferr = TRUE;
+        } else {
+            delivered = TRUE;
         }
-        Enable();
-    } else {
-        delivered = TRUE;
     }
 
     if (!delivered) {
+        /* Every orphan read gets a copy */
+        ETH_LOCK(ncp);
+        while ((worknode = (struct IOSana2Req *)RemHead(&ncp->ncp_OrphanQueue)))
+            AddTail(&readers, (struct Node *)worknode);
         ncp->ncp_DeviceStats.UnknownTypesReceived++;
-        if (stats)
-            stats->PacketsDropped++;
-        nDoEvent(ncp, S2EVENT_ERROR | S2EVENT_RX);
+        ETH_UNLOCK(ncp);
+
+        while ((worknode = (struct IOSana2Req *)RemHead(&readers))) {
+            if (nReadIOReq(ncp, eph, datasize, worknode, FALSE) & RXBUFERR)
+                bufferr = TRUE;
+            else
+                delivered = TRUE;
+        }
+        if (!delivered) {
+            ETH_LOCK(ncp);
+            if ((stats = FindPacketTypeStats(ncp, type)))
+                stats->PacketsDropped++;
+            ETH_UNLOCK(ncp);
+        }
     }
+
+    if (bufferr)
+        nDoEvent(ncp, S2EVENT_ERROR | S2EVENT_RX | S2EVENT_BUFF);
+    if (!delivered)
+        nDoEvent(ncp, S2EVENT_ERROR | S2EVENT_RX);
 
     return (delivered);
 }
@@ -1506,11 +1579,14 @@ static BOOL lan78xx_pick_interface(struct NepClassEth *ncp)
 /* Release a devOpen() that waits for the station address. */
 static void lan78xx_hw_ready(struct NepClassEth *ncp)
 {
-    Forbid();
+    struct OpenWaiter *ow;
+
+    ETH_LOCK(ncp);
     ncp->ncp_HwReady = TRUE;
-    if (ncp->ncp_OpenWaiter)
-        Signal(ncp->ncp_OpenWaiter, SIGF_SINGLE);
-    Permit();
+    for (ow = (struct OpenWaiter *)ncp->ncp_OpenWaiters.mlh_Head; ow->ow_Node.mln_Succ;
+         ow = (struct OpenWaiter *)ow->ow_Node.mln_Succ)
+        Signal(ow->ow_Task, SIGF_SINGLE);
+    ETH_UNLOCK(ncp);
 }
 
 static void lan78xx_signal_ready(struct NepClassEth *ncp)
@@ -1573,6 +1649,56 @@ static void lan78xx_store_mac(struct NepClassEth *ncp, ULONG lo, ULONG hi)
     ncp->ncp_ROMAddress[4] = (UBYTE)(hi & 0xff);
     ncp->ncp_ROMAddress[5] = (UBYTE)((hi >> 8) & 0xff);
     CopyMem(ncp->ncp_ROMAddress, ncp->ncp_MacAddress, ETHER_ADDR_SIZE);
+}
+
+/* Pi 3B+: the firmware puts the board MAC in the DT node behind ethernet0. */
+static void lan78xx_mac_from_dt(struct NepClassEth *ncp)
+{
+    APTR OpenFirmwareBase = OpenResource("openfirmware.resource");
+    void *key;
+    void *prop;
+
+    if (!OpenFirmwareBase || ncp->ncp_UnitProdID != LAN78XX_USB_PRODUCT_ID_7800)
+        return;
+    if (!(key = OF_OpenKey("/aliases")) || !(prop = OF_FindProperty(key, "ethernet0")))
+        return;
+    if (!(key = OF_OpenKey(OF_GetPropValue(prop))))
+        return;
+    /* On a Pi 4/5 ethernet0 is the SoC MAC; only take it for the on-board chip */
+    prop = OF_FindProperty(key, "compatible");
+    if (!prop || strcmp(OF_GetPropValue(prop), "usb424,7800"))
+        return;
+
+    prop = OF_FindProperty(key, "local-mac-address");
+    if (!prop || OF_GetPropLen(prop) != ETHER_ADDR_SIZE)
+        prop = OF_FindProperty(key, "mac-address");
+    if (prop && OF_GetPropLen(prop) == ETHER_ADDR_SIZE && lan78xx_mac_valid(OF_GetPropValue(prop)) &&
+        lan78xx_claim_dt_mac(ncp)) {
+        CopyMem(OF_GetPropValue(prop), ncp->ncp_ROMAddress, ETHER_ADDR_SIZE);
+        CopyMem(ncp->ncp_ROMAddress, ncp->ncp_MacAddress, ETHER_ADDR_SIZE);
+    }
+}
+
+/* Only one unit gets the board MAC: a LAN7800 dongle has the same PID. */
+static BOOL lan78xx_claim_dt_mac(struct NepClassEth *ncp)
+{
+#if defined(__AROSEXEC_SMP__)
+    struct NepClassEth *owner = NULL;
+
+    return (__atomic_compare_exchange_n(&ncp->ncp_ClsBase->nh_DTMacUnit, &owner, ncp, FALSE, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE) ||
+            owner == ncp);
+#else
+    /* No compare-and-swap on the 68000 */
+    BOOL mine;
+
+    Forbid();
+    if (!ncp->ncp_ClsBase->nh_DTMacUnit)
+        ncp->ncp_ClsBase->nh_DTMacUnit = ncp;
+    mine = (ncp->ncp_ClsBase->nh_DTMacUnit == ncp);
+    Permit();
+    return (mine);
+#endif
 }
 
 static BOOL lan78xx_wait_reg_clear(struct NepClassEth *ncp, UWORD reg, ULONG mask)
@@ -1769,12 +1895,8 @@ static LONG lan78xx_chip_init(struct NepClassEth *ncp)
     }
 
     lan78xx_write_reg(ncp, LAN78XX_REG_INT_STS, 0xFFFFFFFFUL);
-    {
-        /* HS flow watermarks: ON=8704, OFF=1024 (units of 512 bytes), enable bit
-         * 0x8000. */
-        ULONG fct_flow = ((8704 / 512) & 0x7F) | (((1024 / 512) & 0x7F) << 16) | 0x00008000;
-        lan78xx_write_reg(ncp, fct_flow_reg, fct_flow);
-    }
+    /* Pause thresholds are set on link-up, as in BSD */
+    lan78xx_write_reg(ncp, fct_flow_reg, 0);
     lan78xx_write_reg(ncp, LAN78XX_REG_FLOW, 0);
 
     /* PHY reset. */
@@ -1794,6 +1916,16 @@ static LONG lan78xx_chip_init(struct NepClassEth *ncp)
         if (ntries == 100) {
             KPRINTF(20, ("lan78xx: PHY reset timed out (PMT_CTL=%08lx)\n", val));
             return (-1);
+        }
+    }
+
+    /* Advertise pause so the switch backs off before the RX FIFO overflows */
+    {
+        UWORD anar = 0, bmcr = 0;
+
+        if (!lan78xx_phy_read(ncp, LAN78XX_MII_ANAR, &anar) && !lan78xx_phy_read(ncp, LAN78XX_MII_BMCR, &bmcr)) {
+            lan78xx_phy_write(ncp, LAN78XX_MII_ANAR, anar | LAN78XX_ANAR_PAUSE | LAN78XX_ANAR_PAUSE_ASYM);
+            lan78xx_phy_write(ncp, LAN78XX_MII_BMCR, bmcr | LAN78XX_BMCR_AUTOEN | LAN78XX_BMCR_STARTNEG);
         }
     }
 
@@ -1935,16 +2067,42 @@ static void lan78xx_link_poll(struct NepClassEth *ncp)
 
     up = (bmsr & LAN78XX_BMSR_LSTATUS) ? TRUE : FALSE;
 
-    /* The driver never writes the PHY, so we run at whatever it defaults to. */
     if (up && !ncp->ncp_LinkUp) {
-        UWORD bmcr = 0, anar = 0, anlpar = 0, stat1000 = 0;
+        UWORD bmcr = 0, anar = 0, anlpar = 0, ctrl1000 = 0, stat1000 = 0;
+        ULONG flow = 0, fct_flow = 0;
 
         lan78xx_phy_read(ncp, LAN78XX_MII_BMCR, &bmcr);
         lan78xx_phy_read(ncp, LAN78XX_MII_ANAR, &anar);
         lan78xx_phy_read(ncp, LAN78XX_MII_ANLPAR, &anlpar);
+        lan78xx_phy_read(ncp, LAN78XX_MII_CTRL1000, &ctrl1000);
         lan78xx_phy_read(ncp, LAN78XX_MII_STAT1000, &stat1000);
-        KPrintF("[LAN78XX] phy bmcr=%04lx bmsr=%04lx anar=%04lx anlpar=%04lx stat1000=%04lx\n",
-            (ULONG)bmcr, (ULONG)bmsr, (ULONG)anar, (ULONG)anlpar, (ULONG)stat1000);
+
+        /* 1000BASE-T ability is two bits higher in STAT1000 than in CTRL1000 */
+        if ((ctrl1000 << 2) & stat1000 & 0x0C00)
+            ncp->ncp_LinkSpeed = 1000;
+        else
+            ncp->ncp_LinkSpeed = (anar & anlpar & 0x0180) ? 100 : 10;
+
+        /* Symmetric pause negotiated: send and honour pause frames. The
+         * FIFO thresholds go in first; values from FreeBSD/OpenBSD. */
+        if (anar & anlpar & LAN78XX_ANAR_PAUSE) {
+            IPTR superspeed = FALSE;
+
+            psdGetAttrs(PGA_DEVICE, ncp->ncp_Device, DA_IsSuperspeed, &superspeed, TAG_END);
+            if (ncp->ncp_ChipFlags & LAN78XX_FLAG_LAN7500)
+                fct_flow = 0x820;
+            else
+                fct_flow = superspeed ? 0x817 : 0x211;
+            flow = LAN78XX_FLOW_TX_FCEN | LAN78XX_FLOW_RX_FCEN | LAN78XX_FLOW_PAUSE_TIME;
+        }
+        lan78xx_write_reg(ncp, (ncp->ncp_ChipFlags & LAN78XX_FLAG_LAN7500) ? LAN78XX_REG_FCT_FLOW
+                                                                           : LAN78XX_REG_7800_FCT_FLOW,
+                          fct_flow);
+        lan78xx_write_reg(ncp, LAN78XX_REG_FLOW, flow);
+
+        KPrintF("[LAN78XX] phy bmcr=%04lx bmsr=%04lx anar=%04lx anlpar=%04lx stat1000=%04lx flow=%08lx fct=%03lx %ld Mbit/s\n",
+            (ULONG)bmcr, (ULONG)bmsr, (ULONG)anar, (ULONG)anlpar, (ULONG)stat1000, flow, fct_flow,
+            (LONG)ncp->ncp_LinkSpeed);
     }
 
     if (up && !ncp->ncp_LinkUp) {

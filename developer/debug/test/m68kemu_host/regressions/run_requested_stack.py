@@ -44,6 +44,10 @@ def prepare(source, output):
     offsets=path('m68kemu_offsets.h');shadow=path('m68kemu_shadow.c')
     thunks = path('m68kemu_thunks.c')
     native=source/'compiler/include/exec/memory.h'
+    chipset = path('m68kemu_chipset.h')
+    constant_headers = [header, offsets]
+    if chipset.is_file():
+        constant_headers.append(chipset)
     constants=[]
     names=('M68KEMU_MEM_SIZE','M68KEMU_HEAP_BASE','M68KEMU_STACK_SIZE',
            'M68KEMU_ROM_BASE','M68KEMU_ROM_SIZE','M68KEMU_ROM_END',
@@ -55,7 +59,8 @@ def prepare(source, output):
            'MEM_BLOCKSIZE','MEM_BLOCKMASK')
     # The official exec header retains its Latin-1 copyright byte. Keep its
     # raw source/pin unchanged; only ASCII macro lines enter the fixture.
-    text='\n'.join((header.read_text(),offsets.read_text(),native.read_text(encoding='latin1')))
+    text = '\n'.join([*(p.read_text() for p in constant_headers),
+                      native.read_text(encoding='latin1')])
     for name in names:
         found=re.findall(r'^#define\s+'+re.escape(name)+r'\s+([^\n]+)',text,re.M)
         assert len(found)==1,(name,found)
@@ -72,7 +77,7 @@ def prepare(source, output):
                                         '\n'+extract_function(shadow,'m68k_task_stack')+
                                         '\n'+extract_function(thunks,'thunk_exec_StackSwap'))
     def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
-    record=dict(source_inputs={str(p):sha(p) for p in (header,memory,offsets,shadow,thunks,native)},
+    record=dict(source_inputs={str(p):sha(p) for p in (*constant_headers,native,memory,shadow,thunks)},
                 actual_constructor_functions=creators,actual_heap_functions=heap,
                 actual_shadow_consumer='m68k_task_stack',sized=sized,
                 generated={p.name:sha(p) for p in output.glob('*.inc')},

@@ -2809,11 +2809,13 @@ BOOL bParseReport(struct BTHidBinding *nhb, struct BtHidReport *nhr)
                         break;
 
                     default:
+                        /* A reserved Main item says nothing about the reports
+                           around it, so skip it, as Linux does. Some report
+                           maps carry one as padding (the Satechi R2 remote has
+                           a stray 00 between two collections). */
                         KPRINTF(1, ("Reserved_%02lx(%lx)\n", itag, data));
-                        btAddErrorMsg(RETURN_FAIL, (STRPTR) GM_UNIQUENAME(libname),
-                                       "HID Error at %04lx: Reserved_MAIN_%02lx(%lx)", reportpos, itag, data);
-                        bDebugReport(nhb, nhr);
-                        rptr = NULL;
+                        btAddErrorMsg(RETURN_WARN, (STRPTR) GM_UNIQUENAME(libname),
+                                       "HID report map: reserved Main item %02lx(%lx) at %04lx skipped.", itag, data, reportpos);
                         break;
                 }
                 /* Remove remaining usages */
@@ -4100,6 +4102,47 @@ BOOL bDetectDefaultAction(struct BTHidBinding *nhb,  struct BtHidItem *nhi, stru
                     break;
             }
             break;
+    }
+    if((uid>>16) == 0x0c)
+    {
+        /* consumer usages that have a key of their own here */
+        static const struct { UWORD usage; UBYTE rawkey; } keys[] =
+        {
+            { 0x0041, RAWKEY_RETURN },     /* Menu Pick */
+            { 0x0042, RAWKEY_UP },         /* Menu Up */
+            { 0x0043, RAWKEY_DOWN },       /* Menu Down */
+            { 0x0044, RAWKEY_LEFT },       /* Menu Left */
+            { 0x0045, RAWKEY_RIGHT },      /* Menu Right */
+            { 0x0046, RAWKEY_ESCAPE },     /* Menu Escape */
+            { 0x00b0, RAWKEY_CDTV_PLAY },  /* Play */
+            { 0x00b1, RAWKEY_CDTV_PLAY },  /* Pause */
+            { 0x00b3, RAWKEY_CDTV_FF },    /* Fast Forward */
+            { 0x00b4, RAWKEY_CDTV_REW },   /* Rewind */
+            { 0x00b5, RAWKEY_CDTV_NEXT },  /* Scan Next Track */
+            { 0x00b6, RAWKEY_CDTV_PREV },  /* Scan Previous Track */
+            { 0x00b7, RAWKEY_CDTV_STOP },  /* Stop */
+            { 0x00cd, RAWKEY_CDTV_PLAY },  /* Play/Pause */
+            { 0x0223, RAWKEY_HOME },       /* AC Home */
+            { 0x0224, RAWKEY_ESCAPE },     /* AC Back */
+        };
+        ULONG cnt;
+
+        for(cnt = 0; cnt < sizeof(keys)/sizeof(keys[0]); cnt++)
+        {
+            if(keys[cnt].usage == usageid)
+            {
+                if((nha = bAllocAction(nhb, lst, HUA_RAWKEY|HUA_DOWNEVENT)))
+                {
+                    nha->nha_RawKey = keys[cnt].rawkey;
+                }
+                if((nha = bAllocAction(nhb, lst, HUA_RAWKEY|HUA_UPEVENT)))
+                {
+                    nha->nha_RawKey = keys[cnt].rawkey|IECODE_UP_PREFIX;
+                }
+                /* the usbtops2map walk is skipped on purpose */
+                return(res);
+            }
+        }
     }
     while(utp->utp_UsageID && (utp->utp_UsageID <= uid))
     {

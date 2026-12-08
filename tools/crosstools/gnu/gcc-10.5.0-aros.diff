@@ -1450,6 +1450,34 @@ diff -ruN gcc-10.5.0/gcc/ginclude/stddef.h gcc-10.5.0.aros/gcc/ginclude/stddef.h
  #endif
  #endif
  #endif
+diff -ruN gcc-10.5.0/gcc/lra-assigns.c gcc-10.5.0.aros/gcc/lra-assigns.c
+--- gcc-10.5.0/gcc/lra-assigns.c	2023-07-07 07:08:19.827170804 +0000
++++ gcc-10.5.0.aros/gcc/lra-assigns.c	2020-12-27 16:58:14.310000000 +0000
+@@ -1723,18 +1723,18 @@
+     {
+       for (prev_insn = PREV_INSN (start_insn),
+ 	     next_insn = NEXT_INSN (start_insn);
+-	   n != 1 && (prev_insn != NULL || next_insn != NULL); )
++	   n != 1 && (prev_insn != NULL
++		      || (next_insn != NULL && second_insn == NULL)); )
+ 	{
+-	  if (prev_insn != NULL && first_insn == NULL)
++	  if (prev_insn != NULL)
+ 	    {
+-	      if (! bitmap_bit_p (&lra_reg_info[regno].insn_bitmap,
+-				  INSN_UID (prev_insn)))
+-		prev_insn = PREV_INSN (prev_insn);
+-	      else
++	      if (bitmap_bit_p (&lra_reg_info[regno].insn_bitmap,
++				INSN_UID (prev_insn)))
+ 		{
+ 		  first_insn = prev_insn;
+ 		  n--;
+ 		}
++	      prev_insn = PREV_INSN (prev_insn);
+ 	    }
+ 	  if (next_insn != NULL && second_insn == NULL)
+ 	    {
 diff -ruN gcc-10.5.0/gcc/system.h gcc-10.5.0.aros/gcc/system.h
 --- gcc-10.5.0/gcc/system.h	2023-07-07 07:08:19.827170804 +0000
 +++ gcc-10.5.0.aros/gcc/system.h	2020-12-27 16:58:14.310000000 +0000
@@ -2853,6 +2881,20 @@ diff -ruN gcc-10.5.0/libstdc++-v3/include/Makefile.in gcc-10.5.0.aros/libstdc++-
  	    -e 's,^#include "\(.*\)",#include <bits/\1>,g' \
  	    < $< > $@
  
+diff -ruN gcc-10.5.0/libstdc++-v3/include/bits/fs_path.h gcc-10.5.0.aros/libstdc++-v3/include/bits/fs_path.h
+--- gcc-10.5.0/libstdc++-v3/include/bits/fs_path.h	2026-12-04 23:03:53.910030528 +0000
++++ gcc-10.5.0.aros/libstdc++-v3/include/bits/fs_path.h	2026-12-04 23:03:54.426873353 +0000
+@@ -1255,6 +1255,10 @@
+   {
+ #ifdef _GLIBCXX_FILESYSTEM_IS_WINDOWS
+     return has_root_name() && has_root_directory();
++#elif defined(__AROS__)
++    // "Volume:dir/file" names its volume, device or assign, so it does not
++    // depend on the current directory.
++    return has_root_directory() || has_root_name();
+ #else
+     return has_root_directory();
+ #endif
 diff -ruN gcc-10.5.0/libstdc++-v3/include/std/ratio gcc-10.5.0.aros/libstdc++-v3/include/std/ratio
 --- gcc-10.5.0/libstdc++-v3/include/std/ratio	2023-07-07 07:08:22.055203919 +0000
 +++ gcc-10.5.0.aros/libstdc++-v3/include/std/ratio	2020-12-27 16:58:14.310000000 +0000
@@ -2871,6 +2913,98 @@ diff -ruN gcc-10.5.0/libstdc++-v3/include/std/ratio gcc-10.5.0.aros/libstdc++-v3
        static constexpr int __shift = __builtin_clzll(__d);
        static constexpr int __coshift_ = sizeof(uintmax_t) * 8 - __shift;
        static constexpr int __coshift = (__shift != 0) ? __coshift_ : 0;
+diff -ruN gcc-10.5.0/libstdc++-v3/src/c++17/fs_ops.cc gcc-10.5.0.aros/libstdc++-v3/src/c++17/fs_ops.cc
+--- gcc-10.5.0/libstdc++-v3/src/c++17/fs_ops.cc	2026-12-04 23:03:54.408278752 +0000
++++ gcc-10.5.0.aros/libstdc++-v3/src/c++17/fs_ops.cc	2026-12-04 23:03:54.427629753 +0000
+@@ -158,7 +158,8 @@
+ fs::canonical(const path& p, error_code& ec)
+ {
+   path result;
+-#ifdef _GLIBCXX_FILESYSTEM_IS_WINDOWS
++#if defined _GLIBCXX_FILESYSTEM_IS_WINDOWS || defined __AROS__
++  // (AROS: "." and ".." are not names the filesystems know)
+   const path pa = absolute(p.lexically_normal(), ec);
+ #else
+   const path pa = absolute(p, ec);
+@@ -1621,8 +1622,12 @@
+   const char* env[] = { "TMPDIR", "TMP", "TEMP", "TEMPDIR", nullptr };
+   for (auto e = env; tmpdir == nullptr && *e != nullptr; ++e)
+     tmpdir = ::getenv(*e);
++#if defined(__AROS__) && defined(P_tmpdir)
++  p = tmpdir ? tmpdir : P_tmpdir; // "T:" on AROS
++#else
+   p = tmpdir ? tmpdir : "/tmp";
+ #endif
++#endif
+   auto st = status(p, ec);
+   if (ec)
+     p.clear();
+diff -ruN gcc-10.5.0/libstdc++-v3/src/c++17/fs_path.cc gcc-10.5.0.aros/libstdc++-v3/src/c++17/fs_path.cc
+--- gcc-10.5.0/libstdc++-v3/src/c++17/fs_path.cc	2026-12-04 23:03:54.409458752 +0000
++++ gcc-10.5.0.aros/libstdc++-v3/src/c++17/fs_path.cc	2026-12-04 23:03:54.427502153 +0000
+@@ -123,6 +123,18 @@
+ 	while (pos < len && is_dir_sep(input[pos]))
+ 	  ++pos;
+       }
++#ifdef __AROS__
++    else if (const auto colon = input.find_first_of(":/");
++	     colon != input.npos && input[colon] == ':')
++      {
++	// "Volume:dir/file": the volume, device or assign name, with its
++	// colon, is the root name. Nothing stands between it and the first
++	// filename, so there is no root directory.
++	root.first.str = input.substr(0, colon + 1);
++	root.first.type = _Type::_Root_name;
++	pos = colon + 1;
++      }
++#endif
+ #ifdef _GLIBCXX_FILESYSTEM_IS_WINDOWS
+     else if (is_disk_designator(input.substr(0, 2)))
+       {
+@@ -716,6 +728,10 @@
+ 
+   bool is_absolute = root_path.first.type == _Type::_Root_dir
+     || root_path.second.type == _Type::_Root_dir;
++#ifdef __AROS__
++  if (root_path.first.type == _Type::_Root_name)
++    is_absolute = true; // "Volume:..."
++#endif
+   if (is_absolute || this->empty())
+     {
+       operator=(s);
+@@ -865,6 +881,16 @@
+       return *this;
+     }
+ 
++#ifdef __AROS__
++  if (_M_type() == _Type::_Root_name
++      || p._M_pathname.find(':') != string_type::npos)
++    {
++      // Handle path("Vol") += path(":x") and path("Vol:") += path("x"),
++      // where the root name changes or a filename has to follow it
++      *this = path(_M_pathname + p._M_pathname);
++      return *this;
++    }
++#endif
+ #if _GLIBCXX_FILESYSTEM_IS_WINDOWS
+   if (_M_type() == _Type::_Root_name
+       || (_M_type() == _Type::_Filename && _M_pathname.size() == 1))
+@@ -1071,6 +1097,15 @@
+       return;
+     }
+ 
++#ifdef __AROS__
++  if (_M_type() == _Type::_Root_name || s.find(':') != s.npos)
++    {
++      // Handle path("Vol") += ":x" and path("Vol:") += "x", where the
++      // root name changes or a filename has to follow it
++      *this = path(_M_pathname + string_type(s));
++      return;
++    }
++#endif
+ #if _GLIBCXX_FILESYSTEM_IS_WINDOWS
+   if (_M_type() == _Type::_Root_name
+       || (_M_type() == _Type::_Filename && _M_pathname.size() == 1))
 diff -ruN gcc-10.5.0/libstdc++-v3/src/filesystem/ops.cc gcc-10.5.0.aros/libstdc++-v3/src/filesystem/ops.cc
 --- gcc-10.5.0/libstdc++-v3/src/filesystem/ops.cc
 +++ gcc-10.5.0.aros/libstdc++-v3/src/filesystem/ops.cc
@@ -2882,22 +3016,6 @@ diff -ruN gcc-10.5.0/libstdc++-v3/src/filesystem/ops.cc gcc-10.5.0.aros/libstdc+
 +  p = tmpdir ? tmpdir : P_tmpdir; // "T:" on AROS
 +#else
    p = tmpdir ? tmpdir : "/tmp";
-+#endif
-   auto st = status(p, ec);
-   if (ec)
-     p.clear();
-diff -ruN gcc-10.5.0/libstdc++-v3/src/c++17/fs_ops.cc gcc-10.5.0.aros/libstdc++-v3/src/c++17/fs_ops.cc
---- gcc-10.5.0/libstdc++-v3/src/c++17/fs_ops.cc
-+++ gcc-10.5.0.aros/libstdc++-v3/src/c++17/fs_ops.cc
-@@ -1621,8 +1621,12 @@
-   const char* env[] = { "TMPDIR", "TMP", "TEMP", "TEMPDIR", nullptr };
-   for (auto e = env; tmpdir == nullptr && *e != nullptr; ++e)
-     tmpdir = ::getenv(*e);
-+#if defined(__AROS__) && defined(P_tmpdir)
-+  p = tmpdir ? tmpdir : P_tmpdir; // "T:" on AROS
-+#else
-   p = tmpdir ? tmpdir : "/tmp";
- #endif
 +#endif
    auto st = status(p, ec);
    if (ec)

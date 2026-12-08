@@ -360,6 +360,7 @@ OFF|ColorFontColors|cfc_Reserved|0|2|cfc_Reserved|
 OFF|ColorFontColors|cfc_Count|2|2|cfc_Count|
 OFF|ColorFontColors|cfc_ColorTable|4|4|cfc_ColorTable|
 SIZ|ColorFontColors|8|graphics/text.h|
+OFF|ColorMap|Flags|0|1|Flags|
 OFF|ColorMap|Type|1|1|Type|
 OFF|ColorMap|Count|2|2|Count|
 OFF|ColorMap|ColorTable|4|4|ColorTable|
@@ -979,6 +980,9 @@ OFF|DrawInfo|dri_NumPens|2|2|dri_NumPens|
 OFF|DrawInfo|dri_Pens|4|4|dri_Pens|
 OFF|DrawInfo|dri_Font|8|4|dri_Font|
 OFF|DrawInfo|dri_Depth|12|2|dri_Depth|
+OFF|DrawInfo|X|14|2|dri_Resolution.X|
+OFF|DrawInfo|Y|16|2|dri_Resolution.Y|
+OFF|DrawInfo|dri_Flags|18|4|dri_Flags|
 SIZ|DrawInfo|50|intuition/screens.h|
 OFF|DrawerData|LeftEdge|0|2|dd_NewWindow.LeftEdge|
 OFF|DrawerData|TopEdge|2|2|dd_NewWindow.TopEdge|

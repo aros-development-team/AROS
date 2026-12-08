@@ -275,9 +275,16 @@ static BOOL vec_is_live(IPTR p)
 static void shadow_sync(struct M68KEmuContext *ctx, const struct M68KStructLayout *layout, ULONG a, void *native) { (void)ctx; (void)layout; (void)a; (void)native; }
 static void m68k_task_stack(struct M68KEmuContext *ctx, ULONG a, struct Task *task) { (void)ctx; (void)a; (void)task; }
 static void m68k_process_streams(struct M68KEmuContext *ctx, ULONG a, struct Task *task) { (void)ctx; (void)a; (void)task; }
+void m68k_process_windowptr(struct M68KEmuContext *ctx, ULONG a, struct Process *proc)
+{ (void)ctx; (void)a; (void)proc; }
+APTR m68k_windowptr_in(struct M68KEmuContext *ctx, ULONG a)
+{ (void)ctx; (void)a; abort(); } /* This fixture supplies no NP_WindowPtr. */
 static struct Task *FindTask(const void *name) { (void)name; return current; }
 static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG addr)
 { (void)ctx; (void)task; (void)addr; }
+/* The guest pr_MsgPort bytes are checked by the process port regression. */
+static void m68k_process_port(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task)
+{ (void)ctx; (void)mproc; (void)task; }
 #include "process.inc"
 #include "lifetime.inc"
 #include "tags.inc"
@@ -317,6 +324,7 @@ static void m68k_gil_release(struct M68KEmuContext *ctx)
 static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task) { (void)ctx; (void)task; return NULL; }
 static void m68k_home_done(struct M68KEmuContext *ctx, BPTR foreign) { (void)ctx; (void)foreign; }
 static void m68k_ts_drop(struct M68KEmuContext *ctx) { (void)ctx; ++ts_drops; }
+static void m68k_input_task_end(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_context_hold(struct M68KEmuContext *ctx) { (void)ctx; ++holds; }
 static void m68k_context_release(struct M68KEmuContext *ctx) { (void)ctx; ++releases; }
 static void Forbid(void) { ++forbids; }

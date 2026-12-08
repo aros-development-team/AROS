@@ -2,7 +2,7 @@
 #define _TIMER_INTERN_H
 
 /*
-    Copyright © 1995-2020, The AROS Development Team. All rights reserved.
+    Copyright © 1995-2026, The AROS Development Team. All rights reserved.
     $Id$
 
     Desc: Internal information about the timer.device and HIDD's
@@ -27,6 +27,7 @@
 
 #if defined(__AROSEXEC_SMP__)
 #include <aros/types/spinlock_s.h>
+#include <proto/execlock.h>
 #endif
 
 /*
@@ -74,6 +75,7 @@ struct TimerBase
 #if defined(__AROSEXEC_SMP__)
     void                        *tb_ExecLockBase;
     void                        *tb_ListLock;
+    void                        *tb_ClockLock;          /* See TimerClockLock()					*/
 #endif
 };
 
@@ -87,6 +89,63 @@ void TimerProcessVBlank(struct TimerBase *TimerBase, struct ExecBase *SysBase, B
 #define handleVBlank(x,y) TimerProcessVBlank(x,y,FALSE)
 void EClockUpdate(struct TimerBase *TimerBase);
 void EClockSet(struct TimerBase *TimerBase);
+
+/*
+ * The clock - tb_CurrentTime, tb_Elapsed, the tick counters and whatever the
+ * platform keeps about its last look at the hardware - is one state for all
+ * cores, and any core may read it or bring it up to date. Disable() only
+ * keeps the caller's own core out, so on SMP systems the clock has a lock.
+ *
+ * EClockUpdate(), EClockSet() and every access to those fields are made with
+ * the lock held. The caller has interrupts disabled (the timer interrupt
+ * takes the lock too). The lock is the innermost one: tb_ListLock may be
+ * held when it is taken, and nothing is taken while it is held, except what
+ * a platform's EClockUpdate() and EClockSet() need for the hardware.
+ */
+static inline void TimerClockLock(struct TimerBase *TimerBase)
+{
+#if defined(__AROSEXEC_SMP__)
+    struct ExecLockBase *ExecLockBase = TimerBase->tb_ExecLockBase;
+
+    if (ExecLockBase)
+        ObtainLock(TimerBase->tb_ClockLock, SPINLOCK_MODE_WRITE, 0);
+#endif
+}
+
+static inline void TimerClockUnlock(struct TimerBase *TimerBase)
+{
+#if defined(__AROSEXEC_SMP__)
+    struct ExecLockBase *ExecLockBase = TimerBase->tb_ExecLockBase;
+
+    if (ExecLockBase)
+        ReleaseLock(TimerBase->tb_ClockLock, 0);
+#endif
+}
+
+/*
+ * Copy the system time and/or the elapsed time (either may be NULL), after
+ * bringing the clock up to date from the hardware if 'update' is set. The
+ * two fields of a time are only consistent with each other under the lock,
+ * so code that compares against the clock works on such a copy.
+ */
+static inline void TimerClockRead(struct TimerBase *TimerBase, BOOL update,
+                                  struct timeval *systime, struct timeval *elapsed)
+{
+    TimerClockLock(TimerBase);
+    if (update)
+        EClockUpdate(TimerBase);
+    if (systime)
+    {
+        systime->tv_secs  = TimerBase->tb_CurrentTime.tv_secs;
+        systime->tv_micro = TimerBase->tb_CurrentTime.tv_micro;
+    }
+    if (elapsed)
+    {
+        elapsed->tv_secs  = TimerBase->tb_Elapsed.tv_secs;
+        elapsed->tv_micro = TimerBase->tb_Elapsed.tv_micro;
+    }
+    TimerClockUnlock(TimerBase);
+}
 
 /* Call exec VBlank vector, if present */
 static inline void vblank_Cause(struct ExecBase *SysBase)

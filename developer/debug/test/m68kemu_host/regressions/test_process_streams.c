@@ -126,8 +126,14 @@ static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx,struct Task
 static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG addr)
 { (void)ctx; (void)task; (void)addr; }
 #include "handles.inc"
+/* The guest pr_MsgPort bytes are checked by the process port regression. */
+static void m68k_process_port(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task)
+{ (void)ctx; (void)mproc; (void)task; }
+void m68k_process_windowptr(struct M68KEmuContext *ctx, ULONG a, struct Process *proc)
+{ (void)proc; m68k_write32(ctx, a + M68K_PR_WINDOWPTR, 0); }
 #include "initial.inc"
 #include "process.inc"
+#include "cli.inc"
 #include "lifetime.inc"
 static BPTR SelectInput(BPTR fh) {struct Process *me=(struct Process *)current;BPTR old=me->pr_CIS;++select_in_calls;last_selected=fh;me->pr_CIS=fh;return old;}
 static BPTR SelectOutput(BPTR fh) {struct Process *me=(struct Process *)current;BPTR old=me->pr_COS;++select_out_calls;last_selected=fh;me->pr_COS=fh;return old;}
@@ -152,6 +158,7 @@ static void PutMsg(struct MsgPort *port,void *message) {(void)port;(void)message
 static LONG M68KEmu_Execute(struct M68KEmuContext *ctx) {(void)ctx;++executes;return 17;}
 static void m68k_wbstartup_done(struct M68KEmuContext *ctx) {(void)ctx;++wb_done;}
 static void m68k_home_caller_set(struct M68KEmuContext *ctx, BPTR home) {(void)ctx;(void)home;}
+static void m68k_chipset_settings(struct M68KEmuContext *ctx) {(void)ctx;}
 static void m68k_home_caller_done(struct M68KEmuContext *ctx, BPTR home) {(void)ctx;(void)home;}
 static void UnLock(BPTR dir) {(void)dir;++unlocks;}
 static void m68k_restore_windowptr(struct M68KEmuContext *ctx) {(void)ctx;++restores;}
@@ -422,8 +429,51 @@ static void test_stack_bounds(void) {
     release(&ctx);
     printf("GROUP stack-bounds: %u failed\n",failures-before);
 }
+
+static void expect_cli(struct M68KEmuContext *ctx, ULONG process, const char *label)
+{
+    ULONG cli_bptr = read32(ctx, process + M68K_PR_CLI);
+    IPTR cli = m68k_dos_Cli(ctx, NULL);
+
+    check(process && cli_bptr && cli == ((IPTR)cli_bptr << 2) &&
+          cli <= sizeof(ctx->mem) - M68K_SIZEOF_CLI &&
+          read32(ctx, (ULONG)cli + M68K_CLI_MODULE) == (ctx->seg_start - 4) >> 2,
+          label);
+}
+
+static void test_cli(void)
+{
+    struct M68KEmuContext ctx;
+    unsigned before = failures;
+
+    reset(&ctx);
+    ctx.seg_start = 0x800;
+    initial_process_projection(&ctx, 0x80);
+    expect_cli(&ctx, ctx.m68k_proc, "Cli returns the root CLI byte address and exposes cli_Module");
+
+    other.pr_CLI = parent.pr_CLI;
+    current = &other.pr_Task;
+    expect_cli(&ctx, m68k_process_of(&ctx, current),
+               "Cli returns the other Process's CLI byte address and exposes cli_Module");
+
+    current = &third.pr_Task;
+    check(m68k_dos_Cli(&ctx, NULL) == 0, "Cli returns NULL for another Process without a CLI");
+    current = &only_task;
+    check(m68k_dos_Cli(&ctx, NULL) == 0, "Cli returns NULL for a plain Task");
+    release(&ctx);
+
+    reset(&ctx);
+    parent.pr_CLI = 0;
+    initial_process_projection(&ctx, 0x80);
+    check(ctx.m68k_proc && m68k_dos_Cli(&ctx, NULL) == 0,
+          "Cli returns NULL for the root Process without a CLI");
+    release(&ctx);
+    printf("GROUP cli: %u failed\n", failures - before);
+}
+
 int main(void) {
     test_launches();test_projections();test_ownership();test_userdata();test_stack_bounds();
+    test_cli();
     printf("process streams: %u checks, %u failed\n",checks,failures);
     return failures?1:0;
 }

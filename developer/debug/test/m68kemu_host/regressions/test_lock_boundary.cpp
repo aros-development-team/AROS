@@ -68,8 +68,9 @@ struct FileLock
 struct Task { struct Node tc_Node; };
 struct Process { struct Task pr_Task; BPTR pr_HomeDir; BPTR pr_CurrentDir; ULONG pr_Flags; };
 #define PRF_FREECURRDIR (1L << 2)
-struct SignalSemaphore { int depth; };
-struct M68KTaskState { BPTR home_borrowed; };
+struct SignalSemaphore { ULONG depth; };
+#include "gil_type.inc"
+struct M68KTaskState { BPTR home_borrowed; BPTR curdir_put; };
 struct Message { struct Node mn_Node; };
 struct WBArg { BPTR wa_Lock; STRPTR wa_Name; };
 struct WBStartup { struct Message sm_Message; LONG sm_NumArgs; struct WBArg *sm_ArgList; };
@@ -94,6 +95,7 @@ struct M68KEmuContext
     BPTR *handles;
     ULONG num_handles;
     UBYTE handle_lock[M68KEMU_MAX_HANDLES];
+    UWORD handle_owned[M68KEMU_MAX_HANDLES];
     BOOL lock_refused_said;
     BOOL lock_read_refused_said;
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[8];
@@ -101,7 +103,8 @@ struct M68KEmuContext
     struct Message *wb_startup;
     BOOL wb_queued;
     ULONG wb_m68k, wb_args, wb_argsize;
-    struct SignalSemaphore gil;
+#include "gil_member.inc"
+    APTR emu_task;
     BPTR home_kept;
     struct M68KTaskState tasks[2];   /* slot 0 is the main task's */
 };
@@ -120,9 +123,14 @@ static void bug(const char *, ...) {}
 static BPTR next_token = 0x100;
 /* two processes of the program, each with its own program directory and state */
 static Process proc_a = { { { nullptr, nullptr, NT_PROCESS } }, 0x60, 0x50, 0 }, proc_b = { { { nullptr, nullptr, NT_PROCESS } }, 0x70, 0x71, PRF_FREECURRDIR };
-static int gil_max;
-static void ObtainSemaphore(SignalSemaphore *s) { if (++s->depth > gil_max) gil_max = s->depth; }
+/* This fixture records lock coverage. The ExecBase fixtures run the real queue.
+   Keep the native API typed as well, so passing a GIL to it fails compilation. */
+static ULONG gil_max;
+static void record_hold(ULONG &depth) { if (++depth > gil_max) gil_max = depth; }
+static void ObtainSemaphore(SignalSemaphore *s) { record_hold(s->depth); }
 static void ReleaseSemaphore(SignalSemaphore *s) { s->depth--; }
+static void m68k_gil_hold(M68KEmuContext *c) { record_hold(c->gil.depth); }
+static void m68k_gil_unhold(M68KEmuContext *c) { c->gil.depth--; }
 static M68KTaskState ts_a, ts_b;
 static Process *cur_proc = &proc_a;
 static Task *task_override;
@@ -130,6 +138,7 @@ static M68KTaskState *cur_ts = &ts_a;
 #define prog_dir (cur_proc->pr_HomeDir)
 static Task *FindTask(const void *) { return task_override ? task_override : &cur_proc->pr_Task; }
 static M68KTaskState *m68k_ts(M68KEmuContext *) { return cur_ts; }
+static M68KTaskState *m68k_ts_find(M68KEmuContext *, Task *) { return cur_ts; }
 static std::vector<BPTR> native_unlock, native_currentdir;
 static MsgPort handler_port = { { nullptr, nullptr, NT_MSGPORT }, 0, 0, nullptr, {} };
 static MsgPort doslist_port = { { nullptr, nullptr, NT_MSGPORT }, 0, 0, nullptr, {} };
@@ -671,10 +680,16 @@ int main()
     cur_proc = &proc_b; cur_ts = &ts_b;
     ULONG pd_b = call(thunk_dos_GetProgramDir, 0);
     CHECK(pd_b == ob);
-    ULONG cd_b = m68k_lock_out(&ctx, 0x71);                   /* B's current directory, held as B's own after a CurrentDir() round trip */
-    int depth0 = ctx.gil.depth; gil_max = 0;
+    ULONG xb = call(thunk_dos_Lock, 0x200, (ULONG)-2);
+    ULONG cd_b = call(thunk_dos_CurrentDir, xb);              /* B's current directory, held as B's own after a CurrentDir() round trip */
+    CHECK(m68k_bptr_in(&ctx, cd_b) == 0x71 && call(thunk_dos_CurrentDir, cd_b) == xb && proc_b.pr_CurrentDir == 0x71);
+    call(thunk_dos_UnLock, xb);
+    m68k_gil_hold(&ctx);   /* child_entry already owns the GIL */
+    ULONG depth0 = ctx.gil.depth; gil_max = 0;
     m68k_home_done(&ctx, ts_b.home_borrowed);
     CHECK(ctx.gil.depth == depth0 && gil_max == depth0 + 1);    /* under the program's lock, nested where a child holds it */
+    m68k_gil_unhold(&ctx);
+    CHECK(ctx.gil.depth == 0);
     CHECK(m68k_bptr_in(&ctx, ob) == BNULL && ctx.handle_lock[(ob - M68KEMU_HANDLE_BASE) / 4] == 0);
     CHECK(m68k_bptr_in(&ctx, cd_b) == BNULL);                  /* PRF_FREECURRDIR: DosEntry frees it too, whatever its mark */
     CHECK(m68k_bptr_in(&ctx, b_home) == 0x70 && ctx.handle_lock[(b_home - M68KEMU_HANDLE_BASE) / 4] == M68KEMU_LOCK_OWNED);   /* given up to B's code: its own */
