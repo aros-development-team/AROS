@@ -106,6 +106,8 @@ struct M68KEmuContext
 #include "gil_member.inc"
     APTR emu_task;
     BPTR home_kept;
+    BPTR curdir_kept;
+    struct Task *curdir_caller_task;
     struct M68KTaskState tasks[2];   /* slot 0 is the main task's */
 };
 
@@ -236,6 +238,8 @@ static ULONG M68KEmu_GetD(void *cpu, int n) { return static_cast<FakeCpu *>(cpu)
 #define NULL nullptr
 #include "defines.inc"
 #include "runtime.inc"
+static void m68k_process_curdir_selected(struct M68KEmuContext *ctx, struct Task *task, BPTR lock)
+{ (void)ctx; (void)task; (void)lock; }
 #include "thunks.inc"
 #include "gen.inc"
 /* What the Workbench startup paths call around the locks, recorded */

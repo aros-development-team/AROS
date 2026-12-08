@@ -31,6 +31,8 @@ static void AddTail(struct List *list, struct Node *node)
 }
 
 static void window_flags_in(struct M68KEmuContext *ctx) {}
+static void m68k_process_curdir(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task)
+{ (void)ctx; (void)mproc; (void)task; }
 
 #define ForeachNode(list, entry) \
     for (struct MinNode *link = (list)->mlh_Head; \

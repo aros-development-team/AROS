@@ -1102,6 +1102,45 @@ UWORD num_shadows;
   their field at once. `Input()`, `Output()` and the native DOS calls keep
   using the native Process: a value stored directly in a field is kept and
   read back, it does not redirect native input or output
+- **Process current directory**: `m68k_process_curdir()` projects
+  `pr_CurrentDir` (`+0x98`) with `m68k_lock_current_unchanged()` for the
+  program's own processes (`ctx->emu_task` at `m68k_ts_main()` before the first
+  68k instruction, child processes in `child_entry()` after `m68k_ts()`, and
+  tasks with a task state in `m68k_process_of()`), leaving native processes
+  that never run the program's code at 0 so looking up another native process
+  does not allocate an unretired borrowed handle. It returns early before
+  looking up a handle when the native lock matches what was already projected,
+  preserving direct guest writes while unchanged. Accepted `CurrentDir()` calls
+  update the guest field immediately through `m68k_process_curdir_selected()`,
+  while refused calls leave it alone; on spawned processes, exchanging out an
+  unseen starting lock promotes its handle from borrowed to owned (or counts
+  the additional hold on shared-lock handlers), whereas an exchanged-out
+  installed lock whose slot is already gone returns a borrowed handle so
+  `UnLock(CurrentDir(x))` cannot double-free it. On the caller's process
+  (`stackSize == 0`), `m68k_home_caller_set()` records `curdir_kept` so the
+  caller's directory stays borrowed, and `m68k_home_caller_done()` restores it
+  on exit while freeing the program's own installed directory if it still owns
+  a hold. `CreateProc()` passes `NP_CurrentDir = 0`, `NP_HomeDir = 0`,
+  `NP_Input = 0`, `NP_Output = 0`, `NP_CloseInput = FALSE`, and
+  `NP_CloseOutput = FALSE` as native `rom/dos/createproc.c` does, so a
+  `CreateProc()` child starts with `pr_CurrentDir = 0` and
+  `PRF_FREECURRDIR = 0`. In `CreateNewProc()`, `NP_CurrentDir` and `NP_HomeDir`
+  transfer one hold for an owned handle, pass a `DupLock()` copy for a borrowed
+  or unmarked lock handle passing the `FileLock` layout check while leaving the
+  caller's slot intact, and refuse non-handles instead of passing them as native
+  BPTRs (the child then gets no directory). `UnLock()` and
+  `ACTION_FREE_LOCK` call `m68k_curdir_before_free()` (using `m68k_ts_find()`
+  so foreign callers do not allocate task state) to detach the calling
+  process's `pr_CurrentDir` to `BNULL` before freeing the last owned hold of a
+  lock it installed via `CurrentDir()`; relative names after that detach
+  resolve against the boot volume, and other processes are not detached. At
+  process exit on `PRF_FREECURRDIR` processes, `m68k_home_done()` leaves a
+  program-installed `pr_CurrentDir` for `DosEntry` only when
+  `m68k_lock_take_owned()` consumes a live owned hold (detaching to `BNULL` if
+  the lock was borrowed, unmarked, or its slot is missing, barring address
+  reuse). Limit: a program that dereferences `pr_CurrentDir` as a `FileLock`
+  (`BADDR(pr_CurrentDir)->fl_Volume`) reads outside guest memory, as with any
+  lock handle
 - **Dedup**: `shadow_create` and `sync_fields` look for an existing entry with the
   same native pointer and type
 

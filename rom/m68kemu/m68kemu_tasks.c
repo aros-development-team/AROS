@@ -99,6 +99,8 @@ void m68k_ts_main(struct M68KEmuContext *ctx)
     ctx->emu_task = FindTask(NULL);
     ctx->tasks[0].task = ctx->emu_task;
     ctx->tasks[0].running = TRUE;
+    if (ctx->m68k_proc)
+        m68k_process_curdir(ctx, ctx->m68k_proc, ctx->emu_task);
 }
 
 /* ── waiting: the native timer wakes the guest for chipset IRQs ── */
@@ -1261,7 +1263,10 @@ void m68k_home_done(struct M68KEmuContext *ctx, BPTR foreign)
     else
         m68k_lock_native_freed(ctx, me->pr_HomeDir);
     if ((me->pr_Flags & PRF_FREECURRDIR) && me->pr_CurrentDir && ts && me->pr_CurrentDir == ts->curdir_put)
-        m68k_bptr_drop_native(ctx, me->pr_CurrentDir);
+    {
+        if (!m68k_lock_take_owned(ctx, me->pr_CurrentDir))
+            CurrentDir(BNULL);
+    }
     else if (me->pr_Flags & PRF_FREECURRDIR)
         m68k_lock_native_freed(ctx, me->pr_CurrentDir);
     m68k_gil_unhold(ctx);
@@ -1276,28 +1281,48 @@ BPTR m68k_main_home_borrowed(struct M68KEmuContext *ctx)
 }
 
 /* The program runs in the caller's process (RunHunk without a
-   stack): the program directory it starts with is the caller's, put in by
-   RunHunk (homeDir) or by whoever started the caller's command. The caller
-   puts it back and frees it by its value, whatever the program exchanges,
-   so SetProgramDir() never gives it to the program as its own. */
+   stack): the program directory and current directory it starts with are
+   the caller's. The caller keeps both valid, whatever the program exchanges,
+   so SetProgramDir() and CurrentDir() never give them to the program as its
+   own, and the caller's current directory is restored on exit. */
 void m68k_home_caller_set(struct M68KEmuContext *ctx, BPTR homeDir)
 {
     struct Process *me = (struct Process *)FindTask(NULL);
+    BOOL is_proc = me && me->pr_Task.tc_Node.ln_Type == NT_PROCESS;
 
-    ctx->home_kept = homeDir ? homeDir : (me && me->pr_Task.tc_Node.ln_Type == NT_PROCESS ? me->pr_HomeDir : BNULL);
+    ctx->home_kept = homeDir ? homeDir : (is_proc ? me->pr_HomeDir : BNULL);
+    ctx->curdir_kept = is_proc ? me->pr_CurrentDir : BNULL;
+    ctx->curdir_caller_task = is_proc ? &me->pr_Task : NULL;
 }
 
 /* The program ended in the caller's process. RunHunk frees homeDir,
    the one it put in, next: its slot goes (under the program's lock, for
    children that outlive the program), unless the program owns the same
    lock (a handler that shares one lock structure). A directory RunHunk
-   did not put in is left as it is: its owner still holds it. */
+   did not put in is left as it is: its owner still holds it. Restore the
+   caller's starting current directory if the program changed it, and free
+   the program's own installed directory if it still holds an owned reference
+   so it does not leak when the handle table ends. */
 void m68k_home_caller_done(struct M68KEmuContext *ctx, BPTR homeDir)
 {
+    struct Process *me = (struct Process *)FindTask(NULL);
+
     m68k_gil_hold(ctx);
     if (homeDir)
         m68k_lock_native_freed(ctx, homeDir);
+    if (ctx->curdir_caller_task && me && &me->pr_Task == ctx->curdir_caller_task &&
+        me->pr_Task.tc_Node.ln_Type == NT_PROCESS && me->pr_CurrentDir != ctx->curdir_kept)
+    {
+        BPTR cur = me->pr_CurrentDir;
+        BOOL free_cur = (cur != BNULL && cur == ctx->tasks[0].curdir_put &&
+                         m68k_lock_take_owned(ctx, cur));
+        CurrentDir(ctx->curdir_kept);
+        if (free_cur)
+            UnLock(cur);
+    }
     ctx->home_kept = BNULL;
+    ctx->curdir_kept = BNULL;
+    ctx->curdir_caller_task = NULL;
     m68k_gil_unhold(ctx);
 }
 
@@ -1394,6 +1419,7 @@ static LONG child_entry(void)
        here then; the child only gives back what was made for it. */
     if (ch->entry)
     {
+        m68k_ts(ctx);
         m68k_process_of(ctx, &me->pr_Task);
         regs[14] = ctx->m68k_sysbase;              /* A6 */
         rc = (LONG)M68KEmu_RunTask(ctx, ch->entry, ch->stack + ch->stacksize, regs);
@@ -1511,7 +1537,8 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
     struct Process *p;
     char *name = NULL;
     ULONG copy = 0;     /* the entry of a seglist copied here for this process */
-    BPTR dir_b = BNULL, home_b = BNULL;   /* the first NP_CurrentDir/NP_HomeDir values (DOS goes by the first), the process's if it starts */
+    BPTR dir_b = BNULL, home_b = BNULL;     /* owned locks transferred to the child on start */
+    BPTR dir_dup = BNULL, home_dup = BNULL; /* DupLock() copies made for borrowed/unmarked handles */
     BOOL dir_given = FALSE, home_given = FALSE;
     BOOL freeseg_given = FALSE;
     int n = 0;
@@ -1529,6 +1556,17 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
     if (pri)
     {
         t[n].ti_Tag = NP_Priority; t[n++].ti_Data = (IPTR)pri;
+    }
+    /* Match native CreateProc() (rom/dos/createproc.c): no inherited current
+       or home directory (PRF_FREECURRDIR stays clear) and no NIL: streams. */
+    if (!freeseg)
+    {
+        t[n].ti_Tag = NP_CurrentDir;  t[n++].ti_Data = 0;
+        t[n].ti_Tag = NP_HomeDir;     t[n++].ti_Data = 0;
+        t[n].ti_Tag = NP_Input;       t[n++].ti_Data = 0;
+        t[n].ti_Tag = NP_Output;      t[n++].ti_Data = 0;
+        t[n].ti_Tag = NP_CloseInput;  t[n++].ti_Data = FALSE;
+        t[n].ti_Tag = NP_CloseOutput; t[n++].ti_Data = FALSE;
     }
     while (state && (ti = m68k_next_tag(ctx, &state)) && n < 12)
     {
@@ -1551,13 +1589,49 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
         case NP_Input:
         case NP_Output:
         case NP_Error:
+            t[n].ti_Tag = tag; t[n++].ti_Data = (IPTR)m68k_bptr_in(ctx, data);
+            break;
         case NP_CurrentDir:
         case NP_HomeDir:
-            t[n].ti_Tag = tag; t[n++].ti_Data = (IPTR)m68k_bptr_in(ctx, data);
             if (tag == NP_CurrentDir ? !dir_given : !home_given)
             {
-                if (tag == NP_CurrentDir) { dir_b = (BPTR)t[n - 1].ti_Data; dir_given = TRUE; }
-                else { home_b = (BPTR)t[n - 1].ti_Data; home_given = TRUE; }
+                BOOL is_dir = (tag == NP_CurrentDir);
+                BPTR b = BNULL;
+
+                if (is_dir) dir_given = TRUE;
+                else        home_given = TRUE;
+
+                if (data != 0)
+                {
+                    BOOL ok;
+
+                    b = m68k_lock_in(ctx, data, &ok);
+                    if (ok)
+                    {
+                        if (is_dir) dir_b = b;
+                        else        home_b = b;
+                    }
+                    else
+                    {
+                        BPTR src = m68k_lock_read(ctx, data, &ok);
+
+                        if (ok && src != BNULL)
+                        {
+                            b = DupLock(src);
+                            if (!b)
+                                m68k_log(ctx, "%s(%08lx): DupLock failed; child gets no directory",
+                                         is_dir ? "NP_CurrentDir" : "NP_HomeDir", (unsigned long)data);
+                            if (is_dir) dir_dup = b;
+                            else        home_dup = b;
+                        }
+                        else
+                        {
+                            m68k_lock_read_refused(ctx, data, is_dir ? "NP_CurrentDir" : "NP_HomeDir");
+                            b = BNULL;
+                        }
+                    }
+                }
+                t[n].ti_Tag = tag; t[n++].ti_Data = (IPTR)b;
             }
             break;
         case NP_FreeSeglist:
@@ -1603,6 +1677,8 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
                 ;
             if (k == 8)
             {
+                if (dir_dup)  UnLock(dir_dup);
+                if (home_dup) UnLock(home_dup);
                 FreeVec(name);
                 return 0;
             }
@@ -1626,6 +1702,8 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
             FreeVec(name);
             if (!p)
             {
+                if (dir_dup)  UnLock(dir_dup);
+                if (home_dup) UnLock(home_dup);
                 m68k_context_release(ctx);
                 return 0;
             }
@@ -1651,6 +1729,8 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
         /* a seglist copied for a process that is not started */
         if (copy)
             M68KEmu_FreeHunks(ctx, copy);
+        if (dir_dup)  UnLock(dir_dup);
+        if (home_dup) UnLock(home_dup);
         FreeVec(ch);
         FreeVec(name);
         return 0;
@@ -1674,6 +1754,8 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
     {
         ctx->num_children--;
         m68k_context_release(ctx);
+        if (dir_dup)  UnLock(dir_dup);
+        if (home_dup) UnLock(home_dup);
         M68KEmu_HeapFree(ctx, ch->stack, ch->stacksize);
         if (copy)
             M68KEmu_FreeHunks(ctx, copy);

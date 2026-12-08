@@ -134,6 +134,34 @@ void m68k_bptr_drop_native(struct M68KEmuContext *ctx, BPTR b)
         }
 }
 
+/* Native DOS (DosEntry with PRF_FREECURRDIR) wants to free a lock the
+   program installed with CurrentDir(). Consume one owned hold and return
+   TRUE only when the program still owns a live hold on b; otherwise return
+   FALSE (leaving borrowed or unmarked slots intact for their real owner)
+   so the caller detaches pr_CurrentDir before DosEntry runs. */
+BOOL m68k_lock_take_owned(struct M68KEmuContext *ctx, BPTR b)
+{
+    ULONG i;
+
+    if (b == BNULL || !ctx->handles)
+        return FALSE;
+    for (i = 0; i < ctx->num_handles; i++)
+        if (ctx->handles[i] == b)
+        {
+            if (ctx->handle_lock[i] != M68KEMU_LOCK_OWNED)
+                return FALSE;
+            if (ctx->handle_owned[i] > 1)
+            {
+                ctx->handle_owned[i]--;
+                return TRUE;
+            }
+            ctx->handles[i] = BNULL;
+            ctx->handle_lock[i] = 0;
+            return TRUE;
+        }
+    return FALSE;
+}
+
 /* A lock a DOS call hands to the program: its handle is marked as owned
    (also a lock the program saw borrowed before, such as the old program
    directory SetProgramDir() gives up to it). Native DOS can return a
@@ -244,6 +272,20 @@ void m68k_lock_release(struct M68KEmuContext *ctx, ULONG v)
         ctx->handles[i] = BNULL;
         ctx->handle_lock[i] = 0;
     }
+}
+
+/* TRUE iff v is a live owned lock handle holding its last owned reference. */
+BOOL m68k_lock_owned_last(struct M68KEmuContext *ctx, ULONG v)
+{
+    if (v >= M68KEMU_HANDLE_BASE && v < M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4 && !((v - M68KEMU_HANDLE_BASE) & 3))
+    {
+        ULONG i = (v - M68KEMU_HANDLE_BASE) / 4;
+
+        if (ctx->handles && i < ctx->num_handles && ctx->handles[i] != BNULL &&
+            ctx->handle_lock[i] == M68KEMU_LOCK_OWNED && ctx->handle_owned[i] <= 1)
+            return TRUE;
+    }
+    return FALSE;
 }
 
 static BOOL lock_memory_valid(APTR ptr, IPTR size)

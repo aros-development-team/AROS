@@ -63,7 +63,7 @@ def extract_function(source, name, filename):
     return located(source, match.start(), block_end(source, match.start()), filename)
 
 
-PARTS = (('thunks.inc', 'm68kemu_thunks.c', ['thunk_dos_Lock', 'thunk_dos_UnLock', 'thunk_dos_Examine', 'thunk_dos_Open', 'thunk_dos_Close',
+PARTS = (('thunks.inc', 'm68kemu_thunks.c', ['thunk_dos_Lock', 'm68k_curdir_before_free', 'thunk_dos_UnLock', 'thunk_dos_Examine', 'thunk_dos_Open', 'thunk_dos_Close',
                                              'anchor_locks_dropped', 'anchor_locks_retired',
                                              'thunk_dos_GetDeviceProc_m', 'thunk_dos_FreeDeviceProc_m',
                                              'thunk_dos_CurrentDir', 'thunk_dos_SetProgramDir']),
@@ -77,10 +77,10 @@ PARTS = (('thunks.inc', 'm68kemu_thunks.c', ['thunk_dos_Lock', 'thunk_dos_UnLock
 # (the test then fails at run time).
 PROTOTYPES = ['m68k_bptr_out', 'm68k_lock_out', 'm68k_lock_current', 'm68k_lock_current_unchanged',
               'm68k_lock_borrowed', 'm68k_lock_retire', 'm68k_lock_in', 'm68k_lock_release',
-              'm68k_lock_read', 'm68k_lock_current_in', 'm68k_lock_refused', 'm68k_lock_read_refused',
-              'm68k_bptr_drop_native', 'm68k_lock_native_freed', 'm68k_bptr_in', 'm68k_bptr_drop',
-              'm68k_native_out']
-OPTIONAL = {'m68k_lock_release', 'm68k_lock_native_freed'}
+              'm68k_lock_owned_last', 'm68k_lock_read', 'm68k_lock_current_in', 'm68k_lock_refused',
+              'm68k_lock_read_refused', 'm68k_bptr_drop_native', 'm68k_lock_take_owned',
+              'm68k_lock_native_freed', 'm68k_bptr_in', 'm68k_bptr_drop', 'm68k_native_out']
+OPTIONAL = {'m68k_lock_release', 'm68k_lock_native_freed', 'm68k_lock_owned_last', 'm68k_lock_take_owned', 'm68k_curdir_before_free'}
 
 
 def _extract(root, output):

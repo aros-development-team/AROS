@@ -116,6 +116,8 @@ struct M68KEmuContext
     UWORD num_shadows;
     APTR emu_task;
     BPTR home_kept;
+    BPTR curdir_kept;
+    struct Task *curdir_caller_task;
     struct M68KTaskState tasks[2];   /* slot 0 is the main task's */
     BOOL trace_calls, trace_end;
     LONG num_children;
@@ -357,6 +359,8 @@ static void dos_entry_end(struct Process *p)
 #include "protos.inc"
 #include "child.inc"
 #include "runtime.inc"
+static void m68k_process_curdir_selected(struct M68KEmuContext *ctx, struct Task *task, BPTR lock)
+{ (void)ctx; (void)task; (void)lock; }
 #include "thunks.inc"
 #include "gen.inc"
 #include "tasks.inc"

@@ -208,6 +208,78 @@ void m68k_process_stream_selected(struct M68KEmuContext *ctx, ULONG mproc, struc
         }
 }
 
+/* Process pr_CurrentDir is a native BPTR lock, not a containment pointer.
+   Project it only for the program's own processes (ctx->emu_task and tasks
+   with a task state), leaving foreign native processes at 0 so looking up
+   another native process does not allocate an unretired borrowed handle.
+   Return early when the native pr_CurrentDir equals the one already
+   projected, before looking up a handle (FindTask(NULL) runs in tight loops)
+   and preserving direct guest writes while the native lock is unchanged. */
+void m68k_process_curdir(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task)
+{
+    struct Process *proc;
+    BPTR native;
+    ULONG handle;
+    UWORD e;
+
+    if (!mproc || !task || task->tc_Node.ln_Type != NT_PROCESS)
+        return;
+    if (task != ctx->emu_task && !m68k_ts_find(ctx, task))
+        return;
+    for (e = 0; e < ctx->num_shadows && ctx->shadow_map[e].m68k_addr != mproc; e++)
+        ;
+    if (e == ctx->num_shadows)
+        return;
+    proc = (struct Process *)task;
+    native = proc->pr_CurrentDir;
+    if (ctx->shadow_map[e].curdir_valid &&
+        ctx->shadow_map[e].curdir_native == native)
+        return;
+    handle = m68k_lock_current_unchanged(ctx, native);
+    m68k_write32(ctx, mproc + M68K_PR_CURRENTDIR, handle);
+    ctx->shadow_map[e].curdir_valid = TRUE;
+    ctx->shadow_map[e].curdir_native = native;
+}
+
+/* CurrentDir() chose a directory for this Process: if the process already
+   has a shadow (including the main process's ctx->m68k_proc before its
+   first FindTask()), update its guest pr_CurrentDir at once, also over a
+   value the program wrote to the field itself. */
+void m68k_process_curdir_selected(struct M68KEmuContext *ctx, struct Task *task, BPTR lock)
+{
+    const struct M68KStructLayout *tl;
+    ULONG handle;
+    UWORD e;
+
+    if (!task || task->tc_Node.ln_Type != NT_PROCESS)
+        return;
+    if (task == ctx->emu_task && ctx->m68k_proc)
+    {
+        for (e = 0; e < ctx->num_shadows && ctx->shadow_map[e].m68k_addr != ctx->m68k_proc; e++)
+            ;
+        if (e < ctx->num_shadows)
+        {
+            handle = m68k_lock_current_unchanged(ctx, lock);
+            m68k_write32(ctx, ctx->m68k_proc + M68K_PR_CURRENTDIR, handle);
+            ctx->shadow_map[e].curdir_valid = TRUE;
+            ctx->shadow_map[e].curdir_native = lock;
+        }
+        return;
+    }
+    tl = shadow_find_layout("Task");
+    if (!tl)
+        return;
+    for (e = 0; e < ctx->num_shadows; e++)
+        if (ctx->shadow_map[e].native_ptr == task && ctx->shadow_map[e].type == tl->shadow_type)
+        {
+            handle = m68k_lock_current_unchanged(ctx, lock);
+            m68k_write32(ctx, ctx->shadow_map[e].m68k_addr + M68K_PR_CURRENTDIR, handle);
+            ctx->shadow_map[e].curdir_valid = TRUE;
+            ctx->shadow_map[e].curdir_native = lock;
+            return;
+        }
+}
+
 /* A Screen's embedded ViewPort and RastPort are passed on by address, and
    its ColorMap goes to the pen functions: give them shadows as well. */
 /* A deep screen's ColorMap has 256 entries, but only the 8 the palette prefs

@@ -340,6 +340,8 @@ struct M68KEmuContext
     BOOL    lock_refused_said;
     BOOL    lock_read_refused_said;   /* one refusal line for calls that read a lock */
     BPTR    home_kept;                /* run in the caller's process: the program directory the caller puts back and frees by its value */
+    BPTR    curdir_kept;              /* run in the caller's process: the caller's current directory, restored at exit and never owned by the program */
+    struct Task *curdir_caller_task;  /* run in the caller's process: the caller's native Task */
 
     /* Containment copies of ReadArgs() results, freed by FreeArgs() */
     #define M68KEMU_MAX_RDARGS 16
@@ -362,14 +364,16 @@ struct M68KEmuContext
     BOOL    running;
     LONG    exit_code;
     /* Shadow struct mapping: m68k addr <-> native ptr. The entry of a
-       Process also keeps what m68k_process_streams() last wrote into its
-       three stream fields: the native streams and the handles they had. */
+       Process also keeps what m68k_process_streams() and m68k_process_curdir()
+       last wrote into its stream and pr_CurrentDir fields. */
     #define M68KEMU_MAX_SHADOWS 1024
     struct {
         ULONG m68k_addr; void *native_ptr; UWORD type;
         UBYTE streams_valid;
         BPTR  stream_native[3];
         ULONG stream_handle[3];
+        UBYTE curdir_valid;
+        BPTR  curdir_native;
     } shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_shadows;
 
@@ -444,11 +448,13 @@ void  m68k_home_caller_set(struct M68KEmuContext *ctx, BPTR homeDir);
 void  m68k_home_caller_done(struct M68KEmuContext *ctx, BPTR homeDir);
 BPTR  m68k_lock_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok);
 void  m68k_lock_release(struct M68KEmuContext *ctx, ULONG v);
+BOOL  m68k_lock_owned_last(struct M68KEmuContext *ctx, ULONG v);
 BPTR  m68k_lock_read(struct M68KEmuContext *ctx, ULONG v, BOOL *ok);
 BPTR  m68k_lock_current_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok);
 void  m68k_lock_refused(struct M68KEmuContext *ctx, ULONG v, const char *what);
 void  m68k_lock_read_refused(struct M68KEmuContext *ctx, ULONG v, const char *what);
 void  m68k_bptr_drop_native(struct M68KEmuContext *ctx, BPTR b);
+BOOL  m68k_lock_take_owned(struct M68KEmuContext *ctx, BPTR b);
 void  m68k_lock_native_freed(struct M68KEmuContext *ctx, BPTR b);
 /* m68kemu_tasks.c: the Workbench startup message in the program's layout, its reply */
 ULONG m68k_wbstartup_in(struct M68KEmuContext *ctx, struct Message *msg);

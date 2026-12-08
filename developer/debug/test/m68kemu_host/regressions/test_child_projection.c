@@ -279,6 +279,7 @@ void m68k_process_windowptr(struct M68KEmuContext *ctx, ULONG a, struct Process 
 { (void)ctx; (void)a; (void)proc; }
 APTR m68k_windowptr_in(struct M68KEmuContext *ctx, ULONG a)
 { (void)ctx; (void)a; abort(); } /* This fixture supplies no NP_WindowPtr. */
+static void m68k_process_curdir(struct M68KEmuContext *ctx, ULONG a, struct Task *task) { (void)ctx; (void)a; (void)task; }
 static struct Task *FindTask(const void *name) { (void)name; return current; }
 static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG addr)
 { (void)ctx; (void)task; (void)addr; }
@@ -322,6 +323,7 @@ static void m68k_gil_release(struct M68KEmuContext *ctx)
 }
 
 static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task) { (void)ctx; (void)task; return NULL; }
+static struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx) { (void)ctx; return NULL; }
 static void m68k_home_done(struct M68KEmuContext *ctx, BPTR foreign) { (void)ctx; (void)foreign; }
 static void m68k_ts_drop(struct M68KEmuContext *ctx) { (void)ctx; ++ts_drops; }
 static void m68k_input_task_end(struct M68KEmuContext *ctx) { (void)ctx; }
@@ -447,6 +449,35 @@ static BPTR m68k_bptr_in(struct M68KEmuContext *ctx, ULONG v)
     }
     ++unexpected;
     return 0;
+}
+
+static BPTR m68k_lock_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok)
+{
+    (void)ctx;
+    *ok = (v == 0);
+    return 0;
+}
+
+static BPTR m68k_lock_read(struct M68KEmuContext *ctx, ULONG v, BOOL *ok)
+{
+    (void)ctx; (void)v;
+    *ok = FALSE;
+    return 0;
+}
+
+static void m68k_lock_read_refused(struct M68KEmuContext *ctx, ULONG v, const char *what)
+{
+    (void)ctx; (void)v; (void)what;
+}
+
+static BPTR DupLock(BPTR lock)
+{
+    return lock;
+}
+
+static void UnLock(BPTR lock)
+{
+    (void)lock;
 }
 
 /* The double of dos.library's GetSegListInfo(): the number of tags it
