@@ -50,7 +50,7 @@ USER_CPPFLAGS += -DNDEBUG -DFEATURE_GL=1 \
 
 USER_LDFLAGS := \
   -L$(top_libdir) \
-  -lcompiler -lgalliumauxiliary -lmesautil -lglapi \
+  -lmesautil \
   -lpthread -lposixc -lstdcio -lstdc
 ifneq ($(TARGET_LIBATOMIC),)
 USER_LDFLAGS += $(TARGET_CXX_LIBS)
@@ -59,7 +59,7 @@ endif
 %build_module mmake=workbench-libs-egl \
     modname=egl modtype=library linklibname=EGL \
     files="$(LIBRARY_SOURCES)" \
-    alwayscxxlink=yes uselibs="glapi mesa mesautil compiler galliumauxiliary GL z1 pthread"
+    alwayscxxlink=yes uselibs="mesautil GL pthread"
 
 %common
 

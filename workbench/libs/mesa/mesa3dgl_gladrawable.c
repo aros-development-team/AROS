@@ -1,6 +1,5 @@
 /*
-    Copyright (C) 2026, John KNIPPER <code@jkn.me>.
-    Licensed under the AROS Public License, version 1.1.
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
     Drawables apart from contexts: what an EGL surface owns, and the call
     that binds a context to a draw and a read drawable.

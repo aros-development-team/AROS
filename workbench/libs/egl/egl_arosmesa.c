@@ -1,7 +1,6 @@
 /*
     Copyright 2012-2026, The AROS Development Team. All rights reserved.
 
-    Copyright (C) 2026, John KNIPPER <code@jkn.me>.
 
     EGL driver backend for AROS — bridges EGL to mesa3dgl (GL/gla.h).
     Mesa 26.0.0 driver API (const _EGLDriver _eglDriver).
@@ -36,35 +35,14 @@ struct Library * GLBase = NULL;
 
 /* Keep dispatch entry points callable from OpenLibrary until expunge,
  * including lookups made before the first eglInitialize(). */
-/* gl.library hands out the implementation's base. Drawables apart from
- * contexts (glACreateDrawable, glAMakeCurrentDrawables) came with mesa3dgl
- * 26.3; an older implementation has no vectors there at all, so it is
- * refused rather than called. */
-#define MESA3DGL_DRAWABLES_VERSION  26
-#define MESA3DGL_DRAWABLES_REVISION 3
-
-static struct Library * open_gl(void)
-{
-    struct Library * gl = OpenLibrary((CONST_STRPTR)"gl.library", 20L);
-
-    if (gl && (gl->lib_Version < MESA3DGL_DRAWABLES_VERSION ||
-        (gl->lib_Version == MESA3DGL_DRAWABLES_VERSION &&
-         gl->lib_Revision < MESA3DGL_DRAWABLES_REVISION)))
-    {
-        bug("[EGL] %s %u.%u has no GLA drawables (needs %u.%u)\n",
-            gl->lib_Node.ln_Name, gl->lib_Version, gl->lib_Revision,
-            MESA3DGL_DRAWABLES_VERSION, MESA3DGL_DRAWABLES_REVISION);
-        CloseLibrary(gl);
-        gl = NULL;
-    }
-    return gl;
-}
-
+/* gl.library returns the implementation base. The drawable vectors first
+ * appear in mesa3dgl 26.13. Older implementations can still resolve GL
+ * entry points before eglInitialize(). */
 static int OpenMesa(struct Library *libbase)
 {
     (void)libbase;
-    GLBase = open_gl();
-    return GLBase != NULL;
+    GLBase = OpenLibrary((CONST_STRPTR)"gl.library", 20L);
+    return TRUE;
 }
 ADD2INITLIB(OpenMesa, 5);
 
@@ -432,15 +410,10 @@ egl_arosmesa_initialize(_EGLDisplay *dpy)
     D(bug("[EGL] Initialize: platform=%d (AROS=%d, surfaceless=%d)\n",
           dpy->Platform, _EGL_PLATFORM_AROS, _EGL_PLATFORM_SURFACELESS));
 
-    if (!GLBase)
+    if (!GLBase || GLBase->lib_Version < 26 ||
+        (GLBase->lib_Version == 26 && GLBase->lib_Revision < 13))
     {
-        GLBase = open_gl();
-        D(bug("[EGL] gl implementation = %p\n", GLBase));
-    }
-
-    if (!GLBase)
-    {
-        _eglLog(_EGL_WARNING, "egl_arosmesa: cannot open gl.library");
+        _eglLog(_EGL_WARNING, "egl_arosmesa: GLA drawables require mesa3dgl 26.13 or later");
         return EGL_FALSE;
     }
 

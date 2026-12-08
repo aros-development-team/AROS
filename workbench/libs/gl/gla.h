@@ -1,7 +1,5 @@
 /*
     Copyright (C) 2014-2026, The AROS Development Team. All rights reserved.
-    Copyright (C) 2026, John KNIPPER <code@jkn.me>.
-    Licensed under the AROS Public License, version 1.1.
 */
 
 

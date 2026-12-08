@@ -91,12 +91,6 @@ int main(void)
         { GLA_ContextProfile,   GLA_PROFILE_ES2     },
         { TAG_DONE,             0                   }
     };
-    struct TagItem drawtags[] =
-    {
-        { GLA_Width,    8           },
-        { GLA_Height,   8           },
-        { TAG_DONE,     0           }
-    };
     GLAContext a = NULL, b = NULL, c = NULL, o;
     GLADrawable d = NULL;
 
@@ -143,6 +137,12 @@ int main(void)
     check(a != NULL, "context A on the window");
     if (a)
     {
+        struct TagItem drawtags[] =
+        {
+            { GLA_Width,    8           },
+            { GLA_Height,   8           },
+            { TAG_DONE,     0           }
+        };
         struct TagItem rast[] =
         {
             { GLA_Window,   (IPTR)win           },
