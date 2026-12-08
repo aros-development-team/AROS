@@ -40,9 +40,28 @@ int drm_gem_nouveau_selfsync(struct drm_device *dev, struct drm_file *f, uint32_
     return 0;
 }
 
+/*
+ * More than one client can map the same object: with GL scan-out the
+ * display's bitmap is opened by the GL library under a GEM name, and both
+ * the display and the library then hold the same CPU address. Each client
+ * that maps an object is recorded with its own notification, so that a
+ * move tells all of them, and one client's unmap or handle close neither
+ * silences the others nor takes the mapping away from under them.
+ */
+struct nouveau_cpu_mapper {
+    struct list_head head;
+    struct drm_file *file;
+    void (*unmapped)(void *data);
+    void *data;
+};
+
+static DEFINE_SPINLOCK(nouveau_mapper_lock);
+
 void *drm_gem_nouveau_mmap(struct drm_device *dev, struct drm_file *f, uint32_t handle, VOID (*unmapped)(APTR), APTR data)
 {
+    static bool announced;
     struct drm_gem_object *gem_object;
+    struct nouveau_cpu_mapper *m, *fresh;
     struct nouveau_bo *nvbo;
     void *addr = NULL;
 
@@ -53,28 +72,96 @@ void *drm_gem_nouveau_mmap(struct drm_device *dev, struct drm_file *f, uint32_t 
     if (!gem_object)
         return NULL;
 
+    if (!announced)
+    {
+        announced = true;
+        pr_info("[nouveau] CPU mappings: tracked per client, pages of moved mapped buffers held back\n");
+    }
+
     nvbo = nouveau_gem_object(gem_object);
     if (nvbo)
     {
         if (!nvbo->kmap.virtual || nvbo->was_gpu_unmapped)
         {
+            int ret;
+
             if (nvbo->kmap.virtual)
                 ttm_bo_kunmap(&nvbo->kmap);
-            nouveau_bo_map(nvbo);
+            ret = nouveau_bo_map(nvbo);
+            if (ret || !nvbo->kmap.virtual)
+                pr_err("[nouveau] CPU map of a %lu KB buffer (domain %x) failed: %d\n",
+                       (unsigned long)(nvbo->bo.base.size >> 10),
+                       (unsigned)nvbo->bo.resource->mem_type, ret);
             nvbo->was_gpu_unmapped = false;
-
-            if (nvbo->gpu_unmapped_data != NULL && nvbo->gpu_unmapped_data != data)
-                DRM_ERROR("gpu_unmapped_data already set for nvbo %p\n", nvbo);
-
-            nvbo->gpu_unmapped      = unmapped;
-            nvbo->gpu_unmapped_data = data;
         }
+
+        /* record this client, or update its notification */
+        fresh = kzalloc(sizeof(*fresh), GFP_KERNEL);
+        spin_lock(&nouveau_mapper_lock);
+        list_for_each_entry(m, &nvbo->cpu_mappers, head)
+            if (m->file == f)
+                break;
+        if (&m->head == &nvbo->cpu_mappers)
+        {
+            m = fresh;
+            fresh = NULL;
+            if (m)
+            {
+                m->file = f;
+                list_add_tail(&m->head, &nvbo->cpu_mappers);
+            }
+        }
+        if (m)
+        {
+            m->unmapped = unmapped;
+            m->data = data;
+        }
+        spin_unlock(&nouveau_mapper_lock);
+        kfree(fresh);
 
         addr = nvbo->kmap.virtual;
     }
 
     drm_gem_object_put(gem_object);
     return addr;
+}
+
+/* forget client f; the mapping goes when no client is left */
+void drm_nouveau_drop_mapper(struct nouveau_bo *nvbo, struct drm_file *f)
+{
+    struct nouveau_cpu_mapper *m, *tmp, *gone = NULL;
+    bool last;
+
+    spin_lock(&nouveau_mapper_lock);
+    list_for_each_entry_safe(m, tmp, &nvbo->cpu_mappers, head)
+        if (m->file == f)
+        {
+            list_del(&m->head);
+            gone = m;
+            break;
+        }
+    last = list_empty(&nvbo->cpu_mappers);
+    spin_unlock(&nouveau_mapper_lock);
+
+    kfree(gone);
+    if (gone && last && nvbo->kmap.virtual)
+    {
+        nouveau_bo_unmap(nvbo);
+        nvbo->was_gpu_unmapped = false;
+    }
+}
+
+/* the object is being destroyed */
+void drm_nouveau_forget_mappers(struct nouveau_bo *nvbo)
+{
+    struct nouveau_cpu_mapper *m, *tmp;
+    LIST_HEAD(list);
+
+    spin_lock(&nouveau_mapper_lock);
+    list_splice_init(&nvbo->cpu_mappers, &list);
+    spin_unlock(&nouveau_mapper_lock);
+    list_for_each_entry_safe(m, tmp, &list, head)
+        kfree(m);
 }
 
 void drm_gem_nouveau_munmap(struct drm_device *dev, struct drm_file *f, uint32_t handle)
@@ -90,26 +177,26 @@ void drm_gem_nouveau_munmap(struct drm_device *dev, struct drm_file *f, uint32_t
         return;
 
     nvbo = nouveau_gem_object(gem_object);
-    if (nvbo && nvbo->kmap.virtual)
-    {
-        nouveau_bo_unmap(nvbo);
-        nvbo->was_gpu_unmapped = false;
-        nvbo->gpu_unmapped = NULL;
-        nvbo->gpu_unmapped_data = NULL;
-    }
+    if (nvbo)
+        drm_nouveau_drop_mapper(nvbo, f);
 
     drm_gem_object_put(gem_object);
 }
 
+/* the object moves: every client's mapping is stale now */
 void drm_nouveau_check_userspace_mapped(struct ttm_buffer_object *bo)
 {
     struct nouveau_bo *nvbo = nouveau_bo(bo);
+    struct nouveau_cpu_mapper *m;
 
     if (nvbo->kmap.virtual && !nvbo->was_gpu_unmapped)
     {
         nvbo->was_gpu_unmapped = true;
-        if (nvbo->gpu_unmapped)
-            nvbo->gpu_unmapped(nvbo->gpu_unmapped_data);
+        spin_lock(&nouveau_mapper_lock);
+        list_for_each_entry(m, &nvbo->cpu_mappers, head)
+            if (m->unmapped)
+                m->unmapped(m->data);
+        spin_unlock(&nouveau_mapper_lock);
     }
 }
 

@@ -48,11 +48,11 @@ struct nouveau_bo {
 	struct nouveau_drm_tile *tile;
 
 #if defined(__AROS__)
-	/* userspace holds kmap.virtual directly; a move makes it stale and
-	   this tells the holder to map again before the next access */
+	/* clients hold kmap.virtual directly; a move makes it stale and
+	   tells each of them (cpu_mappers) to map again before the next
+	   access */
 	bool was_gpu_unmapped;
-	void (*gpu_unmapped)(void *data);
-	void *gpu_unmapped_data;
+	struct list_head cpu_mappers;
 #endif
 };
 
@@ -64,6 +64,11 @@ nouveau_bo(struct ttm_buffer_object *bo)
 
 #if defined(__AROS__)
 void drm_nouveau_check_userspace_mapped(struct ttm_buffer_object *bo);
+void drm_nouveau_drop_mapper(struct nouveau_bo *nvbo, struct drm_file *f);
+void drm_nouveau_forget_mappers(struct nouveau_bo *nvbo);
+/* drm-aros/ttm_pool_aros.c: pages a mapped object leaves are kept until it goes */
+void ttm_pool_keep_mapped(struct ttm_tt *tt, void *owner);
+void ttm_pool_release_kept(void *owner);
 #endif
 
 static inline void

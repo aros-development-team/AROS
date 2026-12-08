@@ -190,6 +190,13 @@ nouveau_gem_object_close(struct drm_gem_object *gem, struct drm_file *file_priv)
 	struct nouveau_vma *vma;
 	int ret;
 
+#if defined(__AROS__)
+	/* this client's libdrm bo is freed right after the close: it must
+	   not be notified of a move again; other clients mapping the same
+	   object keep their mapping and their notification */
+	drm_nouveau_drop_mapper(nvbo, file_priv);
+#endif
+
 	if (vmm->vmm.object.oclass < NVIF_CLASS_VMM_NV50)
 		return;
 
@@ -199,15 +206,6 @@ nouveau_gem_object_close(struct drm_gem_object *gem, struct drm_file *file_priv)
 	ret = ttm_bo_reserve(&nvbo->bo, false, false, NULL);
 	if (ret)
 		return;
-
-	/*
-	 * AROS: the only user of this object's handle is the hidd's libdrm bo,
-	 * which is freed right after the close. Its unmap notification must
-	 * never be called again, whatever happens to the mapping later.
-	 */
-	nvbo->was_gpu_unmapped = true;
-	nvbo->gpu_unmapped = NULL;
-	nvbo->gpu_unmapped_data = NULL;
 
 	vma = nouveau_vma_find(nvbo, vmm);
 	if (vma) {
