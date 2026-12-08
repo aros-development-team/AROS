@@ -1113,3 +1113,15 @@ test-initrequester-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_initrequester.py" --cc "$(CC)" --sanitize $(INITREQUESTER_ARGS)
 
 .PHONY: test-initrequester test-initrequester-sanitize
+
+# ActivateGadget through the manual and generated thunk tables.
+ACTIVATE_GADGET_ARGS ?=
+test: test-activate-gadget test-activate-gadget-sanitize
+
+test-activate-gadget:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_activate_gadget.py" --cc "$(CC)" $(ACTIVATE_GADGET_ARGS)
+
+test-activate-gadget-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_activate_gadget.py" --cc "$(CC)" --sanitize $(ACTIVATE_GADGET_ARGS)
+
+.PHONY: test-activate-gadget test-activate-gadget-sanitize
