@@ -7041,9 +7041,123 @@ static IPTR thunk_intuition_InitRequester_m(struct M68KEmuContext *ctx, void *cp
     return 0;
 }
 
+#define M68K_PREFS_SIZE 232
+/* The 68k and the native Preferences have the same layout; only the byte
+   order of their words and longs differs. */
+typedef char M68K_Preferences_size_check[(sizeof(struct Preferences) == M68K_PREFS_SIZE) ? 1 : -1];
+
+/* Turn the words and longs of a Preferences from host order into 68k
+   order, or back. */
+static void prefs_swap(struct Preferences *p)
+{
+#define PREF_WORD(member) p->member = AROS_WORD2BE((UWORD)p->member)
+#define PREF_LONG(member) p->member = AROS_LONG2BE(p->member)
+    PREF_WORD(BaudRate);
+    PREF_LONG(KeyRptSpeed.tv_secs);
+    PREF_LONG(KeyRptSpeed.tv_micro);
+    PREF_LONG(KeyRptDelay.tv_secs);
+    PREF_LONG(KeyRptDelay.tv_micro);
+    PREF_LONG(DoubleClick.tv_secs);
+    PREF_LONG(DoubleClick.tv_micro);
+    for (ULONG i = 0; i < POINTERSIZE; i++)
+        PREF_WORD(PointerMatrix[i]);
+    PREF_WORD(color17);
+    PREF_WORD(color18);
+    PREF_WORD(color19);
+    PREF_WORD(PointerTicks);
+    PREF_WORD(color0);
+    PREF_WORD(color1);
+    PREF_WORD(color2);
+    PREF_WORD(color3);
+    PREF_WORD(ViewInitX);
+    PREF_WORD(ViewInitY);
+    PREF_WORD(EnableCLI);
+    PREF_WORD(PrinterType);
+    PREF_WORD(PrintPitch);
+    PREF_WORD(PrintQuality);
+    PREF_WORD(PrintSpacing);
+    PREF_WORD(PrintLeftMargin);
+    PREF_WORD(PrintRightMargin);
+    PREF_WORD(PrintImage);
+    PREF_WORD(PrintAspect);
+    PREF_WORD(PrintShade);
+    PREF_WORD(PrintThreshold);
+    PREF_WORD(PaperSize);
+    PREF_WORD(PaperLength);
+    PREF_WORD(PaperType);
+    PREF_WORD(PrintFlags);
+    PREF_WORD(PrintMaxWidth);
+    PREF_WORD(PrintMaxHeight);
+    PREF_WORD(wb_Width);
+    PREF_WORD(wb_Height);
+#undef PREF_LONG
+#undef PREF_WORD
+}
+
+/* GetPrefs and GetDefPrefs: A0=buffer, D0.w=size. The native calls compare
+   the signed WORD with sizeof, so a negative size copies everything. */
+static IPTR prefs_out(struct M68KEmuContext *ctx, void *cpu, BOOL defaults)
+{
+    ULONG addr = THUNK_A(0);
+    ULONG size = (ULONG)(WORD)THUNK_D(0);
+    struct Preferences prefs;
+
+    if (size > M68K_PREFS_SIZE) size = M68K_PREFS_SIZE;
+    if (!m68k_in_mem(ctx, addr, size) || m68k_guest_write_guarded(ctx, addr, size)) return 0;
+    if (!size) return addr;
+    if (defaults)
+        GetDefPrefs(&prefs, sizeof(prefs));
+    else
+        GetPrefs(&prefs, sizeof(prefs));
+    prefs_swap(&prefs);
+    memcpy(ctx->mem + addr, &prefs, size);
+    return addr;
+}
+
+/* intuition -126: GetDefPrefs(A0=buffer, D0=size) */
+static IPTR thunk_intuition_GetDefPrefs_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    return prefs_out(ctx, cpu, TRUE);
+}
+
+/* intuition -132: GetPrefs(A0=buffer, D0=size) */
+static IPTR thunk_intuition_GetPrefs_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    return prefs_out(ctx, cpu, FALSE);
+}
+
+/* intuition -324: SetPrefs(A0=buffer, D0=size, D1=inform). Native copies
+   the first size bytes over the preferences it holds, and applies the key
+   repeat rates, the pointer and the colours only when the size reaches
+   them. Do the copy in 68k order over a snapshot and pass the program's
+   size on, rounded up to a long: every long sits at a multiple of 4 and
+   every word at an even offset, so the field holding the last byte is
+   copied whole, and its other bytes come from the snapshot. */
+static IPTR thunk_intuition_SetPrefs_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG addr = THUNK_A(0);
+    ULONG size = (LONG)THUNK_D(0) > 0 ? THUNK_D(0) : 0;
+    struct Preferences prefs;
+
+    if (size > M68K_PREFS_SIZE) size = M68K_PREFS_SIZE;
+    if (!m68k_in_mem(ctx, addr, size)) return 0;
+    if (!size) return addr;
+    GetPrefs(&prefs, sizeof(prefs));
+    prefs_swap(&prefs);
+    memcpy(&prefs, ctx->mem + addr, size);
+    prefs_swap(&prefs);
+    SetPrefs(&prefs, (size + 3) & ~(ULONG)3, (BOOL)THUNK_D(1));
+    return addr;
+}
+
+#undef M68K_PREFS_SIZE
+
 const struct M68KThunkEntry m68kemu_thunks_intuition_manual[] = {
     { 84,  thunk_intuition_CurrentTime_m },
+    { 126, thunk_intuition_GetDefPrefs_m },
+    { 132, thunk_intuition_GetPrefs_m },
     { 138, thunk_intuition_InitRequester_m },
+    { 324, thunk_intuition_SetPrefs_m },
     { 618, thunk_intuition_DrawImageState_m },
     { 474, thunk_intuition_QueryOverscan_m },
     { 264, thunk_intuition_SetMenuStrip_t },
