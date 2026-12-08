@@ -48,10 +48,29 @@ else
     %(mmake)-prefix          := $(AROS_CONTRIB)
 endif
 
-ifneq (%(aros_prefix),)
-    %(mmake)-aros_prefix     := %(aros_prefix)
-else
+# A host build installs and is used in place, so it keeps the host path.
+# Anything built for AROS - target or kernel - describes the prefix the way
+# AROS sees it, with the build tree root taken off, so generated files -
+# pkg-config, *-config scripts - name a path valid on AROS. A prefix
+# outside the AROS tree is left alone either way.
+ifeq (%(aros_prefix),)
+ifeq (%(compiler),host)
     %(mmake)-aros_prefix     := $(%(mmake)-prefix)
+else
+    %(mmake)-aros_prefix     := $(patsubst $(AROSDIR)%,%,$(%(mmake)-prefix))
+endif
+else
+    %(mmake)-aros_prefix     := %(aros_prefix)
+endif
+
+# An AROS-relative prefix is not a path on this machine, so the install is
+# staged through DESTDIR to still land in %(prefix). A host build is left
+# out: it configures an absolute prefix that DESTDIR would relocate, even
+# where aros_prefix was given explicitly.
+ifneq (%(compiler),host)
+ifneq ($(%(mmake)-aros_prefix),$(%(mmake)-prefix))
+    %(mmake)-cmake-install-env := DESTDIR="$(AROSDIR)"
+endif
 endif
 
 ifeq (%(compiler),host)
@@ -119,7 +138,7 @@ else
     %(mmake)-cmake-env += CFLAGS="$(strip $(CFLAGS) %(extracflags))"
     %(mmake)-cmake-env += CXXFLAGS="$(strip $(CXXFLAGS) %(extracxxflags))"
     %(mmake)-cmake-env += CPPFLAGS="$(strip $(CPPFLAGS) %(extracppflags))"
-    %(mmake)-cmake_opts      := -DCMAKE_TOOLCHAIN_FILE=$(GENDIR)/config/conf.cmake -DCMAKE_INSTALL_PREFIX=$(%(mmake)-prefix)
+    %(mmake)-cmake_opts      := -DCMAKE_TOOLCHAIN_FILE=$(GENDIR)/config/conf.cmake -DCMAKE_INSTALL_PREFIX=$(%(mmake)-aros_prefix)
     ifeq (%(usecflags),yes)
         %(mmake)-cmake_opts  += -DCMAKE_C_FLAGS="$(strip $(CFLAGS) %(extracflags))"
     endif
@@ -163,7 +182,7 @@ else
 endif
 
 ifeq (%(cmakeinstallcmd),)
-%(mmake)-cmakecmdinstall := $(CMAKE) --install $(%(mmake)-pkgdir)
+%(mmake)-cmakecmdinstall := $(%(mmake)-cmake-install-env) $(CMAKE) --install $(%(mmake)-pkgdir)
 else
 %(mmake)-cmakecmdinstall := %(cmakeinstallcmd)
 endif

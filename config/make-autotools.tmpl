@@ -109,10 +109,16 @@ else
     %(mmake)-prefix := $(AROS_CONTRIB)
 endif
 
-ifneq (%(aros_prefix),)
-    %(mmake)-aros_prefix := %(aros_prefix)
-else
+# Unlike the cmake and meson macros this one has no DESTDIR staging: the
+# install options below redirect bindir, libdir and includedir only, so an
+# AROS-relative prefix would send anything else - datadir above all - to
+# that path on the build host. The prefix is therefore left as given, and a
+# package whose generated files must name an AROS path says so explicitly,
+# as fetch_and_build_gnu and fetch_and_build_gnu_development both do.
+ifeq (%(aros_prefix),)
     %(mmake)-aros_prefix := $(%(mmake)-prefix)
+else
+    %(mmake)-aros_prefix := %(aros_prefix)
 endif
 
 BD_NIXFLAG ?= -nix
@@ -777,7 +783,7 @@ GNU_REPOSITORY := gnu://
 
 %define fetch_and_build_gnu_development package=/A subpackage= version=/A  crossbuild=no suffixes="tar.bz2 tar.gz" \
     srcdir= package_repo= patch=no patch_repo= prefix="$(AROS_DEVELOPER)" \
-    aros_prefix=/Developer config_env_extra= preconfigure= postconfigure= postinstall= \
+    aros_prefix=/$(AROS_DIR_DEVELOPER) config_env_extra= preconfigure= postconfigure= postinstall= \
     touch=yes extraoptions= \
     usecppflags=yes extracppflags= \
     usecflags=yes extracflags="$(OPTIMIZATION_CFLAGS)" \

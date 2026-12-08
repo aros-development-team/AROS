@@ -28,6 +28,8 @@
 #     - compiler        = target or host. Defaults to target.
 #     - buildtype       = meson build type. Defaults to release.
 #     - mesonbuildcmd   = override the command used to perform the build.
+#     - aros_prefix     = set a path which is valid within the AROS filesystem.
+#                         Defaults to the prefix with the AROS root removed.
 #     - mesoninstallcmd = override the command used to install.
 #     - cleanafterbuild = if yes the build directory is cleaned after
 #                         installing. Defaults to no.
@@ -63,13 +65,32 @@ else
     %(mmake)-prefix          := $(AROS_CONTRIB)
 endif
 
-ifneq (%(aros_prefix),)
-    %(mmake)-aros_prefix     := %(aros_prefix)
-else
+# A host build installs and is used in place, so it keeps the host path.
+# Anything built for AROS - target or kernel - describes the prefix the way
+# AROS sees it, with the build tree root taken off, so generated files -
+# pkg-config, *-config scripts - name a path valid on AROS. A prefix
+# outside the AROS tree is left alone either way.
+ifeq (%(aros_prefix),)
+ifeq (%(compiler),host)
     %(mmake)-aros_prefix     := $(%(mmake)-prefix)
+else
+    %(mmake)-aros_prefix     := $(patsubst $(AROSDIR)%,%,$(%(mmake)-prefix))
+endif
+else
+    %(mmake)-aros_prefix     := %(aros_prefix)
 endif
 
-%(mmake)-meson_opts          := --prefix=$(%(mmake)-prefix) --libdir=lib
+# An AROS-relative prefix is not a path on this machine, so the install is
+# staged through DESTDIR to still land in %(prefix). A host build is left
+# out: it configures an absolute prefix that DESTDIR would relocate, even
+# where aros_prefix was given explicitly.
+ifneq (%(compiler),host)
+ifneq ($(%(mmake)-aros_prefix),$(%(mmake)-prefix))
+    %(mmake)-meson-install-env := DESTDIR="$(AROSDIR)"
+endif
+endif
+
+%(mmake)-meson_opts          := --prefix=$(%(mmake)-aros_prefix) --libdir=lib
 ifeq (,$(findstring --buildtype,%(extraoptions)))
     %(mmake)-meson_opts      += --buildtype=%(buildtype)
 endif
@@ -154,7 +175,7 @@ else
 endif
 
 ifeq (%(mesoninstallcmd),)
-%(mmake)-mesoncmdinstall := $(MESON) install -C $(%(mmake)-pkgdir) --no-rebuild
+%(mmake)-mesoncmdinstall := $(%(mmake)-meson-install-env) $(MESON) install -C $(%(mmake)-pkgdir) --no-rebuild
 else
 %(mmake)-mesoncmdinstall := %(mesoninstallcmd)
 endif
