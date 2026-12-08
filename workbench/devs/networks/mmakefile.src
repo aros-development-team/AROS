@@ -59,6 +59,8 @@ include $(SRCDIR)/config/aros.cfg
 # nForce - the hardware only exists on x86 boards; nforce.device is
 # additionally 32-bit only), and pcnet32 and sis900, which time their delays
 # with the PC's 8254 timer through x86 port I/O and inline assembly.
+# cxgb (Chelsio T3 10GbE) is PCI, but little-endian only and so far only run
+# on x86_64.
 #
 #MM- workbench-devs-networks-x86-i386 : \
 #MM     workbench-devs-networks-nforce-i386 \
@@ -66,6 +68,7 @@ include $(SRCDIR)/config/aros.cfg
 #MM     workbench-devs-networks-pcnet32 \
 #MM     workbench-devs-networks-sis900
 #MM- workbench-devs-networks-x86-x86_64 : \
+#MM     workbench-devs-networks-cxgb \
 #MM     workbench-devs-networks-nvidianet \
 #MM     workbench-devs-networks-pcnet32 \
 #MM     workbench-devs-networks-sis900
