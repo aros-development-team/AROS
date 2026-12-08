@@ -88,6 +88,7 @@ extern volatile unsigned long __esp32p4_ticks;
 /* Cache maintenance shared by Exec and the secondary-hart boot code. */
 BOOL krnP4SyncCode(void *addr, unsigned long len);
 BOOL krnP4CacheClearAll(void);
+BOOL krnP4CacheClearData(void *addr, unsigned long len);
 unsigned long krnP4CacheWritebackData(void *addr, unsigned long len);
 unsigned long krnP4CacheSyncData(void *addr, unsigned long len);
 unsigned long krnP4CacheCleanInvalidateData(void *addr, unsigned long len);

@@ -21,8 +21,9 @@
     On this SoC reconciling the two sides is three steps, not one, and
     kernel.resource already does all three in krnP4SyncCode(): write back
     the data caches so the bytes reach memory, invalidate both L1
-    instruction caches so the fetch goes out again, and fence.i
-    so the hart's own fetch pipeline is flushed.  exec and kernel.resource
+    instruction caches for executable ranges, then execute fence.i to flush
+    the current hart's fetch pipeline. The high SRAM bank gets data
+    writeback only because it is not executable. Exec and kernel.resource
     are linked into the same kickstart image, so this calls it directly.
 */
 
@@ -38,6 +39,22 @@
 
 #include "hardware.h"
 #include "kernel_intern.h"
+
+enum P4CacheFailure
+{
+    P4_CACHE_INVALIDATE_FAILED = 1U << 0,
+    P4_CACHE_CLEAR_FAILED = 1U << 1,
+    P4_CACHE_POST_DMA_FAILED = 1U << 2
+};
+
+/* These vectors are callable from interrupt context. Log each class once. */
+static void report_cache_failure(ULONG flag, const char *message)
+{
+    static ULONG reported;
+
+    if (!(__atomic_fetch_or(&reported, flag, __ATOMIC_RELAXED) & flag))
+        krnP4PutStr(message);
+}
 
 AROS_LH3(void, CacheClearE_P4,
     AROS_LHA(APTR,  address, A0),
@@ -63,16 +80,28 @@ AROS_LH3(void, CacheClearE_P4,
         }
         if (done != length)
         {
-            krnP4PutStr("[Exec] esp32p4: data cache invalidation refused or failed\n");
-            return;
+            report_cache_failure(P4_CACHE_INVALIDATE_FAILED,
+                                 "[Exec] esp32p4: data cache invalidation refused or failed\n");
         }
-        caches &= ~CACRF_ClearD;
+        else
+            caches &= ~CACRF_ClearD;
     }
 
-    if (length && (caches & (CACRF_ClearI | CACRF_ClearD)) &&
-        (length == (IPTR)~0UL || !krnP4SyncCode(address, length)) &&
-        !krnP4CacheClearAll())
-        krnP4PutStr("[Exec] esp32p4: cache clear failed\n");
+    if (length && (caches & (CACRF_ClearI | CACRF_ClearD)))
+    {
+        BOOL success;
+
+        if (length == (IPTR)~0UL)
+            success = krnP4CacheClearAll();
+        else if (caches & CACRF_ClearI)
+            success = krnP4SyncCode(address, length);
+        else
+            success = krnP4CacheClearData(address, length);
+
+        if (!success)
+            report_cache_failure(P4_CACHE_CLEAR_FAILED,
+                                 "[Exec] esp32p4: cache clear refused or failed\n");
+    }
 
     AROS_LIBFUNC_EXIT
 }
@@ -130,7 +159,8 @@ AROS_LH3(void, CachePostDMA_P4,
      */
     if (length && *length && !(flags & (DMA_ReadFromRAM | DMA_NoModify)) &&
         krnP4CacheInvalidateData(address, *length) != *length)
-        krnP4PutStr("[Exec] esp32p4: post-DMA cache invalidation refused or failed\n");
+        report_cache_failure(P4_CACHE_POST_DMA_FAILED,
+                             "[Exec] esp32p4: post-DMA cache invalidation refused or failed\n");
 
     AROS_LIBFUNC_EXIT
 }

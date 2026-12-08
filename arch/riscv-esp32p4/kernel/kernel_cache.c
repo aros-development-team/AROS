@@ -101,6 +101,39 @@ p4_cache_writeback(uint32_t map, uint32_t addr, uint32_t size)
 }
 
 /*
+ * Split only at cache-line boundaries. The ROM can round the first and
+ * last addresses outwards, so keep those rounded lines in one chunk.
+ */
+static inline __attribute__((always_inline)) BOOL
+p4_cache_sync_range(uint32_t writeback_map, uint32_t invalidate_map,
+                    unsigned long start, unsigned long len)
+{
+    rom_cache_range_t inv = (rom_cache_range_t)P4_ROM_CACHE_INVALIDATE_ADDR;
+
+    p4_fence_rw();
+    while (len)
+    {
+        unsigned long bytes = len;
+        if (len > P4_CACHE_SYNC_CHUNK - (start & 127))
+            bytes = P4_CACHE_SYNC_CHUNK - (start & 127);
+
+        unsigned long state = krnP4LockTake(&cache_lock);
+        BOOL success = !writeback_map ||
+            p4_cache_writeback(writeback_map, (uint32_t)start, (uint32_t)bytes);
+
+        if (success && invalidate_map)
+            success = inv(invalidate_map, (uint32_t)start, (uint32_t)bytes) == 0;
+        krnP4LockRelease(&cache_lock, state);
+
+        if (!success)
+            return FALSE;
+        start += bytes;
+        len -= bytes;
+    }
+    return TRUE;
+}
+
+/*
  * Make an address range coherent for instruction fetch after it has been
  * written through the data path.
  *
@@ -132,36 +165,32 @@ p4_cache_writeback(uint32_t map, uint32_t addr, uint32_t size)
  */
 P4_SRAMCODE BOOL krnP4SyncCode(void *addr, unsigned long len)
 {
-    rom_cache_range_t inv = (rom_cache_range_t)P4_ROM_CACHE_INVALIDATE_ADDR;
     unsigned long start = (unsigned long)addr;
     unsigned long available = len;
     uint32_t map = p4_data_cache_range(addr, &available);
-    BOOL executable = start < P4_HEAP_HIGH_BASE;
+    /* The high SRAM bank is not executable. PSRAM is. */
+    uint32_t invalidate_map = start < P4_HEAP_HIGH_BASE ?
+        P4_CACHE_MAP_ICACHES : 0;
 
     if (!map || len != available)
         return FALSE;
 
-    p4_fence_rw();
-    while (len)
-    {
-        unsigned long bytes = len > P4_CACHE_SYNC_CHUNK ? P4_CACHE_SYNC_CHUNK : len;
-        unsigned long state = krnP4LockTake(&cache_lock);
-        BOOL success = p4_cache_writeback(map, (uint32_t)start, (uint32_t)bytes);
-
-        if (success && executable)
-            success = inv(P4_CACHE_MAP_ICACHES, (uint32_t)start, (uint32_t)bytes) == 0;
-        krnP4LockRelease(&cache_lock, state);
-
-        if (!success)
-        {
-            p4_fence_i();
-            return FALSE;
-        }
-        start += bytes;
-        len -= bytes;
-    }
+    BOOL success = p4_cache_sync_range(map, invalidate_map, start, len);
     p4_fence_i();
-    return TRUE;
+    return success;
+}
+
+P4_SRAMCODE BOOL krnP4CacheClearData(void *addr, unsigned long len)
+{
+    unsigned long available = len;
+    uint32_t map = p4_data_cache_range(addr, &available);
+
+    if (!map || len != available)
+        return FALSE;
+
+    BOOL success = p4_cache_sync_range(map, 0, (unsigned long)addr, len);
+    p4_fence_rw();
+    return success;
 }
 
 P4_SRAMCODE BOOL krnP4CacheClearAll(void)
@@ -181,20 +210,14 @@ P4_SRAMCODE BOOL krnP4CacheClearAll(void)
 
 P4_SRAMCODE unsigned long krnP4CacheWritebackData(void *addr, unsigned long len)
 {
-    uint32_t map;
-    unsigned long state;
+    uint32_t map = p4_data_cache_range(addr, &len);
 
-    map = p4_data_cache_range(addr, &len);
     if (!map)
         return 0;
 
+    BOOL success = p4_cache_sync_range(map, 0, (unsigned long)addr, len);
     p4_fence_rw();
-    state = krnP4LockTake(&cache_lock);
-    if (!p4_cache_writeback(map, (uint32_t)(unsigned long)addr, (uint32_t)len))
-        len = 0;
-    krnP4LockRelease(&cache_lock, state);
-    p4_fence_rw();
-    return len;
+    return success ? len : 0;
 }
 
 enum P4DataCacheOperation
@@ -208,23 +231,16 @@ enum P4DataCacheOperation
 static inline __attribute__((always_inline)) unsigned long
 p4_cache_invalidate_data(void *addr, unsigned long len, enum P4DataCacheOperation op)
 {
-    rom_cache_range_t inv = (rom_cache_range_t)P4_ROM_CACHE_INVALIDATE_ADDR;
     unsigned long requested = len;
     uint32_t map = p4_dma_write_range(addr, &len);
-    unsigned long state;
 
     if (!map || (op != P4_CACHE_PREPARE_DMA_WRITE && len != requested))
         return 0;
 
+    BOOL success = p4_cache_sync_range(op == P4_CACHE_INVALIDATE ? 0 : map,
+                                       map, (unsigned long)addr, len);
     p4_fence_rw();
-    state = krnP4LockTake(&cache_lock);
-    if ((op != P4_CACHE_INVALIDATE &&
-         !p4_cache_writeback(map, (uint32_t)(unsigned long)addr, (uint32_t)len)) ||
-        inv(map, (uint32_t)(unsigned long)addr, (uint32_t)len) != 0)
-        len = 0;
-    krnP4LockRelease(&cache_lock, state);
-    p4_fence_rw();
-    return len;
+    return success ? len : 0;
 }
 
 /* Preserve the bytes of exclusively owned lines before the device writes. */

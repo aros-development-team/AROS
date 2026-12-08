@@ -54,7 +54,9 @@ pass the same accepted range to `CachePostDMA()`, even if the device
 actually wrote fewer bytes. Keep the CPU out of those lines until the
 post-DMA invalidate completes. Device reads do not require alignment.
 
-The P4 also supports `CacheClearE()` with only `CACRF_InvalidateD` on
-exclusively owned, aligned ranges. A normal cache clear with length
-`~0` covers the usable SRAM and detected PSRAM in 64 KiB chunks,
-releasing the cache lock between chunks.
+With `CacheClearE()`, `CACRF_InvalidateD` discards exclusively owned,
+aligned data cache lines. Combining it with `CACRF_ClearD` writes back
+before discarding. If a discard is refused, the requested data
+writeback or instruction clear still runs. Only length `~0` requests a
+whole-cache clear. Range and whole-cache maintenance release the cache
+lock between chunks of up to 64 KiB.
