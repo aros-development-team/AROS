@@ -423,7 +423,8 @@ struct M68KEmuContext
        last wrote into its stream and pr_CurrentDir fields. The entry of an
        IFFHandle keeps in the first stream fields the iff_Stream last
        carried in and in the second ones the stream that opened. The third
-       handle field records that slot's release count (m68kemu_thunks.c). */
+       handle field records that slot's release count. An iffparse record
+       copy keeps its IFFHandle, type, id and size (m68kemu_thunks.c). */
     #define M68KEMU_MAX_SHADOWS 1024
     struct {
         ULONG m68k_addr; void *native_ptr; UWORD type;

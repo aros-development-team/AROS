@@ -71,7 +71,6 @@ struct Hook { HOOKFUNC h_Entry; };
 struct LocalContextItem { int dummy; };
 struct M68KStructLayout { const char *name; UWORD m68k_size; UWORD shadow_type; const void *fields; };
 
-#define MAX_SHADOWS 256
 #include "file-record.inc"
 
 struct M68KEmuContext {
@@ -85,7 +84,7 @@ struct M68KEmuContext {
         UBYTE streams_valid;
         BPTR  stream_native[3];
         ULONG stream_handle[3];
-    } shadow_map[MAX_SHADOWS];
+    } shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_shadows;
 };
 struct M68KThunkEntry { ULONG lvo; IPTR (*thunk)(struct M68KEmuContext *ctx, void *cpu); };
@@ -113,7 +112,7 @@ static void FreeVec(APTR p) { free(p); }
 /* heap double: freed blocks are given out again, so a later copy can get
    the address of one that went */
 #define MAX_BLOCKS 256
-static struct { ULONG addr, size; BOOL live; } blocks[MAX_BLOCKS];
+static struct { ULONG addr, size, capacity; BOOL live; } blocks[MAX_BLOCKS];
 static int nblocks, heap_errors;
 static ULONG heap_top = 0x10000;
 static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *c, ULONG size, ULONG req)
@@ -123,16 +122,17 @@ static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *c, ULONG size, ULONG req)
         return 0;
     size = (size + 7) & ~7UL;
     for (int i = 0; i < nblocks; i++)
-        if (!blocks[i].live && blocks[i].size >= size)
+        if (!blocks[i].live && blocks[i].capacity >= size)
         {
             blocks[i].live = TRUE;
-            memset(c->mem + blocks[i].addr, 0, blocks[i].size);
+            blocks[i].size = size;
+            memset(c->mem + blocks[i].addr, 0, size);
             return blocks[i].addr;
         }
     if (nblocks == MAX_BLOCKS || size > c->mem_size - heap_top)
         return 0;
     blocks[nblocks].addr = heap_top;
-    blocks[nblocks].size = size;
+    blocks[nblocks].size = blocks[nblocks].capacity = size;
     blocks[nblocks++].live = TRUE;
     memset(c->mem + heap_top, 0, size);
     heap_top += size;
@@ -144,7 +144,7 @@ static void M68KEmu_HeapFree(struct M68KEmuContext *c, ULONG addr, ULONG size)
     for (int i = 0; i < nblocks; i++)
         if (blocks[i].live && blocks[i].addr == addr)
         {
-            if (((size + 7) & ~7UL) > blocks[i].size)
+            if (((size + 7) & ~7UL) != blocks[i].size)
                 heap_errors++;
             blocks[i].live = FALSE;
             return;
@@ -169,7 +169,7 @@ static BOOL heap_live_at(ULONG addr)
 /* shadow table double, with the production table's rules */
 static ULONG shadow_register(struct M68KEmuContext *c, ULONG a, void *n, UWORD t)
 {
-    if (c->num_shadows >= MAX_SHADOWS)
+    if (c->num_shadows >= M68KEMU_MAX_SHADOWS)
         return 0;
     memset(&c->shadow_map[c->num_shadows], 0, sizeof(c->shadow_map[0]));
     c->shadow_map[c->num_shadows].m68k_addr = a;
@@ -244,11 +244,11 @@ static ULONG TypeOfMem(APTR addr)
    the collection are freed, IFFERR_EOF). -- */
 struct NIff { struct IFFHandle h; int hook, step; IPTR saved; struct ContextNode *stack[2]; };
 static struct ClipboardHandle clip_native;
-static BOOL clip_live;
+static BOOL clip_live, nested_collections;
 static int buffer_stream;
 static struct NIff *parsing;
 static struct StoredProperty *n_sp;
-static struct CollectionItem *n_ci[2];
+static struct CollectionItem *n_ci[2], *n_ci_inner;
 static BOOL want_bmhd, want_crng;
 static IPTR freed_body, freed_form, freed_sp, freed_ci;
 static int stream_bad, hook_missing, buffer_lost, bad_parent, absurd_pairs, null_pairs, frees_iff;
@@ -260,6 +260,7 @@ static ULONG pairs_seen[8][2];
 static int npairs_seen;
 static const UBYTE bmhd_data[20] = { 0, 64, 0, 32, 0, 0, 0, 0, 5, 0, 1, 0, 0, 0, 10, 11, 1, 64, 0, 200 };
 static const UBYTE crng_one[8] = { 0, 0, 10, 0, 0, 1, 2, 9 }, crng_two[6] = { 0, 0, 20, 0, 0, 1 };
+static const UBYTE crng_inner[3] = { 11, 12, 13 };
 static UBYTE body_data[256];
 
 static BOOL stream_ok(struct NIff *n)
@@ -294,6 +295,12 @@ static void free_records(struct NIff *n)
             free(n_ci[k]->ci_Data);
         free(n_ci[k]);
         n_ci[k] = NULL;
+    }
+    if (n_ci_inner)
+    {
+        free(n_ci_inner->ci_Data);
+        free(n_ci_inner);
+        n_ci_inner = NULL;
     }
 }
 
@@ -436,12 +443,31 @@ static LONG ParseIFF(struct IFFHandle *iff, LONG mode)
         freed_body = (IPTR)n->stack[1];
         free(n->stack[1]);
         n->stack[1] = NULL;
+        n->stack[0]->cn_Scan += 48;
+        if (nested_collections)
+        {
+            n->stack[1] = new_cn(ID_FORM, ID_ILBM, 20);
+            n_ci_inner = calloc(1, sizeof(*n_ci_inner));
+            n_ci_inner->ci_Next = n_ci[0];
+            n_ci_inner->ci_Size = sizeof(crng_inner);
+            n_ci_inner->ci_Data = malloc(sizeof(crng_inner));
+            memcpy(n_ci_inner->ci_Data, crng_inner, sizeof(crng_inner));
+            return 0;
+        }
         iff->iff_Depth = 1;
         return IFFERR_EOC;
     case 2:
+    case 3:
+        if (nested_collections && n->step == 3)
+        {
+            free(n->stack[1]);
+            n->stack[1] = NULL;
+            iff->iff_Depth = 1;
+            return IFFERR_EOC;
+        }
         freed_form = (IPTR)n->stack[0];
         freed_sp = (IPTR)n_sp;
-        freed_ci = (IPTR)n_ci[0];
+        freed_ci = (IPTR)(n_ci_inner ? n_ci_inner : n_ci[0]);
         free_records(n);
         iff->iff_Depth = 0;
         return IFFERR_EOF;
@@ -468,8 +494,9 @@ static LONG ReadChunkBytes(struct IFFHandle *iff, APTR buf, LONG len)
 static LONG PushChunk(struct IFFHandle *iff, LONG type, LONG id, LONG size)
 {
     struct NIff *n = (struct NIff *)iff;
-    (void)type; (void)id;
     if (!stream_ok(n)) { stream_bad++; return IFFERR_WRITE; }
+    parsing = n;
+    n->stack[0] = new_cn((ULONG)id, (ULONG)type, size);
     if (size == IFFSIZE_UNKNOWN && !(iff->iff_Flags & IFFF_RSEEK))
     {
         n->saved = iff->iff_Stream;
@@ -484,6 +511,8 @@ static LONG WriteChunkBytes(struct IFFHandle *iff, APTR buf, LONG len)
 
     (void)buf;
     if (n->saved && iff->iff_Stream != (IPTR)&buffer_stream) { buffer_lost++; return IFFERR_WRITE; }
+    if (n->stack[0])
+        n->stack[0]->cn_Scan += len;
     return len;
 }
 static LONG ReadChunkRecords(struct IFFHandle *iff, APTR buf, LONG bpr, LONG nr)
@@ -509,6 +538,8 @@ static LONG PopChunk(struct IFFHandle *iff)
         iff->iff_Stream = n->saved;
         n->saved = 0;
     }
+    free(n->stack[0]);
+    n->stack[0] = NULL;
     iff->iff_Depth--;
     return 0;
 }
@@ -570,7 +601,7 @@ static struct StoredProperty *FindProp(struct IFFHandle *iff, LONG type, LONG id
 }
 static struct CollectionItem *FindCollection(struct IFFHandle *iff, LONG type, LONG id)
 {
-    return (struct NIff *)iff == parsing && (ULONG)type == ID_ILBM && (ULONG)id == ID_CRNG ? n_ci[0] : NULL;
+    return (struct NIff *)iff == parsing && (ULONG)type == ID_ILBM && (ULONG)id == ID_CRNG ? (n_ci_inner ? n_ci_inner : n_ci[0]) : NULL;
 }
 
 /* the FileHandle that Open() builds in program memory, verbatim */
@@ -620,7 +651,7 @@ static void dos_close(ULONG fh)
 static void test_handle(void)
 {
     int live = heap_live(), bad = stream_bad, nohook;
-    ULONG fh, fh2, iff, clip, iff2;
+    ULONG fh, fh2, iff, clip, iff2, cn;
     APTR native;
     LONG r;
 
@@ -670,12 +701,19 @@ static void test_handle(void)
     regs_d[0] = ID_ILBM; regs_d[1] = ID_FORM; regs_d[2] = (ULONG)IFFSIZE_UNKNOWN;
     r = (LONG)call_a0(84, iff);
     CHECK(r == 0 && rd(iff + 8) == 1, "PushChunk: rc %ld, depth %lu", (long)r, (unsigned long)rd(iff + 8));
+    cn = (ULONG)call_a0(174, iff);
+    CHECK(cn && rd(cn + 20) == 0, "the write context starts with a zero scan count");
     regs_a[1] = BUF;
     regs_d[0] = 4;
     r = (LONG)call_a0(66, iff);
     CHECK(r == 4, "WriteChunkBytes: the parser's buffer stream stays in the native handle (rc %ld)", (long)r);
+    CHECK(rd(cn + 20) == 4, "WriteChunkBytes updates the held context");
+    regs_d[0] = 3;
+    regs_d[1] = 2;
+    CHECK(call_a0(78, iff) == 2 && rd(cn + 20) == 10, "WriteChunkRecords updates the held context by bytes written");
     r = (LONG)call_a0(90, iff);
     CHECK(r == 0 && rd(iff + 8) == 0, "PopChunk: rc %ld, depth %lu", (long)r, (unsigned long)rd(iff + 8));
+    CHECK(!heap_live_at(cn), "PopChunk releases the write context copy");
     CHECK(buffer_lost == 0, "the buffer stream was replaced %d times", buffer_lost);
     CHECK(rd(iff) == fh2, "the program's iff_Stream is its own value");
     call_a0(48, iff);
@@ -1052,6 +1090,225 @@ static void test_pairs(void)
     CHECK(heap_live() == live, "PropChunks and the others leave no block behind");
 }
 
+/* the records: ContextNode, StoredProperty, the CollectionItem chain */
+static void test_records(void)
+{
+    static const ULONG props[] = { ID_ILBM, ID_BMHD }, colls[] = { ID_ILBM, ID_CRNG };
+    int live = heap_live(), bp = bad_parent, bad = stream_bad;
+    ULONG fh, iff, cn, par, sp, ci, next, data, tmp;
+    APTR form;
+    LONG r;
+
+    want_bmhd = want_crng = FALSE;
+    fh = dos_open();
+    iff = (ULONG)call(30);
+    m68k_write32(&emu, iff, fh);
+    call_a0(234, iff);
+    regs_d[0] = IFFF_READ;
+    call_a0(36, iff);
+    put_pairs(props, 1);
+    regs_a[1] = PAIRS;
+    regs_d[0] = 1;
+    call_a0(120, iff);
+    put_pairs(colls, 1);
+    regs_a[1] = PAIRS;
+    regs_d[0] = 1;
+    call_a0(144, iff);
+    regs_d[0] = IFFPARSE_SCAN;
+    r = (LONG)call_a0(42, iff);
+    CHECK(r == 0 && stream_bad == bad, "the parse for the records starts (rc %ld)", (long)r);
+
+    cn = (ULONG)call_a0(174, iff);
+    CHECK(m68k_in_mem(&emu, cn, 24), "CurrentChunk gives a ContextNode in the program's memory (got %#lx)", (unsigned long)cn);
+    CHECK(rd(cn + 8) == ID_BODY && rd(cn + 12) == ID_ILBM && rd(cn + 16) == 40 && rd(cn + 20) == 0,
+          "CurrentChunk: cn_ID %#lx cn_Type %#lx cn_Size %lu cn_Scan %lu", (unsigned long)rd(cn + 8),
+          (unsigned long)rd(cn + 12), (unsigned long)rd(cn + 16), (unsigned long)rd(cn + 20));
+    regs_a[1] = BUF;
+    regs_d[0] = 4;
+    regs_d[1] = 2;
+    CHECK(call_a0(72, iff) == 2 && rd(cn + 20) == 8, "ReadChunkRecords updates the held context in bytes");
+    for (unsigned i = 0; i < 5 && rd(cn + 20) < rd(cn + 16); i++)
+    {
+        regs_a[1] = BUF + rd(cn + 20);
+        regs_d[0] = 8;
+        if ((LONG)call_a0(60, iff) <= 0)
+            break;
+    }
+    CHECK(rd(cn + 20) == rd(cn + 16) && rd(cn + 20) == 40 && !memcmp(memory + BUF, body_data, 40),
+          "the held context tracks ReadChunkBytes through the end of the chunk");
+    par = (ULONG)call_a0(180, cn);
+    CHECK(m68k_in_mem(&emu, par, 24) && rd(par + 8) == ID_FORM && rd(par + 12) == ID_ILBM && rd(par + 16) == 100,
+          "ParentChunk gives the FORM's ContextNode (got %#lx)", (unsigned long)par);
+    form = resolve(par);
+    CHECK(call_a0(180, par) == 0, "the FORM has no parent the program sees");
+    CHECK((ULONG)call_a0(168, iff) == par, "FindPropContext gives the FORM's copy");
+
+    regs_d[0] = ID_ILBM;
+    regs_d[1] = ID_BMHD;
+    sp = (ULONG)call_a0(156, iff);
+    data = rd(sp + 4);
+    CHECK(m68k_in_mem(&emu, sp, 8) && rd(sp) == sizeof(bmhd_data), "FindProp gives a StoredProperty in the program's memory (got %#lx)", (unsigned long)sp);
+    CHECK(m68k_in_mem(&emu, data, sizeof(bmhd_data)) && !memcmp(memory + data, bmhd_data, sizeof(bmhd_data)),
+          "sp_Data points at the property in the program's memory");
+    regs_d[0] = ID_ILBM;
+    regs_d[1] = ID_BMHD;
+    CHECK((ULONG)call_a0(156, iff) == sp, "FindProp again gives the same copy");
+    regs_d[0] = ID_ILBM;
+    regs_d[1] = ID_CMAP;
+    CHECK(call_a0(156, iff) == 0, "FindProp of a property that is not there gives NULL");
+
+    regs_d[0] = ID_ILBM;
+    regs_d[1] = ID_CRNG;
+    ci = (ULONG)call_a0(162, iff);
+    next = rd(ci);
+    CHECK(m68k_in_mem(&emu, ci, 12) && rd(ci + 4) == sizeof(crng_one) && m68k_in_mem(&emu, rd(ci + 8), sizeof(crng_one)) &&
+          !memcmp(memory + rd(ci + 8), crng_one, sizeof(crng_one)), "FindCollection gives the first item in the program's memory (got %#lx)",
+          (unsigned long)ci);
+    CHECK(m68k_in_mem(&emu, next, 12) && rd(next) == 0 && rd(next + 4) == sizeof(crng_two) &&
+          m68k_in_mem(&emu, rd(next + 8), sizeof(crng_two)) && !memcmp(memory + rd(next + 8), crng_two, sizeof(crng_two)),
+          "ci_Next leads to the second and last item");
+
+    /* Keep the native addresses to exercise resizing an existing copy. */
+    n_sp->sp_Size = 29;
+    free(n_sp->sp_Data);
+    n_sp->sp_Data = malloc((size_t)n_sp->sp_Size);
+    memset(n_sp->sp_Data, 0xA5, (size_t)n_sp->sp_Size);
+    regs_d[1] = ID_BMHD;
+    tmp = (ULONG)call_a0(156, iff);
+    data = rd(tmp + 4);
+    CHECK(tmp && tmp != sp && !heap_live_at(sp) && rd(tmp) == 29 &&
+          m68k_in_mem(&emu, data, 29) && memory[data + 28] == 0xA5,
+          "FindProp replaces a copy that has grown, including its payload");
+    sp = tmp;
+    n_ci[1]->ci_Size = 13;
+    free(n_ci[1]->ci_Data);
+    n_ci[1]->ci_Data = malloc((size_t)n_ci[1]->ci_Size);
+    memset(n_ci[1]->ci_Data, 0x5A, (size_t)n_ci[1]->ci_Size);
+    regs_d[1] = ID_CRNG;
+    tmp = (ULONG)call_a0(162, iff);
+    next = rd(tmp);
+    data = rd(next + 8);
+    CHECK(tmp && tmp != ci && !heap_live_at(ci) && next == tmp + 20 && rd(next) == 0 && rd(next + 4) == 13 &&
+          m68k_in_mem(&emu, data, 13) && memory[data + 12] == 0x5A,
+          "FindCollection replaces a chain whose tail payload has grown");
+    ci = tmp;
+
+    /* the parser leaves the BODY and frees its node */
+    regs_d[0] = IFFPARSE_SCAN;
+    r = (LONG)call_a0(42, iff);
+    CHECK(r == IFFERR_EOC, "ParseIFF leaves the BODY (rc %ld)", (long)r);
+    CHECK(resolve(cn) != (void *)freed_body, "the BODY's copy no longer leads to its freed node");
+    CHECK(m68k_in_mem(&emu, cn, 24) && !heap_live_at(cn), "the BODY's copy went back to the heap");
+    CHECK(resolve(par) == form && rd(par + 8) == ID_FORM && rd(par + 20) == 48,
+          "ParseIFF updates the surviving parent copy after dropping the child");
+    CHECK((ULONG)call_a0(174, iff) == par, "CurrentChunk now gives the FORM's copy");
+    regs_d[0] = ID_ILBM;
+    regs_d[1] = ID_BMHD;
+    CHECK((ULONG)call_a0(156, iff) == sp, "the property's copy stays while the FORM is there");
+    /* a block given out again where the BODY's copy was is not taken for it */
+    tmp = (ULONG)call(30);
+    CHECK(call_a0(180, cn) == 0 && bad_parent == bp, "ParentChunk of the gone copy reaches no native node");
+    call_a0(54, tmp);
+
+    /* the parser leaves the FORM: the node, the property and the collection go */
+    regs_d[0] = IFFPARSE_SCAN;
+    r = (LONG)call_a0(42, iff);
+    CHECK(r == IFFERR_EOF, "ParseIFF leaves the FORM (rc %ld)", (long)r);
+    CHECK(resolve(par) != (void *)freed_form && m68k_in_mem(&emu, par, 24) && !heap_live_at(par), "the FORM's copy went");
+    CHECK(resolve(sp) != (void *)freed_sp && m68k_in_mem(&emu, sp, 8) && !heap_live_at(sp), "the property's copy went");
+    CHECK(resolve(ci) != (void *)freed_ci && m68k_in_mem(&emu, ci, 12) && !heap_live_at(ci), "the collection's copy went");
+    CHECK(bad_parent == bp, "ParentChunk got only nodes on the parser's stack (%d others)", bad_parent - bp);
+
+    call_a0(48, iff);
+    dos_close(fh);
+    call_a0(54, iff);
+    CHECK(heap_live() == live, "no copy is left after FreeIFF (%d blocks live, %d before)", heap_live(), live);
+}
+
+static void test_nested_collection(void)
+{
+    ULONG fh = dos_open(), iff = (ULONG)call(30), outer, head, next, data;
+    int live = heap_live();
+
+    nested_collections = TRUE;
+    m68k_write32(&emu, iff, fh);
+    call_a0(234, iff);
+    regs_d[0] = IFFF_READ;
+    CHECK(call_a0(36, iff) == 0, "open an IFF with nested forms");
+    regs_d[0] = ID_ILBM;
+    regs_d[1] = ID_CRNG;
+    call_a0(138, iff);
+    regs_d[0] = IFFPARSE_SCAN;
+    CHECK(call_a0(42, iff) == 0, "parse the outer collection");
+    regs_d[0] = ID_ILBM;
+    outer = (ULONG)call_a0(162, iff);
+    CHECK(outer && rd(outer + 4) == sizeof(crng_one), "the outer collection has its own chain");
+
+    regs_d[0] = IFFPARSE_SCAN;
+    CHECK(call_a0(42, iff) == 0, "parse an item in the inner form");
+    regs_d[0] = ID_ILBM;
+    head = (ULONG)call_a0(162, iff);
+    next = rd(head);
+    data = rd(head + 8);
+    CHECK(head && head != outer && rd(head + 4) == sizeof(crng_inner) &&
+          m68k_in_mem(&emu, data, sizeof(crng_inner)) && !memcmp(memory + data, crng_inner, sizeof(crng_inner)) &&
+          next == head + 16 && rd(next + 4) == sizeof(crng_one) && rd(rd(next) + 4) == sizeof(crng_two) &&
+          heap_live_at(outer), "the inner item precedes both outer items and the held tail remains valid");
+    regs_d[0] = IFFPARSE_SCAN;
+    CHECK((LONG)call_a0(42, iff) == IFFERR_EOC, "leave the inner context");
+    regs_d[0] = ID_ILBM;
+    CHECK((ULONG)call_a0(162, iff) == head && heap_live_at(outer),
+          "the collection belongs to the outer scope after the inner context closes");
+    regs_d[0] = IFFPARSE_SCAN;
+    CHECK((LONG)call_a0(42, iff) == IFFERR_EOF && !heap_live_at(head) && !heap_live_at(outer),
+          "leaving the outer scope drops both guest chains");
+
+    call_a0(48, iff);
+    call_a0(54, iff);
+    dos_close(fh);
+    nested_collections = FALSE;
+    CHECK(heap_live() == live - 2, "nested collection leaves no guest copies");   /* nor the IFFHandle and FileHandle */
+}
+
+static void test_full_shadow_table(void)
+{
+    const ULONG filler = 0x5000;
+    ULONG fh = dos_open(), iff = (ULONG)call(30), filled = 0;
+    int live = heap_live(), frees_before = frees_iff, clips_before = clip_closes;
+
+    m68k_write32(&emu, iff, fh);
+    call_a0(234, iff);
+    regs_d[0] = IFFF_READ;
+    CHECK(call_a0(36, iff) == 0, "open an IFF before filling the shadow table");
+    regs_d[0] = IFFPARSE_SCAN;
+    CHECK(call_a0(42, iff) == 0, "parse records before filling the shadow table");
+    while (emu.num_shadows < M68KEMU_MAX_SHADOWS)
+    {
+        if (!shadow_register(&emu, filler + filled * 4, &emu, 511))
+            break;
+        filled++;
+    }
+    CHECK(emu.num_shadows == M68KEMU_MAX_SHADOWS, "the shadow table is full");
+    CHECK(call(30) == 0 && frees_iff == frees_before + 1, "AllocIFF rolls back its native allocation when shadows are full");
+    regs_d[0] = 0;
+    CHECK(call(246) == 0 && clip_closes == clips_before + 1, "OpenClipboard closes the native clipboard when shadows are full");
+
+    regs_d[0] = ID_ILBM;
+    regs_d[1] = ID_BMHD;
+    CHECK(call_a0(174, iff) == 0 && call_a0(156, iff) == 0, "context and property copies fail when shadows are full");
+    regs_d[1] = ID_CRNG;
+    CHECK(call_a0(162, iff) == 0 && heap_live() == live && emu.num_shadows == M68KEMU_MAX_SHADOWS,
+          "a full table leaves no partial record or guest block");
+    shadow_remove(&emu, filler);
+    CHECK(call_a0(162, iff) != 0, "a collection copy succeeds when a slot is freed");
+    for (ULONG i = 1; i < filled; i++)
+        shadow_remove(&emu, filler + i * 4);
+    call_a0(48, iff);
+    call_a0(54, iff);
+    dos_close(fh);
+    CHECK(emu.num_shadows == 0 && heap_live() == live - 2, "closing the IFF releases its entries");   /* and the FileHandle goes */
+}
+
 int main(void)
 {
     emu.mem = memory;
@@ -1066,6 +1323,9 @@ int main(void)
     test_stream_kinds_and_id();
     test_scalar_chunks();
     test_pairs();
+    test_records();
+    test_nested_collection();
+    test_full_shadow_table();
     CHECK(unsafe_closes == 0 && bad_io_calls == 0, "only valid arguments reached native cleanup and I/O");
     CHECK(heap_errors == 0, "the heap saw %d bad frees", heap_errors);
     printf("%d checks, %d failures\n", checks, failures);

@@ -757,7 +757,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 | `m68kemu_thunks_utility_manual` | utility.library | 20 | `m68kemu_thunks.c`, `m68kemu_tags.c` |
 | `m68kemu_thunks_locale_manual` | locale.library | 4 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_diskfont_manual` | diskfont.library | 1 | `m68kemu_thunks.c` |
-| `m68kemu_thunks_iffparse_manual` | iffparse.library | 27 | `m68kemu_thunks.c` |
+| `m68kemu_thunks_iffparse_manual` | iffparse.library | 32 | `m68kemu_thunks.c` |
 | `m68kemu_icon_manual` | icon.library | 15 | `m68kemu_icon.c` |
 | `m68kemu_cx_manual` | commodities.library | 2 | `m68kemu_math.c` |
 | `wb_tab` | workbench.library | 15 | `m68kemu_math.c` |
@@ -768,7 +768,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 | `boopsi_tab` | "boopsi" pseudo-library | 1 | `m68kemu_boopsi.c` |
 | `clib_plain`, `clib_layout`, `clib_nodes`, `clib_listbrowser` | class libraries | 1, 3, 5, 6 | `m68kemu_boopsi.c` |
 
-The library tables together hold 432 entries.
+The library tables together hold 437 entries.
 
 ### Handling Families
 
@@ -979,8 +979,13 @@ address. The single-chunk registrations require a bridge `IFFHandle`.
 longs to a native array, return zero for non-positive counts, and refuse
 out-of-bounds arrays with `IFFERR_NOMEM`.
 
-`InitIFF()` installs no stream hook, `EntryHandler` and `ExitHandler` return
-`IFFERR_NOHOOK`, and `SetLocalItemPurge()` does nothing.
+`CurrentChunk`, `ParentChunk`, `FindPropContext`, `FindProp`, and
+`FindCollection` return guest copies tied to the owning `IFFHandle`. Parser
+and chunk I/O calls refresh held `ContextNode` copies. Parsing and popping
+drop copies whose native records are no longer found. Close, free, and
+teardown release the remaining copies. `InitIFF()` installs no stream hook,
+`EntryHandler` and `ExitHandler` return `IFFERR_NOHOOK`, and
+`SetLocalItemPurge()` does nothing.
 
 A FileHandle from `Open()` counts as live while its record in `ctx->files`
 has the token it had at `OpenIFF()`. Any other stream counts as live while

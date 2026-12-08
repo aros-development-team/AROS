@@ -91,7 +91,7 @@ def prepare(args, output):
     output.mkdir(parents=True, exist_ok=True)
     (output / 'defines.inc').write_text(''.join(
         extract_define(intern, name, 'm68kemu_intern.h')
-        for name in ('M68KEMU_MAX_HANDLES', 'M68KEMU_HANDLE_BASE')))
+        for name in ('M68KEMU_MAX_HANDLES', 'M68KEMU_HANDLE_BASE', 'M68KEMU_MAX_SHADOWS')))
     (output / 'access.inc').write_text(''.join(
         extract_function(intern, name, 'm68kemu_intern.h') for name in ACCESSORS))
     (output / 'runtime.inc').write_text(''.join(

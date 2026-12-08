@@ -10989,6 +10989,131 @@ static void iff_out(struct M68KEmuContext *ctx, ULONG m, struct IFFHandle *iff)
     m68k_write32(ctx, m + 8, (ULONG)iff->iff_Depth);
 }
 
+/* 68k copies of the records the program reads: ContextNode, StoredProperty
+   and the CollectionItem chain. Each is a block in the program's memory
+   with a shadow entry for the native record; the entry keeps the program's
+   IFFHandle, the type and id the record was found by and the size of the
+   block. Lookups update copies, and parser and data calls update context
+   nodes already held by the program.
+   It goes when its native record may be gone: after ParseIFF and PopChunk
+   when the record can no longer be found from the handle, at CloseIFF and
+   FreeIFF in any case. A block given out again is not taken for the old
+   copy. */
+#define IFFREC_OWNER(i) (ctx->shadow_map[i].stream_handle[0])
+#define IFFREC_TYPE(i)  (ctx->shadow_map[i].stream_handle[1])
+#define IFFREC_ID(i)    (ctx->shadow_map[i].stream_handle[2])
+#define IFFREC_SIZE(i)  (ctx->shadow_map[i].stream_native[0])
+
+static void iff_rec_free(struct M68KEmuContext *ctx, UWORD i)
+{
+    ULONG m = ctx->shadow_map[i].m68k_addr, size = (ULONG)(IPTR)IFFREC_SIZE(i);
+
+    shadow_remove(ctx, m);
+    M68KEmu_HeapFree(ctx, m, size);
+}
+
+/* the copy of native for the program's IFFHandle miff, size bytes, made
+   again when the size changed */
+static ULONG iff_rec(struct M68KEmuContext *ctx, ULONG miff, APTR native, UWORD type,
+                     ULONG size, ULONG ftype, ULONG fid)
+{
+    ULONG m;
+
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].type == type && ctx->shadow_map[i].native_ptr == native &&
+            IFFREC_OWNER(i) == miff)
+        {
+            if ((ULONG)(IPTR)IFFREC_SIZE(i) == size)
+            {
+                IFFREC_TYPE(i) = ftype;
+                IFFREC_ID(i) = fid;
+                return ctx->shadow_map[i].m68k_addr;
+            }
+            iff_rec_free(ctx, i);
+            break;
+        }
+    if (!(m = M68KEmu_HeapAlloc(ctx, size, MEMF_CLEAR)))
+        return 0;
+    if (!shadow_register(ctx, m, native, type))
+    {
+        M68KEmu_HeapFree(ctx, m, size);
+        return 0;
+    }
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == m)
+        {
+            IFFREC_OWNER(i) = miff;
+            IFFREC_TYPE(i) = ftype;
+            IFFREC_ID(i) = fid;
+            IFFREC_SIZE(i) = (BPTR)(IPTR)size;
+            break;
+        }
+    return m;
+}
+
+/* the copies of the program's IFFHandle miff whose record is gone, or all */
+static void iff_recs_drop(struct M68KEmuContext *ctx, ULONG miff, struct IFFHandle *iff, BOOL all)
+{
+    const struct M68KStructLayout *cl = shadow_find_layout("ContextNode");
+    const struct M68KStructLayout *sl = shadow_find_layout("StoredProperty");
+    const struct M68KStructLayout *il = shadow_find_layout("CollectionItem");
+    UWORD i = 0;
+
+    if (!cl || !sl || !il)
+        return;
+    while (i < ctx->num_shadows)
+    {
+        UWORD t = ctx->shadow_map[i].type;
+        APTR n = ctx->shadow_map[i].native_ptr;
+        BOOL live = FALSE;
+
+        if ((t != cl->shadow_type && t != sl->shadow_type && t != il->shadow_type) ||
+            IFFREC_OWNER(i) != miff)
+        {
+            i++;
+            continue;
+        }
+        if (!all && t == cl->shadow_type)
+        {
+            /* a context node lives while it is on the parser's stack */
+            for (struct ContextNode *cn = CurrentChunk(iff); cn && !live; cn = ParentChunk(cn))
+                live = (APTR)cn == n;
+        }
+        else if (!all && t == sl->shadow_type)
+            live = (APTR)FindProp(iff, IFFREC_TYPE(i), IFFREC_ID(i)) == n;
+        else if (!all)
+        {
+            /* Newer items can precede this head in the native chain. */
+            for (struct CollectionItem *ci = FindCollection(iff, IFFREC_TYPE(i), IFFREC_ID(i));
+                 ci && !live; ci = ci->ci_Next)
+                live = (APTR)ci == n;
+        }
+        if (live)
+            i++;
+        else
+            iff_rec_free(ctx, i);   /* the last entry moves into slot i */
+    }
+}
+
+static void iff_cn_write(struct M68KEmuContext *ctx, ULONG m, const struct ContextNode *cn)
+{
+    m68k_write32(ctx, m + 0, 0);
+    m68k_write32(ctx, m + 4, 0);
+    m68k_write32(ctx, m + 8, (ULONG)cn->cn_ID);
+    m68k_write32(ctx, m + 12, (ULONG)cn->cn_Type);
+    m68k_write32(ctx, m + 16, (ULONG)cn->cn_Size);
+    m68k_write32(ctx, m + 20, (ULONG)cn->cn_Scan);
+}
+
+static void iff_contexts_refresh(struct M68KEmuContext *ctx, ULONG miff)
+{
+    const struct M68KStructLayout *l = shadow_find_layout("ContextNode");
+
+    for (UWORD i = 0; l && i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].type == l->shadow_type && IFFREC_OWNER(i) == miff)
+            iff_cn_write(ctx, ctx->shadow_map[i].m68k_addr, ctx->shadow_map[i].native_ptr);
+}
+
 /* A stream hook that answers every command with success and touches no
    stream, for a handle whose stream the program closed before CloseIFF */
 AROS_UFH3(static IPTR, iff_dead_stream,
@@ -11057,6 +11182,8 @@ static IPTR iff_around(struct M68KEmuContext *ctx, void *cpu, ULONG lvo)
         iff = ctx->shadow_map[slot].native_ptr;
         iff_close_dead(ctx, slot);
         iff_out(ctx, m, iff);
+        iff_recs_drop(ctx, m, iff, TRUE);
+        iff_contexts_refresh(ctx, m);
         return 0;
     }
     if (!iff)
@@ -11092,6 +11219,11 @@ static IPTR iff_around(struct M68KEmuContext *ctx, void *cpu, ULONG lvo)
     else if (lvo == 240)
         ctx->shadow_map[slot].streams_valid = IFF_STREAM_CLIP;
     iff_out(ctx, m, iff);
+    if (lvo == 42 || lvo == 90)        /* ParseIFF, PopChunk: contexts may be gone */
+        iff_recs_drop(ctx, m, iff, FALSE);
+    else if (lvo == 48)                /* CloseIFF */
+        iff_recs_drop(ctx, m, iff, TRUE);
+    iff_contexts_refresh(ctx, m);
     return r;
 }
 
@@ -11125,6 +11257,7 @@ static IPTR thunk_iffparse_ReadChunkBytes_m(struct M68KEmuContext *ctx, void *cp
         return (IPTR)IFFERR_READ;
     r = ReadChunkBytes(iff, ctx->mem + buf, n);
     iff_out(ctx, m, iff);
+    iff_contexts_refresh(ctx, m);
     return (IPTR)r;
 }
 
@@ -11143,6 +11276,7 @@ static IPTR thunk_iffparse_WriteChunkBytes_m(struct M68KEmuContext *ctx, void *c
         return (IPTR)IFFERR_WRITE;
     r = WriteChunkBytes(iff, ctx->mem + buf, n);
     iff_out(ctx, m, iff);
+    iff_contexts_refresh(ctx, m);
     return (IPTR)r;
 }
 
@@ -11163,6 +11297,7 @@ static IPTR thunk_iffparse_ReadChunkRecords_m(struct M68KEmuContext *ctx, void *
         return (IPTR)IFFERR_READ;
     r = ReadChunkRecords(iff, ctx->mem + buf, bpr, nr);
     iff_out(ctx, m, iff);
+    iff_contexts_refresh(ctx, m);
     return (IPTR)r;
 }
 
@@ -11182,6 +11317,7 @@ static IPTR thunk_iffparse_WriteChunkRecords_m(struct M68KEmuContext *ctx, void 
         return (IPTR)IFFERR_WRITE;
     r = WriteChunkRecords(iff, ctx->mem + buf, bpr, nr);
     iff_out(ctx, m, iff);
+    iff_contexts_refresh(ctx, m);
     return (IPTR)r;
 }
 
@@ -11303,6 +11439,7 @@ static IPTR thunk_iffparse_FreeIFF_m(struct M68KEmuContext *ctx, void *cpu)
     if (i == ctx->num_shadows)
         return 0;
     iff = ctx->shadow_map[i].native_ptr;
+    iff_recs_drop(ctx, m, iff, TRUE);
     FreeIFF(iff);
     shadow_destroy(ctx, shadow_find_layout("IFFHandle"), m);
     return 0;
@@ -11349,6 +11486,119 @@ static IPTR thunk_iffparse_CollectionChunks_m(struct M68KEmuContext *ctx, void *
     return iff_pairs(ctx, cpu, 2);
 }
 
+/* a 68k ContextNode with the four longs as they are now; the program
+   does not walk the parser's stack through it, so it has no links */
+static ULONG iff_cn_out(struct M68KEmuContext *ctx, ULONG miff, struct ContextNode *cn)
+{
+    const struct M68KStructLayout *l = shadow_find_layout("ContextNode");
+    ULONG m;
+
+    if (!cn || !l || !(m = iff_rec(ctx, miff, cn, l->shadow_type, l->m68k_size, 0, 0)))
+        return 0;
+    iff_cn_write(ctx, m, cn);
+    return m;
+}
+
+/* -174: CurrentChunk(A0=iff) */
+static IPTR thunk_iffparse_CurrentChunk_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG miff = THUNK_A(0);
+    struct IFFHandle *iff = iff_in(ctx, miff);
+
+    return iff ? iff_cn_out(ctx, miff, CurrentChunk(iff)) : 0;
+}
+
+/* -168: FindPropContext(A0=iff) */
+static IPTR thunk_iffparse_FindPropContext_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG miff = THUNK_A(0);
+    struct IFFHandle *iff = iff_in(ctx, miff);
+
+    return iff ? iff_cn_out(ctx, miff, FindPropContext(iff)) : 0;
+}
+
+/* -180: ParentChunk(A0=contextNode): a node one of the calls above gave */
+static IPTR thunk_iffparse_ParentChunk_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    const struct M68KStructLayout *l = shadow_find_layout("ContextNode");
+    ULONG mcn = THUNK_A(0);
+
+    for (UWORD i = 0; l && mcn && i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == mcn && ctx->shadow_map[i].type == l->shadow_type)
+        {
+            ULONG miff = IFFREC_OWNER(i);
+
+            return iff_cn_out(ctx, miff, ParentChunk(ctx->shadow_map[i].native_ptr));
+        }
+    return 0;
+}
+
+/* -156: FindProp(A0=iff, D0=type, D1=id): sp_Data points at a copy of the
+   property right after the StoredProperty */
+static IPTR thunk_iffparse_FindProp_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    const struct M68KStructLayout *l = shadow_find_layout("StoredProperty");
+    ULONG miff = THUNK_A(0), type = THUNK_D(0), id = THUNK_D(1), size, m;
+    struct IFFHandle *iff = iff_in(ctx, miff);
+    struct StoredProperty *sp;
+
+    if (!l || !iff || !(sp = FindProp(iff, type, id)))
+        return 0;
+    size = sp->sp_Size > 0 && sp->sp_Data ? (ULONG)sp->sp_Size : 0;
+    if (ctx->mem_size < 8 || size > ctx->mem_size - 8 ||
+        !(m = iff_rec(ctx, miff, sp, l->shadow_type, 8 + size, type, id)))
+        return 0;
+    m68k_write32(ctx, m, size);
+    m68k_write32(ctx, m + 4, m + 8);
+    if (size)
+        memcpy(ctx->mem + m + 8, sp->sp_Data, size);
+    return m;
+}
+
+static ULONG iff_ci_bytes(const struct CollectionItem *ci)
+{
+    return ci->ci_Size > 0 && ci->ci_Data ? (ULONG)ci->ci_Size : 0;
+}
+
+/* -162: FindCollection(A0=iff, D0=type, D1=id): the chain in one block,
+   each item followed by its data, padded to longs */
+static IPTR thunk_iffparse_FindCollection_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    const struct M68KStructLayout *l = shadow_find_layout("CollectionItem");
+    ULONG miff = THUNK_A(0), type = THUNK_D(0), id = THUNK_D(1), size = 0, m, pos;
+    struct IFFHandle *iff = iff_in(ctx, miff);
+    struct CollectionItem *head, *ci;
+
+    if (!l || !iff || !(head = FindCollection(iff, type, id)))
+        return 0;
+    for (ci = head; ci; ci = ci->ci_Next)
+    {
+        ULONG n = iff_ci_bytes(ci), step;
+
+        /* the block must fit the program's memory, which also ends the walk */
+        if (ctx->mem_size < 15 || n > ctx->mem_size - 15)
+            return 0;
+        step = 12 + ((n + 3) & ~3UL);
+        if (ctx->mem_size - size < step)
+            return 0;
+        size += step;
+    }
+    if (!(m = iff_rec(ctx, miff, head, l->shadow_type, size, type, id)))
+        return 0;
+    for (ci = head, pos = m; ci; ci = ci->ci_Next)
+    {
+        ULONG n = iff_ci_bytes(ci), next = pos + 12 + ((n + 3) & ~3UL);
+
+        m68k_write32(ctx, pos, ci->ci_Next ? next : 0);
+        m68k_write32(ctx, pos + 4, n);
+        m68k_write32(ctx, pos + 8, pos + 12);
+        if (n)
+            memcpy(ctx->mem + pos + 12, ci->ci_Data, n);
+        pos = next;
+    }
+    return m;
+}
+
 void m68k_iffparse_cleanup(struct M68KEmuContext *ctx)
 {
     const struct M68KStructLayout *l = shadow_find_layout("IFFHandle");
@@ -11361,8 +11611,11 @@ void m68k_iffparse_cleanup(struct M68KEmuContext *ctx)
         {
             ULONG m = ctx->shadow_map[i].m68k_addr;
             struct IFFHandle *iff = ctx->shadow_map[i].native_ptr;
+            BOOL live = iff_open_stream_live(ctx, i);
 
-            if (iff_open_stream_live(ctx, i))
+            iff_recs_drop(ctx, m, iff, TRUE);
+            i = iff_shadow_index(ctx, m, "IFFHandle");   /* the drop can move entries */
+            if (live)
                 CloseIFF(iff);
             else if (ctx->shadow_map[i].stream_native[1])
                 iff_close_dead(ctx, i);
@@ -11401,6 +11654,11 @@ const struct M68KThunkEntry m68kemu_thunks_iffparse_manual[] = {
     { 138, thunk_iffparse_CollectionChunk_m },
     { 144, thunk_iffparse_CollectionChunks_m },
     { 150, thunk_iffparse_StopOnExit_m },
+    { 156, thunk_iffparse_FindProp_m },
+    { 162, thunk_iffparse_FindCollection_m },
+    { 168, thunk_iffparse_FindPropContext_m },
+    { 174, thunk_iffparse_CurrentChunk_m },
+    { 180, thunk_iffparse_ParentChunk_m },
     { 198, thunk_iffparse_SetLocalItemPurge_m },
     { 228, thunk_iffparse_InitIFF_m },
     { 234, thunk_iffparse_InitIFFasDOS_m },

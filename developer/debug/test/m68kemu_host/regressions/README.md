@@ -2280,6 +2280,10 @@ and returns the guest address. Scalar chunk registration requires an
 allocated handle, and pair registration checks big-endian longs and bounds.
 Guest hooks are refused.
 
+The record tests hold context copies across parsing, reads and writes.
+They cover property and collection copies whose sizes change, collections
+that receive items from nested contexts, and a full shadow table.
+
 ## Custom chip and CIA bus parity
 
 Run from the repository root.
