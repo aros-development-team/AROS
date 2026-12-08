@@ -823,12 +823,6 @@ static void DosEntry(void)
     APTR DOSBase;
     APTR initialPC;
     BPTR *segArray;
-    BPTR cis, cos, ces;
-
-    /* Save away our current streams */
-    cis = me->pr_CIS;
-    cos = me->pr_COS;
-    ces = me->pr_CES;
 
     /* me->pr_Result2 contains our real entry point
      */
@@ -943,26 +937,27 @@ skip_native_entry:
 
     D(bug("Closing input stream\n"));
 
+    /* A process that replaces a stream closes the original itself. */
     if (me->pr_Flags & PRF_CLOSEINPUT)
     {
-        if (streamSane(cis, "input", DOSBase))
-            Close(cis);
+        if (streamSane(me->pr_CIS, "input", DOSBase))
+            Close(me->pr_CIS);
     }
 
     D(bug("Closing output stream\n"));
 
     if (me->pr_Flags & PRF_CLOSEOUTPUT)
     {
-        if (streamSane(cos, "output", DOSBase))
-            Close(cos);
+        if (streamSane(me->pr_COS, "output", DOSBase))
+            Close(me->pr_COS);
     }
 
     D(bug("Closing error stream\n"));
 
     if (me->pr_Flags & PRF_CLOSEERROR)
     {
-        if (streamSane(ces, "error", DOSBase))
-            Close(ces);
+        if (streamSane(me->pr_CES, "error", DOSBase))
+            Close(me->pr_CES);
     }
 
     D(bug("Freeing arguments\n"));

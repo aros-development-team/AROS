@@ -33,7 +33,7 @@ The scenarios exercise:
 * Ordinary native entry, untracked module and no-module native entry, including
   unchanged argument, result and error behavior.
 * Owned versus borrowed startup resources, no exit callback, derived entry
-  address, saved startup streams, CLI disposal, synchronous completion and
+  address, replaced startup streams, CLI disposal, synchronous completion and
   death notification order. A cleanup collaborator deliberately changes `IoErr`
   to verify that the failure reaches `pr_ExitCode` before cleanup.
 
