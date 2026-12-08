@@ -27,12 +27,22 @@ struct JournalImages {
     ULONG directory;
 };
 
+/* A 1 KiB base file record can contain fewer than 342 allocated runs
+ * (at least 3 bytes each). This also leaves room to split a run at EOF. */
+#define JOURNAL_RELEASE_LIMIT 456u
+
+struct JournalRelease {
+    ULONG first, count;
+};
+
 struct JournalReplay {
     APTR pin[NTFS_JOURNAL_SLOTS];
     UBYTE *image[NTFS_JOURNAL_SLOTS];
     UQUAD sector[NTFS_JOURNAL_SLOTS];
     ULONG mask;
     BOOL grows_mft;
+    struct JournalRelease *releases;
+    ULONG release_count;
 };
 
 BOOL JournalPageFits(const struct FSData *, ULONG kind, UQUAD sector);
@@ -41,5 +51,7 @@ LONG StartJournal(struct FSData *, UQUAD partition_sectors, UQUAD serial,
 LONG ReplayJournal(struct FSData *, const struct JournalReplay *);
 void ReleaseJournalReplay(struct FSData *, struct JournalReplay *);
 LONG CommitJournal(struct FSData *, const struct JournalImages *, ULONG mask);
+LONG CommitJournalWithReleases(struct FSData *, const struct JournalImages *, ULONG mask,
+                               const struct JournalRelease *, ULONG release_count);
 
 #endif

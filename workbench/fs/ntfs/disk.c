@@ -31,6 +31,9 @@
 #include "ntfs_protos.h"
 #include "journal.h"
 #include "ntfs_format.h"
+#include "ntfs_log_image.h"
+#include "ntfs_log_write.h"
+#include "ntfs_record.h"
 #include "cache.h"
 #include "support.h"
 
@@ -336,7 +339,7 @@ void ProcessDiskChange(void)
     D(bug("[NTFS] %s: Done\n", __func__));
 }
 
-static BOOL ReadChangeNumber(ULONG *number)
+BOOL NTFSReadChangeNumber(ULONG *number)
 {
     struct IOStdReq *io = &glob->diskioreq->iotd_Req;
 
@@ -389,7 +392,7 @@ static BOOL ProbeFixedWriteMedia(struct FSData *volume, ULONG *device_sectors)
 
     if (device_sectors)
         *device_sectors = geometry.dg_TotalSectors;
-    volume->write_media_checked = ReadChangeNumber(&volume->media_change);
+    volume->write_media_checked = NTFSReadChangeNumber(&volume->media_change);
     return volume->write_media_checked;
 }
 
@@ -402,7 +405,7 @@ static BOOL SameWriteMedia(struct FSData *volume)
 {
     ULONG current;
 
-    return glob->disk_inserted && ReadChangeNumber(&current) &&
+    return glob->disk_inserted && NTFSReadChangeNumber(&current) &&
         current == volume->media_change;
 }
 
@@ -522,8 +525,366 @@ static ULONG TransferDisk(struct FSData *volume, BOOL do_write, UQUAD sector, UL
     return io->io_Actual == bytes ? 0 : IOERR_BADLENGTH;
 }
 
+static int ReadNativeVolume(void *context, uint64_t at, void *data, uint32_t bytes)
+{
+    struct FSData *volume = context;
+    ULONG sector_bytes = 1u << SECTORSIZE_SHIFT;
+
+    return !((at | bytes) & (sector_bytes - 1)) && SameWriteMedia(volume) &&
+        !TransferDisk(volume, FALSE, at >> SECTORSIZE_SHIFT, bytes >> SECTORSIZE_SHIFT, data);
+}
+
+/* Allow one full pass over the largest log plus its restart and tail probes. */
+#define NATIVE_LOG_READ_BYTES (NTFS_NATIVE_LOG_BYTES + 64u * 1024)
+#define NATIVE_METADATA_READ_BYTES (32u * 1024 * 1024)
+
+struct NativeWrite {
+    struct FSData *volume;
+    ULONG metadata_left, log_left, calls_left;
+    BOOL attempted;
+};
+
+static int ReadNativePreflight(struct NativeWrite *write, ULONG *budget,
+                               uint64_t at, void *data, uint32_t bytes)
+{
+    /* After publication the writer only rereads the pending restarts. */
+    if (!write->attempted) {
+        if (bytes > *budget || !write->calls_left)
+            return 0;
+        *budget -= bytes;
+        --write->calls_left;
+    }
+    return ReadNativeVolume(write->volume, at, data, bytes);
+}
+
+static int ReadForNativeWrite(void *context, uint64_t at, void *data, uint32_t bytes)
+{
+    struct NativeWrite *write = context;
+
+    return ReadNativePreflight(write, &write->metadata_left, at, data, bytes);
+}
+
+static int ReadForNativeLog(void *context, uint64_t at, void *data, uint32_t bytes)
+{
+    struct NativeWrite *write = context;
+
+    return ReadNativePreflight(write, &write->log_left, at, data, bytes);
+}
+
+static int WriteForNativeWrite(void *context, uint64_t at, const void *data, uint32_t bytes)
+{
+    struct NativeWrite *write = context;
+    struct FSData *volume = write->volume;
+    UQUAD sector = at >> SECTORSIZE_SHIFT;
+    ULONG count = bytes >> SECTORSIZE_SHIFT;
+
+    if (((at | bytes) & ((1u << SECTORSIZE_SHIFT) - 1)) || !count ||
+        sector >= volume->total_sectors || count > volume->total_sectors - sector ||
+        !CheckWriteMedia(volume))
+        return 0;
+    write->attempted = TRUE;
+    if (TransferDisk(volume, TRUE, sector, count, (UBYTE *)data))
+        return 0;
+    if (volume->cache)
+        Cache_RefreshSectors(volume->cache, sector, count, data);
+    return 1;
+}
+
+static int FlushForNativeWrite(void *context)
+{
+    struct NativeWrite *write = context;
+
+    return FlushJournalDevice(write->volume);
+}
+
+static struct NTFSNativeIO NativeWriteIO(struct FSData *volume, struct NativeWrite *write)
+{
+    *write = (struct NativeWrite){
+        .volume = volume, .metadata_left = NATIVE_METADATA_READ_BYTES,
+        .log_left = NATIVE_LOG_READ_BYTES, .calls_left = 8192
+    };
+    return (struct NTFSNativeIO){
+        .image = {
+            .volume = { write, (volume->total_sectors + 1) << SECTORSIZE_SHIFT, ReadForNativeWrite },
+            .write = WriteForNativeWrite,
+            .flush = FlushForNativeWrite
+        },
+        .read_log = ReadForNativeLog
+    };
+}
+
+static LONG NativeWriteError(const struct NativeWrite *write)
+{
+    struct FSData *volume = write->volume;
+
+    if (write->attempted) {
+        /* Media may contain a published commit or a partial home write.
+         * A remount has to recover it before any further access. */
+        volume->overwrite = FALSE;
+        volume->journal_failed = TRUE;
+        return ERROR_UNKNOWN;
+    }
+    return CheckWriteMedia(volume) ? ERROR_NOT_IMPLEMENTED : ERROR_DEVICE_NOT_MOUNTED;
+}
+
+static void AccountNativeClusters(struct FSData *volume, int64_t delta)
+{
+    if (delta > 0) {
+        UQUAD sectors = (UQUAD)delta * volume->cluster_sectors;
+
+        if (volume->used_sectors <= volume->total_sectors &&
+            sectors <= volume->total_sectors - volume->used_sectors)
+            volume->used_sectors += sectors;
+    } else if (delta < 0) {
+        UQUAD sectors = (UQUAD)-delta * volume->cluster_sectors;
+
+        if (sectors <= volume->used_sectors)
+            volume->used_sectors -= sectors;
+    }
+}
+
+static LONG UpdateNativeData(struct NTFSMFTEntry *mft, UQUAD offset, const UBYTE *data,
+                             ULONG bytes, BOOL resize)
+{
+    struct FSData *volume = mft->data;
+    struct NativeWrite write;
+    const struct NTFSNativeIO io = NativeWriteIO(volume, &write);
+    UBYTE committed[NTFS_NATIVE_FILE_BYTES];
+    UQUAD size;
+    int64_t cluster_delta = 0;
+    int ok;
+
+    if (!mft->buf || volume->mft_size != NTFS_NATIVE_FILE_BYTES >> SECTORSIZE_SHIFT ||
+        offset > INT64_MAX || bytes > INT64_MAX - offset)
+        return ERROR_NOT_IMPLEMENTED;
+    if (!CheckWriteMedia(volume))
+        return ERROR_DEVICE_NOT_MOUNTED;
+    size = offset + bytes;
+    resize = resize || size > mft->size;
+    if (resize) {
+        enum NTFSNativeResize result = NTFSCommitNativeResize(&io, mft->mftrec_no, mft->indexed_sequence,
+                                                               size, offset, data, committed, &cluster_delta);
+
+        if (result == NTFS_NATIVE_RESIZE_NO_SPACE)
+            return ERROR_DISK_FULL;
+        ok = result == NTFS_NATIVE_RESIZE_COMPLETE;
+    } else {
+        ok = size <= NTFS_NATIVE_FILE_BYTES &&
+            NTFSCommitResidentWrite(&io, mft->mftrec_no, mft->indexed_sequence, offset, data, bytes, committed);
+    }
+    if (ok && CheckWriteMedia(volume) &&
+        NTFSDecodeRecord(committed, NTFS_NATIVE_FILE_BYTES, "FILE") == NTFS_RECORD_OK) {
+        memcpy(mft->buf, committed, NTFS_NATIVE_FILE_BYTES);
+        if (resize)
+            mft->size = size;
+        AccountNativeClusters(volume, cluster_delta);
+        return 0;
+    }
+    return NativeWriteError(&write);
+}
+
+LONG WriteNativeData(struct NTFSMFTEntry *mft, UQUAD offset, const UBYTE *data, ULONG bytes)
+{
+    return UpdateNativeData(mft, offset, data, bytes, FALSE);
+}
+
+LONG ResizeNativeData(struct NTFSMFTEntry *mft, UQUAD size)
+{
+    return UpdateNativeData(mft, size, NULL, 0, TRUE);
+}
+
+LONG RenameNativeFileRecord(struct NTFSMFTEntry *mft, UQUAD parent, const UBYTE *name, ULONG units,
+                           unsigned *ordinal, BOOL *changed)
+{
+    struct FSData *volume = mft->data;
+    struct NativeWrite write;
+    const struct NTFSNativeIO io = NativeWriteIO(volume, &write);
+    enum NTFSNativeRename result;
+
+    if (volume->mft_size != NTFS_NATIVE_FILE_BYTES >> SECTORSIZE_SHIFT)
+        return ERROR_NOT_IMPLEMENTED;
+    if (!CheckWriteMedia(volume))
+        return ERROR_DEVICE_NOT_MOUNTED;
+    result = NTFSCommitRename(&io, mft->mftrec_no, mft->indexed_sequence, parent, name, units, ordinal);
+    if ((result == NTFS_NATIVE_RENAME_COMPLETE || result == NTFS_NATIVE_RENAME_UNCHANGED) &&
+        CheckWriteMedia(volume)) {
+        *changed = result == NTFS_NATIVE_RENAME_COMPLETE;
+        return 0;
+    }
+    if (result == NTFS_NATIVE_RENAME_EXISTS)
+        return ERROR_OBJECT_EXISTS;
+    if (result == NTFS_NATIVE_RENAME_NO_SPACE)
+        return ERROR_DISK_FULL;
+    if (result == NTFS_NATIVE_RENAME_LOOP)
+        return ERROR_OBJECT_IN_USE;
+    if (result == NTFS_NATIVE_RENAME_STALE)
+        return ERROR_DEVICE_NOT_MOUNTED;
+    return NativeWriteError(&write);
+}
+
+struct NativeCreateLock {
+    struct FSData *volume;
+    struct ExtFileLock *lock;
+    const char *name;
+    UQUAD parent;
+    unsigned ordinal;
+    BOOL directory;
+    LONG error;
+};
+
+/* Reserve all DOS lock resources before the new name becomes durable. */
+static int ReserveNativeCreateLock(void *context, uint64_t id, unsigned ordinal, const uint8_t *record)
+{
+    struct NativeCreateLock *create = context;
+    struct DirEntry entry = { .data = create->volume, .cluster = create->parent * create->volume->mft_size,
+        .no = 0xfffffffeUL, .entrytype = create->directory ? ATTR_DIRECTORY : ATTR_ARCHIVE,
+        .entryname = (char *)create->name };
+    struct NTFSMFTEntry *mft;
+
+    create->ordinal = ordinal;
+    create->error = ERROR_NO_FREE_STORE;
+    mft = AllocMem(sizeof(*mft), MEMF_ANY | MEMF_CLEAR);
+    if (!mft)
+        return 0;
+    mft->data = create->volume;
+    mft->mftrec_no = id;
+    mft->indexed_sequence = NTFSGet16(record + 16);
+    mft->index_vcn = ~(UQUAD)0;
+    mft->buf = AllocMem(NTFS_NATIVE_FILE_BYTES, MEMF_ANY);
+    entry.entry = mft;
+    if (mft->buf) {
+        memcpy(mft->buf, record, NTFS_NATIVE_FILE_BYTES);
+        create->error = LockFile(&entry, create->directory ? SHARED_LOCK : EXCLUSIVE_LOCK, &create->lock);
+    }
+    if (entry.entry) {
+        if (entry.entry->buf)
+            FreeMem(entry.entry->buf, NTFS_NATIVE_FILE_BYTES);
+        FreeMem(entry.entry, sizeof(*entry.entry));
+    }
+    return create->error == 0;
+}
+
+LONG CreateNativeFileRecord(struct FSData *volume, UQUAD parent, const UBYTE *encoded, ULONG units,
+                            const char *name, BOOL directory, struct ExtFileLock **lock, unsigned *ordinal)
+{
+    struct NativeWrite write;
+    const struct NTFSNativeIO io = NativeWriteIO(volume, &write);
+    struct NativeCreateLock create = { .volume = volume, .parent = parent & 0xffffffffffffULL,
+        .name = name, .directory = directory };
+    struct NTFSNativeNewFile file = { .name = { parent, encoded, units }, .directory = directory };
+    UBYTE committed[2 * NTFS_NATIVE_FILE_BYTES];
+    struct DateStamp date;
+    UQUAD now;
+    enum NTFSNativeCreate result;
+
+    if (volume->mft_size != NTFS_NATIVE_FILE_BYTES >> SECTORSIZE_SHIFT)
+        return ERROR_NOT_IMPLEMENTED;
+    if (!CheckWriteMedia(volume))
+        return ERROR_DEVICE_NOT_MOUNTED;
+    DateStamp(&date);
+    if (!DateStampToNTFS(&date, &now))
+        return ERROR_BAD_NUMBER;
+    file.time = AROS_LE2QUAD(now);
+    result = NTFSCommitCreate(&io, &file, ReserveNativeCreateLock, &create, committed);
+    if (result == NTFS_NATIVE_CREATE_COMPLETE && CheckWriteMedia(volume) &&
+        NTFSDecodeRecord(committed, NTFS_NATIVE_FILE_BYTES, "FILE") == NTFS_RECORD_OK) {
+        memcpy(create.lock->entry->entry->buf, committed, NTFS_NATIVE_FILE_BYTES);
+        *lock = create.lock;
+        *ordinal = create.ordinal;
+        return 0;
+    }
+    if (create.lock)
+        FreeLock(create.lock);
+    if (result == NTFS_NATIVE_CREATE_EXISTS)
+        return ERROR_OBJECT_EXISTS;
+    if (result == NTFS_NATIVE_CREATE_NO_SPACE)
+        return ERROR_DISK_FULL;
+    if (result == NTFS_NATIVE_CREATE_CANCELLED)
+        return create.error;
+    return NativeWriteError(&write);
+}
+
+LONG DeleteNativeFileRecord(struct NTFSMFTEntry *mft)
+{
+    struct FSData *volume = mft->data;
+    struct NativeWrite write;
+    const struct NTFSNativeIO io = NativeWriteIO(volume, &write);
+    enum NTFSNativeDelete result;
+    uint64_t released = 0;
+
+    if (volume->mft_size != NTFS_NATIVE_FILE_BYTES >> SECTORSIZE_SHIFT)
+        return ERROR_NOT_IMPLEMENTED;
+    if (!CheckWriteMedia(volume))
+        return ERROR_DEVICE_NOT_MOUNTED;
+    result = NTFSCommitDelete(&io, mft->mftrec_no, mft->indexed_sequence, &released);
+    if (result == NTFS_NATIVE_DELETE_COMPLETE && CheckWriteMedia(volume)) {
+        AccountNativeClusters(volume, -(int64_t)released);
+        return 0;
+    }
+    if (result == NTFS_NATIVE_DELETE_NOT_EMPTY)
+        return ERROR_DIRECTORY_NOT_EMPTY;
+    if (result == NTFS_NATIVE_DELETE_STALE)
+        return ERROR_DEVICE_NOT_MOUNTED;
+    return NativeWriteError(&write);
+}
+
+LONG MountNativeLogRecovery(struct FSData *volume, UQUAD partition_sectors, ULONG initial_change)
+{
+    enum NTFSMountReplayStatus status;
+    struct NativeWrite write;
+    struct NTFSNativeIO writable;
+    struct NTFSImageIO io = { .volume = {
+        volume, partition_sectors << SECTORSIZE_SHIFT, ReadNativeVolume
+    } };
+    const struct NTFSImageIO *replay_io = &io;
+
+    if (partition_sectors != volume->total_sectors + 1)
+        return 0;
+    if (volume->native_logging && volume->media_change != initial_change)
+        volume->overwrite = FALSE;
+    volume->media_change = initial_change;
+    if (!SameWriteMedia(volume))
+        return ERROR_DEVICE_NOT_MOUNTED;
+    if (volume->native_logging && volume->overwrite) {
+        enum NTFSResidentRecovery result;
+
+        writable = NativeWriteIO(volume, &write);
+        result = NTFSRecoverResidentWrite(&writable);
+
+        if (!SameWriteMedia(volume))
+            return ERROR_DEVICE_NOT_MOUNTED;
+        if (result == NTFS_RESIDENT_RECOVERY_IO_ERROR)
+            return ERROR_UNKNOWN;
+        if (result == NTFS_RESIDENT_RECOVERY_COMPLETE)
+            return 0;
+        if (result == NTFS_RESIDENT_RECOVERY_REJECTED) {
+            volume->overwrite = volume->timestamps = FALSE;
+            bug("[NTFS] Interrupted AROS log could not be verified, using the unreplayed read-only volume.\n");
+            return 0;
+        }
+        /* ProbeFixedWriteMedia verified that a device sector is 512 bytes. */
+        replay_io = &writable.image;
+    }
+
+    /* Recovery writes only home updates that can be safely repeated. */
+    volume->native_replay = NTFSPrepareMountLogRecovery(replay_io, &status);
+    if (!SameWriteMedia(volume))
+        return ERROR_DEVICE_NOT_MOUNTED;
+    if (status != NTFS_MOUNT_REPLAY_NONE)
+        volume->overwrite = volume->timestamps = FALSE;
+    if (volume->native_replay)
+        volume->write_media_checked = TRUE;
+    if (status == NTFS_MOUNT_REPLAY_SKIPPED)
+        bug("[NTFS] Windows log replay unavailable, using the unreplayed read-only volume.\n");
+    if (status == NTFS_MOUNT_REPLAY_CLOSE_FAILED)
+        bug("[NTFS] Windows log close failed, using read-only replay.\n");
+    return 0;
+}
+
 ULONG AccessDisk(struct FSData *volume, BOOL do_write, UQUAD sector, ULONG nblocks, UBYTE *data)
 {
+    ULONG error;
+
     if (nblocks == 0)
         return 0;
     if (sector >= volume->total_sectors || nblocks > volume->total_sectors - sector ||
@@ -531,12 +892,21 @@ ULONG AccessDisk(struct FSData *volume, BOOL do_write, UQUAD sector, ULONG nbloc
         return IOERR_BADADDRESS;
 
     if (do_write) {
+        if (volume->native_replay)
+            return TDERR_WriteProt;
         if (volume != glob->data || !CheckWriteMedia(volume))
             return TDERR_DiskChanged;
         /* An incomplete transfer may also have changed the device cache. */
         volume->needs_update = TRUE;
     }
-    return TransferDisk(volume, do_write, sector, nblocks, data);
+    error = TransferDisk(volume, do_write, sector, nblocks, data);
+    if (!error && !do_write && volume->native_replay) {
+        if (!SameWriteMedia(volume))
+            return TDERR_DiskChanged;
+        NTFSOverlayLogRecovery(volume->native_replay, sector << SECTORSIZE_SHIFT,
+                               data, nblocks << SECTORSIZE_SHIFT);
+    }
+    return error;
 }
 
 /* Used before enabling writes, after mount geometry has bounded the tail. */
@@ -589,7 +959,8 @@ ULONG WriteValidatedJournalHome(struct FSData *volume, UQUAD sector, UBYTE *data
 
 BOOL JournalDataCluster(const struct FSData *volume, UQUAD lcn)
 {
-    return volume->journal_data_first && lcn >= volume->journal_data_first &&
+    return volume->journal_data_first &&
+        (lcn >= volume->journal_data_first || (lcn && lcn == volume->journal_reclaimed_bitmap)) &&
         lcn < volume->total_sectors / NTFS_JOURNAL_SECTORS &&
         lcn != volume->journal_mirror && lcn != volume->journal_home[JOURNAL_ROOT_INDEX] / NTFS_JOURNAL_SECTORS &&
         ((volume->journal_mft_run_count <= 1 &&
@@ -686,12 +1057,21 @@ static int FlushFormatDevice(void *context)
     return FlushJournalDevice(&format->volume);
 }
 
+static int CheckFormatExtent(void *context, uint64_t bytes)
+{
+    const struct DeviceFormat *format = context;
+
+    return bytes == ((uint64_t)format->sectors << SECTORSIZE_SHIFT);
+}
+
 LONG FormatPartitionNTFS(const UBYTE *label, ULONG length)
 {
     const UQUAD tail = NTFS_JOURNAL_UNITS * NTFS_JOURNAL_SECTORS;
     const UQUAD max = NTFS_FORMAT_MAX_PARTITION_BYTES >> SECTORSIZE_SHIFT;
     struct DeviceFormat format = { .error = ERROR_UNKNOWN };
-    struct NTFSFormatOutput output = { .context = &format, .write = WriteFormatDevice, .flush = FlushFormatDevice };
+    struct NTFSFormatOutput output = {
+        .context = &format, .write = WriteFormatDevice, .flush = FlushFormatDevice, .extend = CheckFormatExtent
+    };
     struct DateStamp date;
     UQUAD when;
     char name[NTFS_FORMAT_MAX_LABEL + 1];

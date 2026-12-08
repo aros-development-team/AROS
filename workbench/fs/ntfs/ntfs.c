@@ -32,6 +32,9 @@
 #include "ntfs_protos.h"
 #include "journal.h"
 #include "ntfs_record.h"
+#include "ntfs_log.h"
+#include "ntfs_log_image.h"
+#include "ntfs_log_write.h"
 #include "ntfs_format.h"
 #include "charset.h"
 
@@ -130,6 +133,15 @@ static ULONG NTFSListEntryLength(struct MFTAttr *entry, struct MFTAttr *end)
     return length;
 }
 
+/* A type may have several named streams, each starting at VCN zero. */
+static BOOL SameAttributeListStream(const struct MFTAttr *left, const struct MFTAttr *right)
+{
+    const UBYTE *a = (const UBYTE *)left, *b = (const UBYTE *)right;
+
+    return NTFSGet32(a) == NTFSGet32(b) && a[6] == b[6] &&
+        (!a[6] || !memcmp(a + a[7], b + b[7], 2u * a[6]));
+}
+
 ULONG NTFSRestoreRecord(void *record, ULONG bytes, const char *magic)
 {
     enum NTFSRecordResult result = NTFSDecodeRecord(record, bytes, magic);
@@ -141,6 +153,8 @@ ULONG NTFSRestoreRecord(void *record, ULONG bytes, const char *magic)
 
 ULONG NTFSProtectRecord(void *record, void *disk_record, ULONG bytes, const char *magic)
 {
+    if (!memcmp(magic, "FILE", 4) && !NTFSOrderFileNames(record, disk_record, bytes))
+        return ERROR_OBJECT_WRONG_TYPE;
     return NTFSEncodeRecord(record, disk_record, bytes, magic) == NTFS_RECORD_OK ?
         0 : ERROR_OBJECT_WRONG_TYPE;
 }
@@ -197,6 +211,10 @@ retry:
         if ((rle->attr) && (rle->attr->flags & AF_ALST)) {
             D(bug("[NTFS] %s: AF_ALST\n", __func__));
 
+            if (!NTFSListEntryLength(rle->attr->attr_cur, rle->attr->attr_end) ||
+                !NTFSListEntryLength(rle->attr->attr_nxt, rle->attr->attr_end) ||
+                !SameAttributeListStream(rle->attr->attr_cur, rle->attr->attr_nxt))
+                return ~0;
             mappos = FindMFTAttrib(rle->attr, *(UBYTE *)rle->attr->attr_cur);
 
             if (mappos) {
@@ -264,7 +282,7 @@ retry:
     return 0;
 }
 
-/* The prototype handles a base record with one initialized, ordinary data run. */
+/* Overwrite initialized data without changing a file record or bitmap. */
 LONG OverwriteMFTData(struct NTFSMFTEntry *mft, UQUAD pos, UBYTE *src, ULONG bytes,
                       ULONG *written)
 {
@@ -276,7 +294,9 @@ LONG OverwriteMFTData(struct NTFSMFTEntry *mft, UQUAD pos, UBYTE *src, ULONG byt
     UBYTE *end;
     ULONG file_attributes = 0;
     BOOL have_info = FALSE;
-    UQUAD size, initialized, allocated, clusters, sector;
+    UQUAD size, initialized, allocated, clusters;
+    struct NTFSNativeDataRun runs[NTFS_NATIVE_DATA_RUNS];
+    unsigned count = 0, i;
 
     if (mft->mftrec_no < MFT_FIRST_USER_RECORD ||
         !ValidateMFTRecord(record, volume->mft_size << SECTORSIZE_SHIFT) ||
@@ -330,17 +350,45 @@ LONG OverwriteMFTData(struct NTFSMFTEntry *mft, UQUAD pos, UBYTE *src, ULONG byt
     run.mappingpair = (UBYTE *)data + AROS_LE2WORD(data->data.non_resident.mapping_pairs_offset);
     run.mappingend = (UBYTE *)data + AROS_LE2LONG(data->length);
     clusters = volume->total_sectors / volume->cluster_sectors;
-    if (ReadNTFSRunList(&run) != 0 || (run.flags & RLEFLAG_SPARSE) ||
-        run.mappingpair >= run.mappingend || *run.mappingpair != 0 ||
-        run.curr_lcn == 0 || run.curr_lcn >= clusters ||
-        run.next_vcn > clusters - run.curr_lcn ||
-        run.next_vcn - 1 != AROS_LE2QUAD(data->data.non_resident.highest_vcn) ||
+    do {
+        UQUAD length;
+
+        if (count == (volume->native_logging ? NTFS_NATIVE_DATA_RUNS : 1u) ||
+            ReadNTFSRunList(&run) || (run.flags & RLEFLAG_SPARSE) || run.mappingpair >= run.mappingend ||
+            !run.curr_lcn || run.curr_lcn >= clusters)
+            return ERROR_NOT_IMPLEMENTED;
+        length = run.next_vcn - run.curr_vcn;
+        if (length > clusters - run.curr_lcn || run.next_vcn > clusters)
+            return ERROR_NOT_IMPLEMENTED;
+        for (i = 0; i < count; ++i)
+            if (run.curr_lcn < runs[i].lcn + runs[i].clusters && runs[i].lcn < run.curr_lcn + length)
+                return ERROR_NOT_IMPLEMENTED;
+        runs[count++] = (struct NTFSNativeDataRun){ run.curr_lcn, length };
+    } while (*run.mappingpair);
+    if (run.next_vcn - 1 != AROS_LE2QUAD(data->data.non_resident.highest_vcn) ||
         allocated != run.next_vcn * volume->clustersize)
         return ERROR_NOT_IMPLEMENTED;
 
-    sector = run.curr_lcn * volume->cluster_sectors + (pos >> SECTORSIZE_SHIFT);
-    return Cache_Overwrite(volume->cache, sector, pos & (volume->sectorsize - 1),
-                           src, bytes, written);
+    for (i = 0; i < count && bytes; ++i) {
+        UQUAD remaining = runs[i].clusters * volume->clustersize;
+        ULONG part;
+        LONG err;
+
+        if (pos >= remaining) {
+            pos -= remaining;
+            continue;
+        }
+        remaining -= pos;
+        part = remaining < bytes ? (ULONG)remaining : bytes;
+        err = Cache_Overwrite(volume->cache, runs[i].lcn * volume->cluster_sectors + (pos >> SECTORSIZE_SHIFT),
+                              pos & (volume->sectorsize - 1), src, part, written);
+        if (err)
+            return err;
+        src += part;
+        bytes -= part;
+        pos = 0;
+    }
+    return bytes ? ERROR_SEEK_ERROR : 0;
 }
 
 /* Match the entire home page against the initialized first $MFT run.
@@ -720,125 +768,49 @@ static BOOL JournalRecordRun(struct FSData *volume, ULONG number, ULONG type,
     return ok;
 }
 
-#define LOG_PROBE_SECTORS 64
-#define LOG_MAX_PAGE_BYTES 65536u
-#define LOG_RESTART_HEADER_BYTES 30u
-#define LOG_RESTART_AREA_BYTES 44u
-#define LOG_CLEAN_DISMOUNT 2u
-#define LOG_NO_CLIENT 0xffffu
-
-struct LogRestart {
-    UQUAD lsn;
-    BOOL clean;
+struct NativeLogStream {
+    struct FSData *volume;
+    UQUAD sector;
 };
 
-static BOOL LogPageSize(ULONG bytes)
+static int ReadNativeLog(void *context, uint64_t offset, void *buffer, uint32_t bytes)
 {
-    return bytes >= (1u << SECTORSIZE_SHIFT) && bytes <= LOG_MAX_PAGE_BYTES &&
-        !(bytes & (bytes - 1));
+    struct NativeLogStream *stream = context;
+
+    return !AccessDisk(stream->volume, FALSE, stream->sector + (offset >> SECTORSIZE_SHIFT),
+                       bytes >> SECTORSIZE_SHIFT, buffer);
 }
 
-static BOOL DecodeLogRestart(UBYTE *page, ULONG bytes, UQUAD stream_bytes,
-                             struct LogRestart *restart)
-{
-    ULONG offset = NTFSGet16(page + 24), major = NTFSGet16(page + 28);
-    ULONG minor = NTFSGet16(page + 26), record_page = NTFSGet32(page + 20);
-    ULONG fixups = NTFSGet16(page + 4), fixup_end = fixups + 2 * NTFSGet16(page + 6);
-    const UBYTE *area;
-    ULONG length, client, clients;
-    UQUAD log_bytes;
-
-    if (NTFSGet32(page + 16) != bytes || !LogPageSize(record_page) ||
-        !((major == 1 && minor == 1) || (major == 2 && minor == 0)) ||
-        fixups < LOG_RESTART_HEADER_BYTES || offset < fixup_end || (offset & 7) ||
-        offset > bytes - LOG_RESTART_AREA_BYTES ||
-        NTFSDecodeRecord(page, bytes, "RSTR") != NTFS_RECORD_OK)
-        return FALSE;
-    area = page + offset;
-    length = NTFSGet16(area + 20);
-    client = NTFSGet16(area + 12);
-    clients = NTFSGet16(area + 8);
-    log_bytes = NTFSGet64(area + 24);
-    if (length < LOG_RESTART_AREA_BYTES || length > bytes - offset ||
-        log_bytes < 2 * bytes + record_page || log_bytes > stream_bytes ||
-        (client != LOG_NO_CLIENT && client >= clients))
-        return FALSE;
-
-    restart->lsn = NTFSGet64(area);
-    restart->clean = (NTFSGet16(area + 14) & LOG_CLEAN_DISMOUNT) || client == LOG_NO_CLIENT;
-    return TRUE;
-}
-
-static BOOL LogBytesErased(const UBYTE *block, ULONG bytes)
-{
-    ULONG i, word;
-
-    /* The probe passes complete 512-byte sectors. */
-    for (i = 0; i < bytes; i += sizeof(word)) {
-        memcpy(&word, block + i, sizeof(word));
-        if (word != ~(ULONG)0)
-            return FALSE;
-    }
-    return TRUE;
-}
-
-/* Windows can leave a pending journal with the volume's dirty bit clear.
- * Allow writes only when the native log is erased or a clean restart is
- * established. The native log is never changed by this check.
- */
 static BOOL NativeLogIsClean(struct FSData *volume)
 {
-    struct JournalRun stream;
-    struct LogRestart first, second;
-    UBYTE header[1u << SECTORSIZE_SHIFT], *page;
-    ULONG page_bytes, sectors;
-    UQUAD remaining, position;
-    BOOL clean = FALSE;
+    struct JournalRun data;
+    struct NativeLogStream stream = { .volume = volume };
+    struct NTFSLogSource source = { .context = &stream, .read = ReadNativeLog };
+    UBYTE header[NTFS_LOG_SECTOR_BYTES];
+    ULONG bytes;
+    void *scratch;
+    BOOL clean;
 
-    if (!JournalRecordRun(volume, FILE_LOGFILE, AT_DATA, "", &stream)) {
-        D(bug("[NTFS] Cannot establish a clean native log from its stream layout\n"));
+    if (!JournalRecordRun(volume, FILE_LOGFILE, AT_DATA, "", &data))
         return FALSE;
-    }
-    if (stream.size < 2 * sizeof(header) || stream.size % sizeof(header) ||
-        AccessDisk(volume, FALSE, stream.sector, 1, header))
+    stream.sector = data.sector;
+    source.size = data.size;
+    if (source.size < sizeof(header) || !ReadNativeLog(&stream, 0, header, sizeof(header)))
         return FALSE;
-    if (LogBytesErased(header, sizeof(header))) {
-        page = AllocVec(LOG_PROBE_SECTORS << SECTORSIZE_SHIFT, MEMF_ANY);
-        if (!page)
-            return FALSE;
-        position = stream.sector + 1;
-        remaining = (stream.size >> SECTORSIZE_SHIFT) - 1;
-        while (remaining) {
-            sectors = remaining < LOG_PROBE_SECTORS ? remaining : LOG_PROBE_SECTORS;
-            if (AccessDisk(volume, FALSE, position, sectors, page) ||
-                !LogBytesErased(page, sectors << SECTORSIZE_SHIFT))
-                break;
-            position += sectors;
-            remaining -= sectors;
-        }
-        clean = remaining == 0;
+    bytes = NTFSLogScratchBytes(header);
+    if (!bytes)
+        return FALSE;
+    scratch = AllocVec(bytes, MEMF_ANY);
+    if (!scratch)
+        return FALSE;
+    if (source.size > NTFS_MOUNT_LOG_BYTES && !memcmp(header, "RSTR", 4)) {
+        struct NTFSLogRestart restart;
+
+        clean = NTFSSelectLogRestart(&source, header, scratch, bytes, &restart) == 1 && restart.clean;
     } else {
-        if (memcmp(header, "RSTR", 4))
-            return FALSE;
-        page_bytes = NTFSGet32(header + 16);
-        if (!LogPageSize(page_bytes) || 2 * page_bytes > stream.size)
-            return FALSE;
-        sectors = page_bytes >> SECTORSIZE_SHIFT;
-        page = AllocVec(page_bytes, MEMF_ANY);
-        if (!page)
-            return FALSE;
-        /* A torn copy can hide a more recent restart. Require both copies. */
-        if (!AccessDisk(volume, FALSE, stream.sector, sectors, page) &&
-            DecodeLogRestart(page, page_bytes, stream.size, &first) &&
-            !AccessDisk(volume, FALSE, stream.sector + sectors, sectors, page) &&
-            DecodeLogRestart(page, page_bytes, stream.size, &second)) {
-            if (first.lsn == second.lsn)
-                clean = first.clean && second.clean;
-            else
-                clean = first.lsn > second.lsn ? first.clean : second.clean;
-        }
+        clean = NTFSInspectLog(&source, header, scratch, bytes) == NTFS_LOG_CLEAN;
     }
-    FreeVec(page);
+    FreeVec(scratch);
     return clean;
 }
 
@@ -859,6 +831,16 @@ static BOOL LoadNameCollation(struct FSData *volume, const struct JournalRun *st
         ;
     volume->ascii_upcase = i == 128;
     return TRUE;
+}
+
+static BOOL SectorInRuns(UQUAD sector, const struct JournalRun *runs, ULONG count)
+{
+    ULONG i;
+
+    for (i = 0; i < count; ++i)
+        if (sector >= runs[i].sector && sector - runs[i].sector < runs[i].sectors)
+            return TRUE;
+    return FALSE;
 }
 
 BOOL JournalHomePages(struct FSData *volume, UQUAD mft_home)
@@ -945,16 +927,21 @@ BOOL JournalHomePages(struct FSData *volume, UQUAD mft_home)
         if (reserved && reserved < volume->total_sectors / NTFS_JOURNAL_SECTORS * NTFS_JOURNAL_SECTORS) {
             const struct JournalRun fixed[] = {mft, mirror, mft_bitmap, volume_bitmap};
 
-            for (i = 0; i < sizeof(fixed) / sizeof(fixed[0]); ++i)
-                if (reserved >= fixed[i].sector && reserved < fixed[i].sector + fixed[i].sectors)
-                    break;
-            if (i == sizeof(fixed) / sizeof(fixed[0])) {
-                for (i = 0; i < sizeof(streams) / sizeof(streams[0]); ++i)
-                    if (reserved >= streams[i].sector && reserved < streams[i].sector + streams[i].sectors)
-                        break;
-                if (i == sizeof(streams) / sizeof(streams[0]))
-                    volume->journal_root_reserved = reserved;
-            }
+            if (!SectorInRuns(reserved, fixed, sizeof(fixed) / sizeof(fixed[0])) &&
+                !SectorInRuns(reserved, streams, sizeof(streams) / sizeof(streams[0])))
+                volume->journal_root_reserved = reserved;
+        }
+        {
+            const UQUAD original = NTFS_FORMAT_MFT_BITMAP_LCN * NTFS_JOURNAL_SECTORS;
+            const struct JournalRun fixed[] = {mft, mirror, index, mft_bitmap, volume_bitmap};
+            struct JournalRun boot;
+
+            volume->journal_reclaimed_bitmap = 0;
+            if (!SectorInRuns(original, fixed, sizeof(fixed) / sizeof(fixed[0])) &&
+                !SectorInRuns(original, streams, sizeof(streams) / sizeof(streams[0])) &&
+                JournalRecordRun(volume, MFT_REC_BOOT, AT_DATA, "", &boot) &&
+                !SectorInRuns(original, &boot, 1))
+                volume->journal_reclaimed_bitmap = NTFS_FORMAT_MFT_BITMAP_LCN;
         }
         if (mft.sector + mft.sectors > end)
             end = mft.sector + mft.sectors;
@@ -1646,8 +1633,6 @@ done:
     return err;
 }
 
-#define FIRST_DATA_BITMAP_SLOT JOURNAL_PAGES
-
 struct DataPlan {
     struct DataRun *old, *next;
     ULONG old_limit, next_limit;
@@ -1844,6 +1829,8 @@ struct VolumeBitmap {
     struct JournalImages *images;
     UBYTE *read_buffer;
     UQUAD read_sector;
+    struct JournalRelease *releases;
+    ULONG release_count;
     ULONG changed_pages;
 };
 
@@ -1853,7 +1840,7 @@ static LONG ReadVolumeBitmapPage(struct VolumeBitmap *bitmap, UQUAD lcn, BOOL ch
     struct FSData *volume = bitmap->volume;
     UQUAD sector = volume->journal_home[JOURNAL_VOLUME_BITMAP] +
         (lcn / (NTFS_JOURNAL_BYTES * 8)) * NTFS_JOURNAL_SECTORS;
-    struct JournalImages *page = bitmap->images + FIRST_DATA_BITMAP_SLOT;
+    struct JournalImages *page = bitmap->images + JOURNAL_PAGES;
     ULONG i;
 
     for (i = 0; i < bitmap->changed_pages; ++i, ++page) {
@@ -1881,7 +1868,7 @@ static LONG ReadVolumeBitmapPage(struct VolumeBitmap *bitmap, UQUAD lcn, BOOL ch
         return 0;
     }
 
-    if (bitmap->changed_pages == NTFS_JOURNAL_SLOTS - FIRST_DATA_BITMAP_SLOT)
+    if (bitmap->changed_pages == NTFS_JOURNAL_SLOTS - JOURNAL_PAGES)
         return ERROR_NOT_IMPLEMENTED;
     page->before = AllocVec(2 * NTFS_JOURNAL_BYTES, MEMF_ANY);
     if (!page->before)
@@ -1947,11 +1934,30 @@ static LONG FindFreeVolumeCluster(struct VolumeBitmap *bitmap, UQUAD *cursor, UQ
     return ERROR_DISK_FULL;
 }
 
+/* Keep normal streaming allocations contiguous. Use the former MFT
+ * bitmap cluster as a last resort for file data after it was relocated. */
+static LONG FindFreeFileCluster(struct VolumeBitmap *bitmap, UQUAD *cursor, UQUAD *lcn)
+{
+    UQUAD reclaimed = bitmap->volume->journal_reclaimed_bitmap;
+    LONG err = FindFreeVolumeCluster(bitmap, cursor, lcn);
+    BOOL used;
+
+    if (err != ERROR_DISK_FULL || !reclaimed || !JournalDataCluster(bitmap->volume, reclaimed))
+        return err;
+    err = VolumeClusterUsed(bitmap, reclaimed, &used);
+    if (err)
+        return err;
+    if (used)
+        return ERROR_DISK_FULL;
+    *lcn = reclaimed;
+    return 0;
+}
+
 static void StageVolumeBitmap(const struct VolumeBitmap *bitmap, ULONG *mask)
 {
     ULONG i;
 
-    for (i = FIRST_DATA_BITMAP_SLOT; i < FIRST_DATA_BITMAP_SLOT + bitmap->changed_pages; ++i) {
+    for (i = JOURNAL_PAGES; i < JOURNAL_PAGES + bitmap->changed_pages; ++i) {
         const struct JournalImages *page = &bitmap->images[i];
 
         if (memcmp(page->before, page->after, NTFS_JOURNAL_BYTES))
@@ -1963,8 +1969,9 @@ static void ReleaseVolumeBitmap(struct VolumeBitmap *bitmap)
 {
     ULONG i;
 
-    for (i = FIRST_DATA_BITMAP_SLOT; i < FIRST_DATA_BITMAP_SLOT + bitmap->changed_pages; ++i)
+    for (i = JOURNAL_PAGES; i < JOURNAL_PAGES + bitmap->changed_pages; ++i)
         FreeVec(bitmap->images[i].before);
+    FreeVec(bitmap->releases);
     FreeVec(bitmap->read_buffer);
 }
 
@@ -1998,6 +2005,64 @@ static LONG CheckFileRun(struct VolumeBitmap *bitmap, const struct DataRun *run)
         while (first < last)
             if (!ClusterAllocated(before, first++))
                 return ERROR_OBJECT_WRONG_TYPE;
+    }
+    return 0;
+}
+
+static LONG ReleaseFileRun(struct VolumeBitmap *bitmap, UQUAD first, UQUAD length)
+{
+    UQUAD end = first + length;
+    ULONG pos;
+    struct JournalRelease *runs;
+    LONG err;
+
+    if (bitmap->volume->journal_units != NTFS_JOURNAL_UNITS ||
+        bitmap->volume->total_sectors < NTFS_BITMAP_IMAGE_MIB * (1024ULL * 1024 >> SECTORSIZE_SHIFT)) {
+        for (; first < end; ++first) {
+            err = ChangeVolumeCluster(bitmap, first, FALSE);
+            if (err)
+                return err;
+        }
+        return 0;
+    }
+
+    if (end > UINT32_MAX)
+        return ERROR_OBJECT_TOO_LARGE;
+    err = CheckFileRun(bitmap, &(struct DataRun){first, length});
+    if (err)
+        return err;
+    if (!bitmap->releases) {
+        bitmap->releases = AllocVec(JOURNAL_RELEASE_LIMIT * sizeof(*bitmap->releases), MEMF_ANY);
+        if (!bitmap->releases)
+            return ERROR_NO_FREE_STORE;
+    }
+    runs = bitmap->releases;
+    for (pos = 0; pos < bitmap->release_count &&
+            (UQUAD)runs[pos].first + runs[pos].count < first; ++pos)
+        ;
+    if (pos < bitmap->release_count && runs[pos].first < end) {
+        UQUAD stop = (UQUAD)runs[pos].first + runs[pos].count;
+
+        if (stop != first)
+            return ERROR_OBJECT_WRONG_TYPE;
+        if (pos + 1 < bitmap->release_count && runs[pos + 1].first < end)
+            return ERROR_OBJECT_WRONG_TYPE;
+        runs[pos].count += length;
+        if (pos + 1 < bitmap->release_count && runs[pos + 1].first == end) {
+            runs[pos].count += runs[pos + 1].count;
+            --bitmap->release_count;
+            memmove(runs + pos + 1, runs + pos + 2,
+                    (bitmap->release_count - pos - 1) * sizeof(*runs));
+        }
+    } else if (pos < bitmap->release_count && runs[pos].first == end) {
+        runs[pos].first = first;
+        runs[pos].count += length;
+    } else {
+        if (bitmap->release_count == JOURNAL_RELEASE_LIMIT)
+            return ERROR_NOT_IMPLEMENTED;
+        memmove(runs + pos + 1, runs + pos, (bitmap->release_count - pos) * sizeof(*runs));
+        runs[pos] = (struct JournalRelease){first, length};
+        ++bitmap->release_count;
     }
     return 0;
 }
@@ -2043,9 +2108,14 @@ static LONG PlanFileClusters(struct VolumeBitmap *bitmap, struct DataPlan *plan,
                 continue;
             }
         }
-        if (vcn >= clusters && !original) {
+        if (vcn >= clusters) {
             if (run_end <= vcn)
                 return ERROR_OBJECT_WRONG_TYPE;
+            if (original) {
+                err = ReleaseFileRun(bitmap, original, run_end - vcn);
+                if (err)
+                    return err;
+            }
             vcn = run_end;
             continue;
         }
@@ -2076,7 +2146,7 @@ static LONG PlanFileClusters(struct VolumeBitmap *bitmap, struct DataPlan *plan,
                 }
             }
             if (!replacement) {
-                err = FindFreeVolumeCluster(bitmap, &cursor, &replacement);
+                err = FindFreeFileCluster(bitmap, &cursor, &replacement);
                 if (err)
                     return err;
             }
@@ -2087,7 +2157,7 @@ static LONG PlanFileClusters(struct VolumeBitmap *bitmap, struct DataPlan *plan,
                 return ERROR_NOT_IMPLEMENTED;
         }
         if (original) {
-            err = ChangeVolumeCluster(bitmap, original, FALSE);
+            err = ReleaseFileRun(bitmap, original, 1);
             if (err)
                 return err;
         }
@@ -2171,10 +2241,10 @@ static LONG UpdateDataAllocation(struct FSData *volume, const struct MFTAttr *da
     BOOL extend_tail;
     LONG err;
 
-    if (old_size > (was_sparse ? NTFS_FORMAT_MAX_BYTES : volume->total_sectors << SECTORSIZE_SHIFT) ||
+    if (old_size > (was_sparse ? NTFS_PROFILE_MAX_BYTES : volume->total_sectors << SECTORSIZE_SHIFT) ||
         (!resident && available < header + 8))
         return ERROR_NOT_IMPLEMENTED;
-    if (size > (sparse ? NTFS_FORMAT_MAX_BYTES : volume->total_sectors << SECTORSIZE_SHIFT))
+    if (size > (sparse ? NTFS_PROFILE_MAX_BYTES : volume->total_sectors << SECTORSIZE_SHIFT))
         return sparse ? ERROR_OBJECT_TOO_LARGE : ERROR_DISK_FULL;
     if (!source && (sparse || size <= old_size))
         first = last = 0;
@@ -2352,12 +2422,10 @@ static LONG StageCompressedRange(struct VolumeBitmap *bitmap, struct DataPlan *p
                 if (!AppendDataRun(plan, lcn, count))
                     return ERROR_NOT_IMPLEMENTED;
             } else if (lcn) {
-                UQUAD current;
-                for (current = lcn; current - lcn < count; ++current) {
-                    LONG err = ChangeVolumeCluster(bitmap, current, FALSE);
-                    if (err)
-                        return err;
-                }
+                LONG err = ReleaseFileRun(bitmap, lcn, count);
+
+                if (err)
+                    return err;
             }
             first += count;
         }
@@ -2376,7 +2444,7 @@ static LONG StoreCompressedUnit(struct VolumeBitmap *bitmap, struct DataPlan *pl
 
     for (i = 0; i < clusters; ++i) {
         UQUAD lcn;
-        LONG err = FindFreeVolumeCluster(bitmap, cursor, &lcn);
+        LONG err = FindFreeFileCluster(bitmap, cursor, &lcn);
 
         if (err)
             return err;
@@ -2416,7 +2484,7 @@ static LONG UpdateCompressedAllocation(struct VolumeBitmap *bitmap, const struct
     ULONG i, length;
     LONG err = ERROR_NOT_IMPLEMENTED;
 
-    if (size > NTFS_FORMAT_MAX_BYTES || old_size > NTFS_FORMAT_MAX_BYTES)
+    if (size > NTFS_PROFILE_MAX_BYTES || old_size > NTFS_PROFILE_MAX_BYTES)
         return ERROR_OBJECT_TOO_LARGE;
     if (size && available < 80)
         return ERROR_NOT_IMPLEMENTED;
@@ -2795,16 +2863,24 @@ LONG UpdateJournalFile(struct ExtFileLock *lock, const UBYTE *source, ULONG coun
         goto done;
 
     StageVolumeBitmap(&bitmap, &mask);
-    err = CommitJournal(volume, images, mask);
+    err = CommitJournalWithReleases(volume, images, mask, bitmap.releases, bitmap.release_count);
     if (!err) {
         mft->size = size;
         lock->gl->size = size;
         RefreshTimestampLocks(mft, record, bytes, TRUE);
-        if (replace) {
-            lock->gl->attr &= ~ATTR_READ_ONLY;
-            lock->gl->protection = protection_offset ? 0 : NTFSProtection(mft, lock->gl->attr);
-        } else if (protection_offset) {
-            lock->gl->protection &= ~FIBF_ARCHIVE;
+        if (replace || protection_offset) {
+            struct GlobalLock *peer;
+            ULONG protection = replace ?
+                (protection_offset ? 0 : NTFSProtection(mft, lock->gl->attr & ~ATTR_READ_ONLY)) :
+                lock->gl->protection & ~FIBF_ARCHIVE;
+
+            ForeachNode(&volume->info->locks, peer) {
+                if (peer->first_cluster == lock->gl->first_cluster) {
+                    peer->protection = protection;
+                    if (replace)
+                        peer->attr &= ~ATTR_READ_ONLY;
+                }
+            }
         }
         new_sectors = resident ? 0 : allocated >> SECTORSIZE_SHIFT;
         if (old_sectors <= volume->used_sectors)
@@ -4655,12 +4731,10 @@ static LONG ReleaseNamedDataStreams(struct NTFSMFTEntry *entry, struct VolumeBit
         } else {
             for (i = 0; i < plan.old_count && !err; ++i) {
                 const struct DataRun *run = &plan.old[i];
-                UQUAD j;
 
                 if (!run->lcn)
                     continue;
-                for (j = 0; j < run->clusters && !err; ++j)
-                    err = ChangeVolumeCluster(bitmap, run->lcn + j, FALSE);
+                err = ReleaseFileRun(bitmap, run->lcn, run->clusters);
                 *sectors += run->clusters * NTFS_JOURNAL_SECTORS;
             }
         }
@@ -4856,7 +4930,7 @@ LONG DeleteJournalEntry(struct ExtFileLock *lock)
         goto done;
     }
     StageVolumeBitmap(&bitmap, &mask);
-    err = CommitJournal(volume, images, mask);
+    err = CommitJournalWithReleases(volume, images, mask, bitmap.releases, bitmap.release_count);
     if (!err) {
         if (parent.tree)
             PublishDirectoryGrowth(lock->gl->dir_cluster, parent.tree);
@@ -4879,6 +4953,66 @@ done:
     ReleaseDirectoryGrowth(parent.tree);
     ReleaseVolumeBitmap(&bitmap);
     FreeVec(storage);
+    return err;
+}
+
+LONG CreateNativeEntry(struct ExtFileLock *relative, UBYTE *name, ULONG length,
+                       BOOL is_directory, struct ExtFileLock **result)
+{
+    struct FSData *volume = glob->data;
+    struct ExtFileLock *created;
+    UBYTE filename[NTFS_MAX_UTF8_NAME + 1], encoded[2 * NTFS_MAX_NAME_UNITS];
+    UQUAD parent = MFT_REC_ROOT, reference;
+    unsigned ordinal, units;
+    LONG err;
+
+    if (relative) {
+        const struct NTFSMFTEntry *entry = relative->entry ? relative->entry->entry : NULL;
+
+        if (relative->data != volume)
+            return ERROR_DEVICE_NOT_MOUNTED;
+        if (!(relative->gl->attr & ATTR_DIRECTORY))
+            return ERROR_OBJECT_WRONG_TYPE;
+        parent = relative->gl->first_cluster / volume->mft_size;
+        if (parent != MFT_REC_ROOT && (!entry || entry->mftrec_no != parent || !entry->indexed_sequence))
+            return ERROR_DEVICE_NOT_MOUNTED;
+        reference = parent | (entry ? (UQUAD)entry->indexed_sequence << 48 : 0);
+    } else {
+        reference = parent;
+    }
+    if (length >= sizeof(filename))
+        return ERROR_INVALID_COMPONENT_NAME;
+    units = NTFSNameToDisk(volume, name, length, encoded, TRUE);
+    if (!units)
+        return ERROR_INVALID_COMPONENT_NAME;
+    memcpy(filename, name, length);
+    filename[length] = 0;
+    err = CreateNativeFileRecord(volume, reference, encoded, units, (const char *)filename,
+                                 is_directory, &created, &ordinal);
+    if (err)
+        return err;
+    PublishIndexEdit(volume, created->gl->dir_cluster, created->gl, ordinal, TRUE);
+    created->can_overwrite = !is_directory;
+    NotifyNameChanged(volume, created->entry->entry->mftrec_no, parent);
+    *result = created;
+    return 0;
+}
+
+LONG DeleteNativeEntry(struct ExtFileLock *lock)
+{
+    struct NTFSMFTEntry *entry = lock->entry ? lock->entry->entry : NULL;
+    LONG err;
+
+    if (!entry || entry->mftrec_no < MFT_FIRST_USER_RECORD ||
+        (lock->gl->attr & ATTR_SYSTEM) || (lock->gl->protection & FIBF_DELETE))
+        return ERROR_DELETE_PROTECTED;
+    if (lock->fl_Access != EXCLUSIVE_LOCK)
+        return ERROR_OBJECT_IN_USE;
+    err = DeleteNativeFileRecord(entry);
+    if (!err) {
+        PublishIndexEdit(lock->data, lock->gl->dir_cluster, lock->gl, lock->gl->dir_entry, FALSE);
+        NotifyEntryRemoved(lock);
+    }
     return err;
 }
 
@@ -4938,6 +5072,58 @@ static const struct MFTAttr *NameAttributeAtValue(const UBYTE *record, ULONG val
     return NULL;
 }
 
+LONG RenameNativeEntry(struct ExtFileLock *lock, struct ExtFileLock *relative, const UBYTE *name, ULONG length)
+{
+    struct FSData *volume = lock->data;
+    struct NTFSMFTEntry *entry = lock->entry ? lock->entry->entry : NULL;
+    UBYTE encoded[2 * NTFS_MAX_NAME_UNITS];
+    ULONG units, visible;
+    UQUAD old_parent, parent;
+    UWORD parent_sequence = 0;
+    unsigned ordinal;
+    BOOL changed, directory = (lock->gl->attr & ATTR_DIRECTORY) != 0;
+    LONG err;
+
+    if (!entry || entry->mftrec_no < MFT_FIRST_USER_RECORD ||
+        (lock->gl->attr & ATTR_SYSTEM) || (lock->gl->protection & FIBF_DELETE))
+        return ERROR_DELETE_PROTECTED;
+    if (lock->fl_Access != EXCLUSIVE_LOCK)
+        return ERROR_OBJECT_IN_USE;
+    if (relative && relative->data != volume)
+        return ERROR_RENAME_ACROSS_DEVICES;
+    if (relative && !(relative->gl->attr & ATTR_DIRECTORY))
+        return ERROR_OBJECT_WRONG_TYPE;
+    units = NTFSNameToDisk(volume, name, length, encoded, TRUE);
+    if (!units)
+        return ERROR_INVALID_COMPONENT_NAME;
+    old_parent = lock->gl->dir_cluster / volume->mft_size;
+    parent = relative ? relative->gl->first_cluster / volume->mft_size : MFT_REC_ROOT;
+    if (relative && parent != MFT_REC_ROOT) {
+        const struct NTFSMFTEntry *locked = relative->entry ? relative->entry->entry : NULL;
+
+        if (locked && locked->mftrec_no == parent)
+            parent_sequence = locked->indexed_sequence;
+        else if (relative->dir->ioh.mft.mftrec_no == parent && relative->dir->ioh.mft.buf)
+            parent_sequence = NTFSGet16(relative->dir->ioh.mft.buf + 16);
+        if (!parent_sequence)
+            return ERROR_DEVICE_NOT_MOUNTED;
+    }
+    err = RenameNativeFileRecord(entry, parent | ((UQUAD)parent_sequence << 48), encoded, units, &ordinal, &changed);
+    if (err || !changed)
+        return err;
+
+    PublishIndexEdit(volume, lock->gl->dir_cluster, lock->gl, lock->gl->dir_entry, FALSE);
+    lock->gl->dir_cluster = parent * volume->mft_size;
+    PublishIndexEdit(volume, lock->gl->dir_cluster, lock->gl, ordinal, TRUE);
+    lock->entry->cluster = lock->gl->dir_cluster;
+    lock->entry->no = ordinal;
+    visible = NTFSNamePrefix(volume, (const char *)name, length, sizeof(lock->gl->name) - 1);
+    memcpy(lock->gl->name, name, visible);
+    lock->gl->name[visible] = '\0';
+    NotifyEntryMoved(lock, old_parent, directory);
+    return 0;
+}
+
 LONG RenameJournalEntry(struct ExtFileLock *lock, struct ExtFileLock *relative,
                         const UBYTE *name, ULONG length)
 {
@@ -4960,6 +5146,7 @@ LONG RenameJournalEntry(struct ExtFileLock *lock, struct ExtFileLock *relative,
     ULONG new_ordinal, position, used, index_bytes, i, alias_length = 0;
     ULONG mask = 1u << JOURNAL_MFT;
     BOOL directory = (lock->gl->attr & ATTR_DIRECTORY) != 0;
+    UWORD name_instance;
     LONG err;
 
     if (!volume->timestamps || volume->journal_units != NTFS_JOURNAL_UNITS)
@@ -5086,6 +5273,7 @@ LONG RenameJournalEntry(struct ExtFileLock *lock, struct ExtFileLock *relative,
         NTFSPut16(record + 18, 1);
     }
     attr = record + name_at;
+    name_instance = NTFSGet16(attr + 14);
     memmove(attr + new_length, attr + old_length, old_used - name_at - old_length);
     if (new_length < old_length)
         memset(record + old_used - (old_length - new_length), 0, old_length - new_length);
@@ -5136,7 +5324,7 @@ LONG RenameJournalEntry(struct ExtFileLock *lock, struct ExtFileLock *relative,
         lock->entry->no = lock->gl->dir_entry;
         /* Directory listings always track a directory by its record number. */
         if (alias_attr && !directory) {
-            struct ListedName listed = { reference, (id << 16) | NTFSGet16(attr + 14) };
+            struct ListedName listed = { reference, (id << 16) | name_instance };
 
             (void)UpdateLinkListings(volume, lock->gl->dir_cluster, listed, FALSE);
         }
@@ -5823,8 +6011,8 @@ IPTR ReadMFTAttrib(struct NTFSMFTAttr *at, UBYTE *dest, UQUAD ofs, ULONG len, in
                 step = NTFSListEntryLength(attrentry, at->attr_end);
                 if (step == 0)
                     return ERROR_OBJECT_WRONG_TYPE;
-                if (*(UBYTE *)attrentry != attr ||
-                    AROS_LE2QUAD(*(UQUAD *)((UBYTE *)attrentry + 8)) > vcn)
+                if (!SameAttributeListStream(save_cur, attrentry) ||
+                    NTFSGet64((const UBYTE *)attrentry + 8) > vcn)
                     break;
                 at->attr_nxt = attrentry;
                 attrentry = (struct MFTAttr *)((UBYTE *)attrentry + step);
@@ -6454,12 +6642,12 @@ static LONG ReadMountMFT(struct FSData *volume, UQUAD sector)
 LONG ReadBootSector(struct FSData *fs_data )
 {
     LONG err;
-    ULONG bsize = 1UL << SECTORSIZE_SHIFT;
+    ULONG bsize = 1UL << SECTORSIZE_SHIFT, initial_change;
     UQUAD partition_sectors, mirror_lcn;
     struct NTFSBootSector *boot;
     UQUAD volserial;
     BOOL invalid = FALSE, using_mirror = FALSE;
-    BOOL clean_volume = FALSE, hibernation_file = FALSE;
+    BOOL clean_volume = FALSE, hibernation_file = FALSE, known_change;
     struct JournalReplay replay = {0};
     int i;
 
@@ -6475,7 +6663,9 @@ LONG ReadBootSector(struct FSData *fs_data )
         return err;
     fs_data->total_sectors = partition_sectors;
     fs_data->sectorsize = bsize;
-    fs_data->overwrite = MountControlIs("overwrite") && ProbeWriteMedia(fs_data);
+    fs_data->native_logging = MountControlIs("native-log");
+    fs_data->overwrite = (fs_data->native_logging || MountControlIs("overwrite")) &&
+        ProbeWriteMedia(fs_data);
     fs_data->utf8_names = MountControlIs("utf8");
     {
         struct DosEnvec *env = BADDR(glob->fssm->fssm_Environ);
@@ -6487,6 +6677,7 @@ LONG ReadBootSector(struct FSData *fs_data )
     if (!boot)
         return ERROR_NO_FREE_STORE;
 
+    known_change = NTFSReadChangeNumber(&initial_change);
     /*
      * Read the boot sector. We go direct because we don't have a cache yet,
      * and can't create one until we know the sector size, which is held in
@@ -6570,6 +6761,11 @@ LONG ReadBootSector(struct FSData *fs_data )
         fs_data->mft_mirror_sector = mirror_lcn * fs_data->cluster_sectors;
 
     volserial = AROS_LE2QUAD(boot->volume_serial_number);
+    if (known_change) {
+        err = MountNativeLogRecovery(fs_data, partition_sectors, initial_change);
+        if (err)
+            goto cleanup;
+    }
     fs_data->cache = Cache_CreateCache(fs_data, 64, 64);
     if (fs_data->cache == NULL) {
         D(bug("[NTFS] %s: failed to create cache\n", __func__));
@@ -6662,18 +6858,23 @@ LONG ReadBootSector(struct FSData *fs_data )
             INIT_MFTATTRIB(&dir_entry.entry->attr, dir_entry.entry);
             attrentry = FindMFTAttrib(&dir_entry.entry->attr, AT_VOLUME_NAME);
             if ((attrentry) && (attrentry->residentflag == ATTR_RESIDENT_FORM) && (AROS_LE2LONG(attrentry->data.resident.value_length) > 0)) {
-                ULONG i, name_len = AROS_LE2LONG(attrentry->data.resident.value_length) / 2;
+                ULONG units = AROS_LE2LONG(attrentry->data.resident.value_length) / 2;
                 const UBYTE *name = (const UBYTE *)attrentry + AROS_LE2WORD(attrentry->data.resident.value_offset);
+                char *label;
+                ULONG name_len;
 
-                if (name_len > NTFS_FORMAT_MAX_LABEL)
-                    name_len = NTFS_FORMAT_MAX_LABEL;
-                fs_data->volume.name[0] = name_len;
-                for (i = 0; i < name_len; ++i) {
-                    UWORD unicode_char = NTFSGet16(name + 2 * i);
-
-                    fs_data->volume.name[i + 1] = glob->from_unicode ? glob->from_unicode[unicode_char] : '?';
+                if (units > NTFS_MAX_NAME_UNITS)
+                    units = NTFS_MAX_NAME_UNITS;
+                label = NTFSNameFromDisk(fs_data, name, units);
+                if (!label) {
+                    err = ERROR_NO_FREE_STORE;
+                    break;
                 }
+                name_len = NTFSNamePrefix(fs_data, label, strlen(label), NTFS_FORMAT_MAX_LABEL);
+                fs_data->volume.name[0] = name_len;
+                memcpy(fs_data->volume.name + 1, label, name_len);
                 fs_data->volume.name[name_len + 1] = '\0';
+                FreeVec(label);
 
                 D(bug("[NTFS] %s:\tVolumeLabel = '%s'\n", __func__, &fs_data->volume.name[1]));
             }
@@ -6707,8 +6908,13 @@ LONG ReadBootSector(struct FSData *fs_data )
         }
         ReleaseJournalReplay(fs_data, &replay);
     }
+    /* Resolve a published transaction before enforcing the write geometry. */
+    if (fs_data->journal_units == NTFS_JOURNAL_UNITS &&
+        fs_data->total_sectors >= (NTFS_FORMAT_MAX_BYTES >> SECTORSIZE_SHIFT))
+        fs_data->timestamps = FALSE;
     ReadVolumeUsage(fs_data);
-    fs_data->overwrite = clean_volume && !hibernation_file && CheckWriteMedia(fs_data);
+    fs_data->overwrite = clean_volume && !hibernation_file && CheckWriteMedia(fs_data) &&
+        (!fs_data->native_logging || (known_change && partition_sectors == fs_data->total_sectors + 1));
     bug("[NTFS] %s: successfully detected NTFS Filesystem.\n", __func__);
 
     FreeMem(boot, bsize);
@@ -6733,6 +6939,8 @@ void FreeBootSector(struct FSData *fs_data)
 
     D(bug("[NTFS] %s: removing NTFSBootsector from memory\n", __func__));
 
+    NTFSFreeLogRecovery(fs_data->native_replay);
+    fs_data->native_replay = NULL;
     FreeVec(fs_data->compressed);
     fs_data->compressed = NULL;
     FreeVec(fs_data->journal_mft_runs);

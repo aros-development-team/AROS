@@ -7,6 +7,7 @@
 #define _XOPEN_SOURCE 700
 
 #include <errno.h>
+#include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -20,6 +21,9 @@
 #include "volume_image.h"
 #include "ntfs_format.h"
 #include "ntfs_journal_disk.h"
+#include "ntfs_log_image.h"
+#include "ntfs_log_plan.h"
+#include "ntfs_log_write.h"
 
 /* Stage the image in an exclusively created sibling directory. AROS
  * open(O_EXCL) currently tests for existence before it opens a new file.
@@ -181,18 +185,300 @@ done:
     return ok;
 }
 
+static int CountLogRedo(void *context, const struct NTFSLogTarget *target,
+                        const struct NTFSLogRecord *record, const struct NTFSLogUpdate *update, int undo)
+{
+    uint64_t *redo = context;
+
+    (void)target;
+    (void)record;
+    (void)update;
+    if (!undo)
+        ++*redo;
+    return 1;
+}
+
+static int ReadImage(void *context, uint64_t offset, void *data, uint32_t bytes)
+{
+    FILE *file = context;
+
+#ifdef __AROS__
+    if (fseeko64(file, offset, SEEK_SET) != 0)
+#else
+    if (fseeko(file, offset, SEEK_SET) != 0)
+#endif
+        return 0;
+    return fread(data, 1, bytes, file) == bytes;
+}
+
+static int InspectImageLog(FILE *file)
+{
+    struct stat file_info;
+    struct NTFSImageIO io;
+    struct NTFSLogImage *image;
+    const struct NTFSLogSource *source;
+    struct NTFSLogWalk *walk;
+    struct NTFSLogAnalysis analysis;
+    uint8_t header[NTFS_LOG_SECTOR_BYTES];
+    uint32_t bytes;
+    void *scratch;
+    enum NTFSLogState state;
+    int ok = 0;
+
+    if (fstat(fileno(file), &file_info) != 0 || file_info.st_size < 0)
+        return 0;
+    io = (struct NTFSImageIO){ .volume = { file, file_info.st_size, ReadImage } };
+    image = NTFSOpenLogImage(&io);
+    if (!image) {
+        fputs("Could not locate the native NTFS log in this image\n", stderr);
+        return 0;
+    }
+    source = NTFSLogImageSource(image);
+    if (!NTFSReadLogHeader(source, header) ||
+        !(bytes = NTFSLogScratchBytes(header)) || !(scratch = malloc(bytes)))
+        goto done;
+    state = NTFSInspectRecoveryLog(source, header, scratch, bytes);
+    free(scratch);
+    if (state == NTFS_LOG_CLEAN) {
+        puts("The native NTFS log is clean");
+        ok = 1;
+    } else if (state == NTFS_LOG_PENDING) {
+        walk = NTFSOpenLogWalk(source, NULL);
+        puts("The native NTFS log requires recovery");
+        if (walk) {
+            uint64_t redo = 0;
+            int matched = NTFSVisitLogUpdates(walk, &analysis, CountLogRedo, &redo);
+
+            if (!matched && !NTFSAnalyzeLog(walk, &analysis)) {
+                NTFSCloseLogWalk(walk);
+                goto done;
+            }
+            printf("Checkpoint LSN 0x%" PRIx64 ", last LSN 0x%" PRIx64 "\n"
+                   "Records to examine for redo from LSN 0x%" PRIx64 ": %" PRIu64 "\n"
+                   "Dirty pages at the checkpoint: %" PRIu32 "\n"
+                   "Unfinished transactions with undo work: %" PRIu32 " (%" PRIu64 " records)\n",
+                   analysis.checkpoint, analysis.newest, analysis.redo_start, analysis.records,
+                   analysis.dirty_pages, analysis.transactions, analysis.undo_records);
+            if (matched)
+                printf("Redo records with a matching dirty page: %" PRIu64 "\n", redo);
+            else
+                puts("Could not match the redo records to their targets");
+            ok = 1;
+        }
+        NTFSCloseLogWalk(walk);
+    }
+
+done:
+    if (!ok)
+        fputs("Could not analyze the native NTFS log\n", stderr);
+    NTFSCloseLogImage(image);
+    return ok;
+}
+
+static int CopyImage(FILE *in, FILE *out, uint64_t bytes)
+{
+    const unsigned capacity = 65536;
+    void *buffer = malloc(capacity);
+    int ok = 0;
+
+    if (!buffer)
+        return 0;
+    while (bytes) {
+        unsigned part = bytes < capacity ? bytes : capacity;
+
+        if (fread(buffer, 1, part, in) != part || fwrite(buffer, 1, part, out) != part)
+            goto done;
+        bytes -= part;
+    }
+    ok = fgetc(in) == EOF && !ferror(in) && fflush(out) == 0;
+done:
+    free(buffer);
+    return ok;
+}
+
+static int SameSource(const struct stat *original, const struct stat *after)
+{
+#if defined(__linux__) && !defined(__AROS__)
+    if (original->st_mtim.tv_nsec != after->st_mtim.tv_nsec ||
+        original->st_ctim.tv_nsec != after->st_ctim.tv_nsec)
+        return 0;
+#endif
+    return original->st_size == after->st_size && original->st_mtime == after->st_mtime &&
+        original->st_ctime == after->st_ctime;
+}
+
+static int EditImage(const char *source, const char *path, const struct NTFSStagedWrite *changes,
+                     unsigned count)
+{
+    char *directory = NULL, *temporary = NULL;
+    FILE *in = NULL, *out = NULL;
+    struct stat original, after;
+    struct NTFSNativeIO io;
+    enum NTFSResidentRecovery native = NTFS_RESIDENT_RECOVERY_NONE;
+    uint64_t applied[2];
+    int hibernated = 0;
+    int ok = 0, reserved = 0, edited;
+
+    in = fopen(source, "rb");
+    if (!in || fstat(fileno(in), &original) != 0 || !S_ISREG(original.st_mode) || original.st_size <= 0) {
+        fprintf(stderr, "Could not open a regular NTFS volume image at %s\n", source);
+        goto done;
+    }
+    if (stat(path, &after) == 0) {
+        errno = EEXIST;
+        perror(path);
+        goto done;
+    }
+    reserved = ReserveDirectory(path, &directory, &temporary);
+    if (!reserved || !(out = fopen(temporary, "w+b"))) {
+        perror(path);
+        goto done;
+    }
+    if (!CopyImage(in, out, original.st_size) || fstat(fileno(in), &after) != 0 ||
+        !SameSource(&original, &after)) {
+        fputs("Could not make a stable copy of the source NTFS image\n", stderr);
+        goto done;
+    }
+    io = (struct NTFSNativeIO){ .image = {
+        .volume = { out, original.st_size, ReadImage }, .write = WriteImage, .flush = FlushImage
+    } };
+    if (count) {
+        edited = NTFSStageResidentWrites(&io.image, changes, count);
+    } else {
+        /* Recover the handler's interrupted publications before walking
+         * Windows records. Incomplete preparations have no redo to read. */
+        native = NTFSRecoverResidentWrite(&io);
+        if (native == NTFS_RESIDENT_RECOVERY_NONE)
+            edited = NTFSRecoverLogImage(&io.image, applied, &hibernated);
+        else
+            edited = native == NTFS_RESIDENT_RECOVERY_COMPLETE;
+    }
+    if (!edited || fflush(out) != 0) {
+        fputs(count ? "Could not stage the native NTFS transaction on the image copy\n" :
+              hibernated ? "Recovery is unavailable for images containing hiberfil.sys\n" :
+              native == NTFS_RESIDENT_RECOVERY_REJECTED ? "Could not verify the interrupted AROS NTFS log\n" :
+              "Could not recover the native NTFS log on the image copy\n", stderr);
+        goto done;
+    }
+#ifndef __AROS__
+    if (fsync(fileno(out)) != 0) {
+        perror(path);
+        goto done;
+    }
+#endif
+    ok = fclose(out) == 0;
+    out = NULL;
+    if (ok)
+        ok = PublishImage(temporary, path);
+    else
+        perror(path);
+    if (ok && count == 1)
+        puts("Staged one NTFS overwrite in the native log for replay");
+    else if (ok && count)
+        printf("Staged %u NTFS overwrites in one native transaction\n", count);
+    if (ok && !count) {
+        if (native == NTFS_RESIDENT_RECOVERY_COMPLETE)
+            puts("Recovered the interrupted AROS NTFS log on the image copy");
+        else
+            printf("Applied %" PRIu64 " redo and %" PRIu64 " undo records to the image copy\n",
+                   applied[0], applied[1]);
+    }
+done:
+    if (out)
+        fclose(out);
+    if (in)
+        fclose(in);
+    if (reserved) {
+        remove(temporary);
+        rmdir(directory);
+    }
+    free(temporary);
+    free(directory);
+    return ok;
+}
+
+static int ReadStagedWrite(struct NTFSStagedWrite *change, const char *record, const char *offset,
+                           const char *payload)
+{
+    unsigned long start;
+    FILE *data;
+    char *end;
+    int ok;
+
+    errno = 0;
+    change->record = strtoull(record, &end, 10);
+    if (errno || !*record || *end || change->record > UINT32_MAX || strspn(record, "0123456789") != strlen(record)) {
+        fputs("RECORD must be an unsigned 32-bit record number\n", stderr);
+        return 0;
+    }
+    errno = 0;
+    start = strtoul(offset, &end, 10);
+    if (errno || !*offset || *end || start >= sizeof(change->data) || strspn(offset, "0123456789") != strlen(offset)) {
+        fprintf(stderr, "OFFSET must be between 0 and %u bytes\n", (unsigned)sizeof(change->data) - 1);
+        return 0;
+    }
+    change->offset = start;
+    data = fopen(payload, "rb");
+    if (!data) {
+        perror(payload);
+        return 0;
+    }
+    change->bytes = fread(change->data, 1, sizeof(change->data), data);
+    ok = change->bytes && fgetc(data) == EOF && !ferror(data);
+    if (fclose(data) != 0)
+        ok = 0;
+    if (!ok) {
+        fprintf(stderr, "DATAFILE must contain 1 to %u bytes and be readable\n", (unsigned)sizeof(change->data));
+        return 0;
+    }
+    return 1;
+}
+
+static int StageImage(const char *source, const char *path, unsigned count, char *const *args)
+{
+    struct NTFSStagedWrite *changes;
+    unsigned i;
+    int ok = 0;
+
+    if (count > NTFS_STAGE_MAX_WRITES) {
+        fprintf(stderr, "Stage-overwrite accepts up to %u records at once\n", NTFS_STAGE_MAX_WRITES);
+        return 0;
+    }
+    changes = malloc(count * sizeof(*changes));
+    if (!changes)
+        return 0;
+    for (i = 0; i < count; ++i)
+        if (!ReadStagedWrite(&changes[i], args[3 * i], args[3 * i + 1], args[3 * i + 2]))
+            goto done;
+    ok = EditImage(source, path, changes, count);
+done:
+    free(changes);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     FILE *image;
     int ok;
 
+    if (argc == 4 && !strcmp(argv[1], "recover"))
+        return EditImage(argv[2], argv[3], NULL, 0) ? 0 : 20;
+    if (argc >= 7 && (argc - 4) % 3 == 0 && !strcmp(argv[1], "stage-overwrite"))
+        return StageImage(argv[2], argv[3], (argc - 4) / 3, argv + 4) ? 0 : 20;
+
     if (argc >= 4 && argc <= 6 && !strcmp(argv[1], "format"))
         return CreateImage(argv[2], argv[3], argc >= 5 ? argv[4] : "64", argc == 6 ? argv[5] : "0") ? 0 : 20;
 
-    if (argc != 3 || strcmp(argv[1], "check") != 0) {
+    if (argc != 3 || (strcmp(argv[1], "check") && strcmp(argv[1], "log"))) {
         fputs("Usage: NTFSVolume check IMAGE\n"
+              "       NTFSVolume log IMAGE\n"
+              "       NTFSVolume recover IMAGE NEW_IMAGE\n"
+              "       NTFSVolume stage-overwrite IMAGE NEW_IMAGE RECORD OFFSET DATAFILE [RECORD OFFSET DATAFILE ...]\n"
               "       NTFSVolume format NEW_IMAGE LABEL [SIZE_MIB [START_SECTOR]]\n"
-              "START_SECTOR binds the journal to its destination partition in 512-byte sectors (default 0).\n",
+              "START_SECTOR binds the journal to its destination partition in 512-byte sectors (default 0).\n"
+              "Recover takes an offline raw NTFS 3.1 volume image with an LFS 1.1 or 2.0 log.\n"
+              "Stage-overwrite requires a clean log and writes one transaction for distinct resident records.\n"
+              "Use recover to apply the staged transaction. An ntfs-3g mount may discard it.\n",
               stderr);
         return 20;
     }
@@ -201,7 +487,7 @@ int main(int argc, char **argv)
         perror(argv[2]);
         return 20;
     }
-    ok = CheckVolumeImage(image);
+    ok = !strcmp(argv[1], "log") ? InspectImageLog(image) : CheckVolumeImage(image);
     if (fclose(image) != 0) {
         perror(argv[2]);
         return 20;

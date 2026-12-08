@@ -14,7 +14,6 @@
 #include "ntfs_journal_disk.h"
 #include "ntfs_upcase.h"
 
-#define MFT_BITMAP_LCN 2u
 #define MFT_LCN 4u
 /* Reserve one sixteenth for records up to one page of MFT bitmap bits. */
 #define MFT_RECORDS_PER_MIB 64u
@@ -75,6 +74,20 @@ static uint32_t ClustersFor(uint64_t size)
 static int WriteAt(const struct NTFSFormatOutput *out, uint64_t offset, const void *data, uint32_t size)
 {
     return out->write(out->context, offset, data, size);
+}
+
+static int ClearRange(const struct NTFSFormatOutput *out, uint64_t offset, uint64_t bytes)
+{
+    memset(out->buffer, 0, UPCASE_BYTES);
+    while (bytes) {
+        uint32_t size = bytes < UPCASE_BYTES ? bytes : UPCASE_BYTES;
+
+        if (!WriteAt(out, offset, out->buffer, size))
+            return 0;
+        offset += size;
+        bytes -= size;
+    }
+    return 1;
 }
 
 static void UTF16(uint8_t *out, const char *name)
@@ -313,13 +326,9 @@ static void MakeDescriptor(uint8_t *sd, int root)
 
 static void MakeSecurityEntry(uint8_t *entry, int root)
 {
-    uint32_t hash = 0, i;
-
     memset(entry, 0, SDS_ENTRY_BYTES);
     MakeDescriptor(entry + 20, root);
-    for (i = 20; i < SDS_ENTRY_BYTES; i += 4)
-        hash = ((hash << 3) | (hash >> 29)) + NTFSGet32(entry + i);
-    NTFSPut32(entry, hash);
+    NTFSPut32(entry, NTFSSecurityHash(entry + 20, SECURITY_BYTES));
     NTFSPut32(entry + 4, root ? ROOT_SECURITY_ID : DEFAULT_SECURITY_ID);
     NTFSPut64(entry + 8, root ? SDS_ENTRY_SPAN : 0);
     NTFSPut32(entry + 16, SDS_ENTRY_BYTES);
@@ -376,7 +385,7 @@ static int FileAttributes(struct Record *file, const struct Layout *layout, unsi
     switch (number) {
     case 0:
         return Nonresident(file, AT_DATA, "", MFT_LCN, layout->records * IMAGE_RECORD / IMAGE_CLUSTER,
-                           bytes, 0) && Nonresident(file, AT_BITMAP, "", MFT_BITMAP_LCN,
+                           bytes, 0) && Nonresident(file, AT_BITMAP, "", NTFS_FORMAT_MFT_BITMAP_LCN,
                                                     1, layout->records / 8, 0);
     case 1:
         return Nonresident(file, AT_DATA, "", layout->mirror, 1, bytes, 0);
@@ -531,9 +540,9 @@ static int WriteSystemStreams(const struct NTFSFormatOutput *out, const struct L
             !WriteAt(out, offset + SDS_MIRROR, descriptor, sizeof(descriptor)))
             return 0;
     }
-    memset(buffer, 0, layout->records / 8);
+    memset(buffer, 0, IMAGE_CLUSTER);
     buffer[0] = buffer[1] = 255;
-    if (!WriteAt(out, MFT_BITMAP_LCN * IMAGE_CLUSTER, buffer, layout->records / 8) ||
+    if (!WriteAt(out, NTFS_FORMAT_MFT_BITMAP_LCN * IMAGE_CLUSTER, buffer, IMAGE_CLUSTER) ||
         !WriteAttributeDefinitions(out, layout, buffer) || !WriteRoot(out, layout, buffer))
         return 0;
 
@@ -661,18 +670,16 @@ int FormatNTFS(const struct NTFSFormatOutput *out, uint64_t bytes, const char *l
     if (!WriteAt(out, 0, buffer, IMAGE_CLUSTER) || !out->flush(out->context))
         return 0;
     if (out->extend) {
-        if (!out->extend(out->context, end))
+        uint32_t bitmap_padding = ClustersFor(layout.bitmap_size) * IMAGE_CLUSTER - layout.bitmap_size;
+
+        if (!out->extend(out->context, end) ||
+            !ClearRange(out, IMAGE_CLUSTER, IMAGE_CLUSTER) ||
+            !ClearRange(out, (uint64_t)layout.bitmap * IMAGE_CLUSTER + layout.bitmap_size, bitmap_padding) ||
+            !ClearRange(out, (uint64_t)layout.secure * IMAGE_CLUSTER, ClustersFor(SDS_BYTES) * IMAGE_CLUSTER) ||
+            !ClearRange(out, bytes - IMAGE_CLUSTER, end - bytes + IMAGE_CLUSTER))
             return 0;
-    } else {
-        uint64_t offset;
-
-        for (offset = IMAGE_CLUSTER; offset < end;) {
-            uint32_t size = end - offset < UPCASE_BYTES ? end - offset : UPCASE_BYTES;
-
-            if (!WriteAt(out, offset, buffer, size))
-                return 0;
-            offset += size;
-        }
+    } else if (!ClearRange(out, IMAGE_CLUSTER, end - IMAGE_CLUSTER)) {
+        return 0;
     }
     return WriteRecords(out, &layout, label) && WriteSystemStreams(out, &layout, buffer) &&
         WriteBoot(out, &layout, buffer, partition_start);

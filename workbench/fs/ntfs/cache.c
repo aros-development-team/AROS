@@ -333,21 +333,30 @@ LONG Cache_Overwrite(APTR cache, UQUAD sector, ULONG offset, UBYTE *src, ULONG b
     return 0;
 }
 
-/* The caller has committed the entire aligned unit through the journal.
- * This unit fits within one cache range, and journal mode has no dirty ranges.
- */
+/* Journal writes bypass the cache. Refresh any cached sectors before
+ * serving another request. Journal modes do not dirty cache ranges. */
 void Cache_RefreshSectors(APTR cache, UQUAD sector, ULONG count, const UBYTE *data)
 {
     struct Cache *c = cache;
-    UQUAD base = sector & ~RANGE_MASK;
-    struct MinList *list = &c->hash_table[(base >> RANGE_SHIFT) & (c->hash_size - 1)];
-    struct BlockRange *b;
 
-    ForeachNode(list, b) {
-        if (b->num == base) {
-            CopyMem(data, b->data + (sector - base) * c->block_size, count * c->block_size);
-            break;
+    while (count) {
+        UQUAD base = sector & ~RANGE_MASK;
+        ULONG offset = sector - base;
+        ULONG part = RANGE_SIZE - offset;
+        struct MinList *list = &c->hash_table[(base >> RANGE_SHIFT) & (c->hash_size - 1)];
+        struct BlockRange *b;
+
+        if (part > count)
+            part = count;
+        ForeachNode(list, b) {
+            if (b->num == base) {
+                CopyMem(data, b->data + offset * c->block_size, part * c->block_size);
+                break;
+            }
         }
+        data += part * c->block_size;
+        sector += part;
+        count -= part;
     }
 }
 

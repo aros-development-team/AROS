@@ -35,10 +35,14 @@ UQUAD JournalMFTRecordSector(const struct FSData *, UQUAD number);
 BOOL JournalMFTPage(const struct FSData *, UQUAD sector, UQUAD *number);
 ULONG WriteJournalDataCluster(struct FSData *, UQUAD lcn, UBYTE *);
 BOOL FlushJournalDevice(struct FSData *);
+LONG WriteNativeData(struct NTFSMFTEntry *, UQUAD, const UBYTE *, ULONG);
+LONG ResizeNativeData(struct NTFSMFTEntry *, UQUAD);
 BOOL CheckWriteMedia(struct FSData *);
 LONG FlushVolume(BOOL discard_stale);
 void UpdateDisk(void);
 void Probe_64bit_support(void);
+BOOL NTFSReadChangeNumber(ULONG *);
+LONG MountNativeLogRecovery(struct FSData *, UQUAD partition_sectors, ULONG initial_change);
 ULONG AccessDisk(struct FSData *, BOOL, UQUAD, ULONG, UBYTE *);
 
 /* info.c */
@@ -87,6 +91,13 @@ LONG SetJournalProtection(struct ExtFileLock *, ULONG);
 void ReadDOSMetadata(struct NTFSMFTEntry *, struct FileInfoBlock *);
 LONG SetJournalMetadata(struct ExtFileLock *, const UBYTE *, ULONG, ULONG);
 LONG DeleteJournalEntry(struct ExtFileLock *);
+LONG DeleteNativeEntry(struct ExtFileLock *);
+LONG CreateNativeEntry(struct ExtFileLock *, UBYTE *, ULONG, BOOL, struct ExtFileLock **);
+LONG CreateNativeFileRecord(struct FSData *, UQUAD, const UBYTE *, ULONG, const char *, BOOL,
+                            struct ExtFileLock **, unsigned *);
+LONG DeleteNativeFileRecord(struct NTFSMFTEntry *);
+LONG RenameNativeFileRecord(struct NTFSMFTEntry *, UQUAD, const UBYTE *, ULONG, unsigned *, BOOL *);
+LONG RenameNativeEntry(struct ExtFileLock *, struct ExtFileLock *, const UBYTE *, ULONG);
 LONG RenameJournalEntry(struct ExtFileLock *, struct ExtFileLock *, const UBYTE *, ULONG);
 LONG LinkJournalEntry(struct ExtFileLock *, const UBYTE *, ULONG, struct ExtFileLock *);
 LONG CreateJournalEntry(struct ExtFileLock *, UBYTE *, ULONG, BOOL, struct ExtFileLock **);

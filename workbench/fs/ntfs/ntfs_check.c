@@ -14,6 +14,7 @@
 
 #include "volume_image.h"
 #include "ntfs_journal_disk.h"
+#include "ntfs_log.h"
 
 #define COMPRESSION_CLUSTERS 16u
 #define FILE_NAME_TYPE_FLAGS 0x30000400u
@@ -211,7 +212,7 @@ static int WalkStream(const struct Image *image, const struct Attribute *a, int 
 {
     const uint8_t *p = a->value, *end = a->raw + a->length;
     uint64_t lcn = 0, vcn = 0, mapped = 0;
-    uint64_t limit = sparse_ok && !a->name_length ? NTFS_FORMAT_MAX_BYTES / IMAGE_CLUSTER : image->clusters;
+    uint64_t limit = sparse_ok && !a->name_length ? NTFS_PROFILE_MAX_BYTES / IMAGE_CLUSTER : image->clusters;
     unsigned runs = 0;
     int compressed = sparse_ok && a->flags == 1, previous_hole = 0;
 
@@ -479,9 +480,42 @@ static int LoadMetadata(struct Image *image)
     return image->upcase != NULL;
 }
 
+struct ImageLog {
+    FILE *file;
+    uint64_t start;
+};
+
+static int ReadImageLog(void *context, uint64_t offset, void *buffer, uint32_t bytes)
+{
+    struct ImageLog *log = context;
+
+    return ReadAt(log->file, log->start + offset, buffer, bytes);
+}
+
+static int CheckLog(const struct Image *image, const struct Stream *run)
+{
+    struct ImageLog log = { .file = image->file, .start = (uint64_t)run->lcn * IMAGE_CLUSTER };
+    struct NTFSLogSource source = { .context = &log, .size = run->size, .read = ReadImageLog };
+    uint8_t header[NTFS_LOG_SECTOR_BYTES];
+    void *scratch;
+    uint32_t bytes;
+    enum NTFSLogState state;
+
+    if (!ReadImageLog(&log, 0, header, sizeof(header)))
+        return 0;
+    bytes = NTFSLogScratchBytes(header);
+    if (!bytes || !(scratch = malloc(bytes)))
+        return 0;
+    state = NTFSInspectLog(&source, header, scratch, bytes);
+    free(scratch);
+    if (state == NTFS_LOG_PENDING)
+        fputs("The native NTFS log requires recovery\n", stderr);
+    return state == NTFS_LOG_CLEAN;
+}
+
 static int CheckSystemStreams(const struct Image *image)
 {
-    uint8_t record[IMAGE_RECORD], scratch[IMAGE_CLUSTER];
+    uint8_t record[IMAGE_RECORD];
     uint8_t *data;
     struct Attribute a;
     struct Stream run;
@@ -505,11 +539,8 @@ static int CheckSystemStreams(const struct Image *image)
         !WalkRuns(image, &a, 0, NULL, &run) || run.size != 2 * 1024 * 1024 ||
         run.initialized != run.size)
         return 0;
-    /* This profile starts with the uninitialized native NTFS log. */
-    for (pos = 0; pos < run.size; pos += sizeof(scratch))
-        if (!ReadAt(image->file, (uint64_t)run.lcn * IMAGE_CLUSTER + pos, scratch, sizeof(scratch)) ||
-            !Filled(scratch, sizeof(scratch), 255))
-            return 0;
+    if (!CheckLog(image, &run))
+        return 0;
     if (!ReadRecord(image, 4, record) || !DecodeFile(record, 4) ||
         !FindAttr(record, AT_DATA, "", &a) || a.size != 16 * 160)
         return 0;
@@ -612,6 +643,8 @@ static int CheckFile(struct Image *image, uint32_t id)
     struct Attribute a;
     struct FileState *state = &image->state[id];
     uint32_t pos, used, previous = 0;
+    const uint8_t *previous_name = NULL;
+    uint32_t previous_name_bytes = 0;
     unsigned names = 0, visible = 0, instance_count = 0;
     struct RecordName expected[FILE_NAMES_PER_RECORD];
     uint16_t seen[IMAGE_RECORD / 24];
@@ -670,6 +703,13 @@ static int CheckFile(struct Image *image, uint32_t id)
                 !a.value[64] || a.value[65] > 3 || a.size != FILE_NAME_FIXED + 2u * a.value[64] ||
                 names == FILE_NAMES_PER_RECORD)
                 break;
+            if (previous_name && NTFSCompareFileNameValues(previous_name, previous_name_bytes,
+                                                            a.value, a.size) > 0) {
+                fprintf(stderr, "$FILE_NAME attributes out of order at record %" PRIu32 "\n", id);
+                return 0;
+            }
+            previous_name = a.value;
+            previous_name_bytes = a.size;
             expected[names++] = (struct RecordName){ NTFSGet64(a.value), a.value[65] };
             if (a.value[65] != 2)
                 ++visible;
@@ -901,15 +941,6 @@ static int CheckDirectory(struct Image *image, uint32_t id)
     return ok;
 }
 
-static uint32_t SecurityHash(const uint8_t *sd, uint32_t size)
-{
-    uint32_t hash = 0, offset;
-
-    for (offset = 0; offset < size; offset += 4)
-        hash = ((hash << 3) | (hash >> 29)) + NTFSGet32(sd + offset);
-    return hash;
-}
-
 static const uint8_t *FindSecurity(const struct Image *image, uint32_t end, uint32_t id)
 {
     uint32_t offset;
@@ -995,7 +1026,7 @@ static int CheckSecurity(const struct Image *image)
         if (size < 40 || (size & 3) || size > end - pos || mirror + pos + size > image->sds_size ||
             id < 256 || id <= last_id || NTFSGet64(entry + 8) != pos ||
             !CheckDescriptor(entry + 20, size - 20) ||
-            SecurityHash(entry + 20, size - 20) != NTFSGet32(entry) ||
+            NTFSSecurityHash(entry + 20, size - 20) != NTFSGet32(entry) ||
             memcmp(entry, entry + mirror, size))
             return 0;
         last_id = id;

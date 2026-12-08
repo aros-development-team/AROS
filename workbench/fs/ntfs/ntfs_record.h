@@ -40,6 +40,10 @@ static inline void NTFSPut64(uint8_t *p, uint64_t value)
     NTFSPut32(p + 4, value >> 32);
 }
 
+uint32_t NTFSSecurityHash(const uint8_t *, uint32_t);
+int NTFSCompareFileNameValues(const uint8_t *, uint32_t, const uint8_t *, uint32_t);
+int NTFSOrderFileNames(uint8_t *, uint8_t *, uint32_t);
+
 enum NTFSRecordResult {
     NTFS_RECORD_OK,
     NTFS_RECORD_INVALID,

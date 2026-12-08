@@ -71,3 +71,74 @@ enum NTFSRecordResult NTFSEncodeRecord(void *record, void *disk_record, uint32_t
     }
     return NTFS_RECORD_OK;
 }
+
+
+uint32_t NTFSSecurityHash(const uint8_t *sd, uint32_t size)
+{
+    uint32_t hash = 0, offset;
+
+    for (offset = 0; size - offset >= 4; offset += 4)
+        hash = ((hash << 3) | (hash >> 29)) + NTFSGet32(sd + offset);
+    return hash;
+}
+
+int NTFSCompareFileNameValues(const uint8_t *a, uint32_t a_bytes, const uint8_t *b, uint32_t b_bytes)
+{
+    int order = memcmp(a, b, a_bytes < b_bytes ? a_bytes : b_bytes);
+
+    return order ? order : (a_bytes > b_bytes) - (a_bytes < b_bytes);
+}
+
+/* Order unnamed resident $FILE_NAME attributes by their value. Keep
+ * the instance IDs intact so open locks and directory cursors still
+ * refer to the same names. Scratch is disjoint from the decoded record. */
+int NTFSOrderFileNames(uint8_t *record, uint8_t *scratch, uint32_t bytes)
+{
+    uint32_t first, used, at, length, beginning = 0;
+
+    if (bytes < 48 || memcmp(record, "FILE", 4))
+        return 0;
+    first = NTFSGet16(record + 20);
+    used = NTFSGet32(record + 24);
+    if (first < 48 || (first & 7) || first >= used || used > bytes)
+        return 0;
+
+    for (at = first; used - at >= 4; at += length) {
+        const uint8_t *attr = record + at;
+        uint32_t type = NTFSGet32(attr), start, value, value_bytes;
+
+        if (type > 0x30)
+            return 1;
+        if (used - at < 24)
+            return 0;
+        length = NTFSGet32(attr + 4);
+        if (length < 24 || (length & 7) || length > used - at)
+            return 0;
+        if (type != 0x30) {
+            if (beginning)
+                return 0;
+            continue;
+        }
+        value = NTFSGet16(attr + 20);
+        value_bytes = NTFSGet32(attr + 16);
+        if (attr[8] || attr[9] || value < 24 || value > length ||
+            value_bytes < 66 || value_bytes > length - value)
+            return 0;
+        if (!beginning)
+            beginning = at;
+        for (start = beginning; start < at;) {
+            const uint8_t *earlier = record + start;
+
+            if (NTFSCompareFileNameValues(attr + value, value_bytes,
+                                          earlier + NTFSGet16(earlier + 20), NTFSGet32(earlier + 16)) < 0)
+                break;
+            start += NTFSGet32(earlier + 4);
+        }
+        if (start < at) {
+            memcpy(scratch, attr, length);
+            memmove(record + start + length, record + start, at - start);
+            memcpy(record + start, scratch, length);
+        }
+    }
+    return 0;
+}

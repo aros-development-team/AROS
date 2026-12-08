@@ -267,9 +267,11 @@ struct FSData {
     UQUAD                       upcase_sector;
     BOOL                        ascii_upcase;
     UQUAD                       journal_root_reserved;
+    ULONG                       journal_reclaimed_bitmap;
     ULONG                       journal_units;
     BOOL                        timestamps;
     BOOL                        utf8_names;
+    BOOL                        native_logging;
     BOOL                        journal_failed;
 
     ULONG			sectorsize;
@@ -297,6 +299,7 @@ struct FSData {
     UQUAD			total_sectors;
     UQUAD			used_sectors;
     struct NTFSCompressionCache *compressed;
+    struct NTFSLogReplay        *native_replay;
 };
 
 struct Globals {
