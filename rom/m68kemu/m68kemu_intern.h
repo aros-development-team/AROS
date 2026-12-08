@@ -196,6 +196,11 @@ struct M68KEmuContext
     ULONG   plane_depth;
     APTR    plane_screen;       /* struct Screen * (native) */
     struct M68KBitmapPlanes *bitmap_planes;  /* AllocBitMap planes shared with containment */
+    ULONG   pubscreen_list;     /* the program's copy of the public screen list */
+    UWORD   pubscreen_locks;    /* LockPubScreenList() calls not yet unlocked */
+    #define M68KEMU_MAX_PUBSCREEN_LOCKS 16
+    APTR    pubscreen_locked[M68KEMU_MAX_PUBSCREEN_LOCKS];  /* struct Screen * the copy holds a visitor lock on */
+    UWORD   num_pubscreen_locked;
 
     /* m68k Gadget <-> native copy (AddGList & co translate the list) */
     #define M68KEMU_MAX_GADGETS 256
@@ -551,6 +556,7 @@ void  m68k_watchdog_stop(struct M68KEmuContext *ctx);
 void  m68k_publish_screens(struct M68KEmuContext *ctx, ULONG ib, struct Library *native);
 void  m68k_own_rps_freed(struct M68KEmuContext *ctx, ULONG start, ULONG end);
 void  m68k_own_rps_cleanup(struct M68KEmuContext *ctx);
+void  m68k_pubscreen_list_release(struct M68KEmuContext *ctx);
 #ifdef __cplusplus
 }
 #endif
