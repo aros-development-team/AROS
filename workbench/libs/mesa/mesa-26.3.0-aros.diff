@@ -423,6 +423,94 @@ diff -ruN mesa-26.3.0/src/gallium/drivers/nouveau/nouveau_vp3_video.c mesa-26.3.
  #include <sys/stat.h>
  #include <stdio.h>
  #include <fcntl.h>
+diff -ruN mesa-26.3.0/src/gallium/drivers/nouveau/nv50/nv50_surface.c mesa-26.3.0.aros/src/gallium/drivers/nouveau/nv50/nv50_surface.c
+--- mesa-26.3.0/src/gallium/drivers/nouveau/nv50/nv50_surface.c	2026-12-08 16:44:05.231451435 +0000
++++ mesa-26.3.0.aros/src/gallium/drivers/nouveau/nv50/nv50_surface.c	2026-12-08 16:44:37.754817772 +0000
+@@ -287,20 +287,30 @@
+    struct nv50_context *nv50 = nv50_context(pipe);
+    struct nouveau_pushbuf *push = nv50->base.pushbuf;
+    struct nv50_miptree *mt = nv50_miptree(dst->texture);
+-   struct nv50_surface *sf = nv50_surface(dst);
++   struct pipe_surface *ps;
++   struct nv50_surface *sf;
+    struct nouveau_bo *bo = mt->base.bo;
+    unsigned z;
+ 
+    assert(dst->texture->target != PIPE_BUFFER);
+ 
++   /* dst is a surface template, not one of the driver's surfaces: build
++    * one, or its offset, size and layer count are read past the template */
++   ps = nv50_miptree_surface_new(pipe, dst->texture, dst);
++   if (!ps)
++      return;
++   sf = nv50_surface(ps);
++
+    BEGIN_NV04(push, NV50_3D(CLEAR_COLOR(0)), 4);
+    PUSH_DATAf(push, color->f[0]);
+    PUSH_DATAf(push, color->f[1]);
+    PUSH_DATAf(push, color->f[2]);
+    PUSH_DATAf(push, color->f[3]);
+ 
+-   if (!PUSH_SPACE_EX(push, 64 + sf->depth, 1, 0))
++   if (!PUSH_SPACE_EX(push, 64 + sf->depth, 1, 0)) {
++      nv50_surface_destroy(pipe, ps);
+       return;
++   }
+ 
+    PUSH_REF1(push, bo, mt->base.domain | NOUVEAU_BO_WR);
+ 
+@@ -363,6 +373,8 @@
+    }
+ 
+    nv50->dirty_3d |= NV50_NEW_3D_FRAMEBUFFER | NV50_NEW_3D_SCISSOR;
++
++   nv50_surface_destroy(pipe, ps);
+ }
+ 
+ static void
+@@ -378,12 +390,20 @@
+    struct nv50_context *nv50 = nv50_context(pipe);
+    struct nouveau_pushbuf *push = nv50->base.pushbuf;
+    struct nv50_miptree *mt = nv50_miptree(dst->texture);
+-   struct nv50_surface *sf = nv50_surface(dst);
++   struct pipe_surface *ps;
++   struct nv50_surface *sf;
+    struct nouveau_bo *bo = mt->base.bo;
+    uint32_t mode = 0;
+    unsigned z;
+ 
+    assert(dst->texture->target != PIPE_BUFFER);
++
++   /* dst is a surface template, not one of the driver's surfaces: build
++    * one, or its offset, size and layer count are read past the template */
++   ps = nv50_miptree_surface_new(pipe, dst->texture, dst);
++   if (!ps)
++      return;
++   sf = nv50_surface(ps);
+    assert(nouveau_bo_memtype(bo)); /* ZETA cannot be linear */
+ 
+    if (clear_flags & PIPE_CLEAR_DEPTH) {
+@@ -398,8 +418,10 @@
+       mode |= NV50_3D_CLEAR_BUFFERS_S;
+    }
+ 
+-   if (!PUSH_SPACE_EX(push, 64 + sf->depth, 1, 0))
++   if (!PUSH_SPACE_EX(push, 64 + sf->depth, 1, 0)) {
++      nv50_surface_destroy(pipe, ps);
+       return;
++   }
+ 
+    PUSH_REF1(push, bo, mt->base.domain | NOUVEAU_BO_WR);
+ 
+@@ -451,6 +473,8 @@
+    }
+ 
+    nv50->dirty_3d |= NV50_NEW_3D_FRAMEBUFFER | NV50_NEW_3D_SCISSOR;
++
++   nv50_surface_destroy(pipe, ps);
+ }
+ 
+ void
 diff -ruN mesa-26.3.0/src/gallium/drivers/nouveau/nv50/nv84_video.c mesa-26.3.0.aros/src/gallium/drivers/nouveau/nv50/nv84_video.c
 --- mesa-26.3.0/src/gallium/drivers/nouveau/nv50/nv84_video.c	2026-11-09 21:57:02.000000000 +0000
 +++ mesa-26.3.0.aros/src/gallium/drivers/nouveau/nv50/nv84_video.c	2026-12-07 12:28:42.028445387 +0000
@@ -461,6 +549,84 @@ diff -ruN mesa-26.3.0/src/gallium/drivers/nouveau/nv50/nv98_video_vp.c mesa-26.3
  
  #if NOUVEAU_VP3_DEBUG_FENCE
  static void dump_comm_vp(struct nouveau_vp3_decoder *dec, struct comm *comm, u32 comm_seq,
+diff -ruN mesa-26.3.0/src/gallium/drivers/nouveau/nvc0/nvc0_surface.c mesa-26.3.0.aros/src/gallium/drivers/nouveau/nvc0/nvc0_surface.c
+--- mesa-26.3.0/src/gallium/drivers/nouveau/nvc0/nvc0_surface.c	2026-12-08 16:44:05.225700335 +0000
++++ mesa-26.3.0.aros/src/gallium/drivers/nouveau/nvc0/nvc0_surface.c	2026-12-08 16:44:37.754138372 +0000
+@@ -295,14 +295,25 @@
+ {
+    struct nvc0_context *nvc0 = nvc0_context(pipe);
+    struct nouveau_pushbuf *push = nvc0->base.pushbuf;
+-   struct nv50_surface *sf = nv50_surface(dst);
+-   struct nv04_resource *res = nv04_resource(sf->base.texture);
++   struct pipe_surface *ps;
++   struct nv50_surface *sf;
++   struct nv04_resource *res;
+    unsigned z;
+ 
+    assert(dst->texture->target != PIPE_BUFFER);
+ 
+-   if (!PUSH_SPACE(push, 32 + sf->depth))
++   /* dst is a surface template, not one of the driver's surfaces: build
++    * one, or its offset, size and layer count are read past the template */
++   ps = nvc0_miptree_surface_new(pipe, dst->texture, dst);
++   if (!ps)
+       return;
++   sf = nv50_surface(ps);
++   res = nv04_resource(sf->base.texture);
++
++   if (!PUSH_SPACE(push, 32 + sf->depth)) {
++      nv50_surface_destroy(pipe, ps);
++      return;
++   }
+ 
+    PUSH_REF1 (push, res->bo, res->domain | NOUVEAU_BO_WR);
+ 
+@@ -367,6 +378,8 @@
+       IMMED_NVC0(push, NVC0_3D(COND_MODE), nvc0->cond_condmode);
+ 
+    nvc0->dirty_3d |= NVC0_NEW_3D_FRAMEBUFFER;
++
++   nv50_surface_destroy(pipe, ps);
+ }
+ 
+ static void
+@@ -632,15 +645,25 @@
+    struct nvc0_context *nvc0 = nvc0_context(pipe);
+    struct nouveau_pushbuf *push = nvc0->base.pushbuf;
+    struct nv50_miptree *mt = nv50_miptree(dst->texture);
+-   struct nv50_surface *sf = nv50_surface(dst);
++   struct pipe_surface *ps;
++   struct nv50_surface *sf;
+    uint32_t mode = 0;
+    int unk = mt->base.base.target == PIPE_TEXTURE_2D;
+    unsigned z;
+ 
+    assert(dst->texture->target != PIPE_BUFFER);
+ 
+-   if (!PUSH_SPACE(push, 32 + sf->depth))
++   /* dst is a surface template, not one of the driver's surfaces: build
++    * one, or its offset, size and layer count are read past the template */
++   ps = nvc0_miptree_surface_new(pipe, dst->texture, dst);
++   if (!ps)
+       return;
++   sf = nv50_surface(ps);
++
++   if (!PUSH_SPACE(push, 32 + sf->depth)) {
++      nv50_surface_destroy(pipe, ps);
++      return;
++   }
+ 
+    PUSH_REF1 (push, mt->base.bo, mt->base.domain | NOUVEAU_BO_WR);
+ 
+@@ -689,6 +712,8 @@
+       IMMED_NVC0(push, NVC0_3D(COND_MODE), nvc0->cond_condmode);
+ 
+    nvc0->dirty_3d |= NVC0_NEW_3D_FRAMEBUFFER;
++
++   nv50_surface_destroy(pipe, ps);
+ }
+ 
+ void
 diff -ruN mesa-26.3.0/src/gallium/drivers/nouveau/nvc0/nvc0_video_vp.c mesa-26.3.0.aros/src/gallium/drivers/nouveau/nvc0/nvc0_video_vp.c
 --- mesa-26.3.0/src/gallium/drivers/nouveau/nvc0/nvc0_video_vp.c	2026-11-09 21:57:02.000000000 +0000
 +++ mesa-26.3.0.aros/src/gallium/drivers/nouveau/nvc0/nvc0_video_vp.c	2026-12-07 12:28:42.028560087 +0000
