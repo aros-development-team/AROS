@@ -9,28 +9,6 @@
 #include <proto/exec.h>
 #include "dwmac_unit_hw.h"
 
-/*
- * Cache maintenance for the non-coherent engine (see dwmac.h). The exec
- * calls are the platform's: Zicbom clean/flush on the Titan, fences where
- * the caches are coherent anyway.
- *   DWMAC_TO_DEVICE: the CPU wrote it, push it out (clean).
- *   DWMAC_FROM_DEVICE: the engine wrote it, drop the CPU's copy (flush of
- *   a line the CPU never dirtied = invalidate; descriptors are cleaned
- *   right after every CPU write, so theirs are never dirty here).
- */
-static inline void DWMAC_TO_DEVICE(APTR addr, ULONG len)
-{
-    ULONG l = len;
-
-    CachePreDMA(addr, &l, DMA_ReadFromRAM);
-}
-static inline void DWMAC_FROM_DEVICE(APTR addr, ULONG len)
-{
-    ULONG l = len;
-
-    CachePostDMA(addr, &l, 0);
-}
-
 static void dwmac45_init_rings(struct DWMACUnit *unit)
 {
     struct dwmac_hw *hw = unit->dwu_HW;
@@ -324,7 +302,7 @@ static void dwmac45_start(struct DWMACUnit *unit)
                 (ULONG)(IPTR)DWMAC_RXD(unit, DWMAC_RXDESC - 1));
 }
 
-static void dwmac45_stop(struct DWMACUnit *unit)
+static BOOL dwmac45_stop(struct DWMACUnit *unit)
 {
     struct dwmac_hw *hw = unit->dwu_HW;
 
@@ -338,10 +316,16 @@ static void dwmac45_stop(struct DWMACUnit *unit)
     DWMAC_Write(hw, DWMAC_MAC_CONFIG,
                 DWMAC_Read(hw, DWMAC_MAC_CONFIG) &
                 ~(DWMAC_CONFIG_TE | DWMAC_CONFIG_RE));
+    return TRUE;
 }
 
 const struct DWMACUnitOps DWMAC_GMAC45_Ops =
 {
+    .tx_count = DWMAC_TXDESC,
+    .rx_count = DWMAC_RXDESC,
+    .desc_stride = DWMAC_DESC_STRIDE,
+    .dma_memf = MEMF_PUBLIC | MEMF_CLEAR,
+    .max_mtu = DWMAC_MAX_MTU,
     .probe = dwmac45_probe,
     .init_rings = dwmac45_init_rings,
     .rx_process = dwmac45_rx_process,

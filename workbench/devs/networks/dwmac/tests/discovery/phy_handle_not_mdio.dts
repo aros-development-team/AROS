@@ -1,0 +1,6 @@
+/dts-v1/;
+/include/ "p4_base.dtsi"
+
+/ {
+    ethernet@50098000 { phy-handle = <&clock>; };
+};
