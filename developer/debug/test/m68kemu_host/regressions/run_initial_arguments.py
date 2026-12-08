@@ -13,6 +13,8 @@ import shlex
 import subprocess  # nosec B404 - this developer test runs a selected compiler
 import tempfile
 
+from run_lock_boundary import file_record
+
 
 def extract_function(path, name):
     source = path.read_text()
@@ -83,9 +85,12 @@ def prepare(source, output):
     assert not userdata or userdata == ['88'], userdata
     constants.append('#define M68K_TC_USERDATA 88')
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
+    (output / 'file-record.inc').write_text(file_record(header))
     has_helper = bool(re.search(r'^void m68k_process_streams\(', shadow.read_text(), re.M))
-    body = (extract_function(runtime, 'm68k_bptr_out') + '\n' +
-            extract_function(runtime, 'm68k_bptr_in'))
+    handles = ['m68k_bptr_out', 'm68k_bptr_in']
+    if 'ULONG m68k_fh_stream(' in runtime.read_text():
+        handles.append('m68k_fh_stream')
+    body = '\n'.join(extract_function(runtime, name) for name in handles)
     if has_helper:
         body += '\n' + extract_function(shadow, 'm68k_process_streams')
     (output / 'handles.inc').write_text(body)
@@ -105,7 +110,7 @@ def prepare(source, output):
         source_inputs={str(p): sha(p) for p in (header, offsets, shadow, launch, thunks,
                                                  runtime, layouts, *native)},
         has_stream_helper=has_helper,
-        actual_functions=['m68k_bptr_out', 'm68k_bptr_in', 'setup_and_execute', 'm68k_process_of'] +
+        actual_functions=handles + ['setup_and_execute', 'm68k_process_of'] +
                          (['m68k_process_streams'] if has_helper else []),
         actual_initializer='Complete Override ThisTask compound block of shadow_init_execbase',
         generated={p.name: sha(p) for p in output.glob('*.inc')},

@@ -144,6 +144,15 @@ struct M68KTaskState {
 #define M68KEMU_RP_SEEN_MAX 16
 #endif
 
+/* the mapping record of an Open() FileHandle (m68kemu_intern.h) */
+struct M68KFileHandle
+{
+    struct M68KFileHandle *next;
+    BPTR native;
+    ULONG guest, token;
+    BOOL busy;
+};
+
 struct M68KHeapRegion {
     ULONG start;
     ULONG end;
@@ -173,6 +182,7 @@ struct M68KEmuContext {
     UWORD num_port_twins;   /* port twins are not under test here */
     BPTR *handles;
     ULONG num_handles;
+    struct M68KFileHandle *files;
     UWORD num_gobjs;
     BOOL low_guard;
     BOOL trace_calls;

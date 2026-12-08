@@ -21,11 +21,13 @@ struct M68KTaskState { int fixture_dummy; };
 struct Node { int ln_Type; };
 struct List { int fixture_dummy; };
 struct M68KPen { struct ColorMap *cm; ULONG pen, count; };
+struct M68KFileHandle { struct M68KFileHandle *next; };
 #include "release_pens_defs.inc"
 
 struct M68KEmuContext {
     struct M68KPen pens[M68KEMU_MAX_PENS];
     ULONG num_pens;
+    struct M68KFileHandle *files;
     struct M68KTaskState tasks[1], orphan;
     struct List more_tasks, gfx_owned;
     UWORD num_notify;

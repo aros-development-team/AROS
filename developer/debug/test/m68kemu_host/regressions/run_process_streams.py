@@ -13,6 +13,8 @@ import shlex
 import subprocess  # nosec B404 - this developer test runs a selected compiler
 import tempfile
 
+from run_lock_boundary import file_record
+
 
 def extract_function(path, name):
     source = path.read_text()
@@ -143,13 +145,19 @@ def prepare(source, output):
                   '#define API_SELECT_OUT ' + selectors[1],
                   '#define HAVE_PROCESS_FORGET ' + ('1' if has_forget else '0')]
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
+    (output / 'file-record.inc').write_text(file_record(header))
     registry = ['shadow_register', 'shadow_lookup', 'shadow_remove']
     (output / 'registry.inc').write_text('\n'.join(
         extract_function(thunks, name) for name in registry))
     shadow_source = shadow.read_text()
     has_helper = bool(re.search(r'^void m68k_process_streams\(', shadow_source, re.M))
     has_selected = bool(re.search(r'^void m68k_process_stream_selected\(', shadow_source, re.M))
+    runtime_text = runtime.read_text()
     handles = ['m68k_bptr_out', 'm68k_bptr_in', 'm68k_bptr_drop']
+    if 'BPTR m68k_fh_in(' in runtime_text:
+        handles += ['fh_refused_line', 'm68k_fh_in']
+    if 'ULONG m68k_fh_stream(' in runtime_text:
+        handles.append('m68k_fh_stream')
     body = '\n'.join(extract_function(runtime, name) for name in handles)
     if has_helper:
         body += '\n' + extract_function(shadow, 'm68k_process_streams')

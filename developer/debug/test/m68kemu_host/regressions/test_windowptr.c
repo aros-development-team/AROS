@@ -176,6 +176,10 @@ static BPTR m68k_lock_read(struct M68KEmuContext *ctx, ULONG v, BOOL *ok) { (voi
 static void m68k_lock_read_refused(struct M68KEmuContext *ctx, ULONG v, const char *what) { (void)ctx; (void)v; (void)what; abort(); }
 static BPTR DupLock(BPTR lock) { (void)lock; abort(); }
 static void UnLock(BPTR lock) { (void)lock; abort(); }
+#if HAVE_FH_IN
+static BPTR m68k_fh_in(struct M68KEmuContext *ctx, ULONG v, const char *what)
+{ (void)ctx; (void)v; (void)what; abort(); }
+#endif
 static LONG GetSegListInfo(BPTR seg, struct TagItem *tags) { (void)seg; (void)tags; abort(); }
 static ULONG M68KEmu_LoadHunks(struct M68KEmuContext *ctx, BPTR seg) { (void)ctx; (void)seg; abort(); }
 static void M68KEmu_FreeHunks(struct M68KEmuContext *ctx, ULONG addr) { (void)ctx; (void)addr; abort(); }

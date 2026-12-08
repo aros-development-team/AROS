@@ -118,7 +118,7 @@ void m68k_task_stack(struct M68KEmuContext *ctx, ULONG mtask, struct Task *task)
     m68k_write32(ctx, mtask + 62, ts && ts->stk_upper ? ts->stk_upper : ctx->stack_top);      /* tc_SPUpper */
 }
 
-/* Process streams are native BPTR handles, not containment pointers. Each
+/* Process streams use the same handles as Input() and Output(). Each
    field is written when the guest Process is first seen, and again only
    when what was written no longer stands for the native stream: the
    stream is another one, or it has another handle now. Otherwise the
@@ -145,7 +145,7 @@ void m68k_process_streams(struct M68KEmuContext *ctx, ULONG mproc, struct Task *
     native[2] = proc->pr_CES;
     for (int i = 0; i < 3; i++)
     {
-        ULONG handle = m68k_bptr_out(ctx, native[i]);
+        ULONG handle = m68k_fh_stream(ctx, native[i]);
 
         if (ctx->shadow_map[e].streams_valid &&
             ctx->shadow_map[e].stream_native[i] == native[i] &&
@@ -197,7 +197,7 @@ void m68k_process_stream_selected(struct M68KEmuContext *ctx, ULONG mproc, struc
 
     if (!mproc || !task || task->tc_Node.ln_Type != NT_PROCESS || which < 0 || which > 1)
         return;
-    handle = m68k_bptr_out(ctx, stream);
+    handle = m68k_fh_stream(ctx, stream);
     for (UWORD e = 0; e < ctx->num_shadows; e++)
         if (ctx->shadow_map[e].m68k_addr == mproc)
         {

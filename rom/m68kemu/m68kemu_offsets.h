@@ -20,6 +20,9 @@
 #define M68K_WIN_FLAGS_SYNC         148  /* Flags as the emulator last wrote them to the shadow */
 #define M68K_SIZEOF_SCREEN          346
 #define M68K_SIZEOF_MSGPORT         34
+#define M68K_SIZEOF_MESSAGE         20
+#define M68K_SIZEOF_FILEHANDLE      44
+#define M68K_SIZEOF_DOSPACKET       48
 #define M68K_SIZEOF_RASTPORT        100
 #define M68K_SIZEOF_LIBRARY         34
 #define M68K_SIZEOF_EXECBASE        632
@@ -31,6 +34,19 @@
 #define M68K_SIZEOF_INTUIMESSAGE    52
 #define M68K_SIZEOF_NODE            14
 #define M68K_SIZEOF_RESIDENT        26
+
+/* 68k FileHandle and DosPacket fields used for file I/O packets. */
+#define M68K_FH_PORT                 4
+#define M68K_FH_TYPE                 8
+#define M68K_FH_ARG1                36
+#define M68K_DP_LINK                 0
+#define M68K_DP_PORT                 4
+#define M68K_DP_TYPE                 8
+#define M68K_DP_RES1                12
+#define M68K_DP_RES2                16
+#define M68K_DP_ARG1                20
+#define M68K_DP_ARG2                24
+#define M68K_DP_ARG3                28
 
 /* ── Task struct offsets (m68k) ──────────────────────────────────── */
 

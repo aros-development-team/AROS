@@ -86,8 +86,11 @@ struct M68KStructLayout { int unused; };
 #define BADDR(b) ((APTR)((IPTR)(b) << 2))
 #define THUNK_D(n) M68KEmu_GetD(cpu, n)
 
+#include "file-record.inc"
+
 struct M68KEmuContext
 {
+    struct M68KFileHandle *files;
     UBYTE *mem;
     ULONG mem_size;
     ULONG pc_ring[512];

@@ -72,6 +72,7 @@ struct M68KGuestSeg { ULONG entry; };
 #define NT_PROCESS 13
 #define PRF_FREECURRDIR (1L << 2)
 #define ERROR_INVALID_LOCK 211
+#define ERROR_NO_FREE_STORE 103
 #define TAG_DONE 0UL
 #define NP_Dummy (0x80000000UL + 1000)
 #define NP_Seglist (NP_Dummy + 1)
@@ -100,6 +101,15 @@ struct M68KGuestSeg { ULONG entry; };
 #define MKBADDR(p) ((BPTR)(IPTR)(p) >> 2)
 #define THUNK_D(n) M68KEmu_GetD(cpu, n)
 
+/* the mapping record of an Open() FileHandle (m68kemu_intern.h) */
+struct M68KFileHandle
+{
+    struct M68KFileHandle *next;
+    BPTR native;
+    ULONG guest, token;
+    BOOL busy;
+};
+
 struct M68KEmuContext
 {
     UBYTE *mem;
@@ -108,11 +118,13 @@ struct M68KEmuContext
     ULONG pc_ring_pos;
     BPTR *handles;
     ULONG num_handles;
+    struct M68KFileHandle *files;
     UBYTE handle_lock[M68KEMU_MAX_HANDLES];
     UWORD handle_owned[M68KEMU_MAX_HANDLES];   /* used by the tree that counts holds */
     UBYTE handle_lent[M68KEMU_MAX_HANDLES];
     BOOL lock_refused_said;
     BOOL lock_read_refused_said;
+    BOOL fh_refused_said;
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[4];
     UWORD num_shadows;
     APTR emu_task;
@@ -366,6 +378,20 @@ static BOOL m68k_lock_in_use(struct M68KEmuContext *c, BPTR b, BOOL taken) { (vo
 #include "runtime.inc"
 static void m68k_process_curdir_selected(struct M68KEmuContext *ctx, struct Task *task, BPTR lock)
 { (void)ctx; (void)task; (void)lock; }
+/* The FileHandle that Open() builds in program memory is checked by the
+   filehandle packets regression. Here a file keeps a table handle, as an
+   OpenFromLock() one does, so the counts below are about locks only. */
+static ULONG m68k_fh_project(struct M68KEmuContext *c, BPTR native)
+{
+    return m68k_bptr_out(c, native);
+}
+static BOOL m68k_fh_close(struct M68KEmuContext *c, ULONG handle)
+{
+    BPTR fh = m68k_bptr_in(c, handle);
+
+    m68k_bptr_drop(c, handle);
+    return Close(fh);
+}
 #include "thunks.inc"
 #include "gen.inc"
 #include "tasks.inc"

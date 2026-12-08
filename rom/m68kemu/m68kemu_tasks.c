@@ -1182,6 +1182,107 @@ void m68k_deliver(struct M68KEmuContext *ctx, ULONG mport, ULONG mmsg, UBYTE typ
     }
 }
 
+static BOOL fh_reply_port_valid(struct M68KEmuContext *ctx, ULONG port, ULONG msg)
+{
+    ULONG pred;
+
+    if (port == ctx->file_port || (port & 1) ||
+        !m68k_in_mem(ctx, port, M68K_SIZEOF_MSGPORT) ||
+        m68k_guest_write_guarded(ctx, port, M68K_SIZEOF_MSGPORT))
+        return FALSE;
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == port)
+        {
+            const struct M68KStructLayout *layout = shadow_find_layout("MsgPort");
+
+            return ctx->shadow_map[i].native_ptr &&
+                (ctx->shadow_map[i].type == 4 ||    /* Intuition UserPort */
+                 (layout && ctx->shadow_map[i].type == layout->shadow_type));
+        }
+    pred = m68k_read32(ctx, port + MP_LIST + 8);
+    return pred != msg && !(pred & 1) && m68k_in_mem(ctx, pred, 4) &&
+           m68k_write_allowed(ctx, pred) &&
+        m68k_read32(ctx, pred) == port + MP_LIST + 4;
+}
+
+/* The caller owns the packet, buffer and reply port until it receives the
+   message again. Native I/O completes on this task, with the other 68k
+   tasks free to run meanwhile. */
+BOOL m68k_fh_putmsg(struct M68KEmuContext *ctx, ULONG port, ULONG msg)
+{
+    struct M68KFileHandle *file;
+    ULONG packet, reply, token, arg2;
+    LONG action, arg3, res1 = -1, res2;
+    BOOL transfer;
+
+    if (!port || port != ctx->file_port)
+        return FALSE;
+    if ((msg & 1) || !m68k_in_mem(ctx, msg, M68K_SIZEOF_MESSAGE) ||
+        m68k_guest_write_guarded(ctx, msg, M68K_SIZEOF_MESSAGE))
+        return TRUE;
+    packet = m68k_read32(ctx, msg + 10);   /* mn_Node.ln_Name */
+    if ((packet & 1) || !m68k_in_mem(ctx, packet, M68K_SIZEOF_DOSPACKET) ||
+        m68k_guest_write_guarded(ctx, packet, M68K_SIZEOF_DOSPACKET) ||
+        (packet < msg + M68K_SIZEOF_MESSAGE && msg < packet + M68K_SIZEOF_DOSPACKET) ||
+        m68k_read32(ctx, packet + M68K_DP_LINK) != msg)
+        return TRUE;
+    reply = m68k_read32(ctx, packet + M68K_DP_PORT);
+    if (!fh_reply_port_valid(ctx, reply, msg))
+        return TRUE;
+
+    action = (LONG)m68k_read32(ctx, packet + M68K_DP_TYPE);
+    token = m68k_read32(ctx, packet + M68K_DP_ARG1);
+    arg2 = m68k_read32(ctx, packet + M68K_DP_ARG2);
+    arg3 = (LONG)m68k_read32(ctx, packet + M68K_DP_ARG3);
+    transfer = action == ACTION_READ || action == ACTION_WRITE;
+    for (file = ctx->files; file && file->token != token; file = file->next)
+        ;
+
+    if (!transfer && action != ACTION_SEEK && action != ACTION_SET_FILE_SIZE)
+    {
+        res1 = DOSFALSE;
+        res2 = ERROR_ACTION_NOT_KNOWN;
+    }
+    else if (!file)
+        res2 = ERROR_INVALID_LOCK;
+    else if (file->busy)
+        res2 = ERROR_OBJECT_IN_USE;
+    else if (transfer && (arg3 < 0 ||
+             (arg3 && (!m68k_in_mem(ctx, arg2, arg3) ||
+                       (action == ACTION_READ && m68k_guest_write_guarded(ctx, arg2, arg3))))))
+        res2 = ERROR_BAD_NUMBER;
+    else if (transfer && !arg3)
+        res1 = res2 = 0;
+    else
+    {
+        LONG saved_err = IoErr();
+        BPTR native = file->native;
+
+        file->busy = TRUE;
+        m68k_gil_release(ctx);
+        SetIoErr(0);
+        switch (action)
+        {
+        case ACTION_READ:  res1 = Read(native, ctx->mem + arg2, arg3); break;
+        case ACTION_WRITE: res1 = Write(native, ctx->mem + arg2, arg3); break;
+        case ACTION_SEEK:  res1 = Seek(native, (LONG)arg2, arg3); break;
+        case ACTION_SET_FILE_SIZE:
+            res1 = SetFileSize(native, (LONG)arg2, arg3);
+            break;
+        }
+        res2 = IoErr();
+        SetIoErr(saved_err);
+        m68k_gil_obtain(ctx);
+        file->busy = FALSE;
+    }
+    m68k_write32(ctx, packet + M68K_DP_RES1, (ULONG)res1);
+    m68k_write32(ctx, packet + M68K_DP_RES2, (ULONG)res2);
+    m68k_write32(ctx, packet + M68K_DP_PORT, port);
+    if (fh_reply_port_valid(ctx, reply, msg))
+        m68k_deliver(ctx, reply, msg, NT_REPLYMSG);
+    return TRUE;
+}
+
 /* a native message from a native port: the program's own, if it came in a carrier */
 ULONG m68k_msg_from_native(struct M68KEmuContext *ctx, struct Message *m)
 {
@@ -1686,7 +1787,7 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
         case NP_Input:
         case NP_Output:
         case NP_Error:
-            t[n].ti_Tag = tag; t[n++].ti_Data = (IPTR)m68k_bptr_in(ctx, data);
+            t[n].ti_Tag = tag; t[n++].ti_Data = (IPTR)m68k_fh_in(ctx, data, "CreateNewProc");
             break;
         case NP_CurrentDir:
         case NP_HomeDir:

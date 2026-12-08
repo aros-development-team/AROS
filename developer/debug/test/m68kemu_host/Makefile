@@ -213,6 +213,30 @@ test-lock-handle-count-sanitize:
 
 .PHONY: test-lock-handle-count test-lock-handle-count-sanitize
 
+# Projected FileHandles and StandardPackets sent through Exec PutMsg.
+FILEHANDLE_PACKETS_ARGS ?=
+test: test-filehandle-packets
+
+test-filehandle-packets:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_filehandle_packets.py" --cc "$(CC)" $(FILEHANDLE_PACKETS_ARGS)
+
+test-filehandle-packets-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_filehandle_packets.py" --cc "$(CC)" --sanitize $(FILEHANDLE_PACKETS_ARGS)
+
+.PHONY: test-filehandle-packets test-filehandle-packets-sanitize
+
+# Stale FileHandle BPTRs after Close() never reach native DOS as guest memory.
+FILEHANDLE_STALE_ARGS ?=
+test: test-filehandle-stale test-filehandle-stale-sanitize
+
+test-filehandle-stale:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_filehandle_stale.py" --cc "$(CC)" $(FILEHANDLE_STALE_ARGS)
+
+test-filehandle-stale-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_filehandle_stale.py" --cc "$(CC)" --sanitize $(FILEHANDLE_STALE_ARGS)
+
+.PHONY: test-filehandle-stale test-filehandle-stale-sanitize
+
 # Exec ports, I/O requests, tasks, CopyMem and NewMinList: ordinary fixture in test, sanitizer optional.
 EXEC_PORTS_ARGS ?=
 test: test-exec-ports

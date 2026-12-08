@@ -13,6 +13,8 @@ import shlex
 import subprocess  # nosec B404 - this developer test runs a selected compiler
 import tempfile
 
+from run_lock_boundary import file_record
+
 
 def extract_function(path, name):
     source = path.read_text()
@@ -114,6 +116,7 @@ def prepare(source, output):
         elif name == 'HIDD_BM_PAD_MAGIC':
             constants.append('#define HIDD_BM_PAD_MAGIC 0x6148')
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
+    (output / 'file-record.inc').write_text(file_record(header))
     layout_source = layouts.read_text()
     field_lines = layout_source.splitlines(keepends=True)
     field_macros = []

@@ -21,6 +21,7 @@ typedef uint8_t UBYTE;
 typedef void *APTR;
 typedef uintptr_t IPTR;
 typedef uintptr_t BPTR;
+typedef int BOOL;
 #define BNULL ((BPTR)0)
 #define MKBADDR(a) ((BPTR)(a))
 #define MEMF_CLEAR 1
@@ -33,8 +34,11 @@ struct M68KShadowEntry
     void *native_ptr;
 };
 
+#include "file-record.inc"
+
 struct M68KEmuContext
 {
+    struct M68KFileHandle *files;
     UBYTE *mem;
     ULONG mem_size;
     BPTR *handles;

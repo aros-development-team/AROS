@@ -6,6 +6,7 @@
 */
 
 #include <exec/types.h>
+#include <exec/memory.h>
 #include <exec/ports.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
@@ -430,6 +431,9 @@ BPTR m68k_bptr_in(struct M68KEmuContext *ctx, ULONG v)
 {
     if (v == 0)
         return BNULL;
+    for (struct M68KFileHandle *file = ctx->files; file; file = file->next)
+        if ((file->guest >> 2) == v)
+            return file->native;
     if (v >= M68KEMU_HANDLE_BASE && v < M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4)
     {
         ULONG i = (v - M68KEMU_HANDLE_BASE) / 4;
@@ -466,6 +470,149 @@ void m68k_bptr_drop(struct M68KEmuContext *ctx, ULONG v)
             ctx->handle_lock[i] = 0;
         }
     }
+}
+
+/* One line per context for a refused file handle value: the value as the
+   program gave it, the caller and why; no native address. */
+static void fh_refused_line(struct M68KEmuContext *ctx, ULONG v, const char *what)
+{
+    ULONG i = (v - M68KEMU_HANDLE_BASE) / 4;
+    BOOL handle = v >= M68KEMU_HANDLE_BASE &&
+                  v < M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4 &&
+                  !((v - M68KEMU_HANDLE_BASE) & 3);
+
+    if (ctx->fh_refused_said)
+        return;
+    ctx->fh_refused_said = TRUE;
+    m68k_log(ctx, "%s(%08lx) from %08lx: %s; not passed to native code",
+             what, (unsigned long)v,
+             (unsigned long)ctx->pc_ring[(ctx->pc_ring_pos - 2) & 511],
+             !handle ? "not a live file handle"
+             : (!ctx->handles || i >= ctx->num_handles || ctx->handles[i] == BNULL)
+                 ? "a released or unused handle"
+                 : "a lock handle");
+}
+
+/* The native FileHandle behind a value the program gives to DOS:
+   NULL stays NULL; otherwise only a live Open() projection in ctx->files
+   or a live non-lock handle in the handle range (borrowed streams,
+   OpenFromLock). Anything else (including a closed FileHandle BPTR in
+   program memory, an arbitrary guest address, a released handle or a lock
+   handle) is logged once per context and becomes BNULL. */
+BPTR m68k_fh_in(struct M68KEmuContext *ctx, ULONG v, const char *what)
+{
+    if (v == 0)
+        return BNULL;
+    for (struct M68KFileHandle *file = ctx->files; file; file = file->next)
+        if ((file->guest >> 2) == v)
+            return file->native;
+    if (v >= M68KEMU_HANDLE_BASE &&
+        v < M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4 &&
+        !((v - M68KEMU_HANDLE_BASE) & 3))
+    {
+        ULONG i = (v - M68KEMU_HANDLE_BASE) / 4;
+
+        if (ctx->handles && i < ctx->num_handles &&
+            ctx->handles[i] != BNULL && !ctx->handle_lock[i])
+            return ctx->handles[i];
+    }
+    fh_refused_line(ctx, v, what);
+    return BNULL;
+}
+
+/* Files returned by Open() have their own mapping. Locks, seglists, and
+   other native objects keep using the opaque BPTR table above. */
+ULONG m68k_fh_project(struct M68KEmuContext *ctx, BPTR native)
+{
+    struct M68KFileHandle *file;
+
+    if (ctx->file_token == ~(ULONG)0 ||
+        !(file = AllocVec(sizeof(*file), MEMF_CLEAR)))
+        return 0;
+    file->guest = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_FILEHANDLE, MEMF_CLEAR);
+    if (file->guest && !ctx->file_port)
+    {
+        ULONG port = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_MSGPORT, MEMF_CLEAR);
+
+        if (port)
+        {
+            /* An idle guest port. PutMsg dispatches it directly. */
+            ctx->mem[port + 8] = NT_MSGPORT;
+            ctx->mem[port + 14] = PA_IGNORE;
+            m68k_write32(ctx, port + 20, port + 24);
+            m68k_write32(ctx, port + 28, port + 20);
+            ctx->file_port = port;
+        }
+    }
+    if (!file->guest || !ctx->file_port)
+    {
+        if (file->guest)
+            M68KEmu_HeapFree(ctx, file->guest, M68K_SIZEOF_FILEHANDLE);
+        FreeVec(file);
+        return 0;
+    }
+    file->native = native;
+    file->token = ++ctx->file_token;
+    m68k_write32(ctx, file->guest + M68K_FH_PORT, IsInteractive(native));
+    m68k_write32(ctx, file->guest + M68K_FH_TYPE, ctx->file_port);
+    m68k_write32(ctx, file->guest + M68K_FH_ARG1, file->token);
+    file->next = ctx->files;
+    ctx->files = file;
+    return file->guest >> 2;
+}
+
+/* Streams borrowed from DOS keep their opaque handles. A stream selected
+   from one of our Open() handles keeps that handle's identity. */
+ULONG m68k_fh_stream(struct M68KEmuContext *ctx, BPTR native)
+{
+    for (struct M68KFileHandle *file = ctx->files; file; file = file->next)
+        if (file->native == native)
+            return file->guest >> 2;
+    return m68k_bptr_out(ctx, native);
+}
+
+BOOL m68k_fh_close(struct M68KEmuContext *ctx, ULONG handle)
+{
+    BPTR native = m68k_fh_in(ctx, handle, "Close");
+    struct M68KFileHandle **link = &ctx->files;
+
+    /* Close accepts live projections, opaque file handles and BNULL.
+       An ordinary guest BPTR from the shared translator is not a file. */
+    if (handle && !native)
+    {
+        SetIoErr(ERROR_INVALID_LOCK);
+        return DOSFALSE;
+    }
+    if (native)
+    {
+        if (handle < M68KEMU_HANDLE_BASE)
+            while (*link && ((*link)->guest >> 2) != handle)
+                link = &(*link)->next;
+        else
+            while (*link && (*link)->native != native)
+                link = &(*link)->next;
+    }
+    if (native && *link)
+    {
+        struct M68KFileHandle *file = *link;
+
+        if (file->busy)
+        {
+            SetIoErr(ERROR_OBJECT_IN_USE);
+            return DOSFALSE;
+        }
+        *link = file->next;
+        memset(ctx->mem + file->guest, 0, M68K_SIZEOF_FILEHANDLE);
+        M68KEmu_HeapFree(ctx, file->guest, M68K_SIZEOF_FILEHANDLE);
+        FreeVec(file);
+    }
+    for (ULONG i = 0; native && ctx->handles && i < ctx->num_handles; i++)
+        if (ctx->handles[i] == native && !ctx->handle_lock[i])
+        {
+            m68k_bptr_drop(ctx, M68KEMU_HANDLE_BASE + i * 4);
+            break;
+        }
+    return Close(native);
 }
 
 /* the last library calls (M68KEMU_TRACE=end), string compares only counted:

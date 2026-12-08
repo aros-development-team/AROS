@@ -2225,6 +2225,27 @@ fixture uses opaque tokens and mock native locks and ports.
 Sanitized runs disable leak detection by default. `ASAN_OPTIONS` can
 override it.
 
+## FileHandle packets
+
+```sh
+make -C developer/debug/test/m68kemu_host test-filehandle-packets
+make -C developer/debug/test/m68kemu_host test-filehandle-packets-sanitize
+```
+
+The fixture uses the installed DOS and Exec thunks with recording
+native calls. It checks read, write, seek and resize packets, guest and native
+reply ports, caller IoErr, malformed pointers, and a second task attempting
+Close during I/O. It reuses the guest block as ordinary memory and exercises
+the old packet token again after a later Open, including when that Open
+receives the same BPTR. It also checks SYS_Output for a shell and the
+original program's Input and Output. The child projection fixture checks
+NP_Input.
+
+Pass `--source-root /path/to/AROS` to select the source tree. With master the
+first new assertion is the Open result's guest FileHandle address. Use
+`--prepare-only --build-dir /tmp/filehandle-packets` to extract sources
+without compiling.
+
 ## Custom chip and CIA bus parity
 
 Run from the repository root.

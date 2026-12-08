@@ -223,6 +223,30 @@ LOCK_CONSUME_ARGS = {
     "AssignAddToList": "arg_lock",
 }
 
+# DOS functions whose BPTR argument is a FileHandle (not a lock or seglist)
+FH_IN_ARGS = {
+    "WaitForChar": "file",
+    "IsInteractive": "file",
+    "LockRecord": "fh",
+    "UnLockRecord": "fh",
+    "SelectInput": "fh",
+    "SelectOutput": "fh",
+    "FGetC": "file",
+    "FPutC": "file",
+    "UnGetC": "file",
+    "FRead": "fh",
+    "FWrite": "fh",
+    "FGets": "fh",
+    "Flush": "file",
+    "SetVBuf": "file",
+    "DupLockFromFH": "lock",
+    "ParentOfFH": "fh",
+    "ExamineFH": "fh",
+    "NameFromFH": "fh",
+    "SetMode": "fh",
+    "SetFileSize": "file",
+}
+
 # ── D-register args that are pointers (fallback when no proto info) ──
 DPTR_OVERRIDES = {
     "Open": {"d1"}, "DeleteFile": {"d1"}, "Rename": {"d1", "d2"},
@@ -471,7 +495,7 @@ def get_func_properties(funcname, proto):
     return is_void, shadow_ret, bptr_ret, ptr_ret
 
 
-def gen_typed_param(ctype, arg, rtype, rnum, sname):
+def gen_typed_param(funcname, ctype, arg, rtype, rnum, sname):
     """Generate C code line for typed parameter."""
     if ctype == "shadow":
         if sname == "RastPort":
@@ -482,6 +506,12 @@ def gen_typed_param(ctype, arg, rtype, rnum, sname):
         return None, False
     if ctype == "bptr":
         macro = f"THUNK_A({rnum})" if rtype == "a" else f"THUNK_D({rnum})"
+        if FH_IN_ARGS.get(funcname) == arg:
+            return f'    BPTR arg_{arg} = m68k_fh_in(ctx, {macro}, "{funcname}");', False
+        if funcname == "ChangeMode" and arg == "object":
+            return (f'    BPTR arg_{arg} = arg_type == CHANGE_FH '
+                    f'? m68k_fh_in(ctx, {macro}, "{funcname}") '
+                    f': m68k_bptr_in(ctx, {macro});'), False
         return f"    BPTR arg_{arg} = m68k_bptr_in(ctx, {macro});", False
     if ctype == "taglist":
         return f"    struct TagItem *arg_{arg} = m68k_to_native_taglist(ctx, THUNK_A({rnum}));", True
@@ -503,7 +533,7 @@ def gen_param_line(funcname, arg, reg, ptype):
 
     if cls:
         sname = cls[1] if len(cls) > 1 else None
-        return gen_typed_param(cls[0], arg, rtype, rnum, sname)
+        return gen_typed_param(funcname, cls[0], arg, rtype, rnum, sname)
 
     dptr = DPTR_OVERRIDES.get(funcname, set())
     if (rtype == "a") or (reg in dptr):

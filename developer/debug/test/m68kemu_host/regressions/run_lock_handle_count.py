@@ -79,8 +79,9 @@ PROTOTYPES = ['m68k_bptr_out', 'm68k_lock_out', 'm68k_lock_current', 'm68k_lock_
               'm68k_lock_borrowed', 'm68k_lock_retire', 'm68k_lock_in', 'm68k_lock_release',
               'm68k_lock_owned_last', 'm68k_lock_read', 'm68k_lock_current_in', 'm68k_lock_refused',
               'm68k_lock_read_refused', 'm68k_bptr_drop_native', 'm68k_lock_take_owned',
-              'm68k_lock_native_freed', 'm68k_bptr_in', 'm68k_bptr_drop', 'm68k_native_out']
-OPTIONAL = {'m68k_lock_release', 'm68k_lock_native_freed', 'm68k_lock_owned_last', 'm68k_lock_take_owned', 'm68k_curdir_before_free'}
+              'm68k_lock_native_freed', 'm68k_bptr_in', 'm68k_bptr_drop', 'm68k_fh_in', 'm68k_native_out']
+OPTIONAL = {'m68k_lock_release', 'm68k_lock_native_freed', 'm68k_lock_owned_last', 'm68k_lock_take_owned', 'm68k_curdir_before_free',
+            'm68k_fh_in'}
 
 
 def _extract(root, output):
@@ -89,6 +90,9 @@ def _extract(root, output):
     start = source.index('\nULONG m68k_bptr_out(') + 1
     last = source.index('\nvoid m68k_bptr_drop(', start) + 1
     runtime = located(source, start, block_end(source, last), filename)
+    if 'BPTR m68k_fh_in(' in source:
+        runtime += extract_function(source, 'fh_refused_line', filename)
+        runtime += extract_function(source, 'm68k_fh_in', filename)
     (output / 'runtime.inc').write_text(runtime, encoding='latin-1')
 
     header = (root / 'm68kemu_intern.h').read_text(encoding='latin-1')
