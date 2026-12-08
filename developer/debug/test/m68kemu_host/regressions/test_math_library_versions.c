@@ -74,6 +74,11 @@ static void m68k_publish_screens(struct M68KEmuContext *ctx, ULONG addr, struct 
     (void)ctx; (void)addr; (void)native;
     abort();
 }
+static void m68k_publish_gfxbase(struct M68KEmuContext *ctx, ULONG addr, struct Library *native)
+{
+    (void)ctx; (void)addr; (void)native;
+    abort();
+}
 static void m68k_publish_base(struct M68KEmuContext *ctx, ULONG addr, const char *name)
 {
     (void)ctx; (void)addr; (void)name;

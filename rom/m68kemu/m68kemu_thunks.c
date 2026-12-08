@@ -4570,6 +4570,61 @@ void m68k_publish_screens(struct M68KEmuContext *ctx, ULONG ib, struct Library *
     UnlockIBase(ilock);
 }
 
+/* Publish GfxBase->DefaultFont as a 68k TextFont shadow and hold an
+   OpenFont() reference to it for the life of the context. */
+void m68k_publish_gfxbase(struct M68KEmuContext *ctx, ULONG gb, struct Library *native)
+{
+    struct GfxBase *gbase = (struct GfxBase *)native;
+    struct TextFont *df = NULL;
+    ULONG mf;
+
+    if (!gbase)
+        return;
+
+    if (ctx->default_font)
+    {
+        mf = shadow_create_by_name(ctx, "TextFont", ctx->default_font);
+        if (mf)
+            m68k_write32(ctx, gb + M68K_GB_DEFAULTFONT, mf);
+        return;
+    }
+
+    Forbid();
+    if (gbase->DefaultFont && gbase->DefaultFont->tf_Message.mn_Node.ln_Name)
+    {
+        struct TextFont *src = gbase->DefaultFont;
+        struct TextAttr ta;
+
+        ta.ta_Name  = (STRPTR)src->tf_Message.mn_Node.ln_Name;
+        ta.ta_YSize = src->tf_YSize;
+        ta.ta_Style = src->tf_Style;
+        ta.ta_Flags = src->tf_Flags;
+        df = OpenFont(&ta);
+    }
+    Permit();
+
+    if (!df)
+        return;
+
+    mf = shadow_create_by_name(ctx, "TextFont", df);
+    if (!mf)
+    {
+        CloseFont(df);
+        return;
+    }
+    ctx->default_font = df;
+    m68k_write32(ctx, gb + M68K_GB_DEFAULTFONT, mf);
+}
+
+void m68k_gfxbase_cleanup(struct M68KEmuContext *ctx)
+{
+    if (ctx->default_font)
+    {
+        CloseFont(ctx->default_font);
+        ctx->default_font = NULL;
+    }
+}
+
 static void note_screen_in_bases(struct M68KEmuContext *ctx, ULONG ms, BOOL opened)
 {
     ULONG ib = M68KEmu_FindLibBase(ctx, "intuition.library");

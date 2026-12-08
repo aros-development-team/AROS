@@ -15,6 +15,8 @@
 #include "m68kemu_chipset.h"
 #include "m68kemu_engine.h"            /* the interface of the optional engine (m68kemu_engine.c) */
 
+struct TextFont;
+
 struct M68KEmuLibBase
 {
     struct Library          lib;
@@ -437,6 +439,9 @@ struct M68KEmuContext
     struct MsgPort *owned_ports[M68KEMU_MAX_OWNED_PORTS];
     UWORD num_owned_ports;
 
+    /* OpenFont() reference held for the 68k GfxBase->DefaultFont shadow */
+    struct TextFont *default_font;
+
     /* Program name for GetProgramName */
     char    program_name[256];
 
@@ -617,6 +622,8 @@ ULONG m68k_ioreq_getmsg(struct M68KEmuContext *ctx, struct Message *msg);
 void  m68k_watchdog_stop(struct M68KEmuContext *ctx);
 /* m68kemu_thunks.c */
 void  m68k_publish_screens(struct M68KEmuContext *ctx, ULONG ib, struct Library *native);
+void  m68k_publish_gfxbase(struct M68KEmuContext *ctx, ULONG gb, struct Library *native);
+void  m68k_gfxbase_cleanup(struct M68KEmuContext *ctx);
 void  m68k_own_rps_freed(struct M68KEmuContext *ctx, ULONG start, ULONG end);
 void  m68k_own_rps_cleanup(struct M68KEmuContext *ctx);
 void  m68k_pubscreen_list_release(struct M68KEmuContext *ctx);
