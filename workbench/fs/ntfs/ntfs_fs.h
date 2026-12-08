@@ -156,6 +156,7 @@ struct DirEntry {
     struct NTFSMFTEntry		*entry;
     char			*entryname;
     ULONG			entrytype;
+    ULONG                   reparse_tag;
     ULONG			no;
     UQUAD               	cluster;		/* Cluster the containing directory starts at */
 };

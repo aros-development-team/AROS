@@ -1,6 +1,7 @@
 include $(SRCDIR)/config/aros.cfg
 
-#MM- workbench-fs-complete : workbench-fs-ntfs workbench-fs-ntfs-volume
+#MM- workbench-fs-complete : workbench-fs-ntfs workbench-fs-ntfs-volume workbench-fs-ntfs-decrypt
+#MM workbench-fs-ntfs-decrypt : linklibs-mbedcrypto workbench-libs-mbedtls-includes
 
 USER_LDFLAGS := -static
 
@@ -24,5 +25,12 @@ VOLUME_FILES := ntfsvolume ntfs_check ntfs_format ntfs_record $(LOG_FILES)
     progname=NTFSVolume targetdir=$(AROSDIR)/Storage files="$(VOLUME_FILES)" \
     cppflags="$(CPPFLAGS) -DNTFS_VOLUME_TOOL" \
     objdir=$(GENDIR)/$(CURDIR)/volume-tool
+
+EFS_CPPFLAGS := -DNTFS_EFS_TOOL -I$(SRCDIR)/workbench/libs/mbedtls -DMBEDTLS_CONFIG_FILE='"mbedtls_aros_config.h"'
+
+%build_prog mmake=workbench-fs-ntfs-decrypt \
+    progname=NTFSDecrypt targetdir=$(AROSDIR)/Storage \
+    files="ntfsdecrypt ntfs_record $(LOG_FILES)" uselibs="mbedcrypto" \
+    cppflags="$(CPPFLAGS) $(EFS_CPPFLAGS)" objdir=$(GENDIR)/$(CURDIR)/decrypt-tool
 
 %common

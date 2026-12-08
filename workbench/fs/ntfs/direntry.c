@@ -666,7 +666,7 @@ LONG GetDirEntryByCluster(struct DirHandle *dh, UQUAD cluster, struct DirEntry *
     return err;
 }
 
-static LONG GetDirEntryByName(struct DirHandle *dh, STRPTR name, ULONG length, struct DirEntry *de)
+static LONG GetDirEntryByName(struct DirHandle *dh, CONST_STRPTR name, ULONG length, struct DirEntry *de)
 {
     struct FSData *volume = dh->ioh.data;
     struct NTFSNameLookup lookup = { .name = (const UBYTE *)name, .length = length };
@@ -696,8 +696,19 @@ static LONG GetDirEntryByName(struct DirHandle *dh, STRPTR name, ULONG length, s
     return err;
 }
 
-LONG GetDirEntryByPath(struct DirHandle *dh, STRPTR path, ULONG pathlen, struct DirEntry *de)
+static BOOL IsReparseLink(const struct DirEntry *entry)
 {
+    return entry->reparse_tag == NTFS_REPARSE_SYMLINK || entry->reparse_tag == NTFS_REPARSE_MOUNT_POINT;
+}
+
+struct LinkLocation {
+    ULONG start, suffix;
+};
+
+static LONG FindDirEntryByPath(struct DirHandle *dh, CONST_STRPTR path, ULONG pathlen, struct DirEntry *de,
+                               BOOL follow_final_link, struct LinkLocation *link)
+{
+    CONST_STRPTR first = path;
     LONG err;
     ULONG len, i;
 
@@ -756,6 +767,13 @@ LONG GetDirEntryByPath(struct DirHandle *dh, STRPTR path, ULONG pathlen, struct 
         else {
             if ((err = GetDirEntryByName(dh, path, len, de)) != 0)
                 return err;
+            if (IsReparseLink(de) && (follow_final_link || (len < pathlen && pathlen - len > 1))) {
+                if (link) {
+                    link->start = path - first;
+                    link->suffix = link->start + len + (len < pathlen && path[len] == '/');
+                }
+                return ERROR_IS_SOFT_LINK;
+            }
             D(bug("[NTFS] %s: #%d\n", __func__, de->no));
         }
 
@@ -790,6 +808,189 @@ LONG GetDirEntryByPath(struct DirHandle *dh, STRPTR path, ULONG pathlen, struct 
     /* nothing left, so we've found it */
     D(bug("[NTFS] %s: found the entry, returning it\n", __func__));
     return 0;
+}
+
+LONG GetDirEntryByPath(struct DirHandle *dh, STRPTR path, ULONG pathlen, struct DirEntry *de,
+                       BOOL follow_final_link)
+{
+    return FindDirEntryByPath(dh, path, pathlen, de, follow_final_link, NULL);
+}
+
+#define NTFS_REPARSE_MAX_BYTES 16384u
+
+static LONG LoadReparseData(struct DirEntry *entry, UBYTE **data, ULONG *bytes)
+{
+    struct NTFSMFTAttr at = {0};
+    struct MFTAttr *attr = MapMFTAttrib(&at, entry->entry, AT_REPARSE_POINT);
+    UQUAD size = 0;
+    LONG err = ERROR_OBJECT_WRONG_TYPE;
+
+    *data = NULL;
+    if (!attr || attr->attrname_length || AROS_LE2WORD(attr->attrflags))
+        goto done;
+    if (attr->residentflag == ATTR_RESIDENT_FORM)
+        size = AROS_LE2LONG(attr->data.resident.value_length);
+    else if (!AROS_LE2QUAD(attr->data.non_resident.lowest_vcn) &&
+             AROS_LE2QUAD(attr->data.non_resident.valid_size) >= AROS_LE2QUAD(attr->data.non_resident.data_size))
+        size = AROS_LE2QUAD(attr->data.non_resident.data_size);
+    if (size < 8 || size > NTFS_REPARSE_MAX_BYTES)
+        goto done;
+    *data = AllocVec((ULONG)size, MEMF_ANY);
+    if (!*data) {
+        err = ERROR_NO_FREE_STORE;
+        goto done;
+    }
+    if (ReadMFTAttribData(&at, attr, *data, 0, (ULONG)size, 0)) {
+        err = ERROR_UNKNOWN;
+        goto done;
+    }
+    *bytes = size;
+    err = 0;
+done:
+    FreeMFTAttrib(&at);
+    return err;
+}
+
+static BOOL LinkSeparator(UWORD unit)
+{
+    return unit == '\\' || unit == '/';
+}
+
+static BOOL AppendLinkText(STRPTR buffer, ULONG size, ULONG *at, CONST_STRPTR text, ULONG length)
+{
+    if (*at >= size || length >= size - *at)
+        return FALSE;
+    memcpy(buffer + *at, text, length);
+    *at += length;
+    return TRUE;
+}
+
+static LONG AppendLinkComponent(const struct FSData *volume, STRPTR buffer, ULONG size, ULONG *at,
+                                const UBYTE *text, ULONG units)
+{
+    UBYTE round_trip[2 * NTFS_MAX_NAME_UNITS];
+    char *name;
+    ULONG length;
+    LONG err = 0;
+
+    if (units > NTFS_MAX_NAME_UNITS)
+        return ERROR_OBJECT_WRONG_TYPE;
+    name = NTFSNameFromDisk(volume, text, units);
+    if (!name)
+        return ERROR_NO_FREE_STORE;
+    length = strlen(name);
+    /* Refuse lossy charset translations. A fallback character must
+     * never turn a link into a reference to a different file. */
+    if (strchr(name, ':') || strchr(name, '/') || strchr(name, '\\') ||
+        NTFSNameToDisk(volume, (const UBYTE *)name, length, round_trip, FALSE) != units ||
+        memcmp(text, round_trip, 2 * units))
+        err = ERROR_OBJECT_WRONG_TYPE;
+    else if (!AppendLinkText(buffer, size, at, name, length))
+        err = ERROR_BUFFER_OVERFLOW;
+    FreeVec(name);
+    return err;
+}
+
+static LONG ResolveReparsePath(const struct DirEntry *entry, const UBYTE *data, ULONG bytes,
+                               CONST_STRPTR name, ULONG prefix, ULONG suffix, STRPTR buffer,
+                               ULONG size, LONG *length)
+{
+    const UBYTE *path, *end;
+    const ULONG head = 20;
+    ULONG offset, units, at = 0, depth = 0, flags;
+    BOOL rooted, separator = FALSE;
+
+    /* A junction's target needs a Windows volume mapping. Keep the
+     * object visible as a link so callers do not enter its placeholder. */
+    if (entry->reparse_tag != NTFS_REPARSE_SYMLINK)
+        return ERROR_NOT_IMPLEMENTED;
+    if (bytes < head || NTFSGet32(data) != entry->reparse_tag || NTFSGet16(data + 4) != bytes - 8)
+        return ERROR_OBJECT_WRONG_TYPE;
+    flags = NTFSGet32(data + 16);
+    if (flags > 1)
+        return ERROR_OBJECT_WRONG_TYPE;
+    if (!flags)
+        return ERROR_NOT_IMPLEMENTED;
+    offset = NTFSGet16(data + 8);
+    units = NTFSGet16(data + 10);
+    if (!units || ((offset | units) & 1) || offset > bytes - head || units > bytes - head - offset)
+        return ERROR_OBJECT_WRONG_TYPE;
+    path = data + head + offset;
+    end = path + units;
+
+    rooted = LinkSeparator(NTFSGet16(path));
+    if (rooted) {
+        path += 2;
+        /* UNC and NT object-manager names need a Windows namespace. */
+        if ((path < end && LinkSeparator(NTFSGet16(path))) ||
+            (end - path >= 6 && NTFSGet16(path) == '?' && NTFSGet16(path + 2) == '?' &&
+             LinkSeparator(NTFSGet16(path + 4))))
+            return ERROR_NOT_IMPLEMENTED;
+        if (!AppendLinkText(buffer, size, &at, ":", 1))
+            return ERROR_BUFFER_OVERFLOW;
+    } else if (!AppendLinkText(buffer, size, &at, name, prefix)) {
+        return ERROR_BUFFER_OVERFLOW;
+    }
+
+    while (path < end) {
+        const UBYTE *component = path;
+        BOOL parent;
+        LONG err;
+
+        while (path < end && !LinkSeparator(NTFSGet16(path)))
+            path += 2;
+        units = (path - component) / 2;
+        if (path < end)
+            path += 2;
+        if (!units || (units == 1 && NTFSGet16(component) == '.'))
+            continue;
+        parent = units == 2 && NTFSGet16(component) == '.' && NTFSGet16(component + 2) == '.';
+        if (rooted && parent && !depth)
+            continue;
+        if (separator && !AppendLinkText(buffer, size, &at, "/", 1))
+            return ERROR_BUFFER_OVERFLOW;
+        if (parent) {
+            /* An empty DOS path component goes up one directory. */
+            if (rooted)
+                --depth;
+            if (!AppendLinkText(buffer, size, &at, "/", 1))
+                return ERROR_BUFFER_OVERFLOW;
+            separator = FALSE;
+        } else {
+            err = AppendLinkComponent(entry->data, buffer, size, &at, component, units);
+            if (err)
+                return err;
+            ++depth;
+            separator = TRUE;
+        }
+    }
+    if ((name[suffix] && separator && !AppendLinkText(buffer, size, &at, "/", 1)) ||
+        !AppendLinkText(buffer, size, &at, name + suffix, strlen(name + suffix)))
+        return ERROR_BUFFER_OVERFLOW;
+    buffer[at] = 0;
+    *length = at;
+    return 0;
+}
+
+LONG ReadDirEntryLink(struct DirHandle *dh, CONST_STRPTR name, ULONG skip, STRPTR buffer, ULONG size, LONG *length)
+{
+    struct DirEntry entry = {0};
+    struct LinkLocation link;
+    UBYTE *data = NULL;
+    ULONG bytes;
+    LONG err = FindDirEntryByPath(dh, name + skip, strlen(name + skip), &entry, TRUE, &link);
+
+    if (err == ERROR_IS_SOFT_LINK) {
+        err = LoadReparseData(&entry, &data, &bytes);
+        if (!err)
+            err = ResolveReparsePath(&entry, data, bytes, name, skip + link.start, skip + link.suffix,
+                                     buffer, size, length);
+        FreeVec(data);
+    } else if (!err) {
+        err = ERROR_OBJECT_WRONG_TYPE;
+    }
+    ReleaseDirEntry(dh, &entry);
+    return err;
 }
 
 LONG UpdateDirEntry(struct DirEntry *de)
@@ -846,6 +1047,8 @@ LONG FillFIB (struct ExtFileLock *fl, struct FileInfoBlock *fib)
     if (gl == &fs_data->info->root_lock) {
         D(bug("[NTFS] %s:\t\ttype: root directory\n", __func__));
         fib->fib_DirEntryType = ST_ROOT;
+    } else if (fl->entry && IsReparseLink(fl->entry)) {
+        fib->fib_DirEntryType = ST_SOFTLINK;
     } else if ((fl->entry == NULL) || (fl->entry->entrytype & ATTR_DIRECTORY)) {
         D(bug("[NTFS] %s:\t\ttype: directory\n", __func__));
         fib->fib_DirEntryType = ST_USERDIR;

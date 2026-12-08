@@ -38,7 +38,7 @@ LONG OpLockFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, LONG ac
 
     // if they passed in a name, go searching for it
     if (namelen != 0)
-        return LockFileByName(dirlock, name, namelen, access, filelock);
+        return LockFileByName(dirlock, name, namelen, access, TRUE, filelock);
 
     // otherwise the empty filename, just make a copy
     else if (dirlock != NULL)
@@ -115,7 +115,7 @@ static LONG ResolveWriteParent(struct ExtFileLock *relative, UBYTE *path, ULONG 
     prefix = *component;
     if (path[prefix - 1] == '/' && prefix > 1 && path[prefix - 2] != '/')
         --prefix;
-    return LockFileByName(relative, path, prefix, SHARED_LOCK, parent);
+    return LockFileByName(relative, path, prefix, SHARED_LOCK, TRUE, parent);
 }
 
 static LONG CreateByPath(struct ExtFileLock *relative, UBYTE *path, ULONG length,
@@ -172,7 +172,7 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, LONG ac
         return err;
     }
 
-    err = LockFileByName(dirlock, name, namelen, exclusive ? EXCLUSIVE_LOCK : SHARED_LOCK, &lock);
+    err = LockFileByName(dirlock, name, namelen, exclusive ? EXCLUSIVE_LOCK : SHARED_LOCK, TRUE, &lock);
 
     // found it
     if (err == 0) {
@@ -241,7 +241,7 @@ LONG OpDeleteFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen)
         return ERROR_DISK_WRITE_PROTECTED;
     if (!namelen)
         return ERROR_DELETE_PROTECTED;
-    err = LockFileByName(dirlock, name, namelen, EXCLUSIVE_LOCK, &lock);
+    err = LockFileByName(dirlock, name, namelen, EXCLUSIVE_LOCK, FALSE, &lock);
     if (err)
         return err;
     err = journal ? DeleteJournalEntry(lock) : DeleteNativeEntry(lock);
@@ -264,7 +264,7 @@ LONG OpRenameFile(struct ExtFileLock *sdirlock, UBYTE *sname, ULONG snamelen,
     err = ResolveWriteParent(ddirlock, dname, dnamelen, &component, &destination);
     if (err)
         return err;
-    err = LockFileByName(sdirlock, sname, snamelen, EXCLUSIVE_LOCK, &source);
+    err = LockFileByName(sdirlock, sname, snamelen, EXCLUSIVE_LOCK, FALSE, &source);
     if (!err) {
         if (journal)
             err = RenameJournalEntry(source, destination, dname + component, dnamelen - component);
@@ -525,7 +525,7 @@ LONG OpSetProtect(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, ULONG
     if (!glob->data->timestamps || glob->data->journal_units != NTFS_JOURNAL_UNITS)
         return ERROR_DISK_WRITE_PROTECTED;
     if (namelen) {
-        err = LockFileByName(dirlock, name, namelen, SHARED_LOCK, &lock);
+        err = LockFileByName(dirlock, name, namelen, SHARED_LOCK, FALSE, &lock);
         if (err)
             return err;
     }
@@ -545,7 +545,7 @@ LONG OpSetMetadata(struct ExtFileLock *relative, UBYTE *name, ULONG namelen,
 
     if (!glob->data->timestamps || glob->data->journal_units != NTFS_JOURNAL_UNITS)
         return ERROR_DISK_WRITE_PROTECTED;
-    err = LockFileByName(relative, name, namelen, SHARED_LOCK, &lock);
+    err = LockFileByName(relative, name, namelen, SHARED_LOCK, FALSE, &lock);
     if (err)
         return err;
     err = SetJournalMetadata(lock, comment, comment_length, owner);
@@ -560,7 +560,7 @@ LONG OpSetDate(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, struct D
     LONG err;
 
     if (namelen) {
-        err = LockFileByName(dirlock, name, namelen, SHARED_LOCK, &lock);
+        err = LockFileByName(dirlock, name, namelen, SHARED_LOCK, FALSE, &lock);
         if (err)
             return err;
     }
@@ -608,7 +608,7 @@ LONG OpAddNotify(struct NotifyRequest *nr)
         memset(&de, 0, sizeof(struct DirEntry));
 
         // look for the entry
-        err = GetDirEntryByPath(&dh, nr->nr_FullName, length, &de);
+        err = GetDirEntryByPath(&dh, nr->nr_FullName, length, &de, FALSE);
         // if it was found, then it might be open. try to find the global lock
         if (err == 0) {
             exists = TRUE;

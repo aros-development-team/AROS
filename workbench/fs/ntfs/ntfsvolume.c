@@ -243,11 +243,11 @@ static int InspectImageLog(FILE *file)
         puts("The native NTFS log is clean");
         ok = 1;
     } else if (state == NTFS_LOG_PENDING) {
-        walk = NTFSOpenLogWalk(source, NULL);
+        walk = NTFSOpenLogWalk(source, NULL, 0);
         puts("The native NTFS log requires recovery");
         if (walk) {
             uint64_t redo = 0;
-            int matched = NTFSVisitLogUpdates(walk, &analysis, CountLogRedo, &redo);
+            int matched = NTFSVisitLogUpdates(walk, &analysis, CountLogRedo, &redo, NULL);
 
             if (!matched && !NTFSAnalyzeLog(walk, &analysis)) {
                 NTFSCloseLogWalk(walk);

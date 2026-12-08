@@ -8,6 +8,9 @@
 #include <stdint.h>
 
 #define NTFS_LOG_SECTOR_BYTES 512u
+#define NTFS_LOG1_TAIL_PAGES 2u
+#define NTFS_LOG2_TAIL_PAGES 32u
+#define NTFS_LOG2_PAGE_FILE_OFFSET 60u
 
 /* Offsets refer to the unnamed $DATA stream of $LogFile. */
 struct NTFSLogSource {
@@ -24,7 +27,7 @@ enum NTFSLogState {
 
 struct NTFSLogRestart {
     uint64_t lsn;
-    uint64_t checkpoint;
+    uint64_t checkpoint, oldest;
     uint64_t size;
     uint64_t replay_floor; /* nonzero when a pending restart lost its peer */
     uint32_t system_page;
@@ -48,7 +51,8 @@ int NTFSReadLogHeader(const struct NTFSLogSource *, uint8_t *);
 uint32_t NTFSBuildCleanLogRestart(const struct NTFSLogSource *, const uint8_t *,
                                   uint8_t *, uint32_t, uint64_t, uint32_t);
 int NTFSBuildLogCloseSectors(const struct NTFSLogSource *, uint64_t, uint32_t,
-                             uint8_t [2][NTFS_LOG_SECTOR_BYTES], uint32_t *);
+                             uint8_t [2][NTFS_LOG_SECTOR_BYTES], uint32_t *,
+                             uint8_t *, int *);
 /* Returns 1 for a valid restart, -1 for a torn or erased page, 0 otherwise.
  * For a torn RSTR, the page geometry and first-sector LSN are available.
  * An erased page leaves the description untouched. */

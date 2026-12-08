@@ -15,6 +15,7 @@ struct NTFSLogAnalysis {
     uint64_t records;
     uint64_t undo_records;
     uint32_t newest_bytes;
+    int newest_compensation;
     uint32_t dirty_pages;
     uint32_t transactions;
 };
@@ -55,6 +56,14 @@ enum NTFSLogOperation {
     NTFS_LOG_ZERO_RECORD_TAIL = 0x25
 };
 
+/* The redo visitor may use this proof and its payload during the call. */
+struct NTFSLogCompensation {
+    uint64_t lsn;
+    const uint8_t *inverse;
+    uint16_t operation;
+    uint16_t bytes;
+};
+
 struct NTFSLogUpdate {
     uint16_t redo;
     uint16_t undo;
@@ -63,6 +72,7 @@ struct NTFSLogUpdate {
     uint16_t redo_present;
     const uint8_t *redo_data;
     const uint8_t *undo_data;
+    const struct NTFSLogCompensation *compensation;
 };
 
 int NTFSLogUpdate(const struct NTFSLogRecord *, struct NTFSLogUpdate *);
@@ -78,6 +88,7 @@ typedef int (*NTFSVisitLogUpdate)(void *, const struct NTFSLogTarget *,
 
 /* Visit redo candidates and then undo candidates in transaction order. The
  * visitor must only prepare changes, because later records may fail checks. */
-int NTFSVisitLogUpdates(struct NTFSLogWalk *, struct NTFSLogAnalysis *, NTFSVisitLogUpdate, void *);
+int NTFSVisitLogUpdates(struct NTFSLogWalk *, struct NTFSLogAnalysis *, NTFSVisitLogUpdate, void *,
+                        struct NTFSLogAppend **);
 
 #endif

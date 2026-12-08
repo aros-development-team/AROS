@@ -7,6 +7,9 @@
 
 #include <stdint.h>
 
+#define NTFS_REPARSE_MOUNT_POINT 0xa0000003u
+#define NTFS_REPARSE_SYMLINK     0xa000000cu
+
 static inline uint16_t NTFSGet16(const uint8_t *p)
 {
     return p[0] | ((uint16_t)p[1] << 8);

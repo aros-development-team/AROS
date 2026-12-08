@@ -10,7 +10,18 @@
 /* Native commit/repair validates log pages without building a replay overlay. */
 #define NTFS_NATIVE_LOG_BYTES (64u * 1024 * 1024)
 #define NTFS_WRITE_LOG_PAGE 4096u
-#define NTFS_WRITE_LOG_HOME (4u * NTFS_WRITE_LOG_PAGE)
+#define NTFS_WRITE_LOG_HOME ((2u + NTFS_LOG1_TAIL_PAGES) * NTFS_WRITE_LOG_PAGE)
+
+/* Both supported native layouts use 4 KiB restart and record pages. */
+static inline unsigned NTFSNativeLogHome(unsigned major)
+{
+    return major == 2 ? (2u + NTFS_LOG2_TAIL_PAGES) * NTFS_WRITE_LOG_PAGE : NTFS_WRITE_LOG_HOME;
+}
+
+static inline unsigned NTFSNativeLogTail(unsigned major, unsigned copy)
+{
+    return (2u + copy * (major == 2 ? NTFS_LOG2_TAIL_PAGES / 2u : 1u)) * NTFS_WRITE_LOG_PAGE;
+}
 #define NTFS_STAGE_MAX_WRITES 256u
 #define NTFS_NATIVE_FILE_BYTES 1024u
 #define NTFS_RESIZE_RECORDS 2u
@@ -128,8 +139,9 @@ enum NTFSNativeResize NTFSLogImagePlanAllocation(const struct NTFSLogImage *, st
                                                 uint64_t, uint64_t, const uint8_t *, struct NTFSNativeAllocation *,
                                                 struct NTFSNativeBitmaps *);
 enum NTFSNativeDelete NTFSCommitDelete(const struct NTFSNativeIO *, uint64_t, uint16_t, uint64_t *);
+unsigned NTFSLogImageDeleteRecordCount(const uint8_t *);
 enum NTFSNativeDelete NTFSLogImagePlanDelete(const struct NTFSLogImage *, struct NTFSNativeFileEdit *,
-                                             uint64_t, struct NTFSNativeBitmaps *);
+                                             uint64_t, struct NTFSNativeBitmaps *, int);
 enum NTFSNativeRename NTFSCommitRename(const struct NTFSNativeIO *, uint64_t, uint16_t, uint64_t,
                                        const uint8_t *, unsigned, unsigned *);
 enum NTFSNativeRename NTFSLogImagePlanRename(const struct NTFSLogImage *, struct NTFSNativeFileEdit *,
@@ -151,7 +163,8 @@ int NTFSLogImageDescribeResident(const struct NTFSLogImage *, struct NTFSResiden
 int NTFSLogImageResidentWrite(const struct NTFSLogImage *, struct NTFSResidentWrite *,
                              uint8_t *, uint64_t, unsigned, const uint8_t *, unsigned);
 int NTFSLogImageWriteLSN(const struct NTFSLogImage *, uint64_t *);
-int NTFSLogImageWriteLog(const struct NTFSLogImage *, const uint8_t *, uint8_t *, unsigned, const uint8_t *, int);
+int NTFSLogImageWriteLog(const struct NTFSLogImage *, const uint8_t *, uint8_t *, unsigned,
+                         const uint8_t *, unsigned, int);
 int NTFSLogImageNativePlacement(const struct NTFSLogImage *);
 int NTFSLogImageWriteLogSectors(const struct NTFSLogImage *, uint64_t, const uint8_t *, unsigned);
 int NTFSLogImagePublishRestart(const struct NTFSLogImage *, unsigned, const uint8_t *);

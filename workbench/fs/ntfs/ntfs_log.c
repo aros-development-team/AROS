@@ -140,6 +140,7 @@ int NTFSDecodeLogRestart(uint8_t *page, uint32_t bytes, uint64_t stream_bytes,
     if (NTFSGet16(entry + 16) == LOG_NO_CLIENT && NTFSGet16(entry + 18) == LOG_NO_CLIENT &&
         NTFSGet32(entry + 28) == 8 && !memcmp(entry + 32, "N\0T\0F\0S\0", 8)) {
         restart->ntfs_client = 1;
+        restart->oldest = NTFSGet64(entry);
         restart->checkpoint = NTFSGet64(entry + 8);
         restart->client_sequence = NTFSGet16(entry + 20);
     }
@@ -208,7 +209,7 @@ static int CheckpointClosesLog(const struct NTFSLogSource *source, const struct 
 {
     uint32_t bytes = restart->record_page, header = restart->record_header;
     uint64_t tail = 2 * (uint64_t)restart->system_page;
-    uint64_t first_record = tail + (restart->major == 1 ? 2u : 32u) * bytes;
+    uint64_t first_record = tail + (restart->major == 1 ? NTFS_LOG1_TAIL_PAGES : NTFS_LOG2_TAIL_PAGES) * bytes;
     uint64_t offset, home, pos;
     uint32_t in_page, end, client_bytes;
     const uint8_t *record, *checkpoint;
@@ -288,7 +289,7 @@ static int MatchesClosedRestart(const struct NTFSLogSource *source, uint8_t *pag
 {
     uint32_t bytes = closed->system_page, record_page = closed->record_page;
     unsigned tag_offset;
-    uint64_t at = 2u * bytes, first_record = at + (closed->major == 1 ? 2u : 32u) * record_page;
+    uint64_t at = 2u * bytes, first_record = at + (closed->major == 1 ? NTFS_LOG1_TAIL_PAGES : NTFS_LOG2_TAIL_PAGES) * record_page;
 
     if (bytes > scratch_bytes / 2 || !source->read(source->context, pending_offset, page, bytes))
         return 0;
@@ -405,13 +406,14 @@ int NTFSCloseLogRestartPage(uint8_t *scratch, uint8_t *output, uint32_t bytes,
  * each copy's tag leaves its other sectors intact across publication. */
 int NTFSBuildLogCloseSectors(const struct NTFSLogSource *source, uint64_t newest,
                              uint32_t record_bytes, uint8_t sectors[2][NTFS_LOG_SECTOR_BYTES],
-                             uint32_t *peer_offset)
+                             uint32_t *peer_offset, uint8_t *pending, int *advance)
 {
     uint8_t header[NTFS_LOG_SECTOR_BYTES], *work = NULL;
     struct NTFSLogRestart restart;
     uint32_t bytes, scratch_bytes, at;
     int ok = 0;
 
+    *advance = 0;
     if (!NTFSReadLogHeader(source, header) || memcmp(header, "RSTR", 4) ||
         !(scratch_bytes = NTFSLogScratchBytes(header)))
         return 0;
@@ -419,8 +421,20 @@ int NTFSBuildLogCloseSectors(const struct NTFSLogSource *source, uint64_t newest
     work = malloc(2u * bytes > scratch_bytes ? 2u * bytes : scratch_bytes);
     if (!work || NTFSSelectLogRestart(source, header, work, scratch_bytes, &restart) != 1 ||
         restart.clean || restart.size != source->size ||
-        !source->read(source->context, restart.restart_page_offset, work, bytes) ||
-        !NTFSCloseLogRestartPage(work, work + bytes, bytes, source->size, newest, record_bytes))
+        !source->read(source->context, restart.restart_page_offset, work, bytes))
+        goto done;
+    if (pending && restart.lsn < newest) {
+        unsigned area = NTFSGet16(work + 24), client = area + NTFSGet16(work + area + 22);
+
+        /* Both forms must share the original trailing sectors. */
+        if (area + 36u > NTFS_LOG_SECTOR_BYTES - 2 || client + 16u > NTFS_LOG_SECTOR_BYTES - 2)
+            goto done;
+        memcpy(pending, work, NTFS_LOG_SECTOR_BYTES);
+        NTFSPut64(pending + area, newest);
+        NTFSPut32(pending + area + 32, record_bytes);
+        *advance = 1;
+    }
+    if (!NTFSCloseLogRestartPage(work, work + bytes, bytes, source->size, newest, record_bytes))
         goto done;
 
     for (at = 0; at < 2u * bytes; at += bytes) {
@@ -435,6 +449,8 @@ int NTFSBuildLogCloseSectors(const struct NTFSLogSource *source, uint64_t newest
                    bytes - NTFS_LOG_SECTOR_BYTES))
             goto done;
         memcpy(sectors[at / bytes], closed, NTFS_LOG_SECTOR_BYTES);
+        if (*advance && at != restart.restart_page_offset)
+            RetagRestart(pending, NTFS_LOG_SECTOR_BYTES, NTFSGet16(before + tag_offset));
     }
     *peer_offset = bytes - restart.restart_page_offset;
     ok = 1;

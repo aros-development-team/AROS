@@ -15,6 +15,10 @@ struct NTFSImageIO {
 
 struct NTFSLogImage;
 struct NTFSLogReplay;
+struct NTFSLogWalk;
+struct NTFSLogTailRepair;
+struct NTFSLogAppend;
+struct NTFSLogNameCollation;
 
 #define NTFS_MOUNT_LOG_BYTES (16u * 1024 * 1024)
 
@@ -39,13 +43,35 @@ int NTFSLogImageRead(const struct NTFSLogImage *, uint64_t, void *, uint32_t);
 int NTFSLogImageWrite(const struct NTFSLogImage *, uint64_t, const void *, uint32_t);
 int NTFSLogImageTarget(const struct NTFSLogImage *, uint64_t, uint32_t, uint64_t, uint64_t, unsigned);
 int NTFSLogImageOwnsIndexBlock(const struct NTFSLogImage *, uint64_t, uint64_t, uint64_t, unsigned);
+int NTFSLogImageCheckDirectoryLeaf(struct NTFSLogNameCollation *, uint64_t, const uint8_t *, unsigned);
+int NTFSLogImageOwnsReparseIndexBlock(const struct NTFSLogImage *, uint64_t, uint64_t, uint64_t, unsigned);
 unsigned NTFSLogImageBitmapBits(const struct NTFSLogImage *, uint64_t, uint32_t, uint64_t, uint64_t, unsigned);
+int NTFSLogImageRecordBitmapClear(const struct NTFSLogImage *, uint64_t, uint64_t);
+unsigned NTFSLogResidentDirectoryIndexOffset(uint8_t *, uint64_t);
+/* 1 absent, 0 present, -1 for a stale reference or an unverified index. */
+int NTFSLogImageDirectoryOmitsRecord(const struct NTFSLogImage *, uint64_t, uint64_t);
 int NTFSLogImageRetiredIndex(const struct NTFSLogImage *, const struct NTFSLogImage *,
                             uint64_t, uint64_t, uint64_t, unsigned);
+int NTFSLogImageOverwriteRanges(const struct NTFSLogImage *, uint64_t reference, uint64_t size,
+                               uint64_t offset, uint32_t bytes, int (*write)(void *, uint64_t, uint32_t), void *);
 int NTFSLogImageRange(const struct NTFSLogImage *, uint64_t, unsigned);
 int NTFSLogImageSameStream(const struct NTFSLogImage *, const struct NTFSLogImage *);
 int NTFSLogImageCanRecover(const struct NTFSLogImage *);
+int NTFSLogImageApplyTailRepair(const struct NTFSLogImage *, const struct NTFSLogTailRepair *);
+int NTFSLogImageDiscardTail(struct NTFSLogImage *, struct NTFSLogWalk *);
 int NTFSLogImageFinishRecovery(const struct NTFSLogImage *, uint64_t, uint32_t);
+
+struct NTFSEFSStream;
+struct NTFSEFSInput {
+    struct NTFSLogSource encrypted;
+    uint64_t size, valid;
+    const uint8_t *metadata;
+    unsigned metadata_bytes;
+};
+
+struct NTFSEFSStream *NTFSOpenEFSStream(const struct NTFSLogImage *, uint64_t);
+const struct NTFSEFSInput *NTFSGetEFSInput(const struct NTFSEFSStream *);
+void NTFSCloseEFSStream(struct NTFSEFSStream *);
 
 struct NTFSLogHomeSector {
     uint64_t at;
@@ -55,13 +81,20 @@ struct NTFSLogHomeSector {
 /* Returns 1 after publishing, 0 when the format cannot be safely closed
  * in place, or -1 after a write or flush error. */
 int NTFSLogImageCloseMountRecovery(const struct NTFSLogImage *, uint64_t, uint32_t,
-                                  const struct NTFSLogHomeSector *, unsigned);
+                                  const struct NTFSLogHomeSector *, unsigned, const struct NTFSLogTailRepair *,
+                                  const struct NTFSLogAppend *, int);
 
 /* Returns -1 for hibernation, 0 for invalid metadata, 1 for supported data. */
 int NTFSLogImageCheckRecovery(const struct NTFSLogImage *);
 int NTFSLogImageCheckMount(const struct NTFSLogImage *);
 int NTFSLogImageCheckWritableMount(const struct NTFSLogImage *, const uint8_t *);
 int NTFSLogImageCheckMountRecord(const uint8_t *, uint64_t);
+struct NTFSLogNameCollation *NTFSLogImageOpenCollation(const struct NTFSLogImage *);
+int NTFSLogCompareIndexKeys(void *, const uint8_t *, unsigned, const uint8_t *, unsigned, int *);
+int NTFSLogCompareIndexNames(void *, const uint8_t *, unsigned, const uint8_t *, unsigned, int *);
+typedef int (*NTFSLogBitmapProof)(const void *, uint64_t, unsigned, unsigned);
+int NTFSLogImageCheckAllocationReplay(const struct NTFSLogImage *, uint64_t, const uint8_t *,
+                                      NTFSLogBitmapProof, const void *);
 struct NTFSLogReplay *NTFSPrepareLogRecovery(const struct NTFSImageIO *, unsigned, int *hibernated);
 struct NTFSLogReplay *NTFSPrepareMountLogRecovery(const struct NTFSImageIO *, enum NTFSMountReplayStatus *);
 void NTFSFreeLogRecovery(struct NTFSLogReplay *);

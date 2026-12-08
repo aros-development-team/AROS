@@ -754,6 +754,20 @@ void ProcessPackets(void)
             break;
         }
 
+        case ACTION_READ_LINK: {
+            struct ExtFileLock *base = BADDR(pkt->dp_Arg1);
+            CONST_STRPTR name = (CONST_STRPTR)pkt->dp_Arg2;
+            STRPTR buffer = (STRPTR)pkt->dp_Arg3;
+            LONG length = -1;
+
+            if (!name || !buffer)
+                err = ERROR_REQUIRED_ARG_MISSING;
+            else if (!(err = TestLock(base)))
+                err = ReadLinkByName(base, name, buffer, pkt->dp_Arg4, &length);
+            res = err == ERROR_BUFFER_OVERFLOW ? -2 : length;
+            break;
+        }
+
         case ACTION_MAKE_LINK: {
             struct ExtFileLock *relative = BADDR(pkt->dp_Arg1);
             UBYTE *name = BADDR(pkt->dp_Arg2);

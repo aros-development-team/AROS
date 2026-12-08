@@ -311,9 +311,11 @@ LONG OverwriteMFTData(struct NTFSMFTEntry *mft, UQUAD pos, UBYTE *src, ULONG byt
         ULONG type = AROS_LE2LONG(entry->type);
         if (type == 0xffffffffUL)
             break;
-        if (!NTFSAttributeFits(&at, entry) ||
-            type == AT_ATTRIBUTE_LIST || type == AT_REPARSE_POINT)
+        if (!NTFSAttributeFits(&at, entry) || type == AT_REPARSE_POINT)
             return ERROR_NOT_IMPLEMENTED;
+        if (type == AT_ATTRIBUTE_LIST)
+            return volume->native_logging ? OverwriteNativeExtents(mft, pos, src, bytes, written) :
+                ERROR_NOT_IMPLEMENTED;
         if (type == AT_STANDARD_INFORMATION) {
             if (entry->residentflag != ATTR_RESIDENT_FORM ||
                 AROS_LE2LONG(entry->data.resident.value_length) < STDINFO_FILE_ATTRIBUTES + sizeof(ULONG))
@@ -786,32 +788,12 @@ static BOOL NativeLogIsClean(struct FSData *volume)
     struct JournalRun data;
     struct NativeLogStream stream = { .volume = volume };
     struct NTFSLogSource source = { .context = &stream, .read = ReadNativeLog };
-    UBYTE header[NTFS_LOG_SECTOR_BYTES];
-    ULONG bytes;
-    void *scratch;
-    BOOL clean;
 
     if (!JournalRecordRun(volume, FILE_LOGFILE, AT_DATA, "", &data))
-        return FALSE;
+        return CheckNativeLogClean(volume, NULL);
     stream.sector = data.sector;
     source.size = data.size;
-    if (source.size < sizeof(header) || !ReadNativeLog(&stream, 0, header, sizeof(header)))
-        return FALSE;
-    bytes = NTFSLogScratchBytes(header);
-    if (!bytes)
-        return FALSE;
-    scratch = AllocVec(bytes, MEMF_ANY);
-    if (!scratch)
-        return FALSE;
-    if (source.size > NTFS_MOUNT_LOG_BYTES && !memcmp(header, "RSTR", 4)) {
-        struct NTFSLogRestart restart;
-
-        clean = NTFSSelectLogRestart(&source, header, scratch, bytes, &restart) == 1 && restart.clean;
-    } else {
-        clean = NTFSInspectLog(&source, header, scratch, bytes) == NTFS_LOG_CLEAN;
-    }
-    FreeVec(scratch);
-    return clean;
+    return CheckNativeLogClean(volume, &source);
 }
 
 static UWORD FoldASCII(UWORD ch)
@@ -6492,6 +6474,8 @@ ProcessFSEntry(struct NTFSMFTEntry *diro, struct DirEntry *de, ULONG **countptr,
                     NTFSGet64(de->key->indx + 16);
                 de->entry->indexed_sequence = reference >> 48;
                 de->entrytype = NTFSGet32(de->key->pos + 0x48);
+                de->reparse_tag = de->entrytype & ATTR_REPARSE ?
+                    NTFSGet32(de->key->pos + 16 + FILENAME_REPARSE_VALUE) : 0;
                 de->key->name = np;
                 de->key->name_length = ns_len;
                 FreeVec(de->entryname);

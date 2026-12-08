@@ -43,6 +43,8 @@ void UpdateDisk(void);
 void Probe_64bit_support(void);
 BOOL NTFSReadChangeNumber(ULONG *);
 LONG MountNativeLogRecovery(struct FSData *, UQUAD partition_sectors, ULONG initial_change);
+struct NTFSLogSource;
+BOOL CheckNativeLogClean(struct FSData *, const struct NTFSLogSource *);
 ULONG AccessDisk(struct FSData *, BOOL, UQUAD, ULONG, UBYTE *);
 
 /* info.c */
@@ -63,7 +65,8 @@ LONG GetDirEntry(struct DirHandle *, ULONG, struct DirEntry *);
 LONG GetNextDirEntry(struct DirHandle *, struct DirEntry *, BOOL);
 LONG GetDirEntryByCluster(struct DirHandle *, UQUAD, struct DirEntry *);
 
-LONG GetDirEntryByPath(struct DirHandle *, STRPTR, ULONG, struct DirEntry *);
+LONG GetDirEntryByPath(struct DirHandle *, STRPTR, ULONG, struct DirEntry *, BOOL);
+LONG ReadDirEntryLink(struct DirHandle *, CONST_STRPTR, ULONG, STRPTR, ULONG, LONG *);
 
 LONG GetDirectoryEntry(struct FSData *, UQUAD, struct DirEntry *);
 
@@ -84,6 +87,7 @@ IPTR InitMFTEntry(struct NTFSMFTEntry *, ULONG);
 IPTR ReadMFTAttribData(struct NTFSMFTAttr *, struct MFTAttr *, UBYTE *, UQUAD, ULONG, int);
 IPTR ReadMFTAttrib(struct NTFSMFTAttr *, UBYTE *, UQUAD, ULONG, int);
 LONG RecheckOverwriteMFT(struct NTFSMFTEntry *);
+LONG OverwriteNativeExtents(struct NTFSMFTEntry *, UQUAD, UBYTE *, ULONG, ULONG *);
 LONG OverwriteMFTData(struct NTFSMFTEntry *, UQUAD, UBYTE *, ULONG, ULONG *);
 BOOL JournalHomePages(struct FSData *, UQUAD mft_home);
 ULONG NTFSProtection(struct NTFSMFTEntry *, ULONG);
@@ -132,7 +136,8 @@ LONG OpRemoveNotify(struct NotifyRequest *);
 
 /* lock.c */
 LONG TestLock(struct ExtFileLock *);
-LONG LockFileByName(struct ExtFileLock *, UBYTE *, LONG, LONG, struct ExtFileLock **);
+LONG LockFileByName(struct ExtFileLock *, UBYTE *, LONG, LONG, BOOL, struct ExtFileLock **);
+LONG ReadLinkByName(struct ExtFileLock *, CONST_STRPTR, STRPTR, ULONG, LONG *);
 LONG LockFile(struct DirEntry *, LONG, struct ExtFileLock **) ;
 LONG LockRoot(LONG, struct ExtFileLock **);
 LONG ChangeLockMode(struct ExtFileLock *, LONG);

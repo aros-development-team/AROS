@@ -105,7 +105,7 @@ static void NotifyNamespaceChange(struct FSData *volume, UQUAD file, UQUAD paren
             dir.ioh.mft.mftrec_no = FILE_ROOT;
             if (!InitDirHandle(volume, &dir, FALSE)) {
                 LONG err = GetDirEntryByPath(&dir, node->nr->nr_FullName,
-                    strlen((const char *)node->nr->nr_FullName), &entry);
+                    strlen((const char *)node->nr->nr_FullName), &entry, FALSE);
 
                 if (!err && entry.entry) {
                     node->record = entry.entry->mftrec_no;
@@ -176,7 +176,7 @@ void SendNotifyByDirEntry(struct FSData *sb, struct DirEntry *de)
         if (InitDirHandle(sb, &sdh, TRUE) != 0)
             continue;
 
-        if (GetDirEntryByPath(&sdh, nn->nr->nr_FullName, strlen(nn->nr->nr_FullName), &sde) != 0)
+        if (GetDirEntryByPath(&sdh, nn->nr->nr_FullName, strlen(nn->nr->nr_FullName), &sde, FALSE) != 0)
             continue;
 
         if (sde.cluster == de->cluster && sde.no == de->no)

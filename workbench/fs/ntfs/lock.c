@@ -72,7 +72,40 @@ LONG TestLock(struct ExtFileLock *fl)
     return 0;
 }
 
-LONG LockFileByName(struct ExtFileLock *fl, UBYTE *name, LONG namelen, LONG access, struct ExtFileLock **lock)
+static LONG InitPathHandle(const struct ExtFileLock *base, struct DirHandle *dir)
+{
+    dir->ioh.mft.buf = NULL;
+    if (!base) {
+        dir->ioh.mft.mftrec_no = FILE_ROOT;
+    } else {
+        UQUAD location = base->gl->attr & ATTR_DIRECTORY ? base->gl->first_cluster : base->gl->dir_cluster;
+
+        dir->ioh.mft.mftrec_no = location / glob->data->mft_size;
+    }
+    return InitDirHandle(glob->data, dir, FALSE);
+}
+
+LONG ReadLinkByName(struct ExtFileLock *base, CONST_STRPTR name, STRPTR buffer, ULONG size, LONG *length)
+{
+    struct DirHandle dir;
+    ULONG skip = 0;
+    LONG err;
+
+    if (base && !(base->gl->attr & ATTR_DIRECTORY)) {
+        if (name[0] != '/')
+            return ERROR_OBJECT_WRONG_TYPE;
+        skip = 1;
+    }
+    err = InitPathHandle(base, &dir);
+    if (!err) {
+        err = ReadDirEntryLink(&dir, name, skip, buffer, size, length);
+        ReleaseDirHandle(&dir);
+    }
+    return err;
+}
+
+LONG LockFileByName(struct ExtFileLock *fl, UBYTE *name, LONG namelen, LONG access,
+                    BOOL follow_final_link, struct ExtFileLock **lock)
 {
     LONG err = ERROR_OBJECT_NOT_FOUND;
     struct DirHandle dirh;
@@ -101,17 +134,7 @@ LONG LockFileByName(struct ExtFileLock *fl, UBYTE *name, LONG namelen, LONG acce
             return ERROR_OBJECT_WRONG_TYPE;
     }
 
-    dh->ioh.mft.buf = NULL;
-
-    /* open the dir */
-    if (fl == NULL) {
-        dh->ioh.mft.mftrec_no = FILE_ROOT;
-    } else {
-        UQUAD location = fl->gl->attr & ATTR_DIRECTORY ? fl->gl->first_cluster : fl->gl->dir_cluster;
-
-        dh->ioh.mft.mftrec_no = location / glob->data->mft_size;
-    }
-    err = InitDirHandle(glob->data, dh, FALSE);
+    err = InitPathHandle(fl, dh);
     if (err != 0)
         return err;
 
@@ -119,7 +142,7 @@ LONG LockFileByName(struct ExtFileLock *fl, UBYTE *name, LONG namelen, LONG acce
 
     memset(&de, 0, sizeof(struct DirEntry));
 
-    err = GetDirEntryByPath(dh, name, namelen, &de);
+    err = GetDirEntryByPath(dh, name, namelen, &de, follow_final_link);
     if (!err) {
         if ((de.entrytype & ATTR_DIRECTORY) && !de.entry)
             err = LockRoot(access, lock);
