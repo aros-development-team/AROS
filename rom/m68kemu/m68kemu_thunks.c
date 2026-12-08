@@ -34,6 +34,7 @@
 #include <proto/diskfont.h>
 #include <proto/keymap.h>
 #include <cybergraphx/cybergraphics.h>
+#include <graphics/scale.h>
 #include <graphics/text.h>
 #include <intuition/intuition.h>
 #include <intuition/screens.h>
@@ -8972,6 +8973,97 @@ static IPTR thunk_gfx_BltBitMap_m(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)planes;
 }
 
+/* Native BitMapScale() walks the planes of a plain BitMap with neither
+   clipping nor plane checks, so a BitMap over the program's planes must
+   hold the whole rectangle, and each plane it touches must lie in program
+   memory. */
+static BOOL scale_bitmap_ok(struct M68KEmuContext *ctx, const struct BitMap *bm,
+                            ULONG x, ULONG y, ULONG w, ULONG h, ULONG depth)
+{
+    ULONG size = (ULONG)bm->BytesPerRow * bm->Rows;
+
+    if (x + w > (ULONG)bm->BytesPerRow * 8 || y + h > bm->Rows)
+        return FALSE;
+    if (depth > 8)
+        depth = 8;
+    for (ULONG i = 0; i < depth; i++)
+    {
+        PLANEPTR pl = bm->Planes[i];
+        if (!pl || pl == (PLANEPTR)-1 || !m68k_in_mem(ctx, host_to_m68k(ctx, pl), size))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/* -678: BitMapScale(A0=BitScaleArgs). The program's block has two 4-byte
+   BitMap addresses where native has pointers, so a native copy is filled
+   from it and the destination size native works out is written back. */
+static IPTR thunk_gfx_BitMapScale_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG mbsa = THUNK_A(0);
+    struct BitScaleArgs args;
+    struct BitMap src, dst;
+
+    if (!m68k_in_mem(ctx, mbsa, 48))
+        return 0;
+
+    ULONG msrc = m68k_read32(ctx, mbsa + 24), mdst = m68k_read32(ctx, mbsa + 28);
+    /* native refuses one BitMap as both source and destination, which two
+       scratch copies of it would hide */
+    if (msrc == mdst)
+        return 0;
+    args.bsa_SrcBitMap = m68k_bitmap_in(ctx, msrc, &src);
+    args.bsa_DestBitMap = m68k_bitmap_in(ctx, mdst, &dst);
+    if (!args.bsa_SrcBitMap || !args.bsa_DestBitMap)
+        return 0;
+
+    args.bsa_SrcX        = m68k_read16(ctx, mbsa + 0);
+    args.bsa_SrcY        = m68k_read16(ctx, mbsa + 2);
+    args.bsa_SrcWidth    = m68k_read16(ctx, mbsa + 4);
+    args.bsa_SrcHeight   = m68k_read16(ctx, mbsa + 6);
+    args.bsa_XSrcFactor  = m68k_read16(ctx, mbsa + 8);
+    args.bsa_YSrcFactor  = m68k_read16(ctx, mbsa + 10);
+    args.bsa_DestX       = m68k_read16(ctx, mbsa + 12);
+    args.bsa_DestY       = m68k_read16(ctx, mbsa + 14);
+    args.bsa_DestWidth   = m68k_read16(ctx, mbsa + 16);
+    args.bsa_DestHeight  = m68k_read16(ctx, mbsa + 18);
+    args.bsa_XDestFactor = m68k_read16(ctx, mbsa + 20);
+    args.bsa_YDestFactor = m68k_read16(ctx, mbsa + 22);
+    args.bsa_Flags       = m68k_read32(ctx, mbsa + 32);
+    args.bsa_XDDA        = m68k_read16(ctx, mbsa + 36);
+    args.bsa_YDDA        = m68k_read16(ctx, mbsa + 38);
+    args.bsa_Reserved1   = (LONG)m68k_read32(ctx, mbsa + 40);
+    args.bsa_Reserved2   = (LONG)m68k_read32(ctx, mbsa + 44);
+
+    /* the size native will scale to; an empty one touches no plane */
+    UWORD dw = ScalerDiv(args.bsa_SrcWidth, args.bsa_XDestFactor, args.bsa_XSrcFactor);
+    UWORD dh = ScalerDiv(args.bsa_SrcHeight, args.bsa_YDestFactor, args.bsa_YSrcFactor);
+    BOOL own_dst = args.bsa_DestBitMap == &dst;
+    if (dw && dh)
+    {
+        BOOL own_src = args.bsa_SrcBitMap == &src;
+
+        /* native touches planes up to the smaller depth of two plain BitMaps;
+           next to a native BitMap all of the program's planes count */
+        if (own_src && !scale_bitmap_ok(ctx, &src, args.bsa_SrcX, args.bsa_SrcY,
+                                        args.bsa_SrcWidth, args.bsa_SrcHeight,
+                                        own_dst && dst.Depth < src.Depth ? dst.Depth : src.Depth))
+            return 0;
+        if (own_dst && !scale_bitmap_ok(ctx, &dst, args.bsa_DestX, args.bsa_DestY, dw, dh,
+                                        own_src && src.Depth < dst.Depth ? src.Depth : dst.Depth))
+            return 0;
+    }
+
+    BitMapScale(&args);
+    m68k_write16(ctx, mbsa + 16, args.bsa_DestWidth);
+    m68k_write16(ctx, mbsa + 18, args.bsa_DestHeight);
+
+    /* the planes behind the program's screen: show the change */
+    if (own_dst && ctx->plane_base && dst.Planes[0] == ctx->mem + ctx->plane_base)
+        planar_refresh(ctx, args.bsa_DestX, args.bsa_DestY, args.bsa_DestWidth, args.bsa_DestHeight);
+    return 0;
+}
+
 /* graphics -270: WaitTOF(); the wait of a program that polls instead of reading a port */
 static IPTR thunk_gfx_WaitTOF_m(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -9192,6 +9284,7 @@ const struct M68KThunkEntry m68kemu_thunks_graphics_manual[] = {
     { 462, thunk_gfx_DisownBlitter },
     { 270, thunk_gfx_WaitTOF_m },
     { 30, thunk_gfx_BltBitMap_m },
+    { 678, thunk_gfx_BitMapScale_m },
     { 282, thunk_gfx_InitArea_m },
     { 468, thunk_gfx_InitTmpRas_m },
     { 186, thunk_gfx_AreaEllipse_m },
