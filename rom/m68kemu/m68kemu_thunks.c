@@ -4717,6 +4717,23 @@ static ULONG open_screen(struct M68KEmuContext *ctx, const struct screen_req *r,
     return ms;
 }
 
+/* Forget the pens counted on a ColorMap that is going away: a ColorMap
+   allocated later at the same address belongs to someone else, and
+   m68k_pens_cleanup() must not release pens on it. */
+static void pens_forget(struct M68KEmuContext *ctx, const struct ColorMap *cm)
+{
+    ULONG i = 0;
+    if (!cm)
+        return;
+    while (i < ctx->num_pens)
+    {
+        if (ctx->pens[i].cm == cm)
+            ctx->pens[i] = ctx->pens[--ctx->num_pens];
+        else
+            i++;
+    }
+}
+
 /* intuition -66: CloseScreen(A0=screen) -> BOOL (V36+; 1.x ignores D0) */
 static IPTR thunk_intuition_CloseScreen(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -4724,11 +4741,14 @@ static IPTR thunk_intuition_CloseScreen(struct M68KEmuContext *ctx, void *cpu)
     struct Screen *scr = (struct Screen *)shadow_lookup(ctx, ms);
     if (scr)
     {
+        struct ColorMap *cm = scr->ViewPort.ColorMap;
         BOOL ok = CloseScreen(scr);
         if (ctx->trace_calls)
             bug("[m68kemu] CloseScreen %08lx -> %d\n", (unsigned long)ms, (int)ok);
+        /* a refused close (windows or visitors left) keeps the ColorMap */
         if (!ok)
             return FALSE;
+        pens_forget(ctx, cm);
         if (ctx->plane_screen == scr)
         {
             if (ctx->plane_base)
@@ -4740,6 +4760,19 @@ static IPTR thunk_intuition_CloseScreen(struct M68KEmuContext *ctx, void *cpu)
         return (IPTR)ok;
     }
     return FALSE;
+}
+
+/* intuition -78: CloseWorkBench() */
+static IPTR thunk_intuition_CloseWorkBench_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    /* a copy of the Workbench screen, so that one that is not open is not
+       opened (as LockPubScreen() would) just to be closed */
+    struct Screen wb;
+    struct ColorMap *cm = GetScreenData(&wb, sizeof(wb), WBENCHSCREEN, NULL) ? wb.ViewPort.ColorMap : NULL;
+    LONG closed = CloseWorkBench();
+    if (closed && cm)
+        pens_forget(ctx, cm);
+    return (IPTR)closed;
 }
 
 /* ── IntuiText m68k→native translation ── */
@@ -7437,6 +7470,7 @@ const struct M68KThunkEntry m68kemu_thunks_intuition_manual[] = {
     { 198, thunk_intuition_OpenScreen },
     { 612, thunk_intuition_OpenScreenTagList },
     { 66, thunk_intuition_CloseScreen },
+    { 78, thunk_intuition_CloseWorkBench_m },
     { 150, thunk_intuition_ModifyIDCMP_p },
     { 168, thunk_intuition_MoveWindow_w },
     { 270, thunk_intuition_SetPointer_m },
@@ -9296,6 +9330,118 @@ static IPTR thunk_gfx_WaitTOF_m(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+/* A program often ends without giving back the pens it obtained on a
+   shared screen, which then stay allocated for good. Count every obtain
+   that succeeds; when the table is full the pen is simply not counted. */
+static void pen_obtained(struct M68KEmuContext *ctx, struct ColorMap *cm, LONG pen)
+{
+    if (!cm || pen < 0)
+        return;
+
+    for (ULONG i = 0; i < ctx->num_pens; i++)
+    {
+        struct M68KPen *record = &ctx->pens[i];
+        if (record->cm == cm && record->pen == (ULONG)pen)
+        {
+            if (record->count < ~(ULONG)0)
+                record->count++;
+            return;
+        }
+    }
+
+    if (ctx->num_pens < M68KEMU_MAX_PENS)
+        ctx->pens[ctx->num_pens++] = (struct M68KPen){cm, (ULONG)pen, 1};
+}
+
+/* When the program ends: give back what it still holds, but only on a
+   ColorMap that still belongs to an open screen. The lock keeps those
+   screens open until their pens are released. */
+void m68k_pens_cleanup(struct M68KEmuContext *ctx)
+{
+    if (!ctx->num_pens)
+        return;
+    if (!IntuitionBase)
+    {
+        ctx->num_pens = 0;
+        return;
+    }
+
+    ULONG ilock = LockIBase(0);
+    for (ULONG i = 0; i < ctx->num_pens; i++)
+    {
+        const struct M68KPen *record = &ctx->pens[i];
+        for (struct Screen *scr = IntuitionBase->FirstScreen; scr; scr = scr->NextScreen)
+        {
+            if (scr->ViewPort.ColorMap == record->cm)
+            {
+                for (ULONG left = record->count; left; left--)
+                    ReleasePen(record->cm, record->pen);
+                break;
+            }
+        }
+    }
+    UnlockIBase(ilock);
+    ctx->num_pens = 0;
+}
+
+/* graphics -840: ObtainBestPenA(A0=cm, D1/D2/D3=RGB, A1=tags) */
+static IPTR thunk_gfx_ObtainBestPenA_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct ColorMap *cm = THUNK_PTR(0);
+    ULONG r = THUNK_D(1), g = THUNK_D(2), b = THUNK_D(3);
+    if (!cm)
+        return (IPTR)-1;
+    struct TagItem *tags = m68k_to_native_taglist(ctx, THUNK_A(1));
+    LONG pen = ObtainBestPenA(cm, r, g, b, tags);
+    if (tags) FreeVec(tags);
+    pen_obtained(ctx, cm, pen);
+    return (IPTR)pen;
+}
+
+/* graphics -948: ReleasePen(A0=cm, D0=pen) */
+static IPTR thunk_gfx_ReleasePen_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct ColorMap *cm = THUNK_PTR(0);
+    ULONG pen = THUNK_D(0);
+    if (!cm)
+        return 0;
+    ReleasePen(cm, pen);
+    for (ULONG i = 0; i < ctx->num_pens; i++)
+    {
+        struct M68KPen *record = &ctx->pens[i];
+        if (record->cm == cm && record->pen == pen)
+        {
+            if (--record->count == 0)
+                *record = ctx->pens[--ctx->num_pens];
+            break;
+        }
+    }
+    return 0;
+}
+
+/* graphics -576: FreeColorMap(A0=colormap) */
+static IPTR thunk_gfx_FreeColorMap_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct ColorMap *cm = (struct ColorMap *)m68k_to_host_or_shadow(ctx, THUNK_A(0));
+    pens_forget(ctx, cm);
+    FreeColorMap(cm);
+    return 0;
+}
+
+/* graphics -954: ObtainPen(A0=cm, D0=requested pen, D1/D2/D3=RGB, D4=flags) */
+static IPTR thunk_gfx_ObtainPen_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct ColorMap *cm = THUNK_PTR(0);
+    ULONG n = THUNK_D(0);
+    ULONG r = THUNK_D(1), g = THUNK_D(2), b = THUNK_D(3);
+    ULONG flags = THUNK_D(4);
+    if (!cm)
+        return (IPTR)-1;
+    LONG pen = ObtainPen(cm, n, r, g, b, flags);
+    pen_obtained(ctx, cm, pen);
+    return (IPTR)pen;
+}
+
 /* struct bltnode in guest memory has 32-bit pointers and word alignment. */
 enum { BLIT_NEXT = 0, BLIT_FUNCTION = 4, BLIT_STATUS = 8, BLIT_CLEANUP = 14, BLIT_NODE_SIZE = 18 };
 
@@ -9525,6 +9671,10 @@ const struct M68KThunkEntry m68kemu_thunks_graphics_manual[] = {
     { 192, thunk_gfx_LoadRGB4 },
     { 888, thunk_gfx_SetChipRev_m },
     { 900, thunk_gfx_GetRGB32 },
+    { 840, thunk_gfx_ObtainBestPenA_m },
+    { 948, thunk_gfx_ReleasePen_m },
+    { 954, thunk_gfx_ObtainPen_m },
+    { 576, thunk_gfx_FreeColorMap_m },
     { 960, thunk_gfx_GetBitMapAttr_m },
     { 336, thunk_gfx_PolyDraw_m },
     { 510, thunk_gfx_OrRectRegion_m },

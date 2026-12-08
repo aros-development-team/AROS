@@ -33,10 +33,13 @@ typedef int       BOOL;
 
 #include "constants.inc"
 
+struct ColorMap;
+
 struct Screen {
     int id;
     int open_windows;
     int visitors;
+    struct { struct ColorMap *ColorMap; } ViewPort;
 };
 
 struct M68KStructLayout {
@@ -176,6 +179,13 @@ static BOOL CloseScreen(struct Screen *scr)
     return TRUE;
 }
 
+/* the pen records of the exit release are not under test here */
+static void pens_forget(struct M68KEmuContext *ctx, const struct ColorMap *cm)
+{
+    (void)ctx;
+    (void)cm;
+}
+
 #include "closescreen.inc"
 
 static void reset_env(struct M68KEmuContext *ctx, UBYTE *mem, ULONG mem_size)
@@ -200,7 +210,7 @@ static void test_refused_then_accepted(void)
 {
     static UBYTE mem[32768];
     struct M68KEmuContext ctx;
-    struct Screen scr = { 1, 1, 0 }; /* 1 open window blocks CloseScreen */
+    struct Screen scr = { 1, 1, 0, { NULL } }; /* 1 open window blocks CloseScreen */
     struct FakeCpu cpu;
     ULONG ms = 0x2000;
     ULONG plane_base = 0x3000;
@@ -279,8 +289,8 @@ static void test_second_screen_leaves_plane_screen_intact(void)
 {
     static UBYTE mem[32768];
     struct M68KEmuContext ctx;
-    struct Screen scr1 = { 1, 0, 0 };
-    struct Screen scr2 = { 2, 0, 0 };
+    struct Screen scr1 = { 1, 0, 0, { NULL } };
+    struct Screen scr2 = { 2, 0, 0, { NULL } };
     struct FakeCpu cpu;
     ULONG ms1 = 0x2000, ms2 = 0x2400;
     ULONG plane_base = 0x3000;

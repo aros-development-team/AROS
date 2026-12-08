@@ -648,6 +648,18 @@ test-locale-formatstring-sanitize:
 
 .PHONY: test-locale-formatstring test-locale-formatstring-sanitize
 
+# Graphics pen ownership through context destruction.
+RELEASE_PENS_ARGS ?=
+test: test-release-pens test-release-pens-sanitize
+
+test-release-pens:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_release_pens.py" --cc "$(CC)" $(RELEASE_PENS_ARGS)
+
+test-release-pens-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_release_pens.py" --cc "$(CC)" --sanitize $(RELEASE_PENS_ARGS)
+
+.PHONY: test-release-pens test-release-pens-sanitize
+
 # DeleteMsgPort shadow lifecycle: ordinary fixture in test, sanitizer optional.
 DELETEMSGPORT_SHADOW_ARGS ?=
 test: test-deletemsgport-shadow
