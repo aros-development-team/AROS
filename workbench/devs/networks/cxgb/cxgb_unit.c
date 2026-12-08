@@ -796,6 +796,88 @@ static AROS_INTH1(CXGB_IntHandlerF, struct CXGBBase *, base)
 
 /* == the adapter ======================================================== */
 
+/* A control message; the queue drains through the interrupt handler */
+static int CXGB_CtrlSend(struct CXGBBase *base, const void *wr, unsigned len)
+{
+    int tries = 1000, ret;
+
+    while ((ret = cxgb_sge_ctrl_tx(&base->cxm_QS[0], wr, len)) == -ENOSPC && --tries)
+        cxgb_os_udelay(100);
+    return ret;
+}
+
+/*
+ * Rev C adapters check the parity of the TP memories. Every entry of the
+ * SMT, L2T and routing tables and TCB 0 is written once, so no entry is
+ * read with the parity it happened to have at power-on. After FreeBSD's
+ * init_tp_parity().
+ */
+static int CXGB_InitTPParity(struct CXGBBase *base)
+{
+    struct adapter *adap = &base->cxm_Adapter;
+    struct cxgb_qset *qs = &base->cxm_QS[0];
+    unsigned long first = qs->rx_other, want = 16 + 2048 + 2048 + 1;
+    int i, ret = 0, attempts = 5;
+
+    t3_tp_set_offload_mode(adap, 1);
+
+    for (i = 0; i < 16 && !ret; i++)
+    {
+        struct cpl_smt_write_req req;
+
+        memset(&req, 0, sizeof(req));
+        req.wr.wrh_hi = htonl(V_WR_OP(FW_WROPCODE_FORWARD));
+        OPCODE_TID(&req) = htonl(MK_OPCODE_TID(CPL_SMT_WRITE_REQ, i));
+        req.iff = i;
+        ret = CXGB_CtrlSend(base, &req, sizeof(req));
+    }
+    for (i = 0; i < 2048 && !ret; i++)
+    {
+        struct cpl_l2t_write_req req;
+
+        memset(&req, 0, sizeof(req));
+        req.wr.wrh_hi = htonl(V_WR_OP(FW_WROPCODE_FORWARD));
+        OPCODE_TID(&req) = htonl(MK_OPCODE_TID(CPL_L2T_WRITE_REQ, i));
+        req.params = htonl(V_L2T_W_IDX(i));
+        ret = CXGB_CtrlSend(base, &req, sizeof(req));
+    }
+    for (i = 0; i < 2048 && !ret; i++)
+    {
+        struct cpl_rte_write_req req;
+
+        memset(&req, 0, sizeof(req));
+        req.wr.wrh_hi = htonl(V_WR_OP(FW_WROPCODE_FORWARD));
+        OPCODE_TID(&req) = htonl(MK_OPCODE_TID(CPL_RTE_WRITE_REQ, i));
+        req.l2t_idx = htonl(V_L2T_W_IDX(i));
+        ret = CXGB_CtrlSend(base, &req, sizeof(req));
+    }
+    if (!ret)
+    {
+        struct cpl_set_tcb_field req;
+
+        memset(&req, 0, sizeof(req));
+        req.wr.wrh_hi = htonl(V_WR_OP(FW_WROPCODE_FORWARD));
+        OPCODE_TID(&req) = htonl(MK_OPCODE_TID(CPL_SET_TCB_FIELD, 0));
+        req.mask = __builtin_bswap64(1);
+        ret = CXGB_CtrlSend(base, &req, sizeof(req));
+    }
+    if (!ret)
+    {
+        while (qs->rx_other - first < want)
+        {
+            if (!--attempts)
+            {
+                ret = -ETIMEDOUT;
+                break;
+            }
+            t3_os_sleep(10);
+        }
+    }
+    D(bug("[cxgb] TP parity initialisation: %d, %lu of %lu replies\n", ret, qs->rx_other - first, want);)
+    t3_tp_set_offload_mode(adap, 0);
+    return ret;
+}
+
 static void CXGB_ReleaseMSI(struct CXGBBase *base)
 {
     if (base->cxm_MSI)
@@ -900,6 +982,14 @@ static BOOL CXGB_AdapterUp(struct CXGBBase *base)
     cxgb_sge_start(adap);
     D(bug("[cxgb] bring-up: enabling interrupts\n");)
     t3_intr_enable(adap);
+    if (adap->params.rev >= T3_REV_C && !(adap->flags & TP_PARITY_INIT) && is_offload(adap)
+        && CXGB_InitTPParity(base) == 0)
+        adap->flags |= TP_PARITY_INIT;
+    if (adap->flags & TP_PARITY_INIT)
+    {
+        t3_write_reg(adap, A_TP_INT_CAUSE, F_CMCACHEPERR | F_ARPLUTPERR);
+        t3_write_reg(adap, A_TP_INT_ENABLE, 0x7fbfffff);
+    }
     D(bug("[cxgb] bring-up: binding queues\n");)
 
     for (i = 0; i < (int)adap->params.nports; i++)
