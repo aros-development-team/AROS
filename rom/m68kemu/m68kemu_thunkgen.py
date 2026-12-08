@@ -187,6 +187,7 @@ SHADOW_RETURNS = {
     "FindTagItem": "TagItem", "NextTagItem": "TagItem",
     "AllocNamedObjectA": "NamedObject",
     "LockPubScreen": "Screen",
+    "OpenWorkBench": "Screen",
     "InstallClipRegion": "Region",
     "BuildEasyRequestArgs": "Window",
     "GetDeviceProc": "DevProc",

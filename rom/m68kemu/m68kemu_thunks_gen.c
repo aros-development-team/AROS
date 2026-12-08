@@ -5132,7 +5132,9 @@ static IPTR thunk_intuition_OnMenu(struct M68KEmuContext *ctx, void *cpu)
 /* -210: OpenWorkBench() */
 static IPTR thunk_intuition_OpenWorkBench(struct M68KEmuContext *ctx, void *cpu)
 {
-    return (IPTR)OpenWorkBench();
+    void *_ret = (void *)OpenWorkBench();
+    if (!_ret) return 0;
+    return shadow_create_by_name(ctx, "Screen", _ret);
 }
 
 /* -222: RefreshGadgets(gadgets=a0, window=a1, requester=a2) */
