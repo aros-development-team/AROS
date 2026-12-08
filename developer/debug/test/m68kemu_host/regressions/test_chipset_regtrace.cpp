@@ -82,7 +82,7 @@ struct AROSMoira : MemoryCallbacks
 {
     M68KEmuContext *ctx;
     u32 pc0 = 0;
-    bool nested = false, nested_done = false;
+    bool nested = false, nested_done = false, nested_returned = false;
     /* The program's own CPU: the input handler guards let every access through. */
     M68KTaskState task_state = {};
     M68KTaskState *ts = &task_state;

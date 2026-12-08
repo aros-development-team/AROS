@@ -58,7 +58,7 @@ struct AROSMoira : MemoryCallbacks
     M68KTaskState task_state;
     M68KTaskState *ts = &task_state;
     mutable const char *input_failure = nullptr;
-    mutable bool nested = false, nested_done = false;
+    mutable bool nested = false, nested_done = false, nested_returned = false;
     mutable unsigned custom_writes = 0;
 
     explicit AROSMoira(M68KEmuContext *c) : ctx(c) {}

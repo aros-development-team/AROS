@@ -279,6 +279,70 @@ void t_custom_autovector()
     OK();
 }
 
+static unsigned qblit_stop_calls;
+
+static IPTR qblit_stop_thunk(M68KEmuContext *ctx, void *cpu)
+{
+    ++qblit_stop_calls;
+    M68KEmu_StopCpu(ctx, cpu);
+    return 0;
+}
+
+static void t_qblit_stop_return_sr()
+{
+    TEST("QBlit callback stopped via StopCpu does not export Z=0 return SR");
+    M68KEmuLibBase base = {};
+    M68KEmuContext *ctx = M68KEmu_CreateContext(&base);
+    CHK(ctx, "ctx null");
+    static const M68KThunkEntry manual_dos[] = {
+        {144, qblit_stop_thunk}
+    };
+    /* cb_cont: MOVEQ #1,D0; RTS (Z=0 normal return -> TRUE)
+       cb_done: MOVEQ #0,D0; RTS (Z=1 normal return -> FALSE)
+       cb_stop: MOVEQ #1,D0; JSR -144(A6); RTS (Z=0 then StopCpu -> FALSE) */
+    const UWORD words[] = {
+        0x7001, 0x4E75,
+        0x7000, 0x4E75,
+        0x7001, 0x4EAE, 0xFF70, 0x4E75
+    };
+    ULONG code = M68KEmu_HeapAlloc(ctx, sizeof(words), 0);
+    ULONG dosbase = M68KEmu_SetupLibBase(ctx, 1, "dos.library", 30, manual_dos, 1, nullptr, 0);
+    if (!code || !dosbase)
+    {
+        M68KEmu_DestroyContext(ctx);
+        NG("qblit callback setup failed");
+    }
+    for (unsigned i = 0; i < sizeof(words) / sizeof(words[0]); ++i)
+        m68k_write16(ctx, code + i * 2, words[i]);
+    m68k_write16(ctx, M68KEMU_RTE_ADDR, 0x4E73);
+    m68k_write32(ctx, M68K_VEC_LINEA, M68KEMU_RTE_ADDR);
+    ctx->emu_task = FindTask(NULL);
+    ctx->running = TRUE;
+    ctx->orphan.task = FindTask(NULL);
+    ctx->orphan.running = TRUE;
+
+    AROSMoira outer(ctx);
+    outer.setModel(Model::M68LC040);
+    outer.reset();
+    outer.setSR(0x2000);
+    outer.setA(7, ctx->stack_top - 64);
+
+    ULONG regs[15] = {};
+    regs[14] = dosbase;
+    qblit_stop_calls = 0;
+    BOOL cont = M68KEmu_CallBlitNode(ctx, &outer, code, regs);
+    BOOL done = M68KEmu_CallBlitNode(ctx, &outer, code + 4, regs);
+    BOOL stopped = M68KEmu_CallBlitNode(ctx, &outer, code + 8, regs);
+    M68KEmu_FreeNestCpus(ctx, &ctx->orphan);
+    M68KEmu_DestroyContext(ctx);
+
+    CHK(cont == TRUE, "normal Z=0 QBlit RTS must request continuation");
+    CHK(done == FALSE, "normal Z=1 QBlit RTS must stop continuation");
+    CHK(qblit_stop_calls == 1 && stopped == FALSE,
+        "stopped QBlit callback must not export Z=0 continuation SR");
+    OK();
+}
+
 static ULONG input_signal_mask;
 static unsigned input_wait_calls;
 
@@ -350,6 +414,7 @@ int main()
     t_custom_address_decode();
     t_exec_high_ram();
     t_custom_autovector();
+    t_qblit_stop_return_sr();
     t_input_callback();
     printf("\n%d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
