@@ -1,0 +1,14 @@
+include $(SRCDIR)/config/aros.cfg
+
+EXEDIR := $(AROS_TESTS)/hidds/pwm
+
+#MM- test-raspi : test-hidd-pwm
+#MM- test-raspi-quick : test-hidd-pwm-quick
+
+#MM test-hidd-pwm : includes includes-copy linklibs hidd-pwm-includes
+
+%build_prog mmake=test-hidd-pwm \
+    files=pwmtest targetdir=$(EXEDIR) \
+    progname=PWM
+
+%common
