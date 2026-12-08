@@ -144,12 +144,16 @@ void cxgb_os_dma_free(struct adapter *a, void *mem, unsigned long size)
 void *cxgb_os_alloc(unsigned long size) { return AllocMem(size, MEMF_PUBLIC | MEMF_CLEAR); }
 void cxgb_os_free(void *mem, unsigned long size) { FreeMem(mem, size); }
 
-/* The memory and bus master bits do not survive a chip reset, and the interrupt pin must be allowed */
+/* The memory and bus master bits do not survive a chip reset; the pin is allowed unless MSI is in use */
 void cxgb_os_pci_enable(struct adapter *a)
 {
-    uint32_t cmd = cxgb_os_pci_read(a, 4, 2);
+    uint32_t cmd = cxgb_os_pci_read(a, 4, 2) | 0x6;
 
-    cxgb_os_pci_write(a, 4, (cmd | 0x6) & ~0x400, 2);
+    if (cxgb_base->cxm_MSI)
+        cmd |= 0x400;
+    else
+        cmd &= ~0x400;
+    cxgb_os_pci_write(a, 4, cmd, 2);
 }
 
 static IPTR cxgb_attr(OOP_Object *o, ULONG id)

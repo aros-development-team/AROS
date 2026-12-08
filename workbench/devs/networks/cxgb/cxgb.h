@@ -152,6 +152,8 @@ struct CXGBBase
     BOOL                cxm_Found;          /* adapter prepared */
     BOOL                cxm_Up;             /* hardware initialised, queues running */
     BOOL                cxm_IRQAdded;
+    BOOL                cxm_MSI;            /* one MSI vector instead of the PCI pin */
+    ULONG               cxm_MSIInt;         /* its interrupt number */
     BOOL                cxm_Tripped;        /* the interrupt cut-off silenced the card */
     UQUAD               cxm_StormStart;
     ULONG               cxm_StormCount;

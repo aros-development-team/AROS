@@ -676,6 +676,24 @@ static void CXGB_RXFrame(void *ctx, int port, const uint8_t *frame, unsigned len
         CXGB_RXPacket(base, unit, (struct eth_frame *)frame, len);
 }
 
+/* An error or link event: not from here, the slow path sleeps. Mask it and hand it to a unit task */
+static void CXGB_SlowInterrupt(struct CXGBBase *base)
+{
+    struct adapter *adap = &base->cxm_Adapter;
+    ULONG i;
+
+    t3_write_reg(adap, A_PL_INT_ENABLE0, 0);
+    (void)t3_read_reg(adap, A_PL_INT_ENABLE0);
+    base->cxm_SlowPending = 1;
+    for (i = 0; i < CXGB_MAX_UNITS; i++)
+    {
+        struct CXGBUnit *unit = base->cxm_Units[i];
+
+        if (unit && unit->cxu_Task)
+            Signal(unit->cxu_Task, SIGBREAKF_CTRL_E);
+    }
+}
+
 /*
  * One interrupt for the whole adapter. The data interrupt register says
  * which response queues have work and whether there is an error or link
@@ -686,16 +704,28 @@ static AROS_INTH1(CXGB_IntHandlerF, struct CXGBBase *, base)
     AROS_INTFUNC_INIT
 
     struct adapter *adap = &base->cxm_Adapter;
-    ULONG map, i;
+    ULONG map, i, handled = 0;
 
     if (!base->cxm_Up || base->cxm_Tripped)
         return FALSE;
 
-    /* Takes the interrupt request back; without it the line stays asserted */
-    t3_write_reg(adap, A_PL_CLI, 0);
-    map = t3_read_reg(adap, A_SG_DATA_INTR);
-    if (!map)
-        return FALSE;
+    if (base->cxm_MSI)
+    {
+        /*
+         * MSI: the vector is ours alone and there is nothing to
+         * acknowledge. Every queue is looked at; a wake-up that finds no
+         * response is an error or link event.
+         */
+        map = (1UL << adap->params.nports) - 1;
+    }
+    else
+    {
+        /* Takes the interrupt request back; without it the line stays asserted */
+        t3_write_reg(adap, A_PL_CLI, 0);
+        map = t3_read_reg(adap, A_SG_DATA_INTR);
+        if (!map)
+            return FALSE;
+    }
 
     /*
      * Cut-off. An interrupt this handler cannot quieten would stop the
@@ -739,31 +769,25 @@ static AROS_INTH1(CXGB_IntHandlerF, struct CXGBBase *, base)
 
     base->cxm_Irqs++;
 
-    if (map & F_ERRINTR)
-    {
-        /* Not from here: the slow path sleeps. Mask it and hand it to a unit task */
-        t3_write_reg(adap, A_PL_INT_ENABLE0, 0);
-        (void)t3_read_reg(adap, A_PL_INT_ENABLE0);
-        base->cxm_SlowPending = 1;
-        for (i = 0; i < CXGB_MAX_UNITS; i++)
-        {
-            struct CXGBUnit *unit = base->cxm_Units[i];
-
-            if (unit && unit->cxu_Task)
-                Signal(unit->cxu_Task, SIGBREAKF_CTRL_E);
-        }
-    }
+    if (!base->cxm_MSI && (map & F_ERRINTR))
+        CXGB_SlowInterrupt(base);
 
     for (i = 0; i < adap->params.nports; i++)
     {
         if (map & (1 << i))
         {
-            if (cxgb_sge_poll(&base->cxm_QS[i], CXGB_RX_BUDGET, base->cxm_RXMap, CXGB_RXFrame, base) >= CXGB_RX_BUDGET)
+            int n = cxgb_sge_poll(&base->cxm_QS[i], CXGB_RX_BUDGET, base->cxm_RXMap, CXGB_RXFrame, base);
+
+            handled += n;
+            if (n >= CXGB_RX_BUDGET)
                 base->cxm_BudgetHits++;
             if (base->cxm_Units[i])
                 CXGB_TXComplete(base->cxm_Units[i]);
         }
     }
+
+    if (base->cxm_MSI && handled == 0)
+        CXGB_SlowInterrupt(base);
 
     return FALSE;
 
@@ -771,6 +795,16 @@ static AROS_INTH1(CXGB_IntHandlerF, struct CXGBBase *, base)
 }
 
 /* == the adapter ======================================================== */
+
+static void CXGB_ReleaseMSI(struct CXGBBase *base)
+{
+    if (base->cxm_MSI)
+    {
+        HIDD_PCIDevice_ReleaseVectors(base->cxm_PCIDevice);
+        base->cxm_MSI = FALSE;
+        base->cxm_Adapter.flags &= ~USING_MSI;
+    }
+}
 
 /* Hardware initialisation, queues, interrupt: once, when the first unit is made. Needs cxm_UnitSem. */
 static BOOL CXGB_AdapterUp(struct CXGBBase *base)
@@ -783,11 +817,34 @@ static BOOL CXGB_AdapterUp(struct CXGBBase *base)
     if (base->cxm_Up)
         return TRUE;
 
+    /* One MSI vector if the system gives one; the queue engine is set up for it by t3_sge_init() */
+    {
+        struct TagItem want[] = {{ tHidd_PCIVector_Min, 1 }, { tHidd_PCIVector_Max, 1 }, { TAG_DONE, 0 }};
+        struct TagItem got[] = {{ tHidd_PCIVector_Int, (IPTR)-1 }, { TAG_DONE, 0 }};
+
+        base->cxm_MSI = FALSE;
+        adap->flags &= ~USING_MSI;
+        if (HIDD_PCIDevice_ObtainVectors(base->cxm_PCIDevice, want))
+        {
+            HIDD_PCIDevice_GetVectorAttribs(base->cxm_PCIDevice, 0, got);
+            if (got[0].ti_Data != (IPTR)-1)
+            {
+                base->cxm_MSI = TRUE;
+                base->cxm_MSIInt = got[0].ti_Data;
+                adap->flags |= USING_MSI;
+            }
+            else
+                HIDD_PCIDevice_ReleaseVectors(base->cxm_PCIDevice);
+        }
+        D(bug("[cxgb] interrupt: %s\n", base->cxm_MSI ? "MSI" : "PCI pin");)
+    }
+
     D(bug("[cxgb] bring-up: hardware\n");)
     ret = t3_init_hw(adap, 0);
     if (ret)
     {
         D(bug("[cxgb] hardware initialisation failed (%d)\n", ret);)
+        CXGB_ReleaseMSI(base);
         return FALSE;
     }
     t3_set_reg_field(adap, A_TP_PARA_REG5, 0, F_RXDDPOFFINIT);
@@ -795,12 +852,13 @@ static BOOL CXGB_AdapterUp(struct CXGBBase *base)
 
     for (i = 0; i < (int)adap->params.nports; i++)
     {
-        ret = cxgb_sge_alloc_qset(adap, &base->cxm_QS[i], i, &adap->port[i], -1);
+        ret = cxgb_sge_alloc_qset(adap, &base->cxm_QS[i], i, &adap->port[i], base->cxm_MSI ? 0 : -1);
         if (ret)
         {
             D(bug("[cxgb] queue set %d failed (%d)\n", i, ret);)
             while (--i >= 0)
                 cxgb_sge_free_qset(&base->cxm_QS[i]);
+            CXGB_ReleaseMSI(base);
             return FALSE;
         }
     }
@@ -826,7 +884,9 @@ static BOOL CXGB_AdapterUp(struct CXGBBase *base)
     base->cxm_Up = TRUE;
     cxgb_os_pci_enable(adap);
     D(bug("[cxgb] bring-up: queues ready, adding the interrupt handler\n");)
-    if (!HIDD_PCIDevice_AddInterrupt(base->cxm_PCIDevice, &base->cxm_IRQHandler))
+    if (base->cxm_MSI)
+        AddIntServer(INTB_KERNEL + base->cxm_MSIInt, &base->cxm_IRQHandler);
+    else if (!HIDD_PCIDevice_AddInterrupt(base->cxm_PCIDevice, &base->cxm_IRQHandler))
     {
         D(bug("[cxgb] no interrupt\n");)
         base->cxm_Up = FALSE;
@@ -872,7 +932,14 @@ void CXGB_AdapterDown(struct CXGBBase *base)
     base->cxm_Up = FALSE;
     if (base->cxm_IRQAdded)
     {
-        HIDD_PCIDevice_RemoveInterrupt(base->cxm_PCIDevice, &base->cxm_IRQHandler);
+        if (base->cxm_MSI)
+        {
+            RemIntServer(INTB_KERNEL + base->cxm_MSIInt, &base->cxm_IRQHandler);
+            HIDD_PCIDevice_ReleaseVectors(base->cxm_PCIDevice);
+            base->cxm_MSI = FALSE;
+        }
+        else
+            HIDD_PCIDevice_RemoveInterrupt(base->cxm_PCIDevice, &base->cxm_IRQHandler);
         base->cxm_IRQAdded = FALSE;
     }
     /* The chip must forget the DMA memory before it goes back */
