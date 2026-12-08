@@ -358,8 +358,6 @@ static int LoadText(struct Text_Data *td, STRPTR filename, BPTR file)
 **************************************************************************/
 static int LoadTextAsIFF(struct Text_Data *td, STRPTR filename, struct IFFHandle *iff)
 {
-    LONG error;
-
     if (StopChunk(iff, MAKE_ID('F','T','X','T'), MAKE_ID('C','H','R','S')))
         return 0;
 
@@ -374,7 +372,7 @@ static int LoadTextAsIFF(struct Text_Data *td, STRPTR filename, struct IFFHandle
         QUAD requested;
         UBYTE *newbuf;
 
-        error = ParseIFF(iff, IFFPARSE_SCAN);
+        LONG error = ParseIFF(iff, IFFPARSE_SCAN);
         if (error == IFFERR_EOF)
             break;
         if (error != 0 && error != IFFERR_EOC)
