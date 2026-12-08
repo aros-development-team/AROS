@@ -7710,21 +7710,12 @@ static void gt_generic_in(struct M68KEmuContext *ctx, ULONG mg)
     }
 }
 
-static void gt_generic_free(struct M68KEmuContext *ctx, ULONG mg)
+static void gt_generic_free(struct Gadget *g)
 {
-    ULONG i, guard = 0;
-
-    for (; mg && guard++ < M68KEMU_MAX_GADGETS; mg = m68k_read32(ctx, mg + M68K_GAD_NEXT))
-        for (i = 0; i < ctx->num_gadmap; i++)
-            if (ctx->gadmap[i].m68k == mg && ctx->gadmap[i].gt == GENERIC_KIND + 1)
-            {
-                struct Gadget *g = (struct Gadget *)ctx->gadmap[i].native;
-                BOOL img = (g->Flags & GFLG_GADGIMAGE) != 0;
-                if (g->GadgetRender) { if (img) image_free(g->GadgetRender); else border_free(g->GadgetRender); }
-                if (g->SelectRender) { if (img) image_free(g->SelectRender); else border_free(g->SelectRender); }
-                g->GadgetRender = g->SelectRender = NULL;
-                break;
-            }
+    BOOL img = (g->Flags & GFLG_GADGIMAGE) != 0;
+    if (g->GadgetRender) { if (img) image_free(g->GadgetRender); else border_free(g->GadgetRender); }
+    if (g->SelectRender) { if (img) image_free(g->SelectRender); else border_free(g->SelectRender); }
+    g->GadgetRender = g->SelectRender = NULL;
 }
 
 /* -102: GT_FilterIMsg(A1=imsg): the generated thunk re-synced the message
@@ -7823,25 +7814,23 @@ static IPTR thunk_gadtools_CreateGadgetA_g(struct M68KEmuContext *ctx, void *cpu
 /* -36: FreeGadgets(A0=glist) */
 static IPTR thunk_gadtools_FreeGadgets_g(struct M68KEmuContext *ctx, void *cpu)
 {
-    ULONG mg = THUNK_A(0), i;
-    struct Gadget *g = gt_gadget_native(ctx, mg);
+    struct Gadget *g = gt_gadget_native(ctx, THUNK_A(0));
 
     if (!g) return 0;
-    gt_generic_free(ctx, mg);
-    FreeGadgets(g);
-    /* drop the mirrors along the m68k chain */
-    while (mg)
+    /* Drop the mirrors for the list that native FreeGadgets will walk. */
+    for (struct Gadget *item = g; item; item = item->NextGadget)
     {
-        ULONG next = m68k_read32(ctx, mg + M68K_GAD_NEXT);
-        for (i = 0; i < ctx->num_gadmap; i++)
-            if (ctx->gadmap[i].m68k == mg && ctx->gadmap[i].gt)
+        for (ULONG i = 0; i < ctx->num_gadmap; i++)
+            if (ctx->gadmap[i].native == item && ctx->gadmap[i].gt)
             {
+                if (ctx->gadmap[i].gt == GENERIC_KIND + 1)
+                    gt_generic_free(item);
+                M68KEmu_HeapFree(ctx, ctx->gadmap[i].m68k, M68K_SIZEOF_GADGET);
                 ctx->gadmap[i] = ctx->gadmap[--ctx->num_gadmap];
-                M68KEmu_HeapFree(ctx, mg, M68K_SIZEOF_GADGET);
                 break;
             }
-        mg = next;
     }
+    FreeGadgets(g);
     return 0;
 }
 
