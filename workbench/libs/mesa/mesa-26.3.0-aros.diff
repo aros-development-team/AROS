@@ -2088,6 +2088,31 @@ diff -ruN mesa-26.3.0/src/nouveau/winsys/nouveau_device.c mesa-26.3.0.aros/src/n
     FREE(device);
  }
  
+diff -ruN mesa-26.3.0/src/util/blob.h mesa-26.3.0.aros/src/util/blob.h
+--- mesa-26.3.0/src/util/blob.h	2026-11-09 21:57:02.000000000 +0000
++++ mesa-26.3.0.aros/src/util/blob.h	2026-12-08 02:41:22.663646129 +0000
+@@ -464,7 +464,7 @@
+    bool boolean(bool v)    { return blob_write_uint8(blob, v);  }
+ 
+    template <typename T>
+-   std::enable_if_t<std::is_enum_v<T>, bool>
++   std::enable_if_t<std::is_enum<T>::value, bool>
+    enum_t(T v)
+    {
+       return (sizeof(T) == 8) ? u64(v) : u32(v);
+@@ -490,10 +490,10 @@
+    void boolean(bool &v) { v = static_cast<bool>(blob_read_uint8(reader)); }
+ 
+    template <typename T>
+-   std::enable_if_t<std::is_enum_v<T>>
++   std::enable_if_t<std::is_enum<T>::value>
+    enum_t(T &v)
+    {
+-      if constexpr(sizeof(T) == 8) {
++      if (sizeof(T) == 8) {
+          uint64_t tmp;
+          u64(tmp);
+          v = static_cast<T>(tmp);
 diff -ruN mesa-26.3.0/src/util/compiler.h mesa-26.3.0.aros/src/util/compiler.h
 --- mesa-26.3.0/src/util/compiler.h	2026-11-09 21:57:02.000000000 +0000
 +++ mesa-26.3.0.aros/src/util/compiler.h	2026-12-07 12:28:42.036233086 +0000
