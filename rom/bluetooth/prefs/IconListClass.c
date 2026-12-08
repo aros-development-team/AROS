@@ -10,7 +10,9 @@
 #include <graphics/view.h>
 #include <libraries/mui.h>
 
+#ifndef MUIMASTER_YES_INLINE_STDARG
 #define MUIMASTER_YES_INLINE_STDARG
+#endif
 #include <proto/muimaster.h>
 #include <proto/exec.h>
 #include <proto/utility.h>

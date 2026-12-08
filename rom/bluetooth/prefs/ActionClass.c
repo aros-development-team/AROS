@@ -12,7 +12,9 @@
 #include <libraries/asl.h>
 #include <libraries/bluetooth.h>
 
+#ifndef MUIMASTER_YES_INLINE_STDARG
 #define MUIMASTER_YES_INLINE_STDARG
+#endif
 #include <proto/muimaster.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
