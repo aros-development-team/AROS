@@ -258,11 +258,11 @@ IPTR Waveform__MUIM_Waveform_SetSamples(Class *cl, Object *obj,
     struct Waveform_Bin *bins = NULL;
     ULONG count = msg->Count;
     ULONG n = count < WAVEFORM_MAX_BINS ? count : WAVEFORM_MAX_BINS;
-    ULONG i, offset = 0, error = 0;
     if (count > 0x7fffffffUL || (count && !msg->Samples))
         return FALSE;
     if (n)
     {
+        ULONG i, offset = 0, error = 0;
         ULONG base = count / n;
         ULONG remainder = count % n;
         bins = AllocVec(n * sizeof(*bins), MEMF_ANY);
