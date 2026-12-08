@@ -37,6 +37,7 @@ static const UBYTE cxgb_broadcast[ETH_ADDRESSSIZE] =
     { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
 
 static void CXGB_UnitTask(void);
+static ULONG CXGB_ConfigMTU(ULONG port);
 static void CXGB_CheckLink(struct CXGBBase *base, struct CXGBUnit *unit);
 static void CXGB_SlowEvents(struct CXGBBase *base);
 void cxgb_os_pci_enable(struct adapter *a);
@@ -104,6 +105,7 @@ void CXGB_ReportEvents(struct CXGBBase *base, struct CXGBUnit *unit,
         {
             request->ios2_WireError = events;
             Remove((APTR)request);
+            request->ios2_Req.io_Message.mn_Node.ln_Type = NT_FREEMSG;
             ReplyMsg((APTR)request);
         }
     }
@@ -157,9 +159,9 @@ BOOL CXGB_AddMulticastRange(struct CXGBBase *base, struct CXGBUnit *unit,
     range->upper_bound_left = upper_left;
     range->upper_bound_right = upper_right;
 
-    Disable();
+    CXGB_LIST_LOCK(base, unit);
     AddTail((struct List *)&unit->cxu_MulticastRanges, (struct Node *)range);
-    Enable();
+    CXGB_LIST_UNLOCK(base, unit);
     unit->cxu_RangeCount++;
 
     return TRUE;
@@ -182,9 +184,9 @@ BOOL CXGB_RemMulticastRange(struct CXGBBase *base, struct CXGBUnit *unit,
 
     if (--range->add_count == 0)
     {
-        Disable();
+        CXGB_LIST_LOCK(base, unit);
         Remove((struct Node *)range);
-        Enable();
+        CXGB_LIST_UNLOCK(base, unit);
         FreeMem(range, sizeof(struct AddressRange));
         unit->cxu_RangeCount--;
     }
@@ -192,6 +194,7 @@ BOOL CXGB_RemMulticastRange(struct CXGBBase *base, struct CXGBUnit *unit,
     return TRUE;
 }
 
+/* Called with the unit's list lock held */
 BOOL CXGB_AddressFilter(struct CXGBBase *base, struct CXGBUnit *unit,
                          UBYTE *address)
 {
@@ -293,8 +296,13 @@ static void CXGB_RXPacket(struct CXGBBase *base, struct CXGBUnit *unit,
     BOOL accepted, is_orphan = TRUE;
     UWORD packet_type;
 
+    /* Openers, trackers and ranges change from other CPUs; all of this holds the list lock */
+    CXGB_LIST_LOCK(base, unit);
     if (!CXGB_AddressFilter(base, unit, frame->eth_packet_dest))
+    {
+        CXGB_LIST_UNLOCK(base, unit);
         return;
+    }
 
     /*
      * Kept unsigned: an ethertype with the high bit set would otherwise
@@ -311,8 +319,6 @@ static void CXGB_RXPacket(struct CXGBBase *base, struct CXGBUnit *unit,
         tracker->stats.BytesReceived += length;
     }
 
-    /* Openers come and go from other CPUs; the walk holds the list lock */
-    CXGB_LIST_LOCK(base, unit);
     opener = (APTR)unit->cxu_Openers.mlh_Head;
     opener_tail = (APTR)&unit->cxu_Openers.mlh_Tail;
 
@@ -335,6 +341,7 @@ static void CXGB_RXPacket(struct CXGBBase *base, struct CXGBUnit *unit,
                  packet_type <= ETH_MTU))
             {
                 Remove((APTR)request);
+                request->ios2_Req.io_Message.mn_Node.ln_Type = NT_FREEMSG;
                 accepted = TRUE;
                 break;
             }
@@ -358,9 +365,7 @@ static void CXGB_RXPacket(struct CXGBBase *base, struct CXGBUnit *unit,
 
         unit->cxu_Stats.UnknownTypesReceived++;
 
-        CXGB_PORT_LOCK(base, port);
-        request = (APTR)RemHead(&port->mp_MsgList);
-        CXGB_PORT_UNLOCK(base, port);
+        request = CXGB_TakeHead(base, port);
         if (request)
             CXGB_CopyPacket(base, unit, request, length, packet_type, frame);
     }
@@ -377,23 +382,23 @@ void CXGB_FlushUnit(struct CXGBBase *base, struct CXGBUnit *unit,
 
     for (i = 0; i <= last_queue; i++)
     {
-        while ((request = (struct IOSana2Req *)
-                    GetMsg(unit->cxu_RequestPorts[i])) != NULL)
+        while ((request = CXGB_TakeHead(base, unit->cxu_RequestPorts[i])) != NULL)
         {
             request->ios2_Req.io_Error = error;
             ReplyMsg((APTR)request);
         }
     }
 
+    CXGB_LIST_LOCK(base, unit);
     ForeachNode(&unit->cxu_Openers, opener)
     {
-        while ((request = (struct IOSana2Req *)
-                    GetMsg(&opener->read_port)) != NULL)
+        while ((request = CXGB_TakeHead(base, &opener->read_port)) != NULL)
         {
             request->ios2_Req.io_Error = error;
             ReplyMsg((APTR)request);
         }
     }
+    CXGB_LIST_UNLOCK(base, unit);
 }
 
 /* == the rings ========================================================== */
@@ -457,11 +462,15 @@ void t3_os_link_changed(adapter_t *adap, int port_id, int link_status, int speed
         t3_init_rx_mode(&rm, unit->cxu_PI);
         t3_mac_set_rx_mode(mac, &rm);
     }
-    unit->cxu_LinkUp = link_status ? TRUE : FALSE;
     if (link_status && speed > 0)
     {
         unit->cxu_SpeedMbps = speed;
         unit->cxu_Sana2Info.BPS = speed >= 4000 ? 4000000000UL : speed * 1000000UL;
+    }
+    if ((link_status ? TRUE : FALSE) != unit->cxu_LinkUp)
+    {
+        unit->cxu_LinkUp = link_status ? TRUE : FALSE;
+        CXGB_ReportEvents((struct CXGBBase *)adap->os, unit, link_status ? S2EVENT_CONNECT : S2EVENT_DISCONNECT);
     }
 }
 
@@ -498,7 +507,7 @@ void t3_sge_prep(adapter_t *adap, struct sge_params *p)
 {
     int i;
 
-    p->max_pkt_size = CXGB_JFL_BUF - sizeof(struct cpl_rx_data);
+    p->max_pkt_size = CXGB_JFL_BUF_MAX - sizeof(struct cpl_rx_data);
     for (i = 0; i < SGE_QSETS; i++)
     {
         struct qset_params *q = p->qset + i;
@@ -506,10 +515,10 @@ void t3_sge_prep(adapter_t *adap, struct sge_params *p)
         q->coalesce_usecs = 5;
         q->polling = 0;
         q->rspq_size = CXGB_RSPQ_SIZE;
-        q->fl_size = CXGB_FL_SIZE;
-        q->jumbo_size = CXGB_JFL_SIZE;
-        q->jumbo_buf_size = CXGB_JFL_BUF;
-        q->txq_size[TXQ_ETH] = CXGB_TXQ_SIZE;
+        q->fl_size = CXGB_RING_MAX;
+        q->jumbo_size = CXGB_RING_MAX;
+        q->jumbo_buf_size = CXGB_JFL_BUF_MAX;
+        q->txq_size[TXQ_ETH] = CXGB_RING_MAX;
         q->txq_size[TXQ_OFLD] = 16;
         q->txq_size[TXQ_CTRL] = CXGB_CTRLQ_SIZE;
         q->cong_thres = 0;
@@ -562,9 +571,7 @@ static AROS_INTH1(CXGB_TXIntF, struct CXGBUnit *, unit)
             break;
         }
 
-        CXGB_PORT_LOCK(base, port);
-        request = (APTR)RemHead(&port->mp_MsgList);
-        CXGB_PORT_UNLOCK(base, port);
+        request = CXGB_TakeHead(base, port);
         if (!request)
             break;
 
@@ -580,13 +587,13 @@ static AROS_INTH1(CXGB_TXIntF, struct CXGBUnit *, unit)
             CopyMem(request->ios2_DstAddr, frame->eth_packet_dest, ETH_ADDRESSSIZE);
             CopyMem(unit->cxu_DevAddr, frame->eth_packet_source, ETH_ADDRESSSIZE);
             frame->eth_packet_type = AROS_WORD2BE((UWORD)request->ios2_PacketType);
-            if (packet_size > CXGB_TX_BUF ||
+            if (packet_size > qs->tx_buf ||
                 !opener->tx_function(frame->eth_packet_data, request->ios2_Data, data_size))
                 error = S2ERR_NO_RESOURCES;
         }
         else
         {
-            if (packet_size > CXGB_TX_BUF || !opener->tx_function(buffer, request->ios2_Data, data_size))
+            if (packet_size > qs->tx_buf || !opener->tx_function(buffer, request->ios2_Data, data_size))
                 error = S2ERR_NO_RESOURCES;
         }
 
@@ -727,11 +734,46 @@ static AROS_INTH1(CXGB_IntHandlerF, struct CXGBBase *, base)
             return FALSE;
     }
 
+    D(
+        static ULONG shown;
+        if (shown < 8)
+        {
+            shown++;
+            bug("[cxgb] interrupt %u: map %08x\n", shown, map);
+        }
+    )
+
+    base->cxm_Irqs++;
+
+    if (!base->cxm_MSI && (map & F_ERRINTR))
+        CXGB_SlowInterrupt(base);
+
+    for (i = 0; i < adap->params.nports; i++)
+    {
+        if ((map & (1 << i)) && (base->cxm_QSReady & (1 << i)))
+        {
+            struct CXGBUnit *unit;
+            int n = cxgb_sge_poll(&base->cxm_QS[i], CXGB_RX_BUDGET, base->cxm_RXMap, CXGB_RXFrame, base);
+
+            handled += n;
+            if (n >= CXGB_RX_BUDGET)
+                base->cxm_BudgetHits++;
+            unit = base->cxm_Units[i];
+            if (unit)
+                CXGB_TXComplete(unit);
+        }
+    }
+
+    if (base->cxm_MSI && handled == 0)
+        CXGB_SlowInterrupt(base);
+
     /*
      * Cut-off. An interrupt this handler cannot quieten would stop the
-     * whole machine without a word (the pin is shared), so past a rate
-     * no traffic explains the card is silenced and says what it saw.
+     * whole machine without a word (the pin is shared). Only interrupts
+     * that found no work count: past a rate of those the card is silenced
+     * and says what it saw. Bringing the adapter up again clears it.
      */
+    if (handled == 0)
     {
         struct EClockVal now;
         ULONG freq = ReadEClock(&now);
@@ -751,43 +793,11 @@ static AROS_INTH1(CXGB_IntHandlerF, struct CXGBBase *, base)
             t3_write_reg(adap, A_PL_INT_ENABLE0, 0);
             t3_set_reg_field(adap, A_SG_CONTROL, F_GLOBALENABLE, 0);
             cxgb_os_pci_write(adap, 4, cxgb_os_pci_read(adap, 4, 2) | 0x400, 2);
-            bug("[cxgb] INTERRUPT STORM: more than %u in a second - card silenced. map %08x (again %08x), "
-                "PL_INT_CAUSE0 %08x, PL_INT_ENABLE0 %08x, SG_INT_CAUSE %08x, responses %lu/%lu\n",
+            bug("[cxgb] INTERRUPT STORM: more than %u without work in a second - card silenced. map %08x "
+                "(again %08x), PL_INT_CAUSE0 %08x, PL_INT_ENABLE0 %08x, SG_INT_CAUSE %08x, responses %lu/%lu\n",
                 CXGB_STORM_LIMIT, map, again, cause0, en0, sgc, base->cxm_QS[0].responses, base->cxm_QS[1].responses);
-            return FALSE;
         }
     }
-
-    D(
-        static ULONG shown;
-        if (shown < 8)
-        {
-            shown++;
-            bug("[cxgb] interrupt %u: map %08x\n", shown, map);
-        }
-    )
-
-    base->cxm_Irqs++;
-
-    if (!base->cxm_MSI && (map & F_ERRINTR))
-        CXGB_SlowInterrupt(base);
-
-    for (i = 0; i < adap->params.nports; i++)
-    {
-        if (map & (1 << i))
-        {
-            int n = cxgb_sge_poll(&base->cxm_QS[i], CXGB_RX_BUDGET, base->cxm_RXMap, CXGB_RXFrame, base);
-
-            handled += n;
-            if (n >= CXGB_RX_BUDGET)
-                base->cxm_BudgetHits++;
-            if (base->cxm_Units[i])
-                CXGB_TXComplete(base->cxm_Units[i]);
-        }
-    }
-
-    if (base->cxm_MSI && handled == 0)
-        CXGB_SlowInterrupt(base);
 
     return FALSE;
 
@@ -888,7 +898,64 @@ static void CXGB_ReleaseMSI(struct CXGBBase *base)
     }
 }
 
-/* Hardware initialisation, queues, interrupt: once, when the first unit is made. Needs cxm_UnitSem. */
+/*
+ * A port's queue set, sized for the port's MTU: send buffers of one frame,
+ * a list of large receive buffers only when a frame does not fit a small
+ * one, and rings halved while they would take more than their share of
+ * the memory the card can reach. Needs cxm_UnitSem.
+ */
+static BOOL CXGB_QSetUp(struct CXGBBase *base, ULONG port)
+{
+    struct adapter *adap = &base->cxm_Adapter;
+    struct cxgb_qset_sizes sz;
+    ULONG mtu, frame, per_entry, ring = CXGB_RING_MAX;
+    UQUAD share = (UQUAD)AvailMem(MEMF_31BIT) / CXGB_DMA_SHARE;
+    int ret;
+
+    if (base->cxm_QSReady & (1 << port))
+        return TRUE;
+
+    mtu = CXGB_ConfigMTU(port);
+    frame = mtu + ETH_HEADERSIZE;
+    sz.tx_buf = (frame + 63) & ~63UL;
+    sz.jfl_buf = 0;
+    if (frame + 2 + sizeof(struct cpl_rx_pkt) > CXGB_FL_BUF)
+        sz.jfl_buf = (frame + 2 + sizeof(struct cpl_rx_pkt) + 255) & ~255UL;
+    per_entry = CXGB_FL_BUF + sz.jfl_buf + sz.tx_buf;
+    while (ring > CXGB_RING_MIN && (UQUAD)ring * per_entry > share)
+        ring >>= 1;
+    sz.fl_size = sz.txq_size = ring;
+    sz.jfl_size = sz.jfl_buf ? ring : 0;
+
+    /* As the reference: one interrupt for all queues only on the pin of rev > 0 */
+    ret = cxgb_sge_alloc_qset(adap, &base->cxm_QS[port], port, &adap->port[port],
+                              (adap->params.rev > 0 && !base->cxm_MSI) ? -1 : 0, &sz);
+    if (ret)
+    {
+        D(bug("[cxgb] queue set %u failed (%d)\n", port, ret);)
+        return FALSE;
+    }
+    D(bug("[cxgb] queue set %u: MTU %u, rings of %u, %u KB of buffers\n", port, mtu, ring,
+          (unsigned)((UQUAD)ring * per_entry >> 10));)
+    base->cxm_QSMTU[port] = mtu;
+    __atomic_or_fetch(&base->cxm_QSReady, 1 << port, __ATOMIC_SEQ_CST);
+    return TRUE;
+}
+
+static void CXGB_QSetsDown(struct CXGBBase *base)
+{
+    ULONG i;
+
+    __atomic_store_n(&base->cxm_QSReady, 0, __ATOMIC_SEQ_CST);
+    for (i = 0; i < CXGB_MAX_UNITS; i++)
+        cxgb_sge_free_qset(&base->cxm_QS[i]);
+}
+
+/*
+ * Hardware initialisation, the first queue set (it carries the control
+ * queue, whichever port is opened first), interrupt: once, when the first
+ * unit is made. Needs cxm_UnitSem.
+ */
 static BOOL CXGB_AdapterUp(struct CXGBBase *base)
 {
     struct adapter *adap = &base->cxm_Adapter;
@@ -898,6 +965,9 @@ static BOOL CXGB_AdapterUp(struct CXGBBase *base)
 
     if (base->cxm_Up)
         return TRUE;
+
+    base->cxm_Tripped = FALSE;
+    base->cxm_StormCount = 0;
 
     /* One MSI vector if the system gives one; the queue engine is set up for it by t3_sge_init() */
     {
@@ -932,17 +1002,10 @@ static BOOL CXGB_AdapterUp(struct CXGBBase *base)
     t3_set_reg_field(adap, A_TP_PARA_REG5, 0, F_RXDDPOFFINIT);
     t3_write_reg(adap, A_ULPRX_TDDP_PSZ, V_HPZ0(0));
 
-    for (i = 0; i < (int)adap->params.nports; i++)
+    if (!CXGB_QSetUp(base, 0))
     {
-        ret = cxgb_sge_alloc_qset(adap, &base->cxm_QS[i], i, &adap->port[i], base->cxm_MSI ? 0 : -1);
-        if (ret)
-        {
-            D(bug("[cxgb] queue set %d failed (%d)\n", i, ret);)
-            while (--i >= 0)
-                cxgb_sge_free_qset(&base->cxm_QS[i]);
-            CXGB_ReleaseMSI(base);
-            return FALSE;
-        }
+        CXGB_ReleaseMSI(base);
+        return FALSE;
     }
 
     for (i = 0; i < SGE_QSETS; i++)
@@ -972,8 +1035,7 @@ static BOOL CXGB_AdapterUp(struct CXGBBase *base)
     {
         D(bug("[cxgb] no interrupt\n");)
         base->cxm_Up = FALSE;
-        for (i = 0; i < (int)adap->params.nports; i++)
-            cxgb_sge_free_qset(&base->cxm_QS[i]);
+        CXGB_QSetsDown(base);
         return FALSE;
     }
     base->cxm_IRQAdded = TRUE;
@@ -1010,10 +1072,10 @@ static BOOL CXGB_AdapterUp(struct CXGBBase *base)
     return TRUE;
 }
 
-void CXGB_AdapterDown(struct CXGBBase *base)
+/* The chip raises nothing more and the handler is gone; the units and the queues are still there */
+void CXGB_AdapterStop(struct CXGBBase *base)
 {
     struct adapter *adap = &base->cxm_Adapter;
-    int i;
 
     if (!base->cxm_Up)
         return;
@@ -1032,11 +1094,27 @@ void CXGB_AdapterDown(struct CXGBBase *base)
             HIDD_PCIDevice_RemoveInterrupt(base->cxm_PCIDevice, &base->cxm_IRQHandler);
         base->cxm_IRQAdded = FALSE;
     }
-    /* The chip must forget the DMA memory before it goes back */
+}
+
+/* After CXGB_AdapterStop() and when no unit is left */
+void CXGB_AdapterDown(struct CXGBBase *base)
+{
+    struct adapter *adap = &base->cxm_Adapter;
+    int i;
+
+    CXGB_AdapterStop(base);
+    base->cxm_Tripped = FALSE;
+    if (!base->cxm_QSReady)
+        return;
+    /* The chip must forget the DMA memory before it goes back; as the reference, wait for it to answer again */
     t3_write_reg(adap, A_PL_RST, F_CRSTWRM | F_CRSTWRMMODE);
-    cxgb_os_udelay(500000);
-    for (i = 0; i < (int)adap->params.nports; i++)
-        cxgb_sge_free_qset(&base->cxm_QS[i]);
+    for (i = 0; i < 10; i++)
+    {
+        msleep(50);
+        if (cxgb_os_pci_read(adap, 0, 2) == 0x1425)
+            break;
+    }
+    CXGB_QSetsDown(base);
 }
 
 /* == bringing a port up and down ======================================== */
@@ -1088,6 +1166,7 @@ void CXGB_GoOffline(struct CXGBBase *base, struct CXGBUnit *unit)
     struct adapter *adap = &base->cxm_Adapter;
     struct port_info *pi = unit->cxu_PI;
     struct IOSana2Req *request;
+    BOOL was_up;
 
     unit->cxu_Flags &= ~IFF_UP;
     unit->cxu_RequestPorts[WRITE_QUEUE]->mp_Flags = PA_IGNORE;
@@ -1097,17 +1176,18 @@ void CXGB_GoOffline(struct CXGBBase *base, struct CXGBUnit *unit)
     t3_mac_disable(&pi->mac, MAC_DIRECTION_RX | MAC_DIRECTION_TX);
     pi->link_config.link_ok = 0;
     pi->phy.ops->power_down(&pi->phy, 1);
+    was_up = unit->cxu_LinkUp;
     unit->cxu_LinkUp = FALSE;
     ReleaseSemaphore(&base->cxm_HWSem);
 
-    while ((request = (struct IOSana2Req *)GetMsg(unit->cxu_RequestPorts[WRITE_QUEUE])) != NULL)
+    while ((request = CXGB_TakeHead(base, unit->cxu_RequestPorts[WRITE_QUEUE])) != NULL)
     {
         request->ios2_Req.io_Error = S2ERR_OUTOFSERVICE;
         request->ios2_WireError = S2WERR_UNIT_OFFLINE;
         ReplyMsg((APTR)request);
     }
 
-    CXGB_ReportEvents(base, unit, S2EVENT_OFFLINE);
+    CXGB_ReportEvents(base, unit, was_up ? S2EVENT_OFFLINE | S2EVENT_DISCONNECT : S2EVENT_OFFLINE);
 }
 
 /* What the interrupt left for a task: error and link events of the whole adapter */
@@ -1219,7 +1299,7 @@ static void CXGB_UnitTask(void)
 
         if (sigs & inputsig)
         {
-            while ((request = (struct IOSana2Req *)GetMsg(input)) != NULL)
+            while ((request = CXGB_TakeHead(base, input)) != NULL)
             {
                 ObtainSemaphore(&unit->cxu_Lock);
                 CXGB_HandleRequest(base, request);
@@ -1287,7 +1367,7 @@ static void CXGB_UnitTask(void)
         DeleteMsgPort(timerport);
     if (input)
     {
-        while ((request = (struct IOSana2Req *)GetMsg(input)) != NULL)
+        while ((request = CXGB_TakeHead(base, input)) != NULL)
         {
             request->ios2_Req.io_Error = IOERR_ABORTED;
             ReplyMsg((APTR)request);
@@ -1349,7 +1429,7 @@ struct CXGBUnit *CXGB_CreateUnit(struct CXGBBase *base, ULONG port)
 
     if (port >= adap->params.nports)
         return NULL;
-    if (!CXGB_AdapterUp(base))
+    if (!CXGB_AdapterUp(base) || !CXGB_QSetUp(base, port))
         return NULL;
 
     unit = AllocMem(sizeof(struct CXGBUnit), MEMF_PUBLIC | MEMF_CLEAR);
@@ -1360,7 +1440,7 @@ struct CXGBUnit *CXGB_CreateUnit(struct CXGBBase *base, ULONG port)
     unit->cxu_Port = port;
     unit->cxu_PI = &adap->port[port];
     unit->cxu_QS = &base->cxm_QS[port];
-    unit->cxu_MTU = CXGB_ConfigMTU(port);
+    unit->cxu_MTU = base->cxm_QSMTU[port];
     unit->cxu_SpeedMbps = 10000;
     InitSemaphore(&unit->cxu_Lock);
     NEWLIST(&unit->cxu_Openers);

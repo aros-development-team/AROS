@@ -36,14 +36,21 @@
 #include <cxgb_include.h>
 
 #define CXGB_RSPQ_SIZE      1024
-#define CXGB_FL_SIZE        1024    /* small buffers */
-#define CXGB_FL_BUF         2048
-#define CXGB_JFL_SIZE       1024    /* large buffers: one whole jumbo frame each */
-#define CXGB_JFL_BUF        9216
-#define CXGB_TXQ_SIZE       1024
-#define CXGB_TX_BUF         9216
+#define CXGB_RING_MAX       1024    /* entries of a free list or the send queue; halved while memory is short */
+#define CXGB_RING_MIN       256
+#define CXGB_FL_BUF         2048    /* small receive buffers */
+#define CXGB_JFL_BUF_MAX    9216    /* large receive buffers: one whole jumbo frame each */
 #define CXGB_CTRLQ_SIZE     256
 #define CXGB_MAX_FRAME      9600
+
+/* What a queue set is given, from its port's MTU and the memory there is */
+struct cxgb_qset_sizes {
+    unsigned fl_size;           /* small receive buffers */
+    unsigned jfl_size;          /* large receive buffers; 0: no such list */
+    unsigned jfl_buf;           /* bytes in each */
+    unsigned txq_size;          /* send descriptors */
+    unsigned tx_buf;            /* bytes of the send buffer of each */
+};
 
 struct cxgb_tx_desc {
     uint64_t flit[TX_DESC_FLITS];
@@ -90,6 +97,7 @@ struct cxgb_qset {
     unsigned rsp_size, rsp_cidx, rsp_gen, rsp_credits, holdoff;
     struct cxgb_fl fl[2];
     struct cxgb_txq eth, ctrl;
+    unsigned tx_buf;            /* bytes of each send buffer of eth */
     uint8_t *frame;             /* a frame that spans several buffers is put together here */
     unsigned frame_len;
     unsigned long responses, rx_frames, rx_dropped, rx_other;
@@ -103,7 +111,8 @@ void cxgb_os_free(void *mem, unsigned long size);
 
 typedef void (*cxgb_rx_fn)(void *ctx, int port, const uint8_t *frame, unsigned len);
 
-int cxgb_sge_alloc_qset(struct adapter *adap, struct cxgb_qset *qs, unsigned id, struct port_info *port, int irq_vec_idx);
+int cxgb_sge_alloc_qset(struct adapter *adap, struct cxgb_qset *qs, unsigned id, struct port_info *port, int irq_vec_idx,
+                        const struct cxgb_qset_sizes *sizes);
 void cxgb_sge_free_qset(struct cxgb_qset *qs);
 void cxgb_sge_start(struct adapter *adap);
 void cxgb_sge_stop(struct adapter *adap);

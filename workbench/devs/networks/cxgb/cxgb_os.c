@@ -48,13 +48,12 @@ void cxgb_os_log(const char *fmt, ...)
     va_end(ap);
 }
 
+/* Microsecond delays of the hardware layer: a spin. TimerBase is set before the adapter is looked for */
 void cxgb_os_udelay(unsigned long usec)
 {
     struct EClockVal start, now;
     UQUAD freq, ticks, t0;
 
-    if (!TimerBase)
-        return;
     freq = ReadEClock(&start);
     t0 = ((UQUAD)start.ev_hi << 32) | start.ev_lo;
     ticks = (freq * usec + 999999) / 1000000 + 1;
@@ -62,6 +61,30 @@ void cxgb_os_udelay(unsigned long usec)
     {
         ReadEClock(&now);
     } while ((((UQUAD)now.ev_hi << 32) | now.ev_lo) - t0 < ticks);
+}
+
+/* Millisecond delays wait on timer.device; only tasks ask for them */
+void cxgb_os_msleep(unsigned long msec)
+{
+    struct timerequest tr;
+    struct MsgPort port;
+
+    memset(&port, 0, sizeof(port));
+    port.mp_Node.ln_Type = NT_MSGPORT;
+    port.mp_Flags = PA_SIGNAL;
+    port.mp_SigBit = SIGB_SINGLE;
+    port.mp_SigTask = FindTask(NULL);
+    NEWLIST(&port.mp_MsgList);
+
+    tr = *cxgb_base->cxm_TimerReq;
+    tr.tr_node.io_Message.mn_Node.ln_Type = NT_REPLYMSG;
+    tr.tr_node.io_Message.mn_ReplyPort = &port;
+    tr.tr_node.io_Command = TR_ADDREQUEST;
+    tr.tr_time.tv_secs = msec / 1000;
+    tr.tr_time.tv_micro = (msec % 1000) * 1000;
+
+    SetSignal(0, SIGF_SINGLE);
+    DoIO((struct IORequest *)&tr);
 }
 
 void cxgb_os_mdio_lock(struct adapter *a)    { ObtainSemaphore(&((struct CXGBBase *)a->os)->cxm_MDIOSem); }

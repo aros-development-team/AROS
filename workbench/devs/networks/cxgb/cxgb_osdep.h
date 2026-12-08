@@ -94,6 +94,7 @@ struct t3_mbuf_hdr {
 
 void cxgb_os_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void cxgb_os_udelay(unsigned long usec);
+void cxgb_os_msleep(unsigned long msec);
 
 #define CH_ERR(adap, fmt, ...)   cxgb_os_log(fmt, ##__VA_ARGS__)
 #define CH_WARN(adap, fmt, ...)  cxgb_os_log(fmt, ##__VA_ARGS__)
@@ -107,9 +108,9 @@ void cxgb_os_udelay(unsigned long usec);
 
 #define udelay(x)       cxgb_os_udelay(x)
 #define DELAY(x)        cxgb_os_udelay(x)
-#define msleep(x)       cxgb_os_udelay((unsigned long)(x) * 1000)
-#define t3_os_sleep(x)  cxgb_os_udelay((unsigned long)(x) * 1000)
-#define mdelay(x)       cxgb_os_udelay((unsigned long)(x) * 1000)
+#define msleep(x)       cxgb_os_msleep(x)
+#define t3_os_sleep(x)  cxgb_os_msleep(x)
+#define mdelay(x)       cxgb_os_msleep(x)
 
 #define ARRAY_SIZE(x)   (sizeof(x) / sizeof((x)[0]))
 #ifndef min

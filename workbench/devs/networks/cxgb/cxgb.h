@@ -32,7 +32,8 @@
 #define CXGB_MAX_MTU        9000
 #define CXGB_ENV_MTU        "SYS/Net/cxgb/unit%lu/MTU"   /* read once, when the unit is made */
 #define CXGB_RX_BUDGET      256
-#define CXGB_STORM_LIMIT    100000      /* interrupts of ours per second before the cut-off */
+#define CXGB_DMA_SHARE      4           /* a port's buffers take at most 1/4 of the free MEMF_31BIT memory */
+#define CXGB_STORM_LIMIT    100000      /* interrupts that found no work, per second, before the cut-off */
 
 struct eth_frame
 {
@@ -132,7 +133,7 @@ struct CXGBUnit
     struct Sana2DeviceStats cxu_Stats;
     ULONG               cxu_SpecialStats[STAT_COUNT];
 
-    spinlock_t          cxu_ListLock;       /* cxu_Openers and cxu_TypeTrackers */
+    spinlock_t          cxu_ListLock;       /* the three lists above */
 };
 
 struct CXGBBase
@@ -157,6 +158,7 @@ struct CXGBBase
     BOOL                cxm_Tripped;        /* the interrupt cut-off silenced the card */
     UQUAD               cxm_StormStart;
     ULONG               cxm_StormCount;
+    volatile ULONG      cxm_QSReady;        /* bit n: queue set n may be polled */
     ULONG               cxm_Irqs;           /* interrupts of ours */
     ULONG               cxm_BudgetHits;     /* receive loops that used their whole budget */
     volatile ULONG      cxm_SlowPending;    /* the interrupt saw an error/link event */
@@ -164,6 +166,7 @@ struct CXGBBase
     struct adapter      cxm_Adapter;
     struct cxgb_qset    cxm_QS[CXGB_MAX_UNITS];
     UBYTE               cxm_RXMap[8];
+    ULONG               cxm_QSMTU[CXGB_MAX_UNITS];  /* the MTU each queue set was sized for */
     struct CXGBUnit    *cxm_Units[CXGB_MAX_UNITS];
     struct SignalSemaphore cxm_UnitSem;     /* unit creation and adapter bring-up */
     struct SignalSemaphore cxm_HWSem;       /* slow path of the hardware layer */
@@ -178,6 +181,7 @@ void CXGB_ReleaseAdapter(struct CXGBBase *base);
 /* cxgb_unit.c */
 struct CXGBUnit *CXGB_CreateUnit(struct CXGBBase *base, ULONG port);
 void CXGB_DeleteUnit(struct CXGBBase *base, struct CXGBUnit *unit);
+void CXGB_AdapterStop(struct CXGBBase *base);
 void CXGB_AdapterDown(struct CXGBBase *base);
 void CXGB_FlushUnit(struct CXGBBase *base, struct CXGBUnit *unit,
                      UBYTE last_queue, BYTE error);
@@ -240,8 +244,26 @@ static inline void CXGB_SpinUnlock(struct CXGBBase *base, spinlock_t *lock)
 #define CXGB_PORT_LOCK(base, port)     ((void)(port), CXGB_SpinLock((base), NULL))
 #define CXGB_PORT_UNLOCK(base, port)   ((void)(port), CXGB_SpinUnlock((base), NULL))
 #endif
+/* cxu_Openers, cxu_TypeTrackers and cxu_MulticastRanges */
 #define CXGB_LIST_LOCK(base, unit)     CXGB_SpinLock((base), &(unit)->cxu_ListLock)
 #define CXGB_LIST_UNLOCK(base, unit)   CXGB_SpinUnlock((base), &(unit)->cxu_ListLock)
+
+/*
+ * Takes the first request off a queue. The node type is changed under the
+ * queue's lock, so AbortIO never sees a dequeued request as still queued.
+ */
+static inline struct IOSana2Req *CXGB_TakeHead(struct CXGBBase *base, struct MsgPort *port)
+{
+    struct IOSana2Req *request;
+
+    CXGB_PORT_LOCK(base, port);
+    request = (struct IOSana2Req *)RemHead(&port->mp_MsgList);
+    if (request)
+        request->ios2_Req.io_Message.mn_Node.ln_Type = NT_FREEMSG;
+    CXGB_PORT_UNLOCK(base, port);
+
+    return request;
+}
 
 /* The queue a request sits on while it waits */
 static inline struct MsgPort *CXGB_QueuePort(struct CXGBUnit *unit, struct IOSana2Req *req)

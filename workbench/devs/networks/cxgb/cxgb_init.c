@@ -24,6 +24,8 @@
 
 #undef UtilityBase
 
+extern struct Device *TimerBase;
+
 static int CXGB_Init(LIBBASETYPEPTR LIBBASE)
 {
     LIBBASE->cxm_Found = FALSE;
@@ -45,6 +47,7 @@ static int CXGB_Init(LIBBASETYPEPTR LIBBASE)
     if (OpenDevice((CONST_STRPTR)"timer.device", UNIT_MICROHZ, (struct IORequest *)LIBBASE->cxm_TimerReq, 0) != 0)
         return FALSE;
     LIBBASE->cxm_TimerBase = LIBBASE->cxm_TimerReq->tr_node.io_Device;
+    TimerBase = LIBBASE->cxm_TimerBase;
 
     if (!CXGB_FindAdapter(LIBBASE))
     {
@@ -68,6 +71,8 @@ static int CXGB_Expunge(LIBBASETYPEPTR LIBBASE)
                 return FALSE;
         }
     }
+    /* No interrupt may still find a unit when the units go */
+    CXGB_AdapterStop(LIBBASE);
     for (i = 0; i < CXGB_MAX_UNITS; i++)
         CXGB_DeleteUnit(LIBBASE, LIBBASE->cxm_Units[i]);
     CXGB_AdapterDown(LIBBASE);
@@ -104,6 +109,8 @@ AROS_LH1(void, CXGB_BeginIO,
 
     struct CXGBUnit *unit = (APTR)req->ios2_Req.io_Unit;
 
+    /* Not on a queue yet, whatever the caller left in the node */
+    req->ios2_Req.io_Message.mn_Node.ln_Type = NT_FREEMSG;
     req->ios2_Req.io_Error = 0;
 
     if (!unit || !unit->cxu_InputPort)
@@ -132,23 +139,51 @@ AROS_LH1(LONG, CXGB_AbortIO,
     AROS_LIBFUNC_INIT
 
     /*
-     * Still NT_MESSAGE means still sitting on some queue; anything else
-     * is either being processed right now or already replied, and in
-     * neither case may it be unlinked here.
+     * A request waits either on the unit's input port (BeginIO found the
+     * unit busy) or on the queue of its command. Whoever takes it off a
+     * queue changes the node type under that queue's lock, so NT_MESSAGE
+     * seen under the lock means it is still linked there.
      */
     {
         struct CXGBUnit *unit = (struct CXGBUnit *)req->ios2_Req.io_Unit;
-        struct MsgPort *port = unit ? CXGB_QueuePort(unit, req) : NULL;
-        BOOL queued;
+        struct MsgPort *input, *port;
+        BOOL queued = FALSE;
 
-        if (!port)
+        if (!unit || unit == (APTR)-1 || (req->ios2_Req.io_Flags & IOF_QUICK) != 0)
             return 0;
-        CXGB_PORT_LOCK(LIBBASE, port);
-        queued = req->ios2_Req.io_Message.mn_Node.ln_Type == NT_MESSAGE &&
-                 (req->ios2_Req.io_Flags & IOF_QUICK) == 0;
-        if (queued)
-            Remove((struct Node *)req);
-        CXGB_PORT_UNLOCK(LIBBASE, port);
+
+        input = unit->cxu_InputPort;
+        if (input)
+        {
+            struct Node *node;
+
+            CXGB_PORT_LOCK(LIBBASE, input);
+            ForeachNode(&input->mp_MsgList, node)
+            {
+                if (node == (struct Node *)req)
+                {
+                    Remove(node);
+                    node->ln_Type = NT_FREEMSG;
+                    queued = TRUE;
+                    break;
+                }
+            }
+            CXGB_PORT_UNLOCK(LIBBASE, input);
+        }
+
+        port = CXGB_QueuePort(unit, req);
+        if (!queued && port && port != input)
+        {
+            CXGB_PORT_LOCK(LIBBASE, port);
+            if (req->ios2_Req.io_Message.mn_Node.ln_Type == NT_MESSAGE)
+            {
+                Remove((struct Node *)req);
+                req->ios2_Req.io_Message.mn_Node.ln_Type = NT_FREEMSG;
+                queued = TRUE;
+            }
+            CXGB_PORT_UNLOCK(LIBBASE, port);
+        }
+
         if (queued)
         {
             req->ios2_Req.io_Error = IOERR_ABORTED;
@@ -252,6 +287,7 @@ static int CXGB_Close(LIBBASETYPEPTR LIBBASE, struct IORequest *io)
     struct IOSana2Req *req = (struct IOSana2Req *)io;
     struct CXGBUnit *unit = (APTR)io->io_Unit;
     struct Opener *opener = req->ios2_BufferManagement;
+    struct IOSana2Req *pending;
     struct Node *node;
 
     if (unit && opener)
@@ -259,6 +295,13 @@ static int CXGB_Close(LIBBASETYPEPTR LIBBASE, struct IORequest *io)
         CXGB_LIST_LOCK(LIBBASE, unit);
         Remove((struct Node *)opener);
         CXGB_LIST_UNLOCK(LIBBASE, unit);
+
+        while ((pending = CXGB_TakeHead(LIBBASE, &opener->read_port)) != NULL)
+        {
+            pending->ios2_Req.io_Error = IOERR_ABORTED;
+            pending->ios2_WireError = S2WERR_GENERIC_ERROR;
+            ReplyMsg(&pending->ios2_Req.io_Message);
+        }
 
         while ((node = RemHead((struct List *)&opener->initial_stats)))
             FreeMem(node, sizeof(struct TypeStats));

@@ -50,7 +50,8 @@ static const char * const cxgb_special_stat_names[STAT_COUNT] =
 
 #define KNOWN_EVENTS \
     (S2EVENT_ERROR | S2EVENT_TX | S2EVENT_RX | S2EVENT_ONLINE | \
-     S2EVENT_OFFLINE | S2EVENT_BUFF | S2EVENT_HARDWARE | S2EVENT_SOFTWARE)
+     S2EVENT_OFFLINE | S2EVENT_BUFF | S2EVENT_HARDWARE | S2EVENT_SOFTWARE | \
+     S2EVENT_CONNECT | S2EVENT_DISCONNECT)
 
 static BOOL CmdInvalid(struct CXGBBase *base, struct IOSana2Req *request)
 {
@@ -390,10 +391,12 @@ static BOOL CmdOnEvent(struct CXGBBase *base, struct IOSana2Req *request)
         return TRUE;
     }
 
+    /* The levels as they are now are answered at once */
     if ((unit->cxu_Flags & IFF_UP) != 0)
         events = S2EVENT_ONLINE;
     else
         events = S2EVENT_OFFLINE;
+    events |= unit->cxu_LinkUp ? S2EVENT_CONNECT : S2EVENT_DISCONNECT;
 
     events &= wanted_events;
     if (events != 0)
@@ -480,7 +483,9 @@ void CXGB_HandleRequest(struct CXGBBase *base, struct IOSana2Req *request)
      */
     request->ios2_Req.io_Message.mn_Node.ln_Type = NT_FREEMSG;
     request->ios2_Req.io_Error = 0;
-    request->ios2_WireError = 0;
+    /* S2_ONEVENT brings its event mask in ios2_WireError */
+    if (request->ios2_Req.io_Command != S2_ONEVENT)
+        request->ios2_WireError = 0;
 
     switch (request->ios2_Req.io_Command)
     {

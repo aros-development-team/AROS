@@ -36,6 +36,7 @@
 #define WR_LEN_BYTES    (WR_FLITS * 8)
 #define PIO_LEN         (WR_LEN_BYTES - sizeof(struct cpl_tx_pkt_lso))
 #define wmb()           __sync_synchronize()
+#define rmb()           __sync_synchronize()
 
 static inline void set_wr_hdr(struct cxgb_tx_desc *d, uint32_t wr_hi, uint32_t wr_lo)
 {
@@ -128,7 +129,7 @@ void cxgb_sge_free_qset(struct cxgb_qset *qs)
     if (qs->eth.desc)
         cxgb_os_dma_free(adap, qs->eth.desc, qs->eth.size * sizeof(struct cxgb_tx_desc));
     if (qs->eth.pool)
-        cxgb_os_dma_free(adap, qs->eth.pool, (unsigned long)qs->eth.size * CXGB_TX_BUF);
+        cxgb_os_dma_free(adap, qs->eth.pool, (unsigned long)qs->eth.size * qs->tx_buf);
     if (qs->ctrl.desc)
         cxgb_os_dma_free(adap, qs->ctrl.desc, qs->ctrl.size * sizeof(struct cxgb_tx_desc));
     if (qs->frame)
@@ -138,9 +139,11 @@ void cxgb_sge_free_qset(struct cxgb_qset *qs)
 
 /*
     Sets up queue set 'id' for 'port'. irq_vec_idx as in the reference: -1 = one interrupt for all queues
-    (pin or MSI on rev > 0), n + 1 = MSI-X vector of queue set n.
+    (the pin on rev > 0), 0 = the queue raises its own (MSI, or the pin on rev 0), n + 1 = MSI-X vector of
+    queue set n. Without a list of large buffers (sizes->jfl_size 0) the port's MTU must fit CXGB_FL_BUF.
 */
-int cxgb_sge_alloc_qset(struct adapter *adap, struct cxgb_qset *qs, unsigned id, struct port_info *port, int irq_vec_idx)
+int cxgb_sge_alloc_qset(struct adapter *adap, struct cxgb_qset *qs, unsigned id, struct port_info *port, int irq_vec_idx,
+                        const struct cxgb_qset_sizes *sizes)
 {
     int ret;
 
@@ -149,6 +152,7 @@ int cxgb_sge_alloc_qset(struct adapter *adap, struct cxgb_qset *qs, unsigned id,
     qs->port = port;
     qs->id = id;
     qs->rsp_size = CXGB_RSPQ_SIZE;
+    qs->tx_buf = sizes->tx_buf;
     qs->rsp_gen = 1;
     qs->holdoff = 50;           /* 5 us, in the chip's 0.1 us units */
 
@@ -156,9 +160,9 @@ int cxgb_sge_alloc_qset(struct adapter *adap, struct cxgb_qset *qs, unsigned id,
     qs->rsp = cxgb_os_dma_alloc(adap, qs->rsp_size * sizeof(struct cxgb_rsp_desc), &qs->rsp_bus);
     qs->frame = cxgb_os_alloc(CXGB_MAX_FRAME);
     if (!qs->rsp || !qs->frame ||
-        alloc_fl(adap, &qs->fl[0], CXGB_FL_SIZE, CXGB_FL_BUF, 2 * id) ||
-        alloc_fl(adap, &qs->fl[1], CXGB_JFL_SIZE, CXGB_JFL_BUF, 2 * id + 1) ||
-        alloc_txq(adap, &qs->eth, CXGB_TXQ_SIZE, CXGB_TX_BUF, FW_TUNNEL_SGEEC_START + id, FW_TUNNEL_TID_START + id) ||
+        alloc_fl(adap, &qs->fl[0], sizes->fl_size, CXGB_FL_BUF, 2 * id) ||
+        (sizes->jfl_size && alloc_fl(adap, &qs->fl[1], sizes->jfl_size, sizes->jfl_buf, 2 * id + 1)) ||
+        alloc_txq(adap, &qs->eth, sizes->txq_size, sizes->tx_buf, FW_TUNNEL_SGEEC_START + id, FW_TUNNEL_TID_START + id) ||
         alloc_txq(adap, &qs->ctrl, CXGB_CTRLQ_SIZE, 0, FW_CTRL_SGEEC_START + id, FW_CTRL_TID_START + id))
         goto fail;
 
@@ -166,7 +170,7 @@ int cxgb_sge_alloc_qset(struct adapter *adap, struct cxgb_qset *qs, unsigned id,
     if (!ret)
         ret = t3_sge_init_flcntxt(adap, qs->fl[0].cntxt_id, 0, qs->fl[0].desc_bus, qs->fl[0].size,
                                   qs->fl[0].buf_size, 0, 1, 0);
-    if (!ret)
+    if (!ret && qs->fl[1].size)
         ret = t3_sge_init_flcntxt(adap, qs->fl[1].cntxt_id, 0, qs->fl[1].desc_bus, qs->fl[1].size,
                                   qs->fl[1].buf_size, 0, 1, 0);
     if (!ret)
@@ -179,7 +183,8 @@ int cxgb_sge_alloc_qset(struct adapter *adap, struct cxgb_qset *qs, unsigned id,
         goto fail;
 
     refill_fl(adap, &qs->fl[0], qs->fl[0].size, 1);
-    refill_fl(adap, &qs->fl[1], qs->fl[1].size, 1);
+    if (qs->fl[1].size)
+        refill_fl(adap, &qs->fl[1], qs->fl[1].size, 1);
     t3_write_reg(adap, A_SG_RSPQ_CREDIT_RETURN, V_RSPQ(id) | V_CREDITS(qs->rsp_size - 1));
     t3_write_reg(adap, A_SG_GTS, V_RSPQ(id) | V_NEWTIMER(qs->holdoff));
     return 0;
@@ -208,7 +213,7 @@ int cxgb_sge_tx(struct cxgb_qset *qs, const uint8_t *frame, unsigned len)
     unsigned mlen = len < 60 ? 60 : len, gen, compl, flits;
     uint32_t cntrl;
 
-    if (len < 14 || mlen > CXGB_TX_BUF)
+    if (len < 14 || mlen > qs->tx_buf)
         return -EINVAL;
     if (__atomic_load_n(&q->in_use, __ATOMIC_SEQ_CST) >= q->size - 1)
     {
@@ -240,8 +245,8 @@ int cxgb_sge_tx(struct cxgb_qset *qs, const uint8_t *frame, unsigned len)
     }
     else
     {
-        uint8_t *buf = q->pool + (unsigned long)q->pidx * CXGB_TX_BUF;
-        uint64_t bus = q->pool_bus + (uint64_t)q->pidx * CXGB_TX_BUF;
+        uint8_t *buf = q->pool + (unsigned long)q->pidx * qs->tx_buf;
+        uint64_t bus = q->pool_bus + (uint64_t)q->pidx * qs->tx_buf;
         struct sg_ent *sg = (struct sg_ent *)&d->flit[2];
 
         if (frame != buf)
@@ -309,7 +314,7 @@ static void return_credits(struct cxgb_txq *q, unsigned credits)
 /* Where the next frame to send can be built; hand the same pointer to cxgb_sge_tx() to save a copy */
 uint8_t *cxgb_sge_tx_buffer(struct cxgb_qset *qs)
 {
-    return qs->eth.pool + (unsigned long)qs->eth.pidx * CXGB_TX_BUF;
+    return qs->eth.pool + (unsigned long)qs->eth.pidx * qs->tx_buf;
 }
 
 int cxgb_sge_tx_space(struct cxgb_qset *qs)
@@ -350,6 +355,7 @@ int cxgb_sge_poll(struct cxgb_qset *qs, int budget, const uint8_t rxpkt_map[8], 
 
         if ((r->intr_gen & F_RSPD_GEN2) != qs->rsp_gen)
             break;
+        rmb();
         flags = ntohl(r->flags);
         len_cq = ntohl(r->len_cq);
         eth = (r->rss_hdr.opcode == CPL_RX_PKT);
@@ -371,6 +377,8 @@ int cxgb_sge_poll(struct cxgb_qset *qs, int budget, const uint8_t rxpkt_map[8], 
             else
                 qs->rx_other++;
         }
+        else if (len_cq && (len_cq & F_RSPD_FLQ) && !qs->fl[1].size)
+            qs->rx_dropped++;
         else if (len_cq)
         {
             struct cxgb_fl *fl = (len_cq & F_RSPD_FLQ) ? &qs->fl[1] : &qs->fl[0];
@@ -438,7 +446,8 @@ int cxgb_sge_poll(struct cxgb_qset *qs, int budget, const uint8_t rxpkt_map[8], 
     if (done)
     {
         refill_fl(adap, &qs->fl[0], 0, 1);
-        refill_fl(adap, &qs->fl[1], 0, 1);
+        if (qs->fl[1].size)
+            refill_fl(adap, &qs->fl[1], 0, 1);
     }
     /* Always, as the reference does: this is also what lets the queue interrupt again */
     t3_write_reg(adap, A_SG_GTS, V_RSPQ(qs->id) | V_NEWTIMER(qs->holdoff) | V_NEWINDEX(qs->rsp_cidx));
