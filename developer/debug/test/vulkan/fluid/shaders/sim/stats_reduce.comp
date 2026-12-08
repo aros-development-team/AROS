@@ -1,0 +1,194 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#define USE_SIM_SET0
+#define USE_SIM_PUSH
+#include "sim_physics.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+// Ultra-compact subgroup-reduced shared memory: 32 entries = 1.6 KB (only 1 barrier!)
+shared uvec4 sh_u0[32];
+shared uvec4 sh_u1[32];
+shared ivec4 sh_i0[32];
+shared uint  sh_extra[32];
+
+#define ATOMIC_ADD_U64_32(LO_FIELD, HI_FIELD, VAL)           \
+    do {                                                      \
+        uint _v = (VAL);                                      \
+        if (_v != 0u) {                                       \
+            uint _old = atomicAdd(LO_FIELD, _v);              \
+            if (_old > (0xFFFFFFFFu - _v)) {                  \
+                atomicAdd(HI_FIELD, 1u);                      \
+            }                                                 \
+        }                                                     \
+    } while (false)
+
+void main() {
+    uint gid   = gl_GlobalInvocationID.x;
+    uint sg_id = gl_SubgroupID;
+    uint sg_ln = gl_SubgroupInvocationID;
+
+    if (pc.pass_param == 0) {
+        // =====================================================================
+        // PASS 0: 8,000,000-Particle Physics Telemetry (Subgroup-Accelerated)
+        // =====================================================================
+        uvec4 u0 = uvec4(0u); // (active, nan, inf, oob)
+        uvec4 u1 = uvec4(0u); // (speed_sum, ke_sum, com_x, com_y)
+        int min_spd = 2147483647;
+        int max_spd = -2147483647;
+        uint cz = 0u;
+
+        if (gid < sim.num_particles) {
+            vec3 p = unpackPos(pos_aux[gid]);
+            vec3 v = vec3(vel_aux[gid].xyz);
+
+            bool is_nan = any(isnan(p)) || any(isnan(v));
+            bool is_inf = !is_nan && (any(isinf(p)) || any(isinf(v)));
+            bool is_oob = !is_nan && !is_inf &&
+                          (any(lessThan(p, DOMAIN_MIN)) || any(greaterThan(p, DOMAIN_MAX)));
+
+            if (is_nan) {
+                u0.y = 1u;
+            } else if (is_inf) {
+                u0.z = 1u;
+            } else {
+                u0.x = 1u;
+                if (is_oob) u0.w = 1u;
+
+                float spd = length(v);
+                float ke  = 0.5 * dot(v, v);
+                int spd_fp = int(clamp(round(spd * STATS_SPEED_SCALE), 0.0, 2.0e9));
+
+                min_spd = spd_fp;
+                max_spd = spd_fp;
+
+                u1.x = uint(clamp(round(spd * STATS_SUM_SCALE), 0.0, 4.0e9));
+                u1.y = uint(clamp(round(ke  * STATS_KE_SCALE),  0.0, 4.0e9));
+                u1.z = uint(clamp(round(max(p.x, 0.0) * STATS_SUM_SCALE), 0.0, 4.0e9));
+                u1.w = uint(clamp(round(max(p.y, 0.0) * STATS_SUM_SCALE), 0.0, 4.0e9));
+                cz   = uint(clamp(round(max(p.z, 0.0) * STATS_SUM_SCALE), 0.0, 4.0e9));
+            }
+        }
+
+        // Hardware 32-wide subgroup reduction (zero shared memory!)
+        u0      = subgroupAdd(u0);
+        u1      = subgroupAdd(u1);
+        cz      = subgroupAdd(cz);
+        min_spd = subgroupMin(min_spd);
+        max_spd = subgroupMax(max_spd);
+
+        if (sg_ln == 0u) {
+            sh_u0[sg_id]    = u0;
+            sh_u1[sg_id]    = u1;
+            sh_i0[sg_id]    = ivec4(min_spd, max_spd, 0, 0);
+            sh_extra[sg_id] = cz;
+        }
+        barrier();
+
+        // Final subgroup-0 reduction across gl_NumSubgroups (8 subgroups on M5 Pro)
+        if (sg_id == 0u) {
+            bool vld = (sg_ln < gl_NumSubgroups);
+            uvec4 ru0  = subgroupAdd(vld ? sh_u0[sg_ln] : uvec4(0u));
+            uvec4 ru1  = subgroupAdd(vld ? sh_u1[sg_ln] : uvec4(0u));
+            uint  rcz  = subgroupAdd(vld ? sh_extra[sg_ln] : 0u);
+            int   rmin = subgroupMin(vld ? sh_i0[sg_ln].x : 2147483647);
+            int   rmax = subgroupMax(vld ? sh_i0[sg_ln].y : -2147483647);
+
+            if (sg_ln == 0u) {
+                if (ru0.x != 0u) atomicAdd(stats.active_particles, ru0.x);
+                if (ru0.y != 0u) atomicAdd(stats.nan_count,        ru0.y);
+                if (ru0.z != 0u) atomicAdd(stats.inf_count,        ru0.z);
+                if (ru0.w != 0u) atomicAdd(stats.oob_count,        ru0.w);
+
+                if (ru0.x != 0u) {
+                    atomicMin(stats.min_speed_fp, rmin);
+                    atomicMax(stats.max_speed_fp, rmax);
+                    ATOMIC_ADD_U64_32(stats.speed_sum_lo, stats.speed_sum_hi, ru1.x);
+                    ATOMIC_ADD_U64_32(stats.ke_sum_lo,    stats.ke_sum_hi,    ru1.y);
+                    ATOMIC_ADD_U64_32(stats.com_x_lo,     stats.com_x_hi,     ru1.z);
+                    ATOMIC_ADD_U64_32(stats.com_y_lo,     stats.com_y_hi,     ru1.w);
+                    ATOMIC_ADD_U64_32(stats.com_z_lo,     stats.com_z_hi,     rcz);
+                }
+            }
+        }
+    } else {
+        // =====================================================================
+        // PASS 1: 3D Grid Air Pressure & Phase Telemetry (Subgroup-Accelerated)
+        // =====================================================================
+        uvec4 u0 = uvec4(0u); // (air_cells, fluid_cells, p_pos_sum, p_neg_sum)
+        uvec2 u1 = uvec2(0u); // (p_abs_sum, air_ke_sum)
+        int min_p    = 2147483647;
+        int max_p    = -2147483647;
+        int max_aspd = 0;
+        int max_comp = 0;
+
+        if (gid < GRID_CELLS) {
+            float ctype = float(grid_mac_old[gid].w);
+            if (ctype == CELL_FLUID) {
+                u0.y = 1u;
+            } else if (ctype == CELL_AIR) {
+                u0.x = 1u;
+                vec4 av = vec4(grid_air_curr[gid]);
+                float dp = av.w;
+                if (isnan(dp) || isinf(dp)) dp = 0.0;
+                vec3 ua = av.xyz;
+                if (any(isnan(ua)) || any(isinf(ua))) ua = vec3(0.0);
+
+                int dp_fp = int(clamp(round(dp * STATS_PRESSURE_SCALE), -2.0e9, 2.0e9));
+                min_p    = dp_fp;
+                max_p    = dp_fp;
+                max_comp = max(dp_fp, 0);
+
+                u0.z = uint(clamp(round(max(dp, 0.0) * STATS_PRESSURE_SCALE),  0.0, 4.0e9));
+                u0.w = uint(clamp(round(max(-dp, 0.0) * STATS_PRESSURE_SCALE), 0.0, 4.0e9));
+                u1.x = uint(clamp(round(abs(dp) * STATS_PRESSURE_SCALE),       0.0, 4.0e9));
+
+                float aspd = length(ua);
+                float ake  = 0.5 * dot(ua, ua);
+                max_aspd = int(clamp(round(aspd * STATS_SUM_SCALE), 0.0, 2.0e9));
+                u1.y     = uint(clamp(round(ake * STATS_KE_SCALE),  0.0, 4.0e9));
+            }
+        }
+
+        u0       = subgroupAdd(u0);
+        u1       = subgroupAdd(u1);
+        min_p    = subgroupMin(min_p);
+        max_p    = subgroupMax(max_p);
+        max_aspd = subgroupMax(max_aspd);
+        max_comp = subgroupMax(max_comp);
+
+        if (sg_ln == 0u) {
+            sh_u0[sg_id] = u0;
+            sh_u1[sg_id] = uvec4(u1, 0u, 0u);
+            sh_i0[sg_id] = ivec4(min_p, max_p, max_aspd, max_comp);
+        }
+        barrier();
+
+        if (sg_id == 0u) {
+            bool vld = (sg_ln < gl_NumSubgroups);
+            uvec4 ru0   = subgroupAdd(vld ? sh_u0[sg_ln] : uvec4(0u));
+            uvec2 ru1   = subgroupAdd(vld ? sh_u1[sg_ln].xy : uvec2(0u));
+            int   rminp = subgroupMin(vld ? sh_i0[sg_ln].x : 2147483647);
+            int   rmaxp = subgroupMax(vld ? sh_i0[sg_ln].y : -2147483647);
+            int   rmaxa = subgroupMax(vld ? sh_i0[sg_ln].z : 0);
+            int   rmaxc = subgroupMax(vld ? sh_i0[sg_ln].w : 0);
+
+            if (sg_ln == 0u) {
+                if (ru0.x != 0u) atomicAdd(stats.air_cell_count,   ru0.x);
+                if (ru0.y != 0u) atomicAdd(stats.fluid_cell_count, ru0.y);
+
+                if (ru0.x != 0u) {
+                    atomicMin(stats.min_air_pressure_fp,    rminp);
+                    atomicMax(stats.max_air_pressure_fp,    rmaxp);
+                    atomicMax(stats.max_air_speed_fp,       rmaxa);
+                    atomicMax(stats.max_air_compression_fp, rmaxc);
+
+                    ATOMIC_ADD_U64_32(stats.air_p_pos_lo, stats.air_p_pos_hi, ru0.z);
+                    ATOMIC_ADD_U64_32(stats.air_p_neg_lo, stats.air_p_neg_hi, ru0.w);
+                    ATOMIC_ADD_U64_32(stats.air_p_abs_lo, stats.air_p_abs_hi, ru1.x);
+                    ATOMIC_ADD_U64_32(stats.air_ke_lo,    stats.air_ke_hi,    ru1.y);
+                }
+            }
+        }
+    }
+}

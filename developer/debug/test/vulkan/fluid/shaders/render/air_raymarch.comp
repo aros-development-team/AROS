@@ -1,0 +1,338 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#define USE_RENDER_UBO
+#include "sim_shared.glsl"
+
+// Wave v7: restored 16x16 workgroup (verified faster than 8x8 on M5 Pro!)
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+// Half-resolution (W/2 x H/2) volumetric 3D air pressure raymarch pass (~4x fewer rays, SLC-resident 96x64x64 volumes!)
+layout(set = 1, binding = 1) uniform sampler2D tex_fluid_smooth;
+layout(set = 1, binding = 2) uniform sampler3D tex_air_vol;
+layout(set = 1, binding = 3) uniform sampler3D tex_aux_vol;
+layout(set = 1, binding = 4, rgba16f) uniform writeonly image2D img_air_ray;
+
+bool isFluidDepth(float rel_d) {
+    return (abs(rel_d) < 50.0) && !isnan(rel_d) && !isinf(rel_d);
+}
+
+float ign(vec2 p) {
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+float hash31(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+float noise3(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n000 = hash31(i + vec3(0, 0, 0));
+    float n100 = hash31(i + vec3(1, 0, 0));
+    float n010 = hash31(i + vec3(0, 1, 0));
+    float n110 = hash31(i + vec3(1, 1, 0));
+    float n001 = hash31(i + vec3(0, 0, 1));
+    float n101 = hash31(i + vec3(1, 0, 1));
+    float n011 = hash31(i + vec3(0, 1, 1));
+    float n111 = hash31(i + vec3(1, 1, 1));
+    return mix(
+        mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y),
+        mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y),
+        f.z
+    );
+}
+
+vec2 intersectBox(vec3 ro, vec3 rd, vec3 bmin, vec3 bmax) {
+    vec3 inv_d = 1.0 / (rd + vec3(1e-8) * (1.0 - step(1e-7, abs(rd))));
+    vec3 t0 = (bmin - ro) * inv_d;
+    vec3 t1 = (bmax - ro) * inv_d;
+    vec3 tmin = min(t0, t1);
+    vec3 tmax = max(t0, t1);
+    return vec2(max(max(tmin.x, tmin.y), tmin.z), min(min(tmax.x, tmax.y), tmax.z));
+}
+
+vec3 airPressureColor(float p_norm) {
+    float a = clamp(abs(p_norm), 0.0, 1.0);
+    if (p_norm >= 0.0) {
+        vec3 c0 = vec3(1.00, 0.68, 0.08);
+        vec3 c1 = vec3(1.00, 0.30, 0.04);
+        vec3 c2 = vec3(0.96, 0.10, 0.14);
+        vec3 c3 = vec3(1.00, 0.28, 0.12);
+        if (a < 0.38) return mix(c0, c1, a / 0.38);
+        if (a < 0.78) return mix(c1, c2, (a - 0.38) / 0.40);
+        return mix(c2, c3, (a - 0.78) / 0.22);
+    } else {
+        vec3 c0 = vec3(0.04, 0.84, 1.00);
+        vec3 c1 = vec3(0.10, 0.42, 1.00);
+        vec3 c2 = vec3(0.48, 0.16, 1.00);
+        vec3 c3 = vec3(0.68, 0.28, 1.00);
+        if (a < 0.38) return mix(c0, c1, a / 0.38);
+        if (a < 0.78) return mix(c1, c2, (a - 0.38) / 0.40);
+        return mix(c2, c3, (a - 0.78) / 0.22);
+    }
+}
+
+void main() {
+    ivec2 hpix = ivec2(gl_GlobalInvocationID.xy);
+    int W  = int(ren.viewport_viz.x + 0.5);
+    int H  = int(ren.viewport_viz.y + 0.5);
+    int HW = max(W >> 1, 1);
+    int HH = max(H >> 1, 1);
+    if (hpix.x >= HW || hpix.y >= HH) return;
+
+    uint viz_mode    = uint(ren.viewport_viz.z + 0.5);
+    uint scenario_id = uint(ren.viewport_viz.w + 0.5);
+
+    // Fluid-only or zero-opacity mode skips volumetric air march completely!
+    if (viz_mode == VIZ_FLUID_ONLY || ren.render_params.y <= 0.0) {
+        imageStore(img_air_ray, hpix, vec4(0.0));
+        return;
+    }
+
+    vec2 uv = (vec2(hpix) + 0.5) / vec2(float(HW), float(HH));
+    vec2 ndc = uv * 2.0 - 1.0;
+    vec4 view_h = ren.inv_proj * vec4(ndc, 0.5, 1.0);
+    vec3 view_ray = normalize(view_h.xyz / view_h.w);
+    vec3 ro = ren.cam_pos.xyz;
+    vec3 rd = normalize((ren.inv_view * vec4(view_ray, 0.0)).xyz);
+
+    vec2 box_t = intersectBox(ro, rd, DOMAIN_MIN, DOMAIN_MAX);
+    if (box_t.y <= max(box_t.x, 0.0)) {
+        imageStore(img_air_ray, hpix, vec4(0.0));
+        return;
+    }
+
+    float t_start = max(box_t.x, 0.0);
+    float t_end   = box_t.y;
+    float t_fluid = 1e5;
+    bool  has_fluid = false;
+
+    // In modes 0 & 3, clip above-water ray cleanly to nearest fluid surface across the 2x2 full-res quad
+    if (viz_mode != VIZ_AIR_VOLUME) {
+        ivec2 fbase = hpix * 2;
+        float ref_d = ren.depth_bounds.w;
+        float min_lin_d = 1e5;
+        for (int dy = 0; dy < 2; ++dy) {
+            for (int dx = 0; dx < 2; ++dx) {
+                ivec2 q = min(fbase + ivec2(dx, dy), ivec2(W - 1, H - 1));
+                float rd_val = texelFetch(tex_fluid_smooth, q, 0).r;
+                if (isFluidDepth(rd_val)) {
+                    min_lin_d = min(min_lin_d, max(rd_val + ref_d, 0.05));
+                }
+            }
+        }
+        if (min_lin_d < 1e4) {
+            t_fluid = min_lin_d / max(-view_ray.z, 1e-4);
+            has_fluid = true;
+            t_end = min(t_end, t_fluid);
+        }
+    }
+
+    bool blower_active = (ren.tool_params.y != 0u) &&
+                         (effectiveToolMode(ren.tool_params.x, ren.tool_params.z) == TOOL_AIRJET);
+    bool do_underwater = blower_active && has_fluid && (viz_mode != VIZ_AIR_VOLUME);
+
+    float seg_len = t_end - t_start;
+    if (seg_len <= 0.01 && !do_underwater) {
+        imageStore(img_air_ray, hpix, vec4(0.0));
+        return;
+    }
+
+    // Wave v8: VIZ_COMBINED 40 -> 32 steps (dt/duvw/dp_w/dt_op exact; static IGN jitter; viz 2=44, viz 3=28)
+    int   n_steps      = (viz_mode == VIZ_PRESSURE_PARTICLES) ? 28 : ((viz_mode == VIZ_AIR_VOLUME) ? 44 : 32);
+    float opacity_mult = (viz_mode == VIZ_PRESSURE_PARTICLES) ? 0.50 : ((viz_mode == VIZ_AIR_VOLUME) ? 1.08 : 1.0);
+    float max_alpha    = (viz_mode == VIZ_PRESSURE_PARTICLES) ? 0.62 : 0.82;
+
+    float inv_p_scale = 1.0 / max(ren.render_params.x, 0.20);
+    float sim_t       = ren.domain_max.w;
+    vec3  inv_dom     = 1.0 / (DOMAIN_MAX - DOMAIN_MIN);
+    bool  is_dam      = (scenario_id == SCENARIO_DAM_CHAMBER);
+
+    vec3  accum_col   = vec3(0.0);
+    float accum_alpha = 0.0;
+
+    if (seg_len > 0.01) {
+        float dt     = seg_len / float(n_steps);
+        float dt_op  = dt * max(ren.render_params.y, 0.0) * opacity_mult * 0.58;
+        float jitter = ign(vec2(hpix));
+
+        // Wave v4: hoist ray-invariant world/UVW stepping and scenario check out of inner loop
+        vec3 dp_w = rd * dt;
+        vec3 duvw = dp_w * inv_dom;
+        vec3 p_w  = ro + rd * (t_start + jitter * dt);
+        vec3 uvw  = (p_w - DOMAIN_MIN) * inv_dom;
+
+        for (int i = 0; i < n_steps; ++i) {
+            if (accum_alpha >= max_alpha) break;
+
+            if (!(is_dam && p_w.x >= DAM_BAFFLE_MIN.x && p_w.x <= DAM_BAFFLE_MAX.x && p_w.y >= DAM_BAFFLE_MIN.y)) {
+                vec2 aux = texture(tex_aux_vol, uvw).rg;
+                if (aux.r < 0.76) {
+                    vec4 air = texture(tex_air_vol, uvw);
+                    float p_raw    = air.r * inv_p_scale;
+                    float abs_p    = abs(p_raw);
+                    float air_spd2 = dot(air.gba, air.gba);
+
+                    // Bit-exact fast skip for calm ambient air: avoids asinh/exp/sqrt/noise3 completely!
+                    if (abs_p >= 0.035 || air_spd2 > 0.5625 || aux.g > 2.2) {
+                        float air_mask = 1.0 - smoothstep(0.28, 0.76, aux.r);
+
+                        float p_vis = 0.0;
+                        float p_dens = 0.0;
+                        float iso_shell = 0.0;
+                        if (abs_p >= 0.035) {
+                            float abs_log = asinh(abs_p * 2.6) * (1.0 / 2.6);
+                            p_vis   = sign(p_raw) * min(abs_log * (1.0 / 1.45), 1.0);
+                            float p_gate = smoothstep(0.035, 0.115, abs_p);
+                            p_dens  = 0.76 * (1.0 - exp(-abs_log * 1.65)) * p_gate;
+                            if (abs_log > 0.075) {
+                                float iso_phase = fract(abs_log * 3.8 + 0.5) - 0.5;
+                                iso_shell = exp(-iso_phase * iso_phase * 95.0) * smoothstep(0.075, 0.20, abs_log) * 0.40;
+                            }
+                        }
+
+                        float vort_glow = (aux.g > 2.2) ? (smoothstep(2.2, 12.5, aux.g) * 0.28) : 0.0;
+                        float air_spd   = (air_spd2 > 0.5625) ? sqrt(air_spd2) : 0.0;
+                        float wisp_max  = (air_spd > 0.75) ? (smoothstep(0.75, 5.2, air_spd) * 0.30) : 0.0;
+
+                        // Wave v8: exact upper-bound rejection BEFORE 8-hash noise3(...)!
+                        if ((p_dens + iso_shell + vort_glow + wisp_max) * air_mask > 0.002) {
+                            float wisp = 0.0;
+                            if (wisp_max > 0.0) {
+                                vec3 u_dir = air.gba / air_spd;
+                                float n1 = noise3(p_w * 3.4 - u_dir * (sim_t * 4.0));
+                                wisp = smoothstep(0.54, 0.86, n1) * wisp_max;
+                            }
+
+                            float total_sigma = (p_dens + iso_shell + wisp + vort_glow) * air_mask;
+                            if (total_sigma > 0.002) {
+                                vec3 p_col = airPressureColor(p_vis);
+                                vec3 emit_col = p_col * (1.02 + 0.38 * abs(p_vis));
+                                if (iso_shell > 0.0) {
+                                    emit_col = mix(emit_col, vec3(1.0, 0.95, 0.84) * 1.24, min(iso_shell / (total_sigma + 1e-4) * 0.48, 0.48));
+                                }
+                                emit_col += vec3(0.38, 0.85, 1.00) * (wisp * 0.62 + vort_glow * 0.90);
+
+                                float alpha = 1.0 - exp(-total_sigma * dt_op);
+                                float remain = max(max_alpha - accum_alpha, 0.0);
+                                float step_a = min((1.0 - accum_alpha) * alpha, remain);
+                                accum_col   += emit_col * step_a;
+                                accum_alpha += step_a;
+                            }
+                        }
+                    }
+                }
+            }
+
+            p_w += dp_w;
+            uvw += duvw;
+        }
+    }
+
+    // v11.5 Underwater Injected Air Cavity & Rising Bubbling Plume (uniform-gated: 0 cost when AIR BLOWER is off!)
+    if (do_underwater && accum_alpha < max_alpha) {
+        vec3  tpos     = ren.tool_pos_radius.xyz;
+        float R        = clamp(ren.tool_pos_radius.w, TOOL_RADIUS_MIN, TOOL_RADIUS_MAX);
+        float str      = clamp(ren.tool_vel_strength.w, TOOL_STRENGTH_MIN, TOOL_STRENGTH_MAX);
+        vec3  pour_dir = -apertureUpAxis(TOOL_AIRJET, ren.tool_vel_strength.xyz);
+        vec3  mouth    = tpos + pour_dir * (0.22 * R);
+
+        // Tight plume AABB covering the submerged blower cavity + rising buoyant bubble column up to surface
+        vec3 plume_min = max(DOMAIN_MIN, vec3(mouth.x - 2.3 * R, max(DOMAIN_MIN.y, mouth.y - 1.35 * R), mouth.z - 2.3 * R));
+        vec3 plume_max = min(DOMAIN_MAX, vec3(mouth.x + 2.3 * R, DOMAIN_MAX.y,                          mouth.z + 2.3 * R));
+        vec2 pt = intersectBox(ro, rd, plume_min, plume_max);
+
+        float u_start = max(pt.x, max(t_start, t_fluid));
+        float u_end   = min(pt.y, box_t.y);
+        float u_len   = u_end - u_start;
+
+        if (u_len > 0.02) {
+            const int N_SUB = 20;
+            float u_dt    = u_len / float(N_SUB);
+            float u_jit   = ign(vec2(hpix) + vec2(19.0, 7.0));
+            float t_u     = u_start + u_jit * u_dt;
+            vec3  p_u     = ro + rd * t_u;
+            vec3  uvw_u   = (p_u - DOMAIN_MIN) * inv_dom;
+            vec3  dp_u    = rd * u_dt;
+            vec3  duvw_u  = dp_u * inv_dom;
+            float u_dt_op = u_dt * max(ren.render_params.y, 0.0) * opacity_mult * 0.95;
+
+            for (int i = 0; i < N_SUB; ++i) {
+                if (accum_alpha >= max_alpha) break;
+
+                if (!(is_dam && p_u.x >= DAM_BAFFLE_MIN.x && p_u.x <= DAM_BAFFLE_MAX.x && p_u.y >= DAM_BAFFLE_MIN.y)) {
+                    vec3  rel     = p_u - mouth;
+                    float dy_up   = max(rel.y, 0.0);
+                    float plume_r = R * (1.05 + 0.42 * min(dy_up, 2.6));
+                    float r_xz    = length(rel.xz);
+                    float in_col  = 1.0 - smoothstep(plume_r * 0.45, plume_r * 1.15, r_xz);
+
+                    if (in_col > 0.005) {
+                        vec2  aux      = texture(tex_aux_vol, uvw_u).rg;
+                        vec4  air      = texture(tex_air_vol, uvw_u);
+                        float p_pos    = max(air.r * inv_p_scale, 0.0);
+                        float up_vel   = max(air.b, 0.0);
+                        float spd2     = dot(air.gba, air.gba);
+                        float cavity   = 1.0 - smoothstep(0.18, 0.78, aux.r);
+                        float in_mouth = exp(-dot(rel, rel) / max(0.50 * R * R, 0.06));
+                        float above_m  = smoothstep(-0.95 * R, 0.10 * R, rel.y);
+
+                        if (cavity > 0.02 || p_pos > 0.05 || up_vel > 0.8 || in_mouth > 0.08) {
+                            float p_log = asinh(p_pos * 2.6) * (1.0 / 2.6);
+                            float p_vis = min(p_log * (1.0 / 1.45), 1.0);
+                            float spd   = (spd2 > 0.25) ? sqrt(spd2) : 0.0;
+
+                            // 1. Real carved pressurized underwater air pocket (+dP amber-gold core)
+                            float cav_dens = cavity * (0.45 + 1.35 * smoothstep(0.05, 0.85, p_log) + 0.45 * smoothstep(0.8, 5.5, spd));
+
+                            // 2. Rising buoyant fizzy bubble clusters driven by real upward air velocity & +dP
+                            float rise_drive = in_col * above_m * (
+                                smoothstep(0.06, 0.85, p_log) * 0.95 +
+                                smoothstep(0.9, 5.5, up_vel) * 0.80 +
+                                in_mouth * smoothstep(0.22, 0.90, aux.r) * 0.50 * min(str, 2.0)
+                            );
+                            float bub_dens = 0.0;
+                            float sparkle  = 0.0;
+                            if (rise_drive > 0.02) {
+                                float n_bub  = noise3(vec3(p_u.x * 7.2,  p_u.y * 5.6  - sim_t * 10.5, p_u.z * 7.2));
+                                float n_fine = noise3(vec3(p_u.x * 15.5, p_u.y * 13.0 - sim_t * 16.0, p_u.z * 15.5));
+                                float clus   = smoothstep(0.42, 0.78, n_bub);
+                                sparkle      = smoothstep(0.68, 0.92, n_fine) * clus;
+                                bub_dens     = rise_drive * (0.30 + 0.95 * clus + 0.55 * sparkle);
+                            }
+
+                            float total_u = cav_dens + bub_dens;
+                            if (total_u > 0.004) {
+                                // Beer-Lambert underwater transmission from front fluid wall to bubble depth
+                                float sub_d = max(t_u - t_fluid, 0.0);
+                                vec3  beer  = exp(-vec3(0.34, 0.11, 0.045) * sub_d);
+
+                                vec3  press_col = airPressureColor(max(p_vis, 0.18)) * (1.15 + 0.45 * p_vis);
+                                vec3  bub_col   = mix(vec3(0.58, 0.94, 1.00), vec3(1.00, 0.96, 0.86),
+                                                      0.42 + 0.45 * sparkle + 0.25 * p_vis) * (1.28 + 0.50 * sparkle);
+                                float w_cav     = cav_dens / max(total_u, 1e-4);
+                                vec3  emit_u    = mix(bub_col, press_col, clamp(w_cav * 0.78 + p_vis * 0.22, 0.0, 0.85)) * beer;
+
+                                float alpha  = 1.0 - exp(-total_u * u_dt_op);
+                                float remain = max(max_alpha - accum_alpha, 0.0);
+                                float step_a = min((1.0 - accum_alpha) * alpha, remain);
+                                accum_col   += emit_u * step_a;
+                                accum_alpha += step_a;
+                            }
+                        }
+                    }
+                }
+
+                t_u   += u_dt;
+                p_u   += dp_u;
+                uvw_u += duvw_u;
+            }
+        }
+    }
+
+    imageStore(img_air_ray, hpix, vec4(accum_col, accum_alpha));
+}

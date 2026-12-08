@@ -1,0 +1,96 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+#define USE_SIM_SET0
+#define USE_SORT_SET1
+#define USE_SIM_PUSH
+#include "sim_physics.glsl"
+
+// v10 Single-Pass Atomic-Free Smooth GPU Particle Resampler (0.5M .. 500M+)
+// Dispatched (ceil(N_new / 256), 1, 1) on pl_sort_:
+//   pc.pass_param = int(N_old)
+//   pc.iter_idx   = int(N_new)
+//   pc.sor_omega  = jitter_radius (m)
+// Reads active bank (Set 0 pos_aux b1 + Set 1 sort_vel_in b3),
+// writes opposite/newly-grown bank (Set 1 sort_pos_out b4 + sort_vel_out b5).
+//
+// - Downsampling (N_new <= N_old): stratified 1-to-1 thinning across spatially-sorted bins
+//   with verbatim raw uvec2 copies (zero atomics, zero FP16 round-trip, preserves sort order).
+// - Upsampling (N_new > N_old): 1st daughter copies parent verbatim (zero jump on existing
+//   particles); extra daughters get deterministic isotropic 3D Fibonacci-ball sub-cell jitter,
+//   clamped strictly inside interior tank & outside scenario baffles, inheriting exact parent
+//   velocity/pressure/foam for < 0.1% COM & KE continuity across live resolution changes!
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+uint mulDivU32(uint a, uint b, uint d) {
+    return uint((uint64_t(a) * uint64_t(b)) / uint64_t(d));
+}
+
+uint mulDivCeilU32(uint a, uint b, uint d) {
+    return uint((uint64_t(a) * uint64_t(b) + uint64_t(d - 1u)) / uint64_t(d));
+}
+
+bool isPaddedScenarioSolid(vec3 p, uint scenario_id) {
+    if (scenario_id == SCENARIO_DAM_CHAMBER) {
+        const float pad = 0.008;
+        vec3 bmin = DAM_BAFFLE_MIN - vec3(pad, pad, 0.0);
+        vec3 bmax = DAM_BAFFLE_MAX + vec3(pad, 0.0, 0.0);
+        return (p.x > bmin.x && p.x < bmax.x && p.y > bmin.y);
+    }
+    return isScenarioSolid(p, scenario_id);
+}
+
+void main() {
+    uint dst   = gl_GlobalInvocationID.x;
+    uint n_old = uint(pc.pass_param);
+    uint n_new = uint(pc.iter_idx);
+    if (dst >= n_new || n_old == 0u || n_new == 0u) return;
+
+    uint src      = mulDivU32(dst, n_old, n_new);
+    uint prev_src = (dst == 0u) ? 0xFFFFFFFFu : mulDivU32(dst - 1u, n_old, n_new);
+
+    uvec2 raw_pos = pos_aux[src];
+    uvec2 raw_vel = sort_vel_in[src];
+
+    float jitter_r = pc.sor_omega;
+    if (src != prev_src || jitter_r <= 0.0) {
+        sort_pos_out[dst] = raw_pos;
+        sort_vel_out[dst] = raw_vel;
+        return;
+    }
+
+    // Extra daughter during upsampling: exact 1-based daughter rank within parent's span
+    uint first_dst  = (src == 0u) ? 0u : mulDivCeilU32(src, n_new, n_old);
+    uint next_first = (src + 1u < n_old) ? mulDivCeilU32(src + 1u, n_new, n_old) : n_new;
+    uint rank       = dst - first_dst; // >= 1u
+    uint n_extra    = max(next_first - first_dst - 1u, 1u);
+
+    vec3  p_parent = unpackPos(raw_pos);
+    float foam     = unpackFoam(raw_pos);
+
+    // Deterministic isotropic 3D Fibonacci-sphere + cube-root radial jitter
+    const float GOLDEN_ANGLE = 2.39996323;
+    uint h0 = mix32(src ^ 0x9E3779B9u);
+    uint h1 = mix32(src ^ (rank * 0x85EBCA6Bu) ^ (sim.frame_idx * 0xC2B2AE35u));
+
+    float u_z   = (float(rank) - 0.5) / float(n_extra);
+    float cos_t = clamp(
+        1.0 - 2.0 * u_z + (float(h1 & 0xFFu) * (1.0 / 256.0) - 0.5) * (1.0 / float(n_extra)),
+        -1.0, 1.0
+    );
+    float sin_t = sqrt(max(0.0, 1.0 - cos_t * cos_t));
+    float phi_a = float(h0 & 0xFFFFu) * (6.283185307 / 65536.0) + float(rank) * GOLDEN_ANGLE;
+    float u_r   = 0.15 + 0.85 * (float((h1 >> 8u) & 0xFFFFu) * (1.0 / 65536.0));
+    float r     = jitter_r * pow(u_r, 1.0 / 3.0);
+
+    vec3 dir   = vec3(sin_t * cos(phi_a), cos_t, sin_t * sin(phi_a));
+    vec3 child = clamp(p_parent + dir * r, DOMAIN_MIN + vec3(WALL_PAD), DOMAIN_MAX - vec3(WALL_PAD));
+
+    if (isPaddedScenarioSolid(child, sim.scenario_id)) {
+        vec3 alt = clamp(p_parent - dir * r, DOMAIN_MIN + vec3(WALL_PAD), DOMAIN_MAX - vec3(WALL_PAD));
+        child = isPaddedScenarioSolid(alt, sim.scenario_id) ? p_parent : alt;
+    }
+
+    sort_pos_out[dst] = packPosFoam(child, foam, dst, sim.frame_idx);
+    sort_vel_out[dst] = raw_vel;
+}

@@ -1,0 +1,248 @@
+#version 450
+#define USE_SIM_SET0
+#include "sim_physics.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
+
+// 10x10x6 halo-padded LDS tiles = 600 cells * 16 B = 9,600 B LDS
+// Solid/out-of-bounds cells are encoded with sh_fv[s].w = -1.0 (zero extra LDS, zero repeated solid checks!)
+shared f16vec4 sh_fv[600];
+shared f16vec4 sh_av[600];
+
+uint shIdx(ivec3 lc) {
+    return uint(lc.x + 10 * (lc.y + 10 * lc.z));
+}
+
+// Exact 1-to-1 mapping of lid in [0..255] -> 6 axial halo faces (64 +-X, 64 +-Y, 128 +-Z)
+// Zero loop, zero int div/mod, zero wasted corner/edge loads!
+ivec3 axialHaloCoord(uint lid) {
+    if (lid < 64u) {
+        int side = int(lid >> 5u);
+        int ly   = int((lid >> 2u) & 7u) + 1;
+        int lz   = int(lid & 3u) + 1;
+        return ivec3(side * 9, ly, lz);
+    } else if (lid < 128u) {
+        uint k   = lid - 64u;
+        int side = int(k >> 5u);
+        int lx   = int((k >> 2u) & 7u) + 1;
+        int lz   = int(k & 3u) + 1;
+        return ivec3(lx, side * 9, lz);
+    } else {
+        uint k   = lid - 128u;
+        int side = int(k >> 6u);
+        int ly   = int((k >> 3u) & 7u) + 1;
+        int lx   = int(k & 7u) + 1;
+        return ivec3(lx, ly, side * 5);
+    }
+}
+
+// Density-weighted MAC face velocity component between LDS slots sa and sb (bit-exact FP32 math)
+float computeFaceVelLDS(uint sa, uint sb, int axis, float coup) {
+    vec4 fa = vec4(sh_fv[sa]);
+    vec4 fb = vec4(sh_fv[sb]);
+    if (fa.w < 0.0 || fb.w < 0.0) return 0.0; // solid or OOB
+
+    float phi_a = min(fa.w, 1.0);
+    float phi_b = min(fb.w, 1.0);
+    bool a_fluid = (phi_a > 0.08);
+    bool b_fluid = (phi_b > 0.08);
+
+    if (a_fluid && b_fluid) {
+        return (phi_a * fa[axis] + phi_b * fb[axis]) / max(phi_a + phi_b, 1e-4);
+    }
+
+    vec4 aa = vec4(sh_av[sa]);
+    vec4 ab = vec4(sh_av[sb]);
+
+    if (!a_fluid && !b_fluid) {
+        return 0.5 * (aa[axis] + ab[axis]);
+    }
+
+    if (a_fluid) {
+        float wa = max(mix(RHO_AIR, RHO_WATER, phi_a), 0.15);
+        float wb = RHO_AIR * coup;
+        return (wa * fa[axis] + wb * ab[axis]) / (wa + wb);
+    } else {
+        float wa = RHO_AIR * coup;
+        float wb = max(mix(RHO_AIR, RHO_WATER, phi_b), 0.15);
+        return (wa * aa[axis] + wb * fb[axis]) / (wa + wb);
+    }
+}
+
+void main() {
+    ivec3 base = ivec3(gl_WorkGroupID) * ivec3(8, 8, 4);
+
+    // 1. Exact 2-load-per-thread LDS staging: 256 interior + 256 axial halo faces (zero loops/divs!)
+    ivec3 lt  = ivec3(gl_LocalInvocationID);
+    ivec3 c   = base + lt;
+    uint  si  = shIdx(lt + ivec3(1));
+    uint  lid = gl_LocalInvocationIndex;
+
+    if (inGrid(c) && !isSolidCell(c, sim.scenario_id)) {
+        uint gi = gridIdx(c);
+        f16vec4 fv_in = grid_fluid_vel[gi];
+        sh_fv[si] = fv_in;
+        sh_av[si] = (float(fv_in.w) > 0.08) ? f16vec4(0.0) : grid_air_curr[gi];
+    } else {
+        sh_fv[si] = f16vec4(0.0, 0.0, 0.0, float16_t(-1.0));
+        sh_av[si] = f16vec4(0.0);
+    }
+
+    ivec3 hlc = axialHaloCoord(lid);
+    ivec3 hgc = base + hlc - ivec3(1);
+    uint  hsi = shIdx(hlc);
+    if (inGrid(hgc) && !isSolidCell(hgc, sim.scenario_id)) {
+        uint gi = gridIdx(hgc);
+        f16vec4 fv_in = grid_fluid_vel[gi];
+        sh_fv[hsi] = fv_in;
+        sh_av[hsi] = (float(fv_in.w) > 0.08) ? f16vec4(0.0) : grid_air_curr[gi];
+    } else {
+        sh_fv[hsi] = f16vec4(0.0, 0.0, 0.0, float16_t(-1.0));
+        sh_av[hsi] = f16vec4(0.0);
+    }
+    barrier();
+
+    if (!inGrid(c)) return;
+
+    uint  idx  = gridIdx(c);
+    float coup = clamp(sim.air_coupling_strength, 0.0, 2.0);
+
+    vec4  fv    = vec4(sh_fv[si]);
+    bool  solid = (fv.w < 0.0);
+
+    // Minus faces (stored at cell c: u_{i-1/2}, v_{j-1/2}, w_{k-1/2})
+    float u_xm = computeFaceVelLDS(si - 1u,   si, 0, coup);
+    float v_ym = computeFaceVelLDS(si - 10u,  si, 1, coup);
+    float w_zm = computeFaceVelLDS(si - 100u, si, 2, coup);
+
+    if (solid) {
+        grid_mac_old[idx]      = f16vec4(u_xm, v_ym, w_zm, float16_t(CELL_SOLID));
+        grid_pressure_rhs[idx] = f16vec2(0.0, 0.0);
+        grid_pressure[idx]     = 0.0;
+        return;
+    }
+
+    float raw_phi  = fv.w;
+    float phi      = min(raw_phi, 1.0);
+    bool  is_fluid = (phi > 0.08);
+    float dp_adv   = is_fluid ? 0.0 : float(sh_av[si].w);
+    float ctype    = is_fluid ? CELL_FLUID : CELL_AIR;
+
+    grid_mac_old[idx] = f16vec4(u_xm, v_ym, w_zm, float16_t(ctype));
+
+    // Vented atmospheric boundary air cell: encoded as inv_rho = -INV_RHO_AIR (Dirichlet p = 0)
+    if (!is_fluid && isVentedAirCell(c, sim.scenario_id)) {
+        grid_pressure_rhs[idx] = f16vec2(float16_t(0.0), float16_t(-INV_RHO_AIR));
+        grid_pressure[idx]     = 0.0;
+        return;
+    }
+
+    // Sub-grid numerical cavitation void suppression (reuses LDS neighbors, zero global reads!)
+    // v11.5: Exempt freshly carved underwater air cavities near active AIR BLOWER mouth & plume
+    // so injected underwater air pockets retain real +dP pressure and rise buoyantly!
+    if (!is_fluid) {
+        bool near_blower = false;
+        if (sim.tool_params.y != 0u && sim.tool_vel_strength.w > 1e-4 &&
+            effectiveToolMode(sim.tool_params.x, sim.tool_params.z) == TOOL_AIRJET) {
+            vec3  pos_c = cellCenter(c);
+            float R_b   = max(sim.tool_pos_radius.w, 0.20);
+            vec3  jdir  = -apertureUpAxis(TOOL_AIRJET, sim.tool_vel_strength.xyz);
+            vec3  mrel  = pos_c - (sim.tool_pos_radius.xyz + jdir * (0.22 * R_b));
+            float r_ex  = R_b * 1.50;
+            bool  in_cav   = (dot(mrel, mrel) < r_ex * r_ex);
+            bool  in_plume = (mrel.y > -0.20 * R_b && mrel.y < 2.6 * R_b &&
+                              dot(mrel.xz, mrel.xz) < (1.15 * R_b) * (1.15 * R_b));
+            near_blower = in_cav || in_plume;
+        }
+
+        if (!near_blower) {
+            int fluid_nb = 0;
+            int solid_nb = 0;
+            float nw;
+            nw = float(sh_fv[si - 1u].w);   if (nw < 0.0) solid_nb++; else if (nw > 0.08) fluid_nb++;
+            nw = float(sh_fv[si + 1u].w);   if (nw < 0.0) solid_nb++; else if (nw > 0.08) fluid_nb++;
+            nw = float(sh_fv[si - 10u].w);  if (nw < 0.0) solid_nb++; else if (nw > 0.08) fluid_nb++;
+            nw = float(sh_fv[si + 10u].w);  if (nw < 0.0) solid_nb++; else if (nw > 0.08) fluid_nb++;
+            nw = float(sh_fv[si - 100u].w); if (nw < 0.0) solid_nb++; else if (nw > 0.08) fluid_nb++;
+            nw = float(sh_fv[si + 100u].w); if (nw < 0.0) solid_nb++; else if (nw > 0.08) fluid_nb++;
+
+            if (fluid_nb >= 4 || (fluid_nb >= 3 && (fluid_nb + solid_nb) >= 5)) {
+                grid_pressure_rhs[idx] = f16vec2(float16_t(0.0), float16_t(-INV_RHO_AIR));
+                grid_pressure[idx]     = 0.0;
+                return;
+            }
+        }
+    }
+
+    float rho     = is_fluid ? RHO_WATER : RHO_AIR;
+    float inv_rho = 1.0 / rho;
+
+    // Plus faces from LDS
+    float u_xp = computeFaceVelLDS(si, si + 1u,   0, coup);
+    float v_yp = computeFaceVelLDS(si, si + 10u,  1, coup);
+    float w_zp = computeFaceVelLDS(si, si + 100u, 2, coup);
+
+    float div_u = (u_xp - u_xm + v_yp - v_ym + w_zp - w_zm) * INV_CELL_SIZE;
+
+    // Very gentle over-compression guard ONLY for severe pileups (raw_phi > 1.55)
+    float dt_safe = max(sim.dt, 1e-4);
+    if (is_fluid && raw_phi > 1.55) {
+        float excess = clamp(raw_phi - 1.55, 0.0, 0.6);
+        div_u -= 0.025 * excess / dt_safe;
+    }
+
+    // v11.4/v11.5 True Volumetric Air Mass Source (AIR BLOWER) / Sink (AIR VACUUM)
+    // Injects/extracts real air volume into the Helmholtz pressure solver, enabling chamber-wide
+    // barometric pressurization (+dP), vacuum water-column lifting (-dP), and underwater bubble
+    // cavity inflation on both air cells and low-phi bubbly cells (< 0.65)! Zero cost when inactive.
+    if (sim.tool_params.y != 0u && sim.tool_vel_strength.w > 1e-4) {
+        uint eff_tool = effectiveToolMode(sim.tool_params.x, sim.tool_params.z);
+        if (eff_tool == TOOL_AIRJET && (!is_fluid || raw_phi < 0.65)) {
+            vec3  pos   = cellCenter(c);
+            float R     = max(sim.tool_pos_radius.w, 0.20);
+            vec3  jdir  = -apertureUpAxis(TOOL_AIRJET, sim.tool_vel_strength.xyz);
+            vec3  tpos  = sim.tool_pos_radius.xyz + (is_fluid ? jdir * (0.22 * R) : vec3(0.0));
+            float str   = clamp(sim.tool_vel_strength.w, 0.0, 3.0);
+            float r_src = R * 0.95;
+            vec3  rel   = pos - tpos;
+            float r2    = dot(rel, rel);
+            if (r2 < r_src * r_src) {
+                float r = sqrt(r2);
+                float w = smoothstep(r_src, 0.0, r) * (0.40 + 0.60 * exp(-r2 / (0.35 * R * R)));
+                if (!is_fluid) {
+                    float headroom = clamp(1.0 - dp_adv / 28.0, 0.0, 1.0);
+                    div_u -= 95.0 * str * w * headroom;
+                } else {
+                    float bub_w = clamp(1.0 - raw_phi / 0.65, 0.0, 1.0);
+                    div_u -= 48.0 * str * w * bub_w;
+                }
+            }
+        } else if (eff_tool == TOOL_AIR_VAC && !is_fluid) {
+            vec3  pos   = cellCenter(c);
+            vec3  tpos  = sim.tool_pos_radius.xyz;
+            float R     = max(sim.tool_pos_radius.w, 0.20);
+            float str   = clamp(sim.tool_vel_strength.w, 0.0, 3.0);
+            float r_src = R * 0.90;
+            vec3  rel   = pos - tpos;
+            float r2    = dot(rel, rel);
+            if (r2 < r_src * r_src) {
+                float r = sqrt(r2);
+                float w = smoothstep(r_src, 0.0, r) * (0.40 + 0.60 * exp(-r2 / (0.35 * R * R)));
+                float headroom = clamp(1.0 + dp_adv / 24.0, 0.0, 1.0);
+                div_u += 95.0 * str * w * headroom;
+            }
+        }
+    }
+
+    float beta_diag = is_fluid ? 0.0 : airBetaAtLevel(0, dt_safe);
+    float rhs = -(CELL_SIZE * CELL_SIZE / dt_safe) * div_u + beta_diag * dp_adv;
+    rhs = clamp(rhs, -60000.0, 60000.0);
+
+    grid_pressure_rhs[idx] = f16vec2(float16_t(rhs), float16_t(inv_rho));
+
+    if (!is_fluid) {
+        grid_pressure[idx] = clamp(dp_adv, -MAX_PRESSURE, MAX_PRESSURE);
+    } else {
+        grid_pressure[idx] = clamp(grid_pressure[idx] * 0.97, -MAX_PRESSURE, MAX_PRESSURE);
+    }
+}

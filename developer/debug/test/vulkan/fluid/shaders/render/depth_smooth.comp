@@ -1,0 +1,114 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#define USE_RENDER_UBO
+#include "sim_shared.glsl"
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(std430, set = 1, binding = 1) readonly buffer RasterVisBuf { uint raster_vis[]; };
+layout(set = 1, binding = 2) uniform sampler2D tex_smooth_in;
+layout(set = 1, binding = 3, rgba16f) uniform writeonly image2D img_smooth_out;
+
+layout(push_constant) uniform SmoothPush {
+    int dir_x;
+    int dir_y;
+    int filter_radius;
+    int pass_idx; // 0 = H pass (reads raster_vis SSBO), 1 = V pass (reads tex_smooth_in)
+} spc;
+
+// Shared memory strip: 16 orthogonal x (16 + 2*8) = 32 along filter axis = 512 vec4s = 8 KB
+shared vec4 smem[16][32];
+shared uint tile_has_fluid;
+
+bool isFluidDepth(float rel_d) {
+    return (abs(rel_d) < 50.0) && !isnan(rel_d) && !isinf(rel_d);
+}
+
+vec4 fetchSample(ivec2 q, ivec2 vp) {
+    ivec2 c = clamp(q, ivec2(0), vp - ivec2(1));
+    if (spc.pass_idx == 0) {
+        return unpackRasterVis(raster_vis[uint(c.y * vp.x + c.x)], ren.depth_bounds);
+    }
+    return texelFetch(tex_smooth_in, c, 0);
+}
+
+void main() {
+    ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 vp  = ivec2(ren.viewport_viz.xy + 0.5);
+    uint tid  = gl_LocalInvocationIndex;
+
+    if (tid == 0u) tile_has_fluid = 0u;
+    barrier();
+
+    uint viz_mode = uint(ren.viewport_viz.z + 0.5);
+    int max_r = (viz_mode == VIZ_PRESSURE_PARTICLES) ? 3 : 8;
+    int radius = clamp(spc.filter_radius, 1, max_r);
+
+    bool horiz = (spc.dir_x != 0);
+    ivec2 wg_origin = ivec2(gl_WorkGroupID.xy) * 16;
+
+    // Cooperative load of 16 x 32 = 512 elements by 256 threads (exactly 2 loads/thread!)
+    uint local_hit = 0u;
+    for (uint k = 0u; k < 2u; ++k) {
+        uint idx = tid + k * 256u;
+        uint ortho = idx >> 5u;   // 0..15
+        uint along = idx & 31u;   // 0..31 (halo 8 on each side)
+        ivec2 q = horiz
+            ? (wg_origin + ivec2(int(along) - 8, int(ortho)))
+            : (wg_origin + ivec2(int(ortho), int(along) - 8));
+        vec4 s = fetchSample(q, vp);
+        smem[ortho][along] = s;
+        if (isFluidDepth(s.r)) local_hit = 1u;
+    }
+    if (local_hit != 0u) atomicOr(tile_has_fluid, 1u);
+    barrier();
+
+    if (pix.x >= vp.x || pix.y >= vp.y) return;
+
+    // Fast empty-tile exit skips ~55% of screen pixels with zero filter work!
+    if (tile_has_fluid == 0u) {
+        imageStore(img_smooth_out, pix, vec4(1.0e4, 0.0, 0.0, 0.0));
+        return;
+    }
+
+    int ortho = horiz ? int(gl_LocalInvocationID.y) : int(gl_LocalInvocationID.x);
+    int along = (horiz ? int(gl_LocalInvocationID.x) : int(gl_LocalInvocationID.y)) + 8;
+
+    vec4 center = smem[ortho][along];
+    if (!isFluidDepth(center.r)) {
+        imageStore(img_smooth_out, pix, center);
+        return;
+    }
+
+    float center_lin_d = max(center.r + ren.depth_bounds.w, 0.2);
+
+    // Distance-adaptive edge-preserving narrow-range bilateral filter purely in LDS
+    float sigma_s = max(float(radius) * 0.54, 1.4);
+    float inv_2sigma_s2 = 0.5 / (sigma_s * sigma_s);
+
+    float sigma_r = (viz_mode == VIZ_PRESSURE_PARTICLES)
+        ? clamp(0.020 + center_lin_d * 0.004, 0.035, 0.08)
+        : clamp(0.034 + center_lin_d * 0.0075, 0.055, 0.145);
+    float inv_2sigma_r2 = 0.5 / (sigma_r * sigma_r);
+    float max_depth_jump = sigma_r * 2.65;
+
+    vec4 sum = center;
+    float w_sum = 1.0;
+
+    for (int i = -radius; i <= radius; ++i) {
+        if (i == 0) continue;
+        vec4 s = smem[ortho][along + i];
+        if (!isFluidDepth(s.r)) continue;
+
+        float dd = s.r - center.r;
+        if (abs(dd) > max_depth_jump) continue;
+
+        float fi = float(i);
+        float w = exp(-fi * fi * inv_2sigma_s2 - dd * dd * inv_2sigma_r2);
+        sum += s * w;
+        w_sum += w;
+    }
+
+    imageStore(img_smooth_out, pix, sum / max(w_sum, 1e-5));
+}

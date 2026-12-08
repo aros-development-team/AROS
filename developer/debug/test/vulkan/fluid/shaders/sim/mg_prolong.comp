@@ -1,0 +1,91 @@
+#version 450
+#define USE_SIM_SET0
+#define USE_SIM_PUSH
+#include "sim_physics.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
+
+// Each 8x8x4 fine workgroup covers a 4x4x2 coarse region + 1-cell halo = 6x6x4 = 144 coarse cells!
+// Shared memory: 144 * (4 + 2) = 864 bytes -> 8x reduction in global coarse reads!
+shared float     sh_cp[144];
+shared float16_t sh_cir[144];
+
+uint cShIdx(ivec3 lc) {
+    return uint(lc.x + 6 * (lc.y + 6 * lc.z));
+}
+
+void main() {
+    int   fine_level   = pc.pass_param; // 0, 1, or 2
+    int   coarse_level = fine_level + 1;
+    ivec3 fdim         = mgDim(fine_level);
+    ivec3 cdim         = mgDim(coarse_level);
+
+    ivec3 fbase = ivec3(gl_WorkGroupID) * ivec3(8, 8, 4);
+    ivec3 cbase = fbase / 2;
+
+    // 1. Cooperative load of 6x6x4 coarse tile into LDS (144 threads of 256 load once)
+    uint lid = gl_LocalInvocationIndex;
+    if (lid < 144u) {
+        int lx = int(lid % 6u);
+        int ly = int((lid / 6u) % 6u);
+        int lz = int(lid / 36u);
+        ivec3 cc = clamp(cbase + ivec3(lx - 1, ly - 1, lz - 1), ivec3(0), cdim - ivec3(1));
+        uint ci = mgIdx(coarse_level, cc);
+        sh_cp[lid]  = mg_p_coarse[ci];
+        sh_cir[lid] = mg_rhs_coarse[ci].y;
+    }
+    barrier();
+
+    ivec3 fc = ivec3(gl_GlobalInvocationID);
+    if (!all(lessThan(fc, fdim))) return;
+
+    float fine_ir = float(mgLoadRhsIR(fine_level, fdim, fc).y);
+    if (fine_ir <= 0.0) return;
+
+    bool self_air = (fine_ir > 10.0);
+
+    // Trilinear coordinates in coarse tile space
+    vec3  cg = 0.5 * vec3(fc) - 0.25;
+    ivec3 cb = clamp(ivec3(floor(cg)), ivec3(0), cdim - ivec3(2));
+    vec3  f  = clamp(cg - vec3(cb), vec3(0.0), vec3(1.0));
+
+    // Convert cb to local shared tile coordinates [0..4]x[0..4]x[0..2]
+    ivec3 lb = clamp(cb - cbase + ivec3(1), ivec3(0), ivec3(4, 4, 2));
+    uint  b0 = cShIdx(lb);
+
+    float wx0 = 1.0 - f.x, wx1 = f.x;
+    float wy0 = 1.0 - f.y, wy1 = f.y;
+    float wz0 = 1.0 - f.z, wz1 = f.z;
+
+    float corr_sum = 0.0;
+    float w_sum    = 0.0;
+
+    // Unrolled 8-corner strict same-phase trilinear prolongation from LDS
+    #define ACCUM_COARSE(OFF, WT) \
+        { \
+            float cir = float(sh_cir[(OFF)]); \
+            float cir_abs = abs(cir); \
+            if (cir_abs > 0.0 && ((cir_abs > 10.0) == self_air)) { \
+                float ec = (cir < 0.0) ? 0.0 : sh_cp[(OFF)]; \
+                corr_sum += (WT) * ec; \
+                w_sum    += (WT); \
+            } \
+        }
+
+    ACCUM_COARSE(b0,             wx0 * wy0 * wz0);
+    ACCUM_COARSE(b0 + 1u,        wx1 * wy0 * wz0);
+    ACCUM_COARSE(b0 + 6u,        wx0 * wy1 * wz0);
+    ACCUM_COARSE(b0 + 7u,        wx1 * wy1 * wz0);
+    ACCUM_COARSE(b0 + 36u,       wx0 * wy0 * wz1);
+    ACCUM_COARSE(b0 + 37u,       wx1 * wy0 * wz1);
+    ACCUM_COARSE(b0 + 42u,       wx0 * wy1 * wz1);
+    ACCUM_COARSE(b0 + 43u,       wx1 * wy1 * wz1);
+
+    #undef ACCUM_COARSE
+
+    if (w_sum > 1e-6) {
+        float p_old = mgLoadP(fine_level, fdim, fc);
+        float p_new = clamp(p_old + (corr_sum / w_sum), -MAX_PRESSURE, MAX_PRESSURE);
+        mgStoreP(fine_level, fdim, fc, p_new);
+    }
+}

@@ -37,6 +37,7 @@ CXXFLAGS_GNU23                          := @aros_cxxflags_gnu23@
 CXXFLAGS_LIFETIME_DSE1                  := @aros_cxxflags_lifetime_dse1@
 
 CXXFLAGS_NOSTDLIBXX                     := @aros_cxxflags_nostdlibxx@
+CXX17_STDLIB                            := @aros_cxx17_stdlib@
 
 #
 # Standard compiler features ...
