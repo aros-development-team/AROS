@@ -51,6 +51,14 @@ typedef const char *CONST_STRPTR; typedef char *STRPTR;
 #define ID_BMHD MAKE_ID('B', 'M', 'H', 'D')
 #define ID_CMAP MAKE_ID('C', 'M', 'A', 'P')
 #define ID_BODY MAKE_ID('B', 'O', 'D', 'Y')
+#define IFFSLI_ROOT 1L
+#define IFFSLI_TOP 2L
+#define IFFSLI_PROP 3L
+#define IFFLCI_PROP MAKE_ID('p', 'r', 'o', 'p')
+#define IFFLCI_COLLECTION MAKE_ID('c', 'o', 'l', 'l')
+#define IFFLCI_ENTRYHANDLER MAKE_ID('e', 'n', 'h', 'd')
+#define IFFLCI_EXITHANDLER MAKE_ID('e', 'x', 'h', 'd')
+#define ID_USER MAKE_ID('u', 's', 'e', 'r')
 #define ID_CRNG MAKE_ID('C', 'R', 'N', 'G')
 
 #include "defines.inc"
@@ -61,14 +69,21 @@ struct ContextNode { struct MinNode cn_Node; LONG cn_ID, cn_Type, cn_Size, cn_Sc
 struct StoredProperty { LONG sp_Size; APTR sp_Data; };
 struct CollectionItem { struct CollectionItem *ci_Next; LONG ci_Size; APTR ci_Data; };
 struct ClipboardHandle { int unit; };
+struct Node;
 struct Hook;
 typedef IPTR (*HOOKFUNC)(struct Hook *, APTR, APTR);
 struct Hook { HOOKFUNC h_Entry; };
+struct LocalContextItem {
+    LONG lci_ID, lci_Type, lci_Ident;
+    struct IFFHandle *owner;
+    struct ContextNode *scope;
+    struct Hook *purge;
+    APTR data;
+};
 #define AROS_UFH3(ret, name, a, b, c) ret name(a, b, c)
 #define AROS_UFHA(type, name, reg) type name
 #define AROS_USERFUNC_INIT
 #define AROS_USERFUNC_EXIT
-struct LocalContextItem { int dummy; };
 struct M68KStructLayout { const char *name; UWORD m68k_size; UWORD shadow_type; const void *fields; };
 
 #include "file-record.inc"
@@ -254,6 +269,7 @@ static IPTR freed_body, freed_form, freed_sp, freed_ci;
 static int stream_bad, hook_missing, buffer_lost, bad_parent, absurd_pairs, null_pairs, frees_iff;
 static int guest_hooks_seen, clip_closes, bad_io_calls, closes_iff;
 static int native_close_calls, unsafe_closes, file_finishes, dead_hooks;
+static int local_frees, local_store_calls, local_find_calls;
 static int scalar_calls[4];
 static ULONG scalar_args[4][2];
 static ULONG pairs_seen[8][2];
@@ -274,12 +290,120 @@ static struct ContextNode *new_cn(ULONG id, ULONG type, LONG size)
     cn->cn_ID = (LONG)id; cn->cn_Type = (LONG)type; cn->cn_Size = size;
     return cn;
 }
-static void free_records(struct NIff *n)
+static struct LocalContextItem *local_items[16];
+
+static struct LocalContextItem *AllocLocalItem(LONG type, LONG id, LONG ident, ULONG bytes)
+{
+    for (unsigned i = 0; i < sizeof(local_items) / sizeof(local_items[0]); i++)
+        if (!local_items[i])
+        {
+            struct LocalContextItem *item = calloc(1, sizeof(*item));
+
+            item->lci_Type = type;
+            item->lci_ID = id;
+            item->lci_Ident = ident;
+            item->data = calloc(1, bytes);
+            return local_items[i] = item;
+        }
+    return NULL;
+}
+
+static APTR LocalItemData(struct LocalContextItem *item) { return item->data; }
+
+static void FreeLocalItem(struct LocalContextItem *item)
+{
+    for (unsigned i = 0; i < sizeof(local_items) / sizeof(local_items[0]); i++)
+        if (local_items[i] == item && item)
+        {
+            CHECK(!item->owner, "native FreeLocalItem receives an unlinked item");
+            free(item->data);
+            free(item);
+            local_items[i] = NULL;
+            local_frees++;
+            return;
+        }
+    bad_io_calls++;
+}
+
+static void Remove(struct Node *node)
+{
+    struct LocalContextItem *item = (struct LocalContextItem *)node;
+
+    item->owner = NULL;
+    item->scope = NULL;
+}
+
+static void purge_item(struct LocalContextItem *item)
+{
+    Remove((struct Node *)item);
+    if (item->purge)
+        item->purge->h_Entry(item->purge, item, NULL);
+    else
+        FreeLocalItem(item);
+}
+
+static void purge_scope(struct IFFHandle *iff, struct ContextNode *scope)
+{
+    for (unsigned i = 0; i < sizeof(local_items) / sizeof(local_items[0]); i++)
+        if (local_items[i] && local_items[i]->owner == iff && local_items[i]->scope == scope)
+            purge_item(local_items[i]);
+}
+
+static BOOL local_matches(const struct LocalContextItem *item, const struct IFFHandle *iff,
+                          LONG type, LONG id, LONG ident)
+{
+    return item && item->owner == iff && item->lci_Type == type && item->lci_ID == id && item->lci_Ident == ident;
+}
+
+static struct LocalContextItem *FindLocalItem(struct IFFHandle *iff, LONG type, LONG id, LONG ident)
+{
+    struct LocalContextItem *root = NULL;
+
+    local_find_calls++;
+    for (unsigned i = 0; i < sizeof(local_items) / sizeof(local_items[0]); i++)
+        if (local_matches(local_items[i], iff, type, id, ident))
+        {
+            if (local_items[i]->scope)
+                return local_items[i];
+            root = local_items[i];
+        }
+    return root;
+}
+
+static void StoreItemInContext(struct IFFHandle *iff, struct LocalContextItem *item, struct ContextNode *cn)
+{
+    local_store_calls++;
+    for (unsigned i = 0; i < sizeof(local_items) / sizeof(local_items[0]); i++)
+        if (local_matches(local_items[i], iff, item->lci_Type, item->lci_ID, item->lci_Ident) &&
+            local_items[i]->scope == cn)
+            purge_item(local_items[i]);
+    item->owner = iff;
+    item->scope = cn;
+}
+
+static LONG StoreLocalItem(struct IFFHandle *iff, struct LocalContextItem *item, LONG pos)
+{
+    struct NIff *n = (struct NIff *)iff;
+    struct ContextNode *scope = NULL;
+
+    if (pos == IFFSLI_PROP && !n->stack[0])
+        return IFFERR_NOSCOPE;
+    if (pos == IFFSLI_PROP)
+        scope = n->stack[0];
+    else if (pos == IFFSLI_TOP && iff->iff_Depth)
+        scope = n->stack[iff->iff_Depth - 1];
+    StoreItemInContext(iff, item, scope);
+    return 0;
+}
+
+static void free_records(struct NIff *n, BOOL purge)
 {
     if (n != parsing)
         return;
     for (int k = 0; k < 2; k++)
     {
+        if (purge && n->stack[k])
+            purge_scope(&n->h, n->stack[k]);
         free(n->stack[k]);
         n->stack[k] = NULL;
     }
@@ -309,7 +433,8 @@ static void FreeIFF(struct IFFHandle *iff)
 {
     if (!iff)
         return;
-    free_records((struct NIff *)iff);
+    purge_scope(iff, NULL);
+    free_records((struct NIff *)iff, FALSE);
     if ((struct NIff *)iff == parsing)
         parsing = NULL;
     frees_iff++;
@@ -369,8 +494,14 @@ static LONG ExitHandler(struct IFFHandle *iff, LONG type, LONG id, LONG pos, str
 }
 static void SetLocalItemPurge(struct LocalContextItem *item, struct Hook *h)
 {
-    (void)item;
-    if (h) guest_hooks_seen++;
+    for (unsigned i = 0; i < sizeof(local_items) / sizeof(local_items[0]); i++)
+        if (local_items[i] == item && item)
+        {
+            item->purge = h;
+            return;
+        }
+    if (h)
+        guest_hooks_seen++;
 }
 static STRPTR IDtoStr(LONG id, STRPTR buf)
 {
@@ -404,7 +535,7 @@ static void CloseIFF(struct IFFHandle *iff)
     if (n->hook == 1 && (iff->iff_Flags & IFFF_WRITE) && iff->iff_Depth && stream == (IPTR)cur_file)
         file_finishes++;
     iff->iff_Flags &= ~(ULONG)IFFF_OPEN;
-    free_records(n);
+    free_records(n, TRUE);
     iff->iff_Depth = 0;
     closes_iff++;
 }
@@ -440,6 +571,7 @@ static LONG ParseIFF(struct IFFHandle *iff, LONG mode)
         iff->iff_Depth = 2;
         return 0;
     case 1:
+        purge_scope(iff, n->stack[1]);
         freed_body = (IPTR)n->stack[1];
         free(n->stack[1]);
         n->stack[1] = NULL;
@@ -460,6 +592,7 @@ static LONG ParseIFF(struct IFFHandle *iff, LONG mode)
     case 3:
         if (nested_collections && n->step == 3)
         {
+            purge_scope(iff, n->stack[1]);
             free(n->stack[1]);
             n->stack[1] = NULL;
             iff->iff_Depth = 1;
@@ -468,7 +601,7 @@ static LONG ParseIFF(struct IFFHandle *iff, LONG mode)
         freed_form = (IPTR)n->stack[0];
         freed_sp = (IPTR)n_sp;
         freed_ci = (IPTR)(n_ci_inner ? n_ci_inner : n_ci[0]);
-        free_records(n);
+        free_records(n, TRUE);
         iff->iff_Depth = 0;
         return IFFERR_EOF;
     default:
@@ -538,6 +671,7 @@ static LONG PopChunk(struct IFFHandle *iff)
         iff->iff_Stream = n->saved;
         n->saved = 0;
     }
+    purge_scope(iff, n->stack[0]);
     free(n->stack[0]);
     n->stack[0] = NULL;
     iff->iff_Depth--;
@@ -1309,6 +1443,95 @@ static void test_full_shadow_table(void)
     CHECK(emu.num_shadows == 0 && heap_live() == live - 2, "closing the IFF releases its entries");   /* and the FileHandle goes */
 }
 
+static ULONG alloc_local(ULONG ident, ULONG bytes)
+{
+    regs_d[0] = ID_ILBM;
+    regs_d[1] = ID_BODY;
+    regs_d[2] = ident;
+    regs_d[3] = bytes;
+    return (ULONG)call(186);
+}
+
+static ULONG find_local(ULONG iff)
+{
+    regs_d[0] = ID_ILBM;
+    regs_d[1] = ID_BODY;
+    regs_d[2] = ID_USER;
+    return (ULONG)call_a0(210, iff);
+}
+
+static void test_local_items(void)
+{
+    int live = heap_live(), frees = local_frees, stores = local_store_calls, finds = local_find_calls, dead;
+    ULONG fh = dos_open(), iff = (ULONG)call(30), other = (ULONG)call(30), item, replacement, reserved, cn, data;
+
+    item = alloc_local(ID_USER, 4);
+    data = (ULONG)call_a0(192, item);
+    CHECK(item && m68k_in_mem(&emu, data, 4) && rd(data) == 0, "AllocLocalItem gives a zeroed guest data area");
+    m68k_write32(&emu, data, 0x12345678);
+    reserved = alloc_local(IFFLCI_PROP, 0);
+    CHECK(reserved && call_a0(192, reserved) == 0, "a zero-byte local item has no data");
+    CHECK(find_local(BUF) == 0 && local_find_calls == finds, "FindLocalItem refuses a raw IFF address");
+    call_a0(204, BUF);
+    regs_d[0] = IFFSLI_ROOT;
+    regs_a[1] = BUF;
+    CHECK((LONG)call_a0(216, iff) == IFFERR_NOMEM, "StoreLocalItem refuses a raw item address");
+    regs_a[1] = item;
+    CHECK((LONG)call_a0(216, BUF) == IFFERR_NOMEM, "StoreLocalItem refuses a raw IFF address");
+    regs_a[1] = reserved;
+    CHECK((LONG)call_a0(216, iff) == IFFERR_NOMEM && local_store_calls == stores && local_frees == frees,
+          "reserved identifiers and raw addresses cause no native store or free");
+    call_a0(204, reserved);
+    CHECK(local_frees == frees + 1, "FreeLocalItem releases an unlinked bridge item");
+
+    regs_a[1] = item;
+    CHECK(call_a0(216, iff) == 0 && find_local(iff) == item && rd(data) == 0x12345678,
+          "a stored root item keeps its guest bytes and can be found");
+    call_a0(204, item);
+    CHECK(local_frees == frees + 1 && heap_live_at(item), "FreeLocalItem leaves a linked item for the parser to purge");
+    replacement = alloc_local(ID_USER, 0);
+    regs_d[0] = IFFSLI_ROOT;
+    regs_a[1] = replacement;
+    CHECK(call_a0(216, iff) == 0 && find_local(iff) == replacement && !heap_live_at(item),
+          "a replacement purges the former root item and its shadow immediately");
+
+    m68k_write32(&emu, iff, fh);
+    call_a0(234, iff);
+    regs_d[0] = IFFF_READ;
+    CHECK(call_a0(36, iff) == 0, "open the parser for scoped local items");
+    regs_d[0] = IFFPARSE_SCAN;
+    CHECK(call_a0(42, iff) == 0, "parse to a child context");
+    cn = (ULONG)call_a0(174, iff);
+    item = alloc_local(ID_USER, 4);
+    stores = local_store_calls;
+    regs_a[1] = item;
+    regs_a[2] = BUF;
+    call_a0(222, iff);
+    regs_a[2] = cn;
+    call_a0(222, other);
+    regs_a[1] = BUF;
+    call_a0(222, iff);
+    CHECK(local_store_calls == stores, "scoped stores refuse raw addresses and contexts belonging to a different IFF");
+    regs_a[1] = item;
+    call_a0(222, iff);
+    CHECK(local_store_calls == stores + 1 && find_local(iff) == item, "a valid scoped store shadows the root item");
+    regs_d[0] = IFFPARSE_SCAN;
+    CHECK((LONG)call_a0(42, iff) == IFFERR_EOC && !heap_live_at(item) && find_local(iff) == replacement,
+          "leaving the child purges its item and restores the root lookup");
+    regs_a[1] = alloc_local(ID_USER, 4);
+    regs_a[2] = cn;
+    call_a0(222, iff);
+    CHECK(local_store_calls == stores + 1, "scoped stores refuse a context after it is popped");
+    call_a0(204, regs_a[1]);
+    dead = dead_hooks;
+    dos_close(fh);
+    CHECK(call_a0(48, iff) == 0 && dead_hooks == dead + 1 && local_frees == frees + 4,
+          "CloseIFF after Close purges through the bridge's hooks and keeps the root item");
+    call_a0(54, iff);
+    call_a0(54, other);
+    CHECK(local_frees == frees + 5 && heap_live() == live, "freeing the IFF releases its remaining local item");
+}
+
 int main(void)
 {
     emu.mem = memory;
@@ -1326,6 +1549,7 @@ int main(void)
     test_records();
     test_nested_collection();
     test_full_shadow_table();
+    test_local_items();
     CHECK(unsafe_closes == 0 && bad_io_calls == 0, "only valid arguments reached native cleanup and I/O");
     CHECK(heap_errors == 0, "the heap saw %d bad frees", heap_errors);
     printf("%d checks, %d failures\n", checks, failures);

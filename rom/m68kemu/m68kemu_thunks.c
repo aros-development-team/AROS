@@ -11146,6 +11146,7 @@ static struct Hook iff_dead_stream_hook = { .h_Entry = (HOOKFUNC)iff_dead_stream
    and FALSE is returned. */
 static BOOL iff_close_dead(struct M68KEmuContext *ctx, UWORD i)
 {
+    ULONG m = ctx->shadow_map[i].m68k_addr;
     struct IFFHandle *iff = ctx->shadow_map[i].native_ptr;
     BPTR stream = ctx->shadow_map[i].stream_native[1];
     BOOL clip = ctx->shadow_map[i].streams_valid == IFF_STREAM_CLIP;
@@ -11161,7 +11162,9 @@ static BOOL iff_close_dead(struct M68KEmuContext *ctx, UWORD i)
         InitIFFasDOS(iff);
     iff->iff_Flags = (iff->iff_Flags & IFFF_RESERVED) | (flags & ~IFFF_RESERVED);
     iff->iff_Stream = 0;
-    ctx->shadow_map[i].stream_native[1] = BNULL;
+    /* The pops purge local items, which can move shadow entries. */
+    if ((i = iff_shadow_index(ctx, m, "IFFHandle")) < ctx->num_shadows)
+        ctx->shadow_map[i].stream_native[1] = BNULL;
     return TRUE;
 }
 
@@ -11206,18 +11209,23 @@ static IPTR iff_around(struct M68KEmuContext *ctx, void *cpu, ULONG lvo)
             r = m68kemu_thunks_iffparse_gen[i].thunk(ctx, cpu);
             break;
         }
-    if (lvo == 36 && r == 0 && stream)
+    /* The native call can purge local items and move shadow entries. */
+    slot = iff_shadow_index(ctx, m, "IFFHandle");
+    if (slot < ctx->num_shadows)
     {
-        ctx->shadow_map[slot].stream_handle[1] = stream_handle;
-        ctx->shadow_map[slot].stream_native[1] = stream;
-        ctx->shadow_map[slot].stream_handle[2] = iff_stream_mark(ctx, stream_handle);
+        if (lvo == 36 && r == 0 && stream)
+        {
+            ctx->shadow_map[slot].stream_handle[1] = stream_handle;
+            ctx->shadow_map[slot].stream_native[1] = stream;
+            ctx->shadow_map[slot].stream_handle[2] = iff_stream_mark(ctx, stream_handle);
+        }
+        else if (lvo == 48)
+            ctx->shadow_map[slot].stream_native[1] = BNULL;
+        else if (lvo == 234)
+            ctx->shadow_map[slot].streams_valid = IFF_STREAM_DOS;
+        else if (lvo == 240)
+            ctx->shadow_map[slot].streams_valid = IFF_STREAM_CLIP;
     }
-    else if (lvo == 48)
-        ctx->shadow_map[slot].stream_native[1] = BNULL;
-    else if (lvo == 234)
-        ctx->shadow_map[slot].streams_valid = IFF_STREAM_DOS;
-    else if (lvo == 240)
-        ctx->shadow_map[slot].streams_valid = IFF_STREAM_CLIP;
     iff_out(ctx, m, iff);
     if (lvo == 42 || lvo == 90)        /* ParseIFF, PopChunk: contexts may be gone */
         iff_recs_drop(ctx, m, iff, FALSE);
@@ -11429,6 +11437,8 @@ static IPTR thunk_iffparse_AllocIFF_m(struct M68KEmuContext *ctx, void *cpu)
     return m;
 }
 
+static void iff_locals_drop(struct M68KEmuContext *ctx, ULONG miff);
+
 /* -54: FreeIFF(A0=iff) */
 static IPTR thunk_iffparse_FreeIFF_m(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -11441,6 +11451,7 @@ static IPTR thunk_iffparse_FreeIFF_m(struct M68KEmuContext *ctx, void *cpu)
     iff = ctx->shadow_map[i].native_ptr;
     iff_recs_drop(ctx, m, iff, TRUE);
     FreeIFF(iff);
+    iff_locals_drop(ctx, m);
     shadow_destroy(ctx, shadow_find_layout("IFFHandle"), m);
     return 0;
 }
@@ -11599,6 +11610,166 @@ static IPTR thunk_iffparse_FindCollection_m(struct M68KEmuContext *ctx, void *cp
     return m;
 }
 
+/* Local items use guest memory for the public fields and user data. The
+   native data area holds only the bridge context needed by the purge hook. */
+static UWORD iff_local_index(struct M68KEmuContext *ctx, const struct LocalContextItem *item)
+{
+    const struct M68KStructLayout *l = shadow_find_layout("LocalContextItem");
+
+    for (UWORD i = 0; l && item && i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].type == l->shadow_type && ctx->shadow_map[i].native_ptr == item)
+            return i;
+    return ctx->num_shadows;
+}
+
+AROS_UFH3(static IPTR, iff_local_purge,
+    AROS_UFHA(struct Hook *, hook, A0),
+    AROS_UFHA(struct LocalContextItem *, item, A2),
+    AROS_UFHA(APTR, command, A1))
+{
+    AROS_USERFUNC_INIT
+    struct M68KEmuContext *ctx = *(struct M68KEmuContext **)LocalItemData(item);
+    UWORD i = iff_local_index(ctx, item);
+
+    (void)hook;
+    (void)command;
+    if (i < ctx->num_shadows)
+        iff_rec_free(ctx, i);
+    FreeLocalItem(item);
+    return 0;
+    AROS_USERFUNC_EXIT
+}
+
+static struct Hook iff_local_purge_hook = { .h_Entry = (HOOKFUNC)iff_local_purge };
+
+static IPTR thunk_iffparse_AllocLocalItem_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    const struct M68KStructLayout *l = shadow_find_layout("LocalContextItem");
+    ULONG type = THUNK_D(0), id = THUNK_D(1), ident = THUNK_D(2), bytes = THUNK_D(3);
+    struct LocalContextItem *item;
+    ULONG m;
+
+    if (!l || l->m68k_size > ctx->mem_size || bytes > ctx->mem_size - l->m68k_size)
+        return 0;
+    item = AllocLocalItem((LONG)type, (LONG)id, (LONG)ident, sizeof(ctx));
+    if (!item)
+        return 0;
+    m = iff_rec(ctx, 0, item, l->shadow_type, l->m68k_size + bytes, 0, 0);
+    if (!m)
+    {
+        FreeLocalItem(item);
+        return 0;
+    }
+    *(struct M68KEmuContext **)LocalItemData(item) = ctx;
+    SetLocalItemPurge(item, &iff_local_purge_hook);
+    m68k_write32(ctx, m + 8, id);
+    m68k_write32(ctx, m + 12, type);
+    m68k_write32(ctx, m + 16, ident);
+    return m;
+}
+
+static IPTR thunk_iffparse_LocalItemData_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG m = THUNK_A(0);
+    UWORD i = iff_shadow_index(ctx, m, "LocalContextItem");
+    const struct M68KStructLayout *l = shadow_find_layout("LocalContextItem");
+
+    return i < ctx->num_shadows && l && (IPTR)IFFREC_SIZE(i) > l->m68k_size ? m + l->m68k_size : 0;
+}
+
+static IPTR thunk_iffparse_FreeLocalItem_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    UWORD i = iff_shadow_index(ctx, THUNK_A(0), "LocalContextItem");
+
+    if (i < ctx->num_shadows && !IFFREC_OWNER(i))
+    {
+        FreeLocalItem(ctx->shadow_map[i].native_ptr);
+        iff_rec_free(ctx, i);
+    }
+    return 0;
+}
+
+static IPTR thunk_iffparse_FindLocalItem_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct IFFHandle *iff = iff_in(ctx, THUNK_A(0));
+    UWORD i;
+
+    if (!iff)
+        return 0;
+    i = iff_local_index(ctx, FindLocalItem(iff, (LONG)THUNK_D(0), (LONG)THUNK_D(1), (LONG)THUNK_D(2)));
+    return i < ctx->num_shadows ? ctx->shadow_map[i].m68k_addr : 0;
+}
+
+static struct LocalContextItem *iff_local_for_store(struct M68KEmuContext *ctx, ULONG m)
+{
+    UWORD i = iff_shadow_index(ctx, m, "LocalContextItem");
+    struct LocalContextItem *item;
+    ULONG ident;
+
+    if (i == ctx->num_shadows || IFFREC_OWNER(i))
+        return NULL;
+    item = ctx->shadow_map[i].native_ptr;
+    /* The parser interprets these identifiers as records with private data. */
+    ident = (ULONG)item->lci_Ident;
+    if (ident == IFFLCI_PROP || ident == IFFLCI_COLLECTION ||
+        ident == IFFLCI_ENTRYHANDLER || ident == IFFLCI_EXITHANDLER)
+        return NULL;
+    return item;
+}
+
+static IPTR thunk_iffparse_StoreLocalItem_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG miff = THUNK_A(0);
+    struct IFFHandle *iff = iff_in(ctx, miff);
+    struct LocalContextItem *item = iff_local_for_store(ctx, THUNK_A(1));
+    LONG pos = (LONG)THUNK_D(0), r;
+
+    if (!iff || !item)
+        return (IPTR)IFFERR_NOMEM;
+    if (pos != IFFSLI_ROOT && pos != IFFSLI_TOP && pos != IFFSLI_PROP)
+        return (IPTR)IFFERR_NOSCOPE;
+    r = StoreLocalItem(iff, item, pos);
+    if (!r)
+        IFFREC_OWNER(iff_local_index(ctx, item)) = miff;
+    return (IPTR)r;
+}
+
+static IPTR thunk_iffparse_StoreItemInContext_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG miff = THUNK_A(0);
+    struct IFFHandle *iff = iff_in(ctx, miff);
+    struct LocalContextItem *item = iff_local_for_store(ctx, THUNK_A(1));
+    UWORD i = iff_shadow_index(ctx, THUNK_A(2), "ContextNode");
+
+    if (iff && item && i < ctx->num_shadows && IFFREC_OWNER(i) == miff)
+    {
+        StoreItemInContext(iff, item, ctx->shadow_map[i].native_ptr);
+        IFFREC_OWNER(iff_local_index(ctx, item)) = miff;
+    }
+    return 0;
+}
+
+/* FreeIFF purges the root. When CloseIFF could not run, items in surviving
+   native contexts must also be detached before their bridge records go. */
+static void iff_locals_drop(struct M68KEmuContext *ctx, ULONG miff)
+{
+    const struct M68KStructLayout *l = shadow_find_layout("LocalContextItem");
+    UWORD i = 0;
+
+    while (l && i < ctx->num_shadows)
+        if (ctx->shadow_map[i].type == l->shadow_type && IFFREC_OWNER(i) == miff)
+        {
+            struct LocalContextItem *item = ctx->shadow_map[i].native_ptr;
+
+            if (miff)
+                Remove((struct Node *)item);
+            FreeLocalItem(item);
+            iff_rec_free(ctx, i);
+        }
+        else
+            i++;
+}
+
 void m68k_iffparse_cleanup(struct M68KEmuContext *ctx)
 {
     const struct M68KStructLayout *l = shadow_find_layout("IFFHandle");
@@ -11617,15 +11788,17 @@ void m68k_iffparse_cleanup(struct M68KEmuContext *ctx)
             i = iff_shadow_index(ctx, m, "IFFHandle");   /* the drop can move entries */
             if (live)
                 CloseIFF(iff);
-            else if (ctx->shadow_map[i].stream_native[1])
+            else if (i < ctx->num_shadows && ctx->shadow_map[i].stream_native[1])
                 iff_close_dead(ctx, i);
             FreeIFF(iff);
+            iff_locals_drop(ctx, m);
             shadow_destroy(ctx, l, m);
             i = 0;
         }
         else
             i++;
     }
+    iff_locals_drop(ctx, 0);
     for (i = 0; clip_layout && i < ctx->num_shadows; )
         if (ctx->shadow_map[i].type == clip_layout->shadow_type)
             iff_clip_close(ctx, ctx->shadow_map[i].m68k_addr);
@@ -11659,7 +11832,13 @@ const struct M68KThunkEntry m68kemu_thunks_iffparse_manual[] = {
     { 168, thunk_iffparse_FindPropContext_m },
     { 174, thunk_iffparse_CurrentChunk_m },
     { 180, thunk_iffparse_ParentChunk_m },
+    { 186, thunk_iffparse_AllocLocalItem_m },
+    { 192, thunk_iffparse_LocalItemData_m },
     { 198, thunk_iffparse_SetLocalItemPurge_m },
+    { 204, thunk_iffparse_FreeLocalItem_m },
+    { 210, thunk_iffparse_FindLocalItem_m },
+    { 216, thunk_iffparse_StoreLocalItem_m },
+    { 222, thunk_iffparse_StoreItemInContext_m },
     { 228, thunk_iffparse_InitIFF_m },
     { 234, thunk_iffparse_InitIFFasDOS_m },
     { 240, thunk_iffparse_InitIFFasClip_m },

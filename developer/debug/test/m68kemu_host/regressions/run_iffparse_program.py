@@ -34,7 +34,7 @@ FILE_DEFINES = ('M68K_SIZEOF_MSGPORT', 'M68K_SIZEOF_FILEHANDLE', 'M68K_FH_PORT',
 GEN_LVOS = (30, 36, 42, 48, 54, 60, 66, 72, 78, 84, 90, 102, 108, 114, 120,
             126, 132, 138, 144, 150, 156, 162, 168, 174, 180, 198, 228, 234, 240, 246, 252)
 LAYOUTS = ('IFFHandle', 'ContextNode', 'StoredProperty', 'CollectionItem',
-           'ClipboardHandle')
+           'ClipboardHandle', 'LocalContextItem')
 SECTION_START = '/* -- iffparse.library manual thunks'
 SECTION_END = re.compile(r'^const ULONG m68kemu_thunks_iffparse_manual_count =[^;]*;\n', re.M | re.S)
 

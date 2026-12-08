@@ -2282,7 +2282,9 @@ Guest hooks are refused.
 
 The record tests hold context copies across parsing, reads and writes.
 They cover property and collection copies whose sizes change, collections
-that receive items from nested contexts, and a full shadow table.
+that receive items from nested contexts, and a full shadow table. Custom
+local item tests cover guest data, typed arguments, scope, replacement and
+purge.
 
 ## Custom chip and CIA bus parity
 
