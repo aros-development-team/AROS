@@ -41,6 +41,9 @@ def main():
     parts += [extract_function(header, name) for name in
               ('m68k_to_host_or_shadow', 'm68k_read16', 'm68k_read32',
                'm68k_write_allowed', 'm68k_write16')]
+    # gadgets_sync_back() ends by dropping the twins of ended requesters,
+    # which are not under test here.
+    parts.append('static void requesters_drop_ended(struct M68KEmuContext *ctx) { (void)ctx; }\n')
     parts += [extract_function(manual, 'shadow_lookup'),
               extract_function(manual, 'gadgets_sync_back')]
     for path, kind in ((manual, 'manual'), (generated, 'gen')):

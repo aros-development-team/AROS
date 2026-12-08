@@ -1124,6 +1124,18 @@ test-initrequester-sanitize:
 
 .PHONY: test-initrequester test-initrequester-sanitize
 
+# Classic Requester conversion and lifetime.
+REQUEST_CLASSIC_ARGS ?=
+test: test-request-classic test-request-classic-sanitize
+
+test-request-classic:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_request_classic.py" --cc "$(CC)" $(REQUEST_CLASSIC_ARGS)
+
+test-request-classic-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_request_classic.py" --cc "$(CC)" --sanitize $(REQUEST_CLASSIC_ARGS)
+
+.PHONY: test-request-classic test-request-classic-sanitize
+
 # ActivateGadget through the manual and generated thunk tables.
 ACTIVATE_GADGET_ARGS ?=
 test: test-activate-gadget test-activate-gadget-sanitize
