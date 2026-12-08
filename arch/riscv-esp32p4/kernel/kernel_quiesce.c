@@ -23,12 +23,12 @@
 #include "psram.h"
 #include "kernel_intern.h"
 
-static inline void brg_wr(unsigned long off, unsigned long v)
+P4_ALWAYS_INLINE void brg_wr(unsigned long off, unsigned long v)
 {
     p4_w32(P4_DSI_BRG_BASE + off, v);
 }
 
-static inline unsigned long brg_rd(unsigned long off)
+P4_ALWAYS_INLINE unsigned long brg_rd(unsigned long off)
 {
     return p4_r32(P4_DSI_BRG_BASE + off);
 }
@@ -69,6 +69,11 @@ void krnP4ScanoutQuiesce(void)
     p4_w32(P4_CLKRST_HP_RST_EN0,
            p4_r32(P4_CLKRST_HP_RST_EN0) & ~P4_RST_EN_GDMA);
 
+    krnP4ScanoutStopBridge();
+}
+
+P4_SRAMCODE void krnP4ScanoutStopBridge(void)
+{
     /*
      * The producer on the other side of that channel as well. On revision
      * one the DSI bridge has no usable internal soft reset; ESP-IDF's panel
