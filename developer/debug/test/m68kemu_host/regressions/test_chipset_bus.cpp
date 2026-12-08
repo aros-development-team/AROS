@@ -390,6 +390,7 @@ struct AROSMoira : MemoryCallbacks
     void setIPL(unsigned level) { ipl = level; }
     void setISP(ULONG stack) { isp = stack; }
     void engSetPC(u32 pc) { setPC0(pc); }
+    void restoreLineAVector() {}
 
 #include "methods.inc"
 };

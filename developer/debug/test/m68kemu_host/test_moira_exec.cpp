@@ -475,6 +475,186 @@ void t_odd_vbr_vectors()
     OK();
 }
 
+static IPTR vbr_supervisor_thunk(M68KEmuContext *ctx, void *cpu)
+{
+    m68k_ts(ctx)->sv_redirect = M68KEmu_GetA(cpu, 5);
+    return 0;
+}
+
+static IPTR vbr_const_thunk(M68KEmuContext *, void *)
+{
+    return 0x1234;
+}
+
+static void t_linea_vbr_supervisor()
+{
+    TEST("Line-A thunks and Supervisor() borrow and restore masked VBR slot");
+    static const M68KThunkEntry exec_thunks[] = {
+        {30, vbr_supervisor_thunk},
+        {60, vbr_const_thunk}
+    };
+    auto setup = [&](M68KEmuLibBase &base, ULONG &vbr1, ULONG &vbr2, ULONG &seen_slot, ULONG &code) -> M68KEmuContext * {
+        M68KEmuContext *ctx = M68KEmu_CreateContext(&base);
+        if (!ctx)
+            return nullptr;
+        ctx->m68k_sysbase = M68KEmu_SetupLibBase(ctx, 0, "exec.library", 64, exec_thunks, 2, nullptr, 0);
+        vbr1 = M68KEmu_HeapAlloc(ctx, 0x100, 0);
+        vbr2 = M68KEmu_HeapAlloc(ctx, 0x100, 0);
+        seen_slot = M68KEmu_HeapAlloc(ctx, 4, 0);
+        code = M68KEmu_HeapAlloc(ctx, 0x200, 0);
+        if (!ctx->m68k_sysbase || !vbr1 || !vbr2 || !seen_slot || !code)
+        {
+            M68KEmu_DestroyContext(ctx);
+            return nullptr;
+        }
+        return ctx;
+    };
+    auto emit16 = [](M68KEmuContext *ctx, ULONG &p, UWORD w) { m68k_write16(ctx, p, w); p += 2; };
+    auto emit32 = [&](M68KEmuContext *ctx, ULONG &p, ULONG v) { emit16(ctx, p, UWORD(v >> 16)); emit16(ctx, p, UWORD(v)); };
+
+    /* 1. Even relocated VBR with copied M68KEMU_RTE_ADDR at vbr1 + 0x28:
+          Supervisor() must still reach SV_TRAMP_ADDR and run user_even. */
+    {
+        M68KEmuLibBase base = {};
+        ULONG vbr1 = 0, vbr2 = 0, seen_slot = 0, code = 0;
+        M68KEmuContext *ctx = setup(base, vbr1, vbr2, seen_slot, code);
+        CHK(ctx, "case 1 setup failed");
+        ULONG user_even = code + 0x100;
+        ULONG p = user_even;
+        emit16(ctx, p, 0x203C); emit32(ctx, p, 0x1111);      /* MOVE.L #$1111,D0 */
+        emit16(ctx, p, 0x4E73);                              /* RTE */
+        p = code;
+        emit16(ctx, p, 0x203C); emit32(ctx, p, vbr1);        /* MOVE.L #vbr1,D0 */
+        emit16(ctx, p, 0x4E7B); emit16(ctx, p, 0x0801);      /* MOVEC D0,VBR */
+        emit16(ctx, p, 0x2A7C); emit32(ctx, p, user_even);   /* MOVEA.L #user_even,A5 */
+        emit16(ctx, p, 0x4EAE); emit16(ctx, p, 0xFFE2);      /* JSR -30(A6) Supervisor */
+        emit16(ctx, p, 0x4E75);                              /* RTS */
+        m68k_write32(ctx, vbr1 + M68K_VEC_LINEA, M68KEMU_RTE_ADDR);
+        ctx->entry_point = code;
+        LONG r1 = M68KEmu_Execute(ctx);
+        ULONG slot1 = m68k_read32(ctx, vbr1 + M68K_VEC_LINEA);
+        ULONG low = m68k_read32(ctx, M68K_VEC_LINEA);
+        M68KEmu_DestroyContext(ctx);
+        CHK(r1 == 0x1111 && slot1 == M68KEMU_RTE_ADDR && low == M68KEMU_RTE_ADDR,
+            "Supervisor() with relocated even VBR failed");
+    }
+
+    /* 2. Odd relocated VBR (vbr1 | 1) with custom sentinel at vbr1 + 0x28:
+          plain LVO thunk, then Supervisor() whose handler checks vbr1 + 0x28
+          is already restored, switches VBR to (vbr2 | 1), calls LVO -60,
+          returns via RTE, and caller calls LVO -60 under (vbr2 | 1). */
+    {
+        M68KEmuLibBase base = {};
+        ULONG vbr1 = 0, vbr2 = 0, seen_slot = 0, code = 0;
+        M68KEmuContext *ctx = setup(base, vbr1, vbr2, seen_slot, code);
+        CHK(ctx, "case 2 setup failed");
+        ULONG user_odd = code + 0x100;
+        ULONG p = user_odd;
+        emit16(ctx, p, 0x2239); emit32(ctx, p, vbr1 + M68K_VEC_LINEA); /* MOVE.L (vbr1+0x28).L,D1 */
+        emit16(ctx, p, 0x23C1); emit32(ctx, p, seen_slot);             /* MOVE.L D1,(seen_slot).L */
+        emit16(ctx, p, 0x203C); emit32(ctx, p, vbr2 | 1);              /* MOVE.L #(vbr2|1),D0 */
+        emit16(ctx, p, 0x4E7B); emit16(ctx, p, 0x0801);                /* MOVEC D0,VBR */
+        emit16(ctx, p, 0x4EAE); emit16(ctx, p, 0xFFC4);                /* JSR -60(A6) -> D0=$1234 */
+        emit16(ctx, p, 0x0680); emit32(ctx, p, 0x1000);                /* ADDI.L #$1000,D0 -> $2234 */
+        emit16(ctx, p, 0x4E73);                                        /* RTE */
+        p = code;
+        emit16(ctx, p, 0x203C); emit32(ctx, p, vbr1 | 1);              /* MOVE.L #(vbr1|1),D0 */
+        emit16(ctx, p, 0x4E7B); emit16(ctx, p, 0x0801);                /* MOVEC D0,VBR */
+        emit16(ctx, p, 0x4EAE); emit16(ctx, p, 0xFFC4);                /* JSR -60(A6) -> D0=$1234 */
+        emit16(ctx, p, 0x2400);                                        /* MOVE.L D0,D2 */
+        emit16(ctx, p, 0x2A7C); emit32(ctx, p, user_odd);              /* MOVEA.L #user_odd,A5 */
+        emit16(ctx, p, 0x4EAE); emit16(ctx, p, 0xFFE2);                /* JSR -30(A6) -> D0=$2234 */
+        emit16(ctx, p, 0xD480);                                        /* ADD.L D0,D2 -> $3468 */
+        emit16(ctx, p, 0x4EAE); emit16(ctx, p, 0xFFC4);                /* JSR -60(A6) under vbr2|1 */
+        emit16(ctx, p, 0xD082);                                        /* ADD.L D2,D0 -> $469C */
+        emit16(ctx, p, 0x4E75);                                        /* RTS */
+        m68k_write32(ctx, vbr1 + M68K_VEC_LINEA, 0x55AA55AAu);
+        m68k_write32(ctx, vbr1 + M68K_VEC_LINEA + 4, 0x66BB66BBu);
+        m68k_write32(ctx, vbr2 + M68K_VEC_LINEA, 0x77CC77CCu);
+        m68k_write32(ctx, seen_slot, 0);
+        ctx->entry_point = code;
+        LONG r2 = M68KEmu_Execute(ctx);
+        ULONG seen_v = m68k_read32(ctx, seen_slot);
+        ULONG slot1 = m68k_read32(ctx, vbr1 + M68K_VEC_LINEA);
+        ULONG adj1 = m68k_read32(ctx, vbr1 + M68K_VEC_LINEA + 4);
+        ULONG slot2 = m68k_read32(ctx, vbr2 + M68K_VEC_LINEA);
+        ULONG low = m68k_read32(ctx, M68K_VEC_LINEA);
+        M68KEmu_DestroyContext(ctx);
+        CHK(r2 == 0x469C && seen_v == 0x55AA55AAu && slot1 == 0x55AA55AAu &&
+            adj1 == 0x66BB66BBu && slot2 == 0x77CC77CCu && low == M68KEMU_RTE_ADDR,
+            "odd VBR Line-A borrow/restore or VBR switch inside Supervisor() failed");
+    }
+
+    /* 3. Odd low-memory VBR (0x201 -> slot 0x228 < 0x400 under low_guard):
+          borrowing and restoring must bypass low_guard cleanly. */
+    {
+        M68KEmuLibBase base = {};
+        ULONG vbr1 = 0, vbr2 = 0, seen_slot = 0, code = 0;
+        M68KEmuContext *ctx = setup(base, vbr1, vbr2, seen_slot, code);
+        CHK(ctx, "case 3 setup failed");
+        const ULONG low_vbr = 0x200;
+        ULONG user_low = code + 0x100;
+        ULONG p = user_low;
+        emit16(ctx, p, 0x203C); emit32(ctx, p, 0x1111);                /* MOVE.L #$1111,D0 */
+        emit16(ctx, p, 0x4E73);                                        /* RTE */
+        p = code;
+        emit16(ctx, p, 0x203C); emit32(ctx, p, low_vbr | 1);           /* MOVE.L #$201,D0 */
+        emit16(ctx, p, 0x4E7B); emit16(ctx, p, 0x0801);                /* MOVEC D0,VBR */
+        emit16(ctx, p, 0x4EAE); emit16(ctx, p, 0xFFC4);                /* JSR -60(A6) -> $1234 */
+        emit16(ctx, p, 0x2400);                                        /* MOVE.L D0,D2 */
+        emit16(ctx, p, 0x2A7C); emit32(ctx, p, user_low);              /* MOVEA.L #user_low,A5 */
+        emit16(ctx, p, 0x4EAE); emit16(ctx, p, 0xFFE2);                /* JSR -30(A6) -> $1111 */
+        emit16(ctx, p, 0xD082);                                        /* ADD.L D2,D0 -> $2345 */
+        emit16(ctx, p, 0x4E75);                                        /* RTS */
+        m68k_write32_raw(ctx, low_vbr + M68K_VEC_LINEA, 0x33445566u);
+        ctx->entry_point = code;
+        LONG r3 = M68KEmu_Execute(ctx);
+        ULONG slot = m68k_read32(ctx, low_vbr + M68K_VEC_LINEA);
+        ULONG low = m68k_read32(ctx, M68K_VEC_LINEA);
+        M68KEmu_DestroyContext(ctx);
+        CHK(r3 == 0x2345 && slot == 0x33445566u && low == M68KEMU_RTE_ADDR,
+            "guarded low-memory odd VBR Line-A borrow/restore failed");
+    }
+
+    /* 4. VBR 0xD8 puts the Line-A slot on the return stub at 0x100: the slot is
+          not borrowed, the stub keeps its bytes, and what the core fetched after
+          the Line-A entry is what memory holds. */
+    {
+        M68KEmuLibBase base = {};
+        ULONG vbr1 = 0, vbr2 = 0, seen_slot = 0, code = 0;
+        M68KEmuContext *ctx = setup(base, vbr1, vbr2, seen_slot, code);
+        CHK(ctx, "case 4 setup failed");
+        ctx->low_guard = FALSE;
+        m68k_write16(ctx, M68KEMU_RTE_ADDR, 0x4E73);         /* RTE */
+        m68k_write16(ctx, M68KEMU_RTE_ADDR + 2, 0x4E71);     /* NOP */
+        ctx->low_guard = TRUE;
+        ULONG p = code;
+        emit16(ctx, p, 0x4EAE); emit16(ctx, p, 0xFFC4);      /* JSR -60(A6) */
+        emit16(ctx, p, 0x4E75);                              /* RTS */
+        ULONG stub = m68k_read32(ctx, M68KEMU_RTE_ADDR);
+        ctx->running = TRUE;
+        bool fetched_memory = false;
+        {
+            AROSMoira cpu(ctx);
+            cpu.setModel(Model::M68LC040);
+            cpu.reset();
+            cpu.setSR(0x2000);
+            cpu.setVBR(0xD8);
+            cpu.setA(6, ctx->m68k_sysbase);
+            cpu.setA(7, ctx->stack_top - 64);
+            cpu.engSetPC(code);
+            cpu.execute();                                   /* JSR into the jump table */
+            cpu.execute();                                   /* the Line-A entry */
+            fetched_memory = cpu.getIRD() == m68k_read16(ctx, cpu.getPC0());
+        }
+        ULONG stub_after = m68k_read32(ctx, M68KEMU_RTE_ADDR);
+        M68KEmu_DestroyContext(ctx);
+        CHK(stub_after == stub && fetched_memory,
+            "Line-A slot on the return stub was borrowed");
+    }
+    OK();
+}
+
 int main()
 {
     printf("m68kemu Moira execution tests\n");
@@ -488,6 +668,7 @@ int main()
     t_custom_autovector();
     t_input_callback();
     t_odd_vbr_vectors();
+    t_linea_vbr_supervisor();
     printf("\n%d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
 }

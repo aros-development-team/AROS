@@ -366,7 +366,12 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
 
 ### A-Line Dispatch (willExecute, LINEA)
 
-1. Restore the LINEA vector to `RTE_ADDR` (a Supervisor() call may have moved it)
+1. The LINEA slot is `vectorSlot(10)`, where the core reads it. When dispatch is
+   done it is borrowed for `RTE_ADDR`, or `SV_TRAMP_ADDR` after `Supervisor()`:
+   the value there is saved and put back as soon as the core has jumped through
+   the vector (`didJumpToVector()`). Nothing is written when the slot already
+   holds that address. A slot on the stubs at 0x100–0x1BF is not borrowed, and
+   a slot inside the supervisor stack is not supported
 2. If PC0 is `M68KEMU_FAULT_STUB`: log "unhandled exception N at PC", dump
    registers and the last instructions when tracing, stop the program
 3. Scan `ctx->libs[]` for the jump table containing PC; LVO = `lib->m68k_addr - pc`
@@ -409,7 +414,7 @@ After the thunk returns, `willExecute` calls `dispatchSupervisor(ret_addr)`:
 1. Pushes a 68020-format frame (vector offset 0, return PC, SR = the caller's
    current SR) onto the stack; the program already runs in supervisor mode from
    reset, so an RTE into user mode would hand it the user stack pointer
-2. Redirects the LINEA vector to `SV_TRAMP_ADDR`
+2. Has the LINEA slot borrowed for `SV_TRAMP_ADDR` instead of `RTE_ADDR`
 3. Sets PC0/PC to the user function, so Moira's own frame lands on the
    trampoline, which skips it (`ADDQ.L #8,SP`) and does `JMP (A5)`
 4. The user function (typically `MOVE.W SR,D0; RTE`) returns through the

@@ -70,9 +70,46 @@ public:
     bool nested = false, nested_done = false;
     mutable const char *input_failure = nullptr;
     bool input_failure_logged = false;
+    bool linea_borrowed = false;
+    u32  linea_target = M68KEMU_RTE_ADDR;
+    u32  linea_saved_at = 0;
+    u32  linea_saved_val = 0;
 
     explicit AROSMoira(struct M68KEmuContext *c, bool input_callback = false)
         : ctx(c), ts(input_callback ? nullptr : m68k_ts(c)) {}
+
+    /* Borrow the Line-A vector slot that the core is about to read through
+       the masked VBR, saving whatever sits there so didJumpToVector() can put
+       it back at the exact address it was borrowed from. Uses raw memory
+       access so a VBR below 0x400 works under low_guard without changing
+       program writes. A slot on the library's stubs at 0x100-0x1BF is not
+       borrowed: the core would fetch the borrowed bytes as code before they
+       are put back. A slot inside the supervisor stack is not supported
+       either, as the frame the core pushes lands on it. */
+    void borrowLineAVector(u32 target)
+    {
+        restoreLineAVector();
+        u32 slot = vectorSlot(10);
+        if (ctx->mem_size < 4 || slot > ctx->mem_size - 4)
+            return;
+        if (slot < 0x1C0 && slot + 4 > 0x100)
+            return;
+        u32 cur = m68k_read32(ctx, slot);
+        if (cur == target)
+            return;
+        linea_saved_at = slot;
+        linea_saved_val = cur;
+        linea_borrowed = true;
+        m68k_write32_raw(ctx, slot, target);
+    }
+
+    void restoreLineAVector()
+    {
+        if (!linea_borrowed)
+            return;
+        m68k_write32_raw(ctx, linea_saved_at, linea_saved_val);
+        linea_borrowed = false;
+    }
 
     void failInput(const char *reason) const
     {
@@ -83,6 +120,7 @@ public:
     void startNested(ULONG entry, ULONG sp, const ULONG regs[15], u16 sr = 0x2000)
     {
         reset();
+        restoreLineAVector();
         setSR(sr);
         nested_done = false;
         input_failure = nullptr;
@@ -149,7 +187,7 @@ public:
     bool eng_cb_pending = false;    /* callback FPU state has not been seeded yet */
     const AROSMoira *eng_cb_outer = nullptr; /* suspended caller on this task's stack while in call68k() */
 
-    ~AROSMoira() override { engDrop(); }
+    ~AROSMoira() override { restoreLineAVector(); engDrop(); }
     AROSMoira(const AROSMoira &) = delete;          /* the engine CPU has one owner */
     AROSMoira &operator=(const AROSMoira &) = delete;
 
@@ -755,8 +793,9 @@ public:
         sp -= 2; m68k_write16(ctx, sp, getSR() & 0xFFFF); /* SR: the caller's */
         setA(7, sp);
 
-        /* Redirect LINEA vector to supervisor trampoline */
-        m68k_write32(ctx, M68K_VEC_LINEA, SV_TRAMP_ADDR);
+        /* Redirect LINEA vector to supervisor trampoline (borrowed through the
+           masked VBR by willExecute() once handleLineA() returns). */
+        linea_target = SV_TRAMP_ADDR;
 
         /* Set PC so Moira's exception frame points to userFunc.
            68020 pushes reg.pc0, 68000 pushes reg.pc-2. */
@@ -945,6 +984,7 @@ public:
 
     void didJumpToVector(int vector, u32 addr) override
     {
+        restoreLineAVector();
         if (!ts)
             return;                         /* an input callback stops at its exception */
         ULONG target = m68k_chipset_irq_vector(ctx, vector, addr);
@@ -1171,10 +1211,15 @@ public:
             return;
         }
 
-        /* Restore LINEA vector to normal RTE return (may have been
-           redirected by a previous Supervisor() call) */
-        m68k_write32(ctx, M68K_VEC_LINEA, M68KEMU_RTE_ADDR);
+        linea_target = M68KEMU_RTE_ADDR;
+        handleLineA();
+        borrowLineAVector(linea_target);
+    }
 
+    /* Dispatch a Line-A exception; dispatchSupervisor() sets linea_target to
+       SV_TRAMP_ADDR, all other paths keep M68KEMU_RTE_ADDR. */
+    void handleLineA()
+    {
         u32 pc = getPC0();
 
         if (pc == M68KEMU_FAULT_STUB)
