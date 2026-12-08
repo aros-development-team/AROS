@@ -7636,11 +7636,32 @@ static ULONG gt_mirror(struct M68KEmuContext *ctx, struct Gadget *g, ULONG mprev
     return mg;
 }
 
+/* GadTools tags that carry a number, even one in the program's address
+   range. Another library can use the same tag value for a pointer
+   (GTMX_Active is ASLFR_InitialPattern), so only gt_tags_in uses this. */
+static BOOL gt_numeric_tag(ULONG tag)
+{
+    switch (tag)
+    {
+        case GTIN_Number: case GTIN_MaxChars: case GTST_MaxChars:
+        case GTNM_Number:
+        case GTSL_Min: case GTSL_Max: case GTSL_Level: case GTSL_MaxPixelLen:
+        case GTSC_Top: case GTSC_Total: case GTSC_Visible:
+        case GTLV_Top: case GTLV_Selected: case GTLV_MakeVisible:
+        case GTCY_Active: case GTMX_Active:
+        case GTPA_Color: case GTPA_ColorOffset: case GTPA_NumColors:
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+
 /* GadTools tags: the generic copy, with the label string arrays rebuilt
    natively (they stay with the gadget, so gfx_own keeps them) */
 static struct TagItem *gt_tags_in(struct M68KEmuContext *ctx, ULONG mtags)
 {
-    struct TagItem *tags = m68k_to_native_taglist(ctx, mtags), *ti, *tstate = tags;
+    struct TagItem *tags = m68k_to_native_taglist_typed(ctx, mtags, gt_numeric_tag);
+    struct TagItem *ti, *tstate = tags;
 
     while (tags && (ti = NextTagItem(&tstate)))
     {

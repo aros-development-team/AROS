@@ -13,14 +13,17 @@ typedef uint8_t UBYTE;
 typedef int16_t WORD;
 typedef uint16_t UWORD;
 typedef uint32_t ULONG;
+typedef int32_t LONG;
 typedef uintptr_t IPTR;
 typedef int BOOL;
+#define TRUE 1
+#define FALSE 0
 typedef void *APTR;
 typedef char *STRPTR;
 typedef const char *CONST_STRPTR;
 
 struct TagItem { ULONG ti_Tag; IPTR ti_Data; };
-struct Gadget { UWORD Flags; };
+struct Gadget { UWORD Flags; LONG number; };
 struct Window;
 struct Requester;
 struct TextFont;
@@ -46,7 +49,7 @@ struct M68KEmuContext
     UWORD num_shadows;
     struct { ULONG m68k_addr; void *native_ptr; } shadow_map[1];
     ULONG num_gadmap;
-    struct { ULONG m68k; APTR native; } gadmap[1];
+    struct { ULONG m68k; APTR native; } gadmap[2];
 };
 
 struct Registers { ULONG a[4], d[1]; };
@@ -103,18 +106,32 @@ static void m68k_log(struct M68KEmuContext *ctx, const char *format, ...)
     abort();
 }
 
+enum
+{
+    GADGET = M68KEMU_HEAP_BASE,
+    NEW_GADGET = GADGET + 64,
+    TAGS = NEW_GADGET + 32,
+    LIST = TAGS + 32,
+    CALLBACK = LIST + 16,
+    INTEGER_GADGET = CALLBACK + 32,
+    NUMBER_OUT = INTEGER_GADGET + 64,
+    NUMBER = 100000,
+};
+
 static ULONG gt_mirror(struct M68KEmuContext *ctx, struct Gadget *g, ULONG prev, ULONG kind)
 {
-    (void)ctx;
-    (void)g;
-    (void)prev;
-    (void)kind;
-    abort(); /* The native creation stub stops after receiving the tags. */
+    if (prev != GADGET || kind != INTEGER_KIND || ctx->num_gadmap != 1)
+        abort();
+    ctx->gadmap[1].m68k = INTEGER_GADGET;
+    ctx->gadmap[1].native = g;
+    ctx->num_gadmap++;
+    return INTEGER_GADGET;
 }
 
-enum { CREATE_LVO = 30, SET_LVO = 42, NUM_TAGS = 3 };
+enum { CREATE_LVO = 30, SET_LVO = 42, GET_LVO = 174, NUM_TAGS = 3 };
 static unsigned seen_lvo, seen_count, checks, failures;
 static struct TagItem seen[NUM_TAGS];
+static struct Gadget integer_gadget;
 
 static void record_tags(unsigned lvo, struct TagItem *tags)
 {
@@ -135,6 +152,11 @@ static struct Gadget *CreateGadgetA(ULONG kind, struct Gadget *prev, struct NewG
     (void)ng;
     if (kind == LISTVIEW_KIND && prev)
         record_tags(CREATE_LVO, tags);
+    if (kind == INTEGER_KIND && prev && tags && tags[0].ti_Tag == GTIN_Number)
+    {
+        integer_gadget.number = (LONG)tags[0].ti_Data;
+        return &integer_gadget;
+    }
     return NULL;
 }
 
@@ -143,8 +165,21 @@ static void GT_SetGadgetAttrsA(struct Gadget *g, struct Window *w, struct Reques
 {
     (void)w;
     (void)req;
-    if (g)
+    if (g == &integer_gadget && tags && tags[0].ti_Tag == GTIN_Number)
+        g->number = (LONG)tags[0].ti_Data;
+    else if (g)
         record_tags(SET_LVO, tags);
+}
+
+static LONG GT_GetGadgetAttrsA(struct Gadget *g, struct Window *w, struct Requester *req,
+                              struct TagItem *tags)
+{
+    (void)w;
+    (void)req;
+    if (g != &integer_gadget || tags[0].ti_Tag != GTIN_Number)
+        return 0;
+    *(IPTR *)tags[0].ti_Data = (IPTR)g->number;
+    return 1;
 }
 
 #include "gtlv_thunks.inc"
@@ -153,7 +188,7 @@ static void check(BOOL condition, unsigned lvo, ULONG labels, const char *what)
 {
     checks++;
     if (condition) return;
-    fprintf(stderr, "LVO -%u, guest labels 0x%08lx: %s\n", lvo, (unsigned long)labels, what);
+    fprintf(stderr, "LVO -%u, guest value 0x%08lx: %s\n", lvo, (unsigned long)labels, what);
     failures++;
 }
 
@@ -163,15 +198,6 @@ static void check_tag(unsigned index, ULONG tag, IPTR data, unsigned lvo, ULONG 
     check(index < seen_count && seen[index].ti_Tag == tag && seen[index].ti_Data == data,
           lvo, labels, what);
 }
-
-enum
-{
-    GADGET = M68KEMU_HEAP_BASE,
-    NEW_GADGET = GADGET + 64,
-    TAGS = NEW_GADGET + 32,
-    LIST = TAGS + 32,
-    CALLBACK = LIST + 16,
-};
 
 static void exercise(struct M68KEmuContext *ctx, unsigned lvo, ULONG labels, IPTR expected)
 {
@@ -207,10 +233,54 @@ static void exercise(struct M68KEmuContext *ctx, unsigned lvo, ULONG labels, IPT
               lvo, labels, show_selected ? "show-selected sentinel" : "32-bit selected value");
 }
 
+static void exercise_numbers(struct M68KEmuContext *ctx)
+{
+    const ULONG numeric_tags[] = {
+        GTIN_MaxChars, GTST_MaxChars, GTNM_Number, GTSL_Min, GTSL_Max, GTSL_Level,
+        GTSL_MaxPixelLen, GTSC_Top, GTSC_Total, GTSC_Visible, GTLV_Top, GTLV_Selected,
+        GTLV_MakeVisible, GTCY_Active, GTMX_Active, GTPA_Color, GTPA_ColorOffset, GTPA_NumColors,
+    };
+    struct Registers regs = { .a = {GADGET, NEW_GADGET, TAGS}, .d = {INTEGER_KIND} };
+    m68k_write32(ctx, TAGS, GTIN_Number);
+    m68k_write32(ctx, TAGS + 4, NUMBER);
+    m68k_write32(ctx, TAGS + 8, TAG_DONE);
+    ULONG mg = (ULONG)call_create(ctx, &regs);
+    check(mg == INTEGER_GADGET && integer_gadget.number == NUMBER,
+          CREATE_LVO, NUMBER, "integer gadget receives the number on creation");
+
+    regs = (struct Registers){ .a = {mg, 0, 0, TAGS} };
+    m68k_write32(ctx, TAGS + 4, NUMBER_OUT);
+    check(call_get(ctx, &regs) == 1 && m68k_read32(ctx, NUMBER_OUT) == NUMBER,
+          GET_LVO, NUMBER, "integer number round-trips through GetGadgetAttrsA");
+    m68k_write32(ctx, TAGS + 4, 115200);
+    call_set(ctx, &regs);
+    check(integer_gadget.number == 115200, SET_LVO, 115200,
+          "integer gadget receives the number on update");
+
+    /* Check transport before the native class applies its own range. */
+    for (size_t i = 0; i < sizeof(numeric_tags) / sizeof(numeric_tags[0]); i++)
+    {
+        m68k_write32(ctx, TAGS, numeric_tags[i]);
+        m68k_write32(ctx, TAGS + 4, NUMBER);
+        struct TagItem *tags = gt_tags_in(ctx, TAGS);
+        check(tags && tags[0].ti_Data == NUMBER, SET_LVO, numeric_tags[i],
+              "numeric tag retains its 32-bit value");
+        FreeVec(tags);
+    }
+
+    /* The same tag ID is a pointer for a file requester. */
+    m68k_write32(ctx, TAGS, ASLFR_InitialPattern);
+    m68k_write32(ctx, TAGS + 4, CALLBACK);
+    struct TagItem *tags = m68k_to_native_taglist(ctx, TAGS);
+    check(tags && tags[0].ti_Data == (IPTR)(ctx->mem + CALLBACK), SET_LVO, CALLBACK,
+          "file requester pattern still translates as a pointer");
+    FreeVec(tags);
+}
+
 int main(void)
 {
     const unsigned vectors[] = { CREATE_LVO, SET_LVO };
-    static UBYTE memory[CALLBACK + 32];
+    static UBYTE memory[0x20000];
     struct Gadget gadget = {0};
     struct M68KEmuContext ctx = {
         .mem = memory, .mem_size = sizeof(memory),
@@ -231,6 +301,7 @@ int main(void)
         exercise(&ctx, vectors[i], LIST, (IPTR)(memory + LIST));
         exercise(&ctx, vectors[i], 0, 0);
     }
-    printf("GadTools listview tags: %u/%u checks passed\n", checks - failures, checks);
+    exercise_numbers(&ctx);
+    printf("GadTools tags: %u/%u checks passed\n", checks - failures, checks);
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

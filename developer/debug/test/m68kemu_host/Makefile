@@ -626,7 +626,7 @@ test-boopsi-gobj-capacity-sanitize:
 
 .PHONY: test-boopsi-gobj-capacity test-boopsi-gobj-capacity-sanitize
 
-# Native-width listview tag sentinels.
+# GadTools listview sentinels and numeric tag translation.
 GTLV_LABELS_ARGS ?=
 test: test-gtlv-labels test-gtlv-labels-sanitize
 

@@ -109,7 +109,11 @@ def run(args, output):
     if 'thunk_dos_ErrorReport_m' in thunks.read_text():
         runtime_functions += ('m68k_lock_read', 'lock_refused_line', 'm68k_lock_read_refused')
     (output / 'handles.inc').write_text(''.join(function(runtime, n) for n in runtime_functions))
-    (output / 'tags.inc').write_text(function(shadow, 'm68k_to_native_taglist'))
+    shadow_text = shadow.read_text(encoding='latin1')
+    typed = 'm68k_to_native_taglist_typed'
+    (output / 'tags.inc').write_text(
+        (function(shadow, typed) if re.search(r'(?m)^struct TagItem \*' + typed + r'\s*\(', shadow_text) else '') +
+        function(shadow, 'm68k_to_native_taglist'))
     task_source = tasks.read_text()
     carrier = ''.join(re.search(r'^static const char ' + n + r'\[\] = .+;$',
                                 task_source, re.M)[0] + '\n'

@@ -85,7 +85,7 @@ def extract_thunk(source, name, filename):
 
 
 def extract_optional_function(source, name, filename):
-    if re.search(r'^static (?:BOOL |void |struct TagItem \*)' + re.escape(name) + r'\s*\(', source, re.M):
+    if re.search(r'^(?:static )?(?:BOOL |void |struct TagItem \*)' + re.escape(name) + r'\s*\(', source, re.M):
         return extract_function(source, name, filename)
     return ''  # Allow the same fixture to run on the parent.
 
@@ -103,7 +103,8 @@ KINDS = {'struct': extract_struct, 'define': extract_define, 'function': extract
 PARTS = {
     'intern.inc': ('m68kemu_intern.h', [('define', 'M68KEMU_HEAP_BASE'), ('function', 'm68k_in_mem'), ('function', 'm68k_read32'),
                                         ('function', 'm68k_write_allowed'), ('function', 'm68k_write32'), ('function', 'm68k_to_host_or_shadow')]),
-    'shadow.inc': ('m68kemu_shadow.c', [('function', 'm68k_to_native_taglist')]),
+    'shadow.inc': ('m68kemu_shadow.c', [('optional', 'm68k_to_native_taglist_typed'),
+                                        ('function', 'm68k_to_native_taglist')]),
     'boopsi.inc': ('m68kemu_boopsi.c', [('define', 'SHADOW_BOBJ'), ('define', 'SHADOW_BCLASS'), ('define', 'O_HEADER'), ('define', 'CL_ENTRY'), ('define', 'CL_SIZE'),
                                         ('function', 'mirror_free'),
                                         ('function', 'gobj_block'), ('function', 'gobj_slot'), ('function', 'gobj_room'), ('function', 'gobj_drop_at'), ('function', 'guest_owned'), ('function', 'guest_own'), ('function', 'guest_disown'),
