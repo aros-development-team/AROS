@@ -1,0 +1,39 @@
+include $(SRCDIR)/config/aros.cfg
+
+#
+# i2c bus driver for the Synopsys DesignWare controller.
+#
+# The controller does the signalling itself, so this subclasses hidd.i2c
+# and replaces its transaction methods rather than its bit level ones.
+# Clients reach a chip on the bus the ordinary way, through
+# hidd.i2c.device; see <hidd/dwi2c.h>.
+#
+# Finding the controllers is machine specific: an arch replaces
+# dwi2c_init.c (riscv64-sbi from the device tree, raspi from RP1).
+#
+
+FILES := dwi2c_init dwi2c_class dwi2c_hw
+
+INCLUDE_FILES := dwi2c.h
+
+USER_CPPFLAGS := \
+               -D__OOP_NOLIBBASE__ \
+               -D__OOP_NOATTRBASES__ \
+               -D__OOP_NOMETHODBASES__
+
+# A kickstart module cannot auto-open stdc.library, so anything it needs
+# from libc has to come from the static one at link time
+USER_LDFLAGS := -static
+
+# Link options an arch's dwi2c_init needs
+-include $(SRCDIR)/arch/$(CPU)-$(ARCH)/hidd/dwi2c/make.opts
+
+%copy_includes path=hidd
+
+#MM kernel-hidd-dwi2c : includes hidd-i2c-includes
+
+%build_module mmake=kernel-hidd-dwi2c \
+    modname=dwi2c modtype=hidd \
+    files=$(FILES) archspecific=yes
+
+%common

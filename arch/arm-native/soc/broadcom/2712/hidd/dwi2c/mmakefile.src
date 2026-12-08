@@ -1,0 +1,22 @@
+include $(SRCDIR)/config/aros.cfg
+
+#
+# dwi2c.hidd on the Raspberry Pi 5: the controllers in RP1, found in the
+# device tree. The rest of the driver is in rom/hidds/dwi2c.
+#
+
+USER_CPPFLAGS := \
+               -D__OOP_NOLIBBASE__ \
+               -D__OOP_NOATTRBASES__ \
+               -D__OOP_NOMETHODBASES__
+
+USER_INCLUDES := -I$(SRCDIR)/rom/hidds/dwi2c -I$(SRCDIR)/arch/arm-native/soc/broadcom/2712/rp1
+
+#MM- kernel-hidd-dwi2c-raspi-includes : kernel-gpio-bcm2708-includes kernel-openfirmware-includes
+
+%build_archspecific \
+    mainmmake=kernel-hidd-dwi2c maindir=rom/hidds/dwi2c \
+    arch=raspi modname=dwi2c \
+    files="dwi2c_init"
+
+%common

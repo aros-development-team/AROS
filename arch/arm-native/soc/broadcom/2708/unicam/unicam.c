@@ -852,7 +852,7 @@ static int GM_UNIQUENAME(Open)(struct UnicamBase *UnicamBase,
 {
     struct TagItem bustags[] =
     {
-        { aHidd_I2C_BCM2708_Unit, 2 },
+        { aHidd_I2C_BCM2708_Unit, 10 },  /* the camera connector, DT alias i2c10 */
         { TAG_DONE,               0 }
     };
     struct UnicamUnit *u;

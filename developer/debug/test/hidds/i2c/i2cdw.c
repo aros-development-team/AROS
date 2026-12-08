@@ -53,7 +53,7 @@ enum { ARG_UNIT, ARG_ADDR, ARG_REG, ARG_LEN, ARG_RTC, ARG_SETRTC,
 #define RTC_SECS_ST     0x80
 #define RTC_CENTURY     2000
 
-#define MAX_UNITS       8
+#define MAX_UNITS       12
 
 static UBYTE fromBCD(UBYTE v) { return ((v >> 4) & 0x0f) * 10 + (v & 0x0f); }
 static UBYTE toBCD(UBYTE v)   { return ((v / 10) << 4) | (v % 10); }
