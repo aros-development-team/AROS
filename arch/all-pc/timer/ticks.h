@@ -44,5 +44,6 @@ static inline void PITUnlock(ULONG flags, struct TimerBase *TimerBase)
 #endif
 
 void Timer0Setup(struct TimerBase *TimerBase);
+void EClockTSCInit(struct TimerBase *TimerBase);
 
 #endif /* _PC_TIMER_TICKS_H */

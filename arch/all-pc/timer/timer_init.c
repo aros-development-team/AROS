@@ -158,6 +158,8 @@ static int hw_Init(struct TimerBase *LIBBASE)
         outb((inb(0x61) & ~0x3), 0x61);
     }
 
+    EClockTSCInit(LIBBASE);
+
     D(
         bug("[Timer] Initializing hardware...\n");
         /* Read channel 0 status            */
