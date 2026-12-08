@@ -119,7 +119,7 @@ P4_SRAMCODE static void arm_reset_watchdog(void)
     /* RC_SLOW is nominally 136 kHz. Both 32 kHz sources use the same
        nominal period. Leave three seconds for ROM boot to quiet the LP WDT. */
     unsigned long ticks = P4_LPWDT_RESET_SECONDS *
-        ((p4_r32(P4_LP_SLOW_CLK_SEL) & 3) == 0 ? 136000 : 32768);
+        ((p4_r32(P4_LP_SLOW_CLK_SEL) & 3) == 0 ? 136000UL : 32768UL);
 
     /* Preserve an earlier deadline only if stage 0 already resets the system. */
     if ((config & P4_LPWDT_EN) &&
