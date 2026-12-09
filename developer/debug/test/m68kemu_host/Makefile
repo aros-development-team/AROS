@@ -625,6 +625,17 @@ test-font-extent-sanitize:
 
 .PHONY: test-font-extent test-font-extent-sanitize
 
+WEIGHTAMATCH_ARGS ?=
+test: test-weightamatch test-weightamatch-sanitize
+
+test-weightamatch:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_weightamatch.py" --cc "$(CC)" $(WEIGHTAMATCH_ARGS)
+
+test-weightamatch-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_weightamatch.py" --cc "$(CC)" --sanitize $(WEIGHTAMATCH_ARGS)
+
+.PHONY: test-weightamatch test-weightamatch-sanitize
+
 # locale.library FormatString() from 68k code: ordinary fixture in test, sanitizer optional.
 LOCALE_FORMATSTRING_ARGS ?=
 test: test-locale-formatstring

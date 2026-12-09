@@ -8435,6 +8435,31 @@ static IPTR thunk_gfx_OpenFont(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)mfont;
 }
 
+/* The weight comes from the size, style and flags of the two attributes.
+   Native WeighTAMatch() reads neither the name nor the tags, so neither is
+   taken from program memory. */
+static BOOL weigh_attr_in(struct M68KEmuContext *ctx, ULONG m, struct TTextAttr *ta)
+{
+    if (!m68k_in_mem(ctx, m, M68K_SIZEOF_TEXTATTR))
+        return FALSE;
+    ta->tta_Name  = NULL;
+    ta->tta_YSize = m68k_read16(ctx, m + M68K_TA_YSIZE);
+    ta->tta_Style = ctx->mem[m + M68K_TA_STYLE];
+    ta->tta_Flags = ctx->mem[m + M68K_TA_FLAGS];
+    ta->tta_Tags  = NULL;
+    return TRUE;
+}
+
+/* graphics -804: WeighTAMatch(A0=requested, A1=target, A2=targetTags) */
+static IPTR thunk_gfx_WeighTAMatch(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct TTextAttr requested, target;
+
+    if (!weigh_attr_in(ctx, THUNK_A(0), &requested) || !weigh_attr_in(ctx, THUNK_A(1), &target))
+        return 0;
+    return (IPTR)WeighTAMatch((struct TextAttr *)&requested, (struct TextAttr *)&target, NULL);
+}
+
 /* diskfont -30: OpenDiskFont(A0=textAttr) -> D0=font */
 static IPTR thunk_diskfont_OpenDiskFont_m(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -9454,6 +9479,7 @@ const struct M68KThunkEntry m68kemu_thunks_graphics_manual[] = {
     { 726, thunk_graphics_FindDisplayInfo_h },
     { 756, thunk_graphics_GetDisplayInfoData_m },
     { 72,  thunk_gfx_OpenFont },
+    { 804, thunk_gfx_WeighTAMatch },
     { 474, thunk_gfx_AskFont },
     { 690, thunk_gfx_TextExtent_m },
     { 696, thunk_gfx_TextFit_m },
