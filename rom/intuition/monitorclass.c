@@ -1078,6 +1078,13 @@ IPTR MonitorClass__OM_DISPOSE(Class *cl, Object *o, Msg msg)
     ObtainSemaphore(&GetPrivIBase(IntuitionBase)->MonitorListSem);
     Remove((struct Node *)data);
 
+    /* The pointer it showed */
+    if (data->pointer)
+    {
+        ReleaseSharedPointer(data->pointer, IntuitionBase);
+        data->pointer = NULL;
+    }
+
     /* Remove this monitor from spatial links */
     Relink(MA_BottomRightMonitor, &data->topleft, MA_TopLeftMonitor, &data->bottomright, IntuitionBase);
     Relink(MA_BottomMiddleMonitor, &data->topmiddle, MA_TopMiddleMonitor, &data->bottommiddle, IntuitionBase);
@@ -1992,6 +1999,13 @@ IPTR MonitorClass__MM_SetPointerShape(Class *cl, Object *obj, struct msSetPointe
     res = SetDisplayPointerShape(data->handle->display, msg->pointer, bm, IntuitionBase);
     DEBUG_POINTER(bug("[Monitor] %s: SetCursorShape() returned %d\n", __func__, res));
     if (res) {
+        /* The monitor shows this pointer from now on, also to the input
+           handler (SetPointerPos()): it keeps it while it does - whoever set
+           it (a screen, a window, the default pointer) may release it before
+           the next one comes. */
+        ObtainSharedPointer(msg->pointer, IntuitionBase);
+        if (data->pointer)
+            ReleaseSharedPointer(data->pointer, IntuitionBase);
         data->pointer = msg->pointer;
         /* Fix up sprite position incase the hotspot changed */
         SetPointerPos(data, IntuitionBase);
