@@ -146,6 +146,7 @@ static void m68k_reply(struct M68KEmuContext *ctx, ULONG m) { (void)ctx; (void)m
 static BOOL m68k_wbstartup_reply(struct M68KEmuContext *ctx, ULONG m) { (void)ctx; (void)m; return FALSE; }
 
 /* the parts of the IntuiMessage copy that are not under test */
+static void requester_end_on_gadgetup(struct M68KEmuContext *ctx, struct IntuiMessage *imsg) { (void)ctx; (void)imsg; }
 static void gadget_strinfo_sync(struct M68KEmuContext *ctx) { (void)ctx; }
 static ULONG gadget_m68k(struct M68KEmuContext *ctx, APTR native) { (void)ctx; (void)native; return 0; }
 static void gadgets_sync_back(struct M68KEmuContext *ctx) { (void)ctx; }

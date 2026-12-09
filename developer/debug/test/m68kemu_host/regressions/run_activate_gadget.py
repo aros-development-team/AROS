@@ -41,6 +41,12 @@ def main():
     parts += [extract_function(header, name) for name in
               ('m68k_to_host_or_shadow', 'm68k_read16', 'm68k_read32',
                'm68k_write_allowed', 'm68k_write16')]
+    # gadgets_sync_back() ends by dropping the twins of ended requesters,
+    # which are not under test here.
+    parts.append('static void requesters_drop_ended(struct M68KEmuContext *ctx) { (void)ctx; }\n')
+    if re.search(r'(?m)^static BOOL requester_gadget_ended\s*\(', manual_source):
+        parts.append('static BOOL requester_gadget_ended(struct M68KEmuContext *ctx, struct Gadget *g)'
+                     ' { (void)ctx; (void)g; return FALSE; }\n')
     parts += [extract_function(manual, 'shadow_lookup'),
               extract_function(manual, 'gadgets_sync_back')]
     for path, kind in ((manual, 'manual'), (generated, 'gen')):
@@ -50,6 +56,12 @@ def main():
                 parts.append(extract_function(manual, 'gadget_native'))
                 if re.search(r'(?m)^static [^;{]*\bgadget_boopsi_native\s*\(', manual_source):
                     parts.append(extract_function(manual, 'gadget_boopsi_native'))
+                # A2 goes through the twin of a classic requester
+                if re.search(r'(?m)^static [^;{]*\brequester_of_call\s*\(', manual_source):
+                    parts += re.findall(r'(?m)^#define SHADOW_CLASSIC_REQUESTER\s+\d+\n', manual_source)
+                    parts += re.findall(r'(?m)^struct M68KClassicRequester\s*\{[^}]*\};\n', manual_source)
+                    parts += [extract_function(manual, name) for name in
+                              ('requester_twin', 'requester_of_call')]
             parts.append(extract_function(path, row[1]))
         elif kind == 'gen':
             raise ValueError('missing generated ActivateGadget vector')
