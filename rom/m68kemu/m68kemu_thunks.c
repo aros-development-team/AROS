@@ -8,6 +8,9 @@
 #include <exec/memory.h>
 #include <aros/debug.h>
 #include <proto/exec.h>
+#if defined(__AROSEXEC_SMP__)
+#include <proto/execlock.h>
+#endif
 #include <aros/atomic.h>
 #include <proto/locale.h>
 #include <proto/utility.h>
@@ -6431,16 +6434,27 @@ static BOOL requester_gadget_ended(struct M68KEmuContext *ctx, struct Gadget *g)
    there, so a message with that reply port is an IntuiMessage: only then
    are IDCMPWindow, which tells the windows sharing a UserPort apart, and
    IAddress read. Any other message is read up to mn_ReplyPort. The walk
-   runs under Forbid() on every build, SMP ones included. */
+   runs under Forbid(). On SMP builds Forbid() does not stop the other
+   CPUs, whose PutMsg() links new messages into the list under the port's
+   spinlock, so the walk also holds that lock for reading, as Intuition's
+   own walks of a UserPort do (inputhandler.c). Nothing in the walk waits
+   or calls out. */
 static BOOL requester_named_by_queued(struct M68KClassicRequester *twin)
 {
     struct Window *w = twin->owner;
     struct MsgPort *port;
     struct Node *n;
     BOOL named = FALSE;
+#if defined(__AROSEXEC_SMP__)
+    APTR ExecLockBase = OpenResource((CONST_STRPTR)"execlock.resource");
+#endif
 
     Forbid();
     if ((port = w->UserPort) && w->WindowPort)
+    {
+#if defined(__AROSEXEC_SMP__)
+        if (ExecLockBase) ObtainLock(&port->mp_SpinLock, SPINLOCK_MODE_READ, 0);
+#endif
         for (n = port->mp_MsgList.lh_Head; n->ln_Succ && !named; n = n->ln_Succ)
         {
             struct IntuiMessage *im = (struct IntuiMessage *)n;
@@ -6449,6 +6463,10 @@ static BOOL requester_named_by_queued(struct M68KClassicRequester *twin)
             for (struct Gadget *g = twin->native.ReqGadget; g && !named; g = g->NextGadget)
                 named = im->IAddress == g;
         }
+#if defined(__AROSEXEC_SMP__)
+        if (ExecLockBase) ReleaseLock(&port->mp_SpinLock, 0);
+#endif
+    }
     Permit();
     return named;
 }

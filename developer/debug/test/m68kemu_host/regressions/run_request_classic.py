@@ -69,7 +69,7 @@ def prepare(root, output):
 
     layout = definitions(intern, r'^\s*#define M68KEMU_(?:VECTORS_SIZE|ROM_\w+|HANDLE_BASE|MAX_GADGETS)\b[^\n]*')
     layout += definitions(offsets, r'^#define M68K_(?:IT_\w+|TA_\w+|SI_\w+|SIZEOF_(?:INTUITEXT|TEXTATTR)|IMSG_IDCMPWINDOW|WIN_MOUSE[XY])\b[^\n]*')
-    layout += definitions(intuition, r'^#define (?:GFLG_GADG\w+|GFLG_SELECTED|GFLG_DISABLED|GTYP_\w+|GACT_STRINGEXTEND|GACT_ENDGADGET|GACT_RELVERIFY|AUTOKNOB|POINTREL|SIMPLEREQ|PREDRAWN|USEREQIMAGE|REQACTIVE|IDCMP_(?:MOUSEMOVE|GADGETUP|MENUPICK|MENUVERIFY|INTUITICKS))\b[^\n]*')
+    layout += definitions(intuition, r'^#define (?:GFLG_GADG\w+|GFLG_SELECTED|GFLG_DISABLED|GFLG_STRINGEXTEND|GTYP_\w+|GACT_STRINGEXTEND|GACT_ENDGADGET|GACT_RELVERIFY|AUTOKNOB|POINTREL|SIMPLEREQ|PREDRAWN|USEREQIMAGE|REQACTIVE|IDCMP_(?:MOUSEMOVE|GADGETUP|MENUPICK|MENUVERIFY|INTUITICKS))\b[^\n]*')
     layout += struct_definition(graphics_text, 'TextAttr')
     for name in ('Gadget', 'IntuiText', 'Border', 'Image', 'PropInfo', 'StringInfo', 'Requester',
                  'IntuiMessage'):
@@ -122,14 +122,17 @@ def main():
     with tempfile.TemporaryDirectory(prefix='m68kemu-request-classic-') as path:
         output = Path(path)
         prepare(args.source_root, output)
-        binary = output / 'test_request_classic'
-        command = shlex.split(args.cc) + [
-            '-std=c99', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-g', '-O1',
-            '-I' + path, str(fixture), '-o', str(binary)]
-        if args.sanitize:
-            command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
-        subprocess.run(command, check=True)  # nosec B603 - developer-selected compiler argv
-        subprocess.run([str(binary)], check=True)  # nosec B603 - binary built above
+        # once as built for every target, once as an SMP build
+        for name, defines in (('test_request_classic', []),
+                              ('test_request_classic_smp', ['-D__AROSEXEC_SMP__'])):
+            binary = output / name
+            command = shlex.split(args.cc) + [
+                '-std=c99', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-g', '-O1',
+                *defines, '-I' + path, str(fixture), '-o', str(binary)]
+            if args.sanitize:
+                command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
+            subprocess.run(command, check=True)  # nosec B603 - developer-selected compiler argv
+            subprocess.run([str(binary)], check=True)  # nosec B603 - binary built above
 
 
 if __name__ == '__main__':
