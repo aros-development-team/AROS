@@ -61,6 +61,11 @@ AFILES := \
         reset_stack \
         secondary_smp
 
+ifeq ($(P4_FLASH_LAYOUT),ab)
+CFILES += flash_ab_layout flash_ab_boot
+AFILES += sramstack
+endif
+
 # The CPU clock, raised from what the bootloader left, and the PSRAM bus
 # clock, which above 80 MHz needs the read-sampling calibration
 # (psram_tuning.c). 360 and 200 are what the boards are qualified at.
@@ -127,7 +132,7 @@ ELF2IMAGE = $(ESPTOOL) --chip esp32p4 elf2image --flash-mode dio \
 
 #MM kernel-esp32p4-riscv : kernel-kernel-kobj kernel-exec-kobj kernel-task-kobj \
 #MM     kernel-debug-kobj kernel-utility-kobj kernel-timer-kobj \
-#MM     hidd-i2c kernel-hidd-i2c-esp32p4
+#MM     hidd-i2c kernel-hidd-i2c-esp32p4 kernel-package-esp32p4-riscv
 #MM
 kernel-esp32p4-riscv: $(OSGENDIR)/boot/aros-esp32p4.bin
 	$(Q)$(NOP)
@@ -138,7 +143,16 @@ kernel-esp32p4-riscv: $(OSGENDIR)/boot/aros-esp32p4.bin
 # check-sramtext.sh holds to that.
 P4_LDSCRIPT := ldscript-xip.lds
 
-$(OSGENDIR)/boot/core.elf: $(BSP_KOBJS) $(SRCDIR)/$(CURDIR)/$(P4_LDSCRIPT) \
+ifeq ($(P4_FLASH_LAYOUT),ab)
+OTA_BSP_OBJECT := $(OSGENDIR)/boot/ota-bsp.o
+
+$(OTA_BSP_OBJECT): $(AROSARCHDIR)/aros-bsp.pkg $(SRCDIR)/$(CURDIR)/mmakefile.src
+	%mkdirs_q $(OSGENDIR)/boot
+	@$(TARGET_OBJCOPY) -I binary -O elf32-littleriscv -B riscv \
+	    --rename-section .data=.p4_bsp,alloc,load,readonly,data,contents "$<" "$@"
+endif
+
+$(OSGENDIR)/boot/core.elf: $(BSP_KOBJS) $(OTA_BSP_OBJECT) $(SRCDIR)/$(CURDIR)/$(P4_LDSCRIPT) \
                           $(SRCDIR)/$(CURDIR)/check-sramtext.sh
 	@$(ECHO) "Creating   $@ with $(P4_LDSCRIPT)"
 	%mkdirs_q $(OSGENDIR)/boot
@@ -147,9 +161,9 @@ $(OSGENDIR)/boot/core.elf: $(BSP_KOBJS) $(SRCDIR)/$(CURDIR)/$(P4_LDSCRIPT) \
 	@$(ECHO) "Checking   $@ SRAM residency"
 	@$(SHELL) $(SRCDIR)/$(CURDIR)/check-sramtext.sh "$(TARGET_OBJDUMP)" "$@"
 
-# The factory app partition at 0x20000, loaded and mapped by the second
-# stage bootloader the device carries.
+# esptool hashes the entire application, including the BSP in A/B builds.
 $(OSGENDIR)/boot/aros-esp32p4.bin: $(OSGENDIR)/boot/core.elf \
+    $(SRCDIR)/arch/riscv-esp32p4/board/board.mk \
     $(SRCDIR)/arch/riscv-esp32p4/tools/check-artifact-size.py
 	@$(ECHO) "Creating   $@"
 	@$(ELF2IMAGE) -o $@ $<

@@ -24,7 +24,9 @@ make P4_BOARD=jc1060p470c-v2 kernel-esp32p4-riscv
 The target produces `bin/esp32p4-riscv-smp/gen/rom/boot/aros-esp32p4.bin`.
 The build checks that code used while PSRAM or its cache is unavailable
 is resident in internal SRAM. It also checks the image against the
-1 MiB application partition limit.
+1 MiB application partition limit in the default factory layout. The
+[A/B boot profile](bootloader/README.md) bundles the kernel and BSP
+into each OTA image.
 
 ## Guition boot check
 

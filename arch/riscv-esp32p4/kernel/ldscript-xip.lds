@@ -69,6 +69,12 @@ SECTIONS
         *(.gnu.linkonce.r.*)
         . = ALIGN(4);
         __rodata_end = .;
+        /* The OTA BSP is part of the hashed flash segment. Keep its ELF
+         * bytes outside Exec's scan for built-in resident tags. */
+        __p4_bsp_start = .;
+        KEEP(*(.p4_bsp))
+        __p4_bsp_end = .;
+        . = ALIGN(4);
     }
 
     . = P4_SRAM_BASE;

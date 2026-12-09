@@ -46,11 +46,9 @@ void platform_init(void)
     mwdt_off(P4_TIMG1_BASE);
 
     /* The low power domain watchdog, the same way */
-    reg_wr(P4_LPWDT_BASE, P4_LPWDT_WPROTECT, P4_WDT_WKEY);
-    cfg = reg_rd(P4_LPWDT_BASE, P4_LPWDT_CONFIG0);
-    cfg &= ~(P4_LPWDT_EN | P4_LPWDT_FLASHBOOT);
-    reg_wr(P4_LPWDT_BASE, P4_LPWDT_CONFIG0, cfg);
-    reg_wr(P4_LPWDT_BASE, P4_LPWDT_WPROTECT, 0);
+#ifndef P4_FLASH_LAYOUT_AB
+    platform_boot_watchdog_off();
+#endif
 
     /*
      * The super watchdog has no off switch. Telling it to feed itself is
@@ -61,6 +59,22 @@ void platform_init(void)
     cfg = reg_rd(P4_LPWDT_BASE, P4_LPWDT_SWD_CONFIG);
     reg_wr(P4_LPWDT_BASE, P4_LPWDT_SWD_CONFIG, cfg | P4_LPWDT_SWD_AUTO_FEED);
     reg_wr(P4_LPWDT_BASE, P4_LPWDT_SWD_WPROTECT, 0);
+}
+
+int platform_boot_watchdog_armed(void)
+{
+    return (reg_rd(P4_LPWDT_BASE, P4_LPWDT_CONFIG0) & P4_LPWDT_EN) != 0;
+}
+
+void platform_boot_watchdog_off(void)
+{
+    uint32_t cfg;
+
+    reg_wr(P4_LPWDT_BASE, P4_LPWDT_WPROTECT, P4_WDT_WKEY);
+    cfg = reg_rd(P4_LPWDT_BASE, P4_LPWDT_CONFIG0);
+    cfg &= ~(P4_LPWDT_EN | P4_LPWDT_FLASHBOOT);
+    reg_wr(P4_LPWDT_BASE, P4_LPWDT_CONFIG0, cfg);
+    reg_wr(P4_LPWDT_BASE, P4_LPWDT_WPROTECT, 0);
 }
 
 /*

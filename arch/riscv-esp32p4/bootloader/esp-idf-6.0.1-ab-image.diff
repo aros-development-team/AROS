@@ -1,0 +1,41 @@
+diff --git a/components/bootloader_support/src/bootloader_utility.c b/components/bootloader_support/src/bootloader_utility.c
+--- a/components/bootloader_support/src/bootloader_utility.c
++++ b/components/bootloader_support/src/bootloader_utility.c
+@@ -53,7 +53,12 @@
+ #include "esp_fault.h"
+
+ #if CONFIG_SECURE_ENABLE_TEE
+ #include "bootloader_utility_tee.h"
+ #endif
++#if CONFIG_PARTITION_TABLE_OFFSET == 0x20000 && CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
++#define AROS_AB_IMAGE_ENABLED 1
++#else
++#define AROS_AB_IMAGE_ENABLED 0
++#endif
+
+ ESP_LOG_ATTR_TAG(TAG, "boot");
+@@ -479,2 +484,9 @@
+     if (bootloader_load_image(partition, data) == ESP_OK) {
++#if AROS_AB_IMAGE_ENABLED
++        if (!data->image.hash_appended) {
++            ESP_LOGE(TAG, "Missing AROS app image hash at 0x%" PRIx32,
++                     partition->offset);
++            return false;
++        }
++#endif
+         ESP_LOGI(TAG, "Loaded app from partition at offset 0x%" PRIx32, partition->offset);
+@@ -840,5 +852,6 @@ static void unpack_load_app(const esp_image_metadata_t *data)
+         }
+     }
+-    assert(rom_index == 2);
++    /* The AROS P4 core places text and rodata in one shared XIP segment. */
++    assert(rom_index == 2 || (AROS_AB_IMAGE_ENABLED && rom_index == 1));
+
+     ESP_EARLY_LOGD(TAG, "calling set_cache_and_start_app");
+@@ -1101,5 +1114,5 @@ static void set_cache_and_start_app(
+     ESP_EARLY_LOGV(TAG, "after mapping text, starting from paddr=0x%08" PRIx32 " and vaddr=0x%08" PRIx32 ", 0x%" PRIx32 " bytes are mapped", irom_addr_aligned, irom_load_addr_aligned, irom_page_count * SPI_FLASH_MMU_PAGE_SIZE);
+ #else
+-    if (s_flash_seg_needs_map(irom_load_addr_aligned)) {
++    if ((!AROS_AB_IMAGE_ENABLED || irom_size != 0) && s_flash_seg_needs_map(irom_load_addr_aligned)) {
+         mmu_hal_map_region(0, MMU_TARGET_FLASH0, irom_load_addr_aligned, irom_addr_aligned, irom_size, &actual_mapped_len);
+         ESP_EARLY_LOGV(TAG, "after mapping text, starting from paddr=0x%08" PRIx32 " and vaddr=0x%08" PRIx32 ", 0x%" PRIx32 " bytes are mapped", irom_addr_aligned, irom_load_addr_aligned, actual_mapped_len);

@@ -58,6 +58,11 @@ volatile ULONG __p4_smp_boot[3];
 
 P4_SRAMDATA volatile ULONG __p4_ipi_work[P4_HARTS];
 P4_SRAMDATA volatile ULONG __p4_harts_online = 1;
+
+#ifdef P4_FLASH_LAYOUT_AB
+#define P4_IPI_PARK (1UL << 1)
+static P4_SRAMDATA volatile ULONG park_request, park_ack;
+#endif
 /* The device line each hart is handling, for RVI_ExternalIRQ */
 static ULONG p4_irq_line[P4_HARTS];
 
@@ -82,6 +87,52 @@ P4_SRAMCODE static void p4_IPISend(unsigned int hart, ULONG work)
     fence();
     p4_w32(P4_SMP_IPI_FROM(hart), 1);
 }
+
+#ifdef P4_FLASH_LAYOUT_AB
+/* The confirmation writer is called once on hart 0. */
+static P4_SRAMCODE void park_peer(void)
+{
+    const unsigned long mask = (1UL << 4) | (1UL << 5) | (1UL << 12);
+    unsigned long predictor;
+
+    asm volatile("csrr %0, 0x7c1" : "=r"(predictor));
+    asm volatile("csrc 0x7c1, %0" :: "r"(mask) : "memory");
+    __atomic_store_n(&park_ack, 1, __ATOMIC_RELEASE);
+    while (__atomic_load_n(&park_request, __ATOMIC_ACQUIRE))
+        ;
+    asm volatile("csrs 0x7c1, %0" :: "r"(predictor & mask) : "memory");
+    asm volatile("fence.i" ::: "memory");
+    __atomic_store_n(&park_ack, 0, __ATOMIC_RELEASE);
+}
+
+int krnP4ParkPeer(void)
+{
+    unsigned long start, now;
+
+    if (p4_hart() != 0 ||
+        !(__atomic_load_n(&__p4_harts_online, __ATOMIC_ACQUIRE) & 2) ||
+        __atomic_load_n(&park_ack, __ATOMIC_ACQUIRE))
+        return 0;
+    __atomic_store_n(&park_request, 1, __ATOMIC_RELEASE);
+    p4_IPISend(1, P4_IPI_PARK);
+    asm volatile("csrr %0, mcycle" : "=r"(start));
+    while (!__atomic_load_n(&park_ack, __ATOMIC_ACQUIRE))
+    {
+        asm volatile("csrr %0, mcycle" : "=r"(now));
+        if (now - start > 36000000UL)
+        {
+            krnP4ReleasePeer();
+            return 0;
+        }
+    }
+    return 1;
+}
+
+void krnP4ReleasePeer(void)
+{
+    __atomic_store_n(&park_request, 0, __ATOMIC_RELEASE);
+}
+#endif
 
 /*
  * The trap entry's C half (traps.S): translate the CLIC's cause into the
@@ -114,6 +165,12 @@ void krnPlatformTrapHandler(struct ExceptionContext *ctx, unsigned long mcause,
             fence();
             krnCLICClear(P4_SMP_IPI_LINE);
             work = __atomic_exchange_n(&__p4_ipi_work[me], 0, __ATOMIC_SEQ_CST);
+
+#ifdef P4_FLASH_LAYOUT_AB
+            if (me == 1 && (work & P4_IPI_PARK) &&
+                __atomic_load_n(&park_request, __ATOMIC_ACQUIRE))
+                park_peer();
+#endif
 
             /* Hart 0's tick, passed on: count this hart's quantum */
             if ((work & P4_IPI_TICK) && SysBase)

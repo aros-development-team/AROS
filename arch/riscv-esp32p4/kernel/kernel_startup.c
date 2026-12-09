@@ -143,18 +143,35 @@ static int krnP4PublishPSRAM(IPTR first_free)
     return 1;
 }
 
+#ifdef P4_FLASH_LAYOUT_AB
+extern const unsigned char __p4_bsp_start[], __p4_bsp_end[];
+#else
 #define BSP_HEADER_SIZE 128
+#endif
 
 static IPTR krnP4LoadBSP(void)
 {
-    static const unsigned char magic[8] = "P4ABPKG\1";
-    static const unsigned char reserved[16];
     const IPTR base = P4_PSRAM_WINDOW_BASE;
     const IPTR end = base + __esp32p4_psram_size;
+    const unsigned char *package = (const unsigned char *)base;
+    IPTR size, start, lo, hi, used;
+#ifdef P4_FLASH_LAYOUT_AB
+    if (krnP4ABBoot() < 0)
+        goto rejected;
+    /* The second stage verified the app image including these bytes. */
+    size = (IPTR)__p4_bsp_end - (IPTR)__p4_bsp_start;
+    if (size <= 8 || size > end - base)
+        goto rejected;
+    start = (base + size + 15) & ~(IPTR)15;
+    if (start >= end)
+        goto rejected;
+    memcpy((void *)base, __p4_bsp_start, size);
+#else
+    static const unsigned char magic[8] = "P4ABPKG\1";
+    static const unsigned char reserved[16];
     unsigned long offset, part_size;
     _Alignas(4) unsigned char header[BSP_HEADER_SIZE];
-    const unsigned char *package = (const unsigned char *)base;
-    IPTR core_size, size, start, lo, hi, used;
+    IPTR core_size;
     int found = krnP4BSPPartition(&offset, &part_size);
 
     if (found == 0)
@@ -174,16 +191,16 @@ static IPTR krnP4LoadBSP(void)
     start = (base + size + 15) & ~(IPTR)15;
     if (start >= end || !krnP4FlashBootCopy(offset + sizeof(header), (void *)base, size))
         goto rejected;
-    if (memcmp(package, "PKG\1", 4) != 0 ||
-        (((IPTR)package[4] << 24) | ((IPTR)package[5] << 16) |
-         ((IPTR)package[6] << 8) | package[7]) != size)
-        goto rejected;
     if (!krnP4BSPSHA256Matches(package, size, header + 48))
     {
         krnP4PutStr("[bsp] Flash payload SHA-256 mismatch\n");
         goto rejected;
     }
-
+#endif
+    if (memcmp(package, "PKG\1", 4) != 0 ||
+        (((IPTR)package[4] << 24) | ((IPTR)package[5] << 16) |
+         ((IPTR)package[6] << 8) | package[7]) != size)
+        goto rejected;
     if (krnLoadPackage((void *)base, size, start, end, &lo, &hi, &used) <= 0 ||
         lo < start || hi <= lo || used < hi || used > end ||
         !krnP4SyncCode((void *)lo, hi - lo))
@@ -196,6 +213,11 @@ static IPTR krnP4LoadBSP(void)
 rejected:
     __ks_debuginfo = NULL;
     krnP4PutStr("[bsp] Flash package rejected\n");
+#ifdef P4_FLASH_LAYOUT_AB
+    krnWdtStop("A/B BSP rejected");
+    for (;;)
+        asm volatile("wfi");
+#endif
     return base;
 }
 
@@ -291,6 +313,15 @@ static void krnStartExec(void)
     InitCode(RTF_SINGLETASK, 0);
     InitCode(RTF_COLDSTART, 0);
     krnP4PutStr("[exec]   cold-start residents initialized\n");
+#ifdef P4_FLASH_LAYOUT_AB
+    /* Both are mandatory residents in the board's BSP package. Presence
+     * on Exec's lists means their initialization published each module. */
+    Forbid();
+    int bsp_ready = FindName(&SysBase->ResourceList, "bootloader.resource") &&
+                    FindName(&SysBase->LibList, "expansion.library");
+    Permit();
+    krnP4ABReady(bsp_ready);
+#endif
 }
 
 void kernel_cstart(unsigned long hartid, void *fdt)
@@ -388,6 +419,14 @@ void kernel_cstart(unsigned long hartid, void *fdt)
         __esp32p4_psram_size = psram.size;
     }
 
+#ifdef P4_FLASH_LAYOUT_AB
+    if (!__esp32p4_psram_size)
+    {
+        krnWdtStop("A/B boot requires PSRAM");
+        for (;;)
+            asm volatile("wfi");
+    }
+#endif
     if (__esp32p4_psram_size)
         (void)krnP4PublishPSRAM(krnP4LoadBSP());
 
