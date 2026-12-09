@@ -2440,3 +2440,20 @@ native Image pointers of `dri_CheckMark` and `dri_AmigaKey` must not reach the
 program, so +22 to +49 must stay clear, and no byte past the 50 of the
 structure or the pen table may change. A second call must return the same
 shadow and hold no second reference.
+
+## Release pens at exit
+
+```sh
+make -C developer/debug/test/m68kemu_host test-release-pens
+make -C developer/debug/test/m68kemu_host test-release-pens-sanitize
+```
+
+Exercises the graphics pen thunks (`ObtainBestPenA`, `ObtainPen`, `ReleasePen`,
+`FreeColorMap`), Intuition `CloseScreen()` / `CloseWorkBench()`, and
+`M68KEmu_DestroyContext()` against recording native stubs. Checks per-`(ColorMap,
+pen)` reference counting, forgetting records via `pens_forget()` on closed
+screens, freed ColorMaps, and `CloseWorkBench()` (while keeping records when
+`CloseScreen()` is refused), NULL `ColorMap` guards, 256-entry tracking capacity
+(`M68KEMU_MAX_PENS`), `ULONG` count saturation, NULL `IntuitionBase` handling,
+and `m68k_pens_cleanup()` idempotence. Pass `--source-root PATH` to test another
+checkout.

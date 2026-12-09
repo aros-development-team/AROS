@@ -277,6 +277,7 @@ static void MatchEnd(APTR ap) { (void)ap; }
 static void m68k_boopsi_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_bitmap_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_sysrequest_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }
+static void m68k_pens_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_pubscreen_list_release(struct M68KEmuContext *ctx) { (void)ctx; }
 static void M68KEmu_SegListsDone(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_library_table_done(struct M68KEmuContext *ctx) { (void)ctx; }

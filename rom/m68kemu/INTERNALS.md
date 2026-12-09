@@ -186,6 +186,7 @@ MemHeaders' chunk lists, so a program that walks `MemList` sees the real state;
 | File notifications | 64 | `ctx->notify` |
 | Icons in 68k layout | 64 | `ctx->icons` |
 | Grown windows | 32 | `M68KEMU_MAX_GROWN` |
+| Tracked graphics pens | 256 | `M68KEMU_MAX_PENS` |
 | Hunks per file | 100 | `M68KEmu_LoadHunksFromMemory()` |
 | PC history / library call history | 512 / 2048 | `ctx->pc_ring`, `ctx->callring` |
 
@@ -591,7 +592,8 @@ program it started. `m68k_context_hold()` increments it and the library's
 `M68KEmu_DestroyContext()`, which closes the VBL timer, frees all CPUs and task
 states, frees the system requesters the program left open (`FreeSysRequest`,
 then their converted texts), ends file notifications, frees FIBs, pattern-match
-anchors (`MatchEnd`), handles, BOOPSI state, the `gfx_owned` list, native
+anchors (`MatchEnd`), releases still-held graphics pens on open screens
+(`m68k_pens_cleanup()` under `LockIBase(0)`), frees handles, BOOPSI state, the `gfx_owned` list, native
 RastPort twins and the memory buffer. The library stays open while any of them
 runs, so a child process can still execute the library's code after `RunHunk`
 has returned.
@@ -944,7 +946,12 @@ a gadget.
 - Area fill: `InitArea`, `InitTmpRas`, `AreaMove`, `AreaDraw`, `AreaEllipse`,
   `AreaEnd`, `Flood` with native `AreaInfo`/`TmpRas` twins; `PolyDraw`
 - Regions: `AndRectRegion`, `OrRectRegion`, `XorRectRegion`, `ClearRectRegion`
-- Colours: `LoadRGB4`, `LoadRGB32`, `GetRGB32`; display info: `GetVPModeID`,
+- Colours: `LoadRGB4`, `LoadRGB32`, `GetRGB32`; `ObtainBestPenA`, `ObtainPen`,
+  and `ReleasePen` count successful obtains per `(ColorMap, pen)` (up to
+  `M68KEMU_MAX_PENS` distinct pairs), `CloseScreen()`, `CloseWorkBench()`, and
+  `FreeColorMap()` forget records for a `ColorMap` that is going away via
+  `pens_forget()`, and `M68KEmu_DestroyContext()` releases any pens still held
+  on open screens under `LockIBase(0)`; display info: `GetVPModeID`,
   `FindDisplayInfo`, `GetDisplayInfoData`
 - `Move`, `Draw`, `RectFill`, `ScrollRaster`, `SetAPen`, `SetBPen`, `SetDrMd`,
   `SetABPenDrMd`

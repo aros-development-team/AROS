@@ -154,6 +154,15 @@ struct M68KGuestSeg
     BPTR   native;      /* DOS seglist retained for RunCommand() and AddSegment() */
 };
 
+/* A pen the program obtained and has not released, see pen_obtained() */
+#define M68KEMU_MAX_PENS 256
+struct M68KPen
+{
+    struct ColorMap *cm;
+    ULONG pen;
+    ULONG count;
+};
+
 struct M68KEmuContext
 {
     UBYTE  *mem;
@@ -304,6 +313,8 @@ struct M68KEmuContext
     struct MinList more_tasks;      /* states of tasks past the table */
     struct M68KTaskState orphan;    /* when even that allocation fails, so nothing runs without state */
     struct List gfx_owned;      /* native AreaInfo/TmpRas twins, buffers, label arrays */
+    struct M68KPen pens[M68KEMU_MAX_PENS];  /* outstanding obtains, grouped by native ColorMap and pen */
+    ULONG num_pens;
     struct { CONST_STRPTR native; ULONG m68k, size; } strcache[64];   /* native strings given to the program */
     ULONG   strcache_pos;
     struct { ULONG m68k, chain; struct AnchorPath *native; } anchors[16];   /* MatchFirst..MatchEnd */
@@ -690,6 +701,7 @@ BOOL m68k_bitmap_snapshot(struct M68KEmuContext *ctx, ULONG *planes, ULONG *plan
 void m68k_bitmap_detach(struct M68KEmuContext *ctx, struct BitMap *bm);
 void m68k_bitmap_cleanup(struct M68KEmuContext *ctx);
 void m68k_sysrequest_cleanup(struct M68KEmuContext *ctx);
+void m68k_pens_cleanup(struct M68KEmuContext *ctx);
 struct M68KHeapRegion *M68KEmu_HeapRegion(struct M68KEmuContext *ctx, ULONG addr);
 ULONG  M68KEmu_HeapAllocAbs(struct M68KEmuContext *ctx, ULONG size, ULONG addr);
 void   m68k_publish_base(struct M68KEmuContext *ctx, ULONG base, const char *name);

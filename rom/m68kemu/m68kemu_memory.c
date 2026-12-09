@@ -167,6 +167,7 @@ void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
             FreeVec(ctx->anchors[i].native);
             ctx->anchors[i].native = NULL;
         }
+    m68k_pens_cleanup(ctx);
     if (ctx->handles) FreeVec(ctx->handles);
     m68k_boopsi_cleanup(ctx);
     m68k_bitmap_cleanup(ctx);
