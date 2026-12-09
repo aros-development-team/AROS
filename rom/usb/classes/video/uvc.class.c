@@ -460,7 +460,7 @@ struct UVCStream {
     struct SignalSemaphore readers; /* one grab at a time takes and copies a frame */
     struct List waiters;            /* grabs waiting for a frame (changed under UVC_LOCK) */
     struct Process *proc;
-    volatile BOOL quit, done;       /* asked to stop; process gone */
+    volatile BOOL quit, ending, done; /* asked to stop; no longer joined (under UVC_LOCK); process gone */
     volatile BOOL gone;             /* the device went away */
     volatile ULONG users;           /* grabs inside (under nh_Lock) */
     volatile ULONG lastgrab;        /* seconds, of the last grab */
@@ -513,7 +513,10 @@ static ULONG uvc_seconds(void)
     return ds.ds_Days * 86400 + ds.ds_Minute * 60 + ds.ds_Tick / TICKS_PER_SECOND;
 }
 
-/* Negotiate nch's mode and select the streaming alternate setting (caller holds the device lock). */
+static BOOL uvc_stream_start(struct UVCStream *st);
+
+/* Negotiate nch's mode, select the streaming alternate setting and start the stream's process (caller holds the
+ * device lock). */
 static struct UVCStream *uvc_stream_setup(struct NepClassUVC *nch)
 {
     struct NepUVCBase *nh = nch->ncu_ClsBase;
@@ -527,7 +530,7 @@ static struct UVCStream *uvc_stream_setup(struct NepClassUVC *nch)
     IPTR ifnum = 0, altnum = 0, epnum = 0;
     ULONG maxpayload = 0, maxvideoframe = 0, expected, i;
     const char *stage = "allocate";
-    BOOL timeropen = FALSE, timersent = FALSE, ok = FALSE;
+    BOOL timeropen = FALSE, timersent = FALSE, altset = FALSE, ok = FALSE;
     struct UVCStream *st = NULL;
     if (!nch->ncu_HaveStream) return NULL;
     ps = OpenLibrary("poseidon.library", 4);
@@ -622,6 +625,7 @@ static struct UVCStream *uvc_stream_setup(struct NepClassUVC *nch)
         /* psdSetAltInterface updates Poseidon's selected-interface bookkeeping. */
         psdGetAttrs(PGA_INTERFACE, streamalt, IFA_AlternateNum, &altnum, TAG_END);
         if (!uvc_alt(nh, ps, control, streamalt, mp, timer)) goto out;
+        altset = TRUE;
     }
     /* Publish only validated commit data, under the inventory lock. */
     ObtainSemaphore(&nh->nh_Lock);
@@ -680,6 +684,8 @@ static struct UVCStream *uvc_stream_setup(struct NepClassUVC *nch)
     st->maxpayload = maxpayload;
     st->id = nch->ncu_Id;
     st->lastgrab = uvc_seconds();
+    stage = "process";
+    if (!uvc_stream_start(st)) goto out;
     ok = TRUE;
     UVCLOG(LOGF_Flag_Type_Information, "[uvc:%lu] streaming %lux%lu format %lu/frame %lu via %s alt %lu, %lu bytes/transfer",
            (IPTR)nch->ncu_Id, (IPTR)nch->ncu_Width, (IPTR)nch->ncu_Height, (IPTR)probe[2], (IPTR)probe[3],
@@ -688,6 +694,19 @@ out:
     if (!ok) {
         UVCLOG(LOGF_Flag_Type_Error, "[uvc:%lu] '%s' could not start streaming at %s",
                (IPTR)nch->ncu_Id, nch->ncu_Name, stage);
+        if (altset) {
+            /* no stream will select alternate 0 for this one */
+            if (timersent) {
+                if (!CheckIO((struct IORequest *)timer)) AbortIO((struct IORequest *)timer);
+                WaitIO((struct IORequest *)timer);
+            }
+            timer->tr_node.io_Command = TR_ADDREQUEST;
+            timer->tr_time.tv_secs = 1;
+            timer->tr_time.tv_micro = 0;
+            SendIO((struct IORequest *)timer);
+            timersent = TRUE;
+            uvc_alt(nh, ps, control, nch->ncu_VSInterface, mp, timer);
+        }
         if (st) { for (i = 0; i < 3; i++) FreeVec(st->fbuf[i]); FreeVec(st); st = NULL; }
     }
     if (control) psdFreePipe(control);
@@ -862,7 +881,14 @@ static void uvc_stream_proc(void)
         if (CheckIO((struct IORequest *)timer)) {
             WaitIO((struct IORequest *)timer);
             timersent = FALSE;
-            if (uvc_seconds() - st->lastgrab > UVC_IDLE) break;
+            {
+                /* a grab that joins refreshes lastgrab under the same lock */
+                ULONG now = uvc_seconds();
+                UVC_LOCK(st);
+                if (now - st->lastgrab > UVC_IDLE) st->ending = TRUE;
+                UVC_UNLOCK(st);
+                if (st->ending) break;
+            }
             for (i = 0; st->isbulk && i < 2; i++) {
                 if (!pending[i]) {
                     psdSendPipe(pipes[i], bulkbuf[i], st->size);
@@ -872,6 +898,13 @@ static void uvc_stream_proc(void)
         }
     }
 out:
+    {
+        struct UVCWaiter *w;
+        UVC_LOCK(st);
+        st->ending = TRUE;
+        ForeachNode(&st->waiters, w) Signal(w->task, w->sigmask);
+        UVC_UNLOCK(st);
+    }
     if (started) psdStopRTIso(st->rtiso);
     if (st->rtiso) psdFreeRTIsoHandler(st->rtiso);
     UVCLOG(LOGF_Flag_Type_Information, "[uvc:%lu] stream stopped: %lu packets, %lu frames, %lu broken, %lu errors%s",
@@ -977,7 +1010,7 @@ static ULONG uvc_stream_frame(struct NepUVCBase *nh, struct UVCStream *st, UBYTE
     start = now = uvc_seconds();
     UVC_LOCK(st);
     AddTail(&st->waiters, (struct Node *)&w.node);
-    while (st->seq == st->given && !st->quit && !st->done && !broken && now - start < 3) {
+    while (st->seq == st->given && !st->quit && !st->ending && !st->done && !broken && now - start < 3) {
         UVC_UNLOCK(st);
         st->lastgrab = now;
         broken = Wait(w.sigmask | SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C;
@@ -1140,7 +1173,14 @@ IPTR uvc_method(struct NepUVCBase *nh, ULONG method, IPTR *args)
                 /* The stream of this binding: kept when it runs in the mode
                  * asked for, otherwise replaced; started under the device lock. */
                 struct UVCStream *st = nch->ncu_Stream, *old = NULL;
-                if (st && (st->done || st->format != snapshot.ncu_FormatIndex ||
+                BOOL ending = FALSE;
+                if (st) {
+                    ULONG now = uvc_seconds();
+                    UVC_LOCK(st);
+                    if (!(ending = st->ending || st->done)) st->lastgrab = now;
+                    UVC_UNLOCK(st);
+                }
+                if (st && (ending || st->format != snapshot.ncu_FormatIndex ||
                            st->frame != snapshot.ncu_FrameIndex || st->interval != snapshot.ncu_Interval ||
                            st->pixfmt != snapshot.ncu_PixelFormat)) {
                     old = st;
@@ -1148,10 +1188,8 @@ IPTR uvc_method(struct NepUVCBase *nh, ULONG method, IPTR *args)
                     nch->ncu_Stream = NULL;
                 }
                 if (old) uvc_stream_stop(nh, ps, old);
-                if (!st && (st = uvc_stream_setup(&snapshot))) {
-                    if (uvc_stream_start(st)) nch->ncu_Stream = st;
-                    else { uvc_stream_free(st); st = NULL; }
-                }
+                if (!st && (st = uvc_stream_setup(&snapshot)))
+                    nch->ncu_Stream = st;
                 if (st) {
                     ObtainSemaphore(&nh->nh_Lock);
                     st->users++;
