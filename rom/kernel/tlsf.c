@@ -908,6 +908,7 @@ void * tlsf_realloc(struct MemHeaderExt *mhe, APTR ptr, IPTR new_size)
     tlsf_t *tlsf = (tlsf_t *)mhe->mhe_UserData;
     bhdr_t *b;
     bhdr_t *bnext;
+    IPTR old_size;
     int fl;
     int sl;
 
@@ -926,7 +927,9 @@ void * tlsf_realloc(struct MemHeaderExt *mhe, APTR ptr, IPTR new_size)
 
     b = MEM_TO_BHDR(ptr);
 
-    if (unlikely(new_size == GET_SIZE(b)))
+    old_size = GET_SIZE(b);
+    /* A split must leave room for both the free header and its list links. */
+    if (new_size <= old_size && old_size - new_size < ROUNDUP(sizeof(bhdr_t)))
         return ptr;
 
     if (((ULONG)(IPTR)mhe->mhe_MemHeader.mh_First) & MEMF_SEM_PROTECTED)
@@ -935,19 +938,20 @@ void * tlsf_realloc(struct MemHeaderExt *mhe, APTR ptr, IPTR new_size)
     bnext = GET_NEXT_BHDR(b, GET_SIZE(b));
 
     /* Is new size smaller than the previous one? Try to split the block if this is the case */
-    if (new_size <= (GET_SIZE(b)))
+    if (new_size < old_size)
     {
         /* New header starts right after the current block b */
         bhdr_t * b1 = GET_NEXT_BHDR(b, new_size);
 
         /* Update pointer and size */
         b1->header.prev = b;
-        SET_SIZE_AND_FLAGS(b1, GET_SIZE(b) - new_size - ROUNDUP(sizeof(hdr_t)), THIS_FREE | PREV_BUSY);
+        SET_SIZE_AND_FLAGS(b1, old_size - new_size - ROUNDUP(sizeof(hdr_t)), THIS_FREE | PREV_BUSY);
 
         /* Current block gets smaller */
         SET_SIZE(b, new_size);
 
-        tlsf->free_size += GET_SIZE(b1);
+        /* Credit the actual payload released, as the growth path charges it. */
+        tlsf->free_size += old_size - new_size;
 
         /* Try to merge with next block */
         b1 = MERGE_NEXT(mhe, tlsf, b1);
@@ -966,7 +970,7 @@ void * tlsf_realloc(struct MemHeaderExt *mhe, APTR ptr, IPTR new_size)
         if (FREE_BLOCK(bnext) && new_size <= GET_SIZE(b) + GET_SIZE(bnext) + ROUNDUP(sizeof(hdr_t)))
         {
             bhdr_t *b1;
-            IPTR rest_size = ROUNDUP(sizeof(hdr_t)) + GET_SIZE(bnext) + GET_SIZE(b) - new_size;
+            IPTR rest_size = ROUNDUP(sizeof(hdr_t)) + GET_SIZE(bnext) + old_size - new_size;
 
             MAPPING_INSERT(GET_SIZE(bnext), &fl, &sl);
 
@@ -1000,6 +1004,9 @@ void * tlsf_realloc(struct MemHeaderExt *mhe, APTR ptr, IPTR new_size)
                 bnext->header.prev = b;
                 SET_BUSY_PREV_BLOCK(bnext);
             }
+
+            /* Charge the actual payload growth, including any absorbed header. */
+            tlsf->free_size -= GET_SIZE(b) - old_size;
         }
         else
         {
