@@ -24,10 +24,19 @@
 #include <aros/types/spinlock_s.h>
 #endif
 
-/* task.resource's slot array starts with its capacity. Exec releases it
- * when the task stops, before the ETask can be discarded. */
+/* task.resource's slot array starts with its capacity. Copies taken by
+ * SaveTaskStorage() stay chained from ETASK_RSVD_SAVEDSLOTS until
+ * RestoreTaskStorage() takes them back. Exec releases the array and any
+ * copy still saved when the task stops, before the ETask can be discarded. */
+#define ETASK_RSVD_SAVEDSLOTS   0
 #define ETASK_RSVD_SLOTID       1
 #define __TS_FIRSTSLOT          0
+
+struct TaskStorageSave
+{
+    struct TaskStorageSave *tss_Next;
+    IPTR                   *tss_Slots;
+};
 
 /* Known alert context types */
 #define AT_NONE     0x00
