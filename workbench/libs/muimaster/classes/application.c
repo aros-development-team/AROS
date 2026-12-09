@@ -13,6 +13,7 @@
 #include <prefs/prefhdr.h>
 
 #include <ctype.h>
+#include <intuition/screens.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -674,8 +675,8 @@ struct timerequest_ext
 *       MUIA_Application_ForceQuit
 *
 *   FUNCTION
-*       Return the app_ForceQuit field. It is initially FALSE and is never set
-*       by this implementation.
+*       Return the app_ForceQuit field. Initially FALSE. ARexx QUIT FORCE
+*       sets it before queuing the Quit ReturnID; ordinary QUIT clears it.
 *
 *   INPUTS
 *       BOOL; get only.
@@ -2542,6 +2543,300 @@ static BOOL application_rexx_template_fits(CONST_STRPTR template, ULONG capacity
     return fields <= capacity;
 }
 
+/* Builtins INFO and HELP follow programmer Commands, before RexxHook. */
+static LONG application_rexx_info(struct MUI_ApplicationData *data,
+    CONST_STRPTR tail, struct RexxMsg *rmsg)
+{
+    CONST_STRPTR value = NULL;
+    struct Screen *screen = NULL;
+    struct List *windows = NULL;
+    APTR cursor;
+    Object *window;
+    ULONG tokenlen = 0;
+    STRPTR owned = NULL;
+    LONG error = 0;
+
+    while (tail[tokenlen] && !isspace((unsigned char)tail[tokenlen]))
+        tokenlen++;
+    if (!tokenlen)
+        return MUI_RXERR_BADSYNTAX;
+    {
+        CONST_STRPTR rest = tail + tokenlen;
+        while (*rest && isspace((unsigned char)*rest))
+            rest++;
+        if (*rest)
+            return MUI_RXERR_BADSYNTAX;
+    }
+
+    if (tokenlen == 5 && Strnicmp(tail, "TITLE", 5) == 0)
+        value = data->app_Title;
+    else if (tokenlen == 6 && Strnicmp(tail, "AUTHOR", 6) == 0)
+        value = data->app_Author;
+    else if (tokenlen == 9 && Strnicmp(tail, "COPYRIGHT", 9) == 0)
+        value = data->app_Copyright;
+    else if (tokenlen == 11 && Strnicmp(tail, "DESCRIPTION", 11) == 0)
+        value = data->app_Description;
+    else if (tokenlen == 7 && Strnicmp(tail, "VERSION", 7) == 0)
+        value = data->app_Version;
+    else if (tokenlen == 4 && Strnicmp(tail, "BASE", 4) == 0)
+    {
+        if (data->app_RexxPort && data->app_RexxPort->mp_Node.ln_Name)
+            value = (CONST_STRPTR)data->app_RexxPort->mp_Node.ln_Name;
+        else
+            value = data->app_Base;
+    }
+    else if (tokenlen == 6 && Strnicmp(tail, "SCREEN", 6) == 0)
+    {
+        /* Window.mui returns the actual screen of an opened window.
+         * A non-public screen has no public name and is not guessed. */
+        get(data->app_WindowFamily, MUIA_Family_List, &windows);
+        if (windows)
+        {
+            cursor = (APTR)windows->lh_Head;
+            while ((window = NextObject(&cursor)))
+            {
+                if (XGET(window, MUIA_Window_Open))
+                {
+                    get(window, MUIA_Window_Screen, &screen);
+                    if (screen)
+                        break;
+                }
+            }
+        }
+        if (!screen)
+            return RC_ERROR;
+        {
+            struct List *pubs = LockPubScreenList();
+            struct PubScreenNode *node;
+            if (!pubs)
+                return RC_ERROR;
+            for (node = (struct PubScreenNode *)pubs->lh_Head;
+                 node->psn_Node.ln_Succ;
+                 node = (struct PubScreenNode *)node->psn_Node.ln_Succ)
+            {
+                if (node->psn_Screen == screen && node->psn_Node.ln_Name)
+                {
+                    CONST_STRPTR name = (CONST_STRPTR)node->psn_Node.ln_Name;
+                    ULONG size = strlen(name);
+                    if (size == ~0UL)
+                        error = MUI_RXERR_OUTOFMEMORY;
+                    else
+                    {
+                        owned = AllocVec(size + 1, MEMF_ANY);
+                        if (!owned)
+                            error = MUI_RXERR_OUTOFMEMORY;
+                        else
+                            CopyMem(name, owned, size + 1);
+                    }
+                    break;
+                }
+            }
+            UnlockPubScreenList();
+        }
+        if (error)
+            return error;
+        if (!owned)
+            return RC_ERROR;
+        value = owned;
+    }
+    else
+        return MUI_RXERR_BADSYNTAX;
+
+    /* NULL metadata is represented as an empty string. A disabled Rexx
+     * result request does not allocate or expose a stale result string. */
+    if (!(rmsg->rm_Action & RXFF_RESULT))
+    {
+        FreeVec(owned);
+        return 0;
+    }
+    if (!value)
+        value = "";
+    rmsg->rm_Result2 = (IPTR)CreateArgstring(value, strlen(value));
+    FreeVec(owned);
+    return rmsg->rm_Result2 ? 0 : MUI_RXERR_OUTOFMEMORY;
+}
+
+static LONG application_rexx_help(struct MUI_ApplicationData *data,
+    CONST_STRPTR tail)
+{
+    struct RDArgs *rdargs = NULL;
+    struct RDArgs *parsed = NULL;
+    IPTR params[1] = {0};
+    STRPTR input = NULL;
+    ULONG length;
+    BPTR output = BNULL;
+    struct MUI_Command *cmd;
+    LONG result = RC_ERROR;
+
+    length = strlen(tail);
+    if (!length)
+        return MUI_RXERR_BADSYNTAX;
+    if (length >= ~0UL - 1)
+        return MUI_RXERR_OUTOFMEMORY;
+
+    input = AllocVec(length + 2, MEMF_ANY);
+    rdargs = AllocDosObject(DOS_RDARGS, NULL);
+    if (!input || !rdargs)
+    {
+        result = MUI_RXERR_OUTOFMEMORY;
+        goto done;
+    }
+    CopyMem(tail, input, length);
+    input[length] = '\n';
+    input[length + 1] = '\0';
+    rdargs->RDA_Source.CS_Buffer = input;
+    rdargs->RDA_Source.CS_Length = length + 1;
+    rdargs->RDA_Source.CS_CurChr = 0;
+    rdargs->RDA_DAList = 0;
+    rdargs->RDA_Buffer = NULL;
+    rdargs->RDA_BufSiz = 0;
+    rdargs->RDA_ExtHelp = NULL;
+    rdargs->RDA_Flags = 0;
+    parsed = ReadArgs("FILE/A", params, rdargs);
+    if (!parsed || !params[0])
+    {
+        result = MUI_RXERR_BADSYNTAX;
+        goto done;
+    }
+
+    output = Open((CONST_STRPTR)params[0], MODE_NEWFILE);
+    if (!output)
+        goto done;
+    /* Keep the human-readable table faithful to accepted builtin spellings. */
+    if (FPuts(output, "QUIT [FORCE]\nHIDE\nSHOW\nSCREENTOBACK\n"
+             "SCREENTOFRONT\nINFO TITLE|AUTHOR|COPYRIGHT|DESCRIPTION|VERSION|BASE|SCREEN\n"
+             "HELP FILE/A\n") != 0)
+        goto done;
+    for (cmd = data->app_Commands; cmd && cmd->mc_Name; cmd++)
+    {
+        if (FPuts(output, cmd->mc_Name) != 0)
+            goto done;
+        if (cmd->mc_Template == MC_TEMPLATE_ID)
+        {
+            if (FPuts(output, " [ReturnID]") != 0)
+                goto done;
+        }
+        else if (cmd->mc_Template && cmd->mc_Template[0])
+        {
+            if (FPuts(output, " ") != 0 ||
+                FPuts(output, cmd->mc_Template) != 0)
+                goto done;
+        }
+        if (FPuts(output, "\n") != 0)
+            goto done;
+    }
+    result = 0;
+done:
+    if (output && !Close(output))
+        result = RC_ERROR;
+    if (parsed)
+        FreeArgs(parsed);
+    if (rdargs)
+        FreeDosObject(DOS_RDARGS, rdargs);
+    FreeVec(input);
+    return result;
+}
+/* ARexx core candidate, processed after application Commands, before RexxHook.
+ * No message ownership is transferred to the builtin handler.
+ */
+static BOOL application_rexx_core_builtin(struct MUI_ApplicationData *data,
+    Object *obj, CONST_STRPTR command, ULONG length, struct RexxMsg *rmsg)
+{
+    ULONG action;
+    BOOL forcequit = FALSE;
+    CONST_STRPTR tail;
+
+    if (!command || !length)
+        return FALSE;
+
+    if (length == 4 && Strnicmp(command, "QUIT", 4) == 0)
+        action = 1;
+    else if (length == 4 && Strnicmp(command, "HIDE", 4) == 0)
+        action = 2;
+    else if (length == 4 && Strnicmp(command, "SHOW", 4) == 0)
+        action = 3;
+    else if (length == 12 && Strnicmp(command, "SCREENTOBACK", 12) == 0)
+        action = 4;
+    else if (length == 13 && Strnicmp(command, "SCREENTOFRONT", 13) == 0)
+        action = 5;
+    else if (length == 4 && Strnicmp(command, "INFO", 4) == 0)
+        action = 6;
+    else if (length == 4 && Strnicmp(command, "HELP", 4) == 0)
+        action = 7;
+    else
+        return FALSE;
+
+    tail = command + length;
+    while (*tail && isspace((unsigned char)*tail))
+        tail++;
+
+    if (action == 1 && *tail && Strnicmp(tail, "FORCE", 5) == 0 &&
+        (tail[5] == '\0' || isspace((unsigned char)tail[5])))
+    {
+        forcequit = TRUE;
+        tail += 5;
+        while (*tail && isspace((unsigned char)*tail))
+            tail++;
+    }
+
+    if (action == 6)
+    {
+        rmsg->rm_Result1 = application_rexx_info(data, tail, rmsg);
+        return TRUE;
+    }
+    if (action == 7)
+    {
+        rmsg->rm_Result1 = application_rexx_help(data, tail);
+        return TRUE;
+    }
+    if (*tail)
+    {
+        rmsg->rm_Result1 = MUI_RXERR_BADSYNTAX;
+        return TRUE;
+    }
+
+    switch (action)
+    {
+    case 1:
+        /* ForceQuit is a read-only attribute. Set the backing field before
+         * queueing ReturnID, so the application can inspect it on exit. */
+        data->app_ForceQuit = forcequit;
+        DoMethod(obj, MUIM_Application_ReturnID,
+            (IPTR)MUIV_Application_ReturnID_Quit);
+        break;
+    case 2:
+        set(obj, MUIA_Application_Iconified, TRUE);
+        break;
+    case 3:
+        set(obj, MUIA_Application_Iconified, FALSE);
+        break;
+    case 4:
+    case 5:
+        {
+            struct List *windows = NULL;
+            APTR cursor;
+            Object *window;
+            get(data->app_WindowFamily, MUIA_Family_List, &windows);
+            if (windows)
+            {
+                cursor = (APTR)windows->lh_Head;
+                while ((window = NextObject(&cursor)))
+                {
+                    if (XGET(window, MUIA_Window_Open))
+                    {
+                        DoMethod(window, action == 4 ?
+                            MUIM_Window_ScreenToBack : MUIM_Window_ScreenToFront);
+                        break;
+                    }
+                }
+            }
+        }
+        break;
+    }
+    rmsg->rm_Result1 = 0;
+    return TRUE;
+}
+
 /****** Application.mui/MUIM_Application_NewInput ************
 *
 *   NAME
@@ -2573,6 +2868,17 @@ static BOOL application_rexx_template_fits(CONST_STRPTR template, ULONG capacity
 *       drain. Callback changes to registrations are not reflected until a later
 *       call. Pending ReturnIDs do not themselves force a zero wait mask. A
 *       pushed method can enqueue more work, extending the drain indefinitely.
+*       QUIT [FORCE], HIDE, SHOW, SCREENTOBACK, SCREENTOFRONT, INFO and HELP
+*       are handled after application Commands and before the RexxHook fallback.
+*       INFO TITLE|AUTHOR|COPYRIGHT|DESCRIPTION|VERSION|BASE|SCREEN reports one
+*       value in rm_Result2 only when RXFF_RESULT was requested. Missing text
+*       metadata produces an empty value. BASE reports the actual registered
+*       Rexx-port name when available. SCREEN requires an open window and a
+*       named public screen; otherwise RC_ERROR is returned.
+*       HELP FILE/A writes the builtin and application command templates to
+*       the named file. It is separate from MUIA_Application_HelpFile. Parsing,
+*       file creation, writing and closing failures are reported; syntax errors
+*       do not create a file. Both commands reject unrecognized arguments.
 *
 *   BUGS
 *       Do not dispose of this application while NewInput is active. Keep
@@ -2751,7 +3057,8 @@ static IPTR Application__MUIM_NewInput(struct IClass *cl, Object *obj,
                             commandlen++;
                     }
 
-                    while (cmd && cmd->mc_Name)
+                    /* Application commands take precedence over builtins. */
+                    while (!matched && cmd && cmd->mc_Name)
                     {
                         if (commandlen && strlen(cmd->mc_Name) == commandlen &&
                             Strnicmp(commandstr, cmd->mc_Name, commandlen) == 0)
@@ -2843,6 +3150,10 @@ static IPTR Application__MUIM_NewInput(struct IClass *cl, Object *obj,
                         }
                         cmd++;
                     }
+
+                    if (!matched && commandlen)
+                        matched = application_rexx_core_builtin(data, obj,
+                            commandstr, commandlen, rmsg);
 
                     if (!matched)
                     {
