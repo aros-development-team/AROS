@@ -49,9 +49,6 @@
 *       Aggregate stores a flag that neither sampling nor drawing uses. Reset is
 *       a no-op. ManualRefresh does not dynamically add or remove the redraw
 *       notification installed during construction.
-*       Entry-array growth and logical capacity updates are not transactional;
-*       shrinking capacity changes the recorded size without resizing
-*       allocations.
 *       Drawing assumes usable source arrays and scale divisors and can access
 *       samples even before a successful read. Unhooked sources are not
 *       automatically populated. The information-text parser dereferences
@@ -94,26 +91,19 @@
 *       MUIA_Graph_EntryCount
 *
 *   FUNCTION
-*       Select fixed history capacity or disable fixed-length mode.
+*       Set or query the number of history slots per source.
 *
 *   INPUTS
-*       Initialize, set, get; IPTR. Initial stored count zero. A positive value
-*       enables fixed-length mode; zero disables that mode.
+*       Initialize, set, get; IPTR. Initially zero.
 *
 *   NOTES
-*       A positive value grows each existing source array only when larger than
-*       the stored count, then records the requested count regardless of
-*       allocation success. Full fixed histories shift older samples before
-*       writing the newest slot. Get reports the stored count, not the number of
-*       populated samples.
-*       Zero clears the fixed-length flag without clearing the count, arrays, or
-*       write position. In nonfixed mode, Timer grows arrays for hooked sources
-*       as needed. There is no public setter for individual samples.
-*       Changing capacity does not reset history. Smaller positive counts do not
-*       resize arrays, yet later copying and freeing use the changed logical
-*       count. Growth failures can leave capacity and allocations inconsistent.
-*       Set a suitable capacity before use; this is not a safe arbitrary resize
-*       or clear operation.
+*       Positive values resize every source transactionally and enable
+*       fixed-length history. Existing recent samples are retained up to
+*       the new capacity. A failed allocation preserves the old capacity
+*       and arrays. Zero disables fixed-length mode without deleting the
+*       existing storage or sample history. In nonfixed mode a sampling
+*       tick grows history as required. The getter reports capacity, not
+*       the number of valid recorded samples. Reset clears recorded values.
 *
 */
 /****** Graph.mcc/MUIA_Graph_Aggregate ************
@@ -140,20 +130,18 @@
 *       MUIA_Graph_PeriodCeiling
 *
 *   FUNCTION
-*       Set the horizontal time scale.
+*       Set the visible horizontal period in milliseconds.
 *
 *   INPUTS
-*       Initialize, set; IPTR milliseconds, default 10000. No local getter.
+*       Initialize, set; positive IPTR. Default 10000 ms.
+*       No Graph-specific getter.
 *
 *   NOTES
-*       Drawing scales sample spacing using PeriodInterval/PeriodCeiling;
-*       measurement uses PeriodCeiling/PeriodStep. Supply a positive value with
-*       representable calculations. No validation, redraw, or relayout is
-*       requested by this setter alone.
-*       Changing this value does not recalculate EntryCount. When enabling
-*       PeriodInterval, the setter uses the ceiling already stored at that point
-*       to request ceiling/interval entries. Put PeriodCeiling before
-*       PeriodInterval when configuring both in one tag list.
+*       Zero is ignored. In periodic mode this setter attempts to resize
+*       history from the new period and current sample interval before
+*       storing the new period. A resize failure preserves the old period.
+*       In manual mode it changes only the period. Scale changes request
+*       redraw while shown, but do not themselves request MUI relayout.
 *
 */
 /****** Graph.mcc/MUIA_Graph_PeriodStep ************
@@ -545,6 +533,58 @@ IPTR Graph__UpdateSourceEntries(struct Graph_DATA *data, IPTR sourceNo, IPTR cou
     return (IPTR)dataSource;
 }
 
+/* Replace every source's sample storage before changing the shared capacity. */
+BOOL Graph__ResizeEntries(struct Graph_DATA *data, IPTR count)
+{
+    IPTR **arrays;
+    IPTR oldValid, copyCount, start, i;
+
+    if (count == data->graph_EntryCount)
+        return TRUE;
+    if (!count || count > ((IPTR)-1) / sizeof(IPTR) ||
+        !data->graph_SourceCount ||
+        data->graph_SourceCount > ((IPTR)-1) / sizeof(*arrays))
+        return FALSE;
+
+    arrays = AllocMem(data->graph_SourceCount * sizeof(*arrays), MEMF_ANY | MEMF_CLEAR);
+    if (!arrays)
+        return FALSE;
+
+    oldValid = data->graph_EntryPtr;
+    if (oldValid > data->graph_EntryCount)
+        oldValid = data->graph_EntryCount;
+    copyCount = oldValid < count ? oldValid : count;
+    start = oldValid - copyCount;
+    for (i = 0; i < data->graph_SourceCount; i++)
+    {
+        arrays[i] = AllocMem(count * sizeof(IPTR), MEMF_ANY | MEMF_CLEAR);
+        if (!arrays[i])
+            break;
+        if (data->graph_Sources[i]->gs_Entries && copyCount)
+            CopyMem(data->graph_Sources[i]->gs_Entries + start,
+                    arrays[i], copyCount * sizeof(IPTR));
+    }
+    if (i != data->graph_SourceCount)
+    {
+        while (i > 0)
+            FreeMem(arrays[--i], count * sizeof(IPTR));
+        FreeMem(arrays, data->graph_SourceCount * sizeof(*arrays));
+        return FALSE;
+    }
+
+    for (i = 0; i < data->graph_SourceCount; i++)
+    {
+        if (data->graph_Sources[i]->gs_Entries)
+            FreeMem(data->graph_Sources[i]->gs_Entries,
+                    data->graph_EntryCount * sizeof(IPTR));
+        data->graph_Sources[i]->gs_Entries = arrays[i];
+    }
+    FreeMem(arrays, data->graph_SourceCount * sizeof(*arrays));
+    data->graph_EntryCount = count;
+    data->graph_EntryPtr = copyCount;
+    return TRUE;
+}
+
 /* Remove and free every owned information-text node, resetting the stored
  * line count to zero. Require an initialized list in a live instance. No
  * caller string is freed and no redraw or error result is produced.
@@ -800,7 +840,19 @@ IPTR Graph__OM_SET(Class *cl, Object *obj, struct opSet *msg)
 
             /* Set the period ceiling and stepping */
             case MUIA_Graph_PeriodCeiling:
-                data->graph_PeriodCeiling = tag->ti_Data;
+                if (tag->ti_Data)
+                {
+                    IPTR entries = data->graph_IHN.ihn_Millis ?
+                        tag->ti_Data / data->graph_IHN.ihn_Millis : 0;
+                    if (!entries)
+                        entries = 1;
+                    if (!(data->graph_Flags & GRAPHF_PERIODIC) ||
+                        Graph__ResizeEntries(data, entries))
+                    {
+                        data->graph_PeriodCeiling = tag->ti_Data;
+                        redraw = TRUE;
+                    }
+                }
                 count++;
                 break;
 
@@ -838,17 +890,16 @@ IPTR Graph__OM_SET(Class *cl, Object *obj, struct opSet *msg)
             case MUIA_Graph_EntryCount:
                 if (tag->ti_Data)
                 {
-                    int i;
-                    for (i = 0; i < data->graph_SourceCount; i ++)
+                    if (Graph__ResizeEntries(data, tag->ti_Data))
                     {
-                        Graph__UpdateSourceEntries(data, i, tag->ti_Data);
+                        data->graph_Flags |= GRAPHF_FIXEDLEN;
+                        redraw = TRUE;
                     }
-                    data->graph_EntryCount = tag->ti_Data;
-                    data->graph_Flags |= GRAPHF_FIXEDLEN;
                 }
                 else
                 {
                     data->graph_Flags &= ~GRAPHF_FIXEDLEN;
+                    redraw = TRUE;
                 }
                 count++;
                 break;
