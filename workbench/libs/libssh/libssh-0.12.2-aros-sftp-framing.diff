@@ -8,8 +8,17 @@
 
  #define MAX_ENTRIES_NUM_IN_PACKET 50
  #define MAX_LONG_NAME_LEN 350
-@@ -2365,20 +2366,34 @@
+@@ -2363,22 +2364,43 @@
+         return SSH_ERROR;
+     }
      sftp = *sftpp;
++
++    /* After a framing error closed the channel, libssh still delivers the
++     * data the client pipelined behind the bad packet. Discard it instead
++     * of serving requests on a closed channel. */
++    if (ssh_channel_is_closed(sftp->channel)) {
++        return (int)len;
++    }
 
      do {
 +        uint32_t packet_len;
@@ -26,9 +35,9 @@
 +         * the complete prefix already handled: SSH_ERROR tells libssh that
 +         * nothing was consumed and would cause those packets to be replayed. */
 +        if (undecoded_len < sizeof(uint32_t)) {
-             return (int)(len - undecoded_len);
-         }
-
++            return (int)(len - undecoded_len);
++        }
++
 +        packet_len = PULL_BE_U32(data, 0);
 +        if (packet_len == 0 || packet_len > SFTP_MAX_PACKET_SIZE) {
 +            SSH_LOG(SSH_LOG_WARNING, "invalid SFTP packet length: %" PRIu32,
@@ -36,9 +45,9 @@
 +            goto close_channel;
 +        }
 +        if (packet_len > undecoded_len - sizeof(uint32_t)) {
-+            return (int)(len - undecoded_len);
-+        }
-+
+             return (int)(len - undecoded_len);
+         }
+
 +        packet_bytes = packet_len + (uint32_t)sizeof(uint32_t);
          decode_len =
              sftp_decode_channel_data_to_packet(sftp, data, undecoded_len);
@@ -50,7 +59,7 @@
          }
 
          msg = sftp_get_client_message_from_packet(sftp);
-@@ -2386,10 +2401,9 @@
+@@ -2386,10 +2408,9 @@
          sftp_client_message_free(msg);
          if (rc != SSH_OK) {
              SSH_LOG(SSH_LOG_PROTOCOL, "process sftp failed!");
@@ -63,7 +72,7 @@
          }
 
          undecoded_len -= decode_len;
-@@ -2397,6 +2411,11 @@
+@@ -2397,6 +2418,11 @@
      } while (undecoded_len > 0);
 
      return len;

@@ -10,7 +10,7 @@ import tempfile
 import time
 import uuid
 
-from sftp_handles import check_sftp
+from sftp_handles import check_framing, check_sftp
 
 
 def run(argv, **kwargs):
@@ -148,6 +148,7 @@ def main():
     check_requesters(ssh, name)
     check_sessions(ssh)
     check_sftp(ssh)
+    check_framing(ssh)
     if args.fat_volume:
         check_sftp(ssh, args.fat_volume, check_permissions=False)
     check_transfers(ssh, scp, args.host, name)

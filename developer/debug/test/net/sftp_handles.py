@@ -7,6 +7,7 @@ import socket
 import stat
 import struct
 import subprocess  # nosec B404 - host regression drives the local OpenSSH client
+import time
 from typing import NamedTuple
 import uuid
 
@@ -153,3 +154,93 @@ def check_sftp(ssh, volume="RAM", check_permissions=True):
             client.shutdown(socket.SHUT_WR)
             if proc.wait(timeout=20):
                 raise RuntimeError("OpenSSH failed to close the SFTP subsystem")
+
+
+def open_session(ssh, cleanup, buffer=None):
+    client, peer = socket.socketpair()
+    if buffer:
+        # Let OpenSSH read a pipelined burst in one go.
+        for end in (client, peer):
+            end.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, buffer)
+            end.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, buffer)
+    cleanup.enter_context(client)
+    cleanup.enter_context(peer)
+    proc = cleanup.enter_context(subprocess.Popen(  # nosec B603 - explicit OpenSSH arguments
+        [*ssh[:-1], "-s", ssh[-1], "sftp"], stdin=peer, stdout=peer))
+    cleanup.callback(lambda: proc.kill() if proc.poll() is None else None)
+    peer.close()
+    client.settimeout(20)
+    reader = cleanup.enter_context(client.makefile("rb"))
+    return proc, Session(client, reader)
+
+
+def framing_attempt(ssh, probes, size, delay):
+    """Send a long LSTAT, a malformed request and a MKDIR that end exactly
+    at SIZE bytes, then the second MKDIR after DELAY seconds."""
+    mkdirs = [string(bytes([14]) + uint32(102 + i) + string(path) + uint32(0))
+              for i, path in enumerate(probes)]
+    broken = string(bytes([16]) + uint32(101))  # REALPATH without its path
+
+    def lstat(name):
+        return string(bytes([7]) + uint32(100) + string(probes[0].with_name(name)))
+    filler = lstat("x" * (size - len(lstat("x")) + 1 - len(broken) - len(mkdirs[0])))
+    with ExitStack() as cleanup:
+        proc, session = open_session(ssh, cleanup, buffer=256 * 1024)
+        try:
+            session.client.sendall(filler + broken + mkdirs[0])
+            if delay:
+                time.sleep(delay)
+            session.client.sendall(mkdirs[1])
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # OpenSSH may already have left with the closed channel
+        # Only the LSTAT in front of the malformed request may be answered.
+        answered = []
+        while len(header := session.reader.read(4)) == 4:
+            length, = struct.unpack(">I", header)
+            reply = session.reader.read(length)
+            if len(reply) != length:
+                break
+            answered.append(struct.unpack_from(">I", reply, 1)[0])
+        if any(number != 100 for number in answered):
+            raise RuntimeError(f"SFTP answered after a malformed request: {answered}")
+        proc.wait(timeout=20)
+
+
+def check_framing(ssh, volume="RAM", attempts=20):
+    """A request that cannot be parsed closes the channel, and requests the
+    client pipelined behind it are not run.
+
+    The malformed request is framed correctly and parsing it reads all of
+    it, so the server consumes it and the MKDIR behind it stays queued in
+    the channel. sshd stops polling once the channel is closed, so later
+    data only reaches the SFTP server when its channel packet arrives in the
+    same socket read as the malformed request. Whether it does depends on
+    how OpenSSH cuts the stream into channel packets and how the server
+    reads it, so the check varies the burst's length and the pause before
+    the last MKDIR and repeats it; a server that runs requests after the
+    close leaves one of the directories behind."""
+    base = PurePosixPath("/", volume, "ssh-framing-" + uuid.uuid4().hex)
+    probes = []
+    for attempt in range(attempts):
+        pair = [base.with_name(f"{base.name}-{attempt}{side}") for side in "ab"]
+        probes += pair
+        framing_attempt(ssh, pair, (16384, 32768)[attempt % 2], (attempt // 2 % 2) * 0.001)
+    with ExitStack() as cleanup:
+        proc, session = open_session(ssh, cleanup)
+        found = []
+        for path in probes:
+            session.number += 1
+            reply = session.exchange(7, uint32(session.number) + string(path))  # LSTAT
+            if reply[0] != 101 or struct.unpack_from(">I", reply, 5)[0] != 2:
+                found.append(path)
+        session.client.shutdown(socket.SHUT_WR)
+        proc.wait(timeout=20)
+    for path in found:
+        subprocess.run([*ssh, f"Delete {volume}:{path.name} QUIET"],  # nosec B603
+                       check=False, timeout=30)
+    if found:
+        raise RuntimeError("SFTP ran requests pipelined behind a malformed one: " +
+                           ", ".join(str(path) for path in found))
+    print(f"SFTP closed the channel on a malformed request without running later requests"
+          f" ({attempts} attempts)", flush=True)
+
