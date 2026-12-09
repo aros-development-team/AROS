@@ -161,10 +161,13 @@ bug("[AllocSpriteData] Bitmap contents:\n");                    \
 
             /* Currently we don't support this */
             case SPRITEA_Attached:
-                return 0;
+                if (tag->ti_Data)
+                    return 0;
+                break;
 
             case SPRITEA_OldDataFormat:
-                have_OldDataFormat = TRUE;
+                have_OldDataFormat = (tag->ti_Data != 0);
+                break;
             }
         }
 
