@@ -46,7 +46,6 @@
 *       not share a checked error-reporting contract.
 *
 *   BUGS
-*       Aggregate stores a flag that neither sampling nor drawing uses.
 *       ManualRefresh does not dynamically add or remove the redraw
 *       notification installed during construction.
 *       Drawing assumes usable source arrays and scale divisors and can access
@@ -112,16 +111,18 @@
 *       MUIA_Graph_Aggregate
 *
 *   FUNCTION
-*       Store the aggregate-mode flag.
+*       Toggle the combined mean-value plot.
 *
 *   INPUTS
-*       Initialize, set; BOOL, default FALSE. No local getter.
+*       Initialize, set; BOOL. Default FALSE. No local getter.
 *
 *   NOTES
-*       Nonzero enables GRAPHF_AGGR and zero clears it. No code in the sampling
-*       or drawing paths consumes this flag. It does not sum or average the
-*       sources and does not alter displayed series. The setter comment
-*       describes an intention, not implemented aggregation.
+*       FALSE plots each source separately. TRUE plots one series whose
+*       sampled values are the integer arithmetic mean of the available
+*       source records at each time index. It does not sum measurements,
+*       alter source histories, or change the sampling callbacks. The
+*       combined series uses source zero's plot and fill pens. Toggling
+*       requests a redraw while the graph is shown.
 *
 */
 /****** Graph.mcc/MUIA_Graph_PeriodCeiling ************
@@ -642,11 +643,34 @@ IPTR Graph__ParseInfoText(Class *cl, Object *obj, char *infoTxt)
     return data->graph_ITHeight;
 }
 
-/* Read one source until aggregate mode is implemented separately. */
+/* The exact average, without overflowing IPTR while summing sources. */
 static IPTR Graph__SampleAt(struct Graph_DATA *data, IPTR sourceNo, IPTR index)
 {
-    struct Graph_SourceDATA *source = data->graph_Sources[sourceNo];
-    return source->gs_Entries ? source->gs_Entries[index] : 0;
+    IPTR value = 0, remaining = 0, i, count;
+
+    if (!(data->graph_Flags & GRAPHF_AGGR))
+    {
+        struct Graph_SourceDATA *source = data->graph_Sources[sourceNo];
+        return source->gs_Entries ? source->gs_Entries[index] : 0;
+    }
+    count = data->graph_SourceCount;
+    if (!count)
+        return 0;
+    for (i = 0; i < count; i++)
+    {
+        struct Graph_SourceDATA *source = data->graph_Sources[i];
+        IPTR sample = source->gs_Entries ? source->gs_Entries[index] : 0;
+        IPTR fraction = sample % count;
+        value += sample / count;
+        if (remaining >= count - fraction)
+        {
+            value++;
+            remaining -= count - fraction;
+        }
+        else
+            remaining += fraction;
+    }
+    return value;
 }
 
 /* Clamp first, then scale: width * raw_sample may overflow on i386. */
@@ -874,11 +898,12 @@ IPTR Graph__OM_SET(Class *cl, Object *obj, struct opSet *msg)
                 count++;
                 break;
 
-            /* Aggreagte mode plots the sum of source entries/no of sources */
+            /* Aggregate mode plots the mean of the available source values. */
             case MUIA_Graph_Aggregate:
                 data->graph_Flags &= ~GRAPHF_AGGR;
                 if (tag->ti_Data)
                     data->graph_Flags |= GRAPHF_AGGR;
+                redraw = TRUE;
                 count++;
                 break;
 
@@ -1258,7 +1283,7 @@ IPTR Graph__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
         start = valid - (IPTR)((double)width / pixelsPerSample) - 2;
     if (start > valid)
         start = 0;
-    sourceLimit = data->graph_SourceCount;
+    sourceLimit = (data->graph_Flags & GRAPHF_AGGR) ? 1 : data->graph_SourceCount;
 
     if (data->graph_Flags & GRAPHF_CLEAR)
     {
