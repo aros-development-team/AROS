@@ -1136,6 +1136,18 @@ test-activate-gadget-sanitize:
 
 .PHONY: test-activate-gadget test-activate-gadget-sanitize
 
+# String extension flags in gadget conversion and writeback.
+STRING_EXTEND_FLAG_ARGS ?=
+test: test-string-extend-flag
+
+test-string-extend-flag:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_string_extend_flag.py" --cc "$(CC)" $(STRING_EXTEND_FLAG_ARGS)
+
+test-string-extend-flag-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_string_extend_flag.py" --cc "$(CC)" --sanitize $(STRING_EXTEND_FLAG_ARGS)
+
+.PHONY: test-string-extend-flag test-string-extend-flag-sanitize
+
 BACKFILL_ARGS ?=
 test: test-backfill test-backfill-sanitize
 

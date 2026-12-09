@@ -5839,7 +5839,9 @@ static struct Gadget *gadgets_from_m68k(struct M68KEmuContext *ctx, ULONG mg, LO
                         si = NULL;
                     }
                     g->SpecialInfo = si;
-                    g->Activation &= ~GACT_STRINGEXTEND;        /* a 68k StringExtend is not translated */
+                    /* a 68k StringExtend is not translated: clear both bits that announce one */
+                    g->Flags &= ~GFLG_STRINGEXTEND;
+                    g->Activation &= ~GACT_STRINGEXTEND;
                     if (!si)
                         g->GadgetType = (g->GadgetType & ~GTYP_GTYPEMASK) | GTYP_BOOLGADGET;
                 }
