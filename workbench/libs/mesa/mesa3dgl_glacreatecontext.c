@@ -3,6 +3,7 @@
 */
 
 #include <aros/debug.h>
+#include <limits.h>
 
 #include "util/os_misc.h"
 #include "pipe/p_defines.h"
@@ -84,6 +85,19 @@ static inline const void *gallium_core_get_api(void) { return (const void *)0; }
 
         GLA_RastPort - ignored. Use GLA_Window.
 
+        Without GLA_Window, GLA_Screen and GLA_RastPort the context renders
+        offscreen, into a bitmap of GLA_Width by GLA_Height (1 by 1 by
+        default) it allocates as a friend of the default public screen's;
+        glASetRast moves it to a window or another offscreen size later.
+
+        GLA_ShareContext - a context whose textures, buffers, shaders and
+                     programs the new one shares. The new context uses that
+                     context's pipe screen, whatever its own target.
+
+        GLA_ShareScreen - a context whose pipe screen the new one uses
+                     without sharing its objects: drawables made for one
+                     (glACreateDrawable) can then be bound to the other.
+
         GLA_DoubleBuf - ignored. All rendering is always double buffered.
 
         GLA_RGBMode - ignored. All rendering is done in RGB. Indexed modes are
@@ -101,7 +115,8 @@ static inline const void *gallium_core_get_api(void) { return (const void *)0; }
         GLA_NoAccum - disables the accumulation buffer. Accumulation buffer is
                       enabled by default.
 
-        GLA_ContextProfile - GLA_PROFILE_COMPAT (default) or GLA_PROFILE_CORE.
+        GLA_ContextProfile - GLA_PROFILE_COMPAT (default), GLA_PROFILE_CORE,
+                     GLA_PROFILE_ES1, or GLA_PROFILE_ES2.
                      A core profile context can offer a newer OpenGL version
                      than a compatibility profile one.
 
@@ -109,18 +124,14 @@ static inline const void *gallium_core_get_api(void) { return (const void *)0; }
                      version the context must provide (a core profile one is
                      at least 3.2). Creation fails if it cannot be provided;
                      otherwise the highest available version is used.
+                     ES1 accepts 1.0/1.1 (default 1.0); ES2 accepts 2.0 or
+                     3.0-3.2 (default 2.0). These select native GLES APIs.
+                     Invalid profiles or GLES versions fail without falling
+                     back to desktop OpenGL.
 
         GLA_SwapInterval - 0 (default): glASwapBuffers() does not wait for
                      the display; 1: every swap waits until its frame is on
                      screen. See glASwapInterval().
-
-        GLA_ShareContext - a GLAContext whose textures, buffers, shaders and
-                     programs the new context shares. Framebuffer and vertex
-                     array objects stay private to a context. The caller must ensure
-                     both targets use the same display and Gallium driver.
-                     The driver is reused without checking the new target
-                     bitmap. The contexts may be
-                     destroyed in any order.
 
     RESULT
 
@@ -143,11 +154,65 @@ static inline const void *gallium_core_get_api(void) { return (const void *)0; }
             { TAG_DONE,                 0       }
     };
     struct pipe_screen * pscreen = NULL;
-    struct mesa3dgl_context * share = (struct mesa3dgl_context *)GetTagData(GLA_ShareContext, 0, tagList);
     struct st_context_attribs attribs = {0};
     enum st_context_error st_error = 0;
+    IPTR profile = GetTagData(GLA_ContextProfile, GLA_PROFILE_COMPAT, tagList);
+    struct mesa3dgl_context *share =
+        (struct mesa3dgl_context *)GetTagData(GLA_ShareContext, 0, tagList);
+    /* Sharing objects implies sharing their pipe screen; GLA_ShareScreen
+     * shares the screen only, so that drawables can pass between contexts. */
+    struct mesa3dgl_context *same_screen = share ? share :
+        (struct mesa3dgl_context *)GetTagData(GLA_ShareScreen, 0, tagList);
+    IPTR major, minor;
 
     D(bug("[MESA3DGL] %s()\n", __func__));
+
+    /* Validate before acquiring native resources. The ES2 state-tracker API
+     * covers both GLES 2 and GLES 3; it must never use a desktop GL profile. */
+    switch (profile)
+    {
+        case GLA_PROFILE_COMPAT:
+            attribs.profile = API_OPENGL_COMPAT;
+            major = GetTagData(GLA_ContextMajorVersion, 1, tagList);
+            minor = GetTagData(GLA_ContextMinorVersion, 0, tagList);
+            break;
+        case GLA_PROFILE_CORE:
+            attribs.profile = API_OPENGL_CORE;
+            major = GetTagData(GLA_ContextMajorVersion, 3, tagList);
+            minor = GetTagData(GLA_ContextMinorVersion, 2, tagList);
+            break;
+        case GLA_PROFILE_ES1:
+            attribs.profile = API_OPENGLES;
+            major = GetTagData(GLA_ContextMajorVersion, 1, tagList);
+            minor = GetTagData(GLA_ContextMinorVersion, 0, tagList);
+            if (major != 1 || minor > 1)
+                return NULL;
+            break;
+        case GLA_PROFILE_ES2:
+            attribs.profile = API_OPENGLES2;
+            major = GetTagData(GLA_ContextMajorVersion, 2, tagList);
+            minor = GetTagData(GLA_ContextMinorVersion, 0, tagList);
+            if (!((major == 2 && minor == 0) || (major == 3 && minor <= 2)))
+                return NULL;
+            break;
+        default:
+            return NULL;
+    }
+    /* Tag values have pointer width; reject unrepresentable/negative values
+     * before narrowing them to the state tracker's integer version fields. */
+    if (major > INT_MAX || minor > INT_MAX ||
+        (SIPTR)major < 1 || (SIPTR)minor < 0)
+        return NULL;
+
+    attribs.major = major;
+    attribs.minor = minor;
+    /* Preserve the existing desktop core minimum and desktop defaults. */
+    if (profile == GLA_PROFILE_CORE &&
+        (attribs.major < 3 || (attribs.major == 3 && attribs.minor < 2)))
+    {
+        attribs.major = 3;
+        attribs.minor = 2;
+    }
 
     if (!(ctx = (struct mesa3dgl_context *)AllocVec(sizeof(struct mesa3dgl_context), MEMF_PUBLIC | MEMF_CLEAR)))
     {
@@ -158,34 +223,24 @@ static inline const void *gallium_core_get_api(void) { return (const void *)0; }
 
     D(bug("[MESA3DGL] %s: ctx @ 0x%p\n", __func__, ctx));
 
-    MESA3DGLSelectRastPort(ctx, tagList);
-    if (!ctx->visible_rp)
+    if (!MESA3DGLPrepareTarget(&ctx->own, tagList))
     {
         bug("%s: ERROR - failed to select visible rastport\n", __func__);
         goto error_out;
     }
 
-    D(bug("[MESA3DGL] %s: visible_rp @ 0x%p\n", __func__, ctx->visible_rp));
-    pscreen_tags[0].ti_Data = (IPTR)ctx->visible_rp->BitMap;
+    D(bug("[MESA3DGL] %s: visible_rp @ 0x%p\n", __func__, ctx->own.visible_rp));
+    pscreen_tags[0].ti_Data = (IPTR)ctx->own.visible_rp->BitMap;
     D(bug("[MESA3DGL] %s:   _bmap @ 0x%p\n", __func__, pscreen_tags[0].ti_Data));
 
-    MESA3DGLStandardInit(ctx, tagList);
-
-    if (share)
+    if (same_screen)
     {
-        /* Objects can be shared only inside one pipe screen, so the new
-         * context uses the driver and the frontend screen of the other. */
-        if (!share->st || !share->stmanager || !share->screen_users)
-        {
-            bug("%s: ERROR - GLA_ShareContext is not a usable context\n", __func__);
-            goto error_out;
-        }
-        ctx->driver = share->driver;
-        ctx->stmanager = share->stmanager;
-        ctx->screen_users = share->screen_users;
-        Forbid();
-        (*ctx->screen_users)++;
-        Permit();
+        /* Objects and drawables live in a pipe screen: use the other one's. */
+        ctx->shared = same_screen->shared;
+        /* Contexts come and go on any core. */
+        __atomic_add_fetch(&ctx->shared->refs, 1, __ATOMIC_ACQ_REL);
+        ctx->driver = ctx->shared->driver;
+        ctx->stmanager = ctx->shared->stmanager;
     }
     else
     {
@@ -214,23 +269,19 @@ static inline const void *gallium_core_get_api(void) { return (const void *)0; }
         {
             bug("%s: ERROR - failed to create ST Manager\n", __func__);
             DestroyPipeScreen(ctx->driver, pscreen);
-#if (0)
-            DestroyPipe(ctx->driver);
-#endif
+            /* error_out releases the provider through ctx->driver. */
             goto error_out;
         }
-
-        if (!(ctx->screen_users = (ULONG *)AllocVec(sizeof(ULONG), MEMF_PUBLIC | MEMF_CLEAR)))
-        {
-            bug("%s: ERROR - failed to allocate the screen user count\n", __func__);
+        if (!(ctx->shared = AllocVec(sizeof(*ctx->shared), MEMF_PUBLIC | MEMF_CLEAR)))
             goto error_out;
-        }
-        *ctx->screen_users = 1;
+        ctx->shared->driver = ctx->driver;
+        ctx->shared->stmanager = ctx->stmanager;
+        ctx->shared->refs = 1;
     }
 
     D(bug("[MESA3DGL] %s: ST Manager @ 0x%p \n", __func__, ctx->stmanager));
 
-    if (!MESA3DGLFillVisual(&ctx->stvis, ctx->stmanager->screen, ctx->BitsPerPixel, tagList))
+    if (!MESA3DGLFillVisual(&ctx->stvis, ctx->stmanager->screen, ctx->own.BitsPerPixel, tagList))
     {
         bug("%s: ERROR -  failed to fill ST Visual\n", __func__);
         goto error_out;
@@ -238,23 +289,6 @@ static inline const void *gallium_core_get_api(void) { return (const void *)0; }
 
     ctx->swap_interval = GetTagData(GLA_SwapInterval, 0, tagList) ? 1 : 0;
 
-    if (GetTagData(GLA_ContextProfile, GLA_PROFILE_COMPAT, tagList) == GLA_PROFILE_CORE)
-    {
-        attribs.profile = API_OPENGL_CORE;
-        attribs.major = GetTagData(GLA_ContextMajorVersion, 3, tagList);
-        attribs.minor = GetTagData(GLA_ContextMinorVersion, 2, tagList);
-        if (attribs.major < 3 || (attribs.major == 3 && attribs.minor < 2))
-        {
-            attribs.major = 3;
-            attribs.minor = 2;
-        }
-    }
-    else
-    {
-        attribs.profile = API_OPENGL_COMPAT;
-        attribs.major = GetTagData(GLA_ContextMajorVersion, 1, tagList);
-        attribs.minor = GetTagData(GLA_ContextMinorVersion, 0, tagList);
-    }
     attribs.visual = ctx->stvis;
 
     /* driconf defaults (driinfo_gallium.h) - we have no driconf, so the
@@ -263,28 +297,48 @@ static inline const void *gallium_core_get_api(void) { return (const void *)0; }
      * test and gets pinned at GL 2.1. */
     attribs.options.allow_compressed_fallback = TRUE;
 
-    ctx->st = st_api_create_context(ctx->stmanager, &attribs, &st_error, share ? share->st : NULL);
+    ctx->st = st_api_create_context(ctx->stmanager, &attribs, &st_error,
+        share ? share->st : NULL);
     if (!ctx->st)
     {
         bug("%s: ERROR -  failed to create mesa state tracker context\n", __func__);
         goto error_out;
     }
-    /* for glAGetCurrentContext() */
-    ctx->st->frontend_context = ctx;
 
-    ctx->framebuffer = MESA3DGLNewFrameBuffer(ctx, &ctx->stvis);
+    ctx->own.framebuffer = MESA3DGLNewFrameBuffer(ctx, &ctx->stvis);
 
-    if (!ctx->framebuffer)
+    if (!ctx->own.framebuffer)
     {
         bug("%s: ERROR -  failed to create frame buffer\n", __func__);
         goto error_out;
     }
+    ctx->own.framebuffer->drawable = &ctx->own;
+    ctx->own.driver = ctx->driver;
+    ctx->own.shared = ctx->shared;
 
+    /* The state tracker is the current Mesa object; glAGetCurrentContext
+     * answers with its frontend owner, this context (codex's fix). */
+    ctx->st->frontend_context = ctx;
     return (GLAContext)ctx;
 
 error_out:
+    /* The tracker and framebuffer borrow the provider; unwind them first. */
     if (ctx->st) st_destroy_context(ctx->st);
-    MESA3DGLReleaseScreen(ctx);
+    if (ctx->own.framebuffer) MESA3DGLFreeFrameBuffer(ctx->own.framebuffer);
+    MESA3DGLFreeTarget(&ctx->own);
+    /* Exactly one of these releases the provider this context created:
+     * the last reference of a shared record (new or joined), a manager
+     * that never got a shared record, or a bare pipe without a manager.
+     * A joined shared record with other users releases nothing. */
+    if (ctx->shared && __atomic_sub_fetch(&ctx->shared->refs, 1, __ATOMIC_ACQ_REL) == 0)
+    {
+        MESA3DGLFreeStManager(ctx->driver, ctx->stmanager);
+        FreeVec(ctx->shared);
+    }
+    else if (!ctx->shared && ctx->stmanager)
+        MESA3DGLFreeStManager(ctx->driver, ctx->stmanager);
+    else if (!ctx->shared && ctx->driver)
+        DestroyPipe(ctx->driver);
     MESA3DGLFreeContext(ctx);
     return (GLAContext)NULL;
 }

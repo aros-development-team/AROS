@@ -17,7 +17,7 @@
 
     NAME */
 
-      void glASetRast(
+      BOOL glASetRast(
 
 /*  SYNOPSIS */
       GLAContext ctx,
@@ -38,7 +38,7 @@
 
     RESULT
 
-        None
+        TRUE if the new rendering target was attached.
  
     BUGS
 
@@ -59,19 +59,48 @@
             (GetTagData(GLA_Window, 0, tagList) != 0) ||
             (GetTagData(GLA_RastPort, 0, tagList) != 0))
         {
-            /* If there already is visible_rp, free it */
-            if (_ctx->visible_rp)
-                FreeRastPort(_ctx->visible_rp);
-            /* Do standard rast port selection */
-            HostGLSelectRastPort(_ctx, tagList);
+            struct Window *old_window = _ctx->window;
+            struct Screen *old_screen = _ctx->Screen;
+            struct RastPort *old_rp = _ctx->visible_rp;
 
-            /* Do standard initialization */
-            HostGLStandardInit(_ctx, tagList);
+            HostGLSelectRastPort(_ctx, tagList);
+            if (!_ctx->visible_rp || !HostGLStandardInit(_ctx, tagList))
+            {
+                _ctx->window = old_window;
+                _ctx->Screen = old_screen;
+                _ctx->visible_rp = old_rp;
+                return FALSE;
+            }
+            if (old_rp)
+                FreeRastPort(old_rp);
 
             /* TODO: what to do with visual and framebuffer, if BPP changes, we are in trouble */
 
             /* After the new render target has been attached, invoke framebuffer recalculation */
             HostGL_CheckAndUpdateBufferSize(_ctx);
+            return TRUE;
         }
     }
+    return FALSE;
+}
+
+/* HostGL only supports the rendering target attached to its context. */
+GLADrawable glACreateDrawable(GLAContext ctx, struct TagItem *tagList)
+{
+    (void)ctx;
+    (void)tagList;
+    return NULL;
+}
+
+void glADestroyDrawable(GLADrawable drawable)
+{
+    (void)drawable;
+}
+
+BOOL glAMakeCurrentDrawables(GLAContext ctx, GLADrawable draw, GLADrawable read)
+{
+    (void)ctx;
+    (void)draw;
+    (void)read;
+    return FALSE;
 }
