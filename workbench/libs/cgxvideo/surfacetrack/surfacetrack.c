@@ -257,6 +257,30 @@ static BOOL st_Recompute(struct SurfaceTrack *st, BOOL mayBlock)
 
         if (ok)
             AndRectRegion(work, &dest);
+
+        /*
+         * Never beyond the window's inner area as it is now. Inner is the
+         * rectangle the client's buffer was made for; when the window has
+         * shrunk since, that rectangle reaches over the new borders, which
+         * are visible ClipRects of the same layer. A colour-keyed plane gets
+         * the key stamped over all of Shape, and nothing paints the borders
+         * back. The window's size is read under the layer lock.
+         */
+        if (ok && st->Window)
+        {
+            struct Rectangle win;
+
+            if (st_WindowInnerRect(st->Window, 0, 0, 0, 0, &win))
+            {
+                win.MinX += bounds.MinX;
+                win.MinY += bounds.MinY;
+                win.MaxX += bounds.MinX;
+                win.MaxY += bounds.MinY;
+                AndRectRegion(work, &win);
+            }
+            else
+                ClearRegion(work);  /* no inner area left */
+        }
     }
 
     UnlockLayerRom(l);
