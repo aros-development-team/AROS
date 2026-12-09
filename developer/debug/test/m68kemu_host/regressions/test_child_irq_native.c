@@ -44,6 +44,17 @@ IPTR child_irq_wait_thunk(struct M68KEmuContext *ctx, void *cpu)
     return thunk_exec_Wait_m(ctx, cpu);
 }
 
+IPTR child_irq_delay_thunk(struct M68KEmuContext *ctx, void *cpu)
+{
+    return thunk_dos_Delay_m(ctx, cpu);
+}
+
+IPTR child_irq_waitblit_thunk(struct M68KEmuContext *ctx, void *cpu)
+{
+    blit_wait_idle(ctx);
+    return M68KEmu_GetD(cpu, 0);
+}
+
 /* The console fixture opens a request with no guest reply port or input handler. */
 static void *shadow_lookup(struct M68KEmuContext *ctx, ULONG addr) { return NULL; }
 static ULONG shadow_register(struct M68KEmuContext *ctx, ULONG addr, void *ptr, UWORD type) { return 0; }
