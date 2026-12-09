@@ -82,10 +82,10 @@ def extract_body(source, start, name, filename):
 
 KINDS = {'function': extract_function}
 
-PARTS = (('thunks.inc', 'm68kemu_thunks.c', ['thunk_dos_Lock', 'thunk_dos_UnLock', 'thunk_dos_CurrentDir', 'thunk_dos_SetProgramDir', 'thunk_dos_GetProgramDir', 'anchor_locks_retired', 'exall_control', 'thunk_dos_ExAll', 'thunk_dos_ExAllEnd']),
+PARTS = (('thunks.inc', 'm68kemu_thunks.c', ['thunk_dos_Lock', 'm68k_curdir_before_free', 'thunk_dos_UnLock', 'thunk_dos_CurrentDir', 'thunk_dos_SetProgramDir', 'thunk_dos_GetProgramDir', 'anchor_locks_retired', 'exall_control', 'thunk_dos_ExAll', 'thunk_dos_ExAllEnd']),
          ('gen.inc', 'm68kemu_thunks_gen.c', ['thunk_dos_DupLock', 'thunk_dos_ParentDir', 'thunk_dos_OpenFromLock', 'thunk_dos_AssignLock']),
          ('tasks.inc', 'm68kemu_tasks.c', ['m68k_home_done', 'm68k_main_home_borrowed', 'm68k_home_caller_set', 'm68k_home_caller_done', 'wbstartup_forget', 'm68k_wbstartup_reply', 'm68k_wbstartup_done']))
-OPTIONAL = {'anchor_locks_retired',
+OPTIONAL = {'anchor_locks_retired', 'm68k_curdir_before_free',
             'm68k_home_done', 'm68k_main_home_borrowed', 'm68k_home_caller_set', 'm68k_home_caller_done',
             'thunk_dos_SetProgramDir', 'thunk_dos_GetProgramDir'}   # absent before the change: the test then fails
 DEFINES = (('m68kemu_intern.h', ['M68KEMU_LOCK_OWNED', 'M68KEMU_LOCK_BORROWED']), ('m68kemu_thunks.c', ['SHADOW_EXALL']))

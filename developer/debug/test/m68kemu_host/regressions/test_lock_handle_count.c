@@ -54,7 +54,7 @@ struct AChain { struct AChain *an_Child; BPTR an_Lock; };
 struct AnchorPath { struct AChain *ap_Base; };
 struct DosList;
 struct DevProc { struct MsgPort *dvp_Port; BPTR dvp_Lock; ULONG dvp_Flags; struct DosList *dvp_DevNode; };
-struct M68KTaskState { BPTR home_borrowed; BPTR curdir_put; };   /* the second is read by the tree that records it */
+struct M68KTaskState { BPTR home_borrowed; BPTR curdir_put; BOOL process; };   /* the second is read by the tree that records it */
 struct Task { struct Node tc_Node; };
 struct Process { struct Task pr_Task; BPTR pr_CurrentDir; BPTR pr_HomeDir; ULONG pr_Flags; };
 struct TagItem { IPTR ti_Tag; IPTR ti_Data; };
@@ -110,12 +110,15 @@ struct M68KEmuContext
     ULONG num_handles;
     UBYTE handle_lock[M68KEMU_MAX_HANDLES];
     UWORD handle_owned[M68KEMU_MAX_HANDLES];   /* used by the tree that counts holds */
+    UBYTE handle_lent[M68KEMU_MAX_HANDLES];
     BOOL lock_refused_said;
     BOOL lock_read_refused_said;
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[4];
     UWORD num_shadows;
     APTR emu_task;
     BPTR home_kept;
+    BPTR curdir_kept;
+    struct Task *curdir_caller_task;
     struct M68KTaskState tasks[2];   /* slot 0 is the main task's */
     BOOL trace_calls, trace_end;
     LONG num_children;
@@ -356,7 +359,13 @@ static void dos_entry_end(struct Process *p)
 #include "defines.inc"
 #include "protos.inc"
 #include "child.inc"
+/* A lock a process of the program still uses keeps its slot when the
+   program frees its holds (m68kemu_tasks.c); test-process-curdir covers
+   that, here no slot is kept for it */
+static BOOL m68k_lock_in_use(struct M68KEmuContext *c, BPTR b, BOOL taken) { (void)c; (void)b; (void)taken; return FALSE; }
 #include "runtime.inc"
+static void m68k_process_curdir_selected(struct M68KEmuContext *ctx, struct Task *task, BPTR lock)
+{ (void)ctx; (void)task; (void)lock; }
 #include "thunks.inc"
 #include "gen.inc"
 #include "tasks.inc"
@@ -590,12 +599,17 @@ int main(void)
 
     /* Borrowed and then also the program's (a DupLock that the handler
        answers with the same lock): the slot becomes owned, as before, and
-       goes with the program's last hold */
+       with the program's last hold it is borrowed again, until its owner
+       takes it back */
     b = m68k_lock_borrowed(&ctx, obj_lock[OBJ_WB]);
     CHECK(call(thunk_dos_DupLock, b, 0) == b);
     CHECK(call(thunk_dos_DupLock, b, 0) == b);
-    release_all(b, OBJ_WB, 2);
+    call(thunk_dos_UnLock, b, 0);
+    call(thunk_dos_UnLock, b, 0);
+    CHECK(holders[OBJ_WB] == 0 && m68k_bptr_in(&ctx, b) == obj_lock[OBJ_WB]);
+    unlock_refused(b, "a borrowed lock");
     m68k_lock_retire(&ctx, obj_lock[OBJ_WB]);
+    CHECK(m68k_bptr_in(&ctx, b) == BNULL);
 
     /* File handles through the same table: each Open its own handle, Close
        frees exactly that one, as before */

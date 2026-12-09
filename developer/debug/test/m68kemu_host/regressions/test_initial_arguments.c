@@ -112,6 +112,8 @@ static void *shadow_lookup(struct M68KEmuContext *ctx,ULONG a) {
 static void m68k_task_stack(struct M68KEmuContext *ctx,ULONG a,struct Task *task) {(void)ctx;(void)a;(void)task;}
 static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG addr)
 { (void)ctx; (void)task; (void)addr; }
+static void m68k_process_curdir(struct M68KEmuContext *ctx, ULONG a, struct Task *task)
+{ (void)ctx; (void)a; (void)task; }
 #include "handles.inc"
 /* The guest pr_MsgPort bytes are checked by the process port regression. */
 static void m68k_process_port(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task)

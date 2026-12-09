@@ -493,6 +493,7 @@ ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task)
             m68k_write32(ctx, ctx->m68k_proc + 62, upper);
         }
         m68k_process_streams(ctx, ctx->m68k_proc, task);
+        m68k_process_curdir(ctx, ctx->m68k_proc, task);
         if (task->tc_Node.ln_Type == NT_PROCESS && !shadow_lookup(ctx, ctx->m68k_proc + M68K_PR_MSGPORT))
         {
             shadow_register(ctx, ctx->m68k_proc + M68K_PR_MSGPORT, &((struct Process *)task)->pr_MsgPort,
@@ -508,6 +509,7 @@ ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task)
             shadow_sync(ctx, layout, ctx->shadow_map[i].m68k_addr, task);
             m68k_task_stack(ctx, ctx->shadow_map[i].m68k_addr, task);
             m68k_process_streams(ctx, ctx->shadow_map[i].m68k_addr, task);
+            m68k_process_curdir(ctx, ctx->shadow_map[i].m68k_addr, task);
             return ctx->shadow_map[i].m68k_addr;
         }
     ULONG m68k = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_PROCESS, 0); /* m68k Process size */
@@ -537,6 +539,7 @@ ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task)
     shadow_sync(ctx, layout, m68k, task);
     m68k_task_stack(ctx, m68k, task);
     m68k_process_streams(ctx, m68k, task);
+    m68k_process_curdir(ctx, m68k, task);
     if (task->tc_Node.ln_Type == NT_PROCESS)
     {
         struct Process *proc = (struct Process *)task;
@@ -2721,6 +2724,31 @@ static IPTR thunk_dos_Lock(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)m68k_lock_out(ctx, Lock(name, type));
 }
 
+/* If the calling process is about to free the last owned hold of a lock it
+   installed via CurrentDir(), detach native and guest pr_CurrentDir to BNULL
+   first so pr_CurrentDir never dangles and DosEntry never double-frees.
+   Checks pr_CurrentDir before looking up task state with m68k_ts_find() so
+   foreign callers do not get a task state allocated as a side effect. */
+static void m68k_curdir_before_free(struct M68KEmuContext *ctx, BPTR l, ULONG v)
+{
+    struct Task *task;
+    struct M68KTaskState *ts;
+
+    if (l == BNULL || !m68k_lock_owned_last(ctx, v))
+        return;
+    task = FindTask(NULL);
+    if (!task || task->tc_Node.ln_Type != NT_PROCESS ||
+        ((struct Process *)task)->pr_CurrentDir != l)
+        return;
+    ts = m68k_ts_find(ctx, task);
+    if (ts && ts->curdir_put == l)
+    {
+        CurrentDir(BNULL);
+        ts->curdir_put = BNULL;
+        m68k_process_curdir_selected(ctx, task, BNULL);
+    }
+}
+
 /* -90: UnLock(D1=lock) */
 static IPTR thunk_dos_UnLock(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -2732,6 +2760,7 @@ static IPTR thunk_dos_UnLock(struct M68KEmuContext *ctx, void *cpu)
         m68k_lock_refused(ctx, THUNK_D(1), "UnLock");
         return 0;
     }
+    m68k_curdir_before_free(ctx, l, THUNK_D(1));
     UnLock(l);   /* every time: native DOS counts the holders of a lock it shares */
     m68k_lock_release(ctx, THUNK_D(1));
     return 0;
@@ -2843,19 +2872,26 @@ static IPTR thunk_dos_CurrentDir(struct M68KEmuContext *ctx, void *cpu)
         return 0;
     }
     {
+        struct Task *task = FindTask(NULL);
         struct M68KTaskState *ts = m68k_ts(ctx);   /* each process has its own current directory */
         BPTR old = CurrentDir(lock);
         BOOL put = old == ts->curdir_put;
+        BOOL kept = old && ctx->curdir_caller_task == task && old == ctx->curdir_kept;
 
+        m68k_process_curdir_selected(ctx, task, lock);
         if (old == lock)   /* putting in the one already in changes nothing */
-            return (IPTR)m68k_lock_current(ctx, old);
+            return (IPTR)m68k_lock_current_unchanged(ctx, old);
         ts->curdir_put = lock;
-        /* A directory the program put in is still counted in its handle. One
-           native DOS put in (the process's first, NP_CurrentDir) was counted
-           for nobody: it is the program's now, one hold more if the program
-           holds the same lock already (a handler that shares one lock
+        if (kept)
+            return (IPTR)m68k_lock_current_unchanged(ctx, old);
+        /* A directory the program put in is still counted in its handle; if
+           its slot is already gone (freed or taken elsewhere), hand back a
+           borrowed handle so UnLock(CurrentDir(x)) cannot double-free it.
+           One native DOS put in (the process's first, NP_CurrentDir) was
+           counted for nobody: it is the program's now, one hold more if the
+           program holds the same lock already (a handler that shares one lock
            structure between shared locks) */
-        return (IPTR)(old && !put ? m68k_lock_out(ctx, old) : m68k_lock_current(ctx, old));
+        return (IPTR)(old && !put ? m68k_lock_taken(ctx, old) : m68k_lock_current_unchanged(ctx, old));
     }
 }
 
@@ -2877,7 +2913,7 @@ static IPTR thunk_dos_SetProgramDir(struct M68KEmuContext *ctx, void *cpu)
     BOOL mine = arg_lock && v >= M68KEMU_HANDLE_BASE && v < M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4
                 && ctx->handles && i < ctx->num_handles && ctx->handle_lock[i] == M68KEMU_LOCK_OWNED;
     BPTR _ret = SetProgramDir(arg_lock);
-    ULONG r = (_ret && (_ret == ts->home_borrowed || _ret == arg_lock || _ret == ctx->home_kept)) ? m68k_bptr_out(ctx, _ret) : m68k_lock_out(ctx, _ret);   /* not given up: the mark it has stays */
+    ULONG r = (_ret && (_ret == ts->home_borrowed || _ret == arg_lock || _ret == ctx->home_kept)) ? m68k_bptr_out(ctx, _ret) : m68k_lock_taken(ctx, _ret);   /* not given up: the mark it has stays */
 
     if (mine && arg_lock != _ret && ctx->handle_owned[i] > 1)
         ctx->handle_owned[i]--;
@@ -4007,6 +4043,7 @@ static IPTR thunk_dos_DoPkt(struct M68KEmuContext *ctx, void *cpu)
             m68k_lock_refused(ctx, a1, "ACTION_FREE_LOCK");
             return DOSFALSE;
         }
+        m68k_curdir_before_free(ctx, l, a1);
         UnLock(l);
         m68k_lock_release(ctx, a1);   /* released as by UnLock */
         return DOSTRUE;

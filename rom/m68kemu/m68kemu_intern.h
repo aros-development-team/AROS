@@ -139,6 +139,7 @@ struct M68KTaskState
     UBYTE   cause_depth, cause_again;     /* ... and which were Caused again meanwhile */
     BPTR    home_borrowed;                /* this process's program directory, when SetProgramDir() installed a lock it did not own */
     BPTR    curdir_put;                   /* this process's current directory, when CurrentDir() put it in for the program: its hold is still counted in its handle */
+    BOOL    process;                      /* the program's main process or a child it started, until its end: m68k_lock_in_use() reads its directories */
 };
 
 /* A copy LoadSeg() or NewLoadSeg() made for the program: its entry (the
@@ -367,9 +368,16 @@ struct M68KEmuContext
        for two holders (a handler that shares one lock structure between
        shared locks and counts them), so the slot stays until the last */
     UWORD   handle_owned[M68KEMU_MAX_HANDLES];
+    /* An owned handle whose lock is also lent to the program (it was
+       borrowed when the program took its first hold, or its lender handed
+       it out again since): with the last owned hold it goes back to
+       borrowed, until the lender gives it back */
+    UBYTE   handle_lent[M68KEMU_MAX_HANDLES];
     BOOL    lock_refused_said;
     BOOL    lock_read_refused_said;   /* one refusal line for calls that read a lock */
     BPTR    home_kept;                /* run in the caller's process: the program directory the caller puts back and frees by its value */
+    BPTR    curdir_kept;              /* run in the caller's process: the caller's current directory, restored at exit and never owned by the program */
+    struct Task *curdir_caller_task;  /* run in the caller's process: the caller's native Task */
 
     /* Containment copies of ReadArgs() results, freed by FreeArgs() */
     #define M68KEMU_MAX_RDARGS 16
@@ -392,14 +400,16 @@ struct M68KEmuContext
     BOOL    running;
     LONG    exit_code;
     /* Shadow struct mapping: m68k addr <-> native ptr. The entry of a
-       Process also keeps what m68k_process_streams() last wrote into its
-       three stream fields: the native streams and the handles they had. */
+       Process also keeps what m68k_process_streams() and m68k_process_curdir()
+       last wrote into its stream and pr_CurrentDir fields. */
     #define M68KEMU_MAX_SHADOWS 1024
     struct {
         ULONG m68k_addr; void *native_ptr; UWORD type;
         UBYTE streams_valid;
         BPTR  stream_native[3];
         ULONG stream_handle[3];
+        UBYTE curdir_valid;
+        BPTR  curdir_native;
     } shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_shadows;
 
@@ -472,13 +482,17 @@ void  m68k_home_done(struct M68KEmuContext *ctx, BPTR foreign);
 BPTR  m68k_main_home_borrowed(struct M68KEmuContext *ctx);
 void  m68k_home_caller_set(struct M68KEmuContext *ctx, BPTR homeDir);
 void  m68k_home_caller_done(struct M68KEmuContext *ctx, BPTR homeDir);
+BOOL  m68k_lock_in_use(struct M68KEmuContext *ctx, BPTR b, BOOL taken);
+ULONG m68k_lock_taken(struct M68KEmuContext *ctx, BPTR b);
 BPTR  m68k_lock_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok);
 void  m68k_lock_release(struct M68KEmuContext *ctx, ULONG v);
+BOOL  m68k_lock_owned_last(struct M68KEmuContext *ctx, ULONG v);
 BPTR  m68k_lock_read(struct M68KEmuContext *ctx, ULONG v, BOOL *ok);
 BPTR  m68k_lock_current_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok);
 void  m68k_lock_refused(struct M68KEmuContext *ctx, ULONG v, const char *what);
 void  m68k_lock_read_refused(struct M68KEmuContext *ctx, ULONG v, const char *what);
 void  m68k_bptr_drop_native(struct M68KEmuContext *ctx, BPTR b);
+BOOL  m68k_lock_take_owned(struct M68KEmuContext *ctx, BPTR b);
 void  m68k_lock_native_freed(struct M68KEmuContext *ctx, BPTR b);
 /* m68kemu_tasks.c: the Workbench startup message in the program's layout, its reply */
 void  m68k_wbstartup_queue(struct M68KEmuContext *ctx);

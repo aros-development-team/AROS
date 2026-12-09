@@ -119,6 +119,8 @@ static void m68k_task_stack(struct M68KEmuContext *ctx, ULONG addr, struct Task 
 { (void)ctx; (void)addr; (void)task; }
 static void m68k_process_streams(struct M68KEmuContext *ctx, ULONG addr, struct Task *task)
 { (void)ctx; (void)addr; (void)task; }
+static void m68k_process_curdir(struct M68KEmuContext *ctx, ULONG addr, struct Task *task)
+{ (void)ctx; (void)addr; (void)task; }
 static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG addr)
 { (void)ctx; (void)task; (void)addr; }
 /* The guest pr_MsgPort bytes are checked by the process port regression. */
@@ -169,6 +171,11 @@ static void m68k_context_release(struct M68KEmuContext *ctx) { (void)ctx; abort(
 static void Forbid(void) { abort(); }
 static void Permit(void) { abort(); }
 static BPTR m68k_bptr_in(struct M68KEmuContext *ctx, ULONG v) { (void)ctx; (void)v; abort(); }
+static BPTR m68k_lock_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok) { (void)ctx; (void)v; (void)ok; abort(); }
+static BPTR m68k_lock_read(struct M68KEmuContext *ctx, ULONG v, BOOL *ok) { (void)ctx; (void)v; (void)ok; abort(); }
+static void m68k_lock_read_refused(struct M68KEmuContext *ctx, ULONG v, const char *what) { (void)ctx; (void)v; (void)what; abort(); }
+static BPTR DupLock(BPTR lock) { (void)lock; abort(); }
+static void UnLock(BPTR lock) { (void)lock; abort(); }
 static LONG GetSegListInfo(BPTR seg, struct TagItem *tags) { (void)seg; (void)tags; abort(); }
 static ULONG M68KEmu_LoadHunks(struct M68KEmuContext *ctx, BPTR seg) { (void)ctx; (void)seg; abort(); }
 static void M68KEmu_FreeHunks(struct M68KEmuContext *ctx, ULONG addr) { (void)ctx; (void)addr; abort(); }

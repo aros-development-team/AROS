@@ -189,6 +189,18 @@ test-process-streams-sanitize:
 
 .PHONY: test-process-streams test-process-streams-sanitize
 
+# Process pr_CurrentDir projection and CurrentDir() live sync: ordinary fixture in test, sanitizer optional.
+PROCESS_CURDIR_ARGS ?=
+test: test-process-curdir
+
+test-process-curdir:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_process_curdir.py" --cc "$(CC)" $(PROCESS_CURDIR_ARGS)
+
+test-process-curdir-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_process_curdir.py" --cc "$(CC)" --sanitize $(PROCESS_CURDIR_ARGS)
+
+.PHONY: test-process-curdir test-process-curdir-sanitize
+
 # DOS lock handle the program holds more than once (native DOS returned the same lock): both fixtures in test.
 LOCK_HANDLE_COUNT_ARGS ?=
 test: test-lock-handle-count test-lock-handle-count-sanitize
