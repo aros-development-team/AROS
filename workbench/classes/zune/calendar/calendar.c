@@ -337,8 +337,8 @@ static BOOL Calendar_NormalizeDate(struct ClockData *date)
 /*
  * Apply valid date tags and recompute weekday. Reject invalid complete
  * dates without changing state; component setters may cap an oversized
- * day. Reject calendar tags before forwarding to Notify, while
- * preserving unrelated tags.
+ * day. Filter rejected calendar tags in a private copy before
+ * forwarding to Notify; never modify caller-owned tags.
  */
 IPTR Calendar__OM_SET(Class *cl, Object *obj, struct opSet *msg)
 {
@@ -434,24 +434,43 @@ IPTR Calendar__OM_SET(Class *cl, Object *obj, struct opSet *msg)
         }
         else
         {
-            /* AROS Notify examines every forwarded tag, even on a rejected
-             * setter. Ignore only this atomic Calendar update; keep unrelated
-             * attributes for Area/Notify processing. */
-            tags = msg->ops_AttrList;
-            while ((tag = NextTagItem(&tags)) != NULL)
+            /* The caller owns ops_AttrList (and may reuse it). Notify must
+             * not see rejected Calendar tags, so filter a private copy. */
+            struct opSet forwarded = *msg;
+            struct TagItem *copy = CloneTagItems(msg->ops_AttrList);
+            struct TagItem empty[] = { { TAG_DONE, 0 } };
+            IPTR result;
+
+            if (copy)
             {
-                switch (tag->ti_Tag)
+                tags = copy;
+                while ((tag = NextTagItem(&tags)) != NULL)
                 {
-                    case MUIA_Calendar_Date:
-                    case MUIA_Calendar_Year:
-                    case MUIA_Calendar_Month:
-                    case MUIA_Calendar_Month0:
-                    case MUIA_Calendar_MonthDay:
-                    case MUIA_Calendar_MonthDay0:
-                        tag->ti_Tag = TAG_IGNORE;
-                        break;
+                    switch (tag->ti_Tag)
+                    {
+                        case MUIA_Calendar_Date:
+                        case MUIA_Calendar_Year:
+                        case MUIA_Calendar_Month:
+                        case MUIA_Calendar_Month0:
+                        case MUIA_Calendar_MonthDay:
+                        case MUIA_Calendar_MonthDay0:
+                            tag->ti_Tag = TAG_IGNORE;
+                            break;
+                    }
                 }
+                forwarded.ops_AttrList = copy;
             }
+            else
+            {
+                /* Allocation failure: forward no potentially rejected tag.
+                 * Unrelated attributes cannot be forwarded without a copy. */
+                forwarded.ops_AttrList = empty;
+            }
+
+            result = DoSuperMethodA(cl, obj, (Msg)&forwarded);
+            if (copy)
+                FreeTagItems(copy);
+            return result;
         }
     }
 
