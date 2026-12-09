@@ -75,6 +75,9 @@
     */
     struct PaletteExtra *pe = cm->PalExtra;
 
+    if (NULL == pe)
+        return -1;
+
     ObtainSemaphore(&pe->pe_Semaphore);
 
     /* pe_SharableColors is not the number of colors but the last color index! */
