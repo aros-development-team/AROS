@@ -26,6 +26,8 @@ import subprocess  # nosec B404 - the developer selects a compiler
 import sys
 import tempfile
 
+from run_lock_boundary import file_record
+
 CONF = {
     'asl': 'workbench/libs/asl/asl.conf',
     'commodities': 'workbench/libs/commodities/commodities.conf',
@@ -159,6 +161,7 @@ def compiled_check(args, output):
             raise ValueError('%s: %s not found' % (header, name))
         constants.append('#define %s %s' % (name, m[1]))
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
+    (output / 'file-record.inc').write_text(file_record(header))
     (output / 'handles.inc').write_text(
         function(header, 'm68k_to_host') +
         function(header, 'm68k_to_host_or_shadow') +

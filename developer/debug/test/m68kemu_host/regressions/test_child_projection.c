@@ -35,6 +35,7 @@ typedef const char *CONST_STRPTR;
 #define FALSE 0
 /* a BPTR is a plain pointer on every target but m68k (AROS_FAST_BPTR) */
 #define BADDR(x) ((APTR)(IPTR)(x))
+#define MKBADDR(x) ((BPTR)(IPTR)(x))
 #define BNULL ((BPTR)0)
 #ifndef __WORDSIZE
 #define __WORDSIZE (__SIZEOF_POINTER__ * 8)
@@ -46,6 +47,7 @@ typedef char seg_next_at_prefix[(offsetof(struct AROSSegment, seg_Next) == AROS_
 typedef char seg_size_before_next[(offsetof(struct AROSSegment, seg_Size) + sizeof(ULONG) == AROS_SEG_PREFIX) ? 1 : -1];
 typedef char seg_data_at_header[(offsetof(struct AROSSegment, seg_Data) == AROS_SEG_HEADER) ? 1 : -1];
 #include "constants.inc"
+#include "file-record.inc"
 /* struct HunkRelocGroup, the HUNKRELOC_* kinds, struct HunkRelocTable */
 #include "relocs.inc"
 struct Node { UBYTE ln_Type; };
@@ -54,9 +56,16 @@ struct MsgPort { int unused; };
 struct Process { struct Task pr_Task; BPTR pr_CLI; struct MsgPort pr_MsgPort; };
 struct TagItem { Tag ti_Tag; IPTR ti_Data; };
 struct M68KStructLayout { UWORD shadow_type; };
-struct M68KTaskState { BPTR home_borrowed; BOOL process; };
+struct M68KTaskState { BPTR home_borrowed; BOOL process; ULONG handler_port[2]; struct MsgPort *handler_native[2]; };
 struct M68KEmuContext {
     UBYTE *mem;
+    BPTR *handles;
+    ULONG num_handles;
+    UBYTE handle_lock[M68KEMU_MAX_HANDLES];
+    ULONG pc_ring[512];
+    ULONG pc_ring_pos;
+    BOOL fh_refused_said;
+    struct M68KFileHandle *files;
     ULONG mem_size, m68k_sysbase, m68k_argptr, m68k_proc, seg_start, entry_point;
     BOOL low_guard, shadow_full_logged, trace_calls, trace_end, faulted;
     APTR emu_task;
@@ -105,7 +114,8 @@ static unsigned vec_allocs, vec_bad_frees, vec_blocks;
 /* what CreateNewProc was asked for, one row for each native process made */
 static struct {
     IPTR entry, userdata, stack, seglist, exitcode, exitdata, freeseglist, freeseglist_values[4];
-    BOOL freeseglist_given;
+    BPTR input;
+    BOOL freeseglist_given, close_input;
     unsigned freeseglist_count;
     char name[40];
     BOOL terminated;
@@ -322,8 +332,9 @@ static void m68k_gil_release(struct M68KEmuContext *ctx)
     lock_owner = NULL;
 }
 
-static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task) { (void)ctx; (void)task; return NULL; }
-static struct M68KTaskState child_ts;
+static struct M68KTaskState parent_state, child_ts;
+static struct Task *state_owner;   /* the one task with a task state here: parent_state */
+static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task) { (void)ctx; return task && task == state_owner ? &parent_state : NULL; }
 static struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx) { (void)ctx; return &child_ts; }
 static void m68k_home_done(struct M68KEmuContext *ctx, BPTR foreign) { (void)ctx; (void)foreign; }
 static void m68k_ts_drop(struct M68KEmuContext *ctx) { (void)ctx; ++ts_drops; }
@@ -365,8 +376,13 @@ static struct Process *CreateNewProc(const struct TagItem *t)
     memset(p, 0, sizeof(*p));
     p->pr_Task.tc_Node.ln_Type = NT_PROCESS;
     memset(&made[creates], 0, sizeof(made[0]));
+    made[creates].close_input = TRUE;
     for (i = 0; i < 20 && t[i].ti_Tag != TAG_DONE; i++)
     {
+        if (t[i].ti_Tag == NP_Input)
+            made[creates].input = (BPTR)t[i].ti_Data;
+        if (t[i].ti_Tag == NP_CloseInput)
+            made[creates].close_input = t[i].ti_Data != 0;
         if (t[i].ti_Tag == NP_Entry)
             made[creates].entry = t[i].ti_Data;
         if (t[i].ti_Tag == NP_UserData)
@@ -438,8 +454,11 @@ static void host32(UBYTE *p, ULONG v)
     p[3] = (UBYTE)v;
 }
 
-/* The program's handle of the seglist is the one native BPTR it stands for;
-   no other value is translated here, and no stream either. */
+/* Keep the existing seglist witness. For stream cases call the actual
+   translator used by create_proc. */
+#define m68k_bptr_in actual_bptr_in
+#include "bptr-in.inc"
+#undef m68k_bptr_in
 static BPTR m68k_bptr_in(struct M68KEmuContext *ctx, ULONG v)
 {
     (void)ctx;
@@ -448,6 +467,8 @@ static BPTR m68k_bptr_in(struct M68KEmuContext *ctx, ULONG v)
         ++bptr_ins;
         return seg_record.seg;
     }
+    if (ctx->files || ctx->handles)
+        return actual_bptr_in(ctx, v);
     ++unexpected;
     return 0;
 }
@@ -1562,7 +1583,80 @@ static void test_loadseg_child(struct M68KEmuContext *ctx)
 }
 #endif
 
-int main(void)
+static void test_child_input(struct M68KEmuContext *ctx)
+{
+    BPTR native = UINT64_C(0x103005010);
+    ULONG guest = M68KEMU_HANDLE_BASE;
+
+    reset(ctx);
+    ctx->handles = &native;
+    ctx->num_handles = 1;
+    tags_begin();
+    tag(ctx, NP_Entry, ENTRY);
+    tag(ctx, NP_Input, guest);
+    tag(ctx, NP_CloseInput, FALSE);
+    tag(ctx, TAG_DONE, 0);
+    check(create(ctx) && made[0].input == native && !made[0].close_input,
+          "CreateNewProc forwards the native BPTR for a borrowed NP_Input");
+    (void)run_child(0);
+    ctx->handles = NULL;
+    ctx->num_handles = 0;
+}
+
+static void test_projected_input(struct M68KEmuContext *ctx)
+{
+    BPTR native = UINT64_C(0x103005010);
+    static BPTR unused_handle;
+
+    unused_handle = BNULL;
+    reset(ctx);
+    /* Force the real translator on both trees. Master interprets HEAP/4
+       as a containment pointer because it has no projected file record. */
+    ctx->handles = &unused_handle;
+#if HAS_PROJECTED_FILES
+    static struct M68KFileHandle file;
+
+    file = (struct M68KFileHandle){ .native = native, .guest = HEAP };
+    ctx->files = &file;
+#endif
+    tags_begin();
+    tag(ctx, NP_Entry, ENTRY);
+    tag(ctx, NP_Input, HEAP >> 2);
+    tag(ctx, NP_CloseInput, FALSE);
+    tag(ctx, TAG_DONE, 0);
+    check(create(ctx) && made[0].input == native && !made[0].close_input,
+          "CreateNewProc forwards the native BPTR for a projected NP_Input");
+    (void)run_child(0);
+    ctx->files = NULL;
+    ctx->handles = NULL;
+}
+
+/* Native gives a child its creator's pr_ConsoleTask and pr_FileSystemTask:
+   the child starts with the creator's remembered fh_Type ports too. */
+static void test_handler_pair(struct M68KEmuContext *ctx)
+{
+    static struct MsgPort console, filesys;
+
+    reset(ctx);
+    parent_state.handler_port[0] = 0x5000;
+    parent_state.handler_native[0] = &console;
+    parent_state.handler_port[1] = 0x5040;
+    parent_state.handler_native[1] = &filesys;
+    memset(&child_ts, 0, sizeof(child_ts));
+    state_owner = &root.pr_Task;
+    tags_begin();
+    tag(ctx, NP_Entry, ENTRY);
+    tag(ctx, TAG_DONE, 0);
+    check(create(ctx) != 0, "a child is created by a process that set fh_Type ports");
+    (void)run_child(0);
+    check(child_ts.handler_port[0] == 0x5000 && child_ts.handler_native[0] == &console &&
+          child_ts.handler_port[1] == 0x5040 && child_ts.handler_native[1] == &filesys,
+          "the child starts with its creator's console and file system pairs");
+    state_owner = NULL;
+    memset(&parent_state, 0, sizeof(parent_state));
+}
+
+int main(int argc, char **argv)
 {
     static struct M68KEmuContext ctx;
     unsigned i;
@@ -1571,16 +1665,26 @@ int main(void)
     ctx.mem = malloc(ctx.mem_size);
     assert(ctx.mem);
     active = &ctx;
-    test_creation(&ctx);
-    test_refusal(&ctx);
-    test_projection(&ctx);
-    test_seglist(&ctx);
-    test_cancelled_copy(&ctx);
-    test_owned_copy(&ctx);
-    test_duplicate_freeseglist(&ctx);
-#if HAS_GUEST_SEGLIST
-    test_loadseg_child(&ctx);
+    if (argc == 2 && !strcmp(argv[1], "--projected-input"))
+        test_projected_input(&ctx);
+    else
+    {
+        test_creation(&ctx);
+        test_child_input(&ctx);
+        test_handler_pair(&ctx);
+#if HAS_PROJECTED_FILES
+        test_projected_input(&ctx);
 #endif
+        test_refusal(&ctx);
+        test_projection(&ctx);
+        test_seglist(&ctx);
+        test_cancelled_copy(&ctx);
+        test_owned_copy(&ctx);
+        test_duplicate_freeseglist(&ctx);
+#if HAS_GUEST_SEGLIST
+        test_loadseg_child(&ctx);
+#endif
+    }
     for (i = 0; i < vec_blocks; i++)
     {
         if (vecs[i].live)

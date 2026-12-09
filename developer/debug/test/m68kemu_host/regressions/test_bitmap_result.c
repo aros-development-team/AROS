@@ -40,7 +40,10 @@ struct M68KFieldMap {
  const struct M68KStructLayout *sub_layout;
 };
 struct M68KStructLayout {const char *name;UWORD m68k_size,shadow_type;const struct M68KFieldMap *fields;};
+#include "file-record.inc"
+
 struct M68KEmuContext {
+    struct M68KFileHandle *files;
  UBYTE *mem;ULONG mem_size,bump;UWORD num_shadows;BOOL shadow_full_logged;
  struct {ULONG m68k_addr;void *native_ptr;UWORD type;UBYTE streams_valid;BPTR stream_native[3];ULONG stream_handle[3];} shadow_map[M68KEMU_MAX_SHADOWS];
  BPTR *handles;ULONG num_handles;UWORD num_libs;struct {ULONG m68k_addr;} libs[4];char program_name[32];

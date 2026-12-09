@@ -57,6 +57,7 @@ def prepare(source, output):
     create = selected('dos', 498)
     find = selected('exec', 294)
     constants += [f'#define API_CREATE_NEW_PROC {create}', f'#define API_FIND_TASK {find}']
+    constants.append(f'#define HAVE_FH_IN {int("m68k_fh_in(" in tasks.read_text())}')
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
     shutil.copyfile(emu / 'm68kemu_offsets.h', output / 'm68kemu_offsets.h')
 

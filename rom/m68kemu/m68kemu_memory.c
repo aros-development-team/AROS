@@ -168,6 +168,22 @@ void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
             ctx->anchors[i].native = NULL;
         }
     m68k_pens_cleanup(ctx);
+    /* Only the mapping records are context-owned. DOS manages stream
+       ownership independently and the entire guest heap is released below. */
+    while (ctx->files)
+    {
+        struct M68KFileHandle *file = ctx->files;
+
+        ctx->files = file->next;
+        FreeVec(file);
+    }
+    while (ctx->files_closed)
+    {
+        struct M68KFileHandle *file = ctx->files_closed;
+
+        ctx->files_closed = file->next;
+        FreeVec(file);
+    }
     if (ctx->handles) FreeVec(ctx->handles);
     m68k_boopsi_cleanup(ctx);
     m68k_bitmap_cleanup(ctx);

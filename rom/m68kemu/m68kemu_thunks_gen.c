@@ -1003,7 +1003,7 @@ static IPTR thunk_dos_DateStamp(struct M68KEmuContext *ctx, void *cpu)
 /* -204: WaitForChar(file=d1, timeout=d2) */
 static IPTR thunk_dos_WaitForChar(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR arg_file = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR arg_file = m68k_fh_in(ctx, THUNK_D(1), "WaitForChar");
     ULONG arg_timeout = THUNK_D(2);
     return (IPTR)WaitForChar(arg_file, arg_timeout);
 }
@@ -1019,14 +1019,14 @@ static IPTR thunk_dos_ParentDir(struct M68KEmuContext *ctx, void *cpu)
 /* -216: IsInteractive(file=d1) */
 static IPTR thunk_dos_IsInteractive(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR arg_file = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR arg_file = m68k_fh_in(ctx, THUNK_D(1), "IsInteractive");
     return (IPTR)IsInteractive(arg_file);
 }
 
 /* -264: AbortPkt(port=d1, pkt=d2) */
 static IPTR thunk_dos_AbortPkt(struct M68KEmuContext *ctx, void *cpu)
 {
-    struct MsgPort *arg_port = (struct MsgPort *)m68k_to_host_or_shadow(ctx, THUNK_D(1));
+    struct MsgPort *arg_port = m68k_port_in(ctx, THUNK_D(1));
     APTR arg_pkt = THUNK_DPTR(2);
     AbortPkt(arg_port, arg_pkt);
     return 0;
@@ -1035,7 +1035,7 @@ static IPTR thunk_dos_AbortPkt(struct M68KEmuContext *ctx, void *cpu)
 /* -270: LockRecord(fh=d1, offset=d2, length=d3, mode=d4, timeout=d5) */
 static IPTR thunk_dos_LockRecord(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR arg_fh = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR arg_fh = m68k_fh_in(ctx, THUNK_D(1), "LockRecord");
     ULONG arg_offset = THUNK_D(2);
     ULONG arg_length = THUNK_D(3);
     ULONG arg_mode = THUNK_D(4);
@@ -1054,7 +1054,7 @@ static IPTR thunk_dos_LockRecords(struct M68KEmuContext *ctx, void *cpu)
 /* -282: UnLockRecord(fh=d1, offset=d2, length=d3) */
 static IPTR thunk_dos_UnLockRecord(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR arg_fh = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR arg_fh = m68k_fh_in(ctx, THUNK_D(1), "UnLockRecord");
     ULONG arg_offset = THUNK_D(2);
     ULONG arg_length = THUNK_D(3);
     return (IPTR)UnLockRecord(arg_fh, arg_offset, arg_length);
@@ -1070,7 +1070,7 @@ static IPTR thunk_dos_UnLockRecords(struct M68KEmuContext *ctx, void *cpu)
 /* -294: SelectInput(fh=d1) */
 static IPTR thunk_dos_SelectInput(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR arg_fh = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR arg_fh = m68k_fh_in(ctx, THUNK_D(1), "SelectInput");
     BPTR _ret = SelectInput(arg_fh);
     return (IPTR)m68k_bptr_out(ctx, _ret);
 }
@@ -1078,7 +1078,7 @@ static IPTR thunk_dos_SelectInput(struct M68KEmuContext *ctx, void *cpu)
 /* -300: SelectOutput(fh=d1) */
 static IPTR thunk_dos_SelectOutput(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR arg_fh = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR arg_fh = m68k_fh_in(ctx, THUNK_D(1), "SelectOutput");
     BPTR _ret = SelectOutput(arg_fh);
     return (IPTR)m68k_bptr_out(ctx, _ret);
 }
@@ -1086,14 +1086,14 @@ static IPTR thunk_dos_SelectOutput(struct M68KEmuContext *ctx, void *cpu)
 /* -306: FGetC(file=d1) */
 static IPTR thunk_dos_FGetC(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR arg_file = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR arg_file = m68k_fh_in(ctx, THUNK_D(1), "FGetC");
     return (IPTR)FGetC(arg_file);
 }
 
 /* -312: FPutC(file=d1, character=d2) */
 static IPTR thunk_dos_FPutC(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR arg_file = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR arg_file = m68k_fh_in(ctx, THUNK_D(1), "FPutC");
     ULONG arg_character = THUNK_D(2);
     return (IPTR)FPutC(arg_file, arg_character);
 }
@@ -1101,7 +1101,7 @@ static IPTR thunk_dos_FPutC(struct M68KEmuContext *ctx, void *cpu)
 /* -318: UnGetC(file=d1, character=d2) */
 static IPTR thunk_dos_UnGetC(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR arg_file = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR arg_file = m68k_fh_in(ctx, THUNK_D(1), "UnGetC");
     ULONG arg_character = THUNK_D(2);
     return (IPTR)UnGetC(arg_file, arg_character);
 }
@@ -1109,7 +1109,7 @@ static IPTR thunk_dos_UnGetC(struct M68KEmuContext *ctx, void *cpu)
 /* -324: FRead(fh=d1, block=d2, blocklen=d3, number=d4) */
 static IPTR thunk_dos_FRead(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR arg_fh = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR arg_fh = m68k_fh_in(ctx, THUNK_D(1), "FRead");
     APTR arg_block = THUNK_DPTR(2);
     ULONG arg_blocklen = THUNK_D(3);
     ULONG arg_number = THUNK_D(4);
@@ -1119,7 +1119,7 @@ static IPTR thunk_dos_FRead(struct M68KEmuContext *ctx, void *cpu)
 /* -330: FWrite(fh=d1, block=d2, blocklen=d3, numblocks=d4) */
 static IPTR thunk_dos_FWrite(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR arg_fh = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR arg_fh = m68k_fh_in(ctx, THUNK_D(1), "FWrite");
     APTR arg_block = THUNK_DPTR(2);
     ULONG arg_blocklen = THUNK_D(3);
     ULONG arg_numblocks = THUNK_D(4);
@@ -1129,7 +1129,7 @@ static IPTR thunk_dos_FWrite(struct M68KEmuContext *ctx, void *cpu)
 /* -336: FGets(fh=d1, buf=d2, buflen=d3) */
 static IPTR thunk_dos_FGets(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR arg_fh = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR arg_fh = m68k_fh_in(ctx, THUNK_D(1), "FGets");
     CONST_STRPTR arg_buf = (CONST_STRPTR)m68k_to_host(ctx, THUNK_D(2));
     ULONG arg_buflen = THUNK_D(3);
     return (IPTR)FGets(arg_fh, arg_buf, arg_buflen);
@@ -1138,14 +1138,14 @@ static IPTR thunk_dos_FGets(struct M68KEmuContext *ctx, void *cpu)
 /* -360: Flush(file=d1) */
 static IPTR thunk_dos_Flush(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR arg_file = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR arg_file = m68k_fh_in(ctx, THUNK_D(1), "Flush");
     return (IPTR)Flush(arg_file);
 }
 
 /* -366: SetVBuf(file=d1, buff=d2, type=d3, size=d4) */
 static IPTR thunk_dos_SetVBuf(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR arg_file = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR arg_file = m68k_fh_in(ctx, THUNK_D(1), "SetVBuf");
     CONST_STRPTR arg_buff = (CONST_STRPTR)m68k_to_host(ctx, THUNK_D(2));
     ULONG arg_type = THUNK_D(3);
     ULONG arg_size = THUNK_D(4);
@@ -1155,7 +1155,7 @@ static IPTR thunk_dos_SetVBuf(struct M68KEmuContext *ctx, void *cpu)
 /* -372: DupLockFromFH(lock=d1) */
 static IPTR thunk_dos_DupLockFromFH(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR arg_lock = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR arg_lock = m68k_fh_in(ctx, THUNK_D(1), "DupLockFromFH");
     BPTR _ret = DupLockFromFH(arg_lock);
     return (IPTR)m68k_lock_out(ctx, _ret);
 }
@@ -1173,7 +1173,7 @@ static IPTR thunk_dos_OpenFromLock(struct M68KEmuContext *ctx, void *cpu)
 /* -384: ParentOfFH(fh=d1) */
 static IPTR thunk_dos_ParentOfFH(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR arg_fh = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR arg_fh = m68k_fh_in(ctx, THUNK_D(1), "ParentOfFH");
     BPTR _ret = ParentOfFH(arg_fh);
     return (IPTR)m68k_lock_out(ctx, _ret);
 }
@@ -1181,7 +1181,7 @@ static IPTR thunk_dos_ParentOfFH(struct M68KEmuContext *ctx, void *cpu)
 /* -390: ExamineFH(fh=d1, fib=d2) */
 static IPTR thunk_dos_ExamineFH(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR arg_fh = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR arg_fh = m68k_fh_in(ctx, THUNK_D(1), "ExamineFH");
     APTR arg_fib = THUNK_DPTR(2);
     return (IPTR)ExamineFH(arg_fh, arg_fib);
 }
@@ -1206,7 +1206,7 @@ static IPTR thunk_dos_NameFromLock(struct M68KEmuContext *ctx, void *cpu)
 /* -408: NameFromFH(fh=d1, buffer=d2, length=d3) */
 static IPTR thunk_dos_NameFromFH(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR arg_fh = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR arg_fh = m68k_fh_in(ctx, THUNK_D(1), "NameFromFH");
     CONST_STRPTR arg_buffer = (CONST_STRPTR)m68k_to_host(ctx, THUNK_D(2));
     ULONG arg_length = THUNK_D(3);
     return (IPTR)NameFromFH(arg_fh, arg_buffer, arg_length);
@@ -1234,7 +1234,7 @@ static IPTR thunk_dos_SameLock(struct M68KEmuContext *ctx, void *cpu)
 /* -426: SetMode(fh=d1, mode=d2) */
 static IPTR thunk_dos_SetMode(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR arg_fh = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR arg_fh = m68k_fh_in(ctx, THUNK_D(1), "SetMode");
     ULONG arg_mode = THUNK_D(2);
     return (IPTR)SetMode(arg_fh, arg_mode);
 }
@@ -1242,7 +1242,7 @@ static IPTR thunk_dos_SetMode(struct M68KEmuContext *ctx, void *cpu)
 /* -438: ReadLink(port=d1, lock=d2, path=d3, buffer=d4, size=d5) */
 static IPTR thunk_dos_ReadLink(struct M68KEmuContext *ctx, void *cpu)
 {
-    struct MsgPort *arg_port = (struct MsgPort *)m68k_to_host_or_shadow(ctx, THUNK_D(1));
+    struct MsgPort *arg_port = m68k_port_in(ctx, THUNK_D(1));
     BPTR arg_lock = m68k_bptr_in(ctx, THUNK_D(2));
     CONST_STRPTR arg_path = (CONST_STRPTR)m68k_to_host(ctx, THUNK_D(3));
     CONST_STRPTR arg_buffer = (CONST_STRPTR)m68k_to_host(ctx, THUNK_D(4));
@@ -1263,7 +1263,7 @@ static IPTR thunk_dos_MakeLink(struct M68KEmuContext *ctx, void *cpu)
 static IPTR thunk_dos_ChangeMode(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG arg_type = THUNK_D(1);
-    BPTR arg_object = m68k_bptr_in(ctx, THUNK_D(2));
+    BPTR arg_object = arg_type == CHANGE_FH ? m68k_fh_in(ctx, THUNK_D(2), "ChangeMode") : m68k_bptr_in(ctx, THUNK_D(2));
     ULONG arg_newmode = THUNK_D(3);
     return (IPTR)ChangeMode(arg_type, arg_object, arg_newmode);
 }
@@ -1271,7 +1271,7 @@ static IPTR thunk_dos_ChangeMode(struct M68KEmuContext *ctx, void *cpu)
 /* -456: SetFileSize(file=d1, offset=d2, mode=d3) */
 static IPTR thunk_dos_SetFileSize(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR arg_file = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR arg_file = m68k_fh_in(ctx, THUNK_D(1), "SetFileSize");
     ULONG arg_offset = THUNK_D(2);
     ULONG arg_mode = THUNK_D(3);
     return (IPTR)SetFileSize(arg_file, arg_offset, arg_mode);
@@ -1301,7 +1301,7 @@ static IPTR thunk_dos_ErrorReport(struct M68KEmuContext *ctx, void *cpu)
     ULONG arg_code = THUNK_D(1);
     ULONG arg_type = THUNK_D(2);
     ULONG arg_arg1 = THUNK_D(3);
-    struct MsgPort *arg_device = (struct MsgPort *)m68k_to_host_or_shadow(ctx, THUNK_D(4));
+    struct MsgPort *arg_device = m68k_port_in(ctx, THUNK_D(4));
     return (IPTR)ErrorReport(arg_code, arg_type, arg_arg1, arg_device);
 }
 
@@ -1331,7 +1331,7 @@ static IPTR thunk_dos_GetConsoleTask(struct M68KEmuContext *ctx, void *cpu)
 /* -516: SetConsoleTask(handler=d1) */
 static IPTR thunk_dos_SetConsoleTask(struct M68KEmuContext *ctx, void *cpu)
 {
-    struct MsgPort *arg_handler = (struct MsgPort *)m68k_to_host_or_shadow(ctx, THUNK_D(1));
+    struct MsgPort *arg_handler = m68k_port_in(ctx, THUNK_D(1));
     void *_ret = (void *)SetConsoleTask(arg_handler);
     if (!_ret) return 0;
     return shadow_create_by_name(ctx, "MsgPort", _ret);
@@ -1348,7 +1348,7 @@ static IPTR thunk_dos_GetFileSysTask(struct M68KEmuContext *ctx, void *cpu)
 /* -528: SetFileSysTask(task=d1) */
 static IPTR thunk_dos_SetFileSysTask(struct M68KEmuContext *ctx, void *cpu)
 {
-    struct MsgPort *arg_task = (struct MsgPort *)m68k_to_host_or_shadow(ctx, THUNK_D(1));
+    struct MsgPort *arg_task = m68k_port_in(ctx, THUNK_D(1));
     void *_ret = (void *)SetFileSysTask(arg_task);
     if (!_ret) return 0;
     return shadow_create_by_name(ctx, "MsgPort", _ret);
@@ -2046,7 +2046,7 @@ static IPTR thunk_exec_FreeTrap(struct M68KEmuContext *ctx, void *cpu)
 /* -366: PutMsg(port=a0, message=a1) */
 static IPTR thunk_exec_PutMsg(struct M68KEmuContext *ctx, void *cpu)
 {
-    struct MsgPort *arg_port = (struct MsgPort *)m68k_to_host_or_shadow(ctx, THUNK_A(0));
+    struct MsgPort *arg_port = m68k_port_in(ctx, THUNK_A(0));
     APTR arg_message = THUNK_PTR(1);
     PutMsg(arg_port, arg_message);
     return 0;
@@ -2284,7 +2284,7 @@ static IPTR thunk_exec_CacheControl(struct M68KEmuContext *ctx, void *cpu)
 /* -654: CreateIORequest(ioReplyPort=a0, size=d0) */
 static IPTR thunk_exec_CreateIORequest(struct M68KEmuContext *ctx, void *cpu)
 {
-    struct MsgPort *arg_ioReplyPort = (struct MsgPort *)m68k_to_host_or_shadow(ctx, THUNK_A(0));
+    struct MsgPort *arg_ioReplyPort = m68k_port_in(ctx, THUNK_A(0));
     ULONG arg_size = THUNK_D(0);
     void *_ret = (void *)CreateIORequest(arg_ioReplyPort, arg_size);
     if (!_ret) return 0;
@@ -2753,7 +2753,7 @@ static IPTR thunk_gadtools_LayoutMenusA(struct M68KEmuContext *ctx, void *cpu)
 /* -72: GT_GetIMsg(intuiport=a0) */
 static IPTR thunk_gadtools_GT_GetIMsg(struct M68KEmuContext *ctx, void *cpu)
 {
-    struct MsgPort *arg_intuiport = (struct MsgPort *)m68k_to_host_or_shadow(ctx, THUNK_A(0));
+    struct MsgPort *arg_intuiport = m68k_port_in(ctx, THUNK_A(0));
     void *_ret = (void *)GT_GetIMsg(arg_intuiport);
     if (!_ret) return 0;
     return shadow_create_by_name(ctx, "IntuiMessage", _ret);

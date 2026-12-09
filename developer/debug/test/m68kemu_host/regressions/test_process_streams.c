@@ -38,8 +38,12 @@ struct Process {
 struct TagItem { Tag ti_Tag; IPTR ti_Data; };
 struct M68KEmuLibBase { unsigned unused; };
 struct M68KStructLayout { UWORD shadow_type; };
+#include "file-record.inc"
+
 struct M68KEmuContext {
+    struct M68KFileHandle *files;
     UBYTE mem[16384]; ULONG bump,m68k_proc,seg_start,m68k_argptr,stack_top,stack_bottom;
+    ULONG pc_ring[512]; ULONG pc_ring_pos; BOOL fh_refused_said;
     struct Task *emu_task;
     unsigned num_shadows; BOOL shadow_full_logged;
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE streams_valid; BPTR stream_native[3]; ULONG stream_handle[3]; } shadow_map[M68KEMU_MAX_SHADOWS];
@@ -127,6 +131,7 @@ static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task,
 { (void)ctx; (void)task; (void)addr; }
 static void m68k_process_curdir(struct M68KEmuContext *ctx, ULONG a, struct Task *task)
 { (void)ctx; (void)a; (void)task; }
+/* This fixture supplies only borrowed native streams. */
 #include "handles.inc"
 /* The guest pr_MsgPort bytes are checked by the process port regression. */
 static void m68k_process_port(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task)

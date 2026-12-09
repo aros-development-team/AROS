@@ -143,6 +143,14 @@ def _check_sources(root, gil_type):
                 raise ValueError(what)
 
 
+def file_record(header):
+    """Declaration for fixtures that extract the common BPTR translator."""
+    source = header.read_text(encoding='latin1')
+    if 'struct M68KFileHandle\n' in source:
+        return extract_struct(source, 'M68KFileHandle', header.name)
+    return 'struct M68KFileHandle;\n'
+
+
 def _extract(root, output):
     """Write the fixture includes and return optional-code availability and GIL type."""
     filename = 'm68kemu_intern.h'
@@ -164,6 +172,7 @@ def _extract(root, output):
     runtime = located(source, start, last, filename)
     runtime += extract_body(source, last, 'm68k_bptr_drop', filename)
     (output / 'runtime.inc').write_text(runtime, encoding='latin-1')
+    (output / 'file-record.inc').write_text(file_record(root / 'm68kemu_intern.h'))
 
     have = True
     for inc, filename, names in PARTS:

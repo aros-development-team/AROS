@@ -314,6 +314,23 @@ void m68k_delay_ticks(struct M68KEmuContext *ctx, ULONG ticks)
         DeleteIORequest((struct IORequest *)req);
 }
 
+/* whether a process of the program has this fh_Type port as its console
+   or file system port (dos_handler_set()) */
+BOOL m68k_port_remembered(struct M68KEmuContext *ctx, ULONG port)
+{
+    struct M68KTaskState *ts;
+    BOOL found = ctx->orphan.handler_port[0] == port || ctx->orphan.handler_port[1] == port;
+
+    for (int i = 0; i < M68KEMU_MAX_TASKS && !found; i++)
+        found = ctx->tasks[i].handler_port[0] == port || ctx->tasks[i].handler_port[1] == port;
+    Forbid();
+    ForeachNode(&ctx->more_tasks, ts)
+        if (!found && (ts->handler_port[0] == port || ts->handler_port[1] == port))
+            found = TRUE;
+    Permit();
+    return found;
+}
+
 /* this task is done with the program: its CPUs and timers go */
 void m68k_ts_drop(struct M68KEmuContext *ctx)
 {
@@ -330,6 +347,7 @@ void m68k_ts_drop(struct M68KEmuContext *ctx)
     M68KEmu_FreeNestCpus(ctx, ts);
     for (int i = 0; i < ts->nstash; i++)
         FreeVec(ts->stash[i]);
+    memset(ts->handler_port, 0, sizeof(ts->handler_port));   /* its ports may go to a new Open() */
     ts->task = NULL;
     if ((IPTR)ts < (IPTR)ctx->tasks || (IPTR)ts >= (IPTR)(ctx->tasks + M68KEMU_MAX_TASKS))
     {
@@ -1182,6 +1200,105 @@ void m68k_deliver(struct M68KEmuContext *ctx, ULONG mport, ULONG mmsg, UBYTE typ
     }
 }
 
+static BOOL fh_reply_port_valid(struct M68KEmuContext *ctx, ULONG port, ULONG msg)
+{
+    ULONG pred;
+
+    if (m68k_fh_port(ctx, port) || (port & 1) ||
+        !m68k_in_mem(ctx, port, M68K_SIZEOF_MSGPORT) ||
+        m68k_guest_write_guarded(ctx, port, M68K_SIZEOF_MSGPORT))
+        return FALSE;
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == port)
+        {
+            const struct M68KStructLayout *layout = shadow_find_layout("MsgPort");
+
+            return ctx->shadow_map[i].native_ptr &&
+                (ctx->shadow_map[i].type == 4 ||    /* Intuition UserPort */
+                 (layout && ctx->shadow_map[i].type == layout->shadow_type));
+        }
+    pred = m68k_read32(ctx, port + MP_LIST + 8);
+    return pred != msg && !(pred & 1) && m68k_in_mem(ctx, pred, 4) &&
+           m68k_write_allowed(ctx, pred) &&
+        m68k_read32(ctx, pred) == port + MP_LIST + 4;
+}
+
+/* The caller owns the packet, buffer and reply port until it receives the
+   message again. Native I/O completes on this task, with the other 68k
+   tasks free to run meanwhile. */
+BOOL m68k_fh_putmsg(struct M68KEmuContext *ctx, ULONG port, ULONG msg)
+{
+    struct M68KFileHandle *file = m68k_fh_port(ctx, port);
+    ULONG packet, reply, token, arg2;
+    LONG action, arg3, res1 = -1, res2;
+    BOOL transfer;
+
+    if (!file)
+        return FALSE;
+    if ((msg & 1) || !m68k_in_mem(ctx, msg, M68K_SIZEOF_MESSAGE) ||
+        m68k_guest_write_guarded(ctx, msg, M68K_SIZEOF_MESSAGE))
+        return TRUE;
+    packet = m68k_read32(ctx, msg + 10);   /* mn_Node.ln_Name */
+    if ((packet & 1) || !m68k_in_mem(ctx, packet, M68K_SIZEOF_DOSPACKET) ||
+        m68k_guest_write_guarded(ctx, packet, M68K_SIZEOF_DOSPACKET) ||
+        (packet < msg + M68K_SIZEOF_MESSAGE && msg < packet + M68K_SIZEOF_DOSPACKET) ||
+        m68k_read32(ctx, packet + M68K_DP_LINK) != msg)
+        return TRUE;
+    reply = m68k_read32(ctx, packet + M68K_DP_PORT);
+    if (!fh_reply_port_valid(ctx, reply, msg))
+        return TRUE;
+
+    action = (LONG)m68k_read32(ctx, packet + M68K_DP_TYPE);
+    token = m68k_read32(ctx, packet + M68K_DP_ARG1);
+    arg2 = m68k_read32(ctx, packet + M68K_DP_ARG2);
+    arg3 = (LONG)m68k_read32(ctx, packet + M68K_DP_ARG3);
+    transfer = action == ACTION_READ || action == ACTION_WRITE;
+
+    if (!transfer && action != ACTION_SEEK && action != ACTION_SET_FILE_SIZE)
+    {
+        res1 = DOSFALSE;
+        res2 = ERROR_ACTION_NOT_KNOWN;
+    }
+    else if (!file->native || file->token != token)
+        res2 = ERROR_INVALID_LOCK;
+    else if (file->busy)
+        res2 = ERROR_OBJECT_IN_USE;
+    else if (transfer && (arg3 < 0 ||
+             (arg3 && (!m68k_in_mem(ctx, arg2, arg3) ||
+                       (action == ACTION_READ && m68k_guest_write_guarded(ctx, arg2, arg3))))))
+        res2 = ERROR_BAD_NUMBER;
+    else if (transfer && !arg3)
+        res1 = res2 = 0;
+    else
+    {
+        LONG saved_err = IoErr();
+        BPTR native = file->native;
+
+        file->busy = TRUE;
+        m68k_gil_release(ctx);
+        SetIoErr(0);
+        switch (action)
+        {
+        case ACTION_READ:  res1 = Read(native, ctx->mem + arg2, arg3); break;
+        case ACTION_WRITE: res1 = Write(native, ctx->mem + arg2, arg3); break;
+        case ACTION_SEEK:  res1 = Seek(native, (LONG)arg2, arg3); break;
+        case ACTION_SET_FILE_SIZE:
+            res1 = SetFileSize(native, (LONG)arg2, arg3);
+            break;
+        }
+        res2 = IoErr();
+        SetIoErr(saved_err);
+        m68k_gil_obtain(ctx);
+        file->busy = FALSE;
+    }
+    m68k_write32(ctx, packet + M68K_DP_RES1, (ULONG)res1);
+    m68k_write32(ctx, packet + M68K_DP_RES2, (ULONG)res2);
+    m68k_write32(ctx, packet + M68K_DP_PORT, port);
+    if (fh_reply_port_valid(ctx, reply, msg))
+        m68k_deliver(ctx, reply, msg, NT_REPLYMSG);
+    return TRUE;
+}
+
 /* a native message from a native port: the program's own, if it came in a carrier */
 ULONG m68k_msg_from_native(struct M68KEmuContext *ctx, struct Message *m)
 {
@@ -1500,6 +1617,8 @@ struct M68KChild
     ULONG copy;         /* a seglist copied for this child that it gives back at its end, or 0 */
     struct M68KGuestSeg seg;   /* a LoadSeg() copy it took with NP_FreeSeglist, given back at its end by its record */
     struct Task *parent;
+    ULONG handler_port[2];              /* the creator's pair (M68KTaskState), which native copies with pr_ConsoleTask and pr_FileSystemTask */
+    struct MsgPort *handler_native[2];
 };
 
 static LONG child_entry(void)
@@ -1516,7 +1635,14 @@ static LONG child_entry(void)
        here then; the child only gives back what was made for it. */
     if (ch->entry)
     {
-        m68k_ts(ctx)->process = TRUE;
+        struct M68KTaskState *ts = m68k_ts(ctx);
+
+        ts->process = TRUE;
+        for (int i = 0; i < 2; i++)
+        {
+            ts->handler_port[i] = ch->handler_port[i];
+            ts->handler_native[i] = ch->handler_native[i];
+        }
         m68k_process_of(ctx, &me->pr_Task);
         regs[14] = ctx->m68k_sysbase;              /* A6 */
         rc = (LONG)M68KEmu_RunTask(ctx, ch->entry, ch->stack + ch->stacksize, regs);
@@ -1686,7 +1812,7 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
         case NP_Input:
         case NP_Output:
         case NP_Error:
-            t[n].ti_Tag = tag; t[n++].ti_Data = (IPTR)m68k_bptr_in(ctx, data);
+            t[n].ti_Tag = tag; t[n++].ti_Data = (IPTR)m68k_fh_in(ctx, data, "CreateNewProc");
             break;
         case NP_CurrentDir:
         case NP_HomeDir:
@@ -1833,6 +1959,17 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
         return 0;
     }
     ch->parent = FindTask(NULL);
+    {
+        /* native gives the child its creator's pr_ConsoleTask and
+           pr_FileSystemTask (NP_ConsoleTask is not passed on) */
+        struct M68KTaskState *pts = m68k_ts_find(ctx, ch->parent);
+
+        for (int i = 0; pts && i < 2; i++)
+        {
+            ch->handler_port[i] = pts->handler_port[i];
+            ch->handler_native[i] = pts->handler_native[i];
+        }
+    }
     t[n].ti_Tag = NP_Entry;     t[n++].ti_Data = (IPTR)child_entry;
     t[n].ti_Tag = NP_UserData;  t[n++].ti_Data = (IPTR)ch;
     t[n].ti_Tag = NP_StackSize; t[n++].ti_Data = 65536;

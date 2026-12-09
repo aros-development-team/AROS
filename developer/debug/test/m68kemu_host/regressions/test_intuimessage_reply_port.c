@@ -144,6 +144,7 @@ static void PutMsg(struct MsgPort *p, struct Message *m) { put_port = p; put_msg
 static void m68k_deliver(struct M68KEmuContext *ctx, ULONG port, ULONG msg, UBYTE type) { (void)ctx; (void)port; (void)msg; (void)type; m68k_puts++; }
 static void m68k_reply(struct M68KEmuContext *ctx, ULONG m) { (void)ctx; (void)m; }
 static BOOL m68k_wbstartup_reply(struct M68KEmuContext *ctx, ULONG m) { (void)ctx; (void)m; return FALSE; }
+static BOOL m68k_fh_putmsg(struct M68KEmuContext *ctx, ULONG port, ULONG m) { (void)ctx; (void)port; (void)m; return FALSE; }
 
 /* the parts of the IntuiMessage copy that are not under test */
 static void requester_end_on_gadgetup(struct M68KEmuContext *ctx, struct IntuiMessage *imsg) { (void)ctx; (void)imsg; }

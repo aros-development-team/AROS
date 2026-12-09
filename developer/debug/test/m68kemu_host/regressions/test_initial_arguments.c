@@ -39,7 +39,10 @@ struct Process {
 struct TagItem { Tag ti_Tag; IPTR ti_Data; };
 struct M68KEmuLibBase { unsigned unused; };
 struct M68KStructLayout { UWORD shadow_type; };
+#include "file-record.inc"
+
 struct M68KEmuContext {
+    struct M68KFileHandle *files;
     UBYTE mem[16384]; ULONG bump,m68k_proc,seg_start,m68k_argptr;
     struct Task *emu_task;
     unsigned num_shadows;

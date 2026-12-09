@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Exercise stale FileHandle BPTR handling across DOS thunks and packet paths."""
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+# Author: Michele Dipace (@kaffeine1)
+
+import argparse
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess  # nosec B404 - the developer selects a compiler
+import tempfile
+
+from run_exec_ports import function
+from run_lock_boundary import extract_define, extract_struct, file_record
+
+
+def run(args, output):
+    root = args.source_root
+    bridge = root / 'rom/m68kemu'
+    header, runtime, tasks, tags, thunks, generated = (
+        bridge / name for name in ('m68kemu_intern.h', 'm68kemu_runtime.c',
+                                   'm68kemu_tasks.c', 'm68kemu_tags.c',
+                                   'm68kemu_thunks.c', 'm68kemu_thunks_gen.c'))
+    offsets = bridge / 'm68kemu_offsets.h'
+    shadow = bridge / 'm68kemu_shadow.c'
+    utility = root / 'compiler/include/utility/tagitem.h'
+    dos = root / 'compiler/include/dos'
+    runtime_text = runtime.read_text()
+    has_fh_in = 'BPTR m68k_fh_in(' in runtime_text
+    file_ports = 'struct MsgPort *m68k_port_in(' in runtime_text
+
+    constants = (
+        (header, ('M68KEMU_HANDLE_BASE', 'M68KEMU_MAX_HANDLES',
+                  'M68KEMU_LOCK_OWNED', 'M68KEMU_LOCK_BORROWED',
+                  'M68KEMU_HEAP_BASE')),
+        (tasks, ('LN_TYPE', 'MP_FLAGS', 'MP_SIGBIT', 'MP_SIGTASK', 'MP_LIST')),
+        (utility, ('TAG_DONE', 'TAG_IGNORE', 'TAG_MORE', 'TAG_SKIP', 'TAG_USER')),
+        (dos / 'dostags.h', ('NP_Dummy', 'NP_Seglist', 'NP_FreeSeglist',
+                             'NP_Entry', 'NP_Input', 'NP_Output',
+                             'NP_CloseInput', 'NP_CloseOutput', 'NP_Error',
+                             'NP_CloseError', 'NP_CurrentDir', 'NP_StackSize',
+                             'NP_Name', 'NP_Priority', 'NP_HomeDir', 'NP_Cli',
+                             'NP_WindowPtr', 'NP_ExitCode', 'NP_ExitData',
+                             'NP_UserData', 'NP_ConsoleTask', 'SYS_Dummy', 'SYS_Input',
+                             'SYS_Output', 'SYS_Error', 'SYS_ScriptInput',
+                             'SYS_CliNumPtr', 'SYS_DupStream')),
+        (dos / 'dos.h', ('DOSFALSE', 'DOSTRUE', 'CHANGE_LOCK', 'CHANGE_FH',
+                         'DOS_FIB', 'ERROR_ACTION_NOT_KNOWN', 'ERROR_BAD_NUMBER',
+                         'ERROR_INVALID_LOCK', 'ERROR_NO_FREE_STORE',
+                         'ERROR_OBJECT_IN_USE')),
+        (dos / 'dosextens.h', ('ACTION_READ', 'ACTION_WRITE', 'ACTION_SEEK',
+                               'ACTION_SET_FILE_SIZE', 'ACTION_END')),
+        (offsets, ('M68K_SIZEOF_MSGPORT', 'M68K_SIZEOF_MESSAGE',
+                   'M68K_SIZEOF_DOSPACKET', 'M68K_SIZEOF_FILEHANDLE',
+                   'M68K_FH_PORT', 'M68K_FH_TYPE', 'M68K_FH_ARG1',
+                   'M68K_DP_LINK', 'M68K_DP_PORT', 'M68K_DP_TYPE',
+                   'M68K_DP_RES1', 'M68K_DP_RES2', 'M68K_DP_ARG1',
+                   'M68K_DP_ARG2', 'M68K_DP_ARG3')),
+    )
+
+    entries = {
+        'exec': (thunks, {366: 'PutMsg_m', 372: 'GetMsg', 384: 'WaitPort'}),
+        'dos': (thunks, {
+            30: 'Open', 36: 'Close', 42: 'Read', 48: 'Write',
+            54: 'Input', 60: 'Output', 66: 'Seek', 222: 'Execute',
+            294: 'SelectInput_m', 300: 'SelectOutput_m', 342: 'FPuts',
+            348: 'VFWritef', 354: 'VFPrintf', 390: 'ExamineFH_m',
+            606: 'SystemTagList',
+        }),
+        'dos_gen': (generated, {
+            204: 'WaitForChar', 216: 'IsInteractive', 270: 'LockRecord',
+            282: 'UnLockRecord', 294: 'SelectInput', 300: 'SelectOutput',
+            306: 'FGetC', 312: 'FPutC', 318: 'UnGetC', 324: 'FRead',
+            330: 'FWrite', 336: 'FGets', 360: 'Flush', 366: 'SetVBuf',
+            372: 'DupLockFromFH', 384: 'ParentOfFH', 390: 'ExamineFH',
+            408: 'NameFromFH', 426: 'SetMode', 450: 'ChangeMode',
+            456: 'SetFileSize',
+        }),
+    }
+    api = []
+    for table, (path, vectors) in entries.items():
+        source = path.read_text()
+        body = source.split(f'm68kemu_thunks_{table}[] = {{', 1)[1].split('};', 1)[0]
+        for offset, name in vectors.items():
+            thunk = f"thunk_{table.split('_')[0]}_{name}"
+            if not re.search(r'\{\s*' + str(offset) + r'\s*,\s*' + thunk + r'\s*\}', body):
+                raise ValueError(f'{table} vector -{offset} does not install {thunk}')
+            api.append(function(path, thunk))
+
+    output.mkdir(parents=True, exist_ok=True)
+    (output / 'constants.inc').write_text(
+        f'#define HAVE_FH_IN {int(has_fh_in)}\n' +
+        f'#define HAVE_FILE_PORTS {int(file_ports)}\n' +
+        ''.join(extract_define(path.read_text(encoding='latin1'), name, path.name)
+                .split('/*', 1)[0].rstrip() + '\n'
+                for path, names in constants for name in names))
+    accessors = ('m68k_to_host', 'm68k_to_host_or_shadow', 'm68k_in_mem',
+                 'm68k_read32', 'm68k_write_allowed',
+                 'm68k_guest_write_guarded', 'm68k_write32')
+    (output / 'accessors.inc').write_text(''.join(function(header, n) for n in accessors))
+    (output / 'file-record.inc').write_text(file_record(header))
+    runtime_functions = ('m68k_bptr_out', 'm68k_lock_out', 'm68k_bptr_in',
+                         'm68k_bptr_drop', 'm68k_bptr_drop_native')
+    # the program's last hold on a lock slot ends through these, when the
+    # tree has them (a lent lock or one a process still uses keeps its slot)
+    if re.search(r'(?m)^static\s+void\s+lock_hold_end\s*\(', runtime_text):
+        runtime_functions = runtime_functions[:-2] + ('lock_slot_end', 'lock_hold_end') + runtime_functions[-2:]
+    # create_proc() passes an owned lock handle on as the native lock
+    if re.search(r'(?m)^BPTR\s+m68k_lock_in\s*\(', runtime_text):
+        runtime_functions += ('m68k_lock_in',)
+    if has_fh_in:
+        runtime_functions += ('fh_refused_line', 'm68k_fh_in')
+    runtime_functions += ('m68k_fh_project', 'm68k_fh_stream', 'm68k_fh_close')
+    if file_ports:
+        runtime_functions += ('m68k_fh_port', 'm68k_port_in')
+    (output / 'handles.inc').write_text(''.join(function(runtime, n) for n in runtime_functions))
+    (output / 'tags.inc').write_text(
+        ''.join(function(tags, n) for n in ('item_ok', 'next_item', 'm68k_next_tag')) +
+        function(shadow, 'm68k_to_native_taglist'))
+    task_source = tasks.read_text()
+    carrier = ''.join(re.search(r'^static const char ' + n + r'\[\] = .+;$',
+                                task_source, re.M)[0] + '\n'
+                      for n in ('carrier_name', 'wbcarrier_name'))
+    carrier += ''.join(extract_struct(task_source, n, tasks.name)
+                       for n in ('M68KCarrier', 'M68KWBCarrier', 'M68KChild'))
+    task_functions = ('list_addtail', 'list_remhead', 'm68k_port_is_68k',
+                      'm68k_port_getmsg', 'm68k_port_wait', 'm68k_deliver',
+                      'fh_reply_port_valid', 'm68k_fh_putmsg',
+                      'm68k_msg_from_native', 'proc_name', 'create_proc',
+                      'm68k_dos_CreateNewProc')
+    (output / 'tasks.inc').write_text(
+        carrier + ''.join(function(tasks, n) for n in task_functions))
+    (output / 'thunks.inc').write_text(''.join(api))
+    if args.prepare_only:
+        return 0
+
+    exe = output / 'test_filehandle_stale'
+    command = shlex.split(args.cc) + [
+        '-std=c99', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+        '-Wno-unused-function', '-O1', '-g', '-I' + str(output),
+        str(Path(__file__).with_name('test_filehandle_stale.c')), '-o', str(exe)]
+    if args.sanitize:
+        command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
+    subprocess.run(command, check=True)  # nosec B603 - explicit compiler argument list
+    env = os.environ.copy()
+    env.setdefault('ASAN_OPTIONS', 'detect_leaks=0')
+    return subprocess.run([str(exe)], env=env).returncode  # nosec B603 - local fixture
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--cc', default=os.environ.get('CC', 'cc'))
+    parser.add_argument('--source-root', type=Path, default=Path(__file__).resolve().parents[5])
+    parser.add_argument('--build-dir', type=Path)
+    parser.add_argument('--prepare-only', action='store_true')
+    parser.add_argument('--sanitize', action='store_true')
+    args = parser.parse_args()
+    if args.build_dir:
+        return run(args, args.build_dir.resolve())
+    if args.prepare_only:
+        parser.error('--prepare-only requires --build-dir')
+    with tempfile.TemporaryDirectory(prefix='m68kemu-filehandle-stale-') as tmp:
+        return run(args, Path(tmp))
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

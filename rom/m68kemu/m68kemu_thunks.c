@@ -1961,9 +1961,13 @@ static IPTR thunk_exec_ReplyMsg(struct M68KEmuContext *ctx, void *cpu)
 static IPTR thunk_exec_PutMsg_m(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG mport = THUNK_A(0), mmsg = THUNK_A(1);
-    struct Message *nm = (struct Message *)shadow_lookup(ctx, mmsg);
-    struct MsgPort *np = (struct MsgPort *)shadow_lookup(ctx, mport);
+    struct Message *nm;
+    struct MsgPort *np;
 
+    if (m68k_fh_putmsg(ctx, mport, mmsg))
+        return 0;
+    nm = (struct Message *)shadow_lookup(ctx, mmsg);
+    np = (struct MsgPort *)shadow_lookup(ctx, mport);
     if (nm && np)
         PutMsg(np, nm);
     else if (!nm)
@@ -2563,7 +2567,7 @@ const ULONG m68kemu_thunks_exec_count = sizeof(m68kemu_thunks_exec) / sizeof(m68
 /* -60: Output() -> D0=filehandle */
 static IPTR thunk_dos_Output(struct M68KEmuContext *ctx, void *cpu)
 {
-    return (IPTR)m68k_bptr_out(ctx, Output());
+    return (IPTR)m68k_fh_stream(ctx, Output());
 }
 
 /* -948: PutStr(D1=str) -> D0=result */
@@ -2577,7 +2581,7 @@ static IPTR thunk_dos_PutStr(struct M68KEmuContext *ctx, void *cpu)
 /* -48: Write(D1=file, D2=buffer, D3=length) -> D0=actual */
 static IPTR thunk_dos_Write(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR fh     = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR fh     = m68k_fh_in(ctx, THUNK_D(1), "Write");
     void *buf   = m68k_to_host(ctx, THUNK_D(2));
     LONG length = (LONG)THUNK_D(3);
     if (!buf) return -1;
@@ -2587,7 +2591,7 @@ static IPTR thunk_dos_Write(struct M68KEmuContext *ctx, void *cpu)
 /* -42: Read(D1=file, D2=buffer, D3=length) -> D0=actual */
 static IPTR thunk_dos_Read(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR fh     = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR fh     = m68k_fh_in(ctx, THUNK_D(1), "Read");
     void *buf   = m68k_to_host(ctx, THUNK_D(2));
     LONG length = (LONG)THUNK_D(3);
     if (!buf) return -1;
@@ -2597,24 +2601,32 @@ static IPTR thunk_dos_Read(struct M68KEmuContext *ctx, void *cpu)
 /* -30: Open(D1=name, D2=accessMode) -> D0=filehandle */
 static IPTR thunk_dos_Open(struct M68KEmuContext *ctx, void *cpu)
 {
-    const char *name = (const char *)m68k_to_host(ctx, THUNK_D(1));
+    ULONG addr = THUNK_D(1), handle;
+    const char *name = (const char *)m68k_to_host(ctx, addr);
     LONG mode = (LONG)THUNK_D(2);
-    if (!name) return 0;
-    return (IPTR)m68k_bptr_out(ctx, Open(name, mode));
+    BPTR file;
+
+    if (!name || !memchr(name, 0, ctx->mem_size - addr))
+        return 0;
+    if (!(file = Open(name, mode)))
+        return 0;
+    if ((handle = m68k_fh_project(ctx, file)))
+        return handle;
+    Close(file);
+    SetIoErr(ERROR_NO_FREE_STORE);
+    return 0;
 }
 
 /* -36: Close(D1=file) -> D0=success */
 static IPTR thunk_dos_Close(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR fh = m68k_bptr_in(ctx, THUNK_D(1));
-    m68k_bptr_drop(ctx, THUNK_D(1));
-    return (IPTR)Close(fh);
+    return m68k_fh_close(ctx, THUNK_D(1));
 }
 
 /* -66: Seek(D1=file, D2=position, D3=offset) -> D0=oldPosition */
 static IPTR thunk_dos_Seek(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR fh = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR fh = m68k_fh_in(ctx, THUNK_D(1), "Seek");
     LONG pos = (LONG)THUNK_D(2);
     LONG mode = (LONG)THUNK_D(3);
     return (IPTR)Seek(fh, pos, mode);
@@ -2686,21 +2698,21 @@ static IPTR thunk_dos_SetArgStr_m(struct M68KEmuContext *ctx, void *cpu)
 static IPTR thunk_dos_SelectInput_m(struct M68KEmuContext *ctx, void *cpu)
 {
     struct Task *me = FindTask(NULL);
-    BPTR stream = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR stream = m68k_fh_in(ctx, THUNK_D(1), "SelectInput");
     BPTR old = SelectInput(stream);
 
     m68k_process_stream_selected(ctx, m68k_process_of(ctx, me), me, 0, stream);
-    return (IPTR)m68k_bptr_out(ctx, old);
+    return (IPTR)m68k_fh_stream(ctx, old);
 }
 
 static IPTR thunk_dos_SelectOutput_m(struct M68KEmuContext *ctx, void *cpu)
 {
     struct Task *me = FindTask(NULL);
-    BPTR stream = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR stream = m68k_fh_in(ctx, THUNK_D(1), "SelectOutput");
     BPTR old = SelectOutput(stream);
 
     m68k_process_stream_selected(ctx, m68k_process_of(ctx, me), me, 1, stream);
-    return (IPTR)m68k_bptr_out(ctx, old);
+    return (IPTR)m68k_fh_stream(ctx, old);
 }
 
 /* -132: IoErr() -> D0=result */
@@ -2824,7 +2836,7 @@ static IPTR thunk_dos_Rename(struct M68KEmuContext *ctx, void *cpu)
 /* -342: FPuts(D1=fh, D2=str) -> D0=result */
 static IPTR thunk_dos_FPuts(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR fh = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR fh = m68k_fh_in(ctx, THUNK_D(1), "FPuts");
     const char *str = (const char *)m68k_to_host(ctx, THUNK_D(2));
     if (!str) return -1;
     return (IPTR)FPuts(fh, str);
@@ -3145,7 +3157,7 @@ static IPTR thunk_dos_FreeArgs(struct M68KEmuContext *ctx, void *cpu)
 /* -54: Input() -> D0=filehandle */
 static IPTR thunk_dos_Input(struct M68KEmuContext *ctx, void *cpu)
 {
-    return (IPTR)m68k_bptr_out(ctx, Input());
+    return (IPTR)m68k_fh_stream(ctx, Input());
 }
 
 
@@ -3322,15 +3334,23 @@ static ULONG m68k_doslist_out(struct M68KEmuContext *ctx, struct DosList *dol)
     return m;
 }
 
-/* the cursor a program passes back: our copy, or the LockDosList() handle */
-static struct DosList *m68k_doslist_in(struct M68KEmuContext *ctx, ULONG v)
+/* the native DosList of a copy the program was given, or NULL */
+static struct DosList *m68k_doslist_copy_in(struct M68KEmuContext *ctx, ULONG v)
 {
     UWORD i;
 
     for (i = 0; i < ctx->num_shadows; i++)
         if (ctx->shadow_map[i].m68k_addr == v && ctx->shadow_map[i].type == SHADOW_DOSLIST)
             return (struct DosList *)ctx->shadow_map[i].native_ptr;
-    return (struct DosList *)m68k_bptr_in(ctx, v);
+    return NULL;
+}
+
+/* the cursor a program passes back: our copy, or the LockDosList() handle */
+static struct DosList *m68k_doslist_in(struct M68KEmuContext *ctx, ULONG v)
+{
+    struct DosList *dol = m68k_doslist_copy_in(ctx, v);
+
+    return dol ? dol : (struct DosList *)m68k_bptr_in(ctx, v);
 }
 
 /* dos -690: NextDosEntry(D1=dlist, D2=flags) */
@@ -3385,7 +3405,7 @@ static IPTR thunk_dos_Info_m(struct M68KEmuContext *ctx, void *cpu)
 /* -390: ExamineFH(D1=fh, D2=fib) -> D0=success */
 static IPTR thunk_dos_ExamineFH_m(struct M68KEmuContext *ctx, void *cpu)
 {
-    BPTR fh = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR fh = m68k_fh_in(ctx, THUNK_D(1), "ExamineFH");
     ULONG m68k_fib = THUNK_D(2);
     struct FileInfoBlock *fib;
     LONG ok;
@@ -3798,7 +3818,8 @@ static IPTR thunk_dos_FreeDosObject(struct M68KEmuContext *ctx, void *cpu)
 static IPTR thunk_dos_Execute(struct M68KEmuContext *ctx, void *cpu)
 {
     return Execute((CONST_STRPTR)m68k_to_host(ctx, THUNK_D(1)),
-                   m68k_bptr_in(ctx, THUNK_D(2)), m68k_bptr_in(ctx, THUNK_D(3)));
+                   m68k_fh_in(ctx, THUNK_D(2), "Execute"),
+                   m68k_fh_in(ctx, THUNK_D(3), "Execute"));
 }
 
 static IPTR thunk_dos_SystemTagList(struct M68KEmuContext *ctx, void *cpu)
@@ -3809,12 +3830,13 @@ static IPTR thunk_dos_SystemTagList(struct M68KEmuContext *ctx, void *cpu)
     BPTR dir_b;
     LONG rc, witness = -1;   /* SystemTagList writes the shell's task number only once the shell runs */
     ULONG p = THUNK_D(2), caller_cli = 0, guard = 0, items = 0;
+    BOOL cli_seen = FALSE;
 
     if (!tags)
         return SystemTagList(cmd, NULL);
     cd = FindTagItem(NP_CurrentDir, tags);
     dir_b = cd ? (BPTR)cd->ti_Data : BNULL;
-    while (p && items < 256 && guard++ < 2048)   /* the program's own SYS_CliNumPtr, the first one, within the 256 items m68k_to_native_taglist converts */
+    while (p && items < 256 && guard++ < 2048)   /* follow the same items as m68k_to_native_taglist */
     {
         ULONG tag = m68k_read32(ctx, p), v = m68k_read32(ctx, p + 4);
 
@@ -3822,7 +3844,16 @@ static IPTR thunk_dos_SystemTagList(struct M68KEmuContext *ctx, void *cpu)
         if (tag == TAG_MORE) { p = v; continue; }
         if (tag == TAG_SKIP) { p += 8 * (v + 1); continue; }
         if (tag == TAG_IGNORE) { p += 8; continue; }
-        if (tag == SYS_CliNumPtr) { caller_cli = v; break; }
+        if (tag == SYS_CliNumPtr && !cli_seen)
+        {
+            caller_cli = v;
+            cli_seen = TRUE;
+        }
+        if ((tag == SYS_Input || tag == SYS_Output || tag == SYS_Error ||
+             tag == SYS_ScriptInput) && v != SYS_DupStream)
+            tags[items].ti_Data = (IPTR)m68k_fh_in(ctx, v, "SystemTagList");
+        if (tag == NP_ConsoleTask && m68k_fh_port(ctx, v))   /* the shell's pr_ConsoleTask */
+            tags[items].ti_Data = (IPTR)m68k_port_in(ctx, v);
         items++;
         p += 8;
     }
@@ -4139,6 +4170,96 @@ static IPTR thunk_dos_FreeDeviceProc_m(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+/* pr_ConsoleTask (which 0) and pr_FileSystemTask (which 1) of this
+   process as native returns them. The native port that went in place of
+   an fh_Type port is that port again, as on native, without reading the
+   native port: its handler may have ended with the file. Any other port
+   is a copy. Each process has its own pair, as its own fields. */
+static IPTR dos_handler_out(struct M68KEmuContext *ctx, int which, struct MsgPort *native)
+{
+    struct M68KTaskState *ts = m68k_ts(ctx);
+
+    if (!native)
+        return 0;
+    if (ts->handler_port[which] && native == ts->handler_native[which])
+        return ts->handler_port[which];
+    return shadow_create_by_name(ctx, "MsgPort", native);
+}
+
+static IPTR dos_handler_set(struct M68KEmuContext *ctx, int which, ULONG port)
+{
+    struct M68KTaskState *ts = m68k_ts(ctx);
+    struct MsgPort *native, *old;
+    IPTR ret;
+
+    /* The value this process already has, given back (often after its
+       file was closed): the native port it stands for stays, as it would
+       on native, even when the file that gave it has ended. Such a port
+       is not given to a new Open() meanwhile (m68k_port_remembered()). */
+    if (port && port == ts->handler_port[which] &&
+        (which ? GetFileSysTask() : GetConsoleTask()) == ts->handler_native[which])
+        return port;
+    native = m68k_port_in(ctx, port);
+    old = which ? SetFileSysTask(native) : SetConsoleTask(native);
+    ret = dos_handler_out(ctx, which, old);
+    ts->handler_port[which] = native && m68k_fh_port(ctx, port) ? port : 0;
+    ts->handler_native[which] = ts->handler_port[which] ? native : NULL;
+    return ret;
+}
+
+/* -510: GetConsoleTask() */
+static IPTR thunk_dos_GetConsoleTask_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    return dos_handler_out(ctx, 0, GetConsoleTask());
+}
+
+/* -516: SetConsoleTask(D1=handler) */
+static IPTR thunk_dos_SetConsoleTask_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    return dos_handler_set(ctx, 0, THUNK_D(1));
+}
+
+/* -522: GetFileSysTask() */
+static IPTR thunk_dos_GetFileSysTask_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    return dos_handler_out(ctx, 1, GetFileSysTask());
+}
+
+/* -528: SetFileSysTask(D1=task) */
+static IPTR thunk_dos_SetFileSysTask_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    return dos_handler_set(ctx, 1, THUNK_D(1));
+}
+
+/* -480: ErrorReport(D1=code, D2=type, D3=arg1, D4=device): native reads
+   what arg1 points to for REPORT_STREAM (fh_Type), REPORT_LOCK
+   (fl_Task), REPORT_VOLUME (the DosList) and REPORT_INSERT (the name),
+   so those go as native objects, or 0. Other types are not read. */
+static IPTR thunk_dos_ErrorReport_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    LONG type = (LONG)THUNK_D(2);
+    ULONG v = THUNK_D(3);
+    IPTR arg1 = v;
+    BOOL ok;
+
+    if (type == REPORT_STREAM)
+        arg1 = (IPTR)m68k_fh_in(ctx, v, "ErrorReport");
+    else if (type == REPORT_LOCK && v)
+    {
+        arg1 = (IPTR)m68k_lock_read(ctx, v, &ok);
+        if (!ok)
+            m68k_lock_read_refused(ctx, v, "ErrorReport");
+    }
+    /* native reads dl_Name and dl_Task of the volume node: only a copy
+       of one the program was given stands for a native one */
+    else if (type == REPORT_VOLUME)
+        arg1 = (IPTR)m68k_doslist_copy_in(ctx, v);
+    /* the volume name string; REPORT_TASK and other types are not read */
+    else if (type == REPORT_INSERT)
+        arg1 = (IPTR)m68k_to_host(ctx, v);
+    return (IPTR)ErrorReport((LONG)THUNK_D(1), type, arg1, m68k_port_in(ctx, THUNK_D(4)));
+}
+
 /* -246: SendPkt(D1=packet, D2=port, D3=replyport) */
 static IPTR thunk_dos_SendPkt(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -4197,7 +4318,7 @@ static IPTR thunk_dos_VFPrintf(struct M68KEmuContext *ctx, void *cpu)
     if (!fmt) return -1;
     ULONG size;
     APTR args = m68k_to_native_fmt_stream(ctx, fmt, THUNK_D(3), &size);
-    LONG ret = VFPrintf(m68k_bptr_in(ctx, THUNK_D(1)), fmt, (RAWARG)args);
+    LONG ret = VFPrintf(m68k_fh_in(ctx, THUNK_D(1), "VFPrintf"), fmt, (RAWARG)args);
     if (args) FreeMem(args, size);
     return (IPTR)ret;
 }
@@ -4208,7 +4329,7 @@ static IPTR thunk_dos_VFWritef(struct M68KEmuContext *ctx, void *cpu)
     if (!fmt) return 0;
     ULONG size;
     APTR args = m68k_to_native_fmt_stream(ctx, fmt, THUNK_D(3), &size);
-    VFWritef(m68k_bptr_in(ctx, THUNK_D(1)), fmt, (RAWARG)args);
+    VFWritef(m68k_fh_in(ctx, THUNK_D(1), "VFWritef"), fmt, (RAWARG)args);
     if (args) FreeMem(args, size);
     return 0;
 }
@@ -4381,6 +4502,11 @@ const struct M68KThunkEntry m68kemu_thunks_dos[] = {
     { 246, thunk_dos_SendPkt },
     { 252, thunk_dos_WaitPkt },
     { 258, thunk_dos_ReplyPkt },
+    { 480, thunk_dos_ErrorReport_m },
+    { 510, thunk_dos_GetConsoleTask_m },
+    { 516, thunk_dos_SetConsoleTask_m },
+    { 522, thunk_dos_GetFileSysTask_m },
+    { 528, thunk_dos_SetFileSysTask_m },
     { 348, thunk_dos_VFWritef },
     { 354, thunk_dos_VFPrintf },
     {  54, thunk_dos_Input },

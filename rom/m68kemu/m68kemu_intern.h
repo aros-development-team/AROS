@@ -140,6 +140,8 @@ struct M68KTaskState
     BPTR    home_borrowed;                /* this process's program directory, when SetProgramDir() installed a lock it did not own */
     BPTR    curdir_put;                   /* this process's current directory, when CurrentDir() put it in for the program: its hold is still counted in its handle */
     BOOL    process;                      /* the program's main process or a child it started, until its end: m68k_lock_in_use() reads its directories */
+    ULONG   handler_port[2];              /* the fh_Type port this process last gave SetConsoleTask() [0] and SetFileSysTask() [1] ... */
+    struct MsgPort *handler_native[2];    /* ... and the native port that went in its place */
 };
 
 /* A copy LoadSeg() or NewLoadSeg() made for the program: its entry (the
@@ -167,6 +169,15 @@ struct M68KPen
     struct ColorMap *cm;
     ULONG pen;
     ULONG count;
+};
+
+struct M68KFileHandle
+{
+    struct M68KFileHandle *next;
+    BPTR native;
+    ULONG guest, token;
+    ULONG port;                 /* fh_Type: this handle's own port in program memory */
+    BOOL busy;                  /* a packet is using the native file */
 };
 
 struct M68KEmuContext
@@ -348,6 +359,9 @@ struct M68KEmuContext
     #define M68KEMU_HANDLE_BASE  0x7F000000UL
     BPTR   *handles;
     ULONG   num_handles;
+    struct M68KFileHandle *files;
+    struct M68KFileHandle *files_closed;   /* closed, kept with their port for the next Open() */
+    ULONG   file_token;
     /* the 68k seglists LoadSeg() and NewLoadSeg() copied into containment
        for the program, until UnLoadSeg() gives one back or a process that
        frees its seglist takes it. Only these are freed as the program's,
@@ -375,6 +389,7 @@ struct M68KEmuContext
     UBYTE   handle_lent[M68KEMU_MAX_HANDLES];
     BOOL    lock_refused_said;
     BOOL    lock_read_refused_said;   /* one refusal line for calls that read a lock */
+    BOOL    fh_refused_said;          /* one refusal line for a value that is not a live file handle */
     BPTR    home_kept;                /* run in the caller's process: the program directory the caller puts back and frees by its value */
     BPTR    curdir_kept;              /* run in the caller's process: the caller's current directory, restored at exit and never owned by the program */
     struct Task *curdir_caller_task;  /* run in the caller's process: the caller's native Task */
@@ -507,6 +522,14 @@ APTR  m68k_image_cached(struct M68KEmuContext *ctx, ULONG mi);
 void  m68k_image_cache_free(struct M68KEmuContext *ctx);
 BPTR  m68k_bptr_in(struct M68KEmuContext *ctx, ULONG v);
 void  m68k_bptr_drop(struct M68KEmuContext *ctx, ULONG v);
+BPTR  m68k_fh_in(struct M68KEmuContext *ctx, ULONG v, const char *what);
+ULONG m68k_fh_project(struct M68KEmuContext *ctx, BPTR native);
+ULONG m68k_fh_stream(struct M68KEmuContext *ctx, BPTR native);
+BOOL  m68k_fh_close(struct M68KEmuContext *ctx, ULONG handle);
+BOOL  m68k_fh_putmsg(struct M68KEmuContext *ctx, ULONG port, ULONG msg);
+struct M68KFileHandle *m68k_fh_port(struct M68KEmuContext *ctx, ULONG port);
+struct MsgPort *m68k_port_in(struct M68KEmuContext *ctx, ULONG port);
+BOOL  m68k_port_remembered(struct M68KEmuContext *ctx, ULONG port);
 ULONG m68k_native_out(struct M68KEmuContext *ctx, APTR p);
 void  m68k_low_write_trap(struct M68KEmuContext *ctx, ULONG addr, const char *who);
 void  m68k_planar_touch(struct M68KEmuContext *ctx, ULONG addr, ULONG nbytes);

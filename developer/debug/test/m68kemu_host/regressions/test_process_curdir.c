@@ -149,6 +149,8 @@ struct M68KTaskState {
     BPTR home_borrowed;
     BPTR curdir_put;
     BOOL process;
+    ULONG handler_port[2];             /* create_proc() and child_entry() copy the pair */
+    struct MsgPort *handler_native[2];
 };
 
 struct WBArg {
@@ -163,6 +165,9 @@ struct WBStartup {
 };
 
 #include "constants.inc"
+
+/* the mapping record of an Open() FileHandle (m68kemu_intern.h) */
+struct M68KFileHandle { struct M68KFileHandle *next; BPTR native; ULONG guest, token; BOOL busy; };
 
 #define M68KEMU_MAX_TASKS 8
 /* exec lists, for the task states past tasks[] */
@@ -219,6 +224,7 @@ struct M68KEmuContext {
     BOOL shadow_full_logged;
     BPTR *handles;
     ULONG num_handles;
+    struct M68KFileHandle *files;
     UBYTE handle_lock[M68KEMU_MAX_HANDLES];
     UWORD handle_owned[M68KEMU_MAX_HANDLES];
     UBYTE handle_lent[M68KEMU_MAX_HANDLES];
@@ -602,6 +608,13 @@ static BPTR SetProgramDir(BPTR lock)
     pr->pr_HomeDir = lock;
     return old;
 }
+
+/* Open() FileHandles are checked by the filehandle regressions; here a
+   stream keeps its table handle */
+ULONG m68k_bptr_out(struct M68KEmuContext *ctx, BPTR b);
+BPTR m68k_bptr_in(struct M68KEmuContext *ctx, ULONG v);
+static ULONG m68k_fh_stream(struct M68KEmuContext *ctx, BPTR native) { return m68k_bptr_out(ctx, native); }
+static BPTR m68k_fh_in(struct M68KEmuContext *ctx, ULONG v, const char *what) { (void)what; return m68k_bptr_in(ctx, v); }
 
 #include "production.inc"
 

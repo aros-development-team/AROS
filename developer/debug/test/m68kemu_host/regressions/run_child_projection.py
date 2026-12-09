@@ -14,6 +14,7 @@ import subprocess  # nosec B404 - this developer test runs a selected compiler
 import tempfile
 
 from run_seglist_copy import hunk_memory_record
+from run_lock_boundary import file_record
 
 
 def extract_function(path, name):
@@ -60,6 +61,7 @@ def prepare(source, output):
     tasks = path('m68kemu_tasks.c')
     tags = path('m68kemu_tags.c')
     memory = path('m68kemu_memory.c')
+    runtime = path('m68kemu_runtime.c')
     native = [source / 'compiler/include' / name for name in (
         'dos/dostags.h', 'utility/tagitem.h', 'exec/nodes.h', 'exec/memory.h')]
     doshunks = source / 'compiler/include/dos/doshunks.h'
@@ -68,7 +70,7 @@ def prepare(source, output):
     # unchanged; only ASCII macro lines enter the fixture.
     text = '\n'.join(f.read_text(encoding='latin1')
                      for f in (header, offsets, *native))
-    names = ('M68KEMU_MAX_SHADOWS', 'M68KEMU_HANDLE_BASE',
+    names = ('M68KEMU_MAX_SHADOWS', 'M68KEMU_HANDLE_BASE', 'M68KEMU_MAX_HANDLES',
              'M68K_SIZEOF_PROCESS', 'M68K_SIZEOF_CLI', 'M68K_PR_CLI',
              'M68K_CLI_DEFAULTSTACK', 'M68K_CLI_MODULE', 'M68K_CLI_COMMANDNAME',
              'M68K_PR_ARGUMENTS', 'M68K_PR_MSGPORT',
@@ -96,6 +98,13 @@ def prepare(source, output):
         constants.append(re.search(r'^[ \t]*#define[ \t]+M68KEMU_MAX_GUEST_SEGS\b[^\n]*',
                                    header.read_text(), re.M)[0])
         constants.append(extract_struct(header, 'M68KGuestSeg'))
+    record = file_record(header)
+    constants.append(f'#define HAS_PROJECTED_FILES {int("{" in record)}')
+    (output / 'file-record.inc').write_text(record)
+    bptr_body = extract_function(runtime, 'm68k_bptr_in')
+    if 'BPTR m68k_fh_in(' in runtime.read_text():
+        bptr_body += '\n' + extract_function(runtime, 'fh_refused_line') + '\n' + extract_function(runtime, 'm68k_fh_in')
+    (output / 'bptr-in.inc').write_text(bptr_body)
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
     (output / 'accessors.inc').write_text('\n'.join(
         extract_function(header, name) for name in (
@@ -168,9 +177,9 @@ def prepare(source, output):
     def sha(p):
         return hashlib.sha256(p.read_bytes()).hexdigest()
     record = dict(
-        source_inputs={str(p): sha(p) for p in (header, offsets, thunks, tasks, tags, memory,
+        source_inputs={str(p): sha(p) for p in (header, offsets, thunks, tasks, tags, memory, runtime,
                                                 *native, doshunks, bptr)},
-        actual_functions=children + ['m68k_process_of'] + registry + lifetime + walker + list(seglist),
+        actual_functions=children + ['m68k_process_of', 'm68k_bptr_in'] + registry + lifetime + walker + list(seglist),
         actual_structure='struct M68KChild',
         relocation_list='struct HunkRelocGroup, HUNKRELOC_*, struct HunkRelocTable',
         generated={p.name: sha(p) for p in output.glob('*.inc')},
@@ -200,8 +209,10 @@ def run(args, output):
     env = os.environ.copy()
     env.setdefault('ASAN_OPTIONS', 'detect_leaks=0')
     # Preserve the fixture's failure code; compiler failures raise above.
-    return subprocess.run([str(output / 'test_child_projection')],
-                          env=env).returncode  # nosec B603
+    run_args = [str(output / 'test_child_projection')]
+    if args.projected_input:
+        run_args.append('--projected-input')
+    return subprocess.run(run_args, env=env).returncode  # nosec B603
 
 
 def main():
@@ -211,6 +222,7 @@ def main():
     parser.add_argument('--build-dir', type=Path)
     parser.add_argument('--cc', default=os.environ.get('CC', 'cc'))
     parser.add_argument('--sanitize', action='store_true')
+    parser.add_argument('--projected-input', action='store_true')
     parser.add_argument('--prepare-only', action='store_true')
     args = parser.parse_args()
     if args.prepare_only and args.build_dir is None:
