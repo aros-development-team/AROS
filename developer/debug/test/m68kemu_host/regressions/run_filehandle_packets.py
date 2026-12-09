@@ -39,7 +39,9 @@ def run(args, output):
                          'ERROR_BAD_NUMBER', 'ERROR_INVALID_LOCK', 'ERROR_NO_FREE_STORE',
                          'ERROR_OBJECT_IN_USE', 'ERROR_SEEK_ERROR')),
         (dos / 'dosextens.h', ('ACTION_READ', 'ACTION_WRITE', 'ACTION_SEEK',
-                              'ACTION_SET_FILE_SIZE', 'ACTION_END')),
+                              'ACTION_SET_FILE_SIZE', 'ACTION_END', 'REPORT_STREAM',
+                              'REPORT_LOCK', 'REPORT_VOLUME', 'REPORT_INSERT',
+                              'REPORT_TASK')),
     )
     if projected:
         constants += ((offsets, ('M68K_SIZEOF_MSGPORT', 'M68K_SIZEOF_MESSAGE',
@@ -65,6 +67,9 @@ def run(args, output):
     for offset, name in ((480, 'ErrorReport'), (510, 'GetConsoleTask'), (516, 'SetConsoleTask'),
                          (522, 'GetFileSysTask'), (528, 'SetFileSysTask')):
         if re.search(r'\{\s*' + str(offset) + r'\s*,\s*thunk_dos_' + name + r'_m\s*\}', manual_body):
+            if name == 'ErrorReport' and 'static struct DosList *m68k_doslist_copy_in(' in thunks.read_text():
+                api.append(extract_define(thunks.read_text(encoding='latin1'), 'SHADOW_DOSLIST', thunks.name)
+                           .split('/*', 1)[0].rstrip() + '\n' + function(thunks, 'm68k_doslist_copy_in'))
             api.append(f'#define thunk_dos_{name} thunk_dos_{name}_m\n' +
                        function(thunks, f'thunk_dos_{name}_m'))
         else:
@@ -101,6 +106,8 @@ def run(args, output):
         runtime_functions += ('m68k_fh_project', 'm68k_fh_stream', 'm68k_fh_close')
     if file_ports:
         runtime_functions += ('m68k_fh_port', 'm68k_port_in')
+    if 'thunk_dos_ErrorReport_m' in thunks.read_text():
+        runtime_functions += ('m68k_lock_read', 'lock_refused_line', 'm68k_lock_read_refused')
     (output / 'handles.inc').write_text(''.join(function(runtime, n) for n in runtime_functions))
     (output / 'tags.inc').write_text(function(shadow, 'm68k_to_native_taglist'))
     task_source = tasks.read_text()

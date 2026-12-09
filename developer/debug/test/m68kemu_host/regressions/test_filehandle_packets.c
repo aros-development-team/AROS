@@ -62,7 +62,7 @@ struct M68KEmuContext {
     ULONG mem_size;
     ULONG pc_ring[512];
     ULONG pc_ring_pos;
-    BOOL trace_calls, low_guard, fh_refused_said;
+    BOOL trace_calls, low_guard, fh_refused_said, lock_read_refused_said;
     BPTR *handles;
     ULONG num_handles;
     UBYTE handle_lock[M68KEMU_MAX_HANDLES];
@@ -401,11 +401,15 @@ static struct MsgPort *SetFileSysTask(struct MsgPort *port)
     return old;
 }
 static struct MsgPort *GetFileSysTask(void) { return native_fs; }
+static IPTR last_arg1;
 static BOOL ErrorReport(LONG code, LONG type, IPTR arg1, struct MsgPort *device)
 {
+    last_arg1 = arg1;
     last_port = device;
     return FALSE;
 }
+/* Only lock handles the bridge marked are read as locks here. */
+static BOOL m68k_filelock_valid(BPTR lock) { return FALSE; }
 static LONG ReadLink(struct MsgPort *port, BPTR lock, CONST_STRPTR path, CONST_STRPTR buffer, ULONG size)
 {
     last_port = port;
@@ -437,6 +441,7 @@ static ULONG shadow_create_by_name(struct M68KEmuContext *ctx, const char *name,
 #include "handles.inc"
 #include "ports.inc"
 #include "tags.inc"
+struct DosList;
 #include "thunks.inc"
 
 /* Offsets of the 68k wire layout used by the caller. */
@@ -866,6 +871,76 @@ static void test_handler_processes(struct M68KEmuContext *ctx)
     ctx->num_shadows = 0;
 }
 
+/* ErrorReport() arg1: native reads fh_Type of a REPORT_STREAM file handle
+   and fl_Task of a REPORT_LOCK lock; other types go as they are. */
+static int volume_node;   /* stands for a native DosList */
+static void test_error_report_args(struct M68KEmuContext *ctx)
+{
+    static const BPTR native_lock = UINT64_C(0x103007010);
+    struct Registers cpu = { .d = {0, 218, REPORT_STREAM} };
+    ULONG file = open_file(ctx), lock;
+
+    cpu.d[3] = file;
+    last_arg1 = 1;
+    thunk_dos_ErrorReport(ctx, &cpu);
+    CHECK(last_arg1 == (IPTR)opened);
+    cpu.d[1] = file;
+    CHECK(thunk_dos_Close(ctx, &cpu) != DOSFALSE);
+    cpu.d[1] = 218;
+    cpu.d[3] = file;
+    last_arg1 = 1;
+    thunk_dos_ErrorReport(ctx, &cpu);
+    CHECK(last_arg1 == 0);
+
+    lock = m68k_bptr_out(ctx, native_lock);
+    ctx->handle_lock[(lock - M68KEMU_HANDLE_BASE) / 4] = M68KEMU_LOCK_OWNED;
+    cpu.d[2] = REPORT_LOCK;
+    cpu.d[3] = lock;
+    last_arg1 = 1;
+    thunk_dos_ErrorReport(ctx, &cpu);
+    CHECK(last_arg1 == (IPTR)native_lock);
+    cpu.d[3] = BUFFER;
+    last_arg1 = 1;
+    thunk_dos_ErrorReport(ctx, &cpu);
+    CHECK(last_arg1 == 0);
+    ctx->handle_lock[(lock - M68KEMU_HANDLE_BASE) / 4] = 0;
+    m68k_bptr_drop(ctx, lock);
+
+    /* REPORT_VOLUME: a volume node copy the program was given stands for
+       the native one; any other value is not a DosList */
+    ctx->num_shadows = 1;
+    ctx->shadow_map[0].m68k_addr = BUFFER + 0x40;
+    ctx->shadow_map[0].native_ptr = &volume_node;
+    ctx->shadow_map[0].type = 12;   /* SHADOW_DOSLIST */
+    cpu.d[2] = REPORT_VOLUME;
+    cpu.d[3] = BUFFER + 0x40;
+    last_arg1 = 1;
+    thunk_dos_ErrorReport(ctx, &cpu);
+    CHECK(last_arg1 == (IPTR)&volume_node);
+    cpu.d[3] = BUFFER;
+    last_arg1 = 1;
+    thunk_dos_ErrorReport(ctx, &cpu);
+    CHECK(last_arg1 == 0);
+    ctx->num_shadows = 0;
+
+    /* REPORT_INSERT: the name in program memory, 0 outside it */
+    cpu.d[2] = REPORT_INSERT;
+    cpu.d[3] = NAME;
+    last_arg1 = 1;
+    thunk_dos_ErrorReport(ctx, &cpu);
+    CHECK(last_arg1 == (IPTR)(ctx->mem + NAME));
+    cpu.d[3] = MEM_SIZE + 0x100;
+    last_arg1 = 1;
+    thunk_dos_ErrorReport(ctx, &cpu);
+    CHECK(last_arg1 == 0);
+
+    /* REPORT_TASK is not read by native: it goes as it is */
+    cpu.d[2] = REPORT_TASK;
+    cpu.d[3] = BUFFER;
+    thunk_dos_ErrorReport(ctx, &cpu);
+    CHECK(last_arg1 == BUFFER);
+}
+
 static void test_legacy_and_locks(struct M68KEmuContext *ctx)
 {
     struct Registers cpu = { .d = {0,0,BUFFER,1} };
@@ -930,6 +1005,7 @@ int main(void)
     test_handler_ports(&ctx);
     test_handler_processes(&ctx);
     test_handler_kept(&ctx);
+    test_error_report_args(&ctx);
     test_child_output(&ctx);
     test_legacy_and_locks(&ctx);
     CHECK(!ctx.files);

@@ -3334,15 +3334,23 @@ static ULONG m68k_doslist_out(struct M68KEmuContext *ctx, struct DosList *dol)
     return m;
 }
 
-/* the cursor a program passes back: our copy, or the LockDosList() handle */
-static struct DosList *m68k_doslist_in(struct M68KEmuContext *ctx, ULONG v)
+/* the native DosList of a copy the program was given, or NULL */
+static struct DosList *m68k_doslist_copy_in(struct M68KEmuContext *ctx, ULONG v)
 {
     UWORD i;
 
     for (i = 0; i < ctx->num_shadows; i++)
         if (ctx->shadow_map[i].m68k_addr == v && ctx->shadow_map[i].type == SHADOW_DOSLIST)
             return (struct DosList *)ctx->shadow_map[i].native_ptr;
-    return (struct DosList *)m68k_bptr_in(ctx, v);
+    return NULL;
+}
+
+/* the cursor a program passes back: our copy, or the LockDosList() handle */
+static struct DosList *m68k_doslist_in(struct M68KEmuContext *ctx, ULONG v)
+{
+    struct DosList *dol = m68k_doslist_copy_in(ctx, v);
+
+    return dol ? dol : (struct DosList *)m68k_bptr_in(ctx, v);
 }
 
 /* dos -690: NextDosEntry(D1=dlist, D2=flags) */
@@ -4223,6 +4231,35 @@ static IPTR thunk_dos_SetFileSysTask_m(struct M68KEmuContext *ctx, void *cpu)
     return dos_handler_set(ctx, 1, THUNK_D(1));
 }
 
+/* -480: ErrorReport(D1=code, D2=type, D3=arg1, D4=device): native reads
+   what arg1 points to for REPORT_STREAM (fh_Type), REPORT_LOCK
+   (fl_Task), REPORT_VOLUME (the DosList) and REPORT_INSERT (the name),
+   so those go as native objects, or 0. Other types are not read. */
+static IPTR thunk_dos_ErrorReport_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    LONG type = (LONG)THUNK_D(2);
+    ULONG v = THUNK_D(3);
+    IPTR arg1 = v;
+    BOOL ok;
+
+    if (type == REPORT_STREAM)
+        arg1 = (IPTR)m68k_fh_in(ctx, v, "ErrorReport");
+    else if (type == REPORT_LOCK && v)
+    {
+        arg1 = (IPTR)m68k_lock_read(ctx, v, &ok);
+        if (!ok)
+            m68k_lock_read_refused(ctx, v, "ErrorReport");
+    }
+    /* native reads dl_Name and dl_Task of the volume node: only a copy
+       of one the program was given stands for a native one */
+    else if (type == REPORT_VOLUME)
+        arg1 = (IPTR)m68k_doslist_copy_in(ctx, v);
+    /* the volume name string; REPORT_TASK and other types are not read */
+    else if (type == REPORT_INSERT)
+        arg1 = (IPTR)m68k_to_host(ctx, v);
+    return (IPTR)ErrorReport((LONG)THUNK_D(1), type, arg1, m68k_port_in(ctx, THUNK_D(4)));
+}
+
 /* -246: SendPkt(D1=packet, D2=port, D3=replyport) */
 static IPTR thunk_dos_SendPkt(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -4465,6 +4502,7 @@ const struct M68KThunkEntry m68kemu_thunks_dos[] = {
     { 246, thunk_dos_SendPkt },
     { 252, thunk_dos_WaitPkt },
     { 258, thunk_dos_ReplyPkt },
+    { 480, thunk_dos_ErrorReport_m },
     { 510, thunk_dos_GetConsoleTask_m },
     { 516, thunk_dos_SetConsoleTask_m },
     { 522, thunk_dos_GetFileSysTask_m },

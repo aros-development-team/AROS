@@ -2246,6 +2246,9 @@ file, NULL after Close() until a later Open() takes the port, and never make a
 MsgPort copy of program memory. GetConsoleTask(), GetFileSysTask() and the old
 value give that port back without reading the native port, also after the
 handler ended with Close(). A packet sent to another handle's port is refused.
+ErrorReport() gets the native file handle for REPORT_STREAM, the native lock
+for REPORT_LOCK, the native DosList of a copy for REPORT_VOLUME and the name in
+program memory for REPORT_INSERT, or zero; REPORT_TASK passes unchanged.
 
 Pass `--source-root /path/to/AROS` to select the source tree. With master the
 first new assertion is the Open result's guest FileHandle address. Use
