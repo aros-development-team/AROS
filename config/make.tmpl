@@ -3753,7 +3753,12 @@ endif
 #MM
 %(mmake) : %(file)
 
-%(file) : $(TOP)/$(CURDIR)/mmakefile $(SRCDIR)/tools/crosstools/rust.cfg %(deps)
+# Crates already built in \targetdir\ were compiled against the std the Rust
+# crosstool held at the time. Cargo keeps them whenever the rustc version
+# string is unchanged, so a reinstalled crosstool leaves a target directory
+# cargo believes in and rustc rejects. Clear it when the std moves.
+%(file) : $(TOP)/$(CURDIR)/mmakefile $(SRCDIR)/tools/crosstools/rust.cfg \
+          $(dir %(file)).rust-std %(deps)
 	%mkdirs_q $(dir %(file))
 	@$(ECHO) "Writing    $(subst $(TOP)/,,$@)"
 	@( \
@@ -3782,6 +3787,14 @@ endif
 	    $(ECHO) 'CC_$(subst -,_,$(RUST_TARGET_TRIPLE)) = "$(TARGET_RUST_LINKER)"' ; \
 	    $(ECHO) 'AR_$(subst -,_,$(RUST_TARGET_TRIPLE)) = "$(RUST_TARGET_AR)"' ; \
 	) > $@
+
+$(dir %(file)).rust-std : $(RUST_TARGET_STD)
+	%mkdirs_q $(dir %(file))
+	$(Q)$(IF) $(TEST) -d %(targetdir) ; then \
+	    $(ECHO) "Clearing   $(subst $(TOP)/,,%(targetdir)) (the Rust std it was built against has changed)" ; \
+	    $(RM) %(targetdir) ; \
+	fi
+	@$(TOUCH) $@
 %end
 #------------------------------------------------------------------------------
 
