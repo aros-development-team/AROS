@@ -1821,6 +1821,9 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
                 ctx->eng_why ? ": " : "", ctx->eng_why ? ctx->eng_why : "");
     }
 
+    if (ctx->running)
+        m68k_wbstartup_queue(ctx);
+
     if (ctx->trace_calls) bug("[m68kemu] TRACE core " __DATE__ " " __TIME__ " start entry %08x sp %08x argptr %08x argsize %u sysbase %08x\n",
         (unsigned)ctx->entry_point, (unsigned)sp, (unsigned)ctx->m68k_argptr,
         (unsigned)ctx->m68k_argsize, (unsigned)ctx->m68k_sysbase);

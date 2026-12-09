@@ -31,8 +31,9 @@ def run(args, output):
         + input_guards(moira.read_text())))
     (output / 'regtrace_engine.inc').write_text(sections(
         moira, 'M68KEmu_EngineRead M68KEmu_EngineWrite'))
-    (output / 'regtrace_launch.inc').write_text(sections(
-        bridge / 'm68kemu_run.c', 'emu_proc_entry setup_and_execute'))
+    (output / 'regtrace_launch.inc').write_text(
+        sections(bridge / 'm68kemu_tasks.c', 'm68k_wbstartup_queue')
+        + sections(bridge / 'm68kemu_run.c', 'emu_proc_entry setup_and_execute'))
     if args.prepare_only:
         print(f'Prepared chipset register trace fixture in {output}')
         return 0

@@ -1202,6 +1202,19 @@ ULONG m68k_msg_from_native(struct M68KEmuContext *ctx, struct Message *m)
     return mmsg;
 }
 
+/* Queue the Workbench startup message on the running process's pr_MsgPort
+   right before the 68k execution loop starts, once host setup has no
+   further DOS calls to make on this process. */
+void m68k_wbstartup_queue(struct M68KEmuContext *ctx)
+{
+    if (ctx->wb_startup && !ctx->wb_queued)
+    {
+        struct Process *me = (struct Process *)FindTask(NULL);
+        ctx->wb_queued = TRUE;
+        PutMsg(&me->pr_MsgPort, ctx->wb_startup);
+    }
+}
+
 /* Workbench started the program: the startup message RunHunk took from the
    process port, in the program's layout, locks and names in its memory */
 ULONG m68k_wbstartup_in(struct M68KEmuContext *ctx, struct Message *msg)

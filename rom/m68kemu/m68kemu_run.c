@@ -26,13 +26,6 @@ static LONG emu_proc_entry(void)
 
     if (!ctx) return -1;
 
-    /* the Workbench startup message, where the program waits for it */
-    if (ctx->wb_startup)
-    {
-        m68k_chipset_settings(ctx);
-        ctx->wb_queued = TRUE;
-        PutMsg(&me->pr_MsgPort, ctx->wb_startup);
-    }
     ctx->exit_code = M68KEmu_Execute(ctx);
     m68k_wbstartup_done(ctx);
     m68k_home_done(ctx, m68k_main_home_borrowed(ctx));   /* this process's pr_HomeDir (and pr_CurrentDir) go when it ends */
@@ -109,12 +102,6 @@ static LONG setup_and_execute(struct M68KEmuContext *ctx, ULONG entry,
 
         m68k_home_caller_set(ctx, homeDir);   /* the caller's, put back and freed by its value */
 
-        if (ctx->wb_startup)
-        {
-            m68k_chipset_settings(ctx);
-            ctx->wb_queued = TRUE;
-            PutMsg(&((struct Process *)FindTask(NULL))->pr_MsgPort, ctx->wb_startup);
-        }
         rc = M68KEmu_Execute(ctx);
         m68k_wbstartup_done(ctx);
         m68k_home_caller_done(ctx, homeDir);   /* homeDir's slot goes before it is freed; a directory not put in stays */

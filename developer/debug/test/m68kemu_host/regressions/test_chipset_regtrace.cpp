@@ -63,6 +63,7 @@ static void serial_print(const char *format, ...)
 #undef bug
 #define bug serial_print
 #define M68KEMU_HOST_WITH_MOIRA
+#define M68KEMU_HOST_CUSTOM_WBSTARTUP
 #include "m68kemu_host_stubs.inc"
 
 using u8 = UBYTE;
@@ -210,13 +211,18 @@ void m68k_wbstartup_done(M68KEmuContext *ctx)
 
 LONG M68KEmu_Execute(M68KEmuContext *ctx)
 {
-    check("execution begins with the Workbench startup message queued",
-          ctx->wb_queued && queued_message == ctx->wb_startup && queued_message);
+    check("execution enters before WBStartup is queued",
+          !ctx->wb_queued && !queued_message);
     m68k_chipset_start(ctx);
+    m68k_wbstartup_queue(ctx);
+    check("WBStartup is queued after chipset start",
+          ctx->wb_queued && queued_message == ctx->wb_startup && queued_message);
     return 17;
 }
 
+extern "C" {
 #include "regtrace_launch.inc"
+}
 #undef FindTask
 
 static void test_workbench_launch(ULONG stack_size, bool enabled)
