@@ -1077,11 +1077,16 @@ void CXGB_AdapterStop(struct CXGBBase *base)
 {
     struct adapter *adap = &base->cxm_Adapter;
 
+    ObtainSemaphore(&base->cxm_HWSem);
     if (!base->cxm_Up)
+    {
+        ReleaseSemaphore(&base->cxm_HWSem);
         return;
+    }
     t3_intr_disable(adap);
     cxgb_sge_stop(adap);
     base->cxm_Up = FALSE;
+    ReleaseSemaphore(&base->cxm_HWSem);
     if (base->cxm_IRQAdded)
     {
         if (base->cxm_MSI)

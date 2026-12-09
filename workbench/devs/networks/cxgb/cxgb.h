@@ -156,6 +156,7 @@ struct CXGBBase
     BOOL                cxm_MSI;            /* one MSI vector instead of the PCI pin */
     ULONG               cxm_MSIInt;         /* its interrupt number */
     BOOL                cxm_Tripped;        /* the interrupt cut-off silenced the card */
+    BOOL                cxm_Expunging;      /* no open may start any more */
     UQUAD               cxm_StormStart;
     ULONG               cxm_StormCount;
     volatile ULONG      cxm_QSReady;        /* bit n: queue set n may be polled */

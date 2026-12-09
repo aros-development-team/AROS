@@ -71,6 +71,9 @@ static int CXGB_Expunge(LIBBASETYPEPTR LIBBASE)
                 return FALSE;
         }
     }
+    /* The waits below can let another task run while the device is still
+       on the list */
+    LIBBASE->cxm_Expunging = TRUE;
     /* No interrupt may still find a unit when the units go */
     CXGB_AdapterStop(LIBBASE);
     for (i = 0; i < CXGB_MAX_UNITS; i++)
@@ -223,7 +226,7 @@ static int CXGB_Open(LIBBASETYPEPTR LIBBASE, struct IORequest *io,
     io->io_Error = IOERR_OPENFAIL;
     io->io_Unit = NULL;
 
-    if (!LIBBASE->cxm_Found || unitnum >= CXGB_MAX_UNITS)
+    if (!LIBBASE->cxm_Found || LIBBASE->cxm_Expunging || unitnum >= CXGB_MAX_UNITS)
         return FALSE;
 
     if (io->io_Message.mn_Length < sizeof(struct IOSana2Req))
