@@ -4446,6 +4446,37 @@ BOOL Compositor__Hidd_Compositor__BitMapEnable(OOP_Class *cl, OOP_Object *o, str
     return FALSE;
 }
 
+/*
+ * Is 'req' the list of layer surfaces the screen already shows? Only lists
+ * without a Shape are compared: layers.library rewrites a Shape region in
+ * place, so the copy taken last time points at the new contents and cannot
+ * tell whether they changed.
+ */
+static BOOL HIDDCompositorSameLayerSurfaces(struct StackBitMapNode *n, struct HIDD_CompositeRequest *req)
+{
+    struct SurfaceNode *sn;
+    BOOL any = FALSE;
+
+    ForeachNode(&n->surfaces, sn)
+    {
+        if (sn->client)
+            continue;
+        if (!req || !sn->region || sn->req.Shape || req->Shape)
+            return FALSE;
+        if ((sn->req.BitMap != req->BitMap) ||
+            (sn->req.Src.MinX != req->Src.MinX) || (sn->req.Src.MinY != req->Src.MinY) ||
+            (sn->req.Src.MaxX != req->Src.MaxX) || (sn->req.Src.MaxY != req->Src.MaxY) ||
+            (sn->req.Dest.MinX != req->Dest.MinX) || (sn->req.Dest.MinY != req->Dest.MinY) ||
+            (sn->req.Dest.MaxX != req->Dest.MaxX) || (sn->req.Dest.MaxY != req->Dest.MaxY) ||
+            (sn->req.Opacity != req->Opacity) || (sn->req.AlphaMode != req->AlphaMode) ||
+            (sn->req.Flags != req->Flags) || (sn->req.ZOrder != req->ZOrder))
+            return FALSE;
+        req = req->Next;
+        any = TRUE;
+    }
+    return any && !req;
+}
+
 /*****************************************************************************************
 
     NAME
@@ -4483,6 +4514,21 @@ VOID Compositor__Hidd_Compositor__SurfaceStackChanged(OOP_Class *cl, OOP_Object 
     if (!n)
     {
         /* Not on display: nothing to show until the next stack change */
+        UNLOCK_COMPOSITOR
+        return;
+    }
+
+    /*
+     * layers.library reports after every layer operation of a screen with
+     * composited layers, and most of them (another window moved, resized or
+     * changed depth) leave the surfaces as they are. What is on display is
+     * current then: pixels that changed under a surface arrive through
+     * BitMapRectChanged.
+     */
+    if (compdata->displaybitmap && (n->plane < 0) &&
+        !(compdata->clientexposed && compdata->clientexposed->RegionRectangle) &&
+        HIDDCompositorSameLayerSurfaces(n, msg->data->Surfaces))
+    {
         UNLOCK_COMPOSITOR
         return;
     }
