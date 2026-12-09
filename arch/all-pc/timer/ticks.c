@@ -92,73 +92,12 @@ static inline void cpuid(ULONG leaf, ULONG *a, ULONG *b, ULONG *c, ULONG *d)
                          : "a"(leaf), "c"(0));
 }
 
-/* The TSC rate as the processor or the hypervisor states it, else 0 */
-static UQUAD tsc_hz_from_cpuid(const char **source)
-{
-    ULONG eax, ebx, ecx, edx, max;
-
-    cpuid(0, &max, &ebx, &ecx, &edx);
-    if (max >= 0x15)
-    {
-        cpuid(0x15, &eax, &ebx, &ecx, &edx);
-        if (eax && ebx && ecx)
-        {
-            *source = "CPUID 0x15";
-            return ((UQUAD)ecx * ebx) / eax;
-        }
-    }
-
-    cpuid(1, &eax, &ebx, &ecx, &edx);
-    if (ecx & (1U << 31))
-    {
-        cpuid(0x40000000, &max, &ebx, &ecx, &edx);
-        if (max >= 0x40000010)
-        {
-            cpuid(0x40000010, &eax, &ebx, &ecx, &edx);
-            if (eax)
-            {
-                *source = "hypervisor";
-                return (UQUAD)eax * 1000;
-            }
-        }
-    }
-    return 0;
-}
-
-/* The TSC rate measured against PIT channel 2 over 50 ms */
-static UQUAD tsc_hz_from_pit(void)
-{
-    const UWORD count = 59659;
-    UBYTE saved = inb(0x61);
-    UQUAD t0, t1;
-    ULONG spins = 0;
-
-    outb((saved & ~0x03), 0x61);
-    outb(0xB0, PIT_CONTROL);
-    outb(count & 0xFF, 0x42);
-    outb(count >> 8, 0x42);
-
-    t0 = tsc_read();
-    outb((saved & ~0x02) | 0x01, 0x61);
-    while (!(inb(0x61) & 0x20))
-    {
-        if (++spins > 100000000)
-        {
-            outb(saved, 0x61);
-            return 0;
-        }
-    }
-    t1 = tsc_read();
-    outb(saved, 0x61);
-
-    return ((t1 - t0) * 1193180ULL) / count;
-}
-
 void EClockTSCInit(struct TimerBase *TimerBase)
 {
     struct PlatformTimer *pt = &TimerBase->tb_Platform;
-    const char *source = "PIT channel 2";
+    APTR KernelBase = TimerBase->tb_KernelBase;
     ULONG eax, ebx, ecx, edx;
+    intptr_t khz;
     UQUAD hz;
 
     pt->tb_TSCMode = PCTIMER_TSC_NONE;
@@ -174,20 +113,20 @@ void EClockTSCInit(struct TimerBase *TimerBase)
         return;
     }
 
-    hz = tsc_hz_from_cpuid(&source);
-    if (!hz)
-        hz = tsc_hz_from_pit();
-    if (hz < 10000000)
+    /* The kernel has measured the rate; the boot processor's counter is the reference */
+    khz = KrnGetCPUAttr(KATTR_CPUTSCFrequencyKHz, 0);
+    if (khz < 10000)
     {
-        bug("[Timer] clock: PIT (TSC rate %lu Hz implausible)\n", (unsigned long)hz);
+        bug("[Timer] clock: PIT (no TSC rate from the kernel)\n");
         return;
     }
+    hz = (UQUAD)khz * 1000;
 
     pt->tb_TSCHz = hz;
     pt->tb_TSCBase = tsc_read();
     pt->tb_TicksBase = TimerBase->tb_ticks_total;
     pt->tb_TSCMode = PCTIMER_TSC_ACTIVE;
-    bug("[Timer] clock: TSC %lu kHz (%s)\n", (unsigned long)(hz / 1000), source);
+    bug("[Timer] clock: TSC %lu kHz\n", (unsigned long)khz);
 }
 
 /* The base advances in whole seconds, so no rounding error accumulates */
@@ -254,13 +193,13 @@ void EClockUpdate(struct TimerBase *TimerBase)
 
     D(bug("[Timer] %s(0x%p)\n", __func__, TimerBase));
 
+    flags = PITLock(TimerBase);
     if (TimerBase->tb_Platform.tb_TSCMode == PCTIMER_TSC_ACTIVE)
     {
         EClockTSCUpdate(TimerBase);
+        PITUnlock(flags, TimerBase);
         return;
     }
-
-    flags = PITLock(TimerBase);
     outb(CH0|ACCESS_LATCH, PIT_CONTROL);        /* Latch the current time value */
     time = ch_read(PIT_CH0);                    /* Read out current 16-bit time */
 
@@ -284,13 +223,12 @@ void EClockSet(struct TimerBase *TimerBase)
 
     outb(CH0|ACCESS_LATCH, PIT_CONTROL);        /* Latch the current time value */
     TimerBase->tb_prev_tick = ch_read(PIT_CH0); /* Read out current 16-bit time */
-    PITUnlock(flags, TimerBase);
-
     if (TimerBase->tb_Platform.tb_TSCMode == PCTIMER_TSC_ACTIVE)
     {
         TimerBase->tb_Platform.tb_TSCBase = tsc_read();
         TimerBase->tb_Platform.tb_TicksBase = TimerBase->tb_ticks_total;
     }
+    PITUnlock(flags, TimerBase);
 }
 
 void Timer0Setup(struct TimerBase *TimerBase)

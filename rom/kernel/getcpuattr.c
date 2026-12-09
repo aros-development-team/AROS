@@ -31,6 +31,11 @@
 
           KATTR_CPUFrequencyKHz  [.G] (IPTR)  - Current core clock, in kHz.
 
+          KATTR_CPUTSCFrequencyKHz [.G] (IPTR) - Rate of the CPU's timestamp
+                                                counter, in kHz, as measured
+                                                at startup. Not scaled by
+                                                the frequency governor.
+
           KATTR_CPUHardwareID    [.G] (IPTR)  - The hardware id behind the
                                                 CPU number (RISC-V hart id,
                                                 x86 local APIC id, ARM
