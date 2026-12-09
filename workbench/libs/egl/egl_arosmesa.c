@@ -9,6 +9,9 @@
     - _EGL_PLATFORM_AROS:        window and pbuffer surfaces
     - _EGL_PLATFORM_SURFACELESS: pbuffer surfaces only (no Window needed),
       used by WebKit's PlatformDisplaySurfaceless for headless rendering.
+
+    A GL implementation without GLA drawables (HostGL) gets window surfaces
+    and OpenGL contexts only; see the window-only notes below.
 */
 
 #include "eglsurface.h"
@@ -34,10 +37,9 @@
 struct Library * GLBase = NULL;
 
 /* Keep dispatch entry points callable from OpenLibrary until expunge,
- * including lookups made before the first eglInitialize(). */
-/* gl.library returns the implementation base. The drawable vectors first
- * appear in mesa3dgl 26.13. Older implementations can still resolve GL
- * entry points before eglInitialize(). */
+ * including lookups made before the first eglInitialize(). Any gl.library
+ * can resolve GL entry points; what a display offers is decided in
+ * eglInitialize(). */
 static int OpenMesa(struct Library *libbase)
 {
     (void)libbase;
@@ -71,10 +73,22 @@ _EGLProc _mesa_glapi_get_proc_address(const char *name)
  * (EGL_KHR_surfaceless_context) the context has no drawable at all.
  */
 
+/*
+ * Window-only displays. A GL implementation may have no drawables: HostGL
+ * returns NULL from glACreateDrawable() and needs a window for every
+ * context, and a library older than the drawable vectors must not be called
+ * through them at all. Such a display has no anchor. It announces window
+ * surfaces and OpenGL contexts only, and uses nothing newer than
+ * glACreateContext(), glAMakeCurrent() and glASwapBuffers(): the native
+ * context is created for the window of the first surface the EGL context is
+ * made current with, and stays with that window.
+ */
+
 struct egl_arosmesa_context
 {
     _EGLContext base;
     GLAContext amesactx;
+    struct Window * win;        /* window-only display: the context's window */
 };
 
 static inline struct egl_arosmesa_context * egl_arosmesa_context(_EGLContext * ctx)
@@ -94,9 +108,22 @@ static inline struct egl_arosmesa_surface * egl_arosmesa_surface(_EGLSurface * s
     return (struct egl_arosmesa_surface *)surf;
 }
 
+/* NULL on a window-only display. */
 static inline GLAContext anchor_of(_EGLDisplay *disp)
 {
     return (GLAContext)disp->DriverData;
+}
+
+/* gl.library hands out the implementation's base, so the version is the
+ * implementation's own. mesa3dgl has the drawable vectors from 26.13; an
+ * implementation built from gl.conf (HostGL) carries gl.conf's version and
+ * has them from 20.4. */
+static BOOL has_drawable_vectors(void)
+{
+    UWORD version = GLBase->lib_Version, revision = GLBase->lib_Revision;
+
+    return version > 26 || (version == 26 && revision >= 13) ||
+        (version == 20 && revision >= 4);
 }
 
 /* The visual every context and drawable of a display has: RGBA with depth
@@ -177,7 +204,9 @@ egl_arosmesa_swapbuffers(_EGLDisplay *disp, _EGLSurface *draw)
     if (!current || current->Resource.Display != disp || current->DrawSurface != draw)
         return _eglError(EGL_BAD_SURFACE, "eglSwapBuffers");
     native = egl_arosmesa_context(current)->amesactx;
-    if (!native || glAGetCurrentContext() != native)
+    /* A window-only display relies on the EGL binding alone: it may run on
+     * a library whose glAGetCurrentContext() predates per-task contexts. */
+    if (!native || (anchor_of(disp) && glAGetCurrentContext() != native))
         return _eglError(EGL_BAD_CONTEXT, "eglSwapBuffers");
     glASwapBuffers(native);
     return EGL_TRUE;
@@ -186,6 +215,38 @@ egl_arosmesa_swapbuffers(_EGLDisplay *disp, _EGLSurface *draw)
 static GLADrawable drawable_of(_EGLSurface *surf)
 {
     return surf ? egl_arosmesa_surface(surf)->drawable : NULL;
+}
+
+/* Window-only display: make the context current on its window, creating the
+ * native context at the first use. */
+static EGLBoolean bind_window(_EGLContext *ctx, _EGLSurface *dsurf)
+{
+    struct egl_arosmesa_context * eglctx;
+
+    if (!ctx)
+    {
+        glAMakeCurrent(NULL);
+        return EGL_TRUE;
+    }
+
+    eglctx = egl_arosmesa_context(ctx);
+    if (!eglctx->amesactx)
+    {
+        struct TagItem attributes[5];
+        int i = 0;
+
+        attributes[i].ti_Tag = GLA_Window;
+        attributes[i++].ti_Data = (IPTR)egl_arosmesa_surface(dsurf)->win;
+        VISUAL_TAGS(attributes, i);
+        attributes[i].ti_Tag = TAG_DONE;
+        eglctx->amesactx = glACreateContext(attributes);
+        D(bug("[EGL] window-only glACreateContext = %p\n", eglctx->amesactx));
+        if (!eglctx->amesactx)
+            return EGL_FALSE;
+        eglctx->win = egl_arosmesa_surface(dsurf)->win;
+    }
+    glAMakeCurrent(eglctx->amesactx);
+    return EGL_TRUE;
 }
 
 static EGLBoolean
@@ -197,9 +258,18 @@ egl_arosmesa_makecurrent(_EGLDisplay *disp, _EGLSurface *dsurf,
     GLAContext native = ctx ? egl_arosmesa_context(ctx)->amesactx : NULL;
     EGLBoolean bound;
 
-    (void)disp;
-    if (ctx && !native)
-        return _eglError(EGL_BAD_CONTEXT, "eglMakeCurrent");
+    if (anchor_of(disp))
+    {
+        if (ctx && !native)
+            return _eglError(EGL_BAD_CONTEXT, "eglMakeCurrent");
+    }
+    else if (ctx && (!dsurf || dsurf != rsurf ||
+        (native && egl_arosmesa_context(ctx)->win != egl_arosmesa_surface(dsurf)->win)))
+    {
+        /* Window-only: one window surface for drawing and reading, on the
+         * window the native context was created for. */
+        return _eglError(EGL_BAD_MATCH, "eglMakeCurrent");
+    }
 
     /* Mesa checks ownership and config compatibility before the driver sees
      * another task's resources. Keep the previous binding's references alive
@@ -207,7 +277,10 @@ egl_arosmesa_makecurrent(_EGLDisplay *disp, _EGLSurface *dsurf,
     if (!_eglBindContext(ctx, dsurf, rsurf, &old_ctx, &old_dsurf, &old_rsurf))
         return EGL_FALSE;
 
-    bound = glAMakeCurrentDrawables(native, drawable_of(dsurf), drawable_of(rsurf));
+    if (anchor_of(disp))
+        bound = glAMakeCurrentDrawables(native, drawable_of(dsurf), drawable_of(rsurf));
+    else
+        bound = bind_window(ctx, dsurf);
     if (!bound)
     {
         _EGLContext *failed_ctx;
@@ -264,12 +337,15 @@ egl_arosmesa_createwindowsurface(_EGLDisplay *disp, _EGLConfig *conf,
     surf->base.Width = window->Width - window->BorderLeft - window->BorderRight;
     surf->base.Height = window->Height - window->BorderTop -  window->BorderBottom;
     surf->win = window;
-    surf->drawable = glACreateDrawable(anchor_of(disp), target);
-    if (!surf->drawable)
+    if (anchor_of(disp))
     {
-        free(surf);
-        _eglError(EGL_BAD_ALLOC, "eglCreateWindowSurface");
-        return NULL;
+        surf->drawable = glACreateDrawable(anchor_of(disp), target);
+        if (!surf->drawable)
+        {
+            free(surf);
+            _eglError(EGL_BAD_ALLOC, "eglCreateWindowSurface");
+            return NULL;
+        }
     }
 
     return &surf->base;
@@ -280,9 +356,15 @@ static _EGLSurface *
 egl_arosmesa_createpbuffersurface(_EGLDisplay *disp, _EGLConfig *conf,
         const EGLint *attrib_list)
 {
-    struct egl_arosmesa_surface * surf = calloc(1, sizeof(struct egl_arosmesa_surface));
+    struct egl_arosmesa_surface * surf;
     struct TagItem target[3];
 
+    if (!anchor_of(disp))
+    {
+        _eglError(EGL_BAD_MATCH, "eglCreatePbufferSurface");
+        return NULL;
+    }
+    surf = calloc(1, sizeof(struct egl_arosmesa_surface));
     if (!surf)
         return NULL;
 
@@ -315,10 +397,17 @@ static _EGLContext *
 egl_arosmesa_createcontext(_EGLDisplay *disp, _EGLConfig *conf,
         _EGLContext *share_list, const EGLint *attrib_list)
 {
-    struct egl_arosmesa_context * ctx = calloc(1, sizeof(struct egl_arosmesa_context));
+    struct egl_arosmesa_context * ctx;
     struct TagItem attributes[12];
     int i = 0;
 
+    if (!anchor_of(disp) && share_list)
+    {
+        /* Window-only: the native contexts do not share objects. */
+        _eglError(EGL_BAD_MATCH, "eglCreateContext");
+        return NULL;
+    }
+    ctx = calloc(1, sizeof(struct egl_arosmesa_context));
     if (!ctx)
         return NULL;
 
@@ -327,6 +416,10 @@ egl_arosmesa_createcontext(_EGLDisplay *disp, _EGLConfig *conf,
         free(ctx);
         return NULL;
     }
+
+    /* Window-only: the native context needs the window of a surface. */
+    if (!anchor_of(disp))
+        return &ctx->base;
 
     VISUAL_TAGS(attributes, i);
 
@@ -384,12 +477,18 @@ static void create_configs(_EGLDisplay *dpy)
 
     /* Every API the GLA profiles create: OpenGL, OpenGL ES 1 and ES 2/3 (an
      * ES2 profile gives ES 3.1 on softpipe, 3.2 on agxgallium). Without the
-     * ES3 bit, EGL refuses an ES 3 context on the configuration. */
-    cfg->RenderableType = EGL_OPENGL_BIT | EGL_OPENGL_ES_BIT |
-        EGL_OPENGL_ES2_BIT | EGL_OPENGL_ES3_BIT_KHR;
+     * ES3 bit, EGL refuses an ES 3 context on the configuration. A
+     * window-only display creates OpenGL contexts only. */
+    if (anchor_of(dpy))
+        cfg->RenderableType = EGL_OPENGL_BIT | EGL_OPENGL_ES_BIT |
+            EGL_OPENGL_ES2_BIT | EGL_OPENGL_ES3_BIT_KHR;
+    else
+        cfg->RenderableType = EGL_OPENGL_BIT;
     cfg->Conformant = cfg->RenderableType;
 
-    if (is_surfaceless(dpy))
+    if (!anchor_of(dpy))
+        cfg->SurfaceType = EGL_WINDOW_BIT;
+    else if (is_surfaceless(dpy))
         cfg->SurfaceType = EGL_PBUFFER_BIT;
     else
         cfg->SurfaceType = EGL_WINDOW_BIT | EGL_PBUFFER_BIT;
@@ -410,40 +509,59 @@ egl_arosmesa_initialize(_EGLDisplay *dpy)
     D(bug("[EGL] Initialize: platform=%d (AROS=%d, surfaceless=%d)\n",
           dpy->Platform, _EGL_PLATFORM_AROS, _EGL_PLATFORM_SURFACELESS));
 
-    if (!GLBase || GLBase->lib_Version < 26 ||
-        (GLBase->lib_Version == 26 && GLBase->lib_Revision < 13))
+    if (!GLBase)
     {
-        _eglLog(_EGL_WARNING, "egl_arosmesa: GLA drawables require mesa3dgl 26.13 or later");
+        _eglLog(_EGL_WARNING, "egl_arosmesa: cannot open gl.library");
         return EGL_FALSE;
     }
 
-    if (!anchor_of(dpy))
+    if (!anchor_of(dpy) && has_drawable_vectors())
     {
-        /* The display's screen: an offscreen 1x1 context never made current. */
+        /* The display's screen: an offscreen 1x1 context never made current.
+         * The implementation decides at run time whether it has drawables:
+         * without an offscreen context or a drawable for it, the display is
+         * window-only. */
+        static struct TagItem probe[] =
+            { { GLA_Width, 1 }, { GLA_Height, 1 }, { TAG_DONE, 0 } };
         struct TagItem attributes[6];
+        GLAContext anchor;
+        GLADrawable drawable = NULL;
         int i = 0;
 
         VISUAL_TAGS(attributes, i);
         attributes[i].ti_Tag = TAG_DONE;
-        dpy->DriverData = glACreateContext(attributes);
-        if (!dpy->DriverData)
+        anchor = glACreateContext(attributes);
+        if (anchor)
+            drawable = glACreateDrawable(anchor, probe);
+        if (drawable)
         {
-            _eglLog(_EGL_WARNING, "egl_arosmesa: no GL context for the display");
-            return EGL_FALSE;
+            glADestroyDrawable(drawable);
+            dpy->DriverData = anchor;
         }
+        else if (anchor)
+            glADestroyContext(anchor);
+    }
+
+    if (!anchor_of(dpy) && is_surfaceless(dpy))
+    {
+        _eglLog(_EGL_WARNING, "egl_arosmesa: the GL implementation has no offscreen drawables");
+        return EGL_FALSE;
     }
 
     create_configs(dpy);
 
-    dpy->ClientAPIs |= EGL_OPENGL_BIT | EGL_OPENGL_ES_BIT;
     dpy->Version = 14; /* EGL 1.4 */
-
-    /* Extensions supported by our Mesa/softpipe backend */
-    /* Only what this driver does: config attributes, versioned and profiled
-     * contexts (GLA tags), and contexts current without a surface. */
     dpy->Extensions.KHR_config_attribs = EGL_TRUE;
-    dpy->Extensions.KHR_create_context = EGL_TRUE;
-    dpy->Extensions.KHR_surfaceless_context = EGL_TRUE;
+    if (anchor_of(dpy))
+    {
+        /* Only what this driver does: versioned and profiled contexts (GLA
+         * tags), and contexts current without a surface. */
+        dpy->ClientAPIs |= EGL_OPENGL_BIT | EGL_OPENGL_ES_BIT;
+        dpy->Extensions.KHR_create_context = EGL_TRUE;
+        dpy->Extensions.KHR_surfaceless_context = EGL_TRUE;
+    }
+    else
+        dpy->ClientAPIs |= EGL_OPENGL_BIT;
 
     D(bug("[EGL] display initialized: platform=%d surfaceless=%d\n",
           dpy->Platform, is_surfaceless(dpy)));

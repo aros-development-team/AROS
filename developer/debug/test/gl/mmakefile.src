@@ -32,6 +32,6 @@ EXEDIR      := $(AROS_TESTS)/graphics/gl
 
 %build_progs mmake=test-gl-egl \
     targetdir=$(EXEDIR) \
-    files="eglsurfaces" uselibs="EGL GL"
+    files="eglsurfaces eglwindow" uselibs="EGL GL"
 
 %common
