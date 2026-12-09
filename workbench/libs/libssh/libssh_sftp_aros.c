@@ -7,6 +7,7 @@
 */
 #include <errno.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -132,27 +133,34 @@ int aros_sftp_close(int fd, int restore_time)
         return close(fd);
 
     /* A handler can stamp a written file on close. Hold its identity
-       across close before restoring the mtime supplied by the client. */
+       across close before restoring the mtime supplied by the client.
+       The data is complete once close() succeeds, so restoring the date
+       is best effort: a failure is logged, never reported to the client. */
     lock = lock_fd(fd, 0);
-    if (!lock || get_date(lock, &date) < 0) {
-        saved_errno = errno;
-        if (lock)
-            UnLock(lock);
-        close(fd);
-        errno = saved_errno;
-        return -1;
+    if (lock && get_date(lock, &date) < 0) {
+        UnLock(lock);
+        lock = BNULL;
     }
+    if (!lock)
+        _ssh_log(SSH_LOG_WARNING, __func__,
+                 "cannot keep the file's date across close: %s",
+                 strerror(errno));
+
     result = close(fd);
-    if (result == 0) {
-        previous = CurrentDir(lock);
-        /* Preserve the current date, including subsequent changes made
-           through another handle to the same file. */
-        if (!SetFileDate("", &date)) {
-            errno = __stdc_ioerr2errno(IoErr());
-            result = -1;
+    saved_errno = errno;
+    if (lock) {
+        if (result == 0) {
+            previous = CurrentDir(lock);
+            /* Preserve the current date, including subsequent changes made
+               through another handle to the same file. */
+            if (!SetFileDate("", &date))
+                _ssh_log(SSH_LOG_WARNING, __func__,
+                         "cannot restore the file's date: %s",
+                         strerror(__stdc_ioerr2errno(IoErr())));
+            CurrentDir(previous);
         }
-        CurrentDir(previous);
+        UnLock(lock);
     }
-    UnLock(lock);
+    errno = saved_errno;
     return result;
 }
