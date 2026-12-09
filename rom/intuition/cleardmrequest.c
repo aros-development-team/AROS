@@ -4,6 +4,17 @@
 */
 
 #include "intuition_intern.h"
+#include "inputhandler_actions.h"
+
+struct ClearDMRequestActionMsg
+{
+    struct IntuiActionMsg    msg;
+    struct Window           *window;
+    BOOL                     success;
+};
+
+static VOID int_cleardmrequest(struct ClearDMRequestActionMsg *msg,
+                               struct IntuitionBase *IntuitionBase);
 
 /*****************************************************************************
 
@@ -42,7 +53,32 @@
 {
     AROS_LIBFUNC_INIT
 
-    return SetDMRequest(window, NULL);
+    struct ClearDMRequestActionMsg msg;
+
+    SANITY_CHECKR(window,FALSE)
+
+    msg.window = window;
+
+    DoSyncAction((APTR)int_cleardmrequest, &msg.msg, IntuitionBase);
+
+    return msg.success;
 
     AROS_LIBFUNC_EXIT
 } /* ClearDMRequest */
+
+
+static VOID int_cleardmrequest(struct ClearDMRequestActionMsg *msg,
+                               struct IntuitionBase *IntuitionBase)
+{
+    struct Window *window = msg->window;
+
+    if (window->DMRequest && window->DMRequest->Flags & REQACTIVE)
+    {
+        msg->success = FALSE;
+    }
+    else
+    {
+        window->DMRequest = NULL;
+        msg->success = TRUE;
+    }
+}
