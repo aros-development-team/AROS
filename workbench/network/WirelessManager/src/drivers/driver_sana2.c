@@ -234,6 +234,14 @@ static struct wpa_scan_results * wpa_driver_sana2_get_scan_results(void *priv)
 	 * results; its pool is freed below. */
 	if (drv->scanning != 2) return NULL;
 
+	/* A failed scan has no results, and devices may leave
+	 * ios2_DataLength and ios2_StatData as they were. */
+	if (request->ios2_Req.io_Error != 0) {
+		DeletePool(request->ios2_Data);
+		drv->scanning = 0;
+		return NULL;
+	}
+
 	count = request->ios2_DataLength;
 	tag_lists = request->ios2_StatData;
 
