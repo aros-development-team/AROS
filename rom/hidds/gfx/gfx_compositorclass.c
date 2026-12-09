@@ -2160,6 +2160,15 @@ static void HIDDCompositorOrSurfaceRegions(struct HIDDCompositorData *compdata, 
     }
 }
 
+/* Add the area client surfaces gave up (see clientexposed) to a region about to be redrawn */
+static void HIDDCompositorTakeClientExposed(struct HIDDCompositorData *compdata, struct Region *into)
+{
+    if (!compdata->clientexposed || !compdata->clientexposed->RegionRectangle)
+        return;
+    OrRegionRegion(compdata->clientexposed, into);
+    ClearRegion(compdata->clientexposed);
+}
+
 /****************************************************************************************/
 /* Client surfaces (video overlays, 3D colour buffers): see VIDEO-OVERLAY-3D-SCANOUT-PLAN */
 /****************************************************************************************/
@@ -2199,6 +2208,14 @@ static void HIDDCompositorUnlinkClientSurface(struct HIDDCompositorData *compdat
     Remove((struct Node *)sn);
     HIDDCompositorFreeSurfaceNode(compdata, sn);
     n->hassurfaces = IsListEmpty(&n->surfaces) ? FALSE : TRUE;
+    /*
+     * The paint region kept an opaque surface's area out. With no client
+     * surface left the planes are planned without recomputing the regions,
+     * so give the area back here, or the screen's updates there are not
+     * composed until another surface comes.
+     */
+    if (n->hassurfaces)
+        HIDDCompositorRecalculateSurfaces(compdata, n);
 }
 
 /*
@@ -2344,9 +2361,15 @@ static void HIDDCompositorRecalculateSurfaces(struct HIDDCompositorData *compdat
     {
         struct HIDD_CompositeRequest *req = SNREQ(sn);
         struct Rectangle r;
+        struct Region *old = NULL;
 
         if (sn->region)
+        {
+            /* A client's request may have changed since: remember where it was */
+            if (sn->client && sn->region->RegionRectangle && (old = NewRegion()))
+                OrRegionRegion(sn->region, old);
             ClearRegion(sn->region);
+        }
         else
             sn->region = NewRegion();
         if (!sn->region)
@@ -2389,6 +2412,20 @@ static void HIDDCompositorRecalculateSurfaces(struct HIDDCompositorData *compdat
         {
             /* Only what the screen shows of it */
             AndRegionRegion(n->screenregion, sn->region);
+        }
+
+        if (old)
+        {
+            /* What it covered and no longer does: composing skipped the screen's changes there */
+            ClearRegionRegion(sn->region, old);
+            if (old->RegionRectangle)
+            {
+                if (!compdata->clientexposed)
+                    compdata->clientexposed = NewRegion();
+                if (compdata->clientexposed)
+                    OrRegionRegion(old, compdata->clientexposed);
+            }
+            DisposeRegion(old);
         }
 
         if (sn->client)
@@ -2717,6 +2754,9 @@ static VOID HIDDCompositorRedrawVisibleRegions(struct HIDDCompositorData *compda
     {
         /* Recalculate visible regions */
         HIDDCompositorRecalculateVisibleRegions(compdata);
+        /* Everything is drawn: nothing given up by a client surface is left over */
+        if (compdata->clientexposed)
+            ClearRegion(compdata->clientexposed);
     }
 
     /*
@@ -3374,6 +3414,8 @@ static void HIDDCompositorReplan(struct HIDDCompositorData *compdata, struct Cli
     }
     if (cs && cs->sn && cs->sn->region && dirty)
         OrRegionRegion(cs->sn->region, dirty);
+    if (dirty)
+        HIDDCompositorTakeClientExposed(compdata, dirty);
 
     /* A screen back on its plane goes up before the primary stops showing it, else the one behind flashes */
     gained = gained && !lost;
@@ -3601,6 +3643,8 @@ void Compositor__Root__Dispose(OOP_Class *cl, OOP_Object *o, OOP_Msg msg)
         HIDDCompositorFreeSurfaceBitMap(compdata);
         if (compdata->alpharegion)
             DisposeRegion(compdata->alpharegion);
+        if (compdata->clientexposed)
+            DisposeRegion(compdata->clientexposed);
         HIDDCompositorPurgeBitMapStack(compdata);
         CloseLibrary((struct Library *)compdata->GraphicsBase);
     }
@@ -4480,6 +4524,7 @@ VOID Compositor__Hidd_Compositor__SurfaceStackChanged(OOP_Class *cl, OOP_Object 
     if (dirty)
     {
         HIDDCompositorOrSurfaceRegions(compdata, n, dirty);
+        HIDDCompositorTakeClientExposed(compdata, dirty);
 
         /* Redraw only where a surface was or is: a move costs its old and new area */
         HIDDCompositorRedrawRegion(compdata, dirty);
