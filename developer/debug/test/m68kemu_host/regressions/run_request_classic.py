@@ -122,14 +122,17 @@ def main():
     with tempfile.TemporaryDirectory(prefix='m68kemu-request-classic-') as path:
         output = Path(path)
         prepare(args.source_root, output)
-        binary = output / 'test_request_classic'
-        command = shlex.split(args.cc) + [
-            '-std=c99', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-g', '-O1',
-            '-I' + path, str(fixture), '-o', str(binary)]
-        if args.sanitize:
-            command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
-        subprocess.run(command, check=True)  # nosec B603 - developer-selected compiler argv
-        subprocess.run([str(binary)], check=True)  # nosec B603 - binary built above
+        # once as built for every target, once as an SMP build
+        for name, defines in (('test_request_classic', []),
+                              ('test_request_classic_smp', ['-D__AROSEXEC_SMP__'])):
+            binary = output / name
+            command = shlex.split(args.cc) + [
+                '-std=c99', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-g', '-O1',
+                *defines, '-I' + path, str(fixture), '-o', str(binary)]
+            if args.sanitize:
+                command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
+            subprocess.run(command, check=True)  # nosec B603 - developer-selected compiler argv
+            subprocess.run([str(binary)], check=True)  # nosec B603 - binary built above
 
 
 if __name__ == '__main__':

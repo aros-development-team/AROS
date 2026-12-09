@@ -27,7 +27,14 @@ typedef int BOOL;
 
 struct Node { struct Node *ln_Succ, *ln_Pred; };
 struct List { struct Node *lh_Head, *lh_Tail, *lh_TailPred; };
+#if defined(__AROSEXEC_SMP__)
+/* An SMP build also locks the port's message list */
+typedef const UBYTE *CONST_STRPTR;
+#define SPINLOCK_MODE_READ 0
+struct MsgPort { struct List mp_MsgList; ULONG mp_SpinLock; };
+#else
 struct MsgPort { struct List mp_MsgList; };
+#endif
 struct Message { struct Node mn_Node; struct MsgPort *mn_ReplyPort; UWORD mn_Length; };
 
 #include "request_classic_layout.inc"
@@ -278,6 +285,40 @@ static void fx_permit(void)
     FX_CHECK(fx_forbid_depth > 0);
     fx_forbid_depth--;
 }
+
+#if defined(__AROSEXEC_SMP__)
+/* The UserPort walk holds the port's spinlock for reading, inside
+   Forbid(), and lets it go before Permit() */
+static int fx_execlock;
+static int fx_lock_held;
+static unsigned fx_lock_obtains;
+
+static APTR fx_open_resource(CONST_STRPTR name)
+{
+    return strcmp((const char *)name, "execlock.resource") ? NULL : &fx_execlock;
+}
+
+static int fx_obtain_lock(APTR base, APTR lock, ULONG mode, ULONG flags)
+{
+    FX_CHECK(base == &fx_execlock && lock == &fx_userport.mp_SpinLock);
+    FX_CHECK(mode == SPINLOCK_MODE_READ && flags == 0);
+    FX_CHECK(fx_forbid_depth > 0 && !fx_lock_held);
+    fx_lock_held = 1;
+    fx_lock_obtains++;
+    return 1;
+}
+
+static void fx_release_lock(APTR base, APTR lock, ULONG flags)
+{
+    FX_CHECK(base == &fx_execlock && lock == &fx_userport.mp_SpinLock && flags == 0);
+    FX_CHECK(fx_forbid_depth > 0 && fx_lock_held);
+    fx_lock_held = 0;
+}
+
+#define OpenResource fx_open_resource
+#define ObtainLock(lock, mode, flags) fx_obtain_lock(ExecLockBase, lock, mode, flags)
+#define ReleaseLock(lock, flags) fx_release_lock(ExecLockBase, lock, flags)
+#endif
 
 /* The program's IntuiMessage copy goes to one fixed place */
 static ULONG fx_shadow_create(struct M68KEmuContext *ctx, const struct M68KStructLayout *l, void *p)
@@ -717,6 +758,10 @@ int main(void)
 
         fx_deliver(&fx_msgs[0]);
         FX_CHECK(fx_shadow_lookup(&fx_context, FX_ENDREQ) && fx_context.num_gadmap == 2);
+#if defined(__AROSEXEC_SMP__)
+        /* that walk of the UserPort held its spinlock and let it go */
+        FX_CHECK(fx_lock_obtains > 0 && !fx_lock_held);
+#endif
         /* the button is still the ended requester's */
         FX_CHECK(fx_call(240, FX_SHARING, FX_WINDOW) == FALSE);
         FX_CHECK(fx_deliver(&fx_msgs[1]) == FX_OK);
