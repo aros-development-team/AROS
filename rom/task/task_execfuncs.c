@@ -157,29 +157,6 @@ AROS_LH1(void, RemTask,
     }
     task_ListUnlock(TaskResBase);
 
-    struct ETask *et = (struct ETask *)findTask->tc_UnionETask.tc_ETask;
-    IPTR *tsstorage = NULL;
-
-    if (et)
-        tsstorage = et->et_Reserved[ETASK_RSVD_SLOTID];
-
-    /*
-     * A task that removes itself does not come back from exec's RemTask(),
-     * so its slot storage must be freed before the call. Detach it first,
-     * as SetTaskStorageSlot() does when it replaces the array.
-     */
-    if (tsstorage && findTask == FindTask(NULL))
-    {
-        Forbid();
-        et->et_Reserved[ETASK_RSVD_SLOTID] = NULL;
-        Permit();
-        D(bug("[TaskRes] %s: Freeing own Task SlotStorage @ 0x%p, size=%d\n",
-              __func__, tsstorage, (ULONG)tsstorage[__TS_FIRSTSLOT]
-        );)
-        FreeMem(tsstorage, tsstorage[__TS_FIRSTSLOT] * sizeof(tsstorage[0]));
-        tsstorage = NULL;
-    }
-
     D(bug("[TaskRes] %s: Calling original Exec->RemTask()\n", __func__));
 
     if (TaskResBase->trb_RemTask)
@@ -187,14 +164,6 @@ AROS_LH1(void, RemTask,
         AROS_CALL1(void, TaskResBase->trb_RemTask,
                     AROS_LCA(struct Task *,     findTask,      A1),
                     struct ExecBase *, SysBase);
-    }
-
-    if (tsstorage)
-    {
-        D(bug("[TaskRes] %s: Freeing Task SlotStorage @ 0x%p, size=%d\n",
-              __func__, tsstorage, tsstorage ? (ULONG)tsstorage[__TS_FIRSTSLOT] : 0
-        );)
-        FreeMem(tsstorage, tsstorage[__TS_FIRSTSLOT] * sizeof(tsstorage[0]));
     }
 
     return;

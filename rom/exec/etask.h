@@ -2,7 +2,7 @@
 #define _ETASK_H
 
 /*
-    Copyright (C) 1995-2017, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
     $Id$
 
     Desc: Internal description of the ETask structure
@@ -23,6 +23,20 @@
 #if defined(__AROSEXEC_SMP__)
 #include <aros/types/spinlock_s.h>
 #endif
+
+/* task.resource's slot array starts with its capacity. Copies taken by
+ * SaveTaskStorage() stay chained from ETASK_RSVD_SAVEDSLOTS until
+ * RestoreTaskStorage() takes them back. Exec releases the array and any
+ * copy still saved when the task stops, before the ETask can be discarded. */
+#define ETASK_RSVD_SAVEDSLOTS   0
+#define ETASK_RSVD_SLOTID       1
+#define __TS_FIRSTSLOT          0
+
+struct TaskStorageSave
+{
+    struct TaskStorageSave *tss_Next;
+    IPTR                   *tss_Slots;
+};
 
 /* Known alert context types */
 #define AT_NONE     0x00
