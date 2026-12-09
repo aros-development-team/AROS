@@ -56,9 +56,13 @@ def prepare(root, output):
         'm68k_in_mem', 'm68k_read16', 'm68k_read32', 'm68k_write_allowed',
         'm68k_write16', 'm68k_write32',
     )]
-    parts = [function(thunks, name)[0] for name in (
-        'gadget_native', 'gadgets_from_m68k', 'gadgets_sync_back',
-    )]
+    parts = [function(thunks, name)[0] for name in ('gadget_native', 'gadgets_from_m68k')]
+    # gadgets_sync_back() skips the gadgets of ended requesters and ends by
+    # dropping their twins, which are not under test here.
+    parts.append('static BOOL requester_gadget_ended(struct M68KEmuContext *ctx, struct Gadget *g)'
+                 ' { (void)ctx; (void)g; return 0; }\n'
+                 'static void requesters_drop_ended(struct M68KEmuContext *ctx) { (void)ctx; }')
+    parts.append(function(thunks, 'gadgets_sync_back')[0])
     (output / 'gadget_thunks.inc').write_text('\n\n'.join(accessors + parts) + '\n')
 
 

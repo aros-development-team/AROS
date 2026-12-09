@@ -69,7 +69,7 @@ def prepare(root, output):
 
     layout = definitions(intern, r'^\s*#define M68KEMU_(?:VECTORS_SIZE|ROM_\w+|HANDLE_BASE|MAX_GADGETS)\b[^\n]*')
     layout += definitions(offsets, r'^#define M68K_(?:IT_\w+|TA_\w+|SI_\w+|SIZEOF_(?:INTUITEXT|TEXTATTR)|IMSG_IDCMPWINDOW|WIN_MOUSE[XY])\b[^\n]*')
-    layout += definitions(intuition, r'^#define (?:GFLG_GADG\w+|GFLG_SELECTED|GFLG_DISABLED|GTYP_\w+|GACT_STRINGEXTEND|GACT_ENDGADGET|GACT_RELVERIFY|AUTOKNOB|POINTREL|SIMPLEREQ|PREDRAWN|USEREQIMAGE|REQACTIVE|IDCMP_(?:MOUSEMOVE|GADGETUP|MENUPICK|MENUVERIFY|INTUITICKS))\b[^\n]*')
+    layout += definitions(intuition, r'^#define (?:GFLG_GADG\w+|GFLG_SELECTED|GFLG_DISABLED|GFLG_STRINGEXTEND|GTYP_\w+|GACT_STRINGEXTEND|GACT_ENDGADGET|GACT_RELVERIFY|AUTOKNOB|POINTREL|SIMPLEREQ|PREDRAWN|USEREQIMAGE|REQACTIVE|IDCMP_(?:MOUSEMOVE|GADGETUP|MENUPICK|MENUVERIFY|INTUITICKS))\b[^\n]*')
     layout += struct_definition(graphics_text, 'TextAttr')
     for name in ('Gadget', 'IntuiText', 'Border', 'Image', 'PropInfo', 'StringInfo', 'Requester',
                  'IntuiMessage'):
