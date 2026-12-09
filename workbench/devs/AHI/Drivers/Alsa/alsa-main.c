@@ -243,10 +243,13 @@ _AHIsub_Start(ULONG                   flags,
 {
     struct AlsaBase *AlsaBase = (struct AlsaBase *) AHIsubBase;
 
-    if ((flags & AHISF_RECORD) && ((flags & AHISF_PLAY) || dd->slavetask))
-        return AHIE_UNKNOWN;
-    if ((flags & AHISF_PLAY) && dd->capturetask)
-        return AHIE_UNKNOWN;
+    /* Adding one direction must preserve a direction already active. */
+    if ((flags & (AHISF_RECORD | AHISF_PLAY)) == (AHISF_RECORD | AHISF_PLAY)) {
+        if (dd->slavetask)
+            flags &= ~AHISF_PLAY;
+        if (dd->capturetask)
+            flags &= ~AHISF_RECORD;
+    }
 
     AHIsub_Stop(flags, AudioCtrl);
 
@@ -300,8 +303,12 @@ _AHIsub_Start(ULONG                   flags,
         }
     }
 
-    if (flags & AHISF_RECORD)
-        return StartCapture(AudioCtrl, AlsaBase);
+    if (flags & AHISF_RECORD) {
+        ULONG result = StartCapture(AudioCtrl, AlsaBase);
+        if (result != AHIE_OK && (flags & AHISF_PLAY))
+            AHIsub_Stop(AHISF_PLAY, AudioCtrl);
+        return result;
+    }
 
     return AHIE_OK;
 }
@@ -411,6 +418,7 @@ _AHIsub_GetAttr(ULONG                   attribute,
         return (IPTR) LibIDString;
 
     case AHIDB_Record:
+    case AHIDB_FullDuplex:
         /* This is a driver capability. Configured PCMs are checked on start. */
         return TRUE;
 
