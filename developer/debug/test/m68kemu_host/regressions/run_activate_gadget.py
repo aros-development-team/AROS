@@ -56,6 +56,12 @@ def main():
                 parts.append(extract_function(manual, 'gadget_native'))
                 if re.search(r'(?m)^static [^;{]*\bgadget_boopsi_native\s*\(', manual_source):
                     parts.append(extract_function(manual, 'gadget_boopsi_native'))
+                # A2 goes through the twin of a classic requester
+                if re.search(r'(?m)^static [^;{]*\brequester_of_call\s*\(', manual_source):
+                    parts += re.findall(r'(?m)^#define SHADOW_CLASSIC_REQUESTER\s+\d+\n', manual_source)
+                    parts += re.findall(r'(?m)^struct M68KClassicRequester\s*\{[^}]*\};\n', manual_source)
+                    parts += [extract_function(manual, name) for name in
+                              ('requester_twin', 'requester_of_call')]
             parts.append(extract_function(path, row[1]))
         elif kind == 'gen':
             raise ValueError('missing generated ActivateGadget vector')

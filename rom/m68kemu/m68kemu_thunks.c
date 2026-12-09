@@ -5968,6 +5968,16 @@ static struct M68KClassicRequester *requester_twin(struct M68KEmuContext *ctx, U
     return NULL;
 }
 
+/* The requester argument of a gadget call: the twin of the program's
+   Requester, or NULL for none. An ended twin kept for queued messages is
+   passed as it is, as native passes an ended requester; once a twin is
+   freed its gadgets are no longer mapped, and the call does nothing. */
+static struct Requester *requester_of_call(struct M68KEmuContext *ctx, ULONG m)
+{
+    struct M68KClassicRequester *twin = m && ctx->num_requesters ? requester_twin(ctx, m) : NULL;
+    return twin ? &twin->native : NULL;
+}
+
 static void requester_free(struct M68KEmuContext *ctx, struct Requester *r)
 {
     struct Gadget *g = r->ReqGadget;
@@ -6546,7 +6556,12 @@ static IPTR thunk_intuition_RefreshGList_t(struct M68KEmuContext *ctx, void *cpu
 {
     struct Gadget *g = gadget_native(ctx, THUNK_A(0));
     struct Window *w = (struct Window *)shadow_lookup(ctx, THUNK_A(1));
-    if (g && w) RefreshGList(g, w, NULL, (LONG)THUNK_D(0));
+    struct Requester *r = requester_of_call(ctx, THUNK_A(2));
+    LONG n = (LONG)THUNK_D(0);
+    /* -2 on a requester gadget refreshes the requester's list: Intuition
+       reads it from the requester, which needs a twin */
+    if (!g || !w || (n == -2 && (g->GadgetType & GTYP_REQGADGET) && !r)) return 0;
+    RefreshGList(g, w, r, n);
     return 0;
 }
 
@@ -6555,7 +6570,7 @@ static IPTR thunk_intuition_RefreshGadgets_t(struct M68KEmuContext *ctx, void *c
 {
     struct Gadget *g = gadget_native(ctx, THUNK_A(0));
     struct Window *w = (struct Window *)shadow_lookup(ctx, THUNK_A(1));
-    if (g && w) RefreshGList(g, w, NULL, -1);
+    if (g && w) RefreshGList(g, w, requester_of_call(ctx, THUNK_A(2)), -1);
     return 0;
 }
 
@@ -6598,7 +6613,7 @@ static IPTR thunk_intuition_ModifyProp_t(struct M68KEmuContext *ctx, void *cpu)
     struct Gadget *g = gadget_native(ctx, THUNK_A(0));
     struct Window *w = (struct Window *)shadow_lookup(ctx, THUNK_A(1));
     if (!g) return 0;
-    ModifyProp(g, w, NULL, THUNK_D(0) | AUTOKNOB, THUNK_D(1), THUNK_D(2), THUNK_D(3), THUNK_D(4));
+    ModifyProp(g, w, requester_of_call(ctx, THUNK_A(2)), THUNK_D(0) | AUTOKNOB, THUNK_D(1), THUNK_D(2), THUNK_D(3), THUNK_D(4));
     gadgets_sync_back(ctx);
     return 0;
 }
@@ -6609,7 +6624,7 @@ static IPTR thunk_intuition_NewModifyProp_t(struct M68KEmuContext *ctx, void *cp
     struct Gadget *g = gadget_native(ctx, THUNK_A(0));
     struct Window *w = (struct Window *)shadow_lookup(ctx, THUNK_A(1));
     if (!g) return 0;
-    NewModifyProp(g, w, NULL, THUNK_D(0) | AUTOKNOB, THUNK_D(1), THUNK_D(2), THUNK_D(3), THUNK_D(4), (LONG)THUNK_D(5));
+    NewModifyProp(g, w, requester_of_call(ctx, THUNK_A(2)), THUNK_D(0) | AUTOKNOB, THUNK_D(1), THUNK_D(2), THUNK_D(3), THUNK_D(4), (LONG)THUNK_D(5));
     gadgets_sync_back(ctx);
     return 0;
 }
@@ -6619,14 +6634,14 @@ static IPTR thunk_intuition_OnGadget_t(struct M68KEmuContext *ctx, void *cpu)
 {
     struct Gadget *g = gadget_native(ctx, THUNK_A(0));
     struct Window *w = (struct Window *)shadow_lookup(ctx, THUNK_A(1));
-    if (g) { OnGadget(g, w, NULL); gadgets_sync_back(ctx); }
+    if (g) { OnGadget(g, w, requester_of_call(ctx, THUNK_A(2))); gadgets_sync_back(ctx); }
     return 0;
 }
 static IPTR thunk_intuition_OffGadget_t(struct M68KEmuContext *ctx, void *cpu)
 {
     struct Gadget *g = gadget_native(ctx, THUNK_A(0));
     struct Window *w = (struct Window *)shadow_lookup(ctx, THUNK_A(1));
-    if (g) { OffGadget(g, w, NULL); gadgets_sync_back(ctx); }
+    if (g) { OffGadget(g, w, requester_of_call(ctx, THUNK_A(2))); gadgets_sync_back(ctx); }
     return 0;
 }
 
@@ -6647,17 +6662,18 @@ static IPTR thunk_intuition_ActivateGadget_t(struct M68KEmuContext *ctx, void *c
 {
     struct Gadget *g = gadget_native(ctx, THUNK_A(0));
     struct Window *w = (struct Window *)shadow_lookup(ctx, THUNK_A(1));
+    struct Requester *r = requester_of_call(ctx, THUNK_A(2));
     BOOL result;
     if (g)
     {
-        result = ActivateGadget(g, w, NULL);
+        result = ActivateGadget(g, w, r);
         gadgets_sync_back(ctx);
         return (IPTR)result;
     }
     /* a BOOPSI gadget has no copy in the gadget map: its state lives in
        the native object, so there is nothing to copy back */
     if (!(g = gadget_boopsi_native(ctx, THUNK_A(0)))) return FALSE;
-    return (IPTR)ActivateGadget(g, w, NULL);
+    return (IPTR)ActivateGadget(g, w, r);
 }
 
 

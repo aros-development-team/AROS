@@ -17,6 +17,9 @@ from run_openlibrary_versions import extract_function
 
 
 SLOTS = {48, 120, 240, 258}
+# RefreshGList, RefreshGadgets, ModifyProp, NewModifyProp, OnGadget,
+# OffGadget and ActivateGadget, which take a requester in A2
+GADGET_SLOTS = {432, 222, 156, 468, 186, 174, 462}
 
 
 def definitions(source, pattern):
@@ -40,13 +43,13 @@ def static_function(source, name, filename='m68kemu_thunks.c'):
     return extract_function('\n' * source[:start].count('\n') + source[start:], name, filename)
 
 
-def table_entries(source, name):
+def table_entries(source, name, slots=SLOTS):
     table = re.search(r'^const struct M68KThunkEntry ' + name +
                       r'\[\] = \{(.*?)^\};', source, re.M | re.S)
     if not table:
         raise ValueError(f'table {name} not found')
     return [(int(slot), thunk) for slot, thunk in
-            re.findall(r'\{\s*(\d+),\s*(\w+)\s*\}', table[1]) if int(slot) in SLOTS]
+            re.findall(r'\{\s*(\d+),\s*(\w+)\s*\}', table[1]) if int(slot) in slots]
 
 
 def write_table(name, entries):
@@ -74,6 +77,9 @@ def prepare(root, output):
     (output / 'request_classic_layout.inc').write_text(layout)
 
     manual = table_entries(source, 'm68kemu_thunks_intuition_manual')
+    gadget_calls = table_entries(source, 'm68kemu_thunks_intuition_manual', GADGET_SLOTS)
+    if {slot for slot, _ in gadget_calls} != GADGET_SLOTS:
+        raise ValueError('manual gadget slots are missing')
     fallback = table_entries(generated, 'm68kemu_thunks_intuition_gen')
     if {slot for slot, _ in fallback} != SLOTS:
         raise ValueError('generated requester slots are missing')
@@ -93,6 +99,10 @@ def prepare(root, output):
         # the message copy, for the order of ending and copying back
         functions.extend(static_function(source, name) for name in (
             'gadget_strinfo_sync', 'imsg_to_m68k'))
+        functions.append(definitions(source, r'^#define GAD_SHADOW_BOBJ\b[^\n]*'))
+        functions.append(static_function(source, 'gadget_boopsi_native'))
+        functions.extend(static_function(source, name) for _, name in gadget_calls)
+        manual += gadget_calls
     functions.extend(static_function(generated, name, 'm68kemu_thunks_gen.c')
                      for _, name in fallback)
     functions.append(struct_definition(thunk_header, 'M68KThunkEntry'))

@@ -29,7 +29,7 @@ struct M68KEmuContext {
     ULONG mem_size, num_handles, num_gadmap;
     IPTR *handles;
     BOOL low_guard;
-    UWORD num_shadows;
+    UWORD num_shadows, num_requesters;
     struct { ULONG m68k; void *native; } gadmap[1];
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[3];
 };

@@ -309,7 +309,67 @@ static void fx_menus_sync_back(struct M68KEmuContext *ctx)
     (void)ctx;
 }
 
+/* The gadget calls that take a requester: what Intuition was given */
+static unsigned fx_gadget_calls;
+static struct Gadget *fx_seen_gadget;
+static struct Requester *fx_seen_requester;
+static LONG fx_seen_count;
+
+static void fx_gadget_call(struct Gadget *g, struct Requester *r, LONG n)
+{
+    fx_gadget_calls++;
+    fx_seen_gadget = g;
+    fx_seen_requester = r;
+    fx_seen_count = n;
+}
+
+static void fx_refresh_glist(struct Gadget *g, struct Window *w, struct Requester *r, LONG n)
+{
+    (void)w;
+    fx_gadget_call(g, r, n);
+}
+
+static void fx_modify_prop(struct Gadget *g, struct Window *w, struct Requester *r, ULONG flags,
+                           ULONG hp, ULONG vp, ULONG hb, ULONG vb)
+{
+    (void)w; (void)flags; (void)hp; (void)vp; (void)hb; (void)vb;
+    fx_gadget_call(g, r, 1);
+}
+
+static void fx_new_modify_prop(struct Gadget *g, struct Window *w, struct Requester *r, ULONG flags,
+                               ULONG hp, ULONG vp, ULONG hb, ULONG vb, LONG n)
+{
+    (void)w; (void)flags; (void)hp; (void)vp; (void)hb; (void)vb;
+    fx_gadget_call(g, r, n);
+}
+
+static void fx_on_gadget(struct Gadget *g, struct Window *w, struct Requester *r)
+{
+    (void)w;
+    fx_gadget_call(g, r, 1);
+}
+
+static void fx_off_gadget(struct Gadget *g, struct Window *w, struct Requester *r)
+{
+    (void)w;
+    fx_gadget_call(g, r, 1);
+}
+
+static BOOL fx_activate_gadget(struct Gadget *g, struct Window *w, struct Requester *r)
+{
+    (void)w;
+    fx_gadget_call(g, r, 1);
+    return TRUE;
+}
+
 #define THUNK_A(n) (((const ULONG *)cpu)[n])
+#define THUNK_D(n) (((const ULONG *)cpu)[8 + (n)])
+#define RefreshGList fx_refresh_glist
+#define ModifyProp fx_modify_prop
+#define NewModifyProp fx_new_modify_prop
+#define OnGadget fx_on_gadget
+#define OffGadget fx_off_gadget
+#define ActivateGadget fx_activate_gadget
 #define Forbid fx_forbid
 #define Permit fx_permit
 #define shadow_create fx_shadow_create
@@ -330,9 +390,8 @@ static void fx_menus_sync_back(struct M68KEmuContext *ctx)
 #define ClearDMRequest fx_clear
 #include "request_classic_thunks.inc"
 
-static IPTR fx_call(ULONG lvo, ULONG a0, ULONG a1)
+static IPTR fx_call_regs(ULONG lvo, ULONG *regs)
 {
-    ULONG regs[] = {a0, a1};
     const struct M68KThunkEntry *tables[] = {fx_manual, fx_generated};
     for (unsigned i = 0; i < sizeof(tables) / sizeof(tables[0]); i++)
         for (const struct M68KThunkEntry *row = tables[i]; row->thunk; row++)
@@ -340,6 +399,23 @@ static IPTR fx_call(ULONG lvo, ULONG a0, ULONG a1)
                 return row->thunk(&fx_context, regs);
     FX_CHECK(FALSE);
     return 0;
+}
+
+static IPTR fx_call(ULONG lvo, ULONG a0, ULONG a1)
+{
+    ULONG regs[16] = {a0, a1};
+    return fx_call_regs(lvo, regs);
+}
+
+/* A gadget call: A0 gadget, A1 window, A2 requester, D0 */
+static void fx_call_gadget(ULONG lvo, ULONG mg, ULONG mr, ULONG d0)
+{
+    ULONG regs[16] = {mg, FX_WINDOW, mr, [8] = d0};
+    fx_gadget_calls = 0;
+    fx_seen_gadget = NULL;
+    fx_seen_requester = NULL;
+    fx_seen_count = 0;
+    fx_call_regs(lvo, regs);
 }
 
 static void fx_seed(ULONG m, BOOL contents);
@@ -831,6 +907,35 @@ int main(void)
     requesters_close_window(&fx_context, FX_WINDOW);
     fx_window.DMRequest = NULL;
     FX_CHECK(fx_live_count == 0 && fx_context.num_shadows == 2 && fx_forbid_depth == 0);
+
+    /* Gadget calls on a requester's gadget pass the requester's twin to
+       Intuition, and no requester for A2 0 */
+    fx_seed(FX_REQUESTER, TRUE);
+    FX_CHECK(fx_call(240, FX_REQUESTER, FX_WINDOW) == TRUE);
+    if (fx_window.FirstRequest && fx_window.FirstRequest->ReqGadget)
+    {
+        static const ULONG lvos[] = {432, 222, 156, 468, 186, 174, 462};
+        struct Requester *r = fx_window.FirstRequest;
+
+        for (unsigned i = 0; i < sizeof(lvos) / sizeof(lvos[0]); i++)
+        {
+            fx_call_gadget(lvos[i], FX_GADGET, FX_REQUESTER, 1);
+            FX_CHECK(fx_gadget_calls == 1 && fx_seen_gadget == r->ReqGadget &&
+                      fx_seen_requester == r);
+            fx_call_gadget(lvos[i], FX_GADGET, 0, 1);
+            FX_CHECK(fx_gadget_calls == 1 && fx_seen_gadget == r->ReqGadget &&
+                      !fx_seen_requester);
+        }
+        /* numGad -2 refreshes the requester's own list */
+        fx_call_gadget(432, FX_GADGET, FX_REQUESTER, (ULONG)-2);
+        FX_CHECK(fx_gadget_calls == 1 && fx_seen_requester == r && fx_seen_count == -2);
+        fx_call_gadget(432, FX_GADGET, 0, (ULONG)-2);
+        FX_CHECK(fx_gadget_calls == 0);
+        fx_call_gadget(432, FX_GADGET, FX_DM, (ULONG)-2);
+        FX_CHECK(fx_gadget_calls == 0);
+    }
+    fx_call(120, FX_REQUESTER, FX_WINDOW);
+    FX_CHECK(fx_live_count == 0 && fx_context.num_gadmap == 0 && fx_context.num_shadows == 2);
 
     printf("Classic requester fixture: %u failures\n", fx_failed);
     return fx_failed ? EXIT_FAILURE : EXIT_SUCCESS;
