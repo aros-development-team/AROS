@@ -65,23 +65,18 @@
 *       MUIA_Graph_InfoText
 *
 *   FUNCTION
-*       Replace the centered text drawn over the graph.
+*       Set multiline text centered over the plotted area.
 *
 *   INPUTS
-*       Initialize, set; CONST_STRPTR to a readable NUL-terminated string, or
-*       NULL. Default NULL. No local getter.
+*       Initialize, set; pointer to a NUL-terminated string or NULL.
+*       Default NULL. No Graph-specific getter.
 *
 *   NOTES
-*       The parser first frees all old text nodes, then copies text into
-*       per-line allocations. NULL clears the text; source storage is not
-*       retained. Empty strings and consecutive or trailing newlines do not have
-*       a consistent blank-line layout contract. This uses graphics Text, not
-*       MUI text escape processing.
-*       Setting while shown requests an update redraw. Allocation failure is
-*       unchecked and previous text is not restored. Use bounded
-*       application-owned text. The original pointer is forwarded in the
-*       attribute tag; a notification recipient must not assume it points to
-*       retained line storage.
+*       The text is split on newline boundaries and copied into owned
+*       per-line storage. NULL clears the text. On allocation failure the
+*       existing text remains intact. Lines containing no characters are
+*       omitted. No MUI escape interpretation is performed. A shown graph
+*       requests an update redraw after the setter.
 *
 */
 /****** Graph.mcc/MUIA_Graph_EntryCount ************
@@ -496,10 +491,7 @@ BOOL Graph__ResizeEntries(struct Graph_DATA *data, IPTR count)
     return TRUE;
 }
 
-/* Remove and free every owned information-text node, resetting the stored
- * line count to zero. Require an initialized list in a live instance. No
- * caller string is freed and no redraw or error result is produced.
- */
+/* Remove and free every copied text node before replacing it or disposing the object. */
 void Graph__FreeInfoText(Class *cl, Object *obj)
 {
     struct Graph_DATA *data = INST_DATA(cl, obj);
@@ -516,46 +508,53 @@ void Graph__FreeInfoText(Class *cl, Object *obj)
     data->graph_ITHeight = 0;
 }
 
-/* Discard prior information text, then allocate and copy delimited
- * fragments of a readable NUL-terminated input. NULL leaves an empty list.
- * Terminator handling can add empty nodes and consecutive newlines are not
- * consistently split as blank lines. Allocation results are unchecked.
- * Return the stored node count; no rollback or reliable allocation error is
- * provided.
- */
+/* Build replacement text nodes transactionally; retain prior text if allocation fails. */
 IPTR Graph__ParseInfoText(Class *cl, Object *obj, char *infoTxt)
 {
     struct Graph_DATA *data = INST_DATA(cl, obj);
+    struct List parsed;
+    struct Node *line, *next;
+    IPTR height = 0;
+    size_t i, start = 0, length = infoTxt ? strlen(infoTxt) : 0;
 
-    int i, srcLen, start = 0;
-    struct Node *infoLine;
-
-    D(bug("[Graph] %s(0x%p)\n", __func__, infoTxt);)
-
-    Graph__FreeInfoText(cl, obj);
-
+    NEWLIST(&parsed);
     if (infoTxt)
     {
-        srcLen = strlen(infoTxt);
-
-        for (i = 0; i < (srcLen + 1); i ++)
+        for (i = 0; i <= length; i++)
         {
-            if (((i - start) > 0) && (infoTxt[i] == '\n') || (infoTxt[i] == '\0'))
+            if (infoTxt[i] == '\n' || infoTxt[i] == '\0')
             {
-                infoLine = (struct Node *)AllocVec(sizeof(struct Node) + 1 + (i - start), MEMF_ANY|MEMF_CLEAR);
-                infoLine->ln_Name = (char *)&infoLine[1];
-
-                CopyMem(&infoTxt[start], infoLine->ln_Name, (i - start));
-
-                D(bug("[Graph] %s: New infotext line @ 0x%p - '%s'\n", __func__, infoLine, infoLine->ln_Name);)
-                AddTail(&data->graph_InfoText, infoLine);
-
-                data->graph_ITHeight += 1;
+                size_t count = i - start;
+                if (count)
+                {
+                    if (count > ((size_t)-1) - sizeof(*line) - 1)
+                        goto failed;
+                    line = AllocVec(sizeof(*line) + count + 1,
+                                    MEMF_ANY | MEMF_CLEAR);
+                    if (!line)
+                        goto failed;
+                    line->ln_Name = (char *)(line + 1);
+                    CopyMem(&infoTxt[start], line->ln_Name, count);
+                    AddTail(&parsed, line);
+                    height++;
+                }
                 start = i + 1;
             }
         }
     }
-    D(bug("[Graph] %s: InfoText>  %d lines\n", __func__, data->graph_ITHeight);)
+
+    Graph__FreeInfoText(cl, obj);
+    while ((line = RemHead(&parsed)) != NULL)
+        AddTail(&data->graph_InfoText, line);
+    data->graph_ITHeight = height;
+    return height;
+
+failed:
+    ForeachNodeSafe(&parsed, line, next)
+    {
+        Remove(line);
+        FreeVec(line);
+    }
     return data->graph_ITHeight;
 }
 
