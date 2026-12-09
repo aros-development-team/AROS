@@ -2741,6 +2741,43 @@ static IPTR thunk_dos_DeleteFile(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)DeleteFile(name);
 }
 
+/* -444: MakeLink(D1=name, D2=dest, D3=soft) -> D0=success */
+static IPTR thunk_dos_MakeLink_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG name = THUNK_D(1), value = THUNK_D(2);
+    LONG soft = (LONG)THUNK_D(3);
+    SIPTR dest;
+
+    /* The handler reads the name and a soft link's target up to their NUL,
+       so both must end inside program memory. */
+    if (!m68k_in_mem(ctx, name, 1) || !memchr(ctx->mem + name, 0, ctx->mem_size - name))
+    {
+        SetIoErr(ERROR_REQUIRED_ARG_MISSING);
+        return DOSFALSE;
+    }
+    if (soft)
+    {
+        if (!m68k_in_mem(ctx, value, 1) ||
+            !memchr(ctx->mem + value, 0, ctx->mem_size - value))
+        {
+            SetIoErr(ERROR_REQUIRED_ARG_MISSING);
+            return DOSFALSE;
+        }
+        dest = (SIPTR)(ctx->mem + value);
+    }
+    else
+    {
+        BOOL ok;
+        dest = (SIPTR)m68k_lock_read(ctx, value, &ok);
+        if (!ok)
+        {
+            SetIoErr(ERROR_INVALID_LOCK);
+            return DOSFALSE;
+        }
+    }
+    return (IPTR)MakeLink((CONST_STRPTR)(ctx->mem + name), dest, soft);
+}
+
 /* -78: Rename(D1=oldName, D2=newName) -> D0=success */
 static IPTR thunk_dos_Rename(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -4271,6 +4308,7 @@ const struct M68KThunkEntry m68kemu_thunks_dos[] = {
     { 750, thunk_dos_StrToDate_m },
     { 108, thunk_dos_ExNext },
     { 432, thunk_dos_ExAll },
+    { 444, thunk_dos_MakeLink_m },
     { 990, thunk_dos_ExAllEnd },
     { 822, thunk_dos_MatchFirst },
     { 828, thunk_dos_MatchNext },
