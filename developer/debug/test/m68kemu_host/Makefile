@@ -733,6 +733,18 @@ test-drawinfo-shadow-sanitize:
 
 .PHONY: test-drawinfo-shadow test-drawinfo-shadow-sanitize
 
+# intuition LockPubScreenList: a copy of the list the program can walk.
+PUBSCREENLIST_ARGS ?=
+test: test-pubscreenlist test-pubscreenlist-sanitize
+
+test-pubscreenlist:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_pubscreenlist.py" --cc "$(CC)" $(PUBSCREENLIST_ARGS)
+
+test-pubscreenlist-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_pubscreenlist.py" --cc "$(CC)" --sanitize $(PUBSCREENLIST_ARGS)
+
+.PHONY: test-pubscreenlist test-pubscreenlist-sanitize
+
 # Guest ColorMap from GetColorMap(): its Flags.
 COLORMAP_SHADOW_ARGS ?=
 test: test-colormap-shadow test-colormap-shadow-sanitize

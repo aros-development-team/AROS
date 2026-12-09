@@ -36,6 +36,7 @@ void  m68k_port_twins_cleanup(struct M68KEmuContext *) {}
 #endif
 void  m68k_bitmap_cleanup(struct M68KEmuContext *) {}
 void  m68k_sysrequest_cleanup(struct M68KEmuContext *) {}
+void  m68k_pubscreen_list_release(struct M68KEmuContext *) {}
 /* no math libraries here: M68KEmu_SetupLibBase() finds none of its own */
 const struct M68KLibThunkSet m68kemu_math_libs[] = { { NULL, NULL, 0 } };
 const ULONG m68kemu_math_libs_count = 0;

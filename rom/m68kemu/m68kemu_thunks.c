@@ -7204,6 +7204,141 @@ static IPTR thunk_intuition_SetPrefs_m(struct M68KEmuContext *ctx, void *cpu)
 
 #undef M68K_PREFS_SIZE
 
+/* intuition -522: LockPubScreenList() -> D0=list. A program walks the list
+   and reads the names, so it gets a copy in its own memory: a 68k List,
+   for each screen a 68k PubScreenNode of 30 bytes, then the names. The
+   copy is taken while native holds the lock, and the lock is released
+   before 68k code runs again: a program that stops between the two calls
+   must not leave the list locked for everyone else. The copy is a
+   snapshot: psn_VisitorCount is the count when it was taken, and
+   psn_SigTask is always 0.
+
+   psn_Screen must stay valid while the program holds the list, as on a
+   native system where the lock keeps every screen open. A screen the
+   program opened itself gets its address as it is. Any other screen in
+   public state gets a visitor lock for as long as the copy lives, taken
+   by name after the list is unlocked: LockPubScreen() can wait for the
+   reply of a screen notification client, and that client may want the
+   list. A screen that closed or was replaced in between, a screen in
+   private state and screens past M68KEMU_MAX_PUBSCREEN_LOCKS read 0. */
+static IPTR thunk_intuition_LockPubScreenList_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct { ULONG node; APTR screen; } wanted[M68KEMU_MAX_PUBSCREEN_LOCKS];
+    UWORD num_wanted = 0;
+    struct List *list;
+    struct Node *node;
+    ULONG count = 0, bytes = 0, copy;
+
+    /* a second lock before the unlock sees the same copy */
+    if (ctx->pubscreen_list)
+    {
+        ctx->pubscreen_locks++;
+        return ctx->pubscreen_list;
+    }
+
+    list = LockPubScreenList();
+    ForeachNode(list, node)
+    {
+        count++;
+        if (node->ln_Name)
+            bytes += strlen(node->ln_Name) + 1;
+    }
+
+    copy = M68KEmu_HeapAlloc(ctx, 14 + count * 30 + bytes, MEMF_CLEAR);
+    if (copy)
+    {
+        ULONG dst = copy + 14, name = dst + count * 30, pred = copy;
+
+        m68k_write32(ctx, copy, count ? dst : copy + 4);            /* lh_Head */
+        ForeachNode(list, node)
+        {
+            struct PubScreenNode *psn = (struct PubScreenNode *)node;
+            ULONG screen = 0;
+
+            for (UWORD i = 0; i < ctx->num_shadows; i++)
+                if (ctx->shadow_map[i].native_ptr == psn->psn_Screen &&
+                    ctx->shadow_map[i].type == M68K_SHADOW_SCREEN)
+                {
+                    screen = ctx->shadow_map[i].m68k_addr;
+                    break;
+                }
+            if (!screen && psn->psn_Screen && node->ln_Name &&
+                !(psn->psn_Flags & PSNF_PRIVATE) && num_wanted < M68KEMU_MAX_PUBSCREEN_LOCKS)
+            {
+                wanted[num_wanted].node = dst;
+                wanted[num_wanted].screen = psn->psn_Screen;
+                num_wanted++;
+            }
+
+            m68k_write32(ctx, dst, --count ? dst + 30 : copy + 4);  /* ln_Succ */
+            m68k_write32(ctx, dst + 4, pred);
+            ctx->mem[dst + 8] = node->ln_Type;
+            ctx->mem[dst + 9] = (UBYTE)node->ln_Pri;
+            if (node->ln_Name)
+            {
+                ULONG len = strlen(node->ln_Name) + 1;
+
+                memcpy(ctx->mem + name, node->ln_Name, len);
+                m68k_write32(ctx, dst + 10, name);
+                name += len;
+            }
+            m68k_write32(ctx, dst + 14, screen);
+            m68k_write16(ctx, dst + 18, psn->psn_Flags);
+            m68k_write16(ctx, dst + 20, 30);                        /* psn_Size */
+            m68k_write16(ctx, dst + 22, (UWORD)psn->psn_VisitorCount);
+            ctx->mem[dst + 28] = psn->psn_SigBit;
+            pred = dst;
+            dst += 30;
+        }
+        m68k_write32(ctx, copy + 8, pred);                          /* lh_TailPred */
+        ctx->pubscreen_list = copy;
+        ctx->pubscreen_locks = 1;
+    }
+    UnlockPubScreenList();
+
+    /* the names are read from the copy: the native nodes may be gone */
+    for (UWORD w = 0; w < num_wanted && ctx->num_pubscreen_locked < M68KEMU_MAX_PUBSCREEN_LOCKS; w++)
+    {
+        ULONG mname = m68k_read32(ctx, wanted[w].node + 10);
+        struct Screen *scr = LockPubScreen((CONST_STRPTR)(ctx->mem + mname));
+        ULONG ms = 0;
+
+        if (!scr)
+            continue;
+        if (scr == wanted[w].screen)
+            ms = shadow_create_by_name(ctx, "Screen", scr);
+        if (!ms)
+        {
+            UnlockPubScreen(NULL, scr);
+            continue;
+        }
+        ctx->pubscreen_locked[ctx->num_pubscreen_locked++] = scr;
+        m68k_write32(ctx, wanted[w].node + 14, ms);
+    }
+    return copy;
+}
+
+/* The visitor locks the copy of the public screen list holds: at its last
+   unlock, and when the program ends without it. The Screen shadows stay,
+   as after UnlockPubScreen(). */
+void m68k_pubscreen_list_release(struct M68KEmuContext *ctx)
+{
+    while (ctx->num_pubscreen_locked)
+        UnlockPubScreen(NULL, (struct Screen *)ctx->pubscreen_locked[--ctx->num_pubscreen_locked]);
+}
+
+/* intuition -528: UnlockPubScreenList(): the last unlock frees the copy */
+static IPTR thunk_intuition_UnlockPubScreenList_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    if (ctx->pubscreen_list && --ctx->pubscreen_locks == 0)
+    {
+        M68KEmu_HeapFree(ctx, ctx->pubscreen_list, 0);
+        ctx->pubscreen_list = 0;
+        m68k_pubscreen_list_release(ctx);
+    }
+    return 0;
+}
+
 const struct M68KThunkEntry m68kemu_thunks_intuition_manual[] = {
     { 84,  thunk_intuition_CurrentTime_m },
     { 126, thunk_intuition_GetDefPrefs_m },
@@ -7269,6 +7404,8 @@ const struct M68KThunkEntry m68kemu_thunks_intuition_manual[] = {
     { 270, thunk_intuition_SetPointer_m },
     { 276, thunk_intuition_SetWindowTitles_m },
     { 288, thunk_intuition_SizeWindow_w },
+    { 522, thunk_intuition_LockPubScreenList_m },
+    { 528, thunk_intuition_UnlockPubScreenList_m },
     { 0, NULL }
 };
 const ULONG m68kemu_thunks_intuition_manual_count = sizeof(m68kemu_thunks_intuition_manual) / sizeof(m68kemu_thunks_intuition_manual[0]);

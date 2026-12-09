@@ -145,6 +145,8 @@ void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
     m68k_engine_close(ctx);
     /* system requesters the program left open, while their shadows resolve */
     m68k_sysrequest_cleanup(ctx);
+    /* visitor locks of a public screen list the program did not unlock */
+    m68k_pubscreen_list_release(ctx);
     /* notifications the program left running would signal a port that is gone */
     for (UWORD i = 0; i < ctx->num_notify; i++)
     {
