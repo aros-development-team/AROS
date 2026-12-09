@@ -2543,7 +2543,7 @@ static BOOL application_rexx_template_fits(CONST_STRPTR template, ULONG capacity
     return fields <= capacity;
 }
 
-/* Builtins INFO and HELP run before programmer Commands and RexxHook. */
+/* Builtins INFO and HELP follow programmer Commands, before RexxHook. */
 static LONG application_rexx_info(struct MUI_ApplicationData *data,
     CONST_STRPTR tail, struct RexxMsg *rmsg)
 {
@@ -2736,7 +2736,7 @@ done:
     FreeVec(input);
     return result;
 }
-/* Standard MUI ARexx core, processed before application Commands and RexxHook.
+/* ARexx core candidate, processed after application Commands, before RexxHook.
  * No message ownership is transferred to the builtin handler.
  */
 static BOOL application_rexx_core_builtin(struct MUI_ApplicationData *data,
@@ -2869,7 +2869,7 @@ static BOOL application_rexx_core_builtin(struct MUI_ApplicationData *data,
 *       call. Pending ReturnIDs do not themselves force a zero wait mask. A
 *       pushed method can enqueue more work, extending the drain indefinitely.
 *       QUIT [FORCE], HIDE, SHOW, SCREENTOBACK, SCREENTOFRONT, INFO and HELP
-*       are handled before application Commands and the RexxHook fallback.
+*       are handled after application Commands and before the RexxHook fallback.
 *       INFO TITLE|AUTHOR|COPYRIGHT|DESCRIPTION|VERSION|BASE|SCREEN reports one
 *       value in rm_Result2 only when RXFF_RESULT was requested. Missing text
 *       metadata produces an empty value. BASE reports the actual registered
@@ -3057,11 +3057,7 @@ static IPTR Application__MUIM_NewInput(struct IClass *cl, Object *obj,
                             commandlen++;
                     }
 
-                    /* Builtins must not invoke application hooks. */
-                    if (commandlen)
-                        matched = application_rexx_core_builtin(data, obj,
-                            commandstr, commandlen, rmsg);
-
+                    /* Application commands take precedence over builtins. */
                     while (!matched && cmd && cmd->mc_Name)
                     {
                         if (commandlen && strlen(cmd->mc_Name) == commandlen &&
@@ -3154,6 +3150,10 @@ static IPTR Application__MUIM_NewInput(struct IClass *cl, Object *obj,
                         }
                         cmd++;
                     }
+
+                    if (!matched && commandlen)
+                        matched = application_rexx_core_builtin(data, obj,
+                            commandstr, commandlen, rmsg);
 
                     if (!matched)
                     {
