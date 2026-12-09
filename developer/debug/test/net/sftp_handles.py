@@ -130,6 +130,21 @@ def check_entry(session, path, directory, check_permissions):
     print(f"SFTP handle rename, FSTAT, FSETSTAT and CLOSE passed for {path}", flush=True)
 
 
+def check_truncate(session, path):
+    """An upload over a longer file replaces all of it, as OpenSSH's sftp
+    and scp -s open the target with WRITE | CREAT | TRUNC."""
+    handle = session.create(path, False, b"old line\n" * 9)
+    session.request(4, handle)
+    flags = 2 | 8 | 16  # WRITE | CREAT | TRUNC
+    handle = session.request(3, string(path) + uint32(flags) + uint32(0), 102)
+    session.request(6, handle + struct.pack(">Q", 0) + string(b"new\n"))
+    session.request(4, handle)
+    contents = session.read_file(path)
+    if contents != b"new\n":
+        raise RuntimeError(f"OPEN with TRUNC kept the old contents of {path}: {contents!r}")
+    print(f"SFTP OPEN with TRUNC replaced the longer file {path}", flush=True)
+
+
 def check_sftp(ssh, volume="RAM", check_permissions=True):
     if not re.fullmatch(r"[A-Za-z0-9_-]+", volume):
         raise ValueError("Expected a simple DOS volume label")
@@ -151,6 +166,7 @@ def check_sftp(ssh, volume="RAM", check_permissions=True):
                              check=True, timeout=30)
             check_entry(session, root / "file", False, check_permissions)
             check_entry(session, root / "directory", True, check_permissions)
+            check_truncate(session, root / "truncated")
             client.shutdown(socket.SHUT_WR)
             if proc.wait(timeout=20):
                 raise RuntimeError("OpenSSH failed to close the SFTP subsystem")
