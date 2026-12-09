@@ -55,6 +55,11 @@ struct Graph_DATA
     IPTR                                graph_Tick;             // tick counter used in periodic rendering
     float    	    	    	        graph_SegmentSize;      // size of a segment in pixels
     float    	    	    	        graph_PeriodSize;      // size of a segment in pixels
+
+    APTR                                graph_FillTmp;
+    IPTR                                graph_FillTmpBytes;
+    APTR                                graph_FillVectors;
+    IPTR                                graph_FillVectorBytes;
 };
 
 #define GRAPHF_SETUP    (1 << 0)

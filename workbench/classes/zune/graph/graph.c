@@ -642,22 +642,74 @@ IPTR Graph__ParseInfoText(Class *cl, Object *obj, char *infoTxt)
     return data->graph_ITHeight;
 }
 
-/* Sum count readable IPTR entries and divide a positive sum by count,
- * returning an integer mean rather than a source aggregate. A zero sum
- * returns zero; count zero performs no reads. Arithmetic is unchecked.
- * Drawing currently passes span one, so the result is a single sample.
- */
-IPTR Graph__SumValues(IPTR *start, int count)
+/* Read one source until aggregate mode is implemented separately. */
+static IPTR Graph__SampleAt(struct Graph_DATA *data, IPTR sourceNo, IPTR index)
 {
-    IPTR retVal = 0;
-    int i;
-    for (i = 0; i < count; i++)
+    struct Graph_SourceDATA *source = data->graph_Sources[sourceNo];
+    return source->gs_Entries ? source->gs_Entries[index] : 0;
+}
+
+/* Clamp first, then scale: width * raw_sample may overflow on i386. */
+static LONG Graph__SampleY(const struct Graph_DATA *data,
+                           LONG height, IPTR value)
+{
+    if (value >= data->graph_ValCeiling)
+        return height;
+    return (LONG)(((double)value * height) / data->graph_ValCeiling);
+}
+
+/* Persist area work buffers across redraws and change them atomically. */
+static BOOL Graph__EnsureFillBuffers(struct Graph_DATA *data,
+                                    ULONG width, ULONG height, IPTR vectors)
+{
+    IPTR bytes, vectorBytes;
+    APTR newTmp = data->graph_FillTmp, newVectors = data->graph_FillVectors;
+
+    /* AROS InitArea takes a signed WORD MaxVectors (up to 32767). */
+    if (!width || !height || !vectors || vectors > 32767)
+        return FALSE;
+    /* RASSIZE expands width to a 16-pixel boundary before multiplying.
+     * Avoid an overflowing macro expression on the 32-bit target. */
+    if (width > ((ULONG)-1) - 15 ||
+        height > ((ULONG)-1) / (width + 15))
+        return FALSE;
+    bytes = RASSIZE(width, height);
+    vectorBytes = vectors * 5;
+    if (!bytes)
+        return FALSE;
+
+    if (bytes > data->graph_FillTmpBytes)
     {
-        retVal += start[i];
+        newTmp = AllocMem(bytes, MEMF_CHIP | MEMF_CLEAR);
+        if (!newTmp)
+            return FALSE;
     }
-    if (retVal > 0)
-        retVal /= count;
-    return retVal;
+    if (vectorBytes > data->graph_FillVectorBytes)
+    {
+        newVectors = AllocVec(vectorBytes, MEMF_ANY | MEMF_CLEAR);
+        if (!newVectors)
+        {
+            if (newTmp != data->graph_FillTmp)
+                FreeMem(newTmp, bytes);
+            return FALSE;
+        }
+    }
+
+    if (newTmp != data->graph_FillTmp)
+    {
+        if (data->graph_FillTmp)
+            FreeMem(data->graph_FillTmp, data->graph_FillTmpBytes);
+        data->graph_FillTmp = newTmp;
+        data->graph_FillTmpBytes = bytes;
+    }
+    if (newVectors != data->graph_FillVectors)
+    {
+        if (data->graph_FillVectors)
+            FreeVec(data->graph_FillVectors);
+        data->graph_FillVectors = newVectors;
+        data->graph_FillVectorBytes = vectorBytes;
+    }
+    return TRUE;
 }
 
 static void Graph__ClearEntries(struct Graph_DATA *data)
@@ -789,6 +841,11 @@ IPTR Graph__OM_DISPOSE(Class *cl, Object *obj, Msg msg)
         FreeMem(data->graph_Sources,
                 data->graph_SourceCount * sizeof(*data->graph_Sources));
     }
+    if (data->graph_FillTmp)
+        FreeMem(data->graph_FillTmp, data->graph_FillTmpBytes);
+    if (data->graph_FillVectors)
+        FreeVec(data->graph_FillVectors);
+
     Graph__FreeInfoText(cl, obj);
     return DoSuperMethodA(cl, obj, msg);
 }
@@ -1146,279 +1203,247 @@ IPTR Graph__MUIM_AskMinMax(Class *cl, Object *obj, struct MUIP_AskMinMax *msg)
     return TRUE;
 }
 
-/* Add a clip region when available, call the superclass, and render
- * relevant object/update requests. Draw filled series, divisions, frame,
- * line series, and centered text using configured scales and source
- * storage. Temporary fill buffers are freed on completed allocation paths.
- * Remove the added clip and return zero. Allocation failures can skip fill
- * without an error; usable arrays, positive scale divisors and valid pens
- * remain preconditions.
- */
+/* Draw bounded history, area fill, grid, frame and copied information text. */
 IPTR Graph__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
 {
-    struct Graph_DATA           *data = INST_DATA(cl, obj);
-    struct Graph_SourceDATA     *sourceData;
-    struct Region               *region;
-    struct Node                 *infoLine;
-    struct RastPort             *renderPort;
-    struct Rectangle            rect;
-    APTR                        clip = NULL;
-    UWORD                       pos, span = 1, offset = 0, src, objHeight, objWidth;
-
-    D(bug("[Graph] %s()\n", __func__);)
+    struct Graph_DATA *data = INST_DATA(cl, obj);
+    struct RastPort *renderPort;
+    struct Region *region;
+    struct Node *line;
+    struct Rectangle rect;
+    APTR clip = NULL;
+    IPTR sourceNo, sourceLimit, start, i, valid;
+    LONG width, height, y, x, pos;
+    double pixelsPerSample, gridPixels, phase;
+    BOOL hasData;
 
     rect.MinX = _left(obj);
     rect.MinY = _top(obj);
     rect.MaxX = _right(obj);
     rect.MaxY = _bottom(obj);
-
     region = NewRegion();
     if (region)
     {
         OrRectRegion(region, &rect);
-
         clip = MUI_AddClipRegion(muiRenderInfo(obj), region);
     }
-    
     DoSuperMethodA(cl, obj, (Msg)msg);
+    if (!(msg->flags & (MADF_DRAWOBJECT | MADF_DRAWUPDATE)))
+        goto finished;
 
-    /* Render our graph.. */
-    if ((msg->flags & (MADF_DRAWOBJECT | MADF_DRAWUPDATE)))
+    renderPort = data->graph_RastPort ? data->graph_RastPort : _rp(obj);
+    if (data->graph_RastPort)
     {
-        if (data->graph_RastPort)
+        rect.MinX = rect.MinY = 0;
+        rect.MaxX = _right(obj) - _left(obj);
+        rect.MaxY = _bottom(obj) - _top(obj);
+    }
+    width = (LONG)rect.MaxX - rect.MinX + 1;
+    height = (LONG)rect.MaxY - rect.MinY + 1;
+    if (width <= 0 || height <= 0 || !data->graph_PeriodCeiling ||
+        !data->graph_ValCeiling)
+        goto finished;
+
+    pixelsPerSample = ((double)width *
+        (data->graph_IHN.ihn_Millis ? data->graph_IHN.ihn_Millis :
+                                     data->graph_PeriodStepping)) /
+        data->graph_PeriodCeiling;
+    data->graph_PeriodSize = pixelsPerSample;
+    valid = data->graph_EntryPtr;
+    if (valid > data->graph_EntryCount)
+        valid = data->graph_EntryCount;
+    hasData = data->graph_Sources && valid && pixelsPerSample > 0.0;
+    start = 0;
+    if (hasData && ((double)valid * pixelsPerSample > width + pixelsPerSample))
+        start = valid - (IPTR)((double)width / pixelsPerSample) - 2;
+    if (start > valid)
+        start = 0;
+    sourceLimit = data->graph_SourceCount;
+
+    if (data->graph_Flags & GRAPHF_CLEAR)
+    {
+        SetAPen(renderPort, data->graph_BackPen >= 0 ? data->graph_BackPen :
+                            _pens(obj)[MPEN_BACKGROUND]);
+        RectFill(renderPort, rect.MinX, rect.MinY, rect.MaxX, rect.MaxY);
+    }
+
+    if (hasData && valid - start >= 2 &&
+        (data->graph_Flags & GRAPHF_FILL) &&
+        valid - start <= ((IPTR)-1) - 4 &&
+        Graph__EnsureFillBuffers(data, width, height, valid - start + 4))
+    {
+        struct RastPort *areaPort = CloneRastPort(renderPort);
+        if (areaPort)
         {
-            renderPort = data->graph_RastPort;
-            rect.MinX = 0;
-            rect.MinY = 0;
-            rect.MaxX = _right(obj) - _left(obj);
-            rect.MaxY = _bottom(obj) - _top(obj);
-        }
-        else
-            renderPort = _rp(obj);
+            struct AreaInfo info;
+            struct TmpRas tmp;
+            UWORD dither[] = { 0x5555, 0xAAAA };
 
-        objHeight = rect.MaxY - rect.MinY + 1;
-        objWidth = rect.MaxX - rect.MinX + 1;
+            memset(&info, 0, sizeof(info));
+            memset(data->graph_FillTmp, 0, RASSIZE(width, height));
+            memset(data->graph_FillVectors, 0, (valid - start + 4) * 5);
+            InitArea(&info, data->graph_FillVectors, valid - start + 4);
+            InitTmpRas(&tmp, data->graph_FillTmp, data->graph_FillTmpBytes);
+            areaPort->AreaInfo = &info;
+            areaPort->TmpRas = &tmp;
 
-        data->graph_PeriodSize = ((float)objWidth / data->graph_PeriodCeiling) * data->graph_IHN.ihn_Millis;
-
-        if (data->graph_Flags & GRAPHF_PERIODIC)
-            offset = data->graph_Tick / data->graph_IHN.ihn_Millis;
-
-        D(
-            bug("[Graph] %s: dimensions %d,%d\n", __func__, objWidth, objHeight);
-            bug("[Graph] %s: period size %d, span %d\n", __func__, (int)data->graph_PeriodSize, span);
-            bug("[Graph] %s: offset %d\n", __func__, offset);
-        )
-
-        // First fill the background ..
-        if (data->graph_Flags & GRAPHF_CLEAR)
-        {
-            if (data->graph_BackPen != -1)
-                SetAPen(renderPort, data->graph_BackPen);
-            RectFill(renderPort, rect.MinX, rect.MinY, rect.MaxX, rect.MaxY);
-        }
-
-        // fill the Area if wanted ...
-        if ((data->graph_Flags & GRAPHF_FILL) && (data->graph_Sources))
-        {
-            struct RastPort *drp;
-            if ((drp = CloneRastPort(renderPort)))
+            for (sourceNo = 0; sourceNo < sourceLimit; sourceNo++)
             {
-                IPTR dispDepth = GetCyberMapAttr(drp->BitMap, CYBRMATTR_DEPTH);
-                APTR tmpbuf;
-
-                if ((tmpbuf = (APTR)AllocMem(objWidth * objHeight * dispDepth, MEMF_CHIP | MEMF_CLEAR)))
+                struct Graph_SourceDATA *source = data->graph_Sources[sourceNo];
+                BOOL first = TRUE;
+                LONG firstX = 0, lastX = 0;
+                if (!source->gs_Entries)
+                    continue;
+                if (source->gs_PlotFillPen >= 0)
                 {
-                    APTR vectors;
-                    if ((vectors = AllocVec((data->graph_EntryCount + 5) * 5, MEMF_ANY | MEMF_CLEAR)))
-                    {
-                        struct AreaInfo fAInfo = {0};
-                        struct TmpRas fRasTmp;
-                        UWORD dither[] =
-                        {
-                            0x5555, 0xAAAA
-                        };
-
-                        D(bug("[Graph] %s: Filling area ...\n", __func__);)
-
-                        drp->AreaInfo = &fAInfo;
-
-                        InitTmpRas(&fRasTmp, tmpbuf, objWidth * objHeight * dispDepth);
-                        drp->TmpRas = &fRasTmp;
-
-                        InitArea( &fAInfo, vectors, data->graph_EntryCount  + 4);
-
-                        for (src = 0; src < data->graph_SourceCount; src ++)
-                        {
-                            UWORD xpos, ypos, lastpos;
-                            LONG start;
-
-                            if (data->graph_Sources[src]->gs_PlotFillPen != -1)
-                                SetAPen(drp, data->graph_Sources[src]->gs_PlotFillPen);
-                            else
-                            {
-                                SetAPen(drp, data->graph_Sources[src]->gs_PlotPen);
-                                SetAfPt(drp, dither, 1);
-                            }
-
-                            sourceData = data->graph_Sources[src];
-
-                            if ((start = data->graph_EntryPtr - (objWidth / data->graph_PeriodSize)) < 0)
-                                start = 0;
-
-                            ypos = (objHeight * Graph__SumValues(&sourceData->gs_Entries[start], span))/ data->graph_ValCeiling;
-                            start += span;
-
-                            if (data->graph_Flags & GRAPHF_PERIODIC)
-                                xpos = rect.MaxX - (data->graph_EntryPtr * data->graph_PeriodSize);
-                            else
-                                xpos = rect.MinX - (offset * data->graph_PeriodSize);
-
-                            AreaMove(drp, xpos, rect.MaxY);
-                            AreaDraw(drp, xpos, rect.MaxY - ypos);
-
-                            lastpos = start;
-                            for (pos = start; pos < data->graph_EntryPtr; pos += span)
-                            {
-                                ypos = (objHeight * Graph__SumValues(&sourceData->gs_Entries[pos], span))/ data->graph_ValCeiling;
-
-                                AreaDraw(drp,
-                                    xpos + (pos * data->graph_PeriodSize),
-                                    rect.MaxY - ypos);
-                                lastpos = pos;
-                            }
-                            AreaDraw(drp,
-                                    xpos + (lastpos * data->graph_PeriodSize),
-                                    rect.MaxY);
-                            AreaDraw(drp,
-                                 xpos, rect.MaxY);
-                            AreaEnd(drp);
-                        }
-                        FreeVec(vectors);
-                    }
-                    FreeMem(tmpbuf, objWidth * objHeight * dispDepth);
+                    SetAPen(areaPort, source->gs_PlotFillPen);
+                    SetAfPt(areaPort, NULL, 0);
                 }
-                drp->AreaInfo = NULL;
-                drp->TmpRas = NULL;
-                FreeRastPort(drp);
-            }
-        }
-
-        if (data->graph_Flags & GRAPHF_DRAWSEGS)
-        {
-            // Draw the segment divisions..
-            if (data->graph_SegmentPen != -1)
-                SetAPen(renderPort, data->graph_SegmentPen);
-            data->graph_SegmentSize = (objWidth * data->graph_PeriodStepping) / data->graph_PeriodCeiling;
-            if (data->graph_SegmentSize < 2.0)
-                data->graph_SegmentSize = 2.0;
-            for (pos = 0; pos <= ((data->graph_PeriodCeiling / data->graph_PeriodStepping) + 1); pos++)
-            {
-                Move(renderPort, rect.MinX + (pos * data->graph_SegmentSize) - (offset * data->graph_PeriodSize), rect.MinY);
-                Draw(renderPort, rect.MinX + (pos * data->graph_SegmentSize) - (offset * data->graph_PeriodSize), rect.MaxY);
-            }
-            data->graph_SegmentSize = (objHeight * data->graph_ValStepping) / data->graph_ValCeiling;
-            if (data->graph_SegmentSize < 2.0)
-                data->graph_SegmentSize = 2.0;
-            for (pos = rect.MaxY; pos >= rect.MinY; pos -= data->graph_SegmentSize)
-            {
-                Move(renderPort, rect.MinX, pos);
-                Draw(renderPort, rect.MaxX, pos);
-            }
-        }
-
-        if (data->graph_Flags & GRAPHF_DRAWAXIS)
-        {
-            // Draw the Axis..
-            if (data->graph_AxisPen != -1)
-                SetAPen(renderPort, data->graph_AxisPen);
-            Move(renderPort, rect.MinX, rect.MinY);
-            Draw(renderPort, rect.MaxX, rect.MinY);
-            Draw(renderPort, rect.MaxX, rect.MaxY);
-            Draw(renderPort, rect.MinX, rect.MaxY);
-            Draw(renderPort, rect.MinX, rect.MinY);
-        }
-
-        // Plot the entries..
-        if (data->graph_Sources)
-        {
-            for (src = 0; src < data->graph_SourceCount; src ++)
-            {
-                UWORD xpos, ypos;
-                LONG start;
-
-                SetAPen(renderPort, data->graph_Sources[src]->gs_PlotPen);
-                sourceData = data->graph_Sources[src];
-
-                if ((start = data->graph_EntryPtr - (objWidth / data->graph_PeriodSize)) < 0)
-                    start = 0;
-
-                ypos = (objHeight * Graph__SumValues(&sourceData->gs_Entries[start], span))/ data->graph_ValCeiling;
-                start += span;
-
-                if (data->graph_Flags & GRAPHF_PERIODIC)
-                    xpos = rect.MaxX - (data->graph_EntryPtr * data->graph_PeriodSize);
                 else
-                    xpos = rect.MinX - (offset * data->graph_PeriodSize);
-
-                if (start == 1)
-                    WritePixel(renderPort, xpos, rect.MaxY - ypos);
-
-               Move(renderPort, xpos, rect.MaxY - ypos);
-
-                for (pos = start; pos < data->graph_EntryPtr; pos += span)
                 {
-                    ypos = (objHeight * Graph__SumValues(&sourceData->gs_Entries[pos], span))/ data->graph_ValCeiling;
-
-                    Draw(renderPort,
-                        xpos + (pos * data->graph_PeriodSize),
-                        rect.MaxY - ypos);
+                    SetAPen(areaPort, source->gs_PlotPen >= 0 ?
+                            source->gs_PlotPen : _pens(obj)[MPEN_TEXT]);
+                    SetAfPt(areaPort, dither, 1);
+                }
+                for (i = start; i < valid; i++)
+                {
+                    {
+                        double sampleX = rect.MaxX -
+                            (double)(valid - i) * pixelsPerSample;
+                        x = sampleX <= rect.MinX ? rect.MinX :
+                            (sampleX >= rect.MaxX ? rect.MaxX : (LONG)sampleX);
+                    }
+                    y = rect.MaxY - Graph__SampleY(data, height - 1,
+                                                   Graph__SampleAt(data, sourceNo, i));
+                    if (first)
+                    {
+                        firstX = x;
+                        AreaMove(areaPort, x, rect.MaxY);
+                        AreaDraw(areaPort, x, y);
+                        first = FALSE;
+                    }
+                    else
+                        AreaDraw(areaPort, x, y);
+                    lastX = x;
+                }
+                if (!first)
+                {
+                    AreaDraw(areaPort, lastX, rect.MaxY);
+                    AreaDraw(areaPort, firstX, rect.MaxY);
+                    AreaEnd(areaPort);
                 }
             }
+            areaPort->AreaInfo = NULL;
+            areaPort->TmpRas = NULL;
+            FreeRastPort(areaPort);
         }
+    }
 
-        // Add the InfoText
-        pos = ((rect.MinY + rect.MaxY) /2) - ((_font(obj)->tf_YSize * data->graph_ITHeight) /2) + _font(obj)->tf_Baseline;
-
-        if (!IsListEmpty(&data->graph_InfoText))
-            SetFont(renderPort, _font(obj));
-
-        SetAPen(renderPort, _pens(obj)[MPEN_TEXT]);
-        ForeachNode(&data->graph_InfoText, infoLine)
+    if (data->graph_Flags & GRAPHF_DRAWSEGS)
+    {
+        SetAPen(renderPort, data->graph_SegmentPen >= 0 ?
+                           data->graph_SegmentPen : _pens(obj)[MPEN_SHADOW]);
+        gridPixels = (double)width * data->graph_PeriodStepping /
+                     data->graph_PeriodCeiling;
+        if (gridPixels < 2.0) gridPixels = 2.0;
+        if (gridPixels > width) gridPixels = width;
+        /* Normalize the scrolling offset to one rendered grid step.
+         * Handles steps larger than the visible period without losing lines. */
+        phase = ((data->graph_Flags & GRAPHF_PERIODIC) &&
+                 data->graph_PeriodStepping) ?
+            (gridPixels * (double)(data->graph_Tick %
+                                   data->graph_PeriodStepping) /
+             data->graph_PeriodStepping) : 0.0;
+        for (pos = 0; pos <= width / gridPixels + 1; pos++)
         {
-            UWORD txtLen = strlen(infoLine->ln_Name);
-            UWORD textWidth = TextLength(renderPort, infoLine->ln_Name, txtLen);
-
-            D(bug("[Graph] %s: pos = %d, strlen = %d, wid = %d\n", __func__, pos, txtLen, textWidth);)
-
-            if (textWidth > 0)
+            x = rect.MinX + (LONG)(pos * gridPixels - phase);
+            if (x >= rect.MinX && x <= rect.MaxX)
             {
-                Move(renderPort, ((rect.MinX + rect.MaxX) /2) - (textWidth / 2), pos);
-                Text(renderPort, (CONST_STRPTR)infoLine->ln_Name, txtLen);
-                pos += _font(obj)->tf_YSize;
+                Move(renderPort, x, rect.MinY);
+                Draw(renderPort, x, rect.MaxY);
             }
         }
-        if (renderPort != _rp(obj))
+        gridPixels = (double)height * data->graph_ValStepping /
+                     data->graph_ValCeiling;
+        if (gridPixels < 2.0) gridPixels = 2.0;
+        if (gridPixels > height) gridPixels = height;
+        for (pos = 0; pos <= height / gridPixels; pos++)
         {
-            BltBitMapRastPort(
-                renderPort->BitMap,
-                0,
-                0,
-                _rp(obj),
-                _left(obj),
-                _top(obj),
-                _right(obj) - _left(obj) + 1,
-                _bottom(obj) - _top(obj) + 1,
-                0x0C0 );
+            y = rect.MaxY - (LONG)(pos * gridPixels);
+            Move(renderPort, rect.MinX, y);
+            Draw(renderPort, rect.MaxX, y);
         }
     }
-    if (region)
+
+    if (data->graph_Flags & GRAPHF_DRAWAXIS)
     {
-        MUI_RemoveClipRegion(muiRenderInfo(obj), clip);
+        SetAPen(renderPort, data->graph_AxisPen >= 0 ?
+                           data->graph_AxisPen : _pens(obj)[MPEN_TEXT]);
+        Move(renderPort, rect.MinX, rect.MinY);
+        Draw(renderPort, rect.MaxX, rect.MinY);
+        Draw(renderPort, rect.MaxX, rect.MaxY);
+        Draw(renderPort, rect.MinX, rect.MaxY);
+        Draw(renderPort, rect.MinX, rect.MinY);
     }
 
-    D(bug("[Graph] %s: done\n", __func__);)
+    if (hasData)
+    {
+        for (sourceNo = 0; sourceNo < sourceLimit; sourceNo++)
+        {
+            struct Graph_SourceDATA *source = data->graph_Sources[sourceNo];
+            BOOL first = TRUE;
+            if (!source->gs_Entries)
+                continue;
+            SetAPen(renderPort, source->gs_PlotPen >= 0 ?
+                               source->gs_PlotPen : _pens(obj)[MPEN_TEXT]);
+            for (i = start; i < valid; i++)
+            {
+                {
+                    double sampleX = rect.MaxX -
+                        (double)(valid - i) * pixelsPerSample;
+                    x = sampleX <= rect.MinX ? rect.MinX :
+                        (sampleX >= rect.MaxX ? rect.MaxX : (LONG)sampleX);
+                }
+                y = rect.MaxY - Graph__SampleY(data, height - 1,
+                                               Graph__SampleAt(data, sourceNo, i));
+                if (first)
+                {
+                    WritePixel(renderPort, x, y);
+                    Move(renderPort, x, y);
+                    first = FALSE;
+                }
+                else
+                    Draw(renderPort, x, y);
+            }
+        }
+    }
 
+    if (!IsListEmpty(&data->graph_InfoText))
+        SetFont(renderPort, _font(obj));
+    SetAPen(renderPort, _pens(obj)[MPEN_TEXT]);
+    pos = rect.MinY + (height - _font(obj)->tf_YSize * data->graph_ITHeight)/2
+          + _font(obj)->tf_Baseline;
+    ForeachNode(&data->graph_InfoText, line)
+    {
+        LONG length = strlen(line->ln_Name);
+        LONG textWidth = TextLength(renderPort, line->ln_Name, length);
+        if (textWidth > 0)
+        {
+            Move(renderPort, rect.MinX + (width - textWidth)/2, pos);
+            Text(renderPort, (CONST_STRPTR)line->ln_Name, length);
+            pos += _font(obj)->tf_YSize;
+        }
+    }
+
+    if (renderPort != _rp(obj))
+    {
+        BltBitMapRastPort(renderPort->BitMap, 0, 0, _rp(obj),
+                          _left(obj), _top(obj), width, height, 0x0C0);
+    }
+
+finished:
+    if (region)
+        MUI_RemoveClipRegion(muiRenderInfo(obj), clip);
     return 0;
 }
 
