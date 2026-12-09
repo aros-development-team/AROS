@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2015-2024, The AROS Development Team. All rights reserved.
+    Copyright (C) 2015-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <alsa/asoundlib.h>
@@ -22,6 +22,11 @@ struct alsa_func {
     int (*snd_pcm_hw_params_get_buffer_size)(const snd_pcm_hw_params_t *params, snd_pcm_uframes_t *val);
     int (*snd_pcm_hw_params_set_buffer_size)(snd_pcm_t *pcm, snd_pcm_hw_params_t *params, snd_pcm_uframes_t val);
     int (*snd_pcm_drop)(snd_pcm_t *pcm);
+    snd_pcm_sframes_t (*snd_pcm_readi)(snd_pcm_t *pcm, void *buffer, snd_pcm_uframes_t size);
+    int (*snd_pcm_hw_params_set_period_size_near)(snd_pcm_t *pcm, snd_pcm_hw_params_t *params, snd_pcm_uframes_t *val, int *dir);
+    int (*snd_pcm_hw_params_set_buffer_size_near)(snd_pcm_t *pcm, snd_pcm_hw_params_t *params, snd_pcm_uframes_t *val);
+    int (*snd_pcm_get_params)(snd_pcm_t *pcm, snd_pcm_uframes_t *buffer, snd_pcm_uframes_t *period);
+    int (*snd_pcm_resume)(snd_pcm_t *pcm);
 
     int (*snd_mixer_open)(snd_mixer_t **mixer, int mode);
     int (*snd_mixer_close)(snd_mixer_t *mixer);
