@@ -16,6 +16,8 @@ struct Graph_SourceDATA
     WORD    	    	    	        gs_PlotPen;
     WORD    	    	    	        gs_PlotFillPen;
     IPTR                                *gs_Entries;
+    UBYTE                               gs_PlotPenOwned;     // ObtainBestPen reservation
+    UBYTE                               gs_PlotFillPenOwned; // independent reservation
 };
 
 /*** Instance data **********************************************************/

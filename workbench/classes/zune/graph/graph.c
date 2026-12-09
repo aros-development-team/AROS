@@ -173,26 +173,21 @@
 *       MUIA_Graph_PeriodInterval
 *
 *   FUNCTION
-*       Enable periodic sampling with the specified interval, or disable it.
+*       Enable, configure, or disable automatic sampling.
 *
 *   INPUTS
-*       Initialize, set, get; IPTR milliseconds. Initial stored interval 1000,
-*       but periodic mode initially disabled. Zero disables periodic mode.
+*       Initialize, set, get; IPTR milliseconds. Get returns zero when
+*       periodic sampling is disabled. Initially disabled.
 *
 *   NOTES
-*       A nonzero value enables periodic mode, assigns the timer-node interval,
-*       and sets EntryCount to the integer quotient PeriodCeiling/interval. If
-*       already set up and not registered, it adds the Application handler.
-*       Configure a ceiling and interval that yield a positive, usable capacity.
-*       Zero removes an active handler while set up and clears periodic mode,
-*       but preserves the stored interval. Get therefore returns the previous
-*       interval after disabling; it does not report whether sampling is
-*       enabled.
-*       Changing a nonzero interval while already registered edits the node
-*       without removing and re-adding it. No rescheduling guarantee is
-*       provided. EntryCount updates are nested attribute sets and can notify
-*       separately. Disabling does not clear samples or reset the write
-*       position.
+*       A positive interval enables periodic sampling, selects fixed
+*       capacity based on PeriodCeiling/interval, and registers an input
+*       handler after Setup. Changing the interval clears sample history;
+*       repeating the existing active interval preserves history and does
+*       not re-register the timer. An allocation failure leaves the old
+*       live configuration unchanged. Zero removes the timer and disables
+*       sampling without deleting stored samples. Timer callbacks execute
+*       through the MUI Application event-processing context.
 *
 */
 /****** Graph.mcc/MUIA_Graph_ValueCeiling ************
@@ -243,20 +238,17 @@
 *       MUIA_Graph_ManualRefresh
 *
 *   FUNCTION
-*       Choose whether construction installs the automatic tick-redraw
-*       notification.
+*       Control automatic redraws following sampling ticks.
 *
 *   INPUTS
-*       Initialize, set; BOOL, default FALSE. No local getter.
+*       Initialize, set; BOOL. Default FALSE. No local getter.
 *
 *   NOTES
-*       At the end of construction, FALSE causes a notification on
-*       PeriodicTick=TRUE to call an internal redraw hook. TRUE skips
-*       installation. The flag is writable later, but setting it does not add or
-*       remove that notification. Choose the mode at construction.
-*       Manual refresh does not disable sampling. Request drawing through the
-*       normal MUI redraw mechanism when needed. InfoText changes can still
-*       request redraw directly while shown.
+*       FALSE enables an installed PeriodicTick notification that requests
+*       MADF_DRAWUPDATE; TRUE suppresses that callback's redraw. Changes
+*       take effect on the next notification, including after Setup.
+*       This flag does not stop sampling. Applications can request an
+*       explicit redraw through the normal MUI interface.
 *
 */
 /****** Graph.mcc/MUIA_Graph_PeriodicTick ************
@@ -265,20 +257,16 @@
 *       MUIA_Graph_PeriodicTick
 *
 *   FUNCTION
-*       Provide an attribute notification trigger after periodic sampling.
+*       Provide a MUI notification trigger for completed sampling ticks.
 *
 *   INPUTS
-*       Notification/set tag with BOOL. No stored value or local getter.
+*       Set; BOOL trigger value. No Graph-specific getter.
 *
 *   NOTES
-*       Timer sends TRUE after its periodic sampling pass. The setter only
-*       counts this recognized tag and forwards it; manually setting it does not
-*       sample data. The constructor normally installs a TRUE-triggered redraw
-*       notification unless ManualRefresh was TRUE.
-*       A tick notification is not evidence that every hook supplied a value or
-*       that storage allocation succeeded. Zero sources still permits the
-*       trigger while periodic mode is enabled. There is no separate accumulated
-*       tick count exposed by this attribute.
+*       MUIM_Graph_Timer sets this attribute after processing sources.
+*       Its installed notification may request a redraw unless
+*       ManualRefresh is enabled. The attribute is not a history buffer
+*       and does not provide a measurement value.
 *
 */
 /****** Graph.mcc/MUIM_Graph_GetSourceHandle ************
@@ -308,49 +296,24 @@
 *   NAME
 *       MUIM_Graph_SetSourceAttrib
 *
-*   SYNOPSIS
-*       IPTR result = DoMethod(obj, MUIM_Graph_SetSourceAttrib, handle, attrib,
-*       value);
-*
 *   FUNCTION
-*       Assign a read hook or pen setting to an existing source record.
+*       Configure a source read hook or its line/fill colour.
 *
 *   INPUTS
-*       handle - Current source handle belonging to this object; other handles rejected.
-*       attrib - One of MUIV_Graph_Source_ReadHook, PenSrc, Pen, FillPenSrc, or
-*       FillPen.
-*       value - IPTR interpreted according to attrib.
-*
-*   RESULT
-*       Always zero, including unknown selectors or rejected handles. Pen
-*       acquisition status is not returned.
+*       SourceHandle: borrowed handle from GetSourceHandle.
+*       Attrib: MUIV_Graph_Source_ReadHook, _PenSrc, _Pen,
+*           _FillPenSrc, or _FillPen.
+*       AttribVal: Hook pointer, RGB triplet pointer, or WORD pen number.
 *
 *   NOTES
-*       ReadHook stores a borrowed struct Hook pointer; NULL disables reading
-*       that source. Timer calls it synchronously with the destination IPTR
-*       sample slot as the hook object and hook->h_Data as the message. Write
-*       the sample through that destination; the hook return value is ignored.
-*       Keep the hook and its data valid, and do not retain the sample-slot
-*       pointer or reconfigure/dispose the graph during the callback.
-*       PenSrc stores a borrowed pointer to three ULONG RGB components used by
-*       Show for the line pen. Each component ranges from zero to 0xffffffff.
-*       The array must remain valid across relevant Show calls. Setting it does
-*       not immediately reacquire a pen or redraw.
-*       Pen and FillPen replace stored WORD pen numbers. If the previous
-*       pen number is not -1, release it against the current screen
-*       colormap before assigning the replacement. Supply an
-*       appropriate acquired reservation for that same screen; the class
-*       releases retained pen numbers during Hide. This is not a
-*       borrowed-color-index API. These setters require usable screen state when
-*       releasing an old pen.
-*       FillPenSrc is incorrectly implemented: it assigns the value to the
-*       line-pen field instead of the fill RGB source pointer, without releasing
-*       the previous line pen. Do not use it to provide RGB storage. No public
-*       working fill-RGB-source assignment is implemented here.
-*       Hide does not reset source pen fields, and equal line/fill numbers are
-*       not released independently. Do not infer arbitrary repeated assignment
-*       or lifecycle safety from these low-level selectors. No setter here
-*       requests redraw.
+*       Foreign, NULL and stale handles are rejected without dereference.
+*       Hook and RGB pointers are borrowed. Numeric pen numbers belong to
+*       the caller. RGB-based pens are acquired on the shown screen and
+*       released by Graph.mcc when replaced or hidden. The line and fill
+*       RGB attributes are independent. A failed RGB reservation does not
+*       leave an obsolete borrowed pen active. Requests to change a shown
+*       source trigger a redraw. The method returns zero; its return value
+*       is not a successful-acquisition or modification indicator.
 *
 */
 /****** Graph.mcc/MUIM_Graph_Reset ************
@@ -376,35 +339,22 @@
 *   NAME
 *       MUIM_Graph_Timer
 *
-*   SYNOPSIS
-*       IPTR result = DoMethod(obj, MUIM_Graph_Timer);
-*
 *   FUNCTION
-*       Advance the internal tick phase and, when periodic mode is enabled,
-*       sample each hooked source.
+*       Sample every available source and advance the graph's history.
 *
 *   INPUTS
-*       obj - Live Graph with valid configured source storage and hooks. No
-*       payload arguments.
-*
-*   RESULT
-*       Always zero; sampling and allocation failures are not returned.
+*       No method-specific arguments. Normally invoked by an Application
+*       timer input handler; manual invocation is also possible.
 *
 *   NOTES
-*       Add the stored interval to the internal tick counter and subtract
-*       PeriodStep once when exceeded. When periodic mode is disabled, stop
-*       after that phase update. Manual invocation does not bypass the mode
-*       check or measure elapsed time.
-*       In periodic mode, shift full fixed histories or grow nonfixed hooked
-*       sources as needed, then call each read hook with its destination sample
-*       slot and h_Data. Increment the common write position once per pass, not
-*       once per hook. Unhooked sources are skipped but still share that
-*       position and are still drawn.
-*       Send PeriodicTick=TRUE after the pass. Hooks must write a valid sample
-*       synchronously. No locking, deferred callback queue, source-lifetime
-*       guard, or checked allocation rollback is supplied. Use through the
-*       Application GUI lifecycle and do not mutate graph storage during
-*       callbacks.
+*       Requires an enabled nonzero PeriodInterval and valid source
+*       storage. Each hooked source receives a writable IPTR sample slot
+*       and its Hook data. Unhooked sources receive zero for that tick.
+*       Fixed-length histories shift their oldest values when full;
+*       nonfixed histories may grow transactionally. After sampling the
+*       method emits PeriodicTick so listeners can observe progress.
+*       It does not perform hardware measurements itself. A callback must
+*       not reconfigure or dispose its graph while running.
 *
 */
 
@@ -492,40 +442,6 @@ IPTR Graph__UpdateSourceArray(struct Graph_DATA *data, IPTR count)
     data->graph_Sources = newSources;
     data->graph_SourceCount = count;
     return (IPTR)newSources;
-}
-
-/* For count greater than the shared recorded capacity, select sourceNo and
- * allocate a larger array. Copy and free the old array using the shared
- * capacity, then install the replacement if allocation succeeded. New tail
- * bytes are uninitialized. Return the source record even on allocation
- * failure, or NULL when no growth was requested. Do not change shared
- * capacity here.
- */
-IPTR Graph__UpdateSourceEntries(struct Graph_DATA *data, IPTR sourceNo, IPTR count)
-{
-    struct Graph_SourceDATA *dataSource = NULL;
-
-    D(bug("[Graph] %s(%d:%d)\n", __func__, sourceNo, count);)
-
-    if (count > data->graph_EntryCount)
-    {
-        IPTR *newEntries;
-
-        dataSource = data->graph_Sources[sourceNo];
-
-        newEntries =  AllocMem(sizeof(IPTR) * count, MEMF_ANY);
-        if (newEntries)
-        {
-            if (dataSource->gs_Entries)
-            {
-                CopyMem(dataSource->gs_Entries, newEntries, sizeof(IPTR) * data->graph_EntryCount);
-                FreeMem(dataSource->gs_Entries, sizeof(IPTR) * data->graph_EntryCount);
-            }
-            dataSource->gs_Entries = newEntries;
-        }
-    }
-
-    return (IPTR)dataSource;
 }
 
 /* Replace every source's sample storage before changing the shared capacity. */
@@ -736,6 +652,48 @@ static BOOL Graph__EnsureFillBuffers(struct Graph_DATA *data,
     return TRUE;
 }
 
+static void Graph__ReleasePenReservation(Object *obj, WORD *pen, UBYTE *owned)
+{
+    if (*owned && *pen >= 0)
+        ReleasePen(_screen(obj)->ViewPort.ColorMap, *pen);
+    if (*owned)
+        *pen = -1;
+    *owned = FALSE;
+}
+
+static void Graph__AcquireSourcePens(Object *obj, struct Graph_SourceDATA *source)
+{
+    ULONG *rgb;
+    LONG pen;
+
+    if (source->gs_PlotPenSrc && !source->gs_PlotPenOwned)
+    {
+        rgb = (ULONG *)source->gs_PlotPenSrc;
+        pen = ObtainBestPen(_screen(obj)->ViewPort.ColorMap,
+                            rgb[0], rgb[1], rgb[2],
+                            OBP_Precision, PRECISION_GUI,
+                            OBP_FailIfBad, FALSE, TAG_DONE);
+        if (pen >= 0)
+        {
+            source->gs_PlotPen = pen;
+            source->gs_PlotPenOwned = TRUE;
+        }
+    }
+    if (source->gs_PlotFillPenSrc && !source->gs_PlotFillPenOwned)
+    {
+        rgb = (ULONG *)source->gs_PlotFillPenSrc;
+        pen = ObtainBestPen(_screen(obj)->ViewPort.ColorMap,
+                            rgb[0], rgb[1], rgb[2],
+                            OBP_Precision, PRECISION_GUI,
+                            OBP_FailIfBad, FALSE, TAG_DONE);
+        if (pen >= 0)
+        {
+            source->gs_PlotFillPen = pen;
+            source->gs_PlotFillPenOwned = TRUE;
+        }
+    }
+}
+
 static void Graph__ClearEntries(struct Graph_DATA *data)
 {
     IPTR i;
@@ -747,11 +705,30 @@ static void Graph__ClearEntries(struct Graph_DATA *data)
                    data->graph_EntryCount * sizeof(IPTR));
 }
 
-/* Receive the installed PeriodicTick notification through the AROS hook ABI
- * and request MADF_DRAWUPDATE for the supplied object. Ignore hook and
- * message arguments. No sampling, allocation, or manual-refresh flag test
- * occurs here; callback lifetime follows the object notification.
- */
+static void Graph__StopTimer(Object *obj, struct Graph_DATA *data)
+{
+    if (data->graph_Flags & GRAPHF_HANDLER)
+    {
+        DoMethod(_app(obj), MUIM_Application_RemInputHandler,
+                 (IPTR)&data->graph_IHN);
+        data->graph_Flags &= ~GRAPHF_HANDLER;
+    }
+}
+
+static void Graph__StartTimer(Object *obj, struct Graph_DATA *data)
+{
+    if ((data->graph_Flags & (GRAPHF_SETUP | GRAPHF_PERIODIC)) ==
+        (GRAPHF_SETUP | GRAPHF_PERIODIC) &&
+        !(data->graph_Flags & GRAPHF_HANDLER) &&
+        data->graph_IHN.ihn_Millis)
+    {
+        DoMethod(_app(obj), MUIM_Application_AddInputHandler,
+                 (IPTR)&data->graph_IHN);
+        data->graph_Flags |= GRAPHF_HANDLER;
+    }
+}
+
+/* Forward completed periodic ticks to the enabled MUI redraw notification. */
 AROS_UFH3(
     void, Graph__HookFunc_DrawUpdateFunc,
     AROS_UFHA(struct Hook *,    hook,   A0),
@@ -763,19 +740,14 @@ AROS_UFH3(
 
     D(bug("[Graph] %s(0x%p)\n", __func__, obj));
 
-    MUI_Redraw(obj, MADF_DRAWUPDATE);
+    if (((struct Graph_DATA *)hook->h_Data)->graph_Flags & GRAPHF_REDRAWUPDATE)
+        MUI_Redraw(obj, MADF_DRAWUPDATE);
 
     AROS_USERFUNC_EXIT
 }
 
 /*** Methods ****************************************************************/
-/* Create the superclass with default inner margins, initialize
- * text/state/pens, request source zero, and initialize timer defaults with
- * periodic mode off. Apply the original tags through SetAttrsA. Install the
- * tick redraw hook only if automatic refresh is selected at that moment.
- * Return superclass object or NULL; subordinate allocation failures are not
- * comprehensively checked.
- */
+/* Initialize a source and default settings, then install a live-configurable redraw notification. */
 IPTR Graph__OM_NEW(Class *cl, Object *obj, struct opSet *msg)
 {
     struct Graph_DATA *data;
@@ -810,7 +782,7 @@ IPTR Graph__OM_NEW(Class *cl, Object *obj, struct opSet *msg)
         data->graph_AxisPen = -1;
         data->graph_SegmentPen = -1;
 
-        /* Do not instantiate an object without source storage. */
+        /* A graph without source storage must not reach drawing or sampling. */
         if (!Graph__UpdateSourceArray(data, 1))
         {
             MUI_DisposeObject(obj);
@@ -830,29 +802,26 @@ IPTR Graph__OM_NEW(Class *cl, Object *obj, struct opSet *msg)
 
         SetAttrsA(obj, msg->ops_AttrList);
 
-        if (data->graph_Flags & GRAPHF_REDRAWUPDATE)
-        {
-            D(bug("[Graph] %s: Configuring notification ... \n", __func__);)
-            data->graph_DrawUpdateHook.h_Entry = ( HOOKFUNC )Graph__HookFunc_DrawUpdateFunc;
-            DoMethod
-              (
-                obj, MUIM_Notify, MUIA_Graph_PeriodicTick, TRUE,
-                (IPTR) obj, 3,
-                MUIM_CallHook, &data->graph_DrawUpdateHook, (IPTR)NULL
-              );
-        }
+        /* Keep the notification installed. The callback consults the live
+         * ManualRefresh setting instead of relying on constructor state. */
+        data->graph_DrawUpdateHook.h_Entry = (HOOKFUNC)Graph__HookFunc_DrawUpdateFunc;
+        data->graph_DrawUpdateHook.h_Data = data;
+        DoMethod(obj, MUIM_Notify, MUIA_Graph_PeriodicTick, TRUE,
+                 (IPTR)obj, 3,
+                 MUIM_CallHook, &data->graph_DrawUpdateHook, (IPTR)NULL);
     }
 
     return (IPTR)obj;
 }
 
-/* Release individually-owned source records after the normal Hide/Cleanup lifecycle. */
+/* Stop a remaining input handler, release owned source memory, pens and drawing buffers. */
 IPTR Graph__OM_DISPOSE(Class *cl, Object *obj, Msg msg)
 {
     struct Graph_DATA *data = INST_DATA(cl, obj);
     IPTR i;
 
-    if (data->graph_Sources)
+    Graph__StopTimer(obj, data);
+    if (data->graph_SourceCount)
     {
         for (i = 0; i < data->graph_SourceCount; i++)
         {
@@ -874,12 +843,8 @@ IPTR Graph__OM_DISPOSE(Class *cl, Object *obj, Msg msg)
     return DoSuperMethodA(cl, obj, msg);
 }
 
-/* Process recognized tags sequentially and count them. Interval can issue a
- * nested EntryCount set and register/remove the timer. Text alone marks
- * direct redraw while shown. Forward original tags and return recognized
- * count plus superclass result. Allocation failures are not represented by
- * that total and no change is transactional.
- */
+
+/* Apply Graph tags in order; recognize each tag without promising allocation-success status. */
 IPTR Graph__OM_SET(Class *cl, Object *obj, struct opSet *msg)
 {
     struct Graph_DATA *data = INST_DATA(cl, obj);
@@ -948,27 +913,38 @@ IPTR Graph__OM_SET(Class *cl, Object *obj, struct opSet *msg)
                 count++;
                 break;
 
-            /* Set or turn off periodic update mode */
             case MUIA_Graph_PeriodInterval:
-                if (tag->ti_Data)
+                if (tag->ti_Data &&
+                    (data->graph_Flags & GRAPHF_PERIODIC) &&
+                    data->graph_IHN.ihn_Millis == tag->ti_Data)
                 {
-                    data->graph_Flags |= GRAPHF_PERIODIC;
-                    data->graph_IHN.ihn_Millis = tag->ti_Data;
-                    SET(obj, MUIA_Graph_EntryCount, (data->graph_PeriodCeiling/ data->graph_IHN.ihn_Millis));
-                    if ((data->graph_Flags & GRAPHF_SETUP) && !(data->graph_Flags & GRAPHF_HANDLER))
+                    /* No change: avoid unhooking/reinstalling a live timer. */
+                }
+                else if (tag->ti_Data)
+                {
+                    IPTR entries = data->graph_PeriodCeiling / tag->ti_Data;
+                    if (!entries)
+                        entries = 1;
+                    if (Graph__ResizeEntries(data, entries))
                     {
-                        data->graph_Flags |= GRAPHF_HANDLER;
-                        DoMethod(_app(obj), MUIM_Application_AddInputHandler, (IPTR) &data->graph_IHN);
+                        /* Stop before changing the live handler node. A changed
+                         * sample interval invalidates old timestamps. */
+                        Graph__StopTimer(obj, data);
+                        if (data->graph_IHN.ihn_Millis != tag->ti_Data)
+                            Graph__ClearEntries(data);
+                        data->graph_IHN.ihn_Millis = tag->ti_Data;
+                        data->graph_Flags |= GRAPHF_PERIODIC | GRAPHF_FIXEDLEN;
+                        Graph__StartTimer(obj, data);
+                        redraw = TRUE;
                     }
                 }
                 else
                 {
+                    Graph__StopTimer(obj, data);
                     data->graph_Flags &= ~GRAPHF_PERIODIC;
-                    if ((data->graph_Flags & GRAPHF_SETUP) && (data->graph_Flags & GRAPHF_HANDLER))
-                    {
-                        DoMethod(_app(obj), MUIM_Application_RemInputHandler, (IPTR) &data->graph_IHN);
-                        data->graph_Flags &= ~GRAPHF_HANDLER;
-                    }
+                    data->graph_IHN.ihn_Millis = 0;
+                    data->graph_Tick = 0;
+                    redraw = TRUE;
                 }
                 count++;
                 break;
@@ -1012,11 +988,7 @@ IPTR Graph__OM_SET(Class *cl, Object *obj, struct opSet *msg)
 }
 
 
-/* Return ValueCeiling, stored EntryCount, or stored PeriodInterval with
- * TRUE; delegate all other attributes. Counts do not describe initialized
- * sample population, and the interval remains stored after disabling
- * periodic mode. No other Graph attribute has a local getter.
- */
+/* Handle only ValueCeiling, EntryCount and PeriodInterval locally; delegate other attributes. */
 IPTR Graph__OM_GET(Class *cl, Object *obj, struct opGet *msg)
 {
     struct Graph_DATA *data = INST_DATA(cl, obj);
@@ -1035,7 +1007,8 @@ IPTR Graph__OM_GET(Class *cl, Object *obj, struct opGet *msg)
             break;
 
         case MUIA_Graph_PeriodInterval:
-            *(msg->opg_Storage) = data->graph_IHN.ihn_Millis;
+            *(msg->opg_Storage) = (data->graph_Flags & GRAPHF_PERIODIC) ?
+                                   data->graph_IHN.ihn_Millis : 0;
             break;
 
         default:
@@ -1046,11 +1019,7 @@ IPTR Graph__OM_GET(Class *cl, Object *obj, struct opGet *msg)
     return retval;
 }
 
-/* Set up the superclass, returning FALSE on its failure. Register the
- * Application timer if periodic and not already marked registered, then set
- * the setup flag. Return TRUE without checking registration success.
- * Hidden-state transitions do not own this timer.
- */
+/* Complete superclass Setup before registering an enabled periodic input handler. */
 IPTR Graph__MUIM_Setup(Class *cl, Object *obj, struct MUIP_Setup *msg)
 {
     struct Graph_DATA *data = INST_DATA(cl, obj);
@@ -1059,148 +1028,77 @@ IPTR Graph__MUIM_Setup(Class *cl, Object *obj, struct MUIP_Setup *msg)
 
     if (!DoSuperMethodA(cl, obj, (Msg)msg)) return FALSE;
 
-    if ((data->graph_Flags & GRAPHF_PERIODIC) && !(data->graph_Flags & GRAPHF_HANDLER))
-    {
-        data->graph_Flags |= GRAPHF_HANDLER;
-        DoMethod(_app(obj), MUIM_Application_AddInputHandler, (IPTR) &data->graph_IHN);
-    }
-
+    /* Register the handler only after the superclass has completed setup. */
     data->graph_Flags |= GRAPHF_SETUP;
+    Graph__StartTimer(obj, data);
 
     return TRUE;
 }
 
 
-/* Show the superclass and return FALSE on its failure. Obtain
- * background/axis/grid pens and source pens from borrowed RGB arrays, then
- * mark shown. Acquisition failure does not make Show fail. Equal line/fill
- * source pointers skip fill acquisition without assigning a shared pen
- * number. Return TRUE.
- */
+/* Acquire background and source colour reservations for the active screen. */
 IPTR Graph__MUIM_Show(Class *cl, Object *obj, struct MUIP_Setup *msg)
 {
     struct Graph_DATA *data = INST_DATA(cl, obj);
-    int i;
+    IPTR i;
 
-    D(bug("[Graph] %s()\n", __func__);)
-
-    if (!DoSuperMethodA(cl, obj, (Msg)msg)) return FALSE;
+    if (!DoSuperMethodA(cl, obj, (Msg)msg))
+        return FALSE;
 
     data->graph_BackPen = ObtainBestPen(_screen(obj)->ViewPort.ColorMap,
-                                  0xF2F2F2F2,
-                                  0xF8F8F8F8,
-                                  0xFAFAFAFA,
-                                  OBP_Precision, PRECISION_GUI,
-                                  OBP_FailIfBad, FALSE,
-                                  TAG_DONE);
-
+                              0xF2F2F2F2, 0xF8F8F8F8, 0xFAFAFAFA,
+                              OBP_Precision, PRECISION_GUI,
+                              OBP_FailIfBad, FALSE, TAG_DONE);
     data->graph_AxisPen = ObtainBestPen(_screen(obj)->ViewPort.ColorMap,
-                                  0x7A7A7A7A,
-                                  0xC5C5C5C5,
-                                  0xDEDEDEDE,
-                                  OBP_Precision, PRECISION_GUI,
-                                  OBP_FailIfBad, FALSE,
-                                  TAG_DONE);
-
+                              0x7A7A7A7A, 0xC5C5C5C5, 0xDEDEDEDE,
+                              OBP_Precision, PRECISION_GUI,
+                              OBP_FailIfBad, FALSE, TAG_DONE);
     data->graph_SegmentPen = ObtainBestPen(_screen(obj)->ViewPort.ColorMap,
-                                  0x85858585,
-                                  0xD3D3D3D3,
-                                  0xEDEDEDED,
-                                  OBP_Precision, PRECISION_GUI,
-                                  OBP_FailIfBad, FALSE,
-                                  TAG_DONE);
-
-    for (i = 0; i < data->graph_SourceCount; i ++)
-    {
-        ULONG *penSrc;
-        if (((penSrc = (ULONG *)data->graph_Sources[i]->gs_PlotFillPenSrc) != NULL) &&
-            (data->graph_Sources[i]->gs_PlotFillPenSrc != data->graph_Sources[i]->gs_PlotPenSrc))
-            data->graph_Sources[i]->gs_PlotFillPen = ObtainBestPen(_screen(obj)->ViewPort.ColorMap,
-                                  penSrc[0],
-                                  penSrc[1],
-                                  penSrc[2],
-                                  OBP_Precision, PRECISION_GUI,
-                                  OBP_FailIfBad, FALSE,
-                                  TAG_DONE);
-
-        if ((penSrc = (ULONG *)data->graph_Sources[i]->gs_PlotPenSrc) != NULL)
-            data->graph_Sources[i]->gs_PlotPen = ObtainBestPen(_screen(obj)->ViewPort.ColorMap,
-                                  penSrc[0],
-                                  penSrc[1],
-                                  penSrc[2],
-                                  OBP_Precision, PRECISION_GUI,
-                                  OBP_FailIfBad, FALSE,
-                                  TAG_DONE);
-    }
+                              0x85858585, 0xD3D3D3D3, 0xEDEDEDED,
+                              OBP_Precision, PRECISION_GUI,
+                              OBP_FailIfBad, FALSE, TAG_DONE);
+    for (i = 0; i < data->graph_SourceCount; i++)
+        Graph__AcquireSourcePens(obj, data->graph_Sources[i]);
 
     data->graph_Flags |= GRAPHF_SHOW;
-
     return TRUE;
 }
 
-/* Clear shown, release background/axis/grid pens and reset their sentinels.
- * Release source fill pens only when distinct from line pens, then release
- * line pens; source fields remain unchanged. Delegate Hide. This does not
- * unregister the sampling timer or reconcile independent equal-index
- * reservations.
- */
+/* Release owned screen pens and preserve caller-owned numeric pen values. */
 IPTR Graph__MUIM_Hide(Class *cl, Object *obj, struct MUIP_Cleanup *msg)
 {
     struct Graph_DATA *data = INST_DATA(cl, obj);
-    int i;
-
-    D(bug("[Graph] %s()\n", __func__);)
+    IPTR i;
 
     data->graph_Flags &= ~GRAPHF_SHOW;
-
-    if (data->graph_SegmentPen != -1)
-    {
+    if (data->graph_SegmentPen >= 0)
         ReleasePen(_screen(obj)->ViewPort.ColorMap, data->graph_SegmentPen);
-        data->graph_SegmentPen = -1;
-    }
-
-    if (data->graph_AxisPen != -1)
-    {
+    if (data->graph_AxisPen >= 0)
         ReleasePen(_screen(obj)->ViewPort.ColorMap, data->graph_AxisPen);
-        data->graph_AxisPen = -1;
-    }
-
-    if (data->graph_BackPen != -1)
-    {
+    if (data->graph_BackPen >= 0)
         ReleasePen(_screen(obj)->ViewPort.ColorMap, data->graph_BackPen);
-        data->graph_BackPen = -1;
-    }
+    data->graph_SegmentPen = -1;
+    data->graph_AxisPen = -1;
+    data->graph_BackPen = -1;
 
-    for (i = 0; i < data->graph_SourceCount; i ++)
+    for (i = 0; i < data->graph_SourceCount; i++)
     {
-        if ((data->graph_Sources[i]->gs_PlotFillPen != -1) &&
-            (data->graph_Sources[i]->gs_PlotFillPen != data->graph_Sources[i]->gs_PlotPen))
-                ReleasePen(_screen(obj)->ViewPort.ColorMap, data->graph_Sources[i]->gs_PlotFillPen);
-        if (data->graph_Sources[i]->gs_PlotPen != -1)
-                ReleasePen(_screen(obj)->ViewPort.ColorMap, data->graph_Sources[i]->gs_PlotPen);
+        struct Graph_SourceDATA *source = data->graph_Sources[i];
+        Graph__ReleasePenReservation(obj, &source->gs_PlotPen,
+                                     &source->gs_PlotPenOwned);
+        Graph__ReleasePenReservation(obj, &source->gs_PlotFillPen,
+                                     &source->gs_PlotFillPenOwned);
     }
-    
     return DoSuperMethodA(cl, obj, (Msg)msg);
 }
 
-/* Clear setup and remove the timer only when both periodic and handler
- * flags are set, then clear the handler flag. Delegate Cleanup and return
- * its result. Screen pens belong to Hide and are not released here.
- */
+/* Stop the input handler before delegating to superclass Cleanup. */
 IPTR Graph__MUIM_Cleanup(Class *cl, Object *obj, struct MUIP_Cleanup *msg)
 {
     struct Graph_DATA *data = INST_DATA(cl, obj);
 
-    D(bug("[Graph] %s()\n", __func__);)
-
+    Graph__StopTimer(obj, data);
     data->graph_Flags &= ~GRAPHF_SETUP;
-
-    if ((data->graph_Flags & GRAPHF_PERIODIC) && (data->graph_Flags & GRAPHF_HANDLER))
-    {
-        DoMethod(_app(obj), MUIM_Application_RemInputHandler, (IPTR) &data->graph_IHN);
-        data->graph_Flags &= ~GRAPHF_HANDLER;
-    }
-    
     return DoSuperMethodA(cl, obj, (Msg)msg);
 }
 
@@ -1487,49 +1385,63 @@ IPTR Graph__MUIM_Graph_GetSourceHandle(Class *cl, Object *obj,
     return (IPTR)data->graph_Sources[msg->SourceNo];
 }
 
-/* Assign the selected hook, RGB pointer, or WORD pen directly through an
- * unchecked source handle. Pen replacements release prior reservations
- * using the current screen. FillPenSrc incorrectly writes the line-pen
- * field. Return zero for all selectors without requesting redraw or
- * reporting failure.
- */
-IPTR Graph__MUIM_Graph_SetSourceAttrib(Class *cl, Object *obj, struct MUIP_Graph_SetSourceAttrib *msg)
+/* Validate borrowed handle identity before changing Hook or pen configuration. */
+IPTR Graph__MUIM_Graph_SetSourceAttrib(Class *cl, Object *obj,
+                                     struct MUIP_Graph_SetSourceAttrib *msg)
 {
-    struct Graph_SourceDATA *dataSource = (struct Graph_SourceDATA *)msg->SourceHandle;
     struct Graph_DATA *data = INST_DATA(cl, obj);
+    struct Graph_SourceDATA *source = (struct Graph_SourceDATA *)msg->SourceHandle;
     IPTR i;
 
+    /* Reject stale, foreign or null borrowed handles without dereferencing. */
     for (i = 0; i < data->graph_SourceCount; i++)
-        if (dataSource && data->graph_Sources[i] == dataSource)
+        if (source && data->graph_Sources[i] == source)
             break;
     if (i == data->graph_SourceCount)
         return 0;
 
-    D(bug("[Graph] %s()\n", __func__);)
-
     switch (msg->Attrib)
     {
         case MUIV_Graph_Source_ReadHook:
-            dataSource->gs_ReadHook = (struct Hook *)msg->AttribVal;
+            source->gs_ReadHook = (struct Hook *)msg->AttribVal;
             break;
         case MUIV_Graph_Source_PenSrc:
-            dataSource->gs_PlotPenSrc = msg->AttribVal;
+            if (data->graph_Flags & GRAPHF_SHOW)
+                Graph__ReleasePenReservation(obj, &source->gs_PlotPen,
+                                             &source->gs_PlotPenOwned);
+            /* The former borrowed pen must not survive a mode switch, even
+             * when RGB pen acquisition later fails. */
+            source->gs_PlotPen = -1;
+            source->gs_PlotPenSrc = msg->AttribVal;
+            if ((data->graph_Flags & GRAPHF_SHOW) && msg->AttribVal)
+                Graph__AcquireSourcePens(obj, source);
             break;
         case MUIV_Graph_Source_Pen:
-            if (dataSource->gs_PlotPen != -1)
-                ReleasePen(_screen(obj)->ViewPort.ColorMap, dataSource->gs_PlotPen);
-            dataSource->gs_PlotPen = (WORD)msg->AttribVal;
+            if (data->graph_Flags & GRAPHF_SHOW)
+                Graph__ReleasePenReservation(obj, &source->gs_PlotPen,
+                                             &source->gs_PlotPenOwned);
+            source->gs_PlotPenSrc = 0;
+            source->gs_PlotPen = (WORD)msg->AttribVal;
             break;
         case MUIV_Graph_Source_FillPenSrc:
-            dataSource->gs_PlotPen = msg->AttribVal;
+            if (data->graph_Flags & GRAPHF_SHOW)
+                Graph__ReleasePenReservation(obj, &source->gs_PlotFillPen,
+                                             &source->gs_PlotFillPenOwned);
+            source->gs_PlotFillPen = -1;
+            source->gs_PlotFillPenSrc = msg->AttribVal;
+            if ((data->graph_Flags & GRAPHF_SHOW) && msg->AttribVal)
+                Graph__AcquireSourcePens(obj, source);
             break;
         case MUIV_Graph_Source_FillPen:
-            if (dataSource->gs_PlotFillPen != -1)
-                ReleasePen(_screen(obj)->ViewPort.ColorMap, dataSource->gs_PlotFillPen);
-            dataSource->gs_PlotFillPen = (WORD)msg->AttribVal;
+            if (data->graph_Flags & GRAPHF_SHOW)
+                Graph__ReleasePenReservation(obj, &source->gs_PlotFillPen,
+                                             &source->gs_PlotFillPenOwned);
+            source->gs_PlotFillPenSrc = 0;
+            source->gs_PlotFillPen = (WORD)msg->AttribVal;
             break;
     }
-
+    if (data->graph_Flags & GRAPHF_SHOW)
+        MUI_Redraw(obj, MADF_DRAWUPDATE);
     return 0;
 }
 
@@ -1546,74 +1458,62 @@ IPTR Graph__MUIM_Graph_Reset(Class *cl, Object *obj, Msg msg)
     return 0;
 }
 
-/* Advance tick phase by the stored interval, with a single strict-greater-
- * than step subtraction. If periodic, prepare fixed/nonfixed slots, call
- * each read hook synchronously, advance shared position and send
- * PeriodicTick TRUE. Storage growth failures are ignored. Return zero;
- * require stable source/storage lifetimes throughout callbacks.
- */
+/* Read active source hooks into bounded history and dispatch PeriodicTick. */
 IPTR Graph__MUIM_Graph_Timer(Class *cl, Object *obj, Msg msg)
 {
-    struct Graph_DATA *data;
-    int i;
+    struct Graph_DATA *data = INST_DATA(cl, obj);
+    IPTR i;
+    BOOL move = FALSE;
 
-    D(bug("[Graph] %s()\n", __func__);)
+    if (!(data->graph_Flags & GRAPHF_PERIODIC) ||
+        !data->graph_IHN.ihn_Millis || !data->graph_SourceCount ||
+        !data->graph_Sources || !data->graph_PeriodStepping)
+        return 0;
 
-    data = INST_DATA(cl, obj);
+    if (data->graph_IHN.ihn_Millis >= data->graph_PeriodStepping ||
+        data->graph_Tick >= data->graph_PeriodStepping - data->graph_IHN.ihn_Millis)
+        data->graph_Tick = 0;
+    else
+        data->graph_Tick += data->graph_IHN.ihn_Millis;
 
-    if ((data->graph_Tick += data->graph_IHN.ihn_Millis) > data->graph_PeriodStepping)
-        data->graph_Tick -= data->graph_PeriodStepping;
-
-    if (data->graph_Flags & GRAPHF_PERIODIC)
+    if (data->graph_Flags & GRAPHF_FIXEDLEN)
     {
-        if (data->graph_SourceCount > 0)
+        if (!data->graph_EntryCount)
+            return 0;
+        if (data->graph_EntryPtr >= data->graph_EntryCount)
         {
-            BOOL updateEntries = FALSE, updated = FALSE, move = FALSE;
-
-            if (data->graph_Flags & GRAPHF_FIXEDLEN)
-            {
-                if (data->graph_EntryPtr >= data->graph_EntryCount)
-                {
-                    data->graph_EntryPtr = data->graph_EntryCount - 1;
-                    move = TRUE;
-                }
-            }
-            else
-            {
-                if (!(data->graph_EntryCount) || (data->graph_EntryPtr >= data->graph_EntryCount))
-                    updateEntries = TRUE;
-            }
-
-            D(bug("[Graph] %s: reading entry %d\n", __func__, data->graph_EntryPtr);)
-
-            for (i = 0; i < data->graph_SourceCount; i ++)
-            {
-                if (data->graph_Sources[i]->gs_ReadHook)
-                {
-                    if (updateEntries)
-                    {
-                        Graph__UpdateSourceEntries(data, i, (data->graph_EntryPtr + 1));
-                        updated = TRUE;
-                    }
-
-                    if (move)
-                    {
-                        CopyMem(&data->graph_Sources[i]->gs_Entries[1], &data->graph_Sources[i]->gs_Entries[0], sizeof(IPTR) * (data->graph_EntryCount - 1));
-                    }
-
-                    D(bug("[Graph] %s: source %d entries @ 0x%p\n", __func__, i, data->graph_Sources[i]->gs_Entries);)
-                    CALLHOOKPKT(data->graph_Sources[i]->gs_ReadHook,
-                        (APTR)&data->graph_Sources[i]->gs_Entries[data->graph_EntryPtr],
-                        data->graph_Sources[i]->gs_ReadHook->h_Data);
-                }
-            }
-            if (updated)
-                data->graph_EntryCount++;
-            data->graph_EntryPtr++;
+            data->graph_EntryPtr = data->graph_EntryCount - 1;
+            move = TRUE;
         }
-
-        SET(obj, MUIA_Graph_PeriodicTick, TRUE);
     }
-    
+    else if (data->graph_EntryPtr >= data->graph_EntryCount)
+    {
+        IPTR next = data->graph_EntryCount ? data->graph_EntryCount : 16;
+        if (next == data->graph_EntryCount)
+        {
+            if (next > ((IPTR)-1) / 2)
+                return 0;
+            next *= 2;
+        }
+        if (!Graph__ResizeEntries(data, next))
+            return 0;
+    }
+
+    for (i = 0; i < data->graph_SourceCount; i++)
+    {
+        struct Graph_SourceDATA *source = data->graph_Sources[i];
+        if (!source->gs_Entries)
+            continue;
+        if (move && data->graph_EntryCount > 1)
+            memmove(source->gs_Entries, source->gs_Entries + 1,
+                    (data->graph_EntryCount - 1) * sizeof(IPTR));
+        source->gs_Entries[data->graph_EntryPtr] = 0;
+        if (source->gs_ReadHook)
+            CALLHOOKPKT(source->gs_ReadHook,
+                        (APTR)&source->gs_Entries[data->graph_EntryPtr],
+                        source->gs_ReadHook->h_Data);
+    }
+    data->graph_EntryPtr++;
+    SET(obj, MUIA_Graph_PeriodicTick, TRUE);
     return 0;
 }
