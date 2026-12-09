@@ -52,6 +52,7 @@
 #include <proto/exec.h>
 #include <proto/intuition.h>
 #include <intuition/intuition.h>
+#include <devices/timer.h>
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -546,10 +547,44 @@ void sana_remove_unseen(void)
  * (from kern/amiga_request.c)
  * ====================================================================== */
 
+/* seconds the requester waits for an answer before it takes Skip itself */
+#define IFFAIL_TIMEOUT  30
+
+/*
+ * The timer of the requester: IFFAIL_TIMEOUT seconds, sent to tport. NULL
+ * when timer.device does not open (the requester then waits as before).
+ */
+static struct timerequest *
+iface_fail_timer(struct MsgPort *tport)
+{
+    struct timerequest *treq =
+        (struct timerequest *)CreateIORequest(tport, sizeof(*treq));
+
+    if(treq == NULL)
+        return NULL;
+    if(OpenDevice(TIMERNAME, UNIT_VBLANK, (struct IORequest *)treq, 0) != 0) {
+        DeleteIORequest((struct IORequest *)treq);
+        return NULL;
+    }
+    treq->tr_node.io_Command = TR_ADDREQUEST;
+    treq->tr_time.tv_secs    = IFFAIL_TIMEOUT;
+    treq->tr_time.tv_micro   = 0;
+    SendIO((struct IORequest *)treq);
+    return treq;
+}
+
 /*
  * An interface could not be started (its device or unit did not open): say
  * so and let the user decide between trying again, going on without it, and
  * shutting the stack down.
+ *
+ * At start-up the stack is not running yet while it asks: the interfaces
+ * read before this one are not up, no service is started, nothing can open
+ * bsdsocket.library. A start with nobody at the screen (a machine that boots
+ * on its own, or is only reached over the network) must not wait for an
+ * answer that never comes: after IFFAIL_TIMEOUT seconds without one the
+ * requester answers Skip, and the stack starts with the interfaces that did
+ * open. Without a timer the requester waits, as it always did.
  *
  * The text is formatted by the requester itself (RawDoFmt() of exec, from
  * an argument array laid out as RawDoFmt() reads it: a pointer for each %s,
@@ -564,20 +599,26 @@ LONG iface_fail_request(CONST_STRPTR name, CONST_STRPTR device, LONG unit)
         sizeof(struct EasyStruct),
         0,
         "AROSTCP",
-        "Interface %s failed to start.\n%s unit %ld could not be opened.",
+        "Interface %s failed to start.\n%s unit %ld could not be opened.\n"
+        "Without an answer it is skipped in %ld seconds.",
         "Retry|Skip|Shutdown"
     };
     struct {
         CONST_STRPTR name;
         CONST_STRPTR device;
         LONG         unit;
+        LONG         timeout;
     } args;
     struct Window *win;
+    struct MsgPort *tport;
+    struct timerequest *treq = NULL;
+    ULONG wsig, tsig = 0;
     LONG choice;
 
     args.name   = name;
     args.device = device ? device : (CONST_STRPTR)"(no device)";
     args.unit   = unit;
+    args.timeout = IFFAIL_TIMEOUT;
 
     if(IntuitionBase == NULL)
         return IFFAIL_SKIP;
@@ -587,9 +628,28 @@ LONG iface_fail_request(CONST_STRPTR name, CONST_STRPTR device, LONG unit)
         return IFFAIL_SKIP;
     }
 
-    while((choice = SysReqHandler(win, NULL, TRUE)) < 0)
-        ;
+    if((tport = CreateMsgPort()) != NULL &&
+            (treq = iface_fail_timer(tport)) != NULL)
+        tsig = 1UL << tport->mp_SigBit;
+    wsig = 1UL << win->UserPort->mp_SigBit;
+
+    while((choice = SysReqHandler(win, NULL, FALSE)) < 0) {
+        if((Wait(wsig | tsig) & tsig) && CheckIO((struct IORequest *)treq)) {
+            __log(LOG_NOTICE, "%s: no answer to the requester, skipped\n", name);
+            choice = 2;     /* Skip */
+            break;
+        }
+    }
     FreeSysRequest(win);
+    if(treq) {
+        if(!CheckIO((struct IORequest *)treq))
+            AbortIO((struct IORequest *)treq);
+        WaitIO((struct IORequest *)treq);
+        CloseDevice((struct IORequest *)treq);
+        DeleteIORequest((struct IORequest *)treq);
+    }
+    if(tport)
+        DeleteMsgPort(tport);
     CloseLibrary((struct Library *)IntuitionBase);
 
     /* gadgets answer 1, 2, ... from the left, the rightmost 0 */
