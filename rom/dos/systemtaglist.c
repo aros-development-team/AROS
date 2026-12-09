@@ -411,7 +411,8 @@
         proctags[0].ti_Data  = me->pr_Task.tc_Node.ln_Pri;
         proctags[1].ti_Data  = (IPTR)shellName;
         proctags[8].ti_Data  = ((cliType == CLI_NEWCLI) || (cliType == CLI_ASYSTEM)) ? TRUE : FALSE;
-        proctags[9].ti_Data  = isAsynch ? (IPTR)NULL : (IPTR)me->pr_WindowPtr;
+        proctags[9].ti_Data  = GetTagData(NP_WindowPtr,
+                               isAsynch ? (IPTR)NULL : (IPTR)me->pr_WindowPtr, tags);
         proctags[10].ti_Data = (IPTR)shellseg;
         proctags[13].ti_Data = (IPTR)entry;
         /* A synchronous command retains its caller's console even
