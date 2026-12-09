@@ -15,6 +15,7 @@
 #define __KERNEL_NOLIBBASE__
 
 #include <inttypes.h>
+#include <string.h>
 
 #include <exec/types.h>
 #include <asm/cpu.h>
@@ -53,6 +54,7 @@ extern char __kernel_lowest[], __kernel_highest[];
    and needs to know how much of the external window is real. */
 unsigned long __esp32p4_psram_size;
 static struct MemHeader *__esp32p4_mh_psram;
+static IPTR bsp_low, bsp_high;
 
 /*
  * What the kernel tells exec about the machine. The minimum here: where
@@ -90,6 +92,12 @@ static struct TagItem *krnPrepareBootTags(void)
     tag->ti_Tag  = KRN_BootLoader;
     tag->ti_Data = (IPTR)"ESP32-P4 ROM";
     tag++;
+    if (__ks_debuginfo)
+    {
+        tag->ti_Tag  = KRN_DebugInfo;
+        tag->ti_Data = (IPTR)__ks_debuginfo;
+        tag++;
+    }
     tag->ti_Tag  = TAG_DONE;
     tag->ti_Data = 0;
 
@@ -135,6 +143,62 @@ static int krnP4PublishPSRAM(IPTR first_free)
     return 1;
 }
 
+#define BSP_HEADER_SIZE 128
+
+static IPTR krnP4LoadBSP(void)
+{
+    static const unsigned char magic[8] = "P4ABPKG\1";
+    static const unsigned char reserved[16];
+    const IPTR base = P4_PSRAM_WINDOW_BASE;
+    const IPTR end = base + __esp32p4_psram_size;
+    unsigned long offset, part_size;
+    _Alignas(4) unsigned char header[BSP_HEADER_SIZE];
+    const unsigned char *package = (const unsigned char *)base;
+    IPTR core_size, size, start, lo, hi, used;
+    int found = krnP4BSPPartition(&offset, &part_size);
+
+    if (found == 0)
+        return base;
+    if (found < 0 || part_size < sizeof(header) ||
+        !krnP4FlashBootCopy(offset, header, sizeof(header)) ||
+        memcmp(header, magic, sizeof(magic)) != 0 ||
+        memcmp(header + 112, reserved, sizeof(reserved)) != 0 ||
+        !krnP4BSPSHA256Matches(header, 80, header + 80))
+        goto rejected;
+    core_size = (IPTR)header[8] | ((IPTR)header[9] << 8) |
+                ((IPTR)header[10] << 16) | ((IPTR)header[11] << 24);
+    size = (IPTR)header[12] | ((IPTR)header[13] << 8) |
+           ((IPTR)header[14] << 16) | ((IPTR)header[15] << 24);
+    if (core_size < 56 || size <= 8 || size > part_size - sizeof(header) || size > end - base)
+        goto rejected;
+    start = (base + size + 15) & ~(IPTR)15;
+    if (start >= end || !krnP4FlashBootCopy(offset + sizeof(header), (void *)base, size))
+        goto rejected;
+    if (memcmp(package, "PKG\1", 4) != 0 ||
+        (((IPTR)package[4] << 24) | ((IPTR)package[5] << 16) |
+         ((IPTR)package[6] << 8) | package[7]) != size)
+        goto rejected;
+    if (!krnP4BSPSHA256Matches(package, size, header + 48))
+    {
+        krnP4PutStr("[bsp] Flash payload SHA-256 mismatch\n");
+        goto rejected;
+    }
+
+    if (krnLoadPackage((void *)base, size, start, end, &lo, &hi, &used) <= 0 ||
+        lo < start || hi <= lo || used < hi || used > end ||
+        !krnP4SyncCode((void *)lo, hi - lo))
+        goto rejected;
+    bsp_low = lo;
+    bsp_high = hi;
+    krnP4PutStr("[bsp] Flash modules ready\n");
+    return used;
+
+rejected:
+    __ks_debuginfo = NULL;
+    krnP4PutStr("[bsp] Flash package rejected\n");
+    return base;
+}
+
 /*
  * Hand the machine to exec. Everything above this point exists to make
  * this call possible: a heap it can allocate from, the extent of the
@@ -143,7 +207,7 @@ static int krnP4PublishPSRAM(IPTR first_free)
 static void krnStartExec(void)
 {
     struct MemHeader *mh = __esp32p4_mh_low;
-    UWORD *ranges[3];
+    UWORD *ranges[5];
 
     if (!mh)
     {
@@ -165,7 +229,14 @@ static void krnStartExec(void)
 
     ranges[0] = (UWORD *)__romtags_start;
     ranges[1] = (UWORD *)__romtags_end;
-    ranges[2] = (UWORD *)-1;
+    if (bsp_high > bsp_low)
+    {
+        ranges[2] = (UWORD *)bsp_low;
+        ranges[3] = (UWORD *)bsp_high;
+        ranges[4] = (UWORD *)-1;
+    }
+    else
+        ranges[2] = (UWORD *)-1;
 
     if (!krnPrepareExecBase(ranges, mh, krnPrepareBootTags()))
     {
@@ -318,7 +389,7 @@ void kernel_cstart(unsigned long hartid, void *fdt)
     }
 
     if (__esp32p4_psram_size)
-        (void)krnP4PublishPSRAM(P4_PSRAM_WINDOW_BASE);
+        (void)krnP4PublishPSRAM(krnP4LoadBSP());
 
     krnStartExec();
 

@@ -78,6 +78,15 @@ struct P4CPUClock
     unsigned char apb_div;
 };
 
+/* Read boot flash before starting the other hart. */
+int krnP4FlashBootCopy(unsigned long offset, void *target, unsigned long size);
+int krnP4BSPSHA256Matches(const void *data, unsigned long size,
+                         const unsigned char expected[32]);
+int krnP4BSPPartition(unsigned long *offset, unsigned long *size);
+int krnLoadPackage(void *pkg, IPTR size, IPTR memlow, IPTR memhigh,
+                   IPTR *lo, IPTR *hi, IPTR *used);
+extern void *__ks_debuginfo;
+
 void krnP4CPUClockRead(struct P4CPUClock *out);
 int krnP4CPUClockSet(unsigned int mhz);
 
