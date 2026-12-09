@@ -5,6 +5,7 @@
     Host regression for the RastPort fields a 68k program writes itself
     (the graphics/gfxmacros.h macros and direct field writes).
 */
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,6 +20,8 @@ typedef int32_t LONG;
 typedef uintptr_t IPTR;
 typedef void *APTR;
 typedef int BOOL;
+typedef char *STRPTR;
+typedef const char *CONST_STRPTR;
 
 #define TRUE 1
 #define FALSE 0
@@ -57,6 +60,18 @@ struct RastPort
     WORD TxSpacing;
 };
 
+struct TagItem { ULONG ti_Tag; IPTR ti_Data; };
+struct TextAttr { STRPTR ta_Name; UWORD ta_YSize; UBYTE ta_Style, ta_Flags; };
+struct ViewPort { int unused; };
+struct Screen
+{
+    WORD LeftEdge, TopEdge, Width, Height;
+    UWORD Flags;
+    CONST_STRPTR Title;
+    struct ViewPort ViewPort;
+    struct RastPort RastPort;
+};
+
 struct M68KEmuContext
 {
     UBYTE *mem;
@@ -72,6 +87,9 @@ struct M68KEmuContext
     UWORD num_own_rps;
     struct { ULONG mrp; APTR rp; UBYTE seen[M68KEMU_RP_SEEN_SIZE]; } rp_seen[M68KEMU_RP_SEEN_MAX];
     UBYTE rp_seen_next;
+    BOOL trace_calls;
+    ULONG plane_base, plane_size, plane_bpr, plane_rows, plane_depth;
+    struct Screen *plane_screen;
 };
 
 struct FakeCPU { ULONG a[8], d[8]; };
@@ -175,6 +193,54 @@ static void Draw(struct RastPort *rp, LONG x, LONG y)
     rp->Flags &= ~FRST_DOT;
     rp->cp_x = (WORD)x;
     rp->cp_y = (WORD)y;
+}
+
+/* open_screen()'s native calls; the 68k heap hands out stale bytes */
+static struct Screen screen;
+static ULONG heap_next;
+
+enum { HEAP_START = 0x2000, HEAP_END = 0x4000, STALE = 0xA5 };
+
+static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *ctx, ULONG size, ULONG flags)
+{
+    ULONG addr = heap_next;
+
+    if (size > HEAP_END - addr)
+        return 0;
+    heap_next += (size + 3) & ~3UL;
+    memset(ctx->mem + addr, (flags & MEMF_CLEAR) ? 0 : STALE, size);
+    return addr;
+}
+
+static struct Screen *LockPubScreen(CONST_STRPTR name) { (void)name; return NULL; }
+static void UnlockPubScreen(CONST_STRPTR name, struct Screen *s) { (void)name; (void)s; }
+static ULONG GetVPModeID(struct ViewPort *vp) { (void)vp; return INVALID_ID; }
+static ULONG GetBitMapAttr(struct BitMap *bm, ULONG attr) { (void)bm; (void)attr; return 8; }
+static BOOL CloseScreen(struct Screen *s) { (void)s; return TRUE; }
+static void SetRast(struct RastPort *rp, ULONG pen) { (void)rp; (void)pen; }
+static ULONG host_to_m68k(struct M68KEmuContext *ctx, void *p) { (void)ctx; (void)p; return 0; }
+static void m68k_screen_extras(struct M68KEmuContext *ctx, ULONG ms, struct Screen *s)
+{
+    (void)ctx; (void)ms; (void)s;
+}
+static void note_screen_in_bases(struct M68KEmuContext *ctx, ULONG ms, BOOL opened)
+{
+    (void)ctx; (void)ms; (void)opened;
+}
+
+static void bug(const char *format, ...)
+{
+    va_list args;
+
+    va_start(args, format);
+    vfprintf(stderr, format, args);
+    va_end(args);
+}
+
+static struct Screen *OpenScreenTags(void *ns, ...)
+{
+    (void)ns;
+    return &screen;
 }
 
 #include "thunks.inc"
@@ -346,6 +412,49 @@ int main(void)
     draw(&ctx, COPY_RP, 50, 40);
     check(drawn.LinePtrn == 0x3333 && drawn.FgPen == 6 && drawn.Mask == 0x01 && (drawn.Flags & FRST_DOT),
           "copy: a new twin takes every field of the program's copy");
+
+    /* A screen the program opens: its embedded RastPort starts from the
+       native one, so a copy of it draws as the screen's own would */
+    {
+        const struct screen_req req = { .width = 16, .height = 4, .depth = 1 };
+        ULONG ms, copy = COPY_RP + 0x100;
+
+        InitRastPort(&screen.RastPort);
+        screen.RastPort.FgPen = 1;
+        screen.RastPort.Flags = FRST_DOT | RPF_REMAP;
+        screen.RastPort.PenWidth = 1;
+        screen.RastPort.PenHeight = 1;
+        heap_next = HEAP_START;
+        ms = open_screen(&ctx, &req, NULL);
+        check(ms != 0, "screen: open_screen() gives a 68k Screen");
+        if (ms)
+        {
+            ULONG mrp = ms + M68K_SCR_RASTPORT;
+
+            g = ctx.mem + mrp;
+            check(g[24] == 0xFF && get16(g, 34) == 0xFFFF && g[25] == 1 && g[27] == 0xFF &&
+                  g[28] == JAM2 && get16(g, 32) == FRST_DOT && get16(g, 48) == 1 && get16(g, 50) == 1,
+                  "screen: the 68k RastPort shows the native Mask, LinePtrn, pens, Flags and pen size");
+            check(!m68k_read32(&ctx, mrp + 0) && !m68k_read32(&ctx, mrp + 8) &&
+                  !m68k_read32(&ctx, mrp + 12) && !m68k_read32(&ctx, mrp + 16) &&
+                  !m68k_read32(&ctx, mrp + 20) && g[29] == 0,
+                  "screen: Layer, AreaPtrn, TmpRas, AreaInfo, GelsInfo and AreaPtSz are not stale bytes");
+
+            memcpy(ctx.mem + copy, g, 100);
+            ctx.mem[copy + 25] = 3;
+            draw(&ctx, copy, 5, 0);
+            check(drawn.Mask == 0xFF && drawn.LinePtrn == 0xFFFF && drawn.FgPen == 3 &&
+                  drawn.AOlPen == -1 && drawn.DrawMode == JAM2 && drawn.PenWidth == 1 &&
+                  drawn.PenHeight == 1 && (drawn.Flags & FRST_DOT) && drawn.BitMap == &own_bitmap,
+                  "screen: a copy of the screen's RastPort draws with the native fields");
+
+            /* the screen's own RastPort: unchanged bytes keep the native state */
+            screen.RastPort.Mask = 0x0F;
+            draw(&ctx, mrp, 6, 0);
+            check(drawn.Mask == 0x0F && drawn.LinePtrn == 0xFFFF && (drawn.Flags & RPF_REMAP),
+                  "screen: unchanged 68k bytes leave the screen's RastPort as it was");
+        }
+    }
 
     for (UWORD i = 0; i < ctx.num_shadows; i++)
         if (ctx.shadow_map[i].type == SHADOW_OWNRP)

@@ -34,6 +34,20 @@ def prepare(source, output):
             constants.append(match[0].lstrip())
         elif name not in optional:
             raise ValueError(f'Missing constant {name}')
+    # What open_screen() needs, as backfill's fixture takes them
+    native = source / 'compiler/include'
+    for path, names in (
+        (native / 'utility/tagitem.h', r'TAG_(DONE|IGNORE|MORE|USER)'),
+        (native / 'intuition/screens.h', r'SA_\w+'),
+        (native / 'graphics/gfx.h', r'BMA_DEPTH'),
+        (native / 'graphics/modeid.h', r'INVALID_ID'),
+        (native / 'graphics/text.h', r'FS_NORMAL|FP[BF]_(ROMFONT|DESIGNED)'),
+        (m68k / 'm68kemu_offsets.h', r'M68K_SCR_\w+|M68K_SIZEOF_SCREEN'),
+        (m68k / 'm68kemu_shadow.h', r'M68K_SHADOW_SCREEN'),
+    ):
+        for line in path.read_text(encoding='latin-1').splitlines():
+            if re.match(r'^[ \t]*#define[ \t]+(?:' + names + r')\b', line):
+                constants.append(line.split('/*', 1)[0].strip())
 
     parts = [extract_function(header, name) for name in (
         'm68k_in_mem', 'm68k_read16', 'm68k_read32', 'm68k_write_allowed',
@@ -42,6 +56,8 @@ def prepare(source, output):
     fields = ('rp_seen', 'rp_fields_in') if 'rp_fields_in(' in thunk_text else ()
     parts.extend(extract_function(thunks, name) for name in
                  fields + ('own_rp_in', 'resolve_rp', 'rp_state_out'))
+    parts.append(re.search(r'(?m)^struct screen_req\b[^}]*\};', thunk_text)[0])
+    parts.append(extract_function(thunks, 'open_screen'))
 
     manual = graphics_table(thunk_text, 'manual')
     fallback = graphics_table(generated.read_text(), 'gen')

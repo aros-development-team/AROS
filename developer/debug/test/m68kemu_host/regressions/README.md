@@ -1894,7 +1894,10 @@ SetOPen, BNDRYOFF, SetDrPt and old SetWrMsk to the 68k copy, with direct
 pen, DrawMode, position, pen size, AlgoStyle and TxSpacing writes, and
 checks what Draw receives. It also checks that 68k bytes the program left
 alone do not undo native changes (SetWriteMask, SetOutlinePen, the line
-pattern counter and FRST_DOT of Draw, AROS's private Flags bits).
+pattern counter and FRST_DOT of Draw, AROS's private Flags bits). It also
+compiles the production `open_screen()` with a heap that hands out stale
+bytes, and checks that the 68k RastPort of the new screen holds the native
+fields and that a copy of it, drawn into, gets a twin with those fields.
 
 ## LoadSeg() and NewLoadSeg() for 68k programs
 

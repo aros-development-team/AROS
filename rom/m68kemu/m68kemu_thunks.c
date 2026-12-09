@@ -4687,7 +4687,12 @@ static ULONG open_screen(struct M68KEmuContext *ctx, const struct screen_req *r,
     shadow_register(ctx, ms + M68K_SCR_VIEWPORT, &scr->ViewPort, 6);
 
     /* Embedded RastPort — register as shadow */
+    /* Its 68k bytes start from the native RastPort, as a window's do: a
+       program copies them into a RastPort of its own, whose twin takes
+       every field from the copy. */
+    memset(ctx->mem + ms + M68K_SCR_RASTPORT, 0, M68K_SIZEOF_RASTPORT);
     shadow_register(ctx, ms + M68K_SCR_RASTPORT, &scr->RastPort, 3);
+    rp_state_out(ctx, ms + M68K_SCR_RASTPORT, &scr->RastPort, TRUE);
     m68k_screen_extras(ctx, ms, scr);
 
     /* sc_BitMap (offset 184): real planes of the size the program asked
