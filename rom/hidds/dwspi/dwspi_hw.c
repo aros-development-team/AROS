@@ -6,17 +6,18 @@
 */
 
 #include <aros/debug.h>
+#include <aros/macros.h>
 
 #include "dwspi_intern.h"
 
 static inline ULONG ssi_rd(struct dwspi_ctrl *ctrl, ULONG reg)
 {
-    return *(volatile ULONG *)(ctrl->base + reg);
+    return AROS_LE2LONG(*(volatile ULONG *)(ctrl->base + reg));
 }
 
 static inline void ssi_wr(struct dwspi_ctrl *ctrl, ULONG reg, ULONG val)
 {
-    *(volatile ULONG *)(ctrl->base + reg) = val;
+    *(volatile ULONG *)(ctrl->base + reg) = AROS_LONG2LE(val);
 }
 
 /* The FIFO depth: TXFTLR only takes values below it */
@@ -40,7 +41,7 @@ BOOL DWSPI_HWTransfer(struct dwspi_ctrl *ctrl, ULONG cs, ULONG mode, ULONG speed
                       const UBYTE *tx, UBYTE *rx, ULONG len)
 {
     ULONG div, txn = 0, rxn = 0, spins = 0;
-    BOOL ok = TRUE;
+    BOOL ok = TRUE, started = FALSE;
 
     /* The controller's own select drops whenever the TX FIFO runs dry, as a
        task switch can make it; only a transfer that fits is safe */
@@ -62,8 +63,8 @@ BOOL DWSPI_HWTransfer(struct dwspi_ctrl *ctrl, ULONG cs, ULONG mode, ULONG speed
     ssi_wr(ctrl, SSI_CTRLR0, SSI_CTRLR0_DFS_8 |
            ((mode & 1) ? SSI_CTRLR0_SCPH : 0) | ((mode & 2) ? SSI_CTRLR0_SCPOL : 0));
     ssi_wr(ctrl, SSI_BAUDR, div);
-    /* A select bit is needed to start even when a GPIO does the selecting */
-    ssi_wr(ctrl, SSI_SER, 1 << (ctrl->setcs ? 0 : cs));
+    /* No select yet, so filling the FIFO does not start the transfer */
+    ssi_wr(ctrl, SSI_SER, 0);
     ssi_wr(ctrl, SSI_SSIENR, 1);
 
     if (ctrl->setcs)
@@ -78,6 +79,12 @@ BOOL DWSPI_HWTransfer(struct dwspi_ctrl *ctrl, ULONG cs, ULONG mode, ULONG speed
             ssi_wr(ctrl, SSI_DR, tx ? tx[txn] : 0);
             txn++;
             progress = TRUE;
+        }
+        /* A select bit starts it, even when a GPIO does the selecting */
+        if (!started)
+        {
+            ssi_wr(ctrl, SSI_SER, 1 << (ctrl->setcs ? 0 : cs));
+            started = TRUE;
         }
         while (rxn < txn && (ssi_rd(ctrl, SSI_SR) & SSI_SR_RFNE))
         {
