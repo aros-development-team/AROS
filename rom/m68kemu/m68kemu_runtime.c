@@ -61,9 +61,43 @@ ULONG m68k_bptr_out(struct M68KEmuContext *ctx, BPTR b)
     return M68KEMU_HANDLE_BASE + free_slot * 4;
 }
 
+/* Slot i holds a lock nobody of the program holds or lends any more: it
+   goes, unless native DOS still uses the same lock for a process of the
+   program or for the pending Workbench arguments (a handler that returns
+   one lock structure for all shared locks on an object, as RAM: does).
+   Then the slot stays, borrowed, so the handle the program was given for
+   it stays valid and is not handed out again for another value. taken:
+   native DOS took the program's last hold and the lock lives on */
+static void lock_slot_end(struct M68KEmuContext *ctx, ULONG i, BOOL taken)
+{
+    if (m68k_lock_in_use(ctx, ctx->handles[i], taken))
+    {
+        ctx->handle_lock[i] = M68KEMU_LOCK_BORROWED;
+        return;
+    }
+    ctx->handles[i] = BNULL;
+    ctx->handle_lock[i] = 0;
+}
+
+/* The program's last hold on slot i goes. A lock lent to the program
+   before it took a hold of its own (the slot was borrowed, or was marked
+   borrowed again by its lender since) is still its lender's: the slot
+   falls back to borrowed until the lender gives it back */
+static void lock_hold_end(struct M68KEmuContext *ctx, ULONG i, BOOL taken)
+{
+    if (ctx->handle_lock[i] == M68KEMU_LOCK_OWNED && ctx->handle_lent[i])
+    {
+        ctx->handle_lock[i] = M68KEMU_LOCK_BORROWED;
+        ctx->handle_lent[i] = 0;
+        return;
+    }
+    lock_slot_end(ctx, i, taken);
+}
+
 /* A borrowed lock its owner takes back (Workbench, with the reply
    to its startup message): the slot goes, so the value is neither read nor
-   passed on later; a slot that holds the lock as the program's own stays */
+   passed on later; a slot that holds the lock as the program's own stays,
+   no longer lent */
 void m68k_lock_retire(struct M68KEmuContext *ctx, BPTR b)
 {
     ULONG i;
@@ -74,10 +108,9 @@ void m68k_lock_retire(struct M68KEmuContext *ctx, BPTR b)
         if (ctx->handles[i] == b)
         {
             if (ctx->handle_lock[i] == M68KEMU_LOCK_BORROWED)
-            {
-                ctx->handles[i] = BNULL;
-                ctx->handle_lock[i] = 0;
-            }
+                lock_slot_end(ctx, i, FALSE);
+            else if (ctx->handle_lock[i] == M68KEMU_LOCK_OWNED)
+                ctx->handle_lent[i] = 0;
             return;
         }
 }
@@ -89,7 +122,8 @@ void m68k_lock_retire(struct M68KEmuContext *ctx, BPTR b)
    address out again. A slot the program owns stays as it is. Native's
    lock has the value of a lock the program owns only when the handler
    shares one structure between shared locks, and then the program's
-   holds keep the structure alive: its handle and its count are its own */
+   holds keep the structure alive: its handle and its count are its own,
+   no longer lent */
 void m68k_lock_native_freed(struct M68KEmuContext *ctx, BPTR b)
 {
     ULONG i;
@@ -100,10 +134,9 @@ void m68k_lock_native_freed(struct M68KEmuContext *ctx, BPTR b)
         if (ctx->handles[i] == b)
         {
             if (ctx->handle_lock[i] != M68KEMU_LOCK_OWNED)
-            {
-                ctx->handles[i] = BNULL;
-                ctx->handle_lock[i] = 0;
-            }
+                lock_slot_end(ctx, i, FALSE);
+            else
+                ctx->handle_lent[i] = 0;
             return;
         }
 }
@@ -128,8 +161,7 @@ void m68k_bptr_drop_native(struct M68KEmuContext *ctx, BPTR b)
                 ctx->handle_owned[i]--;
                 return;
             }
-            ctx->handles[i] = BNULL;
-            ctx->handle_lock[i] = 0;
+            lock_hold_end(ctx, i, TRUE);
             return;
         }
 }
@@ -155,8 +187,7 @@ BOOL m68k_lock_take_owned(struct M68KEmuContext *ctx, BPTR b)
                 ctx->handle_owned[i]--;
                 return TRUE;
             }
-            ctx->handles[i] = BNULL;
-            ctx->handle_lock[i] = 0;
+            lock_hold_end(ctx, i, FALSE);
             return TRUE;
         }
     return FALSE;
@@ -177,12 +208,25 @@ ULONG m68k_lock_out(struct M68KEmuContext *ctx, BPTR b)
 
         if (ctx->handle_lock[i] != M68KEMU_LOCK_OWNED)
         {
+            ctx->handle_lent[i] = ctx->handle_lock[i] == M68KEMU_LOCK_BORROWED;   /* still its lender's too */
             ctx->handle_lock[i] = M68KEMU_LOCK_OWNED;
             ctx->handle_owned[i] = 1;
         }
         else if (ctx->handle_owned[i] < 0xFFFF)
             ctx->handle_owned[i]++;
     }
+    return v;
+}
+
+/* A lock a process gives up to the program (the current directory or
+   program directory it exchanges out): the program's, as m68k_lock_out()
+   makes it, and no longer lent by that process */
+ULONG m68k_lock_taken(struct M68KEmuContext *ctx, BPTR b)
+{
+    ULONG v = m68k_lock_out(ctx, b);
+
+    if (v)
+        ctx->handle_lent[(v - M68KEMU_HANDLE_BASE) / 4] = 0;
     return v;
 }
 
@@ -203,6 +247,7 @@ static ULONG lock_current_out(struct M68KEmuContext *ctx, BPTR b, UBYTE mark)
     {
         ctx->handle_lock[(v - M68KEMU_HANDLE_BASE) / 4] = mark;
         ctx->handle_owned[(v - M68KEMU_HANDLE_BASE) / 4] = 1;   /* read only while owned */
+        ctx->handle_lent[(v - M68KEMU_HANDLE_BASE) / 4] = 0;
     }
     return v;
 }
@@ -222,13 +267,17 @@ ULONG m68k_lock_current_unchanged(struct M68KEmuContext *ctx, BPTR b)
 /* A lock the program may read but not free, whose life m68kemu sees
    end (the program directory, a Workbench argument's lock, the lock of a
    pattern match level, the lock a DevProc made for itself): its handle is
-   marked as borrowed, unless the program holds the same lock as its own */
+   marked as borrowed, unless the program holds the same lock as its own;
+   then it is lent as well, so it falls back to borrowed with the last
+   hold of the program's */
 ULONG m68k_lock_borrowed(struct M68KEmuContext *ctx, BPTR b)
 {
     ULONG v = m68k_bptr_out(ctx, b);
 
     if (v && !ctx->handle_lock[(v - M68KEMU_HANDLE_BASE) / 4])
         ctx->handle_lock[(v - M68KEMU_HANDLE_BASE) / 4] = M68KEMU_LOCK_BORROWED;
+    else if (v && ctx->handle_lock[(v - M68KEMU_HANDLE_BASE) / 4] == M68KEMU_LOCK_OWNED)
+        ctx->handle_lent[(v - M68KEMU_HANDLE_BASE) / 4] = 1;
     return v;
 }
 
@@ -255,7 +304,8 @@ BPTR m68k_lock_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok)
 }
 
 /* The program freed a lock m68k_lock_in() accepted, and native UnLock()
-   has had it: one hold goes; the slot goes with the last */
+   has had it: one hold goes; with the last the slot goes back to its
+   lender or goes (lock_hold_end) */
 void m68k_lock_release(struct M68KEmuContext *ctx, ULONG v)
 {
     if (v >= M68KEMU_HANDLE_BASE && v < M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4 && !((v - M68KEMU_HANDLE_BASE) & 3))
@@ -269,8 +319,7 @@ void m68k_lock_release(struct M68KEmuContext *ctx, ULONG v)
             ctx->handle_owned[i]--;
             return;
         }
-        ctx->handles[i] = BNULL;
-        ctx->handle_lock[i] = 0;
+        lock_hold_end(ctx, i, FALSE);
     }
 }
 

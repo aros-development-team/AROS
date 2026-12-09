@@ -47,6 +47,7 @@ def prepare(root, output):
     shadow = bridge / 'm68kemu_shadow.c'
     tasks = bridge / 'm68kemu_tasks.c'
     thunks = bridge / 'm68kemu_thunks.c'
+    generated = bridge / 'm68kemu_thunks_gen.c'
 
     header_text = header.read_text()
     offsets_text = offsets.read_text()
@@ -71,9 +72,10 @@ def prepare(root, output):
     tasks_text = tasks.read_text()
 
     prod = ''
-    for fn in ('m68k_bptr_out', 'm68k_bptr_in', 'm68k_lock_out',
+    for fn in ('m68k_bptr_out', 'm68k_bptr_in', 'm68k_lock_out', 'm68k_lock_taken',
                'lock_current_out', 'm68k_lock_current', 'm68k_lock_current_unchanged',
-               'm68k_lock_borrowed', 'm68k_lock_native_freed', 'm68k_bptr_drop_native',
+               'm68k_lock_borrowed', 'lock_slot_end', 'lock_hold_end', 'm68k_lock_retire',
+               'm68k_lock_native_freed', 'm68k_bptr_drop_native',
                'm68k_lock_take_owned',
                'm68k_lock_in', 'm68k_lock_release', 'm68k_lock_owned_last',
                'lock_memory_valid', 'm68k_filelock_valid', 'm68k_lock_read',
@@ -82,6 +84,13 @@ def prepare(root, output):
         if fn in ('m68k_lock_take_owned', 'm68k_lock_owned_last') and \
                 not re.search(r'(?m)^BOOL\s+' + fn + r'\s*\(', runtime_text):
             continue
+        # a lock lent to the program, or still used by a process of the
+        # program, keeps its slot (m68kemu_tasks.c), when the tree has it
+        if fn in ('m68k_lock_taken', 'lock_slot_end', 'lock_hold_end') and \
+                not re.search(r'(?m)^(?:static\s+void|ULONG)\s+' + fn + r'\s*\(', runtime_text):
+            continue
+        if fn == 'lock_slot_end':
+            prod += 'BOOL m68k_lock_in_use(struct M68KEmuContext *ctx, BPTR b, BOOL taken);\n'
         prod += function(runtime, fn)
 
     prod += function(shadow, 'm68k_process_streams')
@@ -98,6 +107,8 @@ def prepare(root, output):
     prod += function(thunks, 'thunk_dos_UnLock')
     prod += function(thunks, 'thunk_dos_CurrentDir')
     prod += function(thunks, 'thunk_dos_DoPkt')
+    prod += function(thunks, 'thunk_dos_Lock')
+    prod += function(generated, 'thunk_dos_DupLock')
 
     child_match = re.search(r'(?m)^struct M68KChild\n\{[^}]*\n\};$', tasks_text)
     if not child_match:
@@ -105,6 +116,9 @@ def prepare(root, output):
     child_line = tasks_text[:child_match.start()].count('\n') + 1
     prod += f'#line {child_line} "{tasks.name}"\n' + child_match.group(0) + '\n'
 
+    if re.search(r'(?m)^BOOL\s+m68k_lock_in_use\s*\(', tasks_text):
+        prod += function(tasks, 'lock_used_by')
+        prod += function(tasks, 'm68k_lock_in_use')
     for fn in ('m68k_ts_main', 'm68k_home_done', 'm68k_home_caller_set',
                'm68k_home_caller_done', 'child_entry', 'proc_name',
                'create_proc', 'm68k_dos_CreateNewProc', 'm68k_dos_CreateProc'):

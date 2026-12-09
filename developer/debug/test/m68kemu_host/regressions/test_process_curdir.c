@@ -13,6 +13,9 @@
       guest writes while native pr_CurrentDir is unchanged, and retires
       projected starting directories when a process ends via m68k_home_done().
     - Covers both spawned processes and the caller's-process path.
+    - Keeps the handle projected for a process's pr_CurrentDir (and the one
+      GetProgramDir() gave for pr_HomeDir) valid when a handler returns one
+      lock structure for all shared locks on an object, as RAM: does.
 */
 #define _POSIX_C_SOURCE 200809L
 #include <stddef.h>
@@ -128,14 +131,59 @@ struct M68KStructLayout {
     UWORD shadow_type;
 };
 
+struct MinNode {
+    struct MinNode *mln_Succ;
+    struct MinNode *mln_Pred;
+};
+
+struct MinList {
+    struct MinNode *mlh_Head;
+    struct MinNode *mlh_Tail;
+    struct MinNode *mlh_TailPred;
+};
+
 struct M68KTaskState {
+    struct MinNode node;
     struct Task *task;
     BOOL running;
     BPTR home_borrowed;
     BPTR curdir_put;
+    BOOL process;
+};
+
+struct WBArg {
+    BPTR wa_Lock;
+    char *wa_Name;
+};
+
+struct WBStartup {
+    ULONG sm_Message;   /* not read here */
+    LONG sm_NumArgs;
+    struct WBArg *sm_ArgList;
 };
 
 #include "constants.inc"
+
+#define M68KEMU_MAX_TASKS 8
+/* exec lists, for the task states past tasks[] */
+struct List;
+#define IsListEmpty(l) (((struct MinList *)(l))->mlh_TailPred == (struct MinNode *)(l))
+#define ForeachNode(l, n) \
+    for ((n) = (void *)((struct MinList *)(l))->mlh_Head; ((struct MinNode *)(n))->mln_Succ; \
+         (n) = (void *)((struct MinNode *)(n))->mln_Succ)
+static void NewMinList(struct MinList *l)
+{
+    l->mlh_Head = (struct MinNode *)&l->mlh_Tail;
+    l->mlh_Tail = NULL;
+    l->mlh_TailPred = (struct MinNode *)&l->mlh_Head;
+}
+static void AddTailMin(struct MinList *l, struct MinNode *n)
+{
+    n->mln_Succ = (struct MinNode *)&l->mlh_Tail;
+    n->mln_Pred = l->mlh_TailPred;
+    l->mlh_TailPred->mln_Succ = n;
+    l->mlh_TailPred = n;
+}
 
 struct M68KEmuContext {
     UBYTE *mem;
@@ -150,6 +198,8 @@ struct M68KEmuContext {
     BPTR home_kept;
     BPTR curdir_kept;
     struct Task *curdir_caller_task;
+    struct Message *wb_startup;
+    ULONG wb_m68k;
     BOOL trace_calls;
     BOOL trace_end;
     BOOL faulted;
@@ -171,12 +221,14 @@ struct M68KEmuContext {
     ULONG num_handles;
     UBYTE handle_lock[M68KEMU_MAX_HANDLES];
     UWORD handle_owned[M68KEMU_MAX_HANDLES];
+    UBYTE handle_lent[M68KEMU_MAX_HANDLES];
     BOOL lock_refused_said;
     BOOL lock_read_refused_said;
     ULONG pc_ring[512];
     UWORD pc_ring_pos;
     char program_name[64];
-    struct M68KTaskState tasks[8];
+    struct M68KTaskState tasks[M68KEMU_MAX_TASKS];
+    struct MinList more_tasks;
 };
 
 struct FakeCpu {
@@ -283,6 +335,9 @@ static int g_lock_unlocks[MAX_TRACKED_LOCKS];
 static int g_num_tracked_locks;
 static BOOL g_double_unlock;
 static unsigned g_native_unlocks;
+/* TRUE: DupLock() and Lock("") return the structure they are given (or
+   the current directory's) with one more holder, as RAM: does */
+static BOOL g_shared_locks;
 
 static void tracked_locks_reset(void)
 {
@@ -312,6 +367,16 @@ static BPTR tracked_lock_alloc(void)
     return MKBADDR(&g_tracked_fl[idx]);
 }
 
+static BPTR shared_lock_hold(BPTR b)
+{
+    int idx = tracked_lock_idx(b);
+
+    if (idx < 0)
+        return BNULL;
+    g_lock_holders[idx]++;
+    return b;
+}
+
 static BPTR DupLock(BPTR b)
 {
     if (b == BNULL)
@@ -321,6 +386,8 @@ static BPTR DupLock(BPTR b)
         g_fail_next_duplock = FALSE;
         return BNULL;
     }
+    if (g_shared_locks)
+        return shared_lock_hold(b);
     return tracked_lock_alloc();
 }
 
@@ -505,7 +572,13 @@ static LONG Info(BPTR l, struct InfoData *id) { (void)l; (void)id; return 0; }
 static SIPTR DoPkt(struct MsgPort *p, LONG a, SIPTR a1, SIPTR a2, SIPTR a3, SIPTR a4, SIPTR a5)
 { (void)p; (void)a; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; return 0; }
 static void infodata_out(struct M68KEmuContext *ctx, ULONG mi, struct InfoData *id) { (void)ctx; (void)mi; (void)id; }
-static BPTR Lock(STRPTR n, LONG m) { (void)n; (void)m; return BNULL; }
+static BPTR Lock(CONST_STRPTR n, LONG m)
+{
+    (void)m;
+    if (g_shared_locks && n && !n[0] && g_current_task && g_current_task->tc_Node.ln_Type == NT_PROCESS)
+        return shared_lock_hold(((struct Process *)g_current_task)->pr_CurrentDir);
+    return BNULL;
+}
 static BPTR ParentDir(BPTR l) { (void)l; return BNULL; }
 static LONG SameLock(BPTR a, BPTR b) { (void)a; (void)b; return 1; }
 static struct FileInfoBlock *fib_native(struct M68KEmuContext *ctx, ULONG mf) { (void)ctx; (void)mf; return NULL; }
@@ -552,6 +625,7 @@ static void init_ctx(struct M68KEmuContext *ctx, struct Process *initial_proc)
     ctx->mem = g_arena;
     ctx->mem_size = sizeof(g_arena);
     ctx->heap_next = 0x1000;
+    NewMinList(&ctx->more_tasks);
     ctx->m68k_proc = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_PROCESS, MEMF_CLEAR);
     shadow_register(ctx, ctx->m68k_proc, &initial_proc->pr_Task, g_task_layout.shadow_type);
 }
@@ -598,6 +672,23 @@ static ULONG call_createnewproc(struct M68KEmuContext *ctx, ULONG tags)
     memset(&cpu, 0, sizeof(cpu));
     cpu.d[1] = tags;
     return (ULONG)m68k_dos_CreateNewProc(ctx, &cpu);
+}
+
+static ULONG call_duplock(struct M68KEmuContext *ctx, ULONG lock_handle)
+{
+    struct FakeCpu cpu;
+    memset(&cpu, 0, sizeof(cpu));
+    cpu.d[1] = lock_handle;
+    return (ULONG)thunk_dos_DupLock(ctx, &cpu);
+}
+
+static ULONG call_lock(struct M68KEmuContext *ctx, ULONG name, LONG mode)
+{
+    struct FakeCpu cpu;
+    memset(&cpu, 0, sizeof(cpu));
+    cpu.d[1] = name;
+    cpu.d[2] = (ULONG)mode;
+    return (ULONG)thunk_dos_Lock(ctx, &cpu);
 }
 
 static BOOL handle_table_contains(const struct M68KEmuContext *ctx, BPTR b)
@@ -854,11 +945,13 @@ static void test_caller_process_path(void)
     CHECK(g_lock_holders[tracked_lock_idx(l_n_real)] == 0 && caller.pr_CurrentDir == BNULL,
           "caller's-process UnLock of installed lock detaches pr_CurrentDir");
     m68k_lock_current_unchanged(&ctx, l_home);
+    ctx.tasks[0].task = NULL;   /* the main task's state went with its last run */
     m68k_home_caller_done(&ctx, l_home);
     CHECK(caller.pr_CurrentDir == l_c_real && g_lock_holders[tracked_lock_idx(l_c_real)] == 1,
           "m68k_home_caller_done restores caller's valid starting pr_CurrentDir");
     CHECK(!handle_table_contains(&ctx, l_home) && ctx.home_kept == BNULL,
           "m68k_home_caller_done retires borrowed homeDir and clears home_kept");
+    ctx.tasks[0].task = &caller.pr_Task;   /* the program runs again in the same process */
 
     /* When the program leaves its own owned directory installed at exit in
        the caller's process, m68k_home_caller_done restores the caller's dir and
@@ -1539,6 +1632,581 @@ static void test_createnewproc_and_detach_guards(void)
     free(ctx.handles);
 }
 
+/* A handler that returns one lock structure for all shared locks on an
+   object (RAM:): DupLock() and Lock("") of the current directory give the
+   program the very lock its process uses. The handle projected for
+   pr_CurrentDir, and the one GetProgramDir() gave for pr_HomeDir, must stay
+   valid while native DOS uses that lock, whatever path frees the program's
+   own holds on it, in this process or in another of the program. */
+static ULONG g_shared_parent_cur;
+
+static void shared_child_body(struct M68KEmuContext *ctx)
+{
+    /* the child takes the parent's current directory as its own and frees
+       the one it was started with: its pr_CurrentDir is now a lock the
+       program put in, freed at its end with its last hold */
+    ULONG d = call_duplock(ctx, g_shared_parent_cur);
+    ULONG old_h = call_currentdir(ctx, d);
+
+    call_unlock(ctx, old_h);
+}
+
+static BOOL projected_cur_valid(struct M68KEmuContext *ctx, ULONG h, BPTR l)
+{
+    BOOL ok;
+
+    return m68k_read32(ctx, ctx->m68k_proc + M68K_PR_CURRENTDIR) == h &&
+           m68k_lock_read(ctx, h, &ok) == l && ok;
+}
+
+/* The parent process of the program in a shared-lock handler: its current
+   directory projected as *h, its program directory as GetProgramDir()
+   gives it in *hh (when hh is not NULL) */
+static void shared_start(struct M68KEmuContext *ctx, struct Process *parent, ULONG *h, ULONG *hh)
+{
+    tracked_locks_reset();
+    g_spawned_count = 0;
+    memset(parent, 0, sizeof(*parent));
+    parent->pr_Task.tc_Node.ln_Type = NT_PROCESS;
+    parent->pr_CurrentDir = tracked_lock_alloc();
+    parent->pr_HomeDir = tracked_lock_alloc();
+    parent->pr_Flags = PRF_FREECURRDIR;
+    init_ctx(ctx, parent);
+    ctx->m68k_sysbase = 0x400;
+    g_current_task = &parent->pr_Task;
+    m68k_ts_main(ctx);
+    *h = m68k_read32(ctx, ctx->m68k_proc + M68K_PR_CURRENTDIR);
+    if (hh)
+        *hh = m68k_lock_borrowed(ctx, parent->pr_HomeDir);
+    g_shared_locks = TRUE;
+}
+
+/* The process ends: its own handles go, DosEntry frees each lock once */
+static void shared_end(struct M68KEmuContext *ctx, struct Process *parent)
+{
+    BPTR l_cur = parent->pr_CurrentDir, l_home = parent->pr_HomeDir;
+
+    g_shared_locks = FALSE;
+    ctx->tasks[0].task = NULL;   /* the emulator's process ends after its state went */
+    m68k_home_done(ctx, BNULL);
+    CHECK(!handle_table_contains(ctx, l_cur) && !handle_table_contains(ctx, l_home),
+          "the ending process's directories leave the handle table");
+    dos_entry_end(parent);
+    CHECK(!g_double_unlock, "zero double UnLocks with shared lock structures");
+    for (int i = 0; i < g_num_tracked_locks; i++)
+        CHECK(g_lock_holders[i] == 0, "every shared lock balanced to 0 holders");
+    free(ctx->handles);
+}
+
+static ULONG shared_spawn(struct M68KEmuContext *ctx, ULONG tags_addr, ULONG cur, ULONG home)
+{
+    ULONG entry_addr = 0x2200, a = tags_addr;
+
+    m68k_write32(ctx, entry_addr, 0x4E754E75u);
+    m68k_write32(ctx, a, (ULONG)NP_Entry);          m68k_write32(ctx, a + 4, entry_addr); a += 8;
+    if (cur)  { m68k_write32(ctx, a, (ULONG)NP_CurrentDir); m68k_write32(ctx, a + 4, cur);  a += 8; }
+    if (home) { m68k_write32(ctx, a, (ULONG)NP_HomeDir);    m68k_write32(ctx, a + 4, home); a += 8; }
+    m68k_write32(ctx, a, (ULONG)TAG_DONE);          m68k_write32(ctx, a + 4, 0);
+    return call_createnewproc(ctx, tags_addr);
+}
+
+static void shared_child_run(struct Process *parent, struct Process *child)
+{
+    g_current_task = &child->pr_Task;
+    child_entry();
+    dos_entry_end(child);
+    g_current_task = &parent->pr_Task;
+}
+
+/* l = DupLock(pr_CurrentDir) returns the same lock, so the same handle;
+   UnLock(l) leaves the projected handle valid and borrowed, and its slot
+   is not handed out for another lock */
+static void test_shared_duplock_unlock(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process parent;
+    ULONG h, d, h_new;
+    BOOL ok;
+
+    shared_start(&ctx, &parent, &h, NULL);
+    d = call_duplock(&ctx, h);
+    CHECK(d == h, "shared DupLock(pr_CurrentDir) returns the projected handle");
+    call_unlock(&ctx, d);
+    CHECK(projected_cur_valid(&ctx, h, parent.pr_CurrentDir),
+          "after UnLock(DupLock(pr_CurrentDir)) the projected pr_CurrentDir is still the process's lock");
+    CHECK(m68k_lock_in(&ctx, h, &ok) == BNULL && !ok,
+          "after UnLock(DupLock(pr_CurrentDir)) the projected handle is borrowed again");
+    h_new = m68k_lock_out(&ctx, tracked_lock_alloc());
+    CHECK(h_new != h, "a new lock does not take the slot of the projected pr_CurrentDir");
+    call_unlock(&ctx, h_new);
+    d = call_duplock(&ctx, h);
+    CHECK(d == h, "DupLock(pr_CurrentDir) still acts on the process's lock");
+    call_unlock(&ctx, d);
+    shared_end(&ctx, &parent);
+}
+
+/* Lock("", SHARED_LOCK) and UnLock() do the same */
+static void test_shared_lock_empty_name(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process parent;
+    ULONG h, d;
+
+    shared_start(&ctx, &parent, &h, NULL);
+    d = call_lock(&ctx, 0x2100, SHARED_LOCK);   /* an empty name: the arena is cleared */
+    CHECK(d == h, "shared Lock(\"\") returns the projected handle");
+    call_unlock(&ctx, d);
+    CHECK(projected_cur_valid(&ctx, h, parent.pr_CurrentDir),
+          "after UnLock(Lock(\"\")) the projected pr_CurrentDir is still the process's lock");
+    shared_end(&ctx, &parent);
+}
+
+/* Holds the program owns on the current directory's lock: each UnLock()
+   frees one native hold, none frees the process's own */
+static void test_shared_hold_counts(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process parent;
+    ULONG h, d, d2, old_h;
+    BPTR l_cur;
+    BOOL ok;
+
+    shared_start(&ctx, &parent, &h, NULL);
+    l_cur = parent.pr_CurrentDir;
+    d = call_duplock(&ctx, h);
+    d2 = call_duplock(&ctx, h);
+    call_unlock(&ctx, d);
+    CHECK(m68k_lock_in(&ctx, h, &ok) == l_cur && ok,
+          "with two holds of the program, one UnLock() leaves the other owned");
+    call_unlock(&ctx, d2);
+    CHECK(projected_cur_valid(&ctx, h, l_cur) &&
+          g_lock_holders[tracked_lock_idx(l_cur)] == 1,
+          "the last UnLock() of the program's holds leaves the process's hold and handle");
+    d = call_duplock(&ctx, h);
+    old_h = call_currentdir(&ctx, d);   /* puts in the lock already in */
+    CHECK(old_h == h && parent.pr_CurrentDir == l_cur, "CurrentDir() of the same lock changes nothing");
+    call_unlock(&ctx, old_h);
+    CHECK(projected_cur_valid(&ctx, h, l_cur) &&
+          g_lock_holders[tracked_lock_idx(l_cur)] == 1,
+          "UnLock(CurrentDir(DupLock(pr_CurrentDir))) leaves the process's hold and handle");
+    shared_end(&ctx, &parent);
+}
+
+/* The handle GetProgramDir() gave stays valid after
+   UnLock(DupLock(GetProgramDir())) */
+static void test_shared_program_dir(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process parent;
+    ULONG h, hh, d;
+    BOOL ok;
+
+    shared_start(&ctx, &parent, &h, &hh);
+    d = call_duplock(&ctx, hh);
+    CHECK(d == hh, "shared DupLock(GetProgramDir()) returns the program directory handle");
+    call_unlock(&ctx, d);
+    CHECK(m68k_lock_read(&ctx, hh, &ok) == parent.pr_HomeDir && ok,
+          "after UnLock(DupLock(GetProgramDir())) its handle is still the program directory");
+    shared_end(&ctx, &parent);
+}
+
+/* CreateNewProc() without NP_CurrentDir and NP_HomeDir: the child gets
+   the parent's structures; its end leaves the parent's handles */
+static void test_shared_child_inherits(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process parent;
+    struct Process *child;
+    ULONG h, hh, mproc;
+    BOOL ok;
+
+    shared_start(&ctx, &parent, &h, &hh);
+    mproc = shared_spawn(&ctx, 0x2300, 0, 0);
+    child = &g_spawned_pool[g_spawned_count - 1];
+    CHECK(mproc != 0 && child->pr_CurrentDir == parent.pr_CurrentDir && child->pr_HomeDir == parent.pr_HomeDir,
+          "a shared-lock child starts with the parent's lock structures");
+    shared_child_run(&parent, child);
+    CHECK(projected_cur_valid(&ctx, h, parent.pr_CurrentDir),
+          "a child's end leaves the parent's projected pr_CurrentDir valid");
+    CHECK(m68k_lock_read(&ctx, hh, &ok) == parent.pr_HomeDir && ok,
+          "a child's end leaves the parent's program directory handle valid");
+    shared_end(&ctx, &parent);
+}
+
+/* NP_CurrentDir and NP_HomeDir given as DupLock() of the parent's: the
+   child takes the program's holds, the parent's handles stay */
+static void test_shared_child_takes_duplock(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process parent;
+    struct Process *child;
+    ULONG h, hh, mproc;
+    BOOL ok;
+
+    shared_start(&ctx, &parent, &h, &hh);
+    mproc = shared_spawn(&ctx, 0x2400, call_duplock(&ctx, h), call_duplock(&ctx, hh));
+    child = &g_spawned_pool[g_spawned_count - 1];
+    CHECK(mproc != 0 && child->pr_CurrentDir == parent.pr_CurrentDir && child->pr_HomeDir == parent.pr_HomeDir,
+          "the child got the program's holds of the parent's structures");
+    CHECK(projected_cur_valid(&ctx, h, parent.pr_CurrentDir),
+          "CreateNewProc() taking DupLock(pr_CurrentDir) leaves the parent's projected pr_CurrentDir valid");
+    CHECK(m68k_lock_read(&ctx, hh, &ok) == parent.pr_HomeDir && ok,
+          "CreateNewProc() taking DupLock(GetProgramDir()) leaves the program directory handle valid");
+    shared_child_run(&parent, child);
+    CHECK(projected_cur_valid(&ctx, h, parent.pr_CurrentDir),
+          "that child's end leaves the parent's projected pr_CurrentDir valid");
+    shared_end(&ctx, &parent);
+}
+
+/* A child puts in the parent's current directory with CurrentDir() and
+   ends holding it: its last hold goes at its end, the parent's handle
+   stays */
+static void test_shared_child_puts_parent_dir(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process parent;
+    struct Process *child;
+    ULONG h, mproc;
+    BPTR l_x;
+
+    shared_start(&ctx, &parent, &h, NULL);
+    l_x = tracked_lock_alloc();
+    mproc = shared_spawn(&ctx, 0x2500, m68k_lock_out(&ctx, l_x), 0);
+    child = &g_spawned_pool[g_spawned_count - 1];
+    CHECK(mproc != 0 && child->pr_CurrentDir == l_x, "the child starts in its own directory");
+    g_shared_parent_cur = h;
+    g_child_hook = shared_child_body;
+    shared_child_run(&parent, child);
+    g_child_hook = NULL;
+    CHECK(child->pr_CurrentDir == parent.pr_CurrentDir, "the child put in the parent's current directory");
+    CHECK(projected_cur_valid(&ctx, h, parent.pr_CurrentDir),
+          "a child ending in the parent's current directory leaves the parent's projected pr_CurrentDir valid");
+    shared_end(&ctx, &parent);
+}
+
+/* Workbench takes back an argument lock that is the same structure */
+static void test_shared_retired_argument(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process parent;
+    ULONG h;
+
+    shared_start(&ctx, &parent, &h, NULL);
+    m68k_lock_retire(&ctx, parent.pr_CurrentDir);
+    CHECK(projected_cur_valid(&ctx, h, parent.pr_CurrentDir),
+          "a retired lock of the same structure leaves the projected pr_CurrentDir valid");
+    shared_end(&ctx, &parent);
+}
+
+/* The program runs in the caller's process, whose current directory is
+   the shared structure: after the program puts that lock back in with
+   CurrentDir(DupLock()) and native DOS takes the program's hold (as
+   OpenFromLock() does), the caller's hold keeps it and the projected
+   handle stays valid */
+static void test_shared_caller_dir(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process caller;
+    BPTR l_cur, l_x;
+    ULONG h, lx, d, old_h;
+
+    tracked_locks_reset();
+    l_cur = tracked_lock_alloc();
+    l_x = tracked_lock_alloc();
+    memset(&caller, 0, sizeof(caller));
+    caller.pr_Task.tc_Node.ln_Type = NT_PROCESS;
+    caller.pr_CurrentDir = l_cur;
+    init_ctx(&ctx, &caller);
+    g_current_task = &caller.pr_Task;
+    m68k_home_caller_set(&ctx, BNULL);
+    m68k_ts_main(&ctx);
+    h = m68k_read32(&ctx, ctx.m68k_proc + M68K_PR_CURRENTDIR);
+    g_shared_locks = TRUE;
+
+    lx = m68k_lock_out(&ctx, l_x);
+    old_h = call_currentdir(&ctx, lx);
+    CHECK(old_h == h, "the caller's directory comes back borrowed");
+    d = call_duplock(&ctx, h);
+    old_h = call_currentdir(&ctx, d);
+    CHECK(old_h == lx && caller.pr_CurrentDir == l_cur, "the program put the caller's directory back in");
+    m68k_bptr_drop_native(&ctx, l_cur);   /* native DOS takes the program's hold */
+    CHECK(projected_cur_valid(&ctx, h, l_cur),
+          "the caller's directory taken from the program leaves the projected pr_CurrentDir valid");
+    call_unlock(&ctx, lx);
+    m68k_home_caller_done(&ctx, BNULL);
+    UnLock(l_cur);   /* what took the program's hold frees it */
+    g_shared_locks = FALSE;
+    CHECK(caller.pr_CurrentDir == l_cur && !g_double_unlock &&
+          g_lock_holders[tracked_lock_idx(l_cur)] == 1 && g_lock_holders[tracked_lock_idx(l_x)] == 0,
+          "the caller keeps its directory and its one hold");
+    free(ctx.handles);
+}
+
+/* A native task that only ran a 68k callback of the program has a task
+   state too, never dropped. It is not a process of the program: its
+   directories are not read, alive or gone */
+static void test_shared_foreign_task_state(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process parent, foreign;
+    struct Process *gone;
+    ULONG h, v;
+    BPTR l_f, l_g;
+
+    shared_start(&ctx, &parent, &h, NULL);
+    l_f = tracked_lock_alloc();
+    memset(&foreign, 0, sizeof(foreign));
+    foreign.pr_Task.tc_Node.ln_Type = NT_PROCESS;
+    foreign.pr_CurrentDir = l_f;
+    ctx.tasks[5].task = &foreign.pr_Task;   /* as m68k_ts() gives it a state */
+    v = m68k_lock_out(&ctx, shared_lock_hold(l_f));
+    call_unlock(&ctx, v);
+    CHECK(!handle_table_contains(&ctx, l_f),
+          "a lock that is only a foreign task's current directory leaves the handle table");
+
+    l_g = tracked_lock_alloc();
+    gone = malloc(sizeof(*gone));
+    memset(gone, 0, sizeof(*gone));
+    gone->pr_Task.tc_Node.ln_Type = NT_PROCESS;
+    gone->pr_CurrentDir = l_g;
+    ctx.tasks[6].task = &gone->pr_Task;
+    free(gone);   /* the task ended: its state stays, its Process is gone */
+    v = m68k_lock_out(&ctx, shared_lock_hold(l_g));
+    call_unlock(&ctx, v);
+    CHECK(!handle_table_contains(&ctx, l_g),
+          "a released lock leaves the handle table without reading an ended task's Process");
+    ctx.tasks[5].task = NULL;
+    ctx.tasks[6].task = NULL;
+    UnLock(l_f);
+    UnLock(l_g);
+    shared_end(&ctx, &parent);
+}
+
+/* On any handler: the program puts a lock in with CurrentDir() and native
+   DOS takes the program's hold on it (AssignLock(), OpenFromLock(),
+   NP_CurrentDir): the lock lives on and is still pr_CurrentDir, so its
+   handle stays, borrowed, and DosEntry does not free it at the end */
+static void test_installed_lock_taken_by_native(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process parent;
+    ULONG h, hl, old_h, h_new, back;
+    BPTR l;
+    BOOL ok;
+
+    shared_start(&ctx, &parent, &h, NULL);
+    g_shared_locks = FALSE;
+    l = tracked_lock_alloc();
+    hl = m68k_lock_out(&ctx, l);
+    old_h = call_currentdir(&ctx, hl);
+    CHECK(old_h == h && parent.pr_CurrentDir == l, "CurrentDir() put the program's lock in");
+    m68k_bptr_drop_native(&ctx, l);   /* as AssignLock("X", l) does */
+    CHECK(projected_cur_valid(&ctx, hl, l),
+          "a put-in lock native DOS took keeps the projected pr_CurrentDir valid");
+    CHECK(m68k_lock_in(&ctx, hl, &ok) == BNULL && !ok, "that handle is borrowed: the program holds it no more");
+    h_new = m68k_lock_out(&ctx, tracked_lock_alloc());
+    CHECK(h_new != hl, "a new lock does not take the slot of the put-in lock native DOS took");
+    call_unlock(&ctx, h_new);
+    back = call_currentdir(&ctx, old_h);
+    CHECK(back == hl && parent.pr_CurrentDir != l, "CurrentDir() back gives the borrowed handle");
+    UnLock(l);   /* the assign goes */
+    CHECK(g_lock_holders[tracked_lock_idx(l)] == 0, "the lock native DOS took is freed once, by its new owner");
+    shared_end(&ctx, &parent);
+}
+
+/* A Workbench argument lock in a shared-lock handler: DupLock() and
+   UnLock() of it give the handle back to Workbench, still valid */
+static void test_shared_workbench_argument(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process parent;
+    struct WBArg arg;
+    struct WBStartup wbs;
+    ULONG h, hw, d, old_h, back;
+    BPTR w, s_dir;
+    BOOL ok;
+
+    shared_start(&ctx, &parent, &h, NULL);
+    s_dir = parent.pr_CurrentDir;
+    w = tracked_lock_alloc();
+    arg.wa_Lock = w;
+    arg.wa_Name = NULL;
+    memset(&wbs, 0, sizeof(wbs));
+    wbs.sm_NumArgs = 1;
+    wbs.sm_ArgList = &arg;
+    ctx.wb_startup = (struct Message *)&wbs;
+    ctx.wb_m68k = 0x700;
+    hw = m68k_lock_borrowed(&ctx, w);   /* as m68k_wbstartup_in() gives it */
+    d = call_duplock(&ctx, hw);
+    CHECK(d == hw, "shared DupLock(wa_Lock) returns the argument's handle");
+    call_unlock(&ctx, d);
+    CHECK(m68k_lock_read(&ctx, hw, &ok) == w && ok && m68k_lock_in(&ctx, hw, &ok) == BNULL && !ok,
+          "after UnLock(DupLock(wa_Lock)) the argument's handle is Workbench's again, still valid");
+    old_h = call_currentdir(&ctx, hw);
+    CHECK(old_h == h && parent.pr_CurrentDir == w, "CurrentDir(wa_Lock) after UnLock(DupLock(wa_Lock)) is accepted");
+    back = call_currentdir(&ctx, old_h);
+    CHECK(back == hw && parent.pr_CurrentDir == s_dir, "CurrentDir() back gives the argument's handle");
+    ctx.wb_m68k = 0;   /* the message goes back: its locks are retired */
+    m68k_lock_retire(&ctx, w);
+    ctx.wb_startup = NULL;
+    CHECK(!handle_table_contains(&ctx, w), "a retired argument lock leaves the handle table");
+    UnLock(w);   /* Workbench frees its lock */
+    shared_end(&ctx, &parent);
+}
+
+/* A lock lent by native DOS for its own use (a DevProc lock): after
+   DupLock() and UnLock() it is borrowed again, and goes when native DOS
+   frees it */
+static void test_shared_lent_lock_ends_with_lender(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process parent;
+    ULONG h, hd, d;
+    BPTR dl;
+    BOOL ok;
+
+    shared_start(&ctx, &parent, &h, NULL);
+    dl = tracked_lock_alloc();
+    hd = m68k_lock_borrowed(&ctx, dl);
+    d = call_duplock(&ctx, hd);
+    call_unlock(&ctx, d);
+    CHECK(d == hd && m68k_lock_read(&ctx, hd, &ok) == dl && ok,
+          "after UnLock(DupLock()) of a lent lock its handle is still the lender's lock");
+    d = call_duplock(&ctx, hd);
+    m68k_lock_native_freed(&ctx, dl);   /* the lender frees its hold: the program's stays */
+    CHECK(m68k_lock_in(&ctx, hd, &ok) == dl && ok, "the program's hold outlives the lender's");
+    UnLock(dl);
+    call_unlock(&ctx, d);
+    CHECK(!handle_table_contains(&ctx, dl), "the last hold after the lender's goes with the slot");
+    shared_end(&ctx, &parent);
+}
+
+/* The program gives up its starting current directory, which is also
+   the Workbench argument's lock (RAM:): UnLock() of the exchanged-out
+   lock leaves the argument's handle */
+static void test_shared_start_dir_is_argument(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process parent;
+    struct WBArg arg;
+    struct WBStartup wbs;
+    ULONG h, hx, old_h;
+    BPTR s_dir;
+    BOOL ok;
+
+    shared_start(&ctx, &parent, &h, NULL);
+    s_dir = parent.pr_CurrentDir;
+    arg.wa_Lock = shared_lock_hold(s_dir);   /* Workbench's own hold */
+    arg.wa_Name = NULL;
+    memset(&wbs, 0, sizeof(wbs));
+    wbs.sm_NumArgs = 1;
+    wbs.sm_ArgList = &arg;
+    ctx.wb_startup = (struct Message *)&wbs;
+    ctx.wb_m68k = 0x700;
+    CHECK(m68k_lock_borrowed(&ctx, s_dir) == h, "the argument's handle is the starting directory's");
+    hx = m68k_lock_out(&ctx, tracked_lock_alloc());
+    old_h = call_currentdir(&ctx, hx);
+    CHECK(old_h == h && m68k_lock_in(&ctx, old_h, &ok) == s_dir && ok, "the starting directory is the program's now");
+    call_unlock(&ctx, old_h);
+    CHECK(m68k_lock_read(&ctx, h, &ok) == s_dir && ok,
+          "UnLock() of the exchanged-out starting directory leaves the Workbench argument's handle");
+    ctx.wb_m68k = 0;
+    m68k_lock_retire(&ctx, s_dir);
+    ctx.wb_startup = NULL;
+    UnLock(s_dir);   /* Workbench frees its hold */
+    shared_end(&ctx, &parent);
+}
+
+/* The parent ends while a child that started in its directories runs:
+   the child's projected pr_CurrentDir stays valid; the child's end frees
+   the rest */
+static struct Process *g_shared_parent;
+static ULONG g_shared_child_h;
+static BOOL g_shared_child_ok;
+
+static void shared_parent_ends_body(struct M68KEmuContext *ctx)
+{
+    struct Task *child = g_current_task;
+    BOOL ok;
+
+    g_current_task = &g_shared_parent->pr_Task;
+    ctx->tasks[0].task = NULL;   /* the emulator's process ends after its state went */
+    m68k_home_done(ctx, BNULL);
+    dos_entry_end(g_shared_parent);
+    g_current_task = child;
+    g_shared_child_ok = m68k_lock_read(ctx, g_shared_child_h, &ok) == ((struct Process *)child)->pr_CurrentDir && ok;
+}
+
+static void test_shared_parent_ends_first(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process parent;
+    struct Process *child;
+    ULONG h, mproc;
+    BPTR l_cur, l_home;
+
+    shared_start(&ctx, &parent, &h, NULL);
+    l_cur = parent.pr_CurrentDir;
+    l_home = parent.pr_HomeDir;
+    mproc = shared_spawn(&ctx, 0x2300, 0, 0);
+    child = &g_spawned_pool[g_spawned_count - 1];
+    CHECK(mproc != 0 && child->pr_CurrentDir == l_cur, "the child starts in the parent's directory");
+    g_shared_parent = &parent;
+    g_shared_child_h = h;
+    g_shared_child_ok = FALSE;
+    g_child_hook = shared_parent_ends_body;
+    g_current_task = &child->pr_Task;
+    child_entry();
+    g_child_hook = NULL;
+    g_shared_parent = NULL;   /* parent is this function's */
+    dos_entry_end(child);
+    CHECK(g_shared_child_ok, "the parent's end leaves the running child's projected pr_CurrentDir valid");
+    CHECK(!handle_table_contains(&ctx, l_cur) && !handle_table_contains(&ctx, l_home),
+          "the child's end then takes the directories out of the handle table");
+    CHECK(!g_double_unlock && g_lock_holders[tracked_lock_idx(l_cur)] == 0 &&
+          g_lock_holders[tracked_lock_idx(l_home)] == 0, "each directory is freed once by each process");
+    g_shared_locks = FALSE;
+    g_current_task = &parent.pr_Task;
+    free(ctx.handles);
+}
+
+/* A process of the program whose task state is past tasks[], behind a
+   foreign one: its current directory is in use */
+static void test_shared_process_in_more_tasks(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process parent, other, child2;
+    struct M68KTaskState ts_other, ts_child2;
+    ULONG h, hx, old_h;
+    BPTR s_dir;
+    BOOL ok;
+
+    shared_start(&ctx, &parent, &h, NULL);
+    s_dir = parent.pr_CurrentDir;
+    memset(&other, 0, sizeof(other));
+    other.pr_Task.tc_Node.ln_Type = NT_PROCESS;
+    memset(&child2, 0, sizeof(child2));
+    child2.pr_Task.tc_Node.ln_Type = NT_PROCESS;
+    child2.pr_CurrentDir = shared_lock_hold(s_dir);
+    memset(&ts_other, 0, sizeof(ts_other));
+    ts_other.task = &other.pr_Task;
+    memset(&ts_child2, 0, sizeof(ts_child2));
+    ts_child2.task = &child2.pr_Task;
+    ts_child2.process = TRUE;
+    AddTailMin(&ctx.more_tasks, &ts_other.node);
+    AddTailMin(&ctx.more_tasks, &ts_child2.node);
+    hx = m68k_lock_out(&ctx, tracked_lock_alloc());
+    old_h = call_currentdir(&ctx, hx);
+    call_unlock(&ctx, old_h);
+    CHECK(old_h == h && m68k_lock_read(&ctx, h, &ok) == s_dir && ok,
+          "a process of the program past tasks[] keeps the handle of its current directory");
+    NewMinList(&ctx.more_tasks);   /* the child ends */
+    m68k_lock_native_freed(&ctx, s_dir);
+    UnLock(child2.pr_CurrentDir);
+    CHECK(!handle_table_contains(&ctx, s_dir), "after its end the directory leaves the handle table");
+    shared_end(&ctx, &parent);
+}
+
 int main(void)
 {
     test_spawned_curdir_and_foreign_isolation();
@@ -1546,6 +2214,22 @@ int main(void)
     test_createproc_and_unlock_installed();
     test_createnewproc_and_teardown_guarantees();
     test_createnewproc_and_detach_guards();
+    test_shared_duplock_unlock();
+    test_shared_lock_empty_name();
+    test_shared_hold_counts();
+    test_shared_program_dir();
+    test_shared_child_inherits();
+    test_shared_child_takes_duplock();
+    test_shared_child_puts_parent_dir();
+    test_shared_retired_argument();
+    test_shared_caller_dir();
+    test_shared_foreign_task_state();
+    test_installed_lock_taken_by_native();
+    test_shared_workbench_argument();
+    test_shared_lent_lock_ends_with_lender();
+    test_shared_start_dir_is_argument();
+    test_shared_parent_ends_first();
+    test_shared_process_in_more_tasks();
     printf("process_curdir: %d checks, %d failures\n", g_checks, g_fails);
     return g_fails ? 1 : 0;
 }

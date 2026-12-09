@@ -1138,7 +1138,22 @@ UWORD num_shadows;
   program-installed `pr_CurrentDir` for `DosEntry` only when
   `m68k_lock_take_owned()` consumes a live owned hold (detaching to `BNULL` if
   the lock was borrowed, unmarked, or its slot is missing, barring address
-  reuse). Limit: a program that dereferences `pr_CurrentDir` as a `FileLock`
+  reuse). A handler can return one lock structure for all shared locks on an
+  object (RAM: does), so a lock the program takes a hold on can be one it was
+  lent (a borrowed handle: the projected `pr_CurrentDir`, `GetProgramDir()`, a
+  Workbench argument, a match level, a DevProc lock). Such a handle is marked
+  lent (`handle_lent`) when the program takes its first hold, or when its
+  lender hands it out again while the program holds it, and the last of the
+  program's holds gives it back as borrowed; the lender giving it back
+  (`m68k_lock_retire()`, `m68k_lock_native_freed()`) ends the mark. A lock a
+  process gives up to the program (`m68k_lock_taken()`, for the exchanged-out
+  current and program directory) is not lent. A slot that ends otherwise stays,
+  borrowed, while `m68k_lock_in_use()` finds the lock in use: as `pr_HomeDir`
+  or `pr_CurrentDir` of a process of the program (its main process or a child
+  it started, until its end, never a native task that only ran the program's
+  code; a current directory the program put in with `CurrentDir()` counts only
+  when native DOS took the program's last hold, `m68k_bptr_drop_native()`), or
+  as a Workbench argument not yet given back. Limit: a program that dereferences `pr_CurrentDir` as a `FileLock`
   (`BADDR(pr_CurrentDir)->fl_Volume`) reads outside guest memory, as with any
   lock handle
 - **Dedup**: `shadow_create` and `sync_fields` look for an existing entry with the

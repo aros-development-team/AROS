@@ -54,7 +54,7 @@ struct MsgPort { int unused; };
 struct Process { struct Task pr_Task; BPTR pr_CLI; struct MsgPort pr_MsgPort; };
 struct TagItem { Tag ti_Tag; IPTR ti_Data; };
 struct M68KStructLayout { UWORD shadow_type; };
-struct M68KTaskState { BPTR home_borrowed; };
+struct M68KTaskState { BPTR home_borrowed; BOOL process; };
 struct M68KEmuContext {
     UBYTE *mem;
     ULONG mem_size, m68k_sysbase, m68k_argptr, m68k_proc, seg_start, entry_point;
@@ -323,7 +323,8 @@ static void m68k_gil_release(struct M68KEmuContext *ctx)
 }
 
 static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task) { (void)ctx; (void)task; return NULL; }
-static struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx) { (void)ctx; return NULL; }
+static struct M68KTaskState child_ts;
+static struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx) { (void)ctx; return &child_ts; }
 static void m68k_home_done(struct M68KEmuContext *ctx, BPTR foreign) { (void)ctx; (void)foreign; }
 static void m68k_ts_drop(struct M68KEmuContext *ctx) { (void)ctx; ++ts_drops; }
 static void m68k_input_task_end(struct M68KEmuContext *ctx) { (void)ctx; }

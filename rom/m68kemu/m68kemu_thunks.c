@@ -2850,7 +2850,7 @@ static IPTR thunk_dos_CurrentDir(struct M68KEmuContext *ctx, void *cpu)
            counted for nobody: it is the program's now, one hold more if the
            program holds the same lock already (a handler that shares one lock
            structure between shared locks) */
-        return (IPTR)(old && !put ? m68k_lock_out(ctx, old) : m68k_lock_current_unchanged(ctx, old));
+        return (IPTR)(old && !put ? m68k_lock_taken(ctx, old) : m68k_lock_current_unchanged(ctx, old));
     }
 }
 
@@ -2872,7 +2872,7 @@ static IPTR thunk_dos_SetProgramDir(struct M68KEmuContext *ctx, void *cpu)
     BOOL mine = arg_lock && v >= M68KEMU_HANDLE_BASE && v < M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4
                 && ctx->handles && i < ctx->num_handles && ctx->handle_lock[i] == M68KEMU_LOCK_OWNED;
     BPTR _ret = SetProgramDir(arg_lock);
-    ULONG r = (_ret && (_ret == ts->home_borrowed || _ret == arg_lock || _ret == ctx->home_kept)) ? m68k_bptr_out(ctx, _ret) : m68k_lock_out(ctx, _ret);   /* not given up: the mark it has stays */
+    ULONG r = (_ret && (_ret == ts->home_borrowed || _ret == arg_lock || _ret == ctx->home_kept)) ? m68k_bptr_out(ctx, _ret) : m68k_lock_taken(ctx, _ret);   /* not given up: the mark it has stays */
 
     if (mine && arg_lock != _ret && ctx->handle_owned[i] > 1)
         ctx->handle_owned[i]--;

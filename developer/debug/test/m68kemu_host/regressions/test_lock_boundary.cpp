@@ -70,7 +70,7 @@ struct Process { struct Task pr_Task; BPTR pr_HomeDir; BPTR pr_CurrentDir; ULONG
 #define PRF_FREECURRDIR (1L << 2)
 struct SignalSemaphore { ULONG depth; };
 #include "gil_type.inc"
-struct M68KTaskState { BPTR home_borrowed; BPTR curdir_put; };
+struct M68KTaskState { BPTR home_borrowed; BPTR curdir_put; BOOL process; };
 struct Message { struct Node mn_Node; };
 struct WBArg { BPTR wa_Lock; STRPTR wa_Name; };
 struct WBStartup { struct Message sm_Message; LONG sm_NumArgs; struct WBArg *sm_ArgList; };
@@ -96,6 +96,7 @@ struct M68KEmuContext
     ULONG num_handles;
     UBYTE handle_lock[M68KEMU_MAX_HANDLES];
     UWORD handle_owned[M68KEMU_MAX_HANDLES];
+    UBYTE handle_lent[M68KEMU_MAX_HANDLES];
     BOOL lock_refused_said;
     BOOL lock_read_refused_said;
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[8];
@@ -237,6 +238,10 @@ static ULONG M68KEmu_GetD(void *cpu, int n) { return static_cast<FakeCpu *>(cpu)
 #undef NULL
 #define NULL nullptr
 #include "defines.inc"
+/* A lock a process of the program still uses keeps its slot when the
+   program frees its holds (m68kemu_tasks.c); test-process-curdir covers
+   that, here no slot is kept for it */
+static BOOL m68k_lock_in_use(M68KEmuContext *, BPTR, BOOL) { return FALSE; }
 #include "runtime.inc"
 static void m68k_process_curdir_selected(struct M68KEmuContext *ctx, struct Task *task, BPTR lock)
 { (void)ctx; (void)task; (void)lock; }

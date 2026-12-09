@@ -139,6 +139,7 @@ struct M68KTaskState
     UBYTE   cause_depth, cause_again;     /* ... and which were Caused again meanwhile */
     BPTR    home_borrowed;                /* this process's program directory, when SetProgramDir() installed a lock it did not own */
     BPTR    curdir_put;                   /* this process's current directory, when CurrentDir() put it in for the program: its hold is still counted in its handle */
+    BOOL    process;                      /* the program's main process or a child it started, until its end: m68k_lock_in_use() reads its directories */
 };
 
 /* A copy LoadSeg() or NewLoadSeg() made for the program: its entry (the
@@ -337,6 +338,11 @@ struct M68KEmuContext
        for two holders (a handler that shares one lock structure between
        shared locks and counts them), so the slot stays until the last */
     UWORD   handle_owned[M68KEMU_MAX_HANDLES];
+    /* An owned handle whose lock is also lent to the program (it was
+       borrowed when the program took its first hold, or its lender handed
+       it out again since): with the last owned hold it goes back to
+       borrowed, until the lender gives it back */
+    UBYTE   handle_lent[M68KEMU_MAX_HANDLES];
     BOOL    lock_refused_said;
     BOOL    lock_read_refused_said;   /* one refusal line for calls that read a lock */
     BPTR    home_kept;                /* run in the caller's process: the program directory the caller puts back and frees by its value */
@@ -446,6 +452,8 @@ void  m68k_home_done(struct M68KEmuContext *ctx, BPTR foreign);
 BPTR  m68k_main_home_borrowed(struct M68KEmuContext *ctx);
 void  m68k_home_caller_set(struct M68KEmuContext *ctx, BPTR homeDir);
 void  m68k_home_caller_done(struct M68KEmuContext *ctx, BPTR homeDir);
+BOOL  m68k_lock_in_use(struct M68KEmuContext *ctx, BPTR b, BOOL taken);
+ULONG m68k_lock_taken(struct M68KEmuContext *ctx, BPTR b);
 BPTR  m68k_lock_in(struct M68KEmuContext *ctx, ULONG v, BOOL *ok);
 void  m68k_lock_release(struct M68KEmuContext *ctx, ULONG v);
 BOOL  m68k_lock_owned_last(struct M68KEmuContext *ctx, ULONG v);

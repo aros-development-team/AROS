@@ -99,6 +99,7 @@ void m68k_ts_main(struct M68KEmuContext *ctx)
     ctx->emu_task = FindTask(NULL);
     ctx->tasks[0].task = ctx->emu_task;
     ctx->tasks[0].running = TRUE;
+    ctx->tasks[0].process = TRUE;
     if (ctx->m68k_proc)
         m68k_process_curdir(ctx, ctx->m68k_proc, ctx->emu_task);
 }
@@ -1234,6 +1235,60 @@ ULONG m68k_wbstartup_in(struct M68KEmuContext *ctx, struct Message *msg)
     return m;
 }
 
+/* A process of the program (its main process or a child it started,
+   until its end; never a native task that only ran the program's code)
+   has b as its program directory, or as a current directory it holds
+   itself: its first one, or the caller's when the program runs in the
+   caller's process. A lock the program put in with CurrentDir() is held
+   by the program's holds and goes with the last, unless native DOS took
+   that hold (taken) */
+static BOOL lock_used_by(struct M68KEmuContext *ctx, struct M68KTaskState *ts, BPTR b, BOOL taken)
+{
+    struct Process *pr = (struct Process *)ts->task;
+
+    if (!ts->process || !pr || pr->pr_Task.tc_Node.ln_Type != NT_PROCESS)
+        return FALSE;
+    if (pr->pr_HomeDir == b)
+        return TRUE;
+    return pr->pr_CurrentDir == b &&
+           (taken || ts->curdir_put != b || (&pr->pr_Task == ctx->curdir_caller_task && b == ctx->curdir_kept));
+}
+
+/* Native DOS still uses b, so a handle for it must stay valid when the
+   program's holds on the same lock go: a handler can return one lock
+   structure for all shared locks on an object (RAM: does). Users are a
+   process of the program and the Workbench arguments the program was
+   given and has not given back */
+BOOL m68k_lock_in_use(struct M68KEmuContext *ctx, BPTR b, BOOL taken)
+{
+    struct M68KTaskState *ts;
+    BOOL used = FALSE;
+
+    if (b == BNULL)
+        return FALSE;
+    for (int i = 0; i < M68KEMU_MAX_TASKS && !used; i++)
+        used = lock_used_by(ctx, &ctx->tasks[i], b, taken);
+    if (!used && !IsListEmpty((struct List *)&ctx->more_tasks))
+    {
+        Forbid();
+        ForeachNode(&ctx->more_tasks, ts)
+            if (lock_used_by(ctx, ts, b, taken))
+            {
+                used = TRUE;
+                break;
+            }
+        Permit();
+    }
+    if (!used && ctx->wb_startup && ctx->wb_m68k)
+    {
+        struct WBStartup *wbs = (struct WBStartup *)ctx->wb_startup;
+
+        for (LONG i = 0; wbs->sm_ArgList && i < wbs->sm_NumArgs && !used; i++)
+            used = wbs->sm_ArgList[i].wa_Lock == b;
+    }
+    return used;
+}
+
 /* A process of the program ends (a child, or the emulator's own
    process): DosEntry frees the program directory it has then and a current
    directory it frees (PRF_FREECURRDIR). A program directory the process put
@@ -1258,6 +1313,8 @@ void m68k_home_done(struct M68KEmuContext *ctx, BPTR foreign)
     m68k_gil_hold(ctx);
     /* the emulator's own process ends after its state went: slot 0 keeps it */
     ts = (APTR)me == ctx->emu_task ? &ctx->tasks[0] : m68k_ts_find(ctx, &me->pr_Task);
+    if (ts)
+        ts->process = FALSE;   /* DosEntry frees its directories next: they are not in use by it */
     if (me->pr_HomeDir && me->pr_HomeDir == foreign)
         SetProgramDir(BNULL);
     else
@@ -1329,13 +1386,16 @@ void m68k_home_caller_done(struct M68KEmuContext *ctx, BPTR homeDir)
 static void wbstartup_forget(struct M68KEmuContext *ctx)
 {
     struct WBStartup *wbs = (struct WBStartup *)ctx->wb_startup;
+    ULONG m = ctx->wb_m68k;
 
-    /* The argument locks go back to Workbench with its message */
-    if (wbs && wbs->sm_ArgList && ctx->wb_m68k)
+    /* The argument locks go back to Workbench with its message: from here
+       m68k_lock_in_use() does not count them */
+    ctx->wb_m68k = 0;
+    if (wbs && wbs->sm_ArgList && m)
         for (LONG i = 0; i < wbs->sm_NumArgs; i++)
             m68k_lock_retire(ctx, wbs->sm_ArgList[i].wa_Lock);
-    if (ctx->wb_m68k)
-        shadow_destroy(ctx, shadow_find_layout("WBStartup"), ctx->wb_m68k);
+    if (m)
+        shadow_destroy(ctx, shadow_find_layout("WBStartup"), m);
     if (ctx->wb_args)
         M68KEmu_HeapFree(ctx, ctx->wb_args, ctx->wb_argsize);
     ctx->wb_startup = NULL;
@@ -1419,7 +1479,7 @@ static LONG child_entry(void)
        here then; the child only gives back what was made for it. */
     if (ch->entry)
     {
-        m68k_ts(ctx);
+        m68k_ts(ctx)->process = TRUE;
         m68k_process_of(ctx, &me->pr_Task);
         regs[14] = ctx->m68k_sysbase;              /* A6 */
         rc = (LONG)M68KEmu_RunTask(ctx, ch->entry, ch->stack + ch->stacksize, regs);
