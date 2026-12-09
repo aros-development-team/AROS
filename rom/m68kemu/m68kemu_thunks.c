@@ -53,6 +53,7 @@ static struct Gadget *gadgets_from_m68k(struct M68KEmuContext *ctx, ULONG mg, LO
 static struct Image *image_from_m68k(struct M68KEmuContext *ctx, ULONG mi, int depth_left);
 static void image_free(struct Image *im);
 static void requesters_close_window(struct M68KEmuContext *ctx, ULONG mw);
+static void requester_end_on_gadgetup(struct M68KEmuContext *ctx, struct IntuiMessage *imsg);
 static void menus_sync_back(struct M68KEmuContext *ctx);
 static struct Menu *strip_of(struct M68KEmuContext *ctx, struct Window *w, BOOL take);
 static void menus_free(struct M68KEmuContext *ctx, struct Menu *m);
@@ -1867,6 +1868,7 @@ static ULONG imsg_reply_port(struct M68KEmuContext *ctx, struct MsgPort *port)
 static ULONG imsg_to_m68k(struct M68KEmuContext *ctx, struct IntuiMessage *imsg)
 {
     if (ctx->trace_after_msg) ctx->trace_calls = TRUE;
+    requester_end_on_gadgetup(ctx, imsg);
     gadget_strinfo_sync(ctx);
 
     ULONG mi = shadow_create(ctx, shadow_find_layout("IntuiMessage"), imsg);
@@ -5894,7 +5896,52 @@ struct M68KClassicRequester
     struct Requester native;
     struct Window *owner;
     ULONG guest_window;  /* key for cleanup after CloseWindow */
+    BOOL ended;          /* the end was waited for, the last state copied back */
+    ULONG num_gadgets;
+    ULONG *sources;      /* what it was built from, see requester_sources() */
 };
+
+/* The fields of the program's Requester and Gadgets a twin was built from
+   and a showing does not read again: pointers its converted texts,
+   borders, images, PropInfo and StringInfo come from (a native StringInfo
+   edits the program's Buffer in place), and the gadget kinds and render
+   flags that tell how they were converted. Two for the requester, nine
+   per gadget. */
+#define REQ_SOURCES(gadgets) (2 + 9 * (gadgets))
+
+static BOOL requester_source(ULONG *s, ULONG *n, ULONG v, BOOL store)
+{
+    if (store)
+        s[*n] = v;
+    return s[(*n)++] == v;
+}
+
+/* Store the sources of the program's Requester m, or tell whether they are
+   still those stored. Its gadget list must be the twin's one. */
+static BOOL requester_sources(struct M68KEmuContext *ctx, ULONG m, ULONG *s, ULONG gadgets, BOOL store)
+{
+    ULONG n = 0, mg = m68k_read32(ctx, m + M68K_REQ_GADGET);
+    BOOL same = requester_source(s, &n, m68k_read32(ctx, m + M68K_REQ_TEXT), store) &
+                requester_source(s, &n, m68k_read32(ctx, m + M68K_REQ_BORDER), store);
+
+    for (; mg && gadgets--; mg = m68k_read32(ctx, mg + M68K_GAD_NEXT))
+    {
+        UWORD type = m68k_read16(ctx, mg + M68K_GAD_TYPE) & GTYP_GTYPEMASK;
+        ULONG msi = m68k_read32(ctx, mg + M68K_GAD_SPECIAL);
+        BOOL str = type == GTYP_STRGADGET && msi;
+        same &= requester_source(s, &n, type, store);
+        same &= requester_source(s, &n, m68k_read16(ctx, mg + M68K_GAD_FLAGS) &
+                                 (GFLG_GADGIMAGE | GFLG_GADGHIGHBITS), store);
+        same &= requester_source(s, &n, msi, store);
+        same &= requester_source(s, &n, m68k_read32(ctx, mg + M68K_GAD_TEXT), store);
+        same &= requester_source(s, &n, m68k_read32(ctx, mg + M68K_GAD_RENDER), store);
+        same &= requester_source(s, &n, m68k_read32(ctx, mg + M68K_GAD_SELRENDER), store);
+        same &= requester_source(s, &n, str ? m68k_read32(ctx, msi + M68K_SI_BUFFER) : 0, store);
+        same &= requester_source(s, &n, str ? m68k_read32(ctx, msi + M68K_SI_UNDOBUFFER) : 0, store);
+        same &= requester_source(s, &n, str ? m68k_read16(ctx, msi + M68K_SI_MAXCHARS) : 0, store);
+    }
+    return same;
+}
 
 static BOOL requester_in_mem(struct M68KEmuContext *ctx, ULONG m)
 {
@@ -5936,13 +5983,19 @@ static void requester_free(struct M68KEmuContext *ctx, struct Requester *r)
         free_intuitext_chain(r->ReqText);
         FreeMem(r->ReqText, sizeof(*r->ReqText));
     }
+    if (((struct M68KClassicRequester *)r)->sources)
+        FreeMem(((struct M68KClassicRequester *)r)->sources,
+                REQ_SOURCES(((struct M68KClassicRequester *)r)->num_gadgets) * sizeof(ULONG));
     FreeMem(r, sizeof(struct M68KClassicRequester));
 }
 
 static void requester_remove(struct M68KEmuContext *ctx, UWORD i)
 {
     struct Requester *r = ctx->shadow_map[i].native_ptr;
+    if (((struct M68KClassicRequester *)r)->ended)
+        ctx->num_ended_requesters--;
     shadow_remove(ctx, ctx->shadow_map[i].m68k_addr);
+    ctx->num_requesters--;
     requester_free(ctx, r);
 }
 
@@ -5957,31 +6010,251 @@ static void requester_release(struct M68KEmuContext *ctx, struct Requester *r)
         }
 }
 
-/* An ENDGADGET ends a requester inside Intuition: the input handler
-   clears REQACTIVE and unlinks it before it sends the GADGETUP, and the
-   message port orders the two, so the translation of that message sees
-   the flag clear. The twin goes there, after its last copy back, so later
-   messages leave the program's gadgets alone (it may free them) and a
-   later requester may use them. A double-menu requester the window still
-   has stays. The input handler may still be finishing the event that
-   ended it (it writes to the gadget after the GADGETUP): EndRequest() of
-   an unlinked requester changes nothing, but runs as a synchronous action
-   of the input handler, so it returns only after that event. */
+/* Wait until the input handler has finished the event in progress.
+   EndRequest() runs as a synchronous action of the input handler; for a
+   requester the window does not have it changes nothing (endrequest.c
+   finds it neither as FirstRequest nor behind an OlderRequest link). It
+   is not called on the twin itself, which may have been shown again. */
+static void requester_wait_input(struct Window *w)
+{
+    struct Requester none = { 0 };
+    EndRequest(&none, w);
+}
+
+/* Copy the last state of an ended twin back, once: what
+   gadgets_sync_back() and gadget_strinfo_sync() write for its gadgets,
+   and the Flags of the program's Requester. From then on the twin is
+   ended: Intuition no longer writes to its gadgets, the copy back leaves
+   the program's ones alone, and the program may free them. */
+static void requester_end_state(struct M68KEmuContext *ctx, ULONG m, struct M68KClassicRequester *twin)
+{
+    for (struct Gadget *g = twin->native.ReqGadget; g; g = g->NextGadget)
+    {
+        ULONG mg = gadget_m68k(ctx, g), ms;
+        if (!mg) continue;
+        m68k_write16(ctx, mg + M68K_GAD_FLAGS, (UWORD)((m68k_read16(ctx, mg + M68K_GAD_FLAGS) & ~(GFLG_SELECTED | GFLG_DISABLED)) |
+                                                      (g->Flags & (GFLG_SELECTED | GFLG_DISABLED))));
+        if (!g->SpecialInfo || !(ms = m68k_read32(ctx, mg + M68K_GAD_SPECIAL)))
+            continue;
+        if ((g->GadgetType & GTYP_GTYPEMASK) == GTYP_PROPGADGET)
+        {
+            struct PropInfo *pi = g->SpecialInfo;
+            m68k_write16(ctx, ms + 2, pi->HorizPot);  m68k_write16(ctx, ms + 4, pi->VertPot);
+            m68k_write16(ctx, ms + 6, pi->HorizBody); m68k_write16(ctx, ms + 8, pi->VertBody);
+        }
+        else if ((g->GadgetType & GTYP_GTYPEMASK) == GTYP_STRGADGET)
+        {
+            struct StringInfo *si = g->SpecialInfo;
+            m68k_write16(ctx, ms + M68K_SI_BUFFERPOS, (UWORD)si->BufferPos);
+            m68k_write16(ctx, ms + M68K_SI_DISPPOS, (UWORD)si->DispPos);
+            m68k_write16(ctx, ms + M68K_SI_UNDOPOS, (UWORD)si->UndoPos);
+            m68k_write16(ctx, ms + M68K_SI_NUMCHARS, (UWORD)si->NumChars);
+            m68k_write16(ctx, ms + M68K_SI_DISPCOUNT, (UWORD)si->DispCount);
+            m68k_write32(ctx, ms + M68K_SI_LONGINT, (ULONG)si->LongInt);
+        }
+    }
+    m68k_write16(ctx, m + M68K_REQ_FLAGS, twin->native.Flags);
+    twin->ended = TRUE;
+    ctx->num_ended_requesters++;
+}
+
+/* Whether a gadget is one of an ended twin's */
+static BOOL requester_gadget_ended(struct M68KEmuContext *ctx, struct Gadget *g)
+{
+    if (!ctx->num_ended_requesters)
+        return FALSE;
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+    {
+        struct M68KClassicRequester *twin = ctx->shadow_map[i].native_ptr;
+        if (ctx->shadow_map[i].type != SHADOW_CLASSIC_REQUESTER || !twin->ended)
+            continue;
+        for (struct Gadget *rg = twin->native.ReqGadget; rg; rg = rg->NextGadget)
+            if (rg == g)
+                return TRUE;
+    }
+    return FALSE;
+}
+
+/* Whether a message still waiting on the window's port names one of the
+   twin's gadgets. Every window's WindowPort is Intuition's one reply
+   port (openwindow.c), and Intuition frees each message that comes back
+   there, so a message with that reply port is an IntuiMessage: only then
+   are IDCMPWindow, which tells the windows sharing a UserPort apart, and
+   IAddress read. Any other message is read up to mn_ReplyPort. The walk
+   runs under Forbid() on every build, SMP ones included. */
+static BOOL requester_named_by_queued(struct M68KClassicRequester *twin)
+{
+    struct Window *w = twin->owner;
+    struct MsgPort *port;
+    struct Node *n;
+    BOOL named = FALSE;
+
+    Forbid();
+    if ((port = w->UserPort) && w->WindowPort)
+        for (n = port->mp_MsgList.lh_Head; n->ln_Succ && !named; n = n->ln_Succ)
+        {
+            struct IntuiMessage *im = (struct IntuiMessage *)n;
+            if (im->ExecMessage.mn_ReplyPort != w->WindowPort || im->IDCMPWindow != w)
+                continue;
+            for (struct Gadget *g = twin->native.ReqGadget; g && !named; g = g->NextGadget)
+                named = im->IAddress == g;
+        }
+    Permit();
+    return named;
+}
+
+/* A twin that is no longer shown and is not the window's double-menu
+   requester: wait for the event that ended it (unless the caller's
+   EndRequest() just did, or an earlier call), so every message of that
+   event is queued, copy its last state back, and free it unless a queued
+   message still names one of its gadgets. For a boolean ENDGADGET the
+   input handler ends the requester before it sends the GADGETUP, and a
+   double click on a button queues two GADGETUPs before the program ends
+   the requester itself: those messages must still name the program's
+   gadget. A kept twin goes on a later call of requesters_drop_ended(),
+   without waiting again. Returns whether the twin was freed. */
+static BOOL requester_retire(struct M68KEmuContext *ctx, UWORD i, BOOL wait)
+{
+    struct M68KClassicRequester *twin = ctx->shadow_map[i].native_ptr;
+    if (!twin->ended)
+    {
+        if (wait) requester_wait_input(twin->owner);
+        requester_end_state(ctx, ctx->shadow_map[i].m68k_addr, twin);
+    }
+    if (requester_named_by_queued(twin))
+        return FALSE;
+    requester_remove(ctx, i);
+    return TRUE;
+}
+
+static void requester_retire_native(struct M68KEmuContext *ctx, struct Requester *r)
+{
+    for (UWORD i = 0; r && i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].type == SHADOW_CLASSIC_REQUESTER &&
+            ctx->shadow_map[i].native_ptr == r)
+        {
+            requester_retire(ctx, i, TRUE);
+            return;
+        }
+}
+
+/* A requester can end inside Intuition, on a boolean or string ENDGADGET:
+   every twin that is no longer active and is not a double-menu requester
+   the window still has is retired, so later messages leave the program's
+   gadgets alone (it may free them) and a later requester may use them. */
 static void requesters_drop_ended(struct M68KEmuContext *ctx)
 {
+    if (!ctx->num_requesters)
+        return;
     for (UWORD i = 0; i < ctx->num_shadows; )
     {
         struct M68KClassicRequester *twin = ctx->shadow_map[i].native_ptr;
         if (ctx->shadow_map[i].type == SHADOW_CLASSIC_REQUESTER &&
-            !(twin->native.Flags & REQACTIVE) && twin->owner->DMRequest != &twin->native)
-        {
-            EndRequest(&twin->native, twin->owner);
-            m68k_write16(ctx, ctx->shadow_map[i].m68k_addr + M68K_REQ_FLAGS, twin->native.Flags);
-            requester_remove(ctx, i);
-        }
-        else
-            i++;
+            !(twin->native.Flags & REQACTIVE) && twin->owner->DMRequest != &twin->native &&
+            requester_retire(ctx, i, TRUE))
+            continue;
+        i++;
     }
+}
+
+/* The GADGETUP of a boolean or string ENDGADGET of a twin: the input
+   handler ends the requester in that event, before it sends the message
+   for a boolean gadget and after it for a string gadget. Waiting for the
+   event first makes the state copied back with this message the last
+   one, and the twin is dropped with it. If the requester is shown again
+   by then (the user opened a double-menu requester again, or the program
+   showed a kept twin again), the message is from the earlier showing and
+   the requester stays. Other gadget kinds do not end a requester. */
+static void requester_end_on_gadgetup(struct M68KEmuContext *ctx, struct IntuiMessage *imsg)
+{
+    if (!ctx->num_requesters || imsg->Class != IDCMP_GADGETUP || !imsg->IAddress)
+        return;
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+    {
+        struct M68KClassicRequester *twin = ctx->shadow_map[i].native_ptr;
+        if (ctx->shadow_map[i].type != SHADOW_CLASSIC_REQUESTER || twin->owner != imsg->IDCMPWindow)
+            continue;
+        for (struct Gadget *g = twin->native.ReqGadget; g; g = g->NextGadget)
+            if (g == imsg->IAddress)
+            {
+                UWORD type = g->GadgetType & GTYP_GTYPEMASK;
+                if (twin->ended || !(g->Activation & GACT_ENDGADGET) ||
+                    (type != GTYP_BOOLGADGET && type != GTYP_STRGADGET))
+                    return;
+                requester_wait_input(twin->owner);
+                if (!(twin->native.Flags & REQACTIVE) && twin->owner->DMRequest != &twin->native)
+                    requester_end_state(ctx, ctx->shadow_map[i].m68k_addr, twin);
+                return;
+            }
+    }
+}
+
+/* Request() or SetDMRequest() of a requester whose ended twin is kept for
+   queued messages shows that twin again: its gadgets stay mapped, so the
+   queued messages still name them. What a program changes between two
+   showings is read again: the requester's position, size and flags, and
+   its gadgets' position, size, selected and disabled flags, prop pots
+   and string positions. The converted texts, borders, images, PropInfo
+   and StringInfo stay those of the first showing: another window, a
+   gadget list that is no longer the twin's, or any changed source (see
+   requester_sources()), such as a new string Buffer, refuses it, since
+   the queued messages still need the twin. */
+static struct Requester *requester_show_again(struct M68KEmuContext *ctx, ULONG m, ULONG mw,
+                                              struct Window *w, struct M68KClassicRequester *twin)
+{
+    struct Requester *r = &twin->native;
+    struct Gadget *g = r->ReqGadget;
+    ULONG mg = m68k_read32(ctx, m + M68K_REQ_GADGET);
+    UWORD flags = m68k_read16(ctx, m + M68K_REQ_FLAGS);
+
+    if (twin->owner != w || twin->guest_window != mw || (flags & (PREDRAWN | USEREQIMAGE)))
+        return NULL;
+    for (; g && mg; g = g->NextGadget, mg = m68k_read32(ctx, mg + M68K_GAD_NEXT))
+        if (gadget_native(ctx, mg) != g)
+            return NULL;
+    if (g || mg || !requester_sources(ctx, m, twin->sources, twin->num_gadgets, FALSE))
+        return NULL;
+    r->LeftEdge = (WORD)m68k_read16(ctx, m + M68K_REQ_LEFT);
+    r->TopEdge  = (WORD)m68k_read16(ctx, m + M68K_REQ_TOP);
+    r->Width    = (WORD)m68k_read16(ctx, m + M68K_REQ_WIDTH);
+    r->Height   = (WORD)m68k_read16(ctx, m + M68K_REQ_HEIGHT);
+    r->RelLeft  = (WORD)m68k_read16(ctx, m + M68K_REQ_RELLEFT);
+    r->RelTop   = (WORD)m68k_read16(ctx, m + M68K_REQ_RELTOP);
+    r->Flags    = flags & ~REQACTIVE;
+    r->BackFill = ctx->mem[m + M68K_REQ_BACKFILL];
+    for (g = r->ReqGadget; g; g = g->NextGadget)
+    {
+        ULONG ms;
+        mg = gadget_m68k(ctx, g);
+        g->LeftEdge = (WORD)m68k_read16(ctx, mg + M68K_GAD_LEFT);
+        g->TopEdge  = (WORD)m68k_read16(ctx, mg + M68K_GAD_TOP);
+        g->Width    = (WORD)m68k_read16(ctx, mg + M68K_GAD_WIDTH);
+        g->Height   = (WORD)m68k_read16(ctx, mg + M68K_GAD_HEIGHT);
+        g->Flags    = (UWORD)((g->Flags & ~(GFLG_SELECTED | GFLG_DISABLED)) |
+                              (m68k_read16(ctx, mg + M68K_GAD_FLAGS) & (GFLG_SELECTED | GFLG_DISABLED)));
+        if (!g->SpecialInfo || !(ms = m68k_read32(ctx, mg + M68K_GAD_SPECIAL)))
+            continue;
+        if ((g->GadgetType & GTYP_GTYPEMASK) == GTYP_PROPGADGET)
+        {
+            struct PropInfo *pi = g->SpecialInfo;
+            pi->Flags = m68k_read16(ctx, ms + 0) | AUTOKNOB;
+            pi->HorizPot = m68k_read16(ctx, ms + 2);  pi->VertPot = m68k_read16(ctx, ms + 4);
+            pi->HorizBody = m68k_read16(ctx, ms + 6); pi->VertBody = m68k_read16(ctx, ms + 8);
+        }
+        else if ((g->GadgetType & GTYP_GTYPEMASK) == GTYP_STRGADGET)
+        {
+            struct StringInfo *si = g->SpecialInfo;
+            si->BufferPos = (WORD)m68k_read16(ctx, ms + M68K_SI_BUFFERPOS);
+            si->DispPos   = (WORD)m68k_read16(ctx, ms + M68K_SI_DISPPOS);
+            si->UndoPos   = (WORD)m68k_read16(ctx, ms + M68K_SI_UNDOPOS);
+            si->NumChars  = (WORD)m68k_read16(ctx, ms + M68K_SI_NUMCHARS);
+            si->DispCount = (WORD)m68k_read16(ctx, ms + M68K_SI_DISPCOUNT);
+            si->LongInt   = (LONG)m68k_read32(ctx, ms + M68K_SI_LONGINT);
+        }
+    }
+    twin->ended = FALSE;
+    ctx->num_ended_requesters--;
+    return r;
 }
 
 static void requesters_close_window(struct M68KEmuContext *ctx, ULONG mw)
@@ -6030,6 +6303,13 @@ static struct Requester *requester_create(struct M68KEmuContext *ctx, ULONG m, U
     if (!twin) return NULL;
     twin->owner = w;
     twin->guest_window = mw;
+    twin->num_gadgets = count;
+    if (!(twin->sources = AllocMem(REQ_SOURCES(count) * sizeof(ULONG), MEMF_ANY)))
+    {
+        FreeMem(twin, sizeof(*twin));
+        return NULL;
+    }
+    requester_sources(ctx, m, twin->sources, count, TRUE);
     r = &twin->native;
     r->LeftEdge = (WORD)m68k_read16(ctx, m + M68K_REQ_LEFT);
     r->TopEdge  = (WORD)m68k_read16(ctx, m + M68K_REQ_TOP);
@@ -6053,7 +6333,10 @@ static struct Requester *requester_create(struct M68KEmuContext *ctx, ULONG m, U
         translate_intuitext(ctx, mt, r->ReqText, 16);
     }
     if (shadow_register(ctx, m, r, SHADOW_CLASSIC_REQUESTER))
+    {
+        ctx->num_requesters++;
         return r;
+    }
 
 failed:
     requester_free(ctx, r);
@@ -6074,17 +6357,24 @@ static IPTR thunk_intuition_Request_t(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG m = THUNK_A(0), mw = THUNK_A(1);
     struct Window *w = requester_window(ctx, mw);
+    struct M68KClassicRequester *twin;
     struct Requester *r;
-    BOOL result;
+    BOOL result, again;
 
     /* the program may show a requester an ENDGADGET ended, or one that
-       shares its gadgets, before any message dropped the old twin */
+       shares its gadgets, before any message dropped the old twin. A
+       twin still kept for queued messages is shown again; a requester
+       that shares gadgets with a kept twin is refused until then. */
     requesters_drop_ended(ctx);
-    r = w ? requester_create(ctx, m, mw, w) : NULL;
+    if (!w) return FALSE;
+    twin = requester_twin(ctx, m);
+    again = twin && twin->ended;
+    r = again ? requester_show_again(ctx, m, mw, w, twin) : requester_create(ctx, m, mw, w);
     if (!r) return FALSE;
     result = Request(r, w);
     requester_sync(ctx, m, mw, r);
-    if (!result) requester_release(ctx, r);
+    /* a twin shown again that is refused is retired again later */
+    if (!result && !again) requester_release(ctx, r);
     return result;
 }
 
@@ -6104,8 +6394,9 @@ static IPTR thunk_intuition_EndRequest_t(struct M68KEmuContext *ctx, void *cpu)
             if (twin->guest_window != mw || twin->owner != w) break;
             EndRequest(r, w);
             requester_sync(ctx, m, mw, r);
-            /* An installed double-menu requester can be opened again. */
-            if (w->DMRequest != r) requester_remove(ctx, i);
+            /* An installed double-menu requester can be opened again.
+               EndRequest() has waited for the input handler. */
+            if (w->DMRequest != r) requester_retire(ctx, i, FALSE);
             break;
         }
     return 0;
@@ -6118,19 +6409,25 @@ static IPTR thunk_intuition_SetDMRequest_t(struct M68KEmuContext *ctx, void *cpu
     struct Window *w = requester_window(ctx, mw);
     struct M68KClassicRequester *twin;
     struct Requester *r, *old;
-    BOOL result;
+    BOOL result, again;
 
     requesters_drop_ended(ctx);
+    if (!w) return FALSE;
     twin = requester_twin(ctx, THUNK_A(1));
 
     /* the requester the window already has: nothing to replace */
-    if (w && twin && w->DMRequest == &twin->native)
+    if (twin && w->DMRequest == &twin->native)
         return !(twin->native.Flags & REQACTIVE);
-    r = w ? requester_create(ctx, THUNK_A(1), mw, w) : NULL;
+    again = twin && twin->ended;
+    r = again ? requester_show_again(ctx, THUNK_A(1), mw, w, twin) :
+                requester_create(ctx, THUNK_A(1), mw, w);
     if (!r) return FALSE;
     old = w->DMRequest;
     result = SetDMRequest(w, r);
-    requester_release(ctx, result ? old : r);
+    if (result)
+        requester_retire_native(ctx, old);
+    else if (!again)
+        requester_release(ctx, r);
     return result;
 }
 
@@ -6144,7 +6441,7 @@ static IPTR thunk_intuition_ClearDMRequest_t(struct M68KEmuContext *ctx, void *c
     if (!w) return FALSE;
     old = w->DMRequest;
     result = ClearDMRequest(w);
-    if (result) requester_release(ctx, old);
+    if (result) requester_retire_native(ctx, old);
     return result;
 }
 
@@ -6156,6 +6453,8 @@ static void gadgets_sync_back(struct M68KEmuContext *ctx)
     {
         struct Gadget *g = (struct Gadget *)ctx->gadmap[i].native;
         ULONG mg = ctx->gadmap[i].m68k;
+        if (requester_gadget_ended(ctx, g))
+            continue;
         m68k_write16(ctx, mg + M68K_GAD_FLAGS, (UWORD)((m68k_read16(ctx, mg + M68K_GAD_FLAGS) & ~(GFLG_SELECTED | GFLG_DISABLED)) |
                                                       (g->Flags & (GFLG_SELECTED | GFLG_DISABLED))));
         if ((g->GadgetType & GTYP_GTYPEMASK) == GTYP_PROPGADGET && g->SpecialInfo)
@@ -6182,7 +6481,8 @@ static void gadget_strinfo_sync(struct M68KEmuContext *ctx)
         struct Gadget *g = ctx->gadmap[i].native;
         struct StringInfo *si = g ? g->SpecialInfo : NULL;
         ULONG msi;
-        if (ctx->gadmap[i].gt || !si || (g->GadgetType & GTYP_GTYPEMASK) != GTYP_STRGADGET)
+        if (ctx->gadmap[i].gt || !si || (g->GadgetType & GTYP_GTYPEMASK) != GTYP_STRGADGET ||
+            requester_gadget_ended(ctx, g))
             continue;
         if (!(msi = m68k_read32(ctx, ctx->gadmap[i].m68k + M68K_GAD_SPECIAL)))
             continue;

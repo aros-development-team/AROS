@@ -65,10 +65,11 @@ def prepare(root, output):
     thunk_header = (directory / 'm68kemu_thunks.h').read_text()
 
     layout = definitions(intern, r'^\s*#define M68KEMU_(?:VECTORS_SIZE|ROM_\w+|HANDLE_BASE|MAX_GADGETS)\b[^\n]*')
-    layout += definitions(offsets, r'^#define M68K_(?:IT_\w+|TA_\w+|SI_\w+|SIZEOF_(?:INTUITEXT|TEXTATTR))\b[^\n]*')
-    layout += definitions(intuition, r'^#define (?:GFLG_GADG\w+|GFLG_SELECTED|GFLG_DISABLED|GTYP_\w+|GACT_STRINGEXTEND|GACT_ENDGADGET|AUTOKNOB|POINTREL|SIMPLEREQ|PREDRAWN|USEREQIMAGE|REQACTIVE)\b[^\n]*')
+    layout += definitions(offsets, r'^#define M68K_(?:IT_\w+|TA_\w+|SI_\w+|SIZEOF_(?:INTUITEXT|TEXTATTR)|IMSG_IDCMPWINDOW|WIN_MOUSE[XY])\b[^\n]*')
+    layout += definitions(intuition, r'^#define (?:GFLG_GADG\w+|GFLG_SELECTED|GFLG_DISABLED|GTYP_\w+|GACT_STRINGEXTEND|GACT_ENDGADGET|GACT_RELVERIFY|AUTOKNOB|POINTREL|SIMPLEREQ|PREDRAWN|USEREQIMAGE|REQACTIVE|IDCMP_(?:MOUSEMOVE|GADGETUP|MENUPICK|MENUVERIFY|INTUITICKS))\b[^\n]*')
     layout += struct_definition(graphics_text, 'TextAttr')
-    for name in ('Gadget', 'IntuiText', 'Border', 'Image', 'PropInfo', 'StringInfo', 'Requester'):
+    for name in ('Gadget', 'IntuiText', 'Border', 'Image', 'PropInfo', 'StringInfo', 'Requester',
+                 'IntuiMessage'):
         layout += struct_definition(intuition, name)
     (output / 'request_classic_layout.inc').write_text(layout)
 
@@ -89,6 +90,9 @@ def prepare(root, output):
         end = source.index('/* Copy the state intuition changes', start)
         functions.append(source[start:end])
         functions.append(static_function(source, 'gadgets_sync_back'))
+        # the message copy, for the order of ending and copying back
+        functions.extend(static_function(source, name) for name in (
+            'gadget_strinfo_sync', 'imsg_to_m68k'))
     functions.extend(static_function(generated, name, 'm68kemu_thunks_gen.c')
                      for _, name in fallback)
     functions.append(struct_definition(thunk_header, 'M68KThunkEntry'))

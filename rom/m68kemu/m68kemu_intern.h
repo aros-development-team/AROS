@@ -201,6 +201,8 @@ struct M68KEmuContext
     #define M68KEMU_MAX_GADGETS 256
     struct { ULONG m68k; APTR native; UWORD gt; } gadmap[M68KEMU_MAX_GADGETS];  /* gt: GadTools kind + 1, GadTools owns the native one */
     ULONG   num_gadmap;
+    UWORD   num_requesters;     /* classic Requester twins in the shadow map */
+    UWORD   num_ended_requesters;   /* of those, ended ones kept for queued messages */
 
     /* m68k Menu/MenuItem <-> native copy (SetMenuStrip translates the strip) */
     #define M68KEMU_MAX_MENUITEMS 512

@@ -44,6 +44,9 @@ def main():
     # gadgets_sync_back() ends by dropping the twins of ended requesters,
     # which are not under test here.
     parts.append('static void requesters_drop_ended(struct M68KEmuContext *ctx) { (void)ctx; }\n')
+    if re.search(r'(?m)^static BOOL requester_gadget_ended\s*\(', manual_source):
+        parts.append('static BOOL requester_gadget_ended(struct M68KEmuContext *ctx, struct Gadget *g)'
+                     ' { (void)ctx; (void)g; return FALSE; }\n')
     parts += [extract_function(manual, 'shadow_lookup'),
               extract_function(manual, 'gadgets_sync_back')]
     for path, kind in ((manual, 'manual'), (generated, 'gen')):

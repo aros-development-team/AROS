@@ -25,19 +25,28 @@ typedef int BOOL;
 #define MEMF_CLEAR 1
 #define M68KEMU_MAX_SHADOWS 8
 
+struct Node { struct Node *ln_Succ, *ln_Pred; };
+struct List { struct Node *lh_Head, *lh_Tail, *lh_TailPred; };
+struct MsgPort { struct List mp_MsgList; };
+struct Message { struct Node mn_Node; struct MsgPort *mn_ReplyPort; UWORD mn_Length; };
+
 #include "request_classic_layout.inc"
 
 struct Window
 {
     struct Requester *FirstRequest;
     struct Requester *DMRequest;
+    struct MsgPort *UserPort, *WindowPort;
+    WORD MouseX, MouseY;
 };
+
+struct M68KStructLayout { UWORD shadow_type; };
 
 struct M68KEmuContext
 {
     UBYTE *mem;
     ULONG mem_size;
-    BOOL low_guard, trace_calls;
+    BOOL low_guard, trace_calls, trace_after_msg;
     ULONG num_handles;
     struct { ULONG cia_trace; } chipset;
     IPTR *handles;
@@ -45,6 +54,8 @@ struct M68KEmuContext
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[M68KEMU_MAX_SHADOWS];
     ULONG num_gadmap;
     struct { ULONG m68k; APTR native; UWORD gt; } gadmap[M68KEMU_MAX_GADGETS];
+    ULONG num_menumap;
+    UWORD num_requesters, num_ended_requesters;
 };
 
 enum {
@@ -55,6 +66,8 @@ enum {
     FX_SECOND_TEXT = 0xa40, FX_STRING = 0xb00,
     FX_ENDREQ = 0x780, FX_SHARING = 0xd00,
     FX_OK = 0xc00, FX_PROP = 0xc40, FX_PROPINFO = 0xc80, FX_SHARED_END = 0xca0,
+    FX_STRREQ = 0xd80, FX_STRGAD = 0xe00, FX_STRINFO = 0xe40, FX_STRBUF = 0xe80,
+    FX_STRUNDO = 0xea0, FX_STR_END = 0xec0, FX_STRBUF2 = 0xee0, FX_IMSG = 0xf00,
     /* Independent guest ABI offsets. */
     FX_FLAGS = 28, FX_LAYER = 32, FX_RWINDOW = 72
 };
@@ -63,7 +76,16 @@ static UBYTE fx_memory[FX_RAM_SIZE];
 static struct M68KEmuContext fx_context = {
     .mem = fx_memory, .mem_size = sizeof(fx_memory), .low_guard = TRUE
 };
-static struct Window fx_window, fx_other_window;
+/* Every window's WindowPort is Intuition's one reply port */
+static struct MsgPort fx_userport, fx_intuition_port, fx_program_port;
+static struct Window fx_window = { .UserPort = &fx_userport, .WindowPort = &fx_intuition_port };
+static struct Window fx_other_window = { .UserPort = &fx_userport, .WindowPort = &fx_intuition_port };
+static struct IntuiMessage fx_msgs[3];
+static int fx_forbid_depth;
+static struct Message *fx_rest_msg;
+static struct StringInfo *fx_rest_si;
+static WORD fx_rest_disppos;
+static struct Requester *fx_rest_end;
 static void *fx_allocations[32];
 static unsigned fx_live_count, fx_failed;
 static unsigned fx_request_calls, fx_end_calls, fx_set_calls, fx_clear_calls;
@@ -187,9 +209,38 @@ static BOOL fx_request(struct Requester *r, struct Window *w)
     return TRUE;
 }
 
+static void fx_put(struct Message *m)
+{
+    struct List *l = &fx_userport.mp_MsgList;
+    m->mn_Node.ln_Succ = (struct Node *)&l->lh_Tail;
+    m->mn_Node.ln_Pred = l->lh_TailPred;
+    l->lh_TailPred->ln_Succ = &m->mn_Node;
+    l->lh_TailPred = &m->mn_Node;
+}
+
+/* Intuition's EndRequest() runs as a synchronous action of the input
+   handler: it returns only after the event in progress, whose rest is
+   modelled here: a final string position, the end of the requester after
+   a string gadget's GADGETUP, and a message the event still sends. */
 static void fx_end(struct Requester *r, struct Window *w)
 {
     fx_end_calls++;
+    if (fx_rest_si)
+    {
+        fx_rest_si->DispPos = fx_rest_disppos;
+        fx_rest_si = NULL;
+    }
+    if (fx_rest_end)
+    {
+        struct Requester *ended = fx_rest_end;
+        fx_rest_end = NULL;
+        fx_end(ended, &fx_window);
+    }
+    if (fx_rest_msg)
+    {
+        fx_put(fx_rest_msg);
+        fx_rest_msg = NULL;
+    }
     if (w != &fx_window || !fx_is_live(r) || w->FirstRequest != r)
         return;
     fx_ended = (uintptr_t)r;
@@ -217,7 +268,54 @@ static BOOL fx_clear(struct Window *w)
     return FALSE;
 }
 
+static void fx_forbid(void)
+{
+    fx_forbid_depth++;
+}
+
+static void fx_permit(void)
+{
+    FX_CHECK(fx_forbid_depth > 0);
+    fx_forbid_depth--;
+}
+
+/* The program's IntuiMessage copy goes to one fixed place */
+static ULONG fx_shadow_create(struct M68KEmuContext *ctx, const struct M68KStructLayout *l, void *p)
+{
+    (void)ctx;
+    (void)l;
+    (void)p;
+    memset(fx_memory + FX_IMSG, 0, 56);
+    return FX_IMSG;
+}
+
+static const struct M68KStructLayout fx_imsg_layout = { 99 };
+
+static const struct M68KStructLayout *fx_shadow_find_layout(const char *name)
+{
+    (void)name;
+    return &fx_imsg_layout;
+}
+
+static ULONG fx_imsg_reply_port(struct M68KEmuContext *ctx, struct MsgPort *port)
+{
+    (void)ctx;
+    (void)port;
+    return 0;
+}
+
+static void fx_menus_sync_back(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+}
+
 #define THUNK_A(n) (((const ULONG *)cpu)[n])
+#define Forbid fx_forbid
+#define Permit fx_permit
+#define shadow_create fx_shadow_create
+#define shadow_find_layout fx_shadow_find_layout
+#define imsg_reply_port fx_imsg_reply_port
+#define menus_sync_back fx_menus_sync_back
 #define AllocMem fx_alloc
 #define FreeMem fx_free
 #define shadow_register fx_shadow_register
@@ -253,6 +351,43 @@ static ULONG fx_translate(APTR iaddress)
     if (fx_context.num_gadmap)
         gadgets_sync_back(&fx_context);
     return mg;
+}
+
+static void fx_message(struct IntuiMessage *im, struct Window *w, ULONG class, APTR iaddress)
+{
+    memset(im, 0, sizeof(*im));
+    im->ExecMessage.mn_ReplyPort = w->WindowPort;
+    im->ExecMessage.mn_Length = sizeof(*im);
+    im->Class = class;
+    im->IAddress = iaddress;
+    im->IDCMPWindow = w;
+}
+
+static void fx_queue(struct IntuiMessage *im, struct Window *w, ULONG class, APTR iaddress)
+{
+    fx_message(im, w, class, iaddress);
+    fx_put(&im->ExecMessage);
+}
+
+static struct Message *fx_get(void)
+{
+    struct Node *n = fx_userport.mp_MsgList.lh_Head;
+    if (!n->ln_Succ)
+        return NULL;
+    fx_userport.mp_MsgList.lh_Head = n->ln_Succ;
+    n->ln_Succ->ln_Pred = (struct Node *)&fx_userport.mp_MsgList.lh_Head;
+    return (struct Message *)n;
+}
+
+/* GetMsg() and the production message copy: the IAddress the program sees */
+static ULONG fx_deliver(struct IntuiMessage *expected)
+{
+    struct Message *m = fx_get();
+    FX_CHECK(m == &expected->ExecMessage);
+    if (m != &expected->ExecMessage)
+        return 0;
+    FX_CHECK(imsg_to_m68k(&fx_context, expected) == FX_IMSG);
+    return m68k_read32(&fx_context, FX_IMSG + 28);
 }
 
 /* An ENDGADGET button and a prop gadget, the button shared by two requesters */
@@ -315,10 +450,28 @@ static void fx_seed(ULONG m, BOOL contents)
     memcpy(fx_memory + FX_STRING, "requester", sizeof("requester"));
 }
 
+/* A requester with one string ENDGADGET */
+static void fx_seed_string(void)
+{
+    memset(fx_memory + FX_STRGAD, 0, FX_STR_END - FX_STRGAD);
+    fx_seed(FX_STRREQ, FALSE);
+    m68k_write32(&fx_context, FX_STRREQ + 16, FX_STRGAD);
+    m68k_write16(&fx_context, FX_STRGAD + 8, 80);
+    m68k_write16(&fx_context, FX_STRGAD + 14, GACT_ENDGADGET | GACT_RELVERIFY);
+    m68k_write16(&fx_context, FX_STRGAD + 16, GTYP_STRGADGET);
+    m68k_write32(&fx_context, FX_STRGAD + 34, FX_STRINFO);
+    m68k_write32(&fx_context, FX_STRINFO + M68K_SI_BUFFER, FX_STRBUF);
+    m68k_write32(&fx_context, FX_STRINFO + M68K_SI_UNDOBUFFER, FX_STRUNDO);
+    m68k_write16(&fx_context, FX_STRINFO + M68K_SI_MAXCHARS, 16);
+}
+
 int main(void)
 {
     uintptr_t twin;
     unsigned calls, live;
+    struct List *fx_list = &fx_userport.mp_MsgList;
+    fx_list->lh_Head = (struct Node *)&fx_list->lh_Tail;
+    fx_list->lh_TailPred = (struct Node *)&fx_list->lh_Head;
     fx_shadow_register(&fx_context, FX_WINDOW, &fx_window, 1);
     fx_shadow_register(&fx_context, FX_OTHER_WINDOW, &fx_other_window, 1);
 
@@ -411,11 +564,12 @@ int main(void)
     fx_call(120, FX_DM, FX_WINDOW);
     FX_CHECK(!fx_window.FirstRequest && fx_window.DMRequest && fx_live_count == live);
     FX_CHECK(fx_call(258, FX_WINDOW, FX_REPLACEMENT) == TRUE);
-    FX_CHECK(!fx_shadow_lookup(&fx_context, FX_DM) && fx_live_count == 1 &&
+    /* the copy without gadgets and the record of what it was built from */
+    FX_CHECK(!fx_shadow_lookup(&fx_context, FX_DM) && fx_live_count == 2 &&
               fx_context.num_gadmap == 0 && fx_window.DMRequest &&
               fx_shadow_lookup(&fx_context, FX_REPLACEMENT) == fx_window.DMRequest);
     FX_CHECK(fx_call(48, FX_WINDOW, 0) == FALSE);
-    FX_CHECK(fx_clear_calls == 2 && fx_window.DMRequest && fx_live_count == 1 &&
+    FX_CHECK(fx_clear_calls == 2 && fx_window.DMRequest && fx_live_count == 2 &&
               fx_shadow_lookup(&fx_context, FX_REPLACEMENT) == fx_window.DMRequest);
     /* CloseWindow() releases what the window keeps */
     requesters_close_window(&fx_context, FX_WINDOW);
@@ -463,6 +617,220 @@ int main(void)
               gadget_native(&fx_context, FX_OK) && fx_context.num_gadmap == 2);
     fx_call(120, FX_SHARING, FX_WINDOW);
     FX_CHECK(fx_live_count == 0 && fx_context.num_gadmap == 0 && fx_context.num_shadows == 2);
+
+    /* Messages queued before the GADGETUP of the ENDGADGET see the
+       requester ended; its copy stays until that GADGETUP is read, which
+       still names the program's button. Messages of another window and
+       the program's own on the shared port do not keep it. */
+    fx_seed_shared();
+    FX_CHECK(fx_call(240, FX_ENDREQ, FX_WINDOW) == TRUE);
+    if (fx_window.FirstRequest && fx_window.FirstRequest->ReqGadget)
+    {
+        struct Gadget *ok = fx_window.FirstRequest->ReqGadget;
+        struct Message *own = malloc(sizeof(*own));
+        UBYTE marker[FX_SHARED_END - FX_OK];
+
+        assert(own);
+        memset(own, 0, sizeof(*own));
+        own->mn_ReplyPort = &fx_program_port;
+        fx_queue(&fx_msgs[0], &fx_window, IDCMP_MOUSEMOVE, ok->NextGadget);
+        fx_end_by_gadget();
+        fx_queue(&fx_msgs[1], &fx_window, IDCMP_GADGETUP, ok);
+        fx_put(own);
+        fx_queue(&fx_msgs[2], &fx_other_window, IDCMP_GADGETUP, ok);
+
+        fx_deliver(&fx_msgs[0]);
+        FX_CHECK(fx_shadow_lookup(&fx_context, FX_ENDREQ) && fx_context.num_gadmap == 2);
+        /* the button is still the ended requester's */
+        FX_CHECK(fx_call(240, FX_SHARING, FX_WINDOW) == FALSE);
+        FX_CHECK(fx_deliver(&fx_msgs[1]) == FX_OK);
+        FX_CHECK(!fx_shadow_lookup(&fx_context, FX_ENDREQ) && fx_context.num_gadmap == 0 &&
+                  fx_live_count == 0 &&
+                  m68k_read16(&fx_context, FX_ENDREQ + FX_FLAGS) == (POINTREL | SIMPLEREQ));
+        FX_CHECK(fx_get() == own);
+        free(own);
+        memset(marker, 0xa5, sizeof(marker));
+        memcpy(fx_memory + FX_OK, marker, sizeof(marker));
+        FX_CHECK(fx_deliver(&fx_msgs[2]) == 0);
+        FX_CHECK(memcmp(fx_memory + FX_OK, marker, sizeof(marker)) == 0);
+    }
+    FX_CHECK(fx_live_count == 0 && fx_context.num_shadows == 2 && !fx_get());
+
+    /* A window without a UserPort has no queued message to wait for */
+    fx_window.UserPort = NULL;
+    fx_seed_shared();
+    FX_CHECK(fx_call(240, FX_ENDREQ, FX_WINDOW) == TRUE);
+    FX_CHECK(fx_end_by_gadget() != NULL);
+    fx_translate(NULL);
+    FX_CHECK(!fx_shadow_lookup(&fx_context, FX_ENDREQ) && fx_live_count == 0);
+    fx_window.UserPort = &fx_userport;
+
+    /* A string ENDGADGET sends its GADGETUP before Intuition ends the
+       requester, so the message can be read while it is still active. Its
+       translation waits for the event first: the copy back after it is the
+       last one, and the copy goes with that message. */
+    fx_seed_string();
+    FX_CHECK(fx_call(240, FX_STRREQ, FX_WINDOW) == TRUE);
+    if (fx_window.FirstRequest && fx_window.FirstRequest->ReqGadget &&
+        fx_window.FirstRequest->ReqGadget->SpecialInfo)
+    {
+        struct Gadget *str = fx_window.FirstRequest->ReqGadget;
+        struct StringInfo *si = str->SpecialInfo;
+        UBYTE marker[FX_STR_END - FX_STRGAD];
+
+        si->BufferPos = si->NumChars = 3;
+        si->DispPos = 1;
+        fx_rest_si = si;
+        fx_rest_disppos = 2;
+        fx_rest_end = fx_window.FirstRequest;
+        fx_queue(&fx_msgs[0], &fx_window, IDCMP_GADGETUP, str);
+        calls = fx_end_calls;
+        FX_CHECK(fx_deliver(&fx_msgs[0]) == FX_STRGAD);
+        FX_CHECK(fx_end_calls > calls && !fx_rest_si && !fx_rest_end);
+        fx_rest_si = NULL;
+        fx_rest_end = NULL;
+        FX_CHECK(m68k_read16(&fx_context, FX_STRINFO + M68K_SI_NUMCHARS) == 3 &&
+                  m68k_read16(&fx_context, FX_STRINFO + M68K_SI_DISPPOS) == 2);
+        FX_CHECK(!fx_shadow_lookup(&fx_context, FX_STRREQ) && fx_context.num_gadmap == 0 &&
+                  fx_live_count == 0 && !fx_window.FirstRequest &&
+                  m68k_read16(&fx_context, FX_STRREQ + FX_FLAGS) == (POINTREL | SIMPLEREQ));
+        memset(marker, 0x5a, sizeof(marker));
+        memcpy(fx_memory + FX_STRGAD, marker, sizeof(marker));
+        fx_queue(&fx_msgs[1], &fx_window, IDCMP_INTUITICKS, NULL);
+        FX_CHECK(fx_deliver(&fx_msgs[1]) == 0);
+        FX_CHECK(memcmp(fx_memory + FX_STRGAD, marker, sizeof(marker)) == 0);
+    }
+    FX_CHECK(fx_live_count == 0 && fx_context.num_shadows == 2 && fx_forbid_depth == 0);
+
+    /* The input handler clears REQACTIVE before it sends the GADGETUP of
+       the button, and may send it only after an earlier message was read:
+       the end is waited for before the port is looked at. */
+    fx_seed_shared();
+    FX_CHECK(fx_call(240, FX_ENDREQ, FX_WINDOW) == TRUE);
+    if (fx_window.FirstRequest && fx_window.FirstRequest->ReqGadget)
+    {
+        struct Gadget *ok = fx_window.FirstRequest->ReqGadget;
+        fx_queue(&fx_msgs[0], &fx_window, IDCMP_MOUSEMOVE, ok->NextGadget);
+        fx_end_by_gadget();
+        fx_message(&fx_msgs[1], &fx_window, IDCMP_GADGETUP, ok);
+        fx_rest_msg = &fx_msgs[1].ExecMessage;
+        fx_deliver(&fx_msgs[0]);
+        FX_CHECK(!fx_rest_msg && fx_shadow_lookup(&fx_context, FX_ENDREQ) &&
+                  fx_context.num_gadmap == 2);
+        FX_CHECK(fx_deliver(&fx_msgs[1]) == FX_OK);
+        FX_CHECK(!fx_shadow_lookup(&fx_context, FX_ENDREQ) && fx_live_count == 0);
+    }
+    fx_rest_msg = NULL;
+    FX_CHECK(fx_live_count == 0 && fx_context.num_shadows == 2 && !fx_get());
+
+    /* A button clicked twice queues two GADGETUPs, and the program ends
+       the requester itself after the first: the second still names the
+       button, and nothing is copied into the program's gadget after its
+       EndRequest(), as it may free it. */
+    fx_seed(FX_REQUESTER, TRUE);
+    FX_CHECK(fx_call(240, FX_REQUESTER, FX_WINDOW) == TRUE);
+    if (fx_window.FirstRequest && fx_window.FirstRequest->ReqGadget)
+    {
+        struct Requester *r = fx_window.FirstRequest;
+        struct Gadget *button = r->ReqGadget;
+        UBYTE marker[44];
+
+        fx_queue(&fx_msgs[0], &fx_window, IDCMP_GADGETUP, button);
+        fx_queue(&fx_msgs[1], &fx_window, IDCMP_GADGETUP, button);
+        FX_CHECK(fx_deliver(&fx_msgs[0]) == FX_GADGET);
+        fx_call(120, FX_REQUESTER, FX_WINDOW);
+        FX_CHECK(fx_shadow_lookup(&fx_context, FX_REQUESTER) == r && fx_context.num_gadmap == 1);
+        button->Flags |= GFLG_SELECTED | GFLG_DISABLED;
+        memset(marker, 0xa5, sizeof(marker));
+        memcpy(fx_memory + FX_GADGET, marker, sizeof(marker));
+        FX_CHECK(fx_deliver(&fx_msgs[1]) == FX_GADGET);
+        FX_CHECK(memcmp(fx_memory + FX_GADGET, marker, sizeof(marker)) == 0);
+        FX_CHECK(!fx_shadow_lookup(&fx_context, FX_REQUESTER) && fx_live_count == 0);
+    }
+    FX_CHECK(fx_live_count == 0 && fx_context.num_shadows == 2 && !fx_get());
+    memset(fx_memory + FX_GADGET, 0, 44);
+
+    /* Shown again while the second GADGETUP is still queued: the kept
+       copy is shown, with what the program changed in between, and the
+       queued message still names the button. */
+    fx_seed(FX_REQUESTER, TRUE);
+    FX_CHECK(fx_call(240, FX_REQUESTER, FX_WINDOW) == TRUE);
+    if (fx_window.FirstRequest && fx_window.FirstRequest->ReqGadget)
+    {
+        struct Requester *r = fx_window.FirstRequest;
+        struct Gadget *button = r->ReqGadget;
+
+        fx_queue(&fx_msgs[0], &fx_window, IDCMP_GADGETUP, button);
+        fx_queue(&fx_msgs[1], &fx_window, IDCMP_GADGETUP, button);
+        FX_CHECK(fx_deliver(&fx_msgs[0]) == FX_GADGET);
+        fx_call(120, FX_REQUESTER, FX_WINDOW);
+        FX_CHECK(fx_shadow_lookup(&fx_context, FX_REQUESTER) == r);
+        live = fx_live_count;
+        m68k_write16(&fx_context, FX_GADGET + 4, (UWORD)-1);
+        m68k_write16(&fx_context, FX_GADGET + 12, GFLG_DISABLED);
+        m68k_write16(&fx_context, FX_REQUESTER + 4, 5);
+        FX_CHECK(fx_call(240, FX_REQUESTER, FX_WINDOW) == TRUE);
+        FX_CHECK(fx_window.FirstRequest == r && fx_live_count == live &&
+                  fx_shadow_lookup(&fx_context, FX_REQUESTER) == r && r->ReqGadget == button &&
+                  button->LeftEdge == -1 && (button->Flags & GFLG_DISABLED));
+        FX_CHECK(fx_deliver(&fx_msgs[1]) == FX_GADGET);
+        FX_CHECK(fx_shadow_lookup(&fx_context, FX_REQUESTER) == r && fx_window.FirstRequest == r);
+        fx_call(120, FX_REQUESTER, FX_WINDOW);
+    }
+    FX_CHECK(fx_live_count == 0 && fx_context.num_shadows == 2 && !fx_get());
+    memset(fx_memory + FX_GADGET, 0, 44);
+
+    /* The program gives its string gadget a new Buffer before it shows the
+       requester again while a GADGETUP is still queued: the kept copy
+       edits the old Buffer in place, so it is not shown again; once the
+       message is read a new copy uses the new Buffer. */
+    fx_seed_string();
+    m68k_write16(&fx_context, FX_STRGAD + 14, GACT_RELVERIFY);
+    FX_CHECK(fx_call(240, FX_STRREQ, FX_WINDOW) == TRUE);
+    if (fx_window.FirstRequest && fx_window.FirstRequest->ReqGadget)
+    {
+        struct Gadget *str = fx_window.FirstRequest->ReqGadget;
+        struct Gadget *again;
+
+        fx_queue(&fx_msgs[0], &fx_window, IDCMP_GADGETUP, str);
+        fx_queue(&fx_msgs[1], &fx_window, IDCMP_GADGETUP, str);
+        FX_CHECK(fx_deliver(&fx_msgs[0]) == FX_STRGAD);
+        fx_call(120, FX_STRREQ, FX_WINDOW);
+        m68k_write32(&fx_context, FX_STRINFO + M68K_SI_BUFFER, FX_STRBUF2);
+        calls = fx_request_calls;
+        FX_CHECK(fx_call(240, FX_STRREQ, FX_WINDOW) == FALSE && fx_request_calls == calls);
+        FX_CHECK(fx_deliver(&fx_msgs[1]) == FX_STRGAD);
+        FX_CHECK(!fx_shadow_lookup(&fx_context, FX_STRREQ) && fx_live_count == 0);
+        FX_CHECK(fx_call(240, FX_STRREQ, FX_WINDOW) == TRUE);
+        again = fx_window.FirstRequest ? fx_window.FirstRequest->ReqGadget : NULL;
+        FX_CHECK(again && again->SpecialInfo &&
+                  ((struct StringInfo *)again->SpecialInfo)->Buffer == fx_memory + FX_STRBUF2);
+        fx_call(120, FX_STRREQ, FX_WINDOW);
+    }
+    FX_CHECK(fx_live_count == 0 && fx_context.num_shadows == 2 && !fx_get() &&
+              !fx_context.num_requesters && !fx_context.num_ended_requesters);
+
+    /* The user ends the double-menu requester with its ENDGADGET and opens
+       it again before the program reads the GADGETUP: it stays open. */
+    fx_seed_shared();
+    FX_CHECK(fx_call(258, FX_WINDOW, FX_ENDREQ) == TRUE);
+    if (fx_window.DMRequest && fx_window.DMRequest->ReqGadget)
+    {
+        struct Requester *dm = fx_window.DMRequest;
+        fx_window.FirstRequest = dm;
+        dm->Flags |= REQACTIVE;
+        fx_end(dm, &fx_window);
+        fx_queue(&fx_msgs[0], &fx_window, IDCMP_GADGETUP, dm->ReqGadget);
+        fx_window.FirstRequest = dm;
+        dm->Flags |= REQACTIVE;
+        FX_CHECK(fx_deliver(&fx_msgs[0]) == FX_OK);
+        FX_CHECK(fx_window.FirstRequest == dm && (dm->Flags & REQACTIVE) &&
+                  fx_shadow_lookup(&fx_context, FX_ENDREQ) == dm);
+        fx_window.FirstRequest = NULL;
+    }
+    requesters_close_window(&fx_context, FX_WINDOW);
+    fx_window.DMRequest = NULL;
+    FX_CHECK(fx_live_count == 0 && fx_context.num_shadows == 2 && fx_forbid_depth == 0);
 
     printf("Classic requester fixture: %u failures\n", fx_failed);
     return fx_failed ? EXIT_FAILURE : EXIT_SUCCESS;

@@ -110,6 +110,7 @@ static void GT_ReplyIMsg(struct IntuiMessage *filtered)
 }
 
 static void menus_sync_back(struct M68KEmuContext *ctx) { syncs++; }
+static void requester_end_on_gadgetup(struct M68KEmuContext *ctx, struct IntuiMessage *imsg) {}
 static void gadget_strinfo_sync(struct M68KEmuContext *ctx) {}
 static ULONG gadget_m68k(struct M68KEmuContext *ctx, void *gadget) { return 0; }
 static void gadgets_sync_back(struct M68KEmuContext *ctx) {}
