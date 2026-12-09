@@ -38,6 +38,7 @@ include $(SRCDIR)/config/aros.cfg
 
 #MM- workbench-devs-networks-ethernet-pci: \
 #MM     workbench-devs-networks-broadcom4400 \
+#MM     workbench-devs-networks-cxgb \
 #MM     workbench-devs-networks-e1000 \
 #MM     workbench-devs-networks-etherlink3 \
 #MM     workbench-devs-networks-intelpro100 \
