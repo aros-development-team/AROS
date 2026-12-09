@@ -46,8 +46,8 @@
 *       not share a checked error-reporting contract.
 *
 *   BUGS
-*       Aggregate stores a flag that neither sampling nor drawing uses. Reset is
-*       a no-op. ManualRefresh does not dynamically add or remove the redraw
+*       Aggregate stores a flag that neither sampling nor drawing uses.
+*       ManualRefresh does not dynamically add or remove the redraw
 *       notification installed during construction.
 *       Drawing assumes usable source arrays and scale divisors and can access
 *       samples even before a successful read. Unhooked sources are not
@@ -357,23 +357,17 @@
 *   NAME
 *       MUIM_Graph_Reset
 *
-*   SYNOPSIS
-*       IPTR result = DoMethod(obj, MUIM_Graph_Reset);
-*
 *   FUNCTION
-*       Accept a reset request without changing graph state.
+*       Clear recorded measurements without changing source configuration.
 *
 *   INPUTS
-*       obj - Live Graph object. No payload arguments.
-*
-*   RESULT
-*       Always zero.
+*       No method-specific arguments.
 *
 *   NOTES
-*       The implementation is a TODO stub. It does not clear samples, reset the
-*       write position or tick counter, remove sources, change attributes, or
-*       redraw. Recreating the object is distinct from calling this method; no
-*       reset behavior is implemented.
+*       Clears every source's sample storage, the valid-sample count and
+*       grid-phase tick counter. Configured sources, pens, capacity and
+*       timer settings remain in place. A shown graph is redrawn. Return
+*       value is zero; callers must not interpret it as a Boolean result.
 *
 */
 /****** Graph.mcc/MUIM_Graph_Timer ************
@@ -664,6 +658,17 @@ IPTR Graph__SumValues(IPTR *start, int count)
     if (retVal > 0)
         retVal /= count;
     return retVal;
+}
+
+static void Graph__ClearEntries(struct Graph_DATA *data)
+{
+    IPTR i;
+    data->graph_EntryPtr = 0;
+    data->graph_Tick = 0;
+    for (i = 0; i < data->graph_SourceCount; i++)
+        if (data->graph_Sources[i]->gs_Entries && data->graph_EntryCount)
+            memset(data->graph_Sources[i]->gs_Entries, 0,
+                   data->graph_EntryCount * sizeof(IPTR));
 }
 
 /* Receive the installed PeriodicTick notification through the AROS hook ABI
@@ -1478,16 +1483,16 @@ IPTR Graph__MUIM_Graph_SetSourceAttrib(Class *cl, Object *obj, struct MUIP_Graph
     return 0;
 }
 
-/* Return zero without changing any instance state. This TODO method does
- * not clear history, rewind indices, free sources, stop timers, or request
- * drawing; callers must not interpret its return as successful reset.
- */
+/* Clear all recorded values and tick phase without disposing source configuration. */
 IPTR Graph__MUIM_Graph_Reset(Class *cl, Object *obj, Msg msg)
 {
     D(bug("[Graph] %s()\n", __func__);)
 
-    //TODO: Implement Graph Reset
+    struct Graph_DATA *data = INST_DATA(cl, obj);
 
+    Graph__ClearEntries(data);
+    if (data->graph_Flags & GRAPHF_SHOW)
+        MUI_Redraw(obj, MADF_DRAWUPDATE);
     return 0;
 }
 
