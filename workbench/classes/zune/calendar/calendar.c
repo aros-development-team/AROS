@@ -54,8 +54,8 @@ static STRPTR def_daylabels[] =
 *       Date is copied on input; Get borrows instance data. DayLabels borrows
 *       seven Sunday-first strings. Setup/Cleanup register/remove a
 *       Window event handler. Date fields are checked before conversion.
-*       Invalid initial dates fail object creation; invalid complete-date
-*       updates leave the date unchanged. Component setters can cap an
+*       Invalid initial dates fall back to the current system date;
+*       invalid complete-date updates leave the date unchanged. Component setters can cap an
 *       oversized day. Dates must fit the 32-bit AROS epoch.
 *
 */
@@ -68,17 +68,19 @@ static STRPTR def_daylabels[] =
 *       Get or replace the complete ClockData date.
 *
 *   INPUTS
-*       Initialize, set, get; non-NULL ClockData pointer for input.
+*       Initialize, set, get; ClockData pointer on input. A NULL
+*       constructor pointer uses the current system date.
 *
 *   NOTES
 *       Input is copied; Get borrows the instance address. A complete date
 *       provided during Set must be valid and representable; it is not
-*       silently capped. Invalid or NULL date inputs leave the current
-*       date unchanged; invalid initial dates fail object construction.
+*       silently capped. Invalid or NULL inputs during Set leave the current date
+*       unchanged; invalid initial dates use the system date.
 *       Component setters can cap a day to the end of the month. The
 *       weekday is recomputed from a validated date.
-*       Only date changes redraw; notifications carry original input, not
-*       necessarily normalized data. Mouse/keyboard updates notify MonthDay.
+*       Only date changes redraw; rejected date tags do not notify.
+*       Accepted tags notify with original input, which may differ
+*       from clamped data. Mouse/keyboard updates notify MonthDay.
 *
 */
 /****** Calendar.mcc/MUIA_Calendar_MonthDay ************
@@ -195,7 +197,8 @@ static BOOL Calendar_NormalizeDate(struct ClockData *date);
 
 /*
  * Borrow caller labels or retain the locale for built-in labels.
- * Validate the initial date and prepare Window events for Setup.
+ * Use system time for an invalid or absent initial date; prepare
+ * Window events for Setup.
  */
 IPTR Calendar__OM_NEW(Class *cl, Object *obj, struct opSet *msg)
 {
@@ -236,29 +239,27 @@ IPTR Calendar__OM_NEW(Class *cl, Object *obj, struct opSet *msg)
         data->locale = locale;
     }
     
-    if ((ti = FindTagItem(MUIA_Calendar_Date, msg->ops_AttrList)))
+    ti = FindTagItem(MUIA_Calendar_Date, msg->ops_AttrList);
+    if (ti && ti->ti_Data)
     {
-        struct ClockData *cd = (struct ClockData *)ti->ti_Data;
-        
-        if (!cd)
+        data->clockdata = *(struct ClockData *)ti->ti_Data;
+        if (!Calendar_NormalizeDate(&data->clockdata))
+            ti = NULL;
+    }
+    else
+        ti = NULL;
+
+    if (!ti)
+    {
+        struct timeval tv;
+
+        GetSysTime(&tv);
+        Amiga2Date(tv.tv_secs, &data->clockdata);
+        if (!Calendar_NormalizeDate(&data->clockdata))
         {
             CoerceMethod(cl, obj, OM_DISPOSE);
             return 0;
         }
-        data->clockdata = *cd;
-    }
-    else
-    {
-        struct timeval tv;
-        
-        GetSysTime(&tv);
-        Amiga2Date(tv.tv_secs, &data->clockdata);
-    }
-
-    if (!Calendar_NormalizeDate(&data->clockdata))
-    {
-        CoerceMethod(cl, obj, OM_DISPOSE);
-        return 0;
     }
 
     data->ehn.ehn_Events   = IDCMP_MOUSEBUTTONS | IDCMP_RAWKEY;
@@ -336,7 +337,8 @@ static BOOL Calendar_NormalizeDate(struct ClockData *date)
 /*
  * Apply valid date tags and recompute weekday. Reject invalid complete
  * dates without changing state; component setters may cap an oversized
- * day. Notifications retain original tag values.
+ * day. Reject calendar tags before forwarding to Notify, while
+ * preserving unrelated tags.
  */
 IPTR Calendar__OM_SET(Class *cl, Object *obj, struct opSet *msg)
 {
@@ -399,28 +401,55 @@ IPTR Calendar__OM_SET(Class *cl, Object *obj, struct opSet *msg)
         }
     }
 
-    if (update && valid)
+    if (update)
     {
-        LONG days = NumMonthDays(&new_clockdata);
-
-        if (days)
+        if (valid)
         {
-            if (!full_date && new_clockdata.mday > days)
-                new_clockdata.mday = days;
+            LONG days = NumMonthDays(&new_clockdata);
 
-            if (Calendar_NormalizeDate(&new_clockdata))
+            if (!days)
+                valid = FALSE;
+            else
             {
-                data->clockdata = new_clockdata;
-                if (new_clockdata.year != old_clockdata.year ||
-                    new_clockdata.month != old_clockdata.month ||
-                    new_clockdata.mday != old_clockdata.mday)
-                {
-                    if (new_clockdata.year == old_clockdata.year &&
-                        new_clockdata.month == old_clockdata.month)
-                        data->old_mday = old_clockdata.mday;
+                if (!full_date && new_clockdata.mday > days)
+                    new_clockdata.mday = days;
+                valid = Calendar_NormalizeDate(&new_clockdata);
+            }
+        }
 
-                    MUI_Redraw(obj, MADF_DRAWUPDATE);
-                    data->old_mday = 0;
+        if (valid)
+        {
+            data->clockdata = new_clockdata;
+            if (new_clockdata.year != old_clockdata.year ||
+                new_clockdata.month != old_clockdata.month ||
+                new_clockdata.mday != old_clockdata.mday)
+            {
+                if (new_clockdata.year == old_clockdata.year &&
+                    new_clockdata.month == old_clockdata.month)
+                    data->old_mday = old_clockdata.mday;
+
+                MUI_Redraw(obj, MADF_DRAWUPDATE);
+                data->old_mday = 0;
+            }
+        }
+        else
+        {
+            /* AROS Notify examines every forwarded tag, even on a rejected
+             * setter. Ignore only this atomic Calendar update; keep unrelated
+             * attributes for Area/Notify processing. */
+            tags = msg->ops_AttrList;
+            while ((tag = NextTagItem(&tags)) != NULL)
+            {
+                switch (tag->ti_Tag)
+                {
+                    case MUIA_Calendar_Date:
+                    case MUIA_Calendar_Year:
+                    case MUIA_Calendar_Month:
+                    case MUIA_Calendar_Month0:
+                    case MUIA_Calendar_MonthDay:
+                    case MUIA_Calendar_MonthDay0:
+                        tag->ti_Tag = TAG_IGNORE;
+                        break;
                 }
             }
         }
