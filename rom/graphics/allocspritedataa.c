@@ -91,8 +91,8 @@ bug("[AllocSpriteData] Bitmap contents:\n");                    \
                                        -1 - skip every 2nd pixel in the source bitmap
                                        -2 - only include every fourth pixel from the source.
         SPRITEA_YReplication (LONG)  - like SPRITEA_XReplication, but for vertical direction.
-        SPRITEA_OutputHeight (ULONG) - Output height of the sprite. Must be at least as high
-                                       as the bitmap. Defaults to bitmap height.
+        SPRITEA_OutputHeight (ULONG) - Output height of the sprite. Must not be higher than
+                                       the bitmap. Defaults to bitmap height.
         SPRITEA_OldDataFormat (BOOL) - If non-zero, bitmap is not a BitMap but points to
                                        classic sprite data: two position/control
                                        words, then two words per row, one for each
