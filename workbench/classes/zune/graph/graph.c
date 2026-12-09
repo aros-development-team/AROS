@@ -11,52 +11,49 @@
 *       Area.mui
 *
 *   DESCRIPTION
-*       Display one or more sampled value series with filled plots, grid
-*       divisions, and optional centered information text. Sampling uses
-*       caller-supplied hooks and an Application timer handler. The source
-*       configuration declares version 0.9.
-*       Defaults are ValueCeiling 100, ValueStep 10, PeriodCeiling 10000
-*       milliseconds, PeriodStep 1000 milliseconds, and a stored PeriodInterval
-*       of 1000 milliseconds. Periodic sampling is initially disabled. One
-*       source record is requested at construction, but no sample capacity is
-*       allocated by default. Configure valid sample storage and sources before
-*       displaying or sampling; a default object is not a ready-to-draw graph.
-*       The constructor supplies four-pixel inner margins, initializes its
-*       state, then applies caller attributes through OM_SET. Tag order matters.
-*       Setup registers an enabled timer; Cleanup removes it. Hide releases
-*       display pens but does not stop sampling. Timer delivery follows
-*       Application event processing, not elapsed wall-clock measurement.
-*       The class owns source records, sample arrays, and copied
-*       information-text lines. Hooks and RGB source arrays are borrowed.
-*       Complete Hide/Cleanup before disposal; disposal frees data but does not
-*       independently remove the timer or release shown-screen pens.
+*       Display time-ordered sampled values from one or more sources as
+*       line plots with optional filled areas, grid divisions, and centered
+*       information text. Applications supply samples through AROS Hook
+*       callbacks. Automatic sampling uses an Application input handler.
+*       Manual applications may invoke MUIM_Graph_Timer explicitly.
+*
+*       The class initially requests one source, but contains no recorded
+*       samples. The default value ceiling/step are 100/10; the period
+*       ceiling/step are 10000/1000 milliseconds. Automatic sampling is
+*       disabled until PeriodInterval is set to a nonzero value. Initial
+*       inner margins are four pixels on each side.
 *
 *   NOTES
-*       Use positive, representable period/value scales and steps. Keep sample
-*       counts, source counts, values, and display dimensions within the integer
-*       ranges used by drawing. Values are not clamped to ValueCeiling.
-*       Minimum/default sizes are derived from ceiling/step ratios; scale
-*       changes do not themselves request relayout.
-*       Adding sources keeps existing borrowed handles stable. A handle is
-*       invalid after object disposal. Callback code must not dispose the
-*       graph or change source/storage structure during sampling.
-*       OM_SET returns the number of recognized tags plus the superclass result,
-*       not a reliable success indicator. Source creation, sample allocation,
-*       information-text allocation, pen acquisition, and drawing failures do
-*       not share a checked error-reporting contract.
+*       Source handles returned by MUIM_Graph_GetSourceHandle are pointers
+*       to individually allocated records. Adding sources does not move
+*       existing records. The handles become invalid when the object is
+*       disposed. Keep supplied Hook and RGB data alive as long as used.
+*       The class owns sample storage, the copied information-text lines,
+*       and screen pens that it explicitly obtains. Numeric pen values
+*       provided by the caller are borrowed, not released by the class.
 *
-*   BUGS
-*       ManualRefresh does not dynamically add or remove the redraw
-*       notification installed during construction.
-*       Drawing assumes usable source arrays and scale divisors and can access
-*       samples even before a successful read. Unhooked sources are not
-*       automatically populated. The information-text parser dereferences
-*       allocation results without checking them.
-*       Pen handling has lifecycle limits: source pen numbers are not reset on
-*       Hide, and equal line/fill pen numbers share a release path regardless of
-*       how reservations were acquired. SetSourceAttrib's FillPenSrc case writes
-*       the line-pen field instead of the fill RGB pointer. These are existing
-*       implementation limits, not supported alternate behaviors.
+*       A nonzero PeriodInterval enables periodic sampling and configures
+*       the history capacity from PeriodCeiling/PeriodInterval. Configure
+*       positive, representable scales and steps. Setter calls report tag
+*       recognition rather than allocation success; unchanged values may
+*       also mean an allocation failure. Only the attributes documented as
+*       gettable have local OM_GET implementations.
+*
+*       The graph updates on the Application task; a callback must not
+*       dispose the object or restructure its sources while a sample is
+*       being taken. Hide releases screen pens; Cleanup removes the timer;
+*       Dispose also stops an outstanding handler and releases owned data.
+*       Failed area-buffer allocations or histories exceeding the
+*       WORD-sized InitArea vector limit omit the filled area; line plots
+*       and other graph elements can still be drawn.
+*
+*   LIMITATIONS
+*       Aggregate mode renders the integer mean of all source samples as
+*       one series. This class does not implement bar, pie, or scatter
+*       diagrams, export, interaction, zooming, or hardware sampling.
+*       Source colour acquisition depends on the active screen. Native
+*       AROS redraw and resource-lifetime behaviour must be qualified on
+*       the actual target; source-level tests are not runtime evidence.
 *
 */
 /****** Graph.mcc/MUIA_Graph_InfoText ************
@@ -146,20 +143,16 @@
 *       MUIA_Graph_PeriodStep
 *
 *   FUNCTION
-*       Set the horizontal grid and tick-step value.
+*       Set horizontal grid spacing and tick phase in milliseconds.
 *
 *   INPUTS
-*       Initialize, set; IPTR milliseconds, default 1000. No local getter.
+*       Initialize, set; positive IPTR. Default 1000 ms.
+*       No Graph-specific getter.
 *
 *   NOTES
-*       Measurement divides PeriodCeiling by this value; drawing uses it for
-*       vertical divisions. Timer adds the stored interval to its tick counter
-*       and subtracts PeriodStep once only when the result is greater than
-*       PeriodStep. This is not a general modulo reduction or a wall-clock
-*       timestamp.
-*       Use a positive value and suitable scale ratios. The setter does not
-*       validate divisors or request redraw or relayout. Changing PeriodStep
-*       does not change the Application timer interval or sample capacity.
+*       Zero is ignored. Grid spacing is constrained to a finite number
+*       of rendered divisions, even for small requested steps. This tag
+*       does not change the sampling interval or sample capacity.
 *
 */
 /****** Graph.mcc/MUIA_Graph_PeriodInterval ************
@@ -191,20 +184,15 @@
 *       MUIA_Graph_ValueCeiling
 *
 *   FUNCTION
-*       Set the value represented by the full graph height.
+*       Set the vertical plot ceiling.
 *
 *   INPUTS
-*       Initialize, set, get; IPTR, default 100.
+*       Initialize, set, get; positive IPTR. Default 100.
 *
 *   NOTES
-*       Drawing scales samples by object height divided by this ceiling;
-*       measurement divides it by ValueStep. Supply a positive ceiling and
-*       values appropriate to that scale. No clamping, auto-ranging, or
-*       validation occurs.
-*       The getter returns the stored ceiling. Setting it alone requests neither
-*       redraw nor relayout; the next draw uses the new scale. Large
-*       intermediate products and coordinates are not protected against
-*       overflow.
+*       Zero is ignored. Values at or above the ceiling are clipped to
+*       the upper rendering edge. This changes the representation of
+*       existing values, not the recorded sample history.
 *
 */
 /****** Graph.mcc/MUIA_Graph_ValueStep ************
@@ -213,18 +201,15 @@
 *       MUIA_Graph_ValueStep
 *
 *   FUNCTION
-*       Set the spacing of horizontal value divisions.
+*       Set vertical grid-division spacing.
 *
 *   INPUTS
-*       Initialize, set; IPTR, default 10. No local getter.
+*       Initialize, set; positive IPTR. Default 10.
+*       No Graph-specific getter.
 *
 *   NOTES
-*       Measurement derives minimum/default height from ValueCeiling/ValueStep.
-*       Drawing derives grid spacing from object height times ValueStep divided
-*       by ValueCeiling, with a two-pixel lower bound. Supply a positive step
-*       and representable ratios.
-*       This does not round incoming samples or alter stored values. No redraw
-*       or relayout is requested by the setter alone.
+*       Zero is ignored. Rendering bounds the number of grid lines and
+*       uses the current ValueCeiling to establish relative spacing.
 *
 */
 /****** Graph.mcc/MUIA_Graph_ManualRefresh ************
@@ -880,12 +865,20 @@ IPTR Graph__OM_SET(Class *cl, Object *obj, struct opSet *msg)
 
             /* Set the input value ceiling and stepping */
             case MUIA_Graph_ValueCeiling:
-                data->graph_ValCeiling = tag->ti_Data;
+                if (tag->ti_Data)
+                {
+                    data->graph_ValCeiling = tag->ti_Data;
+                    redraw = TRUE;
+                }
                 count++;
                 break;
 
             case MUIA_Graph_ValueStep:
-                data->graph_ValStepping = tag->ti_Data;
+                if (tag->ti_Data)
+                {
+                    data->graph_ValStepping = tag->ti_Data;
+                    redraw = TRUE;
+                }
                 count++;
                 break;
 
@@ -908,7 +901,11 @@ IPTR Graph__OM_SET(Class *cl, Object *obj, struct opSet *msg)
                 break;
 
             case MUIA_Graph_PeriodStep:
-                data->graph_PeriodStepping = tag->ti_Data;
+                if (tag->ti_Data)
+                {
+                    data->graph_PeriodStepping = tag->ti_Data;
+                    redraw = TRUE;
+                }
                 count++;
                 break;
 
@@ -1102,26 +1099,27 @@ IPTR Graph__MUIM_Cleanup(Class *cl, Object *obj, struct MUIP_Cleanup *msg)
 }
 
 
-/* Delegate measurement, then add two pixels per ceiling/step division to
- * minima and ten to defaults, using period for width and value for height.
- * Set maxima MUI_MAXMAX and return TRUE. Require nonzero steps and
- * representable products; there is no validation or text-size contribution.
- */
+/* Compute bounded preferred dimensions from the configured scale ratios. */
 IPTR Graph__MUIM_AskMinMax(Class *cl, Object *obj, struct MUIP_AskMinMax *msg)
 {
     struct Graph_DATA *data = INST_DATA(cl, obj);
-
-    D(bug("[Graph] %s()\n", __func__);)
+    IPTR x, y;
 
     DoSuperMethodA(cl, obj, (Msg)msg);
-    
-    msg->MinMaxInfo->MinWidth  += (data->graph_PeriodCeiling / data->graph_PeriodStepping) * 2;
-    msg->MinMaxInfo->MinHeight += (data->graph_ValCeiling / data->graph_ValStepping) * 2;
-    msg->MinMaxInfo->DefWidth  += (data->graph_PeriodCeiling / data->graph_PeriodStepping) * 10;
-    msg->MinMaxInfo->DefHeight += (data->graph_ValCeiling / data->graph_ValStepping) * 10;
+    x = data->graph_PeriodStepping ?
+        data->graph_PeriodCeiling / data->graph_PeriodStepping : 1;
+    y = data->graph_ValStepping ?
+        data->graph_ValCeiling / data->graph_ValStepping : 1;
+    if (x > 64) x = 64;
+    if (y > 64) y = 64;
+    if (x < 1) x = 1;
+    if (y < 1) y = 1;
+    msg->MinMaxInfo->MinWidth  += x * 2;
+    msg->MinMaxInfo->MinHeight += y * 2;
+    msg->MinMaxInfo->DefWidth  += x * 10;
+    msg->MinMaxInfo->DefHeight += y * 10;
     msg->MinMaxInfo->MaxWidth   = MUI_MAXMAX;
     msg->MinMaxInfo->MaxHeight  = MUI_MAXMAX;
-
     return TRUE;
 }
 
