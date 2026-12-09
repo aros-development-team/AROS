@@ -31,7 +31,7 @@ struct Graph_DATA
     IPTR                                graph_SourceCount;      // Number of data sources 
     IPTR                                graph_EntryCount;       // Total number of entries in a source's array
     IPTR                                graph_EntryPtr;         // "current" entry in the source's array
-    struct Graph_SourceDATA             *graph_Sources;         // Data sources ...
+    struct Graph_SourceDATA             **graph_Sources;        // Stable borrowed source handles
 
     /* Settings for Input values .. */
     IPTR                                graph_ValCeiling;

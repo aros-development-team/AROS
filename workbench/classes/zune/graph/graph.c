@@ -37,11 +37,9 @@
 *       ranges used by drawing. Values are not clamped to ValueCeiling.
 *       Minimum/default sizes are derived from ceiling/step ratios; scale
 *       changes do not themselves request relayout.
-*       For multiple sources, create consecutive indices before obtaining
-*       handles for configuration. Adding a source reallocates the record array,
-*       invalidating earlier handles. Configure stable sources and capacity
-*       before use. Callback code must not dispose the graph or change
-*       source/storage structure while sampling is in progress.
+*       Adding sources keeps existing borrowed handles stable. A handle is
+*       invalid after object disposal. Callback code must not dispose the
+*       graph or change source/storage structure during sampling.
 *       OM_SET returns the number of recognized tags plus the superclass result,
 *       not a reliable success indicator. Source creation, sample allocation,
 *       information-text allocation, pen acquisition, and drawing failures do
@@ -51,9 +49,6 @@
 *       Aggregate stores a flag that neither sampling nor drawing uses. Reset is
 *       a no-op. ManualRefresh does not dynamically add or remove the redraw
 *       notification installed during construction.
-*       Source-array growth initializes only the final new record; skipping
-*       source indices leaves intermediate records uninitialized. Allocation
-*       failure is not checked before GetSourceHandle returns an address.
 *       Entry-array growth and logical capacity updates are not transactional;
 *       shrinking capacity changes the recorded size without resizing
 *       allocations.
@@ -302,31 +297,21 @@
 *   NAME
 *       MUIM_Graph_GetSourceHandle
 *
-*   SYNOPSIS
-*       APTR handle = (APTR)DoMethod(obj, MUIM_Graph_GetSourceHandle, SourceNo);
-*
 *   FUNCTION
-*       Return an internal source record, growing the source array when needed.
+*       Return a borrowed source record handle, creating sources if needed.
 *
 *   INPUTS
-*       obj - Live Graph object.
-*       SourceNo - ULONG, zero-based index. The constructor requests source
-*       zero.
+*       SourceNo: ULONG zero-based source index.
 *
 *   RESULT
-*       Borrowed pointer to the requested source record. There is no reliable
-*       NULL-on-allocation-failure contract.
+*       Nonzero pointer to the source record, or zero on failure.
 *
 *   NOTES
-*       The handle is opaque to callers and is intended for SetSourceAttrib.
-*       Never free it. Any later growth of the source array can invalidate every
-*       earlier handle, even when sample buffers remain allocated. Disposal
-*       invalidates all handles.
-*       Create consecutive indices: growth initializes only the last new record,
-*       not skipped indices. Request all needed sources before fetching handles
-*       used for configuration. Avoid source growth while shown or while a
-*       sampling callback is active. The method does not validate allocation
-*       success before forming the returned address.
+*       New records and their history are zero-initialized. Source-array
+*       growth is transactional; existing returned handles remain valid
+*       when other sources are added. A handle remains owned by the graph
+*       and is invalid after object disposal. Do not store handles across
+*       object lifetimes or pass them to another graph instance.
 *
 */
 /****** Graph.mcc/MUIM_Graph_SetSourceAttrib ************
@@ -342,14 +327,14 @@
 *       Assign a read hook or pen setting to an existing source record.
 *
 *   INPUTS
-*       handle - Current source handle belonging to this object; not validated.
+*       handle - Current source handle belonging to this object; other handles rejected.
 *       attrib - One of MUIV_Graph_Source_ReadHook, PenSrc, Pen, FillPenSrc, or
 *       FillPen.
 *       value - IPTR interpreted according to attrib.
 *
 *   RESULT
-*       Always zero, including unknown selectors. No validation or acquisition
-*       status is returned.
+*       Always zero, including unknown selectors or rejected handles. Pen
+*       acquisition status is not returned.
 *
 *   NOTES
 *       ReadHook stores a borrowed struct Hook pointer; NULL disables reading
@@ -468,54 +453,62 @@
 #include "graph.h"
 #include "graph_intern.h"
 
-/* Resize the owned source-record array when count changes. Copy the common
- * prefix and free the old array only after successful allocation. Growth
- * initializes only the final record and optionally allocates its zeroed
- * sample array. Return the new/current pointer or NULL on allocation
- * failure; neither skipped records nor removed-record resources are fully
- * managed. Existing record handles become stale on successful resize.
- */
+/* Individual source records never move: a returned handle survives growth. */
 IPTR Graph__UpdateSourceArray(struct Graph_DATA *data, IPTR count)
 {
-    struct Graph_SourceDATA *newSourceArray = data->graph_Sources;
+    struct Graph_SourceDATA **newSources;
+    IPTR i;
 
-    D(bug("[Graph] %s(%d)\n", __func__, count);)
+    if (count <= data->graph_SourceCount)
+        return (IPTR)data->graph_Sources;
+    if (count > ((IPTR)-1) / sizeof(*newSources))
+        return 0;
 
-    if (data->graph_SourceCount != count)
+    newSources = AllocMem(count * sizeof(*newSources), MEMF_ANY | MEMF_CLEAR);
+    if (!newSources)
+        return 0;
+    if (data->graph_Sources)
+        CopyMem(data->graph_Sources, newSources,
+                data->graph_SourceCount * sizeof(*newSources));
+
+    for (i = data->graph_SourceCount; i < count; i++)
     {
-        IPTR copycnt;
-
-        if (count > data->graph_SourceCount)
-            copycnt = data->graph_SourceCount;
-        else
-            copycnt = count;
-
-        newSourceArray = AllocMem(sizeof(struct Graph_SourceDATA) * count, MEMF_ANY);
-        if (newSourceArray)
+        newSources[i] = AllocMem(sizeof(**newSources), MEMF_ANY | MEMF_CLEAR);
+        if (!newSources[i])
+            break;
+        newSources[i]->gs_PlotPen = -1;
+        newSources[i]->gs_PlotFillPen = -1;
+        if (data->graph_EntryCount)
         {
-
-            if (data->graph_Sources)
+            newSources[i]->gs_Entries = AllocMem(
+                data->graph_EntryCount * sizeof(IPTR), MEMF_ANY | MEMF_CLEAR);
+            if (!newSources[i]->gs_Entries)
             {
-                CopyMem(data->graph_Sources, newSourceArray, sizeof(struct Graph_SourceDATA) * copycnt);
-                FreeMem(data->graph_Sources, sizeof(struct Graph_SourceDATA) * data->graph_SourceCount);
+                FreeMem(newSources[i], sizeof(**newSources));
+                break;
             }
-
-            if (count > data->graph_SourceCount)
-            {
-                D(bug("[Graph] %s: initializing new source\n", __func__);)
-                memset(&newSourceArray[count - 1], 0, sizeof(struct Graph_SourceDATA));
-                newSourceArray[count - 1].gs_PlotPen = -1;
-                newSourceArray[count - 1].gs_PlotFillPen = -1;
-                if (data->graph_EntryCount > 0)
-                    newSourceArray[count - 1].gs_Entries = AllocMem(sizeof(IPTR) * data->graph_EntryCount, MEMF_CLEAR|MEMF_ANY);
-            }
-
-            data->graph_Sources = newSourceArray;
-            data->graph_SourceCount = count;
         }
     }
+    if (i != count)
+    {
+        while (i > data->graph_SourceCount)
+        {
+            --i;
+            if (newSources[i]->gs_Entries)
+                FreeMem(newSources[i]->gs_Entries,
+                        data->graph_EntryCount * sizeof(IPTR));
+            FreeMem(newSources[i], sizeof(**newSources));
+        }
+        FreeMem(newSources, count * sizeof(*newSources));
+        return 0;
+    }
 
-    return (IPTR)newSourceArray;
+    if (data->graph_Sources)
+        FreeMem(data->graph_Sources,
+                data->graph_SourceCount * sizeof(*newSources));
+    data->graph_Sources = newSources;
+    data->graph_SourceCount = count;
+    return (IPTR)newSources;
 }
 
 /* For count greater than the shared recorded capacity, select sourceNo and
@@ -535,7 +528,7 @@ IPTR Graph__UpdateSourceEntries(struct Graph_DATA *data, IPTR sourceNo, IPTR cou
     {
         IPTR *newEntries;
 
-        dataSource = &data->graph_Sources[sourceNo];
+        dataSource = data->graph_Sources[sourceNo];
 
         newEntries =  AllocMem(sizeof(IPTR) * count, MEMF_ANY);
         if (newEntries)
@@ -696,8 +689,12 @@ IPTR Graph__OM_NEW(Class *cl, Object *obj, struct opSet *msg)
         data->graph_AxisPen = -1;
         data->graph_SegmentPen = -1;
 
-        /* We always have atleast one source .. */
-        Graph__UpdateSourceArray(data, 1);
+        /* Do not instantiate an object without source storage. */
+        if (!Graph__UpdateSourceArray(data, 1))
+        {
+            MUI_DisposeObject(obj);
+            return 0;
+        }
 
         data->graph_IHN.ihn_Flags  = MUIIHNF_TIMER;
         data->graph_IHN.ihn_Method = MUIM_Graph_Timer;
@@ -728,35 +725,28 @@ IPTR Graph__OM_NEW(Class *cl, Object *obj, struct opSet *msg)
     return (IPTR)obj;
 }
 
-/* Free each recorded sample array using shared EntryCount, then the source
- * array and copied text nodes. Delegate disposal and return its result.
- * Require prior Hide/Cleanup for pens and timer; this method does not
- * independently release those resources or repair mismatched capacities.
- */
+/* Release individually-owned source records after the normal Hide/Cleanup lifecycle. */
 IPTR Graph__OM_DISPOSE(Class *cl, Object *obj, Msg msg)
 {
     struct Graph_DATA *data = INST_DATA(cl, obj);
-    int i;
+    IPTR i;
 
-    D(bug("[Graph] %s()\n", __func__);)
-
-    if (data->graph_SourceCount > 0)
+    if (data->graph_Sources)
     {
-        if (data->graph_EntryCount > 0)
+        for (i = 0; i < data->graph_SourceCount; i++)
         {
-            for (i = 0; i < data->graph_SourceCount; i ++)
-            {
-                FreeMem(data->graph_Sources[i].gs_Entries, sizeof(IPTR) * data->graph_EntryCount);
-            }
+            struct Graph_SourceDATA *source = data->graph_Sources[i];
+            if (source->gs_Entries)
+                FreeMem(source->gs_Entries,
+                        data->graph_EntryCount * sizeof(IPTR));
+            FreeMem(source, sizeof(*source));
         }
-        FreeMem(data->graph_Sources, sizeof(struct Graph_SourceDATA) * data->graph_SourceCount);
+        FreeMem(data->graph_Sources,
+                data->graph_SourceCount * sizeof(*data->graph_Sources));
     }
-
     Graph__FreeInfoText(cl, obj);
-
     return DoSuperMethodA(cl, obj, msg);
 }
-
 
 /* Process recognized tags sequentially and count them. Interval can issue a
  * nested EntryCount set and register/remove the timer. Text alone marks
@@ -985,9 +975,9 @@ IPTR Graph__MUIM_Show(Class *cl, Object *obj, struct MUIP_Setup *msg)
     for (i = 0; i < data->graph_SourceCount; i ++)
     {
         ULONG *penSrc;
-        if (((penSrc = (ULONG *)data->graph_Sources[i].gs_PlotFillPenSrc) != NULL) &&
-            (data->graph_Sources[i].gs_PlotFillPenSrc != data->graph_Sources[i].gs_PlotPenSrc))
-            data->graph_Sources[i].gs_PlotFillPen = ObtainBestPen(_screen(obj)->ViewPort.ColorMap,
+        if (((penSrc = (ULONG *)data->graph_Sources[i]->gs_PlotFillPenSrc) != NULL) &&
+            (data->graph_Sources[i]->gs_PlotFillPenSrc != data->graph_Sources[i]->gs_PlotPenSrc))
+            data->graph_Sources[i]->gs_PlotFillPen = ObtainBestPen(_screen(obj)->ViewPort.ColorMap,
                                   penSrc[0],
                                   penSrc[1],
                                   penSrc[2],
@@ -995,8 +985,8 @@ IPTR Graph__MUIM_Show(Class *cl, Object *obj, struct MUIP_Setup *msg)
                                   OBP_FailIfBad, FALSE,
                                   TAG_DONE);
 
-        if ((penSrc = (ULONG *)data->graph_Sources[i].gs_PlotPenSrc) != NULL)
-            data->graph_Sources[i].gs_PlotPen = ObtainBestPen(_screen(obj)->ViewPort.ColorMap,
+        if ((penSrc = (ULONG *)data->graph_Sources[i]->gs_PlotPenSrc) != NULL)
+            data->graph_Sources[i]->gs_PlotPen = ObtainBestPen(_screen(obj)->ViewPort.ColorMap,
                                   penSrc[0],
                                   penSrc[1],
                                   penSrc[2],
@@ -1045,11 +1035,11 @@ IPTR Graph__MUIM_Hide(Class *cl, Object *obj, struct MUIP_Cleanup *msg)
 
     for (i = 0; i < data->graph_SourceCount; i ++)
     {
-        if ((data->graph_Sources[i].gs_PlotFillPen != -1) &&
-            (data->graph_Sources[i].gs_PlotFillPen != data->graph_Sources[i].gs_PlotPen))
-                ReleasePen(_screen(obj)->ViewPort.ColorMap, data->graph_Sources[i].gs_PlotFillPen);
-        if (data->graph_Sources[i].gs_PlotPen != -1)
-                ReleasePen(_screen(obj)->ViewPort.ColorMap, data->graph_Sources[i].gs_PlotPen);
+        if ((data->graph_Sources[i]->gs_PlotFillPen != -1) &&
+            (data->graph_Sources[i]->gs_PlotFillPen != data->graph_Sources[i]->gs_PlotPen))
+                ReleasePen(_screen(obj)->ViewPort.ColorMap, data->graph_Sources[i]->gs_PlotFillPen);
+        if (data->graph_Sources[i]->gs_PlotPen != -1)
+                ReleasePen(_screen(obj)->ViewPort.ColorMap, data->graph_Sources[i]->gs_PlotPen);
     }
     
     return DoSuperMethodA(cl, obj, (Msg)msg);
@@ -1207,15 +1197,15 @@ IPTR Graph__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
                             UWORD xpos, ypos, lastpos;
                             LONG start;
 
-                            if (data->graph_Sources[src].gs_PlotFillPen != -1)
-                                SetAPen(drp, data->graph_Sources[src].gs_PlotFillPen);
+                            if (data->graph_Sources[src]->gs_PlotFillPen != -1)
+                                SetAPen(drp, data->graph_Sources[src]->gs_PlotFillPen);
                             else
                             {
-                                SetAPen(drp, data->graph_Sources[src].gs_PlotPen);
+                                SetAPen(drp, data->graph_Sources[src]->gs_PlotPen);
                                 SetAfPt(drp, dither, 1);
                             }
 
-                            sourceData = &data->graph_Sources[src];
+                            sourceData = data->graph_Sources[src];
 
                             if ((start = data->graph_EntryPtr - (objWidth / data->graph_PeriodSize)) < 0)
                                 start = 0;
@@ -1301,8 +1291,8 @@ IPTR Graph__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
                 UWORD xpos, ypos;
                 LONG start;
 
-                SetAPen(renderPort, data->graph_Sources[src].gs_PlotPen);
-                sourceData = &data->graph_Sources[src];
+                SetAPen(renderPort, data->graph_Sources[src]->gs_PlotPen);
+                sourceData = data->graph_Sources[src];
 
                 if ((start = data->graph_EntryPtr - (objWidth / data->graph_PeriodSize)) < 0)
                     start = 0;
@@ -1376,26 +1366,19 @@ IPTR Graph__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
     return 0;
 }
 
-/* Grow the source array to SourceNo+1 when needed, then return the indexed
- * internal record address. Do not check growth success or validate
- * intermediate initialization. The borrowed handle is invalidated by later
- * successful array reallocation or disposal; it is not a stable external
- * identifier.
- */
-IPTR Graph__MUIM_Graph_GetSourceHandle(Class *cl, Object *obj, struct MUIP_Graph_GetSourceHandle *msg)
+/* Grow records transactionally and return a stable, borrowed source pointer. */
+IPTR Graph__MUIM_Graph_GetSourceHandle(Class *cl, Object *obj,
+                                     struct MUIP_Graph_GetSourceHandle *msg)
 {
-    struct Graph_DATA *data;
-    IPTR retVal = 0;
+    struct Graph_DATA *data = INST_DATA(cl, obj);
 
-    D(bug("[Graph] %s(%d)\n", __func__, msg->SourceNo);)
+    if (msg->SourceNo == (ULONG)-1)
+        return 0;
+    if (msg->SourceNo >= data->graph_SourceCount &&
+        !Graph__UpdateSourceArray(data, (IPTR)msg->SourceNo + 1))
+        return 0;
 
-    data = INST_DATA(cl, obj);
-    if (msg->SourceNo >= data->graph_SourceCount)
-        Graph__UpdateSourceArray(data, (msg->SourceNo + 1));
-
-    retVal = (IPTR)&data->graph_Sources[msg->SourceNo];
-
-    return retVal;
+    return (IPTR)data->graph_Sources[msg->SourceNo];
 }
 
 /* Assign the selected hook, RGB pointer, or WORD pen directly through an
@@ -1407,6 +1390,14 @@ IPTR Graph__MUIM_Graph_GetSourceHandle(Class *cl, Object *obj, struct MUIP_Graph
 IPTR Graph__MUIM_Graph_SetSourceAttrib(Class *cl, Object *obj, struct MUIP_Graph_SetSourceAttrib *msg)
 {
     struct Graph_SourceDATA *dataSource = (struct Graph_SourceDATA *)msg->SourceHandle;
+    struct Graph_DATA *data = INST_DATA(cl, obj);
+    IPTR i;
+
+    for (i = 0; i < data->graph_SourceCount; i++)
+        if (dataSource && data->graph_Sources[i] == dataSource)
+            break;
+    if (i == data->graph_SourceCount)
+        return 0;
 
     D(bug("[Graph] %s()\n", __func__);)
 
@@ -1491,7 +1482,7 @@ IPTR Graph__MUIM_Graph_Timer(Class *cl, Object *obj, Msg msg)
 
             for (i = 0; i < data->graph_SourceCount; i ++)
             {
-                if (data->graph_Sources[i].gs_ReadHook)
+                if (data->graph_Sources[i]->gs_ReadHook)
                 {
                     if (updateEntries)
                     {
@@ -1501,13 +1492,13 @@ IPTR Graph__MUIM_Graph_Timer(Class *cl, Object *obj, Msg msg)
 
                     if (move)
                     {
-                        CopyMem(&data->graph_Sources[i].gs_Entries[1], &data->graph_Sources[i].gs_Entries[0], sizeof(IPTR) * (data->graph_EntryCount - 1));
+                        CopyMem(&data->graph_Sources[i]->gs_Entries[1], &data->graph_Sources[i]->gs_Entries[0], sizeof(IPTR) * (data->graph_EntryCount - 1));
                     }
 
-                    D(bug("[Graph] %s: source %d entries @ 0x%p\n", __func__, i, data->graph_Sources[i].gs_Entries);)
-                    CALLHOOKPKT(data->graph_Sources[i].gs_ReadHook,
-                        (APTR)&data->graph_Sources[i].gs_Entries[data->graph_EntryPtr],
-                        data->graph_Sources[i].gs_ReadHook->h_Data);
+                    D(bug("[Graph] %s: source %d entries @ 0x%p\n", __func__, i, data->graph_Sources[i]->gs_Entries);)
+                    CALLHOOKPKT(data->graph_Sources[i]->gs_ReadHook,
+                        (APTR)&data->graph_Sources[i]->gs_Entries[data->graph_EntryPtr],
+                        data->graph_Sources[i]->gs_ReadHook->h_Data);
                 }
             }
             if (updated)
