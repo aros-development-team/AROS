@@ -22,6 +22,7 @@
 #include <aros/libcall.h>
 #include <proto/kernel.h>
 #include <proto/exec.h>
+#include <proto/gpio.h>
 #include <proto/mbox.h>
 #include <proto/openfirmware.h>
 #include <proto/sdio.h>
@@ -34,6 +35,7 @@
 
 APTR KernelBase __attribute__((used)) = NULL;
 APTR MBoxBase __attribute__((used)) = NULL;
+APTR GPIOBase __attribute__((used)) = NULL;
 
 /* VideoCore property-channel constants (not in the public videocore.h;
  * mirrored from the sdcard driver's intern header). */
@@ -91,9 +93,6 @@ APTR MBoxBase __attribute__((used)) = NULL;
 #define  SDIO_CFG_MAX_50MHZ_MODE_STRAP_OVERRIDE (1u << 31)
 #define  SDIO_CFG_MAX_50MHZ_MODE_ENABLE         (1u << 0)
 
-#define BCM2712_GIO_BASE        0x107D508500ULL
-#define BCM2712_GIO_DATA        0x04
-#define BCM2712_GIO_IODIR       0x08
 #define BCM2712_PINCTRL_BASE    0x107D504100ULL
 
 #define GIO_MUX_IO              0
@@ -381,32 +380,24 @@ static void sdio_gpio_pulls(struct SDIOBase *SDIOBase)
 /* ----------------------------------------------------------------------- */
 /* BCM2712 pin mux / GPIO                                                   */
 
+/* Shared with bcm7271bt.resource (BT_ON, UARTA): gpio.resource locks them. */
 static void gio_set_function(const struct gio_pin *p)
 {
-    volatile ULONG *reg = (volatile ULONG *)(BCM2712_PINCTRL_BASE + p->muxreg);
-    ULONG shift = p->muxbit;
-
-    *reg = AROS_LONG2LE((AROS_LE2LONG(*reg) & ~(0xfu << shift)) | ((ULONG)p->alt << shift));
+    GPIOPinctrlModify(p->muxreg, 0xfu << p->muxbit, (ULONG)p->alt << p->muxbit);
 }
 
 static void gio_set_pull(const struct gio_pin *p)
 {
-    volatile ULONG *reg = (volatile ULONG *)(BCM2712_PINCTRL_BASE + p->pullreg);
-    ULONG shift = p->pullbit;
-
-    *reg = AROS_LONG2LE((AROS_LE2LONG(*reg) & ~(0x3u << shift)) | ((ULONG)p->pull << shift));
+    GPIOPinctrlModify(p->pullreg, 0x3u << p->pullbit, (ULONG)p->pull << p->pullbit);
 }
 
 static void gio_set_output(ULONG pin, int level)
 {
-    volatile ULONG *data = (volatile ULONG *)(BCM2712_GIO_BASE + BCM2712_GIO_DATA);
-    volatile ULONG *iodir = (volatile ULONG *)(BCM2712_GIO_BASE + BCM2712_GIO_IODIR);
     ULONG bit = 1u << pin;
-    ULONG val = AROS_LE2LONG(*data);
 
     /* Level before direction, so the pin never glitches. IODIR 0 = output. */
-    *data = AROS_LONG2LE(level ? (val | bit) : (val & ~bit));
-    *iodir = AROS_LONG2LE(AROS_LE2LONG(*iodir) & ~bit);
+    GPIOGIOModify(GPIO_GIO_DATA, bit, level ? bit : 0);
+    GPIOGIOModify(GPIO_GIO_IODIR, bit, 0);
 }
 
 static void sdio_gpio_mux_2712(struct SDIOBase *SDIOBase)
@@ -1218,6 +1209,8 @@ static int sdio_init(struct SDIOBase *SDIOBase)
 
     if (SDIOBase->sdio_periiobase == BCM2712_PERIIOBASE)
     {
+        if (!(GPIOBase = OpenResource("gpio.resource")))
+            return FALSE;
         if ((SDIOBase->sdio_Pins = sdio_pins_2712()) == NULL)
         {
             D(bug("[SDIO] no known BCM2712 pinctrl in the device tree\n"));

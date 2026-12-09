@@ -32,7 +32,8 @@ struct BrcmFwBase
 /* Informational group: Read_BD_ADDR. */
 #define HC_OP_READ_BD_ADDR          ((UWORD)(((UWORD)0x04 << 10) | 0x0009))
 
-/* The Pi's firmware puts the board's address here (HCI byte order). */
+/* The Pi's firmware puts the board's address here (HCI byte order).
+ * Fallback when the DT has no "bluetooth" alias. */
 #define BRCM_DT_BTNODE              "/soc/serial@7e201000/bluetooth"
 
 /* Host Control group: HCI_Reset, the smallest command a controller answers. */

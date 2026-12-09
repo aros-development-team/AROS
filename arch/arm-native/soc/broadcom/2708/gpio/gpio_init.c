@@ -20,9 +20,13 @@ APTR KernelBase __attribute__((used)) = NULL;
 #if defined(__AROSEXEC_SMP__)
 #define INT_LOCK(b)     KrnSpinLock(&(b)->gpio_IntLock, NULL, SPINLOCK_MODE_WRITE)
 #define INT_UNLOCK(b)   KrnSpinUnLock(&(b)->gpio_IntLock)
+#define SOC_LOCK(b)     KrnSpinLock(&(b)->gpio_SocLock, NULL, SPINLOCK_MODE_WRITE)
+#define SOC_UNLOCK(b)   KrnSpinUnLock(&(b)->gpio_SocLock)
 #else
 #define INT_LOCK(b)
 #define INT_UNLOCK(b)
+#define SOC_LOCK(b)
+#define SOC_UNLOCK(b)
 #endif
 
 static inline ULONG rd(IPTR reg)
@@ -79,6 +83,7 @@ static int gpio_init(struct GPIOBase *GPIOBase)
         InitSemaphore(&GPIOBase->gpio_Sem);
 #if defined(__AROSEXEC_SMP__)
         KrnSpinInit(&GPIOBase->gpio_IntLock);
+        KrnSpinInit(&GPIOBase->gpio_SocLock);
 #endif
         GPIOBase->gpio_is2712 = (GPIOBase->gpio_periiobase == BCM2712_PERIIOBASE);
 
@@ -725,6 +730,112 @@ static void set_edges(struct GPIOBase *GPIOBase, unsigned int pin, unsigned int 
         set_handler(GPIOBase, pin, NULL);
     }
     ReleaseSemaphore(&GPIOBase->gpio_Sem);
+
+    AROS_LIBFUNC_EXIT
+}
+
+/* One lock for every driver sharing these registers; IRQs off for this CPU */
+static ULONG soc_modify(struct GPIOBase *GPIOBase, ULONG block, ULONG size,
+                        unsigned int reg, ULONG mask, ULONG val)
+{
+    IPTR addr = GPIOBase->gpio_periiobase + block + reg;
+    ULONG old;
+
+    if (!GPIOBase->gpio_is2712 || reg >= size || (reg & 3))
+        return 0;
+
+    Disable();
+    SOC_LOCK(GPIOBase);
+    old = rd(addr);
+    if ((old ^ val) & mask)
+        wr(addr, (old & ~mask) | (val & mask));
+    SOC_UNLOCK(GPIOBase);
+    Enable();
+
+    return old;
+}
+
+/*****************************************************************************
+
+    NAME */
+        AROS_LH3(unsigned int, GPIOGIOModify,
+
+/*  SYNOPSIS */
+                        AROS_LHA( unsigned int, reg, D0),
+                        AROS_LHA( unsigned int, mask, D1),
+                        AROS_LHA( unsigned int, val, D2),
+
+/*  LOCATION */
+                        struct GPIOBase *, GPIOBase, 8, Gpio)
+/*  FUNCTION
+        Change bits in a register of the BCM2712's own GPIO bank 0 (GIO),
+        the bank that carries WL_ON, BT_ON and the power button.
+
+    INPUTS
+        reg - Register offset, such as GPIO_GIO_DATA or GPIO_GIO_IODIR.
+        mask - Bits to change.
+        val - New values for those bits.
+
+    RESULT
+        The register value before the change. 0 if the SoC is not a BCM2712
+        or reg is not a register of the bank.
+
+    NOTES
+        Drivers sharing the bank must change it through this call: the
+        read-modify-write is locked against other CPUs and interrupts.
+        A mask of 0 just reads the register. Any context.
+
+    SEE ALSO
+        GPIOPinctrlModify()
+
+*****************************************************************************/
+{
+    AROS_LIBFUNC_INIT
+
+    return soc_modify(GPIOBase, BCM2712_GIO0_OFFSET, BCM2712_GIO0_SIZE,
+                      reg, mask, val);
+
+    AROS_LIBFUNC_EXIT
+}
+
+/*****************************************************************************
+
+    NAME */
+        AROS_LH3(unsigned int, GPIOPinctrlModify,
+
+/*  SYNOPSIS */
+                        AROS_LHA( unsigned int, reg, D0),
+                        AROS_LHA( unsigned int, mask, D1),
+                        AROS_LHA( unsigned int, val, D2),
+
+/*  LOCATION */
+                        struct GPIOBase *, GPIOBase, 9, Gpio)
+/*  FUNCTION
+        Change bits in a register of the BCM2712's pin controller for the
+        GIO pins: function select and pull.
+
+    INPUTS
+        reg - Register offset. The layout differs between C0 and D0
+              steppings; the caller knows which one it runs on.
+        mask - Bits to change.
+        val - New values for those bits.
+
+    RESULT
+        The register value before the change. 0 if the SoC is not a BCM2712
+        or reg is out of range.
+
+    NOTES
+        Locked like GPIOGIOModify(), with the same lock. Any context.
+
+    SEE ALSO
+        GPIOGIOModify()
+
+*****************************************************************************/
+{
+    AROS_LIBFUNC_INIT
+
+    return soc_modify(GPIOBase, BCM2712_PINCTRL_OFFSET, BCM2712_PINCTRL_SIZE,
+                      reg, mask, val);
 
     AROS_LIBFUNC_EXIT
 }
