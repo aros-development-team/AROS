@@ -1,7 +1,7 @@
 
 include $(SRCDIR)/config/aros.cfg
 
-#MM- kernel-sdio-bcm2708 : kernel-openfirmware-includes
+#MM- kernel-sdio-bcm2708 : kernel-openfirmware-includes kernel-gpio-bcm2708-includes
 
 %build_module mmake=kernel-sdio-bcm2708 	\
   modname=sdio modtype=resource		\

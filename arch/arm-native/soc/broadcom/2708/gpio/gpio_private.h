@@ -26,10 +26,17 @@ struct GPIOBase {
     ULONG                       gpio_IntMask;       /* pins with a handler */
     struct Interrupt           *gpio_Handlers[GPIO_INT_PINS];
     spinlock_t                  gpio_IntLock;       /* handlers vs. the ISR on another CPU */
+    spinlock_t                  gpio_SocLock;       /* BCM2712 GIO and pin controller */
 };
 
 #define ARM_PERIIOBASE GPIOBase->gpio_periiobase
 #include <hardware/bcm2708.h>
+
+/* BCM2712 SoC GPIO, offsets from the peripheral base */
+#define BCM2712_GIO0_OFFSET     0x1508500
+#define BCM2712_GIO0_SIZE       0x20
+#define BCM2712_PINCTRL_OFFSET  0x1504100
+#define BCM2712_PINCTRL_SIZE    0x40
 
 /* RP1 (Raspberry Pi 5) GPIO bank 0, offsets in BAR1 */
 #define RP1_IO_BANK0            0x0D0000
