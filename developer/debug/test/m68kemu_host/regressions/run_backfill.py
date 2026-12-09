@@ -30,7 +30,7 @@ def prepare(root, output):
         (native / 'graphics/gfx.h', r'BMA_DEPTH'),
         (native / 'graphics/modeid.h', r'INVALID_ID'),
         (native / 'graphics/text.h', r'FS_NORMAL|FP[BF]_(ROMFONT|DESIGNED)'),
-        (emu / 'm68kemu_offsets.h', r'M68K_(NW|NS|SCR)_\w+|M68K_SIZEOF_SCREEN'),
+        (emu / 'm68kemu_offsets.h', r'M68K_(NW|NS|SCR)_\w+|M68K_SIZEOF_(SCREEN|RASTPORT)'),
         (emu / 'm68kemu_intern.h', r'M68KEMU_HANDLE_BASE'),
         (emu / 'm68kemu_shadow.h', r'M68K_SHADOW_SCREEN'),
     ):

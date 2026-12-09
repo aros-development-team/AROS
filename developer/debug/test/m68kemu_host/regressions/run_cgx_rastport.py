@@ -53,6 +53,14 @@ def run(args, output):
     definitions = '\n'.join(path.read_text(encoding='latin1') for path in headers)
     macros = [re.search(r'^[ 	]*#define[ 	]+' + name + r'\b.*$', definitions, re.M)[0]
               for name in constants]
+    # A tree from before the resolver copied RastPort fields in has none of these.
+    optional = '\n'.join((definitions, (rom / 'm68kemu_offsets.h').read_text(),
+                          thunks.read_text()))
+    for name in ('M68KEMU_RP_SEEN_SIZE', 'M68KEMU_RP_SEEN_MAX', 'M68K_SIZEOF_RASTPORT',
+                 'SHADOW_NATIVE_RP', 'M68K_RP_FLAGS_PUBLIC'):
+        match = re.search(r'^[ 	]*#define[ 	]+' + name + r'\b.*$', optional, re.M)
+        if match:
+            macros.append(match[0])
     support = [(intern, name) for name in ('m68k_in_mem', 'm68k_read16',
                                            'm68k_read32', 'm68k_to_host_or_shadow')]
     functions = [extract_function(path, name) for path, name in support]
@@ -60,8 +68,9 @@ def run(args, output):
         text = thunks.read_text()
         functions.append(re.search(r'^#define SHADOW_OWNRP .*$', text, re.M)[0])
         functions.append(re.search(r'^struct M68KOwnRP \{.*?\};$', text, re.M)[0])
+        fields = ['rp_seen', 'rp_fields_in'] if 'rp_fields_in(' in text else []
         functions += [extract_function(thunks, name)
-                      for name in ('own_rp_in', 'resolve_rp', 'cgx_rastport_in')]
+                      for name in fields + ['own_rp_in', 'resolve_rp', 'cgx_rastport_in']]
     entries = []
     for lvo in LVOS:
         path, name = (thunks, manual[lvo]) if lvo in manual else (generated, fallback[lvo])

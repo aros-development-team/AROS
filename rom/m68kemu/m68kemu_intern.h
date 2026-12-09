@@ -154,6 +154,11 @@ struct M68KGuestSeg
     BPTR   native;      /* DOS seglist retained for RunCommand() and AddSegment() */
 };
 
+/* The 68k RastPort bytes from Mask (24) to TxSpacing (64) as the bridge
+   last saw or wrote them, see rp_fields_in() */
+#define M68KEMU_RP_SEEN_SIZE 42
+#define M68KEMU_RP_SEEN_MAX  16
+
 /* A pen the program obtained and has not released, see pen_obtained() */
 #define M68KEMU_MAX_PENS 256
 struct M68KPen
@@ -176,6 +181,13 @@ struct M68KEmuContext
     ULONG   pch_stub;           /* 68k routine feeding characters to a hook */
     ULONG   fmt_stub;           /* 68k routine feeding characters to a PutChProc */
     UWORD   num_own_rps;        /* live SHADOW_OWNRP twins in shadow_map[] */
+    struct                      /* rp_seen(): window and screen RastPorts */
+    {
+        ULONG   mrp;
+        APTR    rp;
+        UBYTE   seen[M68KEMU_RP_SEEN_SIZE];
+    } rp_seen[M68KEMU_RP_SEEN_MAX];
+    UBYTE   rp_seen_next;
 
     ULONG   entry_point;
     ULONG   trace_exc;

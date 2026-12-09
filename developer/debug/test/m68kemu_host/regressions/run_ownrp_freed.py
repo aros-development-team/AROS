@@ -60,6 +60,13 @@ def prepare(root, output):
         definitions(offsets_text, ('M68KEMU_HEAP_HDR', 'M68KEMU_HEAP_MIN_SPLIT')) +
         definitions(thunks_text, ('SHADOW_OWNRP',))
     )
+    # A tree from before the resolver copied RastPort fields in has none of these.
+    optional = '\n'.join((header_text, offsets_text, thunks_text))
+    for name in ('M68KEMU_RP_SEEN_SIZE', 'M68KEMU_RP_SEEN_MAX', 'M68K_SIZEOF_RASTPORT',
+                 'SHADOW_NATIVE_RP', 'M68K_RP_FLAGS_PUBLIC'):
+        match = re.search(r'^[ \t]*#define[ \t]+' + name + r'[ \t]+([^\n]+)', optional, re.M)
+        if match:
+            constants += f'#define {name} {match[1]}\n'
     (output / 'constants.inc').write_text(constants)
 
     m = re.search(r'(?m)^struct M68KOwnRP\s*\{[^}]+\};', thunks_text)
@@ -70,6 +77,9 @@ def prepare(root, output):
     prod = ownrp_struct
     prod += function(thunks, 'shadow_register')
     prod += function(thunks, 'shadow_lookup')
+    if 'rp_fields_in(' in thunks_text:
+        prod += function(thunks, 'rp_seen')
+        prod += function(thunks, 'rp_fields_in')
     prod += function(thunks, 'own_rp_in')
     prod += function(thunks, 'resolve_rp')
     for fn in ('own_rp_free', 'm68k_own_rps_freed', 'm68k_own_rps_cleanup'):
