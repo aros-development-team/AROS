@@ -105,6 +105,8 @@ struct socket {
 		struct	newselitem *sb_sel;  /* tasks blocked in WaitSelect() on this buffer */
 		short	sb_flags;	     /* flags, see below */
 		struct timeval sb_timeo;     /* timeout for read/write */
+		struct	mbuf *sb_mbtail;     /* the last mbuf of the last record */
+		struct	mbuf *sb_lastrecord; /* first mbuf of the last record */
 	} so_rcv, so_snd;
 #if defined(__mc68000__)
 #define	SB_MAX		(64*1024)	/* max chars in sockbuf (m68k) */

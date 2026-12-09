@@ -109,7 +109,7 @@
 #include <proto/miami.h>
 #include <proto/socket.h>
 
-const TEXT version[] = "$VER: ifconfig 5.0 (04.12.2005)";
+const TEXT version[] = "$VER: ifconfig 5.1 (09.12.2026)";
 
 struct	ifreq		ifr, ridreq;
 struct	ifaliasreq	addreq __attribute__((aligned(4)));
@@ -424,14 +424,14 @@ main(argc, argv)
 			if (errno == EADDRNOTAVAIL && (doalias >= 0)) {
 				/* means no previous address for interface */
 			} else
-				warn("SIOCDIFADDR");
+				err(1, "SIOCDIFADDR");
 		}
 	}
 	if (newaddr > 0) {
 		CopyMem(name, afp->af_addreq, sizeof (ifr.ifr_name));
 		afp->af_addreq[sizeof(ifr.ifr_name) - 1] = '\0';
 		if (IoctlSocket(s, afp->af_aifaddr, afp->af_addreq) < 0)
-			warn("SIOCAIFADDR");
+			err(1, "SIOCAIFADDR");
 	}
 	if (reset_if_flags && IoctlSocket(s, SIOCSIFFLAGS, (caddr_t)&ifr) < 0)
 		err(1, "SIOCSIFFLAGS");
@@ -709,7 +709,7 @@ setifmetric(val, d)
 	ifr.ifr_name[sizeof(ifr.ifr_name) - 1] = '\0';
 	ifr.ifr_metric = atoi(val);
 	if (IoctlSocket(s, SIOCSIFMETRIC, (caddr_t)&ifr) < 0)
-		warn("SIOCSIFMETRIC");
+		err(1, "SIOCSIFMETRIC");
 }
 
 void
@@ -721,7 +721,7 @@ setifmtu(val, d)
 	ifr.ifr_name[sizeof(ifr.ifr_name) - 1] = '\0';
 	ifr.ifr_mtu = atoi(val);
 	if (IoctlSocket(s, SIOCSIFMTU, (caddr_t)&ifr) < 0)
-		warn("SIOCSIFMTU");
+		err(1, "SIOCSIFMTU");
 }
 #ifdef ENABLE_MEDIA_IOCTL
 void

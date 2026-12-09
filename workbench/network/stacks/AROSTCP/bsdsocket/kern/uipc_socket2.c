@@ -638,19 +638,27 @@ struct mbuf *m;
 
     if(m == 0)
         return;
-    if(n = sb->sb_mb) {
-        while(n->m_nextpkt)
-            n = n->m_nextpkt;
-        do {
+    SBLASTRECORDCHK(sb, "sbappend 1");
+    SBLASTMBUFCHK(sb, "sbappend 1");
+    /* the end of the last record, kept: the queue is not walked for it */
+    if(n = sb->sb_lastrecord) {
 #ifdef USE_M_EOR
+        do {
             if(n->m_flags & M_EOR) {
                 sbappendrecord(sb, m); /* XXXXXX!!!! */
                 return;
             }
-#endif
         } while(n->m_next && (n = n->m_next));
+#else
+        n = sb->sb_mbtail;
+#endif
     }
     sbcompress(sb, m, n);
+    /* into an empty buffer: what is there now is its one record */
+    if(sb->sb_lastrecord == 0)
+        sb->sb_lastrecord = sb->sb_mb;
+    SBLASTRECORDCHK(sb, "sbappend 2");
+    SBLASTMBUFCHK(sb, "sbappend 2");
 }
 
 #ifdef SOCKBUF_DEBUG
@@ -675,6 +683,38 @@ register struct sockbuf *sb;
         panic("sbcheck");
     }
 }
+
+/* sb_lastrecord is the last record a walk of the queue finds. */
+void
+sblastrecordchk(sb, where)
+struct sockbuf *sb;
+const char *where;
+{
+    register struct mbuf *m = sb->sb_mb;
+
+    while(m && m->m_nextpkt)
+        m = m->m_nextpkt;
+    if(m != sb->sb_lastrecord)
+        panic("sblastrecordchk from %s: sb_mb %p sb_lastrecord %p last %p\n",
+              where, sb->sb_mb, sb->sb_lastrecord, m);
+}
+
+/* sb_mbtail is the last mbuf of that record. */
+void
+sblastmbufchk(sb, where)
+struct sockbuf *sb;
+const char *where;
+{
+    register struct mbuf *m = sb->sb_mb;
+
+    while(m && m->m_nextpkt)
+        m = m->m_nextpkt;
+    while(m && m->m_next)
+        m = m->m_next;
+    if(m != sb->sb_mbtail)
+        panic("sblastmbufchk from %s: sb_mb %p sb_mbtail %p last %p\n",
+              where, sb->sb_mb, sb->sb_mbtail, m);
+}
 #endif
 
 /*
@@ -690,18 +730,18 @@ register struct mbuf *m0;
 
     if(m0 == 0)
         return;
-    if(m = sb->sb_mb)
-        while(m->m_nextpkt)
-            m = m->m_nextpkt;
+    SBLASTRECORDCHK(sb, "sbappendrecord 1");
     /*
-     * Put the first mbuf on the queue.
+     * Put the first mbuf on the queue, after the last record.
      * Note this permits zero length records.
      */
     sballoc(sb, m0);
-    if(m)
+    if(m = sb->sb_lastrecord)
         m->m_nextpkt = m0;
     else
         sb->sb_mb = m0;
+    sb->sb_lastrecord = m0;
+    sb->sb_mbtail = m0;
     m = m0->m_next;
     m0->m_next = 0;
 #ifdef USE_M_EOR
@@ -711,6 +751,8 @@ register struct mbuf *m0;
     }
 #endif
     sbcompress(sb, m, m0);
+    SBLASTRECORDCHK(sb, "sbappendrecord 2");
+    SBLASTMBUFCHK(sb, "sbappendrecord 2");
 }
 
 /*
@@ -725,9 +767,12 @@ register struct mbuf *m0;
 {
     register struct mbuf *m;
     register struct mbuf **mp;
+    struct mbuf *tail;
+    int last;
 
     if(m0 == 0)
         return;
+    SBLASTRECORDCHK(sb, "sbinsertoob 1");
     for(mp = &sb->sb_mb; m = *mp; mp = &((*mp)->m_nextpkt)) {
 again:
         switch(m->m_type) {
@@ -747,6 +792,17 @@ again:
      */
     sballoc(sb, m0);
     m0->m_nextpkt = *mp;
+    /*
+     * After every record there is, it is the new last one. Before one,
+     * the buffer's last mbuf stays what it is, whatever sbcompress()
+     * links into this record.
+     */
+    last = (*mp == 0);
+    tail = sb->sb_mbtail;
+    if(last) {
+        sb->sb_lastrecord = m0;
+        sb->sb_mbtail = m0;
+    }
     *mp = m0;
     m = m0->m_next;
     m0->m_next = 0;
@@ -757,6 +813,10 @@ again:
     }
 #endif
     sbcompress(sb, m, m0);
+    if(!last)
+        sb->sb_mbtail = tail;
+    SBLASTRECORDCHK(sb, "sbinsertoob 2");
+    SBLASTMBUFCHK(sb, "sbinsertoob 2");
 }
 
 /*
@@ -797,14 +857,19 @@ struct mbuf *m0, *control;
     else
         control = m0;
     m->m_next = control;
-    for(n = m; n; n = n->m_next)
+    SBLASTRECORDCHK(sb, "sbappendaddr 1");
+    for(n = m; n->m_next; n = n->m_next)
         sballoc(sb, n);
-    if(n = sb->sb_mb) {
-        while(n->m_nextpkt)
-            n = n->m_nextpkt;
-        n->m_nextpkt = m;
-    } else
+    sballoc(sb, n);
+    /* a new last record, n its last mbuf */
+    if(sb->sb_lastrecord)
+        sb->sb_lastrecord->m_nextpkt = m;
+    else
         sb->sb_mb = m;
+    sb->sb_lastrecord = m;
+    sb->sb_mbtail = n;
+    SBLASTRECORDCHK(sb, "sbappendaddr 2");
+    SBLASTMBUFCHK(sb, "sbappendaddr 2");
     return (1);
 }
 
@@ -829,14 +894,19 @@ struct mbuf *control, *m0;
     if(space > sbspace(sb))
         return (0);
     n->m_next = m0;			/* concatenate data to control */
-    for(m = control; m; m = m->m_next)
+    SBLASTRECORDCHK(sb, "sbappendcontrol 1");
+    for(m = control; m->m_next; m = m->m_next)
         sballoc(sb, m);
-    if(n = sb->sb_mb) {
-        while(n->m_nextpkt)
-            n = n->m_nextpkt;
-        n->m_nextpkt = control;
-    } else
+    sballoc(sb, m);
+    /* a new last record, m its last mbuf */
+    if(sb->sb_lastrecord)
+        sb->sb_lastrecord->m_nextpkt = control;
+    else
         sb->sb_mb = control;
+    sb->sb_lastrecord = control;
+    sb->sb_mbtail = m;
+    SBLASTRECORDCHK(sb, "sbappendcontrol 2");
+    SBLASTMBUFCHK(sb, "sbappendcontrol 2");
     return (1);
 }
 
@@ -908,6 +978,9 @@ sbcreatetimestamp(struct socket *so)
  * Compress mbuf chain m into the socket
  * buffer sb following mbuf n.  If n
  * is null, the buffer is presumed empty.
+ * The last mbuf linked becomes sb_mbtail: n is the end of the buffer's
+ * last record for every caller but sbinsertoob(), which puts sb_mbtail
+ * back when the record it filled is not the last.
  */
 void
 sbcompress(sb, m, n)
@@ -951,6 +1024,7 @@ register struct mbuf *m, *n;
             n->m_next = m;
         else
             sb->sb_mb = m;
+        sb->sb_mbtail = m;
         sballoc(sb, m);
         n = m;
 #ifdef USE_M_EOR
@@ -1027,6 +1101,18 @@ register int len;
         m->m_nextpkt = next;
     } else
         sb->sb_mb = next;
+    /*
+     * Nothing left: no last record or mbuf either. Part of the last
+     * record dropped: what is left of it is where that record begins.
+     */
+    m = sb->sb_mb;
+    if(m == 0) {
+        sb->sb_mbtail = 0;
+        sb->sb_lastrecord = 0;
+    } else if(m->m_nextpkt == 0)
+        sb->sb_lastrecord = m;
+    SBLASTRECORDCHK(sb, "sbdrop");
+    SBLASTMBUFCHK(sb, "sbdrop");
 }
 
 /*
@@ -1047,4 +1133,7 @@ register struct sockbuf *sb;
             MFREE(m, mn);
         } while(m = mn);
     }
+    SB_EMPTY_FIXUP(sb);
+    SBLASTRECORDCHK(sb, "sbdroprecord");
+    SBLASTMBUFCHK(sb, "sbdroprecord");
 }

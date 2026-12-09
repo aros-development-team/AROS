@@ -335,8 +335,7 @@ syncache_respond(struct syncache *sc)
     int optlen, tlen, win;
 
     /* MSS option: what the family's MTU towards the peer leaves behind its
-     * header and TCP's (RFC 6691). (IPv4 gives the MTU of its default MSS,
-     * whatever the route: inf_mtu.) */
+     * header and TCP's (RFC 6691): inf_mtu. */
     opt[0] = TCPOPT_MAXSEG;
     opt[1] = TCPOLEN_MAXSEG;
     {

@@ -133,7 +133,15 @@ tcp_input_defaults(void)
  * buffer doubles, up to tcp_autorcvbuf_max, while the cluster pool has
  * room (tcp_autobuf_grow()). The window the next ACK advertises takes the
  * new space.
+ *
+ * The period is never shorter than TCP_AUTORCVBUF_MINPERIOD milliseconds.
+ * tcp_ms() counts whole milliseconds, so a period must span two of its
+ * ticks to hold one full millisecond of arrivals; with half an RTT below
+ * that (a local network, the loopback) every segment would end a period of
+ * its own, and no period would ever hold more than that one segment.
  */
+#define TCP_AUTORCVBUF_MINPERIOD	2
+
 static void
 tcp_autorcvbuf(struct tcpcb *tp, struct socket *so, int len)
 {
@@ -147,7 +155,8 @@ tcp_autorcvbuf(struct tcpcb *tp, struct socket *so, int len)
         tp->t_rfbuf_cnt = 0;
     }
     tp->t_rfbuf_cnt += len;
-    if(now - tp->t_rfbuf_ts < (u_int32_t)(tp->t_srtt >> TCP_RTT_SHIFT) / 2)
+    if(now - tp->t_rfbuf_ts < MAX((u_int32_t)(tp->t_srtt >> TCP_RTT_SHIFT) / 2,
+                                  TCP_AUTORCVBUF_MINPERIOD))
         return;
     if(tp->t_rfbuf_cnt > so->so_rcv.sb_hiwat / 8 * 3 &&
             so->so_rcv.sb_hiwat < tcp_autorcvbuf_max)

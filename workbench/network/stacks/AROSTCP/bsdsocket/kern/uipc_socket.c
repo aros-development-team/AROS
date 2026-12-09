@@ -881,12 +881,22 @@ dontblock:
             controlp = &(*controlp)->m_next;
     }
     if(m) {
-        if((flags & MSG_PEEK) == 0)
+        if((flags & MSG_PEEK) == 0) {
             m->m_nextpkt = nextrecord;
+            /* the record begins here now: so does the last one, if it is */
+            if(nextrecord == 0)
+                so->so_rcv.sb_lastrecord = m;
+        }
         type = m->m_type;
         if(type == MT_OOBDATA)
             flags |= MSG_OOB;
+    } else if((flags & MSG_PEEK) == 0) {
+        /* the address and control were all of the record */
+        so->so_rcv.sb_mb = nextrecord;
+        SB_EMPTY_FIXUP(&so->so_rcv);
     }
+    SBLASTRECORDCHK(&so->so_rcv, "soreceive 1");
+    SBLASTMBUFCHK(&so->so_rcv, "soreceive 1");
     moff = 0;
     offset = 0;
     while(m &&  uio->uio_resid > 0 &&  error == 0) {
@@ -943,8 +953,22 @@ dontblock:
                     MFREE(m, so->so_rcv.sb_mb);
                     m = so->so_rcv.sb_mb;
                 }
-                if(m)
+                /*
+                 * The buffer is kept whole here, with what it holds of
+                 * its last record and mbuf: the stack appends to it as
+                 * soon as this task lets it in (the copy above, the wait
+                 * below).
+                 */
+                if(m) {
                     m->m_nextpkt = nextrecord;
+                    if(nextrecord == 0)
+                        so->so_rcv.sb_lastrecord = m;
+                } else {
+                    so->so_rcv.sb_mb = nextrecord;
+                    SB_EMPTY_FIXUP(&so->so_rcv);
+                }
+                SBLASTRECORDCHK(&so->so_rcv, "soreceive 2");
+                SBLASTMBUFCHK(&so->so_rcv, "soreceive 2");
             }
         } else {
             if(flags & MSG_PEEK)
@@ -996,9 +1020,12 @@ dontblock:
         }
     }
     if((flags & MSG_PEEK) == 0) {
-        if(m == 0)
+        if(m == 0) {
             so->so_rcv.sb_mb = nextrecord;
-        else if(pr->pr_flags & PR_ATOMIC) {
+            SB_EMPTY_FIXUP(&so->so_rcv);
+            SBLASTRECORDCHK(&so->so_rcv, "soreceive 3");
+            SBLASTMBUFCHK(&so->so_rcv, "soreceive 3");
+        } else if(pr->pr_flags & PR_ATOMIC) {
             flags |= MSG_TRUNC;
             (void) sbdroprecord(&so->so_rcv);
         }

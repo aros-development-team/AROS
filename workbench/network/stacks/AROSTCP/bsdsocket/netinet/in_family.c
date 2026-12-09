@@ -277,14 +277,35 @@ in_acceptok(const void *src, u_int lport)
 }
 
 /*
- * The MTU assumed when answering a connection request: IPv4 has always
- * answered with its default MSS, whatever the route; so the MTU that
- * gives it.
+ * The MTU towards faddr, for the MSS a connection request is answered
+ * with (RFC 6691): the path MTU of the route, else the MTU of the route's
+ * interface, as a connection this side opens announces it (tcp_mssopt()).
+ * Without a route, what gives the default MSS. Answered with the default
+ * whatever the route, a peer on a link of a larger MTU - a jumbo network,
+ * the loopback - sent segments of 1460 bytes over it, while this side sent
+ * it full-sized ones.
  */
 static u_int32_t
 in_synmtu(const void *faddr, const struct ifnet *zone)
 {
-    return (tcp_mssdflt + sizeof(struct ip) + sizeof(struct tcphdr));
+    struct sockaddr_in dst;
+    struct rtentry *rt;
+    u_int32_t mtu;
+
+    bzero(&dst, sizeof(dst));
+    dst.sin_family = AF_INET;
+    dst.sin_len    = sizeof(dst);
+    dst.sin_addr   = *(const struct in_addr *)faddr;
+    rt = rtalloc1((struct sockaddr *)&dst, 0);
+    if(rt != NULL && rt->rt_rmx.rmx_mtu)
+        mtu = rt->rt_rmx.rmx_mtu;
+    else if(rt != NULL)
+        mtu = rt->rt_ifp->if_mtu;
+    else
+        mtu = tcp_mssdflt + sizeof(struct ip) + sizeof(struct tcphdr);
+    if(rt != NULL)
+        rtfree(rt);
+    return (mtu);
 }
 
 /*

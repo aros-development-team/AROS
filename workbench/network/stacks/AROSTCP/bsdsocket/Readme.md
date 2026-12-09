@@ -192,11 +192,20 @@ the stack aborts cleanly instead of running with no mbufs.
 > allocation and fail the operation with `ENOBUFS` rather than dereferencing `NULL` under memory
 > pressure. This invariant must be maintained by new code.
 
-**Socket buffers** default to 128 KB for TCP (`tcp_sendspace`/`tcp_recvspace`; 16 KB on m68k) and
+**Socket buffers** keep their last record and the last mbuf of it (`sb_lastrecord`, `sb_mbtail`, as
+FreeBSD's), so that appending costs the same whatever the buffer holds: `sbappend()` once walked
+the whole queue for its end, and a receive buffer twice the size took twice as long for every
+segment. Each routine of `uipc_socket2.c` that adds or removes data keeps the two, and so does
+`soreceive()`, which takes mbufs off the queue itself (`SB_EMPTY_FIXUP()`). A stack built with
+`SOCKBUF_DEBUG` checks them against a walk of the queue at each of those places.
+
+They default to 128 KB for TCP (`tcp_sendspace`/`tcp_recvspace`; 16 KB on m68k) and
 grow as a connection needs them, as in FreeBSD, unless the application sized them with `SO_SNDBUF`/
 `SO_RCVBUF` (`SB_AUTOSIZE`, inherited by accepted sockets): the send buffer by 16 KB when it is 7/8
 full, the windows would take all of it and the peer's window is larger (`tcp_output()`); the
-receive buffer doubles when more than 3/8 of it arrives in order in half an RTT (`tcp_input()`),
+receive buffer doubles when more than 3/8 of it arrives in order in half an RTT, and never in less
+than 2 ms: the clock counts whole milliseconds, so on a local network or the loopback a shorter
+period ended with every segment and the buffer never grew (`tcp_input()`),
 and the window scale asked for at the handshake covers the ceiling (`tcp_rscale()`; with autosizing
 off, what the buffer alone needs). `SO_SNDBUF`/`SO_RCVBUF` stay bounded by `sb_max` (512 KB, 64 KB
 on m68k); autosizing has its own bound, its ceilings, `net.inet.tcp.sendbuf_max` and `recvbuf_max`
@@ -1104,7 +1113,16 @@ locals before summing rather than reading them through a `u_int16_t *` taken fro
 
 - **Routing** uses the classic BSD radix tree (`radix.c`) with `route.c` (`rtalloc`/`rtrequest`/
   `rtfree` reference counting) and the `PF_ROUTE` socket interface (`rtsock.c`).
-- **Interfaces** are managed in `if.c`; `if_loop.c` provides the loopback `lo0`.
+- **Interfaces** are managed in `if.c`; `if_loop.c` provides the loopback `lo0`. Its MTU follows the
+  memory free when the stack starts: 16384, as on the BSDs, with 16 MB or more free (the amount TCP's
+  buffer autosizing asks for), else 1536, where a segment fits one cluster. `SIOCSIFMTU` sets it
+  from 1280 up to that value.
+- **The MSS a connection request is answered with** is what the MTU of the route to the peer leaves
+  behind the headers (RFC 6691), for IPv4 as for IPv6 and as a connection this side opens announces
+  it (`in_synmtu()`, `tcp_mssopt()`). IPv4 once answered with its default (1460) whatever the
+  route: on a link of a larger MTU - a jumbo network, the loopback - the peer then sent 1460-byte
+  segments while this side sent full-sized ones, and with the two ends apart like that the reader's
+  window updates, timed by its own segment size, no longer released the writer's last short segment.
 - **Link layer** is SANA-II. `if_sana.c` binds each configured interface to a SANA-II device
   (`OpenDevice`, `S2_DEVICEQUERY`/`S2_GETSTATIONADDRESS`, buffer-management callbacks), maps
   SANA-II wire types to RFC 1573 interface types, and drives TX/RX. The interface MTU is taken from
