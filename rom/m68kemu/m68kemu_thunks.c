@@ -4679,14 +4679,18 @@ static ULONG open_screen(struct M68KEmuContext *ctx, const struct screen_req *r,
     return ms;
 }
 
-/* intuition -66: CloseScreen(A0=screen) */
+/* intuition -66: CloseScreen(A0=screen) -> BOOL (V36+; 1.x ignores D0) */
 static IPTR thunk_intuition_CloseScreen(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG ms = THUNK_A(0);
     struct Screen *scr = (struct Screen *)shadow_lookup(ctx, ms);
     if (scr)
     {
-        if (ctx->trace_calls) bug("[m68kemu] CloseScreen %08lx\n", (unsigned long)ms);
+        BOOL ok = CloseScreen(scr);
+        if (ctx->trace_calls)
+            bug("[m68kemu] CloseScreen %08lx -> %d\n", (unsigned long)ms, (int)ok);
+        if (!ok)
+            return FALSE;
         if (ctx->plane_screen == scr)
         {
             if (ctx->plane_base)
@@ -4694,10 +4698,10 @@ static IPTR thunk_intuition_CloseScreen(struct M68KEmuContext *ctx, void *cpu)
             ctx->plane_base = 0; ctx->plane_screen = NULL;
         }
         note_screen_in_bases(ctx, ms, FALSE);
-        CloseScreen(scr);
         shadow_destroy(ctx, shadow_find_layout("Screen"), ms);
+        return (IPTR)ok;
     }
-    return 0;
+    return FALSE;
 }
 
 /* ── IntuiText m68k→native translation ── */
