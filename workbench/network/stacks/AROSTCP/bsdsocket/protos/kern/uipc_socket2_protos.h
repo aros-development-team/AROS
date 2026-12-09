@@ -30,7 +30,8 @@ int sbwait(struct sockbuf * sb,
            struct SocketBase * cp);
 
 int sb_lock(struct sockbuf * sb,
-            struct SocketBase * cp);
+            struct SocketBase * cp,
+            int nowait);
 
 void sowakeup(register struct socket * so,
              register struct sockbuf * sb);

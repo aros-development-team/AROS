@@ -100,7 +100,7 @@ LONG __socket(LONG domain, LONG type, LONG protocol, struct SocketBase *libPtr)
         if(nd != NULL) {
             ReleaseSyscallSemaphore(libPtr);
             error = netdemand_load(nd->nd_module);
-            ObtainSyscallSemaphore(libPtr);
+            ReobtainSyscallSemaphore(libPtr);
             error = (error == 0) ? socreate(domain, &so, type, protocol) : EPROTONOSUPPORT;
         }
     }
@@ -734,10 +734,10 @@ LONG sdFind(struct SocketBase *libPtr, LONG *fdp)
 
         if ((ULONG)fd >= libPtr->dTableSize) {
             /* fd hooks of other tasks use this table under syscall_semaphore */
-            ObtainSemaphore(&syscall_semaphore);
+            api_lock();
             if ((ULONG)fd >= libPtr->dTableSize && fd < 0xFFC0)
                 setdtablesize(libPtr, (fd / 64 + 1) * 64);
-            ReleaseSemaphore(&syscall_semaphore);
+            api_unlock();
         }
         if ((ULONG)fd >= libPtr->dTableSize) {
             FD_Free(fd, FD_OWNER_BSDSOCKET);

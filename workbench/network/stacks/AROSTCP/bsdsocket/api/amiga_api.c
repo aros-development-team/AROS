@@ -74,6 +74,10 @@
  *  Semaphore to prevent simultaneous access to library functions.
  */
 struct SignalSemaphore syscall_semaphore = { {0} };
+/* the fence's gate, the calls' lock and its gate (api/amiga_api.h) */
+struct SignalSemaphore syscall_gate = { {0} };
+struct SignalSemaphore api_semaphore = { {0} };
+struct SignalSemaphore api_gate = { {0} };
 
 /*
  *  Protects socketBaseList and the master bases' lib_OpenCnt. Exec only
@@ -966,6 +970,9 @@ BOOL api_init()
     D(bug("[AROSTCP](amiga_api.c) api_init: Created netservices.library base: 0x%p\n", MasterNetServicesBase));
 
     InitSemaphore(&syscall_semaphore);
+    InitSemaphore(&syscall_gate);
+    InitSemaphore(&api_semaphore);
+    InitSemaphore(&api_gate);
     InitSemaphore(&baselist_semaphore);
     dns_cache_init();   /* before any base exists to look names up */
     select_init(); /* initializes data Select() needs */

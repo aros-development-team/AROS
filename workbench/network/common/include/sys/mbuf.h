@@ -72,6 +72,17 @@ extern void mcl_free_routine();
 extern struct mbuf *mfree;
 
 /*
+ * The lock of the mbuf pool: the free lists of mbufs and clusters, the
+ * clusters' reference counts and the pool's statistics. A lock of its own,
+ * and the last one taken: whoever allocates or frees an mbuf need not have
+ * the stack to itself for it, and holds nothing else while it has this.
+ */
+struct SignalSemaphore;
+extern struct SignalSemaphore mb_semaphore;
+#define	MBUF_LOCK()	ObtainSemaphore(&mb_semaphore)
+#define	MBUF_UNLOCK()	ReleaseSemaphore(&mb_semaphore)
+
+/*
  * Mbufs are of a single size, MSIZE, which
  * includes overhead.  An mbuf may add a single "mbuf cluster" of size
  * mbconf.mclbytes (see struct mbconf), which has no additional overhead
@@ -216,7 +227,7 @@ struct mbuf {
  * and internal data.
  */
 #define	MGET(m, canwait, type) { \
-	spl_t ms = splimp(); \
+	MBUF_LOCK(); \
         (m) = mfree; \
 	if (m) { \
 		mfree = (m)->m_next; \
@@ -228,7 +239,7 @@ struct mbuf {
 		(m)->m_flags = 0; \
 	} else \
 		(m) = m_retry((canwait), (type)); \
-	splx(ms); \
+	MBUF_UNLOCK(); \
 }
 
 #define	MGETHDR(m, canwait, type) { \
@@ -249,7 +260,7 @@ struct mbuf {
  */
 
 #define	MCLALLOC(p, canwait) \
-	{ spl_t ms = splimp(); \
+	{ MBUF_LOCK(); \
 	  if (mclfree == 0) \
 		(void)m_clalloc(mbconfig.clusterchunk, (canwait)); \
 	  if ((p) = mclfree) { \
@@ -257,7 +268,7 @@ struct mbuf {
 		mclfree = (p)->mcl.mcl_next; \
 		(p)->mcl.mcl_refcnt = 1; \
 	  } \
-	  splx(ms); \
+	  MBUF_UNLOCK(); \
 	}
 
 #define	MCLGET(m, canwait) \
@@ -271,13 +282,13 @@ struct mbuf {
 	}
 
 #define	MCLFREE(p) \
-	{ spl_t ms = splimp(); \
+	{ MBUF_LOCK(); \
 	  if (--((p)->mcl.mcl_refcnt) == 0) { \
 		(p)->mcl.mcl_next = mclfree; \
 		mclfree = (p); \
 		mbstats.m_clfree++; \
 	  } \
-	  splx(ms); \
+	  MBUF_UNLOCK(); \
 	}
 
 /*
@@ -286,7 +297,7 @@ struct mbuf {
  * Place the successor, if any, in n.
  */
 #define	MFREE(m, n) \
-	{ spl_t ms = splimp(); \
+	{ MBUF_LOCK(); \
 	  mbstats.m_mtypes[(m)->m_type]--; \
 	  if ((m)->m_flags & M_EXT) { \
 /*		if ((m)->m_ext.ext_free) */ \
@@ -297,7 +308,7 @@ struct mbuf {
 	  } \
 	  (n) = (m)->m_next; \
 	  (m)->m_next = mfree; mfree = (m); \
-	  splx(ms); \
+	  MBUF_UNLOCK(); \
 	}
 
 /*

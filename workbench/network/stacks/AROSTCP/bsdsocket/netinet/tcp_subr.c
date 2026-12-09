@@ -434,7 +434,9 @@ u_long max;
     /* max bounds the buffer, as sb_max does SO_SNDBUF/SO_RCVBUF; its mbuf
      * storage (sb_mbmax) may be twice the bytes */
     if(!sbreserve_max(sb, want, 2 * max)) {
+        SOCKBUF_LOCK(sb);
         sb->sb_flags &= ~SB_AUTOSIZE;
+        SOCKBUF_UNLOCK(sb);
         return 0;
     }
     tp->t_autobuf += 2 * (sb->sb_hiwat - old);
