@@ -1,5 +1,8 @@
 /* Host regression test for rom/kernel/tlsf.c.
- * From the repository root, with the include directory from an AROS build:
+ * "make test-kernel-tlsf" (part of "make test-host") builds it as
+ * bin/<host>/gen/host/developer/debug/test/kernel/tlsf/tlsf-realloc and runs
+ * it. By hand, from the repository root, with the include directory from an
+ * AROS build and AddressSanitizer:
  *   d=developer/debug/test/kernel/tlsf
  *   cc -std=gnu11 -O1 -g -fsanitize=address -I"$d/include" \
  *      -idirafter "$AROS_INCLUDE" "$d/realloc.c" -o tlsf-realloc-test

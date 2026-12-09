@@ -1,0 +1,26 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+include $(SRCDIR)/config/aros.cfg
+
+# A host-side test (built and run with the host compiler): part of test-host,
+# not of a regular build. See developer/debug/test/mmakefile.src.
+# realloc.c includes rom/kernel/tlsf.c and runs it on the build host, with
+# stubs for the few Exec and kernel calls it makes. The AROS headers come
+# after the host's, so the host C library wins where both define a name.
+#MM- test-host : test-kernel-tlsf
+#MM- test-host-quick : test-kernel-tlsf-quick
+#MM test-kernel-tlsf : test-kernel-tlsf-build
+#MM test-kernel-tlsf-quick : test-kernel-tlsf-build-quick
+#MM test-kernel-tlsf-build : includes
+
+TLSF_TEST := $(HOSTGENDIR)/$(CURDIR)/tlsf-realloc
+
+%build_prog mmake=test-kernel-tlsf-build \
+    progname=tlsf-realloc files=realloc \
+    objdir="$(HOSTGENDIR)/$(CURDIR)/obj" targetdir="$(HOSTGENDIR)/$(CURDIR)" \
+    cppflags="-I$(SRCDIR)/$(CURDIR)/include -idirafter $(AROS_INCLUDES)" \
+    cflags="$(HOST_CFLAGS) -std=gnu11" compiler=host
+
+test-kernel-tlsf test-kernel-tlsf-quick:
+	$(TLSF_TEST)
+
+%common
