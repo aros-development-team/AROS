@@ -501,6 +501,9 @@ def gen_typed_param(funcname, ctype, arg, rtype, rnum, sname):
         if sname == "RastPort":
             return f"    struct RastPort *arg_{arg} = resolve_rp(ctx, THUNK_A({rnum}));", False
         macro = f"THUNK_A({rnum})" if rtype == "a" else f"THUNK_D({rnum})"
+        if sname == "MsgPort":
+            # the fh_Type port of an Open() handle goes as the native file's
+            return f"    struct MsgPort *arg_{arg} = m68k_port_in(ctx, {macro});", False
         return f"    struct {sname} *arg_{arg} = (struct {sname} *)m68k_to_host_or_shadow(ctx, {macro});", False
     if ctype in ("input_struct", "unsupported"):
         return None, False

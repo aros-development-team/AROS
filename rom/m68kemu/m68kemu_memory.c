@@ -177,6 +177,13 @@ void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
         ctx->files = file->next;
         FreeVec(file);
     }
+    while (ctx->files_closed)
+    {
+        struct M68KFileHandle *file = ctx->files_closed;
+
+        ctx->files_closed = file->next;
+        FreeVec(file);
+    }
     if (ctx->handles) FreeVec(ctx->handles);
     m68k_boopsi_cleanup(ctx);
     m68k_bitmap_cleanup(ctx);

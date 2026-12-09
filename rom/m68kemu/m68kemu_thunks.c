@@ -3844,6 +3844,8 @@ static IPTR thunk_dos_SystemTagList(struct M68KEmuContext *ctx, void *cpu)
         if ((tag == SYS_Input || tag == SYS_Output || tag == SYS_Error ||
              tag == SYS_ScriptInput) && v != SYS_DupStream)
             tags[items].ti_Data = (IPTR)m68k_fh_in(ctx, v, "SystemTagList");
+        if (tag == NP_ConsoleTask && m68k_fh_port(ctx, v))   /* the shell's pr_ConsoleTask */
+            tags[items].ti_Data = (IPTR)m68k_port_in(ctx, v);
         items++;
         p += 8;
     }
@@ -4160,6 +4162,67 @@ static IPTR thunk_dos_FreeDeviceProc_m(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+/* pr_ConsoleTask (which 0) and pr_FileSystemTask (which 1) of this
+   process as native returns them. The native port that went in place of
+   an fh_Type port is that port again, as on native, without reading the
+   native port: its handler may have ended with the file. Any other port
+   is a copy. Each process has its own pair, as its own fields. */
+static IPTR dos_handler_out(struct M68KEmuContext *ctx, int which, struct MsgPort *native)
+{
+    struct M68KTaskState *ts = m68k_ts(ctx);
+
+    if (!native)
+        return 0;
+    if (ts->handler_port[which] && native == ts->handler_native[which])
+        return ts->handler_port[which];
+    return shadow_create_by_name(ctx, "MsgPort", native);
+}
+
+static IPTR dos_handler_set(struct M68KEmuContext *ctx, int which, ULONG port)
+{
+    struct M68KTaskState *ts = m68k_ts(ctx);
+    struct MsgPort *native, *old;
+    IPTR ret;
+
+    /* The value this process already has, given back (often after its
+       file was closed): the native port it stands for stays, as it would
+       on native, even when the file that gave it has ended. Such a port
+       is not given to a new Open() meanwhile (m68k_port_remembered()). */
+    if (port && port == ts->handler_port[which] &&
+        (which ? GetFileSysTask() : GetConsoleTask()) == ts->handler_native[which])
+        return port;
+    native = m68k_port_in(ctx, port);
+    old = which ? SetFileSysTask(native) : SetConsoleTask(native);
+    ret = dos_handler_out(ctx, which, old);
+    ts->handler_port[which] = native && m68k_fh_port(ctx, port) ? port : 0;
+    ts->handler_native[which] = ts->handler_port[which] ? native : NULL;
+    return ret;
+}
+
+/* -510: GetConsoleTask() */
+static IPTR thunk_dos_GetConsoleTask_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    return dos_handler_out(ctx, 0, GetConsoleTask());
+}
+
+/* -516: SetConsoleTask(D1=handler) */
+static IPTR thunk_dos_SetConsoleTask_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    return dos_handler_set(ctx, 0, THUNK_D(1));
+}
+
+/* -522: GetFileSysTask() */
+static IPTR thunk_dos_GetFileSysTask_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    return dos_handler_out(ctx, 1, GetFileSysTask());
+}
+
+/* -528: SetFileSysTask(D1=task) */
+static IPTR thunk_dos_SetFileSysTask_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    return dos_handler_set(ctx, 1, THUNK_D(1));
+}
+
 /* -246: SendPkt(D1=packet, D2=port, D3=replyport) */
 static IPTR thunk_dos_SendPkt(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -4402,6 +4465,10 @@ const struct M68KThunkEntry m68kemu_thunks_dos[] = {
     { 246, thunk_dos_SendPkt },
     { 252, thunk_dos_WaitPkt },
     { 258, thunk_dos_ReplyPkt },
+    { 510, thunk_dos_GetConsoleTask_m },
+    { 516, thunk_dos_SetConsoleTask_m },
+    { 522, thunk_dos_GetFileSysTask_m },
+    { 528, thunk_dos_SetFileSysTask_m },
     { 348, thunk_dos_VFWritef },
     { 354, thunk_dos_VFPrintf },
     {  54, thunk_dos_Input },

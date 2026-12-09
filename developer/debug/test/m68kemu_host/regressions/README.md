@@ -2239,7 +2239,13 @@ Close during I/O. It reuses the guest block as ordinary memory and exercises
 the old packet token again after a later Open, including when that Open
 receives the same BPTR. It also checks SYS_Output for a shell and the
 original program's Input and Output. The child projection fixture checks
-NP_Input.
+NP_Input. Each FileHandle has its own port in `fh_Type`: SetConsoleTask(),
+SetFileSysTask(), ErrorReport(), ReadLink(), AbortPkt() and NP_ConsoleTask of
+SystemTagList() must give native code the port in `fh_Type` of the native
+file, NULL after Close() until a later Open() takes the port, and never make a
+MsgPort copy of program memory. GetConsoleTask(), GetFileSysTask() and the old
+value give that port back without reading the native port, also after the
+handler ended with Close(). A packet sent to another handle's port is refused.
 
 Pass `--source-root /path/to/AROS` to select the source tree. With master the
 first new assertion is the Open result's guest FileHandle address. Use

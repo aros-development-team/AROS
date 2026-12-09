@@ -28,6 +28,7 @@ def run(args, output):
     dos = root / 'compiler/include/dos'
     runtime_text = runtime.read_text()
     has_fh_in = 'BPTR m68k_fh_in(' in runtime_text
+    file_ports = 'struct MsgPort *m68k_port_in(' in runtime_text
 
     constants = (
         (header, ('M68KEMU_HANDLE_BASE', 'M68KEMU_MAX_HANDLES',
@@ -41,7 +42,7 @@ def run(args, output):
                              'NP_CloseError', 'NP_CurrentDir', 'NP_StackSize',
                              'NP_Name', 'NP_Priority', 'NP_HomeDir', 'NP_Cli',
                              'NP_WindowPtr', 'NP_ExitCode', 'NP_ExitData',
-                             'NP_UserData', 'SYS_Dummy', 'SYS_Input',
+                             'NP_UserData', 'NP_ConsoleTask', 'SYS_Dummy', 'SYS_Input',
                              'SYS_Output', 'SYS_Error', 'SYS_ScriptInput',
                              'SYS_CliNumPtr', 'SYS_DupStream')),
         (dos / 'dos.h', ('DOSFALSE', 'DOSTRUE', 'CHANGE_LOCK', 'CHANGE_FH',
@@ -90,6 +91,7 @@ def run(args, output):
     output.mkdir(parents=True, exist_ok=True)
     (output / 'constants.inc').write_text(
         f'#define HAVE_FH_IN {int(has_fh_in)}\n' +
+        f'#define HAVE_FILE_PORTS {int(file_ports)}\n' +
         ''.join(extract_define(path.read_text(encoding='latin1'), name, path.name)
                 .split('/*', 1)[0].rstrip() + '\n'
                 for path, names in constants for name in names))
@@ -110,6 +112,8 @@ def run(args, output):
     if has_fh_in:
         runtime_functions += ('fh_refused_line', 'm68k_fh_in')
     runtime_functions += ('m68k_fh_project', 'm68k_fh_stream', 'm68k_fh_close')
+    if file_ports:
+        runtime_functions += ('m68k_fh_port', 'm68k_port_in')
     (output / 'handles.inc').write_text(''.join(function(runtime, n) for n in runtime_functions))
     (output / 'tags.inc').write_text(
         ''.join(function(tags, n) for n in ('item_ok', 'next_item', 'm68k_next_tag')) +

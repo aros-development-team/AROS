@@ -149,6 +149,8 @@ struct M68KTaskState {
     BPTR home_borrowed;
     BPTR curdir_put;
     BOOL process;
+    ULONG handler_port[2];             /* create_proc() and child_entry() copy the pair */
+    struct MsgPort *handler_native[2];
 };
 
 struct WBArg {

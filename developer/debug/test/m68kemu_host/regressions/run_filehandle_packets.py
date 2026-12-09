@@ -27,11 +27,12 @@ def run(args, output):
     utility = root / 'compiler/include/utility/tagitem.h'
     dos = root / 'compiler/include/dos'
     projected = 'ULONG m68k_fh_project(' in runtime.read_text()
+    file_ports = 'struct MsgPort *m68k_port_in(' in runtime.read_text()
     constants = (
         (header, ('M68KEMU_HANDLE_BASE', 'M68KEMU_MAX_HANDLES', 'M68KEMU_LOCK_OWNED', 'M68KEMU_LOCK_BORROWED', 'M68KEMU_HEAP_BASE')),
         (tasks, ('LN_TYPE', 'MP_FLAGS', 'MP_SIGBIT', 'MP_SIGTASK', 'MP_LIST')),
         (utility, ('TAG_DONE', 'TAG_IGNORE', 'TAG_MORE', 'TAG_SKIP', 'TAG_USER')),
-        (dos / 'dostags.h', ('NP_Dummy', 'NP_CurrentDir', 'SYS_Dummy', 'SYS_Input',
+        (dos / 'dostags.h', ('NP_Dummy', 'NP_CurrentDir', 'NP_ConsoleTask', 'SYS_Dummy', 'SYS_Input',
                              'SYS_Output', 'SYS_Error', 'SYS_ScriptInput', 'SYS_CliNumPtr',
                              'SYS_DupStream')),
         (dos / 'dos.h', ('DOSFALSE', 'DOSTRUE', 'ERROR_ACTION_NOT_KNOWN',
@@ -52,9 +53,22 @@ def run(args, output):
         'exec': (thunks, {366: 'PutMsg_m', 372: 'GetMsg', 384: 'WaitPort'}),
         'dos': (thunks, {30: 'Open', 36: 'Close', 42: 'Read', 48: 'Write',
                          54: 'Input', 60: 'Output', 66: 'Seek', 606: 'SystemTagList'}),
-        'dos_gen': (generated, {216: 'IsInteractive', 456: 'SetFileSize'}),
+        'dos_gen': (generated, {216: 'IsInteractive', 264: 'AbortPkt', 438: 'ReadLink',
+                                456: 'SetFileSize'}),
     }
     api = []
+    # A manual thunk installed in the dos table takes the vector from the
+    # generated one; the test calls either by the plain name.
+    manual_body = thunks.read_text().split('m68kemu_thunks_dos[] = {', 1)[1].split('};', 1)[0]
+    if 'static IPTR dos_handler_out(' in thunks.read_text():
+        api += [function(thunks, 'dos_handler_out'), function(thunks, 'dos_handler_set')]
+    for offset, name in ((480, 'ErrorReport'), (510, 'GetConsoleTask'), (516, 'SetConsoleTask'),
+                         (522, 'GetFileSysTask'), (528, 'SetFileSysTask')):
+        if re.search(r'\{\s*' + str(offset) + r'\s*,\s*thunk_dos_' + name + r'_m\s*\}', manual_body):
+            api.append(f'#define thunk_dos_{name} thunk_dos_{name}_m\n' +
+                       function(thunks, f'thunk_dos_{name}_m'))
+        else:
+            entries['dos_gen'][1][offset] = name
     for table, (path, vectors) in entries.items():
         source = path.read_text()
         body = source.split(f'm68kemu_thunks_{table}[] = {{', 1)[1].split('};', 1)[0]
@@ -67,6 +81,7 @@ def run(args, output):
     output.mkdir(parents=True, exist_ok=True)
     (output / 'constants.inc').write_text(
         f'#define HAVE_FILE_PROJECTION {int(projected)}\n' +
+        f'#define HAVE_FILE_PORTS {int(file_ports)}\n' +
         ''.join(extract_define(path.read_text(encoding='latin1'), name, path.name)
                 .split('/*', 1)[0].rstrip() + '\n'
                 for path, names in constants for name in names))
@@ -84,6 +99,8 @@ def run(args, output):
         runtime_functions += ('fh_refused_line', 'm68k_fh_in')
     if projected:
         runtime_functions += ('m68k_fh_project', 'm68k_fh_stream', 'm68k_fh_close')
+    if file_ports:
+        runtime_functions += ('m68k_fh_port', 'm68k_port_in')
     (output / 'handles.inc').write_text(''.join(function(runtime, n) for n in runtime_functions))
     (output / 'tags.inc').write_text(function(shadow, 'm68k_to_native_taglist'))
     task_source = tasks.read_text()

@@ -27,7 +27,7 @@ struct M68KFileHandle { struct M68KFileHandle *next; };
 struct M68KEmuContext {
     struct M68KPen pens[M68KEMU_MAX_PENS];
     ULONG num_pens;
-    struct M68KFileHandle *files;
+    struct M68KFileHandle *files, *files_closed;
     struct M68KTaskState tasks[1], orphan;
     struct List more_tasks, gfx_owned;
     UWORD num_notify;

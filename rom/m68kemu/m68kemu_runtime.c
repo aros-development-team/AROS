@@ -521,44 +521,88 @@ BPTR m68k_fh_in(struct M68KEmuContext *ctx, ULONG v, const char *what)
 }
 
 /* Files returned by Open() have their own mapping. Locks, seglists, and
-   other native objects keep using the opaque BPTR table above. */
+   other native objects keep using the opaque BPTR table above. Each
+   FileHandle has its own port in fh_Type; a closed one leaves its port to
+   the next Open(), so a port value the program kept never names memory
+   the program got back for something else. */
 ULONG m68k_fh_project(struct M68KEmuContext *ctx, BPTR native)
 {
-    struct M68KFileHandle *file;
+    struct M68KFileHandle **link = &ctx->files_closed, *file;
+    ULONG port;
 
-    if (ctx->file_token == ~(ULONG)0 ||
-        !(file = AllocVec(sizeof(*file), MEMF_CLEAR)))
+    if (ctx->file_token == ~(ULONG)0)
+        return 0;
+    /* a closed handle's port that a process still has as its console or
+       file system port stays out of use (see dos_handler_set()) */
+    while ((file = *link) && m68k_port_remembered(ctx, file->port))
+        link = &file->next;
+    if (file)
+        *link = file->next;
+    else if (!(file = AllocVec(sizeof(*file), MEMF_CLEAR)))
         return 0;
     file->guest = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_FILEHANDLE, MEMF_CLEAR);
-    if (file->guest && !ctx->file_port)
-    {
-        ULONG port = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_MSGPORT, MEMF_CLEAR);
-
-        if (port)
-        {
-            /* An idle guest port. PutMsg dispatches it directly. */
-            ctx->mem[port + 8] = NT_MSGPORT;
-            ctx->mem[port + 14] = PA_IGNORE;
-            m68k_write32(ctx, port + 20, port + 24);
-            m68k_write32(ctx, port + 28, port + 20);
-            ctx->file_port = port;
-        }
-    }
-    if (!file->guest || !ctx->file_port)
+    if (file->guest && !file->port)
+        file->port = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_MSGPORT, MEMF_CLEAR);
+    if (!file->guest || !file->port)
     {
         if (file->guest)
             M68KEmu_HeapFree(ctx, file->guest, M68K_SIZEOF_FILEHANDLE);
-        FreeVec(file);
+        file->guest = 0;
+        if (file->port)
+        {
+            file->next = ctx->files_closed;
+            ctx->files_closed = file;
+        }
+        else
+            FreeVec(file);
         return 0;
     }
+    /* An idle guest port. PutMsg dispatches it directly. */
+    port = file->port;
+    memset(ctx->mem + port, 0, M68K_SIZEOF_MSGPORT);
+    ctx->mem[port + 8] = NT_MSGPORT;
+    ctx->mem[port + 14] = PA_IGNORE;
+    m68k_write32(ctx, port + 20, port + 24);
+    m68k_write32(ctx, port + 28, port + 20);
     file->native = native;
+    file->busy = FALSE;
     file->token = ++ctx->file_token;
     m68k_write32(ctx, file->guest + M68K_FH_PORT, IsInteractive(native));
-    m68k_write32(ctx, file->guest + M68K_FH_TYPE, ctx->file_port);
+    m68k_write32(ctx, file->guest + M68K_FH_TYPE, port);
     m68k_write32(ctx, file->guest + M68K_FH_ARG1, file->token);
     file->next = ctx->files;
     ctx->files = file;
     return file->guest >> 2;
+}
+
+/* The record whose fh_Type port is this address: a live Open() handle,
+   or a closed one keeping its port (native BNULL). NULL for any other. */
+struct M68KFileHandle *m68k_fh_port(struct M68KEmuContext *ctx, ULONG port)
+{
+    struct M68KFileHandle *file;
+
+    if (!port)
+        return NULL;
+    for (file = ctx->files; file; file = file->next)
+        if (file->port == port)
+            return file;
+    for (file = ctx->files_closed; file; file = file->next)
+        if (file->port == port)
+            return file;
+    return NULL;
+}
+
+/* A MsgPort the program gives to native code. The port in fh_Type of an
+   Open() handle is in program memory: native gets the port in fh_Type of
+   the native file instead, its handler's. The port of a closed handle
+   is NULL until a later Open() takes it, then that file's port. */
+struct MsgPort *m68k_port_in(struct M68KEmuContext *ctx, ULONG port)
+{
+    struct M68KFileHandle *file = m68k_fh_port(ctx, port);
+
+    if (file)
+        return file->native ? ((struct FileHandle *)BADDR(file->native))->fh_Type : NULL;
+    return (struct MsgPort *)m68k_to_host_or_shadow(ctx, port);
 }
 
 /* Streams borrowed from DOS keep their opaque handles. A stream selected
@@ -604,7 +648,10 @@ BOOL m68k_fh_close(struct M68KEmuContext *ctx, ULONG handle)
         *link = file->next;
         memset(ctx->mem + file->guest, 0, M68K_SIZEOF_FILEHANDLE);
         M68KEmu_HeapFree(ctx, file->guest, M68K_SIZEOF_FILEHANDLE);
-        FreeVec(file);
+        file->native = BNULL;
+        file->guest = file->token = 0;
+        file->next = ctx->files_closed;
+        ctx->files_closed = file;
     }
     for (ULONG i = 0; native && ctx->handles && i < ctx->num_handles; i++)
         if (ctx->handles[i] == native && !ctx->handle_lock[i])

@@ -54,7 +54,7 @@ struct AChain { struct AChain *an_Child; BPTR an_Lock; };
 struct AnchorPath { struct AChain *ap_Base; };
 struct DosList;
 struct DevProc { struct MsgPort *dvp_Port; BPTR dvp_Lock; ULONG dvp_Flags; struct DosList *dvp_DevNode; };
-struct M68KTaskState { BPTR home_borrowed; BPTR curdir_put; BOOL process; };   /* the second is read by the tree that records it */
+struct M68KTaskState { BPTR home_borrowed; BPTR curdir_put; BOOL process; ULONG handler_port[2]; struct MsgPort *handler_native[2]; };   /* the second is read by the tree that records it */
 struct Task { struct Node tc_Node; };
 struct Process { struct Task pr_Task; BPTR pr_CurrentDir; BPTR pr_HomeDir; ULONG pr_Flags; };
 struct TagItem { IPTR ti_Tag; IPTR ti_Data; };

@@ -56,7 +56,7 @@ struct MsgPort { int unused; };
 struct Process { struct Task pr_Task; BPTR pr_CLI; struct MsgPort pr_MsgPort; };
 struct TagItem { Tag ti_Tag; IPTR ti_Data; };
 struct M68KStructLayout { UWORD shadow_type; };
-struct M68KTaskState { BPTR home_borrowed; BOOL process; };
+struct M68KTaskState { BPTR home_borrowed; BOOL process; ULONG handler_port[2]; struct MsgPort *handler_native[2]; };
 struct M68KEmuContext {
     UBYTE *mem;
     BPTR *handles;
@@ -332,8 +332,9 @@ static void m68k_gil_release(struct M68KEmuContext *ctx)
     lock_owner = NULL;
 }
 
-static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task) { (void)ctx; (void)task; return NULL; }
-static struct M68KTaskState child_ts;
+static struct M68KTaskState parent_state, child_ts;
+static struct Task *state_owner;   /* the one task with a task state here: parent_state */
+static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task) { (void)ctx; return task && task == state_owner ? &parent_state : NULL; }
 static struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx) { (void)ctx; return &child_ts; }
 static void m68k_home_done(struct M68KEmuContext *ctx, BPTR foreign) { (void)ctx; (void)foreign; }
 static void m68k_ts_drop(struct M68KEmuContext *ctx) { (void)ctx; ++ts_drops; }
@@ -1630,6 +1631,31 @@ static void test_projected_input(struct M68KEmuContext *ctx)
     ctx->handles = NULL;
 }
 
+/* Native gives a child its creator's pr_ConsoleTask and pr_FileSystemTask:
+   the child starts with the creator's remembered fh_Type ports too. */
+static void test_handler_pair(struct M68KEmuContext *ctx)
+{
+    static struct MsgPort console, filesys;
+
+    reset(ctx);
+    parent_state.handler_port[0] = 0x5000;
+    parent_state.handler_native[0] = &console;
+    parent_state.handler_port[1] = 0x5040;
+    parent_state.handler_native[1] = &filesys;
+    memset(&child_ts, 0, sizeof(child_ts));
+    state_owner = &root.pr_Task;
+    tags_begin();
+    tag(ctx, NP_Entry, ENTRY);
+    tag(ctx, TAG_DONE, 0);
+    check(create(ctx) != 0, "a child is created by a process that set fh_Type ports");
+    (void)run_child(0);
+    check(child_ts.handler_port[0] == 0x5000 && child_ts.handler_native[0] == &console &&
+          child_ts.handler_port[1] == 0x5040 && child_ts.handler_native[1] == &filesys,
+          "the child starts with its creator's console and file system pairs");
+    state_owner = NULL;
+    memset(&parent_state, 0, sizeof(parent_state));
+}
+
 int main(int argc, char **argv)
 {
     static struct M68KEmuContext ctx;
@@ -1645,6 +1671,7 @@ int main(int argc, char **argv)
     {
         test_creation(&ctx);
         test_child_input(&ctx);
+        test_handler_pair(&ctx);
 #if HAS_PROJECTED_FILES
         test_projected_input(&ctx);
 #endif

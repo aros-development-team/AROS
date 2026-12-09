@@ -150,6 +150,7 @@ struct M68KFileHandle
     struct M68KFileHandle *next;
     BPTR native;
     ULONG guest, token;
+    ULONG port;
     BOOL busy;
 };
 
@@ -183,6 +184,7 @@ struct M68KEmuContext {
     BPTR *handles;
     ULONG num_handles;
     struct M68KFileHandle *files;
+    struct M68KFileHandle *files_closed;
     UWORD num_gobjs;
     BOOL low_guard;
     BOOL trace_calls;

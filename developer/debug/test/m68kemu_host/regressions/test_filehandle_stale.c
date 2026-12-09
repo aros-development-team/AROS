@@ -38,6 +38,7 @@ enum {
 
 #define BNULL ((BPTR)0)
 #define MKBADDR(ptr) ((BPTR)(ptr))
+#define BADDR(bptr) ((void *)(bptr))
 #define THUNK_D(n) (((struct Registers *)cpu)->d[n])
 #define THUNK_A(n) (((struct Registers *)cpu)->a[n])
 #define THUNK_PTR(n) m68k_to_host_or_shadow(ctx, THUNK_A(n))
@@ -60,6 +61,7 @@ struct NotifyMessage { struct Message msg; ULONG nm_Class, nm_Code; };
 struct WBStartup { struct Message msg; };
 struct WBArg { LONG stub; };
 struct FileInfoBlock { LONG fib_Size; };
+struct FileHandle { struct MsgPort *fh_Type; };
 struct M68KStructLayout { UWORD shadow_type; ULONG m68k_size; };
 struct M68KGuestSeg { ULONG entry; };
 
@@ -75,7 +77,12 @@ struct M68KEmuContext {
     UWORD handle_owned[M68KEMU_MAX_HANDLES];
     UBYTE handle_lent[M68KEMU_MAX_HANDLES];
     struct M68KFileHandle *files;
+#if HAVE_FILE_PORTS
+    struct M68KFileHandle *files_closed;
+    ULONG file_token;
+#else
     ULONG file_port, file_token;
+#endif
     UWORD num_shadows;
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[2];
     struct Message *wb_startup;
@@ -314,6 +321,17 @@ static BOOL m68k_lock_in_use(struct M68KEmuContext *ctx, BPTR b, BOOL taken)
     (void)taken;
     return FALSE;
 }
+
+/* create_proc() copies the creator's pair; this fixture has no task states */
+struct M68KTaskState { ULONG handler_port[2]; struct MsgPort *handler_native[2]; };
+static BOOL m68k_port_remembered(struct M68KEmuContext *ctx, ULONG port) { (void)ctx; (void)port; return FALSE; }
+static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task)
+{
+    (void)ctx;
+    (void)task;
+    return NULL;
+}
+
 #include "handles.inc"
 #include "tags.inc"
 /* create_proc() passes owned lock handles on and duplicates borrowed
@@ -597,6 +615,15 @@ int main(void)
     CHECK(last_np_in == BNULL && last_np_home == owned_lock);
     CHECK(m68k_bptr_in(&ctx, lock_h) == BNULL); /* NP_HomeDir ownership dropped */
 
+#if HAVE_FILE_PORTS
+    while (ctx.files_closed)
+    {
+        struct M68KFileHandle *file = ctx.files_closed;
+
+        ctx.files_closed = file->next;
+        FreeVec(file);
+    }
+#endif
     FreeVec(ctx.handles);
     printf("filehandle_stale: %u checks, %u failed\n", checks, failures);
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;

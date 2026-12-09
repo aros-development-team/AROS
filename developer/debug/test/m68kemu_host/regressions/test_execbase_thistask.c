@@ -38,6 +38,7 @@ struct M68KTaskState
     BYTE semsig;
     int nstash;
     APTR stash[1];
+    ULONG handler_port[2];   /* cleared by m68k_ts_drop() */
 };
 struct M68KEmuContext
 {

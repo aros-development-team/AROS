@@ -33,6 +33,7 @@ enum {
 
 #define BNULL ((BPTR)0)
 #define MKBADDR(ptr) ((BPTR)(ptr))
+#define BADDR(bptr) ((void *)(bptr))
 #define THUNK_D(n) (((struct Registers *)cpu)->d[n])
 #define THUNK_A(n) (((struct Registers *)cpu)->a[n])
 #define THUNK_PTR(n) m68k_to_host_or_shadow(ctx, THUNK_A(n))
@@ -54,6 +55,7 @@ struct NotifyMessage { struct Message msg; ULONG nm_Class, nm_Code; };
 struct WBStartup { struct Message msg; };
 struct WBArg { LONG stub; };
 struct M68KStructLayout { UWORD shadow_type; ULONG m68k_size; };
+struct FileHandle { struct MsgPort *fh_Type; };
 
 struct M68KEmuContext {
     UBYTE *mem;
@@ -67,22 +69,31 @@ struct M68KEmuContext {
     UWORD handle_owned[M68KEMU_MAX_HANDLES];
     UBYTE handle_lent[M68KEMU_MAX_HANDLES];
     struct M68KFileHandle *files;
+#if HAVE_FILE_PORTS
+    struct M68KFileHandle *files_closed;
+    ULONG file_token;
+#else
     ULONG file_port, file_token;
+#endif
     UWORD num_shadows;
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[2];
+    struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[8];
     struct Message *wb_startup;
 };
 
 static unsigned checks, failures, opens, closes, reads, writes, seeks, resizes;
 static unsigned releases, obtains, freed;
 static LONG position, file_size;
-static BOOL gil = TRUE, interactive = TRUE, fail_close, fail_heap, probe_close;
+static BOOL gil = TRUE, interactive = TRUE, fail_close, fail_heap, probe_close, console_ended;
 static BPTR active_native, last_file;
 static UBYTE contents[48];
 static struct Task caller, peer;
 static struct Task *running = &caller;
 static const BPTR legacy_out = UINT64_C(0x103009010);
-static const BPTR opened = UINT64_C(0x103005010);
+/* The native files and the handler ports in their fh_Type */
+static struct MsgPort console_port, second_port, old_console, boot_fs;
+static struct FileHandle opened_fh = { &console_port }, second_fh = { &second_port };
+#define opened ((BPTR)&opened_fh)
+#define second ((BPTR)&second_fh)
 static const BPTR legacy = UINT64_C(0x103008010);
 
 #define CHECK(expr) do {                                                          \
@@ -155,8 +166,11 @@ static void SetIoErr(LONG err) { running->ioerr = err; }
 
 static BPTR Open(const char *name, LONG access)
 {
+    if (!strcmp(name, "second") && access == 1006 && gil)
+        return second;
     assert(!strcmp(name, "file") && access == 1006 && gil);
     assert(active_native == BNULL);
+    console_ended = FALSE;
     opens++;
     active_native = opened;
     return opened;
@@ -170,6 +184,7 @@ static BOOL Close(BPTR file)
     {
         assert(active_native == file);
         active_native = BNULL;
+        console_ended = TRUE;   /* the handler behind it ends with the file */
     }
     SetIoErr(fail_close ? ERROR_SEEK_ERROR : 0);
     return !fail_close;
@@ -324,16 +339,24 @@ static struct TagItem *FindTagItem(ULONG wanted, struct TagItem *tags)
     return NULL;
 }
 
+static IPTR tag_value(ULONG wanted, struct TagItem *tags)
+{
+    struct TagItem *item = FindTagItem(wanted, tags);
+
+    return item ? item->ti_Data : 0;
+}
+
 static BPTR shell_output;
-static IPTR shell_input, shell_script, shell_scalar;
+static IPTR shell_input, shell_script, shell_scalar, shell_console;
 static const ULONG scalar_tag = TAG_USER + 900;
 static LONG SystemTagList(CONST_STRPTR cmd, struct TagItem *tags)
 {
     assert(!strcmp(cmd, "file"));
-    shell_output = FindTagItem(SYS_Output, tags)->ti_Data;
-    shell_input = FindTagItem(SYS_Input, tags)->ti_Data;
-    shell_script = FindTagItem(SYS_ScriptInput, tags)->ti_Data;
-    shell_scalar = FindTagItem(scalar_tag, tags)->ti_Data;
+    shell_output = tag_value(SYS_Output, tags);
+    shell_input = tag_value(SYS_Input, tags);
+    shell_script = tag_value(SYS_ScriptInput, tags);
+    shell_scalar = tag_value(scalar_tag, tags);
+    shell_console = tag_value(NP_ConsoleTask, tags);
     *(LONG *)FindTagItem(SYS_CliNumPtr, tags)->ti_Data = 21;
     return 17;
 }
@@ -347,6 +370,70 @@ static BOOL m68k_lock_in_use(struct M68KEmuContext *ctx, BPTR b, BOOL taken)
     (void)taken;
     return FALSE;
 }
+
+/* Two processes of the program, each with its own task state */
+struct M68KTaskState { ULONG handler_port[2]; struct MsgPort *handler_native[2]; };
+static struct M68KTaskState main_state, other_state, *current_state = &main_state;
+static struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx) { return current_state; }
+static BOOL m68k_port_remembered(struct M68KEmuContext *ctx, ULONG port)
+{
+    return main_state.handler_port[0] == port || main_state.handler_port[1] == port ||
+           other_state.handler_port[0] == port || other_state.handler_port[1] == port;
+}
+
+/* Native DOS calls that take a MsgPort: the port they were given. pr_ConsoleTask
+   and pr_FileSystemTask of the native process. */
+static struct MsgPort *native_console = &old_console, *native_fs = &boot_fs, *last_port;
+static unsigned program_shadows, ended_reads;
+static struct MsgPort *SetConsoleTask(struct MsgPort *port)
+{
+    struct MsgPort *old = native_console;
+
+    native_console = port;
+    return old;
+}
+static struct MsgPort *GetConsoleTask(void) { return native_console; }
+static struct MsgPort *SetFileSysTask(struct MsgPort *port)
+{
+    struct MsgPort *old = native_fs;
+
+    native_fs = port;
+    return old;
+}
+static struct MsgPort *GetFileSysTask(void) { return native_fs; }
+static BOOL ErrorReport(LONG code, LONG type, IPTR arg1, struct MsgPort *device)
+{
+    last_port = device;
+    return FALSE;
+}
+static LONG ReadLink(struct MsgPort *port, BPTR lock, CONST_STRPTR path, CONST_STRPTR buffer, ULONG size)
+{
+    last_port = port;
+    return DOSFALSE;
+}
+static void AbortPkt(struct MsgPort *port, APTR packet) { last_port = port; }
+
+/* A 68k copy of a native port; one over program memory is counted. */
+static ULONG shadow_create_by_name(struct M68KEmuContext *ctx, const char *name, void *native)
+{
+    UWORD i;
+
+    assert(!strcmp(name, "MsgPort"));
+    if ((uintptr_t)native >= (uintptr_t)ctx->mem && (uintptr_t)native < (uintptr_t)ctx->mem + ctx->mem_size)
+        program_shadows++;
+    if (native == &console_port && console_ended)
+        ended_reads++;   /* a copy reads the port of a handler that has ended */
+    for (i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].native_ptr == native)
+            return ctx->shadow_map[i].m68k_addr;
+    assert(i < 8);
+    ctx->shadow_map[i].m68k_addr = 0x3800 + i * 0x40;
+    ctx->shadow_map[i].native_ptr = native;
+    ctx->shadow_map[i].type = 193;
+    ctx->num_shadows++;
+    return ctx->shadow_map[i].m68k_addr;
+}
+
 #include "handles.inc"
 #include "ports.inc"
 #include "tags.inc"
@@ -542,6 +629,243 @@ static void test_open_and_packets(struct M68KEmuContext *ctx)
     ctx->num_shadows = 0;
 }
 
+static void put_tag(struct M68KEmuContext *ctx, ULONG addr, ULONG tag, ULONG value)
+{
+    m68k_write32(ctx, addr, tag);
+    m68k_write32(ctx, addr + 4, value);
+}
+
+/* fh_Type of an Open() handle is a port in program memory. Native code that
+   takes a MsgPort gets the port in fh_Type of the native file instead:
+   NULL once the handle is closed, until a later Open() takes the port. */
+static void test_handler_ports(struct M68KEmuContext *ctx)
+{
+    struct Registers cpu = { .d = {0, NAME} };
+    ULONG file = open_file(ctx), other, reused, port, port2, token, old;
+    unsigned io_calls;
+
+    CHECK(file != 0 && file < M68KEMU_HANDLE_BASE);
+    if (!file || file >= M68KEMU_HANDLE_BASE)
+        return;
+    port = m68k_read32(ctx, (file << 2) + M68K_FH_TYPE);
+    token = m68k_read32(ctx, (file << 2) + M68K_FH_ARG1);
+    ctx->num_shadows = 0;
+    program_shadows = ended_reads = 0;
+
+    /* SetConsoleTask(fh_Type); GetConsoleTask() gives fh_Type back, as on
+       native, and so does the old value; the restoring call */
+    cpu.d[1] = port;
+    old = thunk_dos_SetConsoleTask(ctx, &cpu);
+    CHECK(native_console == &console_port);
+    CHECK(old && shadow_lookup(ctx, old) == &old_console);
+    CHECK(thunk_dos_GetConsoleTask(ctx, &cpu) == port);
+    CHECK(thunk_dos_SetConsoleTask(ctx, &cpu) == port && native_console == &console_port);
+    cpu.d[1] = old;
+    CHECK(thunk_dos_SetConsoleTask(ctx, &cpu) == port && native_console == &old_console);
+    CHECK(thunk_dos_GetConsoleTask(ctx, &cpu) == old);
+
+    /* SetFileSysTask(), ErrorReport(), ReadLink() and AbortPkt() */
+    cpu.d[1] = port;
+    old = thunk_dos_SetFileSysTask(ctx, &cpu);
+    CHECK(native_fs == &console_port && old && shadow_lookup(ctx, old) == &boot_fs);
+    CHECK(thunk_dos_GetFileSysTask(ctx, &cpu) == port);
+    cpu.d[1] = old;
+    CHECK(thunk_dos_SetFileSysTask(ctx, &cpu) == port && native_fs == &boot_fs);
+    cpu.d[1] = 218;
+    cpu.d[2] = 0;
+    cpu.d[3] = 0;
+    cpu.d[4] = port;
+    last_port = NULL;
+    thunk_dos_ErrorReport(ctx, &cpu);
+    CHECK(last_port == &console_port);
+    cpu.d[1] = port;
+    cpu.d[2] = 0;
+    cpu.d[3] = NAME;
+    cpu.d[4] = BUFFER;
+    cpu.d[5] = 16;
+    last_port = NULL;
+    thunk_dos_ReadLink(ctx, &cpu);
+    CHECK(last_port == &console_port);
+    cpu.d[2] = 0;
+    last_port = NULL;
+    thunk_dos_AbortPkt(ctx, &cpu);
+    CHECK(last_port == &console_port);
+
+    /* NP_ConsoleTask of SystemTagList() becomes the shell's pr_ConsoleTask */
+    put_tag(ctx, TAGS, NP_ConsoleTask, port);
+    put_tag(ctx, TAGS + 8, TAG_DONE, 0);
+    cpu.d[1] = NAME;
+    cpu.d[2] = TAGS;
+    CHECK(thunk_dos_SystemTagList(ctx, &cpu) == 17);
+    CHECK(shell_console == (IPTR)&console_port);
+
+    /* Each FileHandle has its own port, and a packet goes by the port */
+    memcpy(ctx->mem + NAME + 8, "second", 7);
+    cpu.d[1] = NAME + 8;
+    cpu.d[2] = 1006;
+    other = thunk_dos_Open(ctx, &cpu);
+    CHECK(other != 0 && other < M68KEMU_HANDLE_BASE);
+    port2 = other && other < M68KEMU_HANDLE_BASE ? m68k_read32(ctx, (other << 2) + M68K_FH_TYPE) : 0;
+    CHECK(port2 && port2 != port);
+    cpu.d[1] = port2;
+    old = thunk_dos_SetConsoleTask(ctx, &cpu);
+    CHECK(native_console == &second_port);
+    cpu.d[1] = old;
+    CHECK(thunk_dos_SetConsoleTask(ctx, &cpu) == port2 && native_console == &old_console);
+    memset(ctx->mem + REPLY, 0, 34);
+    m68k_write32(ctx, REPLY + 20, REPLY + 24);
+    m68k_write32(ctx, REPLY + 28, REPLY + 20);
+    ctx->mem[REPLY + 14] = PA_IGNORE;
+    position = 0;
+    io_calls = reads + writes + seeks + resizes;
+    packet(ctx, port2, REPLY, token, ACTION_READ, BUFFER, 1, -1, ERROR_INVALID_LOCK, FALSE);
+    CHECK(reads + writes + seeks + resizes == io_calls);
+    cpu.d[1] = other;
+    CHECK(thunk_dos_Close(ctx, &cpu) != DOSFALSE && last_file == second);
+
+    /* SetConsoleTask(fh_Type), Close(), then the restoring call: neither it
+       nor GetConsoleTask() reads the port of the handler that ended */
+    cpu.d[1] = port;
+    old = thunk_dos_SetConsoleTask(ctx, &cpu);
+    cpu.d[1] = file;
+    CHECK(thunk_dos_Close(ctx, &cpu) != DOSFALSE && last_file == opened && console_ended);
+    CHECK(thunk_dos_GetConsoleTask(ctx, &cpu) == port);
+    cpu.d[1] = old;
+    CHECK(thunk_dos_SetConsoleTask(ctx, &cpu) == port && native_console == &old_console);
+    CHECK(ended_reads == 0);
+
+    /* The port of a closed handle reaches native code as NULL... */
+    cpu.d[1] = port;
+    old = thunk_dos_SetConsoleTask(ctx, &cpu);
+    CHECK(native_console == NULL && old && shadow_lookup(ctx, old) == &old_console);
+    CHECK(thunk_dos_GetConsoleTask(ctx, &cpu) == 0);
+    cpu.d[1] = old;
+    CHECK(thunk_dos_SetConsoleTask(ctx, &cpu) == 0 && native_console == &old_console);
+    put_tag(ctx, TAGS, NP_ConsoleTask, port);
+    cpu.d[1] = NAME;
+    cpu.d[2] = TAGS;
+    CHECK(thunk_dos_SystemTagList(ctx, &cpu) == 17 && shell_console == 0);
+    packet(ctx, port, REPLY, token, ACTION_READ, BUFFER, 1, -1, ERROR_INVALID_LOCK, FALSE);
+
+    /* ...until a later Open() takes the port: from then on it is that
+       file's port. A packet with the old fh_Arg1 still gets no I/O. */
+    cpu.d[1] = NAME + 8;
+    cpu.d[2] = 1006;
+    reused = thunk_dos_Open(ctx, &cpu);
+    CHECK(reused != 0 && reused < M68KEMU_HANDLE_BASE);
+    CHECK(reused && reused < M68KEMU_HANDLE_BASE &&
+          m68k_read32(ctx, (reused << 2) + M68K_FH_TYPE) == port);
+    cpu.d[1] = port;
+    old = thunk_dos_SetConsoleTask(ctx, &cpu);
+    CHECK(native_console == &second_port);
+    cpu.d[1] = old;
+    CHECK(thunk_dos_SetConsoleTask(ctx, &cpu) == port && native_console == &old_console);
+    io_calls = reads + writes + seeks + resizes;
+    packet(ctx, port, REPLY, token, ACTION_READ, BUFFER, 1, -1, ERROR_INVALID_LOCK, FALSE);
+    CHECK(reads + writes + seeks + resizes == io_calls);
+    cpu.d[1] = reused;
+    CHECK(thunk_dos_Close(ctx, &cpu) != DOSFALSE && last_file == second);
+    CHECK(program_shadows == 0 && ended_reads == 0);
+    ctx->num_shadows = 0;
+}
+
+/* A program gives back the port it has as pr_ConsoleTask or
+   pr_FileSystemTask after the file that gave it was closed: native keeps
+   that file's handler, also when another file has been opened since. */
+static void test_handler_kept(struct M68KEmuContext *ctx)
+{
+    struct Registers cpu = { .d = {0, NAME} };
+    ULONG file = open_file(ctx), other, port, old, got;
+
+    if (!file || file >= M68KEMU_HANDLE_BASE)
+        return;
+    memcpy(ctx->mem + NAME + 8, "second", 7);
+    port = m68k_read32(ctx, (file << 2) + M68K_FH_TYPE);
+    ctx->num_shadows = 0;
+    ended_reads = 0;
+
+    /* SetConsoleTask() on A, Close(A), Open(B): B gets another port, and
+       the port given back keeps A's handler */
+    cpu.d[1] = port;
+    old = thunk_dos_SetConsoleTask(ctx, &cpu);
+    cpu.d[1] = file;
+    CHECK(thunk_dos_Close(ctx, &cpu) != DOSFALSE && console_ended);
+    cpu.d[1] = NAME + 8;
+    cpu.d[2] = 1006;
+    other = thunk_dos_Open(ctx, &cpu);
+    CHECK(other && other < M68KEMU_HANDLE_BASE && m68k_read32(ctx, (other << 2) + M68K_FH_TYPE) != port);
+    got = thunk_dos_GetConsoleTask(ctx, &cpu);
+    CHECK(got == port);
+    cpu.d[1] = got;
+    CHECK(thunk_dos_SetConsoleTask(ctx, &cpu) == port && native_console == &console_port);
+    cpu.d[1] = old;
+    CHECK(thunk_dos_SetConsoleTask(ctx, &cpu) == port && native_console == &old_console);
+    cpu.d[1] = other;
+    CHECK(thunk_dos_Close(ctx, &cpu) != DOSFALSE);
+
+    /* SetFileSysTask() on A, Close(A) with B still open, then
+       SetFileSysTask(GetFileSysTask()) keeps A's handler */
+    file = open_file(ctx);
+    port = file && file < M68KEMU_HANDLE_BASE ? m68k_read32(ctx, (file << 2) + M68K_FH_TYPE) : 0;
+    cpu.d[1] = NAME + 8;
+    cpu.d[2] = 1006;
+    other = thunk_dos_Open(ctx, &cpu);
+    cpu.d[1] = port;
+    old = thunk_dos_SetFileSysTask(ctx, &cpu);
+    CHECK(port && native_fs == &console_port);
+    cpu.d[1] = file;
+    CHECK(thunk_dos_Close(ctx, &cpu) != DOSFALSE);
+    got = thunk_dos_GetFileSysTask(ctx, &cpu);
+    cpu.d[1] = got;
+    CHECK(got == port && thunk_dos_SetFileSysTask(ctx, &cpu) == port && native_fs == &console_port);
+    cpu.d[1] = old;
+    CHECK(thunk_dos_SetFileSysTask(ctx, &cpu) == port && native_fs == &boot_fs);
+    cpu.d[1] = other;
+    CHECK(thunk_dos_Close(ctx, &cpu) != DOSFALSE);
+    CHECK(ended_reads == 0);
+    ctx->num_shadows = 0;
+}
+
+/* pr_ConsoleTask belongs to each process: what one process of the program
+   set and gets back does not change what another one gets. */
+static void test_handler_processes(struct M68KEmuContext *ctx)
+{
+    struct Registers cpu = { .d = {0, NAME} };
+    ULONG file = open_file(ctx), port, old, copy;
+    struct MsgPort *main_console;
+
+    if (!file || file >= M68KEMU_HANDLE_BASE)
+        return;
+    port = m68k_read32(ctx, (file << 2) + M68K_FH_TYPE);
+    ctx->num_shadows = 0;
+    ended_reads = 0;
+    cpu.d[1] = port;
+    old = thunk_dos_SetConsoleTask(ctx, &cpu);
+    CHECK(native_console == &console_port);
+
+    /* another process: its own pr_ConsoleTask, and it sets another port */
+    main_console = native_console;
+    native_console = &old_console;
+    current_state = &other_state;
+    copy = thunk_dos_GetConsoleTask(ctx, &cpu);
+    CHECK(copy && copy != port && shadow_lookup(ctx, copy) == &old_console);
+    cpu.d[1] = copy;
+    CHECK(thunk_dos_SetConsoleTask(ctx, &cpu) == copy && native_console == &old_console);
+
+    /* the first process still gets fh_Type back, also after Close() */
+    native_console = main_console;
+    current_state = &main_state;
+    cpu.d[1] = file;
+    CHECK(thunk_dos_Close(ctx, &cpu) != DOSFALSE && console_ended);
+    CHECK(thunk_dos_GetConsoleTask(ctx, &cpu) == port);
+    cpu.d[1] = old;
+    CHECK(thunk_dos_SetConsoleTask(ctx, &cpu) == port && native_console == &old_console);
+    CHECK(ended_reads == 0);
+    memset(&main_state, 0, sizeof(main_state));
+    memset(&other_state, 0, sizeof(other_state));
+    ctx->num_shadows = 0;
+}
+
 static void test_legacy_and_locks(struct M68KEmuContext *ctx)
 {
     struct Registers cpu = { .d = {0,0,BUFFER,1} };
@@ -566,12 +890,6 @@ static void test_legacy_and_locks(struct M68KEmuContext *ctx)
     CHECK(thunk_dos_Close(ctx, &cpu) == DOSFALSE && closes == before + 1);
     CHECK(m68k_bptr_in(ctx, handle) == legacy);
 #endif
-}
-
-static void put_tag(struct M68KEmuContext *ctx, ULONG addr, ULONG tag, ULONG value)
-{
-    m68k_write32(ctx, addr, tag);
-    m68k_write32(ctx, addr + 4, value);
 }
 
 static void test_child_output(struct M68KEmuContext *ctx)
@@ -609,9 +927,21 @@ int main(void)
 
     memcpy(mem + NAME, "file", 5);
     test_open_and_packets(&ctx);
+    test_handler_ports(&ctx);
+    test_handler_processes(&ctx);
+    test_handler_kept(&ctx);
     test_child_output(&ctx);
     test_legacy_and_locks(&ctx);
     CHECK(!ctx.files);
+#if HAVE_FILE_PORTS
+    while (ctx.files_closed)
+    {
+        struct M68KFileHandle *file = ctx.files_closed;
+
+        ctx.files_closed = file->next;
+        FreeVec(file);
+    }
+#endif
     FreeVec(ctx.handles);
     printf("FileHandle packets: %u checks, %u failures\n", checks, failures);
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
