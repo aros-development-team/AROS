@@ -183,7 +183,15 @@ AROS_SHA(BOOL, ,HEAD,/S,NULL))
                 }
                 else
                 {
-                    insertAfter = InsertPathEntry(insertAfter, names[idx], SysBase, DOSBase);
+                        PathEntryPtr
+                    newEntry = InsertPathEntry(insertAfter, names[idx], SysBase, DOSBase);
+
+                    /* a name that could not be added leaves the insert
+                       position as it is, for the names after it */
+                    if (NULL != newEntry)
+                    {
+                        insertAfter = newEntry;
+                    }
                 }
             }
         }
@@ -234,7 +242,7 @@ FindPathEntry(CommandLineInterfacePtr cli, STRPTR pathName,
         PathEntryPtr
     entry = NULL;
     
-    if (NULL != cli && BNULL != cli->cli_CommandDir && NULL != pathName)
+    if (NULL != cli && NULL != pathName)
     {
             BPTR
         pathLock = Lock(pathName, ACCESS_READ);
