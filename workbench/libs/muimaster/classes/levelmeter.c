@@ -64,7 +64,8 @@
 *       Segments style, the three display colors. MUIM_Cleanup releases
 *       each successfully obtained pen before Numeric cleanup.
 *
-*       MUIM_AskMinMax preserves the historical fixed Needle geometry. The
+*       MUIM_AskMinMax preserves the historical fixed Needle geometry, apart
+*       from a label field that follows a font of more than 8 pixels. The
 *       Segments style derives its primary minimum and default dimension from
 *       MUIA_Levelmeter_Segments and permits expansion in both dimensions.
 *
@@ -85,9 +86,6 @@
 *       focus and input accordingly.
 *
 *   BUGS
-*       MUIA_Levelmeter_Label is declared but not implemented. The class does
-*       not store or draw the supplied string.
-*
 *       In Needle style, MUIM_Setup still returns Numeric's successful setup
 *       result when obtaining the legacy background pen fails. The Needle
 *       draw path later uses the stored -1 failure sentinel without a fallback.
@@ -104,15 +102,23 @@
 *       MUIA_Levelmeter_Label
 *
 *   FUNCTION
-*       Declare a label string for the Levelmeter interface.
+*       Show a short text in the field below the scale of a Needle style
+*       Levelmeter.
 *
 *   INPUTS
-*       Initialize, set and get; STRPTR.
+*       Initialize, set and get; STRPTR, NULL or an empty string for no
+*       label. Default NULL.
 *
-*   BUGS
-*       This AROS implementation has no local storage, getter, drawing or size
-*       handling for the attribute. Supplying a string has no visible effect
-*       and transfers no ownership to the object.
+*   NOTES
+*       The string is copied; up to 15 characters are kept. It is drawn
+*       centred in the label field with the object's font, MUIV_Font_Tiny
+*       unless MUIA_Font says otherwise, and cut at the last character that
+*       fits: the field is 39 pixels wide, about six characters of a small
+*       font. The field is 8 pixels high; with a label it is as high as the
+*       font when that is more, so setting or removing a label can change
+*       the object's height. The getter returns the object's copy, or NULL
+*       when there is no label. The Segments style has no label field: it
+*       stores the string and draws nothing.
 *
 */
 /****** Levelmeter.mui/MUIA_Levelmeter_Style ************
@@ -264,6 +270,7 @@ static ULONG Levelmeter_ApplyTags(struct Levelmeter_DATA *data,
     ULONG critical = data->criticalSegments;
     BOOL horiz = data->horiz;
     ULONG changes = 0;
+    CONST_STRPTR label = data->label;
 
     while ((tag = NextTagItem(&state)) != NULL)
     {
@@ -287,7 +294,22 @@ static ULONG Levelmeter_ApplyTags(struct Levelmeter_DATA *data,
         case MUIA_Levelmeter_CriticalSegments:
             critical = (ULONG) tag->ti_Data;
             break;
+        case MUIA_Levelmeter_Label:
+            label = tag->ti_Data ? (CONST_STRPTR) tag->ti_Data
+                : (CONST_STRPTR) "";
+            break;
         }
+    }
+
+    if (label != data->label
+        && strncmp(label, data->label, sizeof(data->label) - 1) != 0)
+    {
+        /* A label field higher than the default follows the font */
+        if ((label[0] != '\0') != (data->label[0] != '\0'))
+            changes |= LEVELMETER_CHANGE_RELAYOUT;
+        strncpy(data->label, label, sizeof(data->label) - 1);
+        data->label[sizeof(data->label) - 1] = '\0';
+        changes |= LEVELMETER_CHANGE_FULL;
     }
 
     critical = Levelmeter_MinUlong(critical, segments);
@@ -332,7 +354,8 @@ IPTR Levelmeter__OM_NEW(struct IClass *cl, Object *obj, struct opSet *msg)
 {
     obj = (Object *) DoSuperNewTags
         (cl, obj, NULL,
-        MUIA_FillArea, FALSE, TAG_MORE, (IPTR) msg->ops_AttrList);
+        MUIA_FillArea, FALSE, MUIA_Font, MUIV_Font_Tiny,
+        TAG_MORE, (IPTR) msg->ops_AttrList);
 
     if (obj)
     {
@@ -457,6 +480,9 @@ IPTR Levelmeter__OM_GET(struct IClass *cl, Object *obj, struct opGet *msg)
     case MUIA_Levelmeter_CriticalSegments:
         *msg->opg_Storage = data->criticalSegments;
         return TRUE;
+    case MUIA_Levelmeter_Label:
+        *msg->opg_Storage = data->label[0] ? (IPTR) data->label : 0;
+        return TRUE;
     }
 
     return DoSuperMethodA(cl, obj, (Msg) msg);
@@ -522,12 +548,14 @@ IPTR Levelmeter__MUIM_Cleanup(struct IClass *cl, Object *obj,
  * Ask Numeric for its size constraints. For Segments, derive the primary
  * minimum and default size from the configured segment count, use a compact
  * cross-axis size and allow expansion to MUI_MAXMAX. For Needle, preserve the
- * historical fixed 53 by 46 contribution. Return TRUE.
+ * historical fixed 53 by 46 contribution, higher only for a label in a font
+ * of more than 8 pixels. Return TRUE.
  */
 IPTR Levelmeter__MUIM_AskMinMax(struct IClass *cl, Object *obj,
     struct MUIP_AskMinMax *msg)
 {
     const struct Levelmeter_DATA *data = INST_DATA(cl, obj);
+    LONG extra = 0;
 
     DoSuperMethodA(cl, obj, (Msg) msg);
 
@@ -555,12 +583,16 @@ IPTR Levelmeter__MUIM_AskMinMax(struct IClass *cl, Object *obj,
         return TRUE;
     }
 
+    /* A label needs a field as high as its font */
+    if (data->label[0] && _font(obj) && _font(obj)->tf_YSize > LABEL_HEIGHT)
+        extra = _font(obj)->tf_YSize - LABEL_HEIGHT;
+
     msg->MinMaxInfo->MinWidth += TOTAL_WIDTH;
-    msg->MinMaxInfo->MinHeight += TOTAL_HEIGHT;
+    msg->MinMaxInfo->MinHeight += TOTAL_HEIGHT + extra;
     msg->MinMaxInfo->DefWidth += TOTAL_WIDTH;
-    msg->MinMaxInfo->DefHeight += TOTAL_HEIGHT;
+    msg->MinMaxInfo->DefHeight += TOTAL_HEIGHT + extra;
     msg->MinMaxInfo->MaxWidth += TOTAL_WIDTH;
-    msg->MinMaxInfo->MaxHeight += TOTAL_HEIGHT;
+    msg->MinMaxInfo->MaxHeight += TOTAL_HEIGHT + extra;
 
     return TRUE;
 }
@@ -742,7 +774,7 @@ static IPTR Levelmeter_DrawSegments(Object *obj,
 /*
  * Run Numeric drawing first. Dispatch Segments style to the segmented renderer.
  * Otherwise preserve the historical Needle path: on a full draw paint frame,
- * background, scale and empty label field; on update erase the previous needle,
+ * background, scale and label field; on update erase the previous needle,
  * map Numeric value to 0..180 and draw the new needle. The Needle path retains
  * the historical unchecked background-pen failure sentinel.
  */
@@ -956,6 +988,28 @@ IPTR Levelmeter__MUIM_Draw(struct IClass *cl, Object *obj,
 
         RectFill(rp, x1 + 2, y1 + 2, x2 - 2, y2 - 2);
 
+        /* Label */
+
+        if (data->label[0] && _font(obj))
+        {
+            struct TextExtent te;
+            LONG width = x2 - x1 - 3;
+            LONG height = y2 - y1 - 3;
+            ULONG fit;
+
+            SetFont(rp, _font(obj));
+            fit = TextFit(rp, data->label, strlen(data->label), &te, NULL,
+                1, width, 32767);
+            if (fit && height >= _font(obj)->tf_YSize)
+            {
+                SetABPenDrMd(rp, _pens(obj)[MPEN_SHINE], 0, JAM1);
+                Move(rp, x1 + 2
+                    + (width - TextLength(rp, data->label, fit)) / 2,
+                    y1 + 2 + (height - _font(obj)->tf_YSize) / 2
+                    + _font(obj)->tf_Baseline);
+                Text(rp, data->label, fit);
+            }
+        }
     }
 
     x1 = _mleft(obj) + OUTERFRAME_X + BORDERSIZE_X + INNERFRAME_X;

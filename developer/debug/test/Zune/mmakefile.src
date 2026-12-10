@@ -18,6 +18,7 @@ FILES  := test             \
           popscreen        \
           crawling         \
           levelmeter       \
+          levelmeterlabel  \
           knob             \
           texticonlist     \
           graph            \
