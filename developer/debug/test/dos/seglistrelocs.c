@@ -75,13 +75,15 @@ static BPTR load_image(CONST_STRPTR name, const ULONG *img, ULONG longs)
         file[i] = AROS_LONG2BE(img[i]);
     if (!(fh = Open(name, MODE_NEWFILE)))
     {
-        printf("FAIL: cannot create %s\n", name);
+        check(0, "the hunk file can be created");
         return BNULL;
     }
     Write(fh, file, longs * sizeof(ULONG));
     Close(fh);
     seg = LoadSeg(name);
-    DeleteFile(name);
+    /* LoadSeg() closes the file whether or not it loads it */
+    if (!DeleteFile(name))
+        check(0, "the hunk file can be deleted after LoadSeg()");
     return seg;
 }
 
