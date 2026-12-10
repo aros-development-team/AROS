@@ -41,6 +41,8 @@ CFILES := \
         kernel_console \
         kernel_consoletask \
         kernel_debug \
+        kernel_elf \
+        kernel_flash \
         kernel_native \
         kernel_quiesce \
         kernel_ram \

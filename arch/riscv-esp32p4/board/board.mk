@@ -16,12 +16,15 @@ else
 $(error Unsupported ESP32-P4 board '$(P4_BOARD)'; supported: jc1060p470c-v1, jc1060p470c-v2)
 endif
 
-P4_BOARD_FLASH_SIZE := 16MB
+P4_BOARD_FLASH_MIB := 16
+P4_BOARD_FLASH_SIZE := $(P4_BOARD_FLASH_MIB)MB
+P4_BOARD_CPPFLAGS += -DP4_BOARD_FLASH_MIB=$(P4_BOARD_FLASH_MIB)
 P4_BOARD_REV_MIN := 100
 P4_BOARD_REV_MAX := 199
 # The core is the factory app of the partition table; kernel/mmakefile.src
 # checks the image it builds against this limit.
 P4_BOARD_CORE_LIMIT := 0x100000
+P4_BOARD_BSP_LIMIT := 0x400000
 
 # mmake does not invalidate objects when the board CPP flags change. Bind
 # real build trees to one board once; profile-inspection Make snippets have

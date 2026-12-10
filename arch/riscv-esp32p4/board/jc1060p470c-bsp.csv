@@ -1,0 +1,9 @@
+# Optional Guition flash layout for a read-only boot package.
+# Generate with ESP-IDF gen_esp32part.py --flash-size 16MB.
+# Partition table at 0x8000, core at 0x20000, aros-bsp.bin at 0x120000.
+# Name, Type, SubType, Offset, Size
+nvs,data,nvs,0x9000,0x6000
+nvs_key,data,nvs_keys,0xf000,0x1000
+phy_init,data,phy,0x12000,0x1000
+factory,app,factory,0x20000,0x100000
+arosbsp,0x40,0x00,0x120000,0x400000
