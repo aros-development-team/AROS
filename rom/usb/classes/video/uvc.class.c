@@ -885,7 +885,7 @@ static void uvc_stream_proc(void)
                 /* a grab that joins refreshes lastgrab under the same lock */
                 ULONG now = uvc_seconds();
                 UVC_LOCK(st);
-                if (now - st->lastgrab > UVC_IDLE) st->ending = TRUE;
+                if (now > st->lastgrab && now - st->lastgrab > UVC_IDLE) st->ending = TRUE;
                 UVC_UNLOCK(st);
                 if (st->ending) break;
             }
