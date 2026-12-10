@@ -6,12 +6,73 @@
 
 #include <aros/debug.h>
 
+#include <proto/exec.h>
 #include <proto/dos.h>
 
 #include <errno.h>
+#include <string.h>
 
 #include "__posixc_intbase.h"
 #include "__upath.h"
+
+/* Largest link target read for conversion to a Unix path */
+#define UPATH_LINK_MAX 65536
+
+/*
+ * In Unix path mode read the whole target, convert it to a Unix path and
+ * only then cut it to bufsize: cutting first would convert a truncated
+ * AmigaDOS path. Returns the ReadLink() result for the buffer.
+ */
+static ssize_t readlink_upath(struct DevProc *dvp, const char *path,
+                              char *buf, size_t bufsize)
+{
+    size_t size = bufsize < 256 ? 256 : bufsize + 1;
+
+    for (;;)
+    {
+        char *tmp = AllocVec(size, MEMF_ANY);
+        ssize_t res;
+
+        if (tmp == NULL)
+        {
+            SetIoErr(ERROR_NO_FREE_STORE);
+            return -1;
+        }
+        res = ReadLink(dvp->dvp_Port, dvp->dvp_Lock, (STRPTR)path, tmp, size);
+        /* -2 or a result that fills the buffer: the target may be longer */
+        if ((res == -2 || (res > 0 && (size_t)res >= size))
+            && size < UPATH_LINK_MAX)
+        {
+            FreeVec(tmp);
+            size *= 2;
+            continue;
+        }
+        if (res > 0 && (size_t)res < size)
+        {
+            const char *upath;
+
+            tmp[res] = '\0';
+            upath = __path_a2u(tmp);
+            if (upath == NULL)
+            {
+                SetIoErr(ERROR_NO_FREE_STORE);
+                res = -1;
+            }
+            else
+            {
+                res = strnlen(upath, bufsize);
+                memcpy(buf, upath, res);
+            }
+        }
+        else if (res == -2 || res > 0)
+        {
+            SetIoErr(ERROR_LINE_TOO_LONG);
+            res = -1;
+        }
+        FreeVec(tmp);
+        return res;
+    }
+}
 
 /*****************************************************************************
 
@@ -65,7 +126,10 @@
         return res;
     }
 
-    res = ReadLink(dvp->dvp_Port, dvp->dvp_Lock, path, buf, bufsize);
+    if (PosixCBase->doupath)
+        res = readlink_upath(dvp, path, buf, bufsize);
+    else
+        res = ReadLink(dvp->dvp_Port, dvp->dvp_Lock, path, buf, bufsize);
     if (res == 0) {
         /* Filesystems that don't implement ACTION_READ_LINK (e.g. FAT)
            answer it with DOSFALSE (0). POSIX readlink() must fail with
