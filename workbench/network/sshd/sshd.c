@@ -337,6 +337,22 @@ static void sha256_hex(const char *input, char *output)
     output[64] = '\0';
 }
 
+/*
+ * Start libssh. ssh_init() fails when libssh cannot seed its random
+ * generator; it counts a failed call too, so balance it.
+ */
+static BOOL start_libssh(void)
+{
+    if (ssh_init() < 0)
+    {
+        ssh_finalize();
+        Printf("sshd: cannot initialise libssh; "
+               "is a random source (entropy.resource) present?\n");
+        return FALSE;
+    }
+    return TRUE;
+}
+
 /* --- Host key generation using mbedTLS --- */
 static BOOL generate_host_key(void)
 {
@@ -1409,7 +1425,8 @@ static int run_session(LONG socket_id)
     LONG fd;
 
     enter_home();
-    ssh_init();
+    if (!start_libssh())
+        return RETURN_FAIL;
     sshbind = ssh_bind_new();
     if (sshbind == NULL)
     {
@@ -1593,7 +1610,11 @@ int main(int argc, char **argv)
         return RETURN_FAIL;
     }
 
-    ssh_init();
+    if (!start_libssh())
+    {
+        CloseLibrary(DaemonSocketBase);
+        return RETURN_FAIL;
+    }
 
     ssh_bind sshbind = ssh_bind_new();
     if (!sshbind)
