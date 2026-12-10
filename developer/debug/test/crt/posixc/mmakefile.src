@@ -28,6 +28,7 @@ POSIXCTESTFILES := \
         open \
         opendir \
         pipe \
+        select_wait \
         statfs \
         strptime \
         strtok_r \
