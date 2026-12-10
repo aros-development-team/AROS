@@ -1,0 +1,17 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+include $(SRCDIR)/config/aros.cfg
+
+FILES           := xzformat
+EXEDIR          := $(AROS_TESTS)/lzma
+
+#MM- test : test-lzma
+#MM- test-quick : test-lzma-quick
+
+#MM test-lzma : includes linklibs workbench-libs-lzma
+
+%build_progs mmake=test-lzma \
+    files=$(FILES) targetdir=$(EXEDIR) \
+    uselibs="lzma"
+
+%common
