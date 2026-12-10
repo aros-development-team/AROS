@@ -373,10 +373,9 @@ static int LoadTextAsIFF(struct Text_Data *td, STRPTR filename, struct IFFHandle
         UBYTE *newbuf;
 
         LONG error = ParseIFF(iff, IFFPARSE_SCAN);
-        if (error == IFFERR_EOF)
-            break;
+        /* Keep text from complete chunks if the remaining stream is damaged. */
         if (error != 0 && error != IFFERR_EOC)
-            return 0;
+            break;
 
         cn = CurrentChunk(iff);
         if (!cn || cn->cn_ID != MAKE_ID('C','H','R','S'))
@@ -407,8 +406,9 @@ static int LoadTextAsIFF(struct Text_Data *td, STRPTR filename, struct IFFHandle
         if (ReadChunkBytes(iff, newbuf + pre_size, add_size) != add_size)
         {
             FreeVec(newbuf);
-            SetIoErr(ERROR_OBJECT_WRONG_TYPE);
-            return 0;
+            if (!td->buffer_allocated)
+                SetIoErr(ERROR_OBJECT_WRONG_TYPE);
+            break;
         }
 
         newbuf[new_size] = 10;
