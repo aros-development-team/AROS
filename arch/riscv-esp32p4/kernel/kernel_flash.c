@@ -271,9 +271,9 @@ unsigned long krnP4RunningFlashOffset(void)
 
 static P4_SRAMCODE int ota_write(unsigned long address)
 {
-    int (*read)(uint32_t, uint32_t *, int32_t) = (void *)ROM_FLASH_READ;
-    int (*write)(uint32_t, const uint32_t *, int32_t) = (void *)ROM_FLASH_WRITE;
-    int (*erase)(uint32_t) = (void *)ROM_FLASH_ERASE;
+    int (*flash_read)(uint32_t, uint32_t *, int32_t) = (void *)ROM_FLASH_READ;
+    int (*flash_write)(uint32_t, const uint32_t *, int32_t) = (void *)ROM_FLASH_WRITE;
+    int (*flash_erase)(uint32_t) = (void *)ROM_FLASH_ERASE;
     uint32_t check[OTA_RECORD_SIZE / 4];
     unsigned long predictor;
     uint32_t autoload;
@@ -285,7 +285,7 @@ static P4_SRAMCODE int ota_write(unsigned long address)
     ((int (*)(uint32_t))ROM_WRITEBACK_ALL)(L1_DATA);
     autoload = ((uint32_t (*)(void))ROM_SUSPEND_L2)();
 
-    if (read(address, check, OTA_RECORD_SIZE) == 0)
+    if (flash_read(address, check, OTA_RECORD_SIZE) == 0)
     {
         unsigned int i;
 
@@ -294,9 +294,9 @@ static P4_SRAMCODE int ota_write(unsigned long address)
         if (i == OTA_RECORD_SIZE / 4)
         {
             result = P4_OTA_FAILED;
-            if (erase(address / OTA_SECTOR_SIZE) == 0 &&
-                write(address, ota_after, OTA_RECORD_SIZE) == 0 &&
-                read(address, check, OTA_RECORD_SIZE) == 0)
+            if (flash_erase(address / OTA_SECTOR_SIZE) == 0 &&
+                flash_write(address, ota_after, OTA_RECORD_SIZE) == 0 &&
+                flash_read(address, check, OTA_RECORD_SIZE) == 0)
             {
                 for (i = 0; i < OTA_RECORD_SIZE / 4 && check[i] == ota_after[i]; i++)
                     ;
