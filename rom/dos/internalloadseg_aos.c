@@ -534,8 +534,8 @@ BPTR InternalLoadSeg_AOS(BPTR fh,
               else
                 bug("\tHunk #%ld @%p: %ld relocations\n", lcount, GETHUNKPTR(lasthunk), i));
             NOTE_GROUP(lasthunk, lcount,
-                       (reltype == HUNK_RELRELOC32) ? HUNKRELOC_BASE :
-                       (reltype == HUNK_ABSRELOC16) ? HUNKRELOC_REL : HUNKRELOC_ABS, i);
+                       (reltype == HUNK_RELRELOC32 || reltype == HUNK_ABSRELOC16) ?
+                       HUNKRELOC_REL : HUNKRELOC_ABS, i);
             while (i > 0)
             {
               /* read a 16bit number (2 bytes) */
@@ -552,18 +552,12 @@ BPTR InternalLoadSeg_AOS(BPTR fh,
               addr = GETHUNKPTR(lasthunk) + offset;
               NOTE_OFFSET(offset);
 
-              /* The address of the target hunk ... */
+              /* The address of the target hunk, relative to the relocated
+                 longword for HUNK_RELRELOC32, as AmigaOS does, and for
+                 HUNK_ABSRELOC16 */
               val = AROS_BE2LONG(hunk_read_long(addr)) + (IPTR)GETHUNKPTR(lcount);
-              if (reltype == HUNK_RELRELOC32)
-              {
-                /* ... relative to this hunk */
-                val -= (IPTR)GETHUNKPTR(lasthunk);
-              }
-              else if (reltype == HUNK_ABSRELOC16)
-              {
-                /* ... relative to the relocated longword */
+              if (reltype == HUNK_RELRELOC32 || reltype == HUNK_ABSRELOC16)
                 val -= (IPTR)GETHUNKPTR(lasthunk) + offset;
-              }
               hunk_write_long(addr, (ULONG)AROS_LONG2BE(val));
 
               --i;

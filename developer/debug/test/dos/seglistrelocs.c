@@ -16,7 +16,7 @@
 /* two hunks; one 32-bit relocation of each kind:
    hunk 0 longword 0 -> hunk 1 + 4 (HUNK_RELOC32, absolute)
    hunk 0 longword 1 -> hunk 1 relative to the longword (HUNK_ABSRELOC16)
-   hunk 1 longword 1 -> hunk 0 + 4 relative to hunk 1 (HUNK_RELRELOC32) */
+   hunk 1 longword 1 -> hunk 0 + 4 relative to the longword (HUNK_RELRELOC32) */
 static const ULONG image[] =
 {
     HUNK_HEADER, 0, 2, 0, 1, 2, 2,
@@ -164,7 +164,7 @@ int main(void)
         check(seg1 != BNULL, "the seglist has a second segment");
         check(AROS_BE2LONG(h0[0]) == (ULONG)((IPTR)h1 + 4), "absolute relocation applied");
         check(AROS_BE2LONG(h0[1]) == (ULONG)((IPTR)h1 - ((IPTR)h0 + 4)), "relative relocation applied");
-        check(AROS_BE2LONG(h1[1]) == (ULONG)(4 + (IPTR)h0 - (IPTR)h1), "hunk-relative relocation applied");
+        check(AROS_BE2LONG(h1[1]) == (ULONG)((IPTR)h0 + 4 - ((IPTR)h1 + 4)), "PC-relative relocation applied");
 #ifdef __mc68000
         check(got == 0 && table == NULL && memory == NULL, "neither metadata tag is answered on 68k");
 #else
@@ -179,7 +179,7 @@ int main(void)
             {
                 { 0, 1, HUNKRELOC_ABS,  0 },
                 { 0, 1, HUNKRELOC_REL,  4 },
-                { 1, 0, HUNKRELOC_BASE, 4 },
+                { 1, 0, HUNKRELOC_REL,  4 },
             };
             for (i = 0; i < 3; i++)
             {
@@ -212,8 +212,8 @@ int main(void)
     check_refused(name, RELOC32_TARGET, 0x10000, "32-bit relocation towards a hunk number out of range fails the load");
     check_refused(name, ABSRELOC16_OFFSET, 0x00080000, "16-bit relocation after the end of its hunk fails the load");
     check_refused(name, ABSRELOC16_GROUP, 0x00010002, "16-bit relocation towards a missing hunk fails the load");
-    check_refused(name, RELRELOC32_OFFSET, 0x00060000, "hunk-relative relocation across the end of its hunk fails the load");
-    check_refused(name, RELRELOC32_GROUP, 0x0001ffff, "hunk-relative relocation towards a hunk number out of range fails the load");
+    check_refused(name, RELRELOC32_OFFSET, 0x00060000, "PC-relative relocation across the end of its hunk fails the load");
+    check_refused(name, RELRELOC32_GROUP, 0x0001ffff, "PC-relative relocation towards a hunk number out of range fails the load");
 #ifndef __mc68000
     check_memory(name);
 #endif

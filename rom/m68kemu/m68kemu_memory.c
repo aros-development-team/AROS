@@ -961,7 +961,8 @@ ULONG M68KEmu_LoadHunksFromMemory(struct M68KEmuContext *ctx, UBYTE *data, LONG 
         else if (type == HUNK_RELOC32SHORT || type == HUNK_DREL32 || type == HUNK_RELRELOC32)
         {
             /* 16-bit counts, hunk numbers and offsets, padded to a long;
-               RELRELOC32 adds the distance to the target hunk */
+               RELRELOC32 adds the distance from the relocated longword to
+               the target hunk, as LoadSeg() does */
             const UBYTE *start = p;
             for (;;)
             {
@@ -983,7 +984,7 @@ ULONG M68KEmu_LoadHunksFromMemory(struct M68KEmuContext *ctx, UBYTE *data, LONG 
                         goto fail;
                     {
                         ULONG addr = hunk_addrs[i] + offset;
-                        ULONG add = type == HUNK_RELRELOC32 ? hunk_addrs[ref_hunk - first] - hunk_addrs[i]
+                        ULONG add = type == HUNK_RELRELOC32 ? hunk_addrs[ref_hunk - first] - addr
                                                             : hunk_addrs[ref_hunk - first];
                         m68k_write32(ctx, addr, m68k_read32(ctx, addr) + add);
                     }
