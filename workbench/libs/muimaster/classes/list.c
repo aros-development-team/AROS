@@ -328,11 +328,21 @@
 *
 *   NOTES
 *       Comma-separated columns accept DELTA=D/N, PREPARSE=P/K, WEIGHT=W/N,
-*       MINWIDTH=MIW/N, MAXWIDTH=MAW/N, COL=C/N and BAR/S. Only DELTA,
-*       PREPARSE, BAR and measured text widths affect layout in this
-*       implementation; WEIGHT, MINWIDTH, MAXWIDTH and COL are stored but not
-*       applied. BAR adds 2 pixels; PREPARSE is copied, while the Format
-*       string remains borrowed.
+*       MINWIDTH=MIW/N, MAXWIDTH=MAW/N, COL=C/N, BAR/S, SORTABLE/S and
+*       ORDER/K. Only DELTA, PREPARSE, BAR, SORTABLE, ORDER and measured text
+*       widths have an effect in this implementation; WEIGHT, MINWIDTH,
+*       MAXWIDTH and COL are stored but not applied. BAR adds 2 pixels;
+*       PREPARSE is copied, while the Format string remains borrowed.
+*
+*       SORTABLE lets the user sort the list by the column with a click on
+*       its title: the column becomes MUIA_List_SortColumn and the list is
+*       sorted as MUIM_List_Sort describes; a click on the title of the
+*       sort column reverses its order. The title of the sort column shows
+*       a small triangle, point up for ascending and point down for
+*       descending order; the titles of sortable columns keep room for it.
+*       ORDER gives the order a column starts with, ASC or ASCENDING (the
+*       default) or DESC or DESCENDING. Both keywords and their meaning are
+*       those of MUI 5; a list needs MUIA_List_Title for them to be of use.
 *
 *       Set reparses and redraws without reporting allocation failure. Prior
 *       format storage is released first; partial growth is not rolled back.
@@ -503,6 +513,50 @@
 *       synchronously and inserts according to ConstructHook. It does not
 *       retain the array. Partial insertion failure is possible; see
 *       MUIM_List_Insert.
+*
+*/
+/****** List.mui/MUIA_List_SortColumn ************
+*
+*   NAME
+*       MUIA_List_SortColumn
+*
+*   FUNCTION
+*       The column the list is sorted by.
+*
+*   INPUTS
+*       Initialize, set, get; LONG column index counted from 0, or -1 for
+*       none. Default -1.
+*
+*   NOTES
+*       A click on the title of a SORTABLE column (see MUIA_List_Format)
+*       sets the attribute to that column, with a notification, and sorts
+*       the list. An application can set it as well, for example to restore
+*       a saved state; setting it does not sort, call MUIM_List_Sort
+*       afterwards. An index outside the columns of the format counts as
+*       -1. MUIM_List_Sort explains how the attribute changes sorting; a
+*       compare hook can read it to compare by the right column. The ID is
+*       that of MUI 5.
+*
+*/
+/****** List.mui/MUIA_List_TitleClick ************
+*
+*   NAME
+*       MUIA_List_TitleClick
+*
+*   FUNCTION
+*       Tell which column title the user clicked.
+*
+*   INPUTS
+*       Get and notify; LONG column index counted from 0. -1 before the
+*       first click.
+*
+*   NOTES
+*       Set, with a notification, whenever the user presses and releases the
+*       left mouse button on the same column title, whether the column is
+*       SORTABLE or not. Use MUIV_EveryTime: clicking the same title twice
+*       reports the same value. For a SORTABLE column the notification
+*       comes before the list changes MUIA_List_SortColumn and sorts. The
+*       ID is that of MUI 5.
 *
 */
 /****** List.mui/MUIA_List_Title ************
@@ -920,10 +974,19 @@
 *       Always zero, even when reordered.
 *
 *   NOTES
-*       Uses unstable quadratic selection sort. Selection flags follow
-*       entries; Active follows its entry without an Active notification.
-*       Synchronous comparators must not mutate or dispose List. Quiet defers
-*       redraw.
+*       The sort is a stable merge sort: entries that compare equal keep
+*       their order. Selection flags follow entries; Active follows its
+*       entry without an Active notification. Synchronous comparators must
+*       not mutate or dispose List. Quiet defers redraw.
+*
+*       When MUIA_List_SortColumn names a column, an ORDER of DESC in its
+*       format reverses the result of every comparison. When that column is
+*       also SORTABLE and the list has no compare hook, the entries are
+*       compared by the text MUIM_List_Display returns for the column,
+*       without regard to case and without the format codes in front of
+*       it; a list with a compare hook is always sorted by its hook, which
+*       can read MUIA_List_SortColumn. MUIV_List_Insert_Sorted sorts the
+*       same way.
 *
 */
 /****** List.mui/MUIM_List_Jump ************
@@ -1117,9 +1180,15 @@ extern struct Library *MUIMasterBase;
 #define ENTRY_TITLE (-1)
 
 #define FORMAT_TEMPLATE "DELTA=D/N,PREPARSE=P/K,WEIGHT=W/N,MINWIDTH=MIW/N," \
-    "MAXWIDTH=MAW/N,COL=C/N,BAR/S"
+    "MAXWIDTH=MAW/N,COL=C/N,BAR/S,SORTABLE/S,ORDER/K"
 
 #define BAR_WIDTH 2
+
+/* The mark in the title of the sort column: a triangle of SORT_MARK_WIDTH
+ * by SORT_MARK_HEIGHT pixels, SORT_MARK_GAP pixels after the title text */
+#define SORT_MARK_WIDTH  7
+#define SORT_MARK_HEIGHT 4
+#define SORT_MARK_GAP    4
 
 #define UPDATEMODE_ALL                  (1 << 0)
 #define UPDATEMODE_ENTRY                (1 << 1)
@@ -1134,6 +1203,8 @@ enum
     ARG_MAXWIDTH,
     ARG_COL,
     ARG_BAR,
+    ARG_SORTABLE,
+    ARG_ORDER,
     ARG_CNT
 };
 
@@ -1160,8 +1231,18 @@ struct ColumnInfo
     int weight;
     int delta;      /* ignored for the first and last column, defaults to 4 */
     int bar;
+    int sortable;   /* a click on the title sorts by this column */
+    int descending; /* current order of this column */
     STRPTR preparse;
     int entries_width; /* width of the entries (maximum of all widths) */
+};
+
+/* An entry and, when the list sorts by displayed text, a copy of the text
+ * of its sort column */
+struct SortItem
+{
+    struct ListEntry *entry;
+    STRPTR key;
 };
 
 struct MUI_ImageSpec_intern;
@@ -1270,6 +1351,11 @@ struct MUI_ListData
     /* clicked column */
     LONG click_column;
     LONG def_click_column;
+
+    /* sorting by column */
+    LONG sort_column;            /* MUIA_List_SortColumn, -1 if none */
+    LONG title_click;            /* MUIA_List_TitleClick, -1 if none yet */
+    LONG title_press;            /* title column the button went down on */
 
     LONG mouse_click;            /* see below if mouse is held down */
     LONG mouse_x;
@@ -1576,6 +1662,15 @@ static BOOL ParseListFormat(struct MUI_ListData *data, STRPTR format,
                         data->ci[i].max_width =
                             *(LONG *) args[ARG_MAXWIDTH];
                     data->ci[i].bar = args[ARG_BAR];
+                    data->ci[i].sortable = args[ARG_SORTABLE] != 0;
+                    if (args[ARG_ORDER])
+                    {
+                        CONST_STRPTR order = (CONST_STRPTR) args[ARG_ORDER];
+
+                        if (!Stricmp(order, "DESC")
+                            || !Stricmp(order, "DESCENDING"))
+                            data->ci[i].descending = TRUE;
+                    }
                     if (args[ARG_PREPARSE])
                         data->ci[i].preparse =
                             StrDup((STRPTR) args[ARG_PREPARSE]);
@@ -1615,6 +1710,8 @@ static BOOL ParseListFormat(struct MUI_ListData *data, STRPTR format,
         data->columns_allocated = new_columns;
     }
     data->columns = new_columns;
+    if (data->sort_column >= new_columns)
+        data->sort_column = -1;
     /* Skip entry pos (-1) and enough indexes to get (-9). Based on MPlayer source codes. */
     data->strings += 10;
 
@@ -1706,6 +1803,10 @@ static int CalcDimsOfEntry(struct IClass *cl, Object *obj, int pos)
                 /* entry height changed, redraw all entries later */
                 ret = 1;
             }
+            /* The title of a sortable column keeps room for the sort mark */
+            if (pos == ENTRY_TITLE && data->ci[j].sortable)
+                text->width += SORT_MARK_GAP + SORT_MARK_WIDTH;
+
             data->entries[pos]->widths[j] = text->width;
 
             if (text->width > data->ci[j].entries_width)
@@ -1875,6 +1976,58 @@ AROS_UFH3S(int, default_compare_func,
     return Stricmp(s1, s2);
 
     AROS_USERFUNC_EXIT
+}
+
+/*
+ * Title column at a window position, or -1 when the position is not on
+ * the title row. The last column reaches to the right edge.
+ */
+static LONG TitleColumnAt(struct MUI_ListData *data, LONG x, LONG y)
+{
+    LONG i, width_sum = 0;
+
+    if (!data->title || !data->title_height || data->columns < 1)
+        return -1;
+    if (!_isinobject(data->area, x, y)
+        || y >= _mtop(data->area) + data->title_height)
+        return -1;
+
+    x -= _mleft(data->area);
+    for (i = 0; i < data->columns; i++)
+    {
+        width_sum += data->ci[i].entries_width + data->ci[i].delta
+            + (data->ci[i].bar ? BAR_WIDTH : 0);
+        if (x < width_sum)
+            return i;
+    }
+
+    return data->columns - 1;
+}
+
+/*
+ * The user clicked a column title: report the column through
+ * MUIA_List_TitleClick. A SORTABLE column becomes the sort column, or
+ * changes its order when it already is, and the list is sorted.
+ */
+static void TitleClicked(struct IClass *cl, Object *obj, LONG column)
+{
+    struct MUI_ListData *data = INST_DATA(cl, obj);
+
+    data->title_click = column;
+    superset(cl, obj, MUIA_List_TitleClick, column);
+
+    /* A notification may have changed the format */
+    if (column >= data->columns || !data->ci[column].sortable)
+        return;
+
+    if (data->sort_column == column)
+        data->ci[column].descending = !data->ci[column].descending;
+    else
+        data->sort_column = column;
+    superset(cl, obj, MUIA_List_SortColumn, column);
+
+    DoMethod(obj, MUIM_List_Sort);
+    DoMethod(obj, MUIM_List_Redraw, MUIV_List_Redraw_All);
 }
 
 #define PROP_VERT_FIRST   1
@@ -2060,6 +2213,9 @@ IPTR List__OM_NEW(struct IClass *cl, Object *obj, struct opSet *msg)
     data->default_compare_hook.h_Entry = (HOOKFUNC) default_compare_func;
     data->default_compare_hook.h_SubEntry = 0;
     data->compare_hook = &(data->default_compare_hook);
+    data->sort_column = -1;
+    data->title_click = -1;
+    data->title_press = -1;
     data->flags = LIST_SHOWDROPMARKS;
     data->area_replaced = FALSE;
     data->area_connected = FALSE;
@@ -2163,6 +2319,10 @@ IPTR List__OM_NEW(struct IClass *cl, Object *obj, struct opSet *msg)
 
         case MUIA_List_Title:
             data->title = (STRPTR) tag->ti_Data;
+            break;
+
+        case MUIA_List_SortColumn:
+            data->sort_column = (LONG) tag->ti_Data;
             break;
 
         case MUIA_List_MinLineHeight:
@@ -2380,6 +2540,19 @@ IPTR List__OM_SET(struct IClass *cl, Object *obj, struct opSet *msg)
         case MUIA_List_Title:
             data->title = (STRPTR) tag->ti_Data;
             DoMethod(obj, MUIM_List_Redraw, MUIV_List_Redraw_All);
+            break;
+
+        case MUIA_List_SortColumn:
+            if (data->sort_column != (LONG) tag->ti_Data)
+            {
+                data->sort_column = (LONG) tag->ti_Data;
+                if (data->sort_column < 0
+                    || data->sort_column >= data->columns)
+                    data->sort_column = -1;
+                /* The title shows the mark of the sort column */
+                if (data->title)
+                    DoMethod(obj, MUIM_List_Redraw, MUIV_List_Redraw_All);
+            }
             break;
 
         case MUIA_List_VertProp_First:
@@ -2652,6 +2825,12 @@ IPTR List__OM_GET(struct IClass *cl, Object *obj, struct opGet *msg)
         return 1;
     case MUIA_List_Title:
         STORE = (IPTR) data->title;
+        return 1;
+    case MUIA_List_SortColumn:
+        STORE = data->sort_column;
+        return 1;
+    case MUIA_List_TitleClick:
+        STORE = data->title_click;
         return 1;
     case MUIA_List_VertProp_Entries:
         STORE = data->vertprop_entries;
@@ -2976,6 +3155,25 @@ static VOID List_DrawEntry(struct IClass *cl, Object *obj, int entry_pos,
 
             zune_text_draw(text, obj, x1, x2, y_offset);
             zune_text_destroy(text);
+        }
+
+        /* The title of the sort column shows its order: a triangle with
+         * the point up for ascending, down for descending */
+        if (entry_pos == ENTRY_TITLE && col == data->sort_column
+            && data->ci[col].sortable && row_height >= SORT_MARK_HEIGHT)
+        {
+            int mx = x2 - SORT_MARK_WIDTH;
+            int my = y + (row_height - SORT_MARK_HEIGHT) / 2;
+            int row, inset;
+
+            SetAPen(_rp(obj), muiRenderInfo(obj)->mri_Pens[MPEN_TEXT]);
+            for (row = 0; row < SORT_MARK_HEIGHT; row++)
+            {
+                inset = data->ci[col].descending
+                    ? row : SORT_MARK_HEIGHT - 1 - row;
+                Move(_rp(obj), mx + inset, my + row);
+                Draw(_rp(obj), mx + SORT_MARK_WIDTH - 1 - inset, my + row);
+            }
         }
         x1 = x2 + data->ci[col].delta + (data->ci[col].bar ? BAR_WIDTH : 0);
     }
@@ -4119,52 +4317,182 @@ IPTR List__MUIM_Jump(struct IClass *cl, Object *obj,
 
 
 /*
- * Selection-sort records using Compare with zero sort fields, preserving
- * active data by direct index adjustment. Requires stable
- * comparator/callback lifetimes. Always0, quadratic and not stable; marks
- * reordered rows and defers redraw under Quiet, no Active notification.
+/*
+ * Order of two sort items: by the copied texts when the list sorts by
+ * displayed text, by MUIM_List_Compare otherwise; reversed for a descending
+ * sort column. Positive when a belongs after b.
+ */
+static LONG CompareSortItems(Object *obj, const struct SortItem *a,
+    const struct SortItem *b, BOOL by_text, BOOL descending)
+{
+    LONG result;
+
+    if (by_text)
+    {
+        result = Stricmp(a->key, b->key);
+    }
+    else
+    {
+        struct MUIP_List_Compare cmpmsg =
+            { MUIM_List_Compare, a->entry->data, b->entry->data, 0, 0 };
+
+        result = (LONG) DoMethodA(obj, (Msg) &cmpmsg);
+    }
+
+    return descending ? -result : result;
+}
+
+/* The text a column is sorted by: the displayed string without the format
+ * codes in front of it. */
+static CONST_STRPTR SortText(CONST_STRPTR text)
+{
+    if (!text)
+        return "";
+
+    while (text[0] == '\033' && text[1] != '\0')
+    {
+        text += 2;
+        if (text[0] == '[')
+        {
+            while (text[0] != '\0' && text[0] != ']')
+                text++;
+            if (text[0] == ']')
+                text++;
+        }
+    }
+
+    return text;
+}
+
+/*
+ * Merge-sort records with Compare, or with the displayed text of the sort
+ * column when that column is SORTABLE and the list has no compare hook;
+ * reverse the order for a descending sort column. Stable. Active data and
+ * selection flags follow their records, no Active notification. Requires
+ * stable comparator/callback lifetimes. Always0; marks reordered rows and
+ * defers redraw under Quiet. Without memory for the work arrays the
+ * records are sorted in place with Compare.
  */
 IPTR List__MUIM_Sort(struct IClass *cl, Object *obj,
     struct MUIP_List_Sort *msg)
 {
     struct MUI_ListData *data = INST_DATA(cl, obj);
 
-    int i, j, max;
-    struct MUIP_List_Compare cmpmsg =
-        { MUIM_List_Compare, NULL, NULL, 0, 0 };
+    LONG i, n = data->entries_num;
+    LONG column = data->sort_column;
+    BOOL descending, by_text;
     BOOL changed = FALSE;
+    struct ListEntry *active = NULL;
+    struct SortItem *items, *work;
 
     D(bug("[Zune:List] %s()\n", __func__);)
 
-    if (data->entries_num > 1)
+    if (column < 0 || column >= data->columns)
+        column = -1;
+    descending = column >= 0 && data->ci[column].descending;
+    by_text = column >= 0 && data->ci[column].sortable
+        && data->compare_hook == &data->default_compare_hook;
+
+    if (n > 1)
     {
-        /*
-           Simple sort algorithm. Feel free to improve it.
-         */
-        for (i = 0; i < data->entries_num - 1; i++)
+        if (data->entries_active >= 0 && data->entries_active < n)
+            active = data->entries[data->entries_active];
+
+        items = AllocVec(2 * n * sizeof(struct SortItem), MEMF_CLEAR);
+        if (items)
         {
-            max = i;
-            for (j = i + 1; j < data->entries_num; j++)
+            LONG width, left, mid, right, a, b, k;
+            struct SortItem *from, *to, *swap;
+
+            work = items + n;
+
+            for (i = 0; i < n; i++)
             {
-                cmpmsg.entry1 = data->entries[max]->data;
-                cmpmsg.entry2 = data->entries[j]->data;
-                if ((LONG) DoMethodA(obj, (Msg) & cmpmsg) > 0)
+                items[i].entry = data->entries[i];
+                if (by_text)
                 {
-                    max = j;
+                    DisplayEntry(cl, obj, i);
+                    items[i].key = StrDup(SortText(data->strings[column]));
+                    /* No memory for the texts: sort with Compare */
+                    if (!items[i].key)
+                        by_text = FALSE;
                 }
             }
-            if (i != max)
+
+            from = items;
+            to = work;
+            for (width = 1; width < n; width *= 2)
             {
-                APTR tmp = data->entries[i];
-                data->entries[i] = data->entries[max];
-                data->entries[i]->flags |= ENTRY_RENDER;
-                data->entries[max] = tmp;
-                data->entries[max]->flags |= ENTRY_RENDER;
-                if (data->entries_active == i)
-                    data->entries_active = max;
-                else if (data->entries_active == max)
+                for (left = 0; left < n; left += 2 * width)
+                {
+                    mid = MIN(left + width, n);
+                    right = MIN(left + 2 * width, n);
+                    a = left;
+                    b = mid;
+                    for (k = left; k < right; k++)
+                    {
+                        if (a < mid && (b >= right
+                            || CompareSortItems(obj, &from[a], &from[b],
+                                by_text, descending) <= 0))
+                            to[k] = from[a++];
+                        else
+                            to[k] = from[b++];
+                    }
+                }
+                swap = from;
+                from = to;
+                to = swap;
+            }
+
+            for (i = 0; i < n; i++)
+            {
+                FreeVec(from[i].key);
+                if (data->entries[i] != from[i].entry)
+                {
+                    data->entries[i] = from[i].entry;
+                    data->entries[i]->flags |= ENTRY_RENDER;
+                    changed = TRUE;
+                }
+            }
+            FreeVec(items);
+        }
+        else
+        {
+            /* Insertion sort in place: stable, needs no memory */
+            LONG j;
+
+            for (i = 1; i < n; i++)
+            {
+                struct SortItem item = { data->entries[i], NULL };
+
+                for (j = i; j > 0; j--)
+                {
+                    struct SortItem before = { data->entries[j - 1], NULL };
+
+                    if (CompareSortItems(obj, &before, &item, FALSE,
+                        descending) <= 0)
+                        break;
+                    data->entries[j] = data->entries[j - 1];
+                    data->entries[j]->flags |= ENTRY_RENDER;
+                }
+                if (j != i)
+                {
+                    data->entries[j] = item.entry;
+                    data->entries[j]->flags |= ENTRY_RENDER;
+                    changed = TRUE;
+                }
+            }
+        }
+
+        if (changed && active)
+        {
+            for (i = 0; i < n; i++)
+            {
+                if (data->entries[i] == active)
+                {
                     data->entries_active = i;
-                changed = TRUE;
+                    break;
+                }
             }
         }
     }
@@ -4692,6 +5020,7 @@ IPTR List__MUIM_HandleEvent(struct IClass *cl, Object *obj,
     struct MUI_List_TestPos_Result pos;
     LONG seltype = MUIV_List_Select_On, old_active, new_active, visible,
         first, last, i;
+    LONG title_clicked = -1;
     IPTR result = 0;
     BOOL select = FALSE, clear = FALSE, range_select = FALSE, changing;
     WORD delta;
@@ -4817,10 +5146,17 @@ IPTR List__MUIM_HandleEvent(struct IClass *cl, Object *obj,
                 if (_isinobject(data->area, msg->imsg->MouseX,
                     msg->imsg->MouseY))
                 {
-                    data->mouse_click = MOUSE_CLICK_ENTRY;
+                    data->title_press = TitleColumnAt(data,
+                        msg->imsg->MouseX, msg->imsg->MouseY);
+                    data->mouse_click = data->title_press >= 0
+                        ? MOUSE_CLICK_TITLE : MOUSE_CLICK_ENTRY;
                     data->drag_x = -1;
 
-                    if (!data->read_only && pos.entry != -1)
+                    if (data->mouse_click == MOUSE_CLICK_TITLE)
+                    {
+                        /* Handled when the button is released */
+                    }
+                    else if (!data->read_only && pos.entry != -1)
                     {
                         new_active = pos.entry;
                         data->drag_x = msg->imsg->MouseX;
@@ -4882,6 +5218,12 @@ IPTR List__MUIM_HandleEvent(struct IClass *cl, Object *obj,
                    registered and the drag-selection is turned off */
                 if (msg->imsg->Code == SELECTUP && data->mouse_click)
                 {
+                    /* A click on a column title ends on the same title */
+                    if (data->mouse_click == MOUSE_CLICK_TITLE
+                        && TitleColumnAt(data, msg->imsg->MouseX,
+                            msg->imsg->MouseY) == data->title_press)
+                        title_clicked = data->title_press;
+
                     /* cache click position ... */
                     data->mouse_x = msg->imsg->MouseX;
                     data->mouse_y = msg->imsg->MouseY;
@@ -5033,6 +5375,9 @@ IPTR List__MUIM_HandleEvent(struct IClass *cl, Object *obj,
 
     if (changing)
         superset(cl, obj, MUIA_Listview_SelectChange, TRUE);
+
+    if (title_clicked >= 0)
+        TitleClicked(cl, obj, title_clicked);
 
     return result;
 }

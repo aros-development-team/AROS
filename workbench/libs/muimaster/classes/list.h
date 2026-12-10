@@ -220,10 +220,14 @@ struct MUIP_List_SelectChange
     (MUIB_MUI | 0x0042d8c7)     /* MUI: V4  .s. BOOL          */
 #define MUIA_List_ShowDropMarks \
     (MUIB_MUI | 0x0042c6f3)     /* MUI: V11 isg BOOL          */
+#define MUIA_List_SortColumn \
+    (MUIB_MUI | 0x0042cafb)     /* MUI: V21 isg LONG          */
 #define MUIA_List_SourceArray \
     (MUIB_MUI | 0x0042c0a0)     /* MUI: V4  i.. APTR          */
 #define MUIA_List_Title \
     (MUIB_MUI | 0x00423e66)     /* MUI: V6  isg char *        */
+#define MUIA_List_TitleClick \
+    (MUIB_MUI | 0x00422fd9)     /* MUI: V20 ..g LONG          */
 #define MUIA_List_Visible \
     (MUIB_MUI | 0x0042191f)     /* MUI: V4  ..g LONG          */
 #define MUIA_List_Prop_Entries  /* PRIV */ \
