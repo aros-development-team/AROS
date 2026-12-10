@@ -382,6 +382,31 @@
 *       confidential storage.
 *
 */
+/****** String.mui/MUIA_String_Placeholder ************
+*
+*   NAME
+*       MUIA_String_Placeholder
+*
+*   FUNCTION
+*       Show a hint in an empty field that is not active.
+*
+*   INPUTS
+*       Initialize, set, get; borrowed CONST_STRPTR, NULL for none. Default
+*       NULL. MUIA_String_InactiveContents is the older name of the same
+*       attribute.
+*
+*   NOTES
+*       While the object has no contents and is not the active object, the
+*       given text is drawn in its place, in italics and with the shadow
+*       pen, aligned as MUIA_String_Format says and cut at the last
+*       character that fits. It disappears as soon as the object becomes
+*       active or gets contents. The text is not part of the contents:
+*       MUIA_String_Contents stays empty, and nothing is exported, copied
+*       or acknowledged. MUIA_String_Secret does not mask it. The string is
+*       not copied and must stay valid as long as the object uses it. Both
+*       IDs are those of MUI 5.
+*
+*/
 /****** String.mui/MUIA_String_Columns ************
 *
 *   NAME
@@ -626,6 +651,7 @@ struct MUI_StringData
 
     BOOL is_active;
     STRPTR AckBuffer;           /* pointer to buffer of MUIA_String_Acknowledge */
+    CONST_STRPTR Placeholder;   /* MUIA_String_Placeholder, borrowed */
 };
 
 #define MSDF_ADVANCEONCR    (1<<0)
@@ -1052,6 +1078,11 @@ IPTR String__OM_NEW(struct IClass *cl, Object *obj, struct opSet *msg)
             str = (CONST_STRPTR) tag->ti_Data;
             break;
 
+        case MUIA_String_InactiveContents:
+        case MUIA_String_Placeholder:
+            data->Placeholder = (CONST_STRPTR) tag->ti_Data;
+            break;
+
         case MUIA_String_EditHook:
             data->msd_EditHook = (struct Hook *)tag->ti_Data;
             break;
@@ -1225,6 +1256,16 @@ IPTR String__OM_SET(struct IClass *cl, Object *obj, struct opSet *msg)
             // TODO: Implement OM_SET(MUIA_String_SelectSize)!
             break;
 
+        case MUIA_String_InactiveContents:
+        case MUIA_String_Placeholder:
+            if (data->Placeholder != (CONST_STRPTR) tag->ti_Data)
+            {
+                data->Placeholder = (CONST_STRPTR) tag->ti_Data;
+                if (!data->is_active && data->NumChars == 0)
+                    MUI_Redraw(obj, MADF_DRAWOBJECT);
+            }
+            break;
+
         }
     }
 
@@ -1253,6 +1294,11 @@ IPTR String__OM_GET(struct IClass *cl, Object *obj, struct opGet *msg)
 
     case MUIA_String_Secret:
         STORE = (IPTR) data->msd_useSecret;
+        return TRUE;
+
+    case MUIA_String_InactiveContents:
+    case MUIA_String_Placeholder:
+        STORE = (IPTR) data->Placeholder;
         return TRUE;
 
     case MUIA_String_Acknowledge:
@@ -1752,6 +1798,43 @@ static VOID TextM(Object *obj, struct MUI_StringData *data,
     //kprintf("\n");
 }
 
+/*
+ * Draw the placeholder of an empty inactive field: italic, shadow pen,
+ * aligned like the contents and cut at the last character that fits.
+ */
+static VOID DrawPlaceholder(Object *obj, struct MUI_StringData *data,
+    UWORD text_top)
+{
+    struct RastPort *rp = _rp(obj);
+    struct TextExtent te;
+    ULONG len = strlen(data->Placeholder);
+    ULONG fit;
+    WORD width, left = _mleft(obj);
+
+    if (len == 0 || _mwidth(obj) <= 0)
+        return;
+
+    SetSoftStyle(rp, FSF_ITALIC, AskSoftStyle(rp));
+
+    fit = TextFit(rp, data->Placeholder, len, &te, NULL, 1,
+        _mwidth(obj), 32767);
+    if (fit)
+    {
+        width = TextLength(rp, data->Placeholder, fit);
+        if (data->msd_Align == MUIV_String_Format_Center)
+            left += (_mwidth(obj) - width) / 2;
+        else if (data->msd_Align == MUIV_String_Format_Right)
+            left += _mwidth(obj) - width;
+
+        SetABPenDrMd(rp, _pens(obj)[MPEN_SHADOW],
+            _pens(obj)[MPEN_BACKGROUND], JAM1);
+        Move(rp, left, text_top);
+        Text(rp, data->Placeholder, fit);
+    }
+
+    SetSoftStyle(rp, FS_NORMAL, AskSoftStyle(rp));
+}
+
 /**************************************************************************
  MUIM_Draw
 **************************************************************************/
@@ -1855,6 +1938,9 @@ IPTR String__MUIM_Draw(struct IClass *cl, Object *obj,
                     ? dispstr + cursoroffset : (STRPTR) " "), 1);
         }
     }
+
+    if (data->Placeholder && !data->is_active && data->NumChars == 0)
+        DrawPlaceholder(obj, data, text_top);
 
     data->msd_RedrawReason = NO_REASON;
     CleanVisualBuffer(data);
