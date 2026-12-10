@@ -941,6 +941,8 @@ VOID SetOptions(struct DevUnit *unit, const struct TagItem *tag_list,
       case S2INFO_SSID:
          id = (const TEXT *)tag_item->ti_Data;
          length = StrLen(id);
+         if(length > WIFI_MAXIDLEN)
+            length = WIFI_MAXIDLEN;
          CopyMem(id, unit->ssid, length);
          unit->ssid_length = length;
          break;
@@ -2561,10 +2563,17 @@ static VOID InfoInt(REG(a1, struct DevUnit *unit), REG(a6, APTR int_code))
 
             ie = GetIE(WIFI_IE_SSID, data + WIFI_BEACON_IES, ies_length,
                base);
-            ssid_length = ie[1];
-            ssid = ie + 2;
+            ssid_length = 0;
+            if(ie != NULL)
+            {
+               /* The record has room for WIFI_MAXIDLEN bytes of SSID */
+               ssid_length = ie[1];
+               if(ssid_length > WIFI_MAXIDLEN)
+                  ssid_length = WIFI_MAXIDLEN;
+               ssid = ie + 2;
+               CopyMem(ssid, ap_rec + P2_APREC_NAME / 2, ssid_length);
+            }
             ap_rec[P2_APREC_NAMELEN / 2] = MakeLEWord(ssid_length);
-            CopyMem(ssid, ap_rec + P2_APREC_NAME / 2, ssid_length);
 
             unit->scan_results_rec[0] =
                MakeLEWord(rec_length + P2_APRECLEN / 2);
@@ -2822,9 +2831,11 @@ static VOID SendScanResults(struct DevUnit *unit, struct DevBase *base)
 
 
             ssid_length = LEWord(ap_rec[P2_APREC_NAMELEN / 2]);
+            if(ssid_length > WIFI_MAXIDLEN)
+               ssid_length = WIFI_MAXIDLEN;
             tag->ti_Tag = S2INFO_SSID;
             tag->ti_Data = (UPINT)(ssid =
-               AllocPooled(pool, 31 + 1));
+               AllocPooled(pool, WIFI_MAXIDLEN + 1));
             if(ssid != NULL)
             {
                CopyMem(ap_rec + P2_APREC_NAME / 2, ssid, ssid_length);
