@@ -5,8 +5,8 @@
  *
  * Based upon usergroup.library from AmiTCP/IP.
  *
- * Copyright © 2025-2026 The AROS Dev Team.
- * Copyright © 1993 AmiTCP/IP Group, <AmiTCP-Group@hut.fi>
+ * Copyright ï¿½ 2025-2026 The AROS Dev Team.
+ * Copyright ï¿½ 1993 AmiTCP/IP Group, <AmiTCP-Group@hut.fi>
  *                  Helsinki University of Technology, Finland.
  */
 
@@ -743,8 +743,7 @@ static struct pcred *crfind(pid_t pid)
 /****** usergroup.library/MU2UG **********************************************
 
     NAME
-        MU2ID - macro converting MultiUser id to usergroup id
-        ID2MU - macro converting usergroup id to MultiUser id
+        MU2ID, ID2MU
 
     SYNOPSIS
         ug_id = MU2ID(mu_id)
@@ -752,6 +751,9 @@ static struct pcred *crfind(pid_t pid)
         mu_id = ID2MU(ug_id)
 
     FUNCTION
+        MU2ID - macro converting MultiUser id to usergroup id
+        ID2MU - macro converting usergroup id to MultiUser id
+
         These macros are used to convert between different user ID
         formats.  The mu_id is in the format used by MultiUser filesystem
         and multiuser.library.  The ug_id is the format used by Unix and
