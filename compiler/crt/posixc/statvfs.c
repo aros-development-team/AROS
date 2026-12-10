@@ -15,6 +15,8 @@
 #include <exec/types.h>
 #include <dos/dos.h>
 
+#include "__upath.h"
+
 /****************************************************************************
     NAME
         int statvfs(
@@ -79,6 +81,11 @@ int statvfs(const char *restrict path, struct statvfs *restrict buf)
 
     memset(buf, 0, sizeof(*buf));
 
+    /* In Unix path mode "/RAM/x" has to become "RAM:x" first */
+    path = __path_u2a(path);
+    if (path == NULL)
+        return -1;
+
     BPTR lock = Lock((STRPTR)path, ACCESS_READ);
     if (lock == 0) {
         errno = ENOENT;
@@ -101,7 +108,7 @@ int statvfs(const char *restrict path, struct statvfs *restrict buf)
     buf->f_ffree = 0;
     buf->f_favail = 0;
     buf->f_fsid = 0;
-    buf->f_flag = 0;       // No mount flags
+    buf->f_flag = (info.id_DiskState == ID_WRITE_PROTECTED) ? ST_RDONLY : 0;
     buf->f_namemax = 31;   // Classic Amiga filename max length
 
     UnLock(lock);
