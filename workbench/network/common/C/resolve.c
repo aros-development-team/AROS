@@ -43,6 +43,44 @@ static const char version[] __attribute__((used)) = "$VER: resolve 5.0 (28.02.20
 #define MAXLINELENGTH 1024
 #endif
 
+/******************************************************************************
+
+    NAME
+
+        resolve
+
+    SYNOPSIS
+
+        resolve HOST [IPV4] [IPV6]
+
+    LOCATION
+
+        C:
+
+    FUNCTION
+
+        Resolves a host name to IPv4 and/or IPv6 addresses. A numeric IPv4
+        or IPv6 address instead triggers a reverse host-name lookup.
+        If neither address-family switch is given, forward resolution
+        requests both families.
+
+    INPUTS
+
+        HOST  Required host name or numeric IP address.
+        IPV4  Include IPv4 addresses in a forward lookup.
+        IPV6  Include IPv6 addresses in a forward lookup.
+
+    RESULT
+
+        Returns RETURN_OK for a successful lookup, 1 for an unknown host or
+        invalid command syntax, and 128 if dos.library cannot be opened.
+
+    EXAMPLE
+
+        resolve example.com IPV6
+
+******************************************************************************/
+
 int main(void)
 {
   int retval = 128;
