@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     LockPubScreenList gives the program a copy of the list it can walk.
 */

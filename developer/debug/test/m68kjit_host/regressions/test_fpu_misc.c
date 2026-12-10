@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     Check integer rounding, single-significand arithmetic and FPSP declines.
 */

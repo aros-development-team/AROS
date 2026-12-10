@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     Compile the extracted task and device paths as C. The Moira fixture
     supplies the clock, native I/O and signal operations across a C ABI.

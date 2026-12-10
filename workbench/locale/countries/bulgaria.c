@@ -2,7 +2,6 @@
     Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: Country data for Bulgarija (Bulgaria)
-    Author: Stefan Haubenthal <polluks@sdf.org>
 */
 
 #include "country_locale.h"

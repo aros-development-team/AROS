@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     BitMapScale reads the 68k BitScaleArgs and writes back the size, and
     hands native no BitMap over the program's planes that native would

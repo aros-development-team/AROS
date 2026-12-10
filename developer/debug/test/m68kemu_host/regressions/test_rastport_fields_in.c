@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     Host regression for the RastPort fields a 68k program writes itself
     (the graphics/gfxmacros.h macros and direct field writes).

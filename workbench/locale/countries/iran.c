@@ -2,7 +2,6 @@
     Copyright (C) 1995-2013, The AROS Development Team. All rights reserved.
 
     Desc: Country data for Iran.
-    Author: Paymaan Jafari
 */
 
 #include "country_locale.h"

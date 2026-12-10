@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Fabian Schmieder (@metaneutrons)
 
     BCM2712 (Raspberry Pi 5) experimental platform support for AArch64.
 

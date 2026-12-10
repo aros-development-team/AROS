@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     Exercise the Intuition Remember vectors using the extracted thunks,
     table rows and memory accessors with a checked heap double.

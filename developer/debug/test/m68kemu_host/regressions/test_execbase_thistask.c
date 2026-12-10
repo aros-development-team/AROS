@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     Drive the real GIL, Process lookup and FindTask thunk with two native
     task stand-ins. Each guest read follows the ExecBase pointer at address 4.

@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     Host regression for the engine selection of m68kemu.library: the
     profile the host asks of the engine's tables.

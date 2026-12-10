@@ -1,5 +1,4 @@
 /* Copyright (C) 2026, The AROS Development Team. All rights reserved.
-   Author: Michele Dipace (@kaffeine1)
    FindName and OpenLibrary on libraries already recorded in the guest. */
 #include <assert.h>
 #include <stdio.h>

@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 */
 #ifndef M68KEMU_HOST_WINDOW_FLAGS_FIXTURE_H
 #define M68KEMU_HOST_WINDOW_FLAGS_FIXTURE_H

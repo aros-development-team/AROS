@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     Copy DOS seglists into the real guest heap with a synthetic metadata
     table. The AROS seglistrelocs test exercises the HUNK_HEADER parsing.

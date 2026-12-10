@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     C ABI shared between the extracted GIL/Forbid/Disable unit and the C++
     Moira multi-task engine-busy regression fixture.

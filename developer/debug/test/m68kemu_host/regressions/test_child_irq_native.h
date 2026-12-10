@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 */
 #ifndef TEST_CHILD_IRQ_NATIVE_H
 #define TEST_CHILD_IRQ_NATIVE_H

@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     Compile the extracted production GIL, engine-busy wait, nesting count,
     and Forbid/Disable/Enable/Permit/Cause thunk functions as C11.

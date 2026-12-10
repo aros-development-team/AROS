@@ -2,7 +2,6 @@
     Copyright (C) 1995-2013, The AROS Development Team. All rights reserved.
 
     Desc: Country data for Hellas (Greece)
-    Author: George Sokianos <walkero@yahoo.com>
 */
 
 #include "country_locale.h"

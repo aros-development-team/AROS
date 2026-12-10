@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     Host regression for SHADOW_OWNRP eviction on M68KEmu_HeapFree() and
     production M68KEmu_DestroyContext() cleanup:

@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     Record the native tag lists and screen clears from the selected 68k
     window and screen vectors. The CPU, native calls and shadow setup are

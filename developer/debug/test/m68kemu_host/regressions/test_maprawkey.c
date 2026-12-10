@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     Exercise the MapRawKey vector with 68k event bytes and a recording
     native call. CPU registers and the guest memory arena are fixture doubles.

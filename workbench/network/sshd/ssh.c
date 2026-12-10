@@ -1,6 +1,5 @@
 /*
  * Copyright (C) 2026, The AROS Development Team. All rights reserved.
- * Author: Fabian Schmieder (@metaneutrons)
  *
  * AROS SSH client using libssh and mbedTLS
  *

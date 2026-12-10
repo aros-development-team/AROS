@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     Record native CreateNewProc tags and inspect guest Process bytes
     through the selected DOS and Exec entries. The child is never run.

@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     Host regression for native MsgPort twins when guest memory is freed and
     reused by another task. Exercises the production shadow table, heap

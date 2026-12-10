@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     FMOVE qualification cases for m68kjit_host_tests.c. The decimal
     powers and IEEE encodings below give the expected guest bits.

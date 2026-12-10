@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     FMOVE conversion checks. The runner generates the finite expectations
     from exact rationals and records special-value and status expectations.

@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     Host regression for thunk_intuition_CloseScreen() when native CloseScreen()
     refuses the close (windows still open or public screen visitors active):
