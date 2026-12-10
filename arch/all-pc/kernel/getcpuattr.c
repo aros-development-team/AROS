@@ -84,7 +84,8 @@
             return (intptr_t)khz;
         }
 
-    case KATTR_CPUTSCFrequencyKHz:
+    case KATTR_CPUCounterFrequencyKHz:
+        /* The TSC */
         return (intptr_t)(core->cpu_TSCFreq / 1000);
     }
 

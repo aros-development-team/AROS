@@ -114,7 +114,7 @@ void EClockTSCInit(struct TimerBase *TimerBase)
     }
 
     /* The kernel has measured the rate; the boot processor's counter is the reference */
-    khz = KrnGetCPUAttr(KATTR_CPUTSCFrequencyKHz, 0);
+    khz = KrnGetCPUAttr(KATTR_CPUCounterFrequencyKHz, 0);
     if (khz < 10000)
     {
         bug("[Timer] clock: PIT (no TSC rate from the kernel)\n");
