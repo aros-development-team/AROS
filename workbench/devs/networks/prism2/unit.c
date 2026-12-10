@@ -2552,8 +2552,10 @@ static VOID InfoInt(REG(a1, struct DevUnit *unit), REG(a6, APTR int_code))
             ap_rec[P2_APREC_NOISE / 2] =
                MakeLEWord(descriptor[P2_FRM_NOISE]);
 
-            ap_rec[P2_APREC_CHANNEL / 2] = MakeLEWord(GetIE(WIFI_IE_CHANNEL,
-               data + WIFI_BEACON_IES, ies_length, base)[2]);
+            ie = GetIE(WIFI_IE_CHANNEL, data + WIFI_BEACON_IES, ies_length,
+               base);
+            ap_rec[P2_APREC_CHANNEL / 2] =
+               MakeLEWord(ie != NULL ? ie[2] : 0);
 
             ap_rec[P2_APREC_INTERVAL / 2] =
                *(UWORD *)(data + WIFI_BEACON_INTERVAL);
