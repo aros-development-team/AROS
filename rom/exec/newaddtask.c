@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2020, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: Add a task.
 */
@@ -151,8 +151,8 @@ static void TaskLaunch(struct Task *parent, struct Task *task, struct Hook *plHo
                     A NULL pointer installs the default finalizer.
 
     RESULT
-        The address of the new task or NULL if the operation failed (can only
-        happen with TF_ETASK set - currenty not implemented).
+        The address of the new task or NULL if task initialization or context
+        preparation failed.
 
     NOTES
         This function is private. Use MorphOS-compatible NewCreateTaskA()
@@ -175,6 +175,7 @@ static void TaskLaunch(struct Task *parent, struct Task *task, struct Hook *plHo
 
     struct Task *parent;
     struct MemList *mlExtra = NULL;
+    char *taskName;
     struct Hook *plHook = NULL;
     if (tagList)
         plHook = (struct Hook *)LibGetTagData(TASKTAG_PRELAUNCHHOOK, 0, tagList);
@@ -182,6 +183,7 @@ static void TaskLaunch(struct Task *parent, struct Task *task, struct Hook *plHo
     ASSERT_VALID_PTR(task);
 
     parent = GET_THIS_TASK;
+    taskName = task->tc_Node.ln_Name;
 
     /* Sigh - you should provide a name for your task. */
     if ((task->tc_Node.ln_Name == NULL) && (parent) && (parent->tc_Node.ln_Name))
@@ -260,7 +262,15 @@ static void TaskLaunch(struct Task *parent, struct Task *task, struct Hook *plHo
 
     /* Initialize ETask */
     if (!InitETask(task, parent))
+    {
+        task->tc_Node.ln_Name = taskName;
+        if (mlExtra)
+        {
+            Remove(&mlExtra->ml_Node);
+            FreeEntry(mlExtra);
+        }
         return NULL;
+    }
 
     /* Get new stackpointer. */
     if (task->tc_SPReg == NULL)
@@ -297,6 +307,18 @@ static void TaskLaunch(struct Task *parent, struct Task *task, struct Hook *plHo
     if (!PrepareContext(task, initialPC, finalPC, tagList, SysBase))
     {
         CleanupETask(task);
+        /*
+         * CleanupETask() has freed the ETask or passed it to the parent.
+         * The Task belongs to the caller, so it must not point there.
+         */
+        task->tc_UnionETask.tc_ETask = NULL;
+        task->tc_Flags &= ~TF_ETASK;
+        task->tc_Node.ln_Name = taskName;
+        if (mlExtra)
+        {
+            Remove(&mlExtra->ml_Node);
+            FreeEntry(mlExtra);
+        }
         return NULL;
     }
 
