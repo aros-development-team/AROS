@@ -118,7 +118,8 @@ stages:
         # collect-aros is installed into the toolchain directory and travels
         # in the cached tarball, so a change to it has to miss the cache the
         # way a change under tools/crosstools does.
-        key: 'aros-toolchain | "$(arosbuild.name)" | "$(AROSTOOLCHAINHOST)" | "$(AZBUILDPATH)" | "$(AROSTOOLCHAINFAMILY)" | "$(AROSTOOLCHAINGCCVER)" | "$(AROSTOOLCHAINLLVMVER)" | "$(AROSTOOLCHAINRUSTVER)" | tools/crosstools/** | tools/collect-aros/**'
+        # Target runtime archives embed layouts from the SDK headers.
+        key: 'aros-toolchain | "$(arosbuild.name)" | "$(AROSTOOLCHAINHOST)" | "$(AZBUILDPATH)" | "$(AROSTOOLCHAINFAMILY)" | "$(AROSTOOLCHAINGCCVER)" | "$(AROSTOOLCHAINLLVMVER)" | "$(AROSTOOLCHAINRUSTVER)" | tools/crosstools/** | tools/collect-aros/** | compiler/include/**,compiler/pthread/pthread.h,arch/**/include/**,config/config.h.in,configure.in'
         path: '$(Agent.TempDirectory)/toolchain-cache'
         cacheHitVar: TOOLCHAIN_RESTORED
       displayName: 'Restore cached toolchain'
