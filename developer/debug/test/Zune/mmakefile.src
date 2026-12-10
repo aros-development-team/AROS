@@ -19,6 +19,7 @@ FILES  := test             \
           crawling         \
           levelmeter       \
           knob             \
+          lampflat         \
           texticonlist     \
           graph            \
           loginwindow      \
@@ -39,7 +40,7 @@ USER_CFLAGS := -I $(SRCDIR)/workbench/system/Wanderer/Classes
 
 EXEDIR := $(AROS_TESTS)/Zune
 
-#MM test-zune : includes linklibs workbench-classes-zune-busy workbench-classes-zune-flexgroup workbench-classes-zune-stepslider
+#MM test-zune : includes linklibs workbench-classes-zune-busy workbench-classes-zune-flexgroup workbench-classes-zune-lamp workbench-classes-zune-stepslider
 
 %build_progs mmake=test-zune \
     files=$(FILES) targetdir=$(EXEDIR)
