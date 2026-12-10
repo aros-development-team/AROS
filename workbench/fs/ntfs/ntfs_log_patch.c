@@ -224,6 +224,7 @@ int NTFSLogPatchIndex(uint8_t *block, unsigned size, const struct NTFSLogPatch *
             return 0;
         Remove(block, index.end, pos, length);
         index.end -= length;
+        memset(block + index.end, 0, length);
         break;
     case NTFS_LOG_WRITE_INDEX_TAIL:
         if (!Store(block, index.limit, pos, patch->data, patch->bytes))

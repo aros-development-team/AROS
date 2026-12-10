@@ -567,6 +567,11 @@ static int Apply(void *context, const struct NTFSLogTarget *target,
     }
     size = kind == FILE_RECORD ? RECOVERY_FILE_BYTES : replay->geometry->index_bytes;
     raw_file = kind == FILE_RECORD && patch.operation == NTFS_LOG_UPDATE_NONRESIDENT;
+    if (raw_file) {
+        /* The raw image replaces a whole FILE at a byte offset in $MFT. */
+        at += patch.record_offset;
+        patch.record_offset = 0;
+    }
     if (NTFSGet16(body + 22) * 512u != (raw_file ? 0 : size) ||
         at + size > (uint64_t)count * replay->geometry->cluster_bytes || at % size)
         goto fail;
@@ -583,16 +588,27 @@ static int Apply(void *context, const struct NTFSLogTarget *target,
         block->observed_lsn = record->lsn;
     if (raw_file) {
         uint8_t *disk = zeroed + RECOVERY_FILE_BYTES;
+        uint8_t *undo_image = disk + RECOVERY_FILE_BYTES, *redo_image = undo_image + RECOVERY_FILE_BYTES;
+        struct NTFSLogUpdate images = *update;
         struct NTFSNativeNewFile created;
 
         if (block->replay_shape == NTFS_LOG_PATCH_STRUCTURE)
             block->replay_shape = NTFS_LOG_PATCH_UNSAFE;
 
         if (patch.record_offset || patch.attribute_offset ||
-            !DecodeRawFileCreate(update, block->vbo / size, record->lsn, zeroed))
+            update->redo_present != size || update->redo_bytes != size || update->undo_bytes != size ||
+            !NTFSLoggedFileImage(update->redo_data, redo_image, size))
+            goto fail;
+        images.redo_data = redo_image;
+        if (!memcmp(update->undo_data, "FILE", 4)) {
+            if (!NTFSLoggedFileImage(update->undo_data, undo_image, size))
+                goto fail;
+            images.undo_data = undo_image;
+        }
+        if (!DecodeRawFileCreate(&images, block->vbo / size, record->lsn, zeroed))
             goto fail;
         if (undo) {
-            if (!UndoRawFileCreate(block, record, update, zeroed))
+            if (!UndoRawFileCreate(block, record, &images, zeroed))
                 goto fail;
             ++replay->applied[1];
             return 1;
@@ -605,12 +621,12 @@ static int Apply(void *context, const struct NTFSLogTarget *target,
             return 1;
         }
         if (block->changed || !NTFSLogImageRead(replay->image, block->at, disk, size) ||
-            !SectorsMatchImages(disk, update->undo_data, update->redo_data, size))
+            !SectorsMatchImages(disk, images.undo_data, images.redo_data, size))
             goto fail;
         if (NTFSLogImageCreateTarget(zeroed, &created) && (created.name.parent >> 48) &&
             (created.name.parent & UINT64_C(0xffffffffffff)) != block->vbo / size)
             block->create_parent = created.name.parent;
-        if (!memcmp(disk, update->redo_data, size))
+        if (!memcmp(disk, images.redo_data, size))
             return 1;
         memcpy(block->data, zeroed, size);
         block->valid = block->changed = 1;

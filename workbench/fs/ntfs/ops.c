@@ -283,15 +283,17 @@ LONG OpMakeHardLink(struct ExtFileLock *relative, UBYTE *path, ULONG length,
     struct ExtFileLock *parent;
     ULONG component;
     LONG err;
+    BOOL journal = glob->data->timestamps && glob->data->journal_units == NTFS_JOURNAL_UNITS;
 
-    if (!glob->data->timestamps || glob->data->journal_units != NTFS_JOURNAL_UNITS)
+    if (!journal && (!glob->data->native_logging || !glob->data->overwrite))
         return ERROR_DISK_WRITE_PROTECTED;
     if (!length)
         return ERROR_INVALID_COMPONENT_NAME;
     err = ResolveWriteParent(relative, path, length, &component, &parent);
     if (err)
         return err;
-    err = LinkJournalEntry(parent, path + component, length - component, target);
+    err = journal ? LinkJournalEntry(parent, path + component, length - component, target) :
+                    LinkNativeEntry(parent, path + component, length - component, target);
     if (component)
         FreeLock(parent);
     return err;

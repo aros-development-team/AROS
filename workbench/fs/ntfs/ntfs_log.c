@@ -118,7 +118,8 @@ int NTFSDecodeLogRestart(uint8_t *page, uint32_t bytes, uint64_t stream_bytes,
     length = NTFSGet16(area + 20);
     restart->size = NTFSGet64(area + 24);
     restart->client = NTFSGet16(area + 12);
-    clients = NTFSGet16(area + 8);
+    clients = restart->client_count = NTFSGet16(area + 8);
+    restart->free_client = NTFSGet16(area + 10);
     if (length < LOG_RESTART_AREA_BYTES || length > bytes - offset ||
         restart->size < 2 * bytes + restart->record_page || restart->size > stream_bytes ||
         (restart->client != LOG_NO_CLIENT && restart->client >= clients))

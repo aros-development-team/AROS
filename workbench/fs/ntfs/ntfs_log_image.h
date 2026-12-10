@@ -7,6 +7,9 @@
 
 #include "ntfs_log.h"
 
+/* Windows can set this flag on a clean, freshly formatted NTFS volume. */
+#define NTFS_VOLUME_FLAG_WINDOWS 0x0080u
+
 struct NTFSImageIO {
     struct NTFSLogSource volume;
     int (*write)(void *, uint64_t, const void *, uint32_t);

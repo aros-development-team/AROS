@@ -44,7 +44,7 @@ void Probe_64bit_support(void);
 BOOL NTFSReadChangeNumber(ULONG *);
 LONG MountNativeLogRecovery(struct FSData *, UQUAD partition_sectors, ULONG initial_change);
 struct NTFSLogSource;
-BOOL CheckNativeLogClean(struct FSData *, const struct NTFSLogSource *);
+BOOL CheckNativeLogClean(struct FSData *, const struct NTFSLogSource *, BOOL);
 ULONG AccessDisk(struct FSData *, BOOL, UQUAD, ULONG, UBYTE *);
 
 /* info.c */
@@ -61,6 +61,7 @@ LONG ReleaseDirHandle(struct DirHandle *);
 void ReleaseDirEntry(const struct DirHandle *, struct DirEntry *);
 LONG UpdateListedLink(struct DirHandle *, UQUAD, struct ListedName, BOOL);
 BOOL GetIndexNameInstance(const struct DirHandle *, const struct DirEntry *, UQUAD *);
+LONG ResolveNativeDOSAlias(const struct DirHandle *, struct NTFSNameLookup *, UBYTE *);
 LONG GetDirEntry(struct DirHandle *, ULONG, struct DirEntry *);
 LONG GetNextDirEntry(struct DirHandle *, struct DirEntry *, BOOL);
 LONG GetDirEntryByCluster(struct DirHandle *, UQUAD, struct DirEntry *);
@@ -79,6 +80,7 @@ LONG FillFIB(struct ExtFileLock *, struct FileInfoBlock *);
 LONG SetDirEntryName(struct DirEntry *, STRPTR, ULONG);
 
 /* ntfs.c */
+LONG RefreshMFT(struct FSData *, BOOL);
 LONG ReadBootSector (struct FSData *);
 void FreeBootSector(struct FSData *);
 ULONG NTFSRestoreRecord(void *record, ULONG bytes, const char *magic);
@@ -97,12 +99,17 @@ LONG SetJournalMetadata(struct ExtFileLock *, const UBYTE *, ULONG, ULONG);
 LONG DeleteJournalEntry(struct ExtFileLock *);
 LONG DeleteNativeEntry(struct ExtFileLock *);
 LONG CreateNativeEntry(struct ExtFileLock *, UBYTE *, ULONG, BOOL, struct ExtFileLock **);
+struct NTFSNativeIndexPositions;
 LONG CreateNativeFileRecord(struct FSData *, UQUAD, const UBYTE *, ULONG, const char *, BOOL,
-                            struct ExtFileLock **, unsigned *);
-LONG DeleteNativeFileRecord(struct NTFSMFTEntry *);
-LONG RenameNativeFileRecord(struct NTFSMFTEntry *, UQUAD, const UBYTE *, ULONG, unsigned *, BOOL *);
+                            struct ExtFileLock **, unsigned *, BOOL *, unsigned *, struct NTFSNativeIndexPositions **);
+LONG DeleteNativeFileRecord(struct NTFSMFTEntry *, unsigned, unsigned *, unsigned *, struct NTFSNativeIndexPositions **);
+LONG RenameNativeFileRecord(struct NTFSMFTEntry *, unsigned, UQUAD, const UBYTE *, ULONG, unsigned *, BOOL *,
+                            unsigned *, unsigned *, struct NTFSNativeIndexPositions **, struct NTFSNativeIndexPositions **);
 LONG RenameNativeEntry(struct ExtFileLock *, struct ExtFileLock *, const UBYTE *, ULONG);
 LONG RenameJournalEntry(struct ExtFileLock *, struct ExtFileLock *, const UBYTE *, ULONG);
+LONG LinkNativeEntry(struct ExtFileLock *, const UBYTE *, ULONG, struct ExtFileLock *);
+LONG LinkNativeFileRecord(struct NTFSMFTEntry *, UQUAD, const UBYTE *, ULONG, UBYTE *, unsigned *,
+                          struct NTFSNativeIndexPositions **);
 LONG LinkJournalEntry(struct ExtFileLock *, const UBYTE *, ULONG, struct ExtFileLock *);
 LONG CreateJournalEntry(struct ExtFileLock *, UBYTE *, ULONG, BOOL, struct ExtFileLock **);
 LONG UpdateJournalFile(struct ExtFileLock *, const UBYTE *, ULONG, UQUAD size, BOOL replace);

@@ -46,6 +46,59 @@ enum NTFSRecordResult NTFSDecodeRecord(void *record, uint32_t bytes, const char 
     return NTFS_RECORD_OK;
 }
 
+/* Older AROS logs used protected sector copies. The native NTFS client
+ * replays FILE updates into decoded records and protects them at flush. */
+static int LoggedFileLayout(const uint8_t *data, uint32_t bytes, unsigned *offset, int *decoded)
+{
+    unsigned at = SequenceOffset(data, bytes, "FILE");
+    uint32_t stride;
+    int raw = 1, restored = 1;
+
+    if (!at)
+        return 0;
+    for (stride = UPDATE_STRIDE; stride <= bytes; stride += UPDATE_STRIDE) {
+        uint16_t trailer = NTFSGet16(data + stride - 2);
+
+        raw &= trailer == NTFSGet16(data + at);
+        restored &= trailer == NTFSGet16(data + at + 2 * (stride / UPDATE_STRIDE));
+    }
+    if (!raw && !restored)
+        return 0;
+    *offset = at;
+    *decoded = !raw;
+    return 1;
+}
+
+int NTFSDecodeLoggedFile(void *record, uint32_t bytes, int *decoded)
+{
+    unsigned offset;
+    int logical;
+
+    if (!LoggedFileLayout(record, bytes, &offset, &logical))
+        return 0;
+    if (logical)
+        *decoded = 1;
+    else if (NTFSDecodeRecord(record, bytes, "FILE") != NTFS_RECORD_OK)
+        return 0;
+    return 1;
+}
+
+int NTFSLoggedFileImage(const void *record, void *disk_record, uint32_t bytes)
+{
+    uint8_t *disk = disk_record;
+    unsigned offset;
+    uint32_t stride;
+    int logical;
+
+    if (!LoggedFileLayout(record, bytes, &offset, &logical))
+        return 0;
+    memcpy(disk, record, bytes);
+    if (logical)
+        for (stride = UPDATE_STRIDE; stride <= bytes; stride += UPDATE_STRIDE)
+            NTFSPut16(disk + stride - 2, NTFSGet16(disk + offset));
+    return 1;
+}
+
 /* Advance the tag in the private decoded record and write a disjoint image. */
 enum NTFSRecordResult NTFSEncodeRecord(void *record, void *disk_record, uint32_t bytes,
                                        const char *magic)
@@ -141,4 +194,20 @@ int NTFSOrderFileNames(uint8_t *record, uint8_t *scratch, uint32_t bytes)
         }
     }
     return 0;
+}
+
+void NTFSInitEmptyFileRecord(uint8_t *record, unsigned bytes, uint32_t number)
+{
+    unsigned fixups = bytes / 512 + 1;
+    unsigned first = (48 + 2 * fixups + 7) & ~7u;
+
+    memset(record, 0, bytes);
+    memcpy(record, "FILE", 4);
+    NTFSPut16(record + 4, 48);
+    NTFSPut16(record + 6, fixups);
+    NTFSPut16(record + 20, first);
+    NTFSPut32(record + 24, first + 8);
+    NTFSPut32(record + 28, bytes);
+    NTFSPut32(record + 44, number);
+    NTFSPut32(record + first, UINT32_MAX);
 }

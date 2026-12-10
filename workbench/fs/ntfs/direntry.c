@@ -24,6 +24,7 @@
 #include "journal.h"
 #include "ntfs_protos.h"
 #include "ntfs_record.h"
+#include "ntfs_log_write.h"
 
 #include "debug.h"
 
@@ -458,7 +459,15 @@ LONG UpdateListedLink(struct DirHandle *dir, UQUAD parent, struct ListedName nam
     UBYTE *entry, bit = 1u << (record % 8);
     BOOL seen;
 
-    if (dir->ioh.first_cluster != parent || !dir->listed_records || record / 8 >= dir->listed_bytes)
+    if (dir->ioh.first_cluster != parent)
+        return 0;
+    if (multiple && dir->ioh.data->native_logging && dir->listed_name_limit) {
+        struct ListedName single = { .reference = name.reference };
+
+        if (ListedNameSlot(dir->listed_names, dir->listed_name_limit, single)->reference)
+            return RememberListedName(dir, name, &seen);
+    }
+    if (!dir->listed_records || record / 8 >= dir->listed_bytes)
         return 0;
     entry = &dir->listed_records[record / 8];
     if (multiple) {
@@ -495,11 +504,22 @@ static LONG TrackListedName(struct DirHandle *dir, const struct DirEntry *entry,
     return 0;
 }
 
+/* Remember names while a native index can be repacked. The sparse
+ * table avoids allocating a bitmap sized to the volume's MFT. */
+static BOOL TracksNativeIndexOrder(const struct DirHandle *dir)
+{
+    const struct FSData *volume = dir->ioh.data;
+
+    return volume->native_logging &&
+        (dir->listing_reordered || (volume->overwrite && dir->ioh.bitmap_len <= NTFS_NATIVE_INDEX_MAX_BLOCKS / 8));
+}
+
 LONG GetNextDirEntry(struct DirHandle *dh, struct DirEntry *de, BOOL skipsys)
 {
     LONG err;
 
     struct FSData *volume = dh->ioh.data;
+    BOOL track_native = skipsys && TracksNativeIndexOrder(dh);
 
     D(bug("[NTFS] %s: looking for next entry after #%ld\n", __func__, dh->cur_no));
 
@@ -560,10 +580,31 @@ LONG GetNextDirEntry(struct DirHandle *dh, struct DirEntry *de, BOOL skipsys)
 
         D(bug("[NTFS] %s: returning entry #%u\n", __func__, dh->cur_no));
 
-        if (skipsys && dh->listed_records) {
+        if (track_native || (skipsys && dh->listed_records)) {
             BOOL seen;
 
-            err = TrackListedName(dh, de, &seen);
+            if (track_native) {
+                struct ListedName name = {
+                    .reference = de->entry->mftrec_no | ((UQUAD)de->entry->indexed_sequence << 48)
+                };
+
+                if (NTFSGet16(de->entry->buf + 18) > 1) {
+                    if (!GetIndexNameInstance(dh, de, &name.instance))
+                        return 0;
+                } else if (dh->listing_reordered && dh->listed_name_limit &&
+                    !ListedNameSlot(dh->listed_names, dh->listed_name_limit, name)->reference) {
+                    /* A formerly shared file can now have one name.
+                     * Suppress that same name if this scan already saw it. */
+                    struct ListedName previous = name;
+
+                    if (GetIndexNameInstance(dh, de, &previous.instance) &&
+                        ListedNameSlot(dh->listed_names, dh->listed_name_limit, previous)->reference)
+                        continue;
+                }
+                err = RememberListedName(dh, name, &seen);
+            } else {
+                err = TrackListedName(dh, de, &seen);
+            }
             if (err)
                 return err;
             if (dh->listing_reordered && seen)
@@ -685,10 +726,25 @@ static LONG GetDirEntryByName(struct DirHandle *dh, CONST_STRPTR name, ULONG len
     RESET_DIRHANDLE(dh);
     err = ReadDirEntry(dh, 0, de, &lookup);
     if (err == ERROR_OBJECT_NOT_FOUND && lookup.alias_reference && !lookup.ambiguous_alias) {
-        /* Names in the DOS namespace are alternate paths to a visible key.
-         * Resolve the full reference so both names use the same DOS lock.
-         */
+        /* A short name must resolve to its Win32 partner even when
+         * another hard link in this directory has the same reference. */
         lookup.by_reference = TRUE;
+        if (volume->native_logging && volume->mft_size == NTFS_NATIVE_FILE_BYTES >> SECTORSIZE_SHIFT) {
+            err = ResolveNativeDOSAlias(dh, &lookup, encoded);
+            if (err && err != ERROR_OBJECT_NOT_FOUND)
+                return err;
+            if (err == ERROR_OBJECT_NOT_FOUND) {
+                /* Extended records may lack a base-record pair. A single
+                 * visible key for this reference is still unambiguous. */
+                lookup.count_alias_targets = TRUE;
+                ReleaseIndexKey(dh, de);
+                RESET_DIRHANDLE(dh);
+                err = ReadDirEntry(dh, 0, de, &lookup);
+                if (err != ERROR_OBJECT_NOT_FOUND || lookup.alias_targets != 1)
+                    return err;
+                lookup.count_alias_targets = FALSE;
+            }
+        }
         ReleaseIndexKey(dh, de);
         RESET_DIRHANDLE(dh);
         err = ReadDirEntry(dh, 0, de, &lookup);

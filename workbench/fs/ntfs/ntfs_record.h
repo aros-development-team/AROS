@@ -7,6 +7,10 @@
 
 #include <stdint.h>
 
+/* On-disk $FILE_NAME namespaces. */
+#define NTFS_NAME_POSIX 0u
+#define NTFS_NAME_WIN32 1u
+
 #define NTFS_REPARSE_MOUNT_POINT 0xa0000003u
 #define NTFS_REPARSE_SYMLINK     0xa000000cu
 
@@ -53,7 +57,10 @@ enum NTFSRecordResult {
     NTFS_RECORD_TORN
 };
 
+int NTFSDecodeLoggedFile(void *, uint32_t, int *);
+int NTFSLoggedFileImage(const void *, void *, uint32_t);
 enum NTFSRecordResult NTFSDecodeRecord(void *, uint32_t, const char *);
+void NTFSInitEmptyFileRecord(uint8_t *, unsigned, uint32_t);
 enum NTFSRecordResult NTFSEncodeRecord(void *, void *, uint32_t, const char *);
 
 #endif

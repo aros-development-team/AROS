@@ -25,6 +25,8 @@
 #include <proto/dos.h>
 #include <proto/alib.h>
 
+#include <stdlib.h>
+#include "ntfs_log_memory.h"
 #include <string.h>     /* for memset() */
 
 #include "ntfs_fs.h"
@@ -411,8 +413,10 @@ static BOOL SameWriteMedia(struct FSData *volume)
 
 BOOL CheckWriteMedia(struct FSData *volume)
 {
-    if (volume->overwrite && !SameWriteMedia(volume))
+    if (volume->overwrite && !SameWriteMedia(volume)) {
+        volume->native_write_state.log_size = 0;
         volume->overwrite = FALSE;
+    }
     return volume->overwrite;
 }
 
@@ -541,7 +545,7 @@ static int ReadNativeVolume(void *context, uint64_t at, void *data, uint32_t byt
 struct NativeWrite {
     struct FSData *volume;
     ULONG metadata_left, log_left, calls_left;
-    BOOL attempted;
+    BOOL attempted, scanning_floor;
 };
 
 static int ReadNativePreflight(struct NativeWrite *write, ULONG *budget,
@@ -561,6 +565,8 @@ static int ReadForNativeWrite(void *context, uint64_t at, void *data, uint32_t b
 {
     struct NativeWrite *write = context;
 
+    if (write->scanning_floor)
+        return ReadNativeVolume(write->volume, at, data, bytes);
     return ReadNativePreflight(write, &write->metadata_left, at, data, bytes);
 }
 
@@ -597,6 +603,19 @@ static int FlushForNativeWrite(void *context)
     return FlushJournalDevice(write->volume);
 }
 
+static int ScanNativeWriteFloor(void *context, const struct NTFSLogImage *image, uint64_t *floor)
+{
+    struct NativeWrite *write = context;
+    int ok;
+
+    /* The first metadata write sees every initialized record once.
+     * Keep its batched scan outside the per-packet planning budget. */
+    write->scanning_floor = TRUE;
+    ok = NTFSLogImageWriteLSN(image, floor);
+    write->scanning_floor = FALSE;
+    return ok;
+}
+
 static struct NTFSNativeIO NativeWriteIO(struct FSData *volume, struct NativeWrite *write)
 {
     *write = (struct NativeWrite){
@@ -609,7 +628,9 @@ static struct NTFSNativeIO NativeWriteIO(struct FSData *volume, struct NativeWri
             .write = WriteForNativeWrite,
             .flush = FlushForNativeWrite
         },
-        .read_log = ReadForNativeLog
+        .read_log = ReadForNativeLog,
+        .scan_floor = ScanNativeWriteFloor,
+        .state = &volume->native_write_state
     };
 }
 
@@ -653,7 +674,7 @@ LONG OverwriteNativeExtents(struct NTFSMFTEntry *mft, UQUAD pos, UBYTE *data, UL
     return CheckWriteMedia(volume) ? ERROR_NOT_IMPLEMENTED : ERROR_DEVICE_NOT_MOUNTED;
 }
 
-BOOL CheckNativeLogClean(struct FSData *volume, const struct NTFSLogSource *source)
+BOOL CheckNativeLogClean(struct FSData *volume, const struct NTFSLogSource *source, BOOL windows_flags)
 {
     struct NativeWrite write;
     struct NTFSLogImage *image = NULL;
@@ -678,10 +699,12 @@ BOOL CheckNativeLogClean(struct FSData *volume, const struct NTFSLogSource *sour
     bytes = NTFSLogScratchBytes(header);
     if (!bytes || !(scratch = AllocVec(bytes, MEMF_ANY)))
         goto done;
-    if (source->size > NTFS_MOUNT_LOG_BYTES && !memcmp(header, "RSTR", 4)) {
+    if ((volume->native_logging || source->size > NTFS_MOUNT_LOG_BYTES) && !memcmp(header, "RSTR", 4)) {
         struct NTFSLogRestart restart;
 
-        clean = NTFSSelectLogRestart(source, header, scratch, bytes, &restart) == 1 && restart.clean;
+        clean = NTFSSelectLogRestart(source, header, scratch, bytes, &restart) == 1 && restart.clean &&
+            (!volume->native_logging || (!windows_flags && !restart.ntfs_client) ||
+             NTFSValidateCleanWriteLog(source, &restart));
     } else {
         clean = NTFSInspectLog(source, header, scratch, bytes) == NTFS_LOG_CLEAN;
     }
@@ -771,24 +794,36 @@ LONG ResizeNativeData(struct NTFSMFTEntry *mft, UQUAD size)
     return UpdateNativeData(mft, size, NULL, 0, TRUE);
 }
 
-LONG RenameNativeFileRecord(struct NTFSMFTEntry *mft, UQUAD parent, const UBYTE *name, ULONG units,
-                           unsigned *ordinal, BOOL *changed)
+LONG RenameNativeFileRecord(struct NTFSMFTEntry *mft, unsigned instance, UQUAD parent, const UBYTE *name, ULONG units,
+                           unsigned *ordinal, BOOL *changed, unsigned *old_pivot, unsigned *new_pivot, struct NTFSNativeIndexPositions **positions,
+                           struct NTFSNativeIndexPositions **target_positions)
 {
     struct FSData *volume = mft->data;
     struct NativeWrite write;
     const struct NTFSNativeIO io = NativeWriteIO(volume, &write);
     enum NTFSNativeRename result;
+    uint64_t vcn;
+    int64_t cluster_delta;
 
     if (volume->mft_size != NTFS_NATIVE_FILE_BYTES >> SECTORSIZE_SHIFT)
         return ERROR_NOT_IMPLEMENTED;
     if (!CheckWriteMedia(volume))
         return ERROR_DEVICE_NOT_MOUNTED;
-    result = NTFSCommitRename(&io, mft->mftrec_no, mft->indexed_sequence, parent, name, units, ordinal);
+    result = NTFSCommitRename(&io, mft->mftrec_no, mft->indexed_sequence, instance, parent, name, units, ordinal, &vcn,
+                              old_pivot, new_pivot, &cluster_delta, positions, target_positions);
     if ((result == NTFS_NATIVE_RENAME_COMPLETE || result == NTFS_NATIVE_RENAME_UNCHANGED) &&
         CheckWriteMedia(volume)) {
         *changed = result == NTFS_NATIVE_RENAME_COMPLETE;
+        if (*changed) {
+            mft->index_vcn = vcn;
+            AccountNativeClusters(volume, cluster_delta);
+        }
         return 0;
     }
+    free(*positions);
+    *positions = NULL;
+    free(*target_positions);
+    *target_positions = NULL;
     if (result == NTFS_NATIVE_RENAME_EXISTS)
         return ERROR_OBJECT_EXISTS;
     if (result == NTFS_NATIVE_RENAME_NO_SPACE)
@@ -811,7 +846,8 @@ struct NativeCreateLock {
 };
 
 /* Reserve all DOS lock resources before the new name becomes durable. */
-static int ReserveNativeCreateLock(void *context, uint64_t id, unsigned ordinal, const uint8_t *record)
+static int ReserveNativeCreateLock(void *context, uint64_t id, unsigned ordinal, uint64_t vcn,
+                                   const uint8_t *record)
 {
     struct NativeCreateLock *create = context;
     struct DirEntry entry = { .data = create->volume, .cluster = create->parent * create->volume->mft_size,
@@ -827,7 +863,7 @@ static int ReserveNativeCreateLock(void *context, uint64_t id, unsigned ordinal,
     mft->data = create->volume;
     mft->mftrec_no = id;
     mft->indexed_sequence = NTFSGet16(record + 16);
-    mft->index_vcn = ~(UQUAD)0;
+    mft->index_vcn = vcn;
     mft->buf = AllocMem(NTFS_NATIVE_FILE_BYTES, MEMF_ANY);
     entry.entry = mft;
     if (mft->buf) {
@@ -843,17 +879,23 @@ static int ReserveNativeCreateLock(void *context, uint64_t id, unsigned ordinal,
 }
 
 LONG CreateNativeFileRecord(struct FSData *volume, UQUAD parent, const UBYTE *encoded, ULONG units,
-                            const char *name, BOOL directory, struct ExtFileLock **lock, unsigned *ordinal)
+                            const char *name, BOOL directory, struct ExtFileLock **lock, unsigned *ordinal, BOOL *promoted,
+                            unsigned *pivot_ordinal, struct NTFSNativeIndexPositions **positions)
 {
     struct NativeWrite write;
     const struct NTFSNativeIO io = NativeWriteIO(volume, &write);
     struct NativeCreateLock create = { .volume = volume, .parent = parent & 0xffffffffffffULL,
         .name = name, .directory = directory };
-    struct NTFSNativeNewFile file = { .name = { parent, encoded, units }, .directory = directory };
+    /* A single POSIX name needs no paired DOS alias. */
+    struct NTFSNativeNewFile file = {
+        .name = { .parent = parent, .text = encoded, .units = units, .name_space = NTFS_NAME_POSIX },
+        .directory = directory
+    };
     UBYTE committed[2 * NTFS_NATIVE_FILE_BYTES];
     struct DateStamp date;
     UQUAD now;
     enum NTFSNativeCreate result;
+    int64_t index_clusters = 0;
 
     if (volume->mft_size != NTFS_NATIVE_FILE_BYTES >> SECTORSIZE_SHIFT)
         return ERROR_NOT_IMPLEMENTED;
@@ -863,42 +905,108 @@ LONG CreateNativeFileRecord(struct FSData *volume, UQUAD parent, const UBYTE *en
     if (!DateStampToNTFS(&date, &now))
         return ERROR_BAD_NUMBER;
     file.time = AROS_LE2QUAD(now);
-    result = NTFSCommitCreate(&io, &file, ReserveNativeCreateLock, &create, committed);
+    result = NTFSCommitCreate(&io, &file, ReserveNativeCreateLock, &create, committed, &index_clusters, pivot_ordinal, positions);
+    if (result == NTFS_NATIVE_CREATE_MFT_FULL) {
+        int64_t clusters;
+
+        result = NTFSCommitMFTGrowth(&io, &clusters);
+        if (result == NTFS_NATIVE_CREATE_UNSUPPORTED && !write.attempted && CheckWriteMedia(volume))
+            return ERROR_DISK_FULL;
+        if (result == NTFS_NATIVE_CREATE_COMPLETE) {
+            LONG err = CheckWriteMedia(volume) ? RefreshMFT(volume, FALSE) : ERROR_DEVICE_NOT_MOUNTED;
+
+            if (err) {
+                volume->journal_failed = TRUE;
+                volume->overwrite = FALSE;
+                return err;
+            }
+            AccountNativeClusters(volume, clusters);
+            NativeWriteIO(volume, &write);
+            result = NTFSCommitCreate(&io, &file, ReserveNativeCreateLock, &create, committed,
+                                      &index_clusters, pivot_ordinal, positions);
+        }
+    }
     if (result == NTFS_NATIVE_CREATE_COMPLETE && CheckWriteMedia(volume) &&
         NTFSDecodeRecord(committed, NTFS_NATIVE_FILE_BYTES, "FILE") == NTFS_RECORD_OK) {
         memcpy(create.lock->entry->entry->buf, committed, NTFS_NATIVE_FILE_BYTES);
         *lock = create.lock;
         *ordinal = create.ordinal;
+        *promoted = index_clusters != 0;
+        AccountNativeClusters(volume, index_clusters);
         return 0;
     }
+    free(*positions);
+    *positions = NULL;
     if (create.lock)
         FreeLock(create.lock);
     if (result == NTFS_NATIVE_CREATE_EXISTS)
         return ERROR_OBJECT_EXISTS;
-    if (result == NTFS_NATIVE_CREATE_NO_SPACE)
+    if (result == NTFS_NATIVE_CREATE_NO_SPACE || result == NTFS_NATIVE_CREATE_MFT_FULL)
         return ERROR_DISK_FULL;
     if (result == NTFS_NATIVE_CREATE_CANCELLED)
         return create.error;
     return NativeWriteError(&write);
 }
 
-LONG DeleteNativeFileRecord(struct NTFSMFTEntry *mft)
+LONG LinkNativeFileRecord(struct NTFSMFTEntry *mft, UQUAD parent, const UBYTE *name, ULONG units,
+                          UBYTE *committed, unsigned *ordinal, struct NTFSNativeIndexPositions **positions)
 {
     struct FSData *volume = mft->data;
     struct NativeWrite write;
     const struct NTFSNativeIO io = NativeWriteIO(volume, &write);
-    enum NTFSNativeDelete result;
-    uint64_t released = 0;
+    struct NTFSNativeNewFile link = {
+        .name = { .parent = parent, .text = name, .units = units, .name_space = NTFS_NAME_POSIX }
+    };
+    struct DateStamp date;
+    UQUAD now;
+    int64_t delta = 0;
+    enum NTFSNativeCreate result;
 
     if (volume->mft_size != NTFS_NATIVE_FILE_BYTES >> SECTORSIZE_SHIFT)
         return ERROR_NOT_IMPLEMENTED;
     if (!CheckWriteMedia(volume))
         return ERROR_DEVICE_NOT_MOUNTED;
-    result = NTFSCommitDelete(&io, mft->mftrec_no, mft->indexed_sequence, &released);
-    if (result == NTFS_NATIVE_DELETE_COMPLETE && CheckWriteMedia(volume)) {
-        AccountNativeClusters(volume, -(int64_t)released);
+    DateStamp(&date);
+    if (!DateStampToNTFS(&date, &now))
+        return ERROR_BAD_NUMBER;
+    link.time = AROS_LE2QUAD(now);
+    result = NTFSCommitLink(&io, &link, mft->mftrec_no, mft->indexed_sequence, committed, ordinal, &delta, positions);
+    if (result == NTFS_NATIVE_CREATE_COMPLETE && CheckWriteMedia(volume) &&
+        NTFSDecodeRecord(committed, NTFS_NATIVE_FILE_BYTES, "FILE") == NTFS_RECORD_OK) {
+        AccountNativeClusters(volume, delta);
         return 0;
     }
+    free(*positions);
+    *positions = NULL;
+    if (result == NTFS_NATIVE_CREATE_EXISTS)
+        return ERROR_OBJECT_EXISTS;
+    if (result == NTFS_NATIVE_CREATE_NO_SPACE)
+        return ERROR_DISK_FULL;
+    if (result == NTFS_NATIVE_CREATE_STALE)
+        return ERROR_DEVICE_NOT_MOUNTED;
+    return NativeWriteError(&write);
+}
+
+LONG DeleteNativeFileRecord(struct NTFSMFTEntry *mft, unsigned instance, unsigned *old_pivot, unsigned *new_pivot,
+                           struct NTFSNativeIndexPositions **positions)
+{
+    struct FSData *volume = mft->data;
+    struct NativeWrite write;
+    const struct NTFSNativeIO io = NativeWriteIO(volume, &write);
+    enum NTFSNativeDelete result;
+    int64_t cluster_delta = 0;
+
+    if (volume->mft_size != NTFS_NATIVE_FILE_BYTES >> SECTORSIZE_SHIFT)
+        return ERROR_NOT_IMPLEMENTED;
+    if (!CheckWriteMedia(volume))
+        return ERROR_DEVICE_NOT_MOUNTED;
+    result = NTFSCommitDelete(&io, mft->mftrec_no, mft->indexed_sequence, instance, &cluster_delta, old_pivot, new_pivot, positions);
+    if (result == NTFS_NATIVE_DELETE_COMPLETE && CheckWriteMedia(volume)) {
+        AccountNativeClusters(volume, cluster_delta);
+        return 0;
+    }
+    free(*positions);
+    *positions = NULL;
     if (result == NTFS_NATIVE_DELETE_NOT_EMPTY)
         return ERROR_DIRECTORY_NOT_EMPTY;
     if (result == NTFS_NATIVE_DELETE_STALE)

@@ -24,6 +24,8 @@
 #include <clib/macros.h>
 
 #include <stddef.h>
+#include <stdlib.h>
+#include "ntfs_log_memory.h"
 #include <string.h>
 #include <ctype.h>
 
@@ -295,12 +297,12 @@ LONG OverwriteMFTData(struct NTFSMFTEntry *mft, UQUAD pos, UBYTE *src, ULONG byt
     ULONG file_attributes = 0;
     BOOL have_info = FALSE;
     UQUAD size, initialized, allocated, clusters;
-    struct NTFSNativeDataRun runs[NTFS_NATIVE_DATA_RUNS];
+    struct NTFSNativeDataRun runs[NTFS_NATIVE_INLINE_BITMAPS - 1];
     unsigned count = 0, i;
 
     if (mft->mftrec_no < MFT_FIRST_USER_RECORD ||
         !ValidateMFTRecord(record, volume->mft_size << SECTORSIZE_SHIFT) ||
-        AROS_LE2WORD(record->link_count) != 1 ||
+        !record->link_count || (!volume->native_logging && AROS_LE2WORD(record->link_count) != 1) ||
         (AROS_LE2WORD(record->flags) & FILERECORD_NAME_INDEX_PRESENT))
         return ERROR_NOT_IMPLEMENTED;
 
@@ -355,8 +357,10 @@ LONG OverwriteMFTData(struct NTFSMFTEntry *mft, UQUAD pos, UBYTE *src, ULONG byt
     do {
         UQUAD length;
 
-        if (count == (volume->native_logging ? NTFS_NATIVE_DATA_RUNS : 1u) ||
-            ReadNTFSRunList(&run) || (run.flags & RLEFLAG_SPARSE) || run.mappingpair >= run.mappingend ||
+        if (count == (volume->native_logging ? sizeof(runs) / sizeof(runs[0]) : 1u))
+            return volume->native_logging ? OverwriteNativeExtents(mft, pos, src, bytes, written) :
+                ERROR_NOT_IMPLEMENTED;
+        if (ReadNTFSRunList(&run) || (run.flags & RLEFLAG_SPARSE) || run.mappingpair >= run.mappingend ||
             !run.curr_lcn || run.curr_lcn >= clusters)
             return ERROR_NOT_IMPLEMENTED;
         length = run.next_vcn - run.curr_vcn;
@@ -783,17 +787,17 @@ static int ReadNativeLog(void *context, uint64_t offset, void *buffer, uint32_t 
                        bytes >> SECTORSIZE_SHIFT, buffer);
 }
 
-static BOOL NativeLogIsClean(struct FSData *volume)
+static BOOL NativeLogIsClean(struct FSData *volume, BOOL windows_flags)
 {
     struct JournalRun data;
     struct NativeLogStream stream = { .volume = volume };
     struct NTFSLogSource source = { .context = &stream, .read = ReadNativeLog };
 
     if (!JournalRecordRun(volume, FILE_LOGFILE, AT_DATA, "", &data))
-        return CheckNativeLogClean(volume, NULL);
+        return CheckNativeLogClean(volume, NULL, windows_flags);
     stream.sector = data.sector;
     source.size = data.size;
-    return CheckNativeLogClean(volume, &source);
+    return CheckNativeLogClean(volume, &source, windows_flags);
 }
 
 static UWORD FoldASCII(UWORD ch)
@@ -3055,11 +3059,11 @@ static void UpdateIndexCursor(struct DirHandle *dir, UQUAD parent, ULONG ordinal
         dir->cur_no += inserted ? 1 : -1;
 }
 
-/* A leaf edit changes disk ordinals. Update cached lock positions and
- * enumeration cursors before replying to the DOS packet.
+/* A leaf edit changes disk ordinals. Promotion keeps the name order,
+ * and stale cursors reopen the directory at its new index layout.
  */
 static void PublishIndexEdit(struct FSData *volume, UQUAD parent, struct GlobalLock *edited,
-                             ULONG ordinal, BOOL inserted)
+                             ULONG ordinal, BOOL inserted, BOOL promoted)
 {
     struct GlobalLock *global_lock;
     struct MinNode *node;
@@ -3077,8 +3081,11 @@ static void PublishIndexEdit(struct FSData *volume, UQUAD parent, struct GlobalL
         ForeachNode(&global_lock->locks, node) {
             struct ExtFileLock *peer = LOCKFROMNODE(node);
 
-            if (sibling && peer->entry)
+            if (sibling && peer->entry) {
                 peer->entry->no = global_lock->dir_entry;
+                if (promoted && peer->entry->entry)
+                    peer->entry->entry->index_vcn = 0;
+            }
             UpdateIndexCursor(peer->dir, parent, ordinal, inserted);
         }
     }
@@ -3659,6 +3666,86 @@ static void RestartIndexListing(struct DirHandle *dir, UQUAD parent)
     dir->listing_reordered = TRUE;
 }
 
+/* DOS lists a separator before both children. Map the two possible
+ * separator positions to sorted ordinals around the namespace edit. */
+static void PublishNativeRepackedIndex(struct FSData *volume, struct GlobalLock *edited, ULONG ordinal,
+                                        ULONG old_pivot, ULONG new_pivot)
+{
+    UQUAD parent = edited->dir_cluster;
+    BOOL deleting = ordinal == ~(ULONG)0;
+    ULONG insertion = new_pivot == ~(ULONG)0 ? ordinal :
+        ordinal == 0 ? new_pivot : ordinal <= new_pivot ? ordinal - 1 : ordinal;
+    struct GlobalLock *global_lock;
+    struct MinNode *node;
+
+    ForeachNode(&volume->info->root_lock.locks, node)
+        RestartIndexListing(LOCKFROMNODE(node)->dir, parent);
+    ForeachNode(&volume->info->locks, global_lock) {
+        BOOL sibling = global_lock->dir_cluster == parent && global_lock->dir_entry != ~(ULONG)0;
+
+        if (global_lock == edited) {
+            global_lock->dir_entry = ordinal;
+        } else if (sibling) {
+            ULONG old = global_lock->dir_entry;
+            ULONG position = old;
+
+            if (old_pivot != ~(ULONG)0) {
+                position = old == 0 ? old_pivot : old - (old <= old_pivot);
+                position -= position > old_pivot;
+            }
+            if (!deleting)
+                position += position >= insertion;
+            if (new_pivot != ~(ULONG)0)
+                position = position == new_pivot ? 0 : position + (position < new_pivot);
+            global_lock->dir_entry = position;
+        }
+        ForeachNode(&global_lock->locks, node) {
+            struct ExtFileLock *peer = LOCKFROMNODE(node);
+
+            if ((sibling || global_lock == edited) && peer->entry) {
+                ULONG position = global_lock->dir_entry;
+
+                peer->entry->no = position;
+                if (peer->entry->entry && position != ~(ULONG)0)
+                    peer->entry->entry->index_vcn = new_pivot == ~(ULONG)0 ? 0 :
+                        position == 0 ? ~(UQUAD)0 : position <= new_pivot ? 0 : 1;
+            }
+            RestartIndexListing(peer->dir, parent);
+        }
+    }
+}
+
+static void PublishNativeTreeEdit(struct FSData *volume, UQUAD parent, struct GlobalLock *edited,
+                                  ULONG ordinal, const struct NTFSNativeIndexPositions *positions)
+{
+    struct GlobalLock *global_lock;
+    struct MinNode *node;
+
+    ForeachNode(&volume->info->root_lock.locks, node)
+        RestartIndexListing(LOCKFROMNODE(node)->dir, parent);
+    ForeachNode(&volume->info->locks, global_lock) {
+        BOOL sibling = global_lock->dir_cluster == parent;
+        const struct NTFSNativeIndexPosition *position = NULL;
+
+        if (global_lock == edited) {
+            global_lock->dir_entry = ordinal;
+        } else if (sibling && global_lock->dir_entry < positions->count) {
+            position = &positions->entries[global_lock->dir_entry];
+            global_lock->dir_entry = position->ordinal;
+        }
+        ForeachNode(&global_lock->locks, node) {
+            struct ExtFileLock *peer = LOCKFROMNODE(node);
+
+            if ((position || global_lock == edited) && peer->entry) {
+                peer->entry->no = global_lock->dir_entry;
+                if (position && peer->entry->entry)
+                    peer->entry->entry->index_vcn = position->vcn == UINT32_MAX ? ~(UQUAD)0 : position->vcn;
+            }
+            RestartIndexListing(peer->dir, parent);
+        }
+    }
+}
+
 static const struct IndexLocation *RepackedLocation(const struct DirectoryGrowth *growth,
                                                     const struct GlobalLock *lock)
 {
@@ -3766,9 +3853,9 @@ static LONG ReadSplitLeafInsertion(const struct DirectoryGrowth *growth, ULONG d
 
 #define MFT_BITMAP_RECORDS (NTFS_JOURNAL_BYTES * 8u)
 
-static LONG ReadMountMFT(struct FSData *, UQUAD sector);
+static LONG ReadMountMFT(struct FSData *, UQUAD);
 
-static LONG RefreshJournalMFT(struct FSData *volume)
+LONG RefreshMFT(struct FSData *volume, BOOL journal)
 {
     struct NTFSMFTEntry old = volume->mft;
     ULONG bytes = volume->mft_size << SECTORSIZE_SHIFT;
@@ -3780,7 +3867,7 @@ static LONG RefreshJournalMFT(struct FSData *volume)
     memset(&volume->mft, 0, sizeof(volume->mft));
     volume->mft.buf = buffer;
     err = ReadMountMFT(volume, volume->mft_start);
-    if (!err && !JournalHomePages(volume, volume->journal_home[JOURNAL_MFT]))
+    if (!err && journal && !JournalHomePages(volume, volume->journal_home[JOURNAL_MFT]))
         err = ERROR_OBJECT_WRONG_TYPE;
     if (err) {
         FreeMFTAttrib(&volume->mft.attr);
@@ -3859,19 +3946,6 @@ static LONG ReserveMFTRun(struct VolumeBitmap *bitmap, UQUAD cursor, ULONG wante
         run->clusters = length;
         return 0;
     }
-}
-
-static void InitWritableMFTRecord(UBYTE *record, ULONG bytes, ULONG number)
-{
-    memset(record, 0, bytes);
-    memcpy(record, "FILE", 4);
-    NTFSPut16(record + 4, 48);
-    NTFSPut16(record + 6, 3);
-    NTFSPut16(record + 20, 56);
-    NTFSPut32(record + 24, 64);
-    NTFSPut32(record + 28, bytes);
-    NTFSPut32(record + 44, number);
-    NTFSPut32(record + 56, 0xffffffffUL);
 }
 
 static LONG StoreMFTStream(struct NTFSMFTEntry *mft, ULONG type, const struct DataPlan *plan,
@@ -4061,7 +4135,7 @@ static LONG GrowJournalMFT(struct FSData *volume)
 
     for (i = 0; i < extent.clusters; ++i) {
         for (j = 0; j < per_cluster; ++j) {
-            InitWritableMFTRecord(record, bytes, old_records + i * per_cluster + j);
+            NTFSInitEmptyFileRecord(record, bytes, old_records + i * per_cluster + j);
             err = NTFSProtectRecord(record, scratch + j * bytes, bytes, "FILE");
             if (err)
                 goto done;
@@ -4075,7 +4149,7 @@ static LONG GrowJournalMFT(struct FSData *volume)
     StageVolumeBitmap(&bitmap, &mask);
     err = CommitJournal(volume, images, mask);
     if (!err) {
-        err = RefreshJournalMFT(volume);
+        err = RefreshMFT(volume, TRUE);
         if (err) {
             volume->journal_failed = TRUE;
             volume->timestamps = FALSE;
@@ -4217,7 +4291,7 @@ prepare_index:
     update = NTFSGet16(record + NTFSGet16(record + 4));
     if (!sequence)
         sequence = 1;
-    InitWritableMFTRecord(record, bytes, id);
+    NTFSInitEmptyFileRecord(record, bytes, id);
     NTFSPut16(record + 16, sequence);
     NTFSPut16(record + 18, 1);
     NTFSPut16(record + 22, FILERECORD_SEGMENT_IN_USE |
@@ -4239,7 +4313,7 @@ prepare_index:
         }
         NTFSPut32(key + 56, attributes);
         key[64] = units;
-        key[65] = 1; /* One Win32 name, with no separate DOS alias. */
+        key[65] = NTFS_NAME_POSIX; /* This name has no DOS alias. */
         memcpy(key + NTFS_FILE_NAME_FIXED, encoded, 2 * units);
         if (is_directory) {
             UBYTE *header, *value;
@@ -4322,7 +4396,7 @@ prepare_index:
     if (growth)
         PublishDirectoryGrowth(created->gl->dir_cluster, growth);
     else
-        PublishIndexEdit(volume, created->gl->dir_cluster, created->gl, ordinal, TRUE);
+        PublishIndexEdit(volume, created->gl->dir_cluster, created->gl, ordinal, TRUE, FALSE);
     created->can_overwrite = !is_directory;
     NotifyNameChanged(volume, id, directory);
     *result = created;
@@ -4491,7 +4565,7 @@ LONG LinkJournalEntry(struct ExtFileLock *relative, const UBYTE *name, ULONG len
         AROS_LE2LONG(data->length) - AROS_LE2WORD(data->data.resident.value_offset) : DataAllocationBytes(data));
     NTFSPut64(key + 48, target->gl->size);
     key[64] = units;
-    key[65] = 1;
+    key[65] = NTFS_NAME_POSIX;
     memcpy(key + NTFS_FILE_NAME_FIXED, encoded, 2 * units);
     NTFSPut16(record + 18, links + 1);
     NTFSPut16(record + 40, instance + 1);
@@ -4528,7 +4602,7 @@ LONG LinkJournalEntry(struct ExtFileLock *relative, const UBYTE *name, ULONG len
         if (destination.tree)
             PublishDirectoryGrowth(directory * volume->mft_size, destination.tree);
         else
-            PublishIndexEdit(volume, directory * volume->mft_size, NULL, ordinal, TRUE);
+            PublishIndexEdit(volume, directory * volume->mft_size, NULL, ordinal, TRUE, FALSE);
         RefreshTimestampLocks(mft, record, bytes, FALSE);
         NotifyNameChanged(volume, id, directory);
     }
@@ -4917,7 +4991,7 @@ LONG DeleteJournalEntry(struct ExtFileLock *lock)
         if (parent.tree)
             PublishDirectoryGrowth(lock->gl->dir_cluster, parent.tree);
         else
-            PublishIndexEdit(volume, lock->gl->dir_cluster, lock->gl, ordinal, FALSE);
+            PublishIndexEdit(volume, lock->gl->dir_cluster, lock->gl, ordinal, FALSE, FALSE);
         if (old_sectors <= volume->used_sectors)
             volume->used_sectors -= old_sectors;
         if (unlink) {
@@ -4945,7 +5019,9 @@ LONG CreateNativeEntry(struct ExtFileLock *relative, UBYTE *name, ULONG length,
     struct ExtFileLock *created;
     UBYTE filename[NTFS_MAX_UTF8_NAME + 1], encoded[2 * NTFS_MAX_NAME_UNITS];
     UQUAD parent = MFT_REC_ROOT, reference;
-    unsigned ordinal, units;
+    unsigned ordinal, units, pivot_ordinal;
+    BOOL promoted;
+    struct NTFSNativeIndexPositions *positions = NULL;
     LONG err;
 
     if (relative) {
@@ -4970,13 +5046,110 @@ LONG CreateNativeEntry(struct ExtFileLock *relative, UBYTE *name, ULONG length,
     memcpy(filename, name, length);
     filename[length] = 0;
     err = CreateNativeFileRecord(volume, reference, encoded, units, (const char *)filename,
-                                 is_directory, &created, &ordinal);
+                                 is_directory, &created, &ordinal, &promoted, &pivot_ordinal, &positions);
     if (err)
         return err;
-    PublishIndexEdit(volume, created->gl->dir_cluster, created->gl, ordinal, TRUE);
+    if (positions) {
+        PublishNativeTreeEdit(volume, created->gl->dir_cluster, created->gl, ordinal, positions);
+        free(positions);
+    } else if (pivot_ordinal != UINT32_MAX)
+        PublishNativeRepackedIndex(volume, created->gl, ordinal, UINT32_MAX, pivot_ordinal);
+    else
+        PublishIndexEdit(volume, created->gl->dir_cluster, created->gl, ordinal, TRUE, promoted);
     created->can_overwrite = !is_directory;
     NotifyNameChanged(volume, created->entry->entry->mftrec_no, parent);
     *result = created;
+    return 0;
+}
+
+LONG LinkNativeEntry(struct ExtFileLock *relative, const UBYTE *name, ULONG length,
+                     struct ExtFileLock *target)
+{
+    struct FSData *volume = target->data;
+    struct NTFSMFTEntry *mft = target->entry ? target->entry->entry : NULL;
+    UBYTE encoded[2 * NTFS_MAX_NAME_UNITS], *record;
+    UQUAD parent = MFT_REC_ROOT, reference;
+    ULONG units;
+    unsigned ordinal;
+    LONG err;
+    struct NTFSNativeIndexPositions *positions = NULL;
+
+    if (!mft || !mft->buf || mft->mftrec_no < MFT_FIRST_USER_RECORD ||
+        (target->gl->attr & ATTR_DIRECTORY) || (relative && !(relative->gl->attr & ATTR_DIRECTORY)))
+        return ERROR_OBJECT_WRONG_TYPE;
+    if (relative && relative->data != volume)
+        return ERROR_RENAME_ACROSS_DEVICES;
+    if (relative)
+        parent = relative->gl->first_cluster / volume->mft_size;
+    reference = parent;
+    if (relative && parent != MFT_REC_ROOT) {
+        const struct NTFSMFTEntry *entry = relative->entry ? relative->entry->entry : NULL;
+        UWORD sequence = 0;
+
+        if (entry && entry->mftrec_no == parent)
+            sequence = entry->indexed_sequence;
+        else if (relative->dir->ioh.mft.mftrec_no == parent && relative->dir->ioh.mft.buf)
+            sequence = NTFSGet16(relative->dir->ioh.mft.buf + 16);
+        if (!sequence)
+            return ERROR_DEVICE_NOT_MOUNTED;
+        reference |= (UQUAD)sequence << 48;
+    }
+    units = NTFSNameToDisk(volume, name, length, encoded, TRUE);
+    if (!units)
+        return ERROR_INVALID_COMPONENT_NAME;
+    if (NTFSGet16(mft->buf + 18) == 1) {
+        const struct MFTAttr *original = JournalAttribute(mft, AT_FILENAME, "");
+        struct ListedName listed;
+
+        if (!original)
+            return ERROR_NOT_IMPLEMENTED;
+        listed = (struct ListedName){ mft->mftrec_no | ((UQUAD)mft->indexed_sequence << 48),
+                                     (mft->mftrec_no << 16) | AROS_LE2WORD(original->instance) };
+        err = UpdateLinkListings(volume, target->gl->dir_cluster, listed, TRUE);
+        if (err)
+            return err;
+    }
+    record = AllocVec(2 * NTFS_NATIVE_FILE_BYTES, MEMF_ANY);
+    if (!record)
+        return ERROR_NO_FREE_STORE;
+    err = LinkNativeFileRecord(mft, reference, encoded, units, record, &ordinal, &positions);
+    if (!err) {
+        if (positions) {
+            PublishNativeTreeEdit(volume, parent * volume->mft_size, NULL, ordinal, positions);
+            free(positions);
+        } else {
+            PublishIndexEdit(volume, parent * volume->mft_size, NULL, ordinal, TRUE, FALSE);
+        }
+        RefreshTimestampLocks(mft, record, NTFS_NATIVE_FILE_BYTES, FALSE);
+        NotifyNameChanged(volume, mft->mftrec_no, parent);
+    }
+    FreeVec(record);
+    return err;
+}
+
+static LONG NativeNameInstance(struct ExtFileLock *lock, unsigned *instance)
+{
+    struct NTFSMFTEntry *entry = lock->entry->entry;
+
+    *instance = UINT32_MAX;
+    if (!(lock->gl->attr & ATTR_DIRECTORY) && NTFSGet16(entry->buf + 18) > 1) {
+        struct DirEntry selected = {0};
+        UQUAD identity;
+        LONG err;
+
+        /* Select by the exact UTF-16 index key. A legacy charset can
+         * translate two distinct names to the same AmigaDOS spelling. */
+        err = GetDirEntry(lock->dir, lock->gl->dir_entry, &selected);
+        if (!err && (!selected.entry || selected.entry->mftrec_no != entry->mftrec_no ||
+            selected.entry->indexed_sequence != entry->indexed_sequence ||
+            !GetIndexNameInstance(lock->dir, &selected, &identity) || (identity >> 16) != entry->mftrec_no))
+            err = ERROR_OBJECT_WRONG_TYPE;
+        if (!err)
+            *instance = identity & 0xffff;
+        ReleaseDirEntry(lock->dir, &selected);
+        if (err)
+            return err;
+    }
     return 0;
 }
 
@@ -4984,16 +5157,30 @@ LONG DeleteNativeEntry(struct ExtFileLock *lock)
 {
     struct NTFSMFTEntry *entry = lock->entry ? lock->entry->entry : NULL;
     LONG err;
+    unsigned old_pivot, new_pivot, instance = UINT32_MAX;
+    struct NTFSNativeIndexPositions *positions = NULL;
 
     if (!entry || entry->mftrec_no < MFT_FIRST_USER_RECORD ||
         (lock->gl->attr & ATTR_SYSTEM) || (lock->gl->protection & FIBF_DELETE))
         return ERROR_DELETE_PROTECTED;
     if (lock->fl_Access != EXCLUSIVE_LOCK)
         return ERROR_OBJECT_IN_USE;
-    err = DeleteNativeFileRecord(entry);
+    err = NativeNameInstance(lock, &instance);
+    if (err)
+        return err;
+    err = DeleteNativeFileRecord(entry, instance, &old_pivot, &new_pivot, &positions);
     if (!err) {
-        PublishIndexEdit(lock->data, lock->gl->dir_cluster, lock->gl, lock->gl->dir_entry, FALSE);
-        NotifyEntryRemoved(lock);
+        if (positions) {
+            PublishNativeTreeEdit(lock->data, lock->gl->dir_cluster, lock->gl, UINT32_MAX, positions);
+            free(positions);
+        } else if (old_pivot != UINT32_MAX)
+            PublishNativeRepackedIndex(lock->data, lock->gl, UINT32_MAX, old_pivot, new_pivot);
+        else
+            PublishIndexEdit(lock->data, lock->gl->dir_cluster, lock->gl, lock->gl->dir_entry, FALSE, FALSE);
+        if (instance != UINT32_MAX)
+            NotifyNameChanged(lock->data, entry->mftrec_no, lock->gl->dir_cluster / lock->data->mft_size);
+        else
+            NotifyEntryRemoved(lock);
     }
     return err;
 }
@@ -5062,7 +5249,9 @@ LONG RenameNativeEntry(struct ExtFileLock *lock, struct ExtFileLock *relative, c
     ULONG units, visible;
     UQUAD old_parent, parent;
     UWORD parent_sequence = 0;
-    unsigned ordinal;
+    unsigned ordinal, old_pivot, new_pivot, instance;
+    struct NTFSNativeIndexPositions *positions = NULL, *target_positions = NULL;
+    BOOL repacked;
     BOOL changed, directory = (lock->gl->attr & ATTR_DIRECTORY) != 0;
     LONG err;
 
@@ -5090,13 +5279,32 @@ LONG RenameNativeEntry(struct ExtFileLock *lock, struct ExtFileLock *relative, c
         if (!parent_sequence)
             return ERROR_DEVICE_NOT_MOUNTED;
     }
-    err = RenameNativeFileRecord(entry, parent | ((UQUAD)parent_sequence << 48), encoded, units, &ordinal, &changed);
+    err = NativeNameInstance(lock, &instance);
+    if (err)
+        return err;
+    err = RenameNativeFileRecord(entry, instance, parent | ((UQUAD)parent_sequence << 48), encoded, units, &ordinal,
+                                 &changed, &old_pivot, &new_pivot, &positions, &target_positions);
     if (err || !changed)
         return err;
 
-    PublishIndexEdit(volume, lock->gl->dir_cluster, lock->gl, lock->gl->dir_entry, FALSE);
+    repacked = positions != NULL || old_pivot != UINT32_MAX;
+    if (positions) {
+        PublishNativeTreeEdit(volume, lock->gl->dir_cluster, lock->gl,
+                              old_parent == parent ? ordinal : UINT32_MAX, positions);
+        free(positions);
+    } else if (old_pivot != UINT32_MAX) {
+        PublishNativeRepackedIndex(volume, lock->gl, old_parent == parent ? ordinal : UINT32_MAX,
+                                   old_pivot, new_pivot);
+    } else {
+        PublishIndexEdit(volume, lock->gl->dir_cluster, lock->gl, lock->gl->dir_entry, FALSE, FALSE);
+    }
     lock->gl->dir_cluster = parent * volume->mft_size;
-    PublishIndexEdit(volume, lock->gl->dir_cluster, lock->gl, ordinal, TRUE);
+    if (target_positions) {
+        PublishNativeTreeEdit(volume, lock->gl->dir_cluster, lock->gl, ordinal, target_positions);
+        free(target_positions);
+    } else if (!repacked || old_parent != parent) {
+        PublishIndexEdit(volume, lock->gl->dir_cluster, lock->gl, ordinal, TRUE, FALSE);
+    }
     lock->entry->cluster = lock->gl->dir_cluster;
     lock->entry->no = ordinal;
     visible = NTFSNamePrefix(volume, (const char *)name, length, sizeof(lock->gl->name) - 1);
@@ -5265,7 +5473,7 @@ LONG RenameJournalEntry(struct ExtFileLock *lock, struct ExtFileLock *relative,
     key = attr + 24;
     NTFSPut64(key, output->index.reference);
     key[64] = units;
-    key[65] = 1; /* The new name is in the Win32 namespace. */
+    key[65] = NTFS_NAME_POSIX; /* The old DOS alias was removed. */
     memset(key + NTFS_FILE_NAME_FIXED, 0, new_length - 24 - NTFS_FILE_NAME_FIXED);
     memcpy(key + NTFS_FILE_NAME_FIXED, encoded, 2 * units);
 
@@ -5290,7 +5498,7 @@ LONG RenameJournalEntry(struct ExtFileLock *lock, struct ExtFileLock *relative,
     err = CommitJournal(volume, images, mask);
     if (!err) {
         if (!source.tree)
-            PublishIndexEdit(volume, lock->gl->dir_cluster, lock->gl, lock->gl->dir_entry, FALSE);
+            PublishIndexEdit(volume, lock->gl->dir_cluster, lock->gl, lock->gl->dir_entry, FALSE, FALSE);
         else if (output != &source)
             PublishDirectoryGrowth(lock->gl->dir_cluster, source.tree);
         lock->gl->dir_cluster = new_parent * volume->mft_size;
@@ -5299,7 +5507,7 @@ LONG RenameJournalEntry(struct ExtFileLock *lock, struct ExtFileLock *relative,
             lock->gl->dir_entry = new_location->ordinal - 1;
             entry->index_vcn = new_location->vcn;
         } else {
-            PublishIndexEdit(volume, lock->gl->dir_cluster, lock->gl, new_ordinal, TRUE);
+            PublishIndexEdit(volume, lock->gl->dir_cluster, lock->gl, new_ordinal, TRUE, FALSE);
             entry->index_vcn = new_parent == MFT_REC_ROOT ? 0 : ~(UQUAD)0;
         }
         lock->entry->cluster = lock->gl->dir_cluster;
@@ -6297,6 +6505,31 @@ IPTR InitMFTEntry(struct NTFSMFTEntry *mft, ULONG mft_id)
 
     return 0;
 }
+LONG ResolveNativeDOSAlias(const struct DirHandle *dir, struct NTFSNameLookup *lookup, UBYTE *text)
+{
+    struct FSData *volume = dir->ioh.mft.data;
+    struct NTFSMFTEntry file = { .data = volume, .indexed_sequence = lookup->alias_reference >> 48 };
+    UQUAD number = lookup->alias_reference & MFTREF_MASK;
+    UQUAD parent = dir->ioh.mft.mftrec_no | ((UQUAD)NTFSGet16(dir->ioh.mft.buf + 16) << 48);
+    LONG err = InitMFTEntry(&file, number);
+
+    if (err == (LONG)~0)
+        err = ERROR_UNKNOWN;
+    if (!err && file.indexed_sequence != NTFSGet16(file.buf + 16))
+        err = ERROR_OBJECT_WRONG_TYPE;
+    if (!err && NTFSGet16(file.buf + 18) > 2) {
+        lookup->alias_units = NTFSNativeDOSAlias(file.buf, parent, text);
+        if (lookup->alias_units)
+            lookup->alias_name = text;
+        else
+            err = ERROR_OBJECT_NOT_FOUND;
+    }
+    FreeMFTAttrib(&file.attr);
+    if (file.buf)
+        FreeMem(file.buf, volume->mft_size << SECTORSIZE_SHIFT);
+    return err;
+}
+
 /* Attribute instances distinguish visible names of the same file. */
 BOOL GetIndexNameInstance(const struct DirHandle *dir, const struct DirEntry *entry, UQUAD *id)
 {
@@ -6440,7 +6673,14 @@ ProcessFSEntry(struct NTFSMFTEntry *diro, struct DirEntry *de, ULONG **countptr,
             }
             if (lookup) {
                 if (lookup->by_reference) {
-                    matches = !alias && lookup->alias_reference == reference;
+                    matches = !alias && lookup->alias_reference == reference &&
+                        (!lookup->alias_name || (ns_type == 1 && ns_len == lookup->alias_units &&
+                          !memcmp(np, lookup->alias_name, 2u * ns_len)));
+                    if (matches && lookup->count_alias_targets) {
+                        if (++lookup->alias_targets == 2)
+                            return ERROR_OBJECT_NOT_FOUND;
+                        matches = FALSE;
+                    }
                 } else {
                     LONG err = MatchIndexName(diro->data, lookup, np, ns_len, &matches);
 
@@ -6631,7 +6871,7 @@ LONG ReadBootSector(struct FSData *fs_data )
     struct NTFSBootSector *boot;
     UQUAD volserial;
     BOOL invalid = FALSE, using_mirror = FALSE;
-    BOOL clean_volume = FALSE, hibernation_file = FALSE, known_change;
+    BOOL clean_volume = FALSE, hibernation_file = FALSE, windows_flags = FALSE, known_change;
     struct JournalReplay replay = {0};
     int i;
 
@@ -6832,9 +7072,12 @@ LONG ReadBootSector(struct FSData *fs_data )
                 struct NTFSMFTAttr info = {0};
                 if (MapMFTAttrib(&info, dir_entry.entry, AT_VOLUME_INFORMATION) &&
                     ReadMFTAttrib(&info, information, 0, sizeof(information), 0) == 0) {
+                    UWORD flags = NTFSGet16(information + 10);
+                    UWORD allowed = fs_data->native_logging ? NTFS_VOLUME_FLAG_WINDOWS : 0;
+
                     /* NTFS 3.1 major/minor and volume flags follow eight reserved bytes. */
-                    clean_volume = information[8] == 3 && information[9] == 1 &&
-                        information[10] == 0 && information[11] == 0;
+                    windows_flags = (flags & NTFS_VOLUME_FLAG_WINDOWS) != 0;
+                    clean_volume = information[8] == 3 && information[9] == 1 && !(flags & ~allowed);
                 }
                 FreeMFTAttrib(&info);
             }
@@ -6879,14 +7122,14 @@ LONG ReadBootSector(struct FSData *fs_data )
     }
 
     if (clean_volume && !hibernation_file && (fs_data->overwrite || fs_data->timestamps))
-        clean_volume = NativeLogIsClean(fs_data);
+        clean_volume = NativeLogIsClean(fs_data, windows_flags);
     fs_data->timestamps = fs_data->timestamps && clean_volume && !hibernation_file;
     if (replay.mask) {
         err = fs_data->timestamps ? ReplayJournal(fs_data, &replay) : ERROR_DISK_WRITE_PROTECTED;
         if (err)
             goto cleanup;
         if (replay.grows_mft) {
-            err = RefreshJournalMFT(fs_data);
+            err = RefreshMFT(fs_data, TRUE);
             if (err)
                 goto cleanup;
         }

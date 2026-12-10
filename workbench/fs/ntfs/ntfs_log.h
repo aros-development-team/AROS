@@ -38,6 +38,7 @@ struct NTFSLogRestart {
     uint16_t record_header;
     uint16_t page_data;
     uint16_t client;
+    uint16_t client_count, free_client;
     uint16_t client_sequence;
     uint16_t major;
     int clean;
