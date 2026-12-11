@@ -19,6 +19,7 @@ FILES  := test             \
           popscreen        \
           crawling         \
           levelmeter       \
+          levelmeterlabel  \
           knob             \
           lampflat         \
           texticonlist     \
