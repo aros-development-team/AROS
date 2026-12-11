@@ -396,7 +396,7 @@ _AHIsub_HardwareControl(ULONG                   attribute,
         return TRUE;
 
     case AHIC_OutputVolume_Query:
-        if(AlsaBase->al_MixerElem) {
+        if(AlsaBase->al_MixerElem && AlsaBase->al_MaxVolume > 0) {
             LONG val = ALSA_MixerGetVolume(AlsaBase->al_MixerElem);
             val = val * 0x20 / AlsaBase->al_MaxVolume;
             return LogToLin(0x20 - val);
