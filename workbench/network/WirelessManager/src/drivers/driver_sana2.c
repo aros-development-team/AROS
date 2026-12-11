@@ -18,6 +18,7 @@
 #include "driver.h"
 #include "eloop.h"
 
+#include <stddef.h>
 #include <exec/types.h>
 #include <exec/io.h>
 #include <exec/memory.h>
@@ -929,8 +930,8 @@ static void * wpa_driver_sana2_init(void *ctx, const char *ifname)
 	char *end, *p;
 	ULONG unit_no;
 	struct IOSana2Req *request, *eapol_request, *mlme_request;
-	struct NSDeviceQueryResult device_info =
-		{0, sizeof(struct NSDeviceQueryResult)};
+	/* New Style Devices fill in SizeAvailable; it must be 0 on entry. */
+	struct NSDeviceQueryResult device_info = {0};
 
 	drv = os_zalloc(sizeof(*drv));
 	if (drv == NULL)
@@ -982,9 +983,15 @@ static void * wpa_driver_sana2_init(void *ctx, const char *ifname)
 		request = drv->request;
 		((struct IOStdReq *)request)->io_Command = NSCMD_DEVICEQUERY;
 		((struct IOStdReq *)request)->io_Data = &device_info;
+		/* New Style Devices require the result buffer's size here. */
+		((struct IOStdReq *)request)->io_Length = sizeof(device_info);
 		if (DoIO((APTR)request) != 0)
 			err = 1;
-		else {
+		else if (device_info.SizeAvailable >=
+			offsetof(struct NSDeviceQueryResult, SupportedCommands)
+			+ sizeof(device_info.SupportedCommands)
+			&& device_info.SupportedCommands != NULL) {
+			/* Only a device that filled in the command list has one */
 			for (i = 0; device_info.SupportedCommands[i] != 0; i++)
 				if (device_info.SupportedCommands[i]
 					== S2_GETNETWORKS)
