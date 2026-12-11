@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2011, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
 */
 
@@ -80,7 +80,7 @@ static PathEntryPtr InsertPathEntry(PathEntryPtr predecessor, STRPTR pathName, A
 
 static BOOL IsDirectory(BPTR lock, APTR DOSBase);
 
-AROS_SH7(Path, 45.4,
+AROS_SH7(Path, 45.5,
 AROS_SHA(STRPTR *, ,PATH,/M,NULL),
 AROS_SHA(BOOL, ,ADD,/S,NULL),
 AROS_SHA(BOOL, ,SHOW,/S,NULL),
