@@ -75,30 +75,39 @@ VOID ALSA_MixerInit(APTR *handle, APTR *elem, LONG *min, LONG *max)
 
     _prepare_kernel_for_new_host_pthread(&_current);
 
-    ALSACALL(snd_mixer_open, &_handle, 0);
-    ALSACALL(snd_mixer_attach, _handle, CARDNAME);
+    int rc = ALSACALL(snd_mixer_open, &_handle, 0);
+    if (rc >= 0)
+        rc = ALSACALL(snd_mixer_attach, _handle, CARDNAME);
+    else
+        _handle = NULL;
 
     _restore_kernel_after_new_host_pthread(&_current);
 
-    ALSACALL(snd_mixer_selem_register, _handle, NULL, NULL);
-    ALSACALL(snd_mixer_load, _handle);
-
-    ALSACALL(snd_mixer_selem_id_malloc, &_sid);
+    if (!_handle)
+        return;
+    if (rc < 0 || ALSACALL(snd_mixer_selem_register, _handle, NULL, NULL) < 0 ||
+        ALSACALL(snd_mixer_load, _handle) < 0 ||
+        ALSACALL(snd_mixer_selem_id_malloc, &_sid) < 0) {
+        ALSACALL(snd_mixer_close, _handle);
+        return;
+    }
     ALSACALL(snd_mixer_selem_id_set_index, _sid, 0);
     ALSACALL(snd_mixer_selem_id_set_name, _sid, VOLUMENAME);
     _elem = ALSACALL(snd_mixer_find_selem, _handle, _sid);
 
     if(_elem != NULL) {
         long a, b;
-        ALSACALL(snd_mixer_selem_get_playback_volume_range, _elem, &a, &b);
-
-        *handle = _handle;
-        *elem   = _elem;
-        *min = (LONG)a;
-        *max = (LONG)b;
+        if (ALSACALL(snd_mixer_selem_get_playback_volume_range, _elem, &a, &b) >= 0) {
+            *handle = _handle;
+            *elem = _elem;
+            *min = (LONG)a;
+            *max = (LONG)b;
+        }
     }
 
     ALSACALL(snd_mixer_selem_id_free, _sid);
+    if (!*handle)
+        ALSACALL(snd_mixer_close, _handle);
 }
 
 VOID ALSA_MixerCleanup(APTR handle)
