@@ -21,6 +21,18 @@ typedef intptr_t IPTR; typedef void *APTR; typedef int BOOL;
 #define IDCMP_MENUPICK 0x100
 #define IDCMP_MENUVERIFY 0x2000
 #define IDCMP_MOUSEBUTTONS 0x8
+#define GENERIC_KIND 0
+#define M68KEMU_MAX_GADGETS 4
+#define M68K_SIZEOF_GADGET 44
+#define M68K_SIZEOF_STRINGINFO 36
+#define M68K_GAD_NEXT 0
+#define M68K_GAD_FLAGS 12
+#define M68K_GAD_SPECIAL 34
+#define GTYP_GTYPEMASK 0x0007
+#define GTYP_PROPGADGET 0x0003
+#define GFLG_GADGIMAGE 0x0004
+#define GFLG_SELECTED 0x0080
+#define GFLG_DISABLED 0x0100
 
 struct Node { struct Node *ln_Succ, *ln_Pred; UBYTE ln_Type; BYTE ln_Pri; char *ln_Name; };
 struct List { struct Node *lh_Head, *lh_Tail, *lh_TailPred; UBYTE lh_Type, l_pad; };
@@ -33,6 +45,14 @@ struct IntuiMessage
     WORD MouseX, MouseY; ULONG Seconds, Micros; struct Window *IDCMPWindow;
 };
 
+struct Gadget
+{
+    struct Gadget *NextGadget;
+    UWORD Flags, GadgetType;
+    APTR GadgetRender, SelectRender, SpecialInfo;
+};
+struct PropInfo { UWORD HorizPot, VertPot, HorizBody, VertBody; };
+
 struct M68KStructLayout { const char *name; ULONG m68k_size; UWORD shadow_type; };
 #define M68KEMU_MAX_SHADOWS 32
 struct M68KEmuContext
@@ -42,6 +62,7 @@ struct M68KEmuContext
     UWORD num_shadows;
     BOOL shadow_full_logged, trace_calls, trace_end, trace_after_msg;
     char program_name[16];
+    struct { ULONG m68k; APTR native; UWORD gt; ULONG msi; UWORD msi_maxc; } gadmap[M68KEMU_MAX_GADGETS];
     ULONG num_gadmap, num_menumap;
 };
 
@@ -146,11 +167,25 @@ static void m68k_reply(struct M68KEmuContext *ctx, ULONG m) { (void)ctx; (void)m
 static BOOL m68k_wbstartup_reply(struct M68KEmuContext *ctx, ULONG m) { (void)ctx; (void)m; return FALSE; }
 static BOOL m68k_fh_putmsg(struct M68KEmuContext *ctx, ULONG port, ULONG m) { (void)ctx; (void)port; (void)m; return FALSE; }
 
+static unsigned released_gadgets, released_renders;
+static void image_free(APTR render) { (void)render; released_renders++; }
+static void border_free(APTR render) { (void)render; released_renders++; }
+
+/* Mark released nodes so a stale mapping remains detectable on the next message. */
+static void FreeGadgets(struct Gadget *g)
+{
+    for (; g; g = g->NextGadget)
+    {
+        released_gadgets++;
+        g->Flags |= GFLG_DISABLED;
+    }
+}
+
 /* the parts of the IntuiMessage copy that are not under test */
 static void requester_end_on_gadgetup(struct M68KEmuContext *ctx, struct IntuiMessage *imsg) { (void)ctx; (void)imsg; }
+static BOOL requester_gadget_ended(struct M68KEmuContext *ctx, struct Gadget *g) { (void)ctx; (void)g; return FALSE; }
+static void requesters_drop_ended(struct M68KEmuContext *ctx) { (void)ctx; }
 static void gadget_strinfo_sync(struct M68KEmuContext *ctx) { (void)ctx; }
-static ULONG gadget_m68k(struct M68KEmuContext *ctx, APTR native) { (void)ctx; (void)native; return 0; }
-static void gadgets_sync_back(struct M68KEmuContext *ctx) { (void)ctx; }
 static void menus_sync_back(struct M68KEmuContext *ctx) { (void)ctx; }
 
 #include "imsg_reply_port.inc"
@@ -170,6 +205,49 @@ static void native_msg(struct IntuiMessage *m, struct MsgPort *reply)
     m->Class = IDCMP_MOUSEBUTTONS;
 }
 static void reply_msg(ULONG m) { regs_a[1] = m; thunk_exec_ReplyMsg(&ctx, NULL); }
+
+static void check_cut_gadget_chain(void)
+{
+    static struct Gadget tail = { .GadgetRender = &ctx };
+    static struct Gadget helper = { .NextGadget = &tail };
+    static struct Gadget head = { .NextGadget = &helper };
+    static struct Gadget other = { .Flags = GFLG_SELECTED };
+    static struct IntuiMessage msg;
+    struct Gadget *gadgets[] = { &head, &tail, &other };
+
+    for (ULONG i = 0; i < sizeof(gadgets) / sizeof(gadgets[0]); i++)
+    {
+        ctx.gadmap[i].m68k = M68KEmu_HeapAlloc(&ctx, M68K_SIZEOF_GADGET, 0);
+        ctx.gadmap[i].native = gadgets[i];
+        ctx.gadmap[i].gt = GENERIC_KIND + 1;
+        ctx.num_gadmap++;
+    }
+    ULONG head_addr = ctx.gadmap[0].m68k, tail_addr = ctx.gadmap[1].m68k;
+    ULONG other_addr = ctx.gadmap[2].m68k;
+    m68k_write32(&ctx, head_addr + M68K_GAD_NEXT, tail_addr);
+    m68k_write32(&ctx, tail_addr + M68K_GAD_NEXT, 0);
+    m68k_write32(&ctx, other_addr + M68K_GAD_NEXT, 0);
+    m68k_write16(&ctx, tail_addr + M68K_GAD_FLAGS, 0);
+    m68k_write32(&ctx, head_addr + M68K_GAD_NEXT, 0);
+    regs_a[0] = head_addr;
+    thunk_gadtools_FreeGadgets_g(&ctx, NULL);
+    CHECK(released_gadgets == 3 && released_renders == 1 && tail.GadgetRender == NULL,
+          "native list and its rendered imagery are released across the cut mirror link");
+    CHECK(ctx.num_gadmap == 1 && ctx.gadmap[0].native == &other &&
+          heap_is_free(head_addr) && heap_is_free(tail_addr) && !heap_is_free(other_addr),
+          "only mirrors in the released native list are removed and freed");
+
+    native_msg(&msg, NULL);
+    msg.IAddress = &other;
+    ULONG mi = imsg_to_m68k(&ctx, &msg);
+    CHECK(mi && m68k_read32(&ctx, mi + 28) == other_addr &&
+          (m68k_read16(&ctx, other_addr + M68K_GAD_FLAGS) & GFLG_SELECTED) &&
+          m68k_read16(&ctx, tail_addr + M68K_GAD_FLAGS) == 0,
+          "the next message syncs the live gadget and skips the released tail");
+    reply_msg(mi);
+    regs_a[0] = other_addr;
+    thunk_gadtools_FreeGadgets_g(&ctx, NULL);
+}
 
 int main(void)
 {
@@ -248,6 +326,7 @@ int main(void)
     CHECK(rp && shadow_lookup(&ctx, rp) == &intui_port, "the reply port copy outlives the messages");
     CHECK(replies_of(&msg_b) == 1 && replies_of(&msg_c) == 0 && replies_of(&msg_d) == 0, "no message was replied twice or by mistake");
 
+    check_cut_gadget_chain();
     CHECK(bad_frees == 0, "no block was freed that the heap did not hand out");
     printf("m68kemu IntuiMessage reply port: %u checks, %u failed\n", checks, failed);
     return failed ? 1 : 0;

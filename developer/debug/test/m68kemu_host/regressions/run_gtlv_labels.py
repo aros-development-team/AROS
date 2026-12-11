@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the selected GadTools vectors with 68k listview tags."""
+"""Exercise GadTools vectors with 68k listview and numeric tags."""
 # Copyright (C) 2026, The AROS Development Team. All rights reserved.
 # Author: Michele Dipace (@kaffeine1)
 
@@ -21,11 +21,16 @@ DEFINES = {
     'compiler/include/intuition/screens.h': ('SA_Dummy', 'SA_DisplayID', 'SA_Overscan'),
     'compiler/include/graphics/modeid.h': ('BIDTAG_SourceID', 'BIDTAG_MonitorID',
                                           'BIDTAG_DIPFMustHave', 'BIDTAG_DIPFMustNotHave'),
-    'compiler/include/libraries/asl.h': ('ASL_TB', 'ASLSM_InitialDisplayID',
+    'compiler/include/libraries/asl.h': ('ASL_TB', 'ASLFR_InitialPattern', 'ASLSM_InitialDisplayID',
                                         'ASLSM_PropertyFlags', 'ASLSM_PropertyMask'),
-    'compiler/include/libraries/gadtools.h': ('LISTVIEW_KIND', 'GT_TagBase', 'GTLV_Labels',
+    'compiler/include/libraries/gadtools.h': ('LISTVIEW_KIND', 'INTEGER_KIND', 'GT_TagBase', 'GTLV_Labels',
                                              'GTLV_ShowSelected', 'GTLV_Selected', 'GTLV_CallBack',
-                                             'GTCY_Labels', 'GTMX_Labels'),
+                                             'GTCY_Labels', 'GTMX_Labels', 'GTIN_Number', 'GTST_String',
+                                             'GTIN_MaxChars', 'GTST_MaxChars', 'GTNM_Number',
+                                             'GTSL_Min', 'GTSL_Max', 'GTSL_Level', 'GTSL_MaxPixelLen',
+                                             'GTSC_Top', 'GTSC_Total', 'GTSC_Visible', 'GTLV_Top',
+                                             'GTLV_MakeVisible', 'GTCY_Active', 'GTMX_Active',
+                                             'GTPA_Color', 'GTPA_ColorOffset', 'GTPA_NumColors'),
     'rom/m68kemu/m68kemu_intern.h': ('M68KEMU_HANDLE_BASE', 'M68KEMU_HEAP_BASE'),
     'rom/m68kemu/m68kemu_thunks.c': ('M68K_GAD_FLAGS', 'GT_MIRROR_FLAGS'),
 }
@@ -40,6 +45,18 @@ def vector(path, table, offset):
     return match[1] if match else None
 
 
+def read_defines(root, names_by_path):
+    definitions = []
+    for path, names in names_by_path.items():
+        source = (root / path).read_text(encoding='latin-1')
+        for name in names:
+            match = re.search(r'^\s*#define[ \t]+' + name + r'\b[^\n]*', source, re.M)
+            if not match:
+                raise ValueError(f'{path}: definition of {name} not found')
+            definitions.append(match[0].strip().split('/*', 1)[0].rstrip())
+    return definitions
+
+
 def prepare(root, output):
     emu = root / 'rom/m68kemu'
     thunks = emu / 'm68kemu_thunks.c'
@@ -51,17 +68,9 @@ def prepare(root, output):
             or first >= second or 'return;' not in dispatch[first:second]):
         raise ValueError('GadTools thunk table selection changed')
 
-    definitions = []
-    for path, names in DEFINES.items():
-        source = (root / path).read_text(encoding='latin-1')
-        for name in names:
-            match = re.search(r'^\s*#define[ \t]+' + name + r'\b[^\n]*', source, re.M)
-            if not match:
-                raise ValueError(f'{path}: definition of {name} not found')
-            definitions.append(match[0].strip().split('/*', 1)[0].rstrip())
-
+    definitions = read_defines(root, DEFINES)
     selected = []
-    for offset, alias in ((30, 'call_create'), (42, 'call_set')):
+    for offset, alias in ((30, 'call_create'), (42, 'call_set'), (174, 'call_get')):
         name = vector(thunks, 'm68kemu_thunks_gadtools_manual', offset)
         path = thunks if name else generated
         name = name or vector(generated, 'm68kemu_thunks_gadtools_gen', offset)
@@ -70,7 +79,14 @@ def prepare(root, output):
         selected.append(extract_function(path, name) + f'#define {alias} {name}\n')
 
     body = [extract_function(emu / 'm68kemu_intern.h', name) for name in ACCESSORS]
-    body.append(extract_function(emu / 'm68kemu_shadow.c', 'm68k_to_native_taglist'))
+    shadow = emu / 'm68kemu_shadow.c'
+    thunk_source = thunks.read_text(encoding='latin-1')
+    if 'static void gt_strinfo_sync_gadget(' in thunk_source:
+        definitions.append('#define HAS_GT_STRINFO 1')
+    if 'static BOOL gt_numeric_tag(' in thunk_source:
+        body.append(extract_function(shadow, 'm68k_to_native_taglist_typed'))
+        body.append(extract_function(thunks, 'gt_numeric_tag'))
+    body.append(extract_function(shadow, 'm68k_to_native_taglist'))
     body.extend(extract_function(thunks, name) for name in ('shadow_lookup', 'gadget_native', 'gt_tags_in'))
     body.extend(selected)
     output.mkdir(parents=True, exist_ok=True)

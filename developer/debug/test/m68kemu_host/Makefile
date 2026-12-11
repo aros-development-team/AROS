@@ -638,7 +638,7 @@ test-boopsi-gobj-capacity-sanitize:
 
 .PHONY: test-boopsi-gobj-capacity test-boopsi-gobj-capacity-sanitize
 
-# Native-width listview tag sentinels.
+# GadTools listview sentinels and numeric tag translation.
 GTLV_LABELS_ARGS ?=
 test: test-gtlv-labels test-gtlv-labels-sanitize
 
@@ -649,6 +649,18 @@ test-gtlv-labels-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_gtlv_labels.py" --cc "$(CC)" --sanitize $(GTLV_LABELS_ARGS)
 
 .PHONY: test-gtlv-labels test-gtlv-labels-sanitize
+
+# GadTools INTEGER_KIND and STRING_KIND StringInfo mirroring.
+GADTOOLS_STRINGINFO_ARGS ?=
+test: test-gadtools-stringinfo test-gadtools-stringinfo-sanitize
+
+test-gadtools-stringinfo:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_gadtools_stringinfo.py" --cc "$(CC)" $(GADTOOLS_STRINGINFO_ARGS)
+
+test-gadtools-stringinfo-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_gadtools_stringinfo.py" --cc "$(CC)" --sanitize $(GADTOOLS_STRINGINFO_ARGS)
+
+.PHONY: test-gadtools-stringinfo test-gadtools-stringinfo-sanitize
 
 # Font bridge (TextAttr/TTextAttr and TextFont names): ordinary fixture in test, sanitizer optional.
 FONT_BRIDGE_ARGS ?=

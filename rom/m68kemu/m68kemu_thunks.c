@@ -51,6 +51,7 @@
 
 static ULONG gadget_m68k(struct M68KEmuContext *ctx, APTR native);
 static void gadgets_sync_back(struct M68KEmuContext *ctx);
+static void gt_strinfo_sync_one(struct M68KEmuContext *ctx, ULONG i);
 static struct Gadget *gadgets_from_m68k(struct M68KEmuContext *ctx, ULONG mg, LONG n);
 static struct Image *image_from_m68k(struct M68KEmuContext *ctx, ULONG mi, int depth_left);
 static void image_free(struct Image *im);
@@ -6287,6 +6288,10 @@ static struct Gadget *gadgets_from_m68k(struct M68KEmuContext *ctx, ULONG mg, LO
             ctx->gadmap[ctx->num_gadmap].m68k = mg;
             ctx->gadmap[ctx->num_gadmap].native = g;
             ctx->gadmap[ctx->num_gadmap].gt = 0;
+            ctx->gadmap[ctx->num_gadmap].msi = 0;
+            ctx->gadmap[ctx->num_gadmap].msi_maxc = 0;
+            ctx->gadmap[ctx->num_gadmap].msi_buffer = NULL;
+            ctx->gadmap[ctx->num_gadmap].msi_undo = NULL;
             ctx->num_gadmap++;
             if (ctx->trace_calls)
                 bug("[m68kemu] Gadget %08lx id %u type %04x act %04x flags %04x at %d,%d %dx%d render %p text %p\n",
@@ -6933,7 +6938,13 @@ static void gadget_strinfo_sync(struct M68KEmuContext *ctx)
         struct Gadget *g = ctx->gadmap[i].native;
         struct StringInfo *si = g ? g->SpecialInfo : NULL;
         ULONG msi;
-        if (ctx->gadmap[i].gt || !si || (g->GadgetType & GTYP_GTYPEMASK) != GTYP_STRGADGET ||
+        if (ctx->gadmap[i].gt)
+        {
+            if (ctx->gadmap[i].msi)
+                gt_strinfo_sync_one(ctx, i);
+            continue;
+        }
+        if (!si || (g->GadgetType & GTYP_GTYPEMASK) != GTYP_STRGADGET ||
             requester_gadget_ended(ctx, g))
             continue;
         if (!(msi = m68k_read32(ctx, ctx->gadmap[i].m68k + M68K_GAD_SPECIAL)))
@@ -7723,9 +7734,88 @@ static IPTR thunk_gadtools_GT_ReplyIMsg_t(struct M68KEmuContext *ctx, void *cpu)
    TABCYCLE as "free GadgetRender/SelectRender" and loses its stack on NULL. */
 #define GT_MIRROR_FLAGS(f) ((UWORD)((f) & ~(GFLG_EXTENDED | GFLG_STRINGEXTEND | GFLG_TABCYCLE)))
 
+static ULONG gt_strinfo_stride(ULONG maxc)
+{
+    return (maxc + 1) & ~1UL;
+}
+
+/* Copy a GadTools STRING_KIND or INTEGER_KIND gadget's native StringInfo
+   into its 68k mirror block (36-byte StringInfo + Buffer + UndoBuffer). */
+static void gt_strinfo_sync_one(struct M68KEmuContext *ctx, ULONG i)
+{
+    struct Gadget *g = (struct Gadget *)ctx->gadmap[i].native;
+    struct StringInfo *si;
+    ULONG msi = ctx->gadmap[i].msi;
+    ULONG maxc = ctx->gadmap[i].msi_maxc;
+    ULONG stride = gt_strinfo_stride(maxc);
+    ULONG mbuf, mundo;
+    STRPTR buffer, undo;
+
+    if (!msi || !maxc || !g || !g->SpecialInfo)
+        return;
+    if (!m68k_in_mem(ctx, msi, M68K_SIZEOF_STRINGINFO + stride * 2))
+        return;
+    si = (struct StringInfo *)g->SpecialInfo;
+    buffer = si->Buffer;
+    undo = si->UndoBuffer;
+    if (buffer != ctx->gadmap[i].msi_buffer || undo != ctx->gadmap[i].msi_undo)
+        return;
+    mbuf = msi + M68K_SIZEOF_STRINGINFO;
+    mundo = mbuf + stride;
+
+    m68k_write32(ctx, msi + M68K_SI_BUFFER,     mbuf);
+    m68k_write32(ctx, msi + M68K_SI_UNDOBUFFER, mundo);
+    m68k_write16(ctx, msi + M68K_SI_BUFFERPOS,  (UWORD)si->BufferPos);
+    /* Report MaxChars as it was at creation. */
+    m68k_write16(ctx, msi + M68K_SI_MAXCHARS,   (UWORD)maxc);
+    m68k_write16(ctx, msi + M68K_SI_DISPPOS,    (UWORD)si->DispPos);
+    m68k_write16(ctx, msi + M68K_SI_UNDOPOS,    (UWORD)si->UndoPos);
+    m68k_write16(ctx, msi + M68K_SI_NUMCHARS,   (UWORD)si->NumChars);
+    m68k_write16(ctx, msi + M68K_SI_DISPCOUNT,  (UWORD)si->DispCount);
+    m68k_write16(ctx, msi + M68K_SI_CLEFT,      (UWORD)si->CLeft);
+    m68k_write16(ctx, msi + M68K_SI_CTOP,       (UWORD)si->CTop);
+    m68k_write32(ctx, msi + M68K_SI_LONGINT,    (ULONG)si->LongInt);
+
+    if (buffer)
+    {
+        size_t len = strnlen((const char *)buffer, maxc - 1);
+        memcpy(ctx->mem + mbuf, buffer, len);
+        ctx->mem[mbuf + len] = '\0';
+    }
+    else
+        ctx->mem[mbuf] = '\0';
+
+    if (undo)
+    {
+        size_t len = strnlen((const char *)undo, maxc - 1);
+        memcpy(ctx->mem + mundo, undo, len);
+        ctx->mem[mundo + len] = '\0';
+    }
+    else
+        ctx->mem[mundo] = '\0';
+}
+
+static void gt_strinfo_sync_gadget(struct M68KEmuContext *ctx, ULONG mg)
+{
+    for (ULONG i = 0; i < ctx->num_gadmap; i++)
+        if (ctx->gadmap[i].m68k == mg && ctx->gadmap[i].gt && ctx->gadmap[i].msi)
+        {
+            gt_strinfo_sync_one(ctx, i);
+            return;
+        }
+}
+
+static ULONG gt_strinfo_buf(struct M68KEmuContext *ctx, ULONG mg)
+{
+    for (ULONG i = 0; i < ctx->num_gadmap; i++)
+        if (ctx->gadmap[i].m68k == mg && ctx->gadmap[i].gt && ctx->gadmap[i].msi)
+            return ctx->gadmap[i].msi + M68K_SIZEOF_STRINGINFO;
+    return 0;
+}
+
 static ULONG gt_mirror(struct M68KEmuContext *ctx, struct Gadget *g, ULONG mprev, ULONG kind)
 {
-    ULONG mg;
+    ULONG mg, idx;
     if (ctx->num_gadmap >= M68KEMU_MAX_GADGETS || !(mg = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_GADGET, 0)))
         return 0;
     memset(ctx->mem + mg, 0, M68K_SIZEOF_GADGET);
@@ -7738,19 +7828,58 @@ static ULONG gt_mirror(struct M68KEmuContext *ctx, struct Gadget *g, ULONG mprev
     m68k_write16(ctx, mg + M68K_GAD_TYPE,   g->GadgetType);
     m68k_write16(ctx, mg + M68K_GAD_ID,     g->GadgetID);
     m68k_write32(ctx, mg + M68K_GAD_USERDATA, (ULONG)(IPTR)g->UserData);
-    ctx->gadmap[ctx->num_gadmap].m68k = mg;
-    ctx->gadmap[ctx->num_gadmap].native = g;
-    ctx->gadmap[ctx->num_gadmap].gt = (UWORD)kind + 1;
-    ctx->num_gadmap++;
+    idx = ctx->num_gadmap++;
+    ctx->gadmap[idx].m68k = mg;
+    ctx->gadmap[idx].native = g;
+    ctx->gadmap[idx].gt = (UWORD)kind + 1;
+    ctx->gadmap[idx].msi = 0;
+    ctx->gadmap[idx].msi_maxc = 0;
+    if ((kind == STRING_KIND || kind == INTEGER_KIND) && g->SpecialInfo)
+    {
+        struct StringInfo *si = (struct StringInfo *)g->SpecialInfo;
+        ULONG maxc = si->MaxChars > 0 ? (ULONG)si->MaxChars : 1;
+        ULONG msi = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_STRINGINFO + gt_strinfo_stride(maxc) * 2,
+                                    MEMF_CLEAR);
+        if (msi)
+        {
+            ctx->gadmap[idx].msi = msi;
+            ctx->gadmap[idx].msi_maxc = (UWORD)maxc;
+            ctx->gadmap[idx].msi_buffer = si->Buffer;
+            ctx->gadmap[idx].msi_undo = si->UndoBuffer;
+            m68k_write32(ctx, mg + M68K_GAD_SPECIAL, msi);
+            gt_strinfo_sync_one(ctx, idx);
+        }
+    }
     if (mprev) m68k_write32(ctx, mprev + M68K_GAD_NEXT, mg);
     return mg;
+}
+
+/* GadTools tags that carry a number, even one in the program's address
+   range. Another library can use the same tag value for a pointer
+   (GTMX_Active is ASLFR_InitialPattern), so only gt_tags_in uses this. */
+static BOOL gt_numeric_tag(ULONG tag)
+{
+    switch (tag)
+    {
+        case GTIN_Number: case GTIN_MaxChars: case GTST_MaxChars:
+        case GTNM_Number:
+        case GTSL_Min: case GTSL_Max: case GTSL_Level: case GTSL_MaxPixelLen:
+        case GTSC_Top: case GTSC_Total: case GTSC_Visible:
+        case GTLV_Top: case GTLV_Selected: case GTLV_MakeVisible:
+        case GTCY_Active: case GTMX_Active:
+        case GTPA_Color: case GTPA_ColorOffset: case GTPA_NumColors:
+            return TRUE;
+        default:
+            return FALSE;
+    }
 }
 
 /* GadTools tags: the generic copy, with the label string arrays rebuilt
    natively (they stay with the gadget, so gfx_own keeps them) */
 static struct TagItem *gt_tags_in(struct M68KEmuContext *ctx, ULONG mtags)
 {
-    struct TagItem *tags = m68k_to_native_taglist(ctx, mtags), *ti, *tstate = tags;
+    struct TagItem *tags = m68k_to_native_taglist_typed(ctx, mtags, gt_numeric_tag);
+    struct TagItem *ti, *tstate = tags;
 
     while (tags && (ti = NextTagItem(&tstate)))
     {
@@ -7799,21 +7928,12 @@ static void gt_generic_in(struct M68KEmuContext *ctx, ULONG mg)
     }
 }
 
-static void gt_generic_free(struct M68KEmuContext *ctx, ULONG mg)
+static void gt_generic_free(struct Gadget *g)
 {
-    ULONG i, guard = 0;
-
-    for (; mg && guard++ < M68KEMU_MAX_GADGETS; mg = m68k_read32(ctx, mg + M68K_GAD_NEXT))
-        for (i = 0; i < ctx->num_gadmap; i++)
-            if (ctx->gadmap[i].m68k == mg && ctx->gadmap[i].gt == GENERIC_KIND + 1)
-            {
-                struct Gadget *g = (struct Gadget *)ctx->gadmap[i].native;
-                BOOL img = (g->Flags & GFLG_GADGIMAGE) != 0;
-                if (g->GadgetRender) { if (img) image_free(g->GadgetRender); else border_free(g->GadgetRender); }
-                if (g->SelectRender) { if (img) image_free(g->SelectRender); else border_free(g->SelectRender); }
-                g->GadgetRender = g->SelectRender = NULL;
-                break;
-            }
+    BOOL img = (g->Flags & GFLG_GADGIMAGE) != 0;
+    if (g->GadgetRender) { if (img) image_free(g->GadgetRender); else border_free(g->GadgetRender); }
+    if (g->SelectRender) { if (img) image_free(g->SelectRender); else border_free(g->SelectRender); }
+    g->GadgetRender = g->SelectRender = NULL;
 }
 
 /* -102: GT_FilterIMsg(A1=imsg): the generated thunk re-synced the message
@@ -7912,25 +8032,26 @@ static IPTR thunk_gadtools_CreateGadgetA_g(struct M68KEmuContext *ctx, void *cpu
 /* -36: FreeGadgets(A0=glist) */
 static IPTR thunk_gadtools_FreeGadgets_g(struct M68KEmuContext *ctx, void *cpu)
 {
-    ULONG mg = THUNK_A(0), i;
-    struct Gadget *g = gt_gadget_native(ctx, mg);
+    struct Gadget *g = gt_gadget_native(ctx, THUNK_A(0));
 
     if (!g) return 0;
-    gt_generic_free(ctx, mg);
-    FreeGadgets(g);
-    /* drop the mirrors along the m68k chain */
-    while (mg)
+    /* Drop the mirrors for the list that native FreeGadgets will walk. */
+    for (struct Gadget *item = g; item; item = item->NextGadget)
     {
-        ULONG next = m68k_read32(ctx, mg + M68K_GAD_NEXT);
-        for (i = 0; i < ctx->num_gadmap; i++)
-            if (ctx->gadmap[i].m68k == mg && ctx->gadmap[i].gt)
+        for (ULONG i = 0; i < ctx->num_gadmap; i++)
+            if (ctx->gadmap[i].native == item && ctx->gadmap[i].gt)
             {
+                if (ctx->gadmap[i].gt == GENERIC_KIND + 1)
+                    gt_generic_free(item);
+                if (ctx->gadmap[i].msi)
+                    M68KEmu_HeapFree(ctx, ctx->gadmap[i].msi,
+                                     M68K_SIZEOF_STRINGINFO + gt_strinfo_stride(ctx->gadmap[i].msi_maxc) * 2);
+                M68KEmu_HeapFree(ctx, ctx->gadmap[i].m68k, M68K_SIZEOF_GADGET);
                 ctx->gadmap[i] = ctx->gadmap[--ctx->num_gadmap];
-                M68KEmu_HeapFree(ctx, mg, M68K_SIZEOF_GADGET);
                 break;
             }
-        mg = next;
     }
+    FreeGadgets(g);
     return 0;
 }
 
@@ -7947,6 +8068,7 @@ static IPTR thunk_gadtools_GT_SetGadgetAttrsA_g(struct M68KEmuContext *ctx, void
     GT_SetGadgetAttrsA(g, w, NULL, tags);
     if (tags) FreeVec(tags);
     m68k_write16(ctx, mg + M68K_GAD_FLAGS, GT_MIRROR_FLAGS(g->Flags));
+    gt_strinfo_sync_gadget(ctx, mg);
     return 0;
 }
 
@@ -7954,7 +8076,8 @@ static IPTR thunk_gadtools_GT_SetGadgetAttrsA_g(struct M68KEmuContext *ctx, void
    each ti_Data is the address of an m68k ULONG to fill */
 static IPTR thunk_gadtools_GT_GetGadgetAttrsA_g(struct M68KEmuContext *ctx, void *cpu)
 {
-    struct Gadget *g = gadget_native(ctx, THUNK_A(0));
+    ULONG mg = THUNK_A(0);
+    struct Gadget *g = gadget_native(ctx, mg);
     struct Window *w = THUNK_A(1) ? (struct Window *)shadow_lookup(ctx, THUNK_A(1)) : NULL;
     struct TagItem tags[33];
     IPTR vals[32];
@@ -7979,8 +8102,17 @@ static IPTR thunk_gadtools_GT_GetGadgetAttrsA_g(struct M68KEmuContext *ctx, void
     }
     tags[n].ti_Tag = TAG_DONE;
     r = GT_GetGadgetAttrsA(g, w, NULL, tags);
+    gt_strinfo_sync_gadget(ctx, mg);
     for (i = 0; i < n; i++)
-        if (m68k_in_mem(ctx, dst[i], 4)) m68k_write32(ctx, dst[i], (ULONG)vals[i]);
+    {
+        ULONG out = (ULONG)vals[i];
+        if (tags[i].ti_Tag == GTST_String)
+        {
+            ULONG mbuf = gt_strinfo_buf(ctx, mg);
+            out = (vals[i] && mbuf) ? mbuf : 0;
+        }
+        if (m68k_in_mem(ctx, dst[i], 4)) m68k_write32(ctx, dst[i], out);
+    }
     return (IPTR)r;
 }
 

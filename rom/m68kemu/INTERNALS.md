@@ -963,6 +963,17 @@ a gadget.
 **gadtools.library**: `CreateGadgetA`, `FreeGadgets`, `CreateContext`,
 `GT_SetGadgetAttrsA`, `GT_GetGadgetAttrsA` build native gadgets and give the
 program a 44-byte m68k mirror of each (in `gadmap`, flagged `gt`);
+`STRING_KIND` and `INTEGER_KIND` gadgets also get a 68k `StringInfo` mirror
+with `Buffer` and `UndoBuffer` in `SpecialInfo`, synced on creation, attribute
+updates, `GT_GetGadgetAttrsA` (returning the 68k `Buffer` for `GTST_String`),
+and `IntuiMessage` delivery, and freed with the gadget in `FreeGadgets`.
+`GTST_String` returns 0 if the mirror could not be allocated. The mirror
+keeps its creation-time `MaxChars` and stops updating while either native
+buffer pointer differs from the one recorded at creation.
+Values flow from native to 68k only. Writing `Buffer` or `LongInt` and
+refreshing has no native effect. `Extension` and `AltKeyMap` stay 0.
+The contents are a snapshot from the last successful message or attribute sync.
+
 `CreateMenusA`, `FreeMenus`, `LayoutMenusA`, `LayoutMenuItemsA` build the strip
 natively and mirror it item by item with the `UserData` slots
 (`ctx->gtmenus[M68KEMU_MAX_GTMENUS]`); `ctx->menustrips[]` records strip

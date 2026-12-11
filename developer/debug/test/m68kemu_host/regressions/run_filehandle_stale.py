@@ -117,6 +117,8 @@ def run(args, output):
     (output / 'handles.inc').write_text(''.join(function(runtime, n) for n in runtime_functions))
     (output / 'tags.inc').write_text(
         ''.join(function(tags, n) for n in ('item_ok', 'next_item', 'm68k_next_tag')) +
+        (function(shadow, 'm68k_to_native_taglist_typed')
+         if re.search(r'(?m)^struct TagItem \*m68k_to_native_taglist_typed\s*\(', shadow.read_text(encoding='latin1')) else '') +
         function(shadow, 'm68k_to_native_taglist'))
     task_source = tasks.read_text()
     carrier = ''.join(re.search(r'^static const char ' + n + r'\[\] = .+;$',

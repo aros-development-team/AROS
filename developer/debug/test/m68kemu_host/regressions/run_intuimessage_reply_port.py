@@ -15,7 +15,9 @@ import tempfile
 TABLE = ('shadow_register', 'shadow_lookup', 'shadow_remove')
 REQUIRED = ('imsg_to_m68k',
             'thunk_exec_ReplyMsg', 'thunk_exec_PutMsg_m', 'thunk_exec_FreeVec', 'thunk_exec_FreeMem')
-OPTIONAL = ('imsg_reply_port', 'imsg_copy_freed')
+GADGETS = ('gt_gadget_native', 'gadget_m68k', 'gadgets_sync_back',
+           'gt_generic_free', 'thunk_gadtools_FreeGadgets_g')
+OPTIONAL = ('imsg_reply_port', 'imsg_copy_freed', 'gt_strinfo_stride')
 OFFSETS = ('M68K_IMSG_IDCMPWINDOW', 'M68K_WIN_MOUSEY', 'M68K_WIN_MOUSEX')
 
 
@@ -49,6 +51,7 @@ def run(args, output):
         if re.search(r'^static [A-Za-z ]+\*?\s*' + name + r'\s*\(', source, re.M):
             text += helper.extract_function(source, name)
     text += ''.join(definition(helper, source, name) for name in TABLE)
+    text += ''.join(definition(helper, source, name) for name in GADGETS)
     text += ''.join(helper.extract_function(source, name) for name in REQUIRED)
     (output / 'imsg_reply_port.inc').write_text(text)
     if args.prepare_only:

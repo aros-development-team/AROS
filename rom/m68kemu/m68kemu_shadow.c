@@ -898,8 +898,10 @@ ULONG shadow_create_by_name(struct M68KEmuContext *ctx,
 
 /* Convert m68k TagItem list (8 bytes per entry) to native (16 bytes on 64-bit).
    String-valued tags are resolved to host pointers.
+   A caller can identify additional numeric tags for its own library.
    Caller must free_native_taglist / FreeVec the returned array. Returns NULL on failure. */
-struct TagItem *m68k_to_native_taglist(struct M68KEmuContext *ctx, ULONG m68k_addr)
+struct TagItem *m68k_to_native_taglist_typed(struct M68KEmuContext *ctx, ULONG m68k_addr,
+                                          BOOL (*is_numeric)(ULONG tag))
 {
     struct TagItem *ht;
     int n = 0, max = 256;
@@ -924,7 +926,8 @@ struct TagItem *m68k_to_native_taglist(struct M68KEmuContext *ctx, ULONG m68k_ad
            (shadow or handle) maps to the native one; an address in the
            program's own heap or hunks is a pointer; small values and the
            known flag and display mode tags stay numbers. */
-        if (tag == WA_IDCMP || tag == WA_Flags || tag == SA_DisplayID || tag == SA_Overscan ||
+        if ((is_numeric && is_numeric(tag)) ||
+            tag == WA_IDCMP || tag == WA_Flags || tag == SA_DisplayID || tag == SA_Overscan ||
             tag == BIDTAG_SourceID || tag == BIDTAG_MonitorID || tag == BIDTAG_DIPFMustHave || tag == BIDTAG_DIPFMustNotHave ||
             tag == ASLSM_InitialDisplayID || tag == ASLSM_PropertyFlags || tag == ASLSM_PropertyMask)
             d = v;
@@ -939,6 +942,11 @@ struct TagItem *m68k_to_native_taglist(struct M68KEmuContext *ctx, ULONG m68k_ad
     }
     ht[n].ti_Tag = TAG_DONE;
     return ht;
+}
+
+struct TagItem *m68k_to_native_taglist(struct M68KEmuContext *ctx, ULONG m68k_addr)
+{
+    return m68k_to_native_taglist_typed(ctx, m68k_addr, NULL);
 }
 
 void free_native_taglist(struct TagItem *tags)

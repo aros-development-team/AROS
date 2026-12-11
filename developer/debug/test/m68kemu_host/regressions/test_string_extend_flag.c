@@ -29,6 +29,9 @@ struct M68KEmuContext
         ULONG m68k;
         APTR native;
         UWORD gt;
+        ULONG msi;
+        UWORD msi_maxc;
+        void *msi_buffer, *msi_undo;
     } gadmap[M68KEMU_MAX_GADGETS];
 };
 
