@@ -309,6 +309,9 @@ static struct wpa_scan_results * wpa_driver_sana2_get_scan_results(void *priv)
 					(UPINT)NULL, tag_lists[i]);
 				if (str != NULL) {
 					ssid_len = strlen((char *)str);
+					/* Only MAX_SSID_LEN bytes were allocated */
+					if (ssid_len > MAX_SSID_LEN)
+						ssid_len = MAX_SSID_LEN;
 					res->ie_len = ssid_len + 2;
 					ie[0] = 0;
 					ie[1] = ssid_len;
