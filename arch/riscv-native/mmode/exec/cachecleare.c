@@ -1,7 +1,7 @@
 /*
     Copyright (c) 2026, The AROS Development Team. All rights reserved.
 
-    Desc: CacheClearE() for virt-riscv.
+    Desc: CacheClearE() for the machine-mode RISC-V platforms.
 
     Replaces arch/riscv-all/exec/cachecleare.c, the placeholder that only
     orders memory. Adapted from riscv64-sbi's CacheClearE_SBI
@@ -11,8 +11,8 @@
     local fence is all of it.
 
     Settled at build time rather than probed: misa has no bit for
-    Zifencei, and the image is built for one machine (QEMU virt), which
-    has it.
+    Zifencei, and each M-mode image is built for one machine, and the
+    machines that take this file have it.
 */
 
 #include <exec/types.h>

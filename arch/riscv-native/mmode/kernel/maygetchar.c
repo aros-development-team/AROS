@@ -1,7 +1,8 @@
 /*
     Copyright (c) 2026, The AROS Development Team. All rights reserved.
 
-    Desc: KrnMayGetChar() for the virt-riscv target, from the UART.
+    Desc: KrnMayGetChar() for the machine-mode RISC-V platforms, from the
+          platform's polled UART (krnUartGetC).
 */
 
 #include <aros/kernel.h>

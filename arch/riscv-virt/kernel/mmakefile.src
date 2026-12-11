@@ -17,15 +17,10 @@ PRIV_KERNEL_INCLUDES = \
 	$(TARGET_EXEC_INCLUDES) \
 	-I$(SRCDIR)/rom/exec
 
-# Platform files; a name shared with rom/kernel replaces that file
-# (kernel_debug, maygetchar)
+# Platform files
 CFILES := \
         kernel_startup \
-        kernel_console \
-        kernel_debug \
-        kernel_timer \
-        kernel_tests \
-        maygetchar
+        kernel_console
 
 AFILES := \
         startup
@@ -65,6 +60,13 @@ $(OSGENDIR)/boot/core.elf: $(BSP_KOBJS) $(SRCDIR)/$(CURDIR)/ldscript.lds
 #MM- kernel-kernel-virt-quick : kernel-kernel-native-riscv-quick
 #MM- kernel-kernel-virt-linklib : kernel-kernel-native-riscv-linklib
 #MM- kernel-kernel-virt-set-archincludes : kernel-kernel-native-riscv-set-archincludes
+
+# ... and the machine-mode code (riscv-native/mmode): the mtimecmp tick,
+# the UART debug hooks and the self-tests.
+#MM- kernel-kernel-virt : kernel-kernel-mmode-riscv
+#MM- kernel-kernel-virt-quick : kernel-kernel-mmode-riscv-quick
+#MM- kernel-kernel-virt-linklib : kernel-kernel-mmode-riscv-linklib
+#MM- kernel-kernel-virt-set-archincludes : kernel-kernel-mmode-riscv-set-archincludes
 
 USER_INCLUDES := $(PRIV_KERNEL_INCLUDES) -I$(GENINCDIR) -I$(AROS_DEVELOPER)/include
 USER_AFLAGS := $(PRIV_KERNEL_INCLUDES) -I$(GENINCDIR)

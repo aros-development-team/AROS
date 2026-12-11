@@ -1,18 +1,20 @@
 /*
     Copyright (c) 2026, The AROS Development Team. All rights reserved.
 
-    Desc: Boot self-tests for the virt-riscv target.
+    Desc: Boot self-tests for the machine-mode RISC-V platforms.
 
     Each test runs when its word is on the kernel command line, as
     riscv64-sbi's testsched and testfpu (whose krnSchedTest and
     krnFpuTest these are adapted from): testsched, testfpu,
     testdisable, testcache, testpreempt. "nomtie" switches the tick
     interrupt off first, a negative control for testpreempt.
+    krnArgMatch() is adapted from riscv64-sbi's kernel_startup.c.
 */
 
 #include <inttypes.h>
 
 #include <exec/execbase.h>
+#include <exec/memory.h>
 #include <exec/tasks.h>
 #include <utility/tagitem.h>
 #include <aros/kernel.h>
@@ -169,11 +171,11 @@ static int krnSchedTest(void)
  * counting in a loop - no Wait(), no Signal(), no library call. Each
  * also counts how often it finds the other's counter moved since it
  * last looked: a handover. The boot task spins on mtime meanwhile.
- * Only the quantum running out on the CLINT tick can move the CPU
+ * Only the quantum running out on the mtimecmp tick can move the CPU
  * between these three, so with the tick off (nomtie) the workers never
  * run at all.
  */
-#define PREEMPT_SPIN_TICKS  (VIRT_TIMEBASE_HZ)  /* 1 s of mtime */
+#define PREEMPT_SPIN_TICKS  (MMODE_TIMEBASE_HZ) /* 1 s of mtime */
 #define PREEMPT_MIN_HANDOVERS 3
 
 static volatile ULONG pCount[2], pHand[2];
@@ -282,13 +284,13 @@ static int krnDisableTest(void)
     Disable();
     t0 = __timer_ticks;
     start = krnReadTime();
-    while ((krnReadTime() - start) < VIRT_TIMEBASE_HZ / 10)
+    while ((krnReadTime() - start) < MMODE_TIMEBASE_HZ / 10)
         ;
     t1 = __timer_ticks;
     Enable();
 
     start = krnReadTime();
-    while ((krnReadTime() - start) < VIRT_TIMEBASE_HZ / 10)
+    while ((krnReadTime() - start) < MMODE_TIMEBASE_HZ / 10)
         ;
     t2 = __timer_ticks;
 
@@ -376,6 +378,75 @@ static int krnCacheTest(void)
 }
 
 /* ---------------------------------------------------------------- */
+
+/*
+ * Is word present in the command line? Matched on whole words so that
+ * "testsched" does not also fire on "notestsched".
+ */
+int krnArgMatch(const char *args, const char *word)
+{
+    const char *s;
+
+    for (s = args; *s; s++)
+    {
+        const char *a = s, *w = word;
+
+        if (s != args && s[-1] != ' ')
+            continue;
+        while (*w && *a == *w)
+        {
+            a++;
+            w++;
+        }
+        if (!*w && (!*a || *a == ' '))
+            return 1;
+    }
+    return 0;
+}
+
+/*
+ * Exec smoke test through the LVO table, run by the boot code once
+ * InitCode(RTF_COLDSTART) returns: the boot task, a 64 KiB allocation,
+ * free memory and utility.library. Sets FAIL_EXEC in *fail if any is
+ * missing.
+ */
+void krnExecSmokeTest(unsigned int *fail)
+{
+    struct Task *me = FindTask(NULL);
+    struct Library *ub;
+    APTR mem;
+
+    krnUartPutStr("exec:      ThisTask = ");
+    krnUartPutStr((me && me->tc_Node.ln_Name) ? me->tc_Node.ln_Name
+                                              : "(unnamed)");
+    krnUartPutStr("\n");
+
+    mem = AllocMem(64 << 10, MEMF_ANY | MEMF_CLEAR);
+    krnUartPutStr("exec:      AllocMem(64K) = ");
+    krnUartPutHex((IPTR)mem);
+    krnUartPutStr("\n");
+    if (mem)
+        FreeMem(mem, 64 << 10);
+
+    krnUartPutStr("exec:      AvailMem(MEMF_ANY) = ");
+    krnUartPutDec(AvailMem(MEMF_ANY) >> 10);
+    krnUartPutStr(" KiB free, largest ");
+    krnUartPutDec(AvailMem(MEMF_ANY | MEMF_LARGEST) >> 10);
+    krnUartPutStr(" KiB\n");
+
+    ub = OpenLibrary("utility.library", 0);
+    krnUartPutStr("exec:      OpenLibrary(utility) = ");
+    krnUartPutHex((IPTR)ub);
+    if (ub)
+    {
+        krnUartPutStr(" v");
+        krnUartPutDec(ub->lib_Version);
+        CloseLibrary(ub);
+    }
+    krnUartPutStr("\n");
+    if (!me || !mem || !ub)
+        *fail |= FAIL_EXEC;
+}
 
 /*
  * Run the tests whose words are on the command line, in a fixed order,
