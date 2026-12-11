@@ -400,7 +400,7 @@ LFA_RELLIB_SOURCES := \
 #MM
 posixc-lfa-gen-stubs: $(GENDIR)/$(CURDIR)/lfa/.stubs-generated
 
-$(GENDIR)/$(CURDIR)/lfa/.stubs-generated : | $(GENDIR)/$(CURDIR)/lfa
+$(GENDIR)/$(CURDIR)/lfa/.stubs-generated : $(GENMODULE) $(SRCDIR)/$(CURDIR)/posixc_lfa.conf | $(GENDIR)/$(CURDIR)/lfa
 	@$(ECHO) "Generating Large File Access stubs..."
 	@$(GENMODULE) -c $(SRCDIR)/$(CURDIR)/posixc_lfa.conf -d $(GENDIR)/$(CURDIR)/lfa writefiles posixc library
 	@$(TOUCH) $@
