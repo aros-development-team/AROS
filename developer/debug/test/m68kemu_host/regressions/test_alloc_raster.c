@@ -115,7 +115,7 @@ static void M68KEmu_HeapFree(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
 static PLANEPTR AllocRaster(ULONG width, ULONG height)
 {
     ++native_allocs;
-    return RASSIZE(width, height) ? &native_planes[native_allocs] : NULL;
+    return RASSIZE(width, height) != 0 ? &native_planes[native_allocs] : NULL;
 }
 
 static void FreeRaster(PLANEPTR plane, UWORD width, UWORD height)

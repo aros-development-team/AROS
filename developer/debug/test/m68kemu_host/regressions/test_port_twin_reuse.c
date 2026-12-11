@@ -1124,7 +1124,8 @@ static void test_reply_port_kept(void)
 /* -- Test 10: num_port_twins guards the walk in M68KEmu_HeapFree() -- */
 static void test_port_twin_count(void)
 {
-    struct Task task = { "counter", TRUE, 0, 0 };
+    /* static: current_task keeps pointing at it after this test returns */
+    static struct Task task = { "counter", TRUE, 0, 0 };
     struct MsgPort stray;
     ULONG b[3], other, lone;
     BOOL own = FALSE;
