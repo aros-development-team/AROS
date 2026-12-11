@@ -724,10 +724,9 @@ IPTR Lamp__MUIM_Draw(struct IClass *cl, Object *obj, struct MUIP_Draw *msg)
     }
     else
     {
-        LONG right = _mleft(obj) + (LONG)size;
-        LONG bottom = _mtop(obj) + (LONG)size;
-        if (right > _mright(obj)) right = _mright(obj);
-        if (bottom > _mbottom(obj)) bottom = _bottom(obj);
+        /* size is already limited to the inner width and height */
+        LONG right = _mleft(obj) + (LONG)size - 1;
+        LONG bottom = _mtop(obj) + (LONG)size - 1;
         if (data->lmp_PenNr != -1)
         {
             if (data->lmp_PenChangedOld == PCH_NEWSPEC)
