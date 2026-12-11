@@ -129,7 +129,7 @@ BOOL Timecode_Parse(const char *const fields[TIMECODE_FIELDS], ULONG radix,
     const char *first = fields[0];
     BOOL negative = first && first[0] == '-';
     UQUAD limit = (UQUAD)TIMECODE_MAX + (negative ? 1 : 0);
-    UQUAD magnitude, part;
+    UQUAD magnitude;
 
     if (!radix || radix > 1000 || !value ||
         !Timecode_ReadDigits(negative ? first + 1 : first, limit, &magnitude))
@@ -140,6 +140,7 @@ BOOL Timecode_Parse(const char *const fields[TIMECODE_FIELDS], ULONG radix,
         for (i = 1; i < TIMECODE_FIELDS; i++)
         {
             ULONG base = i == 3 ? radix : 60;
+            UQUAD part;
             if (!Timecode_ReadDigits(fields[i], base - 1, &part) ||
                 !Timecode_Append(&magnitude, part, base, limit))
                 return FALSE;
