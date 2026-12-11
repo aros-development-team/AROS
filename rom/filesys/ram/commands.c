@@ -813,7 +813,8 @@ UPINT CmdSeek(struct Handler *handler, struct Opening *opening, PINT offset, LON
 PINT CmdSetFileSize(struct Handler *handler, struct Opening *opening,
    PINT offset, LONG mode)
 {
-   LONG error = 0, new_size;
+   LONG error = 0;
+   PINT new_size;
    struct Object *file;
    struct Lock *lock;
 

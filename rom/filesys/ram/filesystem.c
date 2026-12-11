@@ -1214,6 +1214,7 @@ BOOL ExamineObject(struct Handler *handler, struct Object *object,
       } else
          info->fib_Comment[0] = '\0';
       info->fib_NumBlocks = object->block_count;
+      info->fib_NumBlocks64 = object->block_count;
 
       /* Fill in information from real object */
 
@@ -1222,6 +1223,8 @@ BOOL ExamineObject(struct Handler *handler, struct Object *object,
       info->fib_Protection = object->protection;
       ramSecFillOwner(handler, object, &info->fib_OwnerUID, &info->fib_OwnerGID);
       info->fib_Size = object->length;
+      info->fib_Size64 = object->length;
+      info->fib_ActExtFlags = 0;
       CopyMem(&object->date, &info->fib_Date, sizeof(struct DateStamp));
 
       /* Prepare for next examination */
