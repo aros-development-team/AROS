@@ -1,0 +1,22 @@
+# Copyright (C) 2026, Andy Rexx. All rights reserved.
+
+include $(SRCDIR)/config/aros.cfg
+
+USER_CFLAGS := $(PARANOIA_CFLAGS)
+USER_LDFLAGS := -static
+
+FILES         := timecode timecode_math
+INCLUDE_FILES := timecode.h
+
+#MM- workbench-classes-zune : workbench-classes-zune-timecode
+#MM  workbench-classes-zune-timecode : includes
+
+%build_module \
+    mmake=workbench-classes-zune-timecode \
+    modname=Timecode modtype=mcc \
+    conffile=timecode.conf uselibs=stdc
+
+%copy_includes path=zune
+
+%common
+%include_deps
