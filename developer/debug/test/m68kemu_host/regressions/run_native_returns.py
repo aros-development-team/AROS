@@ -48,6 +48,9 @@ CONF = {
     'utility': 'rom/utility/utility.conf',
 }
 POINTER_NAMES = ('APTR', 'CONST_APTR', 'STRPTR', 'CONST_STRPTR', 'PLANEPTR', 'DisplayInfoHandle')
+# Functions whose .conf return type is an integer (historic AmigaOS ABI) but
+# that actually return a native struct pointer.
+POINTER_RETURN_FUNCS = {('intuition', 'OpenWorkBench')}
 
 
 def masked(source):
@@ -108,7 +111,7 @@ def static_check(generated, types, arg_functions):
                          generated, re.S):
         lib, name, body = m[1], m[2], m[3]
         rtype = types.get(lib, {}).get(name)
-        if rtype is None or not is_pointer(rtype) or name in arg_functions:
+        if rtype is None or (not is_pointer(rtype) and (lib, name) not in POINTER_RETURN_FUNCS) or name in arg_functions:
             continue
         checked += 1
         raw = re.search(r'\breturn \(IPTR\)' + name + r'\(', body) or (
@@ -134,15 +137,23 @@ static IPTR thunk_dos_FilePart(struct M68KEmuContext *ctx, void *cpu)
 {
     return (IPTR)FilePart(arg_path);
 }
+
+static IPTR thunk_intuition_OpenWorkBench(struct M68KEmuContext *ctx, void *cpu)
+{
+    return (IPTR)OpenWorkBench();
+}
 """
 
 
 def self_test():
-    """Check the static check on two thunks that are right and one that is not."""
+    """Check the static check on two thunks that are right and two that are not."""
     types = {'layers': {'NewLayerInfo': 'struct Layer_Info *', 'DisposeLayerInfo': 'void'},
-             'dos': {'FilePart': 'STRPTR'}}
+             'dos': {'FilePart': 'STRPTR'},
+             'intuition': {'OpenWorkBench': 'IPTR'}}
     checked, problems = static_check(SELF_TEST, types, {'FilePart'})
-    if checked != 1 or len(problems) != 1 or 'thunk_layers_NewLayerInfo' not in problems[0]:
+    if (checked != 2 or len(problems) != 2 or
+            not any('thunk_layers_NewLayerInfo' in p for p in problems) or
+            not any('thunk_intuition_OpenWorkBench' in p for p in problems)):
         print('self-test failed: %d checked, %r' % (checked, problems))
         return False
     print('self-test: the static check finds a pointer handed out as it is')

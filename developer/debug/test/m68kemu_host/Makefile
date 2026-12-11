@@ -1243,6 +1243,18 @@ test-initrequester-sanitize:
 
 .PHONY: test-initrequester test-initrequester-sanitize
 
+# OpenWorkBench() returns a 68k Screen shadow rather than a raw native pointer.
+OPENWORKBENCH_SHADOW_ARGS ?=
+test: test-openworkbench-shadow test-openworkbench-shadow-sanitize
+
+test-openworkbench-shadow:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_openworkbench_shadow.py" --cc "$(CC)" $(OPENWORKBENCH_SHADOW_ARGS)
+
+test-openworkbench-shadow-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_openworkbench_shadow.py" --cc "$(CC)" --sanitize $(OPENWORKBENCH_SHADOW_ARGS)
+
+.PHONY: test-openworkbench-shadow test-openworkbench-shadow-sanitize
+
 # Classic Requester conversion and lifetime.
 REQUEST_CLASSIC_ARGS ?=
 test: test-request-classic test-request-classic-sanitize
