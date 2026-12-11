@@ -49,11 +49,15 @@ LIBSSH_PUBLIC_HEADERS := callbacks.h libssh.h ssh2.h legacy.h libsshpp.hpp \
 #    it advertises were refused as unsupported;
 #  - SYMLINK takes OpenSSH clients' argument order;
 #  - chown on a file system without owners is "unsupported", not "failure".
+# libssh-0.12.2-aros-drbg-seed.diff, from libssh master (ac4b723c,
+# eecedd16): ssh_init() fails when the CTR-DRBG cannot be seeded, and the
+# random functions refuse an unseeded DRBG instead of crashing in it.
 # Keep follow-up patches separate so existing port trees apply them too.
 LIBSSH_PATCHES := libssh-0.12.2-aros-sftpserver.diff:$(LIBSSH_ARCHBASE):-p1 \
                   libssh-0.12.2-aros-sftp-framing.diff:$(LIBSSH_ARCHBASE):-p1 \
                   libssh-0.12.2-aros-sftp-mode.diff:$(LIBSSH_ARCHBASE):-p1 \
-                  libssh-0.12.2-aros-sftp-handles.diff:$(LIBSSH_ARCHBASE):-p1
+                  libssh-0.12.2-aros-sftp-handles.diff:$(LIBSSH_ARCHBASE):-p1 \
+                  libssh-0.12.2-aros-drbg-seed.diff:$(LIBSSH_ARCHBASE):-p1
 %fetch mmake=libssh-fetch archive=$(LIBSSH_ARCHBASE) \
     destination=$(PORTSDIR)/libssh suffixes=$(LIBSSH_SUFFIXES) \
     location=$(PORTSSOURCEDIR) archive_origins=$(LIBSSH_REPOSITORIES) \

@@ -337,6 +337,22 @@ static void sha256_hex(const char *input, char *output)
     output[64] = '\0';
 }
 
+/*
+ * Start libssh. ssh_init() fails when libssh cannot seed its random
+ * generator; it counts a failed call too, so balance it.
+ */
+static BOOL start_libssh(void)
+{
+    if (ssh_init() < 0)
+    {
+        ssh_finalize();
+        Printf("sshd: cannot initialise libssh; "
+               "is a random source (entropy.resource) present?\n");
+        return FALSE;
+    }
+    return TRUE;
+}
+
 /* --- Host key generation using mbedTLS --- */
 static BOOL generate_host_key(void)
 {
@@ -347,6 +363,7 @@ static BOOL generate_host_key(void)
     unsigned char buf[16384];
     int ret;
     BPTR fh;
+    size_t pem_len;
 
     Printf("sshd: Generating RSA %ld-bit host key...\n", (long)RSA_KEY_BITS);
 
@@ -373,13 +390,36 @@ static BOOL generate_host_key(void)
     /* Ensure config directory exists */
     BPTR lock = CreateDir(SSHD_CONFIG_DIR);
     if (lock) UnLock(lock);
+    lock = Lock(SSHD_CONFIG_DIR, SHARED_LOCK);
+    if (!lock)
+    {
+        ret = -1;
+        goto fail;
+    }
+    UnLock(lock);
 
     /* Save to file */
     fh = Open(SSHD_HOST_KEY, MODE_NEWFILE);
-    if (!fh) goto fail;
+    if (!fh)
+    {
+        ret = -1;
+        goto fail;
+    }
 
-    Write(fh, buf, strnlen((char *)buf, sizeof(buf)));
-    Close(fh);
+    pem_len = strnlen((char *)buf, sizeof(buf));
+    if (!pem_len || Write(fh, buf, pem_len) != (LONG)pem_len)
+    {
+        Close(fh);
+        DeleteFile(SSHD_HOST_KEY);
+        ret = -1;
+        goto fail;
+    }
+    if (!Close(fh))
+    {
+        DeleteFile(SSHD_HOST_KEY);
+        ret = -1;
+        goto fail;
+    }
 
     Printf("sshd: Host key saved to %s\n", (IPTR)SSHD_HOST_KEY);
 
@@ -389,7 +429,7 @@ static BOOL generate_host_key(void)
     return TRUE;
 
 fail:
-    Printf("sshd: Failed to generate host key (mbedtls error %ld)\n", (long)ret);
+    Printf("sshd: Failed to create host key (error %ld)\n", (long)ret);
     mbedtls_pk_free(&pk);
     mbedtls_ctr_drbg_free(&ctr_drbg);
     mbedtls_entropy_free(&entropy);
@@ -1385,7 +1425,8 @@ static int run_session(LONG socket_id)
     LONG fd;
 
     enter_home();
-    ssh_init();
+    if (!start_libssh())
+        return RETURN_FAIL;
     sshbind = ssh_bind_new();
     if (sshbind == NULL)
     {
@@ -1569,7 +1610,11 @@ int main(int argc, char **argv)
         return RETURN_FAIL;
     }
 
-    ssh_init();
+    if (!start_libssh())
+    {
+        CloseLibrary(DaemonSocketBase);
+        return RETURN_FAIL;
+    }
 
     ssh_bind sshbind = ssh_bind_new();
     if (!sshbind)
