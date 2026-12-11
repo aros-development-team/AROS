@@ -1212,10 +1212,29 @@ static BOOL fh_reply_port_valid(struct M68KEmuContext *ctx, ULONG port, ULONG ms
         if (ctx->shadow_map[i].m68k_addr == port)
         {
             const struct M68KStructLayout *layout = shadow_find_layout("MsgPort");
+            struct MsgPort *native = ctx->shadow_map[i].native_ptr;
 
-            return ctx->shadow_map[i].native_ptr &&
-                (ctx->shadow_map[i].type == 4 ||    /* Intuition UserPort */
-                 (layout && ctx->shadow_map[i].type == layout->shadow_type));
+            if (!native ||
+                (ctx->shadow_map[i].type != 4 &&    /* Intuition UserPort */
+                 (!layout || ctx->shadow_map[i].type != layout->shadow_type)))
+                return FALSE;
+            /* A native port that would signal a task outside the program,
+               such as a handler's pr_MsgPort reached through
+               GetDeviceProc(), is not a reply port of the program: that task
+               would take the carrier for one of its own messages (dopacket()
+               in rom/dos/dopkt.c takes the first message on the port as its
+               reply). A task of the program is one the bridge runs it on
+               (m68k_ts_find()), a child process only while it runs. A port
+               that signals no task (no mp_SigTask, PA_IGNORE, PA_SOFTINT) is
+               accepted, as before. */
+            if ((native->mp_Flags & PF_ACTION) == PA_SIGNAL && native->mp_SigTask &&
+                !m68k_ts_find(ctx, native->mp_SigTask))
+            {
+                m68k_log(ctx, "%s: a port that signals a task outside the program cannot take the reply to a file packet",
+                         ctx->program_name[0] ? ctx->program_name : "68k program");
+                return FALSE;
+            }
+            return TRUE;
         }
     pred = m68k_read32(ctx, port + MP_LIST + 8);
     return pred != msg && !(pred & 1) && m68k_in_mem(ctx, pred, 4) &&

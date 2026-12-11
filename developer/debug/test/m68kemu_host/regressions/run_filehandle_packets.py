@@ -49,7 +49,7 @@ def run(args, output):
                                  'M68K_FH_PORT', 'M68K_FH_TYPE', 'M68K_FH_ARG1',
                                  'M68K_DP_LINK', 'M68K_DP_PORT', 'M68K_DP_TYPE',
                                  'M68K_DP_RES1', 'M68K_DP_RES2', 'M68K_DP_ARG1',
-                                 'M68K_DP_ARG2', 'M68K_DP_ARG3')),)
+                                 'M68K_DP_ARG2', 'M68K_DP_ARG3', 'M68K_PR_MSGPORT')),)
 
     entries = {
         'exec': (thunks, {366: 'PutMsg_m', 372: 'GetMsg', 384: 'WaitPort'}),

@@ -27,7 +27,7 @@ typedef const char *CONST_STRPTR;
 enum {
     FALSE = 0, TRUE = 1, MEMF_CLEAR = 1, MEMF_PUBLIC = 2,
     NT_MSGPORT = 4, NT_MESSAGE = 5, NT_REPLYMSG = 7,
-    PA_SIGNAL = 0, PA_IGNORE = 2, PF_ACTION = 3,
+    PA_SIGNAL = 0, PA_SOFTINT = 1, PA_IGNORE = 2, PF_ACTION = 3,
     NOTIFY_CLASS = 1, NOTIFY_CODE = 2
 };
 
@@ -79,19 +79,30 @@ struct M68KEmuContext {
     UWORD num_shadows;
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[8];
     struct Message *wb_startup;
+    char program_name[32];
 };
 
 static unsigned checks, failures, opens, closes, reads, writes, seeks, resizes;
 static unsigned releases, obtains, freed;
+static unsigned foreign_port_logs;
 static LONG position, file_size;
 static BOOL gil = TRUE, interactive = TRUE, fail_close, fail_heap, probe_close, console_ended;
 static BPTR active_native, last_file;
 static UBYTE contents[48];
-static struct Task caller, peer;
+static struct Task caller, peer, handler;
 static struct Task *running = &caller;
 static const BPTR legacy_out = UINT64_C(0x103009010);
 /* The native files and the handler ports in their fh_Type */
 static struct MsgPort console_port, second_port, old_console, boot_fs;
+/* pr_MsgPort of the program's main process, of another process and of a
+   handler's process */
+static struct MsgPort main_proc_port = { .mp_SigTask = &caller };
+static struct MsgPort peer_proc_port = { .mp_SigTask = &peer };
+static struct MsgPort handler_proc_port = { .mp_SigTask = &handler };
+/* ports that signal no task: none to signal, a soft interrupt, ignored */
+static struct MsgPort untasked_port;
+static struct MsgPort softint_port = { .mp_SigTask = &handler, .mp_Flags = PA_SOFTINT };
+static struct MsgPort ignore_port = { .mp_SigTask = &handler, .mp_Flags = PA_IGNORE };
 static struct FileHandle opened_fh = { &console_port }, second_fh = { &second_port };
 #define opened ((BPTR)&opened_fh)
 #define second ((BPTR)&second_fh)
@@ -112,7 +123,8 @@ static void m68k_low_write_trap(struct M68KEmuContext *ctx, ULONG addr, const ch
 static void m68k_log(struct M68KEmuContext *ctx, const char *fmt, ...)
 {
     (void)ctx;
-    (void)fmt;
+    if (strstr(fmt, "outside the program"))
+        foreign_port_logs++;
 }
 #include "accessors.inc"
 
@@ -200,7 +212,7 @@ static IPTR thunk_dos_Close(struct M68KEmuContext *ctx, void *cpu);
 
 static LONG Read(BPTR file, void *buffer, LONG len)
 {
-    LONG available = file_size - position;
+    LONG available = file_size > position ? file_size - position : 0;
     last_file = file;
     reads++;
     assert(file && (file == active_native || file == legacy));
@@ -376,6 +388,13 @@ static BOOL m68k_lock_in_use(struct M68KEmuContext *ctx, BPTR b, BOOL taken)
 struct M68KTaskState { ULONG handler_port[2]; struct MsgPort *handler_native[2]; };
 static struct M68KTaskState main_state, other_state, *current_state = &main_state;
 static struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx) { return current_state; }
+/* The program's task is the caller; peer and handler are outside it. As in
+   the real one, a NULL task matches a free slot. */
+static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task)
+{
+    (void)ctx;
+    return task == &caller || !task ? &main_state : NULL;
+}
 static BOOL m68k_port_remembered(struct M68KEmuContext *ctx, ULONG port)
 {
     return main_state.handler_port[0] == port || main_state.handler_port[1] == port ||
@@ -448,7 +467,8 @@ struct DosList;
 /* Offsets of the 68k wire layout used by the caller. */
 enum {
     NAME = 0x500, BUFFER = 0x600, MSG = 0x700, PKT = MSG + 20,
-    REPLY = 0x800, NATIVE_REPLY = 0x900, TAGS = 0xa00, CLI_NUM = 0xb00, MEM_SIZE = 0x4000
+    REPLY = 0x800, NATIVE_REPLY = 0x900, TAGS = 0xa00, CLI_NUM = 0xb00,
+    HANDLER_PORT = 0x3300, MAIN_PROC = 0x3400, PEER_PROC = 0x3500, MEM_SIZE = 0x4000
 };
 
 static ULONG open_file(struct M68KEmuContext *ctx)
@@ -504,6 +524,87 @@ static void packet(struct M68KEmuContext *ctx, ULONG port, ULONG reply, ULONG to
     send_packet(ctx, port, MSG);
     expect_reply(ctx, port, reply, res1, res2);
     CHECK(gil && releases == before + native && obtains == releases);
+}
+
+/* A handler's pr_MsgPort, reached through the separate copy that
+   GetDeviceProc() makes for dvp_Port, and the pr_MsgPort of another
+   process signal tasks outside the program. A packet that names one as
+   its reply port is refused: no I/O, nothing in the packet, no carrier on
+   the native port. A port that signals no task is accepted, as before.
+   The main process's own pr_MsgPort takes the reply, and the program
+   collects it with WaitPort() and GetMsg() before it calls DOS again;
+   also before its first lookup of its Process, when that port is still a
+   list in program memory. */
+static void test_process_ports(struct M68KEmuContext *ctx, ULONG port, ULONG token)
+{
+    const ULONG foreign[] = {HANDLER_PORT, PEER_PROC + M68K_PR_MSGPORT};
+    const ULONG own = MAIN_PROC + M68K_PR_MSGPORT;
+    struct MsgPort *const quiet[] = {&untasked_port, &softint_port, &ignore_port};
+    struct Registers cpu = { .a = {own} };
+    UWORD shadows = ctx->num_shadows;
+    unsigned before_reads;
+
+    assert(shadows + 3 <= 8);
+    ctx->shadow_map[shadows].m68k_addr = HANDLER_PORT;
+    ctx->shadow_map[shadows].native_ptr = &handler_proc_port;
+    ctx->shadow_map[shadows].type = 193;
+    ctx->shadow_map[shadows + 1].m68k_addr = PEER_PROC + M68K_PR_MSGPORT;
+    ctx->shadow_map[shadows + 1].native_ptr = &peer_proc_port;
+    ctx->shadow_map[shadows + 1].type = 193;
+    ctx->shadow_map[shadows + 2].m68k_addr = own;
+    ctx->shadow_map[shadows + 2].native_ptr = &main_proc_port;
+    ctx->shadow_map[shadows + 2].type = 193;
+    ctx->num_shadows = shadows + 3;
+    for (unsigned i = 0; i < sizeof(foreign) / sizeof(*foreign); i++)
+    {
+        unsigned before_io = releases, before_logs = foreign_port_logs;
+
+        before_reads = reads;
+        make_packet(ctx, foreign[i], ACTION_READ, token, BUFFER, 1);
+        send_packet(ctx, port, MSG);
+        CHECK(releases == before_io && reads == before_reads);
+        CHECK(foreign_port_logs == before_logs + 1);
+        CHECK(m68k_read32(ctx, PKT + 12) == 0x55555555 && m68k_read32(ctx, PKT + 4) == foreign[i]);
+        CHECK(ctx->mem[MSG + 8] != NT_REPLYMSG);
+    }
+    CHECK(!handler_proc_port.mp_MsgList.lh_Head && !peer_proc_port.mp_MsgList.lh_Head);
+
+    before_reads = reads;
+    make_packet(ctx, own, ACTION_READ, token, BUFFER, 1);
+    send_packet(ctx, port, MSG);
+    CHECK(reads == before_reads + 1 && ctx->mem[MSG + 8] == NT_REPLYMSG);
+    CHECK(main_proc_port.mp_MsgList.lh_Head != NULL);
+    if (main_proc_port.mp_MsgList.lh_Head)
+        CHECK(thunk_exec_WaitPort(ctx, &cpu) != 0);
+    CHECK(thunk_exec_GetMsg(ctx, &cpu) == MSG);
+    CHECK(!main_proc_port.mp_MsgList.lh_Head);
+
+    /* a port that signals no task takes the reply, as before */
+    for (unsigned i = 0; i < sizeof(quiet) / sizeof(*quiet); i++)
+    {
+        struct Registers quiet_cpu = { .a = {HANDLER_PORT} };
+
+        ctx->shadow_map[shadows].native_ptr = quiet[i];
+        before_reads = reads;
+        make_packet(ctx, HANDLER_PORT, ACTION_READ, token, BUFFER, 1);
+        send_packet(ctx, port, MSG);
+        CHECK(reads == before_reads + 1 && quiet[i]->mp_MsgList.lh_Head != NULL);
+        CHECK(thunk_exec_GetMsg(ctx, &quiet_cpu) == MSG);
+        CHECK(!quiet[i]->mp_MsgList.lh_Head);
+    }
+    ctx->num_shadows = shadows;
+
+    ctx->mem[own + 8] = NT_MSGPORT;
+    m68k_write32(ctx, own + 20, own + 24);
+    m68k_write32(ctx, own + 24, 0);
+    m68k_write32(ctx, own + 28, own + 20);
+    ctx->mem[own + 14] = PA_IGNORE;
+    before_reads = reads;
+    make_packet(ctx, own, ACTION_READ, token, BUFFER, 1);
+    send_packet(ctx, port, MSG);
+    CHECK(reads == before_reads + 1 && m68k_read32(ctx, own + 20) == MSG);
+    CHECK(thunk_exec_GetMsg(ctx, &cpu) == MSG);
+    CHECK(thunk_exec_GetMsg(ctx, &cpu) == 0);
 }
 
 static void test_open_and_packets(struct M68KEmuContext *ctx)
@@ -597,6 +698,7 @@ static void test_open_and_packets(struct M68KEmuContext *ctx)
     CHECK(releases == before && reads + writes + seeks + resizes == io_calls);
     CHECK(m68k_read32(ctx, REPLY + 20) == REPLY + 24);
     CHECK(m68k_read32(ctx, PKT + 12) == 0x55555555 && IoErr() == 321);
+    test_process_ports(ctx, port, token);
 
     before = closes;
     cpu.d[1] = handle | 0xc0000000U;
