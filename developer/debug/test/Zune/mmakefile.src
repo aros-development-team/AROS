@@ -13,6 +13,7 @@ FILES  := test             \
           dtpic            \
           font             \
           string           \
+          stringplaceholder \
           numericbutton    \
           poplist          \
           popscreen        \
