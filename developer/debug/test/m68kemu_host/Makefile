@@ -1289,3 +1289,15 @@ test-backfill-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_backfill.py" --cc "$(CC)" --sanitize $(BACKFILL_ARGS)
 
 .PHONY: test-backfill test-backfill-sanitize
+
+# GadTools FreeMenus() on attached strips and explicit menustrips[] ownership.
+MENU_STRIP_LIFECYCLE_ARGS ?=
+test: test-menu-strip-lifecycle test-menu-strip-lifecycle-sanitize
+
+test-menu-strip-lifecycle:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_menu_strip_lifecycle.py" --cc "$(CC)" $(MENU_STRIP_LIFECYCLE_ARGS)
+
+test-menu-strip-lifecycle-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_menu_strip_lifecycle.py" --cc "$(CC)" --sanitize $(MENU_STRIP_LIFECYCLE_ARGS)
+
+.PHONY: test-menu-strip-lifecycle test-menu-strip-lifecycle-sanitize
