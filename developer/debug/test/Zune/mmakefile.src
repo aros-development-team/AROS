@@ -34,6 +34,7 @@ FILES  := test             \
           rexxunknown      \
           gaugeclip        \
           listdrag         \
+          listsort         \
           stepslider
 
 USER_CFLAGS := -I $(SRCDIR)/workbench/system/Wanderer/Classes
