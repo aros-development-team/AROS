@@ -300,8 +300,8 @@ The following 17 libraries are natively thunked (m68k calls → native AROS):
 
 | Library | Auto | Manual | Total | Key Coverage |
 |---------|------|--------|-------|-------------|
-| exec.library | 81 | 33 | 114 | Memory, tasks, signals, semaphores, messages, devices, libraries |
-| dos.library | 112 | 47 | 159 | File I/O, locks, CLI, pattern matching, ReadArgs, packets |
+| exec.library | 80 | 34 | 114 | Memory, tasks, signals, semaphores, messages, devices, libraries |
+| dos.library | 111 | 48 | 159 | File I/O, locks, CLI, pattern matching, ReadArgs, packets |
 | intuition.library | 130 | 8 | 138 | Windows, screens, gadgets, menus, IDCMP, requesters |
 | graphics.library | 172 | 12 | 184 | Rendering, text, blitting, layers, fonts, colors |
 | layers.library | 40 | — | 40 | Layer management |

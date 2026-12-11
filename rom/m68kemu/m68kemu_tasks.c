@@ -1627,6 +1627,7 @@ static LONG child_entry(void)
     struct M68KChild *ch = (struct M68KChild *)me->pr_Task.tc_UserData;
     struct M68KEmuContext *ctx = ch->ctx;
     ULONG regs[15] = { 0 };
+    ULONG mproc = 0;
     LONG rc = 0;
 
     m68k_gil_obtain(ctx);
@@ -1643,7 +1644,7 @@ static LONG child_entry(void)
             ts->handler_port[i] = ch->handler_port[i];
             ts->handler_native[i] = ch->handler_native[i];
         }
-        m68k_process_of(ctx, &me->pr_Task);
+        mproc = m68k_process_of(ctx, &me->pr_Task);
         regs[14] = ctx->m68k_sysbase;              /* A6 */
         rc = (LONG)M68KEmu_RunTask(ctx, ch->entry, ch->stack + ch->stacksize, regs);
         if (ch->exitcode && !ctx->faulted)
@@ -1663,6 +1664,7 @@ static LONG child_entry(void)
         ch->copy = 0;
     }
     M68KEmu_SegListFreeOwned(ctx, &ch->seg);
+    m68k_set_child_stack(ctx, mproc, &me->pr_Task, 0, 0);
     M68KEmu_HeapFree(ctx, ch->stack, ch->stacksize);
     ctx->num_children--;
     {
@@ -1999,6 +2001,7 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
     /* the child waits for the program's lock before it does anything */
     m68k_process_forget(ctx, &p->pr_Task);
     ULONG mproc = m68k_process_of(ctx, &p->pr_Task);
+    m68k_set_child_stack(ctx, mproc, &p->pr_Task, ch->stack, ch->stack + ch->stacksize);
     /* A copy of a seglist that dos would unload when the process ends
        (NP_FreeSeglist TRUE) belongs to the child from here, which gives it
        back after its last use; set while the parent holds the lock, before

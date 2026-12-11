@@ -1619,7 +1619,7 @@ ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, c
 {
     void *m = AllocVec(sizeof(AROSMoira), MEMF_ANY | MEMF_CLEAR);
     AROSMoira *cp;
-    ULONG sp = (stacktop - 16) & ~3u, d0;
+    ULONG sp = (stacktop - M68KEMU_CHILD_STACK_RESERVE) & ~3u, d0;
     unsigned long n = 0;
     bool poll_clock = true;
 
@@ -1645,7 +1645,16 @@ ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, c
     c.setIRD(m68k_read16(ctx, entry));
     c.setIRC(m68k_read16(ctx, entry + 2));
     c.nested = true;
+    if (c.ts != &ctx->orphan)
+    {
+        c.ts->stk_lower = c.ts->stk_upper = 0;
+        c.ts->run_cpu = cp;
+    }
     c.ts->running = TRUE;
+    {
+        ULONG mproc = m68k_process_of(ctx, FindTask(NULL));
+        m68k_task_stack(ctx, mproc, FindTask(NULL));
+    }
     while (!c.nested_done && c.ts->running && !ctx->faulted)
     {
         bool irq_pending = c.pollChipsetIRQ(poll_clock);
@@ -1666,6 +1675,11 @@ ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, c
             c.engYieldWaiters();
     }
     d0 = c.getD(0);
+    if (c.ts != &ctx->orphan)
+    {
+        c.ts->run_cpu = NULL;
+        c.ts->stk_lower = c.ts->stk_upper = 0;
+    }
     c.~AROSMoira();
     FreeVec(m);
     return d0;
@@ -1790,6 +1804,7 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
     ctx->exit_code = 0;
     ctx->low_guard = TRUE;
     m68k_gil_obtain(ctx);
+    cpu.ts->run_cpu = &cpu;
 
     /* M68KEMU_CPU is set: say what runs the program. With "jit" the program
        does not run without an engine CPU; with "auto" the interpreter does. */
@@ -1905,6 +1920,7 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
     m68k_input_task_end(ctx);
     cpu.engDrop();                          /* the engine's CPU goes before this task's state */
     m68k_engine_report(ctx);
+    cpu.ts->run_cpu = NULL;
     m68k_ts_drop(ctx);
     m68k_gil_release(ctx);
     if (ctx->trace_end)

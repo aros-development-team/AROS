@@ -177,6 +177,18 @@ test-requested-stack-sanitize:
 
 .PHONY: test-requested-stack test-requested-stack-sanitize
 
+# Stack fields of the root Process, children and native-only Processes.
+PROCESS_STACK_ARGS ?=
+test: test-process-stack
+
+test-process-stack:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_process_stack.py" --cc "$(CC)" $(PROCESS_STACK_ARGS)
+
+test-process-stack-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_process_stack.py" --cc "$(CC)" --sanitize $(PROCESS_STACK_ARGS)
+
+.PHONY: test-process-stack test-process-stack-sanitize
+
 # Process stream borrowing and translation: ordinary fixture in test, sanitizer optional.
 PROCESS_STREAMS_ARGS ?=
 test: test-process-streams

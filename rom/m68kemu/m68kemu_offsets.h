@@ -51,11 +51,16 @@
 
 /* The task's own field (exec/tasks.h). It has no row in the shadow layouts:
    the m68k one is the program's, the native one m68kemu's. */
+#define M68K_TC_SPREG               54
+#define M68K_TC_SPLOWER             58
+#define M68K_TC_SPUPPER             62
 #define M68K_TC_USERDATA            88
 
 /* ── Process struct offsets (m68k) ───────────────────────────────── */
 
 #define M68K_PR_SEGLIST             128
+#define M68K_PR_STACKSIZE           132
+#define M68K_PR_STACKBASE           144
 #define M68K_PR_CURRENTDIR          152
 #define M68K_PR_CIS                 156
 #define M68K_PR_COS                 160

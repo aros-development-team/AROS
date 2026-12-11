@@ -135,6 +135,9 @@ static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task,
 /* The guest pr_MsgPort bytes are checked by the process port regression. */
 static void m68k_process_port(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task)
 { (void)ctx; (void)mproc; (void)task; }
+static void m68k_set_child_stack(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task,
+                                 ULONG lower, ULONG upper)
+{ (void)ctx; (void)mproc; (void)task; (void)lower; (void)upper; }
 
 #include "windowptr.inc"
 #include "initial.inc"
