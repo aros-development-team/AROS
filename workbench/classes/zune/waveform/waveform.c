@@ -22,6 +22,7 @@
  * SOFTWARE.
  */
 #define MUIMASTER_YES_INLINE_STDARG
+#include <devices/inputevent.h>
 #include <exec/memory.h>
 #include <graphics/rastport.h>
 #include <intuition/intuition.h>
@@ -45,7 +46,9 @@
 *   DESCRIPTION
 *       Display one signed 16-bit signal as a minimum/maximum envelope.
 *       The class retains at most 4096 bins, not the caller's samples.
-*       A marker and a separate mouse selection use normalized positions.
+*       Supply samples or an existing envelope. The optional viewport
+*       selects bins; positions and range endpoints remain normalized to
+*       the entire stored signal. Range selection is opt-in.
 *       Use independent objects for independent signal channels.
 *       No file, device, timer, frequency analysis, or player is involved.
 *
@@ -53,7 +56,8 @@
 *       Call methods from the owning Application task. The signal is
 *       reduced to a bounded envelope synchronously; do not change the
 *       source array during that call. Resolution above 4096 bins is
-*       not retained. Replacing the signal does not move the marker.
+*       not retained. Replacing the signal preserves the requested
+*       viewport, marker, and selection, and ends any active drag.
 *
 */
 /****** Waveform.mcc/MUIM_Waveform_SetSamples ******************************
@@ -75,7 +79,8 @@
 *   RESULT
 *       TRUE on success. FALSE for invalid arguments or allocation failure.
 *       On failure the previous signal is preserved. No pointer is retained.
-*       The application-controlled marker position is unchanged.
+*       The requested viewport, marker, and selection are unchanged.
+*       A successful replacement ends any active drag.
 *
 */
 /****** Waveform.mcc/MUIA_Waveform_Position ********************************
@@ -85,9 +90,10 @@
 *
 *   FUNCTION
 *       Set or read an application-owned display marker. Values 0 through
-*       65535 map from the left to the right edge. Other values suppress
-*       the marker. Default MUIV_Waveform_Position_None. No marker is
-*       drawn without signal data. No time units are implied.
+*       65535 map from the left to the right edge of the entire signal.
+*       Other values suppress the marker. Default
+*       MUIV_Waveform_Position_None. A marker outside the visible viewport
+*       or without signal data is not drawn. No time units are implied.
 *
 */
 /****** Waveform.mcc/MUIA_Waveform_Selected ********************************
@@ -96,17 +102,152 @@
 *       MUIA_Waveform_Selected -- [.SG], ULONG
 *
 *   FUNCTION
-*       Read or set the last requested normalized position. A primary mouse
-*       button press inside the visible, enabled signal updates this value
-*       through ordinary MUI notification. The default is
-*       MUIV_Waveform_Position_None. The class
-*       never changes Position in response to a selection. The application
-*       decides whether to seek, change the marker, or ignore the request.
+*       Read or set the last requested position in the entire signal.
+*       A primary mouse button press inside the visible, enabled signal
+*       updates this value through ordinary MUI notification. The default
+*       is MUIV_Waveform_Position_None. A range drag does not change it
+*       after the initial press. The class never changes Position in
+*       response to a selection. The application decides whether to seek,
+*       change the marker, or ignore the request.
+*
+*/
+
+/****** Waveform.mcc/MUIM_Waveform_SetEnvelope *****************************
+*
+*   NAME
+*       MUIM_Waveform_SetEnvelope -- Replace the stored envelope.
+*
+*   SYNOPSIS
+*       BOOL ok = DoMethod(obj, MUIM_Waveform_SetEnvelope, bins, count);
+*
+*   FUNCTION
+*       Copy a precomputed envelope without decoding or reducing samples.
+*       Each bin represents a contiguous, equally sized interval of the
+*       caller's signal. Supply bins in signal order. The caller defines
+*       the sampling interval and manages any higher-resolution cache.
+*
+*   INPUTS
+*       Bins  - Pointer to Count readable struct Waveform_Bin values.
+*               Each min and max is a native signed WORD; min <= max.
+*               The array must remain valid and unchanged during the call.
+*       Count - Number of bins, up to MUIV_Waveform_Envelope_MaxBins.
+*               Zero clears the envelope; Bins may then be NULL.
+*
+*   RESULT
+*       TRUE if replaced or cleared. FALSE for an invalid count, NULL
+*       pointer with nonzero count, inverted bin, or allocation failure.
+*       On failure the previous envelope and state are preserved. No
+*       pointer is retained. On success the requested viewport, marker,
+*       and selection are preserved, and any active drag ends.
+*
+*   NOTES
+*       Call from the owning Application task.
+*
+*   SEE ALSO
+*       MUIM_Waveform_SetSamples, MUIA_Waveform_Origin, MUIA_Waveform_Scale
+*
+*/
+/****** Waveform.mcc/MUIA_Waveform_Origin **********************************
+*
+*   NAME
+*       MUIA_Waveform_Origin -- [ISG], ULONG
+*
+*   FUNCTION
+*       Set or read the requested first visible bin, zero-based. Default
+*       zero. An origin at or beyond the stored bin count displays no
+*       signal and accepts no pointer selection. The requested value is
+*       preserved when the envelope changes. Changing it ends an active
+*       range drag. Position and selection endpoints are not changed.
+*
+*   SEE ALSO
+*       MUIA_Waveform_Scale
+*
+*/
+/****** Waveform.mcc/MUIA_Waveform_Scale ***********************************
+*
+*   NAME
+*       MUIA_Waveform_Scale -- [ISG], ULONG
+*
+*   FUNCTION
+*       Set or read the requested number of visible bins from Origin.
+*       Zero (the default) displays all remaining bins. Larger requests
+*       are clipped to the available bins without changing the attribute.
+*       The class scales this interval to the drawing width. No time or
+*       amplitude scaling is implied. Changing Scale ends an active range
+*       drag. Replacing the envelope preserves the requested value.
+*
+*   NOTES
+*       With N stored bins, a visible interval [Origin, Origin + count]
+*       maps to floor(Origin * 65535 / N) through
+*       floor((Origin + count) * 65535 / N), inclusive. A one-pixel
+*       viewport reports its left endpoint. Positions outside this
+*       interval are clipped for range rendering, not for attribute reads.
+*
+*   SEE ALSO
+*       MUIA_Waveform_Origin, MUIA_Waveform_Position
+*
+*/
+/****** Waveform.mcc/MUIA_Waveform_SelStart ********************************
+*
+*   NAME
+*       MUIA_Waveform_SelStart -- [ISG], ULONG
+*
+*   FUNCTION
+*       Set or read one endpoint of the highlighted range in normalized
+*       full-signal units (0..65535). Default Position_None. If either
+*       endpoint is outside the valid range, no selection is drawn.
+*       Application-set endpoints need not be ordered; drawing uses their
+*       minimum and maximum, clipped to the visible viewport. A pointer
+*       drag in RangeSelect mode stores the ordered lower and upper values.
+*       Range highlighting does not change Position or Selected.
+*
+*   SEE ALSO
+*       MUIA_Waveform_SelEnd, MUIA_Waveform_RangeSelect
+*
+*/
+/****** Waveform.mcc/MUIA_Waveform_SelEnd **********************************
+*
+*   NAME
+*       MUIA_Waveform_SelEnd -- [ISG], ULONG
+*
+*   FUNCTION
+*       Set or read the other endpoint of the highlighted range in
+*       normalized full-signal units (0..65535). Default Position_None.
+*       The same visibility and ordering rules as SelStart apply. Set both
+*       endpoints in one SetAttrs call to update the range together.
+*
+*   SEE ALSO
+*       MUIA_Waveform_SelStart, MUIA_Waveform_RangeSelect
+*
+*/
+/****** Waveform.mcc/MUIA_Waveform_RangeSelect *****************************
+*
+*   NAME
+*       MUIA_Waveform_RangeSelect -- [ISG], BOOL
+*
+*   FUNCTION
+*       Enable primary-button range selection. Default FALSE preserves
+*       the point-selection behavior. A press inside the signal sets
+*       Selected and initializes both range endpoints. Motion with the
+*       button held updates the ordered endpoints; release finalizes the
+*       range. Horizontal motion beyond the drawing area is clamped to
+*       the visible interval. Ordinary MUI notifications report the
+*       endpoint changes. Position is never changed automatically.
+*
+*   NOTES
+*       Disabling range selection or the object, hiding the object,
+*       changing the viewport or signal, losing window activation, or
+*       losing the button ends the drag without clearing the last range.
+*       The application can display a range even when drag selection is
+*       disabled. No scrolling, time conversion, or playback is involved.
+*
+*   SEE ALSO
+*       MUIA_Waveform_SelStart, MUIA_Waveform_SelEnd, MUIA_Waveform_Selected
 *
 */
 
 /* Request a full redraw only while the object has a visible Area. */
-static void Waveform_Redraw(Object *obj, struct Waveform_DATA *data)
+static void Waveform_Redraw(Object *obj, const struct Waveform_DATA *data)
 {
     if (data->shown)
         MUI_Redraw(obj, MADF_DRAWOBJECT);
@@ -117,6 +258,54 @@ static LONG Waveform_Y(WORD sample, LONG top, ULONG height)
 {
     return top + (LONG)(((ULONG)(32767L - sample) * (height - 1))
         / 65535UL);
+}
+
+/* Transfer ownership of a completed envelope, preserving the public state. */
+static void Waveform_ReplaceEnvelope(Object *obj, struct Waveform_DATA *data,
+    struct Waveform_Bin *bins, ULONG count)
+{
+    if (data->bins)
+        FreeVec(data->bins);
+    data->bins = bins;
+    data->count = count;
+    data->dragging = FALSE;
+    Waveform_Redraw(obj, data);
+}
+
+/* Resolve the requested viewport without adding an out-of-range count.
+ * The stored count is at most 4096, so both normalization products fit ULONG.
+ * An empty or entirely out-of-range view has no coordinates. */
+static BOOL Waveform_GetView(const struct Waveform_DATA *data,
+    struct Waveform_View *view)
+{
+    if (data->origin >= data->count)
+        return FALSE;
+    view->first = data->origin;
+    view->count = data->count - data->origin;
+    if (data->scale && data->scale < view->count)
+        view->count = data->scale;
+    view->low = view->first * MUIV_Waveform_Position_Max / data->count;
+    view->high = (view->first + view->count) * MUIV_Waveform_Position_Max
+        / data->count;
+    return TRUE;
+}
+
+/* Map a position already clipped to a nonempty view to a local column.
+ * Width is in 1..32768 and the normalized interval has nonzero length. */
+static LONG Waveform_X(const struct Waveform_View *view, ULONG position,
+    ULONG width)
+{
+    return (LONG)((position - view->low) * (width - 1)
+        / (view->high - view->low));
+}
+
+/* Map a clipped local column back to the full-signal normalized interval. */
+static ULONG Waveform_PositionAt(const struct Waveform_View *view, ULONG x,
+    ULONG width)
+{
+    if (width == 1)
+        return view->low;
+    return view->low + x * (view->high - view->low) / (width - 1);
 }
 
 /* Initialize private storage after the superclass has created the object. */
@@ -133,7 +322,21 @@ IPTR Waveform__OM_NEW(Class *cl, Object *obj, struct opSet *msg)
     data->position = (ULONG)GetTagData(MUIA_Waveform_Position,
         MUIV_Waveform_Position_None, msg->ops_AttrList);
     data->selected = MUIV_Waveform_Position_None;
-    data->ehn.ehn_Events = IDCMP_MOUSEBUTTONS;
+    data->origin = (ULONG)GetTagData(MUIA_Waveform_Origin, 0,
+        msg->ops_AttrList);
+    data->scale = (ULONG)GetTagData(MUIA_Waveform_Scale, 0,
+        msg->ops_AttrList);
+    data->sel_start = (ULONG)GetTagData(MUIA_Waveform_SelStart,
+        MUIV_Waveform_Position_None, msg->ops_AttrList);
+    data->sel_end = (ULONG)GetTagData(MUIA_Waveform_SelEnd,
+        MUIV_Waveform_Position_None, msg->ops_AttrList);
+    data->range_select = GetTagData(MUIA_Waveform_RangeSelect, FALSE,
+        msg->ops_AttrList) != 0;
+    data->dragging = FALSE;
+    data->drag_anchor = 0;
+    /* Keep handler membership stable during Window event dispatch. */
+    data->ehn.ehn_Events = IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE
+        | IDCMP_INACTIVEWINDOW;
     data->ehn.ehn_Priority = 0;
     data->ehn.ehn_Flags = 0;
     data->ehn.ehn_Object = obj;
@@ -174,6 +377,51 @@ IPTR Waveform__OM_SET(Class *cl, Object *obj, struct opSet *msg)
                 ++handled;
                 data->selected = (ULONG)tag->ti_Data;
                 break;
+            case MUIA_Waveform_Origin:
+                ++handled;
+                if (data->origin != (ULONG)tag->ti_Data)
+                {
+                    data->origin = (ULONG)tag->ti_Data;
+                    data->dragging = FALSE;
+                    redraw = TRUE;
+                }
+                break;
+            case MUIA_Waveform_Scale:
+                ++handled;
+                if (data->scale != (ULONG)tag->ti_Data)
+                {
+                    data->scale = (ULONG)tag->ti_Data;
+                    data->dragging = FALSE;
+                    redraw = TRUE;
+                }
+                break;
+            case MUIA_Waveform_SelStart:
+                ++handled;
+                if (data->sel_start != (ULONG)tag->ti_Data)
+                {
+                    data->sel_start = (ULONG)tag->ti_Data;
+                    redraw = TRUE;
+                }
+                break;
+            case MUIA_Waveform_SelEnd:
+                ++handled;
+                if (data->sel_end != (ULONG)tag->ti_Data)
+                {
+                    data->sel_end = (ULONG)tag->ti_Data;
+                    redraw = TRUE;
+                }
+                break;
+            case MUIA_Waveform_RangeSelect:
+                ++handled;
+                data->range_select = tag->ti_Data != 0;
+                if (!data->range_select)
+                    data->dragging = FALSE;
+                break;
+            case MUIA_Disabled:
+            case MUIA_NestedDisabled:
+                if (tag->ti_Data)
+                    data->dragging = FALSE;
+                break;
         }
     }
     if (redraw)
@@ -184,7 +432,7 @@ IPTR Waveform__OM_SET(Class *cl, Object *obj, struct opSet *msg)
 /* Read the class-owned attributes; delegate all inherited attributes. */
 IPTR Waveform__OM_GET(Class *cl, Object *obj, struct opGet *msg)
 {
-    struct Waveform_DATA *data = INST_DATA(cl, obj);
+    const struct Waveform_DATA *data = INST_DATA(cl, obj);
     switch (msg->opg_AttrID)
     {
         case MUIA_Waveform_Position:
@@ -192,6 +440,21 @@ IPTR Waveform__OM_GET(Class *cl, Object *obj, struct opGet *msg)
             return TRUE;
         case MUIA_Waveform_Selected:
             *msg->opg_Storage = data->selected;
+            return TRUE;
+        case MUIA_Waveform_Origin:
+            *msg->opg_Storage = data->origin;
+            return TRUE;
+        case MUIA_Waveform_Scale:
+            *msg->opg_Storage = data->scale;
+            return TRUE;
+        case MUIA_Waveform_SelStart:
+            *msg->opg_Storage = data->sel_start;
+            return TRUE;
+        case MUIA_Waveform_SelEnd:
+            *msg->opg_Storage = data->sel_end;
+            return TRUE;
+        case MUIA_Waveform_RangeSelect:
+            *msg->opg_Storage = data->range_select;
             return TRUE;
     }
     return DoSuperMethodA(cl, obj, (Msg)msg);
@@ -227,6 +490,7 @@ IPTR Waveform__MUIM_Cleanup(Class *cl, Object *obj,
 {
     struct Waveform_DATA *data = INST_DATA(cl, obj);
     data->shown = FALSE;
+    data->dragging = FALSE;
     DoMethod(_win(obj), MUIM_Window_RemEventHandler, (IPTR)&data->ehn);
     return DoSuperMethodA(cl, obj, (Msg)msg);
 }
@@ -246,6 +510,7 @@ IPTR Waveform__MUIM_Hide(Class *cl, Object *obj, Msg msg)
 {
     struct Waveform_DATA *data = INST_DATA(cl, obj);
     data->shown = FALSE;
+    data->dragging = FALSE;
     return DoSuperMethodA(cl, obj, msg);
 }
 
@@ -291,22 +556,47 @@ IPTR Waveform__MUIM_Waveform_SetSamples(Class *cl, Object *obj,
             offset += span;
         }
     }
-    if (data->bins)
-        FreeVec(data->bins);
-    data->bins = bins;
-    data->count = n;
-    Waveform_Redraw(obj, data);
+    Waveform_ReplaceEnvelope(obj, data, bins, n);
     return TRUE;
 }
 
-/* Draw a bounded column envelope, preserving extrema when bins are merged.
- * Follow the native Area background and RastPort contract. */
-IPTR Waveform__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
+/* Copy a bounded, valid envelope before releasing the previous one. */
+IPTR Waveform__MUIM_Waveform_SetEnvelope(Class *cl, Object *obj,
+    struct MUIP_Waveform_SetEnvelope *msg)
 {
     struct Waveform_DATA *data = INST_DATA(cl, obj);
+    struct Waveform_Bin *bins = NULL;
+    ULONG count = msg->Count;
+    if (count > WAVEFORM_MAX_BINS || (count && !msg->Bins))
+        return FALSE;
+    if (count)
+    {
+        ULONG i;
+        for (i = 0; i < count; ++i)
+        {
+            if (msg->Bins[i].min > msg->Bins[i].max)
+                return FALSE;
+        }
+        bins = AllocVec(count * sizeof(*bins), MEMF_ANY);
+        if (!bins)
+            return FALSE;
+        for (i = 0; i < count; ++i)
+            bins[i] = msg->Bins[i];
+    }
+    Waveform_ReplaceEnvelope(obj, data, bins, count);
+    return TRUE;
+}
+
+/* Draw the visible envelope and intersect the optional range with it.
+ * Preserve extrema when bins are merged; use the native Area background. */
+IPTR Waveform__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
+{
+    const struct Waveform_DATA *data = INST_DATA(cl, obj);
+    struct Waveform_View view;
     struct RastPort *rp;
     LONG left, top, w, h;
-    ULONG x;
+    BOOL visible, highlight = FALSE;
+    ULONG range_start = 0, range_end = 0;
     DoSuperMethodA(cl, obj, (Msg)msg);
     if (!(msg->flags & (MADF_DRAWOBJECT | MADF_DRAWUPDATE)) || !_rp(obj))
         return 0;
@@ -320,64 +610,153 @@ IPTR Waveform__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
         DoMethod(obj, MUIM_DrawBackground, left, top, w, h, left, top, 0);
     rp = _rp(obj);
     SetDrMd(rp, JAM1);
+    visible = Waveform_GetView(data, &view);
+    if (visible && data->sel_start <= MUIV_Waveform_Position_Max &&
+        data->sel_end <= MUIV_Waveform_Position_Max)
+    {
+        range_start = data->sel_start < data->sel_end
+            ? data->sel_start : data->sel_end;
+        range_end = data->sel_start > data->sel_end
+            ? data->sel_start : data->sel_end;
+        if (range_start <= view.high && range_end >= view.low)
+        {
+            if (range_start < view.low)
+                range_start = view.low;
+            if (range_end > view.high)
+                range_end = view.high;
+            highlight = TRUE;
+            SetAPen(rp, _pens(obj)[MPEN_FILL]);
+            RectFill(rp, left + Waveform_X(&view, range_start, w), top,
+                left + Waveform_X(&view, range_end, w), top + h - 1);
+        }
+    }
     SetAPen(rp, _pens(obj)[MPEN_SHADOW]);
     Move(rp, left, Waveform_Y(0, top, h));
     Draw(rp, left + w - 1, Waveform_Y(0, top, h));
     SetAPen(rp, _pens(obj)[MPEN_TEXT]);
-    for (x = 0; data->count && x < (ULONG)w; ++x)
+    if (visible)
     {
-        ULONG first = x * data->count / (ULONG)w;
-        ULONG end = (x + 1) * data->count / (ULONG)w;
-        ULONG i;
-        WORD lo = data->bins[first].min;
-        WORD hi = data->bins[first].max;
-        for (i = first + 1; i < end; ++i)
+        ULONG x;
+        for (x = 0; x < (ULONG)w; ++x)
         {
-            if (data->bins[i].min < lo) lo = data->bins[i].min;
-            if (data->bins[i].max > hi) hi = data->bins[i].max;
+            ULONG first = view.first + x * view.count / (ULONG)w;
+            ULONG end = view.first + (x + 1) * view.count / (ULONG)w;
+            ULONG i;
+            WORD lo = data->bins[first].min;
+            WORD hi = data->bins[first].max;
+            LONG yhi, ylo;
+            for (i = first + 1; i < end; ++i)
+            {
+                if (data->bins[i].min < lo) lo = data->bins[i].min;
+                if (data->bins[i].max > hi) hi = data->bins[i].max;
+            }
+            yhi = Waveform_Y(hi, top, h);
+            ylo = Waveform_Y(lo, top, h);
+            if (yhi == ylo)
+                WritePixel(rp, left + (LONG)x, yhi);
+            else
+            {
+                Move(rp, left + (LONG)x, yhi);
+                Draw(rp, left + (LONG)x, ylo);
+            }
         }
-        if (Waveform_Y(hi, top, h) == Waveform_Y(lo, top, h))
-            WritePixel(rp, left + (LONG)x, Waveform_Y(hi, top, h));
-        else
+        if (data->position >= view.low && data->position <= view.high)
         {
-            Move(rp, left + (LONG)x, Waveform_Y(hi, top, h));
-            Draw(rp, left + (LONG)x, Waveform_Y(lo, top, h));
+            LONG marker = left + Waveform_X(&view, data->position, w);
+            SetAPen(rp, _pens(obj)[highlight && data->position >= range_start
+                && data->position <= range_end ? MPEN_SHINE : MPEN_FILL]);
+            Move(rp, marker, top);
+            Draw(rp, marker, top + h - 1);
         }
-    }
-    if (data->count && data->position <= MUIV_Waveform_Position_Max)
-    {
-        LONG marker = left + (LONG)(data->position * (ULONG)(w - 1)
-            / MUIV_Waveform_Position_Max);
-        SetAPen(rp, _pens(obj)[MPEN_FILL]);
-        Move(rp, marker, top);
-        Draw(rp, marker, top + h - 1);
     }
     return 0;
 }
 
-/* Report primary-button selection independently of the display marker.
- * No object data is accessed after dispatching the notification. */
+/* Handle point selection and optional range drags with a stable event node.
+ * End a drag before notifying on release; do not access instance data after
+ * dispatching an application notification. */
 IPTR Waveform__MUIM_HandleEvent(Class *cl, Object *obj,
     struct MUIP_HandleEvent *msg)
 {
     struct Waveform_DATA *data = INST_DATA(cl, obj);
-    struct IntuiMessage *imsg = msg->imsg;
+    const struct IntuiMessage *imsg = msg->imsg;
+    struct Waveform_View view;
     IPTR disabled = FALSE;
     LONG x, y, w, h;
     ULONG selected;
-    if (!data->shown || !data->count || !imsg ||
-        imsg->Class != IDCMP_MOUSEBUTTONS || imsg->Code != SELECTDOWN)
+    BOOL press, release;
+    if (imsg && imsg->Class == IDCMP_INACTIVEWINDOW)
+    {
+        data->dragging = FALSE;
+        return 0;
+    }
+    if (imsg && imsg->Class == IDCMP_MOUSEMOVE)
+    {
+        if (!data->dragging)
+            return 0;
+        if (!(imsg->Qualifier & IEQUALIFIER_LEFTBUTTON))
+        {
+            data->dragging = FALSE;
+            return 0;
+        }
+    }
+    if (!data->shown || !imsg)
         return DoSuperMethodA(cl, obj, (Msg)msg);
+    press = imsg->Class == IDCMP_MOUSEBUTTONS && imsg->Code == SELECTDOWN;
+    release = imsg->Class == IDCMP_MOUSEBUTTONS && imsg->Code == SELECTUP;
+    if (press)
+        data->dragging = FALSE;
+    else if (!data->dragging)
+        return DoSuperMethodA(cl, obj, (Msg)msg);
+    else if (!release && imsg->Class != IDCMP_MOUSEMOVE)
+    {
+        data->dragging = FALSE;
+        return DoSuperMethodA(cl, obj, (Msg)msg);
+    }
     GetAttr(MUIA_Disabled, obj, &disabled);
     x = imsg->MouseX - _mleft(obj);
     y = imsg->MouseY - _mtop(obj);
     w = _mwidth(obj);
     h = _mheight(obj);
     if (disabled || w <= 0 || w > 32768 || h <= 0 || h > 32768 ||
-        x < 0 || x >= w || y < 0 || y >= h)
+        !Waveform_GetView(data, &view))
+    {
+        data->dragging = FALSE;
+        if (imsg->Class == IDCMP_MOUSEMOVE)
+            return 0;
         return DoSuperMethodA(cl, obj, (Msg)msg);
-    selected = w == 1 ? 0 : (ULONG)x * MUIV_Waveform_Position_Max
-        / (ULONG)(w - 1);
-    set(obj, MUIA_Waveform_Selected, selected);
+    }
+    if (press && (x < 0 || x >= w || y < 0 || y >= h))
+        return DoSuperMethodA(cl, obj, (Msg)msg);
+    if (x < 0)
+        x = 0;
+    if (x >= w)
+        x = w - 1;
+    selected = Waveform_PositionAt(&view, x, w);
+    if (press)
+    {
+        if (data->range_select)
+        {
+            data->drag_anchor = selected;
+            data->dragging = TRUE;
+            SetAttrs(obj, MUIA_Waveform_SelStart, (IPTR)selected,
+                MUIA_Waveform_SelEnd, (IPTR)selected,
+                MUIA_Waveform_Selected, (IPTR)selected, TAG_DONE);
+        }
+        else
+            set(obj, MUIA_Waveform_Selected, selected);
+    }
+    else
+    {
+        ULONG start = selected < data->drag_anchor
+            ? selected : data->drag_anchor;
+        ULONG end = selected > data->drag_anchor
+            ? selected : data->drag_anchor;
+        if (release)
+            data->dragging = FALSE;
+        if (start != data->sel_start || end != data->sel_end)
+            SetAttrs(obj, MUIA_Waveform_SelStart, (IPTR)start,
+                MUIA_Waveform_SelEnd, (IPTR)end, TAG_DONE);
+    }
     return MUI_EventHandlerRC_Eat;
 }

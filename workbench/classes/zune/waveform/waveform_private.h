@@ -1,12 +1,15 @@
 #ifndef WAVEFORM_PRIVATE_H
 #define WAVEFORM_PRIVATE_H
-#include <libraries/mui.h>
+#include "waveform.h"
 
-#define WAVEFORM_MAX_BINS 4096UL
-struct Waveform_Bin
+#define WAVEFORM_MAX_BINS MUIV_Waveform_Envelope_MaxBins
+
+struct Waveform_View
 {
-    WORD min;
-    WORD max;
+    ULONG first;
+    ULONG count;
+    ULONG low;
+    ULONG high;
 };
 
 struct Waveform_DATA
@@ -15,6 +18,13 @@ struct Waveform_DATA
     ULONG count;
     ULONG position;
     ULONG selected;
+    ULONG origin;
+    ULONG scale;
+    ULONG sel_start;
+    ULONG sel_end;
+    ULONG drag_anchor;
+    BOOL range_select;
+    BOOL dragging;
     struct MUI_EventHandlerNode ehn;
     BOOL shown;
 };
