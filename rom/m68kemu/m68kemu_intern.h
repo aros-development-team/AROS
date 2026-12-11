@@ -621,6 +621,7 @@ ULONG m68k_port_getmsg(struct M68KEmuContext *ctx, ULONG mport);
 ULONG m68k_port_wait(struct M68KEmuContext *ctx, ULONG mport);
 void  m68k_deliver(struct M68KEmuContext *ctx, ULONG mport, ULONG mmsg, UBYTE type);
 struct MsgPort *m68k_port_twin(struct M68KEmuContext *ctx, ULONG mport, BOOL *own);
+BOOL  m68k_port_has_twin(struct M68KEmuContext *ctx, ULONG mport);
 void  m68k_port_twin_pin(struct M68KEmuContext *ctx, struct MsgPort *port);
 void  m68k_port_twins_freed(struct M68KEmuContext *ctx, ULONG start, ULONG end);
 void  m68k_port_twins_cleanup(struct M68KEmuContext *ctx);

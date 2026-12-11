@@ -15,6 +15,14 @@ from run_exec_ports import function
 from run_lock_boundary import extract_define, extract_struct, file_record
 
 
+def port_twin_function(bridge, projected):
+    """The device layer's twin check, from a tree that has it."""
+    devices = bridge / 'm68kemu_devices.c'
+    if projected and 'BOOL m68k_port_has_twin(' in devices.read_text(encoding='latin1'):
+        return function(devices, 'm68k_port_has_twin')
+    return ''
+
+
 def run(args, output):
     root = args.source_root
     bridge = root / 'rom/m68kemu'
@@ -49,7 +57,8 @@ def run(args, output):
                                  'M68K_FH_PORT', 'M68K_FH_TYPE', 'M68K_FH_ARG1',
                                  'M68K_DP_LINK', 'M68K_DP_PORT', 'M68K_DP_TYPE',
                                  'M68K_DP_RES1', 'M68K_DP_RES2', 'M68K_DP_ARG1',
-                                 'M68K_DP_ARG2', 'M68K_DP_ARG3', 'M68K_PR_MSGPORT')),)
+                                 'M68K_DP_ARG2', 'M68K_DP_ARG3', 'M68K_PR_MSGPORT')),
+                      (bridge / 'm68kemu_devices.c', ('SHADOW_PORT_TWIN',)))
 
     entries = {
         'exec': (thunks, {366: 'PutMsg_m', 372: 'GetMsg', 384: 'WaitPort'}),
@@ -126,6 +135,7 @@ def run(args, output):
     if projected:
         task_functions += ('fh_reply_port_valid', 'm68k_fh_putmsg')
     task_functions += ('m68k_msg_from_native',)
+    carrier += port_twin_function(bridge, projected)
     (output / 'ports.inc').write_text(carrier + ''.join(function(tasks, n) for n in task_functions))
     (output / 'thunks.inc').write_text(''.join(api))
     if args.prepare_only:

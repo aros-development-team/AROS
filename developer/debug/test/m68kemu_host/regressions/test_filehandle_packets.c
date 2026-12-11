@@ -103,6 +103,8 @@ static struct MsgPort handler_proc_port = { .mp_SigTask = &handler };
 static struct MsgPort untasked_port;
 static struct MsgPort softint_port = { .mp_SigTask = &handler, .mp_Flags = PA_SOFTINT };
 static struct MsgPort ignore_port = { .mp_SigTask = &handler, .mp_Flags = PA_IGNORE };
+/* the native twin of a port in program memory that served a device */
+static struct MsgPort twin_port = { .mp_SigTask = &caller };
 static struct FileHandle opened_fh = { &console_port }, second_fh = { &second_port };
 #define opened ((BPTR)&opened_fh)
 #define second ((BPTR)&second_fh)
@@ -468,7 +470,8 @@ struct DosList;
 enum {
     NAME = 0x500, BUFFER = 0x600, MSG = 0x700, PKT = MSG + 20,
     REPLY = 0x800, NATIVE_REPLY = 0x900, TAGS = 0xa00, CLI_NUM = 0xb00,
-    HANDLER_PORT = 0x3300, MAIN_PROC = 0x3400, PEER_PROC = 0x3500, MEM_SIZE = 0x4000
+    HANDLER_PORT = 0x3300, MAIN_PROC = 0x3400, PEER_PROC = 0x3500, TWIN_REPLY = 0x3600,
+    MEM_SIZE = 0x4000
 };
 
 static ULONG open_file(struct M68KEmuContext *ctx)
@@ -652,11 +655,15 @@ static void test_open_and_packets(struct M68KEmuContext *ctx)
     ctx->shadow_map[0].m68k_addr = NATIVE_REPLY;
     ctx->shadow_map[0].native_ptr = &native_port;
     ctx->shadow_map[0].type = 193;
-    ctx->num_shadows = 1;
+    ctx->shadow_map[1].m68k_addr = TWIN_REPLY;
+    ctx->shadow_map[1].native_ptr = &twin_port;
+    ctx->shadow_map[1].type = SHADOW_PORT_TWIN;
+    ctx->num_shadows = 2;
 
     memcpy(ctx->mem + BUFFER, "AROS", 4);
     packet(ctx, port, REPLY, token, ACTION_WRITE, BUFFER, 4, 4, 0, TRUE);
     packet(ctx, port, NATIVE_REPLY, token, ACTION_SEEK, 0, -1, 7, 0, TRUE);
+    packet(ctx, port, TWIN_REPLY, token, ACTION_SEEK, 0, -1, 0, 0, TRUE);
     memset(ctx->mem + BUFFER, 0, 7);
     current_ctx = ctx;
     current_handle = handle;

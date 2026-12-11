@@ -1208,6 +1208,9 @@ static BOOL fh_reply_port_valid(struct M68KEmuContext *ctx, ULONG port, ULONG ms
         !m68k_in_mem(ctx, port, M68K_SIZEOF_MSGPORT) ||
         m68k_guest_write_guarded(ctx, port, M68K_SIZEOF_MSGPORT))
         return FALSE;
+    /* a port of the program's that served as a device reply port */
+    if (m68k_port_has_twin(ctx, port))
+        return TRUE;
     for (UWORD i = 0; i < ctx->num_shadows; i++)
         if (ctx->shadow_map[i].m68k_addr == port)
         {

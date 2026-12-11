@@ -57,6 +57,7 @@ def run(args, output):
                    'M68K_DP_LINK', 'M68K_DP_PORT', 'M68K_DP_TYPE',
                    'M68K_DP_RES1', 'M68K_DP_RES2', 'M68K_DP_ARG1',
                    'M68K_DP_ARG2', 'M68K_DP_ARG3')),
+        (bridge / 'm68kemu_devices.c', ('SHADOW_PORT_TWIN',)),
     )
 
     entries = {
@@ -132,7 +133,8 @@ def run(args, output):
                       'm68k_msg_from_native', 'proc_name', 'create_proc',
                       'm68k_dos_CreateNewProc')
     (output / 'tasks.inc').write_text(
-        carrier + ''.join(function(tasks, n) for n in task_functions))
+        carrier + function(bridge / 'm68kemu_devices.c', 'm68k_port_has_twin') +
+        ''.join(function(tasks, n) for n in task_functions))
     (output / 'thunks.inc').write_text(''.join(api))
     if args.prepare_only:
         return 0
