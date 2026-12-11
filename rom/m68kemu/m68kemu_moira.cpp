@@ -461,6 +461,18 @@ public:
         return vbr + static_cast<u32>(vector) * 4;
     }
 
+    /* The library's own write of a stub into a vector slot. The low memory
+       guard is for the program's writes: a program's table below 0x400 gets
+       the stub too. The cells at 0-7 and the stubs at 0x100-0x1BF are never
+       written; that refusal is reported like the guard's. */
+    void pokeVectorSlot(u32 slot, u32 value)
+    {
+        if (slot < 8 || (slot < 0x1C0 && slot + 4 > 0x100))
+            m68k_low_write_trap(ctx, slot, "exception hook");
+        else
+            m68k_write32_raw(ctx, slot, value);
+    }
+
     /* Called from willExecute() before Moira's Line-F entry, for a step
        that completed or failed. Keep what engFallback() needs to take the
        entry back, and point vector 11 at the host's RTE for its duration:
@@ -1159,10 +1171,10 @@ public:
                         setPC0(next);
                         setPC(next + 2);
                     }
-                    m68k_write32(ctx, slot, M68KEMU_RTE_ADDR);
+                    pokeVectorSlot(slot, M68KEMU_RTE_ADDR);
                 }
                 else
-                    m68k_write32(ctx, slot, M68KEMU_FAULT_STUB);
+                    pokeVectorSlot(slot, M68KEMU_FAULT_STUB);
             }
             /* The 68040 cache instructions trap as F-line in the core: there
                are no caches to flush, so CINV and CPUSH do nothing, and
@@ -1171,9 +1183,9 @@ public:
             else if (exc == M68kException::LINEF &&
                      (vec == 0 || vec == M68KEMU_RTE_ADDR || vec == M68KEMU_SKIP4_STUB || vec == M68KEMU_FAULT_STUB) &&
                      emulate040(getPC0()))
-                m68k_write32(ctx, slot, M68KEMU_RTE_ADDR);
+                pokeVectorSlot(slot, M68KEMU_RTE_ADDR);
             else if (vec == 0)
-                m68k_write32(ctx, slot, M68KEMU_FAULT_STUB);
+                pokeVectorSlot(slot, M68KEMU_FAULT_STUB);
 
             if (ctx->trace_calls && ctx->trace_exc < 40)
             {

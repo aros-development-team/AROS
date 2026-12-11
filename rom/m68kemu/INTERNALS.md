@@ -406,6 +406,11 @@ clear, base 0 on a 68000 (programs may install their own table).
 - Any other exception with vector 0 is pointed at `M68KEMU_FAULT_STUB`, so the
   next instruction fetch reports it as unhandled
 
+These stub writes (`pokeVectorSlot()`) are the emulator's own: they reach a
+program's table below 0x400 while `ctx->low_guard` is set. They never touch 0–7
+or the stubs at 0x100–0x1BF; such a write is dropped and reported by
+`m68k_low_write_trap()`.
+
 ### Supervisor() Support
 
 `thunk_exec_Supervisor` stores the user function address in `ts->sv_redirect`.

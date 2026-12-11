@@ -655,6 +655,80 @@ static void t_linea_vbr_supervisor()
     OK();
 }
 
+/* A program table below 0x400 with the low memory guard on, as in a real run:
+   the exception hook's stubs must reach the slots the core reads, at an even
+   and an odd VBR, and an empty slot must end in the fault report. */
+static void t_low_vbr_vectors()
+{
+    TEST("VBR below 0x400 with the low memory guard: stubs reach the program's table");
+    struct M68KEmuLibBase base = {};
+    auto *ctx = M68KEmu_CreateContext(&base);
+    CHK(ctx, "ctx null");
+    ULONG code = M68KEmu_HeapAlloc(ctx, 64, 0);
+    CHK(code, "alloc failed");
+    const ULONG table = 0x200;
+    ULONG exit_at = code + 48;
+    m68k_write16(ctx, exit_at, 0x4E71);               /* NOP sentinel */
+    m68k_write16(ctx, M68KEMU_RTE_ADDR, 0x4E73);      /* RTE */
+    m68k_write16(ctx, M68KEMU_FAULT_STUB, 0x4E75);    /* RTS */
+
+    auto run = [&](ULONG vbr, const UWORD *prog, size_t nwords, bool &faulted, ULONG &last_exc) -> ULONG {
+        ctx->low_guard = FALSE;
+        memset(ctx->mem + table, 0, 0x100);
+        for (size_t i = 0; i < nwords; ++i)
+            m68k_write16(ctx, code + static_cast<ULONG>(i) * 2, prog[i]);
+        ctx->low_guard = TRUE;
+        ctx->faulted = FALSE;
+        ctx->last_exc = 0;
+        ctx->running = TRUE;
+        AROSMoira cpu(ctx);
+        cpu.setModel(Model::M68LC040);
+        cpu.reset();
+        cpu.setVBR(vbr);
+        cpu.setSR(0x2000);
+        ULONG sp = ctx->stack_top - 16;
+        m68k_write32(ctx, sp, exit_at);
+        cpu.setA(7, sp);
+        cpu.engSetPC(code);
+        for (int step = 0; step < 64 && !ctx->faulted; ++step)
+        {
+            ULONG pc = cpu.getPC0();
+            if (pc == exit_at)
+                break;
+            if (pc == M68KEMU_FAULT_STUB)
+            {
+                ctx->faulted = TRUE;
+                break;
+            }
+            cpu.execute();
+        }
+        faulted = ctx->faulted != FALSE;
+        last_exc = ctx->last_exc;
+        return cpu.getD(0);
+    };
+
+    const UWORD trap_prog[] = { 0x4E40, 0x4E75 };                         /* TRAP #0; RTS */
+    const UWORD cpush_prog[] = { 0x7009, 0xF4F8, 0x5280, 0x4E75 };        /* MOVEQ #9,D0; CPUSHA BC; ADDQ.L #1,D0; RTS */
+    const UWORD movec_prog[] = { 0x70FF, 0x4E7A, 0x0003, 0x5E80, 0x4E75 }; /* MOVEQ #-1,D0; MOVEC TC,D0; ADDQ.L #7,D0; RTS */
+    for (ULONG odd = 0; odd < 2; ++odd)
+    {
+        ULONG vbr = table | odd;
+        bool faulted = false;
+        ULONG last_exc = 0;
+        run(vbr, trap_prog, 2, faulted, last_exc);
+        CHK(faulted && last_exc == 32 && m68k_read32(ctx, table + 32 * 4) == M68KEMU_FAULT_STUB,
+            "TRAP #0 with an empty low slot did not end in the fault report");
+        ULONG d0 = run(vbr, cpush_prog, 4, faulted, last_exc);
+        CHK(!faulted && d0 == 10 && m68k_read32(ctx, table + 11 * 4) == M68KEMU_RTE_ADDR,
+            "CPUSHA with an empty low slot did not continue");
+        d0 = run(vbr, movec_prog, 5, faulted, last_exc);
+        CHK(!faulted && d0 == 7 && m68k_read32(ctx, table + 4 * 4) == M68KEMU_RTE_ADDR,
+            "MOVEC with an empty low slot was not skipped");
+    }
+    M68KEmu_DestroyContext(ctx);
+    OK();
+}
+
 int main()
 {
     printf("m68kemu Moira execution tests\n");
@@ -669,6 +743,7 @@ int main()
     t_input_callback();
     t_odd_vbr_vectors();
     t_linea_vbr_supervisor();
+    t_low_vbr_vectors();
     printf("\n%d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
 }
