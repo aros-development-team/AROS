@@ -10,6 +10,7 @@
 #include <aros/libcall.h>
 #include <proto/exec.h>
 #include <exec/rawfmt.h>
+#include <dos/dosextens.h>
 
 #include <string.h>
 
@@ -306,10 +307,17 @@ static void TaskLaunch(struct Task *parent, struct Task *task, struct Hook *plHo
     /* Init new context. */
     if (!PrepareContext(task, initialPC, finalPC, tagList, SysBase))
     {
+        /*
+         * The process never ran, so its parent must not be told that it
+         * exited: without PRF_NOTIFYONDEATH CleanupETask() frees the
+         * ETask instead of queueing it on the parent's port.
+         */
+        if (task->tc_Node.ln_Type == NT_PROCESS)
+            ((struct Process *)task)->pr_Flags &= ~PRF_NOTIFYONDEATH;
         CleanupETask(task);
         /*
-         * CleanupETask() has freed the ETask or passed it to the parent.
-         * The Task belongs to the caller, so it must not point there.
+         * CleanupETask() has freed the ETask. The Task belongs to the
+         * caller, so it must not point there.
          */
         task->tc_UnionETask.tc_ETask = NULL;
         task->tc_Flags &= ~TF_ETASK;
