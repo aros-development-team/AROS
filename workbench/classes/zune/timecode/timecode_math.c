@@ -130,13 +130,13 @@ BOOL Timecode_Parse(const char *const fields[TIMECODE_FIELDS], ULONG radix,
     BOOL negative = first && first[0] == '-';
     UQUAD limit = (UQUAD)TIMECODE_MAX + (negative ? 1 : 0);
     UQUAD magnitude, part;
-    ULONG i;
 
     if (!radix || radix > 1000 || !value ||
         !Timecode_ReadDigits(negative ? first + 1 : first, limit, &magnitude))
         return FALSE;
     if (!raw)
     {
+        ULONG i;
         for (i = 1; i < TIMECODE_FIELDS; i++)
         {
             ULONG base = i == 3 ? radix : 60;

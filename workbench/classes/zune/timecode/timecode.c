@@ -570,12 +570,13 @@ IPTR TimecodeField__MUIM_AskMinMax(Class *cl, Object *obj,
 {
     struct TimecodeField_DATA *data = INST_DATA(cl, obj);
     struct RastPort rp;
-    LONG widest = 0, extra, i;
+    LONG extra, i;
     const char digits[] = "0123456789-";
     IPTR result = DoSuperMethodA(cl, obj, (Msg)msg);
 
     if (result && data->columns > 0)
     {
+        LONG widest = 0;
         InitRastPort(&rp);
         SetFont(&rp, _font(obj));
         for (i = 0; i < 11; i++)
@@ -628,7 +629,7 @@ IPTR TimecodeField__MUIM_HandleEvent(Class *cl, Object *obj,
     struct Timecode_DATA *data = field->ownerData;
     struct IntuiMessage *input = msg->imsg;
     IPTR active = 0, disabled = FALSE;
-    BOOL wheel, increase;
+    BOOL wheel;
     QUAD value;
 
     if (!input || input->Class != IDCMP_RAWKEY || (input->Code & IECODE_UP_PREFIX))
@@ -660,7 +661,7 @@ IPTR TimecodeField__MUIM_HandleEvent(Class *cl, Object *obj,
     if (wheel || msg->muikey == MUIKEY_UP || msg->muikey == MUIKEY_DOWN ||
         input->Code == RAWKEY_UP || input->Code == RAWKEY_DOWN)
     {
-        increase = wheel ? input->Code == RAWKEY_NM_WHEEL_UP :
+        BOOL increase = wheel ? input->Code == RAWKEY_NM_WHEEL_UP :
             (input->Code == RAWKEY_UP ||
                 (input->Code != RAWKEY_DOWN && msg->muikey == MUIKEY_UP));
         value = Timecode_Step(&data->state, Timecode_Radix(&data->state, data->unit),
