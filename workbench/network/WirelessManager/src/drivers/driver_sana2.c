@@ -214,6 +214,10 @@ static int wpa_driver_sana2_scan(void *priv,
 		drv->scanning = 1;
 	}
 
+	/* The pool only goes with the request when the scan was sent */
+	if (err != 0)
+		DeletePool(pool);
+
 	return err;
 }
 
