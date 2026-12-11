@@ -1,0 +1,12 @@
+
+# The rp2350 platform has no exec files of its own: it builds the native
+# RISC-V code (riscv-native) ...
+#MM- kernel-exec-rp2350 : kernel-exec-native-riscv
+#MM- kernel-exec-rp2350-quick : kernel-exec-native-riscv-quick
+#MM- kernel-exec-rp2350-linklib : kernel-exec-native-riscv-linklib
+#MM- kernel-exec-rp2350-set-archincludes : kernel-exec-native-riscv-set-archincludes
+
+# ... and the machine-mode code (riscv-native/mmode): CacheClearE/U.
+#MM- kernel-exec-rp2350 : kernel-exec-mmode-riscv
+#MM- kernel-exec-rp2350-quick : kernel-exec-mmode-riscv-quick
+#MM- kernel-exec-rp2350-linklib : kernel-exec-mmode-riscv-linklib
