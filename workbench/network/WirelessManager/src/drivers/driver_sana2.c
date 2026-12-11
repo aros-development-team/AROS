@@ -83,6 +83,10 @@ struct wpa_driver_sana2_data {
 	struct MsgPort *port;
 	struct IOSana2Req *request;
 	struct IOSana2Req *event_request;
+	/* S2_GETNETWORKS is asynchronous, so it has its own request: the
+	 * synchronous commands (association, keys, options) use
+	 * drv->request with DoIO() while a scan may still be outstanding. */
+	struct IOSana2Req *scan_request;
 	struct IOSana2Req *eapol_request;
 	struct IOSana2Req *mlme_requests[MLME_REQ_COUNT];
 	ULONG event_mask;
@@ -92,7 +96,7 @@ struct wpa_driver_sana2_data {
 	int freq;
 	int device_opened;
 	int hard_mac;
-	int scanning;
+	int scanning;	/* 1: scan sent, 2: its reply has been received */
 	int online;
 };
 
@@ -162,7 +166,7 @@ static int wpa_driver_sana2_scan(void *priv,
 {
 	struct wpa_driver_sana2_data *drv = priv;
 	int err = 0;
-	struct IOSana2Req *request = drv->request;
+	struct IOSana2Req *request = drv->scan_request;
 	const u8 *ssid;
 	size_t ssid_len;
 	TEXT *ssid_str = NULL;
@@ -218,7 +222,7 @@ static struct wpa_scan_results * wpa_driver_sana2_get_scan_results(void *priv)
 {
 	struct wpa_driver_sana2_data *drv = priv;
 	int err = 0;
-	struct IOSana2Req *request = drv->request;
+	struct IOSana2Req *request = drv->scan_request;
 	struct wpa_scan_results *results;
 	size_t i, count;
 	struct TagItem **tag_lists, *tag;
@@ -227,7 +231,17 @@ static struct wpa_scan_results * wpa_driver_sana2_get_scan_results(void *priv)
 	u8 *ie;
 	u16 ie_len, ssid_len, *data;
 
-	if (request->ios2_Req.io_Command != S2_GETNETWORKS) return NULL;
+	/* Only a scan whose reply has arrived and not yet been read has
+	 * results; its pool is freed below. */
+	if (drv->scanning != 2) return NULL;
+
+	/* A failed scan has no results, and devices may leave
+	 * ios2_DataLength and ios2_StatData as they were. */
+	if (request->ios2_Req.io_Error != 0) {
+		DeletePool(request->ios2_Data);
+		drv->scanning = 0;
+		return NULL;
+	}
 
 	count = request->ios2_DataLength;
 	tag_lists = request->ios2_StatData;
@@ -875,6 +889,7 @@ static void wpa_driver_sana2_event_handler(int sig, void *sig_ctx)
 			break;
 
 		case S2_GETNETWORKS:
+			drv->scanning = 2;
 			wpa_supplicant_event(drv->ctx, EVENT_SCAN_RESULTS,
 				NULL);
 			break;
@@ -906,6 +921,18 @@ static void wpa_driver_sana2_deinit(void *priv)
 	if (drv->event_request != NULL) {
 		AbortIO((APTR)drv->event_request);
 		WaitIO((APTR)drv->event_request);
+	}
+
+	if (drv->scan_request != NULL) {
+		/* A reply that has been received is no longer at the port, so
+		 * only a scan still outstanding is aborted and waited for. */
+		if (drv->scanning == 1) {
+			AbortIO((APTR)drv->scan_request);
+			WaitIO((APTR)drv->scan_request);
+		}
+		if (drv->scanning != 0)
+			DeletePool(drv->scan_request->ios2_Data);
+		FreeVec(drv->scan_request);
 	}
 
 	/* Close device */
@@ -1021,6 +1048,17 @@ static void * wpa_driver_sana2_init(void *ctx, const char *ifname)
 				err = 1;
 		}
 		drv->online = 1;
+	}
+
+	/* Create scan request */
+	if (err == 0) {
+		drv->scan_request = AllocVec(sizeof(struct IOSana2Req),
+			MEMF_PUBLIC | MEMF_CLEAR);
+		if (drv->scan_request == NULL)
+			err = 1;
+		else
+			CopyMem(drv->request, drv->scan_request,
+				sizeof(struct IOSana2Req));
 	}
 
 	/* Create and queue up EAPOL frame read request */
