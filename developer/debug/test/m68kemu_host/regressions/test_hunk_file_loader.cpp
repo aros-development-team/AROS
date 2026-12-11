@@ -264,7 +264,7 @@ int main()
         CHECK(entry == d0, "loaded");
         CHECK(get32(ctx, d0) == d1 && get32(ctx, d0 + 4) == 4 + d1, "two short relocations to the second hunk");
         CHECK(get32(ctx, d1) == d0, "a data relocation to the first hunk");
-        CHECK(get32(ctx, d1 + 4) == d0 - d1, "a relative relocation adds the distance to its target");
+        CHECK(get32(ctx, d1 + 4) == d0 - (d1 + 4), "a relative relocation adds the distance from the longword to its target");
         nothing_outside(ctx);
     });
 
@@ -487,7 +487,7 @@ int main()
         ULONG d0 = data(ctx, 0), d1 = data(ctx, 1);
         CHECK(entry == d0 && get32(ctx, d0) == d1, "a short relocation to hunk 2 of the table, the second one loaded");
         CHECK(get32(ctx, d1 + 4) == d0, "a data relocation to hunk 1 of the table, the first one loaded");
-        CHECK(get32(ctx, d1) == d0 - d1, "a relative relocation adds the distance to hunk 1 of the table");
+        CHECK(get32(ctx, d1) == d0 - d1, "a relative relocation at the start of its hunk adds the distance to hunk 1 of the table");
         nothing_outside(ctx);
     });
 
