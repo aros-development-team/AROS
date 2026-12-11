@@ -17,6 +17,9 @@
 #                         host system. Defaults to $(AROS_CONTRIB).
 #     - aros_prefix     = set a path which is valid within the AROS filesystem.
 #                         Defaults to the value of the prefix option.
+#     - nix             = enable u*nix path handling in the programs built for
+#                         AROS, as the option of the same name of
+#                         %build_with_configure does. Defaults to no.
 #     - extraoptions    = additional options for the cmake script.
 #     - usecppflags     = enable the use of cpp flags. some external cmake
 #                         scripts will not set their own cppflags if it is already
@@ -33,7 +36,7 @@
 #
 
 %define build_with_cmake mmake=/A package= srcdir="$(SRCDIR)/$(CURDIR)" gendir= prefix= \
-    aros_prefix= extraoptions= compiler=target \
+    aros_prefix= nix=no extraoptions= compiler=target \
     touch=yes cmakebuildcmd= cmakeinstallcmd= cleanafterbuild=no cleandir= \
     precmake=  postcmake= \
     usecppflags=yes extracppflags= \
@@ -71,6 +74,12 @@ ifneq (%(compiler),host)
 ifneq ($(%(mmake)-aros_prefix),$(%(mmake)-prefix))
     %(mmake)-cmake-install-env := DESTDIR="$(AROSDIR)"
 endif
+endif
+
+BD_NIXFLAG ?= -nix
+
+ifeq (%(nix),yes)
+    %(mmake)-nix             := $(BD_NIXFLAG)
 endif
 
 ifeq (%(compiler),host)
@@ -134,21 +143,21 @@ else
     %(mmake)-cmake-env += PKG_CONFIG="$(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config"
     %(mmake)-cmake-env += PKG_CONFIG_LIBDIR="$(AROS_DEVELOPER)/lib/pkgconfig"
     %(mmake)-cmake-env += PKG_CONFIG_SYSROOT_DIR="$(AROSDIR)"
-    %(mmake)-cmake-env += LDFLAGS="$(strip $(TARGET_ISA_LDFLAGS) $(LDFLAGS) %(extraldflags))"
-    %(mmake)-cmake-env += CFLAGS="$(strip $(CFLAGS) %(extracflags))"
-    %(mmake)-cmake-env += CXXFLAGS="$(strip $(CXXFLAGS) %(extracxxflags))"
+    %(mmake)-cmake-env += LDFLAGS="$(strip $(TARGET_ISA_LDFLAGS) $(LDFLAGS) %(extraldflags) $(%(mmake)-nix))"
+    %(mmake)-cmake-env += CFLAGS="$(strip $(CFLAGS) %(extracflags) $(%(mmake)-nix))"
+    %(mmake)-cmake-env += CXXFLAGS="$(strip $(CXXFLAGS) %(extracxxflags) $(%(mmake)-nix))"
     %(mmake)-cmake-env += CPPFLAGS="$(strip $(CPPFLAGS) %(extracppflags))"
     %(mmake)-cmake_opts      := -DCMAKE_TOOLCHAIN_FILE=$(GENDIR)/config/conf.cmake -DCMAKE_INSTALL_PREFIX=$(%(mmake)-aros_prefix)
     ifeq (%(usecflags),yes)
-        %(mmake)-cmake_opts  += -DCMAKE_C_FLAGS="$(strip $(CFLAGS) %(extracflags))"
+        %(mmake)-cmake_opts  += -DCMAKE_C_FLAGS="$(strip $(CFLAGS) %(extracflags) $(%(mmake)-nix))"
     endif
     ifeq (%(usecppflags),yes)
         %(mmake)-cmake_opts  += -DCMAKE_CPP_FLAGS="$(strip $(CPPFLAGS) %(extracppflags))"
     endif
     ifeq (%(usecxxflags),yes)
-        %(mmake)-cmake_opts      += -DCMAKE_CXX_FLAGS="$(strip $(CXXFLAGS) %(extracxxflags))"
+        %(mmake)-cmake_opts      += -DCMAKE_CXX_FLAGS="$(strip $(CXXFLAGS) %(extracxxflags) $(%(mmake)-nix))"
     endif
-    %(mmake)-cmake_opts  += -DCMAKE_EXE_LINKER_FLAGS="$(strip $(TARGET_ISA_LDFLAGS) $(LDFLAGS) %(extraldflags))"
+    %(mmake)-cmake_opts  += -DCMAKE_EXE_LINKER_FLAGS="$(strip $(TARGET_ISA_LDFLAGS) $(LDFLAGS) %(extraldflags) $(%(mmake)-nix))"
     ifeq (%(package),)
         %(mmake)-pkgdir      := $(GENDIR)/$(CURDIR)
     else
