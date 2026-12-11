@@ -108,7 +108,8 @@
 #define M68K_LIB_REVISION          22
 #define M68K_LIB_SUM               28
 
-/* GfxBase offset (m68k) */
+/* GfxBase offsets (m68k) */
+#define M68K_GB_DEFAULTFONT        154
 #define M68K_GB_CHIPREVBITS0       236
 
 /* ── NewWindow struct offsets (m68k) ─────────────────────────────── */

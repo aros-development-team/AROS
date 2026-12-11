@@ -33,6 +33,7 @@ static void CloseLibrary(struct Library *lib) {}
 static void m68k_engine_invalidate(struct M68KEmuContext *ctx) {}
 static void m68k_publish_base(struct M68KEmuContext *ctx, ULONG addr, const char *name) {}
 static void m68k_publish_screens(struct M68KEmuContext *ctx, ULONG addr, void *lib) {}
+static void m68k_publish_gfxbase(struct M68KEmuContext *ctx, ULONG addr, void *lib) {}
 static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *ctx, ULONG size, ULONG flags) { return 0; }
 static ULONG shadow_register(struct M68KEmuContext *ctx, ULONG addr, void *ptr, UWORD type) { return addr; }
 static void m68k_write32(struct M68KEmuContext *ctx, ULONG addr, ULONG value) {}

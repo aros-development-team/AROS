@@ -16,6 +16,7 @@ void  m68k_chipset_close(struct M68KEmuContext *) {}
 void  m68k_paula_free(struct M68KEmuContext *) {}
 #endif
 void  m68k_publish_screens(struct M68KEmuContext *, ULONG, struct Library *) {}
+void  m68k_publish_gfxbase(struct M68KEmuContext *, ULONG, struct Library *) {}
 void  m68k_publish_base(struct M68KEmuContext *, ULONG, const char *) {}
 void  m68k_log(struct M68KEmuContext *, const char *, ...) {}
 ULONG m68k_bptr_out(struct M68KEmuContext *, BPTR b) { return (ULONG)(IPTR)b; }
@@ -30,6 +31,7 @@ void  m68k_input_cleanup(struct M68KEmuContext *) {}
 void  M68KEmu_GuestObjectsFreed(struct M68KEmuContext *, ULONG, ULONG) {}
 void  m68k_own_rps_freed(struct M68KEmuContext *, ULONG, ULONG) {}
 void  m68k_own_rps_cleanup(struct M68KEmuContext *) {}
+void  m68k_gfxbase_cleanup(struct M68KEmuContext *) {}
 #ifndef M68KEMU_HOST_CUSTOM_PORT_TWINS
 void  m68k_port_twins_freed(struct M68KEmuContext *, ULONG, ULONG) {}
 void  m68k_port_twins_cleanup(struct M68KEmuContext *) {}

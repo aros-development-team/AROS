@@ -711,8 +711,12 @@ the program's first `OpenLibrary()` by `M68KEmu_OpenLibrary()`
 with `A-line, NOP, NOP`, reports the native library's `lib_Version`/`lib_Revision`,
 and gives `graphics.library`, `intuition.library` and `dos.library` their full
 m68k base layout synced from the native base (`GfxBase`, `IntuitionBase`,
-`DosLibrary`), since programs read `ActiView`, `FirstScreen` and `dl_Root` from
-them. `m68k_publish_base()` names the base and links it into the ExecBase
+`DosLibrary`), since programs read `ActiView`, `DefaultFont`, `FirstScreen` and
+`dl_Root` from them. For `graphics.library`, `m68k_publish_gfxbase()` opens
+`GfxBase->DefaultFont` via `OpenFont()` under `Forbid()`/`Permit()`, creates a
+68k `TextFont` shadow for it, and holds that reference until
+`M68KEmu_DestroyContext()` releases it via `m68k_gfxbase_cleanup()`.
+`m68k_publish_base()` names the base and links it into the ExecBase
 `LibList`, `DeviceList` or `ResourceList`. Devices get a base with 16 vectors at
 `OpenDevice()`, class libraries one with 24, the BOOPSI pseudo-library one with 8.
 

@@ -792,6 +792,18 @@ test-gfxbase-chiprev-sanitize:
 
 .PHONY: test-gfxbase-chiprev test-gfxbase-chiprev-sanitize
 
+# Guest GfxBase->DefaultFont TextFont shadow and OpenFont/CloseFont lifetime.
+GFXBASE_DEFAULTFONT_ARGS ?=
+test: test-gfxbase-defaultfont test-gfxbase-defaultfont-sanitize
+
+test-gfxbase-defaultfont:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_gfxbase_defaultfont.py" --cc "$(CC)" $(GFXBASE_DEFAULTFONT_ARGS)
+
+test-gfxbase-defaultfont-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_gfxbase_defaultfont.py" --cc "$(CC)" --sanitize $(GFXBASE_DEFAULTFONT_ARGS)
+
+.PHONY: test-gfxbase-defaultfont test-gfxbase-defaultfont-sanitize
+
 # Guest DrawInfo from GetScreenDrawInfo(): its resolution and flags.
 DRAWINFO_SHADOW_ARGS ?=
 test: test-drawinfo-shadow test-drawinfo-shadow-sanitize

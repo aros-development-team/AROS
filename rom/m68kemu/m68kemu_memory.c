@@ -194,6 +194,7 @@ void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
         FreeVec(n);
     }
     m68k_own_rps_cleanup(ctx);
+    m68k_gfxbase_cleanup(ctx);
     M68KEmu_SegListsDone(ctx);         /* the records of the copies the program still holds */
     m68k_library_table_done(ctx);
     /* an engine that kept its domain still points into the memory and the map */
@@ -754,6 +755,8 @@ ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, UWORD lib_id,
             shadow_sync(ctx, base_layout, base_addr, native);
             if (strcmp(name, "intuition.library") == 0)
                 m68k_publish_screens(ctx, base_addr, native);
+            else if (strcmp(name, "graphics.library") == 0)
+                m68k_publish_gfxbase(ctx, base_addr, native);
         }
         if (native)
             CloseLibrary(native);
