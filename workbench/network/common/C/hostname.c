@@ -52,6 +52,41 @@ void usage(void);
 
 const char version[] = "$VER: hostname 1.1 (22.12.2005)";
 
+/******************************************************************************
+
+    NAME
+
+        hostname
+
+    SYNOPSIS
+
+        hostname [-s] [name-of-host]
+
+    LOCATION
+
+        C:
+
+    FUNCTION
+
+        Prints the system host name. If a host name is specified, sets the
+        system host name instead.
+
+    INPUTS
+
+        -s           Print only the portion preceding the first dot.
+        name-of-host Set the system host name instead of printing it.
+
+    RESULT
+
+        Returns zero on success. A lookup or update failure exits with an
+        error, as does invalid option syntax.
+
+    EXAMPLE
+
+        hostname -s
+
+******************************************************************************/
+
 int
 main(int argc, char *argv[])
 {
@@ -101,6 +136,7 @@ main(int argc, char *argv[])
 	exit(0);
 }
 
+/* Print the accepted syntax to stderr and exit with status 1. */
 void
 usage(void)
 {

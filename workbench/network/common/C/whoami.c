@@ -21,30 +21,7 @@ static const char version[] = "$VER: whoami 1.3 (29.09.2005)\n"
   "Helsinki University of Technology, Finland.\n"
   "Copyright (C) 2005 Pavel Fedin\n";
 
-/****** utilities/whoami ***************************************************
 
-   NAME
-        whoami - prints effective current user id
-
-   VERSION
-	$Id$
-
-   TEMPLATE
-        whoami
-
-   FUNCTION
-        Whoami prints your effective user id.  It works even if you are
-        su'd.
-
-   RETURN VALUE
-        Whoami return WARN, if the user id has got no user name associated.
-
-   SEE ALSO
-        id
-
-*****************************************************************************
-*
-*/
 
 #define USE_INLINE_STDARG
 
@@ -78,6 +55,33 @@ extern struct ExecBase* SysBase;
 #ifndef MAXLINELENGTH
 #define MAXLINELENGTH 1024
 #endif
+
+/******************************************************************************
+
+    NAME
+
+        whoami - print the effective current user name
+
+    SYNOPSIS
+
+        whoami
+
+    LOCATION
+
+        C:
+
+    FUNCTION
+
+        Prints the login name associated with the effective user ID, as
+        returned by usergroup.library.
+
+    RESULT
+
+        Returns RETURN_OK when the effective user ID has an associated
+        login name, RETURN_WARN if no name is found, or 128 if dos.library
+        or usergroup.library cannot be opened.
+
+******************************************************************************/
 
 #ifdef __MORPHOS__
 ULONG __abox__ = 1;
