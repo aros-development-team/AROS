@@ -8,18 +8,29 @@ modules. These checks detect corruption. Publisher authentication
 requires a separately configured secure boot chain.
 
 The Guition table in `boards/jc1060p470c/partition-table-ab.csv` uses
-two 4.5 MiB app slots named `ota_0` and `ota_1`. Their app subtypes
+two 5 MiB app slots named `ota_0` and `ota_1`. Their app subtypes
 match their names. The partition table is at `0x20000` and the two OTA
 data sectors start at `0x28000`. The app slots must fit within the selected
 chip capacity and the first 16 MiB. A 32 MiB flash can hold data above
-16 MiB. The optional `recovery` and `arosenv` data volumes sit outside
-the OTA slots, with `recovery` starting immediately after slot B.
+16 MiB. The optional `recovery` data volume sits outside the OTA slots,
+from the end of slot B to the end of the 16 MiB flash.
+
+## External code
+
+`esp-idf-6.1.1-ab-image.diff` is a patch to Espressif's ESP-IDF v6.1.1
+(`components/bootloader_support/src/bootloader_utility.c`). ESP-IDF is
+licensed under the Apache License 2.0, and the patched file stays under
+that licence. Everything else in this directory is AROS code.
 
 ## Build and provision
 
-1. Apply `esp-idf-6.0.1-ab-image.diff` to an ESP-IDF v6.0.1 tree. The
+1. Apply `esp-idf-6.1.1-ab-image.diff` to an ESP-IDF v6.1.1 tree. The
    patch supports the single AROS flash-mapped segment and requires the
-   app image to carry the standard ESP-IDF digest.
+   app image to carry the standard ESP-IDF digest. It is active only when
+   `CONFIG_AROS_AB_IMAGE` is set, which
+   `project/bootloader_components/aros_ab_image/Kconfig.projbuild`
+   defines and `ab-sdkconfig.defaults` enables; other projects built
+   from the patched tree keep the stock rules.
 2. Configure a copy of `project/` for ESP32-P4 using
    `boards/jc1060p470c/ab-sdkconfig.defaults` as its SDKCONFIG_DEFAULTS.
    Run `idf.py bootloader`. For boards with different flash sizes, select
@@ -27,7 +38,7 @@ the OTA slots, with `recovery` starting immediately after slot B.
 3. Generate the partition binary with ESP-IDF's `gen_esp32part.py`, using
    `--offset 0x20000`, the matching `--flash-size`, and the A/B CSV.
 4. Configure an AROS build directory and build `kernel-esp32p4-riscv`
-   with `P4_FLASH_LAYOUT=ab` and `P4_AB_FLASH_MIB=8`, `16` (default),
+   with `P4_FLASH_LAYOUT=ab` and `P4_BOARD_FLASH_MIB=8`, `16` (default),
    or `32`. The build embeds its BSP package automatically and produces
    `aros-esp32p4.bin`. For a custom layout, set `P4_AB_IMAGE_LIMIT` to
    the smaller app slot size.
@@ -45,10 +56,8 @@ partition above 16 MiB.
 
 Converting an existing split kernel/BSP layout requires provisioning
 the new bootloader, partition table, initial image and OTA data together.
-The `recovery` label replaces `DEVELOP` at the same offset and size.
-The `arosenv` settings partition also keeps its offset and size. ESP-IDF's
-partition generator warns about the label `recovery` because it also names
-a bootloader subtype. The AROS volume uses type `0x41` and subtype `0x00`.
+ESP-IDF's partition generator warns about the label `recovery` because it
+also names a bootloader subtype. The AROS volume uses type `0x41` and subtype `0x00`.
 
 ## Trial confirmation
 
@@ -65,6 +74,12 @@ to the next canary interval. An erase, write or readback failure stops
 the trial and preserves the previous confirmed sector. A BSP
 initialization or canary failure is reported on the boot console and
 also stops the trial.
+
+Outside a trial, a failure before exec starts (OTA data or slot not
+recognised, missing PSRAM, rejected BSP) is reported on the boot console
+and the core continues headless with the boot watchdog off, as the factory
+layout does: a reset would only start the same slot again. During a trial
+the same failures stop the core, and the watchdog reset rolls back.
 
 The core gives the trial up to 60 seconds from OTA record discovery,
 then stops feeding the six-second main watchdog. The bootloader arms

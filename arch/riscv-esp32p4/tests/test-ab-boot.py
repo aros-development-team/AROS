@@ -23,6 +23,7 @@ unsigned long krnP4RunningFlashOffset(void);
 int platform_boot_watchdog_armed(void);
 void platform_boot_watchdog_off(void);
 int krnP4ConfirmOtaRecord(unsigned long address, const void *before, const void *after);
+int krnP4ABStop(const char *reason);
 """
 
 TEST = r"""
@@ -63,7 +64,7 @@ static void fixture(void)
     memset(flash, 0xff, sizeof(flash));
     table_index = 0;
     slot_a_offset = 0x40000;
-    slot_a_size = P4_AB_FLASH_MIB == 8 ? 0x280000 : 0x480000;
+    slot_a_size = P4_BOARD_FLASH_MIB == 8 ? 0x280000 : 0x500000;
     slot_b_offset = slot_a_offset + slot_a_size;
     slot_b_size = slot_a_size;
     active = slot_a_offset;
@@ -75,10 +76,10 @@ static void fixture(void)
     part("otadata", 1, 0, 0x28000, 0x2000);
     part("ota_0", 0, 0x10, slot_a_offset, slot_a_size);
     part("ota_1", 0, 0x11, slot_b_offset, slot_b_size);
-    if (P4_AB_FLASH_MIB == 32)
+    if (P4_BOARD_FLASH_MIB == 32)
         part("userdata", 1, 0x81, 0x1800000, 0x800000);
-    if (P4_AB_FLASH_MIB == 16)
-        part("recovery", 0x41, 0, 0x940000, 0x640000);
+    if (P4_BOARD_FLASH_MIB == 16)
+        part("recovery", 0x41, 0, 0xa40000, 0x5c0000);
     // Known ESP-IDF OTA CRC for sequences 3 and 2, respectively.
     put32(flash + 0x28000, 3);
     put32(flash + 0x28000 + 24, 1);
@@ -169,6 +170,26 @@ int main(int argc, char **argv)
     if (invalid_fixture(argv[1]))
     {
         assert(krnP4ABBoot() == -1 && watchdog && !writes);
+        /* The fixture is a trial boot: stop so that the reset rolls back. */
+        assert(krnP4ABStop("unrecognised") && stop_reason && watchdog);
+        return 0;
+    }
+    if (strcmp(argv[1], "stop-in-trial") == 0)
+    {
+        assert(krnP4ABStop("no PSRAM") && stop_reason && watchdog);
+        return 0;
+    }
+    if (strcmp(argv[1], "stop-without-trial") == 0 ||
+        strcmp(argv[1], "unrecognised-without-trial") == 0)
+    {
+        put32(flash + 0x28000 + 24, 2);
+        if (strcmp(argv[1], "unrecognised-without-trial") == 0)
+        {
+            active = 0x20000;
+            assert(krnP4ABBoot() == -1 && watchdog);
+        }
+        /* A reset would start the same slot again: continue headless. */
+        assert(!krnP4ABStop("no PSRAM") && !stop_reason && !watchdog);
         return 0;
     }
     if (strcmp(argv[1], "custom-dynamic") == 0)
@@ -292,7 +313,7 @@ with tempfile.TemporaryDirectory() as output:
     for capacity in (8, 16, 32):
         # Build and run the local source with the developer's host compiler.
         subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra",  # nosec B603
-                        "-Werror", f"-DP4_AB_FLASH_MIB={capacity}", "-I", str(KERNEL),
+                        "-Werror", f"-DP4_BOARD_FLASH_MIB={capacity}", "-I", str(KERNEL),
                         str(source), str(KERNEL / "flash_ab_layout.c"), "-o", str(executable)], check=True)
         for case in ("confirmed", "expired", "write-failed", "wrong-slot", "selected-fallback",
                      "selected-undefined-fallback", "no-fallback", "bad-otadata",
@@ -300,6 +321,7 @@ with tempfile.TemporaryDirectory() as output:
                      "missing-bsp-resident", "canary-failed", "pre-erase-retry",
                      "out-of-flash", "unmapped-app", "overlap", "unaligned", "wrong-type",
                      "duplicate-label", "missing-otadata", "missing-slot", "duplicate-slot",
-                     "duplicate-otadata", "legacy-split", "reordered", "custom-dynamic"):
+                     "duplicate-otadata", "legacy-split", "reordered", "custom-dynamic",
+                     "stop-in-trial", "stop-without-trial", "unrecognised-without-trial"):
             subprocess.run([str(executable), case], check=True)  # nosec B603
         print(f"PASS {capacity} MiB combined-app boot policy")

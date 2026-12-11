@@ -14,7 +14,7 @@
 
 /* The partition table may describe the whole chip; only the BSP itself
    must lie inside the early read window (P4_BOOT_FLASH_LIMIT). */
-#define FLASH_SIZE          (P4_AB_FLASH_MIB * 1024UL * 1024)
+#define FLASH_SIZE          (P4_BOARD_FLASH_MIB * 1024UL * 1024)
 #define PARTITION_ENCRYPTED (1UL << 0)
 #define PARTITION_OFFSET    0x8000UL
 #define PARTITION_SIZE      0xc00UL
@@ -246,8 +246,8 @@ int krnP4BSPPartition(unsigned long *offset, unsigned long *size)
 }
 
 #ifdef P4_FLASH_LAYOUT_AB
-#define OTA_DATA_OFFSET 0x28000UL
-#define OTA_SECTOR_SIZE 4096UL
+#include "flash_ab_layout.h"
+
 #define OTA_RECORD_SIZE 32UL
 #define ROM_FLASH_ERASE 0x4fc0014cUL
 #define ROM_FLASH_WRITE 0x4fc00154UL
@@ -294,7 +294,7 @@ static P4_SRAMCODE int ota_write(unsigned long address)
         if (i == OTA_RECORD_SIZE / 4)
         {
             result = P4_OTA_FAILED;
-            if (flash_erase(address / OTA_SECTOR_SIZE) == 0 &&
+            if (flash_erase(address / P4_AB_OTADATA_SECTOR) == 0 &&
                 flash_write(address, ota_after, OTA_RECORD_SIZE) == 0 &&
                 flash_read(address, check, OTA_RECORD_SIZE) == 0)
             {
@@ -316,7 +316,7 @@ int krnP4ConfirmOtaRecord(unsigned long address, const void *before, const void 
     unsigned long irq;
     int result = P4_OTA_RETRY;
 
-    if ((address != OTA_DATA_OFFSET && address != OTA_DATA_OFFSET + OTA_SECTOR_SIZE) ||
+    if ((address != P4_AB_OTADATA_OFFSET && address != P4_AB_OTADATA_OFFSET + P4_AB_OTADATA_SECTOR) ||
         krnP4RunningFlashOffset() == ~0UL)
         return P4_OTA_RETRY;
     irq = p4_irq_mask();

@@ -1,14 +1,33 @@
+/*
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+    Desc: Resolve the two OTA app slots from an ESP-IDF partition table.
+*/
+
 #ifndef P4_FLASH_AB_LAYOUT_H
 #define P4_FLASH_AB_LAYOUT_H
 
 #include <stdint.h>
 #include <stddef.h>
 
-/* Pure, read-only partition contract shared by native and host tests.
- * It refuses ambiguous or overlapping OTA app slots and never relies on
- * listing order. The app extent includes both the kernel and embedded BSP.
- * It is not a write backend, package digest or OTA confirmation mechanism. */
-struct P4ABExtent { uint32_t offset, size; };
+/* ESP-IDF partition table and OTA data used by the A/B layout. */
+#define P4_AB_TABLE_OFFSET      0x20000UL
+#define P4_AB_OTADATA_OFFSET    0x28000UL
+#define P4_AB_OTADATA_SECTOR    0x1000UL
+
+/*
+ * Pure, read-only partition contract shared by the kernel and the host
+ * tests. It refuses ambiguous or overlapping OTA app slots and does not
+ * depend on the order of the entries. An app extent covers the kernel and
+ * its embedded BSP. This is not a write backend, a package digest or an
+ * OTA confirmation mechanism.
+ */
+struct P4ABExtent
+{
+    uint32_t offset;
+    uint32_t size;
+};
+
 struct P4ABLayout
 {
     struct P4ABExtent app[2];
@@ -29,4 +48,4 @@ int p4_ab_layout_resolve(const unsigned char *table, size_t bytes,
     uint32_t table_offset, uint32_t flash_bytes, uint32_t mapped_bytes,
     uint32_t running_app_offset, struct P4ABLayout *out);
 
-#endif
+#endif /* P4_FLASH_AB_LAYOUT_H */

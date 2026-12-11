@@ -70,7 +70,7 @@ class BuildProfileTests(unittest.TestCase):
 
 
 class OtaLayoutTests(unittest.TestCase):
-    def test_distribution_ota_slots_and_persistent_volumes(self):
+    def test_distribution_ota_slots_and_recovery_volume(self):
         with TABLE.open() as stream:
             partitions = list(csv.reader(line for line in stream if not line.startswith("#")))
         entries = {row[0].strip(): (row[1].strip(), row[2].strip(),
@@ -78,13 +78,12 @@ class OtaLayoutTests(unittest.TestCase):
                    for row in partitions}
         self.assertEqual(len(entries), len(partitions))
         self.assertEqual([entry for entry in entries.values() if entry[0] == "app"],
-                         [("app", "ota_0", 0x40000, 0x480000),
-                          ("app", "ota_1", 0x4c0000, 0x480000)])
+                         [("app", "ota_0", 0x40000, 0x500000),
+                          ("app", "ota_1", 0x540000, 0x500000)])
         self.assertEqual(entries["otadata"][2:], (0x28000, 0x2000))
-        self.assertEqual(entries["recovery"], ("0x41", "0x00", 0x940000, 0x640000))
+        self.assertEqual(entries["recovery"], ("0x41", "0x00", 0xa40000, 0x5c0000))
         self.assertEqual(sum(entries["ota_1"][2:]), entries["recovery"][2])
         self.assertNotIn("DEVELOP", entries)
-        self.assertEqual(entries["arosenv"][2:], (0xf80000, 0x80000))
         self.assertFalse(any(entry[0] == "0x40" for entry in entries.values()))
         ranges = sorted((offset, offset + size) for _, _, offset, size in entries.values())
         self.assertLessEqual(ranges[-1][1], 16 * 1024 * 1024)

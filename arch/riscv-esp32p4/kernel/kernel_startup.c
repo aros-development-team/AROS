@@ -145,6 +145,13 @@ static int krnP4PublishPSRAM(IPTR first_free)
 
 #ifdef P4_FLASH_LAYOUT_AB
 extern const unsigned char __p4_bsp_start[], __p4_bsp_end[];
+
+/* Wait for the watchdog reset that rolls a failed trial back. */
+static void krnP4ABWaitForReset(void)
+{
+    for (;;)
+        asm volatile("wfi");
+}
 #else
 #define BSP_HEADER_SIZE 128
 #endif
@@ -157,7 +164,11 @@ static IPTR krnP4LoadBSP(void)
     IPTR size, start, lo, hi, used;
 #ifdef P4_FLASH_LAYOUT_AB
     if (krnP4ABBoot() < 0)
-        goto rejected;
+    {
+        if (krnP4ABStop("A/B slot or OTA data not recognised"))
+            krnP4ABWaitForReset();
+        return base;
+    }
     /* The second stage verified the app image including these bytes. */
     size = (IPTR)__p4_bsp_end - (IPTR)__p4_bsp_start;
     if (size <= 8 || size > end - base)
@@ -214,9 +225,8 @@ rejected:
     __ks_debuginfo = NULL;
     krnP4PutStr("[bsp] Flash package rejected\n");
 #ifdef P4_FLASH_LAYOUT_AB
-    krnWdtStop("A/B BSP rejected");
-    for (;;)
-        asm volatile("wfi");
+    if (krnP4ABStop("A/B BSP rejected"))
+        krnP4ABWaitForReset();
 #endif
     return base;
 }
@@ -420,12 +430,8 @@ void kernel_cstart(unsigned long hartid, void *fdt)
     }
 
 #ifdef P4_FLASH_LAYOUT_AB
-    if (!__esp32p4_psram_size)
-    {
-        krnWdtStop("A/B boot requires PSRAM");
-        for (;;)
-            asm volatile("wfi");
-    }
+    if (!__esp32p4_psram_size && krnP4ABStop("A/B boot requires PSRAM"))
+        krnP4ABWaitForReset();
 #endif
     if (__esp32p4_psram_size)
         (void)krnP4PublishPSRAM(krnP4LoadBSP());

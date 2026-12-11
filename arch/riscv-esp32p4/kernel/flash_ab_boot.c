@@ -1,5 +1,5 @@
 /*
-    Copyright (c) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
     Desc: Validate the running OTA app and confirm an ESP-IDF trial boot.
 */
@@ -11,10 +11,7 @@
 #include "kernel_intern.h"
 #include "flash_ab_layout.h"
 
-#define TABLE_ADDRESS   0x20000UL
-#define FLASH_BYTES     (P4_AB_FLASH_MIB * 1024UL * 1024UL)
-#define OTA_ADDRESS     0x28000UL
-#define SECTOR_BYTES    4096UL
+#define FLASH_BYTES     (P4_BOARD_FLASH_MIB * 1024UL * 1024UL)
 #define OTA_PENDING     1U
 #define OTA_UNDEFINED UINT32_MAX
 #define OTA_VALID       2U
@@ -29,6 +26,8 @@ struct OtaRecord
 static struct OtaRecord pending_record;
 static unsigned long pending_address;
 static unsigned int residents_ready, trial_failed;
+/* Set once the OTA data has been read; trial_seen if a record is PENDING. */
+static int records_probed, trial_seen;
 /* Only the hart 0 canary attempts confirmation. */
 static int retry_reported;
 static uint32_t trial_start;
@@ -71,14 +70,37 @@ static int has_otadata(const unsigned char *table, size_t size)
             break;
         if (entry[2] == 1 && entry[3] == 0)
         {
-            if (read_le32(entry + 4) != OTA_ADDRESS ||
-                read_le32(entry + 8) != 2 * SECTOR_BYTES ||
+            if (read_le32(entry + 4) != P4_AB_OTADATA_OFFSET ||
+                read_le32(entry + 8) != 2 * P4_AB_OTADATA_SECTOR ||
                 read_le32(entry + 28) != 0)
                 return 0;
             count++;
         }
     }
     return count == 1;
+}
+
+/*
+ * Read both OTA records. A record in PENDING_VERIFY state means that the
+ * bootloader started this boot as a trial: it marks such a record ABORTED
+ * on the next reset and boots the previous slot.
+ */
+static int read_records(struct OtaRecord records[2], uint32_t sequence[2])
+{
+    unsigned int i;
+
+    records_probed = 1;
+    if (!krnP4FlashBootCopy(P4_AB_OTADATA_OFFSET, &records[0], sizeof(records[0])) ||
+        !krnP4FlashBootCopy(P4_AB_OTADATA_OFFSET + P4_AB_OTADATA_SECTOR,
+                            &records[1], sizeof(records[1])))
+        return 0;
+    for (i = 0; i < 2; i++)
+    {
+        sequence[i] = record_seq(&records[i]);
+        if (sequence[i] && read_le32(records[i].bytes + 24) == OTA_PENDING)
+            trial_seen = 1;
+    }
+    return 1;
 }
 
 int krnP4ABBoot(void)
@@ -89,17 +111,15 @@ int krnP4ABBoot(void)
     uint32_t sequence[2];
     unsigned int latest, other;
 
-    if (!krnP4FlashBootCopy(TABLE_ADDRESS, table, sizeof(table)) ||
-        p4_ab_layout_resolve(table, sizeof(table), TABLE_ADDRESS,
+    /* Read the records first, so that a failure below knows about a trial. */
+    if (!read_records(records, sequence) ||
+        !krnP4FlashBootCopy(P4_AB_TABLE_OFFSET, table, sizeof(table)) ||
+        p4_ab_layout_resolve(table, sizeof(table), P4_AB_TABLE_OFFSET,
                              FLASH_BYTES, P4_BOOT_FLASH_LIMIT, krnP4RunningFlashOffset(),
                              &layout) != P4_AB_LAYOUT_OK ||
-        !has_otadata(table, sizeof(table)) ||
-        !krnP4FlashBootCopy(OTA_ADDRESS, &records[0], sizeof(records[0])) ||
-        !krnP4FlashBootCopy(OTA_ADDRESS + SECTOR_BYTES, &records[1], sizeof(records[1])))
+        !has_otadata(table, sizeof(table)))
         return -1;
 
-    sequence[0] = record_seq(&records[0]);
-    sequence[1] = record_seq(&records[1]);
     if (sequence[0] && sequence[0] == sequence[1])
         return -1;
     latest = sequence[1] > sequence[0];
@@ -124,7 +144,7 @@ int krnP4ABBoot(void)
             return -1;
         pending_record = records[latest];
         trial_start = (uint32_t)krnTimerCount();
-        __atomic_store_n(&pending_address, OTA_ADDRESS + latest * SECTOR_BYTES,
+        __atomic_store_n(&pending_address, P4_AB_OTADATA_OFFSET + latest * P4_AB_OTADATA_SECTOR,
                          __ATOMIC_RELEASE);
         krnP4PutStr("[ab] Trial boot, awaiting cold start and both harts\n");
     }
@@ -133,6 +153,34 @@ int krnP4ABBoot(void)
 
     krnP4PutStr(layout.active_slot ? "[ab] Slot B\n" : "[ab] Slot A\n");
     return 1;
+}
+
+/*
+ * A failure before exec starts. During a trial, stop for the watchdog: the
+ * reset makes the bootloader roll back to the previous slot. Without a
+ * trial a reset would start the same slot again, so report the failure,
+ * turn the boot watchdog off and return 0; the caller continues headless.
+ * Returns 1 when the caller must wait for the watchdog reset.
+ */
+int krnP4ABStop(const char *reason)
+{
+    if (!records_probed)
+    {
+        struct OtaRecord records[2];
+        uint32_t sequence[2];
+
+        (void)read_records(records, sequence);
+    }
+    if (trial_seen || __atomic_load_n(&pending_address, __ATOMIC_ACQUIRE))
+    {
+        krnWdtStop(reason);
+        return 1;
+    }
+    krnP4PutStr("[ab] ");
+    krnP4PutStr(reason);
+    krnP4PutStr("; not a trial boot, continuing headless\n");
+    platform_boot_watchdog_off();
+    return 0;
 }
 
 void krnP4ABFail(const char *reason)

@@ -87,6 +87,7 @@ int krnP4BSPPartition(unsigned long *offset, unsigned long *size);
 unsigned long krnP4RunningFlashOffset(void);
 int krnP4ABBoot(void);
 void krnP4ABReady(int bsp_ready);
+int krnP4ABStop(const char *reason);
 void krnP4ABFail(const char *reason);
 int krnP4ABFailed(void);
 int krnP4ABConfirm(void);
