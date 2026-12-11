@@ -55,8 +55,10 @@ enum StepperSide
 *       Stepper implements the public Numeric attributes and methods used by
 *       ordinary Numeric consumers, but uses String.mui for text editing,
 *       cursor handling, selection and refresh. The editor accepts signed
-*       decimal input. Press Return to commit typed text; clicking either step
-*       button commits the current editor value before applying its unit step.
+*       decimal input. Typed text is committed by Return, when the object
+*       stops being the active object (Tab, a click elsewhere in the window)
+*       and by either step button, which commits the current editor value
+*       before applying its unit step.
 *
 *       Stepper adds no class-specific public attributes or methods. Numeric
 *       Value notifications report committed changes. MUIA_Numeric_Format is
@@ -243,6 +245,22 @@ static void Stepper_CommitEditor(Object *obj)
 
     get(obj, MUIA_String_Integer, &value);
     set(obj, MUIA_Numeric_Value, (LONG)value);
+}
+
+/*
+ * Commit the editor when its text is not the text of the current value:
+ * the user typed a number and left the field without pressing Return.
+ */
+static void Stepper_CommitIfEdited(Object *obj, struct Stepper_DATA *data)
+{
+    STRPTR contents = NULL;
+    char text[STEPPER_STRING_LEN + 4];
+
+    get(obj, MUIA_String_Contents, &contents);
+    snprintf(text, sizeof(text), "%ld", (long)data->st_Value);
+
+    if (!contents || strcmp(contents, text) != 0)
+        Stepper_CommitEditor(obj);
 }
 
 static BOOL Stepper_Adjust(Object *obj, struct Stepper_DATA *data,
@@ -502,6 +520,17 @@ IPTR Stepper__MUIM_Cleanup(struct IClass *cl, Object *obj,
     return DoSuperMethodA(cl, obj, (Msg)msg);
 }
 
+IPTR Stepper__MUIM_GoInactive(struct IClass *cl, Object *obj, Msg msg)
+{
+    struct Stepper_DATA *data = INST_DATA(cl, obj);
+    IPTR result = DoSuperMethodA(cl, obj, msg);
+
+    /* The focus moved on, for example with Tab. */
+    Stepper_CommitIfEdited(obj, data);
+
+    return result;
+}
+
 IPTR Stepper__MUIM_Draw(struct IClass *cl, Object *obj,
     struct MUIP_Draw *msg)
 {
@@ -579,6 +608,14 @@ IPTR Stepper__MUIM_HandleEvent(struct IClass *cl, Object *obj,
             MUI_Redraw(obj, MADF_DRAWUPDATE);
             return MUI_EventHandlerRC_Eat;
         }
+
+        /* String.mui ends editing on a click outside the object without
+         * MUIM_GoInactive. */
+        if (msg->imsg->MouseX < _left(obj)
+            || msg->imsg->MouseX > _right(obj)
+            || msg->imsg->MouseY < _top(obj)
+            || msg->imsg->MouseY > _bottom(obj))
+            Stepper_CommitIfEdited(obj, data);
     }
     else if (msg->imsg->Code == SELECTUP
         && data->st_PressedSide != STEPPER_SIDE_NONE)
