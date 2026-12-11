@@ -544,6 +544,7 @@ ULONG m68k_fh_project(struct M68KEmuContext *ctx, BPTR native);
 ULONG m68k_fh_stream(struct M68KEmuContext *ctx, BPTR native);
 BOOL  m68k_fh_close(struct M68KEmuContext *ctx, ULONG handle);
 BOOL  m68k_fh_putmsg(struct M68KEmuContext *ctx, ULONG port, ULONG msg);
+BOOL  m68k_sendpkt_program(struct M68KEmuContext *ctx, ULONG packet, ULONG port, ULONG reply);
 struct M68KFileHandle *m68k_fh_port(struct M68KEmuContext *ctx, ULONG port);
 struct MsgPort *m68k_port_in(struct M68KEmuContext *ctx, ULONG port);
 BOOL  m68k_port_remembered(struct M68KEmuContext *ctx, ULONG port);

@@ -37,6 +37,7 @@
 #include "m68kemu_shadow.h"
 #include "m68kemu_thunks.h"
 #include "m68kemu_offsets.h"
+#include "m68kemu_chipset.h"
 
 void *shadow_lookup(struct M68KEmuContext *ctx, ULONG m68k_addr);
 void shadow_remove(struct M68KEmuContext *ctx, ULONG m68k_addr);
@@ -1318,6 +1319,121 @@ BOOL m68k_fh_putmsg(struct M68KEmuContext *ctx, ULONG port, ULONG msg)
     m68k_write32(ctx, packet + M68K_DP_PORT, port);
     if (fh_reply_port_valid(ctx, reply, msg))
         m68k_deliver(ctx, reply, msg, NT_REPLYMSG);
+    return TRUE;
+}
+
+/* The spans have already been checked for address wrap. */
+static BOOL sendpkt_overlap(ULONG a, ULONG asize, ULONG b, ULONG bsize)
+{
+    return a < b + bsize && b < a + asize;
+}
+
+/* A packet, message or port of the program's own lies above the vectors
+   and library bases, and outside the ranges kept for the emulated chipset
+   and ROM. */
+static BOOL sendpkt_span_valid(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
+{
+    return !(addr & 1) && addr >= M68KEMU_HEAP_BASE && m68k_in_mem(ctx, addr, size) &&
+        !sendpkt_overlap(addr, size, M68KEMU_CIA_BASE, M68KEMU_CIA_END - M68KEMU_CIA_BASE) &&
+        !sendpkt_overlap(addr, size, M68KEMU_CUSTOM_BASE, M68KEMU_CUSTOM_END - M68KEMU_CUSTOM_BASE) &&
+        !sendpkt_overlap(addr, size, M68KEMU_ROM_BASE, M68KEMU_ROM_SIZE);
+}
+
+/* A port that may take this message: the ones fh_reply_port_valid()
+   accepts as the reply port of a FileHandle packet. A copy of a native
+   port takes the message in a carrier, so its 68k bytes are not written.
+   On a port in program memory the message is linked in through the
+   queue's tail predecessor, which must be the empty-list sentinel or a
+   node outside the packet, the message and both ports. */
+static BOOL sendpkt_queue_valid(struct M68KEmuContext *ctx, ULONG port, ULONG other,
+                               ULONG packet, ULONG msg)
+{
+    ULONG list = port + MP_LIST;
+    ULONG pred;
+
+    if (!fh_reply_port_valid(ctx, port, msg))
+        return FALSE;
+    if (shadow_lookup(ctx, port))
+        return TRUE;
+    pred = m68k_read32(ctx, list + 8);
+    return sendpkt_span_valid(ctx, pred, 4) &&
+        (pred == list ||
+         (!sendpkt_overlap(pred, 4, port, M68K_SIZEOF_MSGPORT) &&
+          !sendpkt_overlap(pred, 4, other, M68K_SIZEOF_MSGPORT) &&
+          !sendpkt_overlap(pred, 4, packet, M68K_SIZEOF_DOSPACKET) &&
+          !sendpkt_overlap(pred, 4, msg, M68K_SIZEOF_MESSAGE)));
+}
+
+/* a copy of a native port that is the program's own: one it made with
+   CreateMsgPort(), or the twin of a port in its memory */
+static BOOL sendpkt_port_owned(struct M68KEmuContext *ctx, ULONG port, struct MsgPort *native)
+{
+    if (m68k_port_has_twin(ctx, port))
+        return TRUE;
+    for (UWORD i = 0; i < ctx->num_owned_ports; i++)
+        if (ctx->owned_ports[i] == native)
+            return TRUE;
+    return FALSE;
+}
+
+/* SendPkt() of a packet in program memory. Everything read from the
+   program is checked before the packet is touched; on a refusal FALSE
+   comes back and nothing has been written. Otherwise the packet is
+   prepared as internal_SendPkt() prepares it (dp_Port and mn_ReplyPort
+   name the reply port) and goes on as PutMsg() of its message would.
+
+   The reply port may be any port fh_reply_port_valid() accepts: one in
+   program memory, one with a native twin, or the copy of a CreateMsgPort()
+   port or of an Intuition UserPort. A process's pr_MsgPort is refused as
+   reply port and as destination: WaitPkt() on it would take the carrier
+   and hand the program the carrier's name as its DosPacket. The
+   destination may be the port of a FileHandle the bridge made, a port in
+   program memory, or a copy of a native port that is the program's own
+   (sendpkt_port_owned()). Any other native port is refused: a DOS
+   handler would not understand a carrier.
+
+   Native SendPkt() returns at once and the handler answers later. A
+   packet for a bridged FileHandle is instead served on the caller, as
+   m68k_fh_putmsg() serves PutMsg(), and its reply is queued before
+   SendPkt() returns: a read from a console blocks the caller until a line
+   is typed. The program's other tasks run meanwhile. A packet one of them
+   sends for the same FileHandle while that I/O is in progress is answered
+   at once with ERROR_OBJECT_IN_USE, where a handler would queue it. */
+BOOL m68k_sendpkt_program(struct M68KEmuContext *ctx, ULONG packet, ULONG port, ULONG reply)
+{
+    struct MsgPort *native_port;
+    ULONG msg;
+
+    if (!sendpkt_span_valid(ctx, packet, M68K_SIZEOF_DOSPACKET))
+        return FALSE;
+    msg = m68k_read32(ctx, packet + M68K_DP_LINK);
+    /* internal_SendPkt() neither sets nor checks mn_Node.ln_Name; the
+       bridge requires it to name the packet, as m68k_fh_putmsg() finds the
+       packet through it. */
+    if (!sendpkt_span_valid(ctx, msg, M68K_SIZEOF_MESSAGE) || shadow_lookup(ctx, msg) ||
+        sendpkt_overlap(packet, M68K_SIZEOF_DOSPACKET, msg, M68K_SIZEOF_MESSAGE) ||
+        m68k_read32(ctx, msg + 10) != packet)
+        return FALSE;
+    if (!sendpkt_span_valid(ctx, port, M68K_SIZEOF_MSGPORT) ||
+        !sendpkt_span_valid(ctx, reply, M68K_SIZEOF_MSGPORT) ||
+        sendpkt_overlap(packet, M68K_SIZEOF_DOSPACKET, port, M68K_SIZEOF_MSGPORT) ||
+        sendpkt_overlap(packet, M68K_SIZEOF_DOSPACKET, reply, M68K_SIZEOF_MSGPORT) ||
+        sendpkt_overlap(msg, M68K_SIZEOF_MESSAGE, port, M68K_SIZEOF_MSGPORT) ||
+        sendpkt_overlap(msg, M68K_SIZEOF_MESSAGE, reply, M68K_SIZEOF_MSGPORT) ||
+        (port != reply && sendpkt_overlap(port, M68K_SIZEOF_MSGPORT, reply, M68K_SIZEOF_MSGPORT)))
+        return FALSE;
+    if (msgport_is_embedded_proc_port(ctx, port) || msgport_is_embedded_proc_port(ctx, reply))
+        return FALSE;
+    native_port = (struct MsgPort *)shadow_lookup(ctx, port);
+    if ((native_port && !sendpkt_port_owned(ctx, port, native_port)) ||
+        !sendpkt_queue_valid(ctx, reply, port, packet, msg) ||
+        (!m68k_fh_port(ctx, port) && !sendpkt_queue_valid(ctx, port, reply, packet, msg)))
+        return FALSE;
+
+    m68k_write32(ctx, packet + M68K_DP_PORT, reply);
+    m68k_write32(ctx, msg + MN_REPLY, reply);
+    if (!m68k_fh_putmsg(ctx, port, msg))
+        m68k_deliver(ctx, port, msg, NT_MESSAGE);
     return TRUE;
 }
 

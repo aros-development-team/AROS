@@ -237,6 +237,18 @@ test-filehandle-packets-sanitize:
 
 .PHONY: test-filehandle-packets test-filehandle-packets-sanitize
 
+# DOS SendPkt with a packet and ports in program memory.
+SENDPKT_PROGRAM_PACKET_ARGS ?=
+test: test-sendpkt-program-packet
+
+test-sendpkt-program-packet:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_filehandle_packets.py" --cc "$(CC)" --sendpkt $(SENDPKT_PROGRAM_PACKET_ARGS)
+
+test-sendpkt-program-packet-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_filehandle_packets.py" --cc "$(CC)" --sendpkt --sanitize $(SENDPKT_PROGRAM_PACKET_ARGS)
+
+.PHONY: test-sendpkt-program-packet test-sendpkt-program-packet-sanitize
+
 # Stale FileHandle BPTRs after Close() never reach native DOS as guest memory.
 FILEHANDLE_STALE_ARGS ?=
 test: test-filehandle-stale test-filehandle-stale-sanitize

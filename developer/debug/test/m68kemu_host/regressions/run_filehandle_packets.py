@@ -23,6 +23,43 @@ def port_twin_function(bridge, projected):
     return ''
 
 
+def runtime_function_names(runtime, thunks, projected, file_ports):
+    """The handle and lock functions of the runtime that this tree has."""
+    runtime_text = runtime.read_text()
+    names = ('m68k_bptr_out', 'm68k_bptr_in', 'handle_slot_release', 'm68k_bptr_drop',
+             'm68k_bptr_drop_native')
+    # the program's last hold on a lock slot ends through these, when the
+    # tree has them (a lent lock or one a process still uses keeps its slot)
+    if re.search(r'(?m)^static\s+void\s+lock_hold_end\s*\(', runtime_text):
+        names = names[:-2] + ('lock_slot_end', 'lock_hold_end') + names[-2:]
+    if 'BPTR m68k_fh_in(' in runtime_text:
+        names += ('fh_refused_line', 'm68k_fh_in')
+    if projected:
+        names += ('m68k_fh_project', 'm68k_fh_stream', 'm68k_fh_close')
+    if file_ports:
+        names += ('m68k_fh_port', 'm68k_port_in')
+    if 'thunk_dos_ErrorReport_m' in thunks.read_text():
+        names += ('m68k_lock_read', 'lock_refused_line', 'm68k_lock_read_refused')
+    return names
+
+
+def sendpkt_ports(bridge, shadow, task_source, output):
+    """What the SendPkt regression adds to ports.inc; writes its teardown."""
+    functions = ()
+    text = ''
+    if 'BOOL m68k_sendpkt_program(' in task_source:
+        functions = ('sendpkt_overlap', 'sendpkt_span_valid',
+                     'sendpkt_queue_valid', 'sendpkt_port_owned',
+                     'm68k_sendpkt_program')
+        text = function(shadow, 'msgport_is_embedded_proc_port')
+    # Use the FileHandle and handle-table teardown from the real context exit.
+    cleanup = function(bridge / 'm68kemu_memory.c', 'M68KEmu_DestroyContext')
+    start = cleanup.index('    while (ctx->files)')
+    end = cleanup.index('    m68k_boopsi_cleanup(ctx);', start)
+    (output / 'sendpkt_cleanup.inc').write_text(cleanup[start:end])
+    return functions, text
+
+
 def run(args, output):
     root = args.source_root
     bridge = root / 'rom/m68kemu'
@@ -68,6 +105,15 @@ def run(args, output):
                                 456: 'SetFileSize'}),
     }
     api = []
+    if args.sendpkt:
+        constants += (
+            (tasks, ('MN_REPLY',)),
+            (header, ('M68KEMU_ROM_BASE', 'M68KEMU_ROM_SIZE')),
+            (bridge / 'm68kemu_chipset.h', ('M68KEMU_CIA_BASE', 'M68KEMU_CIA_END',
+                                          'M68KEMU_CUSTOM_BASE', 'M68KEMU_CUSTOM_END')),
+        )
+        entries['dos'][1][246] = 'SendPkt'
+        api.append(function(thunks, 'dos_native_object'))
     # A manual thunk installed in the dos table takes the vector from the
     # generated one; the test calls either by the plain name.
     manual_body = thunks.read_text().split('m68kemu_thunks_dos[] = {', 1)[1].split('};', 1)[0]
@@ -103,21 +149,7 @@ def run(args, output):
                  'm68k_guest_write_guarded', 'm68k_write32')
     (output / 'accessors.inc').write_text(''.join(function(header, n) for n in accessors))
     (output / 'file-record.inc').write_text(file_record(header))
-    runtime_text = runtime.read_text()
-    runtime_functions = ('m68k_bptr_out', 'm68k_bptr_in', 'handle_slot_release', 'm68k_bptr_drop',
-                         'm68k_bptr_drop_native')
-    # the program's last hold on a lock slot ends through these, when the
-    # tree has them (a lent lock or one a process still uses keeps its slot)
-    if re.search(r'(?m)^static\s+void\s+lock_hold_end\s*\(', runtime_text):
-        runtime_functions = runtime_functions[:-2] + ('lock_slot_end', 'lock_hold_end') + runtime_functions[-2:]
-    if 'BPTR m68k_fh_in(' in runtime_text:
-        runtime_functions += ('fh_refused_line', 'm68k_fh_in')
-    if projected:
-        runtime_functions += ('m68k_fh_project', 'm68k_fh_stream', 'm68k_fh_close')
-    if file_ports:
-        runtime_functions += ('m68k_fh_port', 'm68k_port_in')
-    if 'thunk_dos_ErrorReport_m' in thunks.read_text():
-        runtime_functions += ('m68k_lock_read', 'lock_refused_line', 'm68k_lock_read_refused')
+    runtime_functions = runtime_function_names(runtime, thunks, projected, file_ports)
     (output / 'handles.inc').write_text(''.join(function(runtime, n) for n in runtime_functions))
     shadow_text = shadow.read_text(encoding='latin1')
     typed = 'm68k_to_native_taglist_typed'
@@ -134,13 +166,20 @@ def run(args, output):
                       'm68k_port_wait', 'm68k_deliver')
     if projected:
         task_functions += ('fh_reply_port_valid', 'm68k_fh_putmsg')
+    if args.sendpkt:
+        functions, text = sendpkt_ports(bridge, shadow, task_source, output)
+        task_functions += functions
+        carrier += text
     task_functions += ('m68k_msg_from_native',)
     carrier += port_twin_function(bridge, projected)
     (output / 'ports.inc').write_text(carrier + ''.join(function(tasks, n) for n in task_functions))
     (output / 'thunks.inc').write_text(''.join(api))
     if args.prepare_only:
         return
+    return build_and_run(args, output)
 
+
+def build_and_run(args, output):
     exe = output / 'test_filehandle_packets'
     command = shlex.split(args.cc) + [
         '-std=c99', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
@@ -148,9 +187,12 @@ def run(args, output):
         str(Path(__file__).with_name('test_filehandle_packets.c')), '-o', str(exe)]
     if args.sanitize:
         command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
+    if args.sendpkt:
+        command += ['-DTEST_SENDPKT']
     subprocess.run(command, check=True)  # nosec B603 - explicit compiler argument list
     env = os.environ.copy()
-    env.setdefault('ASAN_OPTIONS', 'detect_leaks=0')
+    if not args.sendpkt:
+        env.setdefault('ASAN_OPTIONS', 'detect_leaks=0')
     return subprocess.run([str(exe)], env=env).returncode  # nosec B603 - local fixture
 
 
@@ -161,6 +203,7 @@ def main():
     parser.add_argument('--build-dir', type=Path)
     parser.add_argument('--prepare-only', action='store_true')
     parser.add_argument('--sanitize', action='store_true')
+    parser.add_argument('--sendpkt', action='store_true', help='run the SendPkt regression')
     args = parser.parse_args()
     if args.build_dir:
         return run(args, args.build_dir.resolve())

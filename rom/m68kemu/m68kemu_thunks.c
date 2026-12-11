@@ -4299,16 +4299,31 @@ static IPTR thunk_dos_ErrorReport_m(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)ErrorReport((LONG)THUNK_D(1), type, arg1, m68k_port_in(ctx, THUNK_D(4)));
 }
 
-/* -246: SendPkt(D1=packet, D2=port, D3=replyport) */
+/* -246: SendPkt(D1=packet, D2=port, D3=replyport): a native packet goes
+   to native SendPkt(), one in program memory to m68k_sendpkt_program() */
 static IPTR thunk_dos_SendPkt(struct M68KEmuContext *ctx, void *cpu)
 {
     struct DosPacket *dp = (struct DosPacket *)dos_native_object(ctx, THUNK_D(1));
     struct MsgPort *port = (struct MsgPort *)dos_native_object(ctx, THUNK_D(2));
     struct MsgPort *reply = (struct MsgPort *)dos_native_object(ctx, THUNK_D(3));
 
-    if (!dp || !port || !reply)
+    if (!dp)
     {
-        m68k_log(ctx, "%s: SendPkt of a packet or port in the program's memory is not supported yet",
+        if (m68k_sendpkt_program(ctx, THUNK_D(1), THUNK_D(2), THUNK_D(3)))
+            return 0;
+        if (msgport_is_embedded_proc_port(ctx, THUNK_D(2)) ||
+            msgport_is_embedded_proc_port(ctx, THUNK_D(3)))
+            m68k_log(ctx, "%s: SendPkt refused: a process's pr_MsgPort is not served as a "
+                     "SendPkt port yet", ctx->program_name[0] ? ctx->program_name : "68k program");
+        else
+            m68k_log(ctx, "%s: SendPkt refused: a packet, message or port that is not valid, "
+                     "or a native port the program did not make",
+                     ctx->program_name[0] ? ctx->program_name : "68k program");
+        return 0;
+    }
+    if (!port || !reply)
+    {
+        m68k_log(ctx, "%s: SendPkt refused: a native packet with a port that is not native",
                  ctx->program_name[0] ? ctx->program_name : "68k program");
         return 0;
     }
