@@ -18,6 +18,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* POSIX, used by m68k_font_name() in m68kemu_shadow.c; glibc hides it in
+   strict C99 mode */
+size_t strnlen(const char *s, size_t maxlen);
+
 typedef uint8_t   UBYTE;
 typedef int8_t    BYTE;
 typedef uint16_t  UWORD;
