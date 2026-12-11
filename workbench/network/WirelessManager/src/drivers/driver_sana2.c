@@ -174,8 +174,9 @@ static int wpa_driver_sana2_scan(void *priv,
 	APTR pool;
 
 	if (drv->scanning) {
+		/* wpa_supplicant retries a scan that could not be started a
+		 * second later; waiting here would only block its event loop */
 		printf("[scan] MULTIPLE CONCURRENT SCAN REQUESTS!\n");
-		Delay(200);
 		return 1;
 	}
 
