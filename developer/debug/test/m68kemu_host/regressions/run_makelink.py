@@ -32,7 +32,7 @@ def prepare(root):
     parts = [extract_function(intern, name) for name in ('m68k_to_host', 'm68k_in_mem')]
     parts += [extract_function(runtime, name) for name in (
         'm68k_bptr_out', 'm68k_lock_out', 'm68k_lock_borrowed', 'lock_memory_valid',
-        'm68k_filelock_valid', 'm68k_lock_read', 'm68k_bptr_drop')]
+        'm68k_filelock_valid', 'm68k_lock_read', 'handle_slot_release', 'm68k_bptr_drop')]
 
     # Keep only this fixture's rows from each real table, in table order.
     for kind, path, lvos in (

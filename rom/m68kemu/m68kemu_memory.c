@@ -142,8 +142,9 @@ void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
     M68KEmu_FreeNestCpus(ctx, &ctx->orphan);
     /* the engine goes after the last CPU and before the program's memory */
     m68k_engine_close(ctx);
-    /* system requesters the program left open, while their shadows resolve */
+    /* system requesters and IFF handles the program left open, while shadows resolve */
     m68k_sysrequest_cleanup(ctx);
+    m68k_iffparse_cleanup(ctx);
     /* visitor locks of a public screen list the program did not unlock */
     m68k_pubscreen_list_release(ctx);
     /* notifications the program left running would signal a port that is gone */

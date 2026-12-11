@@ -120,6 +120,7 @@ struct M68KEmuContext
     ULONG num_handles;
     struct M68KFileHandle *files;
     UBYTE handle_lock[M68KEMU_MAX_HANDLES];
+    ULONG handle_releases[M68KEMU_MAX_HANDLES];
     UWORD handle_owned[M68KEMU_MAX_HANDLES];   /* used by the tree that counts holds */
     UBYTE handle_lent[M68KEMU_MAX_HANDLES];
     BOOL lock_refused_said;

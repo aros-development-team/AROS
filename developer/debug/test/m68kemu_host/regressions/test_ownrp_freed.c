@@ -308,6 +308,7 @@ static void m68k_gfxbase_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_sysrequest_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_pens_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_pubscreen_list_release(struct M68KEmuContext *ctx) { (void)ctx; }
+static void m68k_iffparse_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }
 static void M68KEmu_SegListsDone(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_library_table_done(struct M68KEmuContext *ctx) { (void)ctx; }
 /* Port twins are not under test here. */

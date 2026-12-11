@@ -316,6 +316,7 @@ EMPTY_THUNK_TABLE(m68kemu_thunks_locale_manual);
 EMPTY_THUNK_TABLE(m68kemu_cx_manual);
 EMPTY_THUNK_TABLE(m68kemu_thunks_cybergraphics_manual);
 EMPTY_THUNK_TABLE(m68kemu_datatypes_manual);
+EMPTY_THUNK_TABLE(m68kemu_thunks_iffparse_manual);
 #undef EMPTY_THUNK_TABLE
 
 static ULONG M68KEmu_SetupLibBase(M68KEmuContext *ctx, UWORD id, const char *name, UWORD,

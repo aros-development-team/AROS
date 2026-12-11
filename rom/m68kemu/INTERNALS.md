@@ -700,7 +700,7 @@ the program's first `OpenLibrary()` by `M68KEmu_OpenLibrary()`
    tables only
 3. one of the 17 generated libraries (`m68kemu_all_gen_libs[]`), paired with its
    manual table where one exists (intuition, graphics, gadtools, diskfont,
-   utility, icon, locale, commodities)
+   utility, icon, locale, commodities, iffparse)
 4. a native BOOPSI class library (`.class`, `.gadget`, `.image`;
    `m68k_open_class_library`)
 5. a 68k library already loaded from disk (re-opened through its own Open vector)
@@ -761,6 +761,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 | `m68kemu_thunks_utility_manual` | utility.library | 20 | `m68kemu_thunks.c`, `m68kemu_tags.c` |
 | `m68kemu_thunks_locale_manual` | locale.library | 4 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_diskfont_manual` | diskfont.library | 1 | `m68kemu_thunks.c` |
+| `m68kemu_thunks_iffparse_manual` | iffparse.library | 38 | `m68kemu_thunks.c` |
 | `m68kemu_icon_manual` | icon.library | 15 | `m68kemu_icon.c` |
 | `m68kemu_cx_manual` | commodities.library | 2 | `m68kemu_math.c` |
 | `wb_tab` | workbench.library | 15 | `m68kemu_math.c` |
@@ -771,7 +772,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 | `boopsi_tab` | "boopsi" pseudo-library | 1 | `m68kemu_boopsi.c` |
 | `clib_plain`, `clib_layout`, `clib_nodes`, `clib_listbrowser` | class libraries | 1, 3, 5, 6 | `m68kemu_boopsi.c` |
 
-The library tables together hold 405 entries.
+The library tables together hold 443 entries.
 
 ### Handling Families
 
@@ -981,6 +982,54 @@ ownership explicitly and `FreeMenus()` detaches any window still carrying the
 strip with `ClearMenuStrip()` before freeing the native menus; `GT_GetIMsg`,
 `GT_ReplyIMsg`, `GT_FilterIMsg`,
 `GT_PostFilterIMsg`; `GetVisualInfoA`/`FreeVisualInfo` return handles.
+
+**iffparse.library** (`m68kemu_thunks.c`): `AllocIFF()` creates a 12-byte
+`IFFHandle` in guest memory. `InitIFFasDOS()` and `InitIFFasClip()` select
+which kind of live handle `OpenIFF()` accepts in `iff_Stream`. The bridge
+preserves the opened stream through internal buffering and writes back
+`iff_Depth` and `iff_Flags`. Before opening a DOS stream the program may
+change `IFFF_FSEEK` and `IFFF_RSEEK`. The `OpenIFF()` argument selects read
+or write mode, and the library owns the remaining flag bits. The four chunk
+I/O calls check the full guest buffer, including the low-memory write guard
+on reads. `IDtoStr()` checks its five-byte output span and returns its guest
+address. The single-chunk registrations require a bridge `IFFHandle`.
+`PropChunks`, `StopChunks`, and `CollectionChunks` copy big-endian `(type, id)`
+longs to a native array, return zero for non-positive counts, and refuse
+out-of-bounds arrays with `IFFERR_NOMEM`.
+
+`CurrentChunk`, `ParentChunk`, `FindPropContext`, `FindProp`, and
+`FindCollection` return guest copies tied to the owning `IFFHandle`. Parser
+and chunk I/O calls refresh held `ContextNode` copies. Parsing and popping
+drop copies whose native records are no longer found. Close, free, and
+teardown release the remaining copies. `AllocLocalItem()` gives custom items
+guest data via `LocalItemData()`. Stores accept unlinked bridge items with
+custom identifiers and, for `StoreItemInContext()`, a live context of the
+same `IFFHandle`. The bridge purge hook releases stored items and their
+copies. Native parser items and custom guest hooks are private to their
+respective sides of the bridge. `InitIFF()` installs no stream hook,
+`EntryHandler` and `ExitHandler` return `IFFERR_NOHOOK`, and
+`SetLocalItemPurge()` leaves the bridge's purge hook in place.
+
+A FileHandle from `Open()` counts as live while its record in `ctx->files`
+has the token it had at `OpenIFF()`. Any other stream counts as live while
+its handle slot holds the same native stream and has not been released
+since: every release of a slot (`m68k_bptr_drop()` and the lock releases in
+`m68kemu_runtime.c`) counts in `ctx->handle_releases[]`. When the program closed the stream before
+`CloseIFF()`, the bridge puts its own stream hook in with
+`InitIFF(iff, 0, hook)`; that hook answers every command with success, so
+native `CloseIFF()` pops the contexts (and purges their items) without
+touching the closed stream. The stream's own hook and the program's flag
+bits go back afterwards, and the handle opens again on a new stream. The
+limit: while the library buffers a chunk of unknown size (a DOS stream
+without `IFFF_RSEEK`), the pop that ends the chunk writes the buffer to
+the stream and no library call drops it, so then the contexts stay and the
+handle refuses every call but `FreeIFF()`.
+
+At context teardown `m68k_iffparse_cleanup()` calls `CloseIFF()` on a live
+stream and closes a dead one the same way as above. It frees all remaining
+guest `IFFHandle` copies and their native handles, then closes leaked
+clipboard handles. `CloseClipboard()` takes only a handle from
+`OpenClipboard()`.
 
 **utility.library**: the tag item functions (`FindTagItem` .. `FilterTagItems`,
 12 functions in `m68kemu_tags.c`) work directly on tag lists in the program's

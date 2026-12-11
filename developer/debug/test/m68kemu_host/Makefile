@@ -456,6 +456,18 @@ test-datatypes-rdt1-sanitize:
 
 .PHONY: test-datatypes-rdt1 test-datatypes-rdt1-sanitize
 
+# iffparse.library for a 68k program: the IFFHandle and its stream. Plain and sanitizer runs both in test.
+IFFPARSE_PROGRAM_ARGS ?=
+test: test-iffparse-program test-iffparse-program-sanitize
+
+test-iffparse-program:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_iffparse_program.py" --cc "$(CC)" $(IFFPARSE_PROGRAM_ARGS)
+
+test-iffparse-program-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_iffparse_program.py" --cc "$(CC)" --sanitize $(IFFPARSE_PROGRAM_ARGS)
+
+.PHONY: test-iffparse-program test-iffparse-program-sanitize
+
 PREFERENCES_FIELDS_ARGS ?=
 test: test-preferences-fields test-preferences-fields-sanitize
 

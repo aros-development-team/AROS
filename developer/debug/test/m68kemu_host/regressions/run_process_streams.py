@@ -153,7 +153,7 @@ def prepare(source, output):
     has_helper = bool(re.search(r'^void m68k_process_streams\(', shadow_source, re.M))
     has_selected = bool(re.search(r'^void m68k_process_stream_selected\(', shadow_source, re.M))
     runtime_text = runtime.read_text()
-    handles = ['m68k_bptr_out', 'm68k_bptr_in', 'm68k_bptr_drop']
+    handles = ['m68k_bptr_out', 'm68k_bptr_in', 'handle_slot_release', 'm68k_bptr_drop']
     if 'BPTR m68k_fh_in(' in runtime_text:
         handles += ['fh_refused_line', 'm68k_fh_in']
     if 'ULONG m68k_fh_stream(' in runtime_text:
