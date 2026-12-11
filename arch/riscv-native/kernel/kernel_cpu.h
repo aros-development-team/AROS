@@ -72,6 +72,16 @@
         : "+r"(__sc_a0), "+r"(__sc_a1) : [swi_no] "I" (n) : "a7", "memory"); \
     } while (0)
 
+/*
+ * Has this core FPU state to switch? A build whose ABI has F assumes so;
+ * a build without F asks the core once at boot (kernel_cpu.c).
+ */
+#ifdef __riscv_flen
+#define krnRVHasFPU()   1
+#else
+int krnRVHasFPU(void);
+#endif
+
 /* Where the trap handler finds them (rom/kernel/kernel_intr.c) */
 #define KRNSYSCALL_ARG1(regs)   ((regs)->a0)
 #define KRNSYSCALL_ARG2(regs)   ((regs)->a1)
