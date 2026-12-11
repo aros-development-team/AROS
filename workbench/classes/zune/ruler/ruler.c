@@ -247,11 +247,25 @@ static void Ruler_Redraw(Object *obj, const struct Ruler_DATA *data)
 }
 
 /*
- * Record whether a primary-button drag is in progress. Event-handler
- * registration remains unchanged during event delivery.
+ * Subscribe to motion and window deactivation only during a primary-button
+ * drag. Re-register the same node so Window recomputes its event mask.
+ * Window preserves the node's position by priority and address. The caller
+ * owns the node and must keep it alive throughout synchronous delivery.
+ * With no registered handler, update only the stored mask and drag state.
  */
-static void Ruler_Listen(struct Ruler_DATA *data, BOOL drag)
+static void Ruler_Listen(Object *obj, struct Ruler_DATA *data, BOOL drag)
 {
+    ULONG events = IDCMP_MOUSEBUTTONS;
+    if (drag)
+        events |= IDCMP_MOUSEMOVE | IDCMP_INACTIVEWINDOW;
+    if (data->ehn.ehn_Events != events)
+    {
+        if (data->handlerAdded)
+            DoMethod(_win(obj), MUIM_Window_RemEventHandler, (IPTR)&data->ehn);
+        data->ehn.ehn_Events = events;
+        if (data->handlerAdded)
+            DoMethod(_win(obj), MUIM_Window_AddEventHandler, (IPTR)&data->ehn);
+    }
     data->dragging = drag;
 }
 
@@ -279,7 +293,7 @@ IPTR Ruler__OM_NEW(Class *cl, Object *obj, struct opSet *msg)
     data->view.Scale = MUIV_Ruler_One;
     data->view.Major = 10 * MUIV_Ruler_One;
     data->view.Minor = MUIV_Ruler_One;
-    data->ehn.ehn_Events = IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE;
+    data->ehn.ehn_Events = IDCMP_MOUSEBUTTONS;
     data->ehn.ehn_Object = obj;
     data->ehn.ehn_Class = cl;
     return (IPTR)obj;
@@ -298,14 +312,15 @@ IPTR Ruler__OM_DISPOSE(Class *cl, Object *obj, Msg msg)
 }
 
 /*
- * Cancel an active drag when the object is disabled, then forward the
- * original attribute message to the superclass.
+ * Cancel an active drag when the object is disabled directly or by a
+ * parent group, then forward the original message to the superclass.
  */
 IPTR Ruler__OM_SET(Class *cl, Object *obj, struct opSet *msg)
 {
     struct Ruler_DATA *data = INST_DATA(cl, obj);
-    if (GetTagData(MUIA_Disabled, FALSE, msg->ops_AttrList))
-        Ruler_Listen(data, FALSE);
+    if (GetTagData(MUIA_Disabled, FALSE, msg->ops_AttrList) ||
+        GetTagData(MUIA_NestedDisabled, FALSE, msg->ops_AttrList))
+        Ruler_Listen(obj, data, FALSE);
     return DoSuperMethodA(cl, obj, (Msg)msg);
 }
 
@@ -374,7 +389,8 @@ IPTR Ruler__MUIM_AskMinMax(Class *cl, Object *obj, struct MUIP_AskMinMax *msg)
 
 /*
  * Set up the Area before registering its instance-owned mouse event
- * handler with the containing window. Registration lasts until Cleanup.
+ * handler with the containing window. Start with button events only;
+ * motion and deactivation are subscribed for the duration of a drag.
  */
 IPTR Ruler__MUIM_Setup(Class *cl, Object *obj, struct MUIP_Setup *msg)
 {
@@ -397,7 +413,7 @@ IPTR Ruler__MUIM_Cleanup(Class *cl, Object *obj, struct MUIP_Cleanup *msg)
     if (data->handlerAdded)
         DoMethod(_win(obj), MUIM_Window_RemEventHandler, (IPTR)&data->ehn);
     data->handlerAdded = FALSE;
-    Ruler_Listen(data, FALSE);
+    Ruler_Listen(obj, data, FALSE);
     return DoSuperMethodA(cl, obj, (Msg)msg);
 }
 
@@ -420,7 +436,7 @@ IPTR Ruler__MUIM_Hide(Class *cl, Object *obj, Msg msg)
 {
     struct Ruler_DATA *data = INST_DATA(cl, obj);
     data->shown = FALSE;
-    Ruler_Listen(data, FALSE);
+    Ruler_Listen(obj, data, FALSE);
     return DoSuperMethodA(cl, obj, msg);
 }
 
@@ -636,7 +652,8 @@ IPTR Ruler__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
 /*
  * Handle primary-button presses and drags in application coordinates.
  * Clamp drag offsets to the visible axis and notify through the
- * superclass without modifying the application-owned cursor.
+ * superclass without modifying the application-owned cursor. End motion
+ * delivery on release, loss of the button qualifier or window deactivation.
  */
 IPTR Ruler__MUIM_HandleEvent(Class *cl, Object *obj, struct MUIP_HandleEvent *msg)
 {
@@ -648,15 +665,20 @@ IPTR Ruler__MUIM_HandleEvent(Class *cl, Object *obj, struct MUIP_HandleEvent *ms
     IPTR disabled = FALSE;
     if (!data->shown || !imsg)
         return 0;
+    if (imsg->Class == IDCMP_INACTIVEWINDOW)
+    {
+        Ruler_Listen(obj, data, FALSE);
+        return 0;
+    }
     GetAttr(MUIA_Disabled, obj, &disabled);
     if (disabled)
     {
-        Ruler_Listen(data, FALSE);
+        Ruler_Listen(obj, data, FALSE);
         return 0;
     }
     if (imsg->Class == IDCMP_MOUSEBUTTONS && imsg->Code == SELECTUP && data->dragging)
     {
-        Ruler_Listen(data, FALSE);
+        Ruler_Listen(obj, data, FALSE);
         return MUI_EventHandlerRC_Eat;
     }
     press = imsg->Class == IDCMP_MOUSEBUTTONS && imsg->Code == SELECTDOWN;
@@ -664,7 +686,7 @@ IPTR Ruler__MUIM_HandleEvent(Class *cl, Object *obj, struct MUIP_HandleEvent *ms
         return 0;
     if (!press && !(imsg->Qualifier & IEQUALIFIER_LEFTBUTTON))
     {
-        Ruler_Listen(data, FALSE);
+        Ruler_Listen(obj, data, FALSE);
         return 0;
     }
     x = imsg->MouseX - _mleft(obj);
@@ -674,7 +696,7 @@ IPTR Ruler__MUIM_HandleEvent(Class *cl, Object *obj, struct MUIP_HandleEvent *ms
     if (w <= 0 || h <= 0 || (press && (x < 0 || x >= w || y < 0 || y >= h)))
         return 0;
     if (press)
-        Ruler_Listen(data, TRUE);
+        Ruler_Listen(obj, data, TRUE);
     p = data->horiz ? x : y;
     length = data->horiz ? w : h;
     if (p < 0) p = 0;
