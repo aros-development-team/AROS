@@ -929,6 +929,7 @@ static void wpa_driver_sana2_deinit(void *priv)
 	if (drv->event_request != NULL) {
 		AbortIO((APTR)drv->event_request);
 		WaitIO((APTR)drv->event_request);
+		FreeVec(drv->event_request);
 	}
 
 	if (drv->scan_request != NULL) {
