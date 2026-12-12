@@ -56,6 +56,9 @@ static void canary_task(struct ExecBase *SysBase)
         krnP4PutStr("[wdt] canary of hart ");
         krnP4PutDec((uint32_t)hart);
         krnP4PutStr(" could not open timer.device; this hart has the tick only\n");
+#ifdef P4_FLASH_LAYOUT_AB
+        krnP4ABFail("A/B watchdog canary could not open timer.device");
+#endif
         if (tr)
             DeleteIORequest((struct IORequest *)tr);
         if (port)
@@ -73,6 +76,9 @@ static void canary_task(struct ExecBase *SysBase)
             krnP4PutStr("[timer] request failed on hart ");
             krnP4PutDec((uint32_t)hart);
             krnP4PutStr("\n");
+#ifdef P4_FLASH_LAYOUT_AB
+            krnP4ABFail("A/B watchdog canary timer request failed");
+#endif
             break;
         }
         if (krnWdtCanaryBeat((unsigned int)hart) && hart == 0 && !reported)
@@ -82,6 +88,10 @@ static void canary_task(struct ExecBase *SysBase)
             krnP4PutStr("[timer] VBlank requests completed on both harts\n");
             reported = TRUE;
         }
+#ifdef P4_FLASH_LAYOUT_AB
+        if (hart == 0 && reported)
+            (void)krnP4ABConfirm();
+#endif
     }
     CloseDevice((struct IORequest *)tr);
     DeleteIORequest((struct IORequest *)tr);
@@ -118,11 +128,21 @@ AROS_UFH3(static APTR, canary_init,
     ULONG online;
 
     if (!krnWdtArmed())
+    {
+#ifdef P4_FLASH_LAYOUT_AB
+        krnP4ABFail("A/B watchdog canaries require the main watchdog");
+#endif
         return NULL;
+    }
 
     KernelBase = OpenResource("kernel.resource");
     if (!KernelBase)
+    {
+#ifdef P4_FLASH_LAYOUT_AB
+        krnP4ABFail("A/B watchdog canaries could not open kernel.resource");
+#endif
         return NULL;
+    }
 
     online = __atomic_load_n(&__p4_harts_online, __ATOMIC_ACQUIRE);
     for (hart = 0; hart < 2; hart++)
@@ -134,6 +154,9 @@ AROS_UFH3(static APTR, canary_init,
             krnP4PutStr("[wdt] canary of hart ");
             krnP4PutDec(hart);
             krnP4PutStr(" not created\n");
+#ifdef P4_FLASH_LAYOUT_AB
+            krnP4ABFail("A/B watchdog canary task could not be created");
+#endif
         }
     }
     return NULL;

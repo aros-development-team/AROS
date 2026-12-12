@@ -12,6 +12,8 @@
 #include "hardware.h"
 #include "kernel_intern.h"
 
+/* The partition table may describe the whole chip; only the BSP itself
+   must lie inside the early read window (P4_BOOT_FLASH_LIMIT). */
 #define FLASH_SIZE          (P4_BOARD_FLASH_MIB * 1024UL * 1024)
 #define PARTITION_ENCRYPTED (1UL << 0)
 #define PARTITION_OFFSET    0x8000UL
@@ -119,7 +121,7 @@ static int flash_boot_copy(unsigned long offset, void *target, unsigned long siz
     uint32_t flags;
     unsigned char *dest = target;
 
-    if (!target || offset >= FLASH_SIZE || size > FLASH_SIZE - offset ||
+    if (!target || offset >= P4_BOOT_FLASH_LIMIT || size > P4_BOOT_FLASH_LIMIT - offset ||
         (__atomic_load_n(&__p4_harts_online, __ATOMIC_ACQUIRE) & ~1UL))
         return 0;
     flags = read_entry(0);
@@ -225,6 +227,11 @@ int krnP4BSPPartition(unsigned long *offset, unsigned long *size)
             if (found || start < PARTITION_OFFSET + 0x1000 ||
                 (start & 0xfff) || (bytes & 0xfff))
                 return -1;
+            if (start >= P4_BOOT_FLASH_LIMIT || bytes > P4_BOOT_FLASH_LIMIT - start)
+            {
+                krnP4PutStr("[bsp] BSP partition lies beyond the early flash window\n");
+                return -1;
+            }
             if (read_le32(entry + 28) & PARTITION_ENCRYPTED)
             {
                 krnP4PutStr("[bsp] Encrypted BSP partitions are unsupported\n");
@@ -237,3 +244,92 @@ int krnP4BSPPartition(unsigned long *offset, unsigned long *size)
     }
     return -1;
 }
+
+#ifdef P4_FLASH_LAYOUT_AB
+#include "flash_ab_layout.h"
+
+#define OTA_RECORD_SIZE 32UL
+#define ROM_FLASH_ERASE 0x4fc0014cUL
+#define ROM_FLASH_WRITE 0x4fc00154UL
+#define ROM_FLASH_READ  0x4fc00158UL
+#define FLASH_MMU_PAGE  0x7ffU
+
+static P4_SRAMDATA unsigned long ota_stack[768] __attribute__((aligned(16)));
+static P4_SRAMDATA uint32_t ota_before[OTA_RECORD_SIZE / 4];
+static P4_SRAMDATA uint32_t ota_after[OTA_RECORD_SIZE / 4];
+
+int krnP4CallOnStack(int (*function)(unsigned long), unsigned long arg, void *top);
+
+unsigned long krnP4RunningFlashOffset(void)
+{
+    uint32_t entry = read_entry(0);
+
+    if (!(entry & FLASH_MMU_VALID) || (entry & FLASH_MMU_SENSITIVE))
+        return ~0UL;
+    return (entry & FLASH_MMU_PAGE) * FLASH_PAGE_SIZE;
+}
+
+static P4_SRAMCODE int ota_write(unsigned long address)
+{
+    int (*flash_read)(uint32_t, uint32_t *, int32_t) = (void *)ROM_FLASH_READ;
+    int (*flash_write)(uint32_t, const uint32_t *, int32_t) = (void *)ROM_FLASH_WRITE;
+    int (*flash_erase)(uint32_t) = (void *)ROM_FLASH_ERASE;
+    uint32_t check[OTA_RECORD_SIZE / 4];
+    unsigned long predictor;
+    uint32_t autoload;
+    int result = P4_OTA_RETRY;
+
+    asm volatile("csrr %0, %1" : "=r"(predictor) : "i"(MHCR) : "memory");
+    asm volatile("csrc %0, %1" :: "i"(MHCR), "r"(PREDICTORS) : "memory");
+    ((int (*)(uint32_t))ROM_WRITEBACK_ALL)(L1_DATA);
+    ((int (*)(uint32_t))ROM_WRITEBACK_ALL)(L1_DATA);
+    autoload = ((uint32_t (*)(void))ROM_SUSPEND_L2)();
+
+    if (flash_read(address, check, OTA_RECORD_SIZE) == 0)
+    {
+        unsigned int i;
+
+        for (i = 0; i < OTA_RECORD_SIZE / 4 && check[i] == ota_before[i]; i++)
+            ;
+        if (i == OTA_RECORD_SIZE / 4)
+        {
+            result = P4_OTA_FAILED;
+            if (flash_erase(address / P4_AB_OTADATA_SECTOR) == 0 &&
+                flash_write(address, ota_after, OTA_RECORD_SIZE) == 0 &&
+                flash_read(address, check, OTA_RECORD_SIZE) == 0)
+            {
+                for (i = 0; i < OTA_RECORD_SIZE / 4 && check[i] == ota_after[i]; i++)
+                    ;
+                if (i == OTA_RECORD_SIZE / 4)
+                    result = P4_OTA_CONFIRMED;
+            }
+        }
+    }
+
+    ((void (*)(uint32_t))ROM_RESUME_L2)(autoload & 1);
+    asm volatile("csrs %0, %1" :: "i"(MHCR), "r"(predictor & PREDICTORS) : "memory");
+    return result;
+}
+
+int krnP4ConfirmOtaRecord(unsigned long address, const void *before, const void *after)
+{
+    unsigned long irq;
+    int result = P4_OTA_RETRY;
+
+    if ((address != P4_AB_OTADATA_OFFSET && address != P4_AB_OTADATA_OFFSET + P4_AB_OTADATA_SECTOR) ||
+        krnP4RunningFlashOffset() == ~0UL)
+        return P4_OTA_RETRY;
+    irq = p4_irq_mask();
+    if (krnP4ParkPeer())
+    {
+        memcpy(ota_before, before, sizeof(ota_before));
+        memcpy(ota_after, after, sizeof(ota_after));
+        if (!krnP4ABFailed() && !krnP4ABExpired(krnTimerCount()))
+            result = krnP4CallOnStack(ota_write, address,
+                                      ota_stack + sizeof(ota_stack) / sizeof(*ota_stack));
+        krnP4ReleasePeer();
+    }
+    p4_irq_unmask(irq);
+    return result;
+}
+#endif

@@ -15,6 +15,9 @@
 
 #include <stdint.h>
 
+/* Upper bound of early flash reads through the scratch MMU mapping. */
+#define P4_BOOT_FLASH_LIMIT (16UL << 20)
+
 #include "../board/board.h"
 
 /*

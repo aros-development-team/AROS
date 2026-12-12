@@ -202,6 +202,10 @@ void krnWdtTick(void)
         }
     }
 
+#ifdef P4_FLASH_LAYOUT_AB
+    if (krnP4ABExpired(now))
+        krnP4ABFail("A/B trial confirmation deadline expired");
+#endif
     if (stuck)
         alive = 0;
 
@@ -231,6 +235,17 @@ void krnWdtStuck(const char *what)
                     "the watchdog resets the board\n");
     }
 }
+
+#ifdef P4_FLASH_LAYOUT_AB
+void krnWdtStop(const char *reason)
+{
+    if (__atomic_exchange_n(&stuck, 1, __ATOMIC_ACQ_REL))
+        return;
+    krnP4PutStr("[ab] ");
+    krnP4PutStr(reason);
+    krnP4PutStr("; waiting for watchdog reset\n");
+}
+#endif
 
 /* For the bring-up report */
 void krnWdtReport(void)

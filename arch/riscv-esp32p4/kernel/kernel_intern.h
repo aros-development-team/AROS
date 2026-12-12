@@ -83,6 +83,27 @@ int krnP4FlashBootCopy(unsigned long offset, void *target, unsigned long size);
 int krnP4BSPSHA256Matches(const void *data, unsigned long size,
                          const unsigned char expected[32]);
 int krnP4BSPPartition(unsigned long *offset, unsigned long *size);
+#ifdef P4_FLASH_LAYOUT_AB
+unsigned long krnP4RunningFlashOffset(void);
+int krnP4ABBoot(void);
+void krnP4ABReady(int bsp_ready);
+int krnP4ABStop(const char *reason);
+void krnP4ABFail(const char *reason);
+int krnP4ABFailed(void);
+int krnP4ABConfirm(void);
+int krnP4ABExpired(uint64_t now);
+int krnP4ParkPeer(void);
+void krnP4ReleasePeer(void);
+enum P4OtaConfirmResult
+{
+    P4_OTA_RETRY,    /* Failed before attempting to erase the record. */
+    P4_OTA_CONFIRMED,
+    P4_OTA_FAILED    /* Erase attempted; only the other sector is trusted. */
+};
+int krnP4ConfirmOtaRecord(unsigned long address, const void *before, const void *after);
+#endif
+int platform_boot_watchdog_armed(void);
+void platform_boot_watchdog_off(void);
 int krnLoadPackage(void *pkg, IPTR size, IPTR memlow, IPTR memhigh,
                    IPTR *lo, IPTR *hi, IPTR *used);
 extern void *__ks_debuginfo;
@@ -116,6 +137,7 @@ void krnWdtArm(void);
 void krnWdtBeat(unsigned int hart);
 BOOL krnWdtCanaryBeat(unsigned int hart);
 void krnWdtStuck(const char *what);
+void krnWdtStop(const char *reason);
 void krnWdtTick(void);
 int  krnWdtArmed(void);
 void krnWdtReport(void);
