@@ -629,7 +629,9 @@ static void t_fpu_profile(void)
 {
     struct Host h;
     struct M68KEngHost hs;
-    struct M68KEngHost *old_host = malloc(M68KENG_V1_SIZE_HOST);
+    /* An older host passes only the version 1 part of the structure. */
+    void *old_host_block = malloc(M68KENG_V1_SIZE_HOST);
+    struct M68KEngHost *old_host = old_host_block;
     struct M68KEngExit old_exit;
     struct M68KEngDomain *d = NULL;
     struct M68KEngCPU *c = NULL;
