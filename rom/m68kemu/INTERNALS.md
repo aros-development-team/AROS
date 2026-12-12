@@ -902,7 +902,15 @@ The library tables together hold 443 entries.
 - Screens and windows: `OpenScreen`/`OpenScreenTagList`/`CloseScreen`,
   `OpenWindow`/`OpenWindowTagList`/`CloseWindow`, `ModifyIDCMP`, `MoveWindow`,
   `SizeWindow`. A program screen opens in the Workbench screen's mode, size and
-  depth (`open_screen()`), gets a 346-byte Screen shadow with registered ViewPort
+  depth (`open_screen()`). The bridge reads `NewScreen.Font` only when the
+  full 32-byte structure fits in program memory. `SA_Font` can override it
+  or supply a font on its own. A zero `SA_Font` selects the fallback.
+  A plain 8-byte `TextAttr` and its nonempty, NUL-terminated name must fit
+  in program memory. The bridge clears `FSF_TAGGED` and tries `OpenFont()`
+  before `OpenDiskFont()`. It requests the font's registered name and holds
+  its reference through the native open, or requests `topaz.font` at size 8
+  if no font opens.
+  The screen gets a 346-byte shadow with registered ViewPort
   and RastPort, an 8-plane `sc_BitMap` with real planes in containment (writes
   are mirrored onto the native screen by `m68k_planar_touch()`), and is noted in
   `IntuitionBase->ActiveScreen/FirstScreen` and `GfxBase->ActiView`. When the

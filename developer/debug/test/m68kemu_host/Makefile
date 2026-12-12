@@ -933,6 +933,18 @@ test-rastport-fields-in-sanitize:
 
 .PHONY: test-rastport-fields-in test-rastport-fields-in-sanitize
 
+# The font a 68k program's OpenScreen asks for.
+OPENSCREEN_REQUEST_ARGS ?=
+test: test-openscreen-request test-openscreen-request-sanitize
+
+test-openscreen-request:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_openscreen_request.py" --cc "$(CC)" $(OPENSCREEN_REQUEST_ARGS)
+
+test-openscreen-request-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_openscreen_request.py" --cc "$(CC)" --sanitize $(OPENSCREEN_REQUEST_ARGS)
+
+.PHONY: test-openscreen-request test-openscreen-request-sanitize
+
 # Focused audio-open-key regression.
 test: test-audio-open-key
 

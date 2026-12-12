@@ -324,6 +324,13 @@ static BOOL bitmap_view(struct M68KEmuContext *ctx, ULONG mbm, struct M68KBitMap
 static void bitmap_native(struct M68KEmuContext *ctx, struct M68KBitMapView *v, struct BitMap *nb) {}
 static void *m68k_bptr_in(struct M68KEmuContext *ctx, ULONG b) { return NULL; }
 
+/* the font a program asks for is not under test here */
+struct TextFont { struct { struct { STRPTR ln_Name; } mn_Node; } tf_Message; };
+static BOOL textattr_in(struct M68KEmuContext *ctx, ULONG m68k_ta, struct TextAttr *ta) { return FALSE; }
+static struct TextFont *OpenFont(struct TextAttr *ta) { return NULL; }
+static struct TextFont *OpenDiskFont(struct TextAttr *ta) { return NULL; }
+static void CloseFont(struct TextFont *tf) {}
+
 #include "screen.inc"
 
 /* ---- the program's side ---- */

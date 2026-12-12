@@ -43,7 +43,7 @@ typedef const char *CONST_STRPTR;
 
 struct BitMap { UBYTE Depth; };
 struct Layer { int unused; };
-struct TextFont { int unused; };
+struct TextFont { struct { struct { STRPTR ln_Name; } mn_Node; } tf_Message; };
 
 struct RastPort
 {
@@ -214,6 +214,15 @@ static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *ctx, ULONG size, ULONG fla
 
 static struct Screen *LockPubScreen(CONST_STRPTR name) { (void)name; return NULL; }
 static void UnlockPubScreen(CONST_STRPTR name, struct Screen *s) { (void)name; (void)s; }
+/* the font a program asks for is not under test here */
+static BOOL textattr_in(struct M68KEmuContext *ctx, ULONG m68k_ta, struct TextAttr *ta)
+{
+    (void)ctx; (void)m68k_ta; (void)ta;
+    return FALSE;
+}
+static struct TextFont *OpenFont(struct TextAttr *ta) { (void)ta; return NULL; }
+static struct TextFont *OpenDiskFont(struct TextAttr *ta) { (void)ta; return NULL; }
+static void CloseFont(struct TextFont *tf) { (void)tf; }
 static ULONG GetVPModeID(struct ViewPort *vp) { (void)vp; return INVALID_ID; }
 static ULONG GetBitMapAttr(struct BitMap *bm, ULONG attr) { (void)bm; (void)attr; return 8; }
 static BOOL CloseScreen(struct Screen *s) { (void)s; return TRUE; }

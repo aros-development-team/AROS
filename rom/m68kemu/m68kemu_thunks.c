@@ -4727,6 +4727,7 @@ struct screen_req
     UWORD type;
     CONST_STRPTR title;
     ULONG bitmap;               /* the program's BitMap to open on, or 0 */
+    ULONG font;                 /* the program's TextAttr, or 0 */
 };
 
 static void newscreen_in(struct M68KEmuContext *ctx, ULONG ns, struct screen_req *r)
@@ -4741,6 +4742,8 @@ static void newscreen_in(struct M68KEmuContext *ctx, ULONG ns, struct screen_req
     r->dpen   = ctx->mem[ns + M68K_NS_DETAILPEN];
     r->bpen   = ctx->mem[ns + M68K_NS_BLOCKPEN];
     r->type   = m68k_read16(ctx, ns + M68K_NS_TYPE);
+    r->font   = m68k_in_mem(ctx, ns, M68K_SIZEOF_NEWSCREEN)
+        ? m68k_read32(ctx, ns + M68K_NS_FONT) : 0;
     r->title  = m68k_title ? (CONST_STRPTR)m68k_to_host(ctx, m68k_title) : NULL;
     r->bitmap = 0;
     if ((r->type & CUSTOMBITMAP) && m68k_in_mem(ctx, ns, M68K_NS_CUSTOMBITMAP + 4))
@@ -4763,7 +4766,7 @@ static IPTR thunk_intuition_OpenScreen(struct M68KEmuContext *ctx, void *cpu)
    override the NewScreen; those carrying 68k data are converted */
 static IPTR thunk_intuition_OpenScreenTagList(struct M68KEmuContext *ctx, void *cpu)
 {
-    struct screen_req r = { 0, 0, 0, 0, 8, 0, 1, CUSTOMSCREEN, NULL, 0 };
+    struct screen_req r = { 0, 0, 0, 0, 8, 0, 1, CUSTOMSCREEN, NULL, 0, 0 };
     struct TagItem t[24];
     APTR owned[4] = { NULL, NULL, NULL, NULL };
     ULONG state = THUNK_A(1), ti, errp = 0, ms;
@@ -4787,6 +4790,7 @@ static IPTR thunk_intuition_OpenScreenTagList(struct M68KEmuContext *ctx, void *
         case SA_BlockPen:  r.bpen = (UBYTE)data; break;
         case SA_Type:      r.type = (UWORD)data; break;
         case SA_Title:     r.title = data ? (CONST_STRPTR)m68k_to_host(ctx, data) : NULL; break;
+        case SA_Font:      r.font = data; break;
         case SA_ErrorCode: errp = data; break;
         case SA_BackFill:
             /* a 68k hook is not supported yet: it becomes the default
@@ -4973,6 +4977,7 @@ static BOOL screen_bitmap_in(struct M68KEmuContext *ctx, ULONG ms, struct Screen
     m68k_screen_bitmap_flush(ctx);
     return TRUE;
 }
+static BOOL textattr_in(struct M68KEmuContext *ctx, ULONG m68k_ta, struct TextAttr *ta);
 
 static ULONG open_screen(struct M68KEmuContext *ctx, const struct screen_req *r, struct TagItem *more)
 {
@@ -5004,22 +5009,34 @@ static ULONG open_screen(struct M68KEmuContext *ctx, const struct screen_req *r,
         }
     }
     static struct TextAttr topaz8 = { (STRPTR)"topaz.font", 8, FS_NORMAL, FPF_ROMFONT | FPF_DESIGNED };
+    /* The program's font when there is one to open, as Intuition opens it
+       again for the screen; else topaz 8 */
+    struct TextAttr pta;
+    struct TextFont *pfont = NULL;
+    if (r->font && textattr_in(ctx, r->font, &pta) && !(pfont = OpenFont(&pta)))
+        pfont = OpenDiskFont(&pta);
+    /* Intuition reopens the font by its registered name while we hold it. */
+    if (pfont)
+        pta.ta_Name = (STRPTR)pfont->tf_Message.mn_Node.ln_Name;
     struct Screen *scr = OpenScreenTags(NULL,
         SA_Left, (IPTR)left, SA_Top, (IPTR)top,
         SA_Width, (IPTR)swidth, SA_Height, (IPTR)sheight,
         SA_Depth, (IPTR)sdepth,
-        SA_Font, (IPTR)&topaz8,
+        SA_Font, (IPTR)(pfont ? &pta : &topaz8),
         SA_DetailPen, (IPTR)dpen, SA_BlockPen, (IPTR)bpen,
         SA_Title, (IPTR)title,
         SA_Type, (IPTR)(type & 0x000F),
         SA_ShowTitle, TRUE,
         (modeid != (ULONG)INVALID_ID) ? SA_DisplayID : TAG_IGNORE, (IPTR)modeid,
         more ? TAG_MORE : TAG_DONE, (IPTR)more);
+    BOOL own_font = pfont != NULL;
+    if (pfont)
+        CloseFont(pfont);
 
     if (ctx->trace_calls)
-        bug("[m68kemu] OpenScreen %dx%dx%d requested -> mode %08lx, screen %p %dx%d\n",
+        bug("[m68kemu] OpenScreen %dx%dx%d requested -> mode %08lx, screen %p %dx%d, %s font\n",
             (int)width, (int)height, (int)depth, (unsigned long)modeid, scr,
-            scr ? (int)scr->Width : 0, scr ? (int)scr->Height : 0);
+            scr ? (int)scr->Width : 0, scr ? (int)scr->Height : 0, own_font ? "its own" : "topaz 8");
     if (!scr) return 0;
 
     /* Paint the whole screen once: the display driver pushes damaged regions

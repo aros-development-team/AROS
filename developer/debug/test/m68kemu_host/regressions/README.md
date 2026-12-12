@@ -2659,3 +2659,19 @@ successful close, preservation of the program's planes on close,
 coexistence with an ordinary screen without tracing that screen as a
 bitmap request, and release of the older copy when a second custom
 screen takes over.
+
+## OpenScreen() / OpenScreenTagList() font request
+
+```sh
+make -C developer/debug/test/m68kemu_host test-openscreen-request
+make -C developer/debug/test/m68kemu_host test-openscreen-request-sanitize
+```
+
+Both targets are part of `test`; `OPENSCREEN_REQUEST_ARGS` passes runner options
+such as `--source-root PATH`. The fixture extracts `newscreen_in()`,
+`open_screen()`, `textattr_in()`, and the `OpenScreen`/`OpenScreenTagList`
+thunks. It checks memory and disk fonts, including a path whose file part
+differs from the registered name, and release after a successful or failed
+native open. It also checks a name outside program memory, fallback to
+`topaz.font` 8, and a `NewScreen` at the end of program memory with either
+the full span or one byte missing. A tag-only request can supply `SA_Font`.
