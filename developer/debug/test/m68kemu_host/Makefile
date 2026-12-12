@@ -1442,3 +1442,15 @@ test-newfontcontents-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_newfontcontents.py" --cc "$(CC)" --sanitize $(NEWFONTCONTENTS_ARGS)
 
 .PHONY: test-newfontcontents test-newfontcontents-sanitize
+
+# Intuition SetEditHook must not install a 68k program's hook in the native input task.
+SETEDITHOOK_ARGS ?=
+test: test-setedithook test-setedithook-sanitize
+
+test-setedithook:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_setedithook.py" --cc "$(CC)" $(SETEDITHOOK_ARGS)
+
+test-setedithook-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_setedithook.py" --cc "$(CC)" --sanitize $(SETEDITHOOK_ARGS)
+
+.PHONY: test-setedithook test-setedithook-sanitize
