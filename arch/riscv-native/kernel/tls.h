@@ -3,13 +3,14 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    Per-hart data for native (supervisor-mode) RISC-V targets.
+    Per-hart data for native RISC-V targets.
 
     The pointer lives in the tp register. Every task and every trap runs
-    in S-mode, tp is not part of a task context (see traps.S), and the
-    toolchains never use it for thread-local storage (gcc is configured
-    --disable-tls and uses emutls; the Rust target has no native thread
-    locals), so it keeps its value across task switches.
+    in the kernel's privilege mode, tp is not part of a task context
+    (see traps.S), and the toolchains never use it for thread-local
+    storage (gcc is configured --disable-tls and uses emutls; the Rust
+    target has no native thread locals), so it keeps its value across
+    task switches.
 
     Only SMP builds load tp. Uniprocessor builds keep the per-CPU state
     in ExecBase, exactly as before (see exec_platform.h).
@@ -17,10 +18,19 @@
 
 /* traps.S and startup.S reach these without a C compiler; kept in step
    with the structure by static assertions in kernel_riscv.c */
+#if __riscv_xlen == 64
 #define TLS_THISTASK_OFFSET     16
 #define TLS_TRAPDEPTH_OFFSET    40
 #define TLS_HARTID_OFFSET       48
 #define TLS_STACKTOP_OFFSET     56
+#elif __riscv_xlen == 32
+#define TLS_THISTASK_OFFSET     8
+#define TLS_TRAPDEPTH_OFFSET    28
+#define TLS_HARTID_OFFSET       32      /* UQUAD, 8-aligned under ILP32 too */
+#define TLS_STACKTOP_OFFSET     40
+#else
+#error "riscv-native tls.h: no tls_t offsets for this __riscv_xlen"
+#endif
 
 /* The boot hart's trap stack (secondaries trap on their start-up stack) */
 #define RISCV_BOOT_TRAPSTACKSIZE    65536
@@ -33,7 +43,7 @@
 /*
  * Build-time switch for the SMP lock-up watchdog: the per-hart trail
  * below, KrnSpinLock()'s wait record and the watcher on the last CPU
- * (riscv64-opensbi kernel_watchdog.c).
+ * (riscv64-sbi kernel_watchdog.c).
  */
 #if defined(__AROSEXEC_SMP__)
 //#define RISCV_KRNWATCHDOG
@@ -66,7 +76,7 @@ typedef struct tls
     UQUAD               WdTicks;        /* Timer interrupts taken               */
     UQUAD               WdTime;         /* rdtime at the last one               */
     UQUAD               WdPC[8];        /* Interrupted pc, last 8 ticks         */
-    UQUAD               WdRA;           /* ... and ra, sp, sstatus at the last  */
+    UQUAD               WdRA;           /* ... and ra, sp, status at the last   */
     UQUAD               WdSP;
     UQUAD               WdSR;
     struct Task         *WdTask;        /* Task it interrupted (NULL: asleep in
@@ -80,6 +90,8 @@ typedef struct tls
 #define TLSSF_Quantum   (1 << 0)
 #define TLSSF_Switch    (1 << 1)
 #define TLSSF_Dispatch  (1 << 2)
+#define TLSSF_Park      (1 << 3)        /* Wait() asks the next switch to park the task */
+#define TLSSF_Evict     (1 << 4)        /* the task this CPU ran last was evicted and may be freed */
 
 #define TLS_OFFSET(name) ((char *)&(((tls_t *)0)->name)-(char *)0)
 

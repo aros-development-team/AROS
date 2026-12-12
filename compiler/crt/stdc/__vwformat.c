@@ -23,7 +23,8 @@
 #define FULL_SPECIFIERS
 #endif
 
-const wchar_t *const __stdc_wchar_decimalpoint = L".";
+#include "__stdc_intbase.h"
+#include "__locale.h"
 
 /* support macros for FMTPRINTF */
 #define FMTPRINTF_TYPE          wchar_t
@@ -34,7 +35,8 @@ const wchar_t *const __stdc_wchar_decimalpoint = L".";
 #endif
 #define FMTPRINTF_STR(str)      L ## str
 #define FMTPRINTF_STRLEN(str)   wcslen(str)
-#define FMTPRINTF_DECIMALPOINT  __stdc_wchar_decimalpoint
+/* The decimal point of the current LC_NUMERIC (one character) */
+#define FMTPRINTF_DECIMALPOINT  ((const wchar_t[]){ (wchar_t)__stdc_decimalpoint()[0] })
 #define FMTPRINTF_ISDIGIT(c)    iswdigit(c)
 #define FMTPRINTF_TOLOWER(c)    towlower(c)
 #define FMTPRINTF_OUT(c,ctx)  do                            \
@@ -99,5 +101,5 @@ const wchar_t *const __stdc_wchar_decimalpoint = L".";
 ******************************************************************************/
 {
 #include "fmtprintf.c"
-  return outcount;
+    return outcount;
 }

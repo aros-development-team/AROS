@@ -15,7 +15,7 @@
 #include "netpeditor.h"
 #include "prefsdata.h"
 
-#define VERSION "$VER: Network 1.25 (21.02.2026) AROS Dev Team"
+#define VERSION "$VER: Network 1.27 (07.12.2026) AROS Dev Team"
 
 struct NetPrefsBase;
 extern struct NetPrefsBase *NetPrefs_Bootstrap(void);

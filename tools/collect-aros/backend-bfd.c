@@ -127,8 +127,7 @@ static void collect_extrasymbol(asymbol *sym, setnode **liblist_ptr)
              * If the selected libraries didnt provide the symbol,
              * link in the aros static-cxx-cxa-pure-virtual implementation
              */
-        extraobj = xmalloc(strlen(OBJLIBDIR)+strlen(AROSOBJ_CXXPUREVIRT)+2);
-        sprintf(extraobj, "%s/%s", OBJLIBDIR, AROSOBJ_CXXPUREVIRT);
+        extraobj = objlib_path(AROSOBJ_CXXPUREVIRT);
     }
     else if ((strncmp(sym->name, "pthread_", 8) == 0) &&
         bfd_is_und_section(sym->section))
@@ -141,8 +140,7 @@ static void collect_extrasymbol(asymbol *sym, setnode **liblist_ptr)
              * are left undefined. Supply the libpthread archive from the lib/
              * dir so ld can pull the required members on demand.
              */
-        extraobj = xmalloc(strlen(OBJLIBDIR)+strlen(AROSLIB_PTHREAD)+2);
-        sprintf(extraobj, "%s/%s", OBJLIBDIR, AROSLIB_PTHREAD);
+        extraobj = objlib_path(AROSLIB_PTHREAD);
     }
     else
         return;
@@ -318,6 +316,61 @@ int has_undefined_symbols(const char *file)
         }
     }
 
+    bfd_close(abfd);
+
+    return result;
+}
+
+int has_library_references(const char *file)
+{
+    bfd_byte *cur, *minisyms;
+    asymbol *store;
+    long symcount;
+    unsigned int size;
+    int result = 0;
+    bfd *abfd;
+
+    if
+    (
+        (abfd = bfd_openr(file, "default")) == NULL ||
+        !bfd_check_format(abfd, bfd_object)
+    )
+    {
+        bfd_fatal(file);
+    }
+
+    symcount = bfd_read_minisymbols(abfd, FALSE, (void **)&minisyms, &size);
+    if (symcount < 0)
+        bfd_fatal (bfd_get_filename (abfd));
+
+    if (symcount == 0)
+    {
+        bfd_close(abfd);
+        return 0;
+    }
+
+    store = bfd_make_empty_symbol(abfd);
+    if (store == NULL)
+        bfd_fatal(bfd_get_filename(abfd));
+
+    for (cur = minisyms; cur < (minisyms + (symcount * size)); cur += size)
+    {
+        asymbol *sym;
+
+        sym = bfd_minisymbol_to_symbol(abfd, FALSE, (const void *)cur, store);
+        if (sym == NULL)
+            bfd_fatal(bfd_get_filename (abfd));
+
+        if (bfd_is_und_section (sym->section)
+            && !(sym->flags & BSF_WEAK)
+            && !ldscript_defines(sym->name))
+        {
+            result = 1;
+            break;
+        }
+    }
+
+    free(minisyms);
     bfd_close(abfd);
 
     return result;

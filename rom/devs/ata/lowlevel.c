@@ -254,15 +254,16 @@ static void ata_IRQPIORead(struct ata_Unit *unit, UBYTE status)
 
 static void ata_PIOWriteBlk(struct ata_Unit *unit)
 {
-    Unit_OutS(unit, unit->au_cmd_data, unit->au_cmd_length);
+    APTR data = unit->au_cmd_data;
+    ULONG length = unit->au_cmd_length;
 
-    /*
-     * Adjust data pointer and counter
-     */
-    unit->au_cmd_data += unit->au_cmd_length;
-    unit->au_cmd_total -= unit->au_cmd_length;
+    /* Adjust data pointer and counter first: the device may interrupt right after the last word */
+    unit->au_cmd_data += length;
+    unit->au_cmd_total -= length;
     if (unit->au_cmd_length > unit->au_cmd_total)
         unit->au_cmd_length = unit->au_cmd_total;
+
+    Unit_OutS(unit, data, length);
 }
 
 static void ata_IRQPIOWrite(struct ata_Unit *unit, UBYTE status)
@@ -1175,8 +1176,14 @@ static BYTE ata_exec_blk(struct ata_Unit *unit, ata_CommandBlock *blk)
         DATA(bug("[ATA%02ld] ata_exec_blk: attempt to do DMA transfer outside 32bit address space\n", unit->au_UnitNum));
         DATA(bug("[ATA%02ld] ata_exec_blk: ptr %p, length %d, %s\n", unit->au_UnitNum, blk->buffer, count << unit->au_SectorShift, blk->method == CM_DMARead ? "DMARead" : "DMAWrite"));
 
+        APTR pool = unit->au_Bus->ab_BounceBufferPool;
+        if (!pool)
+            return TDERR_NoMem;
+
         bounce_buffer_length = count << unit->au_SectorShift;
-        bounce_buffer = AllocPooled(unit->au_Bus->ab_BounceBufferPool, bounce_buffer_length);
+        bounce_buffer = AllocPooled(pool, bounce_buffer_length);
+        if (!bounce_buffer)
+            return TDERR_NoMem;
         blk->buffer = bounce_buffer;
     }
 
@@ -1199,7 +1206,7 @@ static BYTE ata_exec_blk(struct ata_Unit *unit, ata_CommandBlock *blk)
         DATA(bug("[ATA%02ld] ata_exec_blk: ata_exec_cmd returned %lx\n", unit->au_UnitNum, err));
         if (bounce_buffer)
         {
-            if (blk->method == CM_DMARead)
+            if (!err && blk->method == CM_DMARead)
             {
                 DATA(bug("[ATA%02ld] Copy %d bytes from bounce buffer %p to destination %p\n", unit->au_UnitNum, blk->length, bounce_buffer, buffer));
                 CopyMemQuick(bounce_buffer, buffer, part << unit->au_SectorShift);
@@ -1827,7 +1834,7 @@ static BYTE ata_Identify(struct ata_Unit *unit)
     supportLBA48 = supportLBA && (unit->au_Drive->id_Commands5 & (1 << 10)) != 0;
 
     unit->au_Capacity = unit->au_Drive->id_LBASectors;
-    if (supportLBA48)
+    if (supportLBA48 && unit->au_Drive->id_LBA48Sectors)
         unit->au_Capacity48 = unit->au_Drive->id_LBA48Sectors;
     else
         unit->au_Capacity48 = unit->au_Capacity;
@@ -2104,6 +2111,32 @@ static BYTE ata_WriteDMA64(struct ata_Unit *unit, UQUAD block,
 /*
  * ata miscellaneous commands
  */
+BYTE ata_FlushCache(struct ata_Unit *unit)
+{
+    ata_CommandBlock acb = {0};
+    UWORD commands = unit->au_Drive->id_Commands2;
+
+    /* Read-only packet media keep their existing UPDATE behaviour. */
+    if (unit->au_XferModes & AF_XFER_PACKET)
+        return 0;
+    /* Old disks and CF cards may not advertise a flush command. */
+    if ((commands & 0xc000) != 0x4000 ||
+        !(unit->au_Drive->id_Commands1 & (1 << 5)))
+        return 0;
+    if ((unit->au_Drive->id_Commands6 & 0xc000) == 0x4000 &&
+        !(unit->au_Drive->id_Commands4 & (1 << 5)))
+        return 0;
+    if ((commands & (1 << 13)) && (unit->au_UseModes & AF_XFER_48BIT))
+        acb.command = ATA_FLUSH_CACHE_EXT;
+    else if (commands & (1 << 12))
+        acb.command = ATA_FLUSH_CACHE;
+    else
+        return 0;
+    acb.method = CM_NoData;
+    acb.type = CT_NoBlock;
+    return ata_exec_cmd(unit, &acb);
+}
+
 static BYTE ata_Eject(struct ata_Unit *unit)
 {
     ata_CommandBlock acb =

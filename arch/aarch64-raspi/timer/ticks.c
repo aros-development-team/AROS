@@ -9,6 +9,7 @@
 
 #include "timer_intern.h"
 #include "timer_macros.h"
+#include "systimer.h"
 
 /*
  * Bring the clock up to date from the hardware, so time sources are not
@@ -22,19 +23,10 @@
  */
 void EClockUpdate(struct TimerBase *TimerBase)
 {
-    unsigned int chi, clo;
     UQUAD now, last, delta;
     struct timeval tv;
 
-    /* CLO wraps every ~71 minutes, so CHI is re-read to be sure it did
-     * not carry between the two loads. */
-    do
-    {
-        chi = *((volatile unsigned int *)(SYSTIMER_CHI));
-        clo = *((volatile unsigned int *)(SYSTIMER_CLO));
-    } while (chi != *((volatile unsigned int *)(SYSTIMER_CHI)));
-
-    now = ((UQUAD)chi << 32) | clo;
+    now = SysTimer_Read(TimerBase);
 
     do
     {
@@ -76,9 +68,10 @@ void Timer_Reprogram(struct TimerBase *TimerBase)
 #endif
     ULONG delay = TimerBase->tb_Platform.tbp_TickRate.tv_micro;
     struct timerequest *tr;
+    struct timeval elapsed;
     unsigned int clo, target;
 
-    EClockUpdate(TimerBase);
+    TimerClockRead(TimerBase, TRUE, NULL, &elapsed);
 
 #if defined(__AROSEXEC_SMP__)
     if (ExecLockBase)
@@ -89,11 +82,11 @@ void Timer_Reprogram(struct TimerBase *TimerBase)
     {
         struct timeval left = tr->tr_time;
 
-        if (CMPTIME(&TimerBase->tb_Elapsed, &left) <= 0)
+        if (CMPTIME(&elapsed, &left) <= 0)
             delay = 0;                      /* already due */
         else
         {
-            SUBTIME(&left, &TimerBase->tb_Elapsed);
+            SUBTIME(&left, &elapsed);
             if (left.tv_secs == 0 && left.tv_micro < delay)
                 delay = left.tv_micro;
         }

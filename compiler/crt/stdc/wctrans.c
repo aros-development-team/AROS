@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
 
     C99 function wctrans().
 */
@@ -13,6 +13,7 @@
 #define STDC_NOINLINE_WCTYPE
 
 #include "__stdc_intbase.h"
+#include "__locale.h"
 
 /*****************************************************************************
 
@@ -49,13 +50,12 @@
 
 ******************************************************************************/
 {
-    struct StdCIntBase *StdCBase =
-        (struct StdCIntBase *)__aros_getbase_StdCBase();
+    struct __locale *loc = __stdc_curlocale();
 
-	if (StdCBase->__locale_cur && StdCBase->__locale_cur->__lc_wctrans_list)
-		for (int i = 0; StdCBase->__locale_cur->__lc_wctrans_list[i].name; ++i) {
-			if (strcmp(prop, StdCBase->__locale_cur->__lc_wctrans_list[i].name) == 0)
-				return (wctrans_t)&StdCBase->__locale_cur->__lc_wctrans_list[i];
-		}
+    if(prop && loc && loc->__lc_wctrans_list)
+        for(int i = 0; loc->__lc_wctrans_list[i].name; ++i) {
+            if(strcmp(prop, loc->__lc_wctrans_list[i].name) == 0)
+                return (wctrans_t)&loc->__lc_wctrans_list[i];
+        }
     return NULL;
 }

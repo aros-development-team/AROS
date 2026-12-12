@@ -610,7 +610,7 @@ static void set_frequency_info(struct Freq *freq, UWORD bitnr)
     case 4:
         freq->frequency = 32000;
         freq->base44100 = 0;
-        freq->mult = 0;
+        freq->mult = 1;     /* 48000 * 2 / 3 */
         freq->div = 2;
         break;
 

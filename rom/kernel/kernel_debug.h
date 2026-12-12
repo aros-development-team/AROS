@@ -1,7 +1,7 @@
 #ifndef __KERNEL_DEBUG_H_
 #define __KERNEL_DEBUG_H_
 /*
-    Copyright © 1995-2013, The AROS Development Team. All rights reserved.
+    Copyright © 1995-2026, The AROS Development Team. All rights reserved.
     $Id$
 
     Desc:
@@ -20,6 +20,8 @@
 #ifdef bug
 #undef bug
 #endif
+
+struct KernelBase;
 
 int krnPutC(int chr, struct KernelBase *KernelBase);
 int krnBug(const char *format, va_list args, APTR kernelBase);

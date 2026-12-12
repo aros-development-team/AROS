@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2018, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: GetUpTime() - Get time since machine was powered on.
 */
@@ -56,9 +56,7 @@
     Disable();
 
     /* Query the hardware */
-    EClockUpdate(GetTimerBase(TimerBase));
-    dest->tv_secs  = GetTimerBase(TimerBase)->tb_Elapsed.tv_secs;
-    dest->tv_micro = GetTimerBase(TimerBase)->tb_Elapsed.tv_micro;
+    TimerClockRead(GetTimerBase(TimerBase), TRUE, NULL, dest);
 
     Enable();
 

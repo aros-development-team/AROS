@@ -1662,9 +1662,15 @@ restart:
     nreq = nok = 0;
     ForeachNode(&compdata->bitmapstack, n)
     {
+        /* A restart drops the planes of the pass before: a demoted screen kept its own */
         n->promoted = FALSE;
+        n->plane    = -1;
+        n->underlaid = FALSE;
         ForeachNode(&n->surfaces, sn)
         {
+            sn->plane    = -1;
+            sn->pflags   = 0;
+            sn->underlay = FALSE;
             if (sn->candidate)
             {
                 if (SNREQ(sn)->Flags & CRF_PLANE_REQUIRED)
@@ -2154,6 +2160,15 @@ static void HIDDCompositorOrSurfaceRegions(struct HIDDCompositorData *compdata, 
     }
 }
 
+/* Add the area client surfaces gave up (see clientexposed) to a region about to be redrawn */
+static void HIDDCompositorTakeClientExposed(struct HIDDCompositorData *compdata, struct Region *into)
+{
+    if (!compdata->clientexposed || !compdata->clientexposed->RegionRectangle)
+        return;
+    OrRegionRegion(compdata->clientexposed, into);
+    ClearRegion(compdata->clientexposed);
+}
+
 /****************************************************************************************/
 /* Client surfaces (video overlays, 3D colour buffers): see VIDEO-OVERLAY-3D-SCANOUT-PLAN */
 /****************************************************************************************/
@@ -2193,6 +2208,14 @@ static void HIDDCompositorUnlinkClientSurface(struct HIDDCompositorData *compdat
     Remove((struct Node *)sn);
     HIDDCompositorFreeSurfaceNode(compdata, sn);
     n->hassurfaces = IsListEmpty(&n->surfaces) ? FALSE : TRUE;
+    /*
+     * The paint region kept an opaque surface's area out. With no client
+     * surface left the planes are planned without recomputing the regions,
+     * so give the area back here, or the screen's updates there are not
+     * composed until another surface comes.
+     */
+    if (n->hassurfaces)
+        HIDDCompositorRecalculateSurfaces(compdata, n);
 }
 
 /*
@@ -2338,9 +2361,15 @@ static void HIDDCompositorRecalculateSurfaces(struct HIDDCompositorData *compdat
     {
         struct HIDD_CompositeRequest *req = SNREQ(sn);
         struct Rectangle r;
+        struct Region *old = NULL;
 
         if (sn->region)
+        {
+            /* A client's request may have changed since: remember where it was */
+            if (sn->client && sn->region->RegionRectangle && (old = NewRegion()))
+                OrRegionRegion(sn->region, old);
             ClearRegion(sn->region);
+        }
         else
             sn->region = NewRegion();
         if (!sn->region)
@@ -2383,6 +2412,20 @@ static void HIDDCompositorRecalculateSurfaces(struct HIDDCompositorData *compdat
         {
             /* Only what the screen shows of it */
             AndRegionRegion(n->screenregion, sn->region);
+        }
+
+        if (old)
+        {
+            /* What it covered and no longer does: composing skipped the screen's changes there */
+            ClearRegionRegion(sn->region, old);
+            if (old->RegionRectangle)
+            {
+                if (!compdata->clientexposed)
+                    compdata->clientexposed = NewRegion();
+                if (compdata->clientexposed)
+                    OrRegionRegion(old, compdata->clientexposed);
+            }
+            DisposeRegion(old);
         }
 
         if (sn->client)
@@ -2711,6 +2754,9 @@ static VOID HIDDCompositorRedrawVisibleRegions(struct HIDDCompositorData *compda
     {
         /* Recalculate visible regions */
         HIDDCompositorRecalculateVisibleRegions(compdata);
+        /* Everything is drawn: nothing given up by a client surface is left over */
+        if (compdata->clientexposed)
+            ClearRegion(compdata->clientexposed);
     }
 
     /*
@@ -3325,7 +3371,7 @@ static void HIDDCompositorReplan(struct HIDDCompositorData *compdata, struct Cli
 {
     struct StackBitMapNode *n, *topnode;
     struct SurfaceNode *sn;
-    BOOL changed = FALSE, demoted = FALSE;
+    BOOL changed = FALSE, demoted = FALSE, gained = FALSE, lost = FALSE;
 
     if (IsListEmpty(&compdata->bitmapstack))
     {
@@ -3346,6 +3392,10 @@ static void HIDDCompositorReplan(struct HIDDCompositorData *compdata, struct Cli
     {
         if (n->plane != n->lastplane)
             changed = TRUE;
+        if ((n->plane >= 0) && (n->lastplane < 0))
+            gained = TRUE;
+        else if ((n->plane < 0) && (n->lastplane >= 0))
+            lost = TRUE;
         /*
          * A surface that lost its plane: nothing was drawn under the plane,
          * so its area holds whatever the display showed before it came and
@@ -3364,7 +3414,13 @@ static void HIDDCompositorReplan(struct HIDDCompositorData *compdata, struct Cli
     }
     if (cs && cs->sn && cs->sn->region && dirty)
         OrRegionRegion(cs->sn->region, dirty);
+    if (dirty)
+        HIDDCompositorTakeClientExposed(compdata, dirty);
 
+    /* A screen back on its plane goes up before the primary stops showing it, else the one behind flashes */
+    gained = gained && !lost;
+    if (gained)
+        HIDDCompositorCommitPlanes(compdata, 0, fires);
     topnode = HIDDCompositorFirstComposedNode(compdata);
     if (changed || (topnode && (HIDDCompositorNeedsComposition(compdata, topnode) != (compdata->displaybitmap != NULL))))
         HIDDCompositorToggleCompositing(compdata, FALSE);       /* redraws everything when composing */
@@ -3375,7 +3431,8 @@ static void HIDDCompositorReplan(struct HIDDCompositorData *compdata, struct Cli
         else
             HIDDCompositorRedrawVisibleRegions(compdata, NULL);
     }
-    HIDDCompositorCommitPlanes(compdata, 0, fires);
+    if (!gained)
+        HIDDCompositorCommitPlanes(compdata, 0, fires);
     HIDDCompositorStampKeys(compdata);
     if (demoted && !compdata->displaybitmap && compdata->passthroughbm)
     {
@@ -3586,6 +3643,8 @@ void Compositor__Root__Dispose(OOP_Class *cl, OOP_Object *o, OOP_Msg msg)
         HIDDCompositorFreeSurfaceBitMap(compdata);
         if (compdata->alpharegion)
             DisposeRegion(compdata->alpharegion);
+        if (compdata->clientexposed)
+            DisposeRegion(compdata->clientexposed);
         HIDDCompositorPurgeBitMapStack(compdata);
         CloseLibrary((struct Library *)compdata->GraphicsBase);
     }
@@ -4387,6 +4446,37 @@ BOOL Compositor__Hidd_Compositor__BitMapEnable(OOP_Class *cl, OOP_Object *o, str
     return FALSE;
 }
 
+/*
+ * Is 'req' the list of layer surfaces the screen already shows? Only lists
+ * without a Shape are compared: layers.library rewrites a Shape region in
+ * place, so the copy taken last time points at the new contents and cannot
+ * tell whether they changed.
+ */
+static BOOL HIDDCompositorSameLayerSurfaces(struct StackBitMapNode *n, struct HIDD_CompositeRequest *req)
+{
+    struct SurfaceNode *sn;
+    BOOL any = FALSE;
+
+    ForeachNode(&n->surfaces, sn)
+    {
+        if (sn->client)
+            continue;
+        if (!req || !sn->region || sn->req.Shape || req->Shape)
+            return FALSE;
+        if ((sn->req.BitMap != req->BitMap) ||
+            (sn->req.Src.MinX != req->Src.MinX) || (sn->req.Src.MinY != req->Src.MinY) ||
+            (sn->req.Src.MaxX != req->Src.MaxX) || (sn->req.Src.MaxY != req->Src.MaxY) ||
+            (sn->req.Dest.MinX != req->Dest.MinX) || (sn->req.Dest.MinY != req->Dest.MinY) ||
+            (sn->req.Dest.MaxX != req->Dest.MaxX) || (sn->req.Dest.MaxY != req->Dest.MaxY) ||
+            (sn->req.Opacity != req->Opacity) || (sn->req.AlphaMode != req->AlphaMode) ||
+            (sn->req.Flags != req->Flags) || (sn->req.ZOrder != req->ZOrder))
+            return FALSE;
+        req = req->Next;
+        any = TRUE;
+    }
+    return any && !req;
+}
+
 /*****************************************************************************************
 
     NAME
@@ -4428,6 +4518,21 @@ VOID Compositor__Hidd_Compositor__SurfaceStackChanged(OOP_Class *cl, OOP_Object 
         return;
     }
 
+    /*
+     * layers.library reports after every layer operation of a screen with
+     * composited layers, and most of them (another window moved, resized or
+     * changed depth) leave the surfaces as they are. What is on display is
+     * current then: pixels that changed under a surface arrive through
+     * BitMapRectChanged.
+     */
+    if (compdata->displaybitmap && (n->plane < 0) &&
+        !(compdata->clientexposed && compdata->clientexposed->RegionRectangle) &&
+        HIDDCompositorSameLayerSurfaces(n, msg->data->Surfaces))
+    {
+        UNLOCK_COMPOSITOR
+        return;
+    }
+
     dirty = NewRegion();
     if (dirty)
         HIDDCompositorOrSurfaceRegions(compdata, n, dirty);
@@ -4465,6 +4570,7 @@ VOID Compositor__Hidd_Compositor__SurfaceStackChanged(OOP_Class *cl, OOP_Object 
     if (dirty)
     {
         HIDDCompositorOrSurfaceRegions(compdata, n, dirty);
+        HIDDCompositorTakeClientExposed(compdata, dirty);
 
         /* Redraw only where a surface was or is: a move costs its old and new area */
         HIDDCompositorRedrawRegion(compdata, dirty);

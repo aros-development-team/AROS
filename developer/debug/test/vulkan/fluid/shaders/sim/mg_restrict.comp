@@ -1,0 +1,135 @@
+#version 450
+#define USE_SIM_SET0
+#define USE_SIM_PUSH
+#include "sim_physics.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
+
+// Each 8x8x4 coarse workgroup covers a 16x16x8 fine tile + 1-cell halo = 18x18x10 = 3240 cells
+// Shared memory: 3240 * (4 + 2) = 19.44 KB (higher GPU occupancy than 25.92 KB!)
+shared float     sh_p[3240];
+shared float16_t sh_ir[3240];
+
+uint shIdx(ivec3 lc) {
+    return uint(lc.x + 18 * (lc.y + 18 * lc.z));
+}
+
+void main() {
+    int   coarse_level = pc.pass_param; // 1, 2, or 3
+    int   fine_level   = coarse_level - 1;
+    ivec3 cdim         = mgDim(coarse_level);
+    ivec3 fdim         = mgDim(fine_level);
+
+    ivec3 cbase = ivec3(gl_WorkGroupID) * ivec3(8, 8, 4);
+    ivec3 fbase = cbase * 2;
+
+    // 1. Cooperative load of 18x18x10 fine tile into LDS (division-free index math!)
+    uint lid = gl_LocalInvocationIndex;
+    for (uint s = lid; s < 3240u; s += 256u) {
+        uint lz  = (s * 12946u) >> 22u;    // exact s / 324 for s < 3240
+        uint rem = s - lz * 324u;
+        uint ly  = (rem * 29128u) >> 19u;  // exact rem / 18 for rem < 324
+        uint lx  = rem - ly * 18u;
+        ivec3 fc = fbase + ivec3(int(lx) - 1, int(ly) - 1, int(lz) - 1);
+        if (all(greaterThanEqual(fc, ivec3(0))) && all(lessThan(fc, fdim))) {
+            sh_p[s]  = mgLoadP(fine_level, fdim, fc);
+            sh_ir[s] = mgLoadRhsIR(fine_level, fdim, fc).y;
+        } else {
+            sh_p[s]  = 0.0;
+            sh_ir[s] = float16_t(0.0);
+        }
+    }
+    barrier();
+
+    ivec3 cc = ivec3(gl_GlobalInvocationID);
+    if (!all(lessThan(cc, cdim))) return;
+
+    ivec3 lt = ivec3(gl_LocalInvocationID);
+    float beta_air_f = airBetaAtLevel(fine_level, sim.dt);
+    float coup       = clamp(sim.air_coupling_strength, 0.0, 2.0);
+
+    // Strictly separate fluid vs air residuals so 50:1 air residuals NEVER contaminate fluid coarse cells!
+    bool  any_vented    = false;
+    float sum_r_fluid   = 0.0;
+    float sum_rho_fluid = 0.0;
+    float fluid_cnt     = 0.0;
+    float sum_r_air     = 0.0;
+    float air_cnt       = 0.0;
+
+    // 2. Evaluate exact fine residual r_f = rhs_f - A_f p_f over the 2x2x2 fine children
+    for (int oz = 0; oz < 2; ++oz) {
+        for (int oy = 0; oy < 2; ++oy) {
+            for (int ox = 0; ox < 2; ++ox) {
+                ivec3 fc = cc * 2 + ivec3(ox, oy, oz);
+                ivec3 lc = lt * 2 + ivec3(ox + 1, oy + 1, oz + 1);
+                uint  si = shIdx(lc);
+
+                float my_ir = float(sh_ir[si]);
+                if (my_ir < 0.0) {
+                    any_vented = true;
+                    continue;
+                }
+                if (my_ir <= 0.0) {
+                    continue;
+                }
+
+                float my_p   = sh_p[si];
+                float my_rhs = float(mgLoadRhsIR(fine_level, fdim, fc).x);
+                bool  self_air = (my_ir > 10.0);
+
+                float diag   = self_air ? beta_air_f : 0.0;
+                float sum_nb = 0.0;
+
+                #define RESID_NB(NI) \
+                    { \
+                        float _nb_ir = float(sh_ir[(NI)]); \
+                        float _nb_abs = abs(_nb_ir); \
+                        if (_nb_abs > 0.0) { \
+                            float _ir_f = (2.0 * my_ir * _nb_abs) / (my_ir + _nb_abs); \
+                            float _p_nb = (_nb_ir < 0.0) ? 0.0 : sh_p[(NI)]; \
+                            if (self_air != (_nb_abs > 10.0)) _p_nb *= coup; \
+                            diag   += _ir_f; \
+                            sum_nb += _ir_f * _p_nb; \
+                        } \
+                    }
+
+                RESID_NB(si - 1u);
+                RESID_NB(si + 1u);
+                RESID_NB(si - 18u);
+                RESID_NB(si + 18u);
+                RESID_NB(si - 324u);
+                RESID_NB(si + 324u);
+
+                #undef RESID_NB
+
+                float r_f = my_rhs - (diag * my_p - sum_nb);
+                if (self_air) {
+                    sum_r_air += r_f;
+                    air_cnt   += 1.0;
+                } else {
+                    sum_r_fluid   += r_f;
+                    sum_rho_fluid += 1.0 / my_ir;
+                    fluid_cnt     += 1.0;
+                }
+            }
+        }
+    }
+
+    uint cidx = mgIdx(coarse_level, cc);
+    mg_p_coarse[cidx] = 0.0; // Always start coarse error guess at 0
+
+    if (any_vented) {
+        mg_rhs_coarse[cidx] = f16vec2(float16_t(0.0), float16_t(-INV_RHO_AIR));
+    } else if (fluid_cnt == 0.0 && air_cnt == 0.0) {
+        mg_rhs_coarse[cidx] = f16vec2(float16_t(0.0), float16_t(0.0));
+    } else if (fluid_cnt >= air_cnt) {
+        // Strictly FLUID coarse cell: uses ONLY fluid children's residuals & densities
+        float rhs_c = clamp(0.5 * sum_r_fluid, -60000.0, 60000.0);
+        float ir_c  = fluid_cnt / max(sum_rho_fluid, 1e-6);
+        mg_rhs_coarse[cidx] = f16vec2(float16_t(rhs_c), float16_t(ir_c));
+    } else {
+        // Strictly AIR coarse cell: uses ONLY air children's residuals
+        float rhs_c = clamp(0.5 * sum_r_air, -60000.0, 60000.0);
+        mg_rhs_coarse[cidx] = f16vec2(float16_t(rhs_c), float16_t(INV_RHO_AIR));
+    }
+}

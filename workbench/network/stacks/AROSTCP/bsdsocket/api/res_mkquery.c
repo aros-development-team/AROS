@@ -43,29 +43,23 @@ static char sccsid[] = "@(#)res_mkquery.c	6.16 (Berkeley) 3/6/91";
 #include <kern/amiga_includes.h>
 #include <api/amiga_api.h>
 #include <kern/amiga_subr.h>
+#include <protos/kern/kern_random_protos.h>
+
+#include <net/netcore_map.h>        /* always the last include */
 
 /*
- * Randomized DNS query ID (xorshift32 PRNG).
- * Prevents DNS cache poisoning via predictable IDs.
+ * The ID of a query: unpredictable and of the whole 16 bits (RFC 5452 section
+ * 9.2), from the C runtime's arc4random_buf() through kern_random.c, as its
+ * source port is (inpcb_pickport()). A xorshift generator here, started from
+ * the clock and the task's address, gave its state away in a few IDs.
  */
-static u_int32_t res_prng_state = 0;
-
 u_short
 res_randomid(void)
 {
-    u_int32_t x = res_prng_state;
-    if(x == 0) {
-        struct timeval tv;
-        GetSysTime(&tv);
-        x = (u_int32_t)tv.tv_secs ^ ((u_int32_t)tv.tv_micro << 16)
-            ^ (u_int32_t)(IPTR)FindTask(NULL);
-        if(x == 0) x = 0xcafebabe;
-    }
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    res_prng_state = x;
-    return (u_short)(x & 0xffff);
+    u_short id;
+
+    kern_random(&id, sizeof(id));
+    return id;
 }
 
 /*

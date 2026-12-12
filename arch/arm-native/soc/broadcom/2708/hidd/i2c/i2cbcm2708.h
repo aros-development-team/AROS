@@ -30,7 +30,10 @@ extern OOP_AttrBase HiddI2CBCM2708AttrBase;
 
 enum
 {
-    /* 0 = GPIO 0/1 (HAT EEPROM), 1 = GPIO 2/3 (header, default) [I.G] */
+    /* The bus number, as the device tree alias i2c<n>: 1 = GPIO 2/3
+       (header, default), 0 = GPIO 0/1, 10 = camera connector, 3-6 the
+       extra BCM2711 buses. Only buses with status "okay" exist, except
+       10; dtparam=i2c_arm=on enables 1. [I.G] */
     aoHidd_I2C_BCM2708_Unit,
 
     num_Hidd_I2C_BCM2708_Attrs

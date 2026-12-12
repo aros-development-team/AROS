@@ -1,6 +1,5 @@
 /*
  * Copyright (C) 2011-2026, The AROS Development Team.  All rights reserved.
- * Author: Jason S. McMullan <jason.mcmullan@gmail.com>
  *
  * Licensed under the AROS PUBLIC LICENSE (APL) Version 1.1
  */
@@ -13,8 +12,8 @@
 
 /* This is called after ELF file is loaded. You may grab the debug info from it. */
 void register_elf(BPTR file, BPTR hunks, struct elfheader *eh, struct sheader *sh, struct DosLibrary *DOSBase);
-/* relocs: the relocations the loader applied, kept with the seglist for
-   GetSegListInfo(GSLI_68KRELOCS); NULL on 68k */
+/* relocs: the relocations and memory requirements kept with the seglist for
+   GetSegListInfo(); NULL on 68k */
 struct HunkRelocList;
 void register_hunk(BPTR file, BPTR hunks, APTR header, const struct HunkRelocList *relocs, struct DosLibrary *DOSBase);
 

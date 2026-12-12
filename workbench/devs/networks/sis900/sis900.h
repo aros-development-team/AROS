@@ -151,6 +151,7 @@ struct SiS900Unit {
 
     OOP_Object              *sis900u_PCIDevice;
     OOP_Object              *sis900u_PCIDriver;
+    BOOL                    sis900u_Owned;
     IPTR                    sis900u_IRQ;
     BOOL                    sis900u_IntsAdded;
 

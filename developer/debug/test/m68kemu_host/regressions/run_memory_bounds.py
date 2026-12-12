@@ -44,11 +44,14 @@ def run(args, output):
         names.append('m68k_write_allowed')
     names += ['m68k_write16', 'm68k_write32']
     accessors = '\n'.join(extract_function(header, name) for name in names)
-    callbacks = '\n'.join(extract_function(cpu, name) for name in
-                          ('read16', 'write16', 'read16OnReset', 'read16Dasm'))
+    cpu_source = cpu.read_text()
+    callback_names = ['read16', 'write16', 'read16OnReset', 'read16Dasm']
+    if re.search(r'^\s*bool inputBlocksPlaneWrite\s*\(', cpu_source, re.M):
+        callback_names.append('inputBlocksPlaneWrite')
+    callbacks = '\n'.join(extract_function(cpu, name) for name in callback_names)
     (output / 'accessors.inc').write_text(accessors)
     (output / 'callbacks.inc').write_text(callbacks)
-    text = cpu.read_text() + '\n' + (bridge / 'm68kemu_offsets.h').read_text()
+    text = cpu_source + '\n' + (bridge / 'm68kemu_offsets.h').read_text()
     constants = []
     for name in ('SENTINEL_ADDR', 'NEST_SENTINEL', 'CUSTOM_BASE',
                  'CUSTOM_MASK', 'M68K_OP_STOP'):

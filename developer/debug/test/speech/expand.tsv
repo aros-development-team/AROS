@@ -1,0 +1,113 @@
+# Text normalisation cases: input, then what the translator should be given.
+# Shared with narrator.device on Android, whose Kotlin port reads this file too.
+# Tab-separated; lines starting with # are comments.
+
+# numbers
+I have 42 apples	I have forty two apples
+1,000,000 people	one million people
+pi is 3.14	pi is three point one four
+about .5 of it	about point five of it
+it fell -5 degrees	it fell minus five degrees
+call 0800 now	call oh eight oh oh now
+in 1985 and 2024	in nineteen eighty five and twenty twenty four
+1, 2, 3	one, two, three
+version 1.2.3	version one point two point three
+a 12345678901234567890 digit	a one two three four five six seven eight nine oh one two three four five six seven eight nine oh digit
+
+# money
+$5	five dollars
+$1	one dollar
+$1.50	one dollar and fifty cents
+$0.99	ninety nine cents
+£20	twenty pounds
+£0.01	one penny
+20p	twenty pence
+€3.20	three euros and twenty cents
+¥500	five hundred yen
+$2.5m	two point five million dollars
+£5k	five thousand pounds
+$1,250	one thousand two hundred fifty dollars
+
+# times
+at 3:45	at three forty five
+at 3:05pm	at three oh five pee em
+at 3pm	at three pee em
+at 10 a.m. sharp	at ten ay em sharp
+at 9:00	at nine o'clock
+at 15:00	at fifteen hundred
+at 12:30:15	at twelve thirty and fifteen seconds
+
+# dates
+on 2024-03-15	on March fifteenth, twenty twenty four
+from 1939-1945	from nineteen thirty nine to nineteen forty five
+the 1990-95 season	the nineteen ninety to nineteen ninety five season
+the 21st century	the twenty first century
+1st, 2nd, 3rd and 4th	first, second, third and fourth
+
+# units and percentages
+5km away	five kilometers away
+1 km away	one kilometer away
+2.5 GB free	two point five gigabytes free
+it's 20°C	it's twenty degrees Celsius
+turn 90°	turn ninety degrees
+60 mph	sixty miles per hour
+50% off	fifty percent off
+zoom 2x	zoom two times
+10k steps	ten thousand steps
+1½ cups	one and a half cups
+½ a cup	one half a cup
+
+# phone numbers and ranges
+call 555-1234	call five five five, one two three four
+call +44 20 7946 0958	call plus, four four, two oh, seven nine four six, oh nine five eight
+call (555) 123-4567	call five five five, one two three, four five six seven
+pages 10-20	pages ten to twenty
+pages 10–20	pages ten to twenty
+1990 2000 2010	nineteen ninety two thousand twenty ten
+call 0800 123 4567	call oh eight oh oh, one two three, four five six seven
+
+# symbols
+salt & pepper	salt and pepper
+2 + 2 = 4	two plus two equals four
+C++	see plus plus
+#1 hit	number one hit
+#hashtag	hashtag
+and/or	and slash or
+© 1985	copyright nineteen eighty five
+
+# addresses
+mail gaz@example.com today	mail gaz at example dot com today
+see https://www.example.com/about-us.	see example dot com slash about dash us.
+visit bitplane.net	visit bitplane dot net
+
+# abbreviations don't end sentences
+Mr. Smith and Dr. Jones	Mister Smith and Doctor Jones
+fruit, e.g. apples	fruit, for example apples
+apples, pears, etc. are fruit	apples, pears, et cetera are fruit
+and so on etc.	and so on et cetera.
+No. 5	number five
+
+# acronyms
+the BBC and the FBI	the bee bee see and the eff bee eye
+made in the USA	made in the you ess ay
+NASA launched	NASA launched
+an HTML page	an aitch tee em el page
+my CDs	my see deez
+it's OK	it's okay
+256 KB of RAM	two hundred fifty six kilobytes of RAM
+Plan B	Plan bee
+I am THE best	I am THE best
+Is it? As if.	Is it? As if.
+U.S.A. today	you ess ay today
+an MP3 file	an em pee three file
+A4 paper	ay four paper
+a 4K screen	a four kay screen
+THIS IS ALL CAPS TEXT FROM THE BBC	THIS IS ALL CAPS TEXT FROM THE bee bee see
+
+# leaves plain text alone
+The quick brown fox jumps over the lazy dog.	The quick brown fox jumps over the lazy dog.
+Hello, world! How are you?	Hello, world! How are you?
+# typography and cleanup
+café naïve Zürich	cafe naive Zurich
+it’s “quoted” — and so on…	it's "quoted", and so on...
+a##b	a b

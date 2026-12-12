@@ -239,10 +239,13 @@ LLVM_TARGET_CMAKEOPTIONS := \
     -DLLVM_BUILD_UTILS=OFF \
     -DLLVM_TABLEGEN=$(LLVM_TBLGEN)
 
+# The install prefix is the AROS one (/Developer), so the install is staged
+# into the AROS tree through DESTDIR, as %build_with_cmake does for its own
+# install command.
 %build_with_cmake mmake=workbench-libs-llvm package=target srcdir=$(LLVM_SRCDIR) \
     gendir=$(GENDIR)/$(CURDIR) prefix="$(AROS_DEVELOPER)" \
     cmakebuildcmd="$(CMAKE) --build $(LLVM_NATIVE_BUILDDIR)" \
-    cmakeinstallcmd="$(CMAKE) --install $(LLVM_NATIVE_BUILDDIR)" \
+    cmakeinstallcmd="DESTDIR=$(AROSDIR) $(CMAKE) --install $(LLVM_NATIVE_BUILDDIR)" \
     extracflags="-D_GNU_SOURCE" extracxxflags="-D_GNU_SOURCE" \
     extraoptions="$(LLVM_TARGET_CMAKEOPTIONS)"
 

@@ -1,0 +1,22 @@
+include $(SRCDIR)/config/aros.cfg
+
+#
+# dwi2c.hidd on riscv64-sbi: the controllers and their pads come from the
+# device tree. The rest of the driver is in rom/hidds/dwi2c.
+#
+
+USER_CPPFLAGS := \
+               -D__OOP_NOLIBBASE__ \
+               -D__OOP_NOATTRBASES__ \
+               -D__OOP_NOMETHODBASES__
+
+USER_INCLUDES := -I$(SRCDIR)/rom/hidds/dwi2c -I$(SRCDIR)/arch/riscv-all/linklibs/fdt/include
+
+#MM kernel-hidd-dwi2c-sbi : linklibs-fdt
+
+%build_archspecific \
+    mainmmake=kernel-hidd-dwi2c maindir=rom/hidds/dwi2c \
+    arch=sbi modname=dwi2c \
+    files="dwi2c_init dp1000_pinctrl"
+
+%common

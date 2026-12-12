@@ -1,0 +1,25 @@
+--- a/src/sftpserver.c
++++ b/src/sftpserver.c
+@@ -1817,3 +1817,3 @@
+     if (msg_flags & SSH_FILEXFER_ATTR_PERMISSIONS) {
+-        rv = chmod(filename, client_msg->attr->permissions);
++        rv = chmod(filename, client_msg->attr->permissions & 07777);
+         if (rv < 0) {
+--- a/tests/server/torture_sftpserver.c
++++ b/tests/server/torture_sftpserver.c
+@@ -1152,3 +1152,15 @@
+     assert_int_equal(tmp_attr->atime, atime);
++    sftp_attributes_free(tmp_attr);
++
++    /* The permissions may carry the file type bits, as in the attributes the
++     * server sends. */
++    attr.flags = SSH_FILEXFER_ATTR_PERMISSIONS;
++    attr.permissions = S_IFREG | 0750;
++    rc = sftp_setstat(sftp, name, &attr);
++    assert_int_equal(rc, SSH_OK);
++
++    tmp_attr = sftp_stat(sftp, name);
++    assert_non_null(tmp_attr);
++    assert_int_equal(tmp_attr->permissions, S_IFREG | 0750);
+
+     /*negative tests*/

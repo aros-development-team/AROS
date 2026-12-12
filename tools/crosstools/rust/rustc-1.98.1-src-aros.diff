@@ -1403,7 +1403,7 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/libc-0.2.185/src/unix/aros/mod.rs rustc-1.98.1-src/vendor/libc-0.2.185/src/unix/aros/mod.rs
 --- rustc-1.98.1-src.orig/vendor/libc-0.2.185/src/unix/aros/mod.rs	1970-01-01 00:00:00.000000000 +0000
 +++ rustc-1.98.1-src/vendor/libc-0.2.185/src/unix/aros/mod.rs	2026-11-03 12:32:27.265692643 +0000
-@@ -0,0 +1,1147 @@
+@@ -0,0 +1,1175 @@
 +//! Bindings for the AROS C library (posixc.library / stdc.library) and
 +//! pthread.library, as shipped in the AROS SDK.
 +//!
@@ -2430,7 +2430,6 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +    pub fn killpg(pgrp: crate::pid_t, sig: c_int) -> c_int;
 +    pub fn fpathconf(filedes: c_int, name: c_int) -> c_long;
 +    pub fn getrusage(resource: c_int, usage: *mut crate::rusage) -> c_int;
-+    pub fn if_nametoindex(ifname: *const c_char) -> c_uint;
 +    pub fn res_init() -> c_int;
 +    pub fn execvpe(file: *const c_char, argv: *const *const c_char, envp: *const *const c_char) -> c_int;
 +    pub fn execle(path: *const c_char, arg0: *const c_char) -> c_int;
@@ -2479,6 +2478,33 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +    c"dynamic loading is not available on AROS".as_ptr() as *mut c_char
 +}
 +
++/// posixc has openat(), unlinkat() and fstatat() but neither mkdirat() nor
++/// readlinkat(). Relative to the working directory they are mkdir() and
++/// readlink(); against a directory descriptor there is nothing to build them
++/// from, so that reports ENOSYS as the other *at() stubs do.
++#[no_mangle]
++pub unsafe extern "C" fn mkdirat(dirfd: c_int, pathname: *const c_char, mode: mode_t) -> c_int {
++    if dirfd != AT_FDCWD {
++        *__stdc_geterrnoptr() = ENOSYS;
++        return -1;
++    }
++    mkdir(pathname, mode)
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn readlinkat(
++    dirfd: c_int,
++    pathname: *const c_char,
++    buf: *mut c_char,
++    bufsiz: size_t,
++) -> isize {
++    if dirfd != AT_FDCWD {
++        *__stdc_geterrnoptr() = ENOSYS;
++        return -1;
++    }
++    readlink(pathname, buf, bufsiz)
++}
++
 +/// posixc has pread64() but no pread().
 +#[no_mangle]
 +pub unsafe extern "C" fn pread(fd: c_int, buf: *mut c_void, count: size_t, offset: off_t) -> isize {
@@ -2487,6 +2513,8 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +
 +extern "C" {
 +    fn pread64(fd: c_int, buf: *mut c_void, count: size_t, offset: i64) -> isize;
++    fn mkdir(path: *const c_char, mode: mode_t) -> c_int;
++    fn readlink(path: *const c_char, buf: *mut c_char, bufsiz: size_t) -> isize;
 +}
 +
 +mod mman;
@@ -2554,7 +2582,7 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/libc-0.2.185/src/unix/aros/net.rs rustc-1.98.1-src/vendor/libc-0.2.185/src/unix/aros/net.rs
 --- rustc-1.98.1-src.orig/vendor/libc-0.2.185/src/unix/aros/net.rs	1970-01-01 00:00:00.000000000 +0000
 +++ rustc-1.98.1-src/vendor/libc-0.2.185/src/unix/aros/net.rs	2026-11-06 03:00:00.000000000 +0000
-@@ -0,0 +1,722 @@
+@@ -0,0 +1,991 @@
 +//! Sockets, `poll()` and name resolution through bsdsocket.library.
 +//!
 +//! A program uses one bsdsocket base from all of its threads: the first
@@ -3276,6 +3304,275 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +        }
 +    }
 +    ready
++}
++
++/// bsdsocket `IoctlSocket()`, LVO 19. The interface queries go through it
++/// rather than through posixc's ioctl(): the stack's descriptor hook answers
++/// only FIONBIO and FIONREAD and fails everything else with EINVAL.
++unsafe fn ioctl_socket(base: *mut c_void, s: c_int, request: c_ulong, arg: *mut c_void) -> c_int {
++    libcall!(base, 19, fn(c_int, c_ulong, *mut c_void) -> c_int, s, request, arg)
++}
++
++const SIOCGIFFLAGS: c_ulong = 0xc020_6911;
++const SIOCGIFBRDADDR: c_ulong = 0xc020_6923;
++const SIOCGIFCONF: c_ulong = 0xc010_6924;
++const SIOCGIFNETMASK: c_ulong = 0xc020_6925;
++const SIOCGIFDSTADDR: c_ulong = 0xc020_6922;
++const SIOCGIFMTU: c_ulong = 0xc020_6933;
++const SIOCGIFINDEX: c_ulong = 0xc020_6920;
++
++const IFF_POINTOPOINT_BIT: c_uint = 0x10;
++
++/// `struct ifreq`: a name and a 16-byte union, 32 bytes on AROS.
++#[repr(C)]
++struct IfReq {
++    ifr_name: [c_char; 16],
++    ifr_ifru: [u8; 16],
++}
++
++/// `struct ifconf`: the union is pointer-aligned, so 16 bytes in all.
++#[repr(C)]
++struct IfConf {
++    ifc_len: c_int,
++    _pad: c_int,
++    ifc_buf: *mut c_void,
++}
++
++/// `struct ifaddrs`, as the libc a program builds against declares it.
++#[repr(C)]
++struct IfAddrs {
++    ifa_next: *mut IfAddrs,
++    ifa_name: *mut c_char,
++    ifa_flags: c_uint,
++    ifa_addr: *mut sockaddr,
++    ifa_netmask: *mut sockaddr,
++    ifa_dstaddr: *mut sockaddr,
++    ifa_data: *mut c_void,
++}
++
++/// `struct if_data`, of which only the MTU is filled in: the stack reports
++/// the rest to its own callers only.
++#[repr(C)]
++struct IfData {
++    ifi_type: u8,
++    ifi_addrlen: u8,
++    ifi_hdrlen: u8,
++    ifi_mtu: c_ulong,
++    rest: [c_ulong; 13],
++    lastchange: [u32; 2],
++    ontime: [u32; 2],
++    lasttotal: u64,
++    usedhcp: u8,
++    usedhcp6: u8,
++}
++
++/// One entry, its name, its addresses and its if_data in a single
++/// allocation, so freeifaddrs() is a walk of the list.
++#[repr(C)]
++struct IfAddrsEntry {
++    public: IfAddrs,
++    addr: sockaddr,
++    netmask: sockaddr,
++    dstaddr: sockaddr,
++    data: IfData,
++    name: [c_char; 20],
++}
++
++/// A name-only SIOCGIF* query; None for what the stack will not answer.
++unsafe fn if_query(
++    base: *mut c_void,
++    s: c_int,
++    request: c_ulong,
++    name: *const c_char,
++) -> Option<IfReq> {
++    let mut ifr = IfReq { ifr_name: [0; 16], ifr_ifru: [0; 16] };
++    let mut i = 0;
++    while i < 15 && *name.add(i) != 0 {
++        ifr.ifr_name[i] = *name.add(i);
++        i += 1;
++    }
++    if ioctl_socket(base, s, request, &mut ifr as *mut IfReq as *mut c_void) == 0 {
++        Some(ifr)
++    } else {
++        None
++    }
++}
++
++/// Frees a list made by `getifaddrs()`.
++#[no_mangle]
++pub unsafe extern "C" fn freeifaddrs(mut ifa: *mut IfAddrs) {
++    while !ifa.is_null() {
++        let next = (*ifa).ifa_next;
++        free(ifa as *mut c_void);
++        ifa = next;
++    }
++}
++
++/// The configured interfaces and their IPv4 addresses, from SIOCGIFCONF and
++/// the per-interface SIOCGIF* queries, the way the stack's own getifaddrs()
++/// builds the list.
++///
++/// IPv4 only: the stack's ifconf() packs fixed-size `struct ifreq` and copies
++/// just `sizeof(struct sockaddr)` into each, so an IPv6 address would arrive
++/// truncated. The link-layer (AF_LINK) entries that carry a MAC address on
++/// other BSDs are not reported either; the MTU is handed over in ifa_data.
++#[no_mangle]
++pub unsafe extern "C" fn getifaddrs(ifap: *mut *mut IfAddrs) -> c_int {
++    if ifap.is_null() {
++        *__stdc_geterrnoptr() = EINVAL;
++        return -1;
++    }
++    *ifap = ptr::null_mut();
++    let base = base();
++    if base.is_null() {
++        return -1;
++    }
++    let s = socket(AF_INET, SOCK_DGRAM, 0);
++    if s < 0 {
++        return -1;
++    }
++
++    // SIOCGIFCONF fills as much as it is given and says how much it used; a
++    // full buffer may mean it had more to say, so grow until it does not.
++    let stride = core::mem::size_of::<IfReq>();
++    let mut capacity = stride * 16;
++    let mut buf: *mut c_void;
++    let used;
++    loop {
++        buf = malloc(capacity);
++        if buf.is_null() {
++            close(s);
++            *__stdc_geterrnoptr() = ENOMEM;
++            return -1;
++        }
++        let mut ifc = IfConf { ifc_len: capacity as c_int, _pad: 0, ifc_buf: buf };
++        if ioctl_socket(base, s, SIOCGIFCONF, &mut ifc as *mut IfConf as *mut c_void) != 0 {
++            free(buf);
++            close(s);
++            return -1;
++        }
++        let n = ifc.ifc_len as usize;
++        if n + stride <= capacity || capacity >= stride * 1024 {
++            used = n;
++            break;
++        }
++        free(buf);
++        capacity *= 2;
++    }
++
++    let mut head: *mut IfAddrs = ptr::null_mut();
++    let mut tail: *mut IfAddrs = ptr::null_mut();
++    let mut off = 0;
++
++    while off + stride <= used {
++        let ifr = (buf as *const u8).add(off) as *const IfReq;
++        off += stride;
++
++        let entry = malloc(core::mem::size_of::<IfAddrsEntry>()) as *mut IfAddrsEntry;
++        if entry.is_null() {
++            freeifaddrs(head);
++            free(buf);
++            close(s);
++            *__stdc_geterrnoptr() = ENOMEM;
++            return -1;
++        }
++        ptr::write_bytes(entry, 0, 1);
++
++        let mut i = 0;
++        while i < 16 && (*ifr).ifr_name[i] != 0 {
++            (*entry).name[i] = (*ifr).ifr_name[i];
++            i += 1;
++        }
++        (*entry).public.ifa_name = (*entry).name.as_mut_ptr();
++
++        let name = (*entry).name.as_ptr();
++        if let Some(flags) = if_query(base, s, SIOCGIFFLAGS, name) {
++            // ifr_flags is a u_short, so flags above 0xffff are not reported
++            (*entry).public.ifa_flags =
++                u16::from_ne_bytes([flags.ifr_ifru[0], flags.ifr_ifru[1]]) as c_uint;
++        }
++
++        // the MTU, so a caller reading ifa_data has it without an ioctl of
++        // its own
++        if let Some(mtu) = if_query(base, s, SIOCGIFMTU, name) {
++            let v = i32::from_ne_bytes([
++                mtu.ifr_ifru[0],
++                mtu.ifr_ifru[1],
++                mtu.ifr_ifru[2],
++                mtu.ifr_ifru[3],
++            ]);
++            if v > 0 {
++                (*entry).data.ifi_mtu = v as c_ulong;
++                (*entry).public.ifa_data = &mut (*entry).data as *mut IfData as *mut c_void;
++            }
++        }
++
++        // the address this entry was listed for: sa_family sits at offset 1
++        if (*ifr).ifr_ifru[1] as c_int == AF_INET {
++            ptr::copy_nonoverlapping(
++                (*ifr).ifr_ifru.as_ptr(),
++                &mut (*entry).addr as *mut sockaddr as *mut u8,
++                core::mem::size_of::<sockaddr>(),
++            );
++            (*entry).public.ifa_addr = &mut (*entry).addr;
++
++            if let Some(mask) = if_query(base, s, SIOCGIFNETMASK, name) {
++                ptr::copy_nonoverlapping(
++                    mask.ifr_ifru.as_ptr(),
++                    &mut (*entry).netmask as *mut sockaddr as *mut u8,
++                    core::mem::size_of::<sockaddr>(),
++                );
++                (*entry).public.ifa_netmask = &mut (*entry).netmask;
++            }
++
++            let dst = if (*entry).public.ifa_flags & IFF_POINTOPOINT_BIT != 0 {
++                SIOCGIFDSTADDR
++            } else {
++                SIOCGIFBRDADDR
++            };
++            if let Some(d) = if_query(base, s, dst, name) {
++                ptr::copy_nonoverlapping(
++                    d.ifr_ifru.as_ptr(),
++                    &mut (*entry).dstaddr as *mut sockaddr as *mut u8,
++                    core::mem::size_of::<sockaddr>(),
++                );
++                (*entry).public.ifa_dstaddr = &mut (*entry).dstaddr;
++            }
++        }
++
++        let node = &mut (*entry).public as *mut IfAddrs;
++        if tail.is_null() {
++            head = node;
++        } else {
++            (*tail).ifa_next = node;
++        }
++        tail = node;
++    }
++
++    free(buf);
++    close(s);
++    *ifap = head;
++    0
++}
++
++/// The interface's index, from SIOCGIFINDEX. Replaces the ENOSYS stub.
++#[no_mangle]
++pub unsafe extern "C" fn if_nametoindex(ifname: *const c_char) -> c_uint {
++    let base = base();
++    if base.is_null() {
++        return 0;
++    }
++    let s = socket(AF_INET, SOCK_DGRAM, 0);
++    if s < 0 {
++        return 0;
++    }
++    let index = match if_query(base, s, SIOCGIFINDEX, ifname) {
++        // ifr_index is a short at the start of the union
++        Some(ifr) => i16::from_ne_bytes([ifr.ifr_ifru[0], ifr.ifr_ifru[1]]) as c_uint,
++        None => 0,
++    };
++    close(s);
++    index
 +}
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/libc-0.2.185/src/unix/mod.rs rustc-1.98.1-src/vendor/libc-0.2.185/src/unix/mod.rs
 --- rustc-1.98.1-src.orig/vendor/libc-0.2.185/src/unix/mod.rs	2026-09-01 06:56:03.000000000 +0000

@@ -53,6 +53,7 @@
 
 #ifndef EXEC_NODES_H
 #include <exec/nodes.h>
+#include <exec/semaphores.h>
 #endif
 
 struct newselitem;
@@ -105,6 +106,11 @@ struct socket {
 		struct	newselitem *sb_sel;  /* tasks blocked in WaitSelect() on this buffer */
 		short	sb_flags;	     /* flags, see below */
 		struct timeval sb_timeo;     /* timeout for read/write */
+		struct	mbuf *sb_mbtail;     /* the last mbuf of the last record */
+		struct	mbuf *sb_lastrecord; /* first mbuf of the last record */
+		struct	SignalSemaphore sb_sem; /* the buffer's lock: SOCKBUF_LOCK();
+					      * kept last (sorflush() clears what
+					      * is in front of it) */
 	} so_rcv, so_snd;
 #if defined(__mc68000__)
 #define	SB_MAX		(64*1024)	/* max chars in sockbuf (m68k) */
@@ -120,7 +126,7 @@ struct socket {
 #define	SB_COLL		0x20		/* collision selecting */
 #define	SB_NOINTR	0x40		/* operations not interruptible */
 #define	SB_AUTOSIZE	0x80		/* TCP grows it as needed (no SO_SNDBUF/SO_RCVBUF) */
-#define	SB_MORETOCOME	0x100		/* sosend() has more of this write to hand over */
+#define	SB_RCVATMARK	0x200		/* receive buffer: at mark on input */
 
 	u_long	so_eventmask;		/* FD_* event classes to report (SO_EVENTMASK) */
 	caddr_t	so_tpcb;		/* Wisc. protocol control block XXX */
@@ -145,7 +151,7 @@ struct soevent {
 #define	SS_ISDISCONNECTING	0x008	/* in process of disconnecting */
 #define	SS_CANTSENDMORE		0x010	/* can't send more data to peer */
 #define	SS_CANTRCVMORE		0x020	/* can't receive more data from peer */
-#define	SS_RCVATMARK		0x040	/* at mark on input */
+#define	SS_RCVATMARK		0x040	/* not set any more: SB_RCVATMARK of so_rcv */
 
 #define	SS_PRIV			0x080	/* privileged for broadcast, raw... */
 #define	SS_NBIO			0x100	/* non-blocking ops */
@@ -207,20 +213,36 @@ struct soevent {
 }
 
 /*
- * Set lock on sockbuf sb; sleep if lock is already held.
+ * The lock of a socket buffer: its queue of mbufs (sb_mb, sb_mbtail,
+ * sb_lastrecord), its counts (sb_cc, sb_mbcnt), its flags and limits, and
+ * for the receive buffer so_oobmark. Whoever changes one of these holds
+ * it - the stack when it appends what arrived, the task that reads when
+ * it takes mbufs off - and nobody needs the whole stack to itself for
+ * that. Taken after the stack's lock (spl) where both are held, never
+ * before it; only the mbuf pool's and the sleep queues' locks are taken
+ * while it is held. The routines of kern/uipc_socket2.c take it
+ * themselves; the task that owns it may take it again.
+ */
+#define	SOCKBUF_LOCK(sb)	ObtainSemaphore(&(sb)->sb_sem)
+#define	SOCKBUF_UNLOCK(sb)	ReleaseSemaphore(&(sb)->sb_sem)
+
+/*
+ * Set lock on sockbuf sb (SB_LOCK: one sender, one receiver at a time);
+ * sleep if lock is already held.
  * Unless SB_NOINTR is set on sockbuf, sleep is interruptible.
  * Returns error without lock if sleep is interrupted.
  */
-#define sblock(sb, p) ((sb)->sb_flags & SB_LOCK ? sb_lock(sb, p) : \
-		((sb)->sb_flags |= SB_LOCK, 0))
+#define sblock(sb, p) sb_lock(sb, p, 0)
 
 /* release lock on sockbuf sb */
 #define	sbunlock(sb) { \
+	SOCKBUF_LOCK(sb); \
 	(sb)->sb_flags &= ~SB_LOCK; \
 	if ((sb)->sb_flags & SB_WANT) { \
 		(sb)->sb_flags &= ~SB_WANT; \
 		wakeup((caddr_t)&(sb)->sb_flags); \
 	} \
+	SOCKBUF_UNLOCK(sb); \
 }
 #ifdef KERNEL
 extern u_long	sb_max;

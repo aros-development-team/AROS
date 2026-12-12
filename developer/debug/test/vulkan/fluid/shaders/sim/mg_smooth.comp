@@ -1,0 +1,182 @@
+#version 450
+#define USE_SIM_SET0
+#define USE_SIM_PUSH
+#include "sim_physics.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
+
+// 10x10x6 halo-padded shared tile = 600 cells (3.6 KB total LDS)
+shared float     sh_p[600];
+shared float16_t sh_ir[600];
+
+uint shIdx(ivec3 lc) {
+    return uint(lc.x + 10 * (lc.y + 10 * lc.z));
+}
+
+ivec3 axialHaloCoord(uint lid) {
+    if (lid < 64u) {
+        int side = int(lid >> 5u);
+        int ly   = int((lid >> 2u) & 7u) + 1;
+        int lz   = int(lid & 3u) + 1;
+        return ivec3(side * 9, ly, lz);
+    } else if (lid < 128u) {
+        uint k   = lid - 64u;
+        int side = int(k >> 5u);
+        int lx   = int((k >> 2u) & 7u) + 1;
+        int lz   = int(k & 3u) + 1;
+        return ivec3(lx, side * 9, lz);
+    } else {
+        uint k   = lid - 128u;
+        int side = int(k >> 6u);
+        int ly   = int((k >> 3u) & 7u) + 1;
+        int lx   = int(k & 7u) + 1;
+        return ivec3(lx, ly, side * 5);
+    }
+}
+
+void main() {
+    int   level      = pc.pass_param;
+    int   num_sweeps = max(pc.iter_idx, 1);
+    ivec3 dim        = mgDim(level);
+    ivec3 base       = ivec3(gl_WorkGroupID) * ivec3(8, 8, 4);
+
+    // 1. Exact 2-load-per-thread LDS staging: 256 interior + 256 axial halo faces
+    //    Also captures my_rhs from the SAME interior f16vec2 load (zero duplicate global rhs reads!)
+    ivec3 lt        = ivec3(gl_LocalInvocationID);
+    ivec3 gc        = base + lt;
+    bool  in_bounds = all(lessThan(gc, dim));
+    uint  si        = shIdx(lt + ivec3(1));
+    uint  lid       = gl_LocalInvocationIndex;
+
+    float my_rhs = 0.0;
+    float my_ir  = 0.0;
+    if (in_bounds) {
+        f16vec2 rir = mgLoadRhsIR(level, dim, gc);
+        sh_p[si]    = mgLoadP(level, dim, gc);
+        sh_ir[si]   = rir.y;
+        my_rhs      = float(rir.x);
+        my_ir       = float(rir.y);
+    } else {
+        sh_p[si]  = 0.0;
+        sh_ir[si] = float16_t(0.0);
+    }
+
+    ivec3 hlc = axialHaloCoord(lid);
+    ivec3 hgc = base + hlc - ivec3(1);
+    uint  hsi = shIdx(hlc);
+    if (all(greaterThanEqual(hgc, ivec3(0))) && all(lessThan(hgc, dim))) {
+        sh_p[hsi]  = mgLoadP(level, dim, hgc);
+        sh_ir[hsi] = mgLoadRhsIR(level, dim, hgc).y;
+    } else {
+        sh_p[hsi]  = 0.0;
+        sh_ir[hsi] = float16_t(0.0);
+    }
+    barrier();
+
+    bool  is_active = in_bounds && (my_ir > 0.0);
+    int   my_parity = (gc.x + gc.y + gc.z) & 1;
+
+    // 2. Precompute static stencil weights & inv_diag ONCE before the sweep loop
+    //    => Zero divisions, zero branches, zero sh_ir reads inside the inner RB-SOR sweeps!
+    float w0 = 0.0, w1 = 0.0, w2 = 0.0, w3 = 0.0, w4 = 0.0, w5 = 0.0;
+    float inv_diag = 0.0;
+
+    if (is_active) {
+        bool  self_air = (my_ir > 10.0);
+        float coup     = clamp(sim.air_coupling_strength, 0.0, 2.0);
+        float diag     = self_air ? airBetaAtLevel(level, sim.dt) : 0.0;
+
+        float nb_ir, nb_abs, ir_f, eff;
+
+        // -X
+        nb_ir = float(sh_ir[si - 1u]); nb_abs = abs(nb_ir);
+        if (nb_abs > 0.0) {
+            ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
+            diag += ir_f;
+            eff = (nb_ir < 0.0) ? 0.0 : ((self_air != (nb_abs > 10.0)) ? coup : 1.0);
+            w0 = ir_f * eff;
+        }
+        // +X
+        nb_ir = float(sh_ir[si + 1u]); nb_abs = abs(nb_ir);
+        if (nb_abs > 0.0) {
+            ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
+            diag += ir_f;
+            eff = (nb_ir < 0.0) ? 0.0 : ((self_air != (nb_abs > 10.0)) ? coup : 1.0);
+            w1 = ir_f * eff;
+        }
+        // -Y
+        nb_ir = float(sh_ir[si - 10u]); nb_abs = abs(nb_ir);
+        if (nb_abs > 0.0) {
+            ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
+            diag += ir_f;
+            eff = (nb_ir < 0.0) ? 0.0 : ((self_air != (nb_abs > 10.0)) ? coup : 1.0);
+            w2 = ir_f * eff;
+        }
+        // +Y
+        nb_ir = float(sh_ir[si + 10u]); nb_abs = abs(nb_ir);
+        if (nb_abs > 0.0) {
+            ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
+            diag += ir_f;
+            eff = (nb_ir < 0.0) ? 0.0 : ((self_air != (nb_abs > 10.0)) ? coup : 1.0);
+            w3 = ir_f * eff;
+        }
+        // -Z
+        nb_ir = float(sh_ir[si - 100u]); nb_abs = abs(nb_ir);
+        if (nb_abs > 0.0) {
+            ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
+            diag += ir_f;
+            eff = (nb_ir < 0.0) ? 0.0 : ((self_air != (nb_abs > 10.0)) ? coup : 1.0);
+            w4 = ir_f * eff;
+        }
+        // +Z
+        nb_ir = float(sh_ir[si + 100u]); nb_abs = abs(nb_ir);
+        if (nb_abs > 0.0) {
+            ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
+            diag += ir_f;
+            eff = (nb_ir < 0.0) ? 0.0 : ((self_air != (nb_abs > 10.0)) ? coup : 1.0);
+            w5 = ir_f * eff;
+        }
+
+        inv_diag = (diag > 1e-8) ? (1.0 / diag) : 0.0;
+        // Pre-scale weights & rhs by inv_diag so each sweep is literally 6 FMAs!
+        w0     *= inv_diag;
+        w1     *= inv_diag;
+        w2     *= inv_diag;
+        w3     *= inv_diag;
+        w4     *= inv_diag;
+        w5     *= inv_diag;
+        my_rhs *= inv_diag;
+    }
+
+    float omega = (level < 3) ? 1.0 : clamp(min(pc.sor_omega, 1.40), 1.0, 1.40);
+    bool do_sor = (level == 3 && omega > 1.001);
+
+    // 3. Pure branchless 6-FMA Red-Black Gauss-Seidel sweeps inside shared memory
+    for (int sw = 0; sw < num_sweeps; ++sw) {
+        if (is_active && my_parity == 0) {
+            float p_gs = my_rhs
+                       + w0 * sh_p[si - 1u]   + w1 * sh_p[si + 1u]
+                       + w2 * sh_p[si - 10u]  + w3 * sh_p[si + 10u]
+                       + w4 * sh_p[si - 100u] + w5 * sh_p[si + 100u];
+            float p_new = do_sor ? mix(sh_p[si], p_gs, omega) : p_gs;
+            sh_p[si] = clamp(p_new, -MAX_PRESSURE, MAX_PRESSURE);
+        }
+        barrier();
+
+        if (is_active && my_parity == 1) {
+            float p_gs = my_rhs
+                       + w0 * sh_p[si - 1u]   + w1 * sh_p[si + 1u]
+                       + w2 * sh_p[si - 10u]  + w3 * sh_p[si + 10u]
+                       + w4 * sh_p[si - 100u] + w5 * sh_p[si + 100u];
+            float p_new = do_sor ? mix(sh_p[si], p_gs, omega) : p_gs;
+            sh_p[si] = clamp(p_new, -MAX_PRESSURE, MAX_PRESSURE);
+        }
+        // Final black sweep only writes each thread's own sh_p[si] -> skip dead final barrier!
+        if (sw + 1 < num_sweeps) barrier();
+    }
+
+    // 4. Single global writeback for interior active cells
+    if (is_active) {
+        mgStoreP(level, dim, gc, sh_p[si]);
+    }
+}

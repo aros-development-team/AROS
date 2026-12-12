@@ -110,7 +110,7 @@ int emu10k1_voice_alloc_buffer(struct emu10k1_card *card, struct voice_mem *mem,
 #endif
         for(i = 0; i < PAGE_SIZE / EMUPAGESIZE; i++) {
 #ifdef AHI
-            busaddx = (u32) ahi_pci_logic_to_physic_addr(
+            busaddx = (u32)(IPTR) ahi_pci_logic_to_physic_addr(
                           mem->addr + pagecount * PAGE_SIZE, card->pci_dev)
                       + i * EMUPAGESIZE;
 #else

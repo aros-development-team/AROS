@@ -46,12 +46,32 @@ void DWMAC_Write(struct dwmac_hw *hw, ULONG reg, ULONG val)
     *(volatile ULONG *)(hw->base + reg) = val;
 }
 
+/* Clause 22 transactions have the same sequencing but different encodings. */
+struct dwmac_mdio {
+    ULONG address, data;
+    ULONG phyShift, regShift, clockShift;
+    ULONG readCommand, writeCommand;
+    ULONG maxClockRange;
+};
+
+static const struct dwmac_mdio gmac3_mdio = {
+    GMAC3_MAC_MDIO_ADDR, GMAC3_MAC_MDIO_DATA,
+    GMAC3_MDIO_ADDR_SHIFT, GMAC3_MDIO_REG_SHIFT, GMAC3_MDIO_CR_SHIFT,
+    0, GMAC3_MDIO_WRITE, 5
+};
+
+static const struct dwmac_mdio gmac4_mdio = {
+    DWMAC_MAC_MDIO_ADDR, DWMAC_MAC_MDIO_DATA,
+    DWMAC_MDIO_ADDR_SHIFT, DWMAC_MDIO_REG_SHIFT, DWMAC_MDIO_CR_SHIFT,
+    DWMAC_MDIO_GOC_READ, DWMAC_MDIO_GOC_WRITE, 7
+};
+
 /*
  * The mdio bus runs at a divided version of the clock feeding the
  * control registers, and the divider is chosen by naming the band that
  * clock falls in rather than the ratio itself.
  */
-static ULONG dwmac_csrrange(ULONG hz)
+static ULONG dwmac_csrrange(ULONG hz, ULONG maxRange)
 {
     const ULONG mhz = hz / 1000000;
 
@@ -67,13 +87,11 @@ static ULONG dwmac_csrrange(ULONG hz)
         return 4;
     if (mhz >= 250 && mhz < 300)
         return 5;
-    if (mhz >= 300 && mhz < 500)
+    if (maxRange > 5 && mhz >= 300 && mhz < 500)
         return 6;
-    if (mhz >= 500 && mhz < 800)
-        return 7;
 
-    /* Nothing sensible to go on - the slowest divider is the safe one */
-    return 7;
+    /* Fall back to the slowest divider supported by this register map. */
+    return maxRange;
 }
 
 /*
@@ -81,13 +99,13 @@ static ULONG dwmac_csrrange(ULONG hz)
  * microseconds; this spins rather than sleeping because it is also
  * wanted before the timer is available.
  */
-static BOOL dwmac_mdiowait(struct dwmac_hw *hw)
+static BOOL dwmac_mdiowait(struct dwmac_hw *hw, const struct dwmac_mdio *mdio)
 {
     ULONG spins = DWMAC_MDIO_TIMEOUT;
 
     while (spins--)
     {
-        if (!(DWMAC_Read(hw, DWMAC_MAC_MDIO_ADDR) & DWMAC_MDIO_BUSY))
+        if (!(DWMAC_Read(hw, mdio->address) & DWMAC_MDIO_BUSY))
             return TRUE;
     }
 
@@ -96,60 +114,80 @@ static BOOL dwmac_mdiowait(struct dwmac_hw *hw)
     return FALSE;
 }
 
-static ULONG dwmac_mdioaddr(struct dwmac_hw *hw, ULONG phy, ULONG reg)
+static ULONG dwmac_mdioaddr(const struct dwmac_mdio *mdio, ULONG hz, ULONG phy, ULONG reg)
 {
-    return ((phy & 0x1f) << DWMAC_MDIO_ADDR_SHIFT)
-         | ((reg & 0x1f) << DWMAC_MDIO_REG_SHIFT)
-         | (dwmac_csrrange(hw->csrClock) << DWMAC_MDIO_CR_SHIFT)
+    return ((phy & 0x1f) << mdio->phyShift)
+         | ((reg & 0x1f) << mdio->regShift)
+         | (dwmac_csrrange(hz, mdio->maxClockRange) << mdio->clockShift)
          | DWMAC_MDIO_BUSY;
 }
 
 /* Returns the register contents, or -1 if the bus did not answer */
 LONG DWMAC_MDIORead(struct dwmac_hw *hw, ULONG phy, ULONG reg)
 {
-    if (!dwmac_mdiowait(hw))
+    const struct dwmac_mdio *mdio = hw->gmac3 ? &gmac3_mdio : &gmac4_mdio;
+
+    if (!dwmac_mdiowait(hw, mdio))
         return -1;
 
-    DWMAC_Write(hw, DWMAC_MAC_MDIO_ADDR,
-                dwmac_mdioaddr(hw, phy, reg) | DWMAC_MDIO_GOC_READ);
+    DWMAC_Write(hw, mdio->address,
+                dwmac_mdioaddr(mdio, hw->csrClock, phy, reg) | mdio->readCommand);
 
-    if (!dwmac_mdiowait(hw))
+    if (!dwmac_mdiowait(hw, mdio))
         return -1;
 
-    return (LONG)(DWMAC_Read(hw, DWMAC_MAC_MDIO_DATA) & DWMAC_MDIO_DATA_MASK);
+    return (LONG)(DWMAC_Read(hw, mdio->data) & DWMAC_MDIO_DATA_MASK);
 }
 
 BOOL DWMAC_MDIOWrite(struct dwmac_hw *hw, ULONG phy, ULONG reg, UWORD val)
 {
-    if (!dwmac_mdiowait(hw))
+    const struct dwmac_mdio *mdio = hw->gmac3 ? &gmac3_mdio : &gmac4_mdio;
+
+    if (!dwmac_mdiowait(hw, mdio))
         return FALSE;
 
-    DWMAC_Write(hw, DWMAC_MAC_MDIO_DATA, (ULONG)val);
-    DWMAC_Write(hw, DWMAC_MAC_MDIO_ADDR,
-                dwmac_mdioaddr(hw, phy, reg) | DWMAC_MDIO_GOC_WRITE);
+    DWMAC_Write(hw, mdio->data, (ULONG)val);
+    DWMAC_Write(hw, mdio->address,
+                dwmac_mdioaddr(mdio, hw->csrClock, phy, reg) | mdio->writeCommand);
 
-    return dwmac_mdiowait(hw);
+    return dwmac_mdiowait(hw, mdio);
 }
 
-/*
- * Reset the whole block and set up everything that does not depend on
- * the link: bus mode, fifo thresholds, queue routing. The reset clears
- * every register, so this has to run before anything else is written.
- */
-BOOL DWMAC_HWInit(struct dwmac_hw *hw)
+static void gmac3_init_dma(struct dwmac_hw *hw)
 {
-    ULONG spins = 1000000;
-    ULONG feat1, txfifo, rxfifo;
+    /* The counter blocks would otherwise raise interrupts of their own */
+    DWMAC_Write(hw, GMAC3_MMC_RX_INT_MASK, 0xffffffff);
+    DWMAC_Write(hw, GMAC3_MMC_TX_INT_MASK, 0xffffffff);
+    DWMAC_Write(hw, GMAC3_MMC_RX_IPC_INT_MASK, 0xffffffff);
+    DWMAC_Write(hw, GMAC3_MAC_INT_MASK, GMAC3_MAC_INT_MASK_ALL);
 
-    DWMAC_Write(hw, DWMAC_DMA_MODE, DWMAC_DMA_MODE_SWR);
-    while (DWMAC_Read(hw, DWMAC_DMA_MODE) & DWMAC_DMA_MODE_SWR)
+    /* 32-byte descriptors, bursts of up to 8 beats, aligned and fixed */
+    DWMAC_Write(hw, GMAC3_DMA_BUS_MODE,
+                GMAC3_DMA_BUS_ATDS | (8 << GMAC3_DMA_BUS_PBL_SHIFT) |
+                GMAC3_DMA_BUS_FB | GMAC3_DMA_BUS_AAL);
+
+    /*
+     * Store and forward where a whole frame fits the fifo, or where nobody
+     * said it does not; otherwise the 64-byte threshold, or every frame
+     * longer than the fifo is lost to an overflow (the ESP32-P4's receive
+     * fifo holds 256 bytes). The engines are started when online.
+     */
     {
-        if (!spins--)
-        {
-            D(bug("[dwmac] reset never completed\n");)
-            return FALSE;
-        }
+        ULONG opmode = GMAC3_DMA_OP_OSF;
+
+        if (!hw->rxFifo || hw->rxFifo >= ETH_MAXPACKETSIZE + ETH_CRCSIZE)
+            opmode |= GMAC3_DMA_OP_RSF;
+        if (!hw->txFifo || hw->txFifo >= ETH_MAXPACKETSIZE + ETH_CRCSIZE)
+            opmode |= GMAC3_DMA_OP_TSF;
+        DWMAC_Write(hw, GMAC3_DMA_OPMODE, opmode);
     }
+
+    DWMAC_Write(hw, GMAC3_DMA_INT_ENABLE, 0);
+}
+
+static void gmac4_init_dma(struct dwmac_hw *hw)
+{
+    ULONG feat1, txfifo, rxfifo;
 
     /* The counter blocks would otherwise raise interrupts of their own */
     DWMAC_Write(hw, DWMAC_MMC_RX_INT_MASK, 0xffffffff);
@@ -182,15 +220,40 @@ BOOL DWMAC_HWInit(struct dwmac_hw *hw)
 
     DWMAC_Write(hw, DWMAC_MAC_INT_ENABLE, 0);
     DWMAC_Write(hw, DWMAC_DMA_CH0_INT_ENABLE, 0);
+}
+
+/*
+ * Reset the whole block and set up everything that does not depend on
+ * the link: bus mode, fifo thresholds, queue routing. The reset clears
+ * every register, so this has to run before anything else is written.
+ */
+BOOL DWMAC_HWInit(struct dwmac_hw *hw)
+{
+    ULONG spins = 1000000;
+
+    DWMAC_Write(hw, DWMAC_DMA_MODE, DWMAC_DMA_MODE_SWR);
+    while (DWMAC_Read(hw, DWMAC_DMA_MODE) & DWMAC_DMA_MODE_SWR)
+    {
+        if (!spins--)
+        {
+            D(bug("[dwmac] reset never completed\n");)
+            return FALSE;
+        }
+    }
+
+    if (hw->gmac3)
+        gmac3_init_dma(hw);
+    else
+        gmac4_init_dma(hw);
 
     return TRUE;
 }
 
 void DWMAC_SetMACAddress(struct dwmac_hw *hw, const UBYTE *addr)
 {
-    DWMAC_Write(hw, DWMAC_MAC_ADDR_HI(0),
+    DWMAC_Write(hw, hw->gmac3 ? GMAC3_MAC_ADDR_HI(0) : DWMAC_MAC_ADDR_HI(0),
                 (1UL << 31) | ((ULONG)addr[5] << 8) | addr[4]);
-    DWMAC_Write(hw, DWMAC_MAC_ADDR_LO(0),
+    DWMAC_Write(hw, hw->gmac3 ? GMAC3_MAC_ADDR_LO(0) : DWMAC_MAC_ADDR_LO(0),
                 ((ULONG)addr[3] << 24) | ((ULONG)addr[2] << 16) |
                 ((ULONG)addr[1] << 8) | addr[0]);
 }
@@ -201,8 +264,8 @@ void DWMAC_SetMACAddress(struct dwmac_hw *hw, const UBYTE *addr)
  */
 BOOL DWMAC_GetMACAddress(struct dwmac_hw *hw, UBYTE *addr)
 {
-    ULONG hi = DWMAC_Read(hw, DWMAC_MAC_ADDR_HI(0));
-    ULONG lo = DWMAC_Read(hw, DWMAC_MAC_ADDR_LO(0));
+    ULONG hi = DWMAC_Read(hw, hw->gmac3 ? GMAC3_MAC_ADDR_HI(0) : DWMAC_MAC_ADDR_HI(0));
+    ULONG lo = DWMAC_Read(hw, hw->gmac3 ? GMAC3_MAC_ADDR_LO(0) : DWMAC_MAC_ADDR_LO(0));
     ULONG i, all0 = 0, all1 = 0xff;
 
     addr[0] = lo & 0xff;
@@ -231,6 +294,14 @@ BOOL DWMAC_PHYInit(struct dwmac_hw *hw)
     ULONG phy = hw->phyAddr;
     ULONG spins = 100000;
     LONG bmcr, bmsr;
+    UWORD advertised = ANAR_CSMA | ANAR_10HD | ANAR_10FD;
+    BOOL ok;
+
+    /* The P4's slowest divider is /124. Above this CSR frequency even
+       that divider exceeds the Clause 22 limit. */
+    if (hw->gmac3 && hw->csrClock > 2500000UL * 124)
+        bug("[dwmac] WARNING: CSR clock %lu Hz exceeds 2.5 MHz MDC at /124\n",
+            (unsigned long)hw->csrClock);
 
     if (!DWMAC_MDIOWrite(hw, phy, MII_BMCR, BMCR_RESET))
         return FALSE;
@@ -247,13 +318,22 @@ BOOL DWMAC_PHYInit(struct dwmac_hw *hw)
         }
     } while (bmcr & BMCR_RESET);
 
-    DWMAC_MDIOWrite(hw, phy, MII_ANAR,
-                    ANAR_CSMA | ANAR_10HD | ANAR_10FD |
-                    ANAR_100HD | ANAR_100FD);
+    if (hw->maxSpeed >= 100)
+        advertised |= ANAR_100HD | ANAR_100FD;
+    ok = DWMAC_MDIOWrite(hw, phy, MII_ANAR, advertised);
+    if (!ok && hw->gmac3)
+        return FALSE;
 
     bmsr = DWMAC_MDIORead(hw, phy, MII_BMSR);
+    if (bmsr < 0 && hw->gmac3)
+        return FALSE;
     if (bmsr >= 0 && (bmsr & BMSR_ESTATEN))
-        DWMAC_MDIOWrite(hw, phy, MII_GBCR, GBCR_1000FD | GBCR_1000HD);
+    {
+        ok = DWMAC_MDIOWrite(hw, phy, MII_GBCR,
+                             hw->maxSpeed == 1000 ? GBCR_1000FD | GBCR_1000HD : 0);
+        if (!ok && hw->gmac3)
+            return FALSE;
+    }
 
     return DWMAC_MDIOWrite(hw, phy, MII_BMCR,
                            BMCR_ANENABLE | BMCR_ANRESTART);
@@ -277,14 +357,16 @@ BOOL DWMAC_PHYGetLink(struct dwmac_hw *hw, ULONG *mbps, BOOL *fullduplex)
 
     if (bmsr < 0 || !(bmsr & BMSR_LSTATUS))
         return FALSE;
+    /* The P4 RMII clock follows the negotiated speed; wait for its PHY. */
+    if (hw->gmac3 && !(bmsr & BMSR_ANEGCOMPLETE))
+        return FALSE;
 
     *mbps = 10;
     *fullduplex = FALSE;
-
     if (!(bmsr & BMSR_ANEGCOMPLETE))
         return TRUE;
 
-    if (bmsr & BMSR_ESTATEN)
+    if (hw->maxSpeed == 1000 && (bmsr & BMSR_ESTATEN))
     {
         gbcr = DWMAC_MDIORead(hw, phy, MII_GBCR);
         gbsr = DWMAC_MDIORead(hw, phy, MII_GBSR);
@@ -308,7 +390,7 @@ BOOL DWMAC_PHYGetLink(struct dwmac_hw *hw, ULONG *mbps, BOOL *fullduplex)
     anar = DWMAC_MDIORead(hw, phy, MII_ANAR);
     anlpar = DWMAC_MDIORead(hw, phy, MII_ANLPAR);
     if (anar < 0 || anlpar < 0)
-        return TRUE;
+        return !hw->gmac3;
 
     both = anar & anlpar;
 
@@ -325,6 +407,8 @@ BOOL DWMAC_PHYGetLink(struct dwmac_hw *hw, ULONG *mbps, BOOL *fullduplex)
     {
         *fullduplex = TRUE;
     }
+    else if (hw->gmac3 && !(both & ANAR_10HD))
+        return FALSE;
 
     return TRUE;
 }

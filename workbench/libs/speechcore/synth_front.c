@@ -292,6 +292,13 @@ static int RuleMatches(const struct SCPhonemes *s,
     }
     if (s->phonemes[li] == 0 && (r->flags & 8))
     {
+        /* At the first slot there is nothing further left: li would wrap
+           to 0xffff. The 68k reads whatever byte precedes its array; with
+           nothing meaningful there, the rule does not match. */
+        if (li == 0)
+        {
+            return 0;
+        }
         --li;
     }
     if (!TestGroup(r, &t, s->phonemes[li], s->stress[li], tests, attrs))

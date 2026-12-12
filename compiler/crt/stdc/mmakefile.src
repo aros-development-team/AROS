@@ -422,6 +422,9 @@ STDC_WCHAR_COMMON := \
     
 STDC_WCHAR := \
     __locale \
+    __locale_native \
+    __encoding \
+    __unicode \
     __vwformat \
     __vwscanf \
     $(STDC_WCHAR_COMMON) \
@@ -616,11 +619,13 @@ STDC_LINKLIB := \
     __flt_rounds \
     __ctype_linklib \
     strcasestr \
-    __stdc_mathinit
+    __stdc_mathinit \
+    __crt_curlocale_nil
 
 STDC_LINKLIB_COMMON := \
     __stdc_geterrnoptr \
-    __stdc_mb_cur_max
+    __stdc_mb_cur_max \
+    __crt_mb_cur_max_nil
 
 STDC_CHAR_LIBSTUBS := \
     ctype
@@ -709,7 +714,10 @@ STDCIO_LINKLIB := \
 
 #MM- core-linklibs : linklibs-stdc linklibs-stdcio linklibs-libm
 
-STDC_LINKOBJS := $(addsuffix .o,$(addprefix $(GENDIR)/$(CURDIR)/stdc/,$(notdir $(STDC_COMMON) $(STDC_WCHAR_COMMON)) $(addprefix linklib/,$(STDC_CHAR_LIBSTUBS) $(STDC_WCHAR_LIBSTUBS))))
+# The multibyte conversion functions are not put in the link library as
+# direct code: they read private fields of the library base, which must stay
+# free to change. Programs reach them through the library's LVO stubs.
+STDC_LINKOBJS := $(addsuffix .o,$(addprefix $(GENDIR)/$(CURDIR)/stdc/,$(notdir $(STDC_COMMON)) $(addprefix linklib/,$(STDC_CHAR_LIBSTUBS) $(STDC_WCHAR_LIBSTUBS))))
 
 # Ugh. These are for the math routines, which have a number of
 # lint issues, that should be fixed.
@@ -722,28 +730,14 @@ USER_CFLAGS := $(STDC_COMMON_CFLAGS)
 USER_LDFLAGS := -nostdc -noposixc
 USER_CPPFLAGS := \
         $(STDC_MATH_CPPFLAGS) \
-        -DSTDC_LOCALE_DEFAULT=\"$(GENDIR)/$(CURDIR)/defaults/en_GB_ISO8859-1.c\" \
         -D_GNU_SOURCE \
         -D__ISO_C_VISIBLE=2011 \
         -Dlint '-D__FBSDID(x)=' 
 #USER_CPPFLAGS += -DDEBUG=1
 
-$(GENDIR)/$(CURDIR)/defaults:
-    %mkdirs_q $@
-
-$(GENDIR)/ucd:
-    %mkdirs_q $@
-
-# The Unicode character database files come from the ports sources
-$(GENDIR)/ucd/%.txt: $(PORTSSOURCEDIR)/%.txt | $(GENDIR)/ucd
-	@$(CP) $< $@
-
-$(GENDIR)/$(CURDIR)/defaults/%.c: $(GENCTBL) $(GENDIR)/ucd/UnicodeData.txt $(GENDIR)/ucd/SpecialCasing.txt | $(GENDIR)/$(CURDIR)/defaults
-	@$(ECHO) "Generating $*.c";
-	@$(GENCTBL) $(GENDIR)/ucd $(GENDIR)/$(CURDIR)/defaults $* --emit-c;
-
-#MM
-compiler-stdc-genwcharsupport : $(GENDIR)/$(CURDIR)/defaults/en_GB_ISO8859-1.c
+# Only the C/POSIX locale's character data is built in: the other
+# encodings and the Unicode tables are data files in LOCALE:Charsets
+# (workbench/locale/charsets), read when a program first needs them.
 
 STDC_FILES := \
     $(STDC) \
@@ -765,7 +759,7 @@ STDC_LINK_FILES := \
     files="$(STDC_FILES)" linklibfiles="$(STDC_LINK_FILES)" \
     linklibobjs=$(STDC_LINKOBJS)
 
-#MM compiler-stdc : compiler-stdc-genwcharsupport kernel-entropy-includes
+#MM compiler-stdc : kernel-entropy-includes workbench-libs-charset-includes
 
 STDCIO_LINKOBJS := $(addsuffix .o,$(addprefix $(GENDIR)/$(CURDIR)/stdcio/,$(notdir $(STDCIO_COMMON))))
 USER_CPPFLAGS := \
@@ -841,6 +835,7 @@ endif
 
 STDC_STATIC := \
     __ctype \
+    __stdc_static_curlocale \
     __decimalpoint \
     __vcformat \
     __vcscan \

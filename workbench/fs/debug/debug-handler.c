@@ -1,6 +1,5 @@
 /*
  * Copyright (C) 2021, The AROS Development Team.  All rights reserved.
- * Author: Nick Andrews <kalamatee@gmail.com>
  *
  * Licensed under the AROS PUBLIC LICENSE (APL) Version 1.1
  */

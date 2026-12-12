@@ -30,6 +30,9 @@
 
 #include <clib/alib_protos.h>
 #include <proto/exec.h>
+#if defined(__AROSEXEC_SMP__)
+#include <proto/execlock.h>
+#endif
 #include <proto/dos.h>
 #define __NOLIBBASE__
 #define __NOGLOBALIFACE__
@@ -120,6 +123,42 @@ _DevBeginIO(struct AHIRequest *ioreq,
 ** AbortIO ********************************************************************
 ******************************************************************************/
 
+static BOOL
+AbortQueuedIO(struct AHIRequest *ioreq, struct AHIDevUnit *iounit)
+{
+    struct Message *message = &ioreq->ahir_Std.io_Message;
+    struct MsgPort *port = &iounit->Unit.unit_MsgPort;
+    BOOL found;
+#if defined(__AROSEXEC_SMP__)
+    APTR ExecLockBase = OpenResource("execlock.resource");
+
+    if (ExecLockBase == NULL)
+        return FALSE;
+#endif
+
+    /* Protect the scan and unlink against both GetMsg() and PutMsg(). */
+    Disable();
+#if defined(__AROSEXEC_SMP__)
+    ObtainLock(&port->mp_SpinLock, SPINLOCK_MODE_WRITE, 0);
+#endif
+    found = FindNode(&port->mp_MsgList, &message->mn_Node) != NULL;
+    if (found)
+        Remove(&message->mn_Node);
+#if defined(__AROSEXEC_SMP__)
+    ReleaseLock(&port->mp_SpinLock, 0);
+#endif
+    Enable();
+
+    if (found) {
+        /* BeginIO cleared IOF_QUICK and PerformIO has not initialized extras. */
+        ioreq->ahir_Std.io_Actual = 0;
+        ioreq->ahir_Std.io_Error = IOERR_ABORTED;
+        ReplyMsg(message);
+    }
+
+    return found;
+}
+
 // This function is called by the system each time exec.library/AbortIO()
 // is called.
 
@@ -138,7 +177,8 @@ _DevAbortIO(struct AHIRequest *ioreq,
 
     AHIObtainSemaphore(&iounit->Lock);
 
-    if(ioreq->ahir_Std.io_Message.mn_Node.ln_Type != NT_REPLYMSG) {
+    if(ioreq->ahir_Std.io_Message.mn_Node.ln_Type != NT_REPLYMSG &&
+            !AbortQueuedIO(ioreq, iounit)) {
         switch(ioreq->ahir_Std.io_Command) {
 
         case CMD_READ:
@@ -1511,7 +1551,17 @@ void
 UpdateSilentPlayers(struct AHIDevUnit *iounit,
                     struct AHIBase *AHIBase)
 {
+    struct AHIPrivAudioCtrl *audioctrl = (struct AHIPrivAudioCtrl *) iounit->AudioCtrl;
     struct AHIRequest *ioreq;
+    ULONG playerfreq;
+
+    // A late PlaySignal can arrive after the hardware is gone.
+    if(audioctrl == NULL)
+        return;
+
+    // How often the PlayerFunc is called: a whole number of Hz, stored as
+    // 16.16. The unit asks for no rate of its own, so this is AHI's default.
+    playerfreq = audioctrl->ac.ahiac_PlayerFreq >> 16;
 
     for(ioreq = (struct AHIRequest *)iounit->SilentList.mlh_Head;
             ioreq->ahir_Std.io_Message.mn_Node.ln_Succ;
@@ -1519,7 +1569,7 @@ UpdateSilentPlayers(struct AHIDevUnit *iounit,
 
     {
         // Update io_Actual
-        ioreq->ahir_Std.io_Actual += ((ioreq->ahir_Frequency << 14) / PLAYERFREQ) >> 14;
+        ioreq->ahir_Std.io_Actual += ioreq->ahir_Frequency / playerfreq;
 
         // Check if the whole sample has been "played"
         if(ioreq->ahir_Std.io_Actual >= ioreq->ahir_Std.io_Length) {

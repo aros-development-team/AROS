@@ -30,8 +30,43 @@
 #define DDF_ONLINE (1 << 3)
 #define DDF_OFFLINE (1 << 4)
 
-#define DROPPED (1 << 0)
-#define PACKETFILTER (1 << 1)
+/* nReadIOReq() results */
+#define RXFILTERED (1 << 0) /* the packet filter refused it; not replied */
+#define RXBUFERR (1 << 1)   /* CopyToBuf failed; replied with an error */
+
+#define ETH_BPS 1000000000
+/* S2_DEVICEQUERY: the negotiated speed once the link is up */
+#define ETH_LINK_BPS(ncp) ((ncp)->ncp_LinkUp ? (ULONG)(ncp)->ncp_LinkSpeed * 1000000 : ETH_BPS)
+
+/*
+ * Per-unit lock for the lists and state shared by the class task and
+ * SANA-II callers. Disable() alone only covers the local CPU.
+ * Not recursive: never call nDoEvent() while holding it. Never call the
+ * opener's CopyToBuf/CopyFromBuf/PacketFilter under it either; they may block.
+ */
+#if defined(__AROSEXEC_SMP__)
+#include <proto/kernel.h>
+extern APTR KernelBase;
+#define ETH_LOCK(ncp)                                                                                                  \
+    do {                                                                                                               \
+        Disable();                                                                                                     \
+        KrnSpinLock(&(ncp)->ncp_Lock, NULL, SPINLOCK_MODE_WRITE);                                                      \
+    } while (0)
+#define ETH_UNLOCK(ncp)                                                                                                \
+    do {                                                                                                               \
+        KrnSpinUnLock(&(ncp)->ncp_Lock);                                                                               \
+        Enable();                                                                                                      \
+    } while (0)
+#else
+#define ETH_LOCK(ncp) Disable()
+#define ETH_UNLOCK(ncp) Enable()
+#endif
+
+/* A devOpen() caller waiting for ncp_HwReady */
+struct OpenWaiter {
+    struct MinNode ow_Node;
+    struct Task *ow_Task;
+};
 
 #define ID_ABOUT 0x55555555
 #define ID_STORE_CONFIG 0xaaaaaaaa
@@ -146,6 +181,12 @@ struct NepClassEth {
     UWORD ncp_LinkSpeed;
     UBYTE ncp_FullDuplex;
     UBYTE ncp_LinkUp;
+    UBYTE ncp_Promisc; /* SANA2OPF_PROM as last programmed */
+    UBYTE ncp_HwReady;            /* nInitHardware done, MAC known */
+    struct MinList ncp_OpenWaiters; /* struct OpenWaiter, under ncp_Lock */
+#if defined(__AROSEXEC_SMP__)
+    spinlock_t ncp_Lock;
+#endif
 
     struct Sana2DeviceStats ncp_DeviceStats;
     struct Sana2PacketTypeStats *ncp_TypeStats2048;
@@ -190,6 +231,7 @@ struct NepEthBase {
     struct List nh_Units;
 
     struct NepClassEth nh_DummyNCP;
+    struct NepClassEth *nh_DTMacUnit; /* the unit that took the board MAC */
 };
 
 struct NepClassEth *usbAttemptDeviceBinding(struct NepEthBase *nh, struct PsdDevice *pd);

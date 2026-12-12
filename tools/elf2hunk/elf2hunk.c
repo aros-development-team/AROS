@@ -599,7 +599,13 @@ static int relocate
                     set_error(EINVAL);
                     return 0;
                 }
-                value += rel->addend - offset;
+                /* LoadSeg() relocates a reference to another hunk against
+                 * the address of the longword, as AmigaOS does; one within
+                 * this hunk gets no HUNK_RELRELOC32 entry and is resolved
+                 * here */
+                value += rel->addend;
+                if (hh[shindex]->hunk == h->hunk)
+                    value -= offset;
                 break;
 
             case R_68K_PC16:

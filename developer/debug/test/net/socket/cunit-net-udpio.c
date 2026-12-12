@@ -4,8 +4,8 @@
     CUnit tests for what a UDP application relies on (QUIC, Network MIDI,
     mDNS), over 127.0.0.1 and ::1:
     - datagrams of 1200 to 9000 bytes arrive whole and unchanged (above
-      the loopback MTU, 1536, they are fragmented and reassembled on the
-      way); one larger than the send buffer (9216 bytes by default) is
+      the loopback MTU, 1500 for this test, they are fragmented and
+      reassembled on the way); one larger than the send buffer (9216 bytes by default) is
       refused with EMSGSIZE - a configured limit, raised with SO_SNDBUF;
     - a datagram read into a shorter buffer is cut, with MSG_TRUNC in
       msg_flags, and the rest is gone;
@@ -54,15 +54,18 @@ int clean_suite(void)
     return 0;
 }
 
-/* Sizes up to 9000 bytes, whole and unchanged. */
+/* Sizes up to 9000 bytes, whole and unchanged; the larger ones in
+ * fragments, over a loopback MTU of 1500. */
 static void sizes(int family)
 {
     static const int len[] = { 1200, 1452, 1472, 1500, 4000, 8192, 9000 };
     struct sockaddr_storage dst;
     socklen_t dlen;
     int r, s, i;
+    int lomtu;
 
     CU_ASSERT_EQUAL_FATAL(pair(family, &r, &s, &dst, &dlen), 0);
+    lomtu = st_lo_mtu(1500);
     for (i = 0; i < (int)(sizeof(len) / sizeof(len[0])); i++) {
         fill(len[i], i);
         CU_ASSERT_EQUAL(sendto(s, sbuf, len[i], 0, (struct sockaddr *)&dst, dlen), len[i]);
@@ -72,6 +75,8 @@ static void sizes(int family)
     }
     CloseSocket(s);
     CloseSocket(r);
+    if (lomtu > 0)
+        st_lo_mtu(lomtu);
 }
 
 void testUDPIO_SIZES4(void) { sizes(AF_INET); }
@@ -200,7 +205,7 @@ void testUDPIO_NONBLOCK(void)
     long on = 1;
     int r, s;
 
-    CU_ASSERT_EQUAL_FATAL(pair(AF_INET6, &r, &s, &dst, &dlen), 0);
+    CU_ASSERT_EQUAL_FATAL(pair(st_prefer_family(AF_INET6), &r, &s, &dst, &dlen), 0);
     CU_ASSERT_EQUAL(IoctlSocket(r, FIONBIO, (char *)&on), 0);
     CU_ASSERT_EQUAL(recv(r, rbuf, sizeof(rbuf), 0), -1);
     CU_ASSERT_EQUAL(Errno(), EWOULDBLOCK);
@@ -273,18 +278,18 @@ int main(void)
     }
     p = CU_add_suite("UDPIO_Suite", init_suite, clean_suite);
     if (p == NULL ||
-        !CU_add_test(p, "1200 to 9000 bytes, whole (IPv4)", testUDPIO_SIZES4) ||
-        !CU_add_test(p, "1200 to 9000 bytes, whole (IPv6)", testUDPIO_SIZES6) ||
-        !CU_add_test(p, "above the send buffer: EMSGSIZE, until SO_SNDBUF (IPv4)", testUDPIO_SNDBUF4) ||
-        !CU_add_test(p, "above the send buffer: EMSGSIZE, until SO_SNDBUF (IPv6)", testUDPIO_SNDBUF6) ||
-        !CU_add_test(p, "a short buffer cuts with MSG_TRUNC (IPv4)", testUDPIO_TRUNC4) ||
-        !CU_add_test(p, "a short buffer cuts with MSG_TRUNC (IPv6)", testUDPIO_TRUNC6) ||
-        !CU_add_test(p, "a burst that fits SO_RCVBUF arrives whole (IPv4)", testUDPIO_BURST4) ||
-        !CU_add_test(p, "a burst that fits SO_RCVBUF arrives whole (IPv6)", testUDPIO_BURST6) ||
-        !CU_add_test(p, "an empty non-blocking socket says EWOULDBLOCK", testUDPIO_NONBLOCK) ||
-        !CU_add_test(p, "consecutive small datagrams arrive whole (IPv6)", testUDPIO_CONSECUTIVE6) ||
-        !CU_add_test(p, "every datagram has its ancillary data (IPv4)", testUDPIO_ANCILLARY4) ||
-        !CU_add_test(p, "every datagram has its ancillary data (IPv6)", testUDPIO_ANCILLARY6))
+        !st_add_test(p, "1200 to 9000 bytes, whole (IPv4)", testUDPIO_SIZES4, ST_V4) ||
+        !st_add_test(p, "1200 to 9000 bytes, whole (IPv6)", testUDPIO_SIZES6, ST_V6) ||
+        !st_add_test(p, "above the send buffer: EMSGSIZE, until SO_SNDBUF (IPv4)", testUDPIO_SNDBUF4, ST_V4) ||
+        !st_add_test(p, "above the send buffer: EMSGSIZE, until SO_SNDBUF (IPv6)", testUDPIO_SNDBUF6, ST_V6) ||
+        !st_add_test(p, "a short buffer cuts with MSG_TRUNC (IPv4)", testUDPIO_TRUNC4, ST_V4) ||
+        !st_add_test(p, "a short buffer cuts with MSG_TRUNC (IPv6)", testUDPIO_TRUNC6, ST_V6) ||
+        !st_add_test(p, "a burst that fits SO_RCVBUF arrives whole (IPv4)", testUDPIO_BURST4, ST_V4) ||
+        !st_add_test(p, "a burst that fits SO_RCVBUF arrives whole (IPv6)", testUDPIO_BURST6, ST_V6) ||
+        !st_add_test(p, "an empty non-blocking socket says EWOULDBLOCK", testUDPIO_NONBLOCK, ST_ANY) ||
+        !st_add_test(p, "consecutive small datagrams arrive whole (IPv6)", testUDPIO_CONSECUTIVE6, ST_V6) ||
+        !st_add_test(p, "every datagram has its ancillary data (IPv4)", testUDPIO_ANCILLARY4, ST_V4) ||
+        !st_add_test(p, "every datagram has its ancillary data (IPv6)", testUDPIO_ANCILLARY6, ST_V6))
     {
         CU_cleanup_registry();
         CloseLibrary(SocketBase);

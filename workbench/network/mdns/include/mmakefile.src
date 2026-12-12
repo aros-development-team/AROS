@@ -1,14 +1,9 @@
-
 include $(SRCDIR)/config/aros.cfg
 
-#MM- workbench-network-mdns-includes : \
-#MM      workbench-network-mdns-includes-bonami \
-#MM      workbench-network-mdns-includes-libraries
+# dnssd.library's public header, <dnssd/dnssd.h>, is one of the network's
+# common includes (workbench/network/common/include): a client outside mDNS
+# - the stack's resolver among them - uses it without depending on mDNS.
 
-%copy_includes mmake=workbench-network-mdns-includes-bonami \
-    path=bonami dir=bonami includes="mdns.h"
-
-%copy_includes mmake=workbench-network-mdns-includes-libraries \
-    path=libraries dir=libraries includes="bonamibase.h"
+#MM- workbench-network-mdns-includes : network-includes-copy
 
 %common

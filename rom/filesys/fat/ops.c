@@ -12,6 +12,7 @@
 
 #include <proto/exec.h>
 #include <proto/utility.h>
+#include <proto/dos.h>
 
 #include <aros/macros.h>
 #include <exec/types.h>
@@ -118,6 +119,23 @@ static LONG MoveToSubdir(struct DirHandle *dh, UBYTE **pname,
     return 0;
 }
 
+/* Changing a file's contents or length sets its modification date to the
+ * current time, in FAT's two-second resolution. */
+static void CurrentWriteDate(UWORD *wdate, UWORD *wtime, struct Globals *glob)
+{
+    struct DateStamp ds;
+
+    DateStamp(&ds);
+    ConvertDOSDate(&ds, wdate, wtime, glob);
+}
+
+static void SetWriteDate(struct DirEntry *de, UWORD wdate, UWORD wtime)
+{
+    de->e.entry.write_date = wdate;
+    de->e.entry.write_time = wtime;
+    de->e.entry.last_access_date = wdate;
+}
+
 LONG OpLockFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
     LONG access, struct ExtFileLock **filelock, struct Globals *glob)
 {
@@ -222,9 +240,11 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
     LONG action, struct ExtFileLock **filelock, struct Globals *glob)
 {
     LONG err;
+    LONG access = (action == ACTION_FINDOUTPUT) ? EXCLUSIVE_LOCK : SHARED_LOCK;
     struct ExtFileLock *lock;
     struct DirHandle dh;
     struct DirEntry de;
+    UWORD wdate, wtime;
 
     D(
         bug("[fat] opening file '");
@@ -242,12 +262,12 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
     /* No filename means they're trying to open whatever dirlock is (which
      * despite the name may not actually be a dir). Since there's already an
      * extant lock, it's never going to be possible to get an exclusive lock,
-     * so this will only work for FINDINPUT (read-only) */
+     * so this only works for shared opens (FINDINPUT and FINDUPDATE) */
     if (namelen == 0)
     {
         D(bug("[fat] trying to copy passed dir lock\n"));
 
-        if (action != ACTION_FINDINPUT)
+        if (access == EXCLUSIVE_LOCK)
         {
             D(bug("[fat] can't copy lock for write (exclusive)\n"));
             return ERROR_OBJECT_IN_USE;
@@ -265,9 +285,7 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
     }
 
     /* Lock the file */
-    err = LockFileByName(dirlock, name, namelen,
-        action == ACTION_FINDINPUT ? SHARED_LOCK : EXCLUSIVE_LOCK, &lock,
-        glob);
+    err = LockFileByName(dirlock, name, namelen, access, &lock, glob);
 
     /* Found it */
     if (err == 0)
@@ -313,6 +331,8 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
         de.e.entry.first_cluster_lo = de.e.entry.first_cluster_hi = 0;
         de.e.entry.file_size = 0;
         de.e.entry.attr |= ATTR_ARCHIVE;
+        CurrentWriteDate(&wdate, &wtime, glob);
+        SetWriteDate(&de, wdate, wtime);
         err = UpdateDirEntry(&de, glob);
         ReleaseDirHandle(&dh, glob);
         if (err != 0)
@@ -320,6 +340,7 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
             FreeLock(lock, glob);
             return err;
         }
+        lock->gl->attr |= ATTR_ARCHIVE;
 
         D(bug("[fat] set first cluster and size to 0 in directory entry\n"));
 
@@ -336,6 +357,9 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
         }
 
         D(bug("[fat] file truncated, returning the lock\n"));
+
+        /* Its contents changed even if nothing is written before Close() */
+        lock->do_notify = TRUE;
 
         /* File is empty, go */
         *filelock = lock;
@@ -398,7 +422,7 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
     }
 
     /* Lock the new file */
-    err = LockFile(de.cluster, de.index, EXCLUSIVE_LOCK, filelock, glob);
+    err = LockFile(de.cluster, de.index, access, filelock, glob);
 
     /* Done */
     ReleaseDirHandle(&dh, glob);
@@ -521,6 +545,7 @@ LONG OpDeleteFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
 
     /* Notify */
     SendNotifyByLock(lock->ioh.sb, lock->gl);
+    SendNotifyByParent(lock->ioh.sb, lock->gl->dir_cluster);
 
     /* This lock is now completely meaningless */
     FreeLock(lock, glob);
@@ -792,6 +817,9 @@ LONG OpRenameFile(struct ExtFileLock *sdirlock, UBYTE *sname,
 
     /* Notify */
     SendNotifyByDirEntry(sdh.ioh.sb, &dde);
+    SendNotifyByParent(sdh.ioh.sb, sde.cluster);
+    if (dde.cluster != sde.cluster)
+        SendNotifyByParent(sdh.ioh.sb, dde.cluster);
 
     ReleaseDirHandle(&ddh, glob);
     ReleaseDirHandle(&sdh, glob);
@@ -956,7 +984,11 @@ LONG OpCreateDir(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
 
     /* Notify */
     if (err == 0)
+    {
         SendNotifyByLock((*newdirlock)->ioh.sb, (*newdirlock)->gl);
+        SendNotifyByParent((*newdirlock)->ioh.sb,
+            (*newdirlock)->gl->dir_cluster);
+    }
 
     return err;
 
@@ -970,6 +1002,24 @@ create_failed:
     return err;
 }
 
+/*
+ * Several handles can be open on one file, each with its own position and
+ * its own cached place in the cluster chain. The size and the first cluster
+ * belong to the file and live in the global lock. A handle that still caches
+ * an older first cluster (the file was empty when it was opened, and another
+ * handle has since written to it, or SetFileSize() changed it) drops its
+ * cached place and follows the global lock.
+ */
+static void SyncHandle(struct ExtFileLock *lock)
+{
+    if (!(lock->gl->attr & ATTR_DIRECTORY)
+        && lock->ioh.first_cluster != lock->gl->first_cluster)
+    {
+        lock->ioh.first_cluster = lock->gl->first_cluster;
+        RESET_HANDLE(&lock->ioh);
+    }
+}
+
 LONG OpRead(struct ExtFileLock *lock, UBYTE *data, ULONG want,
     ULONG *read, struct Globals *glob)
 {
@@ -979,9 +1029,22 @@ LONG OpRead(struct ExtFileLock *lock, UBYTE *data, ULONG want,
         lock->pos));
 
     if (want == 0)
+    {
+        /* ACTION_READ returns *read: leaving it unset made a zero-length
+           Read() report a random byte count */
+        *read = 0;
         return 0;
+    }
 
-    if (want + lock->pos > lock->gl->size)
+    SyncHandle(lock);
+
+    if (lock->pos >= lock->gl->size)
+    {
+        *read = 0;
+        return 0;
+    }
+
+    if (want > lock->gl->size - lock->pos)
     {
         want = lock->gl->size - lock->pos;
         D(bug("[fat] full read would take us past end-of-file,"
@@ -1002,19 +1065,19 @@ LONG OpWrite(struct ExtFileLock *lock, UBYTE *data, ULONG want,
     ULONG *written, struct Globals *glob)
 {
     LONG err;
-    BOOL update_entry = FALSE;
+    BOOL update_entry = FALSE, new_chain;
+    ULONG old_pos;
     struct DirHandle dh;
     struct DirEntry de;
+    UWORD wdate, wtime;
 
     D(bug("[fat] request to write %ld bytes to file pos %ld\n", want,
         lock->pos));
 
-    /* Need an exclusive lock */
-    if (lock->gl->access != EXCLUSIVE_LOCK)
-    {
-        D(bug("[fat] can't modify global attributes via a shared lock\n"));
-        return ERROR_OBJECT_IN_USE;
-    }
+    /* Locks on directories are shared too, so a packet made by hand can
+     * bring one here */
+    if (lock->gl->attr & ATTR_DIRECTORY)
+        return ERROR_OBJECT_WRONG_TYPE;
 
     /* Don't modify the file if it's protected */
     if (lock->gl->attr & ATTR_READ_ONLY)
@@ -1029,10 +1092,16 @@ LONG OpWrite(struct ExtFileLock *lock, UBYTE *data, ULONG want,
         return 0;
     }
 
+    /* A handle opened with MODE_OLDFILE has a shared lock and may write,
+     * as on other filesystems, so other handles can be open on the file */
+    SyncHandle(lock);
+
     /* If this is the first write, make a note as we'll have to store the
      * first cluster in the directory entry later */
-    if (lock->ioh.first_cluster == 0xffffffff)
+    new_chain = (lock->ioh.first_cluster == 0xffffffff);
+    if (new_chain)
         update_entry = TRUE;
+    old_pos = lock->pos;
 
     if ((err = WriteFileChunk(&(lock->ioh), lock->pos, want, data,
         written)) == 0)
@@ -1062,29 +1131,31 @@ LONG OpWrite(struct ExtFileLock *lock, UBYTE *data, ULONG want,
             update_entry = TRUE;
         }
 
-        /* Force an update if the file hasn't already got an archive bit. This
-         * will happen if this was the first write to an existing file that
-         * didn't cause it to grow */
-        else if (!(lock->gl->attr & ATTR_ARCHIVE))
-            update_entry = TRUE;
-
         D(bug("[fat] wrote %ld bytes, new file pos is %ld, size is %ld\n",
             *written, lock->pos, size));
+
+        /* The entry is also rewritten when it lacks the archive bit or its
+         * modification date is no longer the current one. It is in a cached
+         * sector, and the date changes at most every two seconds, so a run of
+         * writes costs at most one extra entry update per two seconds */
+        InitDirHandle(lock->ioh.sb, lock->gl->dir_cluster, &dh, FALSE, glob);
+        err = GetDirEntry(&dh, lock->gl->dir_entry, &de, glob);
+        if (err != 0)
+        {
+            ReleaseDirHandle(&dh, glob);
+            goto failed;
+        }
+        CurrentWriteDate(&wdate, &wtime, glob);
+        if (!(de.e.entry.attr & ATTR_ARCHIVE)
+            || de.e.entry.write_date != wdate
+            || de.e.entry.write_time != wtime)
+            update_entry = TRUE;
 
         if (update_entry)
         {
             D(bug("[fat] updating dir entry, first cluster is %ld,"
                 " size is %ld\n",
                 lock->ioh.first_cluster, size));
-
-            InitDirHandle(lock->ioh.sb, lock->gl->dir_cluster, &dh,
-                FALSE, glob);
-            err = GetDirEntry(&dh, lock->gl->dir_entry, &de, glob);
-            if (err != 0)
-            {
-                ReleaseDirHandle(&dh, glob);
-                return err;
-            }
 
             de.e.entry.file_size = AROS_LONG2LE(size);
             de.e.entry.first_cluster_lo =
@@ -1093,14 +1164,34 @@ LONG OpWrite(struct ExtFileLock *lock, UBYTE *data, ULONG want,
                 AROS_WORD2LE(lock->ioh.first_cluster >> 16);
 
             de.e.entry.attr |= ATTR_ARCHIVE;
+            SetWriteDate(&de, wdate, wtime);
             err = UpdateDirEntry(&de, glob);
-
-            ReleaseDirHandle(&dh, glob);
-            if (err != 0)
-                return err;
+        }
+        ReleaseDirHandle(&dh, glob);
+        if (err != 0)
+            goto failed;
+        if (update_entry)
+        {
             lock->gl->first_cluster = lock->ioh.first_cluster;
+            lock->gl->attr |= ATTR_ARCHIVE;
         }
         lock->gl->size = size;
+    }
+
+failed:
+    if (err != 0)
+    {
+        /* A first cluster that this write allocated is in no directory entry
+         * and not in the global lock. Keeping it for this handle alone would
+         * let another handle allocate a second chain for the same file, so it
+         * is freed */
+        if (new_chain && lock->ioh.first_cluster != 0xffffffff)
+        {
+            FreeClusterChain(lock->ioh.sb, lock->ioh.first_cluster);
+            lock->ioh.first_cluster = 0xffffffff;
+        }
+        RESET_HANDLE(&lock->ioh);
+        lock->pos = old_pos;
     }
 
     return err;
@@ -1114,13 +1205,16 @@ LONG OpSetFileSize(struct ExtFileLock *lock, LONG offset, LONG whence,
     struct DirEntry de;
     QUAD size;
     LONG err;
+    UWORD wdate, wtime;
     ULONG first, cl, next, count = 0, want, keep = 0, tail = 0;
     ULONG keep_next = 0;
     ULONG added = 0, added_last = 0, last = 0, original_next = 0;
     BOOL linked = FALSE;
+    struct MinNode *node;
+    struct ExtFileLock *other;
 
-    if (lock->gl->access != EXCLUSIVE_LOCK)
-        return ERROR_OBJECT_IN_USE;
+    if (lock->gl->attr & ATTR_DIRECTORY)
+        return ERROR_OBJECT_WRONG_TYPE;
     if (lock->gl->attr & ATTR_READ_ONLY)
         return ERROR_WRITE_PROTECTED;
     if (whence == OFFSET_BEGINNING)
@@ -1138,6 +1232,7 @@ LONG OpSetFileSize(struct ExtFileLock *lock, LONG offset, LONG whence,
         *newsize = size;
         return 0;
     }
+
     InitDirHandle(sb, lock->gl->dir_cluster, &dh, FALSE, glob);
     err = GetDirEntry(&dh, lock->gl->dir_entry, &de, glob);
     if (err != 0)
@@ -1227,14 +1322,30 @@ LONG OpSetFileSize(struct ExtFileLock *lock, LONG offset, LONG whence,
     de.e.entry.first_cluster_hi = AROS_WORD2LE(first >> 16);
     de.e.entry.file_size = AROS_LONG2LE((ULONG)size);
     de.e.entry.attr |= ATTR_ARCHIVE;
+    CurrentWriteDate(&wdate, &wtime, glob);
+    SetWriteDate(&de, wdate, wtime);
     err = UpdateDirEntry(&de, glob);
     if (err != 0)
         goto rollback;
+    lock->gl->attr |= ATTR_ARCHIVE;
 
     lock->gl->size = size;
-    lock->gl->first_cluster = lock->ioh.first_cluster = first ? first : 0xffffffff;
-    RESET_HANDLE(&lock->ioh);
+    lock->gl->first_cluster = first ? first : 0xffffffff;
+
+    /* Every handle on the file drops its cached place in the chain, which
+     * may be in clusters freed below, and moves to the new end if it was
+     * past it */
+    ForeachNode(&lock->gl->locks, node)
+    {
+        other = LOCKFROMNODE(node);
+        other->ioh.first_cluster = lock->gl->first_cluster;
+        RESET_HANDLE(&other->ioh);
+        if (other->pos > (ULONG)size)
+            other->pos = (ULONG)size;
+    }
+
     *newsize = size;
+    lock->do_notify = TRUE;
     if (tail >= 2 && tail < sb->eoc_mark - 7)
     {
         if (keep != 0 && !SET_NEXT_CLUSTER(sb, keep, sb->eoc_mark))
@@ -1255,38 +1366,66 @@ done:
     return err;
 }
 
+/* Resolve a metadata target from either a relative path or the object held by
+ * an empty-name lock. On success, dh remains initialized for the caller. */
+static LONG GetMetadataEntry(struct ExtFileLock *dirlock, UBYTE *name,
+    ULONG namelen, struct DirHandle *dh, struct DirEntry *de,
+    struct Globals *glob)
+{
+    LONG err;
+
+    if (namelen == 0)
+    {
+        /* An empty name targets the object represented by the lock. A file
+         * lock's IO handle starts at the file data cluster, so use its stable
+         * GlobalLock identity to read the directory entry instead. */
+        if (dirlock == NULL || dirlock->gl == &glob->sb->info->root_lock)
+        {
+            D(bug("[fat] can't set metadata on root dir\n"));
+            return ERROR_INVALID_LOCK;
+        }
+
+        InitDirHandle(glob->sb, dirlock->gl->dir_cluster, dh, FALSE, glob);
+        err = GetDirEntry(dh, dirlock->gl->dir_entry, de, glob);
+    }
+    else
+    {
+        /* Get the dir handle */
+        InitDirHandle(glob->sb,
+            dirlock != NULL ? dirlock->ioh.first_cluster : 0, dh, FALSE, glob);
+
+        /* Get down to the correct subdir */
+        err = MoveToSubdir(dh, &name, &namelen, glob);
+
+        /* Can't change metadata on the root */
+        if (err == 0 && dh->ioh.first_cluster == dh->ioh.sb->rootdir_cluster
+            && namelen == 0)
+        {
+            D(bug("[fat] can't set metadata on root dir\n"));
+            err = ERROR_INVALID_LOCK;
+        }
+
+        /* Get the entry */
+        if (err == 0)
+            err = GetDirEntryByName(dh, name, namelen, de, glob);
+    }
+
+    if (err != 0)
+        ReleaseDirHandle(dh, glob);
+
+    return err;
+}
+
 LONG OpSetProtect(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
     ULONG prot, struct Globals *glob)
 {
     LONG err;
     struct DirHandle dh;
     struct DirEntry de;
+    struct GlobalLock *gl = NULL;
 
-    /* Get the dir handle */
-    InitDirHandle(glob->sb,
-        dirlock != NULL ? dirlock->ioh.first_cluster : 0, &dh, FALSE, glob);
-
-    /* Get down to the correct subdir */
-    if ((err = MoveToSubdir(&dh, &name, &namelen, glob)) != 0)
-    {
-        ReleaseDirHandle(&dh, glob);
+    if ((err = GetMetadataEntry(dirlock, name, namelen, &dh, &de, glob)) != 0)
         return err;
-    }
-
-    /* Can't change permissions on the root */
-    if (dh.ioh.first_cluster == dh.ioh.sb->rootdir_cluster && namelen == 0)
-    {
-        D(bug("[fat] can't set protection on root dir\n"));
-        ReleaseDirHandle(&dh, glob);
-        return ERROR_INVALID_LOCK;
-    }
-
-    /* Get the entry */
-    if ((err = GetDirEntryByName(&dh, name, namelen, &de, glob)) != 0)
-    {
-        ReleaseDirHandle(&dh, glob);
-        return err;
-    }
 
     /* Set the attributes */
     de.e.entry.attr &= ~(ATTR_ARCHIVE | ATTR_READ_ONLY);
@@ -1303,7 +1442,16 @@ LONG OpSetProtect(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
 
     D(bug("[fat] new protection is 0x%08x\n", de.e.entry.attr));
 
+    /* Handles already open on the object follow the new protection, so a
+     * file made read-only refuses further writes through them */
+    ForeachNode(&glob->sb->info->locks, gl)
+    {
+        if (gl->dir_cluster == de.cluster && gl->dir_entry == de.index)
+            gl->attr = de.e.entry.attr;
+    }
+
     SendNotifyByDirEntry(glob->sb, &de);
+    SendNotifyByParent(glob->sb, de.cluster);
 
     /* If it's a directory, we also need to update the protections for the
      * directory's . entry */
@@ -1335,31 +1483,8 @@ LONG OpSetDate(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
     struct DirEntry de;
     UWORD wdate, wtime;
 
-    /* Get the dir handle */
-    InitDirHandle(glob->sb,
-        dirlock != NULL ? dirlock->ioh.first_cluster : 0, &dh, FALSE, glob);
-
-    /* Get down to the correct subdir */
-    if ((err = MoveToSubdir(&dh, &name, &namelen, glob)) != 0)
-    {
-        ReleaseDirHandle(&dh, glob);
+    if ((err = GetMetadataEntry(dirlock, name, namelen, &dh, &de, glob)) != 0)
         return err;
-    }
-
-    /* Can't set date on the root */
-    if (dh.ioh.first_cluster == dh.ioh.sb->rootdir_cluster && namelen == 0)
-    {
-        D(bug("[fat] can't set date on root dir\n"));
-        ReleaseDirHandle(&dh, glob);
-        return ERROR_INVALID_LOCK;
-    }
-
-    /* Get the entry */
-    if ((err = GetDirEntryByName(&dh, name, namelen, &de, glob)) != 0)
-    {
-        ReleaseDirHandle(&dh, glob);
-        return err;
-    }
 
     /* Set and update the date */
     wdate = de.e.entry.write_date;
@@ -1371,7 +1496,10 @@ LONG OpSetDate(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen,
     de.e.entry.last_access_date = wdate;
     err = UpdateDirEntry(&de, glob);
     if (err == 0)
+    {
         SendNotifyByDirEntry(glob->sb, &de);
+        SendNotifyByParent(glob->sb, de.cluster);
+    }
 
     ReleaseDirHandle(&dh, glob);
 

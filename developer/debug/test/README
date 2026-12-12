@@ -9,3 +9,6 @@ Test applications should have these properties:
 - be silent when no error happens
 - return error codes and print additional hints with the bug() function
   in case error happens
+
+Run `make -C developer/debug/test/ahi_filesave_host check` from the source root to check AHI filesave header sizes and offsets on an LP64 host.
+Run `make -C developer/debug/test/ahi_abortio_host check` from the source root to check AHI AbortIO for queued and active requests and silent playback timing on a host, with and without the SMP port lock. Use `check-sanitize` for AddressSanitizer and UndefinedBehaviorSanitizer.

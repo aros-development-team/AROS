@@ -8,7 +8,15 @@
  *  POSIX.1-2008 header file limits.h
  */
 
-/* C99 */
+/* C99. MB_CUR_MAX of the calling thread's locale (uselocale()), as in
+   <stdlib.h> */
+#ifndef MB_CUR_MAX
+#include <aros/system.h>
+__BEGIN_DECLS
+int __crt_mb_cur_max(void);
+__END_DECLS
+#define MB_CUR_MAX      ((size_t)__crt_mb_cur_max())
+#endif
 #include <aros/stdc/limits.h>
 
 /* FIXME: Check validity and ABI implications of defined constants here */

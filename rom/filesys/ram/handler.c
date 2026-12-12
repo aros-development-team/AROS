@@ -216,6 +216,31 @@ LONG RAMMain(void)
                packet->dp_Arg2, packet->dp_Arg3);
             break;
 
+         case ACTION_SEEK64:
+         case ACTION_SET_FILE_SIZE64:
+            {
+               QUAD offset = *(QUAD *)packet->dp_Arg2;
+               UPINT value;
+
+               if(offset != (QUAD)(PINT)offset)
+               {
+                  SetIoErr(ERROR_SEEK_ERROR);
+                  value = (UPINT)-1;
+               }
+               else if(packet->dp_Type == ACTION_SEEK64)
+                  value = CmdSeek(handler, (struct Opening *)packet->dp_Arg1,
+                     offset, packet->dp_Arg3);
+               else
+                  value = CmdSetFileSize(handler, (APTR)packet->dp_Arg1,
+                     offset, packet->dp_Arg3);
+
+               if(value == (UPINT)-1)
+                  result = DOSFALSE;
+               else
+                  *(QUAD *)packet->dp_Arg4 = value;
+            }
+            break;
+
          case ACTION_LOCATE_OBJECT:
 
             result = (PINT)MKBADDR(CmdLocateObject(handler,
@@ -273,6 +298,33 @@ LONG RAMMain(void)
             if(!CmdExamineFH(handler, (APTR)packet->dp_Arg1,
                BADDR(packet->dp_Arg2)))
                result = DOSFALSE;
+            break;
+
+#if (__WORDSIZE == 64)
+         case ACTION_GET_FILE_SIZE64:
+            result = ((struct Opening *)packet->dp_Arg1)->file->length;
+            break;
+
+#endif
+         case ACTION_EXAMINE_OBJECT64:
+         case ACTION_EXAMINE_NEXT64:
+         case ACTION_EXAMINE_FH64:
+            {
+               struct FileInfoBlock *info = BADDR(packet->dp_Arg2);
+               BOOL success;
+
+               if(packet->dp_Type == ACTION_EXAMINE_OBJECT64)
+                  success = CmdExamineObject(handler, BADDR(packet->dp_Arg1), info);
+               else if(packet->dp_Type == ACTION_EXAMINE_NEXT64)
+                  success = CmdExamineNext(handler, BADDR(packet->dp_Arg1), info);
+               else
+                  success = CmdExamineFH(handler, (APTR)packet->dp_Arg1, info);
+
+               if(!success)
+                  result = DOSFALSE;
+               else if(info->fib_Size64 > 0x7FFFFFFF)
+                  info->fib_Size = 0;
+            }
             break;
 
          case ACTION_EXAMINE_NEXT:

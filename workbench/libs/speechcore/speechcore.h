@@ -98,6 +98,18 @@ int SCResourceDecode(const uint8_t *bytes, size_t length,
 int SCValidateEnglishUtf8(const uint8_t *text, size_t length,
                              size_t *error_offset);
 
+/*
+ * Numbers, money, times, dates, units, symbols, acronyms and abbreviations
+ * written out as words, then everything folded to printable ASCII for the
+ * translator: narrator-ts 0.3.0's normalise(). UTF-8 in; NUL-terminated
+ * ASCII out. Returns the length, SC_ERR_BAD_UTF8 with error_offset set, or
+ * SC_ERR_NO_MEMORY if output_size is too small to work in: SCNormaliseSize()
+ * is a good first size, and doubling it covers the rest.
+ */
+size_t SCNormaliseSize(size_t length);
+long SCNormaliseText(const uint8_t *text, size_t length, char *output,
+                     size_t output_size, size_t *error_offset);
+
 void SCDefaultParams(struct SCNarratorParams *params);
 
 /* 16.16 semitone offset to a 16.16 frequency ratio, clamped to +/-24. */

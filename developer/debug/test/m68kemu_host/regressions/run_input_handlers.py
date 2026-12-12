@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+# Author: Michele Dipace (@kaffeine1)
+"""Exercise the 68k input.device bridge against an AROS source tree."""
+
+import argparse
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess  # nosec B404 - invokes the chosen host compiler and test
+import tempfile
+
+
+FIXTURE = Path(__file__).resolve()
+ROOT = FIXTURE.parents[5]
+
+
+def definition(source, name):
+    start = re.search(r"^\w[^\n]*\b" + name + r"\([^)]*\)\n\{", source, re.M)
+    if start is None:
+        raise ValueError(f"definition missing: {name}")
+    end = source.index("\n}", start.end()) + 2
+    return source[start.start():end]
+
+
+def prepare(root, output):
+    rom = root / 'rom/m68kemu'
+    devices = (rom / 'm68kemu_devices.c').read_text()
+    intern = (rom / 'm68kemu_intern.h').read_text()
+    thunks = (rom / 'm68kemu_thunks_gen.c').read_text()
+    has_bridge = 'struct M68KInputHandler\n{' in devices
+    setup = re.search(r'struct M68KIoMap\s*\{[^}]*\}', intern, re.S).group() + ';\n'
+    setup += devices[devices.index('#define IO_MSGTYPE'):devices.index('/* m68k IOAudio')]
+    if has_bridge:
+        setup += '#define FIXTURE_INPUT_BRIDGE 1\n'
+    if 'void m68k_input_init(' in devices:
+        setup += '#define FIXTURE_INPUT_TIMED_HANDOFF 1\n'
+    (output / 'input_setup.inc').write_text(setup)
+
+    memory = ('m68k_in_mem', 'm68k_read16', 'm68k_read32', 'm68k_write_allowed',
+              'm68k_write16', 'm68k_write32')
+    (output / 'input_memory.inc').write_text('\n'.join(definition(intern, n) for n in memory))
+    # Signal is hand-written once it masks the emulator's private bit.
+    written = (rom / 'm68kemu_thunks.c').read_text()
+    signal_source = written if 'IPTR thunk_exec_Signal(' in written else thunks
+    (output / 'input_signal.inc').write_text(definition(signal_source, 'thunk_exec_Signal'))
+
+    # The program lock is the real FIFO queue of m68kemu_tasks.c. The guest
+    # side's obtain and release are doubles, as the fixture has no scheduler.
+    tasks = (rom / 'm68kemu_tasks.c').read_text()
+    gil_type = re.search(r'^struct M68KGil\n\{[^}]+\};', intern, re.M)[0]
+    signal = re.search(r'^#ifndef SIGB_M68KEMU\n.*?^#endif', intern, re.M | re.S)[0]
+    (output / 'input_gil_type.inc').write_text(gil_type + '\n' + signal + '\n')
+    waiter = re.search(r'^struct M68KGilWaiter\n\{[^}]+\};', tasks, re.M)[0]
+    names = ['gil_lock', 'gil_unlock', 'gil_enqueue', 'gil_give', 'm68k_gil_unhold']
+    names += [n for n in ('gil_withdraw',) if f'void {n}(' in tasks]
+    names += [n for n in ('m68k_gil_try_hold', 'm68k_gil_hold_until') if f'BOOL {n}(' in tasks]
+    (output / 'input_gil.inc').write_text(
+        waiter + '\n' + '\n'.join(definition(tasks, n) for n in names) + '\n')
+    moira = (rom / 'm68kemu_moira.cpp').read_text()
+    cadence = definition(moira, 'gil_poll_due') if 'bool gil_poll_due(' in moira else ''
+    (output / 'input_yield.inc').write_text(definition(tasks, 'm68k_gil_yield') + '\n' + cadence)
+    shadow = (rom / 'm68kemu_shadow.c').read_text()
+    projection = ''
+    if 'void m68k_input_refresh_mouse(' in shadow:
+        projection = '\n'.join((
+            definition((rom / 'm68kemu_thunks.c').read_text(), 'shadow_lookup'),
+            definition(shadow, 'm68k_input_refresh_mouse'),
+        ))
+    (output / 'input_shadows.inc').write_text(projection)
+
+    start = devices.index('enum {\n    IE_NEXT' if has_bridge else 'static struct InputEvent input_events')
+    end = devices.index('/* exec -456:', start)
+    body = devices[start:end]
+    if has_bridge:
+        body = definition(devices, 'input_handler_command') + '\n' + body
+    names = ('m68k_ioreq_getmsg', 'm68k_CloseDevice', 'dev_BeginIO', 'm68k_DoIO', 'm68k_SendIO',
+             'm68k_CheckIO', 'm68k_WaitIO')
+    body += '\n'.join(definition(devices, n) for n in names)
+    (output / 'input_bridge.inc').write_text(body + '\n')
+
+
+def run(args, output):
+    output.mkdir(parents=True, exist_ok=True)
+    prepare(args.source_root, output)
+    if args.prepare_only:
+        return 0
+    exe = output / 'test_input_handlers'
+    cc = shlex.split(args.cc) + [
+        '-std=c99', '-Wall', '-Wextra', '-Werror', '-Wno-cast-function-type',
+        '-Wno-unused-function', '-g', '-O1', '-I' + str(output),
+        '-I' + str(FIXTURE.parent.parent / 'stubs'),
+        '-I' + str(ROOT / 'compiler/include'), '-I' + str(ROOT / 'rom/m68kemu'),
+        str(FIXTURE.with_name('test_input_handlers.c')), '-o', str(exe),
+    ]
+    if args.sanitize:
+        cc += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
+    subprocess.run(cc, check=True)  # nosec B603 - developer-selected compiler
+    return subprocess.run([exe]).returncode  # nosec B603 - executable built above
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--source-root', type=Path, default=ROOT)
+    parser.add_argument('--build-dir', type=Path)
+    parser.add_argument('--cc', default=os.environ.get('CC', 'cc'))
+    parser.add_argument('--sanitize', action='store_true')
+    parser.add_argument('--prepare-only', action='store_true')
+    args = parser.parse_args()
+    if args.build_dir:
+        return run(args, args.build_dir)
+    if args.prepare_only:
+        parser.error('--prepare-only requires --build-dir')
+    with tempfile.TemporaryDirectory(prefix='m68kemu-input-handlers-') as path:
+        return run(args, Path(path))
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

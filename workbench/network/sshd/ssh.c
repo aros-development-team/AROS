@@ -1,8 +1,7 @@
 /*
  * Copyright (C) 2026, The AROS Development Team. All rights reserved.
- * Author: Fabian Schmieder (@metaneutrons)
  *
- * AROS SSH Client using libssh 0.12.0 + mbedTLS 3.6.6
+ * AROS SSH client using libssh and mbedTLS
  *
  * Usage: ssh [-i keyfile] [-p port] [-get file] [-put file] [user@]host [command]
  *
@@ -24,6 +23,7 @@
 
 #include <libssh/libssh.h>
 #include <libssh/sftp.h>
+#include <mbedtls/version.h>
 
 #include <string.h>
 #include <stdio.h>
@@ -32,6 +32,12 @@
 static const char __attribute__((used)) verstag[] = "\0$VER: ssh 0.1 (19.8.2026)\r\n";
 
 #define DEFAULT_KEY         "ENVARC:SSH/id_rsa"
+
+/* The key exchange and the RSA signature (mbedTLS) need more than a shell's
+ * default stack: with 40 KB the client ran out of it in its first connect.
+ * Read by the startup code, which swaps to a stack this large if the one
+ * it was given is smaller. */
+ULONG __stack = 131072;
 #define KNOWN_HOSTS_FILE    "ENVARC:SSH/known_hosts"
 #define DEFAULT_PORT        22
 #define DEFAULT_USER        "root"
@@ -126,7 +132,13 @@ static int verify_known_host(ssh_session session)
     Flush(Output());
 
     char answer[16] = {0};
-    FGets(Input(), answer, sizeof(answer));
+    /* The shell leaves this command's argument line in the input buffer
+     * for ReadArgs(); a C program reads argv instead, so the first line
+     * read would be "-i key -put file host". Drop what is buffered. */
+    Flush(Input());
+    while (FGets(Input(), answer, sizeof(answer)) != NULL &&
+           (answer[0] == '\n' || answer[0] == '\r'))
+        ;
 
     if (answer[0] != 'y' && answer[0] != 'Y')
     {
@@ -421,7 +433,8 @@ int main(int argc, char **argv)
             scp_put_file = argv[++i];
         else if (strcmp(argv[i], "-V") == 0 || strcmp(argv[i], "--version") == 0)
         {
-            Printf("AROS SSH Client 0.1 (libssh 0.12.0, mbedTLS 3.6.7)\n");
+            Printf("AROS SSH Client 0.1 (libssh %s, mbedTLS %s)\n",
+                   (IPTR)ssh_version(0), (IPTR)MBEDTLS_VERSION_STRING);
             return RETURN_OK;
         }
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "?") == 0)
@@ -484,6 +497,24 @@ int main(int argc, char **argv)
     ssh_options_set(session, SSH_OPTIONS_HOST, host);
     ssh_options_set(session, SSH_OPTIONS_PORT, &port);
     ssh_options_set(session, SSH_OPTIONS_USER, user);
+    {
+        /* libssh would read the Unix configuration files on connect
+         * (~/.ssh/config, /etc/ssh/ssh_config). Under AmigaDOS
+         * "/etc/ssh/ssh_config" is a path to a parent directory, which
+         * fails as an error rather than as a missing file, and the
+         * connection is refused before it starts. */
+        bool process_config = false;
+
+        ssh_options_set(session, SSH_OPTIONS_PROCESS_CONFIG, &process_config);
+        /* libssh expands its default paths (~/.ssh, known_hosts,
+         * identities) from the home directory, from getpwuid() or else
+         * $HOME, and refuses to connect without one. AROS has no user
+         * database: unless HOME is set, it is the directory this client
+         * keeps its own files in. */
+        if (getenv("HOME") == NULL)
+            SetVar("HOME", SSHD_CONFIG_DIR, -1, GVF_LOCAL_ONLY);
+        ssh_options_set(session, SSH_OPTIONS_SSH_DIR, SSHD_CONFIG_DIR);
+    }
 
     /* Connect */
     if (ssh_connect(session) != SSH_OK)

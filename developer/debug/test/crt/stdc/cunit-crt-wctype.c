@@ -29,7 +29,8 @@ int clean_suite(void)
     return 0;
 }
 
-void test_wctrans_lookup(void) {
+void test_wctrans_lookup(void)
+{
     wctrans_t t1 = wctrans("tolower");
     wctrans_t t2 = wctrans("toupper");
     wctrans_t invalid = wctrans("not-a-transform");
@@ -39,7 +40,8 @@ void test_wctrans_lookup(void) {
     CU_ASSERT_PTR_NULL(invalid);
 }
 
-void test_towctrans(void) {
+void test_towctrans(void)
+{
     wctrans_t tolower_trans = wctrans("tolower");
     wctrans_t toupper_trans = wctrans("toupper");
 
@@ -48,13 +50,15 @@ void test_towctrans(void) {
     CU_ASSERT_EQUAL(towctrans(L'!', tolower_trans), L'!');  // No change
 }
 
-void test_wctype_lookup(void) {
-    CU_ASSERT_PTR_NOT_NULL(wctype("alpha"));
-    CU_ASSERT_PTR_NOT_NULL(wctype("digit"));
-    CU_ASSERT_PTR_NULL(wctype("not-a-class"));
+void test_wctype_lookup(void)
+{
+    CU_ASSERT_NOT_EQUAL(wctype("alpha"), 0);
+    CU_ASSERT_NOT_EQUAL(wctype("digit"), 0);
+    CU_ASSERT_EQUAL(wctype("not-a-class"), 0);
 }
 
-void test_iswctype(void) {
+void test_iswctype(void)
+{
     wctype_t alpha = wctype("alpha");
     wctype_t digit = wctype("digit");
 
@@ -64,7 +68,8 @@ void test_iswctype(void) {
     CU_ASSERT_FALSE(iswctype(L'Z', digit));
 }
 
-void test_isw_functions_ascii(void) {
+void test_isw_functions_ascii(void)
+{
     CU_ASSERT_TRUE(iswalpha(L'A'));
     CU_ASSERT_TRUE(iswalpha(L'z'));
     CU_ASSERT_TRUE(iswdigit(L'3'));
@@ -75,7 +80,8 @@ void test_isw_functions_ascii(void) {
     CU_ASSERT_TRUE(iswblank(L'\t'));
 }
 
-void test_towupper_basic(void) {
+void test_towupper_basic(void)
+{
     CU_ASSERT_EQUAL(towupper(L'a'), L'A');
     CU_ASSERT_EQUAL(towupper(L'z'), L'Z');
     CU_ASSERT_EQUAL(towupper(L'A'), L'A');  // Already upper
@@ -83,7 +89,8 @@ void test_towupper_basic(void) {
     CU_ASSERT_EQUAL(towupper(L'?'), L'?');
 }
 
-void test_towlower_basic(void) {
+void test_towlower_basic(void)
+{
     CU_ASSERT_EQUAL(towlower(L'A'), L'a');
     CU_ASSERT_EQUAL(towlower(L'Z'), L'z');
     CU_ASSERT_EQUAL(towlower(L'a'), L'a');  // Already lower
@@ -91,33 +98,58 @@ void test_towlower_basic(void) {
     CU_ASSERT_EQUAL(towlower(L'?'), L'?');
 }
 
-void test_latin1_letters(void) {
-    // U+00C0 (À) to U+00D6 (Ö) are uppercase Latin-1
+void test_latin1_letters(void)
+{
+    /* In the "C"/"POSIX" locale only the portable character set is
+       classified (POSIX), so Latin-1 letters have no class and no case. */
+    CU_ASSERT_STRING_EQUAL(setlocale(LC_CTYPE, NULL), "C");
+    CU_ASSERT_FALSE(iswalpha(0x00C0));
+    CU_ASSERT_FALSE(iswupper(0x00C0));
+    CU_ASSERT_EQUAL(towlower(0x00C0), 0x00C0);
+    CU_ASSERT_FALSE(iswalpha(0x00E9));
+    CU_ASSERT_EQUAL(towupper(0x00E9), 0x00E9);
+
+    /* Any other locale classifies all of Unicode */
+    CU_ASSERT_PTR_NOT_NULL_FATAL(setlocale(LC_CTYPE, "C.UTF-8"));
+
+    // U+00C0 (A grave) to U+00D6 (O diaeresis) are uppercase Latin-1
     CU_ASSERT_TRUE(iswupper(0x00C0));
     CU_ASSERT_FALSE(iswlower(0x00C0));
     CU_ASSERT_TRUE(iswalpha(0x00C0));
-    CU_ASSERT_EQUAL(towlower(0x00C0), 0x00E0);  // À ? à
+    CU_ASSERT_EQUAL(towlower(0x00C0), 0x00E0);
 
-    // U+00E9 (é) is lowercase
+    // U+00E9 (e acute) is lowercase
     CU_ASSERT_TRUE(iswlower(0x00E9));
     CU_ASSERT_TRUE(iswalpha(0x00E9));
-    CU_ASSERT_EQUAL(towupper(0x00E9), 0x00C9);  // é ? É
+    CU_ASSERT_EQUAL(towupper(0x00E9), 0x00C9);
+
+    setlocale(LC_CTYPE, "C");
 }
 
-void test_unicode_beyond_ascii(void) {
-    /* The default AROS locale uses the ISO-8859-1 (Latin-1) character set, so
-       classification and case mapping are only defined for code points up to
-       U+00FF. Code points beyond that (e.g. Greek capital Pi U+03A0 and small
-       pi U+03C0) are currently neither classified nor case-mapped.
+void test_unicode_beyond_ascii(void)
+{
+    /* Outside the C locale the whole Unicode range is classified and
+       case mapped */
+    CU_ASSERT_PTR_NOT_NULL_FATAL(setlocale(LC_CTYPE, "C.UTF-8"));
+    CU_ASSERT_TRUE(iswalpha(0x03A0));                   /* GREEK CAPITAL PI */
+    CU_ASSERT_TRUE(iswupper(0x03A0));
+    CU_ASSERT_TRUE(iswlower(0x03C0));                   /* GREEK SMALL PI */
+    CU_ASSERT_EQUAL(towlower(0x03A0), 0x03C0);
+    CU_ASSERT_EQUAL(towupper(0x03C0), 0x03A0);
+    CU_ASSERT_EQUAL(towupper(0x00FF), 0x0178);          /* y diaeresis */
+    CU_ASSERT_TRUE(iswalpha(0x4E00));                   /* CJK ideograph */
+    CU_ASSERT_TRUE(iswspace(0x3000));                   /* IDEOGRAPHIC SPACE */
+    CU_ASSERT_FALSE(iswspace(0x00A0));                  /* no-break space */
+    CU_ASSERT_TRUE(iswpunct(L'$'));                     /* symbols are punct */
+    CU_ASSERT_FALSE(iswdigit(0x0663));                  /* digit is 0-9 only */
+    CU_ASSERT_TRUE(iswalnum(0x0663));
+    setlocale(LC_CTYPE, "C");
 
-       This test documents that boundary. TODO: when full Unicode (or a wider
-       locale) classification is added, update these expectations to assert the
-       proper Greek letter properties (iswalpha == true, towlower(U+03A0) ==
-       U+03C0, etc.). */
+    /* ... while the C locale classifies ASCII only */
     CU_ASSERT_FALSE(iswalpha(0x03A0));
-    CU_ASSERT_FALSE(iswalpha(0x03C0));
-    CU_ASSERT_EQUAL(towlower(0x03A0), 0x03A0);  /* unchanged (not mapped) */
-    CU_ASSERT_EQUAL(towupper(0x03C0), 0x03C0);  /* unchanged (not mapped) */
+    CU_ASSERT_EQUAL(towlower(0x03A0), 0x03A0);
+    CU_ASSERT_TRUE(iswpunct(L'$'));
+    CU_ASSERT_TRUE(wctype("blank") != 0);
 }
 
 int main(void)
@@ -125,27 +157,26 @@ int main(void)
     CU_pSuite pSuite = NULL;
 
     /* initialize the CUnit test registry */
-    if (CUE_SUCCESS != CU_initialize_registry())
+    if(CUE_SUCCESS != CU_initialize_registry())
         return CU_get_error();
 
-   /* add a suite to the registry */
+    /* add a suite to the registry */
     pSuite = CU_add_suite("WCTYPE_Suite", init_suite, clean_suite);
-    if (NULL == pSuite) {
+    if(NULL == pSuite) {
         CU_cleanup_registry();
         return CU_get_error();
     }
 
-   /* add the tests to the suite */
-    if ((NULL == CU_add_test(pSuite, "wctrans", test_wctrans_lookup)) ||
-        (NULL == CU_add_test(pSuite, "towctrans", test_towctrans)) ||
-        (NULL == CU_add_test(pSuite, "wctype lookup", test_wctype_lookup)) ||
-        (NULL == CU_add_test(pSuite, "iswctype generic", test_iswctype)) ||
-        (NULL == CU_add_test(pSuite, "isw* basic ASCII", test_isw_functions_ascii)) ||
-        (NULL == CU_add_test(pSuite, "towupper", test_towupper_basic)) ||
-        (NULL == CU_add_test(pSuite, "towlower", test_towlower_basic)) ||
-        (NULL == CU_add_test(pSuite, "Latin-1 classification and case", test_latin1_letters)) ||
-        (NULL == CU_add_test(pSuite, "Unicode beyond ASCII", test_unicode_beyond_ascii)))
-    {
+    /* add the tests to the suite */
+    if((NULL == CU_add_test(pSuite, "wctrans", test_wctrans_lookup)) ||
+            (NULL == CU_add_test(pSuite, "towctrans", test_towctrans)) ||
+            (NULL == CU_add_test(pSuite, "wctype lookup", test_wctype_lookup)) ||
+            (NULL == CU_add_test(pSuite, "iswctype generic", test_iswctype)) ||
+            (NULL == CU_add_test(pSuite, "isw* basic ASCII", test_isw_functions_ascii)) ||
+            (NULL == CU_add_test(pSuite, "towupper", test_towupper_basic)) ||
+            (NULL == CU_add_test(pSuite, "towlower", test_towlower_basic)) ||
+            (NULL == CU_add_test(pSuite, "Latin-1 classification and case", test_latin1_letters)) ||
+            (NULL == CU_add_test(pSuite, "Unicode beyond ASCII", test_unicode_beyond_ascii))) {
         CU_cleanup_registry();
         return CU_get_error();
     }

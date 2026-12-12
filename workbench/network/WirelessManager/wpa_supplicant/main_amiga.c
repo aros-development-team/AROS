@@ -45,7 +45,7 @@ typedef LONG PINT;
 #endif
 
 static const TEXT template[] = "DEVICE/A,UNIT/K/N,CONFIG/K,VERBOSE/S,NOGUI/S";
-const TEXT version_string[] = "$VER: WirelessManager 1.8 (29.11.2025)";
+const TEXT version_string[] = "$VER: WirelessManager 1.9 (11.12.2026)";
 static const TEXT config_file_name[] = "ENV:Sys/Wireless.prefs";
 
 

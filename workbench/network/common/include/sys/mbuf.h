@@ -72,6 +72,17 @@ extern void mcl_free_routine();
 extern struct mbuf *mfree;
 
 /*
+ * The lock of the mbuf pool: the free lists of mbufs and clusters, the
+ * clusters' reference counts and the pool's statistics. A lock of its own,
+ * and the last one taken: whoever allocates or frees an mbuf need not have
+ * the stack to itself for it, and holds nothing else while it has this.
+ */
+struct SignalSemaphore;
+extern struct SignalSemaphore mb_semaphore;
+#define	MBUF_LOCK()	ObtainSemaphore(&mb_semaphore)
+#define	MBUF_UNLOCK()	ReleaseSemaphore(&mb_semaphore)
+
+/*
  * Mbufs are of a single size, MSIZE, which
  * includes overhead.  An mbuf may add a single "mbuf cluster" of size
  * mbconf.mclbytes (see struct mbconf), which has no additional overhead
@@ -216,19 +227,19 @@ struct mbuf {
  * and internal data.
  */
 #define	MGET(m, canwait, type) { \
-	spl_t ms = splimp(); \
+	MBUF_LOCK(); \
         (m) = mfree; \
 	if (m) { \
 		mfree = (m)->m_next; \
 		(m)->m_type = (type); \
-		mbstat.m_mtypes[type]++; \
+		mbstats.m_mtypes[type]++; \
 		(m)->m_next = NULL; \
 		(m)->m_nextpkt = NULL; \
 		(m)->m_data = (m)->m_dat; \
 		(m)->m_flags = 0; \
 	} else \
 		(m) = m_retry((canwait), (type)); \
-	splx(ms); \
+	MBUF_UNLOCK(); \
 }
 
 #define	MGETHDR(m, canwait, type) { \
@@ -249,15 +260,15 @@ struct mbuf {
  */
 
 #define	MCLALLOC(p, canwait) \
-	{ spl_t ms = splimp(); \
+	{ MBUF_LOCK(); \
 	  if (mclfree == 0) \
-		(void)m_clalloc(mbconf.clusterchunk, (canwait)); \
+		(void)m_clalloc(mbconfig.clusterchunk, (canwait)); \
 	  if ((p) = mclfree) { \
-		mbstat.m_clfree--; \
+		mbstats.m_clfree--; \
 		mclfree = (p)->mcl.mcl_next; \
 		(p)->mcl.mcl_refcnt = 1; \
 	  } \
-	  splx(ms); \
+	  MBUF_UNLOCK(); \
 	}
 
 #define	MCLGET(m, canwait) \
@@ -265,19 +276,19 @@ struct mbuf {
 	  if ((m)->m_ext.ext_buf != NULL) { \
 		(m)->m_data = (m)->m_ext.ext_buf->mcl_buf; \
 		(m)->m_flags |= M_EXT; \
-		(m)->m_ext.ext_size = mbconf.mclbytes; \
+		(m)->m_ext.ext_size = mbconfig.mclbytes; \
 /*	        (m)->m_ext.ext_free = mcl_free_routine; */ \
 	  } \
 	}
 
 #define	MCLFREE(p) \
-	{ spl_t ms = splimp(); \
+	{ MBUF_LOCK(); \
 	  if (--((p)->mcl.mcl_refcnt) == 0) { \
 		(p)->mcl.mcl_next = mclfree; \
 		mclfree = (p); \
-		mbstat.m_clfree++; \
+		mbstats.m_clfree++; \
 	  } \
-	  splx(ms); \
+	  MBUF_UNLOCK(); \
 	}
 
 /*
@@ -286,8 +297,8 @@ struct mbuf {
  * Place the successor, if any, in n.
  */
 #define	MFREE(m, n) \
-	{ spl_t ms = splimp(); \
-	  mbstat.m_mtypes[(m)->m_type]--; \
+	{ MBUF_LOCK(); \
+	  mbstats.m_mtypes[(m)->m_type]--; \
 	  if ((m)->m_flags & M_EXT) { \
 /*		if ((m)->m_ext.ext_free) */ \
 /*			(*((m)->m_ext.ext_free))((m)->m_ext.ext_buf, */ \
@@ -297,7 +308,7 @@ struct mbuf {
 	  } \
 	  (n) = (m)->m_next; \
 	  (m)->m_next = mfree; mfree = (m); \
-	  splx(ms); \
+	  MBUF_UNLOCK(); \
 	}
 
 /*
@@ -359,8 +370,8 @@ struct mbuf {
 
 /* change mbuf to new type */
 #define MCHTYPE(m, t) { \
-	mbstat.m_mtypes[(m)->m_type]--; \
-	mbstat.m_mtypes[t]++; \
+	mbstats.m_mtypes[(m)->m_type]--; \
+	mbstats.m_mtypes[t]++; \
 	(m)->m_type = t;\
 }
 
@@ -406,6 +417,16 @@ struct mbstat {
 extern struct mcluster *mclfree;
 extern struct mbconf   mbconf;
 extern struct mbstat   mbstat;
+/*
+ * These two variables have the names of their structures. A module in a
+ * library file of its own reaches the core's variables through macros of
+ * their names (net/netcore_map.h), and a macro called `mbstat' would
+ * replace the word after `struct' as well. So the variables have a second
+ * name that is not a tag, and the macros above - which are compiled into
+ * such modules - use it. In the stack program the names mean the same.
+ */
+#define mbstats        mbstat
+#define mbconfig       mbconf
 extern int             max_linkhdr;	/* largest link-level header */
 extern int             max_protohdr;	/* largest protocol header */
 extern int             max_hdr;		/* largest link+protocol header */

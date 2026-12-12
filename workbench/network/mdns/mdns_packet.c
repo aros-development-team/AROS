@@ -38,12 +38,7 @@ handle_packet(struct MDNSDaemon *md, const UBYTE *pkt, LONG pktlen,
     if (pktlen < (LONG)sizeof(struct MDNSHeader)) {
         return;
     }
-    /* The group's traffic may be looped back to the sender. */
-    if ((family == AF_INET && mdnsNetIsOwn(md, srcaddr)) ||
-        (family == AF_INET6 && mdnsNetIsOwn6(md, srcaddr6))) {
-        return;
-    }
-
+    /* the host's own packets are not here: mdnsNetIsOwnPacket() */
     hdr = (const struct MDNSHeader *)pkt;
     flags = ntohs(hdr->flags);
     /* mDNS uses standard queries/responses with no DNS error code. */
@@ -67,6 +62,8 @@ handle_packet(struct MDNSDaemon *md, const UBYTE *pkt, LONG pktlen,
     if ((flags & DNS_FLAG_QR) == 0) {
         LONG nknown = 0;
 
+        md->md_QueryFamily = family;    /* the family a probe came by */
+
         /*
          * The answers of a query are what the asker already knows (RFC
          * 6762 section 7.1): a PTR record it holds, with more than half
@@ -80,11 +77,10 @@ handle_packet(struct MDNSDaemon *md, const UBYTE *pkt, LONG pktlen,
             if (record.type == DNS_TYPE_PTR &&
                 (record.rclass & 0x7fff) == DNS_CLASS_IN &&
                 nknown < MDNS_KNOWN_MAX &&
-                mdnsWireToName(pkt, pktlen, record.rdoffset, pkt, pktlen,
-                    known[nknown].target,
-                    (LONG)sizeof(known[nknown].target)) >= 0) {
-                mdnsTextCopy(known[nknown].owner,
-                    (LONG)sizeof(known[nknown].owner), record.name);
+                mdnsWireNameRead(pkt, pktlen, record.rdoffset,
+                    known[nknown].target) >= 0) {
+                memcpy(known[nknown].owner, record.wire,
+                    (size_t)mdnsWireNameLength(record.wire));
                 known[nknown].ttl = record.ttl;
                 nknown++;
             }
@@ -156,8 +152,9 @@ handle_packet(struct MDNSDaemon *md, const UBYTE *pkt, LONG pktlen,
         if (i < answers || i >= (UWORD)(answers + authorities)) {
             mdnsRegHandleRecord(md, &record, pkt, pktlen);
             if (srcport == MDNS_DNS_PORT && ntohs(hdr->id) == 0) {
-                mdnsDiscoveryRecord(md, &record, pkt, pktlen, offset);
-                mdnsQueryRecord(md, &record, pkt, pktlen);
+                mdnsCacheRecord(md, pkt, pktlen, offset,
+                    md->md_SendIf >= 0 ? md->md_Ifs[md->md_SendIf].mi_Index : 0,
+                    FALSE);
             }
         }
         offset += consumed;
@@ -180,12 +177,13 @@ mdnsHandlePacket6(struct MDNSDaemon *md, const UBYTE *pkt, LONG pktlen,
     }
 }
 
-/* Feed records produced by this daemon to its discovery/query clients.
- * Multicast loopback is deliberately ignored by mdnsHandlePacket(), so local
- * registrations otherwise exist on the wire but not in the local API view. */
+/* The records this daemon sends to the group, into its own cache, where
+ * dnssd.library's operations see them as they see other hosts'. Multicast
+ * loopback is ignored by mdnsHandlePacket(), so the host's own services
+ * would otherwise be on the wire but not in the cache. */
 void
 mdnsReflectPacket(struct MDNSDaemon *md, const UBYTE *pkt, LONG pktlen,
-    LONG ifindex, UWORD consumers, APTR queryHandle)
+    LONG ifindex)
 {
     const struct MDNSHeader *hdr;
     struct MDNSQuestion q;
@@ -193,8 +191,7 @@ mdnsReflectPacket(struct MDNSDaemon *md, const UBYTE *pkt, LONG pktlen,
     UWORD i, flags, answers, authorities, additionals;
 
     if (pktlen < (LONG)sizeof(struct MDNSHeader) || ifindex < 0 ||
-        ifindex >= md->md_IfCount || (consumers &
-            (MDNS_REFLECT_DISCOVERY | MDNS_REFLECT_QUERY)) == 0) {
+        ifindex >= md->md_IfCount) {
         return;
     }
     hdr = (const struct MDNSHeader *)pkt;
@@ -219,12 +216,8 @@ mdnsReflectPacket(struct MDNSDaemon *md, const UBYTE *pkt, LONG pktlen,
             break;
         }
         if (i < answers || i >= (UWORD)(answers + authorities)) {
-            if (consumers & MDNS_REFLECT_DISCOVERY) {
-                mdnsDiscoveryRecord(md, &record, pkt, pktlen, offset);
-            }
-            if (consumers & MDNS_REFLECT_QUERY) {
-                mdnsQueryLocalRecord(md, &record, pkt, pktlen, queryHandle);
-            }
+            mdnsCacheRecord(md, pkt, pktlen, offset,
+                md->md_Ifs[ifindex].mi_Index, TRUE);
         }
         offset += consumed;
     }

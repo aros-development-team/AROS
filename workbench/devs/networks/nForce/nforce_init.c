@@ -74,12 +74,28 @@ AROS_UFH3(void, Enumerator,
         (DeviceID == NFORCE_MCPNET10_ID)   ||
         (DeviceID == NFORCE_MCPNET11_ID))
     {
-        struct NFUnit   *unit = CreateUnit(LIBBASE, pciDevice);
-        LIBBASE->nf_unit = unit;
+        struct NFUnit   *unit;
 
         D(bug("[nforce] Found nForce NIC, ProductID = %04x\n", DeviceID));
-        D(bug("[nforce] nForce NIC I/O @ %08x\n", unit->nu_BaseIO));
-        D(bug("[nforce] nForce NIC MEM @ %08x\n", unit->nu_BaseMem)); 
+
+        if (HIDD_PCIDevice_Obtain(pciDevice,
+                LIBBASE->nf_Device.dd_Library.lib_Node.ln_Name) != NULL)
+        {
+            D(bug("[nforce] Device is already owned!\n"));
+        }
+        else if ((unit = CreateUnit(LIBBASE, pciDevice)) != NULL)
+        {
+            unit->nu_Owned = TRUE;
+            LIBBASE->nf_unit = unit;
+
+            D(bug("[nforce] nForce NIC I/O @ %08x\n", unit->nu_BaseIO));
+            D(bug("[nforce] nForce NIC MEM @ %08x\n", unit->nu_BaseMem));
+        }
+        else
+        {
+            D(bug("[nforce] Failed to create unit!\n"));
+            HIDD_PCIDevice_Release(pciDevice);
+        }
     }
 
     AROS_USERFUNC_EXIT

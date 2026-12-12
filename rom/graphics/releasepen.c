@@ -54,7 +54,7 @@
 {
     AROS_LIBFUNC_INIT
 
-    if(NULL != cm && n < cm->Count) {
+    if(NULL != cm && NULL != cm->PalExtra && n < cm->Count) {
         struct PaletteExtra *pe = cm->PalExtra;
         PalExtra_AllocList_Type index;
 

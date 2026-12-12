@@ -129,6 +129,7 @@ struct VIARHINEUnit {
 
     OOP_Object              *rhineu_PCIDevice;
     OOP_Object              *rhineu_PCIDriver;
+    BOOL                    rhineu_Owned;
 
     struct timeval          rhineu_toutPOLL;
     BOOL                    rhineu_toutNEED;

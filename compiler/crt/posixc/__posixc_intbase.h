@@ -18,6 +18,8 @@
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <locale.h>
+#include <wchar.h>
 #include <sys/stat.h>
 #include <aros/types/sigset_t.h>
 #include <pwd.h>
@@ -29,8 +31,7 @@ struct _fdesc;
 struct vfork_data;
 struct __flock_registry;
 
-struct PosixCIntBase
-{
+struct PosixCIntBase {
     struct PosixCBase PosixCBase;
 
     /* optional libs */
@@ -124,6 +125,14 @@ struct PosixCIntBase
     /* __threadhook.c: stdc/stdcio bases opened by posixc itself */
     struct StdCBase *own_stdcbase;
     struct StdCIOBase *own_stdciobase;
+
+    /* localeconv_l.c: the struct lconv localeconv_l() returns */
+    struct lconv lconv_l;
+
+    /* mbsnrtowcs.c, wcsnrtombs.c: the internal conversion states, used when
+       they are given a NULL mbstate_t pointer */
+    mbstate_t mbs_mbsnrtowcs;
+    mbstate_t mbs_wcsnrtombs;
 };
 
 /* flags; values of flags are power of two so they can be ORed together */

@@ -1,189 +1,128 @@
 /*
-    Copyright (C) 2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
+
+    POSIX function nl_langinfo().
 */
 
 #include <langinfo.h>
 #include <locale.h>
-#include <string.h>
-#include <time.h>
-#include <stdlib.h>
-#include <langinfo.h>
 
-/* Return a borrowed weekday name in a shared 100-byte buffer, or an
- * empty literal when strftime returns zero. day_index must be 0..6
- * (Sunday first); nonzero abbreviated selects the short form. Calls
- * overwrite earlier weekday results. strftime uses the system locale;
- * names requiring 100 or more bytes reach its output-overrun defect.
- */
-static const char* get_weekday_name(int day_index, int abbreviated) {
-    static char buf[100];
-    struct tm tm = {0};
+#include "__locale.h"
+#include "__langinfo.h"
 
-    /* Set tm_wday to desired day and a known date to avoid issues */
-    tm.tm_wday = day_index;
+static const char *const __C_day[7] = {
+    "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"
+};
+static const char *const __C_abday[7] = {
+    "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"
+};
+static const char *const __C_mon[12] = {
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"
+};
+static const char *const __C_abmon[12] = {
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+};
 
-    /* Choose format */
-    const char *fmt = abbreviated ? "%a" : "%A";
+/* The item in a given locale object. Every string is a constant of the C
+   locale or belongs to the locale's named data, so nothing is overwritten
+   by later calls. */
+const char *__posixc_langinfo(nl_item item, const struct __locale *loc)
+{
+    switch(item) {
+    case CODESET:
+        return loc->__lc_cat[LC_CTYPE]->enc->name;
 
-    /* Use a fixed date that matches tm_wday: e.g. 2025-06-22 is Sunday */
-    tm.tm_year = 125;  // year 2025 since 1900
-    tm.tm_mon = 5;     // June
-    tm.tm_mday = 22 + day_index; // offset days to get correct weekday
+    case RADIXCHAR:
+        return loc->__lc_cat[LC_NUMERIC]->numeric
+               ? loc->__lc_cat[LC_NUMERIC]->numeric->decimal_point : ".";
+    case THOUSEP:
+        return loc->__lc_cat[LC_NUMERIC]->numeric
+               ? loc->__lc_cat[LC_NUMERIC]->numeric->thousands_sep : "";
 
-    if (strftime(buf, sizeof(buf), fmt, &tm) == 0) {
+    case D_T_FMT:
+        return "%a %b %e %H:%M:%S %Y";
+    case D_FMT:
+        return "%m/%d/%y";
+    case T_FMT:
+        return "%H:%M:%S";
+    case T_FMT_AMPM:
+        return "%I:%M:%S %p";
+    case AM_STR:
+        return "AM";
+    case PM_STR:
+        return "PM";
+    case ERA:
+    case ERA_D_FMT:
+    case ALT_DIGITS:
+    case ERA_D_T_FMT:
+    case ERA_T_FMT:
         return "";
+    case YESEXPR:
+        return "^[yY]";
+    case NOEXPR:
+        return "^[nN]";
+    case YESSTR:
+        return "yes";
+    case NOSTR:
+        return "no";
+    case CRNCYSTR:
+        return "-";
     }
-    return buf;
-}
 
-/* Return the current local date as text in a shared 100-byte buffer,
- * or an empty literal when strftime returns zero. This is not a format
- * pattern. The time() failure value is passed on without checking.
- * The returned buffer is overwritten by the next call.
- */
-static const char* get_date_format() {
-    static char buf[100];
-    time_t t = time(NULL);
-    struct tm tm = *localtime(&t);
-    if (strftime(buf, sizeof(buf), "%x", &tm) == 0) {
-        return "";
-    }
-    return buf;
-}
-
-/* Return a borrowed suffix after the first dot in the locale name,
- * or the literal "unknown" when no name or suffix delimiter exists.
- * The setlocale query currently resets the C-library locale to C,
- * so this path returns "unknown" and changes locale state.
- */
-static const char* get_codeset() {
-    const char* loc = setlocale(LC_CTYPE, NULL);
-    if (!loc) return "unknown";
-
-    /* Usually locale strings look like: "fr_FR.UTF-8" */
-    const char *dot = strchr(loc, '.');
-    if (dot) {
-        return dot + 1;
-    }
-    return "unknown";
-}
-
-/* Return the borrowed nonempty decimal-point string from localeconv,
- * or the literal "." if unavailable. No ownership is transferred.
- */
-static const char* get_radixchar() {
-    struct lconv *lc = localeconv();
-    if (lc && lc->decimal_point && lc->decimal_point[0] != '\0') {
-        return lc->decimal_point;
-    }
-    return ".";
-}
-
-/* Return the borrowed nonempty grouping separator from localeconv,
- * or an empty literal if unavailable. No ownership is transferred.
- */
-static const char* get_thousep() {
-    struct lconv *lc = localeconv();
-    if (lc && lc->thousands_sep && lc->thousands_sep[0] != '\0') {
-        return lc->thousands_sep;
-    }
+    if(item >= DAY_1 && item <= DAY_7)
+        return __C_day[item - DAY_1];
+    if(item >= ABDAY_1 && item <= ABDAY_7)
+        return __C_abday[item - ABDAY_1];
+    if(item >= MON_1 && item <= MON_12)
+        return __C_mon[item - MON_1];
+    if(item >= ABMON_1 && item <= ABMON_12)
+        return __C_abmon[item - ABMON_1];
     return "";
 }
 
-/* Return AM text for nonzero am, PM text otherwise, in a shared
- * 10-byte buffer; return an empty literal when strftime returns zero.
- * Calls overwrite either earlier result. strftime uses the system
- * locale; text requiring 10 or more bytes reaches its overrun defect.
- */
-static const char* get_am_pm(int am) {
-    static char buf[10];
-    struct tm tm = {0};
+/*****************************************************************************
 
-    tm.tm_hour = am ? 1 : 13;  // 1 AM or 1 PM
-    if (strftime(buf, sizeof(buf), "%p", &tm) == 0) {
-        return "";
-    }
-    return buf;
-}
+    NAME */
+#include <langinfo.h>
 
-/* AROS "nl_langinfo" implementation */
-/****************************************************************************
-    NAME
-        char * nl_langinfo(
+        char *nl_langinfo(
 
-    SYNOPSIS
+/*  SYNOPSIS */
         nl_item item)
 
-    FUNCTION
-        Return information for one of the implemented locale items.
+/*  FUNCTION
+        Returns a string describing an aspect of the current locale.
 
     INPUTS
-        item - CODESET, ABDAY_1, DAY_1, D_FMT, RADIXCHAR, THOUSEP,
-               AM_STR or PM_STR. All other values return an empty
-               string.
+        item - CODESET (LC_CTYPE); RADIXCHAR, THOUSEP (LC_NUMERIC);
+               D_T_FMT, D_FMT, T_FMT, T_FMT_AMPM, AM_STR, PM_STR, DAY_1-7,
+               ABDAY_1-7, MON_1-12, ABMON_1-12, ERA, ERA_D_FMT, ALT_DIGITS,
+               ERA_D_T_FMT, ERA_T_FMT (LC_TIME); YESEXPR, NOEXPR, YESSTR,
+               NOSTR (LC_MESSAGES); CRNCYSTR (LC_MONETARY)
 
     RESULT
-        Borrowed string; do not modify or free it. RADIXCHAR is
-        "." and THOUSEP is empty. ABDAY_1 and DAY_1 select Sunday.
-        Formatting failure also returns an empty string, so an
-        empty result does not distinguish failure from valid data
-        or an unsupported item. See BUGS before relying on results.
+        The string, which must not be modified. An unknown item gives "".
 
     NOTES
-        Include <langinfo.h>. Copy the result before another call
-        that uses the same buffer: weekday queries share one buffer,
-        and AM_STR and PM_STR share another. D_FMT uses a separate
-        buffer. Calls are not reentrant; synchronize shared use.
+        CODESET is the name of the multibyte encoding of LC_CTYPE:
+        "ISO-8859-1" in the "C"/"POSIX" locale, "UTF-8" in "C.UTF-8".
 
-        Weekday and AM/PM text comes from strftime(), which uses
-        the default system locale when available and English
-        fallback strings otherwise. It does not use the C-library
-        locale handle. D_FMT reads the current local date.
+    EXAMPLE
+        if (strcmp(nl_langinfo(CODESET), "UTF-8") == 0)
+            ...
 
     BUGS
-        CODESET calls setlocale(LC_CTYPE, NULL), which resets the
-        C-library locale to "C" in this implementation; the result
-        is then "unknown". D_FMT returns a date formatted as
-        month/day/two-digit-year, not a format string. Time-read
-        failure is not checked before the date is formatted.
-
-        The strftime() dependency can write beyond the buffer when
-        a weekday name occupies 100 or more bytes, or AM/PM text
-        occupies 10 or more bytes. It also leaves opened system
-        locale references unreleased. No reliable error indicator
-        is provided for these defects.
+        Only the C locale's LC_TIME, LC_NUMERIC and LC_MESSAGES data is
+        available.
 
     SEE ALSO
-        nl_langinfo_l(), setlocale(), localeconv(), strftime()
+        nl_langinfo_l(), setlocale(), localeconv()
 
-*****************************************************************************/
-char *nl_langinfo(nl_item item) {
-    switch (item) {
-        case CODESET:
-            return (char *)get_codeset();
+    INTERNALS
 
-        case ABDAY_1:  /* Abbreviated Sunday */
-            return (char *)get_weekday_name(0, 1);
-
-        case DAY_1:    /* Full Sunday */
-            return (char *)get_weekday_name(0, 0);
-
-        case D_FMT:
-            return (char *)get_date_format();
-
-        case RADIXCHAR:
-            return (char *)get_radixchar();
-
-        case THOUSEP:
-            return (char *)get_thousep();
-
-        case AM_STR:
-            return (char *)get_am_pm(1);
-
-        case PM_STR:
-            return (char *)get_am_pm(0);
-
-        default:
-            return "";
-    }
+******************************************************************************/
+{
+    return (char *)__posixc_langinfo(item, __stdc_curlocale());
 }

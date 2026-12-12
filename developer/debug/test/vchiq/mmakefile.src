@@ -9,7 +9,7 @@ EXEDIR := $(AROS_TESTS)/vchiq
 #MM     linklibs-mmal
 
 %build_progs mmake=test-vchiq \
-    files="vchiqtest mmaltest mmaldectest" targetdir=$(EXEDIR) \
+    files="vchiqtest mmaltest mmaldectest isptest" targetdir=$(EXEDIR) \
     uselibs="mmal_core mmal_util mmal_vc_client bcm_host vcmmal"
 
 %common

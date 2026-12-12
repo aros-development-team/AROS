@@ -273,6 +273,7 @@ struct LPe32002Unit {
 
     OOP_Object              *lpeu_PCIDevice;
     OOP_Object              *lpeu_PCIDriver;
+    BOOL                    lpeu_Owned;
     IPTR                    lpeu_IRQ;
 
     int                     lpeu_open_count;

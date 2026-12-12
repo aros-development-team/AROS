@@ -54,12 +54,22 @@ Descriptors are also reachable through **`fd.library`**: `api/amiga_fdhooks.c` r
 `fd.library` consumer) can operate on a socket descriptor without knowing it is a socket. Each
 descriptor's `fd.library` data is the `struct socket *`, and `so->so_pgid` records the owning
 `SocketBase`. The caller reads that data without a lock, so every hook also gets the descriptor
-and first checks, under `syscall_semaphore`, that it still leads to the socket; a descriptor holds
+and first checks, under `api_semaphore`, that it still leads to the socket; a descriptor holds
 a socket reference, so one that does keeps the socket alive. A blocking hook invoked by a task
 that has **no** base of its own — e.g. a `posixc` worker thread using a socket descriptor another
 task created — gives that task a minimal base for the call (`api_hookbase_open`: sleep state and
 timer, no descriptor table) and uses it as the sleep context, so the operation sleeps on the
 **caller's** base rather than the socket owner's. §3.2 explains why that is required.
+
+A base can ask to be signalled of changes, each with a signal mask of its own (`SocketBaseTags()`):
+`SBTC_SIG_ADDRESS_CHANGE_MASK` (Roadshow's) when an interface address is added, removed or ends its
+duplicate address detection, `SBTC_SIG_HOSTNAME_CHANGE_MASK` (74) when the host name changes
+(`sethostname()`: `Miami_sethostname()`, the `HOSTNAME` variable, the name first learnt from the
+host's address; setting the same name again is no change), and `SBTC_SIG_RECONFIG_MASK` at an
+in-place reload. A signal says only "read it again": it is not tied to one address or one change,
+changes made before the consumer runs come as one, and what it reads then (`SIOCGIFCONF`,
+`SIOCGIFAFLAG_IN6`, `gethostname()`) is the state as it is. The stack task does not wait for the
+list of bases to send one; a signal it cannot send yet goes from the next slow tick of the core.
 
 The API layer (`amiga_syscalls.c`) implements the Berkeley calls: each builds the necessary
 `mbuf`s (for example, an address `mbuf` with `m_len = addrlen` and `sa_len` set) and invokes the
@@ -76,6 +86,18 @@ taken as it is, and a localhost name (RFC 6761 section 6.3: `localhost` and the 
 `.localhost`, any case, with or without the final dot) is the loopback address - 127.0.0.1, or
 `::1` for AF_INET6 - without the host table or the DNS; `getaddrinfo()` with AF_UNSPEC gives both.
 Anything else goes to the host table and the resolver in the configured order.
+A name in `.local` (any case, the final dot optional) is the links': it goes to multicast DNS in
+place of the DNS, never to a name server nor the resolver's cache (RFC 6762 section 3;
+`api/res_mdns.c`). The resolver asks mdnsd through `dnssd.library`, which it opens for the look-up
+and closes after it, in the calling task; nothing links against it. A look-up waits at most 3 s in
+all, and ends a quarter of a second after the first address. `getaddrinfo()` asks once for both
+families and gives an IPv6 link-local address with its zone, the interface it was learned on
+(`sin6_scope_id`, section 6.6), after the addresses that need none; `gethostbyname2()` leaves
+link-local addresses out, as a `hostent` has no room for their zone (`NO_DATA` when they are all
+there is). A name no host on the links has is `HOST_NOT_FOUND` (`EAI_NONAME`); with no mdnsd
+running it is `TRY_AGAIN` (`EAI_AGAIN`) at once, and a look-up broken off with Ctrl-C is
+`TRY_AGAIN` with `errno` `EINTR`, as for the DNS. Without `dnssd.library` a `.local` name is not
+found, and nothing else changes. Names made `.local` by the search list are not affected.
 The resolver (`res_search()`) searches as BIND 4.9's and resolv.conf(5) say, with `ndots` 1: a name
 with a dot is first tried as it is, and one not found that way, or one without a dot, is tried in
 each domain of the search list in turn (`RES_DNSRCH` is in `RES_DEFAULT`) - the static `DOMAIN`
@@ -92,13 +114,51 @@ is 0x0a01), so `getnetbyaddr(127, AF_INET)` finds `loop 127`.
 
 ### 3.2 Concurrency and synchronization
 
-The stack follows the AmiTCP model of **two serialising locks**. API calls take the global
-`syscall_semaphore` (a `SignalSemaphore`), so user-side socket work is serialized; there is no
-parallelism across sockets or tasks. The daemon task (SANA-II input, protocol timers) never takes
-it: it is serialized against the API only by the `spl` mutex below. So anything the daemon also
-touches — `so_state`, `sb_flags`, `so_pgid`, pcb options, address and ARP lists, `if_flags` —
-must be changed at `splnet`/`splimp` even when `syscall_semaphore` is held. On SMP the daemon runs
-on another CPU at the same time, so a missing `spl` there is a real race, not a theoretical one.
+The AmiTCP model had **two serialising locks**: one that every API call held for its whole
+length, and the `spl` mutex below. Both are still there, but they cover less (`api/amiga_api.h`
+has the full description):
+
+- **`syscall_semaphore`** is the fence between the callers and whoever changes the stack under
+  them (a reload of the configuration; a module started, stopped or unloaded). Every API call
+  holds it **shared**, so callers no longer exclude each other with it. The stack's side takes it
+  exclusively (`syscall_fence_obtain()`, `kern/syscall_fence.h`) and then has no caller inside.
+- **`api_semaphore`** guards what the calls share outside the protocols: descriptor tables, the
+  bases and their lists, `so_refcnt`, a socket's being there. A call that changes any of it holds
+  the lock alone (`ObtainSyscallSemaphore()`). The calls that move data (`send`, `sendto`,
+  `sendmsg`, `recv`, `recvfrom`, `recvmsg`) hold it shared (`ObtainSyscallSemaphoreShared()`): a
+  reader and a writer, or two tasks on different sockets, are inside at the same time, and only a
+  `CloseSocket`, an ioctl and the like wait for them.
+- **`spl`** serialises the protocols, as before. The daemon task (SANA-II input, protocol timers)
+  takes neither of the two above: it is serialized against the API only by `spl`. So anything the
+  daemon also touches — `so_state`, `so_error`, `so_pgid`, pcb options, address and ARP lists,
+  `if_flags` — must be changed at `splnet`/`splimp` whatever else is held. On SMP the daemon runs
+  on another CPU at the same time, so a missing `spl` there is a real race.
+- **A socket buffer's lock** (`SOCKBUF_LOCK()`, `sb_sem` in `struct sockbuf`) guards the buffer's
+  mbuf queue, its counts, flags and limits, and for the receive buffer `so_oobmark` and the
+  at-mark state (`SB_RCVATMARK`; `SS_RCVATMARK` of `so_state` is no longer set). The routines of
+  `uipc_socket2.c` take it themselves. With it `soreceive()` takes mbufs off the queue and copies
+  them out without `spl` (the lock is let go for the copy) and takes `spl` once per call, for
+  `PRU_RCVD`. `sosend()` waits for room under the send buffer's lock, builds everything the
+  buffer has room for as one chain with no lock held and takes `spl` once per pass, for
+  `PRU_SEND`. Per megabyte of a loopback transfer `spl` was taken about 2400 times before and is
+  taken about 80 times now.
+- **The mbuf pool's lock** (`MBUF_LOCK()`, `mb_semaphore`) guards the free lists, the clusters'
+  reference counts and the pool's statistics, so that allocating or freeing an mbuf needs no
+  `spl`. `m_reclaim()`, which asks the protocols to drain, takes `spl` only if it can have it
+  without waiting (`spl_attempt()`): its caller may hold a socket buffer's lock.
+
+exec grants a shared request whenever a semaphore is held shared, whoever waits for it alone.
+`syscall_semaphore` and `api_semaphore` therefore each have a gate (`syscall_gate`, `api_gate`)
+that takers pass through first and that an exclusive taker holds while it waits, so that a stream
+of data calls cannot keep a reload or a `CloseSocket` out.
+
+How often each lock is taken, and how often its taker had to wait, is counted in `netdiag`
+(`kern/netdiag.h`, the `lk_` fields): `spl` takes, waits and changes of side between the daemon
+and the callers; takes and waits of the fence and of `api_semaphore`.
+
+A caller runs at the daemon's priority while it is inside a call. The priority it had is kept in
+a local of the call (declared by the entry macro), not in the base: the threads of a shared base
+are inside at the same time.
 
 `Forbid()` gives no exclusion on SMP (it only holds off the local CPU), so no shared state relies
 on it:
@@ -106,17 +166,19 @@ on it:
 - `socketBaseList` and the master bases' `lib_OpenCnt` — Exec calls `Open`/`Close` under
   `Forbid()` only — are guarded by `baselist_semaphore` (`FindSocketBase` takes it shared).
 - `releasedSocketList`, the `ReleaseSocket` ids, `so_refcnt` and every base's descriptor table
-  (`dTable` and its bitmask) are guarded by `syscall_semaphore`. A table can be resized by another
-  task's `dup` through the `fd.library` hooks, so it is never read without the semaphore.
+  (`dTable` and its bitmask) are guarded by `api_semaphore`: changed with it held alone, read with
+  it held at least shared. A table can be resized by another task's `dup` through the
+  `fd.library` hooks, so it is never read without the semaphore.
 - `SysBase->LibList` is changed under `execlock.resource`'s lock, as `OpenLibrary` does.
 
-Lock order, outermost first: `syscall_semaphore` → `spl` → `ARPTAB_LOCK`, `select_semaphore`,
-`sleep_semaphore`, `EventLock` → `baselist_semaphore`, `malloc_semaphore`. `baselist_semaphore` is a
-leaf. Code running under `spl` must not take `syscall_semaphore` (`tsleep` reacquires it before
-`spl`). A nested `ObtainSyscallSemaphore()` on the same base leaves the task at the raised priority,
-so internal paths that already hold it use the `*Locked` helpers (`closeSocketLocked`) or a plain
-`ObtainSemaphore(&syscall_semaphore)`; the hooks, which may run on another task's behalf, always
-use the plain form.
+Lock order, outermost first: `syscall_semaphore` → `api_semaphore` → `spl` → a socket buffer's
+lock → `ARPTAB_LOCK`, `select_semaphore`, `sleep_semaphore`, `EventLock`, `mb_semaphore` →
+`baselist_semaphore`, `malloc_semaphore`. `baselist_semaphore` is a leaf. Code running under `spl`
+must not take `syscall_semaphore` or `api_semaphore`, and code holding a socket buffer's lock must
+not wait for `spl`: it lets the buffer go before it calls into a protocol (`tsleep` takes them all
+again in this order). A task that holds `api_semaphore` alone may enter another call. Internal
+paths that already hold it use the `*Locked` helpers (`closeSocketLocked`); a hook that runs on
+another task's behalf and needs no priority change uses `api_lock()`/`api_unlock()`.
 
 A socket's `so_pgid` names the base that receives its signals and events. It is changed at
 `splnet` through `setSocketOwner`, which also drops the old owner's queued events for the socket,
@@ -134,10 +196,13 @@ nesting depth.
 `tsleep`/`wakeup` implement blocking waits on a channel:
 
 - Sleepers are enqueued on a hashed `sleep_queue` (keyed by wait channel) **before** the `spl`
-  mutex is dropped, so there is no lost-wakeup window.
+  mutex is dropped, so there is no lost-wakeup window. A caller that tested its condition under a
+  socket buffer's lock instead (`sbwait()`, `sb_lock()`) sleeps with `tsleep_sem()`, which lets
+  that lock go only once the caller is on the queue; `sowakeup()` takes the lock before it looks
+  at `SB_WAIT`.
 - `tsleep(p, chan, …)` takes the caller's `SocketBase p`, whose private `timerPort`/`tsleep_timer`
-  provide the timeout. It must be called holding `syscall_semaphore`; it releases both the `spl`
-  level and `syscall_semaphore` around the actual wait and reacquires them on return.
+  provide the timeout. It must be called from inside an API call; it releases the `spl` level,
+  `api_semaphore` and `syscall_semaphore` around the actual wait and reacquires them on return.
 - The sleep state — `p_wchan`, the `p_sleep_link` queue node, and the wakeup signal — lives **in the
   base**, so a base may hold at most **one sleeper at a time**. Two tasks sleeping on the same base
   concurrently would enter it on the `sleep_queue` twice and corrupt the queue (a later `wakeup`
@@ -152,7 +217,7 @@ nesting depth.
 
 **mbufs** (`uipc_mbuf.c`) back all packet and address storage. Allocation is bounded by a
 configuration (`mbconf`): a base memory cap of **4 MB** (1 MB on m68k) and a **2 KB** cluster size,
-with mbufs and clusters allocated in chunks. Free lists are `splimp`-protected. When an interface
+with mbufs and clusters allocated in chunks. Free lists are protected by the pool's own lock (`MBUF_LOCK()`). When an interface
 comes up advertising a large MTU, `mb_autosize` raises the cluster cap in proportion to the clusters
 a frame of that MTU needs — grow-only, and clamped to a fraction of free memory — so a jumbo
 interface has enough clusters to keep the pipe full. `m_valid` (a slot-alignment check against the
@@ -170,11 +235,20 @@ the stack aborts cleanly instead of running with no mbufs.
 > allocation and fail the operation with `ENOBUFS` rather than dereferencing `NULL` under memory
 > pressure. This invariant must be maintained by new code.
 
-**Socket buffers** default to 128 KB for TCP (`tcp_sendspace`/`tcp_recvspace`; 16 KB on m68k) and
+**Socket buffers** keep their last record and the last mbuf of it (`sb_lastrecord`, `sb_mbtail`, as
+FreeBSD's), so that appending costs the same whatever the buffer holds: `sbappend()` once walked
+the whole queue for its end, and a receive buffer twice the size took twice as long for every
+segment. Each routine of `uipc_socket2.c` that adds or removes data keeps the two, and so does
+`soreceive()`, which takes mbufs off the queue itself (`SB_EMPTY_FIXUP()`). A stack built with
+`SOCKBUF_DEBUG` checks them against a walk of the queue at each of those places.
+
+They default to 128 KB for TCP (`tcp_sendspace`/`tcp_recvspace`; 16 KB on m68k) and
 grow as a connection needs them, as in FreeBSD, unless the application sized them with `SO_SNDBUF`/
 `SO_RCVBUF` (`SB_AUTOSIZE`, inherited by accepted sockets): the send buffer by 16 KB when it is 7/8
 full, the windows would take all of it and the peer's window is larger (`tcp_output()`); the
-receive buffer doubles when more than 3/8 of it arrives in order in half an RTT (`tcp_input()`),
+receive buffer doubles when more than 3/8 of it arrives in order in half an RTT, and never in less
+than 2 ms: the clock counts whole milliseconds, so on a local network or the loopback a shorter
+period ended with every segment and the buffer never grew (`tcp_input()`),
 and the window scale asked for at the handshake covers the ceiling (`tcp_rscale()`; with autosizing
 off, what the buffer alone needs). `SO_SNDBUF`/`SO_RCVBUF` stay bounded by `sb_max` (512 KB, 64 KB
 on m68k); autosizing has its own bound, its ceilings, `net.inet.tcp.sendbuf_max` and `recvbuf_max`
@@ -246,10 +320,9 @@ and the TCP state machine are shared, and only the family-specific edges branch 
   `m_data` past IP+TCP+options, and locates the PCB.
 - **`tcp_output`** copies `tp->t_template` into the mbuf, fills the TCP fields/options, then calls
   IPv4 `ip_output` or IPv6 `tcp_v6output`. It panics if `tp->t_template == 0`, so `tcp_connect` and
-  `syncache_socket` build the template before the first send. `sosend()` hands a write to TCP a
-  cluster at a time; while more of the same write follows, the send buffer is marked
-  `SB_MORETOCOME` (FreeBSD's `PRUS_MORETOCOME`) and `tcp_output` sends no part of a segment, so a
-  write leaves in full-sized segments even with `TCP_NODELAY` (10000 bytes: 7 segments, not 10).
+  `syncache_socket` build the template before the first send. `sosend()` hands TCP all of a
+  write that the send buffer has room for as one chain, so a write leaves in full-sized segments
+  even with `TCP_NODELAY` (10000 bytes: 7 segments, not 10).
 - **`tcp_subr`** provides `tcp_template` (per-connection `tcpiphdr` template), `tcp_respond`
   (RST/ACK/keep-alive; dual-stack), `tcp_v6output` (shared IPv6 sender), `tcp_newtcpcb`/`tcp_close`,
   and the SYN-cookie generate/validate helpers.
@@ -377,6 +450,10 @@ exhaust socket/accept-queue resources.
 
 The SYN cache is fully dual-stack (see §6).
 
+The ISNs' clock ticks every 4 microseconds (RFC 9293 section 3.4.1), on the monotonic clock
+(`tcp_isn_clock()`); its resolution is the system clock's. Before, it stood still for 500 ms, and a
+connection opened again within that got the ISN it had.
+
 The ISN (RFC 6528), the cookies, the cache's buckets and the timestamp offsets (§5.3) come from one
 keyed hash of the connection, `tcp_conn_hash()` (`tcp_subr.c`): SipHash-2-4 over both addresses -
 the whole 128 bits for IPv6 - both ports, a word of the caller's (the cookie's counter) and a byte
@@ -391,7 +468,7 @@ persist, keepalive, 2MSL/TIME-WAIT, and delayed-ACK. An ACK waits for a second i
 third (`TCP_DELAY_ACK()`, RFC 1122 section 4.2.3.2, RFC 5681 section 4.2, as FreeBSD's
 `DELAY_ACK()`); 4.4BSD delayed every segment, and on the tap a bulk transfer got one ACK every
 11-15 segments. `tcp_slowtimo` also expires SYN-cache
-entries, and advances the ISS clock (`tcp_iss`, RFC 6528) and `tcp_now` every tick, whether or not
+entries, and advances the cookies' counter (`tcp_iss`) and `tcp_now` every tick, whether or not
 there are connections: `tcp_now` paces the IPv4 ICMP error rate limit (§7), PAWS's idle age and the
 SYN cache. Each connection's slow timers are counted down every slow tick, and its idle and
 duration clocks advanced; `tcp_timers()` hands the connection back, or NULL once a timer has closed
@@ -477,9 +554,26 @@ Linux). A reset outside the receive window is dropped, and so is one before it, 
 code took for one in it. Only a reset at exactly the next expected sequence number ends the
 connection; any other in the window gets a challenge ACK, which a peer that has lost the
 connection answers with a reset at that number. A SYN on a synchronized connection gets a
-challenge ACK too, not a reset, and so does a segment whose ACK is older than SND.UNA by more than
-the peer's largest window (section 5.2), whose data is dropped. Challenge ACKs are limited to 5 a
+challenge ACK too, not a reset, whatever its sequence number (section 4.2; in TIME_WAIT some open a
+new connection, below). So does a segment whose ACK is
+older than SND.UNA by more than the peer's largest window (section 5.2), whose data is dropped. Challenge ACKs are limited to 5 a
 second on each connection (section 7), not for all of them together.
+
+A segment that is not acceptable leaves the connection's options as they are. Those of a SYN - MSS,
+window scale, SACK, timestamps - count only where a SYN may open the connection (RFC 9293 section
+3.7.1). A segment
+that ends before the last ACK sent, which is kept for its ACK or RST alone, does not change TS.Recent
+(RFC 7323 section 5.3, as FreeBSD): taken from any segment, a newer timestamp made PAWS drop what
+the peer sent next. `cunit-net-tcpsynopt`.
+
+A connection request in TIME_WAIT opens a new connection if its timestamp is newer than the old
+connection's last one, whatever its sequence number; without timestamps on both, or with equal ones,
+if it begins at or beyond RCV.NXT; and if only the new one has timestamps (RFC 6191, RFC 9293 section
+3.10.7.4). The SYN cache then chooses an ISN above what the old connection sent (RFC 9293 section
+3.6.1, MAY-2). A SYN cookie cannot: while only cookies are made, the TIME_WAIT stays. Any other
+request gets a challenge ACK, which lets a peer that has no connection end the TIME_WAIT with a reset.
+An old duplicate SYN that opens one does not bring the TIME_WAIT back (MAY-2's second condition), nor
+does it in FreeBSD and Linux. `cunit-net-tcpreopen`.
 
 The ACK that answers a dropped segment - an ACK of data not yet sent, a segment outside the window
 or failing PAWS, one in TIME_WAIT - is limited the same way, 5 a second on each connection, with a
@@ -580,7 +674,7 @@ ICMPv6 socket cannot set it (it reads 2).
   long. On LP64 `CMSG_DATA()` starts past padding after the 12-byte header, which a length of
   `sizeof(struct cmsghdr) + size` would cut from the data's end. `recvmsg()` copies the whole chain
   into the caller's buffer and reports what did not fit with `MSG_CTRUNC` in `msg_flags`. IPv4's
-  `IP_RECVDSTADDR`, `IP_RECVTOS` and `IP_RECVTTL` use the same helper.
+  `IP_RECVDSTADDR`, `IP_RECVTOS`, `IP_RECVTTL` and `IP_RECVIF` use the same helper.
 - **Receive time.** A UDP socket with `SO_TIMESTAMP` gets, first in each datagram's ancillary data,
   the time the stack handed it to the socket - before it waits in the buffer, so a late
   `recvmsg()` does not move it (`sbcreatetimestamp()`, `kern/uipc_socket2.c`, from
@@ -603,8 +697,38 @@ The IPv6 ND engine (RFC 4861: NS/NA resolution, RS/RA, DAD, NUD) is multicast-ba
 real link layer; it is not exercised by loopback. `nd6_nbr.c` handles NS/NA/DAD, `icmp6.c`
 dispatches ICMPv6, and `in6.c` performs link-local autoconfiguration and joins the solicited-node
 group via `in6_addmulti` → `S2_ADDMULTICASTADDRESS`, mapping `ff02::X` → `33:33:XX:XX:XX:XX`.
-`nd6_lookup` returns a neighbour route with its reference **held** (KAME semantics); every caller
-`rtfree()`s it when done.
+The neighbour cache (RFC 4861 section 5.1, `nd6.c`) is kept apart from the routing table, as
+FreeBSD's `lltable` has kept it since 8.0: an entry (`struct llinfo_nd6`) per neighbour, and a
+neighbour is an address on a link, so the key is (interface, address) - `fe80::1` on eth0 and
+`fe80::1` on eth1 are two entries, each with its own link-layer address and state, and sending to
+them by turns resolves neither again. The route gives the next hop and the interface; the next hop
+is looked up on that interface (`nd6_nbr_lookup()`), and the prefix routes of a link are not cloned
+per neighbour. The entries are in a 64-bucket hash table (chained: 256 neighbours average 3 comparisons a lookup, 1024 on four links
+9) and one list the timer walks, at an `spl`
+like everything in Neighbour Discovery; an entry is about 62 bytes on m68k (96 on x86_64), against
+a cloned route and its state before (about 230 and 430). An interface holds `nd6_maxnbrs` (256) at
+most (those past `ND6_MAXIFS`, with no ND state of their own, share one such count): when it is full, an entry not yet resolved (NOSTATE) or else the STALE one unused longest,
+without packets waiting and not set by hand, is taken over; with none, the new neighbour fails with
+`ENOBUFS` - an entry waiting for its address to be resolved (INCOMPLETE, with packets queued) is
+never given up. One of the interface's own addresses is a neighbour reachable for good, at the
+interface's link-layer address (FreeBSD's `LLE_IFADDR`; a router that is one of our addresses is
+reachable), made when first looked up and deleted with the address. An entry set by hand or ours
+keeps its address and state; a Neighbor Advertisement for it is heeded only for its Router flag.
+An entry is deleted when resolution or unreachability detection fails (sections
+7.2.2, 7.3.3), when it has been STALE and unused for a day, and with its interface - removed
+(`nd6_ifdetach()`) or its link lost (`sana_linkdown()`: a new network when it comes back). The counts
+are in `nd6stat` (`nd6s_nbr_reused`, `nd6s_nbr_full`, `nd6s_nbr_nomem`).
+
+The cache is managed as on BSD: a routing socket message with `RTF_LLINFO` about an IPv6 address is
+about the neighbour cache (FreeBSD's `lla_rt_output()`): `RTM_ADD` with a link-layer gateway sets a
+neighbour by hand (`ndp -s`: static, REACHABLE for good, left alone by Neighbour Discovery),
+`RTM_DELETE` deletes an entry, `RTM_GET` reads it; the interface is the gateway's `sdl_index`, else
+`rtm_index`, else the address's zone. Without `RTF_LLINFO` a message is about routes, as before.
+`GetRouteInfo(AF_INET6, RTF_LLINFO)` lists the entries as the rows of cloned neighbour routes were
+(`RTF_UP | RTF_HOST | RTF_LLINFO`, the link-layer address as a `sockaddr_dl` naming the interface,
+the interface index, the expiry time; a link-local address with its zone), one row per (interface,
+address), so `ip -6 neigh` reads them as before; the route listing (`netstat -r`) has no neighbour
+clones any more, as on FreeBSD (`cunit-net-nd6cache`).
 Neighbor Solicitations follow RFC 4861 §7.2.2 and §7.3.3 (`nd6_solicit()`): to resolve an address
 they go to its solicited-node group, to probe a neighbour in PROBE to the neighbour itself, at the
 link-layer address cached; at most three, a RetransTimer apart (the interface's, from Router
@@ -613,8 +737,8 @@ packets waiting meanwhile are queued, not answered with solicitations of their o
 
 A route through a router (`RTF_GATEWAY`) is not a neighbour: `nd6_rtrequest()` leaves it alone and
 its gateway stays the router's IPv6 address. When a packet follows it, `nd6_resolve()` resolves the
-router through the router's own neighbour entry on the route's interface (`nd6_lookup()`), as KAME's
-`nd6_output()` does, so one entry serves every route through that router and its Neighbor
+router through the router's own neighbour entry on the route's interface (`nd6_nbr_lookup()`), as
+KAME's `nd6_output()` does, so one entry serves every route through that router and its Neighbor
 Advertisements update the state in use. The default router learned from Router Advertisements is
 installed as `::/0` with an all-zero netmask, like a `GW6` default from the interface database; a
 route to `::` without a netmask would be a host route, which the routing table refuses.
@@ -642,7 +766,10 @@ Every new unicast address, not only the link-local, is tentative until duplicate
 finishes (RFC 4862 §5.4): `in6_if_up()` starts it for the link-local and `in6_control()` for an
 address added with `SIOCAIFADDR_IN6` - SLAAC, temporary or configured by hand - on an interface that
 can multicast. The first Router Solicitation follows the link-local's DAD; later addresses do not
-send another. An address's `IN6_IFF_*` flags are kept in `ia6_ifaflags`, apart from the generic
+send another. `net.inet6.ip6.dad_count` (KAME's; RFC 4862 DupAddrDetectTransmits) is the number
+of Neighbor Solicitations DAD sends, 1, taken when an address's DAD starts; 0 to 10, and 0 turns DAD
+off: a new address is usable at once and announced as one that passed (the link-local then followed
+by the Router Solicitation). An address's `IN6_IFF_*` flags are kept in `ia6_ifaflags`, apart from the generic
 `ifa_flags` (`ia6_flags`) where `IFA_ROUTE` records the prefix route `in6_ifscrub()` removes with
 the address. Applications read them with `SIOCGIFAFLAG_IN6` (KAME; `ifru_flags6`, `EADDRNOTAVAIL` for
 an address the interface does not have). When DAD ends, passed or duplicated, the address is
@@ -650,7 +777,7 @@ announced again as when it was added (`nd6_dad_announce()`: `RTM_NEWADDR` and th
 `SBTC_SIG_ADDRESS_CHANGE_MASK` signal), after its flags have changed, so a program woken by it finds
 it usable or `IN6_IFF_DUPLICATED`. The stack task does not wait to send that signal
 (`api_sendaddrchange()`): a task opening or closing the library may hold the list it walks and wait
-for the stack; the signal then goes from the next `nd6_timer()` tick. A prefix gets one temporary address (RFC 4941) at a time: another is made when a Router
+for the stack; the signal then goes from the next slow tick of the core (§3.1). A prefix gets one temporary address (RFC 4941) at a time: another is made when a Router
 Advertisement repeats the prefix after the current one is deprecated.
 
 A prefix is on-link on the link it is advertised on: the prefix list has an entry per (prefix,
@@ -799,11 +926,14 @@ section 14; RFC 8899) with the RFC 3542 section 11 options, as KAME and FreeBSD 
 An ICMPv6 error about a link-scope destination carries the interface it came in on as the
 destination's zone (`sin6_scope_id`), so a socket bound to another interface is not told.
 
-That route is the destination's own. On the link it is the neighbour's host route, cloned by
-neighbour discovery. Through a router the table only has the router's route (a prefix, or `::/0`),
-which every destination behind it shares, so - as KAME's `icmp6_mtudisc_clone()` does - a host route
-through the same router (`RTF_HOST | RTF_GATEWAY | RTF_DYNAMIC`, the router route's metrics) is
-added for the destination and the MTU put on that. A lowered MTU is kept 10 minutes (`rmx_expire`
+That route is the destination's own. The table only has a shared route for most destinations - the
+router's (a prefix, or `::/0`) for one behind a router, the link's prefix for one on the link, whose
+neighbour is in the neighbour cache, not a route (§6.1) - so, as KAME's `icmp6_mtudisc_clone()` does,
+a host route is added for the destination (`RTF_HOST | RTF_DYNAMIC`, the shared route's metrics) and
+the MTU put on that: through the same router (`RTF_GATEWAY`), or on the link's interface. The table
+holds `fe80::/64` once and keys a host route by address alone, so a link-local destination's is put on
+the interface the Packet Too Big came in by (its zone) and used only there (`ip6_output()`,
+`ip6_pathmtu()`); a report about the same address from another link is not recorded meanwhile. A lowered MTU is kept 10 minutes (`rmx_expire`
 says when), then the larger one is tried again (RFC 8201 section 4): `rt_pmtu_timer()` (from
 `ip_slowtimo()`) deletes a host route added for it and gives any other route its previous MTU back.
 The routes are held, with a reference, in a table of 32 (`pmtu_routes[]`, `net/route.c`, shared with
@@ -974,8 +1104,26 @@ protocols keep up, and a device with no read request posted holds what follows. 
   byte, so the ECN field) and `IP_RECVTTL` (FreeBSD's: `cmsg_type` `IP_RECVTTL`, the TTL the
   datagram arrived with in one byte - not Linux's `IP_TTL` and int; an mDNS responder checks it is
   255, RFC 6762 section 11) - whether it was sent to one address or to a group or broadcast address
-  (`udp_savecontrol()`, from the header as it arrived). `IP_TOS` as ancillary data (a byte, or an int as Linux takes it) sets the
-  TOS byte of one datagram.
+  (`udp_savecontrol()`, from the header as it arrived) - and `IP_RECVIF` (FreeBSD's: the interface
+  it came in by, as that interface's `sockaddr_dl` - index, name and hardware address - so that one
+  socket bound to `INADDR_ANY` serves every link, as `IPV6_PKTINFO` lets an IPv6 one; raw sockets
+  too). `IP_PKTINFO` (Linux's `struct in_pktinfo`, with an AROS number, 100: Linux's 8 is
+  `IP_RETOPTS` here and NetBSD's 25/26 are the source-specific multicast options;
+  `IP_RECVPKTINFO` is the same option) gives the same facts as Linux does: the interface index,
+  the header's destination (`ipi_addr`: a group, a broadcast, or ours) and the address a reply
+  would come from (`ipi_spec_dst`: that destination when it is ours, else a ready address of the
+  interface it came in by) - `in_savecontrol()` writes all three messages from the same
+  information. Sent as ancillary data on a UDP or raw datagram, `IP_PKTINFO` names the interface
+  it leaves by - the packet leaves there, as for a socket bound to it (`IP_BOUNDIF`), whatever the
+  routing table or `IP_MULTICAST_IF` say - and its source, which must be an address of ours that
+  is ready (else `EADDRNOTAVAIL`) and wins over the bound address as `IPV6_PKTINFO`'s does; a
+  connected socket keeps its connection's source; with no source named, the interface's ready
+  address on the destination's network is taken. An interface that does not exist is `ENXIO`,
+  another than the one the socket is bound to `EINVAL`. With it one socket bound to `INADDR_ANY`
+  answers on the link a question came in by, from the address asked about, as a multi-link mDNS
+  responder must (RFC 6762 section 15.2; with two IPv4 link-local links, 169.254/16 is routed by
+  one of them only, RFC 3927 section 3.2). `IP_TOS` as ancillary data (a byte, or an int as
+  Linux takes it) sets the TOS byte of one datagram.
 - **IPv4 multicast** (built under `-DENABLE_MULTICAST`) provides host-side group membership,
   mirroring the IPv6 path. `in_addmulti`/`in_delmulti` (`in.c`) maintain the reference-counted
   `in_multihead` list and program the NIC hardware filter over SANA-II (RFC 1112 class-D →
@@ -1007,7 +1155,16 @@ locals before summing rather than reading them through a `u_int16_t *` taken fro
 
 - **Routing** uses the classic BSD radix tree (`radix.c`) with `route.c` (`rtalloc`/`rtrequest`/
   `rtfree` reference counting) and the `PF_ROUTE` socket interface (`rtsock.c`).
-- **Interfaces** are managed in `if.c`; `if_loop.c` provides the loopback `lo0`.
+- **Interfaces** are managed in `if.c`; `if_loop.c` provides the loopback `lo0`. Its MTU follows the
+  memory free when the stack starts: 16384, as on the BSDs, with 16 MB or more free (the amount TCP's
+  buffer autosizing asks for), else 1536, where a segment fits one cluster. `SIOCSIFMTU` sets it
+  from 1280 up to that value.
+- **The MSS a connection request is answered with** is what the MTU of the route to the peer leaves
+  behind the headers (RFC 6691), for IPv4 as for IPv6 and as a connection this side opens announces
+  it (`in_synmtu()`, `tcp_mssopt()`). IPv4 once answered with its default (1460) whatever the
+  route: on a link of a larger MTU - a jumbo network, the loopback - the peer then sent 1460-byte
+  segments while this side sent full-sized ones, and with the two ends apart like that the reader's
+  window updates, timed by its own segment size, no longer released the writer's last short segment.
 - **Link layer** is SANA-II. `if_sana.c` binds each configured interface to a SANA-II device
   (`OpenDevice`, `S2_DEVICEQUERY`/`S2_GETSTATIONADDRESS`, buffer-management callbacks), maps
   SANA-II wire types to RFC 1573 interface types, and drives TX/RX. The interface MTU is taken from
@@ -1019,11 +1176,59 @@ locals before summing rather than reading them through a `u_int16_t *` taken fro
   issuing a SANA-II write inline, `sana_output` enqueues the packet on `if_snd` and `sana_start`
   feeds queued packets into the pool of write requests as earlier ones complete, so a burst of sends
   cannot drain the request or cluster pool and wedge the interface. `sana2arp.c` implements IPv4
-  ARP with a **per-interface** ARP table (each `sana_softc` has its own `ss_arp.table` under
+  ARP with a **per-interface** ARP table (each `sana_softc` has its own `ss_arp_table` under
   `ARPTAB_LOCK`). While an address is resolved, up to `ARP_MAXHOLD` (16) packets are queued on its
   entry (`at_hold`, chained through `m_nextpkt`, oldest dropped first) and all are sent when the reply
   comes, so the fragments of a datagram all leave; the request is sent again at most once a second
   (RFC 1122 section 2.3.2.1), not for every packet queued.
+  An entry's reachability is checked as IPv6's neighbour unreachability detection does (RFC 4861
+  section 7.3; RFC 1122's unicast poll): confirmed by an ARP reply to us, it is reachable for 30 s,
+  then stale; used while stale it waits 5 s for a confirmation, then is asked
+  with up to 3 ARP requests sent to its hardware address, a second apart; unanswered, the entry goes
+  and the next packet resolves the address again by broadcast. An entry not used is never probed.
+  Before, a used entry never aged: a neighbour that changed its hardware address without
+  announcing it was sent to at the old one for as long as traffic went to it. The times run on ARP's
+  monotonic clock (`arp_ticks`, fast ticks), as conflict detection's.
+- **IPv4 address conflict detection** (RFC 5227, as NetBSD; `sana2arp.c` `arp_dad_*`). An address
+  added to an ARP interface - by hand, from `db/interfaces`, by DHCP or by autoip - is tentative
+  (`IN_IFF_TENTATIVE` in `ia4_flags`) until `net.inet.ip.dad_count` (3) ARP probes from 0.0.0.0,
+  after a random wait below 1 s and 1-2 s apart, and 2 s more, have gone unanswered: 3 to 7 s, while
+  the interface is up. Meanwhile it is not a source (`ip_output()` drops the packet: a TCP SYN goes
+  again once it is ready), not a destination (`ip_input()`), not answered for in ARP, and
+  `arpwhohas()` asks from a ready address of the interface (0.0.0.0 if none); it can be bound. Then
+  it is announced twice, 2 s apart. A host that answers a probe, or probes for the address at the
+  same time, makes it `IN_IFF_DUPLICATED`: not used, `bind()` gives `EADDRNOTAVAIL`, a send from it
+  too. An address that is not ready is not this host's: a socket with no address of its own takes
+  a ready address of the outgoing interface as its source instead (`in_readyia()`, as NetBSD's
+  `in_selectsrc()`), `arpresolve()` sends what is addressed to it out on the link, to its owner,
+  and the owner's ARP packets make its entry as any neighbour's. (A host address, /32, or one of a
+  /31 pair has no network or broadcast address of its own - `in_broadcast()` - so what goes to such
+  an alias is not taken for a broadcast.)
+  An address in use that another host claims is defended once in 10 s with an announcement; what a
+  second claim within them does depends on where the address came from (RFC 5227 section 2.4),
+  which each address keeps (`ia_origin`, `IN_ORIGIN_*` in `<netinet/in_var.h>`): one added with
+  `SIOCAIFADDR` or `SIOCSIFADDR` is configured by hand, and `SIOCAIFADDR_ORIGIN` (a
+  `struct in_originreq`: the `in_aliasreq` and the origin) adds one saying it is a DHCP lease or an
+  IPv4LL address. One configured by hand is kept - defended again once 10 s are past, never given
+  up once in use, so that no host on the link can take it away (2.4 (c)), on a DHCP interface too;
+  a DHCP lease is duplicated, and `dhclient` - woken by the `SBTC_SIG_ADDRESS_CHANGE_MASK` signal
+  in its `WaitSelect()`, reading the lease's flags with `SIOCGIFAFLAG_IN`, with no routing socket
+  - declines it and asks for another (2.4 (b)); an IPv4LL one goes back to autoip for another. A duplicated address is probed
+  again every minute and is ready once no one answers. An in-place reload deletes and adds the
+  addresses again: one that was in use and comes back within 30 s keeps its state and is not
+  probed again (`arp_dad_forget()`/`arp_dad_kept()`; the window covers `dhclient` applying its
+  lease again after the reload). Each change is an `RTM_NEWADDR` and the
+  `SBTC_SIG_ADDRESS_CHANGE_MASK` signal, as IPv6's DAD; `SIOCGIFAFLAG_IN` (NetBSD,
+  `ifr_addrflags`) reads the flags, and `ifconfig` shows `tentative` or `duplicated`.
+  `net.inet.ip.dad_count` 0 turns the probes off: an address is ready at once, announced, and a
+  conflict only logged. The timer is IP's `pr_fasttimo` (50 ms ticks).
+- **IPv4 link-local addresses** (RFC 3927, `IP=AUTO`): autoip picks a 169.254/16 address (seeded by
+  the hardware address, so the same one again after a restart) and adds it; conflict detection
+  probes, announces and defends it as any other - always, whatever `dad_count` says - and when it
+  is duplicated autoip takes it off and picks another; after 10 conflicts, one a minute. The link
+  coming back starts autoip again (`ss_autoip.wanted`). With two interfaces on `IP=AUTO` each gets
+  its address, probed, but the routing table holds 169.254/16 once: link-local peers are reached by
+  the interface that has the route (RFC 3927 section 3.2), as IPv6's `fe80::/64` before scopes.
 - **Tunnel pseudo-interface.** `if_stf.c` provides a deviceless 6in4 (SIT) interface that
   encapsulates IPv6 in IPv4 (protocol 41) over the existing IPv4 stack — no SANA-II device is bound.
   See §6.5.
@@ -1057,9 +1262,8 @@ Properties the implementation provides:
 - **Random values from the system CSPRNG.** The ISN key (RFC 6528, also the SYN cookies'), the
   ephemeral ports, the IPv4 IDs and IPv6 fragment identifications (RFC 7739) and the interface
   identifiers of temporary addresses (RFC 8981) come from `kern_random()` (`kern/kern_random.c`).
-  It takes them from the C runtime's `arc4random_buf()`, which draws on `entropy.resource`, 256
-  bytes at a time into a pool it hands out and wipes: every `GetEntropy()` call gathers and
-  reseeds, too much for every packet.
+  It takes them from the C runtime's `arc4random_buf()`, 256 bytes at a time into a pool it hands
+  out and wipes, to avoid a call for every packet.
 - **Unpredictable ephemeral ports.** A port the stack picks for a TCP or UDP socket, IPv4 or IPv6
   (bind to port 0, or the implicit bind of `connect()`/`sendto()`), is a random one from the IANA
   dynamic range 49152-65535, else the next free one after it (RFC 6056 algorithm 1,
@@ -1101,9 +1305,9 @@ Properties the implementation provides:
 
 ## 11. Current limitations
 
-- **No parallelism.** All API calls serialize on the global `syscall_semaphore`, and the daemon on
-  `spl` (§3.2); the stack is safe on SMP but gains no parallelism across sockets or CPUs. Throughput
-  is bounded by single-threaded protocol processing. `developer/debug/test/smp/SMP-Net` exercises
+- **Little parallelism.** Protocol processing serializes on `spl`, and the API calls other than
+  send and receive on `api_semaphore` (§3.2). Data calls copy to and from the socket buffers side
+  by side; everything a protocol does is still single-threaded. `developer/debug/test/smp/SMP-Net` exercises
   the SMP paths.
 - **Non-blocking allocation.** `M_WAIT`/`M_WAITOK` do not block (§3.3); allocations fail with
   `ENOBUFS` once the mbuf cap (4 MB; 1 MB on m68k) or the general pool is exhausted rather than

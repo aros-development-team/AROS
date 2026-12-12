@@ -152,6 +152,22 @@ if test "x-$aros_cgnu17" = "x-yes" ; then
     aros_cflags_gnu17=-std=gnu17
 fi
 
+AC_MSG_CHECKING([whether ${CC} supports -mstrict-align])
+CFLAGS=-mstrict-align
+AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[]], [[]])],[aros_strict_align="yes"],[aros_strict_align="no"])
+AC_MSG_RESULT($aros_strict_align)
+if test "x-$aros_strict_align" = "x-yes" ; then
+    aros_cflags_strict_align=-mstrict-align
+fi
+
+AC_MSG_CHECKING([whether ${CC} supports -mno-outline-atomics])
+CFLAGS=-mno-outline-atomics
+AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[]], [[]])],[aros_no_outline_atomics="yes"],[aros_no_outline_atomics="no"])
+AC_MSG_RESULT($aros_no_outline_atomics)
+if test "x-$aros_no_outline_atomics" = "x-yes" ; then
+    aros_cflags_no_outline_atomics=-mno-outline-atomics
+fi
+
 AC_MSG_CHECKING([whether ${CC} supports -fno-jump-tables])
 CFLAGS=-fno-jump-tables
 AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[]], [[]])],[aros_no_jump_tables="yes"],[aros_no_jump_tables="no"])
@@ -651,6 +667,29 @@ AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[]], [[]])],[aros_cxx17="yes"],[aros_cxx17="
 AC_MSG_RESULT($aros_cxx17)
 if test "x-$aros_cxx17" = "x-yes" ; then
     aros_cxxflags_cxx17=-std=c++17
+fi
+
+dnl The language level does not say the standard library has caught up with
+dnl it: gcc took -std=c++17 before its libstdc++ had all of C++17. The check
+dnl runs before the target's C includes are installed, so it uses only what
+dnl needs none: <type_traits>, and __has_include for the rest.
+aros_cxx17_stdlib="no"
+if test "x-$aros_cxx17" = "x-yes" ; then
+    AC_MSG_CHECKING([whether ${CXX} has the C++17 standard library])
+    CXXFLAGS=-std=c++17
+    AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+#include <type_traits>
+#if !defined(__has_include)
+#error no __has_include
+#elif !__has_include(<filesystem>)
+#error no <filesystem>
+#endif
+        ]], [[
+static_assert(std::is_same_v<int, int>, "");
+if constexpr (std::is_integral_v<int>)
+    return 0;
+        ]])],[aros_cxx17_stdlib="yes"],[aros_cxx17_stdlib="no"])
+    AC_MSG_RESULT($aros_cxx17_stdlib)
 fi
 
 AC_MSG_CHECKING([whether ${CXX} supports -std=gnu++17])
@@ -1749,6 +1788,8 @@ AC_SUBST(aros_cflags_gnu11)
 AC_SUBST(aros_cflags_c17)
 AC_SUBST(aros_cflags_gnu17)
 AC_SUBST(aros_cflags_no_jump_tables)
+AC_SUBST(aros_cflags_strict_align)
+AC_SUBST(aros_cflags_no_outline_atomics)
 
 AC_SUBST(aros_cxxflags_cxx98)
 AC_SUBST(aros_cxxflags_gnu98)
@@ -1759,6 +1800,7 @@ AC_SUBST(aros_cxxflags_gnu11)
 AC_SUBST(aros_cxxflags_cxx14)
 AC_SUBST(aros_cxxflags_gnu14)
 AC_SUBST(aros_cxxflags_cxx17)
+AC_SUBST(aros_cxx17_stdlib)
 AC_SUBST(aros_cxxflags_gnu17)
 AC_SUBST(aros_cxxflags_cxx20)
 AC_SUBST(aros_cxxflags_gnu20)

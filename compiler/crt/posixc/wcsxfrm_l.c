@@ -1,10 +1,14 @@
 /*
-    Copyright (C) 2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
 
     POSIX.1-2008 function wcsxfrm_l.
 */
 
 #include <wchar.h>
+
+#include <locale.h>
+
+#include "__locale.h"
 
 /****************************************************************************
     NAME
@@ -50,5 +54,9 @@
 *****************************************************************************/
 size_t wcsxfrm_l(wchar_t *dest, const wchar_t *src, size_t n, locale_t loc)
 {
+    static int warned;
+
+    __lc_collate_notice((loc == LC_GLOBAL_LOCALE || !loc) ? __stdc_globallocale() : loc,
+                        &warned, "wcsxfrm_l");
     return wcsxfrm(dest, src, n);
 }

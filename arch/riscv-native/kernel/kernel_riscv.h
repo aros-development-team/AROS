@@ -3,32 +3,35 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    Desc: Shared declarations for native (supervisor-mode) RISC-V
-          kernels.
+    Desc: Shared declarations for native RISC-V kernels.
 
     riscv-native holds the firmware-independent part of the kernel:
-    per-hart TLS, the CPU numbering and masks, spinlocks, the SMP
-    scheduler and the IPI core. Whatever needs the firmware - starting
-    a hart, raising an inter-processor interrupt, remote TLB fences - is
-    reached through the hook table below, which the platform (e.g.
-    riscv64-opensbi over SBI) fills in. It follows the ARM_Implementation
-    / ARMI_* hooks of the ARM ports.
+    the context switch, the trap dispatch, per-hart TLS, the CPU
+    numbering and masks, spinlocks, the SMP scheduler and the IPI core.
+    Whatever needs the firmware or the platform's devices - starting a
+    hart, raising an inter-processor interrupt, remote TLB fences, the
+    timer tick, the interrupt controller - is reached through the hook
+    table below, which the platform (e.g. riscv64-sbi over SBI) fills
+    in. It follows the ARM_Implementation / ARMI_* hooks of the ARM
+    ports.
 */
 
 #include <aros/config.h>
 #include <exec/types.h>
 #include <inttypes.h>
+#include <stdarg.h>
 
 #include "tls.h"
 
 struct KernelBase;
 struct ExecBase;
+struct ExceptionContext;
 
 /*
  * The most harts a native RISC-V kernel numbers. CPU masks are a fixed
  * RISCV_CPUMASK_WORDS ULONGs for the lifetime of the boot, so a mask
  * never has to be resized when a hart comes online. Platforms may
- * describe fewer (riscv64-opensbi: KRN_MAX_HARTS).
+ * describe fewer (riscv64-sbi: KRN_MAX_HARTS).
  */
 #define RISCV_MAXCPUS           32
 #define RISCV_CPUMASK_WORDS     ((RISCV_MAXCPUS + 31) / 32)
@@ -41,8 +44,10 @@ struct RISCV_Implementation
      * hart reports in through cpu_Register().
      */
     int     (*RVI_StartCPU)(uint32_t cpu, tls_t *tls);
-    /* Raise the supervisor software interrupt on every CPU in mask */
+    /* Raise the software interrupt on every CPU in mask */
     void    (*RVI_SendIPI)(const ULONG *mask);
+    /* Clear the calling hart's software interrupt (the IPI acknowledge) */
+    void    (*RVI_AckIPI)(void);
     /* Per-hart platform setup, on that hart, before it schedules */
     void    (*RVI_InitCore)(struct KernelBase *, struct ExecBase *);
     /* Start the hart's own scheduler tick, on that hart */
@@ -51,8 +56,21 @@ struct RISCV_Implementation
     void    (*RVI_RemoteSFence)(const ULONG *mask, IPTR va, IPTR size);
     /* Take the calling hart out of service for good (does not return) */
     void    (*RVI_StopCPU)(void);
-    /* rdtime ticks per second */
+    /* Time counter ticks per second */
     UQUAD   RVI_TimebaseFreq;
+    /* Read the time counter, for a platform without the time CSR (NULL:
+       rdtime). Must be callable on any hart with interrupts off. */
+    UQUAD   (*RVI_ReadTime)(void);
+    /* The scheduler tick: from the trap dispatch (kernel_traps.c) on a
+       timer interrupt, and from the dispatcher (kernel_cpu.c) when it
+       finds the timer pending while it waits for a task (NULL context) */
+    void    (*RVI_TimerTick)(struct ExceptionContext *ctx);
+    /* Claim and complete every pending device interrupt (kernel_traps.c);
+       NULL if the platform expects none - one arriving then is fatal */
+    void    (*RVI_ExternalIRQ)(void);
+    /* Write len bytes of debug output in one go - a bug() call or a trap
+       dump's line (_bug.c); NULL: krnPutC() a byte at a time */
+    void    (*RVI_PutBuf)(const char *buf, unsigned long len);
 };
 
 #if defined(__AROSEXEC_SMP__)
@@ -67,6 +85,38 @@ void krnRVResetCPUs(void);
 #endif
 
 extern struct RISCV_Implementation __riscv_arosintern;
+
+/*
+ * The time counter, RVI_TimebaseFreq ticks per second: the platform's
+ * RVI_ReadTime where it has no time CSR, rdtime otherwise. rdtime fills
+ * one register, so rv32 reads the two halves separately and retries if
+ * the high half moved in between.
+ */
+static inline UQUAD krnRVReadTime(void)
+{
+    if (__riscv_arosintern.RVI_ReadTime)
+        return __riscv_arosintern.RVI_ReadTime();
+    {
+#if __riscv_xlen == 32
+        ULONG hi, lo, hi2;
+
+        do
+        {
+            asm volatile("rdtimeh %0" : "=r"(hi));
+            asm volatile("rdtime %0" : "=r"(lo));
+            asm volatile("rdtimeh %0" : "=r"(hi2));
+        } while (hi != hi2);
+        return ((UQUAD)hi << 32) | lo;
+#elif __riscv_xlen == 64
+        UQUAD v;
+
+        asm volatile("rdtime %0" : "=r"(v));
+        return v;
+#else
+#error "kernel_riscv.h: __riscv_xlen must be 32 or 64"
+#endif
+    }
+}
 
 /*
  * Logical CPU numbering. CPU 0 is the boot hart; the others are
@@ -106,8 +156,10 @@ static inline void krnRVResolveMask(const void *mask, uint32_t self,
 }
 
 /*
- * Idle time per CPU, in rdtime ticks: what the idle tasks spent asleep
- * in krnRVIdleWait(). The platform's tick turns it into each CPU's load.
+ * Idle time per CPU, in rdtime ticks: what each CPU spent asleep in
+ * krnRVIdleWait() - its idle task, and the dispatcher's own wait
+ * (cpu_Dispatch(), kernel_cpu.c) on every hart. The platform's tick turns
+ * it into each CPU's load.
  */
 extern volatile UQUAD __riscv_cpu_idletime[RISCV_MAXCPUS];
 
@@ -134,29 +186,34 @@ static inline uint32_t krnRVCPUNumber(void)
 #if defined(__AROSEXEC_SMP__)
 #define KRN_TRAPDEPTH   (TLS_PTR_GET()->TrapDepth)
 #else
-extern int __riscv64_trap_depth;
-#define KRN_TRAPDEPTH   __riscv64_trap_depth
+extern int __riscv_trap_depth;
+#define KRN_TRAPDEPTH   __riscv_trap_depth
 #endif
 
 /*
- * Mask out supervisor interrupts on this hart, returning whether they
- * were enabled. On RISC-V the IPI is an ordinary supervisor interrupt
- * (SSI), so this also holds off the IPI handler - there is no separate
- * FIQ-like level to mask as on ARM.
+ * The kernel debug lock (_bug.c), taken with interrupts off: krnBug()
+ * holds it for each call, a trap dump for all its lines. The holder's own
+ * calls pass. krnRVBugLock() returns what krnRVBugUnlock() needs to undo
+ * it; krnRVBugBreak() takes it back from a fault on the holding hart,
+ * sends what the interrupted print had formatted, and says whether the
+ * fault came from inside a print. Only SMP builds (DEBUG_USEATOMIC) spin
+ * on it; UP builds just turn interrupts off.
  */
-static inline unsigned int krnRVIntrDisable(void)
-{
-    unsigned long old;
+ULONG krnRVBugLock(void);
+void krnRVBugUnlock(ULONG lock);
+BOOL krnRVBugBreak(struct ExceptionContext *ctx);
 
-    asm volatile("csrrci %0, sstatus, 2" : "=r"(old) :: "memory");
-    return (unsigned int)(old & 2);
-}
+/* Format and write in one platform call (RVI_PutBuf), without the lock:
+   krnBug() and the trap dump call it with the lock held */
+int krnRVBugVPrint(APTR kernelBase, const char *format, va_list args);
 
-static inline void krnRVIntrRestore(unsigned int prev)
-{
-    if (prev)
-        asm volatile("csrsi sstatus, 2" ::: "memory");
-}
+/* Platform trap adapter called by traps.S. The default uses the cause as-is. */
+void krnPlatformTrapHandler(struct ExceptionContext *ctx, unsigned long cause,
+                            unsigned long tval);
+
+/* Common trap dispatch for architectural RISC-V causes. */
+void krnTrapHandler(struct ExceptionContext *ctx, unsigned long cause,
+                    unsigned long tval);
 
 /* Spin-wait hint (Zihintpause, part of RVA22; a nop elsewhere) */
 static inline void krnRVPause(void)

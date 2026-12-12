@@ -90,6 +90,18 @@ static AROS_UFH3(void, Enumerator,
 
             D(bug("[AHI:AC97] %s: Detected supported '%s' card\n", __func__, support[i].Model));
 
+            /* Only one card is driven, and the device must be claimed before
+               anything is programmed on it */
+            if(ac97Base->cardfound)
+                break;
+
+            if(HIDD_PCIDevice_Obtain(device, DRIVER) != NULL) {
+                D(bug("[AHI:AC97] %s: Device is already owned!\n", __func__));
+                break;
+            }
+
+            ac97Base->pcidevice = device;
+
             ac97Base->mixer_set_reg = i8x0_set_reg;
             ac97Base->mixer_get_reg = i8x0_get_reg;
 
@@ -238,6 +250,11 @@ BOOL DriverInit(struct DriverBase *AHIsubBase)
 VOID DriverCleanup(struct DriverBase *AHIsubBase)
 {
     struct ac97Base *ac97Base = (struct ac97Base *) AHIsubBase;
+
+    if(ac97Base->pcidevice != NULL) {
+        HIDD_PCIDevice_Release(ac97Base->pcidevice);
+        ac97Base->pcidevice = NULL;
+    }
 
     OOP_ReleaseAttrBase(IID_Hidd_PCIDevice);
     CloseLibrary((struct Library *) DOSBase);

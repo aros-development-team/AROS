@@ -1,0 +1,956 @@
+/*
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+*/
+
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <exec/types.h>
+#define __mayalias __attribute__((__may_alias__))
+#include <exec/lists.h>
+#include <exec/errors.h>
+
+/* Use the AROS event and I/O layouts with a host reply-port double. */
+#define EXEC_PORTS_H
+#define UTILITY_HOOKS_H
+struct Hook;
+
+#define MEMF_PUBLIC 1
+#define MEMF_CLEAR 2
+#define PA_SIGNAL 0
+#define SIGB_SINGLE 4
+#define AROS_UFH2(result, name, a, b) result name(a, b)
+#define AROS_UFHA(type, arg, reg) type arg
+#define AROS_USERFUNC_INIT
+#define AROS_USERFUNC_EXIT
+#define bug(...) ((void)0)
+
+typedef void (*VOID_FUNC)(void);
+struct Interrupt
+{
+    struct Node is_Node;
+    APTR is_Data;
+    VOID_FUNC is_Code;
+};
+
+struct Task { ULONG signals; };
+struct M68KTaskState { BOOL running; };
+struct SignalSemaphore { struct Task *ss_Owner; WORD ss_QueueCount; };
+#include "input_gil_type.inc"
+struct MsgPort
+{
+    struct Node mp_Node;
+    UBYTE mp_Flags, mp_SigBit;
+    struct Task *mp_SigTask;
+    struct List mp_MsgList;
+};
+struct Message
+{
+    struct Node mn_Node;
+    struct MsgPort *mn_ReplyPort;
+    UWORD mn_Length;
+};
+
+/* Timer and event layout come from AROS. Keep timeval separate from the
+   host libc definition, which uses host-sized fields. */
+#define _AROS_TYPES_TIMEVAL_S_H_
+#define timeval FixtureTimeVal
+struct FixtureTimeVal { ULONG tv_secs, tv_micro; };
+#include <devices/timer.h>
+#include <devices/inputevent.h>
+#undef timeval
+#include <devices/input.h>
+
+/* Only the native fields used by the projection are needed for this fixture. */
+struct Window { WORD MouseX, MouseY; };
+struct Screen { WORD MouseX, MouseY; };
+struct IntuitionBase
+{
+    struct Window *ActiveWindow;
+    struct Screen *ActiveScreen;
+    WORD MouseX, MouseY;
+};
+
+/* The bridge reads the base through the shadow map; a call keeps that visible. */
+static void set_active_window(struct IntuitionBase *base, struct Window *window)
+{
+    base->ActiveWindow = window;
+}
+
+#include "m68kemu_offsets.h"
+#include "m68kemu_shadow.h"
+#include "input_setup.inc"
+
+struct M68KInputHandler;
+struct InputTestChipset { BOOL irq_active; };
+static BOOL m68k_chipset_irq_active_for(const struct InputTestChipset *chip, struct Task *task)
+{
+    (void)task;
+    return chip->irq_active != FALSE;
+}
+struct M68KEmuContext
+{
+    struct M68KIoMap ioreqs[2];
+    struct M68KInputHandler *input_handlers;
+    struct M68KGil gil;
+    struct SignalSemaphore input_control;
+    struct InputTestChipset chipset;
+    struct Task *emu_task;
+    UBYTE *mem;
+    ULONG mem_size, m68k_sysbase;
+    UWORD forbid, disable, num_shadows;
+    struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[6];
+    BOOL running, faulted, low_guard, trace_calls, trace_end, eng_yield_needed;
+};
+
+static void m68k_low_write_trap(struct M68KEmuContext *ctx, ULONG addr, const char *what)
+{
+    (void)ctx;
+    (void)addr;
+    (void)what;
+    abort();
+}
+
+#include "input_memory.inc"
+
+enum { REQUEST = 0x500, OTHER_REQUEST = 0x580, FIRST = 0x600, SECOND = 0x620,
+       CODE = 0x700, COOKIE = 0x780, CHILD_CODE = 0x800, INSERT = 0x900,
+       SYSBASE = 0x1000, IBASE = 0x1300, WINDOW = 0x1400, SCREEN = 0x1500,
+       OTHER_WINDOW = 0x1600, OTHER_SCREEN = 0x1700, GUEST_TASK = 0x1800,
+       HEAP = 0x2000, MEMORY_SIZE = 0x10000 };
+enum { WINDOW_TYPE = 278, SCREEN_TYPE = 235 };
+
+static unsigned checks, failures, guest_calls, additions, removals, native_blocks, guest_blocks, closes;
+static unsigned controls_with_gil, timer_opens;
+static BOOL install_fails, prepared, dispatch_before_control;
+static struct Task app, child, input_task, *current = &app;
+static struct M68KTaskState app_state = {TRUE}, child_state = {TRUE};
+static UBYTE mem[MEMORY_SIZE];
+static ULONG heap = HEAP;
+static struct Device device, timer_device;
+static struct Interrupt *handlers[4];
+static unsigned handler_count;
+static ULONG seen_code, seen_cookie;
+static ULONG seen_window;
+static WORD seen_base_x, seen_base_y, seen_win_x, seen_win_y, seen_scr_x, seen_scr_y;
+static struct M68KEmuContext *context;
+static struct InputEvent *forward(struct M68KEmuContext *ctx, struct InputEvent *head);
+static struct InputEvent control_event = { .ie_Class = IECLASS_RAWKEY };
+static struct Task *resume_guest;
+static struct IORequest *pending_timer;
+static unsigned lock_wakes;
+static enum { YIELD_FIRST, TIMEOUT_FIRST, TIMEOUT_THEN_GRANT, QUEUED_AHEAD } contention;
+static enum { REWRITE, IDENTITY, BAD_CHAIN, CYCLE, EAT, PAYLOAD, TIMEOUT } mode;
+
+static void check(BOOL condition, const char *text)
+{
+    ++checks;
+    if (!condition)
+    {
+        ++failures;
+        fprintf(stderr, "FAIL: %s\n", text);
+    }
+}
+
+static struct Task *FindTask(const char *name)
+{
+    (void)name;
+    return current;
+}
+
+static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task)
+{
+    (void)ctx;
+    return task == &app ? &app_state : task == &child ? &child_state : NULL;
+}
+
+static void InitSemaphore(struct SignalSemaphore *sem)
+{
+    sem->ss_Owner = NULL;
+    sem->ss_QueueCount = -1;
+}
+
+static BOOL AttemptSemaphore(struct SignalSemaphore *sem)
+{
+    if (sem->ss_Owner)
+        return FALSE;
+    sem->ss_Owner = current;
+    sem->ss_QueueCount = 0;
+    return TRUE;
+}
+
+static void ReleaseSemaphore(struct SignalSemaphore *sem)
+{
+    check(sem->ss_Owner == current, "the current native task releases its semaphore");
+    InitSemaphore(sem);
+}
+
+static void ObtainSemaphore(struct SignalSemaphore *sem)
+{
+    check(AttemptSemaphore(sem), "the control semaphore is free in this single-task fixture");
+}
+
+static unsigned forbid_depth;
+static void Forbid(void) { ++forbid_depth; }
+static void Permit(void)
+{
+    check(forbid_depth > 0, "the lock's guard pairs Forbid and Permit");
+    --forbid_depth;
+}
+
+static void Signal(struct Task *task, ULONG mask)
+{
+    if (mask == SIGF_M68KEMU)
+        ++lock_wakes;   /* a lock handover or a timer reply on the private bit */
+    else
+        check(current == &input_task && task == &app, "Signal targets the guest task from the input task");
+    task->signals |= mask;
+}
+
+static ULONG SetSignal(ULONG signals, ULONG mask)
+{
+    ULONG old = current->signals;
+
+    current->signals = (old & ~mask) | (signals & mask);
+    return old;
+}
+
+static ULONG Wait(ULONG mask);
+static struct IORequest *CheckIO(struct IORequest *io);
+
+#include "input_gil.inc"
+
+/* The guest side takes and gives the lock through these doubles on the
+   real queue. A guest that finds the input task holding it queues and is
+   marked as blocked; forward() resumes it once it has been granted. */
+static struct M68KGilWaiter guest_waiter;
+
+static void m68k_gil_obtain(struct M68KEmuContext *ctx)
+{
+    struct M68KGil *gil = &ctx->gil;
+
+    gil_lock(gil);
+    if (!gil->owner)
+    {
+        gil->owner = current;
+        gil->depth = 1;
+    }
+    else
+    {
+        check(gil->owner != current && !resume_guest,
+              "the polling guest must wait behind the task granted the lock");
+        guest_waiter = (struct M68KGilWaiter){ .task = current };
+        gil_enqueue(gil, &guest_waiter);
+        resume_guest = current;
+    }
+    gil_unlock(gil);
+}
+
+static void m68k_gil_release(struct M68KEmuContext *ctx)
+{
+    check(ctx->gil.owner == current && ctx->gil.depth == 1, "the current task releases the program lock");
+    ctx->gil.depth = 0;
+    gil_give(&ctx->gil);
+}
+
+static void guest_resume(struct M68KEmuContext *ctx)
+{
+    if (!resume_guest || !guest_waiter.granted)
+        return;
+    check(ctx->gil.owner == resume_guest && (resume_guest->signals & SIGF_M68KEMU),
+          "the queued guest is granted the lock and woken");
+    /* The guest's own wait for the handover takes the private bit back. */
+    resume_guest->signals &= ~SIGF_M68KEMU;
+    ctx->gil.depth = 1;
+    resume_guest = NULL;
+}
+
+#include "input_yield.inc"
+
+#ifndef FIXTURE_INPUT_TIMED_HANDOFF
+static BOOL gil_poll_due(const struct M68KEmuContext *ctx, unsigned long before, unsigned long after)
+{
+    (void)ctx;
+    return (before >> 16) != (after >> 16);
+}
+#endif
+
+static ULONG M68KEmu_FindLibBase(struct M68KEmuContext *ctx, const char *name)
+{
+    return ctx->num_shadows && !strcmp(name, "intuition.library") ? IBASE : 0;
+}
+
+const struct M68KStructLayout *shadow_find_layout(const char *name)
+{
+    static const struct M68KStructLayout window = { .shadow_type = WINDOW_TYPE };
+    static const struct M68KStructLayout screen = { .shadow_type = SCREEN_TYPE };
+
+    return !strcmp(name, "Window") ? &window : !strcmp(name, "Screen") ? &screen : NULL;
+}
+
+#include "input_shadows.inc"
+
+struct CPU { ULONG a[2], d[1]; };
+static ULONG M68KEmu_GetA(void *cpu, int reg) { return ((struct CPU *)cpu)->a[reg]; }
+static void *m68k_to_host_or_shadow(struct M68KEmuContext *ctx, ULONG addr)
+{
+    (void)ctx;
+    return addr == GUEST_TASK ? &app : NULL;
+}
+#define THUNK_A(reg) (((struct CPU *)cpu)->a[reg])
+#define THUNK_D(reg) (((struct CPU *)cpu)->d[reg])
+#include "input_signal.inc"
+
+static BOOL M68KEmu_PrepareInputCallback(struct M68KEmuContext *ctx)
+{
+    check(ctx->gil.owner == current && current != &input_task, "CPU storage is prepared by the guest caller");
+    prepared = TRUE;
+    return TRUE;
+}
+
+static void M68KEmu_FreeInputCallback(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    prepared = FALSE;
+}
+
+static BOOL M68KEmu_CallInputCallback(struct M68KEmuContext *ctx, ULONG code, const ULONG regs[15], ULONG *result)
+{
+    ULONG first = regs[8];
+    ULONG second = m68k_read32(ctx, first);
+    struct CPU cpu = {{0, GUEST_TASK}, {1U << 17}};
+
+    ++guest_calls;
+    check(prepared && current == &input_task && ctx->gil.owner == &input_task,
+          "guest callback runs under the GIL on the input task");
+    seen_code = code;
+    seen_cookie = regs[9];
+    seen_window = m68k_read32(ctx, IBASE + 52);
+    seen_base_y = (WORD)m68k_read16(ctx, IBASE + 68);
+    seen_base_x = (WORD)m68k_read16(ctx, IBASE + 70);
+    seen_win_y = (WORD)m68k_read16(ctx, WINDOW + 12);
+    seen_win_x = (WORD)m68k_read16(ctx, WINDOW + 14);
+    seen_scr_y = (WORD)m68k_read16(ctx, SCREEN + 16);
+    seen_scr_x = (WORD)m68k_read16(ctx, SCREEN + 18);
+    check(regs[14] == ctx->m68k_sysbase, "callback A6 has the guest SysBase");
+    *result = first;
+    switch (mode)
+    {
+    case REWRITE:
+        check(first && second && !m68k_read32(ctx, second), "guest receives two linked events");
+        check(ctx->mem[first + 4] == IECLASS_RAWKEY && ctx->mem[first + 5] == 3 &&
+              m68k_read16(ctx, first + 6) == 0x34 && m68k_read16(ctx, first + 8) == 0x8001 &&
+              m68k_read32(ctx, first + 10) == 0x11223344 &&
+              m68k_read32(ctx, first + 14) == 0x01020304 && m68k_read32(ctx, first + 18) == 999,
+              "raw-key fields, history bytes and timestamp use the 68k layout");
+        check((WORD)m68k_read16(ctx, second + 10) == -75 &&
+              m68k_read16(ctx, second + 12) == 500, "mouse position uses signed 68k coordinates");
+        ctx->mem[second + 4] = IECLASS_POINTERPOS;
+        ctx->mem[second + 5] = 2;
+        m68k_write16(ctx, second + 6, 0x77);
+        m68k_write16(ctx, second + 8, 0x22);
+        m68k_write16(ctx, second + 10, 123);
+        m68k_write16(ctx, second + 12, (UWORD)-456);
+        m68k_write32(ctx, second + 14, 14);
+        m68k_write32(ctx, second + 18, 27);
+        memset(ctx->mem + INSERT, 0, 22);
+        ctx->mem[INSERT + 4] = IECLASS_RAWKEY;
+        m68k_write16(ctx, INSERT + 6, 0x2b);
+        m68k_write32(ctx, INSERT + 10, 0x55667788);
+        m68k_write32(ctx, INSERT, second);
+        *result = INSERT;
+        thunk_exec_Signal(ctx, &cpu);
+        return TRUE;
+    case BAD_CHAIN:
+    case CYCLE:
+        m68k_write16(ctx, first + 6, 99);
+        m68k_write32(ctx, first, mode == CYCLE ? first : MEMORY_SIZE - 2);
+        return TRUE;
+    case EAT:
+        *result = 0;
+        return TRUE;
+    case PAYLOAD:
+    {
+        ULONG payload = m68k_read32(ctx, first + 10);
+        check(payload && payload < MEMORY_SIZE - 32 &&
+              m68k_read32(ctx, payload) == 0 && m68k_read32(ctx, payload + 28) == 0,
+              "tablet payload is guest-readable without exposing native pointers");
+        check(m68k_read32(ctx, payload + 12) == 12345 && m68k_read32(ctx, payload + 20) == 40000,
+              "tablet scalar fields reach the guest");
+        m68k_write32(ctx, payload + 12, 4321);
+        return TRUE;
+    }
+    case TIMEOUT:
+        m68k_write16(ctx, first + 6, 99);
+        return FALSE;
+    case IDENTITY:
+        return TRUE;
+    }
+    abort();
+}
+
+static APTR AllocVec(size_t bytes, ULONG flags)
+{
+    (void)flags;
+    APTR allocation = calloc(1, bytes);
+    if (allocation)
+        ++native_blocks;
+    return allocation;
+}
+
+static void FreeVec(APTR allocation)
+{
+    if (allocation)
+        --native_blocks;
+    free(allocation);
+}
+
+static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *ctx, ULONG bytes, ULONG flags)
+{
+    ULONG addr = heap;
+    (void)flags;
+    if (!m68k_in_mem(ctx, addr, bytes))
+        return 0;
+    ++guest_blocks;
+    heap += (bytes + 7) & ~7U;
+    return addr;
+}
+
+static void M68KEmu_HeapFree(struct M68KEmuContext *ctx, ULONG addr, ULONG bytes)
+{
+    check(addr >= HEAP && m68k_in_mem(ctx, addr, bytes), "free a valid guest chain projection");
+    --guest_blocks;
+}
+
+static LONG DoIO(struct IORequest *io)
+{
+    struct Interrupt *handler = ((struct IOStdReq *)io)->io_Data;
+    unsigned i = 0;
+
+    check(io->io_Device == &device && io->io_Message.mn_ReplyPort->mp_SigTask == current,
+          "handler command borrows the open on a reply port owned by its caller");
+    if (context->gil.owner == current)
+        ++controls_with_gil;
+    if (dispatch_before_control)
+        forward(context, &control_event);
+    if (io->io_Command == IND_ADDHANDLER)
+    {
+        if (install_fails)
+            return IOERR_UNITBUSY;
+        if (!handler || handler_count == 4)
+            return IOERR_BADADDRESS;
+        while (i < handler_count && handlers[i]->is_Node.ln_Pri >= handler->is_Node.ln_Pri)
+            ++i;
+        memmove(handlers + i + 1, handlers + i, (handler_count - i) * sizeof(*handlers));
+        handlers[i] = handler;
+        ++handler_count;
+        ++additions;
+        return 0;
+    }
+    for (i = 0; i < handler_count && handlers[i] != handler; ++i)
+        ;
+    if (io->io_Command != IND_REMHANDLER || i == handler_count)
+        return IOERR_BADADDRESS;
+    --handler_count;
+    memmove(handlers + i, handlers + i + 1, (handler_count - i) * sizeof(*handlers));
+    ++removals;
+    return 0;
+}
+
+static void ReplyMsg(struct Message *msg)
+{
+    msg->mn_Node.ln_Type = NT_REPLYMSG;
+    ADDTAIL(&msg->mn_ReplyPort->mp_MsgList, &msg->mn_Node);
+}
+
+static struct Message *GetMsg(struct MsgPort *port)
+{
+    return (struct Message *)REMHEAD(&port->mp_MsgList);
+}
+
+static void AbortIO(struct IORequest *io)
+{
+    struct MsgPort *port = io->io_Message.mn_ReplyPort;
+
+    check(io == pending_timer, "abort only an outstanding timer request");
+    pending_timer = NULL;
+    ReplyMsg(&io->io_Message);
+    port->mp_SigTask->signals |= 1UL << port->mp_SigBit;
+}
+
+/* The input task waits for its bid. Meanwhile the guest owner reaches an
+   instruction boundary, and the timer completes if no grant came. */
+static ULONG Wait(ULONG mask)
+{
+    struct Task *saved = current;
+    struct MsgPort *port = pending_timer ? pending_timer->io_Message.mn_ReplyPort : NULL;
+    ULONG received;
+
+    check(current == &input_task && mask == SIGF_M68KEMU && context->gil.tail &&
+          context->gil.tail->task == &input_task && port && port->mp_SigTask == &input_task &&
+          port->mp_SigBit == SIGB_M68KEMU, "wait for the grant and the timer together");
+    if (contention == TIMEOUT_THEN_GRANT && pending_timer)
+        AbortIO(pending_timer);
+    current = context->gil.owner;
+    if (current == &app && gil_poll_due(context, 1023, 1024))
+        m68k_gil_yield(context);
+    current = saved;
+    if (!(current->signals & mask) && pending_timer)
+        AbortIO(pending_timer);
+    received = current->signals & mask;
+    current->signals &= ~mask;
+    return received;
+}
+
+static LONG WaitIO(struct IORequest *io)
+{
+    if (io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
+        (void)REMOVE(&io->io_Message.mn_Node);
+    return io->io_Error;
+}
+
+static struct IORequest *CheckIO(struct IORequest *io) { return io == pending_timer ? NULL : io; }
+static void SendIO(struct IORequest *io)
+{
+    if (io->io_Device == &timer_device)
+    {
+        struct timerequest *timer = (struct timerequest *)io;
+
+        check(current == &input_task && !pending_timer && io->io_Command == TR_ADDREQUEST &&
+              !timer->tr_time.tv_secs && timer->tr_time.tv_micro > 0 && timer->tr_time.tv_micro <= 20000,
+              "lock contention arms a bounded timer on the input task");
+        pending_timer = io;
+    }
+    else
+        DoIO(io);
+}
+
+static void BeginIO(struct IORequest *io) { (void)DoIO(io); }
+
+static LONG OpenDevice(const char *name, ULONG unit, struct IORequest *io, ULONG flags)
+{
+    check(!strcmp(name, TIMERNAME) && unit == UNIT_MICROHZ && !flags &&
+          io->io_Message.mn_Length == sizeof(struct timerequest) && current != &input_task,
+          "registration opens the timeout timer on the guest caller");
+    io->io_Device = &timer_device;
+    ++timer_opens;
+    return 0;
+}
+
+static void CloseDevice(struct IORequest *io)
+{
+    if (io->io_Device == &timer_device)
+    {
+        check(io != pending_timer && !io->io_Message.mn_ReplyPort, "close a drained timer");
+        --timer_opens;
+    }
+    else
+        ++closes;
+}
+
+static void DeleteMsgPort(struct MsgPort *port) { (void)port; abort(); }
+
+static struct M68KIoMap *io_find(struct M68KEmuContext *ctx, ULONG addr)
+{
+    for (unsigned i = 0; i < 2; ++i)
+        if (ctx->ioreqs[i].native && ctx->ioreqs[i].m68k == addr)
+            return &ctx->ioreqs[i];
+    return NULL;
+}
+
+static struct M68KIoMap *io_submit_map(struct M68KEmuContext *ctx, ULONG addr)
+{
+    return io_find(ctx, addr);
+}
+
+static void io_in(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    m->native->io_Command = m68k_read16(ctx, m->m68k + IO_COMMAND);
+    m->native->io_Flags = ctx->mem[m->m68k + IO_FLAGS];
+}
+
+static ULONG m68k_ioreq_of(struct M68KEmuContext *ctx, APTR native)
+{
+    for (unsigned i = 0; i < 2; ++i)
+        if (ctx->ioreqs[i].native == native)
+            return ctx->ioreqs[i].m68k;
+    return 0;
+}
+
+static void m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native)
+{
+    struct IORequest *io = native;
+    struct M68KIoMap *m = ctx->ioreqs[0].native == io ? &ctx->ioreqs[0] : &ctx->ioreqs[1];
+    ctx->mem[m->m68k + IO_FLAGS] = io->io_Flags;
+    ctx->mem[m->m68k + IO_ERROR] = (UBYTE)io->io_Error;
+    ctx->mem[m->m68k + IO_MSGTYPE] = io->io_Message.mn_Node.ln_Type;
+    m->pending = FALSE;
+}
+
+static void audio_begin(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags)
+{
+    (void)ctx;
+    (void)m;
+    (void)flags;
+    abort();
+}
+
+static void audio_close(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    (void)ctx;
+    (void)m;
+    abort();
+}
+
+static void io_port_task(struct MsgPort *port, struct Task *task)
+{
+    (void)port;
+    (void)task;
+}
+
+static LONG io_wait(struct M68KIoMap *m) { return WaitIO(m->native); }
+
+#include "input_bridge.inc"
+
+#ifndef FIXTURE_INPUT_TIMED_HANDOFF
+static void m68k_input_init(struct M68KEmuContext *ctx) { (void)ctx; }
+#endif
+
+#ifndef FIXTURE_INPUT_BRIDGE
+static void m68k_input_task_end(struct M68KEmuContext *ctx) { (void)ctx; }
+static void m68k_input_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }
+#endif
+
+static void open_request(struct M68KEmuContext *ctx, ULONG addr, unsigned slot, struct MsgPort *port)
+{
+    struct IOStdReq *req = AllocVec(sizeof(*req), MEMF_CLEAR);
+    req->io_Device = &device;
+    req->io_Message.mn_ReplyPort = port;
+    ctx->ioreqs[slot].native = (struct IORequest *)req;
+    ctx->ioreqs[slot].m68k = addr;
+    ctx->ioreqs[slot].kind = DEV_INPUT;
+}
+
+static LONG control(struct M68KEmuContext *ctx, struct CPU *cpu, UWORD cmd, ULONG handler)
+{
+    ULONG req = cpu->a[1];
+    m68k_write16(ctx, req + IO_COMMAND, cmd);
+    m68k_write32(ctx, req + IO_DATA, handler);
+    return (LONG)m68k_DoIO(ctx, cpu);
+}
+
+static struct InputEvent *forward(struct M68KEmuContext *ctx, struct InputEvent *head)
+{
+    typedef struct InputEvent *(*NativeHandler)(struct InputEvent *, APTR);
+    struct Task *saved = current;
+
+    current = &input_task;
+    for (unsigned i = 0; i < handler_count; ++i)
+        head = ((NativeHandler)handlers[i]->is_Code)(head, handlers[i]->is_Data);
+    check(ctx->gil.owner != &input_task, "callback has released the GIL");
+    current = saved;
+    guest_resume(ctx);
+    return head;
+}
+
+int main(void)
+{
+    struct M68KEmuContext ctx = {
+        .mem = mem, .mem_size = sizeof(mem), .running = TRUE, .emu_task = &app,
+        .m68k_sysbase = SYSBASE
+    };
+    struct CPU cpu = {{0, REQUEST}, {0}};
+    struct MsgPort port = {0};
+    struct Message second_reply = { .mn_ReplyPort = &port }, *reply;
+    struct InputEvent key = {
+        .ie_Class = IECLASS_RAWKEY, .ie_SubClass = 3, .ie_Code = 0x34, .ie_Qualifier = 0x8001,
+        .ie_TimeStamp = {0x01020304, 999}
+    }, mouse = { .ie_Class = IECLASS_RAWMOUSE }, *out;
+    struct IENewTablet tablet = {0};
+    struct TagItem tags[] = {{0, 0}};
+    struct Screen scr = { .MouseX = 701, .MouseY = -30 };
+    struct Window win = { .MouseX = -11, .MouseY = 29 }, unknown = {0};
+    struct IntuitionBase ibase = { .ActiveWindow = &win, .ActiveScreen = &scr, .MouseX = 735, .MouseY = -3 };
+    struct M68KGilWaiter child_waiter = { .task = &child };
+    unsigned before;
+
+    context = &ctx;
+    NEWLIST(&port.mp_MsgList);
+    m68k_input_init(&ctx);
+    m68k_gil_obtain(&ctx);
+    check(!gil_poll_due(&ctx, 1023, 1024) && gil_poll_due(&ctx, 65535, 65536),
+          "programs without an input handler keep the existing yield interval");
+    open_request(&ctx, REQUEST, 0, &port);
+    open_request(&ctx, OTHER_REQUEST, 1, &port);
+    mem[FIRST + 9] = (UBYTE)-15;
+    m68k_write32(&ctx, FIRST + 14, COOKIE);
+    m68k_write32(&ctx, FIRST + 18, CODE);
+    mem[SECOND + 9] = 20;
+    m68k_write32(&ctx, SECOND + 14, COOKIE);
+    m68k_write32(&ctx, SECOND + 18, CHILD_CODE);
+
+    check(control(&ctx, &cpu, IND_ADDHANDLER, FIRST) == 0 && (BYTE)mem[REQUEST + IO_ERROR] == 0,
+          "IND_ADDHANDLER completes through DoIO");
+    check(handler_count == 1 && additions == 1, "DoIO actually registers a native handler");
+    if (handler_count != 1)
+        goto finish;
+    check(handlers[0]->is_Node.ln_Pri == -15 && handlers[0]->is_Node.ln_Type == NT_INTERRUPT,
+          "native interrupt keeps signed guest priority and node type");
+    check(control(&ctx, &cpu, IND_ADDHANDLER, FIRST) == IOERR_UNITBUSY && additions == 1,
+          "duplicate add cannot enqueue the same guest interrupt again");
+    check(control(&ctx, &cpu, IND_REMHANDLER, SECOND) == IOERR_BADADDRESS && removals == 0,
+          "an unknown remove never reaches native Remove");
+    check(control(&ctx, &cpu, IND_ADDHANDLER, MEMORY_SIZE - 2) == IOERR_BADADDRESS,
+          "out-of-range guest Interrupt is rejected");
+    install_fails = TRUE;
+    check(control(&ctx, &cpu, IND_ADDHANDLER, SECOND) == IOERR_UNITBUSY &&
+          handler_count == 1 && guest_blocks == 1, "native registration failure rolls back");
+    install_fails = FALSE;
+
+    key.ie_Prev1DownCode = 0x11;
+    key.ie_Prev1DownQual = 0x22;
+    key.ie_Prev2DownCode = 0x33;
+    key.ie_Prev2DownQual = 0x44;
+    key.ie_NextEvent = &mouse;
+    mouse.ie_X = -75;
+    mouse.ie_Y = 500;
+
+    mode = EAT;
+    contention = YIELD_FIRST;
+    before = guest_calls;
+    check(forward(&ctx, &key) == NULL && guest_calls == before + 1 &&
+          ctx.gil.owner == &app && ctx.gil.depth == 1 && !ctx.gil.head && !resume_guest,
+          "the polling guest yields its GIL and the handler consumes the event synchronously");
+    check(seen_code == CODE && seen_cookie == COOKIE, "the initial handler receives its registered entry and data");
+
+    ctx.forbid = 1;
+    contention = TIMEOUT_FIRST;
+    before = guest_calls;
+    check(forward(&ctx, &key) == &key && guest_calls == before &&
+          ctx.gil.owner == &app && !ctx.gil.head && !ctx.gil.tail && !pending_timer,
+          "a guest that cannot yield times out and leaves the original chain and lock intact");
+    ctx.forbid = 0;
+    contention = TIMEOUT_THEN_GRANT;
+    check(forward(&ctx, &key) == &key && guest_calls == before &&
+          ctx.gil.owner == &app && ctx.gil.depth == 1 && !ctx.gil.head && !resume_guest && !pending_timer,
+          "a grant racing a timeout is released without running a late callback");
+
+    /* A program task already queued keeps its turn: the guest's yield goes
+       to it, and the bid that times out leaves the queue from the front,
+       with the guest that queued behind it next. */
+    contention = QUEUED_AHEAD;
+    gil_lock(&ctx.gil);
+    gil_enqueue(&ctx.gil, &child_waiter);
+    gil_unlock(&ctx.gil);
+    check(forward(&ctx, &key) == &key && guest_calls == before && ctx.gil.owner == &child &&
+          ctx.gil.head == &guest_waiter && ctx.gil.tail == &guest_waiter && !guest_waiter.next &&
+          resume_guest == &app && !pending_timer,
+          "a bid behind a queued task neither overtakes it nor stays queued after its timeout");
+    current = &child;
+    ctx.gil.depth = 1;
+    m68k_gil_release(&ctx);
+    current = &app;
+    guest_resume(&ctx);
+    check(ctx.gil.owner == &app && ctx.gil.depth == 1 && !ctx.gil.head && !ctx.gil.tail && !resume_guest,
+          "the queued task hands the lock on to the guest behind the withdrawn bid");
+
+    /* The same with the owner in Forbid: the bid leaves from the tail. */
+    ctx.forbid = 1;
+    child_waiter = (struct M68KGilWaiter){ .task = &child };
+    gil_lock(&ctx.gil);
+    gil_enqueue(&ctx.gil, &child_waiter);
+    gil_unlock(&ctx.gil);
+    check(forward(&ctx, &key) == &key && guest_calls == before && ctx.gil.owner == &app &&
+          ctx.gil.head == &child_waiter && ctx.gil.tail == &child_waiter && !child_waiter.next &&
+          !child_waiter.granted && !pending_timer,
+          "a bid that times out at the tail leaves the task ahead of it queued");
+    gil_lock(&ctx.gil);
+    ctx.gil.head = ctx.gil.tail = NULL;
+    gil_unlock(&ctx.gil);
+    ctx.forbid = 0;
+    check(!forbid_depth, "every guard of the lock has been left");
+
+    contention = YIELD_FIRST;
+    m68k_gil_release(&ctx);
+
+    mode = IDENTITY;
+    m68k_write32(&ctx, FIRST + 18, CHILD_CODE);
+    m68k_write32(&ctx, FIRST + 14, 0xfedcba98);
+    check(forward(&ctx, &key) == &key && seen_code == CHILD_CODE && seen_cookie == 0xfedcba98,
+          "dispatch reloads both fields after patching an installed Interrupt");
+    before = guest_calls;
+    const ULONG invalid_code[] = {0, CODE + 1, MEMORY_SIZE - 2, 0xfffffffe};
+    for (unsigned i = 0; i < sizeof(invalid_code) / sizeof(invalid_code[0]); ++i)
+    {
+        m68k_write32(&ctx, FIRST + 18, invalid_code[i]);
+        check(forward(&ctx, &key) == &key && guest_calls == before,
+              "an invalid live is_Code passes the original chain through");
+    }
+    m68k_write32(&ctx, FIRST + 18, CODE);
+    m68k_write32(&ctx, FIRST + 14, COOKIE);
+    ctx.mem_size = FIRST + 20;
+    check(forward(&ctx, &key) == &key && guest_calls == before,
+          "dispatch revalidates the full guest Interrupt");
+    ctx.mem_size = sizeof(mem);
+
+    ctx.shadow_map[0].m68k_addr = IBASE;
+    ctx.shadow_map[0].native_ptr = &ibase;
+    ctx.shadow_map[1].m68k_addr = WINDOW;
+    ctx.shadow_map[1].native_ptr = &win;
+    ctx.shadow_map[1].type = M68K_SHADOW_WINDOW;
+    ctx.shadow_map[2].m68k_addr = SCREEN;
+    ctx.shadow_map[2].native_ptr = &scr;
+    ctx.shadow_map[2].type = M68K_SHADOW_SCREEN;
+    ctx.shadow_map[3].m68k_addr = GUEST_TASK;
+    ctx.shadow_map[3].native_ptr = &unknown;
+    ctx.shadow_map[3].type = SCREEN_TYPE;
+    ctx.shadow_map[4].m68k_addr = OTHER_WINDOW;
+    ctx.shadow_map[4].native_ptr = &win;
+    ctx.shadow_map[4].type = WINDOW_TYPE;
+    ctx.shadow_map[5].m68k_addr = OTHER_SCREEN;
+    ctx.shadow_map[5].native_ptr = &scr;
+    ctx.shadow_map[5].type = SCREEN_TYPE;
+    ctx.num_shadows = 6;
+    m68k_write32(&ctx, IBASE + 52, GUEST_TASK);
+    check(forward(&ctx, &key) == &key && seen_window == WINDOW &&
+          seen_base_x == 735 && seen_base_y == -3 && seen_win_x == -11 && seen_win_y == 29 &&
+          seen_scr_x == 701 && seen_scr_y == -30,
+          "callback observes live IntuitionBase, Window and Screen mouse fields and a mapped active window");
+    check((WORD)m68k_read16(&ctx, OTHER_WINDOW + 14) == -11 &&
+          (WORD)m68k_read16(&ctx, OTHER_SCREEN + 16) == -30,
+          "generated aliases receive the same mouse updates as the manual shadows");
+
+    set_active_window(&ibase, &unknown);
+    ibase.MouseX = -91;
+    scr.MouseY = 41;
+    win.MouseY = 500;
+    check(forward(&ctx, &key) == &key && seen_window == 0 && seen_base_x == -91 && seen_scr_y == 41 &&
+          seen_win_y == 29 && ctx.num_shadows == 6 && guest_blocks == 1,
+          "an active native window without a Window shadow clears ActiveWindow without creating a shadow");
+    set_active_window(&ibase, NULL);
+    ibase.ActiveScreen = NULL;
+    check(forward(&ctx, &key) == &key && seen_window == 0 && seen_scr_y == 41,
+          "no active window or screen leaves old object shadows alone");
+    ctx.num_shadows = 0;
+
+    mode = REWRITE;
+    out = forward(&ctx, &key);
+    check(out && out != &key && out != &mouse && out->ie_NextEvent == &mouse &&
+          out->ie_Code == 0x2b && out->ie_Prev1DownCode == 0x55 && out->ie_Prev2DownQual == 0x88,
+          "remove original head and prepend an owned native copy of a guest-allocated event");
+    check(mouse.ie_Class == IECLASS_POINTERPOS && mouse.ie_SubClass == 2 &&
+          mouse.ie_Code == 0x77 && mouse.ie_Qualifier == 0x22 && mouse.ie_X == 123 && mouse.ie_Y == -456 &&
+          mouse.ie_TimeStamp.tv_secs == 14 && mouse.ie_TimeStamp.tv_micro == 27 && !mouse.ie_NextEvent,
+          "native successor gets all modified fields and the terminating link");
+    check(app.signals == (1U << 17), "Exec Signal reaches the guest task");
+    mem[INSERT + 7] = 0;
+    check(out && out->ie_Code == 0x2b, "inserted native event survives changes to the guest allocation");
+
+    mode = BAD_CHAIN;
+    check(forward(&ctx, &key) == &key && key.ie_Code == 0x34 && key.ie_NextEvent == &mouse,
+          "malformed result leaves the chain untouched");
+    mode = CYCLE;
+    check(forward(&ctx, &key) == &key && key.ie_NextEvent == &mouse, "cyclic result passes the original chain");
+    before = guest_calls;
+    ctx.faulted = TRUE;
+    check(forward(&ctx, &key) == &key && guest_calls == before, "faulted program passes original chain");
+    ctx.faulted = FALSE;
+    ctx.running = FALSE;
+    check(forward(&ctx, &key) == &key && guest_calls == before, "stopped root program passes original chain");
+    ctx.running = TRUE;
+    mode = EAT;
+    check(forward(&ctx, &key) == NULL, "D0 zero consumes the entire chain");
+
+    tablet.ient_TabletX = 12345;
+    tablet.ient_RangeX = 40000;
+    tablet.ient_RangeY = 50000;
+    tablet.ient_TagList = tags;
+    mode = PAYLOAD;
+    mouse.ie_Class = IECLASS_NEWPOINTERPOS;
+    mouse.ie_SubClass = IESUBCLASS_NEWTABLET;
+    mouse.ie_EventAddress = &tablet;
+    out = forward(&ctx, &mouse);
+    const struct IENewTablet *translated = out ? out->ie_EventAddress : NULL;
+    check(translated && translated != &tablet && translated->ient_TabletX == 4321 &&
+          translated->ient_TagList == tags && tablet.ient_TabletX == 12345,
+          "tablet modifications reach native storage while its native tags stay attached");
+
+    mode = TIMEOUT;
+    before = guest_calls;
+    check(forward(&ctx, &key) == &key && key.ie_Code == 0x34 && guest_calls == before + 1,
+          "an incomplete invocation keeps the native chain");
+    mode = IDENTITY;
+    check(forward(&ctx, &key) == &key && guest_calls == before + 2, "the next invocation can still complete");
+
+    current = &child;
+    m68k_gil_obtain(&ctx);
+    cpu.a[1] = OTHER_REQUEST;
+    m68k_write16(&ctx, OTHER_REQUEST + IO_COMMAND, IND_ADDHANDLER);
+    m68k_write32(&ctx, OTHER_REQUEST + IO_DATA, SECOND);
+    m68k_SendIO(&ctx, &cpu);
+    check(handler_count == 2 && handlers[0]->is_Node.ln_Pri == 20 && handlers[1]->is_Node.ln_Pri == -15,
+          "native device sees both priorities and runs the higher one first");
+    check(!IsMsgPortEmpty(&port) && m68k_CheckIO(&ctx, &cpu) == OTHER_REQUEST &&
+          m68k_WaitIO(&ctx, &cpu) == 0 && IsMsgPortEmpty(&port),
+          "SendIO queues a completion consumable by CheckIO and WaitIO");
+
+    mode = IDENTITY;
+    ctx.running = FALSE;
+    before = guest_calls;
+    m68k_gil_release(&ctx);
+    check(forward(&ctx, &key) == &key && guest_calls == before + 1,
+          "a running child still receives events after the root stops");
+    m68k_gil_obtain(&ctx);
+    m68k_input_task_end(&ctx);
+    check(handler_count == 1, "child exit removes its handler and preserves the root handler");
+    m68k_gil_release(&ctx);
+
+    current = &app;
+    m68k_gil_obtain(&ctx);
+    ctx.running = TRUE;
+    dispatch_before_control = TRUE;
+    before = guest_calls;
+    check(control(&ctx, &cpu, IND_REMHANDLER, FIRST) == 0 && handler_count == 0,
+          "explicit remove can use a different input.device request");
+    dispatch_before_control = FALSE;
+    check(guest_calls == before + 1 && ctx.gil.owner == &app,
+          "a callback ahead of native removal runs before the command replies and the guest regains the GIL");
+    cpu.a[1] = REQUEST;
+    m68k_write16(&ctx, REQUEST + IO_COMMAND, IND_ADDHANDLER);
+    m68k_write32(&ctx, REQUEST + IO_DATA, FIRST);
+    mem[REQUEST + IO_FLAGS] = IOF_QUICK;
+    dev_BeginIO(&ctx, &cpu);
+    check(handler_count == 1 && IsMsgPortEmpty(&port), "quick BeginIO registers and completes without a reply");
+
+    m68k_write32(&ctx, REQUEST + IO_DATA, SECOND);
+    m68k_SendIO(&ctx, &cpu);
+    reply = GetMsg(&port);
+    check(reply && m68k_ioreq_getmsg(&ctx, reply) == REQUEST,
+          "GetMsg returns the handler command reply");
+    ReplyMsg(&second_reply);
+    m68k_CloseDevice(&ctx, &cpu);
+    check(handler_count == 0 && closes == 1, "CloseDevice withdraws its handlers before closing");
+    check(GetMsg(&port) == &second_reply, "CloseDevice preserves the next reply after GetMsg");
+
+    cpu.a[1] = OTHER_REQUEST;
+    check(control(&ctx, &cpu, IND_ADDHANDLER, SECOND) == 0 && handler_count == 1,
+          "second open still supports registering a handler");
+    m68k_gil_release(&ctx);
+    m68k_input_cleanup(&ctx);
+    check(handler_count == 0 && additions == removals && !guest_blocks && !timer_opens && !prepared,
+          "context exit withdraws the last handler and frees its guest storage and CPU");
+    check(!controls_with_gil, "native add and remove I/O run with the guest GIL released");
+
+finish:
+    for (unsigned i = 0; i < 2; ++i)
+        if (ctx.ioreqs[i].native)
+        {
+            cpu.a[1] = ctx.ioreqs[i].m68k;
+            m68k_CloseDevice(&ctx, &cpu);
+        }
+    check(native_blocks == 0, "no native allocations remain");
+    printf("%u/%u input handler checks passed\n", checks - failures, checks);
+    return failures ? EXIT_FAILURE : EXIT_SUCCESS;
+}

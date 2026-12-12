@@ -27,6 +27,7 @@
 #include <inttypes.h>
 #include <exec/types.h>
 #include <exec/libraries.h>
+#include <aros/types/spinlock_s.h>
 #include <oop/oop.h>
 
 #include LC_LIBDEFS_FILE
@@ -201,6 +202,8 @@ struct pci_staticdata {
     uint32_t        msi_irq;
     APTR            msi_handle;
     uint32_t        msi_used;           /* one bit per handed-out vector */
+    struct Interrupt *msi_int[BCM2711_MSI_VECTORS]; /* device handler per vector */
+    spinlock_t      msi_lock;           /* msi_int[] against the dispatch */
 
 };
 

@@ -72,6 +72,7 @@
 #include <net/if.h>
 #include <net/if_types.h>
 #include <net/netisr.h>
+#include <net/netmodule.h>
 #include <net/route.h>
 
 
@@ -101,17 +102,32 @@
 #include <net/if_protos.h>
 #include <net/if_loop_protos.h>
 
-#define	LOMTU	(1024+512)
+/*
+ * The loopback MTU follows the memory the machine has when the stack
+ * starts. A segment of LOMTU fits one mbuf cluster, which is what a small
+ * machine gets. With LOMTU_MINFREE of memory free - the amount TCP's buffer
+ * autosizing asks for before it grows anything (TCP_AUTOBUF_MINFREE) - it
+ * is LOMTU_LARGE, as on the BSDs: a loopback segment is then a chain of
+ * clusters, and far fewer of them cross the stack for the same data.
+ * lo_maxmtu is the larger of the two this machine may have, and the most
+ * SIOCSIFMTU accepts.
+ */
+#define	LOMTU		(1024+512)
+#define	LOMTU_LARGE	16384
+#define	LOMTU_MIN	1280		/* IPv6's minimum link MTU */
+#define	LOMTU_MINFREE	(16UL * 1024 * 1024)
 
 struct	ifnet loif = {0};
+static u_long lo_maxmtu = LOMTU;
 
 void
 loattach()
 {
     register struct ifnet *ifp = &loif;
 
+    lo_maxmtu = AvailMem(MEMF_ANY) >= LOMTU_MINFREE ? LOMTU_LARGE : LOMTU;
     ifp->if_name = "lo";
-    ifp->if_mtu = LOMTU;
+    ifp->if_mtu = lo_maxmtu;
     ifp->if_flags = IFF_LOOPBACK;
     ifp->if_ioctl = loioctl;
     ifp->if_output = looutput;
@@ -128,7 +144,8 @@ void loconfig()
     ifr.ifr_addr.sa_len = sizeof(struct sockaddr_in);
     ifr.ifr_addr.sa_family = AF_INET;
     ifr_saddr->sin_addr.s_addr = htonl(0x7F000001);
-    in_control(NULL, SIOCSIFADDR, &ifr, &loif);
+    /* 127.0.0.1, when IPv4 is part of the running stack */
+    (void)netfamily_control(AF_INET, NULL, SIOCSIFADDR, (caddr_t)&ifr, &loif);
 
 #if INET6
     {
@@ -142,7 +159,7 @@ void loconfig()
         /* /128 prefix mask: all bits set */
         memset(&ifra6.ifra_prefixmask.sin6_addr, 0xff,
                sizeof(ifra6.ifra_prefixmask.sin6_addr));
-        in6_control(NULL, SIOCAIFADDR_IN6, (caddr_t)&ifra6, &loif);
+        (void)netfamily_control(AF_INET6, NULL, SIOCAIFADDR_IN6, (caddr_t)&ifra6, &loif);
     }
 #endif
 }
@@ -169,37 +186,18 @@ register struct rtentry *rt;
     }
     ifp->if_opackets++;
     ifp->if_obytes += m->m_pkthdr.len;
-    switch(dst->sa_family) {
+    /* the input queue of the destination's family, if one is registered */
+    {
+        const struct netinput *ni = netinput_find(dst->sa_family);
 
-#if INET
-    case AF_INET:
-        ifq = &ipintrq;
-        isr = NETISR_IP;
-        break;
-#endif
-#if INET6
-    case AF_INET6:
-        ifq = &ip6intrq;
-        isr = NETISR_IPV6;
-        break;
-#endif
-#if NS
-    case AF_NS:
-        ifq = &nsintrq;
-        isr = NETISR_NS;
-        break;
-#endif
-#if ISO
-    case AF_ISO:
-        ifq = &clnlintrq;
-        isr = NETISR_ISO;
-        break;
-#endif
-    default:
-        printf("lo%ld: can't handle af%ld\n", (long)ifp->if_unit,
-               (long)dst->sa_family);
-        m_freem(m);
-        return (EAFNOSUPPORT);
+        if(ni == NULL) {
+            printf("lo%ld: can't handle af%ld\n", (long)ifp->if_unit,
+                   (long)dst->sa_family);
+            m_freem(m);
+            return (EAFNOSUPPORT);
+        }
+        ifq = ni->ni_queue;
+        isr = ni->ni_isr;
     }
     s = splimp();
     if(IF_QFULL(ifq)) {
@@ -221,7 +219,7 @@ void lortrequest(int cmd,
                  struct sockaddr *sa)
 {
     if(rt)
-        rt->rt_rmx.rmx_mtu = LOMTU;
+        rt->rt_rmx.rmx_mtu = loif.if_mtu;
 }
 
 /*
@@ -244,6 +242,18 @@ loioctl(register struct ifnet *ifp, int cmd, caddr_t data)
          * Everything else is done at a higher level.
          */
         break;
+
+    case SIOCSIFMTU:
+        /* from IPv6's minimum to what this machine's memory allows */
+    {
+        struct ifreq *ifr = (struct ifreq *)data;
+
+        if(ifr->ifr_mtu < LOMTU_MIN || (u_long)ifr->ifr_mtu > lo_maxmtu)
+            error = EINVAL;
+        else
+            ifp->if_mtu = ifr->ifr_mtu;
+        break;
+    }
 
     default:
         error = EINVAL;

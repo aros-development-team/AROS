@@ -1,7 +1,7 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    Desc: DesignWare MAC (dwmac 4.x/5.x) SANA-II driver, private definitions.
+    Desc: DesignWare MAC SANA-II driver, private definitions.
 */
 
 #ifndef DWMAC_H
@@ -9,6 +9,7 @@
 
 #include <exec/types.h>
 #include <exec/devices.h>
+#include <exec/memory.h>
 #include <exec/semaphores.h>
 #include <exec/interrupts.h>
 #include <exec/ports.h>
@@ -20,13 +21,9 @@
 #include <devices/sana2.h>
 #include <devices/sana2specialstats.h>
 
-/*
- * Two generations of this block share a name and almost nothing else.
- * Everything here is the 4.x/5.x register map, where the MAC, the queue
- * layer and the DMA engine sit in blocks of their own; a 3.x part puts
- * its DMA registers at 0x1000 and lays the rest out differently, so it
- * cannot be driven by this code without a second register map.
- */
+#include "gmac3_regs.h"
+
+/* DesignWare GMAC 4.x/5.x register and descriptor layout. */
 #define DWMAC_MAC_BASE                  0x0000
 #define DWMAC_MMC_BASE                  0x0700
 #define DWMAC_MTL_BASE                  0x0c00
@@ -280,6 +277,10 @@ struct dwmac_hw
     ULONG               irq;            /* source at the interrupt controller */
     ULONG               phyAddr;        /* address of the PHY on the mdio bus */
     ULONG               csrClock;       /* feeds the mdio divider, in Hz */
+    BOOL                gmac3;          /* register family selected by the device tree */
+    ULONG               maxSpeed;       /* maximum PHY advertisement in Mbit/s */
+    ULONG               rxFifo;         /* GMAC3 FIFO depths, 0 if unspecified */
+    ULONG               txFifo;
     UBYTE               macAddr[6];
     BOOL                haveMacAddr;
 };
@@ -336,10 +337,13 @@ struct AddressRange
 #define IFF_CONFIGURED                  0x0002
 #define IFF_PROMISC                     0x0004
 
+struct DWMACUnitOps;
+
 struct DWMACUnit
 {
     struct DWMACBase   *dwu_Base;
     struct dwmac_hw    *dwu_HW;
+    const struct DWMACUnitOps *dwu_Ops;
 
     struct SignalSemaphore dwu_Lock;
     struct MinList      dwu_Openers;
@@ -357,6 +361,12 @@ struct DWMACUnit
     struct Interrupt    dwu_IRQHandler;
     struct Interrupt    dwu_TXInt;
     BOOL                dwu_IRQAdded;
+    /* Serialize GMAC3 ring users with transitions between online and offline. */
+    spinlock_t          dwu_DMAGate;
+    BOOL                dwu_DMARunning;
+    ULONG                dwu_DMAGeneration;
+    ULONG               dwu_DMAFault;       /* ISR to unit task */
+    BOOL                dwu_DMAStopFailed;  /* DMA memory must remain allocated */
 
     UBYTE               dwu_DevAddr[ETH_ADDRESSSIZE];
     UBYTE               dwu_OrgAddr[ETH_ADDRESSSIZE];
@@ -377,8 +387,8 @@ struct DWMACUnit
     /* Rings and their buffers, one contiguous allocation each */
     APTR                dwu_DescMem;
     ULONG               dwu_DescMemSize;
-    struct dwmac_desc  *dwu_TXDesc;     /* DWMAC_DESC_STRIDE apart, see DWMAC_TXD() */
-    struct dwmac_desc  *dwu_RXDesc;
+    UBYTE              *dwu_TXDesc;     /* slot layout selected by dwu_Ops */
+    UBYTE              *dwu_RXDesc;
     ULONG               dwu_DSL;        /* descriptor skip length in use (0: probing failed) */
     APTR                dwu_BufMem;
     ULONG               dwu_BufMemSize;
@@ -425,11 +435,11 @@ BOOL DWMAC_PHYGetLink(struct dwmac_hw *hw, ULONG *mbps, BOOL *fullduplex);
 
 /* dwmac_unit.c */
 struct DWMACUnit *DWMAC_CreateUnit(struct DWMACBase *base);
-void DWMAC_DeleteUnit(struct DWMACBase *base, struct DWMACUnit *unit);
+BOOL DWMAC_DeleteUnit(struct DWMACBase *base, struct DWMACUnit *unit);
 void DWMAC_FlushUnit(struct DWMACBase *base, struct DWMACUnit *unit,
                      UBYTE last_queue, BYTE error);
-void DWMAC_GoOnline(struct DWMACBase *base, struct DWMACUnit *unit);
-void DWMAC_GoOffline(struct DWMACBase *base, struct DWMACUnit *unit);
+BOOL DWMAC_GoOnline(struct DWMACBase *base, struct DWMACUnit *unit);
+BOOL DWMAC_GoOffline(struct DWMACBase *base, struct DWMACUnit *unit);
 BOOL DWMAC_AddressFilter(struct DWMACBase *base, struct DWMACUnit *unit,
                          UBYTE *address);
 void DWMAC_CopyPacket(struct DWMACBase *base, struct DWMACUnit *unit,

@@ -8,6 +8,7 @@
 #include <aros/kernel.h>
 #include <aros/symbolsets.h>
 #include <aros/debug.h>
+#include <aros/macros.h>
 #include <exec/nodes.h>
 #include <exec/lists.h>
 #include <utility/tagitem.h>
@@ -571,6 +572,268 @@ static of_node_t *of_search_compatible(of_node_t *node, const char *compatible)
         return NULL;
 
     return of_search_compatible(from, Compatible);
+
+    AROS_LIBFUNC_EXIT
+}
+
+static of_property_t *of_find_prop(of_node_t *node, const char *name)
+{
+    of_property_t *p;
+
+    ForeachNode(&node->on_properties, p)
+    {
+        if (!my_strcmp(p->op_name, name))
+            return p;
+    }
+    return NULL;
+}
+
+/* A one-cell property; cells are big-endian */
+static uint32_t of_prop_u32(of_node_t *node, const char *name, uint32_t def)
+{
+    of_property_t *p = of_find_prop(node, name);
+
+    return (p && p->op_value && p->op_length >= 4) ? AROS_BE2LONG(*(uint32_t *)p->op_value) : def;
+}
+
+static of_node_t *of_search_phandle(of_node_t *node, uint32_t phandle)
+{
+    of_node_t *child, *found;
+
+    if (of_prop_u32(node, "phandle", 0) == phandle ||
+        of_prop_u32(node, "linux,phandle", 0) == phandle)
+        return node;
+
+    ForeachNode(&node->on_children, child)
+    {
+        if ((found = of_search_phandle(child, phandle)) != NULL)
+            return found;
+    }
+    return NULL;
+}
+
+static of_node_t *of_search_parent(of_node_t *node, of_node_t *key)
+{
+    of_node_t *child, *found;
+
+    ForeachNode(&node->on_children, child)
+    {
+        if (child == key)
+            return node;
+        if ((found = of_search_parent(child, key)) != NULL)
+            return found;
+    }
+    return NULL;
+}
+
+/*****************************************************************************
+
+    NAME */
+        AROS_LH1(void *, OF_FindNodeByPhandle,
+
+/*  SYNOPSIS */
+                 AROS_LHA(uint32_t, Phandle, D0),
+
+/*  LOCATION */
+                 struct OpenFirmwareBase *, OpenFirmwareBase, 10, Openfirmware)
+/*  FUNCTION
+        Find the node a phandle refers to, as found in properties such as
+        "pinctrl-0", "clocks" or "interrupt-parent".
+
+    INPUTS
+        Phandle - The value of the node's "phandle" (or "linux,phandle")
+                  property, as a host-endian number.
+
+    RESULT
+        A borrowed node handle, or NULL if no node has this phandle or
+        Phandle is 0 or 0xffffffff.
+
+    NOTES
+        There is no index: the whole tree is walked, using stack space
+        proportional to its depth. Look a phandle up once, not per use.
+        This function performs no allocation or wait.
+
+    SEE ALSO
+        OF_GetPropU32(), OF_OpenKey()
+
+*****************************************************************************/
+{
+    AROS_LIBFUNC_INIT
+
+    if (!LIBBASE->of_Root || !Phandle || Phandle == 0xffffffff)
+        return NULL;
+
+    return of_search_phandle(LIBBASE->of_Root, Phandle);
+
+    AROS_LIBFUNC_EXIT
+}
+
+/*****************************************************************************
+
+    NAME */
+        AROS_LH1(void *, OF_GetParent,
+
+/*  SYNOPSIS */
+                 AROS_LHA(void *, Key, A0),
+
+/*  LOCATION */
+                 struct OpenFirmwareBase *, OpenFirmwareBase, 11, Openfirmware)
+/*  FUNCTION
+        Find the parent of a node, for example the bus whose "ranges"
+        translates the node's "reg".
+
+    INPUTS
+        Key - Non-NULL node handle.
+
+    RESULT
+        The parent's borrowed node handle, or NULL for the root or a handle
+        that is not in the tree.
+
+    NOTES
+        Nodes do not record their parent, so the tree is walked from the
+        root. This function performs no allocation or wait.
+
+    SEE ALSO
+        OF_GetChild(), OF_OpenKey()
+
+*****************************************************************************/
+{
+    AROS_LIBFUNC_INIT
+
+    if (!LIBBASE->of_Root || !Key)
+        return NULL;
+
+    return of_search_parent(LIBBASE->of_Root, (of_node_t *)Key);
+
+    AROS_LIBFUNC_EXIT
+}
+
+/*****************************************************************************
+
+    NAME */
+        AROS_LH2(BOOL, OF_IsCompatible,
+
+/*  SYNOPSIS */
+                 AROS_LHA(void *, Key, A0),
+                 AROS_LHA(char *, Compatible, A1),
+
+/*  LOCATION */
+                 struct OpenFirmwareBase *, OpenFirmwareBase, 12, Openfirmware)
+/*  FUNCTION
+        Tell whether a node's "compatible" list contains a binding string.
+
+    INPUTS
+        Key - Non-NULL node handle.
+        Compatible - NUL-terminated binding string, matched exactly and
+                     case-sensitively against every entry of the list.
+
+    RESULT
+        TRUE on a match, FALSE otherwise or when either argument is NULL.
+
+    NOTES
+        This function performs no allocation or wait.
+
+    SEE ALSO
+        OF_FindNodeByCompatible()
+
+*****************************************************************************/
+{
+    AROS_LIBFUNC_INIT
+
+    if (!Key || !Compatible)
+        return FALSE;
+
+    return of_is_compatible((of_node_t *)Key, Compatible);
+
+    AROS_LIBFUNC_EXIT
+}
+
+/*****************************************************************************
+
+    NAME */
+        AROS_LH1(BOOL, OF_IsAvailable,
+
+/*  SYNOPSIS */
+                 AROS_LHA(void *, Key, A0),
+
+/*  LOCATION */
+                 struct OpenFirmwareBase *, OpenFirmwareBase, 13, Openfirmware)
+/*  FUNCTION
+        Tell whether a device is enabled: its "status" property is absent,
+        "okay" or "ok". The firmware rewrites "status" from config.txt
+        (dtparam=, dtoverlay=), so this is how a driver honours those.
+
+    INPUTS
+        Key - Non-NULL node handle.
+
+    RESULT
+        TRUE if the device is enabled, FALSE if "status" says otherwise
+        (usually "disabled") or Key is NULL.
+
+    NOTES
+        This function performs no allocation or wait.
+
+    SEE ALSO
+        OF_FindProperty()
+
+*****************************************************************************/
+{
+    AROS_LIBFUNC_INIT
+
+    of_property_t *p;
+
+    if (!Key)
+        return FALSE;
+    if (!(p = of_find_prop((of_node_t *)Key, "status")) || !p->op_value || !p->op_length)
+        return TRUE;
+    /* Not a terminated string: not "okay" either */
+    if (((char *)p->op_value)[p->op_length - 1])
+        return FALSE;
+
+    return !my_strcmp(p->op_value, "okay") || !my_strcmp(p->op_value, "ok");
+
+    AROS_LIBFUNC_EXIT
+}
+
+/*****************************************************************************
+
+    NAME */
+        AROS_LH3(uint32_t, OF_GetPropU32,
+
+/*  SYNOPSIS */
+                 AROS_LHA(void *, Key, A0),
+                 AROS_LHA(char *, Name, A1),
+                 AROS_LHA(uint32_t, Default, D0),
+
+/*  LOCATION */
+                 struct OpenFirmwareBase *, OpenFirmwareBase, 14, Openfirmware)
+/*  FUNCTION
+        Read the first cell of a property as a host-endian number, such as
+        "clock-frequency", "reg" on a one-cell bus, or a phandle.
+
+    INPUTS
+        Key - Non-NULL node handle.
+        Name - NUL-terminated property name.
+        Default - Returned when the property is missing or shorter than a
+                  cell.
+
+    RESULT
+        The first cell, converted from big-endian, or Default.
+
+    NOTES
+        This function performs no allocation or wait.
+
+    SEE ALSO
+        OF_FindProperty(), OF_GetPropValue()
+
+*****************************************************************************/
+{
+    AROS_LIBFUNC_INIT
+
+    if (!Key || !Name)
+        return Default;
+
+    return of_prop_u32((of_node_t *)Key, Name, Default);
 
     AROS_LIBFUNC_EXIT
 }

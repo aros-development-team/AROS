@@ -30,7 +30,8 @@ int sbwait(struct sockbuf * sb,
            struct SocketBase * cp);
 
 int sb_lock(struct sockbuf * sb,
-            struct SocketBase * cp);
+            struct SocketBase * cp,
+            int nowait);
 
 void sowakeup(register struct socket * so,
              register struct sockbuf * sb);
@@ -87,4 +88,29 @@ void sbdrop(register struct sockbuf * sb,
            register int len);
 
 void sbdroprecord(register struct sockbuf * sb);
+
+/*
+ * A socket buffer keeps its last record (sb_lastrecord) and the last mbuf
+ * of that record (sb_mbtail), so that appending does not walk the queue.
+ * Whatever takes the last mbuf or record off a buffer by hand, as
+ * soreceive() does, says so with SB_EMPTY_FIXUP(). With SOCKBUF_DEBUG the
+ * two are checked against a walk of the queue wherever they are used or
+ * changed.
+ */
+#define SB_EMPTY_FIXUP(sb) do { \
+    if ((sb)->sb_mb == NULL) { \
+        (sb)->sb_mbtail = NULL; \
+        (sb)->sb_lastrecord = NULL; \
+    } \
+} while (0)
+
+#ifdef SOCKBUF_DEBUG
+void sblastrecordchk(struct sockbuf * sb, const char * where);
+void sblastmbufchk(struct sockbuf * sb, const char * where);
+#define SBLASTRECORDCHK(sb, where)	sblastrecordchk((sb), (where))
+#define SBLASTMBUFCHK(sb, where)	sblastmbufchk((sb), (where))
+#else
+#define SBLASTRECORDCHK(sb, where)	do { } while (0)
+#define SBLASTMBUFCHK(sb, where)	do { } while (0)
+#endif
 

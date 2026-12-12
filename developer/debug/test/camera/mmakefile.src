@@ -1,0 +1,26 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+include $(SRCDIR)/config/aros.cfg
+
+EXEDIR := $(AROS_TESTS)/camera
+
+# Raspberry Pi camera only, so not part of "test"
+#MM- test-camera : test-camera-camstream test-camera-camview test-camera-vhiview
+#MM- test-camera-quick : test-camera-camstream-quick test-camera-camview-quick test-camera-vhiview-quick
+
+#MM test-camera-camstream : includes linklibs
+#MM test-camera-camview : includes linklibs linklibs-camctrl
+#MM test-camera-vhiview : includes linklibs workbench-libs-vhi-includes
+
+%build_prog mmake=test-camera-camstream \
+    progname=camstream files=camstream targetdir=$(EXEDIR)
+
+USER_INCLUDES := -I$(SRCDIR)/arch/arm-native/soc/broadcom/2708/isp/camctrl
+
+%build_prog mmake=test-camera-camview \
+    progname=camview files=camview targetdir=$(EXEDIR) uselibs=camctrl
+
+%build_prog mmake=test-camera-vhiview \
+    progname=vhiview files=vhiview targetdir=$(EXEDIR)
+
+%common

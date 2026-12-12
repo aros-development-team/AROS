@@ -41,6 +41,7 @@ exp_gcc_version=`cat ${srcdir}/config/gcc_exp`
 default_llvm_version=`cat ${srcdir}/config/llvm_def`
 exp_binutils_version=`cat ${srcdir}/config/binutils_exp`
 default_grub2_version=`cat ${srcdir}/arch/all-pc/boot/grub2_def`
+default_mesagl_version=`cat ${srcdir}/workbench/libs/mesa/mesa_def`
 
 # The AROS target is slightly different to the normal GNU style
 # format. We don't have the middle part, and we reverse the order
@@ -179,12 +180,15 @@ if test "$IS_SUN_COMPILER" -ne "0"; then
     HOST_TOOLCHAIN_FAMILY=sun
 fi
 IS_LLVM_COMPILER=`echo $HOST_COMPILER_VERSION | grep -i -c -E 'LLVM|clang'`
+# $CC may carry extra options (newer autoconf appends e.g. -std=gnu23), so
+# only look at the compiler command itself when deriving the tool names.
+CC_BASE_CMD=`echo "$CC_BASE" | sed -e 's| .*||'`
 if test "$IS_LLVM_COMPILER" -ne "0"; then
-    if test "$CC_BASE" != "gcc"; then
+    if test "$CC_BASE_CMD" != "gcc"; then
         HOST_TOOLCHAIN_CC=clang
         HOST_TOOLCHAIN_CXX=clang++
         HOST_TOOLCHAIN_PREFIX=llvm-
-        HOST_TOOLCHAIN_SUFFIX="`echo $CC_BASE | sed -e \"s|clang||g\"`"
+        HOST_TOOLCHAIN_SUFFIX="`echo $CC_BASE_CMD | sed -e \"s|clang||g\"`"
         HOST_TOOLCHAIN_FAMILY=llvm
     else
         IS_GNU_COMPILER=1
@@ -686,7 +690,8 @@ dnl Mesa 26+ format table generators need PyYAML..
 AC_MSG_CHECKING(if Python's yaml module is installed)
 PC_PYTHON_CHECK_MODULE(yaml, [], [AC_MSG_FAILURE([failed to detect the Python yaml module (PyYAML)])])
 
-AC_ARG_ENABLE([libpng-config], [--disable-libpng-config    disable libpng-config test and configuration])
+AC_ARG_ENABLE([libpng-config],
+  [AS_HELP_STRING([--disable-libpng-config], [disable libpng-config test and configuration])])
 if test "$enable_libpng_config" != "no"; then
   AC_CHECK_PROG([arosconfig_use_libpngconfig],[libpng-config],[yes],[no])
 fi
@@ -1220,6 +1225,7 @@ target_bootloader="none"
 PLATFORM_EXECSMP=
 ENABLE_EXECSMP=
 PLATFORM_EXECWXSEG=
+PLATFORM_RISCVMMODE=
 
 #-----------------------------------------------------------------------------
 # Classic variant is possible for Amiga target.
@@ -1324,7 +1330,7 @@ case "$target_cpu" in
                 aarch64_isa_extra+="--target=aarch64-unknown-aros -fno-pic -fno-pie "
             ;;
         esac
-        aarch64_isa_extra+="-mcmodel=large"
+        aarch64_isa_extra+="-mcmodel=large $""(CFLAGS_NO_OUTLINE_ATOMICS)"
         ;;
     *armhf*)
         if test "$gcc_default_endian" = ""; then
@@ -1828,6 +1834,9 @@ case "$target_os" in
                 aros_nominal_depth=8
                 aros_kernel_rs="$toolchain_ar"
                 aros_kernel_ar_flags="-cr"
+                # mklib_q passes the object list to ar in a response file (@file), which
+                # Apple's ar does not understand. Use the toolchain's ar, like aros_kernel_rs.
+                aros_kernel_ar="$toolchain_ar"
                 aros_kernel_ld="$toolchain_ld -arch arm64"
                 aros_kernel_as="$toolchain_as -arch arm64"
                 aros_kernel_ranlib="ranlib"
@@ -2200,9 +2209,9 @@ case "$target_os" in
         esac
         ;;
 
-    opensbi)
+    sbi|opensbi)
         aros_flavour="standalone"
-        aros_target_arch="opensbi"
+        aros_target_arch="sbi"
         aros_isa_flags="$""(ISA_RISCV_FLAGS)"
         aros_shared_default="no"
         llvm_target_cpu="RISCV"
@@ -2230,7 +2239,93 @@ case "$target_os" in
                 aros_object_format="riscvelf_aros"
                 ;;
             *)
-                AC_MSG_ERROR("Unsupported CPU '$target_cpu' for OpenSBI")
+                AC_MSG_ERROR("Unsupported CPU '$target_cpu' for SBI")
+                ;;
+        esac
+        ;;
+
+    esp32p4)
+        aros_flavour="standalone"
+        aros_target_arch="esp32p4"
+        aros_isa_flags="$""(ISA_RISCV_FLAGS)"
+        aros_shared_default="no"
+        llvm_target_cpu="RISCV"
+        aros_kernel_toolchain=$aros_toolchain
+        kernel_toolchain_c_compiler=$toolchain_c_compiler
+        kernel_toolchain_cxx_compiler=$toolchain_cxx_compiler
+        if test "$aros_kernel_toolchain" = "llvm"; then
+            aros_kernel_llvmwrapper=yes
+        fi
+        dnl The HP cores are RV32IMAFC: single precision floats only, so
+        dnl the ilp32d default from the cpu switch above does not hold,
+        dnl and atomics arrive as the split zaamo/zalrsc extensions
+        dnl rather than as a whole A. Overridden here rather than guarded
+        dnl there because the cpu switch runs first.
+        gcc_default_cpu="rv32imafc_zicsr_zifencei_zaamo_zalrsc"
+        gcc_default_mode="ilp32f"
+        dnl No paging hardware. There is a PMP and a cache address
+        dnl remapper, but nothing that translates, so kernel_mm and its
+        dnl allocator have nothing to drive.
+        aros_enable_mmu=no
+        dnl There is no supervisor mode and no SBI below it: the ROM
+        dnl loader starts the image in machine mode and it stays there.
+        PLATFORM_RISCVMMODE="#define __AROSPLATFORM_RISCV_MMODE__"
+        dnl Two HP cores, and the smp variant is the only build: without
+        dnl --enable-target-variant it is selected here, any other
+        dnl variant is refused.
+        case "$aros_target_variant" in
+            ""|smp)
+                aros_target_variant="smp"
+                aros_target_suffix="-smp"
+            ;;
+            *)
+                AC_MSG_ERROR("The ESP32-P4 builds only the smp variant")
+            ;;
+        esac
+        PLATFORM_EXECSMP="#define __AROSPLATFORM_SMP__"
+        ENABLE_EXECSMP="#define __AROSEXEC_SMP__"
+        case "$target_cpu" in
+            *riscv64*)
+                AC_MSG_ERROR("The ESP32-P4 HP cores are 32bit - use --target=esp32p4-riscv")
+                ;;
+            *riscv*)
+                aros_target_cpu="riscv"
+                aros_object_format="riscvelf_aros"
+                ;;
+            *)
+                AC_MSG_ERROR("Unsupported CPU '$target_cpu' for ESP32-P4")
+                ;;
+        esac
+        ;;
+
+    virt)
+        aros_flavour="standalone"
+        aros_target_arch="virt"
+        aros_isa_flags="$""(ISA_RISCV_FLAGS)"
+        aros_shared_default="no"
+        llvm_target_cpu="RISCV"
+        aros_kernel_toolchain=$aros_toolchain
+        kernel_toolchain_c_compiler=$toolchain_c_compiler
+        kernel_toolchain_cxx_compiler=$toolchain_cxx_compiler
+        if test "$aros_kernel_toolchain" = "llvm"; then
+            aros_kernel_llvmwrapper=yes
+        fi
+        dnl The kernel runs with paging off, so kernel_mm and its
+        dnl allocator have nothing to drive.
+        aros_enable_mmu=no
+        dnl QEMU's virt machine is started with no firmware (-bios none):
+        dnl the kernel is entered in machine mode and stays there.
+        PLATFORM_RISCVMMODE="#define __AROSPLATFORM_RISCV_MMODE__"
+        case "$target_cpu" in
+            *riscv64*)
+                AC_MSG_ERROR("Unsupported CPU '$target_cpu' for virt (RV32 only)")
+                ;;
+            *riscv*)
+                aros_target_cpu="riscv"
+                aros_object_format="riscvelf_aros"
+                ;;
+            *)
+                AC_MSG_ERROR("Unsupported CPU '$target_cpu' for virt")
                 ;;
         esac
         ;;
@@ -3045,11 +3140,11 @@ case "$aros_target_cpu" in
             aros_isa_extra="$aros_isa_extra$export_newline"
         fi
 
-        aros_config_cflags="$aros_config_cflags $""(CFLAGS_NO_UNWIND_TABLES) $""(CFLAGS_NO_ASYNCHRONOUS_UNWIND_TABLES) $""(CFLAGS_NO_EXCEPTIONS)"
-        aros_config_cxxflags="$aros_config_cxxflags $""(CFLAGS_NO_UNWIND_TABLES) $""(CFLAGS_NO_ASYNCHRONOUS_UNWIND_TABLES) $""(CFLAGS_NO_EXCEPTIONS)"
-        aros_config_aflags="$aros_config_aflags $""(CFLAGS_NO_UNWIND_TABLES) $""(CFLAGS_NO_ASYNCHRONOUS_UNWIND_TABLES) $""(CFLAGS_NO_EXCEPTIONS)"
+        aros_config_cflags="$aros_config_cflags $""(CFLAGS_NO_UNWIND_TABLES) $""(CFLAGS_NO_ASYNCHRONOUS_UNWIND_TABLES)"
+        aros_config_cxxflags="$aros_config_cxxflags $""(CFLAGS_NO_UNWIND_TABLES) $""(CFLAGS_NO_ASYNCHRONOUS_UNWIND_TABLES)"
+        aros_config_aflags="$aros_config_aflags $""(CFLAGS_NO_UNWIND_TABLES) $""(CFLAGS_NO_ASYNCHRONOUS_UNWIND_TABLES)"
         aros_kernel_cflags="$aros_kernel_cflags"
-        aros_kernel_export_cflags="$aros_kernel_export_cflags $""(CFLAGS_NO_UNWIND_TABLES) $""(CFLAGS_NO_ASYNCHRONOUS_UNWIND_TABLES) $""(CFLAGS_NO_EXCEPTIONS)"
+        aros_kernel_export_cflags="$aros_kernel_export_cflags $""(CFLAGS_NO_UNWIND_TABLES) $""(CFLAGS_NO_ASYNCHRONOUS_UNWIND_TABLES)"
         ;;
     i386)
         aros_isa_extra="$x86_isa_extra$export_newline$x86_64_isa_extra$export_newline"
@@ -3111,7 +3206,7 @@ fi
 AC_MSG_RESULT($aros_target_guitheme)
 
 AC_MSG_CHECKING([which version of mesa to build ...])
-AC_ARG_WITH(mesagl,AS_HELP_STRING([--with-mesagl=family],[Which version of MesaGL to build (defaults to 26.2.5)]),aros_mesagl="$withval",aros_mesagl="26.2.5")
+AC_ARG_WITH(mesagl,AS_HELP_STRING([--with-mesagl=family],[Which version of MesaGL to build (default=$default_mesagl_version)]),aros_mesagl="$withval",aros_mesagl="$default_mesagl_version")
 AC_MSG_RESULT($aros_mesagl)
 aros_target_options+="$export_newline""# Enable MesaGL$export_newline""OPT_MESAGL                    := $aros_mesagl$export_newline"
 
@@ -4499,6 +4594,7 @@ AC_SUBST(aros_serial_debug)
 AC_SUBST(PLATFORM_EXECSMP)
 AC_SUBST(ENABLE_EXECSMP)
 AC_SUBST(PLATFORM_EXECWXSEG)
+AC_SUBST(PLATFORM_RISCVMMODE)
 
 # MMU related
 AC_SUBST(aros_enable_mmu)

@@ -1,0 +1,46 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+#
+# The data files of charset.library (see
+# workbench/libs/charset/charset_files.h) and the default charsets.prefs:
+#   LOCALE:Charsets/<codeset>.ctbl     one per 8-bit encoding (mappings/*.txt)
+#   LOCALE:Charsets/Unicode.uctbl      wide character classes and case mappings
+#   ENVARC:Sys/charsets.prefs          the codeset of each language
+
+include $(SRCDIR)/config/aros.cfg
+
+CHARSETS    := $(basename $(notdir $(call WILDCARD, $(SRCDIR)/$(CURDIR)/mappings/*.txt)))
+CTBLDIR     := $(AROS_LOCALE)/Charsets
+CTBLS       := $(addprefix $(CTBLDIR)/,$(addsuffix .ctbl,$(CHARSETS)))
+UCTBL       := $(CTBLDIR)/Unicode.uctbl
+CSPREFS     := $(AROS_ENVARC)/SYS/charsets.prefs
+UCD         := $(GENDIR)/ucd
+
+#MM- workbench-locale : workbench-locale-charsets
+#MM- workbench-locale-charsets : workbench-locale-charsets-quick
+
+#MM
+workbench-locale-charsets-quick : $(CTBLS) $(UCTBL) $(CSPREFS)
+
+$(UCD) :
+	%mkdirs_q $@
+
+# The Unicode character database files come from the ports sources
+$(UCD)/%.txt : $(PORTSSOURCEDIR)/%.txt | $(UCD)
+	@$(CP) $< $@
+
+$(CTBLDIR)/%.ctbl : $(SRCDIR)/$(CURDIR)/mappings/%.txt $(GENCTBL) $(UCD)/UnicodeData.txt | $(CTBLDIR)
+	@$(ECHO) "Generating $(notdir $@)"
+	@$(GENCTBL) --emit-charset $(UCD) $< $@
+
+$(UCTBL) : $(GENCTBL) $(UCD)/UnicodeData.txt | $(CTBLDIR)
+	@$(ECHO) "Generating $(notdir $@)"
+	@$(GENCTBL) --emit-unicode $(UCD) $@
+
+$(CSPREFS) : $(SRCDIR)/$(CURDIR)/charsets.txt $(GENCTBL)
+	@$(MKDIR) -p $(dir $@)
+	@$(ECHO) "Generating $(notdir $@)"
+	@$(GENCTBL) --emit-prefs $< $@
+
+%rule_makedirs dirs="$(CTBLDIR)"
+
+%common

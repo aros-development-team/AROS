@@ -148,6 +148,12 @@ static int GM_UNIQUENAME( Init)
 }
 
 /***********************************************************************/
+static void FreeAudioSystem(struct IOAudio *ioreq)
+{
+    FreeSLAVE(ioreq);
+    FreeESYS();
+}
+
 static int DevClose(struct IOAudio *MyIORequest, LIBBASETYPEPTR MyDevBase)
 {
     UWORD Command;
@@ -188,12 +194,8 @@ static int DevClose(struct IOAudio *MyIORequest, LIBBASETYPEPTR MyDevBase)
     MyIORequest->ioa_Request.io_Message.mn_ReplyPort = Msgport;
     MyIORequest->ioa_Request.io_Unit = Unita;
 
-    // If this is the last client closing, free allocated resources
     if (MyDevBase->Dev.dd_Library.lib_OpenCnt == 1)
-    {
-        FreeSLAVE(MyIORequest); /* break Forbid() */// 24.9 Changed the order so actually never modify this order!!!!!!
-        FreeESYS(); // ok
-    }
+        FreeAudioSystem(MyIORequest);
 
     ReleaseSemaphore(&emasys0.es_devsem);
     return TRUE;
@@ -210,6 +212,7 @@ static int GM_UNIQUENAME( Open)
 {
     UBYTE tflags;
     UWORD oldcmd;
+    BOOL initialized = FALSE;
     struct IOAudio * audioio = (struct IOAudio *)ioreq;
 
     ObtainSemaphore(&emasys0.es_devsem);
@@ -230,6 +233,7 @@ static int GM_UNIQUENAME( Open)
 
         if(InitESYS() == OKEY)
         {
+            initialized = TRUE;
             ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
             // 24.9 Well if no error i have the ESYS ready, and a task into the tasklist system.
             //      So please if the slave process isn't ready let
@@ -274,12 +278,15 @@ static int GM_UNIQUENAME( Open)
     }
     else
     {
-        DevClose(audioio, AudioDevice);
+        /* No channels were acquired. A supplied key may belong to another open. */
+        audioio->ioa_Request.io_Device = (struct Device *)-1;
+        if (initialized)
+            FreeAudioSystem(audioio);
     }
 
     ReleaseSemaphore(&emasys0.es_devsem);
 
-    return TRUE;
+    return audioio->ioa_Request.io_Error == 0;
 }
 
 /***********************************************************************/

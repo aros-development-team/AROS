@@ -36,10 +36,12 @@ AROS_UFH3(void, TaskRes_PreLaunch,
         D(bug("[TaskRes] %s: taskentry @ 0x%p for '%s'\n", __func__, newEntry, task->tc_Node.ln_Name));
         newEntry->tle_Task = task;
         NEWLIST(&newEntry->tle_HookTypes);
+        task_ListLock(TaskResBase);
         if (IsListEmpty(&TaskResBase->trb_LockedLists))
             AddTail(&TaskResBase->trb_TaskList, &newEntry->tle_Node);
         else
             AddTail(&TaskResBase->trb_NewTasks, &newEntry->tle_Node);
+        task_ListUnlock(TaskResBase);
     }
 
     AROS_USERFUNC_EXIT
@@ -118,13 +120,14 @@ AROS_LH1(void, RemTask,
     if (!IsMinListEmpty(&TaskResBase->trb_NotifyHooks))
         taskres_NotifyTasks(TaskResBase, TNA_REMOVED, findTask, NULL, NULL);
 
+    task_ListLock(TaskResBase);
     ForeachNodeSafe(&TaskResBase->trb_NewTasks, taskEntry, tmpEntry)
     {
         if (taskEntry->tle_Task == findTask)
         {
             D(bug("[TaskRes] %s: destroying new entry @ 0x%p\n", __func__, taskEntry));
             Remove(&taskEntry->tle_Node);
-            FreeMem(taskEntry, sizeof(struct TaskListEntry));
+            task_FreeEntry(taskEntry);
             removed = TRUE;
             break;
         }
@@ -132,12 +135,6 @@ AROS_LH1(void, RemTask,
 
     if (!removed)
     {
-#if !defined(__AROSEXEC_SMP__)
-        /* Don't let any other task interfere with us at the moment */
-        Forbid();
-#else
-        EXEC_SPINLOCK_LOCK(&TaskResBase->TaskListSpinLock, NULL, SPINLOCK_MODE_WRITE);
-#endif
         ForeachNodeSafe(&TaskResBase->trb_TaskList, taskEntry, tmpEntry)
         {
             if (taskEntry->tle_Task == findTask)
@@ -147,7 +144,7 @@ AROS_LH1(void, RemTask,
                 {
                     D(bug("[TaskRes] %s: destroying entry\n", __func__));
                     Remove(&taskEntry->tle_Node);
-                    FreeMem(taskEntry, sizeof(struct TaskListEntry));
+                    task_FreeEntry(taskEntry);
                 }
                 else
                 {
@@ -157,18 +154,8 @@ AROS_LH1(void, RemTask,
                 break;
             }
         }
-#if !defined(__AROSEXEC_SMP__)
-        Permit();
-#else
-        EXEC_SPINLOCK_UNLOCK(&TaskResBase->TaskListSpinLock);
-#endif
     }
-
-    struct ETask *et = (struct ETask *)findTask->tc_UnionETask.tc_ETask;
-    IPTR *tsstorage = NULL;
-
-    if (et)
-        tsstorage = et->et_Reserved[ETASK_RSVD_SLOTID];
+    task_ListUnlock(TaskResBase);
 
     D(bug("[TaskRes] %s: Calling original Exec->RemTask()\n", __func__));
 
@@ -177,14 +164,6 @@ AROS_LH1(void, RemTask,
         AROS_CALL1(void, TaskResBase->trb_RemTask,
                     AROS_LCA(struct Task *,     findTask,      A1),
                     struct ExecBase *, SysBase);
-    }
-
-    if (tsstorage)
-    {
-        D(bug("[TaskRes] %s: Freeing Task SlotStorage @ 0x%p, size=%d\n",
-              __func__, tsstorage, tsstorage ? (ULONG)tsstorage[__TS_FIRSTSLOT] : 0
-        );)
-        FreeMem(tsstorage, tsstorage[__TS_FIRSTSLOT] * sizeof(tsstorage[0]));
     }
 
     return;

@@ -122,13 +122,16 @@ struct mbconf mbconf = {
 #endif
 
 /*
- * List of free mbufs. Access to this list is protected by splimp()
+ * List of free mbufs. Access to this list is protected by MBUF_LOCK()
  */
 struct mbuf *mfree = NULL;
 
 struct	mbstat mbstat = { 0 };
 
 struct	mcluster *mclfree = NULL;
+
+/* the pool's lock (sys/mbuf.h); made ready with the stack's other locks */
+struct SignalSemaphore mb_semaphore;
 
 int	max_linkhdr = 0;		/* largest link-level header */
 int	max_protohdr = 0;		/* largest protocol header */
@@ -311,7 +314,6 @@ mb_autosize(ULONG mtu)
 BOOL
 mbinit(void)
 {
-    spl_t s;
 #if defined(__AROS__)
     D(bug("[AROSTCP](uipc_mbuf.c) mbinit()\n"));
 #endif
@@ -322,7 +324,7 @@ mbinit(void)
     if(initialized)
         return TRUE;
 
-    s = splimp();
+    MBUF_LOCK();
     /*
      * Initialize the list headers to NULL
      */
@@ -355,7 +357,7 @@ mbinit(void)
                   " %d clusters", mbufs, cls);
     }
 
-    splx(s);
+    MBUF_UNLOCK();
 
     if(!initialized) {
 #if defined(__AROS__)
@@ -402,7 +404,7 @@ mbdeinit(void)
  * and place on the mbuf free list.
  * The canwait argument is currently ignored.
  *
- * MUST be called at splimp!
+ * MUST be called with MBUF_LOCK() held!
  */
 BOOL
 m_alloc(int howmany, int canwait)
@@ -499,13 +501,12 @@ BOOL
 m_valid(struct mbuf *m)
 {
     struct memHeader *mh;
-    spl_t s;
     BOOL ok = FALSE;
 
     if(m == NULL || ((IPTR)m & (MSIZE - 1)) != 0)	/* mbufs are MSIZE-aligned */
         return FALSE;
 
-    s = splimp();
+    MBUF_LOCK();
     for(mh = mbufmem; mh != NULL; mh = mh->next) {
         caddr_t lo = (caddr_t)mh + sizeof(struct memHeader);	/* after header */
         caddr_t hi = (caddr_t)mh + mh->size;			/* chunk end     */
@@ -515,7 +516,7 @@ m_valid(struct mbuf *m)
             break;
         }
     }
-    splx(s);
+    MBUF_UNLOCK();
     return ok;
 }
 
@@ -523,7 +524,7 @@ m_valid(struct mbuf *m)
  * Allocate some number of mbuf clusters
  * and place on cluster free list.
  * The canwait argument is currently ignored.
- * MUST be called at splimp.
+ * MUST be called with MBUF_LOCK() held.
  */
 BOOL
 m_clalloc(int ncl, int canwait)
@@ -614,7 +615,7 @@ m_clalloc(int ncl, int canwait)
  *
  * Allocate more memory for mbufs if there still are no mbufs left
  *
- * MUST be called at splimp.
+ * MUST be called with MBUF_LOCK() held.
  */
 struct mbuf *
 m_retry(int canwait, int type)
@@ -624,7 +625,15 @@ m_retry(int canwait, int type)
     D(bug("[AROSTCP](uipc_mbuf.c) m_retry()\n"));
 #endif
 
+    /*
+     * The protocols give back what they can do without. They need the
+     * stack to themselves for that (m_reclaim() takes it), which nobody
+     * asks for while holding the pool's lock: MGET's hold is let go for
+     * it and taken again.
+     */
+    MBUF_UNLOCK();
     m_reclaim();
+    MBUF_LOCK();
 
     /*
      * Try to allocate more memory if still no free mbufs
@@ -643,10 +652,18 @@ m_reclaim()
 {
     register struct domain *dp;
     register struct protosw *pr;
-    spl_t s = splimp();
+    spl_t s;
 #if defined(__AROS__)
     D(bug("[AROSTCP](uipc_mbuf.c) m_reclaim()\n"));
 #endif
+
+    /*
+     * Whoever is out of mbufs may hold a socket buffer's lock, and the
+     * stack's lock is not waited for under one: if another task has the
+     * stack, nothing is drained and the caller gets fresh memory or none.
+     */
+    if(!spl_attempt(SPLIMP, &s))
+        return;
 
     for(dp = domains; dp; dp = dp->dom_next)
         for(pr = dp->dom_protosw; pr < dp->dom_protoswNPROTOSW; pr++)
@@ -860,11 +877,10 @@ register int len;
         n->m_len = MIN(len, m->m_len - off);
 
         if(m->m_flags & M_EXT) {
-            spl_t ms = splimp();    /* MCLFREE drops it at splimp */
-
             n->m_data = m->m_data + off;
+            MBUF_LOCK();            /* MCLFREE drops it under the same */
             m->m_ext.ext_buf->mcl.mcl_refcnt++;
-            splx(ms);
+            MBUF_UNLOCK();
             n->m_ext = m->m_ext;
             n->m_flags |= M_EXT;
         } else
@@ -936,6 +952,61 @@ caddr_t cp;
         off = 0;
         m = m->m_next;
     }
+}
+
+/*
+ * Copy data from a buffer back into the indicated mbuf chain,
+ * starting "off" bytes from the beginning, extending the mbuf
+ * chain if necessary.
+ */
+void
+m_copyback(m0, off, len, cp)
+struct	mbuf *m0;
+register int off;
+register int len;
+caddr_t cp;
+
+{
+    register int mlen;
+    register struct mbuf *m = m0, *n;
+    int totlen = 0;
+
+    if(m0 == 0)
+        return;
+    while(off > (mlen = m->m_len)) {
+        off -= mlen;
+        totlen += mlen;
+        if(m->m_next == 0) {
+            n = m_getclr(M_DONTWAIT, m->m_type);
+            if(n == 0)
+                goto out;
+            n->m_len = MIN(MLEN, len + off);
+            m->m_next = n;
+        }
+        m = m->m_next;
+    }
+    while(len > 0) {
+        mlen = MIN(m->m_len - off, len);
+        bcopy(cp, off + mtod(m, caddr_t), (unsigned)mlen);
+        cp += mlen;
+        len -= mlen;
+        mlen += off;
+        off = 0;
+        totlen += mlen;
+        if(len == 0)
+            break;
+        if(m->m_next == 0) {
+            n = m_get(M_DONTWAIT, m->m_type);
+            if(n == 0)
+                break;
+            n->m_len = MIN(MLEN, len);
+            m->m_next = n;
+        }
+        m = m->m_next;
+    }
+out:
+    if(((m = m0)->m_flags & M_PKTHDR) && (m->m_pkthdr.len < totlen))
+        m->m_pkthdr.len = totlen;
 }
 
 /*

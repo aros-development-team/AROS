@@ -21,6 +21,15 @@
 void
 SlaveEntry(void);
 
+void
+CaptureEntry(void);
+
+#ifdef PROCGW
+PROCGW(static, void, captureentry, CaptureEntry);
+#else
+#define captureentry CaptureEntry
+#endif
+
 #ifdef PROCGW
 PROCGW(static, void,  slaveentry, SlaveEntry);
 #else
@@ -122,25 +131,21 @@ _AHIsub_AllocAudio(struct TagItem         *taglist,
         return AHISF_ERROR;
     }
 
+    /* Retain the established playback rate when an output is present.
+     * An unavailable output must not prevent an independent capture start. */
     dd->alsahandle = ALSA_Open();
-
-    if(dd->alsahandle == NULL) {
-        bug("[Alsa]: Failed opening ALSA\n");
-        return AHISF_ERROR;
+    if (dd->alsahandle) {
+        if (ALSA_SetHWParams(dd->alsahandle, &freq)) {
+            AudioCtrl->ahiac_MixFreq = freq;
+        } else {
+            ALSA_DropAndClose(dd->alsahandle);
+            dd->alsahandle = NULL;
+        }
     }
-
-    if(!ALSA_SetHWParams(dd->alsahandle, &freq)) {
-        bug("[Alsa]: Failed setting ALSA hardware parameters\n");
-        ALSA_DropAndClose(dd->alsahandle);
-        dd->alsahandle = NULL;
-        return AHISF_ERROR;
-    }
-
-    AudioCtrl->ahiac_MixFreq = freq;
 
     D(bug("[Alsa]: AllocAudio completed\n"));
 
-    return (AHISF_KNOWSTEREO | AHISF_MIXING | AHISF_TIMING);
+    return (AHISF_KNOWSTEREO | AHISF_MIXING | AHISF_TIMING | AHISF_CANRECORD);
 }
 
 
@@ -189,6 +194,44 @@ _AHIsub_Enable(struct AHIAudioCtrlDrv *AudioCtrl,
 }
 
 
+static ULONG StartCapture(struct AHIAudioCtrlDrv *AudioCtrl, struct AlsaBase *AlsaBase)
+{
+    const ULONG rate = AudioCtrl->ahiac_MixFreq;
+    struct AlsaCaptureParams params = {rate, 2, rate / 50, rate / 10};
+    LONG error = ALSA_OpenCapture(&dd->capturehandle, &params);
+    if (error < 0)
+        return AHIE_UNKNOWN;
+    if (params.rate != rate) {
+        ALSA_DropAndClose(dd->capturehandle);
+        dd->capturehandle = NULL;
+        return AHIE_UNKNOWN;
+    }
+
+    dd->captureframes = rate / 50;
+    dd->capturebuffers = AllocVec(dd->captureframes * 4 * sizeof(WORD),
+                                 MEMF_PUBLIC);
+    dd->capturesignal = AllocSignal(-1);
+    if (dd->capturebuffers && dd->capturesignal != -1) {
+        struct TagItem proctags[] = {
+            { NP_Entry, (IPTR)&captureentry },
+            { NP_UserData, (IPTR)AudioCtrl },
+            { NP_Name, (IPTR)"AHI ALSA Capture" },
+            { TAG_DONE, 0 }
+        };
+        dd->capturetask = CreateNewProc(proctags);
+    }
+    if (!dd->capturetask) {
+        ALSA_DropAndClose(dd->capturehandle);
+        dd->capturehandle = NULL;
+        FreeVec(dd->capturebuffers);
+        dd->capturebuffers = NULL;
+        if (dd->capturesignal != -1)
+            FreeSignal(dd->capturesignal);
+        return AHIE_NOMEM;
+    }
+    return AHIE_OK;
+}
+
 /******************************************************************************
 ** AHIsub_Start ***************************************************************
 ******************************************************************************/
@@ -200,6 +243,14 @@ _AHIsub_Start(ULONG                   flags,
 {
     struct AlsaBase *AlsaBase = (struct AlsaBase *) AHIsubBase;
 
+    /* Adding one direction must preserve a direction already active. */
+    if ((flags & (AHISF_RECORD | AHISF_PLAY)) == (AHISF_RECORD | AHISF_PLAY)) {
+        if (dd->slavetask)
+            flags &= ~AHISF_PLAY;
+        if (dd->capturetask)
+            flags &= ~AHISF_RECORD;
+    }
+
     AHIsub_Stop(flags, AudioCtrl);
 
     if(flags & AHISF_PLAY) {
@@ -209,6 +260,19 @@ _AHIsub_Start(ULONG                   flags,
             { NP_Priority,  127                 },
             { TAG_DONE,     0                   }
         };
+
+        if (!dd->alsahandle) {
+            ULONG rate = AudioCtrl->ahiac_MixFreq;
+            dd->alsahandle = ALSA_Open();
+            if (!dd->alsahandle)
+                return AHIE_UNKNOWN;
+            if (!ALSA_SetHWParams(dd->alsahandle, &rate) ||
+                rate != AudioCtrl->ahiac_MixFreq) {
+                ALSA_DropAndClose(dd->alsahandle);
+                dd->alsahandle = NULL;
+                return AHIE_UNKNOWN;
+            }
+        }
 
         dd->mixbuffer = AllocVec(AudioCtrl->ahiac_BuffSize,
                                  MEMF_ANY | MEMF_PUBLIC);
@@ -227,16 +291,23 @@ _AHIsub_Start(ULONG                   flags,
         if(dd->slavetask != NULL) {
             Wait(1L << dd->mastersignal);    // Wait for slave to come alive
 
-            if(dd->slavetask == NULL) {      // Is slave alive or dead?
+            if (!dd->slavetask) {
+                FreeVec(dd->mixbuffer);
+                dd->mixbuffer = NULL;
                 return AHIE_UNKNOWN;
             }
         } else {
-            return AHIE_NOMEM;                 // Well, out of memory or whatever...
+            FreeVec(dd->mixbuffer);
+            dd->mixbuffer = NULL;
+            return AHIE_NOMEM;
         }
     }
 
-    if(flags & AHISF_RECORD) {
-        return AHIE_UNKNOWN;
+    if (flags & AHISF_RECORD) {
+        ULONG result = StartCapture(AudioCtrl, AlsaBase);
+        if (result != AHIE_OK && (flags & AHISF_PLAY))
+            AHIsub_Stop(AHISF_PLAY, AudioCtrl);
+        return result;
     }
 
     return AHIE_OK;
@@ -280,8 +351,12 @@ _AHIsub_Stop(ULONG                   flags,
         dd->mixbuffer = NULL;
     }
 
-    if(flags & AHISF_RECORD) {
-        // Do nothing
+    if ((flags & AHISF_RECORD) && dd->capturetask) {
+        Signal((struct Task *)dd->capturetask, SIGBREAKF_CTRL_C);
+        Wait(1UL << dd->capturesignal);
+        FreeSignal(dd->capturesignal);
+        FreeVec(dd->capturebuffers);
+        dd->capturebuffers = NULL;
     }
 }
 
@@ -343,7 +418,19 @@ _AHIsub_GetAttr(ULONG                   attribute,
         return (IPTR) LibIDString;
 
     case AHIDB_Record:
-        return FALSE;
+    case AHIDB_FullDuplex:
+        /* This is a driver capability. Configured PCMs are checked on start. */
+        return TRUE;
+
+    case AHIDB_MaxRecordSamples:
+        return AudioCtrl && AudioCtrl->ahiac_MixFreq ?
+               AudioCtrl->ahiac_MixFreq / 50 : frequencies[FREQUENCIES - 1] / 50;
+
+    case AHIDB_Inputs:
+        return 1;
+
+    case AHIDB_Input:
+        return argument == 0 ? (IPTR)"ALSA default input" : def;
 
     case AHIDB_Realtime:
         return TRUE;
@@ -382,6 +469,12 @@ _AHIsub_HardwareControl(ULONG                   attribute,
     struct AlsaBase *AlsaBase = (struct AlsaBase *) AHIsubBase;
 
     switch(attribute) {
+    case AHIC_Input:
+        return argument == 0;
+
+    case AHIC_Input_Query:
+        return 0;
+
     case AHIC_OutputVolume:
         /* Do not modify host volume from AROS side. Volume value from preferences
          * will be different than current hosts and will cause unwanted volume

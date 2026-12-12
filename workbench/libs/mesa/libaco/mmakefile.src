@@ -27,6 +27,7 @@ ACO_CXX_SOURCES := \
     $(top_srcdir)/$(CUR_MESADIR)/instruction_selection/aco_select_vs_prolog \
     $(top_srcdir)/$(CUR_MESADIR)/aco_dead_code_analysis \
     $(top_srcdir)/$(CUR_MESADIR)/aco_dominance \
+    $(top_srcdir)/$(CUR_MESADIR)/aco_elf \
     $(top_srcdir)/$(CUR_MESADIR)/aco_interface \
     $(top_srcdir)/$(CUR_MESADIR)/aco_ir \
     $(top_srcdir)/$(CUR_MESADIR)/aco_assembler \

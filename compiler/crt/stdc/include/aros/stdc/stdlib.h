@@ -10,6 +10,7 @@
 
 #include <aros/stdc/stdcnotimpl.h>
 #include <aros/system.h>
+#include <aros/stdc/iso10646.h>
 
 #include <aros/types/size_t.h>
 #include <aros/types/wchar_t.h>
@@ -54,16 +55,16 @@ long int atol(const char *nptr);
 long long int atoll(const char *nptr);
 #endif
 
-double strtod(const char * __restrict nptr, char ** __restrict endptr);
-float strtof(const char * __restrict nptr, char ** __restrict endptr);
-long double strtold(const char * __restrict nptr, char ** __restrict endptr);
-long int strtol(const char * __restrict nptr, char ** __restrict endptr, int base);
+double strtod(const char *__restrict nptr, char **__restrict endptr);
+float strtof(const char *__restrict nptr, char **__restrict endptr);
+long double strtold(const char *__restrict nptr, char **__restrict endptr);
+long int strtol(const char *__restrict nptr, char **__restrict endptr, int base);
 #if defined AROS_HAVE_LONG_LONG
-long long int strtoll(const char * __restrict nptr, char ** __restrict endptr, int base);
+long long int strtoll(const char *__restrict nptr, char **__restrict endptr, int base);
 #endif
-unsigned long int strtoul(const char * __restrict nptr, char ** __restrict endptr, int base);
+unsigned long int strtoul(const char *__restrict nptr, char **__restrict endptr, int base);
 #if defined AROS_HAVE_LONG_LONG
-unsigned long long int strtoull(const char * __restrict nptr, char ** __restrict endptr, int base);
+unsigned long long int strtoull(const char *__restrict nptr, char **__restrict endptr, int base);
 #endif
 
 /* Pseudo-random sequence generation */
@@ -93,16 +94,16 @@ char *getenv(const char *name);
 int system(const char *string);
 
 /* Searching and sorting */
-void *bsearch(const void * key, const void * base, size_t count, size_t size,
+void *bsearch(const void *key, const void *base, size_t count, size_t size,
               int (*comparefunction)(const void *, const void *));
-void qsort(void * array, size_t count, size_t elementsize,
+void qsort(void *array, size_t count, size_t elementsize,
            int (*comparefunction)(const void *, const void *));
 #if !defined(__STRICT_ANSI__) || defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
 /* GNU/BSD extension (POSIX.1-2024); context pointer is passed last, matching
    glibc.  The comparison function is compar(a, b, arg). */
-void qsort_r(void * array, size_t count, size_t elementsize,
+void qsort_r(void *array, size_t count, size_t elementsize,
              int (*comparefunction)(const void *, const void *, void *),
-             void * arg);
+             void *arg);
 #endif
 
 #if !defined(__STRICT_ANSI__) || defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
@@ -130,12 +131,12 @@ lldiv_t lldiv(long long int numer, long long int denom);
 
 /* Multibyte/wide character conversion */
 int mblen(const char *s, size_t n);
-int mbtowc(wchar_t * __restrict pwc, const char * __restrict s, size_t n);
+int mbtowc(wchar_t *__restrict pwc, const char *__restrict s, size_t n);
 int wctomb(char *s, wchar_t wchar);
 
 /* Multibyte/wide string conversion */
-size_t mbstowcs(wchar_t * __restrict pwcs, const char * __restrict s, size_t n);
-size_t wcstombs(char * __restrict s, const wchar_t * __restrict pwcs, size_t n);
+size_t mbstowcs(wchar_t *__restrict pwcs, const char *__restrict s, size_t n);
+size_t wcstombs(char *__restrict s, const wchar_t *__restrict pwcs, size_t n);
 
 void *aligned_alloc(size_t alignment, size_t size);
 

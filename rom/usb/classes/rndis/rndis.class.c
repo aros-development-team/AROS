@@ -112,29 +112,10 @@ ADD2EXPUNGELIB(libExpunge, 0)
  * ***********************************************************************
  */
 
-struct AutoBindData
-{
-    UWORD abd_VendID;
-    UWORD abd_ProdID;
-};
-
-
-struct AutoBindData ClassBinds[] =
-{
-    { 0x0bb4, 0x0ffe },      // HTC , Android phone
-    //{ 0x12d1, 0x1039 },   // Huawei u8800
-    { 0, 0 }
-};
-
 /* /// "usbAttemptInterfaceBinding()" */
 struct NepClassEth * usbAttemptInterfaceBinding(struct NepEthBase *nh, struct PsdInterface *pif)
 {
     struct Library *ps;
-    struct AutoBindData *abd = ClassBinds;
-    struct PsdConfig *pc = NULL;
-    struct PsdDevice *pd = NULL;
-    IPTR prodid = 0;
-    IPTR vendid = 0;
     IPTR ifclass = 0;
     IPTR subclass = 0;
     IPTR proto = 0;
@@ -147,15 +128,8 @@ struct NepClassEth * usbAttemptInterfaceBinding(struct NepEthBase *nh, struct Ps
                     IFA_Class, &ifclass,
                     IFA_SubClass, &subclass,
                     IFA_Protocol, &proto,
-                    IFA_Config, &pc,
                     TAG_DONE);
-        if(pc)
-            psdGetAttrs(PGA_CONFIG, pc, CA_Device, &pd, TAG_END);
-        if(pd)
-            psdGetAttrs(PGA_DEVICE, pd,
-                        DA_VendorID, &vendid,
-                        DA_ProductID, &prodid,
-                        TAG_END);
+        CloseLibrary(ps);
 
         /* RNDIS control interface — two encodings seen in the wild:
          *  - CDC-ACM RNDIS: class 2 (Comm) / subclass 2 (ACM) / proto 255 (RNDIS)
@@ -167,20 +141,8 @@ struct NepClassEth * usbAttemptInterfaceBinding(struct NepEthBase *nh, struct Ps
         if(((ifclass == 2)   && (subclass == 2) && (proto == 255)) ||
            ((ifclass == 224) && (subclass == 1) && (proto == 3)))
         {
-            CloseLibrary(ps);
             return(usbForceInterfaceBinding(nh, pif));
         }
-
-        while(abd->abd_VendID)
-        {
-            if((vendid == abd->abd_VendID) && (prodid == abd->abd_ProdID))
-            {
-                CloseLibrary(ps);
-                return(usbForceInterfaceBinding(nh, pif));
-            }
-            abd++;
-        }
-
     }
     return(NULL);
 }
@@ -518,8 +480,10 @@ AROS_UFH0(void, nEthTask)
             // start transmitting read request if online...
             if((ncp->ncp_StateFlags & DDF_ONLINE) && (ncp->ncp_ReadPending == NULL))
             {
+                /* A new chain of reads: nothing to complete from before */
+                ncp->ncp_RxCarryLen = 0;
                 ncp->ncp_ReadPending = ncp->ncp_ReadBuffer[ncp->ncp_ReadBufNum];
-                psdSendPipe(ncp->ncp_EPInPipe, ncp->ncp_ReadPending, RNDIS_BUFSZ );
+                psdSendPipe(ncp->ncp_EPInPipe, ncp->ncp_ReadPending, RNDIS_SLOTSZ );
                 ncp->ncp_ReadBufNum ^= 1;
             }
             while((pp = (struct PsdPipe *) GetMsg(ncp->ncp_TaskMsgPort)))
@@ -568,7 +532,7 @@ AROS_UFH0(void, nEthTask)
                         if(ncp->ncp_StateFlags & DDF_ONLINE)
                         {
                             ncp->ncp_ReadPending = ncp->ncp_ReadBuffer[ncp->ncp_ReadBufNum];
-                            psdSendPipe(ncp->ncp_EPInPipe, ncp->ncp_ReadPending, RNDIS_BUFSZ );
+                            psdSendPipe(ncp->ncp_EPInPipe, ncp->ncp_ReadPending, RNDIS_SLOTSZ );
                             ncp->ncp_ReadBufNum ^= 1;
                         } else {
                             ncp->ncp_ReadPending = NULL;
@@ -591,11 +555,13 @@ AROS_UFH0(void, nEthTask)
                                 }
                             }
                             lastioerr = ioerr;
+                            /* The next read starts at a fresh message */
+                            ncp->ncp_RxCarryLen = 0;
                             psdDelayMS(50);
                             break;
                         } else {
                             KPRINTF(1, ("Pkt %ld received\n", pktlen));
-                            urndis_decap(ncp, pktptr, pktlen);
+                            urndis_rx(ncp, pktptr, pktlen);
                         }
                     }
                 }
@@ -706,14 +672,16 @@ struct NepClassEth * nAllocEth(void)
         ncp->ncp_ReadPending = NULL;
         ncp->ncp_WritePending[0] = NULL;
         ncp->ncp_WritePending[1] = NULL;
-        if(!(ncp->ncp_ReadBuffer[0] = AllocVec(ETHER_MAX_LEN * 4, MEMF_PUBLIC|MEMF_CLEAR)))
+        if(!(ncp->ncp_ReadBuffer[0] = AllocVec(RNDIS_SLOTSZ * 6, MEMF_PUBLIC|MEMF_CLEAR)))
         {
             KPRINTF(1, ("Out of memory for read buffer\n"));
             break;
         }
-        ncp->ncp_ReadBuffer[1] = ncp->ncp_ReadBuffer[0] + ETHER_MAX_LEN;
-        ncp->ncp_WriteBuffer[0] = ncp->ncp_ReadBuffer[1] + ETHER_MAX_LEN;
-        ncp->ncp_WriteBuffer[1] = ncp->ncp_WriteBuffer[0] + ETHER_MAX_LEN;
+        ncp->ncp_ReadBuffer[1] = ncp->ncp_ReadBuffer[0] + RNDIS_SLOTSZ;
+        ncp->ncp_WriteBuffer[0] = ncp->ncp_ReadBuffer[1] + RNDIS_SLOTSZ;
+        ncp->ncp_WriteBuffer[1] = ncp->ncp_WriteBuffer[0] + RNDIS_SLOTSZ;
+        ncp->ncp_RxCarry = ncp->ncp_WriteBuffer[1] + RNDIS_SLOTSZ; /* two slots */
+        ncp->ncp_RxCarryLen = 0;
         ncp->ncp_Unit.unit_MsgPort.mp_SigBit = AllocSignal(-1);
         ncp->ncp_Unit.unit_MsgPort.mp_SigTask = thistask;
         ncp->ncp_Unit.unit_MsgPort.mp_Node.ln_Type = NT_MSGPORT;

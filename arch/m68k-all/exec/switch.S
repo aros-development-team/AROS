@@ -23,6 +23,16 @@ AROS_SLIB_ENTRY(Switch,Exec,9):
         move.w  %sp@+,%a5@-
         move.l  %sp@+,%a5@-
 
+        /*
+         * The frame is saved; what follows puts the outgoing task back on
+         * TaskReady or TaskWait (core_Switch()). An interrupt whose handler
+         * Signal()s a waiting task links that task into TaskReady too: with
+         * both inside Enqueue() at once the list can lose a node, leaving a
+         * task TS_READY on no list - never dispatched again. Mask interrupts
+         * for the list work, as m68k_VoluntarySwitch does; the dispatcher
+         * restores the next task's own level.
+         */
+        ori.w   #0x0700,%sr
         move.l  %a5,%sp@-
         jsr     m68k_SwitchTail
         addq.l  #4,%sp
@@ -51,6 +61,19 @@ m68k_VoluntarySwitch:
          * enabled.  Only the signal recheck and scheduler-list commit below
          * form the critical section.
          */
+        /*
+         * Save the FPU and AMMX registers of the waiting task, as Switch()
+         * does through m68k_SwitchTail. m68k_DispatchFrame restores them for
+         * every task it starts on an FPU machine, so without this a task
+         * got them back as they were at its last preemption (or zero)
+         * whenever Wait() switched. Like the frame save above this runs
+         * before the critical section: nothing preempts supervisor code
+         * (ExitIntr returns straight to it) and interrupt code does not use
+         * the FPU. If a signal arrived meanwhile (1: below), the saved
+         * context is simply not used. The C helper keeps d2-d7/a2-a6 and
+         * clobbers only d0-d1/a0-a1.
+         */
+        jsr     m68k_SaveExtraContext
         move.w  #0x4000,0xdff09a
         move.l  ThisTask(%a6),%a0
         move.b  %d3,%d1

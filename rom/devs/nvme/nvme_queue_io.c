@@ -11,6 +11,7 @@
 #include <exec/memory.h>
 
 #include <string.h>
+#include <stddef.h>
 
 #if defined(__AROSEXEC_SMP__)
 #include <proto/kernel.h>
@@ -28,10 +29,10 @@
 void nvme_complete_ioevent(struct nvme_queue *nvmeq, struct nvme_completion *cqe)
 {
     D(bug ("[NVME:IOQ] %s(0x%p)\n", __func__, cqe);)
-    if (nvmeq->cehandlers[cqe->command_id]) {
-        struct completionevent_handler *slot = nvmeq->cehandlers[cqe->command_id];
+    if (nvmeq->cehandlers[AROS_LE2WORD(cqe->command_id)]) {
+        struct completionevent_handler *slot = nvmeq->cehandlers[AROS_LE2WORD(cqe->command_id)];
 
-        D(bug ("[NVME:IOQ] %s: completing queue entry #%u\n", __func__, cqe->command_id);)
+        D(bug ("[NVME:IOQ] %s: completing queue entry #%u\n", __func__, AROS_LE2WORD(cqe->command_id));)
 
         struct IOExtTD *iotd = (struct IOExtTD *)slot->ceh_Msg;
         struct Task *sigtask = slot->ceh_Task;
@@ -52,10 +53,12 @@ void nvme_complete_ioevent(struct nvme_queue *nvmeq, struct nvme_completion *cqe
         if (slot->ceh_Status) {
             D(UBYTE sct = (slot->ceh_Status >> 7) & 0x7, sc = (slot->ceh_Status) & 0x7F;)
             iotd->iotd_Req.io_Error = IOERR_ABORTED;
+            iotd->iotd_Req.io_Actual = 0;
             D(bug("[NVME:IOQ] %s: NVME IO Error %u:%u\n", __func__, sct, sc);)
         } else {
             iotd->iotd_Req.io_Error = 0;
-            iotd->iotd_Req.io_Actual = iotd->iotd_Req.io_Length;
+            iotd->iotd_Req.io_Actual = iotd->iotd_Req.io_Command == CMD_UPDATE ?
+                0 : iotd->iotd_Req.io_Length;
         }
 
         /*
@@ -64,7 +67,7 @@ void nvme_complete_ioevent(struct nvme_queue *nvmeq, struct nvme_completion *cqe
          * reply to the request and recycle the slot, so neither may be
          * touched after this point.
          */
-        slot->ceh_Reply = TRUE;
+        __atomic_store_n(&slot->ceh_Reply, TRUE, __ATOMIC_RELEASE);
 
         D(bug ("[NVME:IOQ] %s: Signaling 0x%p (%08x)\n", __func__, sigtask, sigset);)
         Signal(sigtask, sigset);
@@ -78,16 +81,19 @@ void nvme_complete_ioevent(struct nvme_queue *nvmeq, struct nvme_completion *cqe
 void nvme_finish_ioevent(struct completionevent_handler *slot)
 {
     /* A command the controller refused is reported with its status code: the
-       request only carries IOERR_ABORTED, which says nothing about the cause. */
+       request only carries IOERR_ABORTED, which says nothing about the cause.
+       The offset comes from the command's first block: io_Actual, which
+       carried the upper half of a 64-bit offset, has been cleared by now. */
     if (slot->ceh_Status && slot->ceh_Msg) {
         struct IOExtTD *iotd = (struct IOExtTD *)slot->ceh_Msg;
         struct nvme_Unit *unit = (struct nvme_Unit *)iotd->iotd_Req.io_Unit;
+        UQUAD off = unit ? slot->ceh_LBA << unit->au_SecShift : 0;
 
         bug("[NVME%02ld] command %u failed, status type %u code %u (%s): %u bytes at offset %08x%08x, %u DMA segments\n",
             unit ? unit->au_UnitNum : -1L, iotd->iotd_Req.io_Command,
             (slot->ceh_Status >> 8) & 0x7, slot->ceh_Status & 0xFF,
             (slot->ceh_Status & 0x4000) ? "final" : "retry possible",
-            iotd->iotd_Req.io_Length, iotd->iotd_Req.io_Actual, iotd->iotd_Req.io_Offset,
+            iotd->iotd_Req.io_Length, (ULONG)(off >> 32), (ULONG)off,
             slot->ceh_DMAMapCount);
     }
     nvme_dma_release(slot, TRUE);
@@ -142,8 +148,12 @@ int nvme_submit_iocmd(struct nvme_queue *nvmeq,
     }
 
     slot = &nvmeq->ce_entries[cmdid];
-    CopyMem(handler, slot, sizeof(struct completionevent_handler));
-    slot->ceh_Reply = FALSE;
+    /* ceh_Reply is observed atomically by the worker and polling submitter,
+       including while this slot is being reused. Do not overwrite it via CopyMem. */
+    CopyMem(handler, slot, offsetof(struct completionevent_handler, ceh_Reply));
+    CopyMem(handler->ceh_DMAInline, slot->ceh_DMAInline,
+        sizeof(*slot) - offsetof(struct completionevent_handler, ceh_DMAInline));
+    __atomic_store_n(&slot->ceh_Reply, FALSE, __ATOMIC_RELAXED);
 
     if (handler->ceh_DMAMapCount > NVME_INLINE_DMA_SEGMENTS) {
         slot->ceh_DMAMap = AllocMem(handler->ceh_DMAMapCount * sizeof(struct nvme_dma_segment), MEMF_ANY | MEMF_CLEAR);
@@ -169,7 +179,7 @@ int nvme_submit_iocmd(struct nvme_queue *nvmeq,
 
     cmd->common.op.command_id = cmdid;
     nvmeq->cehooks[cmdid] = nvme_complete_ioevent;
-    nvmeq->cehandlers[cmdid] = slot;
+    __atomic_store_n(&nvmeq->cehandlers[cmdid], slot, __ATOMIC_RELEASE);
 
     retval = nvme_submit_cmd(nvmeq, cmd);
     if (retval != 0) {

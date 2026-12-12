@@ -1,0 +1,143 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#define USE_SIM_SET0
+#include "sim_shared.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
+
+// Set 1: Downsampled 96x64x64 3D textures (8x smaller, 100% SLC-resident for fast trilinear raymarch)
+// img_air_vol (RGBA16F): r = delta_p (kPa), gba = air_vel
+// img_aux_vol (RG16F):   r = phi (fluid volume fraction), g = air vorticity magnitude
+layout(set = 1, binding = 0, rgba16f) uniform writeonly image3D img_air_vol;
+layout(set = 1, binding = 1, rg16f)   uniform writeonly image3D img_aux_vol;
+
+// 10x10x6 shared-memory coarse velocity halo (3.6 KB) for 1-read-per-voxel curl vorticity
+shared f16vec3 smem_u[6][10][10];
+
+float sanitize(float v, float clampAbs) {
+    if (isnan(v) || isinf(v)) return 0.0;
+    return clamp(v, -clampAbs, clampAbs);
+}
+
+// Symmetric tetrahedral 4-tap downsample of a 2x2x2 fine block (exact center, zero bias, 2x less DRAM!)
+void sampleCoarseVoxel(ivec3 c_coarse, out float out_dp, out vec3 out_u, out float out_phi) {
+    ivec3 base = clamp(c_coarse, ivec3(0), VOL_DIM - ivec3(1)) * 2;
+    const ivec3 OFF[4] = ivec3[](
+        ivec3(0, 0, 0),
+        ivec3(1, 1, 0),
+        ivec3(1, 0, 1),
+        ivec3(0, 1, 1)
+    );
+
+    float sum_dp = 0.0;
+    vec3  sum_u  = vec3(0.0);
+    float sum_phi = 0.0;
+    float w_air = 0.0;
+    float w_all = 0.0;
+
+    for (int k = 0; k < 4; ++k) {
+        ivec3 fc = base + OFF[k];
+        if (isBoundaryCell(fc) || isScenarioSolid(cellCenter(fc), sim.scenario_id)) {
+            continue;
+        }
+        uint idx = gridIdx(fc);
+        vec4 air = vec4(grid_air_curr[idx]);
+        float phi = clamp(sanitize(float(grid_fluid_vel[idx].w), 1.0), 0.0, 1.0);
+
+        sum_phi += phi;
+        w_all += 1.0;
+
+        float dp = sanitize(air.w, 250.0);
+        vec3 u = vec3(
+            sanitize(air.x, 120.0),
+            sanitize(air.y, 120.0),
+            sanitize(air.z, 120.0)
+        );
+        // Weight pressure/velocity toward air-containing fine cells so water doesn't dilute near-surface air
+        float wa = (phi < 0.85) ? 1.0 : 0.15;
+        sum_dp += dp * wa;
+        sum_u  += u  * wa;
+        w_air  += wa;
+    }
+
+    if (w_all > 0.0) {
+        out_phi = sum_phi / w_all;
+        float inv_wa = 1.0 / max(w_air, 1e-4);
+        out_dp = sum_dp * inv_wa;
+        out_u  = sum_u  * inv_wa;
+    } else {
+        out_dp  = 0.0;
+        out_u   = vec3(0.0);
+        out_phi = 0.0;
+    }
+}
+
+f16vec3 loadCoarseVelFast(ivec3 c_coarse) {
+    ivec3 fc = clamp(c_coarse, ivec3(0), VOL_DIM - ivec3(1)) * 2;
+    if (isBoundaryCell(fc) || isScenarioSolid(cellCenter(fc), sim.scenario_id)) {
+        return f16vec3(0.0);
+    }
+    vec3 u = vec3(grid_air_curr[gridIdx(fc)].xyz);
+    return f16vec3(
+        float16_t(sanitize(u.x, 120.0)),
+        float16_t(sanitize(u.y, 120.0)),
+        float16_t(sanitize(u.z, 120.0))
+    );
+}
+
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID.xyz);
+    ivec3 l = ivec3(gl_LocalInvocationID.xyz);
+    ivec3 wg_base = ivec3(gl_WorkGroupID.xyz) * ivec3(8, 8, 4) - ivec3(1);
+    uint tid = gl_LocalInvocationIndex;
+
+    // Step 1: Interior voxels compute full tetrahedral downsample
+    float dp = 0.0;
+    vec3  u  = vec3(0.0);
+    float phi = 0.0;
+    bool in_bounds = all(lessThan(c, VOL_DIM));
+    if (in_bounds) {
+        sampleCoarseVoxel(c, dp, u, phi);
+        smem_u[l.z + 1][l.y + 1][l.x + 1] = f16vec3(u);
+    }
+
+    // Step 2: Exact 256-cell axial halo load (2x 8x8 Z-faces + 2x 8x4 Y-faces + 2x 8x4 X-faces = 256!)
+    // Zero loops, zero integer division/modulo, zero wasted corner/edge loads!
+    ivec3 hl;
+    if (tid < 128u) {
+        hl = ivec3(int(tid & 7u) + 1, int((tid >> 3u) & 7u) + 1, int(tid >> 6u) * 5);
+    } else if (tid < 192u) {
+        uint t = tid - 128u;
+        hl = ivec3(int(t & 7u) + 1, int(t >> 5u) * 9, int((t >> 3u) & 3u) + 1);
+    } else {
+        uint t = tid - 192u;
+        hl = ivec3(int(t >> 5u) * 9, int(t & 7u) + 1, int((t >> 3u) & 3u) + 1);
+    }
+    smem_u[hl.z][hl.y][hl.x] = loadCoarseVelFast(wg_base + hl);
+    barrier();
+
+    if (!in_bounds) return;
+
+    float vort_mag = 0.0;
+    if (phi < 0.85) {
+        vec3 u_xp = vec3(smem_u[l.z + 1][l.y + 1][l.x + 2]);
+        vec3 u_xm = vec3(smem_u[l.z + 1][l.y + 1][l.x    ]);
+        vec3 u_yp = vec3(smem_u[l.z + 1][l.y + 2][l.x + 1]);
+        vec3 u_ym = vec3(smem_u[l.z + 1][l.y    ][l.x + 1]);
+        vec3 u_zp = vec3(smem_u[l.z + 2][l.y + 1][l.x + 1]);
+        vec3 u_zm = vec3(smem_u[l.z    ][l.y + 1][l.x + 1]);
+
+        // Coarse grid spacing = 2 * CELL_SIZE -> inv2dx_coarse = 0.25 * INV_CELL_SIZE
+        vec3 curl_u = vec3(
+            (u_yp.z - u_ym.z) - (u_zp.y - u_zm.y),
+            (u_zp.x - u_zm.x) - (u_xp.z - u_xm.z),
+            (u_xp.y - u_xm.y) - (u_yp.x - u_ym.x)
+        ) * (0.25 * INV_CELL_SIZE);
+
+        vort_mag = sanitize(length(curl_u), 200.0) * (1.0 - smoothstep(0.45, 0.85, phi));
+    }
+
+    imageStore(img_air_vol, c, vec4(dp, u));
+    imageStore(img_aux_vol, c, vec4(phi, vort_mag, 0.0, 0.0));
+}
