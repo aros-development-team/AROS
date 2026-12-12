@@ -37,7 +37,7 @@ struct NewScreen;
 struct Task { int dummy; };
 struct ViewPort { int dummy; };
 struct RastPort { struct BitMap *BitMap; };
-struct TextFont { UWORD ta_YSize; };
+struct TextFont { struct { struct { STRPTR ln_Name; } mn_Node; } tf_Message; };
 struct TextAttr { STRPTR ta_Name; UWORD ta_YSize; UBYTE ta_Style, ta_Flags; };
 struct ColorSpec { WORD ColorIndex; UWORD Red, Green, Blue; };
 struct Screen {
@@ -47,7 +47,7 @@ struct Screen {
     struct ViewPort ViewPort;
     struct RastPort RastPort;
     WORD WBorLeft, WBorTop, WBorRight, WBorBottom, BarHeight;
-    struct TextFont *Font;
+    struct TextAttr *Font;
 };
 struct Window {
     WORD Width, Height, BorderLeft, BorderTop, BorderRight, BorderBottom;
@@ -111,6 +111,18 @@ static void note_screen_in_bases(struct M68KEmuContext *c, ULONG addr, BOOL open
 /* screens on the program's own BitMap are not under test here */
 static BOOL screen_bitmap_in(struct M68KEmuContext *c, ULONG ms, struct Screen *s,
                              ULONG mbm, WORD req_w, WORD req_h) { return FALSE; }
+/* the font a program asks for is not under test here */
+static BOOL textattr_in(struct M68KEmuContext *c, ULONG m68k_ta, struct TextAttr *ta) { return FALSE; }
+static struct TextFont *OpenFont(struct TextAttr *ta) { return NULL; }
+static struct TextFont *OpenDiskFont(struct TextAttr *ta) { return NULL; }
+static void CloseFont(struct TextFont *tf) {}
+/* The fixture has no default public screen. */
+struct screen_req;
+static ULONG screen_mode_pick(const struct screen_req *r, ULONG mode, ULONG depth,
+                              WORD width, WORD height, WORD *w, WORD *h)
+{
+    return INVALID_ID;
+}
 
 static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *c, ULONG size, ULONG flags)
 {

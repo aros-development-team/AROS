@@ -52,7 +52,7 @@ def prepare(source, output):
     text = thunks.read_text()
 
     constants = re.findall(
-        r'(?m)^#define\s+((?:M68K_NS_|M68K_SCR_|M68K_WIN_FLAGS)\w*|M68K_SIZEOF_SCREEN|M68K_SIZEOF_RASTPORT)'
+        r'(?m)^#define\s+((?:M68K_NS_|M68K_SCR_|M68K_WIN_FLAGS)\w*|M68K_SIZEOF_SCREEN|M68K_SIZEOF_NEWSCREEN|M68K_SIZEOF_RASTPORT)'
         r'\s+(0x[0-9A-Fa-f]+|\d+)\b', offsets.read_text())
     flags = re.findall(r'(?m)^#define\s+M68K_WIN_PROGRAM_FLAGS\s+[^\n]+', text)
     assert len(flags) == 1, flags
