@@ -57,6 +57,21 @@ LIBSSH_PUBLIC_HEADERS := callbacks.h libssh.h ssh2.h legacy.h libsshpp.hpp \
 # read no longer dereferences NULL, and the session fails.
 # libssh-0.12.2-aros-channel-window.diff: the channel window comes from
 # libssh_window_aros.c, sized to the memory instead of a fixed 2 MB.
+# libssh-0.12.2-aros-master-fixes.diff, fixes from libssh master that are
+# not in a release yet, for the parts AROS builds:
+#  - banner: the OpenSSH minor version is read past the end of the banner
+#    "SSH-2.0-OpenSSH_10" (c7c59181);
+#  - tcpip-forward: the 32-bit port was stored into a 16-bit field
+#    (6ea329d5);
+#  - channels: requests queued for a freed channel are dropped (e6cd6c82);
+#  - packet: a packet without a type byte is rejected (a97f9d89);
+#  - sftpserver: READDIR does not build long names from unset data
+#    (a2756f63), and a failed REALPATH no longer ends the session
+#    (76e0a863);
+#  - sntrup761: a random-number failure is not lost (04de7b83);
+#  - ecdh (mbedTLS): a failed key exchange frees the whole private key
+#    (4a19e3c7);
+#  - curve25519: the shared secret is wiped after use (10ad0606).
 # Keep follow-up patches separate so existing port trees apply them too.
 LIBSSH_PATCHES := libssh-0.12.2-aros-sftpserver.diff:$(LIBSSH_ARCHBASE):-p1 \
                   libssh-0.12.2-aros-sftp-framing.diff:$(LIBSSH_ARCHBASE):-p1 \
@@ -64,7 +79,8 @@ LIBSSH_PATCHES := libssh-0.12.2-aros-sftpserver.diff:$(LIBSSH_ARCHBASE):-p1 \
                   libssh-0.12.2-aros-sftp-handles.diff:$(LIBSSH_ARCHBASE):-p1 \
                   libssh-0.12.2-aros-drbg-seed.diff:$(LIBSSH_ARCHBASE):-p1 \
                   libssh-0.12.2-aros-channel-buffer.diff:$(LIBSSH_ARCHBASE):-p1 \
-                  libssh-0.12.2-aros-channel-window.diff:$(LIBSSH_ARCHBASE):-p1
+                  libssh-0.12.2-aros-channel-window.diff:$(LIBSSH_ARCHBASE):-p1 \
+                  libssh-0.12.2-aros-master-fixes.diff:$(LIBSSH_ARCHBASE):-p1
 %fetch mmake=libssh-fetch archive=$(LIBSSH_ARCHBASE) \
     destination=$(PORTSDIR)/libssh suffixes=$(LIBSSH_SUFFIXES) \
     location=$(PORTSSOURCEDIR) archive_origins=$(LIBSSH_REPOSITORIES) \
