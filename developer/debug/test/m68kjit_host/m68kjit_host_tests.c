@@ -2863,6 +2863,12 @@ int main(int argc, char **argv)
         group("fpu-delivery-no-cap", t_fpu_delivery_no_cap);
         group("fpu-delivery-short-exit", t_fpu_delivery_short_exit);
         group("fpu-delivery-step", t_fpu_delivery_step);
+        group("fpu-delivery-held", t_fpu_delivery_held);
+        group("fpu-delivery-held-step", t_fpu_delivery_held_step);
+        group("fpu-delivery-held-owner", t_fpu_delivery_held_owner);
+        group("fpu-delivery-held-unfetched", t_fpu_delivery_held_unfetched);
+        group("fpu-delivery-held-short-exit", t_fpu_delivery_held_short_exit);
+        group("fpu-delivery-rte-fsave", t_fpu_delivery_rte_fsave);
         printf("m68kjit FPU exceptions: %u checks, %u failed\n", checks, failures);
         return failures ? 1 : 0;
     }

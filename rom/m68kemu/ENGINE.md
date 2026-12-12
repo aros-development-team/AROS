@@ -129,9 +129,8 @@ sign/exponent and its 64-bit significand with the explicit integer bit.
 The three 32-bit control, status and instruction address registers follow.
 The transfer preserves all these bits exactly. The version 1 record
 carries `internal_version = M68KENG_FPU_INTERNAL_V1` and
-`internal_size = 0`. On the experimental exception path, snapshots
-project the architectural registers. Importing one clears the internal
-frame. Transfer that frame separately using guest FSAVE and FRESTORE.
+`internal_size = 0`. Importing a snapshot clears the internal frame and
+any held exception. FSAVE and FRESTORE transfer the frame bytes separately.
 
 A fresh CPU starts with the FPU reset image and null internal state:
 FP0 through FP7 are quiet NaNs with all significand bits set, and FPCR,
@@ -178,11 +177,11 @@ state and current memory map. The run counter and retired total from
 separately. Without the 1.2 delivery below, the step has no exception
 result: it declines enabled FP exceptions, taken `FTRAPcc`, and branches
 to an odd PC before effects. With it, the step reports the enabled
-arithmetic exceptions (vectors 49 to 54) of a move out and still declines
-the other enabled FP exceptions, a taken `FTRAPcc` and a branch to an
-odd PC.
-A load that could raise an enabled exception on this path requires a
-direct RAM operand and an EA without a memory-indirect read.
+arithmetic exceptions (vectors 49 to 54) and still declines BSUN, a
+taken `FTRAPcc` and a branch to an odd PC.
+Without the 1.2 delivery, a load that could raise an enabled exception
+on this path requires a direct RAM operand and an EA without a
+memory-indirect read.
 
 On a terminal host stop during an experimental `FMOVEM.X`, earlier
 memory writes and complete FP register loads remain visible. A partial
@@ -239,8 +238,9 @@ pass through positive infinity and quiet signaling NaNs with SNAN.
 Transcendental results use INEX2 for inexact rounding. Finite results
 outside the destination range use the engine's OVFL and UNFL handling,
 including UNFL for a tiny exact result and accrued underflow only when
-it is also inexact. The quotient byte is preserved. Enabled exceptions
-use the experimental engine exception path described above.
+it is also inexact. The quotient byte is preserved. With 1.2 delivery,
+enabled exceptions follow the rules below. The private host test seam
+reports them immediately.
 
 The two transcendental operations use unsigned fixed point with 256
 fraction bits. Argument reduction and series error bounds enclose each
@@ -278,6 +278,9 @@ Minor `M68KENG_ABI_MINOR_FPU_EXC` (2) adds the capability
   handled the same way. The engine writes each tail only when its
   structure's `size_of` covers the full tail. A successful step with a
   full tail and no report clears `vector`, `format`, `stacked_pc` and `ea`.
+  At the next FP instruction other than FSAVE or FRESTORE, a short
+  record leaves a held exception available for retry with a full record
+  at the same PC and still requires the ordinary instruction words.
 
 With the bit, the engine follows a 68040 whose FPSP completes the
 instruction and enters the program's handler with the hardware frame:
@@ -291,26 +294,53 @@ instruction and enters the program's handler with the hardware frame:
   address written (0 for Dn). The step answers `OK` with `d` and `a`
   committed, `next_pc` and `stacked_pc` the next instruction, the
   vector, `format` 3 and `ea`.
-- Any other operation (an FP register destination, FCMP, FTST) that
-  raises an enabled arithmetic exception is still declined before any
-  effect, as without the bit. The tails also define `format` 0, for an
-  exception taken at a later instruction than the one that raised it;
-  this engine does not report it yet.
+- Any other operation (an FP register destination, FCMP, FTST)
+  completes and its exception is held in the engine CPU. SNAN, OPERR and
+  DZ leave the destination, OVFL and UNFL write the default result and INEX the
+  rounded one. The next FP instruction other than FSAVE and FRESTORE
+  takes the held exception before it runs, with a format 0 frame whose
+  PC is that instruction; FPIAR still names the raising one. `run()`
+  reports `STOP_EXCEPTION` at that instruction, `retired` not counting
+  it, `address` equal to `pc`, `format` 0 and `ea` 0; both `run()` and
+  a 1.2 step take it from the opcode alone, without needing room for a
+  command word (including at `mem_size - 2`). The step answers `OK` with
+  the vector, `format` 0 and `stacked_pc` the instruction, nothing done
+  and `next_pc` not written. FSAVE and FRESTORE still require room for
+  their effective address words. Other steps without a deliverable held
+  exception still require four bytes.
 - One vector per instruction, the highest priority in the table of
   section 6.
+- FSAVE with an exception held saves the frame described above and
+  clears it. FRESTORE clears it too and never brings one back. Taking a
+  held exception clears it, so a handler that returns with only RTE does
+  not trap again; the exceptional FSAVE frame remains in the engine
+  until the next FSAVE, FRESTORE, `fpu_set_state` or another enabled
+  exception overwrites it, so a later FSAVE after clean FP instructions
+  still writes that frame and the FSAVE after it writes an idle frame.
+- The held exception belongs to its engine CPU. It survives the end of
+  a run for any reason, an interrupt taken between runs, a change
+  between `run()` and the step, and a nested callback, which runs on its
+  own CPU, and its return. `fpu_set_state` clears it, so a callback and
+  a child start with nothing held.
 
 The engine models a 68040 behind the FPSP; the 6888x coprocessors differ
-(control register moves do not report a pending exception there). The
-model was taken from a reference 68040 emulation, measured with a test
-program behind the FPSP. Not built: dispatch through `tc_TrapCode`,
-non-maskable traps, the `FMOVE.L` result that only the FPSP gives (an
-out-of-range conversion to a long integer stores the saturated value
-here and, with OPERR enabled, takes OPERR at once; behind the FPSP the
-reference program saw no exception and 0 stored), BSUN and `FTRAPcc`
-through the step, denormals and packed decimal beyond 1.1, and
+(control register moves do not report a pending exception there, and a
+68882 keeps an exception pending until FSAVE). The model was taken from
+a reference 68040 emulation, measured with a test program behind the
+FPSP. Not built: dispatch through `tc_TrapCode`, non-maskable traps, the
+`FMOVE.L` result that only the FPSP gives (an out-of-range conversion to
+a long integer stores the saturated value here and, with OPERR enabled,
+takes OPERR at once; behind the FPSP the reference program saw no
+exception and 0 stored), FRESTORE bringing an exception back, BSUN and
+`FTRAPcc` through the step, denormals and packed decimal beyond 1.1, and
 field-exact FSAVE frames: an FSAVE in the handler writes the engine's E1
 or E3 frame. Overflow also sets INEX2, as the engine's arithmetic does;
-the reference did not set it for these cases.
+the reference did not set it for these cases. With only INEX enabled, an
+overflow or underflow on a register is held and taken as INEX at the
+next FP instruction; the reference took it at once, with a format 3
+frame. Not confirmed by the reference: what FRESTORE does with a held
+exception, an exact overflow with only INEX enabled, and INEX on a
+register whose rounded result equals its old value.
 
 A child starts on a fresh engine CPU. Each same-task callback copies the
 outer CPU's architectural FP bank and controls into a CPU reserved for
@@ -499,9 +529,9 @@ inexact register results contribute to `retired` at this exit. A host
 must deliver the event without replaying those instructions.
 
 At this seam the engine posts E3 outcomes in the same `run()` that
-encounters the arithmetic instruction. The frame format and the
-effective address of a move out are those of the 1.2 delivery in
-section 2; deferred delivery is not built. INEX1 participates in selection and
+encounters the arithmetic instruction. The deferred delivery, the
+frame format and the effective address of a move out are those of the
+1.2 delivery in section 2. INEX1 participates in selection and
 accrual. Binary arithmetic and conversions currently generate INEX2.
 A decimal producer and the vector 55 unsupported-data path require
 their own FPSP work. The engine advertises the 68040 FPU profile beside

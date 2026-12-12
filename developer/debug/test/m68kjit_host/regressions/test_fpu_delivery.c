@@ -354,6 +354,403 @@ static void t_fpu_delivery_step(void)
     m_close(&m);
 }
 
+/* ---- an exception of a register destination, held ---------------------- */
+
+static const UWORD dlv_fnop[] = {0xF280, 0x0000};
+
+/* The state of a case of fpu_exception_cases before it runs, enabled. */
+static void dlv_case_image(struct M68KEngFPUState *s, const struct FPUExceptionCase *t, ULONG fpcr)
+{
+    *s = fpu_reset;
+    s->fpcr = fpcr;
+    s->fpsr = t->initial_fpsr;
+    s->fpiar = 0x12345678;
+    s->fp_sign_exp[0] = t->src_se;
+    s->fp_significand[0] = t->src_sig;
+    s->fp_sign_exp[1] = t->dst_se;
+    s->fp_significand[1] = t->dst_sig;
+}
+
+/* What the case leaves with delivery: FPSR as with the enable clear (the
+   condition codes of the default result), FPIAR the instruction, FP1
+   unchanged for SNAN, OPERR and DZ, else the result written. */
+static void dlv_case_held(struct M68KEngFPUState *s, const struct FPUExceptionCase *t)
+{
+    int keep = t->vector == 54 || t->vector == 52 || t->vector == 50;
+
+    dlv_case_image(s, t, t->enables);
+    s->fpsr = t->masked_fpsr;
+    s->fpiar = L_ENTRY;
+    if (!keep)
+    {
+        s->fp_sign_exp[1] = t->masked_se;
+        s->fp_significand[1] = t->masked_sig;
+    }
+}
+
+static void dlv_case_start(struct M *m, const struct FPUExceptionCase *t)
+{
+    struct M68KEngFPUState s;
+
+    dlv_case_image(&s, t, t->enables);
+    CHECK(ops->fpu_set_state(m->c, &s) == M68KENG_OK);
+    set(m->c, R_D(7), 0);
+    set(m->c, R_A(7), L_DATA + 0x400);
+}
+
+/* Runs on from the CPU's PC. */
+static void dlv_continue(struct M *m, ULONG budget, struct DeliveryExit *e)
+{
+    dlv_exit_init(e, sizeof(*e));
+    CHECK(ops->run(m->c, budget, &e->x) == M68KENG_OK);
+}
+
+/* A step of the given words at pc, with the CPU's registers. */
+static void dlv_step_at(struct DeliveryStep *e, struct M68KEngCPU *c, ULONG size, ULONG pc, const UWORD *code)
+{
+    dlv_step_init(e, c, size, 0x0000, code);
+    e->s.pc = pc;
+}
+
+static int dlv_held_exit(const struct DeliveryExit *e, ULONG vector, ULONG pc, ULONG retired)
+{
+    return e->x.reason == M68KENG_STOP_EXCEPTION && e->x.vector == vector && e->x.pc == pc &&
+        e->x.address == pc && e->x.retired == retired && e->x.opcode == 0xF280 &&
+        dlv_exit(e, DLV_FORMAT) == 0 && dlv_exit(e, DLV_EA) == 0;
+}
+
+/* Every register case: the instruction completes, integer code runs on,
+   the next FP instruction takes the exception with a format 0 frame at
+   itself and does not run; after the handler it runs. FSAVE and FRESTORE
+   in between take nothing and clear it. */
+static void t_fpu_delivery_held(void)
+{
+    struct M m;
+
+    if (!dlv_open(&m, DLV_CAPS))
+    {
+        CHECK(0);
+        m_close(&m);
+        return;
+    }
+    for (unsigned i = 0; i < sizeof(fpu_exception_cases) / sizeof(*fpu_exception_cases); i++)
+    {
+        const struct FPUExceptionCase *t = &fpu_exception_cases[i];
+        const UWORD program[] = {t->code[0], t->code[1], 0x7E01, 0xF280, 0x0000}; /* MOVEQ #1,D7; FNOP */
+        const UWORD save[] = {t->code[0], t->code[1], 0xF327, 0xF280, 0x0000};    /* FSAVE -(A7) */
+        const UWORD restore[] = {t->code[0], t->code[1], 0xF35F, 0xF280, 0x0000}; /* FRESTORE (A7)+ */
+        struct DeliveryExit e;
+        struct M68KEngFPUState want;
+        unsigned before = failures;
+
+        if (t->vector == 48)
+            continue;
+        dlv_case_held(&want, t);
+
+        dlv_case_start(&m, t);
+        dlv_run(&m, program, 5, 16, &e, sizeof(e));
+        CHECK(dlv_held_exit(&e, t->vector, L_ENTRY + 6, 2));
+        CHECK(reg(m.c, R_D(7)) == 1 && reg(m.c, M68KENG_REG_PC) == L_ENTRY + 6);
+        expect_fpu(m.c, &want);
+        dlv_continue(&m, 16, &e);
+        CHECK(e.x.reason == M68KENG_STOP_ALINE && e.x.pc == L_ENTRY + 10 && e.x.retired == 1);
+        expect_fpu(m.c, &want);
+
+        dlv_case_start(&m, t);
+        dlv_run(&m, save, 5, 16, &e, sizeof(e));
+        CHECK(e.x.reason == M68KENG_STOP_ALINE && e.x.retired == 3);
+        CHECK(reg(m.c, R_A(7)) == L_DATA + 0x400 - t->frame_size);
+        CHECK(get16(&m, L_DATA + 0x400 - t->frame_size) == (t->frame_size == 100 ? 0x4160u : 0x4130u));
+
+        dlv_case_start(&m, t);
+        put32(&m, L_DATA + 0x400, 0x41000000);
+        dlv_run(&m, restore, 5, 16, &e, sizeof(e));
+        CHECK(e.x.reason == M68KENG_STOP_ALINE && e.x.retired == 3);
+        CHECK(reg(m.c, R_A(7)) == L_DATA + 0x404);
+        expect_fpu(m.c, &want);
+        if (before != failures)
+            printf("  held %s\n", t->name);
+    }
+    m_close(&m);
+}
+
+/* The same through the step of the interface: the instruction completes
+   and holds the exception, the next step takes it with nothing done. A
+   step of interface 1.1 declines before any effect. */
+static void t_fpu_delivery_held_step(void)
+{
+    struct M m;
+
+    if (!dlv_open(&m, DLV_CAPS))
+    {
+        CHECK(0);
+        m_close(&m);
+        return;
+    }
+    for (unsigned i = 0; i < sizeof(fpu_exception_cases) / sizeof(*fpu_exception_cases); i++)
+    {
+        const struct FPUExceptionCase *t = &fpu_exception_cases[i];
+        struct DeliveryStep e;
+        struct M68KEngFPUState want, initial;
+        unsigned before = failures;
+
+        if (t->vector == 48)
+            continue;
+        dlv_case_held(&want, t);
+        dlv_case_image(&initial, t, t->enables);
+
+        dlv_case_start(&m, t);
+        dlv_step_init(&e, m.c, M68KENG_FPU_V1_SIZE_STEP, 0x0000, t->code);
+        CHECK(ops->fpu_step(m.c, &e.s) == M68KENG_ERR_UNSUPPORTED);
+        expect_fpu(m.c, &initial);
+
+        dlv_step_init(&e, m.c, sizeof(e), 0x0000, t->code);
+        CHECK(ops->fpu_step(m.c, &e.s) == M68KENG_OK && e.s.next_pc == L_ENTRY + 4);
+        CHECK(dlv_step(&e, DLV_VECTOR) == 0);
+        expect_fpu(m.c, &want);
+
+        dlv_step_at(&e, m.c, sizeof(e), L_ENTRY + 0x20, dlv_fnop);
+        CHECK(ops->fpu_step(m.c, &e.s) == M68KENG_OK);
+        CHECK(dlv_step(&e, DLV_VECTOR) == t->vector && dlv_step(&e, DLV_STEP_FORMAT) == 0);
+        CHECK(dlv_step(&e, DLV_STACKED) == L_ENTRY + 0x20 && dlv_step(&e, DLV_STEP_EA) == 0);
+        CHECK(e.s.next_pc == 0xA5A5A5A5u && e.s.d[7] == 0 && e.s.a[7] == L_DATA + 0x400);
+        expect_fpu(m.c, &want);
+
+        dlv_step_at(&e, m.c, sizeof(e), L_ENTRY + 0x20, dlv_fnop);
+        CHECK(ops->fpu_step(m.c, &e.s) == M68KENG_OK && dlv_step(&e, DLV_VECTOR) == 0);
+        CHECK(e.s.next_pc == L_ENTRY + 0x24);
+        if (before != failures)
+            printf("  held step %s\n", t->name);
+    }
+    m_close(&m);
+}
+
+/* The held exception belongs to its CPU: it survives the end of a run
+   and the switch between run() and the step either way; another CPU of
+   the domain (a child, a callback) has none of it, and a snapshot import
+   (a callback's start) clears it on the CPU it is imported to. Any FP
+   instruction takes it, a control register move included. */
+static void t_fpu_delivery_held_owner(void)
+{
+    const struct FPUExceptionCase *t = &fpu_exception_cases[3];   /* DZ */
+    const UWORD to_fpcr[] = {0xF200, 0x9000};                      /* FMOVE.L D0,FPCR */
+    struct DeliveryExit e;
+    struct DeliveryStep st;
+    struct M68KEngFPUState s;
+    struct M68KEngCPU *other = NULL;
+    struct M m;
+
+    if (!dlv_open(&m, DLV_CAPS) || t->vector != 50)
+    {
+        CHECK(0);
+        m_close(&m);
+        return;
+    }
+    CHECK(ops->cpu_create(m.d, &m, &other) == M68KENG_OK && other);
+
+    /* raised at the end of a run, taken by the next run */
+    dlv_case_start(&m, t);
+    dlv_run(&m, t->code, 2, 1, &e, sizeof(e));
+    CHECK(e.x.reason == M68KENG_STOP_BUDGET && e.x.retired == 1);
+    if (other)
+    {
+        set(other, M68KENG_REG_SR, 0x2000);
+        set(other, M68KENG_REG_PC, L_ENTRY + 4);
+        dlv_exit_init(&e, sizeof(e));
+        put16(&m, L_ENTRY + 4, 0xF280);
+        put16(&m, L_ENTRY + 6, 0x0000);
+        put16(&m, L_ENTRY + 8, 0xA000);
+        CHECK(ops->invalidate(m.d, L_ENTRY, 10) == M68KENG_OK);
+        CHECK(ops->run(other, 16, &e.x) == M68KENG_OK);
+        CHECK(e.x.reason == M68KENG_STOP_ALINE && e.x.retired == 1);
+    }
+    dlv_continue(&m, 16, &e);
+    CHECK(dlv_held_exit(&e, 50, L_ENTRY + 4, 0));
+
+    /* raised in run(), taken by the step */
+    dlv_case_start(&m, t);
+    dlv_run(&m, t->code, 2, 1, &e, sizeof(e));
+    dlv_step_at(&st, m.c, sizeof(st), L_ENTRY + 0x40, dlv_fnop);
+    CHECK(ops->fpu_step(m.c, &st.s) == M68KENG_OK && dlv_step(&st, DLV_VECTOR) == 50);
+
+    /* raised in the step, taken by run(): a control register move */
+    dlv_case_start(&m, t);
+    dlv_step_init(&st, m.c, sizeof(st), 0x2000, t->code);
+    CHECK(ops->fpu_step(m.c, &st.s) == M68KENG_OK && dlv_step(&st, DLV_VECTOR) == 0);
+    set(m.c, R_D(0), 0);
+    dlv_run(&m, to_fpcr, 2, 16, &e, sizeof(e));
+    CHECK(e.x.reason == M68KENG_STOP_EXCEPTION && e.x.vector == 50 && e.x.pc == L_ENTRY && !e.x.retired);
+    CHECK(dlv_exit(&e, DLV_FORMAT) == 0 && e.x.address == L_ENTRY);
+    dlv_image(&s, 0, 0, 0, 0, 0);
+    CHECK(ops->fpu_get_state(m.c, &s) == M68KENG_OK && s.fpcr == t->enables);
+
+    /* a snapshot import clears it */
+    dlv_case_start(&m, t);
+    dlv_run(&m, t->code, 2, 1, &e, sizeof(e));
+    dlv_image(&s, 0, 0, 0, 0, 0);
+    CHECK(ops->fpu_get_state(m.c, &s) == M68KENG_OK && ops->fpu_set_state(m.c, &s) == M68KENG_OK);
+    dlv_run(&m, dlv_fnop, 2, 16, &e, sizeof(e));
+    CHECK(e.x.reason == M68KENG_STOP_ALINE && e.x.retired == 1);
+
+    if (other)
+        CHECK(ops->cpu_destroy(other) == M68KENG_OK);
+    m_close(&m);
+}
+
+/* run() and the prefetched step both take a held exception at the next
+   FP instruction from its opcode alone: the instruction does not run,
+   so a command word the engine may not fetch (in a READ_HOST range or
+   past the end of memory at mem_size - 2) does not stop it, and nothing
+   more is retired. */
+static void t_fpu_delivery_held_unfetched(void)
+{
+    const struct FPUExceptionCase *t = &fpu_exception_cases[3];   /* DZ */
+    const ULONG end = MIB - 2;
+    struct DeliveryExit e;
+    struct DeliveryStep st;
+    struct M m;
+
+    if (!dlv_open(&m, DLV_CAPS) || t->vector != 50)
+    {
+        CHECK(0);
+        m_close(&m);
+        return;
+    }
+    dlv_case_start(&m, t);
+    dlv_run(&m, t->code, 2, 1, &e, sizeof(e));
+    CHECK(e.x.reason == M68KENG_STOP_BUDGET && e.x.retired == 1);
+    put16(&m, L_ENTRY + 4, 0xF280);
+    put16(&m, L_ENTRY + 6, 0x0000);
+    CHECK(ops->invalidate(m.d, L_ENTRY, 8) == M68KENG_OK);
+    add_range(&m.h, L_ENTRY + 6, L_ENTRY + 8, M68KENG_RANGE_READ_HOST);
+    m.h.map.generation++;
+    dlv_continue(&m, 16, &e);
+    CHECK(dlv_held_exit(&e, 50, L_ENTRY + 4, 0));
+    CHECK(reg(m.c, M68KENG_REG_PC) == L_ENTRY + 4);
+
+    /* Opcode at the last two bytes of memory (mem_size - 2): the step
+       takes a held exception with a 1.2 record, declines without one,
+       declines a 1.1 record without dropping the held exception, and
+       run() takes it from the same boundary. */
+    put16(&m, end, 0xF280);
+    CHECK(ops->invalidate(m.d, end, 2) == M68KENG_OK);
+
+    dlv_case_start(&m, t);
+    dlv_run(&m, t->code, 2, 1, &e, sizeof(e));
+    CHECK(e.x.reason == M68KENG_STOP_BUDGET && e.x.retired == 1);
+    dlv_step_at(&st, m.c, sizeof(st), end, dlv_fnop);
+    CHECK(ops->fpu_step(m.c, &st.s) == M68KENG_OK);
+    CHECK(dlv_step(&st, DLV_VECTOR) == 50 && dlv_step(&st, DLV_STEP_FORMAT) == 0);
+    CHECK(dlv_step(&st, DLV_STACKED) == end && dlv_step(&st, DLV_STEP_EA) == 0);
+    CHECK(st.s.next_pc == 0xA5A5A5A5u);
+
+    /* With nothing held, the step still requires room for the extension word. */
+    dlv_step_at(&st, m.c, sizeof(st), end, dlv_fnop);
+    CHECK(ops->fpu_step(m.c, &st.s) == M68KENG_ERR_UNSUPPORTED);
+
+    /* A 1.1 step at mem_size - 2 still declines and leaves the held exception
+       for run() at the same boundary. */
+    dlv_case_start(&m, t);
+    dlv_run(&m, t->code, 2, 1, &e, sizeof(e));
+    CHECK(e.x.reason == M68KENG_STOP_BUDGET && e.x.retired == 1);
+    dlv_step_at(&st, m.c, M68KENG_FPU_V1_SIZE_STEP, end, dlv_fnop);
+    CHECK(ops->fpu_step(m.c, &st.s) == M68KENG_ERR_UNSUPPORTED);
+    set(m.c, M68KENG_REG_PC, end);
+    dlv_continue(&m, 16, &e);
+    CHECK(dlv_held_exit(&e, 50, end, 0));
+    CHECK(reg(m.c, M68KENG_REG_PC) == end);
+    m_close(&m);
+}
+
+/* A short exit leaves a held exception for a full exit at the same PC. */
+static void t_fpu_delivery_held_short_exit(void)
+{
+    const struct FPUExceptionCase *t = &fpu_exception_cases[3];   /* DZ */
+    const UWORD program[] = {t->code[0], t->code[1], 0xF280, 0x0000}; /* FNOP follows */
+    struct DeliveryExit e;
+    struct M m;
+
+    if (!dlv_open(&m, DLV_CAPS) || t->vector != 50)
+    {
+        CHECK(0);
+        m_close(&m);
+        return;
+    }
+    dlv_case_start(&m, t);
+    dlv_run(&m, program, 4, 1, &e, sizeof(e));
+    CHECK(e.x.reason == M68KENG_STOP_BUDGET && e.x.retired == 1);
+
+    dlv_exit_init(&e, M68KENG_V1_SIZE_EXIT);
+    CHECK(ops->run(m.c, 16, &e.x) == M68KENG_OK);
+    CHECK(e.x.reason == M68KENG_STOP_EXCEPTION && e.x.vector == 11 && e.x.retired == 0);
+    CHECK(e.x.pc == L_ENTRY + 4 && reg(m.c, M68KENG_REG_PC) == L_ENTRY + 4);
+
+    dlv_continue(&m, 16, &e);
+    CHECK(dlv_held_exit(&e, 50, L_ENTRY + 4, 0));
+    CHECK(reg(m.c, M68KENG_REG_PC) == L_ENTRY + 4);
+    m_close(&m);
+}
+
+/* Taking a held exception clears it (a plain RTE does not trap again),
+   while the exceptional FSAVE frame remains until the next FSAVE,
+   FRESTORE, fpu_set_state or another enabled exception. */
+static void t_fpu_delivery_rte_fsave(void)
+{
+    const unsigned indices[] = {3, 4};   /* DZ (E1, 52B) and OVFL (E3, 100B) */
+    struct M m;
+
+    if (!dlv_open(&m, DLV_CAPS))
+    {
+        CHECK(0);
+        m_close(&m);
+        return;
+    }
+    for (unsigned k = 0; k < sizeof(indices) / sizeof(*indices); k++)
+    {
+        const struct FPUExceptionCase *t = &fpu_exception_cases[indices[k]];
+        /* raising op; FADD.X FP2,FP3 (clean); FNOP; FSAVE -(A7); FSAVE -(A7) */
+        const UWORD program[] = {
+            t->code[0], t->code[1],
+            0xF200, 0x09A2,
+            0xF280, 0x0000,
+            0xF327,
+            0xF327,
+        };
+        struct DeliveryExit e;
+        struct M68KEngFPUState st = {0};
+        ULONG sp0 = L_DATA + 0x400;
+
+        dlv_case_start(&m, t);
+        st.size_of = sizeof(st);
+        CHECK(ops->fpu_get_state(m.c, &st) == M68KENG_OK);
+        st.fp_sign_exp[2] = 0x4000;
+        st.fp_significand[2] = DLV_ONE;                          /* 2.0 */
+        st.fp_sign_exp[3] = 0x4000;
+        st.fp_significand[3] = UINT64_C(0xC000000000000000);     /* 3.0 */
+        CHECK(ops->fpu_set_state(m.c, &st) == M68KENG_OK);
+
+        /* Run until FADD takes the held exception (format 0, PC = FADD). */
+        dlv_run(&m, program, 8, 16, &e, sizeof(e));
+        CHECK(e.x.reason == M68KENG_STOP_EXCEPTION && e.x.vector == t->vector &&
+              e.x.pc == L_ENTRY + 4 && e.x.address == L_ENTRY + 4 && e.x.retired == 1 &&
+              e.x.opcode == 0xF200 && dlv_exit(&e, DLV_FORMAT) == 0 && dlv_exit(&e, DLV_EA) == 0);
+        CHECK(reg(m.c, M68KENG_REG_PC) == L_ENTRY + 4);
+
+        /* Handler returns by plain RTE without FSAVE: continue at FADD.
+           Clean FP instructions run with no second trap, then the first
+           FSAVE writes the exceptional frame and the second writes idle. */
+        dlv_continue(&m, 16, &e);
+        CHECK(e.x.reason == M68KENG_STOP_ALINE && e.x.pc == L_ENTRY + 16 && e.x.retired == 4);
+        CHECK(ops->fpu_get_state(m.c, &st) == M68KENG_OK);
+        CHECK(st.fp_sign_exp[3] == 0x4001 &&
+              st.fp_significand[3] == UINT64_C(0xA000000000000000));
+        CHECK(reg(m.c, R_A(7)) == sp0 - t->frame_size - 4);
+        CHECK(get16(&m, sp0 - t->frame_size) == (t->frame_size == 100 ? 0x4160u : 0x4130u));
+        CHECK(get32(&m, sp0 - t->frame_size - 4) == 0x41000000u);
+    }
+    m_close(&m);
+}
+
 /* A host of this header whose domain asks for the FPU profile but not
    for the delivery, with exits and steps of the 1.2 size: the enabled
    exception of a move out and of an FP register destination is declined

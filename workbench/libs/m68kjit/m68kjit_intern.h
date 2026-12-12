@@ -57,7 +57,8 @@ struct M68KEngDomain
        instruction before any effect, as the prefetched step does. */
     int fpu_traps;
     /* M68KENG_CAP_FPU_EXC: an enabled exception of a move out is reported
-       after its store, in run() and in the step. */
+       after its store, in run() and in the step; one of a register
+       destination is held and reported at the next FP instruction. */
     int fpu_exc;
     struct M68KJitCounters counters;
     struct HJBackend *code;
@@ -81,6 +82,10 @@ struct M68KEngCPU
        FRESTORE of a null frame. Any other FP instruction, or a snapshot
        import, sets it. FSAVE then writes an idle frame, not a null one. */
     int fpu_live;
+    /* The vector of an enabled exception of a register destination, held
+       for the next FP instruction other than FSAVE and FRESTORE; 0 for
+       none. FSAVE, FRESTORE and a snapshot import clear it. */
+    unsigned fpu_pending;
 };
 
 /* The reset image of the 68040 FPU: FP0 through FP7 quiet NaNs with all

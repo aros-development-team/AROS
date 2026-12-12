@@ -344,6 +344,9 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   A program whose supervisor stack overlaps its vector table is not
   supported: the temporary 8-byte frame can overwrite the Line-F or
   format error vector before the interpreter reads it.
+  A held exception stays in the engine CPU of the task, so it survives
+  slices, interrupts, the change between slice and step, and nested
+  callbacks; a callback and a child start with none.
 - **Memory**: the engine reads and writes the containment buffer itself except
   in the ranges of its map, where it calls `M68KEmu_EngineRead()` and
   `M68KEmu_EngineWrite()`, which call `read8/read16/write8/write16` of that CPU:
@@ -1879,7 +1882,7 @@ Further limitations visible in the code:
   called, there are no non-maskable traps, an out-of-range `FMOVE.L`
   stores the saturated value and, with OPERR enabled, takes OPERR at
   once, where behind the FPSP the reference program saw no exception
-  and 0 stored, an FSAVE in the handler writes the engine's E1 or E3
-  frame, overflow also sets INEX2, a trace pending at the trapping
-  instruction is lost, and an odd PC in a format 3 frame stops the
-  program (`ENGINE.md`, sections 2 and 10).
+  and 0 stored, FRESTORE never brings an exception back, an FSAVE in the
+  handler writes the engine's E1 or E3 frame, overflow also sets INEX2, a
+  trace pending at the trapping instruction is lost, and an odd PC in a
+  format 3 frame stops the program (`ENGINE.md`, sections 2 and 10).

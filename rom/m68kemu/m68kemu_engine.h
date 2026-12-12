@@ -204,7 +204,8 @@ struct M68KEngFPUStep
     ULONG next_pc;            /* even continuation PC, written only on completion */
     /* Since 1.2, with M68KENG_CAP_FPU_EXC: an OK step with vector != 0
        took that exception. Format 3: the instruction completed, d and a
-       hold its updates and ea is the address written (0 for Dn).
+       hold its updates and ea is the address written (0 for Dn). Format
+       0: an exception held from an earlier instruction, nothing done.
        stacked_pc is the PC of the frame. */
     ULONG vector;
     ULONG format;

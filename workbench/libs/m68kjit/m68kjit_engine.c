@@ -324,6 +324,7 @@ static LONG mj_fpu_set_state(struct M68KEngCPU *c, const struct M68KEngFPUState 
     memcpy((UBYTE *)&c->fpu + from, (const UBYTE *)state + from,
            M68KENG_FPU_V1_SIZE_STATE - from);
     c->fpu_frame_size = 0;
+    c->fpu_pending = 0;
     /* An imported state is live FP state: a later FSAVE writes an idle
        frame, so the guest's save and restore keep it. */
     c->fpu_live = 1;
@@ -385,6 +386,11 @@ static LONG mj_fpu_step(struct M68KEngCPU *c, struct M68KEngFPUStep *step)
     if (!dom->fpu_enabled || !mj_fpu_candidate(step->opcode))
         return M68KENG_ERR_UNSUPPORTED;
     need = mj_fpu_step_bytes(step->opcode);
+    /* A deliverable held exception needs only the opcode. Frame
+       instructions still need room for their effective address words. */
+    if (!mj_fpu_frame(step->opcode) && c->fpu_pending && dom->fpu_exc &&
+        step->size_of >= M68KENG_FPU_V12_SIZE_STEP)
+        need = 2;
     if (dom->size < need || step->pc > dom->size - need)
         return M68KENG_ERR_UNSUPPORTED;
     err = mj_prepare_map(dom);

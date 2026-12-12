@@ -2438,6 +2438,9 @@ static LONG fpu_frame_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step
         step->a[reg] = addr;
     else if (ea.mode == EA_POST)
         step->a[reg] = addr + size;
+    /* Neither takes a held exception. FSAVE saves its frame and clears
+       it; FRESTORE never brings one back. */
+    owner->fpu_pending = 0;
     step->next_pc = d.at;
     return M68KENG_OK;
 }
@@ -2492,7 +2495,8 @@ struct MJFPUTrap
     uint32_t ea;        /* format 3: the address written, 0 for Dn */
     int completed;
     int arithmetic;     /* host tests: enabled vectors 49 to 54 reported at once */
-    int deliver;        /* M68KENG_CAP_FPU_EXC: move outs reported after the store */
+    int deliver;        /* M68KENG_CAP_FPU_EXC: move outs reported after the
+                           store, register destinations held */
     int prefetched;     /* the step of the interface, not run() */
 };
 
@@ -2689,6 +2693,23 @@ static LONG fpu_cond_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step,
 
 static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, struct MJFPUTrap *trap);
 
+/* An exception held from an earlier instruction, taken at the FP
+   instruction at pc other than FSAVE and FRESTORE, with a format 0 frame
+   for it; it does not run, so nothing of it but its opcode is needed.
+   Only for a host that asked for delivery. */
+static int mj_fpu_take_held(struct M68KEngCPU *owner, struct MJFPUTrap *trap, uint32_t pc)
+{
+    if (!owner->fpu_pending || !trap || !trap->deliver)
+        return 0;
+    trap->vector = owner->fpu_pending;
+    trap->format = 0;
+    trap->ea = 0;
+    trap->stacked_pc = pc;
+    trap->completed = 0;
+    owner->fpu_pending = 0;
+    return 1;
+}
+
 /* Both callers supply the opcode and its command or displacement word.
    Frames have an opcode followed immediately by any EA words. Only the
    external step has already fetched the first of those words. */
@@ -2698,6 +2719,8 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, struc
 
     if (mj_fpu_frame(step->opcode))
         return fpu_frame_step(owner, step, !fpu_run_route(trap));
+    if (owner->fpu_pending)
+        return mj_fpu_take_held(owner, trap, step->pc) ? MJ_FPU_EXCEPTION : M68KENG_ERR_UNSUPPORTED;
     /* An instruction that completed or took its FP exception leaves the
        FPU out of its reset state. A decline has had no effect. */
     result = fpu_execute(owner, step, trap);
@@ -2731,11 +2754,13 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
     uint32_t addr = 0, cc = 0, written = 0;
     ULONG *writeback = NULL;
     const LONG fpsp_decline = fpu_run_route(trap) ? MJ_FPU_FPSP : M68KENG_ERR_UNSUPPORTED;
-    /* An enabled exception is reported, not declined: of a register
-       destination only for the host tests, of a move out also with
-       delivery. */
+    /* The test seam reports exceptions immediately. With delivery,
+       only a move out reports its exception immediately. */
     const int report = fpu_run_route(trap) && trap->arithmetic;
     const int report_out = report || (trap && trap->deliver);
+    /* With delivery, an enabled exception of a register destination is
+       held for the next FP instruction instead. */
+    const int hold = !report && trap && trap->deliver;
     int fpsp = 0, completed = 1;
     int control = kind == FP_CONTROL_LOAD || kind == FP_CONTROL_STORE;
     int out = kind == FP_STORE || kind == FP_CONTROL_STORE;
@@ -2910,7 +2935,7 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
         }
         else if (ea.mode != EA_IMM)
         {
-            int guarded = !report && kind == FP_LOAD && (fpu->fpcr & possible);
+            int guarded = !report && !hold && kind == FP_LOAD && (fpu->fpcr & possible);
 
             /* The prefetched route may have to decline after looking at
                the operand. Only a run() that reports arithmetic traps
@@ -3008,16 +3033,39 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
                                 &status, &intermediate);
             }
             exception = fpu_enabled_exception(status, fpu->fpcr);
-            if (exception && !report)
+            if (exception && !report && !hold)
                 return M68KENG_ERR_UNSUPPORTED;
-            /* A trapped register operation writes a result only when
-               rounding completed and inexact was selected. */
-            completed = !exception || (exception & (FP_INEX1 | FP_INEX2));
-            if (completed && (movecr || (operation != FP_CMP && operation != FP_TST)))
+            if (hold)
             {
-                fpu->fp_significand[fp] = value.sig;
-                fpu->fp_sign_exp[fp] = value.se;
-                cc = fpu_cc(value);
+                /* As behind the FPSP: SNAN, OPERR and DZ leave the
+                   destination, OVFL and UNFL write the default result,
+                   INEX the rounded one; the condition codes are those
+                   of that result either way. */
+                int keep = (exception & (FP_SNAN | FP_OPERR | FP_DZ)) != 0;
+
+                if (movecr || (operation != FP_CMP && operation != FP_TST))
+                {
+                    cc = fpu_cc(value);
+                    if (!keep)
+                    {
+                        fpu->fp_significand[fp] = value.sig;
+                        fpu->fp_sign_exp[fp] = value.se;
+                    }
+                }
+            }
+            else
+            {
+                /* The fpu_traps test seam (without delivery) stops before
+                   the FPSP runs: a trapped register operation writes a
+                   result only when rounding completed and inexact was
+                   selected. */
+                completed = !exception || (exception & (FP_INEX1 | FP_INEX2));
+                if (completed && (movecr || (operation != FP_CMP && operation != FP_TST)))
+                {
+                    fpu->fp_significand[fp] = value.sig;
+                    fpu->fp_sign_exp[fp] = value.se;
+                    cc = fpu_cc(value);
+                }
             }
         }
         fpu_update_status(fpu, cc, out || !completed, status, step->pc);
@@ -3030,15 +3078,17 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
 
         if (trap->format == 3)
             trap->ea = written;
-        return raised;
+        if (!hold || out)
+            return raised;
+        /* the instruction completed; its frame waits for FSAVE */
+        owner->fpu_pending = trap->vector;
     }
     step->next_pc = d.at;
     return M68KENG_OK;
 }
 
-/* The step of the interface. With delivery and a step of ABI 1.2 an
-   enabled exception of a move out completes the instruction and is
-   reported in the step, which the host turns into the exception. */
+/* A step with delivery reports a move-out exception after the store or
+   a held exception before executing the instruction. */
 LONG mj_tr_fpu_step_prefetched(struct M68KEngCPU *owner, struct M68KEngFPUStep *step)
 {
     struct MJFPUTrap trap = {0};
@@ -3192,15 +3242,22 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x, in
 
             trap.arithmetic = dom->fpu_traps;
             trap.deliver = deliver;
-            if (!frame && !mj_fetchable(dom, pc + 2))
+            /* a held exception first, as the step takes it: the
+               instruction does not run, so its command word is not read */
+            if (!frame && mj_fpu_take_held(owner, &trap, pc))
+                result = MJ_FPU_EXCEPTION;
+            else
             {
-                mj_exit(x, M68KENG_STOP_UNSUPPORTED, pc, retired);
-                x->opcode = opcode;
-                return;
+                if (!frame && !mj_fetchable(dom, pc + 2))
+                {
+                    mj_exit(x, M68KENG_STOP_UNSUPPORTED, pc, retired);
+                    x->opcode = opcode;
+                    return;
+                }
+                if (!frame)
+                    extension = (UWORD)mj_opcode(dom, pc + 2);
+                result = mj_fpu_from_block(owner, pc, (UWORD)opcode, extension, &trap);
             }
-            if (!frame)
-                extension = (UWORD)mj_opcode(dom, pc + 2);
-            result = mj_fpu_from_block(owner, pc, (UWORD)opcode, extension, &trap);
             if (result == M68KENG_OK)
             {
                 if (++retired >= budget)

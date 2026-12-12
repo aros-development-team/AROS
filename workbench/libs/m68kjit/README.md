@@ -65,9 +65,10 @@ interrupts of its own. A domain created with the FPU profile also executes
 the MC68040 FPU instructions in software (`rom/m68kemu/ENGINE.md`,
 section 2), outside translated blocks.
 A move out with 1.2 delivery and a full output record reports an enabled
-arithmetic FP exception after the store. The engine declines other enabled
-arithmetic exceptions and move outs without delivery or a full record
-before effects.
+arithmetic FP exception after the store. Other enabled arithmetic exceptions
+are held until the next FP instruction other than FSAVE or FRESTORE.
+Without delivery or with a short record, the engine declines the trapping
+instruction before effects.
 BSUN and a taken FTRAPcc end the run for the host. A domain without the
 profile stops at every FPU instruction with the LC040 Line-F exception. An instruction outside what it translates
 ends the run before anything of it is done, and the host executes it.
