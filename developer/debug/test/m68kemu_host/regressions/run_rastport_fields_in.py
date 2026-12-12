@@ -38,7 +38,7 @@ def prepare(source, output):
     native = source / 'compiler/include'
     for path, names in (
         (native / 'utility/tagitem.h', r'TAG_(DONE|IGNORE|MORE|USER)'),
-        (native / 'intuition/screens.h', r'SA_\w+'),
+        (native / 'intuition/screens.h', r'SA_\w+|CUSTOMBITMAP'),
         (native / 'graphics/gfx.h', r'BMA_DEPTH'),
         (native / 'graphics/modeid.h', r'INVALID_ID'),
         (native / 'graphics/text.h', r'FS_NORMAL|FP[BF]_(ROMFONT|DESIGNED)'),

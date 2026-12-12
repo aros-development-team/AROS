@@ -89,6 +89,7 @@ struct M68KEmuContext
     BOOL trace_calls;
     ULONG plane_base, plane_size, plane_bpr, plane_rows, plane_depth;
     struct Screen *plane_screen;
+    ULONG cbm_bpr, cbm_depth;
 };
 
 struct FakeCPU { ULONG a[8], d[8]; };
@@ -240,6 +241,14 @@ static struct Screen *OpenScreenTags(void *ns, ...)
 {
     (void)ns;
     return &screen;
+}
+
+/* screens on the program's own BitMap are not under test here */
+static BOOL screen_bitmap_in(struct M68KEmuContext *ctx, ULONG ms, struct Screen *scr,
+                             ULONG mbm, WORD req_w, WORD req_h)
+{
+    (void)ctx; (void)ms; (void)scr; (void)mbm; (void)req_w; (void)req_h;
+    return FALSE;
 }
 
 #include "thunks.inc"
