@@ -71,11 +71,15 @@ ULONG bmem, amem;
 #endif
 
 #ifdef __AROS__
+/*** Report whether Workbench, icon.library and the AppIcon message port
+ * are available. Does not create or display an AppIcon. ***/
 BOOL iconify_available(void)
 {
 	return WorkbenchBase && IconBase && appiconport;
 }
 
+/*** Unregister the AppIcon and free its DiskObject and label, if present.
+ * Reset the associated pointers so repeated cleanup is safe. ***/
 static void remove_appicon(void)
 {
 	if(appicon) RemoveAppIcon(appicon), appicon = NULL;
@@ -83,18 +87,24 @@ static void remove_appicon(void)
 	if(appiconlabel) FreeVec(appiconlabel), appiconlabel = NULL;
 }
 
+/*** Create the AppIcon message port only when Workbench and icon.library
+ * are open; publish its signal bit to the editor event loop. ***/
 static void init_iconify(void)
 {
 	if(WorkbenchBase && IconBase && (appiconport = CreateMsgPort()))
 		sigappicon = 1L << appiconport->mp_SigBit;
 }
 
+/*** Remove any installed AppIcon and clear the iconified state.
+ * The shared message port remains open until close_iconify(). ***/
 void reset_iconify(void)
 {
 	remove_appicon();
 	iconified = FALSE;
 }
 
+/*** Release the AppIcon, reply to pending AppMessages and delete the
+ * AppIcon message port during editor shutdown. ***/
 static void close_iconify(void)
 {
 	struct AppMessage *appmsg;
@@ -110,6 +120,9 @@ static void close_iconify(void)
 	}
 }
 
+/*** Install a Workbench AppIcon, then hide the editor window.
+ * If an icon, label allocation, registration or HideWindow() fails,
+ * retain the visible window and release any temporary resources. ***/
 static void iconify_window(void)
 {
 	struct DiskObject *dobj;
@@ -150,6 +163,8 @@ static void iconify_window(void)
 	iconified = TRUE;
 }
 
+/*** Restore an iconified window when possible, remove the AppIcon and
+ * bring the editor window and its screen to the front. ***/
 void show_main_window(void)
 {
 	if(!Wnd) return;
@@ -163,6 +178,8 @@ void show_main_window(void)
 	ActivateWindow(Wnd);
 }
 
+/*** Reply to queued Workbench AppMessages. Restore the editor only
+ * for an argument-free AppIcon activation while iconified. ***/
 static void handle_appicon(void)
 {
 	struct AppMessage *appmsg;
