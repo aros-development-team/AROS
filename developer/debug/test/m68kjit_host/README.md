@@ -102,6 +102,8 @@ The private seam makes `run()` report the arithmetic exceptions with
 their internal frames. A domain with the FPU alone, as the profile gives
 it, declines those instructions before any effect and still reports BSUN
 and a taken `FTRAPcc`; the `fpu-profile-declines` group checks that.
+The `fpu-delivery-*` groups check 1.2 negotiation, move outs through
+`run()` and `fpu_step()`, and fallback with old or short records.
 
 ## What is checked
 

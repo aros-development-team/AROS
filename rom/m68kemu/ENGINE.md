@@ -4,7 +4,7 @@ Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
 # m68kemu.library: the interface of an optional execution engine, version 1
 
-Version 1.1 of the interface, with 1.0 as the base compatibility floor.
+Version 1.2 of the interface, with 1.0 as the base compatibility floor.
 The host side is in this directory
 (`m68kemu_engine.c` and the slice in `m68kemu_moira.cpp`); section 10 here
 and `INTERNALS.md` describe it.
@@ -104,13 +104,14 @@ MC68040 FPU. The two `M68KENG_V11_SIZE_*` prefixes end at these fields.
   matches the nonzero offered profile (`ERR_CAPS`). It checks required
   capabilities before creating any domain.
 
-The current engine offers `BASE | FPU` with the 68040 profile and makes
-a domain requested with `FPU` execute the FPU instructions; a domain
+The current engine offers `BASE | FPU | FPU_EXC` with the 68040 profile.
+A domain requested with `FPU` executes the FPU instructions. A domain
 requested with `BASE` alone keeps the LC040 Line-F stop. The current
 host requests `BASE | FPU` with the 68040 profile when the engine offers
 it with `fpu_get_state`, `fpu_set_state` and `fpu_step`, and base
 execution otherwise. FPU execution and FPU exit records require
-a negotiated profile. The map, exit and stats records use the 1.0 sizes.
+a negotiated profile. The map and stats use the 1.0 sizes. The exit
+accepts the 1.0 prefix and has a 1.2 tail for frame information.
 
 ### ABI 1.1 FPU snapshots
 
@@ -172,8 +173,12 @@ including delivery through the active guest vector. Other errors
 terminate the run. The operation checks the record size, domain busy
 state and current memory map. The run counter and retired total from
 `get_stats` cover `run()`; the host accounts for interpreter dispatch
-separately. The step has no exception result: it declines enabled FP
-exceptions, taken `FTRAPcc`, and branches to an odd PC before effects.
+separately. Without the 1.2 delivery below, the step has no exception
+result: it declines enabled FP exceptions, taken `FTRAPcc`, and branches
+to an odd PC before effects. With it, the step reports the enabled
+arithmetic exceptions (vectors 49 to 54) of a move out and still declines
+the other enabled FP exceptions, a taken `FTRAPcc` and a branch to an
+odd PC.
 A load that could raise an enabled exception on this path requires a
 direct RAM operand and an EA without a memory-indirect read.
 
@@ -251,6 +256,59 @@ and `FREM` still decline. The experimental run path reports
 prefetched step returns `ERR_UNSUPPORTED` before effects. Delivery to
 the FPSP requires the format-2 CPU frame and the unimplemented FPU
 save frame.
+
+### ABI 1.2 FPU exception delivery
+
+Minor `M68KENG_ABI_MINOR_FPU_EXC` (2) adds the capability
+`M68KENG_CAP_FPU_EXC` and two tails: `format` and `ea` after `text` in
+`M68KEngExit` (prefix `M68KENG_V12_SIZE_EXIT`), and `vector`, `format`,
+`stacked_pc` and `ea` after `next_pc` in `M68KEngFPUStep` (prefix
+`M68KENG_FPU_V12_SIZE_STEP`).
+
+- A host that takes the enabled arithmetic exceptions (vectors 49 to 54)
+  checks the engine minor and `M68KENG_CAP_FPU_EXC`, requests
+  `BASE | FPU | FPU_EXC`, and passes exits and steps of the 1.2 size.
+  For a request containing `FPU_EXC` the engine answers `ERR_VERSION` to
+  a host minor below 2 and `ERR_CAPS` without `FPU`.
+- A domain without the bit keeps the 1.1 behaviour: such an instruction
+  is declined before any effect. A `run()` exit shorter than the 1.2
+  prefix is handled the same way. A step shorter than the 1.2 prefix is
+  handled the same way. The engine writes each tail only when its
+  structure's `size_of` covers the full tail. A successful step with a
+  full tail and no report clears `vector`, `format`, `stacked_pc` and `ea`.
+
+With the bit, the engine follows a 68040 whose FPSP completes the
+instruction and enters the program's handler with the hardware frame:
+
+- An exception whose enable bit in FPCR is clear never traps. Nothing
+  traps without an enable bit.
+- A move out (FMOVE from FPn to memory or Dn) traps at once. The store is
+  done, FPSR is updated and FPIAR holds the instruction. `run()` reports
+  `STOP_EXCEPTION` with `pc` and `opcode` at the instruction, `retired`
+  counting it, `address` the next instruction, `format` 3 and `ea` the
+  address written (0 for Dn). The step answers `OK` with `d` and `a`
+  committed, `next_pc` and `stacked_pc` the next instruction, the
+  vector, `format` 3 and `ea`.
+- Any other operation (an FP register destination, FCMP, FTST) that
+  raises an enabled arithmetic exception is still declined before any
+  effect, as without the bit. The tails also define `format` 0, for an
+  exception taken at a later instruction than the one that raised it;
+  this engine does not report it yet.
+- One vector per instruction, the highest priority in the table of
+  section 6.
+
+The engine models a 68040 behind the FPSP; the 6888x coprocessors differ
+(control register moves do not report a pending exception there). The
+model was taken from a reference 68040 emulation, measured with a test
+program behind the FPSP. Not built: dispatch through `tc_TrapCode`,
+non-maskable traps, the `FMOVE.L` result that only the FPSP gives (an
+out-of-range conversion to a long integer stores the saturated value
+here and, with OPERR enabled, takes OPERR at once; behind the FPSP the
+reference program saw no exception and 0 stored), BSUN and `FTRAPcc`
+through the step, denormals and packed decimal beyond 1.1, and
+field-exact FSAVE frames: an FSAVE in the handler writes the engine's E1
+or E3 frame. Overflow also sets INEX2, as the engine's arithmetic does;
+the reference did not set it for these cases.
 
 A child starts on a fresh engine CPU. Each same-task callback copies the
 outer CPU's architectural FP bank and controls into a CPU reserved for
@@ -398,12 +456,15 @@ including any optional operand. The host uses it as the saved next PC and
 uses `pc` as the instruction address in a format 2 frame. `retired`
 excludes the trapping instruction. The engine may have set masked BSUN
 status in FPSR. The host owns delivery of the CPU exception frame.
+A full 1.2 exit reports `format = 2` for a taken `FTRAPcc` and `format = 0`
+for BSUN, with `ea = 0` for both, even with the FPU profile alone.
 
-An instruction that raises an enabled arithmetic FP exception (vectors
-49 to 54) is declined by `run()` before any effect, as by the prefetched
-step: `STOP_EXCEPTION` with vector 11, nothing retired, no host access
-made for its operand. The host cannot deliver these yet (see below). The
-experimental exit described in the rest of this section is reached only
+Without the 1.2 delivery of section 2, an instruction that raises an
+enabled arithmetic FP exception (vectors 49 to 54) is declined by `run()`
+before any effect, as by the prefetched step: `STOP_EXCEPTION` with
+vector 11, nothing retired, no host access made for its operand. With
+it, `run()` reports these exceptions as section 2 describes. The
+immediate exit described in the rest of this section is reached only
 through the host test seam of the engine. There, enabled FP exceptions in
 `run()` also report `STOP_EXCEPTION`. The engine reports the
 highest-priority bit set in both the current exception and enable bytes.
@@ -435,10 +496,10 @@ may write unspecified bits. Only completed conversion stores and
 inexact register results contribute to `retired` at this exit. A host
 must deliver the event without replaying those instructions.
 
-The engine posts E3 outcomes in the same `run()` that encounters the
-arithmetic instruction. Native deferred delivery, CPU stack format
-selection, effective-address metadata for move-out frames and RTE
-remain host integration work. INEX1 participates in selection and
+At this seam the engine posts E3 outcomes in the same `run()` that
+encounters the arithmetic instruction. The frame format and the
+effective address of a move out are those of the 1.2 delivery in
+section 2; deferred delivery is not built. INEX1 participates in selection and
 accrual. Binary arithmetic and conversions currently generate INEX2.
 A decimal producer and the vector 55 unsupported-data path require
 their own FPSP work. The engine advertises the 68040 FPU profile beside

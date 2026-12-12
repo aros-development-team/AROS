@@ -2,7 +2,7 @@
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
     m68kemu.library - the interface between the library (the host) and an
-    optional 68k execution engine, version 1.1.
+    optional 68k execution engine, version 1.2.
 
     An engine is a separate library. The specification is ENGINE.md beside
     this file; where a comment here is shorter, the specification governs.
@@ -19,7 +19,8 @@
 #define M68KENG_ABI_MAJOR       1  /* a different major is incompatible */
 #define M68KENG_ABI_MINOR_BASE  0  /* floor for the base profile */
 #define M68KENG_ABI_MINOR_FPU   1  /* first minor with FPU profile fields */
-#define M68KENG_ABI_MINOR       M68KENG_ABI_MINOR_FPU
+#define M68KENG_ABI_MINOR_FPU_EXC 2  /* first minor with FPU exception delivery */
+#define M68KENG_ABI_MINOR       M68KENG_ABI_MINOR_FPU_EXC
 
 /* An engine library has this function, the first after the standard
    vectors (LVO -30), declared by its .conf as
@@ -55,6 +56,7 @@ typedef char M68KENG_UWORD_must_be_16_bits[(sizeof(UWORD) == 2) ? 1 : -1];
 #define M68KENG_CAP_FPU    0x00000010UL  /* negotiated FPU profile, see ENGINE.md */
 #define M68KENG_CAP_MMU    0x00000020UL
 #define M68KENG_CAP_SMP    0x00000040UL  /* qualified on several cores */
+#define M68KENG_CAP_FPU_EXC 0x00000080UL /* since 1.2, with FPU: enabled vectors 49 to 54 reported */
 
 #define M68KENG_FPU_PROFILE_NONE   0UL
 #define M68KENG_FPU_PROFILE_68040  1UL  /* integrated MC68040 FPU */
@@ -147,6 +149,8 @@ struct M68KEngExit
     ULONG vector;             /* EXCEPTION: 68k vector number */
     ULONG address;            /* PC_OUTSIDE: failed fetch; FP traps: stacked PC */
     char  text[M68KENG_TEXT_SIZE];   /* NUL-terminated ASCII, "" if none */
+    ULONG format;             /* since 1.2, FP traps: frame format 0, 2 or 3 */
+    ULONG ea;                 /* since 1.2, format 3: the address written, 0 for Dn */
 };
 
 /* ---- counters, for evidence of what the engine did ------------------------ */
@@ -198,6 +202,14 @@ struct M68KEngFPUStep
     UWORD opcode;
     UWORD extension;
     ULONG next_pc;            /* even continuation PC, written only on completion */
+    /* Since 1.2, with M68KENG_CAP_FPU_EXC: an OK step with vector != 0
+       took that exception. Format 3: the instruction completed, d and a
+       hold its updates and ea is the address written (0 for Dn).
+       stacked_pc is the PC of the frame. */
+    ULONG vector;
+    ULONG format;
+    ULONG stacked_pc;
+    ULONG ea;
 };
 
 /* ---- the engine ------------------------------------------------------------ */
@@ -257,5 +269,9 @@ struct M68KEngOps
 #define M68KENG_FPU_V1_SIZE_STATE M68KENG_V1_END(struct M68KEngFPUState, fpiar)
 #define M68KENG_V11_SIZE_FPU_STEP_OPS M68KENG_V1_END(struct M68KEngOps, fpu_step)
 #define M68KENG_FPU_V1_SIZE_STEP M68KENG_V1_END(struct M68KEngFPUStep, next_pc)
+
+/* Version 1.2 tails for FPU exception delivery. */
+#define M68KENG_V12_SIZE_EXIT     M68KENG_V1_END(struct M68KEngExit, ea)
+#define M68KENG_FPU_V12_SIZE_STEP M68KENG_V1_END(struct M68KEngFPUStep, ea)
 
 #endif /* M68KEMU_ENGINE_H */

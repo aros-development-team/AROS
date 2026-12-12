@@ -2478,17 +2478,28 @@ static int fpu_condition(unsigned predicate, uint32_t fpsr)
     return (truth[predicate & 15] >> cc) & 1;
 }
 
-/* A non-NULL trap selects run(). The ABI 1.1 prefetched step has no
-   exception result and must decline before effects in that case. */
+/* run() passes a trap; the step of the interface passes one marked
+   prefetched. A step has an exception result only with ABI 1.2 delivery
+   (deliver), and only for vectors 49 to 54; otherwise it declines before
+   effects. */
 enum { MJ_FPU_EXCEPTION = -1, MJ_FPU_FPSP = -2 };
 
 struct MJFPUTrap
 {
     uint32_t stacked_pc;
     unsigned vector;
+    unsigned format;    /* of the 68040 frame: 0, 2 or 3 */
+    uint32_t ea;        /* format 3: the address written, 0 for Dn */
     int completed;
-    int arithmetic;     /* enabled vectors 49 to 54 may be reported too */
+    int arithmetic;     /* host tests: enabled vectors 49 to 54 reported at once */
+    int deliver;        /* M68KENG_CAP_FPU_EXC: move outs reported after the store */
+    int prefetched;     /* the step of the interface, not run() */
 };
+
+static int fpu_run_route(const struct MJFPUTrap *trap)
+{
+    return trap && !trap->prefetched;
+}
 
 static unsigned fpu_enabled_exception(unsigned status, ULONG fpcr)
 {
@@ -2518,6 +2529,8 @@ static LONG fpu_raise(struct M68KEngCPU *owner, const struct M68KEngFPUStep *ste
     trap->vector = vectors[index];
     trap->stacked_pc = exception == FP_BSUN ? step->pc : next;
     trap->completed = completed;
+    trap->format = move_out ? 3 : 0;
+    trap->ea = 0;
 
     /* Motorola 040 FPSP fpsp.h describes these offsets from the end of
        the frame. The fields below are derived from the instruction and
@@ -2555,7 +2568,7 @@ static LONG fpu_raise(struct M68KEngCPU *owner, const struct M68KEngFPUStep *ste
 static LONG fpu_raise_bsun(struct M68KEngCPU *owner, const struct M68KEngFPUStep *step,
                            struct MJFPUTrap *trap)
 {
-    if (!trap)
+    if (!fpu_run_route(trap))
         return M68KENG_ERR_UNSUPPORTED;
     owner->fpu.fpsr |= FP_BSUN | FP_AIOP;
     owner->fpu.fpiar = step->pc;
@@ -2593,7 +2606,7 @@ static LONG fpu_cond_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step,
         if (bsun)
             return fpu_raise_bsun(owner, step, trap);
         next = take ? step->pc + 2 + disp : d.at;
-        if (!trap && (next & 1u))
+        if (!fpu_run_route(trap) && (next & 1u))
             return M68KENG_ERR_UNSUPPORTED;
     }
     else if (mode == 1) /* FDBcc */
@@ -2612,7 +2625,7 @@ static LONG fpu_cond_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step,
 
             if (count != 0xFFFFu)
                 next = base + (uint32_t)(int32_t)disp;
-            if (!trap && (next & 1u))
+            if (!fpu_run_route(trap) && (next & 1u))
                 return M68KENG_ERR_UNSUPPORTED;
             step->d[reg] = (step->d[reg] & 0xFFFF0000u) | count;
         }
@@ -2629,10 +2642,12 @@ static LONG fpu_cond_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step,
             return fpu_raise_bsun(owner, step, trap);
         if (take)
         {
-            if (!trap)
+            if (!fpu_run_route(trap))
                 return M68KENG_ERR_UNSUPPORTED;
             fpu->fpsr |= status;
             trap->vector = 7;
+            trap->format = 2;
+            trap->ea = 0;
             trap->stacked_pc = d.at;
             return MJ_FPU_EXCEPTION;
         }
@@ -2682,7 +2697,7 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, struc
     LONG result;
 
     if (mj_fpu_frame(step->opcode))
-        return fpu_frame_step(owner, step, !trap);
+        return fpu_frame_step(owner, step, !fpu_run_route(trap));
     /* An instruction that completed or took its FP exception leaves the
        FPU out of its reset state. A decline has had no effect. */
     result = fpu_execute(owner, step, trap);
@@ -2713,10 +2728,14 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
     unsigned rounding = (fpu->fpcr >> 4) & 3, status = 0;
     unsigned size = sizes[format], allowed, stride, count;
     unsigned possible = FP_SNAN, exception = 0;
-    uint32_t addr = 0, cc = 0;
+    uint32_t addr = 0, cc = 0, written = 0;
     ULONG *writeback = NULL;
-    const LONG fpsp_decline = trap ? MJ_FPU_FPSP : M68KENG_ERR_UNSUPPORTED;
-    const int report = trap && trap->arithmetic;
+    const LONG fpsp_decline = fpu_run_route(trap) ? MJ_FPU_FPSP : M68KENG_ERR_UNSUPPORTED;
+    /* An enabled exception is reported, not declined: of a register
+       destination only for the host tests, of a move out also with
+       delivery. */
+    const int report = fpu_run_route(trap) && trap->arithmetic;
+    const int report_out = report || (trap && trap->deliver);
     int fpsp = 0, completed = 1;
     int control = kind == FP_CONTROL_LOAD || kind == FP_CONTROL_STORE;
     int out = kind == FP_STORE || kind == FP_CONTROL_STORE;
@@ -2860,7 +2879,7 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
                 fpu_words(words, size, bits);
             }
             exception = fpu_enabled_exception(status, fpu->fpcr);
-            if (exception && !report)
+            if (exception && !report_out)
                 return M68KENG_ERR_UNSUPPORTED;
         }
         else if (out)
@@ -2903,6 +2922,7 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
                 return M68KENG_ERR_STATE;
             if (guarded && !mj_direct(owner->domain, addr, size, M68KENG_RANGE_READ_HOST))
                 return M68KENG_ERR_UNSUPPORTED;
+            written = addr;
             fpu_transfer_memory(c, step->pc, addr, size, words, out, control && ea.mode == EA_PRE);
             if (c->st->abort)
                 return M68KENG_ERR_STATE;  /* terminal, possibly partial transfers */
@@ -3005,9 +3025,42 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
     if (writeback)
         *writeback = addr;
     if (exception)
-        return fpu_raise(owner, step, trap, exception, d.at, completed, src, dst, &intermediate);
+    {
+        LONG raised = fpu_raise(owner, step, trap, exception, d.at, completed, src, dst, &intermediate);
+
+        if (trap->format == 3)
+            trap->ea = written;
+        return raised;
+    }
     step->next_pc = d.at;
     return M68KENG_OK;
+}
+
+/* The step of the interface. With delivery and a step of ABI 1.2 an
+   enabled exception of a move out completes the instruction and is
+   reported in the step, which the host turns into the exception. */
+LONG mj_tr_fpu_step_prefetched(struct M68KEngCPU *owner, struct M68KEngFPUStep *step)
+{
+    struct MJFPUTrap trap = {0};
+    const int tail = step->size_of >= M68KENG_FPU_V12_SIZE_STEP;
+    LONG result;
+
+    trap.prefetched = 1;
+    trap.deliver = owner->domain->fpu_exc && tail;
+    result = mj_tr_fpu_step(owner, step, &trap);
+    if (result == MJ_FPU_EXCEPTION)
+    {
+        step->vector = trap.vector;
+        step->format = trap.format;
+        step->stacked_pc = trap.stacked_pc;
+        step->ea = trap.ea;
+        if (trap.completed)
+            step->next_pc = trap.stacked_pc;
+        return M68KENG_OK;
+    }
+    if (result == M68KENG_OK && tail)
+        step->vector = step->format = step->stacked_pc = step->ea = 0;
+    return result;
 }
 
 static LONG mj_fpu_from_block(struct M68KEngCPU *owner, uint32_t pc, UWORD opcode,
@@ -3091,7 +3144,7 @@ static void mj_classify(const struct M68KEngDomain *dom, struct M68KEngExit *x, 
    of retired instructions is exact: a whole block when it ends through the
    lookup or the budget, the instructions before the exit PC otherwise. No
    block starts once budget instructions have retired. */
-void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x)
+void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x, int deliver)
 {
     struct HJCpu *c = owner->tr;
     struct HJBackend *b = c->b;
@@ -3138,6 +3191,7 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x)
             LONG result;
 
             trap.arithmetic = dom->fpu_traps;
+            trap.deliver = deliver;
             if (!frame && !mj_fetchable(dom, pc + 2))
             {
                 mj_exit(x, M68KENG_STOP_UNSUPPORTED, pc, retired);
@@ -3162,6 +3216,8 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x)
                 x->opcode = opcode;
                 x->vector = trap.vector;
                 x->address = trap.stacked_pc;
+                x->format = trap.format;
+                x->ea = trap.ea;
                 mj_text(x, trap.vector == 7 ? "FTRAPcc" : "enabled FPU exception");
                 return;
             }
