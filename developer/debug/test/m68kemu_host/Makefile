@@ -897,6 +897,18 @@ test-device-base-version-sanitize:
 
 .PHONY: test-device-base-version test-device-base-version-sanitize
 
+# OpenDevice() clears io_Device and io_Unit on refused or failed open.
+OPENDEVICE_FAIL_CLEAR_ARGS ?=
+test: test-opendevice-fail-clear test-opendevice-fail-clear-sanitize
+
+test-opendevice-fail-clear:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_opendevice_fail_clear.py" --cc "$(CC)" $(OPENDEVICE_FAIL_CLEAR_ARGS)
+
+test-opendevice-fail-clear-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_opendevice_fail_clear.py" --cc "$(CC)" --sanitize $(OPENDEVICE_FAIL_CLEAR_ARGS)
+
+.PHONY: test-opendevice-fail-clear test-opendevice-fail-clear-sanitize
+
 # Guest DrawInfo from GetScreenDrawInfo(): its resolution and flags.
 DRAWINFO_SHADOW_ARGS ?=
 test: test-drawinfo-shadow test-drawinfo-shadow-sanitize

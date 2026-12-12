@@ -108,6 +108,8 @@ static BOOL g_next_null_device = FALSE;
 
 static ULONG M68KEmu_GetD(void *cpu, int r) { return ((struct FakeCpu *)cpu)->d[r]; }
 static ULONG M68KEmu_GetA(void *cpu, int r) { return ((struct FakeCpu *)cpu)->a[r]; }
+static BOOL m68k_in_mem(struct M68KEmuContext *ctx, ULONG a, ULONG n)
+{ return a && a < ctx->mem_size && n <= ctx->mem_size - a; }
 static void *m68k_to_host(struct M68KEmuContext *ctx, ULONG a)
 { return (a && a < ctx->mem_size) ? ctx->mem + a : NULL; }
 static APTR AllocVec(ULONG s, ULONG f) { return (f & MEMF_CLEAR) ? calloc(1, s) : malloc(s); }

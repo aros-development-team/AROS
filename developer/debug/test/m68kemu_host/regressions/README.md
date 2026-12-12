@@ -1964,6 +1964,10 @@ Run `make test-device-base-version` in the same directory, or add `-sanitize`
 to the target. It checks version and revision on new and reused bases, and
 opens with a full library table or a NULL native `io_Device`.
 
+Run `make test-opendevice-fail-clear` there, or add `-sanitize` to the target.
+It checks request fields on success and failure, refusal of invalid requests,
+and preservation of the live request and mapping on a refused reopen.
+
 ## audio-copied-requests
 
 Run `make test-audio-copied-requests` or `make test-audio-copied-requests-sanitize` from

@@ -1462,9 +1462,14 @@ keeps the one `OpenDevice` gave it.
 
 Only devices in `known_devices[]` open: `timer.device`, `audio.device`,
 `console.device`, `input.device`, `keyboard.device`, `gameport.device`,
-`trackdisk.device`, `clipboard.device`. Anything else fails with
-`IOERR_OPENFAIL` and the log message "`<device>` is not supported for 68k
-programs yet".
+`trackdisk.device`, `clipboard.device`. `OpenDevice()` requires a 32-byte
+request header in program memory. With a valid header, an unsupported name
+fails with `IOERR_OPENFAIL` and the log message "`<device>` is not supported
+for 68k programs yet".
+
+On failure, D0 holds the error. The bridge writes only to valid, unbound
+requests. It sets `io_Error` to the same error and clears `io_Device` and
+`io_Unit` where the low-memory write guard allows.
 
 ```plain
 m68k: CreateMsgPort()                     generated thunk → MsgPort shadow

@@ -62,6 +62,7 @@ def prepare(root, output):
     for path, name in (
         (memory, 'M68KEmu_FindLibBase'),
         (memory, 'M68KEmu_SetupLibBase'),
+        (devices, 'io_find'),
         (devices, 'm68k_OpenDevice'),
     ):
         fn = extract_function(path, name)
