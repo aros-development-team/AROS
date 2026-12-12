@@ -335,6 +335,27 @@ static APTR cx_str(struct M68KEmuContext *ctx, ULONG a)
     return a ? (APTR)m68k_to_host(ctx, a) : NULL;
 }
 
+static ULONG cx_reserve_handle(struct M68KEmuContext *ctx)
+{
+    /* The program lock is held from here until the object has its handle.
+       The address of the table field is a private token, never passed to
+       native code. */
+    return m68k_bptr_out(ctx, (BPTR)&ctx->handles);
+}
+
+static ULONG cx_finish_create(struct M68KEmuContext *ctx, ULONG handle,
+                              CxObj *co, struct MsgPort *port)
+{
+    /* The released slot is free for the object, and a native address that
+       already has a handle keeps it. */
+    m68k_bptr_drop(ctx, handle);
+    if (!co)
+        return 0;
+    if (port)
+        m68k_port_twin_pin(ctx, port);
+    return m68k_native_out(ctx, co);   /* a CxObj is opaque to the program: it gets a handle */
+}
+
 /* -36: CxBroker(A0=nb, D0=error) */
 static IPTR cx_Broker(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -344,6 +365,12 @@ static IPTR cx_Broker(struct M68KEmuContext *ctx, void *cpu)
     CxObj *co;
 
     if (!nb) return 0;
+    ULONG handle = cx_reserve_handle(ctx);
+    if (!handle)
+    {
+        if (errp && errp < ctx->mem_size) m68k_write32(ctx, errp, CBERR_SYSERR);
+        return 0;
+    }
     memset(&n, 0, sizeof(n));
     n.nb_Version = ctx->mem[nb + 0];
     n.nb_Name    = cx_str(ctx, m68k_read32(ctx, nb + 2));
@@ -353,45 +380,59 @@ static IPTR cx_Broker(struct M68KEmuContext *ctx, void *cpu)
     n.nb_Flags   = (WORD)m68k_read16(ctx, nb + 16);
     n.nb_Pri     = (BYTE)ctx->mem[nb + 18];
     n.nb_Port    = (struct MsgPort *)shadow_lookup(ctx, m68k_read32(ctx, nb + 20));
-    m68k_port_twin_pin(ctx, n.nb_Port);
     n.nb_ReservedChannel = (WORD)m68k_read16(ctx, nb + 24);
     co = CxBroker(&n, &err);
+    handle = cx_finish_create(ctx, handle, co, n.nb_Port);
     if (errp && errp < ctx->mem_size) m68k_write32(ctx, errp, (ULONG)err);
-    return m68k_native_out(ctx, co);   /* a CxObj is opaque to the program: it gets a handle */
+    return handle;
 }
 
 /* -30: CreateCxObj(D0=type, A0=arg1, A1=arg2) */
 static IPTR cx_Create(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG type = M68KEmu_GetD(cpu, 0), a1 = M68KEmu_GetA(cpu, 0), a2 = M68KEmu_GetA(cpu, 1);
+    IPTR native_a1 = a1;
 
     switch (type)
     {
-    case CX_FILTER:     return m68k_native_out(ctx, CreateCxObj(type, (IPTR)cx_str(ctx, a1), a2));
-    case CX_TYPEFILTER: return m68k_native_out(ctx, CreateCxObj(type, a1, a2));
+    case CX_FILTER:     native_a1 = (IPTR)cx_str(ctx, a1); break;
+    case CX_TYPEFILTER:
     case CX_SEND:
-    {
-        BOOL own;
-        struct MsgPort *port = m68k_port_twin(ctx, a1, &own);
-        m68k_port_twin_pin(ctx, port);
-        return m68k_native_out(ctx, CreateCxObj(type, (IPTR)port, a2));
-    }
-    case CX_SIGNAL:     return m68k_native_out(ctx, CreateCxObj(type, (IPTR)FindTask(NULL), a2));   /* the program's task is this process */
-    case CX_TRANSLATE:  return m68k_native_out(ctx, CreateCxObj(type, 0, 0));                        /* NULL translation: swallow */
-    case CX_DEBUG:      return m68k_native_out(ctx, CreateCxObj(type, a1, 0));
+    case CX_SIGNAL:     break;
+    case CX_TRANSLATE:  native_a1 = 0; a2 = 0; break;   /* NULL translation: swallow */
+    case CX_DEBUG:      a2 = 0; break;
     case CX_CUSTOM:
         /* The 68k function would be called in the commodities input context,
            where no 68k code runs (as with 68k input handlers): the object is
            made without an action. For each message commodities sets the
            object's ID on it, calls nothing and passes the message on. */
-        m68k_log(ctx, "%s: a 68k commodities custom function is not run",
-                 ctx->program_name[0] ? ctx->program_name : "68k program");
-        return m68k_native_out(ctx, CreateCxObj(type, 0, a2));
+        native_a1 = 0;
+        break;
     default:
         m68k_log(ctx, "%s: commodities object type %lu needs a 68k callback, not supported yet",
                  ctx->program_name[0] ? ctx->program_name : "68k program", (unsigned long)type);
         return 0;
     }
+
+    ULONG handle = cx_reserve_handle(ctx);
+    if (!handle)
+        return 0;
+
+    struct MsgPort *port = NULL;
+    if (type == CX_SEND)
+    {
+        BOOL own;
+        port = m68k_port_twin(ctx, a1, &own);
+        native_a1 = (IPTR)port;
+    }
+    else if (type == CX_SIGNAL)
+        native_a1 = (IPTR)FindTask(NULL);   /* the program's task is this process */
+    else if (type == CX_CUSTOM)
+        m68k_log(ctx, "%s: a 68k commodities custom function is not run",
+                 ctx->program_name[0] ? ctx->program_name : "68k program");
+
+    CxObj *co = CreateCxObj(type, native_a1, a2);
+    return cx_finish_create(ctx, handle, co, port);
 }
 
 const struct M68KThunkEntry m68kemu_cx_manual[] = {

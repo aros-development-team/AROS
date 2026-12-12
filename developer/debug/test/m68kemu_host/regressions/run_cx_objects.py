@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Compile the production commodities CreateCxObj thunk with a host fixture."""
+"""Compile the production commodities creation thunks with a host fixture."""
 # Copyright (C) 2026, The AROS Development Team. All rights reserved.
-# The function bodies come verbatim from m68kemu_math.c and the CX_ object
-# types from libraries/commodities.h. No AROS SDK or emulated machine is needed.
+# Extract the production function bodies and constants without an AROS SDK.
 
 import argparse
 import os
@@ -34,13 +33,31 @@ def extract_function(source, name, filename="m68kemu_math.c"):
 
 
 def run(args, output):
-    source = (args.source_root / 'rom/m68kemu/m68kemu_math.c').read_text()
-    functions = [extract_function(source, name) for name in ('cx_str', 'cx_Create')]
+    rom = args.source_root / 'rom/m68kemu'
+    source = (rom / 'm68kemu_math.c').read_text()
+    runtime = (rom / 'm68kemu_runtime.c').read_text()
+    intern = (rom / 'm68kemu_intern.h').read_text()
+    functions = [
+        extract_function(runtime, name, 'm68kemu_runtime.c')
+        for name in ('m68k_bptr_out', 'handle_slot_release', 'm68k_bptr_drop')
+    ]
+    functions += [
+        extract_function(intern, name, 'm68kemu_intern.h')
+        for name in ('m68k_read16', 'm68k_read32', 'm68k_write32')
+    ]
+    # The preceding source revision has no reservation helpers.
+    functions += [
+        extract_function(source, name)
+        for name in ('cx_str', 'cx_reserve_handle', 'cx_finish_create', 'cx_Broker', 'cx_Create')
+        if name not in ('cx_reserve_handle', 'cx_finish_create') or name + '(' in source
+    ]
     header = (args.source_root / 'compiler/include/libraries/commodities.h').read_text(encoding='latin-1')
     constants = []
     for name in ('CX_INVALID', 'CX_FILTER', 'CX_TYPEFILTER', 'CX_SEND', 'CX_SIGNAL',
-                 'CX_TRANSLATE', 'CX_BROKER', 'CX_DEBUG', 'CX_CUSTOM', 'CX_ZERO'):
-        found = re.search(r'^#\s*define\s+' + name + r'\s+(\d+)', header, re.M)
+                 'CX_TRANSLATE', 'CX_BROKER', 'CX_DEBUG', 'CX_CUSTOM', 'CX_ZERO',
+                 'NB_VERSION', 'CBERR_OK', 'CBERR_SYSERR', 'CBERR_DUP',
+                 'M68KEMU_HANDLE_BASE', 'M68KEMU_MAX_HANDLES'):
+        found = re.search(r'^\s*#\s*define\s+' + name + r'[ \t]+(\S+)', header + intern, re.M)
         if not found:
             raise ValueError(f'{name} not found')
         constants.append(f'#define {name} {found[1]}\n')
