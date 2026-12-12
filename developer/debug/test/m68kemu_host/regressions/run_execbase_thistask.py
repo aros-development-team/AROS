@@ -56,7 +56,7 @@ def prepare(source, output):
     # the real ThisTask publisher and all its lock dependencies.
     gil = extract_gil_queue(tasks) if gil_type else ''
     gil += ''.join(extract_function(tasks, name) for name in (
-        'm68k_gil_init', 'm68k_gil_publish_task', 'gil_switch_task',
+        'm68k_gil_init', 'm68k_gil_publish_task', 'm68k_task_shadow', 'gil_switch_task',
         'm68k_gil_obtain', 'm68k_gil_release'))
     (output / 'gil.inc').write_text(gil)
 

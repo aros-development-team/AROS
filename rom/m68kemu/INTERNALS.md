@@ -450,12 +450,73 @@ clear, base 0 on a 68000 (programs may install their own table).
   stub is used even if an earlier emulated instruction left vector 11 pointing
   at the return stub
 - Any other exception with vector 0 is pointed at `M68KEMU_FAULT_STUB`, so the
-  next instruction fetch reports it as unhandled
+  next instruction fetch reports it as unhandled, unless the task's
+  `tc_TrapCode` takes it first (below)
 
 These stub writes (`pokeVectorSlot()`) are the emulator's own: they reach a
 program's table below 0x400 while `ctx->low_guard` is set. They never touch 0–7
 or the stubs at 0x100–0x1BF; such a write is dropped and reported by
 `m68k_low_write_trap()`.
+
+### The Task's Trap Code (tc_TrapCode)
+
+When an exception reaches `M68KEMU_FAULT_STUB`, `didJumpToVector()` and the
+engine's `engEnterHandler()` can enter the running task's `tc_TrapCode`.
+The engine also resolves a zero vector to the stub. `m68k_task_shadow()`
+finds the existing Task shadow without refreshing fields or allocating.
+The handler runs in supervisor mode with the vector number pushed as a
+longword above the CPU exception frame. Eligible vectors are 2 to 9, 11,
+14 and 32 to 48. The core does not raise bus or address errors (2 and 3).
+Line-A (10) still dispatches thunks, and 25 to 30 are chipset autovectors.
+
+The handler must be even, and both prefetch words must fit in program
+memory outside the CIA and custom-chip pages. The bridge checks the
+supervisor SP before the CPU stacks the frame. It checks room for the
+exception frame, the four-byte vector and the saved stub's eight-byte
+Line-A frame. The full span must fit in program memory outside the
+device pages and pass the program write guard. If the original SP is
+inside the task's declared stack, including a child's own stack, this
+span must stay at or above `tc_SPLower`. A program whose supervisor SP
+was already outside the declared bounds can use a private stack,
+subject to the same memory checks.
+
+When an exception going to the stub has insufficient stack space, the
+interpreter drops its frame writes and the engine skips its frame. The
+bridge reports the fault directly without stacking another Line-A frame.
+The task handler also goes to the fault report if its address is
+unusable or its Task shadow is absent.
+
+While a temporary Line-F entry is pending for an engine step, the
+bridge skips task-trap dispatch so it can unwind that entry. If the
+bridge cannot borrow the vector slot after a completed step, the program
+stops.
+When the frame fits and leaves the vector slot intact, an unconsumed
+Line-F with no task handler or the default task handler reports from
+the stub with its original frame.
+This path needs room for the original Line-F frame and the stub's
+Line-A frame. Only entry to a task handler adds the vector longword.
+
+An overlapping Line-F frame can overwrite a relocated vector slot
+before the CPU reads it. If the slot becomes the faulting PC, the CPU
+retries the instruction and the next Line-F skips the stack-room check
+because the slot now holds a program vector.
+
+Preflight reads the slot through `vectorSlot()`. If a relocated zero slot
+overlaps reserved low memory, `pokeVectorSlot()` cannot restore the stub.
+The interpreter can then jump to address 0 and bypass the task handler.
+
+The root Process and new Task or Process shadows start with the fault
+stub in `tc_TrapCode`. ExecBase starts with the same address in
+`TaskTrapCode`. A handler can chain to the saved default to reach the
+fault report. The space reserved at entry covers an immediate chain.
+A handler that uses stack of its own can still push the stub's Line-A
+frame below the floor if it chains without restoring SP. Nested
+callbacks use their calling task's shadow. Input callbacks have no task
+state: an exception there fails the callback and enters no task handler.
+
+A program starts in supervisor mode. If it switches to user mode, the
+exception frame goes on the supervisor stack and the saved SR records
+user mode.
 
 ### Supervisor() Support
 
@@ -2143,7 +2204,7 @@ Further limitations visible in the code:
   The host delivers enabled arithmetic FP exceptions (vectors 49 to 54)
   reported with `M68KENG_CAP_FPU_EXC` negotiated. With the FPU profile alone
   they stay Line-F exceptions. Still open there: `tc_TrapCode` is not
-  called, there are no non-maskable traps, an out-of-range `FMOVE.L`
+  called for vectors 49 to 54, there are no non-maskable traps, an out-of-range `FMOVE.L`
   stores the saturated value and, with OPERR enabled, takes OPERR at
   once, where behind the FPSP the reference program saw no exception
   and 0 stored, FRESTORE never brings an exception back, an FSAVE in the

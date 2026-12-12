@@ -391,6 +391,7 @@ struct AROSMoira : MemoryCallbacks
     void setISP(ULONG stack) { isp = stack; }
     void engSetPC(u32 pc) { setPC0(pc); }
     void restoreLineAVector() {}
+    void dispatchTrapCode(int) {}
 
 #include "methods.inc"
 };

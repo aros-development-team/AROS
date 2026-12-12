@@ -59,6 +59,7 @@ struct AROSMoira : MemoryCallbacks
     M68KTaskState *ts = &task_state;
     mutable const char *input_failure = nullptr;
     mutable bool nested = false, nested_done = false, nested_returned = false;
+    bool trap_frame_blocked = false;
     mutable unsigned custom_writes = 0;
 
     explicit AROSMoira(M68KEmuContext *c) : ctx(c) {}
@@ -148,6 +149,11 @@ static void special_addresses()
     cpu.write16(CUSTOM_BASE + 0x2C, 0x1234);
     CHECK(cpu.custom_writes == 1 &&
           std::equal(memory.begin(), memory.end(), before.begin()));
+    cpu.trap_frame_blocked = true;
+    cpu.write16(0x200, 0x1234);
+    cpu.write16(CUSTOM_BASE + 0x2C, 0x1234);
+    CHECK(memory == before && cpu.custom_writes == 1);
+    cpu.trap_frame_blocked = false;
     CHECK(cpu.read16OnReset(CUSTOM_BASE + 0x16) == 0);
     CHECK(cpu.read16Dasm(CUSTOM_BASE + 0x16) == 0);
     CHECK(cpu.read16(SENTINEL_ADDR) == M68K_OP_STOP && !ctx.running);

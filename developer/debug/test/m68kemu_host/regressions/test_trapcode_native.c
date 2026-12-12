@@ -190,6 +190,11 @@ ULONG trapcode_shadow_register(struct M68KEmuContext *ctx, ULONG m68k_addr, void
     return shadow_register(ctx, m68k_addr, native, type);
 }
 
+void *trapcode_shadow_lookup(struct M68KEmuContext *ctx, ULONG m68k_addr)
+{
+    return shadow_lookup(ctx, m68k_addr);
+}
+
 ULONG trapcode_process_of(struct M68KEmuContext *ctx, struct Task *task)
 {
     return m68k_process_of(ctx, task);

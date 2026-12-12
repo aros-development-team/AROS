@@ -2830,7 +2830,7 @@ block, and full handle table), confirming previous shadow values and strings
 stay intact while `fr_NumArgs`/`fr_ArgList` are cleared and the already-freed
 drawer lock handle is retired.
 
-## Task tc_TrapCode and tc_TrapData
+## Task tc_TrapCode exception dispatch
 
 Run from the repository root.
 
@@ -2847,11 +2847,44 @@ The runner extracts the actual `shadow_fields_Task` and `shadow_fields_ExecBase`
 rows from `m68kemu_shadow_layouts.h`, the ExecBase and root Process projection
 block from `m68kemu_shadow.c`, `m68k_process_of()` / `thunk_exec_FindTask()`
 from `m68kemu_thunks.c`, and `m68k_ts_find()` / `m68k_ts()` / `m68k_ts_main()`
-from `m68kemu_tasks.c`, then compiles them with real Moira, `m68kemu_memory.c`
-and `m68kemu_moira.cpp`.
+/ `m68k_task_shadow()` from `m68kemu_tasks.c`, then compiles them with real
+Moira, `m68kemu_memory.c` and `m68kemu_moira.cpp`.
 
 The checks cover: `tc_TrapCode` starting at `M68KEMU_FAULT_STUB` in the root
 Process, in new child/other Task shadows, and in `ExecBase->TaskTrapCode`
 (which has no ExecBase layout row), plus `tc_TrapCode` and `tc_TrapData`
 preservation across `FindTask()`/`m68k_process_of()` refreshes on a dirty heap
-without touching the native `struct Task`.
+without touching the native `struct Task`; all six integer exceptions (divide by
+zero, CHK, TRAPV, TRAP #3, illegal instruction, and privilege violation from
+user mode) recording vector number, format word, stacked PC, format-2
+instruction address and `MOVE USP,An`; both supervisor recovery patterns
+(patching stacked PC + RTE and building a custom user-mode recovery frame);
+`willExecute()` special cases (skipped `MOVEC`, 68040 `CINV`, unconsumed Line-F
+after `CINV`, Line-A thunks and program-owned VBR vectors); fault fallback with
+the default stub, after restoring the saved old value, with explicit 0, or with
+invalid trap addresses; chaining from a program handler to the saved default via
+`MOVE.L old,-(SP); RTS` after division by zero in root and child Tasks, and
+`MOVEA.L old,A0; JMP (A0)` after an illegal instruction in the root Task,
+including the stack floor with and without room for the stub's frame;
+the default Line-F route at the floor with exactly enough room for both
+frames and the vector slot intact, where an installed handler still needs
+space for the vector longword;
+unsafe stack spans on initial and recurring faults, a separate private-stack
+case, device-page overlap, and lookup during the root-slot handoff; Format
+Error (vector 14) dispatch; and `FTRAPcc` (vector 7) and `BSUN` (vector 48)
+reported by a mock engine via `engEnterHandler()`. The mock also covers
+resuming after a completed FPU step with the low-memory guard on and a
+relocated Line-F vector that held the fault stub. The checks cover isolation between parent and child
+`M68KEmu_RunTask` CPUs, `M68KEmu_Call68k` inheritance of the caller's
+`tc_TrapCode`, and rejection on the input callback CPU (`ts == nullptr`).
+
+A handler that uses stack and chains without restoring SP can still push
+the stub's Line-A frame below the floor.
+
+An overlapping Line-F frame can overwrite a relocated vector slot before
+the CPU reads it. If the slot becomes the faulting PC, the CPU retries
+the instruction and the next Line-F skips the stack-room check because the
+slot now holds a program vector.
+
+The interpreter can still jump to zero if a relocated zero slot overlaps
+reserved low memory and `pokeVectorSlot()` cannot restore the stub.

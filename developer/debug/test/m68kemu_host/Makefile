@@ -1539,7 +1539,7 @@ test-audio-paula-attach-mark-sanitize:
 
 .PHONY: test-audio-paula-attach-mark test-audio-paula-attach-mark-sanitize
 
-# Task tc_TrapCode and tc_TrapData shadow preservation and task isolation.
+# Task trap fields and tc_TrapCode exception dispatch.
 TRAPCODE_ARGS ?=
 test: test-trapcode
 

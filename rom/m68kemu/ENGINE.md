@@ -401,7 +401,7 @@ The engine models a 68040 behind the FPSP; the 6888x coprocessors differ
 (control register moves do not report a pending exception there, and a
 68882 keeps an exception pending until FSAVE). The model was taken from
 a reference 68040 emulation, measured with a test program behind the
-FPSP. Not built: dispatch through `tc_TrapCode`, non-maskable traps, the
+FPSP. Not built: dispatch of these vectors through `tc_TrapCode`, non-maskable traps, the
 `FMOVE.L` result that only the FPSP gives (an out-of-range conversion to
 a long integer stores the saturated value here and, with OPERR enabled,
 takes OPERR at once; behind the FPSP the reference program saw no

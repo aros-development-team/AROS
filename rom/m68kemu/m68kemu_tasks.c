@@ -440,29 +440,29 @@ void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG 
     ctx->this_task = task;
 }
 
+/* Look up a task's 68k shadow without refreshing fields or allocating. */
+ULONG m68k_task_shadow(struct M68KEmuContext *ctx, struct Task *task)
+{
+    if (!task)
+        return 0;
+    if (task == ctx->emu_task && ctx->m68k_proc)
+        return ctx->m68k_proc;
+    const struct M68KStructLayout *layout = shadow_find_layout("Task");
+    for (UWORD i = 0; layout && i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].native_ptr == task && ctx->shadow_map[i].type == layout->shadow_type &&
+            (!ctx->emu_task || ctx->shadow_map[i].m68k_addr != ctx->m68k_proc))
+            return ctx->shadow_map[i].m68k_addr;
+    return 0;
+}
+
 static void gil_switch_task(struct M68KEmuContext *ctx)
 {
     struct Task *owner = __atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED);
-    ULONG shadow = 0;
 
     if (owner == ctx->this_task || !ctx->m68k_sysbase)
         return;
-    if (owner == ctx->emu_task && ctx->m68k_proc)
-        shadow = ctx->m68k_proc;
-    else
-    {
-        const struct M68KStructLayout *layout = shadow_find_layout("Task");
-
-        /* Look up the shadow without refreshing guest fields or allocating.
-           A task without one sees zero until it gets its own shadow. */
-        for (UWORD i = 0; layout && i < ctx->num_shadows; i++)
-            if (ctx->shadow_map[i].native_ptr == owner && ctx->shadow_map[i].type == layout->shadow_type)
-            {
-                shadow = ctx->shadow_map[i].m68k_addr;
-                break;
-            }
-    }
-    m68k_gil_publish_task(ctx, owner, shadow);
+    /* A task without a shadow sees zero until it gets its own shadow. */
+    m68k_gil_publish_task(ctx, owner, m68k_task_shadow(ctx, owner));
 }
 
 /* Called under the guard. gil_give unlinks this stack waiter before

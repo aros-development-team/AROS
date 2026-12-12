@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise task trap field preservation and isolation."""
+"""Exercise task trap field preservation, isolation and exception dispatch."""
 # Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
 import argparse
@@ -76,12 +76,15 @@ def prepare(bridge, output):
     (output / "execbase-rows.inc").write_text("".join(f"    {{{off}, {size}}},\n" for off, size in eb_rows))
 
     tasks_path = bridge / "m68kemu_tasks.c"
-    task_fns = ("m68k_ts_find", "m68k_ts", "m68k_ts_main")
+    task_fns = ("m68k_ts_find", "m68k_ts", "m68k_ts_main", "m68k_task_shadow")
     tasks_inc = "".join(extract_function(tasks_path, name) for name in task_fns)
     (output / "tasks.inc").write_text(tasks_inc)
 
     shadow_path = bridge / "m68kemu_shadow.c"
-    (output / "task-stack.inc").write_text(extract_function(shadow_path, "m68k_task_stack"))
+    stack_fns = ("m68k_task_stack", "m68k_set_child_stack")
+    (output / "task-stack.inc").write_text(
+        "".join(extract_function(shadow_path, name) for name in stack_fns)
+    )
     shadow_text = shadow_path.read_text()
     eb_start = shadow_text.index("    const struct M68KStructLayout *layout = shadow_find_layout(\"ExecBase\");")
     end = shadow_text.index("    /* Library node fields */", eb_start)
