@@ -403,6 +403,123 @@ static void t_input_callback()
     OK();
 }
 
+static void t_fline_after_040()
+{
+    TEST("Unconsumed F-line after emulated 68040 instruction faults instead of looping");
+    M68KEmuLibBase base = {};
+    M68KEmuContext *ctx = M68KEmu_CreateContext(&base);
+    CHK(ctx, "CreateContext failed");
+
+    ULONG code = M68KEmu_HeapAlloc(ctx, 0x100, MEMF_CLEAR);
+    ULONG handler = M68KEmu_HeapAlloc(ctx, 0x40, MEMF_CLEAR);
+    CHK(code && handler, "HeapAlloc failed");
+
+    ctx->low_guard = FALSE;
+    m68k_write16(ctx, M68KEMU_RTE_ADDR, 0x4E73);
+    m68k_write16(ctx, M68KEMU_FAULT_STUB, 0xA0FF);
+    m68k_write32(ctx, M68K_VEC_LINEA, M68KEMU_RTE_ADDR);
+    for (unsigned v = 2; v < 48; v++)
+        if (v != 10)
+            m68k_write32(ctx, v * 4, M68KEMU_FAULT_STUB);
+
+    /* 1. CINVA NC (0xF418, emulated by emulate040, sets vector 11 to RTE_ADDR),
+          then an unconsumed F-line (0xFA00), once right after it and once after
+          a NOP. Without restoring vector 11 to FAULT_STUB, 0xFA00 loops forever.
+          The fault must name the F-line word, in the report and in the frame. */
+    for (unsigned gap = 0; gap < 2; ++gap)
+    {
+        const UWORD prog_gap[] = { 0xF418, 0x4E71, 0xFA00, 0x4E75 };
+        const UWORD prog_adjacent[] = { 0xF418, 0xFA00, 0x4E75, 0x4E71 };
+        const UWORD *prog = gap ? prog_gap : prog_adjacent;
+        ULONG fline_at = code + (gap ? 4 : 2);
+        ULONG exit_at = code + 0x40;
+        for (size_t i = 0; i < 4; ++i)
+            m68k_write16(ctx, code + static_cast<ULONG>(i) * 2, prog[i]);
+        m68k_write16(ctx, exit_at, 0x4E71);
+
+        ctx->low_guard = FALSE;
+        m68k_write32(ctx, 11 * 4, M68KEMU_FAULT_STUB);
+        ctx->faulted = FALSE;
+        ctx->last_exc = 0;
+        ctx->last_exc_pc = 0;
+        ctx->running = TRUE;
+        ctx->low_guard = TRUE;
+        AROSMoira cpu(ctx);
+        cpu.setModel(Model::M68LC040);
+        cpu.reset();
+        cpu.setSR(0x2000);
+        ULONG sp = ctx->stack_top - 16;
+        m68k_write32(ctx, sp, exit_at);
+        cpu.setA(7, sp);
+        cpu.engSetPC(code);
+
+        unsigned steps = 0;
+        ULONG frame_pc = 0;
+        UWORD frame_word = 0;
+        while (ctx->running && !ctx->faulted && steps < 400)
+        {
+            if (cpu.getPC0() == exit_at)
+                break;
+            if (cpu.getPC0() == M68KEMU_FAULT_STUB)
+            {
+                frame_pc = m68k_read32(ctx, cpu.getA(7) + 2);
+                frame_word = m68k_read16(ctx, cpu.getA(7) + 6);
+            }
+            cpu.execute();
+            steps++;
+        }
+        CHK(steps < 400 && ctx->faulted == TRUE && ctx->last_exc == 11 &&
+            m68k_read32(ctx, 11 * 4) == M68KEMU_FAULT_STUB,
+            gap ? "unconsumed F-line after CINVA and a NOP looped or missed fault stub"
+                : "unconsumed F-line right after CINVA looped or missed fault stub");
+        CHK(ctx->last_exc_pc == fline_at && frame_pc == fline_at && frame_word == 0x002C,
+            "F-line fault did not report the F-line word or its frame");
+    }
+
+    /* 2. An F-line handler the program put in vector 11 must not be clobbered. */
+    {
+        /* handler: MOVEQ #42,D0; ADDQ.L #2,2(SP); RTE */
+        const UWORD hwords[] = { 0x702A, 0x54AF, 0x0002, 0x4E73 };
+        for (size_t i = 0; i < 4; ++i)
+            m68k_write16(ctx, handler + static_cast<ULONG>(i) * 2, hwords[i]);
+        /* prog: unconsumed F-line (0xFA00); RTS */
+        const UWORD prog[] = { 0xFA00, 0x4E75 };
+        ULONG exit_at = code + 0x40;
+        for (size_t i = 0; i < 2; ++i)
+            m68k_write16(ctx, code + static_cast<ULONG>(i) * 2, prog[i]);
+        m68k_write16(ctx, exit_at, 0x4E71);
+
+        ctx->low_guard = FALSE;
+        m68k_write32(ctx, 11 * 4, handler);
+        ctx->faulted = FALSE;
+        ctx->last_exc = 0;
+        ctx->running = TRUE;
+        ctx->low_guard = TRUE;
+        AROSMoira cpu(ctx);
+        cpu.setModel(Model::M68LC040);
+        cpu.reset();
+        cpu.setSR(0x2000);
+        ULONG sp = ctx->stack_top - 16;
+        m68k_write32(ctx, sp, exit_at);
+        cpu.setA(7, sp);
+        cpu.engSetPC(code);
+
+        unsigned steps = 0;
+        while (ctx->running && !ctx->faulted && steps < 400)
+        {
+            if (cpu.getPC0() == exit_at)
+                break;
+            cpu.execute();
+            steps++;
+        }
+        CHK(!ctx->faulted && cpu.getPC0() == exit_at && cpu.getD(0) == 42 && m68k_read32(ctx, 11 * 4) == handler,
+            "program vector 11 handler was clobbered or did not run");
+    }
+
+    M68KEmu_DestroyContext(ctx);
+    OK();
+}
+
 void t_odd_vbr_vectors()
 {
     TEST("Odd VBR: willExecute masks bit 0 for all vector slots");
@@ -806,6 +923,7 @@ int main()
     t_custom_autovector();
     t_qblit_stop_return_sr();
     t_input_callback();
+    t_fline_after_040();
     t_odd_vbr_vectors();
     t_linea_vbr_supervisor();
     t_low_vbr_vectors();
