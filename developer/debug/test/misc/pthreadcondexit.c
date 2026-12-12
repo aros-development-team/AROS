@@ -9,7 +9,7 @@
 
 #include <pthread.h>
 #include <stdio.h>
-#include <unistd.h>
+#include <proto/dos.h>
 
 #define WAITERS 3
 
@@ -48,9 +48,9 @@ int main(void)
 
     // wait until every thread is inside pthread_cond_wait(); it holds the
     // mutex from its increment to the wait, so the count is exact
-    for (i = 0; i < 500 && ready < WAITERS; i++)
+    for (i = 0; i < 250 && ready < WAITERS; i++)
     {
-        usleep(10000);
+        Delay(1);
         pthread_mutex_lock(&lock);
         ready = waiting;
         pthread_mutex_unlock(&lock);
