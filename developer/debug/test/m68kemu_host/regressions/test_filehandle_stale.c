@@ -93,6 +93,7 @@ struct M68KEmuContext {
     LONG num_children;
     APTR native_procs[8];
     ULONG entry_point, seg_start;
+    char program_name[32];
 };
 
 static unsigned checks, failures, native_calls, closes, log_count;

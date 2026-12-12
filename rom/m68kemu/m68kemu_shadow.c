@@ -736,8 +736,7 @@ void shadow_destroy(struct M68KEmuContext *ctx,
 
 /* True when m68k_addr is an embedded Process->pr_MsgPort registered inside a
    Process shadow (m68k_process_of) rather than a standalone HeapAlloc block. */
-static BOOL msgport_is_embedded_proc_port(const struct M68KEmuContext *ctx,
-                                          ULONG m68k_addr)
+BOOL msgport_is_embedded_proc_port(const struct M68KEmuContext *ctx, ULONG m68k_addr)
 {
     const struct M68KStructLayout *tl;
     ULONG proc_addr;

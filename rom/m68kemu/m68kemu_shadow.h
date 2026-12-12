@@ -68,6 +68,9 @@ ULONG m68k_msgport_own(struct M68KEmuContext *ctx, struct MsgPort *native);
 /* Destroy an owned MsgPort and invalidate every shadow alias to it */
 void m68k_msgport_destroy(struct M68KEmuContext *ctx, ULONG m68k_port);
 
+/* True when m68k_addr is the pr_MsgPort inside a Process of the program's view */
+BOOL msgport_is_embedded_proc_port(const struct M68KEmuContext *ctx, ULONG m68k_addr);
+
 /* Find a generated layout by struct name (e.g. "Window", "Library") */
 const struct M68KStructLayout *shadow_find_layout(const char *name);
 void m68k_input_refresh_mouse(struct M68KEmuContext *ctx);

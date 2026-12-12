@@ -875,7 +875,27 @@ The library tables together hold 443 entries.
   `SendPkt`, `ReplyPkt` and `FreeDosObject` (for types other than
   `DOS_FIB` and `DOS_EXALLCONTROL`) hand native DOS only native objects (a
   handle or a 68k copy); an object, packet or port in the program's memory
-  has the 68k layout, so the call is refused with a line in the log
+  has the 68k layout, so the call is refused with a line in the log. The
+  one exception is `SendPkt` of a packet that lives in the program's
+  memory and is not a copy of a native one (`m68k_sendpkt_program()`): it
+  is checked, prepared as native `SendPkt` prepares it, and goes on as
+  `PutMsg` of its message would. A packet for the port of an `Open()`
+  FileHandle is served on the caller before `SendPkt` returns
+  (`ACTION_READ`, `ACTION_WRITE`, `ACTION_SEEK` and
+  `ACTION_SET_FILE_SIZE`; any other action is answered with
+  `ERROR_ACTION_NOT_KNOWN`). One for a port that lives only in the
+  program's memory, a native port from the program's own `CreateMsgPort`
+  or a port of its own with a device twin is queued there. A packet for
+  any other native port (a handler's, a process's `pr_MsgPort`), and a
+  native packet with a port in the program's memory, are refused with a
+  line in the log. `SendPkt` also refuses a process's `pr_MsgPort` as the
+  reply port, because `WaitPkt` there would take the carrier. A file
+  packet sent with `PutMsg` may name the program's own `pr_MsgPort` as
+  its reply port, as before; the program collects the reply with
+  `WaitPort` and `GetMsg` before that process calls DOS again, because
+  `WaitPkt` there returns the carrier's name instead of the packet. For
+  both calls a native reply port that would signal a task outside the
+  program is refused; one that signals no task is accepted.
 
 **intuition.library** (`m68kemu_thunks.c`, `m68kemu_boopsi.c`)
 

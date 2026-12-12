@@ -266,6 +266,16 @@ struct MsgPort *m68k_port_twin(struct M68KEmuContext *ctx, ULONG mport, BOOL *ow
     return port;
 }
 
+/* A port in program memory that has a native twin, as its shadow: it
+   takes a message in a carrier like a port from CreateMsgPort() */
+BOOL m68k_port_has_twin(struct M68KEmuContext *ctx, ULONG mport)
+{
+    for (ULONG i = 0; i < (ULONG)ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == mport)
+            return ctx->shadow_map[i].type == SHADOW_PORT_TWIN && ctx->shadow_map[i].native_ptr;
+    return FALSE;
+}
+
 /* Mark a port twin that an untracked native holder (Window->UserPort,
    commodities object, WBStartup carrier, SendPkt) adopted: if its guest block
    is freed it is still forgotten and disarmed, but it stays allocated past
