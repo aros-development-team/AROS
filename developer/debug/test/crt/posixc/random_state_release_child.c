@@ -4,14 +4,19 @@
     Allocate random state and let randomhold.library retain this posixc base.
 */
 
+#define _GNU_SOURCE
 #include <proto/exec.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-int main(void)
+int main(int argc, char **argv)
 {
     struct Library *lib;
     long value = random();
+
+    if (access(argc > 1 ? "/SYS/C" : "/SYS", F_OK) != 0)
+        return 20;
 
     lib = OpenLibrary((CONST_STRPTR)"PROGDIR:Libs/randomhold.library", 0);
     if (!lib)

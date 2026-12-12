@@ -46,7 +46,6 @@ POSIXCTESTFILES := \
 
 POSIXCGNUTESTFILES := \
         random \
-        random_state_release_child \
         randtest \
         posix_memalign
 
@@ -57,7 +56,7 @@ POSIXCTESTFILES += \
          argv0_test1 argv0_test2
 
 POSIXCNIXTESTFILES := \
-         argv0_slave argv0_test3  argv0_test4
+         random_state_release_child argv0_slave argv0_test3  argv0_test4
 
 CUNITPOSIXCTESTFILES := \
     cunit-crt-locale-posix \

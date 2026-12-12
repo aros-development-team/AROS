@@ -75,6 +75,17 @@ int main(void)
         count++;
     }
 
+    /* Run another program on this task and grow the retained path buffer. */
+    seg = LoadSeg((CONST_STRPTR)"PROGDIR:random_state_release_child");
+    if (seg)
+    {
+        if (RunCommand(seg, 65536, (STRPTR)"again\n", 6) != 0)
+            rc = RETURN_FAIL;
+        UnLoadSeg(seg);
+    }
+    else
+        rc = RETURN_FAIL;
+
     gone = expunge();
 
     for (i = 0; i < count; i++)

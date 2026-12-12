@@ -40,6 +40,7 @@ struct vfork_data
     struct PosixCIntBase *parent_fd_owner;
     int parent_flags;
     char *parent_upathbuf;
+    size_t parent_upath_size;
 
     struct Task *child;
     int child_executed;
