@@ -263,6 +263,10 @@ void internal_ChildFree(APTR tid, struct DosLibrary * DOSBase);
      * Yes, 64-bit systems appear to be strictly typed in such places.
      */
     process->pr_StackSize = defaults[9].ti_Data;
+    /* A loaded program's "$STACK:" cookie raises the stack (Workbench
+     * starts, handlers), as on AmigaOS 3.2. It never lowers it. */
+    if (defaults[0].ti_Data)
+        process->pr_StackSize = ScanStackToken((BPTR)defaults[0].ti_Data, process->pr_StackSize);
     /* Enforce the platform's minimum process stack. */
     if (process->pr_StackSize < PROC_MINSTACKSIZE)
     {
