@@ -114,7 +114,9 @@ static BOOL assign_install(CONST_STRPTR name, struct DosList *newdl, struct DosL
     return success;
 }
 
-/* The body of AssignLate() and AssignPath(): an assign that keeps a path */
+/* Shared implementation of AssignLate() and AssignPath(). Store a copy of
+ * the NUL-terminated path in a new assign entry, then transfer the entry to
+ * assign_install(), which handles replacement and cleanup. */
 BOOL assign_path(CONST_STRPTR name, CONST_STRPTR path, LONG type, struct DosLibrary *DOSBase)
 {
     struct DosList *newdl;
@@ -132,7 +134,7 @@ BOOL assign_path(CONST_STRPTR name, CONST_STRPTR path, LONG type, struct DosLibr
     while(*s2++)
         ;
 
-    namelen = s2 - path + 1;
+    namelen = s2 - path;
     pathcopy = AllocVec(namelen, MEMF_PUBLIC | MEMF_CLEAR);
 
     if(pathcopy == NULL)
