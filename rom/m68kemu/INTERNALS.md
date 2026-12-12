@@ -402,7 +402,9 @@ clear, base 0 on a 68000 (programs may install their own table).
   switched off would answer (SysInfo reads the 68040 TT/MMU registers)
 - **LINEF**: `emulate040()` executes CINV and CPUSH as no-ops and MOVE16 as a
   16-byte copy (both the `(Ax)+,(Ay)+` and the absolute forms); other F-line
-  instructions go to the program's handler, or to the fault stub
+  instructions go to the program's handler, or to the fault stub. The fault
+  stub is used even if an earlier emulated instruction left vector 11 pointing
+  at the return stub
 - Any other exception with vector 0 is pointed at `M68KEMU_FAULT_STUB`, so the
   next instruction fetch reports it as unhandled
 
@@ -1774,6 +1776,7 @@ production sources directly.
 | t_exec_add | test_moira_exec.cpp | `MOVEQ #10,D0; ADDI.W #32,D0; RTS` → 42 |
 | t_exec_loop | test_moira_exec.cpp | loop summing 1..10 → 55 |
 | t_exec_memory_access | test_moira_exec.cpp | `MOVE.L` store/load round trip |
+| t_fline_after_040 | test_moira_exec.cpp | an unhandled F-line after `CINVA`, with or without a `NOP`, reaches the fault stub with the correct PC in the report and frame and the correct frame vector word. A program's vector 11 handler runs and stays installed |
 | (integration) | test_hello_thunks.cpp | A-line trap → `OpenLibrary` and `PutStr` thunks → return |
 | t_decline_*, t_moveq_*, t_no_cpu_*, t_run_fails | test_engine.cpp | the engine slice with two small test engines: a program ends as without an engine, values and flags of an engine come back, no engine CPU with `auto` and with `jit`, a `run()` that fails |
 | library loading bounds | regressions/run_library_loading_bounds.py, test_library_loading_bounds.cpp | the 68k disk library loader and its image helpers extracted from the sources, on well-formed libraries and malformed images (sizes, init tables, function tables, a Resident outside its hunk); a refused attempt gives back every block it took and no other; 27 cases |

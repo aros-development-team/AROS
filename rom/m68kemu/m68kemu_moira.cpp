@@ -823,12 +823,8 @@ public:
        frame past it; false for any other F-line instruction */
     bool emulate040(u32 pc)
     {
-        u16 op = m68k_read16(ctx, pc);
+        u16 op = getIRD();
         u32 len, src, dst, i;
-
-        /* the core reports an F-line trap with pc0 past the opcode word */
-        if ((op & 0xFE00) != 0xF400 && (m68k_read16(ctx, pc - 2) & 0xFE00) == 0xF400)
-            op = m68k_read16(ctx, pc -= 2);
 
         if ((op & 0xFF00) == 0xF400)                /* CINV, CPUSH */
         {
@@ -1185,9 +1181,13 @@ public:
                MOVE16 copies its 16-byte line. A program's own F-line handler
                (an FPU emulator) still gets the rest. */
             else if (exc == M68kException::LINEF &&
-                     (vec == 0 || vec == M68KEMU_RTE_ADDR || vec == M68KEMU_SKIP4_STUB || vec == M68KEMU_FAULT_STUB) &&
-                     emulate040(getPC0()))
-                pokeVectorSlot(slot, M68KEMU_RTE_ADDR);
+                     (vec == 0 || vec == M68KEMU_RTE_ADDR || vec == M68KEMU_SKIP4_STUB || vec == M68KEMU_FAULT_STUB))
+            {
+                if (emulate040(getPC0()))
+                    pokeVectorSlot(slot, M68KEMU_RTE_ADDR);
+                else
+                    pokeVectorSlot(slot, M68KEMU_FAULT_STUB);
+            }
             else if (vec == 0)
                 pokeVectorSlot(slot, M68KEMU_FAULT_STUB);
 
