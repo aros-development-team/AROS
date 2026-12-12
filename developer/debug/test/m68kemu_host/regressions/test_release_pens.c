@@ -37,6 +37,7 @@ struct M68KEmuContext {
     int eng_kept, trace_calls;
     struct Screen *plane_screen;
     ULONG plane_base, plane_size, plane_depth;
+    void *cbm_screen;
 };
 
 static unsigned fixture_failures, fixture_obtains, fixture_total, fixture_frees, fixture_cm_frees;
@@ -203,6 +204,12 @@ static void FreeVec(void *fixture_pointer)
 {
     CHECK(fixture_pointer == &fixture_tags && fixture_tags_live && fixture_obtains);
     fixture_tags_live = 0;
+}
+
+/* screens on the program's own BitMap are not under test here */
+static void screen_bitmap_drop(struct M68KEmuContext *fixture_context)
+{
+    fixture_context->cbm_screen = NULL;
 }
 
 #include "release_pens.inc"

@@ -25,7 +25,7 @@ def prepare(root, output):
         (native / 'utility/tagitem.h', r'TAG_(DONE|IGNORE|MORE|SKIP|USER)'),
         (native / 'exec/memory.h', r'MEMF_(ANY|CLEAR)|MEMB_CLEAR'),
         (native / 'intuition/intuition.h', r'WA_\w+'),
-        (native / 'intuition/screens.h', r'SA_\w+|CUSTOMSCREEN'),
+        (native / 'intuition/screens.h', r'SA_\w+|CUSTOMSCREEN|CUSTOMBITMAP'),
         (native / 'graphics/layers.h', r'LAYERS_(NO)?BACKFILL'),
         (native / 'graphics/gfx.h', r'BMA_DEPTH'),
         (native / 'graphics/modeid.h', r'INVALID_ID'),

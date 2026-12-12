@@ -231,6 +231,14 @@ struct M68KEmuContext
     ULONG   plane_rows;
     ULONG   plane_depth;
     APTR    plane_screen;       /* struct Screen * (native) */
+    /* A screen opened on a BitMap of the program's own (SA_BitMap or
+       CUSTOMBITMAP) shows the requested width x height of its planes, which
+       need not be contiguous; m68k_screen_bitmap_flush() pushes the words
+       changed since the copy of them last shown (m68kemu_thunks.c). */
+    APTR    cbm_screen;         /* struct Screen * (native) */
+    ULONG   cbm_planes[8];
+    ULONG   cbm_bpr, cbm_depth, cbm_width, cbm_height;
+    ULONG   cbm_copy;           /* containment: the shown planes, then a row of pens */
     struct M68KBitmapPlanes *bitmap_planes;  /* AllocBitMap planes shared with containment */
     ULONG   pubscreen_list;     /* the program's copy of the public screen list */
     UWORD   pubscreen_locks;    /* LockPubScreenList() calls not yet unlocked */
@@ -554,6 +562,7 @@ BOOL  m68k_port_remembered(struct M68KEmuContext *ctx, ULONG port);
 ULONG m68k_native_out(struct M68KEmuContext *ctx, APTR p);
 void  m68k_low_write_trap(struct M68KEmuContext *ctx, ULONG addr, const char *who);
 void  m68k_planar_touch(struct M68KEmuContext *ctx, ULONG addr, ULONG nbytes);
+void  m68k_screen_bitmap_flush(struct M68KEmuContext *ctx);
 void  m68k_window_flags_in(struct M68KEmuContext *ctx);
 ULONG m68k_wait_sigs(struct M68KEmuContext *ctx, ULONG sigs);        /* m68kemu_tasks.c */
 void  m68k_delay_ticks(struct M68KEmuContext *ctx, ULONG ticks);

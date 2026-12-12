@@ -55,6 +55,7 @@ struct M68KEmuContext {
     ULONG plane_rows;
     ULONG plane_depth;
     APTR  plane_screen;
+    APTR  cbm_screen;
     struct {
         ULONG addr;
         APTR  native;
@@ -183,6 +184,12 @@ static void pens_forget(struct M68KEmuContext *ctx, const struct ColorMap *cm)
 {
     (void)ctx;
     (void)cm;
+}
+
+/* screens on the program's own BitMap are not under test here */
+static void screen_bitmap_drop(struct M68KEmuContext *ctx)
+{
+    ctx->cbm_screen = NULL;
 }
 
 #include "closescreen.inc"

@@ -63,6 +63,7 @@ struct M68KEmuContext {
     struct { ULONG m68k_addr; APTR native_ptr; } shadow_map[1];
     ULONG plane_base, plane_size, plane_bpr, plane_rows, plane_depth;
     struct Screen *plane_screen;
+    ULONG cbm_bpr, cbm_depth;
 };
 
 enum { GUEST_TAGS = 0x400, GUEST_TITLE = 0x600, GUEST_SUBTITLE = 0x640,
@@ -107,6 +108,9 @@ static BOOL CloseScreen(struct Screen *s) { return TRUE; }
 static void m68k_screen_extras(struct M68KEmuContext *c, ULONG addr, struct Screen *s) {}
 static void rp_state_out(struct M68KEmuContext *c, ULONG mrp, struct RastPort *rp, BOOL font) {}
 static void note_screen_in_bases(struct M68KEmuContext *c, ULONG addr, BOOL opened) {}
+/* screens on the program's own BitMap are not under test here */
+static BOOL screen_bitmap_in(struct M68KEmuContext *c, ULONG ms, struct Screen *s,
+                             ULONG mbm, WORD req_w, WORD req_h) { return FALSE; }
 
 static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *c, ULONG size, ULONG flags)
 {

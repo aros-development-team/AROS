@@ -1454,3 +1454,15 @@ test-setedithook-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_setedithook.py" --cc "$(CC)" --sanitize $(SETEDITHOOK_ARGS)
 
 .PHONY: test-setedithook test-setedithook-sanitize
+
+# Screens opened on the program's own BitMap: ordinary and sanitizer fixture in test.
+SCREEN_CUSTOM_BITMAP_ARGS ?=
+test: test-screen-custom-bitmap test-screen-custom-bitmap-sanitize
+
+test-screen-custom-bitmap:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_screen_custom_bitmap.py" --cc "$(CC)" $(SCREEN_CUSTOM_BITMAP_ARGS)
+
+test-screen-custom-bitmap-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_screen_custom_bitmap.py" --cc "$(CC)" --sanitize $(SCREEN_CUSTOM_BITMAP_ARGS)
+
+.PHONY: test-screen-custom-bitmap test-screen-custom-bitmap-sanitize

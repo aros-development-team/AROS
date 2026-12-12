@@ -905,7 +905,23 @@ The library tables together hold 443 entries.
   depth (`open_screen()`), gets a 346-byte Screen shadow with registered ViewPort
   and RastPort, an 8-plane `sc_BitMap` with real planes in containment (writes
   are mirrored onto the native screen by `m68k_planar_touch()`), and is noted in
-  `IntuitionBase->ActiveScreen/FirstScreen` and `GfxBase->ActiView`. A window
+  `IntuitionBase->ActiveScreen/FirstScreen` and `GfxBase->ActiView`. When the
+  program supplies a classic planar BitMap in program memory (`SA_BitMap` or
+  `CUSTOMBITMAP` with `ns_CustomBitMap`), the bridge uses the opened native
+  screen's size for each omitted or non-positive axis. The BitMap must have
+  depth 1-8 and cover the resulting rectangle, with both axes at most 16384.
+  An interleaved plane must fit the word-rounded width within its own row,
+  and successive rows are read at the full stride. If the BitMap qualifies,
+  `sc_Flags` includes `CUSTOMBITMAP`, `sc_BitMap` carries its header and plane
+  pointers, and `GetBitMapAttr()` answers from that header. Otherwise the bridge
+  uses fresh planes. `m68k_screen_bitmap_flush()` compares the planes against
+  a last-shown copy at open and at the shared wait hook
+  (`m68k_window_flags_in()`), pushing only changed word runs. The native screen
+  keeps its own bitmap, so the bridge paints from the top left of the
+  program's BitMap, within both the requested rectangle and the native
+  screen. The copy can use a BitMap that native Intuition would reject for
+  that display. A `CloseScreen()` that native accepts drops the copy and leaves
+  the program's planes intact. A window
   gets a 148-byte shadow (`M68K_SIZEOF_WINDOW_SHADOW`) with RPort, WLayer,
   UserPort and WScreen; with `classic_borders` (default, `M68KEMU_CLASSICBORDERS=0`
   turns it off) a window sized from the outside grows by what the decoration

@@ -191,6 +191,7 @@
 #define M68K_NS_VIEWMODES           12
 #define M68K_NS_TYPE                14
 #define M68K_NS_DEFAULTTITLE        20
+#define M68K_NS_CUSTOMBITMAP        28
 
 /* ── Screen struct offsets (m68k) ────────────────────────────────── */
 

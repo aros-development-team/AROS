@@ -1855,6 +1855,8 @@ void m68k_window_flags_in(struct M68KEmuContext *ctx)
         m68k_write32(ctx, mw + M68K_WIN_FLAGS, w->Flags);
         m68k_write32(ctx, mw + M68K_WIN_FLAGS_SYNC, w->Flags);
     }
+    /* what the program drew into the planes of a screen on its own BitMap */
+    m68k_screen_bitmap_flush(ctx);
 }
 
 static IPTR thunk_exec_GetMsg(struct M68KEmuContext *ctx, void *cpu)
@@ -4724,6 +4726,7 @@ struct screen_req
     UBYTE dpen, bpen;
     UWORD type;
     CONST_STRPTR title;
+    ULONG bitmap;               /* the program's BitMap to open on, or 0 */
 };
 
 static void newscreen_in(struct M68KEmuContext *ctx, ULONG ns, struct screen_req *r)
@@ -4739,6 +4742,9 @@ static void newscreen_in(struct M68KEmuContext *ctx, ULONG ns, struct screen_req
     r->bpen   = ctx->mem[ns + M68K_NS_BLOCKPEN];
     r->type   = m68k_read16(ctx, ns + M68K_NS_TYPE);
     r->title  = m68k_title ? (CONST_STRPTR)m68k_to_host(ctx, m68k_title) : NULL;
+    r->bitmap = 0;
+    if ((r->type & CUSTOMBITMAP) && m68k_in_mem(ctx, ns, M68K_NS_CUSTOMBITMAP + 4))
+        r->bitmap = m68k_read32(ctx, ns + M68K_NS_CUSTOMBITMAP);
 }
 
 static ULONG open_screen(struct M68KEmuContext *ctx, const struct screen_req *r, struct TagItem *more);
@@ -4757,7 +4763,7 @@ static IPTR thunk_intuition_OpenScreen(struct M68KEmuContext *ctx, void *cpu)
    override the NewScreen; those carrying 68k data are converted */
 static IPTR thunk_intuition_OpenScreenTagList(struct M68KEmuContext *ctx, void *cpu)
 {
-    struct screen_req r = { 0, 0, 640, 480, 8, 0, 1, CUSTOMSCREEN, NULL };
+    struct screen_req r = { 0, 0, 0, 0, 8, 0, 1, CUSTOMSCREEN, NULL, 0 };
     struct TagItem t[24];
     APTR owned[4] = { NULL, NULL, NULL, NULL };
     ULONG state = THUNK_A(1), ti, errp = 0, ms;
@@ -4788,6 +4794,7 @@ static IPTR thunk_intuition_OpenScreenTagList(struct M68KEmuContext *ctx, void *
             t[n].ti_Tag = tag;
             t[n++].ti_Data = (IPTR)(data == 1 ? LAYERS_NOBACKFILL : LAYERS_BACKFILL);
             break;
+        case SA_BitMap:    r.bitmap = data; break;
         case SA_PubName:
             if (m68k_in_mem(ctx, data, 1) && no < 4)
             {
@@ -4893,6 +4900,80 @@ static IPTR thunk_intuition_OpenScreenTagList(struct M68KEmuContext *ctx, void *
     return ms;
 }
 
+/* The screen on the program's own BitMap is closed or replaced: forget its
+   planes, which stay the program's, and the copy of them last shown */
+static void screen_bitmap_drop(struct M68KEmuContext *ctx)
+{
+    if (ctx->cbm_copy)
+        M68KEmu_HeapFree(ctx, ctx->cbm_copy,
+                         ctx->cbm_depth * ctx->cbm_height * ((ctx->cbm_width + 15) / 16) * 2 + ctx->cbm_width);
+    ctx->cbm_copy = 0;
+    ctx->cbm_screen = NULL;
+}
+
+/* A BitMap of the program's own to open a screen on (SA_BitMap, or
+   CUSTOMBITMAP with ns_CustomBitMap): classic planes in its memory, depth 1
+   to 8, covering the requested size or the native screen size on a defaulted
+   axis. sc_BitMap gets its header and plane pointers. The copy starts as
+   colour 0, which the new screen shows, so the first flush pushes what the
+   planes hold within the native screen. */
+static BOOL screen_bitmap_in(struct M68KEmuContext *ctx, ULONG ms, struct Screen *scr,
+                             ULONG mbm, WORD req_w, WORD req_h)
+{
+    if (req_w <= 0) req_w = scr->Width;
+    if (req_h <= 0) req_h = scr->Height;
+    if (req_w <= 0 || req_h <= 0 || req_w > 16384 || req_h > 16384)
+        return FALSE;
+    if (!m68k_in_mem(ctx, mbm, 40) || shadow_lookup(ctx, mbm))
+        return FALSE;
+
+    ULONG width = (ULONG)req_w, height = (ULONG)req_h;
+    ULONG row_bytes = ((width + 15) / 16) * 2;
+    ULONG stride = m68k_read16(ctx, mbm);
+    ULONG depth = ctx->mem[mbm + 5];
+    if (depth < 1 || depth > 8 || m68k_read16(ctx, mbm + 2) < height)
+        return FALSE;
+
+    ULONG planes[8] = { 0 };
+    for (ULONG i = 0; i < depth; i++)
+        planes[i] = m68k_read32(ctx, mbm + 8 + 4 * i);
+
+    ULONG plane_row = stride;
+    if ((ctx->mem[mbm + 4] & BMF_INTERLEAVED) && depth > 1)
+    {
+        /* The distance between planes gives one plane's row size. The
+           header's stride advances to the next row of the same plane. */
+        if (planes[1] <= planes[0])
+            return FALSE;
+        plane_row = planes[1] - planes[0];
+        if (plane_row > stride || plane_row * depth != stride)
+            return FALSE;
+        for (ULONG i = 2; i < depth; i++)
+            if (planes[i] < planes[0] || planes[i] - planes[0] != i * plane_row)
+                return FALSE;
+    }
+    if (row_bytes > plane_row)
+        return FALSE;
+    ULONG plane_span = stride * (height - 1) + row_bytes;
+    for (ULONG i = 0; i < depth; i++)
+        if (!m68k_in_mem(ctx, planes[i], plane_span))
+            return FALSE;
+
+    ULONG size = depth * height * row_bytes + width;
+    ULONG copy = M68KEmu_HeapAlloc(ctx, size, 0);
+    if (!copy)
+        return FALSE;
+    memset(ctx->mem + copy, 0, size);
+    screen_bitmap_drop(ctx);            /* an earlier such screen stops following its planes */
+    memcpy(ctx->mem + ms + M68K_SCR_BITMAP, ctx->mem + mbm, 40);
+    memcpy(ctx->cbm_planes, planes, sizeof(planes));
+    ctx->cbm_bpr = stride; ctx->cbm_depth = depth;
+    ctx->cbm_width = width; ctx->cbm_height = height;
+    ctx->cbm_copy = copy; ctx->cbm_screen = scr;
+    m68k_screen_bitmap_flush(ctx);
+    return TRUE;
+}
+
 static ULONG open_screen(struct M68KEmuContext *ctx, const struct screen_req *r, struct TagItem *more)
 {
     WORD left = r->left, top = r->top, width = r->width, height = r->height, depth = r->depth;
@@ -4945,8 +5026,9 @@ static ULONG open_screen(struct M68KEmuContext *ctx, const struct screen_req *r,
        only, and a new screen's untouched area would keep whatever the
        framebuffer held (the boot console). With LAYERS_NOBACKFILL too:
        native leaves the screen alone there to keep a bitmap passed with
-       SA_BitMap, but that tag is not bridged and the screen always gets a
-       fresh native bitmap. */
+       SA_BitMap, but the program's SA_BitMap is not passed on: the native
+       screen always gets a fresh bitmap, and a program's own BitMap is
+       shown through m68k_screen_bitmap_flush() below. */
     SetRast(&scr->RastPort, 0);
 
     /* Allocate full m68k Screen (346 bytes) */
@@ -4975,10 +5057,26 @@ static ULONG open_screen(struct M68KEmuContext *ctx, const struct screen_req *r,
     rp_state_out(ctx, ms + M68K_SCR_RASTPORT, &scr->RastPort, TRUE);
     m68k_screen_extras(ctx, ms, scr);
 
-    /* sc_BitMap (offset 184): real planes of the size the program asked
-       for, so code that draws into the bitplanes has somewhere to draw;
-       m68k_planar_touch() mirrors each written word onto the screen. */
+    /* sc_BitMap (offset 184): the program's own BitMap when it gave one,
+       shown by m68k_screen_bitmap_flush() whenever the program waits, as
+       native graphics code draws into its planes without the CPU; else real
+       planes of the size the program asked for, so code that draws into the
+       bitplanes has somewhere to draw; m68k_planar_touch() mirrors each
+       written word onto the screen. */
+    if (r->bitmap && screen_bitmap_in(ctx, ms, scr, r->bitmap, r->width, r->height))
     {
+        m68k_write16(ctx, ms + M68K_SCR_FLAGS, scr->Flags | CUSTOMBITMAP);
+        m68k_write32(ctx, ms + M68K_SCR_RASTPORT + 4, ms + M68K_SCR_BITMAP);  /* rp_BitMap */
+        if (ctx->trace_calls)
+            bug("[m68kemu] OpenScreen %08lx on the program's BitMap %08lx: depth %lu, %lu bytes per row, %lu rows\n",
+                (unsigned long)ms, (unsigned long)r->bitmap, (unsigned long)ctx->cbm_depth,
+                (unsigned long)ctx->cbm_bpr, (unsigned long)m68k_read16(ctx, r->bitmap + 2));
+    }
+    else
+    {
+        if (r->bitmap && ctx->trace_calls)
+            bug("[m68kemu] OpenScreen %08lx on fresh planes: the program's BitMap %08lx does not qualify\n",
+                (unsigned long)ms, (unsigned long)r->bitmap);
         ULONG bpr = (ULONG)((width + 15) / 16) * 2, rows = (ULONG)height, d = (ULONG)(depth > 8 ? 8 : depth > 0 ? depth : 1);
         ULONG psize = bpr * rows, i;
         ULONG base = (d <= 8 && psize) ? M68KEmu_HeapAlloc(ctx, psize * d, 0) : 0;
@@ -5034,6 +5132,8 @@ static IPTR thunk_intuition_CloseScreen(struct M68KEmuContext *ctx, void *cpu)
         if (!ok)
             return FALSE;
         pens_forget(ctx, cm);
+        if (ctx->cbm_screen == scr)
+            screen_bitmap_drop(ctx);
         if (ctx->plane_screen == scr)
         {
             if (ctx->plane_base)
@@ -8856,11 +8956,17 @@ static IPTR thunk_exec_Deallocate_m(struct M68KEmuContext *ctx, void *cpu)
 
 /* -960: GetBitMapAttr(A0=bitmap, D1=attribute): a native bitmap answers for
    itself; a BitMap in the program's memory (its own, or a screen's 68k
-   view) from its fields */
+   view) from its fields. The sc_BitMap of a screen opened on the program's
+   own BitMap holds that BitMap's header, so it answers from its fields
+   too, not from the native screen's bitmap. */
 static IPTR thunk_gfx_GetBitMapAttr_m(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG mb = THUNK_A(0), attr = THUNK_D(1);
-    struct BitMap *bm = m68k_bitmap_in(ctx, mb, NULL);
+    struct BitMap *bm = NULL;
+
+    if (!ctx->cbm_screen || mb < M68K_SCR_BITMAP ||
+        shadow_lookup(ctx, mb - M68K_SCR_BITMAP) != ctx->cbm_screen)
+        bm = m68k_bitmap_in(ctx, mb, NULL);
 
     if (bm)
         return GetBitMapAttr(bm, attr);
@@ -8870,8 +8976,11 @@ static IPTR thunk_gfx_GetBitMapAttr_m(struct M68KEmuContext *ctx, void *cpu)
     {
     case BMA_HEIGHT: return m68k_read16(ctx, mb + 2);
     case BMA_DEPTH:  return ctx->mem[mb + 5];
-    case BMA_WIDTH:  return (ULONG)m68k_read16(ctx, mb) * 8;
-    case BMA_FLAGS:  return ctx->mem[mb + 4] & (BMF_DISPLAYABLE | BMF_INTERLEAVED);
+    case BMA_WIDTH:  /* as graphics answers: an interleaved row holds every plane */
+        if ((ctx->mem[mb + 4] & BMF_INTERLEAVED) && ctx->mem[mb + 5])
+            return (ULONG)m68k_read16(ctx, mb) * 8 / ctx->mem[mb + 5];
+        return (ULONG)m68k_read16(ctx, mb) * 8;
+    case BMA_FLAGS:  return ctx->mem[mb + 4] & (BMF_DISPLAYABLE | BMF_INTERLEAVED | BMF_STANDARD);
     }
     return 0;
 }
@@ -11638,6 +11747,69 @@ const struct M68KThunkEntry m68kemu_thunks_cybergraphics_manual[] = {
     { 0, NULL }
 };
 const ULONG m68kemu_thunks_cybergraphics_manual_count = sizeof(m68kemu_thunks_cybergraphics_manual) / sizeof(m68kemu_thunks_cybergraphics_manual[0]);
+
+/* A screen shown from the program's own BitMap: the words of its planes
+   that changed since the last call, whoever wrote them (the CPU, or native
+   graphics drawing straight into program memory), go to the native screen
+   in runs. Unchanged words are left alone, so what Intuition drew on the
+   screen stays. A row whose planes all match the copy costs one compare per
+   plane: 320x200 in 8 planes is 64000 bytes. */
+void m68k_screen_bitmap_flush(struct M68KEmuContext *ctx)
+{
+    struct Screen *scr = (struct Screen *)ctx->cbm_screen;
+    ULONG wpr, y, w, p;
+    UBYTE *copy, *pens;
+
+    if (!scr || !ctx->cbm_copy)
+        return;
+    wpr = (ctx->cbm_width + 15) / 16;
+    copy = ctx->mem + ctx->cbm_copy;
+    pens = copy + ctx->cbm_depth * ctx->cbm_height * wpr * 2;
+    for (y = 0; y < ctx->cbm_height && y < (ULONG)scr->Height; y++)
+    {
+        for (p = 0; p < ctx->cbm_depth; p++)
+            if (memcmp(ctx->mem + ctx->cbm_planes[p] + y * ctx->cbm_bpr,
+                       copy + (p * ctx->cbm_height + y) * wpr * 2, wpr * 2))
+                break;
+        if (p == ctx->cbm_depth)
+            continue;
+        for (w = 0; w < wpr; w++)
+        {
+            ULONG first = w;
+            for (; w < wpr; w++)
+            {
+                BOOL changed = FALSE;
+                for (p = 0; p < ctx->cbm_depth; p++)
+                {
+                    UBYTE *s = ctx->mem + ctx->cbm_planes[p] + y * ctx->cbm_bpr + 2 * w;
+                    UBYTE *c = copy + (p * ctx->cbm_height + y) * wpr * 2 + 2 * w;
+                    if (s[0] != c[0] || s[1] != c[1])
+                    {
+                        c[0] = s[0]; c[1] = s[1];
+                        changed = TRUE;
+                    }
+                }
+                if (!changed)
+                    break;
+            }
+            ULONG x = first * 16;
+            ULONG n = (w - first) * 16;
+            if (x + n > ctx->cbm_width) n = ctx->cbm_width - x;
+            if (x + n > (ULONG)scr->Width) n = x < (ULONG)scr->Width ? (ULONG)scr->Width - x : 0;
+            if (!n)
+                continue;
+            for (ULONG i = 0; i < n; i++)
+            {
+                UBYTE pen = 0;
+                for (p = 0; p < ctx->cbm_depth; p++)
+                    if (copy[(p * ctx->cbm_height + y) * wpr * 2 + ((x + i) >> 3)] & (0x80 >> ((x + i) & 7)))
+                        pen |= (UBYTE)(1 << p);
+                pens[i] = pen;
+            }
+            WriteChunkyPixels(&scr->RastPort, x, y, x + n - 1, y, pens, n);
+        }
+    }
+}
 
 /* A write into the program's bitplanes: recompose the touched pixels from
    all planes and put them on the native screen. nbytes is 1 or 2. */

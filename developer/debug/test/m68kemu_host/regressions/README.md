@@ -2620,3 +2620,42 @@ while skipping control and `OT_Indirect` tags, `MAXFONTNAME` / program-memory
 validation of `fontName`, immediate disposal of the native block, and
 bridge-tracked ownership in `DisposeFontContents()` (ignoring foreign,
 interior, duplicate, out-of-range, and NULL addresses).
+
+## Screens on the program's own BitMap
+
+```sh
+make -C developer/debug/test/m68kemu_host test-screen-custom-bitmap
+make -C developer/debug/test/m68kemu_host test-screen-custom-bitmap-sanitize
+```
+
+Both targets are part of `test`; `SCREEN_CUSTOM_BITMAP_ARGS` passes runner
+options such as `--source-root PATH`. The runner extracts `m68k_window_flags_in`,
+`newscreen_in`, `thunk_intuition_OpenScreen`, `thunk_intuition_OpenScreenTagList`,
+`open_screen`, `thunk_intuition_CloseScreen`, `m68k_bitmap_in`,
+`thunk_gfx_GetBitMapAttr_m`, `m68k_planar_touch`, and (when present)
+`screen_bitmap_drop`, `screen_bitmap_in`, and `m68k_screen_bitmap_flush` from
+`rom/m68kemu/m68kemu_thunks.c` over a recording chunky native screen and
+program heap.
+
+The fixture checks `SA_BitMap` and `CUSTOMBITMAP` (`ns_CustomBitMap`) screens,
+`SA_BitMap` overriding `ns_CustomBitMap`, the full `NewScreen` span required
+for reading the bitmap pointer, and `CUSTOMBITMAP` in the 68k screen flags
+after a successful custom open. `GetBitMapAttr()` on that screen answers
+from the program's header, including the standard flag, while an ordinary
+screen's attributes come from its native bitmap.
+
+The fixture checks the opened screen's dimensions for omitted, zero and
+standard-size axes, each axis defaulted on its own, and top-left cropping
+when the BitMap is larger than the native screen. It covers interleaved
+rows at full stride, refusal when a requested row would reach into the
+next plane or the plane spacing is inconsistent, and fresh-plane fallback
+for missing planes, undersized BitMaps, native shadow BitMaps and
+dimensions above 16384.
+
+The fixture also checks incremental word runs at the shared wait hook,
+preserving native pixels on unchanged words and clipping widths that are
+not multiples of 16. It checks close refusal followed by repaint and
+successful close, preservation of the program's planes on close,
+coexistence with an ordinary screen without tracing that screen as a
+bitmap request, and release of the older copy when a second custom
+screen takes over.
