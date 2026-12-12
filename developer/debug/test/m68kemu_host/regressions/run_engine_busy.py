@@ -19,6 +19,19 @@ HERE = Path(__file__).resolve().parent
 BRIDGE = Path("rom/m68kemu")
 
 
+def write_waitport(output, tasks, tasks_text, thunks):
+    offsets = "".join(
+        re.search(r"^#define " + name + r"[ \t]+[^\n]+\n", tasks_text, re.M)[0]
+        for name in ("MP_SIGBIT", "MP_LIST")
+    )
+    code = extract_function(thunks, "shadow_lookup") + offsets
+    code += "".join(extract_function(tasks, name) for name in (
+        "m68k_port_is_68k", "m68k_port_wait",
+    ))
+    code += extract_function(thunks, "thunk_exec_WaitPort")
+    (output / "waitport.inc").write_text(code)
+
+
 def prepare(bridge, output):
     output.mkdir(parents=True, exist_ok=True)
     tasks = bridge / "m68kemu_tasks.c"
@@ -44,7 +57,14 @@ def prepare(bridge, output):
         "cia_wait_req", "timer_reap", "m68k_ts_timers_free",
         "wait_core", "m68k_wait_sigs", "m68k_ts_drop",
     ))
+    wait_code += extract_function(tasks, "m68k_program_stop")
     (output / "wait.inc").write_text(wait_code)
+
+    runner = tasks_text[tasks_text.index("struct M68KExecTask\n{"):
+                        tasks_text.index("/* The task and stack must occupy RAM")]
+    (output / "exec_task.inc").write_text(
+        extract_function(thunks, "shadow_remove") + runner
+    )
 
     nesting_code = "".join(
         extract_function(shadow, name)
@@ -60,10 +80,12 @@ def prepare(bridge, output):
             "thunk_exec_Enable_m",
             "thunk_exec_Permit",
             "thunk_exec_Cause",
+            "thunk_exec_RemTask_m",
         )
     )
     (output / "thunks.inc").write_text(thunk_code)
     (output / "exit.inc").write_text(extract_function(thunks, "thunk_dos_Exit_m"))
+    write_waitport(output, tasks, tasks_text, thunks)
 
 
 def run(args, output):

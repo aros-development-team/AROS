@@ -4,6 +4,7 @@
     Compile the extracted production GIL, engine-busy wait, nesting count,
     and Forbid/Disable/Enable/Permit/Cause thunk functions as C11.
 */
+#include <aros/debug.h>
 #include "m68kemu_intern.h"
 #include "m68kemu_offsets.h"
 #include "m68kemu_thunks.h"
@@ -24,9 +25,25 @@
 #include "nesting.inc"
 #include "gil.inc"
 
+void m68k_window_flags_in(struct M68KEmuContext *ctx) { (void)ctx; }
+
+ULONG m68k_ioreq_of(struct M68KEmuContext *ctx, APTR native)
+{
+    (void)ctx;
+    (void)native;
+    return 0;
+}
+
+static struct Message *WaitPort(struct MsgPort *port)
+{
+    (void)port;
+    abort();
+}
+
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "thunks.inc"
+#include "waitport.inc"
 #pragma GCC diagnostic pop
 
 IPTR engine_busy_thunk_Forbid(struct M68KEmuContext *ctx, void *cpu)
@@ -52,4 +69,14 @@ IPTR engine_busy_thunk_Permit(struct M68KEmuContext *ctx, void *cpu)
 IPTR engine_busy_thunk_Cause(struct M68KEmuContext *ctx, void *cpu)
 {
     return thunk_exec_Cause(ctx, cpu);
+}
+
+IPTR engine_busy_thunk_RemTask(struct M68KEmuContext *ctx, void *cpu)
+{
+    return thunk_exec_RemTask_m(ctx, cpu);
+}
+
+IPTR engine_busy_thunk_WaitPort(struct M68KEmuContext *ctx, void *cpu)
+{
+    return thunk_exec_WaitPort(ctx, cpu);
 }

@@ -102,6 +102,7 @@ struct M68KEmuContext {
         BPTR stream_native[3];
         ULONG stream_handle[3];
         ULONG child_stack_lower, child_stack_upper;
+        UBYTE exec_task;
     } shadow_map[M68KEMU_MAX_SHADOWS];
 };
 

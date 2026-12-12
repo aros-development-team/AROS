@@ -12,6 +12,7 @@
 
 /* ── M68K struct sizes ───────────────────────────────────────────── */
 
+#define M68K_SIZEOF_TASK            92
 #define M68K_SIZEOF_PROCESS         228
 #define M68K_SIZEOF_CLI             64
 #define M68K_SIZEOF_WINDOW          136  /* Window struct from offsets.txt */
@@ -49,6 +50,9 @@
 
 /* ── Task struct offsets (m68k) ──────────────────────────────────── */
 
+#define M68K_TASK_TYPE              8
+#define M68K_TASK_PRI               9
+#define M68K_TASK_NAME              10
 #define M68K_TC_SPREG               54
 #define M68K_TC_SPLOWER             58
 #define M68K_TC_SPUPPER             62
@@ -58,6 +62,7 @@
 #define M68K_TC_TRAPABLE            36
 #define M68K_TC_TRAPDATA            46
 #define M68K_TC_TRAPCODE            50
+/* The 68k and native tc_UserData belong to their respective tasks. */
 #define M68K_TC_USERDATA            88
 #define M68K_DEFAULT_TRAPALLOC      0x8000  /* TRAP #15 starts allocated */
 

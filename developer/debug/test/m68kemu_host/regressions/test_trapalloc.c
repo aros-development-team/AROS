@@ -60,6 +60,7 @@ struct M68KShadowEntry {
     BOOL streams_valid;
     BPTR stream_native[3];
     ULONG stream_handle[3];
+    UBYTE exec_task;
 };
 struct M68KLibStub {
     ULONG m68k_addr;

@@ -33,7 +33,7 @@ struct M68KStructLayout { UWORD shadow_type; };
 struct M68KEmuContext {
     UBYTE *mem; ULONG mem_size,m68k_sysbase,m68k_argptr,m68k_argsize,m68k_proc,seg_start; BOOL low_guard,shadow_full_logged;
     struct Task *emu_task; UWORD num_shadows; char program_name[32];
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE streams_valid; BPTR stream_native[3]; ULONG stream_handle[3]; } shadow_map[M68KEMU_MAX_SHADOWS];
+    struct { ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE streams_valid; BPTR stream_native[3]; ULONG stream_handle[3]; UBYTE exec_task; } shadow_map[M68KEMU_MAX_SHADOWS];
 };
 static ULONG cpu_d[8];
 #define THUNK_D(n) (((ULONG *)cpu)[n])

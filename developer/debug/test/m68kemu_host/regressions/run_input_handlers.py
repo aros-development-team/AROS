@@ -24,6 +24,16 @@ def definition(source, name):
     return source[start.start():end]
 
 
+def write_signal(rom, intern, generated, output):
+    # Signal is hand-written once it masks the emulator's private bit.
+    written = (rom / 'm68kemu_thunks.c').read_text()
+    signal_source = written if 'IPTR thunk_exec_Signal(' in written else generated
+    handle_base = re.search(r'^\s*#define\s+M68KEMU_HANDLE_BASE\s+[^\n]+', intern, re.M)[0]
+    signal_code = handle_base.strip() + '\n' + definition(written, 'm68k_native_task') + '\n'
+    signal_code += definition(signal_source, 'thunk_exec_Signal')
+    (output / 'input_signal.inc').write_text(signal_code)
+
+
 def prepare(root, output):
     rom = root / 'rom/m68kemu'
     devices = (rom / 'm68kemu_devices.c').read_text()
@@ -41,11 +51,7 @@ def prepare(root, output):
     memory = ('m68k_in_mem', 'm68k_read16', 'm68k_read32', 'm68k_write_allowed',
               'm68k_write16', 'm68k_write32')
     (output / 'input_memory.inc').write_text('\n'.join(definition(intern, n) for n in memory))
-    # Signal is hand-written once it masks the emulator's private bit.
-    written = (rom / 'm68kemu_thunks.c').read_text()
-    signal_source = written if 'IPTR thunk_exec_Signal(' in written else thunks
-    (output / 'input_signal.inc').write_text(definition(signal_source, 'thunk_exec_Signal'))
-
+    write_signal(rom, intern, thunks, output)
     prepare_lock(rom, output, intern)
     shadow = (rom / 'm68kemu_shadow.c').read_text()
     projection = ''

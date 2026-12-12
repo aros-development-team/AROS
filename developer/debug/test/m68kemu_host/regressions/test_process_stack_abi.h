@@ -6,6 +6,7 @@
 
 /* Guest ABI and child entry layout, available to fixtures built against
    source revisions before the bridge gave these constants names. */
+#define M68K_TASK_NAME                  10
 #define M68K_TC_SPREG                   54
 #define M68K_TC_SPLOWER                 58
 #define M68K_TC_SPUPPER                 62

@@ -25,6 +25,8 @@ IPTR engine_busy_thunk_Disable(struct M68KEmuContext *ctx, void *cpu);
 IPTR engine_busy_thunk_Enable(struct M68KEmuContext *ctx, void *cpu);
 IPTR engine_busy_thunk_Permit(struct M68KEmuContext *ctx, void *cpu);
 IPTR engine_busy_thunk_Cause(struct M68KEmuContext *ctx, void *cpu);
+IPTR engine_busy_thunk_RemTask(struct M68KEmuContext *ctx, void *cpu);
+IPTR engine_busy_thunk_WaitPort(struct M68KEmuContext *ctx, void *cpu);
 
 #ifdef __cplusplus
 }

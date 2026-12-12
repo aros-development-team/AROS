@@ -479,7 +479,7 @@ records them. The runner also checks that Exec installs the manual table and
 that dispatch completes a manual LVO before trying the generated table.
 This protects -654, which exists in both tables.
 
-The 89 checks: `AddPort` makes the message list of a port in the program's
+The 90 checks: `AddPort` makes the message list of a port in the program's
 memory empty, sets its type and names it for `FindPort`, once; a shadow that
 is not a port, a port past the end of memory, and a port below 0x400 under
 `low_guard` are left alone (and not named); a seventeenth port gets a
@@ -496,8 +496,10 @@ cleared, in the program's memory, with `ln_Type`, `mn_ReplyPort` and
 `mn_Length` bytes once closed (ignoring malformed `mn_Length`), gives a closed
 typed `IORequest` shadow back to the system, and leaves shadows of other
 structures untouched.
-`AddTask` returns NULL with a line in the log; `RemTask` of NULL or of the
-calling task stops that CPU, of another task only logs. `CopyMem` copies
+`AddTask` passes the three 68k arguments to the task runner and returns
+its result. `RemTask` of NULL or of the calling task stops that CPU.
+`RemTask` of another task logs the request, and of another task started
+with `AddTask` it also stops the program. `CopyMem` copies
 inside the program's memory, overlapping spans as `memmove`, and refuses a
 span that would run past the end. Under `low_guard` the destination follows
 the rule of the program's own writes: a span that touches the reset vectors
@@ -511,6 +513,41 @@ bytes in the program's memory and calls the native one for a system list.
 
 On a tree without these thunks the runner stops at the table check. The
 fixture does not run a 68k program, a native exec function or a device.
+
+## Exec AddTask
+
+Run from the repository root.
+
+```sh
+make -C developer/debug/test/m68kemu_host test-exec-addtask
+make -C developer/debug/test/m68kemu_host test-exec-addtask-sanitize
+```
+
+The ordinary fixture is part of `make test`. It needs Python 3 and a C++17
+compiler, with ASan and UBSan for the sanitizer target. Set `PYTHON` and
+`CXX` to select tools. Pass runner options through `EXEC_ADDTASK_ARGS`.
+Point `--source-root` at an earlier checkout to run the same assertions
+against the source there. A tree with the AddTask stub builds the fixture
+and fails its launch assertions.
+
+The runner extracts the Exec thunks, the task launcher, the shadow registry,
+the context accounting, and the task CPU loop and frame setup. The fixture
+records native calls and simulates 68k instructions. It checks the original
+task address in D0, in FindTask by name and in the child, and in ExecBase.
+It checks signalling and priority changes from the parent, the supplied
+stack and entry registers, and the canary beyond the 92-byte Task. Cases
+cover normal return with or without finalPC, self-removal, the fault on
+`RemTask()` of another live AddTask task, parent exit, invalid inputs and
+start failures. The Task, stack and MemList allocations
+stay in the guest heap until context teardown. The fixture checks that the
+task state and registry entry are removed first. A surviving native port
+can retain the signal Task of a task that ended. A surviving runner can
+still hold the main Task or Process port address after the main process
+ends, as a DOS child could on the base. Returning or removing oneself
+leaves any still-held semaphores held.
+
+The core `test_moira_exec` binary also runs real 68k entry and final routines
+over a supplied stack in the interpreter.
 
 ## Semaphore routing
 
@@ -2621,6 +2658,19 @@ server chain. They also check that the owner keeps the lock during an audio
 wait and when it attempts to yield with another task confirmed queued, while
 a non-owner can give up the lock in both cases.
 
+A quiet bridge wait checks that a fault wakes the waiter without an
+application signal. A normal stop leaves the wait registered. The fixture
+holds the native wait until the thread reporting the fault releases the
+program lock, so the count measures the bridge wait itself.
+
+A separate case runs a 68k caller and parks a registered AddTask runner in
+Wait. The unsupported remote RemTask faults the program, wakes the waiter,
+and runs neither post-call marker nor the runner's finalPC. The
+`WaitPort()` cases also require runner teardown and release of its context
+hold when the port stays empty, for both a 68k port and a native signal port.
+The engine case faults while a runner is parked in Paula I/O and checks
+that the host callback tells the engine to stop before the slice continues.
+
 The caller yields at its next boundary where it may yield. A callback,
 `Forbid()`, `Disable()`, an interrupt the task serves, or a nested hold of the
 lock can delay that boundary. The waiters then get the lock in arrival order
@@ -2645,7 +2695,7 @@ It also checks successful retries at the first FPU instruction of a child
 and of a callback, and that a callback without a same-task caller reuses
 its slot's engine CPU and imports a cleared bank.
 
-The last group checks IRQ cleanup on task-state drop and after `Exit()` in
+Another group checks IRQ cleanup on task-state drop and after `Exit()` in
 child AUD0 and CIA-A handlers or a nested callback. It checks cleanup before
 child exit code, peer wake-ups, later IRQs and preservation of peer and
 enclosing dispatches.

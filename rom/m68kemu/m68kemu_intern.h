@@ -472,6 +472,7 @@ struct M68KEmuContext
         ULONG stream_handle[3];
         UBYTE curdir_valid;
         BPTR  curdir_native;
+        UBYTE exec_task;               /* program-owned Task backed by a native Process */
         ULONG child_stack_lower, child_stack_upper;   /* a 68k child's allocated stack */
     } shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_shadows;
@@ -678,6 +679,8 @@ ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task);
 ULONG m68k_task_shadow(struct M68KEmuContext *ctx, struct Task *task);
 void  m68k_task_stack(struct M68KEmuContext *ctx, ULONG mtask, struct Task *task);
 ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, const ULONG regs[15]);
+void M68KEmu_RunExecTask(struct M68KEmuContext *ctx, ULONG entry, ULONG final, ULONG sp,
+                        const ULONG regs[15]);
 ULONG m68k_ioreq_of(struct M68KEmuContext *ctx, APTR native);
 void  m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native);
 ULONG m68k_ioreq_getmsg(struct M68KEmuContext *ctx, struct Message *msg);
@@ -721,6 +724,16 @@ static inline ULONG host_to_m68k(struct M68KEmuContext *ctx, void *ptr)
 {
     if (ptr == NULL) return 0;
     return (ULONG)((UBYTE *)ptr - ctx->mem);
+}
+
+/* The 68k structure at this address has Task size even though its
+   native runner is a DOS Process. */
+static inline BOOL m68k_is_exec_task(struct M68KEmuContext *ctx, ULONG addr)
+{
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == addr && ctx->shadow_map[i].exec_task)
+            return TRUE;
+    return FALSE;
 }
 
 /* Check the whole access before adding to a 32-bit guest address. */

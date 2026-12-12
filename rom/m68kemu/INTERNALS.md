@@ -726,7 +726,8 @@ hold on the context (below). `Cli()` decodes the caller's guest `pr_CLI` BPTR
 to the byte address of its CLI structure. `FindTask()` returns one m68k
 Process stand-in per native task, re-synced
 on every call, with `pr_MsgPort` registered as a shadow of the native port and a
-68k CLI structure when the task has one.
+68k CLI structure when the task has one. For a task started with `AddTask()`
+it returns the program's own `Task`, which is not re-synced.
 
 A process just created gets an m68k Process of its own: the registry entries
 that an ended process left for the same native address, its Process and its
@@ -743,6 +744,28 @@ runs nothing of the program for it, makes no m68k Process for it, and gives
 back its stack, its count in `ctx->num_children` and its hold on the context.
 A 68k seglist copied for it is given back inside the call, before
 `CreateNewProc` returns.
+
+`AddTask()` starts a 68k `Task` in a native runner process (`exec_task_entry`)
+sharing the program lock, counted in `ctx->num_children` with a hold on the
+context. The 68k `Task` is registered as the runner's shadow
+(`exec_task` flag set) until the runner leaves. The runner then drops its
+CPU, task state and shadow mapping and releases its context hold. The
+supplied Task and stack stay allocated in program memory.
+
+The main task can return while an AddTask runner keeps the context alive.
+When the main task's native process exits, its Task and Process port
+mappings can still point to that process. The same applies to a DOS child
+that outlives the main task. A native port that still signals an ended
+task can retain its native Task pointer. This also applies to the program's
+other tasks.
+A task that returns or removes itself can leave a semaphore held.
+The program must release its semaphores before ending the task.
+
+A program fault wakes tasks registered in the bridge's `Wait()` and
+`WaitPort()` loops, which exit when they see the fault. A normal stop of
+the main task leaves those waits registered and lets its runners
+continue. A running engine slice stops when its host memory callback
+returns to it after seeing the fault.
 
 ### Context Lifetime
 
@@ -776,7 +799,7 @@ used natively, with the lock released while waiting.
 
 - `ObtainSemaphore`/`ObtainSemaphoreShared`: taken at once when free, owned by
   the caller, or shared with no owner and no queue; otherwise a 12-byte
-  `SemaphoreRequest` (`sr_Waiter` = the caller's m68k Process, bit 0 set for a
+  `SemaphoreRequest` (`sr_Waiter` = the caller's 68k Task or Process, bit 0 set for a
   shared request) is queued and the task waits on `SIGF_M68KEMU` with the lock
   released until the request is granted. `AttemptSemaphore` and
   `AttemptSemaphoreShared` return FALSE instead.
@@ -930,7 +953,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 
 | Table | Library | Entries | File |
 |-------|---------|---------|------|
-| `m68kemu_thunks_exec` | exec.library | 89 | `m68kemu_thunks.c` |
+| `m68kemu_thunks_exec` | exec.library | 90 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_dos` | dos.library | 80 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_intuition_manual` | intuition.library | 49 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_graphics_manual` | graphics.library | 44 | `m68kemu_thunks.c` |
@@ -950,7 +973,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 | `boopsi_tab` | "boopsi" pseudo-library | 1 | `m68kemu_boopsi.c` |
 | `clib_plain`, `clib_layout`, `clib_nodes`, `clib_listbrowser` | class libraries | 1, 3, 5, 6 | `m68kemu_boopsi.c` |
 
-The library tables together hold 453 entries.
+The library tables together hold 454 entries.
 
 ### Handling Families
 
@@ -987,10 +1010,15 @@ The library tables together hold 453 entries.
   `FindSemaphore` thunk: the program's own first, then exec's, which take
   exec's locks; `IntrList`, `TaskReady` and `TaskWait` are empty lists)
 - Tasks: `FindTask`, `Forbid`/`Permit`/`Disable`/`Enable`, `Wait`, `SetSignal`,
-  `StackSwap`, `SuperState`/`UserState`, `Supervisor`, `AllocTrap`/`FreeTrap`
-  (on the task's own mask, see Missing Structs); `AddTask` returns NULL
-  with a line in the log (a task of the program would need a CPU of its own);
-  `RemTask` of the calling task or NULL ends that task as `Exit()` does
+  `Signal`, `SetTaskPri`, `StackSwap`, `SuperState`/`UserState`, `Supervisor`,
+  `AllocTrap`/`FreeTrap` (on the task's own mask, see Missing Structs);
+  `AddTask` validates the 68k `Task` and stack in program memory (defaulting a
+  cleared `ln_Type` to `NT_TASK`) and runs it in a native runner process,
+  where a normal return of the entry goes on to `finalPC` when the program
+  gave one;
+  `RemTask` of the calling task or NULL ends that task as `Exit()` does.
+  `RemTask` of another live `AddTask` task is unsupported. It faults the
+  program before either task resumes 68k execution
 - Messages: `PutMsg`, `GetMsg`, `ReplyMsg`, `WaitPort`; `AddPort` makes the
   message list of a port in the program's memory empty and names the port in
   `ctx->pubports[16]`, where `FindPort` looks before the system's ports;
@@ -1491,6 +1519,7 @@ struct {
     UBYTE streams_valid;        /* a Process entry: its streams were written once */
     BPTR  stream_native[3];     /* the native pr_CIS, pr_COS, pr_CES last written ... */
     ULONG stream_handle[3];     /* ... and the handles they had */
+    UBYTE exec_task;            /* a Task the program started with AddTask() */
 } shadow_map[M68KEMU_MAX_SHADOWS];  /* 1024 */
 UWORD num_shadows;
 ```
@@ -2256,6 +2285,7 @@ production sources directly.
 | t_exec_loop | test_moira_exec.cpp | loop summing 1..10 → 55 |
 | t_exec_memory_access | test_moira_exec.cpp | `MOVE.L` store/load round trip |
 | t_fline_after_040, t_mmu_off, t_mmu_user_privilege | test_moira_exec.cpp | an unhandled F-line after `CINVA`, with or without a `NOP`, reaches the fault stub with the correct PC in the report and frame and the correct frame vector word. A program's vector 11 handler runs and stays installed. `t_mmu_off` checks that PFLUSH and PTEST advance with registers and CCR preserved and that MOVEC reads MMUSR as 0. `t_mmu_user_privilege` checks the stacked PC and SR in a program's vector 8 handler |
+| t_exec_task_final | test_moira_exec.cpp | an `AddTask()` entry on the stack the program supplied, and its `finalPC` routine with the entry's D0 |
 | (integration) | test_hello_thunks.cpp | A-line trap → `OpenLibrary` and `PutStr` thunks → return |
 | t_decline_*, t_moveq_*, t_no_cpu_*, t_run_fails | test_engine.cpp | the engine slice with two small test engines: a program ends as without an engine, values and flags of an engine come back, no engine CPU with `auto` and with `jit`, a `run()` that fails |
 | t_fpu_rte_format3, t_fpu_step_exception*, t_fpu_run_exception* | test_engine.cpp | format 3 RTE and vector restoration, and format 0 and 3 arithmetic FPU exceptions from a Line-F step and a slice including VBR 0 |
@@ -2342,7 +2372,7 @@ Further limitations visible in the code:
   buffer and does not call the `PutChProc`.
 - `AVL_AddNode`, `AVL_RemNodeByAddress`, `AVL_FindNode` return 0;
   `CloseLibrary` does nothing; `OpenResource` finds only bases that already
-  have thunks; `AddTask` is refused.
+  have thunks.
 - Only the `INTB_VERTB` interrupt server runs; `AddIntServer` ignores other
   interrupts, and no CIA or custom chip interrupt is raised.
 - `workbench.library` App* registrations succeed with a token, but no
@@ -2352,6 +2382,8 @@ Further limitations visible in the code:
 - A 68k seglist that `CreateNewProc` copied for a child started with
   `NP_FreeSeglist` FALSE, or by `CreateProc`, stays in the program's memory
   until the arena is freed; the native seglist is not unloaded on that path.
+- `AddTask()` requires a stack in program RAM (`tc_SPLower`, `tc_SPUpper`
+  and `tc_SPReg`); a task without one is refused and logged.
 - The root stack must fit above the ROM area while leaving the terminal heap
   chunk. User, interrupt, callback and child stack policies are separate.
 - A program screen opens in the mode of an explicit `SA_DisplayID`, or in a

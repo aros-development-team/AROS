@@ -39,6 +39,7 @@
 #include "m68kemu_offsets.h"
 #include "m68kemu_chipset.h"
 
+ULONG shadow_register(struct M68KEmuContext *ctx, ULONG m68k_addr, void *native, UWORD type);
 void *shadow_lookup(struct M68KEmuContext *ctx, ULONG m68k_addr);
 void shadow_remove(struct M68KEmuContext *ctx, ULONG m68k_addr);
 
@@ -220,6 +221,13 @@ static ULONG wait_core(struct M68KEmuContext *ctx, ULONG sigs, struct IORequest 
     ULONG vbr = M68KEmu_GetVBR(ts->cur_cpu);
     unsigned ipl = (M68KEmu_GetSR(ts->cur_cpu) >> 8) & 7;
 
+    if (ctx->faulted)
+    {
+        if (until)
+            timer_reap(until, TRUE);
+        SetSignal(0, SIGF_M68KEMU);
+        return 0;
+    }
     sigs &= ~SIGF_M68KEMU;
     for (;;)
     {
@@ -255,6 +263,12 @@ static ULONG wait_core(struct M68KEmuContext *ctx, ULONG sigs, struct IORequest 
         SetSignal(0, SIGF_M68KEMU);
         m68k_gil_obtain(ctx);
         changed = chipset_wait_end(ctx, &waiter);
+        if (ctx->faulted)
+        {
+            if (until)
+                timer_reap(until, TRUE);
+            return 0;
+        }
         if (timed || changed)
             M68KEmu_ServiceWaitIRQs(ctx, ts->cur_cpu);
         if (ctx->faulted)
@@ -393,7 +407,10 @@ void m68k_program_stop(struct M68KEmuContext *ctx, BOOL fault)
 {
     ctx->running = FALSE;
     if (fault)
+    {
         ctx->faulted = TRUE;
+        m68k_chipset_wake_waiters(ctx);
+    }
 }
 
 /* ---------------------------------------------------------------------- */
@@ -1087,14 +1104,15 @@ ULONG m68k_port_getmsg(struct M68KEmuContext *ctx, ULONG mport)
 /* WaitPort on a port in the program's memory */
 ULONG m68k_port_wait(struct M68KEmuContext *ctx, ULONG mport)
 {
-    ULONG head;
-
-    while (!(head = m68k_read32(ctx, mport + MP_LIST)) || !m68k_read32(ctx, head))
+    while (!ctx->faulted)
     {
+        ULONG head = m68k_read32(ctx, mport + MP_LIST);
+        if (head && m68k_read32(ctx, head))
+            return head;
         UBYTE bit = ctx->mem[mport + MP_SIGBIT];
         m68k_wait_sigs(ctx, 1UL << (bit & 31));
     }
-    return head;
+    return 0;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -1959,6 +1977,142 @@ static void m68k_process_forget(struct M68KEmuContext *ctx, struct Task *task)
         }
 }
 
+struct M68KExecTask
+{
+    struct M68KEmuContext *ctx;
+    ULONG task, entry, final, sp;
+};
+
+static LONG exec_task_entry(void)
+{
+    struct Task *me = FindTask(NULL);
+    struct M68KExecTask *run = (struct M68KExecTask *)me->tc_UserData;
+    struct M68KEmuContext *ctx = run->ctx;
+    struct M68KTaskState *ts;
+    ULONG regs[15] = { 0 };
+
+    m68k_gil_obtain(ctx);
+    regs[14] = ctx->m68k_sysbase;   /* A6, as for DOS children */
+    if (run->task && !ctx->faulted)
+        M68KEmu_RunExecTask(ctx, run->entry, run->final, run->sp, regs);
+    ts = m68k_ts_find(ctx, me);
+    m68k_input_task_end(ctx);
+    m68k_home_done(ctx, ts ? ts->home_borrowed : BNULL);
+    m68k_ts_drop(ctx);
+    if (run->task)
+        shadow_remove(ctx, run->task);
+    /* The guest heap cannot prove ownership of blocks on tc_MemEntry.
+       Leave them allocated until the context is destroyed. */
+    ctx->num_children--;
+    me->tc_UserData = NULL;
+    m68k_gil_release(ctx);
+    FreeVec(run);
+    m68k_context_release(ctx);
+    return 0;
+}
+
+/* The task and stack must occupy RAM, including the space for the
+   return address. The end of the range is exclusive. */
+static BOOL exec_task_ram(struct M68KEmuContext *ctx, ULONG addr, ULONG end)
+{
+    return addr >= M68KEMU_VECTORS_SIZE && end > addr &&
+        m68k_in_mem(ctx, addr, end - addr) &&
+        (end <= M68KEMU_CIA_BASE || addr >= M68KEMU_CIA_END) &&
+        (end <= M68KEMU_CUSTOM_BASE || addr >= M68KEMU_CUSTOM_END) &&
+        (end <= M68KEMU_ROM_BASE || addr >= M68KEMU_ROM_END);
+}
+
+/* The caller holds the program's lock. The new process waits for it
+   before executing 68k code, so the parent publishes the task first. */
+IPTR m68k_exec_AddTask(struct M68KEmuContext *ctx, ULONG task, ULONG entry, ULONG final)
+{
+    const struct M68KStructLayout *layout = shadow_find_layout("Task");
+    struct M68KExecTask *run;
+    struct Process *p;
+    ULONG lower, upper, sp, name;
+
+    UBYTE type;
+
+    if (!layout || ctx->faulted || (task & 1) || (entry & 1) || (final & 1) ||
+        !exec_task_ram(ctx, task, task + M68K_SIZEOF_TASK) ||
+        !m68k_in_mem(ctx, entry, 2) || (final && !m68k_in_mem(ctx, final, 2)) ||
+        ctx->num_shadows >= M68KEMU_MAX_SHADOWS)
+        return 0;
+    /* Native NewAddTask() defaults a cleared ln_Type (0) to NT_TASK; keep
+       refusing NT_PROCESS and other node types so a Process is not run as a Task. */
+    type = ctx->mem[task + M68K_TASK_TYPE];
+    if (type != 0 && type != NT_TASK)
+        return 0;
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == task)
+            return 0;
+
+    lower = m68k_read32(ctx, task + M68K_TC_SPLOWER);
+    upper = m68k_read32(ctx, task + M68K_TC_SPUPPER);
+    sp = m68k_read32(ctx, task + M68K_TC_SPREG);
+    name = m68k_read32(ctx, task + M68K_TASK_NAME);
+    if (!exec_task_ram(ctx, lower, upper))
+    {
+        m68k_log(ctx, "%s: AddTask refused: invalid tc_SPLower/tc_SPUpper (%08lx..%08lx)",
+                 ctx->program_name[0] ? ctx->program_name : "68k program",
+                 (unsigned long)lower, (unsigned long)upper);
+        return 0;
+    }
+    if ((sp & 1) || sp > upper || sp < lower || sp - lower < 4)
+    {
+        m68k_log(ctx, "%s: AddTask refused: invalid tc_SPReg (%08lx for stack %08lx..%08lx)",
+                 ctx->program_name[0] ? ctx->program_name : "68k program",
+                 (unsigned long)sp, (unsigned long)lower, (unsigned long)upper);
+        return 0;
+    }
+    if (task < upper && lower < task + M68K_SIZEOF_TASK)
+    {
+        m68k_log(ctx, "%s: AddTask refused: stack %08lx..%08lx overlaps Task %08lx",
+                 ctx->program_name[0] ? ctx->program_name : "68k program",
+                 (unsigned long)lower, (unsigned long)upper, (unsigned long)task);
+        return 0;
+    }
+    if (name && (!m68k_in_mem(ctx, name, 1) ||
+                 !memchr(ctx->mem + name, 0, ctx->mem_size - name)))
+        return 0;
+
+    run = (struct M68KExecTask *)AllocVec(sizeof(*run), MEMF_CLEAR);
+    if (!run)
+        return 0;
+    run->ctx = ctx;
+    run->entry = entry;
+    run->final = final;
+    run->sp = sp;
+
+    /* FindTask resolves the 68k task name through the registry. The wrapper
+       keeps a DOS name through its own exit, after the registry is gone. */
+    struct TagItem tags[] = {
+        { NP_Entry, (IPTR)exec_task_entry },
+        { NP_UserData, (IPTR)run },
+        { NP_Name, (IPTR)"68k Exec task" },
+        { NP_Priority, (IPTR)(LONG)(BYTE)ctx->mem[task + M68K_TASK_PRI] },
+        { NP_StackSize, 65536 },
+        { TAG_DONE, 0 }
+    };
+    ctx->num_children++;
+    m68k_context_hold(ctx);
+    p = CreateNewProc(tags);
+    if (!p)
+    {
+        ctx->num_children--;
+        FreeVec(run);
+        m68k_context_release(ctx);
+        return 0;
+    }
+    m68k_process_forget(ctx, &p->pr_Task);
+    if (!shadow_register(ctx, task, &p->pr_Task, layout->shadow_type))
+        return 0;
+    ctx->mem[task + M68K_TASK_TYPE] = NT_TASK;
+    run->task = task;
+    ctx->shadow_map[ctx->num_shadows - 1].exec_task = TRUE;
+    return task;
+}
+
 /* A process of the program: from CreateNewProc tags, or CreateProc's name,
    priority, seglist and stack; NP_Entry or the seglist is 68k code.
    freeseg: NP_FreeSeglist when the program does not give it, as dos has
@@ -2263,5 +2417,5 @@ IPTR m68k_dos_Cli(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG mp = m68k_process_of(ctx, FindTask(NULL));
     (void)cpu;
-    return mp ? m68k_read32(ctx, mp + M68K_PR_CLI) << 2 : 0;
+    return (mp && !m68k_is_exec_task(ctx, mp)) ? m68k_read32(ctx, mp + M68K_PR_CLI) << 2 : 0;
 }

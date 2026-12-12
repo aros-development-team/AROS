@@ -498,6 +498,8 @@ public:
         engEnter();
         LONG result = ctx->eng_ops->fpu_step(eng_cpu->cpu, &step);
         engLeave();
+        if (ctx->faulted)
+            return LineFStep::FAILED;
         if (result == M68KENG_ERR_UNSUPPORTED)
             return LineFStep::NONE;
         if (result == M68KENG_OK && step.vector)
@@ -863,6 +865,8 @@ public:
         engEnter();
         LONG status = ops->run(ecpu, ENG_SLICE, &ex);
         engLeave();
+        if (ctx->faulted)
+            return true;
         if (status != M68KENG_OK)
         {
             /* nothing ran and nothing changed; the host did something the
@@ -1398,6 +1402,8 @@ public:
 
     ULONG runGuestInstructions(bool irq_pending)
     {
+        if (ctx->faulted)
+            return 0;
         ULONG retired;
         if (ctx->eng_run && engSlice(irq_pending, retired))
             return retired;
@@ -1759,9 +1765,11 @@ ULONG M68KEmu_EngineRead(APTR host_domain, APTR host_cpu, ULONG addr, ULONG widt
     AROSMoira *c = static_cast<AROSMoira *>(host_cpu);
 
     (void)host_domain;
+    if (c->ctx->faulted)
+        return 1;
     c->setPC0(pc);
     *value = (width == 1) ? c->read8(addr) : c->read16(addr);
-    return 0;
+    return c->ctx->faulted ? 1 : 0;
 }
 
 ULONG M68KEmu_EngineWrite(APTR host_domain, APTR host_cpu, ULONG addr, ULONG width, ULONG value, ULONG pc)
@@ -1769,12 +1777,14 @@ ULONG M68KEmu_EngineWrite(APTR host_domain, APTR host_cpu, ULONG addr, ULONG wid
     AROSMoira *c = static_cast<AROSMoira *>(host_cpu);
 
     (void)host_domain;
+    if (c->ctx->faulted)
+        return 1;
     c->setPC0(pc);
     if (width == 1)
         c->write8(addr, (u8)value);
     else
         c->write16(addr, (u16)value);
-    return 0;
+    return c->ctx->faulted ? 1 : 0;
 }
 
 ULONG M68KEmu_GetD(void *cpu, int n) { return static_cast<AROSMoira *>(cpu)->getD(n); }
@@ -1982,21 +1992,32 @@ static inline bool gil_poll_due(const struct M68KEmuContext *ctx,
            (ctx->input_handlers || (before >> 16) != (after >> 16));
 }
 
-/* a process of the program: its entry runs on a CPU of its own until it
-   returns, taking turns with the program's other tasks */
-ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, const ULONG regs[15])
+/* Set up a task's first instruction and the return to its native runner.
+   The stack pointer supplied by the caller is the value before the push. */
+static void task_start(AROSMoira &c, ULONG entry, ULONG sp)
+{
+    struct M68KEmuContext *ctx = c.ctx;
+
+    m68k_write32(ctx, sp - 4, NEST_SENTINEL);
+    c.setA(7, sp - 4);
+    c.setPC0(entry);
+    c.setPC(entry);
+    c.setIRD(m68k_read16(ctx, entry));
+    c.setIRC(m68k_read16(ctx, entry + 2));
+}
+
+/* A task of the program has a CPU of its own and shares the program lock. */
+static ULONG run_task(struct M68KEmuContext *ctx, ULONG entry, ULONG sp,
+                      const ULONG regs[15], ULONG final)
 {
     void *m = AllocVec(sizeof(AROSMoira), MEMF_ANY | MEMF_CLEAR);
     AROSMoira *cp;
-    ULONG sp = (stacktop - M68KEMU_CHILD_STACK_RESERVE) & ~3u, d0;
+    ULONG d0;
     unsigned long n = 0;
     bool poll_clock = true;
 
-    if (!m || !entry || entry >= ctx->mem_size || ctx->mem_size - entry < 4)
-    {
-        FreeVec(m);
+    if (!m)
         return 0;
-    }
     cp = new (m) AROSMoira(ctx);
     AROSMoira &c = *cp;
     c.setModel(Model::M68LC040);
@@ -2006,13 +2027,7 @@ ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, c
         c.setD(i, regs[i]);
     for (int i = 0; i < 7; i++)
         c.setA(i, regs[8 + i]);
-    sp -= 4;
-    m68k_write32(ctx, sp, NEST_SENTINEL);
-    c.setA(7, sp);
-    c.setPC0(entry);
-    c.setPC(entry);
-    c.setIRD(m68k_read16(ctx, entry));
-    c.setIRC(m68k_read16(ctx, entry + 2));
+    task_start(c, entry, sp);
     c.nested = true;
     if (c.ts != &ctx->orphan)
     {
@@ -2022,10 +2037,28 @@ ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, c
     c.ts->running = TRUE;
     {
         ULONG mproc = m68k_process_of(ctx, FindTask(NULL));
-        m68k_task_stack(ctx, mproc, FindTask(NULL));
+        if (!m68k_is_exec_task(ctx, mproc))
+            m68k_task_stack(ctx, mproc, FindTask(NULL));
     }
-    while (!c.nested_done && c.ts->running && !ctx->faulted)
+    while (c.ts->running && !ctx->faulted)
     {
+        if (c.nested_done)
+        {
+            if (!final || !c.nested_returned)
+                break;
+            sp = c.getA(7);
+            if ((sp & 1) || sp < 4 || !m68k_in_mem(ctx, sp - 4, 4) ||
+                !m68k_write_allowed(ctx, sp - 4))
+            {
+                m68k_program_stop(ctx, TRUE);
+                break;
+            }
+            /* A normal return transfers to finalPC with the same registers.
+               RemTask and faults stop the CPU without entering finalPC. */
+            c.nested_done = c.nested_returned = c.eng_hold = false;
+            task_start(c, final, sp);
+            final = 0;
+        }
         bool irq_pending = c.pollChipsetIRQ(poll_clock);
         ULONG pc = c.getPC0();
         if (pc >= ctx->mem_size)
@@ -2053,6 +2086,21 @@ ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, c
     c.~AROSMoira();
     FreeVec(m);
     return d0;
+}
+
+ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, const ULONG regs[15])
+{
+    ULONG sp = (stacktop - M68KEMU_CHILD_STACK_RESERVE) & ~3u;
+
+    if (!m68k_in_mem(ctx, entry, 4))
+        return 0;
+    return run_task(ctx, entry, sp, regs, 0);
+}
+
+void M68KEmu_RunExecTask(struct M68KEmuContext *ctx, ULONG entry, ULONG final, ULONG sp,
+                        const ULONG regs[15])
+{
+    run_task(ctx, entry, sp, regs, final);
 }
 
 /* dos Exit(): the task whose CPU calls it ends - a process of the program,

@@ -56,7 +56,7 @@ struct M68KEmuContext
     struct M68KTaskState tasks[M68KEMU_MAX_TASKS];
     char program_name[32];
     UWORD num_shadows;
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[M68KEMU_MAX_SHADOWS];
+    struct { ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE exec_task; } shadow_map[M68KEMU_MAX_SHADOWS];
 };
 
 static UBYTE arena[0x4000];

@@ -105,7 +105,7 @@ struct M68KEmuContext
     UBYTE *mem;
     ULONG mem_size, m68k_sysbase;
     UWORD forbid, disable, num_shadows;
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[6];
+    struct { ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE exec_task; } shadow_map[6];
     BOOL running, faulted, low_guard, trace_calls, trace_end, eng_yield_needed;
 };
 
@@ -124,7 +124,7 @@ enum { REQUEST = 0x500, OTHER_REQUEST = 0x580, FIRST = 0x600, SECOND = 0x620,
        SYSBASE = 0x1000, IBASE = 0x1300, WINDOW = 0x1400, SCREEN = 0x1500,
        OTHER_WINDOW = 0x1600, OTHER_SCREEN = 0x1700, GUEST_TASK = 0x1800,
        HEAP = 0x2000, MEMORY_SIZE = 0x10000 };
-enum { WINDOW_TYPE = 278, SCREEN_TYPE = 235 };
+enum { WINDOW_TYPE = 278, SCREEN_TYPE = 235, TASK_TYPE = 236 };
 
 static unsigned checks, failures, guest_calls, additions, removals, native_blocks, guest_blocks, closes;
 static unsigned controls_with_gil, timer_opens;
@@ -291,8 +291,15 @@ const struct M68KStructLayout *shadow_find_layout(const char *name)
 {
     static const struct M68KStructLayout window = { .shadow_type = WINDOW_TYPE };
     static const struct M68KStructLayout screen = { .shadow_type = SCREEN_TYPE };
+    static const struct M68KStructLayout task = { .shadow_type = TASK_TYPE };
 
-    return !strcmp(name, "Window") ? &window : !strcmp(name, "Screen") ? &screen : NULL;
+    if (!strcmp(name, "Window"))
+        return &window;
+    if (!strcmp(name, "Screen"))
+        return &screen;
+    if (!strcmp(name, "Task"))
+        return &task;
+    return NULL;
 }
 
 #include "input_shadows.inc"
@@ -911,7 +918,11 @@ int main(void)
     ibase.ActiveScreen = NULL;
     check(forward(&ctx, &key) == &key && seen_window == 0 && seen_scr_y == 41,
           "no active window or screen leaves old object shadows alone");
-    ctx.num_shadows = 0;
+    ctx.shadow_map[0].m68k_addr = GUEST_TASK;
+    ctx.shadow_map[0].native_ptr = &app;
+    ctx.shadow_map[0].type = TASK_TYPE;
+    ctx.shadow_map[0].exec_task = 0;
+    ctx.num_shadows = 1;
 
     mode = REWRITE;
     out = forward(&ctx, &key);
@@ -923,6 +934,7 @@ int main(void)
           mouse.ie_TimeStamp.tv_secs == 14 && mouse.ie_TimeStamp.tv_micro == 27 && !mouse.ie_NextEvent,
           "native successor gets all modified fields and the terminating link");
     check(app.signals == (1U << 17), "Exec Signal reaches the guest task");
+    ctx.num_shadows = 0;
     mem[INSERT + 7] = 0;
     check(out && out->ie_Code == 0x2b, "inserted native event survives changes to the guest allocation");
 

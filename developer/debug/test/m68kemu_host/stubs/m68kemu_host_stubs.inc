@@ -125,12 +125,14 @@ void  m68k_task_stack(struct M68KEmuContext *, ULONG, struct Task *) {}
 void  m68k_ts_drop(struct M68KEmuContext *) {}
 #endif
 void  m68k_input_task_end(struct M68KEmuContext *) {}
+#ifndef M68KEMU_HOST_CUSTOM_PROGRAM_STOP
 void  m68k_program_stop(struct M68KEmuContext *ctx, BOOL fault)
 {
     ctx->running = FALSE;
     if (fault)
         ctx->faulted = TRUE;
 }
+#endif
 #ifndef M68KEMU_HOST_CUSTOM_GIL
 /* the program lock has an owner, so that a slice without it is refused */
 void  m68k_gil_obtain(struct M68KEmuContext *ctx) { ctx->gil.owner = FindTask(NULL); }

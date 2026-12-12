@@ -33,9 +33,11 @@
 
 #define M68KEMU_HOST_WITH_MOIRA
 #define M68KEMU_HOST_CUSTOM_IO
+#define M68KEMU_HOST_CUSTOM_PROCESS_OF
 #define M68KEMU_HOST_CUSTOM_TASK_STATE
 #define M68KEMU_HOST_CUSTOM_TS_DROP
 #define M68KEMU_HOST_CUSTOM_GIL
+#define M68KEMU_HOST_CUSTOM_PROGRAM_STOP
 
 #include "m68kemu_intern.h"
 #include "m68kemu_offsets.h"
@@ -79,6 +81,7 @@ struct HostTask
     std::condition_variable cv;
     ULONG signals = 0;
     bool waiting = false;
+    bool hold_wait_return = false;
     ULONG wait_mask = 0;
     unsigned wait_count = 0;
     unsigned forbid_nest = 0;
@@ -121,7 +124,9 @@ ULONG engine_busy_wait(ULONG mask)
             g_event_cv.notify_all();
         }
         lk.lock();
-        ht->cv.wait(lk, [&] { return (ht->signals & mask) != 0; });
+        ht->cv.wait(lk, [&] {
+            return !ht->hold_wait_return && (ht->signals & mask) != 0;
+        });
         ht->waiting = false;
     }
     ULONG got = ht->signals & mask;
@@ -194,6 +199,19 @@ void m68k_blitter_task_drop(struct M68KEmuContext *, struct Task *) {}
 struct Process { struct Task pr_Task; struct MsgPort pr_MsgPort; };
 void m68k_devices_task_end(struct M68KEmuContext *, struct Task *, struct MsgPort *) {}
 void m68k_socket_task_end(struct M68KEmuContext *, struct M68KTaskState *) {}
+void m68k_task_stack(struct M68KEmuContext *, ULONG, struct Task *) {}
+
+ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task)
+{
+    if (!ctx || !task)
+        return 0;
+    if (task == ctx->emu_task && ctx->m68k_proc)
+        return ctx->m68k_proc;
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].exec_task && ctx->shadow_map[i].native_ptr == task)
+            return ctx->shadow_map[i].m68k_addr;
+    return 0;
+}
 
 } /* extern "C" */
 
@@ -210,7 +228,15 @@ static ULONG SetSignal(ULONG signals, ULONG mask)
     return old;
 }
 
+extern "C" void m68k_home_done(struct M68KEmuContext *, BPTR) {}
+extern "C" void m68k_context_release(struct M68KEmuContext *ctx)
+{
+    assert(ctx->alive);
+    ctx->alive--;
+}
+
 #include "wait.inc"
+#include "exec_task.inc"
 
 static bool is_task_waiting(HostTask &ht, ULONG mask, unsigned min_count = 1)
 {
@@ -229,6 +255,7 @@ static void reset_host_task(HostTask &ht)
     std::lock_guard<std::mutex> lk(ht.mu);
     ht.signals = 0;
     ht.waiting = false;
+    ht.hold_wait_return = false;
     ht.wait_mask = 0;
     ht.wait_count = 0;
     ht.forbid_nest = 0;
@@ -472,7 +499,7 @@ struct TestDomain
     ULONG invalidations = 0;
     ULONG fpu_steps = 0;
     ULONG runs = 0;
-    ULONG mmio_runs = 0;
+    ULONG mmio_runs = 0, mmio_stops = 0;
     bool callback_returned = false;
     bool callback_kept_yield_request = false;
     ULONG state_gets = 0;
@@ -704,19 +731,21 @@ static LONG eng_run(M68KEngCPU *cpu, ULONG, M68KEngExit *ex)
     if (do_mmio)
     {
         /* Host MMIO write to Paula register: may drop the GIL and block in WaitIO. */
-        d->host->write(d->host_domain, c->host_cpu, mmio_addr, 2, mmio_val, pc);
+        const ULONG stop = d->host->write(d->host_domain, c->host_cpu, mmio_addr, 2, mmio_val, pc);
         {
             std::lock_guard<std::mutex> lk(d->mu);
             d->mmio_runs++;
         }
-        if (do_fault)
+        if (stop || do_fault)
         {
             {
                 std::lock_guard<std::mutex> lk(d->mu);
                 d->in_flight--;
+                if (stop)
+                    d->mmio_stops++;
                 d->log_event("run:fault");
             }
-            ex->reason = M68KENG_STOP_FAULT;
+            ex->reason = stop ? M68KENG_STOP_HOST : M68KENG_STOP_FAULT;
             ex->pc = pc;
             ex->opcode = 0x4E71;
             std::snprintf(ex->text, sizeof(ex->text), "injected fault during MMIO");
@@ -3563,6 +3592,521 @@ static void group9_abandoned_irq_in_service()
     finish_group("group9 abandoned IRQ in service");
 }
 
+/* ---- Group 10: AddTask runner with active engine and abandoned IRQ ------- */
+
+static void fault_wakes_quiet_wait()
+{
+    M68KEmuLibBase base = {};
+    TestDomain domain;
+    g_audio_gate.reset();
+    reset_host_task(main_host_task);
+    auto *ctx = make_ctx(&base, &domain);
+    HostTask sleeper;
+    reset_host_task(sleeper);
+    sleeper.hold_wait_return = true;
+    const ULONG app_signal = 1u << 16;
+    std::atomic<bool> done{false};
+    ULONG received = app_signal;
+
+    m68k_gil_obtain(ctx);
+    m68k_chipset_write16(ctx, 0x09A, 0x7FFF);  /* No chipset wake source. */
+    m68k_gil_release(ctx);
+    WorkerThread thread([&] {
+        tls_task = &sleeper;
+        m68k_gil_obtain(ctx);
+        received = m68k_wait_sigs(ctx, app_signal);
+        m68k_ts_drop(ctx);
+        m68k_gil_release(ctx);
+        publish_checkpoint(done);
+    });
+    wait_for_checkpoint([&] {
+        return done.load() || is_task_waiting(sleeper, app_signal);
+    });
+
+    m68k_gil_obtain(ctx);
+    check(is_task_waiting(sleeper, app_signal) && ctx->chipset_waiters,
+          "quiet bridge Wait registers before parking");
+    m68k_program_stop(ctx, FALSE);
+    check(ctx->chipset_waiters != nullptr, "normal stop leaves the runner's wait registered");
+    m68k_program_stop(ctx, TRUE);
+    const bool detached = !ctx->chipset_waiters;
+    m68k_gil_release(ctx);
+
+    if (!detached)
+        engine_busy_signal(&sleeper.task, app_signal);  /* Let the older path finish. */
+    /* A lock wait after the fault would also increment wait_count. */
+    {
+        std::lock_guard<std::mutex> lk(sleeper.mu);
+        sleeper.hold_wait_return = false;
+    }
+    sleeper.cv.notify_one();
+    thread.join();
+    check(detached && received == 0 && ctx->faulted && task_wait_count(sleeper) == 1,
+          "fault wakes a quiet Wait without an application signal or a second wait");
+    destroy_ctx_clean(ctx);
+}
+
+static void group10_addtask_engine_and_irq()
+{
+    /* Case 10a: AddTask worker starts while peer's engine run() is parked in Paula
+       MMIO wait. Must run integer code immediately without eager FPU attach
+       (no ERR_STATE), wait for engine idle at its first FPU instruction, attach
+       with reset FPU state, complete FPU work, and execute finalPC on normal RTS. */
+    {
+        M68KEmuLibBase base = {};
+        TestDomain d;
+        g_audio_gate.reset();
+        g_child_ran_int.store(false);
+        reset_host_task(main_host_task);
+        auto *ctx = make_ctx(&base, &d);
+
+        ULONG final_count = M68KEmu_HeapAlloc(ctx, 4, MEMF_CLEAR);
+        ULONG final_code = M68KEmu_HeapAlloc(ctx, 16, MEMF_CLEAR);
+        assert(final_count && final_code);
+        /* finalPC: ADDQ.L #1,(final_count).L; RTS */
+        m68k_write16(ctx, final_code + 0, 0x52B9);
+        m68k_write32(ctx, final_code + 2, final_count);
+        m68k_write16(ctx, final_code + 6, 0x4E75);
+
+        const UWORD nop_prog[] = {0x4E71, 0x4E71, 0x4E71};
+        /* JSR (A0) [marker]; FPU; MOVEQ #42,D0; RTS */
+        const UWORD worker_prog[] = {0x4E90, 0xF200, 0x0000, 0x702A, 0x4E75};
+        const UWORD thunk_code[] = {0xA000, 0x0000, 0x0000, 0x0000};
+        const M68KThunkEntry thunks[] = {{6, child_marker_thunk}};
+
+        ULONG run_pc = write_words(ctx, nop_prog, 3);
+        ULONG thunk_pc = write_words(ctx, thunk_code, 4);
+
+        ctx->num_libs = 1;
+        ctx->libs[0].jt_start = thunk_pc;
+        ctx->libs[0].m68k_addr = thunk_pc + 6;
+        ctx->libs[0].thunks = thunks;
+        ctx->libs[0].num_thunks = 1;
+
+        HostTask task_a, task_worker;
+        reset_host_task(task_a);
+        reset_host_task(task_worker);
+
+        d.mmio_run_pc = run_pc + 2;
+        d.mmio_run_addr = 0xDFF0A8;
+        d.mmio_run_val = 28;
+        g_audio_gate.arm();
+
+        WorkerThread ta([&] {
+            tls_task = &task_a;
+            m68k_gil_obtain(ctx);
+            {
+                AROSMoira cpu_a(ctx);
+                setup_cpu_at(cpu_a, run_pc, ctx->stack_top - 0x200);
+                run_mmio_slice(cpu_a, run_pc);
+                cpu_a.engDrop();
+            }
+            m68k_gil_release(ctx);
+        });
+        check(g_audio_gate.wait_for_entry(), "10a: Task A in Paula WaitIO");
+
+        std::atomic<bool> worker_done{false};
+        WorkerThread tw([&] {
+            tls_task = &task_worker;
+            m68k_gil_obtain(ctx);
+            ULONG regs[15] = {};
+            regs[8] = thunk_pc;
+            const ULONG worker_pc = write_words(ctx, worker_prog, 5);
+            const ULONG worker_sp = M68KEmu_HeapAlloc(ctx, 4096, MEMF_CLEAR) + 4096;
+            M68KEmu_RunExecTask(ctx, worker_pc, final_code, worker_sp, regs);
+            m68k_ts_drop(ctx);
+            m68k_gil_release(ctx);
+            publish_checkpoint(worker_done);
+        });
+
+        wait_blocked_or_done(task_worker, worker_done);
+        check(g_child_ran_int.load(),
+              "10a: AddTask worker started and ran integer code while engine active");
+        check(is_task_waiting(task_worker, SIGF_M68KEMU) && !worker_done.load(),
+              "10a: AddTask worker waited cleanly for engine idle at its first FPU op");
+
+        g_audio_gate.release_io();
+        ta.join();
+        tw.join();
+
+        check(!ctx->faulted && d.err_state_count == 0 && m68k_read32(ctx, final_count) == 1,
+              "10a: AddTask worker completed FPU and finalPC with zero ERR_STATE");
+        check(d.fp_log.size() == 1 && d.fp_log[0].reset_bank && d.fp_log[0].null_frame,
+              "10a: AddTask worker attached with fresh reset FPU state");
+        destroy_ctx_clean(ctx);
+    }
+
+    /* Case 10b: AddTask worker leaves from inside a level-4 AUD0 handler via
+       M68KEmu_StopCpu (self-removal/Exit). M68KEmu_RunExecTask() must drop the
+       owned IRQ level through m68k_chipset_irq_task_drop() before returning
+       (and before m68k_ts_drop()), skipping finalPC and waking a sleeping peer. */
+    {
+        M68KEmuLibBase base = {};
+        TestDomain d;
+        g_audio_gate.reset();
+        reset_host_task(main_host_task);
+        auto *ctx = make_ctx(&base, &d);
+        ctx->low_guard = FALSE;
+        install_chipset_irq(ctx);
+        ctx->low_guard = TRUE;
+
+        static const M68KThunkEntry dos_thunks[] = {
+            {144, thunk_dos_Exit_m},
+            {150, engine_busy_irq_gate_thunk}
+        };
+        ULONG dosbase = M68KEmu_SetupLibBase(ctx, 0, "dos.library", 160, dos_thunks, 2, nullptr, 0);
+        assert(dosbase != 0);
+
+        ULONG aud0_count = M68KEmu_HeapAlloc(ctx, 4, MEMF_CLEAR);
+        ULONG exit_on_aud0 = M68KEmu_HeapAlloc(ctx, 4, MEMF_CLEAR);
+        ULONG vbl_count = M68KEmu_HeapAlloc(ctx, 4, MEMF_CLEAR);
+        ULONG final_count = M68KEmu_HeapAlloc(ctx, 4, MEMF_CLEAR);
+        ULONG code = M68KEmu_HeapAlloc(ctx, 0x100, MEMF_CLEAR);
+        assert(aud0_count && exit_on_aud0 && vbl_count && final_count && code);
+
+        auto emit16 = [&](ULONG &p, UWORD w) { m68k_write16(ctx, p, w); p += 2; };
+        auto emit32 = [&](ULONG &p, ULONG v) { emit16(p, UWORD(v >> 16)); emit16(p, UWORD(v)); };
+
+        ULONG worker_loop_pc = code;
+        {
+            ULONG p = worker_loop_pc;
+            emit16(p, 0x7E20);
+            emit16(p, 0x4E71);
+            emit16(p, 0x51CF); emit16(p, 0xFFFC);
+            emit16(p, 0x4E75);
+        }
+        ULONG final_pc = code + 0x10;
+        {
+            ULONG p = final_pc;
+            emit16(p, 0x52B9); emit32(p, final_count);
+            emit16(p, 0x4E75);
+        }
+        ULONG aud0_code = code + 0x20;
+        {
+            ULONG p = aud0_code;
+            emit16(p, 0x52B9); emit32(p, aud0_count);
+            emit16(p, 0x4AB9); emit32(p, exit_on_aud0);
+            ULONG beq_at = p;
+            emit16(p, 0x6700);
+            emit16(p, 0x42B9); emit32(p, exit_on_aud0);
+            emit16(p, 0x2C7C); emit32(p, dosbase);
+            emit16(p, 0x4EAE); emit16(p, 0xFF6A);
+            emit16(p, 0x724D);
+            emit16(p, 0x4EAE); emit16(p, 0xFF70);
+            ULONG done_at = p;
+            emit16(p, 0x4E75);
+            m68k_write16(ctx, beq_at, UWORD(0x6700u | ((done_at - (beq_at + 2)) & 0xFFu)));
+        }
+        ULONG vbl_code = code + 0x60;
+        {
+            ULONG p = vbl_code;
+            emit16(p, 0x52B9); emit32(p, vbl_count);
+            emit16(p, 0x7000);
+            emit16(p, 0x4E75);
+        }
+
+        ULONG aud0_is = M68KEmu_HeapAlloc(ctx, IRQ_IS_SIZE, MEMF_CLEAR);
+        ULONG vbl_is = M68KEmu_HeapAlloc(ctx, IRQ_IS_SIZE, MEMF_CLEAR);
+        m68k_write32(ctx, aud0_is + IRQ_IS_CODE, aud0_code);
+        m68k_write32(ctx, vbl_is + IRQ_IS_CODE, vbl_code);
+
+        m68k_gil_obtain(ctx);
+        m68k_chipset_set_int_vector(ctx, INTB_AUD0, aud0_is);
+        m68k_chipset_add_int_server(ctx, INTB_VERTB, vbl_is);
+        m68k_chipset_write16(ctx, 0x09C, 0x7FFF);
+        m68k_chipset_write16(ctx, 0x09A, INTF_SETCLR | INTF_INTEN | INTF_AUD0 | INTF_VERTB);
+        m68k_gil_release(ctx);
+
+        HostTask peer, worker_task;
+        reset_host_task(peer);
+        reset_host_task(worker_task);
+        const ULONG app_sig = 1u << 19;
+        std::atomic<bool> peer_done{false};
+        ULONG peer_got = 0;
+
+        g_irq_handler_gate.arm();
+        UBYTE active_before_drop = 0xFF;
+        struct Task *owner_before_drop = reinterpret_cast<struct Task *>(1);
+        WorkerThread t_worker([&] {
+            tls_task = &worker_task;
+            m68k_gil_obtain(ctx);
+            m68k_write32(ctx, exit_on_aud0, 1);
+            m68k_chipset_write16(ctx, 0x09C, INTF_SETCLR | INTF_AUD0 | INTF_VERTB);
+            ULONG regs[15] = {};
+            regs[14] = ctx->m68k_sysbase;
+            const ULONG worker_sp = M68KEmu_HeapAlloc(ctx, 4096, MEMF_CLEAR) + 4096;
+            M68KEmu_RunExecTask(ctx, worker_loop_pc, final_pc, worker_sp, regs);
+            active_before_drop = ctx->chipset.irq_active;
+            owner_before_drop = ctx->chipset.irq[4].owner;
+            m68k_ts_drop(ctx);
+            m68k_gil_release(ctx);
+        });
+        g_irq_handler_gate.wait_entered();
+
+        WorkerThread t_peer([&] {
+            tls_task = &peer;
+            m68k_gil_obtain(ctx);
+            {
+                AROSMoira cpu(ctx);
+                setup_cpu_at(cpu, worker_loop_pc, ctx->stack_top - 0x800);
+                cpu.ts->cur_cpu = &cpu;
+                peer_got = m68k_wait_sigs(ctx, app_sig);
+                cpu.ts->cur_cpu = nullptr;
+            }
+            m68k_ts_drop(ctx);
+            m68k_gil_release(ctx);
+            publish_checkpoint(peer_done);
+        });
+        wait_blocked_or_done(peer, peer_done, 1, app_sig);
+        unsigned waits_before = task_wait_count(peer);
+
+        g_irq_handler_gate.release();
+        t_worker.join();
+
+        check(active_before_drop == 0 && owner_before_drop == nullptr &&
+              m68k_read32(ctx, final_count) == 0 && m68k_read32(ctx, aud0_count) == 1,
+              "10b: M68KEmu_RunExecTask dropped L4 IRQ before m68k_ts_drop and skipped finalPC");
+
+        wait_blocked_or_done(peer, peer_done, waits_before + 1, app_sig);
+        m68k_gil_obtain(ctx);
+        check(m68k_read32(ctx, vbl_count) == 1 && !(ctx->chipset.intreq & INTF_VERTB) &&
+              ctx->chipset.irq_active == 0,
+              "10b: peer woke and serviced lower-level L3 VBL after AddTask worker exited IRQ");
+        unsigned waits_after_l3 = task_wait_count(peer);
+        m68k_chipset_write16(ctx, 0x09C, INTF_SETCLR | INTF_AUD0);
+        m68k_gil_release(ctx);
+
+        wait_blocked_or_done(peer, peer_done, waits_after_l3 + 1, app_sig);
+        m68k_gil_obtain(ctx);
+        check(m68k_read32(ctx, aud0_count) == 2 && ctx->chipset.irq_active == 0,
+              "10b: peer serviced same-level L4 AUD0 after AddTask worker exited IRQ");
+        m68k_gil_release(ctx);
+
+        engine_busy_signal(&peer.task, app_sig);
+        t_peer.join();
+        check(peer_got == app_sig && !ctx->faulted && d.err_state_count == 0,
+              "10b: peer Wait returned app_sig with zero faults");
+        destroy_ctx_clean(ctx);
+    }
+
+    finish_group("group10 AddTask engine and IRQ");
+}
+
+static IPTR engine_busy_thunk_Wait(struct M68KEmuContext *ctx, void *cpu)
+{
+    return m68k_wait_sigs(ctx, M68KEmu_GetD(cpu, 0));
+}
+
+struct ExecWorkerHarness
+{
+    HostTask host_task;
+
+    void bind(M68KEmuContext *ctx, ULONG guest_task, ULONG entry, ULONG final_pc, ULONG sp)
+    {
+        reset_host_task(host_task);
+        auto *run = static_cast<M68KExecTask *>(AllocVec(sizeof(M68KExecTask), MEMF_ANY | MEMF_CLEAR));
+        assert(run != nullptr);
+        run->ctx = ctx;
+        run->task = guest_task;
+        run->entry = entry;
+        run->final = final_pc;
+        run->sp = sp;
+        host_task.task.tc_UserData = run;
+
+        UWORD idx = ctx->num_shadows++;
+        std::memset(&ctx->shadow_map[idx], 0, sizeof(ctx->shadow_map[idx]));
+        ctx->shadow_map[idx].m68k_addr = guest_task;
+        ctx->shadow_map[idx].native_ptr = &host_task.task;
+        ctx->shadow_map[idx].exec_task = TRUE;
+
+        HostTask *prev = tls_task;
+        tls_task = &host_task;
+        assert(m68k_ts(ctx) != nullptr);
+        tls_task = prev;
+
+        ctx->num_children++;
+        ctx->alive++;
+
+    }
+
+    void execute()
+    {
+        tls_task = &host_task;
+        exec_task_entry();
+    }
+};
+
+static void remote_remtask_fault_stops_both_cpus(bool engine_wait)
+{
+    M68KEmuLibBase base = {};
+    TestDomain domain;
+    g_audio_gate.reset();
+    reset_host_task(main_host_task);
+    auto *ctx = make_ctx(&base, &domain);
+    const ULONG holds = ctx->alive;
+
+    static const M68KThunkEntry thunks[] = {
+        {288, engine_busy_thunk_RemTask},
+        {318, engine_busy_thunk_Wait},
+    };
+    ctx->m68k_sysbase = M68KEmu_SetupLibBase(ctx, 0, "exec.library", 330, thunks, 2, nullptr, 0);
+    assert(ctx->m68k_sysbase);
+    const ULONG task = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_TASK, MEMF_CLEAR);
+    const ULONG markers = M68KEmu_HeapAlloc(ctx, 12, MEMF_CLEAR);
+    const ULONG sig = 1u << 20;
+    auto high = [](ULONG v) { return static_cast<UWORD>(v >> 16); };
+    auto low = [](ULONG v) { return static_cast<UWORD>(v); };
+    const UWORD worker[] = {0x203C, high(sig), low(sig), 0x4EAE, 0xFEC2,
+                            0x52B9, high(markers), low(markers), 0x4E75};
+    const UWORD engine_worker[] = {0x4E71, 0x4E71, 0x4E71,
+                                   0x52B9, high(markers), low(markers), 0x4E75};
+    const UWORD caller[] = {0x227C, high(task), low(task), 0x4EAE, 0xFEE0,
+                            0x52B9, high(markers + 4), low(markers + 4), 0x4E75};
+    const UWORD final_code[] = {0x52B9, high(markers + 8), low(markers + 8), 0x4E75};
+    const ULONG worker_pc = engine_wait
+        ? write_words(ctx, engine_worker, sizeof(engine_worker) / sizeof(engine_worker[0]))
+        : write_words(ctx, worker, sizeof(worker) / sizeof(worker[0]));
+    const ULONG caller_pc = write_words(ctx, caller, sizeof(caller) / sizeof(caller[0]));
+    const ULONG final_pc = write_words(ctx, final_code, sizeof(final_code) / sizeof(final_code[0]));
+
+    if (engine_wait)
+    {
+        domain.mmio_run_pc = worker_pc + 2;
+        domain.mmio_run_addr = 0xDFF0A8;
+        domain.mmio_run_val = 28;
+        g_audio_gate.arm();
+    }
+
+    ExecWorkerHarness target;
+    m68k_gil_obtain(ctx);
+    m68k_chipset_write16(ctx, 0x09A, 0x7FFF);
+    target.bind(ctx, task, worker_pc, final_pc, M68KEmu_HeapAlloc(ctx, 4096, MEMF_CLEAR) + 4096);
+    m68k_gil_release(ctx);
+
+    std::atomic<bool> worker_done{false};
+    WorkerThread thread([&] {
+        target.execute();
+        publish_checkpoint(worker_done);
+    });
+    const bool engine_parked = engine_wait && g_audio_gate.wait_for_entry();
+    if (!engine_wait)
+        wait_blocked_or_done(target.host_task, worker_done, 1, sig);
+
+    m68k_gil_obtain(ctx);
+    const bool parked = engine_wait
+        ? engine_parked && ctx->eng_active
+        : is_task_waiting(target.host_task, sig) && ctx->chipset_waiters;
+    ULONG regs[15] = {};
+    regs[14] = ctx->m68k_sysbase;
+    M68KEmu_RunTask(ctx, caller_pc, ctx->stack_top - 0x200, regs);
+    const bool stopped = ctx->faulted && !ctx->running && !ctx->chipset_waiters;
+    m68k_gil_release(ctx);
+
+    if (engine_wait)
+        g_audio_gate.release_io();
+    else if (!stopped)
+        engine_busy_signal(&target.host_task.task, sig);
+    thread.join();
+    check(parked && stopped &&
+          m68k_read32(ctx, markers) == 0 &&
+          m68k_read32(ctx, markers + 4) == 0 && m68k_read32(ctx, markers + 8) == 0,
+          engine_wait
+          ? "remote RemTask faults before the caller or engine runner resumes"
+          : "remote RemTask faults before the caller or Wait runner resumes");
+    if (engine_wait)
+        check(domain.mmio_stops == 1, "an engine slice parked in Paula I/O receives the stop status");
+    check(!m68k_is_exec_task(ctx, task) && ctx->num_children == 0 && ctx->alive == holds,
+          "the faulted runner drops its task mapping and context hold");
+    destroy_ctx_clean(ctx);
+}
+
+static void remote_remtask_fault_wakes_waitport(bool native_port)
+{
+    M68KEmuLibBase base = {};
+    TestDomain domain;
+    g_audio_gate.reset();
+    reset_host_task(main_host_task);
+    auto *ctx = make_ctx(&base, &domain);
+    const ULONG holds = ctx->alive;
+
+    static const M68KThunkEntry thunks[] = {
+        {384, [](struct M68KEmuContext *c, void *cpu) -> IPTR {
+            const IPTR result = engine_busy_thunk_WaitPort(c, cpu);
+            check(result == 0, "WaitPort returns zero for an empty port on fault");
+            return result;
+        }},
+    };
+    ctx->m68k_sysbase = M68KEmu_SetupLibBase(ctx, 0, "exec.library", 390, thunks, 1, nullptr, 0);
+    assert(ctx->m68k_sysbase);
+    const ULONG task = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_TASK, MEMF_CLEAR);
+    const ULONG port_addr = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_MSGPORT, MEMF_CLEAR);
+    /* MOVEA.L #port_addr,A0; JSR -384(A6); RTS */
+    const UWORD worker[] = {0x207C, static_cast<UWORD>(port_addr >> 16),
+                            static_cast<UWORD>(port_addr), 0x4EAE, 0xFE80, 0x4E75};
+    const ULONG entry = write_words(ctx, worker, sizeof(worker) / sizeof(worker[0]));
+    constexpr UBYTE sigbit = 20;
+    constexpr ULONG sig = 1UL << sigbit;
+    ExecWorkerHarness target;
+    struct MsgPort port = {};
+
+    m68k_gil_obtain(ctx);
+    m68k_chipset_write16(ctx, 0x09A, 0x7FFF);
+    target.bind(ctx, task, entry, 0, M68KEmu_HeapAlloc(ctx, 4096, MEMF_CLEAR) + 4096);
+    if (native_port)
+    {
+        port.mp_Flags = PA_SIGNAL;
+        port.mp_SigTask = &target.host_task.task;
+        port.mp_SigBit = sigbit;
+        NEWLIST(&port.mp_MsgList);
+        const UWORD slot = ctx->num_shadows++;
+        ctx->shadow_map[slot].m68k_addr = port_addr;
+        ctx->shadow_map[slot].native_ptr = &port;
+    }
+    else
+    {
+        ctx->mem[port_addr + 15] = sigbit;
+        const ULONG list = port_addr + 20;
+        m68k_write32(ctx, list, list + 4);
+        m68k_write32(ctx, list + 8, list);
+    }
+    m68k_gil_release(ctx);
+
+    std::atomic<bool> done{false};
+    WorkerThread thread([&] {
+        target.execute();
+        publish_checkpoint(done);
+    });
+    wait_blocked_or_done(target.host_task, done, 1, sig);
+
+    m68k_gil_obtain(ctx);
+    const bool parked = is_task_waiting(target.host_task, sig) && ctx->chipset_waiters;
+    {
+        AROSMoira remover(ctx);
+        remover.setA(1, task);
+        engine_busy_thunk_RemTask(ctx, &remover);
+    }
+    const bool stopped = ctx->faulted && !ctx->running && !ctx->chipset_waiters;
+    m68k_gil_release(ctx);
+
+    {
+        std::unique_lock<std::mutex> lk(g_event_mu);
+        if (!g_event_cv.wait_for(lk, std::chrono::seconds(2), [&] { return done.load(); }))
+        {
+            std::fprintf(stderr, "FAIL: runner stayed in WaitPort on an empty %s port after RemTask\n",
+                         native_port ? "native signal" : "68k");
+            std::_Exit(EXIT_FAILURE);
+        }
+    }
+    thread.join();
+    check(parked && stopped && ctx->num_children == 0 && ctx->alive == holds &&
+          !m68k_is_exec_task(ctx, task),
+          native_port ? "fault ends the runner waiting on a native signal port and releases its hold"
+                      : "fault ends the runner waiting on a 68k port and releases its hold");
+    if (native_port)
+        shadow_remove(ctx, port_addr);
+    destroy_ctx_clean(ctx);
+}
+
 int main()
 {
     group1_fpu_callbacks();
@@ -3577,6 +4121,12 @@ int main()
     group7_child_start();
     group8_fpu_reset_and_retry();
     group9_abandoned_irq_in_service();
+    group10_addtask_engine_and_irq();
+    fault_wakes_quiet_wait();
+    remote_remtask_fault_stops_both_cpus(false);
+    remote_remtask_fault_stops_both_cpus(true);
+    remote_remtask_fault_wakes_waitport(false);
+    remote_remtask_fault_wakes_waitport(true);
     std::printf("engine busy total: %u checks, %u failed\n", g_total_checks, g_total_failures);
     return g_total_failures ? 1 : 0;
 }

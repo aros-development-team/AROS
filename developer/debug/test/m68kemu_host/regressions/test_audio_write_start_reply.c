@@ -129,7 +129,7 @@ struct M68KEmuContext {
     struct { ULONG depth; } gil;
     APTR emu_task;
     ULONG mem_size, num_libs, num_shadows;
-    BOOL trace_calls, trace_end, eng_kept;
+    BOOL trace_calls, trace_end, eng_kept, faulted;
     char program_name[32];
     struct M68KIoMap ioreqs[M68KEMU_MAX_IOREQS];
     struct M68KChild *held_children;
