@@ -730,6 +730,9 @@ m68k base layout synced from the native base (`GfxBase`, `IntuitionBase`,
 `m68k_publish_base()` names the base and links it into the ExecBase
 `LibList`, `DeviceList` or `ResourceList`. Devices get a base with 16 vectors at
 `OpenDevice()`, class libraries one with 24, the BOOPSI pseudo-library one with 8.
+Each successful open copies `lib_Version` and `lib_Revision` from the native
+`io_Device` to the new or reused 68k base when both exist. If no 68k base can
+be set up, the open can still succeed with the program's `io_Device` zero.
 
 ### Guest library patches
 

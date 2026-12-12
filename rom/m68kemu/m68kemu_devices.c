@@ -32,6 +32,7 @@
 #include <string.h>
 
 #include "m68kemu_intern.h"
+#include "m68kemu_offsets.h"
 #include "m68kemu_shadow.h"
 #include "m68kemu_thunks.h"
 
@@ -868,6 +869,11 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
                                        kind == DEV_TIMER ? dev_timer_tab :
                                        kind == DEV_CONSOLE ? dev_console_tab : dev_std_tab,
                                        kind == DEV_TIMER ? 7 : kind == DEV_CONSOLE ? 3 : 2, NULL, 0);
+    if (devbase && io->io_Device)
+    {
+        m68k_write16(ctx, devbase + M68K_LIB_VERSION,  io->io_Device->dd_Library.lib_Version);
+        m68k_write16(ctx, devbase + M68K_LIB_REVISION, io->io_Device->dd_Library.lib_Revision);
+    }
     if (kind == DEV_AUDIO)
     {
         io->io_Message.mn_Node.ln_Type = NT_FREEMSG;

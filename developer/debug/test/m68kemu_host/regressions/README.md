@@ -1960,6 +1960,10 @@ The real OpenDevice bridge calls a native double that assigns an audio key
 and channel mask. The fixture checks the big-endian key returned to the
 guest and verifies that a failed open leaves the caller's key alone.
 
+Run `make test-device-base-version` in the same directory, or add `-sanitize`
+to the target. It checks version and revision on new and reused bases, and
+opens with a full library table or a NULL native `io_Device`.
+
 ## audio-copied-requests
 
 Run `make test-audio-copied-requests` or `make test-audio-copied-requests-sanitize` from
