@@ -406,6 +406,9 @@ struct M68KEmuContext
     /* Containment copies of ReadArgs() results, freed by FreeArgs() */
     #define M68KEMU_MAX_RDARGS 16
     struct { struct RDArgs *rd; ULONG addr; ULONG size; } rdargs_blocks[M68KEMU_MAX_RDARGS];
+    /* 68k copies made by NewFontContents(), freed only by DisposeFontContents() */
+    #define M68KEMU_MAX_FONTCONTENTS 64
+    ULONG   font_contents[M68KEMU_MAX_FONTCONTENTS];
     ULONG   seg_start;
 
     ULONG   stack_top;

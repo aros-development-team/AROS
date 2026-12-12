@@ -2588,3 +2588,35 @@ shadow, a native HIDD or screen BitMap, and a native DBufInfo handle forward to
 native `ChangeVPBitMap()`, while 68k structures, shadows of other types given
 as ViewPort or DBufInfo, invalid handles, non-HIDD planar BitMaps, and NULL
 arguments make no native call.
+
+## diskfont AvailFonts() 68k layout
+
+```sh
+make -C developer/debug/test/m68kemu_host test-availfonts
+make -C developer/debug/test/m68kemu_host test-availfonts-sanitize
+```
+
+Both targets are part of `test`; `AVAILFONTS_ARGS` passes runner options such
+as `--source-root PATH`. The fixture extracts the active diskfont -36 thunk
+(`thunk_diskfont_AvailFonts_m` or generated fallback) with `availfonts_out()`
+and verifies plain and `AFF_TAGGED` 68k layouts, partial-prefix fill and count
+on shortage, `TA_DeviceDPI` filtering, `AvailFonts(NULL, 0)` size queries,
+low-memory guard refusal, single-scan typical scratch sizing, bounded growth
+and tagged overlap retry, and zero-count bridge failure handling.
+
+## diskfont NewFontContents() / DisposeFontContents()
+
+```sh
+make -C developer/debug/test/m68kemu_host test-newfontcontents
+make -C developer/debug/test/m68kemu_host test-newfontcontents-sanitize
+```
+
+Both targets are part of `test`; `NEWFONTCONTENTS_ARGS` passes runner options
+such as `--source-root PATH`. The fixture extracts the active diskfont -42 and
+-48 thunks with `fontcontents_tags_out()` and verifies `FCH_ID`, `TFCH_ID`,
+`OFCH_ID`, full-tag-array boundary handling (`name_bytes == 0`), preservation
+of all non-indirect value tags (`TA_DeviceDPI`, `OT_DotSize`, `OT_PointHeight`)
+while skipping control and `OT_Indirect` tags, `MAXFONTNAME` / program-memory
+validation of `fontName`, immediate disposal of the native block, and
+bridge-tracked ownership in `DisposeFontContents()` (ignoring foreign,
+interior, duplicate, out-of-range, and NULL addresses).

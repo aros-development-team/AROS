@@ -1418,3 +1418,27 @@ test-timer-unit0-abortio-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_timer_unit0_abortio.py" --cc "$(CC)" --sanitize $(TIMER_UNIT0_ABORTIO_ARGS)
 
 .PHONY: test-timer-unit0-abortio test-timer-unit0-abortio-sanitize
+
+# diskfont AvailFonts buffer layout.
+AVAILFONTS_ARGS ?=
+test: test-availfonts test-availfonts-sanitize
+
+test-availfonts:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_availfonts.py" --cc "$(CC)" $(AVAILFONTS_ARGS)
+
+test-availfonts-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_availfonts.py" --cc "$(CC)" --sanitize $(AVAILFONTS_ARGS)
+
+.PHONY: test-availfonts test-availfonts-sanitize
+
+# diskfont NewFontContents: a copy the program can read.
+NEWFONTCONTENTS_ARGS ?=
+test: test-newfontcontents test-newfontcontents-sanitize
+
+test-newfontcontents:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_newfontcontents.py" --cc "$(CC)" $(NEWFONTCONTENTS_ARGS)
+
+test-newfontcontents-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_newfontcontents.py" --cc "$(CC)" --sanitize $(NEWFONTCONTENTS_ARGS)
+
+.PHONY: test-newfontcontents test-newfontcontents-sanitize
