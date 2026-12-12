@@ -20,9 +20,9 @@
  * architecture-neutral terms, which classes of entropy source the running
  * resource is able to draw on.  The software collector (EIF_SOFTWARE) is
  * always available; EIF_HARDWARE is set when an architecture back-end has
- * found a dedicated CPU/board entropy source (the identity of that source -
- * e.g. a particular x86 instruction - is an implementation detail and is not
- * exposed here).
+ * found a dedicated CPU/board entropy source, or the host's when hosted (the
+ * identity of that source - e.g. a particular x86 instruction - is an
+ * implementation detail and is not exposed here).
  */
 #define EIB_SOFTWARE    0       /* generic software collector (always set)  */
 #define EIB_HARDWARE    1       /* some CPU/board hardware source is present */
