@@ -4,7 +4,7 @@ Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
 # m68kemu.library: the interface of an optional execution engine, version 1
 
-Version 1.1 of the interface, with 1.0 as the base compatibility floor.
+Version 1.2 of the interface, with 1.0 as the base compatibility floor.
 The host side is in this directory
 (`m68kemu_engine.c` and the slice in `m68kemu_moira.cpp`); section 10 here
 and `INTERNALS.md` describe it.
@@ -104,13 +104,16 @@ MC68040 FPU. The two `M68KENG_V11_SIZE_*` prefixes end at these fields.
   matches the nonzero offered profile (`ERR_CAPS`). It checks required
   capabilities before creating any domain.
 
-The current engine offers `BASE | FPU` with the 68040 profile and makes
-a domain requested with `FPU` execute the FPU instructions; a domain
+The current engine offers `BASE | FPU | FPU_EXC` with the 68040 profile.
+A domain requested with `FPU` executes the FPU instructions. A domain
 requested with `BASE` alone keeps the LC040 Line-F stop. The current
 host requests `BASE | FPU` with the 68040 profile when the engine offers
 it with `fpu_get_state`, `fpu_set_state` and `fpu_step`, and base
-execution otherwise. FPU execution and FPU exit records require
-a negotiated profile. The map, exit and stats records use the 1.0 sizes.
+execution otherwise. With the profile it also requests `FPU_EXC` when
+the engine offers 1.2 exception delivery. FPU execution and FPU exit
+records require a negotiated profile. The map and stats use the 1.0
+sizes. The exit accepts the 1.0 prefix and has a 1.2 tail for frame
+information.
 
 ### ABI 1.1 FPU snapshots
 
@@ -126,9 +129,8 @@ sign/exponent and its 64-bit significand with the explicit integer bit.
 The three 32-bit control, status and instruction address registers follow.
 The transfer preserves all these bits exactly. The version 1 record
 carries `internal_version = M68KENG_FPU_INTERNAL_V1` and
-`internal_size = 0`. On the experimental exception path, snapshots
-project the architectural registers. Importing one clears the internal
-frame. Transfer that frame separately using guest FSAVE and FRESTORE.
+`internal_size = 0`. Importing a snapshot clears the internal frame and
+any held exception. FSAVE and FRESTORE transfer the frame bytes separately.
 
 A fresh CPU starts with the FPU reset image and null internal state:
 FP0 through FP7 are quiet NaNs with all significand bits set, and FPCR,
@@ -157,25 +159,29 @@ IRC, all D and A registers, and the complete guest SR. The base
 `get_reg`, `set_reg` and `run` SR model still applies to those operations.
 
 On the LC040 fallback, Moira calls the Line-F delegate after selecting
-the instruction and before entering the guest exception. Success
-completes one instruction and writes the even continuation `next_pc`
-and the committed D/A values. The host applies those values to the active
+the instruction and before entering the guest exception. A step that
+completes the instruction writes the even continuation `next_pc` and the
+committed D/A values. The host applies those values to the active
 register bank. Nothing unwinds: on AROS nothing registers the
 library's unwind tables, so a C++ exception would end the task. The
 delegate returns, Moira enters its Line-F exception with vector 11
 pointed at the host's RTE for that entry, and the driver takes the entry
-back after the instruction: it pops the frame and restores the stack
-bytes, the guest's vector, SR (only when it changed) and the pending
-trace. It then refills prefetch and polls IPL on the second word.
+back by popping the frame and restoring the stack bytes, the program's
+vector, SR (only when it changed) and the pending trace. For an ordinary
+successful step it then refills prefetch and polls IPL on the second word.
 `ERR_UNSUPPORTED` lets Moira finish its original Line-F exception,
 including delivery through the active guest vector. Other errors
 terminate the run. The operation checks the record size, domain busy
 state and current memory map. The run counter and retired total from
 `get_stats` cover `run()`; the host accounts for interpreter dispatch
-separately. The step has no exception result: it declines enabled FP
-exceptions, taken `FTRAPcc`, and branches to an odd PC before effects.
-A load that could raise an enabled exception on this path requires a
-direct RAM operand and an EA without a memory-indirect read.
+separately. Without the 1.2 delivery below, the step has no exception
+result: it declines enabled FP exceptions, taken `FTRAPcc`, and branches
+to an odd PC before effects. With it, the step reports the enabled
+arithmetic exceptions (vectors 49 to 54) and still declines BSUN, a
+taken `FTRAPcc` and a branch to an odd PC.
+Without the 1.2 delivery, a load that could raise an enabled exception
+on this path requires a direct RAM operand and an EA without a
+memory-indirect read.
 
 On a terminal host stop during an experimental `FMOVEM.X`, earlier
 memory writes and complete FP register loads remain visible. A partial
@@ -232,8 +238,9 @@ pass through positive infinity and quiet signaling NaNs with SNAN.
 Transcendental results use INEX2 for inexact rounding. Finite results
 outside the destination range use the engine's OVFL and UNFL handling,
 including UNFL for a tiny exact result and accrued underflow only when
-it is also inexact. The quotient byte is preserved. Enabled exceptions
-use the experimental engine exception path described above.
+it is also inexact. The quotient byte is preserved. With 1.2 delivery,
+enabled exceptions follow the rules below. The private host test seam
+reports them immediately.
 
 The two transcendental operations use unsigned fixed point with 256
 fraction bits. Argument reduction and series error bounds enclose each
@@ -251,6 +258,89 @@ and `FREM` still decline. The experimental run path reports
 prefetched step returns `ERR_UNSUPPORTED` before effects. Delivery to
 the FPSP requires the format-2 CPU frame and the unimplemented FPU
 save frame.
+
+### ABI 1.2 FPU exception delivery
+
+Minor `M68KENG_ABI_MINOR_FPU_EXC` (2) adds the capability
+`M68KENG_CAP_FPU_EXC` and two tails: `format` and `ea` after `text` in
+`M68KEngExit` (prefix `M68KENG_V12_SIZE_EXIT`), and `vector`, `format`,
+`stacked_pc` and `ea` after `next_pc` in `M68KEngFPUStep` (prefix
+`M68KENG_FPU_V12_SIZE_STEP`).
+
+- A host that takes the enabled arithmetic exceptions (vectors 49 to 54)
+  checks the engine minor and `M68KENG_CAP_FPU_EXC`, requests
+  `BASE | FPU | FPU_EXC`, and passes exits and steps of the 1.2 size.
+  For a request containing `FPU_EXC` the engine answers `ERR_VERSION` to
+  a host minor below 2 and `ERR_CAPS` without `FPU`.
+- A domain without the bit keeps the 1.1 behaviour: such an instruction
+  is declined before any effect. A `run()` exit shorter than the 1.2
+  prefix is handled the same way. A step shorter than the 1.2 prefix is
+  handled the same way. The engine writes each tail only when its
+  structure's `size_of` covers the full tail. A successful step with a
+  full tail and no report clears `vector`, `format`, `stacked_pc` and `ea`.
+  At the next FP instruction other than FSAVE or FRESTORE, a short
+  record leaves a held exception available for retry with a full record
+  at the same PC and still requires the ordinary instruction words.
+
+With the bit, the engine follows a 68040 whose FPSP completes the
+instruction and enters the program's handler with the hardware frame:
+
+- An exception whose enable bit in FPCR is clear never traps. Nothing
+  traps without an enable bit.
+- A move out (FMOVE from FPn to memory or Dn) traps at once. The store is
+  done, FPSR is updated and FPIAR holds the instruction. `run()` reports
+  `STOP_EXCEPTION` with `pc` and `opcode` at the instruction, `retired`
+  counting it, `address` the next instruction, `format` 3 and `ea` the
+  address written (0 for Dn). The step answers `OK` with `d` and `a`
+  committed, `next_pc` and `stacked_pc` the next instruction, the
+  vector, `format` 3 and `ea`.
+- Any other operation (an FP register destination, FCMP, FTST)
+  completes and its exception is held in the engine CPU. SNAN, OPERR and
+  DZ leave the destination, OVFL and UNFL write the default result and INEX the
+  rounded one. The next FP instruction other than FSAVE and FRESTORE
+  takes the held exception before it runs, with a format 0 frame whose
+  PC is that instruction; FPIAR still names the raising one. `run()`
+  reports `STOP_EXCEPTION` at that instruction, `retired` not counting
+  it, `address` equal to `pc`, `format` 0 and `ea` 0; both `run()` and
+  a 1.2 step take it from the opcode alone, without needing room for a
+  command word (including at `mem_size - 2`). The step answers `OK` with
+  the vector, `format` 0 and `stacked_pc` the instruction, nothing done
+  and `next_pc` not written. FSAVE and FRESTORE still require room for
+  their effective address words. Other steps without a deliverable held
+  exception still require four bytes.
+- One vector per instruction, the highest priority in the table of
+  section 6.
+- FSAVE with an exception held saves the frame described above and
+  clears it. FRESTORE clears it too and never brings one back. Taking a
+  held exception clears it, so a handler that returns with only RTE does
+  not trap again; the exceptional FSAVE frame remains in the engine
+  until the next FSAVE, FRESTORE, `fpu_set_state` or another enabled
+  exception overwrites it, so a later FSAVE after clean FP instructions
+  still writes that frame and the FSAVE after it writes an idle frame.
+- The held exception belongs to its engine CPU. It survives the end of
+  a run for any reason, an interrupt taken between runs, a change
+  between `run()` and the step, and a nested callback, which runs on its
+  own CPU, and its return. `fpu_set_state` clears it, so a callback and
+  a child start with nothing held.
+
+The engine models a 68040 behind the FPSP; the 6888x coprocessors differ
+(control register moves do not report a pending exception there, and a
+68882 keeps an exception pending until FSAVE). The model was taken from
+a reference 68040 emulation, measured with a test program behind the
+FPSP. Not built: dispatch through `tc_TrapCode`, non-maskable traps, the
+`FMOVE.L` result that only the FPSP gives (an out-of-range conversion to
+a long integer stores the saturated value here and, with OPERR enabled,
+takes OPERR at once; behind the FPSP the reference program saw no
+exception and 0 stored), FRESTORE bringing an exception back, BSUN and
+`FTRAPcc` through the step, denormals and packed decimal beyond 1.1, and
+field-exact FSAVE frames: an FSAVE in the handler writes the engine's E1
+or E3 frame. Overflow also sets INEX2, as the engine's arithmetic does;
+the reference did not set it for these cases. With only INEX enabled, an
+overflow or underflow on a register is held and taken as INEX at the
+next FP instruction; the reference took it at once, with a format 3
+frame. Not confirmed by the reference: what FRESTORE does with a held
+exception, an exact overflow with only INEX enabled, and INEX on a
+register whose rounded result equals its old value.
 
 A child starts on a fresh engine CPU. Each same-task callback copies the
 outer CPU's architectural FP bank and controls into a CPU reserved for
@@ -398,12 +488,15 @@ including any optional operand. The host uses it as the saved next PC and
 uses `pc` as the instruction address in a format 2 frame. `retired`
 excludes the trapping instruction. The engine may have set masked BSUN
 status in FPSR. The host owns delivery of the CPU exception frame.
+A full 1.2 exit reports `format = 2` for a taken `FTRAPcc` and `format = 0`
+for BSUN, with `ea = 0` for both, even with the FPU profile alone.
 
-An instruction that raises an enabled arithmetic FP exception (vectors
-49 to 54) is declined by `run()` before any effect, as by the prefetched
-step: `STOP_EXCEPTION` with vector 11, nothing retired, no host access
-made for its operand. The host cannot deliver these yet (see below). The
-experimental exit described in the rest of this section is reached only
+Without the 1.2 delivery of section 2, an instruction that raises an
+enabled arithmetic FP exception (vectors 49 to 54) is declined by `run()`
+before any effect, as by the prefetched step: `STOP_EXCEPTION` with
+vector 11, nothing retired, no host access made for its operand. With
+it, `run()` reports these exceptions as section 2 describes. The
+immediate exit described in the rest of this section is reached only
 through the host test seam of the engine. There, enabled FP exceptions in
 `run()` also report `STOP_EXCEPTION`. The engine reports the
 highest-priority bit set in both the current exception and enable bytes.
@@ -435,10 +528,10 @@ may write unspecified bits. Only completed conversion stores and
 inexact register results contribute to `retired` at this exit. A host
 must deliver the event without replaying those instructions.
 
-The engine posts E3 outcomes in the same `run()` that encounters the
-arithmetic instruction. Native deferred delivery, CPU stack format
-selection, effective-address metadata for move-out frames and RTE
-remain host integration work. INEX1 participates in selection and
+At this seam the engine posts E3 outcomes in the same `run()` that
+encounters the arithmetic instruction. The deferred delivery, the
+frame format and the effective address of a move out are those of the
+1.2 delivery in section 2. INEX1 participates in selection and
 accrual. Binary arithmetic and conversions currently generate INEX2.
 A decimal producer and the vector 55 unsupported-data path require
 their own FPSP work. The engine advertises the 68040 FPU profile beside
@@ -564,25 +657,44 @@ present and imports an all-zero register bank and controls.
   engine.
 - The instruction a run stopped at without executing it is one step of the
   interpreter. An A-line opcode is a library call through the existing
-  dispatcher, with its exception frame and its RTE. `STOP_EXCEPTION`,
-  `STOP_UNSUPPORTED` and `STOP_PC_OUTSIDE` are handled the same way: the
-  interpreter does what it does without an engine, which for an odd PC is
-  to execute from it, not to raise vector 3. So
-  `Supervisor()`, RTE, exceptions with a guest handler, MOVEC, CINV, CPUSH,
-  MOVE16 and the vertical blank and CIA interrupts are the interpreter's
-  code, unchanged.
+  dispatcher, with its exception frame and its RTE. Except for the FPU exits
+  below, `STOP_EXCEPTION`, `STOP_UNSUPPORTED` and `STOP_PC_OUTSIDE` are
+  handled the same way: the interpreter does what it does without an engine,
+  which for an odd PC is to execute from it, not to raise vector 3. So
+  `Supervisor()`, ordinary RTE, MOVEC, CINV, CPUSH, MOVE16 and the
+  vertical blank and CIA interrupts are the interpreter's code, unchanged.
 - With the FPU profile, `STOP_EXCEPTION` for a coprocessor 1 opcode is not
   given to the interpreter: the engine may have committed part of the
   instruction, and Line-F would replay it and reach the guest as vector
   11. The host enters the guest's handler itself: a taken `FTRAPcc`
   (vector 7) with a format 2 frame holding `address` as the PC and `pc` as
   the instruction address, BSUN (vector 48) with a format 0 frame holding
-  `address`, the instruction to retry. A vector of 0 becomes the host's
-  fault stub, as for the interpreter's exceptions; the host reads the
-  vector itself, as the low-memory guard refuses its write of the stub
-  into the table. An odd handler address stops the program as a fault.
-  The host builds no frame for vectors 49 to 54 (section 6): such an exit
-  stops the program as a fault.
+  `address`, the instruction to retry. With the 1.2 delivery (section 2),
+  vectors 49 to 54 carry format 3 for a completed move out, with the PC
+  after it and the address written, or format 0 for an exception held
+  from an earlier instruction. The host dispatches the exception before
+  prefetching at the stopped PC. For an opcode-only exit at `$DFEFFE`,
+  for example, it does not read the custom register at `pc + 2`.
+  The host enters the handler with supervisor SR and trace cleared, the
+  frame on the supervisor stack and the PC from the existing
+  `vectorSlot()` lookup. An unset vector reaches the host's fault stub.
+  An odd handler address stops the program as a fault. A pending trace
+  at the trapping instruction is lost. An arithmetic report needs the
+  delivery capability, format 0 or 3 and an even stacked PC. The host
+  stops the program if any of these checks fail.
+- The host delivers a step report (section 2) the same way after taking
+  back the interpreter's Line-F entry. A format 0 report counts no
+  executed instruction on either route. Any other vector from the step
+  stops the program at the instruction.
+- The interpreter treats the RTE of a format 3 frame as a format error.
+  Inside the Line-F fallback of a domain made with the 1.2 delivery the
+  host takes that entry back and returns as the 68040 does: SR and PC
+  from the frame, the effective address dropped. This requires supervisor
+  mode and all 12 bytes of the frame in program memory. The host temporarily
+  points vector 14 at its RTE using the existing `vectorSlot()` and
+  `pokeVectorSlot()` helpers. The format error stays if the slot cannot
+  be borrowed, outside this fallback or without delivery. An odd PC in
+  the frame stops the program as a fault.
 - `STOP_HOST`, `STOP_FAULT`, or a `run()` that does not answer `M68KENG_OK`,
   stop the program as a fault (`m68k_program_stop(ctx, TRUE)`) with a
   diagnostic giving PC, opcode and text, and the result of the run is 20.

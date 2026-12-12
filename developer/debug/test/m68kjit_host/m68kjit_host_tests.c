@@ -505,8 +505,8 @@ static void t_discovery(void)
     CHECK(M68KJit_GetEngineTable(0) == NULL);
     CHECK(M68KJit_GetEngineTable(2) == NULL);
     CHECK(ops->size_of >= M68KENG_V11_SIZE_OPS);
-    CHECK(ops->abi_major == 1 && ops->abi_minor == M68KENG_ABI_MINOR_FPU);
-    CHECK(ops->caps == (M68KENG_CAP_BASE | M68KENG_CAP_FPU));
+    CHECK(ops->abi_major == 1 && ops->abi_minor == M68KENG_ABI_MINOR_FPU_EXC);
+    CHECK(ops->caps == (M68KENG_CAP_BASE | M68KENG_CAP_FPU | M68KENG_CAP_FPU_EXC));
     if (ops->size_of >= M68KENG_V11_SIZE_OPS)
         CHECK(ops->fpu_profile == M68KENG_FPU_PROFILE_68040);
     CHECK(ops->max_block_insns == 64);
@@ -1607,7 +1607,9 @@ static void t_outputs(void)
     CHECK(ops->run(m.c, 10, &xp.x) == M68KENG_OK);
     CHECK(xp.x.size_of == sizeof(xp) && xp.x.reason == M68KENG_STOP_ALINE && xp.x.retired == 2);
     CHECK(all_bytes(xp.tail, sizeof(xp.tail), 0xA5));
-    CHECK(all_bytes((const UBYTE *)&xp.x + M68KENG_V1_SIZE_EXIT, sizeof(xp.x) - M68KENG_V1_SIZE_EXIT, 0xA5));
+    /* the 1.2 members are written for a caller with room for them */
+    CHECK(xp.x.format == 0 && xp.x.ea == 0);
+    CHECK(all_bytes((const UBYTE *)&xp.x + M68KENG_V12_SIZE_EXIT, sizeof(xp.x) - M68KENG_V12_SIZE_EXIT, 0xA5));
 
     memset(&s, 0x3C, sizeof(s));
     s.size_of = M68KENG_V1_SIZE_STATS - 1;
@@ -2765,6 +2767,7 @@ static void t_div_host_read(void)
 #include "regressions/test_fpu_fmovem.c"
 #include "regressions/test_fpu_misc.c"
 #include "regressions/test_fpu_exc.c"
+#include "regressions/test_fpu_delivery.c"
 
 static void check_fmove(void)
 {
@@ -2854,6 +2857,18 @@ int main(int argc, char **argv)
         group("fpu-enabled-exceptions", t_fpu_exceptions);
         group("fpu-exception-access", t_fpu_exception_access);
         group("fpu-profile-declines", t_fpu_profile_declines);
+        group("fpu-delivery-caps", t_fpu_delivery_caps);
+        group("fpu-delivery-move-out", t_fpu_delivery_out);
+        group("fpu-delivery-old-exit", t_fpu_delivery_old_exit);
+        group("fpu-delivery-no-cap", t_fpu_delivery_no_cap);
+        group("fpu-delivery-short-exit", t_fpu_delivery_short_exit);
+        group("fpu-delivery-step", t_fpu_delivery_step);
+        group("fpu-delivery-held", t_fpu_delivery_held);
+        group("fpu-delivery-held-step", t_fpu_delivery_held_step);
+        group("fpu-delivery-held-owner", t_fpu_delivery_held_owner);
+        group("fpu-delivery-held-unfetched", t_fpu_delivery_held_unfetched);
+        group("fpu-delivery-held-short-exit", t_fpu_delivery_held_short_exit);
+        group("fpu-delivery-rte-fsave", t_fpu_delivery_rte_fsave);
         printf("m68kjit FPU exceptions: %u checks, %u failed\n", checks, failures);
         return failures ? 1 : 0;
     }

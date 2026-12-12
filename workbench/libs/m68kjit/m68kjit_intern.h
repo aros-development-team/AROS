@@ -56,6 +56,10 @@ struct M68KEngDomain
        exception after its effects. Without it run() declines such an
        instruction before any effect, as the prefetched step does. */
     int fpu_traps;
+    /* M68KENG_CAP_FPU_EXC: an enabled exception of a move out is reported
+       after its store, in run() and in the step; one of a register
+       destination is held and reported at the next FP instruction. */
+    int fpu_exc;
     struct M68KJitCounters counters;
     struct HJBackend *code;
 };
@@ -78,6 +82,10 @@ struct M68KEngCPU
        FRESTORE of a null frame. Any other FP instruction, or a snapshot
        import, sets it. FSAVE then writes an idle frame, not a null one. */
     int fpu_live;
+    /* The vector of an enabled exception of a register destination, held
+       for the next FP instruction other than FSAVE and FRESTORE; 0 for
+       none. FSAVE, FRESTORE and a snapshot import clear it. */
+    unsigned fpu_pending;
 };
 
 /* The reset image of the 68040 FPU: FP0 through FP7 quiet NaNs with all
@@ -119,6 +127,8 @@ static inline int mj_fpu_candidate(UWORD opcode)
 
 /* m68kjit_translate.c: the translator as the engine uses it */
 LONG mj_tr_fpu_step(struct M68KEngCPU *cpu, struct M68KEngFPUStep *step, struct MJFPUTrap *trap);
+/* fpu_step() of the interface, after its checks: the caller's step */
+LONG mj_tr_fpu_step_prefetched(struct M68KEngCPU *cpu, struct M68KEngFPUStep *step);
 int mj_tr_runs(void);
 #ifdef M68KJIT_TEST_SEAMS
 const char *mj_tr_exec_memory_kind(void);       /* for a line of the host checks */
@@ -137,7 +147,7 @@ void mj_tr_invalidate(struct M68KEngDomain *dom);
 void mj_tr_map_changed(struct M68KEngDomain *dom);
 /* Writes every version 1 member of exit but size_of, which the caller has
    zeroed; the map and the pages are current. */
-void mj_tr_run(struct M68KEngCPU *cpu, ULONG budget, struct M68KEngExit *exit);
+void mj_tr_run(struct M68KEngCPU *cpu, ULONG budget, struct M68KEngExit *exit, int deliver);
 
 #ifdef M68KJIT_TEST_SEAMS
 /* Host test build only: the n-th allocation from now (mj_alloc or the

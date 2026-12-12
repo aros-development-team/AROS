@@ -156,6 +156,13 @@ static LONG mj_domain_create(const struct M68KEngHost *host, APTR host_domain,
             host->fpu_profile != mj_ops.fpu_profile)
             return M68KENG_ERR_CAPS;
     }
+    if (required_caps & M68KENG_CAP_FPU_EXC)
+    {
+        if (host->abi_minor < M68KENG_ABI_MINOR_FPU_EXC)
+            return M68KENG_ERR_VERSION;
+        if (!(required_caps & M68KENG_CAP_FPU))
+            return M68KENG_ERR_CAPS;
+    }
     if (required_caps & ~mj_ops.caps)
         return M68KENG_ERR_CAPS;
     if (!mj_tr_runs())
@@ -167,6 +174,7 @@ static LONG mj_domain_create(const struct M68KEngHost *host, APTR host_domain,
     dom->host = host;
     dom->host_domain = host_domain;
     dom->fpu_enabled = (required_caps & M68KENG_CAP_FPU) != 0;
+    dom->fpu_exc = (required_caps & M68KENG_CAP_FPU_EXC) != 0;
     dom->map = map;
     dom->base = map->base;
     dom->size = map->size;
@@ -316,6 +324,7 @@ static LONG mj_fpu_set_state(struct M68KEngCPU *c, const struct M68KEngFPUState 
     memcpy((UBYTE *)&c->fpu + from, (const UBYTE *)state + from,
            M68KENG_FPU_V1_SIZE_STATE - from);
     c->fpu_frame_size = 0;
+    c->fpu_pending = 0;
     /* An imported state is live FP state: a later FSAVE writes an idle
        frame, so the guest's save and restore keep it. */
     c->fpu_live = 1;
@@ -377,13 +386,18 @@ static LONG mj_fpu_step(struct M68KEngCPU *c, struct M68KEngFPUStep *step)
     if (!dom->fpu_enabled || !mj_fpu_candidate(step->opcode))
         return M68KENG_ERR_UNSUPPORTED;
     need = mj_fpu_step_bytes(step->opcode);
+    /* A deliverable held exception needs only the opcode. Frame
+       instructions still need room for their effective address words. */
+    if (!mj_fpu_frame(step->opcode) && c->fpu_pending && dom->fpu_exc &&
+        step->size_of >= M68KENG_FPU_V12_SIZE_STEP)
+        need = 2;
     if (dom->size < need || step->pc > dom->size - need)
         return M68KENG_ERR_UNSUPPORTED;
     err = mj_prepare_map(dom);
     if (err != M68KENG_OK)
         return err;
     dom->busy = 1;
-    err = mj_tr_fpu_step(c, step, NULL);
+    err = mj_tr_fpu_step_prefetched(c, step);
     dom->busy = 0;
     return err;
 }
@@ -393,6 +407,7 @@ static LONG mj_run(struct M68KEngCPU *c, ULONG budget, struct M68KEngExit *exit)
     struct M68KEngExit out;
     struct M68KEngDomain *dom;
     const size_t from = offsetof(struct M68KEngExit, reason);
+    int tail;
     LONG err;
 
     if (!c || !exit)
@@ -401,6 +416,7 @@ static LONG mj_run(struct M68KEngCPU *c, ULONG budget, struct M68KEngExit *exit)
         return M68KENG_ERR_SIZE;
     if (budget == 0 || budget > M68KENG_MAX_BUDGET)
         return M68KENG_ERR_ARG;
+    tail = exit->size_of >= M68KENG_V12_SIZE_EXIT;
     dom = c->domain;
     if (dom->busy)
         return M68KENG_ERR_STATE;
@@ -409,12 +425,18 @@ static LONG mj_run(struct M68KEngCPU *c, ULONG budget, struct M68KEngExit *exit)
         return err;
     memset(&out, 0, sizeof(out));
     dom->busy = 1;
-    mj_tr_run(c, budget, &out);
+    mj_tr_run(c, budget, &out, dom->fpu_exc && tail);
     dom->busy = 0;
     mj_count(&dom->counters.runs, 1);
     mj_count(&dom->counters.retired, out.retired);
-    /* the version 1 members only: size_of and any tail stay the caller's */
+    /* the version 1 members, and the 1.2 tail when the caller has room
+       for it: size_of and anything after stay the caller's */
     memcpy((UBYTE *)exit + from, (const UBYTE *)&out + from, M68KENG_V1_SIZE_EXIT - from);
+    if (tail)
+    {
+        exit->format = out.format;
+        exit->ea = out.ea;
+    }
     return M68KENG_OK;
 }
 
@@ -444,7 +466,8 @@ static LONG mj_get_stats(struct M68KEngDomain *dom, struct M68KEngStats *stats)
 
 static const struct M68KEngOps mj_ops =
 {
-    sizeof(struct M68KEngOps), M68KENG_ABI_MAJOR, M68KENG_ABI_MINOR, M68KENG_CAP_BASE | M68KENG_CAP_FPU,
+    sizeof(struct M68KEngOps), M68KENG_ABI_MAJOR, M68KENG_ABI_MINOR,
+    M68KENG_CAP_BASE | M68KENG_CAP_FPU | M68KENG_CAP_FPU_EXC,
     M68KJIT_BLOCK_INSNS, (CONST_STRPTR)hjb_engine_name,
     mj_domain_create, mj_domain_destroy, mj_invalidate, mj_cpu_create, mj_cpu_destroy,
     mj_get_reg, mj_set_reg, mj_run, mj_get_stats, M68KENG_FPU_PROFILE_68040,
