@@ -1658,6 +1658,29 @@ the production C functions with modeled task scheduling.
 Use `--prepare-only --build-dir /tmp/execbase-thistask` with the runner to
 generate its production includes without compiling.
 
+## Process port and startup message
+
+Run from the repository root.
+
+```sh
+make -C developer/debug/test/m68kemu_host test-process-port
+make -C developer/debug/test/m68kemu_host test-process-port-sanitize
+```
+
+The fixture checks the 68k layout and signal bits of the main and child
+Process ports and verifies that later lookups preserve a signal bit the
+program wrote. The startup case runs the initial `ThisTask` projection,
+`m68k_ts_main()` and the startup queueing block from `M68KEmu_Execute()` with
+modeled native processes and ports. It reads `ThisTask` through address 4,
+then uses the production `WaitPort`, `GetMsg` and `ReplyMsg` thunks to find
+the pending `WBStartup`, check its 68k fields and arguments, and return the
+original message. No CPU runs. On a tree that binds the port only on the
+first task lookup, the case fails at the wait for the already queued message.
+
+Use `PROCESS_PORT_ARGS="--source-root /path/to/AROS"` with either target to
+select the production source. The runner accepts `--prepare-only --build-dir`
+with a fresh directory to emit the extracted code without compiling.
+
 ## Font bridge
 
 Run from the repository root:

@@ -219,15 +219,13 @@ void m68k_process_streams(struct M68KEmuContext *ctx, ULONG mproc, struct Task *
 /* A Process's own port, pr_MsgPort, in the guest Process. Its bytes are
    written from the native port when a lookup makes a guest Process, when
    the main Process is set up with the 68k ExecBase, and again when the
-   main task first looks it up: ln_Type NT_MSGPORT, the native mp_Flags
-   and mp_SigBit (a program waits on 1 << mp_SigBit itself), mp_SigTask
+   main task takes over before execution: ln_Type NT_MSGPORT, the native
+   mp_Flags and mp_SigBit (a program waits on 1 << mp_SigBit itself), mp_SigTask
    pointing at this guest Process, and a valid empty list that stays
    empty, because native messages are not shown here. GetMsg and WaitPort
-   reach the native port only once the port is registered: for a Process
-   made by a lookup, at once; for the main Process, only at that first
-   lookup of the main task (FindTask and friends). Until then a program
-   that takes the Process from SysBase->ThisTask and waits on its
-   pr_MsgPort wakes on the right signal but never gets the message. */
+   reach the native port once it is registered, when a lookup creates a
+   Process shadow or when the main task takes over. The main program can
+   use the port from SysBase->ThisTask as soon as it starts. */
 void m68k_process_port(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task)
 {
     struct MsgPort *port = &((struct Process *)task)->pr_MsgPort;

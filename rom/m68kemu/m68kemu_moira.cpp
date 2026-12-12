@@ -4,6 +4,7 @@
     m68kemu.library — Moira CPU subclass
 */
 #include <aros/debug.h>
+#include <exec/tasks.h>
 #include <hardware/intbits.h>
 #include <proto/exec.h>
 #include "m68kemu_intern.h"
@@ -1906,7 +1907,14 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
     }
 
     if (ctx->running)
+    {
+        /* Startup can use ThisTask->pr_MsgPort before calling FindTask(). */
+        struct Task *main_task = FindTask(NULL);
+
+        if (ctx->m68k_proc && main_task->tc_Node.ln_Type == NT_PROCESS)
+            m68k_process_of(ctx, main_task);
         m68k_wbstartup_queue(ctx);
+    }
 
     if (ctx->trace_calls) bug("[m68kemu] TRACE core " __DATE__ " " __TIME__ " start entry %08x sp %08x argptr %08x argsize %u sysbase %08x\n",
         (unsigned)ctx->entry_point, (unsigned)sp, (unsigned)ctx->m68k_argptr,
