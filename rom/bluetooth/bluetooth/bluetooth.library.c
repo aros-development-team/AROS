@@ -2349,7 +2349,10 @@ AROS_LH3(LONG, btGetAttrsA,
             BGCA_PopupCloseDelay - ULONG popup close-delay setting.
             BGCA_DiscoveryTime - ULONG default discovery duration in seconds.
             BGCA_LocalName - Copied into the 64-byte global name buffer;
-                supply at most 63 bytes plus NUL. NULL clears the name.
+                supply at most 63 bytes plus NUL. NULL clears the name. The
+                radios take a changed name, or when cleared the default
+                (HOSTNAME, else "AROS"), from the event handler, as they do
+                for a loaded or imported configuration.
 
         BGA_SERVICERECORD:
             BSRA_Enabled - Boolean local service availability. Updates the
