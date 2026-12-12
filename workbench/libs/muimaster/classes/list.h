@@ -14,6 +14,10 @@
 #define MUIB_List                     (MUIB_ZUNE | 0x00001400)
 
 /*** Methods ****************************************************************/
+/* Zune-specific managed image methods. */
+#define MUIM_List_RegisterImage    (MUIB_List | 0x00000005)
+#define MUIM_List_GetImage         (MUIB_List | 0x00000006)
+
 #define MUIM_List_Clear           (MUIB_MUI | 0x0042ad89)     /* MUI: V4  */
 #define MUIM_List_Compare         (MUIB_MUI | 0x00421b68)     /* MUI: V20 */
 #define MUIM_List_Construct       (MUIB_MUI | 0x0042d662)     /* MUI: V20 */
@@ -33,6 +37,19 @@
 #define MUIM_List_Select          (MUIB_MUI | 0x004252d8)     /* MUI: V4  */
 #define MUIM_List_Sort            (MUIB_MUI | 0x00422275)     /* MUI: V4  */
 #define MUIM_List_TestPos         (MUIB_MUI | 0x00425f48)     /* MUI: V11 */
+
+struct MUIP_List_RegisterImage
+{
+    STACKED ULONG MethodID;
+    STACKED Object *image;
+    STACKED ULONG index;
+};
+
+struct MUIP_List_GetImage
+{
+    STACKED ULONG MethodID;
+    STACKED ULONG index;
+};
 
 struct MUIP_List_Clear
 {
