@@ -3,6 +3,7 @@
  */
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,12 +23,24 @@ typedef const char *CONST_STRPTR;
 #define TRUE 1
 #define FALSE 0
 #define BNULL 0
+#define BADDR(b) ((APTR)((b) << 2))
+#define MKBADDR(p) ((BPTR)(p) >> 2)
+#define SHARED_LOCK (-2)
+#define EXCLUSIVE_LOCK (-1)
+#define NT_MSGPORT 4
 #define MEMF_CLEAR (1UL << 16)
 #define bug(...) ((void)0)
 
 struct TagItem { Tag ti_Tag; IPTR ti_Data; };
+struct MsgPort { struct { UBYTE ln_Type; } mp_Node; };
+struct FileLock { LONG fl_Access; struct MsgPort *fl_Task; BPTR fl_Volume; };
+
+/* No unmarked FileLock addresses are in native stub memory. */
+static ULONG TypeOfMem(APTR ptr) { return 0; }
 
 #include "asl_headers.inc"
+
+enum { LARGE_COUNT = 100 };
 
 struct M68KAslRequester;
 
@@ -41,7 +54,18 @@ struct M68KEmuContext {
     BPTR *handles;
     ULONG num_handles;
     UBYTE handle_lock[M68KEMU_MAX_HANDLES];
+    UWORD handle_owned[M68KEMU_MAX_HANDLES];
+    ULONG handle_releases[M68KEMU_MAX_HANDLES];
+    UBYTE handle_lent[M68KEMU_MAX_HANDLES];
+    struct M68KFileHandle *files;
     struct M68KAslRequester *asl_requesters;
+};
+
+/* No program files are open here; m68k_bptr_in() walks the list */
+struct M68KFileHandle {
+    struct M68KFileHandle *next;
+    BPTR native;
+    ULONG guest;
 };
 
 struct Registers { ULONG a[2], d[1]; };
@@ -53,7 +77,7 @@ struct M68KThunkEntry {
 enum { TAGS = 0x2000, MORE = 0x2100, INPUT = M68KEMU_HEAP_BASE, HEAP = INPUT + 0x1000 };
 static UBYTE memory[HEAP + 32000];
 static struct M68KEmuContext ctx;
-static struct { ULONG addr, size; bool live; } blocks[32];
+static struct { ULONG addr, size; bool live; } blocks[128];
 static unsigned allocations, releases, invalid_frees, vectors;
 static unsigned fail_program_at;
 static ULONG next_addr;
@@ -127,6 +151,16 @@ static void m68k_low_write_trap(struct M68KEmuContext *context, ULONG address, c
 }
 
 static void m68k_log(struct M68KEmuContext *context, const char *format, ...) {}
+
+/* No process of the program uses a lock here: a slot ends with the
+   program's last hold (m68k_lock_in_use() is in m68kemu_tasks.c) */
+static BOOL m68k_lock_in_use(struct M68KEmuContext *context, BPTR b, BOOL taken)
+{
+    (void)context;
+    (void)b;
+    (void)taken;
+    return FALSE;
+}
 static void SetIoErr(LONG value) { ioerr = value; }
 
 static const struct M68KStructLayout *shadow_find_layout(const char *name)
@@ -144,24 +178,31 @@ struct NativeRequester {
         struct ScreenModeRequester mode;
     } pub;
     ULONG type;
-    bool live;
+    bool live, multiselect, save;
     UBYTE *front_pens;
     UBYTE *back_pens;
     UWORD max_front;
     UWORD max_back;
+    struct WBArg args[LARGE_COUNT];
 };
 
 static struct NativeRequester native[8];
 static unsigned issued, frees, requests, aborts, activates, invalid_calls, hook_tags;
 static unsigned title_tags, positive_tags, file_tags, window_tags, front_pens_tags, back_pens_tags;
+static unsigned args_drops, free_lock_still_mapped;
 static IPTR seen_max_width, seen_max_height, seen_init_width;
 static const char *seen_title;
 static void *seen_window;
 static void *seen_front_pens, *seen_back_pens;
 static char seen_init_file[64];
 static unsigned action;
+static LONG selected;
+static BPTR forced_lock;
+static bool null_lock, null_first_name;
 static char oversized[5000];
 static struct WBArg arg;
+static const char *const three_names[] = { "alpha", "beta", "gamma" };
+static char many_names[LARGE_COUNT][12];
 
 static struct NativeRequester *find_native(APTR requester)
 {
@@ -243,6 +284,10 @@ static void parse_tags(struct NativeRequester *req, const struct TagItem *tags)
                     req->pub.file.fr_Pattern = (STRPTR)data;
                 if (tag == (ASLFR_UserData))
                     req->pub.file.fr_UserData = (APTR)data;
+                if (tag == (ASLFR_DoMultiSelect))
+                    req->multiselect = data != 0;
+                if (tag == (ASLFR_DoSaveMode))
+                    req->save = data != 0;
                 break;
             case ASL_FontRequest:
                 if (tag == (ASLFO_InitialName))
@@ -268,6 +313,8 @@ static void parse_tags(struct NativeRequester *req, const struct TagItem *tags)
                 break;
         }
     }
+    if (req->save)
+        req->multiselect = false;
 }
 
 static APTR AllocAslRequest(ULONG type, struct TagItem *tags)
@@ -292,12 +339,27 @@ static APTR AllocAslRequest(ULONG type, struct TagItem *tags)
 
 static APTR AllocFileRequest(void) { return AllocAslRequest(ASL_FileRequest, NULL); }
 
+static void strip_native_args(struct FileRequester *fr, bool on_free)
+{
+    if (!fr->fr_ArgList)
+        return;
+    args_drops++;
+    if (on_free)
+        for (ULONG i = 0; ctx.handles && i < ctx.num_handles; i++)
+            if (ctx.handles[i] == fr->fr_ArgList[0].wa_Lock)
+                free_lock_still_mapped++;
+    fr->fr_NumArgs = 0;
+    fr->fr_ArgList = NULL;
+}
+
 static void FreeAslRequest(APTR requester)
 {
     struct NativeRequester *req = find_native(requester);
 
     if (req)
     {
+        if (req->type == ASL_FileRequest)
+            strip_native_args(&req->pub.file, true);
         req->live = false;
         frees++;
     }
@@ -322,11 +384,34 @@ static BOOL AslRequest(APTR requester, struct TagItem *tags)
             fr->fr_LeftEdge = action == 4 ? 44 : -9;
             if (action == 2)
                 return FALSE;
+            strip_native_args(fr, false);
             fr->fr_Drawer = action == 0 ? "SYS:N11" : action == 4 ? "RAM:four" : "RAM:other";
             fr->fr_File = action == 0 ? "x" : action == 1 ? "another" : action == 4 ? "four" : oversized;
             fr->fr_Pattern = action == 4 ? "#?.txt" : "#?";
-            fr->fr_NumArgs = 1;
-            fr->fr_ArgList = &arg;
+            if (req->multiselect && selected > 0)
+            {
+                /* The one-entry selection uses a different native lock unless forced. */
+                BPTR lock = null_lock ? BNULL :
+                    forced_lock ? forced_lock : (BPTR)(IPTR)&req->args[selected == 1];
+
+                fr->fr_NumArgs = selected;
+                fr->fr_ArgList = req->args;
+                for (LONG i = 0; i < selected; i++)
+                {
+                    const char *name = many_names[i];
+
+                    if (null_first_name && i == 0)
+                        name = NULL;
+                    else if (selected == 1)
+                        name = "single";
+                    else if (selected == 3)
+                        name = three_names[i];
+                    else if (i == LARGE_COUNT - 1)
+                        name = oversized;
+                    req->args[i].wa_Lock = lock;
+                    req->args[i].wa_Name = (BYTE *)name;
+                }
+            }
             break;
         }
         case ASL_FontRequest:
@@ -419,11 +504,15 @@ static void reset(void)
     allocations = releases = invalid_frees = issued = frees = requests = 0;
     aborts = activates = invalid_calls = hook_tags = action = 0;
     title_tags = positive_tags = file_tags = window_tags = front_pens_tags = back_pens_tags = 0;
+    args_drops = free_lock_still_mapped = 0;
     seen_max_width = seen_max_height = seen_init_width = 0;
     seen_title = NULL;
     seen_window = NULL;
     seen_front_pens = seen_back_pens = NULL;
     seen_init_file[0] = 0;
+    selected = 0;
+    forced_lock = BNULL;
+    null_lock = null_first_name = false;
     ioerr = -1;
 }
 
@@ -857,6 +946,467 @@ static void font_pen_bounds_across_calls(void)
     CHECK(frees == 1 && allocations == releases && !invalid_frees);
 }
 
+static bool live_span(ULONG addr, ULONG size)
+{
+    for (unsigned i = 0; i < allocations; i++)
+        if (blocks[i].live && addr >= blocks[i].addr && size <= blocks[i].size &&
+            addr - blocks[i].addr <= blocks[i].size - size)
+            return true;
+    return false;
+}
+
+static bool arg_name_at(ULONG list, ULONG index, const char *expected)
+{
+    ULONG addr = m68k_read32(&ctx, list + index * 8 + 4);
+    size_t size = text_size(expected);
+
+    return list && live_span(list + index * 8, 8) && live_span(addr, size) &&
+           !memcmp(memory + addr, expected, size);
+}
+
+static bool borrowed_lock(ULONG lock, BPTR native_lock)
+{
+    BOOL ok;
+
+    if (m68k_lock_current_in(&ctx, lock, &ok) != native_lock || !ok ||
+        m68k_bptr_in(&ctx, lock) != native_lock)
+        return false;
+    return ctx.handle_lock[(lock - M68KEMU_HANDLE_BASE) / 4] == M68KEMU_LOCK_BORROWED &&
+           m68k_lock_in(&ctx, lock, &ok) == BNULL && !ok;
+}
+
+static bool stale_lock(ULONG lock)
+{
+    BOOL ok;
+
+    return lock >= M68KEMU_HANDLE_BASE && !((lock - M68KEMU_HANDLE_BASE) & 3) &&
+           (lock - M68KEMU_HANDLE_BASE) / 4 < ctx.num_handles &&
+           m68k_bptr_in(&ctx, lock) == BNULL &&
+           m68k_lock_read(&ctx, lock, &ok) == BNULL && !ok &&
+           m68k_lock_in(&ctx, lock, &ok) == BNULL && !ok &&
+           ctx.handle_lock[(lock - M68KEMU_HANDLE_BASE) / 4] == 0;
+}
+
+static ULONG alloc_multiselect(void)
+{
+    tag_at(TAGS, 0, ASLFR_DoMultiSelect, TRUE);
+    tag_at(TAGS, 1, TAG_DONE, 0);
+    return (ULONG)call(48, ASL_FileRequest, TAGS, 0);
+}
+
+static void multiselect_shared_lock(bool replace)
+{
+    const BPTR shared_lock = (BPTR)(IPTR)&native[7];
+
+    reset();
+    ULONG first = alloc_multiselect();
+    ULONG second = alloc_multiselect();
+
+    CHECK(first && second && first != second);
+    forced_lock = shared_lock;
+    selected = 3;
+    CHECK(call(60, 0, first, 0) == TRUE);
+    CHECK(call(60, 0, second, 0) == TRUE);
+
+    ULONG first_list = m68k_read32(&ctx, first + 36);
+    ULONG second_list = m68k_read32(&ctx, second + 36);
+    ULONG lock = m68k_read32(&ctx, second_list);
+
+    CHECK(first_list && second_list && first_list != second_list &&
+          m68k_read32(&ctx, first_list) == lock && borrowed_lock(lock, shared_lock));
+
+    if (replace)
+    {
+        forced_lock = BNULL;
+        selected = 1;
+        action = 1;
+        CHECK(call(60, 0, first, 0) == TRUE);
+        ULONG replacement = m68k_read32(&ctx, first + 36);
+        CHECK(borrowed_lock(m68k_read32(&ctx, replacement), (BPTR)(IPTR)&native[0].args[1]));
+    }
+    else
+        call(54, 0, first, 0);
+
+    CHECK(m68k_read32(&ctx, second + 36) == second_list &&
+          borrowed_lock(m68k_read32(&ctx, second_list), shared_lock));
+    call(54, 0, second, 0);
+    CHECK(stale_lock(lock));
+    if (replace)
+        call(54, 0, first, 0);
+    CHECK(allocations == releases && !invalid_frees && !ctx.asl_requesters);
+}
+
+static void multiselect_reuse(void)
+{
+    ULONG req, list, old_list, lock, old_lock, names[3], newest_lock;
+    ULONG old_file, old_drawer, old_pattern;
+    BPTR native_lock = (BPTR)(IPTR)&native[0].args[0];
+    BPTR replacement_lock = (BPTR)(IPTR)&native[0].args[1];
+
+    reset();
+    req = alloc_multiselect();
+    action = 2;
+    CHECK(call(60, 0, req, 0) == FALSE && !m68k_read32(&ctx, req + 32) &&
+          !m68k_read32(&ctx, req + 36));
+
+    selected = 3;
+    action = 0;
+    CHECK(call(60, 0, req, 0) == TRUE);
+    old_list = m68k_read32(&ctx, req + 36);
+    old_lock = m68k_read32(&ctx, old_list);
+    CHECK(m68k_read32(&ctx, req + 32) == 3 && live_span(old_list, 24));
+    for (ULONG i = 0; i < 3; i++)
+    {
+        ULONG handle = m68k_read32(&ctx, old_list + i * 8);
+
+        names[i] = m68k_read32(&ctx, old_list + i * 8 + 4);
+        CHECK(arg_name_at(old_list, i, three_names[i]));
+        CHECK(handle == old_lock && borrowed_lock(handle, native_lock));
+    }
+
+    /* Passing fr_ArgList[0].wa_Name back in ASLFR_InitialFile must remain
+       live until native AslRequest() finishes, then old args and lock retire. */
+    m68k_write32(&ctx, req + 32, 99);
+    m68k_write32(&ctx, req + 36, INPUT);
+    seen_init_file[0] = 0;
+    tag_at(TAGS, 0, ASLFR_InitialFile, names[0]);
+    tag_at(TAGS, 1, TAG_DONE, 0);
+    selected = 1;
+    CHECK(call(60, 0, req, TAGS) == TRUE);
+    CHECK(strcmp(seen_init_file, "alpha") == 0);
+    list = m68k_read32(&ctx, req + 36);
+    lock = m68k_read32(&ctx, list);
+    CHECK(m68k_read32(&ctx, req + 32) == 1 && arg_name_at(list, 0, "single"));
+    CHECK(lock != 0 && lock != old_lock && stale_lock(old_lock));
+    CHECK(!live_span(old_list, 1) && !live_span(names[0], 1) &&
+          !live_span(names[1], 1) && !live_span(names[2], 1) && !invalid_frees);
+    CHECK(borrowed_lock(lock, replacement_lock));
+    CHECK(args_drops == 1);
+
+    /* If native ASL reuses the same lock address on a subsequent OK request,
+       keeping the shared slot leaves the borrowed handle live. */
+    forced_lock = replacement_lock;
+    selected = 1;
+    CHECK(call(42, 0, req, 0) == TRUE);
+    forced_lock = BNULL;
+    list = m68k_read32(&ctx, req + 36);
+    newest_lock = m68k_read32(&ctx, list);
+    CHECK(m68k_read32(&ctx, req + 32) == 1 && arg_name_at(list, 0, "single"));
+    CHECK(newest_lock == lock && borrowed_lock(lock, replacement_lock));
+
+    /* A cancelled reuse updates geometry and UserData while keeping unchanged
+       strings, fr_ArgList, names, and borrowed lock handle intact. */
+    old_file = m68k_read32(&ctx, req + 4);
+    old_drawer = m68k_read32(&ctx, req + 8);
+    old_pattern = m68k_read32(&ctx, req + 52);
+    action = 2;
+    selected = 3;
+    names[0] = m68k_read32(&ctx, list + 4);
+    m68k_write16(&ctx, req + 22, 200);
+    tag_at(TAGS, 0, ASLFR_UserData, 0x55aa55aa);
+    tag_at(TAGS, 1, TAG_DONE, 0);
+    {
+        unsigned allocs_before = allocations, rels_before = releases;
+
+        CHECK(call(60, 0, req, TAGS) == FALSE && args_drops == 2 &&
+              native[0].pub.file.fr_NumArgs == 1);
+        CHECK((WORD)m68k_read16(&ctx, req + 22) == -9 &&
+              m68k_read32(&ctx, req + 40) == 0x55aa55aa);
+        CHECK(m68k_read32(&ctx, req + 4) == old_file &&
+              m68k_read32(&ctx, req + 8) == old_drawer &&
+              m68k_read32(&ctx, req + 52) == old_pattern);
+        CHECK(m68k_read32(&ctx, req + 32) == 1 && m68k_read32(&ctx, req + 36) == list);
+        CHECK(live_span(list, 8) && live_span(names[0], 7) && arg_name_at(list, 0, "single"));
+        CHECK(m68k_read32(&ctx, list) == lock && borrowed_lock(lock, replacement_lock));
+        CHECK(allocations == allocs_before && releases == rels_before);
+    }
+
+    /* Cancelled reuse with ASLFR_InitialFile = fr_ArgList[0].wa_Name updates
+       fr_File to "single" while keeping fr_ArgList and its lock intact. */
+    seen_init_file[0] = 0;
+    tag_at(TAGS, 0, ASLFR_InitialFile, names[0]);
+    tag_at(TAGS, 1, TAG_DONE, 0);
+    CHECK(call(60, 0, req, TAGS) == FALSE);
+    CHECK(strcmp(seen_init_file, "single") == 0 && text_at(req + 4, "single"));
+    CHECK(m68k_read32(&ctx, req + 32) == 1 && m68k_read32(&ctx, req + 36) == list &&
+          live_span(list, 8) && borrowed_lock(lock, replacement_lock));
+
+    call(54, 0, req, 0);
+    CHECK(frees == 1 && args_drops == 3 && !free_lock_still_mapped && !ctx.num_shadows &&
+          !ctx.asl_requesters && allocations == releases && !invalid_calls && !invalid_frees &&
+          vectors == (unsigned)(ctx.handles != NULL));
+    CHECK(!live_span(list, 1) && !live_span(names[0], 1) && stale_lock(lock));
+    newest_lock = m68k_lock_borrowed(&ctx, native_lock);
+    CHECK(newest_lock == old_lock && borrowed_lock(newest_lock, native_lock));
+}
+
+static void multiselect_modes(void)
+{
+    ULONG req, old_lock;
+
+    reset();
+    req = alloc_multiselect();
+    selected = 3;
+    CHECK(call(42, 0, req, 0) == TRUE);
+    old_lock = m68k_read32(&ctx, m68k_read32(&ctx, req + 36));
+    tag_at(TAGS, 0, ASLFR_DoMultiSelect, FALSE);
+    tag_at(TAGS, 1, TAG_DONE, 0);
+    CHECK(call(60, 0, req, TAGS) == TRUE && !m68k_read32(&ctx, req + 32) &&
+          !m68k_read32(&ctx, req + 36) && args_drops == 1);
+    CHECK(stale_lock(old_lock));
+
+    tag_at(TAGS, 0, ASLFR_DoMultiSelect, TRUE);
+    tag_at(TAGS, 1, TAG_DONE, 0);
+    CHECK(call(60, 0, req, TAGS) == TRUE);
+    old_lock = m68k_read32(&ctx, m68k_read32(&ctx, req + 36));
+    tag_at(TAGS, 1, ASLFR_DoSaveMode, TRUE);
+    tag_at(TAGS, 2, TAG_DONE, 0);
+    CHECK(call(60, 0, req, TAGS) == TRUE && !m68k_read32(&ctx, req + 32) &&
+          !m68k_read32(&ctx, req + 36) && args_drops == 2);
+    CHECK(stale_lock(old_lock));
+    call(36, 0, req, 0);
+    CHECK(allocations == releases && !invalid_frees && frees == 1);
+}
+
+static void multiselect_large_and_teardown(void)
+{
+    ULONG req, list, lock, last_name;
+    bool prefix = true;
+    char truncated[4096];
+
+    reset();
+    req = alloc_multiselect();
+    selected = LARGE_COUNT;
+    for (unsigned i = 0; i < LARGE_COUNT; i++)
+        snprintf(many_names[i], sizeof(many_names[i]), "file%03u", i);
+    memset(oversized, 'q', sizeof(oversized));
+    memset(truncated, 'q', sizeof(truncated) - 1);
+    truncated[sizeof(truncated) - 1] = 0;
+    CHECK(call(42, 0, req, 0) == TRUE);
+    list = m68k_read32(&ctx, req + 36);
+    CHECK(m68k_read32(&ctx, req + 32) == LARGE_COUNT && live_span(list, LARGE_COUNT * 8));
+    lock = m68k_read32(&ctx, list);
+    last_name = m68k_read32(&ctx, list + (LARGE_COUNT - 1) * 8 + 4);
+    for (ULONG i = 0; i < LARGE_COUNT - 1; i++)
+        prefix &= arg_name_at(list, i, many_names[i]) && m68k_read32(&ctx, list + i * 8) == lock;
+    CHECK(prefix);
+    CHECK(arg_name_at(list, LARGE_COUNT - 1, truncated) &&
+          m68k_read32(&ctx, list + (LARGE_COUNT - 1) * 8) == lock);
+    CHECK(borrowed_lock(lock, (BPTR)(IPTR)native[0].args));
+    teardown_asl(&ctx);
+    CHECK(frees == 1 && args_drops == 1 && !free_lock_still_mapped && !ctx.asl_requesters &&
+          !ctx.num_shadows && allocations == releases && !invalid_calls && !invalid_frees &&
+          vectors == (unsigned)(ctx.handles != NULL));
+    CHECK(!live_span(list, 1) && !live_span(last_name, 1) && stale_lock(lock));
+}
+
+static void multiselect_allocation_failure(void)
+{
+    ULONG req, old_file, old_drawer, old_pattern, old_list, old_lock;
+    BPTR native_lock = (BPTR)(IPTR)&native[0].args[0];
+    BPTR replacement_lock = (BPTR)(IPTR)&native[0].args[1];
+    unsigned live_before;
+
+    /* Initial request OOM on a >64-entry WBArg block rolls back all staged
+       strings and never produces a truncated list. */
+    reset();
+    req = alloc_multiselect();
+    selected = LARGE_COUNT;
+    for (unsigned i = 0; i < LARGE_COUNT; i++)
+        snprintf(many_names[i], sizeof(many_names[i]), "file%03u", i);
+    fail_program_at = allocations + 3;
+    CHECK(call(42, 0, req, 0) == FALSE && ioerr == ERROR_NO_FREE_STORE);
+    CHECK(!m68k_read32(&ctx, req + 4) && !m68k_read32(&ctx, req + 8) &&
+          !m68k_read32(&ctx, req + 52) && !m68k_read32(&ctx, req + 32) &&
+          !m68k_read32(&ctx, req + 36) && !ctx.handles &&
+          allocations - releases == 1 && !invalid_frees);
+    fail_program_at = (unsigned)-1;
+
+    /* Establish live strings, fr_ArgList, and borrowed lock. */
+    action = 0;
+    selected = 3;
+    tag_at(TAGS, 0, ASLFR_UserData, 0x11223344);
+    tag_at(TAGS, 1, TAG_DONE, 0);
+    CHECK(call(60, 0, req, TAGS) == TRUE);
+    old_file = m68k_read32(&ctx, req + 4);
+    old_drawer = m68k_read32(&ctx, req + 8);
+    old_pattern = m68k_read32(&ctx, req + 52);
+    old_list = m68k_read32(&ctx, req + 36);
+    old_lock = m68k_read32(&ctx, old_list);
+    live_before = allocations - releases;
+    CHECK(live_before == 5 && borrowed_lock(old_lock, native_lock));
+
+    /* On a cancelled request whose string staging hits OOM, native did not
+       release the previous drawer lock, so fr_NumArgs, fr_ArgList, and the
+       borrowed lock stay intact along with strings and UserData. */
+    action = 2;
+    memcpy(memory + INPUT + 64, "cancel-oom", sizeof("cancel-oom"));
+    tag_at(TAGS, 0, ASLFR_InitialFile, INPUT + 64);
+    tag_at(TAGS, 1, ASLFR_UserData, 0xdeadbeef);
+    tag_at(TAGS, 2, TAG_DONE, 0);
+    fail_program_at = allocations;
+    CHECK(call(60, 0, req, TAGS) == FALSE && ioerr == ERROR_NO_FREE_STORE);
+    fail_program_at = (unsigned)-1;
+    CHECK(m68k_read32(&ctx, req + 4) == old_file &&
+          m68k_read32(&ctx, req + 8) == old_drawer &&
+          m68k_read32(&ctx, req + 52) == old_pattern);
+    CHECK(text_at(req + 4, "x") && text_at(req + 8, "SYS:N11") &&
+          text_at(req + 52, "#?"));
+    CHECK(m68k_read32(&ctx, req + 32) == 3 && m68k_read32(&ctx, req + 36) == old_list &&
+          arg_name_at(old_list, 0, "alpha") && arg_name_at(old_list, 2, "gamma") &&
+          borrowed_lock(old_lock, native_lock));
+    CHECK((WORD)m68k_read16(&ctx, req + 22) == -9 &&
+          m68k_read32(&ctx, req + 40) == 0x11223344 &&
+          allocations - releases == live_before && !invalid_frees);
+
+    /* Fail at every allocation step on an accepted reuse: string 0, string 1,
+       string 2, and WBArg block. Because native already freed the previous
+       drawer lock on OK, fr_NumArgs and fr_ArgList must be cleared and the old
+       borrowed lock retired, while the bridge's strings and UserData stay. */
+    for (unsigned step = 0; step < 4; step++)
+    {
+        if (step > 0)
+        {
+            action = 0;
+            selected = 3;
+            tag_at(TAGS, 0, ASLFR_UserData, 0x11223344);
+            tag_at(TAGS, 1, TAG_DONE, 0);
+            CHECK(call(60, 0, req, TAGS) == TRUE);
+            old_file = m68k_read32(&ctx, req + 4);
+            old_drawer = m68k_read32(&ctx, req + 8);
+            old_pattern = m68k_read32(&ctx, req + 52);
+            old_list = m68k_read32(&ctx, req + 36);
+            old_lock = m68k_read32(&ctx, old_list);
+            live_before = allocations - releases;
+            CHECK(live_before == 5 && borrowed_lock(old_lock, native_lock));
+        }
+        action = 4;
+        selected = 1;
+        tag_at(TAGS, 0, ASLFR_UserData, 0xdeadbeef);
+        tag_at(TAGS, 1, TAG_DONE, 0);
+        fail_program_at = allocations + step;
+        CHECK(call(60, 0, req, TAGS) == FALSE && ioerr == ERROR_NO_FREE_STORE);
+        fail_program_at = (unsigned)-1;
+        CHECK(m68k_read32(&ctx, req + 4) == old_file &&
+              m68k_read32(&ctx, req + 8) == old_drawer &&
+              m68k_read32(&ctx, req + 52) == old_pattern);
+        CHECK(text_at(req + 4, "x") && text_at(req + 8, "SYS:N11") &&
+              text_at(req + 52, "#?"));
+        CHECK(m68k_read32(&ctx, req + 32) == 0 && m68k_read32(&ctx, req + 36) == 0 &&
+              !live_span(old_list, 1) && stale_lock(old_lock));
+        CHECK((WORD)m68k_read16(&ctx, req + 22) == -9 &&
+              m68k_read32(&ctx, req + 40) == 0x11223344);
+        CHECK(allocations - releases == live_before - 1 && !invalid_frees);
+    }
+
+    /* Re-establish live args, then fail at the final step: handle table full
+       when borrowing the new lock on an accepted request. */
+    action = 0;
+    selected = 3;
+    tag_at(TAGS, 0, ASLFR_UserData, 0x11223344);
+    tag_at(TAGS, 1, TAG_DONE, 0);
+    CHECK(call(60, 0, req, TAGS) == TRUE);
+    old_file = m68k_read32(&ctx, req + 4);
+    old_drawer = m68k_read32(&ctx, req + 8);
+    old_pattern = m68k_read32(&ctx, req + 52);
+    old_list = m68k_read32(&ctx, req + 36);
+    old_lock = m68k_read32(&ctx, old_list);
+    live_before = allocations - releases;
+    CHECK(live_before == 5 && borrowed_lock(old_lock, native_lock));
+
+    action = 4;
+    selected = 1;
+    tag_at(TAGS, 0, ASLFR_UserData, 0xdeadbeef);
+    tag_at(TAGS, 1, TAG_DONE, 0);
+    fail_program_at = (unsigned)-1;
+    if (ctx.handles)
+    {
+        for (ULONG i = 0; i < M68KEMU_MAX_HANDLES; i++)
+            if (i >= ctx.num_handles || ctx.handles[i] == BNULL)
+                ctx.handles[i] = (BPTR)(IPTR)&native[5];
+        ctx.num_handles = M68KEMU_MAX_HANDLES;
+    }
+    CHECK(call(60, 0, req, TAGS) == FALSE && ioerr == ERROR_NO_FREE_STORE);
+    CHECK(m68k_read32(&ctx, req + 4) == old_file &&
+          m68k_read32(&ctx, req + 8) == old_drawer &&
+          m68k_read32(&ctx, req + 52) == old_pattern &&
+          m68k_read32(&ctx, req + 32) == 0 &&
+          m68k_read32(&ctx, req + 36) == 0 &&
+          !live_span(old_list, 1) && stale_lock(old_lock) &&
+          (WORD)m68k_read16(&ctx, req + 22) == -9 &&
+          m68k_read32(&ctx, req + 40) == 0x11223344 &&
+          allocations - releases == live_before - 1 && !invalid_frees);
+
+    /* Free the dummy slots and confirm a subsequent retry swaps cleanly. */
+    if (ctx.handles)
+        for (ULONG i = 0; i < M68KEMU_MAX_HANDLES; i++)
+            if (ctx.handles[i] == (BPTR)(IPTR)&native[5])
+                ctx.handles[i] = BNULL;
+    CHECK(call(60, 0, req, TAGS) == TRUE);
+    CHECK(text_at(req + 4, "four") && text_at(req + 8, "RAM:four") &&
+          text_at(req + 52, "#?.txt") && (WORD)m68k_read16(&ctx, req + 22) == 44 &&
+          m68k_read32(&ctx, req + 40) == 0xdeadbeef &&
+          m68k_read32(&ctx, req + 32) == 1 &&
+          arg_name_at(m68k_read32(&ctx, req + 36), 0, "single") &&
+          borrowed_lock(m68k_read32(&ctx, m68k_read32(&ctx, req + 36)), replacement_lock));
+
+    call(54, 0, req, 0);
+    CHECK(frees == 1 && !free_lock_still_mapped && allocations == releases && !invalid_frees);
+}
+
+static void multiselect_null_and_owned_locks(void)
+{
+    ULONG req, list, lock, owned;
+    BPTR owned_native = (BPTR)(IPTR)&native[6];
+    BOOL ok;
+
+    /* NULL wa_Name entry is projected as 0 without dereferencing NULL. */
+    reset();
+    req = alloc_multiselect();
+    selected = 3;
+    null_first_name = true;
+    CHECK(call(42, 0, req, 0) == TRUE);
+    list = m68k_read32(&ctx, req + 36);
+    lock = m68k_read32(&ctx, list);
+    CHECK(m68k_read32(&ctx, req + 32) == 3 && m68k_read32(&ctx, list + 4) == 0 &&
+          arg_name_at(list, 1, "beta") && arg_name_at(list, 2, "gamma") &&
+          borrowed_lock(lock, (BPTR)(IPTR)&native[0].args[0]));
+    call(54, 0, req, 0);
+    CHECK(frees == 1 && !free_lock_still_mapped && stale_lock(lock) &&
+          allocations == releases && !invalid_frees);
+
+    /* NULL wa_Lock leaves wa_Lock 0 without creating a handle. */
+    reset();
+    req = alloc_multiselect();
+    selected = 3;
+    null_lock = true;
+    CHECK(call(42, 0, req, 0) == TRUE);
+    list = m68k_read32(&ctx, req + 36);
+    CHECK(m68k_read32(&ctx, req + 32) == 3 && m68k_read32(&ctx, list) == 0 &&
+          arg_name_at(list, 0, "alpha") && !ctx.handles);
+    call(54, 0, req, 0);
+    CHECK(frees == 1 && allocations == releases && !invalid_frees);
+
+    /* Freeing a requester whose drawer lock matches a program-owned lock leaves
+       the owned lock handle and its hold count intact. */
+    reset();
+    owned = m68k_lock_out(&ctx, owned_native);
+    CHECK(owned >= M68KEMU_HANDLE_BASE &&
+          ctx.handle_lock[(owned - M68KEMU_HANDLE_BASE) / 4] == M68KEMU_LOCK_OWNED &&
+          ctx.handle_owned[(owned - M68KEMU_HANDLE_BASE) / 4] == 1);
+    req = alloc_multiselect();
+    forced_lock = owned_native;
+    selected = 1;
+    CHECK(call(42, 0, req, 0) == TRUE);
+    list = m68k_read32(&ctx, req + 36);
+    CHECK(m68k_read32(&ctx, list) == owned);
+    call(54, 0, req, 0);
+    CHECK(m68k_lock_in(&ctx, owned, &ok) == owned_native && ok &&
+          ctx.handle_lock[(owned - M68KEMU_HANDLE_BASE) / 4] == M68KEMU_LOCK_OWNED &&
+          ctx.handle_owned[(owned - M68KEMU_HANDLE_BASE) / 4] == 1);
+    CHECK(allocations == releases && !invalid_frees);
+}
+
 int main(void)
 {
     file_results();
@@ -866,6 +1416,13 @@ int main(void)
     font_and_mode();
     allocation_failure();
     string_failure();
+    multiselect_reuse();
+    multiselect_shared_lock(false);
+    multiselect_shared_lock(true);
+    multiselect_modes();
+    multiselect_large_and_teardown();
+    multiselect_allocation_failure();
+    multiselect_null_and_owned_locks();
     reset();
     printf("ASL requester: %u checks, %u failures\n", checks, failures);
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
