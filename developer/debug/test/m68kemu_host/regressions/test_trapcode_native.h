@@ -17,7 +17,8 @@ extern struct Task *m68kemu_host_task;
 
 void trapcode_set_dirty_heap(int dirty);
 int trapcode_task_row_has(unsigned off);
-void trapcode_initial_process_projection(struct M68KEmuContext *ctx, ULONG m68k_base);
+int trapcode_execbase_row_has(unsigned off);
+void trapcode_initial_execbase_projection(struct M68KEmuContext *ctx, ULONG m68k_base);
 IPTR trapcode_thunk_FindTask(struct M68KEmuContext *ctx, void *cpu);
 ULONG trapcode_shadow_register(struct M68KEmuContext *ctx, ULONG m68k_addr, void *native, UWORD type);
 ULONG trapcode_process_of(struct M68KEmuContext *ctx, struct Task *task);

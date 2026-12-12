@@ -82,6 +82,8 @@ def run(args, output):
     ]
     if re.search(r'^\s*#define\s+SHADOW_FONTNAME\b', shadow_src, re.M):
         consts.append(need_define(shadow_src, 'SHADOW_FONTNAME'))
+    consts.append(need_define(offsets_src, 'M68K_TC_TRAPCODE'))
+    consts.append(need_define(intern_src, 'M68KEMU_FAULT_STUB'))
 
     shadow_field_macros = extract_regex(
         layouts_src,

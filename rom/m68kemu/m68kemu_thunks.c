@@ -568,6 +568,7 @@ ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task)
         m68k_process_port(ctx, m68k, task);
     }
     shadow_sync(ctx, layout, m68k, task);
+    m68k_write32(ctx, m68k + M68K_TC_TRAPCODE, M68KEMU_FAULT_STUB);
     m68k_task_stack(ctx, m68k, task);
     m68k_process_streams(ctx, m68k, task);
     m68k_process_curdir(ctx, m68k, task);

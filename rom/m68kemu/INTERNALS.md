@@ -1496,7 +1496,7 @@ RastPort, ColorMap, BitMap), `m68k_drawinfo_extras()` (pens, font),
 ## Shadow Struct Layouts
 
 `m68kemu_shadow_layouts.h` is generated and holds 297 layouts
-(`SHADOW_GEN_LAYOUT_COUNT`) with 3,169 field mappings; on a 64-bit target 1,291
+(`SHADOW_GEN_LAYOUT_COUNT`) with 3,168 field mappings; on a 64-bit target 1,290
 are `SF_PTR`, 574 `SF_LONG`, 756 `SF_WORD` and 548 `SF_BYTE`. Only the m68k
 offsets are numbers. Each row is `SHADOW_FIELD(m68k offset, m68k size, Struct,
 member)`, and the compiler of the target fills in the native side: the offset by
@@ -1511,7 +1511,7 @@ them) thereby has the layout of the build. Format of the header comments: Name
 | Struct | m68k | Fields | Domain |
 |--------|------|--------|--------|
 | GfxBase | 552B | 102 | graphics |
-| ExecBase | 632B | 65 | exec |
+| ExecBase | 632B | 64 | exec |
 | Screen | 346B | 62 | intuition |
 | Process | 228B | 53 | exec |
 | Preferences | 232B | 48 | intuition |
@@ -1530,17 +1530,17 @@ The full list is the `shadow_gen_layouts[]` table at the end of
 
 ### Missing Structs
 
-`m68k_offsets.txt` describes 298 structs in 3,318 field lines. 3,169 of them name
-a native member and are mapped; the other 149 are not, among them the six of
+`m68k_offsets.txt` describes 298 structs in 3,318 field lines. 3,168 of them name
+a native member and are mapped. The other 150 include the six of
 **RegionRectangle**, the one struct without a layout.
 
-`tc_TrapData`, `tc_TrapCode` and `tc_UserData` of Task and Process are left
-without a member on purpose. Those fields belong to the task: the m68k
-ones are the program's (its trap data, 68k trap handler and user data), while
-the native ones belong to AROS and m68kemu. With no layout row, no sync of a
-Task overwrites them. `shadow_init_execbase()` clears them in the root Process
-(`M68K_TC_TRAPDATA`, `M68K_TC_TRAPCODE`, `M68K_TC_USERDATA`), whose block the
-heap does not clear.
+The program owns `tc_TrapData`, `tc_TrapCode` and `tc_UserData` in its Task and
+Process shadows, and `TaskTrapCode` in its ExecBase. These fields have no
+layout rows. `shadow_init_execbase()` sets `TaskTrapCode` and the root
+Process's `tc_TrapCode` to the fault stub and clears the root's
+`tc_TrapData` and `tc_UserData` explicitly. `m68k_process_of()` and
+`shadow_create()` set `tc_TrapCode` when they create a Task or Process
+shadow. The native fields belong to AROS and m68kemu.
 
 ## 68k Libraries and Relocations
 
@@ -1957,9 +1957,9 @@ native member is 8 bytes wide, so on a 32-bit target no field would be one;
 The checked-in file is not one run of the extractor. 41 of its lines were rows
 of the header before they were lines of the file, and 143 lines name no member
 because the header never carried them; the `tc_UserData`, `tc_TrapData` and
-`tc_TrapCode` lines of `Task` and `Process` name none on purpose (see Missing
-Structs). New lines are merged into it; a plain replacement would change which
-fields a program sees.
+`tc_TrapCode` lines of `Task` and `Process` and the `TaskTrapCode` line of
+`ExecBase` name none on purpose (see Missing Structs). New lines are merged
+into it; a plain replacement would change which fields a program sees.
 
 The three `DrawInfo` lines after `dri_Depth` (`dri_Resolution.X`,
 `dri_Resolution.Y`, `dri_Flags`) are merged lines of that kind. The extractor

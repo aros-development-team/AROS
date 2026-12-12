@@ -425,7 +425,7 @@ within the emulator.
 |------|-------------|
 | `m68kemu_shadow.h` | Field type enums (SF_BYTE/WORD/LONG/PTR), M68KFieldMap, M68KStructLayout |
 | `m68kemu_shadow.c` | Generic shadow engine: create/sync/destroy with recursive sub-layouts |
-| `m68kemu_shadow_layouts.h` | **Generated**: 297 struct layouts, 3,169 field mappings; native offsets by `offsetof()` |
+| `m68kemu_shadow_layouts.h` | **Generated**: 297 struct layouts, 3,168 field mappings; native offsets by `offsetof()` |
 
 ### Shadow Layout Toolchain
 

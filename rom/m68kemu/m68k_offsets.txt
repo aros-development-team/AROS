@@ -1081,7 +1081,7 @@ OFF|ExecBase|TDNestCnt|295|1|TDNestCnt|
 OFF|ExecBase|AttnFlags|296|2|AttnFlags|
 OFF|ExecBase|AttnResched|298|2|AttnResched|
 OFF|ExecBase|ResModules|300|4|ResModules|
-OFF|ExecBase|TaskTrapCode|304|4|TaskTrapCode|
+OFF|ExecBase|TaskTrapCode|304|4|
 OFF|ExecBase|TaskExceptCode|308|4|TaskExceptCode|
 OFF|ExecBase|TaskExitCode|312|4|TaskExitCode|
 OFF|ExecBase|TaskSigAlloc|316|4|TaskSigAlloc|

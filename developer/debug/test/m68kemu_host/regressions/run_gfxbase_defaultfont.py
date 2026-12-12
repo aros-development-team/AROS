@@ -58,6 +58,8 @@ def prepare(root, output):
         r'M68K_(?:GB_DEFAULTFONT|GB_CHIPREVBITS0|JT_SLOT_SIZE|OP_ALINE|OP_NOP|'
         r'LIB_VERSION|LIB_REVISION)|SHADOW_(?:GLYPHS|FONTNAME))(?=[ (\t])[^\n]*',
         '\n'.join((intern_t, offsets_t, shadow_t)), re.M)
+    constants.append(re.search(r'(?m)^[ \t]*#define M68KEMU_FAULT_STUB\b.*$', intern_t)[0].strip())
+    constants.append(re.search(r'(?m)^#define M68K_TC_TRAPCODE\b.*$', offsets_t)[0])
     if not any('M68K_GB_DEFAULTFONT' in c for c in constants):
         constants.append('#define M68K_GB_DEFAULTFONT 154')
     constants.append('#define HAS_DESTROY_CLEANUP_CALL %d' % (1 if has_destroy_call else 0))

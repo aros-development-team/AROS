@@ -30,7 +30,7 @@ extern ULONG shadow_register(struct M68KEmuContext *ctx, ULONG m68k_addr, void *
 extern void *shadow_lookup(struct M68KEmuContext *ctx, ULONG m68k_addr);
 extern void  shadow_remove(struct M68KEmuContext *ctx, ULONG m68k_addr);
 
-/* ── Generated layout tables (297 structs, 3169 fields) ── */
+/* ── Generated layout tables (297 structs, 3168 fields) ── */
 /*
  * An SMP exec keeps the running task, the quantum and the nest counts per
  * CPU. ExecBase has placeholders of the same size and position there.
@@ -687,6 +687,8 @@ ULONG shadow_create(struct M68KEmuContext *ctx,
             M68KEmu_HeapFree(ctx, m, layout->m68k_size);
             return 0;
         }
+        if (!strcmp(layout->name, "Task") || !strcmp(layout->name, "Process"))
+            m68k_write32(ctx, m + M68K_TC_TRAPCODE, M68KEMU_FAULT_STUB);
     }
     {
         /* a library base keeps its m68k node: it is linked into the
@@ -1345,6 +1347,11 @@ ULONG shadow_init_execbase(struct M68KEmuContext *ctx, ULONG m68k_base, void *na
     ctx->mem[m68k_base + 530] = 50;
     ctx->mem[m68k_base + 531] = 50;
 
+    /* TaskTrapCode (304) has no layout row because the native field holds
+       AROS's host handler; point 68k code at the fault stub so handlers
+       that chain to the default land there instead of address 0. */
+    m68k_write32(ctx, m68k_base + M68K_EXECBASE_TASKTRAPCODE, M68KEMU_FAULT_STUB);
+
     /* Override ThisTask — create a Process shadow in containment space.
        The synced value is a truncated native pointer, unusable by m68k code. */
     {
@@ -1363,10 +1370,12 @@ ULONG shadow_init_execbase(struct M68KEmuContext *ctx, ULONG m68k_base, void *na
         {
             shadow_sync(ctx, tl, m68k_proc, task);
             /* tc_TrapData, tc_TrapCode and tc_UserData are the program's own
-               and no layout row writes them: they start with 0, in a block
-               the heap does not clear */
+               and no layout row writes them: clear TrapData and UserData in a
+               block the heap does not clear, and set tc_TrapCode to the fault
+               stub so chaining to the default stops cleanly instead of jumping
+               to address 0 */
             m68k_write32(ctx, m68k_proc + M68K_TC_TRAPDATA, 0);
-            m68k_write32(ctx, m68k_proc + M68K_TC_TRAPCODE, 0);
+            m68k_write32(ctx, m68k_proc + M68K_TC_TRAPCODE, M68KEMU_FAULT_STUB);
             m68k_write32(ctx, m68k_proc + M68K_TC_USERDATA, 0);
             m68k_task_stack(ctx, m68k_proc, task);
             /* Set pr_CLI if running from CLI — build a real m68k CLI struct */

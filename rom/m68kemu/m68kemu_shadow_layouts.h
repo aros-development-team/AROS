@@ -1492,7 +1492,7 @@ static const struct M68KFieldMap shadow_fields_ExAllData[] = {
     {    0,    0, SF_END  , 0, 0, NULL }
 };
 
-/* ExecBase: m68k=632B, 65 fields */
+/* ExecBase: m68k=632B, 64 fields */
 static const struct M68KFieldMap shadow_fields_ExecBase[] = {
     SHADOW_FIELD(   0, 4, ExecBase, LibNode.lib_Node.ln_Succ),
     SHADOW_FIELD(   4, 4, ExecBase, LibNode.lib_Node.ln_Pred),
@@ -1533,7 +1533,6 @@ static const struct M68KFieldMap shadow_fields_ExecBase[] = {
     SHADOW_FIELD( 296, 2, ExecBase, AttnFlags),
     SHADOW_FIELD( 298, 2, ExecBase, AttnResched),
     SHADOW_FIELD( 300, 4, ExecBase, ResModules),
-    SHADOW_FIELD( 304, 4, ExecBase, TaskTrapCode),
     SHADOW_FIELD( 308, 4, ExecBase, TaskExceptCode),
     SHADOW_FIELD( 312, 4, ExecBase, TaskExitCode),
     SHADOW_FIELD( 316, 4, ExecBase, TaskSigAlloc),

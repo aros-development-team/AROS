@@ -50,8 +50,18 @@ static ULONG trapcode_heap_alloc(struct M68KEmuContext *ctx, ULONG size, ULONG f
     return addr;
 }
 
+static const struct { unsigned off, size; } task_rows[] = {
+#include "task-rows.inc"
+};
+
+static const struct { unsigned off, size; } execbase_rows[] = {
+#include "execbase-rows.inc"
+};
+
+static const struct M68KFieldMap execbase_fields_tag[1] = { { 0, 0, SF_END, 0, 0, NULL } };
 static struct M68KStructLayout task_layout_storage = { "Task", 92, 258, NULL };
 static struct M68KStructLayout port_layout_storage = { "MsgPort", 34, 193, NULL };
+static struct M68KStructLayout execbase_layout_storage = { "ExecBase", 632, 110, execbase_fields_tag };
 
 const struct M68KStructLayout *shadow_find_layout(const char *name)
 {
@@ -61,12 +71,10 @@ const struct M68KStructLayout *shadow_find_layout(const char *name)
         return &task_layout_storage;
     if (!strcmp(name, "MsgPort"))
         return &port_layout_storage;
+    if (!strcmp(name, "ExecBase"))
+        return &execbase_layout_storage;
     return NULL;
 }
-
-static const struct { unsigned off, size; } task_rows[] = {
-#include "task-rows.inc"
-};
 
 int trapcode_task_row_has(unsigned off)
 {
@@ -74,6 +82,26 @@ int trapcode_task_row_has(unsigned off)
         if (task_rows[i].off == off)
             return 1;
     return 0;
+}
+
+int trapcode_execbase_row_has(unsigned off)
+{
+    for (unsigned i = 0; i < sizeof(execbase_rows) / sizeof(execbase_rows[0]); i++)
+        if (execbase_rows[i].off == off)
+            return 1;
+    return 0;
+}
+
+static void sync_fields(struct M68KEmuContext *ctx,
+                        const struct M68KFieldMap *fields,
+                        ULONG m68k_base, void *native)
+{
+    (void)native;
+    if (fields == execbase_fields_tag)
+    {
+        for (unsigned i = 0; i < sizeof(execbase_rows) / sizeof(execbase_rows[0]); i++)
+            memset(ctx->mem + m68k_base + execbase_rows[i].off, 0, execbase_rows[i].size);
+    }
 }
 
 void shadow_sync(struct M68KEmuContext *ctx,
@@ -145,9 +173,11 @@ void m68k_chipset_wake_waiters(struct M68KEmuContext *ctx)
 #include "initial.inc"
 #undef M68KEmu_HeapAlloc
 
-void trapcode_initial_process_projection(struct M68KEmuContext *ctx, ULONG m68k_base)
+static int native_execbase_dummy;
+
+void trapcode_initial_execbase_projection(struct M68KEmuContext *ctx, ULONG m68k_base)
 {
-    initial_process_projection(ctx, m68k_base);
+    initial_execbase_projection(ctx, m68k_base, &native_execbase_dummy);
 }
 
 IPTR trapcode_thunk_FindTask(struct M68KEmuContext *ctx, void *cpu)

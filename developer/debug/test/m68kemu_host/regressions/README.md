@@ -2843,13 +2843,15 @@ The ordinary target is part of `test`. It uses Python 3, a C11/C++20 compiler
 and Moira from `rom/m68kemu/Moira` (or `--moira-root`). `TRAPCODE_ARGS` passes
 runner options such as `--source-root PATH` or `--build-dir PATH`.
 
-The runner extracts the actual `shadow_fields_Task` rows from
-`m68kemu_shadow_layouts.h`, the root Process projection block from
-`m68kemu_shadow.c`, `m68k_process_of()` / `thunk_exec_FindTask()` from
-`m68kemu_thunks.c`, and `m68k_ts_find()` / `m68k_ts()` / `m68k_ts_main()` from
-`m68kemu_tasks.c`, then compiles them with real Moira, `m68kemu_memory.c` and
-`m68kemu_moira.cpp`.
+The runner extracts the actual `shadow_fields_Task` and `shadow_fields_ExecBase`
+rows from `m68kemu_shadow_layouts.h`, the ExecBase and root Process projection
+block from `m68kemu_shadow.c`, `m68k_process_of()` / `thunk_exec_FindTask()`
+from `m68kemu_thunks.c`, and `m68k_ts_find()` / `m68k_ts()` / `m68k_ts_main()`
+from `m68kemu_tasks.c`, then compiles them with real Moira, `m68kemu_memory.c`
+and `m68kemu_moira.cpp`.
 
-The checks cover `tc_TrapCode` and `tc_TrapData`: they start with 0 on a dirty
-heap, survive the refreshes `FindTask()`/`m68k_process_of()` make, are apart
-for a parent and a child, and never touch the native `struct Task`.
+The checks cover: `tc_TrapCode` starting at `M68KEMU_FAULT_STUB` in the root
+Process, in new child/other Task shadows, and in `ExecBase->TaskTrapCode`
+(which has no ExecBase layout row), plus `tc_TrapCode` and `tc_TrapData`
+preservation across `FindTask()`/`m68k_process_of()` refreshes on a dirty heap
+without touching the native `struct Task`.

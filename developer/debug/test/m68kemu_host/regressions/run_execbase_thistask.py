@@ -29,8 +29,9 @@ def prepare(source, output):
     nodes = (source / 'compiler/include/exec/nodes.h').read_text(encoding='latin1')
     intern = header.read_text()
     constants = []
-    for name, code in (('NT_PROCESS', nodes), ('M68KEMU_MAX_TASKS', intern), ('M68KEMU_MAX_SHADOWS', intern)):
-        match = re.search(rf'^[ \t]*#define[ \t]+{name}[ \t]+\d+\b', code, re.M)
+    for name, code in (('NT_PROCESS', nodes), ('M68KEMU_MAX_TASKS', intern), ('M68KEMU_MAX_SHADOWS', intern),
+                       ('M68KEMU_FAULT_STUB', intern)):
+        match = re.search(rf'^[ \t]*#define[ \t]+{name}[ \t]+(?:0x[0-9a-fA-F]+|\d+)\b', code, re.M)
         if not match:
             raise ValueError(f'No numeric definition found for {name}')
         constants.append(match[0].lstrip())

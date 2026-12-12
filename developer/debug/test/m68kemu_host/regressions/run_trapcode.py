@@ -65,6 +65,16 @@ def prepare(bridge, output):
     assert rows and len(rows) + 1 == len(table[1].splitlines()), "unexpected Task layout row"
     (output / "task-rows.inc").write_text("".join(f"    {{{off}, {size}}},\n" for off, size in rows))
 
+    eb_table = re.search(
+        r"static const struct M68KFieldMap shadow_fields_ExecBase\[\] = \{\n(.*?)\n\};",
+        layouts,
+        re.S,
+    )
+    assert eb_table, "m68kemu_shadow_layouts.h: ExecBase table not found"
+    eb_rows = re.findall(r"^    SHADOW_FIELD\(\s*(\d+), ([124]), ExecBase, [\w.]+\),$", eb_table[1], re.M)
+    assert eb_rows and len(eb_rows) + 1 == len(eb_table[1].splitlines()), "unexpected ExecBase layout row"
+    (output / "execbase-rows.inc").write_text("".join(f"    {{{off}, {size}}},\n" for off, size in eb_rows))
+
     tasks_path = bridge / "m68kemu_tasks.c"
     task_fns = ("m68k_ts_find", "m68k_ts", "m68k_ts_main")
     tasks_inc = "".join(extract_function(tasks_path, name) for name in task_fns)
@@ -73,12 +83,12 @@ def prepare(bridge, output):
     shadow_path = bridge / "m68kemu_shadow.c"
     (output / "task-stack.inc").write_text(extract_function(shadow_path, "m68k_task_stack"))
     shadow_text = shadow_path.read_text()
-    start = shadow_text.index("    /* Override ThisTask")
-    end = shadow_text.index("    /* Library node fields */", start)
+    eb_start = shadow_text.index("    const struct M68KStructLayout *layout = shadow_find_layout(\"ExecBase\");")
+    end = shadow_text.index("    /* Library node fields */", eb_start)
     (output / "initial.inc").write_text(
-        "static void initial_process_projection(struct M68KEmuContext *ctx, ULONG m68k_base)\n{\n"
-        + shadow_text[start:end]
-        + "}\n"
+        "static ULONG initial_execbase_projection(struct M68KEmuContext *ctx, ULONG m68k_base, void *native_sysbase)\n{\n"
+        + shadow_text[eb_start:end]
+        + "    return m68k_base;\n}\n"
     )
 
     thunks_path = bridge / "m68kemu_thunks.c"

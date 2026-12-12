@@ -71,6 +71,7 @@ def prepare(source, output):
              'M68K_PR_CLI', 'M68K_CLI_DEFAULTSTACK', 'M68K_CLI_MODULE',
              'M68K_CLI_COMMANDNAME', 'M68K_PR_WINDOWPTR', 'M68K_PR_ARGUMENTS',
              'M68K_PR_MSGPORT', 'M68K_TC_USERDATA', 'M68K_EXECBASE_THISTASK',
+             'M68KEMU_FAULT_STUB',
              'NT_MSGPORT', 'NT_MESSAGE', 'NT_PROCESS', 'PA_SIGNAL', 'PA_IGNORE',
              'MP_LIST', 'MP_SIGBIT', 'NOTIFY_CLASS', 'NOTIFY_CODE', 'IDCMP_MENUVERIFY')
     constants = []

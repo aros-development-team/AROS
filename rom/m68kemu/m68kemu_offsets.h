@@ -92,6 +92,7 @@
 #define M68K_EXECBASE_TDNESTCNT     295
 #define M68K_EXECBASE_ATTNFLAGS     296
 #define M68K_EXECBASE_ATTNRESCHED   298
+#define M68K_EXECBASE_TASKTRAPCODE  304
 
 /* ExecBase embedded list offsets (m68k) */
 #define M68K_EXECBASE_MEMLIST       322

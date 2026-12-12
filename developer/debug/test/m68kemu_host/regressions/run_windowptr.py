@@ -40,6 +40,10 @@ def prepare(source, output):
                                path.read_text(encoding='latin1'), re.M):
             constants.append(line.split('/*', 1)[0].strip())
 
+    fault_stub = re.search(r'(?m)^[ \t]*#define[ \t]+M68KEMU_FAULT_STUB[ \t]+[^\n]+',
+                           header.read_text(encoding='latin1'))[0]
+    constants.append(fault_stub.split('/*', 1)[0].strip())
+
     layouts = (emu / 'm68kemu_shadow_layouts.h').read_text()
     for name in ('Task', 'MsgPort', 'Window'):
         layout = re.search(rf'\{{\s*"{name}",\s*\d+,\s*(\d+),', layouts)

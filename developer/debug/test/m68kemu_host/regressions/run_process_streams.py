@@ -70,7 +70,7 @@ def prepare(source, output):
     # unchanged; only ASCII macro lines enter the fixture.
     text = '\n'.join(f.read_text(encoding='latin1')
                      for f in (header, offsets, *native))
-    names = ('M68KEMU_MAX_SHADOWS',
+    names = ('M68KEMU_MAX_SHADOWS', 'M68KEMU_FAULT_STUB',
              'M68KEMU_MAX_HANDLES', 'M68KEMU_HANDLE_BASE', 'M68KEMU_MAX_LVO',
              'M68K_SIZEOF_PROCESS', 'M68K_SIZEOF_CLI', 'M68K_PR_CLI',
              'M68K_CLI_DEFAULTSTACK', 'M68K_CLI_MODULE', 'M68K_CLI_COMMANDNAME',

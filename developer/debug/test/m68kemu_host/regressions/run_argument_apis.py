@@ -13,6 +13,8 @@ import shlex
 import subprocess  # nosec B404 - this developer test runs a selected compiler
 import tempfile
 
+from run_process_streams import task_trap_constants
+
 
 def extract_function(path, name):
     source = path.read_text()
@@ -57,7 +59,7 @@ def prepare(source, output):
                       native.read_text(encoding='latin1'),
                       nodes.read_text(encoding='latin1')))
     constants = []
-    for name in ('M68KEMU_MAX_SHADOWS', 'M68K_EXECBASE_THISTASK', 'M68K_PR_ARGUMENTS',
+    for name in ('M68KEMU_MAX_SHADOWS', 'M68KEMU_FAULT_STUB', 'M68K_EXECBASE_THISTASK', 'M68K_PR_ARGUMENTS',
                  'M68K_PR_MSGPORT', 'M68K_PR_CLI', 'M68K_SIZEOF_PROCESS', 'M68K_SIZEOF_CLI',
                  'M68K_CLI_DEFAULTSTACK', 'M68K_CLI_MODULE', 'M68K_CLI_COMMANDNAME',
                  'NT_PROCESS', 'ERROR_BAD_NUMBER'):
@@ -65,6 +67,7 @@ def prepare(source, output):
                            r'\s+([^\n]+)', text, re.M)
         assert len(found) == 1, (name, found)
         constants.append('#define ' + name + ' ' + found[0])
+    constants.extend(task_trap_constants(offsets.read_text(), ('M68K_TC_TRAPCODE',)))
     table = manual.read_text().split(
         'const struct M68KThunkEntry m68kemu_thunks_dos[] = {', 1)[1].split('};', 1)[0]
     selected = {lvo: re.findall(r'\{\s*' + str(lvo) + r',\s*(\w+)\s*\}', table)

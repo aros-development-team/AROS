@@ -1,9 +1,9 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    Verify that the program's tc_TrapCode and tc_TrapData are its own: they
-    start with 0, survive the refreshes FindTask() makes, are apart for each
-    task, and never reach the native struct Task.
+    Verify that tc_TrapCode and ExecBase->TaskTrapCode start at the fault stub
+    and tc_TrapData starts at 0. Task trap fields survive FindTask refreshes
+    and stay local to the task's 68k shadow.
 */
 #include "m68kemu_intern.h"
 #include "m68kemu_offsets.h"
@@ -126,7 +126,8 @@ struct TestEnv
         ctx->libs[0].num_thunks = 1;
         m68k_write16(ctx, EXEC_BASE - 294, 0xA000);
 
-        trapcode_initial_process_projection(ctx, EXEC_BASE);
+        /* Project ExecBase (including TaskTrapCode) and the root Process. */
+        trapcode_initial_execbase_projection(ctx, EXEC_BASE);
     }
 
     ~TestEnv()
@@ -144,21 +145,30 @@ static void test_shadow_preservation()
 
     check(!trapcode_task_row_has(M68K_TC_TRAPDATA), "Task layout has no row for tc_TrapData");
     check(!trapcode_task_row_has(M68K_TC_TRAPCODE), "Task layout has no row for tc_TrapCode");
+    check(!trapcode_execbase_row_has(M68K_EXECBASE_TASKTRAPCODE),
+          "ExecBase layout has no row for TaskTrapCode");
 
     TestEnv env;
     if (!env.ctx)
         return;
     struct M68KEmuContext *ctx = env.ctx;
 
-    /* Re-run root Process projection on a dirty (0xA5) heap block. */
+    /* Re-run ExecBase + root Process projection on dirty (0xA5) memory. */
     ctx->m68k_proc = 0;
     ctx->num_shadows = 0;
+    std::memset(ctx->mem + EXEC_BASE, 0xA5, M68K_SIZEOF_EXECBASE);
     trapcode_set_dirty_heap(1);
-    trapcode_initial_process_projection(ctx, EXEC_BASE);
+    trapcode_initial_execbase_projection(ctx, EXEC_BASE);
     ULONG root = ctx->m68k_proc;
     check(root != 0, "root Process projected on dirty heap");
-    check(m68k_read32(ctx, root + M68K_TC_TRAPCODE) == 0, "fresh root tc_TrapCode starts at 0 on dirty heap");
+    check(m68k_read32(ctx, root + M68K_TC_TRAPCODE) == M68KEMU_FAULT_STUB,
+          "fresh root tc_TrapCode starts at M68KEMU_FAULT_STUB on dirty heap");
     check(m68k_read32(ctx, root + M68K_TC_TRAPDATA) == 0, "fresh root tc_TrapData starts at 0 on dirty heap");
+    check(m68k_read32(ctx, EXEC_BASE + M68K_EXECBASE_TASKTRAPCODE) == M68KEMU_FAULT_STUB,
+          "ExecBase->TaskTrapCode starts at M68KEMU_FAULT_STUB");
+    check(trapcode_process_of(ctx, &g_parent_proc.pr_Task) == root &&
+          m68k_read32(ctx, root + M68K_TC_TRAPCODE) == M68KEMU_FAULT_STUB,
+          "default root tc_TrapCode survives m68k_process_of refresh");
 
     /* Guest writes tc_TrapCode and tc_TrapData; FindTask() refresh must preserve both. */
     m68k_write32(ctx, root + M68K_TC_TRAPCODE, HANDLER_ADDR);
@@ -174,10 +184,14 @@ static void test_shadow_preservation()
     check(g_parent_proc.pr_Task.tc_TrapData == reinterpret_cast<APTR>(static_cast<uintptr_t>(0xDEAD2222u)),
           "native parent tc_TrapData is never overwritten by program write");
 
-    /* Fresh child shadow starts at 0 and preserves its own values independently. */
+    /* Fresh child shadow starts at the fault stub and keeps its own values. */
     ULONG child = trapcode_process_of(ctx, &g_child_proc.pr_Task);
     check(child != 0 && child != root, "child gets distinct program shadow");
-    check(m68k_read32(ctx, child + M68K_TC_TRAPCODE) == 0, "fresh child tc_TrapCode starts at 0");
+    check(m68k_read32(ctx, child + M68K_TC_TRAPCODE) == M68KEMU_FAULT_STUB,
+          "fresh child tc_TrapCode starts at M68KEMU_FAULT_STUB");
+    check(trapcode_process_of(ctx, &g_child_proc.pr_Task) == child &&
+          m68k_read32(ctx, child + M68K_TC_TRAPCODE) == M68KEMU_FAULT_STUB,
+          "default child tc_TrapCode survives m68k_process_of refresh");
     check(m68k_read32(ctx, child + M68K_TC_TRAPDATA) == 0, "fresh child tc_TrapData starts at 0");
     m68k_write32(ctx, child + M68K_TC_TRAPCODE, CHILD_HANDLER);
     m68k_write32(ctx, child + M68K_TC_TRAPDATA, 0x00BEEF02u);
