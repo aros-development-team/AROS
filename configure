@@ -5355,15 +5355,24 @@ if test "$IS_SUN_COMPILER" -ne "0"; then
     HOST_TOOLCHAIN_FAMILY=sun
 fi
 IS_LLVM_COMPILER=`echo $HOST_COMPILER_VERSION | grep -i -c -E 'LLVM|clang'`
-# $CC may carry extra options (newer autoconf appends e.g. -std=gnu23), so
-# only look at the compiler command itself when deriving the tool names.
-CC_BASE_CMD=`echo "$CC_BASE" | sed -e 's| .*||'`
+# $CC may carry extra options (newer autoconf appends e.g. -std=gnu23) and
+# may name the compiler with its directory, so derive the tool names from
+# the compiler's program name alone.
+if test -z "$HOST_CC_NAME"; then
+    for aros_cc_word in $CC_BASE; do
+        case "$aros_cc_word" in
+            -*) continue ;;
+        esac
+        HOST_CC_NAME=`basename "$aros_cc_word"`
+        break
+    done
+fi
 if test "$IS_LLVM_COMPILER" -ne "0"; then
-    if test "$CC_BASE_CMD" != "gcc"; then
+    if test "$HOST_CC_NAME" != "gcc"; then
         HOST_TOOLCHAIN_CC=clang
         HOST_TOOLCHAIN_CXX=clang++
         HOST_TOOLCHAIN_PREFIX=llvm-
-        HOST_TOOLCHAIN_SUFFIX="`echo $CC_BASE_CMD | sed -e \"s|clang||g\"`"
+                        HOST_TOOLCHAIN_SUFFIX=`expr "X$HOST_CC_NAME" : 'X.*clang\(.*\)'`
         HOST_TOOLCHAIN_FAMILY=llvm
     else
         IS_GNU_COMPILER=1
