@@ -158,16 +158,16 @@ IRC, all D and A registers, and the complete guest SR. The base
 `get_reg`, `set_reg` and `run` SR model still applies to those operations.
 
 On the LC040 fallback, Moira calls the Line-F delegate after selecting
-the instruction and before entering the guest exception. Success
-completes one instruction and writes the even continuation `next_pc`
-and the committed D/A values. The host applies those values to the active
+the instruction and before entering the guest exception. A step that
+completes the instruction writes the even continuation `next_pc` and the
+committed D/A values. The host applies those values to the active
 register bank. Nothing unwinds: on AROS nothing registers the
 library's unwind tables, so a C++ exception would end the task. The
 delegate returns, Moira enters its Line-F exception with vector 11
 pointed at the host's RTE for that entry, and the driver takes the entry
-back after the instruction: it pops the frame and restores the stack
-bytes, the guest's vector, SR (only when it changed) and the pending
-trace. It then refills prefetch and polls IPL on the second word.
+back by popping the frame and restoring the stack bytes, the program's
+vector, SR (only when it changed) and the pending trace. For an ordinary
+successful step it then refills prefetch and polls IPL on the second word.
 `ERR_UNSUPPORTED` lets Moira finish its original Line-F exception,
 including delivery through the active guest vector. Other errors
 terminate the run. The operation checks the record size, domain busy
@@ -629,9 +629,8 @@ present and imports an all-zero register bank and controls.
   `STOP_UNSUPPORTED` and `STOP_PC_OUTSIDE` are handled the same way: the
   interpreter does what it does without an engine, which for an odd PC is
   to execute from it, not to raise vector 3. So
-  `Supervisor()`, ordinary RTE, exceptions with a guest handler, MOVEC, CINV,
-  CPUSH, MOVE16 and the vertical blank and CIA interrupts are the
-  interpreter's code, unchanged.
+  `Supervisor()`, ordinary RTE, MOVEC, CINV, CPUSH, MOVE16 and the
+  vertical blank and CIA interrupts are the interpreter's code, unchanged.
 - With the FPU profile, `STOP_EXCEPTION` for a coprocessor 1 opcode is not
   given to the interpreter: the engine may have committed part of the
   instruction, and Line-F would replay it and reach the guest as vector
@@ -644,6 +643,16 @@ present and imports an all-zero register bank and controls.
   into the table. An odd handler address stops the program as a fault.
   The host builds no frame for vectors 49 to 54 (section 6): such an exit
   stops the program as a fault.
+- In a domain made with the 1.2 delivery (section 2), an exception the
+  step reports (vectors 49 to 54, format 3 or 0) is entered from the
+  interpreter's Line-F, after the host has taken the Line-F entry back,
+  as the 68040 does: SR to supervisor without trace, the frame on the
+  supervisor stack, and the PC from the vector through the existing
+  `vectorSlot()` lookup. A vector of 0 becomes the host's fault stub and
+  an odd handler address stops the program as a fault. A format 0
+  report counts no executed instruction. A pending trace at the trapping
+  instruction is lost. A step report with a vector outside 49 to 54, a
+  format other than 0 or 3, or an odd stacked PC stops the program.
 - The interpreter treats the RTE of a format 3 frame as a format error.
   Inside the Line-F fallback of a domain made with the 1.2 delivery the
   host takes that entry back and returns as the 68040 does: SR and PC

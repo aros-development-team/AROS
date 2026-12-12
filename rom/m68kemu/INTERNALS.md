@@ -308,16 +308,20 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
 - **What the engine does not execute is the interpreter's**: an A-line opcode
   (a library call, through `willExecute` with its frame and RTE), an instruction
   the engine declines, one that raises an exception, a fetch outside memory. So
-  `Supervisor()`, ordinary RTE, exception handlers of the program, MOVEC,
-  the 68040 cache instructions and the interrupts are the code of this
-  chapter, unchanged.
+  `Supervisor()`, ordinary RTE, MOVEC, the 68040 cache instructions and
+  the interrupts are the code of this chapter, unchanged.
   The exception: with the FPU profile, a taken `FTRAPcc` (vector 7, format
   2 frame) or BSUN (vector 48, format 0 frame) that the engine reports is
   entered by `engFPUException()` without running the instruction again;
   vectors 49 to 54 from an FPU instruction stop the program.
 - **The Line-F step** (`engFallback()`): when the interpreter's Line-F
-  entry reaches the host, the engine's `fpu_step` runs the instruction and
-  the host takes the entry back.
+  entry reaches the host, the engine's `fpu_step` can complete the
+  instruction or report an enabled arithmetic exception. The host then
+  takes the Line-F entry back.
+  A step that reports one of vectors 49 to 54 is delivered by
+  `engDeliverFPU()` after that, through the existing handler lookup.
+  For format 0 nothing ran, so
+  `runGuestInstructions()` counts no instruction.
   The interpreter's RTE takes a format 3 frame as a format error; inside
   this fallback, in a domain made with the 1.2 delivery
   (`ctx->eng_caps`), `engRTEFormat3()` notices it, the entry is taken back
@@ -1770,7 +1774,7 @@ production sources directly.
 | t_exec_memory_access | test_moira_exec.cpp | `MOVE.L` store/load round trip |
 | (integration) | test_hello_thunks.cpp | A-line trap → `OpenLibrary` and `PutStr` thunks → return |
 | t_decline_*, t_moveq_*, t_no_cpu_*, t_run_fails | test_engine.cpp | the engine slice with two small test engines: a program ends as without an engine, values and flags of an engine come back, no engine CPU with `auto` and with `jit`, a `run()` that fails |
-| t_fpu_rte_format3 | test_engine.cpp | RTE from a format 3 frame, vector restoration and protected vector slots |
+| t_fpu_rte_format3, t_fpu_step_exception* | test_engine.cpp | format 3 RTE and vector restoration, and format 0 and 3 arithmetic FPU exceptions from a Line-F step including VBR 0 |
 | engine profile | regressions/run_engine_profile.py, test_engine_profile.c | base and 68040 FPU profile negotiation and the capabilities kept by the host |
 | library loading bounds | regressions/run_library_loading_bounds.py, test_library_loading_bounds.cpp | the 68k disk library loader and its image helpers extracted from the sources, on well-formed libraries and malformed images (sizes, init tables, function tables, a Resident outside its hunk); a refused attempt gives back every block it took and no other; 27 cases |
 | hunk file loader | regressions/run_hunk_file_loader.py, test_hunk_file_loader.cpp | `M68KEmu_LoadHunksFromMemory()` and `rd32()` extracted from the sources, on well-formed and malformed hunk files; 33 cases |

@@ -55,11 +55,12 @@ class AROSMoira : public Moira
        exception as usual and engFallback() takes that entry back. An RTE
        of a format 3 frame, which the core takes as a format error, is
        taken back the same way and completed by the host. */
-    enum class LineFStep { NONE, COMPLETED, FAILED, RTE_FORMAT3 };
+    enum class LineFStep { NONE, COMPLETED, FAILED, EXCEPTION, RTE_FORMAT3 };
     struct
     {
         LineFStep outcome;
         u32 next_pc, pc0, vector_at, vector, frame_at, rte_sp;
+        u32 fp_vector, fp_format, fp_pc, fp_ea;   /* EXCEPTION: what the step took */
         u16 sr, ird, irc;
         int exception;
         bool trace_exc, frame_kept;
@@ -274,6 +275,42 @@ public:
             (ctx->eng_caps & M68KENG_CAP_FPU_EXC);
     }
 
+    /* An arithmetic exception as the interface reports it: vectors 49 to
+       54 with a format 0 frame (held from an earlier instruction) or a
+       format 3 frame (a move out), at an even PC */
+    bool engFPUArithmetic(ULONG vector, ULONG format, ULONG pc) const
+    {
+        return engFPUExc() && vector >= 49 && vector <= 54 && (format == 0 || format == 3) && !(pc & 1);
+    }
+
+    /* Enter the program's handler with supervisor SR and trace cleared.
+       The existing exception hook and handler lookup use vectorSlot().
+       The frame's extra long word is the instruction address for format 2
+       or the effective address for format 3. */
+    void engDeliverFPU(u16 sr, ULONG vector, ULONG format, ULONG stacked_pc, ULONG extra, ULONG fault_pc,
+                       u16 opcode, M68kException kind)
+    {
+        u32 size = format ? 12 : 8;
+
+        setPC0(fault_pc);
+        willExecute(kind, static_cast<u16>(vector));
+        if ((sr & 0xE000) != 0x2000)
+            setSR(static_cast<u16>((sr & ~0xC000) | 0x2000));
+        flags &= ~State::TRACE_EXC;
+        u32 sp = getA(7) - size;
+        write16(sp, sr);
+        write16(sp + 2, static_cast<u16>(stacked_pc >> 16));
+        write16(sp + 4, static_cast<u16>(stacked_pc));
+        write16(sp + 6, static_cast<u16>(format << 12 | vector * 4));
+        if (format)
+        {
+            write16(sp + 8, static_cast<u16>(extra >> 16));
+            write16(sp + 10, static_cast<u16>(extra));
+        }
+        setA(7, sp);
+        engEnterHandler(vector, fault_pc, opcode);
+    }
+
     /* Mark an engine call (ops->run or ops->fpu_step) active on this task.
        A host MMIO write inside it may release the GIL to wait for audio I/O;
        while active, other tasks stay off the engine and wait on eng_waiters
@@ -426,7 +463,9 @@ public:
 
     /* The engine's step of the FPU instruction Moira selected: NONE when
        it declines (Moira takes the Line-F exception), FAILED after
-       engFault() (the instruction is not run), COMPLETED with next_pc. */
+       engFault() (the instruction is not run), COMPLETED with next_pc,
+       EXCEPTION for an arithmetic exception the step took (format 3: the
+       instruction completed and its registers are kept). */
     LineFStep engStepLineF(u16 opcode)
     {
         if (eng_cb_pending ? !engEnsureCallbackFPU(true) : !engAttachFPU())
@@ -453,6 +492,25 @@ public:
         engLeave();
         if (result == M68KENG_ERR_UNSUPPORTED)
             return LineFStep::NONE;
+        if (result == M68KENG_OK && step.vector)
+        {
+            if (!engFPUArithmetic(step.vector, step.format, step.stacked_pc))
+            {
+                engFault("took an FPU exception the host does not deliver", getPC0(), opcode, "");
+                return LineFStep::FAILED;
+            }
+            linef.fp_vector = step.vector;
+            linef.fp_format = step.format;
+            linef.fp_pc = step.stacked_pc;
+            linef.fp_ea = step.ea;
+            if (step.format == 3)
+                for (int i = 0; i < 8; i++)
+                {
+                    setD(i, step.d[i]);
+                    setA(i, step.a[i]);
+                }
+            return LineFStep::EXCEPTION;
+        }
         if (result != M68KENG_OK || (step.next_pc & 1))
         {
             engFault("failed to retire the FPU instruction", getPC0(), opcode, "");
@@ -525,14 +583,16 @@ public:
        entered the Line-F exception: SR to supervisor without trace, a
        format 0 frame of 8 bytes, a jump to M68KEMU_RTE_ADDR with its
        prefetch. Take all of it back, then continue at the step's next PC
-       or, for a failed step, stay at the instruction. */
-    void engFallback()
+       or, for a failed step, stay at the instruction. False when no
+       instruction ran: a step that took an exception held from an earlier
+       instruction (format 0) delivers it before its own instruction. */
+    bool engFallback()
     {
         linef.in_fallback = true;
         execute();
         linef.in_fallback = false;
         if (linef.outcome == LineFStep::NONE)
-            return;
+            return true;
         LineFStep outcome = linef.outcome;
         linef.outcome = LineFStep::NONE;
 
@@ -555,12 +615,18 @@ public:
             setPC(linef.pc0);
             setIRD(linef.ird);
             setIRC(linef.irc);
-            return;
+            return true;
         }
         if (outcome == LineFStep::RTE_FORMAT3)
         {
             engReturnFormat3();
-            return;
+            return true;
+        }
+        if (outcome == LineFStep::EXCEPTION)
+        {
+            engDeliverFPU(linef.sr, linef.fp_vector, linef.fp_format, linef.fp_pc, linef.fp_ea, linef.pc0,
+                          linef.ird, static_cast<M68kException>(linef.fp_vector));
+            return linef.fp_format != 0;
         }
 
         /* LC040 full prefetch. Poll between the two reads, before the
@@ -578,6 +644,7 @@ public:
             if (debugger.softstopMatches(getPC0())) didReachSoftstop(getPC0());
             if (debugger.breakpointMatches(getPC0())) didReachBreakpoint(getPC0());
         }
+        return true;
     }
 
     /* An RTE whose frame is format 3, the 68040's floating-point
@@ -1168,8 +1235,13 @@ public:
         ULONG retired;
         if (ctx->eng_run && engSlice(irq_pending, retired))
             return retired;
-        engFallback();
-        return 1;
+        if (engFallback())
+            return 1;
+        /* a Line-F step that only took a held FPU exception ran nothing,
+           as the engine's run counts nothing for it either */
+        if (ctx->eng_run)
+            ctx->eng_interp--;
+        return 0;
     }
 
     /*
