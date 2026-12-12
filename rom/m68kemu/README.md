@@ -354,6 +354,9 @@ within the emulator.
 - `RawDoFmt` only handles %s, %d, and %ld; other specifiers get basic fallback
 - `CreatePool` returns fake handle; pool semantics not preserved
 - `Forbid`/`Permit`/semaphores are no-ops (single-threaded assumption)
+- A commodities broker stays registered when its program ends. Object deletion
+  can leave stale handles, a deleted parent can leave its children linked to
+  freed storage, and a live object can still name a deleted port.
 
 ### Device I/O
 

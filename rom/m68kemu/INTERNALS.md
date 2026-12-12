@@ -661,6 +661,9 @@ still lands safely without signalling the old task; unpinned retired twins stay
 on `ctx->retired_twins` until `M68KEmu_DestroyContext()` frees those no longer
 named by an open `IORequest`, while twins adopted by untracked native holders
 (`Window->UserPort`, commodities objects, `WBStartup`, `SendPkt`) stay pinned.
+For a broker or sender, the bridge pins a twin only when native creation
+succeeds. A failed call leaves any existing pin in place.
+A sender with a NULL destination needs no native port.
 An open device request picks up the new twin the next time it is submitted
 (see Device I/O Path). `ctx->num_port_twins` counts the twin entries, so
 `M68KEmu_HeapFree()` walks `shadow_map[]` for them only when there are some.
@@ -1118,8 +1121,19 @@ its changes go back to the native icon on `PutDiskObject`/`PutDefDiskObject`/
 
 **commodities.library** (`m68kemu_math.c`): `CreateCxObj` and `CxBroker`
 translate `NewBroker` and the per-type arguments (`CX_FILTER`, `CX_TYPEFILTER`,
-`CX_SEND` through a port twin, `CX_SIGNAL` to the program's task, `CX_TRANSLATE`
-as a NULL translation, `CX_DEBUG`); the rest is generated.
+`CX_SEND` with a translated port or NULL, `CX_SIGNAL` to the program's task,
+`CX_TRANSLATE` as a NULL translation, `CX_DEBUG`); the rest is generated.
+A NULL sender destination goes directly to native, which skips sending
+messages for that object.
+
+Both creation thunks reserve a shared handle slot before calling native, so
+that an object native has made always has a handle. If reservation fails,
+creation returns 0 and `CxBroker` reports `CBERR_SYSERR` through the optional
+error pointer. When native returns, the thunk releases the reserved slot. On
+native failure `CxBroker` passes back the native error. On success
+`m68k_native_out()` hands the object out, in the released slot or under the
+handle its address already has, and any destination twin is pinned. The
+program lock stays held from the reservation to the returned handle.
 
 **workbench.library** (`m68kemu_math.c`): `AddAppWindowA`, `AddAppIconA`,
 `AddAppMenuItemA`, `AddAppWindowDropZoneA` return a token, the `Remove*`
@@ -1834,6 +1848,11 @@ Messages the code prints mark the first group.
 
 Further limitations visible in the code:
 
+- A commodities broker stays registered when its program ends. The handle of
+  a deleted object stays in the table. Deleting a parent before its children
+  can leave them linked to freed storage, and deleting a port that a live
+  object still names leaves the object with a stale destination
+  (`m68kemu_math.c`).
 - `RawDoFmt` writes the formatted text (at most 1024 bytes) into the `PutChData`
   buffer and does not call the `PutChProc`.
 - `AVL_AddNode`, `AVL_RemNodeByAddress`, `AVL_FindNode` return 0;
