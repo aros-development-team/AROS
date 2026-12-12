@@ -1,7 +1,7 @@
 /*
     Copyright (c) 2026, The AROS Development Team. All rights reserved.
 
-    Desc: CacheClearU() for virt-riscv.
+    Desc: CacheClearU() for the machine-mode RISC-V platforms.
 
     Replaces arch/riscv-all/exec/cacheclearu.c; see cachecleare.c here
     for why a local fence.i is enough.

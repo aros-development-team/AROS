@@ -1,0 +1,45 @@
+
+include $(SRCDIR)/config/aros.cfg
+
+#
+# Machine-mode RISC-V kernel code shared by the platforms that run the
+# kernel in M-mode with no firmware below it: the 64-bit mtimecmp tick,
+# the UART hooks behind kernel debug output and KrnMayGetChar(), and the
+# boot self-tests. The platform provides krnUartPutC()/krnUartGetC() and
+# the names listed in kernel_mmode.h through its own kernel_intern.h.
+#
+# Keyed by its role (mmode-riscv), as ../../kernel (native-riscv): each
+# M-mode platform invokes it from its own kernel targets
+# (riscv-virt/kernel). Its include priority sorts it with native-riscv,
+# after the platform directory (10) and before riscv-all (5).
+#
+
+CFILES := \
+        kernel_debug \
+        maygetchar \
+        kernel_timer \
+        kernel_tests
+
+%set_archincludes mainmmake=kernel-kernel maindir=rom/kernel \
+  modname=kernel pri=4 arch=mmode-riscv \
+  includes="-I$(SRCDIR)/$(CURDIR)"
+
+%get_archincludes modname=kernel \
+    includeflag=TARGET_KERNEL_INCLUDES maindir=rom/kernel
+
+%get_archincludes modname=exec \
+    includeflag=TARGET_EXEC_INCLUDES maindir=rom/exec
+
+PRIV_KERNEL_INCLUDES = \
+    $(TARGET_KERNEL_INCLUDES) \
+	-I$(SRCDIR)/rom/kernel \
+	$(TARGET_EXEC_INCLUDES) \
+	-I$(SRCDIR)/rom/exec
+
+USER_INCLUDES := $(PRIV_KERNEL_INCLUDES) -I$(GENINCDIR) -I$(AROS_DEVELOPER)/include
+
+%build_archspecific \
+  mainmmake=kernel-kernel modname=kernel maindir=rom/kernel arch=mmode-riscv \
+  files="$(CFILES)" compiler=kernel
+
+%common
