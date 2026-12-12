@@ -190,6 +190,52 @@ char usage_str[] =
   "       arp -s hostname address [temp] [pub]\n"
   "       arp -f filename\n";
 
+/******************************************************************************
+
+    NAME
+
+        arp
+
+    SYNOPSIS
+
+        arp hostname
+        arp -a [netname | hostname]
+        arp -d hostname
+        arp -s hostname address [temp] [pub]
+        arp -f filename
+
+    LOCATION
+
+        C:
+
+    FUNCTION
+
+        Displays and manages entries in the Address Resolution Protocol
+        (ARP) table. With a host name alone, displays the corresponding
+        entry. Other forms list entries, delete an entry, add an entry,
+        or read entries from a file.
+
+    INPUTS
+
+        hostname    Host name or IPv4 address identifying an entry.
+        -a          List entries, optionally selecting a network or host.
+        -d          Delete the specified entry.
+        -s          Set the specified host's hardware address; temp selects
+                    a temporary entry and pub marks it as published.
+        address     Hardware address for an entry added with -s.
+        -f          Read and apply entries from filename.
+
+    RESULT
+
+        Incorrect syntax and failed operations report a nonzero status.
+        A successful lookup or completed update exits with zero.
+
+    NOTES
+
+        -s, -d and -f modify the system ARP table.
+
+******************************************************************************/
+
 int main(argc, argv)
 	int argc;
 	char **argv;
@@ -480,6 +526,8 @@ dump(char *host)
   }
 }
 
+/* Print an ARP entry, using numeric addresses after a transient
+ * name lookup failure. Return the numeric-output preference. */
 static int
 arpreq_print(struct arpreq *ar, int bynumber)
 {
@@ -519,6 +567,7 @@ arpreq_print(struct arpreq *ar, int bynumber)
   return bynumber;
 }
 
+/* Print len hardware-address bytes as colon-separated hexadecimal values. */
 static void
 sana_print(const u_char *cp, int len)
 {
@@ -534,6 +583,8 @@ sana_print(const u_char *cp, int len)
   }
 }
 
+/* Decode a colon-separated hardware address into n and lenp.
+   Return 0 on success or 1 for invalid input. */
 static int
 sana_aton(const char *str, u_char *n, u_char *lenp)
 {
@@ -572,6 +623,7 @@ sana_aton(const char *str, u_char *n, u_char *lenp)
   return 0;
 }
 
+/* Print the supported command forms and exit with status 1. */
 static void
 usage(void)
 {
