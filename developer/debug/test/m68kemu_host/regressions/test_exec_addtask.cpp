@@ -78,6 +78,12 @@ static unsigned entries, finals, drops, priority_calls, lock_depth;
 static ULONG signal_mask;
 static BOOL fail_alloc, fail_create, remove_self, fault_entry;
 
+struct MockHeapAlloc { ULONG addr, size; bool live; };
+static MockHeapAlloc mock_allocs[3];
+static unsigned mock_alloc_count;
+static bool poison_frees, free_saw_shadow_live, free_saw_ts_live;
+static constexpr UBYTE FREED = 0xDD;
+
 static void check(bool pass, const char *description)
 {
     checks++;
@@ -127,7 +133,47 @@ static ULONG M68KEmu_HeapAlloc(M68KEmuContext *, ULONG, ULONG)
     return 0x4000;
 }
 
-static void M68KEmu_HeapFree(M68KEmuContext *, ULONG, ULONG) { ++guest_frees; }
+static M68KTaskState *m68k_ts_find(M68KEmuContext *, Task *);
+
+static void M68KEmu_HeapFree(M68KEmuContext *context, ULONG addr, ULONG size)
+{
+    ++guest_frees;
+    if (addr == TASK)
+    {
+        if (shadow_lookup(context, TASK))
+            free_saw_shadow_live = true;
+        if (m68k_ts_find(context, &worker.pr_Task))
+            free_saw_ts_live = true;
+    }
+    if (poison_frees)
+        std::memset(context->mem + addr, FREED, size);
+}
+
+static void mock_heap_add(ULONG addr, ULONG size)
+{
+    assert(mock_alloc_count < sizeof(mock_allocs) / sizeof(mock_allocs[0]));
+    mock_allocs[mock_alloc_count++] = { addr, size, true };
+}
+
+static BOOL M68KEmu_HeapIsExact(const M68KEmuContext *, ULONG addr, ULONG size)
+{
+    for (unsigned i = 0; i < mock_alloc_count; ++i)
+        if (mock_allocs[i].live && mock_allocs[i].addr == addr && mock_allocs[i].size == size)
+            return TRUE;
+    return FALSE;
+}
+
+static BOOL M68KEmu_HeapFreeExact(M68KEmuContext *context, ULONG addr, ULONG size)
+{
+    for (unsigned i = 0; i < mock_alloc_count; ++i)
+        if (mock_allocs[i].live && mock_allocs[i].addr == addr && mock_allocs[i].size == size)
+        {
+            mock_allocs[i].live = false;
+            M68KEmu_HeapFree(context, addr, size);
+            return TRUE;
+        }
+    return FALSE;
+}
 
 static Task *FindTask(CONST_STRPTR query)
 {
@@ -401,6 +447,8 @@ static void reset()
     native_entry = nullptr;
     signal_task = nullptr;
     signal_mask = 0;
+    mock_alloc_count = 0;
+    poison_frees = free_saw_shadow_live = free_saw_ts_live = false;
 
     arena[TASK + M68K_TASK_TYPE] = NT_TASK;
     arena[TASK + M68K_TASK_PRI] = static_cast<UBYTE>(PRI);
@@ -504,7 +552,7 @@ static void run_case(ULONG final, BOOL remove, BOOL fault, BOOL parent_exits)
           "child departure balances the count, context hold and native allocation");
     check(!guest_allocs && !guest_frees && m68k_read32(&ctx, MEMENTRY) == MEMLIST &&
           m68k_read32(&ctx, MEMLIST + 16) == TASK && m68k_read32(&ctx, MEMLIST + 24) == LOWER,
-          "tc_MemEntry and the 68k allocations are retained at task exit");
+          "without exact heap records, tc_MemEntry allocations stay in place");
     check_task_bytes();
     if (!parent_exits)
     {
@@ -618,6 +666,84 @@ static void cleared_type_and_remote_remtask()
     native_entry = nullptr;
 }
 
+static bool freed_bytes_intact(ULONG addr, ULONG size)
+{
+    for (ULONG i = 0; i < size; ++i)
+        if (arena[addr + i] != FREED)
+            return false;
+    return true;
+}
+
+static void mementry_teardown_order_checks()
+{
+    /* Valid live CreateTask-style tc_MemEntry: Task, stack, and MemList must
+       all be freed ONLY after task state and shadow mapping are gone, and
+       peer Signal() to the freed (and reused) address must remain refused. */
+    reset();
+    AROSMoira cpu(&ctx);
+    mock_heap_add(MEMLIST, 32);
+    mock_heap_add(TASK, M68K_SIZEOF_TASK);
+    mock_heap_add(LOWER, UPPER - LOWER);
+    poison_frees = true;
+
+    IPTR result = addtask(cpu, TASK, ENTRY, 0);
+    check(result == TASK && native_entry, "mementry: AddTask succeeded for tracked CreateTask layout");
+    if (result != TASK || !native_entry)
+    {
+        m68k_gil_release(&ctx);
+        return;
+    }
+    setpri(cpu);
+    m68k_gil_release(&ctx);
+    current = &worker.pr_Task;
+    native_entry();
+    current = &parent.pr_Task;
+
+    check(guest_frees == 3 && !free_saw_shadow_live && !free_saw_ts_live &&
+          freed_bytes_intact(TASK, M68K_SIZEOF_TASK) &&
+          freed_bytes_intact(LOWER, UPPER - LOWER) &&
+          freed_bytes_intact(MEMLIST, 32),
+          "mementry: Task, stack, and MemList freed only after shadow and task state were dropped");
+    signal_task = nullptr;
+    send_signal(cpu);
+    check(!signal_task && setpri(cpu) == 0,
+          "mementry: peer Signal() and SetTaskPri() refuse freed Task address");
+    int reused_port = 0;
+    check(shadow_register(&ctx, TASK, &reused_port, port_layout.shadow_type) == TASK,
+          "mementry: non-Task shadow can reuse freed Task address");
+    signal_task = nullptr;
+    send_signal(cpu);
+    check(!signal_task && setpri(cpu) == 0,
+          "mementry: peer Signal() refuses MsgPort shadow reusing freed Task address");
+    shadow_remove(&ctx, TASK);
+    native_entry = nullptr;
+
+    /* Forged ml_NumEntries on a real heap MemList must free nothing. */
+    reset();
+    mock_heap_add(MEMLIST, 32);
+    mock_heap_add(TASK, M68K_SIZEOF_TASK);
+    mock_heap_add(LOWER, UPPER - LOWER);
+    arena[MEMLIST + 15] = 50;
+    poison_frees = true;
+    result = addtask(cpu, TASK, ENTRY, 0);
+    check(result == TASK && native_entry, "mementry: forged-count task started");
+    if (result != TASK || !native_entry)
+    {
+        m68k_gil_release(&ctx);
+        return;
+    }
+    setpri(cpu);
+    m68k_gil_release(&ctx);
+    current = &worker.pr_Task;
+    native_entry();
+    current = &parent.pr_Task;
+    check(guest_frees == 0 && M68KEmu_HeapIsExact(&ctx, TASK, M68K_SIZEOF_TASK) &&
+          M68KEmu_HeapIsExact(&ctx, LOWER, UPPER - LOWER) &&
+          M68KEmu_HeapIsExact(&ctx, MEMLIST, 32),
+          "mementry: forged ml_NumEntries frees zero blocks");
+    native_entry = nullptr;
+}
+
 int main()
 {
     run_case(0, FALSE, FALSE, FALSE);
@@ -626,6 +752,7 @@ int main()
     run_case(FINAL, FALSE, TRUE, FALSE);
     rejects();
     cleared_type_and_remote_remtask();
+    mementry_teardown_order_checks();
     std::printf("Exec AddTask: %u checks, %u failures\n", checks, failures);
     return failures != 0;
 }

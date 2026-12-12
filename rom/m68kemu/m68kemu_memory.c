@@ -125,6 +125,175 @@ static void m68k_library_table_done(struct M68KEmuContext *ctx)
     ctx->num_m68klibs = ctx->reserved_m68klibs = ctx->cap_m68klibs = 0;
 }
 
+static ULONG heap_alloc_hash(ULONG blk)
+{
+    blk ^= blk >> 16;
+    blk *= 0x45D9F3Bu;
+    blk ^= blk >> 16;
+    return blk;
+}
+
+static BOOL heap_alloc_rehash(struct M68KEmuContext *ctx, ULONG new_cap)
+{
+    struct M68KHeapAlloc *tab;
+    ULONG mask = new_cap - 1;
+
+    if (!new_cap || (new_cap & mask) || new_cap > (ULONG)-1 / sizeof(*tab))
+        return FALSE;
+    tab = (struct M68KHeapAlloc *)AllocVec(new_cap * sizeof(*tab), MEMF_ANY | MEMF_CLEAR);
+    if (!tab)
+        return FALSE;
+    if (ctx->heap_allocs)
+    {
+        for (ULONG i = 0; i < ctx->heap_alloc_cap; i++)
+        {
+            struct M68KHeapAlloc e = ctx->heap_allocs[i];
+            ULONG idx;
+
+            if (e.blk <= 1)
+                continue;
+            idx = heap_alloc_hash(e.blk) & mask;
+            while (tab[idx].blk)
+                idx = (idx + 1) & mask;
+            tab[idx] = e;
+        }
+        FreeVec(ctx->heap_allocs);
+    }
+    ctx->heap_allocs = tab;
+    ctx->heap_alloc_cap = new_cap;
+    ctx->heap_alloc_used = ctx->heap_alloc_live;
+    return TRUE;
+}
+
+static void m68k_heap_track_done(struct M68KEmuContext *ctx)
+{
+    FreeVec(ctx->heap_allocs);
+    ctx->heap_allocs = NULL;
+    ctx->heap_alloc_cap = ctx->heap_alloc_live = ctx->heap_alloc_used = 0;
+}
+
+void m68k_heap_track_add(struct M68KEmuContext *ctx, ULONG blk, ULONG addr, ULONG size)
+{
+    ULONG mask, idx, first_tomb;
+
+    if (blk <= 1 || !addr)
+        return;
+    /* Rehash at 70% used (live + tombstones), growing capacity only when live
+       entries exceed half the table so repeated alloc/free loops reclaim
+       tombstones in place without growing host memory. */
+    if (!ctx->heap_alloc_cap)
+    {
+        if (!heap_alloc_rehash(ctx, 256))
+            return;
+    }
+    else if ((ctx->heap_alloc_used + 1) * 10 >= ctx->heap_alloc_cap * 7)
+    {
+        ULONG next_cap = (ctx->heap_alloc_live * 2 >= ctx->heap_alloc_cap)
+                         ? ctx->heap_alloc_cap * 2 : ctx->heap_alloc_cap;
+        if (next_cap < ctx->heap_alloc_cap || !heap_alloc_rehash(ctx, next_cap))
+        {
+            if (ctx->heap_alloc_live >= ctx->heap_alloc_cap)
+                return;
+        }
+    }
+    mask = ctx->heap_alloc_cap - 1;
+    idx = heap_alloc_hash(blk) & mask;
+    first_tomb = ctx->heap_alloc_cap;
+    for (ULONG n = 0; n < ctx->heap_alloc_cap; n++)
+    {
+        struct M68KHeapAlloc *e = &ctx->heap_allocs[idx];
+        if (e->blk == 0)
+        {
+            if (first_tomb < ctx->heap_alloc_cap)
+                e = &ctx->heap_allocs[first_tomb];
+            else
+                ctx->heap_alloc_used++;
+            e->blk = blk;
+            e->addr = addr;
+            e->size = size;
+            ctx->heap_alloc_live++;
+            return;
+        }
+        if (e->blk == 1)
+        {
+            if (first_tomb == ctx->heap_alloc_cap)
+                first_tomb = idx;
+        }
+        else if (e->blk == blk)
+        {
+            e->addr = addr;
+            e->size = size;
+            return;
+        }
+        idx = (idx + 1) & mask;
+    }
+    if (first_tomb < ctx->heap_alloc_cap)
+    {
+        ctx->heap_allocs[first_tomb].blk = blk;
+        ctx->heap_allocs[first_tomb].addr = addr;
+        ctx->heap_allocs[first_tomb].size = size;
+        ctx->heap_alloc_live++;
+    }
+}
+
+void m68k_heap_track_del(struct M68KEmuContext *ctx, ULONG blk)
+{
+    ULONG mask, idx;
+
+    if (blk <= 1 || !ctx->heap_allocs || !ctx->heap_alloc_cap)
+        return;
+    mask = ctx->heap_alloc_cap - 1;
+    idx = heap_alloc_hash(blk) & mask;
+    for (ULONG n = 0; n < ctx->heap_alloc_cap; n++)
+    {
+        struct M68KHeapAlloc *e = &ctx->heap_allocs[idx];
+        if (e->blk == 0)
+            return;
+        if (e->blk == blk)
+        {
+            e->blk = 1;
+            e->addr = 0;
+            e->size = 0;
+            if (ctx->heap_alloc_live)
+                ctx->heap_alloc_live--;
+            return;
+        }
+        idx = (idx + 1) & mask;
+    }
+}
+
+BOOL M68KEmu_HeapIsExact(const struct M68KEmuContext *ctx, ULONG addr, ULONG size)
+{
+    ULONG blk, mask, idx;
+
+    if (!ctx || !ctx->heap_allocs || !ctx->heap_alloc_cap || !size ||
+        addr < ctx->heap_start + M68KEMU_HEAP_HDR || addr >= ctx->heap_end)
+        return FALSE;
+    blk = (addr - M68KEMU_HEAP_HDR) & ~(ULONG)MEM_BLOCKMASK;
+    if (blk <= 1)
+        return FALSE;
+    mask = ctx->heap_alloc_cap - 1;
+    idx = heap_alloc_hash(blk) & mask;
+    for (ULONG n = 0; n < ctx->heap_alloc_cap; n++)
+    {
+        const struct M68KHeapAlloc *e = &ctx->heap_allocs[idx];
+        if (e->blk == 0)
+            return FALSE;
+        if (e->blk == blk)
+            return e->addr == addr && e->size == size;
+        idx = (idx + 1) & mask;
+    }
+    return FALSE;
+}
+
+BOOL M68KEmu_HeapFreeExact(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
+{
+    if (!M68KEmu_HeapIsExact(ctx, addr, size))
+        return FALSE;
+    M68KEmu_HeapFree(ctx, addr, size);
+    return TRUE;
+}
+
 void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
 {
     if (!ctx) return;
@@ -201,6 +370,7 @@ void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
     m68k_gfxbase_cleanup(ctx);
     M68KEmu_SegListsDone(ctx);         /* the records of the copies the program still holds */
     m68k_library_table_done(ctx);
+    m68k_heap_track_done(ctx);
     /* an engine that kept its domain still points into the memory and the map */
     if (ctx->eng_kept)
         return;
@@ -311,6 +481,7 @@ ULONG M68KEmu_HeapAllocAbs(struct M68KEmuContext *ctx, ULONG size, ULONG addr)
         m68k_write32(ctx, blk, end - blk);
         r->avail -= end - blk;
         heap_publish(ctx, r);
+        m68k_heap_track_add(ctx, blk, addr, size);
         return addr;
     }
     return 0;
@@ -367,7 +538,7 @@ static ULONG heap_alloc_in(struct M68KEmuContext *ctx, struct M68KHeapRegion *r,
    requests prefer Fast RAM, as exec's MemList order does */
 ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *ctx, ULONG size, ULONG requirements)
 {
-    ULONG needed, a;
+    ULONG orig_size = size, needed, a;
 
     /* Round the guest size and add its header without wrapping ULONG. */
     if (size > (ULONG)-1 - M68KEMU_HEAP_HDR - MEM_BLOCKMASK)
@@ -378,10 +549,16 @@ ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *ctx, ULONG size, ULONG requiremen
 
     if (!(requirements & MEMF_CHIP) &&
         (a = heap_alloc_in(ctx, &ctx->rgn[RGN_FAST], size, needed, requirements)))
+    {
+        m68k_heap_track_add(ctx, a - M68KEMU_HEAP_HDR, a, orig_size);
         return a;
+    }
     if (!(requirements & MEMF_FAST) &&
         (a = heap_alloc_in(ctx, &ctx->rgn[RGN_CHIP], size, needed, requirements)))
+    {
+        m68k_heap_track_add(ctx, a - M68KEMU_HEAP_HDR, a, orig_size);
         return a;
+    }
     if (ctx->trace_calls)
         bug("[m68kemu] HeapAlloc(%lu, %08lx) failed: chip %lu free (largest %lu), fast %lu free (largest %lu)\n",
         (unsigned long)size, (unsigned long)requirements,
@@ -424,6 +601,7 @@ void M68KEmu_HeapFree(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
         }
         if (cur > blk) break;
     }
+    m68k_heap_track_del(ctx, blk);
     r->avail += blk_size;
     if (ctx->num_gobjs)
         M68KEmu_GuestObjectsFreed(ctx, blk, blk + blk_size);   /* objects 68k classes made in this block are gone */

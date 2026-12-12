@@ -1983,6 +1983,128 @@ struct M68KExecTask
     ULONG task, entry, final, sp;
 };
 
+struct M68KExecMemSpan
+{
+    ULONG addr;
+    ULONG len;
+};
+
+static BOOL exec_mementry_push(struct M68KExecMemSpan **spans, ULONG *nspans, ULONG *cap,
+                               struct M68KExecMemSpan *local_spans, ULONG max_spans,
+                               ULONG addr, ULONG len)
+{
+    if (*nspans >= max_spans)
+        return FALSE;
+    if (*nspans == *cap)
+    {
+        ULONG next_cap = *cap * 2;
+        struct M68KExecMemSpan *grown;
+
+        if (next_cap > max_spans)
+            next_cap = max_spans;
+        grown = (struct M68KExecMemSpan *)AllocVec(next_cap * sizeof(**spans), MEMF_ANY);
+        if (!grown)
+            return FALSE;
+        memcpy(grown, *spans, *nspans * sizeof(**spans));
+        if (*spans != local_spans)
+            FreeVec(*spans);
+        *spans = grown;
+        *cap = next_cap;
+    }
+    (*spans)[*nspans].addr = addr;
+    (*spans)[*nspans].len = len;
+    (*nspans)++;
+    return TRUE;
+}
+
+/* Free validated tc_MemEntry spans for an exiting AddTask runner.
+   Two-phase snapshot-then-free so the Task structure and stack (which
+   typically live in tc_MemEntry) are never read after being freed, and
+   host-verified exact heap lookup rejects forged counts, interior pointers,
+   and non-heap blocks. Any structural list corruption or cycle (caught by
+   the ln_Pred back-link check) aborts without freeing anything. On a
+   structurally valid Exec List, an individual MemList that fails count or
+   exact-allocation validation is skipped without discarding other valid
+   MemLists; once EXEC_MEMENTRY_MAX_SPANS is reached, collection stops and
+   the collected spans are still freed after the rest of the list validates. */
+static void exec_task_free_mementry(struct M68KEmuContext *ctx, ULONG task_addr)
+{
+    enum {
+        EXEC_MEMENTRY_MAX_LISTS = 64,
+        EXEC_MEMENTRY_MAX_ENTRIES = 256,
+        EXEC_MEMENTRY_MAX_SPANS = 512
+    };
+    struct M68KExecMemSpan local_spans[32];
+    struct M68KExecMemSpan *spans = local_spans;
+    ULONG cap = 32, nspans = 0, nlists = 0;
+    ULONG list, head, tail, tail_addr, tailpred, prev, ml;
+    BOOL valid_list = FALSE, span_capped = FALSE;
+
+    if (!m68k_in_mem(ctx, task_addr, M68K_SIZEOF_TASK))
+        return;
+    list = task_addr + M68K_TC_MEMENTRY;
+    head = m68k_read32(ctx, list + 0);
+    tail = m68k_read32(ctx, list + 4);
+    tailpred = m68k_read32(ctx, list + 8);
+    tail_addr = list + 4;
+    if (tail != 0 || !head || head == tail_addr)
+        return;
+    if (!tailpred || (tailpred & 1) || !m68k_in_mem(ctx, tailpred, 16))
+        return;
+
+    prev = list;
+    ml = head;
+    for (;;)
+    {
+        ULONG succ, n, ml_size;
+
+        if (ml == tail_addr)
+        {
+            valid_list = (prev == tailpred);
+            break;
+        }
+        if (nlists >= EXEC_MEMENTRY_MAX_LISTS || !ml || (ml & 1) ||
+            !m68k_in_mem(ctx, ml, 16))
+            break;
+        if (m68k_read32(ctx, ml + 4) != prev)
+            break;
+        nlists++;
+
+        succ = m68k_read32(ctx, ml + 0);
+        n = m68k_read16(ctx, ml + 14);
+        ml_size = 16u + n * 8u;
+        if (n <= EXEC_MEMENTRY_MAX_ENTRIES && m68k_in_mem(ctx, ml, ml_size) &&
+            M68KEmu_HeapIsExact(ctx, ml, ml_size))
+        {
+            for (ULONG i = 0; i < n && !span_capped; i++)
+            {
+                ULONG e = ml + 16u + i * 8u;
+                ULONG addr = m68k_read32(ctx, e);
+                ULONG len = m68k_read32(ctx, e + 4);
+
+                if (!addr || !len || !M68KEmu_HeapIsExact(ctx, addr, len))
+                    continue;
+                if (!exec_mementry_push(&spans, &nspans, &cap, local_spans,
+                                        EXEC_MEMENTRY_MAX_SPANS, addr, len))
+                    span_capped = TRUE;
+            }
+            if (!span_capped &&
+                !exec_mementry_push(&spans, &nspans, &cap, local_spans,
+                                    EXEC_MEMENTRY_MAX_SPANS, ml, ml_size))
+                span_capped = TRUE;
+        }
+
+        prev = ml;
+        ml = succ;
+    }
+
+    if (valid_list)
+        for (ULONG i = 0; i < nspans; i++)
+            M68KEmu_HeapFreeExact(ctx, spans[i].addr, spans[i].len);
+    if (spans != local_spans)
+        FreeVec(spans);
+}
+
 static LONG exec_task_entry(void)
 {
     struct Task *me = FindTask(NULL);
@@ -2000,9 +2122,10 @@ static LONG exec_task_entry(void)
     m68k_home_done(ctx, ts ? ts->home_borrowed : BNULL);
     m68k_ts_drop(ctx);
     if (run->task)
+    {
         shadow_remove(ctx, run->task);
-    /* The guest heap cannot prove ownership of blocks on tc_MemEntry.
-       Leave them allocated until the context is destroyed. */
+        exec_task_free_mementry(ctx, run->task);
+    }
     ctx->num_children--;
     me->tc_UserData = NULL;
     m68k_gil_release(ctx);

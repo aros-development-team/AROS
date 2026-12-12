@@ -32,6 +32,20 @@ def write_waitport(output, tasks, tasks_text, thunks):
     (output / "waitport.inc").write_text(code)
 
 
+def write_port_thunks(bridge, thunks, output):
+    devices = bridge / "m68kemu_devices.c"
+    devices_text = devices.read_text()
+    port_defs = "".join(
+        re.search(pat, devices_text, re.M)[0] + "\n"
+        for pat in (r"^#define SHADOW_PORT_TWIN [^\n]+", r"^enum \{ DEV_STD[^\n]+")
+    )
+    port_code = port_defs + extract_function(thunks, "shadow_register")
+    dev_port_funcs = ("m68k_port_twin", "io_port_task", "m68k_port_twins_freed",
+                      "port_twin_in_ioreqs", "m68k_port_twins_cleanup")
+    port_code += "".join(extract_function(devices, name) for name in dev_port_funcs)
+    (output / "ports.inc").write_text(port_code)
+
+
 def prepare(bridge, output):
     output.mkdir(parents=True, exist_ok=True)
     tasks = bridge / "m68kemu_tasks.c"
@@ -81,11 +95,20 @@ def prepare(bridge, output):
             "thunk_exec_Permit",
             "thunk_exec_Cause",
             "thunk_exec_RemTask_m",
+            "thunk_exec_AllocEntry_m",
         )
     )
     (output / "thunks.inc").write_text(thunk_code)
     (output / "exit.inc").write_text(extract_function(thunks, "thunk_dos_Exit_m"))
     write_waitport(output, tasks, tasks_text, thunks)
+
+
+    signal_code = "".join(
+        extract_function(thunks, name)
+        for name in ("m68k_native_task", "thunk_exec_Signal")
+    )
+    (output / "signal.inc").write_text(signal_code)
+    write_port_thunks(bridge, thunks, output)
 
 
 def run(args, output):

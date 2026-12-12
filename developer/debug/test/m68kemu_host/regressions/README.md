@@ -538,9 +538,10 @@ It checks signalling and priority changes from the parent, the supplied
 stack and entry registers, and the canary beyond the 92-byte Task. Cases
 cover normal return with or without finalPC, self-removal, the fault on
 `RemTask()` of another live AddTask task, parent exit, invalid inputs and
-start failures. The Task, stack and MemList allocations
-stay in the guest heap until context teardown. The fixture checks that the
-task state and registry entry are removed first. A surviving native port
+start failures. The fixture checks that validated `tc_MemEntry` allocations
+are freed after task state and the registry entry are dropped. A
+structurally broken list frees nothing. The engine fixture also covers
+stack and port reuse. A surviving native port
 can retain the signal Task of a task that ended. A surviving runner can
 still hold the main Task or Process port address after the main process
 ends, as a DOS child could on the base. Returning or removing oneself

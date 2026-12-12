@@ -56,6 +56,7 @@
 #define M68K_TC_SPREG               54
 #define M68K_TC_SPLOWER             58
 #define M68K_TC_SPUPPER             62
+#define M68K_TC_MEMENTRY            74
 /* The program owns these fields in its Task shadow. The native
    tc_TrapAlloc and tc_TrapAble share storage with the ETask pointer. */
 #define M68K_TC_TRAPALLOC           34

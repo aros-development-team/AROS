@@ -748,9 +748,16 @@ A 68k seglist copied for it is given back inside the call, before
 `AddTask()` starts a 68k `Task` in a native runner process (`exec_task_entry`)
 sharing the program lock, counted in `ctx->num_children` with a hold on the
 context. The 68k `Task` is registered as the runner's shadow
-(`exec_task` flag set) until the runner leaves. The runner then drops its
-CPU, task state and shadow mapping and releases its context hold. The
-supplied Task and stack stay allocated in program memory.
+(`exec_task` flag set) until the runner leaves. After
+dropping the CPU, task state and shadow mapping, the runner collects
+blocks from `tc_MemEntry` that match live program heap records by exact
+address and requested size. A structurally invalid list or a chain with
+more than 64 MemLists frees nothing. A MemList with more than 256 entries
+or without an exact allocation is skipped, as are individual entries
+without an exact record. At most 512 spans are collected. A growing
+snapshot can stop early if allocation fails. Direct frees through the
+published MemHeader can leave stale records. The record establishes
+allocation identity and size only.
 
 The main task can return while an AddTask runner keeps the context alive.
 When the main task's native process exits, its Task and Process port
@@ -2383,7 +2390,10 @@ Further limitations visible in the code:
   `NP_FreeSeglist` FALSE, or by `CreateProc`, stays in the program's memory
   until the arena is freed; the native seglist is not unloaded on that path.
 - `AddTask()` requires a stack in program RAM (`tc_SPLower`, `tc_SPUpper`
-  and `tc_SPReg`); a task without one is refused and logged.
+  and `tc_SPReg`); a task without one is refused and logged. When such a
+  task ends, only the `tc_MemEntry` blocks that match a heap record exactly
+  are freed (Processes of the Program); the others stay allocated until the
+  context ends.
 - The root stack must fit above the ROM area while leaving the terminal heap
   chunk. User, interrupt, callback and child stack policies are separate.
 - A program screen opens in the mode of an explicit `SA_DisplayID`, or in a

@@ -318,6 +318,10 @@ static void m68k_library_table_done(struct M68KEmuContext *ctx) { (void)ctx; }
 static inline void m68k_port_twins_freed(struct M68KEmuContext *ctx, ULONG s, ULONG e)
 { (void)ctx; (void)s; (void)e; }
 static inline void m68k_port_twins_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }
+static void m68k_heap_track_add(struct M68KEmuContext *ctx, ULONG blk, ULONG addr, ULONG size)
+{ (void)ctx; (void)blk; (void)addr; (void)size; }
+static void m68k_heap_track_del(struct M68KEmuContext *ctx, ULONG blk) { (void)ctx; (void)blk; }
+static void m68k_heap_track_done(struct M68KEmuContext *ctx) { (void)ctx; }
 
 #include "production.inc"
 

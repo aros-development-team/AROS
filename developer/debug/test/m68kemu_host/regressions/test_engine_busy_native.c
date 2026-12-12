@@ -5,6 +5,9 @@
     and Forbid/Disable/Enable/Permit/Cause thunk functions as C11.
 */
 #include <aros/debug.h>
+#include <devices/audio.h>
+#include <exec/memory.h>
+
 #include "m68kemu_intern.h"
 #include "m68kemu_offsets.h"
 #include "m68kemu_thunks.h"
@@ -44,6 +47,8 @@ static struct Message *WaitPort(struct MsgPort *port)
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "thunks.inc"
 #include "waitport.inc"
+static struct MsgPort *CreateMsgPort(void) { return NULL; }
+#include "ports.inc"
 #pragma GCC diagnostic pop
 
 IPTR engine_busy_thunk_Forbid(struct M68KEmuContext *ctx, void *cpu)
@@ -79,4 +84,9 @@ IPTR engine_busy_thunk_RemTask(struct M68KEmuContext *ctx, void *cpu)
 IPTR engine_busy_thunk_WaitPort(struct M68KEmuContext *ctx, void *cpu)
 {
     return thunk_exec_WaitPort(ctx, cpu);
+}
+
+IPTR engine_busy_thunk_AllocEntry(struct M68KEmuContext *ctx, void *cpu)
+{
+    return thunk_exec_AllocEntry_m(ctx, cpu);
 }

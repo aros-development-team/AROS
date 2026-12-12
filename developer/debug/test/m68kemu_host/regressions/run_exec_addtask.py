@@ -82,6 +82,19 @@ def write_exec_thunks(output, thunks, generated, implemented):
     write_dispatch_tables(output, thunk_parts, manual_rows, gen_rows)
 
 
+def write_task_runner(output, tasks, implemented):
+    if not implemented:
+        (output / 'task.inc').write_text('')
+        return
+    records = extract_struct(tasks, 'M68KExecTask')
+    records += extract_struct(tasks, 'M68KExecMemSpan')
+    names = ('m68k_forget_entry', 'm68k_process_forget',
+             'exec_mementry_push', 'exec_task_free_mementry',
+             'exec_task_entry', 'exec_task_ram', 'm68k_exec_AddTask')
+    body = ''.join(extract_function(tasks, name) for name in names)
+    (output / 'task.inc').write_text(records + body)
+
+
 def prepare(root, output):
     output.mkdir(parents=True)
     rom = root / 'rom/m68kemu'
@@ -125,13 +138,7 @@ def prepare(root, output):
     # source runnable so that the positive cases fail on their assertions.
     cpu = ('gil_poll_due', 'task_start', 'run_task', 'M68KEmu_RunExecTask') if implemented else ()
     functions('cpu.inc', (moira, (*cpu, 'M68KEmu_StopCpu')))
-    if implemented:
-        functions('task.inc', (tasks, ('m68k_forget_entry', 'm68k_process_forget',
-                                       'exec_task_entry', 'exec_task_ram', 'm68k_exec_AddTask')))
-        task_body = (output / 'task.inc').read_text()
-        (output / 'task.inc').write_text(extract_struct(tasks, 'M68KExecTask') + task_body)
-    else:
-        (output / 'task.inc').write_text('')
+    write_task_runner(output, tasks, implemented)
     write_exec_thunks(output, thunks, generated, implemented)
 
 

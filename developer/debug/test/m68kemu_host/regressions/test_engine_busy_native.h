@@ -28,6 +28,9 @@ IPTR engine_busy_thunk_Cause(struct M68KEmuContext *ctx, void *cpu);
 IPTR engine_busy_thunk_RemTask(struct M68KEmuContext *ctx, void *cpu);
 IPTR engine_busy_thunk_WaitPort(struct M68KEmuContext *ctx, void *cpu);
 
+IPTR engine_busy_thunk_AllocEntry(struct M68KEmuContext *ctx, void *cpu);
+void *shadow_lookup(struct M68KEmuContext *ctx, ULONG m68k_addr);
+
 #ifdef __cplusplus
 }
 #endif

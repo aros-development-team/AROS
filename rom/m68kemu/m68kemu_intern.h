@@ -53,6 +53,15 @@ struct M68KHeapRegion
     ULONG mh;                   /* its 68k MemHeader */
 };
 
+/* Live allocation record for the program heap, keyed by aligned chunk header address.
+   Kept on the host so tc_MemEntry cleanup never trusts program heap headers. */
+struct M68KHeapAlloc
+{
+    ULONG blk;                  /* aligned chunk header (0 = empty, 1 = tombstone) */
+    ULONG addr;                 /* exact 68k address returned to the caller */
+    ULONG size;                 /* exact size requested */
+};
+
 /* a free heap block is an Amiga MemChunk */
 #define FB_NEXT 0
 #define FB_SIZE 4
@@ -445,6 +454,11 @@ struct M68KEmuContext
     ULONG   stack_top;
     ULONG   stack_bottom;
 
+    struct M68KHeapAlloc *heap_allocs;
+    ULONG   heap_alloc_cap;
+    ULONG   heap_alloc_live;
+    ULONG   heap_alloc_used;    /* live + tombstones */
+
     struct M68KFakeLibBase libs[M68KEMU_MAX_LIBS];
     UWORD   num_libs;
     BOOL    setfunction_refused_said;
@@ -820,6 +834,10 @@ struct M68KEmuContext *M68KEmu_CreateContextWithStack(struct M68KEmuLibBase *bas
 void   M68KEmu_DestroyContext(struct M68KEmuContext *ctx);
 LONG   M68KEmu_Execute(struct M68KEmuContext *ctx);
 ULONG  M68KEmu_HeapAlloc(struct M68KEmuContext *ctx, ULONG size, ULONG requirements);
+void   m68k_heap_track_add(struct M68KEmuContext *ctx, ULONG blk, ULONG addr, ULONG size);
+void   m68k_heap_track_del(struct M68KEmuContext *ctx, ULONG blk);
+BOOL   M68KEmu_HeapIsExact(const struct M68KEmuContext *ctx, ULONG addr, ULONG size);
+BOOL   M68KEmu_HeapFreeExact(struct M68KEmuContext *ctx, ULONG addr, ULONG size);
 ULONG  m68k_socket_open(struct M68KEmuContext *ctx, const char *name);   /* m68kemu_socket.c */
 BOOL   m68k_socket_task_open(struct M68KEmuContext *ctx);
 void   m68k_socket_task_close(struct M68KEmuContext *ctx);

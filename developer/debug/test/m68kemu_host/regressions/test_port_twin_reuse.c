@@ -174,6 +174,18 @@ static void M68KEmu_GuestObjectsFreed(struct M68KEmuContext *ctx, ULONG start, U
     (void)start;
     (void)end;
 }
+static void m68k_heap_track_add(struct M68KEmuContext *ctx, ULONG blk, ULONG addr, ULONG size)
+{
+    (void)ctx;
+    (void)blk;
+    (void)addr;
+    (void)size;
+}
+static void m68k_heap_track_del(struct M68KEmuContext *ctx, ULONG blk)
+{
+    (void)ctx;
+    (void)blk;
+}
 
 static void NEWLIST(struct List *list)
 {

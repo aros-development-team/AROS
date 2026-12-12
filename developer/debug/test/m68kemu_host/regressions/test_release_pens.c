@@ -197,6 +197,7 @@ static LONG CloseWorkBench(void)
 #define m68k_asl_cleanup(fixture_context) ((void)(fixture_context))
 #define M68KEmu_SegListsDone(fixture_context) ((void)(fixture_context))
 #define m68k_library_table_done(fixture_context) ((void)(fixture_context))
+#define m68k_heap_track_done(fixture_context) ((void)(fixture_context))
 static void FreeMem(void *fixture_memory, size_t fixture_size)
 {
     CHECK(fixture_memory && fixture_size && !fixture_locked);

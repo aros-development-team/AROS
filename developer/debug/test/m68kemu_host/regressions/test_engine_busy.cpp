@@ -33,6 +33,7 @@
 
 #define M68KEMU_HOST_WITH_MOIRA
 #define M68KEMU_HOST_CUSTOM_IO
+#define M68KEMU_HOST_CUSTOM_PORT_TWINS
 #define M68KEMU_HOST_CUSTOM_PROCESS_OF
 #define M68KEMU_HOST_CUSTOM_TASK_STATE
 #define M68KEMU_HOST_CUSTOM_TS_DROP
@@ -237,6 +238,7 @@ extern "C" void m68k_context_release(struct M68KEmuContext *ctx)
 
 #include "wait.inc"
 #include "exec_task.inc"
+#include "signal.inc"
 
 static bool is_task_waiting(HostTask &ht, ULONG mask, unsigned min_count = 1)
 {
@@ -4107,6 +4109,625 @@ static void remote_remtask_fault_wakes_waitport(bool native_port)
     destroy_ctx_clean(ctx);
 }
 
+static void group12_mementry_cleanup()
+{
+    auto link_memlist = [](M68KEmuContext *ctx, ULONG task_addr, const std::vector<ULONG> &mls) {
+        ULONG list = task_addr + M68K_TC_MEMENTRY;
+        ULONG tail_addr = list + 4;
+        if (mls.empty())
+        {
+            m68k_write32(ctx, list + 0, tail_addr);
+            m68k_write32(ctx, list + 4, 0);
+            m68k_write32(ctx, list + 8, list);
+            return;
+        }
+        m68k_write32(ctx, list + 0, mls.front());
+        m68k_write32(ctx, list + 4, 0);
+        m68k_write32(ctx, list + 8, mls.back());
+        for (size_t i = 0; i < mls.size(); ++i)
+        {
+            ULONG prev = (i == 0) ? list : mls[i - 1];
+            ULONG succ = (i + 1 == mls.size()) ? tail_addr : mls[i + 1];
+            m68k_write32(ctx, mls[i] + 0, succ);
+            m68k_write32(ctx, mls[i] + 4, prev);
+        }
+    };
+
+    /* Case 12a: Classic CreateTask() layout (AllocEntry with Task + stack on
+       tc_MemEntry) created and ended in a 64-iteration loop across normal
+       return, finalPC, and self RemTask(NULL) keeps
+       the program's heap usage and host alloc table bounded. */
+    {
+        M68KEmuLibBase base = {};
+        TestDomain d;
+        g_audio_gate.reset();
+        reset_host_task(main_host_task);
+        auto *ctx = make_ctx(&base, &d);
+
+        static const M68KThunkEntry exec_thunks[] = {
+            {222, engine_busy_thunk_AllocEntry},
+            {288, engine_busy_thunk_RemTask},
+        };
+        ULONG execbase = M68KEmu_SetupLibBase(ctx, 0, "exec.library", 330, exec_thunks, 2, nullptr, 0);
+        assert(execbase != 0);
+        ctx->m68k_sysbase = execbase;
+
+        ULONG final_count = M68KEmu_HeapAlloc(ctx, 4, MEMF_CLEAR);
+        ULONG tmpl = M68KEmu_HeapAlloc(ctx, 32, MEMF_CLEAR);
+        ULONG code = M68KEmu_HeapAlloc(ctx, 0xA0, MEMF_CLEAR);
+        auto emit16 = [&](ULONG &p, UWORD w) { m68k_write16(ctx, p, w); p += 2; };
+        auto emit32 = [&](ULONG &p, ULONG v) { emit16(p, UWORD(v >> 16)); emit16(p, UWORD(v)); };
+
+        ULONG rts_pc = code;
+        {
+            ULONG p = rts_pc;
+            emit16(p, 0x4E75);                           /* RTS */
+        }
+        ULONG final_pc = code + 0x10;
+        {
+            ULONG p = final_pc;
+            emit16(p, 0x52B9); emit32(p, final_count);
+            emit16(p, 0x4E75);
+        }
+        ULONG self_rem_pc = code + 0x30;
+        {
+            ULONG p = self_rem_pc;
+            emit16(p, 0x93C9);                           /* SUBA.L A1,A1 (NULL) */
+            emit16(p, 0x2C7C); emit32(p, execbase);
+            emit16(p, 0x4EAE); emit16(p, 0xFEE0);        /* JSR -288(A6) [RemTask(NULL)] */
+            emit16(p, 0x4E75);
+        }
+        /* AllocEntry template: 2 entries -> Task (92 bytes) + stack (4096 bytes). */
+        m68k_write16(ctx, tmpl + 14, 2);
+        m68k_write32(ctx, tmpl + 16, MEMF_PUBLIC | MEMF_CLEAR);
+        m68k_write32(ctx, tmpl + 20, M68K_SIZEOF_TASK);
+        m68k_write32(ctx, tmpl + 24, MEMF_ANY);
+        m68k_write32(ctx, tmpl + 28, 4096);
+
+        ULONG avail_before = M68KEmu_HeapAvail(ctx, MEMF_ANY);
+        ULONG live_before = ctx->heap_alloc_live;
+        bool heap_stayed_level = true;
+        bool signal_refused_all = true;
+
+        AROSMoira helper_cpu(ctx);
+        for (unsigned iter = 0; iter < 64; ++iter)
+        {
+            helper_cpu.setA(0, tmpl);
+            ULONG ml = static_cast<ULONG>(engine_busy_thunk_AllocEntry(ctx, &helper_cpu));
+            assert(ml && !(ml & 0x80000000u));
+            ULONG guest_task = m68k_read32(ctx, ml + 16);
+            ULONG stack_lo = m68k_read32(ctx, ml + 24);
+            assert(guest_task && stack_lo);
+            link_memlist(ctx, guest_task, {ml});
+
+            const unsigned mode = iter & 3u;
+            const ULONG entry = mode < 2 ? rts_pc : self_rem_pc;
+            const ULONG fin = mode == 1 ? final_pc : 0;
+
+            m68k_gil_obtain(ctx);
+            ExecWorkerHarness w;
+            w.bind(ctx, guest_task, entry, fin, stack_lo + 4096);
+            m68k_gil_release(ctx);
+
+            WorkerThread tw([&] { w.execute(); });
+            tw.join();
+
+            if (M68KEmu_HeapAvail(ctx, MEMF_ANY) != avail_before ||
+                ctx->heap_alloc_live != live_before)
+                heap_stayed_level = false;
+
+            /* Peer signalling old freed Task address must be refused. */
+            helper_cpu.setA(1, guest_task);
+            helper_cpu.setD(0, 1u << 21);
+            thunk_exec_Signal(ctx, &helper_cpu);
+            {
+                std::lock_guard<std::mutex> lk(w.host_task.mu);
+                if (w.host_task.signals & (1u << 21))
+                    signal_refused_all = false;
+            }
+        }
+
+        check(heap_stayed_level && M68KEmu_HeapAvail(ctx, MEMF_ANY) == avail_before &&
+              ctx->heap_alloc_live == live_before && ctx->heap_alloc_cap == 256,
+              "12a: 64-iteration CreateTask loop keeps heap avail, live count, and alloc table flat");
+        check(m68k_read32(ctx, final_count) == 16 && signal_refused_all && !ctx->faulted,
+              "12a: finalPC ran only for normal-return finalPC mode and peer Signal to freed Task stayed refused");
+        destroy_ctx_clean(ctx);
+    }
+
+    /* Case 12b: Multi-MemList chain with Task inside ML1, duplicate block,
+       AllocAbs block, and mixed valid/invalid entries frees every exact live
+       block once while leaving unrelated/interior/wrong-size blocks intact. */
+    {
+        M68KEmuLibBase base = {};
+        TestDomain d;
+        reset_host_task(main_host_task);
+        auto *ctx = make_ctx(&base, &d);
+
+        ULONG code = M68KEmu_HeapAlloc(ctx, 0x20, MEMF_CLEAR);
+        m68k_write16(ctx, code, 0x4E75);
+        ULONG keep_buf = M68KEmu_HeapAlloc(ctx, 256, MEMF_CLEAR);
+        std::memset(ctx->mem + keep_buf, 0x5A, 256);
+        /* Forge a plausible 8-byte heap header inside keep_buf at +24. */
+        m68k_write32(ctx, keep_buf + 24, 0x00000048u);
+
+        ULONG avail_before = M68KEmu_HeapAvail(ctx, MEMF_ANY);
+        ULONG live_before = ctx->heap_alloc_live;
+
+        ULONG guest_task = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_TASK, MEMF_CLEAR);
+        ULONG stack_lo = M68KEmu_HeapAlloc(ctx, 4096, MEMF_CLEAR);
+        ULONG extra1 = M68KEmu_HeapAlloc(ctx, 128, MEMF_CLEAR);
+        ULONG probe_abs = M68KEmu_HeapAlloc(ctx, 64, MEMF_CLEAR);
+        M68KEmu_HeapFree(ctx, probe_abs, 64);
+        ULONG extra_abs = M68KEmu_HeapAllocAbs(ctx, 64, probe_abs);
+        assert(extra_abs == probe_abs);
+
+        /* ML1: 3 entries (Task, stack, extra1) -> 16 + 3*8 = 40 bytes. */
+        ULONG ml1 = M68KEmu_HeapAlloc(ctx, 40, MEMF_CLEAR);
+        m68k_write16(ctx, ml1 + 14, 3);
+        m68k_write32(ctx, ml1 + 16, guest_task); m68k_write32(ctx, ml1 + 20, M68K_SIZEOF_TASK);
+        m68k_write32(ctx, ml1 + 24, stack_lo);   m68k_write32(ctx, ml1 + 28, 4096);
+        m68k_write32(ctx, ml1 + 32, extra1);     m68k_write32(ctx, ml1 + 36, 128);
+
+        /* ML2: 6 entries (dup extra1, extra_abs, interior keep_buf+32, wrong-size
+           keep_buf 128, out-of-heap 0xDEAD0000, zero entry) -> 16 + 6*8 = 64 bytes. */
+        ULONG ml2 = M68KEmu_HeapAlloc(ctx, 64, MEMF_CLEAR);
+        m68k_write16(ctx, ml2 + 14, 6);
+        m68k_write32(ctx, ml2 + 16, extra1);        m68k_write32(ctx, ml2 + 20, 128);
+        m68k_write32(ctx, ml2 + 24, extra_abs);     m68k_write32(ctx, ml2 + 28, 64);
+        m68k_write32(ctx, ml2 + 32, keep_buf + 32); m68k_write32(ctx, ml2 + 36, 64);
+        m68k_write32(ctx, ml2 + 40, keep_buf);      m68k_write32(ctx, ml2 + 44, 128);
+        m68k_write32(ctx, ml2 + 48, 0xDEAD0000u);   m68k_write32(ctx, ml2 + 52, 64);
+        m68k_write32(ctx, ml2 + 56, 0);             m68k_write32(ctx, ml2 + 60, 0);
+
+        link_memlist(ctx, guest_task, {ml1, ml2});
+
+        m68k_gil_obtain(ctx);
+        ExecWorkerHarness w;
+        w.bind(ctx, guest_task, code, 0, stack_lo + 4096);
+        m68k_gil_release(ctx);
+        WorkerThread tw([&] { w.execute(); });
+        tw.join();
+
+        check(M68KEmu_HeapAvail(ctx, MEMF_ANY) == avail_before &&
+              ctx->heap_alloc_live == live_before &&
+              M68KEmu_HeapIsExact(ctx, keep_buf, 256) &&
+              ctx->mem[keep_buf] == 0x5A && ctx->mem[keep_buf + 255] == 0x5A &&
+              !ctx->faulted,
+              "12b: multi-MemList freed exact live blocks (incl. AllocAbs, dedup) and skipped interior/wrong-size/OOB entries");
+        destroy_ctx_clean(ctx);
+    }
+
+    /* Case 12c: Hostile / forged tc_MemEntry lists (bad lh_Tail, OOB head,
+       misaligned node, forged interior MemList with fake heap chunk header,
+       forged ml_NumEntries, self-loop, 2-node cycle, OOB succ, >64 chain)
+       must free zero bytes and never crash. */
+    {
+        M68KEmuLibBase base = {};
+        TestDomain d;
+        reset_host_task(main_host_task);
+        auto *ctx = make_ctx(&base, &d);
+
+        ULONG code = M68KEmu_HeapAlloc(ctx, 0x20, MEMF_CLEAR);
+        m68k_write16(ctx, code, 0x4E75);
+        ULONG guest_task = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_TASK, MEMF_CLEAR);
+        ULONG victim = M68KEmu_HeapAlloc(ctx, 256, MEMF_CLEAR);
+        ULONG buf = M68KEmu_HeapAlloc(ctx, 512, MEMF_CLEAR);
+        ULONG real_ml = M68KEmu_HeapAlloc(ctx, 32, MEMF_CLEAR);
+        ULONG real_ml2 = M68KEmu_HeapAlloc(ctx, 32, MEMF_CLEAR);
+        std::vector<ULONG> long_chain;
+        for (int i = 0; i < 70; ++i)
+        {
+            ULONG m = M68KEmu_HeapAlloc(ctx, 16, MEMF_CLEAR);
+            m68k_write16(ctx, m + 14, 0);
+            long_chain.push_back(m);
+        }
+
+        auto run_and_verify_unchanged =
+            [&, sp = M68KEmu_HeapAlloc(ctx, 4096, MEMF_CLEAR) + 4096](const char *label) {
+            ULONG avail0 = M68KEmu_HeapAvail(ctx, MEMF_ANY);
+            ULONG live0 = ctx->heap_alloc_live;
+            m68k_gil_obtain(ctx);
+            ExecWorkerHarness w;
+            w.bind(ctx, guest_task, code, 0, sp);
+            m68k_gil_release(ctx);
+            WorkerThread tw([&] { w.execute(); });
+            tw.join();
+            check(M68KEmu_HeapAvail(ctx, MEMF_ANY) == avail0 &&
+                  ctx->heap_alloc_live == live0 &&
+                  M68KEmu_HeapIsExact(ctx, victim, 256) &&
+                  M68KEmu_HeapIsExact(ctx, buf, 512) &&
+                  !ctx->faulted,
+                  label);
+        };
+
+        ULONG list = guest_task + M68K_TC_MEMENTRY;
+
+        /* 1. Non-zero lh_Tail */
+        link_memlist(ctx, guest_task, {real_ml});
+        m68k_write16(ctx, real_ml + 14, 2);
+        m68k_write32(ctx, real_ml + 16, victim); m68k_write32(ctx, real_ml + 20, 256);
+        m68k_write32(ctx, list + 4, 0x1234u);
+        run_and_verify_unchanged("12c: non-zero lh_Tail frees nothing");
+
+        /* 2. Out-of-bounds lh_Head */
+        m68k_write32(ctx, list + 0, 0xFFFFFFF0u);
+        m68k_write32(ctx, list + 4, 0);
+        m68k_write32(ctx, list + 8, real_ml);
+        run_and_verify_unchanged("12c: out-of-bounds lh_Head frees nothing and does not crash");
+
+        /* 3. Misaligned MemList pointer */
+        m68k_write32(ctx, list + 0, real_ml | 1u);
+        m68k_write32(ctx, list + 4, 0);
+        m68k_write32(ctx, list + 8, real_ml | 1u);
+        run_and_verify_unchanged("12c: misaligned MemList frees nothing");
+
+        /* 4. Forged interior MemList inside buf with fake 8-byte chunk header */
+        ULONG fake_ml = buf + 32;
+        m68k_write32(ctx, fake_ml - M68KEMU_HEAP_HDR, 32 + M68KEMU_HEAP_HDR);
+        m68k_write16(ctx, fake_ml + 14, 2);
+        m68k_write32(ctx, fake_ml + 16, victim); m68k_write32(ctx, fake_ml + 20, 256);
+        m68k_write32(ctx, fake_ml + 24, 0);      m68k_write32(ctx, fake_ml + 28, 0);
+        link_memlist(ctx, guest_task, {fake_ml});
+        run_and_verify_unchanged("12c: forged interior MemList with fake heap header frees nothing");
+
+        /* 5. Forged ml_NumEntries (50 and 0xFFFF) on real 32-byte MemList */
+        link_memlist(ctx, guest_task, {real_ml});
+        m68k_write16(ctx, real_ml + 14, 50);
+        run_and_verify_unchanged("12c: forged ml_NumEntries=50 frees nothing");
+        m68k_write16(ctx, real_ml + 14, 0xFFFF);
+        run_and_verify_unchanged("12c: forged ml_NumEntries=0xFFFF frees nothing");
+
+        /* 6. Self-loop, 2-node cycle, and OOB ln_Succ */
+        m68k_write16(ctx, real_ml + 14, 2);
+        m68k_write16(ctx, real_ml2 + 14, 2);
+        m68k_write32(ctx, real_ml2 + 16, victim); m68k_write32(ctx, real_ml2 + 20, 256);
+        link_memlist(ctx, guest_task, {real_ml});
+        m68k_write32(ctx, real_ml + 0, real_ml);
+        run_and_verify_unchanged("12c: self-looping tc_MemEntry frees nothing");
+
+        link_memlist(ctx, guest_task, {real_ml, real_ml2});
+        m68k_write32(ctx, real_ml2 + 0, real_ml);
+        run_and_verify_unchanged("12c: 2-node cyclic tc_MemEntry frees nothing");
+
+        link_memlist(ctx, guest_task, {real_ml});
+        m68k_write32(ctx, real_ml + 0, 0xDEADBEEFu);
+        run_and_verify_unchanged("12c: out-of-bounds ln_Succ frees nothing");
+
+        /* 7. Over-bound chain (> 64 MemLists) */
+        link_memlist(ctx, guest_task, long_chain);
+        run_and_verify_unchanged("12c: over-bound 70-node MemList chain is bounded and frees nothing");
+
+        destroy_ctx_clean(ctx);
+    }
+
+    /* Case 12d: Peer Signal() to a freed Task address (including after a
+       MsgPort shadow reuses that address) remains refused. */
+    {
+        M68KEmuLibBase base = {};
+        TestDomain d;
+        reset_host_task(main_host_task);
+        auto *ctx = make_ctx(&base, &d);
+
+        ULONG code = M68KEmu_HeapAlloc(ctx, 0x20, MEMF_CLEAR);
+        m68k_write16(ctx, code, 0x4E75);
+        ULONG guest_task = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_TASK, MEMF_CLEAR);
+        ULONG stack_lo = M68KEmu_HeapAlloc(ctx, 4096, MEMF_CLEAR);
+        ULONG ml = M68KEmu_HeapAlloc(ctx, 32, MEMF_CLEAR);
+        m68k_write16(ctx, ml + 14, 2);
+        m68k_write32(ctx, ml + 16, guest_task); m68k_write32(ctx, ml + 20, M68K_SIZEOF_TASK);
+        m68k_write32(ctx, ml + 24, stack_lo);   m68k_write32(ctx, ml + 28, 4096);
+        link_memlist(ctx, guest_task, {ml});
+
+        m68k_gil_obtain(ctx);
+        ExecWorkerHarness w;
+        w.bind(ctx, guest_task, code, 0, stack_lo + 4096);
+        m68k_gil_release(ctx);
+        WorkerThread tw([&] { w.execute(); });
+        tw.join();
+
+        check(!M68KEmu_HeapIsExact(ctx, guest_task, M68K_SIZEOF_TASK) &&
+              !m68k_is_exec_task(ctx, guest_task),
+              "12d: Task block freed and shadow removed on exit");
+
+        /* Register a non-Task shadow reusing the exact freed Task address. */
+        int fake_port = 0;
+        UWORD idx = ctx->num_shadows++;
+        std::memset(&ctx->shadow_map[idx], 0, sizeof(ctx->shadow_map[idx]));
+        ctx->shadow_map[idx].m68k_addr = guest_task;
+        ctx->shadow_map[idx].native_ptr = &fake_port;
+        ctx->shadow_map[idx].type = 99;
+        ctx->shadow_map[idx].exec_task = FALSE;
+
+        AROSMoira peer_cpu(ctx);
+        peer_cpu.setA(1, guest_task);
+        peer_cpu.setD(0, 1u << 22);
+        thunk_exec_Signal(ctx, &peer_cpu);
+
+        ULONG sigs = 0;
+        {
+            std::lock_guard<std::mutex> lk(w.host_task.mu);
+            sigs = w.host_task.signals;
+        }
+        check(sigs == 0 && !ctx->faulted,
+              "12d: peer Signal() to freed and reused Task address is refused");
+        destroy_ctx_clean(ctx);
+    }
+
+    /* Case 12e: CreateTask() stack-embedded MsgPort reused across two
+       iterations. Iteration 1 allocates Task + stack via AllocEntry, builds a
+       MsgPort on its stack, creates a native port twin via m68k_port_twin(),
+       and exits (tc_MemEntry frees the stack, triggering
+       m68k_port_twins_freed()). Iteration 2 reuses the exact same stack block
+       and port offset with a new signal bit; a device reply to the twin must
+       wake Worker 2 and never signal dead Worker 1. Depends on the port-twin
+       heap-free fix underneath. */
+    {
+        static std::atomic<struct MsgPort *> g_opened_twin{nullptr};
+        auto thunk_open_stack_port = [](struct M68KEmuContext *c, void *cpu) -> IPTR {
+            ULONG mport = M68KEmu_GetA(cpu, 0);
+            BOOL own = FALSE;
+            struct MsgPort *tw = m68k_port_twin(c, mport, &own);
+            g_opened_twin.store(tw, std::memory_order_release);
+            return tw ? 1 : 0;
+        };
+
+        M68KEmuLibBase base = {};
+        TestDomain d;
+        reset_host_task(main_host_task);
+        auto *ctx = make_ctx(&base, &d);
+
+        static const M68KThunkEntry exec_thunks[] = {
+            {222, engine_busy_thunk_AllocEntry},
+            {318, engine_busy_thunk_Wait},
+        };
+        static const M68KThunkEntry dev_thunks[] = {
+            {6, thunk_open_stack_port},
+        };
+        ULONG execbase = M68KEmu_SetupLibBase(ctx, 0, "exec.library", 330, exec_thunks, 2, nullptr, 0);
+        ULONG devbase = M68KEmu_SetupLibBase(ctx, 1, "stackdev.library", 12, dev_thunks, 1, nullptr, 0);
+        assert(execbase && devbase);
+        ctx->m68k_sysbase = execbase;
+
+        ULONG tmpl = M68KEmu_HeapAlloc(ctx, 32, MEMF_CLEAR);
+        ULONG code = M68KEmu_HeapAlloc(ctx, 0x80, MEMF_CLEAR);
+        ULONG w2_woke = M68KEmu_HeapAlloc(ctx, 8, MEMF_CLEAR);
+        ULONG port_slot = w2_woke + 4;
+        m68k_write16(ctx, tmpl + 14, 2);
+        m68k_write32(ctx, tmpl + 16, MEMF_PUBLIC | MEMF_CLEAR);
+        m68k_write32(ctx, tmpl + 20, M68K_SIZEOF_TASK);
+        m68k_write32(ctx, tmpl + 24, MEMF_ANY | MEMF_CLEAR);
+        m68k_write32(ctx, tmpl + 28, 4096);
+
+        auto emit16 = [&](ULONG &p, UWORD w) { m68k_write16(ctx, p, w); p += 2; };
+        auto emit32 = [&](ULONG &p, ULONG v) { emit16(p, UWORD(v >> 16)); emit16(p, UWORD(v)); };
+
+        /* Worker 1 code: MOVEA.L port_slot,A0; JSR -6(devbase); RTS. */
+        ULONG w1_pc = code;
+        {
+            ULONG p = w1_pc;
+            emit16(p, 0x2079); emit32(p, port_slot);/* MOVEA.L (port_slot).L,A0 */
+            emit16(p, 0x2C7C); emit32(p, devbase);
+            emit16(p, 0x4EAE); emit16(p, 0xFFFA);   /* JSR -6(A6) [open_stack_port] */
+            emit16(p, 0x4E75);                      /* RTS */
+        }
+        /* Worker 2 code: MOVEA.L port_slot,A0; JSR -6(devbase);
+           MOVE.L #(1<<23),D0; JSR -318(execbase) [Wait]; ADDQ.L #1,w2_woke; RTS. */
+        ULONG w2_pc = code + 0x20;
+        {
+            ULONG p = w2_pc;
+            emit16(p, 0x2079); emit32(p, port_slot);/* MOVEA.L (port_slot).L,A0 */
+            emit16(p, 0x2C7C); emit32(p, devbase);
+            emit16(p, 0x4EAE); emit16(p, 0xFFFA);   /* JSR -6(A6) [open_stack_port] */
+            emit16(p, 0x203C); emit32(p, 1u << 23); /* MOVE.L #(1<<23),D0 */
+            emit16(p, 0x2C7C); emit32(p, execbase);
+            emit16(p, 0x4EAE); emit16(p, 0xFEC2);   /* JSR -318(A6) [Wait] */
+            emit16(p, 0x52B9); emit32(p, w2_woke);
+            emit16(p, 0x4E75);                      /* RTS */
+        }
+
+        ULONG avail_before = M68KEmu_HeapAvail(ctx, MEMF_ANY);
+        ULONG live_before = ctx->heap_alloc_live;
+        AROSMoira helper_cpu(ctx);
+
+        /* Iteration 1: Worker 1 places MsgPort at stack1 + 256 (sigbit 19). */
+        helper_cpu.setA(0, tmpl);
+        ULONG ml1 = static_cast<ULONG>(engine_busy_thunk_AllocEntry(ctx, &helper_cpu));
+        assert(ml1 && !(ml1 & 0x80000000u));
+        ULONG task1 = m68k_read32(ctx, ml1 + 16);
+        ULONG stack1 = m68k_read32(ctx, ml1 + 24);
+        ULONG port1 = stack1 + 256;
+        ctx->mem[port1 + 8] = NT_MSGPORT;
+        ctx->mem[port1 + 14] = PA_SIGNAL;
+        ctx->mem[port1 + 15] = 19;
+        link_memlist(ctx, task1, {ml1});
+        m68k_write32(ctx, port_slot, port1);
+
+        g_opened_twin.store(nullptr, std::memory_order_release);
+        m68k_gil_obtain(ctx);
+        ExecWorkerHarness w1;
+        w1.bind(ctx, task1, w1_pc, 0, stack1 + 4096);
+        m68k_gil_release(ctx);
+        WorkerThread tw1([&] { w1.execute(); });
+        tw1.join();
+
+        struct MsgPort *twin1 = g_opened_twin.load(std::memory_order_acquire);
+        bool twin1_disarmed = twin1 && twin1->mp_Flags == PA_IGNORE &&
+                              twin1->mp_SigTask == nullptr &&
+                              shadow_lookup(ctx, port1) == nullptr;
+        {
+            std::lock_guard<std::mutex> lk(w1.host_task.mu);
+            w1.host_task.signals = 0;
+        }
+
+        /* Iteration 2: AllocEntry reuses the exact same stack block for Worker 2. */
+        helper_cpu.setA(0, tmpl);
+        ULONG ml2 = static_cast<ULONG>(engine_busy_thunk_AllocEntry(ctx, &helper_cpu));
+        assert(ml2 && !(ml2 & 0x80000000u));
+        ULONG task2 = m68k_read32(ctx, ml2 + 16);
+        ULONG stack2 = m68k_read32(ctx, ml2 + 24);
+        ULONG port2 = stack2 + 256;
+        ctx->mem[port2 + 8] = NT_MSGPORT;
+        ctx->mem[port2 + 14] = PA_SIGNAL;
+        ctx->mem[port2 + 15] = 23;
+        link_memlist(ctx, task2, {ml2});
+        m68k_write32(ctx, port_slot, port2);
+
+        g_opened_twin.store(nullptr, std::memory_order_release);
+        m68k_gil_obtain(ctx);
+        ExecWorkerHarness w2;
+        w2.bind(ctx, task2, w2_pc, 0, stack2 + 4096);
+        m68k_gil_release(ctx);
+
+        std::atomic<bool> w2_done{false};
+        WorkerThread tw2([&] {
+            w2.execute();
+            publish_checkpoint(w2_done);
+        });
+        wait_blocked_or_done(w2.host_task, w2_done, 1, 1u << 23);
+
+        struct MsgPort *twin2 = g_opened_twin.load(std::memory_order_acquire);
+        bool twin2_fresh = twin2 && twin2 != twin1 &&
+                           twin2->mp_Flags == PA_SIGNAL &&
+                           twin2->mp_SigTask == &w2.host_task.task &&
+                           twin2->mp_SigBit == 23;
+        /* Simulate device ReplyMsg() on twin2: signals twin2->mp_SigTask. */
+        if (twin2 && (twin2->mp_Flags & PF_ACTION) == PA_SIGNAL && twin2->mp_SigTask)
+            engine_busy_signal(static_cast<struct Task *>(twin2->mp_SigTask),
+                               1UL << (twin2->mp_SigBit & 31));
+        if (!twin2_fresh)
+        {
+            /* Avoid hanging in RED probes when twin2 still names dead Worker 1. */
+            engine_busy_signal(&w2.host_task.task, 1u << 23);
+        }
+        tw2.join();
+
+        ULONG w1_dead_sigs = 0;
+        {
+            std::lock_guard<std::mutex> lk(w1.host_task.mu);
+            w1_dead_sigs = w1.host_task.signals;
+        }
+        check(stack2 == stack1 && port2 == port1 &&
+              twin1_disarmed && twin2_fresh &&
+              w1_dead_sigs == 0 && m68k_read32(ctx, w2_woke) == 1 &&
+              M68KEmu_HeapAvail(ctx, MEMF_ANY) == avail_before &&
+              ctx->heap_alloc_live == live_before && !ctx->faulted,
+              "12e: CreateTask stack MsgPort reused across two iterations wakes Worker 2 and sends zero signals to dead Worker 1");
+        destroy_ctx_clean(ctx);
+    }
+
+    /* Case 12f: Per-list MemList rejection (invalid MemList skipped while
+       other valid MemLists on a structurally valid Exec List are still freed)
+       and 512-span cap (frees first 512 spans on a valid list; still aborts
+       freeing anything if structural linkage fails after the cap). */
+    {
+        M68KEmuLibBase base = {};
+        TestDomain d;
+        reset_host_task(main_host_task);
+        auto *ctx = make_ctx(&base, &d);
+
+        ULONG code = M68KEmu_HeapAlloc(ctx, 0x20, MEMF_CLEAR);
+        m68k_write16(ctx, code, 0x4E75);
+        ULONG victim = M68KEmu_HeapAlloc(ctx, 256, MEMF_CLEAR);
+        ULONG buf = M68KEmu_HeapAlloc(ctx, 512, MEMF_CLEAR);
+        std::memset(ctx->mem + victim, 0x3C, 256);
+
+        /* Subcase 12f-1: {forged interior MemList inside buf, valid MemList}
+           linked cleanly on tc_MemEntry. */
+        ULONG avail_base = M68KEmu_HeapAvail(ctx, MEMF_ANY);
+        ULONG live_base = ctx->heap_alloc_live;
+        ULONG guest_task = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_TASK, MEMF_CLEAR);
+        ULONG stack_lo = M68KEmu_HeapAlloc(ctx, 4096, MEMF_CLEAR);
+        ULONG extra_ok = M68KEmu_HeapAlloc(ctx, 128, MEMF_CLEAR);
+        ULONG good_ml = M68KEmu_HeapAlloc(ctx, 40, MEMF_CLEAR);
+        m68k_write16(ctx, good_ml + 14, 3);
+        m68k_write32(ctx, good_ml + 16, guest_task); m68k_write32(ctx, good_ml + 20, M68K_SIZEOF_TASK);
+        m68k_write32(ctx, good_ml + 24, stack_lo);   m68k_write32(ctx, good_ml + 28, 4096);
+        m68k_write32(ctx, good_ml + 32, extra_ok);   m68k_write32(ctx, good_ml + 36, 128);
+
+        ULONG bad_ml = buf + 32;
+        m68k_write32(ctx, bad_ml - 8, 32u);
+        m68k_write16(ctx, bad_ml + 14, 1);
+        m68k_write32(ctx, bad_ml + 16, victim);      m68k_write32(ctx, bad_ml + 20, 256);
+
+        link_memlist(ctx, guest_task, {bad_ml, good_ml});
+        {
+            m68k_gil_obtain(ctx);
+            ExecWorkerHarness w;
+            w.bind(ctx, guest_task, code, 0, stack_lo + 4096);
+            m68k_gil_release(ctx);
+            WorkerThread tw([&] { w.execute(); });
+            tw.join();
+        }
+        check(M68KEmu_HeapAvail(ctx, MEMF_ANY) == avail_base &&
+              ctx->heap_alloc_live == live_base &&
+              M68KEmu_HeapIsExact(ctx, victim, 256) &&
+              M68KEmu_HeapIsExact(ctx, buf, 512) &&
+              ctx->mem[victim] == 0x3C && !ctx->faulted,
+              "12f: forged interior MemList is skipped per-list while sibling valid MemList frees cleanly");
+
+        /* Subcase 12f-2: 3 valid MemLists holding 520 exact live 16-byte blocks
+           (523 total spans > 512 cap). First with broken lh_TailPred (must free
+           0 blocks even though cap was hit earlier), then valid list (must free
+           exactly 512 spans and leave the overflow 11 spans live). */
+        ULONG cap_task = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_TASK, MEMF_CLEAR);
+        ULONG cap_stack = M68KEmu_HeapAlloc(ctx, 4096, MEMF_CLEAR);
+        std::vector<ULONG> blocks;
+        blocks.reserve(520);
+        for (int i = 0; i < 520; ++i)
+            blocks.push_back(M68KEmu_HeapAlloc(ctx, 16, MEMF_CLEAR));
+        auto make_ml = [&](int start, int count) {
+            ULONG m = M68KEmu_HeapAlloc(ctx, 16u + static_cast<ULONG>(count) * 8u, MEMF_CLEAR);
+            m68k_write16(ctx, m + 14, static_cast<UWORD>(count));
+            for (int i = 0; i < count; ++i)
+            {
+                m68k_write32(ctx, m + 16u + i * 8u, blocks[start + i]);
+                m68k_write32(ctx, m + 20u + i * 8u, 16u);
+            }
+            return m;
+        };
+        ULONG mlA = make_ml(0, 200);
+        ULONG mlB = make_ml(200, 200);
+        ULONG mlC = make_ml(400, 120);
+        link_memlist(ctx, cap_task, {mlA, mlB, mlC});
+
+        /* Corrupt lh_TailPred so list linkage fails at the end after span cap. */
+        m68k_write32(ctx, cap_task + M68K_TC_MEMENTRY + 8, mlB);
+        ULONG live_before_cap = ctx->heap_alloc_live;
+        {
+            m68k_gil_obtain(ctx);
+            ExecWorkerHarness w;
+            w.bind(ctx, cap_task, code, 0, cap_stack + 4096);
+            m68k_gil_release(ctx);
+            WorkerThread tw([&] { w.execute(); });
+            tw.join();
+        }
+        check(ctx->heap_alloc_live == live_before_cap && !ctx->faulted,
+              "12f: structural list corruption after 512-span cap still aborts and frees zero blocks");
+
+        /* Restore valid lh_TailPred: exactly 512 spans freed, 11 overflow spans kept live. */
+        m68k_write32(ctx, cap_task + M68K_TC_MEMENTRY + 8, mlC);
+        {
+            m68k_gil_obtain(ctx);
+            ExecWorkerHarness w;
+            w.bind(ctx, cap_task, code, 0, cap_stack + 4096);
+            m68k_gil_release(ctx);
+            WorkerThread tw([&] { w.execute(); });
+            tw.join();
+        }
+        ULONG freed_spans = live_before_cap - ctx->heap_alloc_live;
+        check(freed_spans == 512 &&
+              !M68KEmu_HeapIsExact(ctx, mlA, 16u + 200u * 8u) &&
+              !M68KEmu_HeapIsExact(ctx, mlB, 16u + 200u * 8u) &&
+              M68KEmu_HeapIsExact(ctx, mlC, 16u + 120u * 8u) &&
+              !ctx->faulted,
+              "12f: valid >512-span tc_MemEntry frees first 512 validated spans and leaves overflow spans intact");
+        destroy_ctx_clean(ctx);
+    }
+
+    finish_group("group12 AddTask tc_MemEntry cleanup");
+}
+
 int main()
 {
     group1_fpu_callbacks();
@@ -4127,6 +4748,7 @@ int main()
     remote_remtask_fault_stops_both_cpus(true);
     remote_remtask_fault_wakes_waitport(false);
     remote_remtask_fault_wakes_waitport(true);
+    group12_mementry_cleanup();
     std::printf("engine busy total: %u checks, %u failed\n", g_total_checks, g_total_failures);
     return g_total_failures ? 1 : 0;
 }
