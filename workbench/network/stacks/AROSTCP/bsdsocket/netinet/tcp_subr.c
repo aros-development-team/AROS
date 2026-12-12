@@ -837,8 +837,6 @@ register struct tcpcb *tp;
 {
     struct inpcb *inp = tp->t_inpcb;
     struct socket *so = inp->inp_socket;
-    register struct mbuf *q;
-    register struct mbuf *nq;
 #ifdef RTV_RTT
     register struct rtentry *rt;
 
@@ -910,12 +908,7 @@ register struct tcpcb *tp;
     /* Drop any half-open syncache entries for a closing listen socket. */
     if(so->so_options & SO_ACCEPTCONN)
         syncache_purge(so);
-    /* free the reassembly queue, if any */
-    for(q = tp->t_segq; q; q = nq) {
-        nq = q->m_nextpkt;
-        tp->t_segq = nq;
-        m_freem(q);
-    }
+    tcp_reass_flush(tp);            /* the reassembly queue, if any */
     tcp_rack_detach(tp);                /* RACK's map, if any */
     if(tp->t_template)
         (void) m_free(dtom(tp->t_template));

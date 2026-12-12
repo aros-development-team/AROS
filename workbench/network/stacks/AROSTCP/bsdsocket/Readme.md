@@ -415,7 +415,11 @@ Segments that arrive out of order wait on the reassembly queue (`tcp_reass()`), 
 socket buffer: up to a receive buffer's worth of full-sized segments, at least 100, a window the
 peer may send - counted in segments of at least the default MSS (`tcp_mssdflt`), so that a peer that
 offers a tiny MSS cannot have thousands queued, each holding a 2 KB cluster. The segment at `rcv_nxt` is always taken, as in FreeBSD: refused once the queue was
-full, it left the queue never to drain and the connection stalled for good.
+full, it left the queue never to drain and the connection stalled for good. All the queues
+together hold at most a sixteenth of the clusters the pool may have (FreeBSD's
+`net.inet.tcp.reass.maxsegments`, `nmbclusters / 16`), with one entry kept for a segment at
+`rcv_nxt`: many connections with a hole each would otherwise hold the whole pool between them, the
+interfaces' receive buffers included.
 
 Without SACK, loss recovery is NewReno (RFC 6582). A partial ACK in fast recovery resends the
 first unacknowledged segment with `cwnd` covering the bytes it acknowledges plus that segment
