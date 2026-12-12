@@ -901,10 +901,32 @@ The library tables together hold 443 entries.
 
 - Screens and windows: `OpenScreen`/`OpenScreenTagList`/`CloseScreen`,
   `OpenWindow`/`OpenWindowTagList`/`CloseWindow`, `ModifyIDCMP`, `MoveWindow`,
-  `SizeWindow`. A program screen opens in the Workbench screen's mode, size and
-  depth (`open_screen()`), gets a 346-byte Screen shadow with registered ViewPort
-  and RastPort, an 8-plane `sc_BitMap` with real planes in containment (writes
-  are mirrored onto the native screen by `m68k_planar_touch()`), and is noted in
+  `SizeWindow`. The bridge takes the native size and depth from the default
+  public screen when one is available. With a source mode ID other than
+  `INVALID_ID`, the bridge tries an explicit `SA_DisplayID` first, including
+  an ID on another display. Without a usable explicit ID it asks
+  `BestModeIDA()` once if both requested dimensions are positive and the
+  size differs from the public screen's. It accepts the result only if it
+  has the exact nominal size and belongs to the source display. Both choices
+  require an available mode with complete display and dimension data, support
+  for the public screen's depth, and a nominal size of 1 to 32767 per axis.
+  The bridge asks for a different mode at its nominal size and uses the public
+  screen's mode and size as fallback before opening. If Intuition refuses the
+  request, the bridge returns failure without a retry. It omits
+  `SA_DisplayID` if there is no public screen or its mode is `INVALID_ID`.
+  Intuition can adjust the requested size and depth. The bridge reads
+  `NewScreen.Font` only when the full 32-byte structure fits in program
+  memory. `SA_Font` can override it
+  or supply a font on its own. A zero `SA_Font` selects the fallback.
+  A plain 8-byte `TextAttr` and its nonempty, NUL-terminated name must fit
+  in program memory. The bridge clears `FSF_TAGGED` and tries `OpenFont()`
+  before `OpenDiskFont()`. It requests the font's registered name and holds
+  its reference through the native open, or requests `topaz.font` at size 8
+  if no font opens.
+  The screen gets a 346-byte shadow with registered ViewPort
+  and RastPort, an `sc_BitMap` with up to eight real planes sized from the
+  program request (writes are mirrored onto the native screen by
+  `m68k_planar_touch()`), and is noted in
   `IntuitionBase->ActiveScreen/FirstScreen` and `GfxBase->ActiView`. When the
   program supplies a classic planar BitMap in program memory (`SA_BitMap` or
   `CUSTOMBITMAP` with `ns_CustomBitMap`), the bridge uses the opened native
@@ -1850,8 +1872,16 @@ Further limitations visible in the code:
   until the context ends; the native seglist is not unloaded on that path.
 - The root stack must fit above the ROM area while leaving the terminal heap
   chunk. User, interrupt, callback and child stack policies are separate.
-- A program screen opens in the Workbench screen's mode, size and depth; its
-  `sc_BitMap` has at most 8 planes.
+- A program screen opens in the mode of an explicit `SA_DisplayID`, or in a
+  mode of the default public screen's display that has exactly the requested
+  size, when the display database has one that is available and supports the
+  public screen's depth; otherwise in the public screen's mode and size. If
+  Intuition refuses the mode chosen that way the open fails: the bridge does
+  not try again in the public screen's mode. Whenever there is a default
+  public screen the native depth is that screen's, not the one the program
+  asks for. Plain `OpenScreen()`
+  reads neither `ns_ViewModes` nor the tags of an `ExtNewScreen`. The
+  screen's `sc_BitMap` has at most 8 planes.
 - `m68k_to_native_struct()` sizes the native copy as 3 × the m68k size rather
   than the real native size.
 - The hand-assigned shadow type tags 30–42 overlap the generated numbering

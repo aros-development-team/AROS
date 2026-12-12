@@ -4727,6 +4727,9 @@ struct screen_req
     UWORD type;
     CONST_STRPTR title;
     ULONG bitmap;               /* the program's BitMap to open on, or 0 */
+    ULONG font;                 /* the program's TextAttr, or 0 */
+    ULONG displayid;            /* SA_DisplayID, when has_displayid */
+    BOOL has_displayid;
 };
 
 static void newscreen_in(struct M68KEmuContext *ctx, ULONG ns, struct screen_req *r)
@@ -4741,6 +4744,8 @@ static void newscreen_in(struct M68KEmuContext *ctx, ULONG ns, struct screen_req
     r->dpen   = ctx->mem[ns + M68K_NS_DETAILPEN];
     r->bpen   = ctx->mem[ns + M68K_NS_BLOCKPEN];
     r->type   = m68k_read16(ctx, ns + M68K_NS_TYPE);
+    r->font   = m68k_in_mem(ctx, ns, M68K_SIZEOF_NEWSCREEN)
+        ? m68k_read32(ctx, ns + M68K_NS_FONT) : 0;
     r->title  = m68k_title ? (CONST_STRPTR)m68k_to_host(ctx, m68k_title) : NULL;
     r->bitmap = 0;
     if ((r->type & CUSTOMBITMAP) && m68k_in_mem(ctx, ns, M68K_NS_CUSTOMBITMAP + 4))
@@ -4751,7 +4756,8 @@ static ULONG open_screen(struct M68KEmuContext *ctx, const struct screen_req *r,
 
 static IPTR thunk_intuition_OpenScreen(struct M68KEmuContext *ctx, void *cpu)
 {
-    struct screen_req r;
+    /* no display ID: neither ns_ViewModes nor an ExtNewScreen's tags are read */
+    struct screen_req r = { 0, 0, 0, 0, 0, 0, 0, 0, NULL, 0, 0, 0, FALSE };
     ULONG ns = THUNK_A(0);
 
     if (!ns) return 0;
@@ -4763,7 +4769,8 @@ static IPTR thunk_intuition_OpenScreen(struct M68KEmuContext *ctx, void *cpu)
    override the NewScreen; those carrying 68k data are converted */
 static IPTR thunk_intuition_OpenScreenTagList(struct M68KEmuContext *ctx, void *cpu)
 {
-    struct screen_req r = { 0, 0, 0, 0, 8, 0, 1, CUSTOMSCREEN, NULL, 0 };
+    /* no size until the program gives one: open_screen has the default */
+    struct screen_req r = { 0, 0, 0, 0, 8, 0, 1, CUSTOMSCREEN, NULL, 0, 0, 0, FALSE };
     struct TagItem t[24];
     APTR owned[4] = { NULL, NULL, NULL, NULL };
     ULONG state = THUNK_A(1), ti, errp = 0, ms;
@@ -4787,6 +4794,8 @@ static IPTR thunk_intuition_OpenScreenTagList(struct M68KEmuContext *ctx, void *
         case SA_BlockPen:  r.bpen = (UBYTE)data; break;
         case SA_Type:      r.type = (UWORD)data; break;
         case SA_Title:     r.title = data ? (CONST_STRPTR)m68k_to_host(ctx, data) : NULL; break;
+        case SA_Font:      r.font = data; break;
+        case SA_DisplayID: r.displayid = data; r.has_displayid = TRUE; break;
         case SA_ErrorCode: errp = data; break;
         case SA_BackFill:
             /* a 68k hook is not supported yet: it becomes the default
@@ -4973,6 +4982,61 @@ static BOOL screen_bitmap_in(struct M68KEmuContext *ctx, ULONG ms, struct Screen
     m68k_screen_bitmap_flush(ctx);
     return TRUE;
 }
+static BOOL textattr_in(struct M68KEmuContext *ctx, ULONG m68k_ta, struct TextAttr *ta);
+
+/* The nominal size of a mode in the display database that is available and
+   can show depth; FALSE for an id the database does not have, such as a
+   classic PAL or NTSC one on a graphics card. */
+static BOOL screen_mode_size(ULONG id, ULONG depth, WORD *w, WORD *h)
+{
+    struct DisplayInfo disp;
+    struct DimensionInfo dims;
+    DisplayInfoHandle dh = (id != (ULONG)INVALID_ID) ? FindDisplayInfo(id) : NULL;
+
+    if (!dh ||
+        GetDisplayInfoData(dh, (UBYTE *)&disp, sizeof(disp), DTAG_DISP, id) < sizeof(disp) || disp.NotAvailable ||
+        GetDisplayInfoData(dh, (UBYTE *)&dims, sizeof(dims), DTAG_DIMS, id) < sizeof(dims) || dims.MaxDepth < depth)
+        return FALSE;
+    LONG lw = (LONG)dims.Nominal.MaxX - (LONG)dims.Nominal.MinX + 1;
+    LONG lh = (LONG)dims.Nominal.MaxY - (LONG)dims.Nominal.MinY + 1;
+
+    if (lw <= 0 || lh <= 0 || lw > 32767 || lh > 32767)
+        return FALSE;
+    *w = (WORD)lw;
+    *h = (WORD)lh;
+    return TRUE;
+}
+
+/* Pick the explicit mode or accept one exact-size result on the source
+   display. INVALID_ID keeps the default public screen's mode and size. */
+static ULONG screen_mode_pick(const struct screen_req *r, ULONG wbmode, ULONG depth,
+                              WORD wbw, WORD wbh, WORD *w, WORD *h)
+{
+    ULONG id;
+
+    if (r->has_displayid && screen_mode_size(r->displayid, depth, w, h))
+        return r->displayid;
+    if (r->width <= 0 || r->height <= 0 || (r->width == wbw && r->height == wbh))
+        return (ULONG)INVALID_ID;
+    {
+        struct TagItem bid[] =
+        {
+            { BIDTAG_SourceID,      (IPTR)wbmode },
+            { BIDTAG_NominalWidth,  (IPTR)r->width },
+            { BIDTAG_NominalHeight, (IPTR)r->height },
+            { BIDTAG_DesiredWidth,  (IPTR)r->width },
+            { BIDTAG_DesiredHeight, (IPTR)r->height },
+            { BIDTAG_Depth,         (IPTR)depth },
+            { TAG_DONE,             0 }
+        };
+        id = BestModeIDA(bid);
+    }
+    /* Accept the returned mode only at that size and on the source display. */
+    if (id == (ULONG)INVALID_ID || (id & 0xFFFF0000) != (wbmode & 0xFFFF0000) ||
+        !screen_mode_size(id, depth, w, h) || *w != r->width || *h != r->height)
+        return (ULONG)INVALID_ID;
+    return id;
+}
 
 static ULONG open_screen(struct M68KEmuContext *ctx, const struct screen_req *r, struct TagItem *more)
 {
@@ -4985,11 +5049,7 @@ static ULONG open_screen(struct M68KEmuContext *ctx, const struct screen_req *r,
     if (height <= 0) height = 480;
     if (depth <= 0) depth = 8;
 
-    /* An Amiga-sized request (640x200/256, 2-4 planes) has no mode on a PC
-       card; ask for the nearest real one and let the program's own size be
-       a clip of it, as a Workbench-size screen would be. */
-    /* The VESA driver has one mode, the one the Workbench runs in: open the
-       program's screen in that mode and size, or the display cannot show it. */
+    /* Keep program plane sizes separate from the native screen request. */
     ULONG modeid = (ULONG)INVALID_ID;
     WORD  swidth = width < 640 ? 640 : width, sheight = height < 480 ? 480 : height, sdepth = depth < 8 ? 8 : depth;
     {
@@ -5003,23 +5063,47 @@ static ULONG open_screen(struct M68KEmuContext *ctx, const struct screen_req *r,
             UnlockPubScreen(NULL, wb);
         }
     }
+    /* Request a different mode at its nominal size. Keep the public screen's
+       depth, and keep its size when requesting its own mode. */
+    if (modeid != (ULONG)INVALID_ID)
+    {
+        WORD mw = 0, mh = 0;
+        ULONG pick = screen_mode_pick(r, modeid, (ULONG)sdepth, swidth, sheight, &mw, &mh);
+
+        if (pick != (ULONG)INVALID_ID && pick != modeid)
+        {
+            modeid = pick; swidth = mw; sheight = mh;
+        }
+    }
     static struct TextAttr topaz8 = { (STRPTR)"topaz.font", 8, FS_NORMAL, FPF_ROMFONT | FPF_DESIGNED };
+    /* The program's font when there is one to open, as Intuition opens it
+       again for the screen; else topaz 8 */
+    struct TextAttr pta;
+    struct TextFont *pfont = NULL;
+    if (r->font && textattr_in(ctx, r->font, &pta) && !(pfont = OpenFont(&pta)))
+        pfont = OpenDiskFont(&pta);
+    /* Intuition reopens the font by its registered name while we hold it. */
+    if (pfont)
+        pta.ta_Name = (STRPTR)pfont->tf_Message.mn_Node.ln_Name;
     struct Screen *scr = OpenScreenTags(NULL,
         SA_Left, (IPTR)left, SA_Top, (IPTR)top,
         SA_Width, (IPTR)swidth, SA_Height, (IPTR)sheight,
         SA_Depth, (IPTR)sdepth,
-        SA_Font, (IPTR)&topaz8,
+        SA_Font, (IPTR)(pfont ? &pta : &topaz8),
         SA_DetailPen, (IPTR)dpen, SA_BlockPen, (IPTR)bpen,
         SA_Title, (IPTR)title,
         SA_Type, (IPTR)(type & 0x000F),
         SA_ShowTitle, TRUE,
         (modeid != (ULONG)INVALID_ID) ? SA_DisplayID : TAG_IGNORE, (IPTR)modeid,
         more ? TAG_MORE : TAG_DONE, (IPTR)more);
+    BOOL own_font = pfont != NULL;
+    if (pfont)
+        CloseFont(pfont);
 
     if (ctx->trace_calls)
-        bug("[m68kemu] OpenScreen %dx%dx%d requested -> mode %08lx, screen %p %dx%d\n",
+        bug("[m68kemu] OpenScreen %dx%dx%d requested -> mode %08lx, screen %p %dx%d, %s font\n",
             (int)width, (int)height, (int)depth, (unsigned long)modeid, scr,
-            scr ? (int)scr->Width : 0, scr ? (int)scr->Height : 0);
+            scr ? (int)scr->Width : 0, scr ? (int)scr->Height : 0, own_font ? "its own" : "topaz 8");
     if (!scr) return 0;
 
     /* Paint the whole screen once: the display driver pushes damaged regions

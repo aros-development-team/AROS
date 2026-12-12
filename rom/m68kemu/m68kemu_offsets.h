@@ -190,6 +190,7 @@
 #define M68K_NS_BLOCKPEN            11
 #define M68K_NS_VIEWMODES           12
 #define M68K_NS_TYPE                14
+#define M68K_NS_FONT                16
 #define M68K_NS_DEFAULTTITLE        20
 #define M68K_NS_CUSTOMBITMAP        28
 
