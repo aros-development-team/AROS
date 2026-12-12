@@ -309,6 +309,9 @@ static LONG InitDiskHandler(struct Globals *glob)
                 {
                     D(bug("\tDevice successfully opened\n"));
                     Probe64BitSupport(glob);
+                    /* A medium already in the drive causes no disk
+                       change, so ask here as well */
+                    ProbeWriteProtection(glob);
 
                     /* Respect the device's transfer limit, if the mount
                      * environment supplies one */

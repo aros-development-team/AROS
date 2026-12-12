@@ -348,8 +348,14 @@ LONG ReadFATSuper(struct FSSuper *sb)
     }
 
     /* A volume that was not cleanly written the last time it was mounted
-     * is checked and repaired before anything follows a cluster chain */
-    if (err == 0 && !IsVolumeClean(sb))
+     * is checked and repaired before anything follows a cluster chain.
+     * A write protected medium cannot be repaired: its repairs would stay
+     * dirty in the cache, so it is mounted as it is. */
+    if (err == 0 && !IsVolumeClean(sb) && glob->disk_writeprotected)
+    {
+        D(bug("[fat] volume not cleanly unmounted, but write protected\n"));
+    }
+    else if (err == 0 && !IsVolumeClean(sb))
     {
         BOOL complete = FALSE;
         LONG verr;
@@ -902,7 +908,8 @@ void FillDiskInfo(struct InfoData *id, struct Globals *glob)
 
     id->id_NumSoftErrors = 0;
     id->id_UnitNumber = glob->fssm->fssm_Unit;
-    id->id_DiskState = ID_VALIDATED;
+    id->id_DiskState = glob->disk_writeprotected
+        ? ID_WRITE_PROTECTED : ID_VALIDATED;
 
     if (glob->sb)
     {
@@ -924,8 +931,6 @@ void FillDiskInfo(struct InfoData *id, struct Globals *glob)
             * (de->de_HighCyl + 1 - de->de_LowCyl) / de->de_SectorPerBlock;
         id->id_NumBlocksUsed = id->id_NumBlocks;
         id->id_BytesPerBlock = de->de_SizeBlock << 2;
-
-        id->id_DiskState = ID_VALIDATED;
 
         if (glob->disk_inhibited != 0)
             id->id_DiskType = ID_BUSY;
