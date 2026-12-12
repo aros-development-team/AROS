@@ -502,6 +502,85 @@ static void t_fpu_null_frame(void)
     CHECK(step.next_pc == L_ENTRY + 6 && get32(&m, data) == 0x41000000u);
     expect_fpu(m.c, &initial);
 
+    /* A frame step with EA extension words must not use step->extension when
+       those words fall past the end of memory, while a 2-byte frame step at the
+       end of RAM still succeeds. */
+    {
+        const struct { UWORD op; UWORD ext; ULONG pc; ULONG a7; } too_tight[] =
+        {
+            {0xF32Fu, 0x0000u, MIB - 2, data},              /* FSAVE (0,A7) */
+            {0xF337u, 0x0000u, MIB - 2, data},              /* FSAVE (0,A7,D0.W) */
+            {0xF338u, (UWORD)data, MIB - 2, data},          /* FSAVE (data).W */
+            {0xF339u, 0x0000u, MIB - 2, data},              /* FSAVE (data).L */
+            {0xF339u, 0x0000u, MIB - 4, data},              /* FSAVE (data).L */
+            {0xF36Fu, 0x0000u, MIB - 2, MIB - 16},          /* FRESTORE (0,A7) */
+            {0xF377u, 0x0000u, MIB - 2, MIB - 16},          /* FRESTORE (0,A7,D0.W) */
+            {0xF378u, (UWORD)(data + 8), MIB - 2, data},    /* FRESTORE (data+8).W */
+            {0xF379u, 0x0000u, MIB - 2, data},              /* FRESTORE (data+8).L */
+            {0xF379u, 0x0000u, MIB - 4, data},              /* FRESTORE (data+8).L */
+            {0xF37Au, (UWORD)-16, MIB - 2, data},           /* FRESTORE (-16,PC) */
+            {0xF37Bu, 0x00F0u, MIB - 2, data},              /* FRESTORE (-16,PC,D0.W) */
+        };
+
+        put32(&m, data, 0xABCDEF01u);
+        put32(&m, data + 8, 0);
+        put32(&m, MIB - 16, 0);
+        for (unsigned i = 0; i < sizeof(too_tight) / sizeof(too_tight[0]); i++)
+        {
+            struct M68KEngFPUStep s =
+            {
+                .size_of = sizeof(s), .pc = too_tight[i].pc,
+                .opcode = too_tight[i].op, .extension = too_tight[i].ext,
+                .sr = 0x271Fu, .next_pc = 0xC0FFEEu
+            };
+
+            s.a[7] = too_tight[i].a7;
+            CHECK(ops->fpu_step(m.c, &s) == M68KENG_ERR_UNSUPPORTED);
+            CHECK(s.next_pc == 0xC0FFEEu && get32(&m, data) == 0xABCDEF01u);
+            expect_fpu(m.c, &initial);
+        }
+
+        /* Exact-fit boundaries: 2-byte FSAVE at MIB-2, 4-byte at MIB-4,
+           6-byte abs.l at MIB-6, and 2-byte FRESTORE at MIB-2 all succeed. */
+        {
+            struct M68KEngFPUStep s =
+            {
+                .size_of = sizeof(s), .pc = MIB - 2, .opcode = 0xF317u,
+                .sr = 0x271Fu, .next_pc = 0xC0FFEEu
+            };
+
+            s.a[7] = data;
+            CHECK(ops->fpu_step(m.c, &s) == M68KENG_OK);
+            CHECK(s.next_pc == MIB && get32(&m, data) == 0x41000000u);
+
+            put32(&m, data, 0xABCDEF01u);
+            s.pc = MIB - 4;
+            s.opcode = 0xF32Fu;
+            s.extension = 0;
+            s.next_pc = 0xC0FFEEu;
+            CHECK(ops->fpu_step(m.c, &s) == M68KENG_OK);
+            CHECK(s.next_pc == MIB && get32(&m, data) == 0x41000000u);
+
+            put32(&m, data, 0xABCDEF01u);
+            put16(&m, MIB - 2, (UWORD)data);
+            s.pc = MIB - 6;
+            s.opcode = 0xF339u;
+            s.extension = 0;
+            s.next_pc = 0xC0FFEEu;
+            CHECK(ops->fpu_step(m.c, &s) == M68KENG_OK);
+            CHECK(s.next_pc == MIB && get32(&m, data) == 0x41000000u);
+
+            s.pc = MIB - 2;
+            s.opcode = 0xF35Fu;
+            s.a[7] = MIB - 16;
+            s.next_pc = 0xC0FFEEu;
+            CHECK(ops->fpu_step(m.c, &s) == M68KENG_OK);
+            CHECK(s.next_pc == MIB && s.a[7] == MIB - 12);
+            expect_fpu(m.c, null_frame);
+            CHECK(ops->fpu_set_state(m.c, &initial) == M68KENG_OK);
+        }
+    }
+
     /* PC-relative frame restore uses the address of the EA word. */
     {
         const UWORD pc_relative[] = {0xF37A, data - (L_ENTRY + 2)};
