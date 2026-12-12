@@ -139,7 +139,8 @@ def write_bitmap_handoff(args, output):
         (headers / 'datatypes/datatypesclass.h', ('DTA_Dummy',)),
         (headers / 'datatypes/pictureclass.h', ('PDTA_BitMap', 'PDTA_DestBitMap', 'PDTA_ClassBitMap')),
         (headers / 'graphics/gfx.h', ('BMF_CLEAR', 'BMF_STANDARD', 'BMF_DISPLAYABLE', 'BMF_SPECIALFMT', 'BMF_INTERLEAVED')),
-        (boopsi, ('HIDD_BM_PAD_MAGIC', 'BITMAP_PLANE_CAP')),
+        (intern, ('HIDD_BM_PAD_MAGIC',)),
+        (boopsi, ('BITMAP_PLANE_CAP',)),
     ):
         defines.extend(extract_define(path.read_text(encoding='latin-1'), name, path.name) for name in names)
     (output / 'bitmap-defines.inc').write_text(''.join(defines), encoding='latin-1')

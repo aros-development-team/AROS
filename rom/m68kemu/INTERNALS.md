@@ -942,9 +942,17 @@ a gadget.
   screen's `sc_BitMap`, or planes in the program's memory, for which a native
   planar BitMap is built; `BltBitMap`, `BltBitMapRastPort`,
   `BltMaskBitMapRastPort`, `ClipBlit`, `BltTemplate`, `AllocBitMap`, `InitBitMap`,
-  `InitRastPort`, `GetBitMapAttr`. `FreeBitMap` frees only the guest BitMap
-  that `AllocBitMap` returned, with its registry entry and its guest
-  structure; any other argument is not passed to the native call
+  `InitRastPort`, `GetBitMapAttr`, `UpdateBitMap`, `ChangeVPBitMap`.
+  `FreeBitMap` frees only the guest BitMap that `AllocBitMap` returned, with
+  its registry entry and its guest structure; any other argument is not passed
+  to the native call. `UpdateBitMap` forwards only HIDD BitMaps
+  (`HIDD_BM_PAD_MAGIC`), refreshes mirrored screen planes via
+  `planar_refresh()`, and ignores non-HIDD planar BitMaps and NULL.
+  `ChangeVPBitMap` forwards only a native ViewPort (handle or type-6 ViewPort
+  shadow), a native HIDD BitMap (including a screen's `sc_BitMap`), and a
+  native DBufInfo handle, ignoring structures in program memory, shadows of
+  other types, non-HIDD planar BitMaps, and NULL (handles are untyped, so a
+  handle of the wrong type cannot be told apart)
 - Text and fonts: `Text`, `TextLength`, `TextExtent`, `TextFit`, `SetFont`,
   `OpenFont`, `AskFont` (and diskfont `OpenDiskFont`); `TextAttr` is read from
   the program's memory, `TextExtent` written back

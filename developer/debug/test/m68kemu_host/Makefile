@@ -424,6 +424,17 @@ test-bitmap-result-sanitize:
 
 .PHONY: test-bitmap-result test-bitmap-result-sanitize
 
+UPDATE_BITMAP_ARGS ?=
+test: test-update-bitmap test-update-bitmap-sanitize
+
+test-update-bitmap:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_update_bitmap.py" --cc "$(CC)" $(UPDATE_BITMAP_ARGS)
+
+test-update-bitmap-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_update_bitmap.py" --cc "$(CC)" --sanitize $(UPDATE_BITMAP_ARGS)
+
+.PHONY: test-update-bitmap test-update-bitmap-sanitize
+
 ALLOC_RASTER_ARGS ?=
 test: test-alloc-raster test-alloc-raster-sanitize
 
@@ -489,6 +500,17 @@ test-preferences-fields-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_preferences_fields.py" --cc "$(CC)" --sanitize $(PREFERENCES_FIELDS_ARGS)
 
 .PHONY: test-preferences-fields test-preferences-fields-sanitize
+
+CHANGE_VP_BITMAP_ARGS ?=
+test: test-change-vp-bitmap test-change-vp-bitmap-sanitize
+
+test-change-vp-bitmap:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_change_vp_bitmap.py" --cc "$(CC)" $(CHANGE_VP_BITMAP_ARGS)
+
+test-change-vp-bitmap-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_change_vp_bitmap.py" --cc "$(CC)" --sanitize $(CHANGE_VP_BITMAP_ARGS)
+
+.PHONY: test-change-vp-bitmap test-change-vp-bitmap-sanitize
 
 # Generated shadow layouts follow the build: ordinary fixture in test, sanitizer optional.
 SHADOW_LAYOUTS_ARGS ?=

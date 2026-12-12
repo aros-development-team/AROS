@@ -73,8 +73,9 @@ def run(args, output):
     layout = re.search(r'^    case DTM_PROCLAYOUT:\n(.*?;)\n', source, re.M | re.S)
     if layout:
         body.append(macro(source, 'SHADOW_DTBITMAP'))
-    body.extend(macro(source, name) for name in ('HIDD_BM_PAD_MAGIC', 'BITMAP_PLANE_CAP')
-                if re.search(r'^#define ' + name + r'\b', source, re.M))
+    hidd_src = intern.read_text() + '\n' + source
+    body.extend(macro(hidd_src, name) for name in ('HIDD_BM_PAD_MAGIC', 'BITMAP_PLANE_CAP')
+                if re.search(r'^#define ' + name + r'\b', hidd_src, re.M))
 
     # Compile the same assertions against the previous source, where
     # DTM_PROCLAYOUT goes through do_method's unsupported-method path.

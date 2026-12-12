@@ -62,9 +62,6 @@ ULONG m68k_window_shadow(struct M68KEmuContext *ctx, struct Window *w);
 #define SHADOW_BCLASS 32
 #define SHADOW_BNODE  33
 #define SHADOW_DTBITMAP 16     /* RDT1: a BitMap a datatype object owns, shown in BitMap layout; FreeBitMap() leaves it */
-#ifndef HIDD_BM_PAD_MAGIC
-#define HIDD_BM_PAD_MAGIC 0x6148   /* RDT2: as hidd/gfx.h, the pad of a HIDD (RTG) BitMap */
-#endif
 #define BITMAP_PLANE_CAP (4UL << 20)  /* at most this many plane bytes copied for one BitMap */
 
 /* m68k layouts */
