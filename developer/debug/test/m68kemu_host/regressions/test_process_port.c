@@ -8,8 +8,8 @@
     above all mp_SigBit, to Wait() for messages put to the process port:
     every byte of that port is checked, for a child Process and for the
     main one. The heap does not clear what it gives out, as the real one
-    does not. This fixture does not model a native SDK layout, the CPU or
-    message traffic.
+    does not. A startup case also uses the production message thunks
+    with a single-message native queue model and no CPU or native SDK.
 */
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
@@ -25,6 +25,7 @@ typedef int32_t LONG;
 typedef uint64_t IPTR;
 typedef uint64_t BPTR;
 typedef void *APTR;
+typedef char *STRPTR;
 typedef int BOOL;
 #define TRUE 1
 #define FALSE 0
@@ -34,10 +35,25 @@ struct List { struct Node *lh_Head, *lh_Tail, *lh_TailPred; UBYTE lh_Type, l_pad
 struct Task { struct Node tc_Node; };
 struct MsgPort { struct Node mp_Node; UBYTE mp_Flags, mp_SigBit; void *mp_SigTask; struct List mp_MsgList; };
 struct Process { struct Task pr_Task; struct MsgPort pr_MsgPort; BPTR pr_CLI; };
+struct Message { struct Node mn_Node; struct MsgPort *mn_ReplyPort; };
+struct WBArg { BPTR wa_Lock; STRPTR wa_Name; };
+struct WBStartup {
+    struct Message sm_Message;
+    BPTR sm_Segment;
+    LONG sm_NumArgs;
+    STRPTR sm_ToolWindow;
+    struct WBArg *sm_ArgList;
+};
+struct IntuiMessage { struct Message ExecMessage; ULONG Class; UWORD Code; };
+struct NotifyMessage { ULONG nm_Class; UWORD nm_Code; };
 struct M68KStructLayout { UWORD shadow_type; };
 struct M68KEmuContext {
-    UBYTE mem[16384]; ULONG bump, m68k_proc, seg_start, m68k_argptr;
+    UBYTE mem[16384]; ULONG mem_size, bump, m68k_proc, seg_start, m68k_argptr;
     struct Task *emu_task;
+    struct { struct Task *task; BOOL running, process; } tasks[1];
+    BOOL running, trace_calls, trace_end, wb_queued;
+    struct Message *wb_startup;
+    ULONG wb_m68k, wb_args, wb_argsize;
     unsigned num_shadows;
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[16];
     char program_name[108];
@@ -45,7 +61,7 @@ struct M68KEmuContext {
 static struct Process kid, child2, mainp, setup;
 static struct Node queued;
 static struct Task *current;
-static struct M68KStructLayout task_layout = {1}, port_layout = {2};
+static const struct M68KStructLayout task_layout = {1}, port_layout = {2}, startup_layout = {3};
 static unsigned checks, failures;
 static void check(int ok, const char *name)
 {
@@ -73,7 +89,10 @@ static void M68KEmu_HeapFree(struct M68KEmuContext *ctx, ULONG a, ULONG n) { (vo
 static struct Task *FindTask(const void *name) { (void)name; return current; }
 static const struct M68KStructLayout *shadow_find_layout(const char *name)
 {
-    return !strcmp(name, "Task") ? &task_layout : &port_layout;
+    if (!strcmp(name, "Task")) return &task_layout;
+    if (!strcmp(name, "MsgPort")) return &port_layout;
+    if (!strcmp(name, "WBStartup")) return &startup_layout;
+    return NULL;
 }
 static ULONG shadow_register(struct M68KEmuContext *ctx, ULONG a, void *native, UWORD type)
 {
@@ -110,6 +129,71 @@ static void m68k_process_windowptr(struct M68KEmuContext *ctx, ULONG mproc, stru
 #include "initial.inc"
 #include "process.inc"
 
+/* Only one native message can be pending on each port in this fixture. */
+static BOOL IsListEmpty(const struct List *list) { return !list->lh_Head; }
+static void PutMsg(struct MsgPort *port, struct Message *msg)
+{
+    assert(IsListEmpty(&port->mp_MsgList));
+    port->mp_MsgList.lh_Head = &msg->mn_Node;
+}
+static struct Message *GetMsg(struct MsgPort *port)
+{
+    struct Message *msg = (struct Message *)port->mp_MsgList.lh_Head;
+    port->mp_MsgList.lh_Head = NULL;
+    return msg;
+}
+static void ReplyMsg(struct Message *msg) { PutMsg(msg->mn_ReplyPort, msg); }
+static struct Message *WaitPort(struct MsgPort *port) { (void)port; abort(); }
+static void m68k_wait_sigs(struct M68KEmuContext *ctx, ULONG mask)
+{
+    (void)ctx; (void)mask;
+    check(FALSE, "startup: WaitPort would block with the message already queued");
+    exit(EXIT_FAILURE);
+}
+
+static ULONG shadow_create(struct M68KEmuContext *ctx, const struct M68KStructLayout *layout, void *native)
+{
+    ULONG addr = M68KEmu_HeapAlloc(ctx, 40, 0);
+    assert(layout == &startup_layout);
+    memset(ctx->mem + addr, 0, 40);
+    ctx->mem[addr + 8] = ((struct WBStartup *)native)->sm_Message.mn_Node.ln_Type;
+    return shadow_register(ctx, addr, native, layout->shadow_type);
+}
+static void shadow_destroy(struct M68KEmuContext *ctx, const struct M68KStructLayout *layout, ULONG addr)
+{
+    assert(layout == &startup_layout);
+    shadow_remove(ctx, addr);
+}
+static ULONG m68k_bptr_out(struct M68KEmuContext *ctx, BPTR value)
+{ (void)ctx; return value ? (ULONG)value + 0x10000 : 0; }
+static ULONG m68k_lock_borrowed(struct M68KEmuContext *ctx, BPTR lock)
+{ return m68k_bptr_out(ctx, lock); }
+static void m68k_lock_retire(struct M68KEmuContext *ctx, BPTR lock) { (void)ctx; (void)lock; }
+
+/* Other message classes and waits are outside this startup case. */
+static void m68k_window_flags_in(struct M68KEmuContext *ctx) { (void)ctx; }
+static void m68k_gil_release(struct M68KEmuContext *ctx) { (void)ctx; abort(); }
+static void m68k_gil_obtain(struct M68KEmuContext *ctx) { (void)ctx; abort(); }
+static ULONG m68k_ioreq_of(struct M68KEmuContext *ctx, struct Message *msg)
+{ (void)ctx; (void)msg; return 0; }
+static ULONG m68k_ioreq_getmsg(struct M68KEmuContext *ctx, struct Message *msg)
+{ (void)ctx; (void)msg; return 0; }
+static ULONG m68k_msg_from_native(struct M68KEmuContext *ctx, struct Message *msg)
+{ (void)ctx; (void)msg; return 0; }
+static ULONG imsg_to_m68k(struct M68KEmuContext *ctx, struct IntuiMessage *msg)
+{ (void)ctx; (void)msg; abort(); }
+static ULONG notifymsg_to_m68k(struct M68KEmuContext *ctx, struct NotifyMessage *msg)
+{ (void)ctx; (void)msg; abort(); }
+static void m68k_reply(struct M68KEmuContext *ctx, ULONG msg) { (void)ctx; (void)msg; abort(); }
+static UWORD m68k_read16(struct M68KEmuContext *ctx, ULONG addr)
+{ return (UWORD)(m68k_read32(ctx, addr) >> 16); }
+
+#define THUNK_A(n) (((const ULONG *)cpu)[n])
+#define bug(...) ((void)0)
+#include "startup.inc"
+#undef bug
+#undef THUNK_A
+
 static void native_process(struct Process *p, UBYTE flags, UBYTE sigbit)
 {
     memset(p, 0, sizeof(*p));
@@ -128,6 +212,7 @@ static void reset(struct M68KEmuContext *ctx)
 {
     memset(ctx, 0, sizeof(*ctx));
     memset(ctx->mem, 0xA5, sizeof(ctx->mem));
+    ctx->mem_size = sizeof(ctx->mem);
     ctx->bump = 0x1000;
     native_process(&mainp, PA_SIGNAL, 13);
     native_process(&setup, PA_SIGNAL, 8);
@@ -215,9 +300,76 @@ static void test_main(void)
     printf("GROUP main process port: %u failed\n", failures - before);
 }
 
+static void test_workbench_startup(void)
+{
+    static char name[] = "program", tool_window[] = "CON:";
+    static struct MsgPort reply_port;
+    static struct WBArg arg = { .wa_Lock = 0x20, .wa_Name = name };
+    static struct WBStartup startup = {
+        .sm_Message = { .mn_Node = { .ln_Type = NT_MESSAGE }, .mn_ReplyPort = &reply_port },
+        .sm_Segment = 0x40, .sm_NumArgs = 1, .sm_ToolWindow = tool_window, .sm_ArgList = &arg,
+    };
+    struct M68KEmuContext *ctx = calloc(1, sizeof(*ctx));
+    ULONG regs[2] = {0};
+    ULONG proc, port, msg;
+
+    assert(ctx);
+    reset(ctx);
+    ctx->emu_task = NULL;
+    ctx->wb_startup = &startup.sm_Message;
+    current = &setup.pr_Task;
+    initial_process_projection(ctx, 0x100);
+    m68k_write32(ctx, 4, 0x100);
+
+    current = &mainp.pr_Task;
+    mainp.pr_MsgPort.mp_MsgList.lh_Head = NULL;
+    m68k_ts_main(ctx);
+    ctx->running = TRUE;
+    queue_at_entry(ctx);
+
+    /* A 68k program reads address 4 and ThisTask without a task lookup. */
+    proc = m68k_read32(ctx, m68k_read32(ctx, 4) + M68K_EXECBASE_THISTASK);
+    check(proc != 0 && proc == ctx->m68k_proc, "startup: ThisTask names the initial Process");
+    port = proc + M68K_PR_MSGPORT;
+    check(shadow_lookup(ctx, proc) == &mainp.pr_Task, "startup: the running task owns the Process shadow");
+    expect_port(ctx, proc, PA_SIGNAL, 13, "startup from ThisTask");
+    check(mainp.pr_MsgPort.mp_MsgList.lh_Head == &startup.sm_Message.mn_Node,
+          "startup: the native running process has the message");
+
+    regs[0] = port;
+    check(thunk_exec_WaitPort(ctx, regs) == port, "startup: WaitPort finds the pending message");
+    msg = (ULONG)thunk_exec_GetMsg(ctx, regs);
+    check(msg != 0 && shadow_lookup(ctx, msg) == &startup, "startup: GetMsg projects the original message");
+    if (m68k_in_mem(ctx, msg, 40))
+    {
+        ULONG args = m68k_read32(ctx, msg + 36);
+        ULONG window = m68k_read32(ctx, msg + 32);
+        ULONG arg_name = m68k_in_mem(ctx, args, 8) ? m68k_read32(ctx, args + 4) : 0;
+
+        check(m68k_read32(ctx, msg + 14) == 0 && m68k_read32(ctx, msg + 20) == port,
+              "startup: the 68k message names the same Process port");
+        check(m68k_read32(ctx, msg + 24) == 0x10040 && m68k_read32(ctx, msg + 28) == 1,
+              "startup: the 68k message carries the segment and argument count");
+        check(m68k_in_mem(ctx, window, sizeof(tool_window)) &&
+              !memcmp(ctx->mem + window, tool_window, sizeof(tool_window)),
+              "startup: the 68k tool window string is copied");
+        check(m68k_in_mem(ctx, args, 8) && m68k_read32(ctx, args) == 0x10020 &&
+              m68k_in_mem(ctx, arg_name, sizeof(name)) &&
+              !memcmp(ctx->mem + arg_name, name, sizeof(name)),
+              "startup: the 68k argument carries the lock handle and copied name");
+        regs[1] = msg;
+        thunk_exec_ReplyMsg(ctx, regs);
+    }
+    check(thunk_exec_GetMsg(ctx, regs) == 0, "startup: GetMsg removed the message");
+    check(GetMsg(&reply_port) == &startup.sm_Message && !ctx->wb_startup && !shadow_lookup(ctx, msg),
+          "startup: ReplyMsg returns the original message and clears its shadow");
+    free(ctx);
+}
+
 int main(void)
 {
     test_child(); test_main();
+    test_workbench_startup();
     printf("process port: %u checks, %u failed\n", checks, failures);
     return failures ? 1 : 0;
 }
