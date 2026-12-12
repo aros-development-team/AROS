@@ -84,6 +84,7 @@
             {
                 dl->dol_misc.dol_assign.dol_List = al->al_Next;
                 dl->dol_Lock = al->al_Lock;
+                dl->dol_Task = ((struct FileLock *)BADDR(dl->dol_Lock))->fl_Task;
                 FreeVec(al);
             }
             else
