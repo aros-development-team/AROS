@@ -2681,11 +2681,20 @@ covers initial tags, stripped hook and 68k-layout tags, explicit numeric ASL
 tags above the program heap threshold, unterminated string tags dropped at the
 end of program memory, shadow/handle object tags, pen tables bounded across
 `AllocAslRequest()` and later `AslRequest()` calls by each FontRequester's
-effective `ASLFO_MaxFrontPen`/`ASLFO_MaxBackPen` (default 32), file and drawer selection,
-repeated requests, cancel updating numeric fields and `UserData` while keeping
-unchanged string blocks at their existing addresses, program UserData, both
-embedded font attributes, screen-mode fields, and the legacy file API. It
-checks that frees and context teardown release the owned allocations, that
-invalid requester values never reach ASL, and that long strings are truncated
-and terminated. It also checks allocation rollback on alloc and at each
-per-string failure step on reuse so old shadow values stay intact.
+effective `ASLFO_MaxFrontPen`/`ASLFO_MaxBackPen` (default 32), file and drawer
+selection, multiselect `fr_NumArgs`/`fr_ArgList` projection (counts over 64
+entries, name truncation, `NULL` `wa_Name`, `NULL` `wa_Lock`, borrowed
+drawer-lock retirement, same native lock reuse, owned-lock preservation,
+drawer-lock sharing across requesters, and passing `fr_ArgList[0].wa_Name` as
+`ASLFR_InitialFile`), repeated requests,
+cancel updating numeric fields and `UserData` while keeping unchanged string
+blocks, `fr_ArgList`, and its borrowed lock at their existing addresses, program
+UserData, both embedded font attributes, screen-mode fields, and the legacy
+file API. It checks that frees and context teardown release the owned
+allocations, that invalid requester values never reach ASL, and that long
+strings are truncated and terminated. It also checks allocation rollback on
+alloc, on cancelled-request OOM (keeping `fr_ArgList` and its borrowed lock
+intact), and at each failure step on an accepted reuse (each string, `WBArg`
+block, and full handle table), confirming previous shadow values and strings
+stay intact while `fr_NumArgs`/`fr_ArgList` are cleared and the already-freed
+drawer lock handle is retired.

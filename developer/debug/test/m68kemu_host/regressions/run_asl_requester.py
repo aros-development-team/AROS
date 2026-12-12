@@ -55,7 +55,8 @@ def fixture_headers(rom, include, manual):
     native = include / 'libraries/asl.h'
     headers = [
         definitions(intern, 'M68KEMU_HANDLE_BASE', 'M68KEMU_MAX_HANDLES',
-                    'M68KEMU_MAX_SHADOWS', 'M68KEMU_HEAP_BASE'),
+                    'M68KEMU_MAX_SHADOWS', 'M68KEMU_HEAP_BASE',
+                    'M68KEMU_LOCK_OWNED', 'M68KEMU_LOCK_BORROWED'),
         definitions(include / 'utility/tagitem.h', 'TAG_USER', 'TAG_DONE', 'TAG_MORE',
                     'TAG_IGNORE', 'TAG_SKIP'),
         definitions(include / 'intuition/intuition.h', 'WA_Dummy', 'WA_IDCMP', 'WA_Flags'),
@@ -112,8 +113,12 @@ def converter_parts(shadow):
 
 def requester_types(thunks, thunks_text):
     parts = [definitions(thunks, 'ASL_STRING_LIMIT')]
+    if re.search(r'(?m)^#define ASL_MAX_ARGS\b', thunks_text):
+        parts.append(definitions(thunks, 'ASL_MAX_ARGS'))
     if 'struct M68KAslString\n' in thunks_text:
         parts.append(structures(thunks, 'M68KAslString'))
+    if 'struct M68KAslArgs\n' in thunks_text:
+        parts.append(structures(thunks, 'M68KAslArgs'))
     parts.append(structures(thunks, 'M68KAslRequester'))
     return parts
 
@@ -123,7 +128,17 @@ def requester_helpers(thunks_text):
     if 'static BOOL asl_stage_string(' in thunks_text:
         helpers.extend(('asl_string_length', 'asl_stage_string', 'asl_rollback_strings'))
     else:
+        if 'static ULONG asl_string_length(' in thunks_text:
+            helpers.append('asl_string_length')
         helpers.append('asl_copy_string')
+    if 'static void asl_retire_args_lock(' in thunks_text:
+        helpers.append('asl_retire_args_lock')
+    if 'static void asl_drop_args(' in thunks_text:
+        helpers.append('asl_drop_args')
+    if 'static BOOL asl_stage_args(' in thunks_text:
+        helpers.append('asl_stage_args')
+    elif 'static BOOL asl_sync_args(' in thunks_text:
+        helpers.append('asl_sync_args')
     helpers.extend(('asl_sync', 'asl_find', 'asl_free',
                     'm68k_asl_cleanup', 'asl_alloc', 'asl_request'))
     return helpers
@@ -188,9 +203,14 @@ def prepare(source, output):
     headers = fixture_headers(rom, source / 'compiler/include', manual)
 
     parts = [extract_function(intern, name) for name in (
-        'm68k_in_mem', 'm68k_read16', 'm68k_read32', 'm68k_write_allowed',
+        'm68k_to_host', 'm68k_in_mem', 'm68k_read16', 'm68k_read32', 'm68k_write_allowed',
         'm68k_write16', 'm68k_write32', 'm68k_to_host_or_shadow')]
-    parts.extend(extract_function(runtime, name) for name in ('m68k_bptr_out', 'm68k_native_out'))
+    parts.extend(extract_function(runtime, name) for name in (
+        'handle_slot_release', 'lock_slot_end', 'lock_hold_end',
+        'm68k_bptr_out', 'm68k_lock_out', 'm68k_lock_retire', 'm68k_bptr_drop_native',
+        'm68k_lock_borrowed', 'm68k_lock_in',
+        'lock_memory_valid', 'm68k_filelock_valid', 'm68k_lock_read', 'm68k_lock_current_in',
+        'm68k_bptr_in', 'm68k_native_out'))
     parts.extend(manual_parts(rom, manual) if manual else generated_parts(rom))
     parts.extend(thunk_parts(thunks, generated, manual, fallback))
     parts.append(teardown_part(rom, manual))

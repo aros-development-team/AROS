@@ -1373,6 +1373,14 @@ struct M68KAslString
     ULONG size;
 };
 
+struct M68KAslArgs
+{
+    ULONG count;
+    ULONG addr;
+    ULONG size;
+    BPTR lock;
+};
+
 struct M68KAslRequester
 {
     struct M68KAslRequester *next;
@@ -1382,6 +1390,8 @@ struct M68KAslRequester
     ULONG m68k;
     struct M68KAslString strings[3];
     struct M68KAslPenState pens;
+    ULONG args, args_size;
+    BPTR args_lock;
 };
 
 static void asl_drop_strings(struct M68KEmuContext *ctx, struct M68KAslRequester *req)
@@ -1450,15 +1460,112 @@ static void asl_rollback_strings(struct M68KEmuContext *ctx,
             M68KEmu_HeapFree(ctx, staged[i].addr, staged[i].size);
 }
 
+static void asl_retire_args_lock(struct M68KEmuContext *ctx,
+                                 const struct M68KAslRequester *req)
+{
+    BPTR lock = req->args_lock;
+
+    if (lock == BNULL)
+        return;
+    for (const struct M68KAslRequester *other = ctx->asl_requesters; other; other = other->next)
+        if (other != req && other->args_lock == lock)
+            return;
+    m68k_lock_retire(ctx, lock);
+}
+
+static void asl_drop_args(struct M68KEmuContext *ctx, struct M68KAslRequester *req)
+{
+    if (req->type != ASL_FileRequest)
+        return;
+
+    asl_retire_args_lock(ctx, req);
+    req->args_lock = BNULL;
+    if (req->args)
+    {
+        M68KEmu_HeapFree(ctx, req->args, req->args_size);
+        req->args = 0;
+        req->args_size = 0;
+    }
+    m68k_write32(ctx, req->m68k + 32, 0);
+    m68k_write32(ctx, req->m68k + 36, 0);
+}
+
+/* Allocate and populate a new program WBArg block and borrow its drawer lock
+   without touching the requester's previous block or lock handle. */
+static BOOL asl_stage_args(struct M68KEmuContext *ctx,
+                           const struct M68KAslRequester *req,
+                           struct M68KAslArgs *out)
+{
+    const struct FileRequester *fr = req->native;
+    const struct WBArg *args = fr->fr_ArgList;
+    ULONG count, size, addr, name, lock;
+
+    out->count = 0;
+    out->addr = 0;
+    out->size = 0;
+    out->lock = BNULL;
+    if (!args || fr->fr_NumArgs <= 0)
+        return TRUE;
+
+    count = (ULONG)fr->fr_NumArgs;
+    if (count > ((ULONG)-1) / 8)
+        return FALSE;
+    /* The 68k WBArgs are followed by their strings in the same allocation. */
+    size = count * 8;
+    for (ULONG i = 0; i < count; i++)
+        if (args[i].wa_Name)
+        {
+            ULONG need = asl_string_length((CONST_STRPTR)args[i].wa_Name) + 1;
+
+            if (need > ((ULONG)-1) - size)
+                return FALSE;
+            size += need;
+        }
+    addr = M68KEmu_HeapAlloc(ctx, size, 0);
+    if (!addr)
+        return FALSE;
+    lock = m68k_lock_borrowed(ctx, args[0].wa_Lock);
+    if (!lock && args[0].wa_Lock != BNULL)
+    {
+        M68KEmu_HeapFree(ctx, addr, size);
+        return FALSE;
+    }
+
+    name = addr + count * 8;
+    for (ULONG i = 0; i < count; i++)
+    {
+        m68k_write32(ctx, addr + i * 8, args[i].wa_Lock ? lock : 0);
+        if (args[i].wa_Name)
+        {
+            ULONG len = asl_string_length((CONST_STRPTR)args[i].wa_Name);
+
+            m68k_write32(ctx, addr + i * 8 + 4, name);
+            if (len)
+                memcpy(ctx->mem + name, args[i].wa_Name, len);
+            name += len;
+            ctx->mem[name++] = 0;
+        }
+        else
+            m68k_write32(ctx, addr + i * 8 + 4, 0);
+    }
+    out->count = count;
+    out->addr = addr;
+    out->size = size;
+    out->lock = lock ? args[0].wa_Lock : BNULL;
+    return TRUE;
+}
+
 static BOOL asl_sync(struct M68KEmuContext *ctx, struct M68KAslRequester *req,
-                     struct TagItem *tags)
+                     struct TagItem *tags, BOOL accepted)
 {
     ULONG m = req->m68k, userdata_off;
     struct TagItem *userdata = tag_find(tags, ASLFR_UserData);
     struct M68KAslString next[3] = { { 0, 0 }, { 0, 0 }, { 0, 0 } };
+    struct M68KAslArgs next_args = { 0, 0, 0, BNULL };
     BOOL reused[3] = { FALSE, FALSE, FALSE };
 
-    /* Phase 1: allocate any changed strings before mutating program state. */
+    /* Phase 1: allocate all changed strings and, on OK, the new WBArg block
+       and borrowed lock before touching any existing program state. */
     switch (req->type)
     {
         case ASL_FileRequest:
@@ -1467,9 +1574,14 @@ static BOOL asl_sync(struct M68KEmuContext *ctx, struct M68KAslRequester *req,
 
             if (!asl_stage_string(ctx, &req->strings[0], fr->fr_File, &next[0], &reused[0]) ||
                 !asl_stage_string(ctx, &req->strings[1], fr->fr_Drawer, &next[1], &reused[1]) ||
-                !asl_stage_string(ctx, &req->strings[2], fr->fr_Pattern, &next[2], &reused[2]))
+                !asl_stage_string(ctx, &req->strings[2], fr->fr_Pattern, &next[2], &reused[2]) ||
+                (accepted && !asl_stage_args(ctx, req, &next_args)))
             {
                 asl_rollback_strings(ctx, next, reused);
+                /* Native AslRequest() already released this requester's hold
+                   on the previous drawer lock. Clear the old fr_ArgList. */
+                if (accepted)
+                    asl_drop_args(ctx, req);
                 return FALSE;
             }
             break;
@@ -1517,9 +1629,18 @@ static BOOL asl_sync(struct M68KEmuContext *ctx, struct M68KAslRequester *req,
             m68k_write16(ctx, m + 24, fr->fr_TopEdge);
             m68k_write16(ctx, m + 26, fr->fr_Width);
             m68k_write16(ctx, m + 28, fr->fr_Height);
-            /* WBArg locks remain owned by ASL. */
-            m68k_write32(ctx, m + 32, 0);
-            m68k_write32(ctx, m + 36, 0);
+            if (accepted)
+            {
+                if (req->args_lock != next_args.lock)
+                    asl_retire_args_lock(ctx, req);
+                if (req->args)
+                    M68KEmu_HeapFree(ctx, req->args, req->args_size);
+                req->args = next_args.addr;
+                req->args_size = next_args.size;
+                req->args_lock = next_args.lock;
+                m68k_write32(ctx, m + 32, next_args.count);
+                m68k_write32(ctx, m + 36, next_args.addr);
+            }
             m68k_write32(ctx, m + 52, req->strings[2].addr);
             userdata_off = 40;
             break;
@@ -1597,6 +1718,7 @@ static void asl_free(struct M68KEmuContext *ctx, struct M68KAslRequester **link)
     struct M68KAslRequester *req = *link;
 
     *link = req->next;
+    asl_drop_args(ctx, req);
     FreeAslRequest(req->native);
     asl_drop_strings(ctx, req);
     shadow_destroy(ctx, req->layout, req->m68k);
@@ -1666,7 +1788,7 @@ static ULONG asl_alloc(struct M68KEmuContext *ctx, ULONG type, ULONG tag_addr)
     req->m68k = m;
     req->pens = pens;
     ctx->asl_requesters = req;
-    if (!asl_sync(ctx, req, tags))
+    if (!asl_sync(ctx, req, tags, TRUE))
     {
         asl_free(ctx, &ctx->asl_requesters);
         m = 0;
@@ -1696,7 +1818,7 @@ static BOOL asl_request(struct M68KEmuContext *ctx, ULONG addr, ULONG tag_addr)
     }
     result = AslRequest(req->native, tags);
     req->pens = pens;
-    if (!asl_sync(ctx, req, tags))
+    if (!asl_sync(ctx, req, tags, result))
     {
         SetIoErr(ERROR_NO_FREE_STORE);
         result = FALSE;

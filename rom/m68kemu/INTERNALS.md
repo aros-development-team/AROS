@@ -1103,12 +1103,27 @@ After allocation and after every request (accepted or cancelled), public numeric
 fields and `UserData` (when set by tag) are written into program memory; each
 bounded string copy (`ASL_STRING_LIMIT` 4096) keeps its existing program block and
 address when the block still holds the same text as the native
-string, and is replaced only when it differs. New allocations are staged
-before swapping, so an out-of-memory failure
-leaves all previous shadow values and string blocks intact and returns `FALSE`
-with `ERROR_NO_FREE_STORE`. `m68k_to_native_asl_taglist()` converts ASL tags
-explicitly: numeric tags stay raw regardless of value, string tags require a
-NUL terminator inside program memory (unterminated ones are dropped), object
+string, and is replaced only when it differs. Multiselect `fr_ArgList` `WBArg`
+arrays (sized for the real
+`fr_NumArgs` count, preserving `NULL` `wa_Name`) and their borrowed drawer-lock
+handle (`m68k_lock_borrowed()`) are replaced only on an accepted request and
+left intact across a cancelled request; old blocks and borrowed handles are
+retired via `m68k_lock_retire()` after an accepted request (the handle stays
+when the new selection has the same native lock), at `FreeAslRequest()`, or at
+context teardown. The borrowed handle stays while another requester still
+uses the same native lock. Retirement leaves any program-owned lock handle
+intact. DOS calls such as `Examine()` accept the borrowed `wa_Lock`;
+`UnLock()` refuses it unless the program also holds the lock as its own. New
+allocations and lock borrows are staged before swapping, so an
+out-of-memory or handle-table failure returns `FALSE` with
+`ERROR_NO_FREE_STORE` while keeping previous shadow values and the bridge's
+string blocks intact; on an accepted request whose sync fails, the previous
+`fr_ArgList` is still cleared because native ASL has already released that
+requester's hold. The same retirement rule applies (on a cancelled request
+`fr_ArgList` and its borrowed lock stay intact). `m68k_to_native_asl_taglist()`
+converts ASL tags explicitly: numeric tags stay raw regardless of value,
+string tags require a NUL terminator inside program memory (unterminated ones
+are dropped), object
 tags (`Window`, `Screen`, `Locale`) resolve through shadows or handles and are
 dropped when they do not,
 `ASLFO_FrontPens`/`ASLFO_BackPens` and `ASLFO_MaxFrontPen`/`ASLFO_MaxBackPen`
@@ -1120,12 +1135,11 @@ call raises the count), and program hook/filter tags, 68k-layout tags
 `ASLFR_GetSort*` out-pointers are stripped. Without the program's
 hook and filter functions the requester applies only the native filters
 (patterns, icon rejection), and a shared-IDCMP window is not refreshed while it
-is open. The native `AslRequest()` call holds the bridge lock, so other 68k
-tasks
-of the program wait and `AbortAslRequest()` or `ActivateAslRequest()` from
-another task cannot act while the requester is open (as before). Only tracked
-requester addresses reach native ASL, and unfreed requesters are released by
-`m68k_asl_cleanup()` on context teardown.
+is open. The native `AslRequest()` call holds the bridge
+lock, so other 68k tasks of the program wait and `AbortAslRequest()` or
+`ActivateAslRequest()` from another task cannot act while the requester is open
+(as before). Only tracked requester addresses reach native ASL, and unfreed
+requesters are released by `m68k_asl_cleanup()` on context teardown.
 
 **utility.library**: the tag item functions (`FindTagItem` .. `FilterTagItems`,
 12 functions in `m68kemu_tags.c`) work directly on tag lists in the program's
