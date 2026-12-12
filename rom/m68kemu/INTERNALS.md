@@ -229,9 +229,10 @@ M68KEmu_Execute(ctx):
      (except 10) at the FAULT stub, then plant the interrupt stub (0x140) and
      point the level 1–6 autovectors (25–30) at it; allocate the 8 KB interrupt stack
   10. running = TRUE, low_guard = TRUE, m68k_gil_obtain(); attach engine if
-      selected; if still running, m68k_wbstartup_queue() puts wb_startup on
-      pr_MsgPort (after all host setup DOS calls such as watchdog and chipset
-      settings have finished)
+      selected; if still running, bind the main Process with m68k_process_of()
+      if its shadow exists and the running task is a Process, then use
+      m68k_wbstartup_queue() to put wb_startup on pr_MsgPort (after all host
+      setup DOS calls such as watchdog and chipset settings have finished)
   11. while (ctx->running):
         record PC in pc_ring[512]
         raise the vertical blank (level 3) when due and not Disable()d
@@ -543,6 +544,11 @@ includes the private bit even when there is no timer deadline.
 
 ### Processes of the Program
 
+Before the first instruction, the native process running the program takes
+over the main Process published in `SysBase->ThisTask`. Its `pr_MsgPort` is
+registered against the running process's native port, so a direct read of
+`ThisTask` gives the program a port it can use without calling `FindTask()`.
+
 `m68k_dos_CreateNewProc` (`m68kemu_tasks.c`) reads the tag list from the
 program's memory (up to 12 tags are passed on):
 
@@ -671,6 +677,12 @@ A `WBStartup`
 message sent to a native program the program started is rebuilt natively with
 its lock, segment and up to 64 `WBArg`s (`deliver_wbstartup()`), and the reply
 comes back as the program's own message.
+
+For a 68k program started from Workbench, `RunHunk()` takes the `WBStartup`
+message from the caller. The emulator queues it on the running process's
+native port after binding the main Process shadow. `WaitPort()` on the port
+from `SysBase->ThisTask` sees the pending message, `GetMsg()` projects it in
+68k layout, and `ReplyMsg()` returns the original message to Workbench.
 
 The exec list functions (`Insert`, `AddHead`, `AddTail`, `Remove`, `RemHead`,
 `RemTail`, `Enqueue`, `FindName`) operate on 32-bit big-endian links in the
@@ -1229,7 +1241,7 @@ UWORD num_shadows;
   and there is none. One that `m68k_process_of` makes for another native
   Process is registered together with its port, or not at all. The
   program's first Process is registered by `shadow_init_execbase`, and its
-  port on a later lookup
+  port is registered by `m68k_process_of()` before execution
 - **Lookup**: O(n) scan by m68k address (`m68k_to_host_or_shadow` does the same
   scan inline)
 - **Remove**: O(n) scan + swap-with-last; the whole entry moves, with its
