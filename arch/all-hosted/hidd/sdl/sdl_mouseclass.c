@@ -82,6 +82,18 @@ VOID SDLMouse__Hidd_Mouse_SDL__HandleEvent(OOP_Class *cl, OOP_Object *o, struct 
                                                     msg->e->button.button == SDL_BUTTON_MIDDLE ? "MIDDLE" :
                                                                                                  "UNKNOWN"));
 
+            if (msg->e->button.button == SDL_BUTTON_WHEELUP ||
+                msg->e->button.button == SDL_BUTTON_WHEELDOWN) {
+                if (msg->e->type == SDL_MOUSEBUTTONDOWN && mousedata->callback != NULL) {
+                    hiddev.type = vHidd_Mouse_WheelMotion;
+                    hiddev.button = vHidd_Mouse_NoButton;
+                    hiddev.x = 0;
+                    hiddev.y = msg->e->button.button == SDL_BUTTON_WHEELUP ? -1 : 1;
+                    mousedata->callback(mousedata->callbackdata, &hiddev);
+                }
+                break;
+            }
+
             hiddev.type = msg->e->button.state == SDL_PRESSED ? vHidd_Mouse_Press : vHidd_Mouse_Release;
             hiddev.x = msg->e->button.x;
             hiddev.y = msg->e->button.y;
