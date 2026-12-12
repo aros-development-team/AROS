@@ -6,6 +6,7 @@ include $(SRCDIR)/config/aros.cfg
 FILES := \
     tcp \
     tapecho \
+    tapsink \
     v6diag
 
 EXEDIR := $(AROS_TESTS)/Socket

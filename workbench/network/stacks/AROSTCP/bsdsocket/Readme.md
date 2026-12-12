@@ -1175,7 +1175,13 @@ locals before summing rather than reading them through a `u_int16_t *` taken fro
   the mbuf cap is grown for the MTU (§3.3). Transmit is **decoupled** from the caller: instead of
   issuing a SANA-II write inline, `sana_output` enqueues the packet on `if_snd` and `sana_start`
   feeds queued packets into the pool of write requests as earlier ones complete, so a burst of sends
-  cannot drain the request or cluster pool and wedge the interface. `sana2arp.c` implements IPv4
+  cannot drain the request or cluster pool and wedge the interface. Receive keeps its requests
+  through a memory shortage: a read that comes back when no new buffer can be had gives the packet's
+  own buffer back to the driver and drops the packet (`if_iqdrops`), as a BSD driver recycles a
+  receive buffer rather than lose the slot, and a request that still cannot be sent is sent again
+  from the interface's watchdog every second (`if_slowtimo()`), as OpenBSD's `rx_refill` does. An
+  interface that lost its reads would otherwise stay deaf, even to the packets that would end the
+  shortage. `sana2arp.c` implements IPv4
   ARP with a **per-interface** ARP table (each `sana_softc` has its own `ss_arp_table` under
   `ARPTAB_LOCK`). While an address is resolved, up to `ARP_MAXHOLD` (16) packets are queued on its
   entry (`at_hold`, chained through `m_nextpkt`, oldest dropped first) and all are sent when the reply
