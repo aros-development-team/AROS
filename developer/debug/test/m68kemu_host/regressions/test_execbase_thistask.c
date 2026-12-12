@@ -136,6 +136,14 @@ static void m68k_blitter_task_drop(struct M68KEmuContext *ctx, struct Task *task
 }
 #endif
 
+#ifdef FIXTURE_IRQ_DROP
+static void m68k_chipset_irq_task_drop(struct M68KEmuContext *ctx, struct Task *task)
+{
+    assert(task == current);
+    (void)ctx;
+}
+#endif
+
 static void m68k_ts_timers_free(struct M68KTaskState *ts) { (void)ts; }
 static void M68KEmu_FreeNestCpus(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
 { (void)ctx; (void)ts; }

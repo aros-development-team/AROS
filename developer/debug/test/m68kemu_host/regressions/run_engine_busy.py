@@ -41,7 +41,8 @@ def prepare(bridge, output):
     wait_code = tasks_text[tasks_text.index("struct M68KChipsetWaiter\n{"):
                            tasks_text.index("static BOOL cia_wait_req(")]
     wait_code += "".join(extract_function(tasks, name) for name in (
-        "cia_wait_req", "timer_reap", "wait_core", "m68k_wait_sigs",
+        "cia_wait_req", "timer_reap", "m68k_ts_timers_free",
+        "wait_core", "m68k_wait_sigs", "m68k_ts_drop",
     ))
     (output / "wait.inc").write_text(wait_code)
 
@@ -62,6 +63,7 @@ def prepare(bridge, output):
         )
     )
     (output / "thunks.inc").write_text(thunk_code)
+    (output / "exit.inc").write_text(extract_function(thunks, "thunk_dos_Exit_m"))
 
 
 def run(args, output):

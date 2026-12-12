@@ -41,6 +41,8 @@ def prepare(source, output):
         constants.append('#define FIXTURE_GIL_QUEUE 1')
     if 'm68k_blitter_task_drop(' in tasks.read_text():
         constants.append('#define FIXTURE_BLITTER 1')
+    if 'm68k_chipset_irq_task_drop(' in tasks.read_text():
+        constants.append('#define FIXTURE_IRQ_DROP 1')
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
     shutil.copyfile(emu / 'm68kemu_offsets.h', output / 'm68kemu_offsets.h')
     write_functions('accessors.inc', header, ('m68k_read32', 'm68k_write_allowed', 'm68k_write32'))

@@ -340,6 +340,7 @@ void m68k_ts_drop(struct M68KEmuContext *ctx)
 
     if (ctx->this_task == me)
         m68k_gil_publish_task(ctx, NULL, 0);
+    m68k_chipset_irq_task_drop(ctx, me);
     if (!ts)
         return;
     m68k_blitter_task_drop(ctx, ts->task);

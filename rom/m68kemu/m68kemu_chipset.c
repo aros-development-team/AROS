@@ -844,6 +844,62 @@ BOOL m68k_chipset_irq_next(struct M68KEmuContext *ctx, unsigned level, ULONG res
     }
 }
 
+unsigned m68k_chipset_irq_task_levels(const struct M68KChipset *chip, const struct Task *task)
+{
+    unsigned active = chip->irq_active;
+    unsigned levels = 0;
+
+    if (!active || !task)
+        return 0;
+    for (unsigned level = 1; level <= M68KEMU_IRQ_LEVELS; level++)
+        if ((active & (1U << level)) && chip->irq[level].owner == task)
+            levels |= 1U << level;
+    return levels;
+}
+
+/* Abandon the selected hardware interrupt dispatches still owned by the task,
+   clear the CIA in-service state that went with them, and wake tasks sleeping
+   on the chipset so that they look again. */
+void m68k_chipset_irq_task_drop_levels(struct M68KEmuContext *ctx, struct Task *task, unsigned levels)
+{
+    struct M68KChipset *chip;
+    BOOL dropped = FALSE;
+
+    if (!ctx || !task)
+        return;
+    chip = &ctx->chipset;
+    levels &= chip->irq_active;
+    if (!levels)
+        return;
+    for (unsigned level = 1; level <= M68KEMU_IRQ_LEVELS; level++)
+    {
+        struct M68KIrqDispatch *irq = &chip->irq[level];
+
+        if (!(levels & (1U << level)) || irq->owner != task)
+            continue;
+        if (irq->cia >= 0)
+            chip->cia[(unsigned)irq->cia].icr_running = 0;
+        if (irq->shared)
+            irq_ack(chip, irq->shared);
+        irq->next = NULL;
+        irq->owner = NULL;
+        irq->mask = 0;
+        irq->pending = 0;
+        irq->shared = 0;
+        irq->cia = -1;
+        irq->cia_pending = 0;
+        chip->irq_active &= ~(1U << level);
+        dropped = TRUE;
+    }
+    if (dropped)
+        m68k_chipset_wake_waiters(ctx);
+}
+
+void m68k_chipset_irq_task_drop(struct M68KEmuContext *ctx, struct Task *task)
+{
+    m68k_chipset_irq_task_drop_levels(ctx, task, ~0U);
+}
+
 static BOOL cia_wait_owns(struct M68KEmuContext *ctx, int c, ULONG vbr, unsigned ipl)
 {
     UWORD enable = INTF_INTEN | cia_irq_bit[c];

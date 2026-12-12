@@ -110,7 +110,9 @@ void  m68k_chipset_wake_waiters(struct M68KEmuContext *) {}
 #endif
 ULONG m68k_process_of(struct M68KEmuContext *, struct Task *) { return 0; }
 void  m68k_task_stack(struct M68KEmuContext *, ULONG, struct Task *) {}
+#ifndef M68KEMU_HOST_CUSTOM_TS_DROP
 void  m68k_ts_drop(struct M68KEmuContext *) {}
+#endif
 void  m68k_input_task_end(struct M68KEmuContext *) {}
 void  m68k_program_stop(struct M68KEmuContext *ctx, BOOL fault)
 {
