@@ -75,6 +75,96 @@ static inline const ULONG usec2tick(const ULONG usec)
 }
 
 /*
+ * With an invariant TSC the clock is read from it. The PIT stays the alarm,
+ * and stays the clock on processors without one.
+ */
+static inline UQUAD tsc_read(void)
+{
+    ULONG lo, hi;
+
+    asm volatile("lfence; rdtsc" : "=a"(lo), "=d"(hi));
+    return ((UQUAD)hi << 32) | lo;
+}
+
+static inline void cpuid(ULONG leaf, ULONG *a, ULONG *b, ULONG *c, ULONG *d)
+{
+    asm volatile("cpuid" : "=a"(*a), "=b"(*b), "=c"(*c), "=d"(*d)
+                         : "a"(leaf), "c"(0));
+}
+
+void EClockTSCInit(struct TimerBase *TimerBase)
+{
+    struct PlatformTimer *pt = &TimerBase->tb_Platform;
+    APTR KernelBase = TimerBase->tb_KernelBase;
+    ULONG eax, ebx, ecx, edx;
+    intptr_t khz;
+    UQUAD hz;
+
+    pt->tb_TSCMode = PCTIMER_TSC_NONE;
+
+    cpuid(0x80000000, &eax, &ebx, &ecx, &edx);
+    if (eax >= 0x80000007)
+        cpuid(0x80000007, &eax, &ebx, &ecx, &edx);
+    else
+        edx = 0;
+    if (!(edx & (1 << 8)))
+    {
+        bug("[Timer] clock: PIT (no invariant TSC)\n");
+        return;
+    }
+
+    /* The kernel has measured the rate; the boot processor's counter is the reference */
+    khz = KrnGetCPUAttr(KATTR_CPUCounterFrequencyKHz, 0);
+    if (khz < 10000)
+    {
+        bug("[Timer] clock: PIT (no TSC rate from the kernel)\n");
+        return;
+    }
+    hz = (UQUAD)khz * 1000;
+
+    pt->tb_TSCHz = hz;
+    pt->tb_TSCBase = tsc_read();
+    pt->tb_TicksBase = TimerBase->tb_ticks_total;
+    pt->tb_TSCMode = PCTIMER_TSC_ACTIVE;
+    bug("[Timer] clock: TSC %lu kHz\n", (unsigned long)khz);
+}
+
+/* The base advances in whole seconds, so no rounding error accumulates */
+static UQUAD EClockTSCTicks(struct TimerBase *TimerBase)
+{
+    struct PlatformTimer *pt = &TimerBase->tb_Platform;
+    UQUAD now = tsc_read();
+
+    if (now < pt->tb_TSCBase)
+        return pt->tb_TicksBase;
+
+    while (now - pt->tb_TSCBase >= pt->tb_TSCHz)
+    {
+        pt->tb_TSCBase += pt->tb_TSCHz;
+        pt->tb_TicksBase += TimerBase->tb_eclock_rate;
+    }
+    return pt->tb_TicksBase +
+           ((now - pt->tb_TSCBase) * TimerBase->tb_eclock_rate) / pt->tb_TSCHz;
+}
+
+/* The counters only move forward */
+static void EClockTSCUpdate(struct TimerBase *TimerBase)
+{
+    UQUAD target = EClockTSCTicks(TimerBase);
+
+    while (target > TimerBase->tb_ticks_total)
+    {
+        UQUAD ticks = target - TimerBase->tb_ticks_total;
+        ULONG step = ticks > TimerBase->tb_eclock_rate ?
+                     TimerBase->tb_eclock_rate : (ULONG)ticks;
+
+        TimerBase->tb_ticks_total += step;
+        INCTIME(TimerBase->tb_CurrentTime, TimerBase->tb_ticks_sec, step);
+        INCTIME(TimerBase->tb_Elapsed, TimerBase->tb_ticks_elapsed, step);
+    }
+}
+
+/*
  * Calculate difference and add it to our current EClock value.
  * PIT counters actually count backwards. This is why everything here looks reversed.
  */
@@ -104,6 +194,12 @@ void EClockUpdate(struct TimerBase *TimerBase)
     D(bug("[Timer] %s(0x%p)\n", __func__, TimerBase));
 
     flags = PITLock(TimerBase);
+    if (TimerBase->tb_Platform.tb_TSCMode == PCTIMER_TSC_ACTIVE)
+    {
+        EClockTSCUpdate(TimerBase);
+        PITUnlock(flags, TimerBase);
+        return;
+    }
     outb(CH0|ACCESS_LATCH, PIT_CONTROL);        /* Latch the current time value */
     time = ch_read(PIT_CH0);                    /* Read out current 16-bit time */
 
@@ -127,6 +223,11 @@ void EClockSet(struct TimerBase *TimerBase)
 
     outb(CH0|ACCESS_LATCH, PIT_CONTROL);        /* Latch the current time value */
     TimerBase->tb_prev_tick = ch_read(PIT_CH0); /* Read out current 16-bit time */
+    if (TimerBase->tb_Platform.tb_TSCMode == PCTIMER_TSC_ACTIVE)
+    {
+        TimerBase->tb_Platform.tb_TSCBase = tsc_read();
+        TimerBase->tb_Platform.tb_TicksBase = TimerBase->tb_ticks_total;
+    }
     PITUnlock(flags, TimerBase);
 }
 
@@ -195,7 +296,10 @@ void Timer0Setup(struct TimerBase *TimerBase)
      * Now, when our new delay is already in progress, we can spend some time
      * on adding previous value to our time counters.
      */
-    EClockAdd(current_tick, TimerBase);
+    if (TimerBase->tb_Platform.tb_TSCMode == PCTIMER_TSC_ACTIVE)
+        EClockTSCUpdate(TimerBase);
+    else
+        EClockAdd(current_tick, TimerBase);
     /* tb_prev_tick is used by EClockAdd(), so restore it now */
     TimerBase->tb_prev_tick = delay;
     PITUnlock(flags, TimerBase);
