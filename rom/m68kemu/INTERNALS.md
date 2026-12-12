@@ -281,7 +281,9 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   interpreter otherwise, with the reason in the line; anything else, or a value
   of 31 characters or more, is -1. The engine's domain is made with the
   MC68040 FPU profile when the engine offers it (`ENGINE.md`, section 2),
-  otherwise with the base profile.
+  otherwise with the base profile, and with the delivery of the enabled
+  arithmetic FPU exceptions (interface 1.2) when the engine offers that
+  too.
 - **Every CPU stays an `AROSMoira`.** It keeps the registers the thunks use and
   takes every exception, interrupt and library call. With the engine it also has
   an engine CPU (`eng_cpu`), made by the task that holds the program lock. Child
@@ -312,8 +314,15 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   the interrupts are the code of this chapter, unchanged.
   The exception: with the FPU profile, a taken `FTRAPcc` (vector 7, format
   2 frame) or BSUN (vector 48, format 0 frame) that the engine reports is
-  entered by `engFPUException()` without running the instruction again;
-  vectors 49 to 54 from an FPU instruction stop the program.
+  entered by `engFPUException()` before `engSlice()` prefetches from the
+  stopped PC, without running the instruction again.
+  With the 1.2 delivery so are vectors 49 to 54: format 3 after a move out
+  (the PC after it, the address written), format 0 for an exception the
+  engine held from an earlier instruction (this instruction, not run).
+  Without it they stop the program. `engDeliverFPU()` builds the frame for
+  all of them as the 68040 does. `engEnterHandler()` uses the existing
+  `vectorSlot()` lookup described below. An unset vector goes to the
+  fault stub and an odd handler address stops the program.
 - **The Line-F step** (`engFallback()`): when the interpreter's Line-F
   entry reaches the host, the engine's `fpu_step` can complete the
   instruction or report an enabled arithmetic exception. The host then
@@ -1774,8 +1783,8 @@ production sources directly.
 | t_exec_memory_access | test_moira_exec.cpp | `MOVE.L` store/load round trip |
 | (integration) | test_hello_thunks.cpp | A-line trap → `OpenLibrary` and `PutStr` thunks → return |
 | t_decline_*, t_moveq_*, t_no_cpu_*, t_run_fails | test_engine.cpp | the engine slice with two small test engines: a program ends as without an engine, values and flags of an engine come back, no engine CPU with `auto` and with `jit`, a `run()` that fails |
-| t_fpu_rte_format3, t_fpu_step_exception* | test_engine.cpp | format 3 RTE and vector restoration, and format 0 and 3 arithmetic FPU exceptions from a Line-F step including VBR 0 |
-| engine profile | regressions/run_engine_profile.py, test_engine_profile.c | base and 68040 FPU profile negotiation and the capabilities kept by the host |
+| t_fpu_rte_format3, t_fpu_step_exception*, t_fpu_run_exception* | test_engine.cpp | format 3 RTE and vector restoration, and format 0 and 3 arithmetic FPU exceptions from a Line-F step and a slice including VBR 0 |
+| engine profile | regressions/run_engine_profile.py, test_engine_profile.c | base and 68040 FPU profile negotiation, including selection of 1.2 exception delivery and fallback when it is unavailable |
 | library loading bounds | regressions/run_library_loading_bounds.py, test_library_loading_bounds.cpp | the 68k disk library loader and its image helpers extracted from the sources, on well-formed libraries and malformed images (sizes, init tables, function tables, a Resident outside its hunk); a refused attempt gives back every block it took and no other; 27 cases |
 | hunk file loader | regressions/run_hunk_file_loader.py, test_hunk_file_loader.cpp | `M68KEmu_LoadHunksFromMemory()` and `rd32()` extracted from the sources, on well-formed and malformed hunk files; 33 cases |
 | seglist copy | regressions/run_seglist_copy.py, test_seglist_copy.cpp | `M68KEmu_LoadHunks()`, `M68KEmu_ImageHunk()` and `M68KEmu_FreeHunks()` extracted from the sources, on seglists in order and not, with the relocation list of `dos/doshunks.h`; 22 cases |
@@ -1862,7 +1871,15 @@ Further limitations visible in the code:
   targets need a generator that recognises 4-byte pointers.
 - No FPU without an engine that has the FPU profile: the CPU is an LC040,
   and a program without its own FPU emulator faults on F-line instructions.
-  With the profile, an instruction that would raise an enabled arithmetic
-  FP exception (vectors 49 to 54), and one the engine does not implement
-  (FSIN and the other FPSP instructions of a 68040), still is a Line-F
-  exception, vector 11.
+  With the profile, one the engine does not implement (FSIN and the other
+  FPSP instructions of a 68040) still is a Line-F exception, vector 11.
+  The host delivers enabled arithmetic FP exceptions (vectors 49 to 54)
+  reported with `M68KENG_CAP_FPU_EXC` negotiated. With the FPU profile alone
+  they stay Line-F exceptions. Still open there: `tc_TrapCode` is not
+  called, there are no non-maskable traps, an out-of-range `FMOVE.L`
+  stores the saturated value and, with OPERR enabled, takes OPERR at
+  once, where behind the FPSP the reference program saw no exception
+  and 0 stored, an FSAVE in the handler writes the engine's E1 or E3
+  frame, overflow also sets INEX2, a trace pending at the trapping
+  instruction is lost, and an odd PC in a format 3 frame stops the
+  program (`ENGINE.md`, sections 2 and 10).

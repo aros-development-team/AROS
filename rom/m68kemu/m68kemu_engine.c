@@ -164,6 +164,9 @@ static const char *eng_open(struct M68KEmuContext *ctx)
     {
         ctx->eng_host.fpu_profile = M68KENG_FPU_PROFILE_68040;
         caps |= M68KENG_CAP_FPU;
+        /* and the delivery of enabled arithmetic FPU exceptions (1.2) */
+        if (ops->abi_minor >= M68KENG_ABI_MINOR_FPU_EXC && (ops->caps & M68KENG_CAP_FPU_EXC))
+            caps |= M68KENG_CAP_FPU_EXC;
     }
     m68k_engine_map(ctx);
 

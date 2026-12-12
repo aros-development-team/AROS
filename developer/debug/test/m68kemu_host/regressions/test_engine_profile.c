@@ -134,6 +134,22 @@ int main(void)
     table = fpu_table;
     table.size_of = M68KENG_V1_SIZE_OPS;
     expect("a 1.0 table: BASE", base, M68KENG_FPU_PROFILE_NONE);
+    table = fpu_table;
+    table.abi_minor = M68KENG_ABI_MINOR_FPU_EXC;
+    table.caps |= M68KENG_CAP_FPU_EXC;
+    expect("an engine of 1.2 with FPU exception delivery: BASE | FPU | FPU_EXC",
+           fpu | M68KENG_CAP_FPU_EXC, M68KENG_FPU_PROFILE_68040);
+    table = fpu_table;
+    table.caps |= M68KENG_CAP_FPU_EXC;
+    expect("delivery offered by a 1.1 engine: BASE | FPU", fpu, M68KENG_FPU_PROFILE_68040);
+    table = fpu_table;
+    table.abi_minor = M68KENG_ABI_MINOR_FPU_EXC;
+    expect("a 1.2 engine without delivery: BASE | FPU", fpu, M68KENG_FPU_PROFILE_68040);
+    table = fpu_table;
+    table.abi_minor = M68KENG_ABI_MINOR_FPU_EXC;
+    table.caps |= M68KENG_CAP_FPU_EXC;
+    table.fpu_step = NULL;
+    expect("delivery without the FPU profile: BASE", base, M68KENG_FPU_PROFILE_NONE);
     printf("engine profile selection: %d failed\n", failures);
     return failures ? 1 : 0;
 }

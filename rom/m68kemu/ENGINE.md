@@ -109,9 +109,11 @@ A domain requested with `FPU` executes the FPU instructions. A domain
 requested with `BASE` alone keeps the LC040 Line-F stop. The current
 host requests `BASE | FPU` with the 68040 profile when the engine offers
 it with `fpu_get_state`, `fpu_set_state` and `fpu_step`, and base
-execution otherwise. FPU execution and FPU exit records require
-a negotiated profile. The map and stats use the 1.0 sizes. The exit
-accepts the 1.0 prefix and has a 1.2 tail for frame information.
+execution otherwise. With the profile it also requests `FPU_EXC` when
+the engine offers 1.2 exception delivery. FPU execution and FPU exit
+records require a negotiated profile. The map and stats use the 1.0
+sizes. The exit accepts the 1.0 prefix and has a 1.2 tail for frame
+information.
 
 ### ABI 1.1 FPU snapshots
 
@@ -625,10 +627,10 @@ present and imports an all-zero register bank and controls.
   engine.
 - The instruction a run stopped at without executing it is one step of the
   interpreter. An A-line opcode is a library call through the existing
-  dispatcher, with its exception frame and its RTE. `STOP_EXCEPTION`,
-  `STOP_UNSUPPORTED` and `STOP_PC_OUTSIDE` are handled the same way: the
-  interpreter does what it does without an engine, which for an odd PC is
-  to execute from it, not to raise vector 3. So
+  dispatcher, with its exception frame and its RTE. Except for the FPU exits
+  below, `STOP_EXCEPTION`, `STOP_UNSUPPORTED` and `STOP_PC_OUTSIDE` are
+  handled the same way: the interpreter does what it does without an engine,
+  which for an odd PC is to execute from it, not to raise vector 3. So
   `Supervisor()`, ordinary RTE, MOVEC, CINV, CPUSH, MOVE16 and the
   vertical blank and CIA interrupts are the interpreter's code, unchanged.
 - With the FPU profile, `STOP_EXCEPTION` for a coprocessor 1 opcode is not
@@ -637,22 +639,23 @@ present and imports an all-zero register bank and controls.
   11. The host enters the guest's handler itself: a taken `FTRAPcc`
   (vector 7) with a format 2 frame holding `address` as the PC and `pc` as
   the instruction address, BSUN (vector 48) with a format 0 frame holding
-  `address`, the instruction to retry. A vector of 0 becomes the host's
-  fault stub, as for the interpreter's exceptions; the host reads the
-  vector itself, as the low-memory guard refuses its write of the stub
-  into the table. An odd handler address stops the program as a fault.
-  The host builds no frame for vectors 49 to 54 (section 6): such an exit
-  stops the program as a fault.
-- In a domain made with the 1.2 delivery (section 2), an exception the
-  step reports (vectors 49 to 54, format 3 or 0) is entered from the
-  interpreter's Line-F, after the host has taken the Line-F entry back,
-  as the 68040 does: SR to supervisor without trace, the frame on the
-  supervisor stack, and the PC from the vector through the existing
-  `vectorSlot()` lookup. A vector of 0 becomes the host's fault stub and
-  an odd handler address stops the program as a fault. A format 0
-  report counts no executed instruction. A pending trace at the trapping
-  instruction is lost. A step report with a vector outside 49 to 54, a
-  format other than 0 or 3, or an odd stacked PC stops the program.
+  `address`, the instruction to retry. With the 1.2 delivery (section 2),
+  vectors 49 to 54 carry format 3 for a completed move out, with the PC
+  after it and the address written, or format 0 for an exception held
+  from an earlier instruction. The host dispatches the exception before
+  prefetching at the stopped PC. For an opcode-only exit at `$DFEFFE`,
+  for example, it does not read the custom register at `pc + 2`.
+  The host enters the handler with supervisor SR and trace cleared, the
+  frame on the supervisor stack and the PC from the existing
+  `vectorSlot()` lookup. An unset vector reaches the host's fault stub.
+  An odd handler address stops the program as a fault. A pending trace
+  at the trapping instruction is lost. An arithmetic report needs the
+  delivery capability, format 0 or 3 and an even stacked PC. The host
+  stops the program if any of these checks fail.
+- The host delivers a step report (section 2) the same way after taking
+  back the interpreter's Line-F entry. A format 0 report counts no
+  executed instruction on either route. Any other vector from the step
+  stops the program at the instruction.
 - The interpreter treats the RTE of a format 3 frame as a format error.
   Inside the Line-F fallback of a domain made with the 1.2 delivery the
   host takes that entry back and returns as the 68040 does: SR and PC

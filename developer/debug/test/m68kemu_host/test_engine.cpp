@@ -64,6 +64,8 @@ struct TestDomain
     FPUObservation fp[16];
     ULONG fp_exit_pc, fp_vector, fp_address, fp_exits;  /* an FPU exception exit */
     bool  zero_trap;        /* at that exit, ILLEGAL at address 0: a jump there shows */
+    ULONG fp_format, fp_ea;                             /* its 1.2 members */
+    ULONG fp_a2_add = 12;                               /* A2 the exit leaves done */
     /* an exception the stand-in step takes once at step_pc (interface 1.2) */
     ULONG step_pc, step_vector, step_format, step_exceptions;
 };
@@ -241,6 +243,8 @@ static LONG e_run(struct M68KEngCPU *cpu, ULONG budget, struct M68KEngExit *x)
     d->runs++;
     x->opcode = x->vector = x->address = 0;
     x->text[0] = 0;
+    if (x->size_of >= M68KENG_V12_SIZE_EXIT)
+        x->format = x->ea = 0;
     for (;;)
     {
         UWORD op;
@@ -268,7 +272,7 @@ static LONG e_run(struct M68KEngCPU *cpu, ULONG budget, struct M68KEngExit *x)
         {
             /* work the instruction committed before it raised: A2 as an
                (A2)+ operand leaves it; the host must not do it again */
-            c->reg[M68KENG_REG_A0 + 2] += 12;
+            c->reg[M68KENG_REG_A0 + 2] += d->fp_a2_add;
             if (d->zero_trap)
             {
                 d->ctx->mem[0] = 0x4A;
@@ -278,6 +282,13 @@ static LONG e_run(struct M68KEngCPU *cpu, ULONG budget, struct M68KEngExit *x)
             x->vector = d->fp_vector;
             x->opcode = op;
             x->address = d->fp_address;
+            if (x->size_of >= M68KENG_V12_SIZE_EXIT)
+            {
+                x->format = d->fp_format;
+                x->ea = d->fp_ea;
+                if (d->fp_format == 3)
+                    m68k_write32(d->ctx, d->fp_ea, 0x3FC00000);   /* the move out's store: 1.5 */
+            }
             d->fp_exits++;
             break;
         }
@@ -512,6 +523,14 @@ class FPUCheckCPU : public AROSMoira
 public:
     using AROSMoira::AROSMoira;
     unsigned vector_jumps = 0, breaks = 0, watches = 0;
+    mutable u32 watch_read_addr = 0;
+    mutable unsigned watch_reads = 0;
+    u16 read16(u32 addr) const override
+    {
+        if (watch_read_addr && addr == watch_read_addr)
+            watch_reads++;
+        return AROSMoira::read16(addr);
+    }
     /* The host's own Line-F entry for a completed step goes to RTE_ADDR
        and is undone by engFallback(): it is no guest vector call. */
     void didJumpToVector(int, u32 addr) override { if (addr != M68KEMU_RTE_ADDR) vector_jumps++; }
@@ -1284,6 +1303,170 @@ static void t_fpu_step_exception_vbr0()
     OK();
 }
 
+/* the 1.2 members of the exit fp_exit() makes */
+static void fp_exit_frame(TestDomain &d, ULONG format, ULONG ea)
+{
+    d.fp_format = format;
+    d.fp_ea = ea;
+}
+
+/* An arithmetic exception the engine reports from run() reaches the
+   program's vector once, with its frame, and RTE returns from it. */
+static void t_fpu_run_exception()
+{
+    TEST("FPU exits: arithmetic exceptions, formats 3 and 0");
+    struct M68KEmuLibBase base = {};
+    TestDomain d = {};
+    auto *ctx = with_fpu_exc(&base, &d);
+    CHK(ctx, "ctx null");
+    /* NOP; FMOVE.S FP0,(A2)+ and FNOP as the stand-in reports them; NOP */
+    const UWORD program[] = {0x4E71, 0xF21A, 0x6400, 0x4E71, 0xF280, 0x0000, 0x4E71};
+    const UWORD rte[] = {0x4E73, 0x4E71};
+    ULONG entry = words(ctx, program, 7);
+    ULONG handler = words(ctx, rte, 2);
+    ULONG vbr = M68KEmu_HeapAlloc(ctx, 256, 0);
+    ULONG buf = M68KEmu_HeapAlloc(ctx, 16, 0);
+    CHK(entry && handler && vbr && buf, "alloc failed");
+    for (unsigned v : {50u, 52u})
+        m68k_write32(ctx, vbr + v * 4, handler);
+    m68k_gil_obtain(ctx);
+    ctx->running = TRUE;
+    {
+        FPUCheckCPU cpu(ctx);
+        cpu.setModel(Model::M68LC040);
+        cpu.reset();
+        cpu.setVBR(vbr);
+        cpu.setSR(0x2000);
+        cpu.setA(7, ctx->stack_top);
+        cpu.setA(2, buf);
+        cpu.engSetPC(entry);
+
+        /* a move out: format 3, the PC after it, the address written */
+        fp_exit(d, entry + 2, 52, entry + 6);
+        fp_exit_frame(d, 3, buf);
+        d.fp_a2_add = 4;                    /* (A2)+ of a single */
+        ULONG sp = ctx->stack_top - 12;
+        CHK(fpu_steps_until(cpu, handler) == handler, "format 3 did not reach its handler");
+        CHK(ctx->last_exc == 52 && d.fp_exits == 1 && d.fpu_attempts == 0 && cpu.getA(2) == buf + 4 &&
+            m68k_read32(ctx, buf) == 0x3FC00000,
+            "format 3 went through Line-F or ran twice");
+        CHK(cpu.getA(7) == sp && m68k_read16(ctx, sp) == 0x2000 && m68k_read32(ctx, sp + 2) == entry + 6 &&
+            m68k_read16(ctx, sp + 6) == 0x30D0 && m68k_read32(ctx, sp + 8) == buf, "format 3 frame");
+        CHK(fpu_steps_until(cpu, entry + 6) == entry + 6 && cpu.getA(7) == ctx->stack_top &&
+            cpu.getSR() == 0x2000, "RTE from the format 3 frame");
+
+        /* held from an earlier instruction: format 0 at this instruction
+           (the engine takes over after one instruction of the interpreter) */
+        fp_exit(d, entry + 8, 50, entry + 8);
+        fp_exit_frame(d, 0, 0);
+        d.fp_a2_add = 0;                    /* the FNOP does nothing */
+        cpu.engSetPC(entry + 6);
+        sp = ctx->stack_top - 8;
+        CHK(fpu_steps_until(cpu, handler) == handler, "format 0 did not reach its handler");
+        CHK(ctx->last_exc == 50 && d.fp_exits == 2 && d.fpu_attempts == 0 && cpu.getA(2) == buf + 4,
+            "format 0 went through Line-F or changed A2");
+        CHK(cpu.getA(7) == sp && m68k_read16(ctx, sp) == 0x2000 && m68k_read32(ctx, sp + 2) == entry + 8 &&
+            m68k_read16(ctx, sp + 6) == 0x00C8, "format 0 frame");
+        fp_exit(d, 0, 0, 0);
+        CHK(fpu_steps_until(cpu, entry + 8) == entry + 8 && cpu.getA(7) == ctx->stack_top,
+            "RTE from the format 0 frame returns to the instruction");
+        CHK(!ctx->eng_fault && !ctx->faulted, "a delivered exception stopped the program");
+
+        /* Held exception at $DFEFFE (right before custom register $DFF000):
+           engSlice() must deliver the FPU exception without prefetching
+           pc + 2 ($DFF000, BLTDDAT). */
+        const ULONG edge_nop = M68KEMU_CUSTOM_BASE - 6;      /* $DFEFFA */
+        const ULONG edge_moveq = M68KEMU_CUSTOM_BASE - 4;    /* $DFEFFC */
+        const ULONG edge_fp = M68KEMU_CUSTOM_BASE - 2;       /* $DFEFFE */
+        m68k_write16(ctx, edge_nop, 0x4E71);                 /* NOP */
+        m68k_write16(ctx, edge_moveq, 0x7001);               /* MOVEQ #1,D0 */
+        m68k_write16(ctx, edge_fp, 0xF280);                  /* FNOP opcode only */
+        d.moveq = true;
+        fp_exit(d, edge_fp, 50, edge_fp);
+        fp_exit_frame(d, 0, 0);
+        d.fp_a2_add = 0;
+        cpu.watch_read_addr = M68KEMU_CUSTOM_BASE;
+        cpu.watch_reads = 0;
+        cpu.engSetPC(edge_nop);
+        sp = ctx->stack_top - 8;
+        CHK(fpu_steps_until(cpu, handler) == handler,
+            "held exception at $DFEFFE did not reach its handler");
+        CHK(cpu.watch_reads == 0 && !ctx->eng_fault && !ctx->faulted &&
+            cpu.getA(7) == sp && m68k_read32(ctx, sp + 2) == edge_fp &&
+            m68k_read16(ctx, sp + 6) == 0x00C8,
+            "engSlice() prefetched $DFF000 before delivering held FPU exception");
+        cpu.watch_read_addr = 0;
+        d.moveq = false;
+        cpu.setA(7, ctx->stack_top);
+
+        /* a format the interface does not give these vectors stops it */
+        fp_exit(d, entry + 8, 50, entry + 8);
+        fp_exit_frame(d, 2, 0);
+        cpu.engSetPC(entry + 6);
+        fpu_steps_until(cpu, handler);
+        CHK(ctx->eng_fault && ctx->faulted && cpu.getPC0() != handler, "format 2 for vector 50 must stop");
+    }
+    M68KEmu_DestroyContext(ctx);
+    OK();
+}
+
+/* The run route as in production: VBR at 0 and the low-memory guard on.
+   The program sets vector 14 to the exit sentinel and vector 52 itself;
+   the engine's run reports OPERR after a move out, the host delivers it
+   with the format 3 frame, the handler's RTE returns without any access
+   through vector 14, and the program ends normally. With vector 52 left
+   zero the fault stub names vector 52 and the instruction; an odd
+   handler stops the program before any fetch from it. */
+static void t_fpu_run_exception_vbr0()
+{
+    TEST("FPU exits: arithmetic exception at VBR 0, guard on");
+    for (int variant = 0; variant < 3; variant++)
+    {
+        struct M68KEmuLibBase base = {};
+        TestDomain d = {};
+        d.moveq = true;
+        auto *ctx = with_fpu_exc(&base, &d);
+        CHK(ctx, "ctx null");
+        ULONG buf = M68KEmu_HeapAlloc(ctx, 16, 0);
+        CHK(buf, "alloc failed");
+        m68k_write16(ctx, buf + 8, 0);
+        /* ADDQ.W #1,buf+8; RTE: the handler leaves a mark */
+        const UWORD rte[] = {0x5279, static_cast<UWORD>((buf + 8) >> 16), static_cast<UWORD>(buf + 8), 0x4E73};
+        ULONG handler = words(ctx, rte, 4);
+        CHK(handler, "alloc failed");
+        ULONG h = variant == 0 ? handler : variant == 1 ? 0 : handler + 1;
+        /* MOVE.L #SENTINEL,$38.W; MOVE.L #h,$D0.W; MOVEA.L #buf,A2;
+           FMOVE.S FP0,(A2)+; MOVEQ #42,D0; RTS */
+        const UWORD program[] = {
+            0x21FC, static_cast<UWORD>(SENTINEL_ADDR >> 16), static_cast<UWORD>(SENTINEL_ADDR), 0x0038,
+            0x21FC, static_cast<UWORD>(h >> 16), static_cast<UWORD>(h), 0x00D0,
+            0x247C, static_cast<UWORD>(buf >> 16), static_cast<UWORD>(buf),
+            0xF21A, 0x6400, 0x702A, 0x4E75};
+        ctx->entry_point = words(ctx, program, sizeof(program) / sizeof(*program));
+        CHK(ctx->entry_point, "alloc failed");
+        ULONG fmove = ctx->entry_point + 22;
+        fp_exit(d, fmove, 52, fmove + 4);
+        fp_exit_frame(d, 3, buf);
+        d.fp_a2_add = 4;
+        LONG result = M68KEmu_Execute(ctx);
+        CHK(d.fp_exits == 1 && d.fpu_attempts == 0 && m68k_read32(ctx, buf) == 0x3FC00000,
+            "the run did not report OPERR once");
+        if (variant == 0)
+        {
+            CHK(result == 42 && !ctx->faulted && !ctx->eng_fault && m68k_read16(ctx, buf + 8) == 1,
+                "the program did not finish after the handler");
+            CHK(m68k_read32(ctx, 14 * 4) == SENTINEL_ADDR, "vector 14 was not put back");
+        }
+        else if (variant == 1)
+            CHK(ctx->faulted && !ctx->eng_fault && ctx->last_exc == 52 && ctx->last_exc_pc == fmove,
+                "an unset vector must reach the fault stub for vector 52 at the instruction");
+        else
+            CHK(ctx->faulted && ctx->eng_fault && result == 20, "an odd handler must stop the program before it runs");
+        M68KEmu_DestroyContext(ctx);
+    }
+    OK();
+}
+
 /* ---- the tests ------------------------------------------------------------ */
 
 void t_decline_42()
@@ -1440,6 +1623,8 @@ int main()
     t_fpu_rte_format3();
     t_fpu_step_exception();
     t_fpu_step_exception_vbr0();
+    t_fpu_run_exception();
+    t_fpu_run_exception_vbr0();
     printf("%d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
 }
