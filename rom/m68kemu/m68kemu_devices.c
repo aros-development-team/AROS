@@ -32,6 +32,7 @@
 #include <string.h>
 
 #include "m68kemu_intern.h"
+#include "m68kemu_offsets.h"
 #include "m68kemu_shadow.h"
 #include "m68kemu_thunks.h"
 
@@ -810,30 +811,43 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
     BOOL own;
     BYTE err;
 
-    if (!name || !mio) return (IPTR)(LONG)IOERR_OPENFAIL;
+    if (!name || !mio || !m68k_in_mem(ctx, mio, 32))
+    {
+        err = IOERR_OPENFAIL;
+        goto fail;
+    }
     for (i = 0; known_devices[i].name && strcmp(known_devices[i].name, name); i++)
         ;
     if (!known_devices[i].name)
     {
         m68k_log(ctx, "%s: %s is not supported for 68k programs yet",
                  ctx->program_name[0] ? ctx->program_name : "68k program", name);
-        ctx->mem[mio + IO_ERROR] = (UBYTE)IOERR_OPENFAIL;
-        return (IPTR)(LONG)IOERR_OPENFAIL;
+        err = IOERR_OPENFAIL;
+        goto fail;
     }
     kind = known_devices[i].kind;
     size = kind == DEV_TIMER ? sizeof(struct timerequest)
          : kind == DEV_AUDIO ? sizeof(struct IOAudio) : sizeof(struct IOStdReq);
     slot = io_open_slot(ctx, mio);
-    if (!slot) return (IPTR)(LONG)IOERR_OPENFAIL;
+    if (!slot)
+    {
+        err = IOERR_OPENFAIL;
+        goto fail;
+    }
 
     io = AllocVec(size, MEMF_PUBLIC | MEMF_CLEAR);
-    if (!io) return (IPTR)(LONG)IOERR_OPENFAIL;
+    if (!io)
+    {
+        err = IOERR_OPENFAIL;
+        goto fail;
+    }
 
     port = io_reply_port(ctx, m68k_read32(ctx, mio + IO_REPLYPORT), &own);
     if (!port)
     {
         FreeVec(io);
-        return (IPTR)(LONG)IOERR_OPENFAIL;
+        err = IOERR_OPENFAIL;
+        goto fail;
     }
     slot->ownport = own ? port : NULL;
     if (!own)
@@ -858,8 +872,7 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
         FreeVec(io);
         if (own) FreeVec(port);
         slot->ownport = NULL;
-        ctx->mem[mio + IO_ERROR] = (UBYTE)err;
-        return (IPTR)(LONG)err;
+        goto fail;
     }
     /* the program calls the device through io_Device: an m68k base with thunks */
     devbase = M68KEmu_FindLibBase(ctx, name);
@@ -868,6 +881,11 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
                                        kind == DEV_TIMER ? dev_timer_tab :
                                        kind == DEV_CONSOLE ? dev_console_tab : dev_std_tab,
                                        kind == DEV_TIMER ? 7 : kind == DEV_CONSOLE ? 3 : 2, NULL, 0);
+    if (devbase && io->io_Device)
+    {
+        m68k_write16(ctx, devbase + M68K_LIB_VERSION,  io->io_Device->dd_Library.lib_Version);
+        m68k_write16(ctx, devbase + M68K_LIB_REVISION, io->io_Device->dd_Library.lib_Revision);
+    }
     if (kind == DEV_AUDIO)
     {
         io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
@@ -883,6 +901,15 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
     }
     ctx->mem[mio + IO_ERROR] = 0;
     return 0;
+
+fail:
+    if (m68k_in_mem(ctx, mio, 32) && !io_find(ctx, mio))
+    {
+        m68k_write32(ctx, mio + IO_DEVICE, 0);
+        m68k_write32(ctx, mio + IO_UNIT, 0);
+        ctx->mem[mio + IO_ERROR] = (UBYTE)err;
+    }
+    return (IPTR)(LONG)err;
 }
 
 static BYTE io_wait(struct M68KIoMap *m)

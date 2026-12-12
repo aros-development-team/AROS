@@ -5,6 +5,7 @@
     supplies the clock, native I/O and signal operations across a C ABI.
 */
 #include "m68kemu_intern.h"
+#include "m68kemu_offsets.h"
 #include "m68kemu_thunks.h"
 #include "test_child_irq_native.h"
 #include <assert.h>

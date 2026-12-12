@@ -37,7 +37,9 @@ typedef bool BOOL;
 #define PA_SIGNAL 0
 #define PA_IGNORE 2
 
-struct Device { int unused; };
+#define M68K_LIB_VERSION 20
+#define M68K_LIB_REVISION 22
+struct Device { struct { UWORD lib_Version, lib_Revision; } dd_Library; };
 struct Unit { int unused; };
 
 struct Task

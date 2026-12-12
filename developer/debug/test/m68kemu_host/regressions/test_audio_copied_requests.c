@@ -63,7 +63,9 @@ typedef bool BOOL;
 #define D(log)
 #define timeval FixtureTimeVal
 
-struct Device { int unused; };
+#define M68K_LIB_VERSION 20
+#define M68K_LIB_REVISION 22
+struct Device { struct { UWORD lib_Version, lib_Revision; } dd_Library; };
 struct Unit;
 struct Task { ULONG tc_SigAlloc; };
 struct Node {
