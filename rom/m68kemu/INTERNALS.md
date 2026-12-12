@@ -913,6 +913,12 @@ The library tables together hold 443 entries.
 - File handles, locks and seglists travel as native BPTR handles
   (`Open`, `Close`, `Read`, `Write`, `Seek`, `Lock`, `UnLock`, `CurrentDir`,
   `LoadSeg`, `UnLoadSeg`, `NewLoadSeg`, `Input`, `Output`)
+- After checking for a `LoadSeg()` or `NewLoadSeg()` record, `UnLoadSeg()`
+  leaves the image with m68kemu and logs an Information entry only for a
+  nonzero BPTR below `M68KEMU_HANDLE_BASE` with room for its four-byte
+  link in the program's memory. For other nonzero values without a record
+  or a live aligned native BPTR handle, including released or misaligned
+  handles and BPTRs outside program memory, it logs an Error entry.
 - `FileInfoBlock` translation: `Examine`, `ExNext`, `ExamineFH` keep a native FIB
   behind the program's (`ctx->fibs[16]`); `ExAll`/`ExAllEnd` with an
   `ExAllControl` shadow and per-type record sizes; `AllocDosObject(DOS_FIB)`
@@ -1927,9 +1933,12 @@ keeps its `CMF_` bits, which have the same values in both headers.
 - `M68KEMU_CPU jit` or `auto` runs the program on the optional engine, with one
   line saying so and one with its counters (The Optional Engine, above).
 - `m68k_log()` sends messages about a program (unsupported function, library
-  missing, unhandled exception, shadow table full) to `log.resource`, so
-  LogDump and the log viewers show them; with tracing on they also go to the
-  debug output.
+  missing, unhandled exception, shadow table full) to `log.resource` as
+  Error entries, including refused `UnLoadSeg()` values (see dos.library
+  above). `m68k_log_info()` sends the `UnLoadSeg()` notice for a seglist
+  left in the program's memory as an Information entry. LogDump and the
+  log viewers show these entries. With call tracing on, both kinds also
+  go to the debug output.
 
 ## Test Infrastructure
 

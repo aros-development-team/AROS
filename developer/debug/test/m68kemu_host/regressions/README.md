@@ -1993,6 +1993,15 @@ NP_FreeSeglist handover with an actual LoadSeg record. The fixtures use
 recording doubles for DOS and the heap. The LoadSeg runner can compare
 against the version of the PR before the review changes.
 
+The separate `test-library-loading-versions` fixture checks that
+`UnLoadSeg()` leaves an unrecorded library image in the program's memory
+and logs Information when its nonzero BPTR is below `M68KEMU_HANDLE_BASE`
+and the four-byte link fits in program memory. A nonzero value that fits
+neither this rule nor a recorded seglist or a live aligned native handle
+logs Error, as checked with a released handle and out-of-bounds BPTRs.
+The fixture checks that call tracing also writes the notice to debug output
+and that `ReplyPkt()` for a packet in the program's memory still logs Error.
+
 ## audio-open-key
 
 Run `make test-audio-open-key` or `make test-audio-open-key-sanitize` from

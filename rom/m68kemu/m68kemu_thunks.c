@@ -4033,13 +4033,13 @@ static IPTR thunk_dos_LoadSeg(struct M68KEmuContext *ctx, void *cpu)
 }
 
 /* -156: UnLoadSeg(D1=seglist). A copy LoadSeg() or NewLoadSeg() made for the
-   program goes back to the program's heap by its record. A handle goes to
-   native dos, and its slot goes. Any other segList was loaded by m68kemu
-   into the program's memory: the segList of a 68k library, which its init
-   function gets in A0 and gives back from its Expunge, or the program's
-   own. Native dos would walk its hunks as a native segList and FreeMem()
-   parts of the program's memory, so it is left alone, with a line in the
-   log: the image stays in the program's memory, which is m68kemu's. */
+   program goes back to the program's heap by its record. A live handle goes
+   to native dos, and its slot goes. A BPTR below the handle range with its
+   link in the program's memory may be a 68k library's segList, passed in A0
+   to its init function and returned from Expunge, or the program's own.
+   Native dos would walk its hunks as a native segList and FreeMem() parts
+   of the program's memory, so the image stays with m68kemu. Other nonzero
+   values are refused with an Error entry. */
 static IPTR thunk_dos_UnLoadSeg(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG v = THUNK_D(1);
@@ -4053,8 +4053,13 @@ static IPTR thunk_dos_UnLoadSeg(struct M68KEmuContext *ctx, void *cpu)
     if (v < M68KEMU_HANDLE_BASE || v >= M68KEMU_HANDLE_BASE + M68KEMU_MAX_HANDLES * 4 || ((v - M68KEMU_HANDLE_BASE) & 3)
         || !(seg = m68k_bptr_in(ctx, v)))
     {
-        m68k_log(ctx, "%s: UnLoadSeg of a segList in the program's memory: left to m68kemu",
-                 ctx->program_name[0] ? ctx->program_name : "68k program");
+        /* Bound the BPTR before shifting it into a 32-bit byte address. */
+        if (v < M68KEMU_HANDLE_BASE && v <= 0x3fffffffUL && m68k_in_mem(ctx, v << 2, 4))
+            m68k_log_info(ctx, "%s: UnLoadSeg of a segList in the program's memory: left to m68kemu",
+                          ctx->program_name[0] ? ctx->program_name : "68k program");
+        else
+            m68k_log(ctx, "%s: UnLoadSeg of %08lx: not a segList the program holds",
+                     ctx->program_name[0] ? ctx->program_name : "68k program", (unsigned long)v);
         return 0;
     }
     r = UnLoadSeg(seg);

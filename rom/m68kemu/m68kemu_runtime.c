@@ -775,14 +775,11 @@ static struct Library *m68k_LogResBase;
 static APTR m68k_loghandle;
 static struct Node m68k_lognode = { .ln_Name = (char *)"m68kemu" };
 
-void m68k_log(struct M68KEmuContext *ctx, const char *fmt, ...)
+static void m68k_log_v(struct M68KEmuContext *ctx, ULONG type, const char *fmt, va_list ap)
 {
     char buf[256];
-    va_list ap;
 
-    va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
-    va_end(ap);
     if (ctx && ctx->trace_calls)
         bug("[m68kemu] %s\n", buf);
     Forbid();
@@ -799,9 +796,27 @@ void m68k_log(struct M68KEmuContext *ctx, const char *fmt, ...)
         char *c;
         for (c = buf; *c; c++)
             if (*c == '%') *c = '?';
-        logAddEntryA(LOGF_Flag_Type_Error | 20, m68k_loghandle, (CONST_STRPTR)"", (CONST_STRPTR)"m68kemu", 0,
+        logAddEntryA(type | 20, m68k_loghandle, (CONST_STRPTR)"", (CONST_STRPTR)"m68kemu", 0,
                      (CONST_STRPTR)buf, (RAWARG)NULL);
     }
     else if (!ctx || !ctx->trace_calls)
         bug("[m68kemu] %s\n", buf);
+}
+
+void m68k_log(struct M68KEmuContext *ctx, const char *fmt, ...)
+{
+    va_list ap;
+
+    va_start(ap, fmt);
+    m68k_log_v(ctx, LOGF_Flag_Type_Error, fmt, ap);
+    va_end(ap);
+}
+
+void m68k_log_info(struct M68KEmuContext *ctx, const char *fmt, ...)
+{
+    va_list ap;
+
+    va_start(ap, fmt);
+    m68k_log_v(ctx, LOGF_Flag_Type_Information, fmt, ap);
+    va_end(ap);
 }
