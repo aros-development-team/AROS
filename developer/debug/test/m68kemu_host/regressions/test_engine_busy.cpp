@@ -34,6 +34,7 @@
 #define M68KEMU_HOST_WITH_MOIRA
 #define M68KEMU_HOST_CUSTOM_IO
 #define M68KEMU_HOST_CUSTOM_TASK_STATE
+#define M68KEMU_HOST_CUSTOM_TS_DROP
 #define M68KEMU_HOST_CUSTOM_GIL
 
 #include "m68kemu_intern.h"
@@ -188,7 +189,15 @@ void m68k_ts_main(struct M68KEmuContext *ctx)
     ctx->tasks[0].running = TRUE;
 }
 
+void m68k_gil_publish_task(struct M68KEmuContext *, struct Task *, ULONG) {}
+void m68k_blitter_task_drop(struct M68KEmuContext *, struct Task *) {}
+void m68k_socket_task_end(struct M68KEmuContext *, struct M68KTaskState *) {}
+
 } /* extern "C" */
+
+static void Forbid() { engine_busy_forbid(); }
+static void Permit() { engine_busy_permit(); }
+static void Remove(struct Node *) {}
 
 static ULONG SetSignal(ULONG signals, ULONG mask)
 {
@@ -205,6 +214,12 @@ static bool is_task_waiting(HostTask &ht, ULONG mask, unsigned min_count = 1)
 {
     std::lock_guard<std::mutex> lk(ht.mu);
     return ht.waiting && (ht.wait_mask & mask) != 0 && ht.wait_count >= min_count;
+}
+
+static unsigned task_wait_count(HostTask &ht)
+{
+    std::lock_guard<std::mutex> lk(ht.mu);
+    return ht.wait_count;
 }
 
 static void reset_host_task(HostTask &ht)
@@ -2976,6 +2991,576 @@ static void group8_fpu_reset_and_retry()
     finish_group("group8 FPU reset and retry");
 }
 
+/* ---- Group 9: Hardware IRQ abandoned by a task ending inside its handler -- */
+
+struct IrqHandlerGate
+{
+    std::mutex mu;
+    std::condition_variable cv;
+    bool armed = false;
+    bool entered = false;
+    bool resume = false;
+
+    void arm()
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        armed = true;
+        entered = false;
+        resume = false;
+    }
+
+    bool wait_entered()
+    {
+        std::unique_lock<std::mutex> lk(mu);
+        return cv.wait_for(lk, std::chrono::milliseconds(1000), [&] { return entered; });
+    }
+
+    void release()
+    {
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            resume = true;
+        }
+        cv.notify_all();
+    }
+
+    void hold(struct M68KEmuContext *ctx)
+    {
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            if (!armed)
+                return;
+            armed = false;
+            entered = true;
+        }
+        cv.notify_all();
+        m68k_gil_release(ctx);
+        {
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait_for(lk, std::chrono::seconds(5), [&] { return resume; });
+        }
+        m68k_gil_obtain(ctx);
+    }
+};
+
+static IrqHandlerGate g_irq_handler_gate;
+
+#include "exit.inc"
+
+static IPTR engine_busy_irq_gate_thunk(struct M68KEmuContext *ctx, void *)
+{
+    g_irq_handler_gate.hold(ctx);
+    return 0;
+}
+
+static void group9_abandoned_irq_in_service()
+{
+    M68KEmuLibBase base = {};
+    TestDomain d;
+    g_audio_gate.reset();
+    reset_host_task(main_host_task);
+    auto *ctx = make_ctx(&base, &d);
+    ctx->low_guard = FALSE;
+    install_chipset_irq(ctx);
+    ctx->low_guard = TRUE;
+
+    static const M68KThunkEntry dos_thunks[] = {
+        {144, thunk_dos_Exit_m},
+        {150, engine_busy_irq_gate_thunk}
+    };
+    ULONG dosbase = M68KEmu_SetupLibBase(ctx, 0, "dos.library", 160, dos_thunks, 2, nullptr, 0);
+    assert(dosbase != 0);
+
+    ULONG aud0_count = M68KEmu_HeapAlloc(ctx, 4, MEMF_CLEAR);
+    ULONG exit_on_aud0 = M68KEmu_HeapAlloc(ctx, 4, MEMF_CLEAR);
+    ULONG vbl_count = M68KEmu_HeapAlloc(ctx, 4, MEMF_CLEAR);
+    ULONG cia_a_count = M68KEmu_HeapAlloc(ctx, 4, MEMF_CLEAR);
+    ULONG cia_b_count = M68KEmu_HeapAlloc(ctx, 4, MEMF_CLEAR);
+    ULONG code = M68KEmu_HeapAlloc(ctx, 0x200, MEMF_CLEAR);
+    assert(aud0_count && exit_on_aud0 && vbl_count && cia_a_count && cia_b_count && code);
+
+    auto emit16 = [&](ULONG &p, UWORD w) { m68k_write16(ctx, p, w); p += 2; };
+    auto emit32 = [&](ULONG &p, ULONG v) { emit16(p, UWORD(v >> 16)); emit16(p, UWORD(v)); };
+
+    /* Child loop: MOVEQ #32,D7; loop: NOP; DBRA D7,loop; MOVEQ #-1,D0; RTS
+       (takes pending hardware IRQ immediately, or exits cleanly if masked). */
+    ULONG child_loop_pc = code;
+    {
+        ULONG p = child_loop_pc;
+        emit16(p, 0x7E20);
+        emit16(p, 0x4E71);
+        emit16(p, 0x51CF); emit16(p, 0xFFFC);
+        emit16(p, 0x70FF);
+        emit16(p, 0x4E75);
+    }
+    /* Child exit routine: MOVEQ #99,D0; RTS */
+    ULONG exitcode_pc = code + 0x10;
+    {
+        ULONG p = exitcode_pc;
+        emit16(p, 0x7063);
+        emit16(p, 0x4E75);
+    }
+    /* Level-4 AUD0 handler: increment aud0_count; if exit_on_aud0 != 0, clear it,
+       call the optional handler gate (-150) and then dos/Exit(77); otherwise RTS. */
+    ULONG aud0_code = code + 0x20;
+    {
+        ULONG p = aud0_code;
+        emit16(p, 0x52B9); emit32(p, aud0_count);       /* ADDQ.L #1,(aud0_count).L */
+        emit16(p, 0x4AB9); emit32(p, exit_on_aud0);     /* TST.L (exit_on_aud0).L */
+        ULONG beq_at = p;
+        emit16(p, 0x6700);                              /* BEQ.S done (patched below) */
+        emit16(p, 0x42B9); emit32(p, exit_on_aud0);     /* CLR.L (exit_on_aud0).L */
+        emit16(p, 0x2C7C); emit32(p, dosbase);          /* MOVEA.L #dosbase,A6 */
+        emit16(p, 0x4EAE); emit16(p, 0xFF6A);           /* JSR -150(A6) irq_gate */
+        emit16(p, 0x724D);                              /* MOVEQ #77,D1 */
+        emit16(p, 0x4EAE); emit16(p, 0xFF70);           /* JSR -144(A6) Exit */
+        ULONG done_at = p;
+        emit16(p, 0x4E75);                              /* RTS */
+        m68k_write16(ctx, beq_at, UWORD(0x6700u | ((done_at - (beq_at + 2)) & 0xFFu)));
+    }
+    /* Level-3 VERTB server: increment vbl_count; MOVEQ #0,D0 (Z=1); RTS. */
+    ULONG vbl_code = code + 0x60;
+    {
+        ULONG p = vbl_code;
+        emit16(p, 0x52B9); emit32(p, vbl_count);        /* ADDQ.L #1,(vbl_count).L */
+        emit16(p, 0x7000);                              /* MOVEQ #0,D0 */
+        emit16(p, 0x4E75);                              /* RTS */
+    }
+    /* CIA-A Timer A (bit 0) handler: increment cia_a_count; optional gate; dos/Exit(55). */
+    ULONG cia_a_code = code + 0x80;
+    {
+        ULONG p = cia_a_code;
+        emit16(p, 0x52B9); emit32(p, cia_a_count);      /* ADDQ.L #1,(cia_a_count).L */
+        emit16(p, 0x2C7C); emit32(p, dosbase);          /* MOVEA.L #dosbase,A6 */
+        emit16(p, 0x4EAE); emit16(p, 0xFF6A);           /* JSR -150(A6) irq_gate */
+        emit16(p, 0x7237);                              /* MOVEQ #55,D1 */
+        emit16(p, 0x4EAE); emit16(p, 0xFF70);           /* JSR -144(A6) Exit */
+        emit16(p, 0x4E75);                              /* RTS */
+    }
+    /* CIA-A Timer B (bit 1) handler: increment cia_b_count; RTS. */
+    ULONG cia_b_code = code + 0xB0;
+    {
+        ULONG p = cia_b_code;
+        emit16(p, 0x52B9); emit32(p, cia_b_count);      /* ADDQ.L #1,(cia_b_count).L */
+        emit16(p, 0x4E75);                              /* RTS */
+    }
+
+    ULONG aud0_is = M68KEmu_HeapAlloc(ctx, IRQ_IS_SIZE, MEMF_CLEAR);
+    ULONG vbl_is = M68KEmu_HeapAlloc(ctx, IRQ_IS_SIZE, MEMF_CLEAR);
+    ULONG cia_a_is = M68KEmu_HeapAlloc(ctx, IRQ_IS_SIZE, MEMF_CLEAR);
+    ULONG cia_b_is = M68KEmu_HeapAlloc(ctx, IRQ_IS_SIZE, MEMF_CLEAR);
+    m68k_write32(ctx, aud0_is + IRQ_IS_CODE, aud0_code);
+    m68k_write32(ctx, vbl_is + IRQ_IS_CODE, vbl_code);
+    m68k_write32(ctx, cia_a_is + IRQ_IS_CODE, cia_a_code);
+    m68k_write32(ctx, cia_b_is + IRQ_IS_CODE, cia_b_code);
+
+    m68k_gil_obtain(ctx);
+    m68k_chipset_set_int_vector(ctx, INTB_AUD0, aud0_is);
+    m68k_chipset_add_int_server(ctx, INTB_VERTB, vbl_is);
+    m68k_chipset_write16(ctx, 0x09C, 0x7FFF);
+    m68k_chipset_write16(ctx, 0x09A, INTF_SETCLR | INTF_INTEN | INTF_AUD0 | INTF_VERTB);
+    m68k_gil_release(ctx);
+
+    auto reset_leftover_irq = [&] {
+        m68k_gil_obtain(ctx);
+        if (ctx->chipset.irq_active)
+        {
+            ctx->chipset.irq_active = 0;
+            for (unsigned lvl = 1; lvl <= M68KEMU_IRQ_LEVELS; lvl++)
+                ctx->chipset.irq[lvl] = {};
+            ctx->chipset.cia[0].icr_running = 0;
+            ctx->chipset.cia[1].icr_running = 0;
+        }
+        m68k_gil_release(ctx);
+    };
+
+    /* Case 9a: Child calls Exit() inside a level-4 AUD0 handler while a peer sleeps
+       in Wait() with level-3 VERTB pending. Peer enters Wait() only after child owns
+       level 4, so waking peer depends solely on m68k_chipset_irq_task_drop(). Cleanup
+       must happen when M68KEmu_RunTask() leaves (before ch->exitcode and m68k_ts_drop()),
+       unmasking both lower (L3) and same (L4) levels and waking the sleeping peer. */
+    {
+        HostTask peer, child;
+        reset_host_task(peer);
+        reset_host_task(child);
+        const ULONG app_sig = 1u << 16;
+        std::atomic<bool> peer_done{false};
+        ULONG peer_got = 0;
+
+        g_irq_handler_gate.arm();
+        ULONG child_rc = 0, exit_rc = 0;
+        UBYTE active_before_exitcode = 0xFF;
+        struct Task *owner_before_exitcode = reinterpret_cast<struct Task *>(1);
+        WorkerThread t_child([&] {
+            tls_task = &child;
+            m68k_gil_obtain(ctx);
+            m68k_write32(ctx, exit_on_aud0, 1);
+            m68k_chipset_write16(ctx, 0x09C, INTF_SETCLR | INTF_AUD0 | INTF_VERTB);
+            ULONG regs[15] = {};
+            regs[14] = ctx->m68k_sysbase;
+            child_rc = M68KEmu_RunTask(ctx, child_loop_pc, ctx->stack_top - 0x400, regs);
+            active_before_exitcode = ctx->chipset.irq_active;
+            owner_before_exitcode = ctx->chipset.irq[4].owner;
+            /* Simulated ch->exitcode runs after M68KEmu_RunTask() and before m68k_ts_drop(). */
+            exit_rc = M68KEmu_RunTask(ctx, exitcode_pc, ctx->stack_top - 0x400, regs);
+            m68k_ts_drop(ctx);
+            m68k_gil_release(ctx);
+        });
+        g_irq_handler_gate.wait_entered();
+
+        WorkerThread t_peer([&] {
+            tls_task = &peer;
+            m68k_gil_obtain(ctx);
+            {
+                AROSMoira cpu(ctx);
+                setup_cpu_at(cpu, child_loop_pc, ctx->stack_top - 0x800);
+                cpu.ts->cur_cpu = &cpu;
+                peer_got = m68k_wait_sigs(ctx, app_sig);
+                cpu.ts->cur_cpu = nullptr;
+            }
+            m68k_ts_drop(ctx);
+            m68k_gil_release(ctx);
+            publish_checkpoint(peer_done);
+        });
+        wait_blocked_or_done(peer, peer_done, 1, app_sig);
+        check(is_task_waiting(peer, app_sig) && m68k_read32(ctx, vbl_count) == 0,
+              "9a: peer parked in chipset Wait with L3 VBL masked by child L4");
+        unsigned waits_before = task_wait_count(peer);
+
+        g_irq_handler_gate.release();
+        t_child.join();
+
+        check(child_rc == 77 && exit_rc == 99 && m68k_read32(ctx, aud0_count) == 1,
+              "9a: child exited from L4 AUD0 handler and ran exitcode");
+        check(active_before_exitcode == 0 && owner_before_exitcode == nullptr,
+              "9a: L4 dispatch and owner cleared when CPU left, before exitcode");
+
+        /* Peer must wake from Wait() and service the already-pending lower-level L3 VERTB. */
+        wait_blocked_or_done(peer, peer_done, waits_before + 1, app_sig);
+        m68k_gil_obtain(ctx);
+        check(m68k_read32(ctx, vbl_count) == 1 && !(ctx->chipset.intreq & INTF_VERTB) &&
+              ctx->chipset.irq_active == 0 && !ctx->chipset.irq[3].owner,
+              "9a: peer woke and serviced lower-level L3 VBL after L4 abandon");
+        unsigned waits_after_l3 = task_wait_count(peer);
+        /* Now raise the same level (L4 AUD0) with exit_on_aud0 == 0: peer must take it too. */
+        m68k_chipset_write16(ctx, 0x09C, INTF_SETCLR | INTF_AUD0);
+        m68k_gil_release(ctx);
+
+        wait_blocked_or_done(peer, peer_done, waits_after_l3 + 1, app_sig);
+        m68k_gil_obtain(ctx);
+        check(m68k_read32(ctx, aud0_count) == 2 && !(ctx->chipset.intreq & INTF_AUD0) &&
+              ctx->chipset.irq_active == 0 && !ctx->chipset.irq[4].owner,
+              "9a: peer serviced same-level L4 AUD0 after L4 abandon");
+        m68k_gil_release(ctx);
+
+        engine_busy_signal(&peer.task, app_sig);
+        t_peer.join();
+        check(peer_got == app_sig, "9a: peer Wait returned app_sig cleanly");
+        reset_leftover_irq();
+    }
+
+    /* Case 9b: Child calls Exit() inside a CIA-A Timer A (level 2) handler while
+       CIA-A Timer B is also pending and a peer sleeps in Wait(). Clearing icr_running
+       and level 2 lets the peer wake and service Timer B immediately. */
+    {
+        HostTask peer, child;
+        reset_host_task(peer);
+        reset_host_task(child);
+        const ULONG app_sig = 1u << 17;
+        std::atomic<bool> peer_done{false};
+        ULONG peer_got = 0;
+
+        m68k_gil_obtain(ctx);
+        m68k_chipset_write16(ctx, 0x09C, 0x7FFF);
+        m68k_chipset_write16(ctx, 0x09A, INTF_AUD0 | INTF_VERTB);
+        m68k_chipset_write16(ctx, 0x09A, INTF_SETCLR | INTF_INTEN | INTF_PORTS);
+        m68k_cia_vector(ctx, 0, 0, cia_a_is, TRUE);
+        m68k_cia_vector(ctx, 0, 1, cia_b_is, TRUE);
+        m68k_cia_able(ctx, 0, 0x80u | 0x03u);
+        m68k_gil_release(ctx);
+
+        g_irq_handler_gate.arm();
+        ULONG child_rc = 0;
+        UBYTE active_after = 0xFF, icr_running_after = 0xFF, icr_seen = 0xFF;
+        struct Task *owner_after = reinterpret_cast<struct Task *>(1);
+        WorkerThread t_child([&] {
+            tls_task = &child;
+            m68k_gil_obtain(ctx);
+            m68k_cia_set(ctx, 0, 0x80u | 0x03u);
+            ULONG regs[15] = {};
+            regs[14] = ctx->m68k_sysbase;
+            child_rc = M68KEmu_RunTask(ctx, child_loop_pc, ctx->stack_top - 0x400, regs);
+            active_after = ctx->chipset.irq_active;
+            owner_after = ctx->chipset.irq[2].owner;
+            icr_running_after = ctx->chipset.cia[0].icr_running;
+            icr_seen = m68k_cia_set(ctx, 0, 0);
+            m68k_ts_drop(ctx);
+            m68k_gil_release(ctx);
+        });
+        g_irq_handler_gate.wait_entered();
+
+        WorkerThread t_peer([&] {
+            tls_task = &peer;
+            m68k_gil_obtain(ctx);
+            {
+                AROSMoira cpu(ctx);
+                setup_cpu_at(cpu, child_loop_pc, ctx->stack_top - 0x800);
+                cpu.ts->cur_cpu = &cpu;
+                peer_got = m68k_wait_sigs(ctx, app_sig);
+                cpu.ts->cur_cpu = nullptr;
+            }
+            m68k_ts_drop(ctx);
+            m68k_gil_release(ctx);
+            publish_checkpoint(peer_done);
+        });
+        wait_blocked_or_done(peer, peer_done, 1, app_sig);
+        check(is_task_waiting(peer, app_sig) && m68k_read32(ctx, cia_b_count) == 0,
+              "9b: peer parked in Wait with CIA-A Timer B masked by child L2");
+        unsigned waits_before = task_wait_count(peer);
+
+        g_irq_handler_gate.release();
+        t_child.join();
+
+        check(child_rc == 55 && m68k_read32(ctx, cia_a_count) == 1,
+              "9b: child exited from CIA-A Timer A handler");
+        check(active_after == 0 && owner_after == nullptr && icr_running_after == 0 &&
+              !(icr_seen & 0x01u) && (icr_seen & 0x02u),
+              "9b: L2 dispatch, owner and CIA icr_running cleared with Timer B still pending");
+
+        wait_blocked_or_done(peer, peer_done, waits_before + 1, app_sig);
+        m68k_gil_obtain(ctx);
+        check(m68k_read32(ctx, cia_b_count) == 1 && ctx->chipset.irq_active == 0 &&
+              ctx->chipset.cia[0].icr_running == 0,
+              "9b: peer woke and serviced remaining CIA-A Timer B after abandon");
+        m68k_cia_vector(ctx, 0, 0, cia_a_is, FALSE);
+        m68k_cia_vector(ctx, 0, 1, cia_b_is, FALSE);
+        m68k_gil_release(ctx);
+
+        engine_busy_signal(&peer.task, app_sig);
+        t_peer.join();
+        check(peer_got == app_sig, "9b: peer Wait returned app_sig cleanly");
+        reset_leftover_irq();
+    }
+
+    /* Case 9c: Second line of defense -- m68k_ts_drop() abandons a dispatch even
+       when a task drops without going through M68KEmu_RunTask(), waking a peer. */
+    {
+        HostTask peer, child;
+        reset_host_task(peer);
+        reset_host_task(child);
+        const ULONG app_sig = 1u << 18;
+        std::atomic<bool> peer_done{false};
+        ULONG peer_got = 0;
+
+        m68k_gil_obtain(ctx);
+        m68k_write32(ctx, vbl_count, 0);
+        m68k_chipset_write16(ctx, 0x09C, 0x7FFF);
+        m68k_chipset_write16(ctx, 0x09A, INTF_PORTS);
+        m68k_chipset_write16(ctx, 0x09A, INTF_SETCLR | INTF_INTEN | INTF_VERTB);
+        m68k_gil_release(ctx);
+
+        WorkerThread t_child_start([&] {
+            tls_task = &child;
+            m68k_gil_obtain(ctx);
+            m68k_ts(ctx);
+            m68k_chipset_write16(ctx, 0x09C, INTF_SETCLR | INTF_VERTB);
+            m68k_chipset_irq_start(ctx, 3);
+            check((ctx->chipset.irq_active & (1U << 3)) && ctx->chipset.irq[3].owner == &child.task,
+                  "9c: child owns L3 before m68k_ts_drop");
+            m68k_gil_release(ctx);
+        });
+        t_child_start.join();
+
+        WorkerThread t_peer([&] {
+            tls_task = &peer;
+            m68k_gil_obtain(ctx);
+            {
+                AROSMoira cpu(ctx);
+                setup_cpu_at(cpu, child_loop_pc, ctx->stack_top - 0x800);
+                cpu.ts->cur_cpu = &cpu;
+                peer_got = m68k_wait_sigs(ctx, app_sig);
+                cpu.ts->cur_cpu = nullptr;
+            }
+            m68k_ts_drop(ctx);
+            m68k_gil_release(ctx);
+            publish_checkpoint(peer_done);
+        });
+        wait_blocked_or_done(peer, peer_done, 1, app_sig);
+        check(is_task_waiting(peer, app_sig) && m68k_read32(ctx, vbl_count) == 0,
+              "9c: peer parked in Wait with L3 VBL masked by child");
+        unsigned waits_before = task_wait_count(peer);
+
+        WorkerThread t_child_drop([&] {
+            tls_task = &child;
+            m68k_gil_obtain(ctx);
+            m68k_ts_drop(ctx);
+            check(ctx->chipset.irq_active == 0 && ctx->chipset.irq[3].owner == nullptr,
+                  "9c: m68k_ts_drop cleared L3 dispatch and owner");
+            m68k_gil_release(ctx);
+        });
+        t_child_drop.join();
+
+        wait_blocked_or_done(peer, peer_done, waits_before + 1, app_sig);
+        m68k_gil_obtain(ctx);
+        check(m68k_read32(ctx, vbl_count) == 1 && !(ctx->chipset.intreq & INTF_VERTB) &&
+              ctx->chipset.irq_active == 0,
+              "9c: m68k_ts_drop woke sleeping peer to service pending L3 VBL");
+        m68k_gil_release(ctx);
+
+        engine_busy_signal(&peer.task, app_sig);
+        t_peer.join();
+        check(peer_got == app_sig, "9c: peer Wait returned app_sig cleanly");
+        reset_leftover_irq();
+    }
+
+    /* Case 9d: Abandoning child B's level 4 leaves task A's level 3 untouched. */
+    {
+        HostTask task_a, task_b;
+        reset_host_task(task_a);
+        reset_host_task(task_b);
+
+        m68k_gil_obtain(ctx);
+        m68k_chipset_write16(ctx, 0x09C, 0x7FFF);
+        m68k_chipset_write16(ctx, 0x09A, INTF_SETCLR | INTF_INTEN | INTF_AUD0 | INTF_VERTB);
+        m68k_gil_release(ctx);
+
+        WorkerThread ta_enter([&] {
+            tls_task = &task_a;
+            m68k_gil_obtain(ctx);
+            m68k_ts(ctx);
+            m68k_chipset_write16(ctx, 0x09C, INTF_SETCLR | INTF_VERTB);
+            m68k_chipset_irq_start(ctx, 3);
+            m68k_gil_release(ctx);
+        });
+        ta_enter.join();
+
+        WorkerThread tb_exit([&] {
+            tls_task = &task_b;
+            m68k_gil_obtain(ctx);
+            m68k_write32(ctx, exit_on_aud0, 1);
+            m68k_chipset_write16(ctx, 0x09C, INTF_SETCLR | INTF_AUD0);
+            ULONG regs[15] = {};
+            regs[14] = ctx->m68k_sysbase;
+            ULONG rc = M68KEmu_RunTask(ctx, child_loop_pc, ctx->stack_top - 0x400, regs);
+            check(rc == 77 && ctx->chipset.irq_active == (1U << 3) &&
+                  ctx->chipset.irq[3].owner == &task_a.task && ctx->chipset.irq[4].owner == nullptr,
+                  "9d: abandoning task B L4 kept task A L3 intact");
+            m68k_ts_drop(ctx);
+            m68k_gil_release(ctx);
+        });
+        tb_exit.join();
+
+        WorkerThread ta_drop([&] {
+            tls_task = &task_a;
+            m68k_gil_obtain(ctx);
+            m68k_ts_drop(ctx);
+            check(ctx->chipset.irq_active == 0 && ctx->chipset.irq[3].owner == nullptr,
+                  "9d: task A drop cleared remaining L3 dispatch");
+            m68k_gil_release(ctx);
+        });
+        ta_drop.join();
+    }
+
+    /* Case 9e: A nested callback takes AUD0 and stops in Exit() while the
+       same task still owns a lower dispatch started before the callback. */
+    {
+        HostTask peer, caller;
+        const ULONG app_sig = 1u << 19;
+        const unsigned enclosing_level = 2;
+        const unsigned enclosing_bit = 1U << enclosing_level;
+        std::atomic<bool> peer_done{false};
+        ULONG peer_got = 0;
+
+        m68k_gil_obtain(ctx);
+        m68k_write32(ctx, aud0_count, 0);
+        m68k_write32(ctx, vbl_count, 0);
+        m68k_chipset_write16(ctx, 0x09C, 0x7FFF);
+        m68k_chipset_add_int_server(ctx, INTB_PORTS, cia_b_is);
+        m68k_chipset_write16(ctx, 0x09A, INTF_SETCLR | INTF_INTEN | INTF_PORTS | INTF_VERTB | INTF_AUD0);
+        m68k_gil_release(ctx);
+
+        g_irq_handler_gate.arm();
+        WorkerThread t_caller([&] {
+            tls_task = &caller;
+            m68k_gil_obtain(ctx);
+            {
+                AROSMoira outer(ctx);
+                setup_cpu_at(outer, child_loop_pc, ctx->stack_top - 0x400);
+                m68k_write32(ctx, exit_on_aud0, 1);
+                m68k_chipset_write16(ctx, 0x09C, INTF_SETCLR | INTF_PORTS | INTF_AUD0 | INTF_VERTB);
+                m68k_chipset_irq_start(ctx, enclosing_level);
+                struct M68KIrqCall enclosing_call = {};
+                check(m68k_chipset_irq_next(ctx, enclosing_level, 0, &enclosing_call) &&
+                      enclosing_call.code == cia_b_code,
+                      "9e: caller has an enclosing level 2 server dispatch");
+                ULONG regs[15] = {};
+                ULONG rc = M68KEmu_Call68k(ctx, &outer, child_loop_pc, regs);
+                check(rc == 77 && ctx->running && outer.ts->running && m68k_read32(ctx, aud0_count) == 1,
+                      "9e: nested AUD0 handler called Exit and the caller is still running");
+            }
+            check(!(ctx->chipset.irq_active & (1U << 4)) && ctx->chipset.irq[4].owner == nullptr,
+                  "9e: returning from the nested call cleared level 4 and its owner");
+            check((ctx->chipset.irq_active & enclosing_bit) &&
+                  ctx->chipset.irq[enclosing_level].owner == &caller.task &&
+                  ctx->chipset.irq[enclosing_level].shared == INTF_PORTS,
+                  "9e: returning from the nested call kept the caller's enclosing dispatch");
+            m68k_gil_release(ctx);
+        });
+        const bool reached_handler = g_irq_handler_gate.wait_entered();
+
+        WorkerThread t_peer([&] {
+            tls_task = &peer;
+            m68k_gil_obtain(ctx);
+            {
+                AROSMoira cpu(ctx);
+                setup_cpu_at(cpu, child_loop_pc, ctx->stack_top - 0x800);
+                cpu.ts->cur_cpu = &cpu;
+                peer_got = m68k_wait_sigs(ctx, app_sig);
+                cpu.ts->cur_cpu = nullptr;
+            }
+            m68k_ts_drop(ctx);
+            m68k_gil_release(ctx);
+            publish_checkpoint(peer_done);
+        });
+        wait_blocked_or_done(peer, peer_done, 1, app_sig);
+        m68k_gil_obtain(ctx);
+        check(reached_handler, "9e: the nested call reached its AUD0 handler");
+        check(is_task_waiting(peer, app_sig) && ctx->chipset.irq[4].owner == &caller.task &&
+              (ctx->chipset.intreq & INTF_VERTB) && !m68k_read32(ctx, vbl_count),
+              "9e: peer parked with level 3 VBL masked by the nested level 4");
+        const unsigned waits_before = task_wait_count(peer);
+        m68k_gil_release(ctx);
+
+        g_irq_handler_gate.release();
+        t_caller.join();
+
+        wait_blocked_or_done(peer, peer_done, waits_before + 1, app_sig);
+        m68k_gil_obtain(ctx);
+        check(is_task_waiting(peer, app_sig, waits_before + 1) &&
+              m68k_read32(ctx, vbl_count) == 1 && !(ctx->chipset.intreq & INTF_VERTB),
+              "9e: nested callback cleanup woke the peer to service level 3 VBL");
+        m68k_gil_release(ctx);
+
+        engine_busy_signal(&peer.task, app_sig);
+        t_peer.join();
+        check(peer_got == app_sig, "9e: peer Wait returned app_sig cleanly");
+
+        WorkerThread t_caller_drop([&] {
+            tls_task = &caller;
+            m68k_gil_obtain(ctx);
+            m68k_ts_drop(ctx);
+            m68k_gil_release(ctx);
+        });
+        t_caller_drop.join();
+    }
+
+    m68k_gil_obtain(ctx);
+    check(!ctx->faulted && d.err_state_count == 0, "9: no fault or busy-engine calls");
+    m68k_gil_release(ctx);
+    destroy_ctx_clean(ctx);
+    finish_group("group9 abandoned IRQ in service");
+}
+
 int main()
 {
     group1_fpu_callbacks();
@@ -2989,6 +3574,7 @@ int main()
     group6_int_callback();
     group7_child_start();
     group8_fpu_reset_and_retry();
+    group9_abandoned_irq_in_service();
     std::printf("engine busy total: %u checks, %u failed\n", g_total_checks, g_total_failures);
     return g_total_failures ? 1 : 0;
 }

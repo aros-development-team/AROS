@@ -177,6 +177,9 @@ void  m68k_chipset_rem_int_server(struct M68KEmuContext *ctx, ULONG source, ULON
 void  m68k_chipset_irq_start(struct M68KEmuContext *ctx, unsigned level);
 BOOL  m68k_chipset_irq_next(struct M68KEmuContext *ctx, unsigned level, ULONG result,
                            struct M68KIrqCall *call);
+unsigned m68k_chipset_irq_task_levels(const struct M68KChipset *chip, const struct Task *task);
+void  m68k_chipset_irq_task_drop_levels(struct M68KEmuContext *ctx, struct Task *task, unsigned levels);
+void  m68k_chipset_irq_task_drop(struct M68KEmuContext *ctx, struct Task *task);
 void  m68k_chipset_close(struct M68KEmuContext *ctx);
 void  m68k_blitter_free_nodes(struct M68KBlitNode *node);
 void  m68k_blitter_task_drop(struct M68KEmuContext *ctx, struct Task *task);

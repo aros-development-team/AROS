@@ -2472,9 +2472,9 @@ with pthreads and Moira from `rom/m68kemu/Moira` (or `--moira-root`).
 `--build-dir PATH`.
 
 The runner compiles the production `m68kemu_moira.cpp` and `m68kemu_chipset.c`
-with the lock and the engine and chipset waits extracted from
-`m68kemu_tasks.c`, the nesting counts from `m68kemu_shadow.c` and the
-`Forbid`, `Disable`, `Enable`, `Permit` and `Cause` thunks from
+with the lock, engine and chipset waits, and task and timer cleanup extracted
+from `m68kemu_tasks.c`, the nesting counts from `m68kemu_shadow.c` and the
+`Forbid`, `Disable`, `Enable`, `Permit`, `Cause` and `Exit` thunks from
 `m68kemu_thunks.c`. Host tasks are threads, and the engine is a double that
 answers `M68KENG_ERR_STATE` to any call made while another is out, as a real
 domain does. The busy cases park a task's engine call in a Paula register
@@ -2513,12 +2513,17 @@ counts, the published task, and the ExecBase nesting bytes on return.
 Two more groups check the late attach: an integer callback, in a fresh and in a
 reused slot, returns while the audio wait is still held, and a child task
 starts at once and has the reset FPU state at its first FPU instruction. The
-reused integer slot makes no state transfers, slices or FPU steps. A final
+reused integer slot makes no state transfers, slices or FPU steps. The next
 group checks that a callback whose same-task caller has no engine CPU gets
 a fresh engine CPU with a reset bank and null frame, even in a reused slot.
 It also checks successful retries at the first FPU instruction of a child
 and of a callback, and that a callback without a same-task caller reuses
 its slot's engine CPU and imports a cleared bank.
+
+The last group checks IRQ cleanup on task-state drop and after `Exit()` in
+child AUD0 and CIA-A handlers or a nested callback. It checks cleanup before
+child exit code, peer wake-ups, later IRQs and preservation of peer and
+enclosing dispatches.
 
 ## GetScreenDrawInfo() shadow
 

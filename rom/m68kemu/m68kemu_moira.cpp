@@ -1525,6 +1525,9 @@ static ULONG call68k(struct M68KEmuContext *ctx, AROSMoira *outer, ULONG entry,
     if (sp < 64 || sp > ctx->mem_size)
         return 0;
 
+    /* A caller such as the Wait IRQ loop may already own a dispatch. */
+    struct Task *const task = FindTask(NULL);
+    const unsigned irq_on_entry = m68k_chipset_irq_task_levels(&ctx->chipset, task);
     c.startNested(entry, sp, regs, 0x2000 | (ipl << 8));
     if (outer)
         c.setVBR(outer->getVBR());
@@ -1543,6 +1546,7 @@ static ULONG call68k(struct M68KEmuContext *ctx, AROSMoira *outer, ULONG entry,
                      ctx->program_name[0] ? ctx->program_name : "68k program", (unsigned long)pc);
             c.engEndCallbackFPU();
             ts->nest_depth--;
+            m68k_chipset_irq_task_drop_levels(ctx, task, ~irq_on_entry);
             return 0;
         }
         ctx->pc_ring[ctx->pc_ring_pos++ & 511] = pc;
@@ -1552,6 +1556,7 @@ static ULONG call68k(struct M68KEmuContext *ctx, AROSMoira *outer, ULONG entry,
     }
     c.engEndCallbackFPU();
     ts->nest_depth--;
+    m68k_chipset_irq_task_drop_levels(ctx, task, ~irq_on_entry);
     if (return_sr && c.nested_returned && !ctx->faulted)
         *return_sr = c.getSR();
     d0 = c.getD(0);
@@ -1744,6 +1749,7 @@ ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, c
             c.engYieldWaiters();
     }
     d0 = c.getD(0);
+    m68k_chipset_irq_task_drop(ctx, FindTask(NULL));
     if (c.ts != &ctx->orphan)
     {
         c.ts->run_cpu = NULL;
@@ -1986,6 +1992,7 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
         ctx->exit_code = 20;                /* the engine failed: not whatever D0 held */
     if (eng_refused)
         ctx->exit_code = -1;
+    m68k_chipset_irq_task_drop(ctx, FindTask(NULL));
     m68k_input_task_end(ctx);
     cpu.engDrop();                          /* the engine's CPU goes before this task's state */
     m68k_engine_report(ctx);
