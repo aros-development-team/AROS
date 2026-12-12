@@ -565,6 +565,19 @@ static struct M68KIoMap *io_submit_map(struct M68KEmuContext *ctx, ULONG addr)
     return io_find(ctx, addr);
 }
 
+static struct M68KIoMap *io_submit_async(struct M68KEmuContext *ctx, ULONG addr,
+                                        IPTR *result)
+{
+    (void)result;
+    return io_submit_map(ctx, addr);
+}
+
+static BOOL audio_copy_done(const struct M68KIoMap *m)
+{
+    (void)m;
+    return FALSE;
+}
+
 static void io_in(struct M68KEmuContext *ctx, struct M68KIoMap *m)
 {
     m->native->io_Command = m68k_read16(ctx, m->m68k + IO_COMMAND);
