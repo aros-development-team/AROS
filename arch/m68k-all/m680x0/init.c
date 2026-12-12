@@ -120,8 +120,8 @@ static int M680x0Init(struct M680x0Base *M680x0Base)
 {
     struct Library *lib;
 
-    if (!(SysBase->AttnFlags & (AFF_68040 | AFF_68060)))
-        return FALSE; /* 68040/060 only need emulation */
+    if (!(SysBase->AttnFlags & (AFF_68060 | AFF_68080)))
+        return FALSE; /* only the 68060 package is here, which a 68040 can't use */
     if (SysBase->AttnFlags & AFF_68882)
         return FALSE; /* we already have full support? */
     if (!(SysBase->AttnFlags & AFF_FPU40))
