@@ -629,9 +629,9 @@ present and imports an all-zero register bank and controls.
   `STOP_UNSUPPORTED` and `STOP_PC_OUTSIDE` are handled the same way: the
   interpreter does what it does without an engine, which for an odd PC is
   to execute from it, not to raise vector 3. So
-  `Supervisor()`, RTE, exceptions with a guest handler, MOVEC, CINV, CPUSH,
-  MOVE16 and the vertical blank and CIA interrupts are the interpreter's
-  code, unchanged.
+  `Supervisor()`, ordinary RTE, exceptions with a guest handler, MOVEC, CINV,
+  CPUSH, MOVE16 and the vertical blank and CIA interrupts are the
+  interpreter's code, unchanged.
 - With the FPU profile, `STOP_EXCEPTION` for a coprocessor 1 opcode is not
   given to the interpreter: the engine may have committed part of the
   instruction, and Line-F would replay it and reach the guest as vector
@@ -644,6 +644,15 @@ present and imports an all-zero register bank and controls.
   into the table. An odd handler address stops the program as a fault.
   The host builds no frame for vectors 49 to 54 (section 6): such an exit
   stops the program as a fault.
+- The interpreter treats the RTE of a format 3 frame as a format error.
+  Inside the Line-F fallback of a domain made with the 1.2 delivery the
+  host takes that entry back and returns as the 68040 does: SR and PC
+  from the frame, the effective address dropped. This requires supervisor
+  mode and all 12 bytes of the frame in program memory. The host temporarily
+  points vector 14 at its RTE using the existing `vectorSlot()` and
+  `pokeVectorSlot()` helpers. The format error stays if the slot cannot
+  be borrowed, outside this fallback or without delivery. An odd PC in
+  the frame stops the program as a fault.
 - `STOP_HOST`, `STOP_FAULT`, or a `run()` that does not answer `M68KENG_OK`,
   stop the program as a fault (`m68k_program_stop(ctx, TRUE)`) with a
   diagnostic giving PC, opcode and text, and the result of the run is 20.

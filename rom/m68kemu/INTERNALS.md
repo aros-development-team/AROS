@@ -308,12 +308,29 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
 - **What the engine does not execute is the interpreter's**: an A-line opcode
   (a library call, through `willExecute` with its frame and RTE), an instruction
   the engine declines, one that raises an exception, a fetch outside memory. So
-  `Supervisor()`, RTE, exception handlers of the program, MOVEC, the 68040 cache
-  instructions and the interrupts are the code of this chapter, unchanged.
+  `Supervisor()`, ordinary RTE, exception handlers of the program, MOVEC,
+  the 68040 cache instructions and the interrupts are the code of this
+  chapter, unchanged.
   The exception: with the FPU profile, a taken `FTRAPcc` (vector 7, format
   2 frame) or BSUN (vector 48, format 0 frame) that the engine reports is
   entered by `engFPUException()` without running the instruction again;
   vectors 49 to 54 from an FPU instruction stop the program.
+- **The Line-F step** (`engFallback()`): when the interpreter's Line-F
+  entry reaches the host, the engine's `fpu_step` runs the instruction and
+  the host takes the entry back.
+  The interpreter's RTE takes a format 3 frame as a format error; inside
+  this fallback, in a domain made with the 1.2 delivery
+  (`ctx->eng_caps`), `engRTEFormat3()` notices it, the entry is taken back
+  in the same way and `engReturnFormat3()` returns from the 12-byte
+  frame. The fallback uses the existing `vectorSlot()` and
+  `pokeVectorSlot()` helpers to borrow and restore slot 11 for Line-F or
+  slot 14 for the format error. The writer reaches slots at VBR 0 under
+  the low-memory guard and retains the protection for the reset cells
+  and library stubs described below. A refused borrow leaves the format
+  error in place or stops the program after a Line-F step.
+  A program whose supervisor stack overlaps its vector table is not
+  supported: the temporary 8-byte frame can overwrite the Line-F or
+  format error vector before the interpreter reads it.
 - **Memory**: the engine reads and writes the containment buffer itself except
   in the ranges of its map, where it calls `M68KEmu_EngineRead()` and
   `M68KEmu_EngineWrite()`, which call `read8/read16/write8/write16` of that CPU:
@@ -1753,6 +1770,8 @@ production sources directly.
 | t_exec_memory_access | test_moira_exec.cpp | `MOVE.L` store/load round trip |
 | (integration) | test_hello_thunks.cpp | A-line trap → `OpenLibrary` and `PutStr` thunks → return |
 | t_decline_*, t_moveq_*, t_no_cpu_*, t_run_fails | test_engine.cpp | the engine slice with two small test engines: a program ends as without an engine, values and flags of an engine come back, no engine CPU with `auto` and with `jit`, a `run()` that fails |
+| t_fpu_rte_format3 | test_engine.cpp | RTE from a format 3 frame, vector restoration and protected vector slots |
+| engine profile | regressions/run_engine_profile.py, test_engine_profile.c | base and 68040 FPU profile negotiation and the capabilities kept by the host |
 | library loading bounds | regressions/run_library_loading_bounds.py, test_library_loading_bounds.cpp | the 68k disk library loader and its image helpers extracted from the sources, on well-formed libraries and malformed images (sizes, init tables, function tables, a Resident outside its hunk); a refused attempt gives back every block it took and no other; 27 cases |
 | hunk file loader | regressions/run_hunk_file_loader.py, test_hunk_file_loader.cpp | `M68KEmu_LoadHunksFromMemory()` and `rd32()` extracted from the sources, on well-formed and malformed hunk files; 33 cases |
 | seglist copy | regressions/run_seglist_copy.py, test_seglist_copy.cpp | `M68KEmu_LoadHunks()`, `M68KEmu_ImageHunk()` and `M68KEmu_FreeHunks()` extracted from the sources, on seglists in order and not, with the relocation list of `dos/doshunks.h`; 22 cases |

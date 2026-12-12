@@ -174,6 +174,7 @@ static const char *eng_open(struct M68KEmuContext *ctx)
                                                     "the engine refused the program's memory";
     ctx->eng_ops = ops;
     ctx->eng_domain = domain;
+    ctx->eng_caps = caps;
     return NULL;
 }
 

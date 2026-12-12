@@ -23,6 +23,7 @@ struct M68KEmuContext
     LONG eng_status;
     const struct M68KEngOps *eng_ops;
     struct M68KEngDomain *eng_domain;
+    ULONG eng_caps;
 };
 
 static struct Library library;
@@ -99,7 +100,7 @@ static void expect(const char *name, ULONG caps, ULONG profile)
     asked_caps = asked_profile = 0xFFFFFFFFu;
     why = eng_open(&ctx);
     if (why || ctx.eng_ops != &table || asked_caps != caps || asked_profile != profile ||
-        ctx.eng_host.fpu_profile != profile)
+        ctx.eng_host.fpu_profile != profile || ctx.eng_caps != caps)
     {
         printf("FAIL %s: asked caps %lx profile %lx (%s)\n", name, (unsigned long)asked_caps,
                (unsigned long)asked_profile, why ? why : "opened");

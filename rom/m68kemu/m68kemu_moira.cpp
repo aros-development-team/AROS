@@ -52,15 +52,18 @@ class AROSMoira : public Moira
     /* What a Line-F FPU step left for engFallback(). The delegate cannot
        leave Moira early: nothing registers the library's unwind tables on
        AROS, so no C++ exception may cross it. Moira enters the Line-F
-       exception as usual and engFallback() takes that entry back. */
-    enum class LineFStep { NONE, COMPLETED, FAILED };
+       exception as usual and engFallback() takes that entry back. An RTE
+       of a format 3 frame, which the core takes as a format error, is
+       taken back the same way and completed by the host. */
+    enum class LineFStep { NONE, COMPLETED, FAILED, RTE_FORMAT3 };
     struct
     {
         LineFStep outcome;
-        u32 next_pc, pc0, vector_at, vector, frame_at;
+        u32 next_pc, pc0, vector_at, vector, frame_at, rte_sp;
         u16 sr, ird, irc;
         int exception;
         bool trace_exc, frame_kept;
+        bool in_fallback;           /* inside engFallback()'s execute() */
         u8 frame[8];
     } linef = {};
 
@@ -260,6 +263,15 @@ public:
             ops->size_of >= M68KENG_V11_SIZE_FPU_STEP_OPS &&
             (ops->caps & M68KENG_CAP_FPU) && ops->fpu_profile == ctx->eng_host.fpu_profile &&
             ops->fpu_get_state && ops->fpu_set_state && ops->fpu_step;
+    }
+
+    /* Interface 1.2 delivery of the enabled arithmetic exceptions, vectors
+       49 to 54: the engine offers it and the domain was made with it */
+    bool engFPUExc() const
+    {
+        const struct M68KEngOps *ops = ctx->eng_ops;
+        return engFPU() && ops->abi_minor >= M68KENG_ABI_MINOR_FPU_EXC && (ops->caps & M68KENG_CAP_FPU_EXC) &&
+            (ctx->eng_caps & M68KENG_CAP_FPU_EXC);
     }
 
     /* Mark an engine call (ops->run or ops->fpu_step) active on this task.
@@ -475,12 +487,22 @@ public:
     }
 
     /* Called from willExecute() before Moira's Line-F entry, for a step
-       that completed or failed. Keep what engFallback() needs to take the
-       entry back, and point vector 11 at the host's RTE for its duration:
-       the guest's vector may be zero or odd, and an odd one would send
-       Moira into its address error path. */
-    void engKeepLineF(LineFStep outcome)
+       that completed or failed, or before its format error entry for an
+       RTE of a format 3 frame. Keep what engFallback() needs to take the
+       entry back, and point the vector (11, or 14) at the host's RTE for
+       its duration: the program's vector may be zero or odd, and an odd one
+       would send Moira into its address error path. */
+    bool engKeepLineF(LineFStep outcome, unsigned vector = 11)
     {
+        u32 slot = vectorSlot(vector);
+        u32 saved = m68k_read32(ctx, slot);
+        if (saved != M68KEMU_RTE_ADDR)
+        {
+            pokeVectorSlot(slot, M68KEMU_RTE_ADDR);
+            /* The helper can refuse a protected or out-of-range slot. */
+            if (m68k_read32(ctx, slot) != M68KEMU_RTE_ADDR)
+                return false;
+        }
         linef.outcome = outcome;
         linef.sr = getSR();
         linef.trace_exc = (flags & State::TRACE_EXC) != 0;
@@ -493,9 +515,10 @@ public:
         linef.frame_kept = m68k_in_mem(ctx, linef.frame_at, 8);
         if (linef.frame_kept)
             memcpy(linef.frame, ctx->mem + linef.frame_at, 8);
-        linef.vector_at = vectorSlot(11);
-        linef.vector = m68k_read32(ctx, linef.vector_at);
-        m68k_write32(ctx, linef.vector_at, M68KEMU_RTE_ADDR);
+        linef.rte_sp = getA(7);
+        linef.vector_at = slot;
+        linef.vector = saved;
+        return true;
     }
 
     /* One interpreter instruction. After a Line-F FPU step, Moira has
@@ -505,7 +528,9 @@ public:
        or, for a failed step, stay at the instruction. */
     void engFallback()
     {
+        linef.in_fallback = true;
         execute();
+        linef.in_fallback = false;
         if (linef.outcome == LineFStep::NONE)
             return;
         LineFStep outcome = linef.outcome;
@@ -514,7 +539,8 @@ public:
         setA(7, getA(7) + 8);
         if (linef.frame_kept)
             memcpy(ctx->mem + linef.frame_at, linef.frame, 8);
-        m68k_write32(ctx, linef.vector_at, linef.vector);
+        if (linef.vector != M68KEMU_RTE_ADDR)
+            pokeVectorSlot(linef.vector_at, linef.vector);
         /* In the usual supervisor case SR has not changed: setSR() would
            only set CHECK_IRQ and keep the next instructions slow. */
         if (getSR() != linef.sr)
@@ -529,6 +555,11 @@ public:
             setPC(linef.pc0);
             setIRD(linef.ird);
             setIRC(linef.irc);
+            return;
+        }
+        if (outcome == LineFStep::RTE_FORMAT3)
+        {
+            engReturnFormat3();
             return;
         }
 
@@ -547,6 +578,43 @@ public:
             if (debugger.softstopMatches(getPC0())) didReachSoftstop(getPC0());
             if (debugger.breakpointMatches(getPC0())) didReachBreakpoint(getPC0());
         }
+    }
+
+    /* An RTE whose frame is format 3, the 68040's floating-point
+       post-instruction frame: the core knows formats 0, 1, 2 and 11 only.
+       Only when the host asked for the delivery of the arithmetic FPU
+       exceptions and got it, as it delivers such frames then (without it
+       the format error stays, as before), and only for an instruction
+       engFallback() runs, which takes the core's entry back. */
+    bool engRTEFormat3()
+    {
+        u32 sp = getA(7);
+        return linef.in_fallback && cpuModel == Model::M68LC040 && engFPUExc() && getIRD() == 0x4E73 &&
+            (getSR() & 0x2000) &&
+            m68k_in_mem(ctx, sp, 12) && (m68k_read16(ctx, sp + 6) >> 12) == 3;
+    }
+
+    /* The return the 68040 makes from a format 3 frame of 12 bytes: SR and
+       PC from it, the effective address dropped. A frame with an odd PC
+       stops the program: the host has no address error to give here. */
+    void engReturnFormat3()
+    {
+        u32 sp = linef.rte_sp;
+        u16 sr = m68k_read16(ctx, sp);
+        u32 pc = m68k_read32(ctx, sp + 2);
+
+        if (pc & 1)
+        {
+            engFault("returned through a format 3 frame to an odd PC", linef.pc0, linef.ird, "");
+            setPC0(linef.pc0);
+            setPC(linef.pc0);
+            setIRD(linef.ird);
+            setIRC(linef.irc);
+            return;
+        }
+        setA(7, sp + 12);
+        setSR(sr);
+        engSetPC(pc);
     }
 
     u16 lineFReadProgram(u32 addr, bool poll)
@@ -1139,10 +1207,14 @@ public:
             LineFStep outcome = engStepLineF(getIRD());
             if (outcome != LineFStep::NONE)
             {
-                engKeepLineF(outcome);
+                if (!engKeepLineF(outcome) && outcome != LineFStep::FAILED)
+                    engFault("could not borrow the Line-F vector", getPC0(), getIRD(), "");
                 return;
             }
         }
+        if (exc == M68kException::FORMAT_ERROR && engRTEFormat3() &&
+            engKeepLineF(LineFStep::RTE_FORMAT3, 14))
+            return;
 
         if (exc != M68kException::LINEA)
         {

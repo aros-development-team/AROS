@@ -363,6 +363,28 @@ static struct M68KEmuContext *with_fpu(struct M68KEmuLibBase *base, TestDomain *
     return ctx;
 }
 
+/* an engine of interface 1.2 that offers FPU exception delivery, and a
+   domain made with it, as eng_open() makes one */
+static const struct M68KEngOps fpu_exc_ops =
+{
+    M68KENG_V11_SIZE_FPU_STEP_OPS, M68KENG_ABI_MAJOR, M68KENG_ABI_MINOR_FPU_EXC,
+    M68KENG_CAP_BASE | M68KENG_CAP_FPU | M68KENG_CAP_FPU_EXC, 16, "test FPU exception engine",
+    e_domain_create, e_domain_destroy, e_invalidate, e_cpu_create, e_cpu_destroy,
+    e_get_reg, e_set_reg, e_run, e_get_stats, M68KENG_FPU_PROFILE_68040,
+    e_fpu_get, e_fpu_set, e_fpu_step
+};
+
+static struct M68KEmuContext *with_fpu_exc(struct M68KEmuLibBase *base, TestDomain *d)
+{
+    auto *ctx = with_fpu(base, d);
+    if (ctx)
+    {
+        ctx->eng_ops = &fpu_exc_ops;
+        ctx->eng_caps = M68KENG_CAP_BASE | M68KENG_CAP_FPU | M68KENG_CAP_FPU_EXC;
+    }
+    return ctx;
+}
+
 static void t_fpu_root()
 {
     TEST("FPU root: fallback, engine run, fallback");
@@ -763,6 +785,181 @@ static void t_fpu_step_undo()
     OK();
 }
 
+/* the frame of a 68040 FPU exception at sp: SR, PC, format and vector
+   offset, and for format 3 the effective address */
+static void fp_frame(struct M68KEmuContext *ctx, ULONG sp, UWORD sr, ULONG pc, UWORD format_vector, ULONG ea)
+{
+    m68k_write16(ctx, sp, sr);
+    m68k_write32(ctx, sp + 2, pc);
+    m68k_write16(ctx, sp + 6, format_vector);
+    if ((format_vector >> 12) == 3)
+        m68k_write32(ctx, sp + 8, ea);
+}
+
+/* An RTE of the format 3 frame that the host delivers for a move out
+   returns as on a 68040: 12 bytes, SR and PC from the frame, nothing of
+   the core's format error left behind. */
+static void t_fpu_rte_format3()
+{
+    TEST("FPU format 3 frame: RTE returns, no format error");
+    struct M68KEmuLibBase base = {};
+    TestDomain d = {};
+    auto *ctx = with_fpu_exc(&base, &d);
+    CHK(ctx, "ctx null");
+    const UWORD rte[] = {0x4E73, 0x4E71, 0x4E71, 0x4E71};
+    ULONG rte_at = words(ctx, rte, 4);
+    ULONG vbr = M68KEmu_HeapAlloc(ctx, 256, 0);
+    CHK(rte_at && vbr, "alloc failed");
+    UBYTE table[256], below[16];
+    ULONG ssp = ctx->stack_top, usp = ctx->stack_top - 512, frame = ssp - 12;
+    m68k_gil_obtain(ctx);
+    ctx->running = TRUE;
+    {
+        FPUCheckCPU cpu(ctx);
+        cpu.setModel(Model::M68LC040);
+        cpu.reset();
+        cpu.setVBR(vbr);
+        cpu.setUSP(usp);
+        for (unsigned i = 0; i < 256; i += 4)
+            m68k_write32(ctx, vbr + i, rte_at + 4);
+        memcpy(table, ctx->mem + vbr, 256);
+
+        /* back to supervisor code */
+        cpu.setSR(0x2000);
+        cpu.setA(7, frame);
+        fp_frame(ctx, frame, 0x2004, rte_at + 6, 0x30D4, 0x12345678);
+        memcpy(below, ctx->mem + frame - 16, 16);
+        cpu.engSetPC(rte_at);
+        fpu_fallback(cpu);
+        CHK(cpu.getPC0() == rte_at + 6 && cpu.getSR() == 0x2004 && cpu.getA(7) == ssp,
+            "supervisor RTE of a format 3 frame");
+        CHK(!ctx->last_exc && !cpu.vector_jumps && !ctx->eng_fault, "the RTE took an exception");
+        CHK(!memcmp(table, ctx->mem + vbr, 256) && !memcmp(below, ctx->mem + frame - 16, 16),
+            "the RTE changed the vector table or the stack below the frame");
+
+        /* back to user code */
+        cpu.setSR(0x2000);
+        cpu.setA(7, frame);
+        fp_frame(ctx, frame, 0x0000, rte_at + 4, 0x30C4, 0);
+        cpu.engSetPC(rte_at);
+        fpu_fallback(cpu);
+        CHK(cpu.getPC0() == rte_at + 4 && cpu.getSR() == 0x0000 && cpu.getA(7) == usp &&
+            cpu.getISP() == ssp, "user RTE of a format 3 frame");
+        CHK(!ctx->last_exc && !cpu.vector_jumps, "the user RTE took an exception");
+
+        /* a frame with an odd PC stops the program at the RTE */
+        cpu.setSR(0x2000);
+        cpu.setA(7, frame);
+        fp_frame(ctx, frame, 0x2000, rte_at + 5, 0x30D4, 0);
+        cpu.engSetPC(rte_at);
+        fpu_fallback(cpu);
+        CHK(ctx->eng_fault && ctx->faulted && cpu.getPC0() == rte_at && cpu.getA(7) == frame &&
+            !cpu.vector_jumps && !memcmp(table, ctx->mem + vbr, 256), "odd PC in a format 3 frame");
+    }
+    M68KEmu_DestroyContext(ctx);
+
+    /* As in production: VBR at 0 and the low-memory guard on, which
+       refuses the host's m68k_write32() into vector 14. The return must
+       not go near the program's vector 14, here the program's exit
+       sentinel, which ends the program when it is fetched from. */
+    TestDomain d2 = {};
+    ctx = with_fpu_exc(&base, &d2);
+    CHK(ctx, "ctx null");
+    rte_at = words(ctx, rte, 4);
+    CHK(rte_at, "alloc failed");
+    ssp = ctx->stack_top;
+    frame = ssp - 12;
+    m68k_gil_obtain(ctx);
+    ctx->running = TRUE;
+    {
+        FPUCheckCPU cpu(ctx);
+        cpu.setModel(Model::M68LC040);
+        cpu.reset();
+        cpu.setVBR(0);
+        for (unsigned i = 0; i < 4; i++)
+            ctx->mem[14 * 4 + i] = static_cast<UBYTE>(SENTINEL_ADDR >> (24 - 8 * i));
+        ctx->low_guard = TRUE;
+        cpu.setSR(0x2000);
+        cpu.setA(7, frame);
+        fp_frame(ctx, frame, 0x2004, rte_at + 6, 0x30D4, 0);
+        cpu.engSetPC(rte_at);
+        fpu_fallback(cpu);
+        CHK(ctx->running && !ctx->faulted && cpu.getPC0() == rte_at + 6 && cpu.getA(7) == ssp,
+            "with VBR 0 and the guard on, the return went through vector 14");
+        CHK(m68k_read32(ctx, 14 * 4) == SENTINEL_ADDR, "vector 14 was not put back");
+        ctx->low_guard = FALSE;
+
+        /* Odd VBR at mem_size - 59: Moira masks bit 0, so vector 14 sits
+           at the last 4 bytes of RAM (mem_size - 4). The host must mask
+           VBR too, or the write is past RAM and Moira fetches the
+           program's vector 14 (here SENTINEL_ADDR). */
+        ULONG odd_ssp = ctx->stack_top - 64;
+        ULONG odd_frame = odd_ssp - 12;
+        ULONG slot14 = ctx->mem_size - 4;
+        cpu.setVBR(ctx->mem_size - 59);
+        m68k_write32(ctx, slot14, SENTINEL_ADDR);
+        cpu.setSR(0x2000);
+        cpu.setA(7, odd_frame);
+        fp_frame(ctx, odd_frame, 0x2004, rte_at + 6, 0x30D4, 0);
+        cpu.engSetPC(rte_at);
+        fpu_fallback(cpu);
+        CHK(ctx->running && !ctx->faulted && !cpu.vector_jumps && cpu.getPC0() == rte_at + 6 &&
+            cpu.getA(7) == odd_ssp, "odd VBR at mem_size - 59 went through the program's vector 14");
+        CHK(m68k_read32(ctx, slot14) == SENTINEL_ADDR, "vector 14 at mem_size - 4 was not put back");
+
+        /* Wrapped VBR at 0xFFFFFFC8: slot 14 lands at address 0. The
+           shared writer protects that cell, so the real format error
+           stays and the host must leave its frame intact. */
+        ULONG wrap_ssp = ctx->stack_top - 96;
+        ULONG wrap_frame = wrap_ssp - 12;
+        cpu.setVBR(0xFFFFFFC8u);
+        m68k_write32_raw(ctx, 0, rte_at + 4);
+        ctx->low_guard = TRUE;
+        ULONG traps = ctx->low_trap_count;
+        cpu.setSR(0x2000);
+        cpu.setA(7, wrap_frame);
+        fp_frame(ctx, wrap_frame, 0x2004, rte_at + 6, 0x30D4, 0);
+        cpu.engSetPC(rte_at);
+        fpu_fallback(cpu);
+        CHK(ctx->running && !ctx->faulted && cpu.vector_jumps == 1 && ctx->last_exc == 14 &&
+            cpu.getPC0() == rte_at + 4 && cpu.getA(7) == wrap_frame - 8,
+            "wrapped VBR must leave the format error in place");
+        CHK(m68k_read32(ctx, 0) == rte_at + 4 && ctx->low_trap_count == traps + 1,
+            "the shared writer must refuse to overwrite vector 14 at address 0");
+        ctx->low_guard = FALSE;
+    }
+    M68KEmu_DestroyContext(ctx);
+
+    /* A host that did not ask for the delivery keeps the format error */
+    TestDomain d3 = {};
+    ctx = with_fpu_exc(&base, &d3);
+    CHK(ctx, "ctx null");
+    ctx->eng_caps = M68KENG_CAP_BASE | M68KENG_CAP_FPU;
+    rte_at = words(ctx, rte, 4);
+    vbr = M68KEmu_HeapAlloc(ctx, 256, 0);
+    CHK(rte_at && vbr, "alloc failed");
+    ssp = ctx->stack_top;
+    frame = ssp - 12;
+    m68k_gil_obtain(ctx);
+    ctx->running = TRUE;
+    {
+        FPUCheckCPU cpu(ctx);
+        cpu.setModel(Model::M68LC040);
+        cpu.reset();
+        cpu.setVBR(vbr);
+        m68k_write32(ctx, vbr + 14 * 4, rte_at + 4);
+        cpu.setSR(0x2000);
+        cpu.setA(7, frame);
+        fp_frame(ctx, frame, 0x2004, rte_at + 6, 0x30D4, 0);
+        cpu.engSetPC(rte_at);
+        fpu_fallback(cpu);
+        CHK(ctx->last_exc == 14 && cpu.getPC0() == rte_at + 4 && cpu.getA(7) == frame - 8,
+            "without the capability, a format 3 RTE must stay a format error");
+    }
+    M68KEmu_DestroyContext(ctx);
+    OK();
+}
+
 /* As in production: VBR at 0, the table filled by the start for vectors
    2 to 47 only, and the low-memory guard on, so the host cannot write
    the fault stub into vector 48. A BSUN the host enters with that vector
@@ -1012,6 +1209,7 @@ int main()
     t_fpu_step_undo();
     t_fpu_unset_vector();
     t_fpu_odd_vbr();
+    t_fpu_rte_format3();
     printf("%d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
 }
