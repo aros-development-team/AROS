@@ -1466,3 +1466,15 @@ test-screen-custom-bitmap-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_screen_custom_bitmap.py" --cc "$(CC)" --sanitize $(SCREEN_CUSTOM_BITMAP_ARGS)
 
 .PHONY: test-screen-custom-bitmap test-screen-custom-bitmap-sanitize
+
+# GELS calls from a 68k program: run the ordinary and sanitized fixtures in test.
+GELS_PROGRAM_ARGS ?=
+test: test-gels-program test-gels-program-sanitize
+
+test-gels-program:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_gels_program.py" --cc "$(CC)" $(GELS_PROGRAM_ARGS)
+
+test-gels-program-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_gels_program.py" --cc "$(CC)" --sanitize $(GELS_PROGRAM_ARGS)
+
+.PHONY: test-gels-program test-gels-program-sanitize

@@ -167,6 +167,17 @@ and the name and register checks cover the dos.library table only: the
 every function. A pass says nothing about what a thunk does with the values
 it reads.
 
+## GELS calls
+
+```sh
+make -C developer/debug/test/m68kemu_host test-gels-program
+make -C developer/debug/test/m68kemu_host test-gels-program-sanitize
+```
+
+The fixture checks what `InitGels` writes and refuses, that `GetGBuffers`
+returns FALSE, and that no GELS vector calls native graphics.
+`GELS_PROGRAM_ARGS` passes options such as `--source-root PATH`.
+
 ## Requested root-stack reservation
 
 Run from the repository root:
