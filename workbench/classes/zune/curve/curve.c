@@ -314,8 +314,6 @@ static BOOL Curve_ValueAtDouble(const struct Curve_DATA *data,
                                 double x, double *y)
 {
     ULONG lo = 0, hi = data->count;
-    const struct Curve_Point *a, *b;
-    double t;
     if (!data->count || !y)
         return FALSE;
     while (lo < hi)
@@ -332,6 +330,8 @@ static BOOL Curve_ValueAtDouble(const struct Curve_DATA *data,
         *y = (double)data->points[data->count - 1].Y;
     else
     {
+        const struct Curve_Point *a, *b;
+        double t;
         a = &data->points[lo - 1];
         b = &data->points[lo];
         if (data->interpolation == MUIV_Curve_Interpolation_Hold &&
@@ -697,8 +697,7 @@ IPTR Curve__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
 {
     struct Curve_DATA *data = INST_DATA(cl, obj);
     struct RastPort *rp;
-    LONG left, top, width, height, x, y, previousY = 0;
-    ULONG i;
+    LONG left, top, width, height, x, y;
     DoSuperMethodA(cl, obj, (Msg)msg);
     if (!(msg->flags & (MADF_DRAWOBJECT | MADF_DRAWUPDATE)) || !_rp(obj))
         return 0;
@@ -722,6 +721,8 @@ IPTR Curve__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
     }
     if (data->count)
     {
+        LONG previousY = 0;
+        ULONG i;
         SetAPen(rp, _pens(obj)[MPEN_TEXT]);
         for (x = 0; x < width; ++x)
         {
