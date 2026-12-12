@@ -921,10 +921,23 @@ register struct tcpcb *tp;
     return ((struct tcpcb *)0);
 }
 
+/*
+ * The pool is short (m_reclaim()): the reassembly queues are given back,
+ * as FreeBSD and NetBSD do. Their data has not been acknowledged, and the
+ * peers send it again. Net/2's was empty. Nothing that allocates holds a
+ * queue's segments, so a drain from inside an allocation is safe.
+ */
 void
 tcp_drain()
 {
+    struct inpcb *inp;
 
+    for(inp = tcb.lh_first; inp != NULL; inp = inp->inp_list.le_next) {
+        struct tcpcb *tp = intotcpcb(inp);
+
+        if(tp != NULL && tp->t_segq != NULL)
+            tcp_reass_flush(tp);
+    }
 }
 
 /*

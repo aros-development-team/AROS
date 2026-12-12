@@ -145,7 +145,9 @@ has the full description):
 - **The mbuf pool's lock** (`MBUF_LOCK()`, `mb_semaphore`) guards the free lists, the clusters'
   reference counts and the pool's statistics, so that allocating or freeing an mbuf needs no
   `spl`. `m_reclaim()`, which asks the protocols to drain, takes `spl` only if it can have it
-  without waiting (`spl_attempt()`): its caller may hold a socket buffer's lock.
+  without waiting (`spl_attempt()`): its caller may hold a socket buffer's lock. It runs when
+  mbufs run out (`m_retry()`) and, at the next slow timeout, after clusters did (`m_clalloc()`,
+  which holds the pool's lock); TCP's drain gives back the reassembly queues (`tcp_drain()`).
 
 exec grants a shared request whenever a semaphore is held shared, whoever waits for it alone.
 `syscall_semaphore` and `api_semaphore` therefore each have a gate (`syscall_gate`, `api_gate`)
