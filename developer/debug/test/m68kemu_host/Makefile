@@ -1466,3 +1466,15 @@ test-screen-custom-bitmap-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_screen_custom_bitmap.py" --cc "$(CC)" --sanitize $(SCREEN_CUSTOM_BITMAP_ARGS)
 
 .PHONY: test-screen-custom-bitmap test-screen-custom-bitmap-sanitize
+
+# An audio request stays marked while Paula attaches.
+AUDIO_PAULA_ATTACH_MARK_ARGS ?=
+test: test-audio-paula-attach-mark
+
+test-audio-paula-attach-mark:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_paula_attach_mark.py" --cc "$(CC)" $(AUDIO_PAULA_ATTACH_MARK_ARGS)
+
+test-audio-paula-attach-mark-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_paula_attach_mark.py" --cc "$(CC)" --sanitize $(AUDIO_PAULA_ATTACH_MARK_ARGS)
+
+.PHONY: test-audio-paula-attach-mark test-audio-paula-attach-mark-sanitize

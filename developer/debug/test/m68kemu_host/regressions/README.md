@@ -1985,6 +1985,49 @@ later the final reply. It checks both guest addresses, the still-pending
 write after start, ignored stale SendIO flags, the unported message type,
 and cleanup of a copy's uncollected start on owner close.
 
+## audio-paula-attach-mark
+
+Run `make test-audio-paula-attach-mark` or `make test-audio-paula-attach-mark-sanitize` from
+`developer/debug/test/m68kemu_host`.
+
+The fixture extracts the device bridge and deletion thunk. With a
+full request table, simulated Paula calls let a
+peer submit or close during quick `DoIO()` and `BeginIO()` completion.
+The fixture also exercises mark clearance and refusal, marked open,
+an abort delivered to a marked `DoIO()` waiter, eviction and rebinding,
+`WaitIO()` after a refused submission, and refusal followed by deletion
+after the reply port gains a native twin. The lock and port doubles model
+recursive depth, a queued native abort reply and a signal to the waiter.
+The fixture cannot establish native task ownership, scheduling, late
+replies or real allocator reuse. Holding freed blocks until case end
+also hides some stale reads from sanitizers.
+
+An idle copy can stay marked by another task through the polling
+budget, or a scan of a full table with a marked copy can find no
+reusable slot. For a valid, writable 68k audio request without a shadow,
+a refused `SendIO()` or `BeginIO()` sets `io_Error` to `IOERR_UNITBUSY`
+if the same copy is still draining, with no waiter, pending work,
+outstanding start message or queued final reply. If the address is
+unbound, this applies when the binding was lost during the retry or
+the table is still full with a marked copy. A refused quick `BeginIO()`
+completes with that error in program memory. A refused `SendIO()` or
+non-quick `BeginIO()` posts no reply, so waiting for that message can
+block indefinitely.
+With no mapping, `WaitIO()` returns `IOERR_NOCMD` and `CheckIO()`
+returns zero. On an idle mapped copy with no final native reply to
+remove, `WaitIO()` returns the program request's `io_Error`, including
+`IOERR_UNITBUSY` after a refusal. `CheckIO()` returns zero while the
+copy stays marked and can return its address after the mark clears.
+
+Native Paula, I/O and lock reacquisition waits have no deadline. The
+original becomes available before Paula finishes attaching it, and
+its submissions bypass the copy checks. Native collectors can race on
+the same reply, and one can return an already dequeued reply while
+Paula is working. The native `WaitIO()` path can still release the lock
+without pinning the slot, and reuse of both saved addresses can pass
+the identity check. The program must keep its allocation live until
+`DeleteIORequest()` returns and serialize deletion.
+
 ## audio-paula-dma-enable
 
 Run `make test-audio-paula-dma-enable` or `make test-audio-paula-dma-enable-sanitize` from
