@@ -86,10 +86,12 @@ static UWORD LinToLog(ULONG vol)
     return 0x1f;
 }
 
+/* LinToLog()'s inverse: step 0 is full volume, 0x20 silence */
 static ULONG LogToLin(UWORD i)
 {
-    if(i > 31) return 0x10000;
-    return table_5bit[i];
+    if(i == 0) return 0x10000;
+    if(i > 0x20) i = 0x20;
+    return table_5bit[i - 1];
 }
 
 /******************************************************************************
