@@ -1514,3 +1514,15 @@ test-gels-program-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_gels_program.py" --cc "$(CC)" --sanitize $(GELS_PROGRAM_ARGS)
 
 .PHONY: test-gels-program test-gels-program-sanitize
+
+# An audio request stays marked while Paula attaches.
+AUDIO_PAULA_ATTACH_MARK_ARGS ?=
+test: test-audio-paula-attach-mark
+
+test-audio-paula-attach-mark:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_paula_attach_mark.py" --cc "$(CC)" $(AUDIO_PAULA_ATTACH_MARK_ARGS)
+
+test-audio-paula-attach-mark-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_paula_attach_mark.py" --cc "$(CC)" --sanitize $(AUDIO_PAULA_ATTACH_MARK_ARGS)
+
+.PHONY: test-audio-paula-attach-mark test-audio-paula-attach-mark-sanitize
