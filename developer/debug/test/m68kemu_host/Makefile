@@ -933,7 +933,7 @@ test-rastport-fields-in-sanitize:
 
 .PHONY: test-rastport-fields-in test-rastport-fields-in-sanitize
 
-# The font a 68k program's OpenScreen asks for.
+# The mode and font a 68k program's OpenScreen asks for.
 OPENSCREEN_REQUEST_ARGS ?=
 test: test-openscreen-request test-openscreen-request-sanitize
 

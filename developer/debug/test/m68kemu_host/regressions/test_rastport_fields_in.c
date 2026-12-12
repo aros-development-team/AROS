@@ -223,6 +223,14 @@ static BOOL textattr_in(struct M68KEmuContext *ctx, ULONG m68k_ta, struct TextAt
 static struct TextFont *OpenFont(struct TextAttr *ta) { (void)ta; return NULL; }
 static struct TextFont *OpenDiskFont(struct TextAttr *ta) { (void)ta; return NULL; }
 static void CloseFont(struct TextFont *tf) { (void)tf; }
+/* The fixture has no default public screen. */
+struct screen_req;
+static ULONG screen_mode_pick(const struct screen_req *r, ULONG mode, ULONG depth,
+                              WORD width, WORD height, WORD *w, WORD *h)
+{
+    (void)r; (void)mode; (void)depth; (void)width; (void)height; (void)w; (void)h;
+    return INVALID_ID;
+}
 static ULONG GetVPModeID(struct ViewPort *vp) { (void)vp; return INVALID_ID; }
 static ULONG GetBitMapAttr(struct BitMap *bm, ULONG attr) { (void)bm; (void)attr; return 8; }
 static BOOL CloseScreen(struct Screen *s) { (void)s; return TRUE; }

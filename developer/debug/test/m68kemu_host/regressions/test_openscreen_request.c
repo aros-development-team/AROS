@@ -1,9 +1,10 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    OpenScreen and OpenScreenTagList of a 68k program: which font goes to
-    the native OpenScreenTags. A font the program asks for is used when it
-    can be opened; anything else keeps topaz 8.
+    OpenScreen and OpenScreenTagList of a 68k program: which mode, size,
+    depth and font go to the native OpenScreenTags. Stub the default public
+    screen, the display database and the font calls to record the bridge's
+    requests and fallbacks.
 */
 #include <stdarg.h>
 #include <stdint.h>
@@ -21,6 +22,7 @@ typedef void *APTR;
 typedef char *STRPTR;
 typedef const char *CONST_STRPTR;
 typedef short BOOL;
+typedef APTR DisplayInfoHandle;
 #define FALSE 0
 #define TRUE 1
 
@@ -69,6 +71,14 @@ typedef short BOOL;
 #define SA_BackFill      0x80000041u
 #define LAYERS_BACKFILL   ((struct Hook *)0)
 #define LAYERS_NOBACKFILL ((struct Hook *)1)
+#define BIDTAG_NominalWidth  0x80000004u
+#define BIDTAG_NominalHeight 0x80000005u
+#define BIDTAG_DesiredWidth  0x80000006u
+#define BIDTAG_DesiredHeight 0x80000007u
+#define BIDTAG_Depth         0x80000008u
+#define BIDTAG_SourceID      0x8000000Au
+#define DTAG_DISP 0x80000000u
+#define DTAG_DIMS 0x80001000u
 #define INVALID_ID ~0
 #define CUSTOMSCREEN 0x000F
 #define CUSTOMBITMAP 0x0040
@@ -99,6 +109,9 @@ struct Screen {
     struct RastPort RastPort;
 };
 struct NewScreen;
+struct Rectangle { WORD MinX, MinY, MaxX, MaxY; };
+struct DisplayInfo { UWORD NotAvailable; ULONG PropertyFlags; };
+struct DimensionInfo { UWORD MaxDepth; struct Rectangle Nominal; };
 struct Task { int id; };
 struct M68KEmuContext {
     UBYTE *mem;
@@ -115,8 +128,17 @@ struct Registers { ULONG a[2]; };
 static int fx_failures;
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "line %d: %s\n", __LINE__, #expr); fx_failures++; } } while (0)
 
-/* the mode the Workbench runs in */
+/* the display database: the Workbench runs in the first mode */
 #define FX_WB_ID 0x00100001u
+static const struct FxMode { ULONG id; WORD w, h; UWORD maxdepth, notavail; } fx_modes[] = {
+    { FX_WB_ID,    1920, 1080, 24, 0 },
+    { 0x00100002u, 1024,  768, 24, 0 },
+    { 0x00100003u,  640,  480,  8, 0 },
+    { 0x00100004u,  800,  600, 24, 1 },
+    { 0x00200001u,  800,  600, 24, 0 },     /* a second display */
+    { 0x00200002u, 2560, 1440, 24, 0 },
+};
+#define FX_NMODES (sizeof(fx_modes) / sizeof(fx_modes[0]))
 
 /* what the native side saw */
 static struct FxSeen {
@@ -127,6 +149,7 @@ static struct FxSeen {
     char font_name[64];
     UWORD font_ysize;
     UBYTE font_style;
+    unsigned find_display_calls, bestmode_calls;
     unsigned font_opens, disk_font_opens, font_closes, screens_noted;
     unsigned close_order, open_order, order;
 } fx_seen;
@@ -152,6 +175,73 @@ static struct Screen *LockPubScreen(CONST_STRPTR name) { (void)name; return fx_n
 static void UnlockPubScreen(CONST_STRPTR name, struct Screen *s) { (void)name; (void)s; }
 static ULONG GetVPModeID(struct ViewPort *vp) { (void)vp; return FX_WB_ID; }
 static ULONG GetBitMapAttr(struct BitMap *bm, ULONG attr) { (void)bm; return attr == BMA_DEPTH ? 24 : 0; }
+
+static const struct FxMode *fx_mode(ULONG id)
+{
+    for (size_t i = 0; i < FX_NMODES; i++)
+        if (fx_modes[i].id == id)
+            return &fx_modes[i];
+    return NULL;
+}
+
+static DisplayInfoHandle FindDisplayInfo(ULONG id)
+{
+    fx_seen.find_display_calls++;
+    return (DisplayInfoHandle)fx_mode(id);
+}
+
+static ULONG GetDisplayInfoData(DisplayInfoHandle dh, UBYTE *buf, ULONG size, ULONG tag, ULONG id)
+{
+    const struct FxMode *m = dh ? (const struct FxMode *)dh : fx_mode(id);
+    if (!m || m->id != id)
+        return 0;
+    memset(buf, 0, size);
+    if (tag == DTAG_DISP && size >= sizeof(struct DisplayInfo))
+        ((struct DisplayInfo *)buf)->NotAvailable = m->notavail;
+    else if (tag == DTAG_DIMS && size >= sizeof(struct DimensionInfo))
+    {
+        struct DimensionInfo *d = (struct DimensionInfo *)buf;
+        d->MaxDepth = m->maxdepth;
+        d->Nominal.MaxX = m->w - 1;
+        d->Nominal.MaxY = m->h - 1;
+    }
+    else
+        return 0;
+    return size;
+}
+
+/* Fixture model: pick the smallest area meeting size and depth on the
+   source display first, then on the others. */
+static ULONG BestModeIDA(struct TagItem *list)
+{
+    ULONG src = (ULONG)INVALID_ID, dw = 0, dh = 0, dd = 1, best = (ULONG)INVALID_ID;
+    fx_seen.bestmode_calls++;
+    for (struct TagItem *t = list; t->ti_Tag != TAG_DONE; t++)
+        switch (t->ti_Tag)
+        {
+        case BIDTAG_SourceID: src = (ULONG)t->ti_Data; break;
+        case BIDTAG_DesiredWidth: dw = (ULONG)t->ti_Data; break;
+        case BIDTAG_DesiredHeight: dh = (ULONG)t->ti_Data; break;
+        case BIDTAG_Depth: dd = (ULONG)t->ti_Data; break;
+        }
+    for (int pass = 0; pass < 2 && best == (ULONG)INVALID_ID; pass++)
+    {
+        long area = 0;
+        for (size_t i = 0; i < FX_NMODES; i++)
+        {
+            const struct FxMode *m = &fx_modes[i];
+            BOOL same = (m->id & 0xFFFF0000u) == (src & 0xFFFF0000u);
+            if ((pass == 0) != same || m->notavail || (ULONG)m->w < dw || (ULONG)m->h < dh || m->maxdepth < dd)
+                continue;
+            if (best == (ULONG)INVALID_ID || (long)m->w * m->h < area)
+            {
+                best = m->id;
+                area = (long)m->w * m->h;
+            }
+        }
+    }
+    return best;
+}
 
 static struct TextFont *fx_font_named(const struct TextAttr *ta, struct TextFont *font)
 {
@@ -329,6 +419,144 @@ static BOOL fx_topaz(void)
 
 int main(void)
 {
+    const ULONG std = 0xFFFFFFFFu;      /* STDSCREENWIDTH / STDSCREENHEIGHT */
+
+    /* a size the display has a mode of: that mode, at that size, in the
+       depth the display shows */
+    {
+        const ULONG t[] = { SA_Width, 1024, SA_Height, 768, SA_Depth, 8 };
+        fx_tags(t, 6);
+        fx_call(0, TRUE);
+        EXPECT(TRUE, 0x00100002u, 1024, 768, 24);
+        CHECK(fx_seen.bestmode_calls == 1 && fx_topaz());
+    }
+    fx_newscreen(1024, 768, 8, 0);
+    fx_call(FX_NS, FALSE);
+    EXPECT(TRUE, 0x00100002u, 1024, 768, 24);
+
+    /* a classic size no mode has: the Workbench mode and size */
+    fx_newscreen(640, 256, 4, 0);
+    fx_call(FX_NS, FALSE);
+    EXPECT(TRUE, FX_WB_ID, 1920, 1080, 24);
+    CHECK(fx_topaz());
+
+    /* the mode of that size cannot show the depth the screen needs */
+    {
+        const ULONG t[] = { SA_Width, 640, SA_Height, 480, SA_Depth, 4 };
+        fx_tags(t, 6);
+        fx_call(0, TRUE);
+        EXPECT(TRUE, FX_WB_ID, 1920, 1080, 24);
+    }
+    {
+        const ULONG t[] = { SA_DisplayID, 0x00100003u, SA_Width, std, SA_Height, std };
+        fx_tags(t, 6);
+        fx_call(0, TRUE);
+        EXPECT(TRUE, FX_WB_ID, 1920, 1080, 24);
+        CHECK(fx_seen.bestmode_calls == 0);
+    }
+
+    /* The named mode supplies the size even when both axes were omitted. */
+    {
+        const ULONG t[] = { SA_DisplayID, 0x00100002u, SA_Depth, 8 };
+        fx_tags(t, 4);
+        fx_call(0, TRUE);
+        EXPECT(TRUE, 0x00100002u, 1024, 768, 24);
+        CHECK(fx_seen.bestmode_calls == 0);
+    }
+    {
+        const ULONG t[] = { SA_DisplayID, 0x00200001u, SA_Width, 640, SA_Height, 512, SA_Depth, 8 };
+        fx_tags(t, 8);
+        fx_call(0, TRUE);
+        EXPECT(TRUE, 0x00200001u, 800, 600, 24);
+    }
+
+    /* the Workbench's own mode keeps the Workbench's size, which can be
+       larger than the mode's */
+    fx_wb.Width = 2048;
+    fx_wb.Height = 1536;
+    {
+        const ULONG t[] = { SA_DisplayID, FX_WB_ID, SA_Width, std, SA_Height, std };
+        fx_tags(t, 6);
+        fx_call(0, TRUE);
+        EXPECT(TRUE, FX_WB_ID, 2048, 1536, 24);
+    }
+    fx_wb.Width = 1920;
+    fx_wb.Height = 1080;
+
+    /* a classic PAL id, and a mode that is not available: not used */
+    {
+        const ULONG t[] = { SA_DisplayID, 0x00029000u, SA_Width, 640, SA_Height, 256, SA_Depth, 4 };
+        fx_tags(t, 8);
+        fx_call(0, TRUE);
+        EXPECT(TRUE, FX_WB_ID, 1920, 1080, 24);
+    }
+    {
+        const ULONG t[] = { SA_DisplayID, 0x00100004u, SA_Width, 800, SA_Height, 600, SA_Depth, 8 };
+        fx_tags(t, 8);
+        fx_call(0, TRUE);
+        EXPECT(TRUE, FX_WB_ID, 1920, 1080, 24);
+    }
+    /* an id that is not available, with a size another mode has exactly */
+    {
+        const ULONG t[] = { SA_DisplayID, 0x00100004u, SA_Width, 1024, SA_Height, 768, SA_Depth, 8 };
+        fx_tags(t, 8);
+        fx_call(0, TRUE);
+        EXPECT(TRUE, 0x00100002u, 1024, 768, 24);
+        CHECK(fx_seen.bestmode_calls == 1);
+    }
+
+    /* a size only another display has: not by size alone */
+    {
+        const ULONG t[] = { SA_Width, 2560, SA_Height, 1440, SA_Depth, 8 };
+        fx_tags(t, 6);
+        fx_call(0, TRUE);
+        EXPECT(TRUE, FX_WB_ID, 1920, 1080, 24);
+        CHECK(fx_seen.bestmode_calls == 1);
+    }
+
+    /* the Workbench's own size, no size at all, a standard size: no search */
+    {
+        const ULONG t[] = { SA_Width, 1920, SA_Height, 1080, SA_Depth, 8 };
+        fx_tags(t, 6);
+        fx_call(0, TRUE);
+        EXPECT(TRUE, FX_WB_ID, 1920, 1080, 24);
+        CHECK(fx_seen.bestmode_calls == 0);
+    }
+    {
+        const ULONG t[] = { SA_Depth, 8 };
+        fx_tags(t, 2);
+        fx_call(0, TRUE);
+        EXPECT(TRUE, FX_WB_ID, 1920, 1080, 24);
+        CHECK(fx_seen.bestmode_calls == 0);
+    }
+    fx_newscreen(-1, -1, 2, 0);
+    fx_call(FX_NS, FALSE);
+    EXPECT(TRUE, FX_WB_ID, 1920, 1080, 24);
+    CHECK(fx_seen.bestmode_calls == 0);
+
+    /* a plain OpenScreen names no display ID: at the Workbench's size and
+       at the standard size no mode is looked up at all (the runner fills
+       uninitialised locals with a pattern, so an unset request field
+       would show here) */
+    fx_newscreen(1920, 1080, 8, 0);
+    fx_call(FX_NS, FALSE);
+    EXPECT(TRUE, FX_WB_ID, 1920, 1080, 24);
+    CHECK(fx_seen.find_display_calls == 0 && fx_seen.bestmode_calls == 0);
+    fx_newscreen(-1, -1, 2, 0);
+    fx_call(FX_NS, FALSE);
+    CHECK(fx_seen.find_display_calls == 0 && fx_seen.bestmode_calls == 0);
+
+    /* Without a default public screen, the bridge omits SA_DisplayID. */
+    fx_no_wb = TRUE;
+    {
+        const ULONG t[] = { SA_DisplayID, 0x00100002u, SA_Width, 1024, SA_Height, 768, SA_Depth, 8 };
+        fx_tags(t, 8);
+        fx_call(0, TRUE);
+        EXPECT(FALSE, 0, 1024, 768, 8);
+        CHECK(fx_seen.find_display_calls == 0 && fx_seen.bestmode_calls == 0);
+    }
+    fx_no_wb = FALSE;
+
     /* SA_Font that opens: passed on without its tags, closed after */
     fx_textattr("helvetica.font", 13, FSF_TAGGED | FSF_BOLD);
     {

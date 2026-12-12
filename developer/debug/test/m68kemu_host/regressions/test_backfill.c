@@ -116,6 +116,13 @@ static BOOL textattr_in(struct M68KEmuContext *c, ULONG m68k_ta, struct TextAttr
 static struct TextFont *OpenFont(struct TextAttr *ta) { return NULL; }
 static struct TextFont *OpenDiskFont(struct TextAttr *ta) { return NULL; }
 static void CloseFont(struct TextFont *tf) {}
+/* The fixture has no default public screen. */
+struct screen_req;
+static ULONG screen_mode_pick(const struct screen_req *r, ULONG mode, ULONG depth,
+                              WORD width, WORD height, WORD *w, WORD *h)
+{
+    return INVALID_ID;
+}
 
 static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *c, ULONG size, ULONG flags)
 {

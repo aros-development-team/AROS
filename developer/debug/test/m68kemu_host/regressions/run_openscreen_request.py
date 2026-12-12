@@ -26,6 +26,10 @@ def fixture_source(source):
     parts.append('static ULONG open_screen(struct M68KEmuContext *ctx, const struct screen_req *r, '
                  'struct TagItem *more);')
     parts.append(extract_function(thunks, 'textattr_in'))
+    # helpers that choose the mode, where the tree has them
+    for name in ('screen_mode_size', 'screen_mode_pick'):
+        if re.search(r'(?m)^static [^\n;]*\b' + name + r'\s*\(', text):
+            parts.append(extract_function(thunks, name))
     parts.extend(extract_function(thunks, name) for name in (
         'newscreen_in', 'open_screen', 'thunk_intuition_OpenScreen',
         'thunk_intuition_OpenScreenTagList'))
@@ -42,6 +46,9 @@ def run(args, output):
     binary = output / 'test_openscreen_request'
     flags = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all',
              '-fno-omit-frame-pointer'] if args.sanitize else []
+    # uninitialised locals get a nonzero pattern, so that a request field
+    # left unset changes what the fixture sees instead of reading as zero
+    flags.append('-ftrivial-auto-var-init=pattern')
     subprocess.run(shlex.split(args.cc) + flags + [  # nosec B603
         '-std=gnu99', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
         '-Wno-unused-parameter', '-g', '-O1', '-I' + str(output),
