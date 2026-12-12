@@ -36,6 +36,8 @@ struct DrawInfo  *di   = NULL;
 struct RastPort  *RP, RPT;
 ULONG  sigmainwnd=0;
 UBYTE  boopsigad;					/* Type of right prop gadget of window */
+extern Project edit;
+
 
 /* Colors pens */
 struct pens pen = {0,1,3,2,2,1,2,1,3,2,3,0};
@@ -115,6 +117,8 @@ struct NewMenu newmenu[] =
 	{	NM_ITEM, MSG_LOADPREFS_STR,		NULL, 0, 0L, (APTR)504},
 	{	NM_ITEM, MSG_SAVEPREFS_STR,		NULL, 0, 0L, (APTR)505},
 	{	NM_ITEM, MSG_SAVEPREFSAS_STR,		NULL, 0, 0L, (APTR)506},
+	{	NM_ITEM, (STRPTR)NM_BARLABEL,	NULL, 0, 0L, NULL},
+	{	NM_ITEM, "Show Line Numbers", NULL, CHECKIT | CHECKED | MENUTOGGLE, 0L, (APTR)507},
 
 	{NM_END, 0, 0, 0, 0, 0}
 };
@@ -207,6 +211,27 @@ void recalc_sigbits(void)
 #endif
 }
 
+/*** Synchronize a loaded preference with the live GadTools checkmark. ***/
+void sync_line_number_menu(void)
+{
+    struct Menu *menu;
+    if(!Wnd || !Menu) return;
+    for(menu = Menu; menu; menu = menu->NextMenu) {
+        struct MenuItem *item;
+        for(item = menu->FirstItem; item; item = item->NextItem) {
+            if((IPTR)GTMENUITEM_USERDATA(item) == 507) {
+                UWORD expected = prefs.hide_line_numbers ? 0 : CHECKED;
+                if((item->Flags & CHECKED) != expected) {
+                    ClearMenuStrip(Wnd);
+                    item->Flags = (item->Flags & ~CHECKED) | expected;
+                    SetMenuStrip(Wnd, Menu);
+                }
+                return;
+            }
+        }
+    }
+}
+
 /*** Search for text in the newmenu table ***/
 CONST_STRPTR GetMenuText(ULONG MenuID)
 {
@@ -215,8 +240,22 @@ CONST_STRPTR GetMenuText(ULONG MenuID)
 	return nm->nm_Label;
 }
 
+/*** Allocate only enough columns for the current document number. ***/
+UWORD line_number_gutter_width(Project p)
+{
+	ULONG lines = p && p->max_lines ? p->max_lines : 1;
+	UWORD digits = 1;
+	if(prefs.hide_line_numbers) return 0;
+	while(lines >= 10) { lines /= 10; digits++; }
+	/* Preserve at least one editable character column on narrow windows. */
+	if(Wnd && (LONG)Wnd->Width - Wnd->BorderLeft -
+	   (boopsigad ? Prop->scroller.Width : Wnd->BorderRight) - 2 <
+	   (LONG)(digits + 3) * XSIZE) return 0;
+	return (digits + 2) * XSIZE;
+}
+
 /*** Adjust internal variables according to current window size ***/
-void adjust_win(struct Window *wnd, BYTE PrjBar)
+void adjust_win_for_project(struct Window *wnd, BYTE PrjBar, Project project)
 {
 	UWORD tmp;
 
@@ -231,7 +270,9 @@ void adjust_win(struct Window *wnd, BYTE PrjBar)
 	tmp         = gui.nbline * YSIZE;
 	gui.bottom  = gui.top + tmp - 1;
 	gui.botcurs = gui.topcurs + tmp - YSIZE;
-	gui.left    = wnd->BorderLeft;
+	gui.panelleft = wnd->BorderLeft;
+	gui.gutterwidth = line_number_gutter_width(project);
+	gui.left    = gui.panelleft + gui.gutterwidth;
 	tmp         = (boopsigad ? Prop->scroller.Width : wnd->BorderRight);
 	gui.nbcol   = (wnd->Width - tmp - gui.left - 2) / XSIZE;
 	gui.right   = wnd->Width - tmp - 1;
@@ -248,13 +289,20 @@ void adjust_win(struct Window *wnd, BYTE PrjBar)
 	gui.txtmask = pen.fg ^ pen.bg;
 }
 
+/* Legacy callers use the current project; tab activation may supply
+ * the destination project before the global active pointer changes. */
+void adjust_win(struct Window *wnd, BYTE PrjBar)
+{
+	adjust_win_for_project(wnd, PrjBar, edit);
+}
+
 /*** Clear the right column and bottom line where no chars can be written ***/
 void clear_brcorner(void)
 {
 	SetAPen(RP,pen.bg);
-	if(boopsigad || gui.top!=gui.oldtop) Move(RP,gui.left,gui.top-1),Draw(RP,gui.right,RP->cp_y);
+	if(boopsigad || gui.top!=gui.oldtop) Move(RP,gui.panelleft,gui.top-1),Draw(RP,gui.right,RP->cp_y);
 	RectFill(RP,gui.rcurs,gui.top,gui.right,gui.bottom);
-	RectFill(RP,gui.left,gui.bottom+1,gui.right,Wnd->Height-Wnd->BorderBottom-1);
+	RectFill(RP,gui.panelleft,gui.bottom+1,gui.right,Wnd->Height-Wnd->BorderBottom-1);
 	SetAPen(RP,pen.fg);
 }
 
@@ -265,6 +313,7 @@ void prop_adj(Project p)
 
 	extern UBYTE record;
 	if(record == 2) return;
+	if(sync_line_number_geometry(p)) return;
 
 	/* If we have more lines visible than the text actually has (ie. **
 	** there are empty lines visible) the body-size represents the   **
@@ -284,6 +333,7 @@ void prop_adj(Project p)
 
 	/* Let's set it */
 	NewModifyProp((struct Gadget *)Prop,Wnd,NULL,ScrollBar.pinfo.Flags,MAXPOT,VertPot,MAXBODY,VertBody,1);
+	draw_line_numbers(p, gui.topcurs, gui.nbline);
 }
 
 /*** Allocate and attach a prop gadget to the window ***/
@@ -516,6 +566,7 @@ void load_pens( void )
 /*** Init main window returning 0, if all is OK ***/
 long setup( void )
 {
+	struct NewMenu *nm;
 #ifdef __AROS__
 	struct TagItem win_tags[] = {
 		{ TAG_IGNORE, 0 },
@@ -545,7 +596,13 @@ long setup( void )
 	if(Vi || (Vi = (void *) GetVisualInfoA(Scr,NULL)))
 	{
 		/* Build the menu-strip and compute menu items size */
-		if(Menu || (Menu = (void *) CreateMenusA(newmenu, MenuTags)))
+		/* The saved flag has inverse semantics so legacy files default ON. */
+			for(nm = newmenu; nm->nm_Type != NM_END; nm++)
+				if((IPTR)nm->nm_UserData == 507) {
+					if(prefs.hide_line_numbers) nm->nm_Flags &= ~CHECKED;
+					else nm->nm_Flags |= CHECKED;
+				}
+			if(Menu || (Menu = (void *) CreateMenusA(newmenu, MenuTags)))
 		{
 			if( LayoutMenus(Menu, Vi, GTMN_TextAttr, (IPTR)&prefs.attrscr, TAG_DONE) )
 			{
