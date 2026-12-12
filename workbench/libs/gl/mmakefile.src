@@ -56,7 +56,7 @@ GL_RELLIB_SOURCES := \
 #MM
 workbench-libs-gl-gen-stubs: $(GENDIR)/$(CURDIR)/.stubs-generated
 
-$(GENDIR)/$(CURDIR)/.stubs-generated : 
+$(GENDIR)/$(CURDIR)/.stubs-generated : $(GENMODULE) $(SRCDIR)/$(CURDIR)/gl.conf
 	@$(ECHO) "Generating GL.library API stubs..."
 	@$(GENMODULE) -c $(SRCDIR)/$(CURDIR)/gl.conf -d $(GENDIR)/$(CURDIR) writefiles gl library
 	@$(TOUCH) $@
@@ -68,7 +68,7 @@ $(GENDIR)/$(CURDIR)/.stubs-generated :
 #MM
 workbench-libs-gl-gen-includes: $(GENDIR)/$(CURDIR)/.includes-generated
 
-$(GENDIR)/$(CURDIR)/.includes-generated : $(GENMODULE)
+$(GENDIR)/$(CURDIR)/.includes-generated : $(GENMODULE) $(SRCDIR)/$(CURDIR)/gl.conf
 	@$(ECHO) "Generating GL.library API headers..."
 	@$(GENMODULE) -c $(SRCDIR)/$(CURDIR)/gl.conf -d $(GENDIR)/$(CURDIR)/include writeincludes gl library
 	@$(GENMODULE) -c $(SRCDIR)/$(CURDIR)/gl.conf -d $(GENDIR)/$(CURDIR)/include writelibdefs gl library
