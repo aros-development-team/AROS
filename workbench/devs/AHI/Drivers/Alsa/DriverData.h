@@ -35,6 +35,11 @@ struct AlsaData {
     APTR                mixbuffer;
 
     APTR                alsahandle;
+    struct Process      *capturetask;
+    APTR                capturehandle;
+    WORD                *capturebuffers;
+    ULONG               captureframes;
+    BYTE                capturesignal;
 };
 
 
