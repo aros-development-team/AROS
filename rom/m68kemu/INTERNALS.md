@@ -1022,6 +1022,19 @@ a gadget.
   `FindDisplayInfo`, `GetDisplayInfoData`
 - `Move`, `Draw`, `RectFill`, `ScrollRaster`, `SetAPen`, `SetBPen`, `SetDrMd`,
   `SetABPenDrMd`
+- GELS (VSprites, Bobs, AnimObs): the bridge has no native counterpart for a
+  program's GEL list, so nothing is drawn and no collision routine is called.
+  `InitGels` links the head and tail VSprites and the `GelsInfo` in the 68k
+  layout, in the program's memory, and refuses odd, overlapping or
+  out-of-memory structures, and structures below 0x400 while the low-memory
+  guard is on. It clears the first entry of the collision table when
+  `GelsInfo` points at one inside the program's memory. The other fourteen
+  calls (`AddBob`,
+  `AddVSprite`, `DoCollision`, `DrawGList`, `InitMasks`, `RemIBob`,
+  `RemVSprite`, `SetCollision`, `SortGList`, `AddAnimOb`, `Animate`,
+  `GetGBuffers`, `InitGMasks`, `FreeGBuffers`) are ignored and never reach
+  native graphics: `InitMasks` and `InitGMasks` compute no masks and
+  `GetGBuffers` returns FALSE
 
 **gadtools.library**: `CreateGadgetA`, `FreeGadgets`, `CreateContext`,
 `GT_SetGadgetAttrsA`, `GT_GetGadgetAttrsA` build native gadgets and give the
