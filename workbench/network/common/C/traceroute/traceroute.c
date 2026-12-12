@@ -515,6 +515,70 @@ struct	outproto *proto = &protos[0];
 
 const char *ip_hdr_key = "vhtslen id  off tlprsum srcip   dstip   opts";
 
+/******************************************************************************
+
+    NAME
+
+        traceroute
+
+    SYNOPSIS
+
+        traceroute [options] host [packetlen]
+
+    LOCATION
+
+        C:
+
+    FUNCTION
+
+        Sends probes with increasing hop limits and reports responding
+        routers and round-trip times along the network path.
+
+    INPUTS
+
+        host          Destination host name or IP address.
+        packetlen     Optional probe packet length.
+        -4            Use IPv4.
+        -6            Use IPv6.
+        -a            Include autonomous system numbers for each hop.
+        -A as_server  Use the specified autonomous system lookup server.
+        -d            Request socket debugging.
+        -D            Display differences in quoted IP headers.
+        -e            Keep the probe's destination port fixed.
+        -E            Request ECN-related diagnostics.
+        -F            Set the IPv4 don't-fragment flag.
+        -f first_ttl  Set the first hop limit (-M is an alias).
+        -g gateway    Specify an IPv4 loose-source-route gateway.
+        -i interface  Select the outgoing interface.
+        -I            Select ICMP probes.
+        -m max_ttl    Set the maximum hop limit.
+        -n            Display numeric addresses.
+        -P protocol   Select the probe protocol.
+        -p port       Select the destination port.
+        -q probes     Set the number of probes per hop.
+        -r            Bypass the routing table where supported.
+        -s address    Set the source address.
+        -S            Include per-hop packet loss percentages.
+        -t tos        Set the IPv4 type-of-service value.
+        -v            Print additional diagnostics.
+        -w seconds    Set the response wait interval.
+        -x            Toggle IP checksum generation.
+        -z ms         Pause between probes in milliseconds.
+
+    RESULT
+
+        Reports argument, socket, and probe errors. On normal completion,
+        displays the responses received for each hop; a missing reply
+        does not establish that the destination is unreachable.
+
+    NOTES
+
+        IPv4 gateway options cannot be used with IPv6. ECN and probe
+        protocol capabilities depend on the built network stack.
+        Autonomous system lookups may require a separate lookup service.
+
+******************************************************************************/
+
 int
 main(int argc, char **argv)
 {
@@ -1516,6 +1580,10 @@ main(int argc, char **argv)
 	exit(0);
 }
 
+/*
+ * Wait for readability on the IPv4 reply socket and receive a packet;
+ * matching is checked separately.
+ */
 int
 wait_for_reply(register int sock, register struct sockaddr_in *fromp,
     register const struct timeval *tp)
@@ -1555,6 +1623,7 @@ wait_for_reply(register int sock, register struct sockaddr_in *fromp,
 	return (cc);
 }
 
+/* Build and transmit the selected IPv4 probe. */
 void
 send_probe(int seq, int ttl)
 {
@@ -1606,6 +1675,7 @@ send_probe(int seq, int ttl)
 }
 
 #if	defined(IPSEC) && defined(IPSEC_POLICY_IPSEC)
+/* Set the selected IPsec policy on the probe socket. */
 int
 setpolicy(int so, char *policy)
 {
@@ -1625,6 +1695,7 @@ setpolicy(int so, char *policy)
 }
 #endif
 
+/* Compute the elapsed time between two timestamps in milliseconds. */
 double
 deltaT(struct timeval *t1p, struct timeval *t2p)
 {
@@ -1655,6 +1726,7 @@ pr_type(register u_char t)
 	return (ttab[t]);
 }
 
+/* Check whether an IPv4 response belongs to the current probe. */
 int
 packet_ok(register u_char *buf, int cc, register struct sockaddr_in *from,
     register int seq)
@@ -1718,6 +1790,7 @@ packet_ok(register u_char *buf, int cc, register struct sockaddr_in *from,
 	return (0);
 }
 
+/* Initialize the outgoing ICMP probe header. */
 void
 icmp_prep(struct outdata *outdata)
 {
@@ -1732,6 +1805,7 @@ icmp_prep(struct outdata *outdata)
 		icmpheader->icmp_cksum = 0xffff;
 }
 
+/* Match an ICMP reply to its originating probe. */
 int
 icmp_check(const u_char *data, int seq)
 {
@@ -1741,6 +1815,7 @@ icmp_check(const u_char *data, int seq)
 	    && icmpheader->icmp_seq == htons(seq));
 }
 
+/* Initialize the outgoing UDP probe header and checksum. */
 void
 udp_prep(struct outdata *outdata)
 {
@@ -1758,6 +1833,7 @@ udp_prep(struct outdata *outdata)
 	return;
 }
 
+/* Match an incoming UDP packet to the current probe. */
 int
 udp_check(const u_char *data, int seq)
 {
@@ -1767,6 +1843,7 @@ udp_check(const u_char *data, int seq)
 	    ntohs(udp->uh_dport) == port + (fixedPort ? 0 : seq));
 }
 
+/* Initialize the outgoing UDP-Lite probe header. */
 void
 udplite_prep(struct outdata *outdata)
 {
@@ -1784,6 +1861,7 @@ udplite_prep(struct outdata *outdata)
 	return;
 }
 
+/* Match a received UDP-Lite packet to the current probe. */
 int
 udplite_check(const u_char *data, int seq)
 {
@@ -1793,6 +1871,7 @@ udplite_check(const u_char *data, int seq)
 	    ntohs(udp->uh_dport) == port + (fixedPort ? 0 : seq));
 }
 
+/* Initialize the outgoing TCP probe header. */
 void
 tcp_prep(struct outdata *outdata)
 {
@@ -1810,6 +1889,7 @@ tcp_prep(struct outdata *outdata)
 	    tcp->th_sum = p_cksum(outip, (u_short *)tcp, protlen, protlen);
 }
 
+/* Check the TCP probe identifier and destination port. */
 int
 tcp_check(const u_char *data, int seq)
 {
@@ -1820,6 +1900,7 @@ tcp_check(const u_char *data, int seq)
 	    && tcp->th_seq == (tcp_seq)((tcp->th_sport << 16) | tcp->th_dport));
 }
 
+/* Initialize the outgoing SCTP probe and its checksum. */
 void
 sctp_prep(struct outdata *outdata)
 {
@@ -1895,6 +1976,7 @@ sctp_prep(struct outdata *outdata)
 	}
 }
 
+/* Match an SCTP response with the transmitted probe. */
 int
 sctp_check(const u_char *data, int seq)
 {
@@ -1916,6 +1998,7 @@ sctp_check(const u_char *data, int seq)
 	}
 }
 
+/* Initialize a GRE probe in the outgoing packet buffer. */
 void
 gre_prep(struct outdata *outdata)
 {
@@ -1927,6 +2010,7 @@ gre_prep(struct outdata *outdata)
 	gre->callId = htons(ident + outdata->seq);
 }
 
+/* Match GRE response fields against the current probe. */
 int
 gre_check(const u_char *data, int seq)
 {
@@ -1936,6 +2020,7 @@ gre_check(const u_char *data, int seq)
 	    && ntohs(gre->callId) == ident + seq);
 }
 
+/* Initialize a generic probe header with the current identifiers. */
 void
 gen_prep(struct outdata *outdata)
 {
@@ -1945,6 +2030,7 @@ gen_prep(struct outdata *outdata)
 	ptr[1] = htons(port + outdata->seq);
 }
 
+/* Match a generic protocol reply to the current probe. */
 int
 gen_check(const u_char *data, int seq)
 {
@@ -1954,6 +2040,7 @@ gen_check(const u_char *data, int seq)
 	    && ntohs(ptr[1]) == port + seq);
 }
 
+/* Format an IPv4 probe reply, including its response address. */
 void
 print(register u_char *buf, register int cc, register struct sockaddr_in *from)
 {
@@ -2107,6 +2194,7 @@ static u_int32_t crc_c[256] = {
 	0xBE2DA0A5, 0x4C4623A6, 0x5F16D052, 0xAD7D5351
 };
 
+/* Compute an SCTP CRC-32C checksum over packet bytes. */
 u_int32_t
 sctp_crc32c(const void *packet, u_int32_t len)
 {
@@ -2199,6 +2287,7 @@ inetname(struct in_addr in)
 	return (inet_ntoa(in));
 }
 
+/* Resolve a host name and allocate a record of its IPv4 addresses. */
 struct hostinfo *
 gethostinfo(register char *hostname)
 {
@@ -2260,6 +2349,7 @@ gethostinfo(register char *hostname)
 	return (hi);
 }
 
+/* Release a host-info record and the storage it owns. */
 void
 freehostinfo(register struct hostinfo *hi)
 {
@@ -2271,6 +2361,7 @@ freehostinfo(register struct hostinfo *hi)
 	free((char *)hi);
 }
 
+/* Resolve a host name and copy the first available IPv4 address. */
 void
 getaddr(register u_int32_t *ap, register char *hostname)
 {
@@ -2281,6 +2372,7 @@ getaddr(register u_int32_t *ap, register char *hostname)
 	freehostinfo(hi);
 }
 
+/* Store an IPv4 address in a socket-address structure. */
 void
 setsin(register struct sockaddr_in *sin, register u_int32_t addr)
 {
@@ -2326,6 +2418,7 @@ str2val(register const char *str, register const char *what,
 	return (val);
 }
 
+/* Select the packet protocol handler by its requested name. */
 struct outproto *
 setproto(char *pname)
 {
@@ -2372,6 +2465,7 @@ pkt_compare(const u_char *a, int la, const u_char *b, int lb) {
 }
 
 
+/* Print traceroute syntax and terminate with an error. */
 void
 usage(void)
 {
@@ -2400,6 +2494,7 @@ icmp6_prep(struct outdata *outdata)
 	/* Kernel computes ICMPv6 checksum for raw sockets */
 }
 
+/* Match an ICMPv6 reply to the current sequence number. */
 int
 icmp6_check(const u_char *data, int seq)
 {
@@ -2409,6 +2504,7 @@ icmp6_check(const u_char *data, int seq)
 	    && icp6->icmp6_seq == htons(seq));
 }
 
+/* Build and send an IPv6 probe with the requested hop limit. */
 void
 send_probe6(int seq, int ttl)
 {
@@ -2480,6 +2576,10 @@ send_probe6(int seq, int ttl)
 	}
 }
 
+/*
+ * Wait for readability on the IPv6 reply socket and receive a packet;
+ * matching is checked separately.
+ */
 int
 wait_for_reply6(register int sock, register struct sockaddr_in6 *fromp,
     register const struct timeval *tp)
@@ -2519,6 +2619,7 @@ wait_for_reply6(register int sock, register struct sockaddr_in6 *fromp,
 	return (cc);
 }
 
+/* Check an ICMPv6 response against the expected probe. */
 int
 packet_ok6(register u_char *buf, int cc, register struct sockaddr_in6 *from,
     register int seq)
@@ -2580,6 +2681,7 @@ packet_ok6(register u_char *buf, int cc, register struct sockaddr_in6 *from,
 	return (0);
 }
 
+/* Format the response information for an IPv6 probe. */
 void
 print6(register u_char *buf, register int cc, register struct sockaddr_in6 *from)
 {
@@ -2596,6 +2698,7 @@ print6(register u_char *buf, register int cc, register struct sockaddr_in6 *from
 		Printf(" %s (%s)", inet6name(&from->sin6_addr), addr);
 }
 
+/* Format an IPv6 address as a numeric or resolved name. */
 char *
 inet6name(struct in6_addr *in6)
 {
@@ -2621,6 +2724,7 @@ inet6name(struct in6_addr *in6)
  * connect-getsockname trick (same approach as findsaddr-udp.c).
  */
 const char *
+/* Select a usable IPv6 source address for the destination. */
 findsaddr6(register const struct sockaddr_in6 *to,
     register struct sockaddr_in6 *from)
 {

@@ -278,6 +278,57 @@ struct afswtch *afp;	/*the address family being set or asked about*/
 
 struct afswtch *lookup_af __P((const char *));
 
+/******************************************************************************
+
+    NAME
+
+        ifconfig
+
+    SYNOPSIS
+
+        ifconfig [-d] [-u] [-m] -a [family]
+        ifconfig [-d] [-u] -l
+        ifconfig [-m] interface [family] [address] [commands]
+
+    LOCATION
+
+        C:
+
+    FUNCTION
+
+        Displays network interface status or configures an interface's
+        addresses, flags, destination addresses, and media settings.
+        Without a configuration command, displays the selected interface.
+
+    INPUTS
+
+        interface   Interface to inspect or configure.
+        family      Optional address family, such as inet or inet6.
+        address     Address to assign in the selected family.
+        commands    Interface settings, including up, down, mtu, netmask,
+                    alias, and address deletion.
+        -a          Display all interfaces, optionally for one family.
+        -l          List interface names; cannot take a family argument
+                    or be combined with -a or -m.
+        -d          In an interface listing, select interfaces that are down.
+        -u          In an interface listing, select interfaces that are up.
+        -m          Request media information in status output.
+
+    RESULT
+
+        Returns zero after successfully displaying or setting interface
+        information. Invalid arguments and failed interface operations
+        produce an error.
+
+    NOTES
+
+        Configuration commands modify network interface state. Media
+        operations and address families depend on the built configuration
+        and interface capabilities. Using -d and -u together selects no
+        interfaces from a listing.
+
+******************************************************************************/
+
 int
 main(argc, argv)
 	int argc;
@@ -438,6 +489,7 @@ main(argc, argv)
 	exit(0);
 }
 
+/* Find the address-family handler for the requested family name. */
 struct afswtch *
 lookup_af(cp)
 	const char *cp;
@@ -450,6 +502,7 @@ lookup_af(cp)
 	return (NULL);
 }
 
+/* Open or reuse a datagram socket for an address family. */
 void
 getsock(naf)
 	int naf;
@@ -467,6 +520,7 @@ getsock(naf)
 		oaf = naf;
 }
 
+/* Read interface flags, metric and MTU using interface ioctls. */
 int
 getinfo(ifr)
 	struct ifreq *ifr;
@@ -492,6 +546,10 @@ getinfo(ifr)
 	return (0);
 }
 
+/*
+ * Obtain the interface configuration, enlarging the result buffer if
+ * needed.
+ */
 int
 getifconf(ifc)
 	struct ifconf *ifc;
@@ -529,6 +587,7 @@ getifconf(ifc)
 	}
 }
 
+/* Enumerate interfaces and print the selected status or name information. */
 void
 printall()
 {
@@ -596,6 +655,7 @@ printall()
 #define DSTADDR	3
 
 /*ARGSUSED*/
+/* Record an interface address and defer applying it until flags are ready. */
 void
 setifaddr(addr, param)
 	char *addr;
@@ -614,6 +674,7 @@ setifaddr(addr, param)
 	(*afp->af_getaddr)(addr, (doalias >= 0 ? ADDR : RIDADDR));
 }
 
+/* Parse a requested network mask into the active address-family request. */
 void
 setifnetmask(addr, d)
 	char *addr;
@@ -622,6 +683,7 @@ setifnetmask(addr, d)
 	(*afp->af_getaddr)(addr, MASK);
 }
 
+/* Parse a broadcast address into the active address-family request. */
 void
 setifbroadaddr(addr, d)
 	char *addr;
@@ -630,6 +692,7 @@ setifbroadaddr(addr, d)
 	(*afp->af_getaddr)(addr, DSTADDR);
 }
 
+/* Prepare an address-family destination address. */
 void
 setifipdst(addr, d)
 	char *addr;
@@ -643,6 +706,7 @@ setifipdst(addr, d)
 
 #define rqtosa(x) (&(((struct ifreq *)(afp->x))->ifr_addr))
 /*ARGSUSED*/
+/* Adjust alias-addition and address-removal state for a subsequent ioctl. */
 void
 notealias(addr, param)
 	char *addr;
@@ -660,6 +724,7 @@ notealias(addr, param)
 }
 
 /*ARGSUSED*/
+/* Explain that the obsolete trailer setting is no longer applied. */
 void
 notrailers(vname, value)
 	char *vname;
@@ -669,6 +734,7 @@ notrailers(vname, value)
 }
 
 /*ARGSUSED*/
+/* Parse an interface destination address with the selected family handler. */
 void
 setifdstaddr(addr, param)
 	char *addr;
@@ -677,6 +743,7 @@ setifdstaddr(addr, param)
 	(*afp->af_getaddr)(addr, DSTADDR);
 }
 
+/* Update the requested interface flags for later application. */
 void
 setifflags(vname, value)
 	char *vname;
@@ -700,6 +767,7 @@ setifflags(vname, value)
 	reset_if_flags = 1;
 }
 
+/* Set the specified interface metric using an ioctl. */
 void
 setifmetric(val, d)
 	char *val;
@@ -712,6 +780,7 @@ setifmetric(val, d)
 		err(1, "SIOCSIFMETRIC");
 }
 
+/* Set the interface MTU using an ioctl. */
 void
 setifmtu(val, d)
 	char *val;
@@ -724,6 +793,7 @@ setifmtu(val, d)
 		err(1, "SIOCSIFMTU");
 }
 #ifdef ENABLE_MEDIA_IOCTL
+/* Select the requested interface media mode. */
 void
 setmedia(val, d)
 	char *val;
@@ -769,6 +839,7 @@ setmedia(val, d)
 		err(1, "SIOCSIFMEDIA");
 }
 
+/* Enable the specified media option. */
 void
 setmediaopt(val, d)
 	char *val;
@@ -778,6 +849,7 @@ setmediaopt(val, d)
 	domediaopt(val, 0);
 }
 
+/* Disable the specified media option. */
 void
 unsetmediaopt(val, d)
 	int d;
@@ -787,6 +859,7 @@ unsetmediaopt(val, d)
 	domediaopt(val, 1);
 }
 
+/* Read and update the interface media option flags. */
 void
 domediaopt(val, clear)
 	char *val;
@@ -933,6 +1006,7 @@ struct ifmedia_type_to_subtype ifmedia_types_to_subtypes[] = {
 	},
 };
 
+/* Find the media subtype matching the supplied type and name. */
 int
 get_media_subtype(type, val)
 	int type;
@@ -959,6 +1033,7 @@ get_media_subtype(type, val)
 	/* NOTREACHED */
 }
 
+/* Parse media option names into interface media flags. */
 int
 get_media_options(type, val)
 	int type;
@@ -1002,6 +1077,7 @@ get_media_options(type, val)
 	return (rval);
 }
 
+/* Find a media keyword in a media-description table. */
 int
 lookup_media_word(desc, val)
 	struct ifmedia_description *desc;
@@ -1015,6 +1091,7 @@ lookup_media_word(desc, val)
 	return (-1);
 }
 
+/* Print the descriptive name of a media word. */
 void
 print_media_word(ifmw)
 	int ifmw;
@@ -1278,6 +1355,7 @@ in_status(force)
 
 #ifndef INET_ONLY
 
+/* Display an interface AppleTalk address and associated status. */
 void
 at_status(force)
 	int force;
@@ -1335,6 +1413,7 @@ at_status(force)
 	putchar('\n');
 }
 
+/* Display an interface XNS address and associated status. */
 void
 xns_status(force)
 	int force;
@@ -1374,6 +1453,7 @@ xns_status(force)
 	putchar('\n');
 }
 
+/* Display an interface ISO address and associated status. */
 void
 iso_status(force)
 	int force;
@@ -1428,6 +1508,7 @@ struct sockaddr_in *sintab[] = {
 SIN(ridreq.ifr_addr), SIN(addreq.ifra_addr),
 SIN(addreq.ifra_mask), SIN(addreq.ifra_broadaddr)};
 
+/* Convert an IPv4 input address into the selected interface request field. */
 void
 in_getaddr(s, which)
 	char *s;
@@ -1638,6 +1719,7 @@ printb(s, v, bits)
 
 #ifndef INET_ONLY
 
+/* Convert an AppleTalk address into the active interface request. */
 void
 at_getaddr(addr, which)
 	char *addr;
@@ -1657,6 +1739,7 @@ at_getaddr(addr, which)
 	sat->sat_addr.s_node = node;
 }
 
+/* Parse and store the requested AppleTalk network range. */
 void
 setatrange(range, d)
 	char *range;
@@ -1672,6 +1755,7 @@ setatrange(range, d)
 	at_nr.nr_lastnet = htons(last);
 }
 
+/* Validate and select the AppleTalk phase. */
 void
 setatphase(phase, d)
 	char *phase;
@@ -1685,6 +1769,7 @@ setatphase(phase, d)
 		errx(1, "%s: illegal phase", phase);
 }
 
+/* Validate the configured AppleTalk network range. */
 void
 checkatrange(sat)
 	struct sockaddr_at *sat;
@@ -1710,6 +1795,7 @@ struct sockaddr_ns *snstab[] = {
 SNS(ridreq.ifr_addr), SNS(addreq.ifra_addr),
 SNS(addreq.ifra_mask), SNS(addreq.ifra_broadaddr)};
 
+/* Convert an XNS address into the selected interface request. */
 void
 xns_getaddr(addr, which)
 	char *addr;
@@ -1729,6 +1815,7 @@ struct sockaddr_iso *sisotab[] = {
 SISO(ridreq.ifr_addr), SISO(iso_addreq.ifra_addr),
 SISO(iso_addreq.ifra_mask), SISO(iso_addreq.ifra_dstaddr)};
 
+/* Convert an ISO address into the selected interface request. */
 void
 iso_getaddr(addr, which)
 	char *addr;
@@ -1746,6 +1833,7 @@ iso_getaddr(addr, which)
 	}
 }
 
+/* Set the ISO SNPA offset from the requested value. */
 void
 setsnpaoffset(val, d)
 	char *val;
@@ -1754,6 +1842,7 @@ setsnpaoffset(val, d)
 	iso_addreq.ifra_snpaoffset = atoi(val);
 }
 
+/* Validate and store the requested ISO NSEL length. */
 void
 setnsellength(val, d)
 	char *val;
@@ -1766,6 +1855,7 @@ setnsellength(val, d)
 		errx(1, "Setting NSEL length valid only for iso");
 }
 
+/* Apply the configured NSEL length to an ISO socket address. */
 void
 fixnsel(s)
 	struct sockaddr_iso *s;
@@ -1775,6 +1865,7 @@ fixnsel(s)
 	s->siso_tlen = nsellength;
 }
 
+/* Apply the NSEL length to each pending ISO interface address. */
 void
 adjust_nsellength()
 {
