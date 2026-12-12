@@ -4,6 +4,12 @@ Waveform.mcc/MUIC_Waveform
 Waveform.mcc/MUIM_Waveform_SetSamples
 Waveform.mcc/MUIA_Waveform_Position
 Waveform.mcc/MUIA_Waveform_Selected
+Waveform.mcc/MUIM_Waveform_SetEnvelope
+Waveform.mcc/MUIA_Waveform_Origin
+Waveform.mcc/MUIA_Waveform_Scale
+Waveform.mcc/MUIA_Waveform_SelStart
+Waveform.mcc/MUIA_Waveform_SelEnd
+Waveform.mcc/MUIA_Waveform_RangeSelect
 
 Waveform.mcc/MUIC_Waveform
 
@@ -13,6 +19,8 @@ Waveform.mcc/MUIC_Waveform
     DESCRIPTION
         Display one signed 16-bit signal using a minimum/maximum envelope.
         Every supplied sample contributes to one of at most 4096 bins.
+        The application may also supply a precomputed envelope. The
+        viewport selects stored bins; positions refer to the full signal.
         Several bins may be merged into a display column. The original
         samples and finer detail are not retained. Use one object per
         signal channel. The class owns its envelope; no timer, file,
@@ -46,24 +54,92 @@ Waveform.mcc/MUIM_Waveform_SetSamples
     RESULT
         TRUE if replaced or cleared. FALSE on invalid arguments or
         allocation failure; the previous envelope is preserved.
-        The class does not retain the pointer or change Position.
+        No pointer is retained. On success the viewport, marker, and
+        selection attributes are preserved and an active drag ends.
 
 Waveform.mcc/MUIA_Waveform_Position
 
     FUNCTION
         [ISG], ULONG. Application-controlled marker. The range 0..65535
-        represents the left..right edge. Other values hide the marker.
-        Default MUIV_Waveform_Position_None. No marker is drawn without
-        signal data. No time unit is implied.
+        represents the left..right edge of the entire signal. Other values
+        hide the marker. Default MUIV_Waveform_Position_None. A marker
+        outside the viewport or without data is hidden. No time unit is
+        implied.
 
 Waveform.mcc/MUIA_Waveform_Selected
 
     FUNCTION
         [.SG], ULONG. Last requested normalized position; default
         MUIV_Waveform_Position_None. A primary-button press inside the
-        visible, enabled signal sets this attribute and uses ordinary
-        MUI notifications. It does not update Position or play anything.
+        visible, enabled signal sets this full-signal position and uses
+        ordinary MUI notifications. Range motion does not update Selected
+        after the initial press. It does not update Position or play anything.
         The application can accept, transform or ignore the selection.
 
     SEE ALSO
         MUIA_Waveform_Position, MUIM_Notify
+
+Waveform.mcc/MUIM_Waveform_SetEnvelope
+
+    SYNOPSIS
+        BOOL ok = DoMethod(obj, MUIM_Waveform_SetEnvelope, bins, count);
+
+    INPUTS
+        Bins  - Array of Count native struct Waveform_Bin values, valid
+                and unchanged during the call. Each signed WORD pair has
+                min <= max and represents an equally sized signal interval.
+        Count - 0..MUIV_Waveform_Envelope_MaxBins (4096). Zero clears;
+                Bins may then be NULL.
+
+    RESULT
+        TRUE if replaced or cleared. FALSE on invalid input or allocation
+        failure; the previous state is preserved. No pointer is retained.
+        The class copies the envelope without reducing it. On success the
+        viewport, marker, and selection attributes are preserved and an
+        active drag ends. Call from the owning Application task.
+
+Waveform.mcc/MUIA_Waveform_Origin
+
+    FUNCTION
+        [ISG], ULONG. Requested first visible bin, zero-based. Default 0.
+        At or beyond the stored count, the signal is not drawn and pointer
+        selection is ignored. The request survives envelope replacement.
+        Changing it ends an active range drag.
+
+Waveform.mcc/MUIA_Waveform_Scale
+
+    FUNCTION
+        [ISG], ULONG. Requested visible bin count. Default 0 displays all
+        remaining bins. Larger counts are clipped to available bins. The
+        request survives replacement; changing it ends an active drag.
+        For N stored bins the visible interval maps from
+        floor(Origin * 65535 / N) through
+        floor((Origin + visible_count) * 65535 / N), inclusive. A
+        one-pixel viewport reports its left endpoint.
+
+Waveform.mcc/MUIA_Waveform_SelStart
+
+    FUNCTION
+        [ISG], ULONG. One normalized full-signal range endpoint (0..65535).
+        Default MUIV_Waveform_Position_None. If either endpoint is invalid
+        no range is drawn. Application-set endpoints may be reversed;
+        rendering orders and clips them to the viewport. Pointer drags
+        store ordered endpoints, without changing Position.
+
+Waveform.mcc/MUIA_Waveform_SelEnd
+
+    FUNCTION
+        [ISG], ULONG. Other range endpoint; same rules as SelStart. Set
+        both endpoints in one SetAttrs call to update the range together.
+
+Waveform.mcc/MUIA_Waveform_RangeSelect
+
+    FUNCTION
+        [ISG], BOOL. Default FALSE. TRUE enables primary-button drag
+        selection. Press sets Selected and both range endpoints; motion
+        updates the ordered endpoints; release finalizes the range.
+        Horizontal motion outside the view is clamped. Ordinary MUI
+        notifications report changes. Position remains application-owned.
+        Disabling selection or the object, hiding, changing viewport or
+        signal, losing activation or button ends the drag without clearing
+        the range. Range highlighting is independent of this attribute.
