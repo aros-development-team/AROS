@@ -645,13 +645,15 @@ CPU, the program's own before `m68k_ts_drop`. `M68KEmu_DestroyContext`
 destroys the domain after the last CPU and before it frees the program's
 memory, then closes the library.
 
+A task that ends in a chipset interrupt handler releases the levels it was
+serving and wakes tasks waiting on the chipset.
+
 Limits of this host side:
 
 - The interpreter stays linked and needed.
 - The instruction ring of `M68KEMU_TRACE` has one entry per engine slice.
 - An interrupt can be late by one slice, or until a peer's engine call
   returns if it released the program lock.
-- A task that ends inside an interrupt handler leaves its level in service.
 - Code that a program stores into memory it already ran, without a cache
   call, is stale under the engine and fresh under the interpreter (section
   8).

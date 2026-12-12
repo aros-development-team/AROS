@@ -239,7 +239,8 @@ M68KEmu_Execute(ctx):
         stop with a message if PC is outside memory
         cpu.execute()
         every 65536 instructions (1024 with input handlers): m68k_gil_yield()
-  12. exit_code = D0; m68k_ts_drop(); m68k_gil_release(); stop the watchdog
+  12. exit_code = D0; m68k_chipset_irq_task_drop(); m68k_ts_drop();
+      m68k_gil_release(); stop the watchdog
 ```
 
 `setup_and_execute()` in `m68kemu_run.c` runs this either inline (`stackSize ==
@@ -457,6 +458,10 @@ level in service. A task parked in a native `Wait()`
 runs the same chains on a nested CPU (`M68KEmu_ServiceWaitIRQs()`). ExecBase's
 `VBlankFrequency` and `PowerSupplyFrequency` read 50.
 
+If a task ends in a handler, its active shared request is acknowledged and
+the rest of its chain is skipped. Other pending requests can still be served,
+including CIA sources. A nested call drops only levels it took and still owns.
+
 No interrupt service starts while another task's engine call is out (see
 the engine section): `m68k_chipset_poll_irq()` and `m68k_chipset_wait_irq()`
 report nothing and leave the request pending, a server chain that gave up
@@ -489,6 +494,7 @@ the program's code has a `struct M68KTaskState` (`m68kemu_intern.h`,
 free slot of `tasks[M68KEMU_MAX_TASKS]`, or an `AllocMem()`ed state on
 `more_tasks`, or `ctx->orphan` when even that fails. `m68k_ts_drop()` frees the
 nested CPUs, timer requests and stash when a task is done with the program.
+It also releases any chipset interrupt levels the task still owns.
 The reply port belongs to the native task in that state and uses the
 Exec-reserved `SIGB_M68KEMU`. Guest semaphore handovers use the same bit and
 check the queued request for the grant. Native Exec semaphores use
@@ -503,9 +509,10 @@ timers and guest semaphore handovers share the bit. Guest `Signal`, `SetSignal`
 and `Wait` mask the bit at the thunk boundary.
 
 Chipset waits register under the GIL before releasing it for native `Wait()`.
-An arming change detaches and signals those waiters once. After taking the GIL
-again they serve any due IRQ and recompute the deadline. The native wait mask
-includes the private bit even when there is no timer deadline.
+An arming change or the release of an abandoned interrupt level detaches and
+signals those waiters once. After taking the GIL again they serve any due IRQ
+and recompute the deadline. The native wait mask includes the private bit even
+when there is no timer deadline.
 
 - `m68k_gil_obtain()` takes the lock and moves the task's saved Forbid()/Disable()
   nesting into `ctx->forbid/disable`; `m68k_gil_release()` saves it back. Exec
@@ -551,6 +558,7 @@ program's memory (up to 12 tags are passed on):
   entry on its own CPU with `M68KEmu_RunTask()`, on a 68k stack from the heap
   (`NP_StackSize` rounded up to 16, at least 16384). `NP_ExitCode`/`NP_ExitData`
   run as 68k code afterwards unless the program faulted.
+  The child gives up its chipset dispatches before its exit code runs.
 - `NP_Seglist`: a seglist the program got from `LoadSeg()`. If
   `GetSegListInfo(GSLI_68KHUNK)` says it is a hunk file, `M68KEmu_LoadHunks()`
   copies it into this program's memory and it runs as above. The copy is given
