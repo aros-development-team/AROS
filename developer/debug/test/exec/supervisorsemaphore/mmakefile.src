@@ -1,0 +1,23 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+include $(SRCDIR)/config/aros.cfg
+
+USER_CFLAGS := -noposixc
+USER_LDFLAGS := -static
+
+#MM test-exec-supervisorsemaphore : includes linklibs
+
+%build_progs mmake=test-exec-supervisorsemaphore \
+    files=supervisorsemaphore targetdir=$(AROS_TESTS)/exec/supervisorsemaphore
+
+#MM- test-host-exec : test-exec-semaphorecontext-host
+#MM- test-host-exec-quick : test-exec-semaphorecontext-host-quick
+
+#MM
+test-exec-semaphorecontext-host:
+	$(PYTHON) $(SRCDIR)/$(CURDIR)/host_test.py --cc "$(HOST_CC)"
+
+#MM
+test-exec-semaphorecontext-host-quick: test-exec-semaphorecontext-host
+
+%common

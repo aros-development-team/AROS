@@ -58,6 +58,15 @@ CUNITEXECTESTFILES := \
 #MM- test-exec : test-exec-public test-exec-public-posixc test-exec-private test-exec-cunit test-exec-signalexception
 #MM- test-exec-quick : test-exec-public-quick test-exec-public-posixc-quick test-exec-private-quick test-exec-cunit-quick test-exec-signalexception-quick
 
+# Native supervisor/interrupt semantics are selected by the component target.
+#MM- test-exec : test-exec-$(AROS_TARGET_ARCH)-$(AROS_TARGET_CPU)
+#MM- test-exec-quick : test-exec-$(AROS_TARGET_ARCH)-$(AROS_TARGET_CPU)-quick
+#MM- test-exec-amiga-m68k : test-exec-supervisorsemaphore
+#MM- test-exec-amiga-m68k-quick : test-exec-supervisorsemaphore-quick
+
+#MM- test-host : test-host-exec
+#MM- test-host-quick : test-host-exec-quick
+
 #MM- test-exec-deps : includes includes-copy linklibs kernel
 #MM test-exec-public : test-exec-deps
 #MM test-exec-public-posixc : test-exec-deps
