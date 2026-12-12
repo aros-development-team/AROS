@@ -614,12 +614,13 @@ static void cia_take(struct M68KChipset *chip, int c, int bit, ULONG *code, ULON
     chip->cia_count++;
 }
 
-/* A parked CPU can service Exec's vectors above its current mask. */
+/* A parked CPU can service Exec's vectors above its current mask.
+   Moira masks bit 0 of VBR when reading vectors, so match it here. */
 static BOOL wait_owns_level(struct M68KEmuContext *ctx, unsigned level, ULONG vbr, unsigned ipl)
 {
     return level > ipl && !ctx->disable &&
         !(ctx->chipset.irq_active >> level) &&
-        m68k_read32(ctx, vbr + (24 + level) * 4) == M68KEMU_IRQ_STUB;
+        m68k_read32(ctx, (vbr & ~1U) + (24 + level) * 4) == M68KEMU_IRQ_STUB;
 }
 
 static unsigned long long cia_timer_deadline(const struct M68KCia *cia, int k)

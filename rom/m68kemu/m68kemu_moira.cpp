@@ -70,9 +70,46 @@ public:
     bool nested = false, nested_done = false;
     mutable const char *input_failure = nullptr;
     bool input_failure_logged = false;
+    bool linea_borrowed = false;
+    u32  linea_target = M68KEMU_RTE_ADDR;
+    u32  linea_saved_at = 0;
+    u32  linea_saved_val = 0;
 
     explicit AROSMoira(struct M68KEmuContext *c, bool input_callback = false)
         : ctx(c), ts(input_callback ? nullptr : m68k_ts(c)) {}
+
+    /* Borrow the Line-A vector slot that the core is about to read through
+       the masked VBR, saving whatever sits there so didJumpToVector() can put
+       it back at the exact address it was borrowed from. Uses raw memory
+       access so a VBR below 0x400 works under low_guard without changing
+       program writes. A slot on the library's stubs at 0x100-0x1BF is not
+       borrowed: the core would fetch the borrowed bytes as code before they
+       are put back. A slot inside the supervisor stack is not supported
+       either, as the frame the core pushes lands on it. */
+    void borrowLineAVector(u32 target)
+    {
+        restoreLineAVector();
+        u32 slot = vectorSlot(10);
+        if (ctx->mem_size < 4 || slot > ctx->mem_size - 4)
+            return;
+        if (slot < 0x1C0 && slot + 4 > 0x100)
+            return;
+        u32 cur = m68k_read32(ctx, slot);
+        if (cur == target)
+            return;
+        linea_saved_at = slot;
+        linea_saved_val = cur;
+        linea_borrowed = true;
+        m68k_write32_raw(ctx, slot, target);
+    }
+
+    void restoreLineAVector()
+    {
+        if (!linea_borrowed)
+            return;
+        m68k_write32_raw(ctx, linea_saved_at, linea_saved_val);
+        linea_borrowed = false;
+    }
 
     void failInput(const char *reason) const
     {
@@ -83,6 +120,7 @@ public:
     void startNested(ULONG entry, ULONG sp, const ULONG regs[15], u16 sr = 0x2000)
     {
         reset();
+        restoreLineAVector();
         setSR(sr);
         nested_done = false;
         input_failure = nullptr;
@@ -149,7 +187,7 @@ public:
     bool eng_cb_pending = false;    /* callback FPU state has not been seeded yet */
     const AROSMoira *eng_cb_outer = nullptr; /* suspended caller on this task's stack while in call68k() */
 
-    ~AROSMoira() override { engDrop(); }
+    ~AROSMoira() override { restoreLineAVector(); engDrop(); }
     AROSMoira(const AROSMoira &) = delete;          /* the engine CPU has one owner */
     AROSMoira &operator=(const AROSMoira &) = delete;
 
@@ -416,6 +454,25 @@ public:
         return LineFStep::COMPLETED;
     }
 
+    /* Match Moira::jumpToVector(): 68000 ignores VBR, later models mask bit 0. */
+    u32 vectorSlot(ULONG vector) const
+    {
+        u32 vbr = cpuModel == Model::M68000 ? 0 : (getVBR() & ~1u);
+        return vbr + static_cast<u32>(vector) * 4;
+    }
+
+    /* The library's own write of a stub into a vector slot. The low memory
+       guard is for the program's writes: a program's table below 0x400 gets
+       the stub too. The cells at 0-7 and the stubs at 0x100-0x1BF are never
+       written; that refusal is reported like the guard's. */
+    void pokeVectorSlot(u32 slot, u32 value)
+    {
+        if (slot < 8 || (slot < 0x1C0 && slot + 4 > 0x100))
+            m68k_low_write_trap(ctx, slot, "exception hook");
+        else
+            m68k_write32_raw(ctx, slot, value);
+    }
+
     /* Called from willExecute() before Moira's Line-F entry, for a step
        that completed or failed. Keep what engFallback() needs to take the
        entry back, and point vector 11 at the host's RTE for its duration:
@@ -435,7 +492,7 @@ public:
         linef.frame_kept = m68k_in_mem(ctx, linef.frame_at, 8);
         if (linef.frame_kept)
             memcpy(linef.frame, ctx->mem + linef.frame_at, 8);
-        linef.vector_at = getVBR() + 11 * 4;
+        linef.vector_at = vectorSlot(11);
         linef.vector = m68k_read32(ctx, linef.vector_at);
         m68k_write32(ctx, linef.vector_at, M68KEMU_RTE_ADDR);
     }
@@ -557,7 +614,7 @@ public:
      */
     void engEnterHandler(ULONG vector, ULONG pc, u16 opcode)
     {
-        u32 handler = m68k_read32(ctx, getVBR() + vector * 4);
+        u32 handler = m68k_read32(ctx, vectorSlot(vector));
 
         if (!handler)
             handler = M68KEMU_FAULT_STUB;
@@ -748,8 +805,9 @@ public:
         sp -= 2; m68k_write16(ctx, sp, getSR() & 0xFFFF); /* SR: the caller's */
         setA(7, sp);
 
-        /* Redirect LINEA vector to supervisor trampoline */
-        m68k_write32(ctx, M68K_VEC_LINEA, SV_TRAMP_ADDR);
+        /* Redirect LINEA vector to supervisor trampoline (borrowed through the
+           masked VBR by willExecute() once handleLineA() returns). */
+        linea_target = SV_TRAMP_ADDR;
 
         /* Set PC so Moira's exception frame points to userFunc.
            68020 pushes reg.pc0, 68000 pushes reg.pc-2. */
@@ -938,6 +996,7 @@ public:
 
     void didJumpToVector(int vector, u32 addr) override
     {
+        restoreLineAVector();
         if (!ts)
             return;                         /* an input callback stops at its exception */
         ULONG target = m68k_chipset_irq_vector(ctx, vector, addr);
@@ -1084,7 +1143,8 @@ public:
         if (exc != M68kException::LINEA)
         {
             /* a program may point VBR at its own table (CPU probes do) */
-            ULONG vec = m68k_read32(ctx, getVBR() + (ULONG)vector * 4);
+            ULONG slot = vectorSlot(static_cast<ULONG>(vector));
+            ULONG vec = m68k_read32(ctx, slot);
 
             ctx->last_exc = (ULONG)exc;
             ctx->last_exc_pc = getPC0();
@@ -1111,10 +1171,10 @@ public:
                         setPC0(next);
                         setPC(next + 2);
                     }
-                    m68k_write32(ctx, getVBR() + (ULONG)vector * 4, M68KEMU_RTE_ADDR);
+                    pokeVectorSlot(slot, M68KEMU_RTE_ADDR);
                 }
                 else
-                    m68k_write32(ctx, getVBR() + (ULONG)vector * 4, M68KEMU_FAULT_STUB);
+                    pokeVectorSlot(slot, M68KEMU_FAULT_STUB);
             }
             /* The 68040 cache instructions trap as F-line in the core: there
                are no caches to flush, so CINV and CPUSH do nothing, and
@@ -1123,9 +1183,9 @@ public:
             else if (exc == M68kException::LINEF &&
                      (vec == 0 || vec == M68KEMU_RTE_ADDR || vec == M68KEMU_SKIP4_STUB || vec == M68KEMU_FAULT_STUB) &&
                      emulate040(getPC0()))
-                m68k_write32(ctx, getVBR() + (ULONG)vector * 4, M68KEMU_RTE_ADDR);
+                pokeVectorSlot(slot, M68KEMU_RTE_ADDR);
             else if (vec == 0)
-                m68k_write32(ctx, getVBR() + (ULONG)vector * 4, M68KEMU_FAULT_STUB);
+                pokeVectorSlot(slot, M68KEMU_FAULT_STUB);
 
             if (ctx->trace_calls && ctx->trace_exc < 40)
             {
@@ -1149,10 +1209,10 @@ public:
                         (unsigned)m68k_read32(ctx, getA(7) + 16), (unsigned)m68k_read32(ctx, getA(7) + 20));
                     bug("[m68kemu]   SR %04x vectors 2-15:", (unsigned)getSR());
                     for (i = 2; i < 16; i++)
-                        bug(" %08x", (unsigned)m68k_read32(ctx, i * 4));
+                        bug(" %08x", static_cast<unsigned>(m68k_read32(ctx, vectorSlot(i))));
                     bug("\n");
                     {
-                        ULONG h = m68k_read32(ctx, vector * 4);
+                        ULONG h = m68k_read32(ctx, slot);
                         bug("[m68kemu]   handler %08x:", (unsigned)h);
                         for (i = 0; i < 16; i++)
                             bug(" %04x", (unsigned)m68k_read16(ctx, h + i * 2));
@@ -1163,10 +1223,15 @@ public:
             return;
         }
 
-        /* Restore LINEA vector to normal RTE return (may have been
-           redirected by a previous Supervisor() call) */
-        m68k_write32(ctx, M68K_VEC_LINEA, M68KEMU_RTE_ADDR);
+        linea_target = M68KEMU_RTE_ADDR;
+        handleLineA();
+        borrowLineAVector(linea_target);
+    }
 
+    /* Dispatch a Line-A exception; dispatchSupervisor() sets linea_target to
+       SV_TRAMP_ADDR, all other paths keep M68KEMU_RTE_ADDR. */
+    void handleLineA()
+    {
         u32 pc = getPC0();
 
         if (pc == M68KEMU_FAULT_STUB)

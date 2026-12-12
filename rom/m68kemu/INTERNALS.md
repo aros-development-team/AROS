@@ -366,7 +366,12 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
 
 ### A-Line Dispatch (willExecute, LINEA)
 
-1. Restore the LINEA vector to `RTE_ADDR` (a Supervisor() call may have moved it)
+1. The LINEA slot is `vectorSlot(10)`, where the core reads it. When dispatch is
+   done it is borrowed for `RTE_ADDR`, or `SV_TRAMP_ADDR` after `Supervisor()`:
+   the value there is saved and put back as soon as the core has jumped through
+   the vector (`didJumpToVector()`). Nothing is written when the slot already
+   holds that address. A slot on the stubs at 0x100–0x1BF is not borrowed, and
+   a slot inside the supervisor stack is not supported
 2. If PC0 is `M68KEMU_FAULT_STUB`: log "unhandled exception N at PC", dump
    registers and the last instructions when tracing, stop the program
 3. Scan `ctx->libs[]` for the jump table containing PC; LVO = `lib->m68k_addr - pc`
@@ -389,7 +394,8 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
 
 ### Other Exceptions (willExecute, non-LINEA)
 
-The vector is read through VBR (programs may install their own table).
+The vector is read where the core reads it, `vectorSlot()`: VBR with bit 0
+clear, base 0 on a 68000 (programs may install their own table).
 
 - **ILLEGAL on MOVEC** (`0x4E7A`/`0x4E7B`) with no program handler: the
   instruction is skipped and the destination register reads 0, as an MMU that is
@@ -400,6 +406,11 @@ The vector is read through VBR (programs may install their own table).
 - Any other exception with vector 0 is pointed at `M68KEMU_FAULT_STUB`, so the
   next instruction fetch reports it as unhandled
 
+These stub writes (`pokeVectorSlot()`) are the emulator's own: they reach a
+program's table below 0x400 while `ctx->low_guard` is set. They never touch 0–7
+or the stubs at 0x100–0x1BF; such a write is dropped and reported by
+`m68k_low_write_trap()`.
+
 ### Supervisor() Support
 
 `thunk_exec_Supervisor` stores the user function address in `ts->sv_redirect`.
@@ -408,7 +419,7 @@ After the thunk returns, `willExecute` calls `dispatchSupervisor(ret_addr)`:
 1. Pushes a 68020-format frame (vector offset 0, return PC, SR = the caller's
    current SR) onto the stack; the program already runs in supervisor mode from
    reset, so an RTE into user mode would hand it the user stack pointer
-2. Redirects the LINEA vector to `SV_TRAMP_ADDR`
+2. Has the LINEA slot borrowed for `SV_TRAMP_ADDR` instead of `RTE_ADDR`
 3. Sets PC0/PC to the user function, so Moira's own frame lands on the
    trampoline, which skips it (`ADDQ.L #8,SP`) and does `JMP (A5)`
 4. The user function (typically `MOVE.W SR,D0; RTE`) returns through the
