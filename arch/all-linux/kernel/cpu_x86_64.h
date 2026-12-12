@@ -2,7 +2,7 @@
 #define _SIGCORE_H
 
 /*
-    Copyright © 1995-2025, The AROS Development Team. All rights reserved.
+    Copyright © 1995-2026, The AROS Development Team. All rights reserved.
     $Id$
 
     Desc: Macros to handle unix signals, x86_64 version.
@@ -196,27 +196,19 @@ typedef ucontext_t regs_t;
     SP(sc)  = cc.rsp;       \
     RESTORE_SEG_REGS(cc, sc)
 
-/*
- * Save all registers from UNIX signal context to AROS context.
- * Save also SSE state if the context has buffer. ECF_FPFXS will be set
- * if SSE state was copied.
- */
-#define SAVEREGS(cc, sc)                                                                        \
-    SAVE_CPU((cc)->regs, sc);                                                                   \
-    if (sc->uc_mcontext.fpregs && (cc)->regs.FXSData)                                           \
-    {                                                                                           \
-        (cc)->regs.Flags |= ECF_FPFXS;                                                          \
-        CopyMemQuick(sc->uc_mcontext.fpregs, (cc)->regs.FXSData, sizeof(struct FPFXSContext));  \
-    }
+struct KernelInterface;
+BOOL LinuxProbeFPState(struct KernelInterface *iface);
+void linux_TransferFPState(struct ExceptionContext *ctx, regs_t *sc, BOOL save);
 
-/*
- * Restore all registers from AROS context to UNIX signal context.
- * Check context flags to decide whether to restore SSE or not.
- */
-#define RESTOREREGS(cc, sc)                                                                 \
-    RESTORE_CPU((cc)->regs, sc);                                                            \
-    if ((cc)->regs.Flags & ECF_FPFXS)                                                       \
-    CopyMemQuick((cc)->regs.FXSData, sc->uc_mcontext.fpregs, sizeof(struct FPFXSContext));
+#define SAVEREGS(cc, sc) do { \
+    SAVE_CPU((cc)->regs, sc); \
+    linux_TransferFPState(&(cc)->regs, sc, TRUE); \
+} while (0)
+
+#define RESTOREREGS(cc, sc) do { \
+    RESTORE_CPU((cc)->regs, sc); \
+    linux_TransferFPState(&(cc)->regs, sc, FALSE); \
+} while (0)
 
 /* Print signal context. Used in crash handler. */
 #define PRINT_SC(sc)                                            \
