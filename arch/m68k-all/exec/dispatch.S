@@ -9,6 +9,15 @@
 
         .func AROS_SLIB_ENTRY(Dispatch,Exec,10)
 AROS_SLIB_ENTRY(Dispatch,Exec,10):
+        /*
+         * The library entry is reached through Supervisor() (KrnDispatch(),
+         * from RemTask() of the running task), whose frame is SR and PC
+         * (and the format word on a 68010+). __Dispatch_this expects what
+         * Switch() leaves on the supervisor stack: nothing on a 68000, the
+         * format word on a 68010+. Drop SR and PC, or every task that ends
+         * leaves 6 bytes behind on the supervisor stack.
+         */
+        addq.l  #6,%sp
 __Dispatch_this:
         /* A6 may still contain the caller's library base here. */
         move.l  4,%a6
