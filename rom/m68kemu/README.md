@@ -307,7 +307,7 @@ The following 17 libraries are natively thunked (m68k calls → native AROS):
 | layers.library | 40 | — | 40 | Layer management |
 | utility.library | 42 | — | 42 | TagItem processing, hooks, date functions |
 | gadtools.library | 18 | — | 18 | GadTools gadget toolkit |
-| asl.library | 8 | — | 8 | File/font/screenmode requesters |
+| asl.library | 8 | 8 | 8 | File/font/screenmode requesters (the manual thunks take over all eight calls) |
 | commodities.library | 29 | — | 29 | Input event handling |
 | cybergraphics.library | 24 | — | 24 | RTG (retargetable graphics) |
 | datatypes.library | 30 | — | 30 | Multimedia data type system |

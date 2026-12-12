@@ -602,7 +602,8 @@ program it started. `m68k_context_hold()` increments it and the library's
 `lib_OpenCnt`; `m68k_context_release()` decrements, and the last release calls
 `M68KEmu_DestroyContext()`, which closes the VBL timer, frees all CPUs and task
 states, frees the system requesters the program left open (`FreeSysRequest`,
-then their converted texts), ends file notifications, frees FIBs, pattern-match
+then their converted texts), frees the ASL requesters it left allocated
+(`m68k_asl_cleanup()`), ends file notifications, frees FIBs, pattern-match
 anchors (`MatchEnd`), releases still-held graphics pens on open screens
 (`m68k_pens_cleanup()` under `LockIBase(0)`), frees handles, BOOPSI state, the `gfx_owned` list, native
 RastPort twins and the memory buffer. The library stays open while any of them
@@ -711,7 +712,7 @@ the program's first `OpenLibrary()` by `M68KEmu_OpenLibrary()`
    tables only
 3. one of the 17 generated libraries (`m68kemu_all_gen_libs[]`), paired with its
    manual table where one exists (intuition, graphics, gadtools, diskfont,
-   utility, icon, locale, commodities, iffparse)
+   utility, icon, locale, commodities, iffparse, asl)
 4. a native BOOPSI class library (`.class`, `.gadget`, `.image`;
    `m68k_open_class_library`)
 5. a 68k library already loaded from disk (re-opened through its own Open vector)
@@ -773,6 +774,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 | `m68kemu_thunks_locale_manual` | locale.library | 4 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_diskfont_manual` | diskfont.library | 4 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_iffparse_manual` | iffparse.library | 38 | `m68kemu_thunks.c` |
+| `m68kemu_thunks_asl_manual` | asl.library | 8 | `m68kemu_thunks.c` |
 | `m68kemu_icon_manual` | icon.library | 15 | `m68kemu_icon.c` |
 | `m68kemu_cx_manual` | commodities.library | 2 | `m68kemu_math.c` |
 | `wb_tab` | workbench.library | 15 | `m68kemu_math.c` |
@@ -783,7 +785,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 | `boopsi_tab` | "boopsi" pseudo-library | 1 | `m68kemu_boopsi.c` |
 | `clib_plain`, `clib_layout`, `clib_nodes`, `clib_listbrowser` | class libraries | 1, 3, 5, 6 | `m68kemu_boopsi.c` |
 
-The library tables together hold 443 entries.
+The library tables together hold 451 entries.
 
 ### Handling Families
 
@@ -1093,6 +1095,38 @@ guest `IFFHandle` copies and their native handles, then closes leaked
 clipboard handles. `CloseClipboard()` takes only a handle from
 `OpenClipboard()`.
 
+**asl.library**: `AllocAslRequest`, `AllocFileRequest`, `AslRequest`,
+`RequestFile`, `FreeAslRequest`, `FreeFileRequest`, `AbortAslRequest`, and
+`ActivateAslRequest` back each `FileRequester`, `FontRequester`, and
+`ScreenModeRequester` with a program shadow in containment (`ctx->asl_requesters`).
+After allocation and after every request (accepted or cancelled), public numeric
+fields and `UserData` (when set by tag) are written into program memory; each
+bounded string copy (`ASL_STRING_LIMIT` 4096) keeps its existing program block and
+address when the block still holds the same text as the native
+string, and is replaced only when it differs. New allocations are staged
+before swapping, so an out-of-memory failure
+leaves all previous shadow values and string blocks intact and returns `FALSE`
+with `ERROR_NO_FREE_STORE`. `m68k_to_native_asl_taglist()` converts ASL tags
+explicitly: numeric tags stay raw regardless of value, string tags require a
+NUL terminator inside program memory (unterminated ones are dropped), object
+tags (`Window`, `Screen`, `Locale`) resolve through shadows or handles and are
+dropped when they do not,
+`ASLFO_FrontPens`/`ASLFO_BackPens` and `ASLFO_MaxFrontPen`/`ASLFO_MaxBackPen`
+(default 32, matching native ASL) are tracked per `FontRequester` across
+`AllocAslRequest()` and later `AslRequest()` calls so any table whose effective
+count exceeds program memory is dropped (or cleared in native ASL when a later
+call raises the count), and program hook/filter tags, 68k-layout tags
+(`ASL*_TextAttr`, `ASLFO_ModeList`, `ASLSM_CustomSMList`), and host-endian
+`ASLFR_GetSort*` out-pointers are stripped. Without the program's
+hook and filter functions the requester applies only the native filters
+(patterns, icon rejection), and a shared-IDCMP window is not refreshed while it
+is open. The native `AslRequest()` call holds the bridge lock, so other 68k
+tasks
+of the program wait and `AbortAslRequest()` or `ActivateAslRequest()` from
+another task cannot act while the requester is open (as before). Only tracked
+requester addresses reach native ASL, and unfreed requesters are released by
+`m68k_asl_cleanup()` on context teardown.
+
 **utility.library**: the tag item functions (`FindTagItem` .. `FilterTagItems`,
 12 functions in `m68kemu_tags.c`) work directly on tag lists in the program's
 memory; `CallHookPkt` calls a 68k hook; `SDivMod32`, `UDivMod32`, `SMult64`,
@@ -1178,7 +1212,7 @@ private ones) are left out.
 | `shadow_register(ctx, m68k_addr, native, type)` | Append to `shadow_map[]`; when full, logs once which two types fill it and returns 0. |
 | `shadow_lookup(ctx, m68k_addr)` | Linear scan by m68k address, returns the native pointer or NULL. |
 | `shadow_remove(ctx, m68k_addr)` | Linear scan + swap-with-last removal. |
-| `m68k_to_native_taglist(ctx, m68k_addr)` | Convert an m68k TagItem list (8 bytes per entry, `TAG_MORE`/`TAG_SKIP`/`TAG_IGNORE` followed, at most 256 items) to a native one. Known flag and display-mode tags stay numbers; a value in the handle range maps to the native object; a value in `[M68KEMU_HEAP_BASE, mem_size)` is resolved with `m68k_to_host_or_shadow`. |
+| `m68k_to_native_taglist(ctx, m68k_addr)` | Convert an m68k TagItem list (8 bytes per entry, `TAG_MORE`/`TAG_SKIP`/`TAG_IGNORE` followed, at most 256 items) to a native one. Known flag and display-mode tags stay numbers; a value in the handle range maps to the native object; a value in `[M68KEMU_HEAP_BASE, mem_size)` is resolved with `m68k_to_host_or_shadow`. `m68k_to_native_asl_taglist()` converts ASL tag lists explicitly by tag type (numeric tags raw, NUL-checked string tags, shadow/handle object tags, stripped hook/68k-layout/`ASLFR_GetSort*` tags). |
 | `m68k_to_native_struct(ctx, name, m68k_addr)` | Reverse sync m68k→native into an `AllocMem` block of `3 × m68k_size` bytes. |
 | `m68k_task_stack(ctx, mtask, task)` | Writes `tc_SPReg/tc_SPLower/tc_SPUpper` and Process `pr_StackSize/pr_StackBase` from the task's emulated or swapped stack (keeping native `pr_StackSize` when no emulated stack exists). |
 | `m68k_screen_extras(ctx, ms, scr)` | Screen fields the generated layout leaves out, `sc_Font` as a 68k `TextAttr`, ViewPort/RastPort/ColorMap registration, an AGA-like palette for the free pens of a deep screen. |
