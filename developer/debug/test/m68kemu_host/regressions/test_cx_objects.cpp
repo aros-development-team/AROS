@@ -67,6 +67,7 @@ struct M68KEmuContext
     bool pinned_at_native_call = false;
     bool pinned = false;
     ULONG twin_calls = 0;
+    ULONG private_ports = 0;
     std::vector<Call> creates;
     std::vector<std::string> logs;
     char text[16] = "rawkey f2";
@@ -74,6 +75,7 @@ struct M68KEmuContext
 
 static Task this_task;
 static MsgPort port_twin;
+static MsgPort private_port;
 static CxObj native_broker;
 static CxObj native_objects[CX_ZERO + 1];
 static constexpr BPTR BNULL = 0;
@@ -93,6 +95,12 @@ static void bug(const char *) {}
 static MsgPort *m68k_port_twin(M68KEmuContext *ctx, ULONG a, BOOL *own)
 {
     ++ctx->twin_calls;
+    if (!a)
+    {
+        *own = 1;
+        ++ctx->private_ports;
+        return &private_port;
+    }
     *own = 0;
     return a == TWIN_ADDR ? &port_twin : nullptr;
 }
@@ -256,6 +264,15 @@ static void known_address_keeps_its_handle()
     CHECK(ctx.num_handles == 2 && ctx.slots[1] == BNULL && ctx.handle_releases[1] == 1);
 }
 
+static void sender_without_destination()
+{
+    M68KEmuContext ctx;
+    CHECK(create(ctx, CX_SEND, 0, 0x66) == M68KEMU_HANDLE_BASE);
+    CHECK(ctx.creates.size() == 1 && ctx.creates[0].type == CX_SEND);
+    CHECK(ctx.creates.size() == 1 && ctx.creates[0].a1 == 0 && ctx.creates[0].a2 == 0x66);
+    CHECK(ctx.twin_calls == 0 && ctx.private_ports == 0);
+}
+
 static void custom_without_its_function()
 {
     M68KEmuContext ctx;
@@ -309,6 +326,7 @@ int main()
     broker_failure_releases_reservation();
     sender_failure_releases_reservation();
     known_address_keeps_its_handle();
+    sender_without_destination();
     custom_without_its_function();
     other_types_unchanged();
     callback_types_refused();

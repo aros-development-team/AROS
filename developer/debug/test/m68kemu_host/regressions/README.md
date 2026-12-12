@@ -1831,6 +1831,8 @@ refused before native is called when the table is full or cannot be
 allocated, a native failure releases the reservation and passes back the
 broker error, an address that already has a handle keeps it, and a
 destination twin is pinned only after success.
+A sender without a destination is created with NULL passed to native and
+no private port.
 
 These checks do not run commodities, the CPU or any guest code; they show
 what the thunk hands to the native function, not what a program then does

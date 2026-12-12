@@ -422,7 +422,7 @@ static IPTR cx_Create(struct M68KEmuContext *ctx, void *cpu)
     if (type == CX_SEND)
     {
         BOOL own;
-        port = m68k_port_twin(ctx, a1, &own);
+        port = a1 ? m68k_port_twin(ctx, a1, &own) : NULL;
         native_a1 = (IPTR)port;
     }
     else if (type == CX_SIGNAL)

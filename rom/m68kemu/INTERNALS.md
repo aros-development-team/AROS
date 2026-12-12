@@ -663,6 +663,7 @@ named by an open `IORequest`, while twins adopted by untracked native holders
 (`Window->UserPort`, commodities objects, `WBStartup`, `SendPkt`) stay pinned.
 For a broker or sender, the bridge pins a twin only when native creation
 succeeds. A failed call leaves any existing pin in place.
+A sender with a NULL destination needs no native port.
 An open device request picks up the new twin the next time it is submitted
 (see Device I/O Path). `ctx->num_port_twins` counts the twin entries, so
 `M68KEmu_HeapFree()` walks `shadow_map[]` for them only when there are some.
@@ -1120,8 +1121,10 @@ its changes go back to the native icon on `PutDiskObject`/`PutDefDiskObject`/
 
 **commodities.library** (`m68kemu_math.c`): `CreateCxObj` and `CxBroker`
 translate `NewBroker` and the per-type arguments (`CX_FILTER`, `CX_TYPEFILTER`,
-`CX_SEND` through a port twin, `CX_SIGNAL` to the program's task, `CX_TRANSLATE`
-as a NULL translation, `CX_DEBUG`); the rest is generated.
+`CX_SEND` with a translated port or NULL, `CX_SIGNAL` to the program's task,
+`CX_TRANSLATE` as a NULL translation, `CX_DEBUG`); the rest is generated.
+A NULL sender destination goes directly to native, which skips sending
+messages for that object.
 
 Both creation thunks reserve a shared handle slot before calling native, so
 that an object native has made always has a handle. If reservation fails,
