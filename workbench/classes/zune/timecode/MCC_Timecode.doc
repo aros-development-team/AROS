@@ -1,0 +1,126 @@
+TABLE OF CONTENTS
+
+Timecode.mcc/Timecode.mcc
+Timecode.mcc/MUIA_Timecode_Unit
+Timecode.mcc/MUIA_Timecode_Format
+Timecode.mcc/MUIA_Timecode_InitialState
+Timecode.mcc/MUIA_Timecode_ChangeSerial
+Timecode.mcc/MUIM_Timecode_SetState
+Timecode.mcc/MUIM_Timecode_GetState
+Timecode.mcc/MUIM_Timecode_SetValue
+Timecode.mcc/MUIM_Timecode_GetValue
+Timecode.mcc/MUIM_Timecode_Commit
+Timecode.mcc/MUIM_Timecode_Cancel
+Timecode.mcc/Timecode.mcc
+
+   Timecode.mcc is a native Zune Group for displaying and editing one signed
+   64-bit time position. The application owns the timebase, media, playback,
+   conversion between units, and persistence. The class uses private native
+   String fields; do not change their membership or attributes directly.
+
+   #include <zune/timecode.h>
+
+   struct TimecodeState state = { 0, 0, 900000, 30000, 1001, 0 };
+   Object *timecode = MUI_NewObject(MUIC_Timecode,
+       MUIA_Timecode_Unit, MUIV_Timecode_Unit_Frames,
+       MUIA_Timecode_InitialState, (IPTR)&state, TAG_DONE);
+
+   A nonnegative frame index at 30000/1001 fps uses a nominal radix of 30.
+   These are non-drop-frame labels, not elapsed wall-clock time. No
+   conversion between frame indexes and milliseconds is performed.
+
+   Type digits in the fields and press Return to commit. Use a colon to
+   move to the next field, a period before the millisecond field, or the
+   native Tab and Shift-Tab shortcuts. The Up Arrow and Down Arrow keys
+   step the focused field. Scroll over a field to step it. Stepping starts
+   from the committed position, discarding uncommitted text. Escape
+   cancels when delivered to the field; window key actions take precedence.
+   An application can always use MUIM_Timecode_Cancel to discard an edit.
+
+   Read the complete committed value with MUIM_Timecode_GetValue. Observe
+   MUIA_Timecode_ChangeSerial with MUIM_Notify and MUIV_EveryTime. Within a
+   callback, read the value but do not mutate it recursively, dispose the
+   object, or alter the active window event handler list. Schedule those
+   actions after the callback using the owning Application.
+
+   Use the class from the owning Application task. The public structures
+   use native QUAD and ULONG types. Pass pointers to aligned, live objects;
+   the class copies the state synchronously. Do not retain or manipulate
+   the internal fields. ReadOnly prevents user changes; the application
+   may still change the committed value.
+Timecode.mcc/MUIA_Timecode_Unit
+
+   [I.G], ULONG. Milliseconds (default) or Frames. Fixed at construction.
+   The stored value retains its unit; no implicit conversion takes place.
+Timecode.mcc/MUIA_Timecode_Format
+
+   [I.G], ULONG. Segmented (default) or Raw, fixed at construction.
+   Milliseconds: HH:MM:SS.mmm. Frames: HH:MM:SS:FF, with three frame digits
+   for a nominal radix above 100. Hours do not wrap at midnight. Raw is
+   supported for Frames only. A negative sign applies to the whole value.
+   The first field reserves space for the full signed range.
+Timecode.mcc/MUIA_Timecode_InitialState
+
+   [I..], const struct TimecodeState *. The constructor copies the structure.
+   NULL or omission selects zero, range 0 through 9223372036854775807,
+   rate 25/1, editable input. Minimum <= Value <= Maximum. Negative bounds
+   require MUIF_Timecode_AllowNegative; MUIF_Timecode_ReadOnly prevents
+   user edits. No other flag bits are accepted. The positive rational rate
+   must round to a nominal integer from 1 through 999 (ties upward).
+   Invalid configuration fails construction. The pointer is not retained.
+Timecode.mcc/MUIA_Timecode_ChangeSerial
+
+   [..G], ULONG. Starts at zero. Increments modulo 2^32 whenever the
+   committed value changes, including silent updates. Notifying changes
+   use normal MUI notifications after the entire state and display have
+   been updated. Repeated values and metadata-only changes do not notify.
+Timecode.mcc/MUIM_Timecode_SetState
+
+   BOOL ok = DoMethod(obj, MUIM_Timecode_SetState, (IPTR)&state, TRUE);
+
+   Atomically replace the complete state. The final parameter controls
+   notification of a changed value. Return TRUE on success, FALSE for
+   NULL, invalid state, or recursive mutation. Failure preserves the
+   previous state and edits. Success discards pending edits. Changing the
+   frame rate changes the nominal label, not the frame index. No pointer
+   is retained.
+Timecode.mcc/MUIM_Timecode_GetState
+
+   BOOL ok = DoMethod(obj, MUIM_Timecode_GetState, (IPTR)&state);
+
+   Copy the committed state to writable aligned caller storage. Return
+   TRUE on success, FALSE for NULL. The pointer is not retained.
+Timecode.mcc/MUIM_Timecode_SetValue
+
+   QUAD value = 123456;
+   BOOL ok = DoMethod(obj, MUIM_Timecode_SetValue, (IPTR)&value, TRUE);
+
+   Copy the position in the object's unit. The last parameter selects
+   notification. Bounds and rate are unchanged. Return TRUE on success,
+   FALSE for NULL, out-of-range value, or recursive mutation. Successful
+   calls discard pending edits, even if the value is unchanged.
+Timecode.mcc/MUIM_Timecode_GetValue
+
+   QUAD value;
+   BOOL ok = DoMethod(obj, MUIM_Timecode_GetValue, (IPTR)&value);
+
+   Copy the committed position to writable aligned storage. Return TRUE
+   on success, FALSE for NULL. The pointer is not retained.
+Timecode.mcc/MUIM_Timecode_Commit
+
+   BOOL ok = DoMethod(obj, MUIM_Timecode_Commit);
+
+   Validate all current field contents as one transaction. Only decimal
+   digits and an optional leading minus in the first field are accepted.
+   Minutes and seconds must be 0 through 59, and the final segment must
+   be less than the radix. Return TRUE for valid input, including an
+   unchanged value. Return FALSE for disabled or read-only input,
+   recursive mutation, or invalid text/range. Invalid editable text is
+   replaced with the previous committed value. No failure notification
+   is emitted. Native String field capacity applies to pasted text.
+Timecode.mcc/MUIM_Timecode_Cancel
+
+   BOOL ok = DoMethod(obj, MUIM_Timecode_Cancel);
+
+   Discard all pending edits. Return TRUE after restoring committed text,
+   FALSE during a notification callback. No value or serial changes.
