@@ -64,7 +64,7 @@ def prepare(root, output):
             'M68K_PR_CIS', 'M68K_PR_COS', 'M68K_PR_CES',
             'M68K_PR_CLI', 'M68K_PR_ARGUMENTS',
             'M68K_CLI_DEFAULTSTACK', 'M68K_CLI_MODULE', 'M68K_CLI_COMMANDNAME',
-            'M68K_TC_TRAPCODE',
+            'M68K_TC_TRAPCODE', 'M68K_TC_TRAPALLOC', 'M68K_DEFAULT_TRAPALLOC',
         ))
     )
     (output / 'constants.inc').write_text(constants)

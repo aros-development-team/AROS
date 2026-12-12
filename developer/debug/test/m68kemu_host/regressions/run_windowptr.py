@@ -75,7 +75,7 @@ def prepare(source, output):
         raise ValueError('Startup or thunk precedence changed')
 
     write_functions('accessors.inc', header,
-                    ('m68k_in_mem', 'm68k_read32', 'm68k_write_allowed', 'm68k_write32'))
+                    ('m68k_in_mem', 'm68k_read32', 'm68k_write_allowed', 'm68k_write16', 'm68k_write32'))
     write_functions('registry.inc', thunks, ('shadow_register', 'shadow_lookup', 'shadow_remove'))
     write_functions('process.inc', thunks, ('m68k_process_of', find))
     write_functions('tags.inc', emu / 'm68kemu_tags.c', ('item_ok', 'next_item', 'm68k_next_tag'))

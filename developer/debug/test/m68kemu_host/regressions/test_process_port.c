@@ -73,6 +73,11 @@ static ULONG m68k_read32(struct M68KEmuContext *ctx, ULONG a)
     assert(a <= sizeof(ctx->mem) - 4);
     return ((ULONG)ctx->mem[a] << 24) | ((ULONG)ctx->mem[a + 1] << 16) | ((ULONG)ctx->mem[a + 2] << 8) | ctx->mem[a + 3];
 }
+static void m68k_write16(struct M68KEmuContext *ctx, ULONG a, UWORD v)
+{
+    assert(a <= sizeof(ctx->mem) - 2);
+    ctx->mem[a] = (UBYTE)(v >> 8); ctx->mem[a + 1] = (UBYTE)v;
+}
 static void m68k_write32(struct M68KEmuContext *ctx, ULONG a, ULONG v)
 {
     assert(a <= sizeof(ctx->mem) - 4);

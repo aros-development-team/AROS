@@ -896,7 +896,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 
 | Table | Library | Entries | File |
 |-------|---------|---------|------|
-| `m68kemu_thunks_exec` | exec.library | 87 | `m68kemu_thunks.c` |
+| `m68kemu_thunks_exec` | exec.library | 89 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_dos` | dos.library | 80 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_intuition_manual` | intuition.library | 49 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_graphics_manual` | graphics.library | 44 | `m68kemu_thunks.c` |
@@ -916,7 +916,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 | `boopsi_tab` | "boopsi" pseudo-library | 1 | `m68kemu_boopsi.c` |
 | `clib_plain`, `clib_layout`, `clib_nodes`, `clib_listbrowser` | class libraries | 1, 3, 5, 6 | `m68kemu_boopsi.c` |
 
-The library tables together hold 451 entries.
+The library tables together hold 453 entries.
 
 ### Handling Families
 
@@ -953,7 +953,8 @@ The library tables together hold 451 entries.
   `FindSemaphore` thunk: the program's own first, then exec's, which take
   exec's locks; `IntrList`, `TaskReady` and `TaskWait` are empty lists)
 - Tasks: `FindTask`, `Forbid`/`Permit`/`Disable`/`Enable`, `Wait`, `SetSignal`,
-  `StackSwap`, `SuperState`/`UserState`, `Supervisor`; `AddTask` returns NULL
+  `StackSwap`, `SuperState`/`UserState`, `Supervisor`, `AllocTrap`/`FreeTrap`
+  (on the task's own mask, see Missing Structs); `AddTask` returns NULL
   with a line in the log (a task of the program would need a CPU of its own);
   `RemTask` of the calling task or NULL ends that task as `Exit()` does
 - Messages: `PutMsg`, `GetMsg`, `ReplyMsg`, `WaitPort`; `AddPort` makes the
@@ -1557,8 +1558,8 @@ RastPort, ColorMap, BitMap), `m68k_drawinfo_extras()` (pens, font),
 ## Shadow Struct Layouts
 
 `m68kemu_shadow_layouts.h` is generated and holds 297 layouts
-(`SHADOW_GEN_LAYOUT_COUNT`) with 3,168 field mappings; on a 64-bit target 1,290
-are `SF_PTR`, 574 `SF_LONG`, 756 `SF_WORD` and 548 `SF_BYTE`. Only the m68k
+(`SHADOW_GEN_LAYOUT_COUNT`) with 3,163 field mappings; on a 64-bit target 1,290
+are `SF_PTR`, 574 `SF_LONG`, 751 `SF_WORD` and 548 `SF_BYTE`. Only the m68k
 offsets are numbers. Each row is `SHADOW_FIELD(m68k offset, m68k size, Struct,
 member)`, and the compiler of the target fills in the native side: the offset by
 `offsetof()`, and for a 4-byte field whether the native member has 8 bytes and
@@ -1572,9 +1573,9 @@ them) thereby has the layout of the build. Format of the header comments: Name
 | Struct | m68k | Fields | Domain |
 |--------|------|--------|--------|
 | GfxBase | 552B | 102 | graphics |
-| ExecBase | 632B | 64 | exec |
+| ExecBase | 632B | 63 | exec |
 | Screen | 346B | 62 | intuition |
-| Process | 228B | 53 | exec |
+| Process | 228B | 51 | exec |
 | Preferences | 232B | 48 | intuition |
 | Locale | 168B | 42 | locale |
 | ConUnit | 296B | 42 | devices |
@@ -1582,7 +1583,7 @@ them) thereby has the layout of the build. Format of the header comments: Name
 | PrtInfo | 128B | 37 | devices |
 | PrinterData | 6842B | 31 | devices |
 | ColorTextFont | 96B | 29 | graphics |
-| Task | 92B | 25 | exec |
+| Task | 92B | 23 | exec |
 
 ### Complete List
 
@@ -1591,8 +1592,8 @@ The full list is the `shadow_gen_layouts[]` table at the end of
 
 ### Missing Structs
 
-`m68k_offsets.txt` describes 298 structs in 3,318 field lines. 3,168 of them name
-a native member and are mapped. The other 150 include the six of
+`m68k_offsets.txt` describes 298 structs in 3,318 field lines. 3,163 of them name
+a native member and are mapped. The other 155 include the six of
 **RegionRectangle**, the one struct without a layout.
 
 The program owns `tc_TrapData`, `tc_TrapCode` and `tc_UserData` in its Task and
@@ -1602,6 +1603,19 @@ Process's `tc_TrapCode` to the fault stub and clears the root's
 `tc_TrapData` and `tc_UserData` explicitly. `m68k_process_of()` and
 `shadow_create()` set `tc_TrapCode` when they create a Task or Process
 shadow. The native fields belong to AROS and m68kemu.
+
+`TaskTrapAlloc` in ExecBase and `tc_TrapAlloc` and `tc_TrapAble` in Task
+and Process also have no layout rows. On native tasks with `TF_ETASK`,
+the two Task fields share storage with the native `ETask *`.
+`shadow_init_execbase()` sets the 68k ExecBase and root Process masks to
+`0x8000` (trap 15 taken) and clears the root's `tc_TrapAble`. Both creation
+paths for other Task and Process shadows start with the same values.
+The manual `AllocTrap` (-342) and `FreeTrap` (-348) thunks change only the
+calling task's 68k mask. A negative allocation request takes the highest free
+trap, so a fresh Task first returns 14. Native AROS chooses the lowest free
+trap. Allocation requests of 16 or above return -1. Freeing a number outside
+0 to 15 has no effect, and freeing 15 clears its initial reservation.
+Trap dispatch does not consult the mask.
 
 ## 68k Libraries and Relocations
 
@@ -2017,10 +2031,11 @@ native member is 8 bytes wide, so on a 32-bit target no field would be one;
 
 The checked-in file is not one run of the extractor. 41 of its lines were rows
 of the header before they were lines of the file, and 143 lines name no member
-because the header never carried them; the `tc_UserData`, `tc_TrapData` and
-`tc_TrapCode` lines of `Task` and `Process` and the `TaskTrapCode` line of
-`ExecBase` name none on purpose (see Missing Structs). New lines are merged
-into it; a plain replacement would change which fields a program sees.
+because the header never carried them; the `tc_UserData`, `tc_TrapData`,
+`tc_TrapCode`, `tc_TrapAlloc` and `tc_TrapAble` lines of `Task` and `Process`
+and the `TaskTrapCode` and `TaskTrapAlloc` lines of `ExecBase` name none on
+purpose (see Missing Structs). New lines are merged into it; a plain
+replacement would change which fields a program sees.
 
 The three `DrawInfo` lines after `dri_Depth` (`dri_Resolution.X`,
 `dri_Resolution.Y`, `dri_Flags`) are merged lines of that kind. The extractor

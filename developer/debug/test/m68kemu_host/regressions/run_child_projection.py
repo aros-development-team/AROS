@@ -92,7 +92,9 @@ def prepare(source, output):
         assert len(found) == 1, (name, found)
         # A comment that starts on the line may end on a later one.
         constants.append('#define ' + name + ' ' + found[0].split('/*')[0].rstrip())
-    constants.extend(task_trap_constants(offsets.read_text(), ('M68K_TC_TRAPCODE',)))
+    constants.extend(task_trap_constants(offsets.read_text(), (
+        'M68K_TC_TRAPCODE', 'M68K_TC_TRAPALLOC', 'M68K_DEFAULT_TRAPALLOC',
+    )))
     memory_text = memory.read_text()
     tracked = 'BOOL M68KEmu_SegListTake(' in memory_text
     constants.append(f'#define HAS_GUEST_SEGLIST {int(tracked)}')
@@ -114,7 +116,7 @@ def prepare(source, output):
     (output / 'accessors.inc').write_text('\n'.join(
         extract_function(header, name) for name in (
             'm68k_to_host', 'm68k_in_mem', 'm68k_read32',
-            'm68k_write_allowed', 'm68k_write32')))
+            'm68k_write_allowed', 'm68k_write16', 'm68k_write32')))
     # The Process lookup, the registry it searches and the forgetting of an
     # ended process at the same native address are the actual ones.
     registry = ['shadow_register', 'shadow_lookup', 'shadow_remove']

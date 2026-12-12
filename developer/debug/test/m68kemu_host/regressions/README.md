@@ -2888,3 +2888,43 @@ slot now holds a program vector.
 
 The interpreter can still jump to zero if a relocated zero slot overlaps
 reserved low memory and `pokeVectorSlot()` cannot restore the stub.
+
+## Task trap allocation and AllocTrap/FreeTrap
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-trapalloc
+make -C developer/debug/test/m68kemu_host test-trapalloc-sanitize
+```
+
+The ordinary target is part of `test`. It uses Python 3 and a C99 compiler,
+with ASan/UBSan for `--sanitize`; no Moira checkout or native SDK is needed.
+`TRAPALLOC_ARGS` passes runner options such as `--source-root PATH` or
+`--build-dir PATH`.
+
+The runner extracts `shadow_fields_ExecBase`, `shadow_fields_Task` and
+`shadow_fields_Process` rows from `m68kemu_shadow_layouts.h`, the ExecBase and
+root Process setup plus `shadow_create()` from `m68kemu_shadow.c`,
+`m68k_process_of()` and shadow registry helpers from `m68kemu_thunks.c`,
+memory accessors from `m68kemu_intern.h`, and either the manual
+`AllocTrap`/`FreeTrap` thunks (`-342`, `-348`) when registered in
+`m68kemu_thunks_exec[]` or the generated thunks from `m68kemu_thunks_gen.c`.
+
+The groups check that: `ExecBase->TaskTrapAlloc` (320) and `Task`/`Process`
+`tc_TrapAlloc` (34) and `tc_TrapAble` (36) have no layout rows and start at the
+classic AmigaOS defaults (`0x8000` with `TRAP #15` reserved, `tc_TrapAble` `0`)
+on a dirty heap across `shadow_init_execbase()`, `m68k_process_of()` and
+`shadow_create()` without copying native AROS `TF_ETASK` pointer halves; program
+writes survive `FindTask()` and `shadow_create()` refreshes without modifying
+the native Task or ETask; `AllocTrap(-1)` allocates 14 down to 0 (15 traps,
+first mask `0xC000`, full mask `0xFFFF`), refuses the 16th with `-1`, and
+`FreeTrap()` restores `0x8000`; specific `AllocTrap(3)`, duplicate refusal,
+`FreeTrap(-1)`, `AllocTrap(15)` refusal on a fresh task, any negative
+`AllocTrap(-2/-100/INT32_MIN)` allocating the highest free trap, out-of-range
+`>= 16` refusals with `-1`, and explicit `FreeTrap(15)` behave cleanly; parent,
+child and plain Task shadows keep independent pools; an invalid allocation
+request creates no shadow, a stale launcher entry cannot claim the reserved
+root slot, and missing layout, OOM,
+low-memory guard and out-of-bounds shadow refusals fail safely without touching
+native Exec.

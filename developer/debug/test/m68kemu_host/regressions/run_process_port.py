@@ -82,7 +82,9 @@ def prepare(source, output):
         # A comment that starts on the line may end on a later one.
         constants.append('#define ' + name + ' ' + found[0].split('/*')[0].rstrip())
     constants.extend(task_trap_constants(offsets.read_text(), (
+        'M68K_TC_TRAPALLOC', 'M68K_TC_TRAPABLE',
         'M68K_TC_TRAPDATA', 'M68K_TC_TRAPCODE',
+        'M68K_DEFAULT_TRAPALLOC',
     )))
     shadow_text = shadow.read_text()
     # A tree that fills in the guest pr_MsgPort does it in one helper; an

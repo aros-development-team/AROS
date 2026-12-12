@@ -46,7 +46,7 @@ def prepare(source, output):
         constants.append('#define FIXTURE_IRQ_DROP 1')
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
     shutil.copyfile(emu / 'm68kemu_offsets.h', output / 'm68kemu_offsets.h')
-    write_functions('accessors.inc', header, ('m68k_read32', 'm68k_write_allowed', 'm68k_write32'))
+    write_functions('accessors.inc', header, ('m68k_read32', 'm68k_write_allowed', 'm68k_write16', 'm68k_write32'))
     write_functions('nesting.inc', shadow, ('m68k_nest_counts_at', 'm68k_nest_counts'))
     write_functions('process.inc', thunks, (
         'shadow_register', 'shadow_lookup', 'shadow_remove', 'm68k_process_of', 'thunk_exec_FindTask'))

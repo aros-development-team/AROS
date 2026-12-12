@@ -95,10 +95,11 @@ def prepare(source, output):
     ces = re.findall(r'^#define\s+M68K_PR_CES\s+(\d+)', offsets.read_text(), re.M)
     assert not ces or ces == ['224'], ces
     constants.append('#define M68K_PR_CES 224')
-    # tc_TrapData, tc_TrapCode and tc_UserData have their own names where cleared.
+    # The Task fields that have no layout row have their own names where initialized.
     constants.extend(task_trap_constants(offsets.read_text(), (
+        'M68K_TC_TRAPALLOC', 'M68K_TC_TRAPABLE',
         'M68K_TC_TRAPDATA', 'M68K_TC_TRAPCODE',
-        'M68K_TC_USERDATA',
+        'M68K_TC_USERDATA', 'M68K_DEFAULT_TRAPALLOC',
     )))
     # The rows of the actual generated Task layout. The fixture's sync
     # writes these m68k fields and no other byte, as the engine does.

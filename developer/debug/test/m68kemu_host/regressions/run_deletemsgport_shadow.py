@@ -90,7 +90,8 @@ def check_generator_parity(root, gen_src):
 
 
 def shadow_trap_definitions(intern, offsets):
-    names = ('M68KEMU_FAULT_STUB', 'M68K_TC_TRAPCODE')
+    names = ('M68KEMU_FAULT_STUB', 'M68K_TC_TRAPCODE',
+             'M68K_TC_TRAPALLOC', 'M68K_DEFAULT_TRAPALLOC')
     sources = intern + '\n' + offsets
     return [re.search(rf'(?m)^[ \t]*(#define[ \t]+{name}[ \t]+\S+)', sources)[1] + '\n'
             for name in names]

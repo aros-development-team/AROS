@@ -84,8 +84,9 @@ def prepare(source, output):
     assert not ces or ces == ['224'], ces
     constants.append('#define M68K_PR_CES 224')
     constants.extend(task_trap_constants(offsets.read_text(), (
+        'M68K_TC_TRAPALLOC', 'M68K_TC_TRAPABLE',
         'M68K_TC_TRAPDATA', 'M68K_TC_TRAPCODE',
-        'M68K_TC_USERDATA',
+        'M68K_TC_USERDATA', 'M68K_DEFAULT_TRAPALLOC',
     )))
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
     (output / 'file-record.inc').write_text(file_record(header))

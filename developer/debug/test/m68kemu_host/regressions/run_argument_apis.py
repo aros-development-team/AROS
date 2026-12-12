@@ -67,7 +67,9 @@ def prepare(source, output):
                            r'\s+([^\n]+)', text, re.M)
         assert len(found) == 1, (name, found)
         constants.append('#define ' + name + ' ' + found[0])
-    constants.extend(task_trap_constants(offsets.read_text(), ('M68K_TC_TRAPCODE',)))
+    constants.extend(task_trap_constants(offsets.read_text(), (
+        'M68K_TC_TRAPCODE', 'M68K_TC_TRAPALLOC', 'M68K_DEFAULT_TRAPALLOC',
+    )))
     table = manual.read_text().split(
         'const struct M68KThunkEntry m68kemu_thunks_dos[] = {', 1)[1].split('};', 1)[0]
     selected = {lvo: re.findall(r'\{\s*' + str(lvo) + r',\s*(\w+)\s*\}', table)
@@ -117,7 +119,7 @@ def prepare(source, output):
     (output / 'accessors.inc').write_text('\n'.join(
         extract_function(header, name) for name in (
             'm68k_to_host', 'm68k_in_mem', 'm68k_read32',
-            'm68k_write_allowed', 'm68k_write32')))
+            'm68k_write_allowed', 'm68k_write16', 'm68k_write32')))
     # A manual thunk is found and returns before the generated table is searched.
     dispatch = bridge.read_text()
     first = dispatch.index('for (ULONG j = 0; j < lib->num_thunks; j++)')

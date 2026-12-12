@@ -1550,3 +1550,15 @@ test-trapcode-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_trapcode.py" --cc "$(CC)" --cxx "$(CXX)" --sanitize $(TRAPCODE_ARGS)
 
 .PHONY: test-trapcode test-trapcode-sanitize
+
+# Task trap allocation and the Exec AllocTrap/FreeTrap thunks.
+TRAPALLOC_ARGS ?=
+test: test-trapalloc
+
+test-trapalloc:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_trapalloc.py" --cc "$(CC)" $(TRAPALLOC_ARGS)
+
+test-trapalloc-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_trapalloc.py" --cc "$(CC)" --sanitize $(TRAPALLOC_ARGS)
+
+.PHONY: test-trapalloc test-trapalloc-sanitize

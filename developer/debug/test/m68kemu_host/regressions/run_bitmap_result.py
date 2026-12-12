@@ -75,7 +75,9 @@ def prepare(source, output):
                            r'\s+([^\n]+)', text, re.M)
         assert len(found) == 1, (name, found)
         constants.append('#define ' + name + ' ' + found[0])
-    constants.extend(task_trap_constants(offsets.read_text(), ('M68K_TC_TRAPCODE',)))
+    constants.extend(task_trap_constants(offsets.read_text(), (
+        'M68K_TC_TRAPCODE', 'M68K_TC_TRAPALLOC', 'M68K_DEFAULT_TRAPALLOC',
+    )))
     bitmap = re.findall(r'\{\s*"BitMap",\s*(\d+),\s*(\d+),\s*'
                         r'shadow_fields_BitMap\s*\}', layouts.read_text())
     assert len(bitmap) == 1, bitmap
