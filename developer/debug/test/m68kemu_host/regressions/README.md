@@ -2829,3 +2829,27 @@ intact), and at each failure step on an accepted reuse (each string, `WBArg`
 block, and full handle table), confirming previous shadow values and strings
 stay intact while `fr_NumArgs`/`fr_ArgList` are cleared and the already-freed
 drawer lock handle is retired.
+
+## Task tc_TrapCode and tc_TrapData
+
+Run from the repository root.
+
+```sh
+make -C developer/debug/test/m68kemu_host test-trapcode
+make -C developer/debug/test/m68kemu_host test-trapcode-sanitize
+```
+
+The ordinary target is part of `test`. It uses Python 3, a C11/C++20 compiler
+and Moira from `rom/m68kemu/Moira` (or `--moira-root`). `TRAPCODE_ARGS` passes
+runner options such as `--source-root PATH` or `--build-dir PATH`.
+
+The runner extracts the actual `shadow_fields_Task` rows from
+`m68kemu_shadow_layouts.h`, the root Process projection block from
+`m68kemu_shadow.c`, `m68k_process_of()` / `thunk_exec_FindTask()` from
+`m68kemu_thunks.c`, and `m68k_ts_find()` / `m68k_ts()` / `m68k_ts_main()` from
+`m68kemu_tasks.c`, then compiles them with real Moira, `m68kemu_memory.c` and
+`m68kemu_moira.cpp`.
+
+The checks cover `tc_TrapCode` and `tc_TrapData`: they start with 0 on a dirty
+heap, survive the refreshes `FindTask()`/`m68k_process_of()` make, are apart
+for a parent and a child, and never touch the native `struct Task`.

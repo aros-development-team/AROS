@@ -1538,3 +1538,15 @@ test-audio-paula-attach-mark-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_paula_attach_mark.py" --cc "$(CC)" --sanitize $(AUDIO_PAULA_ATTACH_MARK_ARGS)
 
 .PHONY: test-audio-paula-attach-mark test-audio-paula-attach-mark-sanitize
+
+# Task tc_TrapCode and tc_TrapData shadow preservation and task isolation.
+TRAPCODE_ARGS ?=
+test: test-trapcode
+
+test-trapcode:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_trapcode.py" --cc "$(CC)" --cxx "$(CXX)" $(TRAPCODE_ARGS)
+
+test-trapcode-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_trapcode.py" --cc "$(CC)" --cxx "$(CXX)" --sanitize $(TRAPCODE_ARGS)
+
+.PHONY: test-trapcode test-trapcode-sanitize

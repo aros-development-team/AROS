@@ -2572,8 +2572,8 @@ OFF|Process|tc_TrapAlloc|34|2|pr_Task.tc_TrapAlloc|
 OFF|Process|tc_TrapAble|36|2|pr_Task.tc_TrapAble|
 OFF|Process|tc_ExceptData|38|4|pr_Task.tc_ExceptData|
 OFF|Process|tc_ExceptCode|42|4|pr_Task.tc_ExceptCode|
-OFF|Process|tc_TrapData|46|4|pr_Task.tc_TrapData|
-OFF|Process|tc_TrapCode|50|4|pr_Task.tc_TrapCode|
+OFF|Process|tc_TrapData|46|4|
+OFF|Process|tc_TrapCode|50|4|
 OFF|Process|tc_SPReg|54|4|pr_Task.tc_SPReg|
 OFF|Process|tc_SPLower|58|4|pr_Task.tc_SPLower|
 OFF|Process|tc_SPUpper|62|4|pr_Task.tc_SPUpper|
@@ -3145,8 +3145,8 @@ OFF|Task|tc_TrapAlloc|34|2|tc_TrapAlloc|
 OFF|Task|tc_TrapAble|36|2|tc_TrapAble|
 OFF|Task|tc_ExceptData|38|4|tc_ExceptData|
 OFF|Task|tc_ExceptCode|42|4|tc_ExceptCode|
-OFF|Task|tc_TrapData|46|4|tc_TrapData|
-OFF|Task|tc_TrapCode|50|4|tc_TrapCode|
+OFF|Task|tc_TrapData|46|4|
+OFF|Task|tc_TrapCode|50|4|
 OFF|Task|tc_SPReg|54|4|tc_SPReg|
 OFF|Task|tc_SPLower|58|4|tc_SPLower|
 OFF|Task|tc_SPUpper|62|4|tc_SPUpper|

@@ -109,8 +109,10 @@ struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task
 void  m68k_ts_main(struct M68KEmuContext *) {}
 void  m68k_chipset_wake_waiters(struct M68KEmuContext *) {}
 #endif
+#ifndef M68KEMU_HOST_CUSTOM_PROCESS_OF
 ULONG m68k_process_of(struct M68KEmuContext *, struct Task *) { return 0; }
 void  m68k_task_stack(struct M68KEmuContext *, ULONG, struct Task *) {}
+#endif
 #ifndef M68KEMU_HOST_CUSTOM_TS_DROP
 void  m68k_ts_drop(struct M68KEmuContext *) {}
 #endif

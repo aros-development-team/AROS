@@ -16,6 +16,15 @@ import tempfile
 from run_lock_boundary import file_record
 
 
+def task_trap_constants(offsets_text, fields):
+    constants = []
+    for name in fields:
+        found = re.findall(r'^[ \t]*#define[ \t]+' + name + r'[ \t]+(\S+)', offsets_text, re.M)
+        assert len(found) == 1, (name, found)
+        constants.append(f'#define {name} {found[0]}')
+    return constants
+
+
 def extract_function(path, name):
     source = path.read_text()
     masked = re.sub(
@@ -86,10 +95,11 @@ def prepare(source, output):
     ces = re.findall(r'^#define\s+M68K_PR_CES\s+(\d+)', offsets.read_text(), re.M)
     assert not ces or ces == ['224'], ces
     constants.append('#define M68K_PR_CES 224')
-    # tc_UserData has its own name where the tree clears it by name.
-    userdata = re.findall(r'^#define\s+M68K_TC_USERDATA\s+(\d+)', offsets.read_text(), re.M)
-    assert not userdata or userdata == ['88'], userdata
-    constants.append('#define M68K_TC_USERDATA 88')
+    # tc_TrapData, tc_TrapCode and tc_UserData have their own names where cleared.
+    constants.extend(task_trap_constants(offsets.read_text(), (
+        'M68K_TC_TRAPDATA', 'M68K_TC_TRAPCODE',
+        'M68K_TC_USERDATA',
+    )))
     # The rows of the actual generated Task layout. The fixture's sync
     # writes these m68k fields and no other byte, as the engine does.
     table = re.search(r'static const struct M68KFieldMap shadow_fields_Task\[\] = \{\n(.*?)\n\};',

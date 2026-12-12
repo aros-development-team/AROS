@@ -219,13 +219,13 @@ pointer, a shadow is created: a block of containment memory with fields copied
 from the native struct at the correct m68k offsets. Pointer fields are
 recursively resolved.
 
-**297 struct layouts** with **2,918 field mappings** are auto-generated from the
-NDK and AROS headers by the shadow layout toolchain. This covers virtually all
+The shadow layout toolchain generates **297 struct layouts** from the NDK
+and AROS headers. This covers virtually all
 public AmigaOS structs across exec, dos, intuition, graphics, utility, workbench,
 devices, libraries, resources, and datatypes. The offset extractor recurses into
 embedded sub-structs (Node, Message, IORequest, Task, etc.) to map every scalar
 leaf field at its actual offset. The most thoroughly mapped structs include
-GfxBase (65 fields), Screen (62), Process (55), Window (26), ColorMap (19),
+GfxBase (65 fields), Screen (62), Process (53), Window (26), ColorMap (19),
 and IOStdReq (16). See [INTERNALS.md](INTERNALS.md) for the complete struct list.
 
 The `OpenScreen` and `OpenWindow` thunks create shadows with properly wired
@@ -425,7 +425,7 @@ within the emulator.
 |------|-------------|
 | `m68kemu_shadow.h` | Field type enums (SF_BYTE/WORD/LONG/PTR), M68KFieldMap, M68KStructLayout |
 | `m68kemu_shadow.c` | Generic shadow engine: create/sync/destroy with recursive sub-layouts |
-| `m68kemu_shadow_layouts.h` | **Generated**: 297 struct layouts, 3,173 field mappings; native offsets by `offsetof()` |
+| `m68kemu_shadow_layouts.h` | **Generated**: 297 struct layouts, 3,169 field mappings; native offsets by `offsetof()` |
 
 ### Shadow Layout Toolchain
 

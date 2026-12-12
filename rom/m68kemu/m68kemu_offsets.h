@@ -49,11 +49,12 @@
 
 /* ── Task struct offsets (m68k) ──────────────────────────────────── */
 
-/* The task's own field (exec/tasks.h). It has no row in the shadow layouts:
-   the m68k one is the program's, the native one m68kemu's. */
 #define M68K_TC_SPREG               54
 #define M68K_TC_SPLOWER             58
 #define M68K_TC_SPUPPER             62
+/* The program owns these fields in its Task shadow. */
+#define M68K_TC_TRAPDATA            46
+#define M68K_TC_TRAPCODE            50
 #define M68K_TC_USERDATA            88
 
 /* ── Process struct offsets (m68k) ───────────────────────────────── */
