@@ -74,7 +74,8 @@ $(BUILD)/o2/%.o: %.c $(HEADERS)
 
 $(BUILD)/asan/m68kjit_host_tests.o $(BUILD)/o2/m68kjit_host_tests.o: \
     regressions/test_fpu_fmove.c regressions/test_fpu_round.c regressions/test_fpu_arith.c \
-    regressions/test_fpu_cond.c regressions/test_fpu_fmovem.c regressions/test_fpu_misc.c regressions/test_fpu_exc.c
+    regressions/test_fpu_cond.c regressions/test_fpu_fmovem.c regressions/test_fpu_misc.c regressions/test_fpu_exc.c \
+    regressions/test_fpu_delivery.c
 
 $(BUILD)/o2/m68kjit_moira_compare.o: m68kjit_moira_compare.cpp $(HEADERS)
 	@mkdir -p $(@D)

@@ -482,6 +482,7 @@ struct M68KEmuContext
     struct Task *eng_caller;        /* task inside that engine call, NULL when none */
     struct M68KEngWaiter *eng_waiters; /* tasks that wait for that call to return */
     BOOL    eng_irq_deferred;       /* a chipset request held back during the call */
+    ULONG   eng_caps;               /* the capabilities the domain was made with */
     BOOL    eng_invalidate_pending;
     BOOL    eng_fault;              /* the engine failed: the result of the run is 20 */
     BOOL    eng_map_ok;             /* the map tells the engine all the host has to see */
