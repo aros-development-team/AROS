@@ -106,6 +106,11 @@ BOOL ALSA_HostLib_Init()
 
     libchandle = hostlib_load_so(LIBC_SOFILE, libc_func_names,
                                  LIBC_NUM_FUNCS, (void **)&libc_func);
+    if (!libchandle) {
+        HostLib_Close(libasoundhandle, NULL);
+        libasoundhandle = NULL;
+        return FALSE;
+    }
 
     return TRUE;
 }
