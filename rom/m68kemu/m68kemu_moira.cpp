@@ -67,7 +67,7 @@ class AROSMoira : public Moira
 public:
     struct M68KEmuContext *ctx;
     struct M68KTaskState *ts;       /* the task this CPU runs for */
-    bool nested = false, nested_done = false;
+    bool nested = false, nested_done = false, nested_returned = false;
     mutable const char *input_failure = nullptr;
     bool input_failure_logged = false;
     bool linea_borrowed = false;
@@ -123,6 +123,7 @@ public:
         restoreLineAVector();
         setSR(sr);
         nested_done = false;
+        nested_returned = false;
         input_failure = nullptr;
         eng_hold = false;
         eng_cb_pending = false;
@@ -909,7 +910,10 @@ public:
         if (addr >= NEST_SENTINEL && addr < NEST_SENTINEL + 2)
         {
             if (nested)
-                const_cast<AROSMoira*>(this)->nested_done = true;
+            {
+                auto *self = const_cast<AROSMoira*>(this);
+                self->nested_done = self->nested_returned = true;
+            }
             return M68K_OP_STOP;
         }
         if (addr >= SENTINEL_ADDR && addr < SENTINEL_ADDR + 2)
@@ -1548,7 +1552,7 @@ static ULONG call68k(struct M68KEmuContext *ctx, AROSMoira *outer, ULONG entry,
     }
     c.engEndCallbackFPU();
     ts->nest_depth--;
-    if (return_sr && c.nested_done && !ctx->faulted)
+    if (return_sr && c.nested_returned && !ctx->faulted)
         *return_sr = c.getSR();
     d0 = c.getD(0);
     return d0;
