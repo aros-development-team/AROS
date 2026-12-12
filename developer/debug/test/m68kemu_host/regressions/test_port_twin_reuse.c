@@ -113,6 +113,7 @@ struct M68KHeapRegion
 struct M68KEmuContext
 {
     UBYTE *mem;
+    struct { ULONG depth; } gil;
     ULONG mem_size;
     ULONG heap_start, heap_end;
     struct M68KHeapRegion rgn[2];
@@ -342,6 +343,10 @@ static struct IORequest *CheckIO(struct IORequest *io)
 {
     return io->io_Message.mn_Node.ln_Type == NT_MESSAGE ? NULL : io;
 }
+
+/* io_submit_map() can wait for another task's mark on an audio copy */
+static void m68k_gil_release(struct M68KEmuContext *ctx) { (void)ctx; }
+static void m68k_gil_obtain(struct M68KEmuContext *ctx) { (void)ctx; }
 
 static void Delay(ULONG ticks)
 {

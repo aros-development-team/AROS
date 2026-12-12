@@ -1454,8 +1454,8 @@ stay at their original guest addresses. The table is freed at context teardown.
 Device I/O lives in `m68kemu_devices.c`. The program's `IORequest` stays in its
 memory in 68k layout (its own allocation, or the one `CreateIORequest` makes
 there, of the size asked for); a native twin is kept in `ctx->ioreqs[64]`
-(`struct M68KIoMap { m68k, native, kind, pending, ownport }`). Fields are copied
-in before each call (`io_in()`: `io_Command`, `io_Flags`, and per kind
+(`struct M68KIoMap { m68k, native, kind, pending, waiting, draining, ownport, audio_owner }`).
+Fields are copied in before each call (`io_in()`: `io_Command`, `io_Flags`, and per kind
 `tr_time`, the `IOAudio` fields, or `io_Length/io_Data/io_Offset`) and out after
 it (`m68k_ioreq_out()`: `io_Error`, `io_Flags`, `io_Actual` or the time, the
 audio key and length).
@@ -1480,6 +1480,67 @@ table full) keeps the native port it has. Copied audio requests re-read the
 port in `audio_copy_reply_port()`; the request that opened `audio.device`
 keeps the one `OpenDevice` gave it.
 
+Audio `DoIO()` holds a waiting mark from submission through its own
+copy-out. Paula copy-out uses the other mark when it is available, so
+it can finish if a peer clears its own mark first. Both audio abort
+entry points can abort a pending, incomplete native operation on a
+marked copy. The mark keeps the request live through the native
+completion, and aborting a completed copy is a no-op.
+`CheckIO()` leaves native results on a marked copy for the task that
+holds the mark. Audio close leaves a marked copy bound, and keeps its
+original open while any copy still belongs to it. A later close, release
+or context teardown can collect the copy after the mark clears.
+
+A submission or release of an existing copy can poll a draining mark
+at lock depth one for up to ten one-tick delays. The caller releases the
+lock for each delay and checks both the native address and program
+address after taking the lock again. At recursive depth or while a
+waiting mark is set it refuses without polling. The poll count does not
+bound lock reacquisition, Paula queue waits or native device calls.
+`OpenDevice()` on a marked audio copy returns `IOERR_OPENFAIL` without
+polling. It also fails if the address is bound when the slot search ends.
+
+If another task holds a mark on an idle copy through the polling
+budget, or a scan of a full table with a marked copy finds no reusable
+slot, `SendIO()` and `BeginIO()` can refuse. For a valid, writable 68k
+audio request without a shadow, a refusal sets `io_Error` to
+`IOERR_UNITBUSY` if the same copy is still draining, with no waiter,
+pending work, outstanding start message or queued final reply. If the
+address is unbound, this applies when the binding was lost during the
+retry or the table is still full with a marked copy. On refusal, D0 holds
+the error when the bridge writes it, and zero otherwise. A refused quick
+`BeginIO()` completes with that error in program memory. A refused
+`SendIO()` or non-quick `BeginIO()` posts no reply, so a program that
+waits only for that message can wait indefinitely. The bridge leaves
+the fields alone if an older operation may still reply or the address
+was rebound. A refused `DoIO()` returns `IOERR_NOCMD` without changing
+`io_Error`.
+
+The refused operation has no native completion. With no mapping,
+`CheckIO()` returns zero and `WaitIO()` returns `IOERR_NOCMD`. With
+an idle mapped copy and no final native reply to remove, `WaitIO()`
+returns the program request's `io_Error` under the lock, including
+`IOERR_UNITBUSY` after a refusal. `CheckIO()` returns zero
+while the copy stays marked and can return its address when the mark
+clears. Neither reports a separate completion for the refused
+operation. If the address names live native work, these calls can
+observe that work.
+
+An original audio request is visible before its Paula attachment
+finishes, and submissions on it bypass the copy's mark checks. An
+already-dequeued native reply can be returned by a collector while
+Paula work is still in progress. The marks do not arbitrate a race
+between native `GetMsg()` and `WaitIO()` removing the same reply.
+`WaitIO()` does not pin the copy on the path that releases the lock
+to wait for or collect native work. Synchronous native waits can still block
+when their reply port cannot wake the caller. Reusing the same native
+address and program address in the same slot can pass the identity
+check. The program must keep its allocation live until
+`DeleteIORequest()` returns and serialize deletion of it.
+`DeleteIORequest()` can poll a draining copy during release. After the
+release attempt, it logs and refuses deletion if a native request is
+still bound at that address, including a replacement bound during the wait.
+
 Only devices in `known_devices[]` open: `timer.device`, `audio.device`,
 `console.device`, `input.device`, `keyboard.device`, `gameport.device`,
 `trackdisk.device`, `clipboard.device`. Anything else fails with
@@ -1500,10 +1561,14 @@ m68k: DoIO / WaitIO                       DoIO: reply port resolved again if idl
                                           lock released around the native call; io_out
 m68k: SendIO / BeginIO                    reply port resolved again if idle; io_in; native
                                           call; io_out at once for IOF_QUICK
-m68k: CheckIO                             io_out when done, returns the m68k request
+m68k: CheckIO                             zero if unmapped, unfinished or a marked audio copy;
+                                          otherwise returns the m68k request (io_out for
+                                          non-audio requests or pending audio results)
 m68k: AbortIO                             only for a request in flight
 m68k: GetMsg(replyport)                   a replied request is recognised (m68k_ioreq_of) and io_out run
-m68k: CloseDevice(io)                     native CloseDevice, twin and own port freed
+m68k: CloseDevice(io)                     frees the twin and any own port on close;
+                                          a marked audio request stays bound, and an original
+                                          stays open if it still has copies after the close attempt
 ```
 
 `IND_ADDHANDLER` installs a native input handler at the guest priority.

@@ -39,6 +39,12 @@ def definitions(source, names):
     return ''.join(result)
 
 
+def audio_mark_helpers(devices_text):
+    if re.search(r'^static (?:void|BOOL) io_wait_drained\(', devices_text, re.M):
+        return ['io_wait_drained']
+    return []
+
+
 def prepare(root, output):
     bridge = root / 'rom/m68kemu'
     header = bridge / 'm68kemu_intern.h'
@@ -95,6 +101,7 @@ def prepare(root, output):
     if 'void m68k_port_twins_cleanup(' in devices_text:
         dev_names.append('m68k_port_twins_cleanup')
     dev_names.append('io_find')
+    dev_names.extend(audio_mark_helpers(devices_text))
     if 'static void io_refresh_reply_port(' in devices_text:
         dev_names.append('io_refresh_reply_port')
     dev_names += ['io_submit_map', 'io_wait']

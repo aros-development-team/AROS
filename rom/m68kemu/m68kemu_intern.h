@@ -270,6 +270,11 @@ struct M68KEmuContext
         struct IORequest *native;
         UBYTE kind;
         BOOL pending;
+        /* DoIO wait, or the independent copy-out hold when draining is set. */
+        BOOL waiting;
+        /* True while the bridge holds this request across a call that can
+           release the program lock (Paula attach, holder check, free or close). */
+        BOOL draining;
         struct MsgPort *ownport;
         struct M68KIoMap *audio_owner;
     } ioreqs[M68KEMU_MAX_IOREQS];
