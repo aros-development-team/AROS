@@ -1394,3 +1394,15 @@ test-menu-strip-lifecycle-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_menu_strip_lifecycle.py" --cc "$(CC)" --sanitize $(MENU_STRIP_LIFECYCLE_ARGS)
 
 .PHONY: test-menu-strip-lifecycle test-menu-strip-lifecycle-sanitize
+
+# Unit-0 timer.device AbortIO (io_Unit == NULL).
+TIMER_UNIT0_ABORTIO_ARGS ?=
+test: test-timer-unit0-abortio
+
+test-timer-unit0-abortio:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_timer_unit0_abortio.py" --cc "$(CC)" $(TIMER_UNIT0_ABORTIO_ARGS)
+
+test-timer-unit0-abortio-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_timer_unit0_abortio.py" --cc "$(CC)" --sanitize $(TIMER_UNIT0_ABORTIO_ARGS)
+
+.PHONY: test-timer-unit0-abortio test-timer-unit0-abortio-sanitize
