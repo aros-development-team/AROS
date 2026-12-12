@@ -284,7 +284,7 @@ retry:
     return 0;
 }
 
-/* Overwrite initialized data without changing a file record or bitmap. */
+/* Overwrite initialized data. Compressed units go through the native log. */
 LONG OverwriteMFTData(struct NTFSMFTEntry *mft, UQUAD pos, UBYTE *src, ULONG bytes,
                       ULONG *written)
 {
@@ -337,13 +337,20 @@ LONG OverwriteMFTData(struct NTFSMFTEntry *mft, UQUAD pos, UBYTE *src, ULONG byt
 
     if ((UBYTE *)entry >= end || end - (UBYTE *)entry < sizeof(ULONG) ||
         !have_info || !data || data->residentflag != ATTR_NONRESIDENT_FORM ||
-        AROS_LE2WORD(data->attrflags) != 0 ||
         AROS_LE2QUAD(data->data.non_resident.lowest_vcn) != 0 ||
         (file_attributes & (ATTR_SYSTEM | ATTR_DOSDIRECTORY | ATTR_DEVICE |
-            ATTR_SPARSE | ATTR_REPARSE | ATTR_COMPRESSED | ATTR_OFFLINE | ATTR_ENCRYPTED)))
+            ATTR_REPARSE | ATTR_OFFLINE | ATTR_ENCRYPTED)))
         return ERROR_NOT_IMPLEMENTED;
     if (file_attributes & ATTR_READ_ONLY)
         return ERROR_WRITE_PROTECTED;
+    if (file_attributes & ATTR_COMPRESSED)
+        return volume->native_logging ? WriteNativeCompressed(mft, pos, src, bytes, written) :
+            ERROR_NOT_IMPLEMENTED;
+    if (file_attributes & ATTR_SPARSE)
+        return volume->native_logging ? OverwriteNativeExtents(mft, pos, src, bytes, written) :
+            ERROR_NOT_IMPLEMENTED;
+    if (AROS_LE2WORD(data->attrflags))
+        return ERROR_NOT_IMPLEMENTED;
 
     size = AROS_LE2QUAD(data->data.non_resident.data_size);
     initialized = AROS_LE2QUAD(data->data.non_resident.valid_size);
@@ -515,6 +522,7 @@ static UQUAD DataAllocationBytes(const struct MFTAttr *attr)
  */
 #define DOS_METADATA_STREAM "AROS.Metadata"
 #define DOS_COMMENT_LIMIT (MAXCOMMENTLENGTH - 1u)
+_Static_assert(DOS_COMMENT_LIMIT == NTFS_NATIVE_COMMENT_MAX, "DOS metadata must fit in FileInfoBlock");
 
 static const struct MFTAttr *MetadataAttribute(struct NTFSMFTEntry *entry)
 {
@@ -796,7 +804,7 @@ static BOOL NativeLogIsClean(struct FSData *volume, BOOL windows_flags)
     if (!JournalRecordRun(volume, FILE_LOGFILE, AT_DATA, "", &data))
         return CheckNativeLogClean(volume, NULL, windows_flags);
     stream.sector = data.sector;
-    source.size = data.size;
+    source.size = NTFSLogBytes(data.size);
     return CheckNativeLogClean(volume, &source, windows_flags);
 }
 
@@ -1509,8 +1517,7 @@ LONG SetMFTDate(struct ExtFileLock *lock, const struct DateStamp *date, BOOL *ch
     struct TimestampFields fields = {0};
     struct WriteIndex directory, alias_index = {0};
     BOOL multi = volume->journal_units >= NTFS_JOURNAL_V4_UNITS;
-    UQUAD sector = JournalMFTRecordSector(volume, mft->mftrec_no);
-    UQUAD home = volume->journal_home[JOURNAL_MFT], time;
+    UQUAD sector, home, time;
     ULONG bytes = volume->mft_size << SECTORSIZE_SHIFT, mask = 0;
     UBYTE *storage, *decoded, *record;
     UBYTE *alias_storage = NULL;
@@ -1518,6 +1525,18 @@ LONG SetMFTDate(struct ExtFileLock *lock, const struct DateStamp *date, BOOL *ch
 
     if (!DateStampToNTFS(date, &time))
         return ERROR_BAD_NUMBER;
+    if (!volume->timestamps && volume->native_logging && volume->overwrite) {
+        UBYTE updated[NTFS_NATIVE_FILE_BYTES];
+
+        err = SetNativeFileDate(mft, NTFSGet64((const UBYTE *)&time), updated, changed);
+        if (!err && *changed)
+            RefreshTimestampLocks(mft, updated, sizeof(updated), FALSE);
+        return err;
+    }
+    if (lock->gl->attr & ATTR_DIRECTORY)
+        return ERROR_OBJECT_WRONG_TYPE;
+    sector = JournalMFTRecordSector(volume, mft->mftrec_no);
+    home = volume->journal_home[JOURNAL_MFT];
     if (volume->journal_units == NTFS_JOURNAL_UNITS) {
         home = sector & ~(UQUAD)(NTFS_JOURNAL_SECTORS - 1);
         if (!JournalPageFits(volume, JOURNAL_MFT, home))
@@ -2385,6 +2404,113 @@ static ULONG PackCompressedUnit(const UBYTE *input, UBYTE *packed, UWORD *seen)
         memset(packed + used, 0, clusters * NTFS_JOURNAL_BYTES - used);
         return clusters;
     }
+}
+
+LONG ResizeNativeCompressed(struct NTFSMFTEntry *mft, UQUAD size)
+{
+    struct NTFSNativeCompressedChange change = { .offset = UINT64_MAX, .end = size };
+    struct MFTAttr *attr = FindJournalAttribute(mft, AT_DATA, "", FLAG_COMPRESSED);
+    UBYTE *storage, *packed;
+    UWORD *seen;
+    ULONG length, at;
+    LONG err;
+
+    if (!attr)
+        return ERROR_NOT_IMPLEMENTED;
+    if (attr->residentflag != ATTR_RESIDENT_FORM || !mft->size || size <= mft->size)
+        return CommitNativeCompressed(mft, &change, NULL);
+
+    if (mft->size != AROS_LE2LONG(attr->data.resident.value_length))
+        return ERROR_OBJECT_WRONG_TYPE;
+    at = AROS_LE2WORD(attr->data.resident.value_offset);
+    length = AROS_LE2LONG(attr->length);
+    if (size <= NTFS_NATIVE_FILE_BYTES - NTFSGet32(mft->buf + 24) + length - at)
+        return CommitNativeCompressed(mft, &change, NULL);
+
+    storage = AllocVec(2 * COMPRESSED_UNIT_BYTES + (LZNT1_HASH_ENTRIES + 1) * sizeof(*seen), MEMF_CLEAR);
+    if (!storage)
+        return ERROR_NO_FREE_STORE;
+    packed = storage + COMPRESSED_UNIT_BYTES;
+    seen = (UWORD *)(packed + COMPRESSED_UNIT_BYTES + sizeof(*seen));
+    memcpy(storage, (UBYTE *)attr + at, mft->size);
+    change.stored = PackCompressedUnit(storage, packed, seen);
+    err = CommitNativeCompressed(mft, &change,
+        change.stored == NTFS_COMPRESSION_CLUSTERS ? storage : packed);
+    FreeVec(storage);
+    return err;
+}
+
+LONG WriteNativeCompressed(struct NTFSMFTEntry *mft, UQUAD offset, const UBYTE *source, ULONG bytes, ULONG *written)
+{
+    struct NTFSMFTAttr at;
+    struct MFTAttr *attr = FindJournalAttribute(mft, AT_DATA, "", FLAG_COMPRESSED);
+    UBYTE *storage, *packed;
+    UWORD *seen;
+    UQUAD valid;
+    LONG err = 0;
+
+    if (mft->data->clustersize != NTFS_JOURNAL_BYTES || !attr ||
+        !NTFSLogImageIsCompressed(mft->buf))
+        return ERROR_NOT_IMPLEMENTED;
+    valid = attr->residentflag == ATTR_RESIDENT_FORM ? AROS_LE2LONG(attr->data.resident.value_length) :
+        AROS_LE2QUAD(attr->data.non_resident.valid_size);
+    if (valid > mft->size)
+        return ERROR_OBJECT_WRONG_TYPE;
+    if (offset > mft->size || offset > INT64_MAX || bytes > INT64_MAX - offset)
+        return ERROR_SEEK_ERROR;
+    storage = AllocVec(2 * COMPRESSED_UNIT_BYTES + (LZNT1_HASH_ENTRIES + 1) * sizeof(*seen), MEMF_ANY);
+    if (!storage)
+        return ERROR_NO_FREE_STORE;
+    packed = storage + COMPRESSED_UNIT_BYTES;
+    seen = (UWORD *)(packed + COMPRESSED_UNIT_BYTES + sizeof(*seen));
+    while (bytes) {
+        UQUAD first = offset & ~(UQUAD)(COMPRESSED_UNIT_BYTES - 1);
+        UQUAD valid_unit = valid & ~(UQUAD)(COMPRESSED_UNIT_BYTES - 1), end;
+        ULONG within = offset - first, count = COMPRESSED_UNIT_BYTES - within, available = 0;
+
+        if (bytes < count)
+            count = bytes;
+        if (valid_unit < first && valid != valid_unit) {
+            /* Clear the unread tail of the preceding initialized unit
+             * before advancing the initialized length across full units. */
+            first = valid_unit;
+            end = first + COMPRESSED_UNIT_BYTES;
+            count = within = 0;
+        } else {
+            end = offset + count;
+        }
+        if (first < valid) {
+            available = valid - first < COMPRESSED_UNIT_BYTES ? valid - first : COMPRESSED_UNIT_BYTES;
+            INIT_MFTATTRIB(&at, mft);
+            err = ReadMFTAttribData(&at, attr, storage, first, available, 0);
+            if (err)
+                break;
+        }
+        memset(storage + available, 0, COMPRESSED_UNIT_BYTES - available);
+        if (end > valid || memcmp(storage + within, source, count)) {
+            struct NTFSNativeCompressedChange change = { .offset = first, .end = end };
+
+            memcpy(storage + within, source, count);
+            change.stored = PackCompressedUnit(storage, packed, seen);
+            err = CommitNativeCompressed(mft, &change,
+                change.stored == NTFS_COMPRESSION_CLUSTERS ? storage : packed);
+            if (err)
+                break;
+            if (end > valid)
+                valid = end;
+            attr = FindJournalAttribute(mft, AT_DATA, "", FLAG_COMPRESSED);
+        }
+        *written += count;
+        source += count;
+        offset += count;
+        bytes -= count;
+        if (bytes && !attr) {
+            err = ERROR_OBJECT_WRONG_TYPE;
+            break;
+        }
+    }
+    FreeVec(storage);
+    return err;
 }
 
 /* Slice the old mapping at cluster boundaries. Original clusters stay
@@ -3812,7 +3938,6 @@ static LONG ReadSplitLeafInsertion(const struct DirectoryGrowth *growth, ULONG d
                                    struct WriteIndex *index, struct JournalImages *image, UBYTE **buffer,
                                    ULONG *position, ULONG *ordinal, ULONG *used, UQUAD *index_vcn)
 {
-    const UBYTE *flat = growth->entries;
     const struct IndexLocation *candidate = NULL;
     ULONG at, i, leaf_position, leaf_ordinal, leaf_used;
     LONG err;
@@ -4661,8 +4786,7 @@ static const UBYTE *GetSupportedEntryName(struct NTFSMFTEntry *entry, BOOL direc
              (!SparseData(attr) && !CompressedData(attr))))
             return NULL;
         if (attr == protection || attr == metadata || attr == index || attr == bitmap ||
-            (type == AT_SECURITY_DESCRIPTOR &&
-            !attr->attrname_length && attr->residentflag == ATTR_RESIDENT_FORM)) {
+            (type == AT_SECURITY_DESCRIPTOR && !attr->attrname_length)) {
             pos += AROS_LE2LONG(attr->length);
             continue;
         }
@@ -5250,7 +5374,7 @@ LONG RenameNativeEntry(struct ExtFileLock *lock, struct ExtFileLock *relative, c
     UQUAD old_parent, parent;
     UWORD parent_sequence = 0;
     unsigned ordinal, old_pivot, new_pivot, instance;
-    struct NTFSNativeIndexPositions *positions = NULL, *target_positions = NULL;
+    struct NTFSNativeIndexPositions *positions = NULL, *target_positions = NULL, *own_positions = NULL;
     BOOL repacked;
     BOOL changed, directory = (lock->gl->attr & ATTR_DIRECTORY) != 0;
     LONG err;
@@ -5283,9 +5407,15 @@ LONG RenameNativeEntry(struct ExtFileLock *lock, struct ExtFileLock *relative, c
     if (err)
         return err;
     err = RenameNativeFileRecord(entry, instance, parent | ((UQUAD)parent_sequence << 48), encoded, units, &ordinal,
-                                 &changed, &old_pivot, &new_pivot, &positions, &target_positions);
+                                 &changed, &old_pivot, &new_pivot, &positions, &target_positions, &own_positions);
     if (err || !changed)
         return err;
+
+    /* A longer directory name can move the directory's own keys. */
+    if (own_positions) {
+        PublishNativeTreeEdit(volume, entry->mftrec_no * volume->mft_size, NULL, UINT32_MAX, own_positions);
+        free(own_positions);
+    }
 
     repacked = positions != NULL || old_pivot != UINT32_MAX;
     if (positions) {
@@ -5555,6 +5685,21 @@ static LONG FindMetadataName(struct ExtFileLock *lock, struct NTFSMFTEntry *entr
     return 0;
 }
 
+static void RefreshProtectionLocks(struct ExtFileLock *lock, ULONG protection, const UBYTE *record, ULONG bytes)
+{
+    struct GlobalLock *peer;
+    ULONG attributes = (protection & (FIBF_DELETE | FIBF_WRITE)) == (FIBF_DELETE | FIBF_WRITE) ? ATTR_READ_ONLY : 0;
+
+    ForeachNode(&lock->data->info->locks, peer) {
+        if (peer->first_cluster == lock->gl->first_cluster) {
+            peer->attr = (peer->attr & ~ATTR_READ_ONLY) | attributes;
+            peer->protection = protection;
+        }
+    }
+    RefreshTimestampLocks(lock->entry->entry, record, bytes, FALSE);
+    SendNotifyForDate(lock);
+}
+
 LONG SetJournalProtection(struct ExtFileLock *lock, ULONG protection)
 {
     struct FSData *volume = lock->data;
@@ -5571,10 +5716,25 @@ LONG SetJournalProtection(struct ExtFileLock *lock, ULONG protection)
     BOOL directory = (lock->gl->attr & ATTR_DIRECTORY) != 0, key_changed, alias_changed = FALSE;
     LONG err;
 
-    if (!volume->timestamps || volume->journal_units != NTFS_JOURNAL_UNITS)
+    if ((!volume->timestamps || volume->journal_units != NTFS_JOURNAL_UNITS) &&
+        !(volume->native_logging && volume->overwrite))
         return ERROR_DISK_WRITE_PROTECTED;
     if (!entry || entry->mftrec_no < MFT_FIRST_USER_RECORD || lock->gl->attr & ATTR_SYSTEM)
         return ERROR_OBJECT_WRONG_TYPE;
+    if (!volume->timestamps || volume->journal_units != NTFS_JOURNAL_UNITS) {
+        BOOL changed = FALSE;
+
+        _Static_assert((FIBF_DELETE | FIBF_WRITE) == NTFS_NATIVE_DELETE_WRITE_MASK &&
+                       FIBF_ARCHIVE == NTFS_NATIVE_ARCHIVE_MASK, "native DOS protection mask");
+        storage = AllocVec(NTFS_NATIVE_FILE_BYTES, MEMF_ANY);
+        if (!storage)
+            return ERROR_NO_FREE_STORE;
+        err = SetNativeProtection(entry, protection, storage, &changed);
+        if (!err && (changed || lock->gl->protection != protection))
+            RefreshProtectionLocks(lock, protection, storage, NTFS_NATIVE_FILE_BYTES);
+        FreeVec(storage);
+        return err;
+    }
     if (lock->gl->protection == protection)
         return 0;
     err = FindMetadataName(lock, entry, directory, &unnamed, &fields);
@@ -5693,18 +5853,8 @@ LONG SetJournalProtection(struct ExtFileLock *lock, ULONG protection)
             goto done;
     }
     err = CommitJournal(volume, images, mask);
-    if (!err) {
-        struct GlobalLock *peer;
-
-        ForeachNode(&volume->info->locks, peer) {
-            if (peer->first_cluster == lock->gl->first_cluster) {
-                peer->attr = (peer->attr & ~ATTR_READ_ONLY) | attributes;
-                peer->protection = protection;
-            }
-        }
-        RefreshTimestampLocks(entry, record, bytes, FALSE);
-        SendNotifyForDate(lock);
-    }
+    if (!err)
+        RefreshProtectionLocks(lock, protection, record, bytes);
 
 done:
     FreeVec(alias_storage);
@@ -5729,7 +5879,8 @@ LONG SetJournalMetadata(struct ExtFileLock *lock, const UBYTE *comment, ULONG le
     BOOL directory = (lock->gl->attr & ATTR_DIRECTORY) != 0;
     LONG err;
 
-    if (!volume->timestamps || volume->journal_units != NTFS_JOURNAL_UNITS)
+    if ((!volume->timestamps || volume->journal_units != NTFS_JOURNAL_UNITS) &&
+        !(volume->native_logging && volume->overwrite))
         return ERROR_DISK_WRITE_PROTECTED;
     if (!entry || entry->mftrec_no < MFT_FIRST_USER_RECORD || lock->gl->attr & ATTR_SYSTEM)
         return ERROR_OBJECT_WRONG_TYPE;
@@ -5737,6 +5888,20 @@ LONG SetJournalMetadata(struct ExtFileLock *lock, const UBYTE *comment, ULONG le
         return ERROR_COMMENT_TOO_BIG;
     if (comment && memchr(comment, 0, length))
         return ERROR_INVALID_COMPONENT_NAME;
+    if (!volume->timestamps || volume->journal_units != NTFS_JOURNAL_UNITS) {
+        BOOL changed = FALSE;
+
+        storage = AllocVec(NTFS_NATIVE_FILE_BYTES, MEMF_ANY);
+        if (!storage)
+            return ERROR_NO_FREE_STORE;
+        err = SetNativeDOSMetadata(entry, comment, length, owner, storage, &changed);
+        if (!err && changed) {
+            RefreshTimestampLocks(entry, storage, NTFS_NATIVE_FILE_BYTES, FALSE);
+            SendNotifyForDate(lock);
+        }
+        FreeVec(storage);
+        return err;
+    }
     err = FindMetadataName(lock, entry, directory, &unnamed, &fields);
     if (err)
         return err;

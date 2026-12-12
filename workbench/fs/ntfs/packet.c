@@ -898,7 +898,8 @@ void ProcessPackets(void)
             }
 #endif
 
-            if (!glob->data || !glob->data->timestamps) {
+            if (!glob->data || (!glob->data->timestamps &&
+                !(glob->data->native_logging && glob->data->overwrite))) {
                 err = ERROR_DISK_WRITE_PROTECTED;
                 break;
             }

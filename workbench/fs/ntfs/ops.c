@@ -388,7 +388,8 @@ LONG OpWrite(struct ExtFileLock *lock, UBYTE *data, ULONG want, ULONG *written)
         return ERROR_DISK_WRITE_PROTECTED;
     if (want == 0)
         return 0;
-    if (lock->gl->attr & ATTR_READ_ONLY)
+    if ((lock->gl->attr & ATTR_READ_ONLY) ||
+        (lock->data->native_logging && (lock->gl->protection & FIBF_WRITE)))
         return ERROR_WRITE_PROTECTED;
 
     if (lock->recheck_overwrite) {
@@ -400,16 +401,20 @@ LONG OpWrite(struct ExtFileLock *lock, UBYTE *data, ULONG want, ULONG *written)
     if (lock->data->native_logging) {
         if (lock->pos > lock->gl->size)
             return ERROR_SEEK_ERROR;
-        /* An overwrite of initialized nonresident data changes no metadata.
-         * Resident data lives in the MFT and must go through the log. */
-        err = ERROR_NOT_IMPLEMENTED;
-        if (want <= lock->gl->size - lock->pos)
-            err = OverwriteMFTData(lock->entry->entry, lock->pos, data, want, written);
-        if (err == ERROR_NOT_IMPLEMENTED) {
-            err = WriteNativeData(lock->entry->entry, lock->pos, data, want);
-            if (!err) {
-                lock->gl->size = lock->entry->entry->size;
-                *written = want;
+        if (lock->gl->attr & ATTR_COMPRESSED) {
+            err = WriteNativeCompressed(lock->entry->entry, lock->pos, data, want, written);
+            lock->gl->size = lock->entry->entry->size;
+        } else {
+            /* Resident data lives in the MFT and goes through the log. */
+            err = ERROR_NOT_IMPLEMENTED;
+            if (want <= lock->gl->size - lock->pos)
+                err = OverwriteMFTData(lock->entry->entry, lock->pos, data, want, written);
+            if (err == ERROR_NOT_IMPLEMENTED && !*written) {
+                err = WriteNativeData(lock->entry->entry, lock->pos, data, want);
+                if (!err) {
+                    lock->gl->size = lock->entry->entry->size;
+                    *written = want;
+                }
             }
         }
     } else {
@@ -476,7 +481,8 @@ LONG OpSetFileSize(struct ExtFileLock *lock, QUAD offset, LONG offsetfrom, UQUAD
     if (err)
         return err;
     if (!journal) {
-        if (lock->gl->attr & ATTR_READ_ONLY)
+        if ((lock->gl->attr & ATTR_READ_ONLY) ||
+            (lock->data->native_logging && (lock->gl->protection & FIBF_WRITE)))
             return ERROR_WRITE_PROTECTED;
         if (size != lock->gl->size) {
             if (lock->recheck_overwrite) {
@@ -524,7 +530,8 @@ LONG OpSetProtect(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, ULONG
     struct ExtFileLock *lock = dirlock;
     LONG err;
 
-    if (!glob->data->timestamps || glob->data->journal_units != NTFS_JOURNAL_UNITS)
+    if ((!glob->data->timestamps || glob->data->journal_units != NTFS_JOURNAL_UNITS) &&
+        !(glob->data->native_logging && glob->data->overwrite))
         return ERROR_DISK_WRITE_PROTECTED;
     if (namelen) {
         err = LockFileByName(dirlock, name, namelen, SHARED_LOCK, FALSE, &lock);
@@ -545,7 +552,8 @@ LONG OpSetMetadata(struct ExtFileLock *relative, UBYTE *name, ULONG namelen,
     struct ExtFileLock *lock;
     LONG err;
 
-    if (!glob->data->timestamps || glob->data->journal_units != NTFS_JOURNAL_UNITS)
+    if ((!glob->data->timestamps || glob->data->journal_units != NTFS_JOURNAL_UNITS) &&
+        !(glob->data->native_logging && glob->data->overwrite))
         return ERROR_DISK_WRITE_PROTECTED;
     err = LockFileByName(relative, name, namelen, SHARED_LOCK, FALSE, &lock);
     if (err)
@@ -566,7 +574,7 @@ LONG OpSetDate(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, struct D
         if (err)
             return err;
     }
-    if (!lock || !lock->entry || !lock->entry->entry || (lock->gl->attr & ATTR_DIRECTORY))
+    if (!lock || !lock->entry || !lock->entry->entry)
         err = ERROR_OBJECT_WRONG_TYPE;
     else
         err = SetMFTDate(lock, ds, &changed);

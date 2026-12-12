@@ -35,8 +35,15 @@ UQUAD JournalMFTRecordSector(const struct FSData *, UQUAD number);
 BOOL JournalMFTPage(const struct FSData *, UQUAD sector, UQUAD *number);
 ULONG WriteJournalDataCluster(struct FSData *, UQUAD lcn, UBYTE *);
 BOOL FlushJournalDevice(struct FSData *);
+struct NTFSNativeCompressedChange;
+LONG CommitNativeCompressed(struct NTFSMFTEntry *, const struct NTFSNativeCompressedChange *, const UBYTE *);
+LONG ResizeNativeCompressed(struct NTFSMFTEntry *, UQUAD);
+LONG WriteNativeCompressed(struct NTFSMFTEntry *, UQUAD, const UBYTE *, ULONG, ULONG *);
 LONG WriteNativeData(struct NTFSMFTEntry *, UQUAD, const UBYTE *, ULONG);
 LONG ResizeNativeData(struct NTFSMFTEntry *, UQUAD);
+LONG SetNativeDOSMetadata(struct NTFSMFTEntry *, const UBYTE *, ULONG, ULONG, UBYTE *, BOOL *);
+LONG SetNativeProtection(struct NTFSMFTEntry *, ULONG, UBYTE *, BOOL *);
+LONG SetNativeFileDate(struct NTFSMFTEntry *, UQUAD, UBYTE *, BOOL *);
 BOOL CheckWriteMedia(struct FSData *);
 LONG FlushVolume(BOOL discard_stale);
 void UpdateDisk(void);
@@ -104,7 +111,8 @@ LONG CreateNativeFileRecord(struct FSData *, UQUAD, const UBYTE *, ULONG, const 
                             struct ExtFileLock **, unsigned *, BOOL *, unsigned *, struct NTFSNativeIndexPositions **);
 LONG DeleteNativeFileRecord(struct NTFSMFTEntry *, unsigned, unsigned *, unsigned *, struct NTFSNativeIndexPositions **);
 LONG RenameNativeFileRecord(struct NTFSMFTEntry *, unsigned, UQUAD, const UBYTE *, ULONG, unsigned *, BOOL *,
-                            unsigned *, unsigned *, struct NTFSNativeIndexPositions **, struct NTFSNativeIndexPositions **);
+                            unsigned *, unsigned *, struct NTFSNativeIndexPositions **, struct NTFSNativeIndexPositions **,
+                            struct NTFSNativeIndexPositions **);
 LONG RenameNativeEntry(struct ExtFileLock *, struct ExtFileLock *, const UBYTE *, ULONG);
 LONG RenameJournalEntry(struct ExtFileLock *, struct ExtFileLock *, const UBYTE *, ULONG);
 LONG LinkNativeEntry(struct ExtFileLock *, const UBYTE *, ULONG, struct ExtFileLock *);

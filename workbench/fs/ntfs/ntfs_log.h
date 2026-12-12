@@ -11,13 +11,22 @@
 #define NTFS_LOG1_TAIL_PAGES 2u
 #define NTFS_LOG2_TAIL_PAGES 32u
 #define NTFS_LOG2_PAGE_FILE_OFFSET 60u
+#define NTFS_LOG_SYSTEM_PAGE 4096u
 
-/* Offsets refer to the unnamed $DATA stream of $LogFile. */
+/* Offsets refer to the unnamed $DATA stream of $LogFile. The size is
+ * that of the log within it, which the restart area records. */
 struct NTFSLogSource {
     void *context;
     uint64_t size;
     int (*read)(void *, uint64_t, void *, uint32_t);
 };
+
+/* LFS rounds $LogFile down to whole system pages and never uses the
+ * rest. Small-cluster volumes can have such a tail. */
+static inline uint64_t NTFSLogBytes(uint64_t stream_bytes)
+{
+    return stream_bytes & ~(uint64_t)(NTFS_LOG_SYSTEM_PAGE - 1);
+}
 
 enum NTFSLogState {
     NTFS_LOG_UNKNOWN,

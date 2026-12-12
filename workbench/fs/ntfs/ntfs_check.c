@@ -495,7 +495,7 @@ static int ReadImageLog(void *context, uint64_t offset, void *buffer, uint32_t b
 static int CheckLog(const struct Image *image, const struct Stream *run)
 {
     struct ImageLog log = { .file = image->file, .start = (uint64_t)run->lcn * IMAGE_CLUSTER };
-    struct NTFSLogSource source = { .context = &log, .size = run->size, .read = ReadImageLog };
+    struct NTFSLogSource source = { .context = &log, .size = NTFSLogBytes(run->size), .read = ReadImageLog };
     uint8_t header[NTFS_LOG_SECTOR_BYTES];
     void *scratch;
     uint32_t bytes;
