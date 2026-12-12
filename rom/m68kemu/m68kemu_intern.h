@@ -60,6 +60,7 @@ struct M68KHeapRegion
 struct M68KThunkEntry;
 struct RDArgs;
 struct M68KBitmapPlanes;
+struct M68KAslRequester;
 struct M68KGilWaiter;
 struct M68KEngineCPURef;
 struct M68KChipsetWaiter;
@@ -245,6 +246,7 @@ struct M68KEmuContext
     #define M68KEMU_MAX_PUBSCREEN_LOCKS 16
     APTR    pubscreen_locked[M68KEMU_MAX_PUBSCREEN_LOCKS];  /* struct Screen * the copy holds a visitor lock on */
     UWORD   num_pubscreen_locked;
+    struct M68KAslRequester *asl_requesters; /* native requesters owned by this context */
 
     /* m68k Gadget <-> native copy (AddGList & co translate the list) */
     #define M68KEMU_MAX_GADGETS 256
@@ -648,6 +650,7 @@ void  m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native);
 ULONG m68k_ioreq_getmsg(struct M68KEmuContext *ctx, struct Message *msg);
 void  m68k_watchdog_stop(struct M68KEmuContext *ctx);
 /* m68kemu_thunks.c */
+void  m68k_asl_cleanup(struct M68KEmuContext *ctx);
 void  m68k_publish_screens(struct M68KEmuContext *ctx, ULONG ib, struct Library *native);
 void  m68k_publish_gfxbase(struct M68KEmuContext *ctx, ULONG gb, struct Library *native);
 void  m68k_gfxbase_cleanup(struct M68KEmuContext *ctx);

@@ -948,6 +948,244 @@ struct TagItem *m68k_to_native_taglist(struct M68KEmuContext *ctx, ULONG m68k_ad
     return m68k_to_native_taglist_typed(ctx, m68k_addr, NULL);
 }
 
+static BOOL asl_string_in_mem(struct M68KEmuContext *ctx, ULONG addr)
+{
+    return m68k_in_mem(ctx, addr, 1) &&
+           memchr(ctx->mem + addr, 0, ctx->mem_size - addr) != NULL;
+}
+
+/* Convert an m68k ASL tag list explicitly by tag type. For a FontRequester,
+   pens tracks the effective pen-table addresses and maximum counts across
+   AllocAslRequest() and later AslRequest() calls. */
+struct TagItem *m68k_to_native_asl_taglist(struct M68KEmuContext *ctx, ULONG m68k_addr,
+                                           struct M68KAslPenState *pens)
+{
+    struct TagItem *ht;
+    int n = 0, max = 256;
+    ULONG p = m68k_addr, guard = 0;
+    ULONG max_front = pens ? pens->max_front : 32; /* native def_fontreq defaults */
+    ULONG max_back = pens ? pens->max_back : 32;
+    ULONG cur_front = pens ? pens->front_pens : 0;
+    ULONG cur_back = pens ? pens->back_pens : 0;
+    BOOL have_pens = FALSE;
+
+    if (!m68k_addr) return NULL;
+    ht = (struct TagItem *)AllocVec((max + 3) * sizeof(struct TagItem), MEMF_CLEAR);
+    if (!ht) return NULL;
+
+    while (p && n < max && guard++ < 2048)
+    {
+        ULONG tag = m68k_read32(ctx, p), v = m68k_read32(ctx, p + 4);
+        IPTR d = v;
+
+        if (tag == TAG_DONE) break;
+        if (tag == TAG_MORE) { p = v; continue; }
+        if (tag == TAG_SKIP) { p += 8 * (v + 1); continue; }
+        if (tag == TAG_IGNORE) { p += 8; continue; }
+
+        switch (tag)
+        {
+        /* Program hooks, 68k-layout struct/pointer-array tags (TextAttr,
+           ModeList, CustomSMList), and host-endian sort-query out-pointers
+           are never passed to native ASL. */
+        case ASLFR_HookFunc:
+        case ASLFR_FilterFunc:
+        case ASLSM_FilterFunc:
+        case ASLFR_IntuiMsgFunc:
+        case ASLFR_TextAttr:
+        case ASLFO_ModeList:
+        case ASLSM_CustomSMList:
+        case ASLFR_GetSortBy:
+        case ASLFR_GetSortDrawers:
+        case ASLFR_GetSortOrder:
+            p += 8;
+            continue;
+
+        /* String and parsed-pattern tags: NULL stays NULL; a non-NULL program
+           address is passed only when its NUL terminator lies inside
+           program memory, otherwise the tag is dropped. */
+        case ASLFR_TitleText:
+        case ASLFR_InitialFile:
+        case ASLFR_InitialDrawer:
+        case ASLFR_InitialPattern: /* also ASLFO_InitialName */
+        case ASLFR_PositiveText:
+        case ASLFR_NegativeText:
+        case ASLFR_PubScreenName:
+        case ASLFR_RejectPattern:
+        case ASLFR_AcceptPattern:
+        case ASLFO_SampleText:
+            if (v)
+            {
+                if (!asl_string_in_mem(ctx, v))
+                {
+                    p += 8;
+                    continue;
+                }
+                d = M68KEmu_GuestValue(ctx, v, (IPTR)(ctx->mem + v));
+            }
+            break;
+
+        /* Native object tags: NULL stays NULL; non-NULL must resolve through
+           a handle or registered shadow, never raw program memory. */
+        case ASLFR_Window:
+        case ASLFR_Screen:
+        case ASLFR_Locale:
+            if (v)
+            {
+                void *nat = v >= M68KEMU_HANDLE_BASE
+                            ? m68k_to_host_or_shadow(ctx, v)
+                            : shadow_lookup(ctx, v);
+                if (!nat)
+                {
+                    p += 8;
+                    continue;
+                }
+                d = (IPTR)nat;
+            }
+            break;
+
+        /* Byte arrays of pen numbers (no endianness conversion). Checked after
+           scanning the list against the effective MaxFrontPen/MaxBackPen. */
+        case ASLFO_FrontPens:
+        case ASLFO_BackPens:
+            have_pens = TRUE;
+            d = v;
+            break;
+
+        case ASLFO_MaxFrontPen:
+            max_front = (UWORD)v;
+            d = v;
+            break;
+
+        case ASLFO_MaxBackPen:
+            max_back = (UWORD)v;
+            d = v;
+            break;
+
+        /* Numeric, boolean, flag, and UserData tags stay raw numbers
+           regardless of value (so large dimensions or display IDs are never
+           mistaken for program pointers). */
+        case ASLFR_InitialLeftEdge:
+        case ASLFR_InitialTopEdge:
+        case ASLFR_InitialWidth:
+        case ASLFR_InitialHeight:
+        case ASLFO_InitialSize:
+        case ASLFO_InitialStyle:
+        case ASLFO_InitialFlags:
+        case ASLFO_InitialFrontPen:
+        case ASLFO_InitialBackPen:
+        case ASLFO_MinHeight:
+        case ASLFO_MaxHeight:
+        case ASLFR_Flags1: /* also ASLFO_Flags */
+        case ASLFR_Flags2:
+        case ASLFR_PrivateIDCMP:
+        case ASLFR_SleepWindow:
+        case ASLFR_DoSaveMode: /* also ASLFO_DoFrontPen */
+        case ASLFR_DoMultiSelect: /* also ASLFO_DoBackPen */
+        case ASLFR_DoPatterns: /* also ASLFO_DoStyle */
+        case ASLFR_DrawersOnly: /* also ASLFO_DoDrawMode */
+        case ASLFO_FixedWidthOnly:
+        case ASLFR_UserData:
+        case ASLFO_InitialDrawMode:
+        case ASLFR_RejectIcons:
+        case ASLFR_FilterDrawers:
+        case ASLSM_InitialDisplayID:
+        case ASLSM_InitialDisplayWidth:
+        case ASLSM_InitialDisplayHeight:
+        case ASLSM_InitialDisplayDepth:
+        case ASLSM_InitialOverscanType:
+        case ASLSM_InitialAutoScroll:
+        case ASLSM_InitialInfoOpened:
+        case ASLSM_InitialInfoLeftEdge:
+        case ASLSM_InitialInfoTopEdge:
+        case ASLSM_DoWidth:
+        case ASLSM_DoHeight:
+        case ASLSM_DoDepth:
+        case ASLSM_DoOverscanType:
+        case ASLSM_DoAutoScroll:
+        case ASLSM_PropertyFlags:
+        case ASLSM_PropertyMask:
+        case ASLSM_MinWidth:
+        case ASLSM_MaxWidth:
+        case ASLSM_MinHeight:
+        case ASLSM_MaxHeight:
+        case ASLSM_MinDepth:
+        case ASLSM_MaxDepth:
+        case ASLFR_SetSortBy:
+        case ASLFR_SetSortDrawers:
+        case ASLFR_SetSortOrder:
+        case ASLFR_InitialShowVolumes:
+        case ASLFR_PopToFront:
+        case ASLFR_Activate:
+        default:
+            d = v;
+            break;
+        }
+        ht[n].ti_Tag = tag;
+        ht[n].ti_Data = d;
+        n++;
+        p += 8;
+    }
+    if (have_pens || cur_front || cur_back)
+    {
+        int out = 0;
+
+        for (int i = 0; i < n; i++)
+        {
+            if (ht[i].ti_Tag == ASLFO_FrontPens || ht[i].ti_Tag == ASLFO_BackPens)
+            {
+                BOOL is_front = ht[i].ti_Tag == ASLFO_FrontPens;
+                ULONG addr = (ULONG)ht[i].ti_Data;
+
+                if (!addr)
+                {
+                    if (is_front)
+                        cur_front = 0;
+                    else
+                        cur_back = 0;
+                }
+                else
+                {
+                    ULONG need = is_front ? max_front : max_back;
+
+                    if (!m68k_in_mem(ctx, addr, need ? need : 1))
+                        continue;
+                    ht[i].ti_Data = M68KEmu_GuestValue(ctx, addr, (IPTR)(ctx->mem + addr));
+                    if (is_front)
+                        cur_front = addr;
+                    else
+                        cur_back = addr;
+                }
+            }
+            ht[out++] = ht[i];
+        }
+        n = out;
+        if (cur_front && !m68k_in_mem(ctx, cur_front, max_front ? max_front : 1))
+        {
+            ht[n].ti_Tag = ASLFO_FrontPens;
+            ht[n].ti_Data = 0;
+            n++;
+            cur_front = 0;
+        }
+        if (cur_back && !m68k_in_mem(ctx, cur_back, max_back ? max_back : 1))
+        {
+            ht[n].ti_Tag = ASLFO_BackPens;
+            ht[n].ti_Data = 0;
+            n++;
+            cur_back = 0;
+        }
+    }
+    if (pens)
+    {
+        pens->front_pens = cur_front;
+        pens->back_pens = cur_back;
+        pens->max_front = (UWORD)max_front;
+        pens->max_back = (UWORD)max_back;
+    }
+    ht[n].ti_Tag = TAG_DONE;
+    return ht;
+}
+
 void free_native_taglist(struct TagItem *tags)
 {
     if (tags) FreeVec(tags);

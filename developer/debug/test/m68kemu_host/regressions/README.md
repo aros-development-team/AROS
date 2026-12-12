@@ -2659,3 +2659,42 @@ successful close, preservation of the program's planes on close,
 coexistence with an ordinary screen without tracing that screen as a
 bitmap request, and release of the older copy when a second custom
 screen takes over.
+
+## ASL requester shadows
+
+```sh
+make -C developer/debug/test/m68kemu_host test-asl-requester
+make -C developer/debug/test/m68kemu_host test-asl-requester-sanitize
+```
+
+The ordinary fixture is in the host Makefile's `test` target. It uses
+Python 3 and a C99 compiler. `PYTHON` and `CC` select the tools. The
+optional sanitizer target adds ASan and UBSan without recovery.
+`ASL_REQUESTER_ARGS` accepts `--source-root /path/to/AROS` and
+`--build-dir /tmp/asl-requester`. To test the negative control, run this
+tree's runner with `--source-root` pointing to the base checkout.
+
+The fixture extracts the ASL thunk bodies selected by the manual and
+generated tables, the ASL tag translator, shadow registration, lookup and
+removal, and the context's ASL cleanup call when present. Its native ASL stub
+covers initial tags, stripped hook and 68k-layout tags, explicit numeric ASL
+tags above the program heap threshold, unterminated string tags dropped at the
+end of program memory, shadow/handle object tags, pen tables bounded across
+`AllocAslRequest()` and later `AslRequest()` calls by each FontRequester's
+effective `ASLFO_MaxFrontPen`/`ASLFO_MaxBackPen` (default 32), file and drawer
+selection, multiselect `fr_NumArgs`/`fr_ArgList` projection (counts over 64
+entries, name truncation, `NULL` `wa_Name`, `NULL` `wa_Lock`, borrowed
+drawer-lock retirement, same native lock reuse, owned-lock preservation,
+drawer-lock sharing across requesters, and passing `fr_ArgList[0].wa_Name` as
+`ASLFR_InitialFile`), repeated requests,
+cancel updating numeric fields and `UserData` while keeping unchanged string
+blocks, `fr_ArgList`, and its borrowed lock at their existing addresses, program
+UserData, both embedded font attributes, screen-mode fields, and the legacy
+file API. It checks that frees and context teardown release the owned
+allocations, that invalid requester values never reach ASL, and that long
+strings are truncated and terminated. It also checks allocation rollback on
+alloc, on cancelled-request OOM (keeping `fr_ArgList` and its borrowed lock
+intact), and at each failure step on an accepted reuse (each string, `WBArg`
+block, and full handle table), confirming previous shadow values and strings
+stay intact while `fr_NumArgs`/`fr_ArgList` are cleared and the already-freed
+drawer lock handle is retired.
