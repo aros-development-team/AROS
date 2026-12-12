@@ -44,7 +44,7 @@ def prepare(root, output):
     devices_text = devices.read_text()
 
     const_defs = []
-    for name in ('M68KEMU_MAX_IOREQS', 'M68KEMU_MAX_SHADOWS', 'SIGB_M68KEMU'):
+    for name in ('M68KEMU_MAX_IOREQS', 'M68KEMU_MAX_SHADOWS', 'SIGB_M68KEMU', 'IO_DRAIN_TICKS'):
         value = re.search(rf'^[ \t]*#define[ \t]+{name}[ \t]+([^\n]+)', header_text, re.M).group(1)
         const_defs.append(f'#define {name} {value}\n')
 
@@ -62,7 +62,6 @@ def prepare(root, output):
     parts.append('static const struct M68KThunkEntry dev_std_tab[2], dev_console_tab[3], dev_timer_tab[7];\n')
     parts.append('static BOOL input_request(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags);\n')
     parts.append('static void input_remove_handlers(struct M68KEmuContext *ctx, struct M68KIoMap *m, struct Task *task);\n')
-    parts.append('static void audio_close(struct M68KEmuContext *ctx, struct M68KIoMap *m);\n')
     parts.append('BOOL m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);\n')
     parts.append('IPTR m68k_AbortIO(struct M68KEmuContext *ctx, void *cpu);\n')
 
@@ -75,7 +74,8 @@ def prepare(root, output):
         'audio_copy_done', 'io_refuse_audio', 'io_submit_async',
         'audio_discard_write_msg',
         'audio_write_prepare', 'audio_begin', 'dev_BeginIO', 'dev_AbortIO', 'm68k_OpenDevice',
-        'io_wait', 'audio_drain', 'io_release', 'm68k_release_audio_copy',
+        'io_port_wakes_me', 'io_wait', 'audio_drain', 'io_release', 'm68k_release_audio_copy',
+        'audio_close_finish', 'audio_copy_is_bound',
         'audio_close', 'm68k_CloseDevice', 'm68k_DoIO', 'm68k_SendIO',
         'm68k_CheckIO', 'm68k_WaitIO', 'm68k_AbortIO',
     ]

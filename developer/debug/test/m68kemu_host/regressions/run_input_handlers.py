@@ -46,6 +46,20 @@ def prepare(root, output):
     signal_source = written if 'IPTR thunk_exec_Signal(' in written else thunks
     (output / 'input_signal.inc').write_text(definition(signal_source, 'thunk_exec_Signal'))
 
+    prepare_lock(rom, output, intern)
+    shadow = (rom / 'm68kemu_shadow.c').read_text()
+    projection = ''
+    if 'void m68k_input_refresh_mouse(' in shadow:
+        projection = '\n'.join((
+            definition((rom / 'm68kemu_thunks.c').read_text(), 'shadow_lookup'),
+            definition(shadow, 'm68k_input_refresh_mouse'),
+        ))
+    (output / 'input_shadows.inc').write_text(projection)
+
+    prepare_bridge(output, devices, intern, has_bridge)
+
+
+def prepare_lock(rom, output, intern):
     # The program lock is the real FIFO queue of m68kemu_tasks.c. The guest
     # side's obtain and release are doubles, as the fixture has no scheduler.
     tasks = (rom / 'm68kemu_tasks.c').read_text()
@@ -61,20 +75,16 @@ def prepare(root, output):
     moira = (rom / 'm68kemu_moira.cpp').read_text()
     cadence = definition(moira, 'gil_poll_due') if 'bool gil_poll_due(' in moira else ''
     (output / 'input_yield.inc').write_text(definition(tasks, 'm68k_gil_yield') + '\n' + cadence)
-    shadow = (rom / 'm68kemu_shadow.c').read_text()
-    projection = ''
-    if 'void m68k_input_refresh_mouse(' in shadow:
-        projection = '\n'.join((
-            definition((rom / 'm68kemu_thunks.c').read_text(), 'shadow_lookup'),
-            definition(shadow, 'm68k_input_refresh_mouse'),
-        ))
-    (output / 'input_shadows.inc').write_text(projection)
 
+
+def prepare_bridge(output, devices, intern, has_bridge):
     start = devices.index('enum {\n    IE_NEXT' if has_bridge else 'static struct InputEvent input_events')
     end = devices.index('/* exec -456:', start)
     body = devices[start:end]
+    body = re.search(r'^#define IO_DRAIN_TICKS [^\n]+', intern, re.M)[0] + '\n' + body
     if has_bridge:
         body = definition(devices, 'input_handler_command') + '\n' + body
+    body = definition(devices, 'io_wait_drained') + '\n' + body
     names = ('m68k_ioreq_getmsg', 'm68k_CloseDevice', 'dev_BeginIO', 'm68k_DoIO', 'm68k_SendIO',
              'm68k_CheckIO', 'm68k_WaitIO')
     body += '\n'.join(definition(devices, n) for n in names)

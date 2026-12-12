@@ -292,6 +292,8 @@ static void M68KEmu_GuestObjectsFreed(struct M68KEmuContext *ctx, ULONG s, ULONG
 { (void)ctx; (void)s; (void)e; }
 static void heap_publish(struct M68KEmuContext *ctx, struct M68KHeapRegion *r)
 { (void)ctx; (void)r; }
+static BOOL m68k_devices_busy(const struct M68KEmuContext *ctx) { (void)ctx; return FALSE; }
+static void m68k_devices_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }
 static void imsg_copy_freed(struct M68KEmuContext *ctx, ULONG addr) { (void)ctx; (void)addr; }
 static void m68k_input_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_audio_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }

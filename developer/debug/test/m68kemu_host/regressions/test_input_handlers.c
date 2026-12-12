@@ -470,6 +470,7 @@ static struct Message *GetMsg(struct MsgPort *port)
     return (struct Message *)REMHEAD(&port->mp_MsgList);
 }
 
+static void Delay(ULONG ticks) { (void)ticks; }
 static void AbortIO(struct IORequest *io)
 {
     struct MsgPort *port = io->io_Message.mn_ReplyPort;
@@ -610,20 +611,29 @@ static void audio_begin(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE f
     abort();
 }
 
-static void audio_close(struct M68KEmuContext *ctx, struct M68KIoMap *m)
-{
-    (void)ctx;
-    (void)m;
-    abort();
-}
-
 static void io_port_task(struct MsgPort *port, struct Task *task)
 {
     (void)port;
     (void)task;
 }
 
+static void audio_close(struct M68KEmuContext *ctx, struct M68KIoMap *m, BOOL teardown)
+{
+    (void)ctx;
+    (void)m;
+    (void)teardown;
+    abort();
+}
+
 static LONG io_wait(struct M68KIoMap *m) { return WaitIO(m->native); }
+
+static void io_release(struct M68KIoMap *m)
+{
+    FreeVec(m->native);
+    if (m->ownport)
+        FreeVec(m->ownport);
+    memset(m, 0, sizeof(*m));
+}
 
 #include "input_bridge.inc"
 

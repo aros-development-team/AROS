@@ -338,6 +338,8 @@ void m68k_ts_drop(struct M68KEmuContext *ctx)
     struct Task *me = FindTask(NULL);
     struct M68KTaskState *ts = m68k_ts_find(ctx, me);
 
+    m68k_devices_task_end(ctx, me, (me && me->tc_Node.ln_Type == NT_PROCESS)
+                                   ? &((struct Process *)me)->pr_MsgPort : NULL);
     if (ctx->this_task == me)
         m68k_gil_publish_task(ctx, NULL, 0);
     m68k_chipset_irq_task_drop(ctx, me);
@@ -1794,24 +1796,22 @@ static LONG child_entry(void)
         }
     }
     m68k_input_task_end(ctx);
-    /* A copy this child owns: its entry and its exit code have returned,
-       nothing of it runs any more. Given back while the lock is held,
-       before the stack and the rest. */
-    if (ch->copy)
-    {
-        M68KEmu_FreeHunks(ctx, ch->copy);
-        ch->copy = 0;
-    }
-    M68KEmu_SegListFreeOwned(ctx, &ch->seg);
-    m68k_set_child_stack(ctx, mproc, &me->pr_Task, 0, 0);
-    M68KEmu_HeapFree(ctx, ch->stack, ch->stacksize);
     ctx->num_children--;
     {
         struct M68KTaskState *ts = m68k_ts_find(ctx, FindTask(NULL));
 
         m68k_home_done(ctx, ts ? ts->home_borrowed : BNULL);   /* DosEntry frees this child's pr_HomeDir (and pr_CurrentDir) next */
     }
+    m68k_set_child_stack(ctx, mproc, &me->pr_Task, 0, 0);
     m68k_ts_drop(ctx);
+    /* Any outstanding I/O can use this child's code or stack as a buffer. */
+    if (!m68k_devices_busy(ctx))
+    {
+        if (ch->copy)
+            M68KEmu_FreeHunks(ctx, ch->copy);
+        M68KEmu_SegListFreeOwned(ctx, &ch->seg);
+        M68KEmu_HeapFree(ctx, ch->stack, ch->stacksize);
+    }
     m68k_gil_release(ctx);
     FreeVec(ch);
     m68k_context_release(ctx);

@@ -130,6 +130,7 @@ void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
     if (!ctx) return;
     m68k_input_cleanup(ctx);
     m68k_audio_cleanup(ctx);
+    m68k_devices_cleanup(ctx);
     m68k_chipset_close(ctx);
     for (int i = 0; i < M68KEMU_MAX_TASKS; i++)
         M68KEmu_FreeNestCpus(ctx, &ctx->tasks[i]);
@@ -203,7 +204,8 @@ void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
     /* an engine that kept its domain still points into the memory and the map */
     if (ctx->eng_kept)
         return;
-    if (ctx->mem) FreeMem(ctx->mem, ctx->mem_size);
+    /* A device that ignored abort can still use a buffer in the arena. */
+    if (ctx->mem && !m68k_devices_busy(ctx)) FreeMem(ctx->mem, ctx->mem_size);
     FreeMem(ctx, sizeof(struct M68KEmuContext));
 }
 

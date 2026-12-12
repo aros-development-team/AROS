@@ -364,6 +364,9 @@ within the emulator.
 ### Device I/O
 
 - Endianness issues for structured (non-byte) io_Data buffers
+- Task exit and context teardown poll eligible requests for a bounded time.
+  A request retained on a departed Process port cannot be closed by a
+  surviving task. Outstanding I/O can keep the program's memory allocated.
 
 ### Shadow System
 

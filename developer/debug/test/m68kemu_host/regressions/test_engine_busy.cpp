@@ -191,6 +191,8 @@ void m68k_ts_main(struct M68KEmuContext *ctx)
 
 void m68k_gil_publish_task(struct M68KEmuContext *, struct Task *, ULONG) {}
 void m68k_blitter_task_drop(struct M68KEmuContext *, struct Task *) {}
+struct Process { struct Task pr_Task; struct MsgPort pr_MsgPort; };
+void m68k_devices_task_end(struct M68KEmuContext *, struct Task *, struct MsgPort *) {}
 void m68k_socket_task_end(struct M68KEmuContext *, struct M68KTaskState *) {}
 
 } /* extern "C" */

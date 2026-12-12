@@ -1562,3 +1562,27 @@ test-trapalloc-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_trapalloc.py" --cc "$(CC)" --sanitize $(TRAPALLOC_ARGS)
 
 .PHONY: test-trapalloc test-trapalloc-sanitize
+
+# Device IORequest task-end drain and context cleanup.
+DEVICE_IOREQS_CLEANUP_ARGS ?=
+test: test-device-ioreqs-cleanup
+
+test-device-ioreqs-cleanup:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_device_ioreqs_cleanup.py" --cc "$(CC)" $(DEVICE_IOREQS_CLEANUP_ARGS)
+
+test-device-ioreqs-cleanup-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_device_ioreqs_cleanup.py" --cc "$(CC)" --sanitize $(DEVICE_IOREQS_CLEANUP_ARGS)
+
+.PHONY: test-device-ioreqs-cleanup test-device-ioreqs-cleanup-sanitize
+
+# input.device CloseDevice() checks its request again after removing its handlers.
+INPUT_CLOSE_DRAIN_RACE_ARGS ?=
+test: test-input-close-drain-race
+
+test-input-close-drain-race:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_input_close_drain_race.py" --cc "$(CC)" $(INPUT_CLOSE_DRAIN_RACE_ARGS)
+
+test-input-close-drain-race-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_input_close_drain_race.py" --cc "$(CC)" --sanitize $(INPUT_CLOSE_DRAIN_RACE_ARGS)
+
+.PHONY: test-input-close-drain-race test-input-close-drain-race-sanitize

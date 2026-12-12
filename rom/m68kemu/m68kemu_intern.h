@@ -272,11 +272,17 @@ struct M68KEmuContext
         struct IORequest *native;
         UBYTE kind;
         BOOL pending;
-        /* DoIO wait, or the independent copy-out hold when draining is set. */
+        /* A native operation or its final reply is outstanding. */
+        BOOL queued;
+        /* Native I/O wait, or the independent copy-out hold. */
         BOOL waiting;
         /* True while the bridge holds this request across a call that can
            release the program lock (Paula attach, holder check, free or close). */
         BOOL draining;
+        /* A close has deferred this binding; a peer cannot submit on it. */
+        BOOL close_deferred;
+        BOOL lost_process_port; /* DOS can reclaim the reply destination */
+        struct Task *submitter;
         struct MsgPort *ownport;
         struct M68KIoMap *audio_owner;
     } ioreqs[M68KEMU_MAX_IOREQS];
@@ -576,6 +582,11 @@ ULONG m68k_wait_sigs(struct M68KEmuContext *ctx, ULONG sigs);        /* m68kemu_
 void  m68k_delay_ticks(struct M68KEmuContext *ctx, ULONG ticks);
 void  m68k_ts_timers_free(struct M68KTaskState *ts);
 void  m68k_audio_cleanup(struct M68KEmuContext *ctx);
+#define IO_DRAIN_TICKS 50
+void  m68k_devices_task_end(struct M68KEmuContext *ctx, struct Task *task,
+                            struct MsgPort *proc_port);
+BOOL m68k_devices_busy(const struct M68KEmuContext *ctx);
+void  m68k_devices_cleanup(struct M68KEmuContext *ctx);
 void  m68k_input_init(struct M68KEmuContext *ctx);
 void  m68k_input_task_end(struct M68KEmuContext *ctx);
 void  m68k_input_cleanup(struct M68KEmuContext *ctx);
