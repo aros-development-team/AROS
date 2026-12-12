@@ -48,6 +48,11 @@ ULONG __stack = 131072;
 struct Library *SocketBase;
 
 /* --- Known hosts verification --- */
+/*
+ * Compare the server SHA-256 key fingerprint with known_hosts; reject
+ * changed keys or prompt for an unknown host. Return 0 on acceptance, -1 on
+ * rejection or key retrieval error.
+ */
 static int verify_known_host(ssh_session session)
 {
     ssh_key srv_pubkey = NULL;
@@ -170,6 +175,11 @@ static int verify_known_host(ssh_session session)
 }
 
 /* --- Authentication --- */
+/*
+ * Try the selected private key, then password authentication. Restore the
+ * input mode and clear the password buffer; return 0 on success or -1 on
+ * failure.
+ */
 static int authenticate(ssh_session session, const char *keyfile, const char *user)
 {
     int rc;
@@ -226,6 +236,11 @@ static int authenticate(ssh_session session, const char *keyfile, const char *us
 }
 
 /* --- SCP download --- */
+/*
+ * Download a remote file to its local basename using MODE_NEWFILE,
+ * replacing an existing file. Compare received bytes with the reported
+ * remote size.
+ */
 static int scp_get(ssh_session session, const char *remote_path)
 {
     ssh_scp scp = ssh_scp_new(session, SSH_SCP_READ, remote_path);
@@ -292,6 +307,10 @@ static int scp_get(ssh_session session, const char *remote_path)
 }
 
 /* --- SCP upload --- */
+/*
+ * Upload a local file under its basename in the remote current directory.
+ * Return success when the transferred byte count matches the local size.
+ */
 static int scp_put(ssh_session session, const char *local_path)
 {
     BPTR fh = Open(local_path, MODE_OLDFILE);
@@ -358,6 +377,10 @@ static int scp_put(ssh_session session, const char *local_path)
 }
 
 /* --- Interactive shell --- */
+/*
+ * Relay local input and remote output, restore console input mode, and
+ * return the remote exit status.
+ */
 static int interactive_shell(ssh_session session, ssh_channel channel)
 {
     char buf[BUF_SIZE];
@@ -406,6 +429,59 @@ static int interactive_shell(ssh_session session, ssh_channel channel)
 }
 
 /* --- Main --- */
+/******************************************************************************
+
+    NAME
+
+        ssh
+
+    SYNOPSIS
+
+        ssh [-i keyfile] [-p port] [-l user] [user@]host [command]
+        ssh [-get remote-file] [user@]host
+        ssh [-put local-file] [user@]host
+
+    LOCATION
+
+        C:
+
+    FUNCTION
+
+        Opens an SSH connection for an interactive shell, a remote
+        command, or an SCP file transfer.
+
+    INPUTS
+
+        host         Remote host name or address.
+        user         Login name supplied with -l or user@host.
+        command      Optional remote command string.
+        -i keyfile   Private key for authentication.
+        -p port      Remote SSH port.
+        -l user      Remote login name.
+        -get file    Download a remote file over SCP.
+        -put file    Upload a local file over SCP.
+        -V           Display version information and exit.
+        -h           Display usage and exit.
+
+    RESULT
+
+        Reports connection, host-key, and authentication failures.
+        Remote command execution returns the remote exit status when
+        available. SCP operations return a transfer status.
+
+    NOTES
+
+        The client rejects a changed stored host key and prompts before
+        accepting an unknown host. A remote command uses only the first
+        command argument; subsequent arguments are not appended.
+        -get writes the remote file's basename in the local current
+        directory, replacing an existing file without confirmation.
+        -put sends the local file's basename to the remote current
+        directory and can replace a remote file without confirmation.
+        Client keys and host records use ENVARC:SSH.
+
+******************************************************************************/
+
 int main(int argc, char **argv)
 {
     const char *host = NULL;
