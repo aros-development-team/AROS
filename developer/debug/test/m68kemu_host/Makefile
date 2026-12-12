@@ -969,6 +969,18 @@ test-openscreen-request-sanitize:
 
 .PHONY: test-openscreen-request test-openscreen-request-sanitize
 
+# ASL requester shadows: ordinary fixture in test, sanitizer optional.
+ASL_REQUESTER_ARGS ?=
+test: test-asl-requester
+
+test-asl-requester:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_asl_requester.py" --cc "$(CC)" $(ASL_REQUESTER_ARGS)
+
+test-asl-requester-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_asl_requester.py" --cc "$(CC)" --sanitize $(ASL_REQUESTER_ARGS)
+
+.PHONY: test-asl-requester test-asl-requester-sanitize
+
 # Focused audio-open-key regression.
 test: test-audio-open-key
 

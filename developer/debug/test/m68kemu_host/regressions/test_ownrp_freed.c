@@ -295,6 +295,7 @@ static void heap_publish(struct M68KEmuContext *ctx, struct M68KHeapRegion *r)
 static void imsg_copy_freed(struct M68KEmuContext *ctx, ULONG addr) { (void)ctx; (void)addr; }
 static void m68k_input_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_audio_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }
+static void m68k_asl_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_chipset_close(struct M68KEmuContext *ctx) { (void)ctx; }
 static void M68KEmu_FreeNestCpus(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
 { (void)ctx; (void)ts; }
