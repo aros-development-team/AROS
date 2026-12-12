@@ -30,7 +30,7 @@ def prepare(root, output):
     start = re.search(r'^#define IO_(MSGTYPE|REPLYPORT)', source, re.M).start()
     constants = source[start:
                        source.index('static struct M68KIoMap *io_find')]
-    names = ['io_in', 'm68k_port_twin']
+    names = ['io_find', 'io_in', 'm68k_port_twin']
     if 'static struct MsgPort *io_reply_port(' in source:
         constants += re.search(r'^#define SIGB_M68KEMU [^\n]+', intern, re.M)[0] + '\n'
         names.extend(('io_port_task', 'io_reply_port'))

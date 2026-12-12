@@ -885,6 +885,30 @@ test-gfxbase-defaultfont-sanitize:
 
 .PHONY: test-gfxbase-defaultfont test-gfxbase-defaultfont-sanitize
 
+# Device base lib_Version/lib_Revision populated from native io_Device.
+DEVICE_BASE_VERSION_ARGS ?=
+test: test-device-base-version test-device-base-version-sanitize
+
+test-device-base-version:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_device_base_version.py" --cc "$(CC)" $(DEVICE_BASE_VERSION_ARGS)
+
+test-device-base-version-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_device_base_version.py" --cc "$(CC)" --sanitize $(DEVICE_BASE_VERSION_ARGS)
+
+.PHONY: test-device-base-version test-device-base-version-sanitize
+
+# OpenDevice() clears io_Device and io_Unit on refused or failed open.
+OPENDEVICE_FAIL_CLEAR_ARGS ?=
+test: test-opendevice-fail-clear test-opendevice-fail-clear-sanitize
+
+test-opendevice-fail-clear:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_opendevice_fail_clear.py" --cc "$(CC)" $(OPENDEVICE_FAIL_CLEAR_ARGS)
+
+test-opendevice-fail-clear-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_opendevice_fail_clear.py" --cc "$(CC)" --sanitize $(OPENDEVICE_FAIL_CLEAR_ARGS)
+
+.PHONY: test-opendevice-fail-clear test-opendevice-fail-clear-sanitize
+
 # Guest DrawInfo from GetScreenDrawInfo(): its resolution and flags.
 DRAWINFO_SHADOW_ARGS ?=
 test: test-drawinfo-shadow test-drawinfo-shadow-sanitize
