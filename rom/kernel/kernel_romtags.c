@@ -14,6 +14,7 @@
 #include <proto/alib.h>
 #include <proto/exec.h>
 
+#include <stddef.h>
 #include <string.h>
 
 #include <kernel_base.h>
@@ -228,6 +229,21 @@ static BOOL krnRomResidentRegister(struct Resident *res, struct RomScanData *sca
 }
 
 /*
+ * rt_MatchTag of a candidate at ptr. The scan steps in UWORDs, so the
+ * field may be misaligned, and a CPU that traps on misaligned loads stops
+ * on a plain read: copy it out with memcpy(), from the UWORD pointer, so
+ * the compiler can't assume the alignment of struct Resident.
+ */
+static inline const struct Resident *krnReadMatchTag(const UWORD *ptr)
+{
+    const struct Resident *tag;
+
+    memcpy(&tag, (const UBYTE *)ptr + offsetof(struct Resident, rt_MatchTag), sizeof(tag));
+
+    return tag;
+}
+
+/*
  * Scan provided regions looking for residents, and call the provided callback for each found.
  * If a param is provided, pass that to the callback, otherwise pass a pointer to the scan pointer.
  */
@@ -253,7 +269,7 @@ static VOID krnScanResidents(UWORD *ranges[], struct RomScanData *scanData, RESS
             res = (struct Resident *)ptr;
 
             /* Is there a Resident module? */
-            if (res->rt_MatchWord == RTC_MATCHWORD && res->rt_MatchTag == res)
+            if (*ptr == RTC_MATCHWORD && krnReadMatchTag(ptr) == res)
             {
                 if (!param)
                     scanCallback(res, scanData, &ptr);
