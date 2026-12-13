@@ -216,6 +216,7 @@ static int g_gil_violations = 0;
 static struct Task *FindTask(CONST_STRPTR name) { (void)name; return g_cur_task; }
 
 static void (*g_gil_obtain_hook)(void) = NULL;
+static void (*g_gil_release_hook)(void) = NULL;
 static void m68k_gil_obtain(struct M68KEmuContext *ctx)
 {
     if (g_gil_obtain_hook)
@@ -232,6 +233,12 @@ static void m68k_gil_release(struct M68KEmuContext *ctx)
     if (ctx->gil.depth)
         ctx->gil.depth--;
     g_gil_held = ctx->gil.depth != 0;
+    if (!g_gil_held && g_gil_release_hook)
+    {
+        void (*fn)(void) = g_gil_release_hook;
+        g_gil_release_hook = NULL;
+        fn();
+    }
 }
 static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *t, ULONG m)
 { (void)ctx; (void)t; (void)m; }
@@ -374,6 +381,7 @@ static DevReqState g_reqs[32];
 static int g_nreqs = 0;
 static int g_delay_calls = 0;
 static BOOL g_check_gil_released_on_io = FALSE;
+static BOOL g_check_gil_held_on_abortio = FALSE;
 static BOOL g_check_gil_held_on_waitio = FALSE;
 static void (*g_delay_hook)(void) = NULL;
 static int g_delay_hook_at = 0;
@@ -592,7 +600,12 @@ static void AbortIO(struct IORequest *io)
         return;
     }
     DevReqState *s = req_state(io);
-    if (g_check_gil_released_on_io && g_gil_held)
+    if (g_check_gil_held_on_abortio)
+    {
+        if (!g_gil_held)
+            g_gil_violations++;
+    }
+    else if (g_check_gil_released_on_io && g_gil_held)
         g_gil_violations++;
     if (!s) return;
     s->aborts++;
@@ -766,9 +779,11 @@ static void setup_ctx(struct M68KEmuContext *ctx, struct Process *pA, struct Pro
     g_delay_calls = 0;
     g_gil_violations = 0;
     g_check_gil_released_on_io = FALSE;
+    g_check_gil_held_on_abortio = FALSE;
     g_check_gil_held_on_waitio = FALSE;
     g_delay_hook = NULL;
     g_gil_obtain_hook = NULL;
+    g_gil_release_hook = NULL;
     g_next_copy_ignore_abort = FALSE;
     g_next_copy_abort_delay = 0;
     g_freed_io_ops = 0;
@@ -1171,6 +1186,467 @@ static void finish_late_wait(void)
     complete_req(g_race_req_B, 0);
 }
 
+static struct M68KIoMap *g_m1_slot = NULL;
+static DevReqState *g_m1_state = NULL;
+static BOOL g_m1_is_doio = FALSE;
+static BOOL g_m1c_closed_on_release = FALSE;
+
+static void hook_m1_waiter_wakes_on_abort(void)
+{
+    if (g_m1_state && g_m1_state->aborts > 0 && !g_m1_state->in_flight)
+    {
+        if (g_m1_state->io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
+            WaitIO(g_m1_state->io);
+        g_m1_state->io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+        g_m1_slot->waiting = FALSE;
+        if (!g_m1_is_doio)
+        {
+            g_m1_slot->queued = FALSE;
+            g_m1_slot->submitter = NULL;
+        }
+    }
+}
+
+static void hook_m1c_waiter_finishes_and_closes(void)
+{
+    struct Task *saved = g_cur_task;
+    struct M68KIoMap *slot = g_m1_slot;
+
+    g_cur_task = g_race_task_A;
+    /* A device can also complete naturally in the lock release window. */
+    if (g_m1_state->in_flight)
+        complete_req(g_m1_state, 0);
+    WaitIO(slot->native);
+    m68k_gil_obtain(g_race_ctx);
+    slot->native->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+    slot->queued = FALSE;
+    slot->submitter = NULL;
+    m68k_ioreq_out(g_race_ctx, slot->native);
+    slot->waiting = FALSE;
+    close_dev(g_race_ctx, slot->m68k);
+    g_m1c_closed_on_release = is_freed(g_m1_state->io);
+    m68k_gil_release(g_race_ctx);
+    g_cur_task = saved;
+}
+
+static void test_m1c_waiter_closes_on_release(struct M68KEmuContext *ctx,
+                                            struct Process *pA, struct Process *pB)
+{
+    setup_ctx(ctx, pA, pB);
+    g_cur_task = &pA->pr_Task;
+    ULONG port = make_68k_port(ctx, 0x1000, 29);
+    CHECK(open_dev(ctx, 0x2000, port, "console.device") == 0,
+          "M1c: open console.device for waiter close at lock release");
+    g_m1_slot = io_find(ctx, 0x2000);
+    DevReqState *s = req_state(g_m1_slot->native);
+    m68k_write16(ctx, 0x2000 + IO_COMMAND, CMD_READ);
+    send_io(ctx, 0x2000);
+    g_m1_slot->waiting = TRUE;
+    g_m1_state = s;
+    g_race_ctx = ctx;
+    g_race_task_A = &pA->pr_Task;
+    g_m1c_closed_on_release = FALSE;
+    g_gil_release_hook = hook_m1c_waiter_finishes_and_closes;
+    g_cur_task = &pB->pr_Task;
+    g_gil_held = TRUE;
+    g_check_gil_released_on_io = TRUE;
+    g_check_gil_held_on_abortio = TRUE;
+    close_dev(ctx, 0x2000);
+    g_check_gil_held_on_abortio = FALSE;
+    g_check_gil_released_on_io = FALSE;
+    CHECK(s->aborts == 1 && g_gil_violations == 0 && g_gil_held && g_freed_io_ops == 0 &&
+          s->waits == 1 && !s->on_reply_queue && s->closes == 1 &&
+          g_m1c_closed_on_release && !io_find(ctx, 0x2000),
+          "M1c: abort precedes release and only the waiter collects and closes");
+}
+
+static void hook_m2b_peer_finishes_waitio(void)
+{
+    if (g_m1_state && !g_m1_state->in_flight)
+    {
+        if (g_m1_state->io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
+            WaitIO(g_m1_state->io);
+        g_m1_state->io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+        g_m1_slot->waiting = FALSE;
+        g_m1_slot->queued = FALSE;
+        g_m1_slot->submitter = NULL;
+    }
+}
+
+static void hook_m2b_peer_enters_waitio(void)
+{
+    g_m1_slot->waiting = TRUE;
+    g_delay_hook = hook_m2b_peer_finishes_waitio;
+    g_delay_hook_at = g_delay_calls + 1;
+}
+
+static void hook_l7_peer_collects_then_lost_port(void)
+{
+    complete_req(g_m1_state, IOERR_ABORTED);
+    WaitIO(g_m1_state->io);
+    g_m1_state->io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+    g_m1_slot->queued = FALSE;
+    g_m1_slot->submitter = NULL;
+    g_m1_slot->lost_process_port = TRUE;
+}
+
+static void drop_task_during_close_drain(void)
+{
+    struct Task *saved = g_cur_task;
+
+    g_cur_task = g_race_task_A;
+    m68k_gil_obtain(g_race_ctx);
+    m68k_ts_drop(g_race_ctx);
+    m68k_gil_release(g_race_ctx);
+    g_cur_task = saved;
+    if (g_race_req_B)
+        complete_req(g_race_req_B, IOERR_ABORTED);
+}
+
+static void test_close_in_flight(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process pA, pB;
+
+    /* 1a. console.device CMD_READ in flight, completes immediately on AbortIO. */
+    setup_ctx(&ctx, &pA, &pB);
+    g_cur_task = &pA.pr_Task;
+    ULONG portA = make_68k_port(&ctx, 0x1000, 16);
+    CHECK(open_dev(&ctx, 0x2000, portA, "console.device") == 0,
+          "close in-flight: open console.device (sync abort)");
+    struct M68KIoMap *m = io_find(&ctx, 0x2000);
+    DevReqState *s = req_state(m->native);
+    m68k_write16(&ctx, 0x2000 + IO_COMMAND, CMD_READ);
+    send_io(&ctx, 0x2000);
+    g_delay_calls = 0;
+    g_gil_held = TRUE;
+    g_check_gil_released_on_io = TRUE;
+    g_check_gil_held_on_waitio = TRUE;
+    close_dev(&ctx, 0x2000);
+    g_check_gil_released_on_io = FALSE;
+    g_check_gil_held_on_waitio = FALSE;
+    CHECK(s->aborts == 1 && s->waits == 1 && s->closes == 1 &&
+          is_freed(s->io) && !io_find(&ctx, 0x2000) && !s->on_reply_queue &&
+          s->double_removes == 0 && g_gil_violations == 0 && g_gil_held,
+          "close in-flight (sync abort): aborted, collected and closed at CloseDevice");
+    m68k_devices_cleanup(&ctx);
+    CHECK(s->closes == 1,
+          "close in-flight (sync abort): teardown does not close again");
+
+    /* 1b. console.device CMD_READ in flight, completes 2 ticks after AbortIO. */
+    setup_ctx(&ctx, &pA, &pB);
+    g_cur_task = &pA.pr_Task;
+    portA = make_68k_port(&ctx, 0x1000, 17);
+    g_next_open_abort_delay = 2;
+    CHECK(open_dev(&ctx, 0x2000, portA, "console.device") == 0,
+          "close in-flight: open console.device (delayed abort)");
+    m = io_find(&ctx, 0x2000);
+    s = req_state(m->native);
+    m68k_write16(&ctx, 0x2000 + IO_COMMAND, CMD_READ);
+    send_io(&ctx, 0x2000);
+    g_delay_calls = 0;
+    g_gil_held = TRUE;
+    g_check_gil_released_on_io = TRUE;
+    g_check_gil_held_on_waitio = TRUE;
+    close_dev(&ctx, 0x2000);
+    g_check_gil_released_on_io = FALSE;
+    g_check_gil_held_on_waitio = FALSE;
+    CHECK(s->aborts == 1 && s->waits == 1 && s->closes == 1 &&
+          g_delay_calls == 2 && is_freed(s->io) && !io_find(&ctx, 0x2000) &&
+          !s->on_reply_queue && s->double_removes == 0 && g_gil_violations == 0 &&
+          g_gil_held,
+          "close in-flight (delayed abort): aborted, polled and closed at CloseDevice");
+
+    /* 1c. timer.device unit 0 (io_Unit == NULL) in flight still aborts and closes. */
+    setup_ctx(&ctx, &pA, &pB);
+    g_cur_task = &pA.pr_Task;
+    portA = make_68k_port(&ctx, 0x1000, 18);
+    g_next_open_null_unit = TRUE;
+    CHECK(open_dev(&ctx, 0x2000, portA, "timer.device") == 0,
+          "close in-flight: open unit-0 timer.device");
+    m = io_find(&ctx, 0x2000);
+    s = req_state(m->native);
+    send_io(&ctx, 0x2000);
+    g_gil_held = TRUE;
+    close_dev(&ctx, 0x2000);
+    CHECK(s->aborts == 1 && s->waits == 1 && s->closes == 1 &&
+          is_freed(s->io) && !io_find(&ctx, 0x2000),
+          "close in-flight (timer unit 0): aborted and closed at CloseDevice");
+
+    /* 2. Device that never completes: aborts once, polls to bound, defers, keeps submitter. */
+    setup_ctx(&ctx, &pA, &pB);
+    ctx.emu_task = &pB.pr_Task;
+    g_cur_task = &pA.pr_Task;
+    portA = make_68k_port(&ctx, 0x1000, 19);
+    g_next_open_ignore_abort = TRUE;
+    CHECK(open_dev(&ctx, 0x2000, portA, "console.device") == 0,
+          "close in-flight: open stubborn console.device");
+    m = io_find(&ctx, 0x2000);
+    s = req_state(m->native);
+    struct MsgPort *rpA = m->native->io_Message.mn_ReplyPort;
+    send_io(&ctx, 0x2000);
+    g_cur_task = &pB.pr_Task;
+    g_delay_calls = 0;
+    g_gil_held = TRUE;
+    g_check_gil_released_on_io = TRUE;
+    close_dev(&ctx, 0x2000);
+    g_check_gil_released_on_io = FALSE;
+    CHECK(s->aborts == 1 && s->waits == 0 && s->closes == 0 &&
+          g_delay_calls == IO_DRAIN_TICKS && !is_freed(s->io) &&
+          io_find(&ctx, 0x2000) == m && m->close_deferred &&
+          io_submit_map(&ctx, 0x2000) == NULL && g_gil_violations == 0 &&
+          g_gil_held,
+          "close in-flight (never completes): deferred after bounded poll, binding refused");
+    CHECK(m->submitter == &pA.pr_Task && rpA->mp_SigTask == &pA.pr_Task,
+          "close in-flight (never completes): live submitter and its reply port preserved");
+    /* When child A later exits, its reply port is disarmed and its hold is recorded. */
+    g_cur_task = &pA.pr_Task;
+    {
+        struct M68KHoldWaiter hw = { ctx.hold_exiting, &pA.pr_Task };
+
+        ctx.hold_exiting = &hw;
+        m68k_ts_drop(&ctx);
+        ctx.hold_exiting = hw.next;
+    }
+    ULONG held[2] = { 0, 0 };
+    CHECK(rpA->mp_Flags == PA_IGNORE && rpA->mp_SigTask == NULL &&
+          m68k_devices_take_hold(&ctx, &pA.pr_Task, held),
+          "close in-flight (never completes): later child exit still disarms port and holds slot");
+
+    /* 3a. Request with no unit (non-timer/non-audio) that never completes: no AbortIO, deferred. */
+    setup_ctx(&ctx, &pA, &pB);
+    g_cur_task = &pA.pr_Task;
+    portA = make_68k_port(&ctx, 0x1000, 20);
+    g_next_open_null_unit = TRUE;
+    CHECK(open_dev(&ctx, 0x2000, portA, "clipboard.device") == 0,
+          "close in-flight: open unitless clipboard.device (never completes)");
+    m = io_find(&ctx, 0x2000);
+    s = req_state(m->native);
+    send_io(&ctx, 0x2000);
+    g_delay_calls = 0;
+    g_gil_held = TRUE;
+    g_check_gil_released_on_io = TRUE;
+    close_dev(&ctx, 0x2000);
+    g_check_gil_released_on_io = FALSE;
+    CHECK(s->aborts == 0 && s->waits == 0 && s->closes == 0 &&
+          g_delay_calls == IO_DRAIN_TICKS && !is_freed(s->io) &&
+          io_find(&ctx, 0x2000) == m && m->close_deferred &&
+          g_gil_violations == 0 && g_gil_held,
+          "close in-flight (unitless stuck): no AbortIO, polled to bound and deferred");
+
+    /* 3b. Request with no unit that completes naturally within the bound: no AbortIO, closed. */
+    setup_ctx(&ctx, &pA, &pB);
+    g_cur_task = &pA.pr_Task;
+    portA = make_68k_port(&ctx, 0x1000, 21);
+    g_next_open_null_unit = TRUE;
+    CHECK(open_dev(&ctx, 0x2000, portA, "clipboard.device") == 0,
+          "close in-flight: open unitless clipboard.device (completes naturally)");
+    m = io_find(&ctx, 0x2000);
+    s = req_state(m->native);
+    send_io(&ctx, 0x2000);
+    s->ticks_left = 2;
+    g_delay_calls = 0;
+    g_gil_held = TRUE;
+    g_check_gil_released_on_io = TRUE;
+    close_dev(&ctx, 0x2000);
+    g_check_gil_released_on_io = FALSE;
+    CHECK(s->aborts == 0 && s->waits == 1 && s->closes == 1 &&
+          g_delay_calls == 2 && is_freed(s->io) && !io_find(&ctx, 0x2000) &&
+          !s->on_reply_queue && g_gil_violations == 0 && g_gil_held,
+          "close in-flight (unitless completes): no AbortIO, collected and closed at CloseDevice");
+
+    /* 4. Departing Process exits during CloseDevice drain GIL drop: no WaitIO on lost port. */
+    setup_ctx(&ctx, &pA, &pB);
+    g_cur_task = &pB.pr_Task;
+    portA = make_68k_port(&ctx, 0x1000, 22);
+    shadow_register(&ctx, portA, &pA.pr_MsgPort, SHADOW_PORT_TWIN);
+    g_next_open_abort_delay = 5;
+    CHECK(open_dev(&ctx, 0x2000, portA, "console.device") == 0,
+          "close in-flight: open console on child Process port");
+    m = io_find(&ctx, 0x2000);
+    s = req_state(m->native);
+    send_io(&ctx, 0x2000);
+    g_race_ctx = &ctx;
+    g_race_task_A = &pA.pr_Task;
+    g_race_req_B = s;
+    g_delay_hook = drop_task_during_close_drain;
+    g_delay_hook_at = 1;
+    g_gil_held = TRUE;
+    close_dev(&ctx, 0x2000);
+    CHECK(m->lost_process_port && m->close_deferred &&
+          s->waits == 0 && s->closes == 0 && !is_freed(s->io) &&
+          io_find(&ctx, 0x2000) == m,
+          "close in-flight (Process exits during drain): skips WaitIO and defers safely");
+
+    /* M1a. Another task in WaitIO on a console request that completes only on abort. */
+    setup_ctx(&ctx, &pA, &pB);
+    g_cur_task = &pA.pr_Task;
+    portA = make_68k_port(&ctx, 0x1000, 23);
+    CHECK(open_dev(&ctx, 0x2000, portA, "console.device") == 0,
+          "M1a: open console.device for WaitIO busy-close");
+    m = io_find(&ctx, 0x2000);
+    s = req_state(m->native);
+    m68k_write16(&ctx, 0x2000 + IO_COMMAND, CMD_READ);
+    send_io(&ctx, 0x2000);
+    m->waiting = TRUE;
+    g_m1_slot = m;
+    g_m1_state = s;
+    g_m1_is_doio = FALSE;
+    g_delay_calls = 0;
+    g_delay_hook = hook_m1_waiter_wakes_on_abort;
+    g_delay_hook_at = 1;
+    g_cur_task = &pB.pr_Task;
+    g_gil_held = TRUE;
+    g_check_gil_released_on_io = TRUE;
+    g_check_gil_held_on_abortio = TRUE;
+    close_dev(&ctx, 0x2000);
+    g_check_gil_held_on_abortio = FALSE;
+    g_check_gil_released_on_io = FALSE;
+    CHECK(s->aborts == 1 && s->closes == 1 && is_freed(s->io) &&
+          !io_find(&ctx, 0x2000) && g_delay_calls < IO_DRAIN_TICKS &&
+          g_gil_violations == 0 && g_gil_held,
+          "M1a: CloseDevice aborts WaitIO-marked console request and closes within bound");
+
+    /* M1b. Another task in DoIO (waiting=TRUE, queued=FALSE) completing only on abort. */
+    setup_ctx(&ctx, &pA, &pB);
+    g_cur_task = &pA.pr_Task;
+    portA = make_68k_port(&ctx, 0x1000, 24);
+    CHECK(open_dev(&ctx, 0x2000, portA, "console.device") == 0,
+          "M1b: open console.device for DoIO busy-close");
+    m = io_find(&ctx, 0x2000);
+    s = req_state(m->native);
+    m->waiting = TRUE;
+    m->queued = FALSE;
+    s->in_flight = TRUE;
+    m->native->io_Flags &= (UBYTE)~IOF_QUICK;
+    m->native->io_Message.mn_Node.ln_Type = NT_MESSAGE;
+    g_m1_slot = m;
+    g_m1_state = s;
+    g_m1_is_doio = TRUE;
+    g_delay_calls = 0;
+    g_delay_hook = hook_m1_waiter_wakes_on_abort;
+    g_delay_hook_at = 1;
+    g_cur_task = &pB.pr_Task;
+    g_gil_held = TRUE;
+    g_check_gil_released_on_io = TRUE;
+    g_check_gil_held_on_abortio = TRUE;
+    close_dev(&ctx, 0x2000);
+    g_check_gil_held_on_abortio = FALSE;
+    g_check_gil_released_on_io = FALSE;
+    CHECK(s->aborts == 1 && s->closes == 1 && is_freed(s->io) &&
+          !io_find(&ctx, 0x2000) && g_delay_calls < IO_DRAIN_TICKS &&
+          g_gil_violations == 0 && g_gil_held,
+          "M1b: CloseDevice aborts DoIO-marked console request and closes within bound");
+
+    test_m1c_waiter_closes_on_release(&ctx, &pA, &pB);
+
+    /* M2(b). Peer enters WaitIO during close drain lock drop, collects reply next tick. */
+    setup_ctx(&ctx, &pA, &pB);
+    g_cur_task = &pA.pr_Task;
+    portA = make_68k_port(&ctx, 0x1000, 25);
+    g_next_open_abort_delay = 1;
+    CHECK(open_dev(&ctx, 0x2000, portA, "console.device") == 0,
+          "M2b: open console.device for peer WaitIO during close drain");
+    m = io_find(&ctx, 0x2000);
+    s = req_state(m->native);
+    m68k_write16(&ctx, 0x2000 + IO_COMMAND, CMD_READ);
+    send_io(&ctx, 0x2000);
+    g_m1_slot = m;
+    g_m1_state = s;
+    g_delay_calls = 0;
+    g_delay_hook = hook_m2b_peer_enters_waitio;
+    g_delay_hook_at = 1;
+    g_cur_task = &pB.pr_Task;
+    g_gil_held = TRUE;
+    g_check_gil_released_on_io = TRUE;
+    close_dev(&ctx, 0x2000);
+    g_check_gil_released_on_io = FALSE;
+    CHECK(s->aborts == 1 && s->closes == 1 && is_freed(s->io) &&
+          !io_find(&ctx, 0x2000) && g_delay_calls <= 3 && s->double_removes == 0 &&
+          g_gil_violations == 0 && g_gil_held,
+          "M2b: CloseDevice returns to mark poll after peer WaitIO and closes within bound");
+
+    /* L1a. CloseDevice drain writes io_Error, io_Actual and IO_MSGTYPE to 68k request. */
+    setup_ctx(&ctx, &pA, &pB);
+    g_cur_task = &pA.pr_Task;
+    portA = make_68k_port(&ctx, 0x1000, 26);
+    CHECK(open_dev(&ctx, 0x2000, portA, "console.device") == 0,
+          "L1a: open console.device for CloseDevice writeback");
+    m = io_find(&ctx, 0x2000);
+    s = req_state(m->native);
+    m68k_write16(&ctx, 0x2000 + IO_COMMAND, CMD_READ);
+    send_io(&ctx, 0x2000);
+    ((struct IOStdReq *)m->native)->io_Actual = 42;
+    ctx.mem[0x2000 + IO_ERROR] = 0x55;
+    ctx.mem[0x2000 + IO_MSGTYPE] = NT_MESSAGE;
+    m68k_write32(&ctx, 0x2000 + IO_ACTUAL, 0xDEADBEEFu);
+    g_gil_held = TRUE;
+    close_dev(&ctx, 0x2000);
+    CHECK(s->closes == 1 && (BYTE)ctx.mem[0x2000 + IO_ERROR] == IOERR_ABORTED &&
+          m68k_read32(&ctx, 0x2000 + IO_ACTUAL) == 42 &&
+          ctx.mem[0x2000 + IO_MSGTYPE] == NT_FREEMSG,
+          "L1a: CloseDevice drain writes io_Error, io_Actual and IO_MSGTYPE to 68k request");
+
+    /* L1b. Teardown drain does NOT write back to 68k request memory. */
+    setup_ctx(&ctx, &pA, &pB);
+    g_cur_task = &pA.pr_Task;
+    portA = make_68k_port(&ctx, 0x1000, 27);
+    CHECK(open_dev(&ctx, 0x2000, portA, "console.device") == 0,
+          "L1b: open console.device for teardown no-writeback");
+    m = io_find(&ctx, 0x2000);
+    s = req_state(m->native);
+    m68k_write16(&ctx, 0x2000 + IO_COMMAND, CMD_READ);
+    send_io(&ctx, 0x2000);
+    ((struct IOStdReq *)m->native)->io_Actual = 99;
+    ctx.mem[0x2000 + IO_ERROR] = 0x55;
+    ctx.mem[0x2000 + IO_MSGTYPE] = NT_MESSAGE;
+    m68k_write32(&ctx, 0x2000 + IO_ACTUAL, 0xDEADBEEFu);
+    m68k_devices_cleanup(&ctx);
+    CHECK(s->closes == 1 && ctx.mem[0x2000 + IO_ERROR] == 0x55 &&
+          m68k_read32(&ctx, 0x2000 + IO_ACTUAL) == 0xDEADBEEFu &&
+          ctx.mem[0x2000 + IO_MSGTYPE] == NT_MESSAGE,
+          "L1b: teardown drain leaves 68k request fields untouched");
+
+    /* L7. Peer collects reply during lock drop then Process exits -> no departed tag. */
+    setup_ctx(&ctx, &pA, &pB);
+    g_cur_task = &pA.pr_Task;
+    portA = make_68k_port(&ctx, 0x1000, 28);
+    g_next_open_abort_delay = 2;
+    CHECK(open_dev(&ctx, 0x2000, portA, "console.device") == 0,
+          "L7: open console.device for peer collect + lost_process_port order");
+    m = io_find(&ctx, 0x2000);
+    s = req_state(m->native);
+    send_io(&ctx, 0x2000);
+    g_m1_slot = m;
+    g_m1_state = s;
+    g_delay_calls = 0;
+    g_delay_hook = hook_l7_peer_collects_then_lost_port;
+    g_delay_hook_at = 1;
+    g_gil_held = TRUE;
+    {
+        struct M68KHoldWaiter hw = { ctx.hold_exiting, &pA.pr_Task };
+
+        ctx.hold_exiting = &hw;
+        m68k_ts_drop(&ctx);
+        ctx.hold_exiting = hw.next;
+    }
+    {
+        ULONG l7_slots[2] = { 0, 0 };
+
+        CHECK(!m->departed && !m68k_devices_take_hold(&ctx, &pA.pr_Task, l7_slots),
+              "L7: peer collection before lost_process_port does not tag departed");
+    }
+
+    free_remaining_allocs();
+    g_cur_task = NULL;
+    g_race_ctx = NULL;
+    g_race_task_A = NULL;
+    g_race_req_B = NULL;
+    g_m1_slot = NULL;
+    g_m1_state = NULL;
+    g_delay_hook = NULL;
+}
+
 static void test_waitio_keeps_waiting(void)
 {
     struct M68KEmuContext ctx;
@@ -1388,8 +1864,9 @@ static void run_all_scenarios(void)
     g_cur_task = &pB.pr_Task;
     g_delay_calls = 0;
     close_dev(&ctx, 0x3000);
-    CHECK(s_late->closes == 0 && !is_freed(s_late->io) && g_freed_io_ops == 0 && g_delay_calls == 0,
-          "CloseDevice leaves a request the device still holds allocated without polling");
+    CHECK(s_late->closes == 0 && !is_freed(s_late->io) && g_freed_io_ops == 0 &&
+          g_delay_calls == IO_DRAIN_TICKS,
+          "CloseDevice aborts, polls to the bound, and defers a request the device still holds");
 
     /* The request completes later, while nobody waits on it: its reply is
        queued on the disarmed reply port. Closing now takes the reply off
@@ -2359,6 +2836,7 @@ int main(void)
     test_input_reply_cleanup(INPUT_REPLY_DEQUEUED, TRUE);
     test_audio_start_only();
     test_waitio_keeps_waiting();
+    test_close_in_flight();
     run_all_scenarios();
     printf("device_ioreqs_cleanup: %d checks, %d failures\n", g_checks, g_fails);
     return g_fails ? 1 : 0;

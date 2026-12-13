@@ -31,7 +31,7 @@ def prepare(root, output):
     thunks = (rom / 'm68kemu_thunks_gen.c').read_text()
     has_bridge = 'struct M68KInputHandler\n{' in devices
     setup = re.search(r'struct M68KIoMap\s*\{[^}]*\}', intern, re.S).group() + ';\n'
-    setup += devices[devices.index('#define IO_MSGTYPE'):devices.index('/* m68k IOAudio')]
+    setup += devices[devices.index('#define IO_MSGTYPE'):devices.index('/* devices whose request')]
     if has_bridge:
         setup += '#define FIXTURE_INPUT_BRIDGE 1\n'
     if 'void m68k_input_init(' in devices:
@@ -86,8 +86,10 @@ def prepare_bridge(output, devices, intern, has_bridge):
         body = definition(devices, 'input_handler_command') + '\n' + body
     body = definition(devices, 'io_wait_drained') + '\n' + body
     body = definition(devices, 'io_slot_done') + '\n' + body
-    names = ('m68k_ioreq_getmsg', 'm68k_CloseDevice', 'dev_BeginIO', 'm68k_DoIO', 'm68k_SendIO',
-             'm68k_CheckIO', 'm68k_WaitIO')
+    drain = ('port_targets_other', 'input_reply_may_be_linked',
+             'io_disarm_reply_ports', 'io_drain_bounded')
+    names = ('m68k_ioreq_getmsg', *drain, 'm68k_CloseDevice', 'dev_BeginIO', 'm68k_DoIO',
+             'm68k_SendIO', 'm68k_CheckIO', 'm68k_WaitIO')
     body += '\n'.join(definition(devices, n) for n in names)
     (output / 'input_bridge.inc').write_text(body + '\n')
 

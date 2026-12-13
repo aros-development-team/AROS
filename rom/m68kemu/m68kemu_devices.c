@@ -1319,10 +1319,11 @@ static void io_disarm_reply_ports(struct IORequest *io, UBYTE kind,
    allocated and disarm only eligible reply ports outside the Process. */
 static BOOL io_drain_bounded(struct M68KEmuContext *ctx, struct M68KIoMap *m,
                              struct Task *task, struct MsgPort *proc_port,
-                             BOOL release_gil)
+                             BOOL release_gil, ULONG *ticks_used)
 {
     struct IORequest *io = m->native;
-    ULONG addr = m->m68k;
+    ULONG addr = m->m68k, local_ticks = 0;
+    ULONG *tp = ticks_used ? ticks_used : &local_ticks;
     UBYTE kind = m->kind;
     BOOL has_unit = (kind == DEV_AUDIO || kind == DEV_TIMER || io->io_Unit != NULL);
     BOOL process_reply = proc_port &&
@@ -1334,10 +1335,11 @@ static BOOL io_drain_bounded(struct M68KEmuContext *ctx, struct M68KIoMap *m,
         m68k_paula_free(ctx);
     if (m->native != io || m->m68k != addr)
         return TRUE;
-    if (m->waiting || !m->queued || (task && !process_reply && m->submitter != task))
+    if (m->lost_process_port || m->waiting || !m->queued ||
+        (task && !process_reply && m->submitter != task))
     {
         m->draining = FALSE;
-        return !m->waiting;
+        return !m->waiting && !m->lost_process_port;
     }
     if (release_gil)
         m68k_gil_release(ctx);
@@ -1345,11 +1347,14 @@ static BOOL io_drain_bounded(struct M68KEmuContext *ctx, struct M68KIoMap *m,
     BOOL done = CheckIO(io) != NULL;
     if (!done && has_unit)
         AbortIO(io);
-    for (ULONG tick = 0; !done && tick < IO_DRAIN_TICKS; tick++)
+    while (!done && *tp < IO_DRAIN_TICKS)
     {
         done = CheckIO(io) != NULL;
         if (!done)
+        {
+            (*tp)++;
             Delay(1);
+        }
     }
     if (!done)
         done = CheckIO(io) != NULL;
@@ -1360,10 +1365,10 @@ static BOOL io_drain_bounded(struct M68KEmuContext *ctx, struct M68KIoMap *m,
     if (m->native == io && m->m68k == addr)
     {
         m->draining = FALSE;
-        if (input_reply_may_be_linked(m))
-            return FALSE;
         if (m->waiting || !m->queued || (task && !process_reply && m->submitter != task))
             return !m->waiting;
+        if (m->lost_process_port || input_reply_may_be_linked(m))
+            return FALSE;
         if (!done && CheckIO(io) != NULL)
             done = TRUE;
         if (done)
@@ -1404,12 +1409,18 @@ static BOOL io_drain_bounded(struct M68KEmuContext *ctx, struct M68KIoMap *m,
                         m68k_write32(ctx, addr + IOA_DATA, m68k_ioreq_of(ctx, audio->ioa_Data));
                 }
             }
+            else if (!task && release_gil)
+            {
+                m68k_ioreq_out(ctx, io);
+                if (m68k_in_mem(ctx, addr, IO_MSGTYPE + 1))
+                    ctx->mem[addr + IO_MSGTYPE] = NT_FREEMSG;
+            }
             m->pending = FALSE;
             m->queued = FALSE;
             m->submitter = NULL;
             io_slot_done(ctx, m);
         }
-        else
+        else if (task)
         {
             io_disarm_reply_ports(io, kind, task, proc_port);
             m->submitter = NULL;
@@ -1459,7 +1470,7 @@ static void io_task_end_proc_port(struct M68KEmuContext *ctx, struct M68KIoMap *
             if (start->mn_ReplyPort != proc_port)
                 return;
         }
-        if (m->queued && io_drain_bounded(ctx, m, task, proc_port, TRUE) &&
+        if (m->queued && io_drain_bounded(ctx, m, task, proc_port, TRUE, NULL) &&
             (m->native != io || m->m68k != addr ||
              (io->io_Message.mn_ReplyPort != proc_port &&
               (m->kind != DEV_AUDIO ||
@@ -1519,7 +1530,7 @@ void m68k_devices_task_end(struct M68KEmuContext *ctx, struct Task *task,
         }
         struct IORequest *io = m->native;
         ULONG addr = m->m68k;
-        if (!io_drain_bounded(ctx, m, task, proc_port, TRUE) &&
+        if (!io_drain_bounded(ctx, m, task, proc_port, TRUE, NULL) &&
             hold && m->native == io && m->m68k == addr)
             m->departed = task;
     }
@@ -1580,7 +1591,7 @@ void m68k_devices_cleanup(struct M68KEmuContext *ctx)
         if (!io || m->kind == DEV_AUDIO || m->lost_process_port || m->waiting ||
             m->draining || input_reply_may_be_linked(m))
             continue;
-        if (m->queued && !io_drain_bounded(ctx, m, NULL, NULL, FALSE))
+        if (m->queued && !io_drain_bounded(ctx, m, NULL, NULL, FALSE, NULL))
             continue;
         if (m->kind == DEV_INPUT)
         {
@@ -1618,7 +1629,11 @@ IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu)
     }
 
     struct IORequest *io = m->native;
-    for (ULONG tick = 0; ; tick++)
+    BOOL has_unit = m->kind == DEV_TIMER || io->io_Unit != NULL;
+    BOOL aborted = FALSE;
+    ULONG ticks = 0;
+
+    for (;;)
     {
         if (m->lost_process_port)
             return 0;
@@ -1626,24 +1641,53 @@ IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu)
         if (!busy && m->kind == DEV_INPUT)
         {
             input_remove_handlers(ctx, m, NULL);
-            if (m->native != io || m->m68k != addr || m->kind != DEV_INPUT || m->lost_process_port)
+            if (m->native != io || m->m68k != addr || m->kind != DEV_INPUT ||
+                m->lost_process_port)
                 return 0;
             busy = m->waiting || m->draining;
         }
         if (!busy)
         {
-            if (m->queued && !CheckIO(io))
+            if (!m->queued || CheckIO(io))
+                break;
+            if (input_reply_may_be_linked(m))
             {
                 m->close_deferred = TRUE;
                 return 0;
             }
-            break;
+            m->close_deferred = TRUE;
+            aborted = TRUE;
+            if (io_drain_bounded(ctx, m, NULL, NULL, TRUE, &ticks))
+            {
+                if (m->native != io || m->m68k != addr || m->lost_process_port)
+                    return 0;
+                if (!m->waiting && !m->draining && !m->queued &&
+                    !input_reply_may_be_linked(m))
+                    break;
+            }
+            if (m->native != io || m->m68k != addr || m->lost_process_port ||
+                input_reply_may_be_linked(m))
+                return 0;
+            if ((!m->waiting && !m->draining) || ticks >= IO_DRAIN_TICKS)
+                return 0;
+            continue;
         }
-        if (tick == IO_DRAIN_TICKS)
+        if (ticks >= IO_DRAIN_TICKS)
         {
             m->close_deferred = TRUE;
             return 0;
         }
+        BOOL do_abort = !aborted && has_unit && !input_reply_may_be_linked(m) && !CheckIO(io);
+        if (do_abort)
+        {
+            m->close_deferred = TRUE;
+            aborted = TRUE;
+        }
+        ticks++;
+        /* Abort under the lock: a peer that finishes its wait can close and
+           free this request as soon as the lock is released. */
+        if (do_abort)
+            AbortIO(io);
         m68k_gil_release(ctx);
         Delay(1);
         m68k_gil_obtain(ctx);
@@ -1653,7 +1697,13 @@ IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu)
     /* A reply nobody took is still on its port. Take it off first. */
     if ((m->queued || input_handler_command(m)) &&
         io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
+    {
         WaitIO(io);
+        io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+        m68k_ioreq_out(ctx, io);
+        if (m68k_in_mem(ctx, addr, IO_MSGTYPE + 1))
+            ctx->mem[addr + IO_MSGTYPE] = NT_FREEMSG;
+    }
     CloseDevice(io);
     io_release(ctx, m);
     return 0;

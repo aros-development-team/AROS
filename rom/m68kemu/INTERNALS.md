@@ -1739,32 +1739,60 @@ reply from that port and leave the final reply queued for a different
 signaling task. The slot stays marked across lock drops. The drain
 checks the native binding and the in-range program address before
 writing audio completion fields without starting Paula. The drain itself
-leaves non-audio completion fields alone. The program
-must keep the request allocation and buffers live through completion
-and must not reuse the address during the drain.
+leaves non-audio completion fields alone at task exit and teardown, while
+`CloseDevice()` writes them back to the 68k request. The program must keep
+the request allocation and buffers live through completion and must not
+reuse the address during the drain.
 
-Task exit and teardown cap the completion poll per request at 50 one-tick
-delays. If neither reply names the departing Process port, task exit skips
-requests on private queues and requests whose final reply port signals
-another task. On timeout it can disarm a reply port outside the Process
-that signals the departing task. Total
-cleanup time can be longer. Input handler commands can leave a reply
-type on an unlinked message. Automatic cleanup leaves a possible
-handler reply, its request and its destination in place. As before, a handler reply
-still queued on a 68k child's Process port stays there when the child
-returns to DOS. If DOS closes a packet-backed stream during exit, its
-default packet wait can dequeue the handler reply and interpret its
-node name as a packet pointer. `DoPkt()` raises `AN_AsyncPkt` if that
-pointer differs from the expected packet.
+`CloseDevice()`, task exit and teardown cap the completion poll per request
+at 50 one-tick delays. If neither reply names the departing Process port,
+task exit skips requests on private queues and requests whose final reply
+port signals another task. On timeout it can disarm a reply port outside
+the Process that signals the departing task. Total cleanup time can be
+longer. Input handler commands can leave a reply type on an unlinked
+message. Automatic cleanup leaves a possible handler reply, its request and
+its destination in place. As before, a handler reply still queued on a 68k
+child's Process port stays there when the child returns to DOS. If DOS
+closes a packet-backed stream during exit, its default packet wait can
+dequeue the handler reply and interpret its node name as a packet pointer.
+`DoPkt()` raises `AN_AsyncPkt` if that pointer differs from the expected
+packet.
 
-Non-audio close can wait up to 50 one-tick delays for a mark, separately
-from completion polling. It rechecks the native request and program address after
-handler removal and each delay. The program can retry a deferred close
-after completion and mark clearance while the binding is still usable.
-A deferred binding refuses new submissions, and a deferred audio open
-is skipped when looking for the owner of a submitted copy.
-Native audio close can use a current-task queue for its close command.
-If the queue is needed and allocation fails, close defers.
+Non-audio `CloseDevice()` polls within a shared 50 one-tick delay bound.
+When `waiting` or `draining` is set at entry, it aborts under the
+unit rule (`DEV_TIMER` or `io_Unit != NULL`, excluding a possibly linked
+input handler reply) if the request has not completed, with the program
+lock still held, sets `close_deferred`, and waits for the mark to clear so
+a waiting `WaitIO()` or `DoIO()` caller can collect the reply. The mark
+poll sends that abort once; a drain that follows can abort again. After handler removal and each
+delay it rechecks the native request and program address. If no mark is
+set and the request is still in flight (`queued` and incomplete), close
+sets `close_deferred` and runs `io_drain_bounded()` with the program lock
+released within the same 50-tick bound: it aborts when the device has a
+unit (`DEV_TIMER` or `io_Unit != NULL`), polls completion, collects the
+reply, writes the completion fields the device kind carries (`io_Error`
+and `io_Flags`, `io_Actual` or the time of a timer request, and
+`NT_FREEMSG` in `ln_Type`) back to the 68k request, and closes the device
+immediately so native units such as `console.device` dispose while
+resources like the program's window are still open. If a peer marks the
+slot `waiting` or `draining` during the drain lock drop, close returns to
+the mark poll within the same bound instead of deferring immediately.
+Close defers only when the request does not complete within the bound,
+when a `waiting` or `draining` mark present at entry or appearing during
+the drain does not clear within the bound, when an input handler reply
+may be linked, or on a binding retained on a departed Process port
+(`lost_process_port`, in which case the drain returns without calling
+`WaitIO()` on the lost port). On a close-drain timeout `m->submitter`
+stays set so a later exit of the submitting task still recognizes the
+request, can disarm its reply port and can hold child storage. A close
+that defers past the bound stays deferred until the program retries
+`CloseDevice()` after completion and mark clearance (while the binding is
+still usable) or until context teardown; `GetMsg()` and `WaitIO()` do not
+close a deferred binding implicitly. A deferred binding refuses new
+submissions, and a deferred audio open is skipped when looking for the
+owner of a submitted copy. Native audio close can use a current-task
+queue for its close command; if the queue is needed and allocation fails,
+close defers.
 
 After the owner of the Process port exits, a surviving task's
 `CloseDevice()` returns without closing a request retained on that
@@ -1921,9 +1949,16 @@ m68k: CheckIO                             zero if unmapped, unfinished, a marked
 m68k: AbortIO                             only for a request in flight; Exec skips draining audio
                                           copies and bindings retained on a departed Process port
 m68k: GetMsg(replyport)                   a replied request is recognised (m68k_ioreq_of) and io_out run
-m68k: CloseDevice(io)                     frees the twin and any own port on close;
-                                          can defer while the request is held; an audio original
-                                          stays open if it still has copies after the close attempt
+m68k: CloseDevice(io)                     aborts an in-flight non-audio request (including one
+                                          with waiting/draining at entry) when the device has a
+                                          unit (or timer.device), polls completion and marks
+                                          within one bound, writes back completion fields,
+                                          collects the reply and closes immediately; defers only
+                                          on timeout, an uncleared mark at entry or during drain,
+                                          a linked input handler reply, or a retained Process
+                                          binding (deferred close waits for CloseDevice retry or
+                                          teardown); an audio original stays open if it still has
+                                          copies after the close attempt
 ```
 
 `IND_ADDHANDLER` installs a native input handler at the guest priority.
@@ -2270,11 +2305,13 @@ Further limitations visible in the code:
   can leave them linked to freed storage, and deleting a port that a live
   object still names leaves the object with a stale destination
   (`m68kemu_math.c`).
-- A device request retained on a departed Process port cannot be closed by a
-  surviving task; requests a child leaves outstanding hold that child's
-  storage until those slots are collected, released or resubmitted after
-  completion, or until teardown, and outstanding I/O at teardown can keep
-  the program arena allocated. See [Device I/O Path](#device-io-path).
+- `CloseDevice()`, task exit and context teardown poll eligible in-flight
+  requests for a bounded time. A device request retained on a departed
+  Process port cannot be closed by a surviving task; requests a child
+  leaves outstanding hold that child's storage until those slots are
+  collected, released or resubmitted after completion, or until teardown,
+  and outstanding I/O at teardown can keep the program arena allocated.
+  See [Device I/O Path](#device-io-path).
 - `RawDoFmt` writes the formatted text (at most 1024 bytes) into the `PutChData`
   buffer and does not call the `PutChProc`.
 - `AVL_AddNode`, `AVL_RemNodeByAddress`, `AVL_FindNode` return 0;

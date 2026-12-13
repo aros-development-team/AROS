@@ -85,11 +85,16 @@ def prepare(root, output):
         'io_refresh_reply_port', 'io_wait_drained', 'io_submit_map',
         'audio_copy_done', 'io_refuse_audio', 'io_submit_async', 'm68k_OpenDevice',
         'io_port_wakes_me', 'io_wait', 'audio_drain', 'io_release',
-        'm68k_release_audio_copy', 'm68k_CloseDevice',
+        'm68k_release_audio_copy', 'port_targets_other', 'input_reply_may_be_linked',
+        'io_disarm_reply_ports', 'io_drain_bounded', 'm68k_CloseDevice',
         'm68k_SendIO',
     ]
+    task_end_only = frozenset((
+        'io_port_wakes_me', 'io_slot_done', 'port_targets_other',
+        'input_reply_may_be_linked', 'io_disarm_reply_ports', 'io_drain_bounded',
+    ))
     for fn in dev_fns:
-        if task_end or fn not in ('io_port_wakes_me', 'io_slot_done'):
+        if task_end or fn not in task_end_only:
             parts.append(extract_function(devices, fn))
 
     (output / 'production.inc').write_text('\n'.join(parts) + '\n')

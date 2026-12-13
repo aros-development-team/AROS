@@ -2948,23 +2948,38 @@ Both targets below are part of `test` and have `-sanitize` variants.
 
 `test-device-ioreqs-cleanup` models peer submissions to a departing
 Process, audio start-reply removal with a final reply still queued for
-a different signaling task, and completion writeback. It checks that
-cleanup leaves the binding and links of a possible input handler reply
-untouched, including a linked reply, a reopened request with an old
-command and a reply already taken by a native consumer. As before, a
-handler reply still queued on a 68k child's Process port stays queued
-when the child returns to DOS. If DOS closes a packet-backed stream
-during exit, its default packet wait can take that reply for the DOS
-packet. The explicit `WaitIO()` case completes after the cleanup poll
-budget.
+a different signaling task, completion writeback, per-child storage hold
+recording and release, and `CloseDevice()` with in-flight requests
+(completing after `AbortIO()`, including `timer.device` unit 0, closing at
+`CloseDevice()` rather than teardown and writing completion fields back to
+the 68k request while teardown leaves them alone; aborting with the program
+lock held when a `waiting` or `draining` mark is set at entry; a waiter
+collecting the reply and closing the request as soon as the lock is released;
+returning to the mark poll within the same bound when a peer enters
+`WaitIO()` during the close drain lock drop; a stubborn device deferring
+after the bounded poll while keeping `m->submitter` intact for later task
+exit; a unitless request skipping `AbortIO()` and closing if it completes
+within the bound or deferring otherwise; a departing Process exiting during
+the close drain lock drop without calling `WaitIO()` on the lost port; and
+a peer collecting a request before Process exit sets `lost_process_port`).
+`test-input-handlers` covers `CloseDevice()` on `input.device`, including
+handler removal and linked handler replies. Cleanup leaves the binding and
+links of a possible input handler reply untouched, including a linked reply,
+a reopened request with an old command and a reply already taken by a native
+consumer. As before, a handler reply still queued on a 68k child's Process
+port stays queued when the child returns to DOS. If DOS closes a
+packet-backed stream during exit, its default packet wait can take that
+reply for the DOS packet. The explicit `WaitIO()` case completes after the
+cleanup poll budget.
 
 `test-input-close-drain-race` models a drain during handler removal and
-replaces a request during a close delay. Non-audio close waits for a mark with a
-separate bound and leaves a changed binding alone. Reuse of the same
-native address and program address in the same slot can pass the check.
-The program can retry close after completion and mark clearance while
-the binding is still usable. Audio close defers if it needs a private
-queue and allocation fails.
+replaces a request during a close delay. Non-audio close polls for an
+existing mark, rechecks after handler removal and each delay, and leaves a
+changed binding alone. Reuse of the same native address and program address
+in the same slot can pass the check. A deferred close stays deferred until
+the program retries `CloseDevice()` after completion and mark clearance
+while the binding is still usable, or until context teardown. Audio close
+defers if it needs a private queue and allocation fails.
 
 The completion poll is bounded per request. Native Paula, abort,
 synchronous I/O, close, input handler removal and program lock

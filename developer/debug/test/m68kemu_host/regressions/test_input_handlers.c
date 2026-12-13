@@ -19,6 +19,7 @@ struct Hook;
 
 #define MEMF_PUBLIC 1
 #define MEMF_CLEAR 2
+#define PF_ACTION 3
 #define PA_SIGNAL 0
 #define SIGB_SINGLE 4
 #define AROS_UFH2(result, name, a, b) result name(a, b)
@@ -62,6 +63,7 @@ struct FixtureTimeVal { ULONG tv_secs, tv_micro; };
 #include <devices/inputevent.h>
 #undef timeval
 #include <devices/input.h>
+#include <devices/audio.h>
 
 /* Only the native fields used by the projection are needed for this fixture. */
 struct Window { WORD MouseX, MouseY; };
@@ -633,6 +635,29 @@ static void m68k_child_hold_clear(struct M68KEmuContext *ctx, ULONG slot)
 {
     (void)ctx;
     (void)slot;
+}
+
+static BOOL m68k_paula_holder(struct M68KEmuContext *ctx, struct IORequest *io)
+{
+    (void)ctx;
+    (void)io;
+    return FALSE;
+}
+
+static void m68k_paula_free(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+}
+
+static void audio_discard_write_msg(struct Message *msg)
+{
+    (void)msg;
+}
+
+static void audio_mirror_unported_start(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    (void)ctx;
+    (void)m;
 }
 
 static void io_release(struct M68KEmuContext *ctx, struct M68KIoMap *m)
