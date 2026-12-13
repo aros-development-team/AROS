@@ -25,7 +25,9 @@ CFILES := \
         atomic_test \
         cpuclock \
         psram_init \
-        psram_test
+        psram_test \
+        kernel_irq \
+        irq_test
 
 AFILES := \
         startup
