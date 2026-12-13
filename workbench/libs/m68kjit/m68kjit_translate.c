@@ -1331,7 +1331,9 @@ enum
 enum
 {
     FP_MOVE = 0, FP_INT = 0x01, FP_INTRZ = 0x03, FP_SQRT = 0x04,
-    FP_TWOTOX = 0x11, FP_LOG2 = 0x16,
+    FP_LOGNP1 = 0x06, FP_ETOXM1 = 0x08,
+    FP_ETOX = 0x10, FP_TWOTOX = 0x11, FP_TENTOX = 0x12,
+    FP_LOGN = 0x14, FP_LOG10 = 0x15, FP_LOG2 = 0x16,
     FP_ABS = 0x18, FP_NEG = 0x1A, FP_GETEXP = 0x1E, FP_GETMAN = 0x1F,
     FP_DIV = 0x20, FP_MOD = 0x21, FP_ADD = 0x22, FP_MUL = 0x23,
     FP_SGLDIV = 0x24, FP_REM = 0x25, FP_SCALE = 0x26, FP_SGLMUL = 0x27,
@@ -1635,6 +1637,22 @@ static const struct HJFixed fpu_fixed_log2e =
     0xD23A7D11u, 0x7D0FFDA0u, 0xB82FE177u, 0x71547652u, 1
 }};
 
+/* Floors at 256 fraction bits. Sum 2*atanh(t) through t^299/299,
+   with the omitted part bounded by 2*t^301/(301*(1-t*t)).
+   Use t=1/3 for ln(2) and t=1/9 for ln(5/4). With
+   ln(10) = 3*ln(2) + ln(5/4), divide the rational bounds to obtain
+   ln(10)/ln(2), 1/ln(10) and the existing 1/ln(2) above. */
+static const struct HJFixed fpu_fixed_log2ten =
+{{
+    0x0B9E1674u, 0x46DAB202u, 0xDECEB53Au, 0x65B157F8u,
+    0x36BF6D33u, 0x24AFDBFDu, 0x346E2BF9u, 0x5269E12Fu, 3
+}};
+static const struct HJFixed fpu_fixed_log10e =
+{{
+    0x7BC7529Eu, 0x1D1F96A2u, 0x22E4D101u, 0x1F71A301u,
+    0xD699EE19u, 0x9AADD557u, 0x9B9438CAu, 0x6F2DEC54u
+}};
+
 static struct HJFixed fpu_fixed_add(struct HJFixed a, struct HJFixed b)
 {
     uint64_t sum = 0;
@@ -1693,12 +1711,25 @@ static struct HJFixed fpu_fixed_div_small(struct HJFixed a, unsigned divisor)
     return a;
 }
 
+static struct HJFixed fpu_fixed_log_series(struct HJFixed y)
+{
+    struct HJFixed square = fpu_fixed_mul(y, y);
+    struct HJFixed sum = y, term = y;
+
+    for (unsigned odd = 3; odd <= 167; odd += 2)
+    {
+        term = fpu_fixed_mul(term, square);
+        sum = fpu_fixed_add(sum, fpu_fixed_div_small(term, odd));
+    }
+    return fpu_fixed_add(sum, sum);
+}
+
 static struct HJFixed fpu_fixed_log_fraction(uint64_t sig)
 {
     /* For m = sig / 2^63, ln(m) = 2 * atanh((m - 1) / (m + 1)). */
     __uint128_t denominator = (__uint128_t)sig + FP_INTEGER_BIT;
     __uint128_t remainder = sig - FP_INTEGER_BIT;
-    struct HJFixed y = {{0}}, term, square, sum;
+    struct HJFixed y = {{0}};
 
     for (unsigned i = 32 * FP_FIXED_FRAC; i-- > 0;)
     {
@@ -1709,14 +1740,7 @@ static struct HJFixed fpu_fixed_log_fraction(uint64_t sig)
             y.word[i / 32] |= UINT32_C(1) << (i % 32);
         }
     }
-    square = fpu_fixed_mul(y, y);
-    sum = term = y;
-    for (unsigned odd = 3; odd <= 167; odd += 2)
-    {
-        term = fpu_fixed_mul(term, square);
-        sum = fpu_fixed_add(sum, fpu_fixed_div_small(term, odd));
-    }
-    return fpu_fixed_mul(fpu_fixed_add(sum, sum), fpu_fixed_log2e);
+    return fpu_fixed_mul(fpu_fixed_log_series(y), fpu_fixed_log2e);
 }
 
 static struct HJFixed fpu_fixed_exp_fraction(struct HJFixed fraction)
@@ -1732,12 +1756,11 @@ static struct HJFixed fpu_fixed_exp_fraction(struct HJFixed fraction)
     return sum;
 }
 
-/* The magnitudes here are in [2^-65, 2^15]. Noninteger logarithms and
-   exponentials are irrational for these dyadic inputs, so their true
-   bits beyond any fixed-point endpoint include a sticky bit. */
-static struct HJFloat fpu_fixed_round(struct HJFixed magnitude, int scale, unsigned sign,
-                                    const struct HJFloatFormat *fmt, unsigned mode,
-                                    unsigned *status, struct HJFloatIntermediate *intermediate)
+/* All of these scaled magnitudes have at least three words below the
+   word containing the leading bit. */
+static struct HJFloat fpu_fixed_round(struct HJFixed magnitude, int sticky, int scale,
+                                     unsigned sign, const struct HJFloatFormat *fmt, unsigned mode,
+                                     unsigned *status, struct HJFloatIntermediate *intermediate)
 {
     unsigned i = FP_FIXED_FRAC;
     unsigned lead;
@@ -1751,8 +1774,62 @@ static struct HJFloat fpu_fixed_round(struct HJFixed magnitude, int scale, unsig
     bits = (__uint128_t)magnitude.word[i] << 96 | (__uint128_t)magnitude.word[i - 1] << 64 |
            (__uint128_t)magnitude.word[i - 2] << 32 | magnitude.word[i - 3];
     bits <<= lead;
-    return fpu_round_finite((uint64_t)(bits >> 64), 1u | (unsigned)((bits >> 61) & 6),
+    if (!sticky)
+    {
+        sticky = ((uint64_t)bits << 2) != 0;
+        for (unsigned j = 0; j < i - 3; j++)
+            sticky |= magnitude.word[j] != 0;
+    }
+    return fpu_round_finite((uint64_t)(bits >> 64), (unsigned)sticky | (unsigned)((bits >> 61) & 6),
                             exponent, sign, fmt, mode, status, intermediate);
+}
+
+static struct HJFixed fpu_fixed_shift(struct HJFixed a, int shift)
+{
+    struct HJFixed result = {{0}};
+    unsigned bits = (unsigned)shift & 31;
+    int words = (shift - (int)bits) / 32;
+
+    for (int i = 0; i < FP_FIXED_WORDS; i++)
+    {
+        int src = i - words;
+
+        if (src >= 0 && src < FP_FIXED_WORDS)
+            result.word[i] = a.word[src] << bits;
+        if (bits && src > 0 && src <= FP_FIXED_WORDS)
+            result.word[i] |= a.word[src - 1] >> (32 - bits);
+    }
+    return result;
+}
+
+static struct HJFloat fpu_fixed_enclosure(struct HJFixed low, struct HJFixed width, int open,
+                                         int scale, unsigned sign, const struct HJFloatFormat *fmt,
+                                         unsigned mode, unsigned *status,
+                                         struct HJFloatIntermediate *intermediate)
+{
+    struct HJFixed high = fpu_fixed_add(low, width);
+    unsigned low_status = 0, high_status = 0;
+    struct HJFloatIntermediate high_intermediate;
+    struct HJFloat a = fpu_fixed_round(low, 1, scale, sign, fmt, mode, &low_status, intermediate);
+    struct HJFloat b;
+
+    /* A set sticky bit rounds from above its argument. For a strict
+       upper bound, approach from inside the last fixed-point cell.
+       The magnitudes are >= 2^-67 before scaling, so every reachable
+       rounding or tininess boundary is on the fixed-point grid. */
+    if (open)
+        high = fpu_fixed_sub(high, (struct HJFixed){{1}});
+    b = fpu_fixed_round(high, 1, scale, sign, fmt, mode, &high_status, &high_intermediate);
+
+    if (a.sig == b.sig && a.se == b.se && low_status == high_status)
+    {
+        *status |= low_status;
+        return a;
+    }
+    /* If the enclosure straddles a rounding boundary its width is
+       still less than one destination step. Round its midpoint. */
+    return fpu_fixed_round(fpu_fixed_add(low, fpu_fixed_shift(width, -1)), !open,
+                           scale, sign, fmt, mode, status, intermediate);
 }
 
 static struct HJFloat fpu_fixed_interval(struct HJFixed low, int scale, unsigned sign,
@@ -1765,22 +1842,8 @@ static struct HJFloat fpu_fixed_interval(struct HJFixed low, int scale, unsigned
        Doubling the series and multiplying by log2(e) costs fewer
        than 800 units in all. For exp, z < 0.7 has error < 2 units,
        each of 56 terms has error < 4 units, and the tail is < 1 unit. */
-    const struct HJFixed error = {{FP_FIXED_ERROR}};
-    unsigned low_status = 0, high_status = 0;
-    struct HJFloatIntermediate high_intermediate;
-    struct HJFloat a = fpu_fixed_round(low, scale, sign, fmt, mode, &low_status, intermediate);
-    struct HJFloat b = fpu_fixed_round(fpu_fixed_add(low, error), scale, sign, fmt, mode,
-                                      &high_status, &high_intermediate);
-
-    if (a.sig == b.sig && a.se == b.se && low_status == high_status)
-    {
-        *status |= low_status;
-        return a;
-    }
-    /* If the enclosure straddles a rounding boundary its width is
-       still less than one destination step. Round its midpoint. */
-    return fpu_fixed_round(fpu_fixed_add(low, (struct HJFixed){{FP_FIXED_ERROR / 2}}),
-                           scale, sign, fmt, mode, status, intermediate);
+    return fpu_fixed_enclosure(low, (struct HJFixed){{FP_FIXED_ERROR}}, 0, scale, sign,
+                               fmt, mode, status, intermediate);
 }
 
 static struct HJFloat fpu_log2(struct HJFloat src, const struct HJFloatFormat *fmt,
@@ -1870,6 +1933,362 @@ static struct HJFloat fpu_twotox(struct HJFloat src, const struct HJFloatFormat 
     }
     return fpu_fixed_interval(fpu_fixed_exp_fraction(fraction), integer, 0,
                               fmt, mode, status, intermediate);
+}
+
+static struct HJFixed fpu_fixed_significand(uint64_t sig)
+{
+    return (struct HJFixed){{
+        [FP_FIXED_FRAC - 2] = (uint32_t)(sig << 1),
+        [FP_FIXED_FRAC - 1] = (uint32_t)(sig >> 31),
+        [FP_FIXED_FRAC] = (uint32_t)(sig >> 63)
+    }};
+}
+
+static int fpu_fixed_cmp(struct HJFixed a, struct HJFixed b)
+{
+    for (unsigned i = FP_FIXED_WORDS; i-- > 0;)
+        if (a.word[i] != b.word[i])
+            return a.word[i] > b.word[i] ? 1 : -1;
+    return 0;
+}
+
+/* For 0 <= numerator < denominator <= 3, successive binary digits
+   give the floor of their quotient in units of 2^-256. */
+static struct HJFixed fpu_fixed_ratio(struct HJFixed numerator, struct HJFixed denominator)
+{
+    struct HJFixed ratio = {{0}};
+
+    for (unsigned i = 32 * FP_FIXED_FRAC; i-- > 0;)
+    {
+        numerator = fpu_fixed_add(numerator, numerator);
+        if (fpu_fixed_cmp(numerator, denominator) >= 0)
+        {
+            numerator = fpu_fixed_sub(numerator, denominator);
+            ratio.word[i / 32] |= UINT32_C(1) << (i % 32);
+        }
+    }
+    return ratio;
+}
+
+static struct HJFloat fpu_fixed_center(struct HJFixed center, unsigned radius, int scale,
+                                      unsigned sign, const struct HJFloatFormat *fmt,
+                                      unsigned mode, unsigned *status,
+                                      struct HJFloatIntermediate *intermediate)
+{
+    struct HJFixed low = fpu_fixed_sub(center, (struct HJFixed){{radius}});
+
+    *status |= FP_INEX2;
+    return fpu_fixed_enclosure(low, (struct HJFixed){{2 * radius}}, 1, scale, sign,
+                               fmt, mode, status, intermediate);
+}
+
+static struct HJFloat fpu_fixed_adjacent(struct HJFixed anchor, int width_exp, int above,
+                                        int scale, unsigned sign, const struct HJFloatFormat *fmt,
+                                        unsigned mode, unsigned *status,
+                                        struct HJFloatIntermediate *intermediate)
+{
+    struct HJFixed width = fpu_fixed_shift(fpu_fixed_one, width_exp);
+    struct HJFixed low = above ? anchor : fpu_fixed_sub(anchor, width);
+
+    *status |= FP_INEX2;
+    return fpu_fixed_enclosure(low, width, 1, scale, sign, fmt, mode, status, intermediate);
+}
+
+static struct HJFloat fpu_small_trans(struct HJFloat src, int exponent, int exponential,
+                                     const struct HJFloatFormat *fmt, unsigned mode,
+                                     unsigned *status, struct HJFloatIntermediate *intermediate)
+{
+    unsigned sign = src.se & 0x8000;
+    int alternating = exponential ? sign != 0 : sign == 0;
+    struct HJFixed m = fpu_fixed_significand(src.sig);
+    struct HJFixed a, term = fpu_fixed_one, sum = term;
+
+    /* With a = |x| < 2^-128, the scaled correction has known sign
+       and magnitude < m*a/(2*(1-a)) < 2^-127. */
+    if (exponent < -128)
+        return fpu_fixed_adjacent(m, -127, !alternating, exponent, sign, fmt, mode,
+                                  status, intermediate);
+
+    /* Factor |x| out of expm1 or log1p and leave its exponent for the
+       final rounding. Here a < 1/4 is represented exactly. In units
+       of 2^-256, the ln series powers lose < 4/3 per term, and the
+       extra division costs < 1. In the exp recurrence the previous
+       error is multiplied by a/(k+1), plus < 1/(k+1) + 1 in new
+       error, giving < 2 per term. The tail after k=128 is < 1 for
+       either series by the geometric bound. Summation is exact.
+       Multiplying by m < 2 and truncating costs < 1024 in total. */
+    a = fpu_fixed_shift(m, exponent);
+    for (unsigned k = 1; k <= 128; k++)
+    {
+        struct HJFixed coeff;
+
+        term = fpu_fixed_mul(term, a);
+        coeff = fpu_fixed_div_small(term, k + 1);
+        if (exponential)
+            term = coeff;
+        if (alternating && (k & 1))
+            sum = fpu_fixed_sub(sum, coeff);
+        else
+            sum = fpu_fixed_add(sum, coeff);
+    }
+    return fpu_fixed_center(fpu_fixed_mul(m, sum), 1024, exponent, sign,
+                            fmt, mode, status, intermediate);
+}
+
+/* 10^n = 5^n * 2^n. Through n=27 the odd factor fits in 64 bits.
+   The next odd factor takes 66 bits, and the bit length only grows. */
+static struct HJFloat fpu_ten_power(unsigned n, uint64_t five)
+{
+    unsigned shift = __builtin_clzll(five);
+
+    return (struct HJFloat){five << shift, (uint16_t)(FP_BIAS + n + 63 - shift)};
+}
+
+static int fpu_ten_exponent(struct HJFloat src, int exponent)
+{
+    uint64_t five = 1;
+
+    for (unsigned n = 1; n <= 27; n++)
+    {
+        five *= 5;
+        struct HJFloat power = fpu_ten_power(n, five);
+        int power_exp = (int)power.se - FP_BIAS;
+
+        if (power_exp > exponent)
+            break;
+        if (power_exp == exponent && power.sig == src.sig)
+            return (int)n;
+    }
+    return 0;
+}
+
+static int fpu_exact_tentox(struct HJFloat *src, int exponent)
+{
+    uint64_t five = 1;
+    unsigned n;
+
+    if ((src->se & 0x8000) || exponent < 0 || exponent > 4 ||
+        (src->sig & (UINT64_MAX >> (exponent + 1))))
+        return 0;
+    n = (unsigned)(src->sig >> (63 - exponent));
+    if (n > 27)
+        return 0;
+    for (unsigned i = 0; i < n; i++)
+        five *= 5;
+    *src = fpu_ten_power(n, five);
+    return 1;
+}
+
+static struct HJFloat fpu_exp_limit(const struct HJFloatFormat *fmt, unsigned mode, int tiny,
+                                   unsigned *status, struct HJFloatIntermediate *intermediate)
+{
+    int exponent = tiny ? fmt->min_exp - (int)fmt->fraction - 2 : fmt->max_exp + 1;
+
+    return fpu_round_finite(FP_INTEGER_BIT, 1, exponent, 0, fmt, mode, status, intermediate);
+}
+
+static struct HJFloat fpu_exp_reduced(struct HJFixed x, unsigned operation, int negative,
+                                     const struct HJFloatFormat *fmt, unsigned mode,
+                                     unsigned *status, struct HJFloatIntermediate *intermediate)
+{
+    struct HJFixed y = fpu_fixed_mul(x, operation == FP_TENTOX ? fpu_fixed_log2ten :
+                                    fpu_fixed_log2e);
+    int minus_one = operation == FP_ETOXM1;
+    int n = (int)y.word[FP_FIXED_FRAC];
+    int scale = negative ? -n - 1 : n;
+    struct HJFixed fraction = y, result;
+
+    /* The floor of |x|*log2(e) here is a strict lower bound on
+       the exact reduced argument, so e^x < 2^-66 in this case. */
+    if (minus_one && negative && n >= 66)
+        return fpu_fixed_adjacent(fpu_fixed_one, -66, 0, 0, 0x8000, fmt, mode,
+                                  status, intermediate);
+    if (!minus_one && negative && n >= -fmt->min_exp + (int)fmt->fraction + 2)
+        return fpu_exp_limit(fmt, mode, 1, status, intermediate);
+    if (!negative && n > fmt->max_exp + minus_one)
+        return fpu_exp_limit(fmt, mode, 0, status, intermediate);
+
+    /* The reduction uses the integer part of the computed y. The
+       identity holds with this n even if the exact y crosses n+1.
+       In units of 2^-256 the error in y is < |x|+1 <= 16385.
+       The derivative of the scaled power of two is < 2 throughout
+       that interval. Multiplying the fraction by ln(2) loses < 2
+       units, then the exp series to degree 56 costs < 225 by the bound
+       above. The subtraction for expm1 adds at most one unit from
+       a binary shift, and for negative x it reduces the prior error
+       by 2^scale. The total is < 65536 units in all cases. */
+    fraction.word[FP_FIXED_FRAC] = 0;
+    if (negative)
+        fraction = fpu_fixed_sub(fpu_fixed_one, fraction);
+    result = fpu_fixed_exp_fraction(fraction);
+    if (minus_one && negative)
+    {
+        result = fpu_fixed_sub(fpu_fixed_one, fpu_fixed_shift(result, scale));
+        scale = 0;
+    }
+    else if (minus_one)
+        result = fpu_fixed_sub(result, fpu_fixed_shift(fpu_fixed_one, -scale));
+    return fpu_fixed_center(result, 65536, scale, minus_one && negative ? 0x8000 : 0,
+                            fmt, mode, status, intermediate);
+}
+
+static struct HJFloat fpu_exponential(struct HJFloat src, unsigned operation,
+                                     const struct HJFloatFormat *fmt, unsigned mode,
+                                     unsigned *status, struct HJFloatIntermediate *intermediate)
+{
+    int negative = src.se >> 15;
+    int minus_one = operation == FP_ETOXM1;
+    int exponent;
+
+    if (fpu_is_nan(src))
+        return fpu_quiet(src, status);
+    if (fpu_special(src))
+    {
+        if (negative)
+            return minus_one ? (struct HJFloat){FP_INTEGER_BIT, 0xBFFF} : (struct HJFloat){0};
+        return (struct HJFloat){0, 0x7FFF};
+    }
+    if (!src.sig)
+        return minus_one ? (struct HJFloat){0, (uint16_t)(src.se & 0x8000)} :
+                           (struct HJFloat){FP_INTEGER_BIT, FP_BIAS};
+
+    exponent = fpu_magnitude_exp(&src);
+    if (minus_one && exponent < -2)
+        return fpu_small_trans(src, exponent, 1, fmt, mode, status, intermediate);
+    /* Both log2(e) and log2(10) exceed 4/3. At |x| >= 2^14 this
+       puts the binary exponent outside the extended range and,
+       for negative x, below -16448 (a quarter of its least quantum).
+       For expm1 the latter gives -1 + e^x. */
+    if (exponent >= 14)
+    {
+        if (minus_one && negative)
+            return fpu_fixed_adjacent(fpu_fixed_one, -66, 0, 0, 0x8000, fmt, mode,
+                                      status, intermediate);
+        return fpu_exp_limit(fmt, mode, negative, status, intermediate);
+    }
+    /* At |x| < 2^-68 the derivative of either exponential is
+       bounded by ln(10)*10^(2^-68) < 4. The difference from one
+       has the sign of x and is less than 2^-66 in magnitude. */
+    if (exponent < -68)
+        return fpu_fixed_adjacent(fpu_fixed_one, -66, !negative, 0, 0, fmt, mode,
+                                  status, intermediate);
+    if (operation == FP_TENTOX && fpu_exact_tentox(&src, exponent))
+        return fpu_round_float(src, fmt, mode, status, intermediate);
+    return fpu_exp_reduced(fpu_fixed_shift(fpu_fixed_significand(src.sig), exponent),
+                           operation, negative, fmt, mode, status, intermediate);
+}
+
+/* Form 1+x at scale 2^k, then normalize. For negative x or k=0 the
+   addition/subtraction is exact, including x next to -1. Otherwise
+   forming 2^-k and a possible right shift each lose < one unit of
+   2^-256 in the normalized significand. */
+static struct HJFixed fpu_fixed_log1p_arg(struct HJFixed m, int *exponent, int negative)
+{
+    int k = *exponent > 0 ? *exponent : 0;
+    struct HJFixed one = fpu_fixed_shift(fpu_fixed_one, -k);
+    struct HJFixed x = fpu_fixed_shift(m, *exponent - k);
+    struct HJFixed sum = negative ? fpu_fixed_sub(one, x) : fpu_fixed_add(one, x);
+    unsigned i = FP_FIXED_FRAC;
+    int adjustment;
+
+    while (!sum.word[i])
+        i--;
+    adjustment = ((int)i - FP_FIXED_FRAC) * 32 + 31 - __builtin_clz(sum.word[i]);
+    *exponent = k + adjustment;
+    return fpu_fixed_shift(sum, -adjustment);
+}
+
+static struct HJFixed fpu_fixed_ln(struct HJFixed m, int exponent)
+{
+    struct HJFixed one = fpu_fixed_one, delta, fraction, integer = {{0}};
+
+    /* In [1/2,2), use |x-1| directly. In particular ln(x) for
+       x just below one never subtracts two approximations to ln(2).
+       Elsewhere use |exponent*ln(2) + ln(m)| with m in [1,2). */
+    if (exponent == -1)
+    {
+        m = fpu_fixed_shift(m, -1);
+        delta = fpu_fixed_sub(one, m);
+    }
+    else
+        delta = fpu_fixed_sub(m, one);
+    fraction = fpu_fixed_log_series(fpu_fixed_ratio(delta, fpu_fixed_add(m, one)));
+    if (exponent == -1 || exponent == 0)
+        return fraction;
+    integer.word[FP_FIXED_FRAC] = (unsigned)(exponent < 0 ? -exponent : exponent);
+    integer = fpu_fixed_mul(integer, fpu_fixed_ln2);
+    return exponent < 0 ? fpu_fixed_sub(integer, fraction) : fpu_fixed_add(integer, fraction);
+}
+
+static struct HJFloat fpu_logarithm(struct HJFloat src, unsigned operation,
+                                   const struct HJFloatFormat *fmt, unsigned mode,
+                                   unsigned *status, struct HJFloatIntermediate *intermediate)
+{
+    int plus_one = operation == FP_LOGNP1;
+    int negative = src.se >> 15;
+    struct HJFixed magnitude;
+    int exponent;
+
+    if (fpu_is_nan(src))
+        return fpu_quiet(src, status);
+    if (fpu_special(src))
+        return negative ? fpu_invalid(status) : (struct HJFloat){0, 0x7FFF};
+    if (!src.sig && plus_one)
+        return (struct HJFloat){0, (uint16_t)(src.se & 0x8000)};
+    if (negative && !plus_one && src.sig)
+        return fpu_invalid(status);
+    exponent = fpu_magnitude_exp(&src);
+    if (plus_one && negative && (exponent > 0 || (exponent == 0 && src.sig > FP_INTEGER_BIT)))
+        return fpu_invalid(status);
+    if (!src.sig || (plus_one && negative && exponent == 0))
+    {
+        *status |= FP_DZ;
+        return (struct HJFloat){0, 0xFFFF};
+    }
+    if (plus_one && exponent < -2)
+        return fpu_small_trans(src, exponent, 0, fmt, mode, status, intermediate);
+    if (!plus_one && exponent == 0 && src.sig == FP_INTEGER_BIT)
+        return (struct HJFloat){0};
+    if (operation == FP_LOG10)
+    {
+        int n = fpu_ten_exponent(src, exponent);
+
+        if (n)
+            return fpu_decode_scalar(FP_LONG, (uint32_t)n, 4);
+    }
+
+    magnitude = fpu_fixed_significand(src.sig);
+    if (plus_one)
+        magnitude = fpu_fixed_log1p_arg(magnitude, &exponent, negative);
+    magnitude = fpu_fixed_ln(magnitude, exponent);
+    if (operation == FP_LOG10)
+        magnitude = fpu_fixed_mul(magnitude, fpu_fixed_log10e);
+    /* In units of 2^-256 the atanh series costs < 512 (the
+       division, odd powers and tail as in fpu_fixed_interval).
+       The log1p input reduction costs < 2 since d ln(m)/dm <= 1
+       for the normalized m. The floor of ln(2) costs < |exponent|,
+       at most 16446, and the add/subtract is exact. Thus ln has
+       error < 17000. For log10 the extra multiplication costs
+       < 17000/2 + 2^14 + 1 since log10(e) < 1/2 and |ln(x)| < 2^14.
+       All three errors are strictly below 32768 units. */
+    return fpu_fixed_center(magnitude, 32768, 0, exponent < 0 ? 0x8000 : 0,
+                            fmt, mode, status, intermediate);
+}
+
+/* Additional possible exceptions beyond SNAN, before reading an EA. */
+static unsigned fpu_trans_exceptions(unsigned operation)
+{
+    switch (operation)
+    {
+    case FP_LOGN: case FP_LOG10:
+        return FP_OPERR | FP_DZ | FP_INEX2;
+    case FP_LOGNP1:
+        return FP_OPERR | FP_DZ | FP_INEX2 | FP_UNFL;
+    case FP_ETOX: case FP_ETOXM1: case FP_TENTOX:
+        return FP_OVFL | FP_UNFL | FP_INEX2;
+    default:
+        return 0;
+    }
 }
 
 static struct HJFloat fpu_round_integer(struct HJFloat value, unsigned mode, unsigned *status)
@@ -2883,7 +3302,7 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
     unsigned extension = step->extension, kind = extension >> 13;
     unsigned mode = (step->opcode >> 3) & 7, reg = step->opcode & 7;
     unsigned format = (extension >> 10) & 7, fp = (extension >> 7) & 7;
-    unsigned operation = extension & 0x7F;
+    unsigned operation = extension & 0x7F, trans = fpu_trans_exceptions(operation);
     int movecr = (extension & 0xFC00u) == 0x5C00u;
     unsigned precision = (fpu->fpcr >> 6) & 3;
     unsigned rounding = (fpu->fpcr >> 4) & 3, status = 0;
@@ -2937,6 +3356,7 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
         case FP_MOVE: case FP_SQRT: case FP_ABS: case FP_NEG:
         case FP_DIV: case FP_ADD: case FP_MUL: case FP_SUB:
         case FP_CMP: case FP_TST: case FP_LOG2: case FP_TWOTOX:
+        case FP_LOGNP1: case FP_ETOXM1: case FP_ETOX: case FP_TENTOX: case FP_LOGN: case FP_LOG10:
         case FP_GETEXP: case FP_GETMAN: case FP_MOD: case FP_REM: case FP_SCALE:
             break;
         case FP_INT: case FP_INTRZ:  /* Experimental FPSP completion. */
@@ -2956,7 +3376,9 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
         {
             if (precision == 3)
                 return M68KENG_ERR_UNSUPPORTED;
-            if (operation != FP_GETEXP && operation != FP_GETMAN)
+            if (trans)
+                possible |= trans;
+            else if (operation != FP_GETEXP && operation != FP_GETMAN)
             {
                 possible |= FP_INEX2;
                 if (operation != FP_LOG2)
@@ -3151,6 +3573,19 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
                 value = fpu_log2(value, &fpu_precision[precision], rounding, &status, &intermediate);
             else if (operation == FP_TWOTOX)
                 value = fpu_twotox(value, &fpu_precision[precision], rounding, &status, &intermediate);
+            else if (trans)
+            {
+                const struct HJFloatFormat *fmt = &fpu_precision[precision];
+
+                /* The 68040 FPSP reference left narrow denormals
+                   unnormalized for these operations. It normalized
+                   them for FSCALE, FMOD and FREM. */
+                if (operation == FP_ETOX || operation == FP_ETOXM1 || operation == FP_TENTOX)
+                    value = fpu_exponential(value, operation, fmt, rounding,
+                                             &status, &intermediate);
+                else
+                    value = fpu_logarithm(value, operation, fmt, rounding, &status, &intermediate);
+            }
             else if (operation == FP_GETEXP || operation == FP_GETMAN)
                 value = fpu_extract(value, operation == FP_GETMAN, &status);
             else if (operation == FP_SCALE)

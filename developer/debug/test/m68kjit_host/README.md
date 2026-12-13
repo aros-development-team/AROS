@@ -109,6 +109,15 @@ run without Moira.
 `rom/m68kemu/ENGINE.md`, section 2, lists where a run on an emulated
 68040 with the FPSP active differs from these expectations.
 
+## Exponentials and logarithms
+
+`make check-fpu-trans` checks `FETOX`, `FETOXM1`, `FTENTOX`, `FLOGN`,
+`FLOG10` and `FLOGNP1` in both host builds and can run without Moira.
+The vectors also cover `FLOG2` and `FTWOTOX`, with cases for special
+values, exact results, FPCR rounding modes, denormals and range
+limits. The C fixture also checks scalar sources, the prefetched
+step, routed operands, exception masks and declines.
+
 ## Enabled exceptions
 
 `make check-fpu-exc` runs in both host builds and can run without Moira.

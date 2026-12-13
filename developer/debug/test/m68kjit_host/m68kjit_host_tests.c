@@ -2774,6 +2774,7 @@ static void t_div_host_read(void)
 #include "regressions/test_fpu_exc.c"
 #include "regressions/test_fpu_delivery.c"
 #include "regressions/test_fpu_misc.c"
+#include "regressions/test_fpu_trans.c"
 
 static void check_fmove(void)
 {
@@ -2858,6 +2859,21 @@ int main(int argc, char **argv)
         group("fpu-misc-exact", t_fpu_misc_exact);
         group("fpu-misc-delivery", t_fpu_misc_delivery);
         printf("m68kjit FPU miscellaneous operations: %u checks, %u failed\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+    if (argc == 3 && strcmp(argv[1], "--fpu-trans") == 0)
+    {
+        fpu_arith_vectors_path = argv[2];
+        group("fpu-trans-vectors", t_fpu_trans_vectors);
+        group("fpu-trans-special", t_fpu_trans_special);
+        group("fpu-trans-rounding", t_fpu_trans_rounding);
+        group("fpu-trans-edges", t_fpu_trans_edges);
+        group("fpu-trans-ea", t_fpu_trans_ea);
+        group("fpu-trans-denormal-ea", t_fpu_trans_denormal_ea);
+        group("fpu-trans-decline", t_fpu_trans_decline);
+        group("fpu-trans-access", t_fpu_trans_access);
+        printf("m68kjit FPU exponentials and logarithms: %u checks, %u failed\n",
+               checks, failures);
         return failures ? 1 : 0;
     }
     if (argc == 2 && strcmp(argv[1], "--fpu-exc") == 0)

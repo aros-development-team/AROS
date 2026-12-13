@@ -331,6 +331,8 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   takes the Line-F entry back.
   The engine also completes its software FPU operations at this
   boundary, including `FSCALE`, `FGETEXP`, `FGETMAN`, `FMOD` and `FREM`.
+  The step also completes `FETOX`, `FETOXM1`, `FTENTOX`, `FLOGN`,
+  `FLOG10` and `FLOGNP1` with the same FPCR controls as `run()`.
   `FGETEXP` and `FGETMAN` return exact extended results without setting
   INEX2.
   `FMOD` and `FREM` update the FPSR quotient byte, clearing it for an
@@ -2137,6 +2139,10 @@ Further limitations visible in the code:
   With UNFL enabled and a tiny `FREM` result, the engine writes the
   default result with 1.2 delivery. The reference left a different,
   normalized value in the destination.
+  Packed decimal operands and the reserved FPCR precision also decline
+  for `FETOX`, `FETOXM1`, `FTENTOX`, `FLOGN`, `FLOG10` and `FLOGNP1`.
+  See `ENGINE.md`, section 2, for rounding limits and differences from
+  the emulated 68040 reference with the FPSP active.
   The host delivers enabled arithmetic FP exceptions (vectors 49 to 54)
   reported with `M68KENG_CAP_FPU_EXC` negotiated. With the FPU profile alone
   they stay Line-F exceptions. Still open there: `tc_TrapCode` is not
