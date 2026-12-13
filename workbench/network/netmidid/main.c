@@ -22,6 +22,9 @@
 #include <dos/dos.h>
 #include <proto/bsdsocket.h>
 
+static const char version_tag[] __attribute__((used)) =
+    "\0$VER: netmidid 42.0 (13.12.2026)";
+
 /* The transports, in the order they are asked. */
 static const struct netmidid_transport *const transports[] = {
     &netmidid_applemidi,
