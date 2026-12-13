@@ -37,9 +37,16 @@ def run(args, output):
                                'm68k_library_record', 'm68k_library_manual', 'M68KEmu_LoadM68KLibrary',
                                'M68KEmu_AddLibrary')
                   if re.search(r'\b' + name + r'\s*\(', source)]
+    runtime = (bridge / 'm68kemu_runtime.c').read_text()
+    # Master has only the Error logger. Use it as-is for the control run.
+    loggers = ('m68k_log',)
+    if 'void m68k_log_info(' in runtime:
+        loggers = ('m68k_log_v', 'm68k_log', 'm68k_log_info')
+    functions.extend(helper.extract_function(runtime, name, 'm68kemu_runtime.c')
+                     for name in loggers)
     thunks = (bridge / 'm68kemu_thunks.c').read_text(encoding='latin1')
     functions.extend(helper.extract_function(thunks, name, 'm68kemu_thunks.c')
-                     for name in ('open_library', 'thunk_exec_OpenLibrary'))
+                     for name in ('open_library', 'thunk_exec_OpenLibrary', 'thunk_dos_ReplyPkt'))
     unload = helper.extract_function(thunks, 'thunk_dos_UnLoadSeg', 'm68kemu_thunks.c')
     functions.append(unload)
     if 'M68KEmu_SegListRelease(' in unload:
@@ -72,8 +79,13 @@ def run(args, output):
     dostrue = re.search(r'^#define\s+DOSTRUE\s+[^\n]+', dos, re.M)
     if not dostrue:
         raise ValueError('Missing production DOS constant: DOSTRUE')
+    log = (args.source_root / 'rom/log/log.h').read_text()
+    log_names = ('LOGM_Flag_TypeMask', 'LOGMS_Flag_Type', 'LOGB_Type_Error',
+                 'LOGF_Type_Error', 'LOGF_Flag_Type_Error', 'LOGB_Type_Information',
+                 'LOGF_Type_Information', 'LOGF_Flag_Type_Information')
+    log_definitions = re.findall(r'^#define\s+(?:' + '|'.join(log_names) + r')\s+[^\n]+', log, re.M)
     (output / 'library_constants.inc').write_text(
-        '\n'.join([dostrue[0], *(definitions[name] for name in sorted(required))]) + '\n')
+        '\n'.join([dostrue[0], *log_definitions, *(definitions[name] for name in sorted(required))]) + '\n')
     source = (bridge / 'm68kemu_intern.h').read_text()
     names = ['m68k_in_mem', 'm68k_read16', 'm68k_read32']
     if re.search(r'^static inline BOOL m68k_write_allowed\s*\(', source, re.M):

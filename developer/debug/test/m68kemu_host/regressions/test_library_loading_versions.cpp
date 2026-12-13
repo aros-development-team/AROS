@@ -5,6 +5,7 @@
     hunk placement are recording fixtures; this is not an AROS image test.
 */
 #include <algorithm>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -21,8 +22,11 @@ using ULONG = uint32_t;
 using LONG = int32_t;
 using BPTR = uintptr_t;
 using IPTR = uintptr_t;
+using SIPTR = intptr_t;
 using APTR = void *;
 using STRPTR = char *;
+using CONST_STRPTR = const char *;
+using RAWARG = const void *;
 using BOOL = int;
 #define TRUE 1
 #define FALSE 0
@@ -53,6 +57,7 @@ struct M68KEmuContext : LibraryRecordFixture
     UBYTE *mem = storage.data();
     ULONG mem_size = 65536, load_lo = 0, load_hi = 0, heap = 0x4000;
     ULONG entry_point = 0, seg_start = 0;
+    ULONG native_seglist_handle = 0;
     ULONG opens = 0, heap_calls = 0, heap_frees = 0, file_pos = 0, calls68k = 0;
     ULONG m68k_sysbase = 0xA400;
     bool trace_calls = false, low_guard = false;
@@ -63,24 +68,63 @@ struct M68KEmuContext : LibraryRecordFixture
 struct Process { APTR pr_WindowPtr = reinterpret_cast<APTR>(0x1234); };
 static Process process;
 static M68KEmuContext *active;
-static void fixture_bug(const char *, ...) {}
+static char debug_line[256];
+static void fixture_bug(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(debug_line, sizeof(debug_line), fmt, ap);
+    va_end(ap);
+}
 #define bug(...) fixture_bug(__VA_ARGS__)
+
+/* The production logger writes through this recording log resource. */
+struct Library {};
+struct Node { char *ln_Name; };
+static Library log_resource;
+static Library *m68k_LogResBase;
+static APTR m68k_loghandle;
+static Node m68k_lognode;
 static unsigned logs;
-static void m68k_log(M68KEmuContext *, const char *, ...) { ++logs; }
+static ULONG last_log_flags;
+static char last_log_message[256];
+static void Forbid() {}
+static void Permit() {}
+static Library *OpenResource(const char *) { return &log_resource; }
+static APTR logInitialise(Node *node) { return node; }
+static void logAddEntryA(ULONG flags, APTR, CONST_STRPTR, CONST_STRPTR, ULONG, CONST_STRPTR message, RAWARG)
+{
+    ++logs;
+    last_log_flags = flags;
+    std::snprintf(last_log_message, sizeof(last_log_message), "%s", message);
+}
+
 struct ThunkCpu { ULONG d[8], a[8]; };
 #define THUNK_D(n) (static_cast<ThunkCpu *>(cpu)->d[n])
 #define THUNK_A(n) (static_cast<ThunkCpu *>(cpu)->a[n])
 #define THUNK_PTR(n) (ctx->mem + THUNK_A(n))
+struct DosPacket;
+static APTR dos_native_object(M68KEmuContext *, ULONG) { return nullptr; }
+static void ReplyPkt(DosPacket *, SIPTR, LONG) { std::abort(); }
 static ULONG M68KEmu_OpenLibrary(M68KEmuContext *, const char *) { return 0; }
 static ULONG m68k_open_class_library(M68KEmuContext *, const char *, ULONG) { return 0; }
 static bool m68k_socket_task_open(M68KEmuContext *) { std::abort(); }
 /* UnLoadSeg() of native dos, and the BPTR translation in front of it */
 static unsigned native_unloads, dropped_handles;
 static BPTR last_unload;
-static ULONG last_drop;
 static BOOL UnLoadSeg(BPTR seg) { ++native_unloads; last_unload = seg; return TRUE; }
-static BPTR m68k_bptr_in(M68KEmuContext *, ULONG v) { return v ? static_cast<BPTR>(0x100000000ull + v) : BNULL; }
-static void m68k_bptr_drop(M68KEmuContext *, ULONG v) { ++dropped_handles; last_drop = v; }
+static BPTR m68k_bptr_in(M68KEmuContext *ctx, ULONG v)
+{
+    return v && v == ctx->native_seglist_handle ? static_cast<BPTR>(0x100000000ull + v) : BNULL;
+}
+static void m68k_bptr_drop(M68KEmuContext *ctx, ULONG v)
+{
+    if (v && v == ctx->native_seglist_handle)
+    {
+        ++dropped_handles;
+        ctx->native_seglist_handle = 0;
+    }
+}
 /* The library init borrows its image segList. This fixture owns no LoadSeg records. */
 static BOOL M68KEmu_SegListRelease(M68KEmuContext *, ULONG) { return FALSE; }
 static void m68k_engine_invalidate(M68KEmuContext *) {}    /* no engine here */
@@ -169,6 +213,9 @@ static ULONG M68KEmu_Call68k(M68KEmuContext *ctx, void *, ULONG entry, const ULO
     return cpu.getD(0);
 }
 
+/* The loader calls the loggers before the runner places their bodies. */
+void m68k_log(M68KEmuContext *ctx, const char *fmt, ...);
+void m68k_log_info(M68KEmuContext *ctx, const char *fmt, ...);
 #include "library_loading.inc"
 
 static ULONG execute_tail(M68KEmuContext &ctx)
@@ -244,11 +291,19 @@ static void run_case(UBYTE resident, int data_version, int init_version,
               "autoinit initFunc gets A0 = image segList BPTR");
         /* the library gives that segList back, from its Expunge or a failed init */
         ThunkCpu regs = {};
-        unsigned unloads = native_unloads, logged = logs;
+        const unsigned unloads = native_unloads, logged = logs;
         regs.d[1] = m68k_read32(&ctx, 0x210C);
+        debug_line[0] = '\0';
+        ctx.trace_calls = true;
         thunk_dos_UnLoadSeg(&ctx, &regs);
+        ctx.trace_calls = false;
         CHECK(native_unloads == unloads && logs == logged + 1,
               "UnLoadSeg of the segList in A0 does not reach native dos, and says so in the log");
+        CHECK((last_log_flags & LOGM_Flag_TypeMask) == LOGF_Flag_Type_Information,
+              "UnLoadSeg of a segList in program memory logs Information");
+        CHECK(std::strcmp(debug_line, "[m68kemu] loader-fixture: "
+              "UnLoadSeg of a segList in the program's memory: left to m68kemu\n") == 0,
+              "UnLoadSeg also writes the message to debug output with call tracing");
     }
     if (!init_fails)
     {
@@ -394,6 +449,15 @@ static void addlibrary_reopen_case(UWORD lib_ver, ULONG requested)
 
 static void run_version_cases()
 {
+    {
+        M68KEmuContext ctx;
+        ThunkCpu regs = {};
+        regs.d[1] = 0x1000;
+        const unsigned logged = logs;
+        thunk_dos_ReplyPkt(&ctx, &regs);
+        CHECK(logs == logged + 1 && (last_log_flags & LOGM_Flag_TypeMask) == LOGF_Flag_Type_Error,
+              "unsupported ReplyPkt for a packet in program memory logs Error");
+    }
     run_case(2, -1, -1, 3);
     run_case(2, -1, -1, 2);
     run_case(1, 5, -1, 4);
@@ -411,27 +475,53 @@ static void run_version_cases()
     {   /* A native segList handle still reaches DOS after the guest release check. */
         M68KEmuContext ctx;
         ThunkCpu regs = {};
-        unsigned unloads = native_unloads, logged = logs;
-        regs.d[1] = M68KEMU_HANDLE_BASE + 8;
+        const unsigned unloads = native_unloads, logged = logs;
+        ctx.native_seglist_handle = M68KEMU_HANDLE_BASE + 8;
+        regs.d[1] = ctx.native_seglist_handle;
         const IPTR result = thunk_dos_UnLoadSeg(&ctx, &regs);
         CHECK(native_unloads == unloads + 1 && last_unload == static_cast<BPTR>(0x100000000ull + M68KEMU_HANDLE_BASE + 8) &&
               logs == logged, "UnLoadSeg of a native handle reaches DOS");
 #ifdef FIXTURE_GUEST_SEGLIST_RELEASE
-        CHECK(result == static_cast<IPTR>(DOSTRUE) && dropped_handles == 1 && last_drop == regs.d[1],
+        CHECK(result == static_cast<IPTR>(DOSTRUE) && dropped_handles == 1 && ctx.native_seglist_handle == 0,
               "successful native UnLoadSeg returns DOSTRUE and retires its handle");
+        CHECK(thunk_dos_UnLoadSeg(&ctx, &regs) == 0 && native_unloads == unloads + 1 && dropped_handles == 1,
+              "UnLoadSeg of a released handle does not reach native dos or retire another handle");
+        CHECK(logs == logged + 1 && (last_log_flags & LOGM_Flag_TypeMask) == LOGF_Flag_Type_Error,
+              "UnLoadSeg of a released handle logs one Error");
+        CHECK(std::strcmp(last_log_message,
+              "loader-fixture: UnLoadSeg of 7f000008: not a segList the program holds") == 0,
+              "UnLoadSeg Error identifies the released handle");
 #else
         (void)result;
 #endif
+        const unsigned null_logged = logs;
         regs.d[1] = 0;
         const IPTR null_result = thunk_dos_UnLoadSeg(&ctx, &regs);
 #ifdef FIXTURE_GUEST_SEGLIST_RELEASE
-        CHECK(null_result == 0 && native_unloads == unloads + 1 && dropped_handles == 1 && logs == logged,
+        CHECK(null_result == 0 && native_unloads == unloads + 1 && dropped_handles == 1 && logs == null_logged,
               "UnLoadSeg(NULL) does not call DOS or retire another handle");
 #else
         (void)null_result;
-        CHECK(native_unloads == unloads + 2 && last_unload == BNULL && logs == logged, "UnLoadSeg(NULL) is passed on as before");
+        CHECK(native_unloads == unloads + 2 && last_unload == BNULL && logs == null_logged,
+              "UnLoadSeg(NULL) is passed on as before");
 #endif
     }
+#ifdef FIXTURE_GUEST_SEGLIST_RELEASE
+    {
+        M68KEmuContext ctx;
+        ThunkCpu regs = {};
+        /* The second BPTR would wrap to byte address 4 in 32 bits. */
+        const ULONG outside[] = {ctx.mem_size >> 2, 0x40000001u};
+        for (const ULONG v : outside)
+        {
+            const unsigned logged = logs;
+            regs.d[1] = v;
+            thunk_dos_UnLoadSeg(&ctx, &regs);
+            CHECK(logs == logged + 1 && (last_log_flags & LOGM_Flag_TypeMask) == LOGF_Flag_Type_Error,
+                  "UnLoadSeg of a BPTR outside program memory logs one Error");
+        }
+    }
+#endif
     manual_case(2, 0x1900, 0x1A00);        /* init makes the library, Open opens it */
     manual_case(5, 0x1900, 0x1A00);        /* a version the library does not have */
     manual_case(2, 0x1900, 0);             /* a failed init */
