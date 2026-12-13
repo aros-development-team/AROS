@@ -108,14 +108,13 @@ static BOOL rp1pwm_clock(APTR OpenFirmwareBase, IPTR bar1, void *node)
         !(off = bar1_off(OpenFirmwareBase, clk)) || off >= RP1_BAR1_SIZE)
         return FALSE;
 
+    /* Always, as ns2cnt() assumes RP1PWM_CLOCK whatever was set before */
     reg = bar1 + off + CLK_PWM0_CTRL + (idx - RP1_CLK_PWM0) * 0x10;
-    if (!(pwm_rd(reg, 0) & CLK_CTRL_ENABLE))
-    {
-        pwm_wr(reg, CLK_DIV_INT, 1);
-        pwm_wr(reg, CLK_DIV_FRAC, 0);
-        pwm_wr(reg, 0, (pwm_rd(reg, 0) & ~CLK_CTRL_AUXSRC_MASK) | CLK_CTRL_AUX_XOSC);
-        pwm_wr(reg, 0, pwm_rd(reg, 0) | CLK_CTRL_ENABLE);
-    }
+    pwm_wr(reg, 0, pwm_rd(reg, 0) & ~CLK_CTRL_ENABLE);
+    pwm_wr(reg, CLK_DIV_INT, 1);
+    pwm_wr(reg, CLK_DIV_FRAC, 0);
+    pwm_wr(reg, 0, (pwm_rd(reg, 0) & ~CLK_CTRL_AUXSRC_MASK) | CLK_CTRL_AUX_XOSC);
+    pwm_wr(reg, 0, pwm_rd(reg, 0) | CLK_CTRL_ENABLE);
     return TRUE;
 }
 
