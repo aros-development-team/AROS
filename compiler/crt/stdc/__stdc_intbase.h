@@ -13,6 +13,7 @@
 #include <libraries/locale.h>
 #include <intuition/intuitionbase.h>
 #include <devices/timer.h>
+#include <exec/semaphores.h>
 #include <dos/bptr.h>
 #include <dos/dos.h>
 
@@ -60,7 +61,12 @@ struct StdCIntBase {
     /* stdlib.h */
     APTR                        mempool;
     unsigned int                srand_seed;
-    unsigned int                arc4_fallbackctr;       // arc4random() fallback when entropy.resource is absent
+    unsigned int                arc4_state[4];          // arc4random() fallback when entropy.resource is absent
+    int                         arc4_started;
+    unsigned int                arc4_calls;
+#if defined(__AROSPLATFORM_SMP__)
+    struct SignalSemaphore      arc4_lock;
+#endif
 
     /* time.h and it's functions */
     struct timerequest          timereq;
