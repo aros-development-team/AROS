@@ -31,8 +31,7 @@ static UBYTE  SPrintfBuf[256], *savea3;
 const UBYTE chEOL[] = {'\n', '\r', '\r', '\n'};
 const UBYTE szEOL[] = {1, 1, 2};
 
-/** Collect RawDoFmt output through the platform-specific PutChProc ABI.
- * Writes to the shared bounded SPrintfBuf buffer; excess bytes are dropped. **/
+/** SPrintf like routine **/
 
 
 #ifdef __AROS__
@@ -65,9 +64,7 @@ void __asm PutChProc(register __d0 UBYTE data, register __a3 STRPTR out)
 #endif
 }
 
-/** Format into the shared static SPrintfBuf with RawDoFmt.
- * The returned pointer is overwritten by the next call; the buffer is
- * limited to 256 bytes including its terminator. **/
+/** This is a very simplified routine, but takes only a few hundred bytes **/
 STRPTR my_SPrintf(STRPTR fmt, RAWARG data)
 {
 	savea3 = SPrintfBuf;

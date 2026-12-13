@@ -226,9 +226,6 @@ void InitLocale(void)
 
 			for(nm = newmenu, n = MSG_PROJECTTITLE; nm->nm_Type != NM_END; nm++)
 			{
-				/* This new item has no ID in the existing catalog. */
-				/* Keep its English label; do not consume ERR_BADOS. */
-				if((IPTR)nm->nm_UserData == 507) continue;
 				if (nm->nm_Label != NM_BARLABEL)
 				{
 					str = (STRPTR) GetCatalogStr( catalog, n++, nm->nm_Label );

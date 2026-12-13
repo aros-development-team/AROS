@@ -1,7 +1,7 @@
 /**************************************************************
 **** Project.c: handle project related information.        ****
 **** Free software under GNU license, started on 16/2/2000 ****
-**** (C) T.Pierron, C.Guillaume.                             ****
+**** © T.Pierron, C.Guillaume.                             ****
 **************************************************************/
 
 #include <dos/dos.h>
@@ -466,8 +466,6 @@ void set_modif_mark(Project p)
 		UpdateTitle(Wnd, p);
 	}
 }
-/*** Commit pending undo work and clear the project modification flags.
- * When update is nonzero, refresh the project tab and window title. ***/
 void unset_modif_mark(Project p, char update)
 {
 	commit_work( p );
