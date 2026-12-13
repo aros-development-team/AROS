@@ -118,6 +118,16 @@ values, exact results, FPCR rounding modes, denormals and range
 limits. The C fixture also checks scalar sources, the prefetched
 step, routed operands, exception masks and declines.
 
+## Trigonometric, inverse and hyperbolic functions
+
+`make check-fpu-trig` checks the trigonometric, inverse and hyperbolic
+instructions in both host builds and can run without Moira. It reads
+arithmetic-format vectors with the cosine sign/exponent and significand
+appended for `FSINCOS`. The C fixture checks special values, FPCR
+rounding modes, range limits, register aliasing, scalar and routed
+operands, the prefetched step, held exceptions, exception masks and
+declines.
+
 ## Enabled exceptions
 
 `make check-fpu-exc` runs in both host builds and can run without Moira.

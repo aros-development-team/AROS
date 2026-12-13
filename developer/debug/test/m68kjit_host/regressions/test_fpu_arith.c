@@ -31,8 +31,8 @@ static void check_fpu_arith_vectors(unsigned count, ULONG accrued)
     for (;;)
     {
         char name[64];
-        unsigned fpcr, ext, dst_se, src_se, result_se, fpsr;
-        uint64_t dst, src, result;
+        unsigned fpcr, ext, dst_se, src_se, result_se, fpsr, cos_se = 0;
+        uint64_t dst, src, result, cos_sig = 0;
         struct M68KEngFPUState want = fpu_reset;
         struct M68KEngExit x;
         unsigned before = failures;
@@ -42,6 +42,14 @@ static void check_fpu_arith_vectors(unsigned count, ULONG accrued)
                         &src_se, &src, &result_se, &result, &fpsr);
         if (fields != 10)
             break;
+        if ((ext & 0x78) == 0x30)
+        {
+            char tail[64];
+
+            if (!fgets(tail, sizeof(tail), input) ||
+                sscanf(tail, "%x %" SCNx64, &cos_se, &cos_sig) != 2)
+                break;
+        }
         rows++;
         want.fpcr = fpcr;
         want.fpsr = 0x0F35FF00 | accrued;
@@ -56,6 +64,11 @@ static void check_fpu_arith_vectors(unsigned count, ULONG accrued)
         x = one(&m, (const UWORD[]){0xF200, (UWORD)ext}, 2, 1);
         CHECK(x.reason == M68KENG_STOP_BUDGET && x.retired == 1 && x.pc == L_ENTRY + 4);
         CHECK(reg(m.c, M68KENG_REG_SR) == 0x271F && m.h.nlog == 0);
+        if ((ext & 0x78) == 0x30)
+        {
+            want.fp_sign_exp[ext & 7] = (UWORD)cos_se;
+            want.fp_significand[ext & 7] = cos_sig;
+        }
         want.fp_sign_exp[1] = (UWORD)result_se;
         want.fp_significand[1] = result;
         want.fpsr = fpsr;
