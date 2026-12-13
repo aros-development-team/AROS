@@ -174,18 +174,18 @@ static LONG MountWithoutJournal(struct FSData *volume, BOOL known_owner, UBYTE *
 static LONG OpenOwner(struct FSData *volume, UQUAD partition_sectors, UBYTE *owner)
 {
     static const struct {
-        ULONG units;
+        ULONG units, tail;
         const char *magic;
     } layouts[] = {
-        { NTFS_JOURNAL_UNITS, NTFS_JOURNAL_OWNER },
-        { NTFS_JOURNAL_V4_UNITS, NTFS_JOURNAL_V4_OWNER },
-        { NTFS_JOURNAL_V3_UNITS, NTFS_JOURNAL_V3_OWNER }
+        { NTFS_JOURNAL_UNITS, NTFS_JOURNAL_TAIL_UNITS, NTFS_JOURNAL_OWNER },
+        { NTFS_JOURNAL_V4_UNITS, NTFS_JOURNAL_V4_UNITS, NTFS_JOURNAL_V4_OWNER },
+        { NTFS_JOURNAL_V3_UNITS, NTFS_JOURNAL_V3_UNITS, NTFS_JOURNAL_V3_OWNER }
     };
     ULONG i;
 
     for (i = 0; i < sizeof(layouts) / sizeof(layouts[0]); ++i) {
         ULONG units = layouts[i].units;
-        UQUAD sectors = units * NTFS_JOURNAL_SECTORS;
+        UQUAD sectors = layouts[i].tail * NTFS_JOURNAL_SECTORS;
         const char *magic = layouts[i].magic;
 
         if (partition_sectors > sectors && partition_sectors - sectors > volume->total_sectors) {

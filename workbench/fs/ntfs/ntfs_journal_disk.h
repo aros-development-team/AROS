@@ -12,6 +12,10 @@
 #define NTFS_JOURNAL_V4_UNITS 11u
 #define NTFS_JOURNAL_SLOTS 16u
 #define NTFS_JOURNAL_UNITS (3u + 2u * NTFS_JOURNAL_SLOTS)
+/* Windows copies the boot sector to the last sector of a partition that is
+ * longer than the volume, as ntfsfix also expects. The journal ends one
+ * unit early so the format can leave that copy where Windows puts it. */
+#define NTFS_JOURNAL_TAIL_UNITS (NTFS_JOURNAL_UNITS + 1u)
 #define NTFS_JOURNAL_SECTORS 8
 #define NTFS_JOURNAL_V3_OWNER "AROSNTF3"
 #define NTFS_JOURNAL_V4_OWNER "AROSNTF4"

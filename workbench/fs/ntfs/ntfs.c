@@ -355,8 +355,11 @@ LONG OverwriteMFTData(struct NTFSMFTEntry *mft, UQUAD pos, UBYTE *src, ULONG byt
     size = AROS_LE2QUAD(data->data.non_resident.data_size);
     initialized = AROS_LE2QUAD(data->data.non_resident.valid_size);
     allocated = AROS_LE2QUAD(data->data.non_resident.allocated_size);
-    if (initialized > size || size > allocated || pos > initialized || bytes > initialized - pos)
+    if (initialized > size || size > allocated || pos > size || bytes > size - pos)
         return ERROR_SEEK_ERROR;
+    /* Bytes above the valid length need a log record to become valid. */
+    if (pos > initialized || bytes > initialized - pos)
+        return ERROR_NOT_IMPLEMENTED;
 
     run.mappingpair = (UBYTE *)data + AROS_LE2WORD(data->data.non_resident.mapping_pairs_offset);
     run.mappingend = (UBYTE *)data + AROS_LE2LONG(data->length);
@@ -697,7 +700,7 @@ BOOL JournalMFTPage(const struct FSData *volume, UQUAD sector, UQUAD *number)
 
         if (sector >= first && sector - first < span) {
             logical += sector - first;
-            if (logical < volume->journal_home[JOURNAL_MFT] - volume->mft_start)
+            if (logical < (UQUAD)MFT_FIRST_USER_RECORD * volume->mft_size)
                 return FALSE;
             if (number)
                 *number = logical / volume->mft_size;
@@ -1229,7 +1232,8 @@ static void RefreshTimestampLocks(struct NTFSMFTEntry *mft, const UBYTE *record,
             struct NTFSMFTEntry *entry = peer->entry ? peer->entry->entry : NULL;
             if (entry && entry->buf && entry->mftrec_no == mft->mftrec_no &&
                 entry->indexed_sequence == mft->indexed_sequence) {
-                memcpy(entry->buf, record, bytes);
+                if (entry->buf != record)
+                    memcpy(entry->buf, record, bytes);
                 if (size_changed) {
                     entry->size = mft->size;
                     global_lock->size = mft->size;
@@ -1241,6 +1245,15 @@ static void RefreshTimestampLocks(struct NTFSMFTEntry *mft, const UBYTE *record,
     }
 }
 
+/* Every handle on a file keeps its own copy of the FILE record. Give the
+ * others the record and size that a write through one handle produced.
+ */
+void RefreshFileLocks(struct NTFSMFTEntry *mft)
+{
+    if (mft && mft->buf)
+        RefreshTimestampLocks(mft, mft->buf, mft->data->mft_size << SECTORSIZE_SHIFT, TRUE);
+}
+
 struct WriteIndex {
     struct JournalImages *image;
     UBYTE *record;
@@ -1248,9 +1261,30 @@ struct WriteIndex {
     UQUAD reference;
     ULONG offset;
     ULONG bytes;
+    ULONG tail;
     BOOL resize;
     BOOL compressed;
 };
+
+/* Check that only attributes sorting after $BITMAP follow a directory index. */
+static LONG IndexTrailerBytes(const UBYTE *from, const UBYTE *end, ULONG *bytes)
+{
+    const UBYTE *at;
+
+    for (at = from; at < end; at += NTFSGet32(at + 4)) {
+        ULONG length;
+
+        if (end - at < 24)
+            return ERROR_OBJECT_WRONG_TYPE;
+        length = NTFSGet32(at + 4);
+        if (length < 24 || (length & 7) || length > (ULONG)(end - at))
+            return ERROR_OBJECT_WRONG_TYPE;
+        if (NTFSGet32(at) <= AT_BITMAP || NTFSGet32(at) == 0xffffffffUL)
+            return ERROR_NOT_IMPLEMENTED;
+    }
+    *bytes = end - from;
+    return 0;
+}
 
 static LONG ReadResidentWriteIndex(struct FSData *volume, UQUAD directory, UBYTE *scratch,
                                    struct WriteIndex *index, struct JournalImages *image, BOOL resize)
@@ -1264,6 +1298,7 @@ static LONG ReadResidentWriteIndex(struct FSData *volume, UQUAD directory, UBYTE
     index->record = scratch;
     index->image = image;
     index->bytes = volume->mft_size << SECTORSIZE_SHIFT;
+    index->tail = 0;
     index->resize = resize;
     if (volume->journal_units != NTFS_JOURNAL_UNITS ||
         directory >= volume->journal_mft_records)
@@ -1307,9 +1342,26 @@ static LONG ReadResidentWriteIndex(struct FSData *volume, UQUAD directory, UBYTE
         NTFSGet32(value + 8) != NTFS_JOURNAL_BYTES || value[12] != 1 ||
         !ValidIndexNode(value + 16, length - 16, 16))
         return ERROR_NOT_IMPLEMENTED;
-    if (resize && (value[28] || (UBYTE *)attribute + AROS_LE2LONG(attribute->length) + 8 != scratch + used ||
-                   NTFSGet32(scratch + used - 8) != 0xffffffffUL))
-        return ERROR_NOT_IMPLEMENTED;
+    if (resize) {
+        UBYTE *after = (UBYTE *)attribute + AROS_LE2LONG(attribute->length), *end = scratch + used - 8;
+        UBYTE *stash;
+        ULONG tail;
+        LONG err;
+
+        if (value[28] || after > end || NTFSGet32(end) != 0xffffffffUL)
+            return ERROR_NOT_IMPLEMENTED;
+        err = IndexTrailerBytes(after, end, &tail);
+        if (err)
+            return err;
+        /* Park the attributes that follow at the end of the buffer while the
+         * index grows or shrinks; StoreWriteIndex puts them back after it. */
+        stash = scratch + index->bytes - tail;
+        memmove(stash, after, tail);
+        memset(after, 0, stash - after);
+        NTFSPut32(after, 0xffffffffUL);
+        NTFSPut32(scratch + 24, after + 8 - scratch);
+        index->tail = tail;
+    }
     index->reference = ((UQUAD)NTFSGet16(scratch + 16) << 48) | directory;
     index->header = value + 16;
     index->compressed = !!(AROS_LE2WORD(attribute->attrflags) & FLAG_COMPRESSED);
@@ -1465,7 +1517,7 @@ static ULONG WriteIndexCapacity(const struct WriteIndex *index)
 {
     if (index->image->kind == JOURNAL_ROOT_INDEX || index->image->kind == JOURNAL_INDEX_BLOCK)
         return NTFSGet32(index->header + 8);
-    return ((index->record + index->bytes - 8) - index->header) & ~7u;
+    return ((index->record + index->bytes - index->tail - 8) - index->header) & ~7u;
 }
 
 /* Merge two records on the same home page into one journal image. */
@@ -1492,6 +1544,15 @@ static LONG StoreWriteIndex(struct WriteIndex *index, struct JournalImages *imag
             NTFSPut32(attribute + 16, 16 + used);
             NTFSPut32(index->record + 24, next_end);
             memset(end, 0, previous_end > next_end ? previous_end - (end - index->record) : 8);
+            if (index->tail) {
+                UBYTE *stash = index->record + index->bytes - index->tail;
+
+                memmove(end, stash, index->tail);
+                end += index->tail;
+                memset(end, 0, index->record + index->bytes - end);
+                NTFSPut32(index->record + 24, end + 8 - index->record);
+                index->tail = 0;
+            }
             NTFSPut32(end, 0xffffffffUL);
         }
         for (earlier = 0; earlier < slot; ++earlier)
@@ -1695,11 +1756,12 @@ static BOOL LoadDataRuns(struct FSData *volume, const struct MFTAttr *attr, stru
     UQUAD valid = AROS_LE2QUAD(attr->data.non_resident.valid_size), allocated = 0;
     BOOL sparse = SparseData(attr), previous_hole = FALSE;
 
-    if (!clusters || attr->data.non_resident.lowest_vcn ||
+    /* Windows leaves valid_size below the size of preallocated streams. */
+    if (!clusters || attr->data.non_resident.lowest_vcn || valid > size ||
         AROS_LE2QUAD(attr->data.non_resident.highest_vcn) != clusters - 1 ||
-        ((sparse || compressed) ? (valid > size || AROS_LE2WORD(attr->data.non_resident.mapping_pairs_offset) < 72 ||
+        ((sparse || compressed) && (AROS_LE2WORD(attr->data.non_resident.mapping_pairs_offset) < 72 ||
             (attr->data.non_resident.compression_unit != 4 &&
-             (compressed || attr->data.non_resident.compression_unit != 0))) : valid != size) ||
+             (compressed || attr->data.non_resident.compression_unit != 0)))) ||
         AROS_LE2QUAD(attr->data.non_resident.allocated_size) != clusters * NTFS_JOURNAL_BYTES)
         return FALSE;
     run.mappingpair = (UBYTE *)attr + AROS_LE2WORD(attr->data.non_resident.mapping_pairs_offset);
@@ -2192,7 +2254,9 @@ static LONG WriteFileClusters(struct FSData *volume, const struct DataPlan *plan
             UQUAD original = DataCluster(plan->old, plan->old_count, at);
             ULONG keep = 0;
 
-            if (lcn == original &&
+            /* A kept cluster wholly above the old valid length holds no
+             * data and is written in place, like an extended tail. */
+            if (lcn == original && start < old_size &&
                 (!extend_tail || at != old_size / NTFS_JOURNAL_BYTES))
                 continue;
             if (start < old_size) {
@@ -2230,14 +2294,15 @@ static LONG WriteFileClusters(struct FSData *volume, const struct DataPlan *plan
 static LONG UpdateDataAllocation(struct FSData *volume, const struct MFTAttr *data,
                                  UBYTE *attr, ULONG available, UQUAD old_size, UQUAD size,
                                  BOOL resident, BOOL sparse, const UBYTE *source, UQUAD offset, ULONG count,
-                                 struct VolumeBitmap *bitmap, ULONG *new_length, UQUAD *allocated)
+                                 struct VolumeBitmap *bitmap, ULONG *new_length, UQUAD *allocated,
+                                 UQUAD *valid)
 {
     struct DataPlan plan = {0};
     UBYTE *page = NULL;
     UQUAD clusters = resident ? 0 : ClustersForData(size);
     BOOL was_resident = data->residentflag == ATTR_RESIDENT_FORM;
     BOOL was_sparse = SparseData(data);
-    UQUAD old_valid = was_sparse ? AROS_LE2QUAD(data->data.non_resident.valid_size) : old_size;
+    UQUAD old_valid = was_resident ? old_size : AROS_LE2QUAD(data->data.non_resident.valid_size);
     UQUAD first = source && offset < old_valid ? offset : old_valid;
     UQUAD last = source ? offset + count : old_valid;
     UQUAD write_first = source ? offset / NTFS_JOURNAL_BYTES : 0;
@@ -2255,6 +2320,11 @@ static LONG UpdateDataAllocation(struct FSData *volume, const struct MFTAttr *da
         first = last = 0;
     else if (last < size && size > old_size)
         last = size;
+    /* Bytes from the old valid length up to the end of the write read as
+     * zero. Writing them, as Windows does, makes them valid. */
+    *valid = last > old_valid ? last : old_valid;
+    if (*valid > size)
+        *valid = size;
     if (!AllocateDataRuns(&plan, was_resident ? 0 : MappingBytes(data), resident ? 0 : available - header,
                           sparse || was_sparse))
         return ERROR_NO_FREE_STORE;
@@ -2271,11 +2341,14 @@ static LONG UpdateDataAllocation(struct FSData *volume, const struct MFTAttr *da
         goto done;
     }
     /* The tail can stay at its current location when its committed prefix
-     * stays byte-for-byte identical. Flush the new bytes before publishing EOF.
+     * stays byte-for-byte identical. Clusters above the old valid length
+     * hold no committed data and stay too. Flush the new bytes before
+     * publishing EOF.
      */
     err = PlanFileClusters(bitmap, &plan, clusters,
                            extend_tail ? ClustersForData(first) : first / NTFS_JOURNAL_BYTES,
-                           ClustersForData(last), sparse, was_resident && old_valid, write_first, write_last);
+                           ClustersForData(last < old_valid ? last : old_valid), sparse,
+                           was_resident && old_valid, write_first, write_last);
     if (err)
         goto done;
 
@@ -2738,7 +2811,7 @@ LONG UpdateJournalFile(struct ExtFileLock *lock, const UBYTE *source, ULONG coun
     struct VolumeBitmap bitmap = { .volume = volume, .images = images };
     struct DateStamp date;
     struct WriteIndex directory, alias_index = {0};
-    UQUAD when, sector, home, reference, old_size, allocated, old_sectors, new_sectors;
+    UQUAD when, sector, home, reference, old_size, allocated, old_sectors, new_sectors, valid = 0;
     ULONG bytes, used, attr_at, available, new_length, tail, protection_offset = 0;
     ULONG metadata_offset = 0, metadata_bytes = 0, attributes, set_flags, clear_flags;
     ULONG mask = 1u << JOURNAL_MFT;
@@ -2889,7 +2962,7 @@ LONG UpdateJournalFile(struct ExtFileLock *lock, const UBYTE *source, ULONG coun
         else
             err = UpdateDataAllocation(volume, data, attr, available, old_size, size,
                                        resident, sparse, source, lock->pos, count, &bitmap,
-                                       &new_length, &allocated);
+                                       &new_length, &allocated, &valid);
         if (err)
             goto done;
         err = ERROR_UNKNOWN;
@@ -2908,18 +2981,19 @@ LONG UpdateJournalFile(struct ExtFileLock *lock, const UBYTE *source, ULONG coun
         NTFSPut16(attr + 32, sparse || compressed ? 72 : 64);
         NTFSPut64(attr + 40, clusters * NTFS_JOURNAL_BYTES);
         NTFSPut64(attr + 48, size);
+        if (compressed) {
+            valid = was_resident ? old_size : AROS_LE2QUAD(data->data.non_resident.valid_size);
+            if (source && lock->pos + count > valid)
+                valid = lock->pos + count;
+            if (valid > size)
+                valid = size;
+        }
+        NTFSPut64(attr + 56, valid);
         if (sparse || compressed) {
-            UQUAD initialized = was_resident ? old_size : AROS_LE2QUAD(data->data.non_resident.valid_size);
-
-            if (source && lock->pos + count > initialized)
-                initialized = lock->pos + count;
-            NTFSPut64(attr + 56, initialized < size ? initialized : size);
             NTFSPut64(attr + 64, allocated);
             NTFSPut16(attr + 12, compressed ? FLAG_COMPRESSED : FLAG_SPARSE);
             if (compressed)
                 attr[34] = 4;
-        } else {
-            NTFSPut64(attr + 56, size);
         }
     }
     if (tail) {
@@ -3245,7 +3319,9 @@ struct DirectoryGrowth {
     UBYTE *page;
     UBYTE *encoded;
     UBYTE *visited;
+    UBYTE *trailer;
     UQUAD cursor;
+    ULONG trailer_bytes;
     ULONG records;
     ULONG capacity;
     ULONG key_count;
@@ -3263,6 +3339,7 @@ static void ReleaseDirectoryGrowth(struct DirectoryGrowth *growth)
         return;
     FreeVec(growth->runs.old);
     FreeVec(growth->visited);
+    FreeVec(growth->trailer);
     FreeVec(growth->page);
     FreeVec(growth->entries);
     FreeVec(growth->keys);
@@ -3364,6 +3441,22 @@ static LONG CollectIndexKeys(struct DirectoryGrowth *growth, const UBYTE *header
     return ERROR_OBJECT_WRONG_TYPE;
 }
 
+/* Windows adds attributes such as $LOGGED_UTILITY_STREAM after a directory's
+ * index. Keep a copy so the regrown index can be written in front of them.
+ */
+static LONG SaveIndexTrailer(struct DirectoryGrowth *growth, const UBYTE *from, const UBYTE *end)
+{
+    LONG err = IndexTrailerBytes(from, end, &growth->trailer_bytes);
+
+    if (err || !growth->trailer_bytes)
+        return err;
+    growth->trailer = AllocVec(growth->trailer_bytes, MEMF_ANY);
+    if (!growth->trailer)
+        return ERROR_NO_FREE_STORE;
+    memcpy(growth->trailer, from, growth->trailer_bytes);
+    return 0;
+}
+
 static LONG PrepareDirectoryGrowth(struct FSData *volume, ULONG directory, ULONG extra,
                                    UBYTE *scratch, struct JournalImages *image,
                                    struct DirectoryGrowth **result)
@@ -3393,24 +3486,32 @@ static LONG PrepareDirectoryGrowth(struct FSData *volume, ULONG directory, ULONG
     allocation = JournalAttribute(&record, AT_INDEX_ALLOCATION, "$I30");
     bitmap = JournalAttribute(&record, AT_BITMAP, "$I30");
     growth->new_allocation = !growth->root.header[12] && !allocation && !bitmap;
+    if (used < 8 || used > growth->root.bytes || NTFSGet32(scratch + used - 8) != 0xffffffffUL)
+        return ERROR_OBJECT_WRONG_TYPE;
     if (growth->new_allocation) {
-        if (root + root_bytes + 8 != scratch + used || NTFSGet16(scratch + 40) > 0xfffd)
+        if (NTFSGet16(scratch + 40) > 0xfffd)
             return ERROR_NOT_IMPLEMENTED;
+        err = SaveIndexTrailer(growth, root + root_bytes, scratch + used - 8);
         growth->allocation_instance = NTFSGet16(scratch + 40);
         growth->bitmap_instance = growth->allocation_instance + 1;
     } else {
         if (!allocation || !bitmap || allocation->residentflag != ATTR_NONRESIDENT_FORM ||
             bitmap->residentflag != ATTR_RESIDENT_FORM ||
             (const UBYTE *)allocation != root + root_bytes ||
-            (const UBYTE *)bitmap != (const UBYTE *)allocation + AROS_LE2LONG(allocation->length) ||
-            (const UBYTE *)bitmap + AROS_LE2LONG(bitmap->length) + 8 != scratch + used)
+            (const UBYTE *)bitmap != (const UBYTE *)allocation + AROS_LE2LONG(allocation->length))
             return ERROR_NOT_IMPLEMENTED;
+        err = SaveIndexTrailer(growth, (const UBYTE *)bitmap + AROS_LE2LONG(bitmap->length),
+                               scratch + used - 8);
     }
+    if (err)
+        return err;
     if (!AllocateDataRuns(&growth->runs, growth->new_allocation ? 0 : MappingBytes(allocation),
                           (volume->mft_size << SECTORSIZE_SHIFT) - 72, FALSE))
         return ERROR_NO_FREE_STORE;
     if (!growth->new_allocation) {
-        if (!LoadDataRuns(volume, allocation, &growth->runs, directory == MFT_REC_ROOT))
+        if (AROS_LE2QUAD(allocation->data.non_resident.valid_size) !=
+                AROS_LE2QUAD(allocation->data.non_resident.data_size) ||
+            !LoadDataRuns(volume, allocation, &growth->runs, directory == MFT_REC_ROOT))
             return ERROR_NOT_IMPLEMENTED;
         bitmap_bytes = AROS_LE2LONG(bitmap->data.resident.value_length);
         if (bitmap_bytes < (growth->runs.old_clusters + 7) / 8)
@@ -3421,8 +3522,6 @@ static LONG PrepareDirectoryGrowth(struct FSData *volume, ULONG directory, ULONG
         growth->allocation_instance = AROS_LE2WORD(allocation->instance);
         growth->bitmap_instance = AROS_LE2WORD(bitmap->instance);
     }
-    if (NTFSGet32(scratch + used - 8) != 0xffffffffUL)
-        return ERROR_OBJECT_WRONG_TYPE;
     growth->records = volume->journal_mft_records;
     capacity = (growth->runs.old_clusters + 1) * NTFS_JOURNAL_BYTES + extra + 32;
     if (capacity > UINT32_MAX)
@@ -3545,14 +3644,98 @@ static LONG WriteIndexNode(struct DirectoryGrowth *growth, struct VolumeBitmap *
     return 0;
 }
 
+static void ResetIndexKeys(struct DirectoryGrowth *growth)
+{
+    ULONG i;
+
+    for (i = 0; i < growth->key_count; ++i)
+        growth->keys[i] = (struct PackedIndexKey){ .location = i };
+}
+
+/* Count the nodes PackIndexTree writes, packing the same way. */
+static ULONG CountIndexNodes(struct DirectoryGrowth *growth)
+{
+    ULONG count = growth->key_count, nodes = 0;
+    BOOL branch = FALSE;
+
+    ResetIndexKeys(growth);
+    for (;;) {
+        ULONG first = 0, above = 0, child_bytes = branch ? 8 : 0;
+
+        while (first < count) {
+            ULONG end = first, occupied = 24 + 40 + 16 + child_bytes;
+
+            while (end < count) {
+                ULONG bytes = NTFSGet16(growth->entries + growth->locations[growth->keys[end].location].offset + 8) + child_bytes;
+
+                if (bytes > NTFS_JOURNAL_BYTES - occupied)
+                    break;
+                occupied += bytes;
+                ++end;
+            }
+            if (end + 1 == count)
+                --end;
+            if (end == first)
+                return 0;
+            ++nodes;
+            if (end == count)
+                break;
+            growth->keys[above++].location = growth->keys[end].location;
+            first = end + 1;
+        }
+        if (!above)
+            return nodes;
+        count = above;
+        branch = TRUE;
+    }
+}
+
+/* A repacked tree cannot reuse its old clusters in the same transaction.
+ * First fit around them splits the allocation a little more on every
+ * edit, and the longer run list leaves the directory's MFT record no
+ * room for a longer name. Start the tree in a free extent that holds it.
+ */
+static LONG PlaceIndexTree(struct DirectoryGrowth *growth, struct VolumeBitmap *bitmap)
+{
+    struct FSData *volume = growth->volume;
+    UQUAD limit = volume->total_sectors / NTFS_JOURNAL_SECTORS, lcn, start = 0;
+    ULONG nodes = CountIndexNodes(growth), run = 0;
+
+    ResetIndexKeys(growth);
+    if (nodes < 2)
+        return 0;
+    for (lcn = growth->cursor; lcn < limit; ++lcn) {
+        BOOL used = TRUE;
+
+        if (JournalDataCluster(volume, lcn)) {
+            LONG err = VolumeClusterUsed(bitmap, lcn, &used);
+
+            if (err)
+                return err;
+        }
+        if (used) {
+            run = 0;
+            continue;
+        }
+        if (!run++)
+            start = lcn;
+        if (run == nodes) {
+            growth->cursor = start;
+            break;
+        }
+    }
+    return 0;
+}
+
 /* Each pair of nodes promotes its separator to the next level. Move only
  * PackedIndexKey entries so IndexLocation pointers still identify the same names.
  * The root record keeps one terminal pointer to the final external node.
  */
 static LONG PackIndexTree(struct DirectoryGrowth *growth, struct VolumeBitmap *bitmap)
 {
-    ULONG i, count = growth->key_count, root_child = 0;
+    ULONG count = growth->key_count, root_child = 0;
     BOOL branch = FALSE;
+    LONG err;
 
     if (!count)
         return 0;
@@ -3561,9 +3744,9 @@ static LONG PackIndexTree(struct DirectoryGrowth *growth, struct VolumeBitmap *b
     if (!growth->keys || !growth->page)
         return ERROR_NO_FREE_STORE;
     growth->encoded = growth->page + NTFS_JOURNAL_BYTES;
-    for (i = 0; i < count; ++i) {
-        growth->keys[i] = (struct PackedIndexKey){ .location = i };
-    }
+    err = PlaceIndexTree(growth, bitmap);
+    if (err)
+        return err;
 
     for (;;) {
         ULONG first = 0, above = 0, child_bytes = branch ? 8 : 0;
@@ -3572,7 +3755,6 @@ static LONG PackIndexTree(struct DirectoryGrowth *growth, struct VolumeBitmap *b
             ULONG end = first, occupied = 24 + 40 + 16 + child_bytes;
             ULONG node = growth->block_count;
             ULONG stop_child;
-            LONG err;
 
             while (end < count) {
                 ULONG bytes = NTFSGet16(growth->entries + growth->locations[growth->keys[end].location].offset + 8) + child_bytes;
@@ -3609,16 +3791,17 @@ static LONG StoreGrownDirectory(struct DirectoryGrowth *growth, struct JournalIm
 {
     UBYTE *record = growth->root.record, *attr = growth->root.header - 48;
     ULONG bitmap_bytes = ((growth->block_count + 7) / 8 + 7u) & ~7u;
-    ULONG available = record + growth->root.bytes - attr;
+    ULONG cleared = record + growth->root.bytes - attr;
+    ULONG available = cleared - growth->trailer_bytes;
     ULONG pairs_bytes, allocation_bytes, i;
     UWORD root_flags = NTFSGet16(attr + 12);
     UBYTE *value, *bitmap;
     UQUAD stream_bytes = (UQUAD)growth->block_count * NTFS_JOURNAL_BYTES;
 
     if (growth->block_count) {
-        if (available < 88 + 80 + 32 + bitmap_bytes + 8)
+        if (cleared < growth->trailer_bytes || available < 88 + 80 + 32 + bitmap_bytes + 8)
             return ERROR_DISK_FULL;
-        memset(attr, 0, available);
+        memset(attr, 0, cleared);
         value = WriteResidentNamedAttribute(attr, AT_INDEX_ROOT, "$I30", 4, 56, growth->root_instance);
         NTFSPut16(attr + 12, root_flags);
         NTFSPut32(value, AT_FILENAME);
@@ -3657,6 +3840,8 @@ static LONG StoreGrownDirectory(struct DirectoryGrowth *growth, struct JournalIm
         for (i = 0; i < growth->block_count; ++i)
             SetClusterUsed(bitmap, i, TRUE);
         attr += 32 + bitmap_bytes;
+        memcpy(attr, growth->trailer, growth->trailer_bytes);
+        attr += growth->trailer_bytes;
         NTFSPut32(attr, 0xffffffffUL);
         NTFSPut32(record + 24, attr + 8 - record);
         if (growth->new_allocation)
@@ -3664,7 +3849,9 @@ static LONG StoreGrownDirectory(struct DirectoryGrowth *growth, struct JournalIm
 
     } else {
         /* An emptied directory can release every index block. */
-        memset(attr, 0, available);
+        if (cleared < growth->trailer_bytes || available < 88)
+            return ERROR_DISK_FULL;
+        memset(attr, 0, cleared);
         value = WriteResidentNamedAttribute(attr, AT_INDEX_ROOT, "$I30", 4, 48, growth->root_instance);
         NTFSPut16(attr + 12, root_flags);
         NTFSPut32(value, AT_FILENAME);
@@ -3673,8 +3860,9 @@ static LONG StoreGrownDirectory(struct DirectoryGrowth *growth, struct JournalIm
         value[12] = 1;
         memcpy(value + 16, growth->entries, 32);
         NTFSPut32(value + 24, 32);
-        NTFSPut32(attr + 80, 0xffffffffUL);
-        NTFSPut32(record + 24, attr + 88 - record);
+        memcpy(attr + 80, growth->trailer, growth->trailer_bytes);
+        NTFSPut32(attr + 80 + growth->trailer_bytes, 0xffffffffUL);
+        NTFSPut32(record + 24, attr + 88 + growth->trailer_bytes - record);
     }
 
     return StoreWriteIndex(&growth->root, images, 0, mask);
@@ -4409,7 +4597,9 @@ prepare_index:
     memcpy(images[JOURNAL_MFT].after, images[JOURNAL_MFT].before, NTFS_JOURNAL_BYTES);
     next = images[JOURNAL_MFT].after + ((home - images[JOURNAL_MFT].sector) << SECTORSIZE_SHIFT);
     memcpy(record, next, bytes);
-    if (NTFSRestoreRecord(record, bytes, "FILE") || NTFSGet16(record + 22) || NTFSGet32(record + 44) != id)
+    /* Windows leaves the directory flag and link count in a deleted record. */
+    if (NTFSRestoreRecord(record, bytes, "FILE") || (NTFSGet16(record + 22) & FILERECORD_SEGMENT_IN_USE) ||
+        NTFSGet32(record + 44) != id)
         goto done;
 
     sequence = NTFSGet16(record + 16) + 1;
@@ -5067,7 +5257,7 @@ LONG DeleteJournalEntry(struct ExtFileLock *lock)
     if (data && data->residentflag == ATTR_NONRESIDENT_FORM) {
         UBYTE *attribute = record + ((const UBYTE *)data - entry->buf);
         ULONG ignored_length;
-        UQUAD ignored_size;
+        UQUAD ignored_size, ignored_valid;
 
         old_sectors = DataAllocationBytes(data) >> SECTORSIZE_SHIFT;
         /* Use the same allocation checks as a normal truncate. */
@@ -5076,7 +5266,7 @@ LONG DeleteJournalEntry(struct ExtFileLock *lock)
                 0, NULL, 0, 0, &ignored_length, &ignored_size);
         else
             err = UpdateDataAllocation(volume, data, attribute, AROS_LE2LONG(data->length), entry->size,
-                0, TRUE, FALSE, NULL, 0, 0, &bitmap, &ignored_length, &ignored_size);
+                0, TRUE, FALSE, NULL, 0, 0, &bitmap, &ignored_length, &ignored_size, &ignored_valid);
         if (err)
             goto done;
         memcpy(record, entry->buf, bytes);
@@ -5444,6 +5634,54 @@ LONG RenameNativeEntry(struct ExtFileLock *lock, struct ExtFileLock *relative, c
     return 0;
 }
 
+/* A longer name for a directory with a resident index can need the room
+ * its keys take. Move them to an index block first, as the native path
+ * and Windows do, in a transaction of its own.
+ */
+static LONG MoveJournalIndexRoot(struct ExtFileLock *lock)
+{
+    struct FSData *volume = lock->data;
+    struct NTFSMFTEntry *entry = lock->entry->entry;
+    struct JournalImages images[NTFS_JOURNAL_SLOTS] = {0};
+    struct VolumeBitmap bitmap = { .volume = volume, .images = images };
+    struct NamespaceIndex own = {0};
+    ULONG mask = 0;
+    UBYTE *storage = AllocVec(3 * NTFS_JOURNAL_BYTES, MEMF_ANY);
+    LONG err;
+
+    if (!storage)
+        return ERROR_NO_FREE_STORE;
+    images[1].before = storage;
+    images[1].after = storage + NTFS_JOURNAL_BYTES;
+    err = ReadNamespaceIndex(volume, entry->mftrec_no, 0, storage + 2 * NTFS_JOURNAL_BYTES,
+                             &images[1], &own, TRUE);
+    if (!err && (!own.tree->new_allocation || !own.tree->key_count))
+        err = ERROR_DISK_FULL;
+    if (!err)
+        err = StoreNamespaceIndex(&own, images, &mask, &bitmap);
+    if (!err && !FlushJournalDevice(volume))
+        err = ERROR_UNKNOWN;
+    if (!err) {
+        StageVolumeBitmap(&bitmap, &mask);
+        err = CommitJournal(volume, images, mask);
+    }
+    if (!err) {
+        struct WriteIndex *root = &own.tree->root;
+
+        /* Locks compare their record with the disk copy, update sequence array included. */
+        PublishDirectoryGrowth(entry->mftrec_no * volume->mft_size, own.tree);
+        memcpy(root->record, root->image->after + root->offset, root->bytes);
+        if (NTFSRestoreRecord(root->record, root->bytes, "FILE"))
+            err = ERROR_UNKNOWN;
+        else
+            RefreshTimestampLocks(entry, root->record, root->bytes, FALSE);
+    }
+    ReleaseDirectoryGrowth(own.tree);
+    ReleaseVolumeBitmap(&bitmap);
+    FreeVec(storage);
+    return err;
+}
+
 LONG RenameJournalEntry(struct ExtFileLock *lock, struct ExtFileLock *relative,
                         const UBYTE *name, ULONG length)
 {
@@ -5520,8 +5758,12 @@ LONG RenameJournalEntry(struct ExtFileLock *lock, struct ExtFileLock *relative,
     old_length = AROS_LE2LONG(name_attr->length);
     new_key_size = NTFS_FILE_NAME_FIXED + 2 * units;
     new_length = (24 + new_key_size + 7u) & ~7u;
-    if (new_length > bytes - old_used + old_length + alias_length)
-        return ERROR_DISK_FULL;
+    if (new_length > bytes - old_used + old_length + alias_length) {
+        if (!directory || JournalAttribute(entry, AT_INDEX_ALLOCATION, "$I30"))
+            return ERROR_DISK_FULL;
+        err = MoveJournalIndexRoot(lock);
+        return err ? err : RenameJournalEntry(lock, relative, name, length);
+    }
     storage = AllocVec(8 * NTFS_JOURNAL_BYTES + bytes, MEMF_ANY);
     if (!storage)
         return ERROR_NO_FREE_STORE;

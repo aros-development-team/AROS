@@ -145,7 +145,9 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, LONG ac
     LONG err;
     struct ExtFileLock *lock;
     BOOL journal = glob->data->timestamps && glob->data->journal_units == NTFS_JOURNAL_UNITS;
-    BOOL exclusive = action == ACTION_FINDOUTPUT || (action == ACTION_FINDUPDATE && !journal);
+    BOOL native = glob->data->native_logging && glob->data->overwrite;
+    /* MODE_OLDFILE and MODE_READWRITE share the file; MODE_NEWFILE excludes it. */
+    BOOL exclusive = action == ACTION_FINDOUTPUT;
 
     D(bug("[NTFS]: %s('", __func__); RawPutChars(name, namelen); bug("')\n"));
     D(bug("[NTFS] %s: action = %s\n", __func__,
@@ -158,7 +160,7 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, LONG ac
         return ERROR_REQUIRED_ARG_MISSING;
     }
 
-    if (action == ACTION_FINDOUTPUT && !journal && (!glob->data->native_logging || !glob->data->overwrite))
+    if (action == ACTION_FINDOUTPUT && !journal && !native)
         return ERROR_DISK_WRITE_PROTECTED;
 
     if (!namelen) {
@@ -167,7 +169,7 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, LONG ac
         if (!dirlock || (dirlock->gl->attr & ATTR_DIRECTORY))
             return ERROR_OBJECT_WRONG_TYPE;
         err = CopyLock(dirlock, filelock);
-        if (!err && journal)
+        if (!err && (journal || glob->data->overwrite))
             (*filelock)->can_overwrite = TRUE;
         return err;
     }
@@ -204,7 +206,7 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, LONG ac
                 return err;
             }
         }
-        lock->can_overwrite = journal || (action != ACTION_FINDINPUT && lock->data->overwrite);
+        lock->can_overwrite = journal || lock->data->overwrite;
         *filelock = lock;
         return 0;
     }
@@ -219,7 +221,7 @@ LONG OpOpenFile(struct ExtFileLock *dirlock, UBYTE *name, ULONG namelen, LONG ac
         return ERROR_OBJECT_NOT_FOUND;
     }
 
-    if (journal || (glob->data->native_logging && glob->data->overwrite)) {
+    if (journal || native) {
         err = CreateByPath(dirlock, name, namelen, FALSE, filelock);
         if (!err && !exclusive) {
             (*filelock)->fl_Access = SHARED_LOCK;
@@ -384,12 +386,11 @@ LONG OpWrite(struct ExtFileLock *lock, UBYTE *data, ULONG want, ULONG *written)
         }
         return err;
     }
-    if (!lock->data->overwrite || !lock->can_overwrite || lock->fl_Access != EXCLUSIVE_LOCK)
+    if (!lock->data->overwrite || !lock->can_overwrite)
         return ERROR_DISK_WRITE_PROTECTED;
     if (want == 0)
         return 0;
-    if ((lock->gl->attr & ATTR_READ_ONLY) ||
-        (lock->data->native_logging && (lock->gl->protection & FIBF_WRITE)))
+    if ((lock->gl->attr & ATTR_READ_ONLY) || (lock->gl->protection & FIBF_WRITE))
         return ERROR_WRITE_PROTECTED;
 
     if (lock->recheck_overwrite) {
@@ -417,6 +418,8 @@ LONG OpWrite(struct ExtFileLock *lock, UBYTE *data, ULONG want, ULONG *written)
                 }
             }
         }
+        if (*written)
+            RefreshFileLocks(lock->entry->entry);
     } else {
         err = OverwriteMFTData(lock->entry->entry, lock->pos, data, want, written);
     }
@@ -474,34 +477,11 @@ LONG OpSetFileSize(struct ExtFileLock *lock, QUAD offset, LONG offsetfrom, UQUAD
     if (!lock || !lock->can_overwrite)
         return ERROR_DISK_WRITE_PROTECTED;
     journal = lock->data->timestamps && lock->data->journal_units == NTFS_JOURNAL_UNITS;
-    if (!journal && (!lock->data->native_logging || !lock->data->overwrite ||
-                     lock->fl_Access != EXCLUSIVE_LOCK))
+    if (!journal && (!lock->data->native_logging || !lock->data->overwrite))
         return ERROR_DISK_WRITE_PROTECTED;
     err = FileOffset(lock, offset, offsetfrom, &size);
     if (err)
         return err;
-    if (!journal) {
-        if ((lock->gl->attr & ATTR_READ_ONLY) ||
-            (lock->data->native_logging && (lock->gl->protection & FIBF_WRITE)))
-            return ERROR_WRITE_PROTECTED;
-        if (size != lock->gl->size) {
-            if (lock->recheck_overwrite) {
-                err = RecheckOverwriteMFT(lock->entry->entry);
-                if (err)
-                    return err;
-                lock->recheck_overwrite = FALSE;
-            }
-            err = ResizeNativeData(lock->entry->entry, size);
-            if (err)
-                return err;
-            lock->gl->size = size;
-            if (lock->pos > size)
-                lock->pos = size;
-            lock->do_notify = TRUE;
-        }
-        *newsize = size;
-        return 0;
-    }
     if (size < lock->gl->size && lock->fl_Access == SHARED_LOCK) {
         struct GlobalLock *file;
 
@@ -518,6 +498,29 @@ LONG OpSetFileSize(struct ExtFileLock *lock, QUAD offset, LONG offsetfrom, UQUAD
                     size = peer->pos;
             }
         }
+    }
+    if (!journal) {
+        if ((lock->gl->attr & ATTR_READ_ONLY) ||
+            (lock->data->native_logging && (lock->gl->protection & FIBF_WRITE)))
+            return ERROR_WRITE_PROTECTED;
+        if (size != lock->gl->size) {
+            if (lock->recheck_overwrite) {
+                err = RecheckOverwriteMFT(lock->entry->entry);
+                if (err)
+                    return err;
+                lock->recheck_overwrite = FALSE;
+            }
+            err = ResizeNativeData(lock->entry->entry, size);
+            if (err)
+                return err;
+            lock->gl->size = size;
+            RefreshFileLocks(lock->entry->entry);
+            if (lock->pos > size)
+                lock->pos = size;
+            lock->do_notify = TRUE;
+        }
+        *newsize = size;
+        return 0;
     }
     err = UpdateJournalFile(lock, NULL, 0, size, FALSE);
     if (!err)

@@ -40,7 +40,8 @@ struct DiskChangeData {
     ULONG signal;
 };
 
-const TEXT version_string[] = "$VER: ntfs.handler 41.53 (11.02.2012)";
+/* Keep in step with the version and date in ntfs.conf. */
+const TEXT version_string[] = "$VER: ntfs.handler 42.1 (12.12.2026)";
 
 struct Globals *NTFSGlobals(void)
 {

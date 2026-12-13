@@ -121,6 +121,7 @@ LONG LinkNativeFileRecord(struct NTFSMFTEntry *, UQUAD, const UBYTE *, ULONG, UB
 LONG LinkJournalEntry(struct ExtFileLock *, const UBYTE *, ULONG, struct ExtFileLock *);
 LONG CreateJournalEntry(struct ExtFileLock *, UBYTE *, ULONG, BOOL, struct ExtFileLock **);
 LONG UpdateJournalFile(struct ExtFileLock *, const UBYTE *, ULONG, UQUAD size, BOOL replace);
+void RefreshFileLocks(struct NTFSMFTEntry *);
 LONG SetMFTDate(struct ExtFileLock *, const struct DateStamp *, BOOL *changed);
 struct MFTAttr *MapMFTAttrib (struct NTFSMFTAttr *, struct NTFSMFTEntry *, UBYTE);
 struct MFTAttr *FindMFTAttrib(struct NTFSMFTAttr *, UBYTE);

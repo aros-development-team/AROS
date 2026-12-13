@@ -505,12 +505,15 @@ static LONG TrackListedName(struct DirHandle *dir, const struct DirEntry *entry,
 }
 
 /* Remember names while a native index can be repacked. The sparse
- * table avoids allocating a bitmap sized to the volume's MFT. */
+ * table avoids allocating a bitmap sized to the volume's MFT. A volume
+ * with the AROS journal writes through the journal even when mounted
+ * with native-log, and its listings are tracked by record instead. */
 static BOOL TracksNativeIndexOrder(const struct DirHandle *dir)
 {
     const struct FSData *volume = dir->ioh.data;
 
     return volume->native_logging &&
+        !(volume->timestamps && volume->journal_units == NTFS_JOURNAL_UNITS) &&
         (dir->listing_reordered || (volume->overwrite && dir->ioh.bitmap_len <= NTFS_NATIVE_INDEX_MAX_BLOCKS / 8));
 }
 

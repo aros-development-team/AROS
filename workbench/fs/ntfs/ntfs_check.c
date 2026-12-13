@@ -212,10 +212,15 @@ static int WalkStream(const struct Image *image, const struct Attribute *a, int 
 {
     const uint8_t *p = a->value, *end = a->raw + a->length;
     uint64_t lcn = 0, vcn = 0, mapped = 0;
-    uint64_t limit = sparse_ok && !a->name_length ? NTFS_PROFILE_MAX_BYTES / IMAGE_CLUSTER : image->clusters;
+    int extended = sparse_ok && (!a->name_length || (a->flags & 0x8000));
+    uint64_t limit = extended ? NTFS_PROFILE_MAX_BYTES / IMAGE_CLUSTER : image->clusters;
     unsigned runs = 0;
     int compressed = sparse_ok && a->flags == 1, previous_hole = 0;
 
+    /* Windows creates some streams nonresident with no clusters at all. */
+    if (p < end && !*p && !single && !blocks && NTFSGet64(a->raw + 24) == UINT64_MAX &&
+        !NTFSGet64(a->raw + 40) && !a->size && !NTFSGet64(a->raw + 56))
+        return 1;
     while (p < end && *p) {
         unsigned sizes = *p++;
         unsigned count_bytes = sizes & 15, offset_bytes = sizes >> 4;
@@ -274,7 +279,7 @@ static int WalkStream(const struct Image *image, const struct Attribute *a, int 
         a->size > vcn * IMAGE_CLUSTER || blocks > vcn ||
         (!sparse_ok && NTFSGet64(a->raw + 40) != mapped * IMAGE_CLUSTER))
         return 0;
-    if (sparse_ok && !a->name_length &&
+    if (extended &&
         (a->value - a->raw < 72 || NTFSGet64(a->raw + 40) != vcn * IMAGE_CLUSTER ||
          (NTFSGet16(a->raw + 34) != 0 && NTFSGet16(a->raw + 34) != 4) ||
          NTFSGet64(a->raw + 64) != mapped * IMAGE_CLUSTER))
@@ -295,11 +300,12 @@ static int WalkRuns(const struct Image *image, const struct Attribute *a, int sp
     return WalkStream(image, a, sparse_ok, claimed, single, NULL, 0);
 }
 
+/* Windows extends system streams such as the MFT bitmap in new runs. */
 static uint8_t *LoadStream(const struct Image *image, const struct Attribute *a,
                            uint32_t limit)
 {
     uint8_t *data;
-    struct Stream run;
+    uint32_t *map = NULL, blocks, i;
 
     if (!a->size || a->size > limit)
         return NULL;
@@ -310,9 +316,22 @@ static uint8_t *LoadStream(const struct Image *image, const struct Attribute *a,
         memcpy(data, a->value, a->size);
         return data;
     }
-    if (WalkRuns(image, a, 0, NULL, &run) && run.initialized == run.size &&
-        ReadAt(image->file, (uint64_t)run.lcn * IMAGE_CLUSTER, data, run.size))
-        return data;
+    blocks = (a->size + IMAGE_CLUSTER - 1) / IMAGE_CLUSTER;
+    map = malloc(blocks * sizeof(*map));
+    if (map && NTFSGet64(a->raw + 56) == a->size && WalkStream(image, a, 0, NULL, NULL, map, blocks)) {
+        for (i = 0; i < blocks; ++i) {
+            uint32_t bytes = a->size - (uint64_t)i * IMAGE_CLUSTER < IMAGE_CLUSTER ?
+                a->size - i * IMAGE_CLUSTER : IMAGE_CLUSTER;
+
+            if (!ReadAt(image->file, (uint64_t)map[i] * IMAGE_CLUSTER, data + (size_t)i * IMAGE_CLUSTER, bytes))
+                break;
+        }
+        if (i == blocks) {
+            free(map);
+            return data;
+        }
+    }
+    free(map);
     free(data);
     return NULL;
 }
@@ -327,7 +346,7 @@ static int ImageEnvelope(struct Image *image, const uint8_t *boot, uint64_t leng
 
     if (length == volume_bytes)
         return 1;
-    if (length == volume_bytes + NTFS_JOURNAL_UNITS * IMAGE_CLUSTER) {
+    if (length == volume_bytes + NTFS_JOURNAL_TAIL_UNITS * IMAGE_CLUSTER) {
         units = NTFS_JOURNAL_UNITS;
         magic = NTFS_JOURNAL_OWNER;
     } else if (length == volume_bytes + NTFS_JOURNAL_V4_UNITS * IMAGE_CLUSTER) {
@@ -357,7 +376,11 @@ static int ImageEnvelope(struct Image *image, const uint8_t *boot, uint64_t leng
     if (!ReadAt(image->file, volume_bytes + (units - 1) * IMAGE_CLUSTER, block, sizeof(block)) ||
         !Filled(block, sizeof(block), 0))
         return 0;
-    return 1;
+    /* The current layout ends with a boot sector copy in the last sector. */
+    return units != NTFS_JOURNAL_UNITS ||
+        (ReadAt(image->file, volume_bytes + units * IMAGE_CLUSTER, block, sizeof(block)) &&
+         Filled(block, IMAGE_CLUSTER - IMAGE_SECTOR, 0) &&
+         !memcmp(block + IMAGE_CLUSTER - IMAGE_SECTOR, boot, IMAGE_SECTOR));
 }
 
 static int Geometry(struct Image *image)
@@ -536,7 +559,7 @@ static int CheckSystemStreams(const struct Image *image)
         return 0;
     if (!ReadRecord(image, 2, record) || !DecodeFile(record, 2) ||
         !FindAttr(record, AT_DATA, "", &a) || !a.nonresident ||
-        !WalkRuns(image, &a, 0, NULL, &run) || run.size != 2 * 1024 * 1024 ||
+        !WalkRuns(image, &a, 0, NULL, &run) || run.size < 2 * NTFS_LOG_SYSTEM_PAGE ||
         run.initialized != run.size)
         return 0;
     if (!CheckLog(image, &run))
@@ -731,8 +754,10 @@ static int CheckFile(struct Image *image, uint32_t id)
         }
         if (a.nonresident) {
             int bad = id == 8 && a.type == AT_DATA && AttrName(&a, "$Bad");
-            int optional_allocation = a.type == AT_DATA && (a.flags == 0x8000 || a.flags == 1) &&
-                id >= RESERVED_RECORDS && !a.name_length && !(state->flags & RECORD_DIRECTORY);
+            /* Named streams can be sparse too, like the change journal's $J. */
+            int optional_allocation = a.type == AT_DATA && id >= RESERVED_RECORDS &&
+                !(state->flags & RECORD_DIRECTORY) &&
+                (a.name_length ? a.flags == 0x8000 : (a.flags == 0x8000 || a.flags == 1));
 
             if ((!bad && !optional_allocation && a.flags) ||
                 !WalkRuns(image, &a, bad || optional_allocation, image->used, NULL))
@@ -914,11 +939,29 @@ static int CheckDirectory(struct Image *image, uint32_t id)
         root.nonresident || root.size < 32 || NTFSGet32(root.value) != AT_FILE_NAME ||
         NTFSGet32(root.value + 4) != 1 || NTFSGet32(root.value + 8) != IMAGE_CLUSTER || root.value[12] != 1)
         return 0;
-    if (!root.value[28])
-        return !(id == ROOT_RECORD && image->journal_units >= NTFS_JOURNAL_V4_UNITS) &&
-            !FindAttr(record, AT_INDEX_ALLOCATION, "$I30", &allocation) &&
-            !FindAttr(record, AT_BITMAP, "$I30", &bitmap) &&
-            CheckIndexEntries(&tree, root.value + 16, root.size - 16, 0);
+    if (!root.value[28]) {
+        int has_allocation = FindAttr(record, AT_INDEX_ALLOCATION, "$I30", &allocation);
+
+        if ((id == ROOT_RECORD && image->journal_units >= NTFS_JOURNAL_V4_UNITS) ||
+            has_allocation != FindAttr(record, AT_BITMAP, "$I30", &bitmap))
+            return 0;
+        /* Windows can keep index blocks behind an index that fits in its root.
+         * None of them may be in use. */
+        if (has_allocation) {
+            uint8_t *bits;
+
+            if (!allocation.nonresident || allocation.size % IMAGE_CLUSTER ||
+                NTFSGet64(allocation.raw + 56) != allocation.size ||
+                bitmap.size < BitmapBytes(allocation.size / IMAGE_CLUSTER))
+                return 0;
+            bits = LoadStream(image, &bitmap, (BitmapBytes(image->clusters) + 7) & ~7u);
+            ok = bits && Filled(bits, bitmap.size, 0);
+            free(bits);
+            if (!ok)
+                return 0;
+        }
+        return CheckIndexEntries(&tree, root.value + 16, root.size - 16, 0);
+    }
 
     if (root.value[28] != 1 || !FindAttr(record, AT_INDEX_ALLOCATION, "$I30", &allocation) ||
         !allocation.nonresident || allocation.size % IMAGE_CLUSTER || !allocation.size ||
@@ -954,28 +997,66 @@ static const uint8_t *FindSecurity(const struct Image *image, uint32_t end, uint
     return NULL;
 }
 
-static int CheckSecurityIndex(const struct Image *image, uint32_t end, unsigned count, int hash_key)
-{
-    uint8_t record[IMAGE_RECORD];
-    struct Attribute a;
-    const uint8_t *header;
-    uint32_t pos, used, allocated, previous_id = 0, previous_hash = 0;
-    unsigned seen = 0;
+struct SecurityTree {
+    const struct Image *image;
+    uint32_t end;
+    uint32_t blocks;
+    uint32_t *map;
+    uint8_t *unvisited;
+    uint32_t previous_hash;
+    uint32_t previous_id;
+    unsigned seen;
+    unsigned leaf_level;
+    int hash_key;
+};
 
-    if (!ReadRecord(image, 9, record) || !DecodeFile(record, 9) ||
-        !FindAttr(record, AT_INDEX_ROOT, hash_key ? "$SDH" : "$SII", &a) ||
-        a.nonresident || a.size < 48 || NTFSGet32(a.value) ||
-        NTFSGet32(a.value + 4) != (hash_key ? 0x12u : 0x10u) ||
-        NTFSGet32(a.value + 8) != IMAGE_CLUSTER || a.value[12] != 1)
+static int CheckSecurityEntries(struct SecurityTree *, const uint8_t *, uint32_t, unsigned);
+
+static int CheckSecurityChild(struct SecurityTree *tree, uint64_t vcn, unsigned level)
+{
+    uint8_t *index;
+    int ok;
+
+    if (level > 16 || vcn >= tree->blocks || !BitmapTest(tree->unvisited, vcn))
         return 0;
-    header = a.value + 16;
+    tree->unvisited[vcn / 8] &= ~(1u << (vcn % 8));
+    index = malloc(IMAGE_CLUSTER);
+    if (!index)
+        return 0;
+    ok = ReadAt(tree->image->file, (uint64_t)tree->map[vcn] * IMAGE_CLUSTER, index, IMAGE_CLUSTER) &&
+        NTFSDecodeRecord(index, IMAGE_CLUSTER, "INDX") == NTFS_RECORD_OK &&
+        NTFSGet64(index + 16) == vcn &&
+        (uint64_t)NTFSGet32(index + 24) + 24 >= NTFSGet16(index + 4) + 2u * NTFSGet16(index + 6) &&
+        CheckSecurityEntries(tree, index + 24, IMAGE_CLUSTER - 24, level);
+    free(index);
+    return ok;
+}
+
+/* Windows moves $SDH and $SII into index blocks as descriptors accumulate.
+ * Walk the keys in order and match each one with its $SDS entry.
+ */
+static int CheckSecurityEntries(struct SecurityTree *tree, const uint8_t *header,
+                                uint32_t available, unsigned level)
+{
+    uint32_t pos, used, allocated;
+    unsigned branch, child_bytes;
+
+    if (available < 16 || header[12] > 1)
+        return 0;
+    branch = header[12];
+    child_bytes = branch ? 8 : 0;
     pos = NTFSGet32(header);
     used = NTFSGet32(header + 4);
     allocated = NTFSGet32(header + 8);
-    if (header[12] || pos < 16 || (pos & 7) || pos >= used || used > allocated || allocated > a.size - 16)
+    if (pos < 16 || (pos & 7) || pos >= used || used > allocated || allocated > available)
         return 0;
+    if (!branch) {
+        if (tree->leaf_level && tree->leaf_level != level + 1)
+            return 0;
+        tree->leaf_level = level + 1;
+    }
 
-    while (used - pos >= 16) {
+    while (used - pos >= 16 + child_bytes) {
         const uint8_t *entry = header + pos;
         const uint8_t *sds;
         unsigned length = NTFSGet16(entry + 8);
@@ -984,27 +1065,71 @@ static int CheckSecurityIndex(const struct Image *image, uint32_t end, unsigned 
         unsigned descriptor_offset = NTFSGet16(entry);
         uint32_t hash, id;
 
-        if (length < 16 || (length & 7) || length > used - pos)
+        if (length < 16 + child_bytes || (length & 7) || length > used - pos ||
+            (flags & ~3u) || (flags & 1u) != branch)
             return 0;
-        if (flags == 2)
-            return !key_size && length == 16 && length == used - pos && seen == count;
-        if (flags || key_size != (hash_key ? 8u : 4u) || descriptor_offset < 16 + key_size ||
-            descriptor_offset > length || NTFSGet16(entry + 2) != 20 || 20 > length - descriptor_offset)
+        if (flags & 2u)
+            return !key_size && length == 16 + child_bytes && length == used - pos &&
+                (!branch || CheckSecurityChild(tree, NTFSGet64(entry + length - 8), level + 1));
+        if (key_size != (tree->hash_key ? 8u : 4u) || descriptor_offset < 16 + key_size ||
+            descriptor_offset > length - child_bytes || NTFSGet16(entry + 2) != 20 ||
+            20 > length - child_bytes - descriptor_offset)
             return 0;
-        hash = hash_key ? NTFSGet32(entry + 16) : 0;
-        id = NTFSGet32(entry + (hash_key ? 20 : 16));
-        if (seen && (hash < previous_hash || (hash == previous_hash && id <= previous_id)))
+        if (branch && !CheckSecurityChild(tree, NTFSGet64(entry + length - 8), level + 1))
             return 0;
-        sds = FindSecurity(image, end, id);
-        if (!sds || (hash_key && hash != NTFSGet32(sds)) ||
+        hash = tree->hash_key ? NTFSGet32(entry + 16) : 0;
+        id = NTFSGet32(entry + (tree->hash_key ? 20 : 16));
+        if (tree->seen && (hash < tree->previous_hash ||
+                           (hash == tree->previous_hash && id <= tree->previous_id)))
+            return 0;
+        sds = FindSecurity(tree->image, tree->end, id);
+        if (!sds || (tree->hash_key && hash != NTFSGet32(sds)) ||
             memcmp(sds, entry + descriptor_offset, 20))
             return 0;
-        previous_hash = hash;
-        previous_id = id;
-        ++seen;
+        tree->previous_hash = hash;
+        tree->previous_id = id;
+        ++tree->seen;
         pos += length;
     }
     return 0;
+}
+
+static int CheckSecurityIndex(const struct Image *image, uint32_t end, unsigned count, int hash_key)
+{
+    uint8_t record[IMAGE_RECORD];
+    struct Attribute a, allocation, bitmap;
+    struct SecurityTree tree = { .image = image, .end = end, .hash_key = hash_key };
+    const char *name = hash_key ? "$SDH" : "$SII";
+    int ok = 0;
+
+    if (!ReadRecord(image, 9, record) || !DecodeFile(record, 9) ||
+        !FindAttr(record, AT_INDEX_ROOT, name, &a) ||
+        a.nonresident || a.size < 48 || NTFSGet32(a.value) ||
+        NTFSGet32(a.value + 4) != (hash_key ? 0x12u : 0x10u) ||
+        NTFSGet32(a.value + 8) != IMAGE_CLUSTER || a.value[12] != 1)
+        return 0;
+    if (!a.value[28])
+        return !FindAttr(record, AT_INDEX_ALLOCATION, name, &allocation) &&
+            CheckSecurityEntries(&tree, a.value + 16, a.size - 16, 0) && tree.seen == count;
+
+    if (a.value[28] != 1 || !FindAttr(record, AT_INDEX_ALLOCATION, name, &allocation) ||
+        !allocation.nonresident || allocation.size % IMAGE_CLUSTER || !allocation.size ||
+        allocation.size > (uint64_t)image->clusters * IMAGE_CLUSTER ||
+        NTFSGet64(allocation.raw + 56) != allocation.size ||
+        !FindAttr(record, AT_BITMAP, name, &bitmap))
+        return 0;
+    tree.blocks = allocation.size / IMAGE_CLUSTER;
+    if (bitmap.size < BitmapBytes(tree.blocks))
+        return 0;
+    tree.unvisited = LoadStream(image, &bitmap, (BitmapBytes(image->clusters) + 7) & ~7u);
+    tree.map = malloc(tree.blocks * sizeof(*tree.map));
+    if (tree.unvisited && tree.map &&
+        WalkStream(image, &allocation, 0, NULL, NULL, tree.map, tree.blocks) &&
+        CheckSecurityEntries(&tree, a.value + 16, a.size - 16, 0))
+        ok = tree.seen == count && Filled(tree.unvisited, bitmap.size, 0);
+    free(tree.map);
+    free(tree.unvisited);
+    return ok;
 }
 
 /* Validate descriptor locations in the first mirrored SDS segment. */

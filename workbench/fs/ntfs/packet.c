@@ -271,7 +271,7 @@ void ProcessPackets(void)
             }
 
             lock->can_overwrite = (lock->data->timestamps && lock->data->journal_units == NTFS_JOURNAL_UNITS) ||
-                (lock->data->overwrite && lock->fl_Access == EXCLUSIVE_LOCK);
+                lock->data->overwrite;
             fh->fh_Arg1 = pkt->dp_Arg2;
             fh->fh_Port = DOSFALSE;
             res = DOSTRUE;

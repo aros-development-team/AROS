@@ -32,6 +32,20 @@
 #define FILE_SYSTEM 6u
 #define FILE_DIRECTORY 0x10000000u
 #define FILE_VIEW_INDEX 0x20000000u
+#define RECORD_SYSTEM_FILE 4u
+
+/* $Extend holds the files Windows otherwise creates on its first mount,
+ * leaving the volume dirty. */
+#define EXTEND_RECORD 11u
+#define QUOTA_RECORD 24u
+#define OBJECT_ID_RECORD 25u
+#define REPARSE_RECORD 26u
+#define QUOTA_OWNER 256u
+#define COLLATION_ULONG 0x10u
+#define COLLATION_SID 0x11u
+#define COLLATION_ULONGS 0x13u
+#define QUOTA_BYTES 48u
+#define SID_BYTES 16u
 
 struct Layout {
     uint64_t bytes;
@@ -60,6 +74,25 @@ static const char *const names[] = {
     "$MFT", "$MFTMirr", "$LogFile", "$Volume", "$AttrDef", ".",
     "$Bitmap", "$Boot", "$BadClus", "$Secure", "$UpCase", "$Extend"
 };
+
+/* In $Extend index order. */
+static const uint8_t extend_files[] = { OBJECT_ID_RECORD, QUOTA_RECORD, REPARSE_RECORD };
+
+static int ExtendFile(unsigned number)
+{
+    return number >= QUOTA_RECORD && number <= REPARSE_RECORD;
+}
+
+static const char *FileName(unsigned number)
+{
+    if (number == QUOTA_RECORD)
+        return "$Quota";
+    if (number == OBJECT_ID_RECORD)
+        return "$ObjId";
+    if (number == REPARSE_RECORD)
+        return "$Reparse";
+    return names[number];
+}
 
 static uint32_t Align8(uint32_t size)
 {
@@ -112,7 +145,7 @@ static uint32_t FileFlags(unsigned number)
 {
     if (number == 5 || number == 11)
         return FILE_SYSTEM | FILE_DIRECTORY;
-    if (number == 9)
+    if (number == 9 || ExtendFile(number))
         return FILE_SYSTEM | FILE_VIEW_INDEX;
     return FILE_SYSTEM;
 }
@@ -133,12 +166,14 @@ static void StartFile(struct Record *file, unsigned number)
         flags |= RECORD_DIRECTORY;
     if (number == 9)
         flags |= RECORD_VIEW_INDEX;
+    if (ExtendFile(number))
+        flags = RECORD_USED | RECORD_SYSTEM_FILE | RECORD_VIEW_INDEX;
     memset(file, 0, sizeof(*file));
     memcpy(file->data, "FILE", 4);
     NTFSPut16(file->data + 4, 48);
     NTFSPut16(file->data + 6, 3);
     NTFSPut16(file->data + 16, flags ? RecordSequence(number) : 0);
-    NTFSPut16(file->data + 18, number < 12 ? 1 : 0);
+    NTFSPut16(file->data + 18, number < 12 || ExtendFile(number) ? 1 : 0);
     NTFSPut16(file->data + 20, 56);
     NTFSPut16(file->data + 22, flags);
     NTFSPut32(file->data + 28, IMAGE_RECORD);
@@ -172,8 +207,9 @@ static uint8_t *BeginAttribute(struct Record *file, unsigned type, unsigned head
 static int Resident(struct Record *file, unsigned type, const char *name,
                     const void *value, uint32_t size)
 {
-    uint8_t *a = BeginAttribute(file, type, 24, name, size, 0);
-    unsigned offset = 24 + 2 * strlen(name);
+    unsigned named = 24 + 2 * strlen(name);
+    unsigned offset = Align8(named);
+    uint8_t *a = BeginAttribute(file, type, 24, name, offset - named + size, 0);
 
     if (!a)
         return 0;
@@ -196,14 +232,16 @@ static unsigned RunWidth(uint32_t value)
     return width;
 }
 
+/* A hole maps no clusters. $BadClus:$Bad is one hole over the volume and,
+ * as Windows writes it, no sparse attribute: Windows mounts a volume whose
+ * $Bad carries the sparse flag as RAW. */
 static int Nonresident(struct Record *file, unsigned type, const char *name,
-                       uint32_t lcn, uint32_t clusters, uint64_t size, int sparse)
+                       uint32_t lcn, uint32_t clusters, uint64_t size, int hole)
 {
     unsigned count_width = RunWidth(clusters << 1);
-    unsigned lcn_width = sparse ? 0 : RunWidth(lcn << 1);
-    unsigned header = sparse ? 72 : 64;
-    unsigned offset = header + 2 * strlen(name);
-    uint8_t *a = BeginAttribute(file, type, header, name, 2 + count_width + lcn_width, 1);
+    unsigned lcn_width = hole ? 0 : RunWidth(lcn << 1);
+    unsigned offset = 64 + 2 * strlen(name);
+    uint8_t *a = BeginAttribute(file, type, 64, name, 2 + count_width + lcn_width, 1);
     unsigned i;
 
     if (!a)
@@ -212,9 +250,7 @@ static int Nonresident(struct Record *file, unsigned type, const char *name,
     NTFSPut16(a + 32, offset);
     NTFSPut64(a + 40, (uint64_t)clusters * IMAGE_CLUSTER);
     NTFSPut64(a + 48, size);
-    NTFSPut64(a + 56, sparse ? 0 : size);
-    if (sparse)
-        NTFSPut16(a + 12, 0x8000);
+    NTFSPut64(a + 56, hole ? 0 : size);
     a[offset++] = count_width | (lcn_width << 4);
     for (i = 0; i < count_width; ++i)
         a[offset++] = clusters >> (8 * i);
@@ -242,10 +278,11 @@ static uint64_t FileDataSize(const struct Layout *layout, unsigned number)
 static uint32_t FillName(uint8_t *data, const struct Layout *layout, unsigned number)
 {
     uint64_t size = number == 8 || number == 9 ? 0 : FileDataSize(layout, number);
-    uint32_t length = strlen(names[number]);
+    const char *name = FileName(number);
+    uint32_t length = strlen(name);
 
     memset(data, 0, FILE_NAME_FIXED + 2 * length);
-    NTFSPut64(data, FileReference(ROOT_RECORD));
+    NTFSPut64(data, FileReference(ExtendFile(number) ? EXTEND_RECORD : ROOT_RECORD));
     SetTimes(data + 8, layout->time);
     NTFSPut64(data + 40, number == 0 ? layout->records * IMAGE_RECORD :
               (uint64_t)ClustersFor(size) * IMAGE_CLUSTER);
@@ -253,7 +290,7 @@ static uint32_t FillName(uint8_t *data, const struct Layout *layout, unsigned nu
     NTFSPut32(data + 56, FileFlags(number));
     data[64] = length;
     data[65] = 3;
-    UTF16(data + FILE_NAME_FIXED, names[number]);
+    UTF16(data + FILE_NAME_FIXED, name);
     return FILE_NAME_FIXED + 2 * length;
 }
 
@@ -362,6 +399,79 @@ static int SecurityIndex(struct Record *file, int by_hash)
     return Resident(file, AT_INDEX_ROOT, by_hash ? "$SDH" : "$SII", value, 48 + 2 * entry_size);
 }
 
+/* One view index entry: header, key and data, padded to eight bytes. */
+static uint8_t *ViewEntry(uint8_t *entry, const void *key, unsigned key_size, const void *data,
+                          unsigned data_size)
+{
+    unsigned length = Align8(16 + key_size + data_size);
+
+    memset(entry, 0, length);
+    NTFSPut16(entry, 16 + key_size);
+    NTFSPut16(entry + 2, data_size);
+    NTFSPut16(entry + 8, length);
+    NTFSPut16(entry + 10, key_size);
+    memcpy(entry + 16, key, key_size);
+    memcpy(entry + 16 + key_size, data, data_size);
+    return entry + length;
+}
+
+/* Close a resident index root whose entries start at value + 32 and end at
+ * entry. View indexes have no indexed attribute type. */
+static int SmallIndex(struct Record *file, const char *name, uint32_t type, uint32_t collation,
+                      uint8_t *value, uint8_t *entry)
+{
+    uint32_t end = entry + 16 - (value + 16);
+
+    memset(entry, 0, 16);
+    IndexTerminal(entry, 0);
+    IndexRoot(value, type, collation);
+    IndexHeader(value + 16, 16, end, end, 0);
+    return Resident(file, AT_INDEX_ROOT, name, value, 16 + end);
+}
+
+/* $Quota as Windows formats it: Administrators own the volume's files and
+ * neither they nor the defaults have a limit. */
+static int QuotaIndexes(struct Record *file, const struct Layout *layout)
+{
+    uint8_t value[256] = {0}, quota[QUOTA_BYTES + SID_BYTES] = {0}, sid[SID_BYTES] = {0};
+    uint8_t defaults[4], owner[4], *entry;
+
+    SID(sid, 5, 2, 32, 544);
+    NTFSPut32(defaults, 1);
+    NTFSPut32(owner, QUOTA_OWNER);
+    if (!SmallIndex(file, "$O", 0, COLLATION_SID, value, ViewEntry(value + 32, sid, SID_BYTES, owner, 4)))
+        return 0;
+    /* Version 2 with default limits: nothing used, no threshold or limit. */
+    NTFSPut32(quota, 2);
+    NTFSPut32(quota + 4, 1);
+    NTFSPut64(quota + 16, layout->time);
+    NTFSPut64(quota + 24, UINT64_MAX);
+    NTFSPut64(quota + 32, UINT64_MAX);
+    memcpy(quota + QUOTA_BYTES, sid, SID_BYTES);
+    memset(value, 0, sizeof(value));
+    entry = ViewEntry(value + 32, defaults, 4, quota, QUOTA_BYTES);
+    entry = ViewEntry(entry, owner, 4, quota, QUOTA_BYTES + SID_BYTES);
+    return SmallIndex(file, "$Q", 0, COLLATION_ULONG, value, entry);
+}
+
+static int ExtendIndex(struct Record *file, const struct Layout *layout)
+{
+    uint8_t value[512] = {0};
+    uint8_t *entry = value + 32;
+    unsigned i;
+
+    for (i = 0; i < sizeof(extend_files); ++i) {
+        uint32_t key_size = FillName(entry + 16, layout, extend_files[i]);
+        uint32_t length = Align8(16 + key_size);
+
+        NTFSPut64(entry, FileReference(extend_files[i]));
+        NTFSPut16(entry + 8, length);
+        NTFSPut16(entry + 10, key_size);
+        entry += length;
+    }
+    return SmallIndex(file, "$I30", AT_FILE_NAME, 1, value, entry);
+}
+
 static int FileAttributes(struct Record *file, const struct Layout *layout, unsigned number,
                           const char *label)
 {
@@ -369,14 +479,14 @@ static int FileAttributes(struct Record *file, const struct Layout *layout, unsi
     unsigned size;
     uint64_t bytes = FileDataSize(layout, number);
 
-    if (number >= RESERVED_RECORDS)
+    if (number >= RESERVED_RECORDS && !ExtendFile(number))
         return 1;
     SetTimes(value, layout->time);
     NTFSPut32(value + 32, FileFlags(number));
     NTFSPut32(value + 52, number == ROOT_RECORD ? ROOT_SECURITY_ID : DEFAULT_SECURITY_ID);
     if (!Resident(file, AT_STANDARD_INFORMATION, "", value, 72))
         return 0;
-    if (number < 12) {
+    if (number < 12 || ExtendFile(number)) {
         size = FillName(value, layout, number);
         if (!Resident(file, AT_FILE_NAME, "", value, size))
             return 0;
@@ -404,16 +514,12 @@ static int FileAttributes(struct Record *file, const struct Layout *layout, unsi
     case 4:
         return Nonresident(file, AT_DATA, "", layout->attrdef, 1, bytes, 0);
     case 5:
-    case 11:
         memset(value, 0, sizeof(value));
         IndexRoot(value, AT_FILE_NAME, 1);
-        size = number == 5 ? 40 : 32;
-        IndexHeader(value + 16, 16, size, size, number == 5);
-        IndexTerminal(value + 32, number == 5);
-        if (!Resident(file, AT_INDEX_ROOT, "$I30", value, 16 + size))
+        IndexHeader(value + 16, 16, 40, 40, 1);
+        IndexTerminal(value + 32, 1);
+        if (!Resident(file, AT_INDEX_ROOT, "$I30", value, 56))
             return 0;
-        if (number == 11)
-            return 1;
         memset(value, 0, 8);
         value[0] = 1;
         return Nonresident(file, AT_INDEX_ALLOCATION, "$I30", layout->root_index, 1, IMAGE_CLUSTER, 0) &&
@@ -430,6 +536,16 @@ static int FileAttributes(struct Record *file, const struct Layout *layout, unsi
             SecurityIndex(file, 1) && SecurityIndex(file, 0);
     case 10:
         return Nonresident(file, AT_DATA, "", layout->upcase, ClustersFor(bytes), bytes, 0);
+    case EXTEND_RECORD:
+        return ExtendIndex(file, layout);
+    case QUOTA_RECORD:
+        return QuotaIndexes(file, layout);
+    case OBJECT_ID_RECORD:
+        memset(value, 0, sizeof(value));
+        return SmallIndex(file, "$O", 0, COLLATION_ULONGS, value, value + 32);
+    case REPARSE_RECORD:
+        memset(value, 0, sizeof(value));
+        return SmallIndex(file, "$R", 0, COLLATION_ULONGS, value, value + 32);
     default:
         return Resident(file, AT_DATA, "", NULL, 0);
     }
@@ -541,7 +657,10 @@ static int WriteSystemStreams(const struct NTFSFormatOutput *out, const struct L
             return 0;
     }
     memset(buffer, 0, IMAGE_CLUSTER);
-    buffer[0] = buffer[1] = 255;
+    for (i = 0; i < RESERVED_RECORDS; ++i)
+        BitmapSet(buffer, i);
+    for (i = 0; i < sizeof(extend_files); ++i)
+        BitmapSet(buffer, extend_files[i]);
     if (!WriteAt(out, NTFS_FORMAT_MFT_BITMAP_LCN * IMAGE_CLUSTER, buffer, IMAGE_CLUSTER) ||
         !WriteAttributeDefinitions(out, layout, buffer) || !WriteRoot(out, layout, buffer))
         return 0;
@@ -585,6 +704,7 @@ static int WriteBoot(const struct NTFSFormatOutput *out, const struct Layout *la
                      uint64_t partition_start)
 {
     uint64_t sectors = layout->bytes / IMAGE_SECTOR - 1;
+    uint64_t partition_copy = layout->bytes + NTFS_JOURNAL_TAIL_UNITS * IMAGE_CLUSTER - IMAGE_SECTOR;
 
     memset(buffer, 0, IMAGE_CLUSTER);
     memcpy(buffer, NTFS_JOURNAL_OWNER, 8);
@@ -621,7 +741,8 @@ static int WriteBoot(const struct NTFSFormatOutput *out, const struct Layout *la
     NTFSPut16(buffer + 510, 0xaa55);
 
     return WriteAt(out, layout->bytes - IMAGE_SECTOR, buffer, IMAGE_SECTOR) &&
-        out->flush(out->context) && WriteAt(out, 0, buffer, IMAGE_SECTOR) && out->flush(out->context);
+        WriteAt(out, partition_copy, buffer, IMAGE_SECTOR) && out->flush(out->context) &&
+        WriteAt(out, 0, buffer, IMAGE_SECTOR) && out->flush(out->context);
 }
 
 int NTFSFormatLabel(const char *label)
@@ -636,7 +757,7 @@ int FormatNTFS(const struct NTFSFormatOutput *out, uint64_t bytes, const char *l
                uint64_t partition_start)
 {
     struct Layout layout;
-    uint64_t end = bytes + NTFS_JOURNAL_UNITS * IMAGE_CLUSTER;
+    uint64_t end = bytes + NTFS_JOURNAL_TAIL_UNITS * IMAGE_CLUSTER;
     uint8_t *buffer = out->buffer;
 
     if (bytes < NTFS_FORMAT_MIN_BYTES || bytes > NTFS_FORMAT_MAX_BYTES ||

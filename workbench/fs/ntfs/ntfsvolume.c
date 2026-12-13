@@ -133,7 +133,7 @@ static int CreateImage(const char *path, const char *label, const char *size, co
     errno = 0;
     partition_start = strtoull(start, &end, 10);
     if (!*start || *end || errno || strspn(start, "0123456789") != strlen(start) ||
-        !JournalPartitionStartFits(partition_start, bytes + NTFS_JOURNAL_UNITS * IMAGE_CLUSTER)) {
+        !JournalPartitionStartFits(partition_start, bytes + NTFS_JOURNAL_TAIL_UNITS * IMAGE_CLUSTER)) {
         fputs("Partition start must be a decimal 512-byte sector on a 4 KiB boundary within the device address range\n",
               stderr);
         return 0;

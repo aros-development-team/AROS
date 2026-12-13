@@ -256,7 +256,8 @@ static int PatchRaw(struct NTFSLogReplay *replay, const uint8_t *lcns, unsigned 
 }
 
 /* Native creation logs the protected bytes so a replayer can replace
- * an inactive slot. Recognize this form for read-only replay as well. */
+ * an inactive slot. Recognize this form for read-only replay as well.
+ * A slot Windows freed keeps its old link count and base reference. */
 static int DecodeRawFileCreate(const struct NTFSLogUpdate *update, uint64_t id, uint64_t lsn, uint8_t *record)
 {
     static const uint8_t blank[RECOVERY_FILE_BYTES];
@@ -269,8 +270,7 @@ static int DecodeRawFileCreate(const struct NTFSLogUpdate *update, uint64_t id, 
     if (memcmp(update->undo_data, blank, sizeof(blank))) {
         memcpy(record, update->undo_data, RECOVERY_FILE_BYTES);
         if (NTFSDecodeRecord(record, RECOVERY_FILE_BYTES, "FILE") != NTFS_RECORD_OK ||
-            (NTFSGet16(record + 22) & ~2u) || NTFSGet16(record + 18) || NTFSGet64(record + 32) ||
-            NTFSGet64(record + 8) >= lsn ||
+            (NTFSGet16(record + 22) & 1u) || NTFSGet64(record + 8) >= lsn ||
             (NTFSGet16(record + 4) != 42 && NTFSGet32(record + 44) != id))
             return 0;
         previous = NTFSGet16(record + 16);
