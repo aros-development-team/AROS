@@ -322,6 +322,10 @@ static void t_fpu_misc_exact(void)
 {
     static const struct FPUExactCase cases[] =
     {
+        /* FTWOTOX and FLOG2 clear the integer bit of positive infinity. */
+        {0x11, 0, {0}, {0x7FFF, 0x8000000000000000ULL}, {0x7FFF, 0}, 0x02350010},
+        {0x16, 0, {0}, {0x7FFF, 0x8000000000000000ULL}, {0x7FFF, 0}, 0x02350010},
+
         /* Extract the normalized exponent or signed mantissa. */
         {0x1E, 0, {0}, {0xBFFD, 0xA000000000000000ULL}, {0xC000, 0x8000000000000000ULL}, 0x08350010},
         {0x1E, 0, {0}, {0x4002, 0xA000000000000000ULL}, {0x4000, 0xC000000000000000ULL}, 0x00350010},

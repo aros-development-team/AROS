@@ -1801,7 +1801,7 @@ static struct HJFloat fpu_log2(struct HJFloat src, const struct HJFloatFormat *f
     if (sign)
         return fpu_invalid(status);
     if (fpu_special(src))
-        return src;
+        return (struct HJFloat){0, 0x7FFF};
 
     exponent = fpu_magnitude_exp(&src);
     if (src.sig == FP_INTEGER_BIT)
@@ -1834,7 +1834,7 @@ static struct HJFloat fpu_twotox(struct HJFloat src, const struct HJFloatFormat 
     if (fpu_is_nan(src))
         return fpu_quiet(src, status);
     if (fpu_special(src))
-        return negative ? (struct HJFloat){0} : src;
+        return negative ? (struct HJFloat){0} : (struct HJFloat){0, 0x7FFF};
     if (!src.sig)
         return (struct HJFloat){FP_INTEGER_BIT, FP_BIAS};
 

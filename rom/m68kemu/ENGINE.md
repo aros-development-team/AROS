@@ -235,7 +235,8 @@ Signed zero produces negative infinity and DZ. A negative argument
 other than zero or NaN produces OPERR. `FTWOTOX` computes integer
 powers of two exactly before destination rounding. It returns one for
 either zero and positive zero for negative infinity. Both operations
-pass through positive infinity and quiet signaling NaNs with SNAN.
+return positive infinity with a zero significand for a positive infinity
+source. Both quiet signaling NaNs with SNAN.
 Transcendental results use INEX2 for inexact rounding. Finite results
 outside the destination range use the engine's OVFL and UNFL handling,
 including UNFL for a tiny exact result and accrued underflow only when
