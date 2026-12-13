@@ -143,3 +143,4 @@ Waveform.mcc/MUIA_Waveform_RangeSelect
         Disabling selection or the object, hiding, changing viewport or
         signal, losing activation or button ends the drag without clearing
         the range. Range highlighting is independent of this attribute.
+        Motion and window deactivation are requested only during a range drag.

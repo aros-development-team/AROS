@@ -238,6 +238,7 @@
 *       Disabling range selection or the object, hiding the object,
 *       changing the viewport or signal, losing window activation, or
 *       losing the button ends the drag without clearing the last range.
+*       The class requests motion and deactivation only during a range drag.
 *       The application can display a range even when drag selection is
 *       disabled. No scrolling, time conversion, or playback is involved.
 *
@@ -260,6 +261,29 @@ static LONG Waveform_Y(WORD sample, LONG top, ULONG height)
         / 65535UL);
 }
 
+/* Cancel without relinking a node that Window may be traversing. Zune's
+ * GetDefaultEvents includes all three IDCMP bits, so clearing the class's
+ * delivery mask does not change the native window's subscription. */
+static void Waveform_CancelDrag(struct Waveform_DATA *data)
+{
+    data->dragging = FALSE;
+    data->ehn.ehn_Events = IDCMP_MOUSEBUTTONS;
+}
+
+/* Change registration only on a consumed button event. No caller may
+ * continue Window's event-list traversal after this operation. */
+static void Waveform_Listen(Object *obj, struct Waveform_DATA *data, BOOL drag)
+{
+    DoMethod(_win(obj), MUIM_Window_RemEventHandler, (IPTR)&data->ehn);
+    Waveform_CancelDrag(data);
+    if (drag)
+    {
+        data->dragging = TRUE;
+        data->ehn.ehn_Events |= IDCMP_MOUSEMOVE | IDCMP_INACTIVEWINDOW;
+    }
+    DoMethod(_win(obj), MUIM_Window_AddEventHandler, (IPTR)&data->ehn);
+}
+
 /* Transfer ownership of a completed envelope, preserving the public state. */
 static void Waveform_ReplaceEnvelope(Object *obj, struct Waveform_DATA *data,
     struct Waveform_Bin *bins, ULONG count)
@@ -268,7 +292,7 @@ static void Waveform_ReplaceEnvelope(Object *obj, struct Waveform_DATA *data,
         FreeVec(data->bins);
     data->bins = bins;
     data->count = count;
-    data->dragging = FALSE;
+    Waveform_CancelDrag(data);
     Waveform_Redraw(obj, data);
 }
 
@@ -334,9 +358,7 @@ IPTR Waveform__OM_NEW(Class *cl, Object *obj, struct opSet *msg)
         msg->ops_AttrList) != 0;
     data->dragging = FALSE;
     data->drag_anchor = 0;
-    /* Keep handler membership stable during Window event dispatch. */
-    data->ehn.ehn_Events = IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE
-        | IDCMP_INACTIVEWINDOW;
+    data->ehn.ehn_Events = IDCMP_MOUSEBUTTONS;
     data->ehn.ehn_Priority = 0;
     data->ehn.ehn_Flags = 0;
     data->ehn.ehn_Object = obj;
@@ -382,7 +404,7 @@ IPTR Waveform__OM_SET(Class *cl, Object *obj, struct opSet *msg)
                 if (data->origin != (ULONG)tag->ti_Data)
                 {
                     data->origin = (ULONG)tag->ti_Data;
-                    data->dragging = FALSE;
+                    Waveform_CancelDrag(data);
                     redraw = TRUE;
                 }
                 break;
@@ -391,7 +413,7 @@ IPTR Waveform__OM_SET(Class *cl, Object *obj, struct opSet *msg)
                 if (data->scale != (ULONG)tag->ti_Data)
                 {
                     data->scale = (ULONG)tag->ti_Data;
-                    data->dragging = FALSE;
+                    Waveform_CancelDrag(data);
                     redraw = TRUE;
                 }
                 break;
@@ -415,12 +437,12 @@ IPTR Waveform__OM_SET(Class *cl, Object *obj, struct opSet *msg)
                 ++handled;
                 data->range_select = tag->ti_Data != 0;
                 if (!data->range_select)
-                    data->dragging = FALSE;
+                    Waveform_CancelDrag(data);
                 break;
             case MUIA_Disabled:
             case MUIA_NestedDisabled:
                 if (tag->ti_Data)
-                    data->dragging = FALSE;
+                    Waveform_CancelDrag(data);
                 break;
         }
     }
@@ -490,7 +512,7 @@ IPTR Waveform__MUIM_Cleanup(Class *cl, Object *obj,
 {
     struct Waveform_DATA *data = INST_DATA(cl, obj);
     data->shown = FALSE;
-    data->dragging = FALSE;
+    Waveform_CancelDrag(data);
     DoMethod(_win(obj), MUIM_Window_RemEventHandler, (IPTR)&data->ehn);
     return DoSuperMethodA(cl, obj, (Msg)msg);
 }
@@ -510,7 +532,7 @@ IPTR Waveform__MUIM_Hide(Class *cl, Object *obj, Msg msg)
 {
     struct Waveform_DATA *data = INST_DATA(cl, obj);
     data->shown = FALSE;
-    data->dragging = FALSE;
+    Waveform_CancelDrag(data);
     return DoSuperMethodA(cl, obj, msg);
 }
 
@@ -672,8 +694,9 @@ IPTR Waveform__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
     return 0;
 }
 
-/* Handle point selection and optional range drags with a stable event node.
- * End a drag before notifying on release; do not access instance data after
+/* Handle point selection and optional range drags. Relink only on consumed
+ * button events; cancellation on other paths changes only the delivery mask.
+ * End a drag before release notifications. Do not access instance data after
  * dispatching an application notification. */
 IPTR Waveform__MUIM_HandleEvent(Class *cl, Object *obj,
     struct MUIP_HandleEvent *msg)
@@ -687,7 +710,7 @@ IPTR Waveform__MUIM_HandleEvent(Class *cl, Object *obj,
     BOOL press, release;
     if (imsg && imsg->Class == IDCMP_INACTIVEWINDOW)
     {
-        data->dragging = FALSE;
+        Waveform_CancelDrag(data);
         return 0;
     }
     if (imsg && imsg->Class == IDCMP_MOUSEMOVE)
@@ -696,7 +719,7 @@ IPTR Waveform__MUIM_HandleEvent(Class *cl, Object *obj,
             return 0;
         if (!(imsg->Qualifier & IEQUALIFIER_LEFTBUTTON))
         {
-            data->dragging = FALSE;
+            Waveform_CancelDrag(data);
             return 0;
         }
     }
@@ -705,12 +728,12 @@ IPTR Waveform__MUIM_HandleEvent(Class *cl, Object *obj,
     press = imsg->Class == IDCMP_MOUSEBUTTONS && imsg->Code == SELECTDOWN;
     release = imsg->Class == IDCMP_MOUSEBUTTONS && imsg->Code == SELECTUP;
     if (press)
-        data->dragging = FALSE;
+        Waveform_CancelDrag(data);
     else if (!data->dragging)
         return DoSuperMethodA(cl, obj, (Msg)msg);
     else if (!release && imsg->Class != IDCMP_MOUSEMOVE)
     {
-        data->dragging = FALSE;
+        Waveform_CancelDrag(data);
         return DoSuperMethodA(cl, obj, (Msg)msg);
     }
     GetAttr(MUIA_Disabled, obj, &disabled);
@@ -721,7 +744,7 @@ IPTR Waveform__MUIM_HandleEvent(Class *cl, Object *obj,
     if (disabled || w <= 0 || w > 32768 || h <= 0 || h > 32768 ||
         !Waveform_GetView(data, &view))
     {
-        data->dragging = FALSE;
+        Waveform_CancelDrag(data);
         if (imsg->Class == IDCMP_MOUSEMOVE)
             return 0;
         return DoSuperMethodA(cl, obj, (Msg)msg);
@@ -738,7 +761,7 @@ IPTR Waveform__MUIM_HandleEvent(Class *cl, Object *obj,
         if (data->range_select)
         {
             data->drag_anchor = selected;
-            data->dragging = TRUE;
+            Waveform_Listen(obj, data, TRUE);
             SetAttrs(obj, MUIA_Waveform_SelStart, (IPTR)selected,
                 MUIA_Waveform_SelEnd, (IPTR)selected,
                 MUIA_Waveform_Selected, (IPTR)selected, TAG_DONE);
@@ -753,7 +776,7 @@ IPTR Waveform__MUIM_HandleEvent(Class *cl, Object *obj,
         ULONG end = selected > data->drag_anchor
             ? selected : data->drag_anchor;
         if (release)
-            data->dragging = FALSE;
+            Waveform_Listen(obj, data, FALSE);
         if (start != data->sel_start || end != data->sel_end)
             SetAttrs(obj, MUIA_Waveform_SelStart, (IPTR)start,
                 MUIA_Waveform_SelEnd, (IPTR)end, TAG_DONE);
