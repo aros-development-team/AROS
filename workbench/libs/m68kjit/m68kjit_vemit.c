@@ -24,7 +24,7 @@ struct VStub
     VFix fix[3];
     unsigned nfix, back;
     uint8_t kind, areg, yield_mode, yield_flags, flag_size;
-    int8_t dst_reg;
+    int8_t dst_reg, flag_src;
     int32_t disp;
     uint32_t pc, next_pc;
 };
@@ -86,6 +86,7 @@ static struct VStub *new_stub(struct VTrans *t)
     s->yield_flags = HJ_YF_NONE;
     s->flag_size = 0;
     s->dst_reg = -1;
+    s->flag_src = -1;
     s->disp = 0;
     s->next_pc = 0;
     return s;
@@ -133,10 +134,12 @@ static void emit_store(struct VTrans *t, int kind, int areg,
 
         s->yield_mode = HJ_YIELD_STORE;
         s->next_pc = t->in->next;
-        if (yf == HJ_YF_CLR || (yf == HJ_YF_LOGIC && !t->in->need))
+        if (insn_need_stub_flags(yf, t->in->need))
         {
             s->yield_flags = (uint8_t)yf;
             s->flag_size = t->in->size;
+            if (t->in->kind == K_ALUM)
+                s->flag_src = (int8_t)t->in->src.reg;
         }
         if (post_ea && post_ea->mode == EA_POST)
         {
@@ -149,6 +152,58 @@ static void emit_store(struct VTrans *t, int kind, int areg,
 static void emit_add_const(struct VEmit *e, int rd, int rn, int32_t c);
 static void flags_logic(struct VEmit *e, int reg, int size);
 static void flags_const(struct VEmit *e, uint32_t nz);
+static void emit_arith(struct VEmit *e, int sub, int size, int dval, int sval, int out,
+                       unsigned want);
+static void emit_addx_core(struct VEmit *e, int sub, int size, int dval, int sval, int want_flags);
+
+static void emit_stub_flags(struct VEmit *e, const struct VStub *s)
+{
+    int sval;
+
+    switch (s->yield_flags)
+    {
+    case HJ_YF_CLR:
+        flags_const(e, HJF_Z);
+        break;
+    case HJ_YF_LOGIC:
+        flags_logic(e, V_VAL, s->flag_size);
+        break;
+    case HJ_YF_ADD:
+        sval = s->flag_src >= 0 ? VD(s->flag_src) : V_SRC;
+        v_alu(e, V_SUB, V_RES, V_VAL, sval);
+        emit_arith(e, 0, s->flag_size, V_RES, sval, -1, HJF_ALL);
+        break;
+    case HJ_YF_SUB:
+        sval = s->flag_src >= 0 ? VD(s->flag_src) : V_SRC;
+        v_alu(e, V_ADD, V_RES, V_VAL, sval);
+        emit_arith(e, 1, s->flag_size, V_RES, sval, -1, HJF_ALL);
+        break;
+    case HJ_YF_NEG:
+        v_alu(e, V_SUB, V_RES, V_ZERO, V_VAL);
+        emit_arith(e, 1, s->flag_size, V_ZERO, V_RES, -1, HJF_ALL);
+        break;
+    case HJ_YF_ADDX:
+        v_alui(e, V_SHR, V_F1, V_FLAGS, 4);
+        v_alu(e, V_SUB, V_VAL, V_VAL, V_SRC);
+        v_alu(e, V_SUB, V_VAL, V_VAL, V_F1);
+        emit_addx_core(e, 0, s->flag_size, V_VAL, V_SRC, 1);
+        break;
+    case HJ_YF_SUBX:
+        v_alui(e, V_SHR, V_F1, V_FLAGS, 4);
+        v_alu(e, V_ADD, V_VAL, V_VAL, V_SRC);
+        v_alu(e, V_ADD, V_VAL, V_VAL, V_F1);
+        emit_addx_core(e, 1, s->flag_size, V_VAL, V_SRC, 1);
+        break;
+    case HJ_YF_NEGX:
+        v_alui(e, V_SHR, V_F1, V_FLAGS, 4);
+        v_alu(e, V_SUB, V_VAL, V_ZERO, V_VAL);
+        v_alu(e, V_SUB, V_VAL, V_VAL, V_F1);
+        emit_addx_core(e, 1, s->flag_size, V_ZERO, V_VAL, 1);
+        break;
+    default:
+        break;
+    }
+}
 
 static void emit_stubs(struct VTrans *t)
 {
@@ -177,10 +232,8 @@ static void emit_stubs(struct VTrans *t)
                 v_alu(e, V_ADD, V_SCR, V_SCR, V_F1);
                 more = v_bri(e, VC_GTU, V_SCR, 32, 0);
             }
-            if (s->yield_flags == HJ_YF_CLR)
-                flags_const(e, HJF_Z);
-            else if (s->yield_flags == HJ_YF_LOGIC)
-                flags_logic(e, V_VAL, s->flag_size);
+            if (s->yield_flags != HJ_YF_NONE)
+                emit_stub_flags(e, s);
             if (s->yield_mode == HJ_YIELD_LINK)
             {
                 if (s->dst_reg != 7)
@@ -544,14 +597,78 @@ static void emit_rmw(struct VTrans *t, const struct HJInsn *in, int op, int sval
     emit_post(t, &in->dst, in->size);
 }
 
+static void emit_addx_core(struct VEmit *e, int sub, int size, int dval, int sval, int want_flags)
+{
+    int w = 8 * size, aop = sub ? V_SUB : V_ADD;
+
+    v_alui(e, V_SHR, V_F1, V_FLAGS, 4);                 /* X */
+    if (size == 4)
+    {
+        v_ext64(e, 0, V_SCR, dval);
+        v_ext64(e, 0, V_F2, sval);
+        v_alu64(e, aop, V_SCR, V_SCR, V_F2);
+        v_ext64(e, 0, V_F1, V_F1);
+        v_alu64(e, aop, V_SCR, V_SCR, V_F1);
+        if (want_flags)
+        {
+            v_alui64(e, V_SHR, V_F2, V_SCR, 32);
+            v_alui64(e, V_AND, V_F2, V_F2, 1);
+            v_trunc(e, V_F2, V_F2);                     /* C */
+        }
+        v_trunc(e, V_SCR, V_SCR);
+    }
+    else
+    {
+        v_ext(e, size == 1 ? V_ZX8 : V_ZX16, V_SCR, dval);
+        v_ext(e, size == 1 ? V_ZX8 : V_ZX16, V_F2, sval);
+        v_alu(e, aop, V_SCR, V_SCR, V_F2);
+        v_alu(e, aop, V_SCR, V_SCR, V_F1);
+        if (want_flags)
+        {
+            v_alui(e, V_SHR, V_F2, V_SCR, (uint32_t)w);
+            v_alui(e, V_AND, V_F2, V_F2, 1);            /* C */
+        }
+        v_ext(e, size == 1 ? V_ZX8 : V_ZX16, V_SCR, V_SCR);
+    }
+    if (want_flags)
+    {
+        /* V into F1; Z, old Z kept only for a zero result, into RES */
+        if (sub)
+        {
+            v_alu(e, V_XOR, V_F1, dval, sval);
+            v_alu(e, V_XOR, V_RES, dval, V_SCR);
+        }
+        else
+        {
+            v_alu(e, V_XOR, V_F1, dval, V_SCR);
+            v_alu(e, V_XOR, V_RES, sval, V_SCR);
+        }
+        v_alu(e, V_AND, V_F1, V_F1, V_RES);
+        v_alui(e, V_SHR, V_F1, V_F1, (uint32_t)(w - 1));
+        v_alui(e, V_AND, V_F1, V_F1, 1);
+        v_setcc(e, VC_EQ, V_RES, V_SCR, V_ZERO);
+        v_alui(e, V_SHL, V_RES, V_RES, 2);
+        v_alu(e, V_AND, V_RES, V_RES, V_FLAGS);
+        v_alu(e, V_OR, V_FLAGS, V_F1, V_RES);
+        v_alui(e, V_SHL, V_F1, V_F2, 1);
+        v_alu(e, V_OR, V_FLAGS, V_FLAGS, V_F1);
+        v_alui(e, V_SHL, V_F1, V_F2, 4);
+        v_alu(e, V_OR, V_FLAGS, V_FLAGS, V_F1);
+        v_alui(e, V_SHR, V_F1, V_SCR, (uint32_t)(w - 1));
+        if (size == 4)
+            v_alui(e, V_AND, V_F1, V_F1, 1);
+        flag_or(e, HJF_N, V_F1);
+    }
+}
+
 /* ADDX, SUBX, NEGX: X in, Z cleared by a non-zero result and kept
    otherwise. The sum is made one bit wider than the operands, so that C is
    the bit above them. */
 static void emit_addx(struct VTrans *t, const struct HJInsn *in)
 {
     struct VEmit *e = &t->e;
-    int size = in->size, w = 8 * size, sub = in->op == OP_SUB;
-    int dval, sval, areg = -1, aop = sub ? V_SUB : V_ADD;
+    int size = in->size, sub = in->op == OP_SUB;
+    int dval, sval, areg = -1;
 
     if (in->count == 1)
     {
@@ -583,64 +700,7 @@ static void emit_addx(struct VTrans *t, const struct HJInsn *in)
         dval = V_VAL;
         areg = ax;
     }
-    v_alui(e, V_SHR, V_F1, V_FLAGS, 4);                 /* X */
-    if (size == 4)
-    {
-        v_ext64(e, 0, V_SCR, dval);
-        v_ext64(e, 0, V_F2, sval);
-        v_alu64(e, aop, V_SCR, V_SCR, V_F2);
-        v_ext64(e, 0, V_F1, V_F1);
-        v_alu64(e, aop, V_SCR, V_SCR, V_F1);
-        if (in->need)
-        {
-            v_alui64(e, V_SHR, V_F2, V_SCR, 32);
-            v_alui64(e, V_AND, V_F2, V_F2, 1);
-            v_trunc(e, V_F2, V_F2);                     /* C */
-        }
-        v_trunc(e, V_SCR, V_SCR);
-    }
-    else
-    {
-        v_ext(e, size == 1 ? V_ZX8 : V_ZX16, V_SCR, dval);
-        v_ext(e, size == 1 ? V_ZX8 : V_ZX16, V_F2, sval);
-        v_alu(e, aop, V_SCR, V_SCR, V_F2);
-        v_alu(e, aop, V_SCR, V_SCR, V_F1);
-        if (in->need)
-        {
-            v_alui(e, V_SHR, V_F2, V_SCR, (uint32_t)w);
-            v_alui(e, V_AND, V_F2, V_F2, 1);            /* C */
-        }
-        v_ext(e, size == 1 ? V_ZX8 : V_ZX16, V_SCR, V_SCR);
-    }
-    if (in->need)
-    {
-        /* V into F1; Z, old Z kept only for a zero result, into RES */
-        if (sub)
-        {
-            v_alu(e, V_XOR, V_F1, dval, sval);
-            v_alu(e, V_XOR, V_RES, dval, V_SCR);
-        }
-        else
-        {
-            v_alu(e, V_XOR, V_F1, dval, V_SCR);
-            v_alu(e, V_XOR, V_RES, sval, V_SCR);
-        }
-        v_alu(e, V_AND, V_F1, V_F1, V_RES);
-        v_alui(e, V_SHR, V_F1, V_F1, (uint32_t)(w - 1));
-        v_alui(e, V_AND, V_F1, V_F1, 1);
-        v_setcc(e, VC_EQ, V_RES, V_SCR, V_ZERO);
-        v_alui(e, V_SHL, V_RES, V_RES, 2);
-        v_alu(e, V_AND, V_RES, V_RES, V_FLAGS);
-        v_alu(e, V_OR, V_FLAGS, V_F1, V_RES);
-        v_alui(e, V_SHL, V_F1, V_F2, 1);
-        v_alu(e, V_OR, V_FLAGS, V_FLAGS, V_F1);
-        v_alui(e, V_SHL, V_F1, V_F2, 4);
-        v_alu(e, V_OR, V_FLAGS, V_FLAGS, V_F1);
-        v_alui(e, V_SHR, V_F1, V_SCR, (uint32_t)(w - 1));
-        if (size == 4)
-            v_alui(e, V_AND, V_F1, V_F1, 1);
-        flag_or(e, HJF_N, V_F1);
-    }
+    emit_addx_core(e, sub, size, dval, sval, in->need != 0);
     if (in->dst.mode == EA_DN)
         v_insert(e, VD(in->dst.reg), V_SCR, size);
     else

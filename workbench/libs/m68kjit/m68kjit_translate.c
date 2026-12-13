@@ -753,10 +753,11 @@ static void decode_backend(const struct M68KEngDomain *dom, uint32_t pc,
 
 
 /* Which flags each instruction must compute: those a later instruction of
-   the block reads before another sets them. Everything is live at the end
-   and at every instruction that can end the run after an MMIO write; stores
-   covered by insn_stub_flags() materialize dead NZVC in their slow stub on
-   yield, so only preserved flags (X) stay live before them. */
+   the block reads before another sets them. Architectural CCR must be
+   complete at block end and at every MMIO store boundary; for stores
+   covered by insn_stub_flags(), the yield stub supplies deferred flags on
+   yield, so need only carries flags read later in the block and only flags
+   the store preserves or reads stay live before it. */
 static void flag_liveness(struct HJInsn *in, unsigned n)
 {
     uint8_t live = HJF_ALL;
@@ -1034,7 +1035,8 @@ static void mj_write(struct HJCpu *c, uint32_t addr, uint32_t width, uint32_t va
 
 /* Called from translated code. A longword is two word accesses, the word
    at addr first, each routed by itself. Stores return the written value so
-   the out-of-line stub can compute deferred NZVC flags on MMIO yield. */
+   the out-of-line stub can compute deferred flags (NZVC, and X for
+   arithmetic stores) on MMIO yield. */
 static uint32_t slow_access(struct HJState *st, uint32_t addr, uint32_t value, uint32_t kind, uint32_t pc)
 {
     struct HJCpu *c = st->backend;

@@ -191,7 +191,13 @@ enum HJYieldFlags
 {
     HJ_YF_NONE = 0,
     HJ_YF_CLR,          /* Z=1, N=V=C=0, X kept */
-    HJ_YF_LOGIC         /* N,Z from stored value in VAL, V=C=0, X kept */
+    HJ_YF_LOGIC,        /* N,Z from stored value in VAL, V=C=0, X kept */
+    HJ_YF_ADD,          /* ADD/ADDI/ADDQ: dst = VAL - src, then dst + src */
+    HJ_YF_SUB,          /* SUB/SUBI/SUBQ: dst = VAL + src, then dst - src */
+    HJ_YF_NEG,          /* NEG: dst = 0 - VAL, then 0 - dst */
+    HJ_YF_ADDX,         /* ADDX: dst = VAL - src - X, then dst + src + X */
+    HJ_YF_SUBX,         /* SUBX: dst = VAL + src + X, then dst - src - X */
+    HJ_YF_NEGX          /* NEGX: dst = 0 - VAL - X, then 0 - dst - X */
 };
 
 /* Non-terminator instructions that may store to memory: an MMIO write ends
@@ -235,20 +241,59 @@ static inline int insn_writes_mem(const struct HJInsn *in)
     }
 }
 
-/* Stores whose NZVC flags depend only on the stored value (or constant Z for
-   CLR) compute otherwise dead NZVC in the slow stub on yield, with no extra
-   NZVC work on direct RAM. An earlier instruction may need to materialize X
-   for the store boundary. */
+/* Stores whose flags can be reconstructed in the slow stub on MMIO yield
+   from the stored result in VAL (and the surviving source operand, plus
+   untouched X and Z for ADDX/SUBX/NEGX), avoiding dead flag work on direct
+   RAM. Only flags this instruction preserves or reads stay live before it. */
 static inline int insn_stub_flags(const struct HJInsn *in)
 {
-    if (in->kind == K_CLR && in->dst.mode != EA_DN)
+    if (in->dst.mode == EA_DN)
+        return HJ_YF_NONE;
+    switch (in->kind)
+    {
+    case K_CLR:
         return HJ_YF_CLR;
-    if (in->dst.mode != EA_DN &&
-        (in->kind == K_MOVE || in->kind == K_NOT ||
-         ((in->kind == K_ALUM || in->kind == K_ALUI) &&
-          (in->op == OP_AND || in->op == OP_OR || in->op == OP_EOR))))
+    case K_MOVE:
+    case K_NOT:
         return HJ_YF_LOGIC;
-    return HJ_YF_NONE;
+    case K_NEG:
+        return HJ_YF_NEG;
+    case K_ALUM:
+    case K_ALUI:
+        if (in->op == OP_AND || in->op == OP_OR || in->op == OP_EOR)
+            return HJ_YF_LOGIC;
+        if (in->op == OP_ADD)
+            return HJ_YF_ADD;
+        if (in->op == OP_SUB)
+            return HJ_YF_SUB;
+        return HJ_YF_NONE;
+    case K_QUICK:
+        if (in->dst.mode == EA_AN)
+            return HJ_YF_NONE;
+        return in->op == OP_SUB ? HJ_YF_SUB : HJ_YF_ADD;
+    case K_ADDX:
+        if (in->count == 1)
+            return HJ_YF_NEGX;
+        return in->op == OP_SUB ? HJ_YF_SUBX : HJ_YF_ADDX;
+    default:
+        return HJ_YF_NONE;
+    }
+}
+
+/* Whether the slow stub must materialize deferred flags on MMIO yield.
+   ADD/SUB/NEG can compute only a subset of HJF_ALL on the hot path (such as
+   X alone), so the stub materializes all five whenever need != HJF_ALL.
+   LOGIC and ADDX/SUBX/NEGX either compute all their flags inline (need != 0)
+   or none (need == 0); CLR always defers inline flags past the store. */
+static inline int insn_need_stub_flags(int yf, unsigned need)
+{
+    if (yf == HJ_YF_NONE)
+        return 0;
+    if (yf == HJ_YF_CLR)
+        return 1;
+    if (yf == HJ_YF_ADD || yf == HJ_YF_SUB || yf == HJ_YF_NEG)
+        return need != HJF_ALL;
+    return !need;
 }
 
 /* ------------------------------------------------------------------

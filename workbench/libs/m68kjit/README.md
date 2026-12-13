@@ -155,14 +155,19 @@ yield. Generated yield checks are out of line, so direct RAM single- and
 multi-store paths (`MOVEM`, `MOVEP`, modifying bit fields) have no inline
 yield check. With budget left, C also tests the yield word after a successful
 FPU step, at a normal block exit, and at a cached Line-F FPU candidate.
-`MOVE`, `CLR`, `NOT`, and logical RMW stores (`AND`/`OR`/`EOR`,
-`ANDI`/`ORI`/`EORI`) compute otherwise dead NZVC in the slow stub on yield,
-so their own flag work adds no instructions on direct RAM. An earlier
-instruction can still have to materialize X for the store boundary.
-Arithmetic RMW stores (`ADD`/`SUB`, `ADDI`/`SUBI`, `ADDQ`/`SUBQ`,
-`ADDX`/`SUBX`, `NEG`/`NEGX`), memory shifts and rotates, modifying bit and
-bit-field operations, `TAS`, and compare-and-swap (`CAS`) compute the flags
-they define even when those flags would otherwise be dead on direct RAM.
+`MOVE`, `CLR`, `NOT`, logical RMW stores (`AND`/`OR`/`EOR`,
+`ANDI`/`ORI`/`EORI`), and arithmetic RMW stores (`ADD`/`SUB`, `ADDI`/`SUBI`,
+`ADDQ`/`SUBQ`, `NEG`, `ADDX`/`SUBX`/`NEGX`) defer flags not live later in the
+block to the slow stub on MMIO yield, rather than forcing dead flags live on
+direct RAM. When any output flag of `ADDX`/`SUBX`/`NEGX` is live, all five
+flags are computed inline; on AArch64, ordinary arithmetic stores compute
+NZVC together when any of NZVC is live while still handling `X` separately;
+at a block end or before a decoded A-line or fault, all five flags are live
+and computed inline even on direct RAM. An earlier instruction still
+materializes any flags a store preserves (`X` for logical stores) or reads
+(`X` and `Z` for `ADDX`/`SUBX`/`NEGX`). Memory shifts and rotates, modifying
+bit and bit-field operations, `TAS`, and compare-and-swap (`CAS`) compute the
+flags they define even when those flags would otherwise be dead on direct RAM.
 Flag-preserving stores (`PEA`, `LINK`, `MOVEM`, `MOVEP`, `Scc`, `MOVE` from
 `SR`/`CCR`) keep earlier flags live for the store boundary.
 
