@@ -4,7 +4,7 @@ include $(SRCDIR)/config/aros.cfg
 
 DEJAVUARCHIVE := dejavu-fonts-ttf-2.37
 DEJAVUSRC     := $(PORTSDIR)/dejavu/$(DEJAVUARCHIVE)
-DEJAVUFILES   := DejaVuSansMono.ttf DejaVuSansMono-Bold.ttf
+DEJAVUFILES   := DejaVuSans.ttf DejaVuSansMono.ttf DejaVuSansMono-Bold.ttf
 
 #MM- fonts-truetype : fonts-truetype-dejavu
 #MM- fonts-truetype-quick : fonts-truetype-dejavu
