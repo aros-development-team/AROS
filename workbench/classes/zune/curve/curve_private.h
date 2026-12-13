@@ -1,3 +1,6 @@
+/*
+ * Copyright (C) 2026, The AROS Development Team. All rights reserved.
+ */
 #ifndef CURVE_PRIVATE_H
 #define CURVE_PRIVATE_H
 

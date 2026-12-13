@@ -8,7 +8,7 @@
 
 #define MUIC_Curve "Curve.mcc"
 /* Class-local base; subject to the upstream MUI identifier allocation. */
-#define MUIB_Curve (MUIB_AROS | 0x00001000)
+#define MUIB_Curve (MUIB_AROS | 0x00001100)
 
 /* Public tags: min/max in native signed LONG units; min must be < max. */
 #define MUIA_Curve_MinX          (MUIB_Curve | 0x01) /* ISG LONG */

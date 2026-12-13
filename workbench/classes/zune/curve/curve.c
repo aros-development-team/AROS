@@ -36,6 +36,8 @@
 *       A primary click selects or inserts a point, dragging moves it, and
 *       Shift + primary click removes a hit point. The class does not
 *       implement undo, playback, multiple curves, or Bezier handles.
+*       A drag ends on primary-button release, loss of the left-button
+*       qualifier, window deactivation, or a request to disable the object.
 *       At most 65535 points are retained.
 *
 */
@@ -73,7 +75,9 @@
 *
 *   RESULT
 *       TRUE if inserted. FALSE for duplicate X, full storage or allocation
-*       failure. On failure the previous points and selection are unchanged.
+*       failure. Successful insertion selects the new point and ends any
+*       active drag. On failure the previous points, selection, and drag
+*       state are unchanged.
 *
 */
 /****** Curve.mcc/MUIM_Curve_RemovePoint ************************************
@@ -166,8 +170,9 @@
 *   NOTES
 *       Reports coordinates from the last recorded non-drag mouse move,
 *       using the view range at the time of that event. A move outside
-*       the object invalidates the cursor when no drag is active. The
-*       method does not change the curve or selection.
+*       the object invalidates the cursor when no drag is active. Window
+*       deactivation and object disablement also invalidate the cursor.
+*       The method does not change the curve or selection.
 *
 */
 /****** Curve.mcc/MUIA_Curve_Interpolation **********************************
@@ -460,6 +465,7 @@ static BOOL Curve_Insert(struct Curve_DATA *data, LONG x, LONG y, ULONG *index)
         FreeVec(data->points);
     data->points = copy;
     ++data->count;
+    data->dragging = FALSE;
     data->selected = at;
     if (index)
         *index = at;
@@ -551,7 +557,8 @@ IPTR Curve__OM_NEW(Class *cl, Object *obj, struct opSet *msg)
     data->shown = FALSE;
     data->cursorValid = FALSE;
     data->dragging = FALSE;
-    data->ehn.ehn_Events = IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE;
+    data->ehn.ehn_Events = IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE |
+                           IDCMP_INACTIVEWINDOW;
     data->ehn.ehn_Priority = 0;
     data->ehn.ehn_Flags = 0;
     data->ehn.ehn_Object = obj;
@@ -568,7 +575,7 @@ IPTR Curve__OM_DISPOSE(Class *cl, Object *obj, Msg msg)
     return DoSuperMethodA(cl, obj, msg);
 }
 
-/* Apply view attributes as a coherent range pair on each axis. */
+/* Apply view ranges and cancel interaction across disable notifications. */
 IPTR Curve__OM_SET(Class *cl, Object *obj, struct opSet *msg)
 {
     struct Curve_DATA *data = INST_DATA(cl, obj);
@@ -578,11 +585,26 @@ IPTR Curve__OM_SET(Class *cl, Object *obj, struct opSet *msg)
     LONG minY = data->minY, maxY = data->maxY;
     ULONG mode = data->interpolation, snapX = data->snapX;
     BOOL redraw = FALSE;
-    IPTR handled = 0;
+    BOOL checkDisabled = FALSE, cursorCleared = FALSE;
+    IPTR handled = 0, result;
     while ((tag = NextTagItem(&tags)))
     {
         switch (tag->ti_Tag)
         {
+            case MUIA_Disabled:
+            case MUIA_NestedDisabled:
+                checkDisabled = TRUE;
+                if (tag->ti_Data)
+                {
+                    /* Cancel before synchronous superclass notifications. */
+                    data->dragging = FALSE;
+                    if (data->cursorValid)
+                    {
+                        data->cursorValid = FALSE;
+                        cursorCleared = TRUE;
+                    }
+                }
+                break;
             case MUIA_Curve_MinX: minX = (LONG)tag->ti_Data; ++handled; break;
             case MUIA_Curve_MaxX: maxX = (LONG)tag->ti_Data; ++handled; break;
             case MUIA_Curve_MinY: minY = (LONG)tag->ti_Data; ++handled; break;
@@ -615,7 +637,24 @@ IPTR Curve__OM_SET(Class *cl, Object *obj, struct opSet *msg)
     data->snapX = snapX;
     if (redraw)
         Curve_Redraw(obj, data);
-    return handled + DoSuperMethodA(cl, obj, (Msg)msg);
+    result = handled + DoSuperMethodA(cl, obj, (Msg)msg);
+    if (checkDisabled)
+    {
+        IPTR disabled = FALSE;
+        GetAttr(MUIA_Disabled, obj, &disabled);
+        if (disabled)
+        {
+            data->dragging = FALSE;
+            if (data->cursorValid)
+            {
+                data->cursorValid = FALSE;
+                cursorCleared = TRUE;
+            }
+        }
+        if (cursorCleared)
+            Curve_Redraw(obj, data);
+    }
+    return result;
 }
 
 /* Read class-owned properties without exposing mutable storage. */
@@ -774,20 +813,12 @@ IPTR Curve__MUIM_HandleEvent(Class *cl, Object *obj,
 {
     struct Curve_DATA *data = INST_DATA(cl, obj);
     struct IntuiMessage *imsg = msg->imsg;
-    IPTR disabled = FALSE;
     LONG x, y, width, height, px, py;
     BOOL inside, changed;
     ULONG hit;
-    if (!data->shown || !imsg ||
-        (imsg->Class != IDCMP_MOUSEMOVE &&
-         imsg->Class != IDCMP_MOUSEBUTTONS))
+    if (!data->shown || !imsg)
         return DoSuperMethodA(cl, obj, (Msg)msg);
-    GetAttr(MUIA_Disabled, obj, &disabled);
-    x = (LONG)imsg->MouseX - _mleft(obj);
-    y = (LONG)imsg->MouseY - _mtop(obj);
-    width = _mwidth(obj);
-    height = _mheight(obj);
-    if (disabled)
+    if (imsg->Class == IDCMP_INACTIVEWINDOW)
     {
         data->dragging = FALSE;
         if (data->cursorValid)
@@ -797,9 +828,12 @@ IPTR Curve__MUIM_HandleEvent(Class *cl, Object *obj,
         }
         return DoSuperMethodA(cl, obj, (Msg)msg);
     }
-    if (width <= 0 || height <= 0 || width > 32768 || height > 32768)
+    if (imsg->Class != IDCMP_MOUSEMOVE &&
+        imsg->Class != IDCMP_MOUSEBUTTONS)
         return DoSuperMethodA(cl, obj, (Msg)msg);
-    inside = x >= 0 && x < width && y >= 0 && y < height;
+    if (imsg->Class == IDCMP_MOUSEMOVE &&
+        !(imsg->Qualifier & IEQUALIFIER_LEFTBUTTON))
+        data->dragging = FALSE;
     if (imsg->Class == IDCMP_MOUSEBUTTONS && imsg->Code == SELECTUP)
     {
         if (data->dragging)
@@ -809,6 +843,13 @@ IPTR Curve__MUIM_HandleEvent(Class *cl, Object *obj,
         }
         return DoSuperMethodA(cl, obj, (Msg)msg);
     }
+    x = (LONG)imsg->MouseX - _mleft(obj);
+    y = (LONG)imsg->MouseY - _mtop(obj);
+    width = _mwidth(obj);
+    height = _mheight(obj);
+    if (width <= 0 || height <= 0 || width > 32768 || height > 32768)
+        return DoSuperMethodA(cl, obj, (Msg)msg);
+    inside = x >= 0 && x < width && y >= 0 && y < height;
     if (imsg->Class == IDCMP_MOUSEMOVE)
     {
         if (data->dragging && data->selected < data->count)
