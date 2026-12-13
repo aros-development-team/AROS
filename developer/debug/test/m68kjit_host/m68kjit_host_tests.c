@@ -2775,6 +2775,7 @@ static void t_div_host_read(void)
 #include "regressions/test_fpu_delivery.c"
 #include "regressions/test_fpu_misc.c"
 #include "regressions/test_fpu_trans.c"
+#include "regressions/test_fpu_trig.c"
 
 static void check_fmove(void)
 {
@@ -2874,6 +2875,21 @@ int main(int argc, char **argv)
         group("fpu-trans-access", t_fpu_trans_access);
         printf("m68kjit FPU exponentials and logarithms: %u checks, %u failed\n",
                checks, failures);
+        return failures ? 1 : 0;
+    }
+    if (argc == 3 && strcmp(argv[1], "--fpu-trig") == 0)
+    {
+        fpu_arith_vectors_path = argv[2];
+        group("fpu-trig-vectors", t_fpu_trig_vectors);
+        group("fpu-trig-special", t_fpu_trig_special);
+        group("fpu-trig-rounding", t_fpu_trig_rounding);
+        group("fpu-trig-edges", t_fpu_trig_edges);
+        group("fpu-trig-ea", t_fpu_trig_ea);
+        group("fpu-trig-decline", t_fpu_trig_decline);
+        group("fpu-trig-held", t_fpu_trig_held);
+        group("fpu-trig-access", t_fpu_trig_access);
+        printf("m68kjit FPU trigonometric, inverse and hyperbolic operations: "
+               "%u checks, %u failed\n", checks, failures);
         return failures ? 1 : 0;
     }
     if (argc == 2 && strcmp(argv[1], "--fpu-exc") == 0)

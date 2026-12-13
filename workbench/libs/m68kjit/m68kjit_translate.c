@@ -1331,13 +1331,16 @@ enum
 enum
 {
     FP_MOVE = 0, FP_INT = 0x01, FP_INTRZ = 0x03, FP_SQRT = 0x04,
-    FP_LOGNP1 = 0x06, FP_ETOXM1 = 0x08,
+    FP_SINH = 0x02, FP_LOGNP1 = 0x06, FP_ETOXM1 = 0x08,
+    FP_TANH = 0x09, FP_ATAN = 0x0A, FP_ASIN = 0x0C, FP_ATANH = 0x0D,
+    FP_SIN = 0x0E, FP_TAN = 0x0F,
     FP_ETOX = 0x10, FP_TWOTOX = 0x11, FP_TENTOX = 0x12,
     FP_LOGN = 0x14, FP_LOG10 = 0x15, FP_LOG2 = 0x16,
-    FP_ABS = 0x18, FP_NEG = 0x1A, FP_GETEXP = 0x1E, FP_GETMAN = 0x1F,
+    FP_ABS = 0x18, FP_COSH = 0x19, FP_NEG = 0x1A, FP_ACOS = 0x1C, FP_COS = 0x1D,
+    FP_GETEXP = 0x1E, FP_GETMAN = 0x1F,
     FP_DIV = 0x20, FP_MOD = 0x21, FP_ADD = 0x22, FP_MUL = 0x23,
     FP_SGLDIV = 0x24, FP_REM = 0x25, FP_SCALE = 0x26, FP_SGLMUL = 0x27,
-    FP_SUB = 0x28, FP_CMP = 0x38, FP_TST = 0x3A
+    FP_SUB = 0x28, FP_SINCOS = 0x30, FP_CMP = 0x38, FP_TST = 0x3A
 };
 enum { FP_NEAREST, FP_TO_ZERO, FP_DOWN, FP_UP };
 enum
@@ -1624,6 +1627,8 @@ struct HJFixed
     uint32_t word[FP_FIXED_WORDS];
 };
 
+#include "m68kjit_fpu_trig_table.h"
+
 static const struct HJFixed fpu_fixed_one = {{[FP_FIXED_FRAC] = 1}};
 /* Floors of ln(2) and 1/ln(2) times 2^256. */
 static const struct HJFixed fpu_fixed_ln2 =
@@ -1815,7 +1820,7 @@ static struct HJFloat fpu_fixed_enclosure(struct HJFixed low, struct HJFixed wid
 
     /* A set sticky bit rounds from above its argument. For a strict
        upper bound, approach from inside the last fixed-point cell.
-       The magnitudes are >= 2^-67 before scaling, so every reachable
+       The magnitudes are >= 2^-100 before scaling, so every reachable
        rounding or tininess boundary is on the fixed-point grid. */
     if (open)
         high = fpu_fixed_sub(high, (struct HJFixed){{1}});
@@ -1950,6 +1955,15 @@ static int fpu_fixed_cmp(struct HJFixed a, struct HJFixed b)
         if (a.word[i] != b.word[i])
             return a.word[i] > b.word[i] ? 1 : -1;
     return 0;
+}
+
+static int fpu_fixed_exponent(struct HJFixed a)
+{
+    unsigned i = FP_FIXED_FRAC;
+
+    while (!a.word[i])
+        i--;
+    return ((int)i - FP_FIXED_FRAC) * 32 + 31 - __builtin_clz(a.word[i]);
 }
 
 /* For 0 <= numerator < denominator <= 3, successive binary digits
@@ -2188,12 +2202,8 @@ static struct HJFixed fpu_fixed_log1p_arg(struct HJFixed m, int *exponent, int n
     struct HJFixed one = fpu_fixed_shift(fpu_fixed_one, -k);
     struct HJFixed x = fpu_fixed_shift(m, *exponent - k);
     struct HJFixed sum = negative ? fpu_fixed_sub(one, x) : fpu_fixed_add(one, x);
-    unsigned i = FP_FIXED_FRAC;
-    int adjustment;
+    int adjustment = fpu_fixed_exponent(sum);
 
-    while (!sum.word[i])
-        i--;
-    adjustment = ((int)i - FP_FIXED_FRAC) * 32 + 31 - __builtin_clz(sum.word[i]);
     *exponent = k + adjustment;
     return fpu_fixed_shift(sum, -adjustment);
 }
@@ -2273,6 +2283,507 @@ static struct HJFloat fpu_logarithm(struct HJFloat src, unsigned operation,
        All three errors are strictly below 32768 units. */
     return fpu_fixed_center(magnitude, 32768, 0, exponent < 0 ? 0x8000 : 0,
                             fmt, mode, status, intermediate);
+}
+
+static struct HJFloat fpu_trig_center(struct HJFixed center, int error, int scale,
+                                      unsigned sign, const struct HJFloatFormat *fmt, unsigned mode,
+                                      unsigned *status, struct HJFloatIntermediate *intermediate)
+{
+    struct HJFixed radius = fpu_fixed_shift(fpu_fixed_one, error);
+
+    *status |= FP_INEX2;
+    return fpu_fixed_enclosure(fpu_fixed_sub(center, radius), fpu_fixed_add(radius, radius), 1,
+                               scale, sign, fmt, mode, status, intermediate);
+}
+
+static uint32_t fpu_reduce_word(const uint32_t *product, unsigned bit)
+{
+    unsigned limb = bit / 32, shift = bit % 32;
+
+    return (uint32_t)(((uint64_t)product[limb + 1] << 32 | product[limb]) >> shift);
+}
+
+/* For |x| >= 1/2, let D = table bits + 63 - exponent. The product sig*C
+   at scale 2^-D approximates |x|*2/pi within 2^-448. No integer part
+   above bit D+1 is needed. The chosen n need only be within 1/2 + 2^-448
+   of |x|*2/pi, since the quadrant identities hold for either n at a tie.
+
+   The table generator certifies cancellation with integer arithmetic.
+   For each D it takes the 192-bit prefix A/2^192 of frac(C/2^D).
+   If |q*A/2^192 - p| <= 2^-96 for q < 2^64, then p/q after reduction
+   is within 1/(2*q_reduced^2) of A/2^192 and must be a continued fraction
+   convergent. Its distance multiplied by q_reduced can only decrease.
+   The Euclidean remainders for all such convergents exceed 2^(192-96).
+   The omitted prefix bits contribute < 2^-128 after multiplication by
+   sig. Thus |x*2/pi - n| > 2^-97, even after the table error, and has
+   the same sign as the computed difference. The table retains more
+   than 350 relative bits after cancellation. Taking a 256-bit window
+   and multiplying by floor(pi/2 * 2^256) costs < 4*2^-256 in radians.
+   The reduced angle therefore keeps over 157 relative bits. */
+static struct HJFixed fpu_trig_reduce(uint64_t sig, int exponent, unsigned *quadrant,
+                                      unsigned *sign)
+{
+    uint32_t product[FP_REDUCE_WORDS + 4] = {0};
+    struct HJFixed fraction = {{0}};
+    unsigned point = FP_REDUCE_BITS + 63 - exponent;
+
+    for (unsigned i = 0; i < 2; i++)
+    {
+        uint32_t digit = (uint32_t)(sig >> (32 * i));
+        uint64_t acc = 0;
+
+        for (unsigned j = 0; j < FP_REDUCE_WORDS; j++)
+        {
+            acc = (acc >> 32) + (uint64_t)digit * fpu_fixed_two_over_pi[j] + product[i + j];
+            product[i + j] = (uint32_t)acc;
+        }
+        product[i + FP_REDUCE_WORDS] = (uint32_t)(acc >> 32);
+    }
+    for (unsigned i = 0; i < FP_FIXED_FRAC; i++)
+        fraction.word[i] = fpu_reduce_word(product, point - (FP_FIXED_FRAC - i) * 32);
+    *sign = fraction.word[FP_FIXED_FRAC - 1] >> 31;
+    *quadrant = (fpu_reduce_word(product, point) + *sign) & 3;
+    if (*sign)
+        fraction = fpu_fixed_sub(fpu_fixed_one, fraction);
+    return fpu_fixed_mul(fraction, fpu_fixed_pi_half);
+}
+
+struct HJTrigSeries
+{
+    struct HJFixed factor, cosine;
+};
+
+static struct HJFixed fpu_trig_term(struct HJFixed term, struct HJFixed square, unsigned divisor)
+{
+    return fpu_fixed_div_small(fpu_fixed_mul(term, square), divisor);
+}
+
+/* Compute sin(a)/a and cos(a), or sinh(a)/a and cosh(a), for an angle
+   below 0.786. The input a has error < 4 U, where U = 2^-256, and
+   the computed square has error < 8 U.
+   The term error obeys E' <= 0.31 E + 9/2 + 1 < 8 when E < 8.
+   Summation is exact and the tail after term 36 is below U (bound the
+   remaining factorial terms by a geometric series). Both errors are
+   < 289 U. Multiplication by a to recover the sine costs < 1024 U total. */
+static struct HJTrigSeries fpu_trig_series(struct HJFixed a, int hyperbolic)
+{
+    struct HJFixed square = fpu_fixed_mul(a, a), s = fpu_fixed_one, c = s;
+    struct HJTrigSeries sum = {s, c};
+
+    for (unsigned k = 2; k <= 72; k += 2)
+    {
+        s = fpu_trig_term(s, square, k * (k + 1));
+        c = fpu_trig_term(c, square, (k - 1) * k);
+        if (hyperbolic || !(k & 2))
+        {
+            sum.factor = fpu_fixed_add(sum.factor, s);
+            sum.cosine = fpu_fixed_add(sum.cosine, c);
+        }
+        else
+        {
+            sum.factor = fpu_fixed_sub(sum.factor, s);
+            sum.cosine = fpu_fixed_sub(sum.cosine, c);
+        }
+    }
+    return sum;
+}
+
+/* The reduction gives |sin(a)| > 2^-97 by sin(a) >= 2*a/pi, and
+   cos(a) > 1/2. For the unreduced path a >= 2^-36. The computed
+   exponents are therefore >= -98, in either quadrant ordering.
+   Let s be the larger shift, including halving the numerator, and
+   E = 1024 U * 2^s with U = 2^-256. The computed denominator before
+   shifting is below 2, so its shift is nonnegative and
+   1024 U <= E <= 2^-148. The shifted numerator N in [1/2, 1)
+   has error <= E + U, allowing for truncation when halving.
+   The shifted denominator D in [1, 2) has error <= E.
+   Since N/D < 1 and the exact scaled denominator is >= 1 - E,
+   the quotient error including division truncation is less than
+   (2*E + U)/(1 - E) + U < 4*E = 2^(-244 + s).
+   The width is 2^(-243 + s), at most 2^-241 for |a| >= pi/8
+   and 2^-145 at the certified shift limit of 98. The truncated
+   quotient is >= 1/4, so even the largest radius, 2^-146,
+   leaves the lower endpoint above 1/8, well above the 2^-100
+   minimum in fpu_fixed_enclosure(). */
+static struct HJFloat fpu_trig_tangent(struct HJFixed sine, struct HJFixed cosine,
+                                       unsigned sign, const struct HJFloatFormat *fmt,
+                                       unsigned mode, unsigned *status,
+                                       struct HJFloatIntermediate *intermediate)
+{
+    int numerator_shift = -fpu_fixed_exponent(sine) - 1;
+    int denominator_shift = -fpu_fixed_exponent(cosine);
+    int max_shift = numerator_shift > denominator_shift ? numerator_shift : denominator_shift;
+    struct HJFixed ratio = fpu_fixed_ratio(fpu_fixed_shift(sine, numerator_shift),
+                                           fpu_fixed_shift(cosine, denominator_shift));
+
+    return fpu_trig_center(ratio, -244 + max_shift, denominator_shift - numerator_shift,
+                           sign, fmt, mode, status, intermediate);
+}
+
+/* Below 1/2, the factorial series bound the cosine/cosh correction
+   by x*x and the sine/sinh correction divided by |x| by x*x/4.
+   Dividing by cosine/cosh (>= 7/8) bounds |tan(x)/x - 1| and
+   |tanh(x)/x - 1| by 2*x*x. The derivatives of atan, asin and
+   atanh differ from 1 by < 2*x*x on this interval and have a fixed
+   side of 1. The series and derivatives likewise give the signs
+   of the other corrections. With |x| < 2^-36 and m < 2 the error
+   is < 2^-69 at the indicated scale, even for an extended denormal. */
+static struct HJFloat fpu_trig_tiny(struct HJFixed m, int exponent, unsigned operation,
+                                    unsigned sign, const struct HJFloatFormat *fmt, unsigned mode,
+                                    unsigned *status, struct HJFloatIntermediate *intermediate)
+{
+    int even = operation == FP_COS || operation == FP_COSH;
+    int above = operation != FP_SIN && operation != FP_COS &&
+                operation != FP_ATAN && operation != FP_TANH;
+
+    return fpu_fixed_adjacent(even ? fpu_fixed_one : m, -69, above, even ? 0 : exponent,
+                              even ? 0 : sign, fmt, mode, status, intermediate);
+}
+
+static struct HJFloat fpu_trig_circular(uint64_t sig, int exponent, unsigned operation,
+                                       unsigned sign, struct HJFloat *other,
+                                       const struct HJFloatFormat *fmt, unsigned mode,
+                                       unsigned *status, struct HJFloatIntermediate *intermediate)
+{
+    unsigned q = 0, reduced_sign = 0, sin_sign, cos_sign;
+    struct HJFixed a, sine, cosine;
+    struct HJTrigSeries series;
+    struct HJFloatIntermediate cos_intermediate;
+
+    if (exponent < -36)
+    {
+        struct HJFixed m = fpu_fixed_significand(sig);
+
+        if (operation == FP_SINCOS)
+        {
+            *other = fpu_trig_tiny(m, exponent, FP_COS, sign, fmt, mode,
+                                   status, &cos_intermediate);
+            operation = FP_SIN;
+        }
+        return fpu_trig_tiny(m, exponent, operation, sign, fmt, mode, status, intermediate);
+    }
+    a = exponent < -1 ? fpu_fixed_shift(fpu_fixed_significand(sig), exponent) :
+                       fpu_trig_reduce(sig, exponent, &q, &reduced_sign);
+    series = fpu_trig_series(a, 0);
+    sine = fpu_fixed_mul(a, series.factor);
+    cosine = series.cosine;
+    sin_sign = sign ^ (((q >> 1) ^ ((q & 1) ? 0 : reduced_sign)) << 15);
+    cos_sign = ((((q + 1) >> 1) ^ ((q & 1) ? reduced_sign : 0)) & 1) << 15;
+    if (q & 1)
+    {
+        struct HJFixed swap = sine;
+
+        sine = cosine;
+        cosine = swap;
+    }
+    if (operation == FP_TAN)
+        return fpu_trig_tangent(sine, cosine, sin_sign ^ cos_sign, fmt, mode,
+                                status, intermediate);
+    if (operation == FP_COS)
+        return fpu_fixed_center(cosine, 1024, 0, cos_sign, fmt, mode, status, intermediate);
+    if (operation == FP_SINCOS)
+        *other = fpu_fixed_center(cosine, 1024, 0, cos_sign, fmt, mode, status, &cos_intermediate);
+    return fpu_fixed_center(sine, 1024, 0, sin_sign, fmt, mode, status, intermediate);
+}
+
+/* Restoring square root of the fixed-point integer shifted left 256 bits.
+   Consume two input bits per iteration. The root is rounded down by < U. */
+static struct HJFixed fpu_fixed_sqrt(struct HJFixed x)
+{
+    struct HJFixed root = {{0}}, rem = {{0}};
+
+    for (int pair = 256; pair >= 0; pair--)
+    {
+        struct HJFixed trial = fpu_fixed_shift(root, 2);
+
+        trial.word[0] |= 1;
+        rem = fpu_fixed_shift(rem, 2);
+        if (pair >= 128)
+            rem.word[0] |= (x.word[(pair - 128) / 16] >> (2 * (pair % 16))) & 3;
+        root = fpu_fixed_shift(root, 1);
+        if (fpu_fixed_cmp(rem, trial) >= 0)
+        {
+            rem = fpu_fixed_sub(rem, trial);
+            root.word[0] |= 1;
+        }
+    }
+    return root;
+}
+
+/* atan(t) on [0,1] uses atan(t) = pi/4 - atan((1-t)/(1+t)) above 1/2.
+   After reduction the square is <= 1/4. The recurrence costs < 3 U
+   per power (E' <= E/4 + 2), and division < U per term. The first
+   omitted term, <= (1/2)^259/259, is below U. The ratio and pi/4
+   each cost < U, so the total error is < 1024 U. */
+static struct HJFixed fpu_fixed_atan(struct HJFixed t)
+{
+    struct HJFixed one = fpu_fixed_one, half = fpu_fixed_shift(one, -1);
+    int reflect = fpu_fixed_cmp(t, half) > 0;
+    struct HJFixed square, sum, power;
+
+    if (reflect)
+        t = fpu_fixed_ratio(fpu_fixed_sub(one, t), fpu_fixed_add(one, t));
+    square = fpu_fixed_mul(t, t);
+    sum = power = t;
+    for (unsigned odd = 3; odd <= 257; odd += 2)
+    {
+        struct HJFixed term;
+
+        power = fpu_fixed_mul(power, square);
+        term = fpu_fixed_div_small(power, odd);
+        if (odd & 2)
+            sum = fpu_fixed_sub(sum, term);
+        else
+            sum = fpu_fixed_add(sum, term);
+    }
+    return reflect ? fpu_fixed_sub(fpu_fixed_shift(fpu_fixed_pi_half, -1), sum) : sum;
+}
+
+/* For |x| <= 1/2, asin(|x|) = atan(|x|/sqrt(1-x*x)). The square,
+   root and division cost < 8 U together, since the root exceeds 3/4.
+   Otherwise use acos(|x|) = 2*atan(sqrt((1-|x|)/(1+|x|))).
+   Both 1-|x| and 1+|x| are exact before division. For an extended
+   source below one, 1-|x| >= 2^-64, so the exact ratio exceeds
+   2^-65. The root amplifies the ratio error by < 2^33, then
+   truncates by < U. Since |atan'| <= 1,
+   doubling and the pi additions/subtractions leave error < 2^36 U. */
+static struct HJFixed fpu_fixed_asin_acos(struct HJFixed x, unsigned operation, unsigned sign)
+{
+    struct HJFixed one = fpu_fixed_one, angle;
+
+    if (fpu_fixed_cmp(x, fpu_fixed_shift(one, -1)) <= 0)
+    {
+        struct HJFixed root = fpu_fixed_sqrt(fpu_fixed_sub(one, fpu_fixed_mul(x, x)));
+
+        angle = fpu_fixed_atan(fpu_fixed_ratio(x, root));
+        if (operation == FP_ASIN)
+            return angle;
+        return sign ? fpu_fixed_add(fpu_fixed_pi_half, angle) :
+                      fpu_fixed_sub(fpu_fixed_pi_half, angle);
+    }
+    angle = fpu_fixed_ratio(fpu_fixed_sub(one, x), fpu_fixed_add(one, x));
+    angle = fpu_fixed_shift(fpu_fixed_atan(fpu_fixed_sqrt(angle)), 1);
+    if (operation == FP_ASIN)
+        return fpu_fixed_sub(fpu_fixed_pi_half, angle);
+    return sign ? fpu_fixed_sub(fpu_fixed_shift(fpu_fixed_pi_half, 1), angle) : angle;
+}
+
+static struct HJFixed fpu_fixed_atanh(struct HJFixed m, int exponent)
+{
+    int plus = exponent, minus = exponent;
+    struct HJFixed up = fpu_fixed_log1p_arg(m, &plus, 0);
+    struct HJFixed down = fpu_fixed_log1p_arg(m, &minus, 1);
+
+    /* (ln(1+x) - ln(1-x))/2. Both arguments are exact, even next
+       to one. Each log series, including its input division, costs
+       < 512 U. The exponent of 1-x has magnitude at most 64, so
+       multiplication by the stored ln(2) costs < 64 U. */
+    return fpu_fixed_shift(fpu_fixed_add(fpu_fixed_ln(up, plus), fpu_fixed_ln(down, minus)), -1);
+}
+
+static struct HJFloat fpu_trig_inverse(struct HJFixed m, int exponent, unsigned operation,
+                                       unsigned sign, const struct HJFloatFormat *fmt,
+                                       unsigned mode, unsigned *status,
+                                       struct HJFloatIntermediate *intermediate)
+{
+    struct HJFixed angle;
+    int error;
+
+    /* For large atan, pi/2 - atan(x) <= 1/x. For very small x,
+       |acos(x) - pi/2| <= 2|x|. Include the floor error of pi/2. */
+    if ((operation == FP_ATAN && exponent >= 128) || (operation == FP_ACOS && exponent < -128))
+        return fpu_trig_center(fpu_fixed_pi_half, -126, 0, operation == FP_ACOS ? 0 : sign,
+                               fmt, mode, status, intermediate);
+    if (exponent < -36 && operation != FP_ACOS)
+        return fpu_trig_tiny(m, exponent, operation, sign, fmt, mode, status, intermediate);
+    if (operation == FP_ATANH)
+    {
+        angle = fpu_fixed_atanh(m, exponent);
+        error = -246;
+    }
+    else if (operation == FP_ATAN)
+    {
+        /* Above one, atan(x) = pi/2 - atan(1/x). The reciprocal
+           contributes < U and |atan'| <= 1. */
+        if (exponent >= 0 && (exponent || fpu_fixed_cmp(m, fpu_fixed_one) > 0))
+        {
+            angle = fpu_fixed_ratio(fpu_fixed_shift(fpu_fixed_one, -exponent), m);
+            angle = fpu_fixed_sub(fpu_fixed_pi_half, fpu_fixed_atan(angle));
+        }
+        else
+            angle = fpu_fixed_atan(fpu_fixed_shift(m, exponent));
+        error = -245;
+    }
+    else
+    {
+        angle = fpu_fixed_asin_acos(fpu_fixed_shift(m, exponent), operation, sign);
+        error = -220;
+    }
+    return fpu_trig_center(angle, error, 0, operation == FP_ACOS ? 0 : sign, fmt, mode,
+                           status, intermediate);
+}
+
+static struct HJFloat fpu_hyperbolic_small(struct HJFixed m, int exponent, unsigned operation,
+                                           unsigned sign, const struct HJFloatFormat *fmt,
+                                           unsigned mode, unsigned *status,
+                                           struct HJFloatIntermediate *intermediate)
+{
+    struct HJTrigSeries series = fpu_trig_series(fpu_fixed_shift(m, exponent), 1);
+
+    if (operation == FP_COSH)
+        return fpu_fixed_center(series.cosine, 1024, 0, 0, fmt, mode, status, intermediate);
+    /* sinh(x)/x < cosh(x). Since cosh(x) >= 1, the ratio costs
+       < 2*289 U + U. Multiplying by m < 2 costs < 2048 U in all. */
+    if (operation == FP_TANH)
+        series.factor = fpu_fixed_ratio(series.factor, series.cosine);
+    return fpu_fixed_center(fpu_fixed_mul(m, series.factor), 2048, exponent, sign, fmt, mode,
+                            status, intermediate);
+}
+
+static struct HJFloat fpu_hyperbolic(struct HJFixed m, int exponent, unsigned operation,
+                                     unsigned sign, const struct HJFloatFormat *fmt, unsigned mode,
+                                     unsigned *status, struct HJFloatIntermediate *intermediate)
+{
+    struct HJFixed y, plus, minus;
+    int scale;
+
+    if (operation == FP_COSH)
+        sign = 0;
+    if (exponent < -36)
+        return fpu_trig_tiny(m, exponent, operation, sign, fmt, mode, status, intermediate);
+    if (exponent < -1)
+        return fpu_hyperbolic_small(m, exponent, operation, sign, fmt, mode, status, intermediate);
+    /* For x >= 32, 1-tanh(x) < 2*e^(-2x) < 2^-90 since ln(2) < 7/10. */
+    if (operation == FP_TANH && exponent >= 5)
+        return fpu_fixed_adjacent(fpu_fixed_one, -90, 0, 0, sign, fmt, mode, status, intermediate);
+    /* At |x| >= 2^14, even sinh(|x|) exceeds the extended range. */
+    if (exponent >= 14)
+        return fpu_round_finite(FP_INTEGER_BIT, 1, fmt->max_exp + 1, sign, fmt, mode,
+                                status, intermediate);
+
+    /* Let n be the integer part of the computed y, which approximates
+       x*log2(e). The terms approximate exp(x)*2^-n and exp(-x)*2^-n.
+       As in fpu_exp_reduced, each exp costs < 65536 U before shifting.
+       Sum/difference costs < 2^18 U. For tanh, the sum is >= 1,
+       and the numerator is smaller, so division costs < 2^20 U
+       including both input errors. */
+    y = fpu_fixed_mul(fpu_fixed_shift(m, exponent), fpu_fixed_log2e);
+    scale = (int)y.word[FP_FIXED_FRAC];
+    y.word[FP_FIXED_FRAC] = 0;
+    plus = fpu_fixed_exp_fraction(y);
+    minus = fpu_fixed_exp_fraction(fpu_fixed_sub(fpu_fixed_one, y));
+    minus = fpu_fixed_shift(minus, -2 * scale - 1);
+    if (operation == FP_TANH)
+    {
+        y = fpu_fixed_ratio(fpu_fixed_sub(plus, minus), fpu_fixed_add(plus, minus));
+        return fpu_trig_center(y, -236, 0, sign, fmt, mode, status, intermediate);
+    }
+    y = operation == FP_COSH ? fpu_fixed_add(plus, minus) : fpu_fixed_sub(plus, minus);
+    return fpu_trig_center(y, -238, scale - 1, sign, fmt, mode, status, intermediate);
+}
+
+static struct HJFloat fpu_trig_special(struct HJFloat src, unsigned operation,
+                                       const struct HJFloatFormat *fmt, unsigned mode,
+                                       unsigned *status, struct HJFloatIntermediate *intermediate)
+{
+    unsigned sign = src.se & 0x8000;
+    struct HJFloat one = {FP_INTEGER_BIT, FP_BIAS};
+
+    if (fpu_is_nan(src))
+        return fpu_quiet(src, status);
+    if (!fpu_special(src))
+    {
+        if (operation == FP_COS || operation == FP_COSH)
+            return one;
+        if (operation != FP_ACOS)
+            return (struct HJFloat){0, (uint16_t)sign};
+        sign = 0;
+    }
+    else if (operation == FP_TANH)
+    {
+        one.se |= sign;
+        return one;
+    }
+    else if (operation == FP_SINH || operation == FP_COSH)
+        return (struct HJFloat){0, (uint16_t)(0x7FFF | (operation == FP_SINH ? sign : 0))};
+    else if (operation != FP_ATAN)
+        return fpu_invalid(status);
+    return fpu_fixed_center(fpu_fixed_pi_half, 1, 0, sign, fmt, mode, status, intermediate);
+}
+
+static struct HJFloat fpu_trig_unit(unsigned operation, int exponent, uint64_t sig,
+                                    unsigned sign, const struct HJFloatFormat *fmt, unsigned mode,
+                                    unsigned *status, struct HJFloatIntermediate *intermediate)
+{
+    if (exponent > 0 || sig > FP_INTEGER_BIT)
+        return fpu_invalid(status);
+    if (operation == FP_ATANH)
+    {
+        *status |= FP_DZ;
+        return (struct HJFloat){0, (uint16_t)(sign | 0x7FFF)};
+    }
+    if (operation == FP_ASIN)
+        return fpu_fixed_center(fpu_fixed_pi_half, 1, 0, sign, fmt, mode, status, intermediate);
+    if (sign)
+        return fpu_fixed_center(fpu_fixed_shift(fpu_fixed_pi_half, 1), 2, 0, 0, fmt, mode,
+                                status, intermediate);
+    return (struct HJFloat){0};
+}
+
+static struct HJFloat fpu_trigonometric(struct HJFloat src, unsigned operation,
+                                       struct HJFloat *other, const struct HJFloatFormat *fmt,
+                                       unsigned mode, unsigned *status,
+                                       struct HJFloatIntermediate *intermediate)
+{
+    unsigned sign = src.se & 0x8000;
+    int exponent;
+    struct HJFixed m;
+
+    if (fpu_special(src) || !src.sig)
+    {
+        if (operation == FP_SINCOS)
+        {
+            *other = fpu_trig_special(src, FP_COS, fmt, mode, status, intermediate);
+            operation = FP_SIN;
+        }
+        return fpu_trig_special(src, operation, fmt, mode, status, intermediate);
+    }
+    exponent = fpu_magnitude_exp(&src);
+    if ((operation == FP_ASIN || operation == FP_ACOS || operation == FP_ATANH) && exponent >= 0)
+        return fpu_trig_unit(operation, exponent, src.sig, sign, fmt, mode, status, intermediate);
+    if (operation == FP_SIN || operation == FP_COS || operation == FP_TAN || operation == FP_SINCOS)
+        return fpu_trig_circular(src.sig, exponent, operation, sign, other, fmt, mode,
+                                 status, intermediate);
+    m = fpu_fixed_significand(src.sig);
+    if (operation == FP_SINH || operation == FP_COSH || operation == FP_TANH)
+        return fpu_hyperbolic(m, exponent, operation, sign, fmt, mode, status, intermediate);
+    return fpu_trig_inverse(m, exponent, operation, sign, fmt, mode, status, intermediate);
+}
+
+/* Additional possible exceptions beyond SNAN, before reading an EA.
+   The reduction bound puts |cos| above 2^-97 and |tan| below 2^97,
+   within even single's range. The smallest nonzero acos result is
+   above 2^-32 since an extended x below one has 1-x >= 2^-64 and
+   1-cos(a) <= a*a/2. */
+static unsigned fpu_trig_exceptions(unsigned operation)
+{
+    switch (operation)
+    {
+    case FP_SIN: case FP_SINCOS: case FP_TAN: case FP_ASIN:
+        return FP_OPERR | FP_UNFL | FP_INEX2;
+    case FP_ACOS: case FP_COS:
+        return FP_OPERR | FP_INEX2;
+    case FP_ATANH:
+        return FP_OPERR | FP_DZ | FP_UNFL | FP_INEX2;
+    case FP_ATAN: case FP_TANH:
+        return FP_UNFL | FP_INEX2;
+    case FP_SINH:
+        return FP_OVFL | FP_UNFL | FP_INEX2;
+    case FP_COSH:
+        return FP_OVFL | FP_INEX2;
+    default:
+        return 0;
+    }
 }
 
 /* Additional possible exceptions beyond SNAN, before reading an EA. */
@@ -3296,13 +3807,13 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
     struct HJDec d = { .dom = owner->domain, .at = step->pc + 4 };
     struct HJEA ea;
     struct HJIndirect indirect = {0};
-    struct HJFloat value = {0}, src = {0}, dst = {0};
+    struct HJFloat value = {0}, src = {0}, dst = {0}, cosine = {0};
     struct HJFloatIntermediate intermediate = {0};
     uint16_t words[6] = {0};
     unsigned extension = step->extension, kind = extension >> 13;
     unsigned mode = (step->opcode >> 3) & 7, reg = step->opcode & 7;
     unsigned format = (extension >> 10) & 7, fp = (extension >> 7) & 7;
-    unsigned operation = extension & 0x7F, trans = fpu_trans_exceptions(operation);
+    unsigned operation = extension & 0x7F, trans = fpu_trans_exceptions(operation), trig = 0;
     int movecr = (extension & 0xFC00u) == 0x5C00u;
     unsigned precision = (fpu->fpcr >> 6) & 3;
     unsigned rounding = (fpu->fpcr >> 4) & 3, status = 0;
@@ -3337,6 +3848,9 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
     }
     else if (kind == FP_REG || kind == FP_LOAD)
     {
+        if ((operation & 0x78) == FP_SINCOS)
+            operation = FP_SINCOS;
+        trig = fpu_trig_exceptions(operation);
         switch (operation)
         {
         case 0x41: case 0x45:  /* FSSQRT, FDSQRT */
@@ -3357,6 +3871,9 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
         case FP_DIV: case FP_ADD: case FP_MUL: case FP_SUB:
         case FP_CMP: case FP_TST: case FP_LOG2: case FP_TWOTOX:
         case FP_LOGNP1: case FP_ETOXM1: case FP_ETOX: case FP_TENTOX: case FP_LOGN: case FP_LOG10:
+        case FP_SIN: case FP_COS: case FP_TAN: case FP_SINCOS:
+        case FP_ATAN: case FP_ASIN: case FP_ACOS: case FP_ATANH:
+        case FP_SINH: case FP_COSH: case FP_TANH:
         case FP_GETEXP: case FP_GETMAN: case FP_MOD: case FP_REM: case FP_SCALE:
             break;
         case FP_INT: case FP_INTRZ:  /* Experimental FPSP completion. */
@@ -3376,8 +3893,8 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
         {
             if (precision == 3)
                 return M68KENG_ERR_UNSUPPORTED;
-            if (trans)
-                possible |= trans;
+            if (trans || trig)
+                possible |= trans | trig;
             else if (operation != FP_GETEXP && operation != FP_GETMAN)
             {
                 possible |= FP_INEX2;
@@ -3542,6 +4059,8 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
     {
         if (!out)
         {
+            int write_result;
+
             dst = (struct HJFloat){fpu->fp_significand[fp], fpu->fp_sign_exp[fp]};
             src = value;
             if (movecr)
@@ -3573,6 +4092,9 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
                 value = fpu_log2(value, &fpu_precision[precision], rounding, &status, &intermediate);
             else if (operation == FP_TWOTOX)
                 value = fpu_twotox(value, &fpu_precision[precision], rounding, &status, &intermediate);
+            else if (trig)
+                value = fpu_trigonometric(value, operation, &cosine, &fpu_precision[precision],
+                                           rounding, &status, &intermediate);
             else if (trans)
             {
                 const struct HJFloatFormat *fmt = &fpu_precision[precision];
@@ -3618,17 +4140,7 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
                    destination, OVFL and UNFL write the default result,
                    INEX the rounded one; the condition codes are those
                    of that result either way. */
-                int keep = (exception & (FP_SNAN | FP_OPERR | FP_DZ)) != 0;
-
-                if (movecr || (operation != FP_CMP && operation != FP_TST))
-                {
-                    cc = fpu_cc(value);
-                    if (!keep)
-                    {
-                        fpu->fp_significand[fp] = value.sig;
-                        fpu->fp_sign_exp[fp] = value.se;
-                    }
-                }
+                write_result = !(exception & (FP_SNAN | FP_OPERR | FP_DZ));
             }
             else
             {
@@ -3637,11 +4149,22 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
                    result only when rounding completed and inexact was
                    selected. */
                 completed = !exception || (exception & (FP_INEX1 | FP_INEX2));
-                if (completed && (movecr || (operation != FP_CMP && operation != FP_TST)))
+                write_result = completed;
+            }
+            if ((hold || completed) && (movecr || (operation != FP_CMP && operation != FP_TST)))
+            {
+                cc = fpu_cc(value);
+                if (write_result)
                 {
+                    if (trig && operation == FP_SINCOS)
+                    {
+                        unsigned fpc = extension & 7;
+
+                        fpu->fp_significand[fpc] = cosine.sig;
+                        fpu->fp_sign_exp[fpc] = cosine.se;
+                    }
                     fpu->fp_significand[fp] = value.sig;
                     fpu->fp_sign_exp[fp] = value.se;
-                    cc = fpu_cc(value);
                 }
             }
         }

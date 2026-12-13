@@ -219,10 +219,16 @@ register stay at the instruction boundary.
 The experimental engine provides a software service for `FINT`,
 `FINTRZ`, `FSGLMUL`, `FSGLDIV`, `FMOVECR`, `FLOG2`, `FTWOTOX`,
 `FETOX`, `FETOXM1`, `FTENTOX`, `FLOGN`, `FLOG10`, `FLOGNP1`,
-`FSCALE`, `FGETEXP`, `FGETMAN`, `FMOD` and `FREM`.
+`FSCALE`, `FGETEXP`, `FGETMAN`, `FMOD`, `FREM`, `FSIN`, `FCOS`,
+`FTAN`, `FSINCOS`, `FATAN`, `FASIN`, `FACOS`, `FATANH`, `FSINH`,
+`FCOSH` and `FTANH`.
 `FINT` and `FINTRZ` use extended precision. `FSGLMUL` and `FSGLDIV`
 truncate both input significands to 24 bits and round their result with
 24-bit precision and the extended exponent range.
+
+Of the arithmetic forms, only packed decimal operands, the reserved
+FPCR precision where used, and undefined `FMOVECR` selectors stay
+outside the software service.
 
 `FMOVECR` uses the 22 defined MC68881/MC68882 ROM selectors. It rounds
 the mathematical constants once to the FPCR precision and rounding mode,
@@ -308,6 +314,70 @@ and double-precision denormal sources. The engine preserves the sign
 when decoding those sources. No enabled exception reached the
 program's handler in the reference run. With SNAN or OPERR enabled,
 the reference left the destination unchanged and set the status bits.
+
+`FSIN`, `FCOS`, `FTAN`, `FSINCOS`, `FATAN`, `FASIN`, `FACOS`,
+`FATANH`, `FSINH`, `FCOSH` and `FTANH` use the same source formats,
+FPCR controls, denormal images and NaN rules through both entry points.
+Trigonometric arguments are in radians. When `FSINCOS` writes results,
+it stores cosine to FPc before sine to FPn, so sine remains if both
+name the same register. The condition codes describe sine and exceptions
+come from both results. The register-destination rules apply to both
+results. These instructions preserve the FPSR quotient byte.
+
+The odd functions preserve signed zero. Cosine and hyperbolic
+cosine return one at either zero. Arccosine returns pi/2 at either
+zero and exact positive zero at one. Infinite arguments give
+signed pi/2 for arctangent, signed one for hyperbolic tangent,
+signed infinity for hyperbolic sine and positive infinity for
+hyperbolic cosine. The circular functions signal OPERR at infinity.
+Arcsine and arccosine signal OPERR outside [-1, 1]. Hyperbolic
+arctangent signals OPERR outside [-1, 1] and returns signed
+infinity with DZ at the endpoints. An OPERR result is the default NaN.
+
+The circular reductions use a 16832-bit fixed-point reciprocal of pi/2
+to bound the angle for the exact source value across the extended range.
+The ordinary sine and cosine bounds have width 2^-245. The tangent
+quotient has width at most 2^-241 before scaling when the reduced
+argument is at least pi/8 in magnitude. Closer to a multiple of pi/2
+the width grows with the cancellation, up to 2^-145 at the certified
+worst case.
+The ordinary inverse bounds have width at most 2^-219, including near
+the domain endpoints of arcsine and arccosine. The ordinary hyperbolic
+bounds have width at most 2^-235 before scaling. Near zero, one-sided
+bounds have width 2^-69 before scaling. Near saturation, `FTANH` uses
+a one-sided bound of width 2^-90 below one in magnitude. `FATAN` at
+large magnitude and `FACOS` near zero use bounds of width 2^-125 about
+pi/2 in magnitude. Far above the overflow threshold, `FSINH` and
+`FCOSH` round directly to the destination's overflow result.
+
+The reference run on an emulated 68040 with the FPSP active used a
+finite-length pi to reduce `FSIN`, `FCOS`, `FTAN` and `FSINCOS`
+arguments. For the long integer 2^31 - 1 only about the upper half of
+the significand agreed, and for the largest extended argument the sign
+and magnitude differed. Near a multiple of pi/2, cancellation of about
+60 bits left only a few correct significand bits. For example, the
+reference returned `BFC2:A000000000000000` for a result that rounds to
+`BFC2:9D9CCEBA3F91F197`. The engine bounds the functions at the exact
+source value throughout the extended range.
+
+Last-bit differences for inexact results occurred in every rounding
+mode, usually by one unit in the last place and by as many as four.
+In single precision with rounding to nearest, the reference returned
+one for a `FCOSH` result just above a tie. For tiny arguments of `FATAN`,
+`FASIN`, `FATANH`, `FSIN`, `FTAN`, `FSINH` and `FTANH`, directed
+rounding in the reference could return the argument or its neighbor on
+the wrong side. The engine rounds in the requested direction using
+the known sign of the correction.
+
+When a result rounded to zero in single or double precision, the
+reference kept the precision's minimum exponent with a zero
+significand and Z set. The engine stores signed zero with an exponent
+field of zero. For `FTANH` at the smallest normal single or double
+input of either sign, the reference omitted UNFL. The engine detects
+tininess before rounding and sets UNFL because the exact result has
+smaller magnitude than that input. The reference lost the sign of
+negative single- and double-precision denormal sources. The engine
+preserves the sign when decoding those sources.
 
 `FSCALE`, `FGETEXP`, `FGETMAN`, `FMOD` and `FREM` run through both
 `run()` and the prefetched step. They accept FP register operands and

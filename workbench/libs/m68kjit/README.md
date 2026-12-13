@@ -92,8 +92,7 @@ writes the default result and the reference left a different,
 normalized value in the destination.
 
 Packed decimal operands and the reserved FPCR precision still decline
-for these five operations. Undefined `FMOVECR` selectors and operations
-outside the service, such as `FSIN`, still decline.
+for these five operations. Undefined `FMOVECR` selectors still decline.
 
 The service also completes `FETOX`, `FETOXM1`, `FTENTOX`, `FLOGN`,
 `FLOG10` and `FLOGNP1` through `run()` and the prefetched step. These
@@ -105,6 +104,20 @@ double-precision denormal results keep the precision's minimum exponent
 and a clear integer bit. Infinite results have a zero significand.
 See `rom/m68kemu/ENGINE.md`, section 2, for rounding limits and
 differences from the emulated 68040 reference with the FPSP active.
+
+The service also completes `FSIN`, `FCOS`, `FTAN`, `FSINCOS`,
+`FATAN`, `FASIN`, `FACOS`, `FATANH`, `FSINH`, `FCOSH` and
+`FTANH` through both FPU entry points with the same FPCR and
+exception rules. The circular reduction bounds the angle for the
+exact source value throughout the extended range. When `FSINCOS`
+writes results, it writes cosine before sine. It takes the condition
+codes from sine and combines exceptions from both results. See
+`rom/m68kemu/ENGINE.md`, section 2, for the bounds and the differences
+from the emulated 68040 with the FPSP active.
+
+Of the arithmetic forms, only packed decimal operands, the reserved
+FPCR precision where used, and undefined `FMOVECR` selectors stay
+outside the software service.
 
 A move out with 1.2 delivery and a full output record reports an enabled
 arithmetic FP exception after the store. Other enabled arithmetic exceptions

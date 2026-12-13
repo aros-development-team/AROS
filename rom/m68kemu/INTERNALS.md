@@ -333,6 +333,9 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   boundary, including `FSCALE`, `FGETEXP`, `FGETMAN`, `FMOD` and `FREM`.
   The step also completes `FETOX`, `FETOXM1`, `FTENTOX`, `FLOGN`,
   `FLOG10` and `FLOGNP1` with the same FPCR controls as `run()`.
+  The same holds for the trigonometric, inverse and hyperbolic
+  instructions. `FSINCOS` stores cosine before sine when it writes
+  results and takes its condition codes from sine.
   `FGETEXP` and `FGETMAN` return exact extended results without setting
   INEX2.
   `FMOD` and `FREM` update the FPSR quotient byte, clearing it for an
@@ -2123,9 +2126,14 @@ Further limitations visible in the code:
   targets need a generator that recognises 4-byte pointers.
 - No FPU without an engine that has the FPU profile: the CPU is an LC040,
   and a program without its own FPU emulator faults on F-line instructions.
-  With the profile, one the engine does not implement (such as `FSIN`)
-  still is a Line-F exception, vector 11. Packed decimal forms of
-  `FSCALE`, `FGETEXP`, `FGETMAN`, `FMOD` and `FREM` also take that path.
+  With the profile, a form the engine does not implement (a packed
+  decimal operand, the reserved FPCR precision where an instruction
+  uses it, an undefined `FMOVECR` selector) still is a Line-F
+  exception, vector 11.
+  The trigonometric, inverse and hyperbolic instructions follow the
+  rounding policy of the exponential and logarithm instructions. See
+  `ENGINE.md`, section 2, for their bounds and the differences from
+  the emulated 68040 with the FPSP active.
   Overflow in `FSCALE`, `FMOD` and `FREM` also sets INEX2. The reference
   68040 emulation with the FPSP active did not set INEX2 in those cases.
   For `FSCALE` below the extended exponent range or with a denormal

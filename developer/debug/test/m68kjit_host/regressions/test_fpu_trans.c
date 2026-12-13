@@ -382,7 +382,6 @@ static void t_fpu_trans_decline(void)
         check_fpu_trans_decode(&m, 0xF218, 0x4C80 | op, 0);      /* Packed decimal. */
         check_fpu_trans_decode(&m, 0xF200, 0x4880 | op, 0);      /* .X from Dn. */
     }
-    check_fpu_trans_decode(&m, 0xF200, 0x008E, 0);               /* FSIN. */
     m_close(&m);
 }
 
