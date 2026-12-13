@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2009-2019, The AROS Development Team. All rights reserved.
+    Copyright (C) 2009-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <aros/debug.h>
@@ -236,6 +236,21 @@ BOOL MESA3DGLStandardInit(struct mesa3dgl_drawable * d, struct TagItem *tagList)
 
     D(bug("[MESA3DGL] %s: Cloned RastPort @ 0x%p\n", __func__, d->visible_rp));
 
+    /* The far edges follow the layer when the window changes size. */
+    if (d->window)
+    {
+        struct Rectangle clip = {
+            d->left, d->top, -(LONG)d->right, -(LONG)d->bottom
+        };
+        struct TagItem tags[] = {
+            { RPTAG_ClipRectangle, (IPTR)&clip },
+            { RPTAG_ClipRectangleFlags, RPCRF_RELRIGHT | RPCRF_RELBOTTOM },
+            { TAG_DONE }
+        };
+
+        SetRPAttrsA(d->visible_rp, tags);
+    }
+
     /* Init screen information */
     if (d->Screen)
         d->BitsPerPixel  = GetCyberMapAttr(d->Screen->RastPort.BitMap, CYBRMATTR_BPPIX) * 8;
@@ -300,26 +315,6 @@ VOID MESA3DGLRecalculateBufferWidthHeight(struct mesa3dgl_drawable * d)
         d->framebuffer->width = newwidth;
         d->framebuffer->height = newheight;
         d->framebuffer->resized = TRUE;
-        
-        if (d->window)
-        {
-            struct Rectangle rastcliprect;
-            struct TagItem crptags[] =
-            {
-                { RPTAG_ClipRectangle      , (IPTR)&rastcliprect },
-                { RPTAG_ClipRectangleFlags , (RPCRF_RELRIGHT | RPCRF_RELBOTTOM) },
-                { TAG_DONE }
-            };
-        
-            D(bug("[MESA3DGL] %s: Clipping Rastport to Window's dimensions\n", __func__));
-
-            /* Clip the rastport to the visible area */
-            rastcliprect.MinX = d->left;
-            rastcliprect.MinY = d->top;
-            rastcliprect.MaxX = d->left + d->framebuffer->width;
-            rastcliprect.MaxY = d->top + d->framebuffer->height;
-            SetRPAttrsA(d->visible_rp, crptags);
-        }
     }
     D(bug("[MESA3DGL] %s: done\n", __func__));
 }

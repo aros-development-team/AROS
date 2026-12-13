@@ -3,6 +3,8 @@
 */
 
 #include <graphics/rastport.h>
+#include <graphics/rpattr.h>
+#include <utility/tagitem.h>
 #include <hidd/gfx.h>
 #include <proto/alib.h>
 #include <proto/layers.h>
@@ -11,6 +13,30 @@
 #include <aros/debug.h>
 
 #include "gallium_intern.h"
+
+/* Intersect one axis in layer coordinates, keeping the source aligned.
+ * Use wide intermediates until the result fits inside the layer. */
+static BOOL ClipAxis(LONG *src, LONG *dest, LONG *size, LONG lo, LONG hi)
+{
+    QUAD start = *dest;
+    QUAD end = start + *size;
+    QUAD source = *src;
+
+    if (start < lo)
+    {
+        source += lo - start;
+        start = lo;
+    }
+    if (end > hi + 1)
+        end = hi + 1;
+    if (end <= start || source > 0x7fffffff)
+        return FALSE;
+
+    *src = source;
+    *dest = start;
+    *size = end - start;
+    return TRUE;
+}
 
 /*****************************************************************************
 
@@ -33,8 +59,8 @@
       struct Library *, GalliumBase, 9, Gallium)
 
 /*  FUNCTION
-        Copies part of pipe resource onto rast port. Clips output by using layers of
-        rastport.
+        Copies part of pipe resource onto rast port. Honours the RastPort clip
+        rectangle and the layer's visible ClipRects.
  
     INPUTS
         srcPipeResource - Copy from this pipe resource.
@@ -63,6 +89,42 @@
     if (!IsLayerVisible(L))
         return;
 
+    LockLayerRom(L);
+    {
+        struct Rectangle *clip = NULL;
+        IPTR flags = 0;
+        struct TagItem tags[] = {
+            { RPTAG_ClipRectangle, (IPTR)&clip },
+            { RPTAG_ClipRectangleFlags, (IPTR)&flags },
+            { TAG_DONE }
+        };
+        LONG left = 0, top = 0;
+        LONG right = L->bounds.MaxX - L->bounds.MinX;
+        LONG bottom = L->bounds.MaxY - L->bounds.MinY;
+
+        GetRPAttrsA(destRP, tags);
+        if (clip)
+        {
+            LONG x = clip->MaxX;
+            LONG y = clip->MaxY;
+
+            if (flags & RPCRF_RELRIGHT)
+                x += right;
+            if (flags & RPCRF_RELBOTTOM)
+                y += bottom;
+            if (clip->MinX > left) left = clip->MinX;
+            if (clip->MinY > top) top = clip->MinY;
+            if (x < right) right = x;
+            if (y < bottom) bottom = y;
+        }
+        if (!ClipAxis(&xSrc, &xDest, &xSize, left, right) ||
+            !ClipAxis(&ySrc, &yDest, &ySize, top, bottom))
+        {
+            UnlockLayerRom(L);
+            return;
+        }
+    }
+
     {
         /* Whole-window present: a driver that can flip/overlay/blit the
          * resource itself handles this and returns TRUE. FALSE falls
@@ -80,7 +142,10 @@
         };
 
         if (OOP_DoMethod((OOP_Object *)pipe, (OOP_Msg)&rpmsg))
+        {
+            UnlockLayerRom(L);
             return;
+        }
     }
 
     struct Rectangle renderableLayerRect;
@@ -93,20 +158,10 @@
     struct ClipRect *CR;
     BOOL copied = FALSE;
 
-    LockLayerRom(L);
-    
     renderableLayerRect.MinX = L->bounds.MinX + xDest;
     renderableLayerRect.MaxX = L->bounds.MinX + xDest + xSize - 1;
     renderableLayerRect.MinY = L->bounds.MinY + yDest;
     renderableLayerRect.MaxY = L->bounds.MinY + yDest + ySize - 1;
-    if (renderableLayerRect.MinX < L->bounds.MinX)
-        renderableLayerRect.MinX = L->bounds.MinX;
-    if (renderableLayerRect.MaxX > L->bounds.MaxX)
-        renderableLayerRect.MaxX = L->bounds.MaxX;
-    if (renderableLayerRect.MinY < L->bounds.MinY)
-        renderableLayerRect.MinY = L->bounds.MinY;
-    if (renderableLayerRect.MaxY > L->bounds.MaxY)
-        renderableLayerRect.MaxY = L->bounds.MaxY;
 
     /*  Do not clip renderableLayerRect to screen rast port. CRs are already clipped and unclipped
         layer coords are needed. */
