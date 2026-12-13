@@ -6,7 +6,10 @@
           The channel keeps running after the program ends.
 
           PWM UNIT 1 CHANNEL 3 PERIOD 41566 DUTY 50 INVERT   the Pi 5 fan
-          PWM UNIT 0 CHANNEL 2 PERIOD 20000000 PULSE 1500000 a servo
+          PWM UNIT 0 CHANNEL 2 PERIOD 20000000 PULSE 1500000 a servo on GPIO 18, Pi 5
+          PWM CHANNEL 0 PERIOD 20000000 PULSE 1500000        the same, Pi 2-4
+
+          The header PWM needs dtoverlay=pwm-2chan in config.txt.
 */
 
 #include <exec/types.h>
@@ -33,6 +36,7 @@ enum { ARG_UNIT, ARG_CHANNEL, ARG_PERIOD, ARG_DUTY, ARG_PULSE, ARG_INVERT, ARG_O
 static const struct { CONST_STRPTR lib, clid; } drivers[] =
 {
     { "rp1pwm.hidd", "hidd.pwm.rp1" },      /* Pi 5 */
+    { "pwm-bcm2708.hidd", "hidd.pwm.bcm2708" }, /* Pi 2-4 */
 };
 
 int main(void)
