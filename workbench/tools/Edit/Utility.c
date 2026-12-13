@@ -13,6 +13,7 @@
 #include "ClipLoc.h"
 #include "Project.h"
 #include "Gui.h"
+#include "Jed.h"
 #include "Utility.h"
 #include "DiskIO.h"
 #include "ProtoTypes.h"
@@ -77,6 +78,7 @@ STRPTR my_SPrintf(STRPTR fmt, RAWARG data)
 /** Write column/line in top of window **/
 void draw_info(Project p)
 {
+	sync_line_number_geometry(p);
 	UpdateTitle(Wnd, p);
 }
 

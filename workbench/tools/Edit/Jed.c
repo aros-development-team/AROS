@@ -460,6 +460,7 @@ void new_size(UBYTE Flags)
 {
 	inv_curs(edit, FALSE);
 	adjust_win(Wnd,NbProject>1);   /* Adjust internal variables */
+	sync_line_number_menu();
 	SetABPenDrMd(RP, pen.fg, pen.bg, JAM2);
 	clear_brcorner();
 	prop_adj(edit);
@@ -690,9 +691,73 @@ BOOL autoscroll(Project p, WORD y)
 	}	else return FALSE;
 }
 
+/*** Match editor text geometry to the active document; never touch tab geometry. ***/
+BOOL sync_line_number_geometry(Project p)
+{
+    /* active_project() may draw the next tab before edit is updated.
+     * Always bind the text origin to the project actually being drawn. */
+    if(!Wnd || !p ||
+       gui.gutterwidth == line_number_gutter_width(p)) return FALSE;
+    /* Never recompute geometry during scroll_xy() temporary origin. */
+    if(gui.left != gui.panelleft + gui.gutterwidth) return FALSE;
+    adjust_win_for_project(Wnd, NbProject > 1, p);
+    p->xcurs = (p->nbrc - p->left_pos) * XSIZE + gui.left;
+    clear_brcorner();
+    redraw_content(p, p->show, gui.topcurs, gui.nbline);
+    prop_adj(p);
+    return TRUE;
+}
+
+/*** Paint the non-document gutter independently of horizontal text scrolling. ***/
+void draw_line_numbers(Project p, WORD y, WORD nb)
+{
+    UBYTE savedmask, savedfg, savedbg, savedmode;
+    LONG row;
+    ULONG pos;
+    if(!p || !gui.gutterwidth || !nb) return;
+    /* Do not paint another tab's numbers using stale gutter geometry. */
+    if(gui.left != gui.panelleft + gui.gutterwidth ||
+       gui.gutterwidth != line_number_gutter_width(p)) return;
+    row = (y - (LONG)gui.topcurs) / YSIZE;
+    if(y < gui.topcurs || y > gui.botcurs) return;
+    pos = p->top_line + row;
+    savedmask = RP->Mask;
+    savedfg = RP->FgPen;
+    savedbg = RP->BgPen;
+    savedmode = RP->DrawMode;
+    RP->Mask = 0xff;
+    SetABPenDrMd(RP, pen.fgbar, pen.bgbar, JAM2);
+    for(; nb > 0 && y <= gui.botcurs; nb--, y += YSIZE, pos++) {
+        char digits[11], *s = digits + sizeof(digits);
+        ULONG num;
+        UWORD length;
+        SetAPen(RP, pen.bgbar);
+        RectFill(RP, gui.panelleft, y - BASEL, gui.left - 1,
+                 y - BASEL + YSIZE - 1);
+        if(pos >= p->max_lines) continue;
+        SetABPenDrMd(RP, pen.fgbar, pen.bgbar, JAM2);
+        num = pos + 1;
+        do { *--s = '0' + num % 10; num /= 10; } while(num);
+        length = digits + sizeof(digits) - s;
+        /* Never let a narrow or stale gutter write into window chrome. */
+        if((LONG)gui.left - ((LONG)length + 1) * XSIZE < (LONG)gui.panelleft)
+            continue;
+        Move(RP, gui.left - (length + 1) * XSIZE, y);
+        Text(RP, s, length);
+    }
+    SetABPenDrMd(RP, savedfg, savedbg, savedmode);
+    RP->Mask = savedmask;
+}
+
 /*** Redraw part of a display ***/
 void redraw_content(Project p, LINE *ln, WORD startpos, WORD nb)
 {
+	/* Horizontal partial redraw temporarily moves gui.left. */
+	/* Defer geometry changes until the regular text origin is restored. */
+	if(gui.left == gui.panelleft + gui.gutterwidth) {
+		if(sync_line_number_geometry(p)) return;
+		draw_line_numbers(p, startpos, nb);
+	}
 	for(SetAPen(RP,pen.fg); nb-- && ln; startpos += YSIZE,ln = ln->next)
 		Move(RP, gui.left, startpos),
 		write_text(p, ln);
@@ -723,7 +788,7 @@ void scroll_xy(Project p, LONG xp, LONG yp, BYTE adj)
 
 		/* 1. Scroll the display */
 		ScrollRaster(RP, xp<p->left_pos? -xstart:xstart, yp<p->top_line? -ystart:ystart,
-		             gui.left, gui.top, gui.rcurs-1, gui.bottom);
+		             skipx ? gui.left : gui.panelleft, gui.top, gui.rcurs-1, gui.bottom);
 
 		/* Only performs changes if required */
 		if(skipy)
@@ -778,6 +843,7 @@ void scroll_xy(Project p, LONG xp, LONG yp, BYTE adj)
 		}
 		/* 4. Redraw display (needs previous changes before) */
 		if(skipy) redraw_content(p, disp, ystart, skipy);
+		if(skipx && skipy) draw_line_numbers(p, gui.topcurs, gui.nbline);
 
 	} else {
 		/* We've jump too far, whole redraw */
@@ -810,6 +876,7 @@ void scroll_up(Project p, LINE *ln, WORD ystart, LONG leftpos)
 		p->left_pos = leftpos;
 
 	redraw_content(p, ln, ystart, nbl);
+	draw_line_numbers(p, gui.topcurs, gui.nbline);
 	/* Adjust cursor position */
 	p->xcurs = (p->nbrc-p->left_pos) * XSIZE + gui.left;
 }
