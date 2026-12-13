@@ -47,7 +47,8 @@ Timecode.mcc/MUIM_Timecode_Cancel
    use native QUAD and ULONG types. Pass pointers to aligned, live objects;
    the class copies the state synchronously. Do not retain or manipulate
    the internal fields. ReadOnly prevents user changes; the application
-   may still change the committed value.
+   may still change the committed value. Fields remain enabled for focus,
+   text selection and copying unless disabled separately.
 Timecode.mcc/MUIA_Timecode_Unit
 
    [I.G], ULONG. Milliseconds (default) or Frames. Fixed at construction.

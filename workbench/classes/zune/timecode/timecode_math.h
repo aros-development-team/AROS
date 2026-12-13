@@ -1,7 +1,7 @@
 #ifndef ZUNE_TIMECODE_MATH_H
 #define ZUNE_TIMECODE_MATH_H
 
-/* Copyright (C) 2026, Andy Rexx. All rights reserved. */
+/* Copyright (C) 2026, The AROS Development Team. All rights reserved. */
 
 #include "timecode.h"
 

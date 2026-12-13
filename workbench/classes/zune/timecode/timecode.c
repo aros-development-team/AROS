@@ -1,4 +1,4 @@
-/* Copyright (C) 2026, Andy Rexx. All rights reserved. */
+/* Copyright (C) 2026, The AROS Development Team. All rights reserved. */
 
 #define MUIMASTER_YES_INLINE_STDARG
 
@@ -46,7 +46,9 @@ struct MUI_CustomClass *timecode_field_mcc;
 *       delivered to the field; window-level key actions retain precedence.
 *       A successful application update discards pending edits, even when
 *       the value is unchanged. ReadOnly prevents user changes, not updates
-*       by the application. No drop-frame timecode is implemented.
+*       by the application. Fields remain enabled for focus, text selection
+*       and copying unless disabled separately. No drop-frame timecode is
+*       implemented.
 *
 *       ChangeSerial is an ordinary native notification attribute. During
 *       notification, getters are valid, but mutators return FALSE. As for
@@ -133,7 +135,6 @@ static void Timecode_Refresh(struct Timecode_DATA *data)
     {
         SetAttrs(data->fields[i], MUIA_NoNotify, TRUE,
             MUIA_String_NoInput, (IPTR)((data->state.Flags & MUIF_Timecode_ReadOnly) != 0),
-            MUIA_Disabled, (IPTR)((data->state.Flags & MUIF_Timecode_ReadOnly) != 0),
             MUIA_String_Contents, (IPTR)text[i], TAG_DONE);
     }
 }
@@ -614,7 +615,8 @@ static BOOL Timecode_IsSeparator(const struct IntuiMessage *msg, BOOL period)
     event.ie_Class = IECLASS_RAWKEY;
     event.ie_Code = msg->Code;
     event.ie_Qualifier = msg->Qualifier;
-    event.ie_EventAddress = (APTR)*(IPTR *)msg->IAddress;
+    /* Window.mui supplies a borrowed ULONG dead-key payload. */
+    event.ie_EventAddress = (APTR)(IPTR)*(ULONG *)msg->IAddress;
     count = MapRawKey(&event, code, sizeof(code), NULL);
     return count == 1 && (code[0] == ':' || (period && code[0] == '.'));
 }

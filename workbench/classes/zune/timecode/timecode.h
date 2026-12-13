@@ -1,13 +1,13 @@
 #ifndef ZUNE_TIMECODE_H
 #define ZUNE_TIMECODE_H
 
-/* Copyright (C) 2026, Andy Rexx. All rights reserved. */
+/* Copyright (C) 2026, The AROS Development Team. All rights reserved. */
 
 #include <libraries/mui.h>
 #include <exec/types.h>
 
 #define MUIC_Timecode "Timecode.mcc"
-#define MUIB_Timecode (MUIB_AROS | 0x00001000UL)
+#define MUIB_Timecode (MUIB_AROS | 0x00001200UL)
 
 #define MUIA_Timecode_Unit         (MUIB_Timecode | 0x01) /* I.G ULONG */
 #define MUIA_Timecode_Format       (MUIB_Timecode | 0x02) /* I.G ULONG */
