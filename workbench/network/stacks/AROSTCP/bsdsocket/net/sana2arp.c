@@ -1337,16 +1337,14 @@ in_arpinput(register struct sana_softc *ssc,
         register struct in_ifaddr *ia;
         struct in_ifaddr *maybe_ia = 0;
 
-        /* Find the address of ours this packet is about. 0.0.0.0, the
-         * placeholder an interface has while its DHCP client looks for a
-         * lease, is not one: an RFC 5227 probe is sent from 0.0.0.0, and
-         * matching it would take another host's probe as about us. */
+        /* The DHCP placeholder must not match an ARP probe or become
+         * the fallback address for packets targeting 0.0.0.0. */
         for(ia = in_ifaddr; ia; ia = ia->ia_next)
-            if(ia->ia_ifp == &ssc->ss_if) {
+            if(ia->ia_ifp == &ssc->ss_if &&
+                    ia->ia_addr.sin_addr.s_addr != INADDR_ANY) {
                 maybe_ia = ia;
-                if(ia->ia_addr.sin_addr.s_addr != INADDR_ANY &&
-                        ((itaddr.s_addr == ia->ia_addr.sin_addr.s_addr) ||
-                         (isaddr.s_addr == ia->ia_addr.sin_addr.s_addr)))
+                if((itaddr.s_addr == ia->ia_addr.sin_addr.s_addr) ||
+                        (isaddr.s_addr == ia->ia_addr.sin_addr.s_addr))
                     break;
             }
         if(maybe_ia == 0)
@@ -1374,7 +1372,6 @@ in_arpinput(register struct sana_softc *ssc,
      * from any neighbour (its entry is made), and not answered for.
      */
     if(!(myia->ia4_flags & IN_IFF_DUPLICATED) &&
-            myaddr.s_addr != INADDR_ANY &&
             (isaddr.s_addr == myaddr.s_addr ||
              (isaddr.s_addr == INADDR_ANY && itaddr.s_addr == myaddr.s_addr &&
               (m->m_flags & M_BCAST) && (myia->ia4_flags & IN_IFF_TENTATIVE)))) {
@@ -1466,9 +1463,8 @@ reply:
         goto out;
 
     if(itaddr.s_addr == myaddr.s_addr) {
-        /* I am the target, if the address is ready (RFC 5227 2.1.1) and
-         * is not the placeholder 0.0.0.0 */
-        if((myia->ia4_flags & IN_IFF_NOTREADY) || myaddr.s_addr == INADDR_ANY)
+        /* I am the target, if the address is ready (RFC 5227 2.1.1) */
+        if(myia->ia4_flags & IN_IFF_NOTREADY)
             goto out;
         bcopy(sha, tha, len);
         bcopy((caddr_t)ssc->ss_hwaddr, sha, len);

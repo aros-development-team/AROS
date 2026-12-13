@@ -39,7 +39,7 @@
 
 #define VERSION         5
 #define REVISION        59
-#define DATE            "12.12.2026"
+#define DATE            "13.12.2026"
 #define VERS            SOCLIBNAME "5.59"
 #define VSTRING         SOCLIBNAME STR(VERSION) "." STR(REVISION) "(" DATE ")"
 #define VERSTAG         "\0$VER: " SOCLIBNAME " 5.59 (" DATE ")"
