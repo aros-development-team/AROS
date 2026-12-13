@@ -707,9 +707,10 @@ IPTR Ruler__MUIM_HandleEvent(Class *cl, Object *obj, struct MUIP_HandleEvent *ms
         data->selected = TRUE;
         ++data->changed;
         /* Notify through the superclass without accepting external writes. */
-        DoSuperMethod(cl, obj, OM_SET, (IPTR)(struct TagItem[]) {
+        struct TagItem tags[] = {
             { MUIA_Ruler_Changed, data->changed }, { TAG_DONE, 0 }
-        }, NULL);
+        };
+        DoSuperMethod(cl, obj, OM_SET, (IPTR)tags, NULL);
     }
     return MUI_EventHandlerRC_Eat;
 }
