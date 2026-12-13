@@ -46,6 +46,18 @@ void m68k_engine_say(struct M68KEmuContext *ctx, const char *fmt, ...)
     m68k_log(ctx, "%s", buf);
 }
 
+/* an information line about the engine, where the library's other messages go */
+void m68k_engine_note(struct M68KEmuContext *ctx, const char *fmt, ...)
+{
+    char buf[256];
+    va_list ap;
+
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    m68k_log_info(ctx, "%s", buf);
+}
+
 static void eng_log(APTR host_domain, CONST_STRPTR text)
 {
     struct M68KEmuContext *ctx = (struct M68KEmuContext *)host_domain;
@@ -290,8 +302,9 @@ void m68k_engine_report(struct M68KEmuContext *ctx)
     s.size_of = sizeof(s);
     if (ctx->eng_ops->get_stats(ctx->eng_domain, &s) != M68KENG_OK)
         return;
-    m68k_engine_say(ctx, "%s: the engine ran %lu instructions in %lu runs (translated: %lu blocks, %lu instructions; "
-                      "%lu invalidations, %lu code resets); the interpreter ran %lu",
+    m68k_engine_note(ctx, "%s: the engine ran %lu instructions in %lu runs "
+        "(translated: %lu blocks, %lu instructions; "
+        "%lu invalidations, %lu code resets); the interpreter ran %lu",
         m68k_engine_name(ctx),
         (unsigned long)s.retired, (unsigned long)s.runs, (unsigned long)s.blocks_translated,
         (unsigned long)s.insns_translated, (unsigned long)s.invalidations, (unsigned long)s.code_resets,

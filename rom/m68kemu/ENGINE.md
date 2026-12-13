@@ -983,6 +983,8 @@ as more of the engine's than it was. An engine CPU that cannot be made for
 a later process or nested call leaves that CPU with the interpreter, with
 one line.
 
+The start and counters lines are recorded as Information in `log.resource`.
+
 Invalidation (section 8) is called for all memory at the three loaders,
 `M68KEmu_SetupLibBase`, the two stubs that thunks write into the heap, the
 exec calls `CacheClearU`, `CacheClearE` and `CacheControl`, and at CINV or
