@@ -1337,9 +1337,11 @@ in_arpinput(register struct sana_softc *ssc,
         register struct in_ifaddr *ia;
         struct in_ifaddr *maybe_ia = 0;
 
-        /* Check for our own ARP packets */
+        /* The DHCP placeholder must not match an ARP probe or become
+         * the fallback address for packets targeting 0.0.0.0. */
         for(ia = in_ifaddr; ia; ia = ia->ia_next)
-            if(ia->ia_ifp == &ssc->ss_if) {
+            if(ia->ia_ifp == &ssc->ss_if &&
+                    ia->ia_addr.sin_addr.s_addr != INADDR_ANY) {
                 maybe_ia = ia;
                 if((itaddr.s_addr == ia->ia_addr.sin_addr.s_addr) ||
                         (isaddr.s_addr == ia->ia_addr.sin_addr.s_addr))
@@ -1380,6 +1382,13 @@ in_arpinput(register struct sana_softc *ssc,
             goto reply;
         goto out;
     }
+
+    /*
+     * A sender of 0.0.0.0 (a probe) has no address to learn: an entry for
+     * it would only hold the hardware address of the last host to probe.
+     */
+    if(isaddr.s_addr == INADDR_ANY)
+        goto reply;
 
     {
         struct arptable *atb;
