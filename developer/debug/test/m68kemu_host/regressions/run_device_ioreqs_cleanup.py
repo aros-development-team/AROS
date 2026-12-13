@@ -41,16 +41,18 @@ def definitions(source, names):
 # Added by the task-end drain. Master has none of them: with --source-root
 # on master the fixture is built without them, as the negative control.
 TASK_END_ONLY = frozenset((
+    'io_slot_done',
     'input_reply_may_be_linked', 'io_port_wakes_me', 'audio_close_finish',
     'audio_copy_is_bound', 'port_targets_other', 'io_disarm_reply_ports',
-    'io_drain_bounded', 'm68k_devices_task_end', 'm68k_devices_busy',
-    'm68k_devices_cleanup',
+    'io_drain_bounded', 'io_task_takes_hold', 'io_task_end_tag',
+    'io_task_end_proc_port', 'm68k_devices_task_end', 'm68k_devices_take_hold',
+    'm68k_devices_busy', 'm68k_devices_cleanup',
 ))
 
 
 def device_functions(task_end):
     names = (
-        'io_find', 'm68k_ioreq_of', 'input_handler_command', 'io_in',
+        'io_find', 'io_slot_done', 'm68k_ioreq_of', 'input_handler_command', 'io_in',
         'audio_mirror_unported_start', 'm68k_ioreq_out', 'm68k_ioreq_getmsg',
         'm68k_port_twin', 'm68k_port_twin_pin', 'io_port_task',
         'm68k_port_twins_freed', 'port_twin_in_ioreqs', 'm68k_port_twins_cleanup',
@@ -63,7 +65,9 @@ def device_functions(task_end):
         'io_release', 'm68k_release_audio_copy', 'audio_close_finish',
         'audio_copy_is_bound', 'audio_close', 'm68k_audio_cleanup',
         'port_targets_other', 'io_disarm_reply_ports', 'io_drain_bounded',
-        'm68k_devices_task_end', 'm68k_devices_busy', 'm68k_devices_cleanup',
+        'io_task_takes_hold', 'io_task_end_tag', 'io_task_end_proc_port',
+        'm68k_devices_task_end', 'm68k_devices_take_hold', 'm68k_devices_busy',
+        'm68k_devices_cleanup',
         'm68k_CloseDevice', 'm68k_DoIO', 'm68k_SendIO', 'm68k_CheckIO',
         'm68k_WaitIO', 'm68k_AbortIO',
     )
@@ -93,9 +97,12 @@ def prepare(root, output):
         constants += '#define IO_DRAIN_TICKS 50\n'
     (output / 'constants.inc').write_text(constants)
 
-    iomap = re.search(r'struct M68KIoMap\s*\{[^}]*\}', header_text, re.S).group() + ';\n'
+    iomap = ''
     if task_end:
-        iomap = '#define HAVE_DEVICE_TASK_END 1\n' + iomap
+        iomap = ('#define HAVE_DEVICE_TASK_END 1\n' +
+                 re.search(r'struct M68KHoldWaiter\s*\{[^}]*\}', header_text, re.S).group() +
+                 ';\n')
+    iomap += re.search(r'struct M68KIoMap\s*\{[^}]*\}', header_text, re.S).group() + ';\n'
     (output / 'iomap.inc').write_text(iomap)
 
     parts = []

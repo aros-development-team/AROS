@@ -161,6 +161,7 @@ struct M68KThunkEntry {
 #include "constants.inc"
 #include "iomap.inc"
 
+struct M68KChild;
 struct M68KEmuContext {
     UBYTE *mem;
     ULONG mem_size;
@@ -175,6 +176,7 @@ struct M68KEmuContext {
     UWORD num_shadows;
     BOOL shadow_full_logged;
     struct M68KIoMap ioreqs[M68KEMU_MAX_IOREQS];
+    struct M68KChild *held_children;
 };
 
 struct FakeCpu {
@@ -455,6 +457,8 @@ static const struct M68KThunkEntry dev_std_tab[2] = {{0, NULL}, {0, NULL}};
 static const struct M68KThunkEntry dev_console_tab[3] = {{0, NULL}, {0, NULL}, {0, NULL}};
 static const struct M68KThunkEntry dev_timer_tab[7] = {{0, NULL}};
 
+static void m68k_child_hold_clear(struct M68KEmuContext *ctx, ULONG slot)
+{ (void)ctx; (void)slot; }
 static BOOL m68k_guest_write_guarded(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
 { (void)ctx; (void)addr; (void)size; return FALSE; }
 

@@ -66,7 +66,7 @@ def prepare(root, output):
     parts.append('IPTR m68k_AbortIO(struct M68KEmuContext *ctx, void *cpu);\n')
 
     dev_fns = [
-        'io_find', 'm68k_ioreq_of', 'input_handler_command', 'io_in',
+        'io_find', 'io_slot_done', 'm68k_ioreq_of', 'input_handler_command', 'io_in',
         'audio_mirror_unported_start', 'm68k_ioreq_out', 'm68k_ioreq_getmsg',
         'io_port_task', 'io_reply_port', 'audio_copy_idle', 'io_free_slot',
         'io_open_slot', 'audio_copy_reply_port', 'audio_open_owner',

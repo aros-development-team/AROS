@@ -85,6 +85,7 @@ def prepare_bridge(output, devices, intern, has_bridge):
     if has_bridge:
         body = definition(devices, 'input_handler_command') + '\n' + body
     body = definition(devices, 'io_wait_drained') + '\n' + body
+    body = definition(devices, 'io_slot_done') + '\n' + body
     names = ('m68k_ioreq_getmsg', 'm68k_CloseDevice', 'dev_BeginIO', 'm68k_DoIO', 'm68k_SendIO',
              'm68k_CheckIO', 'm68k_WaitIO')
     body += '\n'.join(definition(devices, n) for n in names)

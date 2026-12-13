@@ -694,8 +694,15 @@ program's memory (up to 12 tags are passed on):
   program's memory until the arena is freed, since the program may have
   published addresses inside it (an interrupt server, a timer vector, a
   semaphore). The native seglist itself is not unloaded on this path.
-  The child's owned copy and stack stay allocated if outstanding device
-  requests may still use the arena.
+  If the child itself leaves a device request outstanding at exit (a drain
+  that timed out, a binding retained on its Process port, or a queued
+  submission task exit leaves in place, such as one on a private queue, on
+  a `PA_IGNORE` or peer-signaling port, on an input handler request, or
+  already marked `waiting` or `draining`), its owned copy, owned seglist
+  record and stack are held on `ctx->held_children` until those slots are
+  collected, released or resubmitted after completion, or until context
+  teardown. Requests kept in flight by other tasks do not hold back an
+  exiting child's storage.
   Otherwise it is a native program (Directory Opus starting the WBStartup programs): it is started
   natively with `NP_Seglist`, a stack of at least 65536, `NP_ExitCode =
   m68k_native_proc_exit`, and recorded in `ctx->native_procs[8]`.
@@ -722,10 +729,8 @@ When no m68k Process can be made for a new 68k child (no room in the program's
 memory or in the registry), `CreateNewProc` returns 0 although its native
 process exists already. `create_proc` then cancels the child while it still
 waits for the lock: its entry and its exit code are cleared, and `child_entry`
-runs nothing of the program for it, makes no m68k Process for it, and drops
-its count in `ctx->num_children`. It gives back its stack if there are no
-outstanding device requests holding the arena, then releases its hold on
-the context.
+runs nothing of the program for it, makes no m68k Process for it, and gives
+back its stack, its count in `ctx->num_children` and its hold on the context.
 A 68k seglist copied for it is given back inside the call, before
 `CreateNewProc` returns.
 
@@ -1720,7 +1725,8 @@ stay at their original guest addresses. The table is freed at context teardown.
 Device I/O lives in `m68kemu_devices.c`. The program's `IORequest` stays in its
 memory in 68k layout (its own allocation, or the one `CreateIORequest` makes
 there, of the size asked for); a native twin is kept in `ctx->ioreqs[64]`
-(`struct M68KIoMap { m68k, native, kind, pending, waiting, draining, ownport, audio_owner }`).
+(`struct M68KIoMap { m68k, native, kind, pending, queued, waiting, draining,
+close_deferred, lost_process_port, submitter, departed, ownport, audio_owner }`).
 Fields are copied in before each call (`io_in()`: `io_Command`, `io_Flags`, and per kind
 `tr_time`, the `IOAudio` fields, or `io_Length/io_Data/io_Offset`) and out after
 it (`m68k_ioreq_out()`: `io_Error`, `io_Flags`, `io_Actual` or the time, the
@@ -1771,8 +1777,17 @@ its reply destination still set, and any bridge-owned reply queue for
 it remains allocated. DOS owns the embedded Process port and can
 reclaim it before a late native reply.
 
-Outstanding I/O or a binding retained on a departed Process port can
-keep the child stack, owned code and the arena allocated.
+A request a child leaves outstanding (a timed-out drain, a binding retained
+on its Process port, or a queued submission task exit leaves in place, such
+as one on a private queue, `PA_IGNORE` or peer-signaling port, input handler
+request, or a slot marked `waiting` or `draining`) holds only that child's
+stack, owned code copy and owned seglist record on `ctx->held_children` until
+those slots are collected, released or resubmitted after completion, or until
+context teardown; in-flight requests of other tasks do not hold back an
+exiting child's storage. At teardown, if a stuck request, a retained Process
+binding or a retained engine domain (`ctx->eng_kept`) keeps the program arena
+allocated, the child's 68k blocks stay untouched in that arena while its
+native seglist record and child record are freed.
 A native child's exit hook clears its
 registry slot and releases its context reference. The last release can
 run context cleanup.
@@ -2256,8 +2271,10 @@ Further limitations visible in the code:
   object still names leaves the object with a stale destination
   (`m68kemu_math.c`).
 - A device request retained on a departed Process port cannot be closed by a
-  surviving task, and outstanding I/O can keep the program arena allocated.
-  See [Device I/O Path](#device-io-path).
+  surviving task; requests a child leaves outstanding hold that child's
+  storage until those slots are collected, released or resubmitted after
+  completion, or until teardown, and outstanding I/O at teardown can keep
+  the program arena allocated. See [Device I/O Path](#device-io-path).
 - `RawDoFmt` writes the formatted text (at most 1024 bytes) into the `PutChData`
   buffer and does not call the `PutChProc`.
 - `AVL_AddNode`, `AVL_RemNodeByAddress`, `AVL_FindNode` return 0;

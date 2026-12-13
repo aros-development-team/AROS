@@ -78,7 +78,7 @@ def prepare(root, output):
     parts.append('BOOL m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);\n')
 
     dev_fns = [
-        'io_find', 'm68k_ioreq_of', 'input_handler_command', 'io_in',
+        'io_find', 'io_slot_done', 'm68k_ioreq_of', 'input_handler_command', 'io_in',
         'audio_mirror_unported_start', 'm68k_ioreq_out', 'm68k_ioreq_getmsg',
         'io_port_task', 'io_reply_port', 'audio_copy_idle', 'io_free_slot',
         'io_open_slot', 'audio_copy_reply_port', 'audio_open_owner',
@@ -89,7 +89,7 @@ def prepare(root, output):
         'm68k_SendIO',
     ]
     for fn in dev_fns:
-        if task_end or fn != 'io_port_wakes_me':
+        if task_end or fn not in ('io_port_wakes_me', 'io_slot_done'):
             parts.append(extract_function(devices, fn))
 
     (output / 'production.inc').write_text('\n'.join(parts) + '\n')

@@ -80,6 +80,7 @@ struct M68KIoMap {
     ULONG kind;
     BOOL pending, queued, waiting, draining, close_deferred, lost_process_port;
     struct Task *submitter;
+    struct Task *departed;
     struct M68KIoMap *audio_owner;
 };
 

@@ -1754,6 +1754,8 @@ void m68k_reply(struct M68KEmuContext *ctx, ULONG mmsg)
 struct M68KChild
 {
     struct M68KEmuContext *ctx;
+    struct M68KChild *next;     /* ctx->held_children while this child's own I/O is outstanding */
+    ULONG hold_slots[2];        /* ctx->ioreqs[] bits keeping this child's storage alive */
     ULONG entry, stack, stacksize, exitcode, exitdata;
     ULONG copy;         /* a seglist copied for this child that it gives back at its end, or 0 */
     struct M68KGuestSeg seg;   /* a LoadSeg() copy it took with NP_FreeSeglist, given back at its end by its record */
@@ -1761,6 +1763,56 @@ struct M68KChild
     ULONG handler_port[2];              /* the creator's pair (M68KTaskState), which native copies with pr_ConsoleTask and pr_FileSystemTask */
     struct MsgPort *handler_native[2];
 };
+
+static void child_free_storage(struct M68KEmuContext *ctx,
+                               struct M68KChild *ch, BOOL free_mem)
+{
+    if (free_mem)
+    {
+        if (ch->copy)
+            M68KEmu_FreeHunks(ctx, ch->copy);
+        M68KEmu_SegListFreeOwned(ctx, &ch->seg);
+        M68KEmu_HeapFree(ctx, ch->stack, ch->stacksize);
+    }
+    else if (ch->seg.blocks)
+    {
+        FreeVec(ch->seg.blocks);
+        UnLoadSeg(ch->seg.native);
+    }
+    FreeVec(ch);
+}
+
+void m68k_child_hold_clear(struct M68KEmuContext *ctx, ULONG slot)
+{
+    ULONG word = slot / 32;
+    ULONG mask = ~(1UL << (slot & 31));
+    struct M68KChild **link = &ctx->held_children;
+
+    while (*link)
+    {
+        struct M68KChild *ch = *link;
+
+        ch->hold_slots[word] &= mask;
+        if (!ch->hold_slots[0] && !ch->hold_slots[1])
+        {
+            *link = ch->next;
+            child_free_storage(ctx, ch, TRUE);
+        }
+        else
+            link = &ch->next;
+    }
+}
+
+void m68k_child_holds_cleanup(struct M68KEmuContext *ctx, BOOL free_mem)
+{
+    while (ctx->held_children)
+    {
+        struct M68KChild *ch = ctx->held_children;
+
+        ctx->held_children = ch->next;
+        child_free_storage(ctx, ch, free_mem);
+    }
+}
 
 static LONG child_entry(void)
 {
@@ -1802,10 +1854,29 @@ static LONG child_entry(void)
 
         m68k_home_done(ctx, ts ? ts->home_borrowed : BNULL);   /* DosEntry frees this child's pr_HomeDir (and pr_CurrentDir) next */
     }
-    m68k_set_child_stack(ctx, mproc, &me->pr_Task, 0, 0);
-    m68k_ts_drop(ctx);
-    /* Any outstanding I/O can use this child's code or stack as a buffer. */
-    if (!m68k_devices_busy(ctx))
+    {
+        struct M68KHoldWaiter hw = { ctx->hold_exiting, &me->pr_Task };
+        struct M68KHoldWaiter **hw_link;
+
+        m68k_set_child_stack(ctx, mproc, &me->pr_Task, 0, 0);
+        ctx->hold_exiting = &hw;
+        m68k_ts_drop(ctx);
+        for (hw_link = &ctx->hold_exiting; *hw_link; hw_link = &(*hw_link)->next)
+            if (*hw_link == &hw)
+            {
+                *hw_link = hw.next;
+                break;
+            }
+    }
+    /* Hold this child's code, owned seglist and stack only while requests
+       it left outstanding can still use them. */
+    if (m68k_devices_take_hold(ctx, &me->pr_Task, ch->hold_slots))
+    {
+        ch->next = ctx->held_children;
+        ctx->held_children = ch;
+        ch = NULL;
+    }
+    else
     {
         if (ch->copy)
             M68KEmu_FreeHunks(ctx, ch->copy);
@@ -1813,7 +1884,8 @@ static LONG child_entry(void)
         M68KEmu_HeapFree(ctx, ch->stack, ch->stacksize);
     }
     m68k_gil_release(ctx);
-    FreeVec(ch);
+    if (ch)
+        FreeVec(ch);
     m68k_context_release(ctx);
     return rc;
 }

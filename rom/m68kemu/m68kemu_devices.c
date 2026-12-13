@@ -92,6 +92,19 @@ static struct M68KIoMap *io_find(struct M68KEmuContext *ctx, ULONG m68k)
     return NULL;
 }
 
+#if M68KEMU_MAX_IOREQS > 64
+#error "M68KEMU_MAX_IOREQS exceeds the 64-slot child hold mask"
+#endif
+
+static void io_slot_done(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    ULONG slot = (ULONG)(m - ctx->ioreqs);
+
+    m->departed = NULL;
+    if (ctx->held_children)
+        m68k_child_hold_clear(ctx, slot);
+}
+
 ULONG m68k_ioreq_of(struct M68KEmuContext *ctx, APTR native)
 {
     ULONG i;
@@ -227,21 +240,29 @@ ULONG m68k_ioreq_getmsg(struct M68KEmuContext *ctx, struct Message *msg)
 {
     ULONG addr = m68k_ioreq_of(ctx, msg);
     struct M68KIoMap *m;
+    struct IORequest *io = NULL;
 
     if (!addr)
         return 0;
     m = io_find(ctx, addr);
     if (m && msg == &m->native->io_Message)
     {
+        io = m->native;
         m->queued = FALSE;
         m->submitter = NULL;
         if (m->kind != DEV_AUDIO || m->pending)
             m68k_ioreq_out(ctx, msg);
         if (m->kind != DEV_AUDIO && !input_handler_command(m))
+        {
+            if (m->native == io && m->m68k == addr)
+                io_slot_done(ctx, m);
             return addr;
+        }
     }
     ctx->mem[addr + IO_MSGTYPE] = msg->mn_Node.ln_Type;
     msg->mn_Node.ln_Type = NT_FREEMSG;
+    if (io && m->native == io && m->m68k == addr)
+        io_slot_done(ctx, m);
     return addr;
 }
 
@@ -602,9 +623,17 @@ static struct M68KIoMap *io_submit_map(struct M68KEmuContext *ctx, ULONG addr)
         if (!io_wait_drained(ctx, m) || m->close_deferred ||
             (m->queued && !CheckIO(m->native)))
             return NULL;
+        if (m->queued)
+        {
+            m->queued = FALSE;
+            m->submitter = NULL;
+        }
         if (m->kind != DEV_AUDIO)
             io_refresh_reply_port(ctx, m);
-        return m->native->io_Message.mn_ReplyPort ? m : NULL;
+        if (!m->native->io_Message.mn_ReplyPort)
+            return NULL;
+        io_slot_done(ctx, m);
+        return m;
     }
     /* A retry must still refer to the same copy after the lock comes back. */
     if (m && (!io_wait_drained(ctx, m) || m->close_deferred))
@@ -636,6 +665,7 @@ static struct M68KIoMap *io_submit_map(struct M68KEmuContext *ctx, ULONG addr)
             return NULL;
         m->audio_owner = owner;
         m->native->io_Device = owner->native->io_Device;
+        io_slot_done(ctx, m);
         return m;
     }
     if (!(m = io_free_slot(ctx)))
@@ -666,6 +696,7 @@ static struct M68KIoMap *io_submit_map(struct M68KEmuContext *ctx, ULONG addr)
     m->close_deferred = FALSE;
     m->lost_process_port = FALSE;
     m->submitter = NULL;
+    m->departed = NULL;
     m->audio_owner = owner;
     m->native->io_Device = owner->native->io_Device;
     m->native->io_Message.mn_Length = sizeof(struct IOAudio);
@@ -790,6 +821,7 @@ static BYTE audio_write_prepare(struct M68KEmuContext *ctx, struct M68KIoMap *m)
 static void audio_begin(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags)
 {
     struct IORequest *io = m->native;
+    ULONG addr = m->m68k;
 
     io->io_Flags = flags;
     io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
@@ -804,13 +836,15 @@ static void audio_begin(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE f
     }
     else if (!(io->io_Flags & IOF_QUICK))
         ReplyMsg(&io->io_Message);
-    ctx->mem[m->m68k + IO_FLAGS] = io->io_Flags;
-    ctx->mem[m->m68k + IO_MSGTYPE] = io->io_Message.mn_Node.ln_Type;
+    ctx->mem[addr + IO_FLAGS] = io->io_Flags;
+    ctx->mem[addr + IO_MSGTYPE] = io->io_Message.mn_Node.ln_Type;
     if (io->io_Flags & IOF_QUICK)
     {
         m->queued = FALSE;
         m->submitter = NULL;
         m68k_ioreq_out(ctx, io);
+        if (m->native == io && m->m68k == addr)
+            io_slot_done(ctx, m);
     }
 }
 
@@ -837,6 +871,7 @@ static IPTR dev_BeginIO(struct M68KEmuContext *ctx, void *cpu)
         m->queued = FALSE;
         m->submitter = NULL;
         m68k_ioreq_out(ctx, m->native);
+        io_slot_done(ctx, m);
     }
     return 0;
 }
@@ -1031,6 +1066,7 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
     slot->close_deferred = FALSE;
     slot->lost_process_port = FALSE;
     slot->submitter = NULL;
+    slot->departed = NULL;
     slot->audio_owner = NULL;
     io_in(ctx, slot);
 
@@ -1125,12 +1161,13 @@ static BOOL audio_drain(struct M68KIoMap *m, BOOL teardown)
     return TRUE;
 }
 
-static void io_release(struct M68KIoMap *m)
+static void io_release(struct M68KEmuContext *ctx, struct M68KIoMap *m)
 {
     FreeVec(m->native);
     if (m->ownport)
         FreeVec(m->ownport);
     memset(m, 0, sizeof(*m));
+    io_slot_done(ctx, m);
 }
 
 BOOL m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m)
@@ -1150,7 +1187,7 @@ BOOL m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m)
         return FALSE;
     if (!audio_drain(m, FALSE))
         return FALSE;
-    io_release(m);
+    io_release(ctx, m);
     return TRUE;
 }
 
@@ -1179,7 +1216,7 @@ static BOOL audio_close_finish(struct M68KEmuContext *ctx, struct M68KIoMap *m, 
         if (temporary)
             FreeVec(temporary);
     }
-    io_release(m);
+    io_release(ctx, m);
     return TRUE;
 }
 
@@ -1370,6 +1407,7 @@ static BOOL io_drain_bounded(struct M68KEmuContext *ctx, struct M68KIoMap *m,
             m->pending = FALSE;
             m->queued = FALSE;
             m->submitter = NULL;
+            io_slot_done(ctx, m);
         }
         else
         {
@@ -1380,13 +1418,78 @@ static BOOL io_drain_bounded(struct M68KEmuContext *ctx, struct M68KIoMap *m,
     return done;
 }
 
+static BOOL io_task_takes_hold(const struct M68KEmuContext *ctx,
+                               const struct Task *task)
+{
+    for (const struct M68KHoldWaiter *hw = ctx->hold_exiting; hw; hw = hw->next)
+        if (hw->task == task)
+            return TRUE;
+    return FALSE;
+}
+
+static void io_task_end_tag(struct M68KIoMap *m, struct Task *task, BOOL hold)
+{
+    if (hold)
+        m->departed = task;
+    if (m->submitter == task)
+        m->submitter = NULL;
+}
+
+static void io_task_end_proc_port(struct M68KEmuContext *ctx, struct M68KIoMap *m,
+                                  struct Task *task, struct MsgPort *proc_port,
+                                  BOOL keep_input, BOOL hold)
+{
+    struct IORequest *io = m->native;
+    ULONG addr = m->m68k;
+
+    if (!m->waiting && !m->draining && !keep_input)
+    {
+        if (!m->queued && CheckIO(io))
+        {
+            if (io->io_Message.mn_ReplyPort == proc_port)
+                io->io_Message.mn_ReplyPort = NULL;
+            if (m->kind != DEV_AUDIO)
+                return;
+            struct Message *start = &((struct IOAudio *)io)->ioa_WriteMsg;
+            if (start->mn_ReplyPort == proc_port && start->mn_Node.ln_Type != NT_MESSAGE)
+            {
+                audio_discard_write_msg(start);
+                start->mn_ReplyPort = NULL;
+            }
+            if (start->mn_ReplyPort != proc_port)
+                return;
+        }
+        if (m->queued && io_drain_bounded(ctx, m, task, proc_port, TRUE) &&
+            (m->native != io || m->m68k != addr ||
+             (io->io_Message.mn_ReplyPort != proc_port &&
+              (m->kind != DEV_AUDIO ||
+               ((struct IOAudio *)io)->ioa_WriteMsg.mn_ReplyPort != proc_port))))
+        {
+            if (m->native == io && m->m68k == addr && m->queued && m->submitter == task)
+                io_task_end_tag(m, task, hold);
+            return;
+        }
+    }
+    if (m->native == io && m->m68k == addr)
+    {
+        /* Do not dereference the embedded port through this slot after DOS
+           removes the Process. Native I/O keeps its storage. */
+        m->lost_process_port = TRUE;
+        m->close_deferred = TRUE;
+        io_task_end_tag(m, task, hold);
+    }
+}
+
 /* Drain queued submissions to the departing task and inspect either reply
    destination for its embedded Process port, regardless of submitter. */
 void m68k_devices_task_end(struct M68KEmuContext *ctx, struct Task *task,
                            struct MsgPort *proc_port)
 {
+    BOOL hold;
+
     if (!task)
         return;
+    hold = io_task_takes_hold(ctx, task);
     for (ULONG i = 0; i < M68KEMU_MAX_IOREQS; i++)
     {
         struct M68KIoMap *m = &ctx->ioreqs[i];
@@ -1400,54 +1503,54 @@ void m68k_devices_task_end(struct M68KEmuContext *ctx, struct Task *task,
              (m->kind == DEV_AUDIO &&
               ((struct IOAudio *)m->native)->ioa_WriteMsg.mn_ReplyPort == proc_port)))
         {
-            struct IORequest *io = m->native;
-            ULONG addr = m->m68k;
-
-            if (!m->waiting && !m->draining && !keep_input)
-            {
-                if (!m->queued && CheckIO(io))
-                {
-                    if (rp == proc_port)
-                        io->io_Message.mn_ReplyPort = NULL;
-                    if (m->kind == DEV_AUDIO)
-                    {
-                        struct Message *start = &((struct IOAudio *)io)->ioa_WriteMsg;
-
-                        if (start->mn_ReplyPort == proc_port && start->mn_Node.ln_Type != NT_MESSAGE)
-                        {
-                            audio_discard_write_msg(start);
-                            start->mn_ReplyPort = NULL;
-                        }
-                        if (start->mn_ReplyPort != proc_port)
-                            continue;
-                    }
-                    else
-                        continue;
-                }
-                if (m->queued && io_drain_bounded(ctx, m, task, proc_port, TRUE) &&
-                    (m->native != io || m->m68k != addr ||
-                     (io->io_Message.mn_ReplyPort != proc_port &&
-                      (m->kind != DEV_AUDIO ||
-                       ((struct IOAudio *)io)->ioa_WriteMsg.mn_ReplyPort != proc_port))))
-                    continue;
-            }
-            if (m->native == io && m->m68k == addr)
-            {
-                /* Do not dereference the embedded port through this slot
-                   after DOS removes the Process. Native I/O keeps its storage. */
-                m->lost_process_port = TRUE;
-                m->close_deferred = TRUE;
-            }
+            io_task_end_proc_port(ctx, m, task, proc_port, keep_input, hold);
             continue;
         }
-        if (!m->queued || m->waiting || m->draining || keep_input)
+        if (!m->queued)
             continue;
-        if (m->ownport || m->submitter != task || !rp ||
+        if (m->waiting || m->draining || keep_input || m->ownport ||
+            m->submitter != task || !rp ||
             ((rp->mp_Flags & PF_ACTION) == PA_IGNORE && !rp->mp_SigTask) ||
             port_targets_other(rp, task, proc_port))
+        {
+            if (m->submitter == task)
+                io_task_end_tag(m, task, hold);
             continue;
-        io_drain_bounded(ctx, m, task, proc_port, TRUE);
+        }
+        struct IORequest *io = m->native;
+        ULONG addr = m->m68k;
+        if (!io_drain_bounded(ctx, m, task, proc_port, TRUE) &&
+            hold && m->native == io && m->m68k == addr)
+            m->departed = task;
     }
+}
+
+/* Collect the slots this departing child left outstanding and clear its
+   transient departed tag so a later task at the same address cannot alias. */
+BOOL m68k_devices_take_hold(struct M68KEmuContext *ctx, struct Task *task,
+                            ULONG slots[2])
+{
+    slots[0] = 0;
+    slots[1] = 0;
+    if (!task)
+        return FALSE;
+    for (ULONG i = 0; i < M68KEMU_MAX_IOREQS; i++)
+    {
+        struct M68KIoMap *m = &ctx->ioreqs[i];
+
+        if (!m->native)
+            continue;
+        if (m->departed == task ||
+            (m->submitter == task && (m->queued || m->waiting || m->draining)))
+        {
+            slots[i / 32] |= 1UL << (i & 31);
+            if (m->departed == task)
+                m->departed = NULL;
+            if (m->submitter == task)
+                m->submitter = NULL;
+        }
+    }
+    return slots[0] != 0 || slots[1] != 0;
 }
 
 /* The device can retain a pointer into any part of the program arena. */
@@ -1494,8 +1597,10 @@ void m68k_devices_cleanup(struct M68KEmuContext *ctx)
         CloseDevice(io);
         if (m->ownport)
             io_port_task(m->ownport, NULL);
-        io_release(m);
+        io_release(ctx, m);
     }
+    if (ctx->held_children)
+        m68k_child_holds_cleanup(ctx, !ctx->eng_kept && !m68k_devices_busy(ctx));
 }
 
 /* exec -450: CloseDevice(A1=ioRequest) */
@@ -1550,7 +1655,7 @@ IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu)
         io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
         WaitIO(io);
     CloseDevice(io);
-    io_release(m);
+    io_release(ctx, m);
     return 0;
 }
 
@@ -2176,6 +2281,7 @@ IPTR m68k_DoIO(struct M68KEmuContext *ctx, void *cpu)
             {
                 io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
                 m->waiting = FALSE;
+                io_slot_done(ctx, m);
             }
         }
         return (IPTR)(LONG)err;
@@ -2208,6 +2314,7 @@ IPTR m68k_DoIO(struct M68KEmuContext *ctx, void *cpu)
             m->queued = FALSE;
             m->submitter = NULL;
             m68k_ioreq_out(ctx, io);
+            io_slot_done(ctx, m);
         }
         return (IPTR)(LONG)err;
     }
@@ -2269,6 +2376,7 @@ IPTR m68k_WaitIO(struct M68KEmuContext *ctx, void *cpu)
         m->queued = FALSE;
         m->submitter = NULL;
         m68k_ioreq_out(ctx, m->native);
+        io_slot_done(ctx, m);
         return (IPTR)(LONG)err;
     }
     struct IORequest *io = m->native;
@@ -2287,6 +2395,7 @@ IPTR m68k_WaitIO(struct M68KEmuContext *ctx, void *cpu)
             if (m->kind == DEV_AUDIO)
                 io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
             m->waiting = FALSE;
+            io_slot_done(ctx, m);
         }
     }
     return (IPTR)(LONG)err;

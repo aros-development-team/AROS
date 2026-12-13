@@ -1165,10 +1165,14 @@ runs owns its copy when dos would unload the seglist at its end
 (`NP_FreeSeglist`, TRUE unless the program gives FALSE; FALSE for the old
 `CreateProc`) and gives it back after its last use; otherwise the copy
 stays in the program's memory, as what the child published of it may.
-While a device request is outstanding an owned copy is not given back
-either.
+Only a device request that this child itself left outstanding holds back
+its owned copy, owned seglist record and stack; they are freed once those
+slots are collected, released or resubmitted after completion, or at context
+teardown, while another task's in-flight request does not hold them back.
 
-The runner extracts the actual `create_proc` and `child_entry` with the
+The runner extracts the actual `create_proc`, `child_entry`,
+`child_free_storage`, `m68k_child_hold_clear`, `m68k_child_holds_cleanup`
+and `m68k_devices_take_hold` with the
 record they share (`struct M68KChild`), `proc_name`, the two dos entries
 `m68k_dos_CreateNewProc` and `m68k_dos_CreateProc`, the Process lookup
 `m68k_process_of`, the registry (`shadow_register`, `shadow_lookup`,
@@ -2982,7 +2986,11 @@ owns the embedded Process port and can reclaim it before a late native
 reply. A native sender can read a wakeup target before its port is
 disarmed. Native child exit clears its registry slot and
 releases its context reference. The last release can run cleanup.
-An outstanding request can retain child or arena storage. Audio
+A request a child leaves outstanding holds only that child's storage until
+those slots are collected, released or resubmitted after completion, or
+until context teardown; another task's in-flight request does not hold back
+an exiting child's storage, and stuck I/O or a retained engine domain at
+teardown keeps the program arena allocated. Audio
 writeback matches the native binding and in-range program address.
 The program must keep the original request allocation and buffers live
 through completion. The fixture models replies and lock drops with

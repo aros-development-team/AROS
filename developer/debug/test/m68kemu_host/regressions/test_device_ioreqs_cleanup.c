@@ -157,6 +157,7 @@ struct Process {
 };
 
 struct M68KEmuContext;
+struct M68KChild;
 
 struct M68KThunkEntry {
     ULONG lvo;
@@ -178,6 +179,7 @@ struct M68KEmuContext {
     ULONG mem_size;
     BOOL low_guard;
     struct { ULONG depth; } gil;
+    APTR emu_task;
     struct Task *this_task;
     struct {
         ULONG m68k_addr;
@@ -188,6 +190,9 @@ struct M68KEmuContext {
     BOOL shadow_full_logged;
     UWORD num_libs;
     struct M68KIoMap ioreqs[M68KEMU_MAX_IOREQS];
+    struct M68KChild *held_children;
+    struct M68KHoldWaiter *hold_exiting;
+    BOOL eng_kept;
     struct MsgPort *retired_twins;
     UWORD num_port_twins;
     struct M68KTaskState tasks[M68KEMU_MAX_TASKS];
@@ -536,8 +541,22 @@ static void SendIO(struct IORequest *io)
     io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
 }
 
+static int g_child_hold_clears = 0;
+static ULONG g_child_hold_cleared_mask[2] = { 0, 0 };
+static BOOL g_next_begin_quick = FALSE;
 static void BeginIO(struct IORequest *io)
 {
+    if (g_next_begin_quick)
+    {
+        g_next_begin_quick = FALSE;
+        io->io_Flags |= IOF_QUICK;
+        io->io_Error = 0;
+        io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
+        g_child_hold_clears = 0;
+        g_child_hold_cleared_mask[0] = 0;
+        g_child_hold_cleared_mask[1] = 0;
+        return;
+    }
     SendIO(io);
 }
 
@@ -690,6 +709,32 @@ static void audio_discard_write_msg(struct Message *msg)
     }
 }
 
+static int g_child_holds_cleanups = 0;
+static BOOL g_child_holds_cleanup_free_mem = FALSE;
+static int g_hold_clear_closes_seen = -1;
+static ULONG g_hold_clear_watch_addr = 0;
+static struct Message *g_hold_clear_watch_msg = NULL;
+static int g_hold_clear_msgtype_seen = -1;
+static int g_hold_clear_native_type_seen = -1;
+
+static void m68k_child_hold_clear(struct M68KEmuContext *ctx, ULONG slot)
+{
+    g_child_hold_clears++;
+    g_child_hold_cleared_mask[slot / 32] |= 1UL << (slot & 31);
+    g_hold_clear_closes_seen = g_total_closes;
+    if (g_hold_clear_watch_addr)
+        g_hold_clear_msgtype_seen = ctx->mem[g_hold_clear_watch_addr + IO_MSGTYPE];
+    if (g_hold_clear_watch_msg)
+        g_hold_clear_native_type_seen = g_hold_clear_watch_msg->mn_Node.ln_Type;
+}
+
+static void m68k_child_holds_cleanup(struct M68KEmuContext *ctx, BOOL free_mem)
+{
+    ctx->held_children = NULL;
+    g_child_holds_cleanups++;
+    g_child_holds_cleanup_free_mem = free_mem;
+}
+
 static BOOL m68k_guest_write_guarded(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
 { (void)ctx; (void)addr; (void)size; return FALSE; }
 
@@ -736,6 +781,17 @@ static void setup_ctx(struct M68KEmuContext *ctx, struct Process *pA, struct Pro
     g_paula_holder_hook = NULL;
     g_stuck_draining_slot = NULL;
     g_stuck_draining_hang = FALSE;
+    g_child_hold_clears = 0;
+    g_child_hold_cleared_mask[0] = 0;
+    g_child_hold_cleared_mask[1] = 0;
+    g_child_holds_cleanups = 0;
+    g_child_holds_cleanup_free_mem = FALSE;
+    g_hold_clear_closes_seen = -1;
+    g_hold_clear_watch_addr = 0;
+    g_hold_clear_watch_msg = NULL;
+    g_hold_clear_msgtype_seen = -1;
+    g_hold_clear_native_type_seen = -1;
+    g_next_begin_quick = FALSE;
 
     ctx->mem = g_arena;
     ctx->mem_size = sizeof(g_arena);
@@ -2128,6 +2184,148 @@ static void run_all_scenarios(void)
     CHECK(!io_find(&ctx, 0x9f00) && !io_find(&ctx, 0xa200) && g_total_closes == 2 &&
           g_close_without_open == 0,
           "closing the fresh original closes it once and releases its copy");
+
+    /* ---- per-child storage hold follows only the departing child's requests ---- */
+    setup_ctx(&ctx, &pA, &pB);
+    ctx.emu_task = &pB.pr_Task;
+    g_cur_task = &pB.pr_Task;
+    portB = make_68k_port(&ctx, 0x1040, 20);
+    CHECK(open_dev(&ctx, 0x2000, portB, "console.device") == 0,
+          "main opens console.device for peer-in-flight check");
+    send_io(&ctx, 0x2000);
+    g_cur_task = &pA.pr_Task;
+    portA = make_68k_port(&ctx, 0x1000, 21);
+    g_next_open_ignore_abort = TRUE;
+    CHECK(open_dev(&ctx, 0x2200, portA, "console.device") == 0,
+          "child opens stubborn console.device");
+    struct M68KIoMap *child_slot = io_find(&ctx, 0x2200);
+    DevReqState *child_state = req_state(child_slot->native);
+    ULONG child_idx = (ULONG)(child_slot - ctx.ioreqs);
+    ULONG slots[2] = { 0, 0 };
+    send_io(&ctx, 0x2200);
+    g_gil_held = TRUE;
+    {
+        struct M68KHoldWaiter hw = { ctx.hold_exiting, &pA.pr_Task };
+
+        ctx.hold_exiting = &hw;
+        m68k_ts_drop(&ctx);
+        ctx.hold_exiting = hw.next;
+    }
+    CHECK(m68k_devices_take_hold(&ctx, &pA.pr_Task, slots) &&
+          slots[child_idx / 32] == (1UL << (child_idx & 31)) &&
+          slots[1 - child_idx / 32] == 0 && !child_slot->departed,
+          "child hold captures only the child's timed-out slot, not main's in-flight slot");
+    CHECK(!m68k_devices_take_hold(&ctx, &pA.pr_Task, slots),
+          "second take_hold for the same task address finds nothing after claim");
+    /* Completing the child's request notifies child-hold release for that slot. */
+    ctx.held_children = (struct M68KChild *)(IPTR)1;
+    g_cur_task = &pB.pr_Task;
+    complete_req(child_state, 0);
+    CHECK(wait_io(&ctx, 0x2200) == 0 && g_child_hold_clears == 1 &&
+          (g_child_hold_cleared_mask[child_idx / 32] & (1UL << (child_idx & 31))) != 0,
+          "late completion of the child's request triggers child hold release for its slot");
+    /* Teardown notifies m68k_child_holds_cleanup when held children remain. */
+    ctx.held_children = (struct M68KChild *)(IPTR)1;
+    m68k_devices_cleanup(&ctx);
+    CHECK(g_child_holds_cleanups == 1 && g_child_holds_cleanup_free_mem == TRUE,
+          "teardown invokes child hold cleanup with free_mem TRUE once all devices close");
+
+    /* L3a: Resubmitting a completed, uncollected reply releases the child hold. */
+    setup_ctx(&ctx, &pA, &pB);
+    ctx.emu_task = &pB.pr_Task;
+    g_cur_task = &pA.pr_Task;
+    portA = make_68k_port(&ctx, 0x1000, 22);
+    CHECK(open_dev(&ctx, 0x2400, portA, "console.device") == 0,
+          "L3a: open console.device for completed uncollected resubmit");
+    struct M68KIoMap *l3a_slot = io_find(&ctx, 0x2400);
+    ULONG l3a_idx = (ULONG)(l3a_slot - ctx.ioreqs);
+    send_io(&ctx, 0x2400);
+    complete_req(req_state(l3a_slot->native), 0);
+    ctx.held_children = (struct M68KChild *)(IPTR)1;
+    g_child_hold_clears = 0;
+    g_child_hold_cleared_mask[0] = g_child_hold_cleared_mask[1] = 0;
+    g_cur_task = &pB.pr_Task;
+    send_io(&ctx, 0x2400);
+    CHECK(g_child_hold_clears == 1 &&
+          (g_child_hold_cleared_mask[l3a_idx / 32] & (1UL << (l3a_idx & 31))) != 0,
+          "L3a: io_submit_map releases child hold when resubmitting completed uncollected reply");
+
+    /* L3b: Quick completion in dev_BeginIO releases the slot hold. */
+    setup_ctx(&ctx, &pA, &pB);
+    g_cur_task = &pA.pr_Task;
+    portA = make_68k_port(&ctx, 0x1000, 23);
+    CHECK(open_dev(&ctx, 0x2500, portA, "console.device") == 0,
+          "L3b: open console.device for quick dev_BeginIO");
+    struct M68KIoMap *l3b_slot = io_find(&ctx, 0x2500);
+    ULONG l3b_idx = (ULONG)(l3b_slot - ctx.ioreqs);
+    ctx.held_children = (struct M68KChild *)(IPTR)1;
+    g_next_begin_quick = TRUE;
+    {
+        struct FakeCpu cpu = { .a = { 0, 0x2500 } };
+        dev_BeginIO(&ctx, &cpu);
+    }
+    CHECK(g_child_hold_clears == 1 &&
+          (g_child_hold_cleared_mask[l3b_idx / 32] & (1UL << (l3b_idx & 31))) != 0,
+          "L3b: quick dev_BeginIO releases child hold after copy-out");
+
+    /* L4a: m68k_ioreq_getmsg runs io_slot_done after the final message type writes. */
+    setup_ctx(&ctx, &pA, &pB);
+    g_cur_task = &pA.pr_Task;
+    portA = make_68k_port(&ctx, 0x1000, 24);
+    CHECK(open_dev(&ctx, 0x2600, portA, "audio.device") == 0,
+          "L4a: open audio.device for getmsg write order");
+    struct M68KIoMap *l4a_slot = io_find(&ctx, 0x2600);
+    send_io(&ctx, 0x2600);
+    complete_req(req_state(l4a_slot->native), 0);
+    ctx.mem[0x2600 + IO_MSGTYPE] = NT_MESSAGE;
+    ctx.held_children = (struct M68KChild *)(IPTR)1;
+    g_hold_clear_watch_addr = 0x2600;
+    g_hold_clear_watch_msg = &l4a_slot->native->io_Message;
+    g_hold_clear_msgtype_seen = -1;
+    g_hold_clear_native_type_seen = -1;
+    CHECK(m68k_ioreq_getmsg(&ctx, &l4a_slot->native->io_Message) == 0x2600 &&
+          g_child_hold_clears == 1 &&
+          g_hold_clear_msgtype_seen == NT_REPLYMSG &&
+          g_hold_clear_native_type_seen == NT_FREEMSG,
+          "L4a: m68k_ioreq_getmsg clears child hold after writing guest and native msg types");
+
+    /* L4b: audio_close_finish runs io_slot_done after native CloseDevice. */
+    setup_ctx(&ctx, &pA, &pB);
+    g_cur_task = &pA.pr_Task;
+    portA = make_68k_port(&ctx, 0x1000, 25);
+    CHECK(open_dev(&ctx, 0x2700, portA, "audio.device") == 0,
+          "L4b: open audio.device for audio_close_finish order");
+    ctx.held_children = (struct M68KChild *)(IPTR)1;
+    g_hold_clear_closes_seen = -1;
+    g_child_hold_clears = 0;
+    close_dev(&ctx, 0x2700);
+    CHECK(g_child_hold_clears == 1 && g_hold_clear_closes_seen == 1,
+          "L4b: audio_close_finish clears child hold once, after native CloseDevice");
+
+    /* L5: Non-child task ends with outstanding request: no departed tag, later child
+       at the same Task address holds nothing. */
+    setup_ctx(&ctx, &pA, &pB);
+    ctx.emu_task = &pB.pr_Task;
+    g_cur_task = &pA.pr_Task;
+    portA = make_68k_port(&ctx, 0x1000, 26);
+    g_next_open_ignore_abort = TRUE;
+    CHECK(open_dev(&ctx, 0x2800, portA, "console.device") == 0,
+          "L5: non-child task opens stubborn console.device");
+    struct M68KIoMap *l5_slot = io_find(&ctx, 0x2800);
+    send_io(&ctx, 0x2800);
+    g_gil_held = TRUE;
+    m68k_ts_drop(&ctx);
+    ULONG l5_slots[2] = { 0, 0 };
+    CHECK(!l5_slot->departed && !m68k_devices_take_hold(&ctx, &pA.pr_Task, l5_slots),
+          "L5: non-child exit leaves no departed tag and a later child at same address holds none");
+
+    /* L6: Teardown with eng_kept set keeps 68k arena untouched (free_mem FALSE). */
+    setup_ctx(&ctx, &pA, &pB);
+    ctx.eng_kept = TRUE;
+    ctx.held_children = (struct M68KChild *)(IPTR)1;
+    m68k_devices_cleanup(&ctx);
+    CHECK(g_child_holds_cleanups == 1 && g_child_holds_cleanup_free_mem == FALSE,
+          "L6: teardown with eng_kept passes free_mem FALSE even when no devices are busy");
 #endif
 
     free_remaining_allocs();

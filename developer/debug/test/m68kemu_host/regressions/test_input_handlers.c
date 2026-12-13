@@ -84,6 +84,7 @@ static void set_active_window(struct IntuitionBase *base, struct Window *window)
 #include "input_setup.inc"
 
 struct M68KInputHandler;
+struct M68KChild;
 struct InputTestChipset { BOOL irq_active; };
 static BOOL m68k_chipset_irq_active_for(const struct InputTestChipset *chip, struct Task *task)
 {
@@ -93,6 +94,7 @@ static BOOL m68k_chipset_irq_active_for(const struct InputTestChipset *chip, str
 struct M68KEmuContext
 {
     struct M68KIoMap ioreqs[2];
+    struct M68KChild *held_children;
     struct M68KInputHandler *input_handlers;
     struct M68KGil gil;
     struct SignalSemaphore input_control;
@@ -627,8 +629,15 @@ static void audio_close(struct M68KEmuContext *ctx, struct M68KIoMap *m, BOOL te
 
 static LONG io_wait(struct M68KIoMap *m) { return WaitIO(m->native); }
 
-static void io_release(struct M68KIoMap *m)
+static void m68k_child_hold_clear(struct M68KEmuContext *ctx, ULONG slot)
 {
+    (void)ctx;
+    (void)slot;
+}
+
+static void io_release(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    (void)ctx;
     FreeVec(m->native);
     if (m->ownport)
         FreeVec(m->ownport);

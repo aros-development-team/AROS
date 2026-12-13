@@ -65,6 +65,7 @@ struct M68KGilWaiter;
 struct M68KEngineCPURef;
 struct M68KChipsetWaiter;
 struct M68KEngWaiter;
+struct M68KChild;
 
 struct M68KGil
 {
@@ -184,6 +185,12 @@ struct M68KFileHandle
     BOOL busy;                  /* a packet is using the native file */
 };
 
+struct M68KHoldWaiter
+{
+    struct M68KHoldWaiter *next;
+    struct Task *task;
+};
+
 struct M68KEmuContext
 {
     UBYTE  *mem;
@@ -283,9 +290,12 @@ struct M68KEmuContext
         BOOL close_deferred;
         BOOL lost_process_port; /* DOS can reclaim the reply destination */
         struct Task *submitter;
+        struct Task *departed;  /* exiting child that left this slot outstanding */
         struct MsgPort *ownport;
         struct M68KIoMap *audio_owner;
     } ioreqs[M68KEMU_MAX_IOREQS];
+    struct M68KChild *held_children; /* exited children awaiting their own I/O */
+    struct M68KHoldWaiter *hold_exiting; /* children inside m68k_ts_drop() taking holds */
     struct MsgPort *retired_twins;  /* disarmed port twins kept until context teardown */
     UWORD   num_port_twins;         /* port twins in shadow_map[], never fewer than there are */
     struct SignalSemaphore input_control;   /* registration, removal and input.device close */
@@ -585,6 +595,10 @@ void  m68k_audio_cleanup(struct M68KEmuContext *ctx);
 #define IO_DRAIN_TICKS 50
 void  m68k_devices_task_end(struct M68KEmuContext *ctx, struct Task *task,
                             struct MsgPort *proc_port);
+BOOL  m68k_devices_take_hold(struct M68KEmuContext *ctx, struct Task *task,
+                             ULONG slots[2]);
+void  m68k_child_hold_clear(struct M68KEmuContext *ctx, ULONG slot);
+void  m68k_child_holds_cleanup(struct M68KEmuContext *ctx, BOOL free_mem);
 BOOL m68k_devices_busy(const struct M68KEmuContext *ctx);
 void  m68k_devices_cleanup(struct M68KEmuContext *ctx);
 void  m68k_input_init(struct M68KEmuContext *ctx);
