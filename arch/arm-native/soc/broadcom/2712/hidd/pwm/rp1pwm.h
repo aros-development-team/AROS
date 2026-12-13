@@ -7,6 +7,7 @@
     with aHidd_PWM_Unit gives a hidd.pwm controller of four channels. The
     unit is the device tree label rp1_pwm<n>: 1 drives the fan connector on
     channel 3 (dtparam=cooling_fan=on), active low, and reads its speed.
+    0 drives GPIO 18 and 19 on channels 2 and 3 (dtoverlay=pwm-2chan).
     Only controllers with status "okay" exist.
 */
 

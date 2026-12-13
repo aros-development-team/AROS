@@ -135,11 +135,30 @@ static void rp1pwm_mux(IPTR bar1, ULONG pin, ULONG fsel)
     pwm_wr(ctrl, 0, (pwm_rd(ctrl, 0) & ~(RP1_CTRL_FUNCSEL_MASK | RP1_CTRL_OVER_MASK)) | fsel);
 }
 
-/* The pinctrl-0 groups of this controller; FALSE if a pin cannot be its */
+/* FALSE if the pin cannot be a PWM's */
+static BOOL rp1pwm_pin(IPTR bar1, LONG pin, BOOL set)
+{
+    ULONG k;
+
+    for (k = 0; k < sizeof(pwm_pins) / sizeof(pwm_pins[0]); k++)
+        if (pwm_pins[k].pin == pin)
+        {
+            if (set)
+                rp1pwm_mux(bar1, pin, pwm_pins[k].fsel);
+            return TRUE;
+        }
+    return FALSE;
+}
+
+/*
+ * The pinctrl-0 groups of this controller; FALSE if a pin cannot be its.
+ * Overlays give brcm,pins groups, whose BCM2835 function codes mean
+ * nothing on RP1: the pin alone says which function.
+ */
 static BOOL rp1pwm_pins(APTR OpenFirmwareBase, IPTR bar1, void *node, CONST_STRPTR func, BOOL set)
 {
     void *p = OF_FindProperty(node, "pinctrl-0");
-    ULONG *ph, i, k;
+    ULONG *ph, i, j;
 
     if (!p)
         return TRUE;
@@ -149,21 +168,22 @@ static BOOL rp1pwm_pins(APTR OpenFirmwareBase, IPTR bar1, void *node, CONST_STRP
         void *grp = OF_FindNodeByPhandle(AROS_BE2LONG(ph[i]));
         void *f = grp ? OF_FindProperty(grp, "function") : NULL;
         void *q = grp ? OF_FindProperty(grp, "pins") : NULL;
+        void *b = grp ? OF_FindProperty(grp, "brcm,pins") : NULL;
         CONST_STRPTR s, end;
 
-        if (!f || !q || strcmp(OF_GetPropValue(f), func))
-            continue;
-        for (s = OF_GetPropValue(q), end = s + OF_GetPropLen(q); s < end; s += strlen(s) + 1)
+        if (f && q && !strcmp(OF_GetPropValue(f), func))
         {
-            LONG pin = name_num(s, "gpio");
+            for (s = OF_GetPropValue(q), end = s + OF_GetPropLen(q); s < end; s += strlen(s) + 1)
+                if (!rp1pwm_pin(bar1, name_num(s, "gpio"), set))
+                    return FALSE;
+        }
+        else if (b)
+        {
+            ULONG *pc = OF_GetPropValue(b);
 
-            for (k = 0; k < sizeof(pwm_pins) / sizeof(pwm_pins[0]); k++)
-                if (pwm_pins[k].pin == pin)
-                    break;
-            if (k == sizeof(pwm_pins) / sizeof(pwm_pins[0]))
-                return FALSE;
-            if (set)
-                rp1pwm_mux(bar1, pin, pwm_pins[k].fsel);
+            for (j = 0; j < OF_GetPropLen(b) / 4; j++)
+                if (!rp1pwm_pin(bar1, AROS_BE2LONG(pc[j]), set))
+                    return FALSE;
         }
     }
     return TRUE;
