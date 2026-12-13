@@ -38,10 +38,17 @@ static char *__upath_buf(struct PosixCIntBase *PosixCBase, size_t size)
 
     if (me == PosixCBase->upath_task)
     {
-        buf = realloc_nocopy(PosixCBase->upathbuf, size);
-        if (buf)
+        /* The base can outlive the program and its stdc pool. */
+        if (size > PosixCBase->upath_size)
+        {
+            buf = AllocVec(size, MEMF_ANY);
+            if (!buf)
+                return NULL;
+            FreeVec(PosixCBase->upathbuf);
             PosixCBase->upathbuf = buf;
-        return buf;
+            PosixCBase->upath_size = size;
+        }
+        return PosixCBase->upathbuf;
     }
 
     ObtainSemaphore(&PosixCBase->upath_sem);

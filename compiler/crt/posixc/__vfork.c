@@ -583,7 +583,10 @@ static void parent_enterpretendchild(struct vfork_data *udata)
 
     /* Remember and switch upathbuf */
     udata->parent_upathbuf = PosixCBase->upathbuf;
-    PosixCBase->upathbuf = udata->child_posixcbase->upathbuf;
+    udata->parent_upath_size = PosixCBase->upath_size;
+    /* The launcher owns its buffer. Use separate scratch space here. */
+    PosixCBase->upathbuf = NULL;
+    PosixCBase->upath_size = 0;
 
     /* Pretend to be running as the child created by vfork */
     udata->parent_flags = PosixCBase->flags;
@@ -629,7 +632,9 @@ static void parent_leavepretendchild(struct vfork_data *udata)
     CurrentDir(udata->parent_curdir);
 
     /* Restore parent's upathbuf */
+    FreeVec(PosixCBase->upathbuf);
     PosixCBase->upathbuf = udata->parent_upathbuf;
+    PosixCBase->upath_size = udata->parent_upath_size;
 
     /* Switch to previous vfork_data */
     PosixCBase->vfork_data = udata->prev;

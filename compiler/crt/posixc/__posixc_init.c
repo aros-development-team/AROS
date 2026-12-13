@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2012-2021, The AROS Development Team. All rights reserved.
+    Copyright (C) 2012-2026, The AROS Development Team. All rights reserved.
 
     Internal initialisation code for posixc.library
 */
@@ -38,6 +38,7 @@ static int __posixc_open(struct PosixCIntBase *PosixCBase)
 static void __posixc_close(struct PosixCIntBase *PosixCBase)
 {
     D(bug("[posixc] %s(0x%p)\n", __func__, PosixCBase));
+    FreeVec(PosixCBase->upathbuf);
     __upath_free_others(PosixCBase);
     DeletePool(PosixCBase->internalpool);
 }

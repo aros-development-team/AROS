@@ -133,6 +133,8 @@ struct PosixCIntBase {
        they are given a NULL mbstate_t pointer */
     mbstate_t mbs_mbsnrtowcs;
     mbstate_t mbs_wcsnrtombs;
+
+    size_t upath_size;
 };
 
 /* flags; values of flags are power of two so they can be ORed together */
