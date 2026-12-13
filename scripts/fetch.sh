@@ -475,6 +475,7 @@ fetchlock()
 {
     local location="$1" archive="$2" localbuild="$3" ;
     local notified=0;
+    local thishost=$(uname -n 2>/dev/null)
 
     for (( ; ; ))
     do
@@ -483,6 +484,11 @@ fetchlock()
             if ! test -f "$lockfile"; then
                 trap "fetchunlock $location $archive" INT
                 echo "$$" > "$lockfile"
+                # Record which host holds the lock, so that a later fetch on
+                # the same host can tell a lock left by a killed fetch. It is
+                # kept apart from the lockfile, which older versions of this
+                # script expect to hold only the PID.
+                echo "$$ $thishost" > "${lockfile}.host"
                 break
             else
                 local pid=$(tr -d '\0' < "$lockfile")
@@ -495,7 +501,13 @@ fetchlock()
                         continue
                         ;;
                 esac
-                if [ -n "$localbuild" ]; then
+                # A PID can only be checked on the host that wrote it (the
+                # sources directory may be shared between hosts).
+                local owner=""
+                if test -f "${lockfile}.host"; then
+                    owner=$(tr -d '\0' < "${lockfile}.host")
+                fi
+                if [ -n "$localbuild" ] || { [ -n "$thishost" ] && [ "$owner" = "$pid $thishost" ]; }; then
                     if ! kill -0 "$pid" 2>/dev/null; then
                         echo "fetch.sh: removing stale lockfile (no process with PID: $pid)"
                         fetchunlock "$location" "$archive"
@@ -522,6 +534,7 @@ fetchunlock()
     if test -f "${location}/${archive}.fetch"; then
         rm -f "${location}/${archive}.fetch"
     fi
+    rm -f "${location}/${archive}.fetch.host"
 }
 
 
