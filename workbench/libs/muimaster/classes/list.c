@@ -63,8 +63,7 @@
 *       cleanup.
 *
 *   BUGS
-*       Insert may leave a partially changed list on allocation or
-*       construction failure. Format replacement is also nontransactional; its
+*       Format replacement is nontransactional. Its
 *       setter does not report allocation failure. Some setters and redraw
 *       paths trust caller indices. Clear/Remove can access stale active-entry
 *       records while updating Active. With external pools, the title record
@@ -291,8 +290,7 @@
 *   NOTES
 *       Mutators update the confirmed entry count and may notify through the
 *       superclass. Applications must use the entry methods, not set the
-*       count. Insertion failure can leave it inconsistent; see
-*       MUIM_List_Insert.
+*       count. A failed insertion leaves this count unchanged.
 *
 */
 /****** List.mui/MUIA_List_First ************
@@ -511,8 +509,7 @@
 *   NOTES
 *       The constructor consumes the NULL-terminated pointer array
 *       synchronously and inserts according to ConstructHook. It does not
-*       retain the array. Partial insertion failure is possible; see
-*       MUIM_List_Insert.
+*       retain the array. See MUIM_List_Insert for failure handling.
 *
 */
 /****** List.mui/MUIA_List_SortColumn ************
@@ -790,11 +787,10 @@
 *       retained. InsertPosition is the pre-sort slot; sorting can also affect
 *       Active.
 *
-*       This operation is not atomic. An allocation or Construct failure can
-*       leave partial entries and inconsistent counts; failure paths do not
-*       roll back and may calculate invalid move lengths. The return value
-*       cannot certify a recoverable partial state. Do not mutate List
-*       reentrantly from its hooks.
+*       If allocation or construction fails, List calls MUIM_List_Destruct
+*       for each entry successfully constructed by this call, in reverse
+*       order. The original entries and count are preserved. InsertPosition
+*       can still reflect the attempt. Do not mutate List from its hooks.
 *
 */
 /****** List.mui/MUIM_List_InsertSingle ************
@@ -1489,38 +1485,58 @@ static int SetListSize(struct MUI_ListData *data, LONG size)
     return 1;
 }
 
-/**************************************************************************
- Prepares the insertion of count entries at pos.
- This function doesn't care if there is enough space in the datastructure.
- SetListSize() must be used first.
- With current implementation, this call will never fail
-**************************************************************************/
 /*
- * Move existing pointer suffix upward to reserve count slots at pos.
- * Requires sufficient allocated capacity and valid nonnegative
- * position/count. Always1; does not construct entries or update counts and
- * performs no bounds checks.
+ * SetListSize has reserved capacity, but the count still describes the
+ * original list. Move the same suffix back if construction fails.
  */
-static int PrepareInsertListEntries(struct MUI_ListData *data, int pos,
-    int count)
+static BOOL InsertListEntries(Object *obj, struct MUI_ListData *data,
+    APTR *entries, LONG pos, LONG count)
 {
-    memmove(&data->entries[pos + count], &data->entries[pos],
-        (data->entries_num - pos) * sizeof(struct ListEntry *));
-    return 1;
+    LONG i;
+    size_t tail = (data->entries_num - pos) * sizeof(*data->entries);
+
+    memmove(&data->entries[pos + count], &data->entries[pos], tail);
+
+    for (i = 0; i < count; i++)
+    {
+        struct ListEntry *entry = AllocListEntry(data);
+
+        if (!entry)
+            break;
+
+        entry->data = (APTR) DoMethod(obj, MUIM_List_Construct,
+            (IPTR) entries[i], (IPTR) data->pool);
+        if (!entry->data)
+        {
+            FreeListEntry(data, entry);
+            break;
+        }
+
+        entry->flags |= ENTRY_RENDER;
+        data->entries[pos + i] = entry;
+    }
+
+    if (i == count)
+        return TRUE;
+
+    /* Only successfully constructed entries have data to destruct. */
+    while (i > 0)
+    {
+        struct ListEntry *entry;
+
+        i--;
+        entry = data->entries[pos + i];
+        DoMethod(obj, MUIM_List_Destruct, (IPTR) entry->data,
+            (IPTR) data->pool);
+        FreeListEntry(data, entry);
+    }
+    memmove(&data->entries[pos], &data->entries[pos + count], tail);
+    return FALSE;
 }
 
-/**************************************************************************
- Removes count (already deinitalized) list entries starting az pos.
-**************************************************************************/
-/*
- * Move pointer suffix down over count reserved/removed slots. Requires
- * pos+count within the count used in the subtraction. Return void, no
- * destruction/count update. Partial insertion callers can violate this
- * length precondition.
- */
+/* Remove slots already included in the entry count. */
 static void RemoveListEntries(struct MUI_ListData *data, int pos, int count)
 {
-    // FIXME: segfault if entries_num = pos = count = 1
     memmove(&data->entries[pos], &data->entries[pos + count],
         (data->entries_num - (pos + count)) * sizeof(struct ListEntry *));
 }
@@ -3884,9 +3900,8 @@ IPTR List__MUIM_Select(struct IClass *cl, Object *obj,
 /*
  * Reserve pointer gap, construct entries and publish count/update state on
  * completion. Requires valid array, pool, callbacks and arithmetic. Return
- * pre-sort last slot or all-bits-one failure; partial failures lack
- * rollback and can violate gap-compaction preconditions. Sorted active
- * adjustment occurs after sorting.
+ * pre-sort last slot or all-bits-one failure. Sorted active adjustment
+ * occurs after sorting.
  */
 IPTR List__MUIM_Insert(struct IClass *cl, Object *obj,
     struct MUIP_List_Insert *msg)
@@ -3944,64 +3959,24 @@ IPTR List__MUIM_Insert(struct IClass *cl, Object *obj,
     if (!(SetListSize(data, data->entries_num + count)))
         return ~0;
 
-    LONG until = pos + count;
-    APTR *toinsert = msg->entries;
-
-    if (!(PrepareInsertListEntries(data, pos, count)))
+    if (!InsertListEntries(obj, data, msg->entries, pos, count))
         return ~0;
 
-    while (pos < until)
+    data->confirm_entries_num += count;
+    data->flags |= LIST_CHANGED;
+
+    if (_flags(obj) & MADF_SETUP)
     {
-        struct ListEntry *lentry;
+        LONG i;
 
-        if (!(lentry = AllocListEntry(data)))
+        for (i = 0; i < count; i++)
         {
-            /* Panic, but we must be in a consistent state, so remove
-             * the space where the following list entries should have gone
-             */
-            RemoveListEntries(data, pos, until - pos);
-            return ~0;
-        }
-
-        /* now call the construct method which returns us a pointer which
-           we need to store */
-        lentry->data = (APTR) DoMethod(obj, MUIM_List_Construct,
-            (IPTR) * toinsert, (IPTR) data->pool);
-        if (!lentry->data)
-        {
-            FreeListEntry(data, lentry);
-            RemoveListEntries(data, pos, until - pos);
-
-            /* TODO: Update visible-entry state before returning on
-             * MUIM_List_Construct failure. */
-            if (data->entries_num != data->confirm_entries_num)
-                set(obj, MUIA_List_Entries, data->confirm_entries_num);
-            return ~0;
-        }
-
-        lentry->flags |= ENTRY_RENDER;
-        data->entries[pos] = lentry;
-        data->confirm_entries_num++;
-
-        data->flags |= LIST_CHANGED;
-
-        if (_flags(obj) & MADF_SETUP)
-        {
-            /* We have to calculate the width and height of the newly
-             * inserted entry. This has to be done after inserting the
-             * element into the list */
-            if (CalcDimsOfEntry(cl, obj, pos))
+            if (CalcDimsOfEntry(cl, obj, pos + i))
                 adjusted = TRUE;
         }
-
-        toinsert++;
-        pos++;
-    }
-    pos--;
-
-    /* Recalculate the number of visible entries */
-    if (_flags(obj) & MADF_SETUP)
         CalcVertVisible(cl, obj);
+    }
+    pos += count - 1;
 
     if (data->entries_num != data->confirm_entries_num)
     {
