@@ -401,7 +401,7 @@ The engine models a 68040 behind the FPSP; the 6888x coprocessors differ
 (control register moves do not report a pending exception there, and a
 68882 keeps an exception pending until FSAVE). The model was taken from
 a reference 68040 emulation, measured with a test program behind the
-FPSP. Not built: dispatch of these vectors through `tc_TrapCode`, non-maskable traps, the
+FPSP. Not built: non-maskable traps, the
 `FMOVE.L` result that only the FPSP gives (an out-of-range conversion to
 a long integer stores the saturated value here and, with OPERR enabled,
 takes OPERR at once; behind the FPSP the reference program saw no
@@ -759,7 +759,12 @@ present and imports an all-zero register bank and controls.
   for example, it does not read the custom register at `pc + 2`.
   The host enters the handler with supervisor SR and trace cleared, the
   frame on the supervisor stack and the PC from the existing
-  `vectorSlot()` lookup. An unset vector reaches the host's fault stub.
+  `vectorSlot()` lookup. An unset vector reaches the host's fault stub,
+  where vectors 7 and 48 to 54 can enter the running task's `tc_TrapCode`.
+  With the default task handler, dispatch reports the original exception
+  before the stub executes, with the CPU frame already on the stack.
+  For this fallback the host checks stack room for the delivered frame
+  format, the vector longword and an immediate chain to the saved fault stub.
   An odd handler address stops the program as a fault. A pending trace
   at the trapping instruction is lost. An arithmetic report needs the
   delivery capability, format 0 or 3 and an even stacked PC. The host
@@ -772,7 +777,8 @@ present and imports an all-zero register bank and controls.
   Inside the Line-F fallback of a domain made with the 1.2 delivery the
   host takes that entry back and returns as the 68040 does: SR and PC
   from the frame, the effective address dropped. This requires supervisor
-  mode and all 12 bytes of the frame in program memory. The host temporarily
+  mode and all 12 bytes of the frame in program memory. A task handler
+  drops the vector longword with `addq.l #4,sp` before RTE. The host temporarily
   points vector 14 at its RTE using the existing `vectorSlot()` and
   `pokeVectorSlot()` helpers. The format error stays if the slot cannot
   be borrowed, outside this fallback or without delivery. An odd PC in

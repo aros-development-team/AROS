@@ -1221,7 +1221,7 @@ static void t_fpu_step_exception()
 
         /* odd VBR with an unset vector 50 and non-zero bytes in slot 51:
            an unmasked read sees byte 0 of slot 51 instead of 0 and misses
-           willExecute()'s fault-stub fill */
+           prepareException()'s fault-stub fill */
         m68k_write32(ctx, vbr + 50 * 4, 0);
         m68k_write32(ctx, vbr + 51 * 4, 0x11223344);
         cpu.setSR(0x2000);
@@ -1229,7 +1229,8 @@ static void t_fpu_step_exception()
         cpu.engSetPC(fp2);
         step_exception(d, fp2, 50, 0);
         fpu_fallback(cpu);
-        CHK(!ctx->eng_fault && !ctx->faulted && cpu.getPC0() == M68KEMU_FAULT_STUB &&
+        CHK(!ctx->eng_fault && ctx->faulted && ctx->last_exc == 50 && ctx->last_exc_pc == fp2 &&
+            cpu.getPC0() == M68KEMU_FAULT_STUB &&
             m68k_read32(ctx, vbr + 50 * 4) == M68KEMU_FAULT_STUB &&
             m68k_read32(ctx, vbr + 51 * 4) == 0x11223344,
             "odd VBR unset vector 50 did not use masked slot");
@@ -1237,7 +1238,9 @@ static void t_fpu_step_exception()
         m68k_write32(ctx, vbr + 50 * 4, handler);
         m68k_write32(ctx, vbr + 51 * 4, 0x00F00000 + 51 * 4);
 
-        /* a vector the interface does not report from a step stops the program */
+        /* Restart the fixture for vector 48, which the interface does not deliver from a step. */
+        ctx->faulted = FALSE;
+        ctx->running = TRUE;
         cpu.setA(7, ssp);
         cpu.engSetPC(fp2);
         step_exception(d, fp2, 48, 0);

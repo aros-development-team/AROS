@@ -324,7 +324,8 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   Without it they stop the program. `engDeliverFPU()` builds the frame for
   all of them as the 68040 does. `engEnterHandler()` uses the existing
   `vectorSlot()` lookup described below. An unset vector goes to the
-  fault stub and an odd handler address stops the program.
+  fault stub, where eligible vectors can enter `tc_TrapCode`. An odd vector
+  handler address stops the program.
 - **The Line-F step** (`engFallback()`): when the interpreter's Line-F
   entry reaches the host, the engine's `fpu_step` can complete the
   instruction or report an enabled arithmetic exception. The host then
@@ -346,7 +347,9 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   this fallback, in a domain made with the 1.2 delivery
   (`ctx->eng_caps`), `engRTEFormat3()` notices it, the entry is taken back
   in the same way and `engReturnFormat3()` returns from the 12-byte
-  frame. The fallback uses the existing `vectorSlot()` and
+  frame. A task handler first drops the vector longword with
+  `addq.l #4,sp` so RTE sees the CPU frame at SP.
+  The fallback uses the existing `vectorSlot()` and
   `pokeVectorSlot()` helpers to borrow and restore slot 11 for Line-F or
   slot 14 for the format error. The writer reaches slots at VBR 0 under
   the low-memory guard and retains the protection for the reset cells
@@ -449,9 +452,9 @@ clear, base 0 on a 68000 (programs may install their own table).
   instructions go to the program's handler, or to the fault stub. The fault
   stub is used even if an earlier emulated instruction left vector 11 pointing
   at the return stub
-- Any other exception with vector 0 is pointed at `M68KEMU_FAULT_STUB`, so the
-  next instruction fetch reports it as unhandled, unless the task's
-  `tc_TrapCode` takes it first (below)
+- For other exceptions, the bridge attempts to fill an unset vector slot
+  with `M68KEMU_FAULT_STUB`. The task trap dispatch below can handle or report
+  the exception at entry. Other unhandled exceptions report when the stub executes.
 
 These stub writes (`pokeVectorSlot()`) are the emulator's own: they reach a
 program's table below 0x400 while `ctx->low_guard` is set. They never touch 0–7
@@ -466,15 +469,16 @@ The engine also resolves a zero vector to the stub. `m68k_task_shadow()`
 finds the existing Task shadow without refreshing fields or allocating.
 The handler runs in supervisor mode with the vector number pushed as a
 longword above the CPU exception frame. Eligible vectors are 2 to 9, 11,
-14 and 32 to 48. The core does not raise bus or address errors (2 and 3).
+14 and 32 to 54. The core does not raise bus or address errors (2 and 3).
+Vectors 49 to 54 are delivered by the engine with the 1.2 delivery capability.
 Line-A (10) still dispatches thunks, and 25 to 30 are chipset autovectors.
 
 The handler must be even, and both prefetch words must fit in program
 memory outside the CIA and custom-chip pages. The bridge checks the
-supervisor SP before the CPU stacks the frame. It checks room for the
-exception frame, the four-byte vector and the saved stub's eight-byte
-Line-A frame. The full span must fit in program memory outside the
-device pages and pass the program write guard. If the original SP is
+supervisor SP before stacking the frame. It checks room for the delivered
+format (8 bytes for format 0, 12 for formats 2 and 3), the four-byte vector
+and the saved stub's eight-byte Line-A frame. The full span must fit in
+program memory outside the device pages and pass the program write guard. If the original SP is
 inside the task's declared stack, including a child's own stack, this
 span must stay at or above `tc_SPLower`. A program whose supervisor SP
 was already outside the declared bounds can use a private stack,
@@ -483,8 +487,10 @@ subject to the same memory checks.
 When an exception going to the stub has insufficient stack space, the
 interpreter drops its frame writes and the engine skips its frame. The
 bridge reports the fault directly without stacking another Line-A frame.
-The task handler also goes to the fault report if its address is
-unusable or its Task shadow is absent.
+For eligible vectors other than Line-F, dispatch reports the recorded
+exception and PC when there is no usable task handler, including the
+default stub or a missing Task shadow. It reports with the CPU frame in
+place and no vector longword pushed, before the fault stub executes.
 
 While a temporary Line-F entry is pending for an engine step, the
 bridge skips task-trap dispatch so it can unwind that entry. If the
@@ -2100,6 +2106,7 @@ production sources directly.
 | (integration) | test_hello_thunks.cpp | A-line trap → `OpenLibrary` and `PutStr` thunks → return |
 | t_decline_*, t_moveq_*, t_no_cpu_*, t_run_fails | test_engine.cpp | the engine slice with two small test engines: a program ends as without an engine, values and flags of an engine come back, no engine CPU with `auto` and with `jit`, a `run()` that fails |
 | t_fpu_rte_format3, t_fpu_step_exception*, t_fpu_run_exception* | test_engine.cpp | format 3 RTE and vector restoration, and format 0 and 3 arithmetic FPU exceptions from a Line-F step and a slice including VBR 0 |
+| task trap | regressions/run_trapcode.py, test_trapcode.cpp | `tc_TrapCode` entry and return, FPU arithmetic frames of formats 3 and 0, the default handler and the stack limits |
 | engine profile | regressions/run_engine_profile.py, test_engine_profile.c | base and 68040 FPU profile negotiation, including selection of 1.2 exception delivery and fallback when it is unavailable |
 | library loading bounds | regressions/run_library_loading_bounds.py, test_library_loading_bounds.cpp | the 68k disk library loader and its image helpers extracted from the sources, on well-formed libraries and malformed images (sizes, init tables, function tables, a Resident outside its hunk); a refused attempt gives back every block it took and no other; 27 cases |
 | hunk file loader | regressions/run_hunk_file_loader.py, test_hunk_file_loader.cpp | `M68KEmu_LoadHunksFromMemory()` and `rd32()` extracted from the sources, on well-formed and malformed hunk files; 33 cases |
@@ -2218,8 +2225,9 @@ Further limitations visible in the code:
   normalized value in the destination.
   The host delivers enabled arithmetic FP exceptions (vectors 49 to 54)
   reported with `M68KENG_CAP_FPU_EXC` negotiated. With the FPU profile alone
-  they stay Line-F exceptions. Still open there: `tc_TrapCode` is not
-  called for vectors 49 to 54, there are no non-maskable traps, an out-of-range `FMOVE.L`
+  they stay Line-F exceptions. With delivery, an arithmetic exception that
+  reaches the fault stub can enter the task's `tc_TrapCode`.
+  Still open there: there are no non-maskable traps, an out-of-range `FMOVE.L`
   stores the saturated value and, with OPERR enabled, takes OPERR at
   once, where behind the FPSP the reference program saw no exception
   and 0 stored, FRESTORE never brings an exception back, an FSAVE in the

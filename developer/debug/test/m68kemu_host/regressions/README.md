@@ -2872,7 +2872,13 @@ space for the vector longword;
 unsafe stack spans on initial and recurring faults, a separate private-stack
 case, device-page overlap, and lookup during the root-slot handoff; Format
 Error (vector 14) dispatch; and `FTRAPcc` (vector 7) and `BSUN` (vector 48)
-reported by a mock engine via `engEnterHandler()`. The mock also covers
+reported by a mock engine via `engEnterHandler()`. It also reports arithmetic
+FP exceptions with formats 3 and 0, checking the vector longword and CPU
+frame at task handler entry and the PC, SR and SP after `addq.l #4,sp; rte`.
+The format 3 frame fits exactly with room for an immediate chain, and one
+byte less is refused before any frame write. With the default task handler,
+dispatch reports the original arithmetic fault with the CPU frame in place
+and before pushing the vector or executing the fault stub. The mock also covers
 resuming after a completed FPU step with the low-memory guard on and a
 relocated Line-F vector that held the fault stub. The checks cover isolation between parent and child
 `M68KEmu_RunTask` CPUs, `M68KEmu_Call68k` inheritance of the caller's

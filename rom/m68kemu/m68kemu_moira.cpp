@@ -294,10 +294,8 @@ public:
     void engDeliverFPU(u16 sr, ULONG vector, ULONG format, ULONG stacked_pc, ULONG extra, ULONG fault_pc,
                        u16 opcode, M68kException kind)
     {
-        u32 size = format ? 12 : 8;
-
         setPC0(fault_pc);
-        prepareException(kind, static_cast<u16>(vector), true);
+        prepareException(kind, static_cast<u16>(vector), format, true);
         if (trap_frame_blocked)
         {
             trap_frame_blocked = false;
@@ -306,12 +304,13 @@ public:
         if ((sr & 0xE000) != 0x2000)
             setSR(static_cast<u16>((sr & ~0xC000) | 0x2000));
         flags &= ~State::TRACE_EXC;
+        const u32 size = trapFrameSize(format);
         u32 sp = getA(7) - size;
         write16(sp, sr);
         write16(sp + 2, static_cast<u16>(stacked_pc >> 16));
         write16(sp + 4, static_cast<u16>(stacked_pc));
         write16(sp + 6, static_cast<u16>(format << 12 | vector * 4));
-        if (format)
+        if (size == 12)
         {
             write16(sp + 8, static_cast<u16>(extra >> 16));
             write16(sp + 10, static_cast<u16>(extra));
@@ -1135,7 +1134,12 @@ public:
     static bool isTrapCodeVector(int vector)
     {
         return (vector >= 2 && vector <= 9) || vector == 11 ||
-               vector == 14 || (vector >= 32 && vector <= 48);
+               vector == 14 || (vector >= 32 && vector <= 54);
+    }
+
+    static u32 trapFrameSize(u32 format)
+    {
+        return (format == 2 || format == 3) ? 12 : 8;
     }
 
     /* The backing arena also spans the pages decoded by the chipset. */
@@ -1212,7 +1216,7 @@ public:
         reportFault();
     }
 
-    void prepareTrapFrame(M68kException exc, u16 vector, bool engine)
+    void prepareTrapFrame(u16 vector, u32 format, bool engine)
     {
         if (!isTrapCodeVector(vector))
             return;
@@ -1223,11 +1227,10 @@ public:
         if (handler != M68KEMU_FAULT_STUB && !(engine && handler == 0))
             return;
 
-        u32 size = (exc == M68kException::DIVIDE_BY_ZERO ||
-                    exc == M68kException::CHK || exc == M68kException::TRAPV) ? 12 : 8;
         const ULONG shadow = m68k_task_shadow(ctx, ts->task);
-        const bool push_vector = exc != M68kException::LINEF || installedTrapCode(shadow);
-        if (!trapStackFits(trap_frame_top, size, shadow, push_vector))
+        const bool push_vector =
+            vector != static_cast<u16>(M68kException::LINEF) || installedTrapCode(shadow);
+        if (!trapStackFits(trap_frame_top, trapFrameSize(format), shadow, push_vector))
         {
             /* The core still completes the entry. Drop its frame writes and
                report directly, so the fault stub needs no second frame. */
@@ -1264,6 +1267,7 @@ public:
         }
 
         u32 sp = getA(7);
+        /* Recheck the actual frame span before pushing the vector. */
         if (sp >= trap_frame_top || !trapStackFits(trap_frame_top, trap_frame_top - sp, shadow, true))
         {
             trapStackFault(static_cast<unsigned>(vector));
@@ -1410,10 +1414,13 @@ public:
      */
     void willExecute(M68kException exc, u16 vector) override
     {
-        prepareException(exc, vector, false);
+        /* Moira's LC040 uses format 2 for these traps and format 0 otherwise. */
+        const u32 format = (exc == M68kException::DIVIDE_BY_ZERO ||
+                            exc == M68kException::CHK || exc == M68kException::TRAPV) ? 2 : 0;
+        prepareException(exc, vector, format, false);
     }
 
-    void prepareException(M68kException exc, u16 vector, bool engine)
+    void prepareException(M68kException exc, u16 vector, u32 format, bool engine)
     {
         trap_frame_blocked = false;
         if (!ts && exc != M68kException::LINEA)
@@ -1490,7 +1497,7 @@ public:
             else if (vec == 0)
                 pokeVectorSlot(slot, M68KEMU_FAULT_STUB);
 
-            prepareTrapFrame(exc, vector, engine);
+            prepareTrapFrame(vector, format, engine);
             if (ctx->trace_calls && ctx->trace_exc < 40)
             {
                 ctx->trace_exc++;

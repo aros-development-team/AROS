@@ -1330,7 +1330,7 @@ static void test_reserved_root_shadow()
           "refresh and read-only lookup use the same launcher shadow");
 }
 
-/* Mock 68040 FPU engine: report a configured FTRAPcc or BSUN, or complete
+/* Mock 68040 FPU engine: report a configured exception, or complete
    one configured Line-F instruction when asked to step it. */
 struct MockFpuDomain
 {
@@ -1340,6 +1340,8 @@ struct MockFpuDomain
     ULONG trigger_op = 0;
     bool fired = false;
     ULONG step_pc = 0;
+    ULONG trigger_format = 0;
+    ULONG trigger_ea = 0;
 };
 
 struct MockFpuCPU
@@ -1409,7 +1411,9 @@ static LONG mock_run(struct M68KEngCPU *c, ULONG, struct M68KEngExit *ex)
         ex->address = mc->dom->trigger_addr;
         ex->vector = mc->dom->trigger_vec;
         ex->opcode = mc->dom->trigger_op;
-        ex->retired = 0;
+        ex->format = mc->dom->trigger_format;
+        ex->ea = mc->dom->trigger_ea;
+        ex->retired = (ex->format == 3) ? 1 : 0;
         return M68KENG_OK;
     }
     ex->reason = M68KENG_STOP_UNSUPPORTED;
@@ -1595,6 +1599,112 @@ static void test_format_error_and_engine_fpu()
     std::printf("GROUP format-error-and-engine-fpu: %u failed\n", g_failures - before);
 }
 
+static void check_fpu_trap_return(AROSMoira &cpu, const MockFpuDomain &dom, ULONG sp)
+{
+    auto *ctx = cpu.ctx;
+    const ULONG frame = cpu.getA(7) + 4;
+    const bool format3 = dom.trigger_format == 3;
+    const bool entered = dom.fired && ctx->running && cpu.getPC0() == HANDLER_ADDR;
+    check(entered && frame == sp - ((format3) ? 12 : 8) &&
+          m68k_read32(ctx, frame - 4) == dom.trigger_vec &&
+          m68k_read16(ctx, frame) == 0x2004 &&
+          m68k_read32(ctx, frame + 2) == dom.trigger_addr &&
+          m68k_read16(ctx, frame + 6) == ((dom.trigger_format << 12) | (dom.trigger_vec * 4)) &&
+          (!format3 || m68k_read32(ctx, frame + 8) == dom.trigger_ea),
+          "arithmetic FPU trap: handler entry has the vector and the delivered CPU frame");
+
+    if (entered)
+    {
+        cpu.engFallback();  /* addq.l #4,sp */
+        cpu.engFallback();  /* rte */
+    }
+    check(entered && ctx->running && !ctx->faulted && cpu.getPC0() == dom.trigger_addr &&
+          cpu.getSR() == 0x2004 && cpu.getA(7) == sp &&
+          ctx->last_exc == dom.trigger_vec && m68k_read32(ctx, 14 * 4) == M68KEMU_FAULT_STUB,
+          "arithmetic FPU trap: RTE restores PC, SR, SP and leaves vector 14 intact");
+}
+
+enum class FpuTrapCase { RETURN, DEFAULT_STUB, SHORT_STACK };
+
+static void prepare_fpu_trap_program(TestEnv &env, const MockFpuDomain &dom, FpuTrapCase scenario)
+{
+    auto *ctx = env.ctx;
+    env.init_vectors();
+    const bool format3 = dom.trigger_format == 3;
+    const ULONG frame_size = (format3) ? 12 : 8;
+    const ULONG shortage = (scenario == FpuTrapCase::SHORT_STACK) ? 1 : 0;
+    const ULONG lower = USER_STACK_TOP - frame_size - 12 + shortage;
+    m68k_write32(ctx, ctx->m68k_proc + M68K_TC_SPLOWER, lower);
+    m68k_write32(ctx, ctx->m68k_proc + M68K_TC_SPUPPER, USER_STACK_TOP);
+    if (scenario != FpuTrapCase::DEFAULT_STUB)
+        m68k_write32(ctx, ctx->m68k_proc + M68K_TC_TRAPCODE, HANDLER_ADDR);
+    m68k_write16(ctx, HANDLER_ADDR, 0x588F);       /* addq.l #4,sp */
+    m68k_write16(ctx, HANDLER_ADDR + 2, 0x4E73);  /* rte */
+    m68k_write16(ctx, ENTRY_ADDR, 0x4E71);        /* nop */
+    m68k_write16(ctx, dom.trigger_pc, static_cast<u16>(dom.trigger_op));
+    m68k_write16(ctx, dom.trigger_pc + 2, (format3) ? 0x6400 : 0x0000); /* FMOVE.S or FNOP */
+    m68k_write16(ctx, dom.trigger_pc + 4, 0x4E71);
+    m68k_write32(ctx, 0, USER_STACK_TOP);
+    m68k_write32(ctx, 4, ENTRY_ADDR);
+}
+
+static void test_fpu_arithmetic_trap(ULONG vector, ULONG format, FpuTrapCase scenario)
+{
+    const bool format3 = format == 3;
+    constexpr ULONG fp_pc = ENTRY_ADDR + 2;
+    MockFpuDomain dom;
+    dom.trigger_pc = fp_pc;
+    dom.trigger_addr = (format3) ? fp_pc + 4 : fp_pc;
+    dom.trigger_vec = vector;
+    dom.trigger_op = (format3) ? 0xF210 : 0xF280;
+    dom.trigger_format = format;
+    dom.trigger_ea = (format3) ? REC_BUF_ADDR : 0;
+    auto ops = g_mock_fpu_ops;
+    ops.abi_minor = M68KENG_ABI_MINOR_FPU_EXC;
+    ops.caps |= M68KENG_CAP_FPU_EXC;
+
+    TestEnv env;
+    auto *ctx = env.ctx;
+    if (!ctx)
+        return;
+    prepare_fpu_trap_program(env, dom, scenario);
+    m68k_ts_main(ctx);
+    ctx->eng_ops = &ops;
+    ctx->eng_domain = reinterpret_cast<struct M68KEngDomain *>(&dom);
+    ctx->eng_caps = ops.caps;
+    ctx->eng_host.fpu_profile = M68KENG_FPU_PROFILE_68040;
+    ctx->eng_mode = M68KCPU_AUTO;
+    ctx->eng_run = TRUE;
+    ctx->running = TRUE;
+
+    constexpr ULONG sp = USER_STACK_TOP;
+    UBYTE before[24];
+    std::memset(before, 0xA5, sizeof(before));
+    std::memcpy(ctx->mem + sp - sizeof(before), before, sizeof(before));
+    m68k_gil_obtain(ctx);
+    AROSMoira cpu(ctx);
+    cpu.setModel(Model::M68LC040);
+    cpu.reset();
+    cpu.setSR(0x2004);
+    ctx->low_guard = TRUE;
+    cpu.engFallback();  /* nop: clear the pending IRQ check after setSR() */
+    ULONG retired = 0;
+    const bool delivered = cpu.engSlice(false, retired) && dom.fired;
+
+    if (scenario == FpuTrapCase::RETURN)
+        check_fpu_trap_return(cpu, dom, sp);
+    else if (scenario == FpuTrapCase::DEFAULT_STUB)
+        check(delivered && ctx->faulted && has_fault_log() && stack_skip_count() == 0 &&
+              ctx->last_exc == vector && ctx->last_exc_pc == fp_pc &&
+              cpu.getPC0() == M68KEMU_FAULT_STUB && cpu.getA(7) == sp - 8,
+              "arithmetic FPU trap: the default stub reports immediately without a vector push");
+    else
+        check(delivered && ctx->faulted && has_fault_log() && stack_skip_count() == 1 &&
+              ctx->last_exc == vector && ctx->last_exc_pc == fp_pc && cpu.getA(7) == sp &&
+              !std::memcmp(ctx->mem + sp - sizeof(before), before, sizeof(before)),
+              "format 3 trap: one byte short is rejected before any frame write");
+}
+
 } // namespace
 
 int main()
@@ -1610,6 +1720,10 @@ int main()
     test_trap_device_addresses();
     test_reserved_root_shadow();
     test_format_error_and_engine_fpu();
+    test_fpu_arithmetic_trap(52, 3, FpuTrapCase::RETURN);
+    test_fpu_arithmetic_trap(49, 0, FpuTrapCase::RETURN);
+    test_fpu_arithmetic_trap(54, 0, FpuTrapCase::DEFAULT_STUB);
+    test_fpu_arithmetic_trap(52, 3, FpuTrapCase::SHORT_STACK);
     std::printf("TOTAL: %u checks, %u failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }
