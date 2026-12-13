@@ -266,7 +266,6 @@ AROS_LH1(void, btRemHardware,
     btFreeVec(bth->bth_Manufacturer);
     btFreeVec(bth->bth_Description);
     btFreeVec(bth->bth_Copyright);
-    btFreeVec(bth->bth_LocalName);
     btFreeVec(bth);
     btSendEvent(BEHMB_REMHARDWARE, bth, NULL);
     KPRINTF(1, ("FreeHardware(%p) done\n", bth));
