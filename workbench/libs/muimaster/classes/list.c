@@ -58,9 +58,11 @@
 *       not send Listview_SelectChange notifications. Quiet defers drawing but
 *       not all notifications or callbacks.
 *
-*       CreateImage handles require explicit DeleteImage; List does not
-*       dispose their Area objects or automatically release all handles at
-*       cleanup.
+*       Legacy CreateImage handles require explicit DeleteImage; List does
+*       not dispose their Area objects or release their handles at Cleanup.
+*       RegisterImage instead transfers exclusive ownership to List, which
+*       manages image Setup, Cleanup and disposal. GetImage returns a
+*       handle only while the registered image is successfully set up.
 *
 *   BUGS
 *       Insert may leave a partially changed list on allocation or
@@ -411,8 +413,8 @@
 *       MUIA_List_Pool
 *
 *   FUNCTION
-*       Supply the pool used for entry records, copied strings and image
-*       handles.
+*       Supply the pool used for entry records, copied strings and legacy
+*       image handles. Managed images use separate allocations.
 *
 *   INPUTS
 *       Initialize only; valid Exec pool pointer or NULL. Default NULL creates
@@ -974,8 +976,9 @@
 *       Always zero, even when reordered.
 *
 *   NOTES
-*       The sort is a stable merge sort: entries that compare equal keep
-*       their order. Selection flags follow entries; Active follows its
+*       Sorting is stable: entries that compare equal keep their order.
+*       If allocation of the merge-sort work arrays fails, List uses an
+*       in-place insertion sort with Compare. Selection flags follow entries; Active follows its
 *       entry without an Active notification. Synchronous comparators must
 *       not mutate or dispose List. Quiet defers redraw.
 *
@@ -986,7 +989,8 @@
 *       without regard to case and without the format codes in front of
 *       it; a list with a compare hook is always sorted by its hook, which
 *       can read MUIA_List_SortColumn. MUIV_List_Insert_Sorted sorts the
-*       same way.
+*       same way. If copying the display text fails, or the work arrays
+*       cannot be allocated, sorting falls back to Compare.
 *
 */
 /****** List.mui/MUIM_List_Jump ************
@@ -1086,15 +1090,17 @@
 *       flags - ULONG; ignored here, use zero.
 *
 *   RESULT
-*       Opaque handle, or zero for NULL area or handle allocation failure.
+*       Opaque handle, or zero for NULL area, an object already registered
+*       as a managed image in this List, or handle allocation failure.
 *
 *   NOTES
 *       Allocates a pooled handle that borrows the Area. Setup is attempted
 *       immediately when List is set up, without checking success. Embed it as
 *       ESC followed by uppercase O and [hexadecimal handle] in display text.
 *       Keep Area and handle valid until all references are removed; call
-*       DeleteImage explicitly. List does not dispose the Area or walk handles
-*       at Cleanup/Dispose.
+*       DeleteImage explicitly. List does not dispose the borrowed Area or
+*       release legacy handles automatically during Cleanup or disposal.
+*       Use RegisterImage for List-owned images.
 *
 */
 /****** List.mui/MUIM_List_DeleteImage ************
@@ -1116,7 +1122,8 @@
 *
 *   NOTES
 *       Cleanup/DisconnectParent the Area, unlink the pooled handle and
-*       release it; the Area is not disposed. Handles are not checked for
+*       release it; the Area is not disposed. Managed handles are ignored.
+*       Other handles are not checked for
 *       membership or setup state: remove text references and delete each once
 *       during a matching setup lifecycle.
 *
@@ -1247,6 +1254,13 @@ struct SortItem
 
 struct MUI_ImageSpec_intern;
 
+struct ManagedListImage
+{
+    struct ListImage image;
+    ULONG index;
+    BOOL ready;
+};
+
 struct MUI_ListData
 {
     /* bool attrs */
@@ -1325,6 +1339,7 @@ struct MUI_ListData
 
     /* list images */
     struct MinList images;
+    struct MinList managed_images;
 
     /* user prefs */
     ListviewRefresh prefs_refresh;
@@ -2206,6 +2221,8 @@ IPTR List__OM_NEW(struct IClass *cl, Object *obj, struct opSet *msg)
 
     data = INST_DATA(cl, obj);
 
+    NewList((struct List *)&data->managed_images);
+
     data->columns = 1;
     data->entries_active = MUIV_List_Active_Off;
     data->intern_puddle_size = 2008;
@@ -2454,9 +2471,9 @@ IPTR List__OM_NEW(struct IClass *cl, Object *obj, struct opSet *msg)
 /*
  * Destruct confirmed entries in reverse order, free records/pointer array
  * and format, delete only internal pool, then delegate Group. Requires
- * callbacks/lifetimes valid and images explicitly removed. Return
- * superclass result; external pool retains title record and image objects
- * are not disposed here.
+ * callbacks/lifetimes valid and legacy images explicitly removed. Return
+ * superclass result; external pool retains title record. Registered managed
+ * images are disposed here; legacy image objects remain caller-owned.
  */
 IPTR List__OM_DISPOSE(struct IClass *cl, Object *obj, Msg msg)
 {
@@ -2473,6 +2490,14 @@ IPTR List__OM_DISPOSE(struct IClass *cl, Object *obj, Msg msg)
         DoMethod(obj, MUIM_List_Destruct, (IPTR) lentry->data,
             (IPTR) data->pool);
         FreeListEntry(data, lentry);
+    }
+
+    while (data->managed_images.mlh_Head->mln_Succ)
+    {
+        struct ManagedListImage *image =
+            (struct ManagedListImage *)RemHead((struct List *)&data->managed_images);
+        MUI_DisposeObject(image->image.obj);
+        FreeVec(image);
     }
 
     if (data->intern_pool)
@@ -2888,9 +2913,10 @@ IPTR List__OM_GET(struct IClass *cl, Object *obj, struct opGet *msg)
 **************************************************************************/
 /*
  * Require superclass setup, acquire highlight image specs/preferences,
- * connect/setup registered images and add window handler. Return0 only for
- * superclass failure,1 otherwise; image/setup outcomes ignored. Requires
- * live Window and registered Area objects.
+ * connect/setup legacy images and managed images, and add window handler.
+ * A failed managed image setup leaves that image unavailable; the list
+ * remains usable. Legacy setup results are ignored. Return zero on
+ * superclass failure, one otherwise.
  */
 IPTR List__MUIM_Setup(struct IClass *cl, Object *obj,
     struct MUIP_Setup *msg)
@@ -2928,6 +2954,22 @@ IPTR List__MUIM_Setup(struct IClass *cl, Object *obj,
         DoSetupMethod(li->obj, muiRenderInfo(obj));
     }
 
+    struct ManagedListImage *image;
+    for (image = (struct ManagedListImage *)data->managed_images.mlh_Head;
+        image->image.node.mln_Succ;
+        image = (struct ManagedListImage *)image->image.node.mln_Succ)
+    {
+        if (!DoMethod(image->image.obj, MUIM_ConnectParent, (IPTR)obj))
+            continue;
+        image->ready = DoSetupMethod(image->image.obj, muiRenderInfo(obj));
+        if (!image->ready)
+        {
+            /* DoSetupMethod installs RenderInfo even if Setup fails. */
+            muiRenderInfo(image->image.obj) = NULL;
+            DoMethod(image->image.obj, MUIM_DisconnectParent);
+        }
+    }
+
     DoMethod(_win(obj), MUIM_Window_AddEventHandler, (IPTR) &data->ehn);
 
     return 1;
@@ -2939,13 +2981,26 @@ IPTR List__MUIM_Setup(struct IClass *cl, Object *obj,
 /*
  * Release highlight specs, remove event handler, reset mouse click and
  * delegate Group cleanup. Requires matching setup. Return superclass
- * result; does not iterate registered image handles for
- * cleanup/disconnection.
+ * result. Cleans and disconnects successfully set up managed images;
+ * legacy images retain their existing caller-managed lifecycle.
  */
 IPTR List__MUIM_Cleanup(struct IClass *cl, Object *obj,
     struct MUIP_Cleanup *msg)
 {
     struct MUI_ListData *data = INST_DATA(cl, obj);
+
+    struct ManagedListImage *image;
+    for (image = (struct ManagedListImage *)data->managed_images.mlh_Head;
+        image->image.node.mln_Succ;
+        image = (struct ManagedListImage *)image->image.node.mln_Succ)
+    {
+        if (image->ready)
+        {
+            image->ready = FALSE;
+            DoMethod(image->image.obj, MUIM_Cleanup);
+            DoMethod(image->image.obj, MUIM_DisconnectParent);
+        }
+    }
 
     zune_imspec_cleanup(data->list_cursor);
     zune_imspec_cleanup(data->list_select);
@@ -4202,8 +4257,9 @@ IPTR List__MUIM_SelectChange(struct IClass *cl, Object *obj,
 
 /*
  * Allocate pooled handle retaining Area object, append to image list and
- * connect/setup immediately when List setup. Return handle or0 for
- * NULL/allocation failure; flags ignored and setup success unchecked.
+ * connect/setup immediately when List setup. Return a handle, or zero for
+ * NULL, allocation failure, or an object already registered as a managed
+ * image in this list. Flags are ignored and setup success is unchecked.
  * Caller must delete handle explicitly and owns Area disposal.
  */
 IPTR List__MUIM_CreateImage(struct IClass *cl, Object *obj,
@@ -4212,8 +4268,18 @@ IPTR List__MUIM_CreateImage(struct IClass *cl, Object *obj,
     struct MUI_ListData *data = INST_DATA(cl, obj);
     struct ListImage *li;
 
+    struct ManagedListImage *image;
+
     if (!msg->obj)
         return 0;
+
+    for (image = (struct ManagedListImage *)data->managed_images.mlh_Head;
+        image->image.node.mln_Succ;
+        image = (struct ManagedListImage *)image->image.node.mln_Succ)
+    {
+        if (image->image.obj == msg->obj)
+            return 0;
+    }
 
     li = AllocPooled(data->pool, sizeof(struct ListImage));
     if (!li)
@@ -4235,7 +4301,7 @@ IPTR List__MUIM_CreateImage(struct IClass *cl, Object *obj,
  * For non-NULL live same-list handle call Area Cleanup/DisconnectParent,
  * unlink and free pooled handle. Requires matched setup and removed display
  * references. Always0; does not dispose Area or validate ownership/double
- * deletion.
+ * deletion. Managed handles are ignored.
  */
 IPTR List__MUIM_DeleteImage(struct IClass *cl, Object *obj,
     struct MUIP_List_DeleteImage *msg)
@@ -4243,12 +4309,143 @@ IPTR List__MUIM_DeleteImage(struct IClass *cl, Object *obj,
     struct MUI_ListData *data = INST_DATA(cl, obj);
     struct ListImage *li = (struct ListImage *)msg->listimg;
 
+    struct ManagedListImage *image;
+
+    for (image = (struct ManagedListImage *)data->managed_images.mlh_Head;
+        image->image.node.mln_Succ;
+        image = (struct ManagedListImage *)image->image.node.mln_Succ)
+    {
+        if (&image->image == li)
+            return 0;
+    }
+
     if (li)
     {
         DoMethod(li->obj, MUIM_Cleanup);
         DoMethod(li->obj, MUIM_DisconnectParent);
         Remove((struct Node *)li);
         FreePooled(data->pool, li, sizeof(struct ListImage));
+    }
+
+    return 0;
+}
+
+
+/****** List.mui/MUIM_List_RegisterImage ************
+*
+*   NAME
+*       MUIM_List_RegisterImage
+*
+*   SYNOPSIS
+*       IPTR result = DoMethod(obj, MUIM_List_RegisterImage, (IPTR)image,
+*       index);
+*
+*   FUNCTION
+*       Register an Area object as an owned list image while List is not set up.
+*       List sets up and cleans up the image with its own window lifecycle
+*       and disposes it when List is disposed.
+*
+*   INPUTS
+*       image - Unattached, exclusively owned Area object; not NULL.
+*       index - ULONG identifying the image within this List.
+*
+*   RESULT
+*       TRUE if ownership was transferred, otherwise FALSE. Failure does
+*       not change ownership.
+*
+*   NOTES
+*       Call only on a successfully constructed List that is not set up.
+*       Register only an unattached Area that is not already owned or used
+*       by another object, including another List that is not set up. List
+*       rejects duplicate indices and image objects and legacy registrations
+*       within the same List; it does not detect ownership by other closed
+*       lists. Rejecting a duplicate does not transfer ownership back to
+*       the caller. After success, do not register the image elsewhere or
+*       dispose it directly. There is no replacement or removal method.
+*       The caller must keep any borrowed image source data valid until
+*       List disposal. Image callbacks must not change registration or dispose
+*       the List while it is setting up, cleaning up, or disposing images.
+*
+*   SEE ALSO
+*       MUIM_List_GetImage
+*
+*/
+static IPTR List__MUIM_RegisterImage(struct IClass *cl, Object *obj,
+    struct MUIP_List_RegisterImage *msg)
+{
+    struct MUI_ListData *data = INST_DATA(cl, obj);
+    struct ManagedListImage *image;
+    struct ListImage *li;
+
+    if (!msg->image || msg->image == obj || (_flags(obj) & MADF_SETUP) ||
+        (_flags(msg->image) & MADF_SETUP) || _parent(msg->image))
+        return FALSE;
+
+    for (image = (struct ManagedListImage *)data->managed_images.mlh_Head;
+        image->image.node.mln_Succ;
+        image = (struct ManagedListImage *)image->image.node.mln_Succ)
+    {
+        if (image->index == msg->index || image->image.obj == msg->image)
+            return FALSE;
+    }
+
+    ForeachNode((struct List *)&data->images, li)
+    {
+        if (li->obj == msg->image)
+            return FALSE;
+    }
+
+    image = AllocVec(sizeof(struct ManagedListImage), MEMF_CLEAR);
+    if (!image)
+        return FALSE;
+
+    image->image.obj = msg->image;
+    image->index = msg->index;
+    AddTail((struct List *)&data->managed_images, (struct Node *)image);
+
+    return TRUE;
+}
+
+
+/****** List.mui/MUIM_List_GetImage ************
+*
+*   NAME
+*       MUIM_List_GetImage
+*
+*   SYNOPSIS
+*       IPTR result = DoMethod(obj, MUIM_List_GetImage, index);
+*
+*   FUNCTION
+*       Obtain a managed list-image handle for use in display text.
+*
+*   INPUTS
+*       index - ULONG used to register the image.
+*
+*   RESULT
+*       Opaque handle for a successfully set up image, or zero if the
+*       image is absent or not set up.
+*
+*   NOTES
+*       Use the handle with the existing ESC O[hexadecimal handle] text
+*       escape. Do not delete the handle or dispose the image. Obtain
+*       the handle in the display hook; do not retain it across Cleanup.
+*
+*   SEE ALSO
+*       MUIM_List_RegisterImage, MUIM_List_CreateImage
+*
+*/
+static IPTR List__MUIM_GetImage(struct IClass *cl, Object *obj,
+    struct MUIP_List_GetImage *msg)
+{
+    struct MUI_ListData *data = INST_DATA(cl, obj);
+    struct ManagedListImage *image;
+
+    for (image = (struct ManagedListImage *)data->managed_images.mlh_Head;
+        image->image.node.mln_Succ;
+        image = (struct ManagedListImage *)image->image.node.mln_Succ)
+    {
+        if (image->index == msg->index)
+            return image->ready ? (IPTR)&image->image : 0;
     }
 
     return 0;
@@ -4317,7 +4514,6 @@ IPTR List__MUIM_Jump(struct IClass *cl, Object *obj,
 
 
 /*
-/*
  * Order of two sort items: by the copied texts when the list sorts by
  * displayed text, by MUIM_List_Compare otherwise; reversed for a descending
  * sort column. Positive when a belongs after b.
@@ -4370,8 +4566,9 @@ static CONST_STRPTR SortText(CONST_STRPTR text)
  * reverse the order for a descending sort column. Stable. Active data and
  * selection flags follow their records, no Active notification. Requires
  * stable comparator/callback lifetimes. Always0; marks reordered rows and
- * defers redraw under Quiet. Without memory for the work arrays the
- * records are sorted in place with Compare.
+ * defers redraw under Quiet. Failure to copy the text keys falls back to
+ * Compare; failure to allocate work arrays uses in-place insertion sort
+ * with Compare.
  */
 IPTR List__MUIM_Sort(struct IClass *cl, Object *obj,
     struct MUIP_List_Sort *msg)
@@ -5449,6 +5646,10 @@ BOOPSI_DISPATCHER(IPTR, List_Dispatcher, cl, obj, msg)
         return List__MUIM_Display(cl, obj, (APTR) msg);
     case MUIM_List_SelectChange:
         return List__MUIM_SelectChange(cl, obj, (APTR) msg);
+    case MUIM_List_RegisterImage:
+        return List__MUIM_RegisterImage(cl, obj, (APTR)msg);
+    case MUIM_List_GetImage:
+        return List__MUIM_GetImage(cl, obj, (APTR)msg);
     case MUIM_List_CreateImage:
         return List__MUIM_CreateImage(cl, obj, (APTR) msg);
     case MUIM_List_DeleteImage:
