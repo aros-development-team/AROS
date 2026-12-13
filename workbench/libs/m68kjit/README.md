@@ -95,6 +95,17 @@ Packed decimal operands and the reserved FPCR precision still decline
 for these five operations. Undefined `FMOVECR` selectors and operations
 outside the service, such as `FSIN`, still decline.
 
+The service also completes `FETOX`, `FETOXM1`, `FTENTOX`, `FLOGN`,
+`FLOG10` and `FLOGNP1` through `run()` and the prefetched step. These
+operations accept FP registers and binary scalar sources, including
+denormals, and use the FPCR precision, its exponent range and the
+FPCR rounding mode. Inexact results set INEX2. Packed decimal sources
+and the reserved FPCR precision decline. Nonzero single- and
+double-precision denormal results keep the precision's minimum exponent
+and a clear integer bit. Infinite results have a zero significand.
+See `rom/m68kemu/ENGINE.md`, section 2, for rounding limits and
+differences from the emulated 68040 reference with the FPSP active.
+
 A move out with 1.2 delivery and a full output record reports an enabled
 arithmetic FP exception after the store. Other enabled arithmetic exceptions
 are held until the next FP instruction other than FSAVE or FRESTORE.

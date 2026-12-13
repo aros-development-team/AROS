@@ -218,6 +218,7 @@ register stay at the instruction boundary.
 
 The experimental engine provides a software service for `FINT`,
 `FINTRZ`, `FSGLMUL`, `FSGLDIV`, `FMOVECR`, `FLOG2`, `FTWOTOX`,
+`FETOX`, `FETOXM1`, `FTENTOX`, `FLOGN`, `FLOG10`, `FLOGNP1`,
 `FSCALE`, `FGETEXP`, `FGETMAN`, `FMOD` and `FREM`.
 `FINT` and `FINTRZ` use extended precision. `FSGLMUL` and `FSGLDIV`
 truncate both input significands to 24 bits and round their result with
@@ -235,7 +236,8 @@ Signed zero produces negative infinity and DZ. A negative argument
 other than zero or NaN produces OPERR. `FTWOTOX` computes integer
 powers of two exactly before destination rounding. It returns one for
 either zero and positive zero for negative infinity. Both operations
-pass through positive infinity and quiet signaling NaNs with SNAN.
+return positive infinity with a zero significand for a positive infinity
+source. Both quiet signaling NaNs with SNAN.
 Transcendental results use INEX2 for inexact rounding. Finite results
 outside the destination range use the engine's OVFL and UNFL handling,
 including UNFL for a tiny exact result and accrued underflow only when
@@ -252,6 +254,60 @@ rounding boundary, rounding its midpoint limits the error to one
 destination step. The service has no exhaustive proof that all inputs
 avoid this fallback. The arithmetic uses neither host floating point
 nor a host math library.
+
+`FETOX`, `FETOXM1`, `FTENTOX`, `FLOGN`, `FLOG10` and `FLOGNP1`
+use the FPCR precision, its exponent range and the FPCR rounding mode
+through `run()` and the prefetched step. They accept FP registers,
+byte, word and long integers, and single, double and extended reals,
+including denormals. Packed decimal sources and the reserved FPCR
+precision decline. Nonzero single and double denormal results keep
+the precision's minimum exponent and a clear integer bit in the
+extended register, as in `FTWOTOX`.
+
+`FTENTOX` returns exact representable powers of ten and `FLOG10`
+returns exact integer logarithms of exact powers of ten. `FLOGN` and
+`FLOG10` return positive zero at one and negative infinity with DZ at
+either zero. They return a default NaN with OPERR for negative nonzero
+numbers and negative infinity. `FLOGNP1` preserves signed zero, returns
+negative infinity with DZ at minus one, and returns a default NaN with
+OPERR below minus one, including negative infinity. `FETOX` and
+`FTENTOX` return one at either zero and positive zero at negative
+infinity. `FETOXM1` preserves signed zero and returns minus one at
+negative infinity. All six return positive infinity for positive
+infinity. Their infinite results have a zero significand. They
+propagate source NaNs and quiet signaling NaNs with SNAN. The FPSR
+condition codes describe the result on completion.
+
+The six operations also use unsigned fixed point with 256 fraction
+bits. The main reductions use intervals up to 2^-239 wide before
+final scaling for the exponentials and 2^-240 wide for the logarithms.
+For `FETOXM1` and `FLOGNP1` at |x| < 1/4, the interval before
+scaling is 2^-245 wide, or 2^-127 wide at |x| < 2^-128. The one-sided
+bounds for `FETOX` and `FTENTOX` near one and `FETOXM1` near minus
+one are 2^-66 wide. Exponential results far outside the destination
+range use its overflow or underflow result for the rounding mode.
+When the endpoints give different rounded results or status, rounding
+the midpoint can differ from exact rounding by one destination step.
+
+The reference run on an emulated 68040 with the FPSP active set INEX2
+for exact powers from nonzero integer inputs to `FTWOTOX` and `FTENTOX`.
+It also set INEX2 for `FLOG2` and `FLOG10` at powers of their respective
+bases other than one. Exact tiny powers of two raised both INEX2 and
+UNFL in the reference. The engine leaves INEX2 clear for exact results.
+On a minority of inexact results the reference's last bits differed
+from the engine's, in every rounding mode: by one unit in the last place
+for most of them and by a few units for `FLOGNP1` and `FLOGN`. When a result
+rounded to zero in single or double precision, the reference could keep
+the precision's minimum exponent with a zero significand and Z set.
+The engine stores signed zero with an exponent field of zero.
+For `FETOXM1` at the positive and negative minimum normal inputs in
+either precision, the reference set UNFL for the positive input only.
+The engine detects tininess before rounding and sets UNFL for the
+negative input only. The reference lost the sign of negative single-
+and double-precision denormal sources. The engine preserves the sign
+when decoding those sources. No enabled exception reached the
+program's handler in the reference run. With SNAN or OPERR enabled,
+the reference left the destination unchanged and set the status bits.
 
 `FSCALE`, `FGETEXP`, `FGETMAN`, `FMOD` and `FREM` run through both
 `run()` and the prefetched step. They accept FP register operands and
