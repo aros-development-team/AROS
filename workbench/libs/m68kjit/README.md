@@ -25,9 +25,11 @@ does not execute, the end of a bounded slice. It never calls the host
 except for single accesses to memory ranges the host asked to see. Library
 calls, tasks, interrupts and locking stay in `m68kemu.library`.
 
-`m68kemu.library` runs the engine under its interpreter: each of its
-execution loops tries an engine slice first, and whatever instruction the
-engine stops at without executing it is one step of the interpreter.
+`m68kemu.library` runs the engine under its interpreter: the loops that run
+the program, a child task or an ordinary callback try an engine slice
+first, and an instruction the engine stops at without executing it is one
+step of the interpreter, unless the host delivers an FPU exception there
+itself.
 `rom/m68kemu/INTERNALS.md` describes that side.
 
 ## Files
@@ -98,11 +100,13 @@ translations nothing finds any more, and for it they are only emptied. If
 there is no memory for the next size, the engine also keeps the size it
 has and only drops the translations.
 
-The engine allocates and frees this memory inside `run()`. A host calls
+The engine allocates this memory when the domain is created and frees it
+when the domain is destroyed. Only the doubling allocates and frees inside
+`run()`. A host calls
 `run()` from a task, as `m68kemu.library` does under its program lock, not
 from an interrupt.
 
-A CPU takes about 200 bytes and one byte for each 4 KiB page of guest
+A CPU takes about 420 bytes and one byte for each 4 KiB page of program
 memory.
 
 ## Checks
