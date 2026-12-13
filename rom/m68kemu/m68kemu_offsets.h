@@ -49,12 +49,17 @@
 
 /* ── Task struct offsets (m68k) ──────────────────────────────────── */
 
-/* The task's own field (exec/tasks.h). It has no row in the shadow layouts:
-   the m68k one is the program's, the native one m68kemu's. */
 #define M68K_TC_SPREG               54
 #define M68K_TC_SPLOWER             58
 #define M68K_TC_SPUPPER             62
+/* The program owns these fields in its Task shadow. The native
+   tc_TrapAlloc and tc_TrapAble share storage with the ETask pointer. */
+#define M68K_TC_TRAPALLOC           34
+#define M68K_TC_TRAPABLE            36
+#define M68K_TC_TRAPDATA            46
+#define M68K_TC_TRAPCODE            50
 #define M68K_TC_USERDATA            88
+#define M68K_DEFAULT_TRAPALLOC      0x8000  /* TRAP #15 starts allocated */
 
 /* ── Process struct offsets (m68k) ───────────────────────────────── */
 
@@ -91,6 +96,8 @@
 #define M68K_EXECBASE_TDNESTCNT     295
 #define M68K_EXECBASE_ATTNFLAGS     296
 #define M68K_EXECBASE_ATTNRESCHED   298
+#define M68K_EXECBASE_TASKTRAPCODE  304
+#define M68K_EXECBASE_TASKTRAPALLOC 320
 
 /* ExecBase embedded list offsets (m68k) */
 #define M68K_EXECBASE_MEMLIST       322

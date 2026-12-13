@@ -69,6 +69,9 @@ class AROSMoira : public Moira
         u8 frame[8];
     } linef = {};
 
+    u32 trap_frame_top = 0;
+    bool trap_frame_blocked = false;
+
 public:
     struct M68KEmuContext *ctx;
     struct M68KTaskState *ts;       /* the task this CPU runs for */
@@ -291,19 +294,23 @@ public:
     void engDeliverFPU(u16 sr, ULONG vector, ULONG format, ULONG stacked_pc, ULONG extra, ULONG fault_pc,
                        u16 opcode, M68kException kind)
     {
-        u32 size = format ? 12 : 8;
-
         setPC0(fault_pc);
-        willExecute(kind, static_cast<u16>(vector));
+        prepareException(kind, static_cast<u16>(vector), format, true);
+        if (trap_frame_blocked)
+        {
+            trap_frame_blocked = false;
+            return;
+        }
         if ((sr & 0xE000) != 0x2000)
             setSR(static_cast<u16>((sr & ~0xC000) | 0x2000));
         flags &= ~State::TRACE_EXC;
+        const u32 size = trapFrameSize(format);
         u32 sp = getA(7) - size;
         write16(sp, sr);
         write16(sp + 2, static_cast<u16>(stacked_pc >> 16));
         write16(sp + 4, static_cast<u16>(stacked_pc));
         write16(sp + 6, static_cast<u16>(format << 12 | vector * 4));
-        if (format)
+        if (size == 12)
         {
             write16(sp + 8, static_cast<u16>(extra >> 16));
             write16(sp + 10, static_cast<u16>(extra));
@@ -733,13 +740,11 @@ public:
     }
 
     /*
-     * The jump to the guest's handler of an exception the host enters
-     * itself. willExecute() points a zero vector at the fault stub, but
-     * with the low-memory guard on that write is refused for the vectors
-     * the start does not fill (48 and up at VBR 0), and a guest may clear
-     * a vector itself. So the vector is read here: zero goes to the fault
-     * stub, which reports the exception and its PC and stops the program;
-     * an odd handler address stops it too, as nothing may run from there.
+     * Enter the handler for an exception the engine delivers. The zero
+     * slot is resolved here because pokeVectorSlot() may refuse a
+     * relocated slot that overlaps reserved low memory.
+     * The stub gives eligible vectors a chance to enter tc_TrapCode before
+     * the fault report. An odd vector handler address stops the program.
      */
     void engEnterHandler(ULONG vector, ULONG pc, u16 opcode)
     {
@@ -757,6 +762,8 @@ public:
             return;
         }
         engSetPC(handler);
+        if (handler == M68KEMU_FAULT_STUB)
+            dispatchTrapCode(static_cast<int>(vector));
     }
 
     /* The interpreter takes the next instruction: counted, so that a run on
@@ -1085,6 +1092,8 @@ public:
 
     void write16(u32 addr, u16 val) const override
     {
+        if (trap_frame_blocked)
+            return;
         if ((addr & CUSTOM_MASK) == CUSTOM_BASE)
         {
             customWrite16(addr & 0xFFE, val);
@@ -1122,6 +1131,155 @@ public:
         ctx->last_exc_pc = getPC0();
     }
 
+    static bool isTrapCodeVector(int vector)
+    {
+        return (vector >= 2 && vector <= 9) || vector == 11 ||
+               vector == 14 || (vector >= 32 && vector <= 54);
+    }
+
+    static u32 trapFrameSize(u32 format)
+    {
+        return (format == 2 || format == 3) ? 12 : 8;
+    }
+
+    /* The backing arena also spans the pages decoded by the chipset. */
+    bool trapRAM(u32 addr, u32 size) const
+    {
+        if (!m68k_in_mem(ctx, addr, size))
+            return false;
+        u32 end = addr + size;
+        return !(addr < M68KEMU_CIA_END && end > M68KEMU_CIA_BASE) &&
+               !(addr < M68KEMU_CUSTOM_END && end > M68KEMU_CUSTOM_BASE);
+    }
+
+    ULONG installedTrapCode(ULONG shadow) const
+    {
+        if (!m68k_in_mem(ctx, shadow, M68K_TC_TRAPCODE + 4))
+            return 0;
+        const ULONG trap = m68k_read32(ctx, shadow + M68K_TC_TRAPCODE);
+        return (trap == M68KEMU_FAULT_STUB) ? 0 : trap;
+    }
+
+    bool trapStackFits(u32 top, u32 frame_size, ULONG shadow, bool push_vector) const
+    {
+        /* Reserve the stub's Line-A frame and, for task entry, the vector. */
+        const u32 extra = 8 + (push_vector ? 4 : 0);
+        if ((top & 1) || top < extra || frame_size > top - extra)
+            return false;
+        u32 bottom = top - frame_size - extra;
+        if (!trapRAM(bottom, top - bottom) ||
+            m68k_guest_write_guarded(ctx, bottom, top - bottom))
+            return false;
+
+        if (!m68k_in_mem(ctx, shadow, M68K_TC_SPUPPER + 4))
+            return true;
+        ULONG lower = m68k_read32(ctx, shadow + M68K_TC_SPLOWER);
+        ULONG upper = m68k_read32(ctx, shadow + M68K_TC_SPUPPER);
+        return !lower || upper <= lower || top < lower || top > upper || bottom >= lower;
+    }
+
+    void reportFault()
+    {
+        m68k_log(ctx, "%s: unhandled exception %lu at PC %08lx, program stopped%s",
+                 ctx->program_name[0] ? ctx->program_name : "68k program",
+                 static_cast<unsigned long>(ctx->last_exc), static_cast<unsigned long>(ctx->last_exc_pc),
+                 ctx->trace_calls ? "" : " (SetEnv M68KEMU_TRACE 1 for registers and the last instructions)");
+        if (ctx->trace_calls)
+        {
+            bug("[m68kemu]   D0 %08x D1 %08x D2 %08x A0 %08x A1 %08x A2 %08x A5 %08x A6 %08x SP %08x\n",
+                static_cast<unsigned>(getD(0)), static_cast<unsigned>(getD(1)), static_cast<unsigned>(getD(2)),
+                static_cast<unsigned>(getA(0)), static_cast<unsigned>(getA(1)), static_cast<unsigned>(getA(2)),
+                static_cast<unsigned>(getA(5)), static_cast<unsigned>(getA(6)), static_cast<unsigned>(getA(7)));
+            bug("[m68kemu]   last instructions:\n");
+            /* If the PC ran through low memory, show what led into it. */
+            ULONG end = 512;
+            while (end > 1 && ctx->pc_ring[(ctx->pc_ring_pos + end - 1) & 511] < 0x400)
+                end--;
+            if (end < 512)
+                bug("[m68kemu]   (then %lu instructions in low memory)\n", static_cast<unsigned long>(512 - end));
+            const ULONG start = end > 40 ? end - 40 : 0;
+            for (ULONG j = start; j < end; j++)
+            {
+                [[maybe_unused]] const ULONG pc = ctx->pc_ring[(ctx->pc_ring_pos + j) & 511];
+                bug("[m68kemu]   %08x: %04x %04x %04x\n", static_cast<unsigned>(pc),
+                    static_cast<unsigned>(m68k_read16(ctx, pc)), static_cast<unsigned>(m68k_read16(ctx, pc + 2)),
+                    static_cast<unsigned>(m68k_read16(ctx, pc + 4)));
+            }
+        }
+        m68k_program_stop(ctx, TRUE);
+    }
+
+    void trapStackFault(unsigned vector)
+    {
+        m68k_log(ctx, "%s: tc_TrapCode skipped on vector %u (unsafe exception stack)",
+                 ctx->program_name[0] ? ctx->program_name : "68k program", vector);
+        reportFault();
+    }
+
+    void prepareTrapFrame(u16 vector, u32 format, bool engine)
+    {
+        if (!isTrapCodeVector(vector))
+            return;
+
+        /* Supervisor entry keeps M, so select its stack even from user mode. */
+        trap_frame_top = (getSR() & 0x1000) ? getMSP() : getISP();
+        u32 handler = m68k_read32(ctx, vectorSlot(vector));
+        if (handler != M68KEMU_FAULT_STUB && !(engine && handler == 0))
+            return;
+
+        const ULONG shadow = m68k_task_shadow(ctx, ts->task);
+        const bool push_vector =
+            vector != static_cast<u16>(M68kException::LINEF) || installedTrapCode(shadow);
+        if (!trapStackFits(trap_frame_top, trapFrameSize(format), shadow, push_vector))
+        {
+            /* The core still completes the entry. Drop its frame writes and
+               report directly, so the fault stub needs no second frame. */
+            trap_frame_blocked = true;
+            trapStackFault(vector);
+        }
+    }
+
+    void didExecute(M68kException, u16) override
+    {
+        trap_frame_blocked = false;
+    }
+
+    /* Enter in supervisor mode with the vector longword above the CPU frame. */
+    void dispatchTrapCode(int vector)
+    {
+        if (!ts || trap_frame_blocked || linef.outcome == LineFStep::FAILED ||
+            !isTrapCodeVector(vector))
+            return;
+        const bool line_f = vector == static_cast<int>(M68kException::LINEF);
+        /* Leave a completed step's temporary entry for engFallback(). */
+        if (line_f && linef.outcome == LineFStep::COMPLETED)
+            return;
+        ULONG shadow = m68k_task_shadow(ctx, ts->task);
+        const ULONG trap = installedTrapCode(shadow);
+        /* Report a real Line-F from the stub, with its original frame. */
+        if (line_f && !trap)
+            return;
+        /* engSetPC() prefetches two words. */
+        if (!trap || (trap & 1) || !trapRAM(trap, 4))
+        {
+            reportFault();
+            return;
+        }
+
+        u32 sp = getA(7);
+        /* Recheck the actual frame span before pushing the vector. */
+        if (sp >= trap_frame_top || !trapStackFits(trap_frame_top, trap_frame_top - sp, shadow, true))
+        {
+            trapStackFault(static_cast<unsigned>(vector));
+            return;
+        }
+
+        sp -= 4;
+        m68k_write32_raw(ctx, sp, static_cast<u32>(vector));
+        setA(7, sp);
+        engSetPC(trap);
+    }
+
     void didJumpToVector(int vector, u32 addr) override
     {
         restoreLineAVector();
@@ -1132,6 +1290,8 @@ public:
             engSetPC(target);
         else if (target == M68KEMU_IRQ_STUB && vector > 24 && vector <= 24 + M68KEMU_IRQ_LEVELS)
             m68k_chipset_irq_start(ctx, vector - 24);
+        else if (addr == M68KEMU_FAULT_STUB)
+            dispatchTrapCode(vector);
     }
 
     void stepChipsetIRQ()
@@ -1254,6 +1414,15 @@ public:
      */
     void willExecute(M68kException exc, u16 vector) override
     {
+        /* Moira's LC040 uses format 2 for these traps and format 0 otherwise. */
+        const u32 format = (exc == M68kException::DIVIDE_BY_ZERO ||
+                            exc == M68kException::CHK || exc == M68kException::TRAPV) ? 2 : 0;
+        prepareException(exc, vector, format, false);
+    }
+
+    void prepareException(M68kException exc, u16 vector, u32 format, bool engine)
+    {
+        trap_frame_blocked = false;
         if (!ts && exc != M68kException::LINEA)
         {
             failInput("CPU exception");
@@ -1328,6 +1497,7 @@ public:
             else if (vec == 0)
                 pokeVectorSlot(slot, M68KEMU_FAULT_STUB);
 
+            prepareTrapFrame(vector, format, engine);
             if (ctx->trace_calls && ctx->trace_exc < 40)
             {
                 ctx->trace_exc++;
@@ -1377,39 +1547,10 @@ public:
 
         if (pc == M68KEMU_FAULT_STUB)
         {
-            if (!ts)
-            {
+            if (ts)
+                reportFault();
+            else
                 failInput("reached the exception fault stub");
-                return;
-            }
-            ULONG i;
-            m68k_log(ctx, "%s: unhandled exception %lu at PC %08lx, program stopped%s",
-                ctx->program_name[0] ? ctx->program_name : "68k program",
-                (unsigned long)ctx->last_exc, (unsigned long)ctx->last_exc_pc,
-                ctx->trace_calls ? "" : " (SetEnv M68KEMU_TRACE 1 for registers and the last instructions)");
-            if (ctx->trace_calls)
-            {
-            bug("[m68kemu]   D0 %08x D1 %08x D2 %08x A0 %08x A1 %08x A2 %08x A5 %08x A6 %08x SP %08x\n",
-                (unsigned)getD(0), (unsigned)getD(1), (unsigned)getD(2), (unsigned)getA(0), (unsigned)getA(1),
-                (unsigned)getA(2), (unsigned)getA(5), (unsigned)getA(6), (unsigned)getA(7));
-            bug("[m68kemu]   last instructions:\n");
-            {
-                /* a run through low memory (a jump to 0) hides where it came from:
-                   show what led into it */
-                ULONG end = 512, j;
-                while (end > 1 && ctx->pc_ring[(ctx->pc_ring_pos + end - 1) & 511] < 0x400)
-                    end--;
-                if (end < 512)
-                    bug("[m68kemu]   (then %lu instructions in low memory)\n", (unsigned long)(512 - end));
-                for (j = end > 40 ? end - 40 : 0; j < end; j++)
-                {
-                    ULONG p = ctx->pc_ring[(ctx->pc_ring_pos + j) & 511];
-                    bug("[m68kemu]   %08x: %04x %04x %04x\n", (unsigned)p,
-                        (unsigned)m68k_read16(ctx, p), (unsigned)m68k_read16(ctx, p + 2), (unsigned)m68k_read16(ctx, p + 4));
-                }
-            }
-            }
-            m68k_program_stop(ctx, TRUE);
             return;
         }
 

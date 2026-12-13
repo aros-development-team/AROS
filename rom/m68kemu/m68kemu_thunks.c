@@ -568,6 +568,8 @@ ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task)
         m68k_process_port(ctx, m68k, task);
     }
     shadow_sync(ctx, layout, m68k, task);
+    m68k_write16(ctx, m68k + M68K_TC_TRAPALLOC, M68K_DEFAULT_TRAPALLOC);
+    m68k_write32(ctx, m68k + M68K_TC_TRAPCODE, M68KEMU_FAULT_STUB);
     m68k_task_stack(ctx, m68k, task);
     m68k_process_streams(ctx, m68k, task);
     m68k_process_curdir(ctx, m68k, task);
@@ -628,6 +630,71 @@ static IPTR thunk_dos_FindCliProc_m(struct M68KEmuContext *ctx, void *cpu)
     mproc = shadow_create_by_name(ctx, "Process", proc);
     m68k_task_stack(ctx, mproc, &proc->pr_Task);
     return mproc;
+}
+
+/* Address of a writable 68k tc_TrapAlloc field, or 0 if unavailable. */
+static ULONG m68k_trapalloc_addr(struct M68KEmuContext *ctx, ULONG mtask)
+{
+    if (!m68k_in_mem(ctx, mtask, M68K_TC_TRAPALLOC + 2))
+        return 0;
+    ULONG field = mtask + M68K_TC_TRAPALLOC;
+    return m68k_write_allowed(ctx, field) ? field : 0;
+}
+
+static ULONG m68k_trapalloc_field(struct M68KEmuContext *ctx)
+{
+    struct Task *task = FindTask(NULL);
+    ULONG mtask = m68k_task_shadow(ctx, task);
+
+    /* Refreshing a shadow writes its fields, including its stack bounds. */
+    if (mtask && !m68k_trapalloc_addr(ctx, mtask))
+        return 0;
+    return m68k_trapalloc_addr(ctx, m68k_process_of(ctx, task));
+}
+
+/* -342: AllocTrap(D0=trapNum) -> D0=allocated trap (0..15) or -1.
+   The calling task's trap mask lives in its 68k shadow. */
+static IPTR thunk_exec_AllocTrap_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    LONG req = (LONG)THUNK_D(0);
+    if (req >= 16)
+        return (IPTR)(ULONG)-1;
+
+    ULONG field = m68k_trapalloc_field(ctx);
+    if (!field)
+        return (IPTR)(ULONG)-1;
+    UWORD mask = m68k_read16(ctx, field);
+    if (req < 0)
+    {
+        for (LONG bit = 15; bit >= 0; bit--)
+        {
+            UWORD m = (UWORD)(1u << bit);
+            if (!(mask & m))
+            {
+                m68k_write16(ctx, field, (UWORD)(mask | m));
+                return (IPTR)(ULONG)bit;
+            }
+        }
+        return (IPTR)(ULONG)-1;
+    }
+    if (mask & (UWORD)(1u << req))
+        return (IPTR)(ULONG)-1;
+    m68k_write16(ctx, field, (UWORD)(mask | (UWORD)(1u << req)));
+    return (IPTR)(ULONG)req;
+}
+
+/* -348: FreeTrap(D0=trapNum) */
+static IPTR thunk_exec_FreeTrap_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    LONG req = (LONG)THUNK_D(0);
+    if (req < 0 || req >= 16)
+        return 0;
+    ULONG field = m68k_trapalloc_field(ctx);
+    if (!field)
+        return 0;
+    UWORD mask = m68k_read16(ctx, field);
+    m68k_write16(ctx, field, (UWORD)(mask & (UWORD)~(1u << req)));
+    return 0;
 }
 
 /* These four Exec calls preserve all guest registers. The dispatcher puts
@@ -3138,6 +3205,8 @@ const struct M68KThunkEntry m68kemu_thunks_exec[] = {
     { 660, thunk_exec_DeleteIORequest_m },
     { 282, thunk_exec_AddTask_m },
     { 288, thunk_exec_RemTask_m },
+    { 342, thunk_exec_AllocTrap_m },
+    { 348, thunk_exec_FreeTrap_m },
     { 828, thunk_exec_NewMinList_m },
     { 0, NULL }
 };

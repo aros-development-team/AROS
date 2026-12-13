@@ -48,7 +48,8 @@ instructions trap, and a program's own FPU emulator gets them; with
 `M68KEMU_CPU` set to `jit` or `auto` and an engine with the FPU profile, the
 engine executes the MC68040 FPU instructions, and with 1.2 exception delivery
 selected the host delivers the engine's enabled arithmetic FPU exception
-reports to the program's handler as described in `ENGINE.md`) with a proper
+reports to the program's vector handler or the running task's `tc_TrapCode`
+fallback as described in `ENGINE.md`) with a proper
 `Supervisor()` implementation that executes user functions in supervisor
 mode, enabling CPU detection code used by programs like SysInfo.
 
@@ -219,13 +220,13 @@ pointer, a shadow is created: a block of containment memory with fields copied
 from the native struct at the correct m68k offsets. Pointer fields are
 recursively resolved.
 
-**297 struct layouts** with **2,918 field mappings** are auto-generated from the
-NDK and AROS headers by the shadow layout toolchain. This covers virtually all
+The shadow layout toolchain generates **297 struct layouts** from the NDK
+and AROS headers. This covers virtually all
 public AmigaOS structs across exec, dos, intuition, graphics, utility, workbench,
 devices, libraries, resources, and datatypes. The offset extractor recurses into
 embedded sub-structs (Node, Message, IORequest, Task, etc.) to map every scalar
 leaf field at its actual offset. The most thoroughly mapped structs include
-GfxBase (65 fields), Screen (62), Process (55), Window (26), ColorMap (19),
+GfxBase (65 fields), Screen (62), Process (51), Window (26), ColorMap (19),
 and IOStdReq (16). See [INTERNALS.md](INTERNALS.md) for the complete struct list.
 
 The `OpenScreen` and `OpenWindow` thunks create shadows with properly wired
@@ -302,7 +303,7 @@ The following 17 libraries are natively thunked (m68k calls → native AROS):
 
 | Library | Auto | Manual | Total | Key Coverage |
 |---------|------|--------|-------|-------------|
-| exec.library | 80 | 34 | 114 | Memory, tasks, signals, semaphores, messages, devices, libraries |
+| exec.library | 78 | 36 | 114 | Memory, tasks, signals, semaphores, messages, devices, libraries |
 | dos.library | 111 | 48 | 159 | File I/O, locks, CLI, pattern matching, ReadArgs, packets |
 | intuition.library | 130 | 8 | 138 | Windows, screens, gadgets, menus, IDCMP, requesters |
 | graphics.library | 172 | 12 | 184 | Rendering, text, blitting, layers, fonts, colors |
@@ -425,7 +426,7 @@ within the emulator.
 |------|-------------|
 | `m68kemu_shadow.h` | Field type enums (SF_BYTE/WORD/LONG/PTR), M68KFieldMap, M68KStructLayout |
 | `m68kemu_shadow.c` | Generic shadow engine: create/sync/destroy with recursive sub-layouts |
-| `m68kemu_shadow_layouts.h` | **Generated**: 297 struct layouts, 3,173 field mappings; native offsets by `offsetof()` |
+| `m68kemu_shadow_layouts.h` | **Generated**: 297 struct layouts, 3,163 field mappings; native offsets by `offsetof()` |
 
 ### Shadow Layout Toolchain
 

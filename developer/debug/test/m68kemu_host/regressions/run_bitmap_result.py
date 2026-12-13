@@ -15,6 +15,8 @@ import tempfile
 
 from run_lock_boundary import file_record
 
+from run_process_streams import task_trap_constants
+
 
 def extract_function(path, name):
     source = path.read_text()
@@ -66,13 +68,16 @@ def prepare(source, output):
     constants = []
     for name in ('M68KEMU_MAX_SHADOWS', 'M68KEMU_MAX_HANDLES',
                  'M68KEMU_HANDLE_BASE', 'M68K_SCR_BITMAP', 'M68K_SCR_LAYERINFO',
-                 'M68K_WIN_RPORT', 'M68K_WIN_WSCREEN',
+                 'M68K_WIN_RPORT', 'M68K_WIN_WSCREEN', 'M68KEMU_FAULT_STUB',
                  'MEMB_CLEAR', 'MEMF_CLEAR', 'MEMF_ANY', 'DOS_EXALLCONTROL', 'DOS_FIB',
                  'BMF_STANDARD', 'BMF_DISPLAYABLE', 'BMF_INTERLEAVED', 'BMF_SPECIALFMT'):
         found = re.findall(r'^[ \t]*#define\s+' + re.escape(name) +
                            r'\s+([^\n]+)', text, re.M)
         assert len(found) == 1, (name, found)
         constants.append('#define ' + name + ' ' + found[0])
+    constants.extend(task_trap_constants(offsets.read_text(), (
+        'M68K_TC_TRAPCODE', 'M68K_TC_TRAPALLOC', 'M68K_DEFAULT_TRAPALLOC',
+    )))
     bitmap = re.findall(r'\{\s*"BitMap",\s*(\d+),\s*(\d+),\s*'
                         r'shadow_fields_BitMap\s*\}', layouts.read_text())
     assert len(bitmap) == 1, bitmap

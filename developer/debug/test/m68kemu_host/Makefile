@@ -1538,3 +1538,27 @@ test-audio-paula-attach-mark-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_audio_paula_attach_mark.py" --cc "$(CC)" --sanitize $(AUDIO_PAULA_ATTACH_MARK_ARGS)
 
 .PHONY: test-audio-paula-attach-mark test-audio-paula-attach-mark-sanitize
+
+# Task trap fields and tc_TrapCode exception dispatch.
+TRAPCODE_ARGS ?=
+test: test-trapcode
+
+test-trapcode:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_trapcode.py" --cc "$(CC)" --cxx "$(CXX)" $(TRAPCODE_ARGS)
+
+test-trapcode-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_trapcode.py" --cc "$(CC)" --cxx "$(CXX)" --sanitize $(TRAPCODE_ARGS)
+
+.PHONY: test-trapcode test-trapcode-sanitize
+
+# Task trap allocation and the Exec AllocTrap/FreeTrap thunks.
+TRAPALLOC_ARGS ?=
+test: test-trapalloc
+
+test-trapalloc:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_trapalloc.py" --cc "$(CC)" $(TRAPALLOC_ARGS)
+
+test-trapalloc-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_trapalloc.py" --cc "$(CC)" --sanitize $(TRAPALLOC_ARGS)
+
+.PHONY: test-trapalloc test-trapalloc-sanitize

@@ -29,8 +29,9 @@ def prepare(source, output):
     nodes = (source / 'compiler/include/exec/nodes.h').read_text(encoding='latin1')
     intern = header.read_text()
     constants = []
-    for name, code in (('NT_PROCESS', nodes), ('M68KEMU_MAX_TASKS', intern), ('M68KEMU_MAX_SHADOWS', intern)):
-        match = re.search(rf'^[ \t]*#define[ \t]+{name}[ \t]+\d+\b', code, re.M)
+    for name, code in (('NT_PROCESS', nodes), ('M68KEMU_MAX_TASKS', intern), ('M68KEMU_MAX_SHADOWS', intern),
+                       ('M68KEMU_FAULT_STUB', intern)):
+        match = re.search(rf'^[ \t]*#define[ \t]+{name}[ \t]+(?:0x[0-9a-fA-F]+|\d+)\b', code, re.M)
         if not match:
             raise ValueError(f'No numeric definition found for {name}')
         constants.append(match[0].lstrip())
@@ -45,7 +46,7 @@ def prepare(source, output):
         constants.append('#define FIXTURE_IRQ_DROP 1')
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
     shutil.copyfile(emu / 'm68kemu_offsets.h', output / 'm68kemu_offsets.h')
-    write_functions('accessors.inc', header, ('m68k_read32', 'm68k_write_allowed', 'm68k_write32'))
+    write_functions('accessors.inc', header, ('m68k_read32', 'm68k_write_allowed', 'm68k_write16', 'm68k_write32'))
     write_functions('nesting.inc', shadow, ('m68k_nest_counts_at', 'm68k_nest_counts'))
     write_functions('process.inc', thunks, (
         'shadow_register', 'shadow_lookup', 'shadow_remove', 'm68k_process_of', 'thunk_exec_FindTask'))
@@ -55,7 +56,7 @@ def prepare(source, output):
     # the real ThisTask publisher and all its lock dependencies.
     gil = extract_gil_queue(tasks) if gil_type else ''
     gil += ''.join(extract_function(tasks, name) for name in (
-        'm68k_gil_init', 'm68k_gil_publish_task', 'gil_switch_task',
+        'm68k_gil_init', 'm68k_gil_publish_task', 'm68k_task_shadow', 'gil_switch_task',
         'm68k_gil_obtain', 'm68k_gil_release'))
     (output / 'gil.inc').write_text(gil)
 

@@ -324,7 +324,8 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   Without it they stop the program. `engDeliverFPU()` builds the frame for
   all of them as the 68040 does. `engEnterHandler()` uses the existing
   `vectorSlot()` lookup described below. An unset vector goes to the
-  fault stub and an odd handler address stops the program.
+  fault stub, where eligible vectors can enter `tc_TrapCode`. An odd vector
+  handler address stops the program.
 - **The Line-F step** (`engFallback()`): when the interpreter's Line-F
   entry reaches the host, the engine's `fpu_step` can complete the
   instruction or report an enabled arithmetic exception. The host then
@@ -351,7 +352,9 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   this fallback, in a domain made with the 1.2 delivery
   (`ctx->eng_caps`), `engRTEFormat3()` notices it, the entry is taken back
   in the same way and `engReturnFormat3()` returns from the 12-byte
-  frame. The fallback uses the existing `vectorSlot()` and
+  frame. A task handler first drops the vector longword with
+  `addq.l #4,sp` so RTE sees the CPU frame at SP.
+  The fallback uses the existing `vectorSlot()` and
   `pokeVectorSlot()` helpers to borrow and restore slot 11 for Line-F or
   slot 14 for the format error. The writer reaches slots at VBR 0 under
   the low-memory guard and retains the protection for the reset cells
@@ -454,13 +457,77 @@ clear, base 0 on a 68000 (programs may install their own table).
   instructions go to the program's handler, or to the fault stub. The fault
   stub is used even if an earlier emulated instruction left vector 11 pointing
   at the return stub
-- Any other exception with vector 0 is pointed at `M68KEMU_FAULT_STUB`, so the
-  next instruction fetch reports it as unhandled
+- For other exceptions, the bridge attempts to fill an unset vector slot
+  with `M68KEMU_FAULT_STUB`. The task trap dispatch below can handle or report
+  the exception at entry. Other unhandled exceptions report when the stub executes.
 
 These stub writes (`pokeVectorSlot()`) are the emulator's own: they reach a
 program's table below 0x400 while `ctx->low_guard` is set. They never touch 0–7
 or the stubs at 0x100–0x1BF; such a write is dropped and reported by
 `m68k_low_write_trap()`.
+
+### The Task's Trap Code (tc_TrapCode)
+
+When an exception reaches `M68KEMU_FAULT_STUB`, `didJumpToVector()` and the
+engine's `engEnterHandler()` can enter the running task's `tc_TrapCode`.
+The engine also resolves a zero vector to the stub. `m68k_task_shadow()`
+finds the existing Task shadow without refreshing fields or allocating.
+The handler runs in supervisor mode with the vector number pushed as a
+longword above the CPU exception frame. Eligible vectors are 2 to 9, 11,
+14 and 32 to 54. The core does not raise bus or address errors (2 and 3).
+Vectors 49 to 54 are delivered by the engine with the 1.2 delivery capability.
+Line-A (10) still dispatches thunks, and 25 to 30 are chipset autovectors.
+
+The handler must be even, and both prefetch words must fit in program
+memory outside the CIA and custom-chip pages. The bridge checks the
+supervisor SP before stacking the frame. It checks room for the delivered
+format (8 bytes for format 0, 12 for formats 2 and 3), the four-byte vector
+and the saved stub's eight-byte Line-A frame. The full span must fit in
+program memory outside the device pages and pass the program write guard. If the original SP is
+inside the task's declared stack, including a child's own stack, this
+span must stay at or above `tc_SPLower`. A program whose supervisor SP
+was already outside the declared bounds can use a private stack,
+subject to the same memory checks.
+
+When an exception going to the stub has insufficient stack space, the
+interpreter drops its frame writes and the engine skips its frame. The
+bridge reports the fault directly without stacking another Line-A frame.
+For eligible vectors other than Line-F, dispatch reports the recorded
+exception and PC when there is no usable task handler, including the
+default stub or a missing Task shadow. It reports with the CPU frame in
+place and no vector longword pushed, before the fault stub executes.
+
+While a temporary Line-F entry is pending for an engine step, the
+bridge skips task-trap dispatch so it can unwind that entry. If the
+bridge cannot borrow the vector slot after a completed step, the program
+stops.
+When the frame fits and leaves the vector slot intact, an unconsumed
+Line-F with no task handler or the default task handler reports from
+the stub with its original frame.
+This path needs room for the original Line-F frame and the stub's
+Line-A frame. Only entry to a task handler adds the vector longword.
+
+An overlapping Line-F frame can overwrite a relocated vector slot
+before the CPU reads it. If the slot becomes the faulting PC, the CPU
+retries the instruction and the next Line-F skips the stack-room check
+because the slot now holds a program vector.
+
+Preflight reads the slot through `vectorSlot()`. If a relocated zero slot
+overlaps reserved low memory, `pokeVectorSlot()` cannot restore the stub.
+The interpreter can then jump to address 0 and bypass the task handler.
+
+The root Process and new Task or Process shadows start with the fault
+stub in `tc_TrapCode`. ExecBase starts with the same address in
+`TaskTrapCode`. A handler can chain to the saved default to reach the
+fault report. The space reserved at entry covers an immediate chain.
+A handler that uses stack of its own can still push the stub's Line-A
+frame below the floor if it chains without restoring SP. Nested
+callbacks use their calling task's shadow. Input callbacks have no task
+state: an exception there fails the callback and enters no task handler.
+
+A program starts in supervisor mode. If it switches to user mode, the
+exception frame goes on the supervisor stack and the saved SR records
+user mode.
 
 ### Supervisor() Support
 
@@ -840,7 +907,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 
 | Table | Library | Entries | File |
 |-------|---------|---------|------|
-| `m68kemu_thunks_exec` | exec.library | 87 | `m68kemu_thunks.c` |
+| `m68kemu_thunks_exec` | exec.library | 89 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_dos` | dos.library | 80 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_intuition_manual` | intuition.library | 49 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_graphics_manual` | graphics.library | 44 | `m68kemu_thunks.c` |
@@ -860,7 +927,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 | `boopsi_tab` | "boopsi" pseudo-library | 1 | `m68kemu_boopsi.c` |
 | `clib_plain`, `clib_layout`, `clib_nodes`, `clib_listbrowser` | class libraries | 1, 3, 5, 6 | `m68kemu_boopsi.c` |
 
-The library tables together hold 451 entries.
+The library tables together hold 453 entries.
 
 ### Handling Families
 
@@ -897,7 +964,8 @@ The library tables together hold 451 entries.
   `FindSemaphore` thunk: the program's own first, then exec's, which take
   exec's locks; `IntrList`, `TaskReady` and `TaskWait` are empty lists)
 - Tasks: `FindTask`, `Forbid`/`Permit`/`Disable`/`Enable`, `Wait`, `SetSignal`,
-  `StackSwap`, `SuperState`/`UserState`, `Supervisor`; `AddTask` returns NULL
+  `StackSwap`, `SuperState`/`UserState`, `Supervisor`, `AllocTrap`/`FreeTrap`
+  (on the task's own mask, see Missing Structs); `AddTask` returns NULL
   with a line in the log (a task of the program would need a CPU of its own);
   `RemTask` of the calling task or NULL ends that task as `Exit()` does
 - Messages: `PutMsg`, `GetMsg`, `ReplyMsg`, `WaitPort`; `AddPort` makes the
@@ -1501,8 +1569,8 @@ RastPort, ColorMap, BitMap), `m68k_drawinfo_extras()` (pens, font),
 ## Shadow Struct Layouts
 
 `m68kemu_shadow_layouts.h` is generated and holds 297 layouts
-(`SHADOW_GEN_LAYOUT_COUNT`) with 3,173 field mappings; on a 64-bit target 1,295
-are `SF_PTR`, 574 `SF_LONG`, 756 `SF_WORD` and 548 `SF_BYTE`. Only the m68k
+(`SHADOW_GEN_LAYOUT_COUNT`) with 3,163 field mappings; on a 64-bit target 1,290
+are `SF_PTR`, 574 `SF_LONG`, 751 `SF_WORD` and 548 `SF_BYTE`. Only the m68k
 offsets are numbers. Each row is `SHADOW_FIELD(m68k offset, m68k size, Struct,
 member)`, and the compiler of the target fills in the native side: the offset by
 `offsetof()`, and for a 4-byte field whether the native member has 8 bytes and
@@ -1516,9 +1584,9 @@ them) thereby has the layout of the build. Format of the header comments: Name
 | Struct | m68k | Fields | Domain |
 |--------|------|--------|--------|
 | GfxBase | 552B | 102 | graphics |
-| ExecBase | 632B | 65 | exec |
+| ExecBase | 632B | 63 | exec |
 | Screen | 346B | 62 | intuition |
-| Process | 228B | 55 | exec |
+| Process | 228B | 51 | exec |
 | Preferences | 232B | 48 | intuition |
 | Locale | 168B | 42 | locale |
 | ConUnit | 296B | 42 | devices |
@@ -1526,7 +1594,7 @@ them) thereby has the layout of the build. Format of the header comments: Name
 | PrtInfo | 128B | 37 | devices |
 | PrinterData | 6842B | 31 | devices |
 | ColorTextFont | 96B | 29 | graphics |
-| Task | 92B | 27 | exec |
+| Task | 92B | 23 | exec |
 
 ### Complete List
 
@@ -1535,15 +1603,30 @@ The full list is the `shadow_gen_layouts[]` table at the end of
 
 ### Missing Structs
 
-`m68k_offsets.txt` describes 298 structs in 3,318 field lines. 3,173 of them name
-a native member and are mapped; the other 145 are not, among them the six of
+`m68k_offsets.txt` describes 298 structs in 3,318 field lines. 3,163 of them name
+a native member and are mapped. The other 155 include the six of
 **RegionRectangle**, the one struct without a layout.
 
-`tc_UserData` of Task and Process is left without a member on purpose. The field
-belongs to the task: the m68k one is the program's, and the native one of a
-process that runs 68k code is m68kemu's own pointer. With no row, no sync of a
-Task writes it. `shadow_init_execbase()` clears it in the root Process
-(`M68K_TC_USERDATA`), whose block the heap does not clear.
+The program owns `tc_TrapData`, `tc_TrapCode` and `tc_UserData` in its Task and
+Process shadows, and `TaskTrapCode` in its ExecBase. These fields have no
+layout rows. `shadow_init_execbase()` sets `TaskTrapCode` and the root
+Process's `tc_TrapCode` to the fault stub and clears the root's
+`tc_TrapData` and `tc_UserData` explicitly. `m68k_process_of()` and
+`shadow_create()` set `tc_TrapCode` when they create a Task or Process
+shadow. The native fields belong to AROS and m68kemu.
+
+`TaskTrapAlloc` in ExecBase and `tc_TrapAlloc` and `tc_TrapAble` in Task
+and Process also have no layout rows. On native tasks with `TF_ETASK`,
+the two Task fields share storage with the native `ETask *`.
+`shadow_init_execbase()` sets the 68k ExecBase and root Process masks to
+`0x8000` (trap 15 taken) and clears the root's `tc_TrapAble`. Both creation
+paths for other Task and Process shadows start with the same values.
+The manual `AllocTrap` (-342) and `FreeTrap` (-348) thunks change only the
+calling task's 68k mask. A negative allocation request takes the highest free
+trap, so a fresh Task first returns 14. Native AROS chooses the lowest free
+trap. Allocation requests of 16 or above return -1. Freeing a number outside
+0 to 15 has no effect, and freeing 15 clears its initial reservation.
+Trap dispatch does not consult the mask.
 
 ## 68k Libraries and Relocations
 
@@ -1959,7 +2042,9 @@ native member is 8 bytes wide, so on a 32-bit target no field would be one;
 
 The checked-in file is not one run of the extractor. 41 of its lines were rows
 of the header before they were lines of the file, and 143 lines name no member
-because the header never carried them; the two `tc_UserData` lines name none on
+because the header never carried them; the `tc_UserData`, `tc_TrapData`,
+`tc_TrapCode`, `tc_TrapAlloc` and `tc_TrapAble` lines of `Task` and `Process`
+and the `TaskTrapCode` and `TaskTrapAlloc` lines of `ExecBase` name none on
 purpose (see Missing Structs). New lines are merged into it; a plain
 replacement would change which fields a program sees.
 
@@ -2026,6 +2111,7 @@ production sources directly.
 | (integration) | test_hello_thunks.cpp | A-line trap → `OpenLibrary` and `PutStr` thunks → return |
 | t_decline_*, t_moveq_*, t_no_cpu_*, t_run_fails | test_engine.cpp | the engine slice with two small test engines: a program ends as without an engine, values and flags of an engine come back, no engine CPU with `auto` and with `jit`, a `run()` that fails |
 | t_fpu_rte_format3, t_fpu_step_exception*, t_fpu_run_exception* | test_engine.cpp | format 3 RTE and vector restoration, and format 0 and 3 arithmetic FPU exceptions from a Line-F step and a slice including VBR 0 |
+| task trap | regressions/run_trapcode.py, test_trapcode.cpp | `tc_TrapCode` entry and return, FPU arithmetic frames of formats 3 and 0, the default handler and the stack limits |
 | engine profile | regressions/run_engine_profile.py, test_engine_profile.c | base and 68040 FPU profile negotiation, including selection of 1.2 exception delivery and fallback when it is unavailable |
 | library loading bounds | regressions/run_library_loading_bounds.py, test_library_loading_bounds.cpp | the 68k disk library loader and its image helpers extracted from the sources, on well-formed libraries and malformed images (sizes, init tables, function tables, a Resident outside its hunk); a refused attempt gives back every block it took and no other; 27 cases |
 | hunk file loader | regressions/run_hunk_file_loader.py, test_hunk_file_loader.cpp | `M68KEmu_LoadHunksFromMemory()` and `rd32()` extracted from the sources, on well-formed and malformed hunk files; 33 cases |
@@ -2153,8 +2239,9 @@ Further limitations visible in the code:
   the emulated 68040 reference with the FPSP active.
   The host delivers enabled arithmetic FP exceptions (vectors 49 to 54)
   reported with `M68KENG_CAP_FPU_EXC` negotiated. With the FPU profile alone
-  they stay Line-F exceptions. Still open there: `tc_TrapCode` is not
-  called, there are no non-maskable traps, an out-of-range `FMOVE.L`
+  they stay Line-F exceptions. With delivery, an arithmetic exception that
+  reaches the fault stub can enter the task's `tc_TrapCode`.
+  Still open there: there are no non-maskable traps, an out-of-range `FMOVE.L`
   stores the saturated value and, with OPERR enabled, takes OPERR at
   once, where behind the FPSP the reference program saw no exception
   and 0 stored, FRESTORE never brings an exception back, an FSAVE in the

@@ -89,6 +89,14 @@ def check_generator_parity(root, gen_src):
     return has_create, has_destroy
 
 
+def shadow_trap_definitions(intern, offsets):
+    names = ('M68KEMU_FAULT_STUB', 'M68K_TC_TRAPCODE',
+             'M68K_TC_TRAPALLOC', 'M68K_DEFAULT_TRAPALLOC')
+    sources = intern + '\n' + offsets
+    return [re.search(rf'(?m)^[ \t]*(#define[ \t]+{name}[ \t]+\S+)', sources)[1] + '\n'
+            for name in names]
+
+
 def run(args, output):
     root = args.source_root
     shadow_src = (root / 'rom/m68kemu/m68kemu_shadow.c').read_text(encoding='latin-1')
@@ -146,6 +154,8 @@ def run(args, output):
         f'#define THUNKGEN_HAS_CREATEMSGPORT_OWN {1 if gen_has_create else 0}\n',
         f'#define THUNKGEN_HAS_DELETEMSGPORT_DESTROY {1 if gen_has_destroy else 0}\n',
     ]
+
+    consts.extend(shadow_trap_definitions(intern_src, offsets_src))
 
     extracted = [
         shadow_field_macros,

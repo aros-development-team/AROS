@@ -13,6 +13,8 @@ import shlex
 import subprocess  # nosec B404 - this developer test runs a selected compiler
 import tempfile
 
+from run_process_streams import task_trap_constants
+
 
 def extract_function(path, name):
     source = path.read_text()
@@ -69,6 +71,7 @@ def prepare(source, output):
              'M68K_PR_CLI', 'M68K_CLI_DEFAULTSTACK', 'M68K_CLI_MODULE',
              'M68K_CLI_COMMANDNAME', 'M68K_PR_WINDOWPTR', 'M68K_PR_ARGUMENTS',
              'M68K_PR_MSGPORT', 'M68K_TC_USERDATA', 'M68K_EXECBASE_THISTASK',
+             'M68KEMU_FAULT_STUB',
              'NT_MSGPORT', 'NT_MESSAGE', 'NT_PROCESS', 'PA_SIGNAL', 'PA_IGNORE',
              'MP_LIST', 'MP_SIGBIT', 'NOTIFY_CLASS', 'NOTIFY_CODE', 'IDCMP_MENUVERIFY')
     constants = []
@@ -78,6 +81,11 @@ def prepare(source, output):
         assert len(found) == 1, (name, found)
         # A comment that starts on the line may end on a later one.
         constants.append('#define ' + name + ' ' + found[0].split('/*')[0].rstrip())
+    constants.extend(task_trap_constants(offsets.read_text(), (
+        'M68K_TC_TRAPALLOC', 'M68K_TC_TRAPABLE',
+        'M68K_TC_TRAPDATA', 'M68K_TC_TRAPCODE',
+        'M68K_DEFAULT_TRAPALLOC',
+    )))
     shadow_text = shadow.read_text()
     # A tree that fills in the guest pr_MsgPort does it in one helper; an
     # earlier tree has none and leaves those bytes as they are.

@@ -40,6 +40,10 @@ def prepare(source, output):
                                path.read_text(encoding='latin1'), re.M):
             constants.append(line.split('/*', 1)[0].strip())
 
+    fault_stub = re.search(r'(?m)^[ \t]*#define[ \t]+M68KEMU_FAULT_STUB[ \t]+[^\n]+',
+                           header.read_text(encoding='latin1'))[0]
+    constants.append(fault_stub.split('/*', 1)[0].strip())
+
     layouts = (emu / 'm68kemu_shadow_layouts.h').read_text()
     for name in ('Task', 'MsgPort', 'Window'):
         layout = re.search(rf'\{{\s*"{name}",\s*\d+,\s*(\d+),', layouts)
@@ -71,7 +75,7 @@ def prepare(source, output):
         raise ValueError('Startup or thunk precedence changed')
 
     write_functions('accessors.inc', header,
-                    ('m68k_in_mem', 'm68k_read32', 'm68k_write_allowed', 'm68k_write32'))
+                    ('m68k_in_mem', 'm68k_read32', 'm68k_write_allowed', 'm68k_write16', 'm68k_write32'))
     write_functions('registry.inc', thunks, ('shadow_register', 'shadow_lookup', 'shadow_remove'))
     write_functions('process.inc', thunks, ('m68k_process_of', find))
     write_functions('tags.inc', emu / 'm68kemu_tags.c', ('item_ok', 'next_item', 'm68k_next_tag'))

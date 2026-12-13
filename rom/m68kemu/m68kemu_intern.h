@@ -650,6 +650,7 @@ void  m68k_port_twins_cleanup(struct M68KEmuContext *ctx);
 ULONG m68k_msg_from_native(struct M68KEmuContext *ctx, struct Message *m);
 void  m68k_reply(struct M68KEmuContext *ctx, ULONG mmsg);
 ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task);
+ULONG m68k_task_shadow(struct M68KEmuContext *ctx, struct Task *task);
 void  m68k_task_stack(struct M68KEmuContext *ctx, ULONG mtask, struct Task *task);
 ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, const ULONG regs[15]);
 ULONG m68k_ioreq_of(struct M68KEmuContext *ctx, APTR native);

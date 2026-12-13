@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
-from run_chipset_bus import input_guards
+from run_chipset_bus import device_methods, input_guards
 from run_memory_bounds import extract_function
 from run_thunk_tables import masked, tables
 
@@ -32,7 +32,7 @@ def prepare(root, output):
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
     methods = 'customRead16 customWrite16 read8 read16 write8 write16'
     methods += input_guards(cpu.read_text())
-    (output / 'methods.inc').write_text(''.join(extract_function(cpu, name) for name in methods.split()))
+    (output / 'methods.inc').write_text(device_methods(cpu, methods))
     (output / 'engine.inc').write_text(''.join(extract_function(cpu, name) for name in (
         'M68KEmu_EngineRead', 'M68KEmu_EngineWrite')))
     (output / 'chipset.inc').write_text('#include "m68kemu_chipset.c"\n')

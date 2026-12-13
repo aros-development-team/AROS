@@ -261,6 +261,13 @@ static inline void m68k_write32(struct M68KEmuContext *ctx, ULONG addr, ULONG va
     ctx->mem[addr + 3] = (UBYTE)val;
 }
 
+static inline void m68k_write16(struct M68KEmuContext *ctx, ULONG addr, UWORD val)
+{
+    if (addr >= ctx->mem_size || ctx->mem_size - addr < 2) return;
+    ctx->mem[addr] = (UBYTE)(val >> 8);
+    ctx->mem[addr + 1] = (UBYTE)val;
+}
+
 static const struct M68KStructLayout g_task_layout = { "Task", 12 };
 static const struct M68KStructLayout g_port_layout = { "MsgPort", 193 };
 static struct Task *g_current_task;

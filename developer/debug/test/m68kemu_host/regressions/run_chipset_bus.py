@@ -23,6 +23,12 @@ def sections(path, names):
     return ''.join(extract_function(path, name) for name in names.split())
 
 
+def device_methods(path, names):
+    # These fixtures call the bus methods directly and never stack CPU frames.
+    return sections(path, names).replace(
+        '        if (trap_frame_blocked)\n            return;\n', '\n\n')
+
+
 def input_guards(source):
     """Name the input handler guards that the bus callbacks call, if any."""
     return ''.join(f' {name}' for name in ('inputBlocksChipset', 'inputBlocksPlaneWrite')
@@ -82,7 +88,7 @@ def prepare(root, output, test_cia=False, paula_only=False):
         methods += ' stepChipsetIRQ'
     if shared_poll:
         methods += ' pollChipsetIRQ'
-    (output / 'methods.inc').write_text(sections(moira, methods))
+    (output / 'methods.inc').write_text(device_methods(moira, methods))
     (output / 'irq_stub.inc').write_text(sections(moira, 'install_chipset_irq') if exec_irq else '')
     (output / 'engine.inc').write_text(sections(moira, 'M68KEmu_EngineRead M68KEmu_EngineWrite'))
     if shared_poll:

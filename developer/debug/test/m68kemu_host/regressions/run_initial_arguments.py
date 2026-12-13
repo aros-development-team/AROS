@@ -15,6 +15,8 @@ import tempfile
 
 from run_lock_boundary import file_record
 
+from run_process_streams import task_trap_constants
+
 
 def extract_function(path, name):
     source = path.read_text()
@@ -57,6 +59,7 @@ def prepare(source, output):
     text = '\n'.join(f.read_text(encoding='latin1')
                      for f in (header, offsets, *native))
     names = ('M68KEMU_MAX_HANDLES', 'M68KEMU_HANDLE_BASE', 'M68KEMU_MAX_LVO',
+             'M68KEMU_FAULT_STUB',
              'M68K_SIZEOF_PROCESS', 'M68K_SIZEOF_CLI', 'M68K_PR_CLI',
              'M68K_CLI_DEFAULTSTACK', 'M68K_CLI_MODULE', 'M68K_CLI_COMMANDNAME',
              'M68K_PR_WINDOWPTR', 'M68K_PR_ARGUMENTS', 'M68K_PR_CIS', 'M68K_PR_COS',
@@ -80,10 +83,11 @@ def prepare(source, output):
     ces = re.findall(r'^#define\s+M68K_PR_CES\s+(\d+)', offsets.read_text(), re.M)
     assert not ces or ces == ['224'], ces
     constants.append('#define M68K_PR_CES 224')
-    # tc_UserData has its own name where the tree clears it by name.
-    userdata = re.findall(r'^#define\s+M68K_TC_USERDATA\s+(\d+)', offsets.read_text(), re.M)
-    assert not userdata or userdata == ['88'], userdata
-    constants.append('#define M68K_TC_USERDATA 88')
+    constants.extend(task_trap_constants(offsets.read_text(), (
+        'M68K_TC_TRAPALLOC', 'M68K_TC_TRAPABLE',
+        'M68K_TC_TRAPDATA', 'M68K_TC_TRAPCODE',
+        'M68K_TC_USERDATA', 'M68K_DEFAULT_TRAPALLOC',
+    )))
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
     (output / 'file-record.inc').write_text(file_record(header))
     has_helper = bool(re.search(r'^void m68k_process_streams\(', shadow.read_text(), re.M))

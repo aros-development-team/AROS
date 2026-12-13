@@ -2829,3 +2829,108 @@ intact), and at each failure step on an accepted reuse (each string, `WBArg`
 block, and full handle table), confirming previous shadow values and strings
 stay intact while `fr_NumArgs`/`fr_ArgList` are cleared and the already-freed
 drawer lock handle is retired.
+
+## Task tc_TrapCode exception dispatch
+
+Run from the repository root.
+
+```sh
+make -C developer/debug/test/m68kemu_host test-trapcode
+make -C developer/debug/test/m68kemu_host test-trapcode-sanitize
+```
+
+The ordinary target is part of `test`. It uses Python 3, a C11/C++20 compiler
+and Moira from `rom/m68kemu/Moira` (or `--moira-root`). `TRAPCODE_ARGS` passes
+runner options such as `--source-root PATH` or `--build-dir PATH`.
+
+The runner extracts the actual `shadow_fields_Task` and `shadow_fields_ExecBase`
+rows from `m68kemu_shadow_layouts.h`, the ExecBase and root Process projection
+block from `m68kemu_shadow.c`, `m68k_process_of()` / `thunk_exec_FindTask()`
+from `m68kemu_thunks.c`, and `m68k_ts_find()` / `m68k_ts()` / `m68k_ts_main()`
+/ `m68k_task_shadow()` from `m68kemu_tasks.c`, then compiles them with real
+Moira, `m68kemu_memory.c` and `m68kemu_moira.cpp`.
+
+The checks cover: `tc_TrapCode` starting at `M68KEMU_FAULT_STUB` in the root
+Process, in new child/other Task shadows, and in `ExecBase->TaskTrapCode`
+(which has no ExecBase layout row), plus `tc_TrapCode` and `tc_TrapData`
+preservation across `FindTask()`/`m68k_process_of()` refreshes on a dirty heap
+without touching the native `struct Task`; all six integer exceptions (divide by
+zero, CHK, TRAPV, TRAP #3, illegal instruction, and privilege violation from
+user mode) recording vector number, format word, stacked PC, format-2
+instruction address and `MOVE USP,An`; both supervisor recovery patterns
+(patching stacked PC + RTE and building a custom user-mode recovery frame);
+`willExecute()` special cases (skipped `MOVEC`, 68040 `CINV`, unconsumed Line-F
+after `CINV`, Line-A thunks and program-owned VBR vectors); fault fallback with
+the default stub, after restoring the saved old value, with explicit 0, or with
+invalid trap addresses; chaining from a program handler to the saved default via
+`MOVE.L old,-(SP); RTS` after division by zero in root and child Tasks, and
+`MOVEA.L old,A0; JMP (A0)` after an illegal instruction in the root Task,
+including the stack floor with and without room for the stub's frame;
+the default Line-F route at the floor with exactly enough room for both
+frames and the vector slot intact, where an installed handler still needs
+space for the vector longword;
+unsafe stack spans on initial and recurring faults, a separate private-stack
+case, device-page overlap, and lookup during the root-slot handoff; Format
+Error (vector 14) dispatch; and `FTRAPcc` (vector 7) and `BSUN` (vector 48)
+reported by a mock engine via `engEnterHandler()`. It also reports arithmetic
+FP exceptions with formats 3 and 0, checking the vector longword and CPU
+frame at task handler entry and the PC, SR and SP after `addq.l #4,sp; rte`.
+The format 3 frame fits exactly with room for an immediate chain, and one
+byte less is refused before any frame write. With the default task handler,
+dispatch reports the original arithmetic fault with the CPU frame in place
+and before pushing the vector or executing the fault stub. The mock also covers
+resuming after a completed FPU step with the low-memory guard on and a
+relocated Line-F vector that held the fault stub. The checks cover isolation between parent and child
+`M68KEmu_RunTask` CPUs, `M68KEmu_Call68k` inheritance of the caller's
+`tc_TrapCode`, and rejection on the input callback CPU (`ts == nullptr`).
+
+A handler that uses stack and chains without restoring SP can still push
+the stub's Line-A frame below the floor.
+
+An overlapping Line-F frame can overwrite a relocated vector slot before
+the CPU reads it. If the slot becomes the faulting PC, the CPU retries
+the instruction and the next Line-F skips the stack-room check because the
+slot now holds a program vector.
+
+The interpreter can still jump to zero if a relocated zero slot overlaps
+reserved low memory and `pokeVectorSlot()` cannot restore the stub.
+
+## Task trap allocation and AllocTrap/FreeTrap
+
+Run from the repository root:
+
+```sh
+make -C developer/debug/test/m68kemu_host test-trapalloc
+make -C developer/debug/test/m68kemu_host test-trapalloc-sanitize
+```
+
+The ordinary target is part of `test`. It uses Python 3 and a C99 compiler,
+with ASan/UBSan for `--sanitize`; no Moira checkout or native SDK is needed.
+`TRAPALLOC_ARGS` passes runner options such as `--source-root PATH` or
+`--build-dir PATH`.
+
+The runner extracts `shadow_fields_ExecBase`, `shadow_fields_Task` and
+`shadow_fields_Process` rows from `m68kemu_shadow_layouts.h`, the ExecBase and
+root Process setup plus `shadow_create()` from `m68kemu_shadow.c`,
+`m68k_process_of()` and shadow registry helpers from `m68kemu_thunks.c`,
+memory accessors from `m68kemu_intern.h`, and either the manual
+`AllocTrap`/`FreeTrap` thunks (`-342`, `-348`) when registered in
+`m68kemu_thunks_exec[]` or the generated thunks from `m68kemu_thunks_gen.c`.
+
+The groups check that: `ExecBase->TaskTrapAlloc` (320) and `Task`/`Process`
+`tc_TrapAlloc` (34) and `tc_TrapAble` (36) have no layout rows and start at the
+classic AmigaOS defaults (`0x8000` with `TRAP #15` reserved, `tc_TrapAble` `0`)
+on a dirty heap across `shadow_init_execbase()`, `m68k_process_of()` and
+`shadow_create()` without copying native AROS `TF_ETASK` pointer halves; program
+writes survive `FindTask()` and `shadow_create()` refreshes without modifying
+the native Task or ETask; `AllocTrap(-1)` allocates 14 down to 0 (15 traps,
+first mask `0xC000`, full mask `0xFFFF`), refuses the 16th with `-1`, and
+`FreeTrap()` restores `0x8000`; specific `AllocTrap(3)`, duplicate refusal,
+`FreeTrap(-1)`, `AllocTrap(15)` refusal on a fresh task, any negative
+`AllocTrap(-2/-100/INT32_MIN)` allocating the highest free trap, out-of-range
+`>= 16` refusals with `-1`, and explicit `FreeTrap(15)` behave cleanly; parent,
+child and plain Task shadows keep independent pools; an invalid allocation
+request creates no shadow, a stale launcher entry cannot claim the reserved
+root slot, and missing layout, OOM,
+low-memory guard and out-of-bounds shadow refusals fail safely without touching
+native Exec.

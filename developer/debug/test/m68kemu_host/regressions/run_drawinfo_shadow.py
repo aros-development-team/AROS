@@ -18,14 +18,18 @@ def extract_function(source, name):
 
 def prepare(read):
     bridge = 'rom/m68kemu/'
-    shadow, manual, layouts, shadow_h, thunks_h = (
+    shadow, manual, layouts, shadow_h, thunks_h, intern_h, offsets_h = (
         read(bridge + f'm68kemu_{name}')
-        for name in ('shadow.c', 'thunks.c', 'shadow_layouts.h', 'shadow.h', 'thunks.h'))
+        for name in ('shadow.c', 'thunks.c', 'shadow_layouts.h', 'shadow.h', 'thunks.h',
+                     'intern.h', 'offsets.h'))
     screens = read('compiler/include/intuition/screens.h')
     declarations = [re.search(r'(?ms)^struct DrawInfo\n\{.*?^\};', screens)[0],
                     re.search(r'(?m)^#define DRIF_NEWLOOK\b.*$', screens)[0],
                     re.search(r'(?m)^#define THUNK_A\b.*$', thunks_h)[0],
+                    re.search(r'(?m)^[ \t]*#define M68KEMU_FAULT_STUB\b.*$', intern_h)[0].strip(),
                     shadow_h.split('/* Field types */', 1)[1].split('struct M68KEmuContext;', 1)[0]]
+    for macro in ('M68K_TC_TRAPCODE', 'M68K_TC_TRAPALLOC', 'M68K_DEFAULT_TRAPALLOC'):
+        declarations.append(re.search(rf'(?m)^#define {macro}\b.*$', offsets_h)[0])
     table = re.search(r'(?ms)^static const struct M68KFieldMap shadow_fields_DrawInfo\[\] = \{.*?^\};',
                       layouts)[0]
     descriptor = re.search(r'(?m)^ +\{ "DrawInfo",.*\},$', layouts)[0].strip().rstrip(',')

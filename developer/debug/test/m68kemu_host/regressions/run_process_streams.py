@@ -16,6 +16,15 @@ import tempfile
 from run_lock_boundary import file_record
 
 
+def task_trap_constants(offsets_text, fields):
+    constants = []
+    for name in fields:
+        found = re.findall(r'^[ \t]*#define[ \t]+' + name + r'[ \t]+(\S+)', offsets_text, re.M)
+        assert len(found) == 1, (name, found)
+        constants.append(f'#define {name} {found[0]}')
+    return constants
+
+
 def extract_function(path, name):
     source = path.read_text()
     masked = re.sub(
@@ -61,7 +70,7 @@ def prepare(source, output):
     # unchanged; only ASCII macro lines enter the fixture.
     text = '\n'.join(f.read_text(encoding='latin1')
                      for f in (header, offsets, *native))
-    names = ('M68KEMU_MAX_SHADOWS',
+    names = ('M68KEMU_MAX_SHADOWS', 'M68KEMU_FAULT_STUB',
              'M68KEMU_MAX_HANDLES', 'M68KEMU_HANDLE_BASE', 'M68KEMU_MAX_LVO',
              'M68K_SIZEOF_PROCESS', 'M68K_SIZEOF_CLI', 'M68K_PR_CLI',
              'M68K_CLI_DEFAULTSTACK', 'M68K_CLI_MODULE', 'M68K_CLI_COMMANDNAME',
@@ -86,10 +95,12 @@ def prepare(source, output):
     ces = re.findall(r'^#define\s+M68K_PR_CES\s+(\d+)', offsets.read_text(), re.M)
     assert not ces or ces == ['224'], ces
     constants.append('#define M68K_PR_CES 224')
-    # tc_UserData has its own name where the tree clears it by name.
-    userdata = re.findall(r'^#define\s+M68K_TC_USERDATA\s+(\d+)', offsets.read_text(), re.M)
-    assert not userdata or userdata == ['88'], userdata
-    constants.append('#define M68K_TC_USERDATA 88')
+    # The Task fields that have no layout row have their own names where initialized.
+    constants.extend(task_trap_constants(offsets.read_text(), (
+        'M68K_TC_TRAPALLOC', 'M68K_TC_TRAPABLE',
+        'M68K_TC_TRAPDATA', 'M68K_TC_TRAPCODE',
+        'M68K_TC_USERDATA', 'M68K_DEFAULT_TRAPALLOC',
+    )))
     # The rows of the actual generated Task layout. The fixture's sync
     # writes these m68k fields and no other byte, as the engine does.
     table = re.search(r'static const struct M68KFieldMap shadow_fields_Task\[\] = \{\n(.*?)\n\};',

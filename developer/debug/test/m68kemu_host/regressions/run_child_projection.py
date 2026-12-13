@@ -16,6 +16,8 @@ import tempfile
 from run_seglist_copy import hunk_memory_record
 from run_lock_boundary import file_record
 
+from run_process_streams import task_trap_constants
+
 
 def extract_function(path, name):
     source = path.read_text()
@@ -72,6 +74,7 @@ def prepare(source, output):
     text = '\n'.join(f.read_text(encoding='latin1')
                      for f in (header, offsets, *native))
     names = ('M68KEMU_MAX_SHADOWS', 'M68KEMU_HANDLE_BASE', 'M68KEMU_MAX_HANDLES',
+             'M68KEMU_FAULT_STUB',
              'M68K_SIZEOF_PROCESS', 'M68K_SIZEOF_CLI', 'M68K_PR_CLI',
              'M68K_CLI_DEFAULTSTACK', 'M68K_CLI_MODULE', 'M68K_CLI_COMMANDNAME',
              'M68K_PR_ARGUMENTS', 'M68K_PR_MSGPORT',
@@ -89,6 +92,9 @@ def prepare(source, output):
         assert len(found) == 1, (name, found)
         # A comment that starts on the line may end on a later one.
         constants.append('#define ' + name + ' ' + found[0].split('/*')[0].rstrip())
+    constants.extend(task_trap_constants(offsets.read_text(), (
+        'M68K_TC_TRAPCODE', 'M68K_TC_TRAPALLOC', 'M68K_DEFAULT_TRAPALLOC',
+    )))
     memory_text = memory.read_text()
     tracked = 'BOOL M68KEmu_SegListTake(' in memory_text
     constants.append(f'#define HAS_GUEST_SEGLIST {int(tracked)}')
@@ -110,7 +116,7 @@ def prepare(source, output):
     (output / 'accessors.inc').write_text('\n'.join(
         extract_function(header, name) for name in (
             'm68k_to_host', 'm68k_in_mem', 'm68k_read32',
-            'm68k_write_allowed', 'm68k_write32')))
+            'm68k_write_allowed', 'm68k_write16', 'm68k_write32')))
     # The Process lookup, the registry it searches and the forgetting of an
     # ended process at the same native address are the actual ones.
     registry = ['shadow_register', 'shadow_lookup', 'shadow_remove']

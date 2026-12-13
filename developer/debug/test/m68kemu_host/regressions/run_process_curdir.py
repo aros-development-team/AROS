@@ -56,7 +56,7 @@ def prepare(root, output):
     constants = (
         definitions(header_text, (
             'M68KEMU_MAX_SHADOWS', 'M68KEMU_MAX_HANDLES', 'M68KEMU_HANDLE_BASE',
-            'M68KEMU_LOCK_OWNED', 'M68KEMU_LOCK_BORROWED',
+            'M68KEMU_LOCK_OWNED', 'M68KEMU_LOCK_BORROWED', 'M68KEMU_FAULT_STUB',
         )) +
         definitions(offsets_text, (
             'M68K_SIZEOF_PROCESS', 'M68K_SIZEOF_CLI',
@@ -64,6 +64,7 @@ def prepare(root, output):
             'M68K_PR_CIS', 'M68K_PR_COS', 'M68K_PR_CES',
             'M68K_PR_CLI', 'M68K_PR_ARGUMENTS',
             'M68K_CLI_DEFAULTSTACK', 'M68K_CLI_MODULE', 'M68K_CLI_COMMANDNAME',
+            'M68K_TC_TRAPCODE', 'M68K_TC_TRAPALLOC', 'M68K_DEFAULT_TRAPALLOC',
         ))
     )
     (output / 'constants.inc').write_text(constants)
