@@ -64,6 +64,10 @@ it is absent `jit` refuses the run and `auto` uses the interpreter. Without
 the variable the interpreter runs everything, as before. See `INTERNALS.md`,
 The Optional Engine.
 
+Only standalone aarch64, riscv64 and x86_64 builds install `ENVARC:M68KEMU_CPU`
+containing `auto` alongside `m68kjit.library`. Setting `M68KEMU_CPU` to
+`interpreter` selects the interpreter.
+
 ### Containment Memory Model
 
 All m68k code and data lives inside a 32 MB memory block ("containment memory").

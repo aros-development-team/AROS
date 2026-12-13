@@ -274,6 +274,10 @@ implements the interface of `m68kemu_engine.h`, which `ENGINE.md` specifies.
 has the selection, the engine's map of the program's memory and the end; the
 slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
 
+Only standalone aarch64, riscv64 and x86_64 builds install `ENVARC:M68KEMU_CPU`
+containing `auto` alongside `m68kjit.library`. Setting `M68KEMU_CPU` to
+`interpreter` selects the interpreter.
+
 - **Selection** (`m68k_engine_select()`, called by `RunHunk` and `RunFile` before
   the loader, local variable first, then global): unset or empty is the
   interpreter and nothing else, the caller's `IoErr()` included; `interpreter`

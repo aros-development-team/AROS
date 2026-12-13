@@ -11,8 +11,8 @@ and `INTERNALS.md` describe it.
 
 The header `m68kemu_engine.h` beside this file declares every name used
 here. The host is `m68kemu.library`; an engine is a separate, optional
-library. The interpreter (Moira) stays the default, and `RunHunk`/`RunFile`
-keep their LVOs, arguments and results.
+library. The interpreter (Moira) stays the default when `M68KEMU_CPU` is
+unset, and `RunHunk`/`RunFile` keep their LVOs, arguments and results.
 
 ## 1. Design in one paragraph
 
@@ -970,6 +970,10 @@ first, then global):
 | `jit` | the engine under the interpreter. If the library is absent, its function gives no table of interface 1.0, `domain_create` fails or the engine CPU of the program cannot be made, the call returns -1 with a diagnostic and no guest instruction runs |
 | `auto` | as `jit` when all of that works, otherwise the interpreter, with the reason in the line |
 | anything else, or a value too long for the host's buffer | the call returns -1 with a diagnostic |
+
+Only standalone aarch64, riscv64 and x86_64 builds install
+`ENVARC:M68KEMU_CPU` containing `auto` alongside `m68kjit.library`.
+Setting `M68KEMU_CPU` to `interpreter` selects the interpreter.
 
 With the variable set, one line per run says what runs the program: the
 engine's `name` and interface version, with the MC68040 FPU when the
