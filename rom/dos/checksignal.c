@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2007, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: Checks for signals in a mask.
 */
@@ -45,24 +45,13 @@
 {
     AROS_LIBFUNC_INIT
 
-    LONG rcvd;
-
-    /* Get pointer to current task structure */
-    struct Task *me = FindTask(NULL);
-
-    /* Protect the signal mask against access by other tasks. */
-    Disable();
-
-    /* Get active signals specified in mask */
-    rcvd = me->tc_SigRecvd & mask;
-
-    /* And clear them. */
-    me->tc_SigRecvd &= ~mask;
-
-    /* All done. */
-    Enable();
-
-    return rcvd;
+    /*
+     * Get the active signals in mask and clear them in one step. On SMP
+     * Signal() on another CPU sets bits in tc_SigRecvd at any time, and
+     * Disable() does not stop it; SetSignal() replaces the word
+     * atomically, so no signal outside mask is lost.
+     */
+    return (LONG)(SetSignal(0, mask) & mask);
 
     AROS_LIBFUNC_EXIT
 } /* CheckSignal */
