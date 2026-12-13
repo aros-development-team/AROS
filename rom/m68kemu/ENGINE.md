@@ -407,7 +407,11 @@ fetched is `M68KENG_STOP_PC_OUTSIDE` with `address == pc`; an extension word
 that cannot be fetched is the same exit with `address` set to that word and
 `pc` at the instruction. The host's return sentinels (`SENTINEL_ADDR`
 0xFFDEAD00, `NEST_SENTINEL` 0xFFDEAE00) are outside memory and arrive this
-way; the engine knows nothing about them.
+way; the engine knows nothing about them. One exception:
+with the FPU profile, a coprocessor 1 opcode in `$F200` to `$F2FF` whose
+command or displacement word at `pc + 2` cannot be fetched gives
+`M68KENG_STOP_UNSUPPORTED` instead, unless the engine first reports a held
+FPU exception at the opcode.
 
 Map changes: the host changes the map only between engine calls and
 increments `generation`. The engine reads it at the start of every `run()`
@@ -663,10 +667,12 @@ present and imports an all-zero register bank and controls.
   which for an odd PC is to execute from it, not to raise vector 3. So
   `Supervisor()`, ordinary RTE, MOVEC, CINV, CPUSH, MOVE16 and the
   vertical blank and CIA interrupts are the interpreter's code, unchanged.
-- With the FPU profile, `STOP_EXCEPTION` for a coprocessor 1 opcode is not
-  given to the interpreter: the engine may have committed part of the
-  instruction, and Line-F would replay it and reach the guest as vector
-  11. The host enters the guest's handler itself: a taken `FTRAPcc`
+- With the FPU profile, a `STOP_EXCEPTION` with vector 11 for a coprocessor
+  1 opcode is an instruction the engine declined, and goes to the
+  interpreter like any other. With vector 7 or 48 to 54 it is not given to
+  the interpreter: the engine may have committed part of the instruction,
+  and Line-F would replay it and reach the program as vector 11. The host
+  enters the program's handler itself: a taken `FTRAPcc`
   (vector 7) with a format 2 frame holding `address` as the PC and `pc` as
   the instruction address, BSUN (vector 48) with a format 0 frame holding
   `address`, the instruction to retry. With the 1.2 delivery (section 2),

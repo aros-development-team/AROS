@@ -108,7 +108,7 @@ state, opcode-only delivery and the frame FSAVE sees after RTE.
 
 ## What is checked
 
-28 groups. A stub host owns the guest memory (1 MiB in most groups, 16 or
+35 groups. A stub host owns the guest memory (1 MiB in most groups, 16 or
 32 MiB where a check needs it), answers the accesses
 the engine sends it as `m68kemu.library` does for its ranges (CIA and
 custom chip pages, the low-memory guard, the bitplane mirror, reads outside
@@ -119,6 +119,7 @@ memory as 0), and dispatches the few library calls the test programs make.
 | `discovery`, `size-and-version` | the table of operations, and every size and version check of the interface |
 | `lifecycle-and-leaks`, `allocation-failure` | creation and destruction in every order the interface allows, with every allocation made to fail once, and nothing left allocated |
 | `registers` | reading and writing every register, and the values the status register may hold |
+| `fpu-profile`, `fpu-profile-domain`, `fpu-state`, `fpu-dispatch`, `fpu-exact`, `fpu-bus`, `fpu-control` | profile negotiation and selection, per-CPU state, FPU dispatch and command fetch, exact FMOVE results, bus accesses and control register moves |
 | `program`, `a-line`, `budget`, `block-limits` | 68k programs with known results (a checksum, a sort); the exits at A-line opcodes; slices and their instruction counts |
 | `sentinels-and-fetch`, `faults`, `exceptions-and-unsupported` | a PC outside memory, an odd PC, and the instructions the engine reports without executing them |
 | `memory-routing`, `custom-page`, `endian`, `map-change-fetch` | which accesses go to the host and which do not, at every width and alignment, and a changed map |
