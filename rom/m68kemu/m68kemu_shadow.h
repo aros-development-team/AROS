@@ -83,10 +83,20 @@ ULONG shadow_create_by_name(struct M68KEmuContext *ctx,
 ULONG shadow_init_execbase(struct M68KEmuContext *ctx, ULONG m68k_base, void *native_sysbase);
 
 
+struct M68KAslPenState
+{
+    ULONG front_pens;
+    ULONG back_pens;
+    UWORD max_front;
+    UWORD max_back;
+};
+
 /* m68k→native translation */
 struct TagItem *m68k_to_native_taglist(struct M68KEmuContext *ctx, ULONG m68k_addr);
 struct TagItem *m68k_to_native_taglist_typed(struct M68KEmuContext *ctx, ULONG m68k_addr,
                                           BOOL (*is_numeric)(ULONG tag));
+struct TagItem *m68k_to_native_asl_taglist(struct M68KEmuContext *ctx, ULONG m68k_addr,
+                                           struct M68KAslPenState *pens);
 void free_native_taglist(struct TagItem *tags);
 void *m68k_to_native_struct(struct M68KEmuContext *ctx,
                             const char *struct_name, ULONG m68k_addr);

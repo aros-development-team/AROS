@@ -28,6 +28,7 @@ void  m68k_boopsi_cleanup(struct M68KEmuContext *) {}
 void  m68k_audio_cleanup(struct M68KEmuContext *) {}
 void  m68k_input_init(struct M68KEmuContext *) {}
 void  m68k_input_cleanup(struct M68KEmuContext *) {}
+void  m68k_asl_cleanup(struct M68KEmuContext *) {}
 void  M68KEmu_GuestObjectsFreed(struct M68KEmuContext *, ULONG, ULONG) {}
 void  m68k_own_rps_freed(struct M68KEmuContext *, ULONG, ULONG) {}
 void  m68k_own_rps_cleanup(struct M68KEmuContext *) {}
