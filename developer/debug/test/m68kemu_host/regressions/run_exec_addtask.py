@@ -66,12 +66,14 @@ def write_exec_thunks(output, thunks, generated, implemented):
         return [(int(lvo), name) for lvo, name in re.findall(r'\{\s*(\d+)\s*,\s*(\w+)\s*\}', body)]
 
     exec_manual = table_entries(thunks, 'm68kemu_thunks_exec')
-    watched_lvos = (282, 288, 294, 300, 324)
+    watched_lvos = (282, 288, 294, 300, 324, 342, 348)
     manual_rows = [(lvo, fn) for lvo, fn in exec_manual if lvo in watched_lvos]
     gen_rows = []
 
     # thunk_exec_FindTask is already emitted in lookup.inc.
-    names = ('thunk_exec_AddTask_m', 'thunk_exec_RemTask_m', 'thunk_exec_Signal')
+    names = ('thunk_exec_AddTask_m', 'thunk_exec_RemTask_m', 'thunk_exec_Signal',
+             'm68k_trapalloc_addr', 'm68k_trapalloc_field',
+             'thunk_exec_AllocTrap_m', 'thunk_exec_FreeTrap_m')
     if implemented:
         names = ('m68k_native_task', 'thunk_exec_SetTaskPri_m', *names)
     thunk_parts = [extract_function(thunks, name) for name in names]

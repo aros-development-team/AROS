@@ -888,6 +888,8 @@ present and imports an all-zero register bank and controls.
   frame on the supervisor stack and the PC from the existing
   `vectorSlot()` lookup. An unset vector reaches the host's fault stub,
   where vectors 7 and 48 to 54 can enter the running task's `tc_TrapCode`.
+  For a task started by `AddTask()`, a zero `tc_TrapCode` is initialized from
+  the 68k ExecBase at task creation. A supplied handler is kept.
   With the default task handler, dispatch reports the original exception
   before the stub executes, with the CPU frame already on the stack.
   For this fallback the host checks stack room for the delivered frame

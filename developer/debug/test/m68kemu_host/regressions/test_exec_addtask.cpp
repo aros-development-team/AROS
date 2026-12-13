@@ -62,7 +62,7 @@ struct M68KEmuContext
 
 static constexpr ULONG TASK = 0x1000, NAME = 0x1300, MEMLIST = 0x1400;
 static constexpr ULONG LOWER = 0x2000, UPPER = 0x2800, SP = 0x273a;
-static constexpr ULONG ENTRY = 0x3000, FINAL = 0x3010;
+static constexpr ULONG ENTRY = 0x3000, FINAL = 0x3010, TRAP_HANDLER = 0x3020;
 static constexpr ULONG MEMENTRY = TASK + 74, PAYLOAD = 0xcafea581, SIGNAL = 1u << 12;
 static constexpr BYTE PRI = -3;
 static const char name[] = "worker";
@@ -369,6 +369,20 @@ static void check_task_bytes()
     check(true, "canary beyond the 92-byte Task");
 }
 
+static void check_trap_allocation(AROSMoira &cpu)
+{
+    constexpr ULONG first_trap = 14;
+    cpu.setD(0, UINT32_MAX);
+    const ULONG trap = static_cast<ULONG>(dispatch_exec_lvo(&ctx, &cpu, 342));
+    check(trap == first_trap && m68k_read16(&ctx, TASK + M68K_TC_TRAPALLOC) ==
+          (M68K_DEFAULT_TRAPALLOC | (1u << first_trap)),
+          "AllocTrap(-1) takes trap 14 in the running Task's mask");
+    cpu.setD(0, trap);
+    dispatch_exec_lvo(&ctx, &cpu, 348);
+    check(m68k_read16(&ctx, TASK + M68K_TC_TRAPALLOC) == M68K_DEFAULT_TRAPALLOC,
+          "FreeTrap restores the running Task's initial mask");
+}
+
 void AROSMoira::execute()
 {
     assert(nested && current == &worker.pr_Task && ctx->gil.owner == current);
@@ -386,6 +400,7 @@ void AROSMoira::execute()
         check(thunk_exec_FindTask(ctx, this) == TASK &&
               m68k_read32(ctx, ctx->m68k_sysbase + M68K_EXECBASE_THISTASK) == TASK,
               "FindTask(NULL) and ExecBase ThisTask use the same 68k Task");
+        check_trap_allocation(*this);
         check_task_bytes();
         check(arena[TASK + M68K_TASK_PRI] == static_cast<UBYTE>(6), "FindTask keeps the updated priority");
         setD(1, 0);
@@ -431,6 +446,8 @@ static void reset()
     ctx.mem = arena;
     ctx.mem_size = sizeof(arena);
     ctx.m68k_sysbase = 0x500;
+    m68k_write32(&ctx, ctx.m68k_sysbase + M68K_EXECBASE_TASKTRAPCODE, M68KEMU_FAULT_STUB);
+    m68k_write16(&ctx, ctx.m68k_sysbase + M68K_EXECBASE_TASKTRAPALLOC, M68K_DEFAULT_TRAPALLOC);
     ctx.emuBase = &base;
     ctx.low_guard = TRUE;
     ctx.running = TRUE;
@@ -495,12 +512,33 @@ static void send_signal(AROSMoira &cpu, ULONG target = TASK, ULONG mask = SIGNAL
     dispatch_exec_lvo(&ctx, &cpu, 324);
 }
 
-static void run_case(ULONG final, BOOL remove, BOOL fault, BOOL parent_exits)
+static void check_trap_defaults(ULONG trap_code)
+{
+    if (trap_code)
+        check(m68k_read32(&ctx, TASK + M68K_TC_TRAPCODE) == trap_code &&
+              m68k_read32(&ctx, TASK + M68K_TC_TRAPDATA) == PAYLOAD &&
+              m68k_read16(&ctx, TASK + M68K_TC_TRAPALLOC) == M68K_DEFAULT_TRAPALLOC &&
+              m68k_read16(&ctx, TASK + M68K_TC_TRAPABLE) == 0,
+              "AddTask preserves the supplied handler and data and resets stale trap masks");
+    else
+        check(m68k_read32(&ctx, TASK + M68K_TC_TRAPCODE) == M68KEMU_FAULT_STUB &&
+              m68k_read16(&ctx, TASK + M68K_TC_TRAPALLOC) == M68K_DEFAULT_TRAPALLOC,
+              "AddTask installs the fault stub and default allocation mask in a cleared Task");
+}
+
+static void run_case(ULONG final, BOOL remove, BOOL fault, BOOL parent_exits, ULONG trap_code = 0)
 {
     reset();
     AROSMoira cpu(&ctx);
     remove_self = remove;
     fault_entry = fault;
+    if (trap_code)
+    {
+        m68k_write32(&ctx, TASK + M68K_TC_TRAPCODE, trap_code);
+        m68k_write32(&ctx, TASK + M68K_TC_TRAPDATA, PAYLOAD);
+        m68k_write16(&ctx, TASK + M68K_TC_TRAPALLOC, 1u << 3);
+        m68k_write16(&ctx, TASK + M68K_TC_TRAPABLE, 1u << 4);
+    }
     IPTR result = addtask(cpu, TASK, ENTRY, final);
     check(result == TASK, "AddTask returns the original A1 in D0");
     check(creates == 1 && native_entry && ctx.num_children == 1 && ctx.alive == 2 && !entries,
@@ -511,6 +549,7 @@ static void run_case(ULONG final, BOOL remove, BOOL fault, BOOL parent_exits)
         m68k_gil_release(&ctx);
         return;
     }
+    check_trap_defaults(trap_code);
     check(shadow_lookup(&ctx, TASK) == &worker.pr_Task && worker.pr_Task.tc_Node.ln_Pri == PRI &&
           arena[TASK + M68K_TASK_PRI] == static_cast<UBYTE>(PRI), "A1 maps to the native task at the supplied priority");
     check_task_bytes();
@@ -747,7 +786,7 @@ static void mementry_teardown_order_checks()
 int main()
 {
     run_case(0, FALSE, FALSE, FALSE);
-    run_case(FINAL, FALSE, FALSE, TRUE);
+    run_case(FINAL, FALSE, FALSE, TRUE, TRAP_HANDLER);
     run_case(FINAL, TRUE, FALSE, FALSE);
     run_case(FINAL, FALSE, TRUE, FALSE);
     rejects();

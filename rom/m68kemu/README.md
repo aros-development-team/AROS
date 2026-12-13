@@ -53,6 +53,10 @@ fallback as described in `ENGINE.md`) with a proper
 `Supervisor()` implementation that executes user functions in supervisor
 mode, enabling CPU detection code used by programs like SysInfo.
 
+`AddTask()` keeps a supplied trap handler and uses the 68k ExecBase
+default for a zero `tc_TrapCode`. It also copies `TaskTrapAlloc` from
+ExecBase and clears the task's `tc_TrapAble`.
+
 **Not emulated**: Interrupts, DMA.
 
 An optional engine, a separate library that implements the interface of

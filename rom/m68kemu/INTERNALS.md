@@ -526,10 +526,11 @@ Preflight reads the slot through `vectorSlot()`. If a relocated zero slot
 overlaps reserved low memory, `pokeVectorSlot()` cannot restore the stub.
 The interpreter can then jump to address 0 and bypass the task handler.
 
-The root Process and new Task or Process shadows start with the fault
-stub in `tc_TrapCode`. ExecBase starts with the same address in
-`TaskTrapCode`. A handler can chain to the saved default to reach the
-fault report. The space reserved at entry covers an immediate chain.
+The root Process and Task or Process shadows allocated by the bridge
+start with the fault stub in `tc_TrapCode`. ExecBase starts with the same
+address in `TaskTrapCode`. `AddTask()` copies that field if the program
+leaves `tc_TrapCode` zero. A handler can chain to the saved default to reach
+the fault report. The space reserved at entry covers an immediate chain.
 A handler that uses stack of its own can still push the stub's Line-A
 frame below the floor if it chains without restoring SP. Nested
 callbacks use their calling task's shadow. Input callbacks have no task
@@ -747,8 +748,10 @@ A 68k seglist copied for it is given back inside the call, before
 
 `AddTask()` starts a 68k `Task` in a native runner process (`exec_task_entry`)
 sharing the program lock, counted in `ctx->num_children` with a hold on the
-context. The 68k `Task` is registered as the runner's shadow
-(`exec_task` flag set) until the runner leaves. After
+context. `AddTask()` keeps a supplied `tc_TrapCode` and `tc_TrapData`,
+fills a zero `tc_TrapCode` from ExecBase, copies its `TaskTrapAlloc`, and
+clears `tc_TrapAble`. The 68k `Task` is then registered as the runner's
+shadow (`exec_task` flag set) until the runner leaves. After
 dropping the CPU, task state and shadow mapping, the runner collects
 blocks from `tc_MemEntry` that match live program heap records by exact
 address and requested size. A structurally invalid list or a chain with
@@ -1020,9 +1023,9 @@ The library tables together hold 454 entries.
   `Signal`, `SetTaskPri`, `StackSwap`, `SuperState`/`UserState`, `Supervisor`,
   `AllocTrap`/`FreeTrap` (on the task's own mask, see Missing Structs);
   `AddTask` validates the 68k `Task` and stack in program memory (defaulting a
-  cleared `ln_Type` to `NT_TASK`) and runs it in a native runner process,
-  where a normal return of the entry goes on to `finalPC` when the program
-  gave one;
+  cleared `ln_Type` to `NT_TASK`), sets up its trap defaults, and runs it in
+  a native runner process, where a normal return of the entry goes on to
+  `finalPC` when the program gave one;
   `RemTask` of the calling task or NULL ends that task as `Exit()` does.
   `RemTask` of another live `AddTask` task is unsupported. It faults the
   program before either task resumes 68k execution
@@ -1687,10 +1690,13 @@ the two Task fields share storage with the native `ETask *`.
 `shadow_init_execbase()` sets the 68k ExecBase and root Process masks to
 `0x8000` (trap 15 taken) and clears the root's `tc_TrapAble`. Both creation
 paths for other Task and Process shadows start with the same values.
+`AddTask()` takes `tc_TrapAlloc` from the 68k ExecBase and clears
+`tc_TrapAble` before registering the task.
 The manual `AllocTrap` (-342) and `FreeTrap` (-348) thunks change only the
 calling task's 68k mask. A negative allocation request takes the highest free
-trap, so a fresh Task first returns 14. Native AROS chooses the lowest free
-trap. Allocation requests of 16 or above return -1. Freeing a number outside
+trap, so `AllocTrap(-1)` first returns 14 with the initial mask, including
+for a task started by `AddTask()`. Native AROS chooses the lowest free trap.
+Allocation requests of 16 or above return -1. Freeing a number outside
 0 to 15 has no effect, and freeing 15 clears its initial reservation.
 Trap dispatch does not consult the mask.
 

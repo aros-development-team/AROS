@@ -2228,6 +2228,11 @@ IPTR m68k_exec_AddTask(struct M68KEmuContext *ctx, ULONG task, ULONG entry, ULON
         return 0;
     }
     m68k_process_forget(ctx, &p->pr_Task);
+    ULONG trap_code_addr = task + M68K_TC_TRAPCODE, eb = ctx->m68k_sysbase;
+    if (!m68k_read32(ctx, trap_code_addr))
+        m68k_write32(ctx, trap_code_addr, m68k_read32(ctx, eb + M68K_EXECBASE_TASKTRAPCODE));
+    m68k_write16(ctx, task + M68K_TC_TRAPALLOC, m68k_read16(ctx, eb + M68K_EXECBASE_TASKTRAPALLOC));
+    m68k_write16(ctx, task + M68K_TC_TRAPABLE, 0);
     if (!shadow_register(ctx, task, &p->pr_Task, layout->shadow_type))
         return 0;
     ctx->mem[task + M68K_TASK_TYPE] = NT_TASK;

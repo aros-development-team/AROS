@@ -526,17 +526,19 @@ make -C developer/debug/test/m68kemu_host test-exec-addtask-sanitize
 The ordinary fixture is part of `make test`. It needs Python 3 and a C++17
 compiler, with ASan and UBSan for the sanitizer target. Set `PYTHON` and
 `CXX` to select tools. Pass runner options through `EXEC_ADDTASK_ARGS`.
-Point `--source-root` at an earlier checkout to run the same assertions
-against the source there. A tree with the AddTask stub builds the fixture
-and fails its launch assertions.
+Point `--source-root` at a checkout with the task trap thunks to run the
+same assertions against the source there. On a tree with the AddTask stub,
+the launch assertions fail.
 
 The runner extracts the Exec thunks, the task launcher, the shadow registry,
 the context accounting, and the task CPU loop and frame setup. The fixture
 records native calls and simulates 68k instructions. It checks the original
 task address in D0, in FindTask by name and in the child, and in ExecBase.
 It checks signalling and priority changes from the parent, the supplied
-stack and entry registers, and the canary beyond the 92-byte Task. Cases
-cover normal return with or without finalPC, self-removal, the fault on
+stack and entry registers, and the canary beyond the 92-byte Task. It checks
+the default trap handler, preservation of a supplied handler and trap data,
+reset of stale trap masks, and `AllocTrap()` and `FreeTrap()` in the runner.
+Cases cover normal return with or without finalPC, self-removal, the fault on
 `RemTask()` of another live AddTask task, parent exit, invalid inputs and
 start failures. The fixture checks that validated `tc_MemEntry` allocations
 are freed after task state and the registry entry are dropped. A
