@@ -88,12 +88,26 @@ FRESTORE of an idle frame keeps the registers.
 
 ## Integer rounding and single-significand arithmetic
 
-`make check-fpu-misc` runs 3,708 Python rational reference vectors in
+`make check-fpu-misc` runs Python rational reference vectors in
 both host builds. The vectors check `FINT`, `FINTRZ`, `FSGLMUL` and
 `FSGLDIV`, including input truncation, precision overrides, signed zero,
-special values, and extended range. The C fixture also checks the
-prefetched step, routed operands, enabled exceptions and the six FPSP
-declines. This target can run without Moira.
+special values, and extended range. They also check `FSCALE`, `FGETEXP`,
+`FGETMAN`, `FMOD` and `FREM`. The C fixture also checks the
+prefetched step, routed operands, enabled exceptions and declines.
+Its register cases check exact extraction without INEX2 and clearing
+the quotient byte on invalid operations and NaN propagation. They also
+check that `FSCALE`, `FMOD` and `FREM` leave nonzero single- and
+double-precision denormal results normalized in the register and that
+a finite `FSCALE` factor leaves an infinite destination with a zero
+significand. The fixtures expect INEX2 alongside OVFL on overflow, the
+engine's register-destination rules for enabled exceptions, and the
+engine's default result for an enabled `FREM` underflow with 1.2
+delivery. The decline cases cover undefined `FMOVECR` selectors,
+extended `FGETMAN` from Dn and packed decimal `FSCALE`. This target can
+run without Moira.
+
+`rom/m68kemu/ENGINE.md`, section 2, lists where a run on an emulated
+68040 with the FPSP active differs from these expectations.
 
 ## Enabled exceptions
 

@@ -66,6 +66,35 @@ stack, the mode `m68kemu.library` gives every CPU. It has no MMU and no
 interrupts of its own. A domain created with the FPU profile also executes
 the MC68040 FPU instructions in software (`rom/m68kemu/ENGINE.md`,
 section 2), outside translated blocks.
+
+The software service also covers `FSCALE`, `FGETEXP`, `FGETMAN`, `FMOD`
+and `FREM` with integer arithmetic. `FGETEXP` and `FGETMAN` return exact
+extended results without setting INEX2.
+`FMOD` and `FREM` put the XOR of the operand signs in the top bit of the
+FPSR quotient byte and the low seven bits of a defined quotient's
+magnitude in the rest. They clear the byte for an invalid operation or
+NaN propagation, including when 1.2 delivery holds OPERR or SNAN.
+`FSCALE`, `FMOD` and `FREM` leave nonzero single- and double-precision
+denormal results normalized in the register. A finite `FSCALE` factor
+leaves an infinite destination with a zero significand.
+
+Overflow in `FSCALE`, `FMOD` and `FREM` also sets INEX2. The emulated
+68040 reference with the FPSP active omitted INEX2 on these overflows.
+For `FSCALE` below the extended exponent range or with a denormal
+destination, the reference can omit INEX2 on underflow and truncate
+where the engine rounds. In single or double precision, the reference
+can leave a denormal destination scaled by zero unchanged, while the
+engine rounds it to the FPCR precision. With 1.2 delivery the five
+operations follow the engine's register-destination rules for enabled
+exceptions. No enabled exception reached the program's handler in the
+reference run. With UNFL enabled and a tiny `FREM` result, the engine
+writes the default result and the reference left a different,
+normalized value in the destination.
+
+Packed decimal operands and the reserved FPCR precision still decline
+for these five operations. Undefined `FMOVECR` selectors and operations
+outside the service, such as `FSIN`, still decline.
+
 A move out with 1.2 delivery and a full output record reports an enabled
 arithmetic FP exception after the store. Other enabled arithmetic exceptions
 are held until the next FP instruction other than FSAVE or FRESTORE.
