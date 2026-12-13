@@ -141,7 +141,7 @@ state, opcode-only delivery and the frame FSAVE sees after RTE.
 
 ## What is checked
 
-35 groups. A stub host owns the guest memory (1 MiB in most groups, 16 or
+36 groups. A stub host owns the 68k memory (1 MiB in most groups, 16 or
 32 MiB where a check needs it), answers the accesses
 the engine sends it as `m68kemu.library` does for its ranges (CIA and
 custom chip pages, the low-memory guard, the bitplane mirror, reads outside
@@ -156,6 +156,7 @@ memory as 0), and dispatches the few library calls the test programs make.
 | `program`, `a-line`, `budget`, `block-limits` | 68k programs with known results (a checksum, a sort); the exits at A-line opcodes; slices and their instruction counts |
 | `sentinels-and-fetch`, `faults`, `exceptions-and-unsupported` | a PC outside memory, an odd PC, and the instructions the engine reports without executing them |
 | `memory-routing`, `custom-page`, `endian`, `map-change-fetch` | which accesses go to the host and which do not, at every width and alignment, and a changed map |
+| `mmio-write-yield` | MMIO write yields, C-host IRQ patch/resume (no 68k handler), CCR, EA, FPU |
 | `invalidation`, `code-changes`, `code-reset` | changed code after `invalidate`, and more blocks than the engine's code memory keeps, with a nested call on a second CPU |
 | `growth` | the code memory, the block table and the guest bytes doubling up to their largest sizes and no further, with each allocation of the next size made to fail once; no growth for a program that only translates the same code again |
 | `word-division`, `long-division`, `zero-divisor-state`, `div-host-read` | the word and the long divisions against an oracle worked out in the checks, their overflows among them; a zero divisor; and a divisor the engine would have to read through the host |

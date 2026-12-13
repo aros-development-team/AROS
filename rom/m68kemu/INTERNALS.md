@@ -371,7 +371,14 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   `M68KEmu_EngineWrite()`, which call `read8/read16/write8/write16` of that CPU:
   the first page (writes), the CIA and custom chip pages (reads and writes) and
   the bitplanes of a mirrored screen (writes; `m68k_engine_map()` follows the
-  range).
+  range). When an instruction that stores into a range routed for both reads
+  and writes (CIA and custom chips, including ignored custom writes, CIA-page
+  backing writes, and partial transfers overlapping such a range) completes
+  without aborting, the engine slice ends at that instruction's boundary; a
+  trapping FPU move-out delivers its synchronous FPU exception first, and
+  otherwise the outer loop calls `pollChipsetIRQ()` before the next
+  instruction runs. Direct RAM writes, write-only host ranges (first page and
+  bitplanes), and transfers wholly outside memory do not request this stop.
 - **Changed code**: `m68k_engine_invalidate()` after the loaders have written, when
   a library base or a stub is written, at exec `CacheClearU`, `CacheClearE` and
   `CacheControl`, and at CINV and CPUSH. Stores into code that already ran,

@@ -87,6 +87,8 @@ struct Host
     unsigned nlog;
     ULONG stop_addr;
     int stop_armed;
+    ULONG irq_addr;
+    int irq_armed, irq_pending;
     struct M68KEngCPU *probe_cpu;          /* engine calls tried from a callback */
     LONG probe_get_reg, probe_run;
     struct M68KEngFPUState *probe_fpu;
@@ -160,6 +162,8 @@ static ULONG host_write(APTR host_domain, APTR host_cpu, ULONG addr, ULONG width
     probe_engine(h);
     if (h->stop_armed && addr == h->stop_addr)
         return 1;
+    if (h->irq_armed && addr == h->irq_addr)
+        h->irq_pending = 1;
     if (in_custom(addr) || (width == 1 && in_cia(addr)) || !in_mem(h, addr, width))
         return 0;
     if (h->low_guard && (addr < 8 || (addr >= 0x100 && addr < 0x1C0)))
@@ -1375,6 +1379,680 @@ static void t_routing(void)
     CHECK(x.reason == M68KENG_STOP_HOST && x.pc == L_ENTRY + 2 && reg(m.c, R_D(0)) == 1 && x.retired <= 1);
     m.h.stop_armed = 0;
     m_close(&m);
+}
+
+static struct M68KEngExit run_budget(struct M68KEngCPU *c, ULONG budget)
+{
+    struct M68KEngExit x;
+
+    memset(&x, 0, sizeof(x));
+    x.size_of = sizeof(x);
+    CHECK(ops->run(c, budget, &x) == M68KENG_OK);
+    return x;
+}
+
+static void mmio_yield_basic(struct M *m)
+{
+    /* Register-displacement: MOVE.W #$8080,$7C(A4); NOP; MOVE.W (A4),D4 */
+    static const UWORD disp_seq[] = { 0x397C, 0x8080, 0x007C, 0x4E71, 0x3814 };
+    /* Register-indirect: MOVE.W #$C000,(A0); NOP; MOVEQ #1,D0 */
+    static const UWORD ind_seq[] = { 0x30BC, 0xC000, 0x4E71, 0x7001 };
+    /* Absolute-long: MOVE.W #$8080,$00DFF09C; NOP; MOVEQ #2,D0 */
+    static const UWORD abs_seq[] = { 0x33FC, 0x8080, 0x00DF, 0xF09C, 0x4E71, 0x7002 };
+    /* Simulated IRQ boundary: MOVE.W #$8080,(A0); MOVE.L (A1),D0; MOVE.L D2,D3 */
+    static const UWORD irq_seq[] = { 0x30BC, 0x8080, 0x2011, 0x2602 };
+    /* Postincrement + dead-CCR overwrite: MOVE.W #$8080,(A0)+; MOVEQ #0,D1 */
+    static const UWORD post_seq[] = { 0x30FC, 0x8080, 0x7200 };
+    /* Byte write to CIA ICR: MOVE.B #$81,(A0); NOP */
+    static const UWORD cia_b[] = { 0x10BC, 0x0081, 0x4E71 };
+    /* Longword write spanning INTENA+INTREQ: MOVE.L #$80808080,(A0)+; NOP */
+    static const UWORD long_seq[] = { 0x20FC, 0x8080, 0x8080, 0x4E71 };
+    /* A7 byte postincrement: MOVE.B #$81,(A7)+; MOVEQ #0,D1 */
+    static const UWORD a7b_seq[] = { 0x1EFC, 0x0081, 0x7200 };
+    /* Same-register MOVE with two updates: MOVE.W (A0)+,(A0)+; MOVEQ #0,D1 */
+    static const UWORD same_seq[] = { 0x30D8, 0x7200 };
+    /* CLR.W (A0)+; MOVEQ #1,D0  and  CLR.W (A0)+; NOP */
+    static const UWORD clr_seq[] = { 0x4258, 0x7001 };
+    static const UWORD clr_nop[] = { 0x4258, 0x4E71 };
+    struct M68KEngExit x;
+
+    /* 1. Simulated IRQ boundary: MMIO write sets a pending flag in the C host,
+       which patches memory and D2 at the STOP_BUDGET boundary (no 68k handler
+       runs), and the very next instruction observes both updates. */
+    {
+        unsigned handled = 0;
+
+        put32(m, L_DATA, 0x11111111u);
+        set(m->c, R_A(0), 0xDFF09Cu);
+        set(m->c, R_A(1), L_DATA);
+        set(m->c, R_D(0), 0);
+        set(m->c, R_D(2), 0);
+        set(m->c, R_D(3), 0);
+        m->h.irq_addr = 0xDFF09Cu;
+        m->h.irq_armed = 1;
+        m->h.irq_pending = 0;
+        x = one(m, irq_seq, 4, 64);
+        while (x.reason == M68KENG_STOP_BUDGET)
+        {
+            if (m->h.irq_pending)
+            {
+                m->h.irq_pending = 0;
+                handled++;
+                put32(m, L_DATA, 0xDEADBEEFu);
+                set(m->c, R_D(2), 0xCAFEBABEu);
+            }
+            x = run_budget(m->c, 64);
+        }
+        m->h.irq_armed = 0;
+        CHECK(x.reason == M68KENG_STOP_ALINE && handled == 1);
+        CHECK(reg(m->c, R_D(0)) == 0xDEADBEEFu && reg(m->c, R_D(3)) == 0xCAFEBABEu);
+    }
+
+    /* 2. Register-displacement custom write exits before NOP and INTREQR read,
+       materializing deferred NZVC in the stub while preserving X. */
+    set(m->c, M68KENG_REG_SR, 0x2010u);
+    set(m->c, R_A(4), 0xDFF01Eu);
+    set(m->c, R_D(4), 0x12345678u);
+    x = one(m, disp_seq, 5, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 6 && x.retired == 1);
+    CHECK(m->h.nlog == 1 && logged(&m->h, 0, 1, 0xDFF09Au, 2) && m->h.log[0].value == 0x8080);
+    CHECK((reg(m->c, M68KENG_REG_SR) & 0x1Fu) == 0x18u && reg(m->c, R_D(4)) == 0x12345678u);
+    x = run_budget(m->c, 64);
+    CHECK(x.reason == M68KENG_STOP_ALINE && x.retired == 2 && m->h.nlog == 2 &&
+          logged(&m->h, 1, 0, 0xDFF01Eu, 2));
+
+    /* 3. Register-indirect and absolute-long custom writes yield before NOP */
+    set(m->c, R_A(0), 0xDFF09Au);
+    set(m->c, R_D(0), 0);
+    x = one(m, ind_seq, 4, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 && x.retired == 1);
+    CHECK(m->h.nlog == 1 && logged(&m->h, 0, 1, 0xDFF09Au, 2) && reg(m->c, R_D(0)) == 0);
+    x = run_budget(m->c, 64);
+    CHECK(x.reason == M68KENG_STOP_ALINE && x.retired == 2 && reg(m->c, R_D(0)) == 1);
+
+    set(m->c, R_D(0), 0);
+    x = one(m, abs_seq, 6, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 8 && x.retired == 1);
+    CHECK(m->h.nlog == 1 && logged(&m->h, 0, 1, 0xDFF09Cu, 2) && reg(m->c, R_D(0)) == 0);
+
+    /* 4. Postincrement, CIA byte, longword, A7 byte step, and same-reg MOVE */
+    set(m->c, M68KENG_REG_SR, 0x2010u);
+    set(m->c, R_A(0), 0xDFF09Au);
+    set(m->c, R_D(1), 9);
+    x = one(m, post_seq, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 && x.retired == 1);
+    CHECK(reg(m->c, R_A(0)) == 0xDFF09Cu && (reg(m->c, M68KENG_REG_SR) & 0x1Fu) == 0x18u);
+    CHECK(reg(m->c, R_D(1)) == 9);
+
+    set(m->c, R_A(0), 0xBFED01u);
+    x = one(m, cia_b, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 && x.retired == 1);
+    CHECK(m->h.nlog == 1 && logged(&m->h, 0, 1, 0xBFED01u, 1) && m->h.log[0].value == 0x81);
+
+    set(m->c, M68KENG_REG_SR, 0x2000u);
+    set(m->c, R_A(0), 0xDFF09Au);
+    x = one(m, long_seq, 4, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 6 && x.retired == 1);
+    CHECK(m->h.nlog == 2 && logged(&m->h, 0, 1, 0xDFF09Au, 2) &&
+          logged(&m->h, 1, 1, 0xDFF09Cu, 2));
+    CHECK(reg(m->c, R_A(0)) == 0xDFF09Eu && (reg(m->c, M68KENG_REG_SR) & 0x0Fu) == 0x08u);
+
+    set(m->c, M68KENG_REG_SR, 0x2010u);
+    set(m->c, R_A(7), 0xBFED01u);
+    x = one(m, a7b_seq, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 && x.retired == 1);
+    CHECK(reg(m->c, R_A(7)) == 0xBFED03u && (reg(m->c, M68KENG_REG_SR) & 0x1Fu) == 0x18u);
+    set(m->c, R_A(7), L_STACK);
+
+    put16(m, 0xDFEFFEu, 0x8001u);
+    set(m->c, M68KENG_REG_SR, 0x2010u);
+    set(m->c, R_A(0), 0xDFEFFEu);
+    x = one(m, same_seq, 2, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 2 && x.retired == 1);
+    CHECK(m->h.nlog == 1 && logged(&m->h, 0, 1, 0xDFF000u, 2) && m->h.log[0].value == 0x8001u);
+    CHECK(reg(m->c, R_A(0)) == 0xDFF002u && (reg(m->c, M68KENG_REG_SR) & 0x1Fu) == 0x18u);
+
+    /* 5. CLR.W materializes Z on yield (keeping X), preserves CCR on abort */
+    set(m->c, M68KENG_REG_SR, 0x2018u);
+    set(m->c, R_A(0), 0xDFF09Cu);
+    set(m->c, R_D(0), 5);
+    x = one(m, clr_seq, 2, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 2 && x.retired == 1);
+    CHECK(reg(m->c, R_A(0)) == 0xDFF09Eu && (reg(m->c, M68KENG_REG_SR) & 0x1Fu) == 0x14u);
+    CHECK(reg(m->c, R_D(0)) == 5);
+
+    m->h.stop_addr = 0xDFF040u;
+    m->h.stop_armed = 1;
+    set(m->c, M68KENG_REG_SR, 0x2008u);
+    set(m->c, R_A(0), 0xDFF040u);
+    x = one(m, clr_nop, 2, 64);
+    m->h.stop_armed = 0;
+    CHECK(x.reason == M68KENG_STOP_HOST && x.pc == L_ENTRY && x.retired == 0);
+    CHECK(m->h.nlog == 1 && logged(&m->h, 0, 1, 0xDFF040u, 2));
+    CHECK(reg(m->c, R_A(0)) == 0xDFF040u && (reg(m->c, M68KENG_REG_SR) & 0x1Fu) == 0x08u);
+}
+
+static void mmio_yield_rmw_and_ea(struct M *m)
+{
+    /* K_QUICK / K_BIT: ADDQ.W #1,(A0); NOP  and  BSET #7,(A0); NOP */
+    static const UWORD addq_seq[] = { 0x5250, 0x4E71 };
+    static const UWORD bset_seq[] = { 0x08D0, 0x0007, 0x4E71 };
+    /* K_ALUM / K_ALUI: ADD.W / OR.W D0,(A0)+ and ADDI.W / ORI.W #imm,(A0) */
+    static const UWORD alum_add[] = { 0xD158, 0x7200 };
+    static const UWORD alum_or[] = { 0x8158, 0x7200 };
+    static const UWORD alui_add[] = { 0x0650, 0x0001, 0x7200 };
+    static const UWORD alui_or[] = { 0x0050, 0x8000, 0x7200 };
+    /* K_ADDX: ADDX.W -(A0),-(A1); NOP  SUBX.W -(A0),-(A1); NOP  NEGX.W (A0); NOP */
+    static const UWORD addx_seq[] = { 0xD348, 0x4E71 };
+    static const UWORD subx_seq[] = { 0x9348, 0x4E71 };
+    static const UWORD negx_seq[] = { 0x4050, 0x4E71 };
+    /* K_NEG / K_NOT / K_SHIFT / K_SCC / K_MOVEFROMSR / K_MOVEFROMCCR / K_TAS */
+    static const UWORD neg_seq[] = { 0x4458, 0x7200 };
+    static const UWORD not_seq[] = { 0x4658, 0x7200 };
+    static const UWORD asl_seq[] = { 0xE1D8, 0x7200 };
+    static const UWORD scc_seq[] = { 0x50D8, 0x7200 };
+    static const UWORD mfsr_seq[] = { 0x40D8, 0x4E71 };
+    static const UWORD mfccr_seq[] = { 0x42D8, 0x4E71 };
+    static const UWORD tas_seq[] = { 0x4AD8, 0x7200 };
+    /* K_PEA after flag producer: ADD.L D0,D1; PEA (A0); MOVEQ #0,D2 */
+    static const UWORD pea_seq[] = { 0xD280, 0x4850, 0x7400 };
+    /* K_CAS: CAS.W D0,D1,(A0)+; NOP */
+    static const UWORD cas_seq[] = { 0x0CD8, 0x0040, 0x4E71 };
+    struct M68KEngExit x;
+
+    /* Distinct RMW and unary emitter paths: K_QUICK, K_BIT, K_ALUM, K_ALUI,
+       K_ADDX (ADDX/SUBX/NEGX), K_NEG, K_NOT, K_SHIFT, K_SCC, SR/CCR, K_TAS. */
+    set(m->c, R_A(0), 0xDFF09Au);
+    x = one(m, addq_seq, 2, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 2 &&
+          x.retired == 1 && m->h.nlog == 2);
+    x = one(m, bset_seq, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 &&
+          x.retired == 1 && m->h.nlog == 2);
+
+    set(m->c, M68KENG_REG_SR, 0x2000u);
+    set(m->c, R_D(0), 0x8001u);
+    set(m->c, R_A(0), 0xDFF09Au);
+    x = one(m, alum_add, 2, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 2 && x.retired == 1);
+    CHECK(reg(m->c, R_A(0)) == 0xDFF09Cu && (reg(m->c, M68KENG_REG_SR) & 0x1Fu) == 0x08u);
+
+    set(m->c, M68KENG_REG_SR, 0x2010u);
+    set(m->c, R_D(0), 0x8002u);
+    set(m->c, R_A(0), 0xDFF09Au);
+    x = one(m, alum_or, 2, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 2 && x.retired == 1);
+    CHECK(reg(m->c, R_A(0)) == 0xDFF09Cu && (reg(m->c, M68KENG_REG_SR) & 0x1Fu) == 0x18u);
+
+    set(m->c, M68KENG_REG_SR, 0x2000u);
+    set(m->c, R_A(0), 0xDFF09Au);
+    x = one(m, alui_add, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 && x.retired == 1);
+    CHECK(m->h.nlog == 2 && m->h.log[1].value == 1);
+
+    set(m->c, M68KENG_REG_SR, 0x2010u);
+    set(m->c, R_A(0), 0xDFF09Au);
+    x = one(m, alui_or, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 && x.retired == 1);
+    CHECK((reg(m->c, M68KENG_REG_SR) & 0x1Fu) == 0x18u && m->h.log[1].value == 0x8000u);
+
+    put16(m, L_DATA, 0x0002u);
+    set(m->c, M68KENG_REG_SR, 0x2014u);
+    set(m->c, R_A(0), L_DATA + 2);
+    set(m->c, R_A(1), 0xDFF09Cu);
+    x = one(m, addx_seq, 2, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 2 && x.retired == 1);
+    CHECK(reg(m->c, R_A(0)) == L_DATA && reg(m->c, R_A(1)) == 0xDFF09Au);
+    CHECK(m->h.nlog == 2 && m->h.log[1].value == 3 && (reg(m->c, M68KENG_REG_SR) & 0x1Fu) == 0);
+
+    set(m->c, M68KENG_REG_SR, 0x2014u);
+    set(m->c, R_A(0), L_DATA + 2);
+    set(m->c, R_A(1), 0xDFF09Cu);
+    x = one(m, subx_seq, 2, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 2 && x.retired == 1);
+    CHECK(reg(m->c, R_A(1)) == 0xDFF09Au && m->h.log[1].value == 0xFFFDu);
+
+    set(m->c, M68KENG_REG_SR, 0x2014u);
+    set(m->c, R_A(0), 0xDFF09Au);
+    x = one(m, negx_seq, 2, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 2 && x.retired == 1);
+    CHECK(m->h.nlog == 2 && m->h.log[1].value == 0xFFFFu);
+
+    set(m->c, M68KENG_REG_SR, 0x2000u);
+    set(m->c, R_A(0), 0xDFF09Au);
+    x = one(m, neg_seq, 2, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 2 && x.retired == 1);
+    CHECK(reg(m->c, R_A(0)) == 0xDFF09Cu && (reg(m->c, M68KENG_REG_SR) & 0x1Fu) == 0x04u);
+
+    set(m->c, M68KENG_REG_SR, 0x2010u);
+    set(m->c, R_A(0), 0xDFF09Au);
+    x = one(m, not_seq, 2, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 2 && x.retired == 1);
+    CHECK(reg(m->c, R_A(0)) == 0xDFF09Cu && m->h.log[1].value == 0xFFFFu);
+    CHECK((reg(m->c, M68KENG_REG_SR) & 0x1Fu) == 0x18u);
+
+    set(m->c, M68KENG_REG_SR, 0x2000u);
+    set(m->c, R_A(0), 0xDFF09Au);
+    x = one(m, asl_seq, 2, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 2 && x.retired == 1);
+    CHECK(reg(m->c, R_A(0)) == 0xDFF09Cu && m->h.nlog == 2);
+
+    set(m->c, M68KENG_REG_SR, 0x2015u);
+    set(m->c, R_A(0), 0xBFED01u);
+    x = one(m, scc_seq, 2, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 2 && x.retired == 1);
+    CHECK(reg(m->c, R_A(0)) == 0xBFED02u && m->h.log[0].value == 0xFFu);
+    CHECK((reg(m->c, M68KENG_REG_SR) & 0x1Fu) == 0x15u);
+
+    set(m->c, M68KENG_REG_SR, 0x200Au);
+    set(m->c, R_A(0), 0xDFF09Au);
+    x = one(m, mfsr_seq, 2, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 2 && x.retired == 1);
+    CHECK(reg(m->c, R_A(0)) == 0xDFF09Cu && m->h.log[0].value == 0x200Au);
+
+    set(m->c, M68KENG_REG_SR, 0x200Au);
+    set(m->c, R_A(0), 0xDFF09Au);
+    x = one(m, mfccr_seq, 2, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 2 && x.retired == 1);
+    CHECK(reg(m->c, R_A(0)) == 0xDFF09Cu && m->h.log[0].value == 0x000Au);
+
+    set(m->c, M68KENG_REG_SR, 0x2010u);
+    set(m->c, R_A(0), 0xBFED01u);
+    x = one(m, tas_seq, 2, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 2 && x.retired == 1);
+    CHECK(reg(m->c, R_A(0)) == 0xBFED02u && m->h.nlog == 2 && m->h.log[1].value == 0x80u);
+    CHECK((reg(m->c, M68KENG_REG_SR) & 0x1Fu) == 0x14u);
+
+    /* K_PEA preserves earlier ADD.L flags across an MMIO stack push */
+    set(m->c, M68KENG_REG_SR, 0x2000u);
+    set(m->c, R_D(0), 0x80000000u);
+    set(m->c, R_D(1), 0x80000000u);
+    set(m->c, R_A(0), 0x12345678u);
+    set(m->c, R_A(7), 0xDFF0A0u);
+    x = one(m, pea_seq, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 && x.retired == 2);
+    CHECK(reg(m->c, R_A(7)) == 0xDFF09Cu && (reg(m->c, M68KENG_REG_SR) & 0x1Fu) == 0x17u);
+    CHECK(m->h.nlog == 2 && m->h.log[0].value == 0x1234u && m->h.log[1].value == 0x5678u);
+    set(m->c, R_A(7), L_STACK);
+
+    /* K_CAS: equal comparison writes MMIO and yields; mismatch writes Dc,
+       does not write MMIO, and continues the slice. */
+    set(m->c, R_D(0), 0);
+    set(m->c, R_D(1), 0x1234u);
+    set(m->c, R_A(0), 0xDFF09Au);
+    x = one(m, cas_seq, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 && x.retired == 1);
+    CHECK(reg(m->c, R_A(0)) == 0xDFF09Cu && m->h.nlog == 2 && m->h.log[1].value == 0x1234u);
+    CHECK((reg(m->c, M68KENG_REG_SR) & 0x0Fu) == 0x04u);
+
+    set(m->c, R_D(0), 0x5555u);
+    set(m->c, R_D(1), 0x1234u);
+    set(m->c, R_A(0), 0xDFF09Au);
+    x = one(m, cas_seq, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_ALINE && x.retired == 2 && m->h.nlog == 1);
+    CHECK(reg(m->c, R_D(0)) == 0 && reg(m->c, R_A(0)) == 0xDFF09Cu);
+}
+
+static void mmio_yield_multi_and_link(struct M *m)
+{
+    /* K_BF: 4-byte BFSET (A0){#0:#16} and 5-byte BFSET (A0){#4:#32} */
+    static const UWORD bf4_seq[] = { 0xEED0, 0x0010, 0x7200 };
+    static const UWORD bf5_seq[] = { 0xEED0, 0x0100, 0x7200 };
+    /* Multi-write: MOVEM.L D0-D1,(A0), MOVEM.L D0-D1,-(A0), MOVEP.W D0,0(A0) */
+    static const UWORD movem_seq[] = { 0x48D0, 0x0003, 0x4E71 };
+    static const UWORD movem_pre[] = { 0x48E0, 0xC000, 0x4E71 };
+    static const UWORD movep_seq[] = { 0x0188, 0x0000, 0x4E71 };
+    /* Split longword MMIO-early + RAM-last: MOVE.L D0,(A0)+; MOVEQ #0,D1 */
+    static const UWORD split_l[] = { 0x20C0, 0x7200 };
+    /* K_LINK: LINK.W A5,#-8, LINK.W A7,#-8, LINK.L A5,#-$10000 */
+    static const UWORD link_seq[] = { 0x4E55, 0xFFF8, 0x4E71 };
+    static const UWORD link_a7[] = { 0x4E57, 0xFFF8, 0x4E71 };
+    static const UWORD link_l[] = { 0x480D, 0xFFFF, 0x0000, 0x4E71 };
+    struct M68KEngExit x;
+
+    /* K_BF: 4-byte MMIO, 5-byte MMIO-early + RAM-last (5th byte clears or
+       keeps Z), and 5-byte RAM-early + MMIO-5th-byte. */
+    set(m->c, R_A(0), 0xDFF09Au);
+    x = one(m, bf4_seq, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 && x.retired == 1);
+    CHECK(m->h.nlog == 4 && logged(&m->h, 2, 1, 0xDFF09Au, 2));
+
+    m->h.mem[0xE00000u] = 0x80u;
+    set(m->c, M68KENG_REG_SR, 0x2000u);
+    set(m->c, R_A(0), 0xDFFFFCu);
+    x = one(m, bf5_seq, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 && x.retired == 1);
+    CHECK(m->h.mem[0xE00000u] == 0xF0u && (reg(m->c, M68KENG_REG_SR) & 0x04u) == 0);
+
+    m->h.mem[0xE00000u] = 0x00u;
+    set(m->c, M68KENG_REG_SR, 0x2000u);
+    set(m->c, R_A(0), 0xDFFFFCu);
+    x = one(m, bf5_seq, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 && x.retired == 1);
+    CHECK(m->h.mem[0xE00000u] == 0xF0u && (reg(m->c, M68KENG_REG_SR) & 0x04u) == 0x04u);
+
+    put32(m, 0xDFEFFCu, 0);
+    set(m->c, R_A(0), 0xDFEFFCu);
+    x = one(m, bf5_seq, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 && x.retired == 1);
+    CHECK(m->h.nlog == 2 && logged(&m->h, 1, 1, 0xDFF000u, 1));
+
+    /* Check retirement at the store boundary for MOVEM, MOVEP, split
+       longword stores and LINK. The cases check host accesses, RAM results
+       and register or CCR updates where applicable. */
+    set(m->c, R_D(0), 0x11223344u);
+    set(m->c, R_D(1), 0x55667788u);
+    set(m->c, R_A(0), 0xDFF09Au);
+    x = one(m, movem_seq, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 &&
+          x.retired == 1 && m->h.nlog == 4);
+
+    put32(m, 0xE00000u, 0);
+    set(m->c, R_A(0), 0xDFFFFCu);
+    x = one(m, movem_seq, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 && x.retired == 1);
+    CHECK(m->h.nlog == 2 && get32(m, 0xE00000u) == 0x55667788u);
+
+    put32(m, 0xDFEFFCu, 0);
+    set(m->c, R_A(0), 0xDFF004u);
+    x = one(m, movem_pre, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 && x.retired == 1);
+    CHECK(reg(m->c, R_A(0)) == 0xDFEFFCu && get32(m, 0xDFEFFCu) == 0x11223344u);
+    CHECK(m->h.nlog == 2 && logged(&m->h, 0, 1, 0xDFF000u, 2));
+
+    set(m->c, R_A(0), 0xBFE001u);
+    x = one(m, movep_seq, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 &&
+          x.retired == 1 && m->h.nlog == 2);
+
+    m->h.mem[0xBFF001u] = 0;
+    set(m->c, R_D(0), 0x0000A55Au);
+    set(m->c, R_A(0), 0xBFEFFFu);
+    x = one(m, movep_seq, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 && x.retired == 1);
+    CHECK(m->h.nlog == 1 && logged(&m->h, 0, 1, 0xBFEFFFu, 1) && m->h.mem[0xBFF001u] == 0x5Au);
+
+    put16(m, 0xE00000u, 0);
+    set(m->c, M68KENG_REG_SR, 0x2010u);
+    set(m->c, R_D(0), 0x800155AAu);
+    set(m->c, R_A(0), 0xDFFFFEu);
+    x = one(m, split_l, 2, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 2 && x.retired == 1);
+    CHECK(reg(m->c, R_A(0)) == 0xE00002u && get16(m, 0xE00000u) == 0x55AAu);
+    CHECK((reg(m->c, M68KENG_REG_SR) & 0x1Fu) == 0x18u);
+
+    set(m->c, R_A(5), 0xCAFEBABEu);
+    set(m->c, R_A(7), 0xDFF0A0u);
+    x = one(m, link_seq, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 &&
+          x.retired == 1 && m->h.nlog == 2);
+    CHECK(reg(m->c, R_A(5)) == 0xDFF09Cu && reg(m->c, R_A(7)) == 0xDFF094u);
+
+    set(m->c, R_A(7), 0xDFF0A0u);
+    x = one(m, link_a7, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 && x.retired == 1);
+    CHECK(reg(m->c, R_A(7)) == 0xDFF094u && m->h.nlog == 2);
+
+    set(m->c, R_A(5), 0xCAFEBABEu);
+    set(m->c, R_A(7), 0xDFF0A0u);
+    x = one(m, link_l, 4, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 6 && x.retired == 1);
+    CHECK(reg(m->c, R_A(5)) == 0xDFF09Cu && reg(m->c, R_A(7)) == 0xDEF09Cu);
+    set(m->c, R_A(7), L_STACK);
+}
+
+static void mmio_yield_boundaries(struct M *m)
+{
+    /* Register-indirect: MOVE.W #$C000,(A0); NOP; MOVEQ #1,D0 */
+    static const UWORD ind_seq[] = { 0x30BC, 0xC000, 0x4E71, 0x7001 };
+    /* Boundary cases: store + A-line, store + ILLEGAL, budget 2, BSR, JSR */
+    static const UWORD lone_al[] = { 0x30BC, 0x8080 };
+    static const UWORD ill_seq[] = { 0x30BC, 0x8080, 0x4AFC };
+    static const UWORD bud2_seq[] = { 0x4E71, 0x30BC, 0x8080, 0x4E71 };
+    static const UWORD bsr_seq[] = { 0x6102, 0x4E71, 0x7003 };
+    static const UWORD jsr_seq[] = { 0x4E91, 0x7004 };
+    /* Negative controls: MMIO read; STOP_HOST on second word */
+    static const UWORD mmio_rd[] = { 0x3210, 0x4E71, 0x7005 };
+    static const UWORD abort2_seq[] = { 0x2082, 0x4E71 };
+    struct M68KEngExit x;
+
+    /* Block-end and exit-reason boundaries: lone store at 64-insn block end,
+       store before A-line (budget 64 vs 1), store before ILLEGAL, exact
+       budget limit, BSR/JSR MMIO push, and code change + invalidate(). */
+    {
+        UWORD blk64[67];
+        unsigned i;
+
+        for (i = 0; i < 63; i++)
+            blk64[i] = 0x4E71u;
+        blk64[63] = 0x30BCu;
+        blk64[64] = 0x8080u;
+        blk64[65] = 0x7007u;
+        blk64[66] = 0xA000u;
+        set(m->c, R_A(0), 0xDFF09Au);
+        set(m->c, R_D(0), 0);
+        x = one(m, blk64, 66, 128);
+        CHECK(x.reason == M68KENG_STOP_BUDGET && x.retired == 64 && reg(m->c, R_D(0)) == 0);
+    }
+
+    set(m->c, R_A(0), 0xDFF09Au);
+    x = one(m, lone_al, 2, 64);
+    CHECK(x.reason == M68KENG_STOP_ALINE && x.pc == L_ENTRY + 4 && x.retired == 1);
+    x = one(m, lone_al, 2, 1);
+    CHECK(x.reason == M68KENG_STOP_ALINE && x.pc == L_ENTRY + 4 && x.retired == 1);
+
+    set(m->c, R_A(0), 0xDFF09Au);
+    x = one(m, ill_seq, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 4 &&
+          x.pc == L_ENTRY + 4 && x.retired == 1);
+
+    set(m->c, R_A(0), 0xDFF09Au);
+    x = one(m, bud2_seq, 4, 2);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 6 && x.retired == 2);
+
+    set(m->c, R_A(7), 0xDFF0A0u);
+    set(m->c, R_D(0), 0);
+    x = one(m, bsr_seq, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 &&
+          x.retired == 1 && reg(m->c, R_A(7)) == 0xDFF09Cu && reg(m->c, R_D(0)) == 0);
+
+    set(m->c, R_A(7), 0xDFF0A0u);
+    set(m->c, R_A(1), L_ENTRY + 2);
+    set(m->c, R_D(0), 0);
+    x = one(m, jsr_seq, 2, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 2 &&
+          x.retired == 1 && reg(m->c, R_A(7)) == 0xDFF09Cu && reg(m->c, R_D(0)) == 0);
+    set(m->c, R_A(7), L_STACK);
+
+    {
+        const ULONG tgt = L_ENTRY + 0x40u;
+        const UWORD call_seq[] = { 0x30BC, 0x8080, 0x4EB9, 0x0000, (UWORD)tgt };
+
+        put16(m, tgt, 0x7001u);
+        put16(m, tgt + 2, 0xA000u);
+        CHECK(ops->invalidate(m->d, 0, m->h.size) == M68KENG_OK);
+        set(m->c, R_D(0), 0);
+        set(m->c, M68KENG_REG_PC, tgt);
+        x = run_budget(m->c, 64);
+        CHECK(x.reason == M68KENG_STOP_ALINE && reg(m->c, R_D(0)) == 1);
+
+        set(m->c, R_A(0), 0xDFF09Au);
+        set(m->c, R_D(0), 0);
+        x = one(m, call_seq, 5, 64);
+        CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 && x.retired == 1);
+        put16(m, tgt, 0x7002u);
+        CHECK(ops->invalidate(m->d, 0, m->h.size) == M68KENG_OK);
+        x = run_budget(m->c, 64);
+        CHECK(x.reason == M68KENG_STOP_ALINE && reg(m->c, R_D(0)) == 2);
+    }
+
+    /* The MMIO case stops at the store boundary. Direct RAM and write-only
+       cases reach A-line with the expected D0 and host access counts. */
+    m->h.map.ranges[4] = m->h.map.ranges[3];
+    m->h.map.ranges[3] = m->h.map.ranges[2];
+    m->h.map.ranges[2].lo = 0x200000u;
+    m->h.map.ranges[2].hi = 0x201000u;
+    m->h.map.ranges[2].flags = M68KENG_RANGE_WRITE_HOST;
+    m->h.map.num_ranges = 5;
+    m->h.map.generation++;
+    set(m->c, R_A(0), L_DATA);
+    set(m->c, R_D(0), 0);
+    x = one(m, ind_seq, 4, 64);
+    CHECK(x.reason == M68KENG_STOP_ALINE && x.retired == 3 &&
+          reg(m->c, R_D(0)) == 1 && m->h.nlog == 0);
+
+    m->h.nlog = 0;
+    set(m->c, R_A(0), 0xDFF09Au);
+    set(m->c, R_D(0), 0);
+    set(m->c, M68KENG_REG_PC, L_ENTRY);
+    x = run_budget(m->c, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 &&
+          x.retired == 1 && reg(m->c, R_D(0)) == 0);
+
+    m->h.nlog = 0;
+    set(m->c, R_A(0), 0x200000u);
+    set(m->c, R_D(0), 0);
+    set(m->c, M68KENG_REG_PC, L_ENTRY);
+    x = run_budget(m->c, 64);
+    CHECK(x.reason == M68KENG_STOP_ALINE && x.retired == 3 &&
+          reg(m->c, R_D(0)) == 1 && m->h.nlog == 1);
+
+    /* Negative controls: MMIO read does not yield; second-word STOP_HOST
+       beats yield from the first word (proving the first word reached host). */
+    set(m->c, R_A(0), 0xDFF01Eu);
+    set(m->c, R_D(0), 0);
+    x = one(m, mmio_rd, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_ALINE && x.retired == 3 &&
+          reg(m->c, R_D(0)) == 5 && m->h.nlog == 1);
+
+    m->h.stop_addr = 0xDFF042u;
+    m->h.stop_armed = 1;
+    set(m->c, R_A(0), 0xDFF040u);
+    set(m->c, R_D(2), 0x11223344u);
+    x = one(m, abort2_seq, 2, 64);
+    m->h.stop_armed = 0;
+    CHECK(x.reason == M68KENG_STOP_HOST && x.pc == L_ENTRY && x.retired == 0);
+    CHECK(m->h.nlog == 2 && logged(&m->h, 0, 1, 0xDFF040u, 2) &&
+          logged(&m->h, 1, 1, 0xDFF042u, 2));
+}
+
+static void mmio_yield_fpu(struct M *m)
+{
+    /* Register-indirect: MOVE.W #$C000,(A0); NOP; MOVEQ #1,D0 */
+    static const UWORD ind_seq[] = { 0x30BC, 0xC000, 0x4E71, 0x7001 };
+    /* FPU stores: FMOVE.W, FMOVEM.X FP0,(A0), FSAVE (A0), FST (A0), FMOVE+Aline */
+    static const UWORD fmove_seq[] = { 0xF210, 0x7000, 0x4E71, 0x7009 };
+    static const UWORD fmove_al[] = { 0xF210, 0x7000 };
+    static const UWORD fmovem_seq[] = { 0xF210, 0xF080, 0x4E71 };
+    static const UWORD fsave_seq[] = { 0xF310, 0x4E71 };
+    static const UWORD fscc_seq[] = { 0xF250, 0x000F, 0x4E71 };
+    struct M68KEngExit x;
+
+    /* Check FPU store exits, including budget precedence before A-line.
+       A prefetched fpu_step advances PC and logs a host write. A subsequent
+       RAM run reaches A-line without a host access. */
+    m68kjit_test_enable_fpu(m->d);
+    {
+        struct M68KEngFPUState fs = fpu_reset;
+
+        fs.fp_sign_exp[0] = 0x4001u;
+        fs.fp_significand[0] = UINT64_C(0xA000000000000000);  /* 5.0 */
+        CHECK(ops->fpu_set_state(m->c, &fs) == M68KENG_OK);
+    }
+    set(m->c, R_A(0), 0xDFF09Au);
+    set(m->c, R_D(0), 0);
+    x = one(m, fmove_seq, 4, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 && x.retired == 1);
+    CHECK(m->h.nlog == 1 && logged(&m->h, 0, 1, 0xDFF09Au, 2) && m->h.log[0].value == 5);
+    CHECK(reg(m->c, R_D(0)) == 0);
+
+    set(m->c, R_A(0), 0xDFF09Au);
+    x = one(m, fmove_al, 2, 64);
+    CHECK(x.reason == M68KENG_STOP_ALINE && x.pc == L_ENTRY + 4 && x.retired == 1);
+    x = one(m, fmove_al, 2, 1);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 && x.retired == 1);
+
+    set(m->c, R_A(0), 0xDFF09Au);
+    x = one(m, fmovem_seq, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 &&
+          x.retired == 1 && m->h.nlog == 6);
+
+    set(m->c, R_A(0), 0xDFF09Au);
+    x = one(m, fsave_seq, 2, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 2 &&
+          x.retired == 1 && m->h.nlog == 2);
+
+    set(m->c, R_A(0), 0xBFED01u);
+    x = one(m, fscc_seq, 3, 64);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.pc == L_ENTRY + 4 && x.retired == 1);
+    CHECK(m->h.nlog == 1 && logged(&m->h, 0, 1, 0xBFED01u, 1) && m->h.log[0].value == 0xFFu);
+
+    {
+        struct M68KEngFPUStep step;
+
+        memset(&step, 0, sizeof(step));
+        step.size_of = sizeof(step);
+        step.pc = L_ENTRY;
+        step.a[0] = 0xDFF09Au;
+        step.sr = 0x2000u;
+        step.opcode = 0xF210u;
+        step.extension = 0x7000u;
+        m->h.nlog = 0;
+        CHECK(ops->fpu_step(m->c, &step) == M68KENG_OK);
+        CHECK(step.next_pc == L_ENTRY + 4 && m->h.nlog == 1 &&
+              logged(&m->h, 0, 1, 0xDFF09Au, 2));
+        set(m->c, R_A(0), L_DATA);
+        set(m->c, R_D(0), 0);
+        x = one(m, ind_seq, 4, 64);
+        CHECK(x.reason == M68KENG_STOP_ALINE && x.retired == 3 &&
+              reg(m->c, R_D(0)) == 1 && m->h.nlog == 0);
+    }
+}
+
+static void mmio_yield_fpu_exc(void)
+{
+    static const UWORD fmove_seq[] = { 0xF210, 0x7000, 0x4E71, 0x7009 };
+    struct M mf;
+    struct M68KEngFPUState fs = fpu_reset;
+    struct M68KEngExit x;
+
+    /* Enabled FPU arithmetic exception on an MMIO move-out takes precedence
+       over yield and reports the synchronous format-3 exception. */
+    memset(&mf, 0, sizeof(mf));
+    host_init(&mf.h, 32 * MIB, 0);
+    canonical_ranges(&mf.h);
+    mf.h.services.fpu_profile = M68KENG_FPU_PROFILE_68040;
+    mf.h.services.abi_minor = M68KENG_ABI_MINOR;
+    mf.pc = L_ENTRY;
+    CHECK(ops->domain_create(&mf.h.services, &mf.h, &mf.h.map,
+                             M68KENG_CAP_BASE | M68KENG_CAP_FPU |
+                             M68KENG_CAP_FPU_EXC, &mf.d) == M68KENG_OK);
+    CHECK(ops->cpu_create(mf.d, &mf, &mf.c) == M68KENG_OK);
+    fs.fpcr = 0x2000u;                                    /* OPERR enabled */
+    fs.fp_sign_exp[0] = 0x4013u;
+    fs.fp_significand[0] = UINT64_C(0x8000000000000000);  /* 2^20 -> OPERR */
+    CHECK(ops->fpu_set_state(mf.c, &fs) == M68KENG_OK);
+    set(mf.c, R_A(0), 0xDFF09Au);
+    x = one(&mf, fmove_seq, 4, 64);
+    CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 52 &&
+          x.format == 3 && x.ea == 0xDFF09Au && x.retired == 1);
+    CHECK(mf.h.nlog == 1 && logged(&mf.h, 0, 1, 0xDFF09Au, 2));
+    m_close(&mf);
+}
+
+static void t_mmio_write_yield(void)
+{
+    struct M m;
+
+    CHECK(m_open(&m, 32 * MIB, 0, 1));
+    set(m.c, R_A(7), L_STACK);
+    mmio_yield_basic(&m);
+    mmio_yield_rmw_and_ea(&m);
+    mmio_yield_multi_and_link(&m);
+    mmio_yield_boundaries(&m);
+    mmio_yield_fpu(&m);
+    m_close(&m);
+    mmio_yield_fpu_exc();
 }
 
 /* The legacy endian program: explicit expectations; its accesses outside
@@ -2925,6 +3603,7 @@ int main(int argc, char **argv)
     group("sentinels-and-fetch", t_fetch);           /* 7 */
     group("map-change-fetch", t_map_change);         /* 7, revision 2 */
     group("memory-routing", t_routing);              /* 8 */
+    group("mmio-write-yield", t_mmio_write_yield);
     group("endian", t_endian);                       /* 8, legacy */
     group("custom-page", t_custom_page);             /* 8, legacy */
     group("budget", t_budget);                       /* 9 */

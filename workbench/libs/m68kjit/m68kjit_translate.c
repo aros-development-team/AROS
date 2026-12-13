@@ -753,13 +753,26 @@ static void decode_backend(const struct M68KEngDomain *dom, uint32_t pc,
 
 
 /* Which flags each instruction must compute: those a later instruction of
-   the block reads before another sets them. Everything is live at the end. */
+   the block reads before another sets them. Everything is live at the end
+   and at every instruction that can end the run after an MMIO write; stores
+   covered by insn_stub_flags() materialize dead NZVC in their slow stub on
+   yield, so only preserved flags (X) stay live before them. */
 static void flag_liveness(struct HJInsn *in, unsigned n)
 {
     uint8_t live = HJF_ALL;
 
     while (n--)
     {
+        if (insn_writes_mem(&in[n]))
+        {
+            if (insn_stub_flags(&in[n]) != HJ_YF_NONE)
+            {
+                in[n].need = in[n].def & live;
+                live = (uint8_t)(((live | HJF_ALL) & ~in[n].def) | in[n].use);
+                continue;
+            }
+            live = HJF_ALL;
+        }
         in[n].need = in[n].def & live;
         live = (uint8_t)((live & ~in[n].def) | in[n].use);
     }
@@ -969,6 +982,30 @@ static uint32_t mj_read(struct HJCpu *c, uint32_t addr, uint32_t width, uint32_t
     return width == 1 ? (value & 0xFFu) : (value & 0xFFFFu);
 }
 
+/* A range that sends both reads and writes to the host is device MMIO
+   (custom chips, CIA). A write there can raise or unmask an interrupt, so
+   the run ends at the instruction's boundary for the host to poll it. */
+static int mj_mmio_write(const struct M68KEngDomain *dom, uint32_t addr, uint32_t width)
+{
+    const ULONG mmio = M68KENG_RANGE_READ_HOST | M68KENG_RANGE_WRITE_HOST;
+    ULONG i;
+
+    for (i = 0; i < dom->num_ranges; i++)
+        if ((dom->ranges[i].flags & mmio) == mmio &&
+            addr < dom->ranges[i].hi && dom->ranges[i].lo < (uint64_t)addr + width)
+            return 1;
+    return 0;
+}
+
+/* Upper exclusive bound for the inline fast path (dom->size >= 0x1000):
+   addr >= limit routes to the slow path, matching addr > dom->size - 4.
+   Setting limit to 0 on an MMIO write routes every remaining access of a
+   multi-store instruction, including address 0, into its slow stub. */
+static uint32_t mj_fast_limit(const struct M68KEngDomain *dom)
+{
+    return dom->size - 3u;
+}
+
 static void mj_write(struct HJCpu *c, uint32_t addr, uint32_t width, uint32_t value, uint32_t pc)
 {
     const struct M68KEngDomain *dom = c->owner->domain;
@@ -988,10 +1025,16 @@ static void mj_write(struct HJCpu *c, uint32_t addr, uint32_t width, uint32_t va
     }
     if (dom->host->write(dom->host_domain, c->owner->host_cpu, addr, width, value, pc))
         c->st->abort = 1;
+    else if (mj_mmio_write(dom, addr, width))
+    {
+        c->st->yield = 1;
+        c->st->limit = 0;
+    }
 }
 
 /* Called from translated code. A longword is two word accesses, the word
-   at addr first, each routed by itself. */
+   at addr first, each routed by itself. Stores return the written value so
+   the out-of-line stub can compute deferred NZVC flags on MMIO yield. */
 static uint32_t slow_access(struct HJState *st, uint32_t addr, uint32_t value, uint32_t kind, uint32_t pc)
 {
     struct HJCpu *c = st->backend;
@@ -1014,12 +1057,12 @@ static uint32_t slow_access(struct HJState *st, uint32_t addr, uint32_t value, u
     case SLOW_R32:
         hi = mj_read(c, addr, 2, pc);
         return hi << 16 | mj_read(c, addr + 2, 2, pc);
-    case SLOW_W8: mj_write(c, addr, 1, value & 0xFFu, pc); return 0;
-    case SLOW_W16: mj_write(c, addr, 2, value & 0xFFFFu, pc); return 0;
+    case SLOW_W8: mj_write(c, addr, 1, value & 0xFFu, pc); return value;
+    case SLOW_W16: mj_write(c, addr, 2, value & 0xFFFFu, pc); return value;
     default:
         mj_write(c, addr, 2, value >> 16, pc);
         mj_write(c, addr + 2, 2, value & 0xFFFFu, pc);
-        return 0;
+        return value;
     }
 }
 
@@ -1217,7 +1260,7 @@ LONG mj_tr_cpu_create(struct M68KEngCPU *owner)
     c->owner = owner;
     c->b = dom->code;
     st->mem = dom->base;
-    st->limit = dom->size - 4;
+    st->limit = mj_fast_limit(dom);
     st->slow = (void *)(uintptr_t)slow_access;
     st->backend = c;
     st->slice_budget = 1;      /* one block per entry: the run loop counts */
@@ -4202,6 +4245,8 @@ LONG mj_tr_fpu_step_prefetched(struct M68KEngCPU *owner, struct M68KEngFPUStep *
     trap.prefetched = 1;
     trap.deliver = owner->domain->fpu_exc && tail;
     result = mj_tr_fpu_step(owner, step, &trap);
+    owner->tr->st->yield = 0;
+    owner->tr->st->limit = mj_fast_limit(owner->domain);
     if (result == MJ_FPU_EXCEPTION)
     {
         step->vector = trap.vector;
@@ -4294,6 +4339,23 @@ static void mj_classify(const struct M68KEngDomain *dom, struct M68KEngExit *x, 
     }
 }
 
+static int mj_at_aline(const struct M68KEngDomain *dom, uint32_t pc)
+{
+    return !(pc & 1) && mj_fetchable(dom, pc) && (mj_opcode(dom, pc) & 0xF000u) == 0xA000u;
+}
+
+static void mj_yield_exit(const struct M68KEngDomain *dom, struct HJState *st,
+                          struct M68KEngExit *x, ULONG retired)
+{
+    if (mj_at_aline(dom, st->pc))
+    {
+        mj_exit(x, M68KENG_STOP_ALINE, st->pc, retired);
+        x->opcode = mj_opcode(dom, st->pc);
+    }
+    else
+        mj_exit(x, M68KENG_STOP_BUDGET, st->pc, retired);
+}
+
 /* One run: blocks are entered one at a time (slice budget 1), so the count
    of retired instructions is exact: a whole block when it ends through the
    lookup or the budget, the instructions before the exit PC otherwise. No
@@ -4312,6 +4374,8 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x, in
         c->pages_generation = dom->pages_generation;
     }
     st->abort = 0;
+    st->yield = 0;
+    st->limit = mj_fast_limit(dom);
     c->declined = 0;
     hjb_sync();
     for (;;)
@@ -4325,13 +4389,13 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x, in
             mj_exit(x, M68KENG_STOP_EXCEPTION, pc, retired);
             x->vector = 3;
             mj_text(x, "odd PC");
-            return;
+            break;
         }
         if (!mj_fetchable(dom, pc))
         {
             mj_exit(x, M68KENG_STOP_PC_OUTSIDE, pc, retired);
             x->address = pc;
-            return;
+            break;
         }
         /* An FP instruction begins in C after the preceding block has
            committed its integer registers. No FP code is emitted. */
@@ -4356,7 +4420,7 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x, in
                 {
                     mj_exit(x, M68KENG_STOP_UNSUPPORTED, pc, retired);
                     x->opcode = opcode;
-                    return;
+                    break;
                 }
                 if (!frame)
                     extension = (UWORD)mj_opcode(dom, pc + 2);
@@ -4367,7 +4431,12 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x, in
                 if (++retired >= budget)
                 {
                     mj_exit(x, M68KENG_STOP_BUDGET, st->pc, retired);
-                    return;
+                    break;
+                }
+                if (st->yield)
+                {
+                    mj_yield_exit(dom, st, x, retired);
+                    break;
                 }
                 continue;
             }
@@ -4380,20 +4449,20 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x, in
                 x->format = trap.format;
                 x->ea = trap.ea;
                 mj_text(x, trap.vector == 7 ? "FTRAPcc" : "enabled FPU exception");
-                return;
+                break;
             }
             if (result == MJ_FPU_FPSP)
             {
                 mj_exit(x, M68KENG_STOP_UNSUPPORTED, pc, retired);
                 x->opcode = opcode;
                 mj_text(x, "68040 unimplemented FPU instruction requires FPSP");
-                return;
+                break;
             }
             if (result != M68KENG_ERR_UNSUPPORTED)
             {
                 mj_exit(x, M68KENG_STOP_HOST, pc, retired);
                 mj_text(x, "an FPU host access asked to stop");
-                return;
+                break;
             }
             if (frame)
             {
@@ -4403,14 +4472,14 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x, in
             }
             else
                 mj_classify(dom, x, pc, retired);
-            return;
+            break;
         }
         blk = get_block(c, pc);
         if (!blk)
         {
             mj_exit(x, M68KENG_STOP_FAULT, pc, retired);
             mj_text(x, "translation failed");
-            return;
+            break;
         }
         b->stats.enters++;
         reason = b->enter(st, blk->code);
@@ -4422,22 +4491,32 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x, in
             if (retired >= budget)
             {
                 mj_exit(x, M68KENG_STOP_BUDGET, st->pc, retired);
-                return;
+                break;
+            }
+            if (st->yield)
+            {
+                mj_yield_exit(dom, st, x, retired);
+                break;
             }
             continue;
         }
         retired += count_before(blk, st->pc);
+        if (reason == HJ_EXIT_YIELD)
+        {
+            mj_exit(x, M68KENG_STOP_BUDGET, st->pc, retired);
+            break;
+        }
         if (reason == HJ_EXIT_LINEA)
         {
             mj_exit(x, M68KENG_STOP_ALINE, st->pc, retired);
             x->opcode = mj_opcode(dom, st->pc);
-            return;
+            break;
         }
         if (reason == HJ_EXIT_ABORT)
         {
             mj_exit(x, M68KENG_STOP_HOST, st->pc, retired);
             mj_text(x, "a host access asked to stop");
-            return;
+            break;
         }
         if (c->declined)
         {
@@ -4447,21 +4526,23 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x, in
             mj_exit(x, M68KENG_STOP_UNSUPPORTED, st->pc, retired);
             x->opcode = mj_opcode(dom, st->pc);
             mj_text(x, "divisor read through the host");
-            return;
+            break;
         }
         /* A cached BASE block may still end at the old Line-F stub
            when the host fixture enables the helper on a live domain. */
         pc = st->pc;
         if (dom->fpu_enabled && mj_fpu_candidate((UWORD)mj_opcode(dom, pc)))
         {
-            if (retired >= budget)
+            if (retired >= budget || st->yield)
             {
                 mj_exit(x, M68KENG_STOP_BUDGET, pc, retired);
-                return;
+                break;
             }
             continue;
         }
         mj_classify(dom, x, pc, retired);
-        return;
+        break;
     }
+    st->yield = 0;
+    st->limit = mj_fast_limit(dom);
 }

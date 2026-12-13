@@ -23,8 +23,10 @@ struct VStub
 {
     VFix fix[3];
     unsigned nfix, back;
-    uint8_t kind, areg;
-    uint32_t pc;
+    uint8_t kind, areg, yield_mode, yield_flags, flag_size;
+    int8_t dst_reg;
+    int32_t disp;
+    uint32_t pc, next_pc;
 };
 
 struct VTrans
@@ -35,6 +37,7 @@ struct VTrans
     const struct HJInsn *in;
     struct VStub stub[HJ_MAX_STUBS];
     unsigned nstub;
+    uint8_t can_yield;
 };
 
 /* ------------------------------------------------------------------
@@ -71,12 +74,21 @@ static void emit_exit_reason(struct VTrans *t, uint32_t pc, int reason)
 
 static struct VStub *new_stub(struct VTrans *t)
 {
+    struct VStub *s;
+
     if (t->nstub >= HJ_MAX_STUBS)
     {
         t->e.bad = 1;
         return NULL;
     }
-    return &t->stub[t->nstub++];
+    s = &t->stub[t->nstub++];
+    s->yield_mode = HJ_YIELD_NONE;
+    s->yield_flags = HJ_YF_NONE;
+    s->flag_size = 0;
+    s->dst_reg = -1;
+    s->disp = 0;
+    s->next_pc = 0;
+    return s;
 }
 
 static int kind_bytes(int kind)
@@ -91,18 +103,52 @@ static int kind_bytes(int kind)
    kind of access direct. Every other access goes to an out-of-line call of
    the C slow path, which applies the contract's rule exactly: ranges to the
    byte, longwords as two word accesses. */
-static void emit_access(struct VTrans *t, int kind, int areg)
+static struct VStub *emit_access(struct VTrans *t, int kind, int areg)
 {
     struct VStub *s = new_stub(t);
 
     if (!s)
-        return;
+        return NULL;
     s->nfix = v_access_fast(&t->e, kind >= SLOW_W8 ? V_STORE : V_LOAD, kind_bytes(kind), areg, s->fix);
     s->back = v_pos(&t->e);
     s->kind = (uint8_t)kind;
     s->areg = (uint8_t)areg;
     s->pc = t->in->pc;
+    return s;
 }
+
+/* After a successful final store, the slow stub takes the yield exit only
+   if the instruction can yield here and the yield word is set. It materializes
+   any deferred flags, finishes any postincrement and exits at the next PC.
+   Direct RAM accesses have no inline yield check. See flag_liveness() for
+   the flags required at the store boundary. */
+static void emit_store(struct VTrans *t, int kind, int areg,
+                       const struct HJEA *post_ea, int post_size)
+{
+    struct VStub *s = emit_access(t, kind, areg);
+
+    if (s && t->can_yield)
+    {
+        int yf = insn_stub_flags(t->in);
+
+        s->yield_mode = HJ_YIELD_STORE;
+        s->next_pc = t->in->next;
+        if (yf == HJ_YF_CLR || (yf == HJ_YF_LOGIC && !t->in->need))
+        {
+            s->yield_flags = (uint8_t)yf;
+            s->flag_size = t->in->size;
+        }
+        if (post_ea && post_ea->mode == EA_POST)
+        {
+            s->dst_reg = (int8_t)post_ea->reg;
+            s->disp = step_of(post_size, post_ea->reg);
+        }
+    }
+}
+
+static void emit_add_const(struct VEmit *e, int rd, int rn, int32_t c);
+static void flags_logic(struct VEmit *e, int reg, int size);
+static void flags_const(struct VEmit *e, uint32_t nz);
 
 static void emit_stubs(struct VTrans *t)
 {
@@ -119,6 +165,35 @@ static void emit_stubs(struct VTrans *t)
             v_mov(e, V_ADDR, s->areg);
         v_movi(e, V_F2, s->pc);
         v_call_glue(e, t->g->slow[s->kind]);
+        if (s->yield_mode != HJ_YIELD_NONE)
+        {
+            VFix cont, more = V_NO_FIX;
+
+            v_ld_state(e, V_F2, ST_YIELD);
+            cont = v_bri(e, VC_EQ, V_F2, 0, 0);
+            if (s->yield_mode == HJ_YIELD_BF_W32)
+            {
+                v_alui(e, V_AND, V_SCR, V_SRC, 7u);
+                v_alu(e, V_ADD, V_SCR, V_SCR, V_F1);
+                more = v_bri(e, VC_GTU, V_SCR, 32, 0);
+            }
+            if (s->yield_flags == HJ_YF_CLR)
+                flags_const(e, HJF_Z);
+            else if (s->yield_flags == HJ_YF_LOGIC)
+                flags_logic(e, V_VAL, s->flag_size);
+            if (s->yield_mode == HJ_YIELD_LINK)
+            {
+                if (s->dst_reg != 7)
+                    v_mov(e, VA(s->dst_reg), VA(7));
+                emit_add_const(e, VA(7), VA(7), s->disp);
+            }
+            else if (s->dst_reg >= 0)
+                v_alui(e, V_ADD, VA(s->dst_reg), VA(s->dst_reg), (uint32_t)s->disp);
+            emit_exit_reason(t, s->next_pc, HJ_EXIT_YIELD);
+            v_patch(e, cont, v_pos(e));
+            if (more != V_NO_FIX)
+                v_patch(e, more, v_pos(e));
+        }
         v_patch(e, v_jmp(e, 1), s->back);
     }
 }
@@ -241,7 +316,7 @@ static void emit_write(struct VTrans *t, const struct HJEA *ea, int size, int va
     areg = emit_address(t, ea, size);
     if (val != V_VAL)
         v_mov(&t->e, V_VAL, val);
-    emit_access(t, write_kind(size), areg);
+    emit_store(t, write_kind(size), areg, ea, size);
     emit_post(t, ea, size);
 }
 
@@ -464,7 +539,7 @@ static void emit_rmw(struct VTrans *t, const struct HJInsn *in, int op, int sval
     if (op != OP_CMP)
     {
         v_mov(&t->e, V_VAL, V_RES);
-        emit_access(t, write_kind(in->size), areg);
+        emit_store(t, write_kind(in->size), areg, &in->dst, in->size);
     }
     emit_post(t, &in->dst, in->size);
 }
@@ -571,7 +646,7 @@ static void emit_addx(struct VTrans *t, const struct HJInsn *in)
     else
     {
         v_mov(e, V_VAL, V_SCR);
-        emit_access(t, write_kind(size), areg);
+        emit_store(t, write_kind(size), areg, in->count == 1 ? &in->dst : NULL, size);
         if (in->count == 1)
             emit_post(t, &in->dst, size);
     }
@@ -629,7 +704,7 @@ static void emit_bit(struct VTrans *t, const struct HJInsn *in)
         v_alu(e, V_OR, v, v, V_RES);
     if (areg >= 0)
     {
-        emit_access(t, SLOW_W8, areg);
+        emit_store(t, SLOW_W8, areg, &in->dst, 1);
         emit_post(t, &in->dst, 1);
     }
 }
@@ -1047,9 +1122,18 @@ static void emit_bf(struct VTrans *t, const struct HJInsn *in)
         v_alu64(e, V_ANDN, V_RES, V_RES, V_VAL);
         v_alu64(e, V_OR, V_RES, V_RES, V_SCR);
     }
-    v_alui64(e, V_SHR, V_VAL, V_RES, 8);
-    v_trunc(e, V_VAL, V_VAL);
-    emit_access(t, SLOW_W32, V_ADDR);
+    {
+        struct VStub *s;
+
+        v_alui64(e, V_SHR, V_VAL, V_RES, 8);
+        v_trunc(e, V_VAL, V_VAL);
+        s = emit_access(t, SLOW_W32, V_ADDR);
+        if (s && t->can_yield)
+        {
+            s->yield_mode = HJ_YIELD_BF_W32;
+            s->next_pc = in->next;
+        }
+    }
     v_alui(e, V_AND, V_SCR, V_SRC, 7u);
     v_alu(e, V_ADD, V_SCR, V_SCR, V_F1);
     no5w = v_bri(e, VC_LEU, V_SCR, 32, 1);
@@ -1092,7 +1176,7 @@ static void emit_bf(struct VTrans *t, const struct HJInsn *in)
         v_alu(e, V_ANDN, V_VAL, V_VAL, V_RES);
         v_alu(e, V_OR, V_VAL, V_VAL, V_SCR);
     }
-    emit_access(t, SLOW_W8, V_ADDR);
+    emit_store(t, SLOW_W8, V_ADDR, NULL, 1);
     v_patch(e, no5w, v_pos(e));
 }
 
@@ -1114,7 +1198,7 @@ static void emit_cas(struct VTrans *t, const struct HJInsn *in)
         ne = v_br(e, VC_NE, V_RES, V_F2, 0);
     }
     v_mov(e, V_VAL, du);
-    emit_access(t, write_kind(in->size), areg);
+    emit_store(t, write_kind(in->size), areg, &in->dst, in->size);
     done = v_jmp(e, 0);
     v_patch(e, ne, v_pos(e));
     v_insert(e, dc, V_RES, in->size);
@@ -1138,9 +1222,13 @@ static void emit_movep(struct VTrans *t, const struct HJInsn *in)
                 v_alui(e, V_SHR, V_VAL, dx, (uint32_t)shift);
             else
                 v_mov(e, V_VAL, dx);
-            emit_access(t, SLOW_W8, V_ADDR);
             if (i + 1 < size)
+            {
+                emit_access(t, SLOW_W8, V_ADDR);
                 v_alui(e, V_ADD, V_ADDR, V_ADDR, 2);
+            }
+            else
+                emit_store(t, SLOW_W8, V_ADDR, NULL, 1);
         }
         return;
     }
@@ -1335,7 +1423,7 @@ static void emit_shift(struct VTrans *t, const struct HJInsn *in)
         else
         {
             v_mov(e, V_VAL, V_RES);
-            emit_access(t, SLOW_W16, areg);
+            emit_store(t, SLOW_W16, areg, &in->dst, 2);
             emit_post(t, &in->dst, 2);
         }
     }
@@ -1354,7 +1442,10 @@ static void emit_movem(struct VTrans *t, const struct HJInsn *in)
             {
                 v_alui(e, V_SUB, an, an, (uint32_t)step);
                 v_mov(e, V_VAL, r);
-                emit_access(t, wkind, an);
+                if ((in->mask & ((1u << r) - 1u)) == 0)
+                    emit_store(t, wkind, an, NULL, step);
+                else
+                    emit_access(t, wkind, an);
             }
         return;
     }
@@ -1379,7 +1470,10 @@ static void emit_movem(struct VTrans *t, const struct HJInsn *in)
             if (in->count == 0)
             {
                 v_mov(e, V_VAL, r);
-                emit_access(t, wkind, V_RES);
+                if (r == 15 || (in->mask >> (r + 1)) == 0)
+                    emit_store(t, wkind, V_RES, NULL, step);
+                else
+                    emit_access(t, wkind, V_RES);
             }
             else
             {
@@ -1458,16 +1552,27 @@ static void emit_insn(struct VTrans *t, const struct HJInsn *in)
         v_mov(e, V_RES, an);
         v_alui(e, V_SUB, VA(7), VA(7), 4);
         v_mov(e, V_VAL, V_RES);
-        emit_access(t, SLOW_W32, VA(7));
+        emit_store(t, SLOW_W32, VA(7), NULL, 4);
         break;
     case K_LINK:
+    {
+        struct VStub *s;
+
         v_alui(e, V_SUB, VA(7), VA(7), 4);
         v_mov(e, V_VAL, VA(in->dst.reg));
-        emit_access(t, SLOW_W32, VA(7));
+        s = emit_access(t, SLOW_W32, VA(7));
+        if (s && t->can_yield)
+        {
+            s->yield_mode = HJ_YIELD_LINK;
+            s->dst_reg = (int8_t)in->dst.reg;
+            s->disp = in->src.disp;
+            s->next_pc = in->next;
+        }
         if (in->dst.reg != 7)
             v_mov(e, VA(in->dst.reg), VA(7));
         emit_add_const(e, VA(7), VA(7), in->src.disp);
         break;
+    }
     case K_UNLK:
         if (in->dst.reg != 7)
             v_mov(e, VA(7), VA(in->dst.reg));
@@ -1574,7 +1679,7 @@ static void emit_insn(struct VTrans *t, const struct HJInsn *in)
         if (in->need)
             flags_logic(e, V_VAL, 1);
         v_alui(e, V_OR, V_VAL, V_VAL, 0x80u);
-        emit_access(t, SLOW_W8, an);
+        emit_store(t, SLOW_W8, an, &in->dst, 1);
         emit_post(t, &in->dst, 1);
         break;
     case K_ALUA:
@@ -1636,7 +1741,7 @@ static void emit_insn(struct VTrans *t, const struct HJInsn *in)
         if (dn < 0)
         {
             v_mov(e, V_VAL, V_RES);
-            emit_access(t, write_kind(size), areg);
+            emit_store(t, write_kind(size), areg, &in->dst, size);
             emit_post(t, &in->dst, size);
         }
         break;
@@ -1827,7 +1932,11 @@ size_t hjb_block(void *trans, const struct HJGlue *g, const struct HJInsn *in, u
     t->start = start;
     t->nstub = 0;
     for (i = 0; i < n; i++)
+    {
+        t->can_yield = (uint8_t)(i + 1 < n && in[i + 1].kind != K_LINEA &&
+                                 in[i + 1].kind != K_FAULT);
         emit_insn(t, &in[i]);
+    }
     if (!is_terminator(in[n - 1].kind))
         emit_exit_to(t, in[n - 1].next);
     emit_stubs(t);

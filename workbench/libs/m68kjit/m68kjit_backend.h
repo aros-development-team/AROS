@@ -45,7 +45,8 @@ struct HJState
     UBYTE *mem;                 /*  88 */
     void *slow;                 /*  96 */
     struct HJCpu *backend;      /* 104 */
-    uint32_t work[4];           /* 112: the code generator's own (ST_WORK) */
+    uint32_t work[3];           /* 112: the code generator's own (ST_WORK) */
+    uint32_t yield;             /* 124: stop at the next instruction boundary */
     UBYTE pages[];              /* 128: M68KJIT_PAGE_* of each 4 KiB guest page */
 };
 
@@ -58,6 +59,7 @@ struct HJState
 #define ST_MEM    88
 #define ST_SLOW   96
 #define ST_WORK  112
+#define ST_YIELD 124
 #define ST_PAGES 128
 
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
@@ -70,6 +72,7 @@ _Static_assert(offsetof(struct HJState, slice_budget) == ST_BUDGET, "state layou
 _Static_assert(offsetof(struct HJState, mem) == ST_MEM, "state layout");
 _Static_assert(offsetof(struct HJState, slow) == ST_SLOW, "state layout");
 _Static_assert(offsetof(struct HJState, work) == ST_WORK, "state layout");
+_Static_assert(offsetof(struct HJState, yield) == ST_YIELD, "state layout");
 _Static_assert(offsetof(struct HJState, pages) == ST_PAGES, "state layout");
 #endif
 
@@ -90,6 +93,7 @@ enum
     HJ_EXIT_LINEA,      /* A-line opcode: to the bridge dispatcher */
     HJ_EXIT_FAULT,      /* instruction outside the subset, ILLEGAL, Line-F */
     HJ_EXIT_ABORT,      /* a slow access stopped the program */
+    HJ_EXIT_YIELD,      /* an MMIO write ended the run at the next boundary */
     HJ_EXIT_COUNT
 };
 
@@ -170,6 +174,82 @@ static inline int is_terminator(int kind)
 
 /* An address register's step for (An)+ and -(An): A7 keeps word alignment. */
 static inline int step_of(int size, int reg) { return size == 1 && reg == 7 ? 2 : size; }
+
+/* Out-of-line slow-stub completion after an MMIO write sets st->yield. */
+enum HJYieldMode
+{
+    HJ_YIELD_NONE = 0,  /* no yield exit on this stub */
+    HJ_YIELD_STORE,     /* optional postincrement, then exit */
+    HJ_YIELD_LINK,      /* finish LINK An/SP update, then exit */
+    HJ_YIELD_BF_W32     /* exit if bit field has no fifth byte */
+};
+
+/* Condition codes materialized in the slow stub on MMIO yield when the fast
+   path did not need them (or for CLR, where inline flags follow the write so
+   an aborted store leaves the currently materialized CCR unchanged). */
+enum HJYieldFlags
+{
+    HJ_YF_NONE = 0,
+    HJ_YF_CLR,          /* Z=1, N=V=C=0, X kept */
+    HJ_YF_LOGIC         /* N,Z from stored value in VAL, V=C=0, X kept */
+};
+
+/* Non-terminator instructions that may store to memory: an MMIO write ends
+   the run at their boundary, so all flags are architectural there. */
+static inline int insn_writes_mem(const struct HJInsn *in)
+{
+    switch (in->kind)
+    {
+    case K_MOVE:
+    case K_ALUM:
+    case K_ADDX:
+    case K_TAS:
+    case K_CLR:
+    case K_NEG:
+    case K_NOT:
+    case K_SHIFT:
+    case K_SCC:
+    case K_MOVEFROMSR:
+    case K_MOVEFROMCCR:
+        return in->dst.mode != EA_DN;
+    case K_ALUI:
+        return in->dst.mode != EA_DN && in->op != OP_CMP;
+    case K_QUICK:
+        return in->dst.mode != EA_DN && in->dst.mode != EA_AN;
+    case K_BIT:
+        return in->op != BIT_TST && in->dst.mode != EA_DN;
+    case K_BF:
+        return in->dst.mode != EA_DN &&
+               (in->op == BF_CHG || in->op == BF_CLR ||
+                in->op == BF_SET || in->op == BF_INS);
+    case K_CAS:
+    case K_PEA:
+    case K_LINK:
+        return 1;
+    case K_MOVEP:
+        return in->op != 0;
+    case K_MOVEM:
+        return in->count == 0 && in->mask != 0;
+    default:
+        return 0;
+    }
+}
+
+/* Stores whose NZVC flags depend only on the stored value (or constant Z for
+   CLR) compute otherwise dead NZVC in the slow stub on yield, with no extra
+   NZVC work on direct RAM. An earlier instruction may need to materialize X
+   for the store boundary. */
+static inline int insn_stub_flags(const struct HJInsn *in)
+{
+    if (in->kind == K_CLR && in->dst.mode != EA_DN)
+        return HJ_YF_CLR;
+    if (in->dst.mode != EA_DN &&
+        (in->kind == K_MOVE || in->kind == K_NOT ||
+         ((in->kind == K_ALUM || in->kind == K_ALUI) &&
+          (in->op == OP_AND || in->op == OP_OR || in->op == OP_EOR))))
+        return HJ_YF_LOGIC;
+    return HJ_YF_NONE;
+}
 
 /* ------------------------------------------------------------------
    The code generator, m68kjit_backend.c of the host processor

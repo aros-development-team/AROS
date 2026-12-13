@@ -134,6 +134,38 @@ or outside guest memory): DIVU and DIVS, word and long, with the divisor at
 `(An)`, `(An)+`, `-(An)`, `d16(An)`, `d8(An,Xn)`, an absolute long address
 or `d16(PC)`. The host executes such a division.
 
+When an instruction that performs a store overlapping a host range with both
+`M68KENG_RANGE_READ_HOST` and `M68KENG_RANGE_WRITE_HOST` (custom chip and CIA
+ranges in `m68kemu`, including ignored custom writes, CIA-page backing
+writes, and partial transfers straddling memory's end) completes without a
+host abort, `run()` ends at that instruction's boundary, after committing
+condition codes and any postincrement or `LINK` register updates. Direct RAM
+writes, write-only host ranges, and transfers wholly outside memory do not
+request this stop. Exit precedence separates the generated slow stub from the
+C loop checks: a mid-block store followed by an ordinary instruction exits in
+the slow stub with `STOP_BUDGET`; a mid-block store followed immediately in
+the same block by a decoded A-line or fault skips the stub yield check and
+takes that exit (`STOP_ALINE`, `STOP_EXCEPTION`, `STOP_UNSUPPORTED`, or
+`STOP_PC_OUTSIDE`, or `STOP_BUDGET` for a cached Line-F FPU candidate) even
+when the store reaches `budget`; a block-end store or non-trapping FPU store
+checks `retired >= budget` first (`STOP_BUDGET`) and then yield (`STOP_ALINE`
+if PC holds an A-line opcode, otherwise `STOP_BUDGET`); a trapping FPU
+move-out reports its synchronous `STOP_EXCEPTION` ahead of both budget and
+yield. Generated yield checks are out of line, so direct RAM single- and
+multi-store paths (`MOVEM`, `MOVEP`, modifying bit fields) have no inline
+yield check. With budget left, C also tests the yield word after a successful
+FPU step, at a normal block exit, and at a cached Line-F FPU candidate.
+`MOVE`, `CLR`, `NOT`, and logical RMW stores (`AND`/`OR`/`EOR`,
+`ANDI`/`ORI`/`EORI`) compute otherwise dead NZVC in the slow stub on yield,
+so their own flag work adds no instructions on direct RAM. An earlier
+instruction can still have to materialize X for the store boundary.
+Arithmetic RMW stores (`ADD`/`SUB`, `ADDI`/`SUBI`, `ADDQ`/`SUBQ`,
+`ADDX`/`SUBX`, `NEG`/`NEGX`), memory shifts and rotates, modifying bit and
+bit-field operations, `TAS`, and compare-and-swap (`CAS`) compute the flags
+they define even when those flags would otherwise be dead on direct RAM.
+Flag-preserving stores (`PEA`, `LINK`, `MOVEM`, `MOVEP`, `Scc`, `MOVE` from
+`SR`/`CCR`) keep earlier flags live for the store boundary.
+
 Code that a program stores into memory it already ran, without a cache
 call (`CacheClearU()`, `CacheClearE()`, `CacheControl()`, CINV, CPUSH), is
 not seen: the engine behaves as a 68040 with its instruction cache on.
