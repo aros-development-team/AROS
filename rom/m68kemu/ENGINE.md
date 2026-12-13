@@ -217,7 +217,8 @@ On a host abort, partial stores remain visible and the frame and EA
 register stay at the instruction boundary.
 
 The experimental engine provides a software service for `FINT`,
-`FINTRZ`, `FSGLMUL`, `FSGLDIV`, `FMOVECR`, `FLOG2` and `FTWOTOX`.
+`FINTRZ`, `FSGLMUL`, `FSGLDIV`, `FMOVECR`, `FLOG2`, `FTWOTOX`,
+`FSCALE`, `FGETEXP`, `FGETMAN`, `FMOD` and `FREM`.
 `FINT` and `FINTRZ` use extended precision. `FSGLMUL` and `FSGLDIV`
 truncate both input significands to 24 bits and round their result with
 24-bit precision and the extended exponent range.
@@ -252,8 +253,81 @@ destination step. The service has no exhaustive proof that all inputs
 avoid this fallback. The arithmetic uses neither host floating point
 nor a host math library.
 
-Undefined `FMOVECR` selectors and `FSCALE`, `FGETEXP`, `FGETMAN`, `FMOD`
-and `FREM` still decline. The experimental run path reports
+`FSCALE`, `FGETEXP`, `FGETMAN`, `FMOD` and `FREM` run through both
+`run()` and the prefetched step. They accept FP register operands and
+byte, word, and long integers, as well as single, double, and extended
+reals, including denormals. The instruction suffix selects the source
+format. These instructions have no separate forced-destination-precision
+opmodes.
+`FSCALE`, `FMOD` and `FREM` round the final finite result using FPCR
+precision and rounding mode. The selected precision also sets the
+result's exponent range. All five decline with the reserved FPCR
+precision or a packed decimal operand. The packed forms take Line-F,
+vector 11.
+`FSCALE`, `FMOD` and `FREM` leave nonzero single- and double-precision
+denormal results normalized in the extended register.
+
+`FSCALE` adds the source truncated toward zero to the normalized
+destination exponent for a finite nonzero destination and a finite
+factor of magnitude below 2^14. A factor of magnitude below one leaves
+the finite destination's value unchanged before rounding. A finite
+factor preserves a signed zero destination and returns an infinite
+destination with its original sign and a zero significand. An infinite
+scale factor causes OPERR for any non-NaN destination.
+For a finite nonzero destination, a finite scale factor of magnitude
+at least 2^14 forces overflow if positive and underflow if negative.
+
+`FGETEXP` returns the unbiased exponent and `FGETMAN` returns the signed
+mantissa after normalizing a finite nonzero operand, including a
+denormal. The exponent is an integer and the mantissa magnitude is at
+least one and less than two. Both return exact extended results in all
+supported FPCR precisions and rounding modes and never set INEX2.
+Both preserve signed zeros and set OPERR for infinity.
+
+All five propagate NaNs as quiet NaNs and set SNAN if any operand is
+signaling. When both operands are NaNs, `FSCALE`, `FMOD` and `FREM`
+select the destination NaN.
+
+`FMOD` truncates the quotient toward zero and `FREM` rounds it to the
+nearest integer with ties to even. The exact remainder is the
+destination minus the product of that integer and the source. An exact
+zero remainder has the dividend's sign. An infinite divisor with a
+finite dividend gives a zero-magnitude quotient and rounds the
+dividend as the result. Without a NaN operand, both set OPERR for a
+zero divisor or an infinite dividend.
+For a defined quotient, the top bit of the FPSR quotient byte is the
+XOR of the operand signs. The other seven bits hold the low seven
+bits of the quotient magnitude. With 1.2 delivery, both instructions
+write the byte even when an enabled exception preserves the
+destination. They write zero for an invalid operation or NaN
+propagation. `FSCALE`, `FGETEXP` and `FGETMAN` preserve the quotient
+byte.
+
+For these instructions the possible exceptions are SNAN and OPERR, plus
+INEX2, OVFL and UNFL for `FSCALE`, `FMOD` and `FREM`. A tiny exact
+result can set UNFL. Accrued underflow requires UNFL and INEX2 together.
+
+Overflow in `FSCALE`, `FMOD` and `FREM` also sets INEX2, as the engine's
+arithmetic does. The reference run on an emulated 68040 with the FPSP
+active did not set INEX2 in those cases. For `FSCALE` below the extended
+exponent range or with a denormal destination, the reference can omit
+INEX2 on underflow and truncate where the engine rounds. With single
+or double precision, the reference can return a denormal destination
+scaled by zero unchanged, while the engine rounds it to the FPCR
+precision. In the reference run, `FSCALE` agreed with the engine for
+results within the extended range that were denormal in single or
+double precision.
+
+Enabled exceptions for these five instructions follow the
+register-destination rules below. The reference run did not confirm
+delivery because no enabled exception reached the program's handler.
+The reference set status bits and preserved the destination for OPERR
+and SNAN. With UNFL enabled and a tiny `FREM` result, the engine
+writes the default result with 1.2 delivery. The reference left a
+different, normalized value in the destination.
+
+Undefined `FMOVECR` selectors still decline.
+The experimental run path reports
 `STOP_UNSUPPORTED` with an FPSP diagnostic before operand access. The
 prefetched step returns `ERR_UNSUPPORTED` before effects. Delivery to
 the FPSP requires the format-2 CPU frame and the unimplemented FPU
@@ -521,7 +595,9 @@ memory reads and their completed address updates are visible.
 BSUN stops before any condition-dependent effect. For a register
 operation, SNAN, OPERR, DZ, OVFL, and UNFL preserve the FP destination
 and its condition-code byte. An inexact trap leaves the rounded
-result and its condition codes. A move out commits the existing
+result and its condition codes. `FMOD` and `FREM` update the FPSR
+quotient byte even when the immediate trap preserves the destination
+and its condition codes. A move out commits the existing
 deterministic conversion result and preserves the FPSR condition
 codes. This uses the subset's conversion rules where bare hardware
 may write unspecified bits. Only completed conversion stores and

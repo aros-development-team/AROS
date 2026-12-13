@@ -949,16 +949,22 @@ static void t_fpu_dispatch(void)
     step.size_of = M68KENG_FPU_V1_SIZE_STEP - 1;
     CHECK(ops->fpu_step(m.c, &step) == M68KENG_ERR_SIZE);
     step.size_of = sizeof(step);
-    step.extension = 0x0026; /* FSCALE FP0,FP0 requires FPSP support. */
+    step.extension = 0x5C01; /* Undefined FMOVECR selector. */
     CHECK(ops->fpu_step(m.c, &step) == M68KENG_ERR_UNSUPPORTED);
     CHECK(step.next_pc == 0xABCDEF00);
     expect_fpu(m.c, &want);
 
+    step.extension = 0x0026; /* FSCALE FP0,FP0 with prefetched command. */
+    CHECK(ops->fpu_step(m.c, &step) == M68KENG_OK);
+    CHECK(step.next_pc == step.pc + 4 && step.sr == 0x8000 && !m.h.nlog);
+    want.fpiar = step.pc;
+    expect_fpu(m.c, &want);
+
     step.extension = 0x0100;
+    step.next_pc = 0xABCDEF00;
     CHECK(ops->fpu_step(m.c, &step) == M68KENG_OK);
     CHECK(step.next_pc == step.pc + 4 && step.sr == 0x8000 && !m.h.nlog);
     CHECK(reg(m.c, M68KENG_REG_PC) == step.pc && reg(m.c, R_D(0)) == 42);
-    want.fpiar = step.pc;
     expect_fpu(m.c, &want);
     m_close(&m);
 }
@@ -2765,9 +2771,9 @@ static void t_div_host_read(void)
 #include "regressions/test_fpu_arith.c"
 #include "regressions/test_fpu_cond.c"
 #include "regressions/test_fpu_fmovem.c"
-#include "regressions/test_fpu_misc.c"
 #include "regressions/test_fpu_exc.c"
 #include "regressions/test_fpu_delivery.c"
+#include "regressions/test_fpu_misc.c"
 
 static void check_fmove(void)
 {
@@ -2849,6 +2855,8 @@ int main(int argc, char **argv)
         group("fpu-misc-ea", t_fpu_misc_ea);
         group("fpu-misc-exceptions", t_fpu_misc_exceptions);
         group("fpu-misc-fpsp", t_fpu_misc_fpsp);
+        group("fpu-misc-exact", t_fpu_misc_exact);
+        group("fpu-misc-delivery", t_fpu_misc_delivery);
         printf("m68kjit FPU miscellaneous operations: %u checks, %u failed\n", checks, failures);
         return failures ? 1 : 0;
     }

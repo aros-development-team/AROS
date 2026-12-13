@@ -329,6 +329,15 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   entry reaches the host, the engine's `fpu_step` can complete the
   instruction or report an enabled arithmetic exception. The host then
   takes the Line-F entry back.
+  The engine also completes its software FPU operations at this
+  boundary, including `FSCALE`, `FGETEXP`, `FGETMAN`, `FMOD` and `FREM`.
+  `FGETEXP` and `FGETMAN` return exact extended results without setting
+  INEX2.
+  `FMOD` and `FREM` update the FPSR quotient byte, clearing it for an
+  invalid operation or NaN propagation, as described in `ENGINE.md`.
+  `FSCALE`, `FMOD` and `FREM` leave nonzero single- and double-precision
+  denormal results normalized in the register. A finite `FSCALE` factor
+  leaves an infinite destination with a zero significand.
   A step that reports one of vectors 49 to 54 is delivered by
   `engDeliverFPU()` after that, through the existing handler lookup.
   For format 0 nothing ran, so
@@ -2055,8 +2064,22 @@ Further limitations visible in the code:
   targets need a generator that recognises 4-byte pointers.
 - No FPU without an engine that has the FPU profile: the CPU is an LC040,
   and a program without its own FPU emulator faults on F-line instructions.
-  With the profile, one the engine does not implement (FSIN and the other
-  FPSP instructions of a 68040) still is a Line-F exception, vector 11.
+  With the profile, one the engine does not implement (such as `FSIN`)
+  still is a Line-F exception, vector 11. Packed decimal forms of
+  `FSCALE`, `FGETEXP`, `FGETMAN`, `FMOD` and `FREM` also take that path.
+  Overflow in `FSCALE`, `FMOD` and `FREM` also sets INEX2. The reference
+  68040 emulation with the FPSP active did not set INEX2 in those cases.
+  For `FSCALE` below the extended exponent range or with a denormal
+  destination, the reference can omit INEX2 on underflow and truncate
+  where the engine rounds. With single or double precision, the
+  reference can leave a denormal destination scaled by zero unchanged,
+  while the engine rounds it to the FPCR precision.
+  Enabled exceptions for these five instructions follow the engine's
+  register-destination rules. No enabled exception reached the program's
+  handler in the reference run, so delivery remains unconfirmed.
+  With UNFL enabled and a tiny `FREM` result, the engine writes the
+  default result with 1.2 delivery. The reference left a different,
+  normalized value in the destination.
   The host delivers enabled arithmetic FP exceptions (vectors 49 to 54)
   reported with `M68KENG_CAP_FPU_EXC` negotiated. With the FPU profile alone
   they stay Line-F exceptions. Still open there: `tc_TrapCode` is not

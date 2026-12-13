@@ -2098,6 +2098,144 @@ static struct HJFloat fpu_div(struct HJFloat dst, struct HJFloat src,
                             status, intermediate);
 }
 
+static struct HJFloat fpu_extract(struct HJFloat src, int mantissa, unsigned *status)
+{
+    int exponent;
+
+    if (fpu_special(src))
+        return fpu_is_nan(src) ? fpu_quiet(src, status) : fpu_invalid(status);
+    if (!src.sig)
+        return (struct HJFloat){0, (uint16_t)(src.se & 0x8000)};
+
+    exponent = fpu_magnitude_exp(&src);
+    if (mantissa)
+        return (struct HJFloat){src.sig, (uint16_t)((src.se & 0x8000) | FP_BIAS)};
+    return fpu_decode_scalar(FP_LONG, (uint32_t)exponent, 4);
+}
+
+/* Normalize single- and double-precision denormals for register writeback.
+   Store infinity with its sign and a zero significand. */
+static struct HJFloat fpu_service_image(struct HJFloat value, const struct HJFloatFormat *fmt)
+{
+    unsigned exponent = value.se & 0x7FFF;
+
+    if (exponent == 0x7FFF)
+    {
+        if (!(value.sig << 1))
+            value.sig = 0;
+        return value;
+    }
+    if (fmt->fraction == 63 || !value.sig)
+        return value;
+    while (exponent && !(value.sig & FP_INTEGER_BIT))
+    {
+        value.sig <<= 1;
+        exponent--;
+    }
+    value.se = (uint16_t)((value.se & 0x8000) | exponent);
+    return value;
+}
+
+static struct HJFloat fpu_scale(struct HJFloat dst, struct HJFloat src,
+                                const struct HJFloatFormat *fmt, unsigned mode, unsigned *status,
+                                struct HJFloatIntermediate *intermediate)
+{
+    int src_exp, exponent;
+
+    if (fpu_is_nan(dst) || fpu_is_nan(src))
+        return fpu_dyadic_nan(dst, src, status);
+    if (fpu_special(src))
+        return fpu_invalid(status);
+    if (fpu_special(dst) || !dst.sig || !src.sig)
+        return fpu_service_image(fpu_round_float(dst, fmt, mode, status, intermediate), fmt);
+
+    src_exp = fpu_magnitude_exp(&src);
+    exponent = fpu_magnitude_exp(&dst);
+    if (src_exp >= 14)
+    {
+        /* Large scale factors force a range exception for a finite nonzero
+           destination. For underflow use an exponent below half a quantum. */
+        exponent = (src.se & 0x8000) ? fmt->min_exp - (int)fmt->fraction - 2
+                                     : fmt->max_exp + 1;
+    }
+    else if (src_exp >= 0)
+    {
+        int scale = (int)(src.sig >> (63 - src_exp));
+
+        exponent += (src.se & 0x8000) ? -scale : scale;
+    }
+    return fpu_service_image(fpu_round_finite(dst.sig, 0, exponent, dst.se & 0x8000, fmt, mode,
+                                              status, intermediate), fmt);
+}
+
+static struct HJFloat fpu_remainder(struct HJFloat dst, struct HJFloat src, int nearest,
+                                    const struct HJFloatFormat *fmt, unsigned mode,
+                                    unsigned *status, struct HJFloatIntermediate *intermediate,
+                                    int *quotient)
+{
+    unsigned sign = dst.se & 0x8000;
+    unsigned q = 0;
+    int exponent, gap;
+    __uint128_t rem;
+
+    *quotient = 0;
+    if (fpu_is_nan(dst) || fpu_is_nan(src))
+        return fpu_dyadic_nan(dst, src, status);
+    if (fpu_special(dst) || (!fpu_special(src) && !src.sig))
+        return fpu_invalid(status);
+
+    *quotient = (dst.se ^ src.se) >> 8 & 0x80;
+    if (fpu_special(src) || !dst.sig)
+        return fpu_service_image(fpu_round_float(dst, fmt, mode, status, intermediate), fmt);
+
+    exponent = fpu_magnitude_exp(&dst);
+    gap = exponent - fpu_magnitude_exp(&src);
+    rem = dst.sig;
+    if (gap >= 0)
+    {
+        /* Divide in units of the divisor's least significant bit. Each
+           step produces one quotient bit and keeps at most a 65-bit remainder. */
+        exponent -= gap;
+        for (int bit = gap; bit >= 0; bit--)
+        {
+            q = (q << 1) & 0x7F;
+            if (rem >= src.sig)
+            {
+                rem -= src.sig;
+                q |= 1;
+            }
+            if (!rem)
+            {
+                q = bit < 7 ? (q << bit) & 0x7F : 0;
+                break;
+            }
+            if (bit)
+                rem <<= 1;
+        }
+        if (nearest && (2 * rem > src.sig || (2 * rem == src.sig && (q & 1))))
+        {
+            q = (q + 1) & 0x7F;
+            rem = src.sig - rem;
+            sign ^= 0x8000;
+        }
+    }
+    else if (nearest && gap == -1 && dst.sig > src.sig)
+    {
+        /* With a one-bit gap the ratio can be above one half. At the
+           exact tie the even quotient is zero. */
+        q = 1;
+        rem = 2 * (__uint128_t)src.sig - rem;
+        sign ^= 0x8000;
+    }
+    *quotient |= q;
+    if (!rem)
+        return (struct HJFloat){0, (uint16_t)sign};
+    dst.sig = (uint64_t)rem;
+    exponent = fpu_normalize(&dst.sig, exponent);
+    return fpu_service_image(fpu_round_finite(dst.sig, 0, exponent, sign, fmt, mode, status,
+                                              intermediate), fmt);
+}
+
 static struct HJFloat fpu_sqrt(struct HJFloat src, const struct HJFloatFormat *fmt,
                                unsigned mode, unsigned *status,
                                struct HJFloatIntermediate *intermediate)
@@ -2753,7 +2891,6 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
     unsigned possible = FP_SNAN, exception = 0;
     uint32_t addr = 0, cc = 0, written = 0;
     ULONG *writeback = NULL;
-    const LONG fpsp_decline = fpu_run_route(trap) ? MJ_FPU_FPSP : M68KENG_ERR_UNSUPPORTED;
     /* The test seam reports exceptions immediately. With delivery,
        only a move out reports its exception immediately. */
     const int report = fpu_run_route(trap) && trap->arithmetic;
@@ -2761,7 +2898,7 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
     /* With delivery, an enabled exception of a register destination is
        held for the next FP instruction instead. */
     const int hold = !report && trap && trap->deliver;
-    int fpsp = 0, completed = 1;
+    int quotient = -1, completed = 1;
     int control = kind == FP_CONTROL_LOAD || kind == FP_CONTROL_STORE;
     int out = kind == FP_STORE || kind == FP_CONTROL_STORE;
 
@@ -2777,7 +2914,7 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
             return M68KENG_ERR_UNSUPPORTED;
         if (operation != FP_ROM_ZERO &&
             (operation >= sizeof(fpu_rom) / sizeof(*fpu_rom) || !fpu_rom[operation].sig))
-            return fpsp_decline;
+            return fpu_run_route(trap) ? MJ_FPU_FPSP : M68KENG_ERR_UNSUPPORTED;
     }
     else if (kind == FP_REG || kind == FP_LOAD)
     {
@@ -2800,17 +2937,13 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
         case FP_MOVE: case FP_SQRT: case FP_ABS: case FP_NEG:
         case FP_DIV: case FP_ADD: case FP_MUL: case FP_SUB:
         case FP_CMP: case FP_TST: case FP_LOG2: case FP_TWOTOX:
+        case FP_GETEXP: case FP_GETMAN: case FP_MOD: case FP_REM: case FP_SCALE:
             break;
         case FP_INT: case FP_INTRZ:  /* Experimental FPSP completion. */
             precision = 0;
             break;
         case FP_SGLMUL: case FP_SGLDIV:
             precision = 0;  /* Use fpu_sgl_format below, independent of FPCR. */
-            break;
-        case FP_GETEXP: case FP_GETMAN: case FP_MOD: case FP_REM: case FP_SCALE:
-            fpsp = 1;
-            if (kind == FP_LOAD && format == FP_PACKED)
-                size = 12;
             break;
         default:
             return M68KENG_ERR_UNSUPPORTED;
@@ -2819,17 +2952,22 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
             return M68KENG_ERR_UNSUPPORTED;
         if (operation == FP_INT || operation == FP_INTRZ)
             possible |= FP_INEX2;
-        else if (!fpsp && operation != FP_CMP && operation != FP_TST)
+        else if (operation != FP_CMP && operation != FP_TST)
         {
             if (precision == 3)
                 return M68KENG_ERR_UNSUPPORTED;
-            possible |= FP_INEX2;
-            if (operation != FP_LOG2)
-                possible |= FP_OVFL | FP_UNFL;
+            if (operation != FP_GETEXP && operation != FP_GETMAN)
+            {
+                possible |= FP_INEX2;
+                if (operation != FP_LOG2)
+                    possible |= FP_OVFL | FP_UNFL;
+            }
         }
         if (operation == FP_ADD || operation == FP_SUB || operation == FP_MUL ||
             operation == FP_DIV || operation == FP_SQRT ||
-            operation == FP_SGLMUL || operation == FP_SGLDIV || operation == FP_LOG2)
+            operation == FP_SGLMUL || operation == FP_SGLDIV || operation == FP_LOG2 ||
+            operation == FP_GETEXP || operation == FP_GETMAN || operation == FP_SCALE ||
+            operation == FP_MOD || operation == FP_REM)
             possible |= FP_OPERR;
         if (operation == FP_DIV || operation == FP_SGLDIV || operation == FP_LOG2)
             possible |= FP_DZ;
@@ -2838,8 +2976,6 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
     {
         if (step->opcode & 0x3F)
             return M68KENG_ERR_UNSUPPORTED;
-        if (fpsp)
-            return fpsp_decline;
         value.sig = fpu->fp_significand[format];
         value.se = fpu->fp_sign_exp[format];
     }
@@ -2872,8 +3008,6 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
             return M68KENG_ERR_UNSUPPORTED;
         if (d.bad)
             return M68KENG_ERR_UNSUPPORTED;
-        if (fpsp)
-            return fpsp_decline;
 
         if (kind == FP_STORE)
         {
@@ -3017,6 +3151,14 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
                 value = fpu_log2(value, &fpu_precision[precision], rounding, &status, &intermediate);
             else if (operation == FP_TWOTOX)
                 value = fpu_twotox(value, &fpu_precision[precision], rounding, &status, &intermediate);
+            else if (operation == FP_GETEXP || operation == FP_GETMAN)
+                value = fpu_extract(value, operation == FP_GETMAN, &status);
+            else if (operation == FP_SCALE)
+                value = fpu_scale(dst, value, &fpu_precision[precision], rounding,
+                                  &status, &intermediate);
+            else if (operation == FP_MOD || operation == FP_REM)
+                value = fpu_remainder(dst, value, operation == FP_REM, &fpu_precision[precision],
+                                       rounding, &status, &intermediate, &quotient);
             else if (operation == FP_SQRT)
                 value = fpu_sqrt(value, &fpu_precision[precision], rounding,
                                 &status, &intermediate);
@@ -3068,6 +3210,10 @@ static LONG fpu_execute(struct M68KEngCPU *owner, struct M68KEngFPUStep *step, s
                 }
             }
         }
+        /* Write the remainder's quotient byte even when an exception
+           preserves FPn. Invalid operands and NaNs leave it zero. */
+        if (quotient >= 0)
+            fpu->fpsr = (fpu->fpsr & ~0x00FF0000u) | (uint32_t)quotient << 16;
         fpu_update_status(fpu, cc, out || !completed, status, step->pc);
     }
     if (writeback)
