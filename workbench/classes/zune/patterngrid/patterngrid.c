@@ -522,7 +522,6 @@ IPTR PatternGrid__MUIM_PatternGrid_SetModel(Class *cl, Object *obj,
 {
     struct PatternGrid_DATA *data = INST_DATA(cl, obj);
     struct PatternGrid_Column *layout = NULL;
-    ULONG size;
     if (data->busy || !Grid_ValidLayout(msg->Rows, msg->Columns, msg->Layout)
         || (msg->Rows && !msg->DisplayHook)
         || (msg->DisplayHook && !msg->DisplayHook->h_Entry)
@@ -530,6 +529,7 @@ IPTR PatternGrid__MUIM_PatternGrid_SetModel(Class *cl, Object *obj,
         return FALSE;
     if (msg->Columns)
     {
+        ULONG size;
         size = msg->Columns * sizeof(*layout);
         layout = AllocVec(size, MEMF_ANY);
         if (!layout)
@@ -1047,8 +1047,6 @@ static void Grid_DrawField(Object *obj, struct PatternGrid_DATA *data,
     struct RastPort *rp = _rp(obj);
     struct PatternGrid_DisplayMessage m;
     struct TextExtent extent;
-    ULONG n;
-    IPTR count;
     BOOL selected = data->selected && Grid_Contains(&data->selection, row, col);
     BOOL cursor = row == data->row && col == data->column && field == data->field;
     SetAPen(rp, _pens(obj)[selected ? MPEN_FILL : MPEN_BACKGROUND]);
@@ -1061,6 +1059,8 @@ static void Grid_DrawField(Object *obj, struct PatternGrid_DATA *data,
     }
     if (w > 4 && h >= Grid_Line(obj))
     {
+        ULONG n;
+        IPTR count;
         memset(&m, 0, sizeof(m));
         m.Row = row;
         m.Column = col;
@@ -1149,7 +1149,6 @@ IPTR PatternGrid__MUIM_HandleEvent(Class *cl, Object *obj, struct MUIP_HandleEve
     struct IntuiMessage *imsg = msg->imsg;
     ULONG row = data->row, col = data->column, field = data->field;
     BOOL extend;
-    LONG x, y;
     if (!imsg)
         return 0;
     if (!data->shown || !data->rows || XGET(obj, MUIA_Disabled))
@@ -1175,6 +1174,7 @@ IPTR PatternGrid__MUIM_HandleEvent(Class *cl, Object *obj, struct MUIP_HandleEve
     if ((imsg->Class == IDCMP_MOUSEBUTTONS && imsg->Code == SELECTDOWN)
         || (imsg->Class == IDCMP_MOUSEMOVE && data->dragging))
     {
+        LONG x, y;
         x = imsg->MouseX - _mleft(obj);
         y = imsg->MouseY - _mtop(obj);
         if (x < 0 || y < 0 || (ULONG)x >= Grid_Width(obj) || (ULONG)y >= Grid_Height(obj))
