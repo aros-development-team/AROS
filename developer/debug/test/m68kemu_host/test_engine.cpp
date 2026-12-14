@@ -1535,6 +1535,29 @@ static void t_decline_pflusha()
     OK();
 }
 
+static void t_decline_mmu_movec()
+{
+    TEST("Engine declines MMU MOVEC write and read, then resumes");
+    M68KEmuLibBase base = {};
+    TestDomain d = {};
+    d.moveq = true;
+    auto *ctx = with_engine(&base, &d, M68KCPU_ENGINE);
+    CHK(ctx, "ctx null");
+    /* NOP; MOVEQ #43,D1; MOVEC D1,MMUSR; MOVEC MMUSR,D2;
+       MOVEQ #1,D0; ADD.L D2,D0; RTS */
+    const UWORD prog[] = {0x4E71, 0x722B, 0x4E7B, 0x1805, 0x4E7A, 0x2805, 0x7001, 0xD082, 0x4E75};
+    ctx->entry_point = words(ctx, prog, sizeof(prog) / sizeof(prog[0]));
+    CHK(ctx->entry_point, "alloc failed");
+
+    LONG result = M68KEmu_Execute(ctx);
+    CHK(result == 36 && !ctx->faulted && !ctx->eng_fault && !ctx->eng_refused,
+        "MOVEC readback did not cross the fallback boundary");
+    CHK(d.runs == 4 && d.retired == 2 && ctx->eng_interp == 5 && ctx->last_exc == 0,
+        "MOVEC did not complete as one interpreter step per decline");
+    M68KEmu_DestroyContext(ctx);
+    OK();
+}
+
 void t_moveq_values()
 {
     TEST("MOVEQ engine: its values come back");
@@ -1644,6 +1667,7 @@ int main()
     t_decline_42();
     t_decline_loop();
     t_decline_pflusha();
+    t_decline_mmu_movec();
     t_moveq_values();
     t_moveq_flags();
     t_no_cpu_auto();

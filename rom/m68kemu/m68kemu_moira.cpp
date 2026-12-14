@@ -72,6 +72,72 @@ class AROSMoira : public Moira
     u32 trap_frame_top = 0;
     bool trap_frame_blocked = false;
 
+    u32 mmu_registers[8] = {};
+    struct
+    {
+        bool active = false;
+        u16 extension = 0;
+        u32 usp = 0;
+    } mmu_movec;
+
+    void cpuDidReset() override
+    {
+        for (int i = 0; i < 8; i++)
+            mmu_registers[i] = 0;
+    }
+
+    static int mmuMovecIndex(u16 extension)
+    {
+        const int selector = extension & 0x0FFF;
+        if (selector >= 0x003 && selector <= 0x007)
+            return selector - 0x003;
+        if (selector >= 0x805 && selector <= 0x807)
+            return selector - 0x805 + 5;
+        return -1;
+    }
+
+    void cancelMmuMovec()
+    {
+        if (!mmu_movec.active)
+            return;
+        setUSP(mmu_movec.usp);
+        setIRC(mmu_movec.extension);
+        mmu_movec.active = false;
+    }
+
+    void executeMmuMovec(u16 op, int index)
+    {
+        /* 68040 register fields with the TC and TTR enable bits excluded. */
+        static constexpr u32 masks[] = {
+            0x00004000,                         /* TC */
+            0xFFFF6364, 0xFFFF6364, 0xFFFF6364, 0xFFFF6364, /* ITT0/1, DTT0/1 */
+            0xFFFFFFF7,                         /* MMUSR */
+            0xFFFFFE00, 0xFFFFFE00              /* URP, SRP */
+        };
+        const u32 next = getPC() + 4;
+
+        /* Leave the general register nibble intact and borrow the inactive USP.
+           Exception and IRQ entry cancel the swap before touching the frame or queue. */
+        mmu_movec.active = true;
+        mmu_movec.extension = getIRC();
+        mmu_movec.usp = getUSP();
+        setIRC((mmu_movec.extension & 0xF000) | 0x0800);
+        if (op == 0x4E7A)
+            setUSP(mmu_registers[index]);
+        execute();
+        if (!mmu_movec.active)
+            return;
+        if (getPC0() != next)
+        {
+            cancelMmuMovec(); /* STOP or HALT can leave the queue unconsumed. */
+            return;
+        }
+        if (op == 0x4E7B)
+            mmu_registers[index] = getUSP() & masks[index];
+        setUSP(mmu_movec.usp);
+        mmu_movec.active = false;
+    }
+
 public:
     struct M68KEmuContext *ctx;
     struct M68KTaskState *ts;       /* the task this CPU runs for */
@@ -609,6 +675,15 @@ public:
     {
         const u16 op = getIRD();
 
+        if (cpuModel == Model::M68LC040 && (op == 0x4E7A || op == 0x4E7B) && (getSR() & 0x2000))
+        {
+            const int index = mmuMovecIndex(getIRC());
+            if (index >= 0)
+            {
+                executeMmuMovec(op, index);
+                return;
+            }
+        }
         if (cpuModel == Model::M68LC040 && ((op & 0xFFE0) == 0xF500 || (op & 0xFFD8) == 0xF548))
             setIRD((getSR() & 0x2000) ? 0x4E71 : 0x4E70);
         execute();
@@ -1156,6 +1231,7 @@ public:
 
     void willInterrupt(u8 level) override
     {
+        cancelMmuMovec();
         ctx->last_exc = 24 + level;
         ctx->last_exc_pc = getPC0();
     }
@@ -1448,6 +1524,7 @@ public:
      */
     void willExecute(M68kException exc, u16 vector) override
     {
+        cancelMmuMovec();
         /* Moira's LC040 uses format 2 for these traps and format 0 otherwise. */
         const u32 format = (exc == M68kException::DIVIDE_BY_ZERO ||
                             exc == M68kException::CHK || exc == M68kException::TRAPV) ? 2 : 0;
@@ -1489,16 +1566,16 @@ public:
             ctx->last_exc = (ULONG)exc;
             ctx->last_exc_pc = getPC0();
 
-            /* A MOVEC on a control register the core does not implement
-               (the 68040 TT/MMU registers SysInfo reads) is skipped: the
-               destination reads 0, as an MMU that is switched off would. */
+            /* Keep the default skip for unsupported MOVEC selectors. The LC040
+               MMU registers are handled in executeInsn(). */
             if (exc == M68kException::ILLEGAL &&
                 (vec == 0 || vec == M68KEMU_RTE_ADDR || vec == M68KEMU_SKIP4_STUB || vec == M68KEMU_FAULT_STUB))
             {
-                u16 op = m68k_read16(ctx, getPC0());
-                if (op == 0x4E7A || op == 0x4E7B)
+                const u16 op = m68k_read16(ctx, getPC0());
+                const bool movec = op == 0x4E7A || op == 0x4E7B;
+                const u16 ext = (movec) ? m68k_read16(ctx, getPC0() + 2) : 0;
+                if (movec && (cpuModel != Model::M68LC040 || mmuMovecIndex(ext) < 0))
                 {
-                    u16 ext = m68k_read16(ctx, getPC0() + 2);
                     if (op == 0x4E7A)
                     {
                         if (ext & 0x8000) setA((ext >> 12) & 7, 0); else setD((ext >> 12) & 7, 0);

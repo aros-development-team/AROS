@@ -364,6 +364,8 @@ within the emulator.
 
 ### CPU
 
+- The 68040 MMU registers support supervisor MOVEC readback with translation disabled.
+  PTEST leaves MMUSR intact.
 - No interrupt delivery to m68k code (INTREQR/INTENA return 0)
 - Single-threaded: one m68k instruction at a time, no cycle counting
 

@@ -579,7 +579,7 @@ static void test_special_cases_and_linef()
 
     CodeBuf c(ctx, ENTRY_ADDR);
     c.w16(0x702A);                      /* moveq #42,d0 */
-    c.w16(0x4E7A); c.w16(0x0003);       /* movec tc,d0 -> skipped, sets d0=0 */
+    c.w16(0x4E7A); c.w16(0x0808);       /* MOVEC $808,D0: unsupported, skips and clears D0 */
     c.w16(0xF418);                      /* cinva nc -> emulated by emulate040 */
     c.w16(0x4E71);                      /* nop */
     ULONG pc_linef = c.here();

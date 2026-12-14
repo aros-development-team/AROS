@@ -410,13 +410,14 @@ static void t_mmu_off()
     auto *ctx = M68KEmu_CreateContext(&base);
     CHK(ctx, "CreateContext failed");
 
-    /* Each MMU word is followed by MOVE.L Dn,(A1)+, then MOVEC MMUSR,D0. */
+    /* Each MMU word is followed by MOVE.L Dn,(A1)+. The tail reads reset MMUSR,
+       writes A2 to MMUSR, runs PTESTW and PTESTR, then reads MMUSR into D2. */
     const UWORD prog[] = {
         0xF500, 0x22C1, 0xF508, 0x22C2, 0xF510, 0x22C3, 0xF518, 0x22C4,
         0xF548, 0x22C5, 0xF568, 0x22C6, 0xF509, 0x22C7, 0xF56A, 0x22C1,
-        0x4E7A, 0x0805, 0x4E71, 0x4E71
+        0x4E7A, 0x0805, 0x4E7B, 0xA805, 0xF548, 0xF568, 0x4E7A, 0x2805, 0x4E71, 0x4E71
     };
-    constexpr unsigned movec_word = sizeof(prog) / sizeof(prog[0]) - 4;
+    constexpr unsigned movec_word = sizeof(prog) / sizeof(prog[0]) - 10;
     ULONG code = M68KEmu_HeapAlloc(ctx, sizeof(prog), 0);
     ULONG markers = M68KEmu_HeapAlloc(ctx, movec_word * 2, MEMF_CLEAR);
     CHK(code && markers, "HeapAlloc failed");
@@ -459,9 +460,12 @@ static void t_mmu_off()
     }
 
     CHK(cpu.getD(0) != 0, "D0 must start nonzero for MOVEC");
-    CHK(cpu.engFallback() && cpu.getPC0() == M68KEMU_RTE_ADDR, "MOVEC skip did not enter RTE");
     CHK(cpu.engFallback() && cpu.getPC0() == code + 2 * (movec_word + 2) &&
-        cpu.getD(0) == 0 && !ctx->faulted, "MOVEC MMUSR did not read zero and resume");
+        cpu.getD(0) == 0 && !ctx->faulted, "MOVEC did not read reset MMUSR in one step");
+    cpu.setA(2, 0x89ABCDEF);
+    CHK(cpu.engFallback() && cpu.engFallback() && cpu.engFallback() && cpu.engFallback() &&
+        cpu.getPC0() == code + 2 * (movec_word + 8) && cpu.getD(2) == 0x89ABCDE7,
+        "PTEST did not preserve the MMUSR written by MOVEC");
     M68KEmu_DestroyContext(ctx);
     OK();
 }
@@ -505,6 +509,214 @@ static void t_mmu_user_privilege()
         CHK(!(cpu.getD(0) & 0x2000), "stacked SR had S set");
     }
 
+    M68KEmu_DestroyContext(ctx);
+    OK();
+}
+
+static constexpr struct
+{
+    u16 selector;
+    u32 written, expected;
+} mmu_movec_cases[] = {
+    {0x003, 0xFFFFFFFF, 0x00004000}, /* TC */
+    {0x004, 0x12A5FFFF, 0x12A56364}, /* ITT0 */
+    {0x005, 0x3496DFFF, 0x34964364}, /* ITT1 */
+    {0x006, 0x56C3BFFF, 0x56C32364}, /* DTT0 */
+    {0x007, 0x78E19FFF, 0x78E10364}, /* DTT1 */
+    {0x805, 0x89ABCDEF, 0x89ABCDE7}, /* MMUSR */
+    {0x806, 0x123457FF, 0x12345600}, /* URP */
+    {0x807, 0xFEDCBFFF, 0xFEDCBE00}  /* SRP */
+};
+
+static void stage_movec(AROSMoira &cpu, u32 pc, u16 op, u16 extension)
+{
+    m68k_write16(cpu.ctx, pc, op);
+    m68k_write16(cpu.ctx, pc + 2, extension);
+    cpu.engSetPC(pc);
+}
+
+static bool step_movec(AROSMoira &cpu, u32 pc, u16 op, u16 extension)
+{
+    stage_movec(cpu, pc, op, extension);
+    const u32 usp = cpu.getUSP();
+    const u8 ccr = cpu.getCCR();
+    return cpu.engFallback() && cpu.getPC() == pc + 4 && cpu.getPC0() == pc + 4 &&
+        cpu.getUSP() == usp && cpu.getCCR() == ccr &&
+        cpu.getIRD() == m68k_read16(cpu.ctx, pc + 4) &&
+        cpu.getIRC() == m68k_read16(cpu.ctx, pc + 6);
+}
+
+static bool mmu_bank_round_trip(AROSMoira &cpu, u32 code, bool from_address)
+{
+    /* Bit 14 is writable in all of these registers. Change it in the second pass. */
+    const u32 flip = (from_address) ? 0x4000 : 0;
+    for (const auto &reg : mmu_movec_cases)
+    {
+        const u32 value = reg.written ^ flip;
+        if (from_address)
+            cpu.setA(2, value);
+        else
+            cpu.setD(1, value);
+        const u16 src = (from_address) ? 0xA000 : 0x1000;
+        if (!step_movec(cpu, code, 0x4E7B, src | reg.selector))
+            return false;
+        if (((from_address) ? cpu.getA(2) : cpu.getD(1)) != value)
+            return false;
+    }
+    for (const auto &reg : mmu_movec_cases)
+    {
+        const u16 dst = (from_address) ? 0x1000 : 0xA000;
+        cpu.setD(1, 0xFFFFFFFF);
+        cpu.setA(2, 0xFFFFFFFF);
+        if (!step_movec(cpu, code, 0x4E7A, dst | reg.selector))
+            return false;
+        if (((from_address) ? cpu.getD(1) : cpu.getA(2)) != (reg.expected ^ flip))
+            return false;
+    }
+    return true;
+}
+
+static bool mmu_bank_reset_values(AROSMoira &cpu, u32 code)
+{
+    for (const auto &reg : mmu_movec_cases)
+    {
+        cpu.setD(1, 0xFFFFFFFF);
+        if (!step_movec(cpu, code, 0x4E7A, 0x1000 | reg.selector) || cpu.getD(1))
+            return false;
+    }
+    return true;
+}
+
+static void t_mmu_movec_bank()
+{
+    TEST("MOVEC MMU masks, register banks and vector 4");
+    M68KEmuLibBase base = {};
+    auto *ctx = M68KEmu_CreateContext(&base);
+    CHK(ctx, "CreateContext failed");
+    const u32 code = M68KEmu_HeapAlloc(ctx, 16, MEMF_CLEAR);
+    CHK(code, "HeapAlloc failed");
+    const u32 handler = code + 8;
+    ctx->low_guard = FALSE;
+    m68k_write32(ctx, 4 * 4, handler);
+    m68k_write16(ctx, code + 4, 0x7C2A); /* MOVEQ #42,D6 */
+    m68k_write16(ctx, handler, 0x7E63);  /* MOVEQ #99,D7 */
+
+    AROSMoira cpu(ctx);
+    cpu.setModel(Model::M68LC040);
+    cpu.reset();
+    cpu.setA(7, ctx->stack_top - 16);
+    cpu.setUSP(ctx->stack_top - 256);
+    cpu.setCCR(0x1B);
+    CHK(mmu_bank_round_trip(cpu, code, false), "Dn write or An read of the MMU bank");
+    CHK(mmu_bank_round_trip(cpu, code, true), "An write or Dn read of the MMU bank");
+    CHK(cpu.engFallback() && cpu.getPC0() == code + 6 && cpu.getD(6) == 42,
+        "instruction after MOVEC did not run");
+    CHK(ctx->last_exc == 0 && cpu.getD(7) == 0, "MMU MOVEC entered vector 4");
+
+    AROSMoira other(ctx);
+    other.setModel(Model::M68LC040);
+    other.reset();
+    other.setA(7, ctx->stack_top - 512);
+    CHK(mmu_bank_reset_values(other, code), "MMU registers leaked to another CPU");
+    CHK(step_movec(cpu, code, 0x4E7A, 0x1807) && cpu.getD(1) == 0xFEDCFE00,
+        "original CPU lost its SRP");
+    cpu.reset();
+    cpu.setA(7, ctx->stack_top - 16);
+    CHK(mmu_bank_reset_values(cpu, code), "CPU reset did not clear the MMU bank");
+
+    stage_movec(cpu, code, 0x4E7A, 0x1808);
+    CHK(cpu.engFallback() && cpu.getPC0() == handler && ctx->last_exc == 4 &&
+        cpu.engFallback() && cpu.getD(7) == 99 && m68k_read32(ctx, 4 * 4) == handler,
+        "unsupported MOVEC did not run the program vector 4 handler");
+    M68KEmu_DestroyContext(ctx);
+    OK();
+}
+
+static void t_mmu_movec_user()
+{
+    TEST("User MOVEC takes vector 8 and preserves the MMU bank and registers");
+    M68KEmuLibBase base = {};
+    auto *ctx = M68KEmu_CreateContext(&base);
+    CHK(ctx, "CreateContext failed");
+    const u32 code = M68KEmu_HeapAlloc(ctx, 16, MEMF_CLEAR);
+    CHK(code, "HeapAlloc failed");
+    const u32 handler = code + 8, sp = ctx->stack_top - 16, usp = sp - 256;
+    ctx->low_guard = FALSE;
+    m68k_write32(ctx, 8 * 4, handler);
+    m68k_write16(ctx, handler, 0x4E7A);     /* MOVEC MMUSR,D3 */
+    m68k_write16(ctx, handler + 2, 0x3805);
+
+    AROSMoira cpu(ctx);
+    cpu.setModel(Model::M68LC040);
+    cpu.reset();
+    cpu.setA(7, sp);
+    cpu.setUSP(usp);
+    cpu.setD(0, 0x12345001);
+    stage_movec(cpu, code, 0x4E7B, 0x0805);
+    cpu.engFallback();
+    for (const u16 op : {0x4E7A, 0x4E7B})
+    {
+        cpu.setA(7, sp);
+        cpu.setD(2, 0x87654001);
+        cpu.setD(3, 0);
+        cpu.setSR(0x001B);
+        stage_movec(cpu, code, op, 0x2805);
+        CHK(cpu.engFallback() && cpu.getPC0() == handler && ctx->last_exc == 8,
+            "user MOVEC did not take vector 8");
+        CHK(cpu.getA(7) == sp - 8 && m68k_read16(ctx, sp - 8) == 0x001B &&
+            m68k_read32(ctx, sp - 6) == code && m68k_read16(ctx, sp - 2) == 8 * 4,
+            "user MOVEC stacked the wrong SR, PC or vector word");
+        CHK(cpu.getD(2) == 0x87654001 && cpu.getUSP() == usp && cpu.engFallback() &&
+            cpu.getPC0() == handler + 4 && cpu.getD(3) == 0x12345001,
+            "user MOVEC changed the operand, USP or MMUSR");
+    }
+    M68KEmu_DestroyContext(ctx);
+    OK();
+}
+
+static void t_mmu_movec_preempted(bool trace)
+{
+    TEST((trace) ? "Pending trace preempts MOVEC" : "Pending interrupt preempts MOVEC");
+    M68KEmuLibBase base = {};
+    auto *ctx = M68KEmu_CreateContext(&base);
+    CHK(ctx, "CreateContext failed");
+    const u32 code = M68KEmu_HeapAlloc(ctx, 24, MEMF_CLEAR);
+    CHK(code, "HeapAlloc failed");
+    const u32 handler = code + 6, sp = ctx->stack_top - 16, usp = sp - 256;
+    const unsigned vector = (trace) ? 9 : 27;
+    ctx->low_guard = FALSE;
+    m68k_write32(ctx, vector * 4, handler);
+    m68k_write16(ctx, code, 0x4E71);     /* NOP to schedule a trace or sample IPL. */
+    m68k_write16(ctx, handler, 0x4E6A); /* MOVE USP,A2 at the MOVEC fall-through PC. */
+    m68k_write16(ctx, handler + 2, 0x4E7A);
+    m68k_write16(ctx, handler + 4, 0x3805); /* MOVEC MMUSR,D3 */
+
+    AROSMoira cpu(ctx);
+    cpu.setModel(Model::M68LC040);
+    cpu.reset();
+    cpu.setA(7, sp);
+    cpu.setUSP(usp);
+    cpu.setD(0, 0x12345001);
+    stage_movec(cpu, code + 14, 0x4E7B, 0x0805);
+    cpu.engFallback();
+    for (const u16 op : {0x4E7A, 0x4E7B})
+    {
+        cpu.setA(2, 0);
+        cpu.setA(7, sp);
+        cpu.setD(1, 0x87654001);
+        cpu.setD(3, 0);
+        cpu.setSR((trace) ? 0xA000 : 0x2000);
+        cpu.setIPL((trace) ? 0 : 3);
+        stage_movec(cpu, code + 2, op, 0x1805);
+        cpu.engSetPC(code);
+        CHK(cpu.engFallback() && cpu.getPC0() == code + 2, "NOP did not reach MOVEC");
+        CHK(cpu.engFallback() && cpu.getPC0() == handler && ctx->last_exc == vector &&
+            m68k_read32(ctx, sp - 6) == code + 2, "event did not preempt MOVEC");
+        cpu.setIPL(0);
+        CHK(cpu.getD(1) == 0x87654001 && cpu.engFallback() && cpu.getA(2) == usp &&
+            cpu.engFallback() && cpu.getPC0() == handler + 6 && cpu.getD(3) == 0x12345001,
+            "preempted MOVEC changed the operand, USP or MMUSR");
+    }
     M68KEmu_DestroyContext(ctx);
     OK();
 }
@@ -996,7 +1208,8 @@ static void t_low_vbr_vectors()
 
     const UWORD trap_prog[] = { 0x4E40, 0x4E75 };                         /* TRAP #0; RTS */
     const UWORD cpush_prog[] = { 0x7009, 0xF4F8, 0x5280, 0x4E75 };        /* MOVEQ #9,D0; CPUSHA BC; ADDQ.L #1,D0; RTS */
-    const UWORD movec_prog[] = { 0x70FF, 0x4E7A, 0x0003, 0x5E80, 0x4E75 }; /* MOVEQ #-1,D0; MOVEC TC,D0; ADDQ.L #7,D0; RTS */
+    /* MOVEQ #-1,D0; MOVEC from unsupported selector $808; ADDQ.L #7,D0; RTS */
+    const UWORD movec_prog[] = { 0x70FF, 0x4E7A, 0x0808, 0x5E80, 0x4E75 };
     for (ULONG odd = 0; odd < 2; ++odd)
     {
         ULONG vbr = table | odd;
@@ -1066,6 +1279,10 @@ int main()
     t_input_callback();
     t_mmu_off();
     t_mmu_user_privilege();
+    t_mmu_movec_bank();
+    t_mmu_movec_user();
+    t_mmu_movec_preempted(false);
+    t_mmu_movec_preempted(true);
     t_fline_after_040();
     t_odd_vbr_vectors();
     t_linea_vbr_supervisor();
