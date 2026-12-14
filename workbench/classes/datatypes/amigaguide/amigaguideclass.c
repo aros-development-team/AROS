@@ -220,10 +220,19 @@ IPTR om_new(Class *cl, Object *obj, struct opSet *msg)
    }
 
    /* if the caller didn't ask for a specific node start with "main" */
-   data->ag_InitialNode = CopyAGString(cl, obj,
+   /* Both allocations depend on the instance pool. If it could not be
+    * created, or the initial node name could not be allocated, OM_NEW must
+    * fail before scanning or looking up any node. */
+   data->ag_InitialNode = NULL;
+   data->ag_File = NULL;
+   if(data->ag_Pool != NULL)
+      data->ag_InitialNode = CopyAGString(cl, obj,
                                        (nodename != NULL) ? nodename : (STRPTR) "main");
 
-   data->ag_File = AllocAGFile(cl, obj);
+   if(data->ag_InitialNode == NULL)
+      rv = 0;
+   if(rv != 0)
+      data->ag_File = AllocAGFile(cl, obj);
    if(data->ag_File == NULL)
       rv = 0;
    else
@@ -248,7 +257,11 @@ IPTR om_new(Class *cl, Object *obj, struct opSet *msg)
          case DTST_FILE:
    	    data->ag_File->agf_Handle = handle;
             data->ag_File->agf_Lock = DupLockFromFH(handle);
-   	    ScanFile(cl, obj, data->ag_File);
+            if(!ScanFile(cl, obj, data->ag_File))
+            {
+               rv = 0;
+               break;
+            }
 
             /* A database isn't required to provide a node called "main".
                If the default initial node isn't part of this file, fall
@@ -1352,8 +1365,8 @@ IPTR dtm_goto(Class *cl, Object *obj, struct dtGoto *msg)
    {
       ta.ta_Name = fontname;
       DB(("parse font %s\n", data->ag_File->agf_Font));
-      ParseFontLine(cl, obj, data->ag_File->agf_Font, &ta);
-      textattr = &ta;
+      if(ParseFontLine(cl, obj, data->ag_File->agf_Font, &ta, sizeof(fontname)))
+         textattr = &ta;
    }
 
    DB(("try loading object \"%s\"\n", msg->dtg_NodeName));
@@ -1406,7 +1419,8 @@ IPTR dtm_goto(Class *cl, Object *obj, struct dtGoto *msg)
                   /* search current list of opened AG files */
                   while(agf->agf_Node.ln_Succ != NULL)
                   {
-                     if(SameLock(agf->agf_Lock, lock) == LOCK_SAME)
+                     if(!agf->agf_Flags.ScanFailed &&
+                        SameLock(agf->agf_Lock, lock) == LOCK_SAME)
                      {
                         /* found a previously opened AG file, so try to find node */
                         agnode = GetAGNode(cl, obj, agf, FilePart(msg->dtg_NodeName));
@@ -1432,9 +1446,11 @@ IPTR dtm_goto(Class *cl, Object *obj, struct dtGoto *msg)
                            agf->agf_Lock = DupLockFromFH(agf->agf_Handle);
                            agf->agf_Flags.CloseHandle = TRUE;
                            lock = BNULL;
-                           ScanFile(cl, obj, agf);
-                           data->ag_File = agf;
-                           agnode = GetAGNode(cl, obj, data->ag_File, FilePart(msg->dtg_NodeName));
+                           if(ScanFile(cl, obj, agf))
+                           {
+                              data->ag_File = agf;
+                              agnode = GetAGNode(cl, obj, data->ag_File, FilePart(msg->dtg_NodeName));
+                           }
                         }
                      }
                   }
@@ -1518,8 +1534,8 @@ IPTR dtm_goto(Class *cl, Object *obj, struct dtGoto *msg)
             if(agnode->agn_Font != NULL)
             {
                ta.ta_Name = fontname;
-               ParseFontLine(cl, obj, agnode->agn_Font, &ta);
-               textattr = &ta;
+               if(ParseFontLine(cl, obj, agnode->agn_Font, &ta, sizeof(fontname)))
+                  textattr = &ta;
             }
 
             dt = ObtainDataTypeA(DTST_FILE, (APTR) agobj->ago_TmpHandle, NULL);
