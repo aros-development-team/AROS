@@ -781,6 +781,7 @@ int WriteOutDTD(struct DTDesc *TheDTDesc)
   TheDTDesc->Pattern[0]='#';
   TheDTDesc->Pattern[1]='?';
   TheDTDesc->Pattern[2]='\0';
+  TheDTDesc->DTH.dth_Pattern=TheDTDesc->Pattern;
  }
 
  if(TheDTDesc->DTCD)
