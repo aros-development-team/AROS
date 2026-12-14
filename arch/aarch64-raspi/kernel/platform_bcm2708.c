@@ -264,6 +264,8 @@ static IPTR bcm2708_probe(struct ARM_Implementation *krnARMImpl, struct TagItem 
     krnARMImpl->ARMI_GetTime = &bcm27xx_get_time;
     krnARMImpl->ARMI_InitTimer = &bcm2708_init_gputimer;
     krnARMImpl->ARMI_LED_Toggle = &bcm27xx_toggle_led;
+    krnARMImpl->ARMI_Reset = &bcm27xx_reset;
+    krnARMImpl->ARMI_PowerOff = &bcm27xx_poweroff;
 
     krnARMImpl->ARMI_SerPutChar = &bcm27xx_ser_putc;
     krnARMImpl->ARMI_SerGetChar = &bcm27xx_ser_getc;
