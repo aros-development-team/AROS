@@ -795,7 +795,7 @@ void reshape_panel(Project active)
 		}
 		/** Redraw the project bar **/
 #ifndef JANOPREF
-		hovered_panel = Wnd->Flags & WFLG_WINDOWACTIVE ?
+		hovered_panel = (Wnd->Flags & WFLG_WINDOWACTIVE) ?
 		                panel_at(Wnd->MouseX, Wnd->MouseY) : NULL;
 #endif
 		for(lst=first; lst; lst=lst->next) {
