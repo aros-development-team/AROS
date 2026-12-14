@@ -86,7 +86,7 @@ include $(SRCDIR)/config/aros.cfg
 #MM     kernel-hidd-acpipowermeter \
 #MM     kernel-usb-poseidon \
 #MM     kernel-usb-pcixhci \
-#MM     kernel-usb-romstrap-sbi-riscv64 \
+#MM     kernel-usb-romstrap-xhci \
 #MM     kernel-usb-classes-hub \
 #MM     kernel-usb-classes-hubss \
 #MM     kernel-usb-classes-massstorage \
