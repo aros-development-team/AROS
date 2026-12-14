@@ -973,6 +973,16 @@ void PCIDT__Root__Get(OOP_Class *cl, OOP_Object *o, struct pRoot_Get *msg)
             handled = TRUE;
             *msg->storage = (IPTR)TRUE;
             break;
+
+        case aoHidd_PCIDriver_IOBase:
+            /* Added to I/O BARs: where the I/O window sits in CPU space */
+            {
+                struct pcidt_bridge *b = &((struct PCIDTBusData *)OOP_INST_DATA(cl, o))->bridge;
+
+                handled = TRUE;
+                *msg->storage = b->ioCpuBase - b->ioPciBase;
+            }
+            break;
         }
     }
 
