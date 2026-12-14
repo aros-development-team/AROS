@@ -97,6 +97,7 @@ static void set_active_window(struct IntuitionBase *base, struct Window *window)
 
 #include "m68kemu_offsets.h"
 #include "m68kemu_shadow.h"
+#include "m68kemu_thunks.h"
 #include "input_setup.inc"
 
 struct M68KInputHandler;
@@ -109,7 +110,7 @@ static BOOL m68k_chipset_irq_active_for(const struct InputTestChipset *chip, str
 }
 struct M68KEmuContext
 {
-    struct M68KIoMap ioreqs[2];
+    struct M68KIoMap ioreqs[M68KEMU_MAX_IOREQS];
     struct M68KChild *held_children;
     struct M68KInputHandler *input_handlers;
     struct M68KGil gil;
@@ -139,8 +140,9 @@ enum { REQUEST = 0x500, OTHER_REQUEST = 0x580, FIRST = 0x600, SECOND = 0x620,
        CODE = 0x700, COOKIE = 0x780, CHILD_CODE = 0x800, INSERT = 0x900,
        SYSBASE = 0x1000, IBASE = 0x1300, WINDOW = 0x1400, SCREEN = 0x1500,
        OTHER_WINDOW = 0x1600, OTHER_SCREEN = 0x1700, GUEST_TASK = 0x1800,
-       HEAP = 0x2000, MEMORY_SIZE = 0x10000 };
+       KEY_OUTPUT = 0x1900, HEAP = 0x2000, MEMORY_SIZE = 0x10000 };
 enum { WINDOW_TYPE = 278, SCREEN_TYPE = 235, TASK_TYPE = 236 };
+enum { RETURN_KEY = 0x44, KEY_HISTORY = 0x11223344 };
 
 static unsigned checks, failures, guest_calls, additions, removals, native_blocks, guest_blocks, closes;
 static unsigned controls_with_gil, timer_opens;
@@ -163,7 +165,9 @@ static ULONG elapsed_us, deadline_us;
 static unsigned lock_wakes, lock_waits, timer_sends;
 static enum { YIELD_FIRST, TIMEOUT_FIRST, TIMEOUT_THEN_GRANT, QUEUED_AHEAD, SYNC_WAIT } contention;
 static enum { REWRITE, IDENTITY, BAD_CHAIN, CYCLE, EAT, PAYLOAD, PAYLOAD_TO_MOUSE, PAYLOAD_DROP,
-              MOUSE_TO_PAYLOAD, TIMEOUT } mode;
+              MOUSE_TO_PAYLOAD, TIMEOUT, KEY_CONVERT, KEY_REFUSE } mode;
+static LONG key_length;
+static BOOL key_unchanged, key_refused;
 
 static void check(BOOL condition, const char *text)
 {
@@ -330,16 +334,17 @@ const struct M68KStructLayout *shadow_find_layout(const char *name)
 
 #include "input_shadows.inc"
 
-struct CPU { ULONG a[2], d[1]; };
-static ULONG M68KEmu_GetA(void *cpu, int reg) { return ((struct CPU *)cpu)->a[reg]; }
+struct CPU { ULONG a[2], d[2]; };
+ULONG M68KEmu_GetA(void *cpu, int reg) { return ((struct CPU *)cpu)->a[reg]; }
+ULONG M68KEmu_GetD(void *cpu, int reg) { return ((struct CPU *)cpu)->d[reg]; }
 static void *m68k_to_host_or_shadow(struct M68KEmuContext *ctx, ULONG addr)
 {
     (void)ctx;
     return addr == GUEST_TASK ? &app : NULL;
 }
-#define THUNK_A(reg) (((struct CPU *)cpu)->a[reg])
-#define THUNK_D(reg) (((struct CPU *)cpu)->d[reg])
 #include "input_signal.inc"
+
+static BOOL callback_key(struct M68KEmuContext *ctx, ULONG code, ULONG first, ULONG second);
 
 static BOOL M68KEmu_PrepareInputCallback(struct M68KEmuContext *ctx)
 {
@@ -441,6 +446,9 @@ static BOOL M68KEmu_CallInputCallback(struct M68KEmuContext *ctx, ULONG code, co
     case TIMEOUT:
         m68k_write16(ctx, first + 6, 99);
         return FALSE;
+    case KEY_CONVERT:
+    case KEY_REFUSE:
+        return callback_key(ctx, code, first, second);
     case IDENTITY:
         return TRUE;
     }
@@ -800,6 +808,66 @@ static void M68KEmu_FreeNestCpus(struct M68KEmuContext *ctx, struct M68KTaskStat
 static void Remove(struct Node *node) { (void)node; abort(); }
 static void FreeMem(APTR block, IPTR size) { (void)block; (void)size; abort(); }
 #include "input_lifetime.inc"
+static void CopyMem(const void *src, void *dst, ULONG len) { memcpy(dst, src, len); }
+
+static LONG RawKeyConvert(const struct InputEvent *event, STRPTR buffer, LONG len, APTR keymap)
+{
+    if (len < 1 || keymap || event->ie_NextEvent || event->ie_Class != IECLASS_RAWKEY ||
+        event->ie_SubClass != 3 || event->ie_Code != RETURN_KEY || event->ie_Qualifier != 0 ||
+        event->ie_Prev1DownCode != 0x11 || event->ie_Prev1DownQual != 0x22 ||
+        event->ie_Prev2DownCode != 0x33 || event->ie_Prev2DownQual != 0x44)
+        return -1;
+    buffer[0] = '\r';
+    return 1;
+}
+
+#include "input_console.inc"
+
+static const struct M68KThunkEntry *console_entry(IPTR (*thunk)(struct M68KEmuContext *, void *))
+{
+    static const struct M68KFakeLibBase console = {
+        .thunks = dev_console_tab,
+        .num_thunks = sizeof(dev_console_tab) / sizeof(dev_console_tab[0]),
+        .name = "console.device"
+    };
+
+    for (ULONG i = 0; i < console.num_thunks; i++)
+        if (console.thunks[i].thunk == thunk)
+            return input_thunk_entry(&console, console.thunks[i].lvo, FALSE);
+    abort();
+}
+
+static BOOL callback_key(struct M68KEmuContext *ctx, ULONG code, ULONG first, ULONG second)
+{
+    if (code == CODE)
+    {
+        key_unchanged = first && second && m68k_read32(ctx, second + IE_NEXT) == 0 &&
+            ctx->mem[first + IE_CLASS] == IECLASS_RAWKEY && ctx->mem[first + IE_SUBCLASS] == 3 &&
+            m68k_read16(ctx, first + IE_CODE) == RETURN_KEY &&
+            m68k_read16(ctx, first + IE_QUALIFIER) == 0 &&
+            m68k_read32(ctx, first + IE_POSITION) == KEY_HISTORY &&
+            ctx->mem[second + IE_CLASS] == IECLASS_RAWMOUSE;
+        return TRUE;
+    }
+
+    const struct M68KThunkEntry *entry = console_entry(con_RawKeyConvert);
+    if (!entry)
+        return FALSE;
+    struct CPU cpu = {{first, KEY_OUTPUT}, {0, 1}};
+    key_length = (LONG)entry->thunk(ctx, &cpu);
+    if (mode != KEY_REFUSE)
+        return TRUE;
+
+    m68k_write16(ctx, first + IE_CODE, 0);
+    entry = console_entry(dev_BeginIO);
+    if (!entry)
+    {
+        key_refused = TRUE;
+        return FALSE;
+    }
+    entry->thunk(ctx, &cpu);
+    return TRUE;
+}
 
 #ifndef FIXTURE_INPUT_TIMED_HANDOFF
 static void m68k_input_init(struct M68KEmuContext *ctx) { (void)ctx; }
@@ -840,6 +908,40 @@ static struct InputEvent *forward(struct M68KEmuContext *ctx, struct InputEvent 
     current = saved;
     guest_resume(ctx);
     return head;
+}
+
+static void check_key_conversion(struct M68KEmuContext *ctx)
+{
+    struct IORequest console = { .io_Device = &device };
+    struct InputEvent mouse = { .ie_Class = IECLASS_RAWMOUSE };
+    struct InputEvent key = {
+        .ie_NextEvent = &mouse, .ie_Class = IECLASS_RAWKEY, .ie_SubClass = 3,
+        .ie_Code = RETURN_KEY, .ie_Prev1DownCode = 0x11, .ie_Prev1DownQual = 0x22,
+        .ie_Prev2DownCode = 0x33, .ie_Prev2DownQual = 0x44
+    };
+    struct M68KIoMap *slot = &ctx->ioreqs[2];
+
+    slot->native = &console;
+    slot->kind = DEV_CONSOLE;
+    m68k_gil_release(ctx);
+    mode = KEY_CONVERT;
+    key_length = 0;
+    key_unchanged = FALSE;
+    ctx->mem[KEY_OUTPUT] = 0;
+    check(forward(ctx, &key) == &key && key_length == 1 && ctx->mem[KEY_OUTPUT] == '\r' &&
+          key_unchanged && key.ie_NextEvent == &mouse && !mouse.ie_NextEvent,
+          "RawKeyConvert returns a character and the next handler receives the original chain");
+
+    mode = KEY_REFUSE;
+    key_length = 0;
+    key_unchanged = key_refused = FALSE;
+    ctx->mem[KEY_OUTPUT] = 0;
+    check(forward(ctx, &key) == &key && key_length == 1 && ctx->mem[KEY_OUTPUT] == '\r' &&
+          key_refused && key_unchanged && key.ie_Code == RETURN_KEY,
+          "BeginIO after RawKeyConvert ends the callback before its event change is applied");
+
+    m68k_gil_obtain(ctx);
+    *slot = (struct M68KIoMap){0};
 }
 
 static void check_no_bid(struct M68KEmuContext *ctx, struct InputEvent *head, const char *text)
@@ -1323,6 +1425,8 @@ int main(void)
     check(!IsMsgPortEmpty(&port) && m68k_CheckIO(&ctx, &cpu) == OTHER_REQUEST &&
           m68k_WaitIO(&ctx, &cpu) == 0 && IsMsgPortEmpty(&port),
           "SendIO queues a completion consumable by CheckIO and WaitIO");
+
+    check_key_conversion(&ctx);
 
     mode = IDENTITY;
     ctx.running = FALSE;

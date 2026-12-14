@@ -721,6 +721,75 @@ static void t_mmu_movec_preempted(bool trace)
     OK();
 }
 
+static unsigned input_console_calls;
+
+static IPTR input_console_thunk(M68KEmuContext *, void *)
+{
+    ++input_console_calls;
+    return 1;
+}
+
+static void check_input_console_calls(M68KEmuContext *ctx, ULONG code, ULONG stack_samples,
+                                      ULONG console)
+{
+    ULONG regs[15] = {};
+    regs[9] = stack_samples;
+    regs[14] = console;
+    ULONG result = 0;
+    input_console_calls = 0;
+    bool complete = M68KEmu_CallInputCallback(ctx, code, regs, &result);
+    ULONG sp = m68k_read32(ctx, stack_samples);
+    bool returned = complete && result == 1 && input_console_calls == 1 &&
+                    sp && m68k_read32(ctx, stack_samples + 4) == sp;
+
+    regs[2] = 1;
+    m68k_write32(ctx, stack_samples + 4, 0);
+    input_console_calls = 0;
+    bool stopped = !M68KEmu_CallInputCallback(ctx, code, regs, &result);
+    const char *reason = static_cast<AROSMoira *>(ctx->input_cpu)->input_failure;
+    bool refused = stopped && reason && std::strcmp(reason, "unsupported library call") == 0 &&
+                   input_console_calls == 1 && sp && m68k_read32(ctx, stack_samples + 4) == sp;
+    CHK(returned, "RawKeyConvert did not return D0 to the next instruction with A7 restored");
+    CHK(refused, "BeginIO after RawKeyConvert did not end the callback as unsupported");
+    OK();
+}
+
+static void t_input_console_callback()
+{
+    TEST("Input callback: RawKeyConvert return and BeginIO refusal");
+    M68KEmuLibBase base = {};
+    M68KEmuContext *ctx = M68KEmu_CreateContext(&base);
+    CHK(ctx, "ctx null");
+    static const M68KThunkEntry manual_console[] = {
+        {30, input_console_thunk}, {48, input_console_thunk}
+    };
+    const UWORD words[] = {
+        0x22CF,         /* MOVE.L A7,(A1)+ */
+        0x4EAE, 0xFFD0, /* JSR -48(A6) */
+        0x22CF,         /* MOVE.L A7,(A1)+ */
+        0x4A82,         /* TST.L D2 */
+        0x6704,         /* BEQ.S to RTS */
+        0x4EAE, 0xFFE2, /* JSR -30(A6) */
+        0x4E75          /* RTS */
+    };
+    ULONG code = M68KEmu_HeapAlloc(ctx, sizeof(words), 0);
+    ULONG stack_samples = M68KEmu_HeapAlloc(ctx, 2 * sizeof(ULONG), MEMF_CLEAR);
+    ULONG console = M68KEmu_SetupLibBase(ctx, 1, "console.device", 8,
+                                       manual_console, 2, nullptr, 0);
+    if (!code || !stack_samples || !console || !M68KEmu_PrepareInputCallback(ctx))
+    {
+        M68KEmu_DestroyContext(ctx);
+        NG("console callback setup failed");
+    }
+
+    for (unsigned i = 0; i < sizeof(words) / sizeof(words[0]); ++i)
+        m68k_write16(ctx, code + i * 2, words[i]);
+    m68k_write16(ctx, M68KEMU_RTE_ADDR, 0x4E73);
+    check_input_console_calls(ctx, code, stack_samples, console);
+    M68KEmu_FreeInputCallback(ctx);
+    M68KEmu_DestroyContext(ctx);
+}
+
 static void t_fline_after_040()
 {
     TEST("Unconsumed F-line after emulated 68040 instruction faults instead of looping");
@@ -1283,6 +1352,7 @@ int main()
     t_mmu_movec_user();
     t_mmu_movec_preempted(false);
     t_mmu_movec_preempted(true);
+    t_input_console_callback();
     t_fline_after_040();
     t_odd_vbr_vectors();
     t_linea_vbr_supervisor();

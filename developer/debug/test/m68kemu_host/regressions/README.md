@@ -2671,6 +2671,10 @@ Unrelated null events reach the handler on a yield or with a free lock.
 After the actual drop and reuse step, a handler installed by the task at
 the reused address consumes a fresh raw-key event. Native process creation
 and 68k handler invocation use stand-ins here.
+It uses the callback thunk selector and console conversion thunk to check that
+`RawKeyConvert()` returns a character and preserves the chain for the next
+handler and that a later `BeginIO()` ends that invocation, with
+`test_moira_exec` checking D0, the stack on return and the reason for refusal.
 `test_moira_exec` also exercises the callback CPU with 68k instructions for
 Signal, a returned chain head, the instruction limit and a refused Wait.
 

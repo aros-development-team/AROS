@@ -2193,7 +2193,9 @@ m68k: CloseDevice(io)                     aborts an in-flight non-audio request 
 The input task tries the program lock and runs the handler on a dedicated
 interpreter CPU and guest stack. The handler gets the guest event chain in
 A0 and its data in A1, and returns the head in D0. It can Signal a task of
-the program. The instruction budget and the thunk boundary keep device
+the program and convert a raw key with `RawKeyConvert()` of console.device,
+which reads that one event and the default keymap.
+The instruction budget and the thunk boundary keep device
 or library waits off the input task. If the lock is busy, the owner has
 stopped, or the handler cannot finish, the chain passes through unchanged.
 
@@ -2543,11 +2545,9 @@ Messages the code prints mark the first group.
   Program](#loading-a-program) (overlays among them) fail the load
   (`m68kemu_memory.c`).
 - Devices outside `known_devices[]` do not open (`m68kemu_devices.c`).
-- A 68k input handler (`IND_ADDHANDLER`) may call `Signal()` and nothing
-  else: any other library or device call ends that run of the handler and
-  the chain passes through unchanged (`inputThunk()` in `m68kemu_moira.cpp`).
-  A handler that converts keys with console.device, as some requester
-  libraries do for their keyboard shortcuts, does not work.
+- A 68k input handler (`IND_ADDHANDLER`) may call `Signal()` or
+  `console.device`'s `RawKeyConvert()`. Any other library or device call ends
+  that run and passes the chain through unchanged (`inputThunk()` in `m68kemu_moira.cpp`).
   A handler skipped during `DoSyncAction()` cannot filter those events or
   signal the program for them. The same can happen for other native waits
   on `SIGF_INTUITION` alone or events on the lock owner's native stack.

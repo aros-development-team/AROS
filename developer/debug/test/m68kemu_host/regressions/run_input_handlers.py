@@ -40,6 +40,8 @@ def prepare(root, output):
     thunks = (rom / 'm68kemu_thunks_gen.c').read_text()
     has_bridge = 'struct M68KInputHandler\n{' in devices
     setup = re.search(r'struct M68KIoMap\s*\{[^}]*\}', intern, re.S).group() + ';\n'
+    setup += re.search(r'#define M68KEMU_MAX_IOREQS [^\n]+', intern)[0] + '\n'
+    setup += re.search(r'(?ms)^struct M68KFakeLibBase\n\{.*?^\};', intern)[0] + '\n'
     setup += devices[devices.index('#define IO_MSGTYPE'):devices.index('/* devices whose request')]
     if has_bridge:
         setup += '#define FIXTURE_INPUT_BRIDGE 1\n'
@@ -53,6 +55,15 @@ def prepare(root, output):
     written = (rom / 'm68kemu_thunks.c').read_text()
     write_signal(written, intern, thunks, output)
     prepare_lock(rom, output, intern, written)
+
+    moira = (rom / 'm68kemu_moira.cpp').read_text()
+    console = ('dev_AbortIO', 'console_base', 'con_RawKeyConvert')
+    console_code = '\n'.join(definition(devices, n) for n in console) + '\n'
+    console_code += re.search(r'(?ms)^static const struct M68KThunkEntry dev_console_tab\[\]'
+                              r' = \{.*?^\};', devices)[0] + '\n'
+    console_code += definition(moira, 'input_thunk_entry') + '\n'
+    (output / 'input_console.inc').write_text(console_code)
+
     shadow = (rom / 'm68kemu_shadow.c').read_text()
     projection = ''
     if 'void m68k_input_refresh_mouse(' in shadow:

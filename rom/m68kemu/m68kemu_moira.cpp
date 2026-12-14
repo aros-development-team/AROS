@@ -48,6 +48,23 @@ static bool returns_arg_pointer(const char *lib, ULONG lvo)
     return false;
 }
 
+/* The input task holds the program lock, but has no program task state. */
+static const struct M68KThunkEntry *input_thunk_entry(const struct M68KFakeLibBase *lib,
+                                                      ULONG lvo, BOOL is_signal)
+{
+    /* console.device -48 is RawKeyConvert. Only its manual thunk is safe here. */
+    if (!is_signal && (lvo != 48 || strcmp(lib->name, "console.device")))
+        return NULL;
+
+    for (ULONG i = 0; i < lib->num_thunks; i++)
+        if (lib->thunks[i].lvo == lvo && lib->thunks[i].thunk)
+            return &lib->thunks[i];
+    for (ULONG i = 0; is_signal && i < lib->num_gen_thunks; i++)
+        if (lib->gen_thunks[i].lvo == lvo && lib->gen_thunks[i].thunk)
+            return &lib->gen_thunks[i];
+    return NULL;
+}
+
 class AROSMoira : public Moira
 {
     /* What a Line-F FPU step left for engFallback(). The delegate cannot
@@ -221,29 +238,25 @@ public:
         /* input.device cannot sleep in a guest thunk or borrow a program
            task's native/DOS state. Signal is safe from this context. */
         const bool is_signal = lib.m68k_addr == ctx->m68k_sysbase && lvo == 324;
-        if (is_signal)
+        const struct M68KThunkEntry *found = input_thunk_entry(&lib, lvo, is_signal);
+        if (found && is_signal)
         {
             struct Task *target = static_cast<struct Task *>(m68k_to_host_or_shadow(ctx, getA(1)));
-            /* the hand-written table first, as for the program's own calls */
-            const struct M68KThunkEntry *found = nullptr;
-            for (ULONG i = 0; !found && i < lib.num_thunks; i++)
-                if (lib.thunks[i].lvo == lvo && lib.thunks[i].thunk)
-                    found = &lib.thunks[i];
-            for (ULONG i = 0; !found && i < lib.num_gen_thunks; i++)
-                if (lib.gen_thunks[i].lvo == lvo && lib.gen_thunks[i].thunk)
-                    found = &lib.gen_thunks[i];
-            if (found && target && m68k_ts_find(ctx, target))
-            {
-                ULONG sp = getA(7);
-                ULONG ret = m68k_read32(ctx, sp);
-                setA(7, sp + 4);
-                setD(0, (ULONG)found->thunk(ctx, this));
-                setPC0(ret);
-                setPC(ret + 2);
-                return;
-            }
+            if (!target || !m68k_ts_find(ctx, target))
+                found = nullptr;
         }
-        failInput(is_signal ? "Signal could not be delivered" : "unsupported library call");
+        if (!found)
+        {
+            failInput((is_signal) ? "Signal could not be delivered" : "unsupported library call");
+            return;
+        }
+
+        ULONG sp = getA(7);
+        ULONG ret = m68k_read32(ctx, sp);
+        setA(7, sp + 4);
+        setD(0, static_cast<ULONG>(found->thunk(ctx, this)));
+        setPC0(ret);
+        setPC(ret + 2);
     }
 
     /* ── The optional engine (m68kemu_engine.c) ─────────────────────── */
