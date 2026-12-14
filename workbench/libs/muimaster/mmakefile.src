@@ -135,7 +135,8 @@ FUNCS := \
     mui_requestidcmp \
     mui_seterror
 
-USER_CPPFLAGS := -DHAVE_COOLIMAGES
+# Dependency scans also need the directory containing muimaster_strings.h.
+USER_CPPFLAGS := -DHAVE_COOLIMAGES -I$(TOP)/$(CURDIR)
 EXTCLASSES  :=
 
 ifeq ($(MAKE_BUILTIN_ABOUTMUI),yes)
