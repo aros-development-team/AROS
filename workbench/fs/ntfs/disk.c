@@ -786,9 +786,25 @@ static LONG UpdateNativeData(struct NTFSMFTEntry *mft, UQUAD offset, const UBYTE
         return ERROR_DEVICE_NOT_MOUNTED;
     size = offset + bytes;
     resize = resize || size > mft->size;
-    if (resize && !data && size > mft->size && NTFSLogImageCanFillSparse(mft->buf)) {
-        ok = NTFSCommitNativeSparseGrowth(&io, mft->mftrec_no, mft->indexed_sequence, size, committed) ==
-            NTFS_NATIVE_RESIZE_COMPLETE;
+    if (NTFSLogImageCanFillSparse(mft->buf)) {
+        enum NTFSNativeResize result;
+
+        /* A sparse stream keeps its holes. A new size moves the end, and
+         * a write fills the holes it covers and the gap up to it in one
+         * transaction. */
+        if (!data && size == mft->size)
+            return 0;
+        if (!data && size > mft->size)
+            result = NTFSCommitNativeSparseGrowth(&io, mft->mftrec_no, mft->indexed_sequence, size, committed);
+        else if (!data)
+            result = NTFSCommitNativeSparseShrink(&io, mft->mftrec_no, mft->indexed_sequence, size, committed,
+                                                  &cluster_delta);
+        else
+            result = NTFSCommitNativeSparseFill(&io, mft->mftrec_no, mft->indexed_sequence,
+                                                offset, data, bytes, committed, &cluster_delta);
+        if (result == NTFS_NATIVE_RESIZE_NO_SPACE)
+            return ERROR_DISK_FULL;
+        ok = result == NTFS_NATIVE_RESIZE_COMPLETE;
     } else if (resize) {
         enum NTFSNativeResize result = NTFSCommitNativeResize(&io, mft->mftrec_no, mft->indexed_sequence,
                                                                size, offset, data, committed, &cluster_delta);
@@ -807,31 +823,7 @@ static LONG UpdateNativeData(struct NTFSMFTEntry *mft, UQUAD offset, const UBYTE
     } else {
         ok = size <= NTFS_NATIVE_FILE_BYTES &&
             NTFSCommitResidentWrite(&io, mft->mftrec_no, mft->indexed_sequence, offset, data, bytes, committed);
-        if (!ok && !write.attempted && NTFSLogImageCanFillSparse(mft->buf)) {
-            enum NTFSNativeResize result = NTFSCommitNativeSparseFill(&io, mft->mftrec_no, mft->indexed_sequence,
-                                                                       offset, data, bytes, committed, &cluster_delta);
-
-            /* Allocated clusters above the valid length either take the
-             * data, or are zeroed in a transaction of their own before the
-             * hole at offset is filled. */
-            if (result == NTFS_NATIVE_RESIZE_UNSUPPORTED && !write.attempted && data)
-                result = NTFSCommitNativeSparseValid(&io, mft->mftrec_no, mft->indexed_sequence,
-                                                     size, offset, data, bytes, committed);
-            if (result == NTFS_NATIVE_RESIZE_UNSUPPORTED && !write.attempted && data &&
-                NTFSCommitNativeSparseValid(&io, mft->mftrec_no, mft->indexed_sequence,
-                                            offset, 0, NULL, 0, committed) == NTFS_NATIVE_RESIZE_COMPLETE) {
-                if (!CheckWriteMedia(volume) ||
-                    NTFSDecodeRecord(committed, NTFS_NATIVE_FILE_BYTES, "FILE") != NTFS_RECORD_OK)
-                    return NativeWriteError(&write);
-                memcpy(mft->buf, committed, NTFS_NATIVE_FILE_BYTES);
-                NativeWriteIO(volume, &write);
-                result = NTFSCommitNativeSparseFill(&io, mft->mftrec_no, mft->indexed_sequence,
-                                                    offset, data, bytes, committed, &cluster_delta);
-            }
-            if (result == NTFS_NATIVE_RESIZE_NO_SPACE)
-                return ERROR_DISK_FULL;
-            ok = result == NTFS_NATIVE_RESIZE_COMPLETE;
-        } else if (!ok && !write.attempted && data) {
+        if (!ok && !write.attempted && data) {
             /* The write ends above the valid length of a plain stream. */
             ok = NTFSCommitNativeValidWrite(&io, mft->mftrec_no, mft->indexed_sequence, mft->size,
                                             offset, data, bytes, committed) == NTFS_NATIVE_RESIZE_COMPLETE;
@@ -1167,17 +1159,36 @@ LONG DeleteNativeFileRecord(struct NTFSMFTEntry *mft, unsigned instance, unsigne
     return NativeWriteError(&write);
 }
 
+/* Mount replay holds every changed block in memory with a copy of each
+ * home sector to publish, about 10 KiB for a 4 KiB index block. Let it
+ * use up to an eighth of the free memory, but never fewer blocks than
+ * the fixed floor. A log needing more is left to the read-only overlay
+ * or to offline recovery. */
+static unsigned MountReplayBlocks(void)
+{
+    const IPTR block_bytes = 10 * 1024;
+    IPTR blocks = AvailMem(MEMF_ANY) / 8 / block_bytes;
+
+    if (blocks < NTFS_MOUNT_REPLAY_BLOCKS)
+        return NTFS_MOUNT_REPLAY_BLOCKS;
+    return blocks > 65536 ? 65536 : blocks;
+}
+
 LONG MountNativeLogRecovery(struct FSData *volume, UQUAD partition_sectors, ULONG initial_change)
 {
     enum NTFSMountReplayStatus status;
     struct NativeWrite write;
     struct NTFSNativeIO writable;
-    struct NTFSImageIO io = { .volume = {
+    const struct NTFSLogSource partition = {
         volume, partition_sectors << SECTORSIZE_SHIFT, ReadNativeVolume
+    };
+    struct NTFSImageIO io = { .volume = {
+        volume, (volume->total_sectors + 1) << SECTORSIZE_SHIFT, ReadNativeVolume
     } };
     const struct NTFSImageIO *replay_io = &io;
 
-    if (partition_sectors != volume->total_sectors + 1)
+    /* Replay never reaches an AROS journal after the backup boot sector. */
+    if (!NTFSAROSJournalIdle(&partition, volume->total_sectors))
         return 0;
     if (volume->native_logging && volume->media_change != initial_change)
         volume->overwrite = FALSE;
@@ -1206,7 +1217,7 @@ LONG MountNativeLogRecovery(struct FSData *volume, UQUAD partition_sectors, ULON
     }
 
     /* Recovery writes only home updates that can be safely repeated. */
-    volume->native_replay = NTFSPrepareMountLogRecovery(replay_io, &status);
+    volume->native_replay = NTFSPrepareMountLogRecovery(replay_io, MountReplayBlocks(), &status);
     if (!SameWriteMedia(volume))
         return ERROR_DEVICE_NOT_MOUNTED;
     if (status != NTFS_MOUNT_REPLAY_NONE)

@@ -48,7 +48,8 @@ int NTFSLogImageTarget(const struct NTFSLogImage *, uint64_t, uint32_t, uint64_t
 int NTFSLogImageOwnsIndexBlock(const struct NTFSLogImage *, uint64_t, uint64_t, uint64_t, unsigned);
 int NTFSLogImageCheckDirectoryLeaf(struct NTFSLogNameCollation *, uint64_t, const uint8_t *, unsigned);
 int NTFSLogImageOwnsReparseIndexBlock(const struct NTFSLogImage *, uint64_t, uint64_t, uint64_t, unsigned);
-unsigned NTFSLogImageBitmapBits(const struct NTFSLogImage *, uint64_t, uint32_t, uint64_t, uint64_t, unsigned);
+unsigned NTFSLogImageBitmapBits(const struct NTFSLogImage *, const struct NTFSLogImage *,
+                                uint64_t, uint32_t, uint64_t, uint64_t, unsigned);
 int NTFSLogImageRecordBitmapClear(const struct NTFSLogImage *, uint64_t, uint64_t);
 unsigned NTFSLogResidentDirectoryIndexOffset(uint8_t *, uint64_t);
 /* 1 absent, 0 present, -1 for a stale reference or an unverified index. */
@@ -59,6 +60,7 @@ int NTFSLogImageOverwriteRanges(const struct NTFSLogImage *, uint64_t reference,
                                uint64_t offset, uint32_t bytes, int (*write)(void *, uint64_t, uint32_t), void *);
 int NTFSLogImageRange(const struct NTFSLogImage *, uint64_t, unsigned);
 int NTFSLogImageSameStream(const struct NTFSLogImage *, const struct NTFSLogImage *);
+int NTFSAROSJournalIdle(const struct NTFSLogSource *, uint64_t volume_sectors);
 int NTFSLogImageCanRecover(const struct NTFSLogImage *);
 int NTFSLogImageApplyTailRepair(const struct NTFSLogImage *, const struct NTFSLogTailRepair *);
 int NTFSLogImageDiscardTail(struct NTFSLogImage *, struct NTFSLogWalk *);
@@ -81,11 +83,25 @@ struct NTFSLogHomeSector {
     const uint8_t *data; /* Sector in an overlay block, held through publication. */
 };
 
+/* A home rewritten from a whole image in the log. Its old first sector
+ * is stamped with an LSN just below the image before anything else. */
+struct NTFSLogImageHome {
+    uint64_t at;
+    unsigned bytes;
+    const uint8_t *data; /* The new home, on the old update sequence. */
+    uint8_t first[NTFS_LOG_SECTOR_BYTES];
+    unsigned sectors; /* Bit per trailing sector that differs from the home. */
+};
+
 /* Returns 1 after publishing, 0 when the format cannot be safely closed
  * in place, or -1 after a write or flush error. */
 int NTFSLogImageCloseMountRecovery(const struct NTFSLogImage *, uint64_t, uint32_t,
-                                  const struct NTFSLogHomeSector *, unsigned, const struct NTFSLogTailRepair *,
+                                  const struct NTFSLogHomeSector *, unsigned,
+                                  const struct NTFSLogImageHome *, unsigned, const struct NTFSLogTailRepair *,
                                   const struct NTFSLogAppend *, int);
+/* The volume reads and bytes a successful close makes, for a log with
+ * restart pages of the given size. */
+void NTFSLogImageCloseReads(const struct NTFSLogImage *, uint32_t, uint32_t *, uint32_t *);
 
 /* Returns -1 for hibernation, 0 for invalid metadata, 1 for supported data. */
 int NTFSLogImageCheckRecovery(const struct NTFSLogImage *);
@@ -99,7 +115,9 @@ typedef int (*NTFSLogBitmapProof)(const void *, uint64_t, unsigned, unsigned);
 int NTFSLogImageCheckAllocationReplay(const struct NTFSLogImage *, uint64_t, const uint8_t *,
                                       NTFSLogBitmapProof, const void *);
 struct NTFSLogReplay *NTFSPrepareLogRecovery(const struct NTFSImageIO *, unsigned, int *hibernated);
-struct NTFSLogReplay *NTFSPrepareMountLogRecovery(const struct NTFSImageIO *, enum NTFSMountReplayStatus *);
+/* The handler chooses how many metadata blocks mount replay may hold. */
+#define NTFS_MOUNT_REPLAY_BLOCKS 1024u
+struct NTFSLogReplay *NTFSPrepareMountLogRecovery(const struct NTFSImageIO *, unsigned, enum NTFSMountReplayStatus *);
 void NTFSFreeLogRecovery(struct NTFSLogReplay *);
 void NTFSOverlayLogRecovery(const struct NTFSLogReplay *, uint64_t, void *, uint32_t);
 int NTFSRecoverLogImage(const struct NTFSImageIO *, uint64_t applied[2], int *hibernated);

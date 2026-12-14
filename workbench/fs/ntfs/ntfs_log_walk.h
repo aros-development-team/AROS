@@ -44,10 +44,14 @@ int NTFSReadCachedLogRecord(struct NTFSLogWalk *, uint64_t, struct NTFSLogRecord
 #define NTFS_LOG_APPEND_BYTES 4096u
 struct NTFSLogAppendPage {
     struct NTFSLogAppendPage *next;
-    uint64_t home, first_lsn;
+    uint64_t home, first_lsn, last;
     unsigned used;
+    uint16_t tag; /* a stale page's update sequence, or zero for an erased one */
+    int prefix; /* an encoded copy of the newest page, from a tail copy to its home */
     uint8_t data[NTFS_LOG_APPEND_BYTES];
 };
+/* The pages after the current one are reserved while the walk is open.
+ * Records are placed on them later, and unused ones are dropped. */
 struct NTFSLogAppend {
     struct NTFSLogAppendPage *first, *page;
     uint64_t last, oldest_page_lsn;
@@ -56,7 +60,8 @@ struct NTFSLogAppend {
 };
 
 struct NTFSLogAppend *NTFSStartLogAppend(struct NTFSLogWalk *, const struct NTFSLogRecord *, uint64_t);
-int NTFSNextLogAppendPage(struct NTFSLogWalk *, struct NTFSLogAppend *);
+uint8_t *NTFSAddLogAppendRecord(struct NTFSLogAppend *, unsigned bytes, uint64_t *lsn);
+void NTFSClearLogAppend(struct NTFSLogAppend *);
 int NTFSFinishLogAppend(struct NTFSLogAppend *);
 void NTFSFreeLogAppend(struct NTFSLogAppend *);
 

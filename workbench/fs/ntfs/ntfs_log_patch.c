@@ -684,27 +684,30 @@ static int MappingClusters(const uint8_t *data, unsigned bytes, int sparse, uint
     return 0;
 }
 
-/* Both directions replace the whole mapping array. If resizing it
- * moves attributes, the FILE header and moved bytes must fit together. */
+/* Windows logs the mapping array from its first changed byte. Within
+ * an unchanged attribute length both directions end the array. If
+ * resizing it moves attributes, both directions must replace the whole
+ * array, and the FILE header and moved bytes must fit together. */
 static enum NTFSLogPatchShape MappingShape(const uint8_t *attr, unsigned at, unsigned length,
                                             unsigned used, const struct NTFSLogPatch *patch,
                                             const uint8_t *reverse)
 {
     const unsigned limit = NTFS_LOG_SECTOR_BYTES - 2;
-    unsigned mapping = NTFSGet16(attr + 32), before, after;
+    unsigned mapping = NTFSGet16(attr + 32), offset = patch->attribute_offset, before, after;
     uint64_t clusters;
 
     if (NTFSGet64(attr + 16) || mapping < 64 || mapping >= length ||
-        patch->attribute_offset != mapping || !patch->bytes || !patch->replaced)
+        offset < mapping || offset >= length || !patch->bytes || !patch->replaced)
         return NTFS_LOG_PATCH_UNSAFE;
-    before = (mapping + patch->replaced + 7u) & ~7u;
-    after = (mapping + patch->bytes + 7u) & ~7u;
+    before = (offset + patch->replaced + 7u) & ~7u;
+    after = (offset + patch->bytes + 7u) & ~7u;
     if (before == length && after == length && at + length <= limit)
         return NTFS_LOG_PATCH_ALLOCATION;
 
     /* A move can change the padding after the logged array. Both
      * payloads must supply their own terminators in that case. */
-    if (used > limit || !Fits(used - length, before, limit) || !Fits(used - length, after, limit) ||
+    if (offset != mapping ||
+        used > limit || !Fits(used - length, before, limit) || !Fits(used - length, after, limit) ||
         !MappingClusters(patch->data, patch->bytes, 0, &clusters) || !clusters ||
         !MappingClusters(reverse, patch->replaced, 0, &clusters) || !clusters)
         return NTFS_LOG_PATCH_UNSAFE;

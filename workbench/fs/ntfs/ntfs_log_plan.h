@@ -18,6 +18,8 @@ struct NTFSLogAnalysis {
     int newest_compensation;
     uint32_t dirty_pages;
     uint32_t transactions;
+    uint32_t free_transaction;
+    int compensated; /* the append holds a compensation for every pending undo */
 };
 
 enum NTFSLogOperation {
@@ -85,6 +87,17 @@ struct NTFSLogTarget {
 
 typedef int (*NTFSVisitLogUpdate)(void *, const struct NTFSLogTarget *,
                                   const struct NTFSLogRecord *, const struct NTFSLogUpdate *, int);
+
+/* Where an appended write lands, as the records it replaces address it. */
+struct NTFSLogWriteTarget {
+    uint64_t vcn, lcn;
+    uint16_t attribute, clusters;
+    uint16_t record_offset, block_offset, block_sectors;
+};
+
+uint8_t *NTFSAppendLogWrite(struct NTFSLogAppend *, const struct NTFSLogWriteTarget *, uint32_t transaction,
+                            uint64_t previous, unsigned offset, unsigned bytes, uint64_t *lsn);
+int NTFSAppendLogForget(struct NTFSLogAppend *, uint32_t transaction, uint64_t previous, unsigned cluster_sectors);
 
 /* Visit redo candidates and then undo candidates in transaction order. The
  * visitor must only prepare changes, because later records may fail checks. */

@@ -1514,8 +1514,80 @@ struct AllocationWrite {
     uint64_t offset, end, keep, valid;
     const struct AllocationWrite *next;
     const struct NTFSNativeMFTGrowth *mft_growth;
+    const struct NTFSNativeAllocation *fresh;
     int zero_prefix;
 };
+
+static int FreshCluster(const struct NTFSNativeAllocation *fresh, uint64_t lcn)
+{
+    const struct NTFSNativeDataRun *runs = NTFSNativeRunList(fresh);
+    unsigned i;
+
+    for (i = 0; i < fresh->count; ++i)
+        if (lcn >= runs[i].lcn && lcn - runs[i].lcn < runs[i].clusters)
+            return 1;
+    return 0;
+}
+
+/* Write data into a sparse stream whose plan maps it from VCN 0 to the
+ * end of the data. Clusters the write allocates start as zeros, and the
+ * bytes of other clusters from the old valid length up become zeros, so
+ * advancing the valid length exposes nothing stale. Holes are skipped. */
+static int WriteSparseData(const struct NTFSLogImage *image, const struct AllocationWrite *write)
+{
+    const struct NTFSNativeAllocation *plan = write->plan;
+    const struct NTFSNativeDataRun *runs = NTFSNativeRunList(plan);
+    const uint64_t cluster = NTFSLogImageGeometry(image)->cluster_bytes;
+    const uint64_t batch = 32u * 1024 > cluster ? 32u * 1024 : cluster;
+    const uint64_t old_valid = plan->old_valid, end = plan->clusters * cluster;
+    uint64_t pos = (old_valid < write->offset ? old_valid : write->offset) / cluster * cluster, logical = 0;
+    unsigned i;
+    uint8_t *buffer = malloc(batch);
+    int ok = 0;
+
+    if (!buffer)
+        return 0;
+    for (i = 0; i < plan->count && pos < end; ++i) {
+        const struct NTFSNativeDataRun *run = &runs[i];
+        uint64_t next = logical + run->clusters * cluster;
+
+        for (; run->lcn && pos < next; ) {
+            uint64_t physical = run->lcn * cluster + (pos - logical), at;
+            unsigned bytes = next - pos < batch ? (unsigned)(next - pos) : (unsigned)batch;
+
+            /* Read what the write leaves of the batch, then clear what
+             * holds no data. */
+            if ((pos < write->offset || pos + bytes > write->end) &&
+                !NTFSLogImageRead(image, physical, buffer, bytes))
+                goto done;
+            for (at = 0; at < bytes; at += cluster) {
+                uint64_t from = pos + at;
+
+                if (FreshCluster(write->fresh, (physical + at) / cluster))
+                    memset(buffer + at, 0, cluster);
+                else if (from + cluster > old_valid)
+                    memset(buffer + at + (from < old_valid ? old_valid - from : 0), 0,
+                           from < old_valid ? from + cluster - old_valid : cluster);
+            }
+            if (pos + bytes > write->offset && pos < write->end) {
+                uint64_t from = pos > write->offset ? pos : write->offset;
+                uint64_t to = pos + bytes < write->end ? pos + bytes : write->end;
+
+                memcpy(buffer + (from - pos), write->data + (from - write->offset), to - from);
+            }
+            if (!NTFSLogImageWrite(image, physical, buffer, bytes))
+                goto done;
+            pos += bytes;
+        }
+        logical = next;
+        if (pos < logical)
+            pos = logical;
+    }
+    ok = NTFSLogImageFlush(image);
+done:
+    free(buffer);
+    return ok;
+}
 
 static int WriteAllocationData(const struct NTFSLogImage *image, const struct AllocationWrite *write)
 {
@@ -1534,6 +1606,8 @@ static int WriteAllocationData(const struct NTFSLogImage *image, const struct Al
     uint8_t *buffer;
     int ok = 0;
 
+    if (write->fresh)
+        return WriteSparseData(image, write);
     if (!extend && !write->valid)
         return 1;
     while (run < plan->count && pos >= logical + runs[run].clusters * cluster) {
@@ -2131,51 +2205,6 @@ enum NTFSNativeResize NTFSCommitNativeValidWrite(const struct NTFSNativeIO *io, 
     return CommitNativeAllocation(io, id, sequence, size, offset, data, bytes, committed, NULL);
 }
 
-/* Advance the valid length of a sparse stream to valid. Allocated clusters
- * from the old valid length get zeros, or the data at offset, which then
- * ends at valid, before the FILE record is logged. Those clusters hold no
- * committed data; bytes of a write below the old valid length are ordinary
- * user data overwritten in place. */
-enum NTFSNativeResize NTFSCommitNativeSparseValid(const struct NTFSNativeIO *io, uint64_t id, uint16_t sequence,
-                                                  uint64_t valid, uint64_t offset, const uint8_t *data,
-                                                  unsigned bytes, uint8_t *committed)
-{
-    struct NTFSLogImage *image = NULL;
-    struct NativeResizeWork *work = NULL;
-    struct NTFSNativeAllocation plan = {0};
-    struct AllocationWrite allocation = { .plan = &plan, .data = data, .offset = offset, .end = valid };
-    uint8_t *home = NULL;
-    unsigned count;
-    enum NTFSNativeResize result = NTFS_NATIVE_RESIZE_UNSUPPORTED;
-
-    if (!io->image.write || !io->image.flush || !sequence || !!data != !!bytes ||
-        !(image = NTFSOpenNativeLogImage(io)) || !NTFSLogImageCanRecover(image))
-        goto done;
-    work = calloc(1, sizeof(*work));
-    plan.extended_runs = malloc(NTFS_NATIVE_FILE_RUNS * sizeof(*plan.extended_runs));
-    if (!work || !plan.extended_runs ||
-        !(count = NTFSLogImageLoadResizeIndexes(image, &work->edit, id, sequence, &work->indexes)) ||
-        NTFSLogImagePlanSparseValid(image, &work->edit, id, valid, offset, bytes, NULL, &plan, &work->indexes) !=
-        NTFS_NATIVE_RESIZE_COMPLETE)
-        goto done;
-    allocation.keep = data && offset < plan.old_valid ? offset : plan.old_valid;
-    allocation.valid = valid;
-    home = malloc(count * NTFS_NATIVE_FILE_BYTES);
-    if (!home || !CommitRecordBatch(io, image, work->indexes.changes, count, home, NULL, &allocation,
-                                    work->indexes.leaves, work->indexes.leaf_count))
-        goto done;
-    memcpy(committed, home, NTFS_NATIVE_FILE_BYTES);
-    result = NTFS_NATIVE_RESIZE_COMPLETE;
-done:
-    free(plan.extended_runs);
-    if (work)
-        FreeResizeIndexes(&work->indexes);
-    free(home);
-    free(work);
-    NTFSCloseLogImage(image);
-    return result;
-}
-
 static enum NTFSNativeResize CommitStreamWrite(const struct NTFSNativeIO *io, uint64_t id, uint16_t sequence,
                                                  uint64_t offset, const uint8_t *data, unsigned bytes,
                                                  uint8_t *committed, int64_t *cluster_delta,
@@ -2183,7 +2212,7 @@ static enum NTFSNativeResize CommitStreamWrite(const struct NTFSNativeIO *io, ui
 {
     struct NTFSLogImage *image = NULL;
     struct NativeResizeWork *work = NULL;
-    struct NTFSNativeAllocation plan = {0};
+    struct NTFSNativeAllocation plan = {0}, map = {0};
     struct NTFSNativeBitmaps bitmaps = {0};
     struct AllocationWrite allocation = { .plan = &plan, .data = data, .zero_prefix = 1 };
     uint8_t *home = NULL;
@@ -2197,20 +2226,23 @@ static enum NTFSNativeResize CommitStreamWrite(const struct NTFSNativeIO *io, ui
         !(image = NTFSOpenNativeLogImage(io)) || !NTFSLogImageCanRecover(image))
         goto done;
     work = calloc(1, sizeof(*work));
-    if (!work || !(files = NTFSLogImageLoadResizeIndexes(image, &work->edit, id, sequence, &work->indexes)))
+    map.extended_runs = compressed ? NULL : malloc(NTFS_NATIVE_FILE_RUNS * sizeof(*map.extended_runs));
+    if (!work || (!compressed && !map.extended_runs) ||
+        !(files = NTFSLogImageLoadResizeIndexes(image, &work->edit, id, sequence, &work->indexes)))
         goto done;
     if (compressed)
         result = NTFSLogImagePlanCompressedWrite(image, &work->edit, id, compressed, NULL,
                                                  &plan, &bitmaps, &work->indexes, &delta);
     else
         result = NTFSLogImagePlanSparseFill(image, &work->edit, id, offset, bytes, NULL,
-                                           &plan, &bitmaps, &work->indexes);
+                                           &plan, &map, &bitmaps, &work->indexes);
     if (result != NTFS_NATIVE_RESIZE_COMPLETE)
         goto done;
     result = NTFS_NATIVE_RESIZE_UNSUPPORTED;
     files += work->indexes.data_extent_count + (work->indexes.name_extent != NULL);
     if (!compressed)
-        allocation.offset = offset % NTFSLogImageGeometry(image)->cluster_bytes;
+        allocation = (struct AllocationWrite){ .plan = &map, .fresh = &plan, .data = data,
+                                               .offset = offset, .end = offset + bytes };
     home = malloc(files * NTFS_NATIVE_FILE_BYTES);
     if (!home || !CommitRecordBatch(io, image, work->indexes.changes, files, home, &bitmaps,
                                     &allocation, work->indexes.leaves, work->indexes.leaf_count))
@@ -2220,6 +2252,51 @@ static enum NTFSNativeResize CommitStreamWrite(const struct NTFSNativeIO *io, ui
         *cluster_delta = compressed ? delta : (int64_t)plan.clusters;
     result = NTFS_NATIVE_RESIZE_COMPLETE;
 done:
+    free(map.extended_runs);
+    free(bitmaps.extra);
+    if (work)
+        FreeResizeIndexes(&work->indexes);
+    free(home);
+    free(work);
+    NTFSCloseLogImage(image);
+    return result;
+}
+
+/* Truncate a sparse stream, releasing the clusters past its new
+ * allocation with the FILE record. */
+enum NTFSNativeResize NTFSCommitNativeSparseShrink(const struct NTFSNativeIO *io, uint64_t id, uint16_t sequence,
+                                                   uint64_t size, uint8_t *committed, int64_t *cluster_delta)
+{
+    struct NTFSLogImage *image = NULL;
+    struct NativeResizeWork *work = NULL;
+    struct NTFSNativeAllocation freed = {0};
+    struct NTFSNativeBitmaps bitmaps = {0};
+    uint8_t *home = NULL;
+    unsigned files;
+    enum NTFSNativeResize result = NTFS_NATIVE_RESIZE_UNSUPPORTED;
+
+    if (cluster_delta)
+        *cluster_delta = 0;
+    if (!io->image.write || !io->image.flush || !sequence ||
+        !(image = NTFSOpenNativeLogImage(io)) || !NTFSLogImageCanRecover(image))
+        goto done;
+    work = calloc(1, sizeof(*work));
+    freed.extended_runs = malloc(NTFS_NATIVE_FILE_RUNS * sizeof(*freed.extended_runs));
+    if (!work || !freed.extended_runs ||
+        !(files = NTFSLogImageLoadResizeIndexes(image, &work->edit, id, sequence, &work->indexes)) ||
+        NTFSLogImagePlanSparseShrink(image, &work->edit, id, size, NULL, &freed, &bitmaps, &work->indexes) !=
+        NTFS_NATIVE_RESIZE_COMPLETE)
+        goto done;
+    home = malloc(files * NTFS_NATIVE_FILE_BYTES);
+    if (!home || !CommitRecordBatch(io, image, work->indexes.changes, files, home, &bitmaps, NULL,
+                                    work->indexes.leaves, work->indexes.leaf_count))
+        goto done;
+    memcpy(committed, home, NTFS_NATIVE_FILE_BYTES);
+    if (cluster_delta)
+        *cluster_delta = -(int64_t)freed.clusters;
+    result = NTFS_NATIVE_RESIZE_COMPLETE;
+done:
+    free(freed.extended_runs);
     free(bitmaps.extra);
     if (work)
         FreeResizeIndexes(&work->indexes);
@@ -3336,13 +3413,20 @@ static unsigned RestoreResizeLog(const struct NTFSLogImage *image, struct Reside
     } else if (NTFSLogImageSparseFillEdit(edit->before[0], work->scratch)) {
         struct NTFSNativeAllocation plan = {0};
 
-        if (NTFSLogImagePlanSparseFill(image, edit, id, 0, 0, work->scratch, &plan, &work->bitmaps, indexes) !=
-            NTFS_NATIVE_RESIZE_COMPLETE)
+        if (NTFSLogImagePlanSparseFill(image, edit, id, 0, 0, work->scratch, &plan, NULL, &work->bitmaps,
+                                       indexes) != NTFS_NATIVE_RESIZE_COMPLETE)
             goto done;
     } else if (!indexes->data_extent_count && !indexes->name_extent &&
-               NTFSLogImageSparseValidEdit(edit->before[0], work->scratch)) {
-        if (NTFSLogImagePlanSparseValid(image, edit, id, 0, 0, 0, work->scratch, NULL, indexes) !=
-            NTFS_NATIVE_RESIZE_COMPLETE)
+               NTFSLogImageSparseShrinkEdit(edit->before[0], work->scratch)) {
+        struct NTFSNativeAllocation freed = {0};
+        enum NTFSNativeResize planned;
+
+        freed.extended_runs = malloc(NTFS_NATIVE_FILE_RUNS * sizeof(*freed.extended_runs));
+        planned = freed.extended_runs ?
+            NTFSLogImagePlanSparseShrink(image, edit, id, 0, work->scratch, &freed, &work->bitmaps, indexes) :
+            NTFS_NATIVE_RESIZE_UNSUPPORTED;
+        free(freed.extended_runs);
+        if (planned != NTFS_NATIVE_RESIZE_COMPLETE)
             goto done;
     } else if (indexes->data_extent_count || NTFSLogImageAllocationEdit(image, edit->before[0], work->scratch)) {
         struct NTFSNativeAllocation plan;

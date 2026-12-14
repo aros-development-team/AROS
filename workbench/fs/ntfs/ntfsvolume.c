@@ -307,6 +307,23 @@ static int SameSource(const struct stat *original, const struct stat *after)
         original->st_ctime == after->st_ctime;
 }
 
+/* Recovery covers the volume and its backup boot sector. On an AROS
+ * formatted partition it leaves the idle journal after them alone. */
+static uint64_t RecoveryBytes(FILE *image, uint64_t bytes)
+{
+    const struct NTFSLogSource partition = { image, bytes, ReadImage };
+    uint8_t boot[512];
+    uint64_t sectors;
+
+    if (!ReadImage(image, 0, boot, sizeof(boot)))
+        return bytes;
+    sectors = NTFSGet64(boot + 40);
+    if (sectors < UINT64_MAX / 512 && sectors + 1 < bytes / 512 &&
+        NTFSAROSJournalIdle(&partition, sectors))
+        return (sectors + 1) * 512;
+    return bytes;
+}
+
 static int EditImage(const char *source, const char *path, const struct NTFSStagedWrite *changes,
                      unsigned count)
 {
@@ -340,7 +357,8 @@ static int EditImage(const char *source, const char *path, const struct NTFSStag
         goto done;
     }
     io = (struct NTFSNativeIO){ .image = {
-        .volume = { out, original.st_size, ReadImage }, .write = WriteImage, .flush = FlushImage
+        .volume = { out, count ? original.st_size : RecoveryBytes(out, original.st_size), ReadImage },
+        .write = WriteImage, .flush = FlushImage
     } };
     if (count) {
         edited = NTFSStageResidentWrites(&io.image, changes, count);

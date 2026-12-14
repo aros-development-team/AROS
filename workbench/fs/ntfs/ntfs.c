@@ -1745,20 +1745,35 @@ static UQUAD CompressedClusters(UQUAD bytes)
     return ((bytes + COMPRESSED_UNIT_BYTES - 1) / COMPRESSED_UNIT_BYTES) * NTFS_COMPRESSION_CLUSTERS;
 }
 
+/* Windows allocates a sparse stream with compression unit 4 in whole units,
+ * and ntfs-3g just in clusters. Keep the unit, and allocate the way
+ * Windows does for it. */
+static BOOL SparseUnits(const struct MFTAttr *attr)
+{
+    return SparseData(attr) && attr->data.non_resident.compression_unit == 4;
+}
+
+static UQUAD StreamClusters(UQUAD bytes, BOOL units)
+{
+    return units ? CompressedClusters(bytes) : ClustersForData(bytes);
+}
+
 static BOOL LoadDataRuns(struct FSData *volume, const struct MFTAttr *attr, struct DataPlan *plan,
                          BOOL root_index)
 {
     struct NTFSRunLstEntry run = {0};
     UQUAD size = AROS_LE2QUAD(attr->data.non_resident.data_size);
     BOOL compressed = CompressedData(attr);
-    UQUAD clusters = compressed ? CompressedClusters(size) : ClustersForData(size);
+    UQUAD clusters = AROS_LE2QUAD(attr->data.non_resident.highest_vcn) + 1;
     UQUAD limit = volume->total_sectors / NTFS_JOURNAL_SECTORS;
     UQUAD valid = AROS_LE2QUAD(attr->data.non_resident.valid_size), allocated = 0;
     BOOL sparse = SparseData(attr), previous_hole = FALSE;
 
-    /* Windows leaves valid_size below the size of preallocated streams. */
-    if (!clusters || attr->data.non_resident.lowest_vcn || valid > size ||
-        AROS_LE2QUAD(attr->data.non_resident.highest_vcn) != clusters - 1 ||
+    /* Windows leaves valid_size below the size of preallocated streams,
+     * and a sparse stream truncated to zero without clusters. */
+    if ((!clusters && (!sparse || size)) || attr->data.non_resident.lowest_vcn || valid > size ||
+        (compressed ? clusters != CompressedClusters(size) :
+         clusters < ClustersForData(size) || clusters > StreamClusters(size, SparseUnits(attr))) ||
         ((sparse || compressed) && (AROS_LE2WORD(attr->data.non_resident.mapping_pairs_offset) < 72 ||
             (attr->data.non_resident.compression_unit != 4 &&
              (compressed || attr->data.non_resident.compression_unit != 0)))) ||
@@ -2299,8 +2314,8 @@ static LONG UpdateDataAllocation(struct FSData *volume, const struct MFTAttr *da
 {
     struct DataPlan plan = {0};
     UBYTE *page = NULL;
-    UQUAD clusters = resident ? 0 : ClustersForData(size);
     BOOL was_resident = data->residentflag == ATTR_RESIDENT_FORM;
+    UQUAD clusters = resident ? 0 : StreamClusters(size, sparse && SparseUnits(data));
     BOOL was_sparse = SparseData(data);
     UQUAD old_valid = was_resident ? old_size : AROS_LE2QUAD(data->data.non_resident.valid_size);
     UQUAD first = source && offset < old_valid ? offset : old_valid;
@@ -2974,7 +2989,8 @@ LONG UpdateJournalFile(struct ExtFileLock *lock, const UBYTE *source, ULONG coun
         NTFSPut32(attr + 16, (ULONG)size);
         NTFSPut16(attr + 20, 24);
     } else {
-        UQUAD clusters = compressed ? CompressedClusters(size) : ClustersForData(size);
+        BOOL units = sparse && !was_resident && SparseUnits(data);
+        UQUAD clusters = compressed ? CompressedClusters(size) : StreamClusters(size, units);
 
         attr[8] = ATTR_NONRESIDENT_FORM;
         NTFSPut64(attr + 24, clusters - 1);
@@ -2992,7 +3008,7 @@ LONG UpdateJournalFile(struct ExtFileLock *lock, const UBYTE *source, ULONG coun
         if (sparse || compressed) {
             NTFSPut64(attr + 64, allocated);
             NTFSPut16(attr + 12, compressed ? FLAG_COMPRESSED : FLAG_SPARSE);
-            if (compressed)
+            if (compressed || units)
                 attr[34] = 4;
         }
     }

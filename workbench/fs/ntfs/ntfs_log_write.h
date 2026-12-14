@@ -288,8 +288,6 @@ enum NTFSNativeResize NTFSCommitNativeResize(const struct NTFSNativeIO *, uint64
                                              uint64_t, uint64_t, const uint8_t *, uint8_t *, int64_t *);
 enum NTFSNativeResize NTFSCommitNativeValidWrite(const struct NTFSNativeIO *, uint64_t, uint16_t, uint64_t,
                                                  uint64_t, const uint8_t *, unsigned, uint8_t *);
-enum NTFSNativeResize NTFSCommitNativeSparseValid(const struct NTFSNativeIO *, uint64_t, uint16_t, uint64_t,
-                                                  uint64_t, const uint8_t *, unsigned, uint8_t *);
 int NTFSLogImageLoadNamespaceFile(const struct NTFSLogImage *, struct NTFSNativeFileEdit *, uint64_t, unsigned);
 int NTFSLogImageUnlinkInstance(const uint8_t *, const uint8_t *, unsigned *);
 int NTFSLogImageLoadParentLeaf(const struct NTFSLogImage *, struct NTFSNativeFileEdit *,
@@ -364,12 +362,15 @@ int NTFSLogImageCanFillSparse(const uint8_t *);
 int NTFSLogImageSparseFillEdit(const uint8_t *, const uint8_t *);
 enum NTFSNativeResize NTFSLogImagePlanSparseFill(const struct NTFSLogImage *, struct NTFSNativeFileEdit *,
                                                 uint64_t, uint64_t, unsigned, const uint8_t *,
-                                                struct NTFSNativeAllocation *, struct NTFSNativeBitmaps *,
-                                                struct NTFSNativeResizeIndexes *);
-int NTFSLogImageSparseValidEdit(const uint8_t *, const uint8_t *);
-enum NTFSNativeResize NTFSLogImagePlanSparseValid(const struct NTFSLogImage *, struct NTFSNativeFileEdit *,
-                                                 uint64_t, uint64_t, uint64_t, unsigned, const uint8_t *,
-                                                 struct NTFSNativeAllocation *, struct NTFSNativeResizeIndexes *);
+                                                struct NTFSNativeAllocation *, struct NTFSNativeAllocation *,
+                                                struct NTFSNativeBitmaps *, struct NTFSNativeResizeIndexes *);
+enum NTFSNativeResize NTFSCommitNativeSparseShrink(const struct NTFSNativeIO *, uint64_t, uint16_t, uint64_t,
+                                                   uint8_t *, int64_t *);
+int NTFSLogImageSparseShrinkEdit(const uint8_t *, const uint8_t *);
+enum NTFSNativeResize NTFSLogImagePlanSparseShrink(const struct NTFSLogImage *, struct NTFSNativeFileEdit *,
+                                                  uint64_t, uint64_t, const uint8_t *,
+                                                  struct NTFSNativeAllocation *, struct NTFSNativeBitmaps *,
+                                                  struct NTFSNativeResizeIndexes *);
 int NTFSLogImageAllocationEdit(const struct NTFSLogImage *, const uint8_t *, const uint8_t *);
 int NTFSLogImageDateEdit(const uint8_t *, const uint8_t *, uint64_t *);
 int NTFSLogImagePlanDate(const struct NTFSLogImage *, struct NTFSNativeFileEdit *, uint64_t,

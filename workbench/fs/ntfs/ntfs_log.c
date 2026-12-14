@@ -162,8 +162,11 @@ int NTFSDecodeLogPage(uint8_t *page, const struct NTFSLogRestart *restart)
     uint32_t fixup_end = fixup + 2 * NTFSGet16(page + 6);
     uint32_t end = NTFSGet16(page + 24);
 
+    /* Windows leaves the next record offset zero on a page that no
+     * record ends on, such as the middle of a large checkpoint dump. */
     return fixup >= LOG_RECORD_PAGE_HEADER_BYTES && fixup_end <= restart->page_data &&
-        end >= restart->page_data && end <= restart->record_page && !(end & 7) &&
+        ((!end && !(NTFSGet32(page + 16) & LOG_PAGE_RECORD_END)) ||
+         (end >= restart->page_data && end <= restart->record_page && !(end & 7))) &&
         NTFSDecodeRecord(page, restart->record_page, "RCRD") == NTFS_RECORD_OK;
 }
 

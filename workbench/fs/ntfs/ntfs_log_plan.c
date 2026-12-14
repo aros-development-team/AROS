@@ -47,6 +47,7 @@ struct Transactions {
     unsigned count;
     unsigned capacity;
     unsigned limit;
+    unsigned table_bytes;
 };
 
 struct DirtyCluster {
@@ -292,6 +293,8 @@ static int ReadCheckpoint(struct NTFSLogWalk *walk, struct NTFSLogAnalysis *anal
             return 0;
         if (i == 3 && table.bytes < TRANSACTION_BYTES)
             return 0;
+        if (i == 3)
+            transactions->table_bytes = table.bytes;
         for (j = 0; j < table.entries_count; ++j) {
             const uint8_t *entry = table.entries + j * table.bytes;
 
@@ -439,7 +442,9 @@ static int CountUndo(struct NTFSLogWalk *walk, const struct Transactions *transa
                 record.transaction != transaction->id || !NTFSLogUpdate(&record, &update) ||
                 record.undo_next >= lsn)
                 return 0;
-            if (update.undo != NTFS_LOG_NOOP && update.undo != NTFS_LOG_COMPENSATION) {
+            /* A nonresident write with no undo bytes has nothing to undo. */
+            if (update.undo != NTFS_LOG_NOOP && update.undo != NTFS_LOG_COMPENSATION &&
+                (update.undo != NTFS_LOG_UPDATE_NONRESIDENT || update.undo_bytes)) {
                 if (tables) {
                     if (tables->undo_count == tables->undo_capacity) {
                         struct UndoRecord *entries = GrowArray(tables->undo, &tables->undo_capacity,
@@ -468,6 +473,7 @@ static int AnalyzeLog(struct NTFSLogWalk *walk, struct NTFSLogAnalysis *analysis
     const struct NTFSLogLimits *limits = NTFSLogWalkLimits(walk);
     struct Transactions transactions = { .limit = limits ? limits->transactions : 4096 };
     uint64_t lsn;
+    unsigned slot;
     int ok = 0, legacy;
 
     if (!ReadCheckpoint(walk, &result, &transactions, tables, &legacy))
@@ -515,6 +521,19 @@ static int AnalyzeLog(struct NTFSLogWalk *walk, struct NTFSLogAnalysis *analysis
     }
     if (!CountUndo(walk, &transactions, &result, tables))
         goto done;
+    /* A transaction table slot that no record still holds. Both replays
+     * allocate a transaction at the slot its first record names, as they
+     * do for transactions begun after the checkpoint. */
+    if (!transactions.table_bytes)
+        transactions.table_bytes = TRANSACTION_BYTES;
+    for (slot = 0; slot <= transactions.count; ++slot) {
+        uint32_t id = TABLE_HEADER_BYTES + slot * transactions.table_bytes;
+
+        if (!FindTransaction(&transactions, id)) {
+            result.free_transaction = id;
+            break;
+        }
+    }
 
     *analysis = result;
     ok = 1;
@@ -749,13 +768,11 @@ static int VisitUpdate(struct NTFSLogWalk *walk, const struct ReplayTables *tabl
     return visit(context, &tables->attributes[id / tables->attribute_stride], record, &update, undo);
 }
 
-static int AppendCompensation(struct NTFSLogWalk *walk, struct NTFSLogAppend *append,
-                              const struct NTFSLogRecord *original, struct UndoHead *head,
-                              struct AppendBudget *budget)
+static int AppendCompensation(struct NTFSLogAppend *append, const struct NTFSLogRecord *original,
+                              struct UndoHead *head, struct AppendBudget *budget)
 {
-    struct NTFSLogAppendPage *page;
     struct NTFSLogUpdate update;
-    unsigned clusters, header_bytes, bytes, span;
+    unsigned clusters, header_bytes, bytes;
     size_t source_bytes = sizeof(*original) + original->bytes;
     uint8_t *header, *body;
     uint64_t lsn;
@@ -771,23 +788,12 @@ static int AppendCompensation(struct NTFSLogWalk *walk, struct NTFSLogAppend *ap
     /* A retry adds the new CLR to the dirty-cluster scan and must be
      * able to retain its original record for the inverse edit proof. */
     if (bytes + update.redo_bytes > COMPENSATION_PROOF_BYTES ||
-        source_bytes > budget->source_bytes || clusters > budget->dirty_clusters)
-        return 0;
-    span = (append->header_bytes + bytes + 7u) & ~7u;
-    if (span > NTFS_LOG_APPEND_BYTES - append->page_data ||
-        (span > NTFS_LOG_APPEND_BYTES - append->page->used && !NTFSNextLogAppendPage(walk, append)))
+        source_bytes > budget->source_bytes || clusters > budget->dirty_clusters ||
+        !(header = NTFSAddLogAppendRecord(append, bytes, &lsn)))
         return 0;
 
-    page = append->page;
-    header = page->data + page->used;
-    lsn = page->first_lsn + (page->used - append->page_data) / 8u;
-    NTFSPut64(header, lsn);
     NTFSPut64(header + 8, head->previous);
     NTFSPut64(header + 16, original->undo_next);
-    NTFSPut32(header + 24, bytes);
-    NTFSPut16(header + 28, append->client_sequence);
-    NTFSPut16(header + 30, append->client);
-    NTFSPut32(header + 32, CLIENT_OPERATION);
     NTFSPut32(header + 36, original->transaction);
     if (!update.undo_bytes)
         NTFSPut16(header + 40, REDO_IMPLICIT_ZEROS);
@@ -808,9 +814,64 @@ static int AppendCompensation(struct NTFSLogWalk *walk, struct NTFSLogAppend *ap
     budget->dirty_clusters -= clusters;
     head->previous = lsn;
     head->next = original->undo_next;
-    page->used += span;
-    append->last = lsn;
-    append->last_bytes = bytes;
+    return 1;
+}
+
+/* A write of whole sectors of a FILE or INDX block. Both replays copy
+ * the bytes, so a later interruption repeats them. Windows refuses this
+ * operation with no undo operation, so the undo names the same one with
+ * no bytes, and undoing an unfinished write changes nothing. */
+uint8_t *NTFSAppendLogWrite(struct NTFSLogAppend *append, const struct NTFSLogWriteTarget *target,
+                            uint32_t transaction, uint64_t previous, unsigned offset, unsigned bytes,
+                            uint64_t *lsn)
+{
+    unsigned header_bytes = UPDATE_HEADER_BYTES + 8u * target->clusters, i;
+    uint8_t *header, *body;
+
+    if (!target->clusters || target->record_offset + offset > UINT16_MAX ||
+        header_bytes + bytes > UINT16_MAX ||
+        !(header = NTFSAddLogAppendRecord(append, header_bytes + bytes, lsn)))
+        return NULL;
+    NTFSPut64(header + 8, previous);
+    NTFSPut32(header + 36, transaction);
+    body = header + append->header_bytes;
+    NTFSPut16(body, NTFS_LOG_UPDATE_NONRESIDENT);
+    NTFSPut16(body + 2, NTFS_LOG_UPDATE_NONRESIDENT);
+    NTFSPut16(body + 4, header_bytes);
+    NTFSPut16(body + 6, bytes);
+    NTFSPut16(body + 8, header_bytes + bytes);
+    NTFSPut16(body + 12, target->attribute);
+    NTFSPut16(body + 14, target->clusters);
+    NTFSPut16(body + 16, target->record_offset + offset);
+    NTFSPut16(body + 20, target->block_offset);
+    NTFSPut16(body + 22, target->block_sectors);
+    NTFSPut64(body + 24, target->vcn);
+    for (i = 0; i < target->clusters; ++i)
+        NTFSPut64(body + 32 + 8 * i, target->lcn + i);
+    return body + header_bytes;
+}
+
+/* End the transaction as the native writer does. */
+int NTFSAppendLogForget(struct NTFSLogAppend *append, uint32_t transaction, uint64_t previous,
+                        unsigned cluster_sectors)
+{
+    const unsigned bytes = UPDATE_HEADER_BYTES + 8u;
+    uint8_t *header, *body;
+    uint64_t lsn;
+
+    if (!(header = NTFSAddLogAppendRecord(append, bytes, &lsn)))
+        return 0;
+    NTFSPut64(header + 8, previous);
+    NTFSPut32(header + 36, transaction);
+    NTFSPut16(header + 40, 2);
+    body = header + append->header_bytes;
+    NTFSPut16(body, NTFS_LOG_FORGET);
+    NTFSPut16(body + 2, NTFS_LOG_COMPENSATION);
+    NTFSPut16(body + 4, bytes);
+    NTFSPut16(body + 8, bytes);
+    NTFSPut16(body + 12, 24);
+    NTFSPut16(body + 20, cluster_sectors);
+    NTFSPut64(body + 32, UINT64_MAX);
     return 1;
 }
 
@@ -829,7 +890,7 @@ int NTFSVisitLogUpdates(struct NTFSLogWalk *walk, struct NTFSLogAnalysis *analys
     struct AppendBudget budget = { .source_bytes = COMPENSATION_SAVED_BYTES };
     uint64_t lsn, prior = 0, oldest;
     size_t i, source = 0, compensation = 0, saved_bytes = 0;
-    int ok = 0;
+    int ok = 0, compensate = 0;
 
     if (!AnalyzeLog(walk, analysis, &tables))
         goto done;
@@ -866,10 +927,12 @@ int NTFSVisitLogUpdates(struct NTFSLogWalk *walk, struct NTFSLogAnalysis *analys
         if (compensation < tables.compensation_count && tables.compensations[compensation].lsn == lsn)
             entry = &tables.compensations[compensation++];
         record.prior_redo = prior;
-        if (lsn == analysis->newest && tables.undo_heads && tables.undo_count &&
-            tables.undo_count <= tables.compensation_limit - tables.compensation_count &&
-            (!tables.compensation_count || sources))
+        if (lsn == analysis->newest && append) {
             pending = NTFSStartLogAppend(walk, &record, oldest);
+            compensate = tables.undo_heads &&
+                tables.undo_count <= tables.compensation_limit - tables.compensation_count &&
+                (!tables.compensation_count || sources);
+        }
         if (!VisitUpdate(walk, &tables, &record, entry ? entry->saved : NULL, 0, visit, context))
             goto done;
         if (entry)
@@ -887,13 +950,16 @@ int NTFSVisitLogUpdates(struct NTFSLogWalk *walk, struct NTFSLogAnalysis *analys
         if (!NTFSReadLogRecord(walk, tables.undo[i].lsn, &record) ||
             !VisitUpdate(walk, &tables, &record, NULL, 1, visit, context))
             goto done;
-        if (pending && !AppendCompensation(walk, pending, &record,
-                                           &tables.undo_heads[tables.undo[i].transaction], &budget)) {
-            NTFSFreeLogAppend(pending);
-            pending = NULL;
+        if (pending && compensate && !AppendCompensation(pending, &record,
+                                                         &tables.undo_heads[tables.undo[i].transaction], &budget)) {
+            /* Keep the reserved pages for other records. */
+            NTFSClearLogAppend(pending);
+            compensate = 0;
         }
     }
-    if (pending && NTFSFinishLogAppend(pending)) {
+    analysis->compensated = !tables.undo_count || (pending && compensate);
+    /* The caller may add records before it finishes the append. */
+    if (pending) {
         *append = pending;
         pending = NULL;
     }
