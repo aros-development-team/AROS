@@ -1241,6 +1241,18 @@ locals before summing rather than reading them through a `u_int16_t *` taken fro
   coming back starts autoip again (`ss_autoip.wanted`). With two interfaces on `IP=AUTO` each gets
   its address, probed, but the routing table holds 169.254/16 once: link-local peers are reached by
   the interface that has the route (RFC 3927 section 3.2), as IPv6's `fe80::/64` before scopes.
+- **Two interfaces on one network** (a cable and a wireless link to the same LAN, or two links on
+  169.254/16) share one connected route (`netinet/in.c`). The first address on the prefix installs
+  it; an address of another interface on the same prefix and mask is configured without a route of
+  its own, and adding it succeeds rather than failing with `EEXIST` (`in_prefixowner()`). When the
+  address that holds the route is removed (`SIOCDIFADDR`: the lease ends, the link goes, or by hand)
+  or moves to another prefix or mask, the route passes to another ready address on the prefix of an
+  interface that is up (`in_adoptprefix()`, as FreeBSD's `in_scrubprefix()`); an address still
+  being probed (see conflict detection above) takes it once its probes end
+  (`in_prefix_address_ready()`). Setting an address again on the same prefix, as `dhclient` does on
+  each renewal, leaves the route where it is, so it does not move between the interfaces. Once moved,
+  the route stays: the first interface getting its address back does not take it back, as there are
+  no route metrics to prefer one interface over the other.
 - **Tunnel pseudo-interface.** `if_stf.c` provides a deviceless 6in4 (SIT) interface that
   encapsulates IPv6 in IPv4 (protocol 41) over the existing IPv4 stack — no SANA-II device is bound.
   See §6.5.
