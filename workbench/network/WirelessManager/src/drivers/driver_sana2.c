@@ -223,6 +223,36 @@ static int wpa_driver_sana2_scan(void *priv,
 }
 
 
+/* S2INFO_Channel alone cannot distinguish overlapping bands. Keep
+ * channels 1 through 14 on 2.4 GHz. Zero means no channel hint. */
+static int sana2_channel_to_freq(UPINT channel)
+{
+	if (channel == 0 || channel > 196)
+		return 0;
+	if (channel < 14)
+		return 2407 + 5 * channel;
+	if (channel == 14)
+		return 2484;
+	if (channel >= 182)
+		return 4000 + 5 * channel;
+	return 5000 + 5 * channel;
+}
+
+
+static int sana2_freq_to_channel(int freq)
+{
+	if (freq == 2484)
+		return 14;
+	if (freq >= 2412 && freq <= 2472 && (freq - 2407) % 5 == 0)
+		return (freq - 2407) / 5;
+	if (freq >= 4910 && freq <= 4980 && freq % 5 == 0)
+		return (freq - 4000) / 5;
+	if (freq >= 5075 && freq <= 5905 && freq % 5 == 0)
+		return (freq - 5000) / 5;
+	return 0;
+}
+
+
 static struct wpa_scan_results * wpa_driver_sana2_get_scan_results(void *priv)
 {
 	struct wpa_driver_sana2_data *drv = priv;
@@ -232,7 +262,6 @@ static struct wpa_scan_results * wpa_driver_sana2_get_scan_results(void *priv)
 	size_t i, count;
 	struct TagItem **tag_lists, *tag;
 	TEXT *str;
-	UPINT num;
 	u8 *ie;
 	u16 ie_len, ssid_len, *data;
 
@@ -284,11 +313,8 @@ static struct wpa_scan_results * wpa_driver_sana2_get_scan_results(void *priv)
 				os_memcpy(res->bssid, (void *)tag->ti_Data,
 					ETH_ALEN);
 
-			num = GetTagData(S2INFO_Channel, 0, tag_lists[i]);
-			if (num == 14)
-				res->freq = 2484;
-			else if (num != 0)
-				res->freq = 2407 + num * 5;
+			res->freq = sana2_channel_to_freq(
+				GetTagData(S2INFO_Channel, 0, tag_lists[i]));
 
 			res->beacon_int = GetTagData(S2INFO_BeaconInterval,
 				0, tag_lists[i]);
@@ -407,6 +433,7 @@ static int wpa_driver_sana2_associate(
 {
 	struct wpa_driver_sana2_data *drv = priv;
 	int err = 0, i, alg;
+	int channel = sana2_freq_to_channel(params->freq);
 	struct IOSana2Req *request = drv->request;
 	struct TagItem *tag_list2 = NULL;
 	char *ssid = os_zalloc(MAX_SSID_LEN + 1);
@@ -416,8 +443,7 @@ static int wpa_driver_sana2_associate(
 			(UPINT)params->bssid},
 		{S2INFO_PortType, (params->mode == IEEE80211_MODE_IBSS) ?
 			S2PORT_ADHOC : S2PORT_MANAGED},
-		{S2INFO_Channel, params->freq == 2484 ?
-			14 : (params->freq - 2407) / 5},
+		{channel ? S2INFO_Channel : TAG_IGNORE, channel},
 		{S2INFO_WPAInfo, (params->wpa_ie_len > 0) ?
 			(UPINT)params->wpa_ie : (UPINT)NULL},
 		{S2INFO_AuthTypes, params->auth_alg},
