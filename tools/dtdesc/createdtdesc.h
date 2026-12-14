@@ -34,6 +34,7 @@ struct DTDesc
  char *OutputName;
  char *DTCD;
  FILE *Input;
+ int CheckOnly;
 
  struct DataTypeHeader DTH;
  uint8_t  Name[READBUFFERSIZE];
