@@ -9,6 +9,11 @@
 #include <string.h>
 #include <ctype.h>
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 #include <c_iff.h>
 
 #include "dtdesc.h"
@@ -31,6 +36,14 @@ struct Chunk
  size_t Start;
  size_t Size;
  size_t Span;
+};
+
+/* The three chunks owned by the text description, in creator output order. */
+struct TextChunks
+{
+ struct Chunk Name;
+ struct Chunk Version;
+ struct Chunk Header;
 };
 
 /****i* examinedtdesc/OpenReader *******************************************
@@ -375,7 +388,7 @@ static int PrintChunk(struct Reader *Reader, const struct Chunk *Chunk)
  }
  if(Chunk->ID!=ID_DTHD)
  {
-  fprintf(stderr, "Chunk 0x%08lx omitted from text description\n",
+  fprintf(stderr, "Chunk 0x%08lx omitted from text description; use -p to preserve it\n",
           (unsigned long) Chunk->ID);
   return(TRUE);
  }
@@ -394,17 +407,232 @@ static int PrintChunk(struct Reader *Reader, const struct Chunk *Chunk)
  return(Result);
 }
 
+/****i* examinedtdesc/TextChunk ********************************************
+*
+*   NAME
+*       TextChunk -- Select the slot for a text-owned chunk.
+*
+*   INPUTS
+*       Chunks - Text-chunk index.
+*       ID - Top-level IFF chunk identifier.
+*
+*   RESULT
+*       Corresponding NAME, FVER or DTHD slot; NULL for an opaque chunk.
+*
+****************************************************************************
+*
+*/
+static struct Chunk *TextChunk(struct TextChunks *Chunks, uint32_t ID)
+{
+ switch(ID)
+ {
+  case ID_NAME: return(&Chunks->Name);
+  case ID_FVER: return(&Chunks->Version);
+  case ID_DTHD: return(&Chunks->Header);
+ }
+ return(NULL);
+}
+
+/****i* examinedtdesc/IndexForm ********************************************
+*
+*   NAME
+*       IndexForm -- Validate chunk extents and index text-owned chunks.
+*
+*   FUNCTION
+*       Requires exactly one NAME and DTHD and at most one FVER. When Opaque
+*       is non-NULL, accepts other chunks and totals their complete spans.
+*       Otherwise rejects other chunks in the rebuilt description. No payload
+*       is interpreted. Restores the traversal cursor for subsequent use.
+*
+*   INPUTS
+*       Reader - Open DTYP reader at its first chunk.
+*       Chunks - Zero-initialized text index.
+*       Opaque - Optional destination for the total opaque byte count.
+*
+*   RESULT
+*       TRUE for an unambiguous structurally complete form; FALSE otherwise.
+*
+****************************************************************************
+*
+*/
+static int IndexForm(struct Reader *Reader, struct TextChunks *Chunks,
+                     size_t *Opaque)
+{
+ struct Chunk Chunk;
+ int Status;
+ size_t Total=0;
+
+ while((Status=NextChunk(Reader, &Chunk))>0)
+ {
+  struct Chunk *Slot=TextChunk(Chunks, Chunk.ID);
+
+  if(Slot)
+  {
+   if(Slot->Span || (Chunk.ID==ID_DTHD &&
+                    Chunk.Size<sizeof(struct FileDataTypeHeader)))
+   {
+    return(FALSE);
+   }
+   *Slot=Chunk;
+  }
+  else if(Opaque)
+  {
+   Total+=Chunk.Span;
+  }
+  else
+  {
+   return(FALSE);
+  }
+ }
+
+ if(Status<0 || !Chunks->Name.Span || !Chunks->Header.Span)
+ {
+  return(FALSE);
+ }
+ if(Opaque)
+ {
+  *Opaque=Total;
+ }
+ Reader->Next=12;
+ return(TRUE);
+}
+
+/****i* examinedtdesc/CopyChunk ********************************************
+*
+*   NAME
+*       CopyChunk -- Transfer an exact chunk, including its original padding.
+*
+*   INPUTS
+*       Reader - Open reader containing the indexed chunk.
+*       Chunk - Previously validated extent.
+*
+*   RESULT
+*       TRUE after transferring the complete span to stdout; FALSE on I/O
+*       error. Uses a fixed-size buffer regardless of payload size.
+*
+****************************************************************************
+*
+*/
+static int CopyChunk(struct Reader *Reader, const struct Chunk *Chunk)
+{
+ unsigned char Buffer[4096];
+ size_t Remaining=Chunk->Span;
+
+ if(fseek(Reader->IH->TheFile, (long) Chunk->Start, SEEK_SET))
+ {
+  return(FALSE);
+ }
+ while(Remaining)
+ {
+  size_t Count=Remaining<sizeof(Buffer) ? Remaining : sizeof(Buffer);
+
+  if(fread(Buffer, 1, Count, Reader->IH->TheFile)!=Count ||
+     fwrite(Buffer, 1, Count, stdout)!=Count)
+  {
+   return(FALSE);
+  }
+  Remaining-=Count;
+ }
+ return(TRUE);
+}
+
+/****i* examinedtdesc/Preserve *********************************************
+*
+*   NAME
+*       Preserve -- Reassemble a descriptor with its opaque chunks preserved.
+*
+*   FUNCTION
+*       Validates both top-level chunk sequences before writing. Replaces NAME,
+*       FVER and DTHD with chunks from a rebuilt text descriptor; preserves
+*       every other original chunk byte-for-byte, including header, payload,
+*       alignment byte and relative order. Removes an absent rebuilt FVER or
+*       inserts a newly supplied FVER immediately before DTHD. Recomputes the
+*       FORM length. Does not execute or validate opaque recognition code.
+*
+*   INPUTS
+*       Original - Original descriptor reader.
+*       Rebuilt - Reader of a descriptor containing only text-owned chunks.
+*
+*   RESULT
+*       TRUE after a complete transfer, FALSE on invalid structure, ambiguous
+*       text-owned chunks, size overflow or I/O error. On output failure the
+*       caller must discard partial stdout output.
+*
+****************************************************************************
+*
+*/
+static int Preserve(struct Reader *Original, struct Reader *Rebuilt)
+{
+ struct TextChunks Old={0}, New={0};
+ struct Chunk Chunk;
+ size_t Opaque;
+ uint32_t Header[3];
+ size_t TextSize;
+ int Status;
+
+ if(!IndexForm(Original, &Old, &Opaque) || !IndexForm(Rebuilt, &New, NULL))
+ {
+  return(FALSE);
+ }
+
+ /* IndexForm counts disjoint spans bounded by the validated input sizes. */
+ TextSize=New.Name.Span+New.Version.Span+New.Header.Span;
+ if(TextSize>UINT32_MAX-4 || Opaque>UINT32_MAX-4-TextSize)
+ {
+  return(FALSE);
+ }
+
+ Header[0]=Swap32IfLE(ID_FORM);
+ Header[1]=Swap32IfLE((uint32_t) (4+TextSize+Opaque));
+ Header[2]=Swap32IfLE(ID_DTYP);
+#ifdef _WIN32
+ if(_setmode(_fileno(stdout), _O_BINARY)==-1)
+ {
+  return(FALSE);
+ }
+#endif
+ if(fwrite(Header, sizeof(Header), 1, stdout)!=1)
+ {
+  return(FALSE);
+ }
+
+ while((Status=NextChunk(Original, &Chunk))>0)
+ {
+  struct Chunk *Replacement=TextChunk(&New, Chunk.ID);
+
+  if(Chunk.ID==ID_DTHD && !Old.Version.Span && New.Version.Span &&
+     !CopyChunk(Rebuilt, &New.Version))
+  {
+   return(FALSE);
+  }
+  if(Replacement)
+  {
+   if(Replacement->Span && !CopyChunk(Rebuilt, Replacement))
+   {
+    return(FALSE);
+   }
+  }
+  else if(!CopyChunk(Original, &Chunk))
+  {
+   return(FALSE);
+  }
+ }
+ return(Status==0);
+}
+
 /****i* examinedtdesc/main **************************************************
 *
 *   NAME
-*       main -- Examine a DataType descriptor.
+*       main -- Examine or reassemble a DataType descriptor.
 *
 *   FUNCTION
-*       Prints a DTYP text description and reports omitted chunks on stderr.
+*       With one pathname, prints a text description and reports omitted
+*       chunks on stderr. With -p, combines the original descriptor and a
+*       rebuilt text-only descriptor into a binary DTYP form on stdout.
 *
 *   INPUTS
 *       argc - Argument count.
-*       argv - Program name and descriptor pathname.
+*       argv - Program name and input pathnames, optionally preceded by -p.
 *
 *   RESULT
 *       EXIT_SUCCESS after complete output; EXIT_FAILURE on argument, input,
@@ -416,39 +644,57 @@ static int PrintChunk(struct Reader *Reader, const struct Chunk *Chunk)
 */
 int main(int argc, char **argv)
 {
- struct Reader Reader;
+ struct Reader Original, Rebuilt;
  struct Chunk Chunk;
+ int PreserveMode=(argc==4 && !strcmp(argv[1], "-p"));
+ int Result=FALSE;
  int Status;
 
- if(argc!=2)
+ if(argc!=2 && !PreserveMode)
  {
-  fprintf(stderr, "usage: %s datatypedescriptor\n", argv[0]);
+  fprintf(stderr, "usage: %s datatypedescriptor\n"
+                  "       %s -p original rebuilt > output\n", argv[0], argv[0]);
   return(EXIT_FAILURE);
  }
- if(!OpenReader(&Reader, argv[1]))
+
+ if(!OpenReader(&Original, argv[PreserveMode ? 2 : 1]))
  {
   fprintf(stderr, "Could not open a valid DTYP form\n");
   return(EXIT_FAILURE);
  }
 
- fprintf(stdout, "# DataTypeDescription for %s\n", argv[1]);
- fprintf(stdout, "# Automatically generated by %s\n\n", argv[0]);
- while((Status=NextChunk(&Reader, &Chunk))>0)
+ if(PreserveMode)
  {
-  if(!PrintChunk(&Reader, &Chunk))
+  if(OpenReader(&Rebuilt, argv[3]))
   {
-   Status=-1;
-   break;
+   Result=Preserve(&Original, &Rebuilt);
+   CloseIFF(Rebuilt.IH);
   }
  }
- CloseIFF(Reader.IH);
+ else
+ {
+  fprintf(stdout, "# DataTypeDescription for %s\n", argv[1]);
+  fprintf(stdout, "# Automatically generated by %s\n\n", argv[0]);
+  while((Status=NextChunk(&Original, &Chunk))>0)
+  {
+   if(!PrintChunk(&Original, &Chunk))
+   {
+    Status=-1;
+    break;
+   }
+  }
+  Result=(Status==0);
+ }
+
+ CloseIFF(Original.IH);
  if(fflush(stdout)==EOF || ferror(stdout))
  {
-  Status=-1;
+  Result=FALSE;
  }
- if(Status<0)
+ if(!Result)
  {
-  fprintf(stderr, "Could not complete descriptor examination\n");
+  fprintf(stderr, "Could not complete descriptor %s\n",
+          PreserveMode ? "reassembly" : "examination");
  }
- return(Status==0 ? EXIT_SUCCESS : EXIT_FAILURE);
+ return(Result ? EXIT_SUCCESS : EXIT_FAILURE);
 }
