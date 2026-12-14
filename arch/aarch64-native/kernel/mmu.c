@@ -8,7 +8,6 @@
 #include <inttypes.h>
 #include <aros/kernel.h>
 #include <aros/libcall.h>
-#include <hardware/bcm2708_boot.h>
 #include <stddef.h>
 #include <string.h>
 

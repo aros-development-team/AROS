@@ -5,7 +5,7 @@
 
           On SMP every core, the boot core included, expires the quantum
           of its running task from its own ARM generic timer (CNTP)
-          heartbeat in the kernel (bcm27xx_sched_tick()). The VBlank is
+          heartbeat in the kernel (gentimer_sched_tick()). The VBlank is
           raised on the boot core from the same tick period, so counting
           the quantum here as well would take it off that core twice per
           period. The VBlank only runs the registered VERTB interrupt

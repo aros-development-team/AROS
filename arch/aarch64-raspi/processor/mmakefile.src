@@ -1,0 +1,16 @@
+
+include $(SRCDIR)/config/aros.cfg
+
+# The raspi platform builds the native AArch64 code (aarch64-native).
+#MM- kernel-processor-raspi-aarch64 : kernel-processor-native-aarch64
+#MM- kernel-processor-raspi-aarch64-quick : kernel-processor-native-aarch64-quick
+
+#MM kernel-processor-raspi-aarch64 : includes kernel-mbox-bcm2708-includes
+
+USER_INCLUDES := -I$(SRCDIR)/rom/processor -I$(SRCDIR)/arch/aarch64-native/processor
+
+# The VideoCore firmware knows the ARM clock
+%build_archspecific mainmmake=kernel-processor modname=processor maindir=rom/processor \
+    arch=raspi-aarch64 files=processor_frequency
+
+%common

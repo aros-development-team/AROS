@@ -10,7 +10,7 @@ ifneq ($(AROS_TARGET_VARIANT),)
 endif
 
 %set_archincludes mainmmake=kernel-exec maindir=rom/exec \
-  modname=exec pri=0 arch=raspi-aarch64 \
+  modname=exec pri=4 arch=native-aarch64 \
   includes="-I$(SRCDIR)/$(CURDIR)"
 
 %get_archincludes modname=kernel \
@@ -29,9 +29,9 @@ CFILES          := \
         platform_init exec_idle superstate userstate coldreboot shutdowna cachepredma cachepostdma cachecleare \
         preparecontext intserver_vblank
 
-#MM kernel-exec-raspi-aarch64 : kernel-kernel-aarch64-includes kernel-kernel-includes
+#MM kernel-exec-native-aarch64 : kernel-kernel-aarch64-includes kernel-kernel-includes
 
-#MM- kernel-exec-includes-raspi-aarch64 : kernel-kernel-includes
+#MM- kernel-exec-includes-native-aarch64 : kernel-kernel-includes
 
 USER_INCLUDES     := $(PRIV_EXEC_INCLUDES)
 USER_AFLAGS     := $(PRIV_EXEC_INCLUDES) -I$(GENINCDIR)
@@ -39,7 +39,7 @@ USER_AFLAGS     := $(PRIV_EXEC_INCLUDES) -I$(GENINCDIR)
 OPTIMIZATION_CFLAGS :=  -Os
 
 %build_archspecific \
-  mainmmake=kernel-exec maindir=rom/exec arch=raspi-aarch64 \
+  mainmmake=kernel-exec maindir=rom/exec arch=native-aarch64 \
   files=$(CFILES) modname=exec
 
 TARGETDIR = $(BD_OBJDIR$(BDID))
