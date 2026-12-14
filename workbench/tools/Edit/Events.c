@@ -337,7 +337,7 @@ void handle_menu( LONG MenuID )
 			if( close_project(edit) )
 			{
 				/* If there is another opened project, shows it */
-				inv_curs(edit,FALSE); FreeVec(edit);
+				FreeVec(edit);
 				if( new != NULL )
 					reshape_panel(new),
 					active_project(edit = new, FALSE);

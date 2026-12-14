@@ -259,37 +259,38 @@ char print_project(Project p)
     return print_file(p->the_line, p->eol);
 }
 
-/*** Save one project ***/
+/*** Save a project. A failed save leaves the document available for retry. ***/
 char save_project(Project p, char refresh, char ask)
 {
-        char retval;
+	char retval;
+	STRPTR newname = NULL;
+	extern Project edit;
 
-	/* Ask for a name if file doesn't have one */
 	if(p->path == NULL || ask)
 	{
-		STRPTR newname;
-		if(NULL != (newname = ask_save(Wnd, (AskArgs *)&p->path, GetMenuText(105))) &&
-		   0    != warn_overwrite( newname ))
-			set_project_name(p, newname);
-		else
-			/* User cancelled or there was an error */
+		newname = ask_save(Wnd, (AskArgs *)&p->path, GetMenuText(105));
+		if(newname == NULL) return 0;
+		if(!warn_overwrite(newname))
+		{
+			FreeVec(newname);
 			return 0;
-		p->state = 0;
+		}
 	}
 
-	if( refresh )
+	retval = save_file(newname ? newname : p->path, p->the_line,
+	                   p->eol, p->protection);
+	if(retval)
 	{
-		UpdateTitle(Wnd, p), update_panel_name( p );
-    }
-
-	retval = save_file(p->path, p->the_line, p->eol, p->protection);
-
-	if (retval)
+		if(newname) set_project_name(p, newname);
+		unset_modif_mark(p, refresh || p == edit);
+	}
+	else
 	{
-        unset_modif_mark(p, TRUE);
-    }
-
-    return retval;
+		if(newname) FreeVec(newname);
+		p->state |= MODIFIED;
+		if(p == edit) update_panel_name(p);
+	}
+	return retval;
 }
 
 /*** Save all modified projects ***/
