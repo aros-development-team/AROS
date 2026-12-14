@@ -1511,6 +1511,27 @@ void t_decline_loop()
     OK();
 }
 
+static void t_decline_pflusha()
+{
+    TEST("Engine declines PFLUSHA and resumes after fallback");
+    M68KEmuLibBase base = {};
+    TestDomain d = {};
+    d.moveq = true;
+    auto *ctx = with_engine(&base, &d, M68KCPU_ENGINE);
+    CHK(ctx, "ctx null");
+    /* NOP; MOVEQ #7,D1; PFLUSHA; MOVEQ #42,D0; RTS */
+    const UWORD prog[] = { 0x4E71, 0x7207, 0xF518, 0x702A, 0x4E75 };
+    ctx->entry_point = words(ctx, prog, sizeof(prog) / sizeof(prog[0]));
+    CHK(ctx->entry_point, "alloc failed");
+
+    LONG result = M68KEmu_Execute(ctx);
+    CHK(result == 42 && !ctx->eng_fault && !ctx->eng_refused, "run did not resume");
+    CHK(d.runs == 2 && d.retired == 2 && ctx->eng_interp == 3, "PFLUSHA fallback missing");
+
+    M68KEmu_DestroyContext(ctx);
+    OK();
+}
+
 void t_moveq_values()
 {
     TEST("MOVEQ engine: its values come back");
@@ -1611,6 +1632,7 @@ int main()
     printf("m68kemu engine tests\n");
     t_decline_42();
     t_decline_loop();
+    t_decline_pflusha();
     t_moveq_values();
     t_moveq_flags();
     t_no_cpu_auto();
