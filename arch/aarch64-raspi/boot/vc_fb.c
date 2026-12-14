@@ -13,7 +13,7 @@
 #include <hardware/videocore.h>
 
 #include "bootconsole.h"
-#include "bcm2708_boot.h"
+#include "bootmem.h"
 #include "vc_mb.h"
 #include "vc_fb.h"
 #include "boot.h"

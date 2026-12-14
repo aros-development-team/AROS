@@ -1,11 +1,11 @@
 /*
     Copyright (C) 2024-2026, The AROS Development Team. All rights reserved.
 
-    Desc: mmu.c - AArch64 MMU setup for Raspberry Pi 3 boot
+    Desc: mmu.c - AArch64 MMU setup for the bootstrap
 */
 
 #include <stdint.h>
-#include "bcm2708_boot.h"
+#include "bootmem.h"
 #include "mmu.h"
 #include "boot.h"
 
@@ -107,18 +107,6 @@ void mmu_init(void)
     pud[1] = (uint64_t)(uintptr_t)&pmd[1 * 512] | DESC_TABLE;
     pud[2] = (uint64_t)(uintptr_t)&pmd[2 * 512] | DESC_TABLE;
     pud[3] = (uint64_t)(uintptr_t)&pmd[3 * 512] | DESC_TABLE;
-
-    /*
-     * The RP1 windows sit under /axi/pcie, which no DT walk touches, so
-     * they stay hardcoded. The boot UART lives behind them - without
-     * these, serial dies the moment the MMU loads.
-     */
-    pud[0x1C00000000UL >> 30] = DESC_BLOCK | 0x1C00000000UL | ATTR_DEVICE |
-                                ATTR_AF | ATTR_AP_RW_EL1 | ATTR_SH_NON |
-                                ATTR_PXN | ATTR_UXN;   /* BCM2712 D0 */
-    pud[0x1F00000000UL >> 30] = DESC_BLOCK | 0x1F00000000UL | ATTR_DEVICE |
-                                ATTR_AF | ATTR_AP_RW_EL1 | ATTR_SH_NON |
-                                ATTR_PXN | ATTR_UXN;   /* BCM2712 C1 */
 }
 
 /*
