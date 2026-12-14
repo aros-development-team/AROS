@@ -10,9 +10,9 @@
 #include <aros/kernel.h>
 
 // Create some temporary storage in .bss for both stack and local allocations.
-// Must match __bcm2708_bootstacksize/__bcm2708_boottagssize in bcm2708_boot.h:
+// Must match __boot_bootstacksize/__boot_boottagssize in bootmem.h:
 // the taglist is placed at bm_padding2 - BOOT_STACK_SIZE - BOOT_TAGS_SIZE,
-// which has to land on bm_boottags in struct bcm2708bootmem.
+// which has to land on bm_boottags in struct bootmem.
 #define BOOT_STACK_SIZE		(768 << 3)
 #define BOOT_TAGS_SIZE          (64 << 4)
 #define BOOT_TMP_SIZE		(256 * 1024)
@@ -30,6 +30,7 @@
 
 #define KERNEL_VIRT_ADDRESS     0xf8000000UL
 
+void mem_init(void);
 void explicit_mem_init(void *, unsigned long);
 size_t mem_avail();
 size_t mem_used();
@@ -37,6 +38,15 @@ const char *remove_path(const char *in);
 void aarch64_flush_cache(uintptr_t addr, uintptr_t length);
 void aarch64_icache_invalidate(uintptr_t addr, uintptr_t length);
 uintptr_t elf_get_ro_virt(void);
+
+/* Appends to the kernel's taglist */
+void boot_tag(IPTR tag, IPTR data);
+
+/* Supplied by each platform's bootstrap. platform_early() runs before
+ * serInit() and maps the MMIO, platform_late() after /memory is mapped. */
+void platform_early(void *dtb);
+void platform_init(void);
+void platform_late(uint64_t first_mem_size);
 
 extern uint8_t __bootstrap_start;
 extern uint8_t __bootstrap_end;
