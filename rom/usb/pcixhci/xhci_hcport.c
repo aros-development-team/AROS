@@ -101,10 +101,10 @@ static void xhciLogPortState(struct PCIController *hc,
                              UWORD hciport,
                              const char *context)
 {
-    ULONG portsc   = AROS_LE2LONG(xhciports[hciport].portsc);
-    ULONG portpmsc = AROS_LE2LONG(xhciports[hciport].portpmsc);
-    ULONG portli   = AROS_LE2LONG(xhciports[hciport].portli);
-    ULONG hlpmc    = AROS_LE2LONG(xhciports[hciport].porthlpmc);
+    ULONG portsc   = XHCI_RD32(xhciports[hciport].portsc);
+    ULONG portpmsc = XHCI_RD32(xhciports[hciport].portpmsc);
+    ULONG portli   = XHCI_RD32(xhciports[hciport].portli);
+    ULONG hlpmc    = XHCI_RD32(xhciports[hciport].porthlpmc);
 
     ULONG linkState = xhciPortLinkState(portsc);
     ULONG speedBits = xhciPortSpeedBits(portsc);
@@ -192,7 +192,7 @@ BOOL xhciSetFeature(struct PCIUnit *unit, struct PCIController *hc,
     volatile struct xhci_pr *xhciports =
         (volatile struct xhci_pr *)((IPTR)xhcic->xhc_XHCIPorts);
     BOOL  cmdgood = FALSE;
-    ULONG oldval  = AROS_LE2LONG(xhciports[hciport].portsc);
+    ULONG oldval  = XHCI_RD32(xhciports[hciport].portsc);
     ULONG writeval = 0;
     ULONG tmpval;
     struct pciusbXHCIDevice *devCtx;
@@ -344,8 +344,8 @@ BOOL xhciSetFeature(struct PCIUnit *unit, struct PCIController *hc,
     }
 
     if(cmdgood && writeval) {
-        xhciports[hciport].portsc = AROS_LONG2LE(writeval);
-        tmpval = AROS_LE2LONG(xhciports[hciport].portsc);
+        XHCI_WR32(xhciports[hciport].portsc, writeval);
+        tmpval = XHCI_RD32(xhciports[hciport].portsc);
 
         pciusbXHCIDebug("xHCI",
                         DEBUGCOLOR_SET "xHCI: Port %ld SET_FEATURE write $%08lx (old $%08lx, now $%08lx)"
@@ -372,7 +372,7 @@ BOOL xhciClearFeature(struct PCIUnit *unit, struct PCIController *hc,
     struct XhciHCPrivate *xhcic = xhciGetHCPrivate(hc);
     volatile struct xhci_pr *xhciports =
         (volatile struct xhci_pr *)((IPTR)xhcic->xhc_XHCIPorts);
-    ULONG oldval    = AROS_LE2LONG(xhciports[hciport].portsc);
+    ULONG oldval    = XHCI_RD32(xhciports[hciport].portsc);
     ULONG writeval  = 0;
     ULONG clearbits = 0;
     BOOL  cmdgood   = FALSE;
@@ -540,8 +540,8 @@ BOOL xhciClearFeature(struct PCIUnit *unit, struct PCIController *hc,
         }
 
         if(writeval) {
-            xhciports[hciport].portsc = AROS_LONG2LE(writeval);
-            writeval = AROS_LE2LONG(xhciports[hciport].portsc);
+            XHCI_WR32(xhciports[hciport].portsc, writeval);
+            writeval = XHCI_RD32(xhciports[hciport].portsc);
         }
 
 #if defined(__AROSEXEC_SMP__)
@@ -574,7 +574,7 @@ BOOL xhciGetStatus(struct PCIController *hc, UWORD *mptr,
     struct XhciHCPrivate *xhcic = xhciGetHCPrivate(hc);
     volatile struct xhci_pr *xhciports =
         (volatile struct xhci_pr *)((IPTR)xhcic->xhc_XHCIPorts);
-    ULONG oldportsc = AROS_LE2LONG(xhciports[hciport].portsc);
+    ULONG oldportsc = XHCI_RD32(xhciports[hciport].portsc);
 
     pciusbXHCIDebug("xHCI",
                     DEBUGFUNCCOLOR_SET "xHCI: %s(0x%p, 0x%p, %04x, %04x, 0x%p)"
@@ -774,7 +774,7 @@ AROS_UFH0(void, xhciPortTask)
             /* Serialise with the transfer path, which auto-creates DevAddr 0 contexts */
             ObtainSemaphore(&xhcic->xhc_DevLock);
             for(hciport = 0; hciport < hc->hc_NumPorts; hciport++) {
-                ULONG portsc  = AROS_LE2LONG(xhciports[hciport].portsc);
+                ULONG portsc  = XHCI_RD32(xhciports[hciport].portsc);
                 devCtx = xhciFindPortDevice(hc, hciport);
 
                 /*
