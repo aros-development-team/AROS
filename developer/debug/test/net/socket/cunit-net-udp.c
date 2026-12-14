@@ -159,6 +159,67 @@ void testUDP_REFUSED_PACED(void)
     CU_ASSERT(refused >= 25);
 }
 
+/*
+ * dhclient opens a socket per interface and a fallback on the same
+ * port. A unicast reply must reach the interface socket in either
+ * creation order. An explicit local address still wins over INADDR_ANY.
+ */
+static void udp_shared_port(int device_first, int exact)
+{
+    struct sockaddr_storage addr;
+    socklen_t len;
+    int fd[2] = { -1, -1 };
+    int sender = -1, one = 1, i;
+    int device = device_first ? 0 : 1;
+    int winner = exact ? 1 - device : device;
+    unsigned short port = 0;
+
+    for (i = 0; i < 2; i++) {
+        fd[i] = socket(AF_INET, SOCK_DGRAM, 0);
+        if (fd[i] < 0 ||
+            setsockopt(fd[i], SOL_SOCKET, SO_REUSEPORT, (char *)&one, sizeof(one)) < 0)
+            goto failed;
+        if (exact && i != device)
+            len = st_loopback(AF_INET, &addr, port);
+        else
+            len = st_wildcard(AF_INET, &addr, port);
+        if (bind(fd[i], (struct sockaddr *)&addr, len) < 0)
+            goto failed;
+        if (i == device &&
+            setsockopt(fd[i], SOL_SOCKET, SO_BINDTODEVICE, (char *)"lo0", 3) < 0)
+            goto failed;
+        len = sizeof(addr);
+        if (getsockname(fd[i], (struct sockaddr *)&addr, &len) < 0)
+            goto failed;
+        port = st_port(&addr);
+    }
+    sender = socket(AF_INET, SOCK_DGRAM, 0);
+    len = st_loopback(AF_INET, &addr, port);
+    if (sender < 0 || sendto(sender, "x", 1, 0, (struct sockaddr *)&addr, len) != 1)
+        goto failed;
+    CU_ASSERT_EQUAL(sock_wait(fd[winner], 0, 2), 1);
+    CU_ASSERT_EQUAL(sock_wait(fd[1 - winner], 0, 0), 0);
+    goto out;
+
+failed:
+    CU_FAIL("could not set up shared UDP port");
+out:
+    for (i = 0; i < 2; i++) {
+        if (fd[i] >= 0)
+            CloseSocket(fd[i]);
+    }
+    if (sender >= 0)
+        CloseSocket(sender);
+}
+
+void testUDP_SHARED_PORT(void)
+{
+    udp_shared_port(1, 0);
+    udp_shared_port(0, 0);
+    udp_shared_port(0, 1);
+    udp_shared_port(1, 1);
+}
+
 int main(void)
 {
     CU_pSuite p;
@@ -175,6 +236,7 @@ int main(void)
     p = CU_add_suite("UDP_Suite", init_suite, clean_suite);
     if (p == NULL ||
         !st_add_test(p, "sendto/recvfrom", testUDP_SENDTO, ST_ANY) ||
+        !st_add_test(p, "shared UDP port", testUDP_SHARED_PORT, ST_V4) ||
         !st_add_test(p, "connected UDP", testUDP_CONNECTED, ST_ANY) ||
         !st_add_test(p, "multiple datagrams", testUDP_MULTI, ST_ANY) ||
         !st_add_test(p, "bind/getsockname", testUDP_GETSOCKNAME, ST_ANY) ||
