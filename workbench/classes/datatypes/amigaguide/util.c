@@ -73,6 +73,9 @@ static const struct AmigaGuideCmd nodecmds[] =
 
 /* ----------------- AmigaGuide command support functions ----------------- */
 
+/* Find a case-insensitive command token with a valid delimiter, returning its
+ * identifier and the argument start or -1 for no match.
+ */
 static
 LONG GetCommand(struct ClassBase *cb,
 		const struct AmigaGuideCmd *cmds,
@@ -98,12 +101,18 @@ LONG GetCommand(struct ClassBase *cb,
    return -1;
 }
 
+/* Resolve a command in the global Guide command table, passing its argument
+ * start back through args. Return -1 if not recognized.
+ */
 LONG GetGlobalCommand(struct ClassBase *cb,
 		      STRPTR cmd, STRPTR *args)
 {
    return GetCommand(cb, globalcmds, cmd, args);
 }
 
+/* Resolve a command in the node Guide command table, passing its argument
+ * start back through args. Return -1 if not recognized.
+ */
 LONG GetNodeCommand(struct ClassBase *cb,
 		    STRPTR cmd, STRPTR *args)
 {
@@ -111,7 +120,10 @@ LONG GetNodeCommand(struct ClassBase *cb,
 }
 
 
-/* Resolve node commands within the supplied source-buffer boundary. */
+/* Resolve a node command in the half-open source range [cmd, end). Return
+ * its identifier and set args to the argument start, or return -1 without
+ * changing args on no match.
+ */
 LONG GetNodeCommandBounded(struct ClassBase *cb,
                            STRPTR cmd, STRPTR end, STRPTR *args)
 {
@@ -120,7 +132,8 @@ LONG GetNodeCommandBounded(struct ClassBase *cb,
    (void)cb;
    while(entry->agc_Id != -1)
    {
-      LONG len = strlen(entry->agc_Name);
+      /* nodecmds contains only NUL-terminated string literals. */
+      LONG len = strlen(entry->agc_Name); /* Flawfinder: ignore */
       if(end - cmd >= len &&
          !Strnicmp(entry->agc_Name, cmd, len) &&
          (cmd + len == end || cmd[len] == ' ' || cmd[len] == '\t' ||
@@ -139,6 +152,9 @@ LONG GetNodeCommandBounded(struct ClassBase *cb,
 
 /* ----------------------- memory support functions ----------------------- */
 
+/* Allocate a fixed-size block in the current Guide instance pool. Return NULL
+ * if the pooled allocation fails.
+ */
 APTR AllocAGMem(Class *cl, Object *obj, ULONG size)
 {
    INSTDATA;
@@ -147,12 +163,16 @@ APTR AllocAGMem(Class *cl, Object *obj, ULONG size)
    mem = AllocPooled(data->ag_Pool,size);
    return mem;
 }
+/* Free an allocation from the AmigaGuide instance pool using the original allocation size. */
 void FreeAGMem(Class *cl, Object *obj, APTR mem, ULONG size)
 {
    INSTDATA;
    FreePooled(data->ag_Pool, mem, size);
 }
 
+/* Allocate a variable-size block from the instance pool with a size header
+ * for FreeAGVec; return NULL when allocation fails.
+ */
 APTR AllocAGVec(Class *cl, Object *obj, ULONG size)
 {
    ULONG *mem;
@@ -162,6 +182,9 @@ APTR AllocAGVec(Class *cl, Object *obj, ULONG size)
 
    return mem;
 }
+/* Release a non-NULL instance-pool vector previously returned by AllocAGVec
+ * using its stored size.
+ */
 void FreeAGVec(Class *cl, Object *obj, APTR mem)
 {
    ULONG *m = ((ULONG *) mem) - 1;
@@ -170,6 +193,9 @@ void FreeAGVec(Class *cl, Object *obj, APTR mem)
 
 /* ----------------------- string support functions ----------------------- */
 
+/* Copy an optionally quoted argument string up to newline, quote or NUL into
+ * instance-owned storage. Return NULL on allocation failure.
+ */
 STRPTR CopyAGString(Class *cl, Object *obj, STRPTR args)
 {
    STRPTR str;
@@ -188,6 +214,9 @@ STRPTR CopyAGString(Class *cl, Object *obj, STRPTR args)
    return str;
 }
 
+/* Copy one unquoted source line into an instance-owned vector; return NULL if
+ * allocation fails. The copied text stops before newline or NUL.
+ */
 STRPTR CopyString(Class *cl, Object *obj, STRPTR args)
 {
    STRPTR str;
@@ -204,6 +233,9 @@ STRPTR CopyString(Class *cl, Object *obj, STRPTR args)
 
 /* --------------------------- clipping support --------------------------- */
 
+/* Install a temporary clipping region on the gadget layer while balancing
+ * BeginUpdate and EndUpdate as needed; return the previous region.
+ */
 struct Region *InstallClipRegionSafe(struct ClassBase *cb, struct GadgetInfo *ginfo,
 				     struct Region *reg, struct Rectangle *rect)
 {
@@ -230,6 +262,9 @@ struct Region *InstallClipRegionSafe(struct ClassBase *cb, struct GadgetInfo *gi
 
    return oldreg;
 }
+/* Restore the previous clipping region. If the layer is updating, end the
+ * update before installing the region and begin it again afterward.
+ */
 void UnInstallClipRegionSafe(struct ClassBase *cb, struct GadgetInfo *ginfo,
 			     struct Region *oldreg)
 {
@@ -251,6 +286,9 @@ void UnInstallClipRegionSafe(struct ClassBase *cb, struct GadgetInfo *ginfo,
 /* ----------------------------- tags support ----------------------------- */
 
 #ifdef __AROS__
+/* Dispatch OM_NOTIFY with the supplied tag sequence and GadgetInfo. The AROS
+ * branch uses slow-stack tags; the legacy branch forwards a vararg tag list.
+ */
 IPTR NotifyAttrs(Object * o, void * ginfo, ULONG flags, Tag tag1, ...)
 {
     AROS_SLOWSTACKTAGS_PRE(tag1)
@@ -258,6 +296,9 @@ IPTR NotifyAttrs(Object * o, void * ginfo, ULONG flags, Tag tag1, ...)
     AROS_SLOWSTACKTAGS_POST
 }
 #else
+/* Dispatch OM_NOTIFY with the supplied tag sequence and GadgetInfo. The AROS
+ * branch uses slow-stack tags; the legacy branch forwards a vararg tag list.
+ */
 ULONG NotifyAttrs(Object * obj, void * ginfo, ULONG flags, ...)
 {
     struct opUpdate notify;
@@ -282,6 +323,9 @@ ULONG NotifyAttrs(Object * obj, void * ginfo, ULONG flags, ...)
 
 /* ----------------------- datatype object support ------------------------ */
 
+/* Ask the superclass for DTA_Domain and copy its IBox to caller storage on a
+ * successful attribute query.
+ */
 BOOL GetDTDomain(Class *cl, Object *obj, struct IBox *domain)
 {
    struct IBox *tmp;
@@ -303,6 +347,9 @@ BOOL GetDTDomain(Class *cl, Object *obj, struct IBox *domain)
 
 /* ---------------------------- node functions ---------------------------- */
 
+/* Search registered nodes and their comma-/whitespace-separated keywords by
+ * case-insensitive name; return NULL when absent.
+ */
 struct AmigaGuideNode *GetAGNode(Class *cl, Object *obj,
                                  struct AmigaGuideFile *agf, STRPTR name)
 {
@@ -338,6 +385,9 @@ struct AmigaGuideNode *GetAGNode(Class *cl, Object *obj,
 }
 
 
+/* Forward a DTM_TRIGGER message, including function and data, to the supplied
+ * datatype object; return the object method result.
+ */
 ULONG DoTrigger(Class *cl, Object *obj, struct GadgetInfo *ginfo,
 		ULONG function, APTR data)
 {
@@ -351,6 +401,10 @@ ULONG DoTrigger(Class *cl, Object *obj, struct GadgetInfo *ginfo,
    return DoMethodA(obj, (Msg) & trigger);
 }
 
+/* Request navigation with an initial vertical line and return the DTM_GOTO
+ * result. Clear GotoLine if navigation does not return 1. A NULL name returns
+ * zero without changing the existing flag.
+ */
 ULONG GotoObject(Class *cl, Object *obj, struct GadgetInfo *ginfo, STRPTR name, LONG line)
 {
    ULONG rv = 0;
@@ -369,10 +423,17 @@ ULONG GotoObject(Class *cl, Object *obj, struct GadgetInfo *ginfo, STRPTR name, 
       msg.dtg_AttrList = attrs;
 
       rv = DoMethodA(obj, (Msg) &msg);
+      /* No successful navigation means no pending goto-line adjustment.
+       * The layout callback only consumes this flag after activation. */
+      if(rv != 1)
+         data->ag_Flags.GotoLine = FALSE;
    }
    return rv;
 }
 
+/* Resolve a navigation target from the active child, then the root object,
+ * and call GotoObject. Return zero if neither supplies the tag.
+ */
 ULONG GotoObjectTag(Class *cl, Object *obj, struct GadgetInfo *ginfo, Tag tag)
 {
    INSTDATA;
@@ -392,6 +453,9 @@ ULONG GotoObjectTag(Class *cl, Object *obj, struct GadgetInfo *ginfo, Tag tag)
    return GotoObject(cl, obj, ginfo, gobj, 0);
 }
 
+/* Allocate an instance-pool wrapper for a displayed datatype. Return NULL and
+ * set ERROR_NO_FREE_STORE if allocation fails.
+ */
 struct AmigaGuideObject *AllocAGObject(Class *cl, Object *obj)
 {
    struct AmigaGuideObject *agobj;
@@ -403,6 +467,9 @@ struct AmigaGuideObject *AllocAGObject(Class *cl, Object *obj)
    return agobj;
 }
 
+/* Allocate a node display wrapper and load its bounded source bytes from the
+ * Guide handle. Release partial allocations on failure.
+ */
 struct AmigaGuideObject *AllocAGObjectNode(Class *cl, Object *obj,
                                            struct AmigaGuideFile *agf,
 					   struct AmigaGuideNode *agnode)
@@ -443,6 +510,10 @@ struct AmigaGuideObject *AllocAGObjectNode(Class *cl, Object *obj,
    return agobj;
 }
 
+/* Dispose an owned child datatype and attempt to remove its temporary file
+ * when its name can be obtained. Release any held lock and buffer and free
+ * the display wrapper. A NULL wrapper is ignored.
+ */
 void FreeAGObject(Class *cl, Object *obj, struct AmigaGuideObject *agobj)
 {
    if(agobj != NULL)
@@ -526,9 +597,13 @@ BOOL ParseFontLine(Class *cl, Object *obj, STRPTR args,
          return FALSE;
    }
 
-   memcpy(fontname, args, nameLength);
+   /* nameLength, the optional suffix and NUL were checked against
+    * nameCapacity; all callers provide separate input and output buffers.
+    */
+   memcpy(fontname, args, nameLength); /* Flawfinder: ignore */
    if(suffixLength != 0)
-      memcpy(fontname + nameLength, ".font", suffixLength);
+      /* The suffix occupies only bytes reserved by the capacity check. */
+      memcpy(fontname + nameLength, ".font", suffixLength); /* Flawfinder: ignore */
    fontname[nameLength + suffixLength] = '\0';
    ta->ta_YSize = size;
    ta->ta_Style = FS_NORMAL;
@@ -538,6 +613,9 @@ BOOL ParseFontLine(Class *cl, Object *obj, STRPTR args,
 
 /* ------------------------- locate file functions ------------------------- */
 
+/* Detect a volume-qualified name before its first directory separator; a
+ * leading parent-volume colon is not treated as an absolute path.
+ */
 static BOOL AbsolutePath(STRPTR path)
 {
    if(*path == ':')
@@ -554,6 +632,9 @@ static BOOL AbsolutePath(STRPTR path)
 }
 
 /* lock file, also testing if an amigaguide nodename is in the path */
+/* Lock a Guide path relative to a temporary directory, retrying its parent
+ * path when a final node component is indicated.
+ */
 static BPTR MyLock(struct ClassBase *cb,STRPTR file, BOOL *nodetype, BPTR dir)
 {
    BPTR fh;
@@ -592,6 +673,9 @@ static BPTR MyLock(struct ClassBase *cb,STRPTR file, BOOL *nodetype, BPTR dir)
 }
 
 
+/* Derive an owned parent lock for a file-backed datatype source according to
+ * its DataType classification; return BNULL when unavailable.
+ */
 static BPTR GetObjectDir(Class *cl, Object *obj)
 {
    struct DataType *dt;
@@ -630,6 +714,11 @@ static BPTR GetObjectDir(Class *cl, Object *obj)
    return dir;
 }
 
+/* Locate an external Guide file and return its lock, or BNULL on failure.
+ * The caller releases a returned lock. The writable file name can be
+ * temporarily shortened; nodetype, if supplied, is set TRUE when that
+ * shortened path is locked, and is otherwise left unchanged.
+ */
 BPTR GetFileLock(Class *cl, Object *obj,
                  STRPTR file, BOOL *nodetype)
 {
@@ -728,6 +817,9 @@ BPTR GetFileLock(Class *cl, Object *obj,
 
 /* ------------------------------- sprintf -------------------------------- */
 #if defined(__MORPHOS__) || defined(__AROS__)
+/* RawDoFmt output hook for the bounded formatting buffer; writes only while
+ * capacity remains under the selected implementation branch.
+ */
 static APTR mysprintf_hook(APTR s, UBYTE chr)
 {
    STRPTR buf = (STRPTR) s;
@@ -739,6 +831,9 @@ static APTR mysprintf_hook(APTR s, UBYTE chr)
    }
    return buf;
 }
+/* Format into a caller-provided buffer of len bytes, with len greater than
+ * zero. Return the length of the resulting NUL-terminated string.
+ */
 LONG mysprintf(struct ClassBase *cb, STRPTR buf, LONG len, STRPTR format,...)
 {
    va_list ap;
@@ -759,11 +854,17 @@ struct spf
    STRPTR end;
 };
 LibCall
+/* Legacy RawDoFmt output callback; writes the character at the current
+ * output cursor and advances the cursor.
+ */
 static void mysprintf_hook((REG(d0, UBYTE chr), REG(a3, struct spf *spf)))
 {
    *(spf->buf++) = chr;
 }
 
+/* Legacy RawDoFmt formatting. The caller must provide space for the
+ * complete formatted string. Return its length excluding the NUL.
+ */
 LONG mysprintf(struct ClassBase *cb, STRPTR buf, LONG len, STRPTR format,...)
 {
    struct spf data;
@@ -783,6 +884,10 @@ LONG mysprintf(struct ClassBase *cb, STRPTR buf, LONG len, STRPTR format,...)
 #endif
 
 
+/* Submit an ARexx command asynchronously when the port and Rexx service
+ * exist; RC_OK means queued (or suppressed by secure mode), not successful
+ * script execution.
+ */
 ULONG SendRexxCommand(Class *cl, Object *obj, STRPTR command, ULONG mode)
 {
    INSTDATA;
@@ -842,6 +947,9 @@ ULONG SendRexxCommand(Class *cl, Object *obj, STRPTR command, ULONG mode)
    return retval;
 }
 
+/* Run a system command from the datatype source directory, using a temporary
+ * output CON: when available; return the System command result.
+ */
 ULONG SystemCommand(Class *cl, Object *obj, STRPTR command)
 {
    struct TagItem tags[] = { {SYS_Output, 0}, {TAG_DONE, 0} };
@@ -874,6 +982,11 @@ ULONG SystemCommand(Class *cl, Object *obj, STRPTR command)
    return rc;
 }
 
+/* Store the font width and height in x and y on success. Use the default
+ * graphics font for a NULL description; otherwise try the requested disk
+ * font and then topaz 8. Return FALSE without changing x or y if neither
+ * font can be opened.
+ */
 BOOL GetFontDimension(Class *cl, Object *obj, STRPTR font, WORD *x, WORD *y)
 {
    struct TextFont *tf;

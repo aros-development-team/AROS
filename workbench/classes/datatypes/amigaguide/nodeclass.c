@@ -111,7 +111,7 @@ struct ParseNodeData
     NAME
 	AmigaGuide attributes
 
-    DESCRIPTION
+    FUNCTION
         The following attributes can be applied to the text of each AmigaGuide
         node.
 
@@ -120,9 +120,9 @@ struct ParseNodeData
         @{APEN <pen num>} -- sets the foreground color to a specific pen
             number.
 
-        @{B} -- turns bold font style on.
+        @{B} -- turns bold on.
 
-        @{BG <color>} -- change the background text color. One of the
+        @{BG <color>} -- changes the background text color. One of the
             following aliases can be used:
                 Text
                 Shine
@@ -132,9 +132,8 @@ struct ParseNodeData
                 Background
                 Highlight
 
-        @{BODY} -- indicate that the following text is the body of the
-            document. Word and/or smart wrap will be turned back on if it's
-            the default.
+        @{BODY} -- marks the following text as the body of the
+            document and restores the node's configured wrapping mode.
 
         @{BPEN <pen num>} -- sets the background color to a specific pen
             number.
@@ -142,10 +141,10 @@ struct ParseNodeData
         @{CLEARTABS} -- clears any custom tab stops previously set with
             @{SETTABS ...}.
 
-        @{CODE} -- indicate that the following text should not be word- and/or
-            smart-wrapped.
+        @{CODE} -- marks the following text as code, disabling word and
+            smart wrapping.
 
-        @{FG <color>} -- change the foreground text color. One of the
+        @{FG <color>} -- changes the foreground text color. One of the
             following aliases can be used:
                 Text
                 Shine
@@ -155,52 +154,53 @@ struct ParseNodeData
                 Background
                 Highlight
 
-        @{I} -- turns italic font style on.
+        @{I} -- turns italics on.
 
-        @{JCENTER} -- turns centering of text on.
+        @{JCENTER} -- centers the text.
 
-        @{JLEFT} -- turns left justification on.
+        @{JLEFT} -- left-aligns the text.
 
-        @{JRIGHT} -- turns right justification on.
+        @{JRIGHT} -- right-aligns the text.
 
-        @{LINDENT <num spaces>} -- sets the number of spaces to indent the
-            body of paragraph.
+        @{LINDENT <num spaces>} -- sets the number of spaces used to indent the
+            body of a paragraph.
 
-        @{LINE} -- force a line feed without starting a new paragraph.
+        @{LINE} -- inserts a line feed without starting a new paragraph.
 
         @{PAR} -- terminates a paragraph. Same as two sequential line feeds
             in the node text.
 
-        @{PARD} -- restore the default settings for a paragraph:
-            Text pen to 1, background pen to 0, normal font, and no
-            indentation.
+        @{PARD} -- restores the default paragraph settings:
+            Default text and background pens, normal font style,
+            and no indentation. The current line indent is recalculated
+            by subsequent line or paragraph processing.
 
-        @{PARI <num spaces>} -- set the number of spaces to indent the first
+        @{PARI <num spaces>} -- sets the number of spaces used to indent the first
             line of a paragraph relative to the normal paragraph indentation.
             The value may be a negative number.
 
         @{PLAIN} -- resets font style to normal style.
             Same as "@{UB}@{UI}@{UU}"
 
-        @{SETTABS <tab1> ... <tabN>} -- defines custom tab stops. Currently
-            the maximum number of supported tab stops is 20.
+        @{SETTABS <tab1> ... <tabN>} -- defines up to 20 custom tab stops.
+            Accepted values are positive, no greater than 65535, and
+            strictly increasing. If no value is accepted, the existing
+            tab settings remain unchanged.
 
         @{TAB} -- same as the ASCII character 9 in the source node text.
 
-        @{U} -- turn underlining font style on.
+        @{U} -- turns underlining on.
 
-        @{UB} -- turn bold font style off.
+        @{UB} -- turns bold off.
 
-        @{UI} -- turn italic font style off.
+        @{UI} -- turns italics off.
 
-        @{UU} -- tund underlining font style off.
+        @{UU} -- turns underlining off.
 
     SEE ALSO
         --commands--
 
-******************************************************************************
-*
-*/
+******************************************************************************/
 
 static
 const struct AmigaGuideAttr amigaguide_attrs[] =
@@ -246,6 +246,9 @@ static IPTR dtm_asynclayout(Class *cl, Object *obj, struct gpLayout *msg);
 
 /* -------------------------- private functions --------------------------- */
 
+/* Allocate fixed-size storage from the node object memory pool; return NULL
+ * when the pool cannot satisfy the request.
+ */
 static
 APTR AllocNodeMem(Class *cl, Object *obj, ULONG size)
 {
@@ -255,6 +258,9 @@ APTR AllocNodeMem(Class *cl, Object *obj, ULONG size)
    mem = AllocPooled(data->n_Pool,size);
    return mem;
 }
+/* Return a caller-sized allocation to this node object's memory pool; the
+ * size must match the original allocation.
+ */
 static
 void FreeNodeMem(Class *cl, Object *obj, APTR mem, ULONG size)
 {
@@ -262,6 +268,9 @@ void FreeNodeMem(Class *cl, Object *obj, APTR mem, ULONG size)
    FreePooled(data->n_Pool, mem, size);
 }
 
+/* Allocate a node-pool vector with a preceding stored size for FreeNodeVec.
+ * Return NULL on allocation failure; returned pointer excludes the header.
+ */
 static
 APTR AllocNodeVec(Class *cl, Object *obj, ULONG size)
 {
@@ -272,6 +281,9 @@ APTR AllocNodeVec(Class *cl, Object *obj, ULONG size)
 
    return mem;
 }
+/* Free a vector previously returned by AllocNodeVec using the stored header
+ * size; requires a valid non-NULL vector.
+ */
 static
 void FreeNodeVec(Class *cl, Object *obj, APTR mem)
 {
@@ -281,6 +293,9 @@ void FreeNodeVec(Class *cl, Object *obj, APTR mem)
 
 /* -------------------------- parsing functions --------------------------- */
 
+/* Look up an inline attribute name by its explicit length in the attribute
+ * table; return ATTR_MAX if not recognized.
+ */
 static
 LONG GetAmigaGuideAttr(Class *cl, Object *obj, STRPTR attr, LONG attr_len)
 {
@@ -296,6 +311,9 @@ LONG GetAmigaGuideAttr(Class *cl, Object *obj, STRPTR attr, LONG attr_len)
    return ATTR_MAX;
 }
 
+/* Resolve a named DrawInfo pen into its current screen pen value. Return 1
+ * and set val for recognized names, otherwise return 0.
+ */
 static
 LONG GetPenColor(Class *cl, Object *obj, struct ParseNodeData *pd,
                  STRPTR arg, LONG arg_len, LONG *val)
@@ -330,6 +348,10 @@ LONG GetPenColor(Class *cl, Object *obj, struct ParseNodeData *pd,
    return 0;
 }
 
+/* Return a bounded slice of an optionally quoted node-command argument,
+ * setting its length. Return NULL when the slice reaches the supplied end
+ * without a terminator.
+ */
 static
 STRPTR ParseNodeString(Class *cl, Object *obj, STRPTR args, STRPTR end, LONG *len)
 {
@@ -356,6 +378,10 @@ STRPTR ParseNodeString(Class *cl, Object *obj, STRPTR args, STRPTR end, LONG *le
    return help;
 }
 
+/* Copy a node string through the node pool, replacing old only after
+ * allocation succeeds; on allocation failure return the previous pointer
+ * unchanged.
+ */
 static
 STRPTR CopyNodeString(Class *cl, Object *obj, STRPTR args, LONG len, STRPTR old)
 {
@@ -380,6 +406,9 @@ STRPTR CopyNodeString(Class *cl, Object *obj, STRPTR args, LONG len, STRPTR old)
    return str;
 }
 
+/* Copy a line fragment of the supplied nonnegative length into the line
+ * pool. Return its buffer or NULL on allocation failure.
+ */
 static
 STRPTR CopyLineString(Class *cl, Object *obj,
                       STRPTR str, LONG len)
@@ -395,6 +424,11 @@ STRPTR CopyLineString(Class *cl, Object *obj,
    return cpy;
 }
 
+/* Allocate a text-rendering line record in the line pool, measure its width
+ * and append it to the parse list. The record borrows text; the referenced
+ * bytes must remain valid while the line is used. Return NULL on allocation
+ * failure.
+ */
 static
 struct Line *AllocLine(Class *cl, Object *obj,
                        struct ParseNodeData *pd,
@@ -441,6 +475,9 @@ struct Line *AllocLine(Class *cl, Object *obj,
    return line;
 }
 
+/* Mark the supplied line as ending a visual line and reset width/custom-tab
+ * state while incrementing line counters.
+ */
 static
 void LineFeed(struct ParseNodeData *pd, struct Line *line)
 {
@@ -455,6 +492,9 @@ void LineFeed(struct ParseNodeData *pd, struct Line *line)
    ++pd->p_Lines;
 }
 
+/* Append a text run, splitting it at word boundaries when WordWrap is active.
+ * Reject negative lengths; return the last created line or NULL.
+ */
 static
 struct Line *AllocTextLine(Class *cl, Object *obj,
                            struct ParseNodeData *pd,
@@ -519,6 +559,9 @@ struct Line *AllocTextLine(Class *cl, Object *obj,
    return line;
 }
 
+/* Append text or a blank line ending at ptr, then mark the returned line as a
+ * line feed when allocation succeeds.
+ */
 static
 struct Line *AllocLFLine(Class *cl, Object *obj,
                          struct ParseNodeData *pd,
@@ -540,6 +583,9 @@ struct Line *AllocLFLine(Class *cl, Object *obj,
    return line;
 }
 
+/* Append any text preceding a tab and a zero-text tab record, advancing
+ * either to the next configured stop or the regular tab width.
+ */
 static
 struct Line *AllocTabLine(Class *cl, Object *obj,
                           struct ParseNodeData *pd,
@@ -587,6 +633,10 @@ struct Line *AllocTabLine(Class *cl, Object *obj,
    return line;
 }
 
+/* Apply a parsed inline attribute to formatting state or line records. Return
+ * FALSE for unknown attribute identifiers; on success update the supplied
+ * parse pointer.
+ */
 static
 BOOL DoNodeAttr(Class *cl, Object *obj, struct ParseNodeData *pd,
                 LONG id, STRPTR attrargs, LONG attrargs_len,
@@ -748,6 +798,10 @@ BOOL DoNodeAttr(Class *cl, Object *obj, struct ParseNodeData *pd,
 }
 
 
+/* Expand a named macro using up to ten arguments and 32 active calls.
+ * Reject absent macros, excessive nesting and malformed arguments. A
+ * malformed macro body can leave text already appended to the line list.
+ */
 static
 void FindAndExpandMacro(Class *cl, Object *obj, struct ParseNodeData *pd,
                         STRPTR attr, LONG attr_len, STRPTR args, LONG args_len,
@@ -888,6 +942,10 @@ void FindAndExpandMacro(Class *cl, Object *obj, struct ParseNodeData *pd,
    }
 }
 
+/* Convert bounded node text into renderable line records using the current
+ * font and datatype domain. Return the counted lines; requires the
+ * initialized parse descriptor.
+ */
 static
 LONG ParseNode(Class *cl, Object *obj, struct ParseNodeData *pd)
 {
@@ -1086,6 +1144,10 @@ LONG ParseNode(Class *cl, Object *obj, struct ParseNodeData *pd)
    return pd->p_Lines;
 }
 
+/* Prepare writable node text for smart wrapping. Outside skipped commands,
+ * replace the first newline of each consecutive run with a space while
+ * wrapping is enabled; CODE and BODY switch this behavior.
+ */
 static
 void PrepareSmartWrap(Class *cl, Object *obj, struct ParseNodeData *pd)
 {
@@ -1171,6 +1233,10 @@ void PrepareSmartWrap(Class *cl, Object *obj, struct ParseNodeData *pd)
 
 /* ------------------------- scan node functions -------------------------- */
 
+/* Read node-local directives from the bounded source buffer and copy
+ * supported navigation/title attributes into owned node state. ONOPEN and
+ * ONCLOSE are currently ignored.
+ */
 static
 void ScanNode(Class *cl, Object *obj)
 {
@@ -1269,6 +1335,9 @@ void ScanNode(Class *cl, Object *obj)
 
 /* ------------------------------ functions ------------------------------- */
 
+/* Initialize a private Guide node datatype, acquire its text buffer and parse
+ * its node options; report constructor failure through the returned IPTR.
+ */
 static
 IPTR om_new(Class *cl, Object *obj, struct opSet *msg)
 {
@@ -1372,6 +1441,9 @@ IPTR om_new(Class *cl, Object *obj, struct opSet *msg)
    return rv;
 }
 
+/* Release the node's line pool, instance pool and other owned state and then
+ * perform superclass disposal.
+ */
 static
 IPTR om_dispose(Class *cl,Object *obj,Msg msg)
 {
@@ -1390,6 +1462,9 @@ IPTR om_dispose(Class *cl,Object *obj,Msg msg)
    return rv;
 }
 
+/* Supply node-specific tags and values where supported; delegate other
+ * attributes to the superclass.
+ */
 static
 IPTR om_get(Class *cl,Object *obj,struct opGet *msg)
 {
@@ -1428,6 +1503,10 @@ IPTR om_get(Class *cl,Object *obj,struct opGet *msg)
 }
 
 
+/* Apply node-local help, title and word-delimiter attributes. Help and title
+ * are copied into the node pool; the word-delimiter string is borrowed.
+ * Return 1 when DTA_Sync is present, otherwise zero.
+ */
 static
 IPTR om_set(Class *cl,Object *obj,struct opSet *msg)
 {
@@ -1462,6 +1541,10 @@ IPTR om_set(Class *cl,Object *obj,struct opSet *msg)
 }
 
 
+/* Build the node's line layout and update the text datatype's scroll/domain
+ * state. Return the line count from parsing, or zero if parsing is skipped
+ * or an early layout failure prevents a result.
+ */
 static
 IPTR dtm_asynclayout(Class *cl, Object *obj, struct gpLayout *msg)
 {
@@ -1691,6 +1774,9 @@ IPTR dtm_asynclayout(Class *cl, Object *obj, struct gpLayout *msg)
    return lines;
 }
 
+/* Forward STM_COMMAND to the root Guide object; delegate other triggers
+ * to the superclass and return the method result.
+ */
 static
 IPTR dtm_trigger(Class *cl, Object *obj, struct dtTrigger *msg)
 {
@@ -1709,6 +1795,10 @@ IPTR dtm_trigger(Class *cl, Object *obj, struct dtTrigger *msg)
    return rv;
 }
 
+/* Dispatch the private node class methods and return the selected method
+ * result. Dispose a partially constructed object when initialization fails;
+ * pass unhandled methods to the text datatype superclass.
+ */
 SDISPATCHER(nodeclass_dispatcher)
 {
    IPTR rv = 0;
@@ -1779,6 +1869,9 @@ SDISPATCHER(nodeclass_dispatcher)
 /* ------------------------------ class init ------------------------------ */
 
 
+/* Open the text.datatype dependency, register the private Guide node subclass
+ * and set its dispatcher; return NULL if creation fails.
+ */
 Class *MakeNodeClass(struct ClassBase *cb)
 {
    Class *cl = NULL;
@@ -1796,6 +1889,9 @@ Class *MakeNodeClass(struct ClassBase *cb)
    return cl;
 }
 
+/* Free the registered node subclass; on successful removal close its
+ * text.datatype dependency and clear the saved library base.
+ */
 BOOL FreeNodeClass(struct ClassBase *cb, Class *cl)
 {
    BOOL rv = FreeClass(cl);

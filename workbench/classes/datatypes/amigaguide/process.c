@@ -18,22 +18,25 @@
 /****** amigaguide.datatype/--arexx-- ****************************************
 
     NAME
-	ARexx interface -- amigaguide.datatype ARexx commands
+	ARexx interface
 
     FUNCTION
-	The amigaguide.datatype provides an own ARexx port for each object.
-	It's name is the port name passed via DTA_ARexxPortName plus a
-	suffix of '.1' or if this port exists '.2' and so on. If no
-        DTA_ARexxPortName is passed "AMIGAGUIDE" is used. For example if you
-        start MultiView with an amigaguide object, MultiView passes
-        "MULTIVIEW.1" for DTA_ARexxPortName to the amigaguide object. The
-        amigaguide.datatype tries to open a port named "MULTIVIEW.1.1".
+        Each AmigaGuide object attempts to create an ARexx port. The base
+        name comes from DTA_ARexxPortName or defaults to "AMIGAGUIDE".
+        The datatype appends ".1" to that name, then tries ".2", ".3",
+        and so on until it finds an available port name. For example,
+        MultiView may supply "MULTIVIEW.1"; the datatype then tries
+        "MULTIVIEW.1.1" first.
 
     AREXX COMMANDS
 
+        Navigation and script triggers require an attached window.
+        Command replies do not guarantee that navigation completed.
+
         BEEP -- DisplayBeep().
 
-        CLOSE -- Close the current database.
+        CLOSE -- Signals the creating task with SIGBREAKF_CTRL_C; the
+            datatype does not close the object directly.
 
         CONTENTS -- Go to the contents node in the database. Same as pressing
             the "Contents" button.
@@ -49,15 +52,18 @@
 
         LINK <node name> -- Go to the named node.
 
-        NEXT -- Go to the next physical node in the database. Same as pressing
-            the "Browse >" button.
+        NEXT -- Same as pressing the "Browse >" button: follow the logical
+            next node, falling back to the physical next node when no logical
+            target is set.
 
-        PREVIOUS -- Go to the previous physical node in the database. Same as
-          pressing the "Browse <" button.  New for V40.
+        PREVIOUS -- Same as pressing the "Browse <" button: follow the logical
+            previous node, falling back to the physical previous node when no
+            logical target is set. New for V40.
 
-        PRINT -- Print the current node. Doesn't return until complete.
+        PRINT -- Recognized but not implemented by the current ARexx
+            command dispatcher; it does not print the current node.
 
-        QUIT -- Close the current database.
+        QUIT -- Same as CLOSE.
 
         RETRACE -- Go to the previous viewed node in the database. Same as
             pressing the "Retrace" button.
@@ -66,9 +72,7 @@
 
     SEE ALSO
 
-******************************************************************************
-*
-*/
+******************************************************************************/
 
 /* -------------------------- AG privat message --------------------------- */
 
@@ -95,6 +99,9 @@ struct AmigaGuideDTMsg
 
 /* --------------------------- static functions --------------------------- */
 
+/* Send a datatype trigger through DoDTMethod only when the owning window has
+ * been attached; otherwise no trigger is dispatched.
+ */
 static
 void DoRexxTrigger(Class *cl, Object *obj, ULONG function, APTR trigger_data)
 {
@@ -113,6 +120,9 @@ void DoRexxTrigger(Class *cl, Object *obj, ULONG function, APTR trigger_data)
    }
 }
 
+/* Parse one incoming ARexx command and dispatch supported actions. PRINT is
+ * recognized but remains a no-op; the caller owns the RexxMsg reply.
+ */
 static
 ULONG agdtm_rexxcmd(Class *cl, Object *obj, struct RexxMsg *msg)
 {
@@ -189,6 +199,9 @@ struct ProcMessage
    struct Task *pm_Parent;
 };
 
+/* Worker process entry: create message/ARexx ports, process layout and
+ * trigger messages, and drain pending Rexx replies during shutdown.
+ */
 #ifdef __AROS__
 AROS_UFH3S(void, asyncmethodfunc,
     AROS_UFHA(STRPTR, argptr_unused, A0),
@@ -401,6 +414,10 @@ RegCall GetA4 void asyncmethodfunc(void)
 
 /* --------------------------- public functions --------------------------- */
 
+/* Queue a trigger on the active worker port using a shallow GadgetInfo copy.
+ * The caller supplies a valid GadgetInfo and keeps its referenced objects
+ * and trigger data valid until dispatch. Return FALSE on allocation failure.
+ */
 BOOL SendAGTrigger(Class *cl, Object *obj, struct dtTrigger *dtt)
 {
    INSTDATA;
@@ -420,6 +437,10 @@ BOOL SendAGTrigger(Class *cl, Object *obj, struct dtTrigger *dtt)
    return (msg != NULL) ? TRUE : FALSE;
 }
 
+/* Queue a layout request on the active worker port using a shallow
+ * GadgetInfo copy. Its referenced objects must remain valid until dispatch.
+ * Return FALSE on allocation failure.
+ */
 BOOL SendAGLayout(Class *cl, Object *obj, struct gpLayout *gpl)
 {
    INSTDATA;
@@ -439,6 +460,9 @@ BOOL SendAGLayout(Class *cl, Object *obj, struct gpLayout *gpl)
 }
 
 
+/* Start the Guide worker process with the selected AROS/legacy entrypoint and
+ * handshake with its parent; return the created process or NULL.
+ */
 struct Process *CreateAGProcess(Class *cl, Object *obj)
 {
    CLASSBASE;
@@ -473,6 +497,7 @@ struct Process *CreateAGProcess(Class *cl, Object *obj)
    return proc;
 }
 
+/* Request worker termination and wait for the shutdown handshake when a process is active. */
 void DeleteAGProcess(Class *cl, Object *obj)
 {
    INSTDATA;

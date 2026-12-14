@@ -14,6 +14,10 @@
 
 /* ------------------------------- defines -------------------------------- */
 
+/* Allocate file metadata in the owner instance pool, initialize node and
+ * macro lists, and attach the record to ag_Files; return NULL on allocation
+ * failure.
+ */
 struct AmigaGuideFile *AllocAGFile(Class *cl, Object *obj)
 {
    INSTDATA;
@@ -39,9 +43,9 @@ struct AmigaGuideFile *AllocAGFile(Class *cl, Object *obj)
    return agf;
 }
 
-/* Install or replace one macro atomically. On allocation failure no
- * list entry or existing macro value is changed. The list and all strings
- * belong to the AmigaGuide instance pool; return FALSE on allocation failure.
+/* Install or replace one macro. On allocation failure no list entry or
+ * existing macro value is changed. The list and all strings belong to the
+ * AmigaGuide instance pool; return FALSE on allocation failure.
  */
 static BOOL AddMacro(Class *cl, Object *obj, struct AmigaGuideFile *agf,
                      STRPTR name, ULONG namelen,
@@ -68,8 +72,9 @@ static BOOL AddMacro(Class *cl, Object *obj, struct AmigaGuideFile *agf,
 
    for(n = agf->agf_Macros.lh_Head; n->ln_Succ != NULL; n = n->ln_Succ)
    {
+      /* AddMacro allocates name length + 1 and terminates each stored name. */
       if(!Strnicmp(n->ln_Name, name, namelen) &&
-         strlen(n->ln_Name) == namelen)
+         strlen(n->ln_Name) == namelen) /* Flawfinder: ignore */
       {
          STRPTR old;
          mac = (struct AmigaGuideMacro *)n;
@@ -96,6 +101,10 @@ static BOOL AddMacro(Class *cl, Object *obj, struct AmigaGuideFile *agf,
    return TRUE;
 }
 
+/* Parse a writable node declaration and append its name and source position
+ * to the file node list. ScanFile records the length at ENDNODE. Return NULL
+ * when node allocation fails.
+ */
 static
 struct AmigaGuideNode *
 ParseNodeLine(Class *cl, Object *obj, struct AmigaGuideFile *agf,
@@ -198,29 +207,29 @@ BOOL ParseMacroLine(Class *cl, Object *obj,
     NAME
 	AmigaGuide commands
 
-    DESCRIPTION
+    FUNCTION
         The following commands can be used within the global section of an
         AmigaGuide database.
 
     GLOBAL COMMANDS
 
-        @$VER: <string> -- AmigaOS version string
+        @$VER: <string> -- version string stored for the database.
 
         @(C) <string> -- Copyright notice for the AmigaGuide database
 
-        @AMIGAGUIDE <file> -- file name of this AmigaGuide database.
+        @AMIGAGUIDE <name> -- sets the database name.
 
         @AUTHOR <string> -- string describing the author of this AmigaGuide
             database.
-        @DATABASE <file> -- file name of this AmigaGuide database.
+        @DATABASE <name> -- sets the database name, like @AMIGAGUIDE.
 
-        @DNODE -- obsolete
+        @DNODE -- recognized but not implemented.
 
         @FONT <name> <size> -- specifies the font to be used for the whole
             AmigaGuide database.
 
-        @HEIGHT <lines> -- specifies the nominal height of the document. This
-            height is used to open an appropriate sized window.
+        @HEIGHT <lines> -- specifies the nominal height in text lines, used
+            to calculate DTA_NominalVert.
 
         @HELP <file/node> -- specifies the help file or node for this
             AmigaGuide database.
@@ -231,39 +240,40 @@ BOOL ParseMacroLine(Class *cl, Object *obj,
         @MACRO <name> <macro> -- defines a macro for this AmigaGuide database.
             This macro can be used as a normal AmigaGuide attribute. It
             supports arguments which can be accessed through "$1", "$2", etc.
-            Maximal number of supported arguments are 10.
+            Supports up to 10 arguments. Expansion is limited to 32
+            active macro calls.
 
-        @MASTER <file> -- specifies the name of the source for the AmigaGuide
-            database.
+        @MASTER <file> -- recognized but ignored by the current datatype.
 
         @NODE <name> [<title>] -- defines a new node named <name> within the
             AmigaGuide database. The title is optional.
 
-        @ONCLOSE <file>-- specifies an ARexx script which is executed when the
-            AmigaGuide database is closed.
+        @ONCLOSE <file> -- stores a database close-script name. The current
+            datatype does not execute this command during disposal.
 
-        @ONOPEN <file> -- specifies an ARexx script which is executed when the
-            AmigaGuide database is opened. If the script returns an error
-            code the database will not be opened.
+        @ONOPEN <file> -- submits a database open script to the ARexx port
+            when the object is created (unless secure mode suppresses it).
+            Failure to submit can abort creation; the script result is not
+            awaited and cannot veto an already created object.
 
-        @REM <string> -- remark line completely ignored.
+        @REM <string> -- comment line that is ignored.
 
-        @REMARK <string> -- remark line completely ignored.
+        @REMARK <string> -- comment line that is ignored.
 
-        @SMARTWRAP -- turns smart-wrapping for all nodes in the database on.
+        @SMARTWRAP -- enables smart wrapping for all nodes in the database.
 
-        @TAB <num> -- specifies the number of space to use for a regular tab
-            stop
+        @TAB <num> -- sets the default tab width in spaces (1 to 65535).
+            Other values leave the existing width unchanged.
 
         @TOC <file/node> -- specifies the contents file or node for this
             AmigaGuide database.
 
-        @WIDTH <chars> -- specifies the nominal width of the document. This
-            width is used to open an appropriate sized window.
+        @WIDTH <chars> -- specifies the nominal width in characters, used
+            to calculate DTA_NominalHoriz.
 
-        @WORDWRAP -- turns word-wrapping for all nodes in the database on.
+        @WORDWRAP -- enables word wrapping for all nodes in the database.
 
-        @WORDDELIM -- specified word delimiter charaters for this database.
+        @WORDDELIM -- specifies word-delimiter characters for this database.
             Default is "\t *-,<>()[]{};.\"". New for V50.
 
     NODE COMMANDS
@@ -282,37 +292,34 @@ BOOL ParseMacroLine(Class *cl, Object *obj,
         @NEXT <file/node> -- specifies the next logical file or node for this
             node.
 
-        @ONCLOSE <file>-- specifies an ARexx script which is executed when
-            this node is closed.
+        @ONCLOSE <file> -- recognized for a node but not executed by the
+            current node parser or navigation path.
 
-        @ONOPEN <file> -- specifies an ARexx script which is executed when the
-            node is opened. If the script returns an error code the node
-            will not be opened.
+        @ONOPEN <file> -- recognized for a node but not executed by the
+            current node parser or navigation path.
 
         @PREV <file/node> -- specifies the previous logical file or node for
             this node.
 
-        @REM <string> -- remark line completely ignored.
+        @REM <string> -- comment line that is ignored.
 
-        @REMARK <string> -- remark line completely ignored.
+        @REMARK <string> -- comment line that is ignored.
 
         @SMARTWRAP -- turns smart-wrapping for this node on.
 
-        @TAB <num> -- specifies the number of space to use for a regular tab
-            stop.
+        @TAB <num> -- sets this node's tab width in spaces (1 to 65535).
+            Other values leave the existing width unchanged.
 
         @TITLE <title> -- specifies the title for this node.
 
         @TOC <file/node> -- specifies the contents file or node for this node.
 
-        @WORDWRAP -- turns word-wrapping for all nodes in the database on.
+        @WORDWRAP -- enables word wrapping for this node.
 
     SEE ALSO
-        --attribites--
+        --attributes--
 
-******************************************************************************
-*
-*/
+******************************************************************************/
 
 /* Read a full Guide line, distinguishing end-of-file from I/O failure.
  * Return 1 for a line, 0 for clean EOF, -1 for an I/O/allocation failure.

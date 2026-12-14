@@ -20,19 +20,22 @@ amigaguide.datatype/OM_SET
         ARexx interface -- amigaguide.datatype ARexx commands
 
     FUNCTION
-        The amigaguide.datatype provides an own ARexx port for each object.
-        It's name is the port name passed via DTA_ARexxPortName plus a
-        suffix of '.1' or if this port exists '.2' and so on. If no
-        DTA_ARexxPortName is passed "AMIGAGUIDE" is used. For example if you
-        start MultiView with an amigaguide object, MultiView passes
-        "MULTIVIEW.1" for DTA_ARexxPortName to the amigaguide object. The
-        amigaguide.datatype tries to open a port named "MULTIVIEW.1.1".
+        Each AmigaGuide object attempts to create an ARexx port. The base
+        name comes from DTA_ARexxPortName or defaults to "AMIGAGUIDE".
+        The datatype appends ".1" to that name, then tries ".2", ".3",
+        and so on until it finds an available port name. For example,
+        MultiView may supply "MULTIVIEW.1"; the datatype then tries
+        "MULTIVIEW.1.1" first.
 
     AREXX COMMANDS
 
+        Navigation and script triggers require an attached window.
+        Command replies do not guarantee that navigation completed.
+
         BEEP -- DisplayBeep().
 
-        CLOSE -- Close the current database.
+        CLOSE -- Signals the creating task with SIGBREAKF_CTRL_C; the
+            datatype does not close the object directly.
 
         CONTENTS -- Go to the contents node in the database. Same as pressing
             the "Contents" button.
@@ -48,15 +51,18 @@ amigaguide.datatype/OM_SET
 
         LINK <node name> -- Go to the named node.
 
-        NEXT -- Go to the next physical node in the database. Same as pressing
-            the "Browse >" button.
+        NEXT -- Same as pressing the "Browse >" button: follow the logical
+            next node, falling back to the physical next node when no logical
+            target is set.
 
-        PREVIOUS -- Go to the previous physical node in the database. Same as
-          pressing the "Browse <" button.  New for V40.
+        PREVIOUS -- Same as pressing the "Browse <" button: follow the logical
+            previous node, falling back to the physical previous node when no
+            logical target is set. New for V40.
 
-        PRINT -- Print the current node. Doesn't return until complete.
+        PRINT -- Recognized but not implemented by the current ARexx
+            command dispatcher; it does not print the current node.
 
-        QUIT -- Close the current database.
+        QUIT -- Same as CLOSE.
 
         RETRACE -- Go to the previous viewed node in the database. Same as
             pressing the "Retrace" button.
@@ -79,9 +85,9 @@ amigaguide.datatype/OM_SET
         @{APEN <pen num>} -- sets the foreground color to a specific pen
             number.
 
-        @{B} -- turns bold font style on.
+        @{B} -- turns bold on.
 
-        @{BG <color>} -- change the background text color. One of the
+        @{BG <color>} -- changes the background text color. One of the
             following aliases can be used:
                 Text
                 Shine
@@ -91,9 +97,8 @@ amigaguide.datatype/OM_SET
                 Background
                 Highlight
 
-        @{BODY} -- indicate that the following text is the body of the
-            document. Word and/or smart wrap will be turned back on if it's
-            the default.
+        @{BODY} -- marks the following text as the body of the
+            document and restores the node's configured wrapping mode.
 
         @{BPEN <pen num>} -- sets the background color to a specific pen
             number.
@@ -101,10 +106,10 @@ amigaguide.datatype/OM_SET
         @{CLEARTABS} -- clears any custom tab stops previously set with
             @{SETTABS ...}.
 
-        @{CODE} -- indicate that the following text should not be word- and/or
-            smart-wrapped.
+        @{CODE} -- marks the following text as code, disabling word and
+            smart wrapping.
 
-        @{FG <color>} -- change the foreground text color. One of the
+        @{FG <color>} -- changes the foreground text color. One of the
             following aliases can be used:
                 Text
                 Shine
@@ -114,45 +119,48 @@ amigaguide.datatype/OM_SET
                 Background
                 Highlight
 
-        @{I} -- turns italic font style on.
+        @{I} -- turns italics on.
 
-        @{JCENTER} -- turns centering of text on.
+        @{JCENTER} -- centers the text.
 
-        @{JLEFT} -- turns left justification on.
+        @{JLEFT} -- left-aligns the text.
 
-        @{JRIGHT} -- turns right justification on.
+        @{JRIGHT} -- right-aligns the text.
 
-        @{LINDENT <num spaces>} -- sets the number of spaces to indent the
-            body of paragraph.
+        @{LINDENT <num spaces>} -- sets the number of spaces used to indent the
+            body of a paragraph.
 
-        @{LINE} -- force a line feed without starting a new paragraph.
+        @{LINE} -- inserts a line feed without starting a new paragraph.
 
         @{PAR} -- terminates a paragraph. Same as two sequential line feeds
             in the node text.
 
-        @{PARD} -- restore the default settings for a paragraph:
-            Text pen to 1, background pen to 0, normal font, and no
-            indentation.
+        @{PARD} -- restores the default paragraph settings:
+            Default text and background pens, normal font style,
+            and no indentation. The current line indent is recalculated
+            by subsequent line or paragraph processing.
 
-        @{PARI <num spaces>} -- set the number of spaces to indent the first
+        @{PARI <num spaces>} -- sets the number of spaces used to indent the first
             line of a paragraph relative to the normal paragraph indentation.
             The value may be a negative number.
 
         @{PLAIN} -- resets font style to normal style.
             Same as "@{UB}@{UI}@{UU}"
 
-        @{SETTABS <tab1> ... <tabN>} -- defines custom tab stops. Currently
-            the maximum number of supported tab stops is 20.
+        @{SETTABS <tab1> ... <tabN>} -- defines up to 20 custom tab stops.
+            Accepted values are positive, no greater than 65535, and
+            strictly increasing. If no value is accepted, the existing
+            tab settings remain unchanged.
 
         @{TAB} -- same as the ASCII character 9 in the source node text.
 
-        @{U} -- turn underlining font style on.
+        @{U} -- turns underlining on.
 
-        @{UB} -- turn bold font style off.
+        @{UB} -- turns bold off.
 
-        @{UI} -- turn italic font style off.
+        @{UI} -- turns italics off.
 
-        @{UU} -- tund underlining font style off.
+        @{UU} -- turns underlining off.
 
     SEE ALSO
         --commands--
@@ -168,23 +176,23 @@ amigaguide.datatype/OM_SET
 
     GLOBAL COMMANDS
 
-        @$VER: <string> -- AmigaOS version string
+        @$VER: <string> -- version string stored for the database.
 
         @(C) <string> -- Copyright notice for the AmigaGuide database
 
-        @AMIGAGUIDE <file> -- file name of this AmigaGuide database.
+        @AMIGAGUIDE <name> -- sets the database name.
 
         @AUTHOR <string> -- string describing the author of this AmigaGuide
             database.
-        @DATABASE <file> -- file name of this AmigaGuide database.
+        @DATABASE <name> -- sets the database name, like @AMIGAGUIDE.
 
-        @DNODE -- obsolete
+        @DNODE -- recognized but not implemented.
 
         @FONT <name> <size> -- specifies the font to be used for the whole
             AmigaGuide database.
 
-        @HEIGHT <lines> -- specifies the nominal height of the document. This
-            height is used to open an appropriate sized window.
+        @HEIGHT <lines> -- specifies the nominal height in text lines, used
+            to calculate DTA_NominalVert.
 
         @HELP <file/node> -- specifies the help file or node for this
             AmigaGuide database.
@@ -195,39 +203,40 @@ amigaguide.datatype/OM_SET
         @MACRO <name> <macro> -- defines a macro for this AmigaGuide database.
             This macro can be used as a normal AmigaGuide attribute. It
             supports arguments which can be accessed through "$1", "$2", etc.
-            Maximal number of supported arguments are 10.
+            Supports up to 10 arguments. Expansion is limited to 32
+            active macro calls.
 
-        @MASTER <file> -- specifies the name of the source for the AmigaGuide
-            database.
+        @MASTER <file> -- recognized but ignored by the current datatype.
 
         @NODE <name> [<title>] -- defines a new node named <name> within the
             AmigaGuide database. The title is optional.
 
-        @ONCLOSE <file>-- specifies an ARexx script which is executed when the
-            AmigaGuide database is closed.
+        @ONCLOSE <file> -- stores a database close-script name. The current
+            datatype does not execute this command during disposal.
 
-        @ONOPEN <file> -- specifies an ARexx script which is executed when the
-            AmigaGuide database is opened. If the script returns an error
-            code the database will not be opened.
+        @ONOPEN <file> -- submits a database open script to the ARexx port
+            when the object is created (unless secure mode suppresses it).
+            Failure to submit can abort creation; the script result is not
+            awaited and cannot veto an already created object.
 
-        @REM <string> -- remark line completely ignored.
+        @REM <string> -- comment line that is ignored.
 
-        @REMARK <string> -- remark line completely ignored.
+        @REMARK <string> -- comment line that is ignored.
 
-        @SMARTWRAP -- turns smart-wrapping for all nodes in the database on.
+        @SMARTWRAP -- enables smart wrapping for all nodes in the database.
 
-        @TAB <num> -- specifies the number of space to use for a regular tab
-            stop
+        @TAB <num> -- sets the default tab width in spaces (1 to 65535).
+            Other values leave the existing width unchanged.
 
         @TOC <file/node> -- specifies the contents file or node for this
             AmigaGuide database.
 
-        @WIDTH <chars> -- specifies the nominal width of the document. This
-            width is used to open an appropriate sized window.
+        @WIDTH <chars> -- specifies the nominal width in characters, used
+            to calculate DTA_NominalHoriz.
 
-        @WORDWRAP -- turns word-wrapping for all nodes in the database on.
+        @WORDWRAP -- enables word wrapping for all nodes in the database.
 
-        @WORDDELIM -- specified word delimiter charaters for this database.
+        @WORDDELIM -- specifies word-delimiter characters for this database.
             Default is "\t *-,<>()[]{};.\"". New for V50.
 
     NODE COMMANDS
@@ -246,33 +255,32 @@ amigaguide.datatype/OM_SET
         @NEXT <file/node> -- specifies the next logical file or node for this
             node.
 
-        @ONCLOSE <file>-- specifies an ARexx script which is executed when
-            this node is closed.
+        @ONCLOSE <file> -- recognized for a node but not executed by the
+            current node parser or navigation path.
 
-        @ONOPEN <file> -- specifies an ARexx script which is executed when the
-            node is opened. If the script returns an error code the node
-            will not be opened.
+        @ONOPEN <file> -- recognized for a node but not executed by the
+            current node parser or navigation path.
 
         @PREV <file/node> -- specifies the previous logical file or node for
             this node.
 
-        @REM <string> -- remark line completely ignored.
+        @REM <string> -- comment line that is ignored.
 
-        @REMARK <string> -- remark line completely ignored.
+        @REMARK <string> -- comment line that is ignored.
 
         @SMARTWRAP -- turns smart-wrapping for this node on.
 
-        @TAB <num> -- specifies the number of space to use for a regular tab
-            stop.
+        @TAB <num> -- sets this node's tab width in spaces (1 to 65535).
+            Other values leave the existing width unchanged.
 
         @TITLE <title> -- specifies the title for this node.
 
         @TOC <file/node> -- specifies the contents file or node for this node.
 
-        @WORDWRAP -- turns word-wrapping for all nodes in the database on.
+        @WORDWRAP -- enables word wrapping for this node.
 
     SEE ALSO
-        --attribites--
+        --attributes--
 
 amigaguide.datatype/DTM_GOTO                      amigaguide.datatype/DTM_GOTO
 
@@ -289,23 +297,20 @@ amigaguide.datatype/OM_SET
         };
 
     FUNCTION
-        This method tries to load and view the node or object specified in the
-        dtg_NodeName field. This field can also contain a file name for a file
-        to be viewed within the AmigaGuide object. And this also may have an
-        additionally added node name. For example if you want to open an
-        external AmigaGuide file called index.guide and you want to open the
-        node named "B" for index entries starting with the letter "B" you can
-        just pass index.guide/B to the method via the dtg_NodeName field. Also
-        the tags listed in the TAGS section are passed to the newly created
-        datatype object.
+        Displays the node or datatype object named by dtg_NodeName. The name
+        can also identify a file, optionally followed by a node name:
+        index.guide/B selects node B in index.guide. The optional
+        dtg_AttrList is passed to a newly created AmigaGuide node object.
+        For other datatypes or a reused node, only DTA_TopVert is used.
 
     TAGS
         DTA_TopVert -- vertical (line) position to go to.
 
-    RETURN
-        1 -- if object could be loaded
-        0 -- if object could not be found
-        -1 -- if some error occured during loading
+    RESULT
+        1 -- The requested node or object was loaded, or the method
+            returned without navigating because the caller is not a process.
+        -1 -- The node name is missing or loading failed. A missing
+             object is not reported as zero.
 
     SEE ALSO
         DTM_TRIGGER
@@ -325,44 +330,40 @@ amigaguide.datatype/OM_SET
         };
 
     FUNCTION
-        This method triggers the following functions specified via the
-        dtt_Function field of the message. NOTE that you have to mask out
-        the real STM_#? function from the field by applying the function
-        mask (dtt_Function & STMG_METHOD_MASK):
+        Dispatches the function selected by dtt_Function. Use
+        (dtt_Function & STMF_METHOD_MASK) to obtain the STM_* method ID.
 
-        STM_RETRACE -- Go to the previous viewed node. Same as pressing the
-            "Retrace" button
+        STM_RETRACE -- Returns to the previously viewed node.
+        STM_HELP -- Opens the help node.
+        STM_INDEX -- Opens the index node.
+        STM_CONTENTS -- Opens the contents or main node.
+        STM_BROWSE_PREV -- Opens the previous logical node, with a fallback
+            to the previous physical node when no logical target is set.
+        STM_BROWSE_NEXT -- Opens the next logical node, with a fallback
+            to the next physical node when no logical target is set.
 
-        STM_HELP -- Go to the help node. Same as pressing the "Help" button
+        STM_COMMAND -- Processes a null-terminated command string in
+            dtt_Data when (dtt_Function & STMF_DATA_MASK) == STMD_STRPTR.
+            The string must be writable because parsing temporarily
+            modifies a delimiter. It must remain valid until the worker
+            has consumed a queued command; queuing does not copy it.
+            Use complete command names:
+            link <nodename> -- Opens the named node.
+            system <command> -- Runs the specified system command.
+            rxs <arexx-string> -- Executes the specified ARexx command string.
+            rx <arexx-script> -- Runs the specified ARexx script.
 
-        STM_INDEX -- Go to the index node. Same as pressing the "Index" button
+        STM_PREV_FIELD, STM_NEXT_FIELD, STM_ACTIVATE_FIELD -- Forwarded to
+            the active child datatype when present. Their behavior depends
+            on that datatype.
 
-        STM_CONTENTS -- Go to the contents/main node. Same as pressing the
-            "Contents" button
+    RESULT
+        For a queued request, supply valid dtt_GInfo and keep its referenced
+        objects valid until the worker consumes the request.
 
-        STM_BROWSE_PREV -- Go to the previous logical node in the database.
-            Same as pressing the "< Browse" button
-
-        STM_BROWSE_NEXT -- Go to the next logical node in the database. Same
-            as pressing the "> Browse" button
-
-        STM_COMMAND -- Execute the command found in the dtt_Data field.
-            Currently only null-terminated strings are supported. To make this
-            function save it only operates on data found in dtt_Data if
-            (dtt_Function & STMF_DATA_MASK) == STMD_STRPTR. The following
-            commands are supported:
-
-            link <nodename> -- Goto to the named node.
-            system <command> -- Execute the given command.
-            rxs <arexx-string> -- Executes the given ARexx string.
-            rx <arexx-script> -- Executes the given ARexx macro script.
-
-        STM_PREV_FIELD -- if the current node has links select previous link.
-
-        STM_NEXT_FIELD -- if the current node has links select next link.
-
-        STM_ACTIVATE_FIELD -- if a link is selected activate it, by sending
-            a STM_COMMAND trigger method.
+        Outside the Guide worker, returns 0 regardless of whether
+        queuing succeeds. In the worker, returns the navigation or
+        forwarded method result where applicable, otherwise 0.
 
     SEE ALSO
         DTM_GOTO
@@ -388,11 +389,13 @@ amigaguide.datatype/OM_SET
         };
 
     FUNCTION
-        This method handles incoming input events. Checks if the event resides
-        in the navigation bar and executes any action if so. Otherwise it
-        forwards the incoming events to its viewed node or datatype object.
-        In case of an AmigaGuide node it handles any mouse event to enable
-        link activation through the mouse.
+        Handles pointer input for the navigation gadget or the displayed
+        node or datatype object. Adjusts the mouse position before forwarding
+        an event below the navigation gadget.
+
+        Requires a non-NULL gpi_IEvent. Returns GMR_NOREUSE while layout
+        is active or its semaphore is unavailable. Otherwise returns
+        GMR_MEACTIVE or the result of the active gadget or child object.
 
     SEE ALSO
 
@@ -405,8 +408,13 @@ amigaguide.datatype/OM_SET
         none
 
     FUNCTION
-        This method disposes an amigaguide datatype object. It deallocates
-        any resource obtained by the amigaguide object.
+        Disposes the AmigaGuide datatype object and releases its owned
+        resources, including its worker and open files. Disposal waits for
+        the worker shutdown handshake and may block while an external
+        ARexx receiver has not returned a pending reply.
+
+    RESULT
+        The superclass disposal result.
 
     SEE ALSO
         datatypes.library/DisposeDTObject(), OM_NEW
@@ -420,26 +428,49 @@ amigaguide.datatype/OM_SET
         struct opGet
         {
                 ULONG  MethodID;
-                ULONG  opg_AttrID;
-                ULONG *opg_Storage;
+                Tag    opg_AttrID;
+                IPTR  *opg_Storage;
         };
 
     FUNCTION
-        This method gets an amigaguide datatype object attribute. See the
-        following TAGS section for directly supported (overwritten) attributes
-        by the datatype. All attributes of super classes are supported as
-        well.
+        Returns the attributes listed below directly. Requests for other
+        attributes are delegated to the superclass. DTA_Methods is obtained
+        from the active child datatype when one is displayed.
 
     TAGS
-        DTA_Title -- (STRPTR) name of the amigaguide document.
+        DTA_Title -- (STRPTR) document name from @DATABASE or @AMIGAGUIDE,
+            or NULL if unset. The string is owned by the datatype.
 
-        DTA_NominalHoriz -- (ULONG) nominal width of the document in pixel.
-            See @width AmigaGuide command.
+        DTA_NominalHoriz -- (ULONG) nominal document width in pixels,
+            calculated from @WIDTH and the font width. Zero if font
+            dimensions cannot be obtained.
 
-        DTA_NominalVert -- (ULONG) nominal height of the document in pixel.
-            See @height AmigaGuide command.
+        DTA_NominalVert -- (ULONG) nominal document height in pixels,
+            calculated from @HEIGHT and the font height. Zero if font
+            dimensions cannot be obtained.
 
-        DTA_Methods -- (ULONG *) array of supported datatype methods.
+        DTA_Methods -- (ULONG *) supported method IDs, terminated by ~0.
+            When a child datatype is active, its method list is returned.
+
+        DTA_ARexxPortName -- (STRPTR) name of this object's ARexx port,
+            held in object-owned storage. It is empty if the ARexx port
+            could not be created. The pointer is valid while the object lives.
+
+        DTA_TriggerMethods -- (const struct DTMethod *) available datatype
+            trigger descriptors, terminated by a NULL dtm_Label. Individual
+            entries can have a NULL dtm_Command.
+
+        AGNA_Contents -- (STRPTR) contents node name, or "main" if unset.
+
+        AGNA_Help -- (STRPTR) help node name, or
+            "sys/amigaguide.guide" if unset.
+
+        AGNA_Index -- (STRPTR) index node name, or NULL if unset.
+
+    RESULT
+        1 for an attribute handled successfully by this class, or 0
+        if the active child cannot supply DTA_Methods. Other attributes
+        return the superclass result.
 
     SEE ALSO
         datatypes.library/GetDTAttrsA(), OM_SET
@@ -458,15 +489,20 @@ amigaguide.datatype/OM_SET
         };
 
     FUNCTION
-        This method creates and initializes an amigaguide datatype object.
-        Currently only DTST_FILE source type is supported. All tags for
-        OM_SET method can be passed to the method. Additionally the following
-        tags are only used during initialization.
+        Creates and initializes an AmigaGuide datatype object. Supports
+        DTST_FILE sources. OM_SET attributes may also be specified during
+        initialization. The following attributes apply only at creation.
 
     TAGS
-        DTA_NodeName -- (STRPTR) name of the node to load initially.
+        DTA_NodeName -- (STRPTR) name of the node to load initially. If
+            omitted or NULL, the datatype selects "main". If that node
+            is absent, it selects the first node when its name can be
+            copied. The initial node is loaded during layout.
 
         DTA_ARexxPortName -- (STRPTR) base name for the ARexx port.
+
+    RESULT
+        The new object, or zero if construction fails.
 
     SEE ALSO
         datatypes.library/NewDTObjectA(), OM_DISPOSE, OM_SET, --arexx--
@@ -485,14 +521,18 @@ amigaguide.datatype/OM_SET
         };
 
     FUNCTION
-        This method sets the passed amigaguide datatype object attributes. See
-        the following TAGS section for directly supported (overwritten)
-        attributes by the datatype. All attributes of super classes are
-        supported as well.
+        Applies the AmigaGuide-specific attributes listed below. Forwards
+        attributes to the active child datatype, when present, and to
+        the superclass.
 
     TAGS
         AGA_Secure, AGDTA_Secure -- (BOOL) if TRUE no program or ARexx script
             will be launched by the amigaguide datatype. Defaults to FALSE.
+
+    RESULT
+        The accumulated result of local handling, any active child method,
+        and the superclass. On AROS, a nonzero result requests a redraw of
+        a direct instance if a RastPort can be obtained.
 
     SEE ALSO
         datatypes.library/SetDTAttrsA(), OM_GET
