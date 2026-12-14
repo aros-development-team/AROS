@@ -3,8 +3,14 @@
  * Author: Michele Dipace (@kaffeine1)
  */
 
-/* At period 200 a segment of about 5 ms is 88 bytes: 440 bytes are 5. */
-static UBYTE long_sample[880];
+/* At the fixture clock and period 200, 25 ms of sound is 443 bytes. */
+enum { PERIOD_200_SEGMENT_BYTES = 443, FIVE_SEGMENT_CYCLE_BYTES = 5 * PERIOD_200_SEGMENT_BYTES };
+static UBYTE long_sample[2 * FIVE_SEGMENT_CYCLE_BYTES];
+
+static ULONG expected_segment_bytes(ULONG frequency)
+{
+    return frequency * 25 / 1000;
+}
 
 static struct IOAudio long_write(struct AudioFixture *fixture, ULONG length, UWORD cycles)
 {
@@ -42,7 +48,7 @@ static void test_segmented_cycle(void)
 {
     struct AudioFixture fixture = { 0 };
     EUNIT *unit = &fixture.units[0];
-    struct IOAudio write = long_write(&fixture, 440, 1);
+    struct IOAudio write = long_write(&fixture, FIVE_SEGMENT_CYCLE_BYTES, 1);
     struct IOAudio wait = fixture_request(&fixture, ADCMD_WAITCYCLE, 1, IOF_QUICK);
     unsigned first = ahi_starts;
     ULONG frequency;
@@ -53,9 +59,10 @@ static void test_segmented_cycle(void)
     _CMD_WRITE(&write, &fixture.eta, unit);
     CHECK(GetMsg(&fixture.starts) == &write.ioa_WriteMsg);
     CHECK(ahi_starts == first + 2 && in_flight(unit) == 2);
-    CHECK(logged_segment(first, 0, 88, frequency) && logged(first).link == NULL);
+    CHECK(logged_segment(first, 0, PERIOD_200_SEGMENT_BYTES, frequency) &&
+          logged(first).link == NULL);
     CHECK(logged(first).volume == 20 * 1024);
-    CHECK(logged_segment(first + 1, 88, 88, frequency));
+    CHECK(logged_segment(first + 1, PERIOD_200_SEGMENT_BYTES, PERIOD_200_SEGMENT_BYTES, frequency));
     CHECK(logged(first + 1).link == logged(first).req && logged(first + 1).req != logged(first).req);
     audio_WAITCYCLE(&wait);
 
@@ -63,7 +70,8 @@ static void test_segmented_cycle(void)
     {
         complete_cycle(&fixture, 0);
         CHECK(ahi_starts == first + n + 1 && in_flight(unit) == 2);
-        CHECK(logged_segment(first + n, 88 * n, 88, frequency));
+        CHECK(logged_segment(first + n, PERIOD_200_SEGMENT_BYTES * n,
+                             PERIOD_200_SEGMENT_BYTES, frequency));
         CHECK(logged(first + n).link == logged(first + n - 1).req);
         CHECK(!CheckIO(&wait.ioa_Request) && GetMsg(&fixture.reply) == NULL);
     }
@@ -141,21 +149,23 @@ static void test_live_pervol(void)
     struct IOAudio pervol = fixture_request(&fixture, ADCMD_PERVOL, 1, 0);
     struct IOAudio flush = fixture_request(&fixture, CMD_FLUSH, 1, IOF_QUICK);
     unsigned first = ahi_starts;
-    ULONG frequency;
+    ULONG frequency, new_frequency;
 
     init_fixture(&fixture);
     frequency = unit->eu_clock / write.ioa_Period;
     _CMD_WRITE(&write, &fixture.eta, unit);
     pervol.ioa_Period = 150;
     pervol.ioa_Volume = 40;
+    new_frequency = unit->eu_clock / pervol.ioa_Period;
     audio_PERVOL(&pervol);
     check_reply(&fixture.reply, &pervol, 0);
     /* The writes already sent keep their values; the next one takes the new ones. */
-    CHECK(ahi_starts == first + 2 && unit->eu_repfreq == unit->eu_clock / 150);
+    CHECK(ahi_starts == first + 2 && unit->eu_repfreq == new_frequency);
     CHECK(logged(first + 1).frequency == frequency && logged(first + 1).volume == 20 * 1024);
     complete_cycle(&fixture, 0);
     CHECK(ahi_starts == first + 3 && in_flight(unit) == 2);
-    CHECK(logged_segment(first + 2, 176, unit->eu_clock / 150 / 200, unit->eu_clock / 150));
+    CHECK(logged_segment(first + 2, 2 * PERIOD_200_SEGMENT_BYTES,
+                         expected_segment_bytes(new_frequency), new_frequency));
     CHECK(logged(first + 2).volume == 40 * 1024 && logged(first + 2).link == logged(first + 1).req);
 
     pervol = fixture_request(&fixture, ADCMD_PERVOL, 1, IOF_QUICK);
@@ -164,8 +174,9 @@ static void test_live_pervol(void)
     audio_PERVOL(&pervol);
     complete_cycle(&fixture, 0);
     CHECK(ahi_starts == first + 4 && in_flight(unit) == 2);
-    CHECK(logged_segment(first + 3, 176 + unit->eu_clock / 150 / 200,
-                         unit->eu_clock / 124 / 200, unit->eu_clock / 124));
+    CHECK(logged_segment(first + 3, 2 * PERIOD_200_SEGMENT_BYTES +
+                         expected_segment_bytes(new_frequency),
+                         expected_segment_bytes(unit->eu_clock / 124), unit->eu_clock / 124));
     CHECK(logged(first + 3).volume == 64 * 1024);
     CHECK(unit->eu_usingme == &write && unit->eu_actcycles == 1);
     CHECK(!CheckIO(&write.ioa_Request) && GetMsg(&fixture.reply) == NULL);
@@ -178,7 +189,7 @@ static void test_synccycle_segments(void)
 {
     struct AudioFixture fixture = { 0 };
     EUNIT *unit = &fixture.units[0];
-    struct IOAudio write = long_write(&fixture, 440, 2);
+    struct IOAudio write = long_write(&fixture, FIVE_SEGMENT_CYCLE_BYTES, 2);
     struct IOAudio pervol = fixture_request(&fixture, ADCMD_PERVOL, 1, IOF_QUICK | ADIOF_SYNCCYCLE);
     struct IOAudio wait = fixture_request(&fixture, ADCMD_WAITCYCLE, 1, IOF_QUICK);
     struct IOAudio queued = fixture_request(&fixture, CMD_WRITE, 1, ADIOF_PERVOL);
@@ -197,12 +208,14 @@ static void test_synccycle_segments(void)
     /* The rest of the cycle keeps its period; the next cycle starts with the new one. */
     for (unsigned n = 0; n < 3; n++)
         complete_cycle(&fixture, 0);
-    CHECK(ahi_starts == first + 5 && logged_segment(first + 4, 352, 88, frequency));
+    CHECK(ahi_starts == first + 5 && logged_segment(first + 4, 4 * PERIOD_200_SEGMENT_BYTES,
+                                                  PERIOD_200_SEGMENT_BYTES, frequency));
     CHECK(logged(first + 2).frequency == frequency && logged(first + 3).frequency == frequency);
     CHECK(!CheckIO(&wait.ioa_Request) && unit->eu_freq == frequency);
     complete_cycle(&fixture, 0);
     CHECK(ahi_starts == first + 6 && in_flight(unit) == 2);
-    CHECK(logged_segment(first + 5, 0, unit->eu_clock / 150 / 200, unit->eu_clock / 150));
+    CHECK(logged_segment(first + 5, 0, expected_segment_bytes(unit->eu_clock / 150),
+                         unit->eu_clock / 150));
     CHECK(logged(first + 5).volume == 40 * 1024 && logged(first + 5).link == logged(first + 4).req);
     CHECK(!CheckIO(&wait.ioa_Request) && unit->eu_actcycles == 2);
     complete_cycle(&fixture, 0);
@@ -227,7 +240,7 @@ static void test_synccycle_segments(void)
     check_reply(&fixture.reply, &queued, IOERR_ABORTED);
 
     /* A pending FINISH keeps the next cycle from being queued at all. */
-    write = long_write(&fixture, 440, 3);
+    write = long_write(&fixture, FIVE_SEGMENT_CYCLE_BYTES, 3);
     finish = fixture_request(&fixture, ADCMD_FINISH, 1, IOF_QUICK | ADIOF_SYNCCYCLE);
     first = ahi_starts;
     _CMD_WRITE(&write, &fixture.eta, unit);
@@ -246,7 +259,7 @@ static void test_abort_segments(void)
 {
     struct AudioFixture fixture = { 0 };
     EUNIT *unit = &fixture.units[0];
-    struct IOAudio write = long_write(&fixture, 440, 1);
+    struct IOAudio write = long_write(&fixture, FIVE_SEGMENT_CYCLE_BYTES, 1);
     struct IOAudio next = fixture_request(&fixture, CMD_WRITE, 1, ADIOF_PERVOL);
     unsigned first = ahi_starts, aborts = ahi_aborts;
 
@@ -271,7 +284,7 @@ static void test_stop_segments(void)
 {
     struct AudioFixture fixture = { 0 };
     EUNIT *unit = &fixture.units[0];
-    struct IOAudio write = long_write(&fixture, 440, 1);
+    struct IOAudio write = long_write(&fixture, FIVE_SEGMENT_CYCLE_BYTES, 1);
     struct IOAudio stop = fixture_request(&fixture, CMD_STOP, 1, IOF_QUICK);
     struct IOAudio start = fixture_request(&fixture, CMD_START, 1, IOF_QUICK);
     struct IOAudio wait = fixture_request(&fixture, ADCMD_WAITCYCLE, 1, IOF_QUICK);
@@ -289,8 +302,10 @@ static void test_stop_segments(void)
     CHECK(in_flight(unit) == 0 && unit->eu_usingme == &write && ahi_starts == first + 3);
     audio_START(&start);
     CHECK(ahi_starts == first + 5 && in_flight(unit) == 2);
-    CHECK(logged_segment(first + 3, 98, 88, frequency) && logged(first + 3).link == NULL);
-    CHECK(logged_segment(first + 4, 186, 88, frequency));
+    CHECK(logged_segment(first + 3, PERIOD_200_SEGMENT_BYTES + 10,
+                         PERIOD_200_SEGMENT_BYTES, frequency) && logged(first + 3).link == NULL);
+    CHECK(logged_segment(first + 4, 2 * PERIOD_200_SEGMENT_BYTES + 10,
+                         PERIOD_200_SEGMENT_BYTES, frequency));
     CHECK(logged(first + 4).link == logged(first + 3).req);
     CHECK(GetMsg(&fixture.reply) == NULL);
     audio_FLUSH(&flush);
@@ -320,7 +335,7 @@ static void test_queued_pervol(void)
     struct AudioFixture fixture = { 0 };
     EUNIT *unit = &fixture.units[0];
     struct MsgPort *port = &fixture.control;
-    struct IOAudio write = long_write(&fixture, 440, 1);
+    struct IOAudio write = long_write(&fixture, FIVE_SEGMENT_CYCLE_BYTES, 1);
     struct IOAudio pervol = fixture_request(&fixture, ADCMD_PERVOL, 1, 0);
     struct IOAudio read = fixture_request(&fixture, CMD_READ, 1, IOF_QUICK);
     struct IOAudio flush = fixture_request(&fixture, CMD_FLUSH, 1, IOF_QUICK);
@@ -341,13 +356,14 @@ static void test_queued_pervol(void)
     CHECK(change.done && (recipient.signals & STOLEN_SIG));
     check_reply(&fixture.reply, &pervol, 0);
     CHECK(GetMsg(port) == NULL && ahi_starts == first + 2);
-    CHECK(logged_segment(first, 0, unit->eu_clock / 428 / 200, unit->eu_clock / 428));
+    CHECK(logged_segment(first, 0, expected_segment_bytes(unit->eu_clock / 428),
+                         unit->eu_clock / 428));
     CHECK(logged(first).volume == 32 * 1024 && logged(first + 1).frequency == unit->eu_clock / 428);
     audio_FLUSH(&flush);
     check_reply(&fixture.reply, &write, IOERR_ABORTED);
 
     /* A waiting command other than PERVOL keeps its place and what follows it. */
-    write = long_write(&fixture, 440, 1);
+    write = long_write(&fixture, FIVE_SEGMENT_CYCLE_BYTES, 1);
     write.ioa_Period = 1;
     pervol = fixture_request(&fixture, ADCMD_PERVOL, 1, IOF_QUICK);
     pervol.ioa_Period = 428;

@@ -2140,11 +2140,11 @@ or add `-sanitize` to the target. Pass `--source-root /path/to/aros`
 through `AUDIO_NATIVE_PERVOL_ARGS` to run the same fixture on another
 tree. The fixture records every AHI write the real audio worker sends.
 
-A cycle longer than a segment, about 5 ms of sound, is sent as linked
+A cycle longer than a segment, about 25 ms of sound, is sent as linked
 writes of that length, at most two in flight, each linked to the one
 before it. A cycle shorter than a segment stays a single write, and the
 next cycle of the same write waits linked behind it. The checks cover an
-immediate period and volume change reaching the next segment, a
+immediate period and volume change reaching the next segment queued, a
 synchronized change starting with the next cycle, FINISH with and
 without SYNCCYCLE, an abort ending both writes in flight, and a pause
 and resume inside a segment. An ADCMD_PERVOL already waiting on the
