@@ -144,6 +144,7 @@ static int GM_UNIQUENAME( Init)
     memset(&emasys0.es_devsem,0,sizeof(struct SignalSemaphore));
     InitSemaphore(&emasys0.es_devsem);
     InitSemaphore(&emasys0.es_submitsem);
+    AudiolDevice->OpenCount = 0;
 
     return TRUE;
 }
@@ -195,7 +196,7 @@ static int DevClose(struct IOAudio *MyIORequest, LIBBASETYPEPTR MyDevBase)
     MyIORequest->ioa_Request.io_Message.mn_ReplyPort = Msgport;
     MyIORequest->ioa_Request.io_Unit = Unita;
 
-    if (MyDevBase->Dev.dd_Library.lib_OpenCnt == 1)
+    if (--MyDevBase->OpenCount == 0)
         FreeAudioSystem();
 
     ReleaseSemaphore(&emasys0.es_devsem);
@@ -228,7 +229,8 @@ static int GM_UNIQUENAME( Open)
     //      It the device is opened for the first time it needs to have the ESYS ready to accepts new task arriving.
     //      So if this is the first time please inits the ESYS system before all the other.
 
-    if(AudioDevice->Dev.dd_Library.lib_OpenCnt == 0)
+    /* The generated vectors update their public count outside es_devsem. */
+    if (AudioDevice->OpenCount++ == 0)
     {
         audioio->ioa_Request.io_Error = IOERR_OPENFAIL;
 
@@ -283,6 +285,7 @@ static int GM_UNIQUENAME( Open)
         audioio->ioa_Request.io_Device = (struct Device *)-1;
         if (initialized)
             FreeAudioSystem();
+        AudioDevice->OpenCount--;
     }
 
     ReleaseSemaphore(&emasys0.es_devsem);

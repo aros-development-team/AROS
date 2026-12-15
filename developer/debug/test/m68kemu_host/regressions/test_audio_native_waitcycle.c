@@ -167,6 +167,7 @@ static struct TaskSys ematsys0;
 static ETASK *next_start;
 static BOOL worker_live, start_pending, break_on_close;
 static unsigned worker_starts, worker_shutdowns, free_commands;
+static void (*after_dev_unlock)(void);
 #endif
 
 #define CHECK(test) do { \
@@ -278,6 +279,15 @@ static void ReleaseSemaphore(struct SignalSemaphore *sem)
     CHECK(sem->owner == current && sem->depth != 0);
     if (--sem->depth == 0)
         sem->owner = NULL;
+#ifdef FIXTURE_TEST_OPEN_NOWAIT
+    if (sem == &emasys0.es_devsem && !sem->depth && after_dev_unlock)
+    {
+        void (*resume)(void) = after_dev_unlock;
+
+        after_dev_unlock = NULL;
+        resume();
+    }
+#endif
 }
 
 static BYTE AllocSignal(LONG requested)
@@ -1011,6 +1021,47 @@ static void test_open_nowait(void)
     close_device(&base, &opening.ioa_Request);
 }
 
+static struct audiobase *overlap_base;
+static struct IOAudio *overlap_request;
+static unsigned overlap_public_count;
+
+static void open_from_peer(void)
+{
+    struct Task *previous = current;
+
+    current = &recipient;
+    CHECK(overlap_base->Dev.dd_Library.lib_OpenCnt == overlap_public_count);
+    CHECK(open_device(overlap_base, &overlap_request->ioa_Request));
+    current = previous;
+}
+
+static void test_overlapping_opens(void)
+{
+    struct AudioFixture fixture = { 0 };
+    struct audiobase base = { 0 };
+    struct IOAudio first = request(NULL, CMD_READ, 0);
+    struct IOAudio peer = request(NULL, CMD_READ, 0);
+    struct IOAudio reopened = request(NULL, CMD_READ, 0);
+    unsigned starts = worker_starts;
+
+    init_lifetime_fixture(&fixture);
+    overlap_base = &base;
+    overlap_request = &peer;
+    overlap_public_count = 0;
+    after_dev_unlock = open_from_peer;
+    CHECK(open_device(&base, &first.ioa_Request));
+    CHECK(worker_starts == starts + 1 && base.Dev.dd_Library.lib_OpenCnt == 2);
+    close_device(&base, &first.ioa_Request);
+    CHECK(worker_live && base.Dev.dd_Library.lib_OpenCnt == 1);
+
+    overlap_request = &reopened;
+    overlap_public_count = 1;
+    after_dev_unlock = open_from_peer;
+    close_device(&base, &peer.ioa_Request);
+    CHECK(worker_starts == starts + 2 && worker_live && global_eta == &fixture.eta);
+    close_device(&base, &reopened.ioa_Request);
+}
+
 static void test_lifecycle_acknowledgements(BOOL exhaust_signals)
 {
     struct AudioFixture fixture = { 0 };
@@ -1189,6 +1240,7 @@ int main(void)
     test_open_nowait();
     test_lifecycle_acknowledgements(FALSE);
     test_lifecycle_acknowledgements(TRUE);
+    test_overlapping_opens();
 #elif defined(FIXTURE_TEST_STOP_WAITCYCLE)
     test_stop_waitcycle();
 #elif defined(FIXTURE_TEST_STOP_START)
