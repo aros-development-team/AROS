@@ -1,5 +1,5 @@
 /*
-     Copyright 2010-2020, The AROS Development Team. All rights reserved.
+     Copyright 2010-2026, The AROS Development Team. All rights reserved.
  */
 
 /*
@@ -17,7 +17,6 @@
 ETASK *global_eta;
 
 TSYS ematsys0;
-TSYS *ematsys;
 
 ESYS emasys0;
 ESYS *emasys;
@@ -32,10 +31,8 @@ ESYS *emasys;
 
 STRPTR PROCESS_NAME = "audio.device slave";
 
-BOOL InitSLAVE(struct IOAudio *ioaudio)
+BOOL InitSLAVE(void)
 {
-    ULONG oldsignals;
-
     struct TagItem NPTags[] =
     {
     { NP_Entry, (IPTR) & TaskBody },
@@ -44,24 +41,19 @@ BOOL InitSLAVE(struct IOAudio *ioaudio)
     { NP_StackSize, PROCESS_STACK },
     { TAG_DONE, 0 } };
 
-    ematsys = &ematsys0; // Here is inited the pointer.
-    ematsys->ts_slavetask = NULL;
-    ematsys->ts_initio = ioaudio; // This is the audioio used to wait the init signal from the slave process.
-    ematsys->ts_opentask = FindTask(NULL);
-    oldsignals = SetSignal(0, STOLEN_SIG);
-
-    if ((ematsys->ts_slavetask = (struct Task*) CreateNewProc(NPTags)))
+    InitAudioAck(&ematsys0.ts_start);
+    ematsys0.ts_slavetask = (struct Task *)CreateNewProc(NPTags);
+    if (!ematsys0.ts_slavetask)
     {
-        Wait(STOLEN_SIG);
-        if (ioaudio->ioa_Request.io_Error == IONOERROR)
-        {
-            SetSignal(oldsignals, STOLEN_SIG);
-            return OKEY;
-        }
-
-        ematsys->ts_slavetask = NULL;
+        FreeSignal(ematsys0.ts_start.signal);
+        return KEYO;
     }
-    SetSignal(oldsignals, STOLEN_SIG);
+
+    WaitAudioAck(&ematsys0.ts_start);
+    if (global_eta)
+        return OKEY;
+
+    ematsys0.ts_slavetask = NULL;
     return KEYO;
 }
 
@@ -73,11 +65,12 @@ BOOL InitSLAVE(struct IOAudio *ioaudio)
  * Frees the slave process.
  */
 
-VOID FreeSLAVE(struct IOAudio *ioaudio)
+VOID FreeSLAVE(void)
 {
-    if (ematsys->ts_slavetask)
+    if (ematsys0.ts_slavetask)
     {
-        audio_CLOSE(ioaudio, global_eta);
+        audio_CLOSE(global_eta);
+        ematsys0.ts_slavetask = NULL;
     }
 }
 

@@ -2022,6 +2022,10 @@ holds the mark. Audio close leaves a marked copy bound, and keeps its
 original open while any copy still belongs to it. A later close, release
 or context teardown can collect the copy after the mark clears.
 
+The native worker acknowledges startup, command handling and shutdown
+independently of the program's reply port. The port still carries ordinary
+I/O replies, including when its action is `PA_IGNORE`.
+
 Submitting a bound request or releasing an audio copy can poll a draining mark
 at lock depth one for up to ten one-tick delays. The caller releases the
 lock for each delay and checks both the native address and program
@@ -2067,7 +2071,9 @@ Paula work is still in progress. The marks do not arbitrate a race
 between native `GetMsg()` and `WaitIO()` removing the same reply.
 `WaitIO()` holds the binding across a release of the program lock so task
 exit, teardown and close can leave it in place. It does not serialize
-native collectors. Reusing the same native address and program address
+native collectors. Waiting for deferred native I/O can
+still block when its reply port cannot wake the caller.
+Reusing the same native address and program address
 in the same slot can pass the identity check. The program must keep
 its allocation live until `DeleteIORequest()` returns and serialize
 deletion of it.

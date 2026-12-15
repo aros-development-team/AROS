@@ -7,11 +7,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "audio_worker_config.inc"
-
 typedef void VOID;
 typedef void *APTR;
 typedef uintptr_t IPTR;
+typedef int32_t LONG;
 typedef uint32_t ULONG;
 typedef uint16_t UWORD;
 typedef uint8_t UBYTE;
@@ -21,7 +20,6 @@ typedef bool BOOL;
 
 #define TRUE true
 #define FALSE false
-#define STOLEN_SIG 0x1000
 #define IOF_QUICK 1
 #define ADIOF_PERVOL 16
 #define ADIOF_SYNCCYCLE 32
@@ -31,22 +29,23 @@ typedef bool BOOL;
 #define NT_MESSAGE 5
 #define NT_REPLYMSG 7
 #define NT_FREEMSG 6
-#define UNIT_STOP 1
+#define IOERR_OPENFAIL -1
 #define IOERR_ABORTED -2
 #define IOERR_BADADDRESS -5
 #define ADIOERR_NOALLOCATION -10
 #define ADIOERR_ALLOCFAILED -11
 #define ADIOERR_CHANNELSTOLEN -12
-#define IONOERROR 0
 #define D(log)
 
 enum {
     CMD_WRITE = 3, CMD_READ, CMD_UPDATE, CMD_CLEAR, CMD_STOP, CMD_START,
-    CMD_FLUSH, CMD_RESET, CMD_CLOSE, CMD_ABORTIO, ADCMD_ALLOCATE, ADCMD_FREE,
+    CMD_FLUSH, CMD_RESET, ADCMD_ALLOCATE, ADCMD_FREE,
     ADCMD_PERVOL, ADCMD_SETPREC, ADCMD_FINISH, ADCMD_WAITCYCLE, ADCMD_LOCK
 };
 
-struct Task { ULONG signals; };
+struct Task { ULONG signals, allocated; };
+struct SignalSemaphore { struct Task *owner; unsigned depth; };
+typedef struct elist ELIST;
 struct List;
 struct Node
 {
@@ -63,12 +62,19 @@ struct List
 struct MsgPort
 {
     struct List messages;
-    struct Task *mp_SigTask;
-    UBYTE mp_SigBit;
+    void *mp_SigTask;
+    UBYTE mp_SigBit, mp_Flags;
+    unsigned softints, callbacks;
+    void (*callback)(struct MsgPort *);
 };
 struct Message { struct Node mn_Node; struct MsgPort *mn_ReplyPort; };
 struct Unit;
-struct Device { struct { unsigned lib_Version; } dd_Library; };
+struct Device
+{
+    struct { unsigned lib_Version, lib_OpenCnt, lib_Flags; } dd_Library;
+};
+
+#include "audio_worker_config.inc"
 struct IORequest
 {
     struct Message io_Message;
@@ -129,22 +135,18 @@ typedef struct
     struct List et_allocatelist, et_locklist;
     UBYTE et_unitmask, et_heldlocks;
     WORD et_key;
-    struct MsgPort *et_portunits;
+    struct MsgPort *et_portunits, *et_ports[4];
     struct IOAudio *et_heldcmd;
     ULONG et_allocated;
+    struct Task *et_slavetask;
 } ETASK;
 
 static ETASK *global_eta;
-static struct Task caller, recipient;
-#ifndef FIXTURE_AUDIO_EXTENDED
-static UBYTE writechn[] = { 0, 0, 1, 0, 2, 0, 1, 0, 3, 0, 1, 0, 2, 0, 1, 0 };
-#endif
+static struct Task caller, recipient, worker;
+static struct Task *current = &caller;
+static struct EmaSys emasys0;
 static unsigned invalid_links, ahi_aborts, ahi_waits;
 static struct IORequest *ahi_aborted[8];
-#ifdef FIXTURE_AUDIO_EXTENDED
-#ifndef FIXTURE_AUDIO_CANDIDATE
-static struct { struct Task *ts_calltask; } task_system, *ematsys = &task_system;
-#endif
 static unsigned ahi_starts;
 struct WriteLog
 {
@@ -156,11 +158,16 @@ static struct WriteLog ahi_log[64];
 #ifdef FIXTURE_TEST_CONTROLS
 static struct Device backend = { .dd_Library.lib_Version = 6 };
 #endif
-#else
-static unsigned worker_rewrites;
-#endif
 static unsigned checks, failures;
-static BOOL spurious_ack;
+static BOOL interrupt_wait;
+static EUNIT *flush_incoming;
+static BOOL worker_leaving;
+#ifdef FIXTURE_TEST_OPEN_NOWAIT
+static struct TaskSys ematsys0;
+static ETASK *next_start;
+static BOOL worker_live, start_pending, break_on_close;
+static unsigned worker_starts, worker_shutdowns, free_commands;
+#endif
 
 #define CHECK(test) do { \
     checks++; \
@@ -189,7 +196,6 @@ static void AddTail(struct List *list, struct Node *node)
     list->last = node;
 }
 
-#ifdef FIXTURE_AUDIO_EXTENDED
 static void AddHead(struct List *list, struct Node *node)
 {
     if (node->list)
@@ -219,7 +225,6 @@ static void BeginIO(struct IORequest *io)
     ahi->ahir_Std.io_Error = 0;
     ahi->ahir_Std.io_Actual = 0;
 }
-#endif
 
 static void Remove(struct Node *node)
 {
@@ -255,19 +260,88 @@ static struct Message *GetMsg(struct MsgPort *port)
 }
 
 static void Signal(struct Task *task, ULONG mask) { task->signals |= mask; }
-static struct Task *FindTask(const char *name) { return &caller; }
+static struct Task *FindTask(const char *name)
+{
+    (void)name;
+    return current;
+}
+
+static void ObtainSemaphore(struct SignalSemaphore *sem)
+{
+    CHECK(sem->owner == NULL || sem->owner == current);
+    sem->owner = current;
+    sem->depth++;
+}
+
+static void ReleaseSemaphore(struct SignalSemaphore *sem)
+{
+    CHECK(sem->owner == current && sem->depth != 0);
+    if (--sem->depth == 0)
+        sem->owner = NULL;
+}
+
+static BYTE AllocSignal(LONG requested)
+{
+    (void)requested;
+    for (BYTE bit = 16; bit < 32; bit++)
+    {
+        ULONG mask = 1UL << bit;
+
+        if (!(current->allocated & mask))
+        {
+            current->allocated |= mask;
+            current->signals &= ~mask;
+            return bit;
+        }
+    }
+    return -1;
+}
+
+static void FreeSignal(LONG signal)
+{
+    if (signal >= 0)
+        current->allocated &= ~(1UL << signal);
+}
 
 static void PutMsg(struct MsgPort *port, struct Message *msg)
 {
     msg->mn_Node.ln_Type = NT_MESSAGE;
     AddTail(&port->messages, &msg->mn_Node);
+#ifdef FIXTURE_TEST_OPEN_NOWAIT
+    if (global_eta && port == global_eta->et_portunits)
+    {
+        UWORD command = ((struct IOAudio *)msg)->ioa_Request.io_Command;
+
+        if (command == ADCMD_FREE)
+            free_commands++;
+        if (command == CMD_CLOSE && break_on_close)
+        {
+            break_on_close = FALSE;
+            interrupt_wait = TRUE;
+        }
+    }
+#endif
 }
 
 static void ReplyMsg(struct Message *msg)
 {
+    struct MsgPort *port = msg->mn_ReplyPort;
+
+    if (!port)
+    {
+        msg->mn_Node.ln_Type = NT_FREEMSG;
+        return;
+    }
     msg->mn_Node.ln_Type = NT_REPLYMSG;
-    AddTail(&msg->mn_ReplyPort->messages, &msg->mn_Node);
-    Signal(msg->mn_ReplyPort->mp_SigTask, 1UL << msg->mn_ReplyPort->mp_SigBit);
+    AddTail(&port->messages, &msg->mn_Node);
+    if (!port->mp_SigTask)
+        return;
+    if ((port->mp_Flags & PF_ACTION) == PA_SIGNAL)
+        Signal(port->mp_SigTask, 1UL << port->mp_SigBit);
+    if ((port->mp_Flags & PF_ACTION) == PA_SOFTINT)
+        port->softints++;
+    if ((port->mp_Flags & PF_ACTION) == PA_CALL)
+        port->callback(port);
 }
 
 static struct IORequest *CheckIO(struct IORequest *io)
@@ -309,65 +383,99 @@ static BYTE WaitIO(struct IORequest *ahi)
 
 static ULONG SetSignal(ULONG signals, ULONG mask)
 {
-    ULONG former = caller.signals;
-    caller.signals = (former & ~mask) | (signals & mask);
+    ULONG former = current->signals;
+    current->signals = (former & ~mask) | (signals & mask);
     return former;
 }
 
-#ifndef FIXTURE_AUDIO_EXTENDED
-static VOID UnitReWrite(EUNIT *unit) { worker_rewrites++; }
+static void Delay(ULONG ticks);
+static ULONG Wait(ULONG mask);
+static void pump_worker(void);
+static VOID free_ETask(const ETASK *eta)
+{
+    CHECK(!eta->et_heldcmd && !eta->et_portunits->messages.last);
+    worker_leaving = TRUE;
+#ifdef FIXTURE_TEST_OPEN_NOWAIT
+    worker_shutdowns++;
 #endif
+}
 
-/* The other worker commands are outside these exchanges. */
-#define _CMD_UPDATE(io, eta) ((void)0)
-#define _CMD_CLEAR(io, eta) ((void)0)
-#define _CMD_CLOSE(io, eta) ((void)0)
-#ifdef FIXTURE_AUDIO_EXTENDED
 VOID ResetUnit(EUNIT *unit);
-#ifndef FIXTURE_AUDIO_CANDIDATE
-VOID _ADCMD_SETPREC(struct IOAudio *audioio, ETASK *eta);
-VOID _ADCMD_PERVOL(struct IOAudio *audioio, ETASK *eta);
-VOID _ADCMD_FINISH(struct IOAudio *audioio, ETASK *eta);
-VOID _ADCMD_LOCK(struct IOAudio *audioio, ETASK *eta);
-VOID _CMD_FLUSH(struct IOAudio *audioio, ETASK *eta);
-VOID _CMD_STOP(struct IOAudio *audioio, ETASK *eta);
-VOID _CMD_START(struct IOAudio *audioio, ETASK *eta);
-VOID _CMD_READ(struct IOAudio *audioio, ETASK *eta);
-#endif
 VOID ReplyWaitCycles(EUNIT *unit, ETASK *eta);
-#else
-#define _ADCMD_ALLOCATE(io, eta) ((void)0)
-#define _ADCMD_FREE(io, eta) ((void)0)
-#define _ADCMD_PERVOL(io, eta) ((void)0)
-#define _ADCMD_SETPREC(io, eta) ((void)0)
-#define _ADCMD_FINISH(io, eta) ((void)0)
-#define _ADCMD_LOCK(io, eta) ((void)0)
-#define _CMD_FLUSH(io, eta) ((void)0)
-#define _CMD_RESET(io, eta) ((void)0)
-#define _CMD_READ(io, eta) ((void)0)
-#define _CMD_STOP(io, eta) ((void)0)
-#define _CMD_START(io, eta) ((void)0)
-#endif
+VOID _CMD_CLEAR(struct IOAudio *audioio, ETASK *eta);
+VOID _CMD_UPDATE(struct IOAudio *audioio, ETASK *eta);
+VOID _CMD_CLOSE(ETASK *eta);
 
-static void process_UnitsCmd(struct IOAudio *command, ETASK *eta);
+#include "audio_worker.inc"
 
-/* Pump the real worker dispatch once during the simulated blocking call. */
+static void dispatch_worker(ETASK *eta)
+{
+    struct IOAudio *request;
+
+    if (flush_incoming)
+    {
+        FlushUnit(flush_incoming);
+        flush_incoming = NULL;
+    }
+    for (unsigned ch = 0; ch < 4; ch++)
+        if (eta->et_ports[ch])
+            process_audio_writes(eta, ch);
+    while (!worker_leaving && (request = next_units_command(eta)))
+        process_UnitsCmd(request, eta);
+}
+
+/* A wait consumes only matching signals. Run the worker if the caller blocks. */
 static ULONG Wait(ULONG mask)
 {
-    struct Message *msg;
-
-    if (mask == STOLEN_SIG && spurious_ack)
+    if (!(current->signals & mask))
+        pump_worker();
+    if (!(current->signals & mask))
     {
-        spurious_ack = FALSE;
-        return mask;
+        CHECK(current->signals & mask);
+        exit(EXIT_FAILURE);
     }
-    msg = GetMsg(global_eta->et_portunits);
-    if (msg)
-        process_UnitsCmd((struct IOAudio *)msg, global_eta);
     return SetSignal(0, mask) & mask;
 }
 
-#include "audio_worker.inc"
+static void Delay(ULONG ticks)
+{
+    (void)ticks;
+    pump_worker();
+}
+
+static void pump_worker(void)
+{
+    struct Task *previous = current;
+
+    if (interrupt_wait)
+    {
+        interrupt_wait = FALSE;
+        Signal(current, SIGBREAKF_CTRL_C);
+    }
+
+    current = &worker;
+#ifdef FIXTURE_TEST_OPEN_NOWAIT
+    if (start_pending)
+    {
+        start_pending = FALSE;
+        ETASK *eta = next_start;
+
+#include "audio_startup.inc"
+        if (!eta)
+            worker_leaving = TRUE;
+    }
+    else
+#endif
+        dispatch_worker(global_eta);
+    current = previous;
+    if (worker_leaving)
+    {
+        worker_leaving = FALSE;
+#ifdef FIXTURE_TEST_OPEN_NOWAIT
+        worker_live = FALSE;
+#endif
+    }
+}
 
 static struct IOAudio request(struct MsgPort *reply, UWORD command, UBYTE flags)
 {
@@ -399,6 +507,7 @@ static void test_waitcycle(void)
     struct IOAudio queued = request(&reply, CMD_WRITE, 0);
     struct IOAudio unacknowledged = request(&reply, CMD_WRITE, IOF_QUICK);
     struct IOAudio idle = request(&reply, ADCMD_WAITCYCLE, IOF_QUICK);
+    struct AudioControl pending_write = { .target = &unacknowledged };
 
     global_eta = &eta;
     eta.et_portunits = &control;
@@ -418,10 +527,9 @@ static void test_waitcycle(void)
     unit->eu_usingme = &active;
     /* The reply port can belong to a task other than the command caller. */
     reply.mp_SigTask = &recipient;
-    spurious_ack = TRUE;
+    interrupt_wait = TRUE;
     audio_WAITCYCLE(&cycle);
-    CHECK(!spurious_ack);
-    spurious_ack = FALSE;
+    CHECK(!interrupt_wait && (caller.signals & SIGBREAKF_CTRL_C));
     CHECK(cycle.ioa_Request.io_Message.mn_Node.list == &unit->eu_waitcyclelist);
     CHECK(!(cycle.ioa_Request.io_Flags & IOF_QUICK));
     CHECK(GetMsg(&reply) == NULL);
@@ -436,9 +544,6 @@ static void test_waitcycle(void)
     check_reply(&reply, &active, IOERR_ABORTED);
     CHECK(active.ioa_Request.io_Command == CMD_WRITE);
     CHECK(unit->eu_usingme == NULL && ahi_aborts == 1 && ahi_waits == 1);
-#ifndef FIXTURE_AUDIO_EXTENDED
-    CHECK(worker_rewrites == 1);
-#endif
 
     AddTail(&unit->eu_writewaitlist, &queued.ioa_Request.io_Message.mn_Node);
     audio_ABORTIO(&queued, &eta);
@@ -453,15 +558,16 @@ static void test_waitcycle(void)
     AddTail(&unit->eu_waitcyclelist, &cycle.ioa_Request.io_Message.mn_Node);
     unit->eu_audioio = &cached;
     AddTail(&unit->eu_writewaitlist, &queued.ioa_Request.io_Message.mn_Node);
-    PutMsg(&incoming, &unacknowledged.ioa_Request.io_Message);
-    SetSignal(0, STOLEN_SIG);
+    InitAudioAck(&pending_write.ack);
+    PutMsg(&incoming, &pending_write.command.ioa_Request.io_Message);
     ResetUnit(unit);
     check_reply(&reply, &active, IOERR_ABORTED);
     check_reply(&reply, &cached, IOERR_ABORTED);
     check_reply(&reply, &unacknowledged, IOERR_ABORTED);
     check_reply(&reply, &queued, IOERR_ABORTED);
     check_reply(&reply, &cycle, IOERR_ABORTED);
-    CHECK(caller.signals & STOLEN_SIG);
+    CHECK(pending_write.ack.done && (caller.signals & (1UL << pending_write.ack.signal)));
+    WaitAudioAck(&pending_write.ack);
     CHECK(!(unacknowledged.ioa_Request.io_Flags & IOF_QUICK));
     CHECK(unit->eu_usingme == NULL && unit->eu_audioio == NULL);
     CHECK(GetMsg(&reply) == NULL);
@@ -510,7 +616,7 @@ static void init_fixture(struct AudioFixture *fixture)
 
         eta->et_units[ch] = unit;
         unit->eu_id = ch;
-        unit->eu_port = &fixture->incoming[ch];
+        unit->eu_port = eta->et_ports[ch] = &fixture->incoming[ch];
         unit->eu_clock = 3546895;
         unit->eu_allockey = ch < 2 ? 9 : 0;
         unit->eu_ahireq.ahir_Std.io_Device = &backend;
@@ -547,6 +653,52 @@ static void complete_cycle(struct AudioFixture *fixture, unsigned channel)
 
     playing_request(unit)->ahir_Std.io_Message.mn_Node.ln_Type = NT_FREEMSG;
     fixture_cycle_done(unit, &fixture->eta);
+}
+
+static void read_from_callback(struct MsgPort *port)
+{
+    struct IOAudio read = request(NULL, CMD_READ, IOF_QUICK);
+
+    CHECK(port->messages.last && current == &caller);
+    port->callbacks++;
+    if (current == &caller)
+    {
+        audio_READ(&read);
+        CHECK(read.ioa_Request.io_Error == 0);
+    }
+}
+
+static void test_command_acknowledgements(void)
+{
+    struct AudioFixture fixture = { 0 };
+    struct IOAudio write = fixture_request(&fixture, CMD_WRITE, 1, 0);
+    struct IOAudio incoming = fixture_request(&fixture, CMD_WRITE, 1, IOF_QUICK);
+    struct IOAudio clear = fixture_request(&fixture, CMD_CLEAR, 1, 0);
+    struct IOAudio update = fixture_request(&fixture, CMD_UPDATE, 1, 0);
+
+    init_fixture(&fixture);
+    fixture.reply.mp_Flags = PA_CALL;
+    fixture.reply.callback = read_from_callback;
+    write.ioa_AllocKey = 0;
+    interrupt_wait = TRUE;
+    audio_WRITE(&write);
+    CHECK(!interrupt_wait && (caller.signals & SIGBREAKF_CTRL_C));
+    check_reply(&fixture.reply, &write, ADIOERR_NOALLOCATION);
+
+    /* The worker can flush the new WRITE while handling an earlier control. */
+    flush_incoming = &fixture.units[0];
+    audio_WRITE(&incoming);
+    check_reply(&fixture.reply, &incoming, IOERR_ABORTED);
+
+    ULONG reply_signal = 1UL << fixture.reply.mp_SigBit;
+
+    Signal(&caller, reply_signal);
+    audio_CLEAR(&clear);
+    check_reply(&fixture.reply, &clear, 0);
+    audio_UPDATE(&update);
+    check_reply(&fixture.reply, &update, 0);
+    CHECK((caller.signals & reply_signal) && fixture.reply.callbacks == 4);
+    CHECK(GetMsg(&fixture.reply) == NULL);
 }
 
 static void test_finish(void)
@@ -705,27 +857,31 @@ static void test_locked_nowait(void)
     CHECK(GetMsg(&lock_reply) == NULL);
 }
 
-#define IOERR_OPENFAIL -1
-#define DEVF_DELEXP 1
-#define OKEY TRUE
 #define GM_UNIQUENAME(name) fixture_##name
+typedef struct audiobase *LIBBASETYPEPTR;
+typedef char *STRPTR;
+struct TagItem { ULONG ti_Tag; IPTR ti_Data; };
+struct Process { struct Task pr_Task; };
+static unsigned blocked_open_waits;
 
-struct AudioBase
+static LONG TaskBody(void) { return 0; }
+
+static struct Process *CreateNewProc(const struct TagItem *tags)
 {
-    struct { struct { unsigned lib_OpenCnt; } dd_Library; } Dev;
-    ULONG DevState;
-};
-typedef struct AudioBase *LIBBASETYPEPTR;
-struct SignalSemaphore { unsigned depth; };
-static struct { struct SignalSemaphore es_devsem; } emasys0;
-static unsigned blocked_open_waits, free_commands, worker_shutdowns;
+    static struct Process process;
 
-static void ObtainSemaphore(struct SignalSemaphore *sem) { sem->depth++; }
-static void ReleaseSemaphore(struct SignalSemaphore *sem) { sem->depth--; }
+    CHECK(tags[0].ti_Tag == NP_Entry && tags[0].ti_Data == (IPTR)&TaskBody);
+    CHECK(!start_pending && !worker_live);
+    worker_starts++;
+    start_pending = TRUE;
+    worker_live = TRUE;
+    return &process;
+}
+
 static BOOL InitESYS(void) { return OKEY; }
-static BOOL InitSLAVE(struct IOAudio *audio) { return OKEY; }
 static void FreeESYS(void) {}
-static void FreeSLAVE(struct IOAudio *audio) { worker_shutdowns++; }
+
+#include "audio_lifecycle.inc"
 
 static void device_begin_io(struct IORequest *io)
 {
@@ -736,7 +892,6 @@ static void device_begin_io(struct IORequest *io)
         audio_ALLOCATE((struct IOAudio *)io);
     else if (io->io_Command == ADCMD_FREE)
     {
-        free_commands++;
         audio_FREE((struct IOAudio *)io);
     }
 }
@@ -761,17 +916,49 @@ static BYTE device_wait_io(struct IORequest *io)
 #undef WaitIO
 #undef BeginIO
 
+/* Model the single-base generated vectors and their symbol-set helpers. */
+static BOOL open_device(struct audiobase *base, struct IORequest *io)
+{
+    if (!fixture_Open(base, io, 0, 0))
+    {
+        if (io->io_Error >= 0)
+            io->io_Error = IOERR_OPENFAIL;
+        return FALSE;
+    }
+    base->Dev.dd_Library.lib_OpenCnt++;
+    io->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
+    return TRUE;
+}
+
+static BOOL close_device(struct audiobase *base, struct IORequest *io)
+{
+    if (!fixture_Close(base, io))
+        return FALSE;
+    base->Dev.dd_Library.lib_OpenCnt--;
+    return FALSE;
+}
+
+static void init_lifetime_fixture(struct AudioFixture *fixture)
+{
+    init_fixture(fixture);
+    global_eta = NULL;
+    next_start = &fixture->eta;
+}
+
+
 static void test_open_nowait(void)
 {
     struct AudioFixture fixture = { 0 };
-    struct AudioBase base = { .Dev.dd_Library.lib_OpenCnt = 1 };
+    struct audiobase base = { 0 };
     struct IOAudio owner = fixture_request(&fixture, CMD_READ, 3, 0);
     struct IOAudio lock = fixture_request(&fixture, ADCMD_LOCK, 1, IOF_QUICK);
     struct IOAudio opening = fixture_request(&fixture, CMD_READ, 0, ADIOF_PERVOL);
     struct IOAudio poll = fixture_request(&fixture, ADCMD_ALLOCATE, 0, ADIOF_NOWAIT);
     UBYTE combination = 1;
 
-    init_fixture(&fixture);
+    init_lifetime_fixture(&fixture);
+    owner.ioa_Length = 0;
+    CHECK(open_device(&base, (struct IORequest *)&owner));
     owner.ioa_Request.io_Device = (struct Device *)&base;
     opening.ioa_Data = poll.ioa_Data = &combination;
     opening.ioa_Length = poll.ioa_Length = 1;
@@ -781,7 +968,7 @@ static void test_open_nowait(void)
 
     /* A failed open can carry the existing allocation's key. */
     audio_LOCK(&lock);
-    CHECK(!fixture_Open(&base, (struct IORequest *)&opening, 0, 0));
+    CHECK(!open_device(&base, (struct IORequest *)&opening));
     CHECK(blocked_open_waits == 0 && emasys0.es_devsem.depth == 0);
     CHECK(opening.ioa_Request.io_Error == ADIOERR_ALLOCFAILED);
     CHECK(opening.ioa_Request.io_Command == CMD_READ);
@@ -805,25 +992,60 @@ static void test_open_nowait(void)
     }
     CHECK(GetMsg(&fixture.reply) == NULL);
 
-    CHECK(fixture_Close(&base, &owner.ioa_Request));
-    /* The generated device wrapper decrements the count after Close. */
-    base.Dev.dd_Library.lib_OpenCnt--;
+    close_device(&base, &owner.ioa_Request);
     CHECK(emasys0.es_devsem.depth == 0 && free_commands == 1);
     CHECK(fixture.eta.et_heldlocks == 0 && fixture.units[0].eu_allockey == 0);
     CHECK(worker_shutdowns == 1);
 
     opening.ioa_Data = NULL;
-    CHECK(!fixture_Open(&base, (struct IORequest *)&opening, 0, 0));
+    CHECK(!open_device(&base, (struct IORequest *)&opening));
     CHECK(opening.ioa_Request.io_Error == IOERR_BADADDRESS);
     CHECK(worker_shutdowns == 2 && free_commands == 1);
 
     opening.ioa_Data = &combination;
     opening.ioa_AllocKey = 0;
-    CHECK(fixture_Open(&base, (struct IORequest *)&opening, 0, 0));
+    CHECK(open_device(&base, (struct IORequest *)&opening));
     CHECK(opening.ioa_Request.io_Error == 0 && opening.ioa_AllocKey != 0);
     CHECK((IPTR)opening.ioa_Request.io_Unit == 1);
     CHECK(emasys0.es_devsem.depth == 0 && GetMsg(&fixture.reply) == NULL);
+    close_device(&base, &opening.ioa_Request);
 }
+
+static void test_lifecycle_acknowledgements(BOOL exhaust_signals)
+{
+    struct AudioFixture fixture = { 0 };
+    struct audiobase base = { 0 };
+    struct MsgPort port = { .mp_Flags = (exhaust_signals) ? PA_IGNORE : PA_SOFTINT };
+    struct IOAudio opening = request(&port, CMD_READ, 0);
+    unsigned shutdowns = worker_shutdowns;
+
+    init_lifetime_fixture(&fixture);
+    init_list(&port.messages);
+    port.mp_SigTask = &port;
+    if (exhaust_signals)
+        caller.allocated = UINT32_MAX;
+    Signal(&caller, SIGBREAKF_CTRL_C);
+    interrupt_wait = TRUE;
+    CHECK(open_device(&base, &opening.ioa_Request) && !start_pending);
+    CHECK(global_eta == &fixture.eta && (caller.signals & SIGBREAKF_CTRL_C));
+
+    caller.signals = 0;
+    break_on_close = TRUE;
+    close_device(&base, &opening.ioa_Request);
+    caller.allocated = 0;
+    CHECK((caller.signals & SIGBREAKF_CTRL_C) && worker_shutdowns == shutdowns + 1 &&
+          !fixture.control.messages.last && opening.ioa_Request.io_Command == CMD_READ);
+    CHECK(opening.ioa_Request.io_Message.mn_Node.ln_Type == NT_MESSAGE &&
+          opening.ioa_Request.io_Message.mn_ReplyPort == &port && GetMsg(&port) == NULL &&
+          port.softints == 0);
+
+    next_start = NULL;
+    interrupt_wait = TRUE;
+    CHECK(!open_device(&base, &opening.ioa_Request));
+    CHECK(opening.ioa_Request.io_Error == IOERR_OPENFAIL && !worker_live &&
+          !start_pending && (caller.signals & SIGBREAKF_CTRL_C));
+}
+
 #endif
 
 #ifdef FIXTURE_TEST_STOP_START
@@ -965,6 +1187,8 @@ int main(void)
 #if defined(FIXTURE_TEST_OPEN_NOWAIT)
     test_locked_nowait();
     test_open_nowait();
+    test_lifecycle_acknowledgements(FALSE);
+    test_lifecycle_acknowledgements(TRUE);
 #elif defined(FIXTURE_TEST_STOP_WAITCYCLE)
     test_stop_waitcycle();
 #elif defined(FIXTURE_TEST_STOP_START)
@@ -979,6 +1203,7 @@ int main(void)
     test_stop_segments();
     test_queued_pervol();
 #else
+    test_command_acknowledgements();
     test_finish();
     test_synccycle();
     test_lock();

@@ -1,5 +1,5 @@
 /*
-     Copyright 2010-2020, The AROS Development Team. All rights reserved.
+     Copyright 2010-2026, The AROS Development Team. All rights reserved.
  */
 
 /*
@@ -40,7 +40,6 @@ struct audiobase
 
 // names etc..
 
-#define STOLEN_SIG SIGBREAKF_CTRL_C		// The stoolen signal... 
 #define	PROCESS_STACK	160000
 
 #define  OKEY        1
@@ -84,23 +83,32 @@ struct EmaSys
 {
     ELIST *es_tasklist; // The task list to intercept them at each BeginIO.
     struct SignalSemaphore es_devsem; // the semaphore used by the device.
+    struct SignalSemaphore es_submitsem;
 };
 typedef struct EmaSys ESYS;
 
 extern ESYS emasys0;
 extern ESYS *emasys;
 
+struct AudioAck
+{
+    struct Task *task;
+    BYTE signal;
+    BOOL done;
+};
+
 struct TaskSys
 {
     struct Task *ts_slavetask;
-    struct IOAudio *ts_initio; // The IOAudio used to init the slave process.
-    struct Task *ts_opentask; // The task which activate the slave process.
-    struct Task *ts_calltask; // The task which is calling some commands as CMD_FLUSH.
+    struct AudioAck ts_start;
 };
 typedef struct TaskSys TSYS;
 
 extern TSYS ematsys0;
-extern TSYS *ematsys;
+
+void InitAudioAck(struct AudioAck *ack);
+void WaitAudioAck(struct AudioAck *ack);
+void SignalAudioAck(struct AudioAck *ack);
 
 // Some extra commands.
 #define		CMD_ABORTIO		1000			// This is my cmd for ioaborting.
@@ -115,11 +123,11 @@ BOOL InitESYS( VOID);
 VOID FreeESYS( VOID);
 
 // Init and end slave process routines.
-BOOL InitSLAVE(struct IOAudio *ioaudio);
-VOID FreeSLAVE(struct IOAudio *ioaudio);
+BOOL InitSLAVE(void);
+VOID FreeSLAVE(void);
 
 // The main slave process.
-VOID TaskBody( VOID);
+LONG TaskBody(void);
 
 // Protos for the ESYSTEM
 ENODE *enode_AllocNode(unsigned long int nodesize, unsigned long int name);
@@ -208,12 +216,12 @@ extern ETASK *global_eta; // For now this is used by the device to find the etas
 
 
 // Protos of commands which are called form the slave process.
-VOID _CMD_WRITE(struct IOAudio *audioio, ETASK *eta, EUNIT *unit);
+BOOL _CMD_WRITE(struct IOAudio *audioio, ETASK *eta, EUNIT *unit);
 VOID _CMD_UPDATE(struct IOAudio *audioio, ETASK *eta);
 VOID _CMD_CLEAR(struct IOAudio *audioio, ETASK *eta);
 VOID _ADCMD_FREE(struct IOAudio *audioio, ETASK *eta);
 
-VOID _CMD_CLOSE(struct IOAudio *audioio, ETASK *eta);
+VOID _CMD_CLOSE(ETASK *eta);
 
 // Protos of commands called by the device.
 VOID audio_ALLOCATE(struct IOAudio *audioio);
@@ -233,7 +241,7 @@ VOID audio_RESET(struct IOAudio *audioio);
 VOID audio_START(struct IOAudio *audioio);
 
 VOID audio_ABORTIO(struct IOAudio *audioio, ETASK *eta);
-VOID audio_CLOSE(struct IOAudio *audioio, ETASK *eta);
+VOID audio_CLOSE(ETASK *eta);
 
 // Protos of some utils.
 VOID ReplyWaitCycles(EUNIT *unit, ETASK *eta);

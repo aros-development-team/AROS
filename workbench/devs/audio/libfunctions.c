@@ -1,5 +1,5 @@
 /*
-     Copyright 2010, The AROS Development Team. All rights reserved.
+     Copyright 2010-2026, The AROS Development Team. All rights reserved.
  */
 
 /*
@@ -143,14 +143,15 @@ static int GM_UNIQUENAME( Init)
 {
     memset(&emasys0.es_devsem,0,sizeof(struct SignalSemaphore));
     InitSemaphore(&emasys0.es_devsem);
+    InitSemaphore(&emasys0.es_submitsem);
 
     return TRUE;
 }
 
 /***********************************************************************/
-static void FreeAudioSystem(struct IOAudio *ioreq)
+static void FreeAudioSystem(void)
 {
-    FreeSLAVE(ioreq);
+    FreeSLAVE();
     FreeESYS();
 }
 
@@ -195,7 +196,7 @@ static int DevClose(struct IOAudio *MyIORequest, LIBBASETYPEPTR MyDevBase)
     MyIORequest->ioa_Request.io_Unit = Unita;
 
     if (MyDevBase->Dev.dd_Library.lib_OpenCnt == 1)
-        FreeAudioSystem(MyIORequest);
+        FreeAudioSystem();
 
     ReleaseSemaphore(&emasys0.es_devsem);
     return TRUE;
@@ -238,7 +239,7 @@ static int GM_UNIQUENAME( Open)
             // 24.9 Well if no error i have the ESYS ready, and a task into the tasklist system.
             //      So please if the slave process isn't ready let
             //      it ready when the device is for the first time opened.
-            if(InitSLAVE(audioio) == OKEY)
+            if(InitSLAVE() == OKEY)
             {
                 audioio->ioa_Request.io_Error = 0;
             }
@@ -281,7 +282,7 @@ static int GM_UNIQUENAME( Open)
         /* No channels were acquired. A supplied key may belong to another open. */
         audioio->ioa_Request.io_Device = (struct Device *)-1;
         if (initialized)
-            FreeAudioSystem(audioio);
+            FreeAudioSystem();
     }
 
     ReleaseSemaphore(&emasys0.es_devsem);
