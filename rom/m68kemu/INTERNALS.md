@@ -1242,7 +1242,7 @@ The library tables together hold 454 entries.
   cannot be called from 68k code); `MakeFunctions` and `MakeLibrary` build the
   jump table and the base in the program's memory, as exec does, and the
   library's init runs as 68k code
-- Interrupts: `AddIntServer`/`RemIntServer`, vertical blank only
+- Per-source interrupt servers via `AddIntServer`/`RemIntServer`
 - Devices: `OpenDevice`, `CloseDevice`, `DoIO`, `SendIO`, `CheckIO`, `WaitIO`,
   `AbortIO` (see [Device I/O Path](#device-io-path))
 - `RawDoFmt`: the m68k datastream is repacked by specifier
@@ -2784,8 +2784,8 @@ Messages the code prints mark the first group.
   `GM_HANDLEINPUT` leave the event, termination and tablet pointers zero.
   A new message built by the program does not have the original message's
   superclass mapping.
-- Commodities object types that need a 68k callback (`CX_CUSTOM`) are not
-  created; `CX_TRANSLATE` swallows its events (`m68kemu_math.c`).
+- Commodities creates `CX_CUSTOM` without its 68k action.
+  `CX_TRANSLATE` swallows its events (`m68kemu_math.c`).
 - The window and screen tag bridges pass `LAYERS_BACKFILL` and
   `LAYERS_NOBACKFILL`. A real 68k backfill hook becomes the default
   backfill, and the window bridge drops `WA_SuperBitMap`. A new screen is
@@ -2874,8 +2874,6 @@ Further limitations visible in the code:
 - `AVL_AddNode`, `AVL_RemNodeByAddress`, `AVL_FindNode` return 0;
   `CloseLibrary` does nothing; `OpenResource` finds only bases that already
   have thunks.
-- Only the `INTB_VERTB` interrupt server runs; `AddIntServer` ignores other
-  interrupts, and no CIA or custom chip interrupt is raised.
 - Missed vertical blanks share one VERTB request. A program counting
   deliveries can lose time if several periods pass between polls.
 - Replacing a lost private Paula allocation stops the other voices sharing
