@@ -72,7 +72,7 @@ struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx)
 
     /* before the program runs, its setup (the libraries its startup opens)
        is done on behalf of its main task, whatever task does it */
-    if (!ctx->emu_task)
+    if (!ctx->emu_task && !ctx->main_task_reused)
         return &ctx->tasks[0];
     if ((ts = m68k_ts_find(ctx, me)))
         return ts;
@@ -484,8 +484,10 @@ ULONG m68k_task_shadow(struct M68KEmuContext *ctx, struct Task *task)
         return ctx->m68k_proc;
     const struct M68KStructLayout *layout = shadow_find_layout("Task");
     for (UWORD i = 0; layout && i < ctx->num_shadows; i++)
-        if (ctx->shadow_map[i].native_ptr == task && ctx->shadow_map[i].type == layout->shadow_type &&
-            (!ctx->emu_task || ctx->shadow_map[i].m68k_addr != ctx->m68k_proc))
+        if (!ctx->shadow_map[i].saved_addr_only && ctx->shadow_map[i].native_ptr == task &&
+            ctx->shadow_map[i].type == layout->shadow_type &&
+            ((!ctx->emu_task && !ctx->main_task_reused) ||
+             ctx->shadow_map[i].m68k_addr != ctx->m68k_proc))
             return ctx->shadow_map[i].m68k_addr;
     return 0;
 }
@@ -2048,42 +2050,75 @@ static char *proc_name(struct M68KEmuContext *ctx, ULONG data)
 
 /* shadow_remove() takes the first entry with a guest address: only when
    that is the entry meant, by its native pointer and its type */
-static void m68k_forget_entry(struct M68KEmuContext *ctx, ULONG addr, void *native, UWORD type)
+static void m68k_forget_entry(struct M68KEmuContext *ctx, ULONG addr, void *native,
+                              UWORD type, BOOL saved_addr_only)
 {
     for (UWORD i = 0; i < ctx->num_shadows; i++)
         if (ctx->shadow_map[i].m68k_addr == addr)
         {
             if (ctx->shadow_map[i].native_ptr == native && ctx->shadow_map[i].type == type)
-                shadow_remove(ctx, addr);
+            {
+                if (saved_addr_only)
+                    ctx->shadow_map[i].saved_addr_only = TRUE;
+                else
+                    shadow_remove(ctx, addr);
+            }
             return;
         }
 }
 
 /* A process just created has nothing in the registry yet. What is there
    for its native address was left by an ended process that had the same
-   one: its Process and its port. They are forgotten, so that the new
-   process gets a guest Process of its own, with nothing of the other's.
-   The ended one's guest structure stays in the program's memory. */
+   one: its Process and its port. Keep the first pair for saved 68k
+   addresses only. Forget later pairs so native lookup finds the new
+   process's own shadows. The ended structures stay in the program's memory. */
 static void m68k_process_forget(struct M68KEmuContext *ctx, struct Task *task)
 {
+    BOOL reused = task == ctx->emu_task;
+
+    if (!task || (reused && ctx->tasks[0].task))
+        return;
+    if (reused)
+    {
+        ctx->emu_task = NULL;
+        ctx->main_task_reused = TRUE;
+    }
+
     const struct M68KStructLayout *tl = shadow_find_layout("Task");
     const struct M68KStructLayout *pl = shadow_find_layout("MsgPort");
 
-    if (!task || !tl || !pl || task == ctx->emu_task)
-        return;
-    for (UWORD i = 0; i < ctx->num_shadows; i++)
-        if (ctx->shadow_map[i].native_ptr == task && ctx->shadow_map[i].type == tl->shadow_type)
-        {
-            ULONG old = ctx->shadow_map[i].m68k_addr;
+    for (UWORD i = 0; tl && i < ctx->num_shadows; i++)
+    {
+        if (ctx->shadow_map[i].saved_addr_only || ctx->shadow_map[i].native_ptr != task ||
+            ctx->shadow_map[i].type != tl->shadow_type)
+            continue;
 
-            if (old != ctx->m68k_proc)
-            {
-                m68k_forget_entry(ctx, old + M68K_PR_MSGPORT, &((struct Process *)task)->pr_MsgPort,
-                                  pl->shadow_type);
-                m68k_forget_entry(ctx, old, task, tl->shadow_type);
-            }
+        ULONG old = ctx->shadow_map[i].m68k_addr;
+        if (!reused && (!pl || old == ctx->m68k_proc))
             return;
-        }
+        if (pl)
+            m68k_forget_entry(ctx, old + M68K_PR_MSGPORT,
+                              &((struct Process *)task)->pr_MsgPort, pl->shadow_type, reused);
+        m68k_forget_entry(ctx, old, task, tl->shadow_type, reused);
+        return;
+    }
+}
+
+/* A native child cannot be cancelled if projection fails. Keep the first
+   Process as the result unless there is room for the fresh pair. The program
+   lock keeps the registry and heap stable until the projection. */
+static void m68k_native_process_forget(struct M68KEmuContext *ctx, struct Task *task)
+{
+    if (task == ctx->emu_task && !ctx->tasks[0].task)
+    {
+        if (ctx->num_shadows > M68KEMU_MAX_SHADOWS - 2)
+            return;
+        ULONG block = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_PROCESS, 0);
+        if (!block)
+            return;
+        M68KEmu_HeapFree(ctx, block, M68K_SIZEOF_PROCESS);
+    }
+    m68k_process_forget(ctx, task);
 }
 
 struct M68KExecTask
@@ -2714,7 +2749,7 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
                 m68k_bptr_drop_native(ctx, home_b);
                 ctx->native_procs[k] = p;
                 /* while nothing else runs: it does not wait for the lock */
-                m68k_process_forget(ctx, &p->pr_Task);
+                m68k_native_process_forget(ctx, &p->pr_Task);
             }
             Permit();
             FreeVec(name);

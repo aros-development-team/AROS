@@ -68,7 +68,10 @@ struct M68KEmuContext
     BOOL low_guard;
     BOOL trace_calls;
     char program_name[32];
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[64];
+    struct {
+        ULONG m68k_addr; void *native_ptr; UWORD type;
+        UBYTE saved_addr_only;
+    } shadow_map[64];
     UWORD num_shadows;
     M68KBoopsiObj bobjs[M68KEMU_MAX_BOBJS];
     ULONG m68k_sysbase;

@@ -33,7 +33,9 @@ struct IntuiMessage {
     struct Window *IDCMPWindow;
 };
 struct M68KStructLayout { UWORD shadow_type; };
-struct ShadowEntry { ULONG m68k_addr; void *native_ptr; UWORD type; };
+struct ShadowEntry {
+    ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE saved_addr_only;
+};
 struct M68KEmuContext {
     UBYTE mem[64];
     ULONG mem_size;
@@ -75,7 +77,7 @@ static ULONG shadow_create(struct M68KEmuContext *ctx, const struct M68KStructLa
 {
     const struct IntuiMessage *imsg = native;
     const ULONG addr = 4;
-    ctx->shadow_map[0] = (struct ShadowEntry){addr, native, layout->shadow_type};
+    ctx->shadow_map[0] = (struct ShadowEntry){addr, native, layout->shadow_type, FALSE};
     ctx->num_shadows = 1;
     m68k_write32(ctx, addr + 20, imsg->Class);
     m68k_write16(ctx, addr + 24, imsg->Code);

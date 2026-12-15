@@ -34,7 +34,10 @@ struct M68KEmuContext {
     UBYTE *mem;
     UWORD num_libs, num_shadows;
     struct { ULONG m68k_addr; } libs[1];
-    struct { void *native_ptr; UWORD type; ULONG m68k_addr; } shadow_map[8];
+    struct {
+        void *native_ptr; UWORD type;
+        UBYTE saved_addr_only; ULONG m68k_addr;
+    } shadow_map[8];
 };
 
 static UBYTE memory[MEM_SIZE];

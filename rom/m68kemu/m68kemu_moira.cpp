@@ -428,7 +428,7 @@ public:
     bool engCanRun() const
     {
         return !ctx->faulted && ts && !taskRemoved() &&
-            (ts->task == ctx->emu_task ? ctx->running : ts->running);
+            ((ctx->emu_task && ts->task == ctx->emu_task) ? ctx->running : ts->running);
     }
 
     bool taskRemoved() const

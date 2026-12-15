@@ -361,7 +361,8 @@ struct M68KEmuContext
     struct { ULONG m68k; struct NotifyRequest *nr; } notify[64];   /* the program's file notifications */
     UWORD   num_notify;
     ULONG   cb_stack_top;       /* stack for 68k callbacks made with no 68k caller */
-    APTR    emu_task;           /* the native task that runs the program */
+    APTR    emu_task;           /* the first task, until a child takes its address */
+    BOOL    main_task_reused;   /* NULL emu_task after setup and native address reuse */
     struct Message *wb_startup; /* the Workbench startup message, until the program replies it */
     BOOL    wb_queued;          /* ... queued at the program's port */
     ULONG   wb_m68k, wb_args, wb_argsize;   /* ... in the program's layout, with its arguments */
@@ -492,6 +493,7 @@ struct M68KEmuContext
     struct {
         ULONG m68k_addr; void *native_ptr; UWORD type;
         UBYTE streams_valid;
+        UBYTE saved_addr_only;
         BPTR  stream_native[3];
         ULONG stream_handle[3];
         UBYTE curdir_valid;

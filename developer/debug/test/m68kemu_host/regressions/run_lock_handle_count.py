@@ -71,7 +71,8 @@ PARTS = (('thunks.inc', 'm68kemu_thunks.c', ['thunk_dos_Lock', 'm68k_curdir_befo
                                               'thunk_dos_DupLockFromFH', 'thunk_dos_ParentOfFH',
                                               'thunk_dos_OpenFromLock', 'thunk_dos_AssignLock']),
          ('tasks.inc', 'm68kemu_tasks.c', ['m68k_home_done', 'm68k_main_home_borrowed', 'm68k_home_caller_set',
-                                           'm68k_home_caller_done', 'create_proc', 'm68k_dos_CreateNewProc']))
+                                           'm68k_home_caller_done', 'm68k_native_process_forget',
+                                           'create_proc', 'm68k_dos_CreateNewProc']))
 # The handle helpers whose declarations the thunks see; the counted release
 # and the helper for a lock of native's own are absent before the change
 # (the test then fails at run time).
@@ -107,11 +108,16 @@ def _extract(root, output):
     (output / 'protos.inc').write_text(''.join(protos), encoding='latin-1')
 
     defines = []
-    for name in ('M68KEMU_LOCK_OWNED', 'M68KEMU_LOCK_BORROWED'):
+    for name in ('M68KEMU_LOCK_OWNED', 'M68KEMU_LOCK_BORROWED', 'M68KEMU_MAX_SHADOWS'):
         match = re.search(r'(?m)^[ \t]*#define ' + name + r'\b.*$', header)
         if not match:
             raise ValueError(f'#define {name} not found in m68kemu_intern.h')
         defines.append(located(header, match.start(), match.end(), 'm68kemu_intern.h'))
+    offsets = (root / 'm68kemu_offsets.h').read_text(encoding='latin-1')
+    match = re.search(r'(?m)^#define M68K_SIZEOF_PROCESS\b.*$', offsets)
+    if not match:
+        raise ValueError('#define M68K_SIZEOF_PROCESS not found in m68kemu_offsets.h')
+    defines.append(located(offsets, match.start(), match.end(), 'm68kemu_offsets.h'))
     thunks = (root / 'm68kemu_thunks.c').read_text(encoding='latin-1')
     match = re.search(r'(?m)^#define SHADOW_DEVPROC\b.*$', thunks)
     if not match:

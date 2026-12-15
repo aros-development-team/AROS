@@ -1243,10 +1243,11 @@ record they share (`struct M68KChild`), `proc_name`, the two dos entries
 `m68k_dos_CreateNewProc` and `m68k_dos_CreateProc`, the Process lookup
 `m68k_process_of`, the registry (`shadow_register`, `shadow_lookup`,
 `shadow_remove`), the forgetting of an ended process
-(`m68k_forget_entry`, `m68k_process_forget`), the tag walker
+(`m68k_forget_entry`, `m68k_process_forget`,
+`m68k_native_process_forget`), the tag walker
 (`item_ok`, `next_item`, `m68k_next_tag`), the copy of a seglist
 (`M68KEmu_LoadHunks`) with, where the tree has them, the walk of a copy and
-its release (`M68KEmu_ImageHunk`, `M68KEmu_FreeHunks`), and five memory
+its release (`M68KEmu_ImageHunk`, `M68KEmu_FreeHunks`), and memory
 accessors. It reads the registry limit, the handle base and the guest
 Process offsets from the same source tree, the tags and two memory flags
 from its public headers, and the relocation list dos keeps for a 68k
@@ -1265,7 +1266,18 @@ lets the lock go. That order is modelled cooperatively, one task at a
 time; it is not a test of real SMP or of the native runtime. Guest `ULONG`
 is 32-bit and native pointers are 64-bit.
 
-The fixture runs 151 checks in seven groups. The 18 creation checks follow
+The runner also extracts `m68k_to_host_or_shadow`, `m68k_task_shadow`,
+`m68k_process_port`, and the `NT_MSGPORT` and `NT_MESSAGE` constants.
+The selected source tree must provide the reuse helpers.
+The reuse cases publish successive children at the first task's old native
+address. They check fresh Process and port fields, `FindTask(NULL)`, the saved
+first pair, and removal of the earlier child's entries. `test-process-curdir`
+checks both Process directory fields and lock ownership through child exit.
+The capacity cases check cancellation when the replacement's embedded port
+cannot register, and the return of the first Process when a native seglist
+launch lacks registry or heap space for a fresh Process and port.
+
+The 18 creation checks follow
 one child with an exit code from the call to its end: the guest Process
 returned and registered with its port, one native process with the
 module's entry and the child's record, the name copied, the count, the
@@ -1349,7 +1361,7 @@ lock, before the stack.
 The fixture prints a `FAIL:` line for a failed check, the `creation`,
 `refusal`, `projection`, `seglist`, `cancelled-copy`, `owned-copy` and
 `duplicate-freeseglist` group lines and a final
-`child projection: 151 checks, <n> failed` line. Its exit status is 1
+`child projection: <n> checks, <n> failed` line. Its exit status is 1
 when any check failed, which make reports as an error. On a tree whose
 `create_proc` returns 0 in these cases and leaves the child as it was, the
 runner prepares the same functions, the creation and refusal groups pass,
@@ -1730,6 +1742,10 @@ checks cover per-task `tc_UserData`, a callback that waits and resumes,
 nesting restoration, an uncontended reacquire, retirement, and late shadow
 creation after reuse of a native task address. The fixture records writes,
 allocations, and shadow sync calls at the handoff.
+It also models reuse of the first task's native address and checks that
+the replacement starts with a clear `ThisTask`. Its first lookup publishes
+its own Process, with the original Task and port still translatable by
+their saved addresses.
 
 The sanitizer target enables ASan and UBSan without recovery. Use
 `EXECBASE_THISTASK_ARGS="--source-root /path/to/clean/master"` with either
@@ -1759,6 +1775,11 @@ then uses the production `WaitPort`, `GetMsg` and `ReplyMsg` thunks to find
 the pending `WBStartup`, check its 68k fields and arguments, and return the
 original message. No CPU runs. On a tree that binds the port only on the
 first task lookup, the case fails at the wait for the already queued message.
+
+The inline `RunHunk` caller case checks that a live caller keeps its saved Task
+for `Signal()` and its queued reply for `GetMsg()` without adding a port shadow.
+`test-intuimessage-reply-port` checks that reply port projection selects the
+replacement shadow while the marked port remains translatable by its saved address.
 
 Use `PROCESS_PORT_ARGS="--source-root /path/to/AROS"` with either target to
 select the production source. The runner accepts `--prepare-only --build-dir`
@@ -1905,6 +1926,9 @@ address single-free safety; recycled-native stale `FindPort` guest-heap balance
 (zero guest-heap leak across repeated reuse while preserving embedded `type 4`
 and `Process->pr_MsgPort` blocks); and native rollback when `owned_ports` or
 `shadow_map` is full.
+When an owned port takes the native address of a saved first Process port,
+the fixture checks that the saved address loses its mapping and name and
+cannot delete the new port.
 
 `--prepare-only --build-dir /tmp/deletemsgport-shadow` checks generator parity
 and emits the production includes without compiling or running the C++ fixture.
@@ -2644,6 +2668,9 @@ Above Intuition, a simulated Commodities handler replaces the stack event.
 The bid must return the copy unchanged well before its deadline when the
 preempted caller reaches `WaitIO()`.
 Unrelated null events reach the handler on a yield or with a free lock.
+After the actual drop and reuse step, a handler installed by the task at
+the reused address consumes a fresh raw-key event. Native process creation
+and 68k handler invocation use stand-ins here.
 `test_moira_exec` also exercises the callback CPU with 68k instructions for
 Signal, a returned chain head, the instruction limit and a refused Wait.
 
@@ -2674,6 +2701,11 @@ from `m68kemu_tasks.c`, the nesting counts from `m68kemu_shadow.c` and the
 answers `M68KENG_ERR_STATE` to any call made while another is out, as a real
 domain does. The busy cases park a task's engine call in a Paula register
 write with the program's lock released.
+
+The first-task reuse case uses the real drop and forget steps before placing
+the replacement task in a child slot. It checks engine eligibility and a
+nested interpreter callback. The same calls run with a NULL-task orphan when
+the fixture's task allocator has no free slot.
 
 The groups check: FPU callbacks (direct, nested through an integer callback,
 nested through an FPU callback, inside an interrupt and with the interrupt level

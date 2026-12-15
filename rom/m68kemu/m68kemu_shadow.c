@@ -76,7 +76,7 @@ static void sync_fields(struct M68KEmuContext *ctx,
             /* Check if this native pointer already has a shadow */
             ULONG existing = 0;
             for (UWORD i = 0; i < ctx->num_shadows; i++)
-                if (ctx->shadow_map[i].native_ptr == ptr &&
+                if (!ctx->shadow_map[i].saved_addr_only && ctx->shadow_map[i].native_ptr == ptr &&
                     ctx->shadow_map[i].type == f->shadow_type)
                     { existing = ctx->shadow_map[i].m68k_addr; break; }
             if (existing) {
@@ -112,7 +112,8 @@ void m68k_task_stack(struct M68KEmuContext *ctx, ULONG mtask, struct Task *task)
 
     if (!mtask)
         return;
-    if (task == ctx->emu_task || (!ctx->emu_task && task == FindTask(NULL)))
+    if (task == ctx->emu_task ||
+        (!ctx->emu_task && !ctx->main_task_reused && task == FindTask(NULL)))
     {
         lower = ctx->stack_bottom;
         upper = ctx->stack_top;
@@ -122,7 +123,8 @@ void m68k_task_stack(struct M68KEmuContext *ctx, ULONG mtask, struct Task *task)
     else
     {
         for (UWORD i = 0; i < ctx->num_shadows; i++)
-            if (ctx->shadow_map[i].native_ptr == task && ctx->shadow_map[i].child_stack_upper)
+            if (!ctx->shadow_map[i].saved_addr_only && ctx->shadow_map[i].native_ptr == task &&
+                ctx->shadow_map[i].child_stack_upper)
             {
                 lower = ctx->shadow_map[i].child_stack_lower;
                 upper = ctx->shadow_map[i].child_stack_upper;
@@ -327,7 +329,8 @@ void m68k_process_curdir_selected(struct M68KEmuContext *ctx, struct Task *task,
     if (!tl)
         return;
     for (e = 0; e < ctx->num_shadows; e++)
-        if (ctx->shadow_map[e].native_ptr == task && ctx->shadow_map[e].type == tl->shadow_type)
+        if (!ctx->shadow_map[e].saved_addr_only && ctx->shadow_map[e].native_ptr == task &&
+            ctx->shadow_map[e].type == tl->shadow_type)
         {
             if (ctx->shadow_map[e].exec_task)
                 return;
@@ -523,7 +526,8 @@ void m68k_screen_extras(struct M68KEmuContext *ctx, ULONG ms, struct Screen *scr
     if (!scr->ViewPort.ColorMap || !cml)
         return;
     for (UWORD i = 0; i < ctx->num_shadows; i++)
-        if (ctx->shadow_map[i].native_ptr == scr->ViewPort.ColorMap)
+        if (!ctx->shadow_map[i].saved_addr_only &&
+            ctx->shadow_map[i].native_ptr == scr->ViewPort.ColorMap)
             { cm = ctx->shadow_map[i].m68k_addr; break; }
     if (!cm && (cm = M68KEmu_HeapAlloc(ctx, cml->m68k_size, 0)))
     {
@@ -679,7 +683,8 @@ ULONG shadow_create(struct M68KEmuContext *ctx,
     ULONG m = 0;
 
     for (UWORD i = 0; i < ctx->num_shadows; i++)
-        if (ctx->shadow_map[i].native_ptr == native && ctx->shadow_map[i].type == layout->shadow_type)
+        if (!ctx->shadow_map[i].saved_addr_only && ctx->shadow_map[i].native_ptr == native &&
+            ctx->shadow_map[i].type == layout->shadow_type)
             { m = ctx->shadow_map[i].m68k_addr; break; }
     if (!m)
     {
@@ -764,9 +769,9 @@ BOOL msgport_is_embedded_proc_port(const struct M68KEmuContext *ctx, ULONG m68k_
     return FALSE;
 }
 
-/* Remove every shadow_map[] entry pointing to native, and its name in the
-   table AddPort() keeps for FindPort(). Free guest heap space
-   strictly for standalone MsgPort shadows (layout->shadow_type), preserving
+/* Remove all native aliases and their names in the table AddPort() keeps
+   for FindPort(). Free heap space only for standalone MsgPort shadows
+   (layout->shadow_type), preserving
    embedded type-4 blocks, embedded Process->pr_MsgPort blocks, non-MsgPort
    shadows, and any guest address still referenced by another shadow entry. */
 static void msgport_invalidate_aliases(struct M68KEmuContext *ctx,
@@ -839,8 +844,7 @@ ULONG m68k_msgport_own(struct M68KEmuContext *ctx, struct MsgPort *native)
 
 /* Destroy a CreateMsgPort()-owned native MsgPort referenced by m68k_port
    (either the original handle or a distinct MsgPort shadow alias such as from
-   FindPort) and invalidate every shadow_map[] entry pointing to that native
-   port so no alias dangles to freed native memory. Refuses foreign FindPort(),
+   FindPort) and invalidate all its native aliases. Refuses foreign FindPort(),
    Process->pr_MsgPort, DOS handler ports, type-4 twin/UserPort, non-MsgPort
    shadows, NULL-native entries, and raw containment addresses. */
 void m68k_msgport_destroy(struct M68KEmuContext *ctx, ULONG m68k_port)

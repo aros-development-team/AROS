@@ -46,12 +46,15 @@ struct M68KEmuContext {
     UBYTE mem[16384]; ULONG bump,m68k_proc,seg_start,m68k_argptr,stack_top,stack_bottom;
     ULONG pc_ring[512]; ULONG pc_ring_pos; BOOL fh_refused_said;
     struct Task *emu_task;
+    BOOL main_task_reused;
+    struct { struct Task *task; } tasks[1];
     BOOL eng_active; struct Task *eng_caller;
     unsigned num_shadows; BOOL shadow_full_logged;
     struct {
         ULONG m68k_addr;
         void *native_ptr;
         UWORD type;
+        UBYTE saved_addr_only;
         UBYTE streams_valid;
         BPTR stream_native[3];
         ULONG stream_handle[3];

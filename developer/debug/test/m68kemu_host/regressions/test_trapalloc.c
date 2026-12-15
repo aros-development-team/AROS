@@ -57,6 +57,7 @@ struct M68KShadowEntry {
     ULONG m68k_addr;
     void *native_ptr;
     UWORD type;
+    UBYTE saved_addr_only;
     BOOL streams_valid;
     BPTR stream_native[3];
     ULONG stream_handle[3];
@@ -76,6 +77,7 @@ struct M68KEmuContext {
     ULONG m68k_proc;
     ULONG m68k_argptr;
     struct Task *emu_task;
+    BOOL main_task_reused;
     struct M68KShadowEntry shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_shadows;
     BOOL shadow_full_logged;

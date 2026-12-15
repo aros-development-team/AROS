@@ -44,10 +44,15 @@ struct M68KEmuContext {
     UWORD num_port_twins;
     ULONG m68k_proc;
     struct Task *emu_task;
+    BOOL main_task_reused;
     BOOL eng_active;
     struct Task *eng_caller;
     UWORD num_shadows;
-    struct { struct Task *native_ptr; ULONG child_stack_lower,child_stack_upper; } shadow_map[1];
+    struct {
+        struct Task *native_ptr;
+        ULONG child_stack_lower, child_stack_upper;
+        UBYTE saved_addr_only;
+    } shadow_map[1];
 };
 static struct { struct { UWORD lib_Version,lib_Revision; } LibNode; } execbase={{50,7}};
 #define SysBase (&execbase)

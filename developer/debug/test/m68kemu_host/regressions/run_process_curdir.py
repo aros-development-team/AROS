@@ -56,6 +56,7 @@ def prepare(root, output):
     constants = (
         definitions(header_text, (
             'M68KEMU_MAX_SHADOWS', 'M68KEMU_MAX_HANDLES', 'M68KEMU_HANDLE_BASE',
+            'M68KEMU_MAX_TASKS',
             'M68KEMU_LOCK_OWNED', 'M68KEMU_LOCK_BORROWED', 'M68KEMU_FAULT_STUB',
         )) +
         definitions(offsets_text, (
@@ -72,7 +73,7 @@ def prepare(root, output):
     runtime_text = runtime.read_text()
     tasks_text = tasks.read_text()
 
-    prod = ''
+    prod = function(tasks, 'm68k_ts_find') + function(tasks, 'm68k_ts')
     for fn in ('m68k_bptr_out', 'm68k_bptr_in', 'm68k_lock_out', 'm68k_lock_taken',
                'lock_current_out', 'm68k_lock_current', 'm68k_lock_current_unchanged',
                'm68k_lock_borrowed', 'handle_slot_release', 'lock_slot_end', 'lock_hold_end',
@@ -123,6 +124,7 @@ def prepare(root, output):
         prod += function(tasks, 'm68k_lock_in_use')
     for fn in ('m68k_ts_main', 'm68k_home_done', 'm68k_home_caller_set',
                'm68k_home_caller_done', 'child_entry', 'proc_name',
+               'm68k_forget_entry', 'm68k_process_forget', 'm68k_native_process_forget',
                'create_proc', 'm68k_dos_CreateNewProc', 'm68k_dos_CreateProc'):
         prod += function(tasks, fn)
 

@@ -78,6 +78,10 @@ def prepare(bridge, output):
     ))
     wait_code += extract_function(tasks, "m68k_program_stop")
     (output / "wait.inc").write_text(wait_code)
+    reuse_code = "".join(
+        extract_function(tasks, name) for name in ("m68k_forget_entry", "m68k_process_forget")
+    )
+    (output / "reuse.inc").write_text(reuse_code)
 
     runner = tasks_text[tasks_text.index("struct M68KExecTask\n{"):
                         tasks_text.index("/* An engine waiter normally joins the GIL queue")]

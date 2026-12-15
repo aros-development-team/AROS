@@ -641,14 +641,22 @@ the program's code has a `struct M68KTaskState` (`m68kemu_intern.h`,
 
 Normal runner return and self-removal use nested CPU flags.
 
-`m68k_ts()` returns the calling task's state, creating it on first use: before
-`emu_task` is set (library setup done by whichever task), `tasks[0]`; then a
-free slot of `tasks[M68KEMU_MAX_TASKS]`, or an `AllocMem()`ed state on
-`more_tasks`, or `ctx->orphan` when even that fails. `m68k_ts_drop()` drains
+`m68k_ts_drop()` drains
 eligible device requests before freeing the task's nested CPUs, timer requests
 and stash (see [Device I/O Path](#device-io-path)).
 It also releases any chipset interrupt levels the task still owns.
 Idle task timer requests have a zero message node type after setup or reply collection.
+
+`m68k_ts()` returns the calling task's state, creating it on first use. Setup
+uses `tasks[0]` while `emu_task` is NULL and `main_task_reused` is clear. The
+first task takes over that slot. Other tasks use a free slot from index 1,
+or an `AllocMem()`ed state on
+`more_tasks`, or `ctx->orphan` when even that fails.
+When a [process creation call](#processes-of-the-program) records reuse,
+it clears `emu_task` and sets `main_task_reused`, keeping slot 0 reserved.
+Engine and nested callback checks use `ctx->running` only for a non-NULL
+`emu_task` match. Other states use their own `running`, including the orphan.
+
 The reply port belongs to the native task in that state and uses the
 Exec-reserved `SIGB_M68KEMU`. Guest semaphore handovers use the same bit and
 check the queued request for the grant. Native Exec semaphores use
@@ -760,9 +768,22 @@ on every call, with `pr_MsgPort` registered as a shadow of the native port and a
 68k CLI structure when the task has one. For a task still registered by `AddTask()`
 it returns the program's own `Task`, which is not re-synced.
 
-A process just created gets an m68k Process of its own: the registry entries
-that an ended process left for the same native address, its Process and its
-port, are forgotten first (`m68k_process_forget`); the ended one's structure
+The library's `CreateProc` and `CreateNewProc` calls confirm reuse when the
+new process takes the first task's native address and slot 0 is empty.
+This covers wrappers that call these entries, 68k entry code, and 68k or
+native seglists. A shell from `System` or `Execute`, a task added natively,
+or a process created outside these calls can still be mistaken for the
+first task if it takes the address.
+
+When `m68k_process_forget` records reuse, the first Process and its port
+remain available by saved 68k address while their registry entries remain.
+`FindTask()`, `ThisTask` and `CurrentDir()` use the new child's shadow when
+it is published. Native port lookup can still select a separate port shadow
+ahead of the child's embedded port.
+
+An inline `RunHunk` caller that stays alive keeps its task and port bindings.
+On reuse of a later child's native address, its Process and port entries are
+forgotten. The ended one's structure
 stays in the program's memory. `GetArgStr` and `SetArgStr` act on the m68k
 Process of the task that calls them. A child's argument field starts NULL:
 `NP_Arguments` is not passed on.
@@ -775,6 +796,11 @@ runs nothing of the program for it, makes no m68k Process for it, and gives
 back its stack, its count in `ctx->num_children` and its hold on the context.
 A 68k seglist copied for it is given back inside the call, before
 `CreateNewProc` returns.
+Publishing a fresh Process and its port needs two free registry rows and
+space for the Process in the program's heap. If a native-seglist launch
+reuses the first task's address without that room, the launch goes ahead.
+The call keeps the first task identity and returns the first Process if
+one exists (`CreateProc` returns its port), or zero if projection fails.
 
 `AddTask()` starts a 68k `Task` in a native runner process (`exec_task_entry`)
 sharing the program lock, counted in `ctx->num_children` with a hold on the
@@ -1586,7 +1612,7 @@ private ones) are left out.
 
 | Function | Purpose |
 |----------|---------|
-| `shadow_create(ctx, layout, native)` | One shadow per native structure: returns the existing one for the same `(native, shadow_type)`, otherwise allocates `layout->m68k_size` bytes and registers it; then syncs native→m68k. A library base keeps its 14-byte node. Runs the extras for `Screen`, `DrawInfo` and `TextFont`. |
+| `shadow_create(ctx, layout, native)` | One shadow per native structure: returns the existing one for the same `(native, shadow_type)`, skipping entries marked `saved_addr_only`, otherwise allocates `layout->m68k_size` bytes and registers it; then syncs native→m68k. A library base keeps its 14-byte node. Runs the extras for `Screen`, `DrawInfo` and `TextFont`. |
 | `shadow_sync(ctx, layout, m68k_addr, native)` | Re-sync all fields native→m68k. |
 | `shadow_destroy(ctx, layout, m68k_addr)` | Remove from the registry, free the m68k block. |
 | `shadow_find_layout(name)` | Linear scan of `shadow_gen_layouts[]`. |
@@ -1633,6 +1659,7 @@ A flat array in `M68KEmuContext`:
 struct {
     ULONG m68k_addr; void *native_ptr; UWORD type;
     UBYTE streams_valid;        /* a Process entry: its streams were written once */
+    UBYTE saved_addr_only;      /* the first Task or port after native address reuse */
     BPTR  stream_native[3];     /* the native pr_CIS, pr_COS, pr_CES last written ... */
     ULONG stream_handle[3];     /* ... and the handles they had */
     UBYTE exec_task;            /* a Task the program started with AddTask() */
@@ -1649,7 +1676,9 @@ UWORD num_shadows;
   program's first Process is registered by `shadow_init_execbase`, and its
   port is registered by `m68k_process_of()` before execution
 - **Lookup**: O(n) scan by m68k address (`m68k_to_host_or_shadow` does the same
-  scan inline)
+  scan inline). Entries marked `saved_addr_only` still translate by m68k
+  address. Native Task and IntuiMessage reply port lookups, stack lookup,
+  ColorMap projection and BOOPSI native value readback skip them.
 - **Remove**: O(n) scan + swap-with-last; the whole entry moves, with its
   stream state
 - **Process streams**: `m68k_process_streams()` writes `pr_CIS`, `pr_COS` and
@@ -1669,6 +1698,7 @@ UWORD num_shadows;
   looking up a handle when the native lock matches what was already projected,
   preserving direct guest writes while unchanged. Accepted `CurrentDir()` calls
   update the guest field immediately through `m68k_process_curdir_selected()`,
+  which skips `saved_addr_only` entries,
   while refused calls leave it alone; on spawned processes, exchanging out an
   unseen starting lock promotes its handle from borrowed to owned (or counts
   the additional hold on shared-lock handlers), whereas an exchanged-out
@@ -1714,7 +1744,7 @@ UWORD num_shadows;
   (`BADDR(pr_CurrentDir)->fl_Volume`) reads outside guest memory, as with any
   lock handle
 - **Dedup**: `shadow_create` and `sync_fields` look for an existing entry with the
-  same native pointer and type
+  same native pointer and type, skipping `saved_addr_only` entries.
 
 Hand-assigned type tags: 1 Window, 3 RastPort, 4 MsgPort, 5 Screen, 6 ViewPort,
 9 DrawInfo pen table, 12 DosList copy, 13 font glyph block, 14 program-owned
@@ -2181,6 +2211,9 @@ If an earlier handler such as Commodities replaces the stack event before
 the caller sleeps, the bid can start. The input task requests a wakeup
 every 1 ms and passes the chain on as soon as it sees the Intuition wait.
 
+After confirmed reuse, dispatch for handlers installed by the replacement
+task uses that task's own running state.
+
 The bridge projects up to 64 events, including raw-key history and the
 scalar fields of pixel, tablet and new-tablet payloads. Opaque native
 pointers stay on the native side. The entire returned chain is validated
@@ -2468,7 +2501,7 @@ production sources directly.
 | library loading bounds | regressions/run_library_loading_bounds.py, test_library_loading_bounds.cpp | the 68k disk library loader and its image helpers extracted from the sources, on well-formed libraries and malformed images (sizes, init tables, function tables, a Resident outside its hunk); a refused attempt gives back every block it took and no other; 27 cases |
 | hunk file loader | regressions/run_hunk_file_loader.py, test_hunk_file_loader.cpp | `M68KEmu_LoadHunksFromMemory()` and `rd32()` extracted from the sources, on well-formed and malformed hunk files; 33 cases |
 | seglist copy | regressions/run_seglist_copy.py, test_seglist_copy.cpp | `M68KEmu_LoadHunks()`, `M68KEmu_ImageHunk()` and `M68KEmu_FreeHunks()` extracted from the sources, on seglists in order and not, with the relocation list of `dos/doshunks.h`; 22 cases |
-| child projection | regressions/run_child_projection.py, test_child_projection.c | `create_proc`, `child_entry`, the `CreateNewProc` and `CreateProc` entries, the tag walker, the Process registry and the seglist copy extracted from the sources with a recording fixture: 151 checks in seven groups, among them a cancelled child, an owned copy and duplicate `NP_FreeSeglist` tags |
+| child projection | regressions/run_child_projection.py, test_child_projection.c | `create_proc`, `child_entry`, the `CreateNewProc` and `CreateProc` entries, the tag walker, the Process registry and the seglist copy extracted from the sources with a recording fixture: 191 checks in eight groups, among them a cancelled child, an owned copy and duplicate `NP_FreeSeglist` tags |
 | memory bounds | regressions/run_memory_bounds.py, test_memory_bounds.cpp | compiles `m68k_read16/32`, `m68k_write16/32` and `AROSMoira::read16/write16/read16OnReset/read16Dasm` extracted verbatim from the sources against a fixture; arenas of 0, 1, 2, 3, 4 and 17 bytes, the last complete word/longword, partial accesses, wrapping addresses near `UINT32_MAX`; rejected writes leave memory unchanged; custom-register dispatch, both sentinels and the low-vector guard; `--sanitize` adds ASan/UBSan |
 | device IORequests cleanup | regressions/run_device_ioreqs_cleanup.py, test_device_ioreqs_cleanup.c | task exit and teardown, peer submissions, audio reply routing and writeback, retained requests and late completion |
 | input close and drain | regressions/run_input_close_drain_race.py, test_input_close_drain_race.c | a drain during handler removal, deferred close and replacement during a close delay |
@@ -2544,6 +2577,12 @@ Further limitations visible in the code:
   convert the rectangle list.
 - The 68040 MMU bank provides register readback with translation disabled.
   There is no address translation, table walking or address translation cache.
+- Saved 68k references to an ended first task and its embedded port occupy
+  registry entries and translate to native addresses while the entries remain.
+  The addresses can refer to freed storage or a different object. Registering
+  a `CreateMsgPort()`-owned port at that native address drops the old mapping
+  and `AddPort()` name without freeing the Process block. A window's
+  `UserPort` resync after `ModifyIDCMP()` can also remove the old mapping.
 - A commodities broker stays registered when its program ends. The handle of
   a deleted object stays in the table. Deleting a parent before its children
   can leave them linked to freed storage, and deleting a port that a live

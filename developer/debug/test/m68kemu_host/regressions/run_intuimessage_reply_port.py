@@ -17,7 +17,7 @@ REQUIRED = ('imsg_to_m68k',
             'thunk_exec_ReplyMsg', 'thunk_exec_PutMsg_m', 'thunk_exec_FreeVec', 'thunk_exec_FreeMem')
 GADGETS = ('gt_gadget_native', 'gadget_m68k', 'gadgets_sync_back',
            'gt_generic_free', 'thunk_gadtools_FreeGadgets_g')
-OPTIONAL = ('imsg_reply_port', 'imsg_copy_freed', 'gt_strinfo_stride')
+OPTIONAL = ('imsg_copy_freed', 'gt_strinfo_stride')
 OFFSETS = ('M68K_IMSG_IDCMPWINDOW', 'M68K_WIN_MOUSEY', 'M68K_WIN_MOUSEX')
 
 
@@ -46,6 +46,7 @@ def run(args, output):
         if not match:
             raise ValueError(f'definition of {name} not found')
         text += f'#define {name} {match[1]}\n'
+    text += definition(helper, source, 'imsg_reply_port')
     # a helper the tree under test may not have yet is left out, not stubbed
     for name in OPTIONAL:
         if re.search(r'^static [A-Za-z ]+\*?\s*' + name + r'\s*\(', source, re.M):

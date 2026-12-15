@@ -239,6 +239,7 @@ void m68k_ts_main(struct M68KEmuContext *ctx)
 
 void m68k_gil_publish_task(struct M68KEmuContext *, struct Task *, ULONG) {}
 void m68k_blitter_task_drop(struct M68KEmuContext *, struct Task *) {}
+/* Process layout for task exit and the extracted forget function. The reuse case has no shadows. */
 struct Process { struct Task pr_Task; struct MsgPort pr_MsgPort; };
 void m68k_devices_task_end(struct M68KEmuContext *, struct Task *, struct MsgPort *) {}
 void m68k_socket_task_end(struct M68KEmuContext *, struct M68KTaskState *) {}
@@ -293,6 +294,8 @@ extern "C" void m68k_context_release(struct M68KEmuContext *ctx)
 #include "wait.inc"
 #include "exec_task.inc"
 #include "signal.inc"
+
+#include "reuse.inc"
 
 static bool is_task_waiting(HostTask &ht, ULONG mask, unsigned min_count = 1)
 {
@@ -5208,6 +5211,55 @@ static void group12_mementry_cleanup()
     finish_group("group12 AddTask tc_MemEntry cleanup");
 }
 
+static void check_task_callback(bool orphan)
+{
+    M68KEmuLibBase base = {};
+    M68KEmuContext *ctx = M68KEmu_CreateContext(&base);
+    assert(ctx);
+    const UWORD code[] = {0x702A, 0x4E75};  /* MOVEQ #42,D0; RTS */
+    const ULONG entry = write_words(ctx, code, sizeof(code) / sizeof(*code));
+    assert(entry);
+    HostTask occupied;
+    m68k_gil_init(ctx);
+    ctx->running = FALSE;
+    if (orphan)
+    {
+        /* Exhaust the slot allocator double with no first task bound. */
+        for (auto &slot : ctx->tasks)
+            slot.task = &occupied.task;
+        ctx->orphan.running = TRUE;
+    }
+    else
+    {
+        m68k_ts_main(ctx);
+        m68k_gil_obtain(ctx);
+        m68k_ts_drop(ctx);
+        m68k_process_forget(ctx, FindTask(NULL));
+        m68k_gil_release(ctx);
+        ctx->tasks[1].task = FindTask(NULL);
+        ctx->tasks[1].running = TRUE;
+    }
+
+    m68k_gil_obtain(ctx);
+    const ULONG regs[15] = {};
+    {
+        AROSMoira outer(ctx);
+        outer.setSR(0x2000);
+        outer.setA(7, ctx->stack_top);
+        check(outer.engCanRun(), (orphan) ? "engine accepts the running orphan state" :
+              "engine accepts the running process at the old first-task address");
+        check(M68KEmu_Call68k(ctx, &outer, entry, regs) == 42,
+              (orphan) ? "nested callback runs in the orphan state" :
+              "nested callback runs on the process at the old first-task address");
+    }
+    if (orphan)
+        M68KEmu_FreeNestCpus(ctx, &ctx->orphan);
+    else
+        m68k_ts_drop(ctx);
+    m68k_gil_release(ctx);
+    M68KEmu_DestroyContext(ctx);
+}
+
 int main()
 {
     group1_fpu_callbacks();
@@ -5240,6 +5292,9 @@ int main()
     remote_remtask_peers(false);
     remote_remtask_peers(true);
     group12_mementry_cleanup();
+    check_task_callback(false);
+    check_task_callback(true);
+    finish_group("First task address reuse and orphan state");
     std::printf("engine busy total: %u checks, %u failed\n", g_total_checks, g_total_failures);
     return g_total_failures ? 1 : 0;
 }

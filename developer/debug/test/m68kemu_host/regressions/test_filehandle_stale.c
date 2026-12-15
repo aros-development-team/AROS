@@ -88,6 +88,8 @@ struct M68KEmuContext {
     ULONG file_port, file_token;
 #endif
     UWORD num_shadows;
+    struct Task *emu_task;
+    struct { struct Task *task; } tasks[1];
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[2];
     struct Message *wb_startup;
     LONG num_children;

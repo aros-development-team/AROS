@@ -24,9 +24,8 @@ def definition(source, name):
     return source[start.start():end]
 
 
-def write_signal(rom, intern, generated, output):
+def write_signal(written, intern, generated, output):
     # Signal is hand-written once it masks the emulator's private bit.
-    written = (rom / 'm68kemu_thunks.c').read_text()
     signal_source = written if 'IPTR thunk_exec_Signal(' in written else generated
     handle_base = re.search(r'^\s*#define\s+M68KEMU_HANDLE_BASE\s+[^\n]+', intern, re.M)[0]
     signal_code = handle_base.strip() + '\n' + definition(written, 'm68k_native_task') + '\n'
@@ -51,13 +50,14 @@ def prepare(root, output):
     memory = ('m68k_in_mem', 'm68k_read16', 'm68k_read32', 'm68k_write_allowed',
               'm68k_write16', 'm68k_write32')
     (output / 'input_memory.inc').write_text('\n'.join(definition(intern, n) for n in memory))
-    write_signal(rom, intern, thunks, output)
-    prepare_lock(rom, output, intern)
+    written = (rom / 'm68kemu_thunks.c').read_text()
+    write_signal(written, intern, thunks, output)
+    prepare_lock(rom, output, intern, written)
     shadow = (rom / 'm68kemu_shadow.c').read_text()
     projection = ''
     if 'void m68k_input_refresh_mouse(' in shadow:
         projection = '\n'.join((
-            definition((rom / 'm68kemu_thunks.c').read_text(), 'shadow_lookup'),
+            definition(written, 'shadow_lookup'),
             definition(shadow, 'm68k_input_refresh_mouse'),
         ))
     (output / 'input_shadows.inc').write_text(projection)
@@ -65,7 +65,7 @@ def prepare(root, output):
     prepare_bridge(output, devices, intern, has_bridge)
 
 
-def prepare_lock(rom, output, intern):
+def prepare_lock(rom, output, intern, written):
     # The program lock is the real FIFO queue of m68kemu_tasks.c. The guest
     # side's obtain and release are doubles, as the fixture has no scheduler.
     tasks = (rom / 'm68kemu_tasks.c').read_text()
@@ -73,8 +73,12 @@ def prepare_lock(rom, output, intern):
     header = (rom.parents[1] / 'compiler/include/exec/tasks.h').read_text(encoding='latin1')
     for name in ('TS_WAIT', 'TS_READY', 'TS_RUN', 'SIGF_INTUITION'):
         gil_type += re.search(rf'^#define {name}\s+[^\n]+', header, re.M)[0] + '\n'
+    max_tasks = re.search(r'^#define M68KEMU_MAX_TASKS\b[^\n]*', intern, re.M)[0]
+    lifetime = ('m68k_ts_drop', 'm68k_forget_entry', 'm68k_process_forget')
+    (output / 'input_lifetime.inc').write_text('\n'.join(
+        [definition(written, 'shadow_remove')] + [definition(tasks, n) for n in lifetime]))
     signal = re.search(r'^#ifndef SIGB_M68KEMU\n.*?^#endif', intern, re.M | re.S)[0]
-    (output / 'input_gil_type.inc').write_text(gil_type + '\n' + signal + '\n')
+    (output / 'input_gil_type.inc').write_text(gil_type + '\n' + signal + '\n' + max_tasks + '\n')
     waiter = re.search(r'^struct M68KGilWaiter\n\{[^}]+\};', tasks, re.M)[0]
     names = ['gil_lock', 'gil_unlock', 'gil_enqueue', 'gil_give', 'timer_reap']
     # Take the input lock operations and their private helpers in source order.

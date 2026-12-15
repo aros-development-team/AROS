@@ -2108,13 +2108,14 @@ static void input_payload_commit(struct InputEvent *origin, struct InputEvent *e
 static struct InputEvent *input_dispatch(struct M68KInputHandler *handler, struct InputEvent *head)
 {
     struct M68KEmuContext *ctx = handler->ctx;
-    struct M68KTaskState *owner = m68k_ts_find(ctx, handler->task);
     ULONG regs[15] = {0};
     ULONG in = 0, out = 0, addr, code;
     struct InputEvent *event;
 
-    if (ctx->faulted || !owner ||
-        !(handler->task == ctx->emu_task ? ctx->running : owner->running))
+    if (ctx->faulted || !handler->task)
+        return head;
+    struct M68KTaskState *owner = m68k_ts_find(ctx, handler->task);
+    if (!owner || !((handler->task == ctx->emu_task) ? ctx->running : owner->running))
         return head;
     if (!(code = input_guest_code(ctx, handler->guest)))
         return head;
