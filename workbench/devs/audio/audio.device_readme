@@ -9,6 +9,10 @@ playback, its synchronous reply callback runs in the submitting task.
 Limitations
 
 If the worker stalls, the caller waiting for it blocks indefinitely.
+During the last CloseDevice(), the device stops accepting new requests.
+Until it accepts requests again, new supported I/O completes with
+IOERR_ABORTED and AbortIO() returns IOERR_ABORTED without changing the
+target request.
 
 NOTICE(2010-06-26):
 

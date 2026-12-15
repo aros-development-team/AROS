@@ -130,9 +130,7 @@ AROS_LH1(LONG, abortio,
 {
     AROS_LIBFUNC_INIT
 
-    audio_ABORTIO(ioreq,global_eta);
-
-    return 0;
+    return audio_ABORTIO(ioreq);
 
     AROS_LIBFUNC_EXIT
 }
@@ -151,6 +149,13 @@ static int GM_UNIQUENAME( Init)
 }
 
 /***********************************************************************/
+static void SetAudioAdmission(BOOL accepting)
+{
+    ObtainSemaphore(&emasys0.es_submitsem);
+    emasys0.es_accepting = accepting;
+    ReleaseSemaphore(&emasys0.es_submitsem);
+}
+
 static void FreeAudioSystem(void)
 {
     FreeSLAVE();
@@ -167,6 +172,9 @@ static int DevClose(struct IOAudio *MyIORequest, LIBBASETYPEPTR MyDevBase)
 
     ObtainSemaphore(&emasys0.es_devsem);
 
+    if (MyDevBase->OpenCount == 1)
+        SetAudioAdmission(FALSE);
+
     D(bug("NEWD: CLOSEDEVICE called\n"));
 
     Command = MyIORequest->ioa_Request.io_Command;
@@ -180,7 +188,9 @@ static int DevClose(struct IOAudio *MyIORequest, LIBBASETYPEPTR MyDevBase)
     //MyIORequest->ioa_Request.io_Message.mn_ReplyPort = NULL;
     MyIORequest->ioa_Request.io_Flags = IOF_QUICK;
     //MyIORequest->ioa_Request.io_Flags                = 0;
-    BeginIO(&MyIORequest->ioa_Request);
+    MyIORequest->ioa_Request.io_Error = 0;
+    MyIORequest->ioa_Request.io_Message.mn_Node.ln_Type = NT_MESSAGE;
+    audio_CloseChannels(MyIORequest);
     WaitIO(&MyIORequest->ioa_Request);
 
     //WaitPort(MyIOreuest->ioa_Request.io_Message->mn_ReplyPort);
@@ -251,6 +261,7 @@ static int GM_UNIQUENAME( Open)
             //      it ready when the device is for the first time opened.
             if(InitSLAVE() == OKEY)
             {
+                SetAudioAdmission(TRUE);
                 audioio->ioa_Request.io_Error = 0;
             }
         }
@@ -292,7 +303,10 @@ static int GM_UNIQUENAME( Open)
         /* No channels were acquired. A supplied key may belong to another open. */
         audioio->ioa_Request.io_Device = (struct Device *)-1;
         if (initialized)
+        {
+            SetAudioAdmission(FALSE);
             FreeAudioSystem();
+        }
         AudioDevice->OpenCount--;
     }
 

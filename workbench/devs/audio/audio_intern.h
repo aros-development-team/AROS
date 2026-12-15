@@ -86,6 +86,7 @@ struct EmaSys
     ELIST *es_tasklist; // The task list to intercept them at each BeginIO.
     struct SignalSemaphore es_devsem; // the semaphore used by the device.
     struct SignalSemaphore es_submitsem;
+    BOOL es_accepting;
 };
 typedef struct EmaSys ESYS;
 
@@ -242,8 +243,9 @@ VOID audio_FLUSH(struct IOAudio *audioio);
 VOID audio_RESET(struct IOAudio *audioio);
 VOID audio_START(struct IOAudio *audioio);
 
-VOID audio_ABORTIO(struct IOAudio *audioio, ETASK *eta);
-VOID audio_CLOSE(ETASK *eta);
+LONG audio_ABORTIO(struct IOAudio *audioio);
+VOID audio_CLOSE(void);
+void audio_CloseChannels(struct IOAudio *audioio);
 
 // Protos of some utils.
 VOID ReplyWaitCycles(EUNIT *unit, ETASK *eta);

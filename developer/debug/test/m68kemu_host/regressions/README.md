@@ -2250,7 +2250,8 @@ the public count update and overlaps open and close at that boundary.
 It models expunge during startup and shutdown. A PID lookup misses the live
 worker after acknowledgement. Both failed startup and last close by a
 different task must wait for the worker's own removal notification and
-unregister the hook before expunge can succeed. Pass
+unregister the hook before expunge can succeed.
+It checks refusal of a supported command and AbortIO during close. Pass
 `--source-root /path/to/aros` through `AUDIO_OPEN_NOWAIT_ARGS`
 to select a tree with the same worker layout. The audio-open-key fixture also checks GIL
 ownership on successful and failed allocating guest opens.

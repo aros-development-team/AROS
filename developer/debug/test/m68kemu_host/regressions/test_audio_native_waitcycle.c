@@ -560,6 +560,7 @@ static void test_waitcycle(void)
     struct AudioControl pending_write = { .target = &unacknowledged };
 
     global_eta = &eta;
+    emasys0.es_accepting = TRUE;
     eta.et_portunits = &control;
     init_list(&control.messages);
     init_list(&incoming.messages);
@@ -590,13 +591,13 @@ static void test_waitcycle(void)
     reply.mp_SigTask = &caller;
 
     unit->eu_ahireq.ahir_Std.io_Message.mn_Node.ln_Type = NT_MESSAGE;
-    audio_ABORTIO(&active, &eta);
+    audio_ABORTIO(&active);
     check_reply(&reply, &active, IOERR_ABORTED);
     CHECK(active.ioa_Request.io_Command == CMD_WRITE);
     CHECK(unit->eu_usingme == NULL && ahi_aborts == 1 && ahi_waits == 1);
 
     AddTail(&unit->eu_writewaitlist, &queued.ioa_Request.io_Message.mn_Node);
-    audio_ABORTIO(&queued, &eta);
+    audio_ABORTIO(&queued);
     check_reply(&reply, &queued, IOERR_ABORTED);
     if (queued.ioa_Request.io_Message.mn_Node.list)
         Remove(&queued.ioa_Request.io_Message.mn_Node);
@@ -647,6 +648,7 @@ static void init_fixture(struct AudioFixture *fixture)
     ETASK *eta = &fixture->eta;
 
     global_eta = eta;
+    emasys0.es_accepting = TRUE;
     caller.signals = 0;
     eta->et_portunits = &fixture->control;
     eta->et_unitmask = 3;
@@ -858,7 +860,7 @@ static void test_lock(void)
 
     lock = fixture_request(&fixture, ADCMD_LOCK, 2, IOF_QUICK);
     audio_LOCK(&lock);
-    audio_ABORTIO(&lock, &fixture.eta);
+    audio_ABORTIO(&lock);
     check_reply(&fixture.reply, &lock, IOERR_ABORTED);
     lock = fixture_request(&fixture, ADCMD_LOCK, 2, IOF_QUICK);
     audio_LOCK(&lock);
@@ -994,7 +996,7 @@ static BYTE device_wait_io(struct IORequest *io)
         CHECK(io->io_Command == ADCMD_ALLOCATE && emasys0.es_devsem.depth != 0);
         blocked_open_waits++;
         /* Cancel the blocked request so the baseline test completes. */
-        audio_ABORTIO((struct IOAudio *)io, global_eta);
+        audio_ABORTIO((struct IOAudio *)io);
     }
     if (io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
         Remove(&io->io_Message.mn_Node);
@@ -1048,6 +1050,7 @@ static void init_lifetime_fixture(struct AudioFixture *fixture)
 {
     init_fixture(fixture);
     global_eta = NULL;
+    emasys0.es_accepting = FALSE;
     next_start = &fixture->eta;
 }
 
@@ -1093,7 +1096,7 @@ static void test_open_nowait(void)
     else
     {
         CHECK(FALSE);
-        audio_ABORTIO(&poll, &fixture.eta);
+        audio_ABORTIO(&poll);
         GetMsg(&fixture.reply);
     }
     CHECK(GetMsg(&fixture.reply) == NULL);
@@ -1205,6 +1208,27 @@ static void test_worker_expunge(void)
           opening.ioa_Request.io_Error == IOERR_OPENFAIL && !worker_live);
 }
 
+static void reject_during_stop(void)
+{
+    struct MsgPort *port = global_eta->et_portunits;
+    struct IOAudio *head = (struct IOAudio *)port->messages.lh_Head;
+    struct IOAudio completed = request(NULL, CMD_READ, IOF_QUICK);
+    struct IOAudio late = request(NULL, CMD_READ, IOF_QUICK);
+    struct Task *previous = current;
+
+    if (!port->messages.last || head->ioa_Request.io_Command != CMD_CLOSE)
+        return;
+
+    before_dispatch = NULL;
+    completed.ioa_Request.io_Message.mn_Node.ln_Type = NT_REPLYMSG;
+    current = &recipient;
+    CHECK(audio_ABORTIO(&completed) == IOERR_ABORTED);
+    audio_READ(&late);
+    CHECK(late.ioa_Request.io_Error == IOERR_ABORTED && late.ioa_Data == NULL &&
+          port->messages.last == &head->ioa_Request.io_Message.mn_Node);
+    current = previous;
+}
+
 static void test_lifecycle_acknowledgements(BOOL exhaust_signals)
 {
     struct AudioFixture fixture = { 0 };
@@ -1225,7 +1249,9 @@ static void test_lifecycle_acknowledgements(BOOL exhaust_signals)
 
     caller.signals = 0;
     break_on_close = TRUE;
+    before_dispatch = reject_during_stop;
     close_device(&base, &opening.ioa_Request);
+    CHECK(!before_dispatch);
     caller.allocated = 0;
     CHECK((caller.signals & SIGBREAKF_CTRL_C) && worker_shutdowns == shutdowns + 1 &&
           !fixture.control.messages.last && opening.ioa_Request.io_Command == CMD_READ);
@@ -1328,7 +1354,7 @@ static void test_stop_edge_cases(void)
     CHECK(ahi_starts == submissions + 1 && unit->eu_usingme == &first);
     audio_STOP(&stop);
     submissions = ahi_starts;
-    audio_ABORTIO(&first, &fixture.eta);
+    audio_ABORTIO(&first);
     check_reply(&fixture.reply, &first, IOERR_ABORTED);
     CHECK(ahi_starts == submissions && unit->eu_usingme == NULL);
     audio_START(&start);

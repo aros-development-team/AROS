@@ -656,22 +656,47 @@ BOOL _CMD_WRITE(struct IOAudio *audioio, ETASK *eta, EUNIT *unit)
  *
  */
 
-static void send_audio_control(UWORD command, struct IOAudio *target, struct MsgPort *port)
+static BOOL send_audio_control(UWORD command, struct IOAudio *target, int channel, BOOL closing)
 {
     struct AudioControl control = { 0 };
+    BOOL queued = FALSE;
 
     control.command.ioa_Request.io_Command = command;
     control.target = target;
     InitAudioAck(&control.ack);
-    PutMsg(port, &control.command.ioa_Request.io_Message);
-    WaitAudioAck(&control.ack);
-    if (control.reply)
-        ReplyMsg(&target->ioa_Request.io_Message);
+    ObtainSemaphore(&emasys0.es_submitsem);
+    /* A submitter delayed past a reopen can reach the new worker. */
+    if (closing || emasys0.es_accepting)
+    {
+        ETASK *eta = global_eta;
+        struct MsgPort *port = (channel < 0) ? eta->et_portunits : eta->et_ports[channel];
+
+        PutMsg(port, &control.command.ioa_Request.io_Message);
+        queued = TRUE;
+    }
+    ReleaseSemaphore(&emasys0.es_submitsem);
+
+    if (queued)
+    {
+        WaitAudioAck(&control.ack);
+        if (control.reply)
+            ReplyMsg(&target->ioa_Request.io_Message);
+    }
+    else
+        FreeSignal(control.ack.signal);
+    return queued;
 }
 
-static void audio_control(UWORD command, struct IOAudio *target, ETASK *eta)
+static void reject_audio_command(struct IOAudio *target)
 {
-    send_audio_control(command, target, eta->et_portunits);
+    target->ioa_Request.io_Error = IOERR_ABORTED;
+    reply_audio_command(target);
+}
+
+static void audio_control(UWORD command, struct IOAudio *target)
+{
+    if (!send_audio_control(command, target, -1, FALSE))
+        reject_audio_command(target);
 }
 
 static void wait_audio_cycle(struct IOAudio *audioio, ETASK *eta);
@@ -1178,17 +1203,17 @@ static void lock_audio(struct IOAudio *audio, ETASK *eta)
 
 void audio_LOCK(struct IOAudio *audioio)
 {
-    audio_control(ADCMD_LOCK, audioio, global_eta);
+    audio_control(ADCMD_LOCK, audioio);
 }
 
 void audio_FINISH(struct IOAudio *audioio)
 {
-    audio_control(ADCMD_FINISH, audioio, global_eta);
+    audio_control(ADCMD_FINISH, audioio);
 }
 
 void audio_PERVOL(struct IOAudio *audioio)
 {
-    audio_control(ADCMD_PERVOL, audioio, global_eta);
+    audio_control(ADCMD_PERVOL, audioio);
 }
 
 static void complete_audio_write(EUNIT *unit, BYTE error)
@@ -1313,7 +1338,7 @@ VOID ReplyWaitCycles(EUNIT *unit, ETASK *eta)
 
 void audio_WAITCYCLE(struct IOAudio *audioio)
 {
-    audio_control(ADCMD_WAITCYCLE, audioio, global_eta);
+    audio_control(ADCMD_WAITCYCLE, audioio);
 }
 
 static void wait_audio_cycle(struct IOAudio *audioio, ETASK *eta)
@@ -1389,12 +1414,12 @@ static void audio_transport(struct IOAudio *audio, ETASK *eta)
 
 void audio_START(struct IOAudio *audioio)
 {
-    audio_control(CMD_START, audioio, global_eta);
+    audio_control(CMD_START, audioio);
 }
 
 void audio_STOP(struct IOAudio *audioio)
 {
-    audio_control(CMD_STOP, audioio, global_eta);
+    audio_control(CMD_STOP, audioio);
 }
 
 /*
@@ -1405,7 +1430,7 @@ void audio_STOP(struct IOAudio *audioio)
 
 void audio_READ(struct IOAudio *audioio)
 {
-    audio_control(CMD_READ, audioio, global_eta);
+    audio_control(CMD_READ, audioio);
 }
 
 static void _CMD_READ(struct IOAudio *audioio, ETASK *eta)
@@ -1435,7 +1460,7 @@ static void _CMD_READ(struct IOAudio *audioio, ETASK *eta)
 
 void audio_RESET(struct IOAudio *audioio)
 {
-    audio_control(CMD_RESET, audioio, global_eta);
+    audio_control(CMD_RESET, audioio);
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1448,7 +1473,7 @@ void audio_RESET(struct IOAudio *audioio)
 
 void audio_FREE(struct IOAudio *audioio)
 {
-    audio_control(ADCMD_FREE, audioio, global_eta);
+    audio_control(ADCMD_FREE, audioio);
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1477,7 +1502,7 @@ static void _CMD_FLUSH(struct IOAudio *audioio, ETASK *eta)
 
 void audio_FLUSH(struct IOAudio *audioio)
 {
-    audio_control(CMD_FLUSH, audioio, global_eta);
+    audio_control(CMD_FLUSH, audioio);
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1490,7 +1515,7 @@ void audio_FLUSH(struct IOAudio *audioio)
 
 void audio_ALLOCATE(struct IOAudio *audioio)
 {
-    audio_control(ADCMD_ALLOCATE, audioio, global_eta);
+    audio_control(ADCMD_ALLOCATE, audioio);
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1510,7 +1535,8 @@ void audio_WRITE(struct IOAudio *audioio)
     unit = (IPTR) audioio->ioa_Request.io_Unit;
     chan = writechn[unit & 15];
 
-    send_audio_control(CMD_WRITE, audioio, global_eta->et_ports[chan]);
+    if (!send_audio_control(CMD_WRITE, audioio, chan, FALSE))
+        reject_audio_command(audioio);
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1584,9 +1610,9 @@ static void abort_audio_request(struct IOAudio *audioio, ETASK *eta)
     }
 }
 
-VOID audio_ABORTIO(struct IOAudio *audioio, ETASK *eta)
+LONG audio_ABORTIO(struct IOAudio *audioio)
 {
-    audio_control(CMD_ABORTIO, audioio, eta);
+    return (send_audio_control(CMD_ABORTIO, audioio, -1, FALSE)) ? 0 : IOERR_ABORTED;
 }
 
 /*
@@ -1610,15 +1636,20 @@ VOID _CMD_CLOSE(ETASK *eta)
     free_ETask(eta);
 }
 
+void audio_CloseChannels(struct IOAudio *audioio)
+{
+    send_audio_control(ADCMD_FREE, audioio, -1, TRUE);
+}
+
 /*
  *
  * CMD_CLOSE
  *
  */
 
-VOID audio_CLOSE(ETASK *eta)
+VOID audio_CLOSE(void)
 {
-    audio_control(CMD_CLOSE, NULL, eta);
+    send_audio_control(CMD_CLOSE, NULL, -1, TRUE);
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1674,7 +1705,8 @@ VOID _CMD_CLEAR(struct IOAudio *audioio, ETASK *eta)
 
 void audio_CLEAR(struct IOAudio *audioio)
 {
-    audio_control(CMD_CLEAR, audioio, global_eta);
+    if (!send_audio_control(CMD_CLEAR, audioio, -1, FALSE))
+        audioio->ioa_Request.io_Error = IOERR_ABORTED;
 
     if ((audioio->ioa_Request.io_Flags & IOF_QUICK) == 0)
     {
@@ -1735,7 +1767,8 @@ VOID _CMD_UPDATE(struct IOAudio *audioio, ETASK *eta)
 
 void audio_UPDATE(struct IOAudio *audioio)
 {
-    audio_control(CMD_UPDATE, audioio, global_eta);
+    if (!send_audio_control(CMD_UPDATE, audioio, -1, FALSE))
+        audioio->ioa_Request.io_Error = IOERR_ABORTED;
 
     if ((audioio->ioa_Request.io_Flags & IOF_QUICK) == 0)
     {
@@ -1773,7 +1806,7 @@ static void _ADCMD_SETPREC(struct IOAudio *audioio, ETASK *eta)
 
 void audio_SETPREC(struct IOAudio *audioio)
 {
-    audio_control(ADCMD_SETPREC, audioio, global_eta);
+    audio_control(ADCMD_SETPREC, audioio);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////

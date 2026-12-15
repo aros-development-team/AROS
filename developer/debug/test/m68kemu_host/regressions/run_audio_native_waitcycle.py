@@ -56,7 +56,7 @@ def prepare(root, output, fixture):
              'audio_ABORTIO', '_ADCMD_SETPREC', 'audio_SETPREC', 'lock_audio',
              'complete_audio_write', 'audio_cycle_command', 'audio_cycle_done',
              'audio_transport', 'process_audio_writes', '_CMD_CLOSE', 'audio_CLOSE',
-             'audio_WRITE', '_CMD_CLEAR', '_CMD_UPDATE',
+             'audio_CloseChannels', 'audio_WRITE', '_CMD_CLEAR', '_CMD_UPDATE',
              'audio_CLEAR', 'audio_UPDATE')
     if fixture == 'open-nowait':
         entry = source.index('LONG TaskBody(void)')
@@ -65,7 +65,7 @@ def prepare(root, output, fixture):
         end = source.index('\n', end)
         (output / 'audio_startup.inc').write_text(source[start:end] + '\n')
         vectors = (device / 'libfunctions.c').read_text(encoding='latin-1')
-        start = vectors.index('static void FreeAudioSystem')
+        start = vectors.index('static void SetAudioAdmission')
         end = vectors.index('ADD2INITLIB', start)
         (output / 'audio_open_vectors.inc').write_text(vectors[start:end])
         lifecycle = (device / 'audio_esys.c').read_text(encoding='latin-1')

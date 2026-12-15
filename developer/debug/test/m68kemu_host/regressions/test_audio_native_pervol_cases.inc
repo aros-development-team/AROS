@@ -268,7 +268,7 @@ static void test_abort_segments(void)
     _CMD_WRITE(&write, &fixture.eta, unit);
     _CMD_WRITE(&next, &fixture.eta, unit);
     CHECK(in_flight(unit) == 2);
-    audio_ABORTIO(&write, &fixture.eta);
+    audio_ABORTIO(&write);
     check_reply(&fixture.reply, &write, IOERR_ABORTED);
     /* Aborting the playing write first lets ahi.device end the linked one too. */
     CHECK(ahi_aborts == aborts + 1 && ahi_aborted[aborts] == (struct IORequest *)&unit->eu_ahireq);

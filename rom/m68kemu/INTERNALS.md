@@ -2029,6 +2029,9 @@ The first open fails if the device cannot register with `task.resource`.
 If the first open fails after launching the worker, it waits for the worker's
 self-removal notification and unregisters the hook before allowing expunge.
 The last native close does the same.
+While the last close refuses new commands, supported I/O completes with
+`IOERR_ABORTED`. Native `AbortIO()` returns that error without changing the
+target. Both 68k abort entry points still return zero.
 
 Submitting a bound request or releasing an audio copy can poll a draining mark
 at lock depth one for up to ten one-tick delays. The caller releases the
@@ -2135,6 +2138,7 @@ m68k: CheckIO                             zero if unmapped, unfinished, a marked
                                           non-audio requests or pending audio results)
 m68k: AbortIO                             only for a request in flight; Exec skips draining audio
                                           copies and bindings retained on a departed Process port
+                                          Returns zero even if native audio refuses the abort.
 m68k: GetMsg(replyport)                   a replied request is recognised (m68k_ioreq_of) and io_out run
 m68k: CloseDevice(io)                     aborts an in-flight non-audio request (including one
                                           with waiting/draining at entry) when the device has a

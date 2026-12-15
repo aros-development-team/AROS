@@ -113,7 +113,7 @@ VOID FreeSLAVE(void)
 {
     if (ematsys0.ts_workeraddr)
     {
-        audio_CLOSE(global_eta);
+        audio_CLOSE();
         WaitSlaveExit();
         global_eta = NULL;
     }
