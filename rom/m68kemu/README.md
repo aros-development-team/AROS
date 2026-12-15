@@ -134,7 +134,9 @@ are served by `m68kemu_chipset.c`:
   single-buffer completion latches `INTF_AUD0..3` in `INTREQ`. `AUDxDAT` (PIO
   audio) is ignored. A failed write clears the channel bit in `DMACONR`
   without changing `INTREQR`. To restart, the program sets that bit again
-  in `DMACON`.
+  in `DMACON`. On the native mixer, the interrupt marks logical
+  sample consumption. The nominal delay over direct AHI playback is 65 ms,
+  and a late handover can cause a gap.
 - **POTGOR** (`$DFF016`) reads `$5500` (no buttons pressed).
 - **CIA-A and CIA-B**: Port registers (`PRA/PRB/DDRA/DDRB`), 16-bit timers A and
   B scaled from native `timer.device` E-clock ticks to the 709379 Hz PAL E-clock,
