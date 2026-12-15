@@ -2181,11 +2181,13 @@ Run `make test-audio-native-waitcycle` or `make test-audio-native-waitcycle-sani
 for running the same fixture against a separate baseline tree.
 
 The real audio worker dispatch runs against a recording Exec list and
-signal fixture. It checks active, idle and invalid cycle waits, an
-active abort, and reset's flush of active, cached, incoming, queued and
-cycle-wait requests, including the private acknowledgement for a flushed
-incoming WRITE. A break remains pending after a control acknowledgement.
+signal fixture with timer and AHI doubles.
+It checks active, idle and invalid cycle waits, active and queued aborts,
+and reset's flush of active, queued and cycle-wait requests. A write and
+reset already in the inbox exercise the write's private acknowledgement
+and FIFO cancellation. A break remains pending after a control acknowledgement.
 The fixture uses no AHI device or 68k program bridge.
+
 
 ## Native audio.device cycle-controls regression
 
@@ -2193,7 +2195,9 @@ Run `make -C developer/debug/test/m68kemu_host test-audio-native-cycle-controls`
 or add `-sanitize` to the target. The fixture checks FINISH, synchronized
 period and volume, and locks across multiple channels. It also checks
 private WRITE, CLEAR and UPDATE acknowledgements and synchronous reply
-callbacks that submit another command. Use
+callbacks that submit another command, including a queued WRITE flushed
+by RESET, FLUSH or FREE before its submission is acknowledged. A FLUSH reply
+callback waits for the cancelled WRITE's submitter-side reply. Use
 `--fixture cycle-controls` when calling the runner directly or
 `--fixture waitcycle` for the earlier cycle-wait tests. Pass
 `--source-root /path/to/aros` through `AUDIO_NATIVE_CYCLE_CONTROLS_ARGS`
@@ -2203,31 +2207,35 @@ to select a source tree with the same worker layout.
 
 Run `make -C developer/debug/test/m68kemu_host test-audio-native-stop-start`
 or add `-sanitize` to the target. The fixture checks pause and resume
-with the active write, queued writes and AHI playback position. A direct
+with the active write, queued writes and the logical sample position. A direct
 runner invocation selects the stop-start checks by default. Pass
 `--source-root /path/to/aros` through `AUDIO_NATIVE_STOP_START_ARGS`
 to run the same fixture on the parent source tree. The write-start
 fixture also checks the guest CMD_READ result before, during and after
 a pause.
 
-## Native audio.device segmented cycles regression
+## Native audio.device mixer regression
 
 Run `make -C developer/debug/test/m68kemu_host test-audio-native-pervol`
 or add `-sanitize` to the target. Pass `--source-root /path/to/aros`
 through `AUDIO_NATIVE_PERVOL_ARGS` to select a tree with the same worker
-layout. The fixture records every AHI write the real audio worker sends.
+layout. The fixture records the real worker's linked writes to AHI unit 0
+and reads their stereo samples when the model releases them.
 
-A cycle longer than a segment, about 25 ms of sound, is sent as linked
-writes of that length, at most two in flight, each linked to the one
-before it. A cycle shorter than a segment stays a single write, and the
-next cycle of the same write waits linked behind it. The checks cover an
-immediate period and volume change reaching the next segment queued, a
-synchronized change starting with the next cycle, FINISH with and
-without SYNCCYCLE, an abort ending both writes in flight, and a pause
-and resume inside a segment. An ADCMD_PERVOL already waiting on the
-worker port when a cycle starts is applied to its first segment, while a
-different command waiting first keeps the order. Write and cycle-wait
-replies and the cycle count stay as they were. No AHI device runs.
+The checks cover the primer and two-slot stream, immediate and synchronized
+period and volume, phase and deadlines across boundary period changes
+including an immediate PERVOL at a write boundary,
+finite cycles and loops, FINISH, stamped STOP and abort,
+FIFO commands at a boundary, and paused sample position. They cover buffer
+reuse after a logical reply, refills at a block edge, CMD_READ invalidating
+a join, full-mask allocation retries and cancellation of a zero-mask
+allocation. Separate timer and AHI doubles exercise future clock-rate
+correction, late refills joining across the ring limit, and held-slot
+recovery after silence or sustained writes. They also cover ordered output faults,
+timer cancellation and bounded close with held AHI writes. The AHI double
+completes requests in FIFO order and records their samples. Its deadlines
+model slot releases. Native AHI voice handovers and audible timing require
+a target.
 
 ## Allocating OpenDevice with a locked audio channel
 
@@ -2245,7 +2253,8 @@ owner closes. A failed
 open with the existing allocation key must leave the owner's channels
 and worker intact and return failure to the generated device wrapper.
 The fixture also checks cleanup when a first open fails and preserves
-Ctrl-C during startup and close, including when no signal is free. The Exec double models
+Ctrl-C during startup and close, including when no signal is free. A failed
+timer open exercises the worker's resource unwind. The Exec double models
 the public count update and overlaps open and close at that boundary.
 It models expunge during startup and shutdown. A PID lookup misses the live
 worker after acknowledgement. Both failed startup and last close by a

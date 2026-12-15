@@ -2303,10 +2303,20 @@ DMA is active, and no reload is pending. Custom register tracing
   register-only players. Both paths submit a `cycles = 1` write on DMA start,
   but `paula_poll()` only polls the private allocation, latching `INTF_AUD0..3`
   in `intreq` after a successful completion.
-  `audio.device` hands a sound to AHI in segments of about 25 ms, so a period
-  or volume change on a sound that is playing is heard after one to two
-  segments. A cycle shorter than an AHI mixing pass (1/50 s), a short loop
-  for example, still plays with gaps: each cycle is one AHI write.
+  `audio.device` mixes all four channels into a single stereo stream on shared
+  `ahi.device` unit 0. A successful write reply means the worker consumed the samples.
+  The nominal delay over a direct AHI write is 65 ms. A late handover can
+  cause a gap. ADCMD_PERVOL takes effect at its logical arrival frame, or
+  at the next cycle boundary on a playing channel with ADIOF_SYNCCYCLE.
+  A period change at that boundary, including an immediate change stamped
+  there, starts the next sample with a fresh fractional phase if the step changes.
+  Loops and queued writes cross AHI block boundaries. A short refill can
+  join an unobserved idle interval. When the ring fills with both AHI slots
+  held, the worker drops the oldest unsubmitted PCM and keeps advancing the
+  logical timeline. Output resumes from retained PCM when slots return.
+  The worker completes earlier commands
+  and cycle ends before it applies a collected AHI error. The error fails
+  outstanding writes and later audio commands until the device reopens.
 
 ### Beam Counter
 
