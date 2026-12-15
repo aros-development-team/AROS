@@ -12499,6 +12499,102 @@ static IPTR thunk_cybergraphics_GetCyberMapAttr_m(struct M68KEmuContext *ctx, vo
     return result;
 }
 
+struct CgxLockCell
+{
+    ULONG addr;
+    union { ULONG scalar; IPTR *base; } native;
+};
+
+/* Keep the result addresses as program values during tag list conversion. */
+static BOOL cgx_lock_result_tag(ULONG tag)
+{
+    return tag >= LBMI_WIDTH && tag <= LBMI_BASEADDRESS;
+}
+
+static struct CgxLockCell *cgx_lock_cells_in(struct M68KEmuContext *ctx, struct TagItem *tags)
+{
+    ULONG count = 0;
+    while (tags[count].ti_Tag != TAG_DONE)
+        count++;
+
+    struct CgxLockCell *cells = AllocVec((count + 1) * sizeof(*cells), MEMF_CLEAR);
+    if (!cells)
+        return NULL;
+    for (ULONG i = 0; i < count; i++)
+    {
+        if (!cgx_lock_result_tag(tags[i].ti_Tag))
+            continue;
+        ULONG addr = (ULONG)tags[i].ti_Data;
+        if (!m68k_in_mem(ctx, addr, 4) || !m68k_write_allowed(ctx, addr))
+        {
+            FreeVec(cells);
+            return NULL;
+        }
+        cells[i].addr = addr;
+        tags[i].ti_Data = (tags[i].ti_Tag == LBMI_BASEADDRESS)
+            ? (IPTR)&cells[i].native.base : (IPTR)&cells[i].native.scalar;
+    }
+    return cells;
+}
+
+/* A handle can name a native object at a thunk boundary, but only a
+   containment offset can give the program direct access to the pixels. */
+static BOOL cgx_lock_cells_resolve(struct M68KEmuContext *ctx, const struct TagItem *tags,
+                                  struct CgxLockCell *cells)
+{
+    for (ULONG i = 0; tags[i].ti_Tag != TAG_DONE; i++)
+    {
+        if (tags[i].ti_Tag != LBMI_BASEADDRESS)
+            continue;
+        IPTR offset = (IPTR)cells[i].native.base - (IPTR)ctx->mem;
+        if (!offset || offset >= ctx->mem_size || m68k_chipset_mapped((ULONG)offset) ||
+            m68k_guest_write_guarded(ctx, (ULONG)offset, 1))
+            return FALSE;
+        cells[i].native.scalar = (ULONG)offset;
+    }
+    return TRUE;
+}
+
+/* -168: LockBitMapTagList(A0=bitmap, A1=tags) -> D0=opaque lock handle */
+static IPTR thunk_cybergraphics_LockBitMapTagList_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct BitMap *bm = m68k_bitmap_in(ctx, THUNK_A(0), NULL);
+    ULONG mtags = THUNK_A(1), result = 0;
+    struct TagItem *tags = NULL;
+    struct CgxLockCell *cells = NULL;
+
+    if (!bm)
+        return 0;
+    if (mtags)
+    {
+        tags = m68k_to_native_taglist_typed(ctx, mtags, cgx_lock_result_tag);
+        if (!tags)
+            return 0;
+        cells = cgx_lock_cells_in(ctx, tags);
+        if (!cells)
+            goto done;
+    }
+
+    APTR handle = LockBitMapTagList(bm, tags);
+    if (!handle)
+        goto done;
+    if (!tags || cgx_lock_cells_resolve(ctx, tags, cells))
+        result = m68k_native_out(ctx, handle);
+    if (!result)
+        UnLockBitMap(handle);
+    else if (tags)
+        for (ULONG i = 0; tags[i].ti_Tag != TAG_DONE; i++)
+            if (cells[i].addr)
+                m68k_write32(ctx, cells[i].addr, cells[i].native.scalar);
+
+done:
+    if (cells)
+        FreeVec(cells);
+    if (tags)
+        FreeVec(tags);
+    return result;
+}
+
 const struct M68KThunkEntry m68kemu_thunks_cybergraphics_manual[] = {
     { 90,  thunk_cybergraphics_ScalePixelArray_m },
     { 96,  thunk_cybergraphics_GetCyberMapAttr_m },
@@ -12509,6 +12605,7 @@ const struct M68KThunkEntry m68kemu_thunks_cybergraphics_manual[] = {
     { 132, thunk_cybergraphics_MovePixelArray_m },
     { 144, thunk_cybergraphics_InvertPixelArray_m },
     { 150, thunk_cybergraphics_FillPixelArray_m },
+    { 168, thunk_cybergraphics_LockBitMapTagList_m },
     { 186, thunk_cybergraphics_ExtractColor_m },
     { 198, thunk_cybergraphics_WriteLUTPixelArray_m },
     { 216, thunk_cybergraphics_WritePixelArrayAlpha_m },

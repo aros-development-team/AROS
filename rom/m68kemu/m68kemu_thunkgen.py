@@ -36,7 +36,7 @@ SKIP_FUNCTIONS = {
     "DeleteFile", "DeletePool", "Draw", "Examine", "FPuts", "FindName",
     "FindTask", "Forbid", "FreeArgs", "FreeMem", "FreePooled", "FreeVec",
     "FreeVecPooled2", "GetMsg", "GetProgramDir", "GetProgramName", "InitSemaphore", "Input",
-    "IoErr", "Lock", "Move", "ObtainSemaphore", "OldOpenLibrary", "Open",
+    "IoErr", "Lock", "LockBitMapTagList", "Move", "ObtainSemaphore", "OldOpenLibrary", "Open",
     "OpenLibrary", "OpenScreen", "OpenWindowTagList", "Output", "Permit",
     "PutStr", "RawDoFmt", "Read", "ReadArgs", "RectFill",
     "ReleaseSemaphore", "RemPort", "Rename", "ReplyMsg", "ScrollRaster",

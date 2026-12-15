@@ -1209,6 +1209,13 @@ a gadget.
   native graphics: `InitMasks` and `InitGMasks` compute no masks and
   `GetGBuffers` returns FALSE
 
+**cybergraphics.library**: the `LBMI_` tags of `LockBitMapTagList` are result
+cells. Native fills cells of its own, and the thunk then writes each value
+to the program's cell as a big-endian long. `LBMI_BASEADDRESS` is given as a
+program address when the pixels lie in the program's memory. When they do
+not, the lock is released again and the call returns NULL: the program has
+no address for a native pixel buffer.
+
 **gadtools.library**: `CreateGadgetA`, `FreeGadgets`, `CreateContext`,
 `GT_SetGadgetAttrsA`, `GT_GetGadgetAttrsA` build native gadgets and give the
 program a 44-byte m68k mirror of each (in `gadmap`, flagged `gt`);
@@ -1380,8 +1387,8 @@ are set through `ts->ccr_val`.
 
 ### Auto-Generated Thunk Type Translations
 
-`m68kemu_thunks_gen.c` holds 789 thunks for 17 libraries
-(`m68kemu_all_gen_libs_count`): asl 8, commodities 29, cybergraphics 24,
+`m68kemu_thunks_gen.c` holds 788 thunks for 17 libraries
+(`m68kemu_all_gen_libs_count`): asl 8, commodities 29, cybergraphics 23,
 datatypes 30, diskfont 3, dos 112, exec 79, expansion 22, gadtools 17, graphics
 167, icon 21, iffparse 40, intuition 127, keymap 4, layers 40, locale 25,
 utility 41. The generator (`m68kemu_thunkgen.py`) classifies each parameter from
@@ -2171,6 +2178,11 @@ Messages the code prints mark the first group.
 
 Further limitations visible in the code:
 
+- `LockBitMapTagList` with `LBMI_BASEADDRESS` returns NULL for a bitmap whose
+  pixels are not in the program's memory, which is every native chunky
+  bitmap: there is no shadow of the pixels. `UnLockBitMapTagList` passes
+  `UBMI_UPDATERECTS` through the generic tag conversion, which does not
+  convert the rectangle list.
 - A commodities broker stays registered when its program ends. The handle of
   a deleted object stays in the table. Deleting a parent before its children
   can leave them linked to freed storage, and deleting a port that a live
