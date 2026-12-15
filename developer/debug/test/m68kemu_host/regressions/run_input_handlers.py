@@ -35,6 +35,7 @@ def write_signal(written, intern, generated, output):
 
 def prepare(root, output):
     rom = root / 'rom/m68kemu'
+    exec_headers = root / 'compiler/include/exec'
     devices = (rom / 'm68kemu_devices.c').read_text()
     intern = (rom / 'm68kemu_intern.h').read_text()
     thunks = (rom / 'm68kemu_thunks_gen.c').read_text()
@@ -43,6 +44,18 @@ def prepare(root, output):
     setup += re.search(r'#define M68KEMU_MAX_IOREQS [^\n]+', intern)[0] + '\n'
     setup += re.search(r'(?ms)^struct M68KFakeLibBase\n\{.*?^\};', intern)[0] + '\n'
     setup += devices[devices.index('#define IO_MSGTYPE'):devices.index('/* devices whose request')]
+    constants = (
+        (intern, ('M68KEMU_HEAP_BASE', 'M68KEMU_ROM_BASE', 'M68KEMU_ROM_SIZE')),
+        ((rom / 'm68kemu_chipset.h').read_text(),
+         ('M68KEMU_CIA_BASE', 'M68KEMU_CIA_END', 'M68KEMU_CUSTOM_BASE', 'M68KEMU_CUSTOM_END')),
+        ((exec_headers / 'memory.h').read_text(encoding='latin1'),
+         ('MEMB_PUBLIC', 'MEMF_PUBLIC', 'MEMB_CLEAR', 'MEMF_CLEAR',
+          'MEMB_NO_EXPUNGE', 'MEMF_NO_EXPUNGE')),
+        ((exec_headers / 'ports.h').read_text(encoding='latin1'), ('PA_SIGNAL', 'PF_ACTION')),
+    )
+    for source, names in constants:
+        setup += ''.join(re.search(r'^#define ' + name + r'\s+[^\n]+', source, re.M)[0] + '\n'
+                         for name in names)
     if has_bridge:
         setup += '#define FIXTURE_INPUT_BRIDGE 1\n'
     if 'void m68k_input_init(' in devices:
@@ -56,12 +69,28 @@ def prepare(root, output):
     write_signal(written, intern, thunks, output)
     prepare_lock(rom, output, intern, written)
 
+    tasks = (rom / 'm68kemu_tasks.c').read_text()
     moira = (rom / 'm68kemu_moira.cpp').read_text()
+    port_constants = ('LN_TYPE', 'MP_FLAGS', 'MP_SIGBIT', 'MP_SIGTASK', 'MP_LIST')
+    port_code = ''.join(re.search(r'^#define ' + name + r'\s+[^\n]+', tasks, re.M)[0] + '\n'
+                        for name in port_constants)
+    port_code += re.search(r'^static const char carrier_name\[\] = [^\n]+', tasks, re.M)[0] + '\n'
+    port_code += re.search(r'^struct M68KCarrier\n\{[^}]+\};', tasks, re.M)[0] + '\n'
+    port_functions = ('list_addtail', 'list_remhead', 'm68k_port_getmsg', 'deliver_carrier',
+                      'sendpkt_overlap', 'sendpkt_span_valid', 'sendpkt_port_owned',
+                      'input_port_signal', 'm68k_input_putmsg')
+    port_code += '\n'.join(definition(tasks, n) for n in port_functions)
+    (output / 'input_ports.inc').write_text(port_code + '\n')
+    exec_memory = ('thunk_exec_AllocMem', 'imsg_copy_freed', 'thunk_exec_FreeMem',
+                   'thunk_exec_AllocVec', 'thunk_exec_FreeVec')
+    (output / 'input_exec_memory.inc').write_text(
+        '\n'.join(definition(written, n) for n in exec_memory) + '\n')
     console = ('dev_AbortIO', 'console_base', 'con_RawKeyConvert')
     console_code = '\n'.join(definition(devices, n) for n in console) + '\n'
     console_code += re.search(r'(?ms)^static const struct M68KThunkEntry dev_console_tab\[\]'
                               r' = \{.*?^\};', devices)[0] + '\n'
-    console_code += definition(moira, 'input_thunk_entry') + '\n'
+    console_code += '\n'.join(definition(moira, n) for n in
+                              ('thunk_input_PutMsg', 'input_thunk_entry')) + '\n'
     (output / 'input_console.inc').write_text(console_code)
 
     shadow = (rom / 'm68kemu_shadow.c').read_text()

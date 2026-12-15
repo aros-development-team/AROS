@@ -128,7 +128,7 @@ def run(args, output):
     carrier += ''.join(extract_struct(task_source, n, tasks.name)
                        for n in ('M68KCarrier', 'M68KWBCarrier', 'M68KChild'))
     task_functions = ('list_addtail', 'list_remhead', 'm68k_port_is_68k',
-                      'm68k_port_getmsg', 'm68k_port_wait', 'm68k_deliver',
+                      'm68k_port_getmsg', 'm68k_port_wait', 'deliver_carrier', 'm68k_deliver',
                       'fh_reply_port_valid', 'm68k_fh_putmsg',
                       'm68k_msg_from_native', 'proc_name', 'm68k_native_process_forget',
                       'create_proc',
