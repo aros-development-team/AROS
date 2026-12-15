@@ -2738,7 +2738,7 @@ return mask. All four are expected to fail on `a946d89f`.
 ## input.device handlers
 
 `make test-input-handlers` runs the host fixture against the actual handler
-bridge, the Exec Signal thunk and the program lock's queue, with doubles for
+bridge, the Exec memory, Signal and PutMsg paths and the program lock's queue, with doubles for
 the input device, the guest tasks' side of the lock and guest invocation. It checks signed native priority, duplicate and failed
 registration, DoIO/SendIO/BeginIO completion, chain removal, modification and
 insertion, tablet payloads, malformed results, GIL contention, faulted and
@@ -2757,8 +2757,13 @@ It uses the callback thunk selector and console conversion thunk to check that
 `RawKeyConvert()` returns a character and preserves the chain for the next
 handler and that a later `BeginIO()` ends that invocation, with
 `test_moira_exec` checking D0, the stack on return and the reason for refusal.
+The handler allocates with `AllocMem()` and posts with `PutMsg()` to a
+program port. The receiving task frees the message with `FreeMem()`.
+The fixture also checks a handler freeing memory itself, including
+`AllocVec()` and `FreeVec()`, and a refused port passing the chain through.
 `test_moira_exec` also exercises the callback CPU with 68k instructions for
-Signal and its Z flag, a returned chain head, the instruction limit and a refused Wait.
+Signal and its Z flag, a returned chain head, the instruction limit, a refused Wait,
+and allocation, posting, freeing and context teardown with a live allocation.
 
 `make test-input-handlers-sanitize` runs the focused fixture with AddressSanitizer
 and UndefinedBehaviorSanitizer. Use `run_input_handlers.py --source-root PATH`

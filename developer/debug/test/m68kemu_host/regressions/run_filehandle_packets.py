@@ -163,7 +163,7 @@ def run(args, output):
     carrier += ''.join(extract_struct(task_source, n, tasks.name)
                        for n in ('M68KCarrier', 'M68KWBCarrier'))
     task_functions = ('list_addtail', 'list_remhead', 'm68k_port_is_68k', 'm68k_port_getmsg',
-                      'm68k_port_wait', 'm68k_deliver')
+                      'm68k_port_wait', 'deliver_carrier', 'm68k_deliver')
     if projected:
         task_functions += ('fh_reply_port_valid', 'm68k_fh_putmsg')
     if args.sendpkt:

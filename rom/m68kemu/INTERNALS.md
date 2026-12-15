@@ -2385,9 +2385,14 @@ m68k: CloseDevice(io)                     aborts an in-flight non-audio request 
 `IND_ADDHANDLER` installs a native input handler at the guest priority.
 The input task tries the program lock and runs the handler on a dedicated
 interpreter CPU and guest stack. The handler gets the guest event chain in
-A0 and its data in A1, and returns the head in D0. It can Signal a task of
-the program and convert a raw key with `RawKeyConvert()` of console.device,
-which reads that one event and the default keymap.
+A0 and its data in A1, and returns the head in D0. It can call
+`RawKeyConvert()` of console.device for that event and the default keymap,
+and `Signal()` to wake a task of the program. `AllocMem()` and `AllocVec()`
+allocate from the program heap. `FreeMem()` and `FreeVec()` can free
+ordinary program memory. `PutMsg()` queues a 68k message to a port in
+program memory, a `CreateMsgPort()` port owned by the program, or a native
+twin of its port. The port must signal a task of the program on a bit
+other than the emulator's private bit.
 The instruction budget and the thunk boundary keep device
 or library waits off the input task. If the lock is busy, the owner has
 stopped, or the handler cannot finish, the chain passes through unchanged.
@@ -2755,9 +2760,11 @@ Messages the code prints mark the first group.
   Program](#loading-a-program) (overlays among them) fail the load
   (`m68kemu_memory.c`).
 - Devices outside `known_devices[]` do not open (`m68kemu_devices.c`).
-- A 68k input handler (`IND_ADDHANDLER`) may call `Signal()` or
-  `console.device`'s `RawKeyConvert()`. Any other library or device call ends
-  that run and passes the chain through unchanged (`inputThunk()` in `m68kemu_moira.cpp`).
+- A 68k input handler (`IND_ADDHANDLER`) may call `RawKeyConvert()` of
+  console.device, `Signal()`, `AllocMem()`, `FreeMem()`, `AllocVec()`,
+  `FreeVec()` and `PutMsg()` within the input bridge's limits. A refused
+  library or device call ends that run and passes the chain through
+  unchanged (`inputThunk()` in `m68kemu_moira.cpp`).
   Its dedicated interpreter sees the program's `AttnFlags`, but an FPU
   instruction ends the handler before the engine can service it.
   A handler skipped during `DoSyncAction()` cannot filter those events or
