@@ -2,6 +2,7 @@
     Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
 
+#include <libraries/uuid.h>
 #include <proto/utility.h>
 
 #include <string.h>
@@ -40,7 +41,8 @@
         PT_TYPE (struct PartitionType *)
             Get partition type
         PT_PARTITIONID (uuid_t *)
-            Unique partition GUID for a GPT partition.
+            Unique GPT partition GUID in native byte order, or the nil UUID
+            if the partition has no identifier.
         PT_POSITION (ULONG *)
             Get position (entry number) of partition within its table.
             Returns -1 if there's no table (e.g. if used on disk root)
@@ -135,6 +137,10 @@
             case PT_TYPE:
                 /* We have no type semantics */
                 PTYPE(tag->ti_Data)->id_len = 0;
+                break;
+
+            case PT_PARTITIONID:
+                memset((APTR)tag->ti_Data, 0, sizeof(uuid_t));
                 break;
 
             case PT_LEADIN:
