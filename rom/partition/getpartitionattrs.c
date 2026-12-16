@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2017, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <proto/utility.h>
@@ -39,6 +39,8 @@
             Fill in DosEnvec structure
         PT_TYPE (struct PartitionType *)
             Get partition type
+        PT_PARTITIONID (uuid_t *)
+            Unique partition GUID for a GPT partition.
         PT_POSITION (ULONG *)
             Get position (entry number) of partition within its table.
             Returns -1 if there's no table (e.g. if used on disk root)
