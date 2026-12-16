@@ -175,11 +175,6 @@ IPTR Status__MUIM_Status_SetMessage(struct IClass *cl, Object *obj,
     CONST_STRPTR prefix = Status_Prefix(msg->Type);
     STRPTR contents;
     BOOL result;
-    struct TagItem tags[] =
-    {
-        { MUIA_Text_Contents, 0 },
-        { TAG_DONE, 0 }
-    };
 
     (void)cl;
     if (!prefix)
@@ -191,7 +186,12 @@ IPTR Status__MUIM_Status_SetMessage(struct IClass *cl, Object *obj,
     result = Status_Matches(obj, contents);
     if (!result)
     {
-        tags[0].ti_Data = (IPTR)contents;
+        struct TagItem tags[] =
+        {
+            { MUIA_Text_Contents, (IPTR)contents },
+            { TAG_DONE, 0 }
+        };
+
         SetAttrsA(obj, tags);
         result = Status_Matches(obj, contents);
     }
