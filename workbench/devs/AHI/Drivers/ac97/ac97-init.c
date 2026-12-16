@@ -111,8 +111,6 @@ static AROS_UFH3(void, Enumerator,
             ac97Base->mixerbase = (APTR)value;
             OOP_GetAttr(device, aHidd_PCIDevice_Base1, &value);
             ac97Base->dmabase = (APTR)value;
-            OOP_GetAttr(device, aHidd_PCIDevice_INTLine, &value);
-            ac97Base->irq_num = (ULONG)value;
 
             D(
                 bug("[AHI:AC97] %s: Mixer IO base @ %p\n", __func__, ac97Base->mixerbase);
