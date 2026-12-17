@@ -936,6 +936,14 @@ VOID METHOD(IntelHDBitMap, Hidd_BitMap, UpdateRect)
                         }
                     }
                     }
+
+                    /*
+                     * Full fence after the mirror copy: the aligned fast path
+                     * uses non-temporal stores, and the display engine must see
+                     * every store before it scans the next frame (matches the
+                     * V11 Show copy fence).
+                     */
+                    __asm__ __volatile__("mfence" ::: "memory");
                 }
 
                 /* Diagnostic: catch a GEM backing overrun originating here */

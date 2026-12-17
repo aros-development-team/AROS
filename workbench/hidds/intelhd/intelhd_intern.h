@@ -273,10 +273,11 @@ struct IntelHDCardData
      * Show/redraw that re-enters intelhd_set_mode while one is in progress). */
     BOOL                    in_mode_set;
 
-    /* Scaled-mode re-apply experiment (INTEL_HDMI_SCALED_REAPPLY): force a
-     * second, identical hardware program after a scaled HDMI/DVI mode set. */
+    /* Re-apply workaround (INTEL_HDMI_SCALED_REAPPLY / INTEL_DP_REAPPLY):
+     * force a second, identical hardware program after a mode set to work
+     * around the Skylake display pipe latch non-determinism. */
     BOOL                    force_mode_set;        /* bypass same-mode early-return */
-    BOOL                    last_set_was_scaled;   /* previous impl run was scaled */
+    BOOL                    last_set_reapply;      /* previous impl run needs a re-apply */
 
     struct pci_dev           *pdev;                   /* PCI device for config access */
 };

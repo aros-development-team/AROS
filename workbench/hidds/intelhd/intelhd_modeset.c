@@ -541,9 +541,25 @@ void intelhd_dumpall(struct IntelHDCardData *carddata, const char *tag)
 
 static void intelhd_compute_m_n(UQUAD m, UQUAD n, ULONG *ret_m, ULONG *ret_n)
 {
-    /* DATA_LINK_N_MAX (Linux) keeps the M/N values inside 23 bits. */
-    *ret_n = (n > 0x800000ULL) ? 0x800000UL : (ULONG)n;
-    *ret_m = (ULONG)((m * (UQUAD)*ret_n) / n);
+    /* Match Linux compute_m_n(): N must be a power of two, capped at
+     * DATA_LINK_N_MAX, and both M/N reduced to 24 bits. */
+    UQUAD n2 = 1, m2;
+
+    while (n2 < n)
+        n2 <<= 1;
+    if (n2 > 0x800000ULL)
+        n2 = 0x800000ULL;
+
+    m2 = (m * n2) / n;
+
+    while (m2 > 0xffffffULL || n2 > 0xffffffULL)
+    {
+        m2 >>= 1;
+        n2 >>= 1;
+    }
+
+    *ret_m = (ULONG)m2;
+    *ret_n = (ULONG)n2;
 }
 
 static void intelhd_delay(struct IntelHDCardData *carddata, ULONG count)
@@ -551,6 +567,39 @@ static void intelhd_delay(struct IntelHDCardData *carddata, ULONG count)
     ULONG i;
     for (i = 0; i < count; i++)
         INTEL_READ(carddata, 0);
+}
+
+static BOOL intelhd_wait_pipe_off(struct IntelHDCardData *carddata, ULONG pc)
+{
+    ULONG tries;
+
+    for (tries = 0; tries < 2000; tries++)
+    {
+        if (!(INTEL_READ(carddata, pc + 0x08) & (1UL << 30)))
+            break;
+        intelhd_delay(carddata, 100);
+    }
+    IBUG("[IntelHD] pipe off wait: tries=%lu PIPEACONF=0x%08lx\n",
+        tries, INTEL_READ(carddata, pc + 0x08));
+    return tries < 2000;
+}
+
+static BOOL intelhd_wait_pipe_moving(struct IntelHDCardData *carddata, ULONG pc)
+{
+    ULONG tries, prev, now;
+
+    prev = INTEL_READ(carddata, pc) & 0x1fff;
+    for (tries = 0; tries < 2000; tries++)
+    {
+        intelhd_delay(carddata, 100);
+        now = INTEL_READ(carddata, pc) & 0x1fff;
+        if (now != prev)
+            break;
+        prev = now;
+    }
+    IBUG("[IntelHD] pipe moving wait: tries=%lu PIPEDSL=0x%08lx\n",
+        tries, INTEL_READ(carddata, pc) & 0x1fff);
+    return tries < 2000;
 }
 
 static void intelhd_program_m_n(struct IntelHDCardData *carddata,
@@ -1684,7 +1733,7 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
         (unsigned long)carddata->bios_vdisplay);
 
     /* Reset each run; the HDMI branch re-sets it if this is a scaled set. */
-    carddata->last_set_was_scaled = FALSE;
+    carddata->last_set_reapply = FALSE;
 
     carddata->mode_width = hdisplay;
     carddata->mode_height = vdisplay;
@@ -2385,8 +2434,10 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
             scaled = TRUE;
         }
 
+#if INTEL_HDMI_SCALED_REAPPLY
         if (scaled)
-            carddata->last_set_was_scaled = TRUE;
+            carddata->last_set_reapply = TRUE;
+#endif
 
         bug("[IntelHD] HDMI/DVI mode set: %lux%lu (out %lux%lu%s) port=%lu trans=%lu pipe=%lu pitch=%lu bpp=%lu\n",
             hdisplay, vdisplay, out_h, out_v, scaled ? " scaled" : "",
@@ -2714,7 +2765,13 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
     /* Disable: plane -> transcoder -> pipe -> DDI buffer -> DP transport -> clock */
     INTEL_WRITE(carddata, pl, 0);
     INTEL_WRITE(carddata, TRANS_DDI_FUNC(trans), 0x42030002);   /* transcoder off */
-    INTEL_WRITE(carddata, pc + 0x08, 0x00000000);               /* pipe off */
+    {
+        /* Clear only PIPE_ENABLE; keep PIPECONF_ACTIVE (bit 30) set so
+         * intelhd_wait_pipe_off() can actually wait for the pipe to stop. */
+        ULONG pconf = INTEL_READ(carddata, pc + 0x08);
+        INTEL_WRITE(carddata, pc + 0x08, pconf & ~0x80000000UL);
+    }
+    intelhd_wait_pipe_off(carddata, pc);
     INTEL_WRITE(carddata, ddi_buf_ctl, 0x00000002);            /* DDI buffer off */
     INTEL_WRITE(carddata, dp_tp_ctl, 0x00000000);              /* DP transport off */
     INTEL_WRITE(carddata, TRANS_CLK_SEL(trans), 0x00000000);   /* clock off */
@@ -2746,11 +2803,11 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
     INTEL_WRITE(carddata, PIPESRC_REG(pipe), ((hdisplay - 1) << 16) | (vdisplay - 1));
     INTEL_WRITE(carddata, TRANS_MSA_MISC(trans), 0x00000021);
 
-    /* Plane geometry */
+    /* Plane geometry (PLANE_SURF is written last, after PLANE_CTL, so the
+     * double-buffered plane state is committed as a unit at the next vblank). */
     INTEL_WRITE(carddata, pl + 0x08, plane_stride);   /* PLANE_STRIDE */
     INTEL_WRITE(carddata, pl + 0x0c, 0);               /* PLANE_POS */
     INTEL_WRITE(carddata, pl + 0x10, (hdisplay - 1) | ((vdisplay - 1) << 16)); /* PLANE_SIZE */
-    INTEL_WRITE(carddata, pl + 0x1c, 0);               /* PLANE_SURF */
     INTEL_WRITE(carddata, pl + 0x24, 0);               /* PLANE_OFFSET */
 
     /* Panel fitter off (no GPU scaler for DP; the monitor scales itself) */
@@ -2785,8 +2842,10 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
         INTEL_WRITE(carddata, TRANS_DDI_FUNC(trans), ddi_func);
     }
     INTEL_WRITE(carddata, pc + 0x08, 0x80000000);            /* pipe on (no double-wide) */
+    intelhd_wait_pipe_moving(carddata, pc);
     intelhd_delay(carddata, 100000);
     INTEL_WRITE(carddata, pl, 0x80000000UL | plane_ctl_format); /* plane on */
+    INTEL_WRITE(carddata, pl + 0x1c, 0);              /* PLANE_SURF: commit plane state */
 
     /* Verify the link is still up (sink side) after the video is enabled */
     {
@@ -2987,14 +3046,15 @@ BOOL intelhd_set_mode(struct IntelHDCardData *carddata, APTR mode_arg, ULONG pit
     carddata->in_mode_set = TRUE;
     ret = intelhd_set_mode_impl(carddata, mode_arg, pitch, bpp);
 
-    if (INTEL_HDMI_SCALED_REAPPLY && ret && carddata->last_set_was_scaled)
+    if (ret && carddata->last_set_reapply)
     {
         /*
-         * Experiment: re-apply the exact same scaled mode once more (genuine
-         * hardware re-program, bypassing the same-mode early-return), emulating
-         * what a full screen reopen (ScreenMode TEST) does.
+         * Re-apply the exact same mode once more (genuine hardware re-program,
+         * bypassing the same-mode early-return), emulating what a full screen
+         * reopen (ScreenMode TEST) does. Works around the Skylake pipe/link
+         * latch non-determinism.
          */
-        IBUG("[IntelHD] set_mode: re-applying scaled mode once (reapply experiment)\n");
+        IBUG("[IntelHD] set_mode: re-applying mode once (reapply workaround)\n");
         carddata->force_mode_set = TRUE;
         intelhd_set_mode_impl(carddata, mode_arg, pitch, bpp);
         carddata->force_mode_set = FALSE;

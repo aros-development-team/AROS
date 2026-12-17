@@ -64,13 +64,14 @@ OOP_Object *METHOD(IntelHDDisplay, Hidd_Display, Show)
 {
     OOP_Object *bm = msg->bitMap;
     struct IntelHDCardData *carddata = &(SD(cl)->carddata);
+    IPTR width = 0, height = 0;
 
     IBUG("[IntelHD] Display::Show bm=%p flags=%lu\n", (APTR)bm,
         (unsigned long)msg->flags);
 
     if (bm)
     {
-        IPTR width = 0, height = 0, pitch = 0, bpp = 0;
+        IPTR pitch = 0, bpp = 0;
         OOP_Object *pf = NULL;
 
         /* Query through attributes so a software-cursor wrapper bitmap works
@@ -83,6 +84,10 @@ OOP_Object *METHOD(IntelHDDisplay, Hidd_Display, Show)
             OOP_GetAttr(pf, aHidd_PixFmt_BytesPerPixel, &bpp);
         if (!bpp)
             bpp = 4;
+
+        IBUG("[IntelHD] Display::Show bm geometry %lux%lu pitch=%lu bpp=%lu\n",
+            (unsigned long)width, (unsigned long)height,
+            (unsigned long)pitch, (unsigned long)bpp);
 
         if (width && height &&
             (width != carddata->mode_width ||
@@ -106,8 +111,21 @@ OOP_Object *METHOD(IntelHDDisplay, Hidd_Display, Show)
     }
 
     /*
-     * The bitmap will be mirrored to the scanout by its UpdateRect(), which
-     * graphics.library/compositor calls with the full screen right after Show.
+     * Mirror the full bitmap immediately (like the V11 Show). graphics/compositor
+     * also calls UpdateRect after Show, but doing it here guarantees the scanout
+     * is fully refreshed even if a mode-switch path skips that UpdateRect.
      */
+    if (bm && width && height)
+    {
+        struct pHidd_BitMap_UpdateRect ur;
+
+        ur.mID = OOP_GetMethodID(IID_Hidd_BitMap, moHidd_BitMap_UpdateRect);
+        ur.x = 0;
+        ur.y = 0;
+        ur.width = (WORD)width;
+        ur.height = (WORD)height;
+        OOP_DoMethod(bm, (OOP_Msg)&ur);
+    }
+
     return bm;
 }
