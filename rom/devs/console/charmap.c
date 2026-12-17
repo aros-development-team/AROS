@@ -53,15 +53,18 @@ struct charmap_line *charmap_newline(struct charmap_line *next,
     newline->bgpen = 0;
     newline->flags = 0;
     newline->size = 0;
+    newline->render_size = 0;
     newline->capacity = 0;
     return newline;
 }
 
 
+/* Resize stored raster cells. Shrinking also limits the text extent;
+ * growing does not add selectable text until a caller writes it. */
 VOID charmap_resize(struct ConsoleBase *ConsoleDevice, struct charmap_line *line, ULONG newsize)
 {
     UBYTE *old[CHARMAP_PLANES];
-    ULONG size = line->size;
+    ULONG size = line->render_size;
     ULONG capacity = line->capacity;
     LONG i;
 
@@ -72,7 +75,9 @@ VOID charmap_resize(struct ConsoleBase *ConsoleDevice, struct charmap_line *line
             for (i = 0; i < CHARMAP_PLANES; i++)
                 SetMem(line->plane[i] + size, 0, newsize - size);
         }
-        line->size = newsize;
+        line->render_size = newsize;
+        if (line->size > newsize)
+            line->size = newsize;
         return;
     }
 
@@ -106,7 +111,7 @@ VOID charmap_resize(struct ConsoleBase *ConsoleDevice, struct charmap_line *line
             SetMem(buffer, 0, newsize);
             buffer += newcapacity;
         }
-        line->size = newsize;
+        line->render_size = newsize;
         line->capacity = newcapacity;
     }
     else
@@ -114,6 +119,7 @@ VOID charmap_resize(struct ConsoleBase *ConsoleDevice, struct charmap_line *line
         for (i = 0; i < CHARMAP_PLANES; i++)
             line->plane[i] = 0;
         line->size = 0;
+        line->render_size = 0;
         line->capacity = 0;
     }
 

@@ -22,7 +22,9 @@ struct charmap_line
     struct charmap_line *next;
     struct charmap_line *prev;
 
-    UWORD size;
+    /* Invariant: size <= render_size <= capacity. */
+    UWORD size;        /* Text extent used for selection and copying. */
+    UWORD render_size; /* Stored cells, including erased text. */
     UWORD capacity;
 
     /* The per-cell arrays, by name and as plane[] for code that treats all

@@ -478,23 +478,25 @@ static VOID charmap_ascii(Class *cl, Object *o, ULONG xcp, ULONG ycp,
     if (!line)
         return;
 
-    ULONG oldsize = line->size;
+    ULONG oldsize = line->render_size;
     ULONG newsize = xcp + len;
 
     /* Extending within the existing allocation needs no clearing here: all
      * newly exposed cells are initialized below, including any gap between
      * the old end and xcp.  Avoid four SetMem() calls for every appended
      * character. */
-    if (line->size < newsize)
+    if (line->render_size < newsize)
     {
         if (newsize <= line->capacity)
-            line->size = newsize;
+            line->render_size = newsize;
         else
             charmap_resize(ConsoleDevice, line, newsize);
 
-        if (line->size < newsize)
+        if (line->render_size < newsize)
             return;
     }
+    if (line->size < newsize)
+        line->size = newsize;
 
     /* A console's interactive hot path is a one-character write.  Direct
      * stores avoid four library calls for four bytes. */
@@ -642,45 +644,113 @@ static VOID charmapcon_scroll_to(Class *cl, Object *o, ULONG y)
 }
 
 
+/* Delete cells within the current window width. Keep any cells retained
+ * to the right of a narrower window at their original columns. */
 static VOID charmap_delete_chars(Class *cl, Object *o, ULONG x, ULONG y,
     ULONG count)
 {
     struct charmap_line *line = charmapcon_find_line(cl, o, y);
-    ULONG remaining;
+    ULONG end = CHAR_XMAX(o) + 1;
+    ULONG visible, remaining;
+    BOOL has_erased_tail;
 
-    if (!line || x >= line->size || count == 0)
+    if (!line || x >= line->render_size || x >= end || count == 0)
         return;
 
-    if (count > line->size - x)
-        count = line->size - x;
-
-    remaining = line->size - x - count;
-    if (remaining > 0)
+    has_erased_tail = line->size < line->render_size;
+    visible = MIN(line->render_size, end);
+    count = MIN(count, visible - x);
+    remaining = visible - x - count;
+    if (remaining)
         charmap_move_cells(line, x, x + count, remaining);
 
-    charmap_resize(ConsoleDevice, line, line->size - count);
+    if (!has_erased_tail && line->render_size <= end)
+        charmap_resize(ConsoleDevice, line, visible - count);
+    else
+    {
+        charmap_blank(cl, o, line, visible - count, count);
+        SetMem(line->flags + visible - count, 0, count);
+        if (line->size <= end && x < line->size)
+            line->size -= MIN(count, line->size - x);
+    }
 }
 
+/* Insert cells without moving data beyond the right edge of the window.
+ * Discard only the visible cells pushed past that edge. */
 static VOID charmap_insert_chars(Class *cl, Object *o, ULONG x, ULONG y,
     ULONG count)
 {
     struct charmap_line *line = charmapcon_find_line(cl, o, y);
-    ULONG oldsize, tail;
+    ULONG end = CHAR_XMAX(o) + 1;
+    ULONG oldsize, newsize, tail;
 
-    if (!line || x >= line->size || count == 0)
+    if (!line || x >= line->render_size || x >= end || count == 0)
         return;
 
-    oldsize = line->size;
-    if (count > 0xffffUL - oldsize)
-        return;
+    oldsize = line->render_size;
+    count = MIN(count, end - x);
+    newsize = MAX(oldsize, MIN(oldsize + count, end));
+    if (newsize != oldsize)
+    {
+        charmap_resize(ConsoleDevice, line, newsize);
+        if (line->render_size != newsize)
+            return;
+    }
+    if (x < line->size && line->size < end)
+        line->size = MIN(line->size + count, end);
 
-    charmap_resize(ConsoleDevice, line, oldsize + count);
-    if (line->size != oldsize + count)
-        return;
-
-    tail = oldsize - x;
-    charmap_move_cells(line, x + count, x, tail);
+    tail = MIN(oldsize, end - count) - x;
+    if (tail)
+        charmap_move_cells(line, x + count, x, tail);
     charmap_blank(cl, o, line, x, count);
+    SetMem(line->flags + x, 0, count);
+}
+
+/* Erase only the visible part of a stored row. A narrower window may
+ * still have retained cells beyond its right edge. */
+static VOID charmap_erase_row(Class *cl, Object *o,
+    struct charmap_line *line, ULONG x)
+{
+    ULONG end = CHAR_XMAX(o) + 1;
+    ULONG count;
+
+    if (!line || x >= end || x >= line->render_size)
+        return;
+
+    /* Keep erased, previously stored cells for redraw, without making
+     * the erased tail part of the selection text. Never allocate merely
+     * to represent cells that have not yet been stored. */
+    count = MIN(line->render_size, end) - x;
+    charmap_blank(cl, o, line, x, count);
+    SetMem(line->flags + x, 0, count);
+    if (line->size <= end && x < line->size)
+        line->size = x;
+}
+
+static VOID charmap_erase(Class *cl, Object *o, BOOL display)
+{
+    struct charmapcondata *data = INST_DATA(cl, o);
+    struct charmap_line *line = data->top_of_window;
+    ULONG y;
+
+    charmapcon_clear_selection(cl, o);
+
+    /* Erasing unused cells need not allocate new history rows. */
+    for (y = 0; line && y < YCP; y++)
+        line = line->next;
+
+    if (!display)
+        charmap_erase_row(cl, o, line, XCP);
+    else
+    {
+        /* StdCon's display erase dispatches the current-row erase itself. */
+        while (line && y < CHAR_YMAX(o))
+        {
+            line = line->next;
+            y++;
+            charmap_erase_row(cl, o, line, 0);
+        }
+    }
 }
 
 static VOID charmap_formfeed(Class *cl, Object *o)
@@ -699,6 +769,7 @@ static VOID charmap_swap_line_contents(struct charmap_line *a,
     struct charmap_line *b)
 {
     ULONG size = a->size;
+    ULONG render_size = a->render_size;
     ULONG capacity = a->capacity;
     char *text = a->text;
     BYTE *fgpen = a->fgpen;
@@ -706,12 +777,14 @@ static VOID charmap_swap_line_contents(struct charmap_line *a,
     BYTE *flags = a->flags;
 
     a->size = b->size;
+    a->render_size = b->render_size;
     a->capacity = b->capacity;
     a->text = b->text;
     a->fgpen = b->fgpen;
     a->bgpen = b->bgpen;
     a->flags = b->flags;
     b->size = size;
+    b->render_size = render_size;
     b->capacity = capacity;
     b->text = text;
     b->fgpen = fgpen;
@@ -796,6 +869,14 @@ static VOID charmapcon_docommand(Class *cl, Object *o,
 
     case C_FORMFEED:
         charmap_formfeed(cl, o);
+        break;
+
+    case C_ERASE_IN_LINE:
+        charmap_erase(cl, o, FALSE);
+        break;
+
+    case C_ERASE_IN_DISPLAY:
+        charmap_erase(cl, o, TRUE);
         break;
 
     case C_DELETE_CHAR:
@@ -976,7 +1057,7 @@ static VOID charmapcon_refresh_lines(Class *cl, Object *o, LONG fromLine,
         ULONG start = 0;
         ULONG remaining_space = CHAR_XMAX(o) + 1;
         Move(rp, GFX_XMIN(o), y);
-        while (line->size > start && remaining_space > 0 && str[start])
+        while (line->render_size > start && remaining_space > 0 && str[start])
         {
             /* Identify a batch of characters with the same fgpen/bgpen
                to avoid having to move/set pens and do Text() on single
@@ -1028,6 +1109,13 @@ static VOID charmapcon_refresh_lines(Class *cl, Object *o, LONG fromLine,
                 }
             }
 
+            /* Erased cells beyond the text extent are raster state,
+             * not selectable text. Split a run at the text boundary. */
+            if (start >= line->size)
+                in_selection = FALSE;
+            else if (stop > line->size)
+                stop = line->size;
+
             if (stop == start)
                 stop += 1;
 
@@ -1038,7 +1126,7 @@ static VOID charmapcon_refresh_lines(Class *cl, Object *o, LONG fromLine,
             }
 
             ULONG len = 0;
-            while (line->size > start + len && str[start + len] &&
+            while (line->render_size > start + len && str[start + len] &&
                 len < remaining_space &&
                 line->fgpen[start] == line->fgpen[start + len] &&
                 line->bgpen[start] == line->bgpen[start + len] &&
