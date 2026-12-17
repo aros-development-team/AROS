@@ -54,6 +54,7 @@ _Static_assert(offsetof(struct charmap_line, text) ==
     && sizeof(((struct charmap_line *)0)->plane) == 4 * sizeof(UBYTE *),
     "plane[] must cover text, fgpen, bgpen and flags");
 
+/* Private row lifecycle and storage helpers; contracts in charmap.c. */
 VOID charmap_dispose_lines(struct charmap_line *line);
 struct charmap_line *charmap_dispose_line(struct charmap_line *line);
 struct charmap_line *charmap_newline(struct charmap_line *next,
