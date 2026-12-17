@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2006, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc:
 */
@@ -103,6 +103,9 @@ struct GeneratedInputEvent
 {
     struct InputEvent ie;
     struct MinNode    node;
+    /* What CopyInputEvent() allocated for ie_EventAddress. Kept apart
+       because later handlers may rewrite the event's class and address. */
+    APTR              payload;
 };
 
 struct CommoditiesBase
