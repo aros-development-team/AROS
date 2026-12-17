@@ -1244,6 +1244,7 @@ NewWriter(struct AHIRequest *ioreq,
                     // Make SURE the current sound isn't already finished!
 
                     if(otherioreq->ahir_Std.io_Command == AHICMD_WRITTEN) {
+                        otherioreq->ahir_Link = NULL;
                         AHIsub_Enable((struct AHIAudioCtrlDrv *) iounit->AudioCtrl);
 
                         // OOPS! It's finished! Undo...
