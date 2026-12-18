@@ -1165,8 +1165,14 @@ runs owns its copy when dos would unload the seglist at its end
 (`NP_FreeSeglist`, TRUE unless the program gives FALSE; FALSE for the old
 `CreateProc`) and gives it back after its last use; otherwise the copy
 stays in the program's memory, as what the child published of it may.
+Only a device request that this child itself left outstanding holds back
+its owned copy, owned seglist record and stack; they are freed once those
+slots are collected, released or resubmitted after completion, or at context
+teardown, while another task's in-flight request does not hold them back.
 
-The runner extracts the actual `create_proc` and `child_entry` with the
+The runner extracts the actual `create_proc`, `child_entry`,
+`child_free_storage`, `m68k_child_hold_clear`, `m68k_child_holds_cleanup`
+and `m68k_devices_take_hold` with the
 record they share (`struct M68KChild`), `proc_name`, the two dos entries
 `m68k_dos_CreateNewProc` and `m68k_dos_CreateProc`, the Process lookup
 `m68k_process_of`, the registry (`shadow_register`, `shadow_lookup`,
@@ -2067,7 +2073,8 @@ budget, or a scan of a full table with a marked copy can find no
 reusable slot. For a valid, writable 68k audio request without a shadow,
 a refused `SendIO()` or `BeginIO()` sets `io_Error` to `IOERR_UNITBUSY`
 if the same copy is still draining, with no waiter, pending work,
-outstanding start message or queued final reply. If the address is
+outstanding start message, queued final reply or deferred close on the
+copy or its owner. If the address is
 unbound, this applies when the binding was lost during the retry or
 the table is still full with a marked copy. A refused quick `BeginIO()`
 completes with that error in program memory. A refused `SendIO()` or
@@ -2081,11 +2088,11 @@ copy stays marked and can return its address after the mark clears.
 
 Native Paula, I/O and lock reacquisition waits have no deadline. The
 original becomes available before Paula finishes attaching it, and
-its submissions bypass the copy checks. Native collectors can race on
+its submissions check the waiting and draining marks. Native collectors can race on
 the same reply, and one can return an already dequeued reply while
-Paula is working. The native `WaitIO()` path can still release the lock
-without pinning the slot, and reuse of both saved addresses can pass
-the identity check. The program must keep its allocation live until
+Paula is working. The `WaitIO()` path that releases the program lock
+marks the request first. Reuse of both saved addresses can pass its
+identity check. The program must keep its allocation live until
 `DeleteIORequest()` returns and serialize deletion.
 
 ## audio-paula-dma-enable
@@ -2934,3 +2941,77 @@ request creates no shadow, a stale launcher entry cannot claim the reserved
 root slot, and missing layout, OOM,
 low-memory guard and out-of-bounds shadow refusals fail safely without touching
 native Exec.
+
+## Device requests at task exit
+
+Both targets below are part of `test` and have `-sanitize` variants.
+
+`test-device-ioreqs-cleanup` models peer submissions to a departing
+Process, audio start-reply removal with a final reply still queued for
+a different signaling task, completion writeback, per-child storage hold
+recording and release, and `CloseDevice()` with in-flight requests
+(completing after `AbortIO()`, including `timer.device` unit 0, closing at
+`CloseDevice()` rather than teardown and writing completion fields back to
+the 68k request while teardown leaves them alone; aborting with the program
+lock held when a `waiting` or `draining` mark is set at entry; a waiter
+collecting the reply and closing the request as soon as the lock is released;
+returning to the mark poll within the same bound when a peer enters
+`WaitIO()` during the close drain lock drop; a stubborn device deferring
+after the bounded poll while keeping `m->submitter` intact for later task
+exit; a unitless request skipping `AbortIO()` and closing if it completes
+within the bound or deferring otherwise; a departing Process exiting during
+the close drain lock drop without calling `WaitIO()` on the lost port; and
+a peer collecting a request before Process exit sets `lost_process_port`).
+`test-input-handlers` covers `CloseDevice()` on `input.device`, including
+handler removal and linked handler replies. Cleanup leaves the binding and
+links of a possible input handler reply untouched, including a linked reply,
+a reopened request with an old command and a reply already taken by a native
+consumer. As before, a handler reply still queued on a 68k child's Process
+port stays queued when the child returns to DOS. If DOS closes a
+packet-backed stream during exit, its default packet wait can take that
+reply for the DOS packet. The explicit `WaitIO()` case completes after the
+cleanup poll budget.
+
+`test-input-close-drain-race` models a drain during handler removal and
+replaces a request during a close delay. Non-audio close polls for an
+existing mark, rechecks after handler removal and each delay, and leaves a
+changed binding alone. Reuse of the same native address and program address
+in the same slot can pass the check. A deferred close stays deferred until
+the program retries `CloseDevice()` after completion and mark clearance
+while the binding is still usable, or until context teardown. Audio close
+defers if it needs a private queue and allocation fails.
+
+The completion poll is bounded per request. Native Paula, abort,
+synchronous I/O, close, input handler removal and program lock
+reacquisition can outlast it. Synchronous audio `DoIO()` can block
+when its existing port cannot wake the caller. `WaitIO()` retains
+its native waiting behavior. An eligible non-quick refusal writes
+`IOERR_UNITBUSY` and posts no reply. The program must serialize
+collection through `WaitIO()` and `GetMsg()`.
+
+After the Process port's owner exits, a surviving task's `CloseDevice()`
+returns without closing a request retained on that binding, even if the
+task supplies a new reply port. The device stays open and the native
+request stays allocated. The bridge also refuses submission, waiting,
+polling and Exec-side abort on that binding. The device-vector abort
+keeps its existing check. When the context is freed, its mapping table
+is freed with it. The native request can remain with its reply
+destination still set and any bridge-owned queue still allocated. DOS
+owns the embedded Process port and can reclaim it before a late native
+reply. A native sender can read a wakeup target before its port is
+disarmed. Native child exit clears its registry slot and
+releases its context reference. The last release can run cleanup.
+A request a child leaves outstanding holds only that child's storage until
+those slots are collected, released or resubmitted after completion, or
+until context teardown; another task's in-flight request does not hold back
+an exiting child's storage, and stuck I/O or a retained engine domain at
+teardown keeps the program arena allocated. Audio
+writeback matches the native binding and in-range program address.
+The program must keep the original request allocation and buffers live
+through completion. The fixture models replies and lock drops with
+doubles and quarantines freed allocations.
+
+`DEVICE_IOREQS_CLEANUP_ARGS` and `INPUT_CLOSE_DRAIN_RACE_ARGS` pass runner
+options such as `--source-root PATH`. Pointed at master, which has no
+task-end drain, the runners leave out the functions this change adds and
+the fixtures fail on their checks: that is the negative control.

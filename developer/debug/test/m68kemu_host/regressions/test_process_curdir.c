@@ -189,6 +189,11 @@ static void AddTailMin(struct MinList *l, struct MinNode *n)
     l->mlh_TailPred = n;
 }
 
+struct M68KHoldWaiter {
+    struct M68KHoldWaiter *next;
+    struct Task *task;
+};
+
 struct M68KEmuContext {
     UBYTE *mem;
     ULONG mem_size;
@@ -208,6 +213,8 @@ struct M68KEmuContext {
     BOOL trace_end;
     BOOL faulted;
     LONG num_children;
+    struct M68KChild *held_children;
+    struct M68KHoldWaiter *hold_exiting;
     APTR native_procs[8];
     struct {
         ULONG m68k_addr;
@@ -317,6 +324,9 @@ static void m68k_gil_release(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_context_hold(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_context_release(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_input_task_end(struct M68KEmuContext *ctx) { (void)ctx; }
+static BOOL m68k_devices_take_hold(struct M68KEmuContext *ctx, struct Task *task,
+                                   ULONG slots[2])
+{ (void)ctx; (void)task; slots[0] = 0; slots[1] = 0; return FALSE; }
 static void m68k_native_proc_exit(IPTR rc, IPTR data) { (void)rc; (void)data; }
 static void m68k_process_forget(struct M68KEmuContext *ctx, struct Task *task)
 { (void)ctx; (void)task; }

@@ -19,6 +19,7 @@ struct Hook;
 
 #define MEMF_PUBLIC 1
 #define MEMF_CLEAR 2
+#define PF_ACTION 3
 #define PA_SIGNAL 0
 #define SIGB_SINGLE 4
 #define AROS_UFH2(result, name, a, b) result name(a, b)
@@ -62,6 +63,7 @@ struct FixtureTimeVal { ULONG tv_secs, tv_micro; };
 #include <devices/inputevent.h>
 #undef timeval
 #include <devices/input.h>
+#include <devices/audio.h>
 
 /* Only the native fields used by the projection are needed for this fixture. */
 struct Window { WORD MouseX, MouseY; };
@@ -84,6 +86,7 @@ static void set_active_window(struct IntuitionBase *base, struct Window *window)
 #include "input_setup.inc"
 
 struct M68KInputHandler;
+struct M68KChild;
 struct InputTestChipset { BOOL irq_active; };
 static BOOL m68k_chipset_irq_active_for(const struct InputTestChipset *chip, struct Task *task)
 {
@@ -93,6 +96,7 @@ static BOOL m68k_chipset_irq_active_for(const struct InputTestChipset *chip, str
 struct M68KEmuContext
 {
     struct M68KIoMap ioreqs[2];
+    struct M68KChild *held_children;
     struct M68KInputHandler *input_handlers;
     struct M68KGil gil;
     struct SignalSemaphore input_control;
@@ -470,6 +474,7 @@ static struct Message *GetMsg(struct MsgPort *port)
     return (struct Message *)REMHEAD(&port->mp_MsgList);
 }
 
+static void Delay(ULONG ticks) { (void)ticks; }
 static void AbortIO(struct IORequest *io)
 {
     struct MsgPort *port = io->io_Message.mn_ReplyPort;
@@ -610,20 +615,59 @@ static void audio_begin(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE f
     abort();
 }
 
-static void audio_close(struct M68KEmuContext *ctx, struct M68KIoMap *m)
-{
-    (void)ctx;
-    (void)m;
-    abort();
-}
-
 static void io_port_task(struct MsgPort *port, struct Task *task)
 {
     (void)port;
     (void)task;
 }
 
+static void audio_close(struct M68KEmuContext *ctx, struct M68KIoMap *m, BOOL teardown)
+{
+    (void)ctx;
+    (void)m;
+    (void)teardown;
+    abort();
+}
+
 static LONG io_wait(struct M68KIoMap *m) { return WaitIO(m->native); }
+
+static void m68k_child_hold_clear(struct M68KEmuContext *ctx, ULONG slot)
+{
+    (void)ctx;
+    (void)slot;
+}
+
+static BOOL m68k_paula_holder(struct M68KEmuContext *ctx, struct IORequest *io)
+{
+    (void)ctx;
+    (void)io;
+    return FALSE;
+}
+
+static void m68k_paula_free(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+}
+
+static void audio_discard_write_msg(struct Message *msg)
+{
+    (void)msg;
+}
+
+static void audio_mirror_unported_start(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    (void)ctx;
+    (void)m;
+}
+
+static void io_release(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    (void)ctx;
+    FreeVec(m->native);
+    if (m->ownport)
+        FreeVec(m->ownport);
+    memset(m, 0, sizeof(*m));
+}
 
 #include "input_bridge.inc"
 

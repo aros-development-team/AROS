@@ -609,8 +609,9 @@ the program's code has a `struct M68KTaskState` (`m68kemu_intern.h`,
 `m68k_ts()` returns the calling task's state, creating it on first use: before
 `emu_task` is set (library setup done by whichever task), `tasks[0]`; then a
 free slot of `tasks[M68KEMU_MAX_TASKS]`, or an `AllocMem()`ed state on
-`more_tasks`, or `ctx->orphan` when even that fails. `m68k_ts_drop()` frees the
-nested CPUs, timer requests and stash when a task is done with the program.
+`more_tasks`, or `ctx->orphan` when even that fails. `m68k_ts_drop()` drains
+eligible device requests before freeing the task's nested CPUs, timer requests
+and stash (see [Device I/O Path](#device-io-path)).
 It also releases any chipset interrupt levels the task still owns.
 The reply port belongs to the native task in that state and uses the
 Exec-reserved `SIGB_M68KEMU`. Guest semaphore handovers use the same bit and
@@ -690,9 +691,18 @@ program's memory (up to 12 tags are passed on):
   `CreateNewProc` defaults to TRUE: `child_entry` gives it back after the entry
   and the exit code, still holding the program lock, before its stack. With
   `NP_FreeSeglist` FALSE, and always for `CreateProc`, the copy stays in the
-  program's memory until the context ends, since the program may have
+  program's memory until the arena is freed, since the program may have
   published addresses inside it (an interrupt server, a timer vector, a
   semaphore). The native seglist itself is not unloaded on this path.
+  If the child itself leaves a device request outstanding at exit (a drain
+  that timed out, a binding retained on its Process port, or a queued
+  submission task exit leaves in place, such as one on a private queue, on
+  a `PA_IGNORE` or peer-signaling port, on an input handler request, or
+  already marked `waiting` or `draining`), its owned copy, owned seglist
+  record and stack are held on `ctx->held_children` until those slots are
+  collected, released or resubmitted after completion, or until context
+  teardown. Requests kept in flight by other tasks do not hold back an
+  exiting child's storage.
   Otherwise it is a native program (Directory Opus starting the WBStartup programs): it is started
   natively with `NP_Seglist`, a stack of at least 65536, `NP_ExitCode =
   m68k_native_proc_exit`, and recorded in `ctx->native_procs[8]`.
@@ -730,13 +740,15 @@ A 68k seglist copied for it is given back inside the call, before
 (taken by `M68KEmu_CreateContext()`), each process of the program and each native
 program it started. `m68k_context_hold()` increments it and the library's
 `lib_OpenCnt`; `m68k_context_release()` decrements, and the last release calls
-`M68KEmu_DestroyContext()`, which closes the VBL timer, frees all CPUs and task
+`M68KEmu_DestroyContext()`, which drains and closes eligible device requests
+before it closes the VBL timer. It frees all CPUs and task
 states, frees the system requesters the program left open (`FreeSysRequest`,
 then their converted texts), frees the ASL requesters it left allocated
 (`m68k_asl_cleanup()`), ends file notifications, frees FIBs, pattern-match
 anchors (`MatchEnd`), releases still-held graphics pens on open screens
 (`m68k_pens_cleanup()` under `LockIBase(0)`), frees handles, BOOPSI state, the `gfx_owned` list, native
-RastPort twins and the memory buffer. The library stays open while any of them
+RastPort twins. It frees the memory buffer if neither the engine nor a
+device request still holds the arena. The library stays open while any of them
 runs, so a child process can still execute the library's code after `RunHunk`
 has returned.
 
@@ -795,6 +807,7 @@ named by an open `IORequest`, while twins adopted by untracked native holders
 For a broker or sender, the bridge pins a twin only when native creation
 succeeds. A failed call leaves any existing pin in place.
 A sender with a NULL destination needs no native port.
+A binding retained on a departed Process port refuses submission.
 An open device request picks up the new twin the next time it is submitted
 (see Device I/O Path). `ctx->num_port_twins` counts the twin entries, so
 `M68KEmu_HeapFree()` walks `shadow_map[]` for them only when there are some.
@@ -1712,14 +1725,110 @@ stay at their original guest addresses. The table is freed at context teardown.
 Device I/O lives in `m68kemu_devices.c`. The program's `IORequest` stays in its
 memory in 68k layout (its own allocation, or the one `CreateIORequest` makes
 there, of the size asked for); a native twin is kept in `ctx->ioreqs[64]`
-(`struct M68KIoMap { m68k, native, kind, pending, waiting, draining, ownport, audio_owner }`).
+(`struct M68KIoMap { m68k, native, kind, pending, queued, waiting, draining,
+close_deferred, lost_process_port, submitter, departed, ownport, audio_owner }`).
 Fields are copied in before each call (`io_in()`: `io_Command`, `io_Flags`, and per kind
 `tr_time`, the `IOAudio` fields, or `io_Length/io_Data/io_Offset`) and out after
 it (`m68k_ioreq_out()`: `io_Error`, `io_Flags`, `io_Actual` or the time, the
 audio key and length).
 
+The main task and 68k children drain eligible async submissions as they
+leave. The drain checks both native reply destinations for the embedded
+Process port, including submissions by peers. It can remove a start
+reply from that port and leave the final reply queued for a different
+signaling task. The slot stays marked across lock drops. The drain
+checks the native binding and the in-range program address before
+writing audio completion fields without starting Paula. The drain itself
+leaves non-audio completion fields alone at task exit and teardown, while
+`CloseDevice()` writes them back to the 68k request. The program must keep
+the request allocation and buffers live through completion and must not
+reuse the address during the drain.
+
+`CloseDevice()`, task exit and teardown cap the completion poll per request
+at 50 one-tick delays. If neither reply names the departing Process port,
+task exit skips requests on private queues and requests whose final reply
+port signals another task. On timeout it can disarm a reply port outside
+the Process that signals the departing task. Total cleanup time can be
+longer. Input handler commands can leave a reply type on an unlinked
+message. Automatic cleanup leaves a possible handler reply, its request and
+its destination in place. As before, a handler reply still queued on a 68k
+child's Process port stays there when the child returns to DOS. If DOS
+closes a packet-backed stream during exit, its default packet wait can
+dequeue the handler reply and interpret its node name as a packet pointer.
+`DoPkt()` raises `AN_AsyncPkt` if that pointer differs from the expected
+packet.
+
+Non-audio `CloseDevice()` polls within a shared 50 one-tick delay bound.
+When `waiting` or `draining` is set at entry, it aborts under the
+unit rule (`DEV_TIMER` or `io_Unit != NULL`, excluding a possibly linked
+input handler reply) if the request has not completed, with the program
+lock still held, sets `close_deferred`, and waits for the mark to clear so
+a waiting `WaitIO()` or `DoIO()` caller can collect the reply. The mark
+poll sends that abort once; a drain that follows can abort again. After handler removal and each
+delay it rechecks the native request and program address. If no mark is
+set and the request is still in flight (`queued` and incomplete), close
+sets `close_deferred` and runs `io_drain_bounded()` with the program lock
+released within the same 50-tick bound: it aborts when the device has a
+unit (`DEV_TIMER` or `io_Unit != NULL`), polls completion, collects the
+reply, writes the completion fields the device kind carries (`io_Error`
+and `io_Flags`, `io_Actual` or the time of a timer request, and
+`NT_FREEMSG` in `ln_Type`) back to the 68k request, and closes the device
+immediately so native units such as `console.device` dispose while
+resources like the program's window are still open. If a peer marks the
+slot `waiting` or `draining` during the drain lock drop, close returns to
+the mark poll within the same bound instead of deferring immediately.
+Close defers only when the request does not complete within the bound,
+when a `waiting` or `draining` mark present at entry or appearing during
+the drain does not clear within the bound, when an input handler reply
+may be linked, or on a binding retained on a departed Process port
+(`lost_process_port`, in which case the drain returns without calling
+`WaitIO()` on the lost port). On a close-drain timeout `m->submitter`
+stays set so a later exit of the submitting task still recognizes the
+request, can disarm its reply port and can hold child storage. A close
+that defers past the bound stays deferred until the program retries
+`CloseDevice()` after completion and mark clearance (while the binding is
+still usable) or until context teardown; `GetMsg()` and `WaitIO()` do not
+close a deferred binding implicitly. A deferred binding refuses new
+submissions, and a deferred audio open is skipped when looking for the
+owner of a submitted copy. Native audio close can use a current-task
+queue for its close command; if the queue is needed and allocation fails,
+close defers.
+
+After the owner of the Process port exits, a surviving task's
+`CloseDevice()` returns without closing a request retained on that
+binding, even if the task supplies a new reply port. The device stays
+open and the native request stays allocated. Submission, polling,
+waiting and Exec-side abort also refuse that binding. The device
+vector can still reach native abort. When the context is freed, its
+mapping table is freed with it. The native request can remain with
+its reply destination still set, and any bridge-owned reply queue for
+it remains allocated. DOS owns the embedded Process port and can
+reclaim it before a late native reply.
+
+A request a child leaves outstanding (a timed-out drain, a binding retained
+on its Process port, or a queued submission task exit leaves in place, such
+as one on a private queue, `PA_IGNORE` or peer-signaling port, input handler
+request, or a slot marked `waiting` or `draining`) holds only that child's
+stack, owned code copy and owned seglist record on `ctx->held_children` until
+those slots are collected, released or resubmitted after completion, or until
+context teardown; in-flight requests of other tasks do not hold back an
+exiting child's storage. At teardown, if a stuck request, a retained Process
+binding or a retained engine domain (`ctx->eng_kept`) keeps the program arena
+allocated, the child's 68k blocks stay untouched in that arena while its
+native seglist record and child record are freed.
+A native child's exit hook clears its
+registry slot and releases its context reference. The last release can
+run context cleanup.
+
+Program calls to `WaitIO()` and `DoIO()` use their existing waiting rules.
+Synchronous audio `DoIO()` uses the request's existing destination,
+which can fail to wake the caller if it signals another task or has
+been disarmed. Native Paula, abort, synchronous I/O and close calls,
+input handler removal and reacquisition of the program lock can outlast
+the cleanup poll.
+
 A request with a NULL guest reply port owns a private native queue. During
-`OpenDevice` or `DoIO`, the queue can wake the current native caller on
+`OpenDevice`, `DoIO` or native close, the queue can wake the current native caller on
 `SIGB_M68KEMU`. Otherwise it stays in `PA_IGNORE` mode without a task owner.
 For asynchronous replies, `WaitIO` checks completion with the guest lock
 released and calls native `WaitIO` to remove the completed reply.
@@ -1737,25 +1846,29 @@ that is zero or outside memory, or a lookup that fails (no memory, shadow
 table full) keeps the native port it has. Copied audio requests re-read the
 port in `audio_copy_reply_port()`; the request that opened `audio.device`
 keeps the one `OpenDevice` gave it.
+If task exit clears the final reply port of an original audio request,
+further submissions fail. A program can close and reopen the request if
+the binding remains usable.
 
 Audio `DoIO()` holds a waiting mark from submission through its own
 copy-out. Paula copy-out uses the other mark when it is available, so
 it can finish if a peer clears its own mark first. Both audio abort
 entry points can abort a pending, incomplete native operation on a
-marked copy. The mark keeps the request live through the native
-completion, and aborting a completed copy is a no-op.
+copy marked by a waiter. Exec-side abort skips an audio copy marked
+for draining. The device vector keeps its existing pending-request check.
 `CheckIO()` leaves native results on a marked copy for the task that
 holds the mark. Audio close leaves a marked copy bound, and keeps its
 original open while any copy still belongs to it. A later close, release
 or context teardown can collect the copy after the mark clears.
 
-A submission or release of an existing copy can poll a draining mark
+Submitting a bound request or releasing an audio copy can poll a draining mark
 at lock depth one for up to ten one-tick delays. The caller releases the
 lock for each delay and checks both the native address and program
 address after taking the lock again. At recursive depth or while a
 waiting mark is set it refuses without polling. The poll count does not
 bound lock reacquisition, Paula queue waits or native device calls.
-`OpenDevice()` on a marked audio copy returns `IOERR_OPENFAIL` without
+`OpenDevice()` on a marked audio copy or a copy retained on a departing
+Process port returns `IOERR_OPENFAIL` without
 polling. It also fails if the address is bound when the slot search ends.
 
 If another task holds a mark on an idle copy through the polling
@@ -1770,12 +1883,14 @@ the error when the bridge writes it, and zero otherwise. A refused quick
 `BeginIO()` completes with that error in program memory. A refused
 `SendIO()` or non-quick `BeginIO()` posts no reply, so a program that
 waits only for that message can wait indefinitely. The bridge leaves
-the fields alone if an older operation may still reply or the address
-was rebound. A refused `DoIO()` returns `IOERR_NOCMD` without changing
+the fields alone if an older operation may still reply, close is deferred
+on the copy or its owner, or the bridge detects that the address was rebound.
+A refused `DoIO()` returns `IOERR_NOCMD` without changing
 `io_Error`.
 
-The refused operation has no native completion. With no mapping,
-`CheckIO()` returns zero and `WaitIO()` returns `IOERR_NOCMD`. With
+The refused operation has no native completion. With no mapping or a
+binding retained on a departed Process port, `CheckIO()` returns zero
+and `WaitIO()` returns `IOERR_NOCMD`. With
 an idle mapped copy and no final native reply to remove, `WaitIO()`
 returns the program request's `io_Error` under the lock, including
 `IOERR_UNITBUSY` after a refusal. `CheckIO()` returns zero
@@ -1785,19 +1900,21 @@ operation. If the address names live native work, these calls can
 observe that work.
 
 An original audio request is visible before its Paula attachment
-finishes, and submissions on it bypass the copy's mark checks. An
+finishes, and submissions on it check the waiting and draining marks. An
 already-dequeued native reply can be returned by a collector while
 Paula work is still in progress. The marks do not arbitrate a race
 between native `GetMsg()` and `WaitIO()` removing the same reply.
-`WaitIO()` does not pin the copy on the path that releases the lock
-to wait for or collect native work. Synchronous native waits can still block
-when their reply port cannot wake the caller. Reusing the same native
-address and program address in the same slot can pass the identity
-check. The program must keep its allocation live until
-`DeleteIORequest()` returns and serialize deletion of it.
+`WaitIO()` holds the binding across a release of the program lock so task
+exit, teardown and close can leave it in place. It does not serialize
+native collectors. Reusing the same native address and program address
+in the same slot can pass the identity check. The program must keep
+its allocation live until `DeleteIORequest()` returns and serialize
+deletion of it.
 `DeleteIORequest()` can poll a draining copy during release. After the
 release attempt, it logs and refuses deletion if a native request is
 still bound at that address, including a replacement bound during the wait.
+A native sender can already have read the former wakeup
+target when the bridge disarms a port.
 
 Only devices in `known_devices[]` open: `timer.device`, `audio.device`,
 `console.device`, `input.device`, `keyboard.device`, `gameport.device`,
@@ -1822,16 +1939,26 @@ m68k: OpenDevice(name, unit, io, flags)   reply port → native port (shadow or 
                                           RawKeyConvert) are thunks; io_Unit as a handle
 m68k: DoIO / WaitIO                       DoIO: reply port resolved again if idle; io_in;
                                           lock released around the native call; io_out
+                                          WaitIO: IOERR_NOCMD on a retained Process binding
 m68k: SendIO / BeginIO                    reply port resolved again if idle; io_in; native
                                           call; io_out at once for IOF_QUICK
-m68k: CheckIO                             zero if unmapped, unfinished or a marked audio copy;
+m68k: CheckIO                             zero if unmapped, unfinished, a marked audio copy,
+                                          or retained on a departed Process port;
                                           otherwise returns the m68k request (io_out for
                                           non-audio requests or pending audio results)
-m68k: AbortIO                             only for a request in flight
+m68k: AbortIO                             only for a request in flight; Exec skips draining audio
+                                          copies and bindings retained on a departed Process port
 m68k: GetMsg(replyport)                   a replied request is recognised (m68k_ioreq_of) and io_out run
-m68k: CloseDevice(io)                     frees the twin and any own port on close;
-                                          a marked audio request stays bound, and an original
-                                          stays open if it still has copies after the close attempt
+m68k: CloseDevice(io)                     aborts an in-flight non-audio request (including one
+                                          with waiting/draining at entry) when the device has a
+                                          unit (or timer.device), polls completion and marks
+                                          within one bound, writes back completion fields,
+                                          collects the reply and closes immediately; defers only
+                                          on timeout, an uncleared mark at entry or during drain,
+                                          a linked input handler reply, or a retained Process
+                                          binding (deferred close waits for CloseDevice retry or
+                                          teardown); an audio original stays open if it still has
+                                          copies after the close attempt
 ```
 
 `IND_ADDHANDLER` installs a native input handler at the guest priority.
@@ -2118,6 +2245,8 @@ production sources directly.
 | seglist copy | regressions/run_seglist_copy.py, test_seglist_copy.cpp | `M68KEmu_LoadHunks()`, `M68KEmu_ImageHunk()` and `M68KEmu_FreeHunks()` extracted from the sources, on seglists in order and not, with the relocation list of `dos/doshunks.h`; 22 cases |
 | child projection | regressions/run_child_projection.py, test_child_projection.c | `create_proc`, `child_entry`, the `CreateNewProc` and `CreateProc` entries, the tag walker, the Process registry and the seglist copy extracted from the sources with a recording fixture: 151 checks in seven groups, among them a cancelled child, an owned copy and duplicate `NP_FreeSeglist` tags |
 | memory bounds | regressions/run_memory_bounds.py, test_memory_bounds.cpp | compiles `m68k_read16/32`, `m68k_write16/32` and `AROSMoira::read16/write16/read16OnReset/read16Dasm` extracted verbatim from the sources against a fixture; arenas of 0, 1, 2, 3, 4 and 17 bytes, the last complete word/longword, partial accesses, wrapping addresses near `UINT32_MAX`; rejected writes leave memory unchanged; custom-register dispatch, both sentinels and the low-vector guard; `--sanitize` adds ASan/UBSan |
+| device IORequests cleanup | regressions/run_device_ioreqs_cleanup.py, test_device_ioreqs_cleanup.c | task exit and teardown, peer submissions, audio reply routing and writeback, retained requests and late completion |
+| input close and drain | regressions/run_input_close_drain_race.py, test_input_close_drain_race.c | a drain during handler removal, deferred close and replacement during a close delay |
 
 `make test` runs all of them; `make test-memory-bounds` and
 `make test-memory-bounds-sanitize` run the regression alone (see
@@ -2176,6 +2305,13 @@ Further limitations visible in the code:
   can leave them linked to freed storage, and deleting a port that a live
   object still names leaves the object with a stale destination
   (`m68kemu_math.c`).
+- `CloseDevice()`, task exit and context teardown poll eligible in-flight
+  requests for a bounded time. A device request retained on a departed
+  Process port cannot be closed by a surviving task; requests a child
+  leaves outstanding hold that child's storage until those slots are
+  collected, released or resubmitted after completion, or until teardown,
+  and outstanding I/O at teardown can keep the program arena allocated.
+  See [Device I/O Path](#device-io-path).
 - `RawDoFmt` writes the formatted text (at most 1024 bytes) into the `PutChData`
   buffer and does not call the `PutChProc`.
 - `AVL_AddNode`, `AVL_RemNodeByAddress`, `AVL_FindNode` return 0;
@@ -2189,7 +2325,7 @@ Further limitations visible in the code:
   program cannot read.
 - A 68k seglist that `CreateNewProc` copied for a child started with
   `NP_FreeSeglist` FALSE, or by `CreateProc`, stays in the program's memory
-  until the context ends; the native seglist is not unloaded on that path.
+  until the arena is freed; the native seglist is not unloaded on that path.
 - The root stack must fit above the ROM area while leaving the terminal heap
   chunk. User, interrupt, callback and child stack policies are separate.
 - A program screen opens in the mode of an explicit `SA_DisplayID`, or in a

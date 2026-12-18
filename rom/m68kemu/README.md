@@ -364,6 +364,14 @@ within the emulator.
 ### Device I/O
 
 - Endianness issues for structured (non-byte) io_Data buffers
+- `CloseDevice()`, task exit and context teardown poll eligible in-flight
+  requests for a bounded time before closing or deferring; a close that
+  defers stays deferred until a later `CloseDevice()` retry or context
+  teardown. A request retained on a departed Process port cannot be closed
+  by a surviving task. Requests a child leaves outstanding hold only that
+  child's storage until those slots are collected, released or resubmitted
+  after completion, or until teardown, and outstanding I/O at teardown can
+  keep the program's memory allocated.
 
 ### Shadow System
 

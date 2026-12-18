@@ -824,7 +824,8 @@ For one program run:
    release calls `M68KEmu_DestroyContext`, which already frees every CPU and
    task state left: those CPUs are destroyed first, then `domain_destroy`
    is called and must return `M68KENG_OK`.
-5. The host frees guest memory after that, in the same function.
+5. The host frees the program's memory after engine cleanup only if neither
+   the engine nor a device request still holds the arena.
 6. The host closes the engine library after `domain_destroy` and after it
    drops its pointer to the ops table.
 

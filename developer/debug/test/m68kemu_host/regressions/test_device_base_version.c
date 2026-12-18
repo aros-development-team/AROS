@@ -78,7 +78,10 @@ struct M68KIoMap {
     struct IORequest *native;
     struct MsgPort *ownport;
     ULONG kind;
-    BOOL pending;
+    BOOL pending, queued, waiting, draining, close_deferred, lost_process_port;
+    struct Task *submitter;
+    struct Task *departed;
+    struct M68KIoMap *audio_owner;
 };
 
 struct M68KEmuContext {

@@ -66,6 +66,8 @@ static void Disable(void) { assert(0); }
 static void Enable(void) { assert(0); }
 static void Remove(struct Node *node) { assert(0); }
 static void ReplyMsg(struct Message *msg) { assert(0); }
+void m68k_child_hold_clear(struct M68KEmuContext *ctx, ULONG slot)
+{ (void)ctx; (void)slot; }
 static const struct M68KThunkEntry dev_std_tab[2], dev_console_tab[3], dev_timer_tab[7];
 
 #include "devices.inc"

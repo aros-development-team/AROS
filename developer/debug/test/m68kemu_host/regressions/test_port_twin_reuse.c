@@ -412,6 +412,11 @@ static struct M68KIoMap *io_free_slot(struct M68KEmuContext *c)
     (void)c;
     abort();
 }
+static void io_slot_done(struct M68KEmuContext *c, struct M68KIoMap *m)
+{
+    (void)c;
+    (void)m;
+}
 
 static inline void m68k_own_rps_freed(struct M68KEmuContext *ctx, ULONG start, ULONG end)
 {

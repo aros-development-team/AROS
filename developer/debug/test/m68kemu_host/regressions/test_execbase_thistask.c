@@ -191,6 +191,9 @@ void m68k_process_windowptr(struct M68KEmuContext *ctx, ULONG addr, struct Proce
 { (void)ctx; (void)addr; (void)proc; }
 static void m68k_process_curdir(struct M68KEmuContext *ctx, ULONG addr, struct Task *task)
 { (void)ctx; (void)addr; (void)task; }
+static void m68k_devices_task_end(struct M68KEmuContext *ctx, struct Task *task,
+                                  struct MsgPort *proc_port)
+{ (void)ctx; (void)task; (void)proc_port; }
 
 #define m68k_write32 record_write32
 #include "nesting.inc"

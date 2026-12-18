@@ -116,13 +116,21 @@ struct InputEvent {
 };
 
 #include "audio_map.inc"
+struct M68KChild;
+struct M68KHoldWaiter {
+    struct M68KHoldWaiter *next;
+    struct Task *task;
+};
 struct M68KEmuContext {
     UBYTE *mem;
     struct { ULONG depth; } gil;
+    APTR emu_task;
     ULONG mem_size, num_libs, num_shadows;
-    BOOL trace_calls, trace_end;
+    BOOL trace_calls, trace_end, eng_kept;
     char program_name[32];
     struct M68KIoMap ioreqs[M68KEMU_MAX_IOREQS];
+    struct M68KChild *held_children;
+    struct M68KHoldWaiter *hold_exiting;
     struct MsgPort *retired_twins;
     UWORD num_port_twins;
     struct M68KPaula *paula;
@@ -139,6 +147,8 @@ struct Cpu { ULONG a[2], d[2]; };
 
 static void bug(const char *format, ...) {}
 static void m68k_log(struct M68KEmuContext *ctx, const char *format, ...) {}
+static void m68k_child_hold_clear(struct M68KEmuContext *ctx, ULONG slot) {}
+static void m68k_child_holds_cleanup(struct M68KEmuContext *ctx, BOOL free_mem) {}
 
 static struct Task task;
 static struct Device audio;

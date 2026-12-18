@@ -54,8 +54,11 @@ typedef char seg_data_at_header[(offsetof(struct AROSSegment, seg_Data) == AROS_
 struct Node { UBYTE ln_Type; };
 struct Task { struct Node tc_Node; APTR tc_UserData; ULONG native_sp[3]; };
 struct MsgPort { int unused; };
+struct IORequest { int unused; };
+struct M68KChild;
 struct Process { struct Task pr_Task; BPTR pr_CLI; struct MsgPort pr_MsgPort; };
 struct TagItem { Tag ti_Tag; IPTR ti_Data; };
+#include "iomap.inc"
 struct M68KStructLayout { UWORD shadow_type; };
 struct M68KTaskState {
     BPTR home_borrowed;
@@ -83,6 +86,9 @@ struct M68KEmuContext {
     struct M68KTaskState orphan;
     LONG num_children;
     UWORD num_shadows;
+    struct M68KIoMap ioreqs[M68KEMU_MAX_IOREQS];
+    struct M68KChild *held_children;
+    struct M68KHoldWaiter *hold_exiting;
 #if HAS_GUEST_SEGLIST
     struct M68KGuestSeg guest_segs[M68KEMU_MAX_GUEST_SEGS];
     UWORD num_guest_segs;
@@ -386,8 +392,15 @@ static void m68k_gil_release(struct M68KEmuContext *ctx)
 }
 
 static void m68k_home_done(struct M68KEmuContext *ctx, BPTR foreign) { (void)ctx; (void)foreign; }
-static void m68k_ts_drop(struct M68KEmuContext *ctx) { (void)ctx; ++ts_drops; }
+static unsigned ts_drop_hold_waiters;
+static void m68k_ts_drop(struct M68KEmuContext *ctx)
+{
+    if (ctx->hold_exiting && ctx->hold_exiting->task == current)
+        ++ts_drop_hold_waiters;
+    ++ts_drops;
+}
 static void m68k_input_task_end(struct M68KEmuContext *ctx) { (void)ctx; }
+#include "devices.inc"
 static void m68k_context_hold(struct M68KEmuContext *ctx) { (void)ctx; ++holds; }
 static void m68k_context_release(struct M68KEmuContext *ctx) { (void)ctx; ++releases; }
 static void Forbid(void) { ++forbids; }
@@ -689,6 +702,8 @@ static void reset(struct M68KEmuContext *ctx)
     memset(child_states, 0, sizeof(child_states));
     memset(ctx->mem, 0, ctx->mem_size);
     memset(ctx->shadow_map, 0, sizeof(ctx->shadow_map));
+    memset(ctx->ioreqs, 0, sizeof(ctx->ioreqs));
+    ctx->held_children = NULL;
     memset(ctx->native_procs, 0, sizeof(ctx->native_procs));
     ctx->num_shadows = 0;
     ctx->eng_active = FALSE;
@@ -1712,6 +1727,161 @@ static void test_handler_pair(struct M68KEmuContext *ctx)
     memset(&root_state, 0, sizeof(root_state));
 }
 
+static void test_child_device_io(struct M68KEmuContext *ctx)
+{
+    static struct IORequest other_io, child_io, child_io2, stuck_io;
+    unsigned before = failures, first, seg_first, srow;
+    ULONG r, stack, stack2, seg;
+
+    /* Another task keeps a request in flight while children exit. */
+    reset(ctx);
+    seglist_make(ctx, TRUE, TRUE);
+    ctx->ioreqs[0].native = &other_io;
+    ctx->ioreqs[0].m68k = 0x5000;
+    ctx->ioreqs[0].queued = TRUE;
+    ctx->ioreqs[0].submitter = &root.pr_Task;
+    owned_tags(ctx, seg_handle, 0, 16384, TRUE, 1, 0);
+    first = heap_blocks;
+    r = create(ctx);
+    stack = live_block(16384);
+    (void)run_child(0);
+    parent_runs();
+    check(r && stack && freed_once(blocks[first].addr) && freed_once(blocks[first + 1].addr) &&
+          freed_once(stack) && !ctx->held_children && vec_live() == 0 && no_double_free(),
+          "peer I/O in flight: child copy and stack are freed at exit");
+
+    /* Owned LoadSeg record is also freed while another task has I/O in flight. */
+    seg_first = heap_blocks;
+    seg = M68KEmu_SegListOut(ctx, seg_record.seg);
+    owned_tags(ctx, seg, 0, 16384, TRUE, 1, 0);
+    r = create_new(ctx);
+    stack = live_block(16384);
+    (void)run_child(1);
+    parent_runs();
+    check(r && stack && freed_once(blocks[seg_first].addr) &&
+          freed_once(blocks[seg_first + 1].addr) && freed_once(stack) &&
+          native_unloads == 1 && !ctx->held_children && vec_live() == 0 && no_double_free(),
+          "peer I/O in flight: child owned LoadSeg record and stack are freed at exit");
+
+    /* Child's own request is outstanding: storage held at exit, then freed when it finishes. */
+    reset(ctx);
+    ts_drop_hold_waiters = 0;
+    seglist_make(ctx, TRUE, TRUE);
+    owned_tags(ctx, seg_handle, 0, 16384, TRUE, 1, 0);
+    first = heap_blocks;
+    r = create(ctx);
+    stack = live_block(16384);
+    srow = row_of(stack);
+    ctx->ioreqs[1].native = &child_io;
+    ctx->ioreqs[1].m68k = 0x5100;
+    ctx->ioreqs[1].queued = TRUE;
+    ctx->ioreqs[1].departed = &pool[0].pr_Task;
+    (void)run_child(0);
+    parent_runs();
+    check(r && stack && srow < BLOCKS && blocks[first].live && blocks[first + 1].live &&
+          blocks[srow].live && ctx->held_children != NULL && !ctx->ioreqs[1].departed &&
+          ts_drop_hold_waiters == 1 && !ctx->hold_exiting,
+          "own I/O in flight: child registers hold waiter across drop, holds storage, clears tag");
+
+    /* A later child with no requests of its own frees immediately while child 0 stays held. */
+    owned_tags(ctx, seg_handle, 0, 32768, TRUE, 1, 0);
+    seg_first = heap_blocks;
+    r = create(ctx);
+    stack2 = live_block(32768);
+    (void)run_child(1);
+    parent_runs();
+    check(r && stack2 && freed_once(blocks[seg_first].addr) &&
+          freed_once(blocks[seg_first + 1].addr) && freed_once(stack2) &&
+          blocks[first].live && blocks[srow].live,
+          "later child without own I/O frees its storage while earlier held child stays held");
+
+    /* Finishing slot 1 frees child 0's held copy before its stack, under the lock. */
+    memset(&ctx->ioreqs[1], 0, sizeof(ctx->ioreqs[1]));
+    m68k_child_hold_clear(ctx, 1);
+    check(freed_once(blocks[first].addr) && freed_once(blocks[first + 1].addr) &&
+          freed_once(stack) && blocks[first].order < blocks[srow].order &&
+          blocks[first].holder == &root.pr_Task && !ctx->held_children &&
+          vec_live() == 0 && no_double_free(),
+          "own I/O in flight: held copy and stack are freed when the request finishes");
+
+    /* Two outstanding requests (low and high mask words): freed only after both finish. */
+    reset(ctx);
+    seglist_make(ctx, TRUE, TRUE);
+    seg_first = heap_blocks;
+    seg = M68KEmu_SegListOut(ctx, seg_record.seg);
+    owned_tags(ctx, seg, 0, 16384, TRUE, 1, 0);
+    r = create_new(ctx);
+    stack = live_block(16384);
+    ctx->ioreqs[2].native = &child_io;
+    ctx->ioreqs[2].m68k = 0x5200;
+    ctx->ioreqs[2].queued = TRUE;
+    ctx->ioreqs[2].submitter = &pool[0].pr_Task;
+    ctx->ioreqs[35].native = &child_io2;
+    ctx->ioreqs[35].m68k = 0x5300;
+    ctx->ioreqs[35].lost_process_port = TRUE;
+    ctx->ioreqs[35].departed = &pool[0].pr_Task;
+    (void)run_child(0);
+    parent_runs();
+    check(r && stack && blocks[seg_first].live && blocks[seg_first + 1].live &&
+          blocks[row_of(stack)].live && native_unloads == 0 && ctx->held_children != NULL,
+          "two own requests: owned LoadSeg record and stack are held at exit");
+    memset(&ctx->ioreqs[2], 0, sizeof(ctx->ioreqs[2]));
+    m68k_child_hold_clear(ctx, 2);
+    check(blocks[seg_first].live && blocks[row_of(stack)].live &&
+          native_unloads == 0 && ctx->held_children != NULL,
+          "two own requests: storage stays held while the second request is still open");
+    memset(&ctx->ioreqs[35], 0, sizeof(ctx->ioreqs[35]));
+    m68k_child_hold_clear(ctx, 35);
+    check(freed_once(blocks[seg_first].addr) && freed_once(blocks[seg_first + 1].addr) &&
+          freed_once(stack) && native_unloads == 1 && !ctx->held_children &&
+          vec_live() == 0 && no_double_free(),
+          "two own requests: owned LoadSeg record and stack are freed once the last finishes");
+
+    /* Teardown with arena freed: held copy, stack and record are freed cleanly. */
+    reset(ctx);
+    seglist_make(ctx, TRUE, TRUE);
+    owned_tags(ctx, seg_handle, 0, 16384, TRUE, 1, 0);
+    first = heap_blocks;
+    r = create(ctx);
+    stack = live_block(16384);
+    ctx->ioreqs[3].native = &child_io;
+    ctx->ioreqs[3].m68k = 0x5400;
+    ctx->ioreqs[3].queued = TRUE;
+    ctx->ioreqs[3].departed = &pool[0].pr_Task;
+    (void)run_child(0);
+    parent_runs();
+    check(r && stack && blocks[first].live && blocks[row_of(stack)].live &&
+          ctx->held_children != NULL,
+          "teardown (arena freed): held child stays live until teardown");
+    m68k_child_holds_cleanup(ctx, TRUE);
+    check(freed_once(blocks[first].addr) && freed_once(blocks[first + 1].addr) &&
+          freed_once(stack) && !ctx->held_children && vec_live() == 0 && no_double_free(),
+          "teardown (arena freed): held copy, stack and record are freed");
+
+    /* Teardown with stuck I/O (arena kept): 68k blocks stay untouched, native record freed. */
+    reset(ctx);
+    seglist_make(ctx, TRUE, TRUE);
+    seg_first = heap_blocks;
+    seg = M68KEmu_SegListOut(ctx, seg_record.seg);
+    owned_tags(ctx, seg, 0, 16384, TRUE, 1, 0);
+    r = create_new(ctx);
+    stack = live_block(16384);
+    ctx->ioreqs[4].native = &stuck_io;
+    ctx->ioreqs[4].m68k = 0x5500;
+    ctx->ioreqs[4].lost_process_port = TRUE;
+    ctx->ioreqs[4].departed = &pool[0].pr_Task;
+    (void)run_child(0);
+    parent_runs();
+    check(r && stack && blocks[seg_first].live && blocks[row_of(stack)].live &&
+          native_unloads == 0 && ctx->held_children != NULL,
+          "teardown (arena kept): held LoadSeg child stays live until teardown");
+    m68k_child_holds_cleanup(ctx, FALSE);
+    check(blocks[seg_first].live && blocks[seg_first + 1].live && blocks[row_of(stack)].live &&
+          native_unloads == 1 && !ctx->held_children && vec_live() == 0 && no_double_free(),
+          "teardown (arena kept): 68k blocks stay live while native seglist and record are freed");
+    printf("GROUP child-device-io: %u failed\n", failures - before);
+}
+
 int main(int argc, char **argv)
 {
     static struct M68KEmuContext ctx;
@@ -1740,6 +1910,7 @@ int main(int argc, char **argv)
 #if HAS_GUEST_SEGLIST
         test_loadseg_child(&ctx);
 #endif
+        test_child_device_io(&ctx);
     }
     for (i = 0; i < vec_blocks; i++)
     {

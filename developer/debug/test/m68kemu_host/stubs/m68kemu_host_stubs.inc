@@ -26,6 +26,8 @@ void  m68k_gil_init(struct M68KEmuContext *) {}
 void  m68k_context_hold(struct M68KEmuContext *) {}
 void  m68k_boopsi_cleanup(struct M68KEmuContext *) {}
 void  m68k_audio_cleanup(struct M68KEmuContext *) {}
+BOOL  m68k_devices_busy(const struct M68KEmuContext *) { return FALSE; }
+void  m68k_devices_cleanup(struct M68KEmuContext *) {}
 void  m68k_input_init(struct M68KEmuContext *) {}
 void  m68k_input_cleanup(struct M68KEmuContext *) {}
 void  m68k_asl_cleanup(struct M68KEmuContext *) {}
