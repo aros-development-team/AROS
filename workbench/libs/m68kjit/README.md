@@ -3,10 +3,15 @@
 An optional 68k execution engine for `m68kemu.library`. It translates 68k
 code to the code of the host processor and runs it. `m68kemu.library` uses
 it when the variable `M68KEMU_CPU` asks for it and works without it: the
-interpreter (Moira) stays the default and the reference.
+interpreter (Moira) stays the reference and is the default when the variable
+is unset.
 
 The library is built for the processors that have a code generator:
 aarch64, x86_64 and riscv64. Each one's is in `arch/<cpu>-all/m68kjit`.
+
+Only standalone aarch64, riscv64 and x86_64 builds install
+`ENVARC:M68KEMU_CPU` containing `auto` alongside `m68kjit.library`.
+Setting `M68KEMU_CPU` to `interpreter` selects the interpreter.
 
 ## What it is
 

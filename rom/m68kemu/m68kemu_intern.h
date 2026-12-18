@@ -650,6 +650,7 @@ void  m68k_engine_invalidate_range(struct M68KEmuContext *ctx, ULONG addr, ULONG
 BOOL  m68k_engine_map(struct M68KEmuContext *ctx);
 void  m68k_engine_report(struct M68KEmuContext *ctx);
 void  m68k_engine_say(struct M68KEmuContext *ctx, const char *fmt, ...);
+void  m68k_engine_note(struct M68KEmuContext *ctx, const char *fmt, ...);
 const char *m68k_engine_name(struct M68KEmuContext *ctx);  /* the program, short enough for a line */
 /* m68kemu_moira.cpp: the engine's accesses to the ranges the host has to see */
 ULONG M68KEmu_EngineRead(APTR host_domain, APTR host_cpu, ULONG addr, ULONG width, ULONG pc, ULONG *value);

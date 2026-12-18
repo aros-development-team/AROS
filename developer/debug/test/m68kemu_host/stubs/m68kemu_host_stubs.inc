@@ -159,7 +159,16 @@ void  m68k_sync_windowptr(struct M68KEmuContext *) {}
 void  m68k_dump_callring(struct M68KEmuContext *) {}
 BOOL  m68k_engine_map(struct M68KEmuContext *) { return TRUE; }
 void  m68k_engine_report(struct M68KEmuContext *) {}
-void  m68k_engine_say(struct M68KEmuContext *, const char *, ...) {}
+unsigned m68kemu_host_engine_say_calls = 0;
+unsigned m68kemu_host_engine_note_calls = 0;
+void  m68k_engine_say(struct M68KEmuContext *, const char *, ...)
+{
+    ++m68kemu_host_engine_say_calls;
+}
+void  m68k_engine_note(struct M68KEmuContext *, const char *, ...)
+{
+    ++m68kemu_host_engine_note_calls;
+}
 const char *m68k_engine_name(struct M68KEmuContext *) { return "host test"; }
 }
 #endif

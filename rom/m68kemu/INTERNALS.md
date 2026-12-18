@@ -274,6 +274,10 @@ implements the interface of `m68kemu_engine.h`, which `ENGINE.md` specifies.
 has the selection, the engine's map of the program's memory and the end; the
 slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
 
+Only standalone aarch64, riscv64 and x86_64 builds install `ENVARC:M68KEMU_CPU`
+containing `auto` alongside `m68kjit.library`. Setting `M68KEMU_CPU` to
+`interpreter` selects the interpreter.
+
 - **Selection** (`m68k_engine_select()`, called by `RunHunk` and `RunFile` before
   the loader, local variable first, then global): unset or empty is the
   interpreter and nothing else, the caller's `IoErr()` included; `interpreter`
@@ -418,9 +422,10 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   for destruction at `engLeave()`. `M68KEmu_DestroyContext()` destroys the engine's
   domain after the last CPU and before the memory is freed, then closes the
   library.
-- **Lines**: with the variable set, one line (`m68k_log()`) says what runs the
-  program; after a run on the engine one more gives the engine's counters and
-  the number of instructions the interpreter ran.
+- **Lines**: with the variable set, one line says what runs the program; after
+  a run on the engine one more gives the engine's counters and the number of
+  instructions the interpreter ran. `m68k_engine_note()` records both as
+  Information in `log.resource` through `m68k_log_info()`.
 
 ### Termination
 
@@ -2385,7 +2390,8 @@ keeps its `CMF_` bits, which have the same values in both headers.
   default.
 - `M68KEMU_CLASSICBORDERS 0` turns off the window growth for the decoration.
 - `M68KEMU_CPU jit` or `auto` runs the program on the optional engine, with one
-  line saying so and one with its counters (The Optional Engine, above).
+  line saying so and one with its counters, both recorded as Information
+  (The Optional Engine, above).
 - `m68k_log()` sends messages about a program (unsupported function, library
   missing, unhandled exception, shadow table full) to `log.resource` as
   Error entries, including refused `UnLoadSeg()` values (see dos.library
@@ -2417,7 +2423,7 @@ production sources directly.
 | t_fline_after_040, t_mmu_off, t_mmu_user_privilege | test_moira_exec.cpp | an unhandled F-line after `CINVA`, with or without a `NOP`, reaches the fault stub with the correct PC in the report and frame and the correct frame vector word. A program's vector 11 handler runs and stays installed. `t_mmu_off` checks that PFLUSH and PTEST advance with registers and CCR preserved and that MOVEC reads MMUSR as 0. `t_mmu_user_privilege` checks the stacked PC and SR in a program's vector 8 handler |
 | t_exec_task_final | test_moira_exec.cpp | an `AddTask()` entry on the stack the program supplied, and its `finalPC` routine with the entry's D0 |
 | (integration) | test_hello_thunks.cpp | A-line trap → `OpenLibrary` and `PutStr` thunks → return |
-| t_decline_*, t_moveq_*, t_no_cpu_*, t_run_fails | test_engine.cpp | the engine slice with two small test engines: a program ends as without an engine, values and flags of an engine come back, no engine CPU with `auto` and with `jit`, a `run()` that fails |
+| t_decline_*, t_moveq_*, t_no_cpu_*, t_run_fails | test_engine.cpp | the engine slice with two small test engines: a program ends as without an engine, values and flags of an engine come back, no engine CPU with `auto` and with `jit`, a `run()` that fails, and which start lines are information and which are errors |
 | t_fpu_rte_format3, t_fpu_step_exception*, t_fpu_run_exception* | test_engine.cpp | format 3 RTE and vector restoration, and format 0 and 3 arithmetic FPU exceptions from a Line-F step and a slice including VBR 0 |
 | task trap | regressions/run_trapcode.py, test_trapcode.cpp | `tc_TrapCode` entry and return, FPU arithmetic frames of formats 3 and 0, the default handler and the stack limits |
 | engine profile | regressions/run_engine_profile.py, test_engine_profile.c | base and 68040 FPU profile negotiation, including selection of 1.2 exception delivery and fallback when it is unavailable |
