@@ -254,7 +254,10 @@ ULONG m68k_ioreq_getmsg(struct M68KEmuContext *ctx, struct Message *msg)
             m68k_ioreq_out(ctx, msg);
         if (m->kind != DEV_AUDIO && !input_handler_command(m))
         {
-            if (m->native == io && m->m68k == addr)
+            /* GetMsg unlinked this reply. Leave the slot hold to the timer waiter. */
+            if (m->kind == DEV_TIMER && m->waiting)
+                msg->mn_Node.ln_Type = NT_FREEMSG;
+            else if (m->native == io && m->m68k == addr)
                 io_slot_done(ctx, m);
             return addr;
         }
@@ -2579,7 +2582,7 @@ IPTR m68k_WaitIO(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG addr = M68KEmu_GetA(cpu, 1);
     struct M68KIoMap *m = io_find(ctx, addr);
-    if (!m || m->lost_process_port)
+    if (!m || m->lost_process_port || (m->kind == DEV_TIMER && m->waiting))
         return (IPTR)(LONG)IOERR_NOCMD;
 
     if (m->audio_owner && audio_copy_done(m))
@@ -2602,7 +2605,15 @@ IPTR m68k_WaitIO(struct M68KEmuContext *ctx, void *cpu)
     }
     struct IORequest *io = m->native;
     m->waiting = TRUE;
-    BYTE err = io_wait(ctx, m);
+    BOOL collected = m->kind == DEV_TIMER && m68k_wait_timer(ctx, m);
+    if (m->native != io || m->m68k != addr)
+        return (IPTR)(LONG)IOERR_NOCMD;
+    if (m->lost_process_port)
+    {
+        m->waiting = FALSE;
+        return (IPTR)(LONG)IOERR_NOCMD;
+    }
+    BYTE err = (collected) ? io->io_Error : io_wait(ctx, m);
     if (m->native == io && m->m68k == addr)
     {
         m->queued = FALSE;

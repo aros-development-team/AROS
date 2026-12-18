@@ -225,6 +225,78 @@ BOOL m68k_task_removed(struct M68KEmuContext *ctx)
     return stop && __atomic_load_n(stop, __ATOMIC_RELAXED);
 }
 
+/* One sleep with the waiter linked across the entire unlocked interval. */
+static ULONG wait_cycle(struct M68KEmuContext *ctx, struct M68KTaskState *ts,
+                        ULONG sigs, ULONG us)
+{
+    struct M68KChipsetWaiter waiter;
+    BOOL timed = us != 0xFFFFFFFFu && cia_wait_req(ts);
+
+    if (timed)
+    {
+        /* Even a pending IRQ goes through Wait so a reasserting source
+           cannot spin with the program lock or starve a requested signal. */
+        if (us == 0) us = 1;
+        if (us > 2000000) us = 2000000;
+        ts->cia_req->tr_node.io_Command = TR_ADDREQUEST;
+        ts->cia_req->tr_time.tv_secs = us / 1000000;
+        ts->cia_req->tr_time.tv_micro = us % 1000000;
+        SendIO(&ts->cia_req->tr_node);
+    }
+    chipset_wait_begin(ctx, &waiter);
+    m68k_gil_release_wait(ctx);
+    ULONG r = Wait(sigs | SIGF_M68KEMU);
+    if (timed)
+        timer_reap(&ts->cia_req->tr_node, TRUE);
+    SetSignal(0, SIGF_M68KEMU);
+    m68k_gil_obtain(ctx);
+    BOOL changed = chipset_wait_end(ctx, &waiter);
+    if (!ctx->faulted && !m68k_task_removed(ctx) && (timed || changed))
+        M68KEmu_ServiceWaitIRQs(ctx, ts->cur_cpu);
+    return r;
+}
+
+/* The device owns this request. Only the private deadline goes to timer_reap().
+   Return FALSE to leave native collection and stopped waits to the device bridge. */
+BOOL m68k_wait_timer(struct M68KEmuContext *ctx, const struct M68KIoMap *m)
+{
+    struct M68KTaskState *ts = m68k_ts(ctx);
+    struct IORequest *io = m->native;
+    ULONG addr = m->m68k;
+    struct MsgPort *port = io->io_Message.mn_ReplyPort;
+    ULONG consumed = 0;
+
+    if (!port || !ts->cur_cpu || ctx->gil.depth > 1 || ctx->faulted ||
+        m68k_task_removed(ctx) || CheckIO(io) || !cia_wait_req(ts))
+        return FALSE;
+
+    ULONG vbr = M68KEmu_GetVBR(ts->cur_cpu);
+    unsigned ipl = (M68KEmu_GetSR(ts->cur_cpu) >> 8) & 7;
+    while (!ctx->faulted && !m68k_task_removed(ctx) && !CheckIO(io))
+    {
+        ULONG sigs = 0;
+        ULONG us = m68k_chipset_wait_us(ctx, vbr, ipl);
+
+        if ((port->mp_Flags & PF_ACTION) == PA_SIGNAL && port->mp_SigTask == ts->task &&
+            port->mp_SigBit < 32)
+            sigs = 1UL << port->mp_SigBit;
+        /* Even a signalling twin can be disarmed during the lock drop. */
+        if (us > 20000)
+            us = 20000;
+        consumed |= wait_cycle(ctx, ts, sigs, us) & sigs & ~SIGF_M68KEMU;
+        /* DOS can reclaim an embedded Process port during the sleep. */
+        if (m->native != io || m->m68k != addr || m->lost_process_port)
+            return FALSE;
+    }
+    BOOL done = CheckIO(io) != NULL && !m68k_task_removed(ctx);
+    if (done)
+        WaitIO(io);
+    if (consumed && !IsListEmpty(&port->mp_MsgList) &&
+        (port->mp_Flags & PF_ACTION) == PA_SIGNAL && port->mp_SigTask == ts->task)
+        SetSignal(consumed, consumed);
+    return done;
+}
+
 /* Wait() for sigs, or until the request completes, serving the timers */
 static ULONG wait_core(struct M68KEmuContext *ctx, ULONG sigs, struct IORequest *until)
 {
@@ -242,40 +314,14 @@ static ULONG wait_core(struct M68KEmuContext *ctx, ULONG sigs, struct IORequest 
     sigs &= ~SIGF_M68KEMU;
     for (;;)
     {
-        struct M68KChipsetWaiter waiter;
-        ULONG us;
-        BOOL timed, changed;
-
         if (until && CheckIO(until))
         {
             timer_reap(until, FALSE);
             SetSignal(0, SIGF_M68KEMU);
             return 0;
         }
-        us = m68k_chipset_wait_us(ctx, vbr, ipl);
-        timed = us != 0xFFFFFFFFu && cia_wait_req(ts);
-
-        if (timed)
-        {
-            /* Even a pending IRQ goes through Wait so a reasserting source
-               cannot spin with the guest lock or starve a requested signal. */
-            if (us == 0) us = 1;
-            if (us > 2000000) us = 2000000;
-            ts->cia_req->tr_node.io_Command = TR_ADDREQUEST;
-            ts->cia_req->tr_time.tv_secs = us / 1000000;
-            ts->cia_req->tr_time.tv_micro = us % 1000000;
-            SendIO(&ts->cia_req->tr_node);
-        }
-        chipset_wait_begin(ctx, &waiter);
-        m68k_gil_release_wait(ctx);
-        ULONG r = Wait(sigs | SIGF_M68KEMU);
-        if (timed)
-            timer_reap(&ts->cia_req->tr_node, TRUE);
-        SetSignal(0, SIGF_M68KEMU);
-        m68k_gil_obtain(ctx);
-        changed = chipset_wait_end(ctx, &waiter);
-        if (!ctx->faulted && !m68k_task_removed(ctx) && (timed || changed))
-            M68KEmu_ServiceWaitIRQs(ctx, ts->cur_cpu);
+        ULONG us = m68k_chipset_wait_us(ctx, vbr, ipl);
+        ULONG r = wait_cycle(ctx, ts, sigs, us);
         if (ctx->faulted || m68k_task_removed(ctx))
         {
             if (until)

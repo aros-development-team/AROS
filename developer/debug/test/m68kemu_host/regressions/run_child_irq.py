@@ -28,6 +28,8 @@ def prepare(bridge, output):
             wait_functions.insert(wait_functions.index("m68k_ts_timers_free"), helper)
     wait_functions.insert(wait_functions.index("wait_core"), "m68k_task_removed")
     wait_functions.insert(wait_functions.index("m68k_delay_ticks"), "delay_native")
+    wait_functions.insert(wait_functions.index("wait_core"), "wait_cycle")
+    wait_functions.insert(wait_functions.index("wait_core"), "m68k_wait_timer")
     wait_code = "".join(extract_function(tasks, name) for name in ("m68k_ts_find", "m68k_ts"))
     wait_code += task_code[task_code.index("void m68k_ts_main("):
                            task_code.index("static BOOL cia_wait_req(")]
@@ -43,6 +45,8 @@ def prepare(bridge, output):
         + "#undef m68k_window_flags_in\n")
 
     devices = (bridge / "m68kemu_devices.c").read_text()
+    (output / "timer_layout.inc").write_text(
+        devices[devices.index("#define IO_MSGTYPE"):devices.index("/* m68k IOAudio")])
     # Keep the request helpers in source order so the console goes through
     # the real dispatch, even when it shares that dispatch with audio.device.
     device_code = devices[devices.index("#define IO_MSGTYPE"):

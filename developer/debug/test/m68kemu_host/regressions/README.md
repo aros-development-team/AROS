@@ -2645,6 +2645,11 @@ clock and timer replace the native timer device. The runner reports each
 case and exits 1 if any case fails. All three are expected to fail on
 `a5e0f148`.
 
+The timer `WaitIO()` cases run with all user signals allocated. They check
+VBlank deadlines inside the call, outer registers, quick and completed
+requests, stale and shared signals, ignored and foreign ports, reuse from a server
+and `AbortIO()`.
+
 ## Chipset sources armed during Wait
 
 ```sh
@@ -3117,6 +3122,8 @@ exit; a unitless request skipping `AbortIO()` and closing if it completes
 within the bound or deferring otherwise; a departing Process exiting during
 the close drain lock drop without calling `WaitIO()` on the lost port; and
 a peer collecting a request before Process exit sets `lost_process_port`).
+A nested timer `WaitIO()` cannot take the outer waiter's slot. A peer
+`GetMsg()` during collection leaves no reply for a second removal.
 A stopped timer `DoIO()` clears its waiting mark without copying out the result.
 `test-input-handlers` covers `CloseDevice()` on `input.device`, including
 handler removal and linked handler replies. Cleanup leaves the binding and
@@ -3140,7 +3147,7 @@ defers if it needs a private queue and allocation fails.
 The completion poll is bounded per request. Native Paula, abort,
 synchronous I/O, close, input handler removal and program lock
 reacquisition can outlast it. Synchronous audio `DoIO()` can block
-when its existing port cannot wake the caller. `WaitIO()` retains
+when its existing port cannot wake the caller. Audio `WaitIO()` retains
 its native waiting behavior. An eligible non-quick refusal writes
 `IOERR_UNITBUSY` and posts no reply. The program must serialize
 collection through `WaitIO()` and `GetMsg()`.

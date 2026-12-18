@@ -734,6 +734,13 @@ static LONG io_wait(struct M68KEmuContext *ctx, struct M68KIoMap *m)
     return WaitIO(m->native);
 }
 
+static BOOL m68k_wait_timer(struct M68KEmuContext *ctx, const struct M68KIoMap *m)
+{
+    (void)ctx;
+    (void)m;
+    return FALSE;  /* No running CPU in this fixture. */
+}
+
 static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
 {
     (void)ctx;
