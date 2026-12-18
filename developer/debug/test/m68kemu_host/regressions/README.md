@@ -3036,6 +3036,11 @@ relocated Line-F vector that held the fault stub. The checks cover isolation bet
 `M68KEmu_RunTask` CPUs, `M68KEmu_Call68k` inheritance of the caller's
 `tc_TrapCode`, and rejection on the input callback CPU (`ts == nullptr`).
 
+Vector 10 bypasses `tc_TrapCode`. The separate `test_moira_exec` fixture
+steps an unclaimed A-line word between library calls with a counting
+handler at the original or relocated vector. It checks the stacked PC,
+the return after the word and bounded fault delivery without a handler.
+
 A handler that uses stack and chains without restoring SP can still push
 the stub's Line-A frame below the floor.
 

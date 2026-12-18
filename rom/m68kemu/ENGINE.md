@@ -869,7 +869,9 @@ present and imports an all-zero register bank and controls.
   engine.
 - The instruction a run stopped at without executing it is one step of the
   interpreter. An A-line opcode is a library call through the existing
-  dispatcher, with its exception frame and its RTE. Except for the FPU exits
+  dispatcher, with its exception frame and its RTE. An A-line word the
+  dispatcher does not claim takes vector 10 with the opcode PC stacked; an
+  empty slot or the startup RTE leads to the fault stub. Except for the FPU exits
   below, `STOP_EXCEPTION`, `STOP_UNSUPPORTED` and `STOP_PC_OUTSIDE` are
   handled the same way: the interpreter does what it does without an engine,
   which for an odd PC is to execute from it, not to raise vector 3. So

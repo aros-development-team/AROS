@@ -153,6 +153,12 @@ raises a Line-A exception. The exception handler:
 
 Unimplemented LVOs return 0 with a debug log message.
 
+An A-line word the dispatcher does not claim takes vector 10 in the
+program's vector table, with the stacked PC pointing at the word. If the
+slot is zero or still points at the startup RTE, the fault stub reports
+exception 10 and stops the program. Installing a handler leaves library
+calls working through the same dispatcher.
+
 ### Thunk System
 
 Thunks bridge the gap between the m68k calling convention (registers D0-D7/A0-A6)
