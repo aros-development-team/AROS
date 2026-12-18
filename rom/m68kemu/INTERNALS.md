@@ -1484,6 +1484,15 @@ Values flow from native to 68k only. Writing `Buffer` or `LongInt` and
 refreshing has no native effect. `Extension` and `AltKeyMap` stay 0.
 The contents are a snapshot from the last successful message or attribute sync.
 
+`gt_tags_in()` rebuilds `GTLV_Labels` as a native Exec list on every attachment,
+including reuse of the same program address. Each gadget keeps its own nodes
+and copies of the names until replacement, detach, `FreeGadgets` or context
+teardown. Detach with `~0` before editing, then attach again to show changes.
+`NULL` clears the list. An attached empty list keeps its identity.
+`GT_GetGadgetAttrsA` returns the program address for an attached list,
+`~0` after detach and zero after clearing. `GTLV_ShowSelected` resolves a
+`STRING_KIND` mirror to its native gadget and preserves `NULL` and `~0`.
+
 `CreateMenusA`, `FreeMenus`, `LayoutMenusA`, `LayoutMenuItemsA` build the strip
 natively and mirror it item by item with the `UserData` slots
 (`ctx->gtmenus[M68KEMU_MAX_GTMENUS]`); `ctx->menustrips[]` records strip
@@ -2663,6 +2672,12 @@ Messages the code prints mark the first group.
   cleared once whatever its backfill, since `SA_BitMap` is not passed on
   (`m68kemu_thunks.c`).
 - `ReadArgs` with a caller-supplied `RDArgs` returns 0 (`m68kemu_thunks.c`).
+- `GTLV_Labels` accepts up to 32767 nodes and a native copy of at most 4 MiB
+  including names. The walk follows `ln_Succ` only, as GadTools does, and the
+  copy gets its own backward links. A node without a name shows as an empty
+  line. Invalid forward links, unterminated names, exceeded limits and
+  allocation failures log a message that names the list and the node, and
+  supply `NULL`.
 
 Further limitations visible in the code:
 
@@ -2674,6 +2689,8 @@ Further limitations visible in the code:
   count, pens, pointer dimensions and offsets, GZZ fields and `MoreFlags` are
   snapshots at open. A native class that calls `ModifyIDCMP` directly, such as
   `window.class` setting `WA_IDCMP` on an open window, bypasses the mask update.
+- The bridge ignores `GTLV_CallBack` and uses the native listview renderer.
+  An unrecognized `GTLV_ShowSelected` gadget becomes `NULL`.
 - The I/O polling bound does not limit a native `audio.device` call.
   A stalled worker can block its caller indefinitely.
 - `LockBitMapTagList` with `LBMI_BASEADDRESS` returns NULL for a bitmap whose

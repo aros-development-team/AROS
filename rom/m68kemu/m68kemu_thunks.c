@@ -9009,8 +9009,8 @@ static ULONG gt_mirror(struct M68KEmuContext *ctx, struct Gadget *g, ULONG mprev
     return mg;
 }
 
-/* GadTools tags that carry a number, even one in the program's address
-   range. Another library can use the same tag value for a pointer
+/* Keep numbers and listview addresses for gt_tags_in in their original
+   32-bit form. Another library can use the same tag value for a pointer
    (GTMX_Active is ASLFR_InitialPattern), so only gt_tags_in uses this. */
 static BOOL gt_numeric_tag(ULONG tag)
 {
@@ -9021,12 +9021,140 @@ static BOOL gt_numeric_tag(ULONG tag)
         case GTSL_Min: case GTSL_Max: case GTSL_Level: case GTSL_MaxPixelLen:
         case GTSC_Top: case GTSC_Total: case GTSC_Visible:
         case GTLV_Top: case GTLV_Selected: case GTLV_MakeVisible:
+        case GTLV_Labels: case GTLV_ShowSelected: case GTLV_CallBack:
         case GTCY_Active: case GTMX_Active:
         case GTPA_Color: case GTPA_ColorOffset: case GTPA_NumColors:
             return TRUE;
         default:
             return FALSE;
     }
+}
+
+/* One gfx_owned block per attachment. The list comes first so the pointer
+   retained by GadTools also identifies the allocation. */
+struct GTLabels
+{
+    struct List list;
+    struct GTLabels *next;
+    struct Gadget *gadget;
+    ULONG address;
+    struct Node nodes[];
+};
+
+/* Measure first, then repeat the same checks while filling the block.
+   Nodes grow from the front, names from the end. ld_NumEntries is a WORD. */
+/* On a refusal *stop is the list or node the walk could not accept. */
+static ULONG gt_labels_walk(struct M68KEmuContext *ctx, ULONG ml, struct GTLabels *copy,
+                            ULONG capacity, ULONG *stop)
+{
+    ULONG used = sizeof(*copy), count = 0;
+    char *end = (copy) ? (char *)copy + capacity : NULL;
+
+    *stop = ml;
+    if ((ml & 1) || !m68k_in_mem(ctx, ml, 12) || m68k_read32(ctx, ml + 4))
+        return 0;
+    /* GadTools follows ln_Succ. ADDTAIL rebuilds even stale backward links. */
+    for (ULONG p = m68k_read32(ctx, ml); p != ml + 4; p = m68k_read32(ctx, p))
+    {
+        *stop = p;
+        if (count == 32767 || (p & 1) || !m68k_in_mem(ctx, p, M68K_SIZEOF_NODE))
+            return 0;
+        /* A node without a name shows as an empty line */
+        ULONG name = m68k_read32(ctx, p + 10), len = 0;
+        if ((name && !m68k_in_mem(ctx, name, 1)) || capacity - used <= sizeof(struct Node))
+            return 0;
+        if (name)
+        {
+            ULONG limit = capacity - used - sizeof(struct Node);
+            if (limit > ctx->mem_size - name)
+                limit = ctx->mem_size - name;
+            len = strnlen((const char *)ctx->mem + name, limit);
+            if (len == limit)
+                return 0;
+        }
+        used += sizeof(struct Node) + len + 1;
+        if (copy)
+        {
+            end -= len + 1;
+            memcpy(end, ctx->mem + name, len);
+            end[len] = 0;
+            copy->nodes[count].ln_Name = end;
+            ADDTAIL(&copy->list, &copy->nodes[count]);
+        }
+        count++;
+    }
+    return used;
+}
+
+static IPTR gt_labels_in(struct M68KEmuContext *ctx, ULONG ml)
+{
+    if (!ml) return 0;
+    if (ml == 0xffffffffUL) return (IPTR)-1;
+
+    ULONG stop, size = gt_labels_walk(ctx, ml, NULL, 4 * 1024 * 1024, &stop);
+    struct GTLabels *copy = (size) ? gfx_own(ctx, size) : NULL;
+    if (copy)
+    {
+        NEWLIST(&copy->list);
+        copy->address = ml;
+        if (gt_labels_walk(ctx, ml, copy, size, &stop) == size)
+            return (IPTR)&copy->list;
+        m68k_gfx_disown(ctx, copy);
+    }
+    m68k_log(ctx, "GTLV_Labels: cannot copy list at %08lx, stopped at %08lx: using NULL",
+             (unsigned long)ml, (unsigned long)stop);
+    return 0;
+}
+
+static struct GTLabels **gt_labels_slot(struct M68KEmuContext *ctx, struct Gadget *g)
+{
+    struct GTLabels **slot = &ctx->gt_labels;
+    while (*slot && (*slot)->gadget != g)
+        slot = &(*slot)->next;
+    return slot;
+}
+
+static void gt_labels_drop(struct M68KEmuContext *ctx, struct Gadget *g)
+{
+    struct GTLabels **slot = gt_labels_slot(ctx, g);
+    struct GTLabels *old = *slot;
+    if (old)
+    {
+        *slot = old->next;
+        m68k_gfx_disown(ctx, old);
+    }
+}
+
+/* The old list must survive the native call, including any redraw. */
+static void gt_tags_done(struct M68KEmuContext *ctx, struct Gadget *g, struct TagItem *tags)
+{
+    struct TagItem *ti, *state = tags;
+    if (!tags) return;
+    while ((ti = NextTagItem(&state)))
+    {
+        if (ti->ti_Tag != GTLV_Labels) continue;
+        gt_labels_drop(ctx, g);
+        if (!ti->ti_Data || ti->ti_Data == (IPTR)-1) continue;
+        struct GTLabels *copy = (struct GTLabels *)ti->ti_Data;
+        if (!g)
+        {
+            m68k_gfx_disown(ctx, copy);
+            continue;
+        }
+        copy->gadget = g;
+        copy->next = ctx->gt_labels;
+        ctx->gt_labels = copy;
+    }
+    FreeVec(tags);
+}
+
+static IPTR gt_show_selected(struct M68KEmuContext *ctx, ULONG mg)
+{
+    if (mg == 0xffffffffUL) return (IPTR)-1;
+    for (ULONG i = 0; i < ctx->num_gadmap; i++)
+        if (ctx->gadmap[i].m68k == mg && ctx->gadmap[i].gt == STRING_KIND + 1)
+            return (IPTR)ctx->gadmap[i].native;
+    return 0;
 }
 
 /* GadTools tags: the generic copy, with the label string arrays rebuilt
@@ -9038,10 +9166,12 @@ static struct TagItem *gt_tags_in(struct M68KEmuContext *ctx, ULONG mtags)
 
     while (tags && (ti = NextTagItem(&tstate)))
     {
-        /* Listview compares these pointer sentinels at native width. */
-        if ((ti->ti_Tag == GTLV_Labels || ti->ti_Tag == GTLV_ShowSelected) &&
-            ti->ti_Data == (IPTR)0xFFFFFFFFUL)
-            ti->ti_Data = (IPTR)-1;
+        if (ti->ti_Tag == GTLV_Labels)
+            ti->ti_Data = gt_labels_in(ctx, (ULONG)ti->ti_Data);
+        else if (ti->ti_Tag == GTLV_ShowSelected)
+            ti->ti_Data = gt_show_selected(ctx, (ULONG)ti->ti_Data);
+        else if (ti->ti_Tag == GTLV_CallBack)
+            ti->ti_Tag = TAG_IGNORE; /* A 68k Hook cannot render native nodes. */
         else if ((ti->ti_Tag == GTCY_Labels || ti->ti_Tag == GTMX_Labels) && ti->ti_Data)
         {
             ULONG ma = host_to_m68k(ctx, (APTR)ti->ti_Data), n = 0, i;
@@ -9180,7 +9310,7 @@ static IPTR thunk_gadtools_CreateGadgetA_g(struct M68KEmuContext *ctx, void *cpu
         while (ts && (t = NextTagItem(&ts)))
             bug("[m68kemu]   tag %08lx = %p\n", (unsigned long)t->ti_Tag, (APTR)t->ti_Data);
     }
-    if (tags) FreeVec(tags);
+    gt_tags_done(ctx, g, tags);
     return g ? gt_mirror(ctx, g, THUNK_A(0), THUNK_D(0)) : 0;
 }
 
@@ -9193,6 +9323,7 @@ static IPTR thunk_gadtools_FreeGadgets_g(struct M68KEmuContext *ctx, void *cpu)
     /* Drop the mirrors for the list that native FreeGadgets will walk. */
     for (struct Gadget *item = g; item; item = item->NextGadget)
     {
+        gt_labels_drop(ctx, item);
         for (ULONG i = 0; i < ctx->num_gadmap; i++)
             if (ctx->gadmap[i].native == item && ctx->gadmap[i].gt)
             {
@@ -9221,7 +9352,7 @@ static IPTR thunk_gadtools_GT_SetGadgetAttrsA_g(struct M68KEmuContext *ctx, void
     if (!g) return 0;
     tags = gt_tags_in(ctx, THUNK_A(3));
     GT_SetGadgetAttrsA(g, w, NULL, tags);
-    if (tags) FreeVec(tags);
+    gt_tags_done(ctx, g, tags);
     m68k_write16(ctx, mg + M68K_GAD_FLAGS, GT_MIRROR_FLAGS(g->Flags));
     gt_strinfo_sync_gadget(ctx, mg);
     return 0;
@@ -9261,6 +9392,11 @@ static IPTR thunk_gadtools_GT_GetGadgetAttrsA_g(struct M68KEmuContext *ctx, void
     for (i = 0; i < n; i++)
     {
         ULONG out = (ULONG)vals[i];
+        if (tags[i].ti_Tag == GTLV_Labels && vals[i] != (IPTR)-1)
+        {
+            struct GTLabels *copy = *gt_labels_slot(ctx, g);
+            out = (copy && vals[i] == (IPTR)&copy->list) ? copy->address : 0;
+        }
         if (tags[i].ti_Tag == GTST_String)
         {
             ULONG mbuf = gt_strinfo_buf(ctx, mg);
