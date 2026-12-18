@@ -9,9 +9,9 @@ include $(SRCDIR)/config/aros.cfg
 # the names listed in kernel_mmode.h through its own kernel_intern.h.
 #
 # Keyed by its role (mmode-riscv), as ../../kernel (native-riscv): each
-# M-mode platform invokes it from its own kernel targets
-# (riscv-virt/kernel). Its include priority sorts it with native-riscv,
-# after the platform directory (10) and before riscv-all (5).
+# M-mode platform invokes it from its own kernel targets (riscv-virt,
+# riscv-rp2350). Its include priority sorts it with native-riscv, after
+# the platform directory (10) and before riscv-all (5).
 #
 
 CFILES := \

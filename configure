@@ -11585,6 +11585,36 @@ printf "%s\n" "$darwin_sdk_path" >&6; }
         esac
         ;;
 
+    rp2350)
+        aros_flavour="standalone"
+        aros_target_arch="rp2350"
+        aros_isa_flags="$""(ISA_RISCV_FLAGS)"
+        aros_shared_default="no"
+        llvm_target_cpu="RISCV"
+        aros_kernel_toolchain=$aros_toolchain
+        kernel_toolchain_c_compiler=$toolchain_c_compiler
+        kernel_toolchain_cxx_compiler=$toolchain_cxx_compiler
+        if test "$aros_kernel_toolchain" = "llvm"; then
+            aros_kernel_llvmwrapper=yes
+        fi
+                                                gcc_default_cpu="rv32ima_zicsr_zifencei_zba_zbb_zbs_zbkb_zca_zcb_zcmp"
+        gcc_default_mode="ilp32"
+                        aros_enable_mmu=no
+                        PLATFORM_RISCVMMODE="#define __AROSPLATFORM_RISCV_MMODE__"
+        case "$target_cpu" in
+            *riscv64*)
+                as_fn_error $? "\"The RP2350 Hazard3 cores are 32bit - use --target=rp2350-riscv\"" "$LINENO" 5
+                ;;
+            *riscv*)
+                aros_target_cpu="riscv"
+                aros_object_format="riscvelf_aros"
+                ;;
+            *)
+                as_fn_error $? "\"Unsupported CPU '$target_cpu' for RP2350\"" "$LINENO" 5
+                ;;
+        esac
+        ;;
+
     stm32f7_discovery)
         aros_flavour="standalone"
         aros_target_arch="stm32f7_discovery"
