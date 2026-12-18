@@ -198,6 +198,9 @@ Device I/O is supported through the exec thunks. The full chain works:
 2. `CreateIORequest` → native IORequest, returns shadow address
 3. `OpenDevice` → resolves IORequest shadow, calls native OpenDevice
 4. `DoIO`/`SendIO`/`WaitIO`/`CheckIO`/`AbortIO` operate on native requests.
+   Pending `timer.device` `WaitIO()` serves interrupts between sleeps
+   using the task's private timer. A missing CPU or private timer, a missing
+   reply port or a recursive lock hold leaves the native wait in use.
    A live polling `WaitIO()` makes one release and one obtain. A recursive
    release can leave the lock held. When the poller sees the stop, it
    aborts an eligible incomplete request once. The reply bound starts after

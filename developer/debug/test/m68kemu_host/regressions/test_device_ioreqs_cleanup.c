@@ -757,6 +757,13 @@ static void stop_during_io(void)
     runner_removed = TRUE;
 }
 
+static BOOL m68k_wait_timer(struct M68KEmuContext *ctx, const struct M68KIoMap *m)
+{
+    (void)ctx;
+    (void)m;
+    return FALSE;  /* No running CPU in this fixture. */
+}
+
 static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
 { (void)ctx; return runner_removed; }
 static const BOOL *m68k_task_stop_flag(struct M68KEmuContext *ctx)
@@ -2841,6 +2848,39 @@ static void run_all_scenarios(void)
 #endif
 }
 
+static void test_timer_collector(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process owner, peer;
+    const ULONG addr = 0x2000;
+
+    setup_ctx(&ctx, &owner, &peer);
+    g_cur_task = &owner.pr_Task;
+    if (open_dev(&ctx, addr, make_68k_port(&ctx, 0x1000, 17), "timer.device"))
+        abort();
+    send_io(&ctx, addr);
+    struct M68KIoMap *m = io_find(&ctx, addr);
+    DevReqState *state = req_state(m->native);
+    m->waiting = TRUE;
+    CHECK(wait_io(&ctx, addr) == IOERR_NOCMD && m->waiting && m->queued && !state->waits,
+          "nested timer WaitIO leaves the collector and request in place");
+    m->waiting = FALSE;
+
+    g_race_ctx = &ctx;
+    g_peer_getmsg_req = state;
+    g_peer_getmsg_port = m->native->io_Message.mn_ReplyPort;
+    g_peer_getmsg_got = 0;
+    g_gil_release_hook = race_peer_getmsg_during_delay;
+    CHECK(wait_io(&ctx, addr) == IOERR_ABORTED && g_peer_getmsg_got == addr &&
+          !state->double_removes && !m->waiting && !m->queued && !m->pending,
+          "GetMsg during timer WaitIO removes the reply only once");
+    g_peer_getmsg_req = NULL;
+    g_peer_getmsg_port = NULL;
+    g_race_ctx = NULL;
+    close_dev(&ctx, addr);
+    g_cur_task = NULL;
+}
+
 static void test_stopped_doio(void)
 {
     struct M68KEmuContext ctx;
@@ -2864,6 +2904,7 @@ static void test_stopped_doio(void)
 
 int main(void)
 {
+    test_timer_collector();
     test_stopped_doio();
     test_input_reply_cleanup(INPUT_REPLY_LINKED, FALSE);
     test_input_reply_cleanup(INPUT_REPLY_LINKED, TRUE);
