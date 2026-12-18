@@ -22,7 +22,10 @@ PRIV_KERNEL_INCLUDES = \
 CFILES := \
         kernel_startup \
         kernel_console \
-        atomic_test
+        atomic_test \
+        cpuclock \
+        psram_init \
+        psram_test
 
 AFILES := \
         startup
@@ -53,11 +56,17 @@ endif
 
 # Kept unstripped (the symbols serve a crash dump and the debugger).
 # core.elf boots from flash; core-sram.elf, the same objects linked into
-# SRAM, is for a debugger load.
-$(OSGENDIR)/boot/core.elf: $(BSP_KOBJS) $(SRCDIR)/$(CURDIR)/ldscript.lds
+# SRAM, is for a debugger load. In core.elf, the code that must run
+# while QMI direct mode is on is RP2350_SRAMCODE, and check-sramtext.sh
+# fails the link if it refers to the XIP window; core-sram.elf has every
+# address in SRAM, so the check would prove nothing there.
+$(OSGENDIR)/boot/core.elf: $(BSP_KOBJS) $(SRCDIR)/$(CURDIR)/ldscript.lds \
+                          $(SRCDIR)/$(CURDIR)/check-sramtext.sh
 		@$(ECHO) "Creating   $@"
 		%mkdirs_q $(OSGENDIR)/boot
-		@$(KERNEL_LD) -Map $(OSGENDIR)/boot/core.map -T $(SRCDIR)/$(CURDIR)/ldscript.lds -o $@ $(filter %.o,$^) $(ELFCORELIBS)
+		@$(KERNEL_LD) -Map $(OSGENDIR)/boot/core.map -T $(SRCDIR)/$(CURDIR)/ldscript.lds -o $@ $(filter %.o,$^) $(ELFCORELIBS) || { $(RM) $@; exit 1; }
+		@$(ECHO) "Checking   $@ SRAM residency"
+		@$(SHELL) $(SRCDIR)/$(CURDIR)/check-sramtext.sh "$(TARGET_OBJDUMP)" "$@" || { $(RM) $@; exit 1; }
 
 $(OSGENDIR)/boot/core-sram.elf: $(BSP_KOBJS) $(SRCDIR)/$(CURDIR)/ldscript-sram.lds
 		@$(ECHO) "Creating   $@"

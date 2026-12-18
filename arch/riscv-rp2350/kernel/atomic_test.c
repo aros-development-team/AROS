@@ -19,7 +19,9 @@
                 the value it found; then the boot task and two tasks at
                 its priority add to one 32-bit and one 64-bit counter
                 for 1 s of mtime while the tick preempts them, and no
-                update may be lost.
+                update may be lost. All of it runs on words in the SRAM,
+                then again on a block in the PSRAM, memory that takes no
+                AMO; without PSRAM it fails, as testpsram does.
 */
 
 #include <exec/execbase.h>
@@ -28,6 +30,7 @@
 #include <proto/exec.h>
 
 #include "kernel_intern.h"
+#include "psram.h"
 
 #define ATOMIC_SPIN_TICKS       (MMODE_TIMEBASE_HZ)     /* 1 s of mtime */
 #define ATOMIC_MIN_HANDOVERS    3
@@ -248,10 +251,50 @@ static void atomicIn(volatile struct atomicArea *a, const char *where)
     atomicRace(a, where);
 }
 
+/* A block from the PSRAM: its header goes ahead of the SRAM's for this
+   one AllocMem */
+static struct atomicArea *psramArea(void)
+{
+    struct MemHeader *mh = __rp2350_mh_psram;
+    struct atomicArea *a;
+    BYTE pri;
+
+    Forbid();
+    pri = mh->mh_Node.ln_Pri;
+    Remove(&mh->mh_Node);
+    mh->mh_Node.ln_Pri = 127;
+    Enqueue(&SysBase->MemList, &mh->mh_Node);
+    a = AllocMem(sizeof(*a), MEMF_ANY | MEMF_CLEAR);
+    Remove(&mh->mh_Node);
+    mh->mh_Node.ln_Pri = pri;
+    Enqueue(&SysBase->MemList, &mh->mh_Node);
+    Permit();
+
+    if (a && ((APTR)a < mh->mh_Lower || (APTR)(a + 1) > mh->mh_Upper))
+    {
+        FreeMem(a, sizeof(*a));
+        a = NULL;
+    }
+    return a;
+}
+
 static int krnAtomicTest(void)
 {
     atomicFailed = 0;
     atomicIn(&sramArea, "SRAM");
+    if (__rp2350_mh_psram)
+    {
+        struct atomicArea *pa = psramArea();
+
+        atomicCheck(pa != NULL, "PSRAM", "no block from the PSRAM");
+        if (pa)
+        {
+            atomicIn(pa, "PSRAM");
+            FreeMem(pa, sizeof(*pa));
+        }
+    }
+    else
+        atomicCheck(0, "PSRAM", "no PSRAM header");
     krnUartPutStr(atomicFailed ? "[testatomic] FAIL\n"
                                : "[testatomic] PASS - atomic builtins without the A extension\n");
     return !atomicFailed;
