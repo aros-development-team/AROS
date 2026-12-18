@@ -868,7 +868,7 @@ present and imports an all-zero register bank and controls.
   below, `STOP_EXCEPTION`, `STOP_UNSUPPORTED` and `STOP_PC_OUTSIDE` are
   handled the same way: the interpreter does what it does without an engine,
   which for an odd PC is to execute from it, not to raise vector 3. So
-  `Supervisor()`, ordinary RTE, MOVEC, CINV, CPUSH, MOVE16 and the
+  `Supervisor()`, ordinary RTE, MOVEC, CINV, CPUSH, MOVE16, PFLUSH, PTEST and the
   vertical blank and CIA interrupts are the interpreter's code, unchanged.
 - With the FPU profile, a `STOP_EXCEPTION` with vector 11 for a coprocessor
   1 opcode is an instruction the engine declined, and goes to the

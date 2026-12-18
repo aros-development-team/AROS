@@ -587,6 +587,23 @@ public:
         return true;
     }
 
+    /* One instruction of the core. The 68040 PFLUSH and PTEST are not given
+       to it as they are: its handlers for them only throw. There is no MMU
+       here, so the translation cache is empty and translation is off: in
+       supervisor mode both do nothing, and the core runs a NOP in their
+       place, with its own prefetch, trace and interrupt handling. In user
+       mode they are privileged, and the core takes its privilege violation
+       on a RESET in their place. An exception or interrupt taken instead
+       refills the prefetch from memory, so the instruction is seen again. */
+    void executeInsn()
+    {
+        const u16 op = getIRD();
+
+        if (cpuModel == Model::M68LC040 && ((op & 0xFFE0) == 0xF500 || (op & 0xFFD8) == 0xF548))
+            setIRD((getSR() & 0x2000) ? 0x4E71 : 0x4E70);
+        execute();
+    }
+
     /* One interpreter instruction. After a Line-F FPU step, Moira has
        entered the Line-F exception: SR to supervisor without trace, a
        format 0 frame of 8 bytes, a jump to M68KEMU_RTE_ADDR with its
@@ -597,7 +614,7 @@ public:
     bool engFallback()
     {
         linef.in_fallback = true;
-        execute();
+        executeInsn();
         linef.in_fallback = false;
         if (linef.outcome == LineFStep::NONE)
             return true;
@@ -1931,7 +1948,7 @@ BOOL M68KEmu_CallInputCallback(struct M68KEmuContext *ctx, ULONG entry, const UL
             cpu->failInput("PC outside the program's memory");
             break;
         }
-        cpu->execute();
+        cpu->executeInsn();
     }
     if (!cpu->input_failure && !ctx->faulted)
         cpu->failInput("instruction budget exhausted");

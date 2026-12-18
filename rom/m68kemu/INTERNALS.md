@@ -312,7 +312,7 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
 - **What the engine does not execute is the interpreter's**: an A-line opcode
   (a library call, through `willExecute` with its frame and RTE), an instruction
   the engine declines, one that raises an exception, a fetch outside memory. So
-  `Supervisor()`, ordinary RTE, MOVEC, the 68040 cache instructions and
+  `Supervisor()`, ordinary RTE, MOVEC, the 68040 cache instructions, PFLUSH, PTEST and
   the interrupts are the code of this chapter, unchanged.
   The exception: with the FPU profile, a taken `FTRAPcc` (vector 7, format
   2 frame) or BSUN (vector 48, format 0 frame) that the engine reports is
@@ -459,6 +459,9 @@ clear, base 0 on a 68000 (programs may install their own table).
 - **ILLEGAL on MOVEC** (`0x4E7A`/`0x4E7B`) with no program handler: the
   instruction is skipped and the destination register reads 0, as an MMU that is
   switched off would answer (SysInfo reads the 68040 TT/MMU registers)
+- **PFLUSH and PTEST**: in supervisor mode, the core runs a NOP in their place.
+  In user mode, they raise a privilege violation. MMUSR reads 0 through the
+  MOVEC skip. There are no translation table walks or MMU emulation.
 - **LINEF**: `emulate040()` executes CINV and CPUSH as no-ops and MOVE16 as a
   16-byte copy (both the `(Ax)+,(Ay)+` and the absolute forms); other F-line
   instructions go to the program's handler, or to the fault stub. The fault
@@ -2241,7 +2244,7 @@ production sources directly.
 | t_exec_add | test_moira_exec.cpp | `MOVEQ #10,D0; ADDI.W #32,D0; RTS` → 42 |
 | t_exec_loop | test_moira_exec.cpp | loop summing 1..10 → 55 |
 | t_exec_memory_access | test_moira_exec.cpp | `MOVE.L` store/load round trip |
-| t_fline_after_040 | test_moira_exec.cpp | an unhandled F-line after `CINVA`, with or without a `NOP`, reaches the fault stub with the correct PC in the report and frame and the correct frame vector word. A program's vector 11 handler runs and stays installed |
+| t_fline_after_040, t_mmu_off, t_mmu_user_privilege | test_moira_exec.cpp | an unhandled F-line after `CINVA`, with or without a `NOP`, reaches the fault stub with the correct PC in the report and frame and the correct frame vector word. A program's vector 11 handler runs and stays installed. `t_mmu_off` checks that PFLUSH and PTEST advance with registers and CCR preserved and that MOVEC reads MMUSR as 0. `t_mmu_user_privilege` checks the stacked PC and SR in a program's vector 8 handler |
 | (integration) | test_hello_thunks.cpp | A-line trap → `OpenLibrary` and `PutStr` thunks → return |
 | t_decline_*, t_moveq_*, t_no_cpu_*, t_run_fails | test_engine.cpp | the engine slice with two small test engines: a program ends as without an engine, values and flags of an engine come back, no engine CPU with `auto` and with `jit`, a `run()` that fails |
 | t_fpu_rte_format3, t_fpu_step_exception*, t_fpu_run_exception* | test_engine.cpp | format 3 RTE and vector restoration, and format 0 and 3 arithmetic FPU exceptions from a Line-F step and a slice including VBR 0 |

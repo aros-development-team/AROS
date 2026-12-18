@@ -403,6 +403,112 @@ static void t_input_callback()
     OK();
 }
 
+static void t_mmu_off()
+{
+    TEST("PFLUSH and PTEST with translation off");
+    M68KEmuLibBase base = {};
+    auto *ctx = M68KEmu_CreateContext(&base);
+    CHK(ctx, "CreateContext failed");
+
+    /* Each MMU word is followed by MOVE.L Dn,(A1)+, then MOVEC MMUSR,D0. */
+    const UWORD prog[] = {
+        0xF500, 0x22C1, 0xF508, 0x22C2, 0xF510, 0x22C3, 0xF518, 0x22C4,
+        0xF548, 0x22C5, 0xF568, 0x22C6, 0xF509, 0x22C7, 0xF56A, 0x22C1,
+        0x4E7A, 0x0805, 0x4E71, 0x4E71
+    };
+    constexpr unsigned movec_word = sizeof(prog) / sizeof(prog[0]) - 4;
+    ULONG code = M68KEmu_HeapAlloc(ctx, sizeof(prog), 0);
+    ULONG markers = M68KEmu_HeapAlloc(ctx, movec_word * 2, MEMF_CLEAR);
+    CHK(code && markers, "HeapAlloc failed");
+    for (unsigned i = 0; i < sizeof(prog) / sizeof(prog[0]); ++i)
+        m68k_write16(ctx, code + i * 2, prog[i]);
+
+    ctx->low_guard = FALSE;
+    m68k_write16(ctx, M68KEMU_RTE_ADDR, 0x4E73);
+    m68k_write32(ctx, 4 * 4, M68KEMU_RTE_ADDR);
+    AROSMoira cpu(ctx);
+    cpu.setModel(Model::M68LC040);
+    cpu.reset();
+    cpu.setSR(0x2000);
+    for (int r = 0; r < 8; ++r)
+    {
+        cpu.setD(r, 0x12345670u + r);
+        cpu.setA(r, markers + r * 2);
+    }
+    cpu.setA(1, markers);
+    cpu.setA(7, ctx->stack_top - 16);
+    cpu.engSetPC(code);
+
+    for (unsigned i = 0; i < movec_word; i += 2)
+    {
+        std::array<u32, 8> d, a;
+        for (int r = 0; r < 8; ++r)
+        {
+            d[r] = cpu.getD(r);
+            a[r] = cpu.getA(r);
+        }
+        cpu.setCCR(0x1B);
+        CHK(cpu.engFallback(), "MMU instruction did not retire");
+        CHK(cpu.getPC() == code + 2 * (i + 1) && cpu.getPC0() == cpu.getPC(), "MMU PC");
+        CHK(cpu.getCCR() == 0x1B, "MMU instruction changed CCR");
+        for (int r = 0; r < 8; ++r)
+            CHK(cpu.getD(r) == d[r] && cpu.getA(r) == a[r], "MMU instruction changed registers");
+
+        CHK(cpu.engFallback() && cpu.getPC0() == code + 2 * (i + 2), "marker PC");
+        CHK(m68k_read32(ctx, markers + i * 2) == d[prog[i + 1] & 7], "missing marker");
+    }
+
+    CHK(cpu.getD(0) != 0, "D0 must start nonzero for MOVEC");
+    CHK(cpu.engFallback() && cpu.getPC0() == M68KEMU_RTE_ADDR, "MOVEC skip did not enter RTE");
+    CHK(cpu.engFallback() && cpu.getPC0() == code + 2 * (movec_word + 2) &&
+        cpu.getD(0) == 0 && !ctx->faulted, "MOVEC MMUSR did not read zero and resume");
+    M68KEmu_DestroyContext(ctx);
+    OK();
+}
+
+static void t_mmu_user_privilege()
+{
+    TEST("User-mode PFLUSHA and PTEST take vector 8");
+    M68KEmuLibBase base = {};
+    auto *ctx = M68KEmu_CreateContext(&base);
+    CHK(ctx, "CreateContext failed");
+
+    const UWORD words[] = {
+        0x46FC, 0x0000, 0xF518, 0x4E71, 0x4E71, /* MOVE #0,SR; PFLUSHA; NOP; NOP */
+        0x3017, 0x222F, 0x0002, 0x4E71, 0x4E71  /* MOVE.W (SP),D0; MOVE.L 2(SP),D1 */
+    };
+    const ULONG code = M68KEmu_HeapAlloc(ctx, sizeof(words), 0);
+    CHK(code, "HeapAlloc failed");
+    const ULONG mmu_pc = code + 4;
+    const ULONG handler = code + 10;
+    for (unsigned i = 0; i < sizeof(words) / sizeof(words[0]); ++i)
+        m68k_write16(ctx, code + i * 2, words[i]);
+    ctx->low_guard = FALSE;
+    m68k_write32(ctx, 8 * 4, handler);
+
+    for (const UWORD op : {0xF518, 0xF548})
+    {
+        m68k_write16(ctx, mmu_pc, op);
+        AROSMoira cpu(ctx);
+        cpu.setModel(Model::M68LC040);
+        cpu.reset();
+        cpu.setA(7, ctx->stack_top - 16);
+        cpu.setUSP(ctx->stack_top - 256);
+        cpu.setD(0, 0x2000);
+        cpu.engSetPC(code);
+
+        CHK(cpu.engFallback() && cpu.getPC0() == mmu_pc, "MOVE to SR did not reach MMU word");
+        CHK(cpu.engFallback() && cpu.getPC0() == handler, "vector 8 handler was not reached");
+        CHK(cpu.engFallback() && cpu.engFallback() && cpu.getPC0() == handler + 6 &&
+            !ctx->faulted, "vector 8 handler did not finish");
+        CHK(cpu.getD(1) == mmu_pc, "stacked PC did not point to the MMU word");
+        CHK(!(cpu.getD(0) & 0x2000), "stacked SR had S set");
+    }
+
+    M68KEmu_DestroyContext(ctx);
+    OK();
+}
+
 static void t_fline_after_040()
 {
     TEST("Unconsumed F-line after emulated 68040 instruction faults instead of looping");
@@ -923,6 +1029,8 @@ int main()
     t_custom_autovector();
     t_qblit_stop_return_sr();
     t_input_callback();
+    t_mmu_off();
+    t_mmu_user_privilege();
     t_fline_after_040();
     t_odd_vbr_vectors();
     t_linea_vbr_supervisor();
