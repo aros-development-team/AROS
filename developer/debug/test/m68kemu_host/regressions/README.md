@@ -2562,6 +2562,10 @@ The checks cover the initial write, later writes and changes to period
 and volume while DMA is active. A quick period or volume update must
 skip WaitIO. The delayed flush exercises the shared control path after
 the device clears IOF_QUICK and checks reply signalling and GIL restoration.
+After a private write fails, the fixture checks that the channel bit clears
+without an audio request or automatic retry. Setting the bit again, with or
+without a prior clear, must submit one write and latch the request on success.
+The stub distinguishes a plain abort from losing the channel to another program.
 At `cbfa7f45`, the device sees zero flags on writes and only IOF_QUICK on
 controls. No Moira checkout or native audio device is required.
 

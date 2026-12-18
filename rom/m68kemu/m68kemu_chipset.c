@@ -4,6 +4,7 @@
     m68kemu.library - custom chip and CIA register handling
 */
 #include <aros/debug.h>
+#include <exec/errors.h>
 #include <exec/memory.h>
 #include <devices/audio.h>
 #include <devices/timer.h>
@@ -988,7 +989,7 @@ struct M68KPaula
     struct IORequest *holder;     /* the guest's allocation request */
     struct IOAudio *owned;       /* private open for register-only playback */
     UWORD key;
-    ULONG mask;
+    ULONG mask;                  /* channels whose key is still trusted */
     struct M68KPaulaChan ch[4];
 };
 
@@ -1334,6 +1335,37 @@ static void paula_stop(struct M68KEmuContext *ctx, struct M68KPaula *p, struct M
     c->dma = c->reload = FALSE;
 }
 
+static void paula_check_allocation(struct M68KEmuContext *ctx, struct M68KPaula *p, UWORD active)
+{
+    for (int ch = 0; ch < 4; ch++)
+    {
+        struct M68KPaulaChan *c = &p->ch[ch];
+        UWORD bit = 1U << ch;
+
+        if (!(active & bit) || (p->mask & bit) || !paula_length(ctx, p, c))
+            continue;
+        /* Taking a channel flushes its writes with the same error as AbortIO. */
+        if (c->one->ioa_Request.io_Error == IOERR_ABORTED && c->ctl)
+        {
+            paula_control(ctx, p, c, CMD_READ);
+            if (!c->ctl->ioa_Request.io_Error)
+            {
+                p->mask |= bit;
+                continue;
+            }
+        }
+
+        /* The private open covers all channels. Drain it before starting over. */
+        for (int i = 0; i < 4; i++)
+            if (p->ch[i].dma)
+                paula_stop(ctx, p, &p->ch[i]);
+        paula_close_owned(ctx, p);
+        p->device = NULL;
+        p->mask = p->key = 0;
+        return;
+    }
+}
+
 static void paula_update_dma(struct M68KEmuContext *ctx)
 {
     struct M68KPaula *p = ctx->chipset.paula;
@@ -1344,6 +1376,8 @@ static void paula_update_dma(struct M68KEmuContext *ctx)
     if (!p)
         return;
     p->trace = ctx->trace_calls;
+    if (p->owned && (active & ~p->mask))
+        paula_check_allocation(ctx, p, active);
     if (!p->device)
     {
         for (int ch = 0; ch < 4; ch++)
@@ -1416,15 +1450,20 @@ static void paula_poll(struct M68KEmuContext *ctx, UWORD dispatchable)
         }
 
         io = &c->one->ioa_Request;
-        if (io->io_Message.mn_Node.ln_Type && CheckIO(io))
+        if (!io->io_Message.mn_Node.ln_Type || !CheckIO(io))
+            continue;
+        paula_reclaim(ctx, p, c->one);
+        if (io->io_Error)
         {
-            paula_reclaim(ctx, p, c->one);
-            if (!io->io_Error)
-            {
-                chip->intreq |= bit;
-                c->reload = TRUE;
-            }
+            /* Only a new channel enable may restart a failed write. */
+            c->dma = FALSE;
+            chip->dmacon &= ~(1U << ch);
+            if (io->io_Error == ADIOERR_NOALLOCATION || io->io_Error == IOERR_ABORTED)
+                p->mask &= ~(1U << ch);
+            continue;
         }
+        chip->intreq |= bit;
+        c->reload = TRUE;
     }
 }
 
