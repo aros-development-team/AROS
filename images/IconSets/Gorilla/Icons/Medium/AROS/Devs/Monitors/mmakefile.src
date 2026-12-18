@@ -6,7 +6,7 @@ include $(SRCDIR)/config/aros.cfg
 # hand, only on machines that actually want a display-less driver.
 STORAGEICONS := Wrapper Headless
 PCIDEVSICONS   := ATI AMDGPU NVidia
-PCDEVSICONS    := IntelGMA VMWare
+PCDEVSICONS    := IntelGMA VMWare IntelHD
 # Cards on a PCI bus can be fitted to any machine that has one
 ifeq ($(filter pc sbi,$(AROS_TARGET_ARCH)),)
 PCIDEVSDIR := $(AROSDIR)/Storage/Monitors
