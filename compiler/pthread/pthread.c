@@ -69,6 +69,8 @@ static LONG tlsslot;
 // identifier above the table instead, counted up and kept in a second slot.
 static LONG idslot;
 static pthread_t foreignids;
+// A worker's own index + 1, so GetThreadId() need not search threads[].
+static LONG selfslot;
 #endif
 
 //
@@ -158,6 +160,35 @@ ThreadInfo *GetSelfInfo(void)
     return GetThreadInfo(thread == PTHREAD_THREADS_MAX ? 0 : thread);
 }
 
+// Called with thread_sem held before the first worker starts: the slot
+// workers keep their index in. Without it GetThreadId() searches.
+void PrepareSelfSlot(void)
+{
+#if defined(__AROS__)
+    struct Library *TaskResBase;
+
+    if (selfslot)
+        return;
+    ObtainSemaphore(&tls_sem);
+    if (!tlstaskres)
+        tlstaskres = OpenResource("task.resource");
+    if ((TaskResBase = tlstaskres))
+        selfslot = AllocTaskStorageSlot();
+    ReleaseSemaphore(&tls_sem);
+#endif
+}
+
+// A starting worker records its index for GetThreadId().
+void SetSelfSlot(pthread_t thread)
+{
+#if defined(__AROS__)
+    struct Library *TaskResBase = tlstaskres;
+
+    if (selfslot && thread < PTHREAD_THREADS_MAX)
+        SetTaskStorageSlot(selfslot, thread + 1);
+#endif
+}
+
 // The identifier of a calling task that is not a pthread: the same value on
 // every call, different from every other task's and never below
 // PTHREAD_THREADS_MAX. 0 if it cannot be stored.
@@ -203,6 +234,18 @@ pthread_t GetThreadId(struct Task *task)
     pthread_t i, used = __atomic_load_n(&threads_used, __ATOMIC_ACQUIRE);
 
     DB2(bug("%s(%p)\n", __FUNCTION__, task));
+
+#if defined(__AROS__)
+    // the calling worker's slot, checked as the search below would
+    if (selfslot && task && task == GET_THIS_TASK)
+    {
+        struct Library *TaskResBase = tlstaskres;
+
+        i = (pthread_t)GetTaskStorageSlot(selfslot);
+        if (i-- && i < used && threads[i]->task == task && !threads[i]->finished)
+            return i;
+    }
+#endif
 
     // 0 is main task, First thread id will be 1 so that it is different than default value of pthread_t
     for (i = 0; i < used; i++)
@@ -2826,6 +2869,13 @@ void __pthread_Exit_Func(void)
         SetTaskStorageSlot(idslot, 0);
         FreeTaskStorageSlot(idslot);
         idslot = 0;
+    }
+    if (selfslot)
+    {
+        struct Library *TaskResBase = tlstaskres;
+
+        FreeTaskStorageSlot(selfslot);
+        selfslot = 0;
     }
 #endif
 }
