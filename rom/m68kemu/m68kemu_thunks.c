@@ -3720,173 +3720,297 @@ static int rda_kinds(const char *tmpl, UBYTE *kind, int maxargs)
     return n;
 }
 
-/* ReadArgs() fills the array with pointers into native memory: strings,
-   LONGs for /N and string arrays for /M. The m68k side needs them in
-   containment, so they are copied into one block per ReadArgs() call that
-   FreeArgs() releases again. */
-static IPTR thunk_dos_ReadArgs(struct M68KEmuContext *ctx, void *cpu)
+/* Only a DOS_RDARGS shadow owns a native DOS object. A program can also
+   put the same 32-byte structure on its stack or in its data. */
+static struct RDArgs *rda_object(struct M68KEmuContext *ctx, ULONG m)
 {
-    const char *tmpl = (const char *)m68k_to_host(ctx, THUNK_D(1));
-    ULONG m68k_array = THUNK_D(2);
-    ULONG m68k_rdargs = THUNK_D(3);
-    UBYTE kind[64];
-    IPTR *host_array;
-    struct RDArgs *result;
-    int nargs, i, slot;
-    ULONG need = 0, block = 0, pos;
+    const struct M68KStructLayout *layout = shadow_find_layout("RDArgs");
 
-    if (!tmpl) return 0;
-    if (m68k_rdargs)
+    for (UWORD i = 0; layout && i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == m &&
+            ctx->shadow_map[i].type == layout->shadow_type)
+            return ctx->shadow_map[i].native_ptr;
+    return NULL;
+}
+
+static LONG rda_input(struct M68KEmuContext *ctx, ULONG m, struct RDArgs *rd, UBYTE **work)
+{
+    ULONG src = m68k_read32(ctx, m);
+    LONG len = (LONG)m68k_read32(ctx, m + 4);
+    LONG cur = (LONG)m68k_read32(ctx, m + 8);
+    ULONG buf = m68k_read32(ctx, m + 16);
+    LONG size = (LONG)m68k_read32(ctx, m + 20);
+    ULONG help = m68k_read32(ctx, m + 24);
+
+    /* /F can inspect the byte at CS_Length. Never import RDA_DAList or
+       the native flag that tells FreeArgs to free the structure itself. */
+    if ((src && (cur < 0 || cur > len || !m68k_in_mem(ctx, src, (ULONG)len + 1))) ||
+        !m68k_argument_string(ctx, help))
+        return ERROR_BAD_NUMBER;
+    rd->RDA_Source.CS_Buffer = m68k_to_host(ctx, src);
+    rd->RDA_Source.CS_Length = len;
+    rd->RDA_Source.CS_CurChr = cur;
+    rd->RDA_ExtHelp = m68k_to_host(ctx, help);
+    rd->RDA_Flags = m68k_read32(ctx, m + 28) & (RDAF_STDIN | RDAF_NOALLOC | RDAF_NOPROMPT);
+    rd->RDA_BufSiz = size;
+    rd->RDA_Buffer = NULL;
+    if (rd->RDA_Flags & RDAF_NOALLOC)
     {
-        bug("[m68kemu] ReadArgs with a caller-supplied RDArgs is not supported\n");
-        return 0;
+        /* Native FreeArgs calls FreeVec on the successful parse's string
+           buffer even for NOALLOC. Give it a private copy it can free. */
+        if (size <= 0 || !m68k_in_mem(ctx, buf, size) ||
+            m68k_guest_write_guarded(ctx, buf, size))
+            return ERROR_NO_FREE_STORE;
+        rd->RDA_Buffer = AllocVec(size, MEMF_ANY);
+        if (!rd->RDA_Buffer)
+            return ERROR_NO_FREE_STORE;
+        *work = ctx->mem + buf;
+        CopyMem(*work, rd->RDA_Buffer, size);
     }
+    return 0;
+}
 
-    nargs = rda_kinds(tmpl, kind, sizeof(kind));
-    if (nargs > (int)sizeof(kind))
-        return 0;
+static LONG rda_prepare(struct M68KEmuContext *ctx, struct M68KReadArgs *call,
+                        ULONG m, UBYTE **work)
+{
+    struct RDArgs *rd;
+    LONG error;
 
-    for (slot = 0; slot < M68KEMU_MAX_RDARGS; slot++)
-        if (!ctx->rdargs_blocks[slot].rd)
-            break;
-    if (slot == M68KEMU_MAX_RDARGS)
-        return 0;
+    if (!m68k_in_mem(ctx, m, 32) || !m68k_write_allowed(ctx, m + 8) ||
+        !m68k_write_allowed(ctx, m + 28))
+        return ERROR_BAD_NUMBER;
+    rd = rda_object(ctx, m);
+    if (!rd)
+    {
+        if (shadow_lookup(ctx, m))
+            return ERROR_BAD_NUMBER;
+        rd = AllocVec(sizeof(*rd), MEMF_CLEAR);
+        if (!rd)
+            return ERROR_NO_FREE_STORE;
+        call->temporary = TRUE;
+    }
+    error = rda_input(ctx, m, rd, work);
+    if (!error)
+        call->rd = rd;
+    else if (call->temporary)
+        FreeVec(rd);
+    return error;
+}
 
-    host_array = (IPTR *)AllocMem(2 * nargs * sizeof(IPTR), MEMF_CLEAR);
-    if (!host_array) return 0;
+static LONG rda_parse(struct M68KEmuContext *ctx, struct M68KReadArgs *call,
+                      ULONG m, const char *tmpl, SIPTR *array)
+{
+    UBYTE *work = NULL;
+    LONG error = (m) ? rda_prepare(ctx, call, m, &work) : 0;
+    struct RDArgs *rd = call->rd;
 
-    for (i = 0; i < nargs; i++)
+    if (error)
+        return error;
+    call->rd = ReadArgs((CONST_STRPTR)tmpl, array, rd);
+    error = (call->rd) ? 0 : IoErr();
+    if (rd)
+    {
+        if (work && call->rd)
+            CopyMem(rd->RDA_Buffer, work, rd->RDA_BufSiz);
+        else if (work)
+            FreeVec(rd->RDA_Buffer);
+        m68k_write32(ctx, m + 8, rd->RDA_Source.CS_CurChr);
+        m68k_write32(ctx, m + 28, rd->RDA_Flags);
+        if (!call->rd && call->temporary)
+            FreeVec(rd);
+    }
+    return error;
+}
+
+/* With no destination, count the same bytes the copy pass will use. */
+static void rda_string(UBYTE *dest, ULONG *pos, const char *s)
+{
+    do
+    {
+        if (dest)
+            dest[*pos] = *s;
+        (*pos)++;
+    } while (*s++);
+}
+
+static ULONG rda_value(struct M68KEmuContext *ctx, ULONG *pos, UBYTE kind, SIPTR value)
+{
+    ULONG start = *pos;
+    UBYTE *dest = (ctx) ? ctx->mem : NULL;
+
+    if (!value || kind == RDA_KIND_SWITCH)
+        return (ULONG)value;
+    if (kind == RDA_KIND_NUMBER)
+    {
+        if (ctx)
+            m68k_write32(ctx, start, (ULONG)*(LONG *)value);
+        *pos += sizeof(LONG);
+    }
+    else if (kind == RDA_KIND_MULTI)
+    {
+        char **items = (char **)value;
+        ULONG count = 0;
+
+        while (items[count])
+            count++;
+        *pos += (count + 1) * 4;
+        for (ULONG j = 0; j < count; j++)
+        {
+            if (ctx)
+                m68k_write32(ctx, start + j * 4, *pos);
+            rda_string(dest, pos, items[j]);
+        }
+        if (ctx)
+            m68k_write32(ctx, start + count * 4, 0);
+    }
+    else
+        rda_string(dest, pos, (const char *)value);
+    *pos = (*pos + 3) & ~3;
+    return start;
+}
+
+static LONG rda_results(struct M68KEmuContext *ctx, struct M68KReadArgs *call,
+                        ULONG array, SIPTR *values, UBYTE *kind, int nargs)
+{
+    ULONG pos = 0;
+
+    for (int i = 0; i < nargs; i++)
+        rda_value(NULL, &pos, kind[i], values[i]);
+    if (pos)
+    {
+        call->addr = M68KEmu_HeapAlloc(ctx, pos, 0);
+        if (!call->addr)
+            return ERROR_NO_FREE_STORE;
+        call->size = pos;
+    }
+    pos = call->addr;
+    for (int i = 0; i < nargs; i++)
+        m68k_write32(ctx, array + i * 4, rda_value(ctx, &pos, kind[i], values[i]));
+    return 0;
+}
+
+static void rda_release(struct M68KEmuContext *ctx, struct M68KReadArgs *call)
+{
+    if (call->size)
+        M68KEmu_HeapFree(ctx, call->addr, call->size);
+    if (call->key >= M68KEMU_HANDLE_BASE)
+        m68k_bptr_drop(ctx, call->key);
+    FreeArgs(call->rd);
+    if (call->temporary)
+        FreeVec(call->rd);
+    memset(call, 0, sizeof(*call));
+}
+
+static struct M68KReadArgs *rda_find(struct M68KEmuContext *ctx, ULONG key)
+{
+    for (int i = 0; i < M68KEMU_MAX_RDARGS; i++)
+        if (ctx->rdargs_blocks[i].key == key)
+            return &ctx->rdargs_blocks[i];
+    return NULL;
+}
+
+static LONG rda_defaults(struct M68KEmuContext *ctx, ULONG m68k_array, SIPTR *host_array,
+                         UBYTE *kind, int nargs)
+{
+    for (int i = 0; i < nargs; i++)
     {
         ULONG v = m68k_read32(ctx, m68k_array + i * 4);
         /* defaults: numbers and strings the program points at in containment */
         if (v && kind[i] == RDA_KIND_NUMBER)
         {
             LONG *def = AllocMem(sizeof(LONG), MEMF_ANY);
-            if (def)
-                *def = (LONG)m68k_read32(ctx, v);
-            host_array[i] = (IPTR)def;
-            host_array[nargs + i] = (IPTR)def;     /* ours, freed below */
+            if (!def)
+                return ERROR_NO_FREE_STORE;
+            *def = (LONG)m68k_read32(ctx, v);
+            host_array[i] = (SIPTR)def;
+            host_array[nargs + i] = (SIPTR)def;     /* ours, freed below */
         }
         else if (v && kind[i] == RDA_KIND_STRING)
-            host_array[i] = (IPTR)m68k_to_host(ctx, v);
+        {
+            if (!m68k_argument_string(ctx, v))
+                return ERROR_BAD_NUMBER;
+            host_array[i] = (SIPTR)m68k_to_host(ctx, v);
+        }
         else
-            host_array[i] = (IPTR)v;
+            host_array[i] = (SIPTR)v;
     }
+    return 0;
+}
 
-    result = ReadArgs(tmpl, host_array, NULL);
+static IPTR thunk_dos_ReadArgs(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG name = THUNK_D(1), array = THUNK_D(2), m = THUNK_D(3);
+    const char *tmpl = m68k_to_host(ctx, name);
+    UBYTE kind[64];
+    struct M68KReadArgs *slot = rda_find(ctx, 0);
+    struct M68KReadArgs call = {0};
+    SIPTR *values;
+    int nargs;
+    LONG error;
 
-    if (result)
+    if (!tmpl || !m68k_argument_string(ctx, name) ||
+        (nargs = rda_kinds(tmpl, kind, sizeof(kind))) > (int)sizeof(kind))
     {
-        /* size the containment block */
-        for (i = 0; i < nargs; i++)
-        {
-            if (!host_array[i]) continue;
-            switch (kind[i])
-            {
-            case RDA_KIND_STRING: need += strlen((char *)host_array[i]) + 1; break;
-            case RDA_KIND_NUMBER: need += sizeof(LONG); break;
-            case RDA_KIND_MULTI:
-            {
-                char **m = (char **)host_array[i];
-                ULONG cnt = 0;
-                while (m[cnt]) { need += strlen(m[cnt]) + 1; cnt++; }
-                need += (cnt + 1) * 4;
-                break;
-            }
-            default: break;
-            }
-            need = (need + 3) & ~3;
-        }
-        if (need)
-            block = M68KEmu_HeapAlloc(ctx, need, 0);
-        if (need && !block)
-        {
-            FreeArgs(result);
-            result = NULL;
-        }
+        SetIoErr(ERROR_BAD_TEMPLATE);
+        return 0;
     }
-
-    if (result)
+    if (m && rda_find(ctx, m))
     {
-        pos = block;
-        for (i = 0; i < nargs; i++)
-        {
-            ULONG v = 0;
-            if (host_array[i])
-            {
-                switch (kind[i])
-                {
-                case RDA_KIND_SWITCH:
-                    v = (ULONG)host_array[i];
-                    break;
-                case RDA_KIND_STRING:
-                {
-                    ULONG len = strlen((char *)host_array[i]) + 1;
-                    CopyMem((APTR)host_array[i], m68k_to_host(ctx, pos), len);
-                    v = pos;
-                    pos = (pos + len + 3) & ~3;
-                    break;
-                }
-                case RDA_KIND_NUMBER:
-                    m68k_write32(ctx, pos, (ULONG)*(LONG *)host_array[i]);
-                    v = pos;
-                    pos += sizeof(LONG);
-                    break;
-                case RDA_KIND_MULTI:
-                {
-                    char **m = (char **)host_array[i];
-                    ULONG cnt = 0, j, arr;
-                    while (m[cnt]) cnt++;
-                    arr = pos;
-                    pos += (cnt + 1) * 4;
-                    for (j = 0; j < cnt; j++)
-                    {
-                        ULONG len = strlen(m[j]) + 1;
-                        CopyMem(m[j], m68k_to_host(ctx, pos), len);
-                        m68k_write32(ctx, arr + j * 4, pos);
-                        pos += len;
-                    }
-                    m68k_write32(ctx, arr + cnt * 4, 0);
-                    pos = (pos + 3) & ~3;
-                    v = arr;
-                    break;
-                }
-                }
-            }
-            m68k_write32(ctx, m68k_array + i * 4, v);
-        }
-        ctx->rdargs_blocks[slot].rd   = result;
-        ctx->rdargs_blocks[slot].addr = block;
-        ctx->rdargs_blocks[slot].size = need;
+        SetIoErr(ERROR_OBJECT_IN_USE);
+        return 0;
+    }
+    if (!slot || !(values = AllocMem(2 * nargs * sizeof(SIPTR), MEMF_CLEAR)))
+    {
+        SetIoErr(ERROR_NO_FREE_STORE);
+        return 0;
     }
 
-    for (i = 0; i < nargs; i++)
-        if (host_array[nargs + i])
-            FreeMem((APTR)host_array[nargs + i], sizeof(LONG));
-    FreeMem(host_array, 2 * nargs * sizeof(IPTR));
-    return result ? (IPTR)m68k_bptr_out(ctx, (BPTR)result) : 0;
+    error = rda_defaults(ctx, array, values, kind, nargs);
+    if (!error)
+        error = rda_parse(ctx, &call, m, tmpl, values);
+    if (call.rd)
+    {
+        call.key = (m) ? m : m68k_bptr_out(ctx, (BPTR)call.rd);
+        error = (call.key) ? rda_results(ctx, &call, array, values, kind, nargs)
+                           : ERROR_NO_FREE_STORE;
+        if (error)
+            rda_release(ctx, &call);
+        else
+            *slot = call;
+    }
+    for (int i = 0; i < nargs; i++)
+        if (values[nargs + i])
+            FreeMem((APTR)values[nargs + i], sizeof(LONG));
+    FreeMem(values, 2 * nargs * sizeof(SIPTR));
+    if (!call.rd)
+        SetIoErr(error);
+    return call.key;
 }
 
 /* -858: FreeArgs(D1=rdargs) */
 static IPTR thunk_dos_FreeArgs(struct M68KEmuContext *ctx, void *cpu)
 {
-    struct RDArgs *rdargs = (struct RDArgs *)m68k_bptr_in(ctx, THUNK_D(1));
-    int slot;
+    ULONG m = THUNK_D(1);
+    struct M68KReadArgs *call = (m) ? rda_find(ctx, m) : NULL;
 
-    if (!rdargs) return 0;
-    for (slot = 0; slot < M68KEMU_MAX_RDARGS; slot++)
-    {
-        if (ctx->rdargs_blocks[slot].rd == rdargs)
-        {
-            if (ctx->rdargs_blocks[slot].size)
-                M68KEmu_HeapFree(ctx, ctx->rdargs_blocks[slot].addr, ctx->rdargs_blocks[slot].size);
-            ctx->rdargs_blocks[slot].rd = NULL;
-            break;
-        }
-    }
-    m68k_bptr_drop(ctx, THUNK_D(1));
-    FreeArgs(rdargs);
+    if (call)
+        rda_release(ctx, call);
     return 0;
+}
+
+static void rda_free_object(struct M68KEmuContext *ctx, ULONG m)
+{
+    struct RDArgs *rd = rda_object(ctx, m);
+
+    if (rd)
+    {
+        struct M68KReadArgs *call = rda_find(ctx, m);
+
+        if (call)
+            rda_release(ctx, call);
+        FreeDosObject(DOS_RDARGS, rd);
+        shadow_destroy(ctx, shadow_find_layout("RDArgs"), m);
+    }
 }
 
 
@@ -4496,6 +4620,16 @@ static IPTR thunk_dos_AllocDosObject(struct M68KEmuContext *ctx, void *cpu)
     if (tags) FreeVec(tags);
     if (!obj) return 0;
     if (type == DOS_FIB) return shadow_create_by_name(ctx, "FileInfoBlock", obj);
+    if (type == DOS_RDARGS)
+    {
+        ULONG m = shadow_create_by_name(ctx, "RDArgs", obj);
+        if (!m)
+        {
+            FreeDosObject(type, obj);
+            SetIoErr(ERROR_NO_FREE_STORE);
+        }
+        return m;
+    }
     if (type == DOS_EXALLCONTROL)
     {
         FreeDosObject(DOS_EXALLCONTROL, obj);
@@ -4520,6 +4654,11 @@ static IPTR thunk_dos_FreeDosObject(struct M68KEmuContext *ctx, void *cpu)
     ULONG type = THUNK_D(1), m = THUNK_D(2);
     APTR obj;
 
+    if (type == DOS_RDARGS)
+    {
+        rda_free_object(ctx, m);
+        return 0;
+    }
     if (type == DOS_FIB && m && (obj = shadow_lookup(ctx, m)))
     {
         FreeDosObject(DOS_FIB, obj);

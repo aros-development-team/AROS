@@ -75,7 +75,8 @@ translates it itself with `m68k_native_out()`: a pointer into containment
 becomes its m68k address, anything else a handle, at any address. The
 generated thunks do so for every pointer the native function returns, except
 a shadow copy, a BPTR and the functions of `returns_arg_pointer()`; the
-hand-written ones for `RemHead`/`RemTail` of a native list, `AllocDosObject`,
+hand-written ones for `RemHead`/`RemTail` of a native list, `AllocDosObject`
+(except the `DOS_FIB`, `DOS_EXALLCONTROL` and `DOS_RDARGS` shadows),
 `WaitPkt`, `CxBroker` and `CreateCxObj`.
 
 ### Address Map
@@ -1247,10 +1248,20 @@ The library tables together hold 454 entries.
 - Dates: `DateStamp`, `CompareDates`, `DateToStr`, `StrToDate`, `SetFileDate`
 - `ReadArgs`/`FreeArgs`: the result array is built natively and copied into a
   containment block (`rdargs_blocks[M68KEMU_MAX_RDARGS]`); strings and arrays are
-  copied by template kind
+  copied by template kind. Each live result is keyed by the handle returned
+  when D3 is zero or by the address of the `RDArgs` the program supplied.
+  `AllocDosObject(DOS_RDARGS)` returns a writable 32-byte shadow. A program
+  can also supply its own structure. Both forms return the same address
+  on success. Native DOS reads the supplied `CSource` or the command line
+  when `CS_Buffer` is NULL. The bridge passes `RDA_ExtHelp` and the public
+  flags, keeps `RDA_DAList` private and writes back `CS_CurChr` and
+  `RDA_Flags` even on a parse error, preserving native `IoErr()`.
+  `FreeArgs` releases the result and leaves a supplied structure reusable.
+  `FreeDosObject(DOS_RDARGS)` releases any live result before freeing the
+  shadow and native object. A later `FreeArgs` finds no result to release.
 - Packets: `DoPkt`, `SendPkt`, `WaitPkt`, `ReplyPkt`, `GetDeviceProc`/`FreeDeviceProc`.
   `SendPkt`, `ReplyPkt` and `FreeDosObject` (for types other than
-  `DOS_FIB` and `DOS_EXALLCONTROL`) hand native DOS only native objects (a
+  `DOS_FIB`, `DOS_EXALLCONTROL` and `DOS_RDARGS`) hand native DOS only native objects (a
   handle or a 68k copy); an object, packet or port in the program's memory
   has the 68k layout, so the call is refused with a line in the log. The
   one exception is `SendPkt` of a packet that lives in the program's
@@ -2710,7 +2721,12 @@ Messages the code prints mark the first group.
   backfill, and the window bridge drops `WA_SuperBitMap`. A new screen is
   cleared once whatever its backfill, since `SA_BitMap` is not passed on
   (`m68kemu_thunks.c`).
-- `ReadArgs` with a caller-supplied `RDArgs` returns 0 (`m68kemu_thunks.c`).
+- `ReadArgs` accepts one live result per supplied `RDArgs`. A supplied
+  source needs a readable byte at `CS_Length` for native `/F` parsing.
+  AROS uses `RDA_Buffer` only with `RDAF_NOALLOC`. The bridge requires a
+  writable buffer of positive size then, passes a native copy because
+  `FreeArgs` frees it, and copies it back only on success. Result pointers
+  still refer to the separate result block (`m68kemu_thunks.c`).
 - `GTLV_Labels` accepts up to 32767 nodes and a native copy of at most 4 MiB
   including names. The walk follows `ln_Succ` only, as GadTools does, and the
   copy gets its own backward links. A node without a name shows as an empty

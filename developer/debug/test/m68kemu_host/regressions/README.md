@@ -270,6 +270,17 @@ the program's memory and above 4 GB become handles that lead back to them;
 the same pointer gives the same handle. No pointer is dereferenced. The
 check does not run a thunk or a 68k program.
 
+## ReadArgs and FreeArgs
+
+Run `make -C developer/debug/test/m68kemu_host test-readargs` or
+`test-readargs-sanitize` from the repository root. The runner extracts
+the DOS argument and object thunks, shadow and handle operations, and
+memory accessors. A recording native parser checks the supplied source,
+help and work buffer. The fixture checks result copies, cursor and flag
+updates, error cleanup, both release orders for a `DOS_RDARGS` shadow,
+and a program-built structure alongside the D3-zero handle. It does
+not run the native parser or a 68k program.
+
 ## Process streams
 
 Run from the repository root:
@@ -986,7 +997,7 @@ that the manual thunk is
 the one registered for LVO -918 and, in the dispatcher's source, that
 manual thunks are tried before generated ones. It reads the shadow and
 handle limits, the Screen bitmap offset and the BitMap shadow layout from
-the same source tree, and the memory/bitmap flags and two DOS object types from
+the same source tree, and the memory/bitmap flags and DOS object types from
 its public headers. The recording C fixture supplies the native allocation
 and release of bitmaps and of DOS objects, the guest heap and the layout
 lookup over a 32 MiB guest arena; guest `ULONG` is 32-bit and native
