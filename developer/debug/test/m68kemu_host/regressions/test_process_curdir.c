@@ -223,7 +223,7 @@ struct M68KEmuContext {
         UBYTE streams_valid;
         BPTR  stream_native[3];
         ULONG stream_handle[3];
-        UBYTE curdir_valid;
+        UBYTE curdir_valid, exec_task;
         BPTR  curdir_native;
     } shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_shadows;

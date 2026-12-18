@@ -369,6 +369,11 @@ static void m68k_gil_release(struct M68KEmuContext *ctx)
     else
         ctx->gil.depth--;
 }
+
+static void m68k_gil_release_wait(struct M68KEmuContext *ctx)
+{
+    m68k_gil_release(ctx);
+}
 static void m68k_gil_obtain(struct M68KEmuContext *ctx)
 {
     if (g_on_relock)
@@ -606,6 +611,25 @@ static void input_remove_handlers(struct M68KEmuContext *ctx, struct M68KIoMap *
 static const struct M68KThunkEntry dev_std_tab[2] = {{0, NULL}, {0, NULL}};
 static const struct M68KThunkEntry dev_console_tab[3] = {{0, NULL}, {0, NULL}, {0, NULL}};
 static const struct M68KThunkEntry dev_timer_tab[7] = {{0, NULL}};
+
+static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    return FALSE;
+}
+
+static const BOOL *m68k_task_stop_flag(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    return NULL;
+}
+
+static void m68k_exec_detach(struct M68KEmuContext *ctx, struct Task *task)
+{
+    (void)ctx;
+    (void)task;
+    abort();
+}
 
 #include "production.inc"
 

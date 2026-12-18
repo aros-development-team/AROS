@@ -462,6 +462,16 @@ static void m68k_child_hold_clear(struct M68KEmuContext *ctx, ULONG slot)
 static BOOL m68k_guest_write_guarded(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
 { (void)ctx; (void)addr; (void)size; return FALSE; }
 
+/* These tasks can leave the program but are not AddTask runners. */
+static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
+{ (void)ctx; return FALSE; }
+static const BOOL *m68k_task_stop_flag(struct M68KEmuContext *ctx)
+{ (void)ctx; return NULL; }
+static void m68k_gil_release_wait(struct M68KEmuContext *ctx)
+{ m68k_gil_release(ctx); }
+static void m68k_exec_detach(struct M68KEmuContext *ctx, struct Task *task)
+{ (void)ctx; (void)task; abort(); }
+
 #include "production.inc"
 
 static int g_checks = 0;

@@ -48,6 +48,9 @@ def prepare(root, output):
         value = re.search(rf'^[ \t]*#define[ \t]+{name}[ \t]+([^\n]+)', header_text, re.M).group(1)
         const_defs.append(f'#define {name} {value}\n')
 
+    deadline = re.search(r'^#define EXEC_REMOVE_WAIT_TICKS [^\n]+', header_text, re.M)[0]
+    const_defs.append(deadline + '\n')
+
     start = re.search(r'^#define IO_MSGTYPE\b', devices_text, re.M).start()
     end = devices_text.index('static struct M68KIoMap *io_find')
     constants = ''.join(const_defs) + devices_text[start:end]
@@ -74,7 +77,8 @@ def prepare(root, output):
         'audio_copy_done', 'io_refuse_audio', 'io_submit_async',
         'audio_discard_write_msg',
         'audio_write_prepare', 'audio_begin', 'dev_BeginIO', 'dev_AbortIO', 'm68k_OpenDevice',
-        'io_port_wakes_me', 'io_wait', 'audio_drain', 'io_release', 'm68k_release_audio_copy',
+        'io_port_wakes_me', 'io_wait_polls', 'io_wait_cancel',
+        'io_wait', 'audio_drain', 'io_release', 'm68k_release_audio_copy',
         'audio_close_finish', 'audio_copy_is_bound',
         'audio_close', 'port_targets_other', 'input_reply_may_be_linked',
         'io_disarm_reply_ports', 'io_drain_bounded',

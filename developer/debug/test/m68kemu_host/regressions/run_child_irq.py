@@ -26,6 +26,8 @@ def prepare(bridge, output):
     for helper in ("timer_reap", "chipset_fire_due"):
         if f"static void {helper}(" in task_code:
             wait_functions.insert(wait_functions.index("m68k_ts_timers_free"), helper)
+    wait_functions.insert(wait_functions.index("wait_core"), "m68k_task_removed")
+    wait_functions.insert(wait_functions.index("m68k_delay_ticks"), "delay_native")
     wait_code = "".join(extract_function(tasks, name) for name in ("m68k_ts_find", "m68k_ts"))
     wait_code += task_code[task_code.index("void m68k_ts_main("):
                            task_code.index("static BOOL cia_wait_req(")]

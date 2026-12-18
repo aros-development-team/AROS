@@ -811,8 +811,13 @@ written for the 68000 do, works on the interpreter only.
 
 For one program run:
 
-1. A child task's CPU is destroyed when its code has returned, before the
-   task releases the program lock and leaves (`child_entry`).
+1. A child or AddTask runner's CPU is destroyed when its code has returned
+   or stopped, before the runner drops its task state and leaves
+   (`child_entry`, `exec_task_entry`). If another engine call is active,
+   the Moira wrapper is destroyed then and its backend CPU is put on
+   `eng_retired` for destruction at `engLeave()`. If `RemTask()` returns
+   while the stopped runner is in native I/O, its CPU and task state
+   stay alive until the call unwinds.
 2. A task's nested CPUs are destroyed when the task is done with the
    program (`m68k_ts_drop`, `M68KEmu_FreeNestCpus`).
 3. The root CPU is destroyed after its last run, before `m68k_ts_drop` of
@@ -888,12 +893,17 @@ present and imports an all-zero register bank and controls.
   frame on the supervisor stack and the PC from the existing
   `vectorSlot()` lookup. An unset vector reaches the host's fault stub,
   where vectors 7 and 48 to 54 can enter the running task's `tc_TrapCode`.
+  `AddTask()` fills a zero `tc_TrapCode` from the current 68k ExecBase
+  `TaskTrapCode` and preserves any nonzero value. Dispatch checks the
+  address before using it.
   With the default task handler, dispatch reports the original exception
   before the stub executes, with the CPU frame already on the stack.
   For this fallback the host checks stack room for the delivered frame
   format, the vector longword and an immediate chain to the saved fault stub.
-  An odd handler address stops the program as a fault. A pending trace
-  at the trapping instruction is lost. An arithmetic report needs the
+  An odd handler address faults the program for a runner still executing.
+  A stopped AddTask runner can finish an interpreter exception entry with
+  its fault report suppressed and unwind at the next instruction boundary.
+  A pending trace at the trapping instruction is lost. An arithmetic report needs the
   delivery capability, format 0 or 3 and an even stacked PC. The host
   stops the program if any of these checks fail.
 - The host delivers a step report (section 2) the same way after taking
@@ -910,11 +920,15 @@ present and imports an all-zero register bank and controls.
   `pokeVectorSlot()` helpers. The format error stays if the slot cannot
   be borrowed, outside this fallback or without delivery. An odd PC in
   the frame stops the program as a fault.
-- `STOP_HOST`, `STOP_FAULT`, or a `run()` that does not answer `M68KENG_OK`,
-  stop the program as a fault (`m68k_program_stop(ctx, TRUE)`) with a
-  diagnostic giving PC, opcode and text, and the result of the run is 20.
-  The host's callbacks never ask for a stop, so `STOP_HOST` is an engine
-  defect.
+- `M68KEmu_EngineRead()` and `M68KEmu_EngineWrite()` return 1 when a program
+  has faulted or the CPU's AddTask runner was removed, including after a
+  host access that released the lock. A backend can return normally. The
+  slice and FPU wrappers discard its result after `engLeave()` on fault or
+  removal. An unexpected `STOP_HOST`, `STOP_FAULT`, or a failed `run()`
+  faults a live program whose runner is still eligible to execute.
+  The enclosing run returns 20
+  for an engine fault. The diagnostic gives the PC and opcode, with
+  backend exit text for an unexpected stop when the backend supplies it.
 - Both `run()` and `fpu_step()` are marked active on the context while a call
   is out (`eng_active`, `eng_caller`). A host MMIO write to Paula audio
   registers may release the program lock while waiting on native audio I/O;
@@ -928,7 +942,14 @@ present and imports an all-zero register bank and controls.
   the lock can delay that boundary. The waiters then get the lock in
   arrival order behind any task already queued. The caller queues behind
   all of them. A pending interrupt waits for the active call to return,
-  and that return wakes the tasks that wait on the chipset.
+  and that return wakes the tasks that wait on the chipset. Removing an
+  AddTask runner waiting for the engine moves it to the program lock queue
+  so it can unwind before the active call returns. Stopped waiters join
+  in removal order. The remover suppresses its saved Forbid and Disable
+  nesting between polls and waits for an idle engine before restoring it
+  if that nesting is still needed. Detaching the runner inside an active
+  MMIO call leaves `eng_active` and `eng_caller` set until `engLeave()`.
+  The remover can continue on the interpreter while the call is blocked.
 
 The map (section 4) has the first page as a range written through the host
 (the low-memory guard and the host's stubs), the CIA and custom chip pages

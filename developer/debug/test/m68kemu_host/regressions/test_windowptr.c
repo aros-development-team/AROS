@@ -46,7 +46,7 @@ struct M68KEmuContext {
     unsigned num_children;
     char program_name[32];
     UWORD num_shadows;
-    struct { ULONG m68k_addr; APTR native_ptr; UWORD type; } shadow_map[M68KEMU_MAX_SHADOWS];
+    struct { ULONG m68k_addr; APTR native_ptr; UWORD type; UBYTE exec_task; } shadow_map[M68KEMU_MAX_SHADOWS];
 };
 struct M68KChild {
     struct M68KEmuContext *ctx;

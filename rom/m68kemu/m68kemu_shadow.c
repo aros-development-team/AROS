@@ -195,7 +195,7 @@ void m68k_process_streams(struct M68KEmuContext *ctx, ULONG mproc, struct Task *
         return;
     for (e = 0; e < ctx->num_shadows && ctx->shadow_map[e].m68k_addr != mproc; e++)
         ;
-    if (e == ctx->num_shadows)
+    if (e == ctx->num_shadows || ctx->shadow_map[e].exec_task)
         return;
     proc = (struct Process *)task;
     native[0] = proc->pr_CIS;
@@ -249,14 +249,15 @@ void m68k_process_stream_selected(struct M68KEmuContext *ctx, ULONG mproc, struc
                                   int which, BPTR stream)
 {
     static const UWORD field[2] = { M68K_PR_CIS, M68K_PR_COS };
-    ULONG handle;
 
     if (!mproc || !task || task->tc_Node.ln_Type != NT_PROCESS || which < 0 || which > 1)
         return;
-    handle = m68k_fh_stream(ctx, stream);
     for (UWORD e = 0; e < ctx->num_shadows; e++)
         if (ctx->shadow_map[e].m68k_addr == mproc)
         {
+            if (ctx->shadow_map[e].exec_task)
+                return;
+            ULONG handle = m68k_fh_stream(ctx, stream);
             m68k_write32(ctx, mproc + field[which], handle);
             ctx->shadow_map[e].stream_native[which] = stream;
             ctx->shadow_map[e].stream_handle[which] = handle;
@@ -284,7 +285,7 @@ void m68k_process_curdir(struct M68KEmuContext *ctx, ULONG mproc, struct Task *t
         return;
     for (e = 0; e < ctx->num_shadows && ctx->shadow_map[e].m68k_addr != mproc; e++)
         ;
-    if (e == ctx->num_shadows)
+    if (e == ctx->num_shadows || ctx->shadow_map[e].exec_task)
         return;
     proc = (struct Process *)task;
     native = proc->pr_CurrentDir;
@@ -328,6 +329,8 @@ void m68k_process_curdir_selected(struct M68KEmuContext *ctx, struct Task *task,
     for (e = 0; e < ctx->num_shadows; e++)
         if (ctx->shadow_map[e].native_ptr == task && ctx->shadow_map[e].type == tl->shadow_type)
         {
+            if (ctx->shadow_map[e].exec_task)
+                return;
             handle = m68k_lock_current_unchanged(ctx, lock);
             m68k_write32(ctx, ctx->shadow_map[e].m68k_addr + M68K_PR_CURRENTDIR, handle);
             ctx->shadow_map[e].curdir_valid = TRUE;

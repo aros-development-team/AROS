@@ -77,6 +77,20 @@ static void m68k_port_twins_freed(struct M68KEmuContext *ctx, ULONG start, ULONG
     (void)end;
 }
 
+static void m68k_heap_track_add(struct M68KEmuContext *ctx, ULONG blk, ULONG addr, ULONG size)
+{
+    (void)ctx;
+    (void)blk;
+    (void)addr;
+    (void)size;
+}
+
+static void m68k_heap_track_del(struct M68KEmuContext *ctx, ULONG blk)
+{
+    (void)ctx;
+    (void)blk;
+}
+
 static void bug(const char *format, ...)
 {
     (void)format;

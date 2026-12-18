@@ -14,6 +14,7 @@ struct Task
     ULONG tc_SigAlloc;
     ULONG tc_SigWait;
     ULONG tc_SigRecvd;
+    APTR  tc_UserData;
 };
 
 #endif

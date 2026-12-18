@@ -1016,6 +1016,41 @@ static void t_low_vbr_vectors()
     OK();
 }
 
+static void t_exec_task_final()
+{
+    TEST("Exec task: use supplied stack and enter finalPC");
+    struct M68KEmuLibBase base = {};
+    auto *ctx = M68KEmu_CreateContext(&base);
+    CHK(ctx, "ctx null");
+    ULONG code = M68KEmu_HeapAlloc(ctx, 16, 0);
+    ULONG stack = M68KEmu_HeapAlloc(ctx, 256, 0);
+    ULONG data = M68KEmu_HeapAlloc(ctx, 4, MEMF_CLEAR);
+    if (!code || !stack || !data)
+    {
+        M68KEmu_DestroyContext(ctx);
+        NG("alloc failed");
+    }
+
+    /* Entry: MOVE.L 4(A7),D0; RTS. Final: MOVE.L D0,(A0); RTS. */
+    const UWORD words[] = {0x202F, 4, 0x4E75, 0x2080, 0x4E75};
+    for (unsigned i = 0; i < sizeof(words) / sizeof(words[0]); ++i)
+        m68k_write16(ctx, code + i * 2, words[i]);
+    ULONG regs[15] = {};
+    regs[8] = data;
+    ULONG sp = stack + 230;
+    const ULONG arg = 0x10203040;
+    m68k_write32(ctx, sp, arg);
+
+    M68KEmu_RunExecTask(ctx, code, 0, sp, regs);
+    bool defaults = !ctx->faulted && !m68k_read32(ctx, data);
+    M68KEmu_RunExecTask(ctx, code, code + 6, sp, regs);
+    bool final = !ctx->faulted && m68k_read32(ctx, data) == arg && m68k_read32(ctx, sp) == arg;
+    M68KEmu_DestroyContext(ctx);
+
+    CHK(defaults && final, "expected finalPC to receive the entry's D0 from the supplied stack");
+    OK();
+}
+
 int main()
 {
     printf("m68kemu Moira execution tests\n");
@@ -1035,6 +1070,7 @@ int main()
     t_odd_vbr_vectors();
     t_linea_vbr_supervisor();
     t_low_vbr_vectors();
+    t_exec_task_final();
     printf("\n%d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
 }

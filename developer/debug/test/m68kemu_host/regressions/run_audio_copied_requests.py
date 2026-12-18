@@ -22,7 +22,7 @@ def function(source, name):
 
 
 def device_prelude(intern):
-    names = r'SIGB_M68KEMU|IO_DRAIN_TICKS'
+    names = r'SIGB_M68KEMU|IO_DRAIN_TICKS|EXEC_REMOVE_WAIT_TICKS'
     return ''.join(line + '\n' for line in re.findall(rf'^#define (?:{names}) [^\n]+', intern, re.M))
 
 

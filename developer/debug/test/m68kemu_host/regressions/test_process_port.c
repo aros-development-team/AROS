@@ -51,11 +51,11 @@ struct M68KEmuContext {
     UBYTE mem[16384]; ULONG mem_size, bump, m68k_proc, seg_start, m68k_argptr;
     struct Task *emu_task;
     struct { struct Task *task; BOOL running, process; } tasks[1];
-    BOOL running, trace_calls, trace_end, wb_queued;
+    BOOL running, faulted, trace_calls, trace_end, wb_queued;
     struct Message *wb_startup;
     ULONG wb_m68k, wb_args, wb_argsize;
     unsigned num_shadows;
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[16];
+    struct { ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE exec_task; } shadow_map[16];
     char program_name[108];
 };
 static struct Process kid, child2, mainp, setup;
@@ -130,6 +130,12 @@ static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task,
 /* The guest pr_WindowPtr is checked by the windowptr regression. */
 static void m68k_process_windowptr(struct M68KEmuContext *ctx, ULONG mproc, struct Process *proc)
 { (void)ctx; (void)mproc; (void)proc; }
+static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    return FALSE;
+}
+
 #include "port.inc"
 #include "initial.inc"
 #include "process.inc"

@@ -60,11 +60,18 @@ static M68KTaskState *m68k_ts_find(M68KEmuContext *, Task *) { return &ts_main; 
 static Task *signalled_task;
 static ULONG signalled_mask, waited_mask, contended_sem;
 static unsigned waits, delays;
+static bool remove_on_wake, grant_on_wake, removed;
+static void (*on_semaphore_wait)();
 static void Signal(Task *task, ULONG mask) { signalled_task = task; signalled_mask = mask; }
 static ULONG Wait(ULONG mask);
 static void Delay(ULONG);
 static int gil_releases;
 static void m68k_gil_release(M68KEmuContext *) { gil_releases++; }
+
+static void m68k_gil_release_wait(struct M68KEmuContext *ctx)
+{
+    m68k_gil_release(ctx);
+}
 static void m68k_gil_obtain(M68KEmuContext *) {}
 static void m68k_low_write_trap(M68KEmuContext *, ULONG, const char *) {}
 static ULONG heap_top = 0x8000;
@@ -101,6 +108,8 @@ static ULONG list_remhead(M68KEmuContext *ctx, ULONG list);
 #undef NULL
 #define NULL nullptr
 #include "intern.inc"
+static BOOL m68k_task_removed(M68KEmuContext *) { return removed; }
+
 #include "tasks.inc"
 
 #ifdef NO_SEM_AT_BOOPSI
@@ -125,6 +134,17 @@ static void release_from_owner()
 static ULONG Wait(ULONG mask)
 {
     waited_mask = mask;
+    if (remove_on_wake)
+    {
+        remove_on_wake = false;
+        if (on_semaphore_wait)
+            on_semaphore_wait();
+        if (grant_on_wake)
+            release_from_owner();
+        removed = true;
+        ++waits;
+        return mask;
+    }
     if (++waits == 1)
     {
         /* Simulate a private timer wake before the semaphore is granted. */
@@ -142,6 +162,89 @@ static void Delay(ULONG)
 {
     ++delays;
     release_from_owner();
+}
+
+static ULONG queue_request(ULONG waiter)
+{
+    const ULONG req = M68KEmu_HeapAlloc(&ctx, SR_SIZE, MEMF_CLEAR);
+    m68k_write32(&ctx, req + SR_WAITER, waiter);
+    list_addtail(&ctx, contended_sem + SS_WAITQUEUE, req);
+    sem_count(&ctx, contended_sem, SS_QUEUECOUNT, 1);
+    return req;
+}
+
+static void check_empty_queue()
+{
+    const ULONG list = contended_sem + SS_WAITQUEUE;
+    CHECK(m68k_read32(&ctx, list) == list + 4 && m68k_read32(&ctx, list + 8) == list);
+}
+
+static ULONG survivor[2];
+static constexpr ULONG survivor_task[] = {0x5200, 0x5300};
+
+static void withdraw_from_queue(unsigned position)
+{
+    const ULONG ss = contended_sem, list = ss + SS_WAITQUEUE;
+    current_task = &me_task;
+    CHECK(m68k_sem_obtain(&ctx, ss, FALSE, FALSE));
+    for (unsigned i = 0; i < position; i++)
+        survivor[i] = queue_request(survivor_task[i]);
+
+    on_semaphore_wait = [] {
+        for (unsigned i = 0; i < 2; i++)
+            if (!survivor[i])
+                survivor[i] = queue_request(survivor_task[i]);
+    };
+    current_task = &peer_task;
+    waits = 0;
+    grant_on_wake = false;
+    remove_on_wake = true;
+    CHECK(!m68k_sem_obtain(&ctx, ss, FALSE, FALSE) && waits == 1);
+    CHECK(m68k_read32(&ctx, list) == survivor[0] &&
+          m68k_read32(&ctx, survivor[0] + 4) == list &&
+          m68k_read32(&ctx, survivor[0]) == survivor[1] &&
+          m68k_read32(&ctx, survivor[1] + 4) == survivor[0] &&
+          m68k_read32(&ctx, survivor[1]) == list + 4 &&
+          m68k_read32(&ctx, list + 8) == survivor[1] &&
+          w16(ss + SS_NESTCOUNT) == 1 && w16(ss + SS_QUEUECOUNT) == 2);
+    removed = false;
+    on_semaphore_wait = nullptr;
+    release_from_owner();
+    CHECK(m68k_read32(&ctx, ss + SS_OWNER) == survivor_task[0] &&
+          !m68k_read32(&ctx, survivor[0] + SR_WAITER) && w16(ss + SS_NESTCOUNT) == 1);
+    m68k_sem_release(&ctx, ss);
+    CHECK(m68k_read32(&ctx, ss + SS_OWNER) == survivor_task[1] &&
+          !m68k_read32(&ctx, survivor[1] + SR_WAITER) && w16(ss + SS_NESTCOUNT) == 1);
+    m68k_sem_release(&ctx, ss);
+    CHECK(w16(ss + SS_QUEUECOUNT) == -1 && w16(ss + SS_NESTCOUNT) == 0);
+    check_empty_queue();
+    survivor[0] = survivor[1] = 0;
+}
+
+static void cancel_shared_grant()
+{
+    const ULONG ss = contended_sem, list = ss + SS_WAITQUEUE;
+    current_task = &me_task;
+    CHECK(m68k_sem_obtain(&ctx, ss, FALSE, FALSE));
+    on_semaphore_wait = [] {
+        survivor[0] = queue_request(survivor_task[0] | 1);
+        survivor[1] = queue_request(survivor_task[1]);
+    };
+    current_task = &peer_task;
+    waits = 0;
+    remove_on_wake = grant_on_wake = true;
+    CHECK(!m68k_sem_obtain(&ctx, ss, TRUE, FALSE) && waits == 1 &&
+          !m68k_read32(&ctx, ss + SS_OWNER) && w16(ss + SS_NESTCOUNT) == 1 &&
+          w16(ss + SS_QUEUECOUNT) == 1 && !m68k_read32(&ctx, survivor[0] + SR_WAITER) &&
+          m68k_read32(&ctx, list) == survivor[1] && m68k_read32(&ctx, list + 8) == survivor[1]);
+    removed = false;
+    on_semaphore_wait = nullptr;
+    m68k_sem_release(&ctx, ss);
+    CHECK(m68k_read32(&ctx, ss + SS_OWNER) == survivor_task[1] &&
+          !m68k_read32(&ctx, survivor[1] + SR_WAITER) && w16(ss + SS_NESTCOUNT) == 1);
+    m68k_sem_release(&ctx, ss);
+    CHECK(w16(ss + SS_QUEUECOUNT) == -1 && w16(ss + SS_NESTCOUNT) == 0);
+    check_empty_queue();
 }
 
 int main()
@@ -226,6 +329,28 @@ int main()
     CHECK(m68k_read32(&ctx, contended_sem + SS_OWNER) == 0x5100 && w16(contended_sem + SS_NESTCOUNT) == 1);
     m68k_sem_release(&ctx, contended_sem);
     CHECK(w16(contended_sem + SS_QUEUECOUNT) == -1);
+
+    for (bool grant : {false, true})
+    {
+        current_task = &me_task;
+        CHECK(m68k_sem_obtain(&ctx, contended_sem, FALSE, FALSE));
+        current_task = &peer_task;
+        waits = 0;
+        grant_on_wake = grant;
+        remove_on_wake = true;
+        CHECK(!m68k_sem_obtain(&ctx, contended_sem, FALSE, FALSE) && waits == 1 &&
+              w16(contended_sem + SS_QUEUECOUNT) == ((grant) ? -1 : 0) &&
+              w16(contended_sem + SS_NESTCOUNT) == ((grant) ? 0 : 1) &&
+              m68k_read32(&ctx, contended_sem + SS_OWNER) == ((grant) ? 0u : 0x5000u));
+        check_empty_queue();
+        removed = false;
+        if (!grant)
+            release_from_owner();
+    }
+
+    for (unsigned position = 0; position < 3; position++)
+        withdraw_from_queue(position);
+    cancel_shared_grant();
 
     std::printf("m68kemu semaphore routing: %u checks, 0 failed\n", checks);
     return 0;

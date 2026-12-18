@@ -53,6 +53,11 @@ fallback as described in `ENGINE.md`) with a proper
 `Supervisor()` implementation that executes user functions in supervisor
 mode, enabling CPU detection code used by programs like SysInfo.
 
+`AddTask()` leaves `tc_TrapData` and any nonzero `tc_TrapCode` untouched.
+It fills a zero `tc_TrapCode` from the current 68k ExecBase `TaskTrapCode`,
+copies the current `TaskTrapAlloc`, and clears the task's `tc_TrapAble`.
+A supplied handler address is checked at exception dispatch.
+
 **Not emulated**: Interrupts, DMA.
 
 An optional engine, a separate library that implements the interface of
@@ -163,6 +168,7 @@ and native AROS C functions. There are two kinds:
     `AllocMem`/`FreeMem`/`AllocVec`/`FreeVec` (containment heap),
     `CreatePool`/`AllocPooled`/`FreePooled` (fake pool handle),
     `FindTask` (Process shadow with pr_CLI), `RawDoFmt` (custom %s/%d),
+    `AddTask`/`RemTask` (start a task or stop it and wait for teardown or detachment),
     `WaitPort`/`GetMsg`/`ReplyMsg` (IDCMP shadow management),
     `Supervisor` (68020 exception frame trampoline),
     `Forbid`/`Permit`/semaphores (no-ops — single-threaded)
@@ -187,7 +193,16 @@ Device I/O is supported through the exec thunks. The full chain works:
 1. `CreateMsgPort` → native MsgPort, returns shadow address
 2. `CreateIORequest` → native IORequest, returns shadow address
 3. `OpenDevice` → resolves IORequest shadow, calls native OpenDevice
-4. `DoIO`/`SendIO`/`WaitIO`/`CheckIO`/`AbortIO` → resolve shadow, call native
+4. `DoIO`/`SendIO`/`WaitIO`/`CheckIO`/`AbortIO` operate on native requests.
+   A live polling `WaitIO()` makes one release and one obtain. A recursive
+   release can leave the lock held. When the poller sees the stop, it
+   aborts an eligible incomplete request once. The reply bound starts after
+   any native abort returns. An incomplete request at the final locked
+   sample lets the remover return while the stopped runner keeps polling.
+   The program must keep the request and buffers live until completion. On
+   collection the bridge clears pending and marks `NT_FREEMSG` if the mapping
+   still matches. A runner stopped during native `DoIO()` or `WaitIO()`
+   skips result copy-out on return.
 5. `CloseDevice`/`DeleteIORequest`/`DeleteMsgPort` → cleanup
 
 Shadow layouts exist for IORequest, IOStdReq, IOExtSer, IOExtTD, IOAudio,
@@ -197,6 +212,9 @@ IODRPReq, IODRPTagsReq, and several printer IO structs.
 fields (io_Error, io_Actual, etc.) are not synced back to the m68k shadow.
 Programs reading these fields from m68k space will see stale values. See
 [INTERNALS.md](INTERNALS.md) for details.
+
+After the task waiting in `DoIO` or `WaitIO` is removed, the program
+cannot rely on the request fields to tell when native access has ended.
 
 ### C Startup Library Auto-Open
 
@@ -303,7 +321,7 @@ The following 17 libraries are natively thunked (m68k calls → native AROS):
 
 | Library | Auto | Manual | Total | Key Coverage |
 |---------|------|--------|-------|-------------|
-| exec.library | 78 | 36 | 114 | Memory, tasks, signals, semaphores, messages, devices, libraries |
+| exec.library | 77 | 37 | 114 | Memory, tasks, signals, semaphores, messages, devices, libraries |
 | dos.library | 111 | 48 | 159 | File I/O, locks, CLI, pattern matching, ReadArgs, packets |
 | intuition.library | 130 | 8 | 138 | Windows, screens, gadgets, menus, IDCMP, requesters |
 | graphics.library | 172 | 12 | 184 | Rendering, text, blitting, layers, fonts, colors |
@@ -356,6 +374,32 @@ within the emulator.
 
 - `RawDoFmt` only handles %s, %d, and %ld; other specifiers get basic fallback
 - `CreatePool` returns fake handle; pool semantics not preserved
+- An accepted `RemTask(other)` ends a task started by the program with
+  `AddTask()` and normally returns after the runner's teardown. The remover
+  abandons the wait on a program fault or its own removal. The bridge logs
+  a refusal and leaves the target's state unchanged if the caller lacks
+  task state or lock ownership at depth one, is in a callback or interrupt,
+  or has raised IPL. The bound counts 50 one-tick delays from samples under
+  the lock and resets on excluded samples. Pre-start and teardown have no
+  deadline. If a native call exceeds the bound or polling `WaitIO()` still
+  sees no reply 50 ticks after any abort returns, the remover returns
+  without faulting the program. `AddTask()` can reuse the Task address
+  immediately. The old runner executes no more 68k code and keeps the
+  context alive until it unwinds, possibly indefinitely. Late teardown
+  skips `tc_MemEntry` entirely, leaving those blocks for the program or
+  arena cleanup. A call returning at the last sample can still cause
+  detachment. Restoring `Forbid()` or `Disable()` nesting can still wait
+  for an active engine call.
+- An AddTask runner with its own task state normally uses its timer for
+  `Delay()` even without a chipset deadline, and checks for removal between
+  fallback ticks. After a full lock release and when the runner is scheduled,
+  the private signal wakes the timer wait so it can reap the request.
+  On the orphan task state, Delay can take the older native route and wait its full duration.
+- Ending an AddTask runner can leave semaphores held, including grants from
+  an unfinished `ObtainSemaphoreList()`, blit nodes queued or a native audio
+  allocation without a Paula attachment. An audio close can defer and leave
+  an existing attachment, and a Paula reclaim can lead to later native calls
+  while the runner unwinds.
 - `Forbid`/`Permit`/semaphores are no-ops (single-threaded assumption)
 - A commodities broker stays registered when its program ends. Object deletion
   can leave stale handles, a deleted parent can leave its children linked to

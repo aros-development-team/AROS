@@ -56,7 +56,7 @@ struct M68KEmuContext
     struct M68KTaskState tasks[M68KEMU_MAX_TASKS];
     char program_name[32];
     UWORD num_shadows;
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[M68KEMU_MAX_SHADOWS];
+    struct { ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE exec_task; } shadow_map[M68KEMU_MAX_SHADOWS];
 };
 
 static UBYTE arena[0x4000];
@@ -197,6 +197,19 @@ static void m68k_devices_task_end(struct M68KEmuContext *ctx, struct Task *task,
 
 #define m68k_write32 record_write32
 #include "nesting.inc"
+static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    return FALSE;
+}
+
+static void m68k_exec_wait_progress(struct M68KEmuContext *ctx, struct Task *task, BOOL bridge)
+{
+    (void)ctx;
+    (void)task;
+    (void)bridge;
+}
+
 #include "gil.inc"
 /* The guest pr_MsgPort bytes are checked by the process port regression. */
 static __attribute__((unused)) void m68k_process_port(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task)

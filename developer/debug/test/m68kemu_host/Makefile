@@ -605,6 +605,18 @@ test-windowptr-sanitize:
 
 .PHONY: test-windowptr test-windowptr-sanitize
 
+# Exec tasks created from 68k code.
+EXEC_ADDTASK_ARGS ?=
+test: test-exec-addtask
+
+test-exec-addtask:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_exec_addtask.py" --cxx "$(CXX)" $(EXEC_ADDTASK_ARGS)
+
+test-exec-addtask-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_exec_addtask.py" --cxx "$(CXX)" --sanitize $(EXEC_ADDTASK_ARGS)
+
+.PHONY: test-exec-addtask test-exec-addtask-sanitize
+
 # ExecBase lists and scheduler fields kept out of the native SysBase: ordinary fixture in test, sanitizer optional.
 EXECBASE_PRIVATE_ARGS ?=
 test: test-execbase-private

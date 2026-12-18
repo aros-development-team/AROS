@@ -59,6 +59,7 @@ def prepare(root, output):
         constants += re.search(r'^#define IO_DRAIN_TICKS [^\n]+', header_text, re.M)[0] + '\n'
     else:
         constants += '#define IO_DRAIN_TICKS 50\n'
+    constants += re.search(r'^#define EXEC_REMOVE_WAIT_TICKS [^\n]+', header_text, re.M)[0] + '\n'
     (output / 'constants.inc').write_text(constants)
 
     iomap = re.search(r'struct M68KIoMap\s*\{[^}]*\}', header_text, re.S).group() + ';\n'
@@ -93,6 +94,8 @@ def prepare(root, output):
         'io_port_wakes_me', 'io_slot_done', 'port_targets_other',
         'input_reply_may_be_linked', 'io_disarm_reply_ports', 'io_drain_bounded',
     ))
+    index = dev_fns.index('io_wait')
+    dev_fns[index:index] = ['io_wait_polls', 'io_wait_cancel']
     for fn in dev_fns:
         if task_end or fn not in task_end_only:
             parts.append(extract_function(devices, fn))

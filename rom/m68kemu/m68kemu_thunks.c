@@ -528,6 +528,8 @@ ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task)
             (!ctx->emu_task || ctx->shadow_map[i].m68k_addr != ctx->m68k_proc))
         {
             ULONG m68k = ctx->shadow_map[i].m68k_addr;
+            if (ctx->shadow_map[i].exec_task)
+                return m68k;
             /* Keep bounds the guest program wrote directly in its Task. */
             ULONG lower = m68k_read32(ctx, m68k + 58);
             ULONG upper = m68k_read32(ctx, m68k + 62);
@@ -611,6 +613,19 @@ ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task)
 static IPTR thunk_exec_FindTask(struct M68KEmuContext *ctx, void *cpu)
 {
     CONST_STRPTR name = (CONST_STRPTR)THUNK_PTR(1);
+
+    /* A 68k task is visible by its own name only while it is registered. */
+    for (UWORD i = 0; name && i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].exec_task)
+        {
+            ULONG task = ctx->shadow_map[i].m68k_addr;
+            ULONG label = m68k_read32(ctx, task + M68K_TASK_NAME);
+
+            if (m68k_in_mem(ctx, label, 1) &&
+                memchr(ctx->mem + label, 0, ctx->mem_size - label) &&
+                !strcmp((const char *)name, (const char *)ctx->mem + label))
+                return task;
+        }
     return m68k_process_of(ctx, FindTask(name));
 }
 
@@ -1227,19 +1242,62 @@ static IPTR thunk_exec_DeleteIORequest_m(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
-/* -282: AddTask(A1=task, A2=initialPC, A3=finalPC): a task of the program
-   would need a CPU of its own; native exec would take the 68k structure
-   for a native one. Refused: NULL, as an AddTask that failed. */
+/* -282: AddTask(A1=task, A2=initialPC, A3=finalPC) -> D0=task */
 static IPTR thunk_exec_AddTask_m(struct M68KEmuContext *ctx, void *cpu)
 {
-    m68k_log(ctx, "%s: AddTask is not supported yet: use CreateNewProc()",
-             ctx->program_name[0] ? ctx->program_name : "68k program");
-    return 0;
+    return m68k_exec_AddTask(ctx, THUNK_A(1), THUNK_A(2), THUNK_A(3));
 }
 
-/* -288: RemTask(A1=task): the calling task of the program ends, as with
-   Exit(); native exec would remove the emulator's own process inside this
-   call. Another task is not removed. */
+/* A Task passed to Exec must have a live Task/Process shadow (or native
+   handle). Unmapped program RAM or another kind of shadow reusing the
+   address (such as a MsgPort) is refused. */
+static struct Task *m68k_native_task(struct M68KEmuContext *ctx, ULONG addr)
+{
+    const struct M68KStructLayout *tl, *pl;
+
+    if (!addr)
+        return NULL;
+    if (addr >= M68KEMU_HANDLE_BASE)
+        return (struct Task *)m68k_to_host_or_shadow(ctx, addr);
+    tl = shadow_find_layout("Task");
+    pl = shadow_find_layout("Process");
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == addr)
+        {
+            UWORD type = ctx->shadow_map[i].type;
+
+            if (ctx->shadow_map[i].exec_task ||
+                (tl && type == tl->shadow_type) ||
+                (pl && type == pl->shadow_type))
+                return (struct Task *)ctx->shadow_map[i].native_ptr;
+        }
+    return NULL;
+}
+
+/* -300: SetTaskPri(A1=task, D0=priority) -> D0=old priority */
+static IPTR thunk_exec_SetTaskPri_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG addr = THUNK_A(1);
+    struct Task *task = addr ? m68k_native_task(ctx, addr) : FindTask(NULL);
+    BYTE priority = (BYTE)THUNK_D(0);
+    BYTE old;
+
+    if (!task)
+        return 0;
+    old = SetTaskPri(task, priority);
+    if (!addr)
+        for (UWORD i = 0; i < ctx->num_shadows; i++)
+            if (ctx->shadow_map[i].exec_task && ctx->shadow_map[i].native_ptr == task)
+            {
+                addr = ctx->shadow_map[i].m68k_addr;
+                break;
+            }
+    if (m68k_is_exec_task(ctx, addr))
+        ctx->mem[addr + M68K_TASK_PRI] = (UBYTE)priority;
+    return (IPTR)old;
+}
+
+/* -288: RemTask(A1=task): stop the calling CPU or another AddTask runner. */
 static IPTR thunk_exec_RemTask_m(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG t = THUNK_A(1);
@@ -1249,6 +1307,8 @@ static IPTR thunk_exec_RemTask_m(struct M68KEmuContext *ctx, void *cpu)
         M68KEmu_StopCpu(ctx, cpu);
         return 0;
     }
+    if (m68k_exec_RemTask(ctx, cpu, t))
+        return 0;
     m68k_log(ctx, "%s: RemTask of another task is not supported yet",
              ctx->program_name[0] ? ctx->program_name : "68k program");
     return 0;
@@ -2409,8 +2469,10 @@ static IPTR thunk_exec_WaitPort(struct M68KEmuContext *ctx, void *cpu)
         struct Message *m;
         if (port->mp_SigTask == FindTask(NULL) && port->mp_Flags == PA_SIGNAL)
         {
-            while (IsListEmpty(&port->mp_MsgList))
+            while (!ctx->faulted && !m68k_task_removed(ctx) && IsListEmpty(&port->mp_MsgList))
                 m68k_wait_sigs(ctx, 1UL << port->mp_SigBit);
+            if (m68k_task_removed(ctx) || IsListEmpty(&port->mp_MsgList))
+                return 0;
             m = (struct Message *)port->mp_MsgList.lh_Head;
         }
         else
@@ -2418,6 +2480,8 @@ static IPTR thunk_exec_WaitPort(struct M68KEmuContext *ctx, void *cpu)
             m68k_gil_release(ctx);
             m = WaitPort(port);
             m68k_gil_obtain(ctx);
+            if (m68k_task_removed(ctx))
+                return 0;
         }
         if (ctx->trace_calls) bug("[m68kemu] WaitPort: woke with %p (sigbit %d task %p)\n", m, port->mp_SigBit, port->mp_SigTask);
         ULONG req = m68k_ioreq_of(ctx, m);
@@ -2794,9 +2858,10 @@ static IPTR thunk_exec_SetSignal(struct M68KEmuContext *ctx, void *cpu)
 /* exec -324: Signal(A1=task, D0=signalSet) */
 static IPTR thunk_exec_Signal(struct M68KEmuContext *ctx, void *cpu)
 {
-    struct Task *task = (struct Task *)m68k_to_host_or_shadow(ctx, THUNK_A(1));
+    struct Task *task = m68k_native_task(ctx, THUNK_A(1));
 
-    Signal(task, THUNK_D(0) & ~SIGF_M68KEMU);
+    if (task)
+        Signal(task, THUNK_D(0) & ~SIGF_M68KEMU);
     return 0;
 }
 
@@ -3205,6 +3270,7 @@ const struct M68KThunkEntry m68kemu_thunks_exec[] = {
     { 660, thunk_exec_DeleteIORequest_m },
     { 282, thunk_exec_AddTask_m },
     { 288, thunk_exec_RemTask_m },
+    { 300, thunk_exec_SetTaskPri_m },
     { 342, thunk_exec_AllocTrap_m },
     { 348, thunk_exec_FreeTrap_m },
     { 828, thunk_exec_NewMinList_m },
@@ -3290,7 +3356,7 @@ static ULONG m68k_argument_field(struct M68KEmuContext *ctx)
 {
     ULONG proc = m68k_process_of(ctx, FindTask(NULL));
 
-    return m68k_in_mem(ctx, proc, M68K_PR_ARGUMENTS + 4)
+    return (!m68k_is_exec_task(ctx, proc) && m68k_in_mem(ctx, proc, M68K_PR_ARGUMENTS + 4))
         ? proc + M68K_PR_ARGUMENTS : 0;
 }
 
@@ -12038,7 +12104,7 @@ static BOOL blit_call_node(struct M68KEmuContext *ctx, void *cpu, ULONG graphics
 static void blit_wait_idle(struct M68KEmuContext *ctx)
 {
     /* A busy blit can only be waiting for DMA to be enabled by another task. */
-    while (ctx->chipset.blitter.busy && !ctx->faulted)
+    while (ctx->chipset.blitter.busy && !ctx->faulted && !m68k_task_removed(ctx))
         m68k_delay_ticks(ctx, 1);
 }
 
@@ -12050,7 +12116,7 @@ static void blit_drain(struct M68KEmuContext *ctx, void *cpu)
         return;
     blt->owner = FindTask(NULL);
     blt->draining = TRUE;
-    while (!ctx->faulted)
+    while (!ctx->faulted && !m68k_task_removed(ctx))
     {
         /* Beam-synchronized work goes first. There is no beam deadline in
            the synchronous model. Finish a continuing node before advancing. */
@@ -12080,6 +12146,22 @@ static void blit_drain(struct M68KEmuContext *ctx, void *cpu)
     blit_release_owner(blt);
 }
 
+static void blit_withdraw(struct M68KBlitter *blt, struct M68KBlitWaiter *waiter)
+{
+    struct M68KBlitWaiter **at = &blt->wait_head, *prev = NULL;
+
+    while (*at != waiter)
+    {
+        prev = *at;
+        at = &prev->next;
+    }
+    *at = waiter->next;
+    if (blt->wait_tail == waiter)
+        blt->wait_tail = prev;
+    if (!blt->owner && !prev)
+        blit_release_owner(blt);
+}
+
 static IPTR thunk_gfx_OwnBlitter(struct M68KEmuContext *ctx, void *cpu)
 {
     struct M68KBlitter *blt = &ctx->chipset.blitter;
@@ -12095,18 +12177,24 @@ static IPTR thunk_gfx_OwnBlitter(struct M68KEmuContext *ctx, void *cpu)
         else
             blt->wait_head = &waiter;
         blt->wait_tail = &waiter;
-        while (blt->owner || blt->wait_head != &waiter)
+        while (!m68k_task_removed(ctx) && (blt->owner || blt->wait_head != &waiter))
         {
-            m68k_gil_release(ctx);
+            m68k_gil_release_wait(ctx);
             Wait(SIGF_M68KEMU);
             m68k_gil_obtain(ctx);
+        }
+        if (m68k_task_removed(ctx))
+        {
+            blit_withdraw(blt, &waiter);
+            return THUNK_D(0);
         }
         blt->wait_head = waiter.next;
         if (!blt->wait_head)
             blt->wait_tail = NULL;
     }
     blit_drain(ctx, cpu);
-    blt->owner = me;
+    if (!m68k_task_removed(ctx))
+        blt->owner = me;
     return THUNK_D(0);
 }
 

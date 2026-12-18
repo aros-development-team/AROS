@@ -56,19 +56,9 @@ def extract_gil_queue(tasks):
     return waiter + '\n' + ''.join(extract_function(tasks, name) for name in names)
 
 
-def prepare(source, output):
-    assert not output.exists(), 'Use a fresh build directory'
-    output.mkdir(parents=True)
-
-    def path(name):
-        return source / 'rom/m68kemu' / name
-    header, offsets = path('m68kemu_intern.h'), path('m68kemu_offsets.h')
-    shadow, thunks, tasks = path('m68kemu_shadow.c'), path('m68kemu_thunks.c'), path('m68kemu_tasks.c')
-    generated = path('m68kemu_thunks_gen.c')
-    nodes = source / 'compiler/include/exec/nodes.h'
+def execbase_constants(intern, offsets, thunk_text, nodes):
     # The official headers retain Latin-1 bytes. Keep their raw source
     # unchanged; only ASCII macro lines enter the fixture.
-    thunk_text = thunks.read_text()
     text = '\n'.join((offsets.read_text(), thunk_text,
                       nodes.read_text(encoding='latin1')))
     constants = []
@@ -94,11 +84,13 @@ def prepare(source, output):
     native = re.findall(r'^#define ML_NATIVE\(a\)[^\n]*', text, re.M)
     assert len(native) == 1, native
     constants.append(native[0])
-    intern = header.read_text()
     constants.extend(re.findall(r'^#define SIG[BF]_M68KEMU [^\n]+', intern, re.M))
-    gil_type = re.search(r'^struct M68KGil\n\{[^}]+\};', intern, re.M)
-    constants.append('#define HAVE_GIL_WAIT_QUEUE ' + ('1' if gil_type else '0'))
-    (output / 'gil_type.inc').write_text(gil_type[0] + '\n' if gil_type else '')
+    handle_base = re.search(r'^\s*#define\s+M68KEMU_HANDLE_BASE\s+[^\n]+', intern, re.M)[0]
+    constants.append(handle_base.strip())
+    return constants
+
+
+def write_private_lists(shadow, output):
     shadow_text = shadow.read_text()
     private = bool(re.search(r'^static void m68k_execbase_private\(', shadow_text, re.M))
     # A tree that maps the lists registers each one as a shadow of the
@@ -116,14 +108,10 @@ def prepare(source, output):
     else:
         assert maps, 'neither m68k_execbase_private nor the mapping of the lists was found'
         (output / 'private.inc').write_text('')
-    constants.append('#define HAVE_EXECBASE_PRIVATE ' + ('1' if private else '0'))
-    eng_wait = bool(re.search(r'^BOOL m68k_eng_wait_idle\(', tasks.read_text(), re.M))
-    constants.append('#define HAVE_ENG_WAIT_IDLE ' + ('1' if eng_wait else '0'))
-    (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
-    (output / 'accessors.inc').write_text('\n'.join(
-        extract_function(header, name) for name in (
-            'm68k_to_host', 'm68k_in_mem', 'm68k_read32', 'm68k_write_allowed',
-            'm68k_write16', 'm68k_write32')))
+    return private
+
+
+def write_execbase_thunks(thunks, generated, thunk_text, gil_type, output):
     # FindName() on PortList goes through FindPort(): a tree with a
     # hand-written FindPort thunk calls it, and the fixture compiles it too
     findport = ['thunk_exec_FindPort'] if re.search(
@@ -132,10 +120,39 @@ def prepare(source, output):
     (output / 'thunks.inc').write_text('\n'.join(
         extract_function(thunks, name) for name in (
             'thunk_exec_Forbid', 'thunk_exec_Disable_m', 'thunk_exec_Enable_m', 'thunk_exec_Permit',
-            *findport, 'thunk_exec_FindName', 'thunk_exec_SetSignal')) +
+            *findport, 'thunk_exec_FindName', 'thunk_exec_SetSignal', 'm68k_native_task')) +
         extract_function(signal_source, 'thunk_exec_Signal'))
+
+
+def prepare(source, output):
+    assert not output.exists(), 'Use a fresh build directory'
+    output.mkdir(parents=True)
+
+    def path(name):
+        return source / 'rom/m68kemu' / name
+    header, offsets = path('m68kemu_intern.h'), path('m68kemu_offsets.h')
+    shadow, thunks, tasks = path('m68kemu_shadow.c'), path('m68kemu_thunks.c'), path('m68kemu_tasks.c')
+    generated = path('m68kemu_thunks_gen.c')
+    nodes = source / 'compiler/include/exec/nodes.h'
+    thunk_text = thunks.read_text()
+    intern = header.read_text()
+    constants = execbase_constants(intern, offsets, thunk_text, nodes)
+    gil_type = re.search(r'^struct M68KGil\n\{[^}]+\};', intern, re.M)
+    constants.append('#define HAVE_GIL_WAIT_QUEUE ' + ('1' if gil_type else '0'))
+    (output / 'gil_type.inc').write_text(gil_type[0] + '\n' if gil_type else '')
+    private = write_private_lists(shadow, output)
+    constants.append('#define HAVE_EXECBASE_PRIVATE ' + ('1' if private else '0'))
+    eng_wait = bool(re.search(r'^BOOL m68k_eng_wait_idle\(', tasks.read_text(), re.M))
+    constants.append('#define HAVE_ENG_WAIT_IDLE ' + ('1' if eng_wait else '0'))
+    (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
+    (output / 'accessors.inc').write_text('\n'.join(
+        extract_function(header, name) for name in (
+            'm68k_to_host', 'm68k_in_mem', 'm68k_read32', 'm68k_write_allowed',
+            'm68k_write16', 'm68k_write32')))
+    write_execbase_thunks(thunks, generated, thunk_text, gil_type, output)
     gil_code = extract_gil_queue(tasks) if gil_type else ''
     task_names = ['m68k_gil_init', 'm68k_gil_obtain', 'm68k_gil_release']
+    task_names.insert(task_names.index('m68k_gil_release'), 'gil_release')
     if eng_wait:
         task_names.append('m68k_eng_wait_idle')
     (output / 'tasks.inc').write_text(gil_code + ''.join(extract_function(tasks, name) for name in task_names))

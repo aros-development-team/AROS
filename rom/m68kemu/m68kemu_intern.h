@@ -53,6 +53,15 @@ struct M68KHeapRegion
     ULONG mh;                   /* its 68k MemHeader */
 };
 
+/* Live allocation record for the program heap, keyed by aligned chunk header address.
+   Kept on the host so tc_MemEntry cleanup never trusts program heap headers. */
+struct M68KHeapAlloc
+{
+    ULONG blk;                  /* aligned chunk header (0 = empty, 1 = tombstone) */
+    ULONG addr;                 /* exact 68k address returned to the caller */
+    ULONG size;                 /* exact size requested */
+};
+
 /* a free heap block is an Amiga MemChunk */
 #define FB_NEXT 0
 #define FB_SIZE 4
@@ -81,6 +90,7 @@ struct M68KGil
 #ifndef SIGB_M68KEMU
 #define SIGB_M68KEMU 2
 #define SIGF_M68KEMU (1L << SIGB_M68KEMU)
+#define EXEC_REMOVE_WAIT_TICKS 50       /* native ticks for removal and WaitIO cancellation */
 #endif
 
 #define M68KEMU_MAX_LIBS        64
@@ -127,6 +137,7 @@ struct M68KTaskState
     ULONG   sv_redirect;                  /* Supervisor() user function, 0 = none */
     LONG    forbid, disable;              /* its nesting while it does not hold the program's lock */
     BOOL    running;                      /* a process of the program ends when this is cleared (the program itself: ctx->running) */
+    BOOL    exec_task;                    /* state of an AddTask runner */
     APTR    stash[16];                    /* tag data translated for an object not made yet */
     UWORD   nstash;
     struct MsgPort *cia_port;             /* timer.device requests for chipset IRQs while waiting */
@@ -369,6 +380,7 @@ struct M68KEmuContext
     LONG    forbid;             /* Forbid() nesting of the task holding it */
     LONG    disable;            /* Disable() nesting: no vertical blank meanwhile */
     LONG    num_children;       /* the program's processes still running */
+    struct M68KExecTask *detached;  /* stopped runners without a Task shadow */
     LONG    alive;              /* tasks and native programs that still use the context */
     BOOL    faulted;            /* the program stopped on an error: its processes end too */
     struct M68KTaskState tasks[M68KEMU_MAX_TASKS];
@@ -445,6 +457,11 @@ struct M68KEmuContext
     ULONG   stack_top;
     ULONG   stack_bottom;
 
+    struct M68KHeapAlloc *heap_allocs;
+    ULONG   heap_alloc_cap;
+    ULONG   heap_alloc_live;
+    ULONG   heap_alloc_used;    /* live + tombstones */
+
     struct M68KFakeLibBase libs[M68KEMU_MAX_LIBS];
     UWORD   num_libs;
     BOOL    setfunction_refused_said;
@@ -472,6 +489,7 @@ struct M68KEmuContext
         ULONG stream_handle[3];
         UBYTE curdir_valid;
         BPTR  curdir_native;
+        UBYTE exec_task;               /* program-owned Task backed by a native Process */
         ULONG child_stack_lower, child_stack_upper;   /* a 68k child's allocated stack */
     } shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_shadows;
@@ -589,6 +607,9 @@ void  m68k_planar_touch(struct M68KEmuContext *ctx, ULONG addr, ULONG nbytes);
 void  m68k_screen_bitmap_flush(struct M68KEmuContext *ctx);
 void  m68k_window_flags_in(struct M68KEmuContext *ctx);
 ULONG m68k_wait_sigs(struct M68KEmuContext *ctx, ULONG sigs);        /* m68kemu_tasks.c */
+BOOL  m68k_task_removed(struct M68KEmuContext *ctx);
+const BOOL *m68k_task_stop_flag(struct M68KEmuContext *ctx);
+void  m68k_exec_detach(struct M68KEmuContext *ctx, struct Task *task);
 void  m68k_delay_ticks(struct M68KEmuContext *ctx, ULONG ticks);
 void  m68k_ts_timers_free(struct M68KTaskState *ts);
 void  m68k_audio_cleanup(struct M68KEmuContext *ctx);
@@ -656,6 +677,8 @@ void  m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG
 /* IDNestCnt and TDNestCnt of the program's ExecBase follow ctx->disable and ctx->forbid */
 void  m68k_nest_counts(struct M68KEmuContext *ctx);
 void  m68k_gil_release(struct M68KEmuContext *ctx);
+void  m68k_gil_release_wait(struct M68KEmuContext *ctx);
+void  m68k_exec_wait_progress(struct M68KEmuContext *ctx, struct Task *task, BOOL safe);
 void  m68k_gil_hold(struct M68KEmuContext *ctx);     /* the lock alone, for a task leaving the program */
 void  m68k_gil_unhold(struct M68KEmuContext *ctx);
 BOOL  m68k_gil_try_hold(struct M68KEmuContext *ctx); /* the lock alone if free, for a native task */
@@ -678,6 +701,8 @@ ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task);
 ULONG m68k_task_shadow(struct M68KEmuContext *ctx, struct Task *task);
 void  m68k_task_stack(struct M68KEmuContext *ctx, ULONG mtask, struct Task *task);
 ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, const ULONG regs[15]);
+void M68KEmu_RunExecTask(struct M68KEmuContext *ctx, ULONG entry, ULONG final, ULONG sp,
+                        const ULONG regs[15]);
 ULONG m68k_ioreq_of(struct M68KEmuContext *ctx, APTR native);
 void  m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native);
 ULONG m68k_ioreq_getmsg(struct M68KEmuContext *ctx, struct Message *msg);
@@ -721,6 +746,21 @@ static inline ULONG host_to_m68k(struct M68KEmuContext *ctx, void *ptr)
 {
     if (ptr == NULL) return 0;
     return (ULONG)((UBYTE *)ptr - ctx->mem);
+}
+
+/* The 68k structure at this address has Task size even though its
+   native runner is a DOS Process. */
+static inline struct Task *m68k_exec_task_at(struct M68KEmuContext *ctx, ULONG addr)
+{
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == addr && ctx->shadow_map[i].exec_task)
+            return (struct Task *)ctx->shadow_map[i].native_ptr;
+    return NULL;
+}
+
+static inline BOOL m68k_is_exec_task(struct M68KEmuContext *ctx, ULONG addr)
+{
+    return m68k_exec_task_at(ctx, addr) != NULL;
 }
 
 /* Check the whole access before adding to a 32-bit guest address. */
@@ -807,6 +847,10 @@ struct M68KEmuContext *M68KEmu_CreateContextWithStack(struct M68KEmuLibBase *bas
 void   M68KEmu_DestroyContext(struct M68KEmuContext *ctx);
 LONG   M68KEmu_Execute(struct M68KEmuContext *ctx);
 ULONG  M68KEmu_HeapAlloc(struct M68KEmuContext *ctx, ULONG size, ULONG requirements);
+void   m68k_heap_track_add(struct M68KEmuContext *ctx, ULONG blk, ULONG addr, ULONG size);
+void   m68k_heap_track_del(struct M68KEmuContext *ctx, ULONG blk);
+BOOL   M68KEmu_HeapIsExact(const struct M68KEmuContext *ctx, ULONG addr, ULONG size);
+BOOL   M68KEmu_HeapFreeExact(struct M68KEmuContext *ctx, ULONG addr, ULONG size);
 ULONG  m68k_socket_open(struct M68KEmuContext *ctx, const char *name);   /* m68kemu_socket.c */
 BOOL   m68k_socket_task_open(struct M68KEmuContext *ctx);
 void   m68k_socket_task_close(struct M68KEmuContext *ctx);

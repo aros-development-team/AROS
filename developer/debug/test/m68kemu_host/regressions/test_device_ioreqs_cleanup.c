@@ -751,6 +751,21 @@ static void m68k_child_holds_cleanup(struct M68KEmuContext *ctx, BOOL free_mem)
 static BOOL m68k_guest_write_guarded(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
 { (void)ctx; (void)addr; (void)size; return FALSE; }
 
+static BOOL runner_removed;
+static void stop_during_io(void)
+{
+    runner_removed = TRUE;
+}
+
+static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
+{ (void)ctx; return runner_removed; }
+static const BOOL *m68k_task_stop_flag(struct M68KEmuContext *ctx)
+{ (void)ctx; return NULL; }
+static void m68k_gil_release_wait(struct M68KEmuContext *ctx)
+{ m68k_gil_release(ctx); }
+static void m68k_exec_detach(struct M68KEmuContext *ctx, struct Task *task)
+{ (void)ctx; (void)task; abort(); }
+
 #include "production.inc"
 
 /* ---- Test assertions ---- */
@@ -2826,8 +2841,30 @@ static void run_all_scenarios(void)
 #endif
 }
 
+static void test_stopped_doio(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process owner, peer;
+    const ULONG addr = 0x2000;
+
+    setup_ctx(&ctx, &owner, &peer);
+    g_cur_task = &owner.pr_Task;
+    ULONG port = make_68k_port(&ctx, 0x1000, 17);
+    if (open_dev(&ctx, addr, port, "timer.device"))
+        abort();
+    struct M68KIoMap *m = io_find(&ctx, addr);
+    ctx.mem[addr + IO_ERROR] = 0x5a;
+    g_gil_release_hook = stop_during_io;
+    CHECK(do_io(&ctx, addr) == 0 && runner_removed && ctx.mem[addr + IO_ERROR] == 0x5a &&
+          m && !m->waiting && !m->queued && !m->pending && !m->submitter,
+          "stopped DoIO retires the native request without writing the program result");
+    runner_removed = FALSE;
+    close_dev(&ctx, addr);
+}
+
 int main(void)
 {
+    test_stopped_doio();
     test_input_reply_cleanup(INPUT_REPLY_LINKED, FALSE);
     test_input_reply_cleanup(INPUT_REPLY_LINKED, TRUE);
     test_input_reply_cleanup(INPUT_REPLY_REOPENED, FALSE);

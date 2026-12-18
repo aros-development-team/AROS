@@ -39,20 +39,7 @@ def extract_function(path, name):
     return f'#line {line} "{path.name}"\n' + source[match.start():end] + '\n'
 
 
-def prepare(source, output):
-    assert not output.exists(), 'Use a fresh build directory'
-    output.mkdir(parents=True)
-
-    def path(name):
-        return source / 'rom/m68kemu' / name
-    header = path('m68kemu_intern.h')
-    offsets = path('m68kemu_offsets.h')
-    manual = path('m68kemu_thunks.c')
-    generated = path('m68kemu_thunks_gen.c')
-    bridge = path('m68kemu_moira.cpp')
-    tasks = path('m68kemu_tasks.c')
-    native = source / 'compiler/include/dos/dos.h'
-    nodes = source / 'compiler/include/exec/nodes.h'
+def argument_constants(header, offsets, native, nodes):
     # The official headers retain Latin-1 bytes. Keep their raw source
     # unchanged; only ASCII macro lines enter the fixture.
     text = '\n'.join((header.read_text(), offsets.read_text(),
@@ -70,6 +57,10 @@ def prepare(source, output):
     constants.extend(task_trap_constants(offsets.read_text(), (
         'M68K_TC_TRAPCODE', 'M68K_TC_TRAPALLOC', 'M68K_DEFAULT_TRAPALLOC',
     )))
+    return constants
+
+
+def argument_thunks(manual, generated):
     table = manual.read_text().split(
         'const struct M68KThunkEntry m68kemu_thunks_dos[] = {', 1)[1].split('};', 1)[0]
     selected = {lvo: re.findall(r'\{\s*' + str(lvo) + r',\s*(\w+)\s*\}', table)
@@ -89,10 +80,52 @@ def prepare(source, output):
         names = ['thunk_dos_GetArgStr', 'thunk_dos_SetArgStr']
         for name in names:
             body += extract_function(generated, name) + '\n'
+    return selected, has_manual, names, body
+
+
+def write_source_record(output, source_inputs, selected, has_manual, names, lookup, has_forget, lifetime,
+                        unchecked_port_layout, port_layout_checked):
+    def sha(p):
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+    record = dict(
+        source_inputs={str(p): sha(p) for p in source_inputs},
+        manual_selected=has_manual, selected_functions=names,
+        manual_registration={str(lvo): found for lvo, found in selected.items()},
+        manual_dispatch_precedes_generated=True,
+        lookup_functions=lookup,
+        process_forget_selected=has_forget,
+        lifetime_functions=lifetime if has_forget else [],
+        port_layout_reads_unchecked=unchecked_port_layout,
+        port_layout_checked_for_a_new_process=port_layout_checked,
+        generated={p.name: sha(p) for p in output.glob('*.inc')},
+        scope='Actual paired API, Process lookup, registry and accessor bodies; '
+              'controlled native task, accessors, error, layout, heap and '
+              'CPU-register collaborators, no native SDK/ABI or CPU')
+    (output / 'source-record.local.json').write_text(json.dumps(record, indent=2) + '\n')
+
+
+def prepare(source, output):
+    assert not output.exists(), 'Use a fresh build directory'
+    output.mkdir(parents=True)
+
+    def path(name):
+        return source / 'rom/m68kemu' / name
+    header = path('m68kemu_intern.h')
+    offsets = path('m68kemu_offsets.h')
+    manual = path('m68kemu_thunks.c')
+    generated = path('m68kemu_thunks_gen.c')
+    bridge = path('m68kemu_moira.cpp')
+    tasks = path('m68kemu_tasks.c')
+    native = source / 'compiler/include/dos/dos.h'
+    nodes = source / 'compiler/include/exec/nodes.h'
+    constants = argument_constants(header, offsets, native, nodes)
+    selected, has_manual, names, body = argument_thunks(manual, generated)
     # The Process lookup and the registry it searches are the actual ones.
     lookup = ['m68k_process_of', 'shadow_register', 'shadow_lookup', 'shadow_remove']
     process = extract_function(manual, 'm68k_process_of')
-    (output / 'process.inc').write_text(process)
+    guard = extract_function(header, 'm68k_is_exec_task')
+    guard = extract_function(header, 'm68k_exec_task_at') + guard
+    (output / 'process.inc').write_text(guard + '\n' + process)
     (output / 'registry.inc').write_text('\n'.join(
         extract_function(manual, name) for name in lookup[1:]))
     # A Process's port is registered with the type of the MsgPort layout. A
@@ -126,24 +159,9 @@ def prepare(source, output):
     second = dispatch.index('for (ULONG j = 0; j < lib->num_gen_thunks; j++)')
     assert first < second and 'return;' in dispatch[first:second]
 
-    def sha(p):
-        return hashlib.sha256(p.read_bytes()).hexdigest()
-    record = dict(
-        source_inputs={str(p): sha(p) for p in (header, offsets, manual, generated,
-                                                 bridge, tasks, native, nodes)},
-        manual_selected=has_manual, selected_functions=names,
-        manual_registration={str(lvo): found for lvo, found in selected.items()},
-        manual_dispatch_precedes_generated=True,
-        lookup_functions=lookup,
-        process_forget_selected=has_forget,
-        lifetime_functions=lifetime if has_forget else [],
-        port_layout_reads_unchecked=unchecked_port_layout,
-        port_layout_checked_for_a_new_process=port_layout_checked,
-        generated={p.name: sha(p) for p in output.glob('*.inc')},
-        scope='Actual paired API, Process lookup, registry and accessor bodies; '
-              'controlled native task, accessors, error, layout, heap and '
-              'CPU-register collaborators, no native SDK/ABI or CPU')
-    (output / 'source-record.local.json').write_text(json.dumps(record, indent=2) + '\n')
+    write_source_record(output, (header, offsets, manual, generated, bridge, tasks, native, nodes),
+                        selected, has_manual, names, lookup, has_forget, lifetime,
+                        unchecked_port_layout, port_layout_checked)
 
 
 def run(args, output):
