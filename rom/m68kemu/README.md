@@ -114,6 +114,9 @@ are served by `m68kemu_chipset.c`:
   sets `DMACON` to `$0240` (`DMAEN | BLTEN`) and `INTENA` to `$6008`
   (`INTEN | EXTER | PORTS`). `ADKCON` stores bits 0-14 and reads them back via
   `ADKCONR`; the stored bits have no effect yet.
+- **Vertical blank** follows a 50 Hz schedule from the native E clock.
+  Late polls preserve the next boundary, including fractional E ticks.
+  A parked program uses the same schedule when waiting for VERTB.
 - **Blitter**: **BLTDDAT** (`$DFF000`, read-only), **BLTCON0/BLTCON1/BLTCON0L**,
   **BLTAFWM/BLTALWM**, **BLTxPTH/L**, **BLTxMOD**, **BLTxDAT**, **BLTSIZE**,
   and ECS **BLTSIZV/BLTSIZH** (`$DFF040-$DFF074`). Supports area mode (ascending
@@ -374,6 +377,7 @@ within the emulator.
 - The 68040 MMU registers support supervisor MOVEC readback with translation disabled.
   PTEST leaves MMUSR intact.
 - No interrupt delivery to m68k code (INTREQR/INTENA return 0)
+- Several missed vertical blanks produce only one interrupt request.
 - Single-threaded: one m68k instruction at a time, no cycle counting
 
 ### Memory

@@ -45,8 +45,9 @@ struct Task *m68kemu_host_task = &test_task;
 void m68k_chipset_wake_waiters(struct M68KEmuContext *) {}
 #endif
 BOOL m68k_eng_wait_idle(struct M68KEmuContext *) { std::abort(); }
-static ULONG clock_lo;
+static ULONG clock_lo, clock_hi;
 static constexpr ULONG clock_frequency = 709379;
+static ULONG clock_hz = clock_frequency;
 static unsigned checks, failures;
 
 static void expect(const char *label, ULONG got, ULONG golden)
@@ -338,9 +339,9 @@ struct Message *GetMsg(struct MsgPort *) { return nullptr; }
 ULONG m68kemu_host_read_eclock(struct Device *device, struct EClockVal *value)
 {
     if (device != &timer_device) std::abort();
-    value->ev_hi = 0;
+    value->ev_hi = clock_hi;
     value->ev_lo = clock_lo;
-    return clock_frequency;
+    return clock_hz;
 }
 
 void m68k_low_write_trap(struct M68KEmuContext *, ULONG, const char *) { std::abort(); }
@@ -1026,6 +1027,83 @@ static void test_custom_irq(AROSMoira &cpu, AROSMoira &other)
     cpu.write16(intena, 0x7FFF);
 }
 
+static bool vblank_at(M68KEmuContext *ctx, UQUAD now)
+{
+    clock_hi = static_cast<ULONG>(now >> 32);
+    clock_lo = static_cast<ULONG>(now);
+    return m68k_vbl_due(ctx);
+}
+
+static void test_vblank_pal(M68KEmuContext *ctx)
+{
+    constexpr UQUAD start = (1ULL << 32) - clock_frequency;
+    vblank_at(ctx, start);
+    bool on_grid = true;
+    for (ULONG frame = 1; frame <= 50; ++frame)
+    {
+        UQUAD boundary = start + (frame * clock_frequency + 49) / 50;
+        on_grid &= !vblank_at(ctx, boundary - 1);
+        on_grid &= vblank_at(ctx, boundary);
+    }
+    expect("PAL VBlank follows each fractional boundary for a full second", on_grid, 1);
+
+    constexpr UQUAD second = start + clock_frequency;
+    vblank_at(ctx, second + 15000);
+    expect("PAL wait after late VBlank ends at E tick 28376 of the second",
+           m68k_chipset_wait_us(ctx, 0, 0), 18856);
+    bool due = vblank_at(ctx, second + 75000);
+    bool burst = vblank_at(ctx, second + 75000);
+    bool early = vblank_at(ctx, second + 85125);
+    expect("PAL gap preserves fractional VBlank phase",
+           due && !burst && !early && vblank_at(ctx, second + 85126), 1);
+}
+
+static void test_vblank_late(M68KEmuContext *ctx)
+{
+    vblank_at(ctx, 0);
+    unsigned ticks = 0;
+    for (ULONG us : {23000u, 42000u, 61000u, 80000u})
+        ticks += vblank_at(ctx, us);
+    expect("late VBlank polls through 80 ms", ticks, 4);
+
+    bool due = vblank_at(ctx, 161000);
+    expect("wait after a late VBlank ends at 180 ms",
+           m68k_chipset_wait_us(ctx, 0, 0), 19000);
+    bool burst = vblank_at(ctx, 161000);
+    bool early = vblank_at(ctx, 179999);
+    expect("one VBlank after a gap then the next on time",
+           due && !burst && !early && vblank_at(ctx, 180000), 1);
+}
+
+static void test_vblank_clock()
+{
+    auto ctx = std::make_unique<M68KEmuContext>();
+    std::vector<UBYTE> memory(0x10000);
+    ctx->mem = memory.data();
+    ctx->mem_size = memory.size();
+    m68k_chipset_start(ctx.get());
+    install_default_irq_vectors(ctx.get());
+    m68k_write32(ctx.get(), 0x400 + IRQ_IS_CODE, 0x800);
+    m68k_chipset_add_int_server(ctx.get(), INTB_VERTB, 0x400);
+
+    test_vblank_pal(ctx.get());
+    m68k_vbl_close(ctx.get());
+    clock_hz = 1000000;
+    test_vblank_late(ctx.get());
+    m68k_vbl_close(ctx.get());
+    constexpr UQUAD start = (1ULL << 32) - 21000;
+    vblank_at(ctx.get(), start);
+    bool wrapped = vblank_at(ctx.get(), start + 23000);
+    expect("late poll across E clock rollover keeps the previous boundary",
+           wrapped && vblank_at(ctx.get(), start + 40000), 1);
+    ++clock_hi;
+    expect("wait sees a full low-word cycle as overdue", m68k_chipset_wait_us(ctx.get(), 0, 0), 0);
+    expect("VBlank sees a full low-word cycle as overdue", m68k_vbl_due(ctx.get()), 1);
+    m68k_chipset_close(ctx.get());
+    clock_hi = 0;
+    clock_hz = clock_frequency;
+}
+
 static void test_exec_irq()
 {
     constexpr ULONG intena = 0xDFF09A, intreq = 0xDFF09C, intreqr = 0xDFF01E;
@@ -1654,6 +1732,7 @@ int main(int argc, char **argv)
 #else
         test_irq(cpu);
 #endif
+        test_vblank_clock();
         test_exec_irq();
     }
     test_paula(cpu, other_cpu);
