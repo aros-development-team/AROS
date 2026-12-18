@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2010-2016, The AROS Development Team. All rights reserved.
+    Copyright (C) 2010-2026, The AROS Development Team. All rights reserved.
  */
 
 /*
@@ -41,7 +41,7 @@ BYTE writechn[] =
 #define AUDIO_CHANNELS 0x0f
 #define CYCLE_FINISH (1 << 0)
 #define CYCLE_PERVOL (1 << 1)
-#define SEGMENTS_PER_SECOND 200 // An AHI write carries about 5 ms of a cycle.
+#define SEGMENTS_PER_SECOND 40 // An AHI write carries about 25 ms of a cycle.
 
 static void abort_audio_reply(struct IOAudio *io);
 static void UnitReWrite(EUNIT *unit);
@@ -289,10 +289,15 @@ static struct AHIRequest *segment_request(EUNIT *unit, UBYTE slot)
 }
 
 /*
- * A cycle plays as a chain of short AHI writes, each linked to the one
- * before it, so period and volume changes are heard within a segment or
- * two and the next cycle follows without a gap. At most two writes are in
- * flight: the one playing and the one queued behind it.
+ * A cycle plays as a chain of AHI writes, each linked to the one before
+ * it, so period and volume changes are heard within a segment or two and
+ * the next cycle follows without a gap. At most two writes are in flight:
+ * the one playing and the one queued behind it.
+ *
+ * ahi.device arms one successor for a voice and takes the next write only
+ * after its mixing pass, which is 1/50 s for a device unit. A segment has
+ * to outlast a pass: when two segments end inside one pass the voice has
+ * nothing left to play, and the rest of the pass is silence.
  */
 
 static BOOL UnitQueueSegment(EUNIT *unit)

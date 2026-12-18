@@ -2263,6 +2263,10 @@ DMA is active, and no reload is pending. Custom register tracing
   register-only players. Both paths submit a `cycles = 1` write on DMA start,
   but `paula_poll()` only polls the private allocation, latching `INTF_AUD0..3`
   in `intreq` after a successful completion.
+  `audio.device` hands a sound to AHI in segments of about 25 ms, so a period
+  or volume change on a sound that is playing is heard after one to two
+  segments. A cycle shorter than an AHI mixing pass (1/50 s), a short loop
+  for example, still plays with gaps: each cycle is one AHI write.
 
 ### Beam Counter
 
