@@ -15,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <aros/debug.h>
@@ -1026,6 +1027,101 @@ static void test_custom_irq(AROSMoira &cpu, AROSMoira &other)
     cpu.write16(intena, 0x7FFF);
 }
 
+static void test_masked_server(AROSMoira &cpu, UWORD bit, unsigned level)
+{
+    constexpr ULONG intena = 0xDFF09A, intreq = 0xDFF09C, intreqr = 0xDFF01E;
+
+    cpu.write16(intena, bit);
+    cpu.write16(intreq, INTF_SETCLR | bit);
+    poll(cpu, 0x900, 1);
+    expect("masked request does not raise IPL", cpu.ipl, 0);
+    expect("masked request cannot call a server", start_irq(cpu, level), 0);
+    expect("masked request stays latched", cpu.read16(intreqr), bit);
+    cpu.write16(intena, INTF_SETCLR | bit);
+    poll(cpu, 0x900, 1);
+    expect("unmasking raises the pending level", cpu.ipl, level);
+    expect("unmasking calls the server", start_irq(cpu, level), 1);
+    expect("the first server runs after unmasking", cpu.a5, 0x824);
+    expect("Z clear ends the chain even with D0 zero", return_irq(cpu, level, 0, 0), 0);
+    expect("the claimed request is acknowledged", cpu.read16(intreqr), 0);
+    poll(cpu, 0x900, 1);
+    expect("no repeated interrupt after unmasking", cpu.ipl, 0);
+}
+
+static void test_forced_servers(AROSMoira &cpu, ULONG low, ULONG high, ULONG owner)
+{
+    constexpr ULONG intena = 0xDFF09A, intreq = 0xDFF09C, intreqr = 0xDFF01E;
+    constexpr std::pair<ULONG, unsigned> cases[] = {
+        {INTB_PORTS, 2}, {INTB_EXTER, 6}, {INTB_AUD0, 4}
+    };
+
+    for (const auto &[source, level] : cases)
+    {
+        const UWORD bit = 1U << source;
+        cpu.write16(intena, bit);  /* PORTS and EXTER start enabled. */
+        exec_irq(cpu, 168, source, low);
+        expect("AddIntServer enables the source", cpu.read16(0xDFF01C) & bit, bit);
+        exec_irq(cpu, 168, source, high);
+        cpu.write16(intreq, INTF_SETCLR | bit);
+        poll(cpu, 0x900, 1);
+        expect("forced request raises its level", cpu.ipl, level);
+        expect("forced request starts the chain", start_irq(cpu, level), 1);
+        expect("higher priority runs first", cpu.a5, 0x824);
+        expect("D1 identifies the forced source", cpu.d1, bit);
+        expect("Z set continues even with D0 nonzero", return_irq(cpu, level, 1, 1), 1);
+        expect("the lower priority server runs", cpu.a5, 0x804);
+        expect("the chain finishes", return_irq(cpu, level, 0), 0);
+        expect("the request is acknowledged", cpu.read16(intreqr), 0);
+
+        cpu.sr = 0;
+        test_masked_server(cpu, bit, level);
+        cpu.sr = 0;
+        exec_irq(cpu, 162, source, owner);
+        cpu.write16(intreq, INTF_SETCLR | bit);
+        expect("the vector takes the request", start_irq(cpu, level), 1);
+        expect("the owner precedes both servers", cpu.a5, 0x844);
+        expect("the owner bypasses the chain", return_irq(cpu, level, 0), 0);
+        exec_irq(cpu, 162, source, 0);
+        exec_irq(cpu, 174, source, high);
+        exec_irq(cpu, 174, source, low);
+        cpu.sr = 0;
+    }
+}
+
+static void test_wait_audio(AROSMoira &cpu, ULONG source, ULONG server)
+{
+    auto *ctx = cpu.ctx;
+    const UWORD bit = 1U << source;
+    constexpr ULONG vbr = 0x1000, slot = vbr + (24 + 4) * 4;
+    m68k_write32(ctx, slot, 0x900);
+    exec_irq(cpu, 168, source, server);
+    cpu.write16(0xDFF09C, INTF_SETCLR | bit);
+    expect("no deadline for a program vector", m68k_chipset_wait_us(ctx, vbr, 0), 0xFFFFFFFFu);
+    expect("the program owns its level 4 vector", m68k_chipset_wait_irq(ctx, vbr, 0), 0);
+    expect("Wait leaves the program vector intact", m68k_read32(ctx, slot), 0x900);
+    expect("Wait respects IPL 4", m68k_chipset_wait_irq(ctx, 0, 4), 0);
+    expect("the audio request is still pending", cpu.read16(0xDFF01E), bit);
+
+    expect("audio IRQ is due without private audio", m68k_chipset_wait_us(ctx, 0, 0), 0);
+    const unsigned level = m68k_chipset_wait_irq(ctx, 0, 0);
+    expect("Wait dispatches the audio IRQ", level, 4);
+    if (level == 4)
+    {
+        M68KIrqCall call{};
+        expect("Wait calls the audio server", m68k_chipset_irq_next(ctx, level, 0, &call), 1);
+        expect("Wait selects the registered code", call.code, 0x824);
+        expect("Wait passes the server data", call.data, 0x1200);
+        expect("Wait passes the audio bit", call.mask, bit);
+        expect("the chain finishes", m68k_chipset_irq_next(ctx, level, 0, &call), 0);
+        expect("Wait releases the interrupt level", ctx->chipset.irq_active, 0);
+    }
+    expect("Wait acknowledges the request", cpu.read16(0xDFF01E), 0);
+    expect("Wait cannot dispatch the request twice", m68k_chipset_wait_irq(ctx, 0, 0), 0);
+    expect("no audio deadline remains", m68k_chipset_wait_us(ctx, 0, 0), 0xFFFFFFFFu);
+    exec_irq(cpu, 174, source, server);
+    cpu.write16(0xDFF09C, bit);
+}
+
 static void test_exec_irq()
 {
     constexpr ULONG intena = 0xDFF09A, intreq = 0xDFF09C, intreqr = 0xDFF01E;
@@ -1049,6 +1145,10 @@ static void test_exec_irq()
     server(high, 30, 0x824, 0x1200);
     server(peer, 30, 0x844, 0x1300);
     server(extra, 125, 0x864, 0x1400);
+
+    test_forced_servers(cpu, low, high, peer);
+    for (ULONG source = INTB_AUD0; source <= INTB_AUD3; ++source)
+        test_wait_audio(cpu, source, high);
 
     expect("SetIntVector starts with no handler", exec_irq(cpu, 162, INTB_AUD0, low), 0);
     expect("replacement returns the previous guest Interrupt", exec_irq(cpu, 162, INTB_AUD0, high), low);
