@@ -268,7 +268,7 @@ static void test_abort_segments(void)
     _CMD_WRITE(&write, &fixture.eta, unit);
     _CMD_WRITE(&next, &fixture.eta, unit);
     CHECK(in_flight(unit) == 2);
-    audio_ABORTIO(&write, &fixture.eta);
+    audio_ABORTIO(&write);
     check_reply(&fixture.reply, &write, IOERR_ABORTED);
     /* Aborting the playing write first lets ahi.device end the linked one too. */
     CHECK(ahi_aborts == aborts + 1 && ahi_aborted[aborts] == (struct IORequest *)&unit->eu_ahireq);
@@ -350,10 +350,12 @@ static void test_queued_pervol(void)
     pervol.ioa_Volume = 32;
     change.command.ioa_Request.io_Command = ADCMD_PERVOL;
     change.target = &pervol;
-    change.caller = &recipient;
+    change.ack.task = &recipient;
+    change.ack.signal = AllocSignal(-1);
     PutMsg(port, &change.command.ioa_Request.io_Message);
     _CMD_WRITE(&write, &fixture.eta, unit);
-    CHECK(change.done && (recipient.signals & STOLEN_SIG));
+    CHECK(change.ack.done && (recipient.signals & (1UL << change.ack.signal)));
+    FreeSignal(change.ack.signal);
     check_reply(&fixture.reply, &pervol, 0);
     CHECK(GetMsg(port) == NULL && ahi_starts == first + 2);
     CHECK(logged_segment(first, 0, expected_segment_bytes(unit->eu_clock / 428),
@@ -370,22 +372,22 @@ static void test_queued_pervol(void)
     change = (struct AudioControl){ 0 };
     change.command.ioa_Request.io_Command = ADCMD_PERVOL;
     change.target = &pervol;
-    change.caller = &recipient;
+    change.ack.signal = -1;
     query.command.ioa_Request.io_Command = CMD_READ;
     query.target = &read;
-    query.caller = &recipient;
+    query.ack.signal = -1;
     PutMsg(port, &query.command.ioa_Request.io_Message);
     PutMsg(port, &change.command.ioa_Request.io_Message);
     first = ahi_starts;
     _CMD_WRITE(&write, &fixture.eta, unit);
-    CHECK(!query.done && !change.done && logged(first).frequency == unit->eu_clock / 124);
+    CHECK(!query.ack.done && !change.ack.done && logged(first).frequency == unit->eu_clock / 124);
     /* The worker holds it for its main loop; what follows stays on the port. */
     CHECK(fixture.eta.et_heldcmd == &query.command);
     fixture.eta.et_heldcmd = NULL;
     CHECK(GetMsg(port) == &change.command.ioa_Request.io_Message && GetMsg(port) == NULL);
     process_UnitsCmd(&query.command, &fixture.eta);
     process_UnitsCmd(&change.command, &fixture.eta);
-    CHECK(query.done && change.done && read.ioa_Data == (UBYTE *)&write);
+    CHECK(query.ack.done && change.ack.done && read.ioa_Data == (UBYTE *)&write);
     audio_FLUSH(&flush);
     check_reply(&fixture.reply, &write, IOERR_ABORTED);
     CHECK(in_flight(unit) == 0 && GetMsg(&fixture.reply) == NULL);

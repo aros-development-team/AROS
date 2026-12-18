@@ -2078,7 +2078,7 @@ and that `ReplyPkt()` for a packet in the program's memory still logs Error.
 
 Run `make test-audio-open-key` or `make test-audio-open-key-sanitize` from
 `developer/debug/test/m68kemu_host`. The runner accepts `--source-root`
-for running the same fixture against a separate baseline tree.
+to select a source tree with the same worker layout.
 
 The real OpenDevice bridge calls a native double that assigns an audio key
 and channel mask. The fixture checks the big-endian key returned to the
@@ -2183,17 +2183,21 @@ for running the same fixture against a separate baseline tree.
 The real audio worker dispatch runs against a recording Exec list and
 signal fixture. It checks active, idle and invalid cycle waits, an
 active abort, and reset's flush of active, cached, incoming, queued and
-cycle-wait requests. The fixture uses no AHI device or guest bridge.
+cycle-wait requests, including the private acknowledgement for a flushed
+incoming WRITE. A break remains pending after a control acknowledgement.
+The fixture uses no AHI device or 68k program bridge.
 
 ## Native audio.device cycle-controls regression
 
 Run `make -C developer/debug/test/m68kemu_host test-audio-native-cycle-controls`
 or add `-sanitize` to the target. The fixture checks FINISH, synchronized
-period and volume, and locks across multiple channels. Use
+period and volume, and locks across multiple channels. It also checks
+private WRITE, CLEAR and UPDATE acknowledgements and synchronous reply
+callbacks that submit another command. Use
 `--fixture cycle-controls` when calling the runner directly or
 `--fixture waitcycle` for the earlier cycle-wait tests. Pass
 `--source-root /path/to/aros` through `AUDIO_NATIVE_CYCLE_CONTROLS_ARGS`
-to run the same fixture on the parent source tree.
+to select a source tree with the same worker layout.
 
 ## Native audio.device stop-start regression
 
@@ -2210,8 +2214,8 @@ a pause.
 
 Run `make -C developer/debug/test/m68kemu_host test-audio-native-pervol`
 or add `-sanitize` to the target. Pass `--source-root /path/to/aros`
-through `AUDIO_NATIVE_PERVOL_ARGS` to run the same fixture on another
-tree. The fixture records every AHI write the real audio worker sends.
+through `AUDIO_NATIVE_PERVOL_ARGS` to select a tree with the same worker
+layout. The fixture records every AHI write the real audio worker sends.
 
 A cycle longer than a segment, about 25 ms of sound, is sent as linked
 writes of that length, at most two in flight, each linked to the one
@@ -2229,7 +2233,7 @@ replies and the cycle count stay as they were. No AHI device runs.
 
 Run `make -C developer/debug/test/m68kemu_host test-audio-open-nowait` or
 add `-sanitize` to the target. The `open-nowait` fixture runs the native
-Open and Close vectors with the real audio worker and a recording Exec
+open and close hooks with the worker dispatch and a recording Exec
 double. It first submits a higher-priority NOWAIT allocation directly to
 the worker with a fresh lock on its only acceptable channel. It verifies
 that the request completes synchronously without joining the allocation
@@ -2240,9 +2244,16 @@ notification and immediate NOWAIT failure, and retries after the notified
 owner closes. A failed
 open with the existing allocation key must leave the owner's channels
 and worker intact and return failure to the generated device wrapper.
-The fixture also checks cleanup when a first open fails. Pass
+The fixture also checks cleanup when a first open fails and preserves
+Ctrl-C during startup and close, including when no signal is free. The Exec double models
+the public count update and overlaps open and close at that boundary.
+It models expunge during startup and shutdown. A PID lookup misses the live
+worker after acknowledgement. Both failed startup and last close by a
+different task must wait for the worker's own removal notification and
+unregister the hook before expunge can succeed.
+It checks refusal of a supported command and AbortIO during close. Pass
 `--source-root /path/to/aros` through `AUDIO_OPEN_NOWAIT_ARGS`
-to check the parent sources. The audio-open-key fixture also checks GIL
+to select a tree with the same worker layout. The audio-open-key fixture also checks GIL
 ownership on successful and failed allocating guest opens.
 
 ## Cycle waiters across audio STOP and START
@@ -2253,7 +2264,7 @@ two waiters on an active write, checks that both stay pending across STOP
 and START, then expects one successful reply each at the resumed cycle
 boundary. It also checks that FLUSH while stopped aborts a pending waiter.
 Pass `--source-root /path/to/aros` through `AUDIO_STOP_WAITCYCLE_ARGS` to
-check the parent sources.
+select a tree with the same worker layout.
 
 ## Reusing a copied IOAudio address across two opens
 

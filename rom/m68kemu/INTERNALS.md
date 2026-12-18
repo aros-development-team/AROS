@@ -2025,6 +2025,17 @@ holds the mark. Audio close leaves a marked copy bound, and keeps its
 original open while any copy still belongs to it. A later close, release
 or context teardown can collect the copy after the mark clears.
 
+The native worker acknowledges startup, command handling and shutdown
+independently of the program's reply port. The port still carries ordinary
+I/O replies, including when its action is `PA_IGNORE`.
+The first open fails if the device cannot register with `task.resource`.
+If the first open fails after launching the worker, it waits for the worker's
+self-removal notification and unregisters the hook before allowing expunge.
+The last native close does the same.
+While the last close refuses new commands, supported I/O completes with
+`IOERR_ABORTED`. Native `AbortIO()` returns that error without changing the
+target. Both 68k abort entry points still return zero.
+
 Submitting a bound request or releasing an audio copy can poll a draining mark
 at lock depth one for up to ten one-tick delays. The caller releases the
 lock for each delay and checks both the native address and program
@@ -2070,7 +2081,9 @@ Paula work is still in progress. The marks do not arbitrate a race
 between native `GetMsg()` and `WaitIO()` removing the same reply.
 `WaitIO()` holds the binding across a release of the program lock so task
 exit, teardown and close can leave it in place. It does not serialize
-native collectors. Reusing the same native address and program address
+native collectors. Waiting for deferred native I/O can
+still block when its reply port cannot wake the caller.
+Reusing the same native address and program address
 in the same slot can pass the identity check. The program must keep
 its allocation live until `DeleteIORequest()` returns and serialize
 deletion of it.
@@ -2128,6 +2141,7 @@ m68k: CheckIO                             zero if unmapped, unfinished, a marked
                                           non-audio requests or pending audio results)
 m68k: AbortIO                             only for a request in flight; Exec skips draining audio
                                           copies and bindings retained on a departed Process port
+                                          Returns zero even if native audio refuses the abort.
 m68k: GetMsg(replyport)                   a replied request is recognised (m68k_ioreq_of) and io_out run
 m68k: CloseDevice(io)                     aborts an in-flight non-audio request (including one
                                           with waiting/draining at entry) when the device has a
@@ -2139,6 +2153,7 @@ m68k: CloseDevice(io)                     aborts an in-flight non-audio request 
                                           binding (deferred close waits for CloseDevice retry or
                                           teardown); an audio original stays open if it still has
                                           copies after the close attempt
+                                          The last native audio close waits for worker exit.
 ```
 
 `IND_ADDHANDLER` installs a native input handler at the guest priority.
@@ -2514,6 +2529,8 @@ Messages the code prints mark the first group.
 
 Further limitations visible in the code:
 
+- The I/O polling bound does not limit a native `audio.device` call.
+  A stalled worker can block its caller indefinitely.
 - `LockBitMapTagList` with `LBMI_BASEADDRESS` returns NULL for a bitmap whose
   pixels are not in the program's memory, which is every native chunky
   bitmap: there is no shadow of the pixels. `UnLockBitMapTagList` passes
