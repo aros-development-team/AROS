@@ -87,8 +87,12 @@ Linktext.mcc/MUIA_Linktext_Scroller
    MUIA_Linktext_Scroller -- [I..], Object *
 
    A Scrollbar or Prop object to keep in step, as MUIA_TextEditor_Slider
-   does. The object must outlive this one or be disposed with it; this class
-   does not dispose it.
+   does. This class does not dispose it. The class listens to the
+   scroller's MUIA_Prop_First only between MUIM_Setup and MUIM_Cleanup, and
+   removes that notification in MUIM_Cleanup. The scroller must therefore
+   stay valid while this object is set up (its window is open). It may be
+   disposed before this object, together with it, or after it, and it may
+   go on being used once this object is disposed.
 Linktext.mcc/MUIM_Linktext_LinkBox
 
    DoMethod(obj, MUIM_Linktext_LinkBox, ULONG Link, ULONG Fragment,

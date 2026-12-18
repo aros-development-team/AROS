@@ -1,11 +1,18 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    Test of Linktext.mcc. "linktext CHECK" runs without a window and exits
-    with the number of failures; without arguments it opens a window, and
-    every action is printed with the length and text of its target.
+    Test of Linktext.mcc. "linktext CHECK" exits with the number of
+    failures. It checks content validation without a window, then opens a
+    small window and sends input events to the object through
+    MUIM_HandleEvent: a press whose release never arrives must end on a
+    mouse move or tick without the left button, on window deactivation and
+    when the object is disabled, and the scroller notification must exist
+    only while the object is set up. Without arguments it opens a window,
+    and every action is printed with the length and text of its target.
 */
 
+#include <devices/inputevent.h>
+#include <intuition/intuition.h>
 #include <libraries/mui.h>
 #include <proto/exec.h>
 #include <proto/intuition.h>
@@ -56,6 +63,195 @@ static void expect(Object *o, const char *what, CONST_STRPTR text, ULONG count, 
         printf("ok   %s\n", what);
 }
 
+/* Thirty short lines: more than the three the object shows. */
+static char longtext[30 * 12];
+static struct MUI_LinktextSpan nospans[1];
+
+static Object *ev_view;
+
+static void send(ULONG class, UWORD code, UWORD qual, WORD x, WORD y)
+{
+    struct IntuiMessage im;
+    memset(&im, 0, sizeof(im));
+    im.Class = class;
+    im.Code = code;
+    im.Qualifier = qual;
+    im.MouseX = x;
+    im.MouseY = y;
+    DoMethod(ev_view, MUIM_HandleEvent, (IPTR)&im, MUIKEY_NONE);
+}
+
+static IPTR first_line(void)
+{
+    IPTR first = 0;
+    get(ev_view, MUIA_Linktext_First, &first);
+    return first;
+}
+
+static void result(const char *what, int ok)
+{
+    printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+    if (!ok)
+        fails++;
+}
+
+/*
+    Presses in the middle of the object, then lets "end" try to end the
+    press without a release. A tick with the button held and the pointer
+    below the object scrolls the text while a press is held, so an
+    unchanged top line afterwards shows that the press has ended.
+*/
+static void press_ends(const char *what, Object *grp, void (*end)(Object *grp, WORD x, WORD y))
+{
+    IPTR left = 0, top = 0, width = 0, height = 0;
+    WORD x, y, below;
+
+    get(ev_view, MUIA_LeftEdge, &left);
+    get(ev_view, MUIA_TopEdge, &top);
+    get(ev_view, MUIA_Width, &width);
+    get(ev_view, MUIA_Height, &height);
+    x = left + width / 2;
+    y = top + height / 2;
+    below = top + height + 20;
+
+    set(ev_view, MUIA_Linktext_First, 0);
+    send(IDCMP_MOUSEBUTTONS, SELECTDOWN, IEQUALIFIER_LEFTBUTTON, x, y);
+    end(grp, x, y);
+    send(IDCMP_INTUITICKS, 0, IEQUALIFIER_LEFTBUTTON, x, below);
+    result(what, first_line() == 0);
+    send(IDCMP_MOUSEBUTTONS, SELECTUP, 0, x, y);
+}
+
+static void end_move(Object *grp, WORD x, WORD y) { send(IDCMP_MOUSEMOVE, 0, 0, x, y + 1); }
+static void end_tick(Object *grp, WORD x, WORD y) { send(IDCMP_INTUITICKS, 0, 0, x, y); }
+static void end_inactive(Object *grp, WORD x, WORD y) { send(IDCMP_INACTIVEWINDOW, 0, 0, x, y); }
+
+static void end_disabled(Object *grp, WORD x, WORD y)
+{
+    set(ev_view, MUIA_Disabled, TRUE);
+    set(ev_view, MUIA_Disabled, FALSE);
+}
+
+static void end_nested(Object *grp, WORD x, WORD y)
+{
+    set(grp, MUIA_Disabled, TRUE);
+    set(grp, MUIA_Disabled, FALSE);
+}
+
+/*
+    A Scrollbar registers the notification on its Prop child, so the
+    checks that ask the scroller about its notifications use a Prop.
+*/
+static Object *make_app(Object **win, Object **grp, Object **view, Object **bar, BOOL bar_first, BOOL prop)
+{
+    *bar = prop ? PropObject, MUIA_Prop_Horiz, FALSE, End : ScrollbarObject, End;
+    *view = MUI_NewObject(MUIC_Linktext,
+        MUIA_Linktext_Scroller, (IPTR)*bar,
+        MUIA_Linktext_Lines, 3,
+        MUIA_Linktext_FixHeight, TRUE,
+        TAG_DONE);
+    if (*view == NULL)
+    {
+        MUI_DisposeObject(*bar);
+        return NULL;
+    }
+    return ApplicationObject,
+        MUIA_Application_Title, (IPTR)"Linktext check",
+        SubWindow, (IPTR)(*win = WindowObject,
+            MUIA_Window_Title, (IPTR)"Linktext check",
+            WindowContents, (IPTR)(*grp = HGroup,
+                Child, (IPTR)(bar_first ? *bar : *view),
+                Child, (IPTR)(bar_first ? *view : *bar),
+            End),
+        End),
+    End;
+}
+
+static void check_window(void)
+{
+    Object *app, *win, *grp, *view, *bar;
+    IPTR open = FALSE, first = 0;
+    int i;
+
+    for (i = 0; i < 30; i++)
+        sprintf(longtext + strlen(longtext), "line %d\n", i + 1);
+
+    app = make_app(&win, &grp, &view, &bar, FALSE, TRUE);
+    if (app == NULL)
+    {
+        result("window objects", 0);
+        return;
+    }
+    ev_view = view;
+    DoMethod(view, MUIM_Linktext_SetContent, (IPTR)longtext, (ULONG)~0UL, (IPTR)nospans, 0);
+    set(win, MUIA_Window_Open, TRUE);
+    get(win, MUIA_Window_Open, &open);
+    if (!open)
+    {
+        result("window opens", 0);
+        MUI_DisposeObject(app);
+        return;
+    }
+
+    /* The control: a held press scrolls, so the test can see one. */
+    {
+        IPTR left = 0, top = 0, width = 0, height = 0;
+        get(view, MUIA_LeftEdge, &left);
+        get(view, MUIA_TopEdge, &top);
+        get(view, MUIA_Width, &width);
+        get(view, MUIA_Height, &height);
+        set(view, MUIA_Linktext_First, 0);
+        send(IDCMP_MOUSEBUTTONS, SELECTDOWN, IEQUALIFIER_LEFTBUTTON, left + width / 2, top + height / 2);
+        send(IDCMP_INTUITICKS, 0, IEQUALIFIER_LEFTBUTTON, left + width / 2, top + height + 20);
+        result("a held press scrolls below the object", first_line() == 1);
+        send(IDCMP_MOUSEBUTTONS, SELECTUP, 0, left + width / 2, top + height / 2);
+        send(IDCMP_INTUITICKS, 0, IEQUALIFIER_LEFTBUTTON, left + width / 2, top + height + 20);
+        result("the release ends the press", first_line() == 1);
+    }
+    press_ends("mouse move without the button ends a press", grp, end_move);
+    press_ends("tick without the button ends a press", grp, end_tick);
+    press_ends("window deactivation ends a press", grp, end_inactive);
+    press_ends("MUIA_Disabled ends a press", grp, end_disabled);
+    press_ends("a disabled parent ends a press", grp, end_nested);
+
+    /* The scroller notification exists only while the object is set up. */
+    set(bar, MUIA_Prop_First, 2);
+    get(view, MUIA_Linktext_First, &first);
+    result("the scroller moves the text", first == 2);
+    set(win, MUIA_Window_Open, FALSE);
+    result("closing the window removes the scroller notification",
+        DoMethod(bar, MUIM_KillNotifyObj, MUIA_Prop_First, (IPTR)view) == 0);
+    set(win, MUIA_Window_Open, TRUE);
+    set(bar, MUIA_Prop_First, 4);
+    get(view, MUIA_Linktext_First, &first);
+    result("reopening adds it again", first == 4);
+    set(win, MUIA_Window_Open, FALSE);
+
+    /* The scroller outlives the object and is used after it is gone. */
+    DoMethod(grp, OM_REMMEMBER, (IPTR)view);
+    MUI_DisposeObject(view);
+    set(win, MUIA_Window_Open, TRUE);
+    set(bar, MUIA_Prop_First, 1);
+    result("the scroller works after the object is disposed", TRUE);
+    set(win, MUIA_Window_Open, FALSE);
+    MUI_DisposeObject(app);
+
+    /* Repeated creation and disposal, with the scroller disposed first
+       and last. */
+    for (i = 0; i < 40; i++)
+    {
+        app = make_app(&win, &grp, &view, &bar, i & 1, i & 2);
+        if (app == NULL)
+            break;
+        DoMethod(view, MUIM_Linktext_SetContent, (IPTR)longtext, (ULONG)~0UL, (IPTR)nospans, 0);
+        set(win, MUIA_Window_Open, TRUE);
+        set(bar, MUIA_Prop_First, i % 5);
+        set(win, MUIA_Window_Open, FALSE);
+        MUI_DisposeObject(app);
+    }
+    result("40 objects created, shown and disposed", i == 40);
+}
+
 static int check(void)
 {
     Object *o = MUI_NewObject(MUIC_Linktext, TAG_DONE);
@@ -79,6 +275,7 @@ static int check(void)
     spans[0].Target = (CONST_STRPTR)"";
     expect(o, "empty target", (CONST_STRPTR)paragraph, 5, MUIV_Linktext_Status_Target);
     MUI_DisposeObject(o);
+    check_window();
     return fails;
 }
 

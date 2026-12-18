@@ -427,9 +427,6 @@ IPTR Linktext__MUIM_HandleEvent(Class *cl, Object *obj, struct MUIP_HandleEvent 
     case IDCMP_MOUSEBUTTONS:
         if (im->Code == SELECTDOWN && inside(obj, im->MouseX, im->MouseY)) {
             ULONG caret;
-            IPTR off = FALSE;
-            get(obj, MUIA_Disabled, &off);
-            if (off) return 0;
             d->press_link = link_at_pointer(d, obj, im->MouseX, im->MouseY);
             at_pointer(d, obj, im->MouseX, im->MouseY, &caret);
             d->press_caret = caret;
@@ -453,8 +450,18 @@ IPTR Linktext__MUIM_HandleEvent(Class *cl, Object *obj, struct MUIP_HandleEvent 
         }
         break;
 
+    case IDCMP_INACTIVEWINDOW:
+        /* The release will go to another window. */
+        if (d->pressed) cancel_press(d, obj);
+        break;
+
     case IDCMP_MOUSEMOVE:
     case IDCMP_INTUITICKS:
+        /* The release was not delivered to this object. */
+        if (d->pressed && !(im->Qualifier & IEQUALIFIER_LEFTBUTTON)) {
+            cancel_press(d, obj);
+            break;
+        }
         if (d->pressed) {
             LONG dx = im->MouseX - d->press_x, dy = im->MouseY - d->press_y;
             ULONG caret;
@@ -675,10 +682,7 @@ Object *Linktext__OM_NEW(Class *cl, Object *obj, struct opSet *msg)
     d->ehn.ehn_Class = cl;
     d->ehn.ehn_Flags = MUI_EHF_GUIMODE;
     d->ehn_move = d->ehn;
-    d->ehn_move.ehn_Events = IDCMP_MOUSEMOVE | IDCMP_INTUITICKS;
-    if (d->scroller)
-        DoMethod(d->scroller, MUIM_Notify, MUIA_Prop_First, MUIV_EveryTime, (IPTR)obj, 3,
-                 MUIM_NoNotifySet, MUIA_Linktext_First, MUIV_TriggerValue);
+    d->ehn_move.ehn_Events = IDCMP_MOUSEMOVE | IDCMP_INTUITICKS | IDCMP_INACTIVEWINDOW;
     make_menu(d);
     if (d->menu) set(obj, MUIA_ContextMenu, (IPTR)d->menu);
     return obj;
@@ -700,8 +704,19 @@ IPTR Linktext__OM_DISPOSE(Class *cl, Object *obj, Msg msg)
 
 IPTR Linktext__OM_SET(Class *cl, Object *obj, struct opSet *msg)
 {
-    set_tags(INST_DATA(cl, obj), obj, msg->ops_AttrList, FALSE);
-    return DoSuperMethodA(cl, obj, (Msg)msg);
+    struct Linktext_DATA *d = INST_DATA(cl, obj);
+    IPTR r;
+    set_tags(d, obj, msg->ops_AttrList, FALSE);
+    r = DoSuperMethodA(cl, obj, (Msg)msg);
+    /* The window does not pass events to a disabled object, so a press
+       held when it became disabled would never see its release. */
+    if (d->pressed && (FindTagItem(MUIA_Disabled, msg->ops_AttrList)
+                       || FindTagItem(MUIA_NestedDisabled, msg->ops_AttrList))) {
+        IPTR off = FALSE;
+        get(obj, MUIA_Disabled, &off);
+        if (off) cancel_press(d, obj);
+    }
+    return r;
 }
 
 IPTR Linktext__OM_GET(Class *cl, Object *obj, struct opGet *msg)
@@ -740,6 +755,11 @@ IPTR Linktext__MUIM_Setup(Class *cl, Object *obj, struct MUIP_Setup *msg)
     d->lineh = _font(obj)->tf_YSize + 1;
     d->laid_w = -1;                /* the font may be another one now */
     DoMethod(_win(obj), MUIM_Window_AddEventHandler, (IPTR)&d->ehn);
+    /* Only between Setup and Cleanup, when the scroller is certainly
+       alive: Cleanup runs before either object can be disposed. */
+    if (d->scroller)
+        DoMethod(d->scroller, MUIM_Notify, MUIA_Prop_First, MUIV_EveryTime, (IPTR)obj, 3,
+                 MUIM_NoNotifySet, MUIA_Linktext_First, MUIV_TriggerValue);
     return TRUE;
 }
 
@@ -747,6 +767,8 @@ IPTR Linktext__MUIM_Cleanup(Class *cl, Object *obj, struct MUIP_Cleanup *msg)
 {
     struct Linktext_DATA *d = INST_DATA(cl, obj);
     cancel_press(d, obj);
+    if (d->scroller)
+        DoMethod(d->scroller, MUIM_KillNotifyObj, MUIA_Prop_First, (IPTR)obj);
     DoMethod(_win(obj), MUIM_Window_RemEventHandler, (IPTR)&d->ehn);
     return DoSuperMethodA(cl, obj, (Msg)msg);
 }

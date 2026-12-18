@@ -40,7 +40,9 @@
 /* [I..] BOOL: exactly MUIA_Linktext_Lines high instead of stretching. */
 #define MUIA_Linktext_FixHeight  (MUIB_Linktext | 0x03)
 /* [I..] Object *: a Scrollbar or Prop to keep in step, as
-   MUIA_TextEditor_Slider. Not disposed by this class. */
+   MUIA_TextEditor_Slider. Not disposed by this class. It must stay valid
+   while this object is set up; the class adds its notification in
+   MUIM_Setup and removes it in MUIM_Cleanup. */
 #define MUIA_Linktext_Scroller   (MUIB_Linktext | 0x04)
 /* [.SG] ULONG: the wrapped line at the top. */
 #define MUIA_Linktext_First      (MUIB_Linktext | 0x05)
