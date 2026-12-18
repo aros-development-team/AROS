@@ -100,10 +100,10 @@ static int kind_bytes(int kind)
 /* One guest access through virtual register 'areg'. Loads leave the value
    in V_VAL; stores take it from V_VAL. The access is made inline only when
    it lies at or below mem_size - 4, inside one 4 KiB page, on a page whose
-   flags in the state (taken from the domain's map at every run) leave this
-   kind of access direct. Every other access goes to an out-of-line call of
-   the C slow path, which applies the contract's rule exactly: ranges to the
-   byte, longwords as two word accesses. */
+   flags in the state (host ranges and translated code) leave this
+   kind of access direct. A store stub can branch back to the inline
+   store for data beside code. Otherwise C handles ranges to the byte
+   and longwords as two word accesses. */
 static struct VStub *emit_access(struct VTrans *t, int kind, int areg)
 {
     struct VStub *s = new_stub(t);
@@ -205,17 +205,31 @@ static void emit_stub_flags(struct VEmit *e, const struct VStub *s)
     }
 }
 
+static void patch_access(struct VEmit *e, const struct VStub *s)
+{
+    unsigned n = s->nfix;
+
+    if (s->kind >= SLOW_W8 && s->kind <= SLOW_W32)
+    {
+        VFix page = s->fix[--n];
+
+        v_patch(e, page, v_pos(e));
+        v_store_probe(e, kind_bytes(s->kind), s->areg, page);
+    }
+    for (unsigned j = 0; j < n; j++)
+        v_patch(e, s->fix[j], v_pos(e));
+}
+
 static void emit_stubs(struct VTrans *t)
 {
     struct VEmit *e = &t->e;
-    unsigned i, j;
+    unsigned i;
 
     for (i = 0; i < t->nstub; i++)
     {
         const struct VStub *s = &t->stub[i];
 
-        for (j = 0; j < s->nfix; j++)
-            v_patch(e, s->fix[j], v_pos(e));
+        patch_access(e, s);
         if (s->areg != V_ADDR)
             v_mov(e, V_ADDR, s->areg);
         v_movi(e, V_F2, s->pc);

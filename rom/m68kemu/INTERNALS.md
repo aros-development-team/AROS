@@ -396,7 +396,9 @@ containing `auto` alongside `m68kjit.library`. Setting `M68KEMU_CPU` to
 - **Changed code**: `m68k_engine_invalidate()` after the loaders have written, when
   a library base or a stub is written, at exec `CacheClearU`, `CacheClearE` and
   `CacheControl`, and at CINV and CPUSH. Stores into code that already ran,
-  without one of those, are not seen by the engine.
+  without one of those, take effect at the next block lookup in `m68kjit`.
+  Each run also checks for changes since the last run as it enters each
+  block for the first time (ENGINE.md, section 8).
 - **Concurrent engine busy wait**: both `ops->run()` and `ops->fpu_step()` are
   bracketed by `engEnter()`/`engLeave()` (`ctx->eng_active`, `ctx->eng_caller`).
   When a host MMIO write drops `ctx->gil` (Paula audio I/O), another task may
@@ -2730,6 +2732,11 @@ Further limitations visible in the code:
   `window.class` setting `WA_IDCMP` on an open window, bypasses the mask update.
 - The bridge ignores `GTLV_CallBack` and uses the native listview renderer.
   An unrecognized `GTLV_ShowSelected` gadget becomes `NULL`.
+- In `m68kjit`, a store that changes a later instruction in the running
+  block takes effect on the next entry to that code.
+- Changes to code during a run outside the program's own stores, cache
+  calls and library calls can go unseen until the next entry into
+  `m68kjit`.
 - The I/O polling bound does not limit a native `audio.device` call.
   A stalled worker can block its caller indefinitely.
 - `LockBitMapTagList` with `LBMI_BASEADDRESS` returns NULL for a bitmap whose
