@@ -185,6 +185,19 @@ BOOL m68k_eng_wait_idle(struct M68KEmuContext *ctx);
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "thunks.inc"
 #pragma GCC diagnostic pop
+static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    return FALSE;
+}
+
+static void m68k_exec_wait_progress(struct M68KEmuContext *ctx, struct Task *task, BOOL bridge)
+{
+    (void)ctx;
+    (void)task;
+    (void)bridge;
+}
+
 #include "tasks.inc"
 
 static void (*owner_release)(struct M68KEmuContext *) = m68k_gil_release;

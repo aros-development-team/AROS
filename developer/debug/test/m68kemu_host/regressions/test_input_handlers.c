@@ -260,6 +260,11 @@ static void m68k_gil_release(struct M68KEmuContext *ctx)
     gil_give(&ctx->gil);
 }
 
+static void m68k_gil_release_wait(struct M68KEmuContext *ctx)
+{
+    m68k_gil_release(ctx);
+}
+
 static void guest_resume(struct M68KEmuContext *ctx)
 {
     if (!resume_guest || !guest_waiter.granted)
@@ -655,7 +660,17 @@ static void audio_close(struct M68KEmuContext *ctx, struct M68KIoMap *m, BOOL te
     abort();
 }
 
-static LONG io_wait(struct M68KIoMap *m) { return WaitIO(m->native); }
+static LONG io_wait(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    (void)ctx;
+    return WaitIO(m->native);
+}
+
+static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    return FALSE;
+}
 
 static void m68k_child_hold_clear(struct M68KEmuContext *ctx, ULONG slot)
 {

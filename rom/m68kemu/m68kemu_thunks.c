@@ -1297,9 +1297,7 @@ static IPTR thunk_exec_SetTaskPri_m(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)old;
 }
 
-/* -288: RemTask(A1=task): the calling task of the program ends, as with
-   Exit(); native exec would remove the emulator's own process inside this
-   call. Another task is not removed. */
+/* -288: RemTask(A1=task): stop the calling CPU or another AddTask runner. */
 static IPTR thunk_exec_RemTask_m(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG t = THUNK_A(1);
@@ -1309,13 +1307,8 @@ static IPTR thunk_exec_RemTask_m(struct M68KEmuContext *ctx, void *cpu)
         M68KEmu_StopCpu(ctx, cpu);
         return 0;
     }
-    if (m68k_is_exec_task(ctx, t))
-    {
-        m68k_log(ctx, "%s: program fault: RemTask of another AddTask task is not supported",
-                 ctx->program_name[0] ? ctx->program_name : "68k program");
-        m68k_program_stop(ctx, TRUE);
+    if (m68k_exec_RemTask(ctx, cpu, t))
         return 0;
-    }
     m68k_log(ctx, "%s: RemTask of another task is not supported yet",
              ctx->program_name[0] ? ctx->program_name : "68k program");
     return 0;
@@ -2476,9 +2469,9 @@ static IPTR thunk_exec_WaitPort(struct M68KEmuContext *ctx, void *cpu)
         struct Message *m;
         if (port->mp_SigTask == FindTask(NULL) && port->mp_Flags == PA_SIGNAL)
         {
-            while (!ctx->faulted && IsListEmpty(&port->mp_MsgList))
+            while (!ctx->faulted && !m68k_task_removed(ctx) && IsListEmpty(&port->mp_MsgList))
                 m68k_wait_sigs(ctx, 1UL << port->mp_SigBit);
-            if (IsListEmpty(&port->mp_MsgList))
+            if (m68k_task_removed(ctx) || IsListEmpty(&port->mp_MsgList))
                 return 0;
             m = (struct Message *)port->mp_MsgList.lh_Head;
         }
@@ -2487,6 +2480,8 @@ static IPTR thunk_exec_WaitPort(struct M68KEmuContext *ctx, void *cpu)
             m68k_gil_release(ctx);
             m = WaitPort(port);
             m68k_gil_obtain(ctx);
+            if (m68k_task_removed(ctx))
+                return 0;
         }
         if (ctx->trace_calls) bug("[m68kemu] WaitPort: woke with %p (sigbit %d task %p)\n", m, port->mp_SigBit, port->mp_SigTask);
         ULONG req = m68k_ioreq_of(ctx, m);
@@ -12109,7 +12104,7 @@ static BOOL blit_call_node(struct M68KEmuContext *ctx, void *cpu, ULONG graphics
 static void blit_wait_idle(struct M68KEmuContext *ctx)
 {
     /* A busy blit can only be waiting for DMA to be enabled by another task. */
-    while (ctx->chipset.blitter.busy && !ctx->faulted)
+    while (ctx->chipset.blitter.busy && !ctx->faulted && !m68k_task_removed(ctx))
         m68k_delay_ticks(ctx, 1);
 }
 
@@ -12121,7 +12116,7 @@ static void blit_drain(struct M68KEmuContext *ctx, void *cpu)
         return;
     blt->owner = FindTask(NULL);
     blt->draining = TRUE;
-    while (!ctx->faulted)
+    while (!ctx->faulted && !m68k_task_removed(ctx))
     {
         /* Beam-synchronized work goes first. There is no beam deadline in
            the synchronous model. Finish a continuing node before advancing. */
@@ -12151,6 +12146,22 @@ static void blit_drain(struct M68KEmuContext *ctx, void *cpu)
     blit_release_owner(blt);
 }
 
+static void blit_withdraw(struct M68KBlitter *blt, struct M68KBlitWaiter *waiter)
+{
+    struct M68KBlitWaiter **at = &blt->wait_head, *prev = NULL;
+
+    while (*at != waiter)
+    {
+        prev = *at;
+        at = &prev->next;
+    }
+    *at = waiter->next;
+    if (blt->wait_tail == waiter)
+        blt->wait_tail = prev;
+    if (!blt->owner && !prev)
+        blit_release_owner(blt);
+}
+
 static IPTR thunk_gfx_OwnBlitter(struct M68KEmuContext *ctx, void *cpu)
 {
     struct M68KBlitter *blt = &ctx->chipset.blitter;
@@ -12166,18 +12177,24 @@ static IPTR thunk_gfx_OwnBlitter(struct M68KEmuContext *ctx, void *cpu)
         else
             blt->wait_head = &waiter;
         blt->wait_tail = &waiter;
-        while (blt->owner || blt->wait_head != &waiter)
+        while (!m68k_task_removed(ctx) && (blt->owner || blt->wait_head != &waiter))
         {
-            m68k_gil_release(ctx);
+            m68k_gil_release_wait(ctx);
             Wait(SIGF_M68KEMU);
             m68k_gil_obtain(ctx);
+        }
+        if (m68k_task_removed(ctx))
+        {
+            blit_withdraw(blt, &waiter);
+            return THUNK_D(0);
         }
         blt->wait_head = waiter.next;
         if (!blt->wait_head)
             blt->wait_tail = NULL;
     }
     blit_drain(ctx, cpu);
-    blt->owner = me;
+    if (!m68k_task_removed(ctx))
+        blt->owner = me;
     return THUNK_D(0);
 }
 

@@ -16,10 +16,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <pthread.h>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <devices/audio.h>
@@ -39,6 +41,7 @@
 #define M68KEMU_HOST_CUSTOM_TS_DROP
 #define M68KEMU_HOST_CUSTOM_GIL
 #define M68KEMU_HOST_CUSTOM_PROGRAM_STOP
+#define M68KEMU_HOST_CUSTOM_TASK_REMOVED
 
 #include "m68kemu_intern.h"
 #include "m68kemu_offsets.h"
@@ -49,6 +52,7 @@
 #include <proto/exec.h>
 #undef FindTask
 #define FindTask(name) engine_busy_find_task(name)
+#define Delay(ticks) engine_busy_delay(ticks)
 
 /* Forward declarations for custom I/O used by m68kemu_chipset.c. */
 static ULONG Wait(ULONG mask) { return engine_busy_wait(mask); }
@@ -86,10 +90,16 @@ struct HostTask
     ULONG wait_mask = 0;
     unsigned wait_count = 0;
     unsigned forbid_nest = 0;
+    bool hold_delay_return = false, in_delay = false;
+    ULONG delay_ticks = 0;
 };
 
 static thread_local HostTask *tls_task = nullptr;
 static HostTask main_host_task;
+static unsigned main_delay_ticks;
+static bool native_timeout_logged;
+static std::function<void()> on_main_delay;
+static struct Task *fail_task_state_for;
 
 static std::mutex g_event_mu;
 static std::condition_variable g_event_cv;
@@ -107,6 +117,30 @@ ULONG M68KEmu_LoadM68KLibrary(struct M68KEmuContext *, const char *, ULONG) { re
 struct Task *engine_busy_find_task(CONST_STRPTR)
 {
     return &current_host_task()->task;
+}
+
+void engine_busy_delay(ULONG ticks)
+{
+    HostTask *ht = current_host_task();
+    if (ht == &main_host_task)
+    {
+        main_delay_ticks += ticks;
+        if (on_main_delay)
+            on_main_delay();
+    }
+    else
+    {
+        std::unique_lock<std::mutex> lk(ht->mu);
+        ht->delay_ticks += ticks;
+        if (ht->hold_delay_return)
+        {
+            ht->in_delay = true;
+            ht->cv.notify_all();
+            ht->cv.wait(lk, [&] { return !ht->hold_delay_return; });
+            ht->in_delay = false;
+        }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5 * ticks));
 }
 
 ULONG engine_busy_wait(ULONG mask)
@@ -163,6 +197,12 @@ void engine_busy_gil_switch_task(struct M68KEmuContext *ctx)
     ctx->this_task = FindTask(NULL);
 }
 
+void engine_busy_removal_log(struct M68KEmuContext *, const char *fmt, ...)
+{
+    if (std::strstr(fmt, "did not leave a native call"))
+        native_timeout_logged = true;
+}
+
 struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task)
 {
     for (int i = 0; i < M68KEMU_MAX_TASKS; i++)
@@ -176,6 +216,8 @@ struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx)
     struct Task *me = FindTask(NULL);
     if (auto *ts = m68k_ts_find(ctx, me))
         return ts;
+    if (me == fail_task_state_for)
+        return &ctx->orphan;
     for (int i = 0; i < M68KEMU_MAX_TASKS; i++)
         if (!ctx->tasks[i].task)
         {
@@ -218,7 +260,19 @@ ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task)
 
 static void Forbid() { engine_busy_forbid(); }
 static void Permit() { engine_busy_permit(); }
-static void Remove(struct Node *) {}
+static unsigned unlinked_removals;
+
+static void Remove(struct Node *node)
+{
+    if (!node->ln_Pred || !node->ln_Succ)
+    {
+        ++unlinked_removals;
+        return;
+    }
+    node->ln_Pred->ln_Succ = node->ln_Succ;
+    node->ln_Succ->ln_Pred = node->ln_Pred;
+    node->ln_Succ = node->ln_Pred = nullptr;
+}
 
 static ULONG SetSignal(ULONG signals, ULONG mask)
 {
@@ -261,6 +315,8 @@ static void reset_host_task(HostTask &ht)
     ht.wait_mask = 0;
     ht.wait_count = 0;
     ht.forbid_nest = 0;
+    ht.hold_delay_return = ht.in_delay = false;
+    ht.delay_ticks = 0;
 }
 
 /* ---- Controllable Paula audio.device host double -------------------------- */
@@ -335,9 +391,24 @@ struct AudioGate
         }
         cv.notify_all();
     }
+
+    void park()
+    {
+        std::unique_lock<std::mutex> lk(mu);
+        in_wait = true;
+        wait_entries++;
+        cv.notify_all();
+        auto released = [this] { return release; };
+        if (manual_release)
+            cv.wait(lk, released);
+        else
+            cv.wait_for(lk, std::chrono::milliseconds(1500), released);
+        in_wait = false;
+    }
 };
 
 static AudioGate g_audio_gate;
+static AudioGate *audio_abort_gate;
 
 struct MsgPort *CreateMsgPort()
 {
@@ -363,9 +434,20 @@ struct IORequest *CreateIORequest(struct MsgPort *port, ULONG size)
     return io;
 }
 
-void DeleteIORequest(struct IORequest *io) { std::free(io); }
+static struct Device delay_device;
+enum class DelayTimer { disabled, complete, pending };
+static DelayTimer delay_timer = DelayTimer::disabled;
+static unsigned delay_aborts, delay_closes, delay_deletes;
+static struct IORequest *watched_delay;
 
-LONG OpenDevice(CONST_STRPTR name, ULONG, struct IORequest *io, ULONG)
+void DeleteIORequest(struct IORequest *io)
+{
+    if (io && io->io_Device == &delay_device)
+        ++delay_deletes;
+    std::free(io);
+}
+
+LONG OpenDevice(CONST_STRPTR name, ULONG unit, struct IORequest *io, ULONG)
 {
     if (name && std::strcmp(reinterpret_cast<const char *>(name), AUDIONAME) == 0)
     {
@@ -373,22 +455,56 @@ LONG OpenDevice(CONST_STRPTR name, ULONG, struct IORequest *io, ULONG)
         io->io_Device = &g_audio_device;
         io->io_Unit = reinterpret_cast<struct Unit *>(static_cast<IPTR>(0x000Fu));
         ia->ioa_AllocKey = 0x42;
+        io->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
+        return 0;
+    }
+    if (delay_timer != DelayTimer::disabled && unit == UNIT_MICROHZ && name &&
+        std::strcmp(reinterpret_cast<const char *>(name), TIMERNAME) == 0)
+    {
+        io->io_Device = &delay_device;
+        io->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
         return 0;
     }
     return -1;
 }
 
-void CloseDevice(struct IORequest *) {}
+void CloseDevice(struct IORequest *io)
+{
+    if (io->io_Device == &delay_device)
+        ++delay_closes;
+}
 
 struct IORequest *CheckIO(struct IORequest *io)
 {
     return io->io_Message.mn_Node.ln_Type == NT_MESSAGE ? nullptr : io;
 }
 
+static void reply_delay_timer(struct IORequest *io)
+{
+    auto *port = io->io_Message.mn_ReplyPort;
+    auto &list = port->mp_MsgList;
+    auto &node = io->io_Message.mn_Node;
+    node.ln_Pred = list.lh_TailPred;
+    node.ln_Succ = reinterpret_cast<struct Node *>(&list.lh_Tail);
+    list.lh_TailPred->ln_Succ = &node;
+    list.lh_TailPred = &node;
+    node.ln_Type = NT_REPLYMSG;
+    Signal(static_cast<struct Task *>(port->mp_SigTask), 1UL << port->mp_SigBit);
+}
+
 void AbortIO(struct IORequest *io)
 {
+    if (io->io_Device == &delay_device && CheckIO(io))
+        return;
+    if (audio_abort_gate && io->io_Command == CMD_WRITE)
+        audio_abort_gate->park();
+    if (io == watched_delay)
+        ++delay_aborts;
     io->io_Error = IOERR_ABORTED;
-    io->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
+    if (io->io_Device == &delay_device)
+        reply_delay_timer(io);
+    else
+        io->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
 }
 
 void BeginIO(struct IORequest *io)
@@ -417,24 +533,28 @@ void BeginIO(struct IORequest *io)
 
 void WaitIO(struct IORequest *io)
 {
+    if (io->io_Device == &delay_device)
+    {
+        Remove(&io->io_Message.mn_Node);
+        return;
+    }
     if (io->io_Message.mn_Node.ln_Type == NT_MESSAGE &&
         (io->io_Command == ADCMD_PERVOL || io->io_Command == CMD_FLUSH))
-    {
-        std::unique_lock<std::mutex> lk(g_audio_gate.mu);
-        g_audio_gate.in_wait = true;
-        g_audio_gate.wait_entries++;
-        g_audio_gate.cv.notify_all();
-        auto released = [] { return g_audio_gate.release; };
-        if (g_audio_gate.manual_release)
-            g_audio_gate.cv.wait(lk, released);
-        else
-            g_audio_gate.cv.wait_for(lk, std::chrono::milliseconds(1500), released);
-        g_audio_gate.in_wait = false;
-    }
+        g_audio_gate.park();
     io->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
 }
 
-void SendIO(struct IORequest *io) { BeginIO(io); }
+void SendIO(struct IORequest *io)
+{
+    if (io->io_Device == &delay_device)
+    {
+        io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
+        if (delay_timer == DelayTimer::complete)
+            reply_delay_timer(io);
+    }
+    else
+        BeginIO(io);
+}
 void DoIO(struct IORequest *io)
 {
     BeginIO(io);
@@ -995,6 +1115,19 @@ static void run_mmio_slice(AROSMoira &cpu, ULONG run_pc)
 {
     for (int i = 0; i < 4 && cpu.getPC0() < run_pc + 4 && !cpu.ctx->faulted; i++)
         cpu.runGuestInstructions(false);
+}
+
+static bool wait_for_delay(HostTask &task)
+{
+    std::unique_lock<std::mutex> lk(task.mu);
+    return task.cv.wait_for(lk, std::chrono::seconds(2), [&] { return task.in_delay; });
+}
+
+static void resume_delay(HostTask &task)
+{
+    std::lock_guard<std::mutex> lk(task.mu);
+    task.hold_delay_return = false;
+    task.cv.notify_all();
 }
 
 static void wait_blocked_or_done(HostTask &ht, std::atomic<bool> &done,
@@ -3938,51 +4071,185 @@ struct ExecWorkerHarness
     }
 };
 
-static void remote_remtask_fault_stops_both_cpus(bool engine_wait)
+enum class RemovalWait
+{
+    signal, timer, fallback, callback, orphan_callback, native_io, native_timeout,
+    orphan_timeout, second_native
+};
+
+struct RemovalEntries { ULONG worker, caller, final; };
+
+static RemovalEntries removal_entries(M68KEmuContext *ctx, RemovalWait wait,
+                                      ULONG task, ULONG markers, ULONG sig)
+{
+    auto high = [](ULONG v) { return static_cast<UWORD>(v >> 16); };
+    auto low = [](ULONG v) { return static_cast<UWORD>(v); };
+    const UWORD signal_worker[] = {0x203C, high(sig), low(sig), 0x4EAE, 0xFEC2,
+                                   0x52B9, high(markers), low(markers), 0x4E75};
+    const UWORD engine_worker[] = {0x4E71, 0x4E71, 0x4E71,
+                                   0x52B9, high(markers), low(markers), 0x4E75};
+    const UWORD caller[] = {0x227C, high(task), low(task), 0x4EAE, 0xFEE0,
+                            0x52B9, high(markers + 4), low(markers + 4), 0x704D, 0x4E75};
+    const UWORD final_code[] = {0x52B9, high(markers + 8), low(markers + 8), 0x4E75};
+    const ULONG signal_pc = write_words(ctx, signal_worker, std::size(signal_worker));
+    const UWORD timer_worker[] = {0x720A, 0x4EAE, 0xFF3A,
+                                  0x52B9, high(markers), low(markers), 0x4E75};
+    const UWORD callback_worker[] = {0x207C, high(signal_pc), low(signal_pc), 0x4EAE, 0xFEE6,
+                                     0x52B9, high(markers + 12), low(markers + 12), 0x4E75};
+    ULONG worker_pc = signal_pc;
+    if (wait == RemovalWait::native_io || wait == RemovalWait::native_timeout ||
+        wait == RemovalWait::orphan_timeout || wait == RemovalWait::second_native)
+        worker_pc = write_words(ctx, engine_worker, std::size(engine_worker));
+    if (wait == RemovalWait::timer || wait == RemovalWait::fallback)
+        worker_pc = write_words(ctx, timer_worker, std::size(timer_worker));
+    if (wait == RemovalWait::callback || wait == RemovalWait::orphan_callback)
+        worker_pc = write_words(ctx, callback_worker, std::size(callback_worker));
+    return {worker_pc, write_words(ctx, caller, std::size(caller)),
+            write_words(ctx, final_code, std::size(final_code))};
+}
+
+static void setup_removal_exec(M68KEmuContext *ctx)
+{
+    static const M68KThunkEntry thunks[] = {
+        {198, [](M68KEmuContext *c, void *cpu) -> IPTR {
+            m68k_delay_ticks(c, M68KEmu_GetD(cpu, 1));
+            return 0;
+        }},
+        {282, [](M68KEmuContext *c, void *cpu) -> IPTR {
+            ULONG regs[15] = {};
+            regs[14] = c->m68k_sysbase;
+            return M68KEmu_Call68k(c, cpu, M68KEmu_GetA(cpu, 0), regs);
+        }},
+        {288, engine_busy_thunk_RemTask},
+        {318, engine_busy_thunk_Wait},
+    };
+    ctx->m68k_sysbase = M68KEmu_SetupLibBase(ctx, 0, "exec.library", 330,
+                                           thunks, std::size(thunks), nullptr, 0);
+    assert(ctx->m68k_sysbase);
+}
+
+static void setup_delay_timer(DelayTimer mode)
+{
+    delay_timer = mode;
+    delay_aborts = delay_closes = delay_deletes = unlinked_removals = 0;
+    watched_delay = nullptr;
+}
+
+static bool delay_timer_clean()
+{
+    return unlinked_removals == 0 && delay_closes == 1 && delay_deletes == 2;
+}
+
+static void addtask_delay_returns()
 {
     M68KEmuLibBase base = {};
     TestDomain domain;
+    setup_delay_timer(DelayTimer::complete);
+    reset_host_task(main_host_task);
+    auto *ctx = make_ctx(&base, &domain);
+    setup_removal_exec(ctx);
+    const ULONG task = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_TASK, MEMF_CLEAR);
+    const ULONG markers = M68KEmu_HeapAlloc(ctx, 16, MEMF_CLEAR);
+    const auto entries = removal_entries(ctx, RemovalWait::timer, task, markers, 0);
+
+    ExecWorkerHarness target;
+    m68k_gil_obtain(ctx);
+    m68k_chipset_write16(ctx, CUSTOM_INTENA, INTF_INTEN);
+    const ULONG stack = M68KEmu_HeapAlloc(ctx, 4096, MEMF_CLEAR);
+    target.bind(ctx, task, entries.worker, entries.final, stack + 4096);
+    m68k_gil_release(ctx);
+
+    WorkerThread thread([&] { target.execute(); });
+    thread.join();
+    check(m68k_read32(ctx, markers) == 1 && m68k_read32(ctx, markers + 8) == 1 &&
+          !ctx->faulted && delay_timer_clean(),
+          "normal Delay return closes and frees its timers without collecting an unsent request");
+    setup_delay_timer(DelayTimer::disabled);
+    destroy_ctx_clean(ctx);
+}
+
+struct RemovalResult
+{
+    bool parked, finished, survived, detached;
+    ULONG caller_return;
+};
+
+static void check_removal_result(M68KEmuContext *ctx, RemovalWait wait, ULONG markers,
+                                 const RemovalResult &result)
+{
+    const bool stopped = result.parked && !m68k_read32(ctx, markers) &&
+                         !m68k_read32(ctx, markers + 8);
+    if (wait == RemovalWait::native_timeout || wait == RemovalWait::orphan_timeout ||
+        wait == RemovalWait::second_native)
+    {
+        check(stopped && main_delay_ticks == EXEC_REMOVE_WAIT_TICKS &&
+              result.survived && native_timeout_logged && result.detached &&
+              result.caller_return == 77 && m68k_read32(ctx, markers + 4) == 1,
+              "only the caller continues while the stopped runner is still in native I/O");
+        return;
+    }
+    check(stopped && result.survived && result.finished && result.caller_return == 77 &&
+          m68k_read32(ctx, markers + 4) == 1,
+          "RemTask waits for the runner to unwind and its caller finishes normally");
+    if (wait == RemovalWait::callback || wait == RemovalWait::orphan_callback)
+        check(!m68k_read32(ctx, markers + 12), "the outer callback frame stops too");
+    if (wait == RemovalWait::timer)
+    {
+        check(delay_aborts == 1, "RemTask cancels the outstanding Delay timer");
+        check(delay_timer_clean(),
+              "RemTask closes and frees Delay timers without collecting an unsent request");
+    }
+}
+
+static void remote_remtask_wait(RemovalWait wait)
+{
+    M68KEmuLibBase base = {};
+    TestDomain domain;
+    const bool second_native = wait == RemovalWait::second_native;
+    const bool orphan = wait == RemovalWait::orphan_callback || wait == RemovalWait::orphan_timeout;
+    const bool timeout = second_native || wait == RemovalWait::native_timeout ||
+                         wait == RemovalWait::orphan_timeout;
+    const bool engine_wait = timeout || wait == RemovalWait::native_io;
+    const bool fallback = wait == RemovalWait::fallback;
     g_audio_gate.reset();
+    setup_delay_timer((wait == RemovalWait::timer) ? DelayTimer::pending : DelayTimer::disabled);
     reset_host_task(main_host_task);
     auto *ctx = make_ctx(&base, &domain);
     const ULONG holds = ctx->alive;
 
-    static const M68KThunkEntry thunks[] = {
-        {288, engine_busy_thunk_RemTask},
-        {318, engine_busy_thunk_Wait},
-    };
-    ctx->m68k_sysbase = M68KEmu_SetupLibBase(ctx, 0, "exec.library", 330, thunks, 2, nullptr, 0);
-    assert(ctx->m68k_sysbase);
+    setup_removal_exec(ctx);
     const ULONG task = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_TASK, MEMF_CLEAR);
-    const ULONG markers = M68KEmu_HeapAlloc(ctx, 12, MEMF_CLEAR);
+    const ULONG markers = M68KEmu_HeapAlloc(ctx, 16, MEMF_CLEAR);
     const ULONG sig = 1u << 20;
-    auto high = [](ULONG v) { return static_cast<UWORD>(v >> 16); };
-    auto low = [](ULONG v) { return static_cast<UWORD>(v); };
-    const UWORD worker[] = {0x203C, high(sig), low(sig), 0x4EAE, 0xFEC2,
-                            0x52B9, high(markers), low(markers), 0x4E75};
-    const UWORD engine_worker[] = {0x4E71, 0x4E71, 0x4E71,
-                                   0x52B9, high(markers), low(markers), 0x4E75};
-    const UWORD caller[] = {0x227C, high(task), low(task), 0x4EAE, 0xFEE0,
-                            0x52B9, high(markers + 4), low(markers + 4), 0x4E75};
-    const UWORD final_code[] = {0x52B9, high(markers + 8), low(markers + 8), 0x4E75};
-    const ULONG worker_pc = engine_wait
-        ? write_words(ctx, engine_worker, sizeof(engine_worker) / sizeof(engine_worker[0]))
-        : write_words(ctx, worker, sizeof(worker) / sizeof(worker[0]));
-    const ULONG caller_pc = write_words(ctx, caller, sizeof(caller) / sizeof(caller[0]));
-    const ULONG final_pc = write_words(ctx, final_code, sizeof(final_code) / sizeof(final_code[0]));
+    const auto entries = removal_entries(ctx, wait, task, markers, sig);
 
+    AudioGate abort_gate;
+    if (second_native)
+    {
+        abort_gate.arm(true);
+        audio_abort_gate = &abort_gate;
+    }
     if (engine_wait)
     {
-        domain.mmio_run_pc = worker_pc + 2;
+        domain.mmio_run_pc = entries.worker + 2;
         domain.mmio_run_addr = 0xDFF0A8;
         domain.mmio_run_val = 28;
-        g_audio_gate.arm();
+        if (second_native)
+        {
+            domain.mmio_run_addr = 0xDFF096;
+            domain.mmio_run_val = 1;      /* stop AUD0 DMA: reclaim, then CMD_FLUSH */
+        }
+        g_audio_gate.arm(true);
     }
 
     ExecWorkerHarness target;
     m68k_gil_obtain(ctx);
     m68k_chipset_write16(ctx, 0x09A, 0x7FFF);
-    target.bind(ctx, task, worker_pc, final_pc, M68KEmu_HeapAlloc(ctx, 4096, MEMF_CLEAR) + 4096);
+    const ULONG stack = M68KEmu_HeapAlloc(ctx, 4096, MEMF_CLEAR);
+    if (orphan)
+        fail_task_state_for = &target.host_task.task;
+    target.bind(ctx, task, entries.worker, entries.final, stack + 4096);
+    target.host_task.hold_delay_return = fallback;
     m68k_gil_release(ctx);
 
     std::atomic<bool> worker_done{false};
@@ -3990,39 +4257,105 @@ static void remote_remtask_fault_stops_both_cpus(bool engine_wait)
         target.execute();
         publish_checkpoint(worker_done);
     });
-    const bool engine_parked = engine_wait && g_audio_gate.wait_for_entry();
-    if (!engine_wait)
-        wait_blocked_or_done(target.host_task, worker_done, 1, sig);
+    const bool engine_parked = engine_wait &&
+        ((second_native) ? abort_gate.wait_for_entry() : g_audio_gate.wait_for_entry());
+    const ULONG mask = (wait == RemovalWait::timer) ? SIGF_M68KEMU : sig;
+    const bool delay_parked = fallback && wait_for_delay(target.host_task);
+    if (!engine_wait && !fallback)
+        wait_blocked_or_done(target.host_task, worker_done, 1, mask);
 
     m68k_gil_obtain(ctx);
-    const bool parked = engine_wait
-        ? engine_parked && ctx->eng_active
-        : is_task_waiting(target.host_task, sig) && ctx->chipset_waiters;
+    bool parked = is_task_waiting(target.host_task, mask) && ctx->chipset_waiters;
+    if (engine_wait)
+        parked = engine_parked && ctx->eng_active;
+    else if (fallback)
+        parked = delay_parked;
+    if (wait == RemovalWait::timer && parked)
+    {
+        auto *ts = m68k_ts_find(ctx, &target.host_task.task);
+        if (ts && ts->delay_req)
+            watched_delay = &ts->delay_req->tr_node;
+        check(watched_delay && !CheckIO(watched_delay),
+              "the parked runner has an outstanding Delay request");
+    }
+    if (wait == RemovalWait::orphan_callback)
+        parked = parked && ctx->orphan.nest_depth == 1;
+    if (orphan)
+        parked = parked && !m68k_ts_find(ctx, &target.host_task.task);
+    bool flush_parked = false;
+    if (second_native)
+        on_main_delay = [&] {
+            if (main_delay_ticks == 1)
+            {
+                abort_gate.release_io();
+                flush_parked = g_audio_gate.wait_for_entry();
+            }
+            if (main_delay_ticks == EXEC_REMOVE_WAIT_TICKS + 1)
+                g_audio_gate.release_io();
+        };
+    else if (fallback)
+        on_main_delay = [&] {
+            if (main_delay_ticks == EXEC_REMOVE_WAIT_TICKS + 1)
+                resume_delay(target.host_task);
+        };
+    else if (wait == RemovalWait::native_io)
+        on_main_delay = [] { g_audio_gate.release_io(); };
     ULONG regs[15] = {};
     regs[14] = ctx->m68k_sysbase;
-    M68KEmu_RunTask(ctx, caller_pc, ctx->stack_top - 0x200, regs);
-    const bool stopped = ctx->faulted && !ctx->running && !ctx->chipset_waiters;
+    main_delay_ticks = 0;
+    native_timeout_logged = false;
+    const ULONG result = M68KEmu_RunTask(ctx, entries.caller, ctx->stack_top - 0x200, regs);
+    if (second_native)
+        check(flush_parked && g_audio_gate.held() && !ctx->faulted && result == 77,
+              "RemTask returns while CMD_FLUSH is still blocked after the first reclaim");
+    on_main_delay = {};
+    const RemovalResult removal = {
+        parked,
+        !ctx->num_children && !ctx->chipset_waiters &&
+            !m68k_ts_find(ctx, &target.host_task.task) && !m68k_is_exec_task(ctx, task) &&
+            (!orphan || !ctx->orphan.nest_depth),
+        !ctx->faulted && ctx->running,
+        timeout && g_audio_gate.held() && !worker_done.load() && ctx->num_children == 1 &&
+            ctx->alive == holds + 1 && ctx->eng_active &&
+            ctx->eng_caller == &target.host_task.task && !m68k_is_exec_task(ctx, task) &&
+            (orphan || m68k_ts_find(ctx, &target.host_task.task)),
+        result,
+    };
+    if (!timeout && !removal.finished)
+        m68k_program_stop(ctx, TRUE);
     m68k_gil_release(ctx);
 
     if (engine_wait)
         g_audio_gate.release_io();
-    else if (!stopped)
-        engine_busy_signal(&target.host_task.task, sig);
+    if (second_native)
+        abort_gate.release_io();
+    if (fallback)
+        resume_delay(target.host_task);
     thread.join();
-    check(parked && stopped &&
-          m68k_read32(ctx, markers) == 0 &&
-          m68k_read32(ctx, markers + 4) == 0 && m68k_read32(ctx, markers + 8) == 0,
-          engine_wait
-          ? "remote RemTask faults before the caller or engine runner resumes"
-          : "remote RemTask faults before the caller or Wait runner resumes");
+    audio_abort_gate = nullptr;
+    fail_task_state_for = nullptr;
+    if (orphan)
+    {
+        m68k_gil_obtain(ctx);
+        M68KEmu_FreeNestCpus(ctx, &ctx->orphan);
+        m68k_gil_release(ctx);
+    }
+    check_removal_result(ctx, wait, markers, removal);
+    if (fallback)
+        check(main_delay_ticks > EXEC_REMOVE_WAIT_TICKS && target.host_task.delay_ticks == 1,
+              "removal ends Delay after one fallback tick, even if the runner is scheduled late");
     if (engine_wait)
-        check(domain.mmio_stops == 1, "an engine slice parked in Paula I/O receives the stop status");
+        check(domain.mmio_stops == 1 && !domain.err_state_count && removal.survived &&
+              !ctx->faulted && !ctx->eng_active && !ctx->eng_caller && !ctx->detached &&
+              !m68k_ts_find(ctx, &target.host_task.task),
+              "engine MMIO reports the stop and releases the engine and task state on return");
     check(!m68k_is_exec_task(ctx, task) && ctx->num_children == 0 && ctx->alive == holds,
-          "the faulted runner drops its task mapping and context hold");
+          "the stopped runner drops its task mapping and context hold");
+    setup_delay_timer(DelayTimer::disabled);
     destroy_ctx_clean(ctx);
 }
 
-static void remote_remtask_fault_wakes_waitport(bool native_port)
+static void remote_remtask_waitport(bool native_port)
 {
     M68KEmuLibBase base = {};
     TestDomain domain;
@@ -4034,7 +4367,7 @@ static void remote_remtask_fault_wakes_waitport(bool native_port)
     static const M68KThunkEntry thunks[] = {
         {384, [](struct M68KEmuContext *c, void *cpu) -> IPTR {
             const IPTR result = engine_busy_thunk_WaitPort(c, cpu);
-            check(result == 0, "WaitPort returns zero for an empty port on fault");
+            check(result == 0, "WaitPort returns zero for an empty port after removal");
             return result;
         }},
     };
@@ -4042,10 +4375,14 @@ static void remote_remtask_fault_wakes_waitport(bool native_port)
     assert(ctx->m68k_sysbase);
     const ULONG task = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_TASK, MEMF_CLEAR);
     const ULONG port_addr = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_MSGPORT, MEMF_CLEAR);
-    /* MOVEA.L #port_addr,A0; JSR -384(A6); RTS */
-    const UWORD worker[] = {0x207C, static_cast<UWORD>(port_addr >> 16),
-                            static_cast<UWORD>(port_addr), 0x4EAE, 0xFE80, 0x4E75};
-    const ULONG entry = write_words(ctx, worker, sizeof(worker) / sizeof(worker[0]));
+    const ULONG marker = M68KEmu_HeapAlloc(ctx, 8, MEMF_CLEAR);
+    auto high = [](ULONG v) { return static_cast<UWORD>(v >> 16); };
+    auto low = [](ULONG v) { return static_cast<UWORD>(v); };
+    const UWORD worker[] = {0x207C, high(port_addr), low(port_addr), 0x4EAE, 0xFE80,
+                            0x52B9, high(marker), low(marker), 0x4E75};
+    const UWORD final_code[] = {0x52B9, high(marker + 4), low(marker + 4), 0x4E75};
+    const ULONG entry = write_words(ctx, worker, std::size(worker));
+    const ULONG final = write_words(ctx, final_code, std::size(final_code));
     constexpr UBYTE sigbit = 20;
     constexpr ULONG sig = 1UL << sigbit;
     ExecWorkerHarness target;
@@ -4053,7 +4390,7 @@ static void remote_remtask_fault_wakes_waitport(bool native_port)
 
     m68k_gil_obtain(ctx);
     m68k_chipset_write16(ctx, 0x09A, 0x7FFF);
-    target.bind(ctx, task, entry, 0, M68KEmu_HeapAlloc(ctx, 4096, MEMF_CLEAR) + 4096);
+    target.bind(ctx, task, entry, final, M68KEmu_HeapAlloc(ctx, 4096, MEMF_CLEAR) + 4096);
     if (native_port)
     {
         port.mp_Flags = PA_SIGNAL;
@@ -4087,7 +4424,11 @@ static void remote_remtask_fault_wakes_waitport(bool native_port)
         remover.setA(1, task);
         engine_busy_thunk_RemTask(ctx, &remover);
     }
-    const bool stopped = ctx->faulted && !ctx->running && !ctx->chipset_waiters;
+    const bool stopped = !ctx->faulted && ctx->running && !ctx->chipset_waiters &&
+        !ctx->num_children && !m68k_ts_find(ctx, &target.host_task.task) &&
+        !m68k_is_exec_task(ctx, task);
+    if (!stopped)
+        m68k_program_stop(ctx, TRUE);
     m68k_gil_release(ctx);
 
     {
@@ -4101,11 +4442,150 @@ static void remote_remtask_fault_wakes_waitport(bool native_port)
     }
     thread.join();
     check(parked && stopped && ctx->num_children == 0 && ctx->alive == holds &&
-          !m68k_is_exec_task(ctx, task),
-          native_port ? "fault ends the runner waiting on a native signal port and releases its hold"
-                      : "fault ends the runner waiting on a 68k port and releases its hold");
+          !m68k_is_exec_task(ctx, task) && !m68k_read32(ctx, marker) &&
+          !m68k_read32(ctx, marker + 4),
+          (native_port) ? "RemTask ends the runner waiting on a native signal port"
+                        : "RemTask ends the runner waiting on a 68k port");
     if (native_port)
         shadow_remove(ctx, port_addr);
+    destroy_ctx_clean(ctx);
+}
+
+static std::atomic<bool> removal_loop_entered;
+
+static void remote_remtask_loop()
+{
+    M68KEmuLibBase base = {};
+    TestDomain domain;
+    g_audio_gate.reset();
+    reset_host_task(main_host_task);
+    auto *ctx = make_ctx(&base, &domain);
+    ctx->eng_run = FALSE;
+    removal_loop_entered = false;
+
+    static const M68KThunkEntry thunks[] = {
+        {318, [](M68KEmuContext *, void *) -> IPTR {
+            publish_checkpoint(removal_loop_entered);
+            return 0;
+        }},
+    };
+    ctx->m68k_sysbase = M68KEmu_SetupLibBase(ctx, 0, "exec.library", 330, thunks, 1, nullptr, 0);
+    assert(ctx->m68k_sysbase);
+    const ULONG task = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_TASK, MEMF_CLEAR);
+    const ULONG count = M68KEmu_HeapAlloc(ctx, 4, MEMF_CLEAR);
+    // Announce entry, then ADDQ.L #1,count and branch back to ADDQ.
+    const UWORD loop[] = {0x4EAE, 0xFEC2, 0x52B9, static_cast<UWORD>(count >> 16),
+                          static_cast<UWORD>(count), 0x60F8};
+    const ULONG entry = write_words(ctx, loop, std::size(loop));
+
+    m68k_gil_obtain(ctx);
+    ExecWorkerHarness target;
+    target.bind(ctx, task, entry, 0, M68KEmu_HeapAlloc(ctx, 4096, MEMF_CLEAR) + 4096);
+    m68k_gil_release(ctx);
+    std::atomic<bool> done{false};
+    WorkerThread thread([&] {
+        target.execute();
+        publish_checkpoint(done);
+    });
+    wait_for_checkpoint([&] { return removal_loop_entered.load() || done.load(); });
+
+    m68k_gil_obtain(ctx);
+    wait_blocked_or_done(target.host_task, done);
+    const ULONG before = m68k_read32(ctx, count);
+    const bool queued = is_task_waiting(target.host_task, SIGF_M68KEMU) &&
+                        m68k_read32(ctx, count) != 0;
+    AROSMoira remover(ctx);
+    remover.setA(1, task);
+    engine_busy_thunk_RemTask(ctx, &remover);
+    check(queued && !ctx->faulted && ctx->running && m68k_read32(ctx, count) == before &&
+          !m68k_ts_find(ctx, &target.host_task.task) && !m68k_is_exec_task(ctx, task),
+          "the looping runner unwinds from the lock queue before its next 68k instruction");
+    if (m68k_is_exec_task(ctx, task))
+        m68k_program_stop(ctx, TRUE);
+    m68k_gil_release(ctx);
+    thread.join();
+    destroy_ctx_clean(ctx);
+}
+
+static void run_prestart_target(ExecWorkerHarness &target)
+{
+    HostTask *saved = tls_task;
+    target.execute();
+    tls_task = saved;
+}
+
+static void remote_remtask_peers(bool remove_remover)
+{
+    M68KEmuLibBase base = {};
+    TestDomain domain;
+    reset_host_task(main_host_task);
+    auto *ctx = make_ctx(&base, &domain);
+    const ULONG holds = ctx->alive;
+    const M68KThunkEntry thunks[] = {{288, engine_busy_thunk_RemTask}};
+    ctx->m68k_sysbase = M68KEmu_SetupLibBase(ctx, 0, "exec.library", 294, thunks, 1, nullptr, 0);
+    assert(ctx->m68k_sysbase);
+    const ULONG task = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_TASK, MEMF_CLEAR);
+    const ULONG remover = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_TASK, MEMF_CLEAR);
+    const ULONG markers = M68KEmu_HeapAlloc(ctx, 16, MEMF_CLEAR);
+    const auto code = removal_entries(ctx, RemovalWait::signal, task, markers, 1UL << 20);
+    ExecWorkerHarness target, peer;
+
+    m68k_gil_obtain(ctx);
+    const ULONG target_stack = M68KEmu_HeapAlloc(ctx, 4096, MEMF_CLEAR) + 4096;
+    target.bind(ctx, task, code.worker, code.final, target_stack);
+    peer.bind(ctx, remover, code.caller, 0, M68KEmu_HeapAlloc(ctx, 4096, MEMF_CLEAR) + 4096);
+    peer.host_task.hold_delay_return = true;
+    m68k_gil_release(ctx);
+
+    WorkerThread thread([&] { peer.execute(); });
+    const bool waiting = wait_for_delay(peer.host_task);
+    m68k_gil_obtain(ctx);
+    auto *run = static_cast<M68KExecTask *>(target.host_task.task.tc_UserData);
+    check(waiting && run->stopped && run->removers == 1, "the first remover holds a runner pin");
+
+    bool reached = false, two_pins = false;
+    main_delay_ticks = 0;
+    on_main_delay = [&] {
+        if (main_delay_ticks != EXEC_REMOVE_WAIT_TICKS + 1)
+            return;
+        reached = true;
+        if (remove_remover)
+            resume_delay(peer.host_task);
+        else
+        {
+            m68k_gil_obtain(ctx);
+            two_pins = run->removers == 2;
+            m68k_gil_release(ctx);
+            run_prestart_target(target);
+        }
+    };
+    AROSMoira cpu(ctx);
+    cpu.setA(1, (remove_remover) ? remover : task);
+    engine_busy_thunk_RemTask(ctx, &cpu);
+    const bool survived = reached && !ctx->faulted && ctx->running;
+    if (remove_remover)
+        check(survived && !run->removers && run->stopped && ctx->num_children == 1 &&
+              !m68k_is_exec_task(ctx, remover) && !m68k_read32(ctx, markers + 4),
+              "removing a waiting remover drops its pin and leaves the original stop pending");
+    else
+        check(survived && two_pins && !m68k_is_exec_task(ctx, task) && ctx->num_children == 1,
+              "two removers keep the same pre-start runner pinned until it can tear down");
+    const bool target_pending = m68k_is_exec_task(ctx, task);
+    if (remove_remover && m68k_is_exec_task(ctx, remover))
+        m68k_program_stop(ctx, TRUE);
+    m68k_gil_release(ctx);
+
+    on_main_delay = {};
+    if (target_pending && !remove_remover)
+        run_prestart_target(target);
+    resume_delay(peer.host_task);
+    thread.join();
+    if (target_pending && remove_remover)
+        run_prestart_target(target);
+    const ULONG expected_peer = (remove_remover) ? 0 : 1;
+    check(!ctx->num_children && ctx->alive == holds && !m68k_is_exec_task(ctx, task) &&
+          m68k_read32(ctx, markers + 4) == expected_peer && !m68k_read32(ctx, markers + 8),
+          "the pins are released and only a surviving remover executes its next instruction");
     destroy_ctx_clean(ctx);
 }
 
@@ -4744,10 +5224,21 @@ int main()
     group9_abandoned_irq_in_service();
     group10_addtask_engine_and_irq();
     fault_wakes_quiet_wait();
-    remote_remtask_fault_stops_both_cpus(false);
-    remote_remtask_fault_stops_both_cpus(true);
-    remote_remtask_fault_wakes_waitport(false);
-    remote_remtask_fault_wakes_waitport(true);
+    addtask_delay_returns();
+    remote_remtask_wait(RemovalWait::signal);
+    remote_remtask_wait(RemovalWait::timer);
+    remote_remtask_wait(RemovalWait::callback);
+    remote_remtask_wait(RemovalWait::orphan_callback);
+    remote_remtask_wait(RemovalWait::native_io);
+    remote_remtask_wait(RemovalWait::native_timeout);
+    remote_remtask_wait(RemovalWait::orphan_timeout);
+    remote_remtask_wait(RemovalWait::second_native);
+    remote_remtask_wait(RemovalWait::fallback);
+    remote_remtask_waitport(false);
+    remote_remtask_waitport(true);
+    remote_remtask_loop();
+    remote_remtask_peers(false);
+    remote_remtask_peers(true);
     group12_mementry_cleanup();
     std::printf("engine busy total: %u checks, %u failed\n", g_total_checks, g_total_failures);
     return g_total_failures ? 1 : 0;

@@ -7,6 +7,7 @@
 #include <aros/debug.h>
 #include <devices/audio.h>
 #include <exec/memory.h>
+#include <exec/tasks.h>
 
 #include "m68kemu_intern.h"
 #include "m68kemu_offsets.h"
@@ -23,10 +24,14 @@
 #define Signal(task, mask) engine_busy_signal(task, mask)
 #define Forbid() engine_busy_forbid()
 #define Permit() engine_busy_permit()
+#define Delay(ticks) engine_busy_delay(ticks)
 #define gil_switch_task(ctx) engine_busy_gil_switch_task(ctx)
 
 #include "nesting.inc"
 #include "gil.inc"
+#define m68k_log engine_busy_removal_log
+#include "removal.inc"
+#undef m68k_log
 
 void m68k_window_flags_in(struct M68KEmuContext *ctx) { (void)ctx; }
 

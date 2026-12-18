@@ -130,6 +130,12 @@ static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task,
 /* The guest pr_WindowPtr is checked by the windowptr regression. */
 static void m68k_process_windowptr(struct M68KEmuContext *ctx, ULONG mproc, struct Process *proc)
 { (void)ctx; (void)mproc; (void)proc; }
+static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    return FALSE;
+}
+
 #include "port.inc"
 #include "initial.inc"
 #include "process.inc"

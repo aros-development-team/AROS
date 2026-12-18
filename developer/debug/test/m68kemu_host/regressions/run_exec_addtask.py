@@ -24,6 +24,7 @@ def constants_source(header, rom, native, moira):
              'M68KEMU_CIA_BASE', 'M68KEMU_CIA_END', 'M68KEMU_CUSTOM_BASE',
              'M68KEMU_CUSTOM_END', 'M68KEMU_ROM_BASE', 'M68KEMU_ROM_END',
              'M68KEMU_ROM_SIZE', 'SIGB_M68KEMU', 'SIGF_M68KEMU', 'MEMF_ANY', 'MEMB_CLEAR', 'MEMF_CLEAR',
+             'EXEC_REMOVE_WAIT_TICKS',
              'NT_TASK', 'NT_PROCESS', 'NP_Dummy', 'NP_Entry', 'NP_Priority',
              'NP_Name', 'NP_UserData', 'NP_StackSize', 'TAG_DONE', 'TAG_USER',
              'NEST_SENTINEL')
@@ -36,20 +37,14 @@ def constants_source(header, rom, native, moira):
     return '\n'.join(macros) + '\n'
 
 
-def write_dispatch_tables(output, thunk_parts, manual_rows, gen_rows):
+def write_dispatch_tables(output, thunk_parts, manual_rows):
     thunk_parts.append('struct ExecDispatchRow { ULONG lvo; IPTR (*thunk)(struct M68KEmuContext *, void *); };\n')
     thunk_parts.append('static const ExecDispatchRow exec_manual_dispatch[] = {\n' +
                        ''.join(f'    {{ {lvo}, {fn} }},\n' for lvo, fn in manual_rows) +
                        '    { 0, nullptr }\n};\n')
-    thunk_parts.append('static const ExecDispatchRow exec_gen_dispatch[] = {\n' +
-                       ''.join(f'    {{ {lvo}, {fn} }},\n' for lvo, fn in gen_rows) +
-                       '    { 0, nullptr }\n};\n')
     thunk_parts.append('''static IPTR dispatch_exec_lvo(struct M68KEmuContext *ctx, void *cpu, ULONG lvo)
 {
     for (const auto &row : exec_manual_dispatch)
-        if (row.lvo == lvo && row.thunk)
-            return row.thunk(ctx, cpu);
-    for (const auto &row : exec_gen_dispatch)
         if (row.lvo == lvo && row.thunk)
             return row.thunk(ctx, cpu);
     return 0;
@@ -60,7 +55,7 @@ def write_dispatch_tables(output, thunk_parts, manual_rows, gen_rows):
     (output / 'thunks.inc').write_text(''.join(thunk_parts))
 
 
-def write_exec_thunks(output, thunks, generated, implemented):
+def write_exec_thunks(output, thunks):
     def table_entries(path, table):
         body = path.read_text().split(f'const struct M68KThunkEntry {table}[] = {{', 1)[1].split('};', 1)[0]
         return [(int(lvo), name) for lvo, name in re.findall(r'\{\s*(\d+)\s*,\s*(\w+)\s*\}', body)]
@@ -68,31 +63,25 @@ def write_exec_thunks(output, thunks, generated, implemented):
     exec_manual = table_entries(thunks, 'm68kemu_thunks_exec')
     watched_lvos = (282, 288, 294, 300, 324, 342, 348)
     manual_rows = [(lvo, fn) for lvo, fn in exec_manual if lvo in watched_lvos]
-    gen_rows = []
 
     # thunk_exec_FindTask is already emitted in lookup.inc.
-    names = ('thunk_exec_AddTask_m', 'thunk_exec_RemTask_m', 'thunk_exec_Signal',
+    names = ('m68k_native_task', 'thunk_exec_SetTaskPri_m', 'thunk_exec_AddTask_m',
+             'thunk_exec_RemTask_m', 'thunk_exec_Signal',
              'm68k_trapalloc_addr', 'm68k_trapalloc_field',
              'thunk_exec_AllocTrap_m', 'thunk_exec_FreeTrap_m')
-    if implemented:
-        names = ('m68k_native_task', 'thunk_exec_SetTaskPri_m', *names)
     thunk_parts = [extract_function(thunks, name) for name in names]
-    if not implemented:
-        exec_gen = table_entries(generated, 'm68kemu_thunks_exec_gen')
-        gen_rows = [(lvo, fn) for lvo, fn in exec_gen if lvo == 300]
-        thunk_parts.append(extract_function(generated, 'thunk_exec_SetTaskPri'))
-    write_dispatch_tables(output, thunk_parts, manual_rows, gen_rows)
+    write_dispatch_tables(output, thunk_parts, manual_rows)
 
 
-def write_task_runner(output, tasks, implemented):
-    if not implemented:
-        (output / 'task.inc').write_text('')
-        return
+def write_task_runner(output, tasks):
     records = extract_struct(tasks, 'M68KExecTask')
     records += extract_struct(tasks, 'M68KExecMemSpan')
-    names = ('m68k_forget_entry', 'm68k_process_forget',
+    names = ('exec_task_record', 'm68k_task_stop_flag',
+             'm68k_forget_entry', 'm68k_process_forget',
              'exec_mementry_push', 'exec_task_free_mementry',
-             'exec_task_entry', 'exec_task_ram', 'm68k_exec_AddTask')
+             'exec_task_forget', 'm68k_exec_detach', 'exec_task_unlink', 'exec_task_entry',
+             'exec_task_wait_removal', 'm68k_exec_RemTask',
+             'exec_task_ram', 'm68k_exec_AddTask')
     body = ''.join(extract_function(tasks, name) for name in names)
     (output / 'task.inc').write_text(records + body)
 
@@ -101,7 +90,7 @@ def prepare(root, output):
     output.mkdir(parents=True)
     rom = root / 'rom/m68kemu'
     header, offsets = rom / 'm68kemu_intern.h', rom / 'm68kemu_offsets.h'
-    thunks, generated = rom / 'm68kemu_thunks.c', rom / 'm68kemu_thunks_gen.c'
+    thunks = rom / 'm68kemu_thunks.c'
     tasks, shadow = rom / 'm68kemu_tasks.c', rom / 'm68kemu_shadow.c'
     moira = rom / 'm68kemu_moira.cpp'
     native = root / 'compiler/include'
@@ -111,16 +100,9 @@ def prepare(root, output):
             extract_function(path, name) for path, names in groups for name in names))
 
     macros = constants_source(header, rom, native, moira)
-    implemented = 'm68k_exec_AddTask(ctx,' in thunks.read_text()
     access = ['m68k_to_host_or_shadow', 'm68k_in_mem', 'm68k_read16', 'm68k_read32',
-              'm68k_write_allowed', 'm68k_write16', 'm68k_write32']
-    if implemented:
-        access.append('m68k_is_exec_task')
-    else:
-        macros += ('#define M68K_SIZEOF_TASK 92\n'
-                   '#define M68K_TASK_TYPE 8\n'
-                   '#define M68K_TASK_PRI 9\n'
-                   '#define M68K_TASK_NAME 10\n')
+              'm68k_write_allowed', 'm68k_write16', 'm68k_write32', 'm68k_exec_task_at',
+              'm68k_is_exec_task']
     (output / 'constants.inc').write_text(macros)
     shutil.copyfile(offsets, output / offsets.name)
     functions('accessors.inc', (header, access))
@@ -128,7 +110,7 @@ def prepare(root, output):
     functions('lifetime.inc', (tasks, ('m68k_context_hold', 'm68k_context_release',
                                       'm68k_program_stop', 'm68k_gil_publish_task',
                                       'm68k_task_shadow', 'gil_switch_task',
-                                      'm68k_ts_drop')))
+                                      'm68k_task_removed', 'm68k_ts_drop')))
     functions('lookup.inc',
               (shadow, ('m68k_task_stack', 'm68k_process_streams', 'm68k_process_stream_selected',
                         'm68k_process_curdir', 'm68k_process_curdir_selected')),
@@ -136,12 +118,10 @@ def prepare(root, output):
                         'm68k_argument_field', 'm68k_argument_string',
                         'thunk_dos_SetArgStr_m', 'thunk_dos_SelectOutput_m')),
               (tasks, ('m68k_dos_Cli',)))
-    # Before AddTask had a runner, the real thunk returns zero. Keep that
-    # source runnable so that the positive cases fail on their assertions.
-    cpu = ('gil_poll_due', 'task_start', 'run_task', 'M68KEmu_RunExecTask') if implemented else ()
+    cpu = ('gil_poll_due', 'task_start', 'run_task', 'M68KEmu_RunExecTask')
     functions('cpu.inc', (moira, (*cpu, 'M68KEmu_StopCpu')))
-    write_task_runner(output, tasks, implemented)
-    write_exec_thunks(output, thunks, generated, implemented)
+    write_task_runner(output, tasks)
+    write_exec_thunks(output, thunks)
 
 
 def run(args, output):

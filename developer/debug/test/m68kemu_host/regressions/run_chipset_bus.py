@@ -80,7 +80,7 @@ def prepare(root, output, test_cia=False, paula_only=False):
                           '#define M68KEMU_CIA_RTE 32'))
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
     methods = ('beamAdvance ciaTrace ciaDecode ciaRead ciaWrite ' if baseline else '')
-    methods += 'customRead16 customWrite16 read8 read16 write8 write16'
+    methods += 'taskRemoved customRead16 customWrite16 read8 read16 write8 write16'
     methods += input_guards(moira_source)
     if c2:
         methods += ' didJumpToVector'

@@ -94,6 +94,19 @@ static struct M68KTaskState *m68k_ts(struct M68KEmuContext *c) { (void)c; return
 static void m68k_low_write_trap(struct M68KEmuContext *c, ULONG a, const char *w) { (void)c; (void)a; (void)w; }
 static int gil_held = 1, gil_releases, invalidations;
 static void m68k_gil_release(struct M68KEmuContext *c) { (void)c; gil_held = 0; gil_releases++; }
+
+static void m68k_gil_release_wait(struct M68KEmuContext *ctx)
+{
+    m68k_gil_release(ctx);
+}
+static BOOL removed, remove_in_select;
+
+static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    return removed;
+}
+
 static void m68k_gil_obtain(struct M68KEmuContext *c) { (void)c; gil_held = 1; }
 static void m68k_engine_invalidate(struct M68KEmuContext *c) { (void)c; invalidations++; }
 
@@ -369,6 +382,8 @@ static LONG WaitSelect(LONG n, fd_set *r, fd_set *w, fd_set *e, struct timeval *
         cia_clock += duration + cia_extra;
         cia_extra = 0;
     }
+    if (remove_in_select)
+        removed = TRUE;
     return nret;
 }
 
@@ -790,6 +805,20 @@ static void test_wait_services(void)
     CHECK(tvin.tv_sec == 0 && tvin.tv_usec == 550 && T_ISSET(3, &rin) &&
           maskin == 0x100 && r32(mask) == 0 && r32(timeout + 4) == 1000,
           "the retry restores its inputs and spends only the remaining caller timeout");
+
+    reset();
+    cia_on = TRUE;
+    cia_clock = 0;
+    cia_at = 400;
+    cia_due = FALSE;
+    cia_calls = wait_calls = window_syncs = 0;
+    wait_saw_sync = TRUE;
+    R.a[3] = timeout;
+    remove_in_select = TRUE;
+    CHECK(call_socket(126) == 0 && wait_calls == 1 && cia_calls == 0 && gil_held &&
+          tvin.tv_sec == 0 && tvin.tv_usec == 400,
+          "removal during an internal WaitSelect slice prevents another native wait");
+    remove_in_select = removed = FALSE;
 
     reset();
     cia_on = cia_due = TRUE;

@@ -347,6 +347,12 @@ static BPTR m68k_lock_read(struct M68KEmuContext *ctx, ULONG v, BOOL *ok) { (voi
 static void m68k_lock_read_refused(struct M68KEmuContext *ctx, ULONG v, const char *what) { (void)ctx; (void)v; (void)what; }
 static BPTR DupLock(BPTR lock) { (void)lock; abort(); }
 static void UnLock(BPTR lock) { (void)lock; abort(); }
+static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    return FALSE;
+}
+
 #include "tasks.inc"
 #include "thunks.inc"
 

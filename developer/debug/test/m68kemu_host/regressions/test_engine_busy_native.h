@@ -18,7 +18,9 @@ ULONG engine_busy_wait(ULONG mask);
 void engine_busy_signal(struct Task *task, ULONG mask);
 void engine_busy_forbid(void);
 void engine_busy_permit(void);
+void engine_busy_delay(ULONG ticks);
 void engine_busy_gil_switch_task(struct M68KEmuContext *ctx);
+void engine_busy_removal_log(struct M68KEmuContext *ctx, const char *fmt, ...);
 
 IPTR engine_busy_thunk_Forbid(struct M68KEmuContext *ctx, void *cpu);
 IPTR engine_busy_thunk_Disable(struct M68KEmuContext *ctx, void *cpu);

@@ -361,7 +361,15 @@ public:
 
     bool engCanRun() const
     {
-        return !ctx->faulted && ts && (ts->task == ctx->emu_task ? ctx->running : ts->running);
+        return !ctx->faulted && ts && !taskRemoved() &&
+            (ts->task == ctx->emu_task ? ctx->running : ts->running);
+    }
+
+    bool taskRemoved() const
+    {
+        if (ts == &ctx->orphan)
+            return m68k_task_removed(ctx);
+        return ts && ts->exec_task && !ts->running;
     }
 
     /* Wait until no other task is inside ops->run() or ops->fpu_step().
@@ -373,7 +381,7 @@ public:
        or on self-reentry / missing lock. */
     bool engWaitIdle(const char *what, u16 opcode)
     {
-        if (ctx->faulted)
+        if (ctx->faulted || taskRemoved())
             return false;
         if (ctx->eng_active)
         {
@@ -498,7 +506,7 @@ public:
         engEnter();
         LONG result = ctx->eng_ops->fpu_step(eng_cpu->cpu, &step);
         engLeave();
-        if (ctx->faulted)
+        if (ctx->faulted || taskRemoved())
             return LineFStep::FAILED;
         if (result == M68KENG_ERR_UNSUPPORTED)
             return LineFStep::NONE;
@@ -865,7 +873,7 @@ public:
         engEnter();
         LONG status = ops->run(ecpu, ENG_SLICE, &ex);
         engLeave();
-        if (ctx->faulted)
+        if (ctx->faulted || taskRemoved())
             return true;
         if (status != M68KENG_OK)
         {
@@ -1201,6 +1209,9 @@ public:
 
     void reportFault()
     {
+        if (taskRemoved())
+            return;
+
         m68k_log(ctx, "%s: unhandled exception %lu at PC %08lx, program stopped%s",
                  ctx->program_name[0] ? ctx->program_name : "68k program",
                  static_cast<unsigned long>(ctx->last_exc), static_cast<unsigned long>(ctx->last_exc_pc),
@@ -1402,7 +1413,7 @@ public:
 
     ULONG runGuestInstructions(bool irq_pending)
     {
-        if (ctx->faulted)
+        if (ctx->faulted || taskRemoved())
             return 0;
         ULONG retired;
         if (ctx->eng_run && engSlice(irq_pending, retired))
@@ -1765,11 +1776,11 @@ ULONG M68KEmu_EngineRead(APTR host_domain, APTR host_cpu, ULONG addr, ULONG widt
     AROSMoira *c = static_cast<AROSMoira *>(host_cpu);
 
     (void)host_domain;
-    if (c->ctx->faulted)
+    if (c->ctx->faulted || c->taskRemoved())
         return 1;
     c->setPC0(pc);
     *value = (width == 1) ? c->read8(addr) : c->read16(addr);
-    return c->ctx->faulted ? 1 : 0;
+    return (c->ctx->faulted || c->taskRemoved()) ? 1 : 0;
 }
 
 ULONG M68KEmu_EngineWrite(APTR host_domain, APTR host_cpu, ULONG addr, ULONG width, ULONG value, ULONG pc)
@@ -1777,14 +1788,14 @@ ULONG M68KEmu_EngineWrite(APTR host_domain, APTR host_cpu, ULONG addr, ULONG wid
     AROSMoira *c = static_cast<AROSMoira *>(host_cpu);
 
     (void)host_domain;
-    if (c->ctx->faulted)
+    if (c->ctx->faulted || c->taskRemoved())
         return 1;
     c->setPC0(pc);
     if (width == 1)
         c->write8(addr, (u8)value);
     else
         c->write16(addr, (u16)value);
-    return c->ctx->faulted ? 1 : 0;
+    return (c->ctx->faulted || c->taskRemoved()) ? 1 : 0;
 }
 
 ULONG M68KEmu_GetD(void *cpu, int n) { return static_cast<AROSMoira *>(cpu)->getD(n); }
@@ -1801,6 +1812,8 @@ static ULONG call68k(struct M68KEmuContext *ctx, AROSMoira *outer, ULONG entry,
     ULONG sp, d0;
     AROSMoira *cp;
 
+    if (m68k_task_removed(ctx))
+        return 0;
     if (!entry || (entry & 1) || entry >= ctx->mem_size || ctx->mem_size - entry < 4 || ts->nest_depth >= M68KEMU_MAX_NEST)
         return 0;
     /* a CPU per nesting level of this task, made once: one is too big for the task's stack */
@@ -1841,7 +1854,7 @@ static ULONG call68k(struct M68KEmuContext *ctx, AROSMoira *outer, ULONG entry,
     ts->nest_depth++;
     unsigned long count = 0;
     bool poll_clock = true;
-    while (!c.nested_done && !ctx->faulted && (ts->task == ctx->emu_task ? ctx->running : ts->running))
+    while (!c.nested_done && c.engCanRun())
     {
         bool irq_pending = c.pollChipsetIRQ(poll_clock);
         ULONG pc = c.getPC0();
@@ -1897,14 +1910,15 @@ void M68KEmu_ServiceWaitIRQs(struct M68KEmuContext *ctx, void *cpu)
        this task's nested CPU with the IRQ's supervisor IPL. As in Exec,
        a server claims the chain by returning with the Z flag clear. */
     const UWORD zero_flag = 1U << 2;
-    for (unsigned n = 0; n < 4 && !ctx->faulted; n++)
+    for (unsigned n = 0; n < 4 && !ctx->faulted && !m68k_task_removed(ctx); n++)
     {
         unsigned level = m68k_chipset_wait_irq(ctx, vbr, ipl);
         if (!level)
             break;
         struct M68KIrqCall call;
         ULONG result = 0;
-        while ((!ctx->eng_active || ctx->eng_caller == FindTask(NULL) || m68k_eng_wait_idle(ctx)) &&
+        while (!m68k_task_removed(ctx) &&
+               (!ctx->eng_active || ctx->eng_caller == FindTask(NULL) || m68k_eng_wait_idle(ctx)) &&
                m68k_chipset_irq_next(ctx, level, result, &call))
         {
             ULONG regs[15] = {0};
@@ -2040,7 +2054,7 @@ static ULONG run_task(struct M68KEmuContext *ctx, ULONG entry, ULONG sp,
         if (!m68k_is_exec_task(ctx, mproc))
             m68k_task_stack(ctx, mproc, FindTask(NULL));
     }
-    while (c.ts->running && !ctx->faulted)
+    while (c.ts->running && !ctx->faulted && !c.taskRemoved())
     {
         if (c.nested_done)
         {
@@ -2070,6 +2084,8 @@ static ULONG run_task(struct M68KEmuContext *ctx, ULONG entry, ULONG sp,
         }
         unsigned long before = n;
         n += c.runGuestInstructions(irq_pending);
+        if (c.taskRemoved())
+            break;
         poll_clock = (before >> 10) != (n >> 10);
         if (gil_poll_due(ctx, before, n))
             m68k_gil_yield(ctx);

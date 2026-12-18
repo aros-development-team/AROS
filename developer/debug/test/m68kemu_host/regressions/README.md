@@ -498,8 +498,8 @@ typed `IORequest` shadow back to the system, and leaves shadows of other
 structures untouched.
 `AddTask` passes the three 68k arguments to the task runner and returns
 its result. `RemTask` of NULL or of the calling task stops that CPU.
-`RemTask` of another task logs the request, and of another task started
-with `AddTask` it also stops the program. `CopyMem` copies
+`RemTask` logs a request for an unsupported task. A recording stub verifies
+delegation of AddTask removal to the task code. `CopyMem` copies
 inside the program's memory, overlapping spans as `memmove`, and refuses a
 span that would run past the end. Under `low_guard` the destination follows
 the rule of the program's own writes: a span that touches the reset vectors
@@ -526,9 +526,8 @@ make -C developer/debug/test/m68kemu_host test-exec-addtask-sanitize
 The ordinary fixture is part of `make test`. It needs Python 3 and a C++17
 compiler, with ASan and UBSan for the sanitizer target. Set `PYTHON` and
 `CXX` to select tools. Pass runner options through `EXEC_ADDTASK_ARGS`.
-Point `--source-root` at a checkout with the task trap thunks to run the
-same assertions against the source there. On a tree with the AddTask stub,
-the launch assertions fail.
+Point `--source-root` at a checkout with the task trap thunks, the AddTask
+runner and remote removal to run the same assertions against that source.
 
 The runner extracts the Exec thunks, the task launcher, the shadow registry,
 the context accounting, and the task CPU loop and frame setup. The fixture
@@ -536,18 +535,27 @@ records native calls and simulates 68k instructions. It checks the original
 task address in D0, in FindTask by name and in the child, and in ExecBase.
 It checks signalling and priority changes from the parent, the supplied
 stack and entry registers, and the canary beyond the 92-byte Task. It checks
-the default trap handler, preservation of a supplied handler and trap data,
-reset of stale trap masks, and `AllocTrap()` and `FreeTrap()` in the runner.
-Cases cover normal return with or without finalPC, self-removal, the fault on
-`RemTask()` of another live AddTask task, parent exit, invalid inputs and
-start failures. The fixture checks that validated `tc_MemEntry` allocations
-are freed after task state and the registry entry are dropped. A
+the default trap handler address, preservation of a supplied address and trap
+data, trap masks, and `AllocTrap()` and `FreeTrap()` in the modeled runner.
+The trap-code fixture exercises actual task-trap entry separately.
+Cases cover normal return with or without finalPC, self-removal, parent exit,
+invalid inputs and start failures. Remote removal cases cover teardown
+before the first instruction even past the removal deadline, a stale task
+address and reuse. Callback, interrupt, raised-IPL and nested-lock refusals
+each log and let a fresh target run its entry and finalPC.
+A blocked native call lets the parent remove the task, reuse its address
+with `AddTask()` and signal the replacement before the old runner returns.
+The fixture watches for late reads of the reused `tc_MemEntry` list and
+checks that only the replacement frees its live blocks.
+On ordinary exit validated allocations are freed after task state and
+the registry entry are dropped. A
 structurally broken list frees nothing. The engine fixture also covers
 stack and port reuse. A surviving native port
 can retain the signal Task of a task that ended. A surviving runner can
 still hold the main Task or Process port address after the main process
-ends, as a DOS child could on the base. Returning or removing oneself
-leaves any still-held semaphores held.
+ends, as a DOS child could on the base. A production limit is that ending
+a task leaves already-held semaphores held, including grants from an
+unfinished `ObtainSemaphoreList()`.
 
 The core `test_moira_exec` binary also runs real 68k entry and final routines
 over a supplied stack in the interpreter.
@@ -582,25 +590,28 @@ The runner verifies that `SEM_SHADOW_BOBJ` and `SEM_SHADOW_BCLASS` in
 `m68kemu_boopsi.c`, then extracts `m68k_to_host_or_shadow`, `m68k_in_mem`,
 `m68k_read16`, `m68k_read32`, `m68k_write_allowed`, `m68k_write16`, and
 `m68k_write32` from `m68kemu_intern.h` together with the semaphore layout
-constants and helpers (`sem_count`, `sem_me`, `sem_handover`, `sem_wait`,
+constants and helpers (`sem_count`, `sem_me`, `sem_handover`, `sem_withdraw`, `sem_wait`,
 `sem_at_boopsi`, `sem_native`, `m68k_sem_init`, `m68k_sem_obtain`,
 `m68k_sem_release`, `m68k_sem_list`, `list_addtail`, `list_remhead`) from
 `m68kemu_tasks.c`. The fixture supplies the minimal context fields, memory
 arena, handle table, shadow table, and recorded native Exec stubs.
 
-The 21 checks across 7 groups cover a plain semaphore in the program's memory,
+The cases cover a plain semaphore in the program's memory,
 a semaphore at a `SEM_SHADOW_BOBJ` address (init, obtain, nested attempt,
 release, and list call), a non-BOOPSI shadow forwarded to native Exec, a
 native semaphore handle (`FindSemaphore`), a semaphore at a
 `SEM_SHADOW_BCLASS` address versus an adjacent non-class shadow type, shadow
 precedence when multiple shadows share an address, and null or out-of-range
-addresses.
+addresses. The wait cases simulate withdrawal at the head, middle or tail
+of a queue and check the surviving handovers. Simulated grant rollback also
+covers a shared grant with a surviving reader.
 
 The fixture exits 1 on the first failed check with a `FAIL line <n>: ...`
-message and prints `m68kemu semaphore routing: 21 checks, 0 failed` when all
-checks pass. On a tree without `sem_at_boopsi`, the runner omits the optional
+message and prints a summary when the checks pass. On a tree with the other
+required functions but without `sem_at_boopsi`, the runner omits the optional
 definitions, passes `-DNO_SEM_AT_BOOPSI`, and the fixture fails when a
-BOOPSI-object semaphore is routed to native Exec. Sanitized runs disable leak
+BOOPSI-object semaphore is routed to native Exec. Extraction requires
+`sem_withdraw`. Sanitized runs disable leak
 detection by default; `ASAN_OPTIONS` can override it.
 
 These focused checks do not run the CPU or guest code, take a real Exec lock,
@@ -2320,7 +2331,8 @@ program lock, IPv4 bind/listen/accept and datagrams, socket names and
 hand-over, supported options and ioctls, `CloseSocket()`,
 `WaitSelect()` with big-endian `fd_set` words, a timeout and a signal mask,
 descriptors above the native set refused, and buffers over the emulator's own
-low memory refused with EFAULT. No CPU and no network run.
+low memory refused with EFAULT. Removal during an internal `WaitSelect()`
+slice prevents another native wait. No CPU and no network run.
 
 ### Socket descriptors and events
 
@@ -2665,14 +2677,29 @@ A quiet bridge wait checks that a fault wakes the waiter without an
 application signal. A normal stop leaves the wait registered. The fixture
 holds the native wait until the thread reporting the fault releases the
 program lock, so the count measures the bridge wait itself.
+Timer-backed `Delay()` return and removal check one close, both frees and no unsent collection.
 
-A separate case runs a 68k caller and parks a registered AddTask runner in
-Wait. The unsupported remote RemTask faults the program, wakes the waiter,
-and runs neither post-call marker nor the runner's finalPC. The
-`WaitPort()` cases also require runner teardown and release of its context
-hold when the port stays empty, for both a 68k port and a native signal port.
-The engine case faults while a runner is parked in Paula I/O and checks
-that the host callback tells the engine to stop before the slice continues.
+Remote `RemTask()` checks cover a runner parked in `Wait()`, in a callback
+that calls `Wait()` with or without a private task state, in timer-backed and
+one-tick fallback `Delay()`, and in the program lock queue after yielding
+from a 68k loop. In these cases the caller finishes after the
+target unwinds. Separate instructions witness the inner and outer callback
+frames and the skipped finalPC. The check observes no loop increment after
+removal. Empty 68k ports and native ports signalling their
+own runner exercise both bridge `WaitPort()` paths with post-wait and finalPC
+markers. Two removers can pin one runner, and removing a waiting remover
+drops its pin while leaving the first stop pending. A held native Paula call
+lets the caller continue at the deadline, including on the orphan state
+and during a held `CMD_FLUSH` after the previous reclaim returns. The
+engine stays busy until the host callback reports the stop. The runner
+skips both post-call and finalPC markers. The port-twin
+fixture checks the live polling `WaitIO()` helper's lock pair, a timely abort
+reply and a late reply collected after the remover returns. Thunk checks
+cover a reply at the final locked sample and a blocked native abort.
+The binding stays marked until collection and the stopped poller leaves
+the program's result fields untouched.
+The port-twin fixture aborts when a case calls its `Delay()` double far more
+often than the removal bound allows, so a case that cannot end fails.
 
 The caller yields at its next boundary where it may yield. A callback,
 `Forbid()`, `Disable()`, an interrupt the task serves, or a nested hold of the
@@ -3030,6 +3057,7 @@ exit; a unitless request skipping `AbortIO()` and closing if it completes
 within the bound or deferring otherwise; a departing Process exiting during
 the close drain lock drop without calling `WaitIO()` on the lost port; and
 a peer collecting a request before Process exit sets `lost_process_port`).
+A stopped timer `DoIO()` clears its waiting mark without copying out the result.
 `test-input-handlers` covers `CloseDevice()` on `input.device`, including
 handler removal and linked handler replies. Cleanup leaves the binding and
 links of a possible input handler reply untouched, including a linked reply,

@@ -18,6 +18,9 @@ void  m68k_paula_free(struct M68KEmuContext *) {}
 void  m68k_publish_screens(struct M68KEmuContext *, ULONG, struct Library *) {}
 void  m68k_publish_gfxbase(struct M68KEmuContext *, ULONG, struct Library *) {}
 void  m68k_publish_base(struct M68KEmuContext *, ULONG, const char *) {}
+#ifndef M68KEMU_HOST_CUSTOM_TASK_REMOVED
+BOOL  m68k_task_removed(struct M68KEmuContext *) { return FALSE; }
+#endif
 void  m68k_log(struct M68KEmuContext *, const char *, ...) {}
 ULONG m68k_bptr_out(struct M68KEmuContext *, BPTR b) { return (ULONG)(IPTR)b; }
 #ifndef M68KEMU_HOST_CUSTOM_GIL
@@ -137,6 +140,7 @@ void  m68k_program_stop(struct M68KEmuContext *ctx, BOOL fault)
 /* the program lock has an owner, so that a slice without it is refused */
 void  m68k_gil_obtain(struct M68KEmuContext *ctx) { ctx->gil.owner = FindTask(NULL); }
 void  m68k_gil_release(struct M68KEmuContext *ctx) { ctx->gil.owner = nullptr; }
+void  m68k_gil_release_wait(struct M68KEmuContext *ctx) { m68k_gil_release(ctx); }
 void  m68k_gil_yield(struct M68KEmuContext *) {}
 BOOL  m68k_eng_wait_idle(struct M68KEmuContext *ctx)
 {

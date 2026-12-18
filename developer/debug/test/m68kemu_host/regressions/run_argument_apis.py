@@ -124,6 +124,7 @@ def prepare(source, output):
     lookup = ['m68k_process_of', 'shadow_register', 'shadow_lookup', 'shadow_remove']
     process = extract_function(manual, 'm68k_process_of')
     guard = extract_function(header, 'm68k_is_exec_task')
+    guard = extract_function(header, 'm68k_exec_task_at') + guard
     (output / 'process.inc').write_text(guard + '\n' + process)
     (output / 'registry.inc').write_text('\n'.join(
         extract_function(manual, name) for name in lookup[1:]))

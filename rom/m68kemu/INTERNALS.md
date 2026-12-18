@@ -391,7 +391,7 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   `Forbid()`/`Disable()` scope, that task waits on `ctx->eng_waiters`
   (`m68k_eng_wait_idle()`, releasing the full lock depth around
   `Wait(SIGF_M68KEMU)`). `m68k_gil_obtain()` waits before restoring a saved
-  `Forbid()`/`Disable()` scope for any task other than `ctx->eng_caller`.
+  `Forbid()`/`Disable()` scope for a live task other than `ctx->eng_caller`.
   `engLeave()` clears `eng_active`/`eng_caller`, drains `eng_retired`, flushes
   `eng_invalidate_pending`, moves `eng_waiters` onto the lock queue, and sets
   `ctx->eng_yield_needed` if it moved any. The main and process loops check it
@@ -404,10 +404,18 @@ slice is in `m68kemu_moira.cpp`. Without the variable none of it runs.
   in service records the task that serves it (`irq[level].owner`), so a
   handler that waits does not keep another task from yielding or from
   dropping the lock across audio I/O.
+  Remote removal moves a stopped AddTask runner from the engine waiter list
+  to the program lock queue so it can unwind while the engine is busy.
+  Stopped waiters join the queue in removal order. The remover waits with its
+  saved nesting suspended until the final restore. Host read and write return
+  1 when they see the stop, including after a host wait releases the lock.
+  The slice and FPU wrappers discard the backend result if the runner has stopped.
 - **Failure**: an engine `run()` that fails or ends with a fault stops the
-  program (`m68k_program_stop(ctx, TRUE)`) with a line, and the result is 20.
-- **The end**: an engine CPU is destroyed with its `AROSMoira`, the program's
-  own before `m68k_ts_drop()`. `M68KEmu_DestroyContext()` destroys the engine's
+  program (`m68k_program_stop(ctx, TRUE)`) with a diagnostic. The enclosing run
+  returns 20 for an engine fault. A failed `run()` has no backend exit detail.
+- **The end**: each runner destroys its `AROSMoira` before dropping task state.
+  If another engine call is active, the backend CPU goes onto `eng_retired`
+  for destruction at `engLeave()`. `M68KEmu_DestroyContext()` destroys the engine's
   domain after the last CPU and before the memory is freed, then closes the
   library.
 - **Lines**: with the variable set, one line (`m68k_log()`) says what runs the
@@ -501,11 +509,15 @@ subject to the same memory checks.
 
 When an exception going to the stub has insufficient stack space, the
 interpreter drops its frame writes and the engine skips its frame. The
-bridge reports the fault directly without stacking another Line-A frame.
+bridge reports the fault directly for a live runner without stacking
+another Line-A frame.
 For eligible vectors other than Line-F, dispatch reports the recorded
 exception and PC when there is no usable task handler, including the
 default stub or a missing Task shadow. It reports with the CPU frame in
 place and no vector longword pushed, before the fault stub executes.
+A stopped AddTask runner can finish exception entry for an instruction already
+in progress. The bridge suppresses its exception fault report and the CPU
+loop leaves before executing the handler or fault stub.
 
 While a temporary Line-F entry is pending for an engine step, the
 bridge skips task-trap dispatch so it can unwind that entry. If the
@@ -528,8 +540,9 @@ The interpreter can then jump to address 0 and bypass the task handler.
 
 The root Process and Task or Process shadows allocated by the bridge
 start with the fault stub in `tc_TrapCode`. ExecBase starts with the same
-address in `TaskTrapCode`. `AddTask()` copies that field if the program
-leaves `tc_TrapCode` zero. A handler can chain to the saved default to reach
+address in `TaskTrapCode`. `AddTask()` copies its current value if the program
+leaves `tc_TrapCode` zero. A nonzero value is kept at creation and checked at
+dispatch. A handler can chain to the saved default to reach
 the fault report. The space reserved at entry covers an immediate chain.
 A handler that uses stack of its own can still push the stub's Line-A
 frame below the floor if it chains without restoring SP. Nested
@@ -613,9 +626,12 @@ the program's code has a `struct M68KTaskState` (`m68kemu_intern.h`,
 | `ccr_valid`, `ccr_val` | condition codes set by a thunk |
 | `sv_redirect` | pending `Supervisor()` user function |
 | `forbid`, `disable` | the task's Forbid()/Disable() nesting while it does not hold the lock |
-| `cia_port`, `cia_req`, `delay_req` | native timer requests for chipset deadlines during waits |
-| `running` | cleared when a process of the program ends (`Exit()`) |
+| `cia_port`, `cia_req`, `delay_req` | native timers for chipset deadlines and Delay waits |
+| `running` | cleared by remote AddTask removal. The main CPU uses `ctx->running`. |
+| `exec_task` | identifies the task state of an AddTask runner |
 | `stash[16]`, `nstash` | tag data translated for a BOOPSI object not made yet |
+
+Normal runner return and self-removal use nested CPU flags.
 
 `m68k_ts()` returns the calling task's state, creating it on first use: before
 `emu_task` is set (library setup done by whichever task), `tasks[0]`; then a
@@ -624,6 +640,7 @@ free slot of `tasks[M68KEMU_MAX_TASKS]`, or an `AllocMem()`ed state on
 eligible device requests before freeing the task's nested CPUs, timer requests
 and stash (see [Device I/O Path](#device-io-path)).
 It also releases any chipset interrupt levels the task still owns.
+Idle task timer requests have a zero message node type after setup or reply collection.
 The reply port belongs to the native task in that state and uses the
 Exec-reserved `SIGB_M68KEMU`. Guest semaphore handovers use the same bit and
 check the queued request for the grant. Native Exec semaphores use
@@ -665,6 +682,8 @@ when there is no timer deadline.
 - Calls that wait release the lock around the native call: `Wait`, `WaitPort` on
   a native port, `Delay`, `DoIO`, `WaitIO`, `ObtainSemaphore` on a native
   semaphore, and the 68k semaphore and port waits.
+  `RemTask` of another AddTask runner releases the lock while waiting for
+  teardown or detachment.
 - `Forbid`/`Permit` count `ctx->forbid`; `Disable`/`Enable` count both
   `ctx->forbid` and `ctx->disable`. `Disable()` also suspends the vertical blank.
   Native interrupts are never turned off for the program.
@@ -727,7 +746,7 @@ hold on the context (below). `Cli()` decodes the caller's guest `pr_CLI` BPTR
 to the byte address of its CLI structure. `FindTask()` returns one m68k
 Process stand-in per native task, re-synced
 on every call, with `pr_MsgPort` registered as a shadow of the native port and a
-68k CLI structure when the task has one. For a task started with `AddTask()`
+68k CLI structure when the task has one. For a task still registered by `AddTask()`
 it returns the program's own `Task`, which is not re-synced.
 
 A process just created gets an m68k Process of its own: the registry entries
@@ -748,11 +767,11 @@ A 68k seglist copied for it is given back inside the call, before
 
 `AddTask()` starts a 68k `Task` in a native runner process (`exec_task_entry`)
 sharing the program lock, counted in `ctx->num_children` with a hold on the
-context. `AddTask()` keeps a supplied `tc_TrapCode` and `tc_TrapData`,
-fills a zero `tc_TrapCode` from ExecBase, copies its `TaskTrapAlloc`, and
-clears `tc_TrapAble`. The 68k `Task` is then registered as the runner's
-shadow (`exec_task` flag set) until the runner leaves. After
-dropping the CPU, task state and shadow mapping, the runner collects
+context. `AddTask()` leaves `tc_TrapData` and any nonzero `tc_TrapCode` untouched,
+fills a zero `tc_TrapCode` from the current 68k ExecBase, copies its current
+`TaskTrapAlloc`, and clears `tc_TrapAble`. The 68k `Task` is then registered as the runner's
+shadow (`exec_task` flag set) until the runner leaves or is detached.
+On ordinary exit, after dropping the CPU, task state and shadow, the runner collects
 blocks from `tc_MemEntry` that match live program heap records by exact
 address and requested size. A structurally invalid list or a chain with
 more than 64 MemLists frees nothing. A MemList with more than 256 entries
@@ -762,14 +781,84 @@ snapshot can stop early if allocation fails. Direct frees through the
 published MemHeader can leave stale records. The record establishes
 allocation identity and size only.
 
+An accepted `RemTask(other)` marks the program's registered AddTask runner
+stopped under the program lock and signals it with `SIGF_M68KEMU`. A runner awaiting its
+first turn skips its entry. A live runner without an allocated task state
+can still run with the CPU loop's fallback state. A stopped runner executes
+no further 68k instructions, including inside a callback. Native frames
+unwind before the CPU and task state are dropped. A stopped runner skips
+an unstarted `finalPC`.
+A callback retaining a nested lock hold across a native wait can keep a peer
+from starting removal.
+
+The private signal wakes the bridge wait after a full lock release and
+scheduling of the target. This covers `Wait()`, timer-backed `Delay()`, and
+`WaitPort()` on a program port or a native port with `mp_Flags == PA_SIGNAL`
+signalling the target. A stopped timer-backed Delay reaps its timer request.
+An AddTask runner with its own task state normally uses its `UNIT_MICROHZ`
+timer even without a chipset deadline and checks for removal between fallback
+ticks. On the orphan task state, Delay can take the older native route and
+wait its full duration. A stopped runner leaves a sliced `WaitSelect()` on
+an internal timeout instead of retrying.
+The program lock queue grants the stopped runner the lock so it can unwind.
+An engine waiter moves to the lock queue for that grant. Paula detaches a
+waiter at wakeup or the stopped runner unlinks it. The blitter ownership
+waiter unlinks its pending request. A 68k semaphore waiter withdraws its
+request or returns an unreported grant. Polling `WaitIO()` aborts when
+eligible and collects the request before teardown.
+
+The remover drops the lock while waiting for cleanup and normally returns
+after the runner publishes completion. Teardown normally drops the task
+state, removes the shadow and frees validated allocations under the lock.
+The runner publishes completion before releasing its context hold and
+exiting the native process. Peers pin the same record until completion or
+detachment, even if the Task address is reused.
+A remover abandons the wait if it is itself removed or
+the program faults. Its target stays marked to exit when it can unwind.
+As with other bridge waits, restoring the remover's saved Forbid or Disable
+nesting can wait for an active engine call even after detachment.
+
+An ended address or an address outside the program's AddTask registry
+keeps the existing unsupported-target log and returns. The bridge logs a
+refusal and leaves the target's state unchanged if the caller lacks task
+state or sole program-lock ownership at depth one, is in a callback or
+interrupt, or has raised IPL. The remover counts 50 one-tick native delays
+from samples taken under the program lock. It resets the count on samples
+before CPU entry, after CPU exit, in a known bridge wait or on the lock queue.
+A full plain release marks a native call as countable even after the runner
+retook the lock following an earlier call. A full bridge-wait release marks
+the wait as exempt. On timeout the bridge logs the native wait and
+detaches the runner. A call returning at the last
+sample can still be reported before the runner registers for the lock.
+Native device I/O, native semaphore acquisition and native `WaitPort()`
+outside the bridge's signal path can ignore the private signal.
+
+At either this bound or the polling `WaitIO()` bound, the bridge removes
+the shadow and clears the runner's Task address under the lock. `RemTask()`
+returns and the program can call `AddTask()` at that address again. The old
+runner stays stopped. Its record on `ctx->detached` keeps the stop flag
+available by native Task even on the orphan state. The runner keeps its
+task state, child count and context hold until it unwinds, possibly
+indefinitely. Late teardown never reads or frees through `tc_MemEntry`.
+Even saved addresses and sizes could match replacement allocations.
+Those blocks remain allocated until the program frees them or the arena
+is released. Keep any stack still used by exception entry and any native
+I/O buffers live until their users finish.
+
 The main task can return while an AddTask runner keeps the context alive.
 When the main task's native process exits, its Task and Process port
 mappings can still point to that process. The same applies to a DOS child
 that outlives the main task. A native port that still signals an ended
 task can retain its native Task pointer. This also applies to the program's
 other tasks.
-A task that returns or removes itself can leave a semaphore held.
-The program must release its semaphores before ending the task.
+A task that ends can leave a semaphore held, including grants already
+obtained in an unfinished `ObtainSemaphoreList()`. The program must release
+its semaphores before ending the task. An interrupted blitter drain can leave
+queued blit nodes and skip the current node's remaining callbacks.
+A native audio allocation can complete without a Paula attachment. An audio
+close can defer while Paula still holds the request and leave the attachment
+in place. A Paula stop already reclaiming native I/O can continue to issue
+native reclaims and `CMD_FLUSH` as it unwinds.
 
 A program fault wakes tasks registered in the bridge's `Wait()` and
 `WaitPort()` loops, which exit when they see the fault. A normal stop of
@@ -813,6 +902,8 @@ used natively, with the lock released while waiting.
   shared request) is queued and the task waits on `SIGF_M68KEMU` with the lock
   released until the request is granted. `AttemptSemaphore` and
   `AttemptSemaphoreShared` return FALSE instead.
+  A removed AddTask runner unlinks its pending request or releases a grant
+  that arrived before it could return to 68k code.
 - `ReleaseSemaphore`: when the nest count reaches 0, `sem_handover()` grants the
   head of the queue (one exclusive request, or every shared request in a row)
   and signals those tasks.
@@ -1025,10 +1116,14 @@ The library tables together hold 454 entries.
   `AddTask` validates the 68k `Task` and stack in program memory (defaulting a
   cleared `ln_Type` to `NT_TASK`), sets up its trap defaults, and runs it in
   a native runner process, where a normal return of the entry goes on to
-  `finalPC` when the program gave one;
+  `finalPC` if supplied and the runner is still eligible to execute it;
   `RemTask` of the calling task or NULL ends that task as `Exit()` does.
-  `RemTask` of another live `AddTask` task is unsupported. It faults the
-  program before either task resumes 68k execution
+  An accepted `RemTask` of another registered AddTask runner stops its 68k code
+  and returns after teardown or detachment at the native call or polling
+  `WaitIO()` bound. A program fault or the remover's own removal ends the
+  wait early. The bridge logs a refusal and leaves the target's
+  state unchanged if the caller lacks task state or sole lock ownership at
+  depth one, is in a callback or interrupt, or has raised IPL.
 - Messages: `PutMsg`, `GetMsg`, `ReplyMsg`, `WaitPort`; `AddPort` makes the
   message list of a port in the program's memory empty and names the port in
   `ctx->pubports[16]`, where `FindPort` looks before the system's ports;
@@ -1690,12 +1785,12 @@ the two Task fields share storage with the native `ETask *`.
 `shadow_init_execbase()` sets the 68k ExecBase and root Process masks to
 `0x8000` (trap 15 taken) and clears the root's `tc_TrapAble`. Both creation
 paths for other Task and Process shadows start with the same values.
-`AddTask()` takes `tc_TrapAlloc` from the 68k ExecBase and clears
+`AddTask()` takes the current `TaskTrapAlloc` from the 68k ExecBase and clears
 `tc_TrapAble` before registering the task.
 The manual `AllocTrap` (-342) and `FreeTrap` (-348) thunks change only the
 calling task's 68k mask. A negative allocation request takes the highest free
-trap, so `AllocTrap(-1)` first returns 14 with the initial mask, including
-for a task started by `AddTask()`. Native AROS chooses the lowest free trap.
+trap, so `AllocTrap(-1)` first returns 14 when the mask is `0x8000`, including
+for an AddTask runner created with that mask. Native AROS chooses the lowest free trap.
 Allocation requests of 16 or above return -1. Freeing a number outside
 0 to 15 has no effect, and freeing 15 clears its initial reservation.
 Trap dispatch does not consult the mask.
@@ -1789,7 +1884,8 @@ close_deferred, lost_process_port, submitter, departed, ownport, audio_owner }`)
 Fields are copied in before each call (`io_in()`: `io_Command`, `io_Flags`, and per kind
 `tr_time`, the `IOAudio` fields, or `io_Length/io_Data/io_Offset`) and out after
 it (`m68k_ioreq_out()`: `io_Error`, `io_Flags`, `io_Actual` or the time, the
-audio key and length).
+audio key and length). A runner stopped during native `DoIO()` or `WaitIO()`
+skips the result copy on return and clears pending on the matching binding.
 
 The main task and 68k children drain eligible async submissions as they
 leave. The drain checks both native reply destinations for the embedded
@@ -1897,7 +1993,8 @@ does not copy `mn_ReplyPort`. For a non-audio request, `io_submit_map()`,
 which `BeginIO`, `DoIO` and `SendIO` all go through, calls
 `io_refresh_reply_port()`: if the request was opened with a guest reply port
 and is idle (not `pending`, which is set at submit and cleared when the
-result is copied out, and complete by `CheckIO()`), the guest `mn_ReplyPort`
+result is copied out or a stopped waiter collects it, and complete by
+`CheckIO()`), the guest `mn_ReplyPort`
 is resolved again with `m68k_port_twin()`. A port the program set since, or a
 new port built where a freed one was (whose old twin is disarmed), then gets
 the reply. A request in flight, one on the bridge's own port, a guest port
@@ -1909,8 +2006,8 @@ If task exit clears the final reply port of an original audio request,
 further submissions fail. A program can close and reopen the request if
 the binding remains usable.
 
-Audio `DoIO()` holds a waiting mark from submission through its own
-copy-out. Paula copy-out uses the other mark when it is available, so
+Audio `DoIO()` holds a waiting mark through collection and any result
+copy. Paula copy-out uses the other mark when it is available, so
 it can finish if a peer clears its own mark first. Both audio abort
 entry points can abort a pending, incomplete native operation on a
 copy marked by a waiter. Exec-side abort skips an audio copy marked
@@ -1969,6 +2066,21 @@ native collectors. Reusing the same native address and program address
 in the same slot can pass the identity check. The program must keep
 its allocation live until `DeleteIORequest()` returns and serialize
 deletion of it.
+A live polling caller makes one release and one obtain across the wait and
+collection. A recursive release can leave the program lock held. The bridge
+classifies the lock release using the reply port under the lock and checks
+the port again outside it. If a port is disarmed between those checks, the
+remover can count a polling interval as an uncontrolled native wait.
+When the poller sees the stop, it calls native `AbortIO()` once if the
+request is eligible and still incomplete. The deadline for a native call
+applies across the full plain releases for this abort and the stopped
+poller's native collection. The bounded reply poll starts after any abort
+returns. If the request is still incomplete at the locked sample after
+50 one-tick delays, the poller detaches itself so the remover can return.
+It keeps the binding marked and polls until it can collect the reply.
+The program must keep the request and its buffers live throughout. Collection
+clears pending and sets `NT_FREEMSG` if the mapping still matches. The
+runner's `WaitIO()` thunk then skips copy-out.
 `DeleteIORequest()` can poll a draining copy during release. After the
 release attempt, it logs and refuses deletion if a native request is
 still bound at that address, including a replacement bound during the wait.
@@ -1997,7 +2109,8 @@ m68k: OpenDevice(name, unit, io, flags)   reply port → native port (shadow or 
                                           CmpTime, ReadEClock, GetSysTime; console.device's
                                           RawKeyConvert) are thunks; io_Unit as a handle
 m68k: DoIO / WaitIO                       DoIO: reply port resolved again if idle; io_in;
-                                          lock released around the native call; io_out
+                                          lock released around the native call
+                                          io_out unless stopped during the wait
                                           WaitIO: IOERR_NOCMD on a retained Process binding
 m68k: SendIO / BeginIO                    reply port resolved again if idle; io_in; native
                                           call; io_out at once for IOF_QUICK
@@ -2396,10 +2509,21 @@ Further limitations visible in the code:
   `NP_FreeSeglist` FALSE, or by `CreateProc`, stays in the program's memory
   until the arena is freed; the native seglist is not unloaded on that path.
 - `AddTask()` requires a stack in program RAM (`tc_SPLower`, `tc_SPUpper`
-  and `tc_SPReg`); a task without one is refused and logged. When such a
-  task ends, only the `tc_MemEntry` blocks that match a heap record exactly
+  and `tc_SPReg`). A task without one is refused and logged. On normal
+  teardown, only the `tc_MemEntry` blocks that match a heap record exactly
   are freed (Processes of the Program); the others stay allocated until the
   context ends.
+- Remote `RemTask()` returns without faulting the program if a native call
+  exceeds the removal bound or polling `WaitIO()` still sees an incomplete
+  request at the reply bound after any native abort returns. The Task
+  address can be reused immediately. The stopped runner executes no more
+  68k code and keeps its native resources until it unwinds. Late teardown
+  skips `tc_MemEntry` entirely. A call returning at the last sample can
+  still lead to detachment. Pre-start and teardown waits have no
+  deadline. A refusal is logged and leaves the target's state unchanged.
+- Ending an AddTask runner can leave semaphores held, nodes queued for the
+  blitter, a native audio allocation with no Paula attachment, or an audio
+  request still attached to Paula when close defers.
 - The root stack must fit above the ROM area while leaving the terminal heap
   chunk. User, interrupt, callback and child stack policies are separate.
 - A program screen opens in the mode of an explicit `SA_DisplayID`, or in a

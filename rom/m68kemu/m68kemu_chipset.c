@@ -975,13 +975,16 @@ struct M68KPaula
 
 /* A native wait may run inside a nested guest callback. Context teardown
    can reach the same I/O paths with no owner to release. */
-static ULONG paula_release_gil(struct M68KEmuContext *ctx)
+static ULONG paula_release_gil(struct M68KEmuContext *ctx, BOOL bridge_wait)
 {
     if (__atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) != FindTask(NULL))
         return 0;
     ULONG depth = ctx->gil.depth;
     for (ULONG i = 0; i < depth; i++)
-        m68k_gil_release(ctx);
+        if (bridge_wait && i + 1 == depth)
+            m68k_gil_release_wait(ctx);
+        else
+            m68k_gil_release(ctx);
     return depth;
 }
 
@@ -993,7 +996,7 @@ static ULONG paula_drop_gil(struct M68KEmuContext *ctx)
 {
     if (ctx->forbid || ctx->disable || m68k_chipset_irq_active_for(&ctx->chipset, FindTask(NULL)))
         return 0;
-    return paula_release_gil(ctx);
+    return paula_release_gil(ctx, FALSE);
 }
 
 static void paula_restore_gil(struct M68KEmuContext *ctx, ULONG depth)
@@ -1017,11 +1020,11 @@ static void paula_init_port(struct MsgPort *port)
 
 /* The bound port pins the shared Paula state across a native wait. A second
    guest task may run, but it must wait before changing or freeing that state. */
-static void paula_wait_idle(struct M68KEmuContext *ctx)
+static BOOL paula_wait_idle(struct M68KEmuContext *ctx)
 {
     struct M68KPaula *p;
 
-    while ((p = ctx->chipset.paula) && p->port->mp_SigTask)
+    while (!m68k_task_removed(ctx) && (p = ctx->chipset.paula) && p->port->mp_SigTask)
     {
         struct M68KPaulaWaiter waiter = { p->waiters, FindTask(NULL), FALSE };
         p->waiters = &waiter;
@@ -1030,11 +1033,20 @@ static void paula_wait_idle(struct M68KEmuContext *ctx)
             /* The task that has the queue bound takes the lock back before
                it lets go of the queue, so this wait gives the lock up even
                inside a handler or under Forbid(). */
-            ULONG depth = paula_release_gil(ctx);
+            ULONG depth = paula_release_gil(ctx, TRUE);
             Wait(SIGF_M68KEMU);
             paula_restore_gil(ctx, depth);
-        } while (!waiter.ready);
+        } while (!waiter.ready && !m68k_task_removed(ctx));
+        if (!waiter.ready)
+        {
+            struct M68KPaulaWaiter **at = &p->waiters;
+
+            while (*at != &waiter)
+                at = &(*at)->next;
+            *at = waiter.next;
+        }
     }
+    return !m68k_task_removed(ctx);
 }
 
 static void paula_port_task(struct MsgPort *port, struct Task *task)
@@ -1208,7 +1220,8 @@ static void paula_update_dma(struct M68KEmuContext *ctx);
 void m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io)
 {
     struct IOAudio *ia = (struct IOAudio *)io;
-    paula_wait_idle(ctx);
+    if (!paula_wait_idle(ctx))
+        return;
     struct M68KPaula *p = paula_state(ctx);
     ULONG mask = (ULONG)(IPTR)io->io_Unit & DMA_AUDIO;
 
@@ -1514,7 +1527,8 @@ static void paula_write(struct M68KEmuContext *ctx, UWORD reg, UWORD val)
 
     if (offset > 8 || (offset & 1))
         return;
-    paula_wait_idle(ctx);
+    if (!paula_wait_idle(ctx))
+        return;
     p = paula_state(ctx);
     if (!p)
         return;
@@ -1555,7 +1569,8 @@ static void paula_write(struct M68KEmuContext *ctx, UWORD reg, UWORD val)
 
 void m68k_paula_free(struct M68KEmuContext *ctx)
 {
-    paula_wait_idle(ctx);
+    if (!paula_wait_idle(ctx))
+        return;
     struct M68KPaula *p = ctx->chipset.paula;
     struct Message *msg;
 
@@ -1886,7 +1901,8 @@ void m68k_chipset_write16(struct M68KEmuContext *ctx, UWORD reg, UWORD val)
     switch (reg)
     {
         case CUSTOM_DMACON:
-            paula_wait_idle(ctx);
+            if (!paula_wait_idle(ctx))
+                break;
             ctx->chipset.dmacon = custom_setclr(ctx->chipset.dmacon, val, DMA_CONTROL_BITS);
             /* Paula can release the GIL while servicing the same write. */
             blit_run(ctx);

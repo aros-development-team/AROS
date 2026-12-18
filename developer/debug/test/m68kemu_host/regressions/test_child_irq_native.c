@@ -38,6 +38,19 @@ static void m68k_process_curdir(struct M68KEmuContext *ctx, ULONG mproc, struct 
     for (struct MinNode *link = (list)->mlh_Head; \
          link->mln_Succ && ((entry) = (void *)link); \
          link = link->mln_Succ)
+const BOOL *m68k_task_stop_flag(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    return NULL;
+}
+
+void m68k_exec_detach(struct M68KEmuContext *ctx, struct Task *task)
+{
+    (void)ctx;
+    (void)task;
+    assert(0);
+}
+
 #include "wait.inc"
 #undef ForeachNode
 

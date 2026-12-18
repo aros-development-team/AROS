@@ -152,6 +152,7 @@ def prepare(source, output):
     write_execbase_thunks(thunks, generated, thunk_text, gil_type, output)
     gil_code = extract_gil_queue(tasks) if gil_type else ''
     task_names = ['m68k_gil_init', 'm68k_gil_obtain', 'm68k_gil_release']
+    task_names.insert(task_names.index('m68k_gil_release'), 'gil_release')
     if eng_wait:
         task_names.append('m68k_eng_wait_idle')
     (output / 'tasks.inc').write_text(gil_code + ''.join(extract_function(tasks, name) for name in task_names))

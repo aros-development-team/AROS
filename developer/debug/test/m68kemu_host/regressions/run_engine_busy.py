@@ -14,6 +14,7 @@ import tempfile
 
 sys.dont_write_bytecode = True
 from run_execbase_private import extract_function, extract_gil_queue
+from run_child_projection import extract_struct
 
 HERE = Path(__file__).resolve().parent
 BRIDGE = Path("rom/m68kemu")
@@ -62,6 +63,8 @@ def prepare(bridge, output):
     names = ["m68k_gil_init", "m68k_gil_obtain", "m68k_gil_release", "m68k_gil_yield"]
     if has_eng_wait:
         names = ["m68k_eng_wake_waiters"] + names + ["m68k_eng_wait_idle"]
+    names.insert(names.index("m68k_gil_release"), "gil_release")
+    names.insert(names.index("m68k_gil_yield"), "m68k_gil_release_wait")
     gil_code += "".join(extract_function(tasks, name) for name in names)
     (output / "gil.inc").write_text(gil_code)
 
@@ -69,15 +72,25 @@ def prepare(bridge, output):
                            tasks_text.index("static BOOL cia_wait_req(")]
     wait_code += "".join(extract_function(tasks, name) for name in (
         "cia_wait_req", "timer_reap", "m68k_ts_timers_free",
+        "m68k_task_removed",
         "wait_core", "m68k_wait_sigs", "m68k_ts_drop",
+        "m68k_chipset_wait_armed", "delay_native", "m68k_delay_ticks",
     ))
     wait_code += extract_function(tasks, "m68k_program_stop")
     (output / "wait.inc").write_text(wait_code)
 
     runner = tasks_text[tasks_text.index("struct M68KExecTask\n{"):
-                        tasks_text.index("/* The task and stack must occupy RAM")]
+                        tasks_text.index("/* An engine waiter normally joins the GIL queue")]
     (output / "exec_task.inc").write_text(
         extract_function(thunks, "shadow_remove") + runner
+    )
+
+    removal = "".join(extract_function(tasks, name) for name in (
+        "exec_task_waiting_for_gil",
+        "exec_task_wake", "exec_task_wait_removal", "m68k_exec_RemTask",
+    ))
+    (output / "removal.inc").write_text(
+        extract_struct(tasks, "M68KExecTask") + removal
     )
 
     nesting_code = "".join(

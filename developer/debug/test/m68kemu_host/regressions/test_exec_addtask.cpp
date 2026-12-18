@@ -31,10 +31,13 @@ struct M68KTaskState
     ULONG stk_lower, stk_upper;
     BPTR home_borrowed;
     ULONG handler_port[2];
-    BOOL running;
+    BOOL running, exec_task;
+    UWORD nest_depth;
     int semsig, nstash;
     void *stash[16];
 };
+struct TestChipset { bool irq_active; };
+
 struct M68KEmuContext
 {
     UBYTE *mem;
@@ -51,7 +54,10 @@ struct M68KEmuContext
     } shadow_map[M68KEMU_MAX_SHADOWS];
     ULONG m68k_proc, m68k_argptr, m68k_sysbase, seg_start, stack_bottom, stack_top;
     Task *emu_task, *this_task, *eng_caller;
-    struct { Task *owner; } gil;
+    struct M68KExecTask *detached;
+    struct { Task *owner; ULONG depth; } gil;
+    TestChipset chipset;
+    LONG forbid, disable;
     void *input_handlers;
     M68KTaskState tasks[M68KEMU_MAX_TASKS], orphan;
     M68KEmuLibBase *emuBase;
@@ -63,18 +69,24 @@ struct M68KEmuContext
 static constexpr ULONG TASK = 0x1000, NAME = 0x1300, MEMLIST = 0x1400;
 static constexpr ULONG LOWER = 0x2000, UPPER = 0x2800, SP = 0x273a;
 static constexpr ULONG ENTRY = 0x3000, FINAL = 0x3010, TRAP_HANDLER = 0x3020;
-static constexpr ULONG MEMENTRY = TASK + 74, PAYLOAD = 0xcafea581, SIGNAL = 1u << 12;
+static constexpr ULONG MEMENTRY = TASK + M68K_TC_MEMENTRY;
+static constexpr ULONG PAYLOAD = 0xcafea581, SIGNAL = 1u << 12;
+static constexpr ULONG VICTIM = 0x3800;
 static constexpr BYTE PRI = -3;
 static const char name[] = "worker";
 static UBYTE arena[0x5000];
 static M68KEmuContext ctx;
 static M68KEmuLibBase base;
-static Process parent, worker;
+static Process parent, worker, replacement;
+static bool block_worker, watch_list;
+static unsigned late_reads;
 static Task *current, *signal_task;
 static M68KStructLayout task_layout{1}, process_layout{2}, port_layout{4};
 static LONG (*native_entry)();
 static unsigned checks, failures, allocs, live_allocs, creates, guest_allocs, guest_frees, destroys;
-static unsigned entries, finals, drops, priority_calls, lock_depth;
+static unsigned entries, finals, drops, priority_calls;
+static unsigned removal_ticks;
+static unsigned start_worker_at_tick;
 static ULONG signal_mask;
 static BOOL fail_alloc, fail_create, remove_self, fault_entry;
 
@@ -231,31 +243,42 @@ static void M68KEmu_DestroyContext(M68KEmuContext *context)
     ++destroys;
 }
 static void m68k_chipset_wake_waiters(M68KEmuContext *) {}
+const BOOL *m68k_task_stop_flag(M68KEmuContext *ctx);
 #include "lifetime.inc"
 
 static void m68k_gil_obtain(M68KEmuContext *context)
 {
-    assert(!context->gil.owner && !lock_depth);
+    assert(!context->gil.owner && !context->gil.depth);
     context->gil.owner = current;
-    ++lock_depth;
-    if (current == &worker.pr_Task)
+    ++context->gil.depth;
+    if (current != &parent.pr_Task && !context->tasks[1].task)
+    {
+        context->tasks[1] = {};
         context->tasks[1].task = current;
+        context->tasks[1].running = TRUE;
+    }
     gil_switch_task(context);
 }
 
 static void m68k_gil_release(M68KEmuContext *context)
 {
-    assert(context->gil.owner == current && lock_depth == 1);
-    if (current == &worker.pr_Task)
+    assert(context->gil.owner == current && context->gil.depth == 1);
+    if (current != &parent.pr_Task && !block_worker)
     {
         check(!m68k_ts_find(context, current) &&
               !m68k_read32(context, context->m68k_sysbase + M68K_EXECBASE_THISTASK),
               "the task state and ExecBase ThisTask are cleared before unlock");
-        check(!shadow_lookup(context, TASK), "the task mapping is removed before unlock");
+        Task *expected = (watch_list) ? &replacement.pr_Task : nullptr;
+        check(shadow_lookup(context, TASK) == expected, "only the exiting task loses its mapping");
         ++drops;
     }
     context->gil.owner = nullptr;
-    --lock_depth;
+    --context->gil.depth;
+}
+
+static void m68k_gil_release_wait(struct M68KEmuContext *ctx)
+{
+    m68k_gil_release(ctx);
 }
 
 static void m68k_gil_yield(M68KEmuContext *) {}
@@ -273,21 +296,26 @@ static ULONG m68k_lock_current_unchanged(M68KEmuContext *, BPTR lock) { return s
 static Process *CreateNewProc(const TagItem *tags)
 {
     ++creates;
-    assert(lock_depth == 1 && current == &parent.pr_Task && ctx.alive == 2 && ctx.num_children == 1);
+    assert(ctx.gil.depth == 1 && current == &parent.pr_Task &&
+           ctx.alive == ctx.num_children + 1 && ctx.num_children == ((block_worker) ? 2u : 1u));
+    Process &child = (block_worker) ? replacement : worker;
     if (fail_create)
         return nullptr;
-    worker.pr_Task.tc_Node.ln_Type = NT_PROCESS;
+    Task &task = child.pr_Task;
+    task.tc_Node.ln_Type = NT_PROCESS;
     for (; tags->ti_Tag != TAG_DONE; ++tags)
         switch (tags->ti_Tag)
         {
             case NP_Entry: native_entry = reinterpret_cast<LONG (*)()>(tags->ti_Data); break;
-            case NP_Name: worker.pr_Task.tc_Node.ln_Name = reinterpret_cast<const char *>(tags->ti_Data); break;
-            case NP_UserData: worker.pr_Task.tc_UserData = reinterpret_cast<void *>(tags->ti_Data); break;
-            case NP_Priority: worker.pr_Task.tc_Node.ln_Pri = static_cast<BYTE>(tags->ti_Data); break;
+            case NP_Name:
+                task.tc_Node.ln_Name = reinterpret_cast<const char *>(tags->ti_Data);
+                break;
+            case NP_UserData: task.tc_UserData = reinterpret_cast<void *>(tags->ti_Data); break;
+            case NP_Priority: task.tc_Node.ln_Pri = static_cast<BYTE>(tags->ti_Data); break;
             default: break;
         }
-    assert(native_entry && worker.pr_Task.tc_UserData && worker.pr_Task.tc_Node.ln_Name);
-    return &worker;
+    assert(native_entry && task.tc_UserData && task.tc_Node.ln_Name);
+    return &child;
 }
 
 static BYTE SetTaskPri(Task *task, LONG priority)
@@ -305,6 +333,30 @@ static void Signal(Task *task, ULONG mask)
     signal_mask = mask;
 }
 
+static BOOL m68k_chipset_irq_active_for(const TestChipset *chip, Task *)
+{
+    return chip->irq_active;
+}
+
+/* This scheduler runs the worker synchronously from Delay. */
+static BOOL exec_task_waiting_for_gil(M68KEmuContext *, Task *) { return FALSE; }
+static void exec_task_wake(M68KEmuContext *, Task *task) { Signal(task, SIGF_M68KEMU); }
+static BOOL m68k_eng_wait_idle(M68KEmuContext *context) { return !context->eng_active; }
+static void m68k_nest_counts(M68KEmuContext *) {}
+
+static void Delay(ULONG ticks)
+{
+    assert(current == &parent.pr_Task && !ctx.gil.owner && !ctx.forbid && !ctx.disable);
+    removal_ticks += ticks;
+    if (start_worker_at_tick && removal_ticks >= start_worker_at_tick)
+    {
+        start_worker_at_tick = 0;
+        current = signal_task;
+        native_entry();
+        current = &parent.pr_Task;
+    }
+}
+
 enum class Model { M68LC040 };
 
 class AROSMoira
@@ -313,12 +365,13 @@ public:
     M68KEmuContext *ctx;
     M68KTaskState *ts;
     ULONG pc = 0, d[8] = {}, a[8] = {};
+    UWORD sr = 0x2000;
     bool nested = false, nested_done = false, nested_returned = false, eng_hold = false;
 
     explicit AROSMoira(M68KEmuContext *context) : ctx(context), ts(m68k_ts_find(context, current)) {}
     void setModel(Model) {}
     void reset() {}
-    void setSR(UWORD) {}
+    void setSR(UWORD value) { sr = value; }
     void setD(int n, ULONG val) { d[n] = val; }
     void setA(int n, ULONG val) { a[n] = val; }
     ULONG getD(int n) { return d[n]; }
@@ -332,12 +385,14 @@ public:
     bool engAttachFPU() { return true; }
     void engYieldWaiters() {}
     bool pollChipsetIRQ(bool) { return false; }
+    bool taskRemoved() const { return m68k_task_removed(ctx); }
     ULONG runGuestInstructions(bool) { execute(); return 1; }
     bool engSlice(bool, ULONG &) { std::abort(); }
     void execute();
 };
 
 static ULONG M68KEmu_GetA(void *cpu, int n) { return static_cast<AROSMoira *>(cpu)->getA(n); }
+static UWORD M68KEmu_GetSR(void *cpu) { return static_cast<AROSMoira *>(cpu)->sr; }
 #define THUNK_A(n) M68KEmu_GetA(cpu, n)
 #define THUNK_D(n) (static_cast<AROSMoira *>(cpu)->getD(n))
 #define THUNK_PTR(n) m68k_to_host_or_shadow(ctx, THUNK_A(n))
@@ -347,7 +402,17 @@ static void m68k_process_windowptr(struct M68KEmuContext *, ULONG, struct Proces
 
 #include "lookup.inc"
 #include "cpu.inc"
+static ULONG task_read32(M68KEmuContext *context, ULONG addr)
+{
+    if (watch_list && ((addr >= MEMENTRY && addr < MEMENTRY + 12) ||
+                       (addr >= MEMLIST && addr < MEMLIST + 32)))
+        ++late_reads;
+    return m68k_read32(context, addr);
+}
+
+#define m68k_read32 task_read32
 #include "task.inc"
+#undef m68k_read32
 #include "thunks.inc"
 
 static void check_task_bytes()
@@ -383,12 +448,19 @@ static void check_trap_allocation(AROSMoira &cpu)
           "FreeTrap restores the running Task's initial mask");
 }
 
+static void blocked_native_call();
+
 void AROSMoira::execute()
 {
     assert(nested && current == &worker.pr_Task && ctx->gil.owner == current);
     if (pc == ENTRY)
     {
         ++entries;
+        if (block_worker)
+        {
+            blocked_native_call();
+            return;
+        }
         check(getA(7) == SP - 4 && getA(7) >= LOWER && getA(7) < UPPER &&
               m68k_read32(ctx, SP) == PAYLOAD, "A7 uses the caller's exact stack and leaves arguments intact");
         bool zeroed = true;
@@ -441,7 +513,7 @@ static void reset()
     assert(!live_allocs);
     ctx = {};
     base = {};
-    parent = worker = {};
+    parent = worker = replacement = {};
     std::memset(arena, 0, sizeof(arena));
     ctx.mem = arena;
     ctx.mem_size = sizeof(arena);
@@ -465,6 +537,8 @@ static void reset()
     signal_task = nullptr;
     signal_mask = 0;
     mock_alloc_count = 0;
+    removal_ticks = 0;
+    start_worker_at_tick = 0;
     poison_frees = free_saw_shadow_live = free_saw_ts_live = false;
 
     arena[TASK + M68K_TASK_TYPE] = NT_TASK;
@@ -676,13 +750,18 @@ static void rejects()
     m68k_gil_release(&ctx);
 }
 
-static void cleared_type_and_remote_remtask()
+static void remove_task(AROSMoira &cpu, ULONG task)
+{
+    cpu.setA(1, task);
+    dispatch_exec_lvo(&ctx, &cpu, 288);
+}
+
+static void remote_remtask_before_start()
 {
     reset();
     AROSMoira cpu(&ctx);
-    /* R1: cleared ln_Type (0) is accepted and normalized to NT_TASK. */
     arena[TASK + M68K_TASK_TYPE] = 0;
-    IPTR result = addtask(cpu, TASK, ENTRY, 0);
+    const IPTR result = addtask(cpu, TASK, ENTRY, FINAL);
     check(result == TASK && arena[TASK + M68K_TASK_TYPE] == NT_TASK,
           "R1: AddTask accepts ln_Type 0 and writes NT_TASK into the 68k Task");
     if (result != TASK || !native_entry)
@@ -690,19 +769,152 @@ static void cleared_type_and_remote_remtask()
         m68k_gil_release(&ctx);
         return;
     }
-    /* Refusing remote removal faults the program even before the runner starts. */
-    last_log[0] = '\0';
-    cpu.setA(1, TASK);
-    dispatch_exec_lvo(&ctx, &cpu, 288);
-    check(ctx.faulted && !ctx.running && std::strstr(last_log, "program fault: RemTask of another AddTask task is not supported"),
-          "RemTask(other) reports the unsupported AddTask operation and faults the program");
+
+    mock_heap_add(TASK, M68K_SIZEOF_TASK);
+    mock_heap_add(LOWER, UPPER - LOWER);
+    mock_heap_add(MEMLIST, 32);
+    start_worker_at_tick = removal_ticks + 1;
+    ctx.forbid = 1;
+    remove_task(cpu, TASK);
+    check(!ctx.faulted && ctx.running && ctx.gil.owner == current && ctx.forbid == 1 &&
+          signal_task == &worker.pr_Task && signal_mask == SIGF_M68KEMU,
+          "the remover wakes the runner and returns with the lock and program running");
+    check(entries == 0 && finals == 0 && !ctx.num_children && !live_allocs &&
+          !m68k_ts_find(&ctx, &worker.pr_Task) && !shadow_lookup(&ctx, TASK),
+          "pre-start removal returns after the runner drops its state without running either PC");
+    check(guest_frees == mock_alloc_count && !free_saw_shadow_live && !free_saw_ts_live,
+          "remote removal frees the validated Task, stack and MemList after dropping their state");
+
+    // Let the old runner finish here too if the implementation returned before it ran.
+    if (ctx.num_children)
+    {
+        m68k_gil_release(&ctx);
+        current = &worker.pr_Task;
+        native_entry();
+        current = &parent.pr_Task;
+        m68k_gil_obtain(&ctx);
+    }
+    remove_task(cpu, TASK);
+    check(!ctx.faulted && std::strstr(last_log, "RemTask of another task is not supported yet"),
+          "removing the ended address follows the unsupported-target path");
+    if (addtask(cpu, TASK, ENTRY, FINAL) == TASK)
+    {
+        start_worker_at_tick = removal_ticks + 1;
+        remove_task(cpu, TASK);
+    }
+    check(creates == 2 && !ctx.num_children && !live_allocs && !ctx.faulted,
+          "the same Task address and native slot can be used again");
+    M68KEmu_StopCpu(&ctx, &cpu);
+    check(!ctx.running && !ctx.faulted, "the calling program ends normally after deletion");
+    m68k_gil_release(&ctx);
+}
+
+static void run_worker()
+{
     m68k_gil_release(&ctx);
     current = &worker.pr_Task;
     native_entry();
     current = &parent.pr_Task;
-    check(entries == 0 && !ctx.num_children && !live_allocs,
-          "the registered runner exits without executing after the fault");
-    native_entry = nullptr;
+    m68k_gil_obtain(&ctx);
+}
+
+/* Let the parent remove this runner and reuse its Task before native return. */
+static void blocked_native_call()
+{
+    m68k_gil_release(&ctx);
+    current = &parent.pr_Task;
+    m68k_gil_obtain(&ctx);
+    AROSMoira cpu(&ctx);
+    remove_task(cpu, TASK);
+    check(!ctx.faulted && ctx.running && removal_ticks == EXEC_REMOVE_WAIT_TICKS &&
+          ctx.num_children == 1 && ctx.alive == 2 && !shadow_lookup(&ctx, TASK),
+          "the caller gets the address back before the old native call returns");
+
+    // Reuse the list with a different live payload and valid exact heap records.
+    mock_heap_add(TASK, M68K_SIZEOF_TASK);
+    mock_heap_add(MEMLIST, 32);
+    mock_heap_add(VICTIM, 64);
+    m68k_write32(&ctx, MEMLIST + 24, VICTIM);
+    m68k_write32(&ctx, MEMLIST + 28, 64);
+    arena[VICTIM] = 0xa5;
+    poison_frees = true;
+    const IPTR added = addtask(cpu, TASK, ENTRY, FINAL);
+    send_signal(cpu);
+    check(added == TASK && signal_task == &replacement.pr_Task && ctx.num_children == 2,
+          "AddTask reuses the address and Signal reaches only the replacement");
+    m68k_gil_release(&ctx);
+    watch_list = true;
+    current = &worker.pr_Task;
+    m68k_gil_obtain(&ctx);
+    block_worker = false;
+}
+
+static void remote_remtask_reuse()
+{
+    reset();
+    AROSMoira cpu(&ctx);
+    assert(addtask(cpu, TASK, ENTRY, FINAL) == TASK);
+    block_worker = true;
+    late_reads = 0;
+    run_worker();
+    watch_list = false;
+    check(!late_reads && arena[VICTIM] == 0xa5 && entries == 1 && !finals &&
+          M68KEmu_HeapIsExact(&ctx, TASK, M68K_SIZEOF_TASK) &&
+          M68KEmu_HeapIsExact(&ctx, MEMLIST, 32) && M68KEmu_HeapIsExact(&ctx, VICTIM, 64) &&
+          shadow_lookup(&ctx, TASK) == &replacement.pr_Task && ctx.num_children == 1 &&
+          ctx.alive == 2 && !ctx.detached && !m68k_ts_find(&ctx, &worker.pr_Task),
+          "late teardown skips the reused list and leaves the replacement registered");
+    if (ctx.num_children)
+    {
+        start_worker_at_tick = removal_ticks + 1;
+        remove_task(cpu, TASK);
+    }
+    check(arena[TASK] == FREED && arena[MEMLIST] == FREED && arena[VICTIM] == FREED &&
+          !ctx.num_children && !live_allocs && !ctx.faulted,
+          "only the replacement reclaims its validated blocks");
+    m68k_gil_release(&ctx);
+}
+
+static void remote_remtask_refusal(UWORD nest, UWORD ipl, ULONG depth, bool irq)
+{
+    reset();
+    AROSMoira cpu(&ctx);
+    assert(addtask(cpu, TASK, ENTRY, FINAL) == TASK);
+    assert(native_entry);
+    assert(setpri(cpu) == PRI);
+    ctx.tasks[0].nest_depth = nest;
+    ctx.chipset.irq_active = irq;
+    ctx.gil.depth = depth;
+    cpu.setSR(0x2000 | (ipl << 8));
+    last_log[0] = 0;
+    remove_task(cpu, TASK);
+    ctx.tasks[0].nest_depth = 0;
+    ctx.chipset.irq_active = false;
+    ctx.gil.depth = 1;
+
+    const bool refused = !ctx.faulted && !removal_ticks && !signal_task &&
+        std::strstr(last_log, "RemTask of another AddTask task refused") &&
+        std::strstr(last_log, "target is left as it is");
+    run_worker();
+    check(refused && entries == 1 && finals == 1 && !ctx.faulted && !ctx.num_children,
+          "each refusal logs the result and leaves the target free to run both PCs");
+    m68k_gil_release(&ctx);
+}
+
+static void remote_remtask_late_first_turn()
+{
+    reset();
+    AROSMoira cpu(&ctx);
+    assert(addtask(cpu, TASK, ENTRY, FINAL) == TASK);
+    assert(native_entry);
+    start_worker_at_tick = EXEC_REMOVE_WAIT_TICKS + 1;
+    remove_task(cpu, TASK);
+    check(!ctx.faulted && ctx.running && removal_ticks == EXEC_REMOVE_WAIT_TICKS + 1 &&
+          !ctx.num_children && !live_allocs && !entries && !finals,
+          "a target awaiting its first turn past the deadline still tears down without a fault");
+    if (ctx.num_children)
+        run_worker();
+    m68k_gil_release(&ctx);
 }
 
 static bool freed_bytes_intact(ULONG addr, ULONG size)
@@ -743,6 +955,13 @@ static void mementry_teardown_order_checks()
           freed_bytes_intact(LOWER, UPPER - LOWER) &&
           freed_bytes_intact(MEMLIST, 32),
           "mementry: Task, stack, and MemList freed only after shadow and task state were dropped");
+    m68k_gil_obtain(&ctx);
+    last_log[0] = 0;
+    remove_task(cpu, TASK);
+    check(!ctx.faulted && !removal_ticks && !signal_task &&
+          std::strstr(last_log, "RemTask of another task is not supported yet"),
+          "RemTask after natural completion follows the stale-address path");
+    m68k_gil_release(&ctx);
     signal_task = nullptr;
     send_signal(cpu);
     check(!signal_task && setpri(cpu) == 0,
@@ -790,7 +1009,13 @@ int main()
     run_case(FINAL, TRUE, FALSE, FALSE);
     run_case(FINAL, FALSE, TRUE, FALSE);
     rejects();
-    cleared_type_and_remote_remtask();
+    remote_remtask_before_start();
+    remote_remtask_reuse();
+    remote_remtask_refusal(1, 0, 1, false);
+    remote_remtask_refusal(0, 0, 1, true);
+    remote_remtask_refusal(0, 3, 1, false);
+    remote_remtask_refusal(0, 0, 2, false);
+    remote_remtask_late_first_turn();
     mementry_teardown_order_checks();
     std::printf("Exec AddTask: %u checks, %u failures\n", checks, failures);
     return failures != 0;

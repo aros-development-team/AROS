@@ -509,6 +509,12 @@ static ULONG shadow_create_by_name(struct M68KEmuContext *ctx, const char *name,
 }
 
 #include "handles.inc"
+static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    return FALSE;
+}
+
 #include "ports.inc"
 #include "tags.inc"
 struct DosList;

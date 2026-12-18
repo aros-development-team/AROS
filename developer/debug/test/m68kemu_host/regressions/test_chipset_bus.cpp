@@ -112,6 +112,11 @@ void m68k_gil_release(struct M68KEmuContext *ctx)
     if (--ctx->gil.depth == 0)
         ctx->gil.owner = nullptr;
 }
+
+void m68k_gil_release_wait(struct M68KEmuContext *ctx)
+{
+    m68k_gil_release(ctx);
+}
 #endif
 
 static void record_audio(struct IORequest *io)
@@ -340,6 +345,8 @@ ULONG m68kemu_host_read_eclock(struct Device *device, struct EClockVal *value)
 
 void m68k_low_write_trap(struct M68KEmuContext *, ULONG, const char *) { std::abort(); }
 void m68k_planar_touch(struct M68KEmuContext *, ULONG, ULONG) { std::abort(); }
+
+BOOL m68k_task_removed(M68KEmuContext *) { return FALSE; }
 
 #include "chipset.inc"
 #include "constants.inc"

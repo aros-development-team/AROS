@@ -139,7 +139,7 @@ static void M68KEmu_StopCpu(struct M68KEmuContext *ctx, void *cpu) { (void)ctx; 
 
 static ULONG add_task_args[3];
 static ULONG exec_task_addr;
-static unsigned program_stops;
+static unsigned remote_removals;
 static IPTR m68k_exec_AddTask(struct M68KEmuContext *ctx, ULONG task, ULONG entry, ULONG final)
 {
     (void)ctx;
@@ -148,16 +148,14 @@ static IPTR m68k_exec_AddTask(struct M68KEmuContext *ctx, ULONG task, ULONG entr
     add_task_args[2] = final;
     return task;
 }
-static BOOL m68k_is_exec_task(struct M68KEmuContext *ctx, ULONG addr)
+static BOOL m68k_exec_RemTask(struct M68KEmuContext *ctx, void *cpu, ULONG addr)
 {
     (void)ctx;
-    return addr && addr == exec_task_addr;
-}
-static void m68k_program_stop(struct M68KEmuContext *ctx, BOOL fault)
-{
-    (void)ctx;
-    (void)fault;
-    program_stops++;
+    (void)cpu;
+    if (!addr || addr != exec_task_addr)
+        return FALSE;
+    remote_removals++;
+    return TRUE;
 }
 
 #include "thunks.inc"
@@ -186,7 +184,7 @@ static void reset(struct M68KEmuContext *ctx)
     heap_next = 0x8000;
     logs = low_traps = stops = native_findport = native_deleteio = native_newminlist = shadows_made = shadows_destroyed = 0;
     exec_task_addr = 0;
-    program_stops = 0;
+    remote_removals = 0;
     last_free_addr = last_free_size = last_destroy_addr = 0;
     last_deleteio_arg = NULL;
     last_destroy_layout = NULL;
@@ -536,8 +534,8 @@ static void tasks(struct M68KEmuContext *ctx)
     check(stops == 2 && logs == 1, "RemTask of another task: not removed, a line in the log");
     exec_task_addr = 0x1234;
     thunk_exec_RemTask_m(ctx, &cpu);
-    check(stops == 2 && logs == 2 && program_stops == 1,
-          "RemTask of another live AddTask task: logs and stops the program");
+    check(stops == 2 && logs == 1 && remote_removals == 1,
+          "RemTask of another live AddTask task goes to the runner removal path");
     exec_task_addr = 0;
 }
 

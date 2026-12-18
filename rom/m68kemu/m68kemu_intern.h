@@ -90,6 +90,7 @@ struct M68KGil
 #ifndef SIGB_M68KEMU
 #define SIGB_M68KEMU 2
 #define SIGF_M68KEMU (1L << SIGB_M68KEMU)
+#define EXEC_REMOVE_WAIT_TICKS 50       /* native ticks for removal and WaitIO cancellation */
 #endif
 
 #define M68KEMU_MAX_LIBS        64
@@ -136,6 +137,7 @@ struct M68KTaskState
     ULONG   sv_redirect;                  /* Supervisor() user function, 0 = none */
     LONG    forbid, disable;              /* its nesting while it does not hold the program's lock */
     BOOL    running;                      /* a process of the program ends when this is cleared (the program itself: ctx->running) */
+    BOOL    exec_task;                    /* state of an AddTask runner */
     APTR    stash[16];                    /* tag data translated for an object not made yet */
     UWORD   nstash;
     struct MsgPort *cia_port;             /* timer.device requests for chipset IRQs while waiting */
@@ -378,6 +380,7 @@ struct M68KEmuContext
     LONG    forbid;             /* Forbid() nesting of the task holding it */
     LONG    disable;            /* Disable() nesting: no vertical blank meanwhile */
     LONG    num_children;       /* the program's processes still running */
+    struct M68KExecTask *detached;  /* stopped runners without a Task shadow */
     LONG    alive;              /* tasks and native programs that still use the context */
     BOOL    faulted;            /* the program stopped on an error: its processes end too */
     struct M68KTaskState tasks[M68KEMU_MAX_TASKS];
@@ -604,6 +607,9 @@ void  m68k_planar_touch(struct M68KEmuContext *ctx, ULONG addr, ULONG nbytes);
 void  m68k_screen_bitmap_flush(struct M68KEmuContext *ctx);
 void  m68k_window_flags_in(struct M68KEmuContext *ctx);
 ULONG m68k_wait_sigs(struct M68KEmuContext *ctx, ULONG sigs);        /* m68kemu_tasks.c */
+BOOL  m68k_task_removed(struct M68KEmuContext *ctx);
+const BOOL *m68k_task_stop_flag(struct M68KEmuContext *ctx);
+void  m68k_exec_detach(struct M68KEmuContext *ctx, struct Task *task);
 void  m68k_delay_ticks(struct M68KEmuContext *ctx, ULONG ticks);
 void  m68k_ts_timers_free(struct M68KTaskState *ts);
 void  m68k_audio_cleanup(struct M68KEmuContext *ctx);
@@ -671,6 +677,8 @@ void  m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG
 /* IDNestCnt and TDNestCnt of the program's ExecBase follow ctx->disable and ctx->forbid */
 void  m68k_nest_counts(struct M68KEmuContext *ctx);
 void  m68k_gil_release(struct M68KEmuContext *ctx);
+void  m68k_gil_release_wait(struct M68KEmuContext *ctx);
+void  m68k_exec_wait_progress(struct M68KEmuContext *ctx, struct Task *task, BOOL safe);
 void  m68k_gil_hold(struct M68KEmuContext *ctx);     /* the lock alone, for a task leaving the program */
 void  m68k_gil_unhold(struct M68KEmuContext *ctx);
 BOOL  m68k_gil_try_hold(struct M68KEmuContext *ctx); /* the lock alone if free, for a native task */
@@ -742,12 +750,17 @@ static inline ULONG host_to_m68k(struct M68KEmuContext *ctx, void *ptr)
 
 /* The 68k structure at this address has Task size even though its
    native runner is a DOS Process. */
-static inline BOOL m68k_is_exec_task(struct M68KEmuContext *ctx, ULONG addr)
+static inline struct Task *m68k_exec_task_at(struct M68KEmuContext *ctx, ULONG addr)
 {
     for (UWORD i = 0; i < ctx->num_shadows; i++)
         if (ctx->shadow_map[i].m68k_addr == addr && ctx->shadow_map[i].exec_task)
-            return TRUE;
-    return FALSE;
+            return (struct Task *)ctx->shadow_map[i].native_ptr;
+    return NULL;
+}
+
+static inline BOOL m68k_is_exec_task(struct M68KEmuContext *ctx, ULONG addr)
+{
+    return m68k_exec_task_at(ctx, addr) != NULL;
 }
 
 /* Check the whole access before adding to a 32-bit guest address. */
