@@ -207,9 +207,11 @@ static int NetInfo__DevOpen(LIBBASETYPEPTR LIBBASE,
                                      NP_Name, MOD_NAME_STRING,
                                      NP_ExitData, msg,
                                      TAG_END);
-            do {
-                Wait(1L << mp->mp_SigBit);
-            } while (GetMsg(mp) != msg);
+            if (task != NULL) {
+                do {
+                    Wait(1L << mp->mp_SigBit);
+                } while (GetMsg(mp) != msg);
+            }
 
             DeleteIORequest(msg);
         }
