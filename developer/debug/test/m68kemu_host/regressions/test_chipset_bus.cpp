@@ -20,6 +20,7 @@
 #include <aros/debug.h>
 #include <devices/audio.h>
 #include <devices/timer.h>
+#include <exec/errors.h>
 #include <exec/tasks.h>
 #include <hardware/intbits.h>
 #include <proto/alib.h>
@@ -72,7 +73,8 @@ static unsigned pervol_waits;
 static unsigned allocated_ports;
 static UBYTE audio_open_mask;
 static BYTE audio_open_priority;
-static constexpr UWORD audio_key = 0x42;
+static UWORD audio_key = 0x42;
+static bool audio_stolen;
 
 enum class DelayedAudioOp { abort_write, flush, close, pervol };
 
@@ -172,6 +174,11 @@ LONG OpenDevice(CONST_STRPTR name, ULONG, struct IORequest *io, ULONG)
         return ADIOERR_ALLOCFAILED;
     if (audio_open_mask)
     {
+        if (audio_stolen)
+        {
+            ++audio_key;
+            audio_stolen = false;
+        }
         io->io_Unit = reinterpret_cast<struct Unit *>(static_cast<IPTR>(audio_open_mask));
         audio->ioa_AllocKey = audio_key;
     }
@@ -293,13 +300,18 @@ void BeginIO(struct IORequest *io)
     record_audio(io);
     io->io_Error = 0;
     io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
+    if (audio_stolen && (io->io_Command == CMD_READ || io->io_Command == CMD_WRITE))
+    {
+        io->io_Unit = nullptr;
+        io->io_Error = ADIOERR_NOALLOCATION;
+    }
     if (delayed_audio && ((delayed_audio->op == DelayedAudioOp::flush && io->io_Command == CMD_FLUSH) ||
                           (delayed_audio->op == DelayedAudioOp::pervol && io->io_Command == ADCMD_PERVOL)))
     {
         delay_native_reply(io);
         return;
     }
-    if (!audio_async || io->io_Command != CMD_WRITE)
+    if (!audio_async || io->io_Command != CMD_WRITE || io->io_Error)
     {
         if (!(io->io_Flags & IOF_QUICK))
             io->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
@@ -1258,6 +1270,8 @@ static void complete_audio(unsigned ch, BYTE error = 0)
     if (auto *io = audio_pending[ch])
     {
         io->io_Error = error;
+        if (error == ADIOERR_NOALLOCATION)
+            io->io_Unit = nullptr;
         audio_pending[ch] = nullptr;
     }
 }
@@ -1404,13 +1418,61 @@ static void test_register_pcm()
     audio_poll();
     expect("a stopped channel does not raise a reload IRQ", cpu.read16(intreqr) & audio_bits, 0);
     cpu.write16(dmacon, dma_set | dma_master | dma_aud0);
-    expect("restart reuses the native allocation", audio_opens, 2);
+    expect("restart replaces the lost allocation", audio_opens, 3);
     m68k_paula_free(ctx.get());
     expect("teardown drains all remaining writes", audio_aborts, 3);
-    expect("the owned native allocation closes once", audio_closes, 1);
+    expect("each owned allocation closes once", audio_closes, 2);
 
     audio_async = false;
     m68k_chipset_close(ctx.get());
+}
+
+static void test_paula_restart(BYTE error, bool clear_first, bool stolen)
+{
+    constexpr ULONG dmacon = 0xDFF096, dmaconr = 0xDFF002, intreqr = 0xDFF01E;
+    constexpr ULONG sample = M68KEMU_HEAP_BASE;
+    auto ctx = std::make_unique<M68KEmuContext>();
+    std::vector<UBYTE> memory(M68KEMU_CHIP_END);
+    ctx->mem = audio_memory = memory.data();
+    ctx->mem_size = memory.size();
+    m68k_chipset_start(ctx.get());
+    AROSMoira cpu(ctx.get());
+    audio_async = true;
+    cpu.write16(0xDFF0A0, sample >> 16);
+    cpu.write16(0xDFF0A2, sample & 0xFFFF);
+    cpu.write16(0xDFF0A4, 4);
+    const UWORD idle = cpu.read16(dmaconr);
+    cpu.write16(dmacon, 0x8001);
+    const unsigned opens = audio_opens;
+    audio_events.clear();
+    audio_stolen = stolen;
+    complete_audio(0, error);
+    poll(cpu, 0, 1024);
+    poll(cpu, 0, 1024);
+    expect("failed AUD0 stops without an IRQ or retry",
+           !(cpu.read16(intreqr) & INTF_AUD0) && cpu.read16(dmaconr) == idle &&
+           audio_events.empty() && audio_opens == opens, 1);
+
+    if (clear_first)
+        cpu.write16(dmacon, 1);
+    cpu.write16(dmacon, 0x8001);
+    unsigned writes = 0;
+    ULONG key = 0;
+    for (const auto &event : audio_events)
+        if (event[0] == CMD_WRITE)
+        {
+            ++writes;
+            key = event[2];
+        }
+    expect("AUD0 restarts once with the current allocation",
+           writes == 1 && audio_pending[0] && key == audio_key &&
+           audio_opens == opens + stolen && !(cpu.read16(intreqr) & INTF_AUD0), 1);
+    complete_audio(0);
+    poll(cpu, 0, 1024);
+    expect("the restarted write raises AUD0", cpu.read16(intreqr) & INTF_AUD0, INTF_AUD0);
+    m68k_paula_free(ctx.get());
+    m68k_chipset_close(ctx.get());
+    audio_stolen = audio_async = false;
 }
 
 #ifdef TEST_PAULA_WAITIO
@@ -1658,6 +1720,10 @@ int main(int argc, char **argv)
     }
     test_paula(cpu, other_cpu);
     test_register_pcm();
+    test_paula_restart(ADIOERR_NOALLOCATION, false, true);
+    test_paula_restart(ADIOERR_NOALLOCATION, true, true);
+    test_paula_restart(IOERR_ABORTED, false, false);
+    test_paula_restart(IOERR_ABORTED, true, true);
 #ifdef TEST_PAULA_WAITIO
     test_delayed_paula_reply();
 #endif

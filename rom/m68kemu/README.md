@@ -124,7 +124,9 @@ are served by `m68kemu_chipset.c`:
   forwarded to native `audio.device` (either the program's allocated channels or
   a private allocation for register-only players); on the private allocation,
   single-buffer completion latches `INTF_AUD0..3` in `INTREQ`. `AUDxDAT` (PIO
-  audio) is ignored.
+  audio) is ignored. A failed write clears the channel bit in `DMACONR`
+  without changing `INTREQR`. To restart, the program sets that bit again
+  in `DMACON`.
 - **POTGOR** (`$DFF016`): Returns `$FF00` (no buttons pressed).
 - **CIA-A and CIA-B**: Port registers (`PRA/PRB/DDRA/DDRB`), 16-bit timers A and
   B scaled from native `timer.device` E-clock ticks to the 709379 Hz PAL E-clock,
@@ -452,6 +454,8 @@ within the emulator.
   audio modulation, disk, or UART
 - Non-blitter/non-audio `DMACON` bits (copper, bitplane, sprite, disk, `BLTPRI`)
   are stored and read back in `DMACONR` with no hardware effect
+- Reopening a lost private Paula allocation interrupts other voices and
+  requires all four audio channels to be available together.
 - Blitter executes synchronously when `DMAEN | BLTEN` are set; beam advances
   only on register reads (2 color clocks per read), not per-instruction
 - CIA `SDR` serial shift register, external `CNT` pulses, TOD alarm writes/IRQs,

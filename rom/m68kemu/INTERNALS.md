@@ -2336,6 +2336,12 @@ DMA is active, and no reload is pending. Custom register tracing
   register-only players. Both paths submit a `cycles = 1` write on DMA start,
   but `paula_poll()` only polls the private allocation, latching `INTF_AUD0..3`
   in `intreq` after a successful completion.
+  A failed write clears that channel's `DMACONR` bit and leaves `INTREQR`
+  unchanged. Polling does not retry it. The program can set the channel bit
+  again in `DMACON` with or without clearing it first. On the next valid start,
+  `ADIOERR_NOALLOCATION` requires a fresh open. After `IOERR_ABORTED`,
+  `CMD_READ` checks whether the key still owns the channel. If ownership
+  cannot be confirmed, the same private open is attempted again.
   `audio.device` hands a sound to AHI in segments of about 25 ms, so a period
   or volume change on a sound that is playing is heard after one to two
   segments. A cycle shorter than an AHI mixing pass (1/50 s), a short loop
@@ -2602,6 +2608,10 @@ Further limitations visible in the code:
   have thunks.
 - Only the `INTB_VERTB` interrupt server runs; `AddIntServer` ignores other
   interrupts, and no CIA or custom chip interrupt is raised.
+- Replacing a lost private Paula allocation stops the other voices sharing
+  it. Selected voices restart from their registers only if all four channels
+  can be allocated together. If that allocation is refused, the channel
+  stays silent with its bit set in `DMACONR`, as after a refused first start.
 - `workbench.library` App* registrations succeed with a token, but no
   AppMessage is ever delivered.
 - `FindSemaphore` on a system semaphore returns a handle whose fields the
