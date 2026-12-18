@@ -1,0 +1,407 @@
+*	MOTOROLA MICROPROCESSOR & MEMORY TECHNOLOGY GROUP
+*	M68000 Hi-Performance Microprocessor Division
+*	M68040 Software Package
+*
+*	M68040 Software Package Copyright (c) 1993, 1994 Motorola Inc.
+*	All rights reserved.
+*
+*	THE SOFTWARE is provided on an "AS IS" basis and without warranty.
+*	To the maximum extent permitted by applicable law,
+*	MOTOROLA DISCLAIMS ALL WARRANTIES WHETHER EXPRESS OR IMPLIED,
+*	INCLUDING IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A
+*	PARTICULAR PURPOSE and any warranty against infringement with
+*	regard to the SOFTWARE (INCLUDING ANY MODIFIED VERSIONS THEREOF)
+*	and any accompanying written materials.
+*
+*	To the maximum extent permitted by applicable law,
+*	IN NO EVENT SHALL MOTOROLA BE LIABLE FOR ANY DAMAGES WHATSOEVER
+*	(INCLUDING WITHOUT LIMITATION, DAMAGES FOR LOSS OF BUSINESS
+*	PROFITS, BUSINESS INTERRUPTION, LOSS OF BUSINESS INFORMATION, OR
+*	OTHER PECUNIARY LOSS) ARISING OF THE USE OR INABILITY TO USE THE
+*	SOFTWARE.  Motorola assumes no responsibility for the maintenance
+*	and support of the SOFTWARE.
+*
+*	You are hereby granted a copyright license to use, modify, and
+*	distribute the SOFTWARE so long as this entire notice is retained
+*	without alteration in any modified and/or redistributed versions,
+*	and that such modified versions are clearly identified as such.
+*	No licenses are granted by implication, estoppel or otherwise
+*	under any patents or trademarks of Motorola, Inc.
+
+*
+*	aros.sa
+*
+*	The system-dependent part of the FPSP for AROS: Motorola's
+*	skeleton.sa, by way of NetBSD's netbsd.sa, modified for AROS.
+*
+*	fpsp040_init installs the FPSP's handlers in the exception
+*	vectors.  The exceptions the FPSP reports, as 'real_xxxx', go to
+*	the handler that was in the vector before, as they would have
+*	without the FPSP: exec's, which passes them on to the task's trap
+*	handler.
+*
+
+AROS	IDNT    2,1 Motorola 040 Floating Point Software Package
+
+	section 15
+
+*
+*	The handlers that were in the vectors before fpsp040_init
+*
+old_fline	dc.l	0
+old_bsun	dc.l	0
+old_inex	dc.l	0
+old_dz		dc.l	0
+old_unfl	dc.l	0
+old_operr	dc.l	0
+old_ovfl	dc.l	0
+old_snan	dc.l	0
+old_unsupp	dc.l	0
+
+	section 8
+
+	include	fpsp.h
+
+	xref	b1238_fix
+
+*
+*	fpsp040_init --- install the FPSP
+*
+*	Puts the FPSP's handlers in the vectors of the exceptions it
+*	handles, and keeps the handlers that were there.  Called once,
+*	on a 68040 with its FPU enabled.
+*
+	xdef	fpsp040_init
+fpsp040_init:
+	movem.l		a5/a6,-(sp)
+	move.l		4,a6			;SysBase
+	lea		install(pc),a5
+	jsr		-30(a6)			;Supervisor()
+	movem.l		(sp)+,a5/a6
+	rts
+
+install:
+	movec.l		VBR,a0
+	move.l		$2c(a0),old_fline	;vector 11, F-line
+	lea		fpsp_fline(pc),a1
+	move.l		a1,$2c(a0)
+	move.l		$c0(a0),old_bsun	;vector 48
+	lea		fpsp_bsun(pc),a1
+	move.l		a1,$c0(a0)
+	move.l		$c4(a0),old_inex	;vector 49
+	lea		inex(pc),a1
+	move.l		a1,$c4(a0)
+	move.l		$c8(a0),old_dz		;vector 50
+	lea		real_dz(pc),a1
+	move.l		a1,$c8(a0)
+	move.l		$cc(a0),old_unfl	;vector 51
+	lea		fpsp_unfl(pc),a1
+	move.l		a1,$cc(a0)
+	move.l		$d0(a0),old_operr	;vector 52
+	lea		fpsp_operr(pc),a1
+	move.l		a1,$d0(a0)
+	move.l		$d4(a0),old_ovfl	;vector 53
+	lea		fpsp_ovfl(pc),a1
+	move.l		a1,$d4(a0)
+	move.l		$d8(a0),old_snan	;vector 54
+	lea		fpsp_snan(pc),a1
+	move.l		a1,$d8(a0)
+	move.l		$dc(a0),old_unsupp	;vector 55
+	lea		fpsp_unsupp(pc),a1
+	move.l		a1,$dc(a0)
+	rte
+
+*
+*	Divide by Zero exception
+*
+*	All dz exceptions are 'real', hence no fpsp_dz entry point.
+*
+real_dz:
+	link		a6,#-LOCAL_SIZE
+	fsave		-(sp)
+	bclr.b		#E1,E_BYTE(a6)
+	frestore	(sp)+
+	unlk		a6
+	move.l		old_dz,-(sp)
+	rts
+
+*
+*	Inexact exception
+*
+*	All inexact exceptions are real, but the 'real' handler
+*	will probably want to clear the pending exception.
+*	The provided code will clear the E3 exception (if pending),
+*	otherwise clear the E1 exception.  The frestore is not really
+*	necessary for E1 exceptions.
+*
+* Code following the 'inex' label is to handle bug #1232.  In this
+* bug, if an E1 snan, ovfl, or unfl occurred, and the process was
+* swapped out before taking the exception, the exception taken on
+* return was inex, rather than the correct exception.  The snan, ovfl,
+* and unfl exception to be taken must not have been enabled.  The
+* fix is to check for E1, and the existence of one of snan, ovfl,
+* or unfl bits set in the fpsr.  If any of these are set, branch
+* to the appropriate  handler for the exception in the fpsr.  Note
+* that this fix is only for d43b parts, and is skipped if the
+* version number is not $40.
+*
+*
+inex:
+	link		a6,#-LOCAL_SIZE
+	fsave		-(sp)
+	cmpi.b		#VER_40,(sp)		;test version number
+	bne.b		not_fmt40
+	fmove.l		fpsr,-(sp)
+	btst.b		#E1,E_BYTE(a6)		;test for E1 set
+	beq.b		not_b1232
+	btst.b		#snan_bit,2(sp) ;test for snan
+	beq		inex_ckofl
+	addq.l		#4,sp
+	frestore	(sp)+
+	unlk		a6
+	jmp		fpsp_snan
+inex_ckofl:
+	btst.b		#ovfl_bit,2(sp) ;test for ovfl
+	beq		inex_ckufl
+	addq.l		#4,sp
+	frestore	(sp)+
+	unlk		a6
+	jmp		fpsp_ovfl
+inex_ckufl:
+	btst.b		#unfl_bit,2(sp) ;test for unfl
+	beq		not_b1232
+	addq.l		#4,sp
+	frestore	(sp)+
+	unlk		a6
+	jmp		fpsp_unfl
+
+*
+* We do not have the bug 1232 case.  Clean up the stack and call
+* real_inex.
+*
+not_b1232:
+	addq.l		#4,sp
+	frestore	(sp)+
+	unlk		a6
+
+	xdef	real_inex
+real_inex:
+	link		a6,#-LOCAL_SIZE
+	fsave		-(sp)
+not_fmt40:
+	bclr.b		#E3,E_BYTE(a6)		;clear and test E3 flag
+	beq.b		inex_cke1
+*
+* Clear dirty bit on dest resister in the frame before branching
+* to b1238_fix.
+*
+	movem.l		d0/d1,USER_DA(a6)
+	bfextu		CMDREG1B(a6){6:3},d0		;get dest reg no
+	bclr.b		d0,FPR_DIRTY_BITS(a6)	;clr dest dirty bit
+	bsr.l		b1238_fix		;test for bug1238 case
+	movem.l		USER_DA(a6),d0/d1
+	bra.b		inex_done
+inex_cke1:
+	bclr.b		#E1,E_BYTE(a6)
+inex_done:
+	frestore	(sp)+
+	unlk		a6
+	move.l		old_inex,-(sp)
+	rts
+
+*
+*	Overflow exception
+*
+	xref	fpsp_ovfl
+	xdef	real_ovfl
+real_ovfl:
+	link		a6,#-LOCAL_SIZE
+	fsave		-(sp)
+	bclr.b		#E3,E_BYTE(a6)		;clear and test E3 flag
+	bne.b		ovfl_done
+	bclr.b		#E1,E_BYTE(a6)
+ovfl_done:
+	frestore	(sp)+
+	unlk		a6
+	move.l		old_ovfl,-(sp)
+	rts
+
+*
+*	Underflow exception
+*
+	xref	fpsp_unfl
+	xdef	real_unfl
+real_unfl:
+	link		a6,#-LOCAL_SIZE
+	fsave		-(sp)
+	bclr.b		#E3,E_BYTE(a6)		;clear and test E3 flag
+	bne.b		unfl_done
+	bclr.b		#E1,E_BYTE(a6)
+unfl_done:
+	frestore	(sp)+
+	unlk		a6
+	move.l		old_unfl,-(sp)
+	rts
+
+*
+*	Signalling NAN exception
+*
+	xref	fpsp_snan
+	xdef	real_snan
+real_snan:
+	link		a6,#-LOCAL_SIZE
+	fsave		-(sp)
+	bclr.b		#E1,E_BYTE(a6)	;snan is always an E1 exception
+	frestore	(sp)+
+	unlk		a6
+	move.l		old_snan,-(sp)
+	rts
+
+*
+*	Operand Error exception
+*
+	xref	fpsp_operr
+	xdef	real_operr
+real_operr:
+	link		a6,#-LOCAL_SIZE
+	fsave		-(sp)
+	bclr.b		#E1,E_BYTE(a6)	;operr is always an E1 exception
+	frestore	(sp)+
+	unlk		a6
+	move.l		old_operr,-(sp)
+	rts
+
+*
+*	BSUN exception
+*
+*	The FPSP clears the nan bit in the FPSR for a BSUN exception
+*	that isn't enabled.
+*
+	xref	fpsp_bsun
+	xdef	real_bsun
+real_bsun:
+	link		a6,#-LOCAL_SIZE
+	fsave		-(sp)
+	bclr.b		#E1,E_BYTE(a6)	;bsun is always an E1 exception
+	fmove.l		FPSR,-(sp)
+	bclr.b		#nan_bit,(sp)
+	fmove.l		(sp)+,FPSR
+	frestore	(sp)+
+	unlk		a6
+	move.l		old_bsun,-(sp)
+	rts
+
+*
+*	F-line exception
+*
+*	A 'real' F-line exception is one that the FPSP isn't supposed to
+*	handle. E.g. an instruction with a co-processor ID that is not 1.
+*
+*
+	xref	fpsp_fline
+	xdef	real_fline
+real_fline:
+	move.l		old_fline,-(sp)
+	rts
+
+*
+*	Unsupported data type exception
+*
+	xref	fpsp_unsupp
+	xdef	real_unsupp
+real_unsupp:
+	link		a6,#-LOCAL_SIZE
+	fsave		-(sp)
+	bclr.b		#E1,E_BYTE(a6)	;unsupp is always an E1 exception
+	frestore	(sp)+
+	unlk		a6
+	move.l		old_unsupp,-(sp)
+	rts
+
+*
+*	Trace exception
+*
+*	The FPSP has turned the stack frame into a trace frame for the
+*	instruction it emulated: pass it to the trace handler.
+*
+	xdef	real_trace
+real_trace:
+	subq.l		#4,sp
+	move.l		a0,-(sp)
+	movec.l		VBR,a0
+	move.l		$24(a0),4(sp)		;vector 9, trace
+	move.l		(sp)+,a0
+	rts
+
+*
+*	fpsp_fmt_error --- exit point for frame format error
+*
+*	The fpu stack frame does not match the frames existing
+*	or planned at the time of this writing.  The fpsp is
+*	unable to handle frame sizes not in the following
+*	version:size pairs:
+*
+*	{4060, 4160} - busy frame
+*	{4028, 4130} - unimp frame
+*	{4000, 4100} - idle frame
+*
+*	The FPSP can't go on, and neither can the program: stop with a
+*	dead-end alert, the one for an F-line instruction.
+*
+	xdef	fpsp_fmt_error
+fpsp_fmt_error:
+	move.l		#$8000000b,d7		;AT_DeadEnd, F-line
+	move.l		4,a6			;SysBase
+	jsr		-108(a6)		;Alert()
+
+*
+*	fpsp_done --- FPSP exit point
+*
+*	The exception has been handled by the package, and the program
+*	goes on.
+*
+	xdef	fpsp_done
+fpsp_done:
+	rte
+
+*
+*	mem_write --- write to user or supervisor address space
+*
+*	a0 - supervisor source address
+*	a1 - user destination address
+*	d0 - number of bytes to write (maximum count is 12)
+*
+*	AROS runs every task in one address space, so a plain copy
+*	does for user and supervisor mode alike.
+*
+	xdef	mem_write
+mem_write:
+write_loop:
+	move.b	(a0)+,(a1)+
+	subq.l	#1,d0
+	bne.b	write_loop
+	rts
+
+*
+*	mem_read --- read from user or supervisor address space
+*
+* The FPSP calls mem_read to read the original F-line instruction in order
+* to extract the data register number when the 'Dn' addressing mode is
+* used.
+*
+*Input:
+*	a0 - user source address
+*	a1 - supervisor destination address
+*	d0 - number of bytes to read (maximum count is 12)
+*
+*	As for mem_write, a plain copy.
+*
+	xdef	mem_read
+mem_read:
+read_loop:
+	move.b	(a0)+,(a1)+
+	subq.l	#1,d0
+	bne.b	read_loop
+	rts
+
+	end
