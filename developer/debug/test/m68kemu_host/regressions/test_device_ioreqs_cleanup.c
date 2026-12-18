@@ -565,7 +565,10 @@ static void BeginIO(struct IORequest *io)
         g_child_hold_cleared_mask[1] = 0;
         return;
     }
+    BOOL synchronous = io->io_Device == &g_dev_timer && (io->io_Flags & IOF_QUICK);
     SendIO(io);
+    if (synchronous)
+        complete_req(req_state(io), 0);
 }
 
 static BYTE DoIO(struct IORequest *io)

@@ -2047,6 +2047,11 @@ path remains in use. A fault or removal ends service without abandoning
 the request. If the Process port is lost during service, the waiter returns
 `IOERR_NOCMD` and leaves the binding retained without touching the port.
 
+Timer `DoIO()` sets the flags to `IOF_QUICK`, clears the message type and
+calls `BeginIO()` once under the program lock. A quick command returns
+directly. Otherwise the request is pending for `AbortIO()` and uses the
+same serviced wait. Its native fallback collects with `WaitIO()`.
+
 Synchronous audio `DoIO()` uses the request's existing destination,
 which can fail to wake the caller if it signals another task or has
 been disarmed. Native Paula, abort, synchronous I/O and close calls,
@@ -2193,7 +2198,8 @@ m68k: OpenDevice(name, unit, io, flags)   reply port → native port (shadow or 
                                           CmpTime, ReadEClock, GetSysTime; console.device's
                                           RawKeyConvert) are thunks; io_Unit as a handle
 m68k: DoIO / WaitIO                       DoIO: reply port resolved again if idle; io_in;
-                                          timer WaitIO: service interrupts while pending
+                                          timer DoIO: BeginIO once, quick returns directly
+                                          timer waits: service interrupts while pending
                                           lock released around the native call
                                           io_out unless stopped during the wait
                                           WaitIO: IOERR_NOCMD on a retained Process binding
@@ -2646,7 +2652,7 @@ Further limitations visible in the code:
   it. Selected voices restart from their registers only if all four channels
   can be allocated together. If that allocation is refused, the channel
   stays silent with its bit set in `DMACONR`, as after a refused first start.
-- A task in `DoIO()`, in `WaitIO()` on a device other than
+- A task waiting in `WaitIO()` or `DoIO()` on a device other than
   timer.device, or in a DOS call that blocks, is not served chipset
   interrupts until the call returns.
 - `workbench.library` App* registrations succeed with a token, but no

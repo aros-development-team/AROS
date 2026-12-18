@@ -2645,7 +2645,8 @@ clock and timer replace the native timer device. The runner reports each
 case and exits 1 if any case fails. All three are expected to fail on
 `a5e0f148`.
 
-The timer `WaitIO()` cases run with all user signals allocated. They check
+The timer `WaitIO()` and `DoIO()` cases run with all user signals allocated.
+They check `DoIO()` submission through `BeginIO()` and quick return,
 VBlank deadlines inside the call, outer registers, quick and completed
 requests, stale and shared signals, ignored and foreign ports, reuse from a server
 and `AbortIO()`.
