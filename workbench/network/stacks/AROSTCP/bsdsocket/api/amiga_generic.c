@@ -742,7 +742,8 @@ unselect(register struct newselbuf *sb)
          *	If selwakeup already got to it, then this is a nop.
          */
 
-        *si->si_prev = si->si_next;
+        if((*si->si_prev = si->si_next) != NULL)
+            si->si_next->si_prev = si->si_prev;
     }
 }
 
@@ -753,16 +754,17 @@ unselect(register struct newselbuf *sb)
  */
 void selwakeup(struct newselitem **hdr)
 {
-    register struct newselitem **sip;
-    register struct newselitem *si;
+    register struct newselitem *si, *next;
 
     ObtainSemaphore(&select_semaphore);
 
-    for(sip = hdr; (si = *sip) != 0; sip = &si->si_next) {
+    for(si = *hdr; si != NULL; si = next) {
         register struct newselbuf *sb;
         int old_state;
 
-        /* for when unselect tries to dequeue this item */
+        /* off the chain: unselect then has nothing to unlink */
+        next = si->si_next;
+        si->si_next = NULL;
         si->si_prev = &si->si_next;
 
         /* check for wakeup */
