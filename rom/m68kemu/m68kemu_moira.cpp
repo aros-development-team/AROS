@@ -145,6 +145,7 @@ public:
     mutable const char *input_failure = nullptr;
     bool input_failure_logged = false;
     bool linea_borrowed = false;
+    int  linea_nzvc = -1;
     u32  linea_target = M68KEMU_RTE_ADDR;
     u32  linea_saved_at = 0;
     u32  linea_saved_val = 0;
@@ -220,6 +221,18 @@ public:
         nested = true;
     }
 
+    void setThunkResult(u32 d0)
+    {
+        setD(0, d0);
+        if (ts && ts->ccr_valid)
+        {
+            linea_nzvc = ts->ccr_val & 0x0F;
+            ts->ccr_valid = FALSE;
+        }
+        else
+            linea_nzvc = (d0 == 0) ? 4 : ((d0 & 0x80000000u) ? 8 : 0); /* TST.L D0 */
+    }
+
     void inputThunk(const struct M68KFakeLibBase &lib, ULONG lvo)
     {
         /* input.device cannot sleep in a guest thunk or borrow a program
@@ -241,7 +254,7 @@ public:
                 ULONG sp = getA(7);
                 ULONG ret = m68k_read32(ctx, sp);
                 setA(7, sp + 4);
-                setD(0, (ULONG)found->thunk(ctx, this));
+                setThunkResult(static_cast<u32>(found->thunk(ctx, this)));
                 setPC0(ret);
                 setPC(ret + 2);
                 return;
@@ -1351,9 +1364,17 @@ public:
         }
     }
 
-    void didExecute(M68kException, u16) override
+    void didExecute(M68kException exc, u16) override
     {
         trap_frame_blocked = false;
+        /* Moira captured SR before willExecute(). Change only NZVC in the frame
+           RTE will pop, keeping the caller's X, trace bits and supervisor state. */
+        if (exc == M68kException::LINEA && linea_nzvc >= 0)
+        {
+            const u32 sp = getA(7);
+            if (trapRAM(sp, 2))
+                write16(sp, (m68k_read16(ctx, sp) & 0xFFF0) | linea_nzvc);
+        }
     }
 
     /* Enter in supervisor mode with the vector longword above the CPU frame. */
@@ -1519,7 +1540,7 @@ public:
      *
      * Strategy:
      *   - Pop the JSR return address from the stack
-     *   - Run the thunk, set D0
+     *   - Run the thunk, set D0 and save NZVC for didExecute()
      *   - Set reg.pc0 = return_addr so Moira pushes return_addr
      *     in the 68020 exception frame (68000 uses reg.pc-2 instead,
      *     so we also set reg.pc = return_addr + 2 for compatibility)
@@ -1650,6 +1671,7 @@ public:
         }
 
         linea_target = M68KEMU_RTE_ADDR;
+        linea_nzvc = -1;
         handleLineA();
         borrowLineAVector(linea_target);
     }
@@ -1738,12 +1760,6 @@ public:
                             ret = (ret >= (IPTR)ctx->mem && ret < (IPTR)ctx->mem + ctx->mem_size)
                                 ? ret - (IPTR)ctx->mem          /* into the program's memory: its address */
                                 : m68k_bptr_out(ctx, (BPTR)ret);
-                        setD(0, (u32)ret);
-                        if (ts->ccr_valid)
-                        {
-                            setCCR((getCCR() & 0x10) | ts->ccr_val);
-                            ts->ccr_valid = FALSE;
-                        }
                         if (ts->tail_pc)
                         {
                             /* run 68k code (a library's init) as if the caller had
@@ -1757,6 +1773,8 @@ public:
                             ret_addr = ts->tail_pc;
                             ts->tail_pc = 0;
                         }
+                        else
+                            setThunkResult(static_cast<u32>(ret));
 
                         /*
                          * Set PC so Moira pushes ret_addr in the exception frame.
@@ -1810,7 +1828,7 @@ public:
                             ret = (ret >= (IPTR)ctx->mem && ret < (IPTR)ctx->mem + ctx->mem_size)
                                 ? ret - (IPTR)ctx->mem          /* into the program's memory: its address */
                                 : m68k_bptr_out(ctx, (BPTR)ret);
-                        setD(0, (u32)ret);
+                        setThunkResult(static_cast<u32>(ret));
                         setPC0(ret_addr);
                         setPC(ret_addr + 2);
                         return;
@@ -1823,6 +1841,7 @@ public:
                     u32 ret_addr = m68k_read32(ctx, sp);
                     setA(7, sp + 4);
                     setD(0, 0);
+                    linea_nzvc = 4;     /* Z, as TST.L D0 */
                     setPC0(ret_addr);
                     setPC(ret_addr + 2);
                     m68k_log(ctx, "%s: %s function -%lu is not supported yet",

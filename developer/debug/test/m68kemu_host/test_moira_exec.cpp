@@ -369,7 +369,8 @@ static void t_input_callback()
         {318, input_wait_thunk}, {324, input_signal_thunk}
     };
     const UWORD words[] = {
-        0x7004, 0x4EAE, 0xFEBC, 0x2008, 0x4E75, /* MOVEQ #4,D0; JSR -324(A6); MOVE.L A0,D0; RTS */
+        0x7004, 0x4EAE, 0xFEBC,                 /* MOVEQ #4,D0; JSR -324(A6) */
+        0x6602, 0x2008, 0x4E75,                 /* BNE.S to RTS; MOVE.L A0,D0; RTS */
         0x60FE, 0x4E71,                         /* BRA.S to itself; NOP */
         0x4EAE, 0xFEC2, 0x4E75                  /* JSR -318(A6); RTS */
     };
@@ -393,8 +394,8 @@ static void t_input_callback()
     regs[14] = ctx->m68k_sysbase;
     ULONG result = 0;
     bool complete = M68KEmu_CallInputCallback(ctx, code, regs, &result);
-    bool timeout = !M68KEmu_CallInputCallback(ctx, code + 10, regs, &result);
-    bool refused = !M68KEmu_CallInputCallback(ctx, code + 14, regs, &result);
+    bool timeout = !M68KEmu_CallInputCallback(ctx, code + 12, regs, &result);
+    bool refused = !M68KEmu_CallInputCallback(ctx, code + 16, regs, &result);
     bool retried = M68KEmu_CallInputCallback(ctx, code, regs, &result);
     M68KEmu_FreeInputCallback(ctx);
     M68KEmu_DestroyContext(ctx);
