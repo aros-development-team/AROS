@@ -176,7 +176,12 @@ register struct sockaddr_in *sockmask;
         else
             net = i, mask = -1;
     }
-    {
+    /*
+     * A legacy route request for INADDR_ANY means /0. A DHCP
+     * placeholder (0.0.0.0 with a class A mask) must not turn it
+     * into 0/8 while another interface already has a gateway.
+     */
+    if(in.s_addr != INADDR_ANY) {
         register struct in_ifaddr *ia;
         /*
          * Check whether network is a subnet;
