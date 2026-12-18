@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2001, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: Commodities initialization code.
 */
@@ -53,12 +53,14 @@ VOID FreeCxStructure(APTR obj, int type, struct Library *CxBase)
         break;
         
     case CX_INPUTEVENT:
-        if(((struct InputEvent *)obj)->ie_Class == IECLASS_NEWPOINTERPOS &&
-           (((struct InputEvent *)obj)->ie_SubClass == IESUBCLASS_TABLET ||
-            ((struct InputEvent *)obj)->ie_SubClass == IESUBCLASS_NEWTABLET ||
-            ((struct InputEvent *)obj)->ie_SubClass == IESUBCLASS_PIXEL))
         {
-            FreeVec(((struct InputEvent *)obj)->ie_EventAddress);
+            struct GeneratedInputEvent *gie = (struct GeneratedInputEvent *)obj;
+
+            if (gie->payload != NULL)
+            {
+                FreeVec(gie->payload);
+                gie->payload = NULL;
+            }
         }
 
         FreeMem(obj, sizeof(struct GeneratedInputEvent));
