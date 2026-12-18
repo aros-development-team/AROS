@@ -406,6 +406,18 @@ case "$host_os" in
 please run 'xcode-select --install' before
 re-running configure])])
         AC_MSG_RESULT($LOC)
+        # Response files use $(file ...), introduced in GNU make 4.0.
+        AC_MSG_CHECKING([for GNU make 4 or newer for MetaMake])
+        aros_host_make=
+        for aros_make in make gmake; do
+            case `"$aros_make" --version 2>/dev/null` in
+                "GNU Make "[[0-3]].*) ;;
+                "GNU Make "*) aros_host_make=$aros_make; break ;;
+            esac
+        done
+        AS_IF([test -z "$aros_host_make"],
+              [AC_MSG_ERROR([GNU make 4 or newer is required as make or gmake])])
+        AC_MSG_RESULT([$aros_host_make])
         aros_host_arch="darwin"
         host_cc_elf=no
         if [[ -z ${SED+x} ]]; then
