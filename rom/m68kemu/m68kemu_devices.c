@@ -1087,10 +1087,10 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
     /* the program calls the device through io_Device: an m68k base with thunks */
     devbase = M68KEmu_FindLibBase(ctx, name);
     if (!devbase)
-        devbase = M68KEmu_SetupLibBase(ctx, ctx->num_libs, name, 16,
-                                       kind == DEV_TIMER ? dev_timer_tab :
-                                       kind == DEV_CONSOLE ? dev_console_tab : dev_std_tab,
-                                       kind == DEV_TIMER ? 7 : kind == DEV_CONSOLE ? 3 : 2, NULL, 0);
+        devbase = M68KEmu_SetupDeviceOrResource(ctx, name, 16,
+                    (kind == DEV_TIMER) ? dev_timer_tab :
+                    (kind == DEV_CONSOLE) ? dev_console_tab : dev_std_tab,
+                    (kind == DEV_TIMER) ? 7 : (kind == DEV_CONSOLE) ? 3 : 2);
     if (devbase && io->io_Device)
     {
         m68k_write16(ctx, devbase + M68K_LIB_VERSION,  io->io_Device->dd_Library.lib_Version);

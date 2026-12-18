@@ -40,6 +40,7 @@ def prepare(read):
                    f'static const struct M68KStructLayout gfx_layout = {descriptor};']
     definitions += [extract_function(src, name) for src, name in (
         (shadow, 'sync_fields'), (shadow, 'shadow_sync'),
+        (memory, 'setup_base'),
         (memory, 'M68KEmu_SetupLibBase'), (memory, 'M68KEmu_FindLibBase'))]
     for source, suffix in ((manual, 'manual'), (generated, 'gen')):
         table = source.split(f'm68kemu_thunks_graphics_{suffix}[] = {{', 1)[1].split('};', 1)[0]

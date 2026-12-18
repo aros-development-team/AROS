@@ -302,11 +302,11 @@ static ULONG M68KEmu_FindLibBase(struct M68KEmuContext *ctx, const char *name)
     return 0;
 }
 
-static ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, ULONG idx, const char *name,
-                                  UWORD nv, const struct M68KThunkEntry *a, ULONG na,
-                                  const struct M68KThunkEntry *b, ULONG nb)
+static ULONG M68KEmu_SetupDeviceOrResource(struct M68KEmuContext *ctx, const char *name,
+                                           UWORD vectors, const struct M68KThunkEntry *tab,
+                                           ULONG count)
 {
-    (void)ctx; (void)idx; (void)nv; (void)a; (void)na; (void)b; (void)nb;
+    (void)vectors; (void)tab; (void)count;
     return M68KEmu_FindLibBase(ctx, name);
 }
 

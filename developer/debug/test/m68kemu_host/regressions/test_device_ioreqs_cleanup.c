@@ -290,9 +290,14 @@ static void m68k_paula_free(struct M68KEmuContext *ctx)
 }
 static ULONG m68k_bptr_out(struct M68KEmuContext *ctx, BPTR b) { (void)ctx; return (ULONG)(b ? 0x20000000u : 0); }
 static ULONG M68KEmu_FindLibBase(struct M68KEmuContext *ctx, const char *n) { (void)ctx; (void)n; return 0x400; }
-static ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, ULONG id, const char *n, ULONG max,
-                                  const void *t, ULONG tc, const void *g, ULONG gc)
-{ (void)ctx; (void)id; (void)n; (void)max; (void)t; (void)tc; (void)g; (void)gc; return 0x400; }
+static ULONG M68KEmu_SetupDeviceOrResource(struct M68KEmuContext *ctx, const char *name,
+                                           UWORD vectors, const struct M68KThunkEntry *tab,
+                                           ULONG count)
+{
+    (void)ctx; (void)name;
+    (void)vectors; (void)tab; (void)count;
+    return 0x400;
+}
 
 static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task)
 {
