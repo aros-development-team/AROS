@@ -71,7 +71,7 @@
         return EINVAL;
 
     // initialize static mutexes
-    if (SemaphoreIsInvalid(&mutex->semaphore))
+    if (SemaphoreClaimInit(&mutex->semaphore))
         _pthread_mutex_init(mutex, NULL, TRUE);
 
     if (mutex->kind != PTHREAD_MUTEX_RECURSIVE && SemaphoreIsMine(&mutex->semaphore))
