@@ -210,8 +210,11 @@ The CPU model is `Model::M68LC040` for every CPU the emulator creates: Moira
 executes no FPU instructions, so F-line instructions trap as on an LC040 and a
 program's own FPU emulator can take them. With an engine that has the FPU
 profile (The Optional Engine, below), the engine executes them instead and
-only the instructions it declines trap. `AttnFlags` is set to
-`M68K_ATTNFLAGS_040FPU` (0x000F: 68010–68040, no FPU bit).
+only the instructions it declines trap. Once root CPU selection
+is final, `M68KEmu_Execute()` sets `AttnFlags` once for the program.
+The active FPU profile gives `M68K_ATTNFLAGS_040FPU` (0x007F, 68010 through
+68040 plus `AFF_68881`, `AFF_68882` and `AFF_FPU40`). The interpreter and
+BASE alone give `M68K_ATTNFLAGS_LC040` (0x000F).
 
 ### Run Loop
 
@@ -229,7 +232,7 @@ M68KEmu_Execute(ctx):
      (except 10) at the FAULT stub, then plant the interrupt stub (0x140) and
      point the level 1–6 autovectors (25–30) at it; allocate the 8 KB interrupt stack
   10. running = TRUE, low_guard = TRUE, m68k_gil_obtain(); attach engine if
-      selected; if still running, bind the main Process with m68k_process_of()
+      selected; set AttnFlags; if still running, bind the main Process with m68k_process_of()
       if its shadow exists and the running task is a Process, then use
       m68k_wbstartup_queue() to put wb_startup on pr_MsgPort (after all host
       setup DOS calls such as watchdog and chipset settings have finished)
@@ -1625,7 +1628,7 @@ private ones) are left out.
 | `shadow_destroy(ctx, layout, m68k_addr)` | Remove from the registry, free the m68k block. |
 | `shadow_find_layout(name)` | Linear scan of `shadow_gen_layouts[]`. |
 | `shadow_create_by_name(ctx, name, native)` | `shadow_find_layout` + `shadow_create`. |
-| `shadow_init_execbase(ctx, m68k_base, native)` | ExecBase init: syncs the layout, sets `AttnFlags`, `VBlankFrequency`/`PowerSupplyFrequency` = 50, `ThisTask` → a 228-byte Process stand-in with a 64-byte CLI (`cli_DefaultStack` 4096, `cli_CommandName`), `pr_CIS`/`pr_COS`, `ex_EClockFrequency`, `lib_IdString` → ROM copy, the `MemList` with the two region MemHeaders, empty `LibList`/`DeviceList`/`ResourceList` (then publishes the bases made so far), and, through `m68k_execbase_private()`, five empty lists in the program's memory (`IntrList`, `PortList`, `TaskReady`, `TaskWait`, `SemaphoreList`) and the scheduler fields with values the emulator owns (`IdleCount`, `DispCount` 0, `Quantum`, `Elapsed` 4, `SysFlags`, `AttnResched` 0, `IDNestCnt`, `TDNestCnt`). Exec keeps these per CPU, for its scheduler alone or behind its own locks, so nothing of them comes from the native ExecBase. |
+| `shadow_init_execbase(ctx, m68k_base, native)` | ExecBase init: syncs the layout, leaves the unmapped `AttnFlags` to `M68KEmu_Execute()`, sets `VBlankFrequency`/`PowerSupplyFrequency` = 50, `ThisTask` → a 228-byte Process stand-in with a 64-byte CLI (`cli_DefaultStack` 4096, `cli_CommandName`), `pr_CIS`/`pr_COS`, `ex_EClockFrequency`, `lib_IdString` -> ROM copy, the `MemList` with the two region MemHeaders, empty `LibList`/`DeviceList`/`ResourceList` (then publishes the bases made so far), and, through `m68k_execbase_private()`, five empty lists in the program's memory (`IntrList`, `PortList`, `TaskReady`, `TaskWait`, `SemaphoreList`) and the scheduler fields with values the emulator owns (`IdleCount`, `DispCount` 0, `Quantum`, `Elapsed` 4, `SysFlags`, `AttnResched` 0, `IDNestCnt`, `TDNestCnt`). Exec keeps these per CPU, for its scheduler alone or behind its own locks, so nothing of them comes from the native ExecBase. |
 | `shadow_register(ctx, m68k_addr, native, type)` | Append to `shadow_map[]`; when full, logs once which two types fill it and returns 0. |
 | `shadow_lookup(ctx, m68k_addr)` | Linear scan by m68k address, returns the native pointer or NULL. |
 | `shadow_remove(ctx, m68k_addr)` | Linear scan + swap-with-last removal. |
@@ -2504,6 +2507,7 @@ production sources directly.
 | (integration) | test_hello_thunks.cpp | A-line trap → `OpenLibrary` and `PutStr` thunks → return |
 | t_decline_*, t_moveq_*, t_no_cpu_*, t_run_fails | test_engine.cpp | the engine slice with two small test engines: a program ends as without an engine, values and flags of an engine come back, no engine CPU with `auto` and with `jit`, a `run()` that fails, and which start lines are information and which are errors |
 | t_decline_mmu_movec | test_engine.cpp | MMUSR write and read through engine decline, with execution resuming across both transfers |
+| t_attnflags | test_engine.cpp | ExecBase word and 68k startup test of `AFF_68881` with the FPU profile, the interpreter and `auto` fallback |
 | t_fpu_rte_format3, t_fpu_step_exception*, t_fpu_run_exception* | test_engine.cpp | format 3 RTE and vector restoration, and format 0 and 3 arithmetic FPU exceptions from a Line-F step and a slice including VBR 0 |
 | task trap | regressions/run_trapcode.py, test_trapcode.cpp | `tc_TrapCode` entry and return, FPU arithmetic frames of formats 3 and 0, the default handler and the stack limits |
 | engine profile | regressions/run_engine_profile.py, test_engine_profile.c | base and 68040 FPU profile negotiation, including selection of 1.2 exception delivery and fallback when it is unavailable |
@@ -2555,6 +2559,8 @@ Messages the code prints mark the first group.
 - A 68k input handler (`IND_ADDHANDLER`) may call `Signal()` and nothing
   else: any other library or device call ends that run of the handler and
   the chain passes through unchanged (`inputThunk()` in `m68kemu_moira.cpp`).
+  Its dedicated interpreter sees the program's `AttnFlags`, but an FPU
+  instruction ends the handler before the engine can service it.
   A handler that converts keys with console.device, as some requester
   libraries do for their keyboard shortcuts, does not work.
   A handler skipped during `DoSyncAction()` cannot filter those events or

@@ -418,7 +418,10 @@ static void test_layout_and_defaults(void)
         const ULONG root_m = ctx.m68k_proc;
         check(m68k_read16(&ctx, M68K_SYSBASE + M68K_EXECBASE_TASKTRAPALLOC) == 0x8000u,
               "ExecBase->TaskTrapAlloc starts at 0x8000 despite native AROS 0x0000");
+        m68k_write16(&ctx, M68K_SYSBASE + M68K_EXECBASE_ATTNFLAGS, M68K_ATTNFLAGS_040FPU);
         shadow_sync(&ctx, &execbase_layout, M68K_SYSBASE, &g_sysbase);
+        check(m68k_read16(&ctx, M68K_SYSBASE + M68K_EXECBASE_ATTNFLAGS) == M68K_ATTNFLAGS_040FPU,
+              "ExecBase re-sync preserves the CPU's AttnFlags");
         check(m68k_read16(&ctx, M68K_SYSBASE + M68K_EXECBASE_TASKTRAPALLOC) == 0x8000u,
               "ExecBase re-sync does not overwrite TaskTrapAlloc with native 0x0000");
 

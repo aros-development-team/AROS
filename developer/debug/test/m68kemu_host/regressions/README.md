@@ -3091,6 +3091,9 @@ request creates no shadow, a stale launcher entry cannot claim the reserved
 root slot, and missing layout, OOM,
 low-memory guard and out-of-bounds shadow refusals fail safely without touching
 native Exec.
+The ExecBase refresh also checks that a native sync preserves `AttnFlags`.
+`test_engine.cpp` checks the word and the 68k startup test of `AFF_68881`
+after root CPU selection.
 
 ## Device requests at task exit
 
