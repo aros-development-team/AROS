@@ -614,6 +614,11 @@ level in service. A task parked in a native `Wait()`
 runs the same chains on a nested CPU (`M68KEmu_ServiceWaitIRQs()`). ExecBase's
 `VBlankFrequency` and `PowerSupplyFrequency` read 50.
 
+A parked task takes an enabled audio request (AUD0 to AUD3, level 4) as
+soon as it is pending, also when the program set the bit in `INTREQ` itself
+and the library holds no audio allocation of its own (`paula_wait_pending()`
+in `m68kemu_chipset.c`).
+
 If a task ends in a handler, its active shared request is acknowledged and
 the rest of its chain is skipped. Other pending requests can still be served,
 including CIA sources. A nested call drops only levels it took and still owns.

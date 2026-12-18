@@ -2535,6 +2535,10 @@ and word accesses, beam rollover, IRQ priority and cadence, CIA masks and
 timer deadlines, Paula DMA requests and isolation between contexts.
 The scripted E clock checks late VBlank polls, coalescing after a gap,
 low-word rollover and the remaining wait at 1 MHz and 709379 Hz.
+Forced PORTS, EXTER and AUD0 requests exercise server priority, masking,
+Z flag claims and vector precedence. For each of AUD0-AUD3, the wait path
+checks that a program's request is due immediately and dispatched once
+without a private audio allocation.
 The runner uses the chipset module when present. For master it extracts the
 equivalent clock, CIA and Paula code from their original files. Both paths
 use the selected tree's CPU callbacks and interrupt polling code with a

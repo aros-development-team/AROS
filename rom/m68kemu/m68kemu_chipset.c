@@ -1469,11 +1469,12 @@ static void paula_poll(struct M68KEmuContext *ctx, UWORD dispatchable)
 
 static UWORD paula_wait_pending(struct M68KEmuContext *ctx, ULONG vbr, unsigned ipl)
 {
-    struct M68KChipset *chip = &ctx->chipset;
+    UWORD pending = irq_pending(ctx) & irq_level_mask[PAULA_IRQ_LEVEL];
 
-    if (!chip->paula || !chip->paula->owned || !wait_owns_level(ctx, PAULA_IRQ_LEVEL, vbr, ipl))
+    /* A program can set INTREQ without opening audio.device. */
+    if (!pending || !wait_owns_level(ctx, PAULA_IRQ_LEVEL, vbr, ipl))
         return 0;
-    return irq_owned(chip, irq_pending(ctx) & irq_level_mask[PAULA_IRQ_LEVEL]);
+    return irq_owned(&ctx->chipset, pending);
 }
 
 static UWORD blit_wait_pending(struct M68KEmuContext *ctx, ULONG vbr, unsigned ipl)
