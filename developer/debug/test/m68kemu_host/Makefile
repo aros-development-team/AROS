@@ -60,6 +60,16 @@ test-native-returns-sanitize:
 
 .PHONY: test-native-returns test-native-returns-sanitize
 
+test: test-readargs
+
+test-readargs:
+	CC="$(CC)" $(PYTHON) -B "$(TEST_DIR)/regressions/run_readargs.py"
+
+test-readargs-sanitize:
+	CC="$(CC)" $(PYTHON) -B "$(TEST_DIR)/regressions/run_readargs.py" --sanitize
+
+.PHONY: test-readargs test-readargs-sanitize
+
 # input.device guest handler registration, event chains and teardown.
 INPUT_HANDLERS_ARGS ?=
 test: test-input-handlers

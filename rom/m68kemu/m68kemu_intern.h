@@ -209,6 +209,14 @@ struct M68KHoldWaiter
     struct Task *task;
 };
 
+struct M68KReadArgs
+{
+    struct RDArgs *rd;
+    ULONG key;      /* supplied address or handle returned by ReadArgs */
+    ULONG addr, size;
+    BOOL temporary; /* native copy of a structure built by the program */
+};
+
 struct M68KEmuContext
 {
     UBYTE  *mem;
@@ -456,7 +464,7 @@ struct M68KEmuContext
 
     /* Containment copies of ReadArgs() results, freed by FreeArgs() */
     #define M68KEMU_MAX_RDARGS 16
-    struct { struct RDArgs *rd; ULONG addr; ULONG size; } rdargs_blocks[M68KEMU_MAX_RDARGS];
+    struct M68KReadArgs rdargs_blocks[M68KEMU_MAX_RDARGS];
     /* 68k copies made by NewFontContents(), freed only by DisposeFontContents() */
     #define M68KEMU_MAX_FONTCONTENTS 64
     ULONG   font_contents[M68KEMU_MAX_FONTCONTENTS];
