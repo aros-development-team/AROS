@@ -249,9 +249,8 @@ static void Ruler_Redraw(Object *obj, const struct Ruler_DATA *data)
 /*
  * Subscribe to motion and window deactivation only during a primary-button
  * drag. Re-register the same node so Window recomputes its event mask.
- * Window preserves the node's position by priority and address. The caller
- * owns the node and must keep it alive throughout synchronous delivery.
- * With no registered handler, update only the stored mask and drag state.
+ * Call only on consuming primary-button transitions, never on a
+ * pass-through event or from a synchronous notification.
  */
 static void Ruler_Listen(Object *obj, struct Ruler_DATA *data, BOOL drag)
 {
@@ -267,6 +266,18 @@ static void Ruler_Listen(Object *obj, struct Ruler_DATA *data, BOOL drag)
             DoMethod(_win(obj), MUIM_Window_AddEventHandler, (IPTR)&data->ehn);
     }
     data->dragging = drag;
+}
+
+/*
+ * Cancel without relinking the handler. Window's GetDefaultEvents includes
+ * all three ruler events, so narrowing this node's filter cannot change
+ * the native window IDCMP mask. HandleInputEvent reads the filter directly.
+ * This keeps the traversal links stable even during a notification.
+ */
+static void Ruler_CancelDrag(struct Ruler_DATA *data)
+{
+    data->dragging = FALSE;
+    data->ehn.ehn_Events = IDCMP_MOUSEBUTTONS;
 }
 
 /*
@@ -320,7 +331,7 @@ IPTR Ruler__OM_SET(Class *cl, Object *obj, struct opSet *msg)
     struct Ruler_DATA *data = INST_DATA(cl, obj);
     if (GetTagData(MUIA_Disabled, FALSE, msg->ops_AttrList) ||
         GetTagData(MUIA_NestedDisabled, FALSE, msg->ops_AttrList))
-        Ruler_Listen(obj, data, FALSE);
+        Ruler_CancelDrag(data);
     return DoSuperMethodA(cl, obj, (Msg)msg);
 }
 
@@ -413,7 +424,7 @@ IPTR Ruler__MUIM_Cleanup(Class *cl, Object *obj, struct MUIP_Cleanup *msg)
     if (data->handlerAdded)
         DoMethod(_win(obj), MUIM_Window_RemEventHandler, (IPTR)&data->ehn);
     data->handlerAdded = FALSE;
-    Ruler_Listen(obj, data, FALSE);
+    Ruler_CancelDrag(data);
     return DoSuperMethodA(cl, obj, (Msg)msg);
 }
 
@@ -436,7 +447,7 @@ IPTR Ruler__MUIM_Hide(Class *cl, Object *obj, Msg msg)
 {
     struct Ruler_DATA *data = INST_DATA(cl, obj);
     data->shown = FALSE;
-    Ruler_Listen(obj, data, FALSE);
+    Ruler_CancelDrag(data);
     return DoSuperMethodA(cl, obj, msg);
 }
 
@@ -654,6 +665,8 @@ IPTR Ruler__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
  * Clamp drag offsets to the visible axis and notify through the
  * superclass without modifying the application-owned cursor. End motion
  * delivery on release, loss of the button qualifier or window deactivation.
+ * Only consuming primary-button transitions relink the event handler.
+ * Passive cancellation preserves subsequent event delivery.
  */
 IPTR Ruler__MUIM_HandleEvent(Class *cl, Object *obj, struct MUIP_HandleEvent *msg)
 {
@@ -667,13 +680,13 @@ IPTR Ruler__MUIM_HandleEvent(Class *cl, Object *obj, struct MUIP_HandleEvent *ms
         return 0;
     if (imsg->Class == IDCMP_INACTIVEWINDOW)
     {
-        Ruler_Listen(obj, data, FALSE);
+        Ruler_CancelDrag(data);
         return 0;
     }
     GetAttr(MUIA_Disabled, obj, &disabled);
     if (disabled)
     {
-        Ruler_Listen(obj, data, FALSE);
+        Ruler_CancelDrag(data);
         return 0;
     }
     if (imsg->Class == IDCMP_MOUSEBUTTONS && imsg->Code == SELECTUP && data->dragging)
@@ -686,7 +699,7 @@ IPTR Ruler__MUIM_HandleEvent(Class *cl, Object *obj, struct MUIP_HandleEvent *ms
         return 0;
     if (!press && !(imsg->Qualifier & IEQUALIFIER_LEFTBUTTON))
     {
-        Ruler_Listen(obj, data, FALSE);
+        Ruler_CancelDrag(data);
         return 0;
     }
     x = imsg->MouseX - _mleft(obj);
