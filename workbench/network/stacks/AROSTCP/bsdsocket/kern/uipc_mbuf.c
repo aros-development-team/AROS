@@ -520,6 +520,8 @@ m_valid(struct mbuf *m)
     return ok;
 }
 
+static int m_reclaim_wanted;    /* m_reclaim_pending() */
+
 /*
  * Allocate some number of mbuf clusters
  * and place on cluster free list.
@@ -574,6 +576,7 @@ m_clalloc(int ncl, int canwait)
 #endif
         __log(LOG_ERR, "m_clalloc: max amount of memory already used (%ld bytes).",
               mbstat.m_memused);
+        m_reclaim_wanted = 1;
         return FALSE;
     }
 
@@ -583,6 +586,7 @@ m_clalloc(int ncl, int canwait)
         D(bug("[AROSTCP](uipc_mbuf.c) m_clalloc: Cannot allocate memory for mbuf clusters\n"));
 #endif
         __log(LOG_ERR, "m_clalloc: Cannot allocate memory for mbuf clusters");
+        m_reclaim_wanted = 1;
         return FALSE;
     }
     /*
@@ -645,6 +649,23 @@ m_retry(int canwait, int type)
     MGET(m, canwait, type);
 #undef m_retry
     return (m);
+}
+
+/*
+ * Out of clusters, m_clalloc() asks for the protocols to drain, as it is
+ * out of mbufs that m_retry() does (Net/2 did only that): the drain is
+ * left to the protocols' slow timeout (m_reclaim_pending()), as FreeBSD
+ * leaves it to a task (uma_zone_set_maxaction()) and NetBSD to the pool's
+ * drain hook - m_clalloc() runs with the pool's lock held, which
+ * m_reclaim() is not to be called with.
+ */
+void
+m_reclaim_pending()
+{
+    if(m_reclaim_wanted) {
+        m_reclaim_wanted = 0;
+        m_reclaim();
+    }
 }
 
 void

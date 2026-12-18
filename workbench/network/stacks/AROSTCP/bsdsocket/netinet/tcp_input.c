@@ -316,6 +316,23 @@ tcp_sack_rcvblocks(struct tcpcb *tp, int have, tcp_seq s)
 #define TCP_REASS_MAXQLEN 100
 
 /*
+ * All the connections' reassembly queues together hold at most a
+ * sixteenth of the clusters the pool may have, as FreeBSD's
+ * net.inet.tcp.reass.maxsegments (nmbclusters / 16): the bound above is
+ * one connection's, and many connections with a hole each would otherwise
+ * hold the whole pool between them - the interfaces' receive buffers
+ * included - with data the stack cannot give to anyone. The pool may grow
+ * (mb_autosize()), so the bound is worked out when it is used.
+ */
+int tcp_reass_qsize;            /* segments on all reassembly queues */
+
+static int
+tcp_reass_maxseg(void)
+{
+    return (int)((u_long)mbconfig.maxmem * 1024 / mbconfig.mclbytes / 16);
+}
+
+/*
  * th: the segment's TCP header, tlen: the length of its data, which is
  * what m holds. A segment in the queue is found by its header
  * (m_pkthdr.header), which carries the length of what is left of its data
@@ -364,6 +381,11 @@ struct mbuf *m;
      * stall for good.
      */
     if(th->th_seq != tp->rcv_nxt) {
+        /* one entry is kept for the segment at rcv_nxt (FreeBSD) */
+        if(tcp_reass_qsize + 1 >= tcp_reass_maxseg()) {
+            m_freem(m);
+            return (0);
+        }
         qlen = 0;
         for(q = tp->t_segq; q; q = q->m_nextpkt)
             qlen++;
@@ -432,6 +454,7 @@ struct mbuf *m;
         else
             tp->t_segq = nq;
         m_freem(q);
+        tcp_reass_qsize--;
         q = nq;
     }
 
@@ -445,6 +468,7 @@ struct mbuf *m;
 
     queued = 1;
     qseq = th->th_seq;
+    tcp_reass_qsize++;
 
 present:
     /*
@@ -461,6 +485,7 @@ present:
         flags = GETTCP(q)->th_flags & TH_FIN;
         nq = q->m_nextpkt;
         tp->t_segq = nq;
+        tcp_reass_qsize--;
         q->m_nextpkt = NULL;
         if(so->so_state & SS_CANTRCVMORE)
             m_freem(q);
@@ -475,6 +500,26 @@ out:
     return (flags);
 
 #undef GETTCP
+}
+
+/*
+ * Free a connection's reassembly queue. The SACK blocks sent for it would
+ * report data no longer held: they go too, as FreeBSD's
+ * tcp_clean_sackreport() and OpenBSD do (RFC 2018 section 8 lets the
+ * receiver discard what it has not acknowledged).
+ */
+void
+tcp_reass_flush(struct tcpcb *tp)
+{
+    struct mbuf *q;
+
+    while((q = tp->t_segq) != NULL) {
+        tp->t_segq = q->m_nextpkt;
+        m_freem(q);
+        tcp_reass_qsize--;
+    }
+    tp->t_num_dsack_blks = 0;
+    tp->t_flagsext &= ~TF_SACK_GENERATE;
 }
 
 /*
