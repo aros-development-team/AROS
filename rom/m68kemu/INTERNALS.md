@@ -680,9 +680,12 @@ when there is no timer deadline.
 - `m68k_gil_try_hold()` takes a free lock for a native task outside the
   program (the input.device task running a 68k input handler): the lock
   alone, as `m68k_gil_hold()`, without nesting, `ThisTask` or a wait. It is
-  given back with `m68k_gil_unhold()`. `m68k_gil_hold_until()` waits for a
-  busy lock in the FIFO queue until a timer request completes, so the owner's
-  next yield hands it over; a bid that times out leaves the queue, and a
+  given back with `m68k_gil_unhold()`. On failure the queue guard protects
+  the owner while the bridge reads its Intuition wait and native stack bounds.
+  When a bid is possible, `m68k_gil_hold_until()` waits in the FIFO queue
+  for a handoff, withdrawing on timeout or on seeing the owner wait for
+  input. A separate timer wakes the bidder to recheck the owner under
+  the guard without changing the bid's place or deadline. A
   grant that races the timeout is handed on to the next waiter.
 - Calls that wait release the lock around the native call: `Wait`, `WaitPort` on
   a native port, `Delay`, `DoIO`, `WaitIO`, `ObtainSemaphore` on a native
@@ -2146,6 +2149,20 @@ the program. The instruction budget and the thunk boundary keep device
 or library waits off the input task. If the lock is busy, the owner has
 stopped, or the handler cannot finish, the chain passes through unchanged.
 
+When a thunk calls Intuition with the program lock held, `DoSyncAction()`
+can wait for input.device. The bridge passes any chain on immediately
+if the owner is waiting on `SIGF_INTUITION` alone or is ready with that
+wait mask and the signal pending. The event sent by `DoIO()` is on the owner's native
+stack. A chain containing such an event also passes immediately, even
+before the caller sleeps or after Intuition wakes it but before the reply.
+This covers handlers above and below Intuition, including a chain with
+`IECLASS_EVENT` / `IECODE_NEWACTIVE` from `ActivateWindow()`. The handler
+misses that chain. There is no replay. Other deliverable chains, including
+null events, still get a bid of up to 20 ms if the lock is busy.
+If an earlier handler such as Commodities replaces the stack event before
+the caller sleeps, the bid can start. The input task requests a wakeup
+every 1 ms and passes the chain on as soon as it sees the Intuition wait.
+
 The bridge projects up to 64 events, including raw-key history and the
 scalar fields of pixel, tablet and new-tablet payloads. Opaque native
 pointers stay on the native side. The entire returned chain is validated
@@ -2471,8 +2488,18 @@ Messages the code prints mark the first group.
 - Hunk block types other than those listed under [Loading a
   Program](#loading-a-program) (overlays among them) fail the load
   (`m68kemu_memory.c`).
-- Devices outside `known_devices[]` do not open (`m68kemu_devices.c`); a 68k
-  input handler (`IND_ADDHANDLER`) is accepted but never called.
+- Devices outside `known_devices[]` do not open (`m68kemu_devices.c`).
+- A 68k input handler (`IND_ADDHANDLER`) may call `Signal()` and nothing
+  else: any other library or device call ends that run of the handler and
+  the chain passes through unchanged (`inputThunk()` in `m68kemu_moira.cpp`).
+  A handler that converts keys with console.device, as some requester
+  libraries do for their keyboard shortcuts, does not work.
+  A handler skipped during `DoSyncAction()` cannot filter those events or
+  signal the program for them. The same can happen for other native waits
+  on `SIGF_INTUITION` alone or events on the lock owner's native stack.
+  If another handler removes the original event before the caller enters
+  `Wait()`, detection depends on the caller getting scheduled and the
+  input task waking up. The full bid can expire if no wait is observed.
 - BOOPSI methods other than those handled in `do_method()` return 0, logged once;
   `NewObjectA` with a class pointer that is not a known class fails
   (`m68kemu_boopsi.c`).

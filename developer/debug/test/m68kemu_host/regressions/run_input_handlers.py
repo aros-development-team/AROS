@@ -69,15 +69,18 @@ def prepare_lock(rom, output, intern):
     # The program lock is the real FIFO queue of m68kemu_tasks.c. The guest
     # side's obtain and release are doubles, as the fixture has no scheduler.
     tasks = (rom / 'm68kemu_tasks.c').read_text()
-    gil_type = re.search(r'^struct M68KGil\n\{[^}]+\};', intern, re.M)[0]
+    gil_type = intern[intern.index('struct M68KGil\n{'):intern.index('#ifndef SIGB_M68KEMU')]
+    header = (rom.parents[1] / 'compiler/include/exec/tasks.h').read_text(encoding='latin1')
+    for name in ('TS_WAIT', 'TS_READY', 'TS_RUN', 'SIGF_INTUITION'):
+        gil_type += re.search(rf'^#define {name}\s+[^\n]+', header, re.M)[0] + '\n'
     signal = re.search(r'^#ifndef SIGB_M68KEMU\n.*?^#endif', intern, re.M | re.S)[0]
     (output / 'input_gil_type.inc').write_text(gil_type + '\n' + signal + '\n')
     waiter = re.search(r'^struct M68KGilWaiter\n\{[^}]+\};', tasks, re.M)[0]
-    names = ['gil_lock', 'gil_unlock', 'gil_enqueue', 'gil_give', 'm68k_gil_unhold']
-    names += [n for n in ('gil_withdraw',) if f'void {n}(' in tasks]
-    names += [n for n in ('m68k_gil_try_hold', 'm68k_gil_hold_until') if f'BOOL {n}(' in tasks]
+    names = ['gil_lock', 'gil_unlock', 'gil_enqueue', 'gil_give', 'timer_reap']
+    # Take the input lock operations and their private helpers in source order.
+    bid = tasks[tasks.index('void m68k_gil_unhold('):tasks.index('void m68k_gil_yield(')]
     (output / 'input_gil.inc').write_text(
-        waiter + '\n' + '\n'.join(definition(tasks, n) for n in names) + '\n')
+        waiter + '\n' + '\n'.join(definition(tasks, n) for n in names) + '\n' + bid)
     moira = (rom / 'm68kemu_moira.cpp').read_text()
     cadence = definition(moira, 'gil_poll_due') if 'bool gil_poll_due(' in moira else ''
     (output / 'input_yield.inc').write_text(definition(tasks, 'm68k_gil_yield') + '\n' + cadence)

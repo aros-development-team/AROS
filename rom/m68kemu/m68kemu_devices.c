@@ -2196,23 +2196,34 @@ static struct InputEvent *input_wait_dispatch(struct M68KInputHandler *handler, 
     handler->timer.tr_time.tv_secs = 0;
     handler->timer.tr_time.tv_micro = 20000;
 
-    /* The bid waits in the lock's FIFO queue, which the instruction-boundary
-       yield sees. The timer lets input.device make progress if the guest is
-       in Forbid, Disable, or a native call that itself needs input.device. */
+    /* A grant or an owner waiting for input can end the bid early. */
     SendIO(timer);
-    if (m68k_gil_hold_until(ctx, timer))
+    BOOL held = m68k_gil_hold_until(ctx, timer);
+    if (!CheckIO(timer))
+        AbortIO(timer);
+    WaitIO(timer);
+    if (held)
     {
-        if (!CheckIO(timer))
-            AbortIO(timer);
-        WaitIO(timer);
         head = input_dispatch(handler, head);
         m68k_gil_unhold(ctx);
     }
-    else
-        WaitIO(timer);
     SetSignal(0, SIGF_M68KEMU);
     timer->io_Message.mn_ReplyPort = NULL;
     return head;
+}
+
+/* DoSyncAction waits on SIGF_INTUITION. The input task can also preempt
+   the caller before Wait, or wake it before the device replies. In both
+   cases look for the original event on the caller's native stack. If an
+   earlier handler replaced it, the bid itself rechecks the owner's wait. */
+static BOOL input_can_bid(const struct M68KInputOwner *owner, const struct InputEvent *event)
+{
+    if (owner->waiting)
+        return FALSE;
+    for (ULONG i = 0; event && i < INPUT_CHAIN_LIMIT; i++, event = event->ie_NextEvent)
+        if ((IPTR)event >= owner->lower && (IPTR)event < owner->upper)
+            return FALSE;
+    return event == NULL;  /* input_dispatch cannot deliver a longer chain */
 }
 
 static AROS_UFH2(struct InputEvent *, input_handler_entry,
@@ -2222,15 +2233,15 @@ static AROS_UFH2(struct InputEvent *, input_handler_entry,
     AROS_USERFUNC_INIT
     struct M68KInputHandler *handler = data;
     struct M68KEmuContext *ctx = handler->ctx;
+    struct M68KInputOwner owner;
 
-    /* The device's own task is not a guest task. Take the program's lock
-       without waiting or publishing it as the guest's ThisTask. */
-    if (m68k_gil_try_hold(ctx))
+    /* Never publish the input task as the program's ThisTask. */
+    if (m68k_gil_try_hold(ctx, &owner))
     {
         head = input_dispatch(handler, head);
         m68k_gil_unhold(ctx);
     }
-    else
+    else if (input_can_bid(&owner, head))
         head = input_wait_dispatch(handler, head);
     return head;
     AROS_USERFUNC_EXIT

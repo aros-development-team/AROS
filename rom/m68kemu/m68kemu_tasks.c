@@ -24,6 +24,7 @@
 #include <exec/memory.h>
 #include <exec/ports.h>
 #include <exec/semaphores.h>
+#include <exec/tasks.h>
 #include <devices/timer.h>
 #include <dos/dos.h>
 #include <dos/dostags.h>
@@ -745,13 +746,25 @@ void m68k_gil_unhold(struct M68KEmuContext *ctx)
     }
 }
 
+/* The queue guard keeps the owner alive. Wait leaves tc_SigWait set.
+   Count a ready task only while its wakeup is still pending. */
+static BOOL gil_waiting_for_input(const struct Task *task)
+{
+    UBYTE state = __atomic_load_n(&task->tc_State, __ATOMIC_ACQUIRE);
+    ULONG mask = __atomic_load_n(&task->tc_SigWait, __ATOMIC_RELAXED);
+    BOOL waking = state == TS_READY &&
+                  (__atomic_load_n(&task->tc_SigRecvd, __ATOMIC_RELAXED) & SIGF_INTUITION);
+
+    return mask == SIGF_INTUITION && (state == TS_WAIT || waking);
+}
+
 /* The lock alone for a native task outside the program, such as the one of
    input.device, that runs 68k code briefly on its behalf, only if the lock
    is free: TRUE when it is now held, to be given back with m68k_gil_unhold.
    A free lock has no waiters, as a release hands it to the first one. Never
    nested: a task that already holds it is also refused, as the callback it
    would run is already running. */
-BOOL m68k_gil_try_hold(struct M68KEmuContext *ctx)
+BOOL m68k_gil_try_hold(struct M68KEmuContext *ctx, struct M68KInputOwner *owner)
 {
     struct M68KGil *gil = &ctx->gil;
     BOOL taken = FALSE;
@@ -762,6 +775,14 @@ BOOL m68k_gil_try_hold(struct M68KEmuContext *ctx)
         __atomic_store_n(&gil->owner, FindTask(NULL), __ATOMIC_RELAXED);
         gil->depth = 1;
         taken = TRUE;
+    }
+    else
+    {
+        const struct Task *task = gil->owner;
+
+        owner->waiting = gil_waiting_for_input(task);
+        owner->lower = (IPTR)__atomic_load_n(&task->tc_SPLower, __ATOMIC_RELAXED);
+        owner->upper = (IPTR)__atomic_load_n(&task->tc_SPUpper, __ATOMIC_RELAXED);
     }
     gil_unlock(gil);
     return taken;
@@ -783,9 +804,33 @@ static void gil_withdraw(struct M68KGil *gil, struct M68KGilWaiter *waiter)
         gil->tail = prev;
 }
 
+/* Wake the input task to sample the owner again without moving the deadline.
+   Share the timer open and reply port. A stray signal can leave a poll pending. */
+static void gil_input_poll(struct timerequest *poll, const struct IORequest *until)
+{
+    struct IORequest *io = &poll->tr_node;
+
+    if (!io->io_Device)
+    {
+        io->io_Device = until->io_Device;
+        io->io_Unit = until->io_Unit;
+        io->io_Message.mn_ReplyPort = until->io_Message.mn_ReplyPort;
+        io->io_Message.mn_Length = sizeof(*poll);
+        io->io_Command = TR_ADDREQUEST;
+    }
+    else if (!CheckIO(io))
+        return;
+    else
+        WaitIO(io);
+    poll->tr_time.tv_secs = 0;
+    poll->tr_time.tv_micro = 1000;
+    SendIO(io);
+}
+
 /* As m68k_gil_try_hold, but a busy lock is waited for in its FIFO queue, so
    the owner's next m68k_gil_yield hands it over, until the request `until`
-   completes. The caller has sent `until` with a reply port that signals
+   completes or the owner waits for input. The caller has sent a UNIT_MICROHZ
+   request `until` with a reply port that signals
    SIGB_M68KEMU on this task. TRUE when the lock is held. A grant that
    races the completion is handed on to the next waiter, as a release
    would: the bid either holds the lock or has left the queue, never both. */
@@ -794,6 +839,7 @@ BOOL m68k_gil_hold_until(struct M68KEmuContext *ctx, struct IORequest *until)
     struct M68KGil *gil = &ctx->gil;
     struct Task *me = FindTask(NULL);
     struct M68KGilWaiter waiter = { .task = me };
+    struct timerequest poll = {0};
     BOOL late;
 
     gil_lock(gil);
@@ -814,18 +860,22 @@ BOOL m68k_gil_hold_until(struct M68KEmuContext *ctx, struct IORequest *until)
        it too, so the two cannot cross unseen */
     while (!(late = CheckIO(until) != NULL) && !waiter.granted)
     {
+        /* input.device can preempt the sender in PutMsg before WaitIO. */
+        if (gil->owner && gil_waiting_for_input(gil->owner))
+            break;
         gil_unlock(gil);
+        gil_input_poll(&poll, until);
         Wait(SIGF_M68KEMU);
         gil_lock(gil);
     }
-    if (!waiter.granted)
-    {
+    if (waiter.granted)
+        gil->depth = 1;
+    else
         gil_withdraw(gil, &waiter);
-        gil_unlock(gil);
-        return FALSE;
-    }
-    gil->depth = 1;
     gil_unlock(gil);
+    timer_reap(&poll.tr_node, TRUE);
+    if (!waiter.granted)
+        return FALSE;
     if (late)
     {
         ctx->eng_yield_needed = FALSE;

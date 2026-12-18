@@ -212,6 +212,13 @@ Device I/O is supported through the exec thunks. The full chain works:
 Shadow layouts exist for IORequest, IOStdReq, IOExtSer, IOExtTD, IOAudio,
 IODRPReq, IODRPTagsReq, and several printer IO structs.
 
+When the program holds the lock and waits for input.device in
+`DoSyncAction()`, its 68k input handlers pass the chain on when they detect the wait,
+including events added by Intuition. They miss that chain and cannot
+filter it later. See [Device I/O Path](INTERNALS.md#device-io-path).
+If another handler replaced the original event before the program slept,
+a bid already in progress checks for the wait on a 1 ms timer.
+
 **Known limitation**: After `DoIO`/`WaitIO` complete, the native IORequest
 fields (io_Error, io_Actual, etc.) are not synced back to the m68k shadow.
 Programs reading these fields from m68k space will see stale values. See
