@@ -233,7 +233,7 @@ BOOL common_BeginIO(struct timerequest *timereq, struct TimerBase *TimerBase)
         case UNIT_WAITECLOCK:
             /* TODO: implement these (backport from m68k-Amiga) */
         default:
-            replyit = FALSE;
+            replyit = TRUE;
             timereq->tr_node.io_Error = IOERR_NOCMD;
             break;
 

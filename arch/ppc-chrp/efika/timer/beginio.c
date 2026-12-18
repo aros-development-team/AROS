@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2013, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: BeginIO - Start up a timer.device request.
 */
@@ -158,7 +158,7 @@ AROS_LH1(void, BeginIO,
                 case UNIT_ECLOCK:
                 case UNIT_WAITECLOCK:
                 default:
-                    replyit = FALSE;
+                    replyit = TRUE;
                     timereq->tr_node.io_Error = IOERR_NOCMD;
                     break;
             } /* switch(unitNum) */
