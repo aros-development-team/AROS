@@ -2245,15 +2245,16 @@ void bApplyLocalName(LIBBASETYPEPTR BluetoothBase, struct BtHardware *bth)
     LONG err = 0;
 
     bStackLocalName(BluetoothBase, name, sizeof(name));
-    bSubmitCtrl(BluetoothBase, bth, NULL, BTPRI_SETLOCALNAME, 0, 0,
+    bSubmitCtrl(BluetoothBase, bth, NULL, BTPRI_SETLOCALNAME, BTNAME_ENUMERATE, 0,
                 name, strnlen((char *) name, sizeof(name)), &err);
 }
 /* \\\ */
 
 /* /// "bApplyLocalNameAll()" */
 /*
- * Every radio takes the stack's local name (BTPRI_SETLOCALNAME); called by
- * the event handler when the global configuration changes. The requests are
+ * Check the stack name on each radio when the configuration tree changes.
+ * Each hardware task compares it with the last stack name it applied. The
+ * requests are
  * sent under the base lock, which keeps a listed radio's task there (it
  * unlinks itself under the write lock), and their replies are waited for
  * once the lock is released: a radio's task may want the lock exclusively
@@ -2287,7 +2288,7 @@ void bApplyLocalNameAll(LIBBASETYPEPTR BluetoothBase)
             bth->bth_Node.ln_Succ; bth = (struct BtHardware *) bth->bth_Node.ln_Succ) {
             if(bth->bth_Task &&
                bSendCtrl(BluetoothBase, &bch[sent], &mp, bth, NULL,
-                         BTPRI_SETLOCALNAME, 0, 0, name, len)) {
+                         BTPRI_SETLOCALNAME, BTNAME_CONFIG, 0, name, len)) {
                 sent++;
             }
         }

@@ -2448,7 +2448,7 @@ AROS_LH3(LONG, btSetAttrsA,
         struct BtHardware *bth = (struct BtHardware *) btstruct;
         LONG err = 0;
         if((ti = FindTagItem(BHA_LocalName, tags))) {
-            bSubmitCtrl(BluetoothBase, bth, NULL, BTPRI_SETLOCALNAME, 0, 0, (APTR) ti->ti_Data,
+            bSubmitCtrl(BluetoothBase, bth, NULL, BTPRI_SETLOCALNAME, BTNAME_APPLICATION, 0, (APTR) ti->ti_Data,
                         ti->ti_Data ? strlen((STRPTR) ti->ti_Data) : 0, &err);
             count++;
         }
