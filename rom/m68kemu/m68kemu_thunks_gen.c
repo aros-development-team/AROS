@@ -344,7 +344,7 @@ static IPTR thunk_commodities_MatchIX(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)MatchIX(arg_event, arg_ix);
 }
 
-/* ── cybergraphics.library (24 thunks) ── */
+/* ── cybergraphics.library (23 thunks) ── */
 
 /* -54: IsCyberModeID(modeID=d0) */
 static IPTR thunk_cybergraphics_IsCyberModeID(struct M68KEmuContext *ctx, void *cpu)
@@ -517,16 +517,6 @@ static IPTR thunk_cybergraphics_CVideoCtrlTagList(struct M68KEmuContext *ctx, vo
     CVideoCtrlTagList(arg_vp, arg_tags);
     if (arg_tags) FreeVec(arg_tags);
     return 0;
-}
-
-/* -168: LockBitMapTagList(bitmap=a0, tags=a1) */
-static IPTR thunk_cybergraphics_LockBitMapTagList(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_bitmap = THUNK_PTR(0);
-    struct TagItem *arg_tags = m68k_to_native_taglist(ctx, THUNK_A(1));
-    APTR _ret = (APTR)LockBitMapTagList(arg_bitmap, arg_tags);
-    if (arg_tags) FreeVec(arg_tags);
-    return m68k_native_out(ctx, _ret);
 }
 
 /* -174: UnLockBitMap(Handle=a0) */
@@ -7160,7 +7150,6 @@ const struct M68KThunkEntry m68kemu_thunks_cybergraphics_gen[] = {
     { 150, thunk_cybergraphics_FillPixelArray },
     { 156, thunk_cybergraphics_DoCDrawMethodTagList },
     { 162, thunk_cybergraphics_CVideoCtrlTagList },
-    { 168, thunk_cybergraphics_LockBitMapTagList },
     { 174, thunk_cybergraphics_UnLockBitMap },
     { 180, thunk_cybergraphics_UnLockBitMapTagList },
     { 186, thunk_cybergraphics_ExtractColor },
@@ -7170,7 +7159,7 @@ const struct M68KThunkEntry m68kemu_thunks_cybergraphics_gen[] = {
     { 228, thunk_cybergraphics_ProcessPixelArray },
     { 0, NULL }
 };
-const ULONG m68kemu_thunks_cybergraphics_gen_count = 24;
+const ULONG m68kemu_thunks_cybergraphics_gen_count = 23;
 
 const struct M68KThunkEntry m68kemu_thunks_datatypes_gen[] = {
     { 36, thunk_datatypes_ObtainDataTypeA },
@@ -7985,4 +7974,4 @@ const struct M68KLibThunkSet m68kemu_all_gen_libs[] = {
 };
 const ULONG m68kemu_all_gen_libs_count = 17;
 
-/* Total: 786 auto-generated thunks across 17 libraries */
+/* Total: 785 auto-generated thunks across 17 libraries */

@@ -1044,6 +1044,21 @@ call, and that true attributes return the classic guest value
 `0xffffffff`. False and nonboolean results keep their values.
 The runner accepts `--source-root`, `--build-dir` and `--prepare-only`.
 
+## CyberGraphX bitmap lock
+
+```sh
+make -C developer/debug/test/m68kemu_host test-cgx-bitmap-lock
+make -C developer/debug/test/m68kemu_host test-cgx-bitmap-lock-sanitize
+```
+
+The runner extracts the registered `LockBitMapTagList`, `UnLockBitMap`
+and `UnLockBitMapTagList` thunks. The recording fixture checks big-endian
+LBMI results, an untouched long after each result cell, unknown tag
+translation, and native handle recovery by either unlock call. An
+inaccessible pixel address or a full handle table must release the native
+lock and leave the program's result cells untouched.
+The runner accepts `--source-root`, `--build-dir` and `--prepare-only`.
+
 ## Datatype object lifetime
 
 `make test-datatypes-rdt1` checks the BOOPSI stand-in returned by

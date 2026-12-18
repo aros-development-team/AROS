@@ -426,6 +426,18 @@ test-cgx-bitmap-attr-sanitize:
 
 .PHONY: test-cgx-bitmap-attr test-cgx-bitmap-attr-sanitize
 
+CGX_BITMAP_LOCK_ARGS ?=
+test: test-cgx-bitmap-lock
+
+test-cgx-bitmap-lock:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_cgx_bitmap_lock.py" --cc "$(CC)" $(CGX_BITMAP_LOCK_ARGS)
+
+test-cgx-bitmap-lock-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_cgx_bitmap_lock.py" --cc "$(CC)" \
+		--sanitize $(CGX_BITMAP_LOCK_ARGS)
+
+.PHONY: test-cgx-bitmap-lock test-cgx-bitmap-lock-sanitize
+
 test: test-bitmap-result
 
 test-bitmap-result:
