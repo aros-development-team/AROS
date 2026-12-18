@@ -36,7 +36,12 @@ struct Interrupt
     VOID_FUNC is_Code;
 };
 
-struct Task { ULONG signals; };
+struct Task
+{
+    ULONG tc_SigRecvd, tc_SigWait;
+    UBYTE tc_State;
+    APTR tc_SPLower, tc_SPUpper;
+};
 struct M68KTaskState { BOOL running; };
 struct SignalSemaphore { struct Task *ss_Owner; WORD ss_QueueCount; };
 #include "input_gil_type.inc"
@@ -143,9 +148,10 @@ static struct M68KEmuContext *context;
 static struct InputEvent *forward(struct M68KEmuContext *ctx, struct InputEvent *head);
 static struct InputEvent control_event = { .ie_Class = IECLASS_RAWKEY };
 static struct Task *resume_guest;
-static struct IORequest *pending_timer;
-static unsigned lock_wakes;
-static enum { YIELD_FIRST, TIMEOUT_FIRST, TIMEOUT_THEN_GRANT, QUEUED_AHEAD } contention;
+static struct IORequest *pending_timer, *pending_poll;
+static ULONG elapsed_us, deadline_us;
+static unsigned lock_wakes, lock_waits, timer_sends;
+static enum { YIELD_FIRST, TIMEOUT_FIRST, TIMEOUT_THEN_GRANT, QUEUED_AHEAD, SYNC_WAIT } contention;
 static enum { REWRITE, IDENTITY, BAD_CHAIN, CYCLE, EAT, PAYLOAD, PAYLOAD_TO_MOUSE, PAYLOAD_DROP,
               MOUSE_TO_PAYLOAD, TIMEOUT } mode;
 
@@ -211,19 +217,22 @@ static void Signal(struct Task *task, ULONG mask)
         ++lock_wakes;   /* a lock handover or a timer reply on the private bit */
     else
         check(current == &input_task && task == &app, "Signal targets the guest task from the input task");
-    task->signals |= mask;
+    task->tc_SigRecvd |= mask;
 }
 
 static ULONG SetSignal(ULONG signals, ULONG mask)
 {
-    ULONG old = current->signals;
+    ULONG old = current->tc_SigRecvd;
 
-    current->signals = (old & ~mask) | (signals & mask);
+    current->tc_SigRecvd = (old & ~mask) | (signals & mask);
     return old;
 }
 
 static ULONG Wait(ULONG mask);
 static struct IORequest *CheckIO(struct IORequest *io);
+static void SendIO(struct IORequest *io);
+static void AbortIO(struct IORequest *io);
+static LONG WaitIO(struct IORequest *io);
 
 #include "input_gil.inc"
 
@@ -269,10 +278,10 @@ static void guest_resume(struct M68KEmuContext *ctx)
 {
     if (!resume_guest || !guest_waiter.granted)
         return;
-    check(ctx->gil.owner == resume_guest && (resume_guest->signals & SIGF_M68KEMU),
+    check(ctx->gil.owner == resume_guest && (resume_guest->tc_SigRecvd & SIGF_M68KEMU),
           "the queued guest is granted the lock and woken");
     /* The guest's own wait for the handover takes the private bit back. */
-    resume_guest->signals &= ~SIGF_M68KEMU;
+    resume_guest->tc_SigRecvd &= ~SIGF_M68KEMU;
     ctx->gil.depth = 1;
     resume_guest = NULL;
 }
@@ -510,54 +519,101 @@ static void AbortIO(struct IORequest *io)
 {
     struct MsgPort *port = io->io_Message.mn_ReplyPort;
 
-    check(io == pending_timer, "abort only an outstanding timer request");
-    pending_timer = NULL;
+    check(io == pending_timer || io == pending_poll, "abort only an outstanding timer request");
+    if (io == pending_timer)
+        pending_timer = NULL;
+    else
+        pending_poll = NULL;
     ReplyMsg(&io->io_Message);
-    port->mp_SigTask->signals |= 1UL << port->mp_SigBit;
+    port->mp_SigTask->tc_SigRecvd |= 1UL << port->mp_SigBit;
 }
 
-/* The input task waits for its bid. Meanwhile the guest owner reaches an
-   instruction boundary, and the timer completes if no grant came. */
+static void expire_next_timer(void)
+{
+    if (pending_poll)
+    {
+        ULONG next = elapsed_us + ((struct timerequest *)pending_poll)->tr_time.tv_micro;
+
+        if (next < deadline_us)
+        {
+            elapsed_us = next;
+            AbortIO(pending_poll);
+            return;
+        }
+    }
+    elapsed_us = deadline_us;
+    AbortIO(pending_timer);
+}
+
+/* While the input task sleeps, the owner can reach WaitIO or yield. */
 static ULONG Wait(ULONG mask)
 {
     struct Task *saved = current;
-    struct MsgPort *port = pending_timer ? pending_timer->io_Message.mn_ReplyPort : NULL;
+    struct MsgPort *port = (pending_timer) ? pending_timer->io_Message.mn_ReplyPort : NULL;
+    /* Once the child has its turn, the app queues behind the same bid. */
+    struct M68KGilWaiter *bid = (contention == QUEUED_AHEAD && resume_guest) ?
+                                context->gil.head : context->gil.tail;
     ULONG received;
 
-    check(current == &input_task && mask == SIGF_M68KEMU && context->gil.tail &&
-          context->gil.tail->task == &input_task && port && port->mp_SigTask == &input_task &&
+    ++lock_waits;
+    check(current == &input_task && mask == SIGF_M68KEMU && bid && bid->task == &input_task &&
+          port && port->mp_SigTask == &input_task &&
           port->mp_SigBit == SIGB_M68KEMU, "wait for the grant and the timer together");
     if (contention == TIMEOUT_THEN_GRANT && pending_timer)
         AbortIO(pending_timer);
     current = context->gil.owner;
-    if (current == &app && gil_poll_due(context, 1023, 1024))
+    if (contention == SYNC_WAIT && current == &app && current->tc_State == TS_READY)
+    {
+        current->tc_SigWait = SIGF_INTUITION;
+        current->tc_State = TS_WAIT;
+    }
+    else if (current == &app && current->tc_State == TS_RUN && gil_poll_due(context, 1023, 1024))
         m68k_gil_yield(context);
     current = saved;
-    if (!(current->signals & mask) && pending_timer)
-        AbortIO(pending_timer);
-    received = current->signals & mask;
-    current->signals &= ~mask;
+    if (!(current->tc_SigRecvd & mask) && pending_timer)
+        expire_next_timer();
+    received = current->tc_SigRecvd & mask;
+    current->tc_SigRecvd &= ~mask;
     return received;
 }
 
 static LONG WaitIO(struct IORequest *io)
 {
+    if (io == pending_timer)
+    {
+        elapsed_us = deadline_us;
+        AbortIO(io);
+    }
     if (io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
         (void)REMOVE(&io->io_Message.mn_Node);
     return io->io_Error;
 }
 
-static struct IORequest *CheckIO(struct IORequest *io) { return io == pending_timer ? NULL : io; }
+static struct IORequest *CheckIO(struct IORequest *io)
+{
+    return (io == pending_timer || io == pending_poll) ? NULL : io;
+}
+
 static void SendIO(struct IORequest *io)
 {
     if (io->io_Device == &timer_device)
     {
         struct timerequest *timer = (struct timerequest *)io;
 
-        check(current == &input_task && !pending_timer && io->io_Command == TR_ADDREQUEST &&
-              !timer->tr_time.tv_secs && timer->tr_time.tv_micro > 0 && timer->tr_time.tv_micro <= 20000,
+        ++timer_sends;
+        check(current == &input_task && !pending_poll && io != pending_timer &&
+              io->io_Command == TR_ADDREQUEST && !timer->tr_time.tv_secs &&
+              timer->tr_time.tv_micro > 0 && timer->tr_time.tv_micro <= 20000,
               "lock contention arms a bounded timer on the input task");
-        pending_timer = io;
+        io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
+        if (pending_timer)
+            pending_poll = io;
+        else
+        {
+            pending_timer = io;
+            elapsed_us = 0;
+            deadline_us = timer->tr_time.tv_micro;
+        }
     }
     else
         DoIO(io);
@@ -753,6 +809,163 @@ static struct InputEvent *forward(struct M68KEmuContext *ctx, struct InputEvent 
     return head;
 }
 
+static void check_no_bid(struct M68KEmuContext *ctx, struct InputEvent *head, const char *text)
+{
+    struct InputEvent *next = head->ie_NextEvent;
+    UBYTE head_class = head->ie_Class, next_class = (next) ? next->ie_Class : IECLASS_NULL;
+    unsigned calls = guest_calls, sends = timer_sends, waits = lock_waits;
+    struct InputEvent *result = forward(ctx, head);
+
+    check(result == head && head->ie_NextEvent == next && head->ie_Class == head_class &&
+          (!next || (!next->ie_NextEvent && next->ie_Class == next_class)) &&
+          guest_calls == calls && timer_sends == sends && lock_waits == waits &&
+          ctx->gil.owner == current && ctx->gil.depth == 1 && !ctx->gil.head && !ctx->gil.tail &&
+          !resume_guest && !pending_timer, text);
+}
+
+/* HandleIntuiActions runs ActivateWindow and signals the caller before
+   IntuiInputHandler links the original event into its return chain. */
+static struct InputEvent *activate_window(struct InputEvent *head, APTR data)
+{
+    struct InputEvent *active = data;
+
+    active->ie_Class = IECLASS_EVENT;
+    active->ie_Code = IECODE_NEWACTIVE;
+    app.tc_SigRecvd |= SIGF_INTUITION;
+    app.tc_State = TS_READY;
+    active->ie_NextEvent = head;
+    return active;
+}
+
+static void check_after_intuition(struct M68KEmuContext *ctx, struct InputEvent *event)
+{
+    struct InputEvent active = {0};
+    struct Interrupt intuition = { .is_Code = (VOID_FUNC)activate_window, .is_Data = &active };
+    unsigned calls = guest_calls, sends = timer_sends, waits = lock_waits;
+
+    handlers[1] = handlers[0];
+    handlers[0] = &intuition;
+    handler_count++;
+    struct InputEvent *result = forward(ctx, event);
+    handler_count--;
+    handlers[0] = handlers[1];
+    handlers[1] = NULL;
+    check(result == &active && active.ie_Class == IECLASS_EVENT &&
+          active.ie_Code == IECODE_NEWACTIVE && active.ie_NextEvent == event &&
+          event->ie_Class == IECLASS_NULL && !event->ie_NextEvent &&
+          guest_calls == calls && timer_sends == sends && lock_waits == waits &&
+          ctx->gil.owner == &app && ctx->gil.depth == 1 && !ctx->gil.head && !ctx->gil.tail &&
+          !resume_guest && !pending_timer,
+          "the lower handler passes NEWACTIVE and the original event on before the DoIO reply");
+}
+
+static struct InputEvent *copy_event(struct InputEvent *head, APTR data)
+{
+    return memcpy(data, head, sizeof(*head));
+}
+
+static struct InputEvent *finish_action(struct InputEvent *head, APTR data)
+{
+    BOOL *waiting = data;
+
+    *waiting = app.tc_State == TS_WAIT && app.tc_SigWait == SIGF_INTUITION;
+    app.tc_SigRecvd |= SIGF_INTUITION;
+    app.tc_State = TS_READY;
+    return head;
+}
+
+static void check_before_intuition(struct M68KEmuContext *ctx, struct InputEvent *event)
+{
+    static struct InputEvent copy;
+    BOOL waiting = FALSE;
+    struct Interrupt cx = { .is_Code = (VOID_FUNC)copy_event, .is_Data = &copy };
+    struct Interrupt intuition = { .is_Code = (VOID_FUNC)finish_action, .is_Data = &waiting };
+    struct Interrupt *bridge = handlers[0];
+    BYTE priority = bridge->is_Node.ln_Pri;
+    unsigned calls = guest_calls, waits = lock_waits;
+
+    /* CxTree replaces the caller's stack event before the bridge runs. */
+    cx.is_Node.ln_Pri = 53;
+    bridge->is_Node.ln_Pri = 51;
+    intuition.is_Node.ln_Pri = 50;
+    handlers[0] = &cx;
+    handlers[1] = bridge;
+    handlers[2] = &intuition;
+    handler_count = 3;
+    contention = SYNC_WAIT;
+    struct InputEvent *result = forward(ctx, event);
+    contention = TIMEOUT_FIRST;
+    handler_count = 1;
+    handlers[0] = bridge;
+    handlers[1] = handlers[2] = NULL;
+    bridge->is_Node.ln_Pri = priority;
+
+    check(waiting && lock_waits > waits && elapsed_us > 0 && elapsed_us < deadline_us / 4 &&
+          result == &copy && !memcmp(&copy, event, sizeof(copy)) &&
+          guest_calls == calls && ctx->gil.owner == &app &&
+          ctx->gil.depth == 1 && !ctx->gil.head && !ctx->gil.tail && !resume_guest &&
+          !pending_timer && !pending_poll && !(input_task.tc_SigRecvd & SIGF_M68KEMU),
+          "the higher handler returns the copy promptly when the sender reaches WaitIO");
+    app.tc_SigRecvd &= ~SIGF_INTUITION;
+}
+
+static void check_sync_action(struct M68KEmuContext *ctx)
+{
+    struct InputEvent event = { .ie_Class = IECLASS_NULL };
+    struct InputEvent key = { .ie_Class = IECLASS_RAWKEY };
+
+    mode = IDENTITY;
+    contention = TIMEOUT_FIRST;
+    m68k_gil_release(ctx);
+    current = &child;
+    m68k_gil_obtain(ctx);
+    child.tc_State = TS_WAIT;
+    child.tc_SigWait = SIGF_INTUITION;
+    check_no_bid(ctx, &key, "the owner waits for Intuition even if the installer does not");
+    child.tc_State = TS_RUN;
+    child.tc_SigWait = 0;
+    m68k_gil_release(ctx);
+    current = &app;
+    m68k_gil_obtain(ctx);
+
+    app.tc_State = TS_READY;
+    app.tc_SPLower = &event;
+    app.tc_SPUpper = &event + 1;
+    event.ie_NextEvent = &key;
+    check_no_bid(ctx, &event, "no bid when input preempts the sender before Wait");
+    event.ie_NextEvent = NULL;
+    check_before_intuition(ctx, &event);
+    app.tc_State = TS_WAIT;
+    app.tc_SigWait = SIGF_INTUITION;
+    check_after_intuition(ctx, &event);
+    check_no_bid(ctx, &key, "the wakeup is pending even if the original event was removed");
+    app.tc_SigRecvd &= ~SIGF_INTUITION;
+    app.tc_SPLower = app.tc_SPUpper = NULL;
+    app.tc_State = TS_RUN;
+    app.tc_SigWait = 0;
+}
+
+static void check_null_events(struct M68KEmuContext *ctx)
+{
+    struct InputEvent event = { .ie_Class = IECLASS_NULL };
+
+    /* A stale wait mask does not prevent the normal handoff. */
+    app.tc_State = TS_RUN;
+    app.tc_SigWait = SIGF_INTUITION;
+    mode = EAT;
+    contention = YIELD_FIRST;
+    unsigned calls = guest_calls;
+    check(forward(ctx, &event) == NULL && guest_calls == calls + 1,
+          "a running owner yields for an unrelated null event");
+    app.tc_SigWait = 0;
+    mode = IDENTITY;
+    m68k_gil_release(ctx);
+    calls = guest_calls;
+    check(forward(ctx, &event) == &event && guest_calls == calls + 1,
+          "a null event still reaches the handler when the lock is free");
+    m68k_gil_obtain(ctx);
+}
+
 int main(void)
 {
     struct M68KEmuContext ctx = {
@@ -808,6 +1021,9 @@ int main(void)
     check(control(&ctx, &cpu, IND_ADDHANDLER, SECOND) == IOERR_UNITBUSY &&
           handler_count == 1 && guest_blocks == 1, "native registration failure rolls back");
     install_fails = FALSE;
+
+    check_sync_action(&ctx);
+    check_null_events(&ctx);
 
     key.ie_Prev1DownCode = 0x11;
     key.ie_Prev1DownQual = 0x22;
@@ -948,7 +1164,7 @@ int main(void)
           mouse.ie_Code == 0x77 && mouse.ie_Qualifier == 0x22 && mouse.ie_X == 123 && mouse.ie_Y == -456 &&
           mouse.ie_TimeStamp.tv_secs == 14 && mouse.ie_TimeStamp.tv_micro == 27 && !mouse.ie_NextEvent,
           "native successor gets all modified fields and the terminating link");
-    check(app.signals == (1U << 17), "Exec Signal reaches the guest task");
+    check(app.tc_SigRecvd == (1U << 17), "Exec Signal reaches the guest task");
     ctx.num_shadows = 0;
     mem[INSERT + 7] = 0;
     check(out && out->ie_Code == 0x2b, "inserted native event survives changes to the guest allocation");

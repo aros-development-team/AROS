@@ -2626,6 +2626,13 @@ the input device, the guest tasks' side of the lock and guest invocation. It che
 registration, DoIO/SendIO/BeginIO completion, chain removal, modification and
 insertion, tablet payloads, malformed results, GIL contention, faulted and
 stopped tasks, and removal through CloseDevice, child exit and context teardown.
+It also checks pass-through without a timer or wait for a lock owner in
+`DoSyncAction()`, including a handler after a simulated Intuition handler
+that adds `IECODE_NEWACTIVE` and wakes the caller before the device reply.
+Above Intuition, a simulated Commodities handler replaces the stack event.
+The bid must return the copy unchanged well before its deadline when the
+preempted caller reaches `WaitIO()`.
+Unrelated null events reach the handler on a yield or with a free lock.
 `test_moira_exec` also exercises the callback CPU with 68k instructions for
 Signal, a returned chain head, the instruction limit and a refused Wait.
 

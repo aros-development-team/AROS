@@ -84,6 +84,13 @@ struct M68KGil
     ULONG depth;                /* used by the owner only */
 };
 
+/* Snapshot for input.device when it cannot take the program lock. */
+struct M68KInputOwner
+{
+    IPTR lower, upper;
+    BOOL waiting;
+};
+
 /* m68kemu's private wakeups use exec signal bit 2: exec reserves bits 0-15
    (tc_SigAlloc = 0xFFFF), and AROS leaves bit 2 unused, so the emulator never
    spends one of the program's 16 user bits on its own bookkeeping. */
@@ -682,7 +689,7 @@ void  m68k_gil_release_wait(struct M68KEmuContext *ctx);
 void  m68k_exec_wait_progress(struct M68KEmuContext *ctx, struct Task *task, BOOL safe);
 void  m68k_gil_hold(struct M68KEmuContext *ctx);     /* the lock alone, for a task leaving the program */
 void  m68k_gil_unhold(struct M68KEmuContext *ctx);
-BOOL  m68k_gil_try_hold(struct M68KEmuContext *ctx); /* the lock alone if free, for a native task */
+BOOL  m68k_gil_try_hold(struct M68KEmuContext *ctx, struct M68KInputOwner *owner);
 BOOL  m68k_gil_hold_until(struct M68KEmuContext *ctx, struct IORequest *until);
 void  m68k_gil_yield(struct M68KEmuContext *ctx);
 BOOL  m68k_eng_wait_idle(struct M68KEmuContext *ctx);
