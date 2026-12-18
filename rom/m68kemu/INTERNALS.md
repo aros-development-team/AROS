@@ -1982,7 +1982,11 @@ stopped, or the handler cannot finish, the chain passes through unchanged.
 The bridge projects up to 64 events, including raw-key history and the
 scalar fields of pixel, tablet and new-tablet payloads. Opaque native
 pointers stay on the native side. The entire returned chain is validated
-before its links or fields are applied. Inserted events and translated
+before its links or fields are applied. A native event keeps the payload
+address its owner gave it: when the handler returns it with the same kind
+of payload, the scalar fields go into that payload. When the handler adds
+a payload, drops it or changes its kind, the event is delivered as a copy
+and the native event is left alone. Inserted events, copies and their
 payloads are backed by native storage for the rest of the dispatch.
 `IND_REMHANDLER`, `CloseDevice`, and task exit wait for the input task to
 remove the handler before freeing that storage. `IND_WRITEEVENT` translates

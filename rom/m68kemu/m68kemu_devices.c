@@ -1738,6 +1738,7 @@ struct M68KInputHandler
     struct {
         ULONG guest;
         struct InputEvent *origin;
+        BOOL inplace;
         struct InputEvent event;
         union InputPayload payload;
     } output[INPUT_CHAIN_LIMIT];
@@ -1956,6 +1957,67 @@ static BOOL input_event_from_guest(struct M68KInputHandler *handler, ULONG addr,
     return TRUE;
 }
 
+/* The payload of a pointer position event belongs to whoever made the
+   event: commodities.library, for one, frees the payload of each event it
+   passes down when it is called again. A native event therefore never gets
+   a payload address of ours. */
+static APTR input_owned_payload(const struct InputEvent *event)
+{
+    return event->ie_Class == IECLASS_NEWPOINTERPOS &&
+           (event->ie_SubClass == IESUBCLASS_PIXEL || event->ie_SubClass == IESUBCLASS_TABLET ||
+            event->ie_SubClass == IESUBCLASS_NEWTABLET) ? event->ie_EventAddress : NULL;
+}
+
+/* Decide how a staged event reaches the native chain. The native event is
+   rewritten when that leaves its payload address alone: neither side has a
+   payload, or both have one of the same kind, and then the values go into
+   the native payload. In every other case the staged copy takes its place
+   in the chain and the native event stays as it was. */
+static void input_event_place(struct M68KInputHandler *handler, ULONG slot)
+{
+    struct InputEvent *origin = handler->output[slot].origin;
+    APTR theirs, ours;
+
+    handler->output[slot].inplace = FALSE;
+    if (!origin)
+        return;
+    theirs = input_owned_payload(origin);
+    ours = input_owned_payload(&handler->output[slot].event);
+    if (theirs && ours && origin->ie_SubClass == handler->output[slot].event.ie_SubClass)
+        handler->output[slot].inplace = TRUE;
+    else if (theirs || ours)
+        handler->output[slot].origin = NULL;
+}
+
+static void input_payload_commit(struct InputEvent *origin, struct InputEvent *event,
+                                 const union InputPayload *payload)
+{
+    switch (origin->ie_SubClass)
+    {
+    case IESUBCLASS_PIXEL:
+        ((struct IEPointerPixel *)origin->ie_EventAddress)->iepp_Position = payload->pixel.iepp_Position;
+        break;
+    case IESUBCLASS_TABLET:
+        *(struct IEPointerTablet *)origin->ie_EventAddress = payload->tablet;
+        break;
+    case IESUBCLASS_NEWTABLET:
+    {
+        struct IENewTablet *tablet = origin->ie_EventAddress;
+
+        tablet->ient_ScaledX = payload->newtablet.ient_ScaledX;
+        tablet->ient_ScaledY = payload->newtablet.ient_ScaledY;
+        tablet->ient_ScaledXFraction = payload->newtablet.ient_ScaledXFraction;
+        tablet->ient_ScaledYFraction = payload->newtablet.ient_ScaledYFraction;
+        tablet->ient_TabletX = payload->newtablet.ient_TabletX;
+        tablet->ient_TabletY = payload->newtablet.ient_TabletY;
+        tablet->ient_RangeX = payload->newtablet.ient_RangeX;
+        tablet->ient_RangeY = payload->newtablet.ient_RangeY;
+        break;
+    }
+    }
+    event->ie_EventAddress = origin->ie_EventAddress;
+}
+
 static struct InputEvent *input_dispatch(struct M68KInputHandler *handler, struct InputEvent *head)
 {
     struct M68KEmuContext *ctx = handler->ctx;
@@ -2000,6 +2062,7 @@ static struct InputEvent *input_dispatch(struct M68KInputHandler *handler, struc
         handler->output[out].origin = index < in && offset % IE_STRIDE == 0 ? handler->original[index] : NULL;
         if (!input_event_from_guest(handler, addr, out, in))
             return head;
+        input_event_place(handler, out);
         out++;
         addr = m68k_read32(ctx, addr + IE_NEXT);
     }
@@ -2011,7 +2074,11 @@ static struct InputEvent *input_dispatch(struct M68KInputHandler *handler, struc
         if (!next)
             next = &handler->output[out].event;
         else
+        {
+            if (handler->output[out].inplace)
+                input_payload_commit(next, &handler->output[out].event, &handler->output[out].payload);
             *next = handler->output[out].event;
+        }
         next->ie_NextEvent = event;
         event = next;
     }
