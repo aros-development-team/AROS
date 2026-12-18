@@ -159,6 +159,43 @@ AbortQueuedIO(struct AHIRequest *ioreq, struct AHIDevUnit *iounit)
     return found;
 }
 
+static void
+CollectQueuedSuccessors(const struct AHIRequest *pred,
+                        const struct AHIDevUnit *iounit,
+                        struct MinList          *abortlist)
+{
+    struct AHIRequest *io;
+    struct AHIRequest *next;
+
+    // Held writes still link to their predecessors, so aborting a request
+    // must follow held requests whose ahir_Link points to it.
+    for(io = (struct AHIRequest *) iounit->RequestQueue.mlh_Head;
+            io->ahir_Std.io_Message.mn_Node.ln_Succ != NULL;
+            io = next) {
+        next = (struct AHIRequest *) io->ahir_Std.io_Message.mn_Node.ln_Succ;
+        if(io->ahir_Link == pred) {
+            Remove((struct Node *) io);
+            AddTail((struct List *) abortlist, (struct Node *) io);
+        }
+    }
+}
+
+static void
+AbortQueuedList(struct MinList          *abortlist,
+                const struct AHIDevUnit *iounit,
+                struct AHIBase          *AHIBase)
+{
+    struct AHIRequest *cur;
+
+    while((cur = (struct AHIRequest *) RemHead((struct List *) abortlist))) {
+        CollectQueuedSuccessors(cur, iounit, abortlist);
+        cur->ahir_Link = NULL;
+        cur->ahir_Std.io_Actual = 0;
+        cur->ahir_Std.io_Error = IOERR_ABORTED;
+        TermIO(cur, AHIBase);
+    }
+}
+
 // This function is called by the system each time exec.library/AbortIO()
 // is called.
 
@@ -191,11 +228,24 @@ _DevAbortIO(struct AHIRequest *ioreq,
 
         case CMD_WRITE:
         case AHICMD_WRITTEN:
+            if(FindNode((struct List *) &iounit->RequestQueue, (struct Node *) ioreq)) {
+                struct MinList abortlist;
+
+                NewList((struct List *) &abortlist);
+                Remove((struct Node *) ioreq);
+                AddTail((struct List *) &abortlist, (struct Node *) ioreq);
+                AbortQueuedList(&abortlist, iounit, AHIBase);
+                break;
+            }
+
             if(FindNode((struct List *) &iounit->PlayingList, (struct Node *) ioreq)
                     || FindNode((struct List *) &iounit->SilentList, (struct Node *) ioreq)
                     || FindNode((struct List *) &iounit->WaitingList, (struct Node *) ioreq)) {
+                struct MinList queuedlist;
                 struct AHIRequest *nextreq;
                 struct AHIRequest *io;
+
+                NewList((struct List *) &queuedlist);
 
                 while(ioreq) {
                     Remove((struct Node *) ioreq);
@@ -262,12 +312,16 @@ cleared:
                         }
                     }
 
+                    CollectQueuedSuccessors(ioreq, iounit, &queuedlist);
+
                     ioreq->ahir_Std.io_Command = CMD_WRITE;
                     ioreq->ahir_Std.io_Error   = IOERR_ABORTED;
                     nextreq = ioreq->ahir_Link;
                     TermIO(ioreq, AHIBase);
                     ioreq = nextreq;
                 }
+
+                AbortQueuedList(&queuedlist, iounit, AHIBase);
             }
             break;
 
@@ -501,7 +555,8 @@ Devicequery(struct AHIRequest *ioreq,
         stop device processing (like ^S) (V4)
 
 *       Stops all CMD_WRITE processing. All writes will be queued, and
-*       are not processed until CMD_START. This is useful for synchronizing
+*       are not processed until CMD_START. AbortIO() can cancel a queued
+*       write while the unit is stopped. This is useful for synchronizing
 *       two or more CMD_WRITE's.
 *
 *   INPUTS
@@ -953,8 +1008,8 @@ WriteCmd(struct AHIRequest *ioreq,
 *   FUNCTION
         start device processing (like ^Q) (V4)
 
-*       All CMD_WRITE's that has been sent to the device since CMD_STOP
-*       will be started at once, synchronized.
+*       Writes still queued by CMD_STOP will be started at once,
+*       synchronized.
 *
 *   INPUTS
 *       io_Device       Preset by the call to OpenDevice().
