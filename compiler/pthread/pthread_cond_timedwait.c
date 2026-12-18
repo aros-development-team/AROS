@@ -54,7 +54,7 @@ int _pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const 
         return EINVAL;
 
     // initialize static conditions
-    if (SemaphoreIsInvalid(&cond->semaphore))
+    if (SemaphoreClaimInit(&cond->semaphore))
         pthread_cond_init(cond, NULL);
 
     task = GET_THIS_TASK;

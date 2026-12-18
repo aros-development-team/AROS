@@ -33,7 +33,7 @@ int _pthread_cond_broadcast(pthread_cond_t *cond, BOOL onlyfirst)
         return EINVAL;
 
     // initialize static conditions
-    if (SemaphoreIsInvalid(&cond->semaphore))
+    if (SemaphoreClaimInit(&cond->semaphore))
         pthread_cond_init(cond, NULL);
 
     // signal the waiting threads, taking each off the list: a waiter only
