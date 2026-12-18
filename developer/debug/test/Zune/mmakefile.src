@@ -31,6 +31,7 @@ FILES  := test             \
           settings         \
           dynlist          \
           listinsertactive \
+          listinsertfailure \
           mui4test         \
           flextest         \
           rexxunknown      \
