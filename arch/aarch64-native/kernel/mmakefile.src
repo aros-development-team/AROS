@@ -78,6 +78,8 @@ $(OSGENDIR)/boot/core.elf: $(KOBJSDIR)/kernel_resource.o $(KOBJSDIR)/exec_librar
 		@$(TARGET_STRIP) --strip-debug -R .note -R .comment $@
 
 #MM kernel-kernel-raspi-aarch64 : includes
+# compiler=kernel gets no optimization of its own: KERNEL_CFLAGS is USER_CFLAGS
+USER_CFLAGS := $(KERNEL_OPTIMIZATION_CFLAGS)
 
 USER_INCLUDES := $(PRIV_KERNEL_INCLUDES) -I$(GENINCDIR) -I$(AROS_DEVELOPER)/include -I$(SRCDIR)/rom/openfirmware
 %build_archspecific \
