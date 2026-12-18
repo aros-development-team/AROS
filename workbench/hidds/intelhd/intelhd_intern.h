@@ -4,6 +4,7 @@
     Copyright (C) 2010-2026, The AROS Development Team. All rights reserved.
 */
 
+
 #include <exec/semaphores.h>
 #include <hidd/gfx.h>
 #include <hidd/i2c.h>
@@ -91,11 +92,13 @@ extern OOP_AttrBase HiddBitMapIntelHDAttrBase;
 enum
 {
     aoHidd_BitMap_IntelHD_CompositorHidd,       /* [I..] The compositor object that will be used by bitmap */
-    
+    aoHidd_BitMap_IntelHD_Self,                 /* [..G] Unwrapped bitmap object (through CursorFB) */
+
     num_Hidd_BitMap_IntelHD_Attrs
 };
 
 #define aHidd_BitMap_IntelHD_CompositorHidd    (HiddBitMapIntelHDAttrBase + aoHidd_BitMap_IntelHD_CompositorHidd)
+#define aHidd_BitMap_IntelHD_Self              (HiddBitMapIntelHDAttrBase + aoHidd_BitMap_IntelHD_Self)
 
 #define IS_BITMAPINTEL_ATTR(attr, idx) \
     (((idx) = (attr) - HiddBitMapIntelHDAttrBase) < num_Hidd_BitMap_IntelHD_Attrs)
@@ -119,12 +122,6 @@ struct HIDDIntelHDBitMapData
 
     BOOL    is_framebuffer; /* Uses GTT aperture, not GEM buffer */
 
-    /* Set by Show() when this bitmap has been presented at least once.  A
-     * compositor's new display bitmap is filled region by region BEFORE it is
-     * Show()n; mirroring those partial updates to the visible scanout caused
-     * the "black screen with coloured squares" flash.  UpdateRect only mirrors
-     * bitmaps that have already been shown. */
-    BOOL    shown;
     APTR    gtt_ptr;        /* Direct GTT pointer for framebuffer */
 
     /* Information connected with display */
@@ -204,6 +201,8 @@ struct IntelHDCardData
 
     APTR                    mmio;                    /* Mapped MMIO registers */
     ULONG                   mmio_size;               /* MMIO region size */
+    ULONG                   gtt_aperture_size;       /* Probed BAR2 aperture size */
+    ULONG                   gtt_map_size;            /* Mapped GTT aperture window size */
 
     APTR                    gtt_fb;                  /* GTT aperture framebuffer address */
     drm_intel_bo           *scanout_bo;              /* GEM backing for gtt_fb (Iris 2D) */
@@ -299,7 +298,6 @@ struct staticdata
 
     OOP_Object      *display;           /* the display object we expose */
     OOP_Object      *dmenum;            /* its mode enumerator */
-    OOP_Object      *shownbm;           /* bitmap currently shown (Visible=TRUE) */
 
     OOP_AttrBase    hiddAttrBase;    
     OOP_AttrBase    pixFmtAttrBase;
@@ -501,9 +499,6 @@ BOOL HIDDIntelHDBatchCopySameFormat(struct IntelHDCardData *carddata,
     ULONG drawmode);
 /* Declaration of intel initialization function */
 extern int intelhd_init(void);
-
-/* Heap-layout diagnostic (intelhd_init.c): dump the exec memory list. */
-extern void intelhd_dump_memlist(const char *tag);
 
 /* IntelHD display mode setting (intelhd_modeset.c) */
 /* bpp = bit depth of the framebuffer (16, 24, 32) -> selects the PLANE pixel format */

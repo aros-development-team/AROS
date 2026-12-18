@@ -1,4 +1,8 @@
 /*
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+*/
+
+/*
     Minimal stdarg.h for AROS cross-compiler compatibility.
     Defines va_list type and va_* macros via GCC built-ins.
 */

@@ -6,7 +6,6 @@
 
 #include <proto/oop.h>
 #include <proto/exec.h>
-#include <exec/execbase.h>
 #include <exec/memory.h>
 #include <aros/debug.h>
 #include <aros/symbolsets.h>
@@ -26,38 +25,6 @@ struct IntelHDCardData *globalcarddataptr;
 int iris_aros_frame;
 #endif
 /* GLOBALS END */
-
-/*
- * Heap-layout diagnostic (Sashimi-visible). Walks the exec memory list and
- * logs every MemHeader, so the file log shows whether the kernel's usable-RAM
- * cap (pci_reserve_bars() -> mmap_SetRamTop()) actually applied and where the
- * heap sits relative to 4 GB. The kernel's own cap messages go to the serial
- * console only, so this mirrors the relevant information into the log.
- */
-void intelhd_dump_memlist(const char *tag)
-{
-    struct MemHeader *mh;
-    IPTR total = 0;
-    BOOL above4g = FALSE;
-
-    IBUG("[IntelHD] === memlist (%s) ===\n", tag);
-    for (mh = (struct MemHeader *)SysBase->MemList.lh_Head;
-         mh->mh_Node.ln_Succ != NULL;
-         mh = (struct MemHeader *)mh->mh_Node.ln_Succ)
-    {
-        IPTR upper = (IPTR)mh->mh_Upper;
-        IBUG("[IntelHD]   %s lower=%p upper=%p free=%p%s\n",
-            mh->mh_Node.ln_Name ? mh->mh_Node.ln_Name : "<noname>",
-            mh->mh_Lower, mh->mh_Upper, (APTR)mh->mh_Free,
-            (upper > 0x100000000ULL) ? "  >4G" : "");
-        total += mh->mh_Free;
-        if (upper > 0x100000000ULL)
-            above4g = TRUE;
-    }
-    IBUG("[IntelHD] === memlist (%s): total free %lu MB, heap %s 4 GB ===\n",
-        tag, (unsigned long)(total >> 20),
-        above4g ? "EXTENDS ABOVE" : "stays below");
-}
 
 static ULONG IntelHD_Init(LIBBASETYPEPTR LIBBASE)
 {
@@ -151,8 +118,6 @@ IPTR HIDDIntelHDAllocSize(CONST_APTR memory)
 int intelhd_init(void)
 {
     struct IntelHDCardData *carddata = globalcarddataptr;
-
-    intelhd_dump_memlist("driver init");
 
     carddata->fd = 0;
     carddata->bufmgr = drm_intel_bufmgr_gem_init(0, 4096 * 4);

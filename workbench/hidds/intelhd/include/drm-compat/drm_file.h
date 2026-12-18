@@ -1,5 +1,5 @@
 /*
-    Copyright 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
 */
 
 #ifndef DRM_COMPAT_DRM_FILE_H

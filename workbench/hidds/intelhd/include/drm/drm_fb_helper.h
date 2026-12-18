@@ -32,12 +32,8 @@
 
 struct drm_fb_helper;
 
-#if !defined(__AROS__)
-#include <drm/drm_client.h>
-#else
 #include <drm/drm_crtc.h>
 #include <drm/drm_device.h>
-#endif
 #if !defined(__AROS__)
 #include <linux/kgdb.h>
 #include <linux/vgaarb.h>

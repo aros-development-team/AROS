@@ -1,5 +1,5 @@
 /*
-    Copyright 2009, The AROS Development Team. All rights reserved.
+    Copyright (C) 2009, The AROS Development Team. All rights reserved.
 */
 
 #ifndef _DRM_COMPAT_FUNCS_

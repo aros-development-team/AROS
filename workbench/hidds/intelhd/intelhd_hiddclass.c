@@ -483,6 +483,7 @@ OOP_Object *METHOD(IntelHD, Root, New)
             { aHidd_Name,         (IPTR)"IntelHD" },
             { aHidd_HardwareName, (IPTR)"IntelHD Gfx" },
             { aHidd_ProducerName, (IPTR)"IntelHD" },
+            { aHidd_Gfx_FrameBufferType, vHidd_FrameBuffer_Mirrored },
             { TAG_MORE, (IPTR)msg->attrList }
         };
 
@@ -515,7 +516,6 @@ OOP_Object *METHOD(IntelHD, Root, New)
             gfxdata->selectedmode = NULL;
             gfxdata->selectedconnector = (APTR)selectedconnector;
             gfxdata->cursor = NULL;
-            SD(cl)->shownbm = NULL;
 
             /* Expose the physical display through the ABIv1 Display class. */
             {
@@ -651,27 +651,8 @@ OOP_Object *METHOD(IntelHDDisplay, Hidd_Display, CreateObject)
     return object;
 }
 
-static inline unsigned long long IHDrdtsc(void)
-{
-    unsigned int lo, hi;
-    __asm__ __volatile__("rdtsc" : "=a"(lo), "=d"(hi));
-    return ((unsigned long long)hi << 32) | (unsigned long long)lo;
-}
-
-static void IHDcopybox_time(unsigned long long t0)
-{
-    static unsigned long long tot = 0;
-    static unsigned long n = 0;
-    unsigned long long dt = IHDrdtsc() - t0;
-    tot += dt;
-    n++;
-    if (0 && (n & 255) == 0)
-        bug("[IntelHD] CopyBox: n=%lu avg=%llu cyc\n", n, tot / n);
-}
-
 VOID METHOD(IntelHD, Hidd_Gfx, CopyBox)
 {
-    unsigned long long _cb_t0 = IHDrdtsc();
     OOP_Class *srcclass = OOP_OCLASS(msg->src);
     OOP_Class *destclass = OOP_OCLASS(msg->dest);
 
@@ -680,17 +661,7 @@ VOID METHOD(IntelHD, Hidd_Gfx, CopyBox)
         struct HIDDIntelHDBitMapData *srcdata = OOP_INST_DATA(srcclass, msg->src);
         struct HIDDIntelHDBitMapData *destdata = OOP_INST_DATA(destclass, msg->dest);
         struct IntelHDCardData *carddata = &(SD(cl)->carddata);
-        BOOL ret = FALSE;
-
-        /* Defensive: bitmap objects may have been disposed (e.g. the
-           compositor's displaybitmap) while still referenced. */
-        if (!srcdata->bo || !destdata->bo)
-        {
-            bug("[IntelHD] CopyBox on disposed bitmap(s): src bo=%p dest bo=%p\n",
-                srcdata->bo, destdata->bo);
-            IHDcopybox_time(_cb_t0);
-            return;
-        }
+        APTR srcbuf, destbuf;
 
         LOCK_ENGINE
 
@@ -699,87 +670,117 @@ VOID METHOD(IntelHD, Hidd_Gfx, CopyBox)
         LOCK_BITMAP_BM(destdata)
         UNLOCK_MULTI_BITMAP
 
-        /*
-         * The GPU batch path costs ~77M cyc (~31 ms) PER CALL (measured,
-         * handoff sec 91) because every compositor blit submits to the engine
-         * and waits. The CPU path copies WB memory directly (bo->virtual / gtt
-         * buffer) and is orders of magnitude faster, so always use it here.
-         */
-        ret = FALSE;
+        if (!srcdata->is_framebuffer && !srcdata->bo->virtual)
+            drm_intel_gem_bo_map_gtt(srcdata->bo);
 
-        if (ret)
+        if (!destdata->is_framebuffer && !destdata->bo->virtual)
+            drm_intel_gem_bo_map_gtt(destdata->bo);
+
+        srcbuf = BM_VIRTUAL(srcdata);
+        destbuf = BM_VIRTUAL(destdata);
+
+        if (srcbuf && destbuf)
         {
-            HIDDIntelHDBatchSubmit(carddata);
-            if (carddata->batch.force_fallback)
-            {
-                bug("[IntelHD] CopyBox batch failed, using CPU fallback\n");
-                ret = FALSE;
-            }
-            else if (destdata->bo)
-            {
-                drm_intel_bo_wait_rendering(destdata->bo);
-            }
-        }
-        else
-        {
-            APTR srcbuf, destbuf;
+            LONG sx = msg->srcX;
+            LONG sy = msg->srcY;
+            LONG dx = msg->destX;
+            LONG dy = msg->destY;
+            LONG w = msg->width;
+            LONG h = msg->height;
             UBYTE srcbpp = srcdata->bytesperpixel;
             UBYTE dstbpp = destdata->bytesperpixel;
-            LONG y, ystart, yend, ystep;
-            BOOL overlap;
 
-            if (!srcdata->is_framebuffer && !srcdata->bo->virtual)
-                drm_intel_gem_bo_map_gtt(srcdata->bo);
-
-            if (!destdata->is_framebuffer && !destdata->bo->virtual)
-                drm_intel_gem_bo_map_gtt(destdata->bo);
-
-            srcbuf = BM_VIRTUAL(srcdata);
-            destbuf = BM_VIRTUAL(destdata);
-
-            if (srcbuf && destbuf)
+            if (destdata->is_framebuffer)
             {
-                LONG sx = msg->srcX;
-                LONG sy = msg->srcY;
-                LONG dx = msg->destX;
-                LONG dy = msg->destY;
-                LONG w = msg->width;
-                LONG h = msg->height;
+                ULONG dstpitch = carddata->gtt_fb_pitch ?
+                                 carddata->gtt_fb_pitch : destdata->pitch;
+                ULONG scrw = dstpitch / dstbpp;
+                if (carddata->scanout_w && carddata->scanout_h &&
+                    (carddata->scanout_w != srcdata->drawable.width ||
+                     carddata->scanout_h != srcdata->drawable.height))
+                {
+                    LONG ox = (LONG)carddata->scanout_x;
+                    LONG oy = (LONG)carddata->scanout_y;
+                    LONG dw = (LONG)carddata->scanout_w;
+                    LONG dh = (LONG)carddata->scanout_h;
 
-                /*
-                 * Clamp to the destination bitmap first (prevents an out-of-
-                 * bounds write into the GEM backing store). Adjust the source
-                 * offset so the copy stays aligned.
-                 */
+                    if (ox < 0) { dw += ox; ox = 0; }
+                    if (oy < 0) { dh += oy; oy = 0; }
+                    if (ox + dw > (LONG)scrw) dw = (LONG)scrw - ox;
+
+                    if (dw > 0 && dh > 0)
+                        intelhd_scale_copy(
+                            (APTR)((IPTR)destbuf + oy * dstpitch + ox * dstbpp),
+                            dstpitch, srcbuf, srcdata->pitch,
+                            (ULONG)dw, (ULONG)dh,
+                            srcdata->drawable.width, srcdata->drawable.height,
+                            srcbpp);
+                    __asm__ __volatile__("mfence" ::: "memory");
+                }
+                else
+                {
+                    LONG scrh = carddata->scanout_h ?
+                                (LONG)carddata->scanout_h :
+                                (LONG)srcdata->drawable.height;
+
+                    dx += (LONG)carddata->scanout_x;
+                    dy += (LONG)carddata->scanout_y;
+
+                    if (dx < 0) { sx -= dx; w += dx; dx = 0; }
+                    if (dy < 0) { sy -= dy; h += dy; dy = 0; }
+                    if (dx + w > (LONG)scrw)
+                        w = (LONG)scrw - dx;
+                    if (dy + h > scrh)
+                        h = scrh - dy;
+
+                    if (sx < 0) { dx -= sx; w += sx; sx = 0; }
+                    if (sy < 0) { dy -= sy; h += sy; sy = 0; }
+                    if (sx + w > (LONG)srcdata->drawable.width)
+                        w = (LONG)srcdata->drawable.width - sx;
+                    if (sy + h > (LONG)srcdata->drawable.height)
+                        h = (LONG)srcdata->drawable.height - sy;
+
+                    if (w > 0 && h > 0)
+                    {
+                        LONG y;
+                        for (y = 0; y < h; y++)
+                        {
+                            intelhd_fast_copy(
+                                (APTR)((IPTR)destbuf +
+                                       (IPTR)(dy + y) * dstpitch +
+                                       (IPTR)dx * dstbpp),
+                                (APTR)((IPTR)srcbuf +
+                                       (IPTR)(sy + y) * srcdata->pitch +
+                                       (IPTR)sx * srcbpp),
+                                (ULONG)w * dstbpp);
+                        }
+                        __asm__ __volatile__("mfence" ::: "memory");
+                    }
+                }
+            }
+            else
+            {
+                LONG y, ystart, yend, ystep;
+                BOOL overlap;
+
+                /* Clamp to the destination bitmap. */
                 if (dx < 0) { sx -= dx; w += dx; dx = 0; }
                 if (dy < 0) { sy -= dy; h += dy; dy = 0; }
                 if (dx + w > (LONG)destdata->drawable.width)
-                    w = destdata->drawable.width - dx;
+                    w = (LONG)destdata->drawable.width - dx;
                 if (dy + h > (LONG)destdata->drawable.height)
-                    h = destdata->drawable.height - dy;
+                    h = (LONG)destdata->drawable.height - dy;
 
-                /* Clamp to the source bitmap (prevents an out-of-bounds read). */
+                /* Clamp to the source bitmap. */
                 if (sx < 0) { dx -= sx; w += sx; sx = 0; }
                 if (sy < 0) { dy -= sy; h += sy; sy = 0; }
                 if (sx + w > (LONG)srcdata->drawable.width)
-                    w = srcdata->drawable.width - sx;
+                    w = (LONG)srcdata->drawable.width - sx;
                 if (sy + h > (LONG)srcdata->drawable.height)
-                    h = srcdata->drawable.height - sy;
+                    h = (LONG)srcdata->drawable.height - sy;
 
                 if (w > 0 && h > 0)
                 {
-                    /*
-                     * The CopyBox contract explicitly allows overlapping source
-                     * and destination rectangles of the same bitmap; this is how
-                     * editor/list scrolling is done via MoveRaster()/ScrollRaster()
-                     * -> BltBitMap(). A simple top-to-bottom CopyMem() row loop
-                     * smears text when scrolling down (source rows get overwritten
-                     * before they are read), which showed up on machines where the
-                     * GPU batch path fails and the CPU fallback is used. Copy the
-                     * rows in the direction that preserves the not-yet-read source
-                     * rows and let memmove() arbitrate horizontal overlap within a
-                     * row.
-                     */
                     overlap = (srcbuf == destbuf);
 
                     if (overlap && (sy < dy))
@@ -796,14 +797,14 @@ VOID METHOD(IntelHD, Hidd_Gfx, CopyBox)
                         ystep = 1;
                     }
 
-                    D(bug("[IntelHD] CopyBox CPU: src=(%ld,%ld) dst=(%ld,%ld) %ldx%ld bpp=%ld overlap=%d dir=%d\n",
-                         sx, sy, dx, dy, w, h, (LONG)dstbpp, (LONG)overlap,
-                         (LONG)(ystep == -1 ? 1 : 0)));
-
                     for (y = ystart; y != yend; y += ystep)
                     {
-                        APTR srcrow = (APTR)((IPTR)srcbuf + (sy + y) * srcdata->pitch + sx * srcbpp);
-                        APTR dstrow = (APTR)((IPTR)destbuf + (dy + y) * destdata->pitch + dx * dstbpp);
+                        APTR srcrow = (APTR)((IPTR)srcbuf +
+                                             (IPTR)(sy + y) * srcdata->pitch +
+                                             (IPTR)sx * srcbpp);
+                        APTR dstrow = (APTR)((IPTR)destbuf +
+                                             (IPTR)(dy + y) * destdata->pitch +
+                                             (IPTR)dx * dstbpp);
 
                         if (overlap)
                             memmove(dstrow, srcrow, (size_t)w * dstbpp);
@@ -818,12 +819,9 @@ VOID METHOD(IntelHD, Hidd_Gfx, CopyBox)
         UNLOCK_BITMAP_BM(srcdata);
 
         UNLOCK_ENGINE
-
-        IHDcopybox_time(_cb_t0);
         return;
     }
 
-    IHDcopybox_time(_cb_t0);
     OOP_DoSuperMethod(cl, o, (OOP_Msg)msg);
 }
 
@@ -835,8 +833,8 @@ VOID METHOD(IntelHD, Root, Get)
     {
         switch (idx)
         {
-        case aoHidd_Gfx_NoFrameBuffer:
-            *msg->storage = (IPTR)TRUE;
+        case aoHidd_Gfx_FrameBufferType:
+            *msg->storage = (IPTR)vHidd_FrameBuffer_Mirrored;
             return;
         case aoHidd_Gfx_SupportsHWCursor:
             *msg->storage = (IPTR)FALSE;
@@ -852,6 +850,7 @@ VOID METHOD(IntelHD, Root, Get)
             return;
         case aoHidd_Gfx_MemoryAttribs:
             {
+                struct IntelHDCardData *carddata = &(SD(cl)->carddata);
                 struct TagItem *matstate = (struct TagItem *)msg->storage;
                 if (matstate)
                 {
@@ -861,15 +860,12 @@ VOID METHOD(IntelHD, Root, Get)
                         switch(matag->ti_Tag)
                         {
                             case tHidd_Gfx_MemTotal:
-                                {
-                                    /* Use a reasonable default for IntelHD integrated graphics */
-                                    matag->ti_Data = (IPTR)(512 * 1024 * 1024);
-                                }
+                                matag->ti_Data = carddata->gtt_aperture_size;
                                 break;
                             case tHidd_Gfx_MemAddressableTotal:
-                                {
-                                    matag->ti_Data = (IPTR)(256 * 1024 * 1024);
-                                }
+                                matag->ti_Data = carddata->gtt_map_size ?
+                                                  carddata->gtt_map_size :
+                                                  carddata->gtt_aperture_size;
                                 break;
                         }
                     }

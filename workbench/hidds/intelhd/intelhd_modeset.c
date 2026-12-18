@@ -14,7 +14,7 @@
     Modes whose pixel clock differs significantly from the BIOS value will
     produce an incorrect refresh rate until clock management is added.
 
-    Copyright 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
 */
 
 #include "intelhd_intern.h"
@@ -2625,11 +2625,11 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
                 INTEL_READ(carddata, PF_CTL_REG(pipe)));
         }
 
-        /* Plane geometry */
+        /* Plane geometry (PLANE_SURF is written last, after PLANE_CTL, so the
+         * double-buffered plane state is committed as a unit at the next vblank). */
         INTEL_WRITE(carddata, pl + 0x08, plane_stride);   /* PLANE_STRIDE */
         INTEL_WRITE(carddata, pl + 0x0c, 0);               /* PLANE_POS */
         INTEL_WRITE(carddata, pl + 0x10, (hdisplay - 1) | ((vdisplay - 1) << 16)); /* PLANE_SIZE */
-        INTEL_WRITE(carddata, pl + 0x1c, 0);               /* PLANE_SURF */
         INTEL_WRITE(carddata, pl + 0x24, 0);               /* PLANE_OFFSET */
 
         /* Transcoder function in HDMI mode:
@@ -2680,6 +2680,7 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
             intelhd_hdmi_write_infoframes(carddata, trans, hdisplay, vdisplay);
 
         INTEL_WRITE(carddata, pl, 0x80000000UL | plane_ctl_format); /* plane on */
+        INTEL_WRITE(carddata, pl + 0x1c, 0);              /* PLANE_SURF: commit plane state */
 
         bug("[IntelHD] hdmi readback: HTOTAL=0x%08lx VTOTAL=0x%08lx PIPESRC=0x%08lx FUNC=0x%08lx PIPEACONF=0x%08lx\n",
             INTEL_READ(carddata, tb + 0x00),

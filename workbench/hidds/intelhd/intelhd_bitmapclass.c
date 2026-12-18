@@ -16,13 +16,6 @@
 #include <emmintrin.h>
 #endif
 
-static inline unsigned long long intelhd_rdtsc(void)
-{
-    unsigned int lo, hi;
-    __asm__ __volatile__("rdtsc" : "=a"(lo), "=d"(hi));
-    return ((unsigned long long)hi << 32) | (unsigned long long)lo;
-}
-
 /*
  * Copy into the scanout buffer. With the WB scanout this is normal cached
  * memory that the display engine reads through the GTT, so use non-temporal
@@ -199,9 +192,8 @@ OOP_Object *METHOD(IntelHDBitMap, Root, New)
     bmdata->drawable.depth = bmdata->drawable.bitsPerPixel = depth;
     bmdata->bytesperpixel = bytesperpixel ? bytesperpixel : 4;
 
-    bmdata->displayable = (displayable) ? TRUE : FALSE;
     bmdata->is_framebuffer = GetTagData(aHidd_BitMap_FrameBuffer, 0, msg->attrList) ? TRUE : FALSE;
-    bmdata->shown = FALSE;
+    bmdata->displayable = bmdata->is_framebuffer ? TRUE : (displayable ? TRUE : FALSE);
     InitSemaphore(&bmdata->semaphore);
 
     BOOL need_fb_mode_set = FALSE;
@@ -317,6 +309,12 @@ VOID METHOD(IntelHDBitMap, Root, Get)
     struct HIDDIntelHDBitMapData *bmdata = OOP_INST_DATA(cl, o);
     ULONG idx;
 
+    if (msg->attrID == aHidd_BitMap_IntelHD_Self)
+    {
+        *msg->storage = (IPTR)o;
+        return;
+    }
+
     if (IS_BITMAP_ATTR(msg->attrID, idx))
     {
         switch (idx)
@@ -336,9 +334,6 @@ VOID METHOD(IntelHDBitMap, Root, Get)
         case aoHidd_BitMap_Displayable:
             *msg->storage = bmdata->displayable;
             return;
-        case aoHidd_BitMap_Visible:
-            *msg->storage = bmdata->shown;
-            return;
         case aoHidd_BitMap_LeftEdge:
             *msg->storage = bmdata->xoffset;
             return;
@@ -351,22 +346,24 @@ VOID METHOD(IntelHDBitMap, Root, Get)
     OOP_DoSuperMethod(cl, o, (OOP_Msg)msg);
 }
 
-VOID METHOD(IntelHDBitMap, Root, Set)
+IPTR METHOD(IntelHDBitMap, Root, Set)
 {
-    struct TagItem  *tag, *tstate;
     struct HIDDIntelHDBitMapData *bmdata = OOP_INST_DATA(cl, o);
-    ULONG idx;
+    struct IntelHDCardData *carddata = &(SD(cl)->carddata);
+    struct TagItem *tag, *tstate = msg->attrList;
+    HIDDT_ModeID newmodeid = vHidd_ModeID_Invalid;
     LONG newxoffset = bmdata->xoffset;
     LONG newyoffset = bmdata->yoffset;
-    HIDDT_ModeID newmodeid = vHidd_ModeID_Invalid;
-    BOOL newvisible = bmdata->shown;
+    IPTR ret;
+    BOOL is_framebuffer = bmdata->is_framebuffer;
 
-    tstate = msg->attrList;
-    while((tag = NextTagItem(&tstate)))
+    while ((tag = NextTagItem(&tstate)))
     {
-        if(IS_BITMAP_ATTR(tag->ti_Tag, idx))
+        ULONG idx;
+
+        if (IS_BITMAP_ATTR(tag->ti_Tag, idx))
         {
-            switch(idx)
+            switch (idx)
             {
             case aoHidd_BitMap_LeftEdge:
                 newxoffset = tag->ti_Data;
@@ -377,43 +374,46 @@ VOID METHOD(IntelHDBitMap, Root, Set)
             case aoHidd_BitMap_ModeID:
                 newmodeid = tag->ti_Data;
                 break;
-            case aoHidd_BitMap_Visible:
-                newvisible = tag->ti_Data ? TRUE : FALSE;
-                break;
             }
-        }
-    }
-
-    bmdata->shown = newvisible;
-
-    if (bmdata->is_framebuffer && newmodeid != vHidd_ModeID_Invalid)
-    {
-        struct IntelHDCardData *carddata = &(SD(cl)->carddata);
-        ULONG w, h, p;
-
-        if (intelhd_mode_lookup_and_set(carddata, carddata->selected_connector,
-                newmodeid, bmdata->bytesperpixel, &w, &h, &p))
-        {
-            bmdata->drawable.width = w;
-            bmdata->drawable.height = h;
-            bmdata->pitch = p;
         }
     }
 
     if ((newxoffset != bmdata->xoffset) || (newyoffset != bmdata->yoffset))
     {
-        D(bug("[IntelHD] BitMap Set offset %ld,%ld -> %ld,%ld (displayable=%d)\n",
-              bmdata->xoffset, bmdata->yoffset, newxoffset, newyoffset, bmdata->displayable));
-
-        /*
-         * The display's compositor validates screen positions through
-         * HIDD_Display_ViewPortPositionChange(); the bitmap only records the
-         * offsets used when mirroring pixels to the scanout.
-         */
-        HIDDIntelHDSetOffsets(o, newxoffset, newyoffset);
+        bmdata->xoffset = newxoffset;
+        bmdata->yoffset = newyoffset;
     }
 
-    OOP_DoSuperMethod(cl, o, (OOP_Msg)msg);
+    ret = OOP_DoSuperMethod(cl, o, (OOP_Msg)msg);
+
+    if (is_framebuffer && ret && newmodeid != vHidd_ModeID_Invalid)
+    {
+        OOP_Object *pf = NULL;
+        IPTR bpp = 0, depth = 0;
+        ULONG w = 0, h = 0, pitch = 0;
+
+        OOP_GetAttr(o, aHidd_BitMap_PixFmt, (IPTR *)&pf);
+        if (pf)
+        {
+            OOP_GetAttr(pf, aHidd_PixFmt_BytesPerPixel, &bpp);
+            OOP_GetAttr(pf, aHidd_PixFmt_Depth, &depth);
+        }
+        if (!bpp)
+            bpp = bmdata->bytesperpixel ? bmdata->bytesperpixel : 4;
+
+        if (intelhd_mode_lookup_and_set(carddata, carddata->selected_connector,
+                newmodeid, (ULONG)bpp, &w, &h, &pitch))
+        {
+            bmdata->bytesperpixel = (UBYTE)bpp;
+            bmdata->drawable.width = w;
+            bmdata->drawable.height = h;
+            bmdata->drawable.depth = (UBYTE)depth;
+            bmdata->drawable.bitsPerPixel = (UBYTE)depth;
+            bmdata->pitch = pitch;
+        }
+    }
+
+    return ret;
 }
 
 VOID METHOD(IntelHDBitMap, Hidd_BitMap, PutPixel)
@@ -488,6 +488,7 @@ VOID METHOD(IntelHDBitMap, Hidd_BitMap, PutImage)
     struct HIDDIntelHDBitMapData *bmdata = OOP_INST_DATA(cl, o);
     struct IntelHDCardData *carddata = &(SD(cl)->carddata);
     BOOL ret = FALSE;
+
 
     LOCK_ENGINE
     LOCK_BITMAP
@@ -605,6 +606,7 @@ VOID METHOD(IntelHDBitMap, Hidd_BitMap, GetImage)
     struct HIDDIntelHDBitMapData *bmdata = OOP_INST_DATA(cl, o);
     struct IntelHDCardData *carddata = &(SD(cl)->carddata);
     BOOL ret = FALSE;
+
 
     LOCK_ENGINE
     LOCK_BITMAP
@@ -739,220 +741,6 @@ VOID METHOD(IntelHDBitMap, Hidd_BitMap, ReleaseDirectAccess)
 
     UNLOCK_BITMAP
     UNLOCK_ENGINE
-}
-
-VOID METHOD(IntelHDBitMap, Hidd_BitMap, UpdateRect)
-{
-    struct HIDDIntelHDBitMapData *bmdata = OOP_INST_DATA(cl, o);
-
-#if INTELHD_DIAG
-    /* 2D corruption diagnostics: log the damage rectangle the compositor
-     * hands us, plus the bitmap/scanout geometry.  Rate-limited: first 64
-     * updates, every 2048 after that, and the first time each bitmap is seen. */
-    {
-        struct IntelHDCardData *cd = &(SD(cl)->carddata);
-        static ULONG _ur;
-        static OOP_Object *_seen[8];
-        static int _seen_n;
-        int i, known = 0;
-
-        for (i = 0; i < _seen_n; i++)
-            if (_seen[i] == o) { known = 1; break; }
-        if (!known && _seen_n < 8)
-        {
-            _seen[_seen_n++] = o;
-            bug("[IntelHD] UpdateRect first bm=0x%p %lux%lu pitch=%lu bpp=%u "
-                "disp=%d fb=%d off=%ld,%ld comp=%d scan=%lux%lu soff=%ld,%ld "
-                "fbpitch=%lu mode=%lux%lu\n",
-                o, (unsigned long)bmdata->drawable.width,
-                (unsigned long)bmdata->drawable.height,
-                (unsigned long)bmdata->pitch, (unsigned)bmdata->bytesperpixel,
-                (int)bmdata->displayable, (int)bmdata->is_framebuffer,
-                (long)bmdata->xoffset, (long)bmdata->yoffset,
-                bmdata->compositor ? 1 : 0,
-                (unsigned long)cd->scanout_w, (unsigned long)cd->scanout_h,
-                (long)cd->scanout_x, (long)cd->scanout_y,
-                (unsigned long)cd->gtt_fb_pitch,
-                (unsigned long)cd->mode_width, (unsigned long)cd->mode_height);
-        }
-        if (_ur < 64 || (_ur & 2047) == 0)
-        {
-            bug("[IntelHD] UpdateRect #%lu bm=0x%p rect=%ld,%ld %ldx%ld "
-                "bm=%lux%lu comp=%d\n",
-                (unsigned long)_ur, o,
-                (long)msg->x, (long)msg->y,
-                (long)msg->width, (long)msg->height,
-                (unsigned long)bmdata->drawable.width,
-                (unsigned long)bmdata->drawable.height,
-                bmdata->compositor ? 1 : 0);
-        }
-        _ur++;
-    }
-
-#endif
-
-    /*
-     * Mirror the updated region to the GTT framebuffer. The generic software
-     * compositor (created by graphics.library) mirrors screen bitmaps into its
-     * display bitmap and calls UpdateRect on it; in passthrough mode it calls
-     * UpdateRect on the screen bitmap itself. Either way the rect must reach
-     * the GTT aperture that the CRTC scans out.
-     */
-    if (bmdata->displayable && !bmdata->is_framebuffer && bmdata->shown)
-    {
-        struct IntelHDCardData *carddata = &(SD(cl)->carddata);
-        APTR srcbuf;
-                IPTR dst = (IPTR)carddata->gtt_fb;
-        ULONG y;
-
-        /*
-         * Take the same locks as Dispose() so a bitmap being disposed cannot
-         * free bo->virtual out from under this copy (use-after-free).
-         */
-        LOCK_ENGINE
-        LOCK_BITMAP
-
-        if (!bmdata->bo)
-        {
-            UNLOCK_BITMAP
-            UNLOCK_ENGINE
-            return;
-        }
-
-        if (!carddata->gtt_fb)
-        {
-            UNLOCK_BITMAP
-            UNLOCK_ENGINE
-            return;
-        }
-
-        if (!bmdata->bo->virtual)
-            drm_intel_gem_bo_map_gtt(bmdata->bo);
-        srcbuf = BM_VIRTUAL(bmdata);
-
-        /*
-         * The screen bitmap may be dragged to a non-zero position on the
-         * display. graphics.library still renders into it using local
-         * coordinates, so the GTT destination must be offset by the bitmap's
-         * LeftEdge/TopEdge to place the content at its real screen position.
-         */
-        {
-            ULONG fbpitch = carddata->gtt_fb_pitch;
-            ULONG dstpitch = fbpitch ? fbpitch : bmdata->pitch;
-
-            if (srcbuf && dstpitch)
-            {
-                ULONG bpp = bmdata->bytesperpixel;
-                /*
-                 * Copy the changed rectangle only. The compositor passes the
-                 * exact damage region in x/y/width/height. A zero or invalid
-                 * rectangle falls back to the whole bitmap so callers that use
-                 * 0,0,0,0 as "everything" still work.
-                 *
-                 * xoffset/yoffset are the bitmap's position on the screen, so
-                 * they apply to the destination only; the source rectangle is
-                 * in bitmap-local coordinates.
-                 */
-                LONG rx = msg->x;
-                LONG ry = msg->y;
-                LONG rw = msg->width;
-                LONG rh = msg->height;
-                LONG bw = (LONG)bmdata->drawable.width;
-                LONG bh = (LONG)bmdata->drawable.height;
-                LONG scrw = (LONG)(dstpitch / bpp);
-                LONG scrh = (LONG)(0x1000000UL / dstpitch);
-
-                if (rw <= 0 || rh <= 0 || rx >= bw || ry >= bh ||
-                    rx + rw <= 0 || ry + rh <= 0)
-                {
-                    rx = 0; ry = 0; rw = bw; rh = bh;
-                }
-
-                /* Clip the source rectangle to the bitmap. */
-                if (rx < 0) { rw += rx; rx = 0; }
-                if (ry < 0) { rh += ry; ry = 0; }
-                if (rw > bw - rx) rw = bw - rx;
-                if (rh > bh - ry) rh = bh - ry;
-
-                /* Destination = source rectangle + bitmap screen offset. */
-                {
-                    ULONG scan_w = carddata->scanout_w ?
-                                   carddata->scanout_w : (ULONG)bw;
-                    ULONG scan_h = carddata->scanout_h ?
-                                   carddata->scanout_h : (ULONG)bh;
-
-                    if (scan_w == (ULONG)bw && scan_h == (ULONG)bh)
-                    {
-                        LONG dx = rx + bmdata->xoffset + (LONG)carddata->scanout_x;
-                        LONG dy = ry + bmdata->yoffset + (LONG)carddata->scanout_y;
-
-                        if (dx < 0) { rw += dx; rx -= dx; dx = 0; }
-                        if (dy < 0) { rh += dy; ry -= dy; dy = 0; }
-                        if (dx + rw > scrw) rw = scrw - dx;
-                        if (dy + rh > scrh) rh = scrh - dy;
-
-                        for (y = 0; y < (ULONG)rh && rw > 0; y++)
-                        {
-                            intelhd_fast_copy(
-                                (APTR)(dst + (ULONG)(dy + (LONG)y) * dstpitch +
-                                       (ULONG)dx * bpp),
-                                (APTR)((IPTR)srcbuf +
-                                       (ULONG)(ry + (LONG)y) * bmdata->pitch +
-                                       (ULONG)rx * bpp),
-                                (ULONG)rw * bpp);
-                        }
-                    }
-                    else
-                    {
-                        /*
-                         * Scaled eDP letterbox. Dirty-rect scaling produced
-                         * seams/left clipping; full-frame scaling on every
-                         * dirty rect was very slow; skipping UpdateRect left
-                         * a gray screen (Show is not called for every
-                         * update). Compromise: full-frame scale, throttled
-                         * to roughly one update per frame.
-                         */
-                        static unsigned long long last_scale;
-                        unsigned long long now = intelhd_rdtsc();
-                        if (now - last_scale >= 16000000ULL)
-                        {
-                            LONG dw = (LONG)scan_w;
-                            LONG dh = (LONG)scan_h;
-                            LONG dx = (LONG)carddata->scanout_x;
-                            LONG dy = (LONG)carddata->scanout_y;
-
-                            last_scale = now;
-                            if (dx + dw > scrw) dw = scrw - dx;
-                            if (dy + dh > scrh) dh = scrh - dy;
-                            if (dw > 0 && dh > 0)
-                                intelhd_scale_copy(
-                                    (APTR)(dst + (ULONG)dy * dstpitch +
-                                           (ULONG)dx * bpp),
-                                    dstpitch,
-                                    (APTR)srcbuf,
-                                    bmdata->pitch,
-                                    (ULONG)dw, (ULONG)dh,
-                                    (ULONG)bw, (ULONG)bh, bpp);
-                        }
-                    }
-                    }
-
-                    /*
-                     * Full fence after the mirror copy: the aligned fast path
-                     * uses non-temporal stores, and the display engine must see
-                     * every store before it scans the next frame (matches the
-                     * V11 Show copy fence).
-                     */
-                    __asm__ __volatile__("mfence" ::: "memory");
-                }
-
-                /* Diagnostic: catch a GEM backing overrun originating here */
-                arosdrm_gem_check_all("UpdateRect");
-            }
-
-        UNLOCK_BITMAP
-        UNLOCK_ENGINE
-    }
 }
 
 VOID METHOD(IntelHDBitMap, Hidd_BitMap, Clear)
@@ -1144,6 +932,7 @@ VOID METHOD(IntelHDBitMap, Hidd_BitMap, PutAlphaImage)
     struct HIDDIntelHDBitMapData *bmdata = OOP_INST_DATA(cl, o);
 
     LOCK_ENGINE
+
     LOCK_BITMAP
 
     switch(bmdata->bytesperpixel)

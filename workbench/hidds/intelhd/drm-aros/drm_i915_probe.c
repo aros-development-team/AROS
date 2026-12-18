@@ -1,5 +1,5 @@
 /*
-    Copyright 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
     Minimal IntelHD GPU probe for AROS.
     Detects the GPU chipset from the PCI device ID and maps MMIO.
@@ -7,7 +7,6 @@
 
 #include <aros/debug.h>
 #include <proto/exec.h>
-#include <asm/io.h>
 
 #include <drm-compat/drm_compat_types.h>
 #include <drm-compat/drm_compat_pci.h>
@@ -312,116 +311,6 @@ BOOL i915_display_supported(UWORD device_id)
            gpu->generation == 75 ||
            gpu->generation == 50 ||
            gpu->generation == 60;
-}
-
-/*
- * Reserve a physical address range so the AROS memory allocator never hands
- * it out again. On some machines (e.g. the Skylake PC) the BIOS e820 map
- * wrongly reports the IntelHD GPU apertures as usable RAM. The driver maps and
- * writes them as device memory (MMIO registers + the BAR2 GTT scanout
- * framebuffer); if AROS also owns that RAM, the GPU writes silently corrupt
- * the heap and surface as random crashes in unrelated modules.
- *
- * AllocAbs() carves the range out of the system pool using the allocator's own
- * splitting logic (works for both the TLSF and the standard allocator). The
- * allocation is deliberately never freed so the range stays reserved. This
- * makes the IntelHD driver self-contained: no GRUB memlimit= workaround needed.
- *
- * Returns TRUE if the whole range is now reserved by us.
- */
-static BOOL i915_reserve_range(resource_size_t base, unsigned long size,
-                               const char *what)
-{
-    APTR res;
-
-    if (!base || !size)
-        return FALSE;
-
-    res = AllocAbs((IPTR)size, (APTR)(IPTR)base);
-    if (res)
-    {
-        IBUG("[i915] Reserved %s: 0x%08lx..0x%08lx (%lu bytes)\n",
-            what, (unsigned long)base,
-            (unsigned long)(base + size - 1), size);
-        return TRUE;
-    }
-
-    IBUG("[i915] %s 0x%08lx..0x%08lx (%lu bytes) not free in AROS pool - "
-        "left as-is (no overlap to protect)\n",
-        what, (unsigned long)base,
-        (unsigned long)(base + size - 1), size);
-    return FALSE;
-}
-
-/* Diagnostic: dump the system memory headers so we can see where the GPU
- * aperture (0xd0000000) sits and whether the kernel capped RAM below it. */
-static void i915_dump_memlist(void)
-{
-    struct MemHeader *mh;
-    int i = 0;
-
-    IBUG("[i915] --- AROS MemList dump ---\n");
-    for (mh = (struct MemHeader *)SysBase->MemList.lh_Head;
-         mh && mh->mh_Node.ln_Succ;
-         mh = (struct MemHeader *)mh->mh_Node.ln_Succ)
-    {
-        IBUG("[i915] MH[%d] %s: 0x%p..0x%p free=0x%p\n", i++,
-            mh->mh_Node.ln_Name ? (char *)mh->mh_Node.ln_Name : (char *)"?",
-            mh->mh_Lower, mh->mh_Upper, (APTR)(IPTR)mh->mh_Free);
-    }
-}
-
-/* Diagnostic: raw legacy PCI config-space access, same method the kernel scan
- * uses. Confirms whether the GPU is reachable via ports 0xCF8/0xCFC and prints
- * its class + BARs, so we can compare against what the kernel scan should see. */
-#define I915_PCI_CFG_ADDR   0xcf8
-#define I915_PCI_CFG_DATA   0xcfc
-
-static ULONG i915_raw_cfg_read(ULONG bus, ULONG dev, ULONG fn, ULONG reg)
-{
-    ULONG addr = 0x80000000UL | (bus << 16) | (dev << 11) | (fn << 8) |
-                 (reg & 0xfc) | ((reg & 0xf0) << 24);
-    outl(addr, I915_PCI_CFG_ADDR);
-    return inl(I915_PCI_CFG_DATA);
-}
-
-static void i915_dump_raw_pci(void)
-{
-    ULONG bus, dev, fn;
-
-    IBUG("[i915] --- raw PCI config scan ---\n");
-    for (bus = 0; bus < 256; bus++)
-    {
-        for (dev = 0; dev < 32; dev++)
-        {
-            for (fn = 0; fn < 8; fn++)
-            {
-                ULONG vendor = i915_raw_cfg_read(bus, dev, fn, 0x00) & 0xffff;
-                ULONG class;
-
-                if (vendor == 0xffff || vendor == 0x0000)
-                {
-                    if (fn == 0)
-                        break;
-                    continue;
-                }
-
-                class = (i915_raw_cfg_read(bus, dev, fn, 0x08) >> 16) & 0xffff;
-
-                if ((class >> 8) == 0x03)
-                {
-                    IBUG("[i915] PCI %02lx:%02lx.%lx vendor=0x%04lx class=0x%04lx "
-                        "BAR0=0x%08lx BAR2=0x%08lx\n",
-                        bus, dev, fn, vendor, class,
-                        i915_raw_cfg_read(bus, dev, fn, 0x10),
-                        i915_raw_cfg_read(bus, dev, fn, 0x18));
-                }
-
-                if (!(i915_raw_cfg_read(bus, dev, fn, 0x0c) & 0x00800000))
-                    break;
-            }
-        }
-    }
 }
 
 /* Tiny MMIO-round-trip delay (mirrors intelhd_modeset.c intelhd_delay). */
@@ -749,52 +638,17 @@ int i915_aros_probe(struct IntelHDCardData *carddata)
     bug("[i915] Detected %s (Gen %ld, device 0x%04x)\n",
         gpu->name, gpu->generation, pdev->device);
 
-    /* BUILD DATE: proves the freshly-built intel.hidd is the one being loaded
-     * (distinguish from a stale ISO/disk copy). Always printed (one-shot, and
-     * needed to verify which module is actually running). */
+#if INTEL_TRACE
     bug("[i915] BUILD DATE %s %s\n", __DATE__, __TIME__);
+#endif
 
     carddata->Generation = gpu->generation;
     carddata->IsPCIE = pdev->isPCIE;
     carddata->pdev = pdev;
+    carddata->gtt_aperture_size = (ULONG)pci_resource_len(pdev, 2);
 
     /* Expose the real chipset to the i915 uAPI (Stage 4 / Mesa iris GETPARAM). */
     arosdrm_set_device_id((int)pdev->device, (int)(gpu->generation / 10));
-
-    /*
-     * Carve the GPU's memory BARs out of the AROS system memory pool before we
-     * map or write them (see i915_reserve_range() above). Done as early as
-     * possible, while the pool is still unlikely to have allocated inside the
-     * aperture. On machines where the BIOS correctly reserves these ranges this
-     * is a harmless no-op.
-     */
-    {
-        resource_size_t rbase;
-        unsigned long rsize;
-
-        rbase = pci_resource_start(pdev, 0);
-        rsize = pci_resource_len(pdev, 0);
-        if (!rbase || !rsize)
-        {
-            rbase = pci_resource_start(pdev, 1);
-            rsize = pci_resource_len(pdev, 1);
-        }
-        i915_reserve_range(rbase, rsize, "MMIO BAR");
-
-        rbase = pci_resource_start(pdev, 2);
-        rsize = pci_resource_len(pdev, 2);
-        {
-            unsigned long reserve_max = (carddata->Generation >= 50 &&
-                                         carddata->Generation <= 60) ?
-                                        I915_GTT_WINDOW_MAX : I915_GTT_MAP_MAX;
-            if (rsize > reserve_max)
-                rsize = reserve_max;
-        }
-        i915_reserve_range(rbase, rsize, "GTT aperture (BAR2)");
-
-        i915_dump_memlist();
-        i915_dump_raw_pci();
-    }
 
     /* Map MMIO BAR */
     {
@@ -1330,9 +1184,7 @@ int i915_fb_test(struct IntelHDCardData *carddata)
     /* Cap the GTT aperture mapping. Mapping the whole BAR2 (256 MB) through
      * pci.hidd/MapPCI corrupted memory on the Skylake PC (surfacing as the
      * muimaster/Exec "wild write" crashes). The scanout framebuffer only needs
-     * pitch*height bytes; I915_GTT_MAP_MAX covers all supported modes. The
-     * matching range is reserved in i915_aros_probe() so the heap cannot own
-     * it. */
+     * pitch*height bytes; I915_GTT_MAP_MAX covers all supported modes. */
     #define GTT_MAP_MAX     I915_GTT_MAP_MAX
     #define GTT_WINDOW_MAX  I915_GTT_WINDOW_MAX
     #define PLANE_CTL_A 0x70180
@@ -1470,6 +1322,7 @@ int i915_fb_test(struct IntelHDCardData *carddata)
         map_size = bar2_size;
         if (map_size > gtt_window_max)
             map_size = gtt_window_max;
+        carddata->gtt_map_size = (ULONG)map_size;
 
 #if defined(INTEL_FB_STOLEN)
         /* Use the BIOS-reserved stolen memory as the scanout framebuffer

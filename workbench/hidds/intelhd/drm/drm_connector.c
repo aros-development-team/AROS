@@ -27,7 +27,6 @@
 #include <drm/drm_print.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_file.h>
-// #include <drm/drm_sysfs.h>
 
 #if !defined(__AROS__)
 #include <linux/uaccess.h>

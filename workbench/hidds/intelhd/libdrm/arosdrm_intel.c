@@ -1,5 +1,5 @@
 /*
-    Copyright 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
     AROS-native implementation of libdrm_intel buffer management.
     Uses drmIoctl() to communicate with the ported i915 kernel DRM driver.

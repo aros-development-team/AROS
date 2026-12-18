@@ -1,5 +1,5 @@
 /*
-    Copyright 2010-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2010-2026, The AROS Development Team. All rights reserved.
 
     AROS DRM user-space interface.
     Implements basic DRM ioctls for modesetting and GEM buffer management.

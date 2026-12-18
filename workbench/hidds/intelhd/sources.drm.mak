@@ -31,7 +31,6 @@ AROS_DRM_CORE_SOURCES = \
             drm/drm_framebuffer \
             drm/drm_gem \
             drm/drm_edid \
-            drm/drm_crtc_helper \
             drm-compat/drm_compat_funcs \
             drm-compat/drm_compat_pci \
             drm-compat/drm_compat_irq \

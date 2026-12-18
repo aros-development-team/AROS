@@ -1,3 +1,7 @@
+/*
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+*/
+
 #ifndef _DRM_DEVICE_H_
 #define _DRM_DEVICE_H_
 

@@ -1,5 +1,5 @@
 /*
-    Copyright 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
     Native AROS IntelHD GPU command rings (Gen8/9, legacy ring mode).
 
