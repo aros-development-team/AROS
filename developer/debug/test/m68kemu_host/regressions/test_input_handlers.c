@@ -38,11 +38,19 @@ struct Interrupt
 
 struct Task
 {
+    struct Node tc_Node;
     ULONG tc_SigRecvd, tc_SigWait;
     UBYTE tc_State;
     APTR tc_SPLower, tc_SPUpper;
 };
-struct M68KTaskState { BOOL running; };
+struct M68KTaskState
+{
+    struct Task *task;
+    BOOL running;
+    UWORD nstash;
+    APTR stash[1];
+    ULONG handler_port[2];
+};
 struct SignalSemaphore { struct Task *ss_Owner; WORD ss_QueueCount; };
 #include "input_gil_type.inc"
 struct MsgPort
@@ -52,6 +60,7 @@ struct MsgPort
     struct Task *mp_SigTask;
     struct List mp_MsgList;
 };
+struct Process { struct Task pr_Task; struct MsgPort pr_MsgPort; };
 struct Message
 {
     struct Node mn_Node;
@@ -106,11 +115,13 @@ struct M68KEmuContext
     struct M68KGil gil;
     struct SignalSemaphore input_control;
     struct InputTestChipset chipset;
-    struct Task *emu_task;
+    struct Task *emu_task, *this_task;
+    BOOL main_task_reused;
+    struct M68KTaskState tasks[M68KEMU_MAX_TASKS];
     UBYTE *mem;
-    ULONG mem_size, m68k_sysbase;
+    ULONG mem_size, m68k_sysbase, m68k_proc;
     UWORD forbid, disable, num_shadows;
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE exec_task; } shadow_map[6];
+    struct { ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE saved_addr_only, exec_task; } shadow_map[6];
     BOOL running, faulted, low_guard, trace_calls, trace_end, eng_yield_needed;
 };
 
@@ -135,7 +146,6 @@ static unsigned checks, failures, guest_calls, additions, removals, native_block
 static unsigned controls_with_gil, timer_opens;
 static BOOL install_fails, prepared, dispatch_before_control;
 static struct Task app, child, input_task, *current = &app;
-static struct M68KTaskState app_state = {TRUE}, child_state = {TRUE};
 static UBYTE mem[MEMORY_SIZE];
 static ULONG heap = HEAP;
 static struct Device device, timer_device;
@@ -173,8 +183,10 @@ static struct Task *FindTask(const char *name)
 
 static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task)
 {
-    (void)ctx;
-    return task == &app ? &app_state : task == &child ? &child_state : NULL;
+    for (unsigned i = 0; i < M68KEMU_MAX_TASKS; ++i)
+        if (ctx->tasks[i].task == task)
+            return &ctx->tasks[i];
+    return NULL;
 }
 
 static void InitSemaphore(struct SignalSemaphore *sem)
@@ -768,6 +780,27 @@ static void io_release(struct M68KEmuContext *ctx, struct M68KIoMap *m)
 
 #include "input_bridge.inc"
 
+static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG addr)
+{
+    ctx->this_task = task;
+    m68k_write32(ctx, ctx->m68k_sysbase + M68K_EXECBASE_THISTASK, addr);
+}
+static void m68k_chipset_irq_task_drop(struct M68KEmuContext *ctx, struct Task *task)
+{ (void)ctx; (void)task; }
+static void m68k_blitter_task_drop(struct M68KEmuContext *ctx, struct Task *task)
+{ (void)ctx; (void)task; }
+static void m68k_ts_timers_free(struct M68KTaskState *ts) { (void)ts; }
+static void m68k_devices_task_end(struct M68KEmuContext *ctx, struct Task *task,
+                                  struct MsgPort *proc_port)
+{ (void)ctx; (void)task; (void)proc_port; }
+static void m68k_socket_task_end(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
+{ (void)ctx; (void)ts; }
+static void M68KEmu_FreeNestCpus(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
+{ (void)ctx; (void)ts; }
+static void Remove(struct Node *node) { (void)node; abort(); }
+static void FreeMem(APTR block, IPTR size) { (void)block; (void)size; abort(); }
+#include "input_lifetime.inc"
+
 #ifndef FIXTURE_INPUT_TIMED_HANDOFF
 static void m68k_input_init(struct M68KEmuContext *ctx) { (void)ctx; }
 #endif
@@ -966,11 +999,33 @@ static void check_null_events(struct M68KEmuContext *ctx)
     m68k_gil_obtain(ctx);
 }
 
+static void check_reused_task_handler(struct M68KEmuContext *ctx, struct CPU *cpu)
+{
+    unsigned before = guest_calls;
+    struct InputEvent key = { .ie_Class = IECLASS_RAWKEY };
+
+    m68k_gil_obtain(ctx);
+    ctx->running = FALSE;
+    m68k_ts_drop(ctx);
+    m68k_process_forget(ctx, &app);
+    /* This fixture has no native process creation or Process shadows. */
+    ctx->tasks[2] = (struct M68KTaskState){ .task = &app, .running = TRUE };
+    LONG result = control(ctx, cpu, IND_ADDHANDLER, SECOND);
+    m68k_gil_release(ctx);
+
+    mode = EAT;
+    check(result == 0 && handler_count == 1 && forward(ctx, &key) == NULL &&
+          guest_calls == before + 1 && seen_code == CHILD_CODE,
+          "the process at the first task's old address receives one event");
+    m68k_input_cleanup(ctx);
+}
+
 int main(void)
 {
     struct M68KEmuContext ctx = {
         .mem = mem, .mem_size = sizeof(mem), .running = TRUE, .emu_task = &app,
-        .m68k_sysbase = SYSBASE
+        .m68k_sysbase = SYSBASE,
+        .tasks = { { .task = &app, .running = TRUE }, { .task = &child, .running = TRUE } }
     };
     struct CPU cpu = {{0, REQUEST}, {0}};
     struct MsgPort port = {0};
@@ -1315,6 +1370,7 @@ int main(void)
     check(handler_count == 0 && additions == removals && !guest_blocks && !timer_opens && !prepared,
           "context exit withdraws the last handler and frees its guest storage and CPU");
     check(!controls_with_gil, "native add and remove I/O run with the guest GIL released");
+    check_reused_task_handler(&ctx, &cpu);
 
 finish:
     for (unsigned i = 0; i < 2; ++i)

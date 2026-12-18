@@ -82,7 +82,8 @@ enum { CK_PLAIN, CK_LAYOUT, CK_NODES, CK_NODES_N, CK_LISTBROWSER };
 static ULONG native_to_m68k(struct M68KEmuContext *ctx, APTR native, UWORD type)
 {
     for (UWORD i = 0; i < ctx->num_shadows; i++)
-        if (ctx->shadow_map[i].native_ptr == native && (!type || ctx->shadow_map[i].type == type))
+        if (!ctx->shadow_map[i].saved_addr_only && ctx->shadow_map[i].native_ptr == native &&
+            (!type || ctx->shadow_map[i].type == type))
             return ctx->shadow_map[i].m68k_addr;
     return 0;
 }

@@ -58,7 +58,10 @@ struct M68KStructLayout { const char *name; ULONG m68k_size; UWORD shadow_type; 
 struct M68KEmuContext
 {
     UBYTE mem[0x4000]; ULONG mem_size;
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE streams_valid; } shadow_map[M68KEMU_MAX_SHADOWS];
+    struct {
+        ULONG m68k_addr; void *native_ptr; UWORD type;
+        UBYTE saved_addr_only; UBYTE streams_valid;
+    } shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_shadows;
     BOOL shadow_full_logged, trace_calls, trace_end, trace_after_msg;
     char program_name[16];
@@ -328,6 +331,14 @@ int main(void)
 
     check_cut_gadget_chain();
     CHECK(bad_frees == 0, "no block was freed that the heap did not hand out");
+    /* Stand in for publication of a new process port at the old native address. */
+    for (UWORD i = 0; i < ctx.num_shadows; i++)
+        if (ctx.shadow_map[i].m68k_addr == rp)
+            ctx.shadow_map[i].saved_addr_only = TRUE;
+    ULONG fresh = M68KEmu_HeapAlloc(&ctx, L_PORT.m68k_size, 0);
+    CHECK(fresh && shadow_register(&ctx, fresh, &intui_port, L_PORT.shadow_type) &&
+          imsg_reply_port(&ctx, &intui_port) == fresh && shadow_lookup(&ctx, rp) == &intui_port,
+          "port readback uses the replacement while the saved address still translates");
     printf("m68kemu IntuiMessage reply port: %u checks, %u failed\n", checks, failed);
     return failed ? 1 : 0;
 }

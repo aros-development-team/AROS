@@ -47,13 +47,14 @@ struct M68KEmuContext
         ULONG m68k_addr;
         void *native_ptr;
         UWORD type;
-        UBYTE streams_valid, exec_task, curdir_valid;
+        UBYTE streams_valid, saved_addr_only, exec_task, curdir_valid;
         BPTR curdir_native;
         BPTR stream_native[3];
         ULONG stream_handle[3], child_stack_lower, child_stack_upper;
     } shadow_map[M68KEMU_MAX_SHADOWS];
     ULONG m68k_proc, m68k_argptr, m68k_sysbase, seg_start, stack_bottom, stack_top;
     Task *emu_task, *this_task, *eng_caller;
+    BOOL main_task_reused;
     struct M68KExecTask *detached;
     struct { Task *owner; ULONG depth; } gil;
     TestChipset chipset;

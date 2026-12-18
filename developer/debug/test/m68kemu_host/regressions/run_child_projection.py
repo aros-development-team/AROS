@@ -79,14 +79,14 @@ def prepare(source, output):
              'M68KEMU_MAX_IOREQS',
              'M68K_SIZEOF_PROCESS', 'M68K_SIZEOF_CLI', 'M68K_PR_CLI',
              'M68K_CLI_DEFAULTSTACK', 'M68K_CLI_MODULE', 'M68K_CLI_COMMANDNAME',
-             'M68K_PR_ARGUMENTS', 'M68K_PR_MSGPORT',
+             'M68K_PR_ARGUMENTS', 'M68K_PR_MSGPORT', 'M68K_SIZEOF_MSGPORT', 'M68K_TC_USERDATA',
              'TAG_DONE', 'TAG_IGNORE', 'TAG_MORE', 'TAG_SKIP', 'TAG_USER',
              'NP_Dummy', 'NP_Seglist', 'NP_FreeSeglist', 'NP_Entry', 'NP_Input',
              'NP_Output', 'NP_CloseInput', 'NP_CloseOutput', 'NP_Error',
              'NP_CloseError', 'NP_CurrentDir', 'NP_StackSize', 'NP_Name',
              'NP_Priority', 'NP_HomeDir', 'NP_Cli', 'NP_WindowPtr', 'NP_ExitCode', 'NP_ExitData',
              'NP_UserData', 'GSLI_Dummy', 'GSLI_68KHUNK', 'GSLI_68KRELOCS', 'NT_PROCESS',
-             'MEMF_ANY', 'MEMB_CLEAR', 'MEMF_CLEAR')
+             'NT_MSGPORT', 'NT_MESSAGE', 'MEMF_ANY', 'MEMB_CLEAR', 'MEMF_CLEAR')
     constants = []
     for name in names:
         found = re.findall(r'^[ \t]*#define\s+' + re.escape(name) +
@@ -122,7 +122,7 @@ def prepare(source, output):
     (output / 'devices.inc').write_text(extract_function(devices, 'm68k_devices_take_hold'))
     (output / 'accessors.inc').write_text('\n'.join(
         extract_function(header, name) for name in (
-            'm68k_to_host', 'm68k_in_mem', 'm68k_read32',
+            'm68k_to_host', 'm68k_to_host_or_shadow', 'm68k_in_mem', 'm68k_read32',
             'm68k_write_allowed', 'm68k_write16', 'm68k_write32')))
     # The Process lookup, the registry it searches and the forgetting of an
     # ended process at the same native address are the actual ones.
@@ -139,9 +139,10 @@ def prepare(source, output):
     exec_stack = ['thunk_exec_FindTask', 'thunk_exec_StackSwap']
     (output / 'exec-stack.inc').write_text('\n'.join(
         extract_function(thunks, name) for name in exec_stack))
-    lifetime = ['m68k_forget_entry', 'm68k_process_forget']
+    lifetime = ['m68k_task_shadow', 'm68k_forget_entry', 'm68k_process_forget']
     (output / 'lifetime.inc').write_text('\n'.join(
         extract_function(tasks, name) for name in lifetime))
+    (output / 'port.inc').write_text(extract_function(shadow, 'm68k_process_port'))
     # The program's tag list is read by the actual tag walker.
     walker = ['item_ok', 'next_item', 'm68k_next_tag']
     (output / 'tags.inc').write_text('\n'.join(
@@ -150,7 +151,7 @@ def prepare(source, output):
     # the two dos entries that make one, each with its own default for
     # NP_FreeSeglist.
     children = ['child_free_storage', 'm68k_child_hold_clear', 'm68k_child_holds_cleanup',
-                'child_entry', 'proc_name', 'create_proc',
+                'child_entry', 'proc_name', 'm68k_native_process_forget', 'create_proc',
                 'm68k_dos_CreateNewProc', 'm68k_dos_CreateProc']
     (output / 'children.inc').write_text(
         extract_struct(tasks, 'M68KChild') + '\n' + '\n'.join(
@@ -206,8 +207,8 @@ def prepare(source, output):
                                                 tasks, tags, memory, runtime, *native,
                                                 doshunks, bptr)},
         actual_functions=(children + ['m68k_devices_take_hold', 'm68k_process_of',
-                                      'm68k_bptr_in'] + registry + lifetime + walker +
-                          list(seglist)),
+                                      'm68k_bptr_in', 'm68k_process_port'] +
+                          registry + lifetime + walker + list(seglist)),
         stack_functions=['m68k_task_stack'] + exec_stack,
         actual_structure='struct M68KChild',
         relocation_list='struct HunkRelocGroup, HUNKRELOC_*, struct HunkRelocTable',

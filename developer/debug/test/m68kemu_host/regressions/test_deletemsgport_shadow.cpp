@@ -128,6 +128,7 @@ struct M68KEmuContext {
         ULONG m68k_addr;
         void *native_ptr;
         UWORD type;
+        UBYTE saved_addr_only;
         UBYTE streams_valid;
         BPTR  stream_native[3];
         ULONG stream_handle[3];
@@ -370,6 +371,38 @@ static ULONG call_FindPort(struct M68KEmuContext *ctx, const char (&name)[N])
     FakeCPU cpu = {};
     cpu.a[1] = name_addr;
     return static_cast<ULONG>(thunk_exec_FindPort(ctx, &cpu));
+}
+
+static void test_saved_first_port_reuse(struct M68KEmuContext *ctx, std::vector<UBYTE> &mem)
+{
+    reset_env(ctx, mem);
+    g_recycle_mode = true;
+    struct MsgPort *old_native = CreateMsgPort();
+    DeleteMsgPort(old_native);
+
+    const ULONG first = 0x6000;
+    const ULONG saved_port = first + M68K_PR_MSGPORT;
+    int ended_task = 0;
+    ctx->m68k_proc = first;
+    shadow_register(ctx, first, &ended_task, shadow_find_layout("Task")->shadow_type);
+    shadow_register(ctx, saved_port, old_native, shadow_find_layout("MsgPort")->shadow_type);
+    ctx->shadow_map[0].saved_addr_only = true;
+    ctx->shadow_map[1].saved_addr_only = true;
+    ctx->pubports[0] = saved_port;
+
+    const ULONG fresh = call_CreateMsgPort(ctx);
+    CHECK(fresh && shadow_lookup(ctx, fresh) == old_native &&
+          !shadow_lookup(ctx, saved_port) && !ctx->pubports[0] && !g_m68k_free_calls &&
+          shadow_lookup(ctx, first) == &ended_task);
+
+    const int deletes = g_native_delete_calls;
+    call_DeleteMsgPort(ctx, saved_port);
+    CHECK(g_native_delete_calls == deletes && ctx->num_owned_ports == 1 &&
+          shadow_lookup(ctx, fresh) == old_native);
+    call_DeleteMsgPort(ctx, fresh);
+    CHECK(g_native_delete_calls == deletes + 1 && ctx->num_owned_ports == 0 &&
+          !shadow_lookup(ctx, saved_port) && !shadow_lookup(ctx, fresh) &&
+          g_m68k_live_allocs == 0 && !g_m68k_bad_free_calls);
 }
 
 int main(void)
@@ -854,6 +887,7 @@ int main(void)
         g_public_ports.clear();
     }
 
+    test_saved_first_port_reuse(&ctx, mem);
     cleanup_ports();
     std::printf("m68kemu deletemsgport shadow: %u checks, %u failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;

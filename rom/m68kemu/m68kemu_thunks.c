@@ -524,8 +524,10 @@ ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task)
     }
     /* one shadow per task: programs call FindTask(NULL) in their loops */
     for (UWORD i = 0; i < ctx->num_shadows; i++)
-        if (ctx->shadow_map[i].native_ptr == task && ctx->shadow_map[i].type == layout->shadow_type &&
-            (!ctx->emu_task || ctx->shadow_map[i].m68k_addr != ctx->m68k_proc))
+        if (!ctx->shadow_map[i].saved_addr_only && ctx->shadow_map[i].native_ptr == task &&
+            ctx->shadow_map[i].type == layout->shadow_type &&
+            ((!ctx->emu_task && !ctx->main_task_reused) ||
+             ctx->shadow_map[i].m68k_addr != ctx->m68k_proc))
         {
             ULONG m68k = ctx->shadow_map[i].m68k_addr;
             if (ctx->shadow_map[i].exec_task)
@@ -2566,7 +2568,8 @@ static ULONG imsg_reply_port(struct M68KEmuContext *ctx, struct MsgPort *port)
     if (!port || !pl)
         return 0;
     for (UWORD i = 0; i < ctx->num_shadows; i++)
-        if (ctx->shadow_map[i].native_ptr == port && ctx->shadow_map[i].type == pl->shadow_type)
+        if (!ctx->shadow_map[i].saved_addr_only && ctx->shadow_map[i].native_ptr == port &&
+            ctx->shadow_map[i].type == pl->shadow_type)
             return ctx->shadow_map[i].m68k_addr;
     if ((mp = shadow_create(ctx, pl, port)))
     {

@@ -127,6 +127,7 @@ int main()
     auto *ctx = M68KEmu_CreateContext(&emu_base);
     CHECK(ctx, "emulation context created");
     ctx->running = TRUE;
+    ctx->orphan.running = TRUE; /* The host task-state stub returns the orphan. */
     m68k_write16(ctx, M68KEMU_RTE_ADDR, M68K_OP_RTE);
     ctx->low_guard = TRUE;
     ctx->m68k_sysbase = M68KEmu_SetupLibBase(ctx, 0, "exec.library", 70,

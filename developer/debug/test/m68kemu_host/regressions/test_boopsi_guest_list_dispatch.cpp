@@ -93,7 +93,10 @@ struct M68KEmuContext
     struct { void *native; ULONG m68k; } tagorigin[8];
     UWORD num_tagorigin;
     char program_name[32];
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[64];
+    struct {
+        ULONG m68k_addr; void *native_ptr; UWORD type;
+        UBYTE saved_addr_only;
+    } shadow_map[64];
     UWORD num_shadows;
     IPTR *handles;
     ULONG num_handles;

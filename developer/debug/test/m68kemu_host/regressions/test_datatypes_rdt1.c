@@ -95,7 +95,9 @@ struct Window { int dummy; };
 struct Requester { int dummy; };
 struct Screen { int dummy; };
 struct M68KStructLayout { const char *name; ULONG m68k_size; UWORD shadow_type; };
-struct ShadowEntry { ULONG m68k_addr; void *native_ptr; UWORD type; };
+struct ShadowEntry {
+    ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE saved_addr_only;
+};
 struct M68KEmuContext {
     UBYTE *mem; ULONG mem_size; BOOL low_guard;
     struct ShadowEntry shadow_map[64]; UWORD num_shadows;
