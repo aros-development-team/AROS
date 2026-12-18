@@ -68,6 +68,7 @@ def device_functions(task_end):
         'io_task_takes_hold', 'io_task_end_tag', 'io_task_end_proc_port',
         'm68k_devices_task_end', 'm68k_devices_take_hold', 'm68k_devices_busy',
         'm68k_devices_cleanup',
+        'io_do_request',
         'm68k_CloseDevice', 'm68k_DoIO', 'm68k_SendIO', 'm68k_CheckIO',
         'm68k_WaitIO', 'm68k_AbortIO',
     )

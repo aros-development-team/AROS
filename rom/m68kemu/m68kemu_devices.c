@@ -2467,6 +2467,43 @@ static BOOL input_request(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE
     return FALSE;
 }
 
+static BYTE io_do_request(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    struct IORequest *io = m->native;
+    if (m->kind != DEV_TIMER)
+    {
+        m68k_gil_release(ctx);
+        BYTE err = DoIO(io);
+        if (m->ownport)
+            io_port_task(m->ownport, NULL);
+        m68k_gil_obtain(ctx);
+        return err;
+    }
+
+    /* Match Exec DoIO's submission. Once BeginIO has run, even a fallback
+       must wait for that request without starting another one. */
+    ULONG addr = m->m68k;
+
+    io->io_Flags = IOF_QUICK;
+    io->io_Message.mn_Node.ln_Type = 0;
+    if (!io->io_Device)
+        return -1;
+    BeginIO(io);
+    if (io->io_Flags & IOF_QUICK)
+        return io->io_Error;
+
+    m->pending = TRUE;
+    if (m68k_wait_timer(ctx, m))
+        return io->io_Error;
+    if (m->native != io || m->m68k != addr || m->lost_process_port)
+        return IOERR_NOCMD;
+
+    m68k_gil_release(ctx);
+    BYTE err = WaitIO(io);
+    m68k_gil_obtain(ctx);
+    return err;
+}
+
 /* exec -456: DoIO(A1) -> D0 error */
 IPTR m68k_DoIO(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -2524,14 +2561,17 @@ IPTR m68k_DoIO(struct M68KEmuContext *ctx, void *cpu)
         if (m->ownport)
             io_port_task(m->ownport, FindTask(NULL));
         m->waiting = TRUE;
-        m68k_gil_release(ctx);
-        BYTE err = DoIO(io);
-        if (m->ownport)
-            io_port_task(m->ownport, NULL);
-        m68k_gil_obtain(ctx);
+        BYTE err = io_do_request(ctx, m);
         if (m->native == io && m->m68k == addr)
         {
             m->waiting = FALSE;
+            if (m->kind == DEV_TIMER)
+            {
+                if (m->lost_process_port)
+                    return (IPTR)(LONG)IOERR_NOCMD;
+                if (m->ownport)
+                    io_port_task(m->ownport, NULL);
+            }
             m->queued = FALSE;
             m->submitter = NULL;
             if (m68k_task_removed(ctx))

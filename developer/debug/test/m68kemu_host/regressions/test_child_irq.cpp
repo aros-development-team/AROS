@@ -71,7 +71,8 @@ struct TestHost
     struct IORequest *program = nullptr;
     struct Message other = {};
     unsigned submissions = 0, collections = 0;
-    bool returned = false;
+    bool returned = false, synchronous = false;
+    unsigned begins = 0;
     struct IORequest *console = nullptr, *console_pending = nullptr;
     unsigned console_opens = 0, console_closes = 0, console_sleeps = 0;
     bool console_signalless = false;
@@ -257,6 +258,8 @@ void AbortIO(struct IORequest *io)
 
 LONG WaitIO(struct IORequest *io)
 {
+    if (io == host.program && host.synchronous)
+        assert(!(io->io_Flags & IOF_QUICK));
     if (io == host.program && !CheckIO(io))
     {
         /* Native blocking collection advances time without running a server. */
@@ -280,6 +283,13 @@ LONG WaitIO(struct IORequest *io)
 }
 LONG DoIO(struct IORequest *io)
 {
+    if (io == host.program)
+    {
+        io->io_Flags = IOF_QUICK;
+        io->io_Message.mn_Node.ln_Type = 0;
+        BeginIO(io);
+        return (io->io_Flags & IOF_QUICK) ? io->io_Error : WaitIO(io);
+    }
     auto *port = io->io_Message.mn_ReplyPort;
     assert(io == host.console && port->mp_Flags == PA_SIGNAL && port->mp_SigTask == FindTask(NULL));
     io->io_Error = 0;
@@ -287,7 +297,19 @@ LONG DoIO(struct IORequest *io)
 }
 struct Message *GetMsg(struct MsgPort *) { return nullptr; }
 
-void BeginIO(struct IORequest *) { std::abort(); }
+void BeginIO(struct IORequest *io)
+{
+    assert(host.synchronous && io == host.program && host.ctx->ioreqs[0].waiting);
+    assert(io->io_Flags == IOF_QUICK && !io->io_Message.mn_Node.ln_Type);
+    ++host.begins;
+    if (io->io_Command == CMD_INVALID)
+    {
+        io->io_Error = IOERR_NOCMD;
+        io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
+        return;
+    }
+    SendIO(io);
+}
 
 void SendIO(struct IORequest *io)
 {
@@ -515,7 +537,18 @@ static void immediate_waits(M68KEmuContext *ctx, void *cpu)
 
 static IPTR timer_call(M68KEmuContext *ctx, void *cpu)
 {
-    immediate_waits(ctx, cpu);
+    if (host.synchronous)
+    {
+        m68k_write16(ctx, TIMER_IO + IO_COMMAND, CMD_INVALID);
+        ctx->mem[TIMER_IO + IO_FLAGS] = 0xff;
+        const LONG quick = static_cast<LONG>(m68k_DoIO(ctx, cpu));
+        assert(quick == IOERR_NOCMD);
+        assert(host.begins == 1 && !host.collections && !host.waits && host.irq_times.empty());
+        assert(ctx->mem[TIMER_IO + IO_FLAGS] == IOF_QUICK && !ctx->ioreqs[0].waiting);
+        assert(ctx->mem[TIMER_IO + IO_ERROR] == static_cast<UBYTE>(IOERR_NOCMD));
+    }
+    else
+        immediate_waits(ctx, cpu);
     ULONG data[8], address[8];
     for (int n = 0; n < 8; ++n)
     {
@@ -527,8 +560,10 @@ static IPTR timer_call(M68KEmuContext *ctx, void *cpu)
     m68k_write32(ctx, TIMER_IO + IO_LENGTH, TIMER_US);
     if (host.timer_case == TimerCase::single)
         child_task->tc_SigRecvd |= REPLY_SIG;  /* Stale wake with no reply. */
-    m68k_SendIO(ctx, cpu);
-    IPTR result = m68k_WaitIO(ctx, cpu);
+    if (!host.synchronous)
+        m68k_SendIO(ctx, cpu);
+    IPTR result = (host.synchronous) ? m68k_DoIO(ctx, cpu) : m68k_WaitIO(ctx, cpu);
+    assert(host.begins == ((host.synchronous) ? 2u : 0u));
     host.returned = true;
     for (int n = 0; n < 8; ++n)
     {
@@ -636,7 +671,7 @@ static bool run_timer(M68KEmuContext *ctx, TimerCase mode)
 
 static bool test_case(const char *label, unsigned level, bool park, bool saturated = false,
                       ArmInWait arm_in_wait = ArmInWait::none,
-                      TimerCase timer = TimerCase::none)
+                      TimerCase timer = TimerCase::none, bool synchronous = false)
 {
     struct M68KEmuLibBase base = {};
     auto ctx = std::unique_ptr<M68KEmuContext, decltype(&M68KEmu_DestroyContext)>(
@@ -700,6 +735,7 @@ static bool test_case(const char *label, unsigned level, bool park, bool saturat
 
     if (timer != TimerCase::none)
     {
+        host.synchronous = synchronous;
         bool ok = run_timer(ctx.get(), timer);
         std::printf("%s %s\n", (ok) ? "PASS" : "FAIL", label);
         return ok;
@@ -1021,7 +1057,10 @@ int main(int argc, char **argv)
     bool ok = vbl && wait && cia && saturated && nested;
     for (auto mode : {TimerCase::single, TimerCase::shared, TimerCase::abort,
                       TimerCase::ignored, TimerCase::foreign})
+    {
         ok &= test_case("timer WaitIO", 3, true, true, ArmInWait::none, mode);
+        ok &= test_case("timer DoIO", 3, true, true, ArmInWait::none, mode, true);
+    }
     if (argc == 2 && !strcmp(argv[1], "child-irq"))
         return ok ? 0 : 1;
     return test_wait_arm() && ok ? 0 : 1;
