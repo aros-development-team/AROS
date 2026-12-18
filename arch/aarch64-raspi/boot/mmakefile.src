@@ -84,6 +84,9 @@ ARM_BSP := aros-$(AROS_TARGET_CPU)-bsp.rom
 #MM hidd-i2c-bcm2708-quick \
 #MM hidd-spi-quick \
 #MM hidd-spi-bcm2708-quick \
+#MM hidd-pwm-quick \
+#MM hidd-pwm-rp1-quick \
+#MM hidd-pwm-bcm2708-quick \
 #MM kernel-hidd-dwi2c-quick \
 #MM kernel-hidd-dwspi-quick \
 #MM kernel-hidd-gfx-quick \
@@ -165,6 +168,9 @@ ARM_BSP := aros-$(AROS_TARGET_CPU)-bsp.rom
 #MM hidd-i2c-bcm2708 \
 #MM hidd-spi \
 #MM hidd-spi-bcm2708 \
+#MM hidd-pwm \
+#MM hidd-pwm-rp1 \
+#MM hidd-pwm-bcm2708 \
 #MM kernel-hidd-dwi2c \
 #MM kernel-hidd-dwspi \
 #MM hidd-vcgfx \
@@ -216,7 +222,9 @@ RASPIFW_FILES     := LICENCE.broadcom bootcode.bin fixup.dat start.elf \
 # hardware.
 # i2c-rtc describes an i2c RTC for battclock; inert until config.txt has
 # e.g. dtoverlay=i2c-rtc,ds3231.
-RASPIFW_OVERLAYS  := overlay_map.dtb bcm2712d0.dtbo i2c-rtc.dtbo
+# pwm and pwm-2chan give the header PWM its pins, GPIO 18 and 19 by default;
+# inert until config.txt has e.g. dtoverlay=pwm-2chan.
+RASPIFW_OVERLAYS  := overlay_map.dtb bcm2712d0.dtbo i2c-rtc.dtbo pwm.dtbo pwm-2chan.dtbo
 
 RASPIWIFIFW_BRANCH := buster
 RASPIWIFIFW_URI    := https://github.com/RPi-Distro/firmware-nonfree/blob/$(RASPIWIFIFW_BRANCH)
@@ -243,7 +251,7 @@ PKG_HANDLERS  := con ram cdrom sfs fat afs pfs3
 # the display whenever vcgfx declines it.
 # The PCIe bridge and its xHCI controller only exist on BCM2711; both drivers
 # find nothing on a Pi 2/3 and stay out of the way.
-PKG_HIDDS     := hiddclass inputclass gfx keyboard mouse bus storage i2c i2c-bcm2708 spi spi-bcm2708 vcgfx fbgfx pci pcibcm2711 pcibcm2712 pcirp1
+PKG_HIDDS     := hiddclass inputclass gfx keyboard mouse bus storage i2c i2c-bcm2708 spi spi-bcm2708 pwm pwm-bcm2708 rp1pwm vcgfx fbgfx pci pcibcm2711 pcibcm2712 pcirp1
 PKG_HIDDS_ARCH := dwi2c dwspi
 PKG_CLASSES   := USB/hub USB/hubss USB/massstorage USB/bootkeyboard USB/bootmouse
 
@@ -309,7 +317,7 @@ distfiles-raspi-aarch64le-bootimg-quick: $(AROSDIR)/aros-$(AROS_TARGET_CPU)-rasp
 # hdmi_drive=2: HDMI rather than DVI signalling, which carries no audio. The
 # Pi 3 firmware picks DVI for some sinks, and only it sets that mode there.
 $(AROSDIR)/config.txt: $(AROSDIR)/$(ARM_BSP) $(SRCDIR)/$(CURDIR)/mmakefile.src
-	@printf "kernel=aros-$(AROS_TARGET_CPU)-raspi.img\nkernel_address=0x80000\ninitramfs $(ARM_BSP) 0x00800000\narm_64bit=1\nenable_uart=1\ndtparam=i2c_arm=on\nframebuffer_depth=32\nframebuffer_ignore_alpha=1\ndisable_overscan=1\ngpu_mem=128\n[pi3]\nhdmi_drive=2\n[pi4]\nmax_framebuffer_width=3840\nmax_framebuffer_height=2160\n[pi5]\nenable_rp1_uart=1\npciex4_reset=0\ndtparam=nvme\nframebuffer_swap=0\n" > $@
+	@printf "kernel=aros-$(AROS_TARGET_CPU)-raspi.img\nkernel_address=0x80000\ninitramfs $(ARM_BSP) 0x00800000\narm_64bit=1\nenable_uart=1\ndtparam=i2c_arm=on\nframebuffer_depth=32\nframebuffer_ignore_alpha=1\ndisable_overscan=1\ngpu_mem=128\n[pi3]\nhdmi_drive=2\n[pi4]\nmax_framebuffer_width=3840\nmax_framebuffer_height=2160\n[pi5]\nenable_rp1_uart=1\npciex4_reset=0\ndtparam=nvme\ndtparam=cooling_fan=on\nframebuffer_swap=0\n" > $@
 
 # .d depfiles are only generated for C sources, not startup64.S
 $(AROSDIR)/aros-aarch64-raspi.img: $(TARGETDIR)/core.bin.o $(foreach f, $(FILES), $(TARGETDIR)/$(f).o) $(foreach f, $(filter-out startup64,$(FILES)), $(TARGETDIR)/$(f).d)

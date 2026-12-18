@@ -1,0 +1,17 @@
+include $(SRCDIR)/config/aros.cfg
+
+#MM hidd-pwm-bcm2708 : hidd-pwm-includes kernel-gpio-bcm2708-includes kernel-openfirmware-includes
+
+USER_CPPFLAGS := \
+               -D__OOP_NOLIBBASE__ \
+               -D__OOP_NOATTRBASES__ \
+               -D__OOP_NOMETHODBASES__
+
+INCLUDE_FILES := pwmbcm2708.h
+%copy_includes path=hidd
+
+%build_module mmake=hidd-pwm-bcm2708 \
+  modname=pwm-bcm2708 modtype=hidd \
+  files="pwm-bcm2708"
+
+%common
