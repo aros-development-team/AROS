@@ -763,7 +763,7 @@ static unsigned v_access_fast(struct VEmit *e, int op, int bytes, int areg, VFix
     unsigned n = 0;
 
     x_alu_r_rm(e, 0, XA_CMP, r, xm(R_STATE, ST_LIMIT));
-    fix[n++] = x_jcc(e, CC_A);
+    fix[n++] = x_jcc(e, CC_AE);
     if (bytes > 1)
     {
         /* a word or long that ends in the next page */

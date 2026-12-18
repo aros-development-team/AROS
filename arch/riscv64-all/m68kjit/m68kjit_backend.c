@@ -36,10 +36,11 @@ const char hjb_engine_name[] = "m68kjit 1.0 (riscv64 translator)";
 
 /* D0-D7 live in a0-a7, A0-A6 in t0-t6 and A7 in ra: the caller-saved
    registers, which the glue stores to the state around a call into C and
-   loads again. s0-s11 are callee-saved, and the glue saves them on entry:
-   they hold the state, guest memory, the flags, mem_size - 4 and the
-   temporaries, which a call into C therefore keeps. gp and tp stay the
-   system's. */
+   loads again. s0-s11 are callee-saved and hold the state, 68k memory,
+   the flags, the fast access limit and temporaries. The glue saves them on
+   entry. The limit is mem_size - 3. A successful host write overlapping a
+   read/write host range sets the limit to 0 until run cleanup.
+   gp and tp stay the system's. */
 #define X_ZERO 0
 #define X_RA   1
 #define X_SP   2
@@ -574,7 +575,7 @@ static unsigned v_access_fast(struct VEmit *e, int op, int bytes, int areg, VFix
     int r = X(areg), val = X(V_VAL);
     unsigned n = 0;
 
-    fix[n++] = rv_branch(e, VC_GTU, r, R_LIMIT, 1);
+    fix[n++] = rv_branch(e, VC_GEU, r, R_LIMIT, 1);
     if (bytes > 1)
     {
         /* a word or long that ends in the next page */
@@ -714,6 +715,7 @@ static void emit_glue(struct HJGlue *g, struct VEmit *e)
     put_insn(e, rv_jalr(X_RA, 5, 0));
     put_insn(e, rv_addiw(X(V_VAL), 10, 0));
     glue_regs(e, 1);
+    put_insn(e, rv_load(2, R_LIMIT, R_STATE, ST_LIMIT));
     put_insn(e, rv_load(2, R_T1, R_STATE, ST_ABORT));
     to_abort = e->n;
     put_insn(e, rv_b(0, X_ZERO, R_T1, BR_NE));
