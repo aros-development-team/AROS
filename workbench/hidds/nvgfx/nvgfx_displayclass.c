@@ -653,7 +653,7 @@ BOOL HIDDNVGfxSwitchToVideoMode(OOP_Object * bm)
     OOP_GetAttr(sync, aHidd_Sync_HTotal,        &htotal);
     OOP_GetAttr(sync, aHidd_Sync_VTotal,        &vtotal);    
     
-    nvlog("[Nouveau] SwitchToVideoMode: modeid %08lx sync %ld kHz %ldx%ld (%ld %ld %ld / %ld %ld %ld)\n",
+    nvlog("[Nouveau] SwitchToVideoMode: modeid %08lx sync %ld Hz %ldx%ld (%ld %ld %ld / %ld %ld %ld)\n",
         (unsigned long)modeid, (long)pixel, (long)hdisp, (long)vdisp, (long)hstart, (long)hend, (long)htotal,
         (long)vstart, (long)vend, (long)vtotal);
 

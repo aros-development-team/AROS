@@ -253,7 +253,7 @@ static struct TagItem * HIDDNVGfxCreateSyncTagsFromConnector(OOP_Class * cl, drm
         
         drmModeModeInfoPtr mode = &connector->modes[i];
 
-        sync[j].ti_Tag = aHidd_Sync_PixelClock;     sync[j++].ti_Data = mode->clock;
+        sync[j].ti_Tag = aHidd_Sync_PixelClock;     sync[j++].ti_Data = mode->clock * 1000;
 
         sync[j].ti_Tag = aHidd_Sync_HDisp;          sync[j++].ti_Data = mode->hdisplay;
         sync[j].ti_Tag = aHidd_Sync_HSyncStart;     sync[j++].ti_Data = mode->hsync_start;
