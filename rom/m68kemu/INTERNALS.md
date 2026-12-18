@@ -469,12 +469,15 @@ containing `auto` alongside `m68kjit.library`. Setting `M68KEMU_CPU` to
 The vector is read where the core reads it, `vectorSlot()`: VBR with bit 0
 clear, base 0 on a 68000 (programs may install their own table).
 
-- **ILLEGAL on MOVEC** (`0x4E7A`/`0x4E7B`) with no program handler: the
-  instruction is skipped and the destination register reads 0, as an MMU that is
-  switched off would answer (SysInfo reads the 68040 TT/MMU registers)
-- **PFLUSH and PTEST**: in supervisor mode, the core runs a NOP in their place.
-  In user mode, they raise a privilege violation. MMUSR reads 0 through the
-  MOVEC skip. There are no translation table walks or MMU emulation.
+- In supervisor mode, a program using **68040 MMU MOVEC** reads back what it wrote
+  to TC, ITT0/1, DTT0/1, MMUSR, URP and SRP. Enable and reserved bits read 0.
+  CPU reset clears the registers. In user mode, MOVEC raises a privilege violation.
+  The core runs its own MOVEC with the USP selector, and the wrapper restores USP
+  and the prefetched extension if an exception or interrupt is taken instead.
+- The emulator skips **MOVEC with an unsupported selector** if the program has no
+  illegal instruction handler. A skipped read returns 0.
+- **PFLUSH and PTEST** do nothing in supervisor mode. PTEST preserves MMUSR.
+  In user mode, both raise a privilege violation.
 - **LINEF**: `emulate040()` executes CINV and CPUSH as no-ops and MOVE16 as a
   16-byte copy (both the `(Ax)+,(Ay)+` and the absolute forms); other F-line
   instructions go to the program's handler, or to the fault stub. The fault
@@ -2452,10 +2455,13 @@ production sources directly.
 | t_exec_add | test_moira_exec.cpp | `MOVEQ #10,D0; ADDI.W #32,D0; RTS` → 42 |
 | t_exec_loop | test_moira_exec.cpp | loop summing 1..10 → 55 |
 | t_exec_memory_access | test_moira_exec.cpp | `MOVE.L` store/load round trip |
-| t_fline_after_040, t_mmu_off, t_mmu_user_privilege | test_moira_exec.cpp | an unhandled F-line after `CINVA`, with or without a `NOP`, reaches the fault stub with the correct PC in the report and frame and the correct frame vector word. A program's vector 11 handler runs and stays installed. `t_mmu_off` checks that PFLUSH and PTEST advance with registers and CCR preserved and that MOVEC reads MMUSR as 0. `t_mmu_user_privilege` checks the stacked PC and SR in a program's vector 8 handler |
+| t_fline_after_040 | test_moira_exec.cpp | an unhandled F-line after `CINVA`, with or without a `NOP`, reaches the fault stub with the correct PC in the report and frame and the correct frame vector word. A program's vector 11 handler runs and stays installed |
 | t_exec_task_final | test_moira_exec.cpp | an `AddTask()` entry on the stack the program supplied, and its `finalPC` routine with the entry's D0 |
+| t_mmu_off, t_mmu_user_privilege | test_moira_exec.cpp | PFLUSH and PTEST preserve registers and CCR, PTEST preserves reset and written MMUSR, and user mode takes vector 8 with the correct stacked PC and SR |
+| t_mmu_movec_* | test_moira_exec.cpp | MMU MOVEC masks, per-CPU reset, PC and CCR, custom vector 4, vector 8, and preservation of USP and MMUSR across preemption |
 | (integration) | test_hello_thunks.cpp | A-line trap → `OpenLibrary` and `PutStr` thunks → return |
 | t_decline_*, t_moveq_*, t_no_cpu_*, t_run_fails | test_engine.cpp | the engine slice with two small test engines: a program ends as without an engine, values and flags of an engine come back, no engine CPU with `auto` and with `jit`, a `run()` that fails, and which start lines are information and which are errors |
+| t_decline_mmu_movec | test_engine.cpp | MMUSR write and read through engine decline, with execution resuming across both transfers |
 | t_fpu_rte_format3, t_fpu_step_exception*, t_fpu_run_exception* | test_engine.cpp | format 3 RTE and vector restoration, and format 0 and 3 arithmetic FPU exceptions from a Line-F step and a slice including VBR 0 |
 | task trap | regressions/run_trapcode.py, test_trapcode.cpp | `tc_TrapCode` entry and return, FPU arithmetic frames of formats 3 and 0, the default handler and the stack limits |
 | engine profile | regressions/run_engine_profile.py, test_engine_profile.c | base and 68040 FPU profile negotiation, including selection of 1.2 exception delivery and fallback when it is unavailable |
@@ -2484,7 +2490,7 @@ production sources directly.
 ### Test Gaps
 
 - No tests for the custom chip registers, the CIA model or beam advancement
-- No tests for `Supervisor()`, the MOVEC skip or the 68040 instruction emulation
+- No tests for `Supervisor()` or the 68040 instruction emulation
 - No tests for the generated thunk fallback or for unimplemented LVOs
 - The hunk loaders, the seglist copy and the 68k library loader are tested on the
   host only, through the extracted functions above, not on AROS
@@ -2536,6 +2542,8 @@ Further limitations visible in the code:
   bitmap: there is no shadow of the pixels. `UnLockBitMapTagList` passes
   `UBMI_UPDATERECTS` through the generic tag conversion, which does not
   convert the rectangle list.
+- The 68040 MMU bank provides register readback with translation disabled.
+  There is no address translation, table walking or address translation cache.
 - A commodities broker stays registered when its program ends. The handle of
   a deleted object stays in the table. Deleting a parent before its children
   can leave them linked to freed storage, and deleting a port that a live
