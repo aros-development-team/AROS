@@ -5,7 +5,7 @@ These checks compile the engine of `workbench/libs/m68kjit`
 host's processor (`arch/<cpu>-all/m68kjit/m68kjit_backend.c`) for the host,
 with its test seams (`M68KJIT_TEST_SEAMS`), and exercise it through the
 interface of `rom/m68kemu/m68kemu_engine.h`. From `m68kjit_intern.h` they
-take only the table of operations, the test seams and the self test of the
+take the table of operations, domain state, test seams and the self test of the
 encoder. The checks run the code the translator generates, so the host is
 one of AArch64 (macOS or Linux), x86_64 (Linux) or riscv64 (Linux), or an
 emulator of one; on another processor the generic code generator runs
@@ -141,7 +141,7 @@ state, opcode-only delivery and the frame FSAVE sees after RTE.
 
 ## What is checked
 
-36 groups. A stub host owns the 68k memory (1 MiB in most groups, 16 or
+A stub host owns the 68k memory (1 MiB in most groups, 16 or
 32 MiB where a check needs it), answers the accesses
 the engine sends it as `m68kemu.library` does for its ranges (CIA and
 custom chip pages, the low-memory guard, the bitplane mirror, reads outside
@@ -158,6 +158,9 @@ memory as 0), and dispatches the few library calls the test programs make.
 | `memory-routing`, `custom-page`, `endian`, `map-change-fetch` | which accesses go to the host and which do not, at every width and alignment, and a changed map |
 | `mmio-write-yield` | MMIO write yields, C-host IRQ patch/resume (no 68k handler), CCR, EA, FPU |
 | `invalidation`, `code-changes`, `code-reset` | changed code after `invalidate`, and more blocks than the engine's code memory keeps, with a nested call on a second CPU |
+| `immediate-patch`, `patch-stores`, `patch-extension` | patches without a flush between runs and within one run, odd and crossing stores, a page holding only an extension word |
+| `patch-running`, `patch-cpus`, `patch-wrap` | a later instruction on reentry, shared translations and generation wrap during a store |
+| `patch-helpers`, `shared-data` | FPU and host writes, a read callback, stores beside code without calling C, saved byte comparisons and page flags after reset |
 | `growth` | the code memory, the block table and the guest bytes doubling up to their largest sizes and no further, with each allocation of the next size made to fail once; no growth for a program that only translates the same code again |
 | `word-division`, `long-division`, `zero-divisor-state`, `div-host-read` | the word and the long divisions against an oracle worked out in the checks, their overflows among them; a zero divisor; and a divisor the engine would have to read through the host |
 | `dbcc-targets`, `full-index`, `encoder`, `output-buffers-and-counters` | DBcc and its branch targets, the full index addressing modes, the self test of the AArch64 encoder, the exit and counter buffers |
@@ -174,6 +177,10 @@ easy to get wrong: shifts and rotates, bit fields, ADDX, SUBX and NEGX, CAS
 and CAS2, the long and the word multiplications and divisions, MOVEP, the
 decimal instructions, the bit instructions, MOVEM, CHK and CMP2, Scc and
 DBcc.
+
+Before the random cases, Moira executes a `MOVES.W` that the engine declines
+and that patches code. The next run of the engine must see the patch
+without a cache call.
 
 - Where Moira completes the instruction, the engine either completes it
   with the same result or declines it with nothing changed, which the

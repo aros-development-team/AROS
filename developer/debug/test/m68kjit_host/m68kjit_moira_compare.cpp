@@ -103,9 +103,10 @@ public:
     int exception = 0;      /* the vector of an exception taken by the last instruction, or 0 */
     bool host_trap = false; /* the host stopped the last instruction (SIGFPE) */
 
-    u8 read8(u32 addr) const override { return addr < ARENA ? refmem[addr] : 0; }
+    uint8_t *ram = refmem;
+    u8 read8(u32 addr) const override { return (addr < ARENA) ? ram[addr] : 0; }
     u16 read16(u32 addr) const override { return (u16)(read8(addr) << 8 | read8(addr + 1)); }
-    void write8(u32 addr, u8 val) const override { if (addr < ARENA) refmem[addr] = val; }
+    void write8(u32 addr, u8 val) const override { if (addr < ARENA) ram[addr] = val; }
     void write16(u32 addr, u16 val) const override { write8(addr, (u8)(val >> 8)); write8(addr + 1, (u8)val); }
     void willExecute(M68kException exc, u16 vector) override { (void)exc; exception = vector ? vector : 255; }
 
@@ -468,6 +469,44 @@ static bool same_regs(const Regs &a, const Regs &b, bool with_pc)
            (!with_pc || a.pc == b.pc);
 }
 
+/* Run the declined MOVES.W on Moira in the same RAM, then resume at
+   the branch without invalidate. Only the first back edge compares. */
+static bool fallback_patch(Ref &ref, const M68KEngOps *ops, const M68KEngDomain *domain,
+                           M68KEngCPU *cpu)
+{
+    static const uint8_t code[] = {
+        0x70, 0x01,                         // MOVEQ #1,D0
+        0x51, 0xCA, 0xFF, 0xFC,             // DBF D2,start
+        0x0E, 0x50, 0x18, 0x00,             // MOVES.W D1,(A0)
+        0x60, 0xF4                          // BRA.S start
+    };
+    M68KEngExit x{};
+    Regs in{}, out{};
+    ULONG value = 0;
+
+    memcpy(engmem + CODE, code, sizeof(code));
+    x.size_of = sizeof(x);
+    in.pc = CODE + 6;
+    in.sr = M68KENG_SR_AT_CREATE;
+    in.a[0] = CODE;
+    in.d[1] = 0x7002;
+    if (ops->set_reg(cpu, M68KENG_REG_PC, CODE) || ops->set_reg(cpu, M68KENG_REG_A0, CODE) ||
+        ops->set_reg(cpu, M68KENG_REG_D0 + 1, in.d[1]) || ops->run(cpu, 16, &x) ||
+        x.reason != M68KENG_STOP_UNSUPPORTED || x.pc != in.pc || x.retired != 2 ||
+        ops->get_reg(cpu, M68KENG_REG_D0, &in.d[0]) || in.d[0] != 1 ||
+        ops->get_reg(cpu, M68KENG_REG_D0 + 2, &in.d[2]))
+        return false;
+    ref.ram = engmem;
+    bool ok = ref.step(in, out);
+    ref.ram = refmem;
+    if (!ok || out.pc != CODE + 10 || engmem[CODE + 1] != 2)
+        return false;
+    return !ops->set_reg(cpu, M68KENG_REG_PC, out.pc) && !ops->run(cpu, 5, &x) &&
+           x.reason == M68KENG_STOP_BUDGET && x.retired == 5 && x.pc == CODE &&
+           !ops->get_reg(cpu, M68KENG_REG_D0, &value) && value == 2 &&
+           domain->epoch == 2 && domain->comparisons == 1;
+}
+
 int main(int argc, char **argv)
 {
     unsigned long cases = argc > 1 ? strtoul(argv[1], NULL, 0) : 1000000ul;
@@ -512,6 +551,13 @@ int main(int argc, char **argv)
     }
     memcpy(refmem, image, ARENA);
     ref.start();
+    if (!fallback_patch(ref, ops, domain, cpu))
+    {
+        printf("Moira fallback patch failed\n");
+        ops->cpu_destroy(cpu);
+        ops->domain_destroy(domain);
+        return 1;
+    }
 
     if (argc > 3)
         show_each = strtoul(argv[3], NULL, 0);
