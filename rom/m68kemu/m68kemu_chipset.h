@@ -120,6 +120,7 @@ struct M68KChipset
     ULONG   vbl_efreq;
 
     UWORD   dmacon, intena, intreq, adkcon;
+    UWORD   intena_os;          /* startup enables visible only in INTENAR */
     struct M68KBlitter blitter;
 
     /* Custom chip beam position counter (PAL: 313 lines × 227 clocks) */
