@@ -1524,6 +1524,13 @@ original message, as it does for calls outside the program's tasks.
   `pens_forget()`, and `M68KEmu_DestroyContext()` releases any pens still held
   on open screens under `LockIBase(0)`; display info: `GetVPModeID`,
   `FindDisplayInfo`, `GetDisplayInfoData`
+- `VideoControl` (-708) writes each native SET or CLR reply into the program's
+  original GET item, even if another tag caused an error. It pairs the native
+  array with `m68k_next_tag()` across `TAG_MORE`, `TAG_IGNORE` and `TAG_SKIP`.
+  Scalars and NULL pass through. `VTAG_VIEWPORTEXTRA_GET` returns a shadow
+  with signed `DisplayClip` bounds, `Flags`, `Origin` and the ViewPort link.
+  `VTAG_ATTACH_CM_GET` reuses a screen's embedded ViewPort or creates a
+  ViewPort shadow. Normal and coerced display info use `FindDisplayInfo` handles
 - `Move`, `Draw`, `RectFill`, `ScrollRaster`, `SetAPen`, `SetBPen`, `SetDrMd`,
   `SetABPenDrMd`
 - GELS (VSprites, Bobs, AnimObs): the bridge has no native counterpart for a
@@ -2816,6 +2823,12 @@ Further limitations visible in the code:
 - Changes to code during a run outside the program's own stores, cache
   calls and library calls can go unseen until the next entry into
   `m68kjit`.
+- `VideoControl` cannot project a native `VTAG_BATCH_ITEMS_GET` list or a
+  `VTAG_ALPHAHOOK_GET` callback. For these non-NULL results and failed shadow
+  or handle allocations, the program keeps the GET tag with zero data.
+  The native status is unchanged. Only in-place replies in the converted
+  array are copied back. `VTAG_NEXTBUF_CM` does not convert another list,
+  and `VC_*_Query` and `VTAG_IMMEDIATE` write through pointers outside the items.
 - The I/O polling bound does not limit a native `audio.device` call.
   A stalled worker can block its caller indefinitely.
 - `LockBitMapTagList` with `LBMI_BASEADDRESS` returns NULL for a bitmap whose
