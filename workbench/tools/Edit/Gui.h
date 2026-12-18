@@ -28,6 +28,7 @@ struct Scroll
 struct gv
 {
 	UWORD left,    top;              /* Upper left corner of edit area */
+	UWORD panelleft, gutterwidth; /* Tabs remain full width; numbers are text-only */
 	UWORD right,   bottom;           /* Bottom right corner */
 	UWORD nbline,  nbcol;            /* Nb. of visible lines/columns */
 	UWORD topcurs, botcurs;          /* Max positions before to scroll */
@@ -64,6 +65,9 @@ long            setup       ( void );
 void            load_pens   ( void );
 void            free_prop   ( struct Scroll * );
 void            adjust_win  ( struct Window *, BYTE PrjBar );
+void            adjust_win_for_project(struct Window *, BYTE PrjBar, struct _project *);
+UWORD           line_number_gutter_width(struct _project *);
+void            sync_line_number_menu(void);
 struct Scroll * add_prop    ( struct Window * );
 CONST_STRPTR    GetMenuText ( ULONG );
 void            prop_adj    ( struct _project *p);
