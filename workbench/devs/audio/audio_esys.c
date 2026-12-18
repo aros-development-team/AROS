@@ -13,6 +13,8 @@
 
 #include "audio_intern.h"
 #include <proto/dos.h>
+#include <resources/task.h>
+#include <proto/task.h>
 
 ETASK *global_eta;
 
@@ -31,6 +33,42 @@ ESYS *emasys;
 
 STRPTR PROCESS_NAME = "audio.device slave";
 
+APTR TaskResBase;
+static struct Hook exitHook;
+static BOOL slaveExited;
+
+/* Exec's finaliser calls RemTask on the worker after TaskBody returns to DOS.
+ * A different task can close the device, so it cannot use ChildWait here.
+ */
+AROS_UFH3(static IPTR, SlaveRemoved,
+    AROS_UFHA(struct Hook *, hook, A0),
+    AROS_UFHA(struct Task *, task, A2),
+    AROS_UFHA(struct TaskNotifyMsg *, msg, A1))
+{
+    AROS_USERFUNC_INIT
+
+    (void)hook;
+    if (msg->tnm_Action == TNA_REMOVED &&
+        (IPTR)task == __atomic_load_n(&ematsys0.ts_workeraddr, __ATOMIC_ACQUIRE) &&
+        task == FindTask(NULL))
+        __atomic_store_n(&slaveExited, TRUE, __ATOMIC_RELEASE);
+    return 0;
+
+    AROS_USERFUNC_EXIT
+}
+
+static void WaitSlaveExit(void)
+{
+    while (!__atomic_load_n(&slaveExited, __ATOMIC_ACQUIRE))
+        Delay(1);
+
+    /* task.resource holds its shared lock across the callback. Removing the
+     * hook takes it exclusively, so even the hook has left our code now.
+     */
+    RemTaskNotifyHook(&exitHook);
+    ematsys0.ts_workeraddr = 0;
+}
+
 BOOL InitSLAVE(void)
 {
     struct TagItem NPTags[] =
@@ -41,11 +79,17 @@ BOOL InitSLAVE(void)
     { NP_StackSize, PROCESS_STACK },
     { TAG_DONE, 0 } };
 
+    TaskResBase = OpenResource("task.resource");
+    exitHook.h_Entry = (HOOKFUNC)SlaveRemoved;
+    slaveExited = FALSE;
+    if (!TaskResBase || !AddTaskNotifyHook(&exitHook))
+        return KEYO;
+
     InitAudioAck(&ematsys0.ts_start);
-    ematsys0.ts_slavetask = (struct Task *)CreateNewProc(NPTags);
-    if (!ematsys0.ts_slavetask)
+    if (!CreateNewProc(NPTags))
     {
         FreeSignal(ematsys0.ts_start.signal);
+        RemTaskNotifyHook(&exitHook);
         return KEYO;
     }
 
@@ -53,7 +97,7 @@ BOOL InitSLAVE(void)
     if (global_eta)
         return OKEY;
 
-    ematsys0.ts_slavetask = NULL;
+    WaitSlaveExit();
     return KEYO;
 }
 
@@ -67,10 +111,11 @@ BOOL InitSLAVE(void)
 
 VOID FreeSLAVE(void)
 {
-    if (ematsys0.ts_slavetask)
+    if (ematsys0.ts_workeraddr)
     {
         audio_CLOSE(global_eta);
-        ematsys0.ts_slavetask = NULL;
+        WaitSlaveExit();
+        global_eta = NULL;
     }
 }
 

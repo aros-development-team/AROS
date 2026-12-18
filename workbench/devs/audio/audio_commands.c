@@ -1086,6 +1086,8 @@ LONG TaskBody(void)
     EUNIT *unit;
     BOOL close = TRUE;
 
+    /* Even a failed worker can exit before CreateNewProc returns to the opener. */
+    __atomic_store_n(&ematsys0.ts_workeraddr, (IPTR)FindTask(NULL), __ATOMIC_RELEASE);
     global_eta = eta;
     if (eta)
         eta->et_slavetask = FindTask(NULL);

@@ -33,6 +33,7 @@ struct audiobase
     struct Device Dev;
     UWORD DevState;
     ULONG OpenCount;
+    BOOL Expunging;
 };
 
 //////////////////////////////////////////////////////////////////////////////
@@ -100,7 +101,7 @@ struct AudioAck
 
 struct TaskSys
 {
-    struct Task *ts_slavetask;
+    IPTR ts_workeraddr; /* Identity only. Exec can free the Task before the closer wakes. */
     struct AudioAck ts_start;
 };
 typedef struct TaskSys TSYS;

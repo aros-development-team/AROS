@@ -25,11 +25,15 @@ def prepare(root, output, fixture):
     device = root / 'workbench/devs/audio'
     source = (device / 'audio_commands.c').read_text(encoding='latin-1')
     header = (device / 'audio_intern.h').read_text(encoding='latin-1')
+    task = (root / 'rom/task/task.h').read_text(encoding='latin-1')
     macro_sources = (
+        (task, ('TNA_REMOVED',)),
         (header, ('PROCESS_STACK', 'OKEY', 'KEYO', 'IONOERROR', 'DEVF_DELEXP',
                   'CMD_ABORTIO', 'CMD_CLOSE', 'UNIT_STOP')),
         ((root / 'compiler/include/dos/dos.h').read_text(encoding='latin-1'),
          ('SIGBREAKB_CTRL_C', 'SIGBREAKF_CTRL_C')),
+        ((root / 'compiler/include/exec/libraries.h').read_text(encoding='latin-1'),
+         ('LIBF_DELEXP',)),
         ((root / 'compiler/include/exec/ports.h').read_text(encoding='latin-1'),
          ('PF_ACTION', 'PA_SIGNAL', 'PA_SOFTINT', 'PA_IGNORE', 'PA_CALL')),
         ((root / 'compiler/include/utility/tagitem.h').read_text(encoding='latin-1'),
@@ -42,6 +46,7 @@ def prepare(root, output, fixture):
               for body, names in macro_sources for name in names]
     types = [header[header.index('struct ' + name + '\n{'):].split('\n};', 1)[0] + '\n};'
              for name in ('AudioAck', 'TaskSys', 'EmaSys', 'audiobase')]
+    types.append(task[task.index('struct TaskNotifyMsg\n{'):].split('\n};', 1)[0] + '\n};')
     (output / 'audio_worker_config.inc').write_text('\n'.join(macros + types) + '\n')
     names = ('UnitReWrite', 'audio_LOCK', 'audio_FINISH', 'audio_PERVOL',
              'ReplyWaitCycles', 'audio_WAITCYCLE', 'wait_audio_cycle',
@@ -55,7 +60,7 @@ def prepare(root, output, fixture):
              'audio_CLEAR', 'audio_UPDATE')
     if fixture == 'open-nowait':
         entry = source.index('LONG TaskBody(void)')
-        start = source.index('    global_eta = eta', entry)
+        start = source.index('\n', source.index('    BOOL close = TRUE;', entry)) + 1
         end = source.index('    SignalAudioAck(&ematsys0.ts_start);', start)
         end = source.index('\n', end)
         (output / 'audio_startup.inc').write_text(source[start:end] + '\n')

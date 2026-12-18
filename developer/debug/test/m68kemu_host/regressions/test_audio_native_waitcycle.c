@@ -163,11 +163,17 @@ static BOOL interrupt_wait;
 static EUNIT *flush_incoming;
 static BOOL worker_leaving;
 #ifdef FIXTURE_TEST_OPEN_NOWAIT
+struct Hook;
+typedef IPTR (*HOOKFUNC)(struct Hook *, struct Task *, struct TaskNotifyMsg *);
+struct Hook { HOOKFUNC h_Entry; };
+static struct Hook *task_hook;
 static struct TaskSys ematsys0;
 static ETASK *next_start;
 static BOOL worker_live, start_pending, break_on_close;
 static unsigned worker_starts, worker_shutdowns, free_commands;
 static void (*after_dev_unlock)(void);
+static void (*before_dispatch)(void);
+static void (*before_exit)(void);
 #endif
 
 #define CHECK(test) do { \
@@ -398,6 +404,7 @@ static ULONG SetSignal(ULONG signals, ULONG mask)
     return former;
 }
 
+static void Forbid(void) { CHECK(current == &worker); }
 static void Delay(ULONG ticks);
 static ULONG Wait(ULONG mask);
 static void pump_worker(void);
@@ -409,6 +416,20 @@ static VOID free_ETask(const ETASK *eta)
     worker_shutdowns++;
 #endif
 }
+
+#ifdef FIXTURE_TEST_OPEN_NOWAIT
+static ULONG GetETaskID(const struct Task *task) { return (task == &worker) ? 1 : 0; }
+
+static void notify_removal(struct Task *task)
+{
+    struct TaskNotifyMsg msg = { .tnm_Action = TNA_REMOVED, .tnm_Task = task };
+    struct Task *previous = current;
+
+    current = task;
+    task_hook->h_Entry(task_hook, task, &msg);
+    current = previous;
+}
+#endif
 
 VOID ResetUnit(EUNIT *unit);
 VOID ReplyWaitCycles(EUNIT *unit, ETASK *eta);
@@ -462,7 +483,24 @@ static void pump_worker(void)
         interrupt_wait = FALSE;
         Signal(current, SIGBREAKF_CTRL_C);
     }
+    if (worker_leaving)
+    {
+#ifdef FIXTURE_TEST_OPEN_NOWAIT
+        if (before_exit)
+            before_exit();
+        /* Only this second turn returns through DOS to Exec's finaliser. */
+        if (task_hook)
+            notify_removal(&worker);
+        worker_live = FALSE;
+#endif
+        worker_leaving = FALSE;
+        return;
+    }
 
+#ifdef FIXTURE_TEST_OPEN_NOWAIT
+    if (before_dispatch)
+        before_dispatch();
+#endif
     current = &worker;
 #ifdef FIXTURE_TEST_OPEN_NOWAIT
     if (start_pending)
@@ -478,13 +516,15 @@ static void pump_worker(void)
 #endif
         dispatch_worker(global_eta);
     current = previous;
-    if (worker_leaving)
-    {
-        worker_leaving = FALSE;
 #ifdef FIXTURE_TEST_OPEN_NOWAIT
-        worker_live = FALSE;
-#endif
+    /* A different task can exit after the acknowledgement, before our worker. */
+    if (worker_leaving && task_hook)
+    {
+        struct Task other = { 0 };
+
+        notify_removal(&other);
     }
+#endif
 }
 
 static struct IOAudio request(struct MsgPort *reply, UWORD command, UBYTE flags)
@@ -888,6 +928,47 @@ static struct Process *CreateNewProc(const struct TagItem *tags)
     return &process;
 }
 
+static struct Task *FindTaskByPID(ULONG id)
+{
+    /* Dispatched between the Running and Ready scans, still in TaskBody. */
+    if (worker_leaving && before_exit)
+        return NULL;
+    return (id == GetETaskID(&worker) && worker_live) ? &worker : NULL;
+}
+
+#define AROS_UFH3(result, name, a, b, c) result name(a, b, c)
+#define AROS_UFHA(type, name, reg) type name
+#define AROS_USERFUNC_INIT
+#define AROS_USERFUNC_EXIT
+
+static APTR OpenResource(const char *name)
+{
+    (void)name;
+    return &task_hook;
+}
+
+static BOOL AddTaskNotifyHook(struct Hook *hook)
+{
+    if (task_hook)
+        return FALSE;
+    task_hook = hook;
+    return TRUE;
+}
+
+static void RemTaskNotifyHook(struct Hook *hook)
+{
+    if (task_hook == hook)
+        task_hook = NULL;
+}
+
+static BOOL AttemptSemaphore(struct SignalSemaphore *sem)
+{
+    if (sem->owner && sem->owner != current)
+        return FALSE;
+    ObtainSemaphore(sem);
+    return TRUE;
+}
+
 static BOOL InitESYS(void) { return OKEY; }
 static void FreeESYS(void) {}
 
@@ -936,16 +1017,31 @@ static BOOL open_device(struct audiobase *base, struct IORequest *io)
         return FALSE;
     }
     base->Dev.dd_Library.lib_OpenCnt++;
+    base->Dev.dd_Library.lib_Flags &= ~LIBF_DELEXP;
     io->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
     return TRUE;
+}
+
+static BOOL expunge_device(struct audiobase *base)
+{
+    if (base->Dev.dd_Library.lib_OpenCnt == 0 && fixture_Expunge(base))
+    {
+        CHECK(!worker_live && !task_hook);
+        return TRUE;
+    }
+    base->Dev.dd_Library.lib_Flags |= LIBF_DELEXP;
+    return FALSE;
 }
 
 static BOOL close_device(struct audiobase *base, struct IORequest *io)
 {
     if (!fixture_Close(base, io))
         return FALSE;
+    if (!base->OpenCount)
+        CHECK(!worker_live && !task_hook);
     base->Dev.dd_Library.lib_OpenCnt--;
-    return FALSE;
+    return base->Dev.dd_Library.lib_OpenCnt == 0 &&
+           (base->Dev.dd_Library.lib_Flags & LIBF_DELEXP) && expunge_device(base);
 }
 
 static void init_lifetime_fixture(struct AudioFixture *fixture)
@@ -1062,6 +1158,53 @@ static void test_overlapping_opens(void)
     close_device(&base, &reopened.ioa_Request);
 }
 
+static struct audiobase *expunge_base;
+
+static void expunge_at_zero_count(void)
+{
+    struct Task *previous = current;
+
+    before_dispatch = NULL;
+    current = &recipient;
+    CHECK(expunge_base->Dev.dd_Library.lib_OpenCnt == 0 && !expunge_device(expunge_base));
+    current = previous;
+}
+
+static void expunge_during_exit(void)
+{
+    struct Task *previous = current;
+
+    /* The lifecycle semaphore also permits recursive acquisition by its owner. */
+    BOOL missed = worker_live && worker_leaving && !FindTaskByPID(GetETaskID(&worker));
+    BOOL deferred = !fixture_Expunge(expunge_base);
+
+    current = (previous == &caller) ? &recipient : &caller;
+    if (missed && deferred && !fixture_Expunge(expunge_base))
+        before_exit = NULL;
+    current = previous;
+}
+
+static void test_worker_expunge(void)
+{
+    struct AudioFixture fixture = { 0 };
+    struct audiobase base = { 0 };
+    struct IOAudio opening = request(NULL, CMD_READ, 0);
+
+    init_lifetime_fixture(&fixture);
+    expunge_base = &base;
+    before_dispatch = expunge_at_zero_count;
+    after_dev_unlock = expunge_at_zero_count;
+    CHECK(open_device(&base, &opening.ioa_Request) && !before_dispatch);
+    base.Dev.dd_Library.lib_Flags |= LIBF_DELEXP;
+    before_exit = expunge_during_exit;
+    current = &recipient;
+    CHECK(close_device(&base, &opening.ioa_Request) && !before_exit && !task_hook);
+    current = &caller;
+    CHECK(!worker_live && !global_eta && base.Expunging);
+    CHECK(!open_device(&base, &opening.ioa_Request) &&
+          opening.ioa_Request.io_Error == IOERR_OPENFAIL && !worker_live);
+}
+
 static void test_lifecycle_acknowledgements(BOOL exhaust_signals)
 {
     struct AudioFixture fixture = { 0 };
@@ -1092,9 +1235,14 @@ static void test_lifecycle_acknowledgements(BOOL exhaust_signals)
 
     next_start = NULL;
     interrupt_wait = TRUE;
+    expunge_base = &base;
+    before_exit = expunge_during_exit;
     CHECK(!open_device(&base, &opening.ioa_Request));
     CHECK(opening.ioa_Request.io_Error == IOERR_OPENFAIL && !worker_live &&
           !start_pending && (caller.signals & SIGBREAKF_CTRL_C));
+    CHECK(expunge_device(&base) && !before_exit && !task_hook);
+    if (worker_leaving)
+        pump_worker(); /* Finish a premature return before the next case. */
 }
 
 #endif
@@ -1241,6 +1389,7 @@ int main(void)
     test_lifecycle_acknowledgements(FALSE);
     test_lifecycle_acknowledgements(TRUE);
     test_overlapping_opens();
+    test_worker_expunge();
 #elif defined(FIXTURE_TEST_STOP_WAITCYCLE)
     test_stop_waitcycle();
 #elif defined(FIXTURE_TEST_STOP_START)

@@ -6,6 +6,10 @@ Ctrl-C signal intact. I/O replies use the configured reply port action.
 If the device rejects a WRITE or flushes it before accepting it for
 playback, its synchronous reply callback runs in the submitting task.
 
+Limitations
+
+If the worker stalls, the caller waiting for it blocks indefinitely.
+
 NOTICE(2010-06-26):
 
 This is an original README file that acompanied the audio.device package. The

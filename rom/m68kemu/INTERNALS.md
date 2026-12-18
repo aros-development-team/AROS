@@ -2025,6 +2025,10 @@ or context teardown can collect the copy after the mark clears.
 The native worker acknowledges startup, command handling and shutdown
 independently of the program's reply port. The port still carries ordinary
 I/O replies, including when its action is `PA_IGNORE`.
+The first open fails if the device cannot register with `task.resource`.
+If the first open fails after launching the worker, it waits for the worker's
+self-removal notification and unregisters the hook before allowing expunge.
+The last native close does the same.
 
 Submitting a bound request or releasing an audio copy can poll a draining mark
 at lock depth one for up to ten one-tick delays. The caller releases the
@@ -2142,6 +2146,7 @@ m68k: CloseDevice(io)                     aborts an in-flight non-audio request 
                                           binding (deferred close waits for CloseDevice retry or
                                           teardown); an audio original stays open if it still has
                                           copies after the close attempt
+                                          The last native audio close waits for worker exit.
 ```
 
 `IND_ADDHANDLER` installs a native input handler at the guest priority.
@@ -2493,6 +2498,8 @@ Messages the code prints mark the first group.
 
 Further limitations visible in the code:
 
+- The I/O polling bound does not limit a native `audio.device` call.
+  A stalled worker can block its caller indefinitely.
 - `LockBitMapTagList` with `LBMI_BASEADDRESS` returns NULL for a bitmap whose
   pixels are not in the program's memory, which is every native chunky
   bitmap: there is no shadow of the pixels. `UnLockBitMapTagList` passes

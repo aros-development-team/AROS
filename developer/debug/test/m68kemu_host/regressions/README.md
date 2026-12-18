@@ -2246,7 +2246,11 @@ open with the existing allocation key must leave the owner's channels
 and worker intact and return failure to the generated device wrapper.
 The fixture also checks cleanup when a first open fails and preserves
 Ctrl-C during startup and close, including when no signal is free. The Exec double models
-the public count update and overlaps open and close at that boundary. Pass
+the public count update and overlaps open and close at that boundary.
+It models expunge during startup and shutdown. A PID lookup misses the live
+worker after acknowledgement. Both failed startup and last close by a
+different task must wait for the worker's own removal notification and
+unregister the hook before expunge can succeed. Pass
 `--source-root /path/to/aros` through `AUDIO_OPEN_NOWAIT_ARGS`
 to select a tree with the same worker layout. The audio-open-key fixture also checks GIL
 ownership on successful and failed allocating guest opens.

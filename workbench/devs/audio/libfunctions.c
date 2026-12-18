@@ -145,6 +145,7 @@ static int GM_UNIQUENAME( Init)
     InitSemaphore(&emasys0.es_devsem);
     InitSemaphore(&emasys0.es_submitsem);
     AudiolDevice->OpenCount = 0;
+    AudiolDevice->Expunging = FALSE;
 
     return TRUE;
 }
@@ -218,6 +219,13 @@ static int GM_UNIQUENAME( Open)
     struct IOAudio * audioio = (struct IOAudio *)ioreq;
 
     ObtainSemaphore(&emasys0.es_devsem);
+    if (AudioDevice->Expunging)
+    {
+        ioreq->io_Error = IOERR_OPENFAIL;
+        ioreq->io_Device = (struct Device *)-1;
+        ReleaseSemaphore(&emasys0.es_devsem);
+        return FALSE;
+    }
 
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
     // 24.9 Ok each time OpenDevice() is called do these: set no error.
@@ -304,6 +312,23 @@ static int GM_UNIQUENAME( Close)
     return DevClose((struct IOAudio *)ioreq, AudioDevice);
 }
 
+static int GM_UNIQUENAME(Expunge)(LIBBASETYPEPTR AudioDevice)
+{
+    BOOL idle;
+
+    if (!AttemptSemaphore(&emasys0.es_devsem))
+        return FALSE;
+    /* This protects worker lifetime. It cannot serialize removal with entry
+     * to the generated vectors on other CPUs.
+     */
+    idle = !AudioDevice->Expunging && AudioDevice->OpenCount == 0 && !ematsys0.ts_workeraddr;
+    if (idle)
+        AudioDevice->Expunging = TRUE;
+    ReleaseSemaphore(&emasys0.es_devsem);
+    return idle;
+}
+
 ADD2INITLIB(GM_UNIQUENAME(Init), 0)
 ADD2OPENDEV(GM_UNIQUENAME(Open), 0)
 ADD2CLOSEDEV(GM_UNIQUENAME(Close), 0)
+ADD2EXPUNGELIB(GM_UNIQUENAME(Expunge), 0)

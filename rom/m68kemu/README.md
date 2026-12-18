@@ -414,6 +414,8 @@ within the emulator.
 ### Device I/O
 
 - Endianness issues for structured (non-byte) io_Data buffers
+- A stalled native `audio.device` worker can block its caller indefinitely,
+  including during the last `CloseDevice()`.
 - `CloseDevice()`, task exit and context teardown poll eligible in-flight
   requests for a bounded time before closing or deferring; a close that
   defers stays deferred until a later `CloseDevice()` retry or context
