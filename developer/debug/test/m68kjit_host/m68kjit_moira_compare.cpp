@@ -21,7 +21,7 @@
     the flags, and the signed division of 0x80000000 by -1. See "where the
     reference is the manual" below.
 
-    Half of the opcodes are drawn from all 65536 words, half from the
+    In random mode half the opcodes come from all words, half from the
     groups whose results are easy to get wrong: shifts and rotates, bit
     fields, ADDX, SUBX and NEGX, CAS and CAS2, the long multiplications and
     divisions, the word ones, MOVEP, the decimal instructions, the bit
@@ -33,13 +33,18 @@
     as the third argument says) and their number by mnemonic. With a
     fourth argument it also counts by mnemonic the cases that are the same
     and the ones the engine declined.
+
+    m68kjit_moira_compare --sweep [cases-per-word] visits every first word.
+    A-line words must stop the engine without executing anything.
 */
+#include <algorithm>
 #include <csetjmp>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <string>
 
@@ -60,6 +65,7 @@ using namespace moira;
 /* ---- random numbers: xorshift64*, the same sequence for a seed everywhere ---- */
 
 static uint64_t rng_state;
+static bool sweep;
 
 static uint64_t rnd64(void)
 {
@@ -82,6 +88,13 @@ struct Regs
 static uint8_t image[ARENA];        /* the memory a case starts with */
 static uint8_t refmem[ARENA];       /* Moira's */
 static uint8_t engmem[ARENA];       /* the engine's */
+
+static void fill_image(uint64_t seed)
+{
+    rng_state = seed;
+    std::generate(std::begin(image), std::end(image),
+                  [] { return static_cast<uint8_t>(rnd()); });
+}
 
 /* ---- the reference: Moira as m68kemu.library configures it ---- */
 
@@ -278,7 +291,23 @@ static void put16(uint8_t *mem, uint32_t at, uint16_t v)
     mem[at + 1] = (uint8_t)v;
 }
 
-static void make_case(Regs &r, uint16_t words[WORDS])
+/* Keep these division differences observable even in the shortest sweep. */
+static void division_edges(Regs &r, uint16_t words[WORDS])
+{
+    if (words[0] == 0x80C1)        /* DIVU.W D1,D0: zero quotient */
+    {
+        r.d[0] = 0;
+        r.d[1] |= 1;
+    }
+    if (words[0] == 0x4C41)        /* DIVS.L D1,Dr:D0: signed 32-bit overflow */
+    {
+        words[1] = 0x0800 | (words[1] & 7);
+        r.d[0] = 0x80000000u;
+        r.d[1] = 0xFFFFFFFFu;
+    }
+}
+
+static void make_case(Regs &r, uint16_t words[WORDS], unsigned long n)
 {
     int i;
 
@@ -293,7 +322,8 @@ static void make_case(Regs &r, uint16_t words[WORDS])
     r.a[7] = (0xC000u + (rnd() % 0x2000u)) & ~1u;   /* the stack, always even */
     r.pc = CODE;
     r.sr = (uint16_t)(0x2700u | (rnd() & 0x1F));
-    words[0] = pick_opcode();
+    if (!sweep)
+        words[0] = pick_opcode();
     for (i = 1; i < WORDS; i++)
         words[i] = (rnd() & 3) ? (uint16_t)rnd() : (uint16_t)(rnd() & 0x00FF);
     if (rnd() & 3)
@@ -316,6 +346,8 @@ static void make_case(Regs &r, uint16_t words[WORDS])
         else if ((op & 0xF9C0) == 0x00C0)                       /* CMP2, CHK2: Rn c 00000000000 */
             words[1] &= 0xF800;
     }
+    if (sweep && n == 1)
+        division_edges(r, words);
     /* some new memory around the registers and at random */
     for (i = 0; i < 64; i++)
         image[rnd() % ARENA] = (uint8_t)rnd();
@@ -411,7 +443,8 @@ static void manual_word_division(uint16_t op, const Regs &before, Regs &want)
 /* ---- comparing ---- */
 
 static unsigned long cases_run, same, declined, exceptions, discarded, differ, by_the_manual;
-static unsigned long declined_by_line[16];
+static unsigned long same_by_line[16], declined_by_line[16];
+static unsigned long aline_stops, interpreter_diff, both_differ;
 static std::map<std::string, unsigned long> differ_by_name;    /* by mnemonic */
 static std::map<std::string, unsigned long> same_by_name, declined_by_name;
 static bool by_name;                                           /* count those two as well */
@@ -463,10 +496,10 @@ static void show(const char *what, Ref &ref, const Regs &before, const Regs &wan
            (unsigned)x.vector, x.text);
 }
 
-static bool same_regs(const Regs &a, const Regs &b, bool with_pc)
+static bool same_regs(const Regs &a, const Regs &b)
 {
-    return memcmp(a.d, b.d, sizeof(a.d)) == 0 && memcmp(a.a, b.a, sizeof(a.a)) == 0 && a.sr == b.sr &&
-           (!with_pc || a.pc == b.pc);
+    return memcmp(a.d, b.d, sizeof(a.d)) == 0 && memcmp(a.a, b.a, sizeof(a.a)) == 0 &&
+           a.sr == b.sr && a.pc == b.pc;
 }
 
 /* Run the declined MOVES.W on Moira in the same RAM, then resume at
@@ -507,201 +540,254 @@ static bool fallback_patch(Ref &ref, const M68KEngOps *ops, const M68KEngDomain 
            domain->epoch == 2 && domain->comparisons == 1;
 }
 
-int main(int argc, char **argv)
+struct Trial
 {
-    unsigned long cases = argc > 1 ? strtoul(argv[1], NULL, 0) : 1000000ul;
-    uint64_t seed = argc > 2 ? strtoull(argv[2], NULL, 0) : 0x6D36386B6A697421ULL;
-    const struct M68KEngOps *ops = M68KJit_GetEngineTable(M68KENG_ABI_MAJOR);
-    struct M68KEngHost host;
-    struct M68KEngMap map;
-    struct M68KEngDomain *domain = NULL;
-    struct M68KEngCPU *cpu = NULL;
-    Ref ref;
-    unsigned long n;
-    unsigned i;
+    uint16_t words[WORDS] = {};
+    Regs before = {}, want = {}, got = {};
+    M68KEngExit x = {};
+    bool completes = false, adjusted = false;
 
-    signal(SIGFPE, on_host_trap);
+    bool aline() const { return (words[0] & 0xF000) == ALINE; }
+    bool executed() const { return completes && x.retired != 0; }
+};
 
-    if (!ops || !mj_tr_runs())
-    {
-        printf("SKIP: translated code runs only on an AArch64 host\n");
-        return 1;
-    }
-    if (!seed)
-        seed = 1;
-    rng_state = seed;
-    for (i = 0; i < ARENA; i++)
-        image[i] = (uint8_t)rnd();
-    memset(&host, 0, sizeof(host));
-    host.size_of = sizeof(host);
-    host.abi_major = M68KENG_ABI_MAJOR;
-    host.abi_minor = M68KENG_ABI_MINOR;
-    host.read = host_read;
-    host.write = host_write;
-    memset(&map, 0, sizeof(map));
-    map.size_of = sizeof(map);
-    map.generation = 1;
-    map.base = engmem;
-    map.size = ARENA;
-    if (ops->domain_create(&host, NULL, &map, M68KENG_CAP_BASE, &domain) != M68KENG_OK ||
-        ops->cpu_create(domain, NULL, &cpu) != M68KENG_OK)
-    {
-        printf("no domain or no CPU\n");
-        return 1;
-    }
+/* Probe the next PC and, where possible, put the stop there and repeat. */
+static bool reference_step(Ref &ref, const Regs &before, Regs &out)
+{
     memcpy(refmem, image, ARENA);
-    ref.start();
-    if (!fallback_patch(ref, ops, domain, cpu))
+    if (sweep)
+        ref.reset();    /* no saved stack or control registers from another instruction */
+    return ref.step(before, out);
+}
+
+static bool reference(Ref &ref, Trial &t)
+{
+    if (t.aline())
+        return true;
+    t.completes = reference_step(ref, t.before, t.want);
+    if (ref.host_trap)
+        return false;
+    if (!t.completes)
+        return true;
+    uint32_t next = t.want.pc;
+    if (!(next & 1) && next < ARENA - 1)
     {
-        printf("Moira fallback patch failed\n");
-        ops->cpu_destroy(cpu);
-        ops->domain_destroy(domain);
-        return 1;
+        put16(image, next, ALINE);
+        if (!reference_step(ref, t.before, t.want) || t.want.pc != next)
+            return false;
     }
 
-    if (argc > 3)
-        show_each = strtoul(argv[3], NULL, 0);
-    by_name = argc > 4;
-    for (n = 0; n < cases; n++)
+    Regs raw = t.want;
+    if (word_division(t.words[0]))
     {
-        Regs before, want, got, probe;
-        uint16_t words[WORDS];
-        struct M68KEngExit x;
-        bool completes, mem_same;
-        ULONG v = 0;
-
-        make_case(before, words);
-
-        /* Moira once, to see where the instruction ends: an A-line opcode
-           goes there, which ends the engine's run after one instruction */
-        memcpy(refmem, image, ARENA);
-        completes = ref.step(before, probe);
-        if (ref.host_trap)
-        {
-            discarded++;
-            continue;
-        }
-        if (completes && !(probe.pc & 1) && probe.pc < ARENA - 1)
-        {
-            put16(image, probe.pc, ALINE);
-            memcpy(refmem, image, ARENA);
-            completes = ref.step(before, want);
-            if (ref.host_trap || !completes || want.pc != probe.pc)
-            {
-                /* the instruction reads the place where it ends: not a case */
-                discarded++;
-                continue;
-            }
-        }
-        else if (completes)
-            want = probe;
-        if (completes && word_division(words[0]))
-        {
-            manual_word_division(words[0], before, want);
+        manual_word_division(t.words[0], t.before, t.want);
+        by_the_manual++;
+    }
+    else if (long_division(t.words))
+    {
+        bool changed;
+        if (!manual_long_division(t.words, t.before, t.want, changed))
+            return false;
+        if (changed)
             by_the_manual++;
-        }
-        else if (completes && long_division(words))
-        {
-            bool changed;
-
-            if (!manual_long_division(words, before, want, changed))
-            {
-                discarded++;
-                continue;
-            }
-            if (changed)
-                by_the_manual++;
-        }
-
-        memcpy(engmem, image, ARENA);
-        ops->invalidate(domain, 0, M68KENG_INVALIDATE_ALL);
-        for (i = 0; i < 8; i++)
-        {
-            ops->set_reg(cpu, M68KENG_REG_D0 + i, before.d[i]);
-            ops->set_reg(cpu, M68KENG_REG_A0 + i, before.a[i]);
-        }
-        ops->set_reg(cpu, M68KENG_REG_SR, before.sr);
-        ops->set_reg(cpu, M68KENG_REG_PC, before.pc);
-        memset(&x, 0, sizeof(x));
-        x.size_of = sizeof(x);
-        if (ops->run(cpu, 1, &x) != M68KENG_OK)
-        {
-            printf("DIFFERS: run() refused case %lu\n", n);
-            differ++;
-            continue;
-        }
-        for (i = 0; i < 8; i++)
-        {
-            ops->get_reg(cpu, M68KENG_REG_D0 + i, &v);
-            got.d[i] = v;
-            ops->get_reg(cpu, M68KENG_REG_A0 + i, &v);
-            got.a[i] = v;
-        }
-        ops->get_reg(cpu, M68KENG_REG_PC, &v);
-        got.pc = v;
-        ops->get_reg(cpu, M68KENG_REG_SR, &v);
-        got.sr = (uint16_t)v;
-        cases_run++;
-
-        if (x.retired == 0)
-        {
-            /* the engine did not execute it: nothing may have changed */
-            mem_same = memcmp(engmem, image, ARENA) == 0;
-            if (!same_regs(got, before, true) || !mem_same || x.reason == M68KENG_STOP_BUDGET ||
-                x.reason == M68KENG_STOP_HOST || x.reason == M68KENG_STOP_FAULT)
-            {
-                show(mem_same ? "the engine reports nothing executed, and its registers or its exit say otherwise"
-                              : "the engine reports nothing executed, and memory changed",
-                     ref, before, completes ? want : before, got, x, words);
-                differ++;
-            }
-            else if (completes)
-            {
-                declined++;
-                declined_by_line[words[0] >> 12]++;
-                if (by_name)
-                {
-                    char str[128];
-
-                    memcpy(refmem, image, ARENA);
-                    ref.text(str, before.pc);
-                    declined_by_name[mnemonic(str)]++;
-                }
-            }
-            else
-                exceptions++;
-            continue;
-        }
-        if (!completes)
-        {
-            show("Moira takes an exception or stops, and the engine executed", ref, before, before, got, x, words);
-            differ++;
-            continue;
-        }
-        mem_same = memcmp(engmem, refmem, ARENA) == 0;
-        if (x.retired != 1 || !same_regs(got, want, true) || !mem_same)
-        {
-            show(mem_same ? "registers, PC or status register" : "memory", ref, before, want, got, x, words);
-            differ++;
-            continue;
-        }
-        same++;
-        if (by_name)
-        {
-            char str[128];
-
-            memcpy(refmem, image, ARENA);
-            ref.text(str, before.pc);
-            same_by_name[mnemonic(str)]++;
-        }
     }
+    else
+        return true;
+    t.adjusted = !same_regs(raw, t.want);
+    return true;
+}
 
-    printf("m68kjit against Moira, seed %016llx: %lu cases; %lu the same, %lu declined by the engine with nothing changed, "
-           "%lu exceptions or stops that the engine did not execute either, %lu not usable, %lu differ\n",
-           (unsigned long long)seed, cases_run, same, declined, exceptions, discarded, differ);
-    printf("  %lu divisions had their flags, or their overflow, from the manual, where Moira departs from it\n", by_the_manual);
+static bool run_engine(const M68KEngOps *ops, M68KEngDomain *domain, M68KEngCPU *cpu, Trial &t)
+{
+    memcpy(engmem, image, ARENA);
+    ops->invalidate(domain, 0, M68KENG_INVALIDATE_ALL);
+    for (unsigned i = 0; i < 8; i++)
+    {
+        ops->set_reg(cpu, M68KENG_REG_D0 + i, t.before.d[i]);
+        ops->set_reg(cpu, M68KENG_REG_A0 + i, t.before.a[i]);
+    }
+    ops->set_reg(cpu, M68KENG_REG_SR, t.before.sr);
+    ops->set_reg(cpu, M68KENG_REG_PC, t.before.pc);
+    t.x.size_of = sizeof(t.x);
+    bool ok = ops->run(cpu, 1, &t.x) == M68KENG_OK;
+    ULONG v = 0;
+    for (unsigned i = 0; i < 8; i++)
+    {
+        ops->get_reg(cpu, M68KENG_REG_D0 + i, &v);
+        t.got.d[i] = v;
+        ops->get_reg(cpu, M68KENG_REG_A0 + i, &v);
+        t.got.a[i] = v;
+    }
+    ops->get_reg(cpu, M68KENG_REG_PC, &v);
+    t.got.pc = v;
+    ops->get_reg(cpu, M68KENG_REG_SR, &v);
+    t.got.sr = static_cast<uint16_t>(v);
+    return ok;
+}
+
+static const char *difference(const Trial &t)
+{
+    const auto &x = t.x;
+    if (t.aline() && (x.reason != M68KENG_STOP_ALINE || x.retired != 0 ||
+                      x.pc != t.before.pc || x.opcode != t.words[0]))
+        return "expected STOP_ALINE at the first word with zero retired";
+    if (x.retired == 0)
+    {
+        if (memcmp(engmem, image, ARENA) != 0)
+            return "the engine reports nothing executed, and memory changed";
+        if (!same_regs(t.got, t.before) || x.reason == M68KENG_STOP_BUDGET ||
+            x.reason == M68KENG_STOP_HOST || x.reason == M68KENG_STOP_FAULT)
+            return "the engine reports nothing executed, and its registers or exit changed";
+        return nullptr;
+    }
+    if (!t.completes)
+        return "Moira takes an exception or stops, and the engine executed";
+    if (x.retired != 1)
+        return "expected one instruction retired";
+    if (!same_regs(t.got, t.want))
+        return "registers, PC or status register";
+    if (memcmp(engmem, refmem, ARENA) != 0)
+        return "memory";
+    return nullptr;
+}
+
+static void show_registers(const Regs &want, const Regs &got)
+{
+    for (int i = 0; i < 8; i++)
+    {
+        if (want.d[i] != got.d[i])
+            printf("  D%d %08x %08x\n", i, want.d[i], got.d[i]);
+        if (want.a[i] != got.a[i])
+            printf("  A%d %08x %08x\n", i, want.a[i], got.a[i]);
+    }
+    if (want.pc != got.pc)
+        printf("  PC %08x %08x\n", want.pc, got.pc);
+    if (want.sr != got.sr)
+        printf("  SR %04x %04x\n", want.sr, got.sr);
+    static const char *const flags[] = {
+        "C", "V", "Z", "N", "X", "5", "6", "7", "I0", "I1", "I2", "11", "M", "S", "T0", "T1"
+    };
+    for (unsigned bit = 0; bit < 16; bit++)
+        if ((want.sr ^ got.sr) & (1u << bit))
+            printf("  SR.%s %u %u\n", flags[bit], (want.sr >> bit) & 1u, (got.sr >> bit) & 1u);
+}
+
+static void show_sweep(const Trial &t, unsigned long n, const char *why)
+{
+    printf("DIFFERENT word %04x case %lu: %s\n  bytes at PC:", t.words[0], n, why);
+    /* Include even a MOVE with two full indexed operands, from the actual run image. */
+    for (unsigned i = 0; i < 22; i++)
+        printf(" %02x", image[CODE + i]);
+    printf("\n  exit reason %u PC %08x opcode %04x retired %u vector %u\n",
+           t.x.reason, t.x.pc, t.x.opcode, t.x.retired, t.x.vector);
+    printf("  differences (expected, engine):\n");
+    show_registers((t.executed()) ? t.want : t.before, t.got);
+    const uint8_t *mem = (t.executed()) ? refmem : image;
+    for (unsigned i = 0; i < ARENA; i++)
+        if (mem[i] != engmem[i])
+            printf("  memory[%04x] %02x %02x\n", i, mem[i], engmem[i]);
+}
+
+static void count_result(Ref &ref, const Trial &t)
+{
+    if (!t.completes)
+    {
+        exceptions++;
+        if (t.aline())
+            aline_stops++;
+        return;
+    }
+    if (sweep && t.adjusted)
+    {
+        interpreter_diff++;
+        return;
+    }
+    unsigned line = t.words[0] >> 12;
+    if (t.x.retired)
+    {
+        same++;
+        same_by_line[line]++;
+    }
+    else
+    {
+        declined++;
+        declined_by_line[line]++;
+    }
+    if (by_name)
+    {
+        char str[128];
+        memcpy(refmem, image, ARENA);
+        ref.text(str, t.before.pc);
+        auto &names = (t.x.retired) ? same_by_name : declined_by_name;
+        names[mnemonic(str)]++;
+    }
+}
+
+static void compare(Ref &ref, const M68KEngOps *ops, M68KEngDomain *domain, M68KEngCPU *cpu,
+                    unsigned word, unsigned long n)
+{
+    Trial t{};
+    if (sweep)
+    {
+        /* Nonzero prefix, first word, one-based case. Rebuild even the untouched bytes. */
+        fill_image(0x6D68000000000000ULL | (uint64_t{word} << 32) | n);
+        t.words[0] = static_cast<uint16_t>(word);
+    }
+    make_case(t.before, t.words, n);
+    if (!reference(ref, t))
+    {
+        discarded++;
+        return;
+    }
+    bool ok = run_engine(ops, domain, cpu, t);
+    if (ok)
+        cases_run++;
+    const char *why = (ok) ? difference(t) : "run() refused the case";
+    if (!why)
+    {
+        count_result(ref, t);
+        return;
+    }
+    differ++;
+    if (sweep)
+    {
+        if (t.adjusted)
+            both_differ++;
+        if (differ <= 5)
+            show_sweep(t, n, why);
+    }
+    else if (!ok)
+        printf("DIFFERS: run() refused case %lu\n", n);
+    else
+        show(why, ref, t.before, (t.completes) ? t.want : t.before, t.got, t.x, t.words);
+}
+
+static void sweep_summary()
+{
+    printf("translated and equal %lu, declined %lu, exceptions or stops %lu "
+           "(interpreter %lu, required A-line stops %lu), discarded %lu, DIFFERENT %lu\n",
+           same, declined, exceptions, exceptions - aline_stops, aline_stops, discarded, differ);
+    printf("interpreter differs from expectation %lu\n", interpreter_diff);
+    if (both_differ)
+        printf("  including disagreements classified as DIFFERENT: %lu\n",
+               interpreter_diff + both_differ);
+    printf("line  translated  declined\n");
+    for (unsigned i = 0; i < 16; i++)
+        printf("  %X   %10lu  %8lu\n", i, same_by_line[i], declined_by_line[i]);
+}
+
+static void random_summary(uint64_t seed)
+{
+    printf("m68kjit against Moira, seed %016llx: %lu cases; %lu the same, "
+           "%lu declined by the engine with nothing changed, "
+           "%lu exceptions or stops that the engine did not execute either, "
+           "%lu not usable, %lu differ\n",
+           static_cast<unsigned long long>(seed), cases_run, same, declined, exceptions,
+           discarded, differ);
+    printf("  %lu divisions had their flags, or their overflow, from the manual, "
+           "where Moira departs from it\n", by_the_manual);
     printf("  declined, by the first four bits of the opcode:");
-    for (i = 0; i < 16; i++)
+    for (unsigned i = 0; i < 16; i++)
         if (declined_by_line[i])
             printf(" %X:%lu", i, declined_by_line[i]);
     printf("\n");
@@ -722,7 +808,93 @@ int main(int argc, char **argv)
             printf(" %s:%lu", e.first.c_str(), e.second);
         printf("\n");
     }
+}
+
+static unsigned long sweep_count(int argc, char **argv)
+{
+    if (argc == 2)
+        return 2;
+    if (argc != 3 || argv[2][0] < '0' || argv[2][0] > '9')
+        return 0;
+    char *end;
+    unsigned long count = strtoul(argv[2], &end, 10);
+    return (*end || count > UINT32_MAX) ? 0 : count;
+}
+
+static void run_cases(Ref &ref, const M68KEngOps *ops, M68KEngDomain *domain, M68KEngCPU *cpu,
+                      unsigned long cases, uint64_t seed)
+{
+    if (sweep)
+    {
+        for (unsigned word = 0; word <= UINT16_MAX; word++)
+            for (unsigned long n = 0; n < cases; n++)
+                compare(ref, ops, domain, cpu, word, n + 1);
+        sweep_summary();
+    }
+    else
+    {
+        for (unsigned long n = 0; n < cases; n++)
+            compare(ref, ops, domain, cpu, 0, n);
+        random_summary(seed);
+    }
+}
+
+int main(int argc, char **argv)
+{
+    sweep = argc > 1 && strcmp(argv[1], "--sweep") == 0;
+    unsigned long cases = (sweep) ? sweep_count(argc, argv)
+                                  : ((argc > 1) ? strtoul(argv[1], NULL, 0) : 1000000ul);
+    if (sweep && !cases)
+    {
+        fprintf(stderr, "usage: %s --sweep [positive cases per word]\n", argv[0]);
+        return 1;
+    }
+    uint64_t seed = (!sweep && argc > 2) ? strtoull(argv[2], NULL, 0) : 0x6D36386B6A697421ULL;
+    const struct M68KEngOps *ops = M68KJit_GetEngineTable(M68KENG_ABI_MAJOR);
+    if (!ops || !mj_tr_runs())
+    {
+        printf("SKIP: translated code cannot run on this host\n");
+        return 1;
+    }
+    signal(SIGFPE, on_host_trap);
+    if (!seed)
+        seed = 1;
+    fill_image(seed);
+    M68KEngHost host{};
+    host.size_of = sizeof(host);
+    host.abi_major = M68KENG_ABI_MAJOR;
+    host.abi_minor = M68KENG_ABI_MINOR;
+    host.read = host_read;
+    host.write = host_write;
+    M68KEngMap map{};
+    map.size_of = sizeof(map);
+    map.generation = 1;
+    map.base = engmem;
+    map.size = ARENA;
+    M68KEngDomain *domain = nullptr;
+    M68KEngCPU *cpu = nullptr;
+    if (ops->domain_create(&host, NULL, &map, M68KENG_CAP_BASE, &domain) != M68KENG_OK ||
+        ops->cpu_create(domain, NULL, &cpu) != M68KENG_OK)
+    {
+        printf("no domain or no CPU\n");
+        return 1;
+    }
+    Ref ref;
+    memcpy(refmem, image, ARENA);
+    ref.start();
+    if (!fallback_patch(ref, ops, domain, cpu))
+    {
+        printf("Moira fallback patch failed\n");
+        ops->cpu_destroy(cpu);
+        ops->domain_destroy(domain);
+        return 1;
+    }
+
+    if (argc > 3)
+        show_each = strtoul(argv[3], NULL, 0);
+    by_name = argc > 4;
+    run_cases(ref, ops, domain, cpu, cases, seed);
     ops->cpu_destroy(cpu);
     ops->domain_destroy(domain);
-    return differ ? 1 : 0;
+    return (differ) ? 1 : 0;
 }
