@@ -2348,6 +2348,11 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
                 ctx->eng_why ? ": " : "", ctx->eng_why ? ctx->eng_why : "");
     }
 
+    /* Only now is the root CPU's auto fallback settled. All tasks share this word. */
+    if (ctx->m68k_sysbase)
+        m68k_write16(ctx, ctx->m68k_sysbase + M68K_EXECBASE_ATTNFLAGS,
+                     (cpu.engFPU()) ? M68K_ATTNFLAGS_040FPU : M68K_ATTNFLAGS_LC040);
+
     if (ctx->running)
     {
         /* Startup can use ThisTask->pr_MsgPort before calling FindTask(). */

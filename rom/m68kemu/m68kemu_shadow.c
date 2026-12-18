@@ -1345,11 +1345,8 @@ ULONG shadow_init_execbase(struct M68KEmuContext *ctx, ULONG m68k_base, void *na
     if (!layout) return 0;
 
     shadow_register(ctx, m68k_base, native_sysbase, layout->shadow_type);
+    /* AttnFlags has no native row. M68KEmu_Execute sets it after CPU selection. */
     sync_fields(ctx, layout->fields, m68k_base, native_sysbase);
-
-    /* Override AttnFlags — report 68040 with FPU */
-    /* AFF_68010 (1) | AFF_68020 (2) | AFF_68030 (4) | AFF_68040 (8) | AFF_FPU40 (0x40) */
-    m68k_write16(ctx, m68k_base + M68K_EXECBASE_ATTNFLAGS, M68K_ATTNFLAGS_040FPU);
 
     /* Classic AmigaOS reserves TRAP #15 (bit 15) in TaskTrapAlloc; AROS
        leaves native SysBase->TaskTrapAlloc at 0 and the row is unmapped. */

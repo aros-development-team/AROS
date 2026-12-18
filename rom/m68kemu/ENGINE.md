@@ -1001,7 +1001,12 @@ engine's `name` and interface version, with the MC68040 FPU when the
 profile was selected (section 2), or the interpreter and why. With the
 profile, FPU instructions run on the engine in its slices and through
 `fpu_step` from the interpreter's Line-F; without it they are Line-F
-exceptions, as on an LC040. `AttnFlags` does not change with the profile. After a
+exceptions, as on an LC040. Once root CPU selection is final and before
+the first instruction, the host sets the 68k ExecBase `AttnFlags` to 0x007F
+with the active FPU profile or 0x000F otherwise, including `auto` fallback.
+The extra bits are `AFF_68881`, `AFF_68882` and `AFF_FPU40`. They do not
+require 1.2 exception delivery. Child tasks and callbacks share this word
+for the whole run. The dedicated input handler CPU still has no FPU. After a
 run with the engine a second line gives its counters (`get_stats`) and the
 number of instructions the interpreter ran, so that a run is never reported
 as more of the engine's than it was. An engine CPU that cannot be made for
