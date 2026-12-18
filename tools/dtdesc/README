@@ -20,15 +20,13 @@ DTCD : Code-chunk This chunk contains executable code. So you can have
        executable validation remains the job of the AROS segment loader. The
        embedded DTCD is used by the m68k AddDataTypes path. Other AROS targets
        instead load a target-native sidecar named .<descriptor>.<TARGETCPU>, so
-       recognition code is not portable between targets. examinedtdesc skips
-       DTCD chunks and therefore does not reproduce embedded code in its textual
-       output.
+       recognition code is not portable between targets. The text view of
+       examinedtdesc omits DTCD and other opaque chunks; use -p to retain them.
 
 For more informations see the header <datatypes/datatypes.h> .
 
-examinedtdesc is used to disassemble an existing DataType descriptor.
-It accepts as its only argument the filename of a DataType descriptor.
-It outputs a DataType description suitable for createdtdesc (see below)
+examinedtdesc takes the filename of a DataType descriptor and writes its
+supported fields as a DataType description (see below)
 to stdout. This DataType description is an ASCII-file, for details see
 the file FORMAT .
 
@@ -43,3 +41,27 @@ Datatype descriptor is placed in the current directory.
 
 Yes I know my naming convention is a bit confusing, come with better names!
 
+Preserving opaque chunks
+------------------------
+
+The text view reports omitted chunks on stderr. It is not a complete
+serialization of arbitrary DTYP files. To edit the text-owned fields without
+losing other chunks:
+
+    examinedtdesc Original > description.dtd
+    createdtdesc -o Rebuilt description.dtd
+    examinedtdesc -p Original Rebuilt > Output
+
+Edit description.dtd before running createdtdesc if changes are required.
+Use a separate output pathname; shell redirection truncates its destination
+before the tool starts. Do not modify either input during reassembly. Discard
+Output if reassembly fails.
+
+The -p mode replaces NAME, FVER and DTHD with those in Rebuilt, retaining all
+other chunks from Original, including DTCD, their headers, alignment bytes
+and order. Both inputs must contain exactly one NAME and DTHD and at most one
+FVER; Rebuilt must contain no other chunks. An absent FVER is removed; a new
+FVER is inserted before DTHD. The output FORM length is recalculated.
+No code is executed or converted to another target's executable format.
+This preserves opaque chunks, not noncanonical layouts or private bytes
+inside replaced NAME, FVER or DTHD payloads.
