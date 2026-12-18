@@ -45,6 +45,8 @@ using IPTR = uintptr_t;
 using BOOL = int;
 using APTR = void *;
 using CONST_STRPTR = const char *;
+using WORD = int16_t;
+#include "previous.inc"
 
 #include "bitmap-defines.inc"
 
@@ -152,7 +154,7 @@ struct M68KTaskState
 };
 struct M68KClassRec { struct M68KEmuContext *ctx; ULONG m68k; struct IClass *native; ULONG body; char *id; };
 
-static UBYTE arena[0x40000];
+alignas(ExtGadget) static UBYTE arena[0x40000];
 static M68KEmuContext ctx = { arena, sizeof(arena), 0, 0, 0x4, {}, 0, "testprog", {}, 0, nullptr, 0, 0, {}, {}, 0, 0, 0, 0 };
 static M68KTaskState ts_main;
 static M68KTaskState *the_ts = &ts_main;
@@ -308,8 +310,30 @@ static IPTR SetGadgetAttrsA(Gadget *gadget, Window *, Requester *, TagItem *tags
 
 static ULONG get_attr(M68KEmuContext *, ULONG, Object *, ULONG, ULONG) { return ++native_getattr; }
 static IPTR DoSuperMethodA(Class *, Object *, Msg) { return ++super_calls; }
+
+static Class link_class = { {}, nullptr, "link", 0x0d80 };
+static ExtGadget *link_result;
+static bool fail_after_link;
+
+/* Model gadgetclass, including its native-width access to a dummy predecessor.
+   The subclass may fail after the superclass has already linked the gadget. */
+static Object *link_gadget(TagItem *tags)
+{
+    for (TagItem *ti; (ti = NextTagItem(&tags)); )
+    {
+        if (ti->ti_Tag != GA_Previous || !ti->ti_Data)
+            continue;
+        auto *previous = reinterpret_cast<void *>(ti->ti_Data);
+        std::memcpy(&link_result->NextGadget, previous, sizeof(link_result));
+        std::memcpy(previous, &link_result, sizeof(link_result));
+    }
+    return (fail_after_link) ? nullptr : reinterpret_cast<Object *>(link_result);
+}
+
 static IPTR CoerceMethodA(Class *cl, APTR o, Msg msg)
 {
+    if (cl == &link_class && msg->MethodID == OM_NEW)
+        return reinterpret_cast<IPTR>(link_gadget(reinterpret_cast<opUpdate *>(msg)->opu_AttrList));
 #ifdef HAS_BITMAP_HANDOFF
     if (cl == &picture_class)
         return picture_dispatch(static_cast<Object *>(o), msg);
@@ -383,6 +407,8 @@ static Object *NewObjectA(Class *cl, unsigned char *id, TagItem *t)
         native_saw.push_back(ti->ti_Data);
     if (!cl && id)
         cl = FindClass(reinterpret_cast<const char *>(id));
+    if (cl == &link_class)
+        return link_gadget(t);
 #ifdef HAS_BITMAP_HANDOFF
     if (cl == &picture_class)
     {
@@ -467,6 +493,97 @@ static IPTR call(IPTR (*f)(M68KEmuContext *, void *), ULONG a0, ULONG a1 = 0, UL
 
 struct Seen { ULONG cls, id, a, b, obj; };
 static std::vector<Seen> seen;
+
+static void test_invalid_previous(ULONG tags, ULONG head)
+{
+    /* A recording class never dereferences invalid addresses on the old path. */
+    Class recorder = { {}, nullptr, "record", 0x0d40 };
+    add_shadow(recorder.m68k, &recorder, SHADOW_BCLASS);
+    auto refused = [&](ULONG addr) {
+        native_saw.clear();
+        w32(tags + 4, addr);
+        CHECK(!new_object(recorder.m68k, tags) && native_saw.empty());
+    };
+    refused(ctx.mem_size);
+    refused(ctx.mem_size - 2);
+    ctx.low_guard = TRUE;
+    refused(4);
+    ctx.low_guard = FALSE;
+    w32(head, head + 8);
+    refused(head);
+    w32(head, 0);
+    w32(tags + 8, GA_Previous);
+    w32(tags + 12, head + 8);
+    w32(tags + 16, TAG_DONE);
+    refused(head);
+    w32(tags + 8, TAG_DONE);
+    remove_shadow(recorder.m68k);
+}
+
+static void test_previous()
+{
+    constexpr ULONG tags = 0x3800, message = 0x3840, head = 0x30000, canary = 0x00bf5326;
+    constexpr ULONG first = 0x31020, second = 0x32040, third = 0x33060;
+    ExtGadget a = {}, b = {}, c = {};
+    add_shadow(link_class.m68k, &link_class, SHADOW_BCLASS);
+    w32(tags, GA_Previous);
+    w32(tags + 4, head);
+    w32(tags + 8, TAG_DONE);
+    w32(head, 0);
+    w32(head + 4, canary);
+
+    link_result = &a;
+    standins[&a] = first;
+    CHECK(new_object(link_class.m68k, tags) == first && m68k_read32(&ctx, head) == first &&
+          m68k_read32(&ctx, head + 4) == canary && !a.NextGadget);
+    add_shadow(first, &a, SHADOW_BOBJ);
+
+    link_result = &b;
+    fail_after_link = true;
+    CHECK(!new_object(link_class.m68k, tags) && m68k_read32(&ctx, head) == first &&
+          m68k_read32(&ctx, head + 4) == canary);
+    fail_after_link = false;
+    /* No stand-in for b yet. A mapping failure must also leave the head alone. */
+    CHECK(!new_object(link_class.m68k, tags) && m68k_read32(&ctx, head) == first &&
+          m68k_read32(&ctx, head + 4) == canary);
+
+    standins[&b] = second;
+    CHECK(new_object(link_class.m68k, tags) == second && m68k_read32(&ctx, head) == second &&
+          m68k_read32(&ctx, head + 4) == canary && b.NextGadget == &a &&
+          m68k_read32(&ctx, second) == first);
+    add_shadow(second, &b, SHADOW_BOBJ);
+
+    /* A mapped predecessor reaches the class and passes on the inherited successor. */
+    link_result = &c;
+    standins[&c] = third;
+    w32(tags + 4, second);
+    CHECK(new_object(link_class.m68k, tags) == third && native_saw.size() == 1 &&
+          native_saw.front() == reinterpret_cast<IPTR>(&b) && b.NextGadget == &c &&
+          c.NextGadget == &a);
+
+    /* A new OM_NEW message sent directly to the superclass has its own tag list. */
+    remove_shadow(first);
+    w32(tags + 4, head);
+    w32(message, OM_NEW);
+    w32(message + 4, message + 16);
+    w32(message + 16, TAG_MORE);
+    w32(message + 20, tags);
+    FakeCpu cpu = {};
+    cpu.a[0] = cpu.a[2] = link_class.m68k;
+    cpu.a[1] = message;
+    link_result = &a;
+    w32(head, 0);
+    CHECK(thunk_boopsi_dispatch(&ctx, &cpu) == first && m68k_read32(&ctx, head) == first &&
+          m68k_read32(&ctx, head + 4) == canary);
+
+    remove_shadow(second);
+    remove_shadow(link_class.m68k);
+    standins.erase(&c);
+    standins.erase(&b);
+    standins.erase(&a);
+    link_result = nullptr;
+    test_invalid_previous(tags, head);
+}
 
 #ifdef HAS_BITMAP_HANDOFF
 static unsigned test_bitmap_handoff(Class *subclass)
@@ -980,6 +1097,7 @@ int main()
     CHECK(the_ts->msgdepth == 0 && call(m68k_GetAttr, pending, 0x3000, 1) == 0);
     CHECK(new_object(0x0e00) != 0);
 
+    test_previous();
     std::printf("m68kemu guest objects: %u checks, 0 failed\n", checks);
 #ifdef HAS_BITMAP_HANDOFF
     return test_bitmap_handoff(h) ? 1 : 0;

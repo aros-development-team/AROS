@@ -1125,6 +1125,7 @@ The runner accepts `--source-root`, `--build-dir` and `--prepare-only`.
 `NewDTObjectA()`, including first-use initialization of its dispatcher
 and synchronization of the Gadget fields. It also checks filename
 validation, clipboard units, sources with no filename, and disposal.
+It checks that a truncated `GA_Previous` head is refused before native construction.
 The optional sanitizer
 target runs the same fixture with ASan and UBSan.
 
@@ -1578,6 +1579,10 @@ The constructor case calls `SetAttrsA()`, `GetAttr()` and `DisposeObject()`
 from `OM_NEW` on an object that has yet to enter the guest registry. It checks
 guest dispatch and rejects an object of a different class, an odd address
 and calls on the unregistered object after construction has ended.
+For `GA_Previous`, the native class double reads and writes a native pointer.
+The fixture checks the big-endian list head and adjacent canary on success
+and failure, the old successor in both layouts, a mapped predecessor, invalid
+heads and a fresh `OM_NEW` message sent to a superclass.
 Use `--prepare-only` to extract the source without running the compiler.
 
 ## BOOPSI guest-memory list methods (OM_ADDTAIL and OM_REMOVE)

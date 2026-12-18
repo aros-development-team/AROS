@@ -1388,6 +1388,16 @@ and any other `.class/.gadget/.image`) get m68k bases whose `GetClass`,
 native ones, and a native copy of a list of them is built when it is passed to
 a gadget.
 
+For `OM_NEW`, a mapped `GA_Previous` still names the native predecessor.
+For a four-byte list head in the program, the bridge gives the class a
+temporary native predecessor whose `NextGadget` is NULL or the mapped old
+head. If the class links the new gadget and mapping succeeds, the bridge
+mirrors its successor at offset zero and writes the new 68k address to the
+head as one big-endian long. Failure leaves the head alone. This applies to
+`NewObjectA`, including superclass dispatch, and to `NewDTObjectA`, which
+forwards its tags to `NewObjectA`. Gadgetclass ignores `GA_Previous` on
+`OM_SET` from `SetAttrsA` and `SetGadgetAttrsA`.
+
 **graphics.library** (`m68kemu_thunks.c`)
 
 - RastPorts: `resolve_rp()` returns the native RastPort behind a shadow, or
@@ -1690,6 +1700,9 @@ private ones) are left out.
 | `m68k_task_stack(ctx, mtask, task)` | Writes `tc_SPReg/tc_SPLower/tc_SPUpper` and Process `pr_StackSize/pr_StackBase` from the task's emulated or swapped stack (keeping native `pr_StackSize` when no emulated stack exists). |
 | `m68k_screen_extras(ctx, ms, scr)` | Screen fields the generated layout leaves out, `sc_Font` as a 68k `TextAttr`, ViewPort/RastPort/ColorMap registration, an AGA-like palette for the free pens of a deep screen. |
 | `m68k_sync_windowptr` / `m68k_restore_windowptr` | `pr_WindowPtr` of the program → native process before each call, restored at the end. |
+
+After generic tag conversion, BOOPSI handles a `GA_Previous` list head
+with `previous_in` before construction and `previous_out` after mapping.
 
 ### Field Types
 
@@ -2639,6 +2652,9 @@ Messages the code prints mark the first group.
 - BOOPSI methods other than those handled in `do_method()` return 0, logged once;
   `NewObjectA` with a class pointer that is not a known class fails
   (`m68kemu_boopsi.c`).
+- A constructor accepts one raw `GA_Previous` head per tag list. It must
+  be word-aligned in program RAM (heap or stack) and contain zero or a
+  mapped BOOPSI gadget address. A chain of unmapped gadgets is unsupported.
 - Commodities object types that need a 68k callback (`CX_CUSTOM`) are not
   created; `CX_TRANSLATE` swallows its events (`m68kemu_math.c`).
 - The window and screen tag bridges pass `LAYERS_BACKFILL` and
