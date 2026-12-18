@@ -50,6 +50,43 @@ void krnUartDrain(void);
 /* Trap entry (riscv-native's traps.S) */
 extern void __trap_entry(void);
 
+/*
+ * Code and data that must be in SRAM whatever the link script does.
+ *
+ * The kernel runs from flash through the XIP cache. While QMI direct
+ * mode is on (bringing the PSRAM up, psram_init.c) every XIP access is
+ * a bus error, so the code that drives it has to be fetched from SRAM,
+ * and so does every byte it reads and every function it calls. The
+ * link scripts put these sections at the start of .data, which
+ * startup.S copies into SRAM; check-sramtext.sh fails the link if
+ * their code refers to the XIP window (it reads no data). After esp32p4's
+ * P4_SRAMCODE.
+ *
+ * The discipline they cannot enforce: an RP2350_SRAMCODE function may
+ * call only other RP2350_SRAMCODE functions and touch only
+ * RP2350_SRAMDATA/RP2350_SRAMRODATA and device registers. The platform
+ * files compile at -O0, so a static inline helper stays a call into
+ * flash unless it is RP2350_SRAMCODE itself; noinline keeps the
+ * compiler from copying a body into a caller in flash.
+ */
+#define RP2350_SRAMCODE __attribute__((section(".sramtext"), noinline, used))
+#define RP2350_SRAMDATA __attribute__((section(".sramdata"), used))
+/* Constant data: gcc refuses const and non-const objects in one named
+   section, and the link scripts glob .sramdata* */
+#define RP2350_SRAMRODATA __attribute__((section(".sramdata.ro"), used))
+
+/* The platform's FAIL bits, after kernel_mmode.h's */
+#define FAIL_PLL            64      /* PLL_SYS lock or clk_sys switch */
+#define FAIL_PSRAM          128     /* testpsram */
+#define FAIL_PSRAMFIRST     256     /* psramfirst */
+
+/* cpuclock.c */
+int krnPLLSysUp(void);
+uint32_t krnClkSysKHz(void);
+
+/* psram_test.c: testpsram and psramfirst; returns how many ran */
+int krnPSRAMTests(const char *cmdline, unsigned int *fail);
+
 /* One hart: the logical CPU number is always 0 */
 static inline int GetCPUNumber(void)
 {
