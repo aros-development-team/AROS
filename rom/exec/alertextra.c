@@ -35,6 +35,9 @@ void FormatAlertExtra(char *buffer, APTR stack, UBYTE type, APTR data, struct Ex
     char *buf = buffer;
     APTR dissCtx;
 
+    if (!data)
+        type = AT_NONE;
+
     switch (type)
     {
     case AT_CPU:
@@ -54,7 +57,9 @@ void FormatAlertExtra(char *buffer, APTR stack, UBYTE type, APTR data, struct Ex
 
     }
 
-    if (DebugBase && (((struct DebugBase *)DebugBase)->db_Flags & DBFF_DISASSEMBLE))
+    /* Only a CPU alert supplies a program counter. */
+    if (type == AT_CPU && DebugBase &&
+        (((struct DebugBase *)DebugBase)->db_Flags & DBFF_DISASSEMBLE))
     {
         struct ExceptionContext *ctx = (struct ExceptionContext *)data;
 
