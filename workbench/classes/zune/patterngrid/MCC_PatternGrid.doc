@@ -1,0 +1,463 @@
+PatternGrid.mcc
+
+PatternGrid.mcc/MUIC_PatternGrid
+PatternGrid.mcc/MUIA_PatternGrid_Rows
+PatternGrid.mcc/MUIA_PatternGrid_Columns
+PatternGrid.mcc/MUIA_PatternGrid_CursorRow
+PatternGrid.mcc/MUIA_PatternGrid_CursorColumn
+PatternGrid.mcc/MUIA_PatternGrid_CursorField
+PatternGrid.mcc/MUIA_PatternGrid_FirstRow
+PatternGrid.mcc/MUIA_PatternGrid_FirstColumn
+PatternGrid.mcc/MUIA_PatternGrid_FirstField
+PatternGrid.mcc/MUIA_PatternGrid_VisibleRows
+PatternGrid.mcc/MUIA_PatternGrid_VisibleColumns
+PatternGrid.mcc/MUIA_PatternGrid_MarkerRow
+PatternGrid.mcc/MUIA_PatternGrid_ReadOnly
+PatternGrid.mcc/MUIA_PatternGrid_Quiet
+PatternGrid.mcc/MUIA_PatternGrid_Changed
+PatternGrid.mcc/MUIM_PatternGrid_SetModel
+PatternGrid.mcc/MUIM_PatternGrid_SetCursor
+PatternGrid.mcc/MUIM_PatternGrid_SetView
+PatternGrid.mcc/MUIM_PatternGrid_SetSelection
+PatternGrid.mcc/MUIM_PatternGrid_GetSelection
+PatternGrid.mcc/MUIM_PatternGrid_EnsureVisible
+PatternGrid.mcc/MUIM_PatternGrid_RedrawCell
+PatternGrid.mcc/MUIM_PatternGrid_RedrawRange
+PatternGrid.mcc/MUIM_PatternGrid_Copy
+PatternGrid.mcc/MUIM_PatternGrid_Paste
+
+PatternGrid.mcc/MUIC_PatternGrid
+
+    NAME
+        MUIC_PatternGrid
+
+    SUPERCLASS
+        Area.mui
+
+    DESCRIPTION
+        Display and edit a rectangular model with zero-based row, column,
+        and field indices. Each column has one or more fixed-width fields;
+        field widths are measured in nominal character widths. The class
+        uses the object's font (fixed by default) and MUI pens.
+
+        The application owns the model. The class copies the column
+        descriptors, not the contents of the cells. The class requests text
+        only for visible fields that have room for text. The marker, cursor,
+        selection, and view origin have separate state. Selection includes
+        whole cells, not partial fields.
+
+    NOTES
+        Call methods in the task that owns the MUI application. Keep
+        borrowed hooks and their data alive until model replacement or
+        disposal.
+        Hooks run synchronously. Do not call mutating grid methods from a
+        hook, change the window handler list, or dispose the object during
+        hooks or notifications. Defer such operations to the event loop.
+        The class does not own model synchronization or undo.
+
+        MUIM_PatternGrid_Copy and MUIM_PatternGrid_Paste transfer FTXT/CHRS
+        text using application-supplied hooks. The application defines the
+        text representation and owns model edits.
+
+        Click a visible cell to focus the grid. Drag to select cells. Use the
+        configured MUI navigation keys to move the cursor; hold down Shift
+        to extend the selection when MUI delivers a navigation action.
+        Keyboard navigation brings the cursor into view.
+
+        Use MUIM_PatternGrid_SetView and the viewport attributes to connect
+        external scroll bars. View origins use row and field indices, not
+        pixels. Dragging outside the grid does not scroll the view.
+        A drag ends on release, loss of the left button, window deactivation,
+        disabling, hiding, or replacement of the model.
+
+PatternGrid.mcc/MUIA_PatternGrid_Rows
+
+    NAME
+        MUIA_PatternGrid_Rows -- [..G], ULONG
+
+    FUNCTION
+        Number of model rows. Initially zero; set with MUIM_PatternGrid_SetModel.
+
+PatternGrid.mcc/MUIA_PatternGrid_Columns
+
+    NAME
+        MUIA_PatternGrid_Columns -- [..G], ULONG
+
+    FUNCTION
+        Number of model columns. Initially zero; set with MUIM_PatternGrid_SetModel.
+
+PatternGrid.mcc/MUIA_PatternGrid_CursorRow
+
+    NAME
+        MUIA_PatternGrid_CursorRow -- [..G], ULONG
+
+    FUNCTION
+        Zero-based cursor row, or MUIV_PatternGrid_None when the model is empty.
+
+PatternGrid.mcc/MUIA_PatternGrid_CursorColumn
+
+    NAME
+        MUIA_PatternGrid_CursorColumn -- [..G], ULONG
+
+    FUNCTION
+        Zero-based cursor column, or MUIV_PatternGrid_None when the model is empty.
+
+PatternGrid.mcc/MUIA_PatternGrid_CursorField
+
+    NAME
+        MUIA_PatternGrid_CursorField -- [..G], ULONG
+
+    FUNCTION
+        Zero-based cursor field within the cursor column, or
+        MUIV_PatternGrid_None when the model is empty.
+
+PatternGrid.mcc/MUIA_PatternGrid_FirstRow
+
+    NAME
+        MUIA_PatternGrid_FirstRow -- [..G], ULONG
+
+    FUNCTION
+        Zero-based first row of the view. Initially zero. Set with
+        MUIM_PatternGrid_SetView.
+
+PatternGrid.mcc/MUIA_PatternGrid_FirstColumn
+
+    NAME
+        MUIA_PatternGrid_FirstColumn -- [..G], ULONG
+
+    FUNCTION
+        Zero-based first column of the view. Initially zero. Set with
+        MUIM_PatternGrid_SetView.
+
+PatternGrid.mcc/MUIA_PatternGrid_FirstField
+
+    NAME
+        MUIA_PatternGrid_FirstField -- [..G], ULONG
+
+    FUNCTION
+        Zero-based first field within MUIA_PatternGrid_FirstColumn. Initially
+        zero. Set with MUIM_PatternGrid_SetView.
+
+PatternGrid.mcc/MUIA_PatternGrid_VisibleRows
+
+    NAME
+        MUIA_PatternGrid_VisibleRows -- [..G], ULONG
+
+    FUNCTION
+        Number of rows intersecting the inner drawing area, including a partial
+        final row. Zero when hidden or empty. Read again after layout or
+        font changes.
+
+PatternGrid.mcc/MUIA_PatternGrid_VisibleColumns
+
+    NAME
+        MUIA_PatternGrid_VisibleColumns -- [..G], ULONG
+
+    FUNCTION
+        Number of columns intersecting the inner drawing area, including partial
+        columns. Zero when hidden or empty. Read again after layout or
+        font changes.
+
+PatternGrid.mcc/MUIA_PatternGrid_MarkerRow
+
+    NAME
+        MUIA_PatternGrid_MarkerRow -- [ISG], ULONG
+
+    FUNCTION
+        Independent marker row. Default MUIV_PatternGrid_None; any out-of-range
+        value hides the marker. Reads return the stored value.
+
+PatternGrid.mcc/MUIA_PatternGrid_ReadOnly
+
+    NAME
+        MUIA_PatternGrid_ReadOnly -- [ISG], BOOL
+
+    FUNCTION
+        When TRUE, prevents edit-hook calls and MUIM_PatternGrid_Paste.
+        Navigation, selection, and MUIM_PatternGrid_Copy remain available.
+        Default FALSE.
+
+PatternGrid.mcc/MUIA_PatternGrid_Quiet
+
+    NAME
+        MUIA_PatternGrid_Quiet -- [ISG], BOOL
+
+    FUNCTION
+        When TRUE, defers class-requested redraws. Setting FALSE requests
+        pending redraws when the object is shown.
+        Default FALSE. External MUI redraws are not suppressed.
+
+PatternGrid.mcc/MUIA_PatternGrid_Changed
+
+    NAME
+        MUIA_PatternGrid_Changed -- [..GN], ULONG
+
+    FUNCTION
+        Change serial, initially zero. Increments modulo 2^32 on successful
+        model, cursor, or selection operations, changed view origins, and accepted
+        edit keys or MUIM_PatternGrid_Paste. Read the other attributes on
+        notification. MUIA_PatternGrid_Quiet does not suppress notifications.
+        Layout alone does not emit this notification; query the viewport
+        after layout.
+
+PatternGrid.mcc/MUIM_PatternGrid_SetModel
+
+    NAME
+        MUIM_PatternGrid_SetModel
+
+    SYNOPSIS
+        BOOL ok = DoMethod(obj, MUIM_PatternGrid_SetModel, rows, columns,
+            layout, displayHook, editHook);
+
+    FUNCTION
+        Replace the model dimensions, column layout, and hooks. The class
+        copies the layout but does not copy or own the model contents.
+
+    INPUTS
+        rows - Number of rows, from zero through MUIV_PatternGrid_MaxRows.
+        columns - Number of columns, from zero through MUIV_PatternGrid_MaxColumns.
+                  A nonzero row count requires at least one column.
+        layout - Readable array of columns PatternGrid_Column descriptors. Each
+                 descriptor has 1 through MUIV_PatternGrid_MaxFields fields, each
+                 with a width of 1 through MUIV_PatternGrid_MaxText nominal
+                 character widths. May be NULL if columns is zero.
+        displayHook - Required when rows is nonzero. Receives the grid object
+                      and a PatternGrid_DisplayMessage identifying Row,
+                      Column, and Field. Write up to
+                      MUIV_PatternGrid_MaxText bytes to Text and return the
+                      number of bytes written. Return zero for an empty field.
+                      The class limits the length and shortens text to fit. Use the
+                      current font's encoding.
+        editHook - Optional. Receives a PatternGrid_EditMessage for unclaimed
+                   raw key-down events while the enabled grid has focus and is
+                   writable, excluding Command-qualified keys. Code, Qualifier,
+                   and Event describe the event. Return nonzero if the addressed
+                   cell changed, or zero to reject the edit. The grid consumes
+                   the delivered key in either case. On acceptance, use the
+                   MUIA_PatternGrid_Changed notification to invalidate other
+                   affected cells or advance the cursor.
+
+    RESULT
+        TRUE if the model was replaced; FALSE for invalid arguments,
+        allocation failure, or a call from a grid hook. On failure, the
+        previous model remains unchanged.
+
+    NOTES
+        Replacement clears the selection, resets the viewport, and moves the
+        cursor to the first field or sets it to MUIV_PatternGrid_None if the
+        model is empty. MUIA_PatternGrid_MarkerRow is unchanged. Non-NULL hooks
+        must have an entry point. The class borrows the hooks until model
+        replacement or disposal. Hook messages, including Event, are valid
+        only during the synchronous call.
+
+PatternGrid.mcc/MUIM_PatternGrid_SetCursor
+
+    NAME
+        MUIM_PatternGrid_SetCursor
+
+    SYNOPSIS
+        BOOL ok = DoMethod(obj, MUIM_PatternGrid_SetCursor, row, column,
+            field, extend);
+
+    FUNCTION
+        Move the cursor to a valid field. If the grid is shown, adjust the
+        viewport as needed to show the cursor. The marker is unchanged.
+
+    INPUTS
+        row - Zero-based row index.
+        column - Zero-based column index.
+        field - Zero-based field index within column.
+        extend - Nonzero selects the rectangle from the selection anchor to
+                 the new cell. If there is no selection, the previous cursor
+                 cell becomes the anchor. Zero clears the selection.
+
+    RESULT
+        TRUE on success; FALSE for invalid indices or a call from a grid hook.
+
+PatternGrid.mcc/MUIM_PatternGrid_SetView
+
+    NAME
+        MUIM_PatternGrid_SetView
+
+    SYNOPSIS
+        BOOL ok = DoMethod(obj, MUIM_PatternGrid_SetView, firstRow,
+            firstColumn, firstField);
+
+    FUNCTION
+        Set the view origin without moving the cursor, marker, or selection.
+        If the first field is wider than the viewport, it appears partially
+        at the left edge. Empty space after the last row or column is allowed.
+
+    INPUTS
+        firstRow - Zero-based first row of the view.
+        firstColumn - Zero-based first column of the view.
+        firstField - Zero-based first field within firstColumn.
+
+    RESULT
+        TRUE for a valid origin; FALSE for invalid indices or a call from a
+        grid hook. On failure, the previous origin remains unchanged.
+
+PatternGrid.mcc/MUIM_PatternGrid_SetSelection
+
+    NAME
+        MUIM_PatternGrid_SetSelection
+
+    SYNOPSIS
+        BOOL ok = DoMethod(obj, MUIM_PatternGrid_SetSelection, range);
+
+    FUNCTION
+        Set a rectangular selection. The class normalizes the inclusive
+        endpoints; the first supplied endpoint remains the anchor for
+        subsequent extension. The cursor, marker, and viewport are unchanged.
+
+    INPUTS
+        range - Pointer to a readable PatternGrid_Range, or NULL to clear the
+                selection. The class copies the range; it does not retain the
+                pointer. Either endpoint may come first.
+
+    RESULT
+        TRUE on success; FALSE for out-of-range indices or a call from a grid
+        hook. On failure, the previous selection remains unchanged.
+
+PatternGrid.mcc/MUIM_PatternGrid_GetSelection
+
+    NAME
+        MUIM_PatternGrid_GetSelection
+
+    SYNOPSIS
+        BOOL ok = DoMethod(obj, MUIM_PatternGrid_GetSelection, range);
+
+    FUNCTION
+        Copy the normalized inclusive selection.
+
+    INPUTS
+        range - Pointer to a writable PatternGrid_Range.
+
+    RESULT
+        TRUE if a selection was copied; FALSE if there is no selection or
+        range is NULL. On failure, no data is written.
+
+PatternGrid.mcc/MUIM_PatternGrid_EnsureVisible
+
+    NAME
+        MUIM_PatternGrid_EnsureVisible
+
+    SYNOPSIS
+        BOOL ok = DoMethod(obj, MUIM_PatternGrid_EnsureVisible);
+
+    FUNCTION
+        Adjust the viewport to show the cursor. If a field or row is too large
+        to fit, position it at the start of the view when necessary.
+
+    RESULT
+        TRUE if the grid is shown and has a cursor, even when the origin is
+        unchanged; FALSE if hidden, empty, or called from a grid hook.
+
+PatternGrid.mcc/MUIM_PatternGrid_RedrawCell
+
+    NAME
+        MUIM_PatternGrid_RedrawCell
+
+    SYNOPSIS
+        BOOL ok = DoMethod(obj, MUIM_PatternGrid_RedrawCell, row, column);
+
+    FUNCTION
+        Request a redraw of one cell without modifying the model.
+
+    INPUTS
+        row - Zero-based row index.
+        column - Zero-based column index.
+
+    RESULT
+        TRUE for a valid cell; FALSE for invalid indices or a call from a grid hook.
+
+PatternGrid.mcc/MUIM_PatternGrid_RedrawRange
+
+    NAME
+        MUIM_PatternGrid_RedrawRange
+
+    SYNOPSIS
+        BOOL ok = DoMethod(obj, MUIM_PatternGrid_RedrawRange, range);
+
+    FUNCTION
+        Request a redraw of the visible cells in an inclusive range. Pending
+        ranges may be merged or superseded by a full redraw.
+
+    INPUTS
+        range - Pointer to a readable PatternGrid_Range. Either endpoint may
+                come first. The class does not retain the pointer.
+
+    RESULT
+        TRUE for a valid range; FALSE if range is NULL, an endpoint is out of
+        bounds, or the method is called from a grid hook.
+
+PatternGrid.mcc/MUIM_PatternGrid_Copy
+
+    NAME
+        MUIM_PatternGrid_Copy
+
+    SYNOPSIS
+        BOOL ok = DoMethod(obj, MUIM_PatternGrid_Copy, hook, limit);
+
+    FUNCTION
+        Ask the supplied hook to serialize the selection or cursor cell, then
+        write the returned bytes to clipboard unit 0 as FTXT/CHRS.
+
+    INPUTS
+        hook - Borrowed Hook with an entry point. Receives the grid object and
+               a PatternGrid_ClipboardMessage. Text points to a writable
+               buffer of Capacity bytes; Length is zero. Return the number of
+               bytes written, from 1 through Capacity, or zero to cancel. No
+               terminator is added.
+        limit - Buffer capacity in bytes, from 1 through
+                MUIV_PatternGrid_MaxClipboard.
+
+    RESULT
+        TRUE if the transfer completed; FALSE for invalid arguments, an empty
+        model, a call from a grid hook, allocation or clipboard failure, or
+        hook rejection. This method is available in read-only mode and does
+        not change grid state.
+
+    NOTES
+        Range identifies the selection, or the cursor cell if there is no
+        selection. Row, Column, and Field identify the cursor. The message
+        and buffer are valid only during the synchronous hook.
+        The application defines the text representation and menu shortcuts.
+        A failed write after opening the clipboard may affect its contents.
+
+PatternGrid.mcc/MUIM_PatternGrid_Paste
+
+    NAME
+        MUIM_PatternGrid_Paste
+
+    SYNOPSIS
+        BOOL ok = DoMethod(obj, MUIM_PatternGrid_Paste, hook, limit);
+
+    FUNCTION
+        Read the first FTXT/CHRS chunk from clipboard unit 0 and deliver its
+        complete bytes to the supplied hook. On acceptance, request a full
+        redraw and issue the MUIA_PatternGrid_Changed notification. The class
+        does not interpret the text.
+
+    INPUTS
+        hook - Borrowed Hook with an entry point. Receives the grid object and
+               a PatternGrid_ClipboardMessage. Text contains Length bytes;
+               Capacity equals Length. The text has no terminator. Return TRUE
+               only if the model edit was committed. Return FALSE without
+               modifying the model to reject the edit.
+        limit - Maximum accepted chunk size in bytes, from 1 through
+                MUIV_PatternGrid_MaxClipboard.
+
+    RESULT
+        TRUE if the hook accepted the edit; FALSE if read-only, empty, called
+        from a grid hook, arguments are invalid, the hook rejects the edit, or
+        the clipboard cannot supply a complete nonempty chunk within limit.
+        The hook is not called if clipboard acquisition fails.
+
+    NOTES
+        Range identifies the selection, or the cursor cell if there is no
+        selection. Row, Column, and Field identify the cursor. The message
+        and buffer are valid only during the synchronous hook.
+        The application owns validation, placement, undo, and edit atomicity.
+        Use the MUIA_PatternGrid_Changed notification to adjust the cursor if
+        necessary.
