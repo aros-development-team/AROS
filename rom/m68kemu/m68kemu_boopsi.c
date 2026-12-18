@@ -917,6 +917,71 @@ static struct TagItem *object_tags_in(struct M68KEmuContext *ctx, ULONG mtags, U
     return tags;
 }
 
+/* OM_NEW splices the new gadget through its predecessor's NextGadget.
+   A list head in the program is only four bytes. Give the class a native
+   predecessor for the duration of construction, in the same tag position. */
+struct GadgetHead
+{
+    ULONG addr;
+    struct ExtGadget previous;
+};
+
+static BOOL head_in_ram(struct M68KEmuContext *ctx, ULONG addr)
+{
+    return !(addr & 1) && addr >= M68KEMU_HEAP_BASE && m68k_in_mem(ctx, addr, 4) &&
+        (addr + 4 <= M68KEMU_CIA_BASE || addr >= M68KEMU_CIA_END) &&
+        (addr + 4 <= M68KEMU_CUSTOM_BASE || addr >= M68KEMU_CUSTOM_END) &&
+        (addr + 4 <= M68KEMU_ROM_BASE || addr >= M68KEMU_ROM_END);
+}
+
+static BOOL previous_in(struct M68KEmuContext *ctx, ULONG p, struct TagItem *t,
+                        struct GadgetHead *head)
+{
+    ULONG guard = 0;
+
+    head->addr = 0;
+    if (!t)
+        return !p;
+    for (; t->ti_Tag != TAG_DONE; t++, p += 8)
+    {
+        ULONG addr, next;
+        void *mapped;
+
+        if (!(p = m68k_tag_item(ctx, p, &guard)))
+            break;      /* past what the general translation paired */
+        if (t->ti_Tag != GA_Previous || !t->ti_Data)
+            continue;
+        addr = m68k_read32(ctx, p + 4);
+        mapped = shadow_typed(ctx, addr, SHADOW_BOBJ);
+        if (mapped)
+        {
+            t->ti_Data = (IPTR)mapped;
+            continue;
+        }
+        if (head->addr || !head_in_ram(ctx, addr) || !!shadow_lookup(ctx, addr))
+            return FALSE;
+        next = m68k_read32(ctx, addr);
+        head->previous.NextGadget = (struct ExtGadget *)shadow_typed(ctx, next, SHADOW_BOBJ);
+        if (next && !head->previous.NextGadget)
+            return FALSE;
+        head->addr = addr;
+        t->ti_Data = (IPTR)&head->previous;
+    }
+    return TRUE;
+}
+
+static void previous_out(struct M68KEmuContext *ctx, const struct GadgetHead *head,
+                         ULONG mo, Object *o)
+{
+    struct ExtGadget *g = (struct ExtGadget *)o;
+
+    if (mo && head->addr && head->previous.NextGadget == g)
+    {
+        m68k_write32(ctx, mo, native_to_m68k(ctx, g->NextGadget, SHADOW_BOBJ));
+        m68k_write32(ctx, head->addr, mo);
+    }
+}
+
 /* ---------------------------------------------------------------------- */
 /* attributes read back                                                    */
 
@@ -1314,10 +1379,17 @@ static IPTR thunk_boopsi_dispatch(struct M68KEmuContext *ctx, void *cpu)
             {
                 struct opUpdate m;
                 struct TagItem *t;
+                struct GadgetHead head;
+                ULONG mtags = m68k_read32(ctx, mmsg + 4);
 
                 if (!no)
                     return 0;
-                t = object_tags_in(ctx, m68k_read32(ctx, mmsg + 4), mo, super);
+                t = object_tags_in(ctx, mtags, mo, super);
+                if (id == OM_NEW && !previous_in(ctx, mtags, t, &head))
+                {
+                    FreeVec(t);
+                    return 0;
+                }
 
                 m.MethodID = id;
                 m.opu_AttrList = t;
@@ -1325,8 +1397,12 @@ static IPTR thunk_boopsi_dispatch(struct M68KEmuContext *ctx, void *cpu)
                 m.opu_Flags = (id == OM_UPDATE || id == OM_NOTIFY) ? m68k_read32(ctx, mmsg + 12) : 0;
                 r = CoerceMethodA(super, no, (Msg)&m);
                 FreeVec(t);
-                if (id == OM_NEW)
-                    return r ? m68k_object_of(ctx, (Object *)r) : 0;
+                if (id == OM_NEW && r)
+                {
+                    mo = m68k_object_of(ctx, (Object *)r);
+                    previous_out(ctx, &head, mo, (Object *)r);
+                    return mo;
+                }
                 return (ULONG)r;
             }
             case OM_GET:
@@ -1646,12 +1722,12 @@ static ULONG dt_pens_out(struct M68KEmuContext *ctx, struct M68KBoopsiObj *b, Ob
     return b->dt_colors;
 }
 
-/* -48: NewDTObjectA(D0=name, A0=attrs): the tags as for any native call;
-   the object comes back as a BOOPSI stand-in */
+/* -48: NewDTObjectA(D0=name, A0=attrs) forwards attrs to NewObjectA. */
 static IPTR thunk_dt_NewDTObjectA(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG mname = THUNK_D(0), mo;
     struct M68KBoopsiObj *b;
+    struct GadgetHead head;
     struct TagItem *t;
     ULONG source_type;
     APTR name;
@@ -1676,6 +1752,11 @@ static IPTR thunk_dt_NewDTObjectA(struct M68KEmuContext *ctx, void *cpu)
             return 0;
         }
     }
+    if (!previous_in(ctx, THUNK_A(0), t, &head))
+    {
+        FreeVec(t);
+        return 0;
+    }
     native_bitmap_tags(ctx, t);
     o = (Object *)NewDTObjectA(name, t);
     FreeVec(t);
@@ -1693,6 +1774,7 @@ static IPTR thunk_dt_NewDTObjectA(struct M68KEmuContext *ctx, void *cpu)
     }
     b->dt_object = TRUE;
     sync_gadget(ctx, mo, o);
+    previous_out(ctx, &head, mo, o);
     return mo;
 }
 
@@ -1897,6 +1979,7 @@ IPTR m68k_NewObjectA(struct M68KEmuContext *ctx, void *cpu)
     struct M68KTaskState *ts;
     struct M68KClassRec *rec;
     Class *req;
+    struct GadgetHead head;
 
     boopsi_init(ctx);
     if (THUNK_A(0) && !cl)
@@ -1912,6 +1995,12 @@ IPTR m68k_NewObjectA(struct M68KEmuContext *ctx, void *cpu)
     if (rec && ts->gnew_count >= sizeof(ts->gnewstack) / sizeof(ts->gnewstack[0]))
         return 0;
     t = object_tags_in(ctx, THUNK_A(2), 0, req);
+    if (!previous_in(ctx, THUNK_A(2), t, &head))
+    {
+        FreeVec(t);
+        keep_discard(ctx, stashed);
+        return 0;
+    }
     if (rec)
     {
         ts->gnewstack[ts->gnew_count].cl = req;
@@ -1960,6 +2049,7 @@ IPTR m68k_NewObjectA(struct M68KEmuContext *ctx, void *cpu)
     }
     keep_adopt(ctx, stashed, mo);
     sync_gadget(ctx, mo, o);
+    previous_out(ctx, &head, mo, o);
     return mo;
 }
 

@@ -25,6 +25,8 @@ using IPTR = uintptr_t;
 using BOOL = int;
 using APTR = void *;
 using CONST_STRPTR = const char *;
+using WORD = int16_t;
+#include "previous.inc"
 
 #define TRUE        1
 #define FALSE       0
