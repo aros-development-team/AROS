@@ -908,6 +908,9 @@ ULONG  M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, UWORD lib_id,
                              const char *name, UWORD num_vectors,
                              const struct M68KThunkEntry *thunks, ULONG num_thunks,
                              const struct M68KThunkEntry *gen_thunks, ULONG num_gen_thunks);
+ULONG  M68KEmu_SetupDeviceOrResource(struct M68KEmuContext *ctx, const char *name,
+                                     UWORD num_vectors, const struct M68KThunkEntry *thunks,
+                                     ULONG num_thunks);
 
 /* Lookup fake base by library name (used by OpenLibrary thunk) */
 ULONG  M68KEmu_FindLibBase(struct M68KEmuContext *ctx, const char *name);

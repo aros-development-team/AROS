@@ -125,6 +125,7 @@ def prepare(root, output):
     else:
         defs.append('#define HAS_GFXBASE_CLEANUP 0')
 
+    defs.append(extract_function(memory, 'setup_base'))
     setup_fn = extract_function(memory, 'M68KEmu_SetupLibBase')
     if setup_fn is None:
         raise ValueError('%s: M68KEmu_SetupLibBase not found' % memory)

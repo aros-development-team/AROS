@@ -385,7 +385,8 @@ static IPTR thunk_exec_OpenResource(struct M68KEmuContext *ctx, void *cpu)
     if (!base && (!strcmp(name, "ciaa.resource") || !strcmp(name, "ciab.resource")))
     {
         const struct M68KThunkEntry *tab = name[3] == 'b' ? cia_b_tab : cia_a_tab;
-        base = M68KEmu_SetupLibBase(ctx, ctx->num_libs, name, m68k_lib_vectors(tab, 4, NULL, 0), tab, 4, NULL, 0);
+        base = M68KEmu_SetupDeviceOrResource(ctx, name, m68k_lib_vectors(tab, 4, NULL, 0),
+                                             tab, 4);
     }
     return (IPTR)base;
 }

@@ -1054,6 +1054,10 @@ m68k base layout synced from the native base (`GfxBase`, `IntuitionBase`,
 `m68k_publish_base()` names the base and links it into the ExecBase
 `LibList`, `DeviceList` or `ResourceList`. Devices get a base with 16 vectors at
 `OpenDevice()`, class libraries one with 24, the BOOPSI pseudo-library one with 8.
+The base of a device or of a CIA resource is built by
+`M68KEmu_SetupDeviceOrResource()`, which never opens the name as a library:
+a device is not on `LibList`, and the search would load a file of that name
+found next to the program. Both CIA resources read version 0 and revision 0.
 Each successful open copies `lib_Version` and `lib_Revision` from the native
 `io_Device` to the new or reused 68k base when both exist. If no 68k base can
 be set up, the open can still succeed with the program's `io_Device` zero.
