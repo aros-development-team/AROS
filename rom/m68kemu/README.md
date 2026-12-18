@@ -110,10 +110,11 @@ are served by `m68kemu_chipset.c`:
   **INTENAR/INTENA** (`$DFF01C`/`$DFF09A`), **INTREQR/INTREQ**
   (`$DFF01E`/`$DFF09C`), and **ADKCONR/ADKCON** (`$DFF010`/`$DFF09E`); writes to
   `DMACON`, `INTENA`, `INTREQ`, and `ADKCON` use bit 15 set/clear semantics,
-  while the paired read registers return stored bits or status. Startup state
-  sets `DMACON` to `$0240` (`DMAEN | BLTEN`) and `INTENA` to `$6008`
-  (`INTEN | EXTER | PORTS`). `ADKCON` stores bits 0-14 and reads them back via
-  `ADKCONR`; the stored bits have no effect yet.
+  while the paired read registers return stored bits or status. At startup
+  `DMACONR` reads `$03F0` (no audio), `ADKCONR` reads `$1100` and `INTENAR`
+  reads `$602C` (INTEN, EXTER, VERTB, PORTS and SOFTINT). VERTB and SOFTINT
+  are readback only until the program adds a server or writes the corresponding
+  `INTENA` bit. Clearing VERTB masks delivery while frames still set `INTREQ`.
 - **Vertical blank** follows a 50 Hz schedule from the native E clock.
   Late polls preserve the next boundary, including fractional E ticks.
   A parked program uses the same schedule when waiting for VERTB.
@@ -130,7 +131,7 @@ are served by `m68kemu_chipset.c`:
   audio) is ignored. A failed write clears the channel bit in `DMACONR`
   without changing `INTREQR`. To restart, the program sets that bit again
   in `DMACON`.
-- **POTGOR** (`$DFF016`): Returns `$FF00` (no buttons pressed).
+- **POTGOR** (`$DFF016`) reads `$5500` (no buttons pressed).
 - **CIA-A and CIA-B**: Port registers (`PRA/PRB/DDRA/DDRB`), 16-bit timers A and
   B scaled from native `timer.device` E-clock ticks to the 709379 Hz PAL E-clock,
   24-bit TOD counters scaled directly from native E-clock ticks (50 Hz CIA-A,

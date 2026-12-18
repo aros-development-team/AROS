@@ -2539,6 +2539,11 @@ Forced PORTS, EXTER and AUD0 requests exercise server priority, masking,
 Z flag claims and vector precedence. For each of AUD0-AUD3, the wait path
 checks that a program's request is due immediately and dispatched once
 without a private audio allocation.
+Startup reads match the running PAL A1200 for INTENAR, DMACONR, ADKCONR
+and POTGOR. The program checks VERTB before adding a server, masks and
+resumes frame delivery, and checks SOFTINT before calling the real `Cause`
+thunk. A recording callback distinguishes that call from the separate
+acknowledgement of an explicit SOFTINT request.
 The runner uses the chipset module when present. For master it extracts the
 equivalent clock, CIA and Paula code from their original files. Both paths
 use the selected tree's CPU callbacks and interrupt polling code with a

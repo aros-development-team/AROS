@@ -380,6 +380,7 @@ struct AROSMoira : MemoryCallbacks
     u32 pc0 = 0;
     ULONG d0 = 0, d1 = 0, a0 = 0, a1 = 0, a5 = 0, a6 = 0, isp = 0;
     unsigned ipl = 0;
+    unsigned cause_calls = 0;
     struct { unsigned ipl; } reg = {};
     bool nested = false, nested_done = false, nested_returned = false;
     /* The program's own CPU: the input handler guards let every access through. */
@@ -419,6 +420,17 @@ struct AROSMoira : MemoryCallbacks
 
 #include "engine.inc"
 #include "irq_stub.inc"
+
+M68KTaskState *m68k_ts(M68KEmuContext *ctx) { return &ctx->orphan; }
+
+ULONG M68KEmu_Call68k(M68KEmuContext *, void *outer, ULONG entry, const ULONG regs[15])
+{
+    auto &cpu = *static_cast<AROSMoira *>(outer);
+    ++cpu.cause_calls;
+    cpu.a1 = regs[9];
+    cpu.a5 = entry;
+    return 0;
+}
 
 #undef THUNK_D
 #undef THUNK_A
@@ -534,9 +546,9 @@ static void test_beam(AROSMoira &cpu, AROSMoira &other)
     expect("first beam read advances twice", cpu.read16(0xDFF006), 0x0002);
     ULONG value = 0;
     expect("engine high-byte read status", M68KEmu_EngineRead(nullptr, &cpu, 0xDFF016, 1, 0x800, &value), 0);
-    expect("POTGOR high", value, 0xFF);
+    expect("POTGOR high", value, 0x55);
     expect("POTGOR low", cpu.read8(0xDFF017), 0);
-    expect("odd custom word offset", cpu.read16(0xDFF017), 0xFF00);
+    expect("odd custom word offset", cpu.read16(0xDFF017), 0x5500);
     cpu.write8(0xDFF02A, 0x80);
     cpu.write8(0xDFF02D, 0xFF);
     expect("beam byte writes still dropped without extra ticks", cpu.read16(0xDFF006), 0x000A);
@@ -549,6 +561,86 @@ static void test_beam(AROSMoira &cpu, AROSMoira &other)
 }
 
 #ifdef CHIPSET_CONTROL_REGS
+static void test_startup_softint(AROSMoira &cpu, ULONG node)
+{
+    constexpr ULONG intena = 0xDFF09A, intreq = 0xDFF09C, intreqr = 0xDFF01E;
+    if ((cpu.read16(0xDFF01C) & INTF_SOFTINT) && !(cpu.read16(intreqr) & INTF_SOFTINT))
+    {
+        cpu.a1 = node;
+        thunk_exec_Cause(cpu.ctx, &cpu);
+    }
+    poll(cpu, 0x800, 1);
+    expect("Cause on an idle enabled SOFTINT calls once without an IRQ",
+           cpu.cause_calls == 1 && cpu.a5 == 0x800 && cpu.a1 == 0x900 &&
+           !(cpu.read16(intreqr) & INTF_SOFTINT) && !cpu.ipl, 1);
+
+    cpu.write16(intreq, INTF_SETCLR | INTF_SOFTINT);
+    poll(cpu, 0x800, 1);
+    expect("startup SOFTINT is visible without dispatching an unowned request",
+           (cpu.read16(0xDFF01C) & INTF_SOFTINT) && (cpu.read16(intreqr) & INTF_SOFTINT) &&
+           !cpu.ipl, 1);
+    cpu.write16(intena, INTF_SOFTINT);
+    const UWORD masked = cpu.read16(0xDFF01C);
+    cpu.write16(intena, INTF_SETCLR | INTF_SOFTINT);
+    poll(cpu, 0x800, 1);
+    const ULONG target = enter_vector(cpu, 25, m68k_read32(cpu.ctx, 25 * 4));
+    expect("an explicit SOFTINT after Cause returns without a second call",
+           masked == 0x6028 && cpu.read16(0xDFF01C) == 0x602C && cpu.ipl == 1 &&
+           target == M68KEMU_RTE_ADDR &&
+           !(cpu.read16(intreqr) & INTF_SOFTINT) && cpu.cause_calls == 1, 1);
+    cpu.write16(intreq, INTF_SOFTINT);
+}
+
+static void test_startup_vblank(AROSMoira &cpu, ULONG node)
+{
+    constexpr ULONG intena = 0xDFF09A, intenar = 0xDFF01C, intreqr = 0xDFF01E;
+    poll(cpu, 0x800, 1024);
+    clock_lo += clock_frequency / 50 + 1;  /* a whole frame whatever its phase */
+    poll(cpu, 0x800, 1024);
+    expect("startup VERTB latches without raising an unowned IRQ",
+           (cpu.read16(intenar) & INTF_VERTB) && (cpu.read16(intreqr) & INTF_VERTB) &&
+           !cpu.ipl, 1);
+    if (cpu.read16(intenar) & INTF_VERTB)
+        exec_irq(cpu, 168, INTB_VERTB, node);
+    poll(cpu, 0x800, 1);
+    expect("the server added on enabled VERTB takes the frame",
+           cpu.ipl == 3 && start_irq(cpu, 3) && cpu.a5 == 0x800 && cpu.a1 == 0x900 &&
+           !return_irq(cpu, 3, 0) && !(cpu.read16(intreqr) & INTF_VERTB), 1);
+
+    cpu.write16(intena, INTF_VERTB);
+    clock_lo += clock_frequency / 50 + 1;  /* a whole frame whatever its phase */
+    poll(cpu, 0x800, 1024);
+    const bool masked = !cpu.ipl && !(cpu.read16(intenar) & INTF_VERTB) &&
+                        (cpu.read16(intreqr) & INTF_VERTB);
+    cpu.write16(intena, INTF_SETCLR | INTF_VERTB);
+    poll(cpu, 0x800, 1);
+    expect("clearing VERTB holds the next frame until re-enabled",
+           masked && cpu.read16(intenar) == 0x602C && cpu.ipl == 3 &&
+           start_irq(cpu, 3) && cpu.a5 == 0x800 && !return_irq(cpu, 3, 0), 1);
+    exec_irq(cpu, 174, INTB_VERTB, node);
+}
+
+static void test_startup()
+{
+    auto ctx = std::make_unique<M68KEmuContext>();
+    std::array<UBYTE, 0x1000> memory{};
+    ctx->mem = memory.data();
+    ctx->mem_size = memory.size();
+    AROSMoira cpu(ctx.get());
+    clock_lo = 1000;
+    m68k_chipset_start(ctx.get());
+    expect("initial INTENAR", cpu.read16(0xDFF01C), 0x602C);
+    expect("initial DMACONR", cpu.read16(0xDFF002), 0x03F0);
+    expect("initial POTGOR", cpu.read16(0xDFF016), 0x5500);
+    install_default_irq_vectors(ctx.get());
+    constexpr ULONG node = 0x400;
+    m68k_write32(ctx.get(), node + 14, 0x900);
+    m68k_write32(ctx.get(), node + 18, 0x800);
+    test_startup_softint(cpu, node);
+    test_startup_vblank(cpu, node);
+    m68k_chipset_close(ctx.get());
+}
+
 static void test_adkcon()
 {
     constexpr ULONG adkcon = 0xDFF09E, adkconr = 0xDFF010;
@@ -557,12 +649,13 @@ static void test_adkcon()
     AROSMoira cpu(ctx.get());
 
     m68k_chipset_start(ctx.get());
-    expect("ADKCONR starts clear", cpu.read16(adkconr), 0);
+    expect("initial ADKCONR", cpu.read16(adkconr), 0x1100);
     cpu.write16(adkcon, setclr | 1);
-    expect("ADKCONR reads the bit ADKCON set", cpu.read16(adkconr), 1);
+    expect("ADKCONR reads the bit ADKCON set", cpu.read16(adkconr), 0x1101);
     m68k_chipset_start(ctx.get());
-    expect("a chipset start clears ADKCON", cpu.read16(adkconr), 0);
+    expect("a chipset start restores ADKCON", cpu.read16(adkconr), 0x1100);
 
+    cpu.write16(adkcon, 0x1100);
     cpu.write16(adkcon, setclr | 0x0005);
     cpu.write16(adkcon, setclr | 0x4100);
     expect("ADKCON word sets preserve previously set bits", cpu.read16(adkconr), 0x4105);
@@ -1885,6 +1978,7 @@ int main(int argc, char **argv)
     {
         test_beam(cpu, other_cpu);
 #ifdef CHIPSET_CONTROL_REGS
+        test_startup();
         test_adkcon();
 #endif
         test_cia_registers(cpu, other_cpu);
