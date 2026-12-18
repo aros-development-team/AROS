@@ -33,10 +33,18 @@ to stdout. This DataType description is an ASCII-file, for details see
 the file FORMAT .
 
 createdtdesc is a tool to create a DataType descriptor.
-It has one required argument: the filename of a DataType description (*.dtd file).
+It accepts the filename of a DataType description (*.dtd file), or reads stdin
+if no input filename is given.
 Optional with the "-o" switch you can define the Name of the output
 DataType descriptor. The "-m" switch embeds a readable HUNK file as DTCD;
 unreadable input or input without HUNK_HEADER makes createdtdesc fail.
+The "-c" switch checks a DataType description without writing a descriptor and
+cannot be combined with "-o" or "-m". Check mode rejects unknown keywords,
+malformed Mask or Flags data, Priority values outside -128 through 127,
+and missing required Name/BaseName fields. Existing ID and flag combinations
+keep their normal creation semantics. In both modes, lines longer than 255
+bytes (excluding newline), embedded NUL bytes and stream read errors fail
+before descriptor output.
 When no output-name is given, the name for the Datatype descriptor is taken
 from the "Name" keyword from the Datatype description. The resulting
 Datatype descriptor is placed in the current directory.
