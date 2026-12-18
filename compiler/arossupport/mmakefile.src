@@ -44,7 +44,8 @@ FILES	:= \
 
 #MM- core-linklibs : linklibs-arossupport
 #MM- linklibs: linklibs-arossupport
-#MM linklibs-arossupport : includes
+#MM- linklibs-arossupport-includes : includes
+#MM linklibs-arossupport : linklibs-arossupport-includes
 
 FMTPRINTFDIR := $(SRCDIR)/compiler/fmtprintf
 USER_INCLUDES := -I$(SRCDIR)/rom/exec -iquote $(FMTPRINTFDIR)
