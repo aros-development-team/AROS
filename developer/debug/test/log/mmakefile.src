@@ -1,4 +1,4 @@
-# Copyright (C) 2025, The AROS Development Team. All rights reserved.
+# Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
 
 include $(SRCDIR)/config/aros.cfg
 
@@ -7,7 +7,8 @@ CUNITEXEDIR := $(AROS_TESTS)/cunit/log
 
 FILES := \
     listener \
-    producer
+    producer \
+    subcomponent
 
 #MM- test : test-log
 #MM- test-quick : test-log-quick
