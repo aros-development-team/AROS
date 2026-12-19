@@ -187,6 +187,16 @@ struct M68KGuestSeg
 
 /* A pen the program obtained and has not released, see pen_obtained() */
 #define M68KEMU_MAX_PENS 256
+struct M68KMenuEntry
+{
+    ULONG m68k;
+    ULONG owner;  /* Original CreateMenusA result, zero for manual copies */
+    APTR native;
+    struct MenuFont *font;
+    UBYTE is_menu;
+    UBYTE images;  /* Untranslated IM_ITEM or IM_SUB, keep original links */
+};
+
 struct M68KPen
 {
     struct ColorMap *cm;
@@ -284,9 +294,10 @@ struct M68KEmuContext
     #define M68KEMU_MAX_MENUITEMS  512
     #define M68KEMU_MAX_MENUSTRIPS 32
     #define M68KEMU_MAX_GTMENUS    32
-    struct { ULONG m68k; APTR native; UBYTE is_menu; } menumap[M68KEMU_MAX_MENUITEMS];
+    struct M68KMenuEntry menumap[M68KEMU_MAX_MENUITEMS];
     ULONG   num_menumap;
     struct { APTR window; APTR strip; BOOL owned; } menustrips[M68KEMU_MAX_MENUSTRIPS];
+    ULONG   menustrip_windows[M68KEMU_MAX_MENUSTRIPS];  /* program address for each live slot */
     struct { ULONG m68k; APTR native; } gtmenus[M68KEMU_MAX_GTMENUS];   /* GadTools-built strips: native owned by gadtools */
 
     /* m68k IORequest <-> native twin (m68kemu_devices.c) */

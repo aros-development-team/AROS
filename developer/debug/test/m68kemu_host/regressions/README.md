@@ -1382,6 +1382,25 @@ production includes without compiling or executing a test. These focused
 checks do not create a native process, take a real lock, execute the CPU or
 any guest code, or qualify a complete library or application.
 
+## GadTools menu strips
+
+```sh
+make -C developer/debug/test/m68kemu_host test-menu-strip-lifecycle
+make -C developer/debug/test/m68kemu_host test-menu-strip-lifecycle-sanitize
+```
+
+The fixture exercises the menu thunks with native GadTools and Intuition
+stubs. It links separately created titles, items and sub-items in program
+memory and checks the native order, `Window.MenuStrip`, `ItemAddress` and
+`IDCMP_MENUPICK` writeback of `CHECKED` and `NextSelect`. It also covers
+replacing links and freeing pieces while attached or after `ClearMenuStrip`.
+The shadow stub supplies the message code. The fixture does not draw menus.
+
+The layout stub places titles and rows in chain order. The fixture compares
+native and program positions before attachment and checks layout tags, font
+lifetime across partial layout, image-only handles, link rollback and a
+pending toggle delivered after Clear and Reset.
+
 ## String gadget extension flags
 
 Run from the repository root.
