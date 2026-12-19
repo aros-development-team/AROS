@@ -80,6 +80,8 @@ static inline void bug(const char *format, ...)
     va_end(args);
 }
 
+/* The dummy strex in both clears the exclusive monitor: TLS_GET and
+ * TDNESTCOUNT_INC (tls.h, exec_platform.h) depend on it on SMP. */
 #define VECTCOMMON_START \
     "           srsfd   sp!, #0x13              \n" \
     "           cpsid   i, #0x13                \n" \
