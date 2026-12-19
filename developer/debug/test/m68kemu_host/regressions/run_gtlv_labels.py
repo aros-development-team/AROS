@@ -16,6 +16,7 @@ from run_bitmap_result import extract_function
 DEFINES = {
     'compiler/include/utility/tagitem.h': ('TAG_DONE', 'TAG_IGNORE', 'TAG_MORE', 'TAG_SKIP', 'TAG_USER'),
     'compiler/include/exec/memory.h': ('MEMB_CLEAR', 'MEMF_CLEAR'),
+    'compiler/include/intuition/gadgetclass.h': ('STRINGA_Dummy', 'STRINGA_EditHook'),
     'compiler/include/intuition/intuition.h': ('WA_Dummy', 'WA_IDCMP', 'WA_Flags',
                                               'GFLG_EXTENDED', 'GFLG_STRINGEXTEND', 'GFLG_TABCYCLE'),
     'compiler/include/intuition/screens.h': ('SA_Dummy', 'SA_DisplayID', 'SA_Overscan'),
@@ -25,6 +26,7 @@ DEFINES = {
                                         'ASLSM_PropertyFlags', 'ASLSM_PropertyMask'),
     'compiler/include/libraries/gadtools.h': ('LISTVIEW_KIND', 'INTEGER_KIND', 'GT_TagBase', 'GTLV_Labels',
                                              'GTLV_ShowSelected', 'GTLV_Selected', 'GTLV_CallBack',
+                                             'GTST_EditHook', 'GTIN_EditHook',
                                              'GTCY_Labels', 'GTMX_Labels', 'GTIN_Number', 'GTST_String',
                                              'GTIN_MaxChars', 'GTST_MaxChars', 'GTNM_Number',
                                              'GTSL_Min', 'GTSL_Max', 'GTSL_Level', 'GTSL_MaxPixelLen',

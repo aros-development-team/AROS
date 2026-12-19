@@ -436,6 +436,28 @@ static void exercise_lists(struct M68KEmuContext *ctx)
           FREE_LVO, LIST, "FreeGadgets releases the attached list and mirror");
 }
 
+static void exercise_edit_hooks(struct M68KEmuContext *ctx)
+{
+    const ULONG hooks[] = { GTST_EditHook, GTIN_EditHook, STRINGA_EditHook };
+
+    for (size_t i = 0; i < sizeof(hooks) / sizeof(hooks[0]); i++)
+    {
+        struct TagItem *tags;
+
+        m68k_write32(ctx, TAGS, hooks[i]);
+        m68k_write32(ctx, TAGS + 4, CALLBACK);
+        m68k_write32(ctx, TAGS + 8, GTST_MaxChars);
+        m68k_write32(ctx, TAGS + 12, 24);
+        m68k_write32(ctx, TAGS + 16, TAG_DONE);
+        tags = gt_tags_in(ctx, TAGS);
+        check(tags && tags[0].ti_Tag == TAG_IGNORE && tags[0].ti_Data == 0 &&
+              tags[1].ti_Tag == GTST_MaxChars && tags[1].ti_Data == 24 &&
+              tags[2].ti_Tag == TAG_DONE,
+              SET_LVO, hooks[i], "program edit hook not passed on");
+        FreeVec(tags);
+    }
+}
+
 static void exercise_numbers(struct M68KEmuContext *ctx)
 {
     const ULONG numeric_tags[] = {
@@ -507,6 +529,7 @@ int main(void)
     check(matches(NULL), CREATE_LVO, LIST, "creation with native empty list");
     call_free(&ctx, &regs);
     exercise_numbers(&ctx);
+    exercise_edit_hooks(&ctx);
     printf("GadTools tags: %u/%u checks passed\n", checks - failures, checks);
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

@@ -20,6 +20,7 @@
 #include <exec/types.h>
 #include <exec/memory.h>
 #include <exec/lists.h>
+#include <graphics/layers.h>
 #include <intuition/intuition.h>
 #include <intuition/classes.h>
 #include <intuition/classusr.h>
@@ -716,6 +717,38 @@ static void guest_list_withheld(struct M68KEmuContext *ctx, struct TagItem *t)
         }
 }
 
+/* A native class would call the program's hook with native structures.
+   On a superclass call the message can also be native from the start.
+   Leave native hooks alone there, including ones installed by Intuition. */
+static void native_hook_tags(struct M68KEmuContext *ctx, struct TagItem *tags, BOOL forwarded)
+{
+    struct TagItem *ti;
+
+    while ((ti = NextTagItem(&tags)))
+    {
+        IPTR data = ti->ti_Data;
+
+        /* The generic copy leaves low addresses raw and maps the rest
+           of the program's pointers into ctx->mem. */
+        BOOL low = data > 1 && data < M68KEMU_HEAP_BASE;
+        if (forwarded && !low && data - (IPTR)ctx->mem >= ctx->mem_size)
+            continue;
+        switch (ti->ti_Tag)
+        {
+        case WA_BackFill:
+        case GA_BackFill:   /* also LAYOUT_BackFill */
+            if (data != (IPTR)LAYERS_NOBACKFILL)
+                ti->ti_Data = (IPTR)LAYERS_BACKFILL;
+            break;
+        case STRINGA_EditHook:
+        case WINDOW_IDCMPHook:
+            ti->ti_Tag = TAG_IGNORE;
+            ti->ti_Data = 0;
+            break;
+        }
+    }
+}
+
 /* Lists kept for a 68k dispatcher still need the native handoff when
    the dispatcher forwards the original message to a native superclass. */
 static void native_super_list(struct M68KEmuContext *ctx, Class *super, Msg msg)
@@ -725,6 +758,7 @@ static void native_super_list(struct M68KEmuContext *ctx, Class *super, Msg msg)
     {
         struct TagItem *tags = ((struct opSet *)msg)->ops_AttrList;
 
+        native_hook_tags(ctx, tags, TRUE);
         guest_list_withheld(ctx, tags);
         native_bitmap_tags(ctx, tags);
     }
@@ -902,6 +936,8 @@ static struct TagItem *tags_in(struct M68KEmuContext *ctx, ULONG mtags, ULONG mo
             break;
         }
     }
+    if (!ctx->tags_keep_guest)
+        native_hook_tags(ctx, t, FALSE);
     return t;
 }
 

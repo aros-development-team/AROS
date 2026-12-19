@@ -46,8 +46,7 @@ def prepare(root, output):
     offsets_t = offsets.read_text(encoding='latin1')
 
     headers = {path: names for path, names in DEFINES.items() if not path.endswith('m68kemu_thunks.c')}
-    headers['compiler/include/intuition/gadgetclass.h'] = ('STRINGA_Dummy', 'STRINGA_Buffer',
-                                                           'STRINGA_UndoBuffer')
+    headers['compiler/include/intuition/gadgetclass.h'] += ('STRINGA_Buffer', 'STRINGA_UndoBuffer')
     headers['compiler/include/intuition/intuition.h'] += ('IDCMP_GADGETUP', 'IDCMP_MENUPICK',
                                                          'IDCMP_MENUVERIFY', 'GFLG_GADGIMAGE')
     constants = read_defines(root, headers)
