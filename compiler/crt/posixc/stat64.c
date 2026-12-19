@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2020, The AROS Development Team. All rights reserved.
+    Copyright (C) 2020-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <dos/dos.h>
@@ -103,7 +103,12 @@
             return __stat64_from_path(path, sb);
         }
 
-        errno = __stdc_ioerr2errno(IoErr());
+        /* SFS answers ERROR_OBJECT_WRONG_TYPE when a component of the
+           path is a file, as open() handles it */
+        if (IoErr() == ERROR_OBJECT_WRONG_TYPE)
+            errno = ENOTDIR;
+        else
+            errno = __stdc_ioerr2errno(IoErr());
         return -1;
     }
     else
