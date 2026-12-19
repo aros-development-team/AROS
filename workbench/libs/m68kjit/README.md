@@ -178,7 +178,14 @@ Flag-preserving stores (`PEA`, `LINK`, `MOVEM`, `MOVEP`, `Scc`, `MOVE` from
 
 Code that a program stores into memory it already ran, without a cache
 call (`CacheClearU()`, `CacheClearE()`, `CacheControl()`, CINV, CPUSH), is
-not seen: the engine behaves as a 68040 with its instruction cache on.
+seen on the next entry to that code. A store that changes a later
+instruction in the running block can leave the old instruction in effect
+for the rest of that pass. If something other than the program's own
+stores, cache calls or library calls changes code during a run, the engine
+may see the change only on its next entry.
+
+A store to data on the same 4 KiB page as translated code takes an extra
+check and is a little slower.
 
 ## Memory
 
@@ -201,7 +208,8 @@ when the domain is destroyed. Only the doubling allocates and frees inside
 `run()` from a task, as `m68kemu.library` does under its program lock, not
 from an interrupt.
 
-A CPU takes about 420 bytes and one byte for each 4 KiB page of program
+A domain also uses five bytes per 4 KiB page of program memory.
+A CPU takes about 440 bytes and one byte for each 4 KiB page of program
 memory.
 
 ## Checks

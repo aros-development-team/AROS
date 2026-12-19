@@ -50,8 +50,6 @@ struct HJStats
     unsigned long enters;        /* calls from C into translated code */
     unsigned long exits[HJ_EXIT_COUNT];
     unsigned long slow_accesses; /* guest accesses through the C slow path */
-    unsigned long flushes;       /* local and shared-arena cache invalidations */
-    unsigned long revalidated;   /* blocks kept after a flush, code unchanged */
     unsigned long resets;        /* code memory emptied */
     unsigned long max_depth;     /* deepest nesting of execute() */
 };
@@ -72,10 +70,11 @@ struct HJBackend
     unsigned nblocks, max_blocks;
     UBYTE *guest_bytes;
     size_t guest_used, guest_cap;
-    uint32_t epoch;
     uint8_t *scratch;
     void *trans;                /* the code generator's, hjb_trans_bytes() */
     struct HJStats stats;
+    struct HJCpu *cpus;
+    uint32_t marks[];           /* see mark_code() */
 };
 
 /* The translator state of a CPU: its registers and page flags, which
@@ -86,7 +85,7 @@ struct HJCpu
     size_t st_bytes;
     struct M68KEngCPU *owner;
     struct HJBackend *b;
-    uint32_t pages_generation;
+    struct HJCpu *next;
     int declined;               /* a divisor probe found a host read */
 };
 
@@ -859,9 +858,76 @@ static void code_free(void *code, size_t bytes)
     m68kjit_plat_code_free(code, bytes);
 }
 
+/* Zero is reserved for stale stamps. Even on wrap a store may be in
+   the middle of a block, so do not recycle any code here. */
+void mj_tr_invalidate(struct M68KEngDomain *dom)
+{
+    if (++dom->epoch == 0)
+    {
+        struct HJBackend *b = dom->code;
+        unsigned i;
+
+        for (i = 0; i < b->nblocks; i++)
+            b->blocks[i].epoch = 0;
+        dom->epoch = 1;
+    }
+}
+
+/* One bit per aligned program word. Reserve space in the same store as
+   the saved bytes, after the first block so offset zero is never used.
+   Only positive signed offsets allow a store in the stub. A page with
+   any host writes needs exact routing in C, which still uses its bitmap.
+   Pad for a two-byte probe at the last byte and keep the next block aligned.
+   Marks of unlinked blocks can only cause extra checks until reset. */
+#define HJ_MARK_HOST 0x80000000u
+#define HJ_MARK_BYTES (1u << (M68KJIT_PAGE_SHIFT - 4))
+#define HJ_MARK_SPACE (HJ_MARK_BYTES + 4u)
+_Static_assert((HJ_GUEST_BYTES_START << HJ_GROW_STEPS) < HJ_MARK_HOST, "bitmap offset");
+
+static void mark_code(struct HJBackend *b, uint32_t pc, uint32_t end)
+{
+    uint32_t word;
+
+    for (word = pc >> 1; word <= ((end - 1) >> 1); word++)
+    {
+        uint32_t page = word >> (M68KJIT_PAGE_SHIFT - 1);
+        uint32_t offset = b->marks[page] & ~HJ_MARK_HOST;
+
+        if (!offset)
+        {
+            struct HJCpu *c;
+
+            b->marks[page] = offset = (uint32_t)b->guest_used;
+            if (b->dom->pages[page] & M68KJIT_PAGE_WRITE_HOST)
+                b->marks[page] |= HJ_MARK_HOST;
+            memset(b->guest_bytes + offset, 0, HJ_MARK_SPACE);
+            b->guest_used += HJ_MARK_SPACE;
+            for (c = b->cpus; c; c = c->next)
+                c->st->pages[page] |= M68KJIT_PAGE_WRITE_HOST;
+        }
+        b->guest_bytes[offset + ((word >> 3) & (HJ_MARK_BYTES - 1))] |= 1u << (word & 7);
+    }
+}
+
+static int code_at(const struct HJBackend *b, uint32_t addr)
+{
+    uint32_t offset = b->marks[addr >> M68KJIT_PAGE_SHIFT] & ~HJ_MARK_HOST;
+
+    return offset && (b->guest_bytes[offset + ((addr >> 4) & (HJ_MARK_BYTES - 1))] &
+                      (1u << ((addr >> 1) & 7)));
+}
+
 /* Empties the code memory of the domain. */
 static void reset_code(struct HJBackend *b)
 {
+    struct HJCpu *c;
+
+    memset(b->marks, 0, b->dom->npages * sizeof(*b->marks));
+    for (c = b->cpus; c; c = c->next)
+    {
+        c->st->saved = b->guest_bytes;  /* grow_code() may have replaced it */
+        memcpy(c->st->pages, b->dom->pages, b->dom->npages);
+    }
     b->code_used = b->glue_bytes;
     memset(b->buckets, 0, sizeof(b->buckets));
     b->nblocks = 0;
@@ -975,6 +1041,8 @@ static uint32_t mj_read(struct HJCpu *c, uint32_t addr, uint32_t width, uint32_t
         return 0;
     if (mj_direct(dom, addr, width, M68KENG_RANGE_READ_HOST))
         return width == 1 ? dom->base[addr] : (uint32_t)(dom->base[addr] << 8 | dom->base[addr + 1]);
+    /* Either host callback can also change unrelated program memory. */
+    mj_tr_invalidate(c->owner->domain);
     if (dom->host->read(dom->host_domain, c->owner->host_cpu, addr, width, pc, &value))
     {
         c->st->abort = 1;
@@ -1022,8 +1090,12 @@ static void mj_write(struct HJCpu *c, uint32_t addr, uint32_t width, uint32_t va
             dom->base[addr] = (UBYTE)(value >> 8);
             dom->base[addr + 1] = (UBYTE)value;
         }
+        /* An odd word can touch two aligned words, even on different pages. */
+        if (code_at(c->b, addr) || (width == 2 && (addr & 1) && code_at(c->b, addr + 1)))
+            mj_tr_invalidate(c->owner->domain);
         return;
     }
+    mj_tr_invalidate(c->owner->domain);
     if (dom->host->write(dom->host_domain, c->owner->host_cpu, addr, width, value, pc))
         c->st->abort = 1;
     else if (mj_mmio_write(dom, addr, width))
@@ -1083,8 +1155,9 @@ static struct HJBlock *translate(struct HJBackend *b, uint32_t pc)
 
     for (attempt = 0; attempt < 2; attempt++)
     {
+        /* Even at 40 bytes per instruction a block spans at most two pages. */
         if (b->code_bytes - b->code_used < HJ_SCRATCH_BYTES || b->nblocks >= b->max_blocks ||
-            b->guest_cap - b->guest_used < 4u * HJ_MAX_INSNS * 10u)
+            b->guest_cap - b->guest_used < 4u * HJ_MAX_INSNS * 10u + 2u * HJ_MARK_SPACE)
         {
             grow_code(b);
             reset_code(b);
@@ -1111,7 +1184,7 @@ static struct HJBlock *translate(struct HJBackend *b, uint32_t pc)
     blk = &b->blocks[b->nblocks++];
     blk->pc = pc;
     blk->end = end;
-    blk->epoch = b->epoch;
+    blk->epoch = b->dom->epoch;
     blk->bytes = (uint32_t)bytes;
     blk->code = b->code + b->code_used;
     /* the next block starts aligned for every code generator */
@@ -1125,6 +1198,7 @@ static struct HJBlock *translate(struct HJBackend *b, uint32_t pc)
     blk->starts = (const uint16_t *)(const void *)(b->guest_bytes + b->guest_used);
     blk->ninsns = (uint16_t)n;
     b->guest_used += (n * sizeof(starts[0]) + 3u) & ~3u;
+    mark_code(b, pc, end);
     blk->next = b->buckets[bucket_of(pc)];
     b->buckets[bucket_of(pc)] = blk;
 
@@ -1136,32 +1210,30 @@ static struct HJBlock *translate(struct HJBackend *b, uint32_t pc)
     return blk;
 }
 
-/* A block for pc that matches the guest code, translated if needed. A
-   block from before a flush is kept when its guest bytes are unchanged. */
+/* Compare the whole saved interval once after a possible change. */
 static struct HJBlock *get_block(struct HJCpu *c, uint32_t pc)
 {
     struct HJBackend *b = c->b;
     struct HJBlock **link = &b->buckets[bucket_of(pc)], *blk;
 
     for (blk = *link; blk; link = &blk->next, blk = blk->next)
-        if (blk->pc == pc)
-            break;
-    if (blk && blk->epoch != b->epoch)
     {
-        if (memcmp(b->dom->base + blk->pc, blk->guest, blk->end - blk->pc) == 0)
+        if (blk->pc != pc)
+            continue;
+        if (blk->epoch == b->dom->epoch)
+            return blk;
+#ifdef M68KJIT_TEST_SEAMS
+        b->dom->comparisons++;
+#endif
+        if (memcmp(b->dom->base + pc, blk->guest, blk->end - pc) == 0)
         {
-            blk->epoch = b->epoch;
-            b->stats.revalidated++;
+            blk->epoch = b->dom->epoch;
+            return blk;
         }
-        else
-        {
-            *link = blk->next;
-            blk = NULL;
-        }
+        *link = blk->next;
+        break;
     }
-    if (!blk)
-        blk = translate(b, pc);
-    return blk;
+    return translate(b, pc);
 }
 
 int mj_tr_runs(void)
@@ -1170,6 +1242,11 @@ int mj_tr_runs(void)
 }
 
 #ifdef M68KJIT_TEST_SEAMS
+unsigned long m68kjit_test_slow_accesses(const struct M68KEngDomain *dom)
+{
+    return dom->code->stats.slow_accesses;
+}
+
 const char *mj_tr_exec_memory_kind(void)
 {
     return hjb_runs() ? m68kjit_plat_code_method() : "none";
@@ -1188,7 +1265,7 @@ static void hj_free_code(struct HJBackend *b)
     mj_free(b->guest_bytes, b->guest_cap);
     mj_free(b->scratch, HJ_SCRATCH_BYTES);
     mj_free(b->trans, hjb_trans_bytes());
-    mj_free(b, sizeof(*b));
+    mj_free(b, sizeof(*b) + b->dom->npages * sizeof(*b->marks));
 }
 
 /* The code memory, block table, guest-byte store and the glue of a domain,
@@ -1200,7 +1277,7 @@ LONG mj_tr_domain_create(struct M68KEngDomain *dom)
 
     if (!hjb_runs())
         return M68KENG_ERR_NOHOST;
-    b = mj_alloc(sizeof(*b));
+    b = mj_alloc(sizeof(*b) + dom->npages * sizeof(*b->marks));
     if (!b)
         return M68KENG_ERR_NOMEM;
     b->dom = dom;
@@ -1265,10 +1342,16 @@ LONG mj_tr_cpu_create(struct M68KEngCPU *owner)
     st->limit = mj_fast_limit(dom);
     st->slow = (void *)(uintptr_t)slow_access;
     st->backend = c;
+    st->marks = c->b->marks;
+    st->saved = c->b->guest_bytes;
     st->slice_budget = 1;      /* one block per entry: the run loop counts */
     st->sr_high = (M68KENG_SR_AT_CREATE >> 8) & 0x27u;
     memcpy(st->pages, dom->pages, dom->npages);
-    c->pages_generation = dom->pages_generation;
+    for (ULONG p = 0; p < dom->npages; p++)
+        if (c->b->marks[p])
+            st->pages[p] |= M68KJIT_PAGE_WRITE_HOST;
+    c->next = c->b->cpus;
+    c->b->cpus = c;
     owner->tr = c;
     return M68KENG_OK;
 }
@@ -1276,9 +1359,14 @@ LONG mj_tr_cpu_create(struct M68KEngCPU *owner)
 void mj_tr_cpu_destroy(struct M68KEngCPU *owner)
 {
     struct HJCpu *c = owner->tr;
+    struct HJCpu **link;
 
     if (!c)
         return;
+    link = &c->b->cpus;
+    while (*link != c)
+        link = &(*link)->next;
+    *link = c->next;
     mj_free(c->st, c->st_bytes);
     mj_free(c, sizeof(*c));
     owner->tr = NULL;
@@ -1316,17 +1404,6 @@ LONG mj_tr_set_reg(struct M68KEngCPU *owner, ULONG reg, ULONG value)
         st->flags = swap_cv(value & 0x1Fu);
     }
     return M68KENG_OK;
-}
-
-/* A new epoch makes every block compare its guest bytes before it runs
-   again. */
-void mj_tr_invalidate(struct M68KEngDomain *dom)
-{
-    struct HJBackend *b = dom->code;
-
-    if (++b->epoch == 0)
-        reset_code(b);
-    b->stats.flushes++;
 }
 
 /* A new map generation. Every block was decoded under the old fetch rules:
@@ -4370,11 +4447,6 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x, in
     struct HJState *st = c->st;
     ULONG retired = 0;
 
-    if (c->pages_generation != dom->pages_generation)
-    {
-        memcpy(st->pages, dom->pages, dom->npages);
-        c->pages_generation = dom->pages_generation;
-    }
     st->abort = 0;
     st->yield = 0;
     st->limit = mj_fast_limit(dom);

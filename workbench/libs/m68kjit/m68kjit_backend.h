@@ -32,6 +32,12 @@
 #define HJF_NZVC 0x0Fu
 #define HJF_ALL 0x1Fu
 
+/* Store probes use a signed offset per page. For a positive offset,
+   shift the two bitmap bytes at (address >> 4) & 255 right by
+   (address >> 1) & 7. A byte tests bit 0. Wider stores test the low
+   width / 2 bits and one more bit if the address is odd. */
+_Static_assert(M68KJIT_PAGE_SHIFT == 12, "store probe page size");
+
 struct HJState
 {
     uint32_t d[8];              /*   0 */
@@ -47,7 +53,9 @@ struct HJState
     struct HJCpu *backend;      /* 104 */
     uint32_t work[3];           /* 112: the code generator's own (ST_WORK) */
     uint32_t yield;             /* 124: stop at the next instruction boundary */
-    UBYTE pages[];              /* 128: M68KJIT_PAGE_* of each 4 KiB guest page */
+    const uint32_t *marks;      /* 128: signed bitmap offsets, see mark_code() */
+    const UBYTE *saved;         /* 136: base of those offsets */
+    UBYTE pages[];              /* 144: M68KJIT_PAGE_* of each 4 KiB guest page */
 };
 
 #define ST_PC     64
@@ -60,7 +68,9 @@ struct HJState
 #define ST_SLOW   96
 #define ST_WORK  112
 #define ST_YIELD 124
-#define ST_PAGES 128
+#define ST_MARKS 128
+#define ST_SAVED 136
+#define ST_PAGES 144
 
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
 _Static_assert(offsetof(struct HJState, pc) == ST_PC, "state layout");
@@ -73,6 +83,8 @@ _Static_assert(offsetof(struct HJState, mem) == ST_MEM, "state layout");
 _Static_assert(offsetof(struct HJState, slow) == ST_SLOW, "state layout");
 _Static_assert(offsetof(struct HJState, work) == ST_WORK, "state layout");
 _Static_assert(offsetof(struct HJState, yield) == ST_YIELD, "state layout");
+_Static_assert(offsetof(struct HJState, marks) == ST_MARKS, "state layout");
+_Static_assert(offsetof(struct HJState, saved) == ST_SAVED, "state layout");
 _Static_assert(offsetof(struct HJState, pages) == ST_PAGES, "state layout");
 #endif
 

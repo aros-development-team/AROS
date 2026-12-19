@@ -800,12 +800,14 @@ calls it after it writes guest code once a CPU of the domain exists: its
 loaders (`M68KEmu_LoadHunks`, `M68KEmu_LoadHunksFromMemory`,
 `M68KEmu_LoadM68KLibrary`), `CacheClearU`, `CacheClearE` with
 `CACRF_ClearI`, a `CacheControl` change of the instruction cache bits, and
-any stub it writes after the first `cpu_create`. Guest stores into code
-already translated, without one of those calls, are not detected in version
-1.0: the instruction cache behaves as enabled. A program that disables it
-and relies on fresh stores is outside version 1.0. So a program that
-changes its own code and does not flush the cache, as some programs
-written for the 68000 do, works on the interpreter only.
+any stub it writes after the first `cpu_create`.
+
+`m68kjit` advances the generation on each accepted `run()`, nonempty
+`invalidate`, host memory callback and store to a translated word. On a
+block's first lookup in a new generation it compares all saved bytes,
+including extension words, and translates again if they differ. This
+covers program stores without a cache call and native or interpreter
+writes between runs.
 
 ## 9. Teardown order
 
@@ -1032,9 +1034,11 @@ Limits of this host side:
   whose store overlaps the CIA or custom chip ranges completes without
   aborting, the slice ends at that instruction's boundary (a synchronous FPU
   move-out exception takes precedence over the next interrupt poll).
-- Code that a program stores into memory it already ran, without a cache
-  call, is stale under the engine and fresh under the interpreter (section
-  8).
+- In `m68kjit`, a store that changes a later instruction in the running
+  block takes effect on the next entry to that code (section 8).
+- If code changes during a run through something other than the program's
+  own stores, cache calls or library calls, `m68kjit` may see the change
+  only on the next entry into the engine.
 
 ## 11. Scope
 

@@ -625,6 +625,47 @@ static unsigned v_access_fast(struct VEmit *e, int op, int bytes, int areg, VFix
     return n;
 }
 
+/* The far page branch ends with a jal at page. Read the bitmap
+   bytewise too: the two-byte window can start at an odd address. */
+static void v_store_probe(struct VEmit *e, int bytes, int areg, VFix page)
+{
+    int r = X(areg), tmp = X(V_F2);
+    VFix slow;
+
+    put_insn(e, rv_load(3, R_SCR, R_STATE, ST_MARKS));
+    put_insn(e, rv_srliw(R_T1, r, M68KJIT_PAGE_SHIFT));
+    put_insn(e, rv_slli(R_T1, R_T1, 2));
+    put_insn(e, rv_add(R_SCR, R_SCR, R_T1));
+    put_insn(e, rv_load(2, R_SCR, R_SCR, 0));  /* signed offset */
+    slow = rv_branch(e, VC_LE, R_SCR, X_ZERO, 0);
+    put_insn(e, rv_load(3, R_T1, R_STATE, ST_SAVED));
+    put_insn(e, rv_add(R_SCR, R_SCR, R_T1));
+    put_insn(e, rv_srliw(R_T1, r, 4));
+    put_insn(e, rv_andi(R_T1, R_T1, 255));
+    put_insn(e, rv_add(R_SCR, R_SCR, R_T1));
+    put_insn(e, rv_load(4, tmp, R_SCR, 0));
+    if (bytes > 1)
+    {
+        put_insn(e, rv_load(4, R_SCR, R_SCR, 1));
+        put_insn(e, rv_slli(R_SCR, R_SCR, 8));
+        put_insn(e, rv_or(tmp, tmp, R_SCR));
+    }
+    put_insn(e, rv_srliw(R_T1, r, 1));
+    put_insn(e, rv_andi(R_T1, R_T1, 7));
+    put_insn(e, rv_srl(tmp, tmp, R_T1));
+    if (bytes == 1)
+        put_insn(e, rv_andi(tmp, tmp, 1));
+    else
+    {
+        put_insn(e, rv_andi(R_T1, r, 1));
+        put_insn(e, rv_slli(R_T1, R_T1, (bytes == 2) ? 1 : 2));
+        put_insn(e, rv_ori(R_T1, R_T1, bytes - 1));
+        put_insn(e, rv_and(tmp, tmp, R_T1));
+    }
+    v_patch(e, rv_branch(e, VC_EQ, tmp, X_ZERO, 1), page + 4);
+    v_patch(e, slow, v_pos(e));
+}
+
 #include "m68kjit_vemit.c"
 
 /* ------------------------------------------------------------------
