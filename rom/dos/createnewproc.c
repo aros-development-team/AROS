@@ -714,7 +714,10 @@ BPTR internal_CopyPath(BPTR boldpath, struct DosLibrary * DOSBase)
         *newpath = MKBADDR(nextpath);
         nextpath[1] = DupLock(oldpath[1]);
         if (nextpath[1] == BNULL)
+        {
+            FreeVec(nextpath);
             break;
+        }
     }
 
     *newpath = BNULL;
