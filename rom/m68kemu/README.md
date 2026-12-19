@@ -151,6 +151,12 @@ raises a Line-A exception. The exception handler:
 4. Executes the corresponding native thunk function
 5. Returns control to the m68k code via an RTE instruction
 
+After the call the program finds the result in D0 and the condition codes
+of `TST.L D0`, as it would after a 68k library function that ends by loading
+its result. A thunk that computes its own codes (the math libraries) supplies
+them instead. X is preserved. Calls answered by 68k code keep that code's
+flags.
+
 Unimplemented LVOs return 0 with a debug log message.
 
 ### Thunk System

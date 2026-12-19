@@ -456,13 +456,24 @@ containing `auto` alongside `m68kjit.library`. Setting `M68KEMU_CPU` to
 8. Translate a 64-bit result (containment pointer → address, else handle); for a
    generated thunk in `returns_arg_pointer()` (FGets, FilePart, PathPart, IDtoStr,
    NextPubScreen, BumpRevision) a pointer into containment becomes its address
-9. Set D0; apply `ts->ccr_val` if a thunk set condition codes (math libraries)
-10. If `ts->tail_pc` is set: push the return address and continue in 68k code at
+9. If a manual thunk sets `ts->tail_pc`, push the return address and continue at
     `tail_pc` with `tail_d0/tail_a0/tail_a6` (68k library init, character hooks),
-    whose RTS returns to the caller
-11. Set PC0/PC so Moira's exception frame returns to the caller through the RTE
+    leaving the result and condition codes to that 68k code
+10. Otherwise `setThunkResult()` sets D0 for a manual or generated thunk and
+    saves the flags of `TST.L D0` on this CPU. N is bit 31, Z means all 32 bits
+    are zero, V and C are clear. If `ts->ccr_valid` is set, use the thunk's
+    `ts->ccr_val` for NZVC instead and clear `ccr_valid`. X is unchanged in both cases
+11. Set PC0/PC for the return through RTE. Moira sampled SR before `willExecute()`,
+    so `didExecute()` replaces only NZVC in the stacked SR once the frame exists.
+    RTE restores that SR and the return PC
 12. Unimplemented LVO: pop the return address, D0 = 0, `m68k_log()` reports
     "`<lib>` function -N is not supported yet"
+
+Both the interpreter and the JIT use this dispatch. The input callback CPU
+uses `inputThunk()` for `Signal()` and the same result rule without a task state.
+A disk library or a 68k replacement installed by `SetFunction()` returns its
+own flags. A call to a displaced native entry still gets the native result flags.
+An LVO without a thunk returns 0 by the same rule.
 
 ### Other Exceptions (willExecute, non-LINEA)
 
