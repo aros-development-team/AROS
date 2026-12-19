@@ -1546,6 +1546,12 @@ superclasses while keeping them for 68k dispatchers. Sanitized runs disable
 leak detection by default; `ASAN_OPTIONS` can override it. These focused
 checks do not run native `intuition.library` or any 68k code.
 
+The fake native string gadget receives the tags around `STRINGA_EditHook`
+without the hook on `NewObjectA`, `SetAttrsA`, `SetGadgetAttrsA`, `OM_SET`
+and `OM_UPDATE`. A 68k class sees the original list before forwarding
+`OM_NEW` to that gadget. The fixture also checks the IDCMP and backfill
+hooks in `tags_in`.
+
 The constructor case calls `SetAttrsA()`, `GetAttr()` and `DisposeObject()`
 from `OM_NEW` on an object that has yet to enter the guest registry. It checks
 guest dispatch and rejects an object of a different class, an odd address

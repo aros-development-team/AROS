@@ -199,6 +199,7 @@ static void sync_gadget(M68KEmuContext *, ULONG, Object *) {}
 static void forget_object(M68KEmuContext *, ULONG mo) { remove_shadow(mo); }
 /* This fixture supplies no projected bitmaps. */
 static void native_bitmap_tags(M68KEmuContext *, TagItem *) {}
+static void native_hook_tags(M68KEmuContext *, TagItem *, BOOL) {}
 static TagItem *tags_in(M68KEmuContext *c, ULONG mtags, ULONG)
 {
     auto *t = static_cast<TagItem *>(std::calloc(1, sizeof(TagItem)));

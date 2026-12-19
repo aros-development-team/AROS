@@ -12,7 +12,8 @@
     with its header in 68k memory, is handed out; its methods run only while
     its class lives (looked up as a class); an address shadowed as anything
     takes the old path; such an object in a tag for native code is passed as
-    NULL, other values of 68k memory as before. Entries go when the heap block
+    NULL. Native string gadgets get the surrounding tags without the program's
+    edit hook, even on a superclass call. Entries go when the heap block
     holding them is freed (68k code disposing objects itself) or their class is
     freed; NewObjectA by class name works; an OM_NEW result standing for
     something other than a BOOPSI object is no object, native or 68k. An
@@ -47,6 +48,7 @@ using APTR = void *;
 using CONST_STRPTR = const char *;
 
 #include "bitmap-defines.inc"
+#include "hook-tags.inc"
 
 #define TRUE       1
 #define FALSE      0
@@ -282,9 +284,23 @@ static void DisposeObject(Object *o)
 #endif
 }
 
+static Class string_class = { {}, nullptr, "string.gadget", 0x0d80 };
+static struct { _Object header; alignas(_Object) Gadget gadget; } string_gadget;
+static Object *const string_object = reinterpret_cast<Object *>(&string_gadget.gadget);
+static std::vector<TagItem> string_tags;
+
+static void record_string_tags(TagItem *tags)
+{
+    string_tags.clear();
+    for (TagItem *ti; (ti = NextTagItem(&tags)); )
+        string_tags.push_back(*ti);
+}
+
 static IPTR SetAttrsA(Object *o, TagItem *tags)
 {
     ++native_setattrs;
+    if (o == string_object)
+        record_string_tags(tags);
 #ifdef HAS_BITMAP_HANDOFF
     if (o == picture_object)
     {
@@ -310,6 +326,11 @@ static ULONG get_attr(M68KEmuContext *, ULONG, Object *, ULONG, ULONG) { return 
 static IPTR DoSuperMethodA(Class *, Object *, Msg) { return ++super_calls; }
 static IPTR CoerceMethodA(Class *cl, APTR o, Msg msg)
 {
+    if (cl == &string_class)
+    {
+        record_string_tags(reinterpret_cast<opSet *>(msg)->ops_AttrList);
+        return 0;
+    }
 #ifdef HAS_BITMAP_HANDOFF
     if (cl == &picture_class)
         return picture_dispatch(static_cast<Object *>(o), msg);
@@ -383,6 +404,12 @@ static Object *NewObjectA(Class *cl, unsigned char *id, TagItem *t)
         native_saw.push_back(ti->ti_Data);
     if (!cl && id)
         cl = FindClass(reinterpret_cast<const char *>(id));
+    if (cl == &string_class)
+    {
+        record_string_tags(t);
+        string_gadget.header.o_Class = cl;
+        return string_object;
+    }
 #ifdef HAS_BITMAP_HANDOFF
     if (cl == &picture_class)
     {
@@ -467,6 +494,96 @@ static IPTR call(IPTR (*f)(M68KEmuContext *, void *), ULONG a0, ULONG a1 = 0, UL
 
 struct Seen { ULONG cls, id, a, b, obj; };
 static std::vector<Seen> seen;
+
+static bool forward_edit_hook(Class *subclass, ULONG attrs, ULONG hook)
+{
+    /* Forward the very same OM_NEW. Only the native superclass loses the tag. */
+    bool intact = false;
+    const ULONG entry = m68k_read32(&ctx, subclass->m68k + CL_ENTRY);
+    Class *const super = subclass->cl_Super;
+    subclass->cl_Super = &string_class;
+    dispatchers[entry] = [&](const ULONG *regs) -> ULONG {
+        ULONG list = m68k_read32(&ctx, regs[9] + 4);
+        intact = list == attrs && m68k_read32(&ctx, list + 8) == STRINGA_EditHook &&
+            m68k_read32(&ctx, list + 12) == hook;
+        FakeCpu cpu = {{}, {string_class.m68k, regs[9], regs[10]}};
+        return static_cast<ULONG>(thunk_boopsi_dispatch(&ctx, &cpu));
+    };
+    new_object(subclass->m68k, attrs);
+    dispatchers.erase(entry);
+    subclass->cl_Super = super;
+    return intact && m68k_read32(&ctx, attrs + 8) == STRINGA_EditHook &&
+        m68k_read32(&ctx, attrs + 12) == hook;
+}
+
+static void test_edit_hook(Class *subclass)
+{
+    constexpr ULONG attrs = 0x3800, message = 0x3840, mo = 0x6600;
+    constexpr ULONG hook = 0x21000, text = 0x21040;
+    w32(attrs, STRINGA_MaxChars);
+    w32(attrs + 4, 24);
+    w32(attrs + 8, STRINGA_EditHook);
+    w32(attrs + 12, hook);
+    w32(attrs + 16, STRINGA_TextVal);
+    w32(attrs + 20, text);
+    w32(attrs + 24, TAG_DONE);
+    auto filtered = [] {
+        return string_tags.size() == 2 && string_tags[0].ti_Tag == STRINGA_MaxChars &&
+            string_tags[0].ti_Data == 24 && string_tags[1].ti_Tag == STRINGA_TextVal &&
+            string_tags[1].ti_Data == reinterpret_cast<IPTR>(arena + text);
+    };
+    add_shadow(string_class.m68k, &string_class, SHADOW_BCLASS);
+    add_shadow(mo, string_object, SHADOW_BOBJ);
+    standins[string_object] = mo;
+    w32(mo - 4, string_class.m68k);
+    CHECK(new_object(string_class.m68k, attrs) == mo && filtered());
+    string_tags.clear();
+    CHECK(call(m68k_SetAttrsA, mo, attrs) && filtered());
+    string_tags.clear();
+    FakeCpu set = {{}, {mo, 0, 0, attrs}};
+    CHECK(m68k_SetGadgetAttrsA(&ctx, &set) && filtered());
+    for (ULONG method : {OM_SET, OM_UPDATE})
+    {
+        string_tags.clear();
+        w32(message, method);
+        w32(message + 4, attrs);
+        FakeCpu cpu = {{}, {string_class.m68k, message, mo}};
+        CHECK(thunk_boopsi_dispatch(&ctx, &cpu) && filtered());
+    }
+    call(m68k_DisposeObject, mo);
+    standins.erase(string_object);
+
+    string_tags.clear();
+    CHECK(forward_edit_hook(subclass, attrs, hook) && filtered());
+    remove_shadow(string_class.m68k);
+}
+
+static void test_native_hooks()
+{
+    constexpr ULONG attrs = 0x3800, hook = 0x21000;
+    w32(attrs + 4, hook);
+    w32(attrs + 8, TAG_DONE);
+    {
+        w32(attrs, WINDOW_IDCMPHook);
+        TagItem *tags = tags_in(&ctx, attrs, 0);
+        TagItem *state = tags;
+        CHECK(tags && !NextTagItem(&state));
+        FreeVec(tags);
+    }
+    for (ULONG tag : {GA_BackFill, WA_BackFill})
+    {
+        w32(attrs, tag);
+        w32(attrs + 4, static_cast<ULONG>(reinterpret_cast<IPTR>(LAYERS_NOBACKFILL)));
+        w32(attrs + 8, tag);
+        w32(attrs + 12, hook);
+        w32(attrs + 16, TAG_DONE);
+        TagItem *tags = tags_in(&ctx, attrs, 0);
+        CHECK(tags && tags[0].ti_Tag == tag && tags[1].ti_Tag == tag &&
+              tags[0].ti_Data == reinterpret_cast<IPTR>(LAYERS_NOBACKFILL) &&
+              tags[1].ti_Data == reinterpret_cast<IPTR>(LAYERS_BACKFILL));
+        FreeVec(tags);
+    }
+}
 
 #ifdef HAS_BITMAP_HANDOFF
 static unsigned test_bitmap_handoff(Class *subclass)
@@ -977,6 +1094,8 @@ int main()
     CHECK(new_object(0x0e00) == depth_objects && constructors == depth_limit);
     CHECK(native_results.size() == native_before + depth_limit && super_calls == super_before);
     dispatchers[0x9000] = dispatch_g;
+    test_edit_hook(h);
+    test_native_hooks();
     CHECK(the_ts->msgdepth == 0 && call(m68k_GetAttr, pending, 0x3000, 1) == 0);
     CHECK(new_object(0x0e00) != 0);
 

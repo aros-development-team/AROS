@@ -111,7 +111,8 @@ PARTS = {
                                         ('function', 'M68KEmu_GuestObjectsFreed'), ('function', 'guest_class_gone'),
                                         ('function', 'guest_withheld_said'), ('function', 'M68KEmu_GuestValue'), ('function', 'reads_attrs'),
                                         ('optional', 'native_bitmap_tags'),
-                                        ('function', 'guest_list_withheld'), ('function', 'native_super_list'), ('function', 'shadow_typed'), ('function', 'guest_class'),
+                                        ('function', 'guest_list_withheld'), ('function', 'native_hook_tags'),
+                                        ('function', 'native_super_list'), ('function', 'shadow_typed'), ('function', 'guest_class'),
                                         ('function', 'guest_method'), ('function', 'm68k_tag_item'), ('function', 'tags_in'),
                                         ('optional', 'object_tags_in'),
                                         ('function', 'native_to_m68k'), ('function', 'finish_object_dispose'),
@@ -185,6 +186,19 @@ def run(args, output):
     if '        return FALSE;\n    guest_class_gone(ctx, mc);\n' not in boopsi:
         raise ValueError('m68k_FreeClass no longer forgets the objects of the class')
     write_guest_new_fields((args.source_root / 'rom/m68kemu/m68kemu_intern.h').read_text(encoding='latin-1'), output)
+    headers = args.source_root / 'compiler/include'
+    defines = []
+    for path, names in (
+        ('intuition/gadgetclass.h', ('GA_Dummy', 'GA_BackFill', 'STRINGA_Dummy', 'STRINGA_EditHook',
+                                     'STRINGA_MaxChars', 'STRINGA_TextVal')),
+        ('intuition/intuition.h', ('WA_Dummy', 'WA_BackFill')),
+        ('graphics/layers.h', ('LAYERS_BACKFILL', 'LAYERS_NOBACKFILL')),
+        ('reaction/reaction.h', ('REACTION_Dummy',)),
+        ('classes/window.h', ('WINDOW_Dummy', 'WINDOW_IDCMPHook')),
+    ):
+        source = (headers / path).read_text(encoding='latin-1')
+        defines.extend(extract_define(source, name, path) for name in names)
+    (output / 'hook-tags.inc').write_text(''.join(defines), encoding='latin-1')
     write_bitmap_handoff(args, output)
     for inc, (filename, parts) in PARTS.items():
         source = (args.source_root / 'rom/m68kemu' / filename).read_text(encoding='latin-1')
