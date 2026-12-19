@@ -157,12 +157,35 @@ struct Exec_PlatformData
         asm volatile("mrc p15, 0, %0, c13, c0, 3":"=r"(__tls)); \
         AROS_ATOMIC_DEC(__tls->IDNestCnt); \
     } while(0)
+#if defined(__AROSEXEC_SMP__)
+/* Forbid() must count on the CPU the task runs on: the TLS pointer is read
+ * again between ldrex and strex, and an exception in between fails strex. */
+#define TDNESTCOUNT_INC \
+    do { \
+        tls_t *__tls, *__now; \
+        ULONG __v, __a, __fail; \
+        asm volatile( \
+            "1: mrc     p15, 0, %0, c13, c0, 3\n\t" \
+            "   add     %3, %0, %5\n\t" \
+            "   ldrexb  %2, [%3]\n\t" \
+            "   mrc     p15, 0, %1, c13, c0, 3\n\t" \
+            "   cmp     %1, %0\n\t" \
+            "   bne     1b\n\t" \
+            "   add     %2, %2, #1\n\t" \
+            "   strexb  %4, %2, [%3]\n\t" \
+            "   cmp     %4, #0\n\t" \
+            "   bne     1b" \
+            : "=&r"(__tls), "=&r"(__now), "=&r"(__v), "=&r"(__a), "=&r"(__fail) \
+            : "I"(TLS_OFFSET(TDNestCnt)) : "memory", "cc"); \
+    } while(0)
+#else
 #define TDNESTCOUNT_INC \
     do { \
         tls_t *__tls; \
         asm volatile("mrc p15, 0, %0, c13, c0, 3":"=r"(__tls)); \
         AROS_ATOMIC_INC(__tls->TDNestCnt); \
     } while(0)
+#endif
 #define TDNESTCOUNT_DEC \
     do { \
         tls_t *__tls; \
