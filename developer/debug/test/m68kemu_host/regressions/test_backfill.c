@@ -2,8 +2,8 @@
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
     Record the native tag lists and screen clears from the selected 68k
-    window and screen vectors. The CPU, native calls and shadow setup are
-    fixture doubles. The tag conversion and shared screen open are extracted.
+    window and screen vectors. The CPU and native calls are doubles.
+    Extract the Window setup and IDCMP port handling along with the open thunks.
 */
 #define _POSIX_C_SOURCE 200809L
 #include <stdint.h>
@@ -49,9 +49,20 @@ struct Screen {
     WORD WBorLeft, WBorTop, WBorRight, WBorBottom, BarHeight;
     struct TextAttr *Font;
 };
+struct MsgPort { UBYTE mp_Flags, mp_SigBit; };
+struct Layer { struct { WORD MinX, MinY, MaxX, MaxY; } bounds; };
 struct Window {
-    WORD Width, Height, BorderLeft, BorderTop, BorderRight, BorderBottom;
+    WORD LeftEdge, TopEdge, Width, Height, MouseY, MouseX;
+    WORD MinWidth, MinHeight, ReqCount, GZZMouseX, GZZMouseY, GZZWidth, GZZHeight;
+    UWORD MaxWidth, MaxHeight;
+    ULONG Flags, IDCMPFlags, MoreFlags;
+    int8_t BorderLeft, BorderTop, BorderRight, BorderBottom;
+    int8_t PtrHeight, PtrWidth, XOffset, YOffset;
+    UBYTE DetailPen, BlockPen, *Title;
     struct Screen *WScreen;
+    struct RastPort *RPort;
+    struct Layer *WLayer;
+    struct MsgPort *UserPort;
 };
 struct M68KEmuContext {
     UBYTE *mem;
@@ -60,7 +71,10 @@ struct M68KEmuContext {
     APTR *handles;
     ULONG num_handles;
     UWORD num_shadows;
-    struct { ULONG m68k_addr; APTR native_ptr; } shadow_map[1];
+    struct { ULONG m68k_addr; APTR native_ptr; UWORD type; } shadow_map[M68KEMU_MAX_SHADOWS];
+    BOOL shadow_full_logged;
+    char program_name[1];
+    struct { APTR win; WORD dw, dh; } grown[M68KEMU_MAX_GROWN];
     ULONG plane_base, plane_size, plane_bpr, plane_rows, plane_depth;
     struct Screen *plane_screen;
     ULONG cbm_bpr, cbm_depth;
@@ -70,11 +84,13 @@ enum { GUEST_TAGS = 0x400, GUEST_TITLE = 0x600, GUEST_SUBTITLE = 0x640,
        GUEST_HOOK = 0x680, GUEST_NEW = 0x700, HEAP_START = 0x1000 };
 static UBYTE memory[512 * 1024];
 static struct M68KEmuContext ctx = { .mem = memory, .mem_size = sizeof(memory) };
-static ULONG regs_a[2], heap_next;
+static ULONG regs_a[2], regs_d[1], heap_next;
 #define THUNK_A(n) (regs_a[n])
+#define THUNK_D(n) (regs_d[n])
 
 static struct Screen screen;
-static struct Window window = { .WScreen = &screen };
+static struct Window window;
+static struct MsgPort input_port = { .mp_SigBit = 21 };
 static struct Task task;
 static struct {
     unsigned opens, backfill_count, clears;
@@ -91,14 +107,17 @@ static APTR AllocVec(size_t bytes, ULONG flags) { return calloc(1, bytes); }
 /* Preserve the native call boundary for the window thunk's trace path. */
 static void (*volatile FreeVec)(void *) = free;
 static void bug(const char *format, ...) { abort(); }
-static APTR shadow_lookup(struct M68KEmuContext *c, ULONG addr) { return NULL; }
-static ULONG shadow_register(struct M68KEmuContext *c, ULONG addr, APTR ptr, UWORD type) { return addr; }
+#define m68k_log(...) abort()
+#define CloseWindow(w) abort()
+/* No program-owned ports or public screen copies in this fixture. */
+#define m68k_port_twin(c, addr, own) ((void)(own), abort(), (struct MsgPort *)NULL)
+#define m68k_port_twin_pin(c, port) ((void)(port))
+#define shadow_create_by_name(c, name, ptr) 0
 static struct Gadget *gadgets_from_m68k(struct M68KEmuContext *c, ULONG addr, LONG limit) { return NULL; }
 static struct Image *image_from_m68k(struct M68KEmuContext *c, ULONG addr, int depth) { return NULL; }
 static IPTR M68KEmu_GuestValue(struct M68KEmuContext *c, ULONG v, IPTR translated) { return translated; }
 static void classic_grow(struct M68KEmuContext *c, struct TagItem *tags) {}
 static void grow_note(struct M68KEmuContext *c, struct Window *w) {}
-static ULONG m68k_window_shadow(struct M68KEmuContext *c, struct Window *w) { return 1; }
 static struct Task *FindTask(const char *name) { return &task; }
 static struct Screen *LockPubScreen(const char *name) { return NULL; }
 static void UnlockPubScreen(const char *name, struct Screen *s) {}
@@ -130,8 +149,15 @@ static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *c, ULONG size, ULONG flags
     ULONG aligned = (size + 3) & ~3UL;
     if (!m68k_in_mem(c, addr, aligned))
         return 0;
+    if (flags & MEMF_CLEAR)
+        memset(c->mem + addr, 0, size);
     heap_next += aligned;
     return addr;
+}
+
+static void M68KEmu_HeapFree(struct M68KEmuContext *c, ULONG addr, ULONG size)
+{
+    memset(c->mem + addr, 0xdd, size);
 }
 
 static struct TagItem *next_native_tag(struct TagItem **state)
@@ -178,9 +204,24 @@ static void record_tags(struct TagItem *tags, Tag backfill, Tag title, Tag next)
     }
 }
 
+/* Ordinary Intuition-owned port. Nonzero changes keep the existing port. */
+static BOOL ModifyIDCMP(struct Window *w, ULONG flags)
+{
+    if (!w->IDCMPFlags && flags && !w->UserPort)
+        w->UserPort = &input_port;
+    if (!flags)
+        w->UserPort = NULL;
+    w->IDCMPFlags = flags;
+    return TRUE;
+}
+
 static struct Window *OpenWindowTagList(struct NewWindow *nw, struct TagItem *tags)
 {
+    struct TagItem *mask = FindTagItem(WA_IDCMP, tags);
     record_tags(tags, WA_BackFill, WA_Title, WA_ScreenTitle);
+    window = (struct Window){ .WScreen = &screen, .MinWidth = 320, .XOffset = -3,
+                              .MoreFlags = 0x12345678 };
+    ModifyIDCMP(&window, (mask) ? mask->ti_Data : 0);
     return &window;
 }
 
@@ -279,14 +320,26 @@ static void check_clear(const char *call, const char *scenario)
           call, scenario, "bridge clear count, destination and pen");
 }
 
+static void reset_fixture(void)
+{
+    memset(&seen, 0, sizeof(seen));
+    heap_next = HEAP_START;
+    ctx.num_shadows = 0;
+}
+
+static ULONG open_window(ULONG nw)
+{
+    reset_fixture();
+    regs_a[0] = nw;
+    regs_a[1] = GUEST_TAGS;
+    return CALL_OpenWindowTagList(&ctx, NULL);
+}
+
 static void test_window(const struct Scenario *s, ULONG nw)
 {
     const char *call = nw ? "OpenWindowTagList with NewWindow" : "OpenWindowTagList";
-    memset(&seen, 0, sizeof(seen));
     fixture_tags(s, FALSE);
-    regs_a[0] = nw;
-    regs_a[1] = GUEST_TAGS;
-    IPTR result = CALL_OpenWindowTagList(&ctx, NULL);
+    ULONG result = open_window(nw);
     check(result && seen.opens == 1, call, s->label, "native window opened once");
     check_backfill(call, s);
     check(seen.title == (IPTR)(memory + GUEST_TITLE), call, s->label, "title before backfill converted");
@@ -294,14 +347,79 @@ static void test_window(const struct Scenario *s, ULONG nw)
     check(!seen.super_bitmap, call, s->label, "guest super bitmap omitted");
 }
 
+static ULONG open_idcmp(ULONG mask, UBYTE fill)
+{
+    ULONG addr = GUEST_TAGS;
+    put_tag(&addr, WA_IDCMP, mask);
+    put_tag(&addr, TAG_DONE, 0);
+    memset(memory + HEAP_START, fill, M68K_SIZEOF_WINDOW_SHADOW);
+    return open_window(0);
+}
+
+static BOOL change_mask(ULONG mw, ULONG mask)
+{
+    regs_a[0] = mw;
+    regs_d[0] = mask;
+    return CALL_ModifyIDCMP(&ctx, NULL) && window.IDCMPFlags == mask &&
+           m68k_read32(&ctx, mw + M68K_WIN_IDCMPFLAGS) == mask;
+}
+
+static BOOL port_matches(ULONG mw, ULONG mp, const struct MsgPort *port, UBYTE bit)
+{
+    return port && window.UserPort == port && port->mp_SigBit == bit &&
+           m68k_in_mem(&ctx, mp, M68K_SIZEOF_MSGPORT) && shadow_lookup(&ctx, mp) == port &&
+           m68k_read32(&ctx, mw + M68K_WIN_USERPORT) == mp && memory[mp + MsgPort_mp_SigBit] == bit;
+}
+
+static void test_idcmp_restore(void)
+{
+    const ULONG narrow = IDCMP_MOUSEMOVE | IDCMP_INACTIVEWINDOW;
+    const ULONG mask = narrow | IDCMP_MENUPICK | IDCMP_RAWKEY;
+    ULONG mw = open_idcmp(mask, 0);
+    ULONG saved = m68k_read32(&ctx, mw + M68K_WIN_IDCMPFLAGS);
+    ULONG mp = m68k_read32(&ctx, mw + M68K_WIN_USERPORT);
+    struct MsgPort *port = window.UserPort;
+    UBYTE bit = (port) ? port->mp_SigBit : 0;
+
+    check(mw && saved == mask && saved == window.IDCMPFlags,
+          "OpenWindowTagList", "input enabled", "initial IDCMPFlags");
+    BOOL kept = port_matches(mw, mp, port, bit) && change_mask(mw, narrow) &&
+                port_matches(mw, mp, port, bit);
+    BOOL restored = change_mask(mw, saved);
+    check(kept && restored && window.IDCMPFlags == mask && port_matches(mw, mp, port, bit),
+          "ModifyIDCMP", "save, narrow, restore", "original mask, port and signal bit");
+}
+
+static void test_idcmp_zero(void)
+{
+    ULONG mw = open_idcmp(0, 0xa5);
+    BOOL disabled = mw && !window.IDCMPFlags && !window.UserPort &&
+                    !m68k_read32(&ctx, mw + M68K_WIN_IDCMPFLAGS) &&
+                    !m68k_read32(&ctx, mw + M68K_WIN_USERPORT);
+    ULONG initial = m68k_read32(&ctx, mw + Window_UserData);
+    check(m68k_read16(&ctx, mw + Window_MinWidth) == window.MinWidth &&
+          memory[mw + Window_XOffset] == (UBYTE)window.XOffset &&
+          m68k_read32(&ctx, mw + Window_MoreFlags) == window.MoreFlags,
+          "OpenWindowTagList", "reused memory", "native limit, pointer offset and MoreFlags");
+    m68k_write32(&ctx, mw + Window_UserData, GUEST_TITLE);
+    BOOL enabled = change_mask(mw, IDCMP_RAWKEY);
+    ULONG mp = m68k_read32(&ctx, mw + M68K_WIN_USERPORT);
+    BOOL attached = port_matches(mw, mp, &input_port, input_port.mp_SigBit);
+    BOOL removed = change_mask(mw, 0);
+    check(disabled && enabled && attached && removed && !window.UserPort &&
+          !shadow_lookup(&ctx, mp) && !m68k_read32(&ctx, mw + M68K_WIN_USERPORT),
+          "ModifyIDCMP", "open with zero", "input port created on enable and removed on disable");
+    check(!initial && m68k_read32(&ctx, mw + Window_UserData) == GUEST_TITLE,
+          "ModifyIDCMP", "reused memory", "UserData starts clear and keeps the program's value");
+}
+
 static void test_screen(const struct Scenario *s)
 {
     const char *call = "OpenScreenTagList";
-    memset(&seen, 0, sizeof(seen));
+    reset_fixture();
     fixture_tags(s, TRUE);
     regs_a[0] = 0;
     regs_a[1] = GUEST_TAGS;
-    heap_next = HEAP_START;
     IPTR result = CALL_OpenScreenTagList(&ctx, NULL);
     check(result && seen.opens == 1, call, s->label, "native screen opened once");
     check_backfill(call, s);
@@ -314,10 +432,9 @@ static void test_plain_screen(void)
 {
     const char *call = "OpenScreen";
     const char *scenario = "no tag list";
-    memset(&seen, 0, sizeof(seen));
+    reset_fixture();
     regs_a[0] = GUEST_NEW;
     regs_a[1] = 0;
-    heap_next = HEAP_START;
     IPTR result = CALL_OpenScreen(&ctx, NULL);
     check(result && seen.opens == 1, call, scenario, "native screen opened once");
     check(seen.backfill_count == 0, call, scenario, "no native backfill tag");
@@ -336,6 +453,8 @@ int main(void)
         test_screen(&cases[i]);
     }
     test_plain_screen();
+    test_idcmp_restore();
+    test_idcmp_zero();
     printf("%u checks, %u failures\n", checks, failures);
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

@@ -2236,7 +2236,7 @@ static void window_userport_sync(struct M68KEmuContext *ctx, ULONG mw, struct Wi
 static ULONG setup_window_shadow(struct M68KEmuContext *ctx, struct Window *w)
 {
     /* m68k Window shadow */
-    ULONG mw = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_WINDOW_SHADOW, 0);
+    ULONG mw = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_WINDOW_SHADOW, MEMF_CLEAR);
     if (!mw) return 0;
     shadow_register(ctx, mw, w, M68K_SHADOW_WINDOW);
 
@@ -2251,14 +2251,29 @@ static ULONG setup_window_shadow(struct M68KEmuContext *ctx, struct Window *w)
     }
     m68k_write16(ctx, mw + M68K_WIN_MOUSEY,   (UWORD)w->MouseY);
     m68k_write16(ctx, mw + M68K_WIN_MOUSEX,   (UWORD)w->MouseX);
+    m68k_write16(ctx, mw + M68K_WIN_MINWIDTH,  (UWORD)w->MinWidth);
+    m68k_write16(ctx, mw + M68K_WIN_MINHEIGHT, (UWORD)w->MinHeight);
+    m68k_write16(ctx, mw + M68K_WIN_MAXWIDTH,  w->MaxWidth);
+    m68k_write16(ctx, mw + M68K_WIN_MAXHEIGHT, w->MaxHeight);
     m68k_write32(ctx, mw + M68K_WIN_FLAGS,    w->Flags);
     m68k_write32(ctx, mw + M68K_WIN_FLAGS_SYNC, w->Flags);
+    m68k_write32(ctx, mw + M68K_WIN_IDCMPFLAGS, w->IDCMPFlags);
+    m68k_write16(ctx, mw + M68K_WIN_REQCOUNT, (UWORD)w->ReqCount);
     ctx->mem[mw + M68K_WIN_BORDERLEFT]   = w->BorderLeft;
     ctx->mem[mw + M68K_WIN_BORDERTOP]    = w->BorderTop;
     ctx->mem[mw + M68K_WIN_BORDERRIGHT]  = w->BorderRight;
     ctx->mem[mw + M68K_WIN_BORDERBOTTOM] = w->BorderBottom;
+    ctx->mem[mw + M68K_WIN_PTRHEIGHT] = w->PtrHeight;
+    ctx->mem[mw + M68K_WIN_PTRWIDTH]  = w->PtrWidth;
+    ctx->mem[mw + M68K_WIN_XOFFSET]   = w->XOffset;
+    ctx->mem[mw + M68K_WIN_YOFFSET]   = w->YOffset;
+    ctx->mem[mw + M68K_WIN_DETAILPEN] = w->DetailPen;
+    ctx->mem[mw + M68K_WIN_BLOCKPEN]  = w->BlockPen;
+    m68k_write16(ctx, mw + M68K_WIN_GZZMOUSEX, (UWORD)w->GZZMouseX);
+    m68k_write16(ctx, mw + M68K_WIN_GZZMOUSEY, (UWORD)w->GZZMouseY);
     m68k_write16(ctx, mw + M68K_WIN_GZZWIDTH,  (UWORD)w->GZZWidth);
     m68k_write16(ctx, mw + M68K_WIN_GZZHEIGHT, (UWORD)w->GZZHeight);
+    m68k_write32(ctx, mw + M68K_WIN_MOREFLAGS, w->MoreFlags);
 
     /* RPort — shadow the Window's RastPort */
     if (w->RPort)
@@ -2293,7 +2308,6 @@ static ULONG setup_window_shadow(struct M68KEmuContext *ctx, struct Window *w)
     }
 
     /* UserPort — shadow the MsgPort for WaitPort/GetMsg */
-    m68k_write32(ctx, mw + M68K_WIN_USERPORT, 0);
     window_userport_sync(ctx, mw, w);
 
     /* WScreen: the screen's shadow, made now if the program never asked
