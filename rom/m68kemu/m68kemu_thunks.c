@@ -2452,6 +2452,7 @@ static IPTR thunk_intuition_CloseWindow(struct M68KEmuContext *ctx, void *cpu)
     if (w)
     {
         strip_detach_window(ctx, w);
+        m68k_write32(ctx, mw + M68K_WIN_MENUSTRIP, 0);
         /* a shared port the program cleared out of the window stays alive */
         if (!m68k_read32(ctx, mw + M68K_WIN_USERPORT)) w->UserPort = NULL;
         struct Image *check = w->CheckMark;
@@ -8246,6 +8247,7 @@ static void strip_detach_native(struct M68KEmuContext *ctx, struct Menu *m)
         if (ctx->menustrips[i].strip == m && ctx->menustrips[i].window)
         {
             struct Window *w = (struct Window *)ctx->menustrips[i].window;
+            m68k_write32(ctx, ctx->menustrip_windows[i] + M68K_WIN_MENUSTRIP, 0);
             ctx->menustrips[i].window = NULL;
             ctx->menustrips[i].strip = NULL;
             ctx->menustrips[i].owned = FALSE;
@@ -8262,6 +8264,7 @@ static IPTR thunk_intuition_SetMenuStrip_t(struct M68KEmuContext *ctx, void *cpu
     int i, slot = -1;
     if (!w || !THUNK_A(1)) return FALSE;
     strip_detach_window(ctx, w);
+    m68k_write32(ctx, THUNK_A(0) + M68K_WIN_MENUSTRIP, 0);
     for (i = 0; i < M68KEMU_MAX_MENUSTRIPS; i++)
         if (!ctx->menustrips[i].window) { slot = i; break; }
     if (slot < 0) return FALSE;
@@ -8280,6 +8283,8 @@ static IPTR thunk_intuition_SetMenuStrip_t(struct M68KEmuContext *ctx, void *cpu
     ctx->menustrips[slot].window = w;
     ctx->menustrips[slot].strip = m;
     ctx->menustrips[slot].owned = owned;
+    ctx->menustrip_windows[slot] = THUNK_A(0);
+    m68k_write32(ctx, THUNK_A(0) + M68K_WIN_MENUSTRIP, THUNK_A(1));
     return TRUE;
 }
 
@@ -8290,6 +8295,7 @@ static IPTR thunk_intuition_ClearMenuStrip_t(struct M68KEmuContext *ctx, void *c
     if (!w) return 0;
     if (!strip_detach_window(ctx, w))
         ClearMenuStrip(w);
+    m68k_write32(ctx, THUNK_A(0) + M68K_WIN_MENUSTRIP, 0);
     return 0;
 }
 

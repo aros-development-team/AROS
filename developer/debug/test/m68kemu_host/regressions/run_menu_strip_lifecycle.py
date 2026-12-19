@@ -68,6 +68,14 @@ def prepare(root, output):
 
     has_owned = 'BOOL owned;' in header_text and 'menustrips[' in header_text
     consts.append(f'#define HAS_MENUSTRIP_OWNED {1 if has_owned else 0}\n')
+    consts.extend(re.findall(r'^#define M68K_WIN_MENUSTRIP\b.*\n', offsets_text, re.M))
+    abi = (bridge / 'm68k_offsets.txt').read_text(encoding='latin-1')
+    offset = re.search(r'^OFF\|Window\|MenuStrip\|(\d+)\|', abi, re.M)[1]
+    consts.append(f'#define Window_MenuStrip {offset}\n')
+    intuition = (root / 'compiler/include/intuition/intuition.h').read_text(encoding='latin-1')
+    for name in ('NOITEM', 'NOSUB', 'MENUNUM', 'ITEMNUM', 'SUBNUM',
+                 'SHIFTMENU', 'SHIFTITEM', 'SHIFTSUB', 'FULLMENUNUM'):
+        consts.append(re.search(r'^#define ' + name + r'\b.*\n', intuition, re.M)[0])
     (output / 'constants.inc').write_text(''.join(consts))
 
     prod = ''
@@ -86,6 +94,7 @@ def prepare(root, output):
     prod += function(thunks, 'thunk_intuition_CloseWindow')
     prod += function(thunks, 'thunk_intuition_SetMenuStrip_t')
     prod += function(thunks, 'thunk_intuition_ClearMenuStrip_t')
+    prod += function(thunks, 'thunk_intuition_ItemAddress_t')
     prod += function(thunks, 'thunk_gadtools_FreeMenus_t')
 
     (output / 'production.inc').write_text(prod, encoding='latin-1')

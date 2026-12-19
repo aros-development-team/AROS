@@ -1305,6 +1305,13 @@ The library tables together hold 454 entries.
 - Menus: `SetMenuStrip`, `ResetMenuStrip`, `ClearMenuStrip`, `ItemAddress`,
   `OnMenu`, `OffMenu`. The m68k Menu/MenuItem strip is copied into native
   structures (`ctx->menumap`); `MENUPICK` syncs `Flags` and `NextSelect` back
+
+  On success, `SetMenuStrip` and `ResetMenuStrip` store the program's strip
+  address in `Window.MenuStrip` (offset 28) for `ItemAddress`. A null menu
+  leaves the attachment and the copy unchanged. A failed replacement after
+  detaching the old strip leaves zero, as do `ClearMenuStrip` and `CloseWindow`.
+  Only menu calls through the bridge update the field: a native class that
+  attaches a strip itself leaves it as it was.
 - Images, borders, text: `DrawImage`, `DrawBorder`, `DrawImageState`,
   `PrintIText`, `AutoRequest`, `EasyRequestArgs`; `struct Image`, `Border` and
   `IntuiText` chains are translated per call; plain images handed to native
@@ -1434,6 +1441,7 @@ ownership explicitly and `FreeMenus()` detaches any window still carrying the
 strip with `ClearMenuStrip()` before freeing the native menus; `GT_GetIMsg`,
 `GT_ReplyIMsg`, `GT_FilterIMsg`,
 `GT_PostFilterIMsg`; `GetVisualInfoA`/`FreeVisualInfo` return handles.
+`FreeMenus` clears `MenuStrip` in every attached Window copy before freeing the mirror.
 
 **iffparse.library** (`m68kemu_thunks.c`): `AllocIFF()` creates a 12-byte
 `IFFHandle` in guest memory. `InitIFFasDOS()` and `InitIFFasClip()` select
@@ -2577,7 +2585,7 @@ Messages the code prints mark the first group.
 
 Further limitations visible in the code:
 
-- The Window copy leaves `NextWindow`, `MenuStrip`, `FirstRequest`, `DMRequest`,
+- The Window copy leaves `NextWindow`, `FirstRequest`, `DMRequest`,
   `BorderRPort`, `Parent`, `Descendant`, `Pointer`, `WindowPort`, `MessageKey`,
   `CheckMark`, `ScreenTitle`, `ExtData` and `IFont` untranslated and initially
   zero. `FirstGadget` starts at zero until a gadget add or removal updates it.
