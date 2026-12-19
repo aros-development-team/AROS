@@ -171,6 +171,10 @@ public:
         u32 cur = m68k_read32(ctx, slot);
         if (cur == target)
             return;
+        /* For an unclaimed word, only the empty slot and the startup RTE
+           need the fault stub. Let Moira fetch a program's own handler. */
+        if (target == M68KEMU_FAULT_STUB && cur && cur != M68KEMU_RTE_ADDR)
+            return;
         linea_saved_at = slot;
         linea_saved_val = cur;
         linea_borrowed = true;
@@ -1506,10 +1510,10 @@ public:
     /*
      * willExecute is called BEFORE Moira processes the LINEA exception.
      * After we return, Moira will:
-     *   1. Push SR and (reg.pc - 2) onto the m68k stack
-     *   2. Jump to the LINEA exception vector (vector 10, address 0x28)
+     *   1. Stack a format 0 frame with PC0 on the LC040
+     *   2. Jump through vector 10 at offset 0x28 from the masked VBR
      *
-     * The m68k code got here via JSR -offset(A6), which already pushed
+     * For a library call the code got here via JSR -offset(A6), which already pushed
      * the return address onto the stack. So the stack currently has:
      *   [SP] = return address from JSR
      *
@@ -1650,8 +1654,8 @@ public:
         borrowLineAVector(linea_target);
     }
 
-    /* Dispatch a Line-A exception; dispatchSupervisor() sets linea_target to
-       SV_TRAMP_ADDR, all other paths keep M68KEMU_RTE_ADDR. */
+    /* Library calls use the RTE or the Supervisor trampoline. Only an
+       unclaimed instruction needs the fault stub as a fallback. */
     void handleLineA()
     {
         u32 pc = getPC0();
@@ -1828,10 +1832,16 @@ public:
             }
         }
 
-        /* Not in any library — unknown A-line. Let Moira handle it normally.
-         * Point LINEA vector to RTE so it just returns. */
         if (!ts)
+        {
             failInput("unrecognized A-line instruction");
+            return;
+        }
+
+        /* Leave PC0 at the opcode for the exception frame and the fault report. */
+        ctx->last_exc = static_cast<ULONG>(M68kException::LINEA);
+        ctx->last_exc_pc = pc;
+        linea_target = M68KEMU_FAULT_STUB;
     }
 
     void cpuDidHalt() override

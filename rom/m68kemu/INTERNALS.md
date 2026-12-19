@@ -464,6 +464,14 @@ containing `auto` alongside `m68kjit.library`. Setting `M68KEMU_CPU` to
 12. Unimplemented LVO: pop the return address, D0 = 0, `m68k_log()` reports
     "`<lib>` function -N is not supported yet"
 
+Outside the fault stub, jump tables and saved thunk entries, Moira stacks
+the opcode PC in a format 0 frame and follows the program's vector 10 at
+`(VBR & ~1) + 0x28`. A handler can add 2 to the PC at 2(SP) before RTE to
+skip the word. For zero or the startup RTE address, the bridge borrows the
+slot for `M68KEMU_FAULT_STUB` and restores it on entry. The stub reports
+exception 10 at the opcode and stops the program. The separate input
+callback CPU still rejects an unrecognized A-line instruction.
+
 ### Other Exceptions (willExecute, non-LINEA)
 
 The vector is read where the core reads it, `vectorSlot()`: VBR with bit 0
@@ -2488,6 +2496,7 @@ production sources directly.
 | t_exec_add | test_moira_exec.cpp | `MOVEQ #10,D0; ADDI.W #32,D0; RTS` → 42 |
 | t_exec_loop | test_moira_exec.cpp | loop summing 1..10 → 55 |
 | t_exec_memory_access | test_moira_exec.cpp | `MOVE.L` store/load round trip |
+| t_linea | test_moira_exec.cpp | Vector 10, moved VBR, thunk returns and bounded fault paths |
 | t_fline_after_040 | test_moira_exec.cpp | an unhandled F-line after `CINVA`, with or without a `NOP`, reaches the fault stub with the correct PC in the report and frame and the correct frame vector word. A program's vector 11 handler runs and stays installed |
 | t_exec_task_final | test_moira_exec.cpp | an `AddTask()` entry on the stack the program supplied, and its `finalPC` routine with the entry's D0 |
 | t_mmu_off, t_mmu_user_privilege | test_moira_exec.cpp | PFLUSH and PTEST preserve registers and CCR, PTEST preserves reset and written MMUSR, and user mode takes vector 8 with the correct stacked PC and SR |
