@@ -74,6 +74,48 @@ static void addToWaitList(struct MinList *list, struct timerequest *iotr, struct
 #endif
 }
 
+/*
+ * Turn the EClock count of a request into the time to wait. UNIT_ECLOCK
+ * holds a number of ticks, UNIT_WAITECLOCK the value ReadEClock() has to
+ * reach. The high long is in tv_secs and the low long in tv_micro.
+ * Returns FALSE if there is nothing to wait for.
+ */
+static BOOL EClockToInterval(struct timerequest *timereq, ULONG unitNum, struct TimerBase *TimerBase)
+{
+    UQUAD ticks = ((UQUAD)timereq->tr_time.tv_secs << 32) | timereq->tr_time.tv_micro;
+    struct EClockVal now;
+    ULONG rate = ReadEClock(&now);
+    UQUAD secs;
+
+    if (rate == 0)
+    {
+        timereq->tr_node.io_Error = IOERR_NOCMD;
+        return FALSE;
+    }
+
+    if (unitNum == UNIT_WAITECLOCK)
+    {
+        UQUAD current = ((UQUAD)now.ev_hi << 32) | now.ev_lo;
+
+        if (ticks <= current)
+            return FALSE;
+
+        ticks -= current;
+    }
+
+    /* Round up, so that the request never returns early */
+    secs = ticks / rate;
+    timereq->tr_time.tv_micro = (ULONG)(((ticks % rate) * 1000000 + rate - 1) / rate);
+    if (timereq->tr_time.tv_micro == 1000000)
+    {
+        timereq->tr_time.tv_micro = 0;
+        secs++;
+    }
+    timereq->tr_time.tv_secs = (secs > 0xFFFFFFFFULL) ? 0xFFFFFFFFUL : (ULONG)secs;
+
+    return TRUE;
+}
+
 BOOL common_BeginIO(struct timerequest *timereq, struct TimerBase *TimerBase)
 {
     ULONG unitNum = (IPTR)timereq->tr_node.io_Unit;
@@ -190,6 +232,18 @@ BOOL common_BeginIO(struct timerequest *timereq, struct TimerBase *TimerBase)
             break;
         }
 
+        case UNIT_ECLOCK:
+        case UNIT_WAITECLOCK:
+            if (!EClockToInterval(timereq, unitNum, TimerBase))
+            {
+                replyit = TRUE;
+                break;
+            }
+
+            /* The interval is served with the UNIT_MICROHZ requests */
+            unitNum = UNIT_MICROHZ;
+            /* Fall through */
+
         case UNIT_VBLANK:
         case UNIT_MICROHZ:
             {
@@ -229,11 +283,8 @@ BOOL common_BeginIO(struct timerequest *timereq, struct TimerBase *TimerBase)
                 replyit = FALSE;
                 break;
             }
-        case UNIT_ECLOCK:
-        case UNIT_WAITECLOCK:
-            /* TODO: implement these (backport from m68k-Amiga) */
         default:
-            replyit = FALSE;
+            replyit = TRUE;
             timereq->tr_node.io_Error = IOERR_NOCMD;
             break;
 
