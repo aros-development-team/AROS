@@ -1292,6 +1292,10 @@ The library tables together hold 454 entries.
   UserPort and WScreen; with `classic_borders` (default, `M68KEMU_CLASSICBORDERS=0`
   turns it off) a window sized from the outside grows by what the decoration
   takes beyond the AmigaOS 3 borders, and the program sees the size it asked for
+
+  `setup_window_shadow()` allocates a cleared copy and fills in the native
+  `IDCMPFlags`, size limits, requester count, pens, pointer dimensions and
+  offsets, GZZ coordinates and dimensions, and `MoreFlags` at open.
 - Gadgets: `AddGList`, `AddGadget`, `RemoveGList`, `RemoveGadget`,
   `RefreshGList`, `RefreshGadgets`, `ModifyProp`, `NewModifyProp`, `OnGadget`,
   `OffGadget`. The program's 44-byte m68k Gadgets are translated into native
@@ -2256,6 +2260,11 @@ up to 16 chained `InputEvent`s.
 4. A program that sets `Window->UserPort` itself (a shared port) has the native
    window follow (`window_userport_in()`)
 
+`OpenWindow`, `OpenWindowTagList` and system requester windows copy the native
+`IDCMPFlags` to offset 82, including zero. The `ModifyIDCMP` thunk writes back
+the resulting mask. A program can save the opening mask and restore it after
+narrowing input without losing its port or signal bit if both masks are nonzero.
+
 ## Custom Chip and CIA Emulation
 
 Accesses to `$DFF000-$DFFFFF` (`(addr & CUSTOM_MASK) == CUSTOM_BASE`, with
@@ -2568,6 +2577,14 @@ Messages the code prints mark the first group.
 
 Further limitations visible in the code:
 
+- The Window copy leaves `NextWindow`, `MenuStrip`, `FirstRequest`, `DMRequest`,
+  `BorderRPort`, `Parent`, `Descendant`, `Pointer`, `WindowPort`, `MessageKey`,
+  `CheckMark`, `ScreenTitle`, `ExtData` and `IFont` untranslated and initially
+  zero. `FirstGadget` starts at zero until a gadget add or removal updates it.
+  `UserData` starts at zero and belongs to the program. Size limits, requester
+  count, pens, pointer dimensions and offsets, GZZ fields and `MoreFlags` are
+  snapshots at open. A native class that calls `ModifyIDCMP` directly, such as
+  `window.class` setting `WA_IDCMP` on an open window, bypasses the mask update.
 - The I/O polling bound does not limit a native `audio.device` call.
   A stalled worker can block its caller indefinitely.
 - `LockBitMapTagList` with `LBMI_BASEADDRESS` returns NULL for a bitmap whose
