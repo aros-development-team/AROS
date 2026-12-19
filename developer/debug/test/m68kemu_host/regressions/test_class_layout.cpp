@@ -32,6 +32,7 @@ using IPTR = uintptr_t;
 using BOOL = int;
 using APTR = void *;
 using CONST_STRPTR = const char *;
+#include "previous.inc"
 
 #define TRUE 1
 #define FALSE 0

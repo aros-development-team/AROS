@@ -97,6 +97,26 @@ def write_guest_new_fields(intern, output):
     (output / 'guest_new_fields.inc').write_text(match[1], encoding='latin-1')
 
 
+def write_previous(root, output):
+    headers = root / 'compiler/include'
+    emu = root / 'rom/m68kemu'
+    parts = []
+    for path, names in (
+        (headers / 'utility/tagitem.h', ('TAG_USER',)),
+        (headers / 'intuition/gadgetclass.h', ('GA_Dummy', 'GA_Previous')),
+        (emu / 'm68kemu_intern.h', ('M68KEMU_HEAP_BASE', 'M68KEMU_ROM_BASE',
+                                  'M68KEMU_ROM_SIZE', 'M68KEMU_ROM_END')),
+        (emu / 'm68kemu_chipset.h', ('M68KEMU_CIA_BASE', 'M68KEMU_CIA_END',
+                                   'M68KEMU_CUSTOM_BASE', 'M68KEMU_CUSTOM_END')),
+    ):
+        source = path.read_text(encoding='latin-1')
+        parts.extend(extract_define(source, name, path.name) for name in names)
+    for path, name in ((headers / 'intuition/intuition.h', 'ExtGadget'),
+                       (emu / 'm68kemu_boopsi.c', 'GadgetHead')):
+        parts.append(extract_struct(path.read_text(encoding='latin-1'), name, path.name))
+    (output / 'previous.inc').write_text(''.join(parts), encoding='latin-1')
+
+
 KINDS = {'struct': extract_struct, 'define': extract_define, 'function': extract_function, 'optional': extract_optional_function, 'hook': extract_hook, 'thunk': extract_thunk}
 
 # in source order within each file
@@ -117,6 +137,9 @@ PARTS = {
                                         ('function', 'native_to_m68k'), ('function', 'finish_object_dispose'),
                                         ('function', 'object_dispose_active'),
                                         ('optional', 'guest_in_new'),
+                                        ('function', 'head_in_ram'),
+                                        ('function', 'previous_in'),
+                                        ('function', 'previous_out'),
                                         ('function', 'thunk_boopsi_dispatch'), ('function', 'm68k_NewObjectA'),
                                         ('function', 'm68k_DisposeObject'), ('function', 'm68k_SetAttrsA'), ('function', 'm68k_GetAttr'),
                                         ('function', 'tags_out'), ('hook', 'm68k_class_hook')]),
@@ -185,6 +208,7 @@ def run(args, output):
     if '        return FALSE;\n    guest_class_gone(ctx, mc);\n' not in boopsi:
         raise ValueError('m68k_FreeClass no longer forgets the objects of the class')
     write_guest_new_fields((args.source_root / 'rom/m68kemu/m68kemu_intern.h').read_text(encoding='latin-1'), output)
+    write_previous(args.source_root, output)
     write_bitmap_handoff(args, output)
     for inc, (filename, parts) in PARTS.items():
         source = (args.source_root / 'rom/m68kemu' / filename).read_text(encoding='latin-1')
