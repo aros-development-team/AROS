@@ -1398,6 +1398,29 @@ head as one big-endian long. Failure leaves the head alone. This applies to
 forwards its tags to `NewObjectA`. Gadgetclass ignores `GA_Previous` on
 `OM_SET` from `SetAttrsA` and `SetGadgetAttrsA`.
 
+For native calls to a program's class, `m68k_class_hook` passes the tag list
+and `GadgetInfo` for `OM_NEW`, `OM_SET`, `OM_UPDATE` and `OM_NOTIFY`, the flags
+for the latter pair, and the attribute and result storage for `OM_GET`.
+`IM_DRAW` carries the RastPort, signed offsets, state and optional `DrawInfo`.
+`IM_ERASE` carries the port and offsets. `IM_HITTEST` carries only the point.
+`IM_DRAWFRAME`, `IM_ERASEFRAME` and `IM_HITFRAME` add width and height to
+their respective messages.
+
+`GM_RENDER` carries `GadgetInfo`, the actual render port and the redraw mode.
+`GM_GOACTIVE` and `GM_HANDLEINPUT` pass the information and mouse coordinates,
+`GM_GOINACTIVE` the information and abort flag, and `GM_LAYOUT` the information
+and initial flag. `method_ginfo()` fills in the domain, pens, `gi_RastPort`
+and `gi_DrInfo`. Screen, window, requester and layer use existing mappings
+or zero. `DrawInfo` uses the normal screen draw information cache.
+
+`m68k_method_rp()` reuses a mapped RastPort or registers a temporary native
+RastPort shadow and copies its state with `rp_state_out()`. The render port
+can be a clone distinct from `gi_RastPort`. Graphics calls through
+`resolve_rp()` use the exact native port and its layer. Only the call that
+created a temporary port or `GadgetInfo` shadow removes it on return.
+If a required shadow cannot be made, the native superclass handles the
+original message, as it does for calls outside the program's tasks.
+
 **graphics.library** (`m68kemu_thunks.c`)
 
 - RastPorts: `resolve_rp()` returns the native RastPort behind a shadow, or
@@ -2664,6 +2687,11 @@ Messages the code prints mark the first group.
 - A constructor accepts one raw `GA_Previous` head per tag list. It must
   be word-aligned in program RAM (heap or stack) and contain zero or a
   mapped BOOPSI gadget address. A chain of unmapped gadgets is unsupported.
+- A method sent to a class of the program that the bridge does not convert
+  reaches it with just the method ID and zeroes after it. `GM_GOACTIVE` and
+  `GM_HANDLEINPUT` leave the event, termination and tablet pointers zero.
+  A new message built by the program does not have the original message's
+  superclass mapping.
 - Commodities object types that need a 68k callback (`CX_CUSTOM`) are not
   created; `CX_TRANSLATE` swallows its events (`m68kemu_math.c`).
 - The window and screen tag bridges pass `LAYERS_BACKFILL` and

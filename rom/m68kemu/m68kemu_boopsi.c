@@ -24,6 +24,8 @@
 #include <intuition/classes.h>
 #include <intuition/classusr.h>
 #include <intuition/gadgetclass.h>
+#include <intuition/cghooks.h>
+#include <intuition/imageclass.h>
 #include <intuition/icclass.h>
 #include <libraries/gadtools.h>
 #include <reaction/reaction.h>
@@ -2440,6 +2442,163 @@ static ULONG tags_out(struct M68KEmuContext *ctx, struct TagItem *t)
     return mt | 0x80000000;    /* allocated here: freed after the method */
 }
 
+/* Keep ownership outside the message. The program can change its pointers. */
+struct MethodShadows
+{
+    ULONG rp, gi_rp, gi;
+};
+
+static void method_port_free(struct M68KEmuContext *ctx, ULONG mrp)
+{
+    if (mrp)
+    {
+        shadow_remove(ctx, mrp);
+        M68KEmu_HeapFree(ctx, mrp, M68K_SIZEOF_RASTPORT);
+    }
+}
+
+static void method_done(struct M68KEmuContext *ctx, const struct MethodShadows *s)
+{
+    if (s->gi)
+        shadow_destroy(ctx, shadow_find_layout("GadgetInfo"), s->gi);
+    method_port_free(ctx, s->gi_rp);
+    method_port_free(ctx, s->rp);
+}
+
+static BOOL method_port(struct M68KEmuContext *ctx, ULONG field, struct RastPort *rp,
+                        ULONG *owned)
+{
+    ULONG m = m68k_method_rp(ctx, rp, owned);
+
+    m68k_write32(ctx, field, m);
+    return !rp || m;
+}
+
+static BOOL method_drawinfo(struct M68KEmuContext *ctx, ULONG field, struct DrawInfo *di)
+{
+    ULONG m = (di) ? shadow_create_by_name(ctx, "DrawInfo", di) : 0;
+
+    m68k_write32(ctx, field, m);
+    return !di || m;
+}
+
+/* The generated GadgetInfo layout stops inside gi_Domain. Fill the missing
+   fields and use the program's existing addresses for the enclosing objects. */
+static BOOL method_ginfo(struct M68KEmuContext *ctx, ULONG field, struct GadgetInfo *gi,
+                         struct MethodShadows *s)
+{
+    const struct M68KStructLayout *layout;
+    ULONG m;
+
+    if (!gi)
+        return TRUE;
+    layout = shadow_find_layout("GadgetInfo");
+    if (!layout)
+        return FALSE;
+    m = native_to_m68k(ctx, gi, layout->shadow_type);
+    if (!m)
+        m = s->gi = shadow_create(ctx, layout, gi);
+    if (!m)
+        return FALSE;
+    m68k_write32(ctx, field, m);
+    m68k_write32(ctx, m, native_to_m68k(ctx, gi->gi_Screen, 0));
+    m68k_write32(ctx, m + 4, native_to_m68k(ctx, gi->gi_Window, M68K_SHADOW_WINDOW));
+    m68k_write32(ctx, m + 8, native_to_m68k(ctx, gi->gi_Requester, 0));
+    m68k_write32(ctx, m + 16, native_to_m68k(ctx, gi->gi_Layer, M68K_SHADOW_LAYER));
+    m68k_write16(ctx, m + 20, gi->gi_Domain.Left);
+    m68k_write16(ctx, m + 22, gi->gi_Domain.Top);
+    m68k_write16(ctx, m + 24, gi->gi_Domain.Width);
+    m68k_write16(ctx, m + 26, gi->gi_Domain.Height);
+    ctx->mem[m + 28] = gi->gi_Pens.DetailPen;
+    ctx->mem[m + 29] = gi->gi_Pens.BlockPen;
+    return method_port(ctx, m + 12, gi->gi_RastPort, &s->gi_rp) &&
+           method_drawinfo(ctx, m + 30, gi->gi_DrInfo);
+}
+
+static void method_size(struct M68KEmuContext *ctx, ULONG field, const struct impSize *size)
+{
+    m68k_write16(ctx, field, size->Width);
+    m68k_write16(ctx, field + 2, size->Height);
+}
+
+static BOOL image_method_out(struct M68KEmuContext *ctx, ULONG m, Msg msg,
+                             struct MethodShadows *s)
+{
+    if (msg->MethodID == IM_HITTEST || msg->MethodID == IM_HITFRAME)
+    {
+        struct impHitTest *hit = (struct impHitTest *)msg;
+
+        m68k_write16(ctx, m + 4, hit->imp_Point.X);
+        m68k_write16(ctx, m + 6, hit->imp_Point.Y);
+        if (msg->MethodID == IM_HITFRAME)
+            method_size(ctx, m + 8, &hit->imp_Dimensions);
+        return TRUE;
+    }
+    if (msg->MethodID == IM_ERASE || msg->MethodID == IM_ERASEFRAME)
+    {
+        struct impErase *erase = (struct impErase *)msg;
+
+        m68k_write16(ctx, m + 8, erase->imp_Offset.X);
+        m68k_write16(ctx, m + 10, erase->imp_Offset.Y);
+        if (msg->MethodID == IM_ERASEFRAME)
+            method_size(ctx, m + 12, &erase->imp_Dimensions);
+        return method_port(ctx, m + 4, erase->imp_RPort, &s->rp);
+    }
+    struct impDraw *draw = (struct impDraw *)msg;
+
+    m68k_write16(ctx, m + 8, draw->imp_Offset.X);
+    m68k_write16(ctx, m + 10, draw->imp_Offset.Y);
+    m68k_write32(ctx, m + 12, draw->imp_State);
+    if (msg->MethodID == IM_DRAWFRAME)
+        method_size(ctx, m + 20, &draw->imp_Dimensions);
+    return method_port(ctx, m + 4, draw->imp_RPort, &s->rp) &&
+           method_drawinfo(ctx, m + 16, draw->imp_DrInfo);
+}
+
+static BOOL method_out(struct M68KEmuContext *ctx, ULONG m, Msg msg, struct MethodShadows *s)
+{
+    switch (msg->MethodID)
+    {
+    case IM_DRAW:
+    case IM_DRAWFRAME:
+    case IM_ERASE:
+    case IM_ERASEFRAME:
+    case IM_HITTEST:
+    case IM_HITFRAME:
+        return image_method_out(ctx, m, msg, s);
+    case OM_NEW:
+    case OM_SET:
+    case OM_UPDATE:
+    case OM_NOTIFY:
+        return method_ginfo(ctx, m + 8, ((struct opSet *)msg)->ops_GInfo, s);
+    case GM_RENDER:
+    {
+        struct gpRender *render = (struct gpRender *)msg;
+
+        m68k_write32(ctx, m + 12, render->gpr_Redraw);
+        return method_port(ctx, m + 8, render->gpr_RPort, &s->rp) &&
+               method_ginfo(ctx, m + 4, render->gpr_GInfo, s);
+    }
+    case GM_GOACTIVE:
+    case GM_HANDLEINPUT:
+    {
+        struct gpInput *input = (struct gpInput *)msg;
+
+        m68k_write16(ctx, m + 16, input->gpi_Mouse.X);
+        m68k_write16(ctx, m + 18, input->gpi_Mouse.Y);
+        return method_ginfo(ctx, m + 4, input->gpi_GInfo, s);
+    }
+    case GM_GOINACTIVE:
+        m68k_write32(ctx, m + 8, ((struct gpGoInactive *)msg)->gpgi_Abort);
+        return method_ginfo(ctx, m + 4, ((struct gpGoInactive *)msg)->gpgi_GInfo, s);
+    case GM_LAYOUT:
+        m68k_write32(ctx, m + 8, ((struct gpLayout *)msg)->gpl_Initial);
+        return method_ginfo(ctx, m + 4, ((struct gpLayout *)msg)->gpl_GInfo, s);
+    default:
+        return TRUE;
+    }
+}
+
 AROS_UFH3(static IPTR, m68k_class_hook,
     AROS_UFHA(struct Hook *, h, A0),
     AROS_UFHA(Object *, o, A2),
@@ -2452,6 +2611,7 @@ AROS_UFH3(static IPTR, m68k_class_hook,
     struct M68KTaskState *ts = m68k_ts_find(ctx, FindTask(NULL));
     ULONG entry = m68k_read32(ctx, rec->m68k + CL_ENTRY), mmsg, mobj, mtags = 0, mstore = 0, r;
     ULONG regs[15] = { 0 };
+    struct MethodShadows shadows = { 0 };
 
     /* only the program's own tasks run its code; from elsewhere (an input
        handler rendering a gadget) the superclass does the work */
@@ -2463,6 +2623,13 @@ AROS_UFH3(static IPTR, m68k_class_hook,
     }
     memset(ctx->mem + mmsg, 0, 32);
     m68k_write32(ctx, mmsg, msg->MethodID);
+    if (!method_out(ctx, mmsg, msg, &shadows))
+    {
+        method_done(ctx, &shadows);
+        M68KEmu_HeapFree(ctx, mmsg, 32);
+        native_super_list(ctx, rec->native->cl_Super, msg);
+        return DoSuperMethodA(rec->native, o, msg);
+    }
     switch (msg->MethodID)
     {
     case OM_NEW:
@@ -2495,6 +2662,7 @@ AROS_UFH3(static IPTR, m68k_class_hook,
     regs[14] = ctx->m68k_sysbase;   /* A6 */
     r = M68KEmu_Call68k(ctx, ts->cur_cpu, entry, regs);
     ts->msgdepth--;
+    method_done(ctx, &shadows);
 
     if (mstore)
     {

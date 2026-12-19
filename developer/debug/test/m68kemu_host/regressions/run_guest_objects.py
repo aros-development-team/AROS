@@ -145,6 +145,53 @@ PARTS = {
                                         ('function', 'tags_out'), ('hook', 'm68k_class_hook')]),
 }
 
+def write_class_methods(root, output):
+    emu = root / 'rom/m68kemu'
+    native = root / 'compiler/include'
+    thunks = emu / 'm68kemu_thunks.c'
+    boopsi = emu / 'm68kemu_boopsi.c'
+    types = []
+    for path, macros, structs in (
+        (emu / 'm68kemu_intern.h', ('M68KEMU_RP_SEEN_SIZE', 'M68KEMU_RP_SEEN_MAX'), ()),
+        (emu / 'm68kemu_offsets.h', ('M68K_SIZEOF_RASTPORT', 'M68K_RP_LAYER'), ()),
+        (emu / 'm68kemu_shadow.h', ('M68K_SHADOW_WINDOW', 'M68K_SHADOW_LAYER'),
+         ('M68KStructLayout',)),
+        (thunks, ('SHADOW_NATIVE_RP', 'SHADOW_OWNRP', 'M68K_RP_FLAGS_PUBLIC'), ()),
+        (boopsi, (), ('MethodShadows',)),
+        (native / 'graphics/rastport.h', (), ('RastPort',)),
+        (native / 'intuition/intuition.h', (), ('IBox',)),
+        (native / 'intuition/screens.h', (), ('DrawInfo',)),
+        (native / 'intuition/cghooks.h', (), ('GadgetInfo',)),
+        (native / 'intuition/imageclass.h',
+         ('IM_DRAW', 'IM_DRAWFRAME', 'IM_ERASE', 'IM_ERASEFRAME', 'IM_HITTEST', 'IM_HITFRAME'),
+         ('impPos', 'impSize', 'impDraw', 'impErase', 'impHitTest')),
+        (native / 'intuition/gadgetclass.h',
+         ('GM_RENDER', 'GM_GOACTIVE', 'GM_HANDLEINPUT', 'GM_GOINACTIVE', 'GM_LAYOUT'),
+         ('gpRender', 'gpInput', 'gpGoInactive', 'gpLayout')),
+    ):
+        source = path.read_text(encoding='latin-1')
+        types.extend(extract_define(source, n, path.name) for n in macros)
+        for name in structs:
+            start = re.search(r'(?m)^struct ' + name + r'\s*\{', source).start()
+            types.append(extract_body(source, start, name, path.name).rstrip() + ';\n')
+    (output / 'method-types.inc').write_text(''.join(types), encoding='latin-1')
+
+    layouts = (emu / 'm68kemu_shadow_layouts.h').read_text()
+    rows = [re.search(r'(?m)^ +\{ "' + name + r'",.*\},$', layouts)[0]
+            for name in ('GadgetInfo', 'DrawInfo')]
+    (output / 'method-layouts.inc').write_text('\n'.join(rows) + '\n')
+    source = thunks.read_text()
+    parts = [re.search(r'(?m)^struct M68KOwnRP\b[^\n]*', source)[0]]
+    parts.extend(extract_c_function(thunks, n) for n in (
+        'rp_seen', 'rp_fields_in', 'own_rp_in', 'resolve_rp', 'rp_state_out',
+        'm68k_method_rp', 'thunk_gfx_SetAPen'))
+    parts.extend(extract_c_function(boopsi, n) for n in (
+        'method_port_free', 'method_done', 'method_port', 'method_drawinfo',
+        'method_ginfo', 'method_size',
+        'image_method_out', 'method_out'))
+    (output / 'method-functions.inc').write_text('\n'.join(parts))
+
+
 def write_bitmap_handoff(args, output):
     emu = args.source_root / 'rom/m68kemu'
     boopsi = emu / 'm68kemu_boopsi.c'
@@ -210,6 +257,7 @@ def run(args, output):
     write_guest_new_fields((args.source_root / 'rom/m68kemu/m68kemu_intern.h').read_text(encoding='latin-1'), output)
     write_previous(args.source_root, output)
     write_bitmap_handoff(args, output)
+    write_class_methods(args.source_root, output)
     for inc, (filename, parts) in PARTS.items():
         source = (args.source_root / 'rom/m68kemu' / filename).read_text(encoding='latin-1')
         text = [KINDS[kind](source, name, filename) for kind, name in parts]

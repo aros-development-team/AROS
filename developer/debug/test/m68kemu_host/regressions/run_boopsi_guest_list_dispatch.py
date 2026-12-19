@@ -10,6 +10,7 @@ import shlex
 import subprocess  # nosec B404 - developer selects compiler
 import tempfile
 
+from run_guest_objects import extract_struct
 from run_guest_objects import extract_optional_function, write_guest_new_fields, write_previous
 
 
@@ -68,7 +69,8 @@ def extract_hook(source, name, filename):
     return f'#line {line} "{filename}"\n' + source[match.start():end] + '\n'
 
 
-KINDS = {'define': extract_define, 'function': extract_function,
+KINDS = {'struct': extract_struct,
+         'define': extract_define, 'function': extract_function,
          'optional': extract_optional_function, 'hook': extract_hook}
 
 PARTS = {
@@ -110,6 +112,7 @@ PARTS = {
         ('function', 'thunk_boopsi_dispatch'),
         ('function', 'm68k_NewObjectA'),
         ('function', 'tags_out'),
+        ('struct', 'MethodShadows'),
         ('hook', 'm68k_class_hook'),
         ('function', 'm68k_NextObject'),
     ]),

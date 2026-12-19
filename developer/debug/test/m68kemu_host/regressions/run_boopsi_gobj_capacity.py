@@ -10,6 +10,7 @@ import shlex
 import subprocess  # nosec B404 - developer selects compiler
 import tempfile
 
+from run_guest_objects import extract_struct
 from run_guest_objects import write_guest_new_fields, write_previous
 
 
@@ -113,6 +114,7 @@ def prepare(args, output):
     dispatch = boopsi_fns.index('thunk_boopsi_dispatch')
     boopsi_fns[dispatch:dispatch] = ['m68k_tag_item', 'head_in_ram', 'previous_in', 'previous_out']
     boopsi_parts += [extract_function(boopsi, n, 'm68kemu_boopsi.c') for n in boopsi_fns]
+    boopsi_parts.append(extract_struct(boopsi, 'MethodShadows', 'm68kemu_boopsi.c'))
     boopsi_parts.append(extract_hook(boopsi, 'm68k_class_hook', 'm68kemu_boopsi.c'))
     boopsi_parts.append(extract_function(boopsi, 'm68k_NextObject', 'm68kemu_boopsi.c'))
     (output / 'boopsi.inc').write_text('\n'.join(boopsi_parts), encoding='latin-1')

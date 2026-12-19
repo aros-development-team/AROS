@@ -1585,6 +1585,14 @@ and failure, the old successor in both layouts, a mapped predecessor, invalid
 heads and a fresh `OM_NEW` message sent to a superclass.
 Use `--prepare-only` to extract the source without running the compiler.
 
+The class hook fixture also passes native image and gadget methods to a
+stand-in for the program's dispatcher. It checks the 68k offsets, state,
+frame dimensions, draw information and distinct render and `GadgetInfo`
+ports. A nested draw borrows the outer port. The extracted `SetAPen` thunk
+and `resolve_rp()` must reach the original native port and layer before
+the hook releases the temporary mapping. Native graphics and the generic
+structure shadow operations are stubs.
+
 ## BOOPSI guest-memory list methods (OM_ADDTAIL and OM_REMOVE)
 
 Run from the repository root:
