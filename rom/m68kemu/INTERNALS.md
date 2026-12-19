@@ -1313,6 +1313,17 @@ The library tables together hold 454 entries.
 
 **BOOPSI** (`m68kemu_boopsi.c`)
 
+A program's hook is not handed to a native class, which would call its 68k
+code as native code, the edit hook from the input handler. On the way to a
+native class, including a forwarded superclass call, `native_hook_tags()`
+turns `STRINGA_EditHook` and `WINDOW_IDCMPHook` into `TAG_IGNORE`, and a
+program hook in `GA_BackFill` (also `LAYOUT_BackFill`) or `WA_BackFill`
+becomes the default backfill. `gt_tags_in()` does the same for
+`GTST_EditHook` (also `GTIN_EditHook`) and `STRINGA_EditHook` in
+`CreateGadgetA` and `GT_SetGadgetAttrsA`. The gadget then edits with the
+native default and the program's edit hook never runs. A 68k dispatcher still
+receives the program's own tag list.
+
 A native object is handed to the program as an m68k stand-in: a 12-byte
 `_Object` header whose class is an m68k `IClass` (52 bytes + the class ID), and a
 64-byte body mirroring the Gadget fields. Every m68k `IClass` has its dispatcher

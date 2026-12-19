@@ -46,6 +46,7 @@
 #include <graphics/sprite.h>
 #include <graphics/text.h>
 #include <intuition/intuition.h>
+#include <intuition/gadgetclass.h>
 #include <intuition/screens.h>
 #include <intuition/imageclass.h>
 #include <intuition/intuitionbase.h>
@@ -8785,6 +8786,14 @@ static struct TagItem *gt_tags_in(struct M68KEmuContext *ctx, ULONG mtags)
                 for (i = 0; i < n; i++)
                     labels[i] = (STRPTR)m68k_to_host(ctx, m68k_read32(ctx, ma + i * 4));
             ti->ti_Data = (IPTR)labels;
+        }
+        /* The input handler would call the program's edit hook as native
+           code. GTIN_EditHook is GTST_EditHook, and GT_SetGadgetAttrsA also
+           passes string class tags on to the native gadget. */
+        if (ti->ti_Tag == GTST_EditHook || ti->ti_Tag == STRINGA_EditHook)
+        {
+            ti->ti_Tag = TAG_IGNORE;
+            ti->ti_Data = 0;
         }
     }
     return tags;
