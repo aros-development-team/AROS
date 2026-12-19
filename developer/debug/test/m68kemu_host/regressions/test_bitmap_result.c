@@ -175,6 +175,12 @@ static void record_dos_free(ULONG type,void *object) {++dos_frees;dos_freed_type
 #define AllocDosObject(type,tags) record_dos_alloc((type),(tags))
 #define FreeDosObject(type,object) record_dos_free((type),(object))
 #define THUNK_PTR(n) m68k_to_host_or_shadow(ctx,THUNK_A(n))
+static void rda_free_object(struct M68KEmuContext *ctx, ULONG m)
+{
+    (void)ctx;
+    (void)m;
+    abort();
+}
 #include "dos-objects.inc"
 static void check(int ok,const char *label) {++checks;if(!ok){if(failures<80)printf("FAIL: %s\n",label);++failures;}}
 static void put16(struct M68KEmuContext *ctx,ULONG p,UWORD v) {ctx->mem[p]=(UBYTE)(v>>8);ctx->mem[p+1]=(UBYTE)v;}
