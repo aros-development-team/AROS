@@ -193,6 +193,7 @@ struct M68KMenuEntry
     ULONG owner;  /* Original CreateMenusA result, zero for manual copies */
     APTR native;
     UBYTE is_menu;
+    UBYTE images;  /* Untranslated IM_ITEM or IM_SUB, keep original links */
 };
 
 struct M68KPen

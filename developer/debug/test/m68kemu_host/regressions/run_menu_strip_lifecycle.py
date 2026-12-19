@@ -38,23 +38,32 @@ def menu_constants(root, bridge, header_text, offsets_text, thunks_text, intuiti
     consts = []
     includes = root / 'compiler/include'
     gadtools = (includes / 'libraries/gadtools.h').read_text(encoding='latin-1')
+    graphics = (includes / 'graphics/text.h').read_text(encoding='latin-1')
     tags = (includes / 'utility/tagitem.h').read_text(encoding='latin-1')
+    shadow = (bridge / 'm68kemu_shadow.h').read_text(encoding='latin-1')
     consts.append(re.search(r'^typedef ULONG Tag;.*?^} [^\n]*;\n', tags, re.M | re.S)[0])
     for name in ('TAG_DONE', 'TAG_IGNORE', 'TAG_MORE', 'TAG_SKIP', 'TAG_USER'):
         consts.append(re.search(r'^#define ' + name + r'\s+\S+', tags, re.M)[0] + '\n')
-    for source, name in ((gadtools, 'NewMenu'), (header_text, 'M68KMenuEntry')):
+    for source, name in ((gadtools, 'NewMenu'), (graphics, 'TextAttr'),
+                         (header_text, 'M68KMenuEntry'), (thunks_text, 'MenuLink')):
         consts.append(re.search(r'^struct ' + name + r'\s*\{[^}]*\};\n', source, re.M)[0])
     for source, names in (
             (gadtools, ('NM_END', 'NM_IGNORE', 'NM_TITLE', 'NM_ITEM', 'NM_SUB', 'NM_BARLABEL')),
-            (gadtools, ('IM_ITEM', 'IM_SUB')),
-            (intuition, ('ITEMENABLED', 'MENUENABLED'))):
+            (gadtools, ('GT_TagBase', 'GTMN_Menu', 'GTMN_TextAttr', 'IM_ITEM', 'IM_SUB')),
+            (intuition, ('CHECKIT', 'MENUTOGGLE')),
+            (graphics, ('FSB_TAGGED', 'FSF_TAGGED')),
+            (shadow, ('M68K_SHADOW_WINDOW',)),
+            (offsets_text, ('M68K_TA_NAME', 'M68K_TA_YSIZE', 'M68K_TA_STYLE', 'M68K_TA_FLAGS')),
+            (intuition, ('CHECKED', 'ITEMENABLED', 'MENUENABLED',
+                         'IDCMP_MENUPICK', 'IDCMP_MENUVERIFY')),
+            (offsets_text, ('M68K_IMSG_IDCMPWINDOW', 'M68K_WIN_MOUSEX', 'M68K_WIN_MOUSEY'))):
         for name in names:
             consts.append(re.search(r'^#define ' + name + r'\b.*\n', source, re.M)[0])
-    for name in ('NewMenu', 'MenuItem', 'TagItem'):
+    for name in ('NewMenu', 'MenuItem', 'IntuiMessage', 'TagItem', 'TextAttr'):
         size = re.search(r'^SIZ\|' + name + r'\|(\d+)\|', abi, re.M)[1]
         consts.append(f'#define {name}_Size {size}\n')
     for name, field in (('NewMenu', 'nm_Label'), ('NewMenu', 'nm_UserData'),
-                        ('TagItem', 'ti_Data')):
+                        ('IntuiMessage', 'Code'), ('TagItem', 'ti_Data')):
         offset = re.search(r'^OFF\|' + name + r'\|' + field + r'\|(\d+)\|', abi, re.M)[1]
         consts.append(f'#define {name}_{field} {offset}\n')
     return consts
@@ -108,6 +117,9 @@ def prepare(root, output):
 
     prod = ''
     prod += function(thunks, 'strip_contains')
+    prod += function(header, 'm68k_in_mem')
+    for fn in ('gt_find', 'gt_attached', 'gt_collect', 'gt_swap_links', 'gt_prepare_links'):
+        prod += function(thunks, fn)
     for fn in ('menumap_add', 'menu_fill_from_m68k', 'menu_fill_free',
                'items_from_m68k', 'menus_from_m68k', 'items_free', 'menus_free'):
         prod += function(thunks, fn)
@@ -120,8 +132,12 @@ def prepare(root, output):
         if has_function(thunks_text, fn):
             prod += function(thunks, fn)
 
-    for fn in ('gt_mirror_items', 'gt_mirror_menus', 'gt_free_mirror',
-               'thunk_gadtools_CreateMenusA_t'):
+    for fn in ('menu_m68k_of', 'textattr_in', 'gt_sync_item', 'gt_sync_mirror',
+               'gt_layout_value', 'menu_layout_tags',
+               'gt_prepare_layout', 'gt_mirror_items',
+               'gt_mirror_menus', 'gt_free_mirror', 'gt_unlink', 'thunk_gadtools_CreateMenusA_t',
+               'thunk_gadtools_LayoutMenusA_t', 'thunk_gadtools_LayoutMenuItemsA_t',
+               'menus_sync_back', 'imsg_to_m68k'):
         prod += function(thunks, fn)
 
     prod += function(thunks, 'thunk_intuition_CloseWindow')

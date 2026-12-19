@@ -1390,8 +1390,16 @@ make -C developer/debug/test/m68kemu_host test-menu-strip-lifecycle-sanitize
 ```
 
 The fixture exercises the menu thunks with native GadTools and Intuition
-stubs. It checks that freeing an allocation detaches a window even when
-only an item of that allocation is on its strip.
+stubs. It links separately created titles, items and sub-items in program
+memory and checks the native order, `Window.MenuStrip`, `ItemAddress` and
+`IDCMP_MENUPICK` writeback of `CHECKED` and `NextSelect`. It also covers
+replacing links and freeing pieces while attached or after `ClearMenuStrip`.
+The shadow stub supplies the message code. The fixture does not draw menus.
+
+The layout stub places titles and rows in chain order. The fixture compares
+native and program positions before attachment and checks layout tags,
+image-only handles, link rollback and a
+pending toggle delivered after Clear and Reset.
 
 ## String gadget extension flags
 
