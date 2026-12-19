@@ -115,7 +115,8 @@ static VOID charmapcon_refresh(Class *cl, Object *o, LONG off);
 static VOID charmap_swap_line_contents(struct charmap_line *a,
     struct charmap_line *b);
 
-/*** Create one of the system images that the scroller is built from ***/
+/* Create a system image using the supplied screen draw information.
+ * Return the new object, or NULL; the caller owns the returned object. */
 static struct Image *charmapcon_sysimage(Class *cl, struct DrawInfo *di,
     ULONG which)
 {
@@ -123,7 +124,10 @@ static struct Image *charmapcon_sysimage(Class *cl, struct DrawInfo *di,
         SYSIA_Which, which, SYSIA_DrawInfo, (IPTR) di, TAG_END);
 }
 
-/*** Allocate and attach a prop gadget to the window ***/
+/* Create and attach the scrollback controls for the console window.
+ * Backdrop windows use a single BOOPSI gadget; normal windows use a
+ * proportional gadget and two arrows. Allocation failures return without
+ * attaching the requested complete control set. */
 static VOID charmapcon_add_prop(Class *cl, Object *o)
 {
     struct charmapcondata *data = INST_DATA(cl, o);
@@ -248,6 +252,8 @@ static VOID charmapcon_add_prop(Class *cl, Object *o)
     return;
 }
 
+/* Update the scrollback gadget from the current row count and position.
+ * Does nothing when no scrollback gadget is installed. */
 static VOID charmapcon_adj_prop(Class *cl, Object *o)
 {
     struct charmapcondata *data = INST_DATA(cl, o);
@@ -283,7 +289,8 @@ static VOID charmapcon_adj_prop(Class *cl, Object *o)
         MAXPOT, VertPot, MAXBODY, VertBody, 1);
 }
 
-/*** Free resources allocated for scroller ***/
+/* Detach and dispose the scrollback gadgets and their owned images.
+ * Clear activeGad before disposal; no action is needed for a NULL prop. */
 void charmapcon_free_prop(Class *cl, Object *o)
 {
     struct charmapcondata *data = INST_DATA(cl, o);
@@ -321,6 +328,9 @@ void charmapcon_free_prop(Class *cl, Object *o)
 
 /***********  CharMapCon::New()  **********************/
 
+/* Create the superclass object, then initialize the private scrollback state.
+ * Keep the graphics library open for the object lifetime. Return NULL if
+ * the graphics library or superclass object could not be obtained. */
 static Object *charmapcon_new(Class *cl, Object *o, struct opSet *msg)
 {
     EnterFunc(bug("CharMapCon::New()\n"));
@@ -352,6 +362,8 @@ static Object *charmapcon_new(Class *cl, Object *o, struct opSet *msg)
 
 /***********  CharMapCon::Dispose()  **************************/
 
+/* Release the stored rows, scrollback controls and graphics library,
+ * then dispose the superclass object. */
 static VOID charmapcon_dispose(Class *cl, Object *o, Msg msg)
 {
     struct charmapcondata *data = INST_DATA(cl, o);
@@ -366,6 +378,9 @@ static VOID charmapcon_dispose(Class *cl, Object *o, Msg msg)
 
 /*********  CharMapCon::DoCommand()  ****************************/
 
+/* Find the row at ycp relative to the displayed top, creating missing rows.
+ * Return NULL on allocation failure; earlier successful allocations remain.
+ * Trim old history when possible and adjust matching selection endpoints. */
 static struct charmap_line *charmapcon_find_line(Class *cl, Object *o,
     ULONG ycp)
 {
@@ -442,8 +457,8 @@ static struct charmap_line *charmapcon_find_line(Class *cl, Object *o,
     return line;
 }
 
-/* Give len cells of a line, starting at column x, the current pens and
- * text style. */
+/* Set the current foreground, background and style in an allocated cell range.
+ * The caller must provide a range within the row capacity. */
 static VOID charmap_set_attrs(Class *cl, Object *o,
     struct charmap_line *line, ULONG x, ULONG len)
 {
@@ -452,7 +467,8 @@ static VOID charmap_set_attrs(Class *cl, Object *o,
     SetMem(line->flags + x, CU(o)->cu_TxFlags, len);
 }
 
-/* The same, and fill the cells with spaces. */
+/* Fill an allocated cell range with spaces and the current pens and style.
+ * Does not change the stored extents; the caller manages those. */
 static VOID charmap_blank(Class *cl, Object *o,
     struct charmap_line *line, ULONG x, ULONG len)
 {
@@ -460,8 +476,8 @@ static VOID charmap_blank(Class *cl, Object *o,
     SetMem(line->text + x, ' ', len);
 }
 
-/* Move len cells of a line from column 'from' to column 'to'. The two
- * ranges may overlap. */
+/* Move an allocated range across all cell planes. Ranges may overlap.
+ * The caller must ensure source and destination fit in the allocation. */
 static VOID charmap_move_cells(struct charmap_line *line, ULONG to,
     ULONG from, ULONG len)
 {
@@ -471,6 +487,9 @@ static VOID charmap_move_cells(struct charmap_line *line, ULONG to,
         memmove(line->plane[i] + to, line->plane[i] + from, len);
 }
 
+/* Store a text run at the supplied cell coordinates and extend the extents.
+ * Fill a gap beyond the former stored raster with spaces. If row lookup or
+ * growth fails, return without storing the run; no drawing is done here. */
 static VOID charmap_ascii(Class *cl, Object *o, ULONG xcp, ULONG ycp,
     char *str, ULONG len)
 {
@@ -478,23 +497,25 @@ static VOID charmap_ascii(Class *cl, Object *o, ULONG xcp, ULONG ycp,
     if (!line)
         return;
 
-    ULONG oldsize = line->size;
+    ULONG oldsize = line->render_size;
     ULONG newsize = xcp + len;
 
     /* Extending within the existing allocation needs no clearing here: all
      * newly exposed cells are initialized below, including any gap between
      * the old end and xcp.  Avoid four SetMem() calls for every appended
      * character. */
-    if (line->size < newsize)
+    if (line->render_size < newsize)
     {
         if (newsize <= line->capacity)
-            line->size = newsize;
+            line->render_size = newsize;
         else
             charmap_resize(ConsoleDevice, line, newsize);
 
-        if (line->size < newsize)
+        if (line->render_size < newsize)
             return;
     }
+    if (line->size < newsize)
+        line->size = newsize;
 
     /* A console's interactive hot path is a one-character write.  Direct
      * stores avoid four library calls for four bytes. */
@@ -517,6 +538,9 @@ static VOID charmap_ascii(Class *cl, Object *o, ULONG xcp, ULONG ycp,
         charmap_blank(cl, o, line, oldsize, xcp - oldsize);
 }
 
+/* Move the viewport towards later rows, creating rows if required.
+ * Update scrollback and selection positions; stop on allocation failure.
+ * Trim excess history when possible. */
 static VOID charmap_scroll_up(Class *cl, Object *o, ULONG y)
 {
     struct charmapcondata *data = INST_DATA(cl, o);
@@ -555,6 +579,8 @@ static VOID charmap_scroll_up(Class *cl, Object *o, ULONG y)
     }
 }
 
+/* Move the viewport towards existing earlier rows, stopping at the first.
+ * Save the live viewport and hide the cursor when first entering history. */
 static VOID charmap_scroll_down(Class *cl, Object *o, ULONG y)
 {
     // FIXME: Need to adjust cursor position or reset to bottom when editing.
@@ -580,6 +606,9 @@ static VOID charmap_scroll_down(Class *cl, Object *o, ULONG y)
     }
 }
 
+/* Navigate to the requested scrollback position using the row helpers.
+ * Refresh the whole viewport for large moves, otherwise scroll the raster
+ * and refresh the exposed rows. The actual movement may be shorter. */
 static VOID charmapcon_scroll_to(Class *cl, Object *o, ULONG y)
 {
     struct charmapcondata *data = INST_DATA(cl, o);
@@ -642,47 +671,124 @@ static VOID charmapcon_scroll_to(Class *cl, Object *o, ULONG y)
 }
 
 
+/* Delete stored cells within the visible width, retaining hidden columns.
+ * Move the remaining visible cells, then shrink or blank the vacated tail.
+ * Update the logical extent without discarding retained erased raster. */
 static VOID charmap_delete_chars(Class *cl, Object *o, ULONG x, ULONG y,
     ULONG count)
 {
     struct charmap_line *line = charmapcon_find_line(cl, o, y);
-    ULONG remaining;
+    ULONG end = CHAR_XMAX(o) + 1;
+    ULONG visible, remaining;
+    BOOL has_erased_tail;
 
-    if (!line || x >= line->size || count == 0)
+    if (!line || x >= line->render_size || x >= end || count == 0)
         return;
 
-    if (count > line->size - x)
-        count = line->size - x;
-
-    remaining = line->size - x - count;
-    if (remaining > 0)
+    has_erased_tail = line->size < line->render_size;
+    visible = MIN(line->render_size, end);
+    count = MIN(count, visible - x);
+    remaining = visible - x - count;
+    if (remaining)
         charmap_move_cells(line, x, x + count, remaining);
 
-    charmap_resize(ConsoleDevice, line, line->size - count);
+    if (!has_erased_tail && line->render_size <= end)
+        charmap_resize(ConsoleDevice, line, visible - count);
+    else
+    {
+        charmap_blank(cl, o, line, visible - count, count);
+        SetMem(line->flags + visible - count, 0, count);
+        if (line->size <= end && x < line->size)
+            line->size -= MIN(count, line->size - x);
+    }
 }
 
+/* Insert spaces into the stored visible row. Preserve hidden columns and
+ * discard visible cells pushed past the right edge. If growth fails, leave
+ * the row unchanged. Keep both text and raster extents consistent. */
 static VOID charmap_insert_chars(Class *cl, Object *o, ULONG x, ULONG y,
     ULONG count)
 {
     struct charmap_line *line = charmapcon_find_line(cl, o, y);
-    ULONG oldsize, tail;
+    ULONG end = CHAR_XMAX(o) + 1;
+    ULONG oldsize, newsize, tail;
 
-    if (!line || x >= line->size || count == 0)
+    if (!line || x >= line->render_size || x >= end || count == 0)
         return;
 
-    oldsize = line->size;
-    if (count > 0xffffUL - oldsize)
-        return;
+    oldsize = line->render_size;
+    count = MIN(count, end - x);
+    newsize = MAX(oldsize, MIN(oldsize + count, end));
+    if (newsize != oldsize)
+    {
+        charmap_resize(ConsoleDevice, line, newsize);
+        if (line->render_size != newsize)
+            return;
+    }
+    if (x < line->size && line->size < end)
+        line->size = MIN(line->size + count, end);
 
-    charmap_resize(ConsoleDevice, line, oldsize + count);
-    if (line->size != oldsize + count)
-        return;
-
-    tail = oldsize - x;
-    charmap_move_cells(line, x + count, x, tail);
+    tail = MIN(oldsize, end - count) - x;
+    if (tail)
+        charmap_move_cells(line, x + count, x, tail);
     charmap_blank(cl, o, line, x, count);
+    SetMem(line->flags + x, 0, count);
 }
 
+/* Blank the stored part of the visible row from x, using the current pens.
+ * Clear style flags; retain raster extent and any hidden suffix. Reduce
+ * logical text extent only when no text lies beyond the visible edge.
+ * No allocation is made by this helper. */
+static VOID charmap_erase_row(Class *cl, Object *o,
+    struct charmap_line *line, ULONG x)
+{
+    ULONG end = CHAR_XMAX(o) + 1;
+    ULONG count;
+
+    if (!line || x >= end || x >= line->render_size)
+        return;
+
+    /* Keep erased, previously stored cells for redraw, without making
+     * the erased tail part of the selection text. Never allocate merely
+     * to represent cells that have not yet been stored. */
+    count = MIN(line->render_size, end) - x;
+    charmap_blank(cl, o, line, x, count);
+    SetMem(line->flags + x, 0, count);
+    if (line->size <= end && x < line->size)
+        line->size = x;
+}
+
+/* Clear the selection and update stored cells for cursor-to-end erase.
+ * Line erase starts at the cursor. Display erase handles later visible rows;
+ * the superclass dispatches the current-row erase separately. */
+static VOID charmap_erase(Class *cl, Object *o, BOOL display)
+{
+    struct charmapcondata *data = INST_DATA(cl, o);
+    struct charmap_line *line = data->top_of_window;
+    ULONG y;
+
+    charmapcon_clear_selection(cl, o);
+
+    /* Erasing unused cells need not allocate new history rows. */
+    for (y = 0; line && y < YCP; y++)
+        line = line->next;
+
+    if (!display)
+        charmap_erase_row(cl, o, line, XCP);
+    else
+    {
+        /* StdCon's display erase dispatches the current-row erase itself. */
+        while (line && y < CHAR_YMAX(o))
+        {
+            line = line->next;
+            y++;
+            charmap_erase_row(cl, o, line, 0);
+        }
+    }
+}
+
+/* Release the cell allocations for rows from the displayed top onwards.
+ * Keep the row nodes and preceding history; reset both stored extents. */
 static VOID charmap_formfeed(Class *cl, Object *o)
 {
     struct charmapcondata *data = INST_DATA(cl, o);
@@ -695,10 +801,13 @@ static VOID charmap_formfeed(Class *cl, Object *o)
     }
 }
 
+/* Exchange both extents, capacity and all cell planes between two rows.
+ * Keep the row links and node identities unchanged. */
 static VOID charmap_swap_line_contents(struct charmap_line *a,
     struct charmap_line *b)
 {
     ULONG size = a->size;
+    ULONG render_size = a->render_size;
     ULONG capacity = a->capacity;
     char *text = a->text;
     BYTE *fgpen = a->fgpen;
@@ -706,12 +815,14 @@ static VOID charmap_swap_line_contents(struct charmap_line *a,
     BYTE *flags = a->flags;
 
     a->size = b->size;
+    a->render_size = b->render_size;
     a->capacity = b->capacity;
     a->text = b->text;
     a->fgpen = b->fgpen;
     a->bgpen = b->bgpen;
     a->flags = b->flags;
     b->size = size;
+    b->render_size = render_size;
     b->capacity = capacity;
     b->text = text;
     b->fgpen = fgpen;
@@ -728,6 +839,9 @@ static VOID charmap_swap_line_contents(struct charmap_line *a,
  * is distinct from charmap_scroll_down(), which navigates backwards through
  * the scrollback history and saves a viewport that the next output
  * restores. */
+/* Insert or delete stored rows within the visible region starting at first.
+ * Swap row contents and release the displaced tail or head cell allocation.
+ * Return without shifting if the last visible row cannot be obtained. */
 static VOID charmap_shift_lines(Class *cl, Object *o, ULONG count,
     ULONG first, BOOL del)
 {
@@ -755,6 +869,9 @@ static VOID charmap_shift_lines(Class *cl, Object *o, ULONG count,
     }
 }
 
+/* Restore the saved live viewport before processing output, then update
+ * the CharMap model for supported commands and delegate drawing to the
+ * superclass. Update the scrollback gadget when the position or size changes. */
 static VOID charmapcon_docommand(Class *cl, Object *o,
     struct P_Console_DoCommand *msg)
 {
@@ -796,6 +913,14 @@ static VOID charmapcon_docommand(Class *cl, Object *o,
 
     case C_FORMFEED:
         charmap_formfeed(cl, o);
+        break;
+
+    case C_ERASE_IN_LINE:
+        charmap_erase(cl, o, FALSE);
+        break;
+
+    case C_ERASE_IN_DISPLAY:
+        charmap_erase(cl, o, TRUE);
         break;
 
     case C_DELETE_CHAR:
@@ -903,6 +1028,10 @@ static VOID charmapcon_docommand(Class *cl, Object *o,
     ReturnVoid("CharMapCon::DoCommand");
 }
 
+/* Redraw the specified inclusive range of visible rows from the stored
+ * raster, clipping the range to console bounds. Apply selection highlighting
+ * only to text cells. Temporarily remove the cursor when in range and
+ * release any temporary raster allocated by this call. */
 static VOID charmapcon_refresh_lines(Class *cl, Object *o, LONG fromLine,
     LONG toLine)
 {
@@ -976,7 +1105,7 @@ static VOID charmapcon_refresh_lines(Class *cl, Object *o, LONG fromLine,
         ULONG start = 0;
         ULONG remaining_space = CHAR_XMAX(o) + 1;
         Move(rp, GFX_XMIN(o), y);
-        while (line->size > start && remaining_space > 0 && str[start])
+        while (line->render_size > start && remaining_space > 0 && str[start])
         {
             /* Identify a batch of characters with the same fgpen/bgpen
                to avoid having to move/set pens and do Text() on single
@@ -1028,6 +1157,13 @@ static VOID charmapcon_refresh_lines(Class *cl, Object *o, LONG fromLine,
                 }
             }
 
+            /* Erased cells beyond the text extent are raster state,
+             * not selectable text. Split a run at the text boundary. */
+            if (start >= line->size)
+                in_selection = FALSE;
+            else if (stop > line->size)
+                stop = line->size;
+
             if (stop == start)
                 stop += 1;
 
@@ -1038,7 +1174,7 @@ static VOID charmapcon_refresh_lines(Class *cl, Object *o, LONG fromLine,
             }
 
             ULONG len = 0;
-            while (line->size > start + len && str[start + len] &&
+            while (line->render_size > start + len && str[start + len] &&
                 len < remaining_space &&
                 line->fgpen[start] == line->fgpen[start + len] &&
                 line->bgpen[start] == line->bgpen[start + len] &&
@@ -1098,6 +1234,8 @@ static VOID charmapcon_refresh_lines(Class *cl, Object *o, LONG fromLine,
 
 }
 
+/* Collapse a nonempty selection to its starting endpoint, reset drag state
+ * and redraw the formerly selected rows. */
 static VOID charmapcon_clear_selection(Class *cl, Object *o)
 {
     struct charmapcondata *data = INST_DATA(cl, o);
@@ -1118,15 +1256,8 @@ static VOID charmapcon_clear_selection(Class *cl, Object *o)
 }
 
 
-/*
- * Refresh the full console unless "off" is provided.
- * If off is set to a positive value, it indicates the
- * number of rows from the top we start rendering.
- * If off is set to a negative value, it indicates the
- * number of rows from the top we stop rendering.
- * This is used for partial refreshes when the screen is
- * scrolled up/down.
- */
+/* Refresh the full visible range when off is zero, the top off rows when
+ * positive, or the bottom -off rows when negative. */
 static VOID charmapcon_refresh(Class *cl, Object *o, LONG off)
 {
     LONG fromLine = 0;
@@ -1141,9 +1272,10 @@ static VOID charmapcon_refresh(Class *cl, Object *o, LONG off)
 }
 
 
-/* Walk the text selected from column minx of line 'first' to column maxx of
- * line 'last' and return its size, with a carriage return for every line
- * end in it. If bufpos is not NULL the text is also copied there. */
+/* Count or copy the selected text using the logical row extent. End columns
+ * are exclusive and clipped to stored text. Append carriage returns between
+ * rows and at the final row when maxx equals its text extent. A non-NULL
+ * destination must have room for the counted bytes; no NUL is appended. */
 static ULONG charmapcon_walk_selection(char *bufpos,
     struct charmap_line *first,
     struct charmap_line *last, ULONG minx, ULONG maxx)
@@ -1206,8 +1338,9 @@ static ULONG charmapcon_walk_selection(char *bufpos,
     return size;
 }
 
-/* Return the selected text in a buffer of the given size, which has to be
- * the size that charmapcon_walk_selection() reports for it. */
+/* Allocate exactly the counted selection length and copy those bytes.
+ * Return NULL on allocation failure. The caller owns a non-NULL result
+ * and must free it with FreeMem and the original size; no NUL is appended. */
 static char *charmapcon_get_selection(ULONG size,
     struct charmap_line *first,
     struct charmap_line *last, ULONG minx, ULONG maxx)
@@ -1229,6 +1362,11 @@ struct ConClipData
 
 /* FIXME: Belongs in snipmapcon - here temporarily until refactored out
    selection code */
+/* Copy the selected logical text, preferring the ConClip message port when
+ * there are no snippet hooks. That path waits for the borrowed message to
+ * be returned. Otherwise replace the stored buffer under its semaphore
+ * and notify hooks with a temporary NUL-terminated copy. Hooks run under
+ * the semaphore and must not mutate the hook list or retain the payload. */
 static VOID charmapcon_copy(Class *cl, Object *o, Msg copymsg)
 {
     struct charmapcondata *data = INST_DATA(cl, o);
@@ -1338,6 +1476,9 @@ static VOID charmapcon_copy(Class *cl, Object *o, Msg copymsg)
 /**********************************
 **  CharMapCon::NewWindowSize()  **
 **********************************/
+/* Apply superclass window geometry, adjust the viewport when the cursor
+ * would fall below it, or restore earlier rows when growing at the bottom.
+ * Redraw the stored visible rows if the console has a row chain. */
 static VOID charmapcon_newwindowsize(Class *cl, Object *o,
     struct P_Console_NewWindowSize *msg)
 {
@@ -1382,9 +1523,9 @@ static VOID charmapcon_newwindowsize(Class *cl, Object *o,
     charmapcon_refresh(cl, o, 0);
 }
 
-/* Convert the mouse position to a character cell and look up the line of
- * that cell. Returns FALSE, and stores nothing, when the pointer is outside
- * the console area. */
+/* Map window-relative mouse coordinates to a console cell and look up its
+ * row. Return FALSE outside the console area; inside, the row pointer may
+ * be NULL if lookup could not allocate it. */
 static BOOL charmapcon_mouse_cell(Class *cl, Object *o, LONG *xp, LONG *yp,
     struct charmap_line **linep)
 {
@@ -1421,6 +1562,9 @@ static BOOL charmapcon_mouse_cell(Class *cl, Object *o, LONG *xp, LONG *yp,
     return FALSE;
 }
 
+/* Start, update or finish a selection from the left-button state and mouse
+ * position. Refresh changed selection rows; a drag started outside the
+ * console is ignored until the button is released. */
 static VOID charmapcon_handlemouse(Class *cl, Object *o,
     struct P_Console_HandleGadgets *msg)
 {
@@ -1520,6 +1664,9 @@ static VOID charmapcon_handlemouse(Class *cl, Object *o,
     }
 }
 
+/* Route activation, mouse and key events and handle scrollback gadget state.
+ * Clear selection for raw keys; ignore gadget handling when no controls
+ * are installed. Navigation uses the stored history and viewport helpers. */
 static VOID charmapcon_handlegadgets(Class *cl, Object *o,
     struct P_Console_HandleGadgets *msg)
 {
@@ -1607,6 +1754,9 @@ static VOID charmapcon_handlegadgets(Class *cl, Object *o,
 
 
 
+/* Dispatch CharMap construction, disposal, output, resize, gadget and copy
+ * methods. Delegate other methods to the superclass; return its result
+ * or the new object for construction, otherwise zero. */
 AROS_UFH3S(IPTR, dispatch_charmapconclass,
     AROS_UFHA(Class *, cl, A0),
     AROS_UFHA(Object *, o, A2), AROS_UFHA(Msg, msg, A1))
@@ -1658,6 +1808,8 @@ AROS_UFH3S(IPTR, dispatch_charmapconclass,
 
 #undef ConsoleDevice
 
+/* Create the private CharMap subclass of StdCon and install its dispatcher
+ * and console base pointer. Return NULL if class allocation fails. */
 Class *makeCharMapConClass(struct ConsoleBase *ConsoleDevice)
 {
 
