@@ -192,6 +192,7 @@ struct M68KMenuEntry
     ULONG m68k;
     ULONG owner;  /* Original CreateMenusA result, zero for manual copies */
     APTR native;
+    struct MenuFont *font;
     UBYTE is_menu;
     UBYTE images;  /* Untranslated IM_ITEM or IM_SUB, keep original links */
 };

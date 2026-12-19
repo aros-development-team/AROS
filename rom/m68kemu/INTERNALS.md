@@ -1450,6 +1450,8 @@ A titleless text or bar-label result is an item or sub-item list for
 `LayoutMenuItemsA`. Both layout calls synchronize detached GadTools links
 and copy back geometry and flags even after partial native layout.
 `LayoutMenuItemsA` translates `GTMN_Menu` for a mapped GadTools title only.
+Items retain a valid translated `GTMN_TextAttr` while their text uses it.
+The program must keep the font name alive.
 `CreateMenusA` returns zero when the result table, the node map or the heap
 cannot hold the mirror, and releases the partial mirror and the native result.
 Pass the original result to `FreeMenus`. It detaches every tracked window

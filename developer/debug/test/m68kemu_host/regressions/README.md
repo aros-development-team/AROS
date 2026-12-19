@@ -1397,8 +1397,8 @@ replacing links and freeing pieces while attached or after `ClearMenuStrip`.
 The shadow stub supplies the message code. The fixture does not draw menus.
 
 The layout stub places titles and rows in chain order. The fixture compares
-native and program positions before attachment and checks layout tags,
-image-only handles, link rollback and a
+native and program positions before attachment and checks layout tags, font
+lifetime across partial layout, image-only handles, link rollback and a
 pending toggle delivered after Clear and Reset.
 
 ## String gadget extension flags
