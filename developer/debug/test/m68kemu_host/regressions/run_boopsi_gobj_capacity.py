@@ -10,6 +10,7 @@ import shlex
 import subprocess  # nosec B404 - developer selects compiler
 import tempfile
 
+from run_guest_objects import extract_struct
 from run_guest_objects import write_guest_new_fields
 
 
@@ -110,6 +111,7 @@ def prepare(args, output):
         if re.search(r'^static [^\n]*\b' + name + r'\s*\(', boopsi, re.M)
     ]
     boopsi_parts += [extract_function(boopsi, n, 'm68kemu_boopsi.c') for n in boopsi_fns]
+    boopsi_parts.append(extract_struct(boopsi, 'MethodShadows', 'm68kemu_boopsi.c'))
     boopsi_parts.append(extract_hook(boopsi, 'm68k_class_hook', 'm68kemu_boopsi.c'))
     boopsi_parts.append(extract_function(boopsi, 'm68k_NextObject', 'm68kemu_boopsi.c'))
     (output / 'boopsi.inc').write_text('\n'.join(boopsi_parts), encoding='latin-1')
