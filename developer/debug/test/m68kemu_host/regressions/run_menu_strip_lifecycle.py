@@ -45,7 +45,8 @@ def menu_constants(root, bridge, header_text, offsets_text, thunks_text, intuiti
     for name in ('TAG_DONE', 'TAG_IGNORE', 'TAG_MORE', 'TAG_SKIP', 'TAG_USER'):
         consts.append(re.search(r'^#define ' + name + r'\s+\S+', tags, re.M)[0] + '\n')
     for source, name in ((gadtools, 'NewMenu'), (graphics, 'TextAttr'),
-                         (header_text, 'M68KMenuEntry'), (thunks_text, 'MenuLink')):
+                         (header_text, 'M68KMenuEntry'), (thunks_text, 'MenuLink'),
+                         (thunks_text, 'MenuFont')):
         consts.append(re.search(r'^struct ' + name + r'\s*\{[^}]*\};\n', source, re.M)[0])
     for source, names in (
             (gadtools, ('NM_END', 'NM_IGNORE', 'NM_TITLE', 'NM_ITEM', 'NM_SUB', 'NM_BARLABEL')),
@@ -133,7 +134,7 @@ def prepare(root, output):
             prod += function(thunks, fn)
 
     for fn in ('menu_m68k_of', 'textattr_in', 'gt_sync_item', 'gt_sync_mirror',
-               'gt_layout_value', 'menu_layout_tags',
+               'gt_drop_font', 'gt_finish_layout', 'gt_layout_value', 'menu_layout_tags',
                'gt_prepare_layout', 'gt_mirror_items',
                'gt_mirror_menus', 'gt_free_mirror', 'gt_unlink', 'thunk_gadtools_CreateMenusA_t',
                'thunk_gadtools_LayoutMenusA_t', 'thunk_gadtools_LayoutMenuItemsA_t',

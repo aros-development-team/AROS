@@ -8067,6 +8067,7 @@ static void menumap_add(struct M68KEmuContext *ctx, ULONG m, APTR n, UBYTE is_me
         ctx->menumap[ctx->num_menumap].native = n;
         ctx->menumap[ctx->num_menumap].is_menu = is_menu;
         ctx->menumap[ctx->num_menumap].owner = 0;
+        ctx->menumap[ctx->num_menumap].font = NULL;
         ctx->num_menumap++;
     }
 }
@@ -8675,6 +8676,38 @@ static ULONG gt_mirror_menus(struct M68KEmuContext *ctx, struct Menu *menus, ULO
 static BOOL textattr_in(struct M68KEmuContext *ctx, ULONG m68k_ta, struct TextAttr *ta);
 static APTR gfx_own(struct M68KEmuContext *ctx, ULONG size);
 
+/* The context owns any layout fonts left over at exit. */
+struct MenuFont
+{
+    struct TextAttr attr;
+    ULONG refs;
+};
+
+static void gt_drop_font(struct M68KEmuContext *ctx, struct MenuFont *font)
+{
+    if (font && --font->refs == 0) m68k_gfx_disown(ctx, font);
+}
+
+/* Retain only the attributes installed by native layout, even on failure. */
+static void gt_finish_layout(struct M68KEmuContext *ctx, struct Menu *m,
+                             struct MenuFont *font, BOOL items)
+{
+    for (ULONG i = 0; i < ctx->num_menumap; i++)
+    {
+        struct M68KMenuEntry *e = &ctx->menumap[i];
+        struct MenuItem *it = e->native;
+        if (!e->owner || e->is_menu || !strip_contains(m, it)) continue;
+        if (items) gt_sync_item(ctx, it);
+        struct IntuiText *text = it->ItemFill;
+        if (!(it->Flags & ITEMTEXT) || !text) continue;
+        if (e->font && text->ITextFont == &e->font->attr) continue;
+        gt_drop_font(ctx, e->font);
+        e->font = (font && text->ITextFont == &font->attr) ? font : NULL;
+        if (e->font) e->font->refs++;
+    }
+    gt_drop_font(ctx, font);
+}
+
 static ULONG gt_layout_value(struct M68KEmuContext *ctx, ULONG p, ULONG wanted)
 {
     ULONG guard = 0;
@@ -8691,21 +8724,25 @@ static ULONG gt_layout_value(struct M68KEmuContext *ctx, ULONG p, ULONG wanted)
     return 0;
 }
 
-/* the layout tags with GTMN_TextAttr in the native layout (*ta holds it) */
-static void menu_layout_tags(struct M68KEmuContext *ctx, ULONG mtags, struct TagItem *tags,
-                             struct TextAttr *ta)
+static BOOL menu_layout_tags(struct M68KEmuContext *ctx, ULONG mtags, struct TagItem *tags,
+                             struct MenuFont **font)
 {
     struct TagItem *ti = FindTagItem(GTMN_TextAttr, tags);
-    if (!ti) return;
+    if (!ti) return TRUE;
     ULONG mta = gt_layout_value(ctx, mtags, GTMN_TextAttr);
+    ti->ti_Data = 0;  /* First match wins, even for NULL. */
+    if (!mta) return TRUE;
+    *font = m68k_gfx_own(ctx, sizeof(**font));
+    if (!*font) return FALSE;
+    (*font)->refs = 1;
+    struct TextAttr *ta = &(*font)->attr;
     if (textattr_in(ctx, mta, ta))
         ti->ti_Data = (IPTR)ta;
-    else
-        ti->ti_Tag = TAG_IGNORE;
+    return TRUE;
 }
 
 static APTR gt_prepare_layout(struct M68KEmuContext *ctx, void *cpu, UBYTE menu,
-                              struct TagItem **tags, struct TextAttr *ta)
+                              struct TagItem **tags, struct MenuFont **font)
 {
     struct M68KMenuEntry *root = gt_find(ctx, THUNK_A(0));
     struct MenuLink *links = NULL;
@@ -8713,9 +8750,10 @@ static APTR gt_prepare_layout(struct M68KEmuContext *ctx, void *cpu, UBYTE menu,
     if (!root || root->is_menu != menu || !m68k_to_host_or_shadow(ctx, THUNK_A(1))) return NULL;
     *tags = m68k_to_native_taglist(ctx, mtags);
     if (mtags && !*tags) return NULL;
-    if (*tags) menu_layout_tags(ctx, mtags, *tags, ta);
-    if (!gt_prepare_links(ctx, root, &links))
+    if ((*tags && !menu_layout_tags(ctx, mtags, *tags, font)) ||
+        !gt_prepare_links(ctx, root, &links))
     {
+        gt_drop_font(ctx, *font);
         FreeVec(*tags);
         return NULL;
     }
@@ -8738,13 +8776,14 @@ static APTR gt_prepare_layout(struct M68KEmuContext *ctx, void *cpu, UBYTE menu,
 static IPTR thunk_gadtools_LayoutMenusA_t(struct M68KEmuContext *ctx, void *cpu)
 {
     struct TagItem *tags;
-    struct TextAttr ta;
-    struct Menu *m = gt_prepare_layout(ctx, cpu, 1, &tags, &ta);
+    struct MenuFont *font = NULL;
+    struct Menu *m = gt_prepare_layout(ctx, cpu, 1, &tags, &font);
     BOOL ok;
     if (!m) return FALSE;
     ok = LayoutMenusA(m, m68k_to_host_or_shadow(ctx, THUNK_A(1)), tags);
     if (tags) FreeVec(tags);
     gt_sync_mirror(ctx, m);
+    gt_finish_layout(ctx, m, font, FALSE);
     return ok;
 }
 
@@ -8752,14 +8791,14 @@ static IPTR thunk_gadtools_LayoutMenuItemsA_t(struct M68KEmuContext *ctx, void *
 {
     struct MenuItem *it = NULL;
     struct TagItem *tags;
-    struct TextAttr ta;
+    struct MenuFont *font = NULL;
     BOOL ok;
-    it = gt_prepare_layout(ctx, cpu, 0, &tags, &ta);
+    it = gt_prepare_layout(ctx, cpu, 0, &tags, &font);
     if (!it) return FALSE;
     ok = LayoutMenuItemsA(it, m68k_to_host_or_shadow(ctx, THUNK_A(1)), tags);
     if (tags) FreeVec(tags);
     struct Menu m = { .FirstItem = it };
-    gt_sync_mirror(ctx, &m);
+    gt_finish_layout(ctx, &m, font, TRUE);
     return ok;
 }
 
@@ -8805,6 +8844,7 @@ static IPTR thunk_gadtools_FreeMenus_t(struct M68KEmuContext *ctx, void *cpu)
     {
         if (ctx->menumap[i].owner == mm)
         {
+            gt_drop_font(ctx, ctx->menumap[i].font);
             gt_free_mirror(ctx, i);
         }
         else

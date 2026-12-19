@@ -261,6 +261,18 @@ static void FreeMem(APTR p, ULONG size)
     g_allocs[i].frees++;
 }
 
+static APTR m68k_gfx_own(struct M68KEmuContext *ctx, ULONG size)
+{
+    (void)ctx;
+    return tracked_alloc(size, ALLOC_MANUAL);
+}
+
+static void m68k_gfx_disown(struct M68KEmuContext *ctx, APTR ptr)
+{
+    (void)ctx;
+    FreeMem(ptr, sizeof(struct MenuFont));
+}
+
 static int live_manual_allocs(void)
 {
     int n = 0;
@@ -502,18 +514,24 @@ static struct Menu *CreateMenusA(struct NewMenu *nm, struct TagItem *tags)
 }
 
 static struct Menu *g_layout_menu;
+static int g_font_block;
+static struct MenuItem *g_stop_layout;
 static unsigned g_item_layouts;
 
 static BOOL LayoutMenuItemsA(struct MenuItem *it, APTR vi, struct TagItem *tags)
 {
+    struct TagItem *font = FindTagItem(GTMN_TextAttr, tags);
     struct TagItem *menu = FindTagItem(GTMN_Menu, tags);
     WORD y = 0;
     if (!it || !vi) return FALSE;
     g_item_layouts++;
+    g_font_block = (font) ? tracked_find((APTR)font->ti_Data) : -1;
     g_layout_menu = (menu) ? (struct Menu *)menu->ti_Data : NULL;
     for (; it; it = it->NextItem)
     {
-        if (!(it->Flags & ITEMTEXT)) return FALSE;
+        if (it == g_stop_layout || !(it->Flags & ITEMTEXT)) return FALSE;
+        struct IntuiText *text = it->ItemFill;
+        if (text) text->ITextFont = (font) ? (APTR)font->ti_Data : NULL;
         it->TopEdge = y;
         it->Height = 12;
         it->Width = 71;
@@ -1122,11 +1140,26 @@ static void test_free_linked_item(void)
 
 static ULONG layout_tags(struct M68KEmuContext *ctx, ULONG menu)
 {
-    ULONG tags = M68KEmu_HeapAlloc(ctx, 2 * TagItem_Size, 0);
-    m68k_write32(ctx, tags, GTMN_Menu);
-    m68k_write32(ctx, tags + TagItem_ti_Data, menu);
-    m68k_write32(ctx, tags + TagItem_Size, TAG_DONE);
+    ULONG tags = M68KEmu_HeapAlloc(ctx, 3 * TagItem_Size, 0);
+    ULONG attr = M68KEmu_HeapAlloc(ctx, TextAttr_Size, 0);
+    ULONG name = M68KEmu_HeapAlloc(ctx, sizeof("topaz.font"), 0);
+    memcpy(ctx->mem + name, "topaz.font", sizeof("topaz.font"));
+    m68k_write32(ctx, attr + M68K_TA_NAME, name);
+    m68k_write16(ctx, attr + M68K_TA_YSIZE, 9);
+    m68k_write32(ctx, tags, GTMN_TextAttr);
+    m68k_write32(ctx, tags + TagItem_ti_Data, attr);
+    m68k_write32(ctx, tags + TagItem_Size, (menu) ? GTMN_Menu : TAG_DONE);
+    m68k_write32(ctx, tags + TagItem_Size + TagItem_ti_Data, menu);
+    m68k_write32(ctx, tags + 2 * TagItem_Size, TAG_DONE);
     return tags;
+}
+
+static BOOL retained_font(struct MenuItem *it, int block)
+{
+    if (block < 0 || !g_allocs[block].live || !it || !it->ItemFill) return FALSE;
+    struct IntuiText *text = it->ItemFill;
+    struct TextAttr *attr = text->ITextFont;
+    return attr && attr == g_allocs[block].ptr && attr->ta_YSize == 9;
 }
 
 static void test_tagged_items(void)
@@ -1154,10 +1187,41 @@ static void test_tagged_items(void)
     CHECK(thunk_gadtools_LayoutMenuItemsA_t(&ctx, &cpu) && g_layout_menu &&
           g_layout_menu == gt_native_of(&ctx, mm) && g_layout_menu->FirstItem == it,
           "GTMN_Menu receives the linked title twin");
+    int block = g_font_block;
+    ULONG tags = cpu.a[2];
+    ULONG attr = m68k_read32(&ctx, tags + TagItem_ti_Data);
+    m68k_write32(&ctx, tags + TagItem_ti_Data, 0);
+    m68k_write32(&ctx, tags + TagItem_Size, GTMN_TextAttr);
+    m68k_write32(&ctx, tags + TagItem_Size + TagItem_ti_Data, attr);
+    g_stop_layout = other;
+    BOOL ok = thunk_gadtools_LayoutMenuItemsA_t(&ctx, &cpu);
+    g_stop_layout = NULL;
+    struct IntuiText *text = (it) ? it->ItemFill : NULL;
+    CHECK(!ok && text && !text->ITextFont && retained_font(other, block),
+          "partial relayout uses the first null font and preserves the untouched sibling's font");
     call_free_menus(&ctx, mm);
     call_free_menus(&ctx, mi);
     call_free_menus(&ctx, sub);
+    BOOL retained = retained_font(other, block);
     call_free_menus(&ctx, next);
+    CHECK(retained && !g_allocs[block].live && no_menus(&ctx) && !live_manual_allocs(),
+          "a separately freed sibling keeps the layout font until its own release");
+}
+
+static void test_strip_font(void)
+{
+    struct M68KEmuContext ctx;
+    struct Menu *m;
+    allocs_reset();
+    init_ctx(&ctx);
+    ULONG mm = make_gt_strip(&ctx, &m);
+    struct FakeCpu cpu = { .a = { mm, mm, layout_tags(&ctx, 0) } };
+    BOOL ok = thunk_gadtools_LayoutMenusA_t(&ctx, &cpu);
+    int block = g_font_block;
+    BOOL retained = ok && retained_font(m->FirstItem, block);
+    call_free_menus(&ctx, mm);
+    CHECK(retained && !g_allocs[block].live && no_menus(&ctx) && !live_manual_allocs(),
+          "a complete strip owns its native layout font through FreeMenus");
 }
 
 static void test_pending_toggle(void)
@@ -1284,6 +1348,7 @@ int main(void)
     test_separate_pieces();
     test_free_linked_item();
     test_tagged_items();
+    test_strip_font();
     test_pending_toggle();
     test_failed_walk();
     printf("menu_strip_lifecycle: %d checks, %d failures\n", g_checks, g_fails);
