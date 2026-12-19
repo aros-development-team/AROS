@@ -2920,6 +2920,22 @@ coexistence with an ordinary screen without tracing that screen as a
 bitmap request, and release of the older copy when a second custom
 screen takes over.
 
+## Backfill tags and Window input
+
+```sh
+make -C developer/debug/test/m68kemu_host test-backfill
+make -C developer/debug/test/m68kemu_host test-backfill-sanitize
+```
+
+`run_backfill.py` extracts the window and screen open thunks, Window setup,
+port synchronization and the `ModifyIDCMP` thunk. Native calls are doubles.
+The fixture checks backfill tags and screen clearing. It opens a window with
+`OpenWindowTagList`, saves `IDCMPFlags` from the program's copy, narrows input
+and restores the saved mask, checking the port and signal bit throughout.
+On reused storage it checks native scalar fields, initially clear `UserData`
+and a zero opening mask, then enables and disables input and checks that
+the port appears and disappears while the program's `UserData` survives.
+
 ## OpenScreen() / OpenScreenTagList() font and mode requests
 
 ```sh
