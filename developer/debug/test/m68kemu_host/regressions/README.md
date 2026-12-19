@@ -1382,6 +1382,17 @@ production includes without compiling or executing a test. These focused
 checks do not create a native process, take a real lock, execute the CPU or
 any guest code, or qualify a complete library or application.
 
+## GadTools menu strips
+
+```sh
+make -C developer/debug/test/m68kemu_host test-menu-strip-lifecycle
+make -C developer/debug/test/m68kemu_host test-menu-strip-lifecycle-sanitize
+```
+
+The fixture exercises the menu thunks with native GadTools and Intuition
+stubs. It checks that freeing an allocation detaches a window even when
+only an item of that allocation is on its strip.
+
 ## String gadget extension flags
 
 Run from the repository root.

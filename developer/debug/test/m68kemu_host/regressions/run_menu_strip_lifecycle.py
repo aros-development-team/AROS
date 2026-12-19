@@ -34,6 +34,32 @@ def has_function(source, name):
     return re.search(r'(?m)^[^\n;{}]*\b' + re.escape(name) + r'\s*\([^;{}]*\)[^;{}]*\{', masked) is not None
 
 
+def menu_constants(root, bridge, header_text, offsets_text, thunks_text, intuition, abi):
+    consts = []
+    includes = root / 'compiler/include'
+    gadtools = (includes / 'libraries/gadtools.h').read_text(encoding='latin-1')
+    tags = (includes / 'utility/tagitem.h').read_text(encoding='latin-1')
+    consts.append(re.search(r'^typedef ULONG Tag;.*?^} [^\n]*;\n', tags, re.M | re.S)[0])
+    for name in ('TAG_DONE', 'TAG_IGNORE', 'TAG_MORE', 'TAG_SKIP', 'TAG_USER'):
+        consts.append(re.search(r'^#define ' + name + r'\s+\S+', tags, re.M)[0] + '\n')
+    for source, name in ((gadtools, 'NewMenu'), (header_text, 'M68KMenuEntry')):
+        consts.append(re.search(r'^struct ' + name + r'\s*\{[^}]*\};\n', source, re.M)[0])
+    for source, names in (
+            (gadtools, ('NM_END', 'NM_IGNORE', 'NM_TITLE', 'NM_ITEM', 'NM_SUB', 'NM_BARLABEL')),
+            (gadtools, ('IM_ITEM', 'IM_SUB')),
+            (intuition, ('ITEMENABLED', 'MENUENABLED'))):
+        for name in names:
+            consts.append(re.search(r'^#define ' + name + r'\b.*\n', source, re.M)[0])
+    for name in ('NewMenu', 'MenuItem', 'TagItem'):
+        size = re.search(r'^SIZ\|' + name + r'\|(\d+)\|', abi, re.M)[1]
+        consts.append(f'#define {name}_Size {size}\n')
+    for name, field in (('NewMenu', 'nm_Label'), ('NewMenu', 'nm_UserData'),
+                        ('TagItem', 'ti_Data')):
+        offset = re.search(r'^OFF\|' + name + r'\|' + field + r'\|(\d+)\|', abi, re.M)[1]
+        consts.append(f'#define {name}_{field} {offset}\n')
+    return consts
+
+
 def prepare(root, output):
     bridge = root / 'rom/m68kemu'
     header = bridge / 'm68kemu_intern.h'
@@ -73,12 +99,15 @@ def prepare(root, output):
     offset = re.search(r'^OFF\|Window\|MenuStrip\|(\d+)\|', abi, re.M)[1]
     consts.append(f'#define Window_MenuStrip {offset}\n')
     intuition = (root / 'compiler/include/intuition/intuition.h').read_text(encoding='latin-1')
+    consts.extend(menu_constants(root, bridge, header_text, offsets_text, thunks_text,
+                                 intuition, abi))
     for name in ('NOITEM', 'NOSUB', 'MENUNUM', 'ITEMNUM', 'SUBNUM',
                  'SHIFTMENU', 'SHIFTITEM', 'SHIFTSUB', 'FULLMENUNUM'):
         consts.append(re.search(r'^#define ' + name + r'\b.*\n', intuition, re.M)[0])
     (output / 'constants.inc').write_text(''.join(consts))
 
     prod = ''
+    prod += function(thunks, 'strip_contains')
     for fn in ('menumap_add', 'menu_fill_from_m68k', 'menu_fill_free',
                'items_from_m68k', 'menus_from_m68k', 'items_free', 'menus_free'):
         prod += function(thunks, fn)
@@ -90,6 +119,10 @@ def prepare(root, output):
     for fn in ('strip_of', 'strip_detach_window', 'strip_detach_native'):
         if has_function(thunks_text, fn):
             prod += function(thunks, fn)
+
+    for fn in ('gt_mirror_items', 'gt_mirror_menus', 'gt_free_mirror',
+               'thunk_gadtools_CreateMenusA_t'):
+        prod += function(thunks, fn)
 
     prod += function(thunks, 'thunk_intuition_CloseWindow')
     prod += function(thunks, 'thunk_intuition_SetMenuStrip_t')

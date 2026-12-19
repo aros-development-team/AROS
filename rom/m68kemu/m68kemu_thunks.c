@@ -66,7 +66,7 @@ static void requesters_close_window(struct M68KEmuContext *ctx, ULONG mw);
 static void requester_end_on_gadgetup(struct M68KEmuContext *ctx, struct IntuiMessage *imsg);
 static void menus_sync_back(struct M68KEmuContext *ctx);
 static BOOL strip_detach_window(struct M68KEmuContext *ctx, struct Window *w);
-static void strip_detach_native(struct M68KEmuContext *ctx, struct Menu *m);
+static void strip_detach_native(struct M68KEmuContext *ctx, APTR node);
 static void menus_free(struct M68KEmuContext *ctx, struct Menu *m);
 static APTR gt_native_of(struct M68KEmuContext *ctx, ULONG m68k);
 extern const struct M68KThunkEntry m68kemu_thunks_intuition_manual[];
@@ -8066,6 +8066,7 @@ static void menumap_add(struct M68KEmuContext *ctx, ULONG m, APTR n, UBYTE is_me
         ctx->menumap[ctx->num_menumap].m68k = m;
         ctx->menumap[ctx->num_menumap].native = n;
         ctx->menumap[ctx->num_menumap].is_menu = is_menu;
+        ctx->menumap[ctx->num_menumap].owner = 0;
         ctx->num_menumap++;
     }
 }
@@ -8087,6 +8088,21 @@ static void menu_fill_free(APTR f, BOOL text)
     if (!f) return;
     if (text) { free_intuitext_chain((struct IntuiText *)f); FreeMem(f, sizeof(struct IntuiText)); }
     else image_free((struct Image *)f);
+}
+
+static BOOL strip_contains(struct Menu *m, APTR node)
+{
+    for (; m; m = m->NextMenu)
+    {
+        if (m == node) return TRUE;
+        for (struct MenuItem *it = m->FirstItem; it; it = it->NextItem)
+        {
+            if (it == node) return TRUE;
+            for (struct MenuItem *sub = it->SubItem; sub; sub = sub->NextItem)
+                if (sub == node) return TRUE;
+        }
+    }
+    return FALSE;
 }
 
 static struct MenuItem *items_from_m68k(struct M68KEmuContext *ctx, ULONG mi, int depth)
@@ -8240,11 +8256,11 @@ static BOOL strip_detach_window(struct M68KEmuContext *ctx, struct Window *w)
 
 /* Detach a GadTools-owned native strip from every window still pointing to it
    before FreeMenus() releases its memory. */
-static void strip_detach_native(struct M68KEmuContext *ctx, struct Menu *m)
+static void strip_detach_native(struct M68KEmuContext *ctx, APTR node)
 {
     int i;
     for (i = 0; i < M68KEMU_MAX_MENUSTRIPS; i++)
-        if (ctx->menustrips[i].strip == m && ctx->menustrips[i].window)
+        if (ctx->menustrips[i].window && strip_contains(ctx->menustrips[i].strip, node))
         {
             struct Window *w = (struct Window *)ctx->menustrips[i].window;
             m68k_write32(ctx, ctx->menustrip_windows[i] + M68K_WIN_MENUSTRIP, 0);
@@ -8438,8 +8454,9 @@ static ULONG gt_mirror_items(struct M68KEmuContext *ctx, struct MenuItem *it, UL
     ULONG first = 0, prev = 0;
     for (; it; it = it->NextItem)
     {
+        if (ctx->num_menumap == M68KEMU_MAX_MENUITEMS) return 0;
         ULONG mi = M68KEmu_HeapAlloc(ctx, 34 + 4, 0);
-        if (!mi) break;
+        if (!mi) return 0;
         memset(ctx->mem + mi, 0, 38);
         m68k_write16(ctx, mi + M68K_MI_FLAGS, it->Flags);
         m68k_write32(ctx, mi + M68K_MI_MUTEX, it->MutualExclude);
@@ -8448,21 +8465,33 @@ static ULONG gt_mirror_items(struct M68KEmuContext *ctx, struct MenuItem *it, UL
         m68k_write32(ctx, mi + 34, ud[(*k)++]);                 /* GTMENUITEM_USERDATA */
         menumap_add(ctx, mi, it, 0);
         if (it->SubItem)
-            m68k_write32(ctx, mi + M68K_MI_SUBITEM, gt_mirror_items(ctx, it->SubItem, ud, k));
+        {
+            ULONG sub = gt_mirror_items(ctx, it->SubItem, ud, k);
+            if (!sub) return 0;
+            m68k_write32(ctx, mi + M68K_MI_SUBITEM, sub);
+        }
         if (prev) m68k_write32(ctx, prev + M68K_MI_NEXT, mi); else first = mi;
         prev = mi;
     }
     return first;
 }
 
+static ULONG gt_mirror_menus(struct M68KEmuContext *ctx, struct Menu *menus, ULONG nm,
+                             int n, ULONG *ud);
+
+static void gt_free_mirror(struct M68KEmuContext *ctx, ULONG i)
+{
+    M68KEmu_HeapFree(ctx, ctx->menumap[i].m68k, (ctx->menumap[i].is_menu) ? 34 : 38);
+}
+
 /* -48: CreateMenusA(A0=newmenu, A1=tags) */
 static IPTR thunk_gadtools_CreateMenusA_t(struct M68KEmuContext *ctx, void *cpu)
 {
-    ULONG nm = THUNK_A(0), p, *ud, first = 0, prev = 0;
+    ULONG nm = THUNK_A(0), p, *ud, first, start;
     int n = 0, i, k = 0, slot = -1;
     struct NewMenu *native;
     struct TagItem *tags;
-    struct Menu *menus, *m;
+    struct Menu *menus;
 
     if (!nm) return 0;
     for (i = 0; i < M68KEMU_MAX_GTMENUS; i++)
@@ -8492,10 +8521,35 @@ static IPTR thunk_gadtools_CreateMenusA_t(struct M68KEmuContext *ctx, void *cpu)
     for (i = 0; i < n; i++)
         if (native[i].nm_Type != NM_IGNORE) ud[k++] = (ULONG)(IPTR)native[i].nm_UserData;
     k = 0;
+    start = ctx->num_menumap;
+    first = gt_mirror_menus(ctx, menus, nm, n, ud);
+    FreeVec(native);
+    FreeVec(ud);
+    if (!first)
+    {
+        while (ctx->num_menumap > start)
+            gt_free_mirror(ctx, --ctx->num_menumap);
+        FreeMenus(menus);
+        return 0;
+    }
+    for (ULONG j = start; j < ctx->num_menumap; j++)
+        ctx->menumap[j].owner = first;
+    ctx->gtmenus[slot].m68k = first;
+    ctx->gtmenus[slot].native = menus;
+    return first;
+}
+
+static ULONG gt_mirror_menus(struct M68KEmuContext *ctx, struct Menu *menus, ULONG nm,
+                             int n, ULONG *ud)
+{
+    struct Menu *m;
+    ULONG p, first = 0, prev = 0;
+    int i, k = 0;
     for (m = menus; m; m = m->NextMenu)
     {
+        if (ctx->num_menumap == M68KEMU_MAX_MENUITEMS) return 0;
         ULONG mm = M68KEmu_HeapAlloc(ctx, 30 + 4, 0), name;
-        if (!mm) break;
+        if (!mm) return 0;
         memset(ctx->mem + mm, 0, 34);
         m68k_write16(ctx, mm + M68K_MENU_FLAGS, m->Flags);
         name = 0;
@@ -8505,14 +8559,12 @@ static IPTR thunk_gadtools_CreateMenusA_t(struct M68KEmuContext *ctx, void *cpu)
         m68k_write32(ctx, mm + M68K_MENU_NAME, name);
         m68k_write32(ctx, mm + 30, ud[k++]);                     /* GTMENU_USERDATA */
         menumap_add(ctx, mm, m, 1);
-        m68k_write32(ctx, mm + M68K_MENU_FIRST, gt_mirror_items(ctx, m->FirstItem, ud, &k));
+        ULONG items = gt_mirror_items(ctx, m->FirstItem, ud, &k);
+        if (m->FirstItem && !items) return 0;
+        m68k_write32(ctx, mm + M68K_MENU_FIRST, items);
         if (prev) m68k_write32(ctx, prev + M68K_MENU_NEXT, mm); else first = mm;
         prev = mm;
     }
-    FreeVec(native);
-    FreeVec(ud);
-    ctx->gtmenus[slot].m68k = first;
-    ctx->gtmenus[slot].native = menus;
     return first;
 }
 
@@ -8581,27 +8633,18 @@ static IPTR thunk_gadtools_FreeMenus_t(struct M68KEmuContext *ctx, void *cpu)
     ULONG mm = THUNK_A(0), i, j;
     struct Menu *m = (struct Menu *)gt_native_of(ctx, mm);
     if (!m) return 0;
-    strip_detach_native(ctx, m);
+    for (i = 0; i < ctx->num_menumap; i++)
+        if (ctx->menumap[i].owner == mm)
+            strip_detach_native(ctx, ctx->menumap[i].native);
     for (i = 0; i < M68KEMU_MAX_GTMENUS; i++)
         if (ctx->gtmenus[i].m68k == mm) { ctx->gtmenus[i].m68k = 0; ctx->gtmenus[i].native = NULL; }
     /* the mirror goes with it: free the m68k blocks this strip mapped */
     for (i = 0, j = 0; i < ctx->num_menumap; i++)
     {
-        struct Menu *x;
-        BOOL mine = FALSE;
-        for (x = m; x && !mine; x = x->NextMenu)
+        if (ctx->menumap[i].owner == mm)
         {
-            struct MenuItem *it, *sub;
-            if ((APTR)x == ctx->menumap[i].native) mine = TRUE;
-            for (it = x->FirstItem; it && !mine; it = it->NextItem)
-            {
-                if ((APTR)it == ctx->menumap[i].native) mine = TRUE;
-                for (sub = it->SubItem; sub && !mine; sub = sub->NextItem)
-                    if ((APTR)sub == ctx->menumap[i].native) mine = TRUE;
-            }
+            gt_free_mirror(ctx, i);
         }
-        if (mine)
-            M68KEmu_HeapFree(ctx, ctx->menumap[i].m68k, ctx->menumap[i].is_menu ? 34 : 38);
         else
             ctx->menumap[j++] = ctx->menumap[i];
     }

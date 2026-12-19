@@ -32,6 +32,7 @@ typedef uintptr_t IPTR;
 typedef int BOOL;
 typedef void *APTR;
 typedef const char *CONST_STRPTR;
+typedef char *STRPTR;
 
 #define TRUE  1
 #define FALSE 0
@@ -110,7 +111,7 @@ struct M68KEmuContext {
         UWORD type;
     } shadow_map[64];
     UWORD num_shadows;
-    struct { ULONG m68k; APTR native; UBYTE is_menu; } menumap[M68KEMU_MAX_MENUITEMS];
+    struct M68KMenuEntry menumap[M68KEMU_MAX_MENUITEMS];
     ULONG num_menumap;
     struct {
         APTR window;
@@ -174,6 +175,7 @@ static struct {
     void *ptr;
     ULONG size;
     int owner;
+    BOOL piece;
     BOOL live;
     unsigned frees;
 } g_allocs[MAX_ALLOCS];
@@ -182,6 +184,7 @@ static unsigned g_tlsf_faults;
 static unsigned g_freed_while_attached;
 static unsigned g_native_freemenus;
 static unsigned g_heap_frees;
+static unsigned g_item_frees;
 static BOOL g_setmenustrip_fail;
 
 #define MAX_WINS 40
@@ -198,6 +201,7 @@ static void allocs_reset(void)
     g_freed_while_attached = 0;
     g_native_freemenus = 0;
     g_heap_frees = 0;
+    g_item_frees = 0;
     g_setmenustrip_fail = FALSE;
     memset(g_wins, 0, sizeof(g_wins));
     g_num_wins = 0;
@@ -371,6 +375,15 @@ static void FreeMenus(struct Menu *m)
     for (int i = 0; i < g_num_wins; i++)
         if (!g_wins[i].closed && g_wins[i].MenuStrip == m)
             g_freed_while_attached++;
+    /* Native CreateMenusA uses one allocation per call, regardless of later links. */
+    int block = tracked_find(m);
+    if (block >= 0 && g_allocs[block].piece)
+    {
+        if (!g_allocs[block].live) g_tlsf_faults++;
+        g_allocs[block].live = FALSE;
+        g_allocs[block].frees++;
+        return;
+    }
     while (m)
     {
         struct Menu *nx = m->NextMenu;
@@ -386,7 +399,79 @@ static void FreeMenus(struct Menu *m)
 static void M68KEmu_HeapFree(struct M68KEmuContext *ctx, ULONG a, ULONG s)
 {
     (void)ctx; (void)a; (void)s;
+    if (s == MenuItem_Size + sizeof(ULONG)) g_item_frees++;
     g_heap_frees++;
+}
+
+static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *ctx, ULONG size, ULONG flags)
+{
+    ULONG addr = ctx->heap_next;
+    (void)flags;
+    if (size > ctx->mem_size - addr) return 0;
+    ctx->heap_next += size;
+    return addr;
+}
+
+static APTR AllocVec(ULONG size, ULONG flags)
+{
+    (void)flags;
+    return calloc(1, size);
+}
+
+static void FreeVec(APTR ptr) { free(ptr); }
+
+/* The fixture supplies flat lists of pointer tags. */
+static struct TagItem *m68k_to_native_taglist(struct M68KEmuContext *ctx, ULONG addr)
+{
+    if (!addr) return NULL;
+    ULONG n = 0;
+    while (m68k_read32(ctx, addr + n * TagItem_Size) != TAG_DONE) n++;
+    struct TagItem *tags = AllocVec((n + 1) * sizeof(*tags), MEMF_CLEAR);
+    if (!tags) return NULL;
+    for (ULONG i = 0; i < n; i++, addr += TagItem_Size)
+    {
+        tags[i].ti_Tag = m68k_read32(ctx, addr);
+        tags[i].ti_Data = (IPTR)m68k_to_host(ctx, m68k_read32(ctx, addr + TagItem_ti_Data));
+    }
+    tags[n].ti_Tag = TAG_DONE;
+    return tags;
+}
+
+/* Single entries have the same return convention as native CreateMenusA. */
+static struct Menu *CreateMenusA(struct NewMenu *nm, struct TagItem *tags)
+{
+    APTR block;
+    (void)tags;
+    if (nm->nm_Type == NM_END) return NULL;
+    BOOL with_item = nm[1].nm_Type != NM_END;
+    if (with_item && (nm->nm_Type != NM_TITLE || nm[1].nm_Type != NM_ITEM ||
+                      nm[2].nm_Type != NM_END))
+        return NULL;
+    if (nm->nm_Type == NM_TITLE)
+    {
+        ULONG size = sizeof(struct Menu) + (with_item ? sizeof(struct MenuItem) : 0);
+        struct Menu *m = tracked_alloc(size, ALLOC_GADTOOLS);
+        m->MenuName = nm->nm_Label;
+        m->Flags = MENUENABLED;
+        if (with_item)
+        {
+            m->FirstItem = (struct MenuItem *)(m + 1);
+            m->FirstItem->Flags = ITEMTEXT | ITEMENABLED;
+        }
+        block = m;
+    }
+    else
+    {
+        BOOL image = nm->nm_Type == IM_ITEM || nm->nm_Type == IM_SUB;
+        if (!image && nm->nm_Type != NM_ITEM && nm->nm_Type != NM_SUB) return NULL;
+        struct MenuItem *it = tracked_alloc(sizeof(*it) + sizeof(struct IntuiText),
+                                            ALLOC_GADTOOLS);
+        it->Flags = (image) ? ITEMENABLED : ITEMTEXT | ITEMENABLED;
+        it->ItemFill = (image) ? (APTR)nm->nm_Label : (APTR)(it + 1);
+        block = it;
+    }
+    g_allocs[tracked_find(block)].piece = TRUE;
+    return block;
 }
 
 #include "production.inc"
@@ -452,6 +537,8 @@ static ULONG make_gt_strip(struct M68KEmuContext *ctx, struct Menu **out_native)
 
     menumap_add(ctx, mm, m, 1);
     menumap_add(ctx, mi, it, 0);
+    ctx->menumap[ctx->num_menumap - 2].owner = mm;
+    ctx->menumap[ctx->num_menumap - 1].owner = mm;
     for (int i = 0; i < M68KEMU_MAX_GTMENUS; i++)
         if (!ctx->gtmenus[i].m68k)
         {
@@ -730,13 +817,105 @@ static void test_menustrips_capacity(void)
           "all capacity-test manual strips freed cleanly with zero leaks");
 }
 
+enum { TITLE_WITH_ITEM = -1 };
+
+static ULONG create_piece(struct M68KEmuContext *ctx, int type)
+{
+    ULONG entries = (type == TITLE_WITH_ITEM) ? 3 : 2;
+    ULONG nm = M68KEmu_HeapAlloc(ctx, entries * NewMenu_Size + 2, 0);
+    ULONG label = nm + entries * NewMenu_Size;
+    struct FakeCpu cpu = { .a = { nm } };
+    if (!nm) return 0;
+    if (type == TITLE_WITH_ITEM)
+    {
+        type = NM_TITLE;
+        ctx->mem[nm + NewMenu_Size] = NM_ITEM;
+        m68k_write32(ctx, nm + NewMenu_Size + NewMenu_nm_Label, label);
+    }
+    ctx->mem[nm] = type;
+    ctx->mem[nm + (entries - 1) * NewMenu_Size] = NM_END;
+    ctx->mem[label] = 'A';
+    m68k_write32(ctx, nm + NewMenu_nm_Label, label);
+    m68k_write32(ctx, nm + NewMenu_nm_UserData, nm);
+    ULONG piece = thunk_gadtools_CreateMenusA_t(ctx, &cpu);
+    return piece;
+}
+
+static BOOL no_menus(const struct M68KEmuContext *ctx)
+{
+    for (int i = 0; i < M68KEMU_MAX_GTMENUS; i++)
+        if (ctx->gtmenus[i].m68k || ctx->gtmenus[i].native) return FALSE;
+    for (int i = 0; i < M68KEMU_MAX_MENUSTRIPS; i++)
+        if (ctx->menustrips[i].window || ctx->menustrips[i].strip) return FALSE;
+    return !ctx->num_menumap && !live_gt_allocs() && !g_tlsf_faults && !g_freed_while_attached;
+}
+
+static void test_free_linked_item(void)
+{
+    struct M68KEmuContext ctx;
+    struct Window *w;
+    allocs_reset();
+    init_ctx(&ctx);
+    ULONG mw = make_window(&ctx, &w);
+    ULONG mm = create_piece(&ctx, NM_TITLE);
+    struct Menu *owner;
+    ULONG strip = make_gt_strip(&ctx, &owner);
+    struct Menu *title = gt_native_of(&ctx, mm);
+    /* Seed the native link until SetMenuStrip follows the program's links. */
+    if (title) title->FirstItem = owner->FirstItem;
+    BOOL attached = call_set_menu(&ctx, mw, mm);
+    call_free_menus(&ctx, strip);
+    CHECK(attached && !w->MenuStrip && !m68k_read32(&ctx, mw + Window_MenuStrip) &&
+          ctx.num_menumap == 1 && g_item_frees == 1,
+          "freeing an allocation detaches a window that reaches only its item");
+    if (title) title->FirstItem = NULL;
+    call_free_menus(&ctx, mm);
+    CHECK(no_menus(&ctx) && g_item_frees == 1, "detached pieces remain separately freeable");
+}
+
+static void test_create_mirror_failure(void)
+{
+    struct M68KEmuContext ctx;
+    struct Menu existing = { 0 };
+
+    for (int heap = 0; heap <= 1; heap++)
+    {
+        ULONG i;
+        allocs_reset();
+        init_ctx(&ctx);
+        /* Leave room for the title, then fail on its first item. */
+        if (heap)
+            ctx.mem_size = ctx.heap_next + 3 * NewMenu_Size + 2 + MenuItem_Size + sizeof(ULONG);
+        else
+            for (i = 0; i < M68KEMU_MAX_MENUITEMS - 1; i++)
+                menumap_add(&ctx, i + 1, &existing, 1);
+
+        ULONG start = ctx.num_menumap;
+        ULONG result = create_piece(&ctx, TITLE_WITH_ITEM);
+        CHECK(!result, heap ? "CreateMenusA fails when the item exceeds the heap"
+                            : "CreateMenusA fails when the title fills the node map");
+        CHECK(g_native_freemenus == 1 && g_num_allocs == 1 && g_allocs[0].piece &&
+              g_allocs[0].frees == 1 && !live_gt_allocs() && !g_tlsf_faults,
+              "FreeMenus releases the native result exactly once");
+        CHECK(g_heap_frees == 1 && !g_item_frees, "only the title mirror was freed");
+        for (i = 0; i < start; i++)
+            if (ctx.menumap[i].native != &existing || ctx.menumap[i].m68k != i + 1) break;
+        CHECK(ctx.num_menumap == start && i == start, "rollback preserves only earlier map entries");
+        for (i = 0; i < M68KEMU_MAX_GTMENUS; i++)
+            if (ctx.gtmenus[i].m68k || ctx.gtmenus[i].native) break;
+        CHECK(i == M68KEMU_MAX_GTMENUS, "failed CreateMenusA leaves no registered result");
+    }
+}
+
 int main(void)
 {
     test_ibrowse_freemenus_before_closewindow();
     test_freemenus_then_clear_or_set();
     test_shared_gt_strip_two_windows();
     test_other_call_orders_and_manual_ownership();
+    test_create_mirror_failure();
     test_menustrips_capacity();
+    test_free_linked_item();
     printf("menu_strip_lifecycle: %d checks, %d failures\n", g_checks, g_fails);
     return g_fails ? 1 : 0;
 }
