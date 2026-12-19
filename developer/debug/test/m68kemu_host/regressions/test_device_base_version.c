@@ -79,6 +79,7 @@ struct M68KIoMap {
     struct MsgPort *ownport;
     ULONG kind;
     BOOL pending, queued, waiting, draining, close_deferred, lost_process_port;
+    BOOL retry_reply_port;
     struct Task *submitter;
     struct Task *departed;
     struct M68KIoMap *audio_owner;

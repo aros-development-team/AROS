@@ -1662,6 +1662,38 @@ static void test_close_in_flight(void)
     g_delay_hook = NULL;
 }
 
+static void test_late_reply_port(ULONG stale)
+{
+    struct M68KEmuContext ctx;
+    struct Process owner, peer;
+    const ULONG addr = 0x2000;
+
+    setup_ctx(&ctx, &owner, &peer);
+    g_cur_task = &owner.pr_Task;
+    g_next_open_null_unit = TRUE;
+    ULONG result = open_dev(&ctx, addr, stale, "timer.device");
+    struct M68KIoMap *m = io_find(&ctx, addr);
+    CHECK(result == 0 && m && m->ownport && m->native->io_Message.mn_ReplyPort == m->ownport &&
+          !shadow_lookup(&ctx, stale) && m68k_read32(&ctx, addr + IO_REPLYPORT) == stale,
+          "OpenDevice uses a private queue without following or changing a stale port");
+    if (!m)
+        return;
+
+    struct MsgPort *temporary = m->ownport;
+    ULONG port = make_68k_port(&ctx, 0x1000, 17);
+    m68k_write32(&ctx, addr + IO_REPLYPORT, port);
+    send_io(&ctx, addr);
+    DevReqState *state = req_state(m->native);
+    struct MsgPort *twin = shadow_lookup(&ctx, port);
+    if (state && state->in_flight)
+        complete_req(state, 0);
+    CHECK(is_freed(temporary) && !m->ownport && twin &&
+          twin->mp_MsgList.lh_Head == &m->native->io_Message.mn_Node &&
+          wait_io(&ctx, addr) == 0 && list_is_empty(&twin->mp_MsgList) && !m->pending,
+          "SendIO releases the temporary queue and WaitIO collects from the new port");
+    close_dev(&ctx, addr);
+}
+
 static void test_waitio_keeps_waiting(void)
 {
     struct M68KEmuContext ctx;
@@ -2873,6 +2905,8 @@ int main(void)
     test_input_reply_cleanup(INPUT_REPLY_DEQUEUED, TRUE);
     test_audio_start_only();
     test_waitio_keeps_waiting();
+    test_late_reply_port(sizeof(g_arena) + 1);
+    test_late_reply_port(sizeof(g_arena) - 16);
     test_close_in_flight();
     run_all_scenarios();
     printf("device_ioreqs_cleanup: %d checks, %d failures\n", g_checks, g_fails);
