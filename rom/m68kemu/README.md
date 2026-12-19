@@ -52,6 +52,10 @@ reports to the program's vector handler or the running task's `tc_TrapCode`
 fallback as described in `ENGINE.md`) with a proper
 `Supervisor()` implementation that executes user functions in supervisor
 mode, enabling CPU detection code used by programs like SysInfo.
+With the active FPU profile, the 68k ExecBase reports a 68040 with
+`AFF_68881`, `AFF_68882` and `AFF_FPU40`. Unsupported forms still take
+Line-F. The dedicated input handler CPU shares these flags but cannot
+execute FPU instructions.
 
 `AddTask()` leaves `tc_TrapData` and any nonzero `tc_TrapCode` untouched.
 It fills a zero `tc_TrapCode` from the current 68k ExecBase `TaskTrapCode`,
@@ -318,10 +322,11 @@ This makes m68k binary execution fully transparent: no special commands needed.
 2. `RunHunk` creates a 32 MB containment buffer and heap
 3. Hunk segments are loaded into containment memory (with relocations applied)
 4. exec.library and dos.library fake bases are set up with A-line trap jump tables
-5. ExecBase shadow is initialized at address 4 (AttnFlags set to 68040, no FPU)
+5. ExecBase shadow is initialized at address 4
 6. `AutoOpenLibs` scans for C startup library tables and pre-fills them
 7. Sentinel address (`0x00DEAD00`) is pushed as return address
-8. Moira CPU starts executing at the entry point in M68LC040 mode
+8. After root CPU selection, AttnFlags is set once (0x007F with the active FPU
+   profile, 0x000F otherwise). Moira CPU starts executing at the entry point in M68LC040 mode
 9. Library calls trigger A-line traps → thunk dispatch → native AROS calls
 10. When the program does RTS to the sentinel, execution stops
 11. Context is destroyed, exit code returned to AROS

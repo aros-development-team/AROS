@@ -37,6 +37,7 @@ ULONG M68KEmu_LoadM68KLibrary(struct M68KEmuContext *, const char *, ULONG) { re
 
 #include <cstdio>
 #include <cstring>
+#include <hardware/cpu/cpu_m68k.h>
 
 static int pass = 0, fail = 0;
 #define TEST(n) printf("  %-58s ", n)
@@ -427,6 +428,35 @@ static void step_exception(TestDomain &d, ULONG pc, ULONG vector, ULONG format)
     d.step_pc = pc;
     d.step_vector = vector;
     d.step_format = format;
+}
+
+static void t_attnflags(const char *label, UBYTE mode, bool no_cpu, UWORD expected)
+{
+    TEST(label);
+    struct M68KEmuLibBase base = {};
+    TestDomain d = {};
+    d.no_cpu = no_cpu;
+    auto *ctx = (mode == M68KCPU_INTERPRETER) ? M68KEmu_CreateContext(&base) : with_fpu(&base, &d);
+    CHK(ctx, "ctx null");
+    ctx->eng_mode = mode;
+    ctx->m68k_sysbase = M68KEmu_SetupLibBase(ctx, 0, "exec.library", 0, nullptr, 0, nullptr, 0);
+    const UWORD program[] = {
+        0x2C78, 4,                       /* MOVEA.L 4.W,A6 */
+        0x7000,                          /* MOVEQ #0,D0 */
+        0x302E, M68K_EXECBASE_ATTNFLAGS, /* MOVE.W AttnFlags(A6),D0 */
+        0x0800, AFB_68881,               /* BTST #4,D0 */
+        0x6702,                          /* BEQ.S to RTS with the original word */
+        0x7001,                          /* MOVEQ #1,D0 if the FPU is present */
+        0x4E75                           /* RTS */
+    };
+    ctx->entry_point = words(ctx, program, sizeof(program) / sizeof(*program));
+    CHK(ctx->m68k_sysbase && ctx->entry_point, "startup setup failed");
+    const LONG result = M68KEmu_Execute(ctx);
+    const UWORD flags = m68k_read16(ctx, ctx->m68k_sysbase + M68K_EXECBASE_ATTNFLAGS);
+    M68KEmu_DestroyContext(ctx);
+    const LONG startup = (expected & AFF_68881) ? 1 : expected;
+    CHK(flags == expected && result == startup, "ExecBase AttnFlags or 68k test of AFF_68881");
+    OK();
 }
 
 static void t_fpu_root()
@@ -1673,6 +1703,12 @@ int main()
     t_no_cpu_auto();
     t_no_cpu_jit();
     t_run_fails();
+    constexpr UWORD lc040 = AFF_68010 | AFF_68020 | AFF_68030 | AFF_68040;
+    constexpr UWORD fpu040 = lc040 | AFF_68881 | AFF_68882 | AFF_FPU40;
+    t_attnflags("AttnFlags: FPU profile", M68KCPU_ENGINE, false, fpu040);
+    t_attnflags("AttnFlags: auto with FPU", M68KCPU_AUTO, false, fpu040);
+    t_attnflags("AttnFlags: auto failed to attach", M68KCPU_AUTO, true, lc040);
+    t_attnflags("AttnFlags: interpreter", M68KCPU_INTERPRETER, false, lc040);
     t_fpu_root();
     t_fpu_child_and_callbacks();
     t_fpu_arbitration();
