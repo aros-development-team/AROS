@@ -307,6 +307,7 @@ struct M68KEmuContext
         /* A close has deferred this binding; a peer cannot submit on it. */
         BOOL close_deferred;
         BOOL lost_process_port; /* DOS can reclaim the reply destination */
+        BOOL retry_reply_port;  /* OpenDevice saw a nonzero port outside program memory */
         struct Task *submitter;
         struct Task *departed;  /* exiting child that left this slot outstanding */
         struct MsgPort *ownport;
