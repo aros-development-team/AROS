@@ -8,6 +8,7 @@
 #include "m68kemu_intern.h"
 #include "m68kemu_thunks.h"
 #define M68KEMU_HOST_WITH_MOIRA
+#define M68KEMU_HOST_CUSTOM_INPUT_PUTMSG
 #include "m68kemu_host_stubs.inc"
 
 /* Stub thunk tables */
@@ -21,8 +22,21 @@ ULONG M68KEmu_OpenLibrary(struct M68KEmuContext *, const char *) { return 0; }
 ULONG M68KEmu_LoadM68KLibrary(struct M68KEmuContext *, const char *, ULONG) { return 0; }
 }
 
-/* Include the C sources */
+static const void *input_arena;
+static ULONG input_arena_size;
+
+static void release_context_memory(void *ptr, ULONG size)
+{
+    if (ptr == input_arena && size == input_arena_size)
+        input_arena = nullptr;
+    std::free(ptr);
+}
+
+#undef FreeMem
+#define FreeMem(ptr, size) release_context_memory(ptr, size)
 #include "../../rom/m68kemu/m68kemu_memory.c"
+#undef FreeMem
+#define FreeMem(ptr, size) free(ptr)
 
 /* Include Moira */
 #include "../../rom/m68kemu/Moira/Moira/Moira.cpp"
@@ -721,6 +735,178 @@ static void t_mmu_movec_preempted(bool trace)
     OK();
 }
 
+static unsigned input_console_calls;
+
+static IPTR input_console_thunk(M68KEmuContext *, void *)
+{
+    ++input_console_calls;
+    return 1;
+}
+
+static void check_input_console_calls(M68KEmuContext *ctx, ULONG code, ULONG stack_samples,
+                                      ULONG console)
+{
+    ULONG regs[15] = {};
+    regs[9] = stack_samples;
+    regs[14] = console;
+    ULONG result = 0;
+    input_console_calls = 0;
+    bool complete = M68KEmu_CallInputCallback(ctx, code, regs, &result);
+    ULONG sp = m68k_read32(ctx, stack_samples);
+    bool returned = complete && result == 1 && input_console_calls == 1 &&
+                    sp && m68k_read32(ctx, stack_samples + 4) == sp;
+
+    regs[2] = 1;
+    m68k_write32(ctx, stack_samples + 4, 0);
+    input_console_calls = 0;
+    bool stopped = !M68KEmu_CallInputCallback(ctx, code, regs, &result);
+    const char *reason = static_cast<AROSMoira *>(ctx->input_cpu)->input_failure;
+    bool refused = stopped && reason && std::strcmp(reason, "unsupported library call") == 0 &&
+                   input_console_calls == 1 && sp && m68k_read32(ctx, stack_samples + 4) == sp;
+    CHK(returned, "RawKeyConvert did not return D0 to the next instruction with A7 restored");
+    CHK(refused, "BeginIO after RawKeyConvert did not end the callback as unsupported");
+    OK();
+}
+
+static void t_input_console_callback()
+{
+    TEST("Input callback: RawKeyConvert return and BeginIO refusal");
+    M68KEmuLibBase base = {};
+    M68KEmuContext *ctx = M68KEmu_CreateContext(&base);
+    CHK(ctx, "ctx null");
+    static const M68KThunkEntry manual_console[] = {
+        {30, input_console_thunk}, {48, input_console_thunk}
+    };
+    const UWORD words[] = {
+        0x22CF,         /* MOVE.L A7,(A1)+ */
+        0x4EAE, 0xFFD0, /* JSR -48(A6) */
+        0x22CF,         /* MOVE.L A7,(A1)+ */
+        0x4A82,         /* TST.L D2 */
+        0x6704,         /* BEQ.S to RTS */
+        0x4EAE, 0xFFE2, /* JSR -30(A6) */
+        0x4E75          /* RTS */
+    };
+    ULONG code = M68KEmu_HeapAlloc(ctx, sizeof(words), 0);
+    ULONG stack_samples = M68KEmu_HeapAlloc(ctx, 2 * sizeof(ULONG), MEMF_CLEAR);
+    ULONG console = M68KEmu_SetupLibBase(ctx, 1, "console.device", 8,
+                                       manual_console, 2, nullptr, 0);
+    if (!code || !stack_samples || !console || !M68KEmu_PrepareInputCallback(ctx))
+    {
+        M68KEmu_DestroyContext(ctx);
+        NG("console callback setup failed");
+    }
+
+    for (unsigned i = 0; i < sizeof(words) / sizeof(words[0]); ++i)
+        m68k_write16(ctx, code + i * 2, words[i]);
+    m68k_write16(ctx, M68KEMU_RTE_ADDR, 0x4E73);
+    check_input_console_calls(ctx, code, stack_samples, console);
+    M68KEmu_FreeInputCallback(ctx);
+    M68KEmu_DestroyContext(ctx);
+}
+
+static ULONG input_message_port, input_posted;
+static constexpr ULONG INPUT_MESSAGE_BYTES = 24;
+static constexpr ULONG INPUT_MESSAGE_DATA = 0x1234ABCD;
+
+extern "C" BOOL m68k_input_putmsg(M68KEmuContext *ctx, ULONG port, ULONG msg)
+{
+    if (port != input_message_port || !m68k_in_mem(ctx, msg, INPUT_MESSAGE_BYTES) ||
+        m68k_read16(ctx, msg + M68K_SIZEOF_MESSAGE - 2) != INPUT_MESSAGE_BYTES ||
+        m68k_read32(ctx, msg + M68K_SIZEOF_MESSAGE) != INPUT_MESSAGE_DATA)
+        return FALSE;
+    input_posted = msg;
+    return TRUE;
+}
+
+static IPTR input_alloc_thunk(M68KEmuContext *ctx, void *cpu)
+{
+    return M68KEmu_HeapAlloc(ctx, THUNK_D(0), THUNK_D(1));
+}
+
+static IPTR input_free_thunk(M68KEmuContext *ctx, void *cpu)
+{
+    M68KEmu_HeapFree(ctx, THUNK_A(1), THUNK_D(0));
+    return 0;
+}
+
+static void check_input_message_callback(M68KEmuContext *ctx, ULONG code)
+{
+    ULONG regs[15] = {};
+    ULONG result = 0;
+    regs[8] = input_message_port;
+    regs[14] = ctx->m68k_sysbase;
+
+    input_posted = 0;
+    bool posted = M68KEmu_CallInputCallback(ctx, code, regs, &result) && !result && input_posted;
+    ULONG msg = input_posted;
+    if (msg)
+        M68KEmu_HeapFree(ctx, msg, INPUT_MESSAGE_BYTES);
+    ULONG available = M68KEmu_HeapAvail(ctx, 0);
+
+    regs[2] = 1;
+    bool freed = M68KEmu_CallInputCallback(ctx, code, regs, &result) && !result &&
+                 M68KEmu_HeapAvail(ctx, 0) == available;
+    regs[2] = 0;
+    regs[8] = 0;
+    input_posted = 0;
+    bool stopped = !M68KEmu_CallInputCallback(ctx, code, regs, &result);
+    const char *reason = static_cast<AROSMoira *>(ctx->input_cpu)->input_failure;
+    bool refused = stopped && !input_posted && reason &&
+                   std::strcmp(reason, "PutMsg could not be delivered") == 0;
+
+    regs[8] = input_message_port;
+    bool outstanding = M68KEmu_CallInputCallback(ctx, code, regs, &result) && input_posted &&
+                       M68KEmu_HeapAvail(ctx, 0) < available;
+    input_arena = ctx->mem;
+    input_arena_size = ctx->mem_size;
+    M68KEmu_FreeInputCallback(ctx);
+    M68KEmu_DestroyContext(ctx);
+    CHK(posted, "the 68k handler did not allocate and post its message");
+    CHK(freed, "the 68k handler did not return its allocation to the heap");
+    CHK(refused, "PutMsg to the wrong port did not end the 68k handler");
+    CHK(outstanding && !input_arena, "context destruction did not release the live allocation");
+    OK();
+}
+
+static void t_input_message_callback()
+{
+    TEST("Input callback: allocate, post, free and exit");
+    M68KEmuLibBase base = {};
+    M68KEmuContext *ctx = M68KEmu_CreateContext(&base);
+    CHK(ctx, "ctx null");
+    static const M68KThunkEntry manual_exec[] = {
+        {198, input_alloc_thunk}, {210, input_free_thunk}
+    };
+    constexpr ULONG flags = MEMF_PUBLIC | MEMF_CLEAR;
+    const UWORD words[] = {
+        0x7018,                                       /* MOVEQ #24,D0 */
+        0x223C, flags >> 16, flags & 0xFFFF,          /* MOVE.L #flags,D1 */
+        0x4EAE, 0xFF3A,                               /* JSR -198(A6) */
+        0x2240,                                       /* MOVEA.L D0,A1 */
+        0x237C, INPUT_MESSAGE_DATA >> 16, INPUT_MESSAGE_DATA & 0xFFFF,
+        M68K_SIZEOF_MESSAGE,                           /* MOVE.L #payload,20(A1) */
+        0x337C, INPUT_MESSAGE_BYTES, M68K_SIZEOF_MESSAGE - 2, /* MOVE.W #24,18(A1) */
+        0x4A82, 0x6606,                               /* TST.L D2; BNE.S to free */
+        0x4EAE, 0xFE92, 0x4E75,                       /* JSR -366(A6); RTS */
+        0x7018, 0x4EAE, 0xFF2E, 0x4E75                /* MOVEQ #24,D0; JSR -210(A6); RTS */
+    };
+    ULONG code = M68KEmu_HeapAlloc(ctx, sizeof(words), 0);
+    input_message_port = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_MSGPORT, MEMF_CLEAR);
+    ctx->m68k_sysbase = M68KEmu_SetupLibBase(ctx, 0, "exec.library", 366 / 6, manual_exec,
+                                           sizeof(manual_exec) / sizeof(manual_exec[0]),
+                                           nullptr, 0);
+    if (!code || !input_message_port || !ctx->m68k_sysbase || !M68KEmu_PrepareInputCallback(ctx))
+    {
+        M68KEmu_DestroyContext(ctx);
+        NG("callback setup failed");
+    }
+
+    for (unsigned i = 0; i < sizeof(words) / sizeof(words[0]); ++i)
+        m68k_write16(ctx, code + i * 2, words[i]);
+    m68k_write16(ctx, M68KEMU_RTE_ADDR, 0x4E73);
+    check_input_message_callback(ctx, code);
+}
+
 static void t_fline_after_040()
 {
     TEST("Unconsumed F-line after emulated 68040 instruction faults instead of looping");
@@ -1283,6 +1469,8 @@ int main()
     t_mmu_movec_user();
     t_mmu_movec_preempted(false);
     t_mmu_movec_preempted(true);
+    t_input_console_callback();
+    t_input_message_callback();
     t_fline_after_040();
     t_odd_vbr_vectors();
     t_linea_vbr_supervisor();

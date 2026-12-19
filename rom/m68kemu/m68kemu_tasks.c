@@ -1299,6 +1299,20 @@ static BOOL deliver_wbstartup(struct M68KEmuContext *ctx, struct MsgPort *port, 
     return TRUE;
 }
 
+static BOOL deliver_carrier(struct MsgPort *port, ULONG mmsg, UBYTE type, ULONG flags)
+{
+    struct M68KCarrier *c = AllocVec(sizeof(*c), MEMF_PUBLIC | MEMF_CLEAR | flags);
+
+    if (!c)
+        return FALSE;
+    c->msg.mn_Node.ln_Name = (STRPTR)carrier_name;
+    c->msg.mn_Length = sizeof(*c);
+    c->mmsg = mmsg;
+    c->type = type;
+    PutMsg(port, &c->msg);
+    return TRUE;
+}
+
 void m68k_deliver(struct M68KEmuContext *ctx, ULONG mport, ULONG mmsg, UBYTE type)
 {
     struct MsgPort *port;
@@ -1308,18 +1322,8 @@ void m68k_deliver(struct M68KEmuContext *ctx, ULONG mport, ULONG mmsg, UBYTE typ
     ctx->mem[mmsg + LN_TYPE] = type;
     if ((port = (struct MsgPort *)shadow_lookup(ctx, mport)))
     {
-        struct M68KCarrier *c;
-
-        if (type == NT_MESSAGE && deliver_wbstartup(ctx, port, mmsg))
-            return;
-        c = AllocVec(sizeof(*c), MEMF_PUBLIC | MEMF_CLEAR);
-        if (!c)
-            return;
-        c->msg.mn_Node.ln_Name = (STRPTR)carrier_name;
-        c->msg.mn_Length = sizeof(*c);
-        c->mmsg = mmsg;
-        c->type = type;
-        PutMsg(port, &c->msg);
+        if (type != NT_MESSAGE || !deliver_wbstartup(ctx, port, mmsg))
+            deliver_carrier(port, mmsg, type, 0);
         return;
     }
     if (!m68k_in_mem(ctx, mport, 34))
@@ -1506,6 +1510,46 @@ static BOOL sendpkt_port_owned(struct M68KEmuContext *ctx, ULONG port, struct Ms
         if (ctx->owned_ports[i] == native)
             return TRUE;
     return FALSE;
+}
+
+/* Match Signal's task and private-bit restrictions before touching a queue. */
+static BOOL input_port_signal(struct M68KEmuContext *ctx, struct Task *task, UBYTE bit)
+{
+    return bit < 32 && bit != SIGB_M68KEMU && task && m68k_ts_find(ctx, task);
+}
+
+BOOL m68k_input_putmsg(struct M68KEmuContext *ctx, ULONG port, ULONG msg)
+{
+    if (!sendpkt_span_valid(ctx, msg, M68K_SIZEOF_MESSAGE) || shadow_lookup(ctx, msg) ||
+        !sendpkt_span_valid(ctx, port, M68K_SIZEOF_MSGPORT) || m68k_fh_port(ctx, port) ||
+        sendpkt_overlap(msg, M68K_SIZEOF_MESSAGE, port, M68K_SIZEOF_MSGPORT))
+        return FALSE;
+
+    struct MsgPort *native = shadow_lookup(ctx, port);
+    if (native)
+    {
+        if (!sendpkt_port_owned(ctx, port, native) || (native->mp_Flags & PF_ACTION) != PA_SIGNAL ||
+            !input_port_signal(ctx, native->mp_SigTask, native->mp_SigBit) ||
+            !deliver_carrier(native, msg, NT_MESSAGE, MEMF_NO_EXPUNGE))
+            return FALSE;
+        ctx->mem[msg + LN_TYPE] = NT_MESSAGE;
+        return TRUE;
+    }
+
+    struct Task *task = shadow_lookup(ctx, m68k_read32(ctx, port + MP_SIGTASK));
+    UBYTE bit = ctx->mem[port + MP_SIGBIT];
+    ULONG list = port + MP_LIST, pred = m68k_read32(ctx, list + 8);
+
+    if ((ctx->mem[port + MP_FLAGS] & PF_ACTION) != PA_SIGNAL ||
+        !input_port_signal(ctx, task, bit) || !sendpkt_span_valid(ctx, pred, 4) ||
+        sendpkt_overlap(pred, 4, msg, M68K_SIZEOF_MESSAGE) ||
+        (pred != list && sendpkt_overlap(pred, 4, port, M68K_SIZEOF_MSGPORT)) ||
+        m68k_read32(ctx, pred) != list + 4)
+        return FALSE;
+    ctx->mem[msg + LN_TYPE] = NT_MESSAGE;
+    list_addtail(ctx, list, msg);
+    Signal(task, 1UL << bit);
+    return TRUE;
 }
 
 /* SendPkt() of a packet in program memory. Everything read from the
