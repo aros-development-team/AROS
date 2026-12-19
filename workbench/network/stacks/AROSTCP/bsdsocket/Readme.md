@@ -1246,13 +1246,17 @@ locals before summing rather than reading them through a `u_int16_t *` taken fro
   See §6.5.
 - **Interface bring-up is resilient.** An interface whose SANA-II device fails to open no longer
   brings the whole stack down: with the `DEFER` keyword the open is retried in the background;
-  otherwise a requester offers retry / skip / shutdown. On a wireless link the stack requests
-  `S2EVENT_DISCONNECT` and, when the link drops, tears down the addresses and routes that belonged to
-  the old network; `sana_unrun` aborts the parked `S2_ONEVENT` before waiting on it, so another
-  opener keeping the device online can no longer hang shutdown. When the driver has no more events
-  for it - it does not do `S2_ONEVENT`, or the link went offline - `sana_connect` frees the request
-  there and then: `sana_poll()` has taken it off the port, and a later `WaitIO()` on it would
-  `Remove()` it from the port again, through stale links.
+  otherwise a requester offers retry / skip / shutdown. Once an interface is online
+  (`sana_restore()`) the stack requests `S2EVENT_CONNECT`, `S2EVENT_DISCONNECT` and
+  `S2EVENT_OFFLINE` and, when the link drops, tears down the addresses and routes that belonged to
+  the old network. It asks only then because a driver answers `S2EVENT_OFFLINE` at once while the
+  unit is offline (SANA-II `S2_ONEVENT`). `sana_unrun` aborts the parked `S2_ONEVENT` before waiting
+  on it, so another opener keeping the device online can no longer hang shutdown. When the driver
+  has no more events for it - it does not do `S2_ONEVENT`, or the link went offline - `sana_connect`
+  frees the request there and then: `sana_poll()` has taken it off the port, and a later `WaitIO()`
+  on it would `Remove()` it from the port again, through stale links. The request is made again
+  when the interface is next online; one the driver answered "offline" just before, still waiting
+  on the port when the interface is put down and up again, is taken back and sent again.
 - **DHCP across several interfaces.** The DHCP client (`kern/amiga_dhcp.c` launching `dhclient`) runs
   one socket per interface, each bound to its link, so a second interface (e.g. a Bluetooth PAN
   alongside ethernet) also gets an address; the default route, name servers and search domain follow
