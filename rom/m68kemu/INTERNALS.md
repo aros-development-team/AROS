@@ -595,8 +595,9 @@ sample. When the CPU takes the autovector, `didJumpToVector()` asks
 the stub, a level already in service or with nothing pending returns through
 the RTE at 0x100, and
 a pending PORTS, COPER, VERTB or EXTER request with no handler is an empty
-server chain, acknowledged before the same RTE; a vector source with no
-handler goes to the FAULT stub. Otherwise the stub runs: at IRQ_FIRST and
+server chain, acknowledged before the same RTE. An unhandled SOFTINT also
+gets acknowledged there. Other unhandled vector sources go to the FAULT
+stub. Otherwise the stub runs. At IRQ_FIRST and
 IRQ_RETURN `stepChipsetIRQ()` asks `m68k_chipset_irq_next()` for the next
 call and loads D1 = the pending request mask, A0 = $DFF000, A1 = `is_Data`,
 A5 = `is_Code`, A6 = SysBase before `jsr (a5)`. As in Exec, a server returning
@@ -606,6 +607,14 @@ stub jumps to IRQ_EXIT when no call is left or when another task owns the
 level in service. A task parked in a native `Wait()`
 runs the same chains on a nested CPU (`M68KEmu_ServiceWaitIRQs()`). ExecBase's
 `VBlankFrequency` and `PowerSupplyFrequency` read 50.
+
+VERTB and SOFTINT initially read enabled in INTENAR. Only a successful
+`AddIntServer()` or an INTENA write takes over the selected startup bit.
+`SetIntVector()` alone leaves the enable unchanged. Clearing VERTB masks
+delivery to the chain while INTREQ still latches frames. Removing the
+last server masks the source unless a vector owns it or it is PORTS or EXTER.
+`Cause()` calls the software interrupt synchronously, independent of the
+SOFTINT enable and request. It neither sets nor clears INTREQ.
 
 If a task ends in a handler, its active shared request is acknowledged and
 the rest of its chain is skipped. Other pending requests can still be served,
@@ -2271,9 +2280,11 @@ duplicates the byte into both lanes (`(val << 8) | val`) and calls
 ignored (and recorded by `M68KEMU_TRACE_CHIPSET=1` only below offset `0x200`).
 Input handler callbacks (`!ts`) cannot access custom or CIA registers.
 
-At startup (`m68k_chipset_start()`), `dmacon` is `$0240` (`DMAEN | BLTEN`),
-`intena` is `$6008` (`INTEN | EXTER | PORTS`), `adkcon` is `0`, and all four CIA
-timer counters and latches start at `$FFFF`.
+At startup (`m68k_chipset_start()`), DMACONR reads `$03F0` (DMAEN, BPLEN,
+COPEN, BLTEN, SPREN and DSKEN), ADKCONR reads `$1100` and INTENAR reads
+`$602C`. Only INTEN, EXTER and PORTS are active in `intena`. The startup
+bits in `intena_os` (VERTB and SOFTINT) do not raise an interrupt by
+themselves. All four CIA timer counters and latches start at `$FFFF`.
 
 ### Read Registers
 
@@ -2284,8 +2295,8 @@ timer counters and latches start at `$FFFF`.
 | 0x004 | VPOSR | `(beam_lof << 15) \| ((beam_v >> 8) & 1)` (PAL Agnus ID 0) |
 | 0x006 | VHPOSR | `((beam_v & 0xFF) << 8) \| beam_h` |
 | 0x010 | ADKCONR | stored `adkcon` (bits 0-14; stored bits have no effect yet) |
-| 0x016 | POTGOR | `POTGOR_DEFAULT` (`0xFF00`, no buttons pressed) |
-| 0x01C | INTENAR | stored `intena` (bits 0-14: bit 14 `INTEN` master enable, bits 0-13 sources) |
+| 0x016 | POTGOR | `POTGOR_DEFAULT` (`0x5500`, no buttons pressed) |
+| 0x01C | INTENAR | `intena` OR `intena_os` (bit 14 enables interrupts, bits 0-13 select sources) |
 | 0x01E | INTREQR | syncs CIAs (`cia_sync()`), then returns `intreq` (bits 0-14) |
 | other | - | 0 (includes `JOY*DAT`, `CLXDAT`, `DSK*`, `SERDATR`, `POT0/1DAT`, and `0x200-0xFFE`) |
 
@@ -2602,6 +2613,9 @@ Further limitations visible in the code:
   have thunks.
 - Only the `INTB_VERTB` interrupt server runs; `AddIntServer` ignores other
   interrupts, and no CIA or custom chip interrupt is raised.
+- `Cause()` runs the software interrupt before it returns, also under
+  `Disable()`: it is not queued behind a pending interrupt of a higher
+  level, as exec does.
 - `workbench.library` App* registrations succeed with a token, but no
   AppMessage is ever delivered.
 - `FindSemaphore` on a system semaphore returns a handle whose fields the

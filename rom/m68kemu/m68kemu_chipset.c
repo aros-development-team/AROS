@@ -222,10 +222,13 @@ void m68k_chipset_start(struct M68KEmuContext *ctx)
 {
     m68k_chipset_settings(ctx);
 
-    /* Exec starts with both master enables and both CIA servers enabled. */
-    ctx->chipset.dmacon = DMA_MASTER | DMA_BLITTER;
+    /* A running PAL A1200. Only the master and blitter affect DMA here. */
+    ctx->chipset.dmacon = 0x03F0;
+    ctx->chipset.adkcon = 0x1100;
     ctx->chipset.intena = INTF_INTEN | INTF_PORTS | INTF_EXTER;
-    ctx->chipset.adkcon = 0;
+    /* No OS handlers to interrupt. AddIntServer or an INTENA write takes
+       over the selected bit without changing the other one's readback. */
+    ctx->chipset.intena_os = INTF_VERTB | INTF_SOFTINT;
     for (int c = 0; c < 2; c++)
         for (int k = 0; k < 2; k++)
             ctx->chipset.cia[c].timer[k].counter = ctx->chipset.cia[c].timer[k].latch = 0xFFFF;
@@ -291,6 +294,7 @@ void m68k_chipset_add_int_server(struct M68KEmuContext *ctx, ULONG source, ULONG
     server->priority = priority;
     server->next = *at;
     *at = server;
+    ctx->chipset.intena_os &= ~(1U << source);
     ctx->chipset.intena |= 1U << source;
     m68k_chipset_wake_waiters(ctx);
 }
@@ -717,8 +721,9 @@ ULONG m68k_chipset_irq_vector(struct M68KEmuContext *ctx, int vector, ULONG addr
     /* Exec serves PORTS, COPER, VERTB and EXTER through server chains. An
        empty chain only acknowledges the request; VERTB is latched every
        frame whatever INTENA says, so enabling it must not stop the program.
-       A vector source without a handler keeps the fault path. */
-    empty = pending & IRQ_SERVER_SOURCES;
+       Cause runs synchronously, so an explicit SOFTINT request with no
+       handler also has no work left for Exec. */
+    empty = pending & (IRQ_SERVER_SOURCES | INTF_SOFTINT);
     if (!empty)
         return M68KEMU_FAULT_STUB;
     irq_ack(&ctx->chipset, empty);
@@ -1881,7 +1886,7 @@ UWORD m68k_chipset_read16(struct M68KEmuContext *ctx, UWORD reg)
         case 0x016: /* POTGOR/POTINP */
             return POTGOR_DEFAULT; /* no buttons pressed */
         case 0x01C: /* INTENAR */
-            return ctx->chipset.intena;
+            return ctx->chipset.intena | ctx->chipset.intena_os;
         case 0x01E: /* INTREQR */
             cia_sync(ctx);
             return ctx->chipset.intreq;
@@ -1912,6 +1917,7 @@ void m68k_chipset_write16(struct M68KEmuContext *ctx, UWORD reg, UWORD val)
         {
             UWORD old = ctx->chipset.intena;
 
+            ctx->chipset.intena_os &= ~val;
             ctx->chipset.intena = custom_setclr(old, val, INT_CONTROL_BITS);
             if (ctx->chipset.intena & ~old)
                 m68k_chipset_wake_waiters(ctx);
