@@ -1,13 +1,10 @@
 #include "async.h"
 
 
-/* this function waits for a packet to come back from the file system. If no
- * packet is pending, state from the previous packet is returned. This ensures
- * that once an error occurs, it state is maintained for the rest of the life
- * of the file handle.
- *
- * This function also deals with IO errors, bringing up the needed DOS
- * requesters to let the user retry an operation or cancel it.
+/* Wait for the outstanding DOS packet and preserve prior errors. For
+ * ACTION_WRITE, a short positive completion retransmits only the remaining
+ * range. Zero progress and replies larger than the requested range fail.
+ * ErrorReport() retries the same range rather than restarting a write.
  */
 LONG
 AS_WaitPacket( AsyncFile *file )
@@ -41,21 +38,45 @@ AS_WaitPacket( AsyncFile *file )
 
 			if( bytes >= 0 )
 			{
-				/* packet didn't report an error, so bye... */
+				/* A handler must not report beyond the requested range. */
+				if( bytes > file->af_Packet.sp_Pkt.dp_Arg3 )
+				{
+					SetIoErr( ERROR_BAD_NUMBER );
+					AS_RecordSyncFailure( file );
+					return( -1 );
+				}
+
+				if( !file->af_ReadMode && bytes < file->af_Packet.sp_Pkt.dp_Arg3 )
+				{
+					if( bytes == 0 )
+					{
+						/* No progress: never loop indefinitely. */
+						/* A packet reply carries the authoritative DOS error. */
+						SetIoErr( file->af_Packet.sp_Pkt.dp_Res2 ?
+							file->af_Packet.sp_Pkt.dp_Res2 : ERROR_DISK_FULL );
+						AS_RecordSyncFailure( file );
+						return( -1 );
+					}
+
+					file->af_Packet.sp_Pkt.dp_Arg2 = (SIPTR)(
+						(IPTR)file->af_Packet.sp_Pkt.dp_Arg2 + (ULONG)bytes );
+					file->af_Packet.sp_Pkt.dp_Arg3 -= bytes;
+					AS_ResendPacket( file );
+					continue;
+				}
+
 				return( bytes );
 			}
 
 			/* see if the user wants to try again... */
 			if( ErrorReport( file->af_Packet.sp_Pkt.dp_Res2, REPORT_STREAM, (IPTR)file->af_File, NULL ) )
 			{
+				SetIoErr( file->af_Packet.sp_Pkt.dp_Res2 );
 				return( -1 );
 			}
 
-			/* user wants to try again, resend the packet */
-			AS_SendPacket( file,
-				file->af_Buffers[ file->af_ReadMode ?
-					file->af_CurrentBuf :
-					1 - file->af_CurrentBuf ] );
+			/* Keep the exact pending range, including a partial write. */
+			AS_ResendPacket( file );
 		}
 	}
 

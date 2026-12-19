@@ -14,28 +14,49 @@
         struct Library *, AsyncIOBase, 13, Asyncio)
 
 /*  FUNCTION
+        Reads one newline-delimited line into a null-terminated buffer.
+        If the input line is longer than the buffer, discards remaining
+        characters through its newline or end of file.
 
     INPUTS
+        file - Valid AsyncFile opened with MODE_READ.
+        buffer - Destination for a string of up to size bytes.
+        size - Buffer capacity in bytes; must be greater than one.
 
     RESULT
+        Number of characters retained, excluding the terminating null.
+        Zero indicates immediate EOF. -1 indicates an invalid argument,
+        wrong file mode, or a detected underlying read failure.
 
     NOTES
-
-    EXAMPLE
-
-    BUGS
+        When truncation encounters a newline, the final retained
+        character is replaced by that newline. This preserves the
+        historic line-discarding behavior.
 
     SEE ALSO
-
-    INTERNALS
-
-    HISTORY
+        FGetsAsync(), FGetsLenAsync(), ReadAsync(), ReadCharAsync()
 
 *****************************************************************************/
 {
         AROS_LIBFUNC_INIT
 
-	LONG	len;
+	LONG	len = 0;
+
+	if( !file )
+	{
+		SetIoErr( ERROR_INVALID_LOCK );
+		return( -1 );
+	}
+	if( !buffer || size <= 1 )
+	{
+		SetIoErr( ERROR_BAD_NUMBER );
+		return( -1 );
+	}
+	if( !file->af_ReadMode )
+	{
+		SetIoErr( ERROR_OBJECT_WRONG_TYPE );
+		return( -1 );
+	}
 
 	/* First read any data up to the LF or the buffer is full */
 	if( FGetsLenAsync( file, buffer, size, &len ) )
@@ -82,9 +103,16 @@
 					}
 				}
 
-				if( ReadAsync( file, &ch, 1 ) < 1 )
 				{
-					break;
+					LONG count = ReadAsync( file, &ch, 1 );
+					if( count < 0 )
+					{
+						return( -1 );
+					}
+					if( count == 0 )
+					{
+						break;
+					}
 				}
 
 				if( ch == '\n' )
@@ -101,6 +129,10 @@
 				*end = '\0';
 			}
 		}
+	}
+	else if( IoErr() != 0 )
+	{
+		return( -1 );
 	}
 
 	return( len );

@@ -1,6 +1,9 @@
 #include "async.h"
 
 
+/* Obtain the 32-bit DOS file size; a failed ExamineFH() is retained in
+ * the AsyncFile error packet for subsequent async operations.
+ */
 static ULONG
 GetFileSize( AsyncFile *file, LONG *size )
 {
@@ -31,22 +34,29 @@ GetFileSize( AsyncFile *file, LONG *size )
         struct Library *, AsyncIOBase, 8, Asyncio)
 
 /*  FUNCTION
+        Repositions an asynchronous file for subsequent reads or writes.
+        For reading, resolves the logical position across the current
+        buffers; for writing, flushes pending data before seeking.
 
     INPUTS
+        file - Valid AsyncFile.
+        position - Signed byte offset relative to mode.
+        mode - MODE_START, MODE_CURRENT, or MODE_END.
 
     RESULT
+        Previous logical file position, or -1 on error. IoErr()
+        provides the associated DOS error where available.
 
     NOTES
-
-    EXAMPLE
-
-    BUGS
+        Read-mode seeks may wait for a pending packet and restart the
+        read-ahead stream. Write-mode seeks flush the current write
+        buffer; a short DOS Write() is completed in successive writes
+        or reported as an error if no progress is possible. File sizes
+        and offsets use the LONG-based DOS interface and are not
+        extended to 64 bits by this function.
 
     SEE ALSO
-
-    INTERNALS
-
-    HISTORY
+        OpenAsync(), ReadAsync(), WriteAsync(), CloseAsync()
 
 *****************************************************************************/
 {
@@ -272,8 +282,7 @@ GetFileSize( AsyncFile *file, LONG *size )
 		/* flush the buffers */
 		if( file->af_BufferSize > file->af_BytesLeft )
 		{
-			if( Write(
-				file->af_File,
+			if( AS_WriteAll( file,
 				file->af_Buffers[ file->af_CurrentBuf ],
 				file->af_BufferSize - file->af_BytesLeft ) < 0 )
 			{
