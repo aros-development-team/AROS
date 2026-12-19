@@ -203,6 +203,12 @@ MemHeaders' chunk lists, so a program that walks `MemList` sees the real state;
 - **`read16OnReset` / `read16Dasm`**: plain bounds-checked reads
 - **Exception dispatch**: `willExecute()` handles LINEA (thunk dispatch) and the
   other exceptions (below)
+- After `DIVU.W` or `DIVS.W`, `executeInsn()` clears C and, if V is clear,
+  sets Z for a zero quotient and takes N from bit 15 of the destination.
+  `DIVS.W` of the most negative dividend by -1 becomes an overflow with
+  the register as it was. X and every other result keep the core's
+  values. `willExecute()` and `willInterrupt()` cancel the correction on
+  exception or interrupt entry, including division by zero (vector 5).
 - **`didChangeCACR`**: keeps only bits 31 and 15 of CACR, as a 68040 does
 - **Halt handler**: `cpuDidHalt()` calls `m68k_program_stop(ctx, TRUE)`
 
@@ -2508,6 +2514,7 @@ production sources directly.
 | t_libbase | test_m68kemu.cpp | fake library base setup, A-line opcodes in the slots |
 | t_exec_moveq_rts | test_moira_exec.cpp | `MOVEQ #42,D0; RTS` → 42 |
 | t_exec_add | test_moira_exec.cpp | `MOVEQ #10,D0; ADDI.W #32,D0; RTS` → 42 |
+| t_exec_divisions | test_moira_exec.cpp | Word division flags, branches, overflow and vector 5 |
 | t_exec_loop | test_moira_exec.cpp | loop summing 1..10 → 55 |
 | t_exec_memory_access | test_moira_exec.cpp | `MOVE.L` store/load round trip |
 | t_linea | test_moira_exec.cpp | Vector 10, moved VBR, thunk returns and bounded fault paths |
@@ -2603,6 +2610,10 @@ Further limitations visible in the code:
   convert the rectangle list.
 - The 68040 MMU bank provides register readback with translation disabled.
   There is no address translation, table walking or address translation cache.
+- The correction after a word division does not cover long division. On a
+  long overflow the pinned interpreter leaves C as it was. For `DIVS.L` of
+  the most negative dividend by -1 it reports no overflow with a 32-bit
+  dividend, and with a 64-bit dividend the host can trap.
 - Saved 68k references to an ended first task and its embedded port occupy
   registry entries and translate to native addresses while the entries remain.
   The addresses can refer to freed storage or a different object. Registering

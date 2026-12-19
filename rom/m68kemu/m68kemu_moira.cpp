@@ -80,6 +80,12 @@ class AROSMoira : public Moira
         u32 usp = 0;
     } mmu_movec;
 
+    struct
+    {
+        bool active = false;
+        u32 dividend = 0;
+    } div_word;
+
     void cpuDidReset() override
     {
         for (int i = 0; i < 8; i++)
@@ -680,6 +686,43 @@ public:
         return true;
     }
 
+    /* One word division of the core. The pinned core is built with its
+       Musashi helpers, which set Z for a non-zero quotient, leave C as it
+       was on overflow, and return zero for the most negative dividend over
+       -1. Put the result right once the instruction has completed: C
+       clear, that one quotient an overflow with the register as it was,
+       and Z and N from the quotient unless it overflowed. An exception or
+       interrupt entered instead, the zero divide included, clears the mark
+       and everything stays the core's. A stopped or halted core runs
+       nothing and is left alone as well. */
+    void executeDivWord(u16 op)
+    {
+        const int dn = (op >> 9) & 7;
+
+        div_word.active = true;
+        div_word.dividend = getD(dn);
+        execute();
+        if (!div_word.active)
+            return;
+        div_word.active = false;
+        if (flags & (State::STOPPED | State::HALTED))
+            return;
+
+        reg.sr.c = false;
+        if ((op & 0x0100) && div_word.dividend == 0x80000000 && getD(dn) == 0)
+        {
+            setD(dn, div_word.dividend);
+            reg.sr.v = true;
+        }
+        if (!reg.sr.v)
+        {
+            const u16 quotient = (u16)getD(dn);
+
+            reg.sr.z = quotient == 0;
+            reg.sr.n = (quotient & 0x8000) != 0;
+        }
+    }
+
     /* One instruction of the core. The 68040 PFLUSH and PTEST are not given
        to it as they are: its handlers for them only throw. There is no MMU
        here, so the translation cache is empty and translation is off: in
@@ -692,6 +735,11 @@ public:
     {
         const u16 op = getIRD();
 
+        if ((op & 0xF0C0) == 0x80C0)
+        {
+            executeDivWord(op);
+            return;
+        }
         if (cpuModel == Model::M68LC040 && (op == 0x4E7A || op == 0x4E7B) && (getSR() & 0x2000))
         {
             const int index = mmuMovecIndex(getIRC());
@@ -1249,6 +1297,7 @@ public:
     void willInterrupt(u8 level) override
     {
         cancelMmuMovec();
+        div_word.active = false;
         ctx->last_exc = 24 + level;
         ctx->last_exc_pc = getPC0();
     }
@@ -1550,6 +1599,7 @@ public:
     void willExecute(M68kException exc, u16 vector) override
     {
         cancelMmuMovec();
+        div_word.active = false;
         /* Moira's LC040 uses format 2 for these traps and format 0 otherwise. */
         const u32 format = (exc == M68kException::DIVIDE_BY_ZERO ||
                             exc == M68kException::CHK || exc == M68kException::TRAPV) ? 2 : 0;
