@@ -97,6 +97,11 @@ static BOOL csi_incomplete(const UBYTE *buf, LONG len)
 }
 
 
+/* Interpret the supplied bytes and dispatch text and control commands.
+ * Join a retained incomplete CSI prefix when necessary; keep a bounded
+ * incomplete suffix for the next write. Return the original input count,
+ * or zero if allocation for the joined input fails. The unit owns cursor
+ * advancement and rendering. The input buffer is borrowed during dispatch. */
 ULONG writeToConsole(struct ConUnit *unit, STRPTR buf, ULONG towrite,
     struct ConsoleBase *ConsoleDevice)
 {
@@ -211,6 +216,9 @@ static const struct special_cmd_descr
     {C_RESET_AUTOSCROLL_MODE, 3, {0x3E, 0x31, 0x6C}}, /* Reset autoscroll mode */
     {C_SET_AUTOWRAP_MODE,     3, {0x3E, 0x37, 0x68}}, /* Set autowrap mode */
     {C_RESET_AUTOWRAP_MODE,   3, {0x3E, 0x37, 0x6C}}, /* Reset autowrap mode */
+    /* Accept M_AWM from include/console.h as well as the existing >7 commands. */
+    {C_SET_AUTOWRAP_MODE,     3, {0x3F, 0x37, 0x68}},
+    {C_RESET_AUTOWRAP_MODE,   3, {0x3F, 0x37, 0x6C}},
     {C_DEVICE_STATUS_REPORT,  2, {0x36, 0x6E}},       /* device status report */
     {C_CURSOR_VISIBLE,        2, {' ', 'p'}},         /* cursor visible */
     {C_CURSOR_VISIBLE,        3, {'1', ' ', 'p'}},    /* cursor visible */
@@ -330,6 +338,10 @@ static BOOL check_special(STRPTR string, LONG toparse)
         find_ctrl_code(*string, NUM_CTRL_CODES - NUM_TEXT_CTRL_CODES) >= 0;
 }
 
+/* Decode the next control sequence, standalone control, or plain-text run.
+ * Advance *writestr_ptr to the next unconsumed byte and return the command
+ * and parameters through the output arguments. Text parameters borrow
+ * the input buffer for the duration of dispatch. */
 static BOOL string2command(BYTE *cmd_ptr, UBYTE ** writestr_ptr,
     UBYTE *numparams_ptr, LONG toparse, IPTR *p_tab, Object *unit,
     struct ConsoleBase *ConsoleDevice)
@@ -549,6 +561,10 @@ struct cmd_params
 };
 
 
+/* Decode a parameterized CSI from the bytes following its introducer.
+ * Supply defaults and parsed parameters when a command is recognized.
+ * Consume a recognized sequence with overflowing numeric parameters as
+ * C_NIL rather than dispatching the parameterized command. */
 static BOOL getparamcommand(BYTE *cmd_ptr, UBYTE ** writestr_ptr,
     UBYTE *numparams_ptr, LONG toparse, IPTR *p_tab, Object *unit,
     struct ConsoleBase *ConsoleDevice)
