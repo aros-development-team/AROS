@@ -2533,6 +2533,10 @@ The fixture includes observations derived from master at `9a0c82c1` and
 regressions for later chipset changes. The sequence covers custom and CIA byte
 and word accesses, beam rollover, IRQ priority and cadence, CIA masks and
 timer deadlines, Paula DMA requests and isolation between contexts.
+Forced PORTS, EXTER and AUD0 requests exercise server priority, masking,
+Z flag claims and vector precedence. For each of AUD0-AUD3, the wait path
+checks that a program's request is due immediately and dispatched once
+without a private audio allocation.
 The runner uses the chipset module when present. For master it extracts the
 equivalent clock, CIA and Paula code from their original files. Both paths
 use the selected tree's CPU callbacks and interrupt polling code with a
