@@ -2533,6 +2533,8 @@ The fixture includes observations derived from master at `9a0c82c1` and
 regressions for later chipset changes. The sequence covers custom and CIA byte
 and word accesses, beam rollover, IRQ priority and cadence, CIA masks and
 timer deadlines, Paula DMA requests and isolation between contexts.
+The scripted E clock checks late VBlank polls, coalescing after a gap,
+low-word rollover and the remaining wait at 1 MHz and 709379 Hz.
 The runner uses the chipset module when present. For master it extracts the
 equivalent clock, CIA and Paula code from their original files. Both paths
 use the selected tree's CPU callbacks and interrupt polling code with a

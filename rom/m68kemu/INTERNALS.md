@@ -583,9 +583,16 @@ nothing, for the same reason. `StackSwap()` exchanges SP with `stk_Pointer`.
 `SetIntVector()` records one handler per Paula source and `AddIntServer()`
 inserts a server, by priority, in the chain of its source
 (`m68k_chipset_set_int_vector()`, `m68k_chipset_add_int_server()`); CIA
-resource vectors hang off the PORTS and EXTER chains. `m68k_vbl_due()` opens
-`timer.device` (`UNIT_ECLOCK`) once and latches VERTB in INTREQ at 50 Hz
-(`vbl_efreq / 50`). The run loop advances the chipset clocks every 1024
+resource vectors hang off the PORTS and EXTER chains. `vbl_clock()` opens
+`timer.device` (`UNIT_ECLOCK`) on first use and starts a 50 Hz grid at that
+64-bit E clock reading. `m68k_vbl_due()` returns true on the first poll
+at or after a boundary. A late poll advances to the last boundary crossed,
+keeping the fractional E tick. `poll_vblank()` latches VERTB in INTREQ
+once even if several periods elapsed. For an eligible VERTB server or
+vector, `m68k_chipset_wait_us()` uses the same next boundary, rounding
+the remaining E ticks up to microseconds.
+
+The run loop advances the chipset clocks every 1024
 instructions and checks the interrupt level before every instruction:
 `m68k_chipset_poll_irq()` raises the IPL of the highest pending and
 enabled level, except a level at or below one already in service
@@ -2602,6 +2609,8 @@ Further limitations visible in the code:
   have thunks.
 - Only the `INTB_VERTB` interrupt server runs; `AddIntServer` ignores other
   interrupts, and no CIA or custom chip interrupt is raised.
+- Missed vertical blanks share one VERTB request. A program counting
+  deliveries can lose time if several periods pass between polls.
 - `workbench.library` App* registrations succeed with a token, but no
   AppMessage is ever delivered.
 - `FindSemaphore` on a system semaphore returns a handle whose fields the
