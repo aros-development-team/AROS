@@ -287,6 +287,7 @@ struct M68KEmuContext
     struct { ULONG m68k; APTR native; UBYTE is_menu; } menumap[M68KEMU_MAX_MENUITEMS];
     ULONG   num_menumap;
     struct { APTR window; APTR strip; BOOL owned; } menustrips[M68KEMU_MAX_MENUSTRIPS];
+    ULONG   menustrip_windows[M68KEMU_MAX_MENUSTRIPS];  /* program address for each live slot */
     struct { ULONG m68k; APTR native; } gtmenus[M68KEMU_MAX_GTMENUS];   /* GadTools-built strips: native owned by gadtools */
 
     /* m68k IORequest <-> native twin (m68kemu_devices.c) */
