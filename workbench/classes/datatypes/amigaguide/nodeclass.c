@@ -23,6 +23,7 @@
 #define LNF_JCENTER  (0x0200)
 
 #define MAX_MACRO_ARGS 10
+#define MAX_MACRO_DEPTH 32
 
 struct NodeData
 {
@@ -92,6 +93,7 @@ struct ParseNodeData
    LONG p_Lines;
    LONG p_Links;
    LONG p_Newline;
+   ULONG p_MacroDepth;
    LONG p_MaxWidth;
 
    struct
@@ -109,7 +111,7 @@ struct ParseNodeData
     NAME
 	AmigaGuide attributes
 
-    DESCRIPTION
+    FUNCTION
         The following attributes can be applied to the text of each AmigaGuide
         node.
 
@@ -118,9 +120,9 @@ struct ParseNodeData
         @{APEN <pen num>} -- sets the foreground color to a specific pen
             number.
 
-        @{B} -- turns bold font style on.
+        @{B} -- turns bold on.
 
-        @{BG <color>} -- change the background text color. One of the
+        @{BG <color>} -- changes the background text color. One of the
             following aliases can be used:
                 Text
                 Shine
@@ -130,9 +132,8 @@ struct ParseNodeData
                 Background
                 Highlight
 
-        @{BODY} -- indicate that the following text is the body of the
-            document. Word and/or smart wrap will be turned back on if it's
-            the default.
+        @{BODY} -- marks the following text as the body of the
+            document and restores the node's configured wrapping mode.
 
         @{BPEN <pen num>} -- sets the background color to a specific pen
             number.
@@ -140,10 +141,10 @@ struct ParseNodeData
         @{CLEARTABS} -- clears any custom tab stops previously set with
             @{SETTABS ...}.
 
-        @{CODE} -- indicate that the following text should not be word- and/or
-            smart-wrapped.
+        @{CODE} -- marks the following text as code, disabling word and
+            smart wrapping.
 
-        @{FG <color>} -- change the foreground text color. One of the
+        @{FG <color>} -- changes the foreground text color. One of the
             following aliases can be used:
                 Text
                 Shine
@@ -153,52 +154,53 @@ struct ParseNodeData
                 Background
                 Highlight
 
-        @{I} -- turns italic font style on.
+        @{I} -- turns italics on.
 
-        @{JCENTER} -- turns centering of text on.
+        @{JCENTER} -- centers the text.
 
-        @{JLEFT} -- turns left justification on.
+        @{JLEFT} -- left-aligns the text.
 
-        @{JRIGHT} -- turns right justification on.
+        @{JRIGHT} -- right-aligns the text.
 
-        @{LINDENT <num spaces>} -- sets the number of spaces to indent the
-            body of paragraph.
+        @{LINDENT <num spaces>} -- sets the number of spaces used to indent the
+            body of a paragraph.
 
-        @{LINE} -- force a line feed without starting a new paragraph.
+        @{LINE} -- inserts a line feed without starting a new paragraph.
 
         @{PAR} -- terminates a paragraph. Same as two sequential line feeds
             in the node text.
 
-        @{PARD} -- restore the default settings for a paragraph:
-            Text pen to 1, background pen to 0, normal font, and no
-            indentation.
+        @{PARD} -- restores the default paragraph settings:
+            Default text and background pens, normal font style,
+            and no indentation. The current line indent is recalculated
+            by subsequent line or paragraph processing.
 
-        @{PARI <num spaces>} -- set the number of spaces to indent the first
+        @{PARI <num spaces>} -- sets the number of spaces used to indent the first
             line of a paragraph relative to the normal paragraph indentation.
             The value may be a negative number.
 
         @{PLAIN} -- resets font style to normal style.
             Same as "@{UB}@{UI}@{UU}"
 
-        @{SETTABS <tab1> ... <tabN>} -- defines custom tab stops. Currently
-            the maximum number of supported tab stops is 20.
+        @{SETTABS <tab1> ... <tabN>} -- defines up to 20 custom tab stops.
+            Accepted values are positive, no greater than 65535, and
+            strictly increasing. If no value is accepted, the existing
+            tab settings remain unchanged.
 
         @{TAB} -- same as the ASCII character 9 in the source node text.
 
-        @{U} -- turn underlining font style on.
+        @{U} -- turns underlining on.
 
-        @{UB} -- turn bold font style off.
+        @{UB} -- turns bold off.
 
-        @{UI} -- turn italic font style off.
+        @{UI} -- turns italics off.
 
-        @{UU} -- tund underlining font style off.
+        @{UU} -- turns underlining off.
 
     SEE ALSO
         --commands--
 
-******************************************************************************
-*
-*/
+******************************************************************************/
 
 static
 const struct AmigaGuideAttr amigaguide_attrs[] =
@@ -244,6 +246,9 @@ static IPTR dtm_asynclayout(Class *cl, Object *obj, struct gpLayout *msg);
 
 /* -------------------------- private functions --------------------------- */
 
+/* Allocate fixed-size storage from the node object memory pool; return NULL
+ * when the pool cannot satisfy the request.
+ */
 static
 APTR AllocNodeMem(Class *cl, Object *obj, ULONG size)
 {
@@ -253,6 +258,9 @@ APTR AllocNodeMem(Class *cl, Object *obj, ULONG size)
    mem = AllocPooled(data->n_Pool,size);
    return mem;
 }
+/* Return a caller-sized allocation to this node object's memory pool; the
+ * size must match the original allocation.
+ */
 static
 void FreeNodeMem(Class *cl, Object *obj, APTR mem, ULONG size)
 {
@@ -260,6 +268,9 @@ void FreeNodeMem(Class *cl, Object *obj, APTR mem, ULONG size)
    FreePooled(data->n_Pool, mem, size);
 }
 
+/* Allocate a node-pool vector with a preceding stored size for FreeNodeVec.
+ * Return NULL on allocation failure; returned pointer excludes the header.
+ */
 static
 APTR AllocNodeVec(Class *cl, Object *obj, ULONG size)
 {
@@ -270,6 +281,9 @@ APTR AllocNodeVec(Class *cl, Object *obj, ULONG size)
 
    return mem;
 }
+/* Free a vector previously returned by AllocNodeVec using the stored header
+ * size; requires a valid non-NULL vector.
+ */
 static
 void FreeNodeVec(Class *cl, Object *obj, APTR mem)
 {
@@ -279,6 +293,9 @@ void FreeNodeVec(Class *cl, Object *obj, APTR mem)
 
 /* -------------------------- parsing functions --------------------------- */
 
+/* Look up an inline attribute name by its explicit length in the attribute
+ * table; return ATTR_MAX if not recognized.
+ */
 static
 LONG GetAmigaGuideAttr(Class *cl, Object *obj, STRPTR attr, LONG attr_len)
 {
@@ -294,6 +311,9 @@ LONG GetAmigaGuideAttr(Class *cl, Object *obj, STRPTR attr, LONG attr_len)
    return ATTR_MAX;
 }
 
+/* Resolve a named DrawInfo pen into its current screen pen value. Return 1
+ * and set val for recognized names, otherwise return 0.
+ */
 static
 LONG GetPenColor(Class *cl, Object *obj, struct ParseNodeData *pd,
                  STRPTR arg, LONG arg_len, LONG *val)
@@ -328,20 +348,26 @@ LONG GetPenColor(Class *cl, Object *obj, struct ParseNodeData *pd,
    return 0;
 }
 
+/* Return a bounded slice of an optionally quoted node-command argument,
+ * setting its length. Return NULL when the slice reaches the supplied end
+ * without a terminator.
+ */
 static
 STRPTR ParseNodeString(Class *cl, Object *obj, STRPTR args, STRPTR end, LONG *len)
 {
    STRPTR ptr = args;
-   STRPTR help = ptr;
+   STRPTR help;
 
-   ptr = eatws(ptr);
+   while(ptr < end && (*ptr == ' ' || *ptr == '\t'))
+      ++ptr;
+   help = ptr;
 
    if(ptr < end && *ptr == '"')
       help = ++ptr;
 
    while(ptr < end && *ptr != '\n' && *ptr != '\0' && *ptr != '"')
    {
-      if(*ptr == '\\')
+      if(*ptr == '\\' && ptr + 1 < end)
 	 ++ptr;
       ++ptr;
    }
@@ -352,6 +378,10 @@ STRPTR ParseNodeString(Class *cl, Object *obj, STRPTR args, STRPTR end, LONG *le
    return help;
 }
 
+/* Copy a node string through the node pool, replacing old only after
+ * allocation succeeds; on allocation failure return the previous pointer
+ * unchanged.
+ */
 static
 STRPTR CopyNodeString(Class *cl, Object *obj, STRPTR args, LONG len, STRPTR old)
 {
@@ -376,6 +406,9 @@ STRPTR CopyNodeString(Class *cl, Object *obj, STRPTR args, LONG len, STRPTR old)
    return str;
 }
 
+/* Copy a line fragment of the supplied nonnegative length into the line
+ * pool. Return its buffer or NULL on allocation failure.
+ */
 static
 STRPTR CopyLineString(Class *cl, Object *obj,
                       STRPTR str, LONG len)
@@ -391,6 +424,11 @@ STRPTR CopyLineString(Class *cl, Object *obj,
    return cpy;
 }
 
+/* Allocate a text-rendering line record in the line pool, measure its width
+ * and append it to the parse list. The record borrows text; the referenced
+ * bytes must remain valid while the line is used. Return NULL on allocation
+ * failure.
+ */
 static
 struct Line *AllocLine(Class *cl, Object *obj,
                        struct ParseNodeData *pd,
@@ -400,7 +438,7 @@ struct Line *AllocLine(Class *cl, Object *obj,
    struct Line *line;
 
    /* if last character is a new line don't output it */
-   if(text[len-1]=='\n')
+   if(len > 0 && text[len-1]=='\n')
       --len;
 
    if((line = AllocPooled(data->n_LinePool, sizeof(struct Line))) != NULL)
@@ -437,6 +475,9 @@ struct Line *AllocLine(Class *cl, Object *obj,
    return line;
 }
 
+/* Mark the supplied line as ending a visual line and reset width/custom-tab
+ * state while incrementing line counters.
+ */
 static
 void LineFeed(struct ParseNodeData *pd, struct Line *line)
 {
@@ -451,6 +492,9 @@ void LineFeed(struct ParseNodeData *pd, struct Line *line)
    ++pd->p_Lines;
 }
 
+/* Append a text run, splitting it at word boundaries when WordWrap is active.
+ * Reject negative lengths; return the last created line or NULL.
+ */
 static
 struct Line *AllocTextLine(Class *cl, Object *obj,
                            struct ParseNodeData *pd,
@@ -515,6 +559,9 @@ struct Line *AllocTextLine(Class *cl, Object *obj,
    return line;
 }
 
+/* Append text or a blank line ending at ptr, then mark the returned line as a
+ * line feed when allocation succeeds.
+ */
 static
 struct Line *AllocLFLine(Class *cl, Object *obj,
                          struct ParseNodeData *pd,
@@ -536,6 +583,9 @@ struct Line *AllocLFLine(Class *cl, Object *obj,
    return line;
 }
 
+/* Append any text preceding a tab and a zero-text tab record, advancing
+ * either to the next configured stop or the regular tab width.
+ */
 static
 struct Line *AllocTabLine(Class *cl, Object *obj,
                           struct ParseNodeData *pd,
@@ -556,7 +606,7 @@ struct Line *AllocTabLine(Class *cl, Object *obj,
       if(pd->p_CTabs != NULL && pd->p_CustomTab < pd->p_CustomTabMax)
       {
          LONG curwidth = pd->p_CurWidth / pd->p_SpcWidth;
-         while(pd->p_CustomTab < pd->p_CustomTabMax && pd->p_CTabs[pd->p_CustomTab] < curwidth)
+         while(pd->p_CustomTab < pd->p_CustomTabMax && pd->p_CTabs[pd->p_CustomTab] <= curwidth)
             ++pd->p_CustomTab;
          if(pd->p_CustomTab == pd->p_CustomTabMax)
             done = FALSE;
@@ -571,17 +621,22 @@ struct Line *AllocTabLine(Class *cl, Object *obj,
 
       if(!done)
       {
-         LONG curwidth = pd->p_CurWidth / pd->p_TabWidth;
-         ++curwidth;
-         curwidth *= pd->p_TabWidth;
+         LONG advance = pd->p_TabWidth - (pd->p_CurWidth % pd->p_TabWidth);
 
-         line->ln_Width = curwidth-pd->p_CurWidth;
-         pd->p_CurWidth += line->ln_Width;
+         if(pd->p_CurWidth <= 0x7fffffffL - advance)
+         {
+            line->ln_Width = advance;
+            pd->p_CurWidth += advance;
+         }
       }
    }
    return line;
 }
 
+/* Apply a parsed inline attribute to formatting state or line records. Return
+ * FALSE for unknown attribute identifiers; on success update the supplied
+ * parse pointer.
+ */
 static
 BOOL DoNodeAttr(Class *cl, Object *obj, struct ParseNodeData *pd,
                 LONG id, STRPTR attrargs, LONG attrargs_len,
@@ -642,18 +697,23 @@ BOOL DoNodeAttr(Class *cl, Object *obj, struct ParseNodeData *pd,
          LONG i=0;
          LONG chrs;
          LONG tab;
-         while(i < MAX_TABS && *attrargs != '}')
+         STRPTR argsend = attrargs + attrargs_len;
+         while(i < MAX_TABS && attrargs < argsend)
          {
-            attrargs = eatws(attrargs);
-            if((chrs = StrToLong(attrargs, &tab)) > 0)
+            while(attrargs < argsend &&
+                  (*attrargs == ' ' || *attrargs == '\t'))
+               ++attrargs;
+            if(attrargs == argsend)
+               break;
+            chrs = StrToLong(attrargs, &tab);
+            if(chrs > 0 && chrs <= argsend - attrargs)
             {
-               pd->p_CustomTabArray[i] = tab;
-               ++i;
+               if(tab > 0 && tab <= 65535 &&
+                  (i == 0 || tab > pd->p_CustomTabArray[i - 1]))
+                  pd->p_CustomTabArray[i++] = tab;
                attrargs += chrs;
             } else
-            {
                ++attrargs;
-            }
          }
          if(i > 0)
          {
@@ -726,7 +786,7 @@ BOOL DoNodeAttr(Class *cl, Object *obj, struct ParseNodeData *pd,
       break;
    case ATTR_BODY:
       pd->p_Flags.WordWrap = data->n_Flags.WordWrap;
-      if(data->n_Flags.SmartWrap && *ptr == '\n' && ptr < pd->p_End)
+      if(data->n_Flags.SmartWrap && ptr < pd->p_End && *ptr == '\n')
          ++ptr;
       break;
    default:
@@ -738,6 +798,10 @@ BOOL DoNodeAttr(Class *cl, Object *obj, struct ParseNodeData *pd,
 }
 
 
+/* Expand a named macro using up to ten arguments and 32 active calls.
+ * Reject absent macros, excessive nesting and malformed arguments. A
+ * malformed macro body can leave text already appended to the line list.
+ */
 static
 void FindAndExpandMacro(Class *cl, Object *obj, struct ParseNodeData *pd,
                         STRPTR attr, LONG attr_len, STRPTR args, LONG args_len,
@@ -768,6 +832,9 @@ void FindAndExpandMacro(Class *cl, Object *obj, struct ParseNodeData *pd,
    {
       STRPTR mac = agm->agm_Macro;
       STRPTR argsend = args + args_len;
+
+      if(pd->p_MacroDepth >= MAX_MACRO_DEPTH)
+         return;
       STRPTR mac_args[MAX_MACRO_ARGS];
       STRPTR text;
       LONG mac_args_len[MAX_MACRO_ARGS];
@@ -777,29 +844,33 @@ void FindAndExpandMacro(Class *cl, Object *obj, struct ParseNodeData *pd,
       while(args < argsend)
       {
          BOOL quote = FALSE;
-         args = eatws(args);
+         STRPTR start;
+
+         while(args < argsend && (*args == ' ' || *args == '\t'))
+            ++args;
+         if(args == argsend)
+            break;
+         if(mac_args_num == MAX_MACRO_ARGS)
+            return;
          if(*args == '"')
          {
             ++args;
             quote = TRUE;
          }
-         mac_args[mac_args_num] = args;
-
-         if(quote)
-         {
-            while(args < argsend && *args != '"')
-               ++args;
+         start = args;
+         while(args < argsend &&
+               (quote ? *args != '"' : (*args != ' ' && *args != '\t')))
             ++args;
-         } else
-         {
-            while(args < argsend && *args != ' ' && *args != '\t')
-               ++args;
-            ++args;
-         }
-         mac_args_len[mac_args_num] = args - mac_args[mac_args_num] - 1;
+         if(quote && args == argsend)
+            return;
+         mac_args[mac_args_num] = start;
+         mac_args_len[mac_args_num] = args - start;
          ++mac_args_num;
+         if(quote)
+            ++args;
       }
 
+      ++pd->p_MacroDepth;
       /* now parse macro */
       text = mac;
       while(*mac != '\0')
@@ -828,6 +899,8 @@ void FindAndExpandMacro(Class *cl, Object *obj, struct ParseNodeData *pd,
             while(*ptr != '\0' && *ptr != '}')
                ++ptr;
             attrargs_len = ptr-attrargs;
+            if(*ptr != '}')
+               break;
             ++ptr;
 
             id = GetAmigaGuideAttr(cl, obj, attrname, attrend-attrname);
@@ -849,22 +922,30 @@ void FindAndExpandMacro(Class *cl, Object *obj, struct ParseNodeData *pd,
             {
                if(text < mac)
                   AllocTextLine(cl, obj, pd, text, mac-text);
-               if(argnum > 0 && argnum <= MAX_MACRO_ARGS)
+               if(argnum > 0 && argnum <= mac_args_num)
                {
                   --argnum;
                   AllocTextLine(cl, obj, pd, mac_args[argnum], mac_args_len[argnum]);
                }
                mac += chrs;
-            }
-            text = ++mac;
+               text = ++mac;
+            } else
+               ++mac;
          } else
          {
             ++mac;
          }
       }
+      if(text < mac)
+         AllocTextLine(cl, obj, pd, text, mac-text);
+      --pd->p_MacroDepth;
    }
 }
 
+/* Convert bounded node text into renderable line records using the current
+ * font and datatype domain. Return the counted lines; requires the
+ * initialized parse descriptor.
+ */
 static
 LONG ParseNode(Class *cl, Object *obj, struct ParseNodeData *pd)
 {
@@ -887,7 +968,13 @@ LONG ParseNode(Class *cl, Object *obj, struct ParseNodeData *pd)
       SetFont(&pd->p_RPort, pd->p_Font);
 
       pd->p_SpcWidth = TextLength(&pd->p_RPort, " ", 1);
-      pd->p_TabWidth = pd->p_SpcWidth * data->n_TabWidth;
+      if(pd->p_SpcWidth <= 0)
+         pd->p_SpcWidth = 1;
+      if(data->n_TabWidth <= 0 ||
+         data->n_TabWidth > 0x7fffffffL / pd->p_SpcWidth)
+         pd->p_TabWidth = pd->p_SpcWidth;
+      else
+         pd->p_TabWidth = pd->p_SpcWidth * data->n_TabWidth;
       pd->p_Width = pd->p_Domain->Width;
       pd->p_End = end;
 
@@ -901,14 +988,15 @@ LONG ParseNode(Class *cl, Object *obj, struct ParseNodeData *pd)
          if(*ptr == '@')
          {
             BOOL newline = FALSE;
-            if(*(ptr+1) != '{')
+            if(ptr + 1 == end || ptr[1] != '{')
             {
                /* skip AmigaGuide commands. */
                if(pd->p_Newline > 0)
                {
                   while(ptr < end && *ptr != '\n')
                      ++ptr;
-                  ++ptr;
+                  if(ptr < end)
+                     ++ptr;
                   text = ptr;
                   newline = TRUE;
                } else
@@ -926,6 +1014,8 @@ LONG ParseNode(Class *cl, Object *obj, struct ParseNodeData *pd)
                   }
                }
                ptr += 2;
+               if(ptr == end)
+                  break;
                attrname = ptr;
                if(*ptr == '"')
                {
@@ -937,15 +1027,20 @@ LONG ParseNode(Class *cl, Object *obj, struct ParseNodeData *pd)
                   linktext = ptr;
                   while(ptr < end && *ptr != '"')
                     ++ptr;
+                  if(ptr == end)
+                     break;
                   linktextend = ptr++;
 
-                  ptr = eatws(ptr);
+                  while(ptr < end && (*ptr == ' ' || *ptr == '\t'))
+                     ++ptr;
                   link = ptr;
                   while(ptr < end && *ptr != ' ' && *ptr != '\t')
                     ++ptr;
 
                   while(ptr < end && *ptr != '}')
                     ++ptr;
+                  if(ptr == end)
+                     break;
                   linkend = ptr;
                   ++ptr;
                   if((line = AllocLine(cl, obj, pd, linktext, linktextend-linktext)) != NULL)
@@ -971,14 +1066,16 @@ LONG ParseNode(Class *cl, Object *obj, struct ParseNodeData *pd)
                      ++ptr;
                   attrend = ptr;
 
-                  ptr = eatws(ptr);
+                  while(ptr < end && (*ptr == ' ' || *ptr == '\t'))
+                     ++ptr;
 
                   attrargs = ptr;
                   while(ptr < end && *ptr != '}')
                      ++ptr;
                   attrargs_len = ptr-attrargs;
+                  if(ptr == end)
+                     break;
                   ++ptr;
-
 
                   id = GetAmigaGuideAttr(cl, obj, attrname, attrend-attrname);
                   if(!DoNodeAttr(cl, obj, pd, id, attrargs, attrargs_len,
@@ -1028,7 +1125,8 @@ LONG ParseNode(Class *cl, Object *obj, struct ParseNodeData *pd)
                AllocTextLine(cl, obj, pd, text, ptr-text);
             ++ptr;
             text = ptr;
-            ++ptr;
+            if(ptr < end)
+               ++ptr;
             pd->p_Newline = 0;
          } else
          {
@@ -1046,6 +1144,10 @@ LONG ParseNode(Class *cl, Object *obj, struct ParseNodeData *pd)
    return pd->p_Lines;
 }
 
+/* Prepare writable node text for smart wrapping. Outside skipped commands,
+ * replace the first newline of each consecutive run with a space while
+ * wrapping is enabled; CODE and BODY switch this behavior.
+ */
 static
 void PrepareSmartWrap(Class *cl, Object *obj, struct ParseNodeData *pd)
 {
@@ -1058,15 +1160,18 @@ void PrepareSmartWrap(Class *cl, Object *obj, struct ParseNodeData *pd)
    {
       if(*ptr == '@')
       {
-         if(*(ptr+1) != '{')
+         if(ptr + 1 == end || ptr[1] != '{')
          {
             while(ptr < end && *ptr != '\n')
                ++ptr;
-            ++ptr;
+            if(ptr < end)
+               ++ptr;
          } else
          {
             STRPTR attrname;
             ptr += 2;
+            if(ptr == end)
+               break;
             attrname = ptr;
 
             if(*ptr == '"')
@@ -1074,13 +1179,15 @@ void PrepareSmartWrap(Class *cl, Object *obj, struct ParseNodeData *pd)
                ptr += 1;
                while(ptr < end && *ptr != '"')
                  ++ptr;
-               ptr = eatws(ptr);
+               while(ptr < end && (*ptr == ' ' || *ptr == '\t'))
+                  ++ptr;
                while(ptr < end && *ptr != ' ' && *ptr != '\t')
                  ++ptr;
 
                while(ptr < end && *ptr != '}')
                  ++ptr;
-               ++ptr;
+               if(ptr < end)
+                  ++ptr;
             } else
             {
                LONG id;
@@ -1088,10 +1195,12 @@ void PrepareSmartWrap(Class *cl, Object *obj, struct ParseNodeData *pd)
                while(ptr < end && *ptr != ' ' && *ptr != '\t' && *ptr != '}')
                   ++ptr;
                attrend = ptr;
-               ptr = eatws(ptr);
+               while(ptr < end && (*ptr == ' ' || *ptr == '\t'))
+                  ++ptr;
                while(ptr < end && *ptr != '}')
                   ++ptr;
-               ++ptr;
+               if(ptr < end)
+                  ++ptr;
 
                switch((id = GetAmigaGuideAttr(cl, obj, attrname, attrend-attrname)))
                {
@@ -1124,6 +1233,10 @@ void PrepareSmartWrap(Class *cl, Object *obj, struct ParseNodeData *pd)
 
 /* ------------------------- scan node functions -------------------------- */
 
+/* Read node-local directives from the bounded source buffer and copy
+ * supported navigation/title attributes into owned node state. ONOPEN and
+ * ONCLOSE are currently ignored.
+ */
 static
 void ScanNode(Class *cl, Object *obj)
 {
@@ -1146,7 +1259,7 @@ void ScanNode(Class *cl, Object *obj)
 	    LONG cmd;
             LONG val;
 
-	    cmd = GetNodeCommand(cb, ptr, &args);
+	    cmd = GetNodeCommandBounded(cb, ptr, end, &args);
 	    DB(("command %ld found\n", cmd));
 	    switch(cmd)
 	    {
@@ -1175,10 +1288,11 @@ void ScanNode(Class *cl, Object *obj)
 		  data->n_Help = CopyNodeString(cl, obj, str, len, data->n_Help);
                break;
 	    case CMD_NODE:
-	       args = eatws(args);
+	       while(args < end && (*args == ' ' || *args == '\t'))
+		  ++args;
 	       while(args < end && *args != ' ' && *args != '\t' && *args != '\n')
-		  args++;
-	       if(*args != '\n')
+		  ++args;
+	       if(args < end && *args != '\n')
 		  if((str = ParseNodeString(cl, obj, args, end, &len)) != NULL)
 		     data->n_Title = CopyNodeString(cl, obj, str, len, data->n_Title);
 	       DB(("title is \"%s\"\n", data->n_Title));
@@ -1191,7 +1305,7 @@ void ScanNode(Class *cl, Object *obj)
                data->n_Flags.WordWrap = TRUE;
                break;
             case CMD_TAB:
-               if(StrToLong(args, &val) > 0)
+               if(StrToLong(args, &val) > 0 && val > 0 && val <= 65535)
                   data->n_TabWidth = val;
                break;
             /* the following commands are processed during ScanFile() within
@@ -1206,19 +1320,24 @@ void ScanNode(Class *cl, Object *obj)
 	    /* skip chars until end of line */
 	    while(ptr < end && *ptr != '\n')
 	       ++ptr;
-	    ++ptr;
+	    if(ptr < end)
+	       ++ptr;
 	 }
       } else
       {
 	 while(ptr < end && *ptr != '\n')
 	    ++ptr;
-	 ++ptr;
+	 if(ptr < end)
+	    ++ptr;
       }
    }
 }
 
 /* ------------------------------ functions ------------------------------- */
 
+/* Initialize a private Guide node datatype, acquire its text buffer and parse
+ * its node options; report constructor failure through the returned IPTR.
+ */
 static
 IPTR om_new(Class *cl, Object *obj, struct opSet *msg)
 {
@@ -1236,7 +1355,11 @@ IPTR om_new(Class *cl, Object *obj, struct opSet *msg)
    data->n_WordDelim = " ,.;";
 
    /* initialize the instance data */
+   data->n_LinePool = NULL;
    data->n_Pool = CreatePool(MEMF_CLEAR | MEMF_ANY, AG_PUDDLE_SIZE, AG_PUDDLE_SIZE);
+   /* nodeclass_dispatcher calls OM_DISPOSE if construction fails. */
+   if(data->n_Pool == NULL)
+      return 0;
 
    /* process attributes that only belongs to this class */
    while((tag = NextTagItem(&tstate)) != NULL)
@@ -1318,6 +1441,9 @@ IPTR om_new(Class *cl, Object *obj, struct opSet *msg)
    return rv;
 }
 
+/* Release the node's line pool, instance pool and other owned state and then
+ * perform superclass disposal.
+ */
 static
 IPTR om_dispose(Class *cl,Object *obj,Msg msg)
 {
@@ -1336,6 +1462,9 @@ IPTR om_dispose(Class *cl,Object *obj,Msg msg)
    return rv;
 }
 
+/* Supply node-specific tags and values where supported; delegate other
+ * attributes to the superclass.
+ */
 static
 IPTR om_get(Class *cl,Object *obj,struct opGet *msg)
 {
@@ -1374,6 +1503,10 @@ IPTR om_get(Class *cl,Object *obj,struct opGet *msg)
 }
 
 
+/* Apply node-local help, title and word-delimiter attributes. Help and title
+ * are copied into the node pool; the word-delimiter string is borrowed.
+ * Return 1 when DTA_Sync is present, otherwise zero.
+ */
 static
 IPTR om_set(Class *cl,Object *obj,struct opSet *msg)
 {
@@ -1408,6 +1541,10 @@ IPTR om_set(Class *cl,Object *obj,struct opSet *msg)
 }
 
 
+/* Build the node's line layout and update the text datatype's scroll/domain
+ * state. Return the line count from parsing, or zero if parsing is skipped
+ * or an early layout failure prevents a result.
+ */
 static
 IPTR dtm_asynclayout(Class *cl, Object *obj, struct gpLayout *msg)
 {
@@ -1435,6 +1572,12 @@ IPTR dtm_asynclayout(Class *cl, Object *obj, struct gpLayout *msg)
             NewList(list);
          }
          data->n_LinePool = CreatePool(MEMF_CLEAR | MEMF_ANY, AG_PUDDLE_SIZE, AG_PUDDLE_SIZE);
+         if(data->n_LinePool == NULL)
+         {
+            /* No line list may be built without its owning pool. */
+            ReleaseSemaphore(&si->si_Lock);
+            return 0;
+         }
 
          pd = AllocNodeMem(cl, obj, sizeof(struct ParseNodeData));
          if(pd != NULL)
@@ -1447,7 +1590,16 @@ IPTR dtm_asynclayout(Class *cl, Object *obj, struct gpLayout *msg)
                PrepareSmartWrap(cl, obj, pd);
             }
 
+            /* A missing font is not a valid empty layout. */
+            pd->p_Font = NULL;
             lines = ParseNode(cl, obj, pd);
+            if(pd->p_Font == NULL || pd->p_Font->tf_YSize == 0 ||
+               pd->p_Font->tf_XSize == 0 || pd->p_SpcWidth == 0)
+            {
+               FreeNodeMem(cl, obj, pd, sizeof(struct ParseNodeData));
+               ReleaseSemaphore(&si->si_Lock);
+               return 0;
+            }
 
             DB(("domain: (%ld,%ld)-(%ld,%ld)\n",
                 domain->Left, domain->Top,
@@ -1622,6 +1774,9 @@ IPTR dtm_asynclayout(Class *cl, Object *obj, struct gpLayout *msg)
    return lines;
 }
 
+/* Forward STM_COMMAND to the root Guide object; delegate other triggers
+ * to the superclass and return the method result.
+ */
 static
 IPTR dtm_trigger(Class *cl, Object *obj, struct dtTrigger *msg)
 {
@@ -1640,6 +1795,10 @@ IPTR dtm_trigger(Class *cl, Object *obj, struct dtTrigger *msg)
    return rv;
 }
 
+/* Dispatch the private node class methods and return the selected method
+ * result. Dispose a partially constructed object when initialization fails;
+ * pass unhandled methods to the text datatype superclass.
+ */
 SDISPATCHER(nodeclass_dispatcher)
 {
    IPTR rv = 0;
@@ -1710,6 +1869,9 @@ SDISPATCHER(nodeclass_dispatcher)
 /* ------------------------------ class init ------------------------------ */
 
 
+/* Open the text.datatype dependency, register the private Guide node subclass
+ * and set its dispatcher; return NULL if creation fails.
+ */
 Class *MakeNodeClass(struct ClassBase *cb)
 {
    Class *cl = NULL;
@@ -1727,6 +1889,9 @@ Class *MakeNodeClass(struct ClassBase *cb)
    return cl;
 }
 
+/* Free the registered node subclass; on successful removal close its
+ * text.datatype dependency and clear the saved library base.
+ */
 BOOL FreeNodeClass(struct ClassBase *cb, Class *cl)
 {
    BOOL rv = FreeClass(cl);

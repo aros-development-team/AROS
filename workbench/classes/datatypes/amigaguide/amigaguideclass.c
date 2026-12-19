@@ -77,6 +77,10 @@ static const ULONG supported_methods[] =
 
 /* -------------------------- user library init --------------------------- */
 
+/* Create both private BOOPSI subclasses during library initialization on
+ * AROS, or library open on the legacy route. Return FALSE if either class
+ * is unavailable.
+ */
 BOOL UserClassBaseOpen(struct ClassBase *cb)
 {
    cb->cb_Navigator = MakeNavigatorClass(cb);
@@ -90,6 +94,9 @@ BOOL UserClassBaseOpen(struct ClassBase *cb)
    return FALSE;
 }
 
+/* Attempt to free the navigator and node classes at library expunge; clear
+ * their handles only when the respective FreeClass succeeds. Returns TRUE.
+ */
 int UserClassBaseClose(struct ClassBase *cb)
 {
    if(cb->cb_Navigator != NULL)
@@ -111,6 +118,9 @@ ADD2EXPUNGELIB(UserClassBaseClose, -1);
 
 /* ------------------------------ functions ------------------------------- */
 
+/* Create the optional navigator gadget once using the current root gadget
+ * geometry and the allocated button model.
+ */
 static
 void MakeNavGadget(Class *cl, Object *obj, struct IBox *domain)
 {
@@ -136,9 +146,9 @@ void MakeNavGadget(Class *cl, Object *obj, struct IBox *domain)
 /****** amigaguide.datatype/OM_NEW *******************************************
 
     NAME
-	OM_NEW -- create an amigaguide datatype object
+	OM_NEW
 
-    INPUT
+    INPUTS
         struct opSet
         {
     	    ULONG              MethodID;
@@ -147,22 +157,25 @@ void MakeNavGadget(Class *cl, Object *obj, struct IBox *domain)
         };
 
     FUNCTION
-        This method creates and initializes an amigaguide datatype object.
-        Currently only DTST_FILE source type is supported. All tags for
-        OM_SET method can be passed to the method. Additionally the following
-        tags are only used during initialization.
+        Creates and initializes an AmigaGuide datatype object. Supports
+        DTST_FILE sources. OM_SET attributes may also be specified during
+        initialization. The following attributes apply only at creation.
 
     TAGS
-        DTA_NodeName -- (STRPTR) name of the node to load initially.
+        DTA_NodeName -- (STRPTR) name of the node to load initially. If
+            omitted or NULL, the datatype selects "main". If that node
+            is absent, it selects the first node when its name can be
+            copied. The initial node is loaded during layout.
 
         DTA_ARexxPortName -- (STRPTR) base name for the ARexx port.
+
+    RESULT
+        The new object, or zero if construction fails.
 
     SEE ALSO
         datatypes.library/NewDTObjectA(), OM_DISPOSE, OM_SET, --arexx--
 
-******************************************************************************
-*
-*/
+******************************************************************************/
 
 IPTR om_new(Class *cl, Object *obj, struct opSet *msg)
 {
@@ -220,10 +233,19 @@ IPTR om_new(Class *cl, Object *obj, struct opSet *msg)
    }
 
    /* if the caller didn't ask for a specific node start with "main" */
-   data->ag_InitialNode = CopyAGString(cl, obj,
+   /* Both allocations depend on the instance pool. If it could not be
+    * created, or the initial node name could not be allocated, OM_NEW must
+    * fail before scanning or looking up any node. */
+   data->ag_InitialNode = NULL;
+   data->ag_File = NULL;
+   if(data->ag_Pool != NULL)
+      data->ag_InitialNode = CopyAGString(cl, obj,
                                        (nodename != NULL) ? nodename : (STRPTR) "main");
 
-   data->ag_File = AllocAGFile(cl, obj);
+   if(data->ag_InitialNode == NULL)
+      rv = 0;
+   if(rv != 0)
+      data->ag_File = AllocAGFile(cl, obj);
    if(data->ag_File == NULL)
       rv = 0;
    else
@@ -248,7 +270,11 @@ IPTR om_new(Class *cl, Object *obj, struct opSet *msg)
          case DTST_FILE:
    	    data->ag_File->agf_Handle = handle;
             data->ag_File->agf_Lock = DupLockFromFH(handle);
-   	    ScanFile(cl, obj, data->ag_File);
+            if(!ScanFile(cl, obj, data->ag_File))
+            {
+               rv = 0;
+               break;
+            }
 
             /* A database isn't required to provide a node called "main".
                If the default initial node isn't part of this file, fall
@@ -271,9 +297,8 @@ IPTR om_new(Class *cl, Object *obj, struct opSet *msg)
                }
             }
 
-            if(data->ag_File->agf_OnOpen != NULL)
-               if(SendRexxCommand(cl, obj, data->ag_File->agf_OnOpen, AGRX_RX) != RC_OK)
-                  rv = 0;
+            /* The @ONOPEN command needs the ARexx reply port, which is
+             * not created until the worker process has started. */
    	    break;
          default:
             DB(("sourcetype unsupported : %ld\n",sourcetype));
@@ -297,8 +322,13 @@ IPTR om_new(Class *cl, Object *obj, struct opSet *msg)
    	    }
          }
 
-         /* create external process for this object */
-         if(CreateAGProcess(cl, obj) != data->ag_Process)
+         /* CreateAGProcess completes its startup handshake before returning.
+          * A successful process handle alone is insufficient if its command
+          * port could not be allocated. */
+         if(CreateAGProcess(cl, obj) == NULL || data->ag_ProcPort == NULL)
+            rv = 0;
+         else if(data->ag_File->agf_OnOpen != NULL &&
+                 SendRexxCommand(cl, obj, data->ag_File->agf_OnOpen, AGRX_RX) != RC_OK)
             rv = 0;
       }
    }
@@ -313,21 +343,24 @@ IPTR om_new(Class *cl, Object *obj, struct opSet *msg)
 /****** amigaguide.datatype/OM_DISPOSE ***************************************
 
     NAME
-	OM_DISPOSE -- dispose an amigaguide datatype object
+	OM_DISPOSE
 
-    INPUT
+    INPUTS
         none
 
     FUNCTION
-        This method disposes an amigaguide datatype object. It deallocates
-        any resource obtained by the amigaguide object.
+        Disposes the AmigaGuide datatype object and releases its owned
+        resources, including its worker and open files. Disposal waits for
+        the worker shutdown handshake and may block while an external
+        ARexx receiver has not returned a pending reply.
+
+    RESULT
+        The superclass disposal result.
 
     SEE ALSO
         datatypes.library/DisposeDTObject(), OM_NEW
 
-******************************************************************************
-*
-*/
+******************************************************************************/
 
 IPTR om_dispose(Class *cl,Object *obj,Msg msg)
 {
@@ -370,39 +403,60 @@ IPTR om_dispose(Class *cl,Object *obj,Msg msg)
 /****** amigaguide.datatype/OM_GET *******************************************
 
     NAME
-	OM_GET -- gets an amigaguide datatype object attribute
+	OM_GET
 
-    INPUT
+    INPUTS
         struct opGet
         {
     	    ULONG  MethodID;
-    	    ULONG  opg_AttrID;
-    	    ULONG *opg_Storage;
+    	    Tag    opg_AttrID;
+    	    IPTR  *opg_Storage;
         };
 
     FUNCTION
-        This method gets an amigaguide datatype object attribute. See the
-        following TAGS section for directly supported (overwritten) attributes
-        by the datatype. All attributes of super classes are supported as
-        well.
+        Returns the attributes listed below directly. Requests for other
+        attributes are delegated to the superclass. DTA_Methods is obtained
+        from the active child datatype when one is displayed.
 
     TAGS
-        DTA_Title -- (STRPTR) name of the amigaguide document.
+        DTA_Title -- (STRPTR) document name from @DATABASE or @AMIGAGUIDE,
+            or NULL if unset. The string is owned by the datatype.
 
-        DTA_NominalHoriz -- (ULONG) nominal width of the document in pixel.
-            See @width AmigaGuide command.
+        DTA_NominalHoriz -- (ULONG) nominal document width in pixels,
+            calculated from @WIDTH and the font width. Zero if font
+            dimensions cannot be obtained.
 
-        DTA_NominalVert -- (ULONG) nominal height of the document in pixel.
-            See @height AmigaGuide command.
+        DTA_NominalVert -- (ULONG) nominal document height in pixels,
+            calculated from @HEIGHT and the font height. Zero if font
+            dimensions cannot be obtained.
 
-        DTA_Methods -- (ULONG *) array of supported datatype methods.
+        DTA_Methods -- (ULONG *) supported method IDs, terminated by ~0.
+            When a child datatype is active, its method list is returned.
+
+        DTA_ARexxPortName -- (STRPTR) name of this object's ARexx port,
+            held in object-owned storage. It is empty if the ARexx port
+            could not be created. The pointer is valid while the object lives.
+
+        DTA_TriggerMethods -- (const struct DTMethod *) available datatype
+            trigger descriptors, terminated by a NULL dtm_Label. Individual
+            entries can have a NULL dtm_Command.
+
+        AGNA_Contents -- (STRPTR) contents node name, or "main" if unset.
+
+        AGNA_Help -- (STRPTR) help node name, or
+            "sys/amigaguide.guide" if unset.
+
+        AGNA_Index -- (STRPTR) index node name, or NULL if unset.
+
+    RESULT
+        1 for an attribute handled successfully by this class, or 0
+        if the active child cannot supply DTA_Methods. Other attributes
+        return the superclass result.
 
     SEE ALSO
         datatypes.library/GetDTAttrsA(), OM_SET
 
-******************************************************************************
-*
-*/
+******************************************************************************/
 
 IPTR om_get(Class *cl,Object *obj,struct opGet *msg)
 {
@@ -466,6 +520,10 @@ IPTR om_get(Class *cl,Object *obj,struct opGet *msg)
    return rv;
 }
 
+/* Apply AGNA_Command from an OM_UPDATE tag list by forwarding it to
+ * DoTrigger; returns zero, leaving ordinary attributes to the separate setter
+ * and superclass.
+ */
 IPTR _om_update(Class *cl, Object *obj, struct opSet *msg)
 {
    IPTR rv = 0;
@@ -490,9 +548,9 @@ IPTR _om_update(Class *cl, Object *obj, struct opSet *msg)
 /****** amigaguide.datatype/OM_SET *******************************************
 
     NAME
-	OM_SET -- sets an amigaguide datatype object attribute
+	OM_SET
 
-    INPUT
+    INPUTS
         struct opSet
         {
     	    ULONG              MethodID;
@@ -501,21 +559,23 @@ IPTR _om_update(Class *cl, Object *obj, struct opSet *msg)
         };
 
     FUNCTION
-        This method sets the passed amigaguide datatype object attributes. See
-        the following TAGS section for directly supported (overwritten)
-        attributes by the datatype. All attributes of super classes are
-        supported as well.
+        Applies the AmigaGuide-specific attributes listed below. Forwards
+        attributes to the active child datatype, when present, and to
+        the superclass.
 
     TAGS
         AGA_Secure, AGDTA_Secure -- (BOOL) if TRUE no program or ARexx script
             will be launched by the amigaguide datatype. Defaults to FALSE.
 
+    RESULT
+        The accumulated result of local handling, any active child method,
+        and the superclass. On AROS, a nonzero result requests a redraw of
+        a direct instance if a RastPort can be obtained.
+
     SEE ALSO
         datatypes.library/SetDTAttrsA(), OM_GET
 
-******************************************************************************
-*
-*/
+******************************************************************************/
 
 
 IPTR _om_set(Class *cl,Object *obj,struct opSet *msg)
@@ -565,6 +625,11 @@ IPTR _om_set(Class *cl,Object *obj,struct opSet *msg)
 }
 
 
+/* Record the window, lay out the navigator and active child, update the child
+ * domain, and request asynchronous layout outside the worker task. Returns
+ * the accumulated superclass/child layout result, not the result of the
+ * queued worker request.
+ */
 IPTR gm_layout(Class *cl, Object *obj, struct gpLayout *msg)
 {
    INSTDATA;
@@ -658,6 +723,10 @@ IPTR gm_layout(Class *cl, Object *obj, struct gpLayout *msg)
    return rc;
 }
 
+/* Draw the navigator and active child when the datatype layout lock is
+ * available. Return 0 and retain a redraw request if busy or locked;
+ * otherwise return 1, irrespective of the child rendering result.
+ */
 IPTR gm_render(Class *cl, Object *obj, struct gpRender *msg)
 {
    INSTDATA;
@@ -740,9 +809,9 @@ IPTR gm_render(Class *cl, Object *obj, struct gpRender *msg)
 /****** amigaguide.datatype/GM_HANDLEINPUT ***********************************
 
     NAME
-	GM_HANDLEINPUT -- handles input events
+	GM_HANDLEINPUT
 
-    INPUT
+    INPUTS
         struct gpInput
         {
         	ULONG              MethodID;
@@ -758,17 +827,17 @@ IPTR gm_render(Class *cl, Object *obj, struct gpRender *msg)
         };
 
     FUNCTION
-        This method handles incoming input events. Checks if the event resides
-        in the navigation bar and executes any action if so. Otherwise it
-        forwards the incoming events to its viewed node or datatype object.
-        In case of an AmigaGuide node it handles any mouse event to enable
-        link activation through the mouse.
+        Handles pointer input for the navigation gadget or the displayed
+        node or datatype object. Adjusts the mouse position before forwarding
+        an event below the navigation gadget.
+
+        Requires a non-NULL gpi_IEvent. Returns GMR_NOREUSE while layout
+        is active or its semaphore is unavailable. Otherwise returns
+        GMR_MEACTIVE or the result of the active gadget or child object.
 
     SEE ALSO
 
-******************************************************************************
-*
-*/
+******************************************************************************/
 
 IPTR gm_input(Class *cl, Object *obj, struct gpInput *msg)
 {
@@ -820,6 +889,10 @@ IPTR gm_input(Class *cl, Object *obj, struct gpInput *msg)
    return rv;
 }
 
+/* Forget the window pointer used by worker-side DoDTMethod calls and forward
+ * the removal method to the superclass; this does not dispose the navigator.
+ * Return the superclass method result.
+ */
 IPTR dtm_removedtobject(Class *cl, Object *obj, Msg msg)
 {
    INSTDATA;
@@ -840,6 +913,11 @@ IPTR dtm_removedtobject(Class *cl, Object *obj, Msg msg)
    return DoSuperMethodA(cl, obj, msg);
 }
 
+/* Synchronize layout/scroll attributes and notifications from the current
+ * child datatype. Uses the datatype layout semaphore and existing object
+ * state. Return the retrieved vertical total, or zero when the attribute
+ * query does not succeed.
+ */
 IPTR dtm_asynclayout(Class *cl, Object *obj, struct gpLayout *msg)
 {
    INSTDATA;
@@ -976,9 +1054,9 @@ IPTR dtm_asynclayout(Class *cl, Object *obj, struct gpLayout *msg)
 /****** amigaguide.datatype/DTM_TRIGGER **************************************
 
     NAME
-	DTM_TRIGGER -- triggers some functions on the AmigaGuide object.
+	DTM_TRIGGER
 
-    INPUT
+    INPUTS
         struct dtTrigger
         {
         	ULONG                MethodID;
@@ -988,51 +1066,45 @@ IPTR dtm_asynclayout(Class *cl, Object *obj, struct gpLayout *msg)
         };
 
     FUNCTION
-        This method triggers the following functions specified via the
-        dtt_Function field of the message. NOTE that you have to mask out
-        the real STM_#? function from the field by applying the function
-        mask (dtt_Function & STMG_METHOD_MASK):
+        Dispatches the function selected by dtt_Function. Use
+        (dtt_Function & STMF_METHOD_MASK) to obtain the STM_* method ID.
 
-        STM_RETRACE -- Go to the previous viewed node. Same as pressing the
-            "Retrace" button
+        STM_RETRACE -- Returns to the previously viewed node.
+        STM_HELP -- Opens the help node.
+        STM_INDEX -- Opens the index node.
+        STM_CONTENTS -- Opens the contents or main node.
+        STM_BROWSE_PREV -- Opens the previous logical node, with a fallback
+            to the previous physical node when no logical target is set.
+        STM_BROWSE_NEXT -- Opens the next logical node, with a fallback
+            to the next physical node when no logical target is set.
 
-        STM_HELP -- Go to the help node. Same as pressing the "Help" button
+        STM_COMMAND -- Processes a null-terminated command string in
+            dtt_Data when (dtt_Function & STMF_DATA_MASK) == STMD_STRPTR.
+            The string must be writable because parsing temporarily
+            modifies a delimiter. It must remain valid until the worker
+            has consumed a queued command; queuing does not copy it.
+            Use complete command names:
+            link <nodename> -- Opens the named node.
+            system <command> -- Runs the specified system command.
+            rxs <arexx-string> -- Executes the specified ARexx command string.
+            rx <arexx-script> -- Runs the specified ARexx script.
 
-        STM_INDEX -- Go to the index node. Same as pressing the "Index" button
+        STM_PREV_FIELD, STM_NEXT_FIELD, STM_ACTIVATE_FIELD -- Forwarded to
+            the active child datatype when present. Their behavior depends
+            on that datatype.
 
-        STM_CONTENTS -- Go to the contents/main node. Same as pressing the
-            "Contents" button
+    RESULT
+        For a queued request, supply valid dtt_GInfo and keep its referenced
+        objects valid until the worker consumes the request.
 
-        STM_BROWSE_PREV -- Go to the previous logical node in the database.
-            Same as pressing the "< Browse" button
-
-        STM_BROWSE_NEXT -- Go to the next logical node in the database. Same
-            as pressing the "> Browse" button
-
-        STM_COMMAND -- Execute the command found in the dtt_Data field.
-            Currently only null-terminated strings are supported. To make this
-            function save it only operates on data found in dtt_Data if
-            (dtt_Function & STMF_DATA_MASK) == STMD_STRPTR. The following
-            commands are supported:
-
-            link <nodename> -- Goto to the named node.
-            system <command> -- Execute the given command.
-            rxs <arexx-string> -- Executes the given ARexx string.
-            rx <arexx-script> -- Executes the given ARexx macro script.
-
-        STM_PREV_FIELD -- if the current node has links select previous link.
-
-        STM_NEXT_FIELD -- if the current node has links select next link.
-
-        STM_ACTIVATE_FIELD -- if a link is selected activate it, by sending
-            a STM_COMMAND trigger method.
+        Outside the Guide worker, returns 0 regardless of whether
+        queuing succeeds. In the worker, returns the navigation or
+        forwarded method result where applicable, otherwise 0.
 
     SEE ALSO
         DTM_GOTO
 
-******************************************************************************
-*
-*/
+******************************************************************************/
 
 
 IPTR dtm_trigger(Class *cl, Object *obj, struct dtTrigger *msg)
@@ -1186,6 +1258,10 @@ IPTR dtm_trigger(Class *cl, Object *obj, struct dtTrigger *msg)
    return rv;
 }
 
+/* Update navigator command availability from the active object's node and
+ * Guide metadata. The navigator is optional: no gadget means no status
+ * method or redraw notification. Called after ag_ActualObject is installed.
+ */
 static
 void UpdateNavigator(Class *cl, Object *obj, struct GadgetInfo *ginfo)
 {
@@ -1199,6 +1275,11 @@ void UpdateNavigator(Class *cl, Object *obj, struct GadgetInfo *ginfo)
    STRPTR prev = NULL;
    STRPTR next = NULL;
    STRPTR help = NULL;
+
+   /* Navigator creation is optional. A failed gadget allocation must not
+    * prevent a successfully loaded document from becoming active. */
+   if(data->ag_Gadget == NULL || agobj == NULL)
+      return;
 
    GetDTAttrs(data->ag_Actual,
 	      AGNA_Contents, (IPTR) &toc,
@@ -1248,6 +1329,10 @@ void UpdateNavigator(Class *cl, Object *obj, struct GadgetInfo *ginfo)
    }
 }
 
+/* Install the selected object as current, switch the active file context
+ * for Guide nodes, update navigation state when a gadget exists, mark the
+ * document area for clearing, and invoke GM_LAYOUT.
+ */
 static
 void ActivateAGObject(Class *cl, Object *obj, struct GadgetInfo *ginfo,
 		      struct AmigaGuideObject *agobj)
@@ -1284,7 +1369,7 @@ void ActivateAGObject(Class *cl, Object *obj, struct GadgetInfo *ginfo,
     NAME
 	DTM_GOTO -- goto the given node/object.
 
-    INPUT
+    INPUTS
         struct dtGoto
         {
         	ULONG                MethodID;
@@ -1294,30 +1379,25 @@ void ActivateAGObject(Class *cl, Object *obj, struct GadgetInfo *ginfo,
         };
 
     FUNCTION
-        This method tries to load and view the node or object specified in the
-        dtg_NodeName field. This field can also contain a file name for a file
-        to be viewed within the AmigaGuide object. And this also may have an
-        additionally added node name. For example if you want to open an
-        external AmigaGuide file called index.guide and you want to open the
-        node named "B" for index entries starting with the letter "B" you can
-        just pass index.guide/B to the method via the dtg_NodeName field. Also
-        the tags listed in the TAGS section are passed to the newly created
-        datatype object.
+        Displays the node or datatype object named by dtg_NodeName. The name
+        can also identify a file, optionally followed by a node name:
+        index.guide/B selects node B in index.guide. The optional
+        dtg_AttrList is passed to a newly created AmigaGuide node object.
+        For other datatypes or a reused node, only DTA_TopVert is used.
 
     TAGS
         DTA_TopVert -- vertical (line) position to go to.
 
-    RETURN
-        1 -- if object could be loaded
-        0 -- if object could not be found
-        -1 -- if some error occured during loading
+    RESULT
+        1 -- The requested node or object was loaded, or the method
+            returned without navigating because the caller is not a process.
+        -1 -- The node name is missing or loading failed. A missing
+             object is not reported as zero.
 
     SEE ALSO
         DTM_TRIGGER
 
-******************************************************************************
-*
-*/
+******************************************************************************/
 
 
 IPTR dtm_goto(Class *cl, Object *obj, struct dtGoto *msg)
@@ -1352,8 +1432,8 @@ IPTR dtm_goto(Class *cl, Object *obj, struct dtGoto *msg)
    {
       ta.ta_Name = fontname;
       DB(("parse font %s\n", data->ag_File->agf_Font));
-      ParseFontLine(cl, obj, data->ag_File->agf_Font, &ta);
-      textattr = &ta;
+      if(ParseFontLine(cl, obj, data->ag_File->agf_Font, &ta, sizeof(fontname)))
+         textattr = &ta;
    }
 
    DB(("try loading object \"%s\"\n", msg->dtg_NodeName));
@@ -1406,7 +1486,8 @@ IPTR dtm_goto(Class *cl, Object *obj, struct dtGoto *msg)
                   /* search current list of opened AG files */
                   while(agf->agf_Node.ln_Succ != NULL)
                   {
-                     if(SameLock(agf->agf_Lock, lock) == LOCK_SAME)
+                     if(!agf->agf_Flags.ScanFailed &&
+                        SameLock(agf->agf_Lock, lock) == LOCK_SAME)
                      {
                         /* found a previously opened AG file, so try to find node */
                         agnode = GetAGNode(cl, obj, agf, FilePart(msg->dtg_NodeName));
@@ -1432,9 +1513,11 @@ IPTR dtm_goto(Class *cl, Object *obj, struct dtGoto *msg)
                            agf->agf_Lock = DupLockFromFH(agf->agf_Handle);
                            agf->agf_Flags.CloseHandle = TRUE;
                            lock = BNULL;
-                           ScanFile(cl, obj, agf);
-                           data->ag_File = agf;
-                           agnode = GetAGNode(cl, obj, data->ag_File, FilePart(msg->dtg_NodeName));
+                           if(ScanFile(cl, obj, agf))
+                           {
+                              data->ag_File = agf;
+                              agnode = GetAGNode(cl, obj, data->ag_File, FilePart(msg->dtg_NodeName));
+                           }
                         }
                      }
                   }
@@ -1518,8 +1601,8 @@ IPTR dtm_goto(Class *cl, Object *obj, struct dtGoto *msg)
             if(agnode->agn_Font != NULL)
             {
                ta.ta_Name = fontname;
-               ParseFontLine(cl, obj, agnode->agn_Font, &ta);
-               textattr = &ta;
+               if(ParseFontLine(cl, obj, agnode->agn_Font, &ta, sizeof(fontname)))
+                  textattr = &ta;
             }
 
             dt = ObtainDataTypeA(DTST_FILE, (APTR) agobj->ago_TmpHandle, NULL);
@@ -1598,6 +1681,11 @@ IPTR dtm_goto(Class *cl, Object *obj, struct dtGoto *msg)
 }
 
 #ifdef __AROS__
+/* For AROS, return 0 when an update loop is detected. Otherwise apply local
+ * updates and return the sum of the local and superclass method results.
+ * A nonzero result requests a redraw of a direct instance if a RastPort
+ * can be obtained.
+ */
 IPTR om_update(Class *cl, Object *obj, struct opSet *msg)
 {
     IPTR rv;
@@ -1633,6 +1721,9 @@ IPTR om_update(Class *cl, Object *obj, struct opSet *msg)
     return rv;
 }
 
+/* For AROS, apply local attributes before superclass OM_SET and conditionally
+ * repaint the gadget when the result requests an update.
+ */
 IPTR om_set(Class *cl, Object *obj, struct opSet *msg)
 {
     IPTR rv = _om_set(cl, obj, CAST_SET(msg));
@@ -1661,6 +1752,9 @@ IPTR om_set(Class *cl, Object *obj, struct opSet *msg)
     return rv;
 }
 
+/* For AROS, invoke the superclass DTM_PROCLAYOUT, then return the result
+ * of this datatype's asynchronous layout update.
+ */
 IPTR dtm_proclayout(Class *cl, Object *obj, struct gpLayout *msg)
 {
     DoSuperMethodA(cl, obj, (Msg)msg);
@@ -1670,6 +1764,9 @@ IPTR dtm_proclayout(Class *cl, Object *obj, struct gpLayout *msg)
 
 #else /* !defined(__AROS__) */
 
+/* On non-AROS targets, dispatch the datatype class method IDs to their local
+ * handlers or the superclass.
+ */
 IPTR class_dispatcher(Class *cl, Object *obj, Msg msg)
 {
    CLASSBASE;
