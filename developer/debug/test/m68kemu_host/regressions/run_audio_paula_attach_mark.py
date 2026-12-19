@@ -82,6 +82,7 @@ def prepare(root, output):
         'audio_close_finish', 'audio_copy_is_bound',
         'audio_close', 'port_targets_other', 'input_reply_may_be_linked',
         'io_disarm_reply_ports', 'io_drain_bounded',
+        'io_do_request',
         'm68k_CloseDevice', 'm68k_DoIO', 'm68k_SendIO',
         'm68k_CheckIO', 'm68k_WaitIO', 'm68k_AbortIO',
     ]

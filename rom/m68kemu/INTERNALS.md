@@ -701,6 +701,8 @@ when there is no timer deadline.
 - Calls that wait release the lock around the native call: `Wait`, `WaitPort` on
   a native port, `Delay`, `DoIO`, `WaitIO`, `ObtainSemaphore` on a native
   semaphore, and the 68k semaphore and port waits.
+  A serviced timer request releases the lock for each sleep and collects
+  the completed reply under the lock.
   `RemTask` of another AddTask runner releases the lock while waiting for
   teardown or detachment.
 - `Forbid`/`Permit` count `ctx->forbid`; `Disable`/`Enable` count both
@@ -832,6 +834,8 @@ The private signal wakes the bridge wait after a full lock release and
 scheduling of the target. This covers `Wait()`, timer-backed `Delay()`, and
 `WaitPort()` on a program port or a native port with `mp_Flags == PA_SIGNAL`
 signalling the target. A stopped timer-backed Delay reaps its timer request.
+A serviced timer request also wakes, then resumes the device's native stop
+and collection path.
 An AddTask runner with its own task state normally uses its `UNIT_MICROHZ`
 timer even without a chipset deadline and checks for removal between fallback
 ticks. On the orphan task state, Delay can take the older native route and
@@ -2016,7 +2020,26 @@ A native child's exit hook clears its
 registry slot and releases its context reference. The last release can
 run context cleanup.
 
-Program calls to `WaitIO()` and `DoIO()` use their existing waiting rules.
+For a pending `timer.device` request, `WaitIO()` uses the same sleep and
+interrupt dispatch as Exec `Wait()`. It checks the exact request before
+sleeping and after each wake. It includes a caller-owned signal port's bit
+and probes at least every 20 ms of scheduled sleep, since even a live port
+can be disarmed. Native `WaitIO()` removes only that reply. If other messages
+remain on the port, the bridge restores a consumed reply signal. A nested
+`WaitIO()` on the marked timer returns `IOERR_NOCMD`. Submissions cannot
+reuse the slot. If a program `GetMsg()` takes the reply first, it marks the
+native message free and leaves the slot hold for the waiter.
+Quick or completed requests need no sleep. Without a current CPU, a usable
+private timer or a reply port, or with a recursive lock hold, the native
+path remains in use. A fault or removal ends service without abandoning
+the request. If the Process port is lost during service, the waiter returns
+`IOERR_NOCMD` and leaves the binding retained without touching the port.
+
+Timer `DoIO()` sets the flags to `IOF_QUICK`, clears the message type and
+calls `BeginIO()` once under the program lock. A quick command returns
+directly. Otherwise the request is pending for `AbortIO()` and uses the
+same serviced wait. Its native fallback collects with `WaitIO()`.
+
 Synchronous audio `DoIO()` uses the request's existing destination,
 which can fail to wake the caller if it signals another task or has
 been disarmed. Native Paula, abort, synchronous I/O and close calls,
@@ -2163,9 +2186,12 @@ m68k: OpenDevice(name, unit, io, flags)   reply port → native port (shadow or 
                                           CmpTime, ReadEClock, GetSysTime; console.device's
                                           RawKeyConvert) are thunks; io_Unit as a handle
 m68k: DoIO / WaitIO                       DoIO: reply port resolved again if idle; io_in;
+                                          timer DoIO: BeginIO once, quick returns directly
+                                          timer waits: service interrupts while pending
                                           lock released around the native call
                                           io_out unless stopped during the wait
                                           WaitIO: IOERR_NOCMD on a retained Process binding
+                                          or a timer request with an active waiter
 m68k: SendIO / BeginIO                    reply port resolved again if idle; io_in; native
                                           call; io_out at once for IOF_QUICK
 m68k: CheckIO                             zero if unmapped, unfinished, a marked audio copy,
@@ -2602,6 +2628,9 @@ Further limitations visible in the code:
   have thunks.
 - Only the `INTB_VERTB` interrupt server runs; `AddIntServer` ignores other
   interrupts, and no CIA or custom chip interrupt is raised.
+- A task waiting in `WaitIO()` or `DoIO()` on a device other than
+  timer.device, or in a DOS call that blocks, is not served chipset
+  interrupts until the call returns.
 - `workbench.library` App* registrations succeed with a token, but no
   AppMessage is ever delivered.
 - `FindSemaphore` on a system semaphore returns a handle whose fields the
