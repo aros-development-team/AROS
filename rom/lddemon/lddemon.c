@@ -255,6 +255,15 @@ static struct Library *LDInit(BPTR seglist, struct List *list, STRPTR resname, s
             if(    res->rt_MatchWord == RTC_MATCHWORD
                 && res->rt_MatchTag == res )
             {
+                /* Reject only autoinit residents that Exec would add to another
+                   list. CallLDInit would unload the segment with the node still linked. */
+                if ((res->rt_Flags & RTF_AUTOINIT) &&
+                    ((res->rt_Type == NT_DEVICE && list != &SysBase->DeviceList) ||
+                     ((res->rt_Type == NT_LIBRARY || res->rt_Type == NT_HIDD) &&
+                      list != &SysBase->LibList) ||
+                     (res->rt_Type == NT_RESOURCE && list != &SysBase->ResourceList)))
+                    return NULL;
+
                 D(bug("[LDInit] Calling InitResident(%p) on %s\n", res, res->rt_Name));
                 /* AOS compatibility requirement.
                  * Ramlib ignores InitResident() return code.
