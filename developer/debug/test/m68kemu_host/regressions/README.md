@@ -2111,6 +2111,8 @@ guest and verifies that a failed open leaves the caller's key alone.
 Run `make test-device-base-version` in the same directory, or add `-sanitize`
 to the target. It checks version and revision on new and reused bases, and
 opens with a full library table or a NULL native `io_Device`.
+It also checks that only the library calls `OpenLibrary` when building
+library, device and CIA resource bases. Both CIA resources report 0.0.
 
 Run `make test-opendevice-fail-clear` there, or add `-sanitize` to the target.
 It checks request fields on success and failure, refusal of invalid requests,

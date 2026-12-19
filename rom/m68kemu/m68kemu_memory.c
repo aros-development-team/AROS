@@ -852,10 +852,12 @@ refuse:
     return 0;
 }
 
-ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, UWORD lib_id,
-                            const char *name, UWORD num_vectors,
-                            const struct M68KThunkEntry *thunks, ULONG num_thunks,
-                            const struct M68KThunkEntry *gen_thunks, ULONG num_gen_thunks)
+/* Only libraries have a native library name to look up. Opening a device or
+   resource as a library can load a second copy from the program's directory. */
+static ULONG setup_base(struct M68KEmuContext *ctx, UWORD lib_id,
+                        const char *name, const char *lib_name, UWORD num_vectors,
+                        const struct M68KThunkEntry *thunks, ULONG num_thunks,
+                        const struct M68KThunkEntry *gen_thunks, ULONG num_gen_thunks)
 {
     ULONG vectors_size, total_size, region_offset, base_addr;
     UWORD i;
@@ -876,10 +878,10 @@ ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, UWORD lib_id,
     const struct M68KStructLayout *base_layout = NULL;
     ULONG base_size = (lib_id == 0) ? M68K_SIZEOF_EXECBASE : M68K_SIZEOF_LIBRARY;
 
-    if (name && lib_id != 0)
+    if (lib_name && lib_id != 0)
     {
         for (i = 0; base_layouts[i].lib; i++)
-            if (strcmp(name, base_layouts[i].lib) == 0)
+            if (strcmp(lib_name, base_layouts[i].lib) == 0)
             {
                 base_layout = shadow_find_layout(base_layouts[i].layout);
                 if (base_layout && base_layout->m68k_size > base_size)
@@ -918,15 +920,15 @@ ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, UWORD lib_id,
        lib_Version against the version it was built for. Report the native
        library's numbers. */
     {
-        struct Library *native = name ? OpenLibrary((CONST_STRPTR)name, 0) : NULL;
+        struct Library *native = (lib_name) ? OpenLibrary((CONST_STRPTR)lib_name, 0) : NULL;
         UWORD ver = native ? native->lib_Version : 0;
         UWORD rev = native ? native->lib_Revision : 0;
 
         /* Built-in 68k math libraries provide the AmigaOS 3.1 API. */
-        if (!native && name)
+        if (!native && lib_name)
         {
             for (ULONG i = 0; i < m68kemu_math_libs_count; i++)
-                if (strcmp(name, m68kemu_math_libs[i].name) == 0)
+                if (strcmp(lib_name, m68kemu_math_libs[i].name) == 0)
                 {
                     ver = 40;
                     break;
@@ -936,9 +938,9 @@ ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, UWORD lib_id,
         {
             shadow_register(ctx, base_addr, native, base_layout->shadow_type);
             shadow_sync(ctx, base_layout, base_addr, native);
-            if (strcmp(name, "intuition.library") == 0)
+            if (strcmp(lib_name, "intuition.library") == 0)
                 m68k_publish_screens(ctx, base_addr, native);
-            else if (strcmp(name, "graphics.library") == 0)
+            else if (strcmp(lib_name, "graphics.library") == 0)
                 m68k_publish_gfxbase(ctx, base_addr, native);
         }
         if (native)
@@ -968,6 +970,22 @@ ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, UWORD lib_id,
 
     m68k_engine_invalidate(ctx);       /* 68k code was written: what an engine translated there is void */
     return base_addr;
+}
+
+ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, UWORD lib_id,
+                            const char *name, UWORD num_vectors,
+                            const struct M68KThunkEntry *thunks, ULONG num_thunks,
+                            const struct M68KThunkEntry *gen_thunks, ULONG num_gen_thunks)
+{
+    return setup_base(ctx, lib_id, name, name, num_vectors, thunks, num_thunks,
+                      gen_thunks, num_gen_thunks);
+}
+
+ULONG M68KEmu_SetupDeviceOrResource(struct M68KEmuContext *ctx, const char *name,
+                                    UWORD num_vectors, const struct M68KThunkEntry *thunks,
+                                    ULONG num_thunks)
+{
+    return setup_base(ctx, ctx->num_libs, name, NULL, num_vectors, thunks, num_thunks, NULL, 0);
 }
 
 ULONG M68KEmu_FindLibBase(struct M68KEmuContext *ctx, const char *name)

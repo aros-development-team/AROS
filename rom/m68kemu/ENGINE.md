@@ -1011,7 +1011,8 @@ one line.
 The start and counters lines are recorded as Information in `log.resource`.
 
 Invalidation (section 8) is called for all memory at the three loaders,
-`M68KEmu_SetupLibBase`, the two stubs that thunks write into the heap, the
+`M68KEmu_SetupLibBase`, `M68KEmu_SetupDeviceOrResource`, the two stubs that
+thunks write into the heap, the
 exec calls `CacheClearU`, `CacheClearE` and `CacheControl`, and at CINV or
 CPUSH.
 
