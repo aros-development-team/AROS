@@ -216,7 +216,8 @@ memory.
   natively (GCC 14), sanitized and at `-O2`; riscv64 under qemu-riscv64
   (GCC 14, `-O2`, `-march=rv64gc_zba_zbb`).
 - **Against Moira.** The same directory compares the engine with Moira,
-  the interpreter of `m68kemu.library`, one random instruction at a time:
+  the interpreter of `m68kemu.library`, one instruction at a time. Both
+  random mode and the first-word sweep (`make check-sweep`) compare
   registers, flags and memory. Two million cases in `make check`, and
   fifty million more with other seeds, for AArch64: none differs. x86_64
   and riscv64 give the same counts as AArch64 for the same seed, and none

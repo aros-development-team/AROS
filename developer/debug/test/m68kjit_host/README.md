@@ -167,8 +167,8 @@ memory as 0), and dispatches the few library calls the test programs make.
 `m68kjit_moira_compare` runs one instruction at a time on the engine and on
 Moira, the interpreter of `m68kemu.library`, set up as that library sets it
 up (68LC040), and compares D0-D7, A0-A7, the PC, the status register and
-every byte of memory. Each case has a random opcode with random extension
-words, random registers and flags, and random memory. Half of the opcodes
+every byte of memory. In random mode each case has a random opcode with random
+extension words, registers, flags and memory. Half of the opcodes
 are drawn from all 65536 words, half from the groups whose results are
 easy to get wrong: shifts and rotates, bit fields, ADDX, SUBX and NEGX, CAS
 and CAS2, the long and the word multiplications and divisions, MOVEP, the
@@ -191,6 +191,29 @@ DBcc.
 `m68kjit_moira_compare [cases [seed [examples [names]]]]` prints the counts
 and returns 0 when no case differs. It links Moira from
 `rom/m68kemu/Moira`, so it needs that submodule.
+
+`make check-sweep` runs the same program at `-O2` with `--sweep`, separately
+from `make check`. Use `make check-sweep SWEEP=n` or
+`build/o2/m68kjit_moira_compare --sweep n` for a positive decimal number of
+cases per first word. The word and one-based case number seed the entire
+image, extension words and registers. Increasing the count preserves earlier
+inputs. The first cases of `80C1` and `4C41` exercise a zero word quotient
+and signed long overflow respectively.
+
+The sweep visits every first word. It samples operands and extensions and
+checks one instruction at a time, so it cannot establish coverage of every
+encoding or of instruction sequences. A-line words bypass Moira and must
+stop the engine at that word with nothing changed. They appear separately
+within the exceptions and stops total. A decline checks for unchanged state.
+The program does not replay the handoff to the interpreter.
+
+The table groups equal translations and declines by the high nibble.
+The sweep counts differences between Moira and the division expectations
+separately and still checks the engine against those expectations. An engine
+difference takes priority as `DIFFERENT` and makes the run fail. The program
+prints the first such differences with input bytes and both values for each
+changed register, flag or memory byte. Unstable probes and ambiguous division
+results are discarded.
 
 Moira divides in C. Its DIVS.L of 0x8000000000000000 by -1 overflows the C
 division, which x86 stops with SIGFPE; on such a host that case gives Moira
