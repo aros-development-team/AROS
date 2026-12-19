@@ -72,13 +72,15 @@
         return -1;
     }
 
-    /* Serialise the reference-count decrement and the final teardown
-       against other Tasks sharing this fcb. When the count reaches zero
-       no other Task holds a reference, so releasing the lock immediately
-       before FreeVec() is safe. */
-    __fcb_lock(fdesc->fcb);
-    if (--fdesc->fcb->opencount == 0)
+    /* Only the last descriptor on the fcb waits for I/O that is still
+       running on the handle (io_lock) before it closes it: another
+       descriptor of the same file, held by a child or left by dup(), goes
+       without waiting for a read that a Task is blocked in. When the count
+       reaches zero no other Task holds a reference, so releasing the lock
+       immediately before FreeVec() is safe. */
+    if (__fcb_release(fdesc->fcb) == 0)
     {
+        __fcb_lock(fdesc->fcb);
         /* Due to a *stupid* behaviour of the dos.library we cannot handle closing failures cleanly :-(
         if (
             !(fdesc->fcb->privflags & _FCB_DONTCLOSE_FH) &&
@@ -112,8 +114,6 @@
         __flock_release(fdesc->fcb);
         FreeVec(fdesc->fcb);
     }
-    else
-        __fcb_unlock(fdesc->fcb);
 
     __free_fdesc(fdesc);
     __setfdesc(fd, NULL);

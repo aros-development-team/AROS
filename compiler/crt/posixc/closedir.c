@@ -62,16 +62,14 @@
         return -1;
     }
 
-    __fcb_lock(desc->fcb);
-    if (--desc->fcb->opencount == 0)
+    if (__fcb_release(desc->fcb) == 0)
     {
+        __fcb_lock(desc->fcb);
         UnLock(desc->fcb->handle);
         __fcb_unlock(desc->fcb);
         __flock_release(desc->fcb);
         FreeVec(desc->fcb);
     }
-    else
-        __fcb_unlock(desc->fcb);
     __free_fdesc(desc);
     __setfdesc(dir->fd, NULL);
 

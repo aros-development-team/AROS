@@ -54,6 +54,33 @@ typedef struct _fcb
 static inline void __fcb_lock(fcb *f)   { if (f) ObtainSemaphore(&f->io_lock); }
 static inline void __fcb_unlock(fcb *f) { if (f) ReleaseSemaphore(&f->io_lock); }
 
+/* Count the descriptors on an fcb. io_lock is not taken for this: a Task
+   that waits in a read holds it for as long as the read takes, and a
+   descriptor must be dup'd, inherited or closed meanwhile (a child started
+   while a thread of the program reads a pipe inherits that pipe). Both
+   return the new count. */
+static inline unsigned int __fcb_retain(fcb *f)
+{
+    unsigned int count;
+
+    Forbid();
+    count = ++f->opencount;
+    Permit();
+
+    return count;
+}
+
+static inline unsigned int __fcb_release(fcb *f)
+{
+    unsigned int count;
+
+    Forbid();
+    count = --f->opencount;
+    Permit();
+
+    return count;
+}
+
 /* privflags */
 #define _FCB_ISDIR        ((unsigned int)1<<0)
 #define _FCB_DONTCLOSE_FH ((unsigned int)1<<1)

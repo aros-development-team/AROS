@@ -56,6 +56,10 @@ static void __set_errno(struct PosixCIntBase *PosixCBase, int enval)
    its creator's table. */
 static struct PosixCIntBase *__fd_owner(struct PosixCIntBase *PosixCBase)
 {
+    /* The Task that pretends to be its vfork() child uses the child's table */
+    if (PosixCBase->fd_pretend_task && PosixCBase->fd_pretend_task == FindTask(NULL))
+        return PosixCBase->fd_pretend_owner;
+
     return PosixCBase->fd_owner ? PosixCBase->fd_owner : PosixCBase;
 }
 
@@ -301,18 +305,26 @@ static int __getfdslot_from(int wanted_fd, int startfd)
        numbers in the system-wide fd.library table (see __setfdesc()). */
     if (wanted_fd > STDERR_FILENO && __fdlib_available(PosixCBase)) {
         struct Library *FDBase = PosixCBase->PosixCFDBase;
-        /* A vfork child inherits the parent's descriptor table (__copy_fdarray);
-           those fd numbers are already reserved system-wide by the parent as
-           FD_OWNER_POSIXC and are shared, not re-created.  Re-reserving them
-           would fail and abort the child's posixc OpenLib (seen as a spurious
-           ENOMEM from fork()).  Only reserve numbers not already owned by us. */
-        if (FD_GetOwner(wanted_fd) != FD_OWNER_POSIXC) {
+        /* A vfork child inherits the parent's descriptor table (__copy_fdarray),
+           and dup2() may name a number another table still holds: such a
+           number is already reserved system-wide as FD_OWNER_POSIXC, and
+           reserving it again fails.  This table takes a reference of its own
+           on the reservation instead, which its close() gives back: the
+           number stays reserved for the other table until that one closes
+           it too. */
+        for (;;) {
             error = FD_Reserve(wanted_fd, FD_OWNER_POSIXC, NULL);
-            if (error) {
-                FD_UNLOCK(PosixCBase);
-                __set_errno(PosixCBase, error);
-                return -1;
-            }
+            if (error != EBUSY || FD_GetOwner(wanted_fd) != FD_OWNER_POSIXC)
+                break;
+            error = FD_Retain(wanted_fd, FD_OWNER_POSIXC);
+            if (error != EBADF)
+                break;
+            /* the other table released the number in between: reserve it */
+        }
+        if (error) {
+            FD_UNLOCK(PosixCBase);
+            __set_errno(PosixCBase, error);
+            return -1;
         }
     }
 
@@ -739,11 +751,10 @@ static int __copy_fdarray(fdesc **__src_fd_array, int fd_slots)
 
             FD_ARRAY(PosixCBase)[i]->fdflags = __src_fd_array[i]->fdflags;
             FD_ARRAY(PosixCBase)[i]->fcb = __src_fd_array[i]->fcb;
-            /* The source (parent) may still be using this fcb - bump its
-               shared reference count atomically. */
-            __fcb_lock(FD_ARRAY(PosixCBase)[i]->fcb);
-            FD_ARRAY(PosixCBase)[i]->fcb->opencount++;
-            __fcb_unlock(FD_ARRAY(PosixCBase)[i]->fcb);
+            /* The source (parent) may still be using this fcb, a thread of
+               it even waiting in a read on it: count the new descriptor
+               without waiting for that I/O. */
+            __fcb_retain(FD_ARRAY(PosixCBase)[i]->fcb);
         }
     }
 
