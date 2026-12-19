@@ -987,7 +987,7 @@ with another size, as bad. The native side hands out the one configured
 bitmap or, for the lifecycle group, bitmaps of a pool, and counts each
 one's releases.
 
-The fixture defines 205 checks in four groups. The 105 contract checks call the
+The bitmap contract checks call the
 thunk with a friend bitmap given as NULL, as a registered shadow, as a
 Screen's bitmap, as a handle and as a guest planar structure, each with
 three distinct, valid native bitmap objects. These replace the old synthetic
@@ -1058,23 +1058,22 @@ rasters back, with what the program drew copied into them, and its
 ownership record is released. The existing datatype
 fixture continues to exercise the same helper with read-only snapshots.
 
-The runner accepts the pre-projection source with `--source-root` too:
-absent plane helpers are omitted and context cleanup is a fixture no-op,
-so the added metadata, plane, coherence and rollback checks fail as test
-assertions rather than failing to extract a newly introduced function.
-This supports a before/after run without changing this fixture.
+The source tree must register the manual `VideoControl` thunk at -708.
+The runner extracts it with the tag converter, tag walker and the ColorMap,
+ViewPort and ViewPortExtra layouts. A native stub answers queries so the
+fixture can read the signed `DisplayClip` bounds through the program's item
+and replay the SET without changing the list. It also checks a mode ID,
+control tags and chained lists, a partial reply on error, a display handle
+and the zero data left on projection failure.
 
 The fixture prints a `FAIL:` line for a failed check, the `contract`,
 `failures`, `lifecycle` and `projection` group lines and a final
-`bitmap result: 205 checks, <n> failed` line. Its exit status is 1 when
+`bitmap result: <total> checks, <n> failed` line. Its exit status is 1 when
 any check failed, which make reports as an error. The contract and
 failures groups test the result projection and the rollback that the
-AllocBitMap change introduces: on a tree without that change the manual
-thunk is already registered, the runner prepares the same functions, and
-checks in both groups fail. The lifecycle group tests the paired
-`FreeBitMap`: on a tree whose LVO -924 is the generated thunk, which frees
-the native bitmap and keeps the guest BitMap registered, checks of that
-group fail and the other two groups pass. Sanitized runs disable leak
+AllocBitMap change introduces. The lifecycle group tests the paired
+`FreeBitMap` and catches a bitmap that stays registered after native free.
+Sanitized runs disable leak
 detection by default; `ASAN_OPTIONS` can override it.
 
 `--prepare-only --build-dir /tmp/bitmap-result` emits the actual production

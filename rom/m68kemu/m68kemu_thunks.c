@@ -45,6 +45,7 @@
 #include <graphics/scale.h>
 #include <graphics/sprite.h>
 #include <graphics/text.h>
+#include <graphics/videocontrol.h>
 #include <intuition/intuition.h>
 #include <intuition/screens.h>
 #include <intuition/imageclass.h>
@@ -11455,6 +11456,97 @@ const struct M68KThunkEntry m68kemu_thunks_keymap_manual[] = {
 const ULONG m68kemu_thunks_keymap_manual_count = 1;
 
 /* ── Graphics manual thunks (shadow RastPort) ── */
+static ULONG video_viewport(struct M68KEmuContext *ctx, struct ViewPort *vp)
+{
+    IPTR offset = (IPTR)vp - (IPTR)ctx->mem;
+
+    if (!vp)
+        return 0;
+    if (offset < ctx->mem_size)
+        return (ULONG)offset;
+    /* A Screen already has its ViewPort at a fixed address. */
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (!ctx->shadow_map[i].saved_addr_only && ctx->shadow_map[i].type == 6 &&
+            ctx->shadow_map[i].native_ptr == vp)
+            return ctx->shadow_map[i].m68k_addr;
+    return shadow_create_by_name(ctx, "ViewPort", vp);
+}
+
+static ULONG video_extra(struct M68KEmuContext *ctx, struct ViewPortExtra *extra)
+{
+    IPTR offset = (IPTR)extra - (IPTR)ctx->mem;
+    ULONG m;
+
+    /* A previous SET can have supplied the program's own structure. */
+    if (offset < ctx->mem_size)
+        return (ULONG)offset;
+    m = shadow_create_by_name(ctx, "ViewPortExtra", extra);
+    if (!m)
+        return 0;
+    /* The layout copies DisplayClip. Link the ViewPort and fill the public
+       fields between DriverData and cop1ptr that the layout skips. */
+    m68k_write32(ctx, m + 24, video_viewport(ctx, extra->ViewPort));
+    m68k_write16(ctx, m + 48, extra->Flags);
+    for (unsigned i = 0; i < 2; i++)
+    {
+        m68k_write16(ctx, m + 50 + 4 * i, extra->Origin[i].x);
+        m68k_write16(ctx, m + 52 + 4 * i, extra->Origin[i].y);
+    }
+    return m;
+}
+
+static ULONG video_data(struct M68KEmuContext *ctx, const struct TagItem *reply)
+{
+    if (!reply->ti_Data)
+        return 0;
+    switch (reply->ti_Tag)
+    {
+    case VTAG_VIEWPORTEXTRA_SET:
+        return video_extra(ctx, (struct ViewPortExtra *)reply->ti_Data);
+    case VTAG_ATTACH_CM_SET:
+        return video_viewport(ctx, (struct ViewPort *)reply->ti_Data);
+    case VTAG_NORMAL_DISP_SET:
+    case VTAG_COERCE_DISP_SET:
+        return m68k_bptr_out(ctx, (BPTR)reply->ti_Data);
+    case VTAG_BATCH_ITEMS_SET:
+    case VTAG_ALPHAHOOK_SET:
+        return 0;
+    default:
+        return (ULONG)reply->ti_Data;
+    }
+}
+
+/* -708: VideoControl(A0=cm, A1=tags). A bad tag need not prevent replies
+   to other items. Walk the same effective items as the flattened array. */
+static IPTR thunk_gfx_VideoControl_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct ColorMap *cm = THUNK_PTR(0);
+    ULONG state = THUNK_A(1);
+    struct TagItem *tags = m68k_to_native_taglist(ctx, state);
+    ULONG result = VideoControl(cm, tags);
+
+    if (!tags)
+        return result;
+    for (struct TagItem *t = tags; t->ti_Tag != TAG_DONE; t++)
+    {
+        ULONG item = m68k_next_tag(ctx, &state);
+        ULONG data;
+
+        if (!item)
+            break;
+        /* Every in-place answer changes ti_Tag. Leave translated inputs alone. */
+        if (m68k_read32(ctx, item) == t->ti_Tag)
+            continue;
+        data = video_data(ctx, t);
+        m68k_write32(ctx, item + 4, data);
+        /* Keep GET on projection failure. A native NULL is a valid reply. */
+        if (data || !t->ti_Data)
+            m68k_write32(ctx, item, t->ti_Tag);
+    }
+    FreeVec(tags);
+    return result;
+}
+
 /* -792: GetVPModeID(A0=vp) -> D0=modeID. A ViewPort the program found through
    an untranslated pointer resolves to nothing; answer INVALID_ID instead of
    handing graphics.library a NULL. */
@@ -12328,6 +12420,7 @@ const struct M68KThunkEntry m68kemu_thunks_graphics_manual[] = {
     { 258, thunk_gfx_AreaDraw_m },
     { 264, thunk_gfx_AreaEnd_m },
     { 330, thunk_gfx_Flood_m },
+    { 708, thunk_gfx_VideoControl_m },
     { 792, thunk_graphics_GetVPModeID_checked },
     { 942, thunk_gfx_ChangeVPBitMap_m },
     { 726, thunk_graphics_FindDisplayInfo_h },
