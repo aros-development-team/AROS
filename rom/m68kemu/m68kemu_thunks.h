@@ -10,10 +10,13 @@
 #include <exec/types.h>
 
 struct M68KEmuContext;
+struct RastPort;
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+ULONG m68k_method_rp(struct M68KEmuContext *ctx, struct RastPort *rp, ULONG *owned);
 
 /* Moira register access wrappers (defined in m68kemu_moira.cpp) */
 ULONG M68KEmu_GetD(void *cpu, int n);

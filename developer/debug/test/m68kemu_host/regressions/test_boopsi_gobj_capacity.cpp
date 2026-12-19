@@ -287,6 +287,9 @@ static Object *NewObjectA(Class *cl, unsigned char *, TagItem *t)
 #undef NULL
 #define NULL nullptr
 #include "intern.inc"
+/* This fixture sends no drawing methods or GadgetInfo. */
+static BOOL method_out(M68KEmuContext *, ULONG, Msg, struct MethodShadows *) { return TRUE; }
+static void method_done(M68KEmuContext *, const struct MethodShadows *) {}
 #include "boopsi.inc"
 
 static unsigned checks = 0, failures = 0;

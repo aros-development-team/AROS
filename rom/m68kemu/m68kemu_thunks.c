@@ -2286,7 +2286,7 @@ static ULONG setup_window_shadow(struct M68KEmuContext *ctx, struct Window *w)
             m68k_write16(ctx, ml + M68K_LAYER_BOUNDS + 2, (UWORD)w->WLayer->bounds.MinY);
             m68k_write16(ctx, ml + M68K_LAYER_BOUNDS + 4, (UWORD)w->WLayer->bounds.MaxX);
             m68k_write16(ctx, ml + M68K_LAYER_BOUNDS + 6, (UWORD)w->WLayer->bounds.MaxY);
-            shadow_register(ctx, ml, w->WLayer, 30);
+            shadow_register(ctx, ml, w->WLayer, M68K_SHADOW_LAYER);
             m68k_write32(ctx, mw + M68K_WIN_WLAYER, ml);
             if (mrp) m68k_write32(ctx, mrp + M68K_RP_LAYER, ml);
         }
@@ -6278,7 +6278,7 @@ struct BitMap *m68k_bitmap_in(struct M68KEmuContext *ctx, ULONG mb, struct BitMa
    gets a native twin, made once; the program's fields are copied in before
    every call, and rp_state_out() copies pens and text state back after */
 #define SHADOW_OWNRP 14
-#define SHADOW_NATIVE_RP 3  /* a Window's or a Screen's RastPort */
+#define SHADOW_NATIVE_RP 3  /* Window, Screen or BOOPSI method RastPort */
 struct M68KOwnRP { struct RastPort rp; struct BitMap bm; UBYTE seen[M68KEMU_RP_SEEN_SIZE]; };
 
 /* Where the bridge keeps what it last saw or wrote in a 68k RastPort:
@@ -6494,6 +6494,44 @@ static void rp_state_out(struct M68KEmuContext *ctx, ULONG mrp, struct RastPort 
     m68k_write16(ctx, mrp + 64, rp->TxSpacing);
     if ((seen = rp_seen(ctx, mrp, rp)))
         memcpy(seen, ctx->mem + mrp + 24, M68KEMU_RP_SEEN_SIZE);
+}
+
+/* A BOOPSI method may borrow a window port or receive a short-lived clone.
+   Only the call that registered the port removes it, even across nested draws. */
+ULONG m68k_method_rp(struct M68KEmuContext *ctx, struct RastPort *rp, ULONG *owned)
+{
+    ULONG mrp, layer = 0, bitmap = 0;
+
+    *owned = 0;
+    if (!rp)
+        return 0;
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+    {
+        APTR p = ctx->shadow_map[i].native_ptr;
+        UWORD type = ctx->shadow_map[i].type;
+
+        if (!p || ctx->shadow_map[i].saved_addr_only)
+            continue;
+        if (p == rp && (type == SHADOW_NATIVE_RP || type == SHADOW_OWNRP))
+            return ctx->shadow_map[i].m68k_addr;
+        if (p == rp->Layer && type == M68K_SHADOW_LAYER)
+            layer = ctx->shadow_map[i].m68k_addr;
+        if (p == rp->BitMap)
+            bitmap = ctx->shadow_map[i].m68k_addr;
+    }
+    mrp = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_RASTPORT, MEMF_CLEAR);
+    if (!mrp)
+        return 0;
+    if (!shadow_register(ctx, mrp, rp, SHADOW_NATIVE_RP))
+    {
+        M68KEmu_HeapFree(ctx, mrp, M68K_SIZEOF_RASTPORT);
+        return 0;
+    }
+    *owned = mrp;
+    m68k_write32(ctx, mrp + M68K_RP_LAYER, layer);
+    m68k_write32(ctx, mrp + 4, bitmap);
+    rp_state_out(ctx, mrp, rp, TRUE);
+    return mrp;
 }
 
 /* graphics -240: Move(A1=rp, D0=x, D1=y) */
