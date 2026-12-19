@@ -119,6 +119,7 @@ struct M68KEmuContext {
         BOOL owned;
 #endif
     } menustrips[M68KEMU_MAX_MENUSTRIPS];
+    ULONG menustrip_windows[M68KEMU_MAX_MENUSTRIPS];
     struct { ULONG m68k; APTR native; } gtmenus[M68KEMU_MAX_GTMENUS];
 };
 
@@ -529,6 +530,9 @@ static void test_ibrowse_freemenus_before_closewindow(void)
 
     CHECK(call_set_menu(&ctx, mw, mm) == TRUE && w->MenuStrip == nm,
           "SetMenuStrip attaches GadTools strip");
+    CHECK(m68k_read32(&ctx, mw + Window_MenuStrip) == mm, "Window copy holds the GadTools strip");
+    CHECK(!call_set_menu(&ctx, mw, 0) && w->MenuStrip == nm &&
+          m68k_read32(&ctx, mw + Window_MenuStrip) == mm, "null menu leaves both strips alone");
     call_free_menus(&ctx, mm);
     CHECK(g_freed_while_attached == 0,
           "FreeMenus detaches attached window via ClearMenuStrip before native FreeMenus");
@@ -588,7 +592,12 @@ static void test_shared_gt_strip_two_windows(void)
 
     CHECK(call_set_menu(&ctx, mw1, mm) == TRUE && w1->MenuStrip == nm, "attach shared gt to w1");
     CHECK(call_set_menu(&ctx, mw2, mm) == TRUE && w2->MenuStrip == nm, "attach shared gt to w2");
+    /* Seed the copies so a missing SetMenuStrip write cannot hide a missing clear. */
+    m68k_write32(&ctx, mw1 + Window_MenuStrip, mm);
+    m68k_write32(&ctx, mw2 + Window_MenuStrip, mm);
     call_free_menus(&ctx, mm);
+    CHECK(!m68k_read32(&ctx, mw1 + Window_MenuStrip) && !m68k_read32(&ctx, mw2 + Window_MenuStrip),
+          "FreeMenus clears both Window copies");
     CHECK(g_freed_while_attached == 0 && w1->MenuStrip == NULL && w2->MenuStrip == NULL,
           "FreeMenus detaches BOTH windows sharing a GadTools strip before native FreeMenus");
     call_close_window(&ctx, mw1);
@@ -643,14 +652,27 @@ static void test_other_call_orders_and_manual_ownership(void)
           "both GadTools strips still live after double SetMenuStrip");
 
     /* ClearMenuStrip + ResetMenuStrip (same thunk) + FreeMenus + CloseWindow */
+    m68k_write32(&ctx, mw1 + Window_MenuStrip, gt2);
     call_clear_menu(&ctx, mw1);
+    CHECK(!m68k_read32(&ctx, mw1 + Window_MenuStrip), "ClearMenuStrip clears the Window copy");
     CHECK(w1->MenuStrip == NULL && live_gt_allocs() == 6, "ClearMenuStrip does not free gt2");
+    m68k_write32(&ctx, mw1 + Window_MenuStrip, 0);
     CHECK(call_set_menu(&ctx, mw1, gt2) == TRUE && w1->MenuStrip == nm2, "ResetMenuStrip(w1, gt2)");
+    CHECK(m68k_read32(&ctx, mw1 + Window_MenuStrip) == gt2, "ResetMenuStrip restores the strip");
     /* Switch from GadTools strip to manual strip, then to second manual strip */
     CHECK(call_set_menu(&ctx, mw1, raw1) == TRUE && w1->MenuStrip != NULL && live_manual_allocs() == 3,
           "switch from gt2 to manual raw1 allocates 3 native blocks");
+    {
+        struct FakeCpu cpu = { .d = { FULLMENUNUM(0, 0, NOSUB) } };
+        cpu.a[0] = m68k_read32(&ctx, mw1 + Window_MenuStrip);
+        CHECK(cpu.a[0] == raw1, "SetMenuStrip stores the program's strip address");
+        CHECK(thunk_intuition_ItemAddress_t(&ctx, &cpu) ==
+              m68k_read32(&ctx, raw1 + M68K_MENU_FIRST),
+              "ItemAddress finds the first item using the Window copy");
+    }
     CHECK(call_set_menu(&ctx, mw1, raw2) == TRUE && live_manual_allocs() == 3,
           "switch from manual raw1 to manual raw2 frees raw1 cleanly");
+    CHECK(m68k_read32(&ctx, mw1 + Window_MenuStrip) == raw2, "second strip replaces the first");
     /* Attach raw1 to w2 as well (two windows sharing same manual guest strip) */
     CHECK(call_set_menu(&ctx, mw2, raw1) == TRUE && live_manual_allocs() == 6,
           "shared manual strip on w2 allocates independent native copy");

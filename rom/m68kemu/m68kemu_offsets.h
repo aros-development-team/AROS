@@ -163,6 +163,7 @@
 #define M68K_IB_MOUSEY              68
 #define M68K_IB_MOUSEX              70
 #define M68K_WIN_FLAGS              24
+#define M68K_WIN_MENUSTRIP          28
 #define M68K_WIN_TITLE              32
 #define M68K_WIN_FIRSTGADGET        62
 #define M68K_WIN_WSCREEN            46
