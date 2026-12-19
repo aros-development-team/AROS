@@ -174,6 +174,7 @@ MemHeaders' chunk lists, so a program that walks `MemList` sees the real state;
 | Methods in flight per task | 16 | `M68KTaskState.msgstack` |
 | Gadget map | 256 | `M68KEMU_MAX_GADGETS` |
 | Menu/MenuItem map | 512 | `M68KEMU_MAX_MENUITEMS` |
+| Live `CreateMenusA` results | 32 | `M68KEMU_MAX_GTMENUS` |
 | IORequests | 64 | `M68KEMU_MAX_IOREQS` |
 | BOOPSI objects / classes / lists | 512 / 64 / 64 | `M68KEMU_MAX_BOBJS`, `M68KEMU_MAX_BCLASSES`, `M68KEMU_MAX_BLISTS` |
 | Class libraries | 32 | `M68KEMU_MAX_CLIBS` |
@@ -1438,6 +1439,11 @@ strip with `ClearMenuStrip()` before freeing the native menus; `GT_GetIMsg`,
 `GT_ReplyIMsg`, `GT_FilterIMsg`,
 `GT_PostFilterIMsg`; `GetVisualInfoA`/`FreeVisualInfo` return handles.
 `FreeMenus` clears `MenuStrip` in every attached Window copy before freeing the mirror.
+`CreateMenusA` returns zero when the result table, the node map or the heap
+cannot hold the mirror, and releases the partial mirror and the native result.
+Pass the original result to `FreeMenus`. It detaches every tracked window
+whose native strip uses any part of that GadTools allocation and frees
+only that allocation and its mirrors.
 
 **iffparse.library** (`m68kemu_thunks.c`): `AllocIFF()` creates a 12-byte
 `IFFHandle` in guest memory. `InitIFFasDOS()` and `InitIFFasClip()` select
