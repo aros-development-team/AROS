@@ -2,8 +2,10 @@
 
 ARDA (AROS Remote Debug Agent) speaks a line-oriented, text-only protocol
 over TCP connections.  The agent serves up to four clients at the same time
-where the TCP/IP stack allows it (see Transport), and is strictly read-only: no command changes system state, runs programs, writes
-memory or files, or stops tasks.
+where the TCP/IP stack allows it (see Transport).  By default it only reads:
+no command changes system state, runs programs, writes memory or files, or
+signals tasks.  Started with the `CONTROL` switch it also accepts the
+commands that do (see Control mode, Memory inspection and Debugging below).
 
 ## Transport
 
@@ -75,14 +77,14 @@ Error codes (HTTP-flavoured for familiarity):
 | `PING`    | `OK PONG`                                            |
 | `VERSION` | `OK ARDA/1 agent <x.y>`                              |
 | `HELP`    | multi-line: `<NAME> <description>` per command       |
-| `STATUS`  | multi-line `KEY=VALUE`: PROTOCOL, AGENT, UPTIME, PORT, IDLE_LIMIT, PEER, CONNECTIONS, REJECTED, COMMANDS, ERRORS, MAX_LINE, MAX_RESPONSE |
+| `STATUS`  | multi-line `KEY=VALUE`: PROTOCOL, AGENT, UPTIME, PORT, IDLE_LIMIT, PEER, CONNECTIONS, REJECTED, COMMANDS, ERRORS, MAX_LINE, MAX_RESPONSE, CONTROL |
 | `QUIT`    | `OK BYE`, then the agent closes the connection       |
 | `SYSINFO` | multi-line `KEY=VALUE`, see below                    |
 | `MEMORY`  | multi-line `KEY=VALUE` plus one `MEMHEADER ...` record per exec memory header |
 | `TASKS [filter]` | multi-line: `TOTAL=`, `COUNT=`, then one `TASK ...` record per task; `filter` is a case-insensitive substring of the task name |
 | `LOG STATUS` | multi-line `KEY=VALUE` describing the trace ring and log sources |
 | `LOG READ [n] [SINCE=seq] [SRC=agent\|app\|syslog]` | multi-line: `MATCHED=`, `COUNT=`, `NEXT_SEQ=`, then the newest `n` (default 100, max 300) matching `LOG ...` records, oldest first |
-| `LOG CLEAR` | `OK CLEARED <n>`; empties the ring (the only state the agent ever changes, and it is its own) |
+| `LOG CLEAR` | `OK CLEARED <n>`; empties the ring (the only state the agent changes outside control mode, and it is its own) |
 | `NET STATUS` | multi-line `KEY=VALUE`: BSDSOCKET_VERSION, STACK_RELEASE, HOSTNAME, [DOMAIN], INTERFACES, ROUTES_INET, ROUTES_INET6, `DNS=<addr> USECOUNT=<n>` lines, DNS_COUNT, STATS, SOCKETS |
 | `NET INTERFACES` | multi-line: `COUNT=`, then one `IFACE ...` record per interface |
 | `NET ROUTES` | multi-line: `COUNT=`, `COUNT_INET=`, `COUNT_INET6=`, then one `ROUTE ...` record per routing-table entry |
@@ -159,7 +161,7 @@ is for a trusted development network only; there is still no authentication.
 
 | Command | Response |
 |---------|----------|
-| `PUT <path> <size>` | `OK READY`, after which the client sends exactly `size` raw bytes, written to `path` (created or truncated) and the volume flushed (ACTION_FLUSH). Then `OK WROTE <size>`, or `ERR 500 write failed, file incomplete`. A zero `size` answers `OK WROTE 0` with no body. Up to 512 MiB. |
+| `PUT <path> <size>` | `OK READY`, after which the client sends exactly `size` raw bytes, written to `path` (created or truncated) and the volume flushed (ACTION_FLUSH). Then `OK WROTE <size>`, or `ERR 500 write failed, file incomplete`. A zero `size` answers `OK WROTE 0` with no body. Up to 3 GiB. |
 | `GET <path>` | `OK SIZE <n>` followed immediately by `n` raw bytes of the file, or `ERR 404`. |
 | `DIR [path]` | multi-line `ENTRY NAME="..." TYPE=file\|dir SIZE= DATE="..."` records, then `COUNT=`. Without a path: the agent's current directory. |
 | `DELETE <path>` | `OK DELETED` |
@@ -169,7 +171,7 @@ is for a trusted development network only; there is still no authentication.
 | `RUN <output-file> <command line>` | `OK JOB <n>`. The command runs in its own process (user shell, 256 KB stack) with `NIL:` as input and `output-file` as output and error; the agent does not wait. Up to 8 job records are kept; a finished one is reused. |
 | `JOBS` | multi-line `JOB ID= STATE=running\|done RC= OUTPUT="..." STARTED= ELAPSED= COMMAND="..."`, then `COUNT=` |
 | `JOB <n>` | one `JOB` record |
-| `WAIT <n> [secs]` | blocks up to `secs` (default 60, max 600) for job `n`; `OK RC <rc>` or `ERR 408 job still running`. The agent serves nothing else meanwhile. |
+| `WAIT <n> [secs]` | blocks up to `secs` (default 60, max 600) for job `n`; `OK RC <rc>` or `ERR 408 job still running`. Only the waiting client is held up while other clients are served by threads of their own (see Transport); an agent that serves one client at a time serves nothing else meanwhile. |
 | `REBOOT` | `OK REBOOTING`; the agent flushes `SYS:`, closes the connection and calls `ColdReboot()` half a second later. |
 
 Raw bodies are the only place bytes outside printable ASCII travel; the line
