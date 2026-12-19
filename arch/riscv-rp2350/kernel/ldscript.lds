@@ -4,7 +4,8 @@
 
     The boot ROM enters the image at its lowest address, 0x10000000 (XIP
     flash), so _start (.aros.init) comes first, with the IMAGE_DEF block
-    after it in the first 4 KB. Code and read-only data run from flash;
+    after it in the first 4 KB. Code and read-only data run from flash,
+    except RP2350_SRAMCODE (kernel_intern.h), which goes with .data;
     the boot stack, .data (copied from flash by startup.S) and .bss sit
     at the bottom of main SRAM, and the SRAM from _end up to 0x20082000
     is the AROS memory pool (kernel_startup.c). Adapted from
@@ -57,6 +58,14 @@ SECTIONS
     .data : {
         . = ALIGN(16);
         __data_start = .;
+        /* RP2350_SRAMCODE/SRAMDATA (kernel_intern.h): first, so the
+           code runs from SRAM in both images */
+        __sramtext_start = .;
+        *(.sramtext*)
+        . = ALIGN(4);
+        __sramtext_end = .;
+        *(.sramdata*)
+        . = ALIGN(4);
         *(.data*)                   /* wildcard for "gcc -fdata-sections" */
         *(.gnu.linkonce.d.*)
         . = ALIGN(16);
