@@ -85,6 +85,7 @@ struct DrawInfo {
 
 struct Window {
     int id;
+    WORD MouseX, MouseY;
     struct Screen *WScreen;
     struct Menu *MenuStrip;
     APTR UserPort;
@@ -92,6 +93,15 @@ struct Window {
     BOOL closed;
     unsigned clear_count;
     unsigned set_count;
+};
+
+struct IntuiMessage {
+    struct { struct MsgPort *mn_ReplyPort; } ExecMessage;
+    ULONG Class, Seconds, Micros;
+    UWORD Code;
+    WORD MouseX, MouseY;
+    APTR IAddress;
+    struct Window *IDCMPWindow;
 };
 
 struct M68KStructLayout {
@@ -111,6 +121,8 @@ struct M68KEmuContext {
         UWORD type;
     } shadow_map[64];
     UWORD num_shadows;
+    BOOL trace_calls, trace_after_msg;
+    ULONG num_gadmap;
     struct M68KMenuEntry menumap[M68KEMU_MAX_MENUITEMS];
     ULONG num_menumap;
     struct {
@@ -300,9 +312,11 @@ static void *shadow_lookup(struct M68KEmuContext *ctx, ULONG addr)
     return NULL;
 }
 
-static const struct M68KStructLayout g_win_layout = { "Window", 7 };
+static const struct M68KStructLayout g_win_layout = { "Window", M68K_SHADOW_WINDOW };
 static const struct M68KStructLayout *shadow_find_layout(const char *name)
 {
+    static const struct M68KStructLayout message = { .name = "IntuiMessage" };
+    if (strcmp(name, message.name) == 0) return &message;
     return strcmp(name, "Window") == 0 ? &g_win_layout : NULL;
 }
 
@@ -420,6 +434,12 @@ static APTR AllocVec(ULONG size, ULONG flags)
 
 static void FreeVec(APTR ptr) { free(ptr); }
 
+static APTR m68k_to_host_or_shadow(struct M68KEmuContext *ctx, ULONG addr)
+{
+    APTR shadow = shadow_lookup(ctx, addr);
+    return (shadow) ? shadow : m68k_to_host(ctx, addr);
+}
+
 /* The fixture supplies flat lists of pointer tags. */
 static struct TagItem *m68k_to_native_taglist(struct M68KEmuContext *ctx, ULONG addr)
 {
@@ -435,6 +455,13 @@ static struct TagItem *m68k_to_native_taglist(struct M68KEmuContext *ctx, ULONG 
     }
     tags[n].ti_Tag = TAG_DONE;
     return tags;
+}
+
+static struct TagItem *FindTagItem(Tag tag, struct TagItem *tags)
+{
+    for (; tags && tags->ti_Tag != TAG_DONE; tags++)
+        if (tags->ti_Tag == tag) return tags;
+    return NULL;
 }
 
 /* Single entries have the same return convention as native CreateMenusA. */
@@ -473,6 +500,75 @@ static struct Menu *CreateMenusA(struct NewMenu *nm, struct TagItem *tags)
     g_allocs[tracked_find(block)].piece = TRUE;
     return block;
 }
+
+static struct Menu *g_layout_menu;
+static unsigned g_item_layouts;
+
+static BOOL LayoutMenuItemsA(struct MenuItem *it, APTR vi, struct TagItem *tags)
+{
+    struct TagItem *menu = FindTagItem(GTMN_Menu, tags);
+    WORD y = 0;
+    if (!it || !vi) return FALSE;
+    g_item_layouts++;
+    g_layout_menu = (menu) ? (struct Menu *)menu->ti_Data : NULL;
+    for (; it; it = it->NextItem)
+    {
+        if (!(it->Flags & ITEMTEXT)) return FALSE;
+        it->TopEdge = y;
+        it->Height = 12;
+        it->Width = 71;
+        y += it->Height;
+        if (it->SubItem && !LayoutMenuItemsA(it->SubItem, vi, tags)) return FALSE;
+    }
+    return TRUE;
+}
+
+static BOOL LayoutMenusA(struct Menu *m, APTR vi, struct TagItem *tags)
+{
+    WORD x = 0;
+    if (!m || !vi) return FALSE;
+    for (; m; m = m->NextMenu)
+    {
+        if (!m->MenuName) return FALSE;
+        if (m->FirstItem && !LayoutMenuItemsA(m->FirstItem, vi, tags)) return FALSE;
+        m->LeftEdge = x;
+        m->Width = 40;
+        x += m->Width;
+    }
+    return TRUE;
+}
+
+/* The shadow engine copies Code. The real message thunk drives menu writeback. */
+static ULONG shadow_create(struct M68KEmuContext *ctx, const struct M68KStructLayout *layout,
+                           APTR native)
+{
+    struct IntuiMessage *msg = native;
+    ULONG addr = M68KEmu_HeapAlloc(ctx, IntuiMessage_Size, 0);
+    if (!addr || !layout) return 0;
+    m68k_write16(ctx, addr + IntuiMessage_Code, msg->Code);
+    return addr;
+}
+
+static ULONG imsg_reply_port(struct M68KEmuContext *ctx, struct MsgPort *port)
+{
+    (void)ctx; (void)port;
+    return 0;
+}
+
+static void requester_end_on_gadgetup(struct M68KEmuContext *ctx, struct IntuiMessage *msg)
+{
+    (void)ctx; (void)msg;
+}
+
+static ULONG gadget_m68k(struct M68KEmuContext *ctx, APTR gadget)
+{
+    (void)ctx; (void)gadget;
+    return 0;
+}
+
+static void gadget_strinfo_sync(struct M68KEmuContext *ctx) { (void)ctx; }
+static void gadgets_sync_back(struct M68KEmuContext *ctx) { (void)ctx; }
+static void bug(const char *format, ...) { (void)format; }
 
 #include "production.inc"
 
@@ -539,6 +635,7 @@ static ULONG make_gt_strip(struct M68KEmuContext *ctx, struct Menu **out_native)
     menumap_add(ctx, mi, it, 0);
     ctx->menumap[ctx->num_menumap - 2].owner = mm;
     ctx->menumap[ctx->num_menumap - 1].owner = mm;
+    m68k_write32(ctx, mm + M68K_MENU_FIRST, mi);
     for (int i = 0; i < M68KEMU_MAX_GTMENUS; i++)
         if (!ctx->gtmenus[i].m68k)
         {
@@ -838,7 +935,71 @@ static ULONG create_piece(struct M68KEmuContext *ctx, int type)
     m68k_write32(ctx, nm + NewMenu_nm_Label, label);
     m68k_write32(ctx, nm + NewMenu_nm_UserData, nm);
     ULONG piece = thunk_gadtools_CreateMenusA_t(ctx, &cpu);
+    cpu.a[0] = piece;
+    cpu.a[1] = label;
+    if (type == NM_TITLE)
+        return (thunk_gadtools_LayoutMenusA_t(ctx, &cpu)) ? piece : 0;
+    if (type == IM_ITEM || type == IM_SUB)
+    {
+        unsigned before = g_item_layouts;
+        BOOL ok = thunk_gadtools_LayoutMenuItemsA_t(ctx, &cpu);
+        call_free_menus(ctx, piece);
+        CHECK(piece && !ok && g_item_layouts == before && !g_item_frees,
+              "an image-only handle keeps menu-sized release and never enters item layout");
+        return 0;
+    }
+    CHECK(piece && thunk_gadtools_LayoutMenuItemsA_t(ctx, &cpu) == TRUE &&
+          m68k_read16(ctx, piece + M68K_MI_WIDTH) == 71 &&
+          m68k_read32(ctx, piece + MenuItem_Size) == nm,
+          "item or sub-item alone has item layout and UserData");
     return piece;
+}
+
+enum { TITLES = 4, ITEMS = 25 };
+static const int counts[TITLES] = { 6, 6, 6, 7 };
+
+static BOOL strip_in_order(struct M68KEmuContext *ctx, struct Menu *m,
+                           const ULONG *titles, const ULONG *items)
+{
+    int k = 0;
+    for (int i = 0; i < TITLES; i++)
+    {
+        if (!m || menu_m68k_of(ctx, m) != titles[i]) return FALSE;
+        struct MenuItem *it = m->FirstItem;
+        for (int j = 0; j < counts[i]; j++)
+        {
+            if (!it || menu_m68k_of(ctx, it) != items[k++]) return FALSE;
+            it = it->NextItem;
+        }
+        if (it) return FALSE;
+        m = m->NextMenu;
+    }
+    return !m && k == ITEMS;
+}
+
+static void check_pick(struct M68KEmuContext *ctx, ULONG mw, struct Window *w, ULONG expected)
+{
+    struct Menu *m = w->MenuStrip;
+    struct IntuiMessage pick = { .Class = IDCMP_MENUPICK, .Code = FULLMENUNUM(2, 1, NOSUB),
+                                 .IDCMPWindow = w };
+    struct FakeCpu cpu = { .a = { m68k_read32(ctx, mw + Window_MenuStrip) } };
+    if (m && m->NextMenu) m = m->NextMenu->NextMenu;
+    else m = NULL;
+    struct MenuItem *it = (m && m->FirstItem) ? m->FirstItem->NextItem : NULL;
+    if (it)
+    {
+        it->Flags |= CHECKED;
+        it->NextSelect = FULLMENUNUM(3, 0, NOSUB);
+    }
+    ULONG msg = imsg_to_m68k(ctx, &pick);
+    cpu.d[0] = m68k_read16(ctx, msg + IntuiMessage_Code);
+    ULONG found = thunk_intuition_ItemAddress_t(ctx, &cpu);
+    CHECK(msg && cpu.d[0] == pick.Code && found == expected && it &&
+          menu_m68k_of(ctx, it) == found,
+          "third menu, second item resolves to the same program item on both sides");
+    CHECK((m68k_read16(ctx, expected + M68K_MI_FLAGS) & CHECKED) &&
+          m68k_read16(ctx, expected + M68K_MI_NEXTSELECT) == FULLMENUNUM(3, 0, NOSUB),
+          "MENUPICK writes CHECKED and NextSelect to the selected item");
 }
 
 static BOOL no_menus(const struct M68KEmuContext *ctx)
@@ -850,6 +1011,81 @@ static BOOL no_menus(const struct M68KEmuContext *ctx)
     return !ctx->num_menumap && !live_gt_allocs() && !g_tlsf_faults && !g_freed_while_attached;
 }
 
+static BOOL positioned(struct M68KEmuContext *ctx, const ULONG *titles, const ULONG *items)
+{
+    struct Menu *m = gt_native_of(ctx, titles[0]);
+    WORD x = -1;
+    int k = 0;
+    for (int i = 0; i < TITLES; i++)
+    {
+        if (!m || m->LeftEdge <= x ||
+            m68k_read16(ctx, titles[i] + M68K_MENU_LEFT) != m->LeftEdge) return FALSE;
+        x = m->LeftEdge;
+        struct MenuItem *it = m->FirstItem;
+        WORD y = -1;
+        for (int j = 0; j < counts[i]; j++)
+        {
+            if (!it || it->TopEdge <= y ||
+                m68k_read16(ctx, items[k++] + M68K_MI_TOP) != it->TopEdge) return FALSE;
+            y = it->TopEdge;
+            it = it->NextItem;
+        }
+        m = m->NextMenu;
+    }
+    return TRUE;
+}
+
+static void test_separate_pieces(void)
+{
+    struct M68KEmuContext ctx;
+    struct Window *w;
+    ULONG titles[TITLES], items[ITEMS];
+    int k = 0;
+    allocs_reset();
+    init_ctx(&ctx);
+    ULONG mw = make_window(&ctx, &w);
+    for (int i = 0; i < TITLES; i++)
+    {
+        titles[i] = create_piece(&ctx, NM_TITLE);
+        if (i) m68k_write32(&ctx, titles[i - 1] + M68K_MENU_NEXT, titles[i]);
+        ULONG link = titles[i] + M68K_MENU_FIRST;
+        for (int j = 0; j < counts[i]; j++)
+        {
+            items[k] = create_piece(&ctx, NM_ITEM);
+            m68k_write32(&ctx, link, items[k]);
+            link = items[k++] + M68K_MI_NEXT;
+        }
+    }
+    ULONG second = make_window(&ctx, NULL);
+    ULONG third = make_window(&ctx, NULL);
+    call_clear_menu(&ctx, mw);
+    call_clear_menu(&ctx, second);
+    call_clear_menu(&ctx, third);
+    struct FakeCpu cpu = { .a = { titles[0], mw } };
+    CHECK(thunk_gadtools_LayoutMenusA_t(&ctx, &cpu) && positioned(&ctx, titles, items),
+          "combined layout advances native and program title X and row Y before Set");
+    CHECK(call_set_menu(&ctx, mw, titles[0]) && strip_in_order(&ctx, w->MenuStrip, titles, items),
+          "separately built titles and items attach in program order");
+    CHECK(call_set_menu(&ctx, second, titles[0]) && call_set_menu(&ctx, third, titles[0]) &&
+          positioned(&ctx, titles, items), "sharing preserves the combined layout");
+    check_pick(&ctx, mw, w, items[counts[0] + counts[1] + 1]);
+    call_clear_menu(&ctx, mw);
+    call_clear_menu(&ctx, second);
+    call_clear_menu(&ctx, third);
+    m68k_write32(&ctx, titles[0] + M68K_MENU_NEXT, 0);
+    m68k_write16(&ctx, titles[1] + M68K_MENU_LEFT, 123);
+    struct Menu *first = gt_native_of(&ctx, titles[0]);
+    CHECK(thunk_gadtools_LayoutMenusA_t(&ctx, &cpu) && first && !first->NextMenu &&
+          m68k_read16(&ctx, titles[1] + M68K_MENU_LEFT) == 123,
+          "layout after Clear excludes a removed title from native traversal and writeback");
+    for (int i = 0; i < TITLES; i++) call_free_menus(&ctx, titles[i]);
+    for (int i = 0; i < ITEMS; i++) call_free_menus(&ctx, items[i]);
+    CHECK(no_menus(&ctx) && !w->MenuStrip && !m68k_read32(&ctx, mw + Window_MenuStrip) &&
+          g_item_frees == ITEMS && g_heap_frees == ITEMS + TITLES &&
+          g_native_freemenus == ITEMS + TITLES,
+          "ClearMenuStrip and per-piece frees release every mirror at the correct size");
+}
+
 static void test_free_linked_item(void)
 {
     struct M68KEmuContext ctx;
@@ -858,19 +1094,149 @@ static void test_free_linked_item(void)
     init_ctx(&ctx);
     ULONG mw = make_window(&ctx, &w);
     ULONG mm = create_piece(&ctx, NM_TITLE);
-    struct Menu *owner;
-    ULONG strip = make_gt_strip(&ctx, &owner);
+    ULONG mi = create_piece(&ctx, NM_ITEM);
+    ULONG sub = create_piece(&ctx, NM_SUB);
+    m68k_write32(&ctx, mm + M68K_MENU_FIRST, mi);
+    m68k_write32(&ctx, mi + M68K_MI_SUBITEM, sub);
+    struct MenuItem *it = gt_native_of(&ctx, mi);
+    CHECK(call_set_menu(&ctx, mw, mm) && it && w->MenuStrip->FirstItem == it &&
+          it->SubItem && menu_m68k_of(&ctx, it->SubItem) == sub,
+          "a separate sub-item joins its parent");
+    call_clear_menu(&ctx, mw);
+    m68k_write32(&ctx, mi + M68K_MI_SUBITEM, 0);
+    ULONG manual = make_manual_strip(&ctx);
+    m68k_write32(&ctx, mi + M68K_MI_NEXT, m68k_read32(&ctx, manual + M68K_MENU_FIRST));
+    CHECK(call_set_menu(&ctx, mw, mm) && it && w->MenuStrip->FirstItem == it &&
+          !it->SubItem && !it->NextItem,
+          "reset keeps the parent and drops removed and hand-built links");
+    m68k_write32(&ctx, mm + M68K_MENU_FIRST, 0);
+    call_free_menus(&ctx, mi);
     struct Menu *title = gt_native_of(&ctx, mm);
-    /* Seed the native link until SetMenuStrip follows the program's links. */
-    if (title) title->FirstItem = owner->FirstItem;
-    BOOL attached = call_set_menu(&ctx, mw, mm);
-    call_free_menus(&ctx, strip);
-    CHECK(attached && !w->MenuStrip && !m68k_read32(&ctx, mw + Window_MenuStrip) &&
-          ctx.num_menumap == 1 && g_item_frees == 1,
-          "freeing an allocation detaches a window that reaches only its item");
-    if (title) title->FirstItem = NULL;
+    CHECK(!w->MenuStrip && !m68k_read32(&ctx, mw + Window_MenuStrip) &&
+          title && !title->FirstItem && ctx.num_menumap == 2 && g_item_frees == 1,
+          "freeing an attached item detaches the native strip despite a later program edit");
+    call_free_menus(&ctx, sub);
     call_free_menus(&ctx, mm);
-    CHECK(no_menus(&ctx) && g_item_frees == 1, "detached pieces remain separately freeable");
+    CHECK(no_menus(&ctx) && g_item_frees == 2, "detached pieces remain separately freeable");
+}
+
+static ULONG layout_tags(struct M68KEmuContext *ctx, ULONG menu)
+{
+    ULONG tags = M68KEmu_HeapAlloc(ctx, 2 * TagItem_Size, 0);
+    m68k_write32(ctx, tags, GTMN_Menu);
+    m68k_write32(ctx, tags + TagItem_ti_Data, menu);
+    m68k_write32(ctx, tags + TagItem_Size, TAG_DONE);
+    return tags;
+}
+
+static void test_tagged_items(void)
+{
+    struct M68KEmuContext ctx;
+    allocs_reset();
+    init_ctx(&ctx);
+    ULONG mm = create_piece(&ctx, NM_TITLE);
+    ULONG mi = create_piece(&ctx, NM_ITEM);
+    ULONG next = create_piece(&ctx, NM_ITEM);
+    ULONG sub = create_piece(&ctx, NM_SUB);
+    m68k_write32(&ctx, mm + M68K_MENU_FIRST, mi);
+    m68k_write32(&ctx, mi + M68K_MI_NEXT, next);
+    m68k_write32(&ctx, mi + M68K_MI_SUBITEM, sub);
+    m68k_write16(&ctx, sub + M68K_MI_WIDTH, 0);
+    struct FakeCpu cpu = { .a = { mi, mm } };
+    struct MenuItem *it = gt_native_of(&ctx, mi);
+    struct MenuItem *other = gt_native_of(&ctx, next);
+    CHECK(thunk_gadtools_LayoutMenuItemsA_t(&ctx, &cpu) && it && it->NextItem == other &&
+          other && other->TopEdge > it->TopEdge &&
+          m68k_read16(&ctx, next + M68K_MI_TOP) == other->TopEdge && it->SubItem &&
+          m68k_read16(&ctx, sub + M68K_MI_WIDTH) == it->SubItem->Width,
+          "item layout writes the sibling and sub-item geometry back");
+    cpu.a[2] = layout_tags(&ctx, mm);
+    CHECK(thunk_gadtools_LayoutMenuItemsA_t(&ctx, &cpu) && g_layout_menu &&
+          g_layout_menu == gt_native_of(&ctx, mm) && g_layout_menu->FirstItem == it,
+          "GTMN_Menu receives the linked title twin");
+    call_free_menus(&ctx, mm);
+    call_free_menus(&ctx, mi);
+    call_free_menus(&ctx, sub);
+    call_free_menus(&ctx, next);
+}
+
+static void test_pending_toggle(void)
+{
+    struct M68KEmuContext ctx;
+    struct Window *w;
+    struct Menu *m;
+    allocs_reset();
+    init_ctx(&ctx);
+    ULONG mw = make_window(&ctx, &w);
+    ULONG mm = make_gt_strip(&ctx, &m);
+    ULONG mi = m68k_read32(&ctx, mm + M68K_MENU_FIRST);
+    struct MenuItem *it = m->FirstItem;
+    m->Flags = MENUENABLED;
+    m68k_write16(&ctx, mm + M68K_MENU_FLAGS, m->Flags);
+    it->Flags |= CHECKIT | MENUTOGGLE | ITEMENABLED;
+    m68k_write16(&ctx, mi + M68K_MI_FLAGS, it->Flags);
+    struct FakeCpu cpu = { .a = { mm, mw } };
+    BOOL set = thunk_gadtools_LayoutMenusA_t(&ctx, &cpu) && call_set_menu(&ctx, mw, mm);
+    struct IntuiMessage pick = { .Class = IDCMP_MENUPICK, .Code = FULLMENUNUM(0, 0, NOSUB),
+                                 .IDCMPWindow = w };
+    it->Flags ^= CHECKED;
+    call_clear_menu(&ctx, mw);
+    CHECK(set && call_set_menu(&ctx, mw, mm) && imsg_to_m68k(&ctx, &pick) &&
+          (it->Flags & CHECKED) && (m68k_read16(&ctx, mi + M68K_MI_FLAGS) & CHECKED),
+          "Clear and Reset before reading MENUPICK preserve the pending toggle");
+    call_free_menus(&ctx, mm);
+}
+
+static void test_failed_walk(void)
+{
+    struct M68KEmuContext ctx;
+    struct Window *w1, *w2;
+    allocs_reset();
+    init_ctx(&ctx);
+    ULONG mw1 = make_window(&ctx, &w1);
+    ULONG mw2 = make_window(&ctx, &w2);
+    create_piece(&ctx, IM_ITEM);
+    create_piece(&ctx, IM_SUB);
+    ULONG a = create_piece(&ctx, NM_TITLE);
+    ULONG b = create_piece(&ctx, NM_TITLE);
+    ULONG i = create_piece(&ctx, NM_ITEM);
+    ULONG j = create_piece(&ctx, NM_ITEM);
+    ULONG k = create_piece(&ctx, NM_ITEM);
+    m68k_write32(&ctx, a + M68K_MENU_FIRST, i);
+    m68k_write32(&ctx, i + M68K_MI_NEXT, j);
+    m68k_write32(&ctx, b + M68K_MENU_FIRST, k);
+    struct Menu *left = gt_native_of(&ctx, a), *right = gt_native_of(&ctx, b);
+    struct FakeCpu cpu = { .a = { a, mw2, layout_tags(&ctx, b) } };
+    CHECK(thunk_gadtools_LayoutMenusA_t(&ctx, &cpu) && right && !right->FirstItem,
+          "an extraneous GTMN_Menu cannot relink another strip");
+    m68k_write32(&ctx, b + M68K_MENU_FIRST, i);
+    cpu.a[0] = 0;
+    CHECK(!thunk_gadtools_LayoutMenuItemsA_t(&ctx, &cpu) && right && !right->FirstItem,
+          "a null item cannot publish the tagged title's pending links");
+    m68k_write32(&ctx, b + M68K_MENU_FIRST, k);
+    cpu.a[0] = b;
+    cpu.a[2] = 0;
+    BOOL ready = call_set_menu(&ctx, mw1, a) && thunk_gadtools_LayoutMenusA_t(&ctx, &cpu);
+    struct MenuItem *first = gt_native_of(&ctx, i), *last = gt_native_of(&ctx, k);
+    m68k_write32(&ctx, k + M68K_MI_NEXT, i);
+    m68k_write32(&ctx, i + M68K_MI_NEXT, 0);
+    BOOL attached = call_set_menu(&ctx, mw2, b);
+    CHECK(ready && first && last && !last->NextItem && first->NextItem == gt_native_of(&ctx, j) &&
+          attached && w1->MenuStrip == left &&
+          w2->MenuStrip == right && left->FirstItem == first && right->FirstItem == last,
+          "reaching an attached item discards the entire walk and uses both original chains");
+    call_clear_menu(&ctx, mw1);
+    call_clear_menu(&ctx, mw2);
+    g_setmenustrip_fail = TRUE;
+    CHECK(!call_set_menu(&ctx, mw2, b) && first && last && !last->NextItem &&
+          first->NextItem == gt_native_of(&ctx, j),
+          "native Set failure restores the old links on both strips");
+    g_setmenustrip_fail = FALSE;
+    call_free_menus(&ctx, a);
+    call_free_menus(&ctx, b);
+    call_free_menus(&ctx, i);
+    call_free_menus(&ctx, j);
+    call_free_menus(&ctx, k);
 }
 
 static void test_create_mirror_failure(void)
@@ -915,7 +1281,11 @@ int main(void)
     test_other_call_orders_and_manual_ownership();
     test_create_mirror_failure();
     test_menustrips_capacity();
+    test_separate_pieces();
     test_free_linked_item();
+    test_tagged_items();
+    test_pending_toggle();
+    test_failed_walk();
     printf("menu_strip_lifecycle: %d checks, %d failures\n", g_checks, g_fails);
     return g_fails ? 1 : 0;
 }
