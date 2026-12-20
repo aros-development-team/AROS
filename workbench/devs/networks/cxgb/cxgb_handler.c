@@ -391,12 +391,16 @@ static BOOL CmdOnEvent(struct CXGBBase *base, struct IOSana2Req *request)
         return TRUE;
     }
 
-    /* The levels as they are now are answered at once */
+    /*
+     * Online and offline are states: a request for the one the unit is in
+     * is answered at once. Connect and disconnect are changes of the link
+     * and are reported when it changes (t3_os_link_changed()), never from
+     * here: a request that asks for them waits.
+     */
     if ((unit->cxu_Flags & IFF_UP) != 0)
         events = S2EVENT_ONLINE;
     else
         events = S2EVENT_OFFLINE;
-    events |= unit->cxu_LinkUp ? S2EVENT_CONNECT : S2EVENT_DISCONNECT;
 
     events &= wanted_events;
     if (events != 0)
