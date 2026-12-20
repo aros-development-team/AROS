@@ -10,7 +10,8 @@ import shlex
 import subprocess  # nosec B404 - developer selects compiler
 import tempfile
 
-from run_guest_objects import extract_optional_function, write_guest_new_fields
+from run_guest_objects import extract_struct
+from run_guest_objects import extract_optional_function, write_guest_new_fields, write_previous
 
 
 def _mask_c(source):
@@ -68,7 +69,8 @@ def extract_hook(source, name, filename):
     return f'#line {line} "{filename}"\n' + source[match.start():end] + '\n'
 
 
-KINDS = {'define': extract_define, 'function': extract_function,
+KINDS = {'struct': extract_struct,
+         'define': extract_define, 'function': extract_function,
          'optional': extract_optional_function, 'hook': extract_hook}
 
 PARTS = {
@@ -103,9 +105,14 @@ PARTS = {
         ('function', 'native_to_m68k'),
         ('function', 'finish_object_dispose'),
         ('function', 'object_dispose_active'),
+        ('function', 'm68k_tag_item'),
+        ('function', 'head_in_ram'),
+        ('function', 'previous_in'),
+        ('function', 'previous_out'),
         ('function', 'thunk_boopsi_dispatch'),
         ('function', 'm68k_NewObjectA'),
         ('function', 'tags_out'),
+        ('struct', 'MethodShadows'),
         ('hook', 'm68k_class_hook'),
         ('function', 'm68k_NextObject'),
     ]),
@@ -114,6 +121,7 @@ PARTS = {
 
 def prepare(args, output):
     output.mkdir(parents=True, exist_ok=True)
+    write_previous(args.source_root, output)
     write_guest_new_fields((args.source_root / 'rom/m68kemu/m68kemu_intern.h').read_text(encoding='latin-1'), output)
     for inc, (filename, parts) in PARTS.items():
         source = (args.source_root / 'rom/m68kemu' / filename).read_text(encoding='latin-1')

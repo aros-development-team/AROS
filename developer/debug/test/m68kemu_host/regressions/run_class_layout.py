@@ -15,7 +15,7 @@ import shlex
 import subprocess  # nosec B404 - this developer test must run a compiler
 import tempfile
 
-from run_guest_objects import write_guest_new_fields
+from run_guest_objects import write_guest_new_fields, write_previous
 
 
 def extract_function(source, name, filename='m68kemu_boopsi.c'):
@@ -53,6 +53,9 @@ def run(args, output):
             raise ValueError(f'm68k_MakeClass no longer has: {needle.strip()}')
     intern = (args.source_root / 'rom/m68kemu/m68kemu_intern.h').read_text(encoding='latin-1')
     text = [extract_function(intern, name, 'm68kemu_intern.h') for name in ('m68k_in_mem', 'm68k_read32', 'm68k_write_allowed', 'm68k_write16', 'm68k_write32')]
+    tags = (args.source_root / 'compiler/include/utility/tagitem.h').read_text(encoding='latin-1')
+    tags = re.sub(r'/\*.*?\*/', '', tags, flags=re.S)
+    text += [extract_define(tags, name) for name in ('TAG_MORE', 'TAG_SKIP', 'TAG_IGNORE')]
     text += [extract_define(source, name) for name in ('SHADOW_BOBJ', 'O_HEADER', 'O_BODY', 'G_GADGETID')]
     if re.search(r'^static BOOL guest_owned\s*\(', source, re.M):   # when guest-owned BOOPSI helpers are also present
         text += [extract_define(source, name) for name in ('SHADOW_BCLASS', 'CL_ENTRY', 'CL_SIZE')]
@@ -69,9 +72,12 @@ def run(args, output):
         text += [extract_function(source, name) for name in ('reads_attrs', 'object_tags_in')]
     text += [extract_function(source, name) for name in ('native_to_m68k', 'bobj_of', 'mirror_free', 'native_base', 'class_body',
                                                          'm68k_object_of', 'sync_gadget', 'forget_object', 'finish_object_dispose',
+                                                         'm68k_tag_item', 'head_in_ram',
+                                                         'previous_in', 'previous_out',
                                                          'm68k_NewObjectA',
                                                          'm68k_DisposeObject', 'm68k_SetAttrsA')]
     output.mkdir(parents=True, exist_ok=True)
+    write_previous(args.source_root, output)
     write_guest_new_fields(intern, output)
     (output / 'functions.inc').write_text('\n'.join(text), encoding='latin-1')
     if args.prepare_only:

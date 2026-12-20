@@ -1125,6 +1125,7 @@ The runner accepts `--source-root`, `--build-dir` and `--prepare-only`.
 `NewDTObjectA()`, including first-use initialization of its dispatcher
 and synchronization of the Gadget fields. It also checks filename
 validation, clipboard units, sources with no filename, and disposal.
+It checks that a truncated `GA_Previous` head is refused before native construction.
 The optional sanitizer
 target runs the same fixture with ASan and UBSan.
 
@@ -1574,11 +1575,29 @@ superclasses while keeping them for 68k dispatchers. Sanitized runs disable
 leak detection by default; `ASAN_OPTIONS` can override it. These focused
 checks do not run native `intuition.library` or any 68k code.
 
+The fake native string gadget receives the tags around `STRINGA_EditHook`
+without the hook on `NewObjectA`, `SetAttrsA`, `SetGadgetAttrsA`, `OM_SET`
+and `OM_UPDATE`. A 68k class sees the original list before forwarding
+`OM_NEW` to that gadget. The fixture also checks the IDCMP and backfill
+hooks in `tags_in`.
+
 The constructor case calls `SetAttrsA()`, `GetAttr()` and `DisposeObject()`
 from `OM_NEW` on an object that has yet to enter the guest registry. It checks
 guest dispatch and rejects an object of a different class, an odd address
 and calls on the unregistered object after construction has ended.
+For `GA_Previous`, the native class double reads and writes a native pointer.
+The fixture checks the big-endian list head and adjacent canary on success
+and failure, the old successor in both layouts, a mapped predecessor, invalid
+heads and a fresh `OM_NEW` message sent to a superclass.
 Use `--prepare-only` to extract the source without running the compiler.
+
+The class hook fixture also passes native image and gadget methods to a
+stand-in for the program's dispatcher. It checks the 68k offsets, state,
+frame dimensions, draw information and distinct render and `GadgetInfo`
+ports. A nested draw borrows the outer port. The extracted `SetAPen` thunk
+and `resolve_rp()` must reach the original native port and layer before
+the hook releases the temporary mapping. Native graphics and the generic
+structure shadow operations are stubs.
 
 ## BOOPSI guest-memory list methods (OM_ADDTAIL and OM_REMOVE)
 

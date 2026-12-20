@@ -12,7 +12,8 @@
     with its header in 68k memory, is handed out; its methods run only while
     its class lives (looked up as a class); an address shadowed as anything
     takes the old path; such an object in a tag for native code is passed as
-    NULL, other values of 68k memory as before. Entries go when the heap block
+    NULL. Native string gadgets get the surrounding tags without the program's
+    edit hook, even on a superclass call. Entries go when the heap block
     holding them is freed (68k code disposing objects itself) or their class is
     freed; NewObjectA by class name works; an OM_NEW result standing for
     something other than a BOOPSI object is no object, native or 68k. An
@@ -27,6 +28,7 @@
     takes such an object for an Image or another structure; the class
     hook's own fallback to a native superclass withholds it too.
 */
+#include <algorithm>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdint>
@@ -34,6 +36,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <string>
 #include <vector>
@@ -45,8 +48,17 @@ using IPTR = uintptr_t;
 using BOOL = int;
 using APTR = void *;
 using CONST_STRPTR = const char *;
+using WORD = int16_t;
+#include "previous.inc"
 
+using BYTE = int8_t;
+using WORD = int16_t;
+using LONG = int32_t;
+#define STACKED
+#include "method-types.inc"
+#undef STACKED
 #include "bitmap-defines.inc"
+#include "hook-tags.inc"
 
 #define TRUE       1
 #define FALSE      0
@@ -112,7 +124,7 @@ struct _Object { void *o_Node[2]; Class *o_Class; };
 typedef struct _Object Object;
 #define OCLASS(o) ((reinterpret_cast<_Object *>(o) - 1)->o_Class)   /* as AROS: the header is before the object */
 typedef struct { ULONG MethodID; } *Msg;
-struct opSet { ULONG MethodID; TagItem *ops_AttrList; void *ops_GInfo; };
+struct opSet { ULONG MethodID; TagItem *ops_AttrList; GadgetInfo *ops_GInfo; };
 struct opGet { ULONG MethodID; ULONG opg_AttrID; IPTR *opg_Storage; };
 struct opUpdate { ULONG MethodID; TagItem *opu_AttrList; void *opu_GInfo; ULONG opu_Flags; };
 
@@ -139,6 +151,9 @@ struct M68KEmuContext
     UWORD num_gobjs;
     BOOL gobjs_full_said, gobjs_bad_said, gobjs_tag_said;
     struct M68KBitmapPlanes *bitmap_planes;
+    UWORD num_own_rps;
+    struct { ULONG mrp; APTR rp; UBYTE seen[M68KEMU_RP_SEEN_SIZE]; } rp_seen[M68KEMU_RP_SEEN_MAX];
+    UBYTE rp_seen_next;
 };
 struct Task;
 struct M68KTaskState
@@ -152,7 +167,7 @@ struct M68KTaskState
 };
 struct M68KClassRec { struct M68KEmuContext *ctx; ULONG m68k; struct IClass *native; ULONG body; char *id; };
 
-static UBYTE arena[0x40000];
+alignas(ExtGadget) static UBYTE arena[0x40000];
 static M68KEmuContext ctx = { arena, sizeof(arena), 0, 0, 0x4, {}, 0, "testprog", {}, 0, nullptr, 0, 0, {}, {}, 0, 0, 0, 0 };
 static M68KTaskState ts_main;
 static M68KTaskState *the_ts = &ts_main;
@@ -181,6 +196,7 @@ struct AnyPtr
     explicit AnyPtr(void *q) : p(q) {}
     AnyPtr(std::nullptr_t) : p(nullptr) {}
     template <class T> operator T *() const { return static_cast<T *>(p); }
+    template <class T> bool operator!=(T *other) const { return p != other; }
     bool operator!() const { return !p; }
 };
 /* the shadow map, as m68kemu_thunks.c keeps it: the first entry for an address, of any kind */
@@ -282,9 +298,23 @@ static void DisposeObject(Object *o)
 #endif
 }
 
+static Class string_class = { {}, nullptr, "string.gadget", 0x0d80 };
+static struct { _Object header; alignas(_Object) Gadget gadget; } string_gadget;
+static Object *const string_object = reinterpret_cast<Object *>(&string_gadget.gadget);
+static std::vector<TagItem> string_tags;
+
+static void record_string_tags(TagItem *tags)
+{
+    string_tags.clear();
+    for (TagItem *ti; (ti = NextTagItem(&tags)); )
+        string_tags.push_back(*ti);
+}
+
 static IPTR SetAttrsA(Object *o, TagItem *tags)
 {
     ++native_setattrs;
+    if (o == string_object)
+        record_string_tags(tags);
 #ifdef HAS_BITMAP_HANDOFF
     if (o == picture_object)
     {
@@ -308,8 +338,35 @@ static IPTR SetGadgetAttrsA(Gadget *gadget, Window *, Requester *, TagItem *tags
 
 static ULONG get_attr(M68KEmuContext *, ULONG, Object *, ULONG, ULONG) { return ++native_getattr; }
 static IPTR DoSuperMethodA(Class *, Object *, Msg) { return ++super_calls; }
+
+static Class link_class = { {}, nullptr, "link", 0x0d80 };
+static ExtGadget *link_result;
+static bool fail_after_link;
+
+/* Model gadgetclass, including its native-width access to a dummy predecessor.
+   The subclass may fail after the superclass has already linked the gadget. */
+static Object *link_gadget(TagItem *tags)
+{
+    for (TagItem *ti; (ti = NextTagItem(&tags)); )
+    {
+        if (ti->ti_Tag != GA_Previous || !ti->ti_Data)
+            continue;
+        auto *previous = reinterpret_cast<void *>(ti->ti_Data);
+        std::memcpy(&link_result->NextGadget, previous, sizeof(link_result));
+        std::memcpy(previous, &link_result, sizeof(link_result));
+    }
+    return (fail_after_link) ? nullptr : reinterpret_cast<Object *>(link_result);
+}
+
 static IPTR CoerceMethodA(Class *cl, APTR o, Msg msg)
 {
+    if (cl == &link_class && msg->MethodID == OM_NEW)
+        return reinterpret_cast<IPTR>(link_gadget(reinterpret_cast<opUpdate *>(msg)->opu_AttrList));
+    if (cl == &string_class)
+    {
+        record_string_tags(reinterpret_cast<opSet *>(msg)->ops_AttrList);
+        return 0;
+    }
 #ifdef HAS_BITMAP_HANDOFF
     if (cl == &picture_class)
         return picture_dispatch(static_cast<Object *>(o), msg);
@@ -383,6 +440,14 @@ static Object *NewObjectA(Class *cl, unsigned char *id, TagItem *t)
         native_saw.push_back(ti->ti_Data);
     if (!cl && id)
         cl = FindClass(reinterpret_cast<const char *>(id));
+    if (cl == &link_class)
+        return link_gadget(t);
+    if (cl == &string_class)
+    {
+        record_string_tags(t);
+        string_gadget.header.o_Class = cl;
+        return string_object;
+    }
 #ifdef HAS_BITMAP_HANDOFF
     if (cl == &picture_class)
     {
@@ -403,6 +468,8 @@ static Object *NewObjectA(Class *cl, unsigned char *id, TagItem *t)
 #undef NULL
 #define NULL nullptr
 #include "intern.inc"
+static BOOL method_out(M68KEmuContext *, ULONG, Msg, MethodShadows *);
+static void method_done(M68KEmuContext *, const MethodShadows *);
 #include "boopsi.inc"
 #include "shadow.inc"
 
@@ -416,14 +483,51 @@ static BitMap *AllocBitMap(ULONG width, ULONG rows, ULONG depth, ULONG flags, Bi
     bitmap = {4, 2, BMF_STANDARD, 2, 0, {rasters[0], rasters[1]}};
     return &bitmap;
 }
-static ULONG shadow_create_by_name(M68KEmuContext *c, const char *, void *native)
+static ULONG shadow_register(M68KEmuContext *c, ULONG addr, void *p, UWORD type)
 {
+    if (c->num_shadows == std::size(c->shadow_map))
+        return 0;
+    add_shadow(addr, p, type);
+    return addr;
+}
+static void shadow_remove(M68KEmuContext *, ULONG addr) { remove_shadow(addr); }
+
+/* the layout rows name their field tables, which this fixture does not use */
+static constexpr const M68KFieldMap *shadow_fields_GadgetInfo = nullptr;
+static constexpr const M68KFieldMap *shadow_fields_DrawInfo = nullptr;
+static const M68KStructLayout *shadow_find_layout(const char *name)
+{
+    static const M68KStructLayout layouts[] = {
+#include "method-layouts.inc"
+    };
+    auto i = std::find_if(std::begin(layouts), std::end(layouts),
+                          [name](const M68KStructLayout &l) { return !std::strcmp(name, l.name); });
+    return i == std::end(layouts) ? nullptr : i;
+}
+
+static ULONG shadow_create(M68KEmuContext *c, const M68KStructLayout *layout, void *p)
+{
+    ULONG addr = native_to_m68k(c, p, layout->shadow_type);
+    if (addr)
+        return addr;
+    addr = M68KEmu_HeapAlloc(c, layout->m68k_size, MEMF_CLEAR);
+    return shadow_register(c, addr, p, layout->shadow_type);
+}
+
+static ULONG shadow_create_by_name(M68KEmuContext *c, const char *name, void *native)
+{
+    if (const auto *layout = shadow_find_layout(name))
+        return shadow_create(c, layout, native);
     ULONG mb = M68KEmu_HeapAlloc(c, 40, MEMF_CLEAR);
     add_shadow(mb, native, 9);
     return mb;
 }
-static const void *shadow_find_layout(const char *) { return nullptr; }
-static void shadow_destroy(M68KEmuContext *, const void *, ULONG mb) { remove_shadow(mb); }
+static void shadow_destroy(M68KEmuContext *c, const M68KStructLayout *layout, ULONG mb)
+{
+    remove_shadow(mb);
+    if (layout)
+        M68KEmu_HeapFree(c, mb, layout->m68k_size);
+}
 static void CopyMem(const void *src, void *dst, ULONG size) { std::memcpy(dst, src, size); }
 static ULONG value_to_m68k(M68KEmuContext *, IPTR value) { return (ULONG)value; }
 #include "bitmap-planes.inc"
@@ -431,6 +535,18 @@ static ULONG value_to_m68k(M68KEmuContext *, IPTR value) { return (ULONG)value; 
 #else
 static IPTR do_method(M68KEmuContext *, ULONG, Object *, ULONG, Window *, Requester *, BOOL) { std::abort(); }
 #endif
+
+struct Layer {};
+static RastPort *painted;
+static void SetAPen(RastPort *rp, ULONG pen)
+{
+    painted = rp;
+    rp->FgPen = static_cast<BYTE>(pen);
+}
+static void SetABPenDrMd(RastPort *, ULONG, ULONG, ULONG) { std::abort(); }
+static void SetFont(RastPort *, TextFont *) { std::abort(); }
+static void InitRastPort(RastPort *) { std::abort(); }
+#include "method-functions.inc"
 
 static unsigned checks;
 #define CHECK(condition) do { ++checks; if (!(condition)) { \
@@ -467,6 +583,187 @@ static IPTR call(IPTR (*f)(M68KEmuContext *, void *), ULONG a0, ULONG a1 = 0, UL
 
 struct Seen { ULONG cls, id, a, b, obj; };
 static std::vector<Seen> seen;
+
+static void test_invalid_previous(ULONG tags, ULONG head)
+{
+    /* A recording class never dereferences invalid addresses on the old path. */
+    Class recorder = { {}, nullptr, "record", 0x0d40 };
+    add_shadow(recorder.m68k, &recorder, SHADOW_BCLASS);
+    auto refused = [&](ULONG addr) {
+        native_saw.clear();
+        w32(tags + 4, addr);
+        CHECK(!new_object(recorder.m68k, tags) && native_saw.empty());
+    };
+    refused(ctx.mem_size);
+    refused(ctx.mem_size - 2);
+    ctx.low_guard = TRUE;
+    refused(4);
+    ctx.low_guard = FALSE;
+    w32(head, head + 8);
+    refused(head);
+    w32(head, 0);
+    w32(tags + 8, GA_Previous);
+    w32(tags + 12, head + 8);
+    w32(tags + 16, TAG_DONE);
+    refused(head);
+    w32(tags + 8, TAG_DONE);
+    remove_shadow(recorder.m68k);
+}
+
+static void test_previous()
+{
+    constexpr ULONG tags = 0x3800, message = 0x3840, head = 0x30000, canary = 0x00bf5326;
+    constexpr ULONG first = 0x31020, second = 0x32040, third = 0x33060;
+    ExtGadget a = {}, b = {}, c = {};
+    add_shadow(link_class.m68k, &link_class, SHADOW_BCLASS);
+    w32(tags, GA_Previous);
+    w32(tags + 4, head);
+    w32(tags + 8, TAG_DONE);
+    w32(head, 0);
+    w32(head + 4, canary);
+
+    link_result = &a;
+    standins[&a] = first;
+    CHECK(new_object(link_class.m68k, tags) == first && m68k_read32(&ctx, head) == first &&
+          m68k_read32(&ctx, head + 4) == canary && !a.NextGadget);
+    add_shadow(first, &a, SHADOW_BOBJ);
+
+    link_result = &b;
+    fail_after_link = true;
+    CHECK(!new_object(link_class.m68k, tags) && m68k_read32(&ctx, head) == first &&
+          m68k_read32(&ctx, head + 4) == canary);
+    fail_after_link = false;
+    /* No stand-in for b yet. A mapping failure must also leave the head alone. */
+    CHECK(!new_object(link_class.m68k, tags) && m68k_read32(&ctx, head) == first &&
+          m68k_read32(&ctx, head + 4) == canary);
+
+    standins[&b] = second;
+    CHECK(new_object(link_class.m68k, tags) == second && m68k_read32(&ctx, head) == second &&
+          m68k_read32(&ctx, head + 4) == canary && b.NextGadget == &a &&
+          m68k_read32(&ctx, second) == first);
+    add_shadow(second, &b, SHADOW_BOBJ);
+
+    /* A mapped predecessor reaches the class and passes on the inherited successor. */
+    link_result = &c;
+    standins[&c] = third;
+    w32(tags + 4, second);
+    CHECK(new_object(link_class.m68k, tags) == third && native_saw.size() == 1 &&
+          native_saw.front() == reinterpret_cast<IPTR>(&b) && b.NextGadget == &c &&
+          c.NextGadget == &a);
+
+    /* A new OM_NEW message sent directly to the superclass has its own tag list. */
+    remove_shadow(first);
+    w32(tags + 4, head);
+    w32(message, OM_NEW);
+    w32(message + 4, message + 16);
+    w32(message + 16, TAG_MORE);
+    w32(message + 20, tags);
+    FakeCpu cpu = {};
+    cpu.a[0] = cpu.a[2] = link_class.m68k;
+    cpu.a[1] = message;
+    link_result = &a;
+    w32(head, 0);
+    CHECK(thunk_boopsi_dispatch(&ctx, &cpu) == first && m68k_read32(&ctx, head) == first &&
+          m68k_read32(&ctx, head + 4) == canary);
+
+    remove_shadow(second);
+    remove_shadow(link_class.m68k);
+    standins.erase(&c);
+    standins.erase(&b);
+    standins.erase(&a);
+    link_result = nullptr;
+    test_invalid_previous(tags, head);
+}
+
+static bool forward_edit_hook(Class *subclass, ULONG attrs, ULONG hook)
+{
+    /* Forward the very same OM_NEW. Only the native superclass loses the tag. */
+    bool intact = false;
+    const ULONG entry = m68k_read32(&ctx, subclass->m68k + CL_ENTRY);
+    Class *const super = subclass->cl_Super;
+    subclass->cl_Super = &string_class;
+    dispatchers[entry] = [&](const ULONG *regs) -> ULONG {
+        ULONG list = m68k_read32(&ctx, regs[9] + 4);
+        intact = list == attrs && m68k_read32(&ctx, list + 8) == STRINGA_EditHook &&
+            m68k_read32(&ctx, list + 12) == hook;
+        FakeCpu cpu = {{}, {string_class.m68k, regs[9], regs[10]}};
+        return static_cast<ULONG>(thunk_boopsi_dispatch(&ctx, &cpu));
+    };
+    new_object(subclass->m68k, attrs);
+    dispatchers.erase(entry);
+    subclass->cl_Super = super;
+    return intact && m68k_read32(&ctx, attrs + 8) == STRINGA_EditHook &&
+        m68k_read32(&ctx, attrs + 12) == hook;
+}
+
+static void test_edit_hook(Class *subclass)
+{
+    constexpr ULONG attrs = 0x3800, message = 0x3840, mo = 0x6600;
+    constexpr ULONG hook = 0x21000, text = 0x21040;
+    w32(attrs, STRINGA_MaxChars);
+    w32(attrs + 4, 24);
+    w32(attrs + 8, STRINGA_EditHook);
+    w32(attrs + 12, hook);
+    w32(attrs + 16, STRINGA_TextVal);
+    w32(attrs + 20, text);
+    w32(attrs + 24, TAG_DONE);
+    auto filtered = [] {
+        return string_tags.size() == 2 && string_tags[0].ti_Tag == STRINGA_MaxChars &&
+            string_tags[0].ti_Data == 24 && string_tags[1].ti_Tag == STRINGA_TextVal &&
+            string_tags[1].ti_Data == reinterpret_cast<IPTR>(arena + text);
+    };
+    add_shadow(string_class.m68k, &string_class, SHADOW_BCLASS);
+    add_shadow(mo, string_object, SHADOW_BOBJ);
+    standins[string_object] = mo;
+    w32(mo - 4, string_class.m68k);
+    CHECK(new_object(string_class.m68k, attrs) == mo && filtered());
+    string_tags.clear();
+    CHECK(call(m68k_SetAttrsA, mo, attrs) && filtered());
+    string_tags.clear();
+    FakeCpu set = {{}, {mo, 0, 0, attrs}};
+    CHECK(m68k_SetGadgetAttrsA(&ctx, &set) && filtered());
+    for (ULONG method : {OM_SET, OM_UPDATE})
+    {
+        string_tags.clear();
+        w32(message, method);
+        w32(message + 4, attrs);
+        FakeCpu cpu = {{}, {string_class.m68k, message, mo}};
+        CHECK(thunk_boopsi_dispatch(&ctx, &cpu) && filtered());
+    }
+    call(m68k_DisposeObject, mo);
+    standins.erase(string_object);
+
+    string_tags.clear();
+    CHECK(forward_edit_hook(subclass, attrs, hook) && filtered());
+    remove_shadow(string_class.m68k);
+}
+
+static void test_native_hooks()
+{
+    constexpr ULONG attrs = 0x3800, hook = 0x21000;
+    w32(attrs + 4, hook);
+    w32(attrs + 8, TAG_DONE);
+    {
+        w32(attrs, WINDOW_IDCMPHook);
+        TagItem *tags = tags_in(&ctx, attrs, 0);
+        TagItem *state = tags;
+        CHECK(tags && !NextTagItem(&state));
+        FreeVec(tags);
+    }
+    for (ULONG tag : {GA_BackFill, WA_BackFill})
+    {
+        w32(attrs, tag);
+        w32(attrs + 4, static_cast<ULONG>(reinterpret_cast<IPTR>(LAYERS_NOBACKFILL)));
+        w32(attrs + 8, tag);
+        w32(attrs + 12, hook);
+        w32(attrs + 16, TAG_DONE);
+        TagItem *tags = tags_in(&ctx, attrs, 0);
+        CHECK(tags && tags[0].ti_Tag == tag && tags[1].ti_Tag == tag &&
+              tags[0].ti_Data == reinterpret_cast<IPTR>(LAYERS_NOBACKFILL) &&
+              tags[1].ti_Data == reinterpret_cast<IPTR>(LAYERS_BACKFILL));
+        FreeVec(tags);
+    }
+}
 
 #ifdef HAS_BITMAP_HANDOFF
 static unsigned test_bitmap_handoff(Class *subclass)
@@ -596,6 +893,161 @@ static unsigned test_bitmap_handoff(Class *subclass)
     return failed;
 }
 #endif
+
+static bool released(ULONG addr)
+{
+    const auto block = std::make_pair(ULONG{M68K_SIZEOF_RASTPORT}, addr);
+    return addr && !shadow_lookup(&ctx, addr) &&
+           std::find(heap_free.begin(), heap_free.end(), block) != heap_free.end();
+}
+
+static void test_image_draw(Class *cl, Object *obj)
+{
+    Layer clip;
+    RastPort rp = {};
+    rp.Layer = &clip;
+    rp.cp_x = -17;
+    add_shadow(0x4100, &clip, M68K_SHADOW_LAYER);
+    static DrawInfo info = {};
+    impDraw draw = { IM_DRAW, &rp, {-12, 27}, 0x12345678, &info, {} };
+    impDraw frame = { IM_DRAWFRAME, &rp, {8, -2}, 3, &info, {319, 147} };
+    ULONG port = 0;
+    bool framed = false;
+    painted = nullptr;
+    dispatchers[0x9200] = [&](const ULONG *regs) -> ULONG {
+        const ULONG m = regs[9];
+        const ULONG mrp = m68k_read32(&ctx, m + 4);
+        const ULONG di = m68k_read32(&ctx, m + 16);
+        CHECK(mrp && shadow_lookup(&ctx, mrp).p == &rp && regs[10] == standins.at(obj));
+        CHECK(di && shadow_lookup(&ctx, di).p == &info);
+        if (m68k_read32(&ctx, m) == IM_DRAWFRAME)
+        {
+            CHECK(mrp == port && m68k_read32(&ctx, m + 8) == 0x0008fffe);
+            CHECK(m68k_read16(&ctx, m + 20) == 319 && m68k_read16(&ctx, m + 22) == 147);
+            framed = true;
+            return 1;
+        }
+        port = mrp;
+        CHECK(m68k_read32(&ctx, m) == IM_DRAW && m68k_read32(&ctx, m + 8) == 0xfff4001b);
+        CHECK(m68k_read32(&ctx, m + 12) == draw.imp_State);
+        CHECK(m68k_read32(&ctx, port) == 0x4100 && m68k_read16(&ctx, port + 36) == 0xffef);
+        m68k_class_hook(&cl->cl_Dispatcher, obj, reinterpret_cast<Msg>(&frame));
+        CHECK(framed && shadow_lookup(&ctx, port).p == &rp);
+        FakeCpu cpu = {};
+        cpu.a[1] = port;
+        cpu.d[0] = 7;
+        thunk_gfx_SetAPen(&ctx, &cpu);
+        CHECK(painted == &rp && painted->Layer == &clip && arena[port + 25] == 7);
+        return 1;
+    };
+    m68k_class_hook(&cl->cl_Dispatcher, obj, reinterpret_cast<Msg>(&draw));
+    CHECK(rp.FgPen == 7 && released(port));
+    remove_shadow(0x4100);
+}
+
+static void test_image_positions(Class *cl, Object *obj)
+{
+    RastPort rp = {};
+    add_shadow(0x4200, &rp, SHADOW_NATIVE_RP);
+    dispatchers[0x9200] = [&](const ULONG *regs) -> ULONG {
+        const ULONG m = regs[9];
+        const ULONG id = m68k_read32(&ctx, m);
+        const bool erase = id == IM_ERASE || id == IM_ERASEFRAME;
+        const ULONG point = m + ((erase) ? 8 : 4);
+        if (erase)
+            CHECK(m68k_read32(&ctx, m + 4) == 0x4200);
+        CHECK(m68k_read32(&ctx, point) == 0xfffe0003);
+        if (id == IM_ERASEFRAME || id == IM_HITFRAME)
+            CHECK(m68k_read32(&ctx, point + 4) == 0x00230012);
+        return 1;
+    };
+    for (ULONG id : {IM_ERASE, IM_ERASEFRAME})
+    {
+        impErase erase = {id, &rp, {-2, 3}, {35, 18}};
+        m68k_class_hook(&cl->cl_Dispatcher, obj, reinterpret_cast<Msg>(&erase));
+    }
+    for (ULONG id : {IM_HITTEST, IM_HITFRAME})
+    {
+        impHitTest hit = {id, {-2, 3}, {35, 18}};
+        m68k_class_hook(&cl->cl_Dispatcher, obj, reinterpret_cast<Msg>(&hit));
+    }
+    remove_shadow(0x4200);
+}
+
+static void test_gadget_render(Class *cl, Object *obj)
+{
+    RastPort original = {}, clone = {};
+    static DrawInfo di = {};
+    GadgetInfo gi = {};
+    gi.gi_RastPort = &original;
+    gi.gi_DrInfo = &di;
+    gi.gi_Domain = {-1, 2, 200, 80};
+    gi.gi_Pens = {3, 5};
+    gpRender render = {GM_RENDER, &gi, &clone, 2};
+    ULONG port = 0, source = 0, info = 0;
+    dispatchers[0x9200] = [&](const ULONG *regs) -> ULONG {
+        const ULONG m = regs[9];
+        port = m68k_read32(&ctx, m + 8);
+        info = m68k_read32(&ctx, m + 4);
+        CHECK(info && shadow_lookup(&ctx, info).p == &gi);
+        source = m68k_read32(&ctx, info + 12);
+        CHECK(source && resolve_rp(&ctx, source) == &original);
+        CHECK(port && resolve_rp(&ctx, port) == &clone && m68k_read32(&ctx, m + 12) == 2);
+        CHECK(m68k_read32(&ctx, info + 20) == 0xffff0002);
+        CHECK(m68k_read32(&ctx, info + 24) == 0x00c80050);
+        CHECK(m68k_read16(&ctx, info + 28) == 0x0305);
+        CHECK(shadow_lookup(&ctx, m68k_read32(&ctx, info + 30)).p == &di);
+        return 1;
+    };
+    m68k_class_hook(&cl->cl_Dispatcher, obj, reinterpret_cast<Msg>(&render));
+    CHECK(released(port) && released(source) && !shadow_lookup(&ctx, info));
+}
+
+static void test_gadget_info(Class *cl, Object *obj)
+{
+    GadgetInfo gi = {};
+    gpLayout layout = {GM_LAYOUT, &gi, 1};
+    gpGoInactive inactive = {GM_GOINACTIVE, &gi, 1};
+    gpInput input = {GM_GOACTIVE, &gi, nullptr, nullptr, {-1, 4}, nullptr};
+    opSet set = {OM_SET, nullptr, &gi};
+    dispatchers[0x9200] = [&](const ULONG *regs) -> ULONG {
+        const ULONG m = regs[9];
+        const ULONG id = m68k_read32(&ctx, m);
+        const ULONG info = m68k_read32(&ctx, m + ((id == OM_SET) ? 8 : 4));
+        CHECK(info && shadow_lookup(&ctx, info).p == &gi);
+        if (id == GM_LAYOUT || id == GM_GOINACTIVE)
+            CHECK(m68k_read32(&ctx, m + 8) == 1);
+        if (id == GM_GOACTIVE || id == GM_HANDLEINPUT)
+            CHECK(m68k_read32(&ctx, m + 16) == 0xffff0004);
+        return 1;
+    };
+    auto send = [&](auto &msg) {
+        m68k_class_hook(&cl->cl_Dispatcher, obj, reinterpret_cast<Msg>(&msg));
+    };
+    send(layout);
+    send(inactive);
+    send(input);
+    input.MethodID = GM_HANDLEINPUT;
+    send(input);
+    send(set);
+}
+
+static void test_render_methods(Class *cl)
+{
+    Class image = {{}, nullptr, "imageclass", 0};
+    Class gadget = {{}, nullptr, "gadgetclass", 0};
+    Object obj = {};
+    standins[&obj] = 0x4300;
+    cl->cl_Super = &image;
+    test_image_draw(cl, &obj);
+    test_image_positions(cl, &obj);
+    cl->cl_Super = &gadget;
+    test_gadget_render(cl, &obj);
+    test_gadget_info(cl, &obj);
+    cl->cl_Super = nullptr;
+    standins.erase(&obj);
+    dispatchers.erase(0x9200);
+}
 
 int main()
 {
@@ -977,9 +1429,13 @@ int main()
     CHECK(new_object(0x0e00) == depth_objects && constructors == depth_limit);
     CHECK(native_results.size() == native_before + depth_limit && super_calls == super_before);
     dispatchers[0x9000] = dispatch_g;
+    test_edit_hook(h);
+    test_native_hooks();
     CHECK(the_ts->msgdepth == 0 && call(m68k_GetAttr, pending, 0x3000, 1) == 0);
     CHECK(new_object(0x0e00) != 0);
 
+    test_previous();
+    test_render_methods(h);
     std::printf("m68kemu guest objects: %u checks, 0 failed\n", checks);
 #ifdef HAS_BITMAP_HANDOFF
     return test_bitmap_handoff(h) ? 1 : 0;

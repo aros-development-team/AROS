@@ -16,6 +16,7 @@ from run_bitmap_result import extract_function
 DEFINES = {
     'compiler/include/utility/tagitem.h': ('TAG_DONE', 'TAG_IGNORE', 'TAG_MORE', 'TAG_SKIP', 'TAG_USER'),
     'compiler/include/exec/memory.h': ('MEMB_CLEAR', 'MEMF_CLEAR'),
+    'compiler/include/intuition/gadgetclass.h': ('STRINGA_Dummy', 'STRINGA_EditHook'),
     'compiler/include/intuition/intuition.h': ('WA_Dummy', 'WA_IDCMP', 'WA_Flags',
                                               'GFLG_EXTENDED', 'GFLG_STRINGEXTEND', 'GFLG_TABCYCLE'),
     'compiler/include/intuition/screens.h': ('SA_Dummy', 'SA_DisplayID', 'SA_Overscan'),
@@ -25,15 +26,20 @@ DEFINES = {
                                         'ASLSM_PropertyFlags', 'ASLSM_PropertyMask'),
     'compiler/include/libraries/gadtools.h': ('LISTVIEW_KIND', 'INTEGER_KIND', 'GT_TagBase', 'GTLV_Labels',
                                              'GTLV_ShowSelected', 'GTLV_Selected', 'GTLV_CallBack',
+                                             'GTST_EditHook', 'GTIN_EditHook',
                                              'GTCY_Labels', 'GTMX_Labels', 'GTIN_Number', 'GTST_String',
                                              'GTIN_MaxChars', 'GTST_MaxChars', 'GTNM_Number',
                                              'GTSL_Min', 'GTSL_Max', 'GTSL_Level', 'GTSL_MaxPixelLen',
                                              'GTSC_Top', 'GTSC_Total', 'GTSC_Visible', 'GTLV_Top',
                                              'GTLV_MakeVisible', 'GTCY_Active', 'GTMX_Active',
-                                             'GTPA_Color', 'GTPA_ColorOffset', 'GTPA_NumColors'),
+                                             'GTPA_Color', 'GTPA_ColorOffset', 'GTPA_NumColors',
+                                             'STRING_KIND', 'GENERIC_KIND'),
+    'rom/m68kemu/m68kemu_offsets.h': ('M68K_SIZEOF_NODE', 'M68K_SIZEOF_STRINGINFO'),
     'rom/m68kemu/m68kemu_intern.h': ('M68KEMU_HANDLE_BASE', 'M68KEMU_HEAP_BASE'),
-    'rom/m68kemu/m68kemu_thunks.c': ('M68K_GAD_FLAGS', 'GT_MIRROR_FLAGS'),
+    'rom/m68kemu/m68kemu_thunks.c': ('M68K_GAD_FLAGS', 'GT_MIRROR_FLAGS', 'M68K_SIZEOF_GADGET'),
 }
+LISTVIEW = ('gt_labels_walk', 'gt_labels_in', 'gt_labels_slot', 'gt_labels_drop',
+            'gt_tags_done', 'gt_show_selected')
 ACCESSORS = ('m68k_to_host', 'm68k_to_host_or_shadow', 'host_to_m68k', 'm68k_in_mem',
              'm68k_read16', 'm68k_read32', 'm68k_write_allowed', 'm68k_write16', 'm68k_write32')
 
@@ -57,10 +63,27 @@ def read_defines(root, names_by_path):
     return definitions
 
 
+def listview_types(root):
+    headers = root / 'compiler/include/exec'
+    nodes = (headers / 'nodes.h').read_text(encoding='latin-1')
+    lists = (headers / 'lists.h').read_text(encoding='latin-1')
+    system = (root / 'compiler/arossupport/include/system.h').read_text(encoding='latin-1')
+    thunks = (root / 'rom/m68kemu/m68kemu_thunks.c').read_text()
+    # Use the plain List and matching NEWLIST, without the GNU anonymous union.
+    parts = [re.search(r'^#\s*define __mayalias[ \t]+\S.*', system, re.M)[0],
+             re.search(r'^struct __mayalias Node\s*\{[^}]+\};', nodes, re.M)[0],
+             re.search(r'^struct List\s*\{[^}]+\};', lists, re.M)[0],
+             re.search(r'^struct GTLabels\s*\{[^}]+\};', thunks, re.M)[0]]
+    end = '\n} while (0)'
+    for name in ('NEWLIST', 'ADDTAIL'):
+        start = lists.index('#define ' + name + '(')
+        parts.append(lists[start:lists.index(end, start) + len(end)])
+    return '\n'.join(parts) + '\n'
+
+
 def prepare(root, output):
     emu = root / 'rom/m68kemu'
     thunks = emu / 'm68kemu_thunks.c'
-    generated = emu / 'm68kemu_thunks_gen.c'
     dispatch = (emu / 'm68kemu_moira.cpp').read_text()
     first = dispatch.index('for (ULONG j = 0; j < lib->num_thunks; j++)')
     second = dispatch.index('for (ULONG j = 0; j < lib->num_gen_thunks; j++)')
@@ -70,24 +93,21 @@ def prepare(root, output):
 
     definitions = read_defines(root, DEFINES)
     selected = []
-    for offset, alias in ((30, 'call_create'), (42, 'call_set'), (174, 'call_get')):
+    for offset, alias in ((30, 'call_create'), (36, 'call_free'), (42, 'call_set'),
+                          (174, 'call_get')):
         name = vector(thunks, 'm68kemu_thunks_gadtools_manual', offset)
-        path = thunks if name else generated
-        name = name or vector(generated, 'm68kemu_thunks_gadtools_gen', offset)
         if not name:
             raise ValueError(f'GadTools vector -{offset} is missing')
-        selected.append(extract_function(path, name) + f'#define {alias} {name}\n')
+        selected.append(extract_function(thunks, name) + f'#define {alias} {name}\n')
 
     body = [extract_function(emu / 'm68kemu_intern.h', name) for name in ACCESSORS]
     shadow = emu / 'm68kemu_shadow.c'
-    thunk_source = thunks.read_text(encoding='latin-1')
-    if 'static void gt_strinfo_sync_gadget(' in thunk_source:
-        definitions.append('#define HAS_GT_STRINFO 1')
-    if 'static BOOL gt_numeric_tag(' in thunk_source:
-        body.append(extract_function(shadow, 'm68k_to_native_taglist_typed'))
-        body.append(extract_function(thunks, 'gt_numeric_tag'))
+    body.append(extract_function(shadow, 'm68k_to_native_taglist_typed'))
     body.append(extract_function(shadow, 'm68k_to_native_taglist'))
-    body.extend(extract_function(thunks, name) for name in ('shadow_lookup', 'gadget_native', 'gt_tags_in'))
+    body.append(listview_types(root))
+    body.extend(extract_function(thunks, name) for name in (
+        'shadow_lookup', 'gadget_native', 'gt_gadget_native', 'gt_strinfo_stride',
+        'gt_numeric_tag', *LISTVIEW, 'gt_tags_in'))
     body.extend(selected)
     output.mkdir(parents=True, exist_ok=True)
     (output / 'gtlv_defines.inc').write_text('\n'.join(definitions) + '\n')

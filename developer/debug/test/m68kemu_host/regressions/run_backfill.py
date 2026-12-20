@@ -35,7 +35,7 @@ def prepare(root, output):
         (emu / 'm68kemu_offsets.h', r'M68K_(WIN|LAYER)_\w+|M68K_RP_LAYER|'
                                     r'M68K_SIZEOF_(WINDOW_SHADOW|LAYER_SHADOW|MSGPORT)'),
         (emu / 'm68kemu_intern.h', r'M68KEMU_(HANDLE_BASE|MAX_SHADOWS|MAX_GROWN)'),
-        (emu / 'm68kemu_shadow.h', r'M68K_SHADOW_(SCREEN|WINDOW)'),
+        (emu / 'm68kemu_shadow.h', r'M68K_SHADOW_(SCREEN|WINDOW|LAYER)'),
     ):
         for line in path.read_text(encoding='latin-1').splitlines():
             if re.match(r'^[ \t]*#define[ \t]+(?:' + names + r')\b', line):

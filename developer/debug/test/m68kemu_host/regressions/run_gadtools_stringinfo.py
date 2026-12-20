@@ -10,7 +10,7 @@ import subprocess  # nosec B404 - developer-selected compiler
 import sys
 import tempfile
 
-from run_gtlv_labels import DEFINES, read_defines
+from run_gtlv_labels import DEFINES, LISTVIEW, listview_types, read_defines
 
 
 def masked(source):
@@ -46,18 +46,15 @@ def prepare(root, output):
     offsets_t = offsets.read_text(encoding='latin1')
 
     headers = {path: names for path, names in DEFINES.items() if not path.endswith('m68kemu_thunks.c')}
-    headers['compiler/include/intuition/gadgetclass.h'] = ('STRINGA_Dummy', 'STRINGA_Buffer',
-                                                           'STRINGA_UndoBuffer')
+    headers['compiler/include/intuition/gadgetclass.h'] += ('STRINGA_Buffer', 'STRINGA_UndoBuffer')
     headers['compiler/include/intuition/intuition.h'] += ('IDCMP_GADGETUP', 'IDCMP_MENUPICK',
                                                          'IDCMP_MENUVERIFY', 'GFLG_GADGIMAGE')
     constants = read_defines(root, headers)
     constants += re.findall(
-        r'^[ \t]*#define (?:M68KEMU_MAX_GADGETS|M68K_SIZEOF_(?:GADGET|STRINGINFO)|'
+        r'^[ \t]*#define (?:M68KEMU_MAX_GADGETS|M68K_SIZEOF_GADGET|'
         r'M68K_GAD_[A-Z]+|M68K_SI_[A-Z]+|M68K_IMSG_IDCMPWINDOW|M68K_WIN_MOUSE[XY]|'
         r'GT_MIRROR_FLAGS)(?=[ (\t])[^\n]*',
         '\n'.join((intern_t, offsets_t, thunks_t)), re.M)
-    if not any('M68K_SIZEOF_STRINGINFO' in c for c in constants):
-        constants.append('#define M68K_SIZEOF_STRINGINFO 36')
 
     gadmap_m = re.search(r'(?m)^[ \t]*(struct \{[^\n]*\} gadmap\[M68KEMU_MAX_GADGETS\];)', intern_t)
     if not gadmap_m:
@@ -68,6 +65,7 @@ def prepare(root, output):
     defs = [extract_function(bridge / 'm68kemu_shadow.c', name) for name in (
         'm68k_to_native_taglist_typed', 'm68k_to_native_taglist',
     )]
+    defs.append(listview_types(root))
     for name in (
         'gadget_native',
         'gt_gadget_native',
@@ -80,6 +78,7 @@ def prepare(root, output):
         'imsg_to_m68k',
         'gt_mirror',
         'gt_numeric_tag',
+        *LISTVIEW,
         'gt_tags_in',
         'gt_generic_free',
         'thunk_gadtools_CreateGadgetA_g',
@@ -88,10 +87,9 @@ def prepare(root, output):
         'thunk_gadtools_GT_GetGadgetAttrsA_g',
     ):
         fn = extract_function(thunks, name)
-        if fn is not None:
-            defs.append(fn)
-        elif name not in ('gt_strinfo_stride', 'gt_strinfo_sync_one', 'gt_strinfo_sync_gadget', 'gt_strinfo_buf'):
+        if fn is None:
             raise ValueError('%s: %s not found' % (thunks, name))
+        defs.append(fn)
     (output / 'definitions.inc').write_text('\n'.join(defs) + '\n')
 
 

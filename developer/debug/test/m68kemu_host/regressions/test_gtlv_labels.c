@@ -2,13 +2,16 @@
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 */
 
+#define _POSIX_C_SOURCE 200809L
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "gtlv_defines.inc"
 
 typedef uint8_t UBYTE;
+typedef int8_t BYTE;
 typedef int16_t WORD;
 typedef uint16_t UWORD;
 typedef uint32_t ULONG;
@@ -22,7 +25,7 @@ typedef char *STRPTR;
 typedef const char *CONST_STRPTR;
 
 struct TagItem { ULONG ti_Tag; IPTR ti_Data; };
-struct Gadget { UWORD Flags; LONG number; };
+struct Gadget { struct Gadget *NextGadget; UWORD Flags; LONG number; IPTR labels; };
 struct Window;
 struct Requester;
 struct TextFont;
@@ -48,7 +51,8 @@ struct M68KEmuContext
     UWORD num_shadows;
     struct { ULONG m68k_addr; void *native_ptr; } shadow_map[1];
     ULONG num_gadmap;
-    struct { ULONG m68k; APTR native; } gadmap[2];
+    struct { ULONG m68k; APTR native; UWORD gt; ULONG msi; UWORD msi_maxc; } gadmap[2];
+    struct GTLabels *gt_labels;
 };
 
 struct Registers { ULONG a[4], d[1]; };
@@ -77,14 +81,37 @@ static IPTR M68KEmu_GuestValue(struct M68KEmuContext *ctx, ULONG value, IPTR tra
 /* The converter flattens control tags before any native iteration. */
 static struct TagItem *NextTagItem(struct TagItem **state)
 {
-    return *state && (*state)->ti_Tag != TAG_DONE ? (*state)++ : NULL;
+    while (*state && (*state)->ti_Tag == TAG_IGNORE) (*state)++;
+    return (*state && (*state)->ti_Tag != TAG_DONE) ? (*state)++ : NULL;
 }
+
+static APTR blocks[2]; /* Current and replacement copies can coexist during Set. */
+static unsigned releases, logs;
 
 static APTR gfx_own(struct M68KEmuContext *ctx, ULONG bytes)
 {
     (void)ctx;
-    (void)bytes;
-    abort(); /* The fixture creates listviews. */
+    for (unsigned i = 0; i < 2; i++)
+        if (!blocks[i])
+        {
+            blocks[i] = calloc(1, bytes);
+            return blocks[i];
+        }
+    abort();
+}
+
+static void m68k_gfx_disown(struct M68KEmuContext *ctx, APTR p)
+{
+    (void)ctx;
+    for (unsigned i = 0; i < 2; i++)
+        if (p && blocks[i] == p)
+        {
+            free(p);
+            blocks[i] = NULL;
+            releases++;
+            return;
+        }
+    abort();
 }
 
 static BOOL textattr_in(struct M68KEmuContext *ctx, ULONG addr, struct TextAttr *attr)
@@ -101,12 +128,11 @@ static void CloseFont(struct TextFont *font) { (void)font; abort(); }
 static void m68k_log(struct M68KEmuContext *ctx, const char *format, ...)
 {
     (void)ctx;
-    (void)format;
-    abort();
+    if (!strstr(format, "GTLV_Labels")) abort();
+    logs++;
 }
 
 /* The StringInfo mirror has its own test: here no gadget has one. */
-#ifdef HAS_GT_STRINFO
 static void gt_strinfo_sync_gadget(struct M68KEmuContext *ctx, ULONG mg)
 {
     (void)ctx;
@@ -119,7 +145,6 @@ static ULONG gt_strinfo_buf(struct M68KEmuContext *ctx, ULONG mg)
     (void)mg;
     return 0;
 }
-#endif
 
 enum
 {
@@ -130,31 +155,53 @@ enum
     CALLBACK = LIST + 16,
     INTEGER_GADGET = CALLBACK + 32,
     NUMBER_OUT = INTEGER_GADGET + 64,
+    VIEW = NUMBER_OUT + 4,
+    FIRST = VIEW + M68K_SIZEOF_GADGET,
+    SECOND = FIRST + M68K_SIZEOF_NODE,
+    THIRD = SECOND + M68K_SIZEOF_NODE,
+    NAMES = THIRD + M68K_SIZEOF_NODE,
     NUMBER = 100000,
 };
 
 static ULONG gt_mirror(struct M68KEmuContext *ctx, struct Gadget *g, ULONG prev, ULONG kind)
 {
-    if (prev != GADGET || kind != INTEGER_KIND || ctx->num_gadmap != 1)
+    if (prev != GADGET || ctx->num_gadmap != 1)
         abort();
-    ctx->gadmap[1].m68k = INTEGER_GADGET;
+    ctx->gadmap[1].m68k = (kind == INTEGER_KIND) ? INTEGER_GADGET : VIEW;
     ctx->gadmap[1].native = g;
+    ctx->gadmap[1].gt = kind + 1;
     ctx->num_gadmap++;
-    return INTEGER_GADGET;
+    return ctx->gadmap[1].m68k;
 }
 
-enum { CREATE_LVO = 30, SET_LVO = 42, GET_LVO = 174, NUM_TAGS = 3 };
+enum { CREATE_LVO = 30, FREE_LVO = 36, SET_LVO = 42, GET_LVO = 174, NUM_TAGS = 2 };
 static unsigned seen_lvo, seen_count, checks, failures;
 static struct TagItem seen[NUM_TAGS];
-static struct Gadget integer_gadget;
+static struct Gadget integer_gadget, view;
+
+static void gt_generic_free(struct Gadget *g) { (void)g; abort(); }
+static void M68KEmu_HeapFree(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
+{
+    (void)ctx;
+    if (addr != VIEW || size != M68K_SIZEOF_GADGET) abort();
+}
+
+static void FreeGadgets(const struct Gadget *g)
+{
+    if (g != &view) abort();
+    view.labels = 0;
+}
 
 static void record_tags(unsigned lvo, struct TagItem *tags)
 {
     struct TagItem *ti;
 
     seen_lvo = lvo;
+    seen_count = 0;
     while (seen_count <= NUM_TAGS && (ti = NextTagItem(&tags)))
     {
+        if (ti->ti_Tag == GTLV_Labels)
+            view.labels = ti->ti_Data;
         if (seen_count < NUM_TAGS)
             seen[seen_count] = *ti;
         seen_count++;
@@ -166,7 +213,11 @@ static struct Gadget *CreateGadgetA(ULONG kind, struct Gadget *prev, struct NewG
 {
     (void)ng;
     if (kind == LISTVIEW_KIND && prev)
+    {
         record_tags(CREATE_LVO, tags);
+        prev->NextGadget = &view;
+        return &view;
+    }
     if (kind == INTEGER_KIND && prev && tags && tags[0].ti_Tag == GTIN_Number)
     {
         integer_gadget.number = (LONG)tags[0].ti_Data;
@@ -186,11 +237,16 @@ static void GT_SetGadgetAttrsA(struct Gadget *g, struct Window *w, struct Reques
         record_tags(SET_LVO, tags);
 }
 
-static LONG GT_GetGadgetAttrsA(struct Gadget *g, struct Window *w, struct Requester *req,
+static LONG GT_GetGadgetAttrsA(const struct Gadget *g, struct Window *w, struct Requester *req,
                               struct TagItem *tags)
 {
     (void)w;
     (void)req;
+    if (g == &view && tags[0].ti_Tag == GTLV_Labels)
+    {
+        *(IPTR *)tags[0].ti_Data = view.labels;
+        return 1;
+    }
     if (g != &integer_gadget || tags[0].ti_Tag != GTIN_Number)
         return 0;
     *(IPTR *)tags[0].ti_Data = (IPTR)g->number;
@@ -203,7 +259,7 @@ static void check(BOOL condition, unsigned lvo, ULONG labels, const char *what)
 {
     checks++;
     if (condition) return;
-    fprintf(stderr, "LVO -%u, guest value 0x%08lx: %s\n", lvo, (unsigned long)labels, what);
+    fprintf(stderr, "LVO -%u, program value 0x%08lx: %s\n", lvo, (unsigned long)labels, what);
     failures++;
 }
 
@@ -214,18 +270,19 @@ static void check_tag(unsigned index, ULONG tag, IPTR data, unsigned lvo, ULONG 
           lvo, labels, what);
 }
 
-static void exercise(struct M68KEmuContext *ctx, unsigned lvo, ULONG labels, IPTR expected)
+static void exercise(struct M68KEmuContext *ctx, unsigned lvo, ULONG labels)
 {
     struct Registers regs = { .a = {GADGET}, .d = {LISTVIEW_KIND} };
-    BOOL show_selected = lvo == CREATE_LVO && labels == UINT32_MAX;
-    ULONG last_tag = show_selected ? GTLV_ShowSelected : GTLV_Selected;
+    BOOL show = lvo == CREATE_LVO;
+    ULONG last_tag = (show) ? GTLV_ShowSelected : GTLV_Selected;
+    ULONG value = (show && labels == LIST) ? GADGET : UINT32_MAX;
 
     m68k_write32(ctx, TAGS, GTLV_Labels);
     m68k_write32(ctx, TAGS + 4, labels);
     m68k_write32(ctx, TAGS + 8, GTLV_CallBack);
     m68k_write32(ctx, TAGS + 12, CALLBACK);
     m68k_write32(ctx, TAGS + 16, last_tag);
-    m68k_write32(ctx, TAGS + 20, UINT32_MAX);
+    m68k_write32(ctx, TAGS + 20, value);
     m68k_write32(ctx, TAGS + 24, TAG_DONE);
 
     seen_lvo = seen_count = 0;
@@ -237,15 +294,168 @@ static void exercise(struct M68KEmuContext *ctx, unsigned lvo, ULONG labels, IPT
     }
     else
     {
+        regs.a[0] = VIEW;
         regs.a[3] = TAGS;
         call_set(ctx, &regs);
     }
     check(seen_lvo == lvo, lvo, labels, "native API received the call");
-    check(seen_count == NUM_TAGS, lvo, labels, "exact tag count");
-    check_tag(0, GTLV_Labels, expected, lvo, labels, "exact label value");
-    check_tag(1, GTLV_CallBack, (IPTR)(ctx->mem + CALLBACK), lvo, labels, "following guest pointer");
-    check_tag(2, last_tag, show_selected ? UINTPTR_MAX : (IPTR)UINT32_MAX,
-              lvo, labels, show_selected ? "show-selected sentinel" : "32-bit selected value");
+    check(seen_count == NUM_TAGS, lvo, labels, "68k callback omitted");
+    if (!labels || labels == UINT32_MAX)
+        check_tag(0, GTLV_Labels, (labels) ? UINTPTR_MAX : 0, lvo, labels, "exact label value");
+    IPTR expected = (show) ? UINTPTR_MAX : (IPTR)UINT32_MAX;
+    if (value == GADGET) expected = (IPTR)ctx->gadmap[0].native;
+    check_tag(1, last_tag, expected, lvo, labels, (show) ? "show-selected" : "32-bit selected");
+}
+
+/* Only follow a native pointer retained in a live allocation. */
+static BOOL matches(const char *middle)
+{
+    struct List *list = (struct List *)view.labels;
+    if (!list || (list != blocks[0] && list != blocks[1]) || list->lh_Tail)
+        return FALSE;
+    struct Node *node = list->lh_Head, *prev = (struct Node *)&list->lh_Head;
+    struct Node *tail = (struct Node *)&list->lh_Tail;
+    if (middle)
+    {
+        const char *names[] = {"one", middle, "three"};
+        for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+        {
+            if (!node || node == tail || node->ln_Pred != prev || !node->ln_Name ||
+                strcmp(node->ln_Name, names[i]))
+                return FALSE;
+            prev = node;
+            node = node->ln_Succ;
+        }
+    }
+    return node == tail && list->lh_TailPred == prev;
+}
+
+static void put_node(struct M68KEmuContext *ctx, ULONG p, ULONG prev, ULONG next, ULONG name)
+{
+    m68k_write32(ctx, p, next);
+    m68k_write32(ctx, p + 4, prev);
+    m68k_write32(ctx, p + 10, name);
+}
+
+static void populate(struct M68KEmuContext *ctx)
+{
+    static const char text[] = "one\0two\0three";
+    memcpy(ctx->mem + NAMES, text, sizeof(text));
+    m68k_write32(ctx, LIST, FIRST);
+    m68k_write32(ctx, LIST + 8, THIRD);
+    put_node(ctx, FIRST, LIST, SECOND, NAMES);
+    put_node(ctx, SECOND, FIRST, THIRD, NAMES + 4);
+    put_node(ctx, THIRD, SECOND, LIST + 4, NAMES + 8);
+}
+
+static void check_get(struct M68KEmuContext *ctx, const char *middle)
+{
+    struct Registers regs = { .a = {VIEW, 0, 0, TAGS} };
+    m68k_write32(ctx, TAGS, GTLV_Labels);
+    m68k_write32(ctx, TAGS + 4, NUMBER_OUT);
+    m68k_write32(ctx, TAGS + 8, TAG_DONE);
+    m68k_write32(ctx, NUMBER_OUT, 0);
+    check(call_get(ctx, &regs) == 1 && m68k_read32(ctx, NUMBER_OUT) == LIST && matches(middle),
+          GET_LVO, LIST, "native copy maps back to the program list");
+}
+
+static void refused(struct M68KEmuContext *ctx, ULONG addr, const char *what)
+{
+    unsigned before = logs;
+    exercise(ctx, SET_LVO, addr);
+    check(!view.labels && logs == before + 1 && !blocks[0] && !blocks[1], SET_LVO, addr, what);
+}
+
+static void stale_backlinks(struct M68KEmuContext *ctx)
+{
+    populate(ctx);
+    m68k_write32(ctx, THIRD + 4, FIRST);
+    exercise(ctx, SET_LVO, LIST);
+    check(matches("two"), SET_LVO, LIST, "native predecessor rebuilt from forward links");
+
+    populate(ctx);
+    m68k_write32(ctx, LIST + 8, FIRST);
+    exercise(ctx, SET_LVO, LIST);
+    check(matches("two"), SET_LVO, LIST, "native tail predecessor rebuilt from forward links");
+}
+
+static void corrupt_lists(struct M68KEmuContext *ctx)
+{
+    refused(ctx, ctx->mem_size - 4, "short list header");
+    m68k_write32(ctx, THIRD, SECOND);
+    refused(ctx, LIST, "loop");
+    m68k_write32(ctx, THIRD, 0);
+    refused(ctx, LIST, "missing tail sentinel");
+    m68k_write32(ctx, THIRD, ctx->mem_size - 2);
+    refused(ctx, LIST, "short node");
+    m68k_write32(ctx, THIRD, LIST + 4);
+    m68k_write32(ctx, THIRD + 10, ctx->mem_size - 1);
+    ctx->mem[ctx->mem_size - 1] = 'x';
+    refused(ctx, LIST, "unterminated name");
+}
+
+static void exercise_lists(struct M68KEmuContext *ctx)
+{
+    struct Registers regs = { .a = {VIEW} };
+    populate(ctx);
+    exercise(ctx, CREATE_LVO, LIST);
+    check(matches("two"), CREATE_LVO, LIST, "native links and names in order");
+    check_get(ctx, "two");
+    memcpy(ctx->mem + NAMES + 4, "TWO", 4);
+    check(matches("two"), CREATE_LVO, LIST, "name bytes are independent");
+    exercise(ctx, SET_LVO, UINT32_MAX);
+    check(view.labels == UINTPTR_MAX && releases == 1 && !blocks[0] && !blocks[1],
+          SET_LVO, UINT32_MAX, "detach releases the copy");
+    memcpy(ctx->mem + NAMES + 4, "new", 4);
+    exercise(ctx, SET_LVO, LIST);
+    check(matches("new"), SET_LVO, LIST, "same address reattaches edited names");
+    check_get(ctx, "new");
+
+    m68k_write32(ctx, LIST, LIST + 4);
+    m68k_write32(ctx, LIST + 8, LIST);
+    exercise(ctx, SET_LVO, LIST);
+    check(matches(NULL) && releases == 2, SET_LVO, LIST, "replacement by a native empty list");
+    check_get(ctx, NULL);
+    exercise(ctx, SET_LVO, 0);
+    check(!view.labels && releases == 3 && !blocks[0] && !blocks[1],
+          SET_LVO, 0, "NULL releases the empty list");
+
+    populate(ctx);
+    m68k_write32(ctx, SECOND + 10, 0);
+    exercise(ctx, SET_LVO, LIST);
+    check(matches(""), SET_LVO, LIST, "a node without a name gets an empty one");
+
+    stale_backlinks(ctx);
+    populate(ctx);
+    corrupt_lists(ctx);
+    populate(ctx);
+    exercise(ctx, SET_LVO, LIST);
+    unsigned before = releases;
+    call_free(ctx, &regs);
+    check(releases == before + 1 && !blocks[0] && !blocks[1] && ctx->num_gadmap == 1,
+          FREE_LVO, LIST, "FreeGadgets releases the attached list and mirror");
+}
+
+static void exercise_edit_hooks(struct M68KEmuContext *ctx)
+{
+    const ULONG hooks[] = { GTST_EditHook, GTIN_EditHook, STRINGA_EditHook };
+
+    for (size_t i = 0; i < sizeof(hooks) / sizeof(hooks[0]); i++)
+    {
+        struct TagItem *tags;
+
+        m68k_write32(ctx, TAGS, hooks[i]);
+        m68k_write32(ctx, TAGS + 4, CALLBACK);
+        m68k_write32(ctx, TAGS + 8, GTST_MaxChars);
+        m68k_write32(ctx, TAGS + 12, 24);
+        m68k_write32(ctx, TAGS + 16, TAG_DONE);
+        tags = gt_tags_in(ctx, TAGS);
+        check(tags && tags[0].ti_Tag == TAG_IGNORE && tags[0].ti_Data == 0 &&
+              tags[1].ti_Tag == GTST_MaxChars && tags[1].ti_Data == 24 &&
+              tags[2].ti_Tag == TAG_DONE,
+              SET_LVO, hooks[i], "program edit hook not passed on");
+        FreeVec(tags);
+    }
 }
 
 static void exercise_numbers(struct M68KEmuContext *ctx)
@@ -294,12 +504,12 @@ static void exercise_numbers(struct M68KEmuContext *ctx)
 
 int main(void)
 {
-    const unsigned vectors[] = { CREATE_LVO, SET_LVO };
     static UBYTE memory[0x20000];
     struct Gadget gadget = {0};
     struct M68KEmuContext ctx = {
         .mem = memory, .mem_size = sizeof(memory),
-        .num_gadmap = 1, .gadmap = {{GADGET, &gadget}},
+        .num_gadmap = 1,
+        .gadmap = {{.m68k = GADGET, .native = &gadget, .gt = STRING_KIND + 1}},
     };
 
     if (UINTPTR_MAX <= UINT32_MAX)
@@ -307,16 +517,19 @@ int main(void)
         puts("GadTools listview tags: skipped on a 32-bit host");
         return EXIT_SUCCESS;
     }
-    /* A valid empty 68k Exec list, distinct from a NULL labels pointer. */
+    exercise_lists(&ctx);
+    struct Registers regs = { .a = {VIEW} };
+    exercise(&ctx, CREATE_LVO, UINT32_MAX);
+    call_free(&ctx, &regs);
+    exercise(&ctx, CREATE_LVO, 0);
+    call_free(&ctx, &regs);
     m68k_write32(&ctx, LIST, LIST + 4);
     m68k_write32(&ctx, LIST + 8, LIST);
-    for (size_t i = 0; i < sizeof(vectors) / sizeof(vectors[0]); i++)
-    {
-        exercise(&ctx, vectors[i], UINT32_MAX, UINTPTR_MAX);
-        exercise(&ctx, vectors[i], LIST, (IPTR)(memory + LIST));
-        exercise(&ctx, vectors[i], 0, 0);
-    }
+    exercise(&ctx, CREATE_LVO, LIST);
+    check(matches(NULL), CREATE_LVO, LIST, "creation with native empty list");
+    call_free(&ctx, &regs);
     exercise_numbers(&ctx);
+    exercise_edit_hooks(&ctx);
     printf("GadTools tags: %u/%u checks passed\n", checks - failures, checks);
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

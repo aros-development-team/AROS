@@ -1364,6 +1364,17 @@ The library tables together hold 454 entries.
 
 **BOOPSI** (`m68kemu_boopsi.c`)
 
+A program's hook is not handed to a native class, which would call its 68k
+code as native code, the edit hook from the input handler. On the way to a
+native class, including a forwarded superclass call, `native_hook_tags()`
+turns `STRINGA_EditHook` and `WINDOW_IDCMPHook` into `TAG_IGNORE`, and a
+program hook in `GA_BackFill` (also `LAYOUT_BackFill`) or `WA_BackFill`
+becomes the default backfill. `gt_tags_in()` does the same for
+`GTST_EditHook` (also `GTIN_EditHook`) and `STRINGA_EditHook` in
+`CreateGadgetA` and `GT_SetGadgetAttrsA`. The gadget then edits with the
+native default and the program's edit hook never runs. A 68k dispatcher still
+receives the program's own tag list.
+
 A native object is handed to the program as an m68k stand-in: a 12-byte
 `_Object` header whose class is an m68k `IClass` (52 bytes + the class ID), and a
 64-byte body mirroring the Gadget fields. Every m68k `IClass` has its dispatcher
@@ -1387,6 +1398,39 @@ and any other `.class/.gadget/.image`) get m68k bases whose `GetClass`,
 `FreeListBrowserList` are thunked; label nodes are m68k Nodes standing in for the
 native ones, and a native copy of a list of them is built when it is passed to
 a gadget.
+
+For `OM_NEW`, a mapped `GA_Previous` still names the native predecessor.
+For a four-byte list head in the program, the bridge gives the class a
+temporary native predecessor whose `NextGadget` is NULL or the mapped old
+head. If the class links the new gadget and mapping succeeds, the bridge
+mirrors its successor at offset zero and writes the new 68k address to the
+head as one big-endian long. Failure leaves the head alone. This applies to
+`NewObjectA`, including superclass dispatch, and to `NewDTObjectA`, which
+forwards its tags to `NewObjectA`. Gadgetclass ignores `GA_Previous` on
+`OM_SET` from `SetAttrsA` and `SetGadgetAttrsA`.
+
+For native calls to a program's class, `m68k_class_hook` passes the tag list
+and `GadgetInfo` for `OM_NEW`, `OM_SET`, `OM_UPDATE` and `OM_NOTIFY`, the flags
+for the latter pair, and the attribute and result storage for `OM_GET`.
+`IM_DRAW` carries the RastPort, signed offsets, state and optional `DrawInfo`.
+`IM_ERASE` carries the port and offsets. `IM_HITTEST` carries only the point.
+`IM_DRAWFRAME`, `IM_ERASEFRAME` and `IM_HITFRAME` add width and height to
+their respective messages.
+
+`GM_RENDER` carries `GadgetInfo`, the actual render port and the redraw mode.
+`GM_GOACTIVE` and `GM_HANDLEINPUT` pass the information and mouse coordinates,
+`GM_GOINACTIVE` the information and abort flag, and `GM_LAYOUT` the information
+and initial flag. `method_ginfo()` fills in the domain, pens, `gi_RastPort`
+and `gi_DrInfo`. Screen, window, requester and layer use existing mappings
+or zero. `DrawInfo` uses the normal screen draw information cache.
+
+`m68k_method_rp()` reuses a mapped RastPort or registers a temporary native
+RastPort shadow and copies its state with `rp_state_out()`. The render port
+can be a clone distinct from `gi_RastPort`. Graphics calls through
+`resolve_rp()` use the exact native port and its layer. Only the call that
+created a temporary port or `GadgetInfo` shadow removes it on return.
+If a required shadow cannot be made, the native superclass handles the
+original message, as it does for calls outside the program's tasks.
 
 **graphics.library** (`m68kemu_thunks.c`)
 
@@ -1473,6 +1517,15 @@ buffer pointer differs from the one recorded at creation.
 Values flow from native to 68k only. Writing `Buffer` or `LongInt` and
 refreshing has no native effect. `Extension` and `AltKeyMap` stay 0.
 The contents are a snapshot from the last successful message or attribute sync.
+
+`gt_tags_in()` rebuilds `GTLV_Labels` as a native Exec list on every attachment,
+including reuse of the same program address. Each gadget keeps its own nodes
+and copies of the names until replacement, detach, `FreeGadgets` or context
+teardown. Detach with `~0` before editing, then attach again to show changes.
+`NULL` clears the list. An attached empty list keeps its identity.
+`GT_GetGadgetAttrsA` returns the program address for an attached list,
+`~0` after detach and zero after clearing. `GTLV_ShowSelected` resolves a
+`STRING_KIND` mirror to its native gadget and preserves `NULL` and `~0`.
 
 `CreateMenusA`, `FreeMenus`, `LayoutMenusA`, `LayoutMenuItemsA` build the strip
 natively and mirror it item by item with the `UserData` slots
@@ -1690,6 +1743,9 @@ private ones) are left out.
 | `m68k_task_stack(ctx, mtask, task)` | Writes `tc_SPReg/tc_SPLower/tc_SPUpper` and Process `pr_StackSize/pr_StackBase` from the task's emulated or swapped stack (keeping native `pr_StackSize` when no emulated stack exists). |
 | `m68k_screen_extras(ctx, ms, scr)` | Screen fields the generated layout leaves out, `sc_Font` as a 68k `TextAttr`, ViewPort/RastPort/ColorMap registration, an AGA-like palette for the free pens of a deep screen. |
 | `m68k_sync_windowptr` / `m68k_restore_windowptr` | `pr_WindowPtr` of the program → native process before each call, restored at the end. |
+
+After generic tag conversion, BOOPSI handles a `GA_Previous` list head
+with `previous_in` before construction and `previous_out` after mapping.
 
 ### Field Types
 
@@ -2639,6 +2695,14 @@ Messages the code prints mark the first group.
 - BOOPSI methods other than those handled in `do_method()` return 0, logged once;
   `NewObjectA` with a class pointer that is not a known class fails
   (`m68kemu_boopsi.c`).
+- A constructor accepts one raw `GA_Previous` head per tag list. It must
+  be word-aligned in program RAM (heap or stack) and contain zero or a
+  mapped BOOPSI gadget address. A chain of unmapped gadgets is unsupported.
+- A method sent to a class of the program that the bridge does not convert
+  reaches it with just the method ID and zeroes after it. `GM_GOACTIVE` and
+  `GM_HANDLEINPUT` leave the event, termination and tablet pointers zero.
+  A new message built by the program does not have the original message's
+  superclass mapping.
 - Commodities object types that need a 68k callback (`CX_CUSTOM`) are not
   created; `CX_TRANSLATE` swallows its events (`m68kemu_math.c`).
 - The window and screen tag bridges pass `LAYERS_BACKFILL` and
@@ -2647,6 +2711,12 @@ Messages the code prints mark the first group.
   cleared once whatever its backfill, since `SA_BitMap` is not passed on
   (`m68kemu_thunks.c`).
 - `ReadArgs` with a caller-supplied `RDArgs` returns 0 (`m68kemu_thunks.c`).
+- `GTLV_Labels` accepts up to 32767 nodes and a native copy of at most 4 MiB
+  including names. The walk follows `ln_Succ` only, as GadTools does, and the
+  copy gets its own backward links. A node without a name shows as an empty
+  line. Invalid forward links, unterminated names, exceeded limits and
+  allocation failures log a message that names the list and the node, and
+  supply `NULL`.
 
 Further limitations visible in the code:
 
@@ -2658,6 +2728,8 @@ Further limitations visible in the code:
   count, pens, pointer dimensions and offsets, GZZ fields and `MoreFlags` are
   snapshots at open. A native class that calls `ModifyIDCMP` directly, such as
   `window.class` setting `WA_IDCMP` on an open window, bypasses the mask update.
+- The bridge ignores `GTLV_CallBack` and uses the native listview renderer.
+  An unrecognized `GTLV_ShowSelected` gadget becomes `NULL`.
 - The I/O polling bound does not limit a native `audio.device` call.
   A stalled worker can block its caller indefinitely.
 - `LockBitMapTagList` with `LBMI_BASEADDRESS` returns NULL for a bitmap whose

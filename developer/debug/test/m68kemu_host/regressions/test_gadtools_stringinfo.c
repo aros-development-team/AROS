@@ -27,9 +27,7 @@ typedef int       BOOL;
 #define TRUE  1
 #define FALSE 0
 
-#define GENERIC_KIND 0
 #define BUTTON_KIND  1
-#define STRING_KIND  12
 
 #define GTYP_GTYPEMASK 0x0007
 #define GTYP_STRGADGET 0x0004
@@ -103,6 +101,7 @@ struct M68KEmuContext {
     struct { ULONG m68k_addr; APTR native_ptr; UWORD type; } shadow_map[1];
     UWORD num_shadows;
     GADMAP_DECL
+    struct GTLabels *gt_labels;
     ULONG  num_gadmap, num_menumap;
 };
 
@@ -169,6 +168,8 @@ static ULONG host_to_m68k(struct M68KEmuContext *ctx, APTR p)
 { return (ULONG)((UBYTE *)p - ctx->mem); }
 static APTR gfx_own(struct M68KEmuContext *ctx, ULONG bytes)
 { (void)ctx; (void)bytes; abort(); }
+static void m68k_gfx_disown(struct M68KEmuContext *ctx, APTR p)
+{ (void)ctx; (void)p; abort(); }
 static void bug(const char *fmt, ...) { (void)fmt; }
 static void m68k_log(struct M68KEmuContext *ctx, const char *fmt, ...) { (void)ctx; (void)fmt; }
 static struct TextFont *OpenFont(struct TextAttr *ta) { (void)ta; return NULL; }
