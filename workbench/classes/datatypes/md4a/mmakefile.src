@@ -1,0 +1,23 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+include $(SRCDIR)/config/aros.cfg
+
+#MM- workbench-datatypes-complete : workbench-datatypes-md4a
+#MM workbench-datatypes-md4a : includes linklibs workbench-devs-datatypes-md4a
+
+USER_LDFLAGS := -static
+FILES := markdownclass markdown_render md4c/md4c md4c/entity
+
+%build_module mmake=workbench-datatypes-md4a \
+    modname=md4a modtype=datatype \
+    files="$(FILES)" uselibs=stdc
+
+# m68k AddDataTypes loads embedded DTCD rather than a native sidecar.
+#MM workbench-datatypes-md4a-checker : includes linklibs
+ifneq ($(AROS_TARGET_CPU),m68k)
+%build_prog mmake=workbench-datatypes-md4a-checker \
+    progname=.MD4A.$(AROS_TARGET_CPU) files="checker markdown_recognize" \
+    targetdir=$(AROS_DEVS)/DataTypes usestartup=no coverageinstr=no funcinstr=no lto=no
+else
+workbench-datatypes-md4a-checker:
+endif
