@@ -461,7 +461,9 @@ AROS_LH1(void, BeginIO,
         break;
 
     default:
-        bug("nvme.device %u: Unknown IO command %d\n", unit->au_UnitNum, io->io_Command);
+        /* Handlers probe for commands such as HD_SCSICMD and fall back on
+           IOERR_NOCMD, so an unknown command is not worth a message. */
+        D(bug("nvme.device %u: Unknown IO command %d\n", unit->au_UnitNum, io->io_Command));
 bad_cmd:
         io->io_Error = IOERR_NOCMD;
         done = TRUE;
