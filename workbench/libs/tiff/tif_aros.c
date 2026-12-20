@@ -111,7 +111,6 @@ _tiffWriteProc(thandle_t fd, void* buf, tmsize_t size)
 
     D(bug("[TIFF] %s(0x%p, 0x%p, %u)\n", __func__, fd, buf, size);)
 	
-#if (0)
 	if ((tmsize_t) bytes_total != size)
 	{
 		errno=EINVAL;
@@ -124,19 +123,52 @@ _tiffWriteProc(thandle_t fd, void* buf, tmsize_t size)
                 size_t io_size = bytes_total-bytes_written;
                 if (io_size > TIFF_IO_MAX)
                         io_size = TIFF_IO_MAX;
-                count=write(fdh.doshandle, buf_offset, (TIFFIOSize_t) io_size);
+                count=Write(fdh.doshandle, buf_offset, (TIFFIOSize_t) io_size);
                 if (count <= 0)
                         break;
         }
         if (count < 0)
                 return (tmsize_t)-1;
-#endif
         return (tmsize_t) bytes_written;
-	/* return ((tmsize_t) write(fdh.doshandle, buf, bytes_total)); */
+}
+
+/*
+ * Seek() fails beyond the end of the file, which libtiff asks for when it
+ * aligns a directory to an even offset. Extend the file with zeros up to
+ * the requested position instead. Only for a TIFF opened for writing.
+ */
+static uint64_t
+_tiffSeekPastEnd(BPTR fh, LONG off, LONG mode)
+{
+	static const ULONG zeros[4];
+	LONG oldpos, size, target, pad;
+
+	oldpos = Seek(fh, 0, OFFSET_END);
+	size = Seek(fh, 0, OFFSET_CURRENT);
+	if (oldpos == -1 || size == -1)
+		return -1;
+	if (mode == OFFSET_BEGINNING)
+		target = off;
+	else if (mode == OFFSET_CURRENT)
+		target = oldpos + off;
+	else
+		target = size + off;
+	if (target <= size)
+	{
+		Seek(fh, oldpos, OFFSET_BEGINNING);
+		return -1;
+	}
+	for (pad = target - size; pad > 0; pad -= sizeof(zeros))
+	{
+		LONG chunk = pad < (LONG)sizeof(zeros) ? pad : (LONG)sizeof(zeros);
+		if (Write(fh, (APTR)zeros, chunk) != chunk)
+			return -1;
+	}
+	return (uint64_t) target;
 }
 
 static uint64_t
-_tiffSeekProc(thandle_t fd, uint64_t off, int whence)
+_tiffSeek(thandle_t fd, uint64_t off, int whence, BOOL extend)
 {
 	bptr_as_handle_union_t fdh;
 	_TIFF_off_t off_io = (_TIFF_off_t) off;
@@ -169,9 +201,27 @@ _tiffSeekProc(thandle_t fd, uint64_t off, int whence)
 	
 	oldpos = Seek(fdh.doshandle, (LONG)off_io, mode);
 	if (oldpos != -1)
-		return(off_io);
+		return (uint64_t) Seek(fdh.doshandle, 0, OFFSET_CURRENT);
+	else if (extend)
+		return _tiffSeekPastEnd(fdh.doshandle, (LONG)off_io, mode);
 	else
 		return -1;
+}
+
+/*
+ * libtiff takes offsets from the file while reading, so a seek beyond the
+ * end has to fail for a damaged file instead of changing it.
+ */
+static uint64_t
+_tiffSeekReadProc(thandle_t fd, uint64_t off, int whence)
+{
+	return _tiffSeek(fd, off, whence, FALSE);
+}
+
+static uint64_t
+_tiffSeekWriteProc(thandle_t fd, uint64_t off, int whence)
+{
+	return _tiffSeek(fd, off, whence, TRUE);
 }
 
 static int
@@ -233,14 +283,21 @@ TIFF *TIFFBPTROpen(BPTR fhandle, const char *name, const char *mode)
 TIFF *TIFFBPTROpenExt(BPTR fhandle, const char *name, const char *mode,
                     TIFFOpenOptions *opts)
 {
+	static const char module[] = "TIFFBPTROpen";
 	TIFF* tif = NULL;
 	bptr_as_handle_union_t fdh;
+	int m;
 
     D(bug("[TIFF] %s(0x%p)\n", __func__, fhandle);)
 
+	m = _TIFFgetMode(opts, NULL, mode, module);
+	if (m == -1)
+		return ((TIFF*)0);
+
 	fdh.doshandle = fhandle;
     tif = TIFFClientOpenExt(name, mode, fdh.h, _tiffReadProc, _tiffWriteProc,
-                            _tiffSeekProc, _tiffCloseProc, _tiffSizeProc,
+                            (m == O_RDONLY) ? _tiffSeekReadProc : _tiffSeekWriteProc,
+                            _tiffCloseProc, _tiffSizeProc,
                             _tiffMapProc, _tiffUnmapProc, opts);
 #if (0)
 	if (tif)
@@ -270,7 +327,12 @@ TIFF *TIFFOpenExt(const char *name, const char *mode, TIFFOpenOptions *opts)
 	if (m == -1)
 		return ((TIFF*)0);
 
-	fhandle = Open(name, MODE_OLDFILE);
+	if (m & O_TRUNC)
+		fhandle = Open(name, MODE_NEWFILE);
+	else if (m & O_CREAT)
+		fhandle = Open(name, MODE_READWRITE);
+	else
+		fhandle = Open(name, MODE_OLDFILE);
 	if (!fhandle) {
 		TIFFErrorExt(0, module, "%s: Cannot open", name);
 		return ((TIFF *)0);
