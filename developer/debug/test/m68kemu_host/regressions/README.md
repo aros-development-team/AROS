@@ -2582,6 +2582,18 @@ The fixture includes observations derived from master at `9a0c82c1` and
 regressions for later chipset changes. The sequence covers custom and CIA byte
 and word accesses, beam rollover, IRQ priority and cadence, CIA masks and
 timer deadlines, Paula DMA requests and isolation between contexts.
+The scripted E clock checks late VBlank polls, coalescing after a gap,
+low-word rollover and the remaining wait at 1 MHz and 709379 Hz.
+Forced PORTS, EXTER and AUD0 requests exercise server priority, masking,
+Z flag claims and vector precedence. For each of AUD0-AUD3, the wait path
+checks that a program's request is due immediately and dispatched once
+without a private audio allocation.
+Startup reads match the running PAL A1200 for INTENAR, DMACONR, ADKCONR
+and POTGOR. The program checks VERTB before adding a server, masks and
+resumes frame delivery, removes the server, reads INTENAR and adds it
+again, and checks SOFTINT before calling the real `Cause`
+thunk. A recording callback distinguishes that call from the separate
+acknowledgement of an explicit SOFTINT request.
 The runner uses the chipset module when present. For master it extracts the
 equivalent clock, CIA and Paula code from their original files. Both paths
 use the selected tree's CPU callbacks and interrupt polling code with a
@@ -2609,6 +2621,10 @@ The checks cover the initial write, later writes and changes to period
 and volume while DMA is active. A quick period or volume update must
 skip WaitIO. The delayed flush exercises the shared control path after
 the device clears IOF_QUICK and checks reply signalling and GIL restoration.
+After a private write fails, the fixture checks that the channel bit clears
+without an audio request or automatic retry. Setting the bit again, with or
+without a prior clear, must submit one write and latch the request on success.
+The stub distinguishes a plain abort from losing the channel to another program.
 At `cbfa7f45`, the device sees zero flags on writes and only IOF_QUICK on
 controls. No Moira checkout or native audio device is required.
 
@@ -2683,6 +2699,12 @@ the guest lock owner, and the callback's CPU context. A deterministic host
 clock and timer replace the native timer device. The runner reports each
 case and exits 1 if any case fails. All three are expected to fail on
 `a5e0f148`.
+
+The timer `WaitIO()` and `DoIO()` cases run with all user signals allocated.
+They check `DoIO()` submission through `BeginIO()` and quick return,
+VBlank deadlines inside the call, outer registers, quick and completed
+requests, stale and shared signals, ignored and foreign ports, reuse from a server
+and `AbortIO()`.
 
 ## Chipset sources armed during Wait
 
@@ -3180,6 +3202,8 @@ exit; a unitless request skipping `AbortIO()` and closing if it completes
 within the bound or deferring otherwise; a departing Process exiting during
 the close drain lock drop without calling `WaitIO()` on the lost port; and
 a peer collecting a request before Process exit sets `lost_process_port`).
+A nested timer `WaitIO()` cannot take the outer waiter's slot. A peer
+`GetMsg()` during collection leaves no reply for a second removal.
 A stopped timer `DoIO()` clears its waiting mark without copying out the result.
 `test-input-handlers` covers `CloseDevice()` on `input.device`, including
 handler removal and linked handler replies. Cleanup leaves the binding and
@@ -3203,7 +3227,7 @@ defers if it needs a private queue and allocation fails.
 The completion poll is bounded per request. Native Paula, abort,
 synchronous I/O, close, input handler removal and program lock
 reacquisition can outlast it. Synchronous audio `DoIO()` can block
-when its existing port cannot wake the caller. `WaitIO()` retains
+when its existing port cannot wake the caller. Audio `WaitIO()` retains
 its native waiting behavior. An eligible non-quick refusal writes
 `IOERR_UNITBUSY` and posts no reply. The program must serialize
 collection through `WaitIO()` and `GetMsg()`.

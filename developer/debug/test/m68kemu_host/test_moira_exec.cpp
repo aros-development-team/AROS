@@ -259,8 +259,8 @@ void t_custom_address_decode()
        these addresses are numerically inside the containment arena. */
     m68k_write16(&ctx, CUSTOM_BASE + 0x16, 0xA55A);
     check("Custom page: POTGOR byte and word reads",
-          cpu.read8(CUSTOM_BASE + 0x16) == 0xFF &&
-          cpu.read8(CUSTOM_BASE + 0x17) == 0 && cpu.read16(CUSTOM_BASE + 0x16) == 0xFF00);
+          cpu.read8(CUSTOM_BASE + 0x16) == 0x55 &&
+          cpu.read8(CUSTOM_BASE + 0x17) == 0 && cpu.read16(CUSTOM_BASE + 0x16) == 0x5500);
     cpu.write8(CUSTOM_BASE + 0x16, 0x12);
     cpu.write8(CUSTOM_BASE + 0x17, 0x34);
     cpu.write16(CUSTOM_BASE + 0x16, 0x5678);

@@ -877,6 +877,9 @@ present and imports an all-zero register bank and controls.
   which for an odd PC is to execute from it, not to raise vector 3. So
   `Supervisor()`, ordinary RTE, MOVEC, CINV, CPUSH, MOVE16, PFLUSH, PTEST and the
   vertical blank and CIA interrupts are the interpreter's code, unchanged.
+  Both paths use the same 50 Hz vertical blank boundaries. A late clock
+  poll latches one request and skips any missed periods without shifting
+  the next boundary.
 - With the FPU profile, a `STOP_EXCEPTION` with vector 11 for a coprocessor
   1 opcode is an instruction the engine declined, and goes to the
   interpreter like any other. With vector 7 or 48 to 54 it is not given to
