@@ -333,7 +333,9 @@ getri_callback(struct radix_node *rn, void *arg)
             char *cp = (char *)(rtm + 1);
             int addrs = 0;
 
-            memset(rtm, 0, sizeof(*rtm));
+            /* A /0 mask has sa_len == 0: the rounded slot is all
+             * padding. Its first byte must still report length zero. */
+            memset(rtm, 0, entry_size);
             rtm->rtm_version = RTM_VERSION;
             rtm->rtm_type    = RTM_GET;
             rtm->rtm_flags   = rt->rt_flags;
