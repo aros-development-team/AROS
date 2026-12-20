@@ -116,10 +116,12 @@ struct M68KChipset
     ULONG   vbl_count;
     APTR    vbl_timerport;
     APTR    vbl_timerio;
-    ULONG   vbl_last_lo, vbl_last_hi;
+    UQUAD   vbl_last;           /* first E tick on or after the last boundary */
+    ULONG   vbl_phase;          /* excess at that tick in 1/50 of an E tick */
     ULONG   vbl_efreq;
 
     UWORD   dmacon, intena, intreq, adkcon;
+    UWORD   intena_os;          /* startup enables visible only in INTENAR */
     struct M68KBlitter blitter;
 
     /* Custom chip beam position counter (PAL: 313 lines × 227 clocks) */

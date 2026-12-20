@@ -219,6 +219,14 @@ struct M68KHoldWaiter
     struct Task *task;
 };
 
+struct M68KReadArgs
+{
+    struct RDArgs *rd;
+    ULONG key;      /* supplied address or handle returned by ReadArgs */
+    ULONG addr, size;
+    BOOL temporary; /* native copy of a structure built by the program */
+};
+
 struct M68KEmuContext
 {
     UBYTE  *mem;
@@ -469,7 +477,7 @@ struct M68KEmuContext
 
     /* Containment copies of ReadArgs() results, freed by FreeArgs() */
     #define M68KEMU_MAX_RDARGS 16
-    struct { struct RDArgs *rd; ULONG addr; ULONG size; } rdargs_blocks[M68KEMU_MAX_RDARGS];
+    struct M68KReadArgs rdargs_blocks[M68KEMU_MAX_RDARGS];
     /* 68k copies made by NewFontContents(), freed only by DisposeFontContents() */
     #define M68KEMU_MAX_FONTCONTENTS 64
     ULONG   font_contents[M68KEMU_MAX_FONTCONTENTS];
@@ -629,6 +637,7 @@ void  m68k_planar_touch(struct M68KEmuContext *ctx, ULONG addr, ULONG nbytes);
 void  m68k_screen_bitmap_flush(struct M68KEmuContext *ctx);
 void  m68k_window_flags_in(struct M68KEmuContext *ctx);
 ULONG m68k_wait_sigs(struct M68KEmuContext *ctx, ULONG sigs);        /* m68kemu_tasks.c */
+BOOL  m68k_wait_timer(struct M68KEmuContext *ctx, const struct M68KIoMap *m);
 BOOL  m68k_task_removed(struct M68KEmuContext *ctx);
 const BOOL *m68k_task_stop_flag(struct M68KEmuContext *ctx);
 void  m68k_exec_detach(struct M68KEmuContext *ctx, struct Task *task);

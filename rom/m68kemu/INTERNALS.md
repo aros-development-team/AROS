@@ -75,7 +75,8 @@ translates it itself with `m68k_native_out()`: a pointer into containment
 becomes its m68k address, anything else a handle, at any address. The
 generated thunks do so for every pointer the native function returns, except
 a shadow copy, a BPTR and the functions of `returns_arg_pointer()`; the
-hand-written ones for `RemHead`/`RemTail` of a native list, `AllocDosObject`,
+hand-written ones for `RemHead`/`RemTail` of a native list, `AllocDosObject`
+(except the `DOS_FIB`, `DOS_EXALLCONTROL` and `DOS_RDARGS` shadows),
 `WaitPkt`, `CxBroker` and `CreateCxObj`.
 
 ### Address Map
@@ -396,7 +397,12 @@ containing `auto` alongside `m68kjit.library`. Setting `M68KEMU_CPU` to
 - **Changed code**: `m68k_engine_invalidate()` after the loaders have written, when
   a library base or a stub is written, at exec `CacheClearU`, `CacheClearE` and
   `CacheControl`, and at CINV and CPUSH. Stores into code that already ran,
-  without one of those, are not seen by the engine.
+  without one of those, take effect at the next block lookup in `m68kjit`.
+  A store to a translated word makes the current instruction the last
+  in its block. Lookup resumes at its continuation, so a change later
+  in the block takes effect on the same pass.
+  Each run also checks for changes since the last run as it enters each
+  block for the first time (ENGINE.md, section 8).
 - **Concurrent engine busy wait**: both `ops->run()` and `ops->fpu_step()` are
   bracketed by `engEnter()`/`engLeave()` (`ctx->eng_active`, `ctx->eng_caller`).
   When a host MMIO write drops `ctx->gil` (Paula audio I/O), another task may
@@ -612,9 +618,16 @@ nothing, for the same reason. `StackSwap()` exchanges SP with `stk_Pointer`.
 `SetIntVector()` records one handler per Paula source and `AddIntServer()`
 inserts a server, by priority, in the chain of its source
 (`m68k_chipset_set_int_vector()`, `m68k_chipset_add_int_server()`); CIA
-resource vectors hang off the PORTS and EXTER chains. `m68k_vbl_due()` opens
-`timer.device` (`UNIT_ECLOCK`) once and latches VERTB in INTREQ at 50 Hz
-(`vbl_efreq / 50`). The run loop advances the chipset clocks every 1024
+resource vectors hang off the PORTS and EXTER chains. `vbl_clock()` opens
+`timer.device` (`UNIT_ECLOCK`) on first use and starts a 50 Hz grid at that
+64-bit E clock reading. `m68k_vbl_due()` returns true on the first poll
+at or after a boundary. A late poll advances to the last boundary crossed,
+keeping the fractional E tick. `poll_vblank()` latches VERTB in INTREQ
+once even if several periods elapsed. For an eligible VERTB server or
+vector, `m68k_chipset_wait_us()` uses the same next boundary, rounding
+the remaining E ticks up to microseconds.
+
+The run loop advances the chipset clocks every 1024
 instructions and checks the interrupt level before every instruction:
 `m68k_chipset_poll_irq()` raises the IPL of the highest pending and
 enabled level, except a level at or below one already in service
@@ -624,8 +637,9 @@ sample. When the CPU takes the autovector, `didJumpToVector()` asks
 the stub, a level already in service or with nothing pending returns through
 the RTE at 0x100, and
 a pending PORTS, COPER, VERTB or EXTER request with no handler is an empty
-server chain, acknowledged before the same RTE; a vector source with no
-handler goes to the FAULT stub. Otherwise the stub runs: at IRQ_FIRST and
+server chain, acknowledged before the same RTE. An unhandled SOFTINT also
+gets acknowledged there. Other unhandled vector sources go to the FAULT
+stub. Otherwise the stub runs. At IRQ_FIRST and
 IRQ_RETURN `stepChipsetIRQ()` asks `m68k_chipset_irq_next()` for the next
 call and loads D1 = the pending request mask, A0 = $DFF000, A1 = `is_Data`,
 A5 = `is_Code`, A6 = SysBase before `jsr (a5)`. As in Exec, a server returning
@@ -635,6 +649,21 @@ stub jumps to IRQ_EXIT when no call is left or when another task owns the
 level in service. A task parked in a native `Wait()`
 runs the same chains on a nested CPU (`M68KEmu_ServiceWaitIRQs()`). ExecBase's
 `VBlankFrequency` and `PowerSupplyFrequency` read 50.
+
+A parked task takes an enabled audio request (AUD0 to AUD3, level 4) as
+soon as it is pending, also when the program set the bit in `INTREQ` itself
+and the library holds no audio allocation of its own (`paula_wait_pending()`
+in `m68kemu_chipset.c`).
+
+VERTB and SOFTINT initially read enabled in INTENAR. Only a successful
+`AddIntServer()` or an INTENA write takes over the selected startup bit.
+`SetIntVector()` alone leaves the enable unchanged. Clearing VERTB masks
+delivery to the chain while INTREQ still latches frames. Removing the
+last server masks the source unless a vector owns it or it is PORTS or EXTER.
+A startup bit the program had left set then reads enabled in INTENAR again,
+as on an Amiga, where the system's own servers keep the chain enabled.
+`Cause()` calls the software interrupt synchronously, independent of the
+SOFTINT enable and request. It neither sets nor clears INTREQ.
 
 If a task ends in a handler, its active shared request is acknowledged and
 the rest of its chain is skipped. Other pending requests can still be served,
@@ -730,6 +759,8 @@ when there is no timer deadline.
 - Calls that wait release the lock around the native call: `Wait`, `WaitPort` on
   a native port, `Delay`, `DoIO`, `WaitIO`, `ObtainSemaphore` on a native
   semaphore, and the 68k semaphore and port waits.
+  A serviced timer request releases the lock for each sleep and collects
+  the completed reply under the lock.
   `RemTask` of another AddTask runner releases the lock while waiting for
   teardown or detachment.
 - `Forbid`/`Permit` count `ctx->forbid`; `Disable`/`Enable` count both
@@ -861,6 +892,8 @@ The private signal wakes the bridge wait after a full lock release and
 scheduling of the target. This covers `Wait()`, timer-backed `Delay()`, and
 `WaitPort()` on a program port or a native port with `mp_Flags == PA_SIGNAL`
 signalling the target. A stopped timer-backed Delay reaps its timer request.
+A serviced timer request also wakes, then resumes the device's native stop
+and collection path.
 An AddTask runner with its own task state normally uses its `UNIT_MICROHZ`
 timer even without a chipset deadline and checks for removal between fallback
 ticks. On the orphan task state, Delay can take the older native route and
@@ -1247,10 +1280,20 @@ The library tables together hold 454 entries.
 - Dates: `DateStamp`, `CompareDates`, `DateToStr`, `StrToDate`, `SetFileDate`
 - `ReadArgs`/`FreeArgs`: the result array is built natively and copied into a
   containment block (`rdargs_blocks[M68KEMU_MAX_RDARGS]`); strings and arrays are
-  copied by template kind
+  copied by template kind. Each live result is keyed by the handle returned
+  when D3 is zero or by the address of the `RDArgs` the program supplied.
+  `AllocDosObject(DOS_RDARGS)` returns a writable 32-byte shadow. A program
+  can also supply its own structure. Both forms return the same address
+  on success. Native DOS reads the supplied `CSource` or the command line
+  when `CS_Buffer` is NULL. The bridge passes `RDA_ExtHelp` and the public
+  flags, keeps `RDA_DAList` private and writes back `CS_CurChr` and
+  `RDA_Flags` even on a parse error, preserving native `IoErr()`.
+  `FreeArgs` releases the result and leaves a supplied structure reusable.
+  `FreeDosObject(DOS_RDARGS)` releases any live result before freeing the
+  shadow and native object. A later `FreeArgs` finds no result to release.
 - Packets: `DoPkt`, `SendPkt`, `WaitPkt`, `ReplyPkt`, `GetDeviceProc`/`FreeDeviceProc`.
   `SendPkt`, `ReplyPkt` and `FreeDosObject` (for types other than
-  `DOS_FIB` and `DOS_EXALLCONTROL`) hand native DOS only native objects (a
+  `DOS_FIB`, `DOS_EXALLCONTROL` and `DOS_RDARGS`) hand native DOS only native objects (a
   handle or a 68k copy); an object, packet or port in the program's memory
   has the 68k layout, so the call is refused with a line in the log. The
   one exception is `SendPkt` of a packet that lives in the program's
@@ -2137,7 +2180,26 @@ A native child's exit hook clears its
 registry slot and releases its context reference. The last release can
 run context cleanup.
 
-Program calls to `WaitIO()` and `DoIO()` use their existing waiting rules.
+For a pending `timer.device` request, `WaitIO()` uses the same sleep and
+interrupt dispatch as Exec `Wait()`. It checks the exact request before
+sleeping and after each wake. It includes a caller-owned signal port's bit
+and probes at least every 20 ms of scheduled sleep, since even a live port
+can be disarmed. Native `WaitIO()` removes only that reply. If other messages
+remain on the port, the bridge restores a consumed reply signal. A nested
+`WaitIO()` on the marked timer returns `IOERR_NOCMD`. Submissions cannot
+reuse the slot. If a program `GetMsg()` takes the reply first, it marks the
+native message free and leaves the slot hold for the waiter.
+Quick or completed requests need no sleep. Without a current CPU, a usable
+private timer or a reply port, or with a recursive lock hold, the native
+path remains in use. A fault or removal ends service without abandoning
+the request. If the Process port is lost during service, the waiter returns
+`IOERR_NOCMD` and leaves the binding retained without touching the port.
+
+Timer `DoIO()` sets the flags to `IOF_QUICK`, clears the message type and
+calls `BeginIO()` once under the program lock. A quick command returns
+directly. Otherwise the request is pending for `AbortIO()` and uses the
+same serviced wait. Its native fallback collects with `WaitIO()`.
+
 Synchronous audio `DoIO()` uses the request's existing destination,
 which can fail to wake the caller if it signals another task or has
 been disarmed. Native Paula, abort, synchronous I/O and close calls,
@@ -2291,9 +2353,12 @@ m68k: OpenDevice(name, unit, io, flags)   reply port → native port (shadow or 
                                           CmpTime, ReadEClock, GetSysTime; console.device's
                                           RawKeyConvert) are thunks; io_Unit as a handle
 m68k: DoIO / WaitIO                       DoIO: reply port resolved again if idle; io_in;
+                                          timer DoIO: BeginIO once, quick returns directly
+                                          timer waits: service interrupts while pending
                                           lock released around the native call
                                           io_out unless stopped during the wait
                                           WaitIO: IOERR_NOCMD on a retained Process binding
+                                          or a timer request with an active waiter
 m68k: SendIO / BeginIO                    reply port resolved again if idle; io_in; native
                                           call; io_out at once for IOF_QUICK
 m68k: CheckIO                             zero if unmapped, unfinished, a marked audio copy,
@@ -2404,9 +2469,12 @@ duplicates the byte into both lanes (`(val << 8) | val`) and calls
 ignored (and recorded by `M68KEMU_TRACE_CHIPSET=1` only below offset `0x200`).
 Input handler callbacks (`!ts`) cannot access custom or CIA registers.
 
-At startup (`m68k_chipset_start()`), `dmacon` is `$0240` (`DMAEN | BLTEN`),
-`intena` is `$6008` (`INTEN | EXTER | PORTS`), `adkcon` is `0`, and all four CIA
-timer counters and latches start at `$FFFF`.
+At startup (`m68k_chipset_start()`), DMACONR reads `$03F0` (DMAEN, BPLEN,
+COPEN, BLTEN, SPREN and DSKEN), ADKCONR reads `$1100` and INTENAR reads
+`$602C`. Only INTEN, EXTER and PORTS are active in `intena`. The startup
+bits in `intena_os` (VERTB and SOFTINT) do not raise an interrupt by
+themselves. `RemIntServer()` of the last server puts such a bit back
+there if the program had not cleared it through INTENA. All four CIA timer counters and latches start at `$FFFF`.
 
 ### Read Registers
 
@@ -2417,8 +2485,8 @@ timer counters and latches start at `$FFFF`.
 | 0x004 | VPOSR | `(beam_lof << 15) \| ((beam_v >> 8) & 1)` (PAL Agnus ID 0) |
 | 0x006 | VHPOSR | `((beam_v & 0xFF) << 8) \| beam_h` |
 | 0x010 | ADKCONR | stored `adkcon` (bits 0-14; stored bits have no effect yet) |
-| 0x016 | POTGOR | `POTGOR_DEFAULT` (`0xFF00`, no buttons pressed) |
-| 0x01C | INTENAR | stored `intena` (bits 0-14: bit 14 `INTEN` master enable, bits 0-13 sources) |
+| 0x016 | POTGOR | `POTGOR_DEFAULT` (`0x5500`, no buttons pressed) |
+| 0x01C | INTENAR | `intena` OR `intena_os` (bit 14 enables interrupts, bits 0-13 select sources) |
 | 0x01E | INTREQR | syncs CIAs (`cia_sync()`), then returns `intreq` (bits 0-14) |
 | other | - | 0 (includes `JOY*DAT`, `CLXDAT`, `DSK*`, `SERDATR`, `POT0/1DAT`, and `0x200-0xFFE`) |
 
@@ -2469,6 +2537,12 @@ DMA is active, and no reload is pending. Custom register tracing
   register-only players. Both paths submit a `cycles = 1` write on DMA start,
   but `paula_poll()` only polls the private allocation, latching `INTF_AUD0..3`
   in `intreq` after a successful completion.
+  A failed write clears that channel's `DMACONR` bit and leaves `INTREQR`
+  unchanged. Polling does not retry it. The program can set the channel bit
+  again in `DMACON` with or without clearing it first. On the next valid start,
+  `ADIOERR_NOALLOCATION` requires a fresh open. After `IOERR_ABORTED`,
+  `CMD_READ` checks whether the key still owns the channel. If ownership
+  cannot be confirmed, the same private open is attempted again.
   `audio.device` hands a sound to AHI in segments of about 25 ms, so a period
   or volume change on a sound that is playing is heard after one to two
   segments. A cycle shorter than an AHI mixing pass (1/50 s), a short loop
@@ -2710,7 +2784,12 @@ Messages the code prints mark the first group.
   backfill, and the window bridge drops `WA_SuperBitMap`. A new screen is
   cleared once whatever its backfill, since `SA_BitMap` is not passed on
   (`m68kemu_thunks.c`).
-- `ReadArgs` with a caller-supplied `RDArgs` returns 0 (`m68kemu_thunks.c`).
+- `ReadArgs` accepts one live result per supplied `RDArgs`. A supplied
+  source needs a readable byte at `CS_Length` for native `/F` parsing.
+  AROS uses `RDA_Buffer` only with `RDAF_NOALLOC`. The bridge requires a
+  writable buffer of positive size then, passes a native copy because
+  `FreeArgs` frees it, and copies it back only on success. Result pointers
+  still refer to the separate result block (`m68kemu_thunks.c`).
 - `GTLV_Labels` accepts up to 32767 nodes and a native copy of at most 4 MiB
   including names. The walk follows `ln_Succ` only, as GadTools does, and the
   copy gets its own backward links. A node without a name shows as an empty
@@ -2730,6 +2809,13 @@ Further limitations visible in the code:
   `window.class` setting `WA_IDCMP` on an open window, bypasses the mask update.
 - The bridge ignores `GTLV_CallBack` and uses the native listview renderer.
   An unrecognized `GTLV_ShowSelected` gadget becomes `NULL`.
+- `m68kjit` sees current memory where uninterrupted execution in Moira
+  can still use the old next opcode or the word after it if fetched
+  before the write. The slice transfers the PC without the prefetch
+  queue and `engSetPC()` refills both words on return (ENGINE.md, section 10).
+- Changes to code during a run outside the program's own stores, cache
+  calls and library calls can go unseen until the next entry into
+  `m68kjit`.
 - The I/O polling bound does not limit a native `audio.device` call.
   A stalled worker can block its caller indefinitely.
 - `LockBitMapTagList` with `LBMI_BASEADDRESS` returns NULL for a bitmap whose
@@ -2783,6 +2869,18 @@ Further limitations visible in the code:
   have thunks.
 - Only the `INTB_VERTB` interrupt server runs; `AddIntServer` ignores other
   interrupts, and no CIA or custom chip interrupt is raised.
+- Missed vertical blanks share one VERTB request. A program counting
+  deliveries can lose time if several periods pass between polls.
+- Replacing a lost private Paula allocation stops the other voices sharing
+  it. Selected voices restart from their registers only if all four channels
+  can be allocated together. If that allocation is refused, the channel
+  stays silent with its bit set in `DMACONR`, as after a refused first start.
+- A task waiting in `WaitIO()` or `DoIO()` on a device other than
+  timer.device, or in a DOS call that blocks, is not served chipset
+  interrupts until the call returns.
+- `Cause()` runs the software interrupt before it returns, also under
+  `Disable()`: it is not queued behind a pending interrupt of a higher
+  level, as exec does.
 - `workbench.library` App* registrations succeed with a token, but no
   AppMessage is ever delivered.
 - `FindSemaphore` on a system semaphore returns a handle whose fields the

@@ -612,6 +612,13 @@ static const struct M68KThunkEntry dev_std_tab[2] = {{0, NULL}, {0, NULL}};
 static const struct M68KThunkEntry dev_console_tab[3] = {{0, NULL}, {0, NULL}, {0, NULL}};
 static const struct M68KThunkEntry dev_timer_tab[7] = {{0, NULL}};
 
+static BOOL m68k_wait_timer(struct M68KEmuContext *ctx, const struct M68KIoMap *m)
+{
+    (void)ctx;
+    (void)m;
+    return FALSE;  /* No running CPU in this fixture. */
+}
+
 static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
 {
     (void)ctx;

@@ -442,10 +442,10 @@ static struct HJStub *new_stub(struct HJTrans *t)
 /* One guest access through host register 'areg'. Loads leave the value in
    w17; stores take it from w17. The access is made inline only when it
    lies at or below mem_size - 4, inside one 4 KiB page, on a page whose
-   flags in the state (taken from the domain's map at every run) leave this
-   kind of access direct. Every other access goes to an out-of-line call of
-   the C slow path, which applies the contract's rule exactly: ranges to the
-   byte, longwords as two word accesses. */
+   flags in the state (host ranges and translated code) leave this
+   kind of access direct. A store stub can branch back to the inline
+   store for data beside code. Otherwise C handles ranges to the byte
+   and longwords as two word accesses. */
 static struct HJStub *emit_access(struct HJTrans *t, int kind, int areg)
 {
     struct HJEmit *e = &t->e;
@@ -583,6 +583,41 @@ static void emit_stub_flags(struct HJTrans *t, const struct HJStub *s)
     }
 }
 
+/* Only the page test branches here. Probe a little-endian window of
+   two bitmap bytes, then branch to the store just after that test. */
+static void emit_store_probe(struct HJEmit *e, const struct HJStub *s)
+{
+    int r = s->areg, size = s->kind - SLOW_W8;
+    unsigned slow, direct;
+
+    put(e, a64_ldst_uimm(3, 1, R_SCR, R_STATE, ST_MARKS));
+    put(e, a64_lsr(R_F2, r, M68KJIT_PAGE_SHIFT));
+    put(e, a64_addsub_reg(1, 0, 0, R_SCR, R_SCR, R_F2, 0, 2));
+    put(e, a64_ldst_uimm(2, 1, R_SCR, R_SCR, 0));
+    put(e, a64_cmp(R_SCR, ZR));
+    slow = e->n;
+    put(e, a64_bcond(A64_LE, 0));
+    put(e, a64_ldst_uimm(3, 1, R_F2, R_STATE, ST_SAVED));
+    put(e, a64_addsub_reg(1, 0, 0, R_SCR, R_F2, R_SCR, 0, 0));
+    put(e, a64_ubfx(R_F2, r, 4, 8));
+    put(e, a64_ldst_reg(1, 1, R_SCR, R_SCR, R_F2));
+    put(e, a64_ubfx(R_F2, r, 1, 3));
+    put(e, a64_shiftv(0, 1, R_SCR, R_SCR, R_F2));
+    if (!size)
+        put(e, a64_logic_const(3, ZR, R_SCR, 1));
+    else
+    {
+        /* UBFIZ: the low address bit selects one extra word. */
+        put(e, a64_bitfield(0, 2, R_F2, r, 32 - size, 0));
+        put(e, a64_logic_const(1, R_F2, R_F2, (1u << size) - 1));
+        put(e, a64_tst(R_SCR, R_F2));
+    }
+    direct = e->n;
+    put(e, a64_bcond(A64_EQ, 0));
+    patch(e, direct, s->br2 + 1);
+    patch(e, slow, e->n);
+}
+
 static void emit_stubs(struct HJTrans *t)
 {
     struct HJEmit *e = &t->e;
@@ -592,8 +627,10 @@ static void emit_stubs(struct HJTrans *t)
     {
         const struct HJStub *s = &t->stub[i];
 
-        patch(e, s->br1, e->n);
         patch(e, s->br2, e->n);
+        if (s->kind >= SLOW_W8 && s->kind <= SLOW_W32)
+            emit_store_probe(e, s);
+        patch(e, s->br1, e->n);
         if (s->br3 != HJ_NO_BRANCH)
             patch(e, s->br3, e->n);
         if (s->areg != R_ADDR)
