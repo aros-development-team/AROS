@@ -16,8 +16,8 @@
 #include "gfxfuncsupport.h"
 #include "objcache.h"
 
-static void copyonepixel(PLANEPTR src, ULONG xsrc, PLANEPTR dest,
-                         ULONG xdest, ULONG minterm);
+static void blitrow(PLANEPTR src, LONG xsrc, UBYTE *dest, ULONG xdest,
+                    ULONG xsize, ULONG minterm, ULONG srcbytes);
 
 /* The selected writable planes of a classic bitmap, up to the common
    source/destination depth. NULL and -1 destination planes are constants. */
@@ -324,15 +324,19 @@ static LONG count_planar_planes(const struct BitMap *bitmap, ULONG depth, UBYTE 
                 if((1L << plane) & mask) {
 
                     for(y = 0; y < (ULONG)ySize; y++) {
-                        src  =  srcBitMap->Planes[plane] + (y + ySrc) * srcBitMap->BytesPerRow;
+                        if(srcBitMap->Planes[plane] == NULL || srcBitMap->Planes[plane] == (PLANEPTR) - 1)
+                            src = srcBitMap->Planes[plane]; /* constant 0 or 1 plane */
+                        else
+                            src = srcBitMap->Planes[plane] + (y + ySrc) * srcBitMap->BytesPerRow;
                         dest = destBitMap->Planes[plane] + (y + yDest) * destBitMap->BytesPerRow;
 
                         /*
                            If the source address is less or equal to
                            the destination address
                          */
-                        if((src <= dest && src + srcBitMap->BytesPerRow > dest)
-                                || (dest <= src && dest + destBitMap->BytesPerRow > src)
+                        if(src != NULL && src != (PLANEPTR) - 1 &&
+                                ((src <= dest && src + srcBitMap->BytesPerRow > dest)
+                                || (dest <= src && dest + destBitMap->BytesPerRow > src))
                           ) {
                             if(!temp) {
                                 if(tempA)
@@ -346,11 +350,11 @@ static LONG count_planar_planes(const struct BitMap *bitmap, ULONG depth, UBYTE 
 
                             memmove(temp, src, srcBitMap->BytesPerRow);
 
-                            for(x = 0; x < (ULONG)xSize; x++)
-                                copyonepixel(temp, x + xSrc, dest, x + xDest, minterm);
+                            blitrow(temp, xSrc, dest, xDest, xSize, minterm,
+                                    srcBitMap->BytesPerRow);
                         } else {
-                            for(x = 0; x < (ULONG)xSize; x++)
-                                copyonepixel(src, x + xSrc, dest, x + xDest, minterm);
+                            blitrow(src, xSrc, dest, xDest, xSize, minterm,
+                                    srcBitMap->BytesPerRow);
                         }
 
                     } /* for (y=0; y<ySize; y++) */
@@ -373,53 +377,82 @@ static LONG count_planar_planes(const struct BitMap *bitmap, ULONG depth, UBYTE 
 
 /****************************************************************************************/
 
-static void copyonepixel(PLANEPTR src, ULONG xsrc, PLANEPTR dest, ULONG xdest,
-                         ULONG minterm)
+/* Eight bits of a source row starting at bit position p (MSB first). Bits before the start of
+   the row read as 0, and the byte after the row is never touched. */
+static UBYTE getbits8(const UBYTE *src, LONG p, ULONG srcbytes)
 {
-    ULONG sByte, sSet;
-    ULONG dByte, dSet;
-    UBYTE sBit;
-    UBYTE dBit;
-    BOOL set;
+    ULONG b, sh, v;
 
-    if(src == NULL) {
-        sSet = FALSE;
-    } else if(src == (PLANEPTR) - 1) {
-        sSet = TRUE;
-    } else {
-        sByte = xsrc >> 3;
-        sBit = 1L << (7 - (xsrc & 0x07));
-        sSet = (src[sByte] & sBit) != 0;
-    }
+    if(p < 0)
+        return getbits8(src, 0, srcbytes) >> (-p);
 
-    /* dest PLANEPTR here will never be NULL or -1 */
-    dByte = xdest >> 3;
-    dBit = 1L << (7 - (xdest & 0x07));
-    dSet = (dest[dByte] & dBit) != 0;
+    b  = (ULONG)p >> 3;
+    sh = (ULONG)p & 7;
+    v  = (ULONG)src[b] << 8;
+    if(sh && b + 1 < srcbytes)
+        v |= src[b + 1];
 
-    set = 0;
+    return (v >> (8 - sh)) & 0xFF;
+}
 
-    if(minterm & 0x0010) {
-        if(!sSet && !dSet)
-            set = 1;
-    }
-    if(minterm & 0x0020) {
-        if(!sSet && dSet)
-            set = 1;
-    }
-    if(minterm & 0x0040) {
-        if(sSet && !dSet)
-            set = 1;
-    }
-    if(minterm & 0x0080) {
-        if(sSet && dSet)
-            set = 1;
-    }
+/* Blit xsize bits of one plane row. Same result as applying the minterm to every pixel
+   (bits 0x10..0x80 of the minterm, source NULL = all 0, source -1 = all 1), but a byte at
+   a time; whole bytes are cleared, set or copied with memset()/memmove() where possible. */
+static void blitrow(PLANEPTR src, LONG xsrc, UBYTE *dest, ULONG xdest,
+                    ULONG xsize, ULONG minterm, ULONG srcbytes)
+{
+    BOOL realsrc = (src != NULL && src != (PLANEPTR) - 1);
+    ULONG mt = minterm & 0xF0;
+    ULONG x = 0;
 
-    if(set)
-        dest[dByte] |= dBit;
-    else
-        dest[dByte] &= ~dBit;
+    while(x < xsize) {
+        ULONG pos = xdest + x;
+        ULONG dbit = pos & 7;
+        ULONG n;
+        UBYTE m, s, d, out;
+
+        if(dbit == 0 && xsize - x >= 8) {
+            ULONG run = (xsize - x) >> 3;
+            UBYTE *dp = dest + (pos >> 3);
+
+            if(mt == 0x00) {
+                memset(dp, 0x00, run);
+                x += run << 3;
+                continue;
+            }
+            if(mt == 0xF0) {
+                memset(dp, 0xFF, run);
+                x += run << 3;
+                continue;
+            }
+            if(mt == 0xC0 && realsrc && ((xsrc + (LONG)x) & 7) == 0) {
+                memmove(dp, src + ((xsrc + (LONG)x) >> 3), run);
+                x += run << 3;
+                continue;
+            }
+        }
+
+        n = 8 - dbit;
+        if(n > xsize - x)
+            n = xsize - x;
+
+        m = (UBYTE)((0xFF >> dbit) & (0xFF << (8 - dbit - n)));
+
+        if(!realsrc)
+            s = (src == NULL) ? 0x00 : 0xFF;
+        else
+            s = getbits8(src, xsrc + (LONG)x - (LONG)dbit, srcbytes);
+
+        d = dest[pos >> 3];
+        out = 0;
+        if(mt & 0x10) out |= (UBYTE)(~s & ~d);
+        if(mt & 0x20) out |= (UBYTE)(~s & d);
+        if(mt & 0x40) out |= (UBYTE)(s & ~d);
+        if(mt & 0x80) out |= (UBYTE)(s & d);
+
+        dest[pos >> 3] = (d & ~m) | (out & m);
+        x += n;
+    }
 }
 
 /****************************************************************************************/
