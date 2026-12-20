@@ -2339,19 +2339,27 @@ case "$target_os" in
         aros_isa_flags="$""(ISA_RISCV_FLAGS)"
         aros_shared_default="no"
         llvm_target_cpu="RISCV"
+        dnl Built without the A extension (below): the atomic helpers
+        dnl reach programs through the gnu toolchain's specs only.
+        if test "$aros_toolchain" = "llvm"; then
+            AC_MSG_ERROR("The RP2350 is built without the A extension: only the gnu toolchain links its atomic helpers (libriscvatomic) by default - use --with-toolchain=gnu")
+        fi
         aros_kernel_toolchain=$aros_toolchain
         kernel_toolchain_c_compiler=$toolchain_c_compiler
         kernel_toolchain_cxx_compiler=$toolchain_cxx_compiler
-        if test "$aros_kernel_toolchain" = "llvm"; then
-            aros_kernel_llvmwrapper=yes
-        fi
         dnl The Hazard3 cores are RV32IMAC with the bit manipulation and
         dnl code size extensions (Zba, Zbb, Zbs, Zbkb, Zcb, Zcmp) and no
         dnl F or D, so the ilp32d default from the cpu switch above does
         dnl not hold. Overridden here rather than guarded there because
-        dnl the cpu switch runs first.
-        gcc_default_cpu="rv32ima_zicsr_zifencei_zba_zbb_zbs_zbkb_zca_zcb_zcmp"
+        dnl the cpu switch runs first. A is left out as well: memory
+        dnl behind the XIP window (the PSRAM) takes no AMO or LR/SC and
+        dnl may hold any object, so atomic operations are calls to
+        dnl helpers that run with interrupts off (libriscvatomic, which
+        dnl the toolchain built for this arch links by default), and
+        dnl gcc's libatomic, whose locks need pthreads, is not used.
+        gcc_default_cpu="rv32im_zicsr_zifencei_zba_zbb_zbs_zbkb_zca_zcb_zcmp"
         gcc_default_mode="ilp32"
+        use_libatomic=no
         dnl No paging hardware (a PMP only), so kernel_mm and its
         dnl allocator have nothing to drive.
         aros_enable_mmu=no

@@ -15,8 +15,12 @@ The second hart stays in the boot ROM.
 make kernel-rp2350-riscv [RP2350_BOARD=olimex-rp2350pc]
 ```
 
-The configure case sets the Hazard3 ISA and the `ilp32` ABI. The build
-produces two images in `bin/rp2350-riscv/gen/rom/boot/`:
+The configure case sets the Hazard3 ISA without the A extension and
+the `ilp32` ABI, and takes only the gnu toolchain: gcc turns atomic
+operations into calls to `libriscvatomic`
+(`arch/riscv-native/mmode/atomic`), which run them with interrupts off
+and which the toolchain built for this target links by default. The
+build produces two images in `bin/rp2350-riscv/gen/rom/boot/`:
 
 - `core.elf` boots from flash. It carries the RISC-V `IMAGE_DEF` block
   that the boot ROM looks for, so write it to flash with `picotool` or a
@@ -27,8 +31,8 @@ produces two images in `bin/rp2350-riscv/gen/rom/boot/`:
 There is no loader and no device tree. The kernel's command line is
 built in, set with `RP2350_CMDLINE` on the make command line. The words
 `testsched testfpu testdisable testcache testpreempt` run the
-machine-mode self-tests after Exec is up; the boot then prints a PASS or
-FAIL line and halts.
+machine-mode self-tests after Exec is up, and `testatomic` checks the
+atomic operations; the boot then prints a PASS or FAIL line and halts.
 
 ## Boards
 

@@ -47,6 +47,13 @@ static inline uint64_t krnReadTime(void)
    (kernel_console.c); this waits until it has sent everything */
 void krnUartDrain(void);
 
+/* The platform's FAIL bits, after kernel_mmode.h's */
+#define FAIL_ATOMIC         64      /* testatomic */
+
+/* testatomic (atomic_test.c): runs if its word is on the command line;
+   returns 1 if it ran */
+int krnAtomicTests(const char *cmdline, unsigned int *fail);
+
 /* Trap entry (riscv-native's traps.S) */
 extern void __trap_entry(void);
 

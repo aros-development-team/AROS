@@ -8,8 +8,8 @@
     the machine timer, prints a banner, builds the memory header over
     the SRAM after the image and brings exec up from the romtags in the
     image (kernel, exec, task, utility). Self-tests named on the
-    command line (kernel_tests.c) then run and the boot prints their
-    verdict; either way it halts.
+    command line (atomic_test.c, kernel_tests.c) then run and the boot
+    prints their verdict; either way it halts.
 
     Adapted from arch/riscv-virt/kernel/kernel_startup.c: no device
     tree (the command line is built in) and no exit device.
@@ -261,6 +261,7 @@ void __attribute__((noreturn)) kernel_cstart(void)
     const char *cmdline = cmdLine;
     struct TagItem *msg;
     unsigned int fail = 0;
+    int ran;
 
     __boot_hartid = csr_read(mhartid);
     krnPaintStack();
@@ -357,9 +358,12 @@ void __attribute__((noreturn)) kernel_cstart(void)
            InitCode returns. */
         krnExecSmokeTest(&fail);
 
-        /* Self-tests named on the command line (kernel_tests.c): the
+        /* Self-tests named on the command line, this platform's
+           (atomic_test.c) before the shared ones (kernel_tests.c): the
            boot then prints the verdict and halts */
-        if (krnRunTests(cmdline, &fail))
+        ran = krnAtomicTests(cmdline, &fail);
+        ran += krnRunTests(cmdline, &fail);
+        if (ran)
         {
             krnUartPutStr("exec:      after the tests AvailMem(MEMF_ANY) = ");
             krnUartPutDec(AvailMem(MEMF_ANY) >> 10);

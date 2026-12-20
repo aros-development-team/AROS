@@ -11609,14 +11609,15 @@ printf "%s\n" "$darwin_sdk_path" >&6; }
         aros_isa_flags="$""(ISA_RISCV_FLAGS)"
         aros_shared_default="no"
         llvm_target_cpu="RISCV"
+                        if test "$aros_toolchain" = "llvm"; then
+            as_fn_error $? "\"The RP2350 is built without the A extension: only the gnu toolchain links its atomic helpers (libriscvatomic) by default - use --with-toolchain=gnu\"" "$LINENO" 5
+        fi
         aros_kernel_toolchain=$aros_toolchain
         kernel_toolchain_c_compiler=$toolchain_c_compiler
         kernel_toolchain_cxx_compiler=$toolchain_cxx_compiler
-        if test "$aros_kernel_toolchain" = "llvm"; then
-            aros_kernel_llvmwrapper=yes
-        fi
-                                                gcc_default_cpu="rv32ima_zicsr_zifencei_zba_zbb_zbs_zbkb_zca_zcb_zcmp"
+                                                                                        gcc_default_cpu="rv32im_zicsr_zifencei_zba_zbb_zbs_zbkb_zca_zcb_zcmp"
         gcc_default_mode="ilp32"
+        use_libatomic=no
                         aros_enable_mmu=no
                         PLATFORM_RISCVMMODE="#define __AROSPLATFORM_RISCV_MMODE__"
         case "$target_cpu" in

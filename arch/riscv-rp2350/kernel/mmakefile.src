@@ -21,7 +21,8 @@ PRIV_KERNEL_INCLUDES = \
 # Platform files
 CFILES := \
         kernel_startup \
-        kernel_console
+        kernel_console \
+        atomic_test
 
 AFILES := \
         startup
@@ -43,7 +44,9 @@ kernel-rp2350-riscv: $(OSGENDIR)/boot/core.elf $(OSGENDIR)/boot/core-sram.elf
 
 #MM- kernel-rp2350-riscv-quick: kernel-kernel-kobj-quick kernel-exec-kobj-quick kernel-task-kobj-quick kernel-utility-kobj-quick kernel-rp2350-riscv
 
-ELFCORELIBS := -L$(AROS_LIB) -larossupport -lautoinit -lamiga -llibinit -lstdc.static
+# libriscvatomic after everything that can call it, as the specs place
+# it before libgcc for other links
+ELFCORELIBS := -L$(AROS_LIB) -larossupport -lautoinit -lamiga -llibinit -lstdc.static -lriscvatomic
 ifeq ("$(AROS_TOOLCHAIN)","gnu")
 ELFCORELIBS += -L$(CROSSTOOLSDIR)/lib/gcc/$(AROS_TARGET_CPU)-aros/$(TARGET_GCC_VER) -lgcc
 endif
