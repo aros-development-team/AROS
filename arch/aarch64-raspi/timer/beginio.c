@@ -2,7 +2,7 @@
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
     Desc: BeginIO - start a timer.device request and re-arm the tick compare
-          when the request became the head of the MICROHZ queue.
+          when the request became the head of the MICROHZ or EClock queue.
 */
 
 #include <aros/libcall.h>
