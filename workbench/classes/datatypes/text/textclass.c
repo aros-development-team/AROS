@@ -1776,6 +1776,197 @@ static void CopyTextNowDOS(struct Text_Data *td, BPTR handle)
 
 
 /**************************************************************************
+ Determine the first and the last marked line, with byte positions in them.
+ With nothing marked it is the whole text. FALSE if there is no text.
+**************************************************************************/
+static BOOL GetMarkedRange(struct Text_Data *td, struct tdtGetMarked *range)
+{
+    struct Line *line, *mark_line1, *mark_line2;
+    LONG mark_x1, mark_y1, mark_x2, mark_y2;
+    LONG curlinelen = 0;
+
+    PrepareMark(td, &mark_x1, &mark_y1, &mark_x2, &mark_y2, &mark_line1, &mark_line2);
+
+    range->tgm_FirstLine = range->tgm_LastLine = NULL;
+    range->tgm_FirstPos = range->tgm_LastPos = 0;
+
+    for (line = (struct Line *) List_First(&td->line_list); line; line = (struct Line *) Node_Next(line))
+    {
+	LONG len = line->ln_TextLen;
+
+	if (!range->tgm_FirstLine && (!mark_line1 || mark_line1 == line))
+	{
+	    LONG pos = mark_line1 ? mark_x1 - curlinelen - 1 : 0;
+
+	    range->tgm_FirstLine = line;
+	    range->tgm_FirstPos = pos < 0 ? 0 : pos > len ? len : pos;
+	}
+
+	if (range->tgm_FirstLine)
+	{
+	    range->tgm_LastLine = line;
+	    range->tgm_LastPos = len;
+
+	    if (mark_line2 == line)
+	    {
+		LONG pos = mark_x2 - curlinelen - 1;
+
+		range->tgm_LastPos = pos < 0 ? 0 : pos > len ? len : pos;
+		break;
+	    }
+	}
+
+	if (line->ln_Flags & LNF_LF)
+	    curlinelen = 0;
+	else
+	    curlinelen += len + 1;
+    }
+
+    return range->tgm_FirstLine != NULL;
+}
+
+/****** text.datatype/TDTM_GETMARKED *****************************************
+
+    NAME
+        TDTM_GETMARKED -- ask a subclass for the marked text. (V50.3)
+
+    INPUT
+        struct tdtGetMarked
+        {
+            ULONG              MethodID;
+            struct GadgetInfo *tgm_GInfo;
+            struct Line       *tgm_FirstLine;
+            ULONG              tgm_FirstPos;
+            struct Line       *tgm_LastLine;
+            ULONG              tgm_LastPos;
+            STRPTR             tgm_Text;
+            ULONG              tgm_TextLen;
+            STRPTR             tgm_UTF8;
+            ULONG              tgm_UTF8Len;
+        };
+
+        Set by text.datatype, not to be changed:
+
+        tgm_GInfo -- always NULL at present.
+
+        tgm_FirstLine, tgm_LastLine -- the first and the last struct Line of
+            the range, both included, in the order of TDTA_LineList and not
+            in the one in which the mouse went. They may be the same. One row
+            of the display can be several struct Line; the last one of a row
+            has LNF_LF set.
+
+        tgm_FirstPos -- offset in bytes, from ln_Text of tgm_FirstLine, of
+            the first byte of the range.
+
+        tgm_LastPos -- offset in bytes, from ln_Text of tgm_LastLine, of the
+            first byte behind the range.
+
+        To be set by the subclass, all NULL or 0 before the call:
+
+        tgm_Text, tgm_TextLen -- the text for the CHRS chunk and its length
+            in bytes, or NULL to have it made from the lines.
+
+        tgm_UTF8, tgm_UTF8Len -- the same text in UTF-8 and its length in
+            bytes, or NULL for no UTF8 chunk.
+
+    FUNCTION
+        The lines of text.datatype hold text in an 8-bit character set, as it
+        is displayed. A subclass whose document has more than that, such as
+        other characters or tabs, can give the text of the document here.
+
+        text.datatype sends this method to its own object when it is about to
+        write text as FTXT:
+
+        - to the clipboard, after text was marked with the mouse and when it
+          handles DTM_COPY;
+        - to a file, when it handles DTM_WRITE with DTWM_IFF.
+
+        With nothing marked the range is all of the text. A range can be
+        empty, and the method is not sent if there are no lines. It is not
+        sent for DTWM_RAW nor for printing. Applications do not send it.
+
+        Offsets are never greater than ln_TextLen. The space in front of a
+        struct Line, ln_XOffset, has no byte: a range that begins or ends in
+        it has the offset 0.
+
+    RETURN
+        TRUE -- the subclass has handled the method. What it left NULL is
+            treated as described above; with both texts NULL the result is
+            that of FALSE.
+        FALSE -- the text is taken from the lines, and the result fields are
+            not looked at. This is also what an object returns whose class
+            does not know the method.
+
+    NOTES
+        Buffers: tgm_Text and tgm_UTF8 must be two separate allocations of
+        AllocVec(). After TRUE they belong to text.datatype, which frees them
+        with FreeVec(). After FALSE nothing is freed, so the subclass must
+        not leave a buffer there. The lengths count; the texts need no 0 at
+        the end.
+
+        Clipboard and file: the FORM FTXT has one CHRS chunk, and directly
+        behind it one UTF8 chunk (ID_UTF8) if tgm_UTF8 was given. Both must
+        be the same text. A program that only knows CHRS finds it as before,
+        so CHRS must stay in the 8-bit character set and must not hold UTF-8.
+
+        Context: for the clipboard the method is called on a process of its
+        own with a small stack (10000 bytes are asked for), while the task
+        that started the copy waits for it. After marking with the mouse that
+        is the task of input.device, and it holds si_Lock of the object. Do
+        not obtain si_Lock in this method, do not wait for the task that uses
+        the object, and do not draw. For DTM_WRITE the method is called on the
+        process of the caller.
+
+        Locking: for DTM_COPY and DTM_WRITE text.datatype does not obtain
+        si_Lock. The lines are only good during the call: do not keep
+        pointers to them, and do not change them.
+
+        Compatibility: text.datatype before 50.3 never sends this method. A
+        subclass that answers it works there as well, with the text of the
+        lines. For a subclass that does not know it, the same is written as
+        before 50.3.
+
+    SEE ALSO
+        DTM_COPY, DTM_WRITE, <datatypes/textclass.h>
+
+******************************************************************************
+*
+*/
+
+/**************************************************************************
+ Write the marked text into the open CHRS chunk. If a subclass knows it in
+ UTF-8 as well, a UTF8 chunk follows, which is left open in its place.
+**************************************************************************/
+static void WriteMarkedText(struct Text_Data *td, struct IFFHandle *iff)
+{
+    struct tdtGetMarked range;
+
+    memset(&range, 0, sizeof(range));
+    range.MethodID = TDTM_GETMARKED;
+
+    if (!td->obj || !GetMarkedRange(td, &range) || !DoMethodA(td->obj, (Msg) &range))
+    {
+	CopyTextNowIFF(td, iff);
+	return;
+    }
+
+    if (range.tgm_Text)
+	WriteChunkBytes(iff, range.tgm_Text, range.tgm_TextLen);
+    else
+	CopyTextNowIFF(td, iff);
+
+    if (range.tgm_UTF8)
+    {
+	PopChunk(iff);
+	if (!PushChunk(iff, 0, ID_UTF8, IFFSIZE_UNKNOWN))
+	    WriteChunkBytes(iff, range.tgm_UTF8, range.tgm_UTF8Len);
+    }
+
+    FreeVec(range.tgm_Text);
+    FreeVec(range.tgm_UTF8);
+}
+
+/**************************************************************************
  Entrypoint for the copying (SAVEDS not needed)
 **************************************************************************/
 static void CopyTextEntry(void)
@@ -1795,7 +1986,7 @@ static void CopyTextEntry(void)
 
     if ((iff = PrepareClipboard()))
     {
-	CopyTextNowIFF(msg->cm_TextData,iff);
+	WriteMarkedText(msg->cm_TextData,iff);
 	FreeClipboard(iff);
     }
 
@@ -3072,7 +3263,7 @@ BOOL DT_Write(struct IClass * cl, struct Gadget * g, struct dtWrite * msg)
 			if(!PushChunk(iff, 0, MAKE_ID('C','H','R','S'), IFFSIZE_UNKNOWN))
 			{
 			    D(bug(" push chunk CHRS %08lx\n", (long)iff));
-			    CopyTextNowIFF(td, iff);
+			    WriteMarkedText(td, iff);
 			    D(bug(" copy text %08lx\n", (long)iff));
 			    PopChunk(iff);
 			}
