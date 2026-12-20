@@ -24,6 +24,7 @@ FILES := \
     fread \
     fstest \
     getenv \
+    getvarclose \
     hunkalignment \
     inhibit \
     isinteractive \
