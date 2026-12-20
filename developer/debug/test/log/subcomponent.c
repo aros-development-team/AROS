@@ -92,7 +92,7 @@ int main(int argc, char **argv)
         goto out;
     loss = (long)(before - AvailMem(MEMF_ANY));
     printf("Bytes lost over %d removals: %ld\n", CYCLES, loss);
-    rc = loss >= (long)(CYCLES * sizeof(sub) / 2) ? RETURN_WARN : RETURN_OK;
+    rc = loss >= (long)(CYCLES * sizeof(sub) / 2) ? RETURN_ERROR : RETURN_OK;
 out:
     if (handle[1])
         logFinalise(handle[1]);
