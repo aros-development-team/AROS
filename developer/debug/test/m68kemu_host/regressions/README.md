@@ -1391,6 +1391,25 @@ production includes without compiling or executing a test. These focused
 checks do not create a native process, take a real lock, execute the CPU or
 any guest code, or qualify a complete library or application.
 
+## GadTools menu strips
+
+```sh
+make -C developer/debug/test/m68kemu_host test-menu-strip-lifecycle
+make -C developer/debug/test/m68kemu_host test-menu-strip-lifecycle-sanitize
+```
+
+The fixture exercises the menu thunks with native GadTools and Intuition
+stubs. It links separately created titles, items and sub-items in program
+memory and checks the native order, `Window.MenuStrip`, `ItemAddress` and
+`IDCMP_MENUPICK` writeback of `CHECKED` and `NextSelect`. It also covers
+replacing links and freeing pieces while attached or after `ClearMenuStrip`.
+The shadow stub supplies the message code. The fixture does not draw menus.
+
+The layout stub places titles and rows in chain order. The fixture compares
+native and program positions before attachment and checks layout tags, font
+lifetime across partial layout, image-only handles, link rollback and a
+pending toggle delivered after Clear and Reset.
+
 ## String gadget extension flags
 
 Run from the repository root.
@@ -2928,6 +2947,22 @@ successful close, preservation of the program's planes on close,
 coexistence with an ordinary screen without tracing that screen as a
 bitmap request, and release of the older copy when a second custom
 screen takes over.
+
+## Backfill tags and Window input
+
+```sh
+make -C developer/debug/test/m68kemu_host test-backfill
+make -C developer/debug/test/m68kemu_host test-backfill-sanitize
+```
+
+`run_backfill.py` extracts the window and screen open thunks, Window setup,
+port synchronization and the `ModifyIDCMP` thunk. Native calls are doubles.
+The fixture checks backfill tags and screen clearing. It opens a window with
+`OpenWindowTagList`, saves `IDCMPFlags` from the program's copy, narrows input
+and restores the saved mask, checking the port and signal bit throughout.
+On reused storage it checks native scalar fields, initially clear `UserData`
+and a zero opening mask, then enables and disables input and checks that
+the port appears and disappears while the program's `UserData` survives.
 
 ## OpenScreen() / OpenScreenTagList() font and mode requests
 

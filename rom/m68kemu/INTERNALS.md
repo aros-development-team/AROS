@@ -174,6 +174,7 @@ MemHeaders' chunk lists, so a program that walks `MemList` sees the real state;
 | Methods in flight per task | 16 | `M68KTaskState.msgstack` |
 | Gadget map | 256 | `M68KEMU_MAX_GADGETS` |
 | Menu/MenuItem map | 512 | `M68KEMU_MAX_MENUITEMS` |
+| Live `CreateMenusA` results, including item chains | 32 | `M68KEMU_MAX_GTMENUS` |
 | IORequests | 64 | `M68KEMU_MAX_IOREQS` |
 | BOOPSI objects / classes / lists | 512 / 64 / 64 | `M68KEMU_MAX_BOBJS`, `M68KEMU_MAX_BCLASSES`, `M68KEMU_MAX_BLISTS` |
 | Class libraries | 32 | `M68KEMU_MAX_CLIBS` |
@@ -1320,6 +1321,10 @@ The library tables together hold 454 entries.
   UserPort and WScreen; with `classic_borders` (default, `M68KEMU_CLASSICBORDERS=0`
   turns it off) a window sized from the outside grows by what the decoration
   takes beyond the AmigaOS 3 borders, and the program sees the size it asked for
+
+  `setup_window_shadow()` allocates a cleared copy and fills in the native
+  `IDCMPFlags`, size limits, requester count, pens, pointer dimensions and
+  offsets, GZZ coordinates and dimensions, and `MoreFlags` at open.
 - Gadgets: `AddGList`, `AddGadget`, `RemoveGList`, `RemoveGadget`,
   `RefreshGList`, `RefreshGadgets`, `ModifyProp`, `NewModifyProp`, `OnGadget`,
   `OffGadget`. The program's 44-byte m68k Gadgets are translated into native
@@ -1329,6 +1334,20 @@ The library tables together hold 454 entries.
 - Menus: `SetMenuStrip`, `ResetMenuStrip`, `ClearMenuStrip`, `ItemAddress`,
   `OnMenu`, `OffMenu`. The m68k Menu/MenuItem strip is copied into native
   structures (`ctx->menumap`); `MENUPICK` syncs `Flags` and `NextSelect` back
+  to the mapped nodes; a copy needs room in the map for that. For a detached
+  GadTools strip, Set and Reset follow the program's `NextMenu`, `FirstItem`,
+  `NextItem` and `SubItem` links through the map, and a zero link clears the
+  native link. They return `FALSE` for a GadTools item given as the strip, and
+  restore the links if the native call fails. `ItemAddress` follows the
+  program's strip with the code of the `IDCMP_MENUPICK` message: keep both
+  orders identical until queued picks have been consumed.
+
+  On success, `SetMenuStrip` and `ResetMenuStrip` store the program's strip
+  address in `Window.MenuStrip` (offset 28) for `ItemAddress`. A null menu
+  leaves the attachment and the copy unchanged. A failed replacement after
+  detaching the old strip leaves zero, as do `ClearMenuStrip` and `CloseWindow`.
+  Only menu calls through the bridge update the field: a native class that
+  attaches a strip itself leaves it as it was.
 - Images, borders, text: `DrawImage`, `DrawBorder`, `DrawImageState`,
   `PrintIText`, `AutoRequest`, `EasyRequestArgs`; `struct Image`, `Border` and
   `IntuiText` chains are translated per call; plain images handed to native
@@ -1458,6 +1477,19 @@ ownership explicitly and `FreeMenus()` detaches any window still carrying the
 strip with `ClearMenuStrip()` before freeing the native menus; `GT_GetIMsg`,
 `GT_ReplyIMsg`, `GT_FilterIMsg`,
 `GT_PostFilterIMsg`; `GetVisualInfoA`/`FreeVisualInfo` return handles.
+`FreeMenus` clears `MenuStrip` in every attached Window copy before freeing the mirror.
+A titleless text or bar-label result is an item or sub-item list for
+`LayoutMenuItemsA`. Both layout calls synchronize detached GadTools links
+and copy back geometry and flags even after partial native layout.
+`LayoutMenuItemsA` translates `GTMN_Menu` for a mapped GadTools title only.
+Items retain a valid translated `GTMN_TextAttr` while their text uses it.
+The program must keep the font name alive.
+`CreateMenusA` returns zero when the result table, the node map or the heap
+cannot hold the mirror, and releases the partial mirror and the native result.
+Pass the original result to `FreeMenus`. It detaches every tracked window
+whose native strip uses any part of that GadTools allocation, cuts incoming
+native links and frees only that allocation and its mirrors. The program
+maintains its own links.
 
 **iffparse.library** (`m68kemu_thunks.c`): `AllocIFF()` creates a 12-byte
 `IFFHandle` in guest memory. `InitIFFasDOS()` and `InitIFFasClip()` select
@@ -2284,6 +2316,11 @@ up to 16 chained `InputEvent`s.
 4. A program that sets `Window->UserPort` itself (a shared port) has the native
    window follow (`window_userport_in()`)
 
+`OpenWindow`, `OpenWindowTagList` and system requester windows copy the native
+`IDCMPFlags` to offset 82, including zero. The `ModifyIDCMP` thunk writes back
+the resulting mask. A program can save the opening mask and restore it after
+narrowing input without losing its port or signal bit if both masks are nonzero.
+
 ## Custom Chip and CIA Emulation
 
 Accesses to `$DFF000-$DFFFFF` (`(addr & CUSTOM_MASK) == CUSTOM_BASE`, with
@@ -2601,6 +2638,14 @@ Messages the code prints mark the first group.
 
 Further limitations visible in the code:
 
+- The Window copy leaves `NextWindow`, `FirstRequest`, `DMRequest`,
+  `BorderRPort`, `Parent`, `Descendant`, `Pointer`, `WindowPort`, `MessageKey`,
+  `CheckMark`, `ScreenTitle`, `ExtData` and `IFont` untranslated and initially
+  zero. `FirstGadget` starts at zero until a gadget add or removal updates it.
+  `UserData` starts at zero and belongs to the program. Size limits, requester
+  count, pens, pointer dimensions and offsets, GZZ fields and `MoreFlags` are
+  snapshots at open. A native class that calls `ModifyIDCMP` directly, such as
+  `window.class` setting `WA_IDCMP` on an open window, bypasses the mask update.
 - The I/O polling bound does not limit a native `audio.device` call.
   A stalled worker can block its caller indefinitely.
 - `LockBitMapTagList` with `LBMI_BASEADDRESS` returns NULL for a bitmap whose
@@ -2608,6 +2653,21 @@ Further limitations visible in the code:
   bitmap: there is no shadow of the pixels. `UnLockBitMapTagList` passes
   `UBMI_UPDATERECTS` through the generic tag conversion, which does not
   convert the rectangle list.
+- Clear all windows before editing or laying out a GadTools strip. If the
+  root or any reached node is attached, the call uses the existing native
+  links. A failed walk leaves the links unchanged. Share strips only between
+  screens with compatible menu metrics because native Set recomputes bounds.
+- Edits to GadTools flags while the strip is cleared are not picked up.
+- Mixing hand-built and GadTools nodes is unsupported. Manual strips copy their own chains.
+- GadTools links stop at unmapped, wrong-type or repeated nodes. Only one
+  sub-item level is supported. Linking a child does not add the submenu
+  arrow or adjust its parent's command key as creation together would.
+  Call `LayoutMenusA` on the combined strip or separate titles and rows can
+  overlap. Set and Reset do not import coordinates into GadTools twins.
+- `IM_ITEM` and `IM_SUB` images are untranslated. Results containing them
+  keep their original links and do not support standalone item lists.
+- If native GadTools trims entries, later `UserData` slots can be out of
+  step with the program's `NewMenu` array.
 - The 68040 MMU bank provides register readback with translation disabled.
   There is no address translation, table walking or address translation cache.
 - The correction after a word division does not cover long division. On a
