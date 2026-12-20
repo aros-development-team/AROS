@@ -68,8 +68,13 @@ static VOID copy_bm_and_colmap(OOP_Class *cl, OOP_Object *o,  OOP_Object *src_bm
          * Mirror mode, just turn on visibility.
          * The data will be copied to the framebuffer later,
          * when graphics.library calls UpdateRect() after Show().
+         * The shown bitmap may be a CursorFB wrapper; set visibility on the
+         * wrapped real bitmap.
          */
-        BM__Hidd_BitMap__SetVisible(CSD(cl)->bitmapclass, src_bm, TRUE);
+        OOP_Object *visible_bm = cursorfb_realbitmap(CSD(cl), src_bm);
+
+        BM__Hidd_BitMap__SetVisible(CSD(cl)->bitmapclass,
+                                    visible_bm ? visible_bm : src_bm, TRUE);
     }
     else
     {
@@ -1425,11 +1430,20 @@ OOP_Object *Display__Hidd_Display__Show(OOP_Class *cl, OOP_Object *o, struct pHi
 {
     struct Library *OOPBase = CSD(cl)->cs_OOPBase;
     struct HIDDDisplayData *data = OOP_INST_DATA(cl, o);
+    OOP_Object              *ret_bm = msg->bitMap;
     OOP_Object              *bm = msg->bitMap;
     IPTR oldwidth  = 0;
     IPTR oldheight = 0;
     IPTR newwidth  = 0;
     IPTR newheight = 0;
+
+    if (bm)
+    {
+        OOP_Object *real = cursorfb_realbitmap(CSD(cl), bm);
+
+        if (real)
+            bm = real;
+    }
 
     if (NULL == data->framebuffer)
     {
@@ -1453,7 +1467,7 @@ OOP_Object *Display__Hidd_Display__Show(OOP_Class *cl, OOP_Object *o, struct pHi
         cursor_SetTarget(cl, o, bm);
         data->shownbm = bm;
         ReleaseSemaphore(&data->fbsem);
-        return bm;
+        return ret_bm;
     }
 
     ObtainSemaphore(&data->fbsem);
@@ -1469,7 +1483,10 @@ OOP_Object *Display__Hidd_Display__Show(OOP_Class *cl, OOP_Object *o, struct pHi
 
         if (data->fbmode == vHidd_FrameBuffer_Mirrored)
         {
-            BM__Hidd_BitMap__SetVisible(CSD(cl)->bitmapclass, data->shownbm, FALSE);
+            OOP_Object *old_bm = cursorfb_realbitmap(CSD(cl), data->shownbm);
+
+            BM__Hidd_BitMap__SetVisible(CSD(cl)->bitmapclass,
+                                        old_bm ? old_bm : data->shownbm, FALSE);
         }
         else if (msg->flags & fHidd_Display_Show_CopyBack)
         {
@@ -1554,7 +1571,7 @@ OOP_Object *Display__Hidd_Display__Show(OOP_Class *cl, OOP_Object *o, struct pHi
     ReleaseSemaphore(&data->fbsem);
 
     /* Return the actual bitmap to perform further operations on */
-    return (data->fbmode == vHidd_FrameBuffer_Mirrored) ? bm : data->framebuffer;
+    return (data->fbmode == vHidd_FrameBuffer_Mirrored) ? ret_bm : data->framebuffer;
 }
 
 /*****************************************************************************************
