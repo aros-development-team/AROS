@@ -194,6 +194,9 @@ struct TagItem MenuTags[] = {
 /* Information about edit area */
 struct gv gui;
 
+/*** Rebuild the editor Wait() mask from the active window, preference
+ * and command ports, Ctrl-C and (on AROS) the Workbench AppIcon port.
+ * Called after window and port signal assignments change. ***/
 void recalc_sigbits(void)
 {
 	extern ULONG sigbits, swinsig, sigport;
@@ -207,7 +210,8 @@ void recalc_sigbits(void)
 #endif
 }
 
-/*** Search for text in the newmenu table ***/
+/*** Return the label of an existing NewMenu user-data ID.
+ * The caller must pass a known ID: this search has no end-of-array check. ***/
 CONST_STRPTR GetMenuText(ULONG MenuID)
 {
 	struct NewMenu *nm;
