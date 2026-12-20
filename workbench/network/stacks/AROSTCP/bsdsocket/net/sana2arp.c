@@ -859,6 +859,7 @@ arp_fasttimo(void)
                 continue;
             }
             ia->ia4_flags &= ~IN_IFF_TENTATIVE;     /* no one has it */
+            in_prefix_address_ready(ia);
             arp_dad_log(LOG_INFO, "probed, no conflict:", ia, NULL, 0);
             rt_newaddrmsg(RTM_NEWADDR, &ia->ia_ifa, 0, NULL);
             ia->ia_dad_announces = ARP_DAD_ANNOUNCE_NUM;
