@@ -96,13 +96,6 @@ VOID DeleteHandler(struct Handler *handler)
 
       /* Close libraries */
 
-      base = LocaleBase;
-      if(base != NULL) {
-      	if (handler->locale)
-             CloseLocale(handler->locale);
-         CloseLibrary(base);
-      }
-
       base = UtilityBase;
       if(base != NULL)
          CloseLibrary(base);
@@ -1325,7 +1318,6 @@ BOOL SetName(struct Handler *handler, struct Object *object,
    LONG error = 0;
    const TEXT *p;
    TEXT ch;
-   struct Locale *locale;
    PINT block_diff;
 
    /* Check name isn't empty (SetString() would store it as NULL) or too
@@ -1334,14 +1326,12 @@ BOOL SetName(struct Handler *handler, struct Object *object,
    if(*name == '\0' || StrSize(name) > MAX_NAME_SIZE)
       error = ERROR_INVALID_COMPONENT_NAME;
 
-   /* Check name doesn't have any strange characters in it */
+   /* Check name doesn't contain ':' or '/' (CmdRenameDisk() passes a new
+      volume name unfiltered) */
 
-   if ((locale = handler->locale)) {
-       for(p = name; (ch = *p) != '\0'; p++)
-           if((ch & 0x80) == 0
-               && (!IsPrint(locale, ch) || IsCntrl(locale, ch) || ch == ':'))
-               error = ERROR_INVALID_COMPONENT_NAME;
-   }
+   for(p = name; (ch = *p) != '\0'; p++)
+      if(ch == ':' || ch == '/')
+         error = ERROR_INVALID_COMPONENT_NAME;
 
    /* Store new name */
 
