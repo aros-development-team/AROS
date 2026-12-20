@@ -1083,6 +1083,10 @@ m68k base layout synced from the native base (`GfxBase`, `IntuitionBase`,
 `m68k_publish_base()` names the base and links it into the ExecBase
 `LibList`, `DeviceList` or `ResourceList`. Devices get a base with 16 vectors at
 `OpenDevice()`, class libraries one with 24, the BOOPSI pseudo-library one with 8.
+The base of a device or of a CIA resource is built by
+`M68KEmu_SetupDeviceOrResource()`, which never opens the name as a library:
+a device is not on `LibList`, and the search would load a file of that name
+found next to the program. Both CIA resources read version 0 and revision 0.
 Each successful open copies `lib_Version` and `lib_Revision` from the native
 `io_Device` to the new or reused 68k base when both exist. If no 68k base can
 be set up, the open can still succeed with the program's `io_Device` zero.
@@ -1981,7 +1985,8 @@ Device I/O lives in `m68kemu_devices.c`. The program's `IORequest` stays in its
 memory in 68k layout (its own allocation, or the one `CreateIORequest` makes
 there, of the size asked for); a native twin is kept in `ctx->ioreqs[64]`
 (`struct M68KIoMap { m68k, native, kind, pending, queued, waiting, draining,
-close_deferred, lost_process_port, submitter, departed, ownport, audio_owner }`).
+close_deferred, lost_process_port, retry_reply_port, submitter, departed, ownport,
+audio_owner }`).
 Fields are copied in before each call (`io_in()`: `io_Command`, `io_Flags`, and per kind
 `tr_time`, the `IOAudio` fields, or `io_Length/io_Data/io_Offset`) and out after
 it (`m68k_ioreq_out()`: `io_Error`, `io_Flags`, `io_Actual` or the time, the
@@ -2089,16 +2094,23 @@ A request with a NULL guest reply port owns a private native queue. During
 For asynchronous replies, `WaitIO` checks completion with the guest lock
 released and calls native `WaitIO` to remove the completed reply.
 
+`OpenDevice` does not follow a non-zero `mn_ReplyPort` that is not 34 bytes
+inside the program's memory: a program may store the port only after the
+open, and the field can hold stale bytes until then. Such a request gets the
+private queue too, marked `retry_reply_port`, and the next submission that
+finds a port in the program's memory moves the request to it and frees the
+private queue.
+
 A request keeps the native reply port `OpenDevice` resolved, and `io_in()`
 does not copy `mn_ReplyPort`. For a non-audio request, `io_submit_map()`,
 which `BeginIO`, `DoIO` and `SendIO` all go through, calls
 `io_refresh_reply_port()`: if the request was opened with a guest reply port
-and is idle (not `pending`, which is set at submit and cleared when the
+or is marked `retry_reply_port`, and is idle (not `pending`, which is set at submit and cleared when the
 result is copied out or a stopped waiter collects it, and complete by
 `CheckIO()`), the guest `mn_ReplyPort`
 is resolved again with `m68k_port_twin()`. A port the program set since, or a
 new port built where a freed one was (whose old twin is disarmed), then gets
-the reply. A request in flight, one on the bridge's own port, a guest port
+the reply. A request in flight, one opened with a zero port, a guest port
 that is zero or outside memory, or a lookup that fails (no memory, shadow
 table full) keeps the native port it has. Copied audio requests re-read the
 port in `audio_copy_reply_port()`; the request that opened `audio.device`

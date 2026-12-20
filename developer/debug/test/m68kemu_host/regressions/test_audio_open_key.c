@@ -206,10 +206,12 @@ ULONG shadow_register(struct M68KEmuContext *ctx, ULONG addr, void *native, UWOR
 static ULONG M68KEmu_GetA(void *cpu, int reg) { return ((struct Cpu *)cpu)->a[reg]; }
 static ULONG M68KEmu_GetD(void *cpu, int reg) { return ((struct Cpu *)cpu)->d[reg]; }
 static ULONG M68KEmu_FindLibBase(struct M68KEmuContext *ctx, CONST_STRPTR name) { return 0; }
-static ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, ULONG num, CONST_STRPTR name,
-                                 ULONG vectors, const struct M68KThunkEntry *tab, ULONG count,
-                                 void *extra, ULONG n)
+static ULONG M68KEmu_SetupDeviceOrResource(struct M68KEmuContext *ctx, const char *name,
+                                           UWORD vectors, const struct M68KThunkEntry *tab,
+                                           ULONG count)
 {
+    (void)ctx; (void)name;
+    (void)vectors; (void)tab; (void)count;
     return 0x200;
 }
 static ULONG m68k_bptr_out(struct M68KEmuContext *ctx, BPTR b) { return b; }
