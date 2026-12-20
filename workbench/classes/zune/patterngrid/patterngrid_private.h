@@ -1,3 +1,5 @@
+/* Copyright (C) 2026, The AROS Development Team. All rights reserved. */
+
 #ifndef PATTERNGRID_PRIVATE_H
 #define PATTERNGRID_PRIVATE_H
 

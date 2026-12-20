@@ -1,3 +1,5 @@
+/* Copyright (C) 2026, The AROS Development Team. All rights reserved. */
+
 #ifndef PATTERNGRID_CLIPBOARD_H
 #define PATTERNGRID_CLIPBOARD_H
 
