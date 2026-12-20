@@ -3399,26 +3399,263 @@ static void t_patch_helpers(void)
     m_close(&m);
 }
 
-/* The store changes a later instruction. D1 records what actually ran
-   on the first pass, D0 what ran after the back edge. */
+/* Keep two words between the store and the changed opcode, beyond
+   either prefetch word. Each result must come from the new MOVEQ. */
+static void patch_opcodes(void)
+{
+    static const struct
+    {
+        UWORD op, ext, old;
+        unsigned words, offset;
+        ULONG d1, want;
+    } cases[] = {
+        { 0x1081, 0,      0x7401, 1, 1, 2,          2 },           /* MOVE.B D1,(A0) */
+        { 0x4210, 0,      0x7401, 1, 1, 0,          0 },           /* CLR.B (A0) */
+        { 0x50D0, 0,      0x7401, 1, 1, 0,          0xFFFFFFFFu }, /* ST (A0) */
+        { 0x4AD0, 0,      0x7401, 1, 1, 0,          0xFFFFFF81u }, /* TAS (A0) */
+        { 0x0AD0, 0x0040, 0x7401, 2, 1, 2,          2 },           /* CAS.B D0,D1,(A0) */
+        { 0x08D0, 1,      0x7401, 2, 1, 0,          3 },           /* BSET #1,(A0) */
+        { 0xEED0, 0x0208, 0x7401, 2, 0, 0,          0xFFFFFFFFu }, /* BFSET (A0){8:8} */
+        { 0xEFD0, 0x1100, 0x7401, 2, 0, 0x402A000B, 2 },           /* BFINS D1,(A0){4:32} */
+        { 0x5250, 0,      0x7401, 1, 0, 0,          2 },           /* ADDQ.W #1,(A0) */
+        { 0x0010, 2,      0x7401, 2, 1, 0,          3 },           /* ORI.B #2,(A0) */
+        { 0xE3D0, 0,      0x3A01, 1, 0, 0,          2 },           /* LSL.W (A0) */
+        { 0x0388, 0,      0x7401, 2, 1, 0x0200,     2 }            /* MOVEP.W D1,0(A0) */
+    };
+    struct M m;
+    struct M68KEngExit x;
+
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+    {
+        unsigned before = failures;
+
+        CHECK(m_open(&m, MIB, 0, 0));
+        w(&m, cases[i].op);
+        if (cases[i].words == 2)
+            w(&m, cases[i].ext);
+        w(&m, 0x4E71); w(&m, 0x4E71);
+        set(m.c, R_A(0), m.pc + cases[i].offset);
+        w(&m, cases[i].old); w(&m, 0xA000);
+        set(m.c, R_D(0), 1);
+        set(m.c, R_D(1), cases[i].d1);
+        set(m.c, R_D(2), 42);
+        x = run_at(m.c, L_ENTRY);
+        CHECK(ended(&x) && x.retired == 4 && reg(m.c, R_D(2)) == cases[i].want &&
+              (cases[i].op != 0xEFD0 || m.h.mem[m.pc] == 0xB0));
+        if (failures != before)
+            printf("  store %04x, D2 %08lx, expected %08lx\n", (unsigned)cases[i].op,
+                   (unsigned long)reg(m.c, R_D(2)), (unsigned long)cases[i].want);
+        m_close(&m);
+    }
+}
+
+/* MOVE from memory to absolute long fetches both following words after
+   writing. Replace an exit itself, including through a write-only range. */
+static void patch_exit(UWORD old, int host)
+{
+    struct M m;
+    struct M68KEngExit x;
+
+    CHECK(m_open(&m, MIB, 0, 0));
+    w(&m, 0x33D1); l(&m, L_ENTRY + 6);       /* MOVE.W (A1),next.L */
+    w(&m, old); w(&m, 0xA000);
+    if (host)
+    {
+        add_range(&m.h, L_ENTRY + 6, L_ENTRY + 8, M68KENG_RANGE_WRITE_HOST);
+        m.h.map.generation++;
+    }
+    put16(&m, L_DATA, 0x7402);
+    set(m.c, R_A(1), L_DATA);
+    x = run_at(m.c, L_ENTRY);
+    CHECK(ended(&x) && x.pc == L_ENTRY + 8 && x.retired == 2 && reg(m.c, R_D(2)) == 2 &&
+          m.h.nlog == (unsigned)host && m.d->epoch == 2);
+    m_close(&m);
+}
+
+/* The new call itself writes code. Its push must finish at the call
+   target, with the return address on the stack. */
+static void patch_call(UWORD call, int abort_push)
+{
+    struct M m;
+    struct M68KEngExit x;
+
+    CHECK(m_open(&m, MIB, 0, 0));
+    w(&m, 0x3081);                           /* MOVE.W D1,(A0) */
+    w(&m, 0x4E71); w(&m, 0x4E71);
+    set(m.c, R_A(0), m.pc);
+    w(&m, 0x4E71); w(&m, 0xA000);
+    put16(&m, L_ENTRY + 16, 0xA001);
+    set(m.c, R_D(1), call);
+    set(m.c, R_A(1), L_ENTRY + 16);
+    set(m.c, R_A(7), L_ENTRY + 4);
+    if (abort_push)
+    {
+        add_range(&m.h, L_ENTRY + 2, L_ENTRY + 4, M68KENG_RANGE_WRITE_HOST);
+        m.h.map.generation++;
+        m.h.stop_armed = 1;
+        m.h.stop_addr = L_ENTRY + 2;
+    }
+    x = run_at(m.c, L_ENTRY);
+    if (abort_push)
+        CHECK(x.reason == M68KENG_STOP_HOST && x.pc == L_ENTRY + 6 && x.retired == 3 &&
+              get32(&m, L_ENTRY) == 0x00004E71 && m.h.nlog == 1);
+    else
+        CHECK(ended(&x) && x.pc == L_ENTRY + 16 && x.retired == 4 &&
+              reg(m.c, R_A(7)) == L_ENTRY && get32(&m, L_ENTRY) == L_ENTRY + 8);
+    m_close(&m);
+}
+
+/* Both pushes replace MOVEQ and the A-line. LINK must also set the
+   frame pointer and apply its displacement before returning to lookup. */
+static void patch_stack(int link)
+{
+    struct M m;
+    struct M68KEngExit x;
+    ULONG target;
+
+    CHECK(m_open(&m, MIB, 0, 0));
+    if (link)
+    {
+        w(&m, 0x4E51); w(&m, 0xFFF0);        /* LINK A1,#-16 */
+    }
+    else
+        w(&m, 0x4851);                       /* PEA (A1) */
+    w(&m, 0x4E71); w(&m, 0x4E71);
+    target = m.pc;
+    w(&m, 0x7401); w(&m, 0xA000);
+    set(m.c, R_A(1), 0x7402A000);
+    set(m.c, R_A(7), target + 4);
+    x = run_at(m.c, L_ENTRY);
+    CHECK(ended(&x) && x.retired == 4 && reg(m.c, R_D(2)) == 2 &&
+          reg(m.c, R_A(1)) == (link ? target : 0x7402A000u) &&
+          reg(m.c, R_A(7)) == (link ? target - 16 : target));
+    m_close(&m);
+}
+
+/* Turn a NOP into FMOVE.W FP0,(A0). It overwrites the first instruction
+   and either continues or reports the enabled exception after the store. */
+static void patch_fmove(int trap)
+{
+    struct M m;
+    struct M68KEngExit x;
+    struct M68KEngFPUState fs = fpu_reset;
+
+    CHECK(m_open(&m, MIB, 0, 0));
+    m68kjit_test_enable_fpu(m.d);
+    fs.fpcr = trap ? 0x2000 : 0;             /* OPERR */
+    fs.fp_sign_exp[0] = 0x4013;
+    fs.fp_significand[0] = UINT64_C(0x8000000000000000);  /* 2^20 */
+    CHECK(ops->fpu_set_state(m.c, &fs) == M68KENG_OK);
+    w(&m, 0x3281);                           /* MOVE.W D1,(A1) */
+    w(&m, 0x4E71); w(&m, 0x4E71);
+    set(m.c, R_A(1), m.pc);
+    w(&m, 0x4E71); w(&m, 0x7000);
+    w(&m, 0x4E71); w(&m, 0xA000);
+    set(m.c, R_D(1), 0xF210);
+    set(m.c, R_A(0), L_ENTRY);
+    x = run_at(m.c, L_ENTRY);
+    if (trap)
+        CHECK(x.reason == M68KENG_STOP_EXCEPTION && x.vector == 52 && x.format == 3 &&
+              x.pc == L_ENTRY + 6 && x.address == L_ENTRY + 10 && x.ea == L_ENTRY &&
+              x.retired == 4 && get16(&m, L_ENTRY) == 0x7FFF);
+    else
+        CHECK(ended(&x) && x.retired == 5 && get16(&m, L_ENTRY) == 0x7FFF);
+    m_close(&m);
+}
+
 static void t_patch_running(void)
 {
     struct M m;
-    struct M68KEngExit x = { .size_of = sizeof(x) };
+    struct M68KEngExit x;
 
+    /* Pass k adds k to D2, including the first pass. */
     CHECK(m_open(&m, MIB, 0, 0));
-    w(&m, 0x2200);                           /* MOVE.L D0,D1 */
-    w(&m, 0x3082);                           /* MOVE.W D2,(A0) */
-    set(m.c, R_A(0), m.pc);
-    w(&m, 0x7001);                           /* MOVEQ #1,D0 */
-    w(&m, 0x51CB); w(&m, 0xFFF8);            /* DBF D3,start */
+    w(&m, 0x41FA); w(&m, 10);                /* LEA .p+2(PC),A0 */
+    w(&m, 0x5241);                           /* ADDQ.W #1,D1 */
+    w(&m, 0x3081);                           /* MOVE.W D1,(A0) */
+    w(&m, 0x7800);                           /* MOVEQ #0,D4 */
+    w(&m, 0xD47C); w(&m, 0);                 /* .p: ADD.W #0,D2 */
+    w(&m, 0x51CB); w(&m, 0xFFF0);            /* DBF D3,start */
     w(&m, 0xA000);
-    set(m.c, R_D(2), 0x7002);
-    set(m.c, R_D(3), 1);
+    set(m.c, R_D(3), 3);
+    x = run_at(m.c, L_ENTRY);
+    CHECK(ended(&x) && x.pc == L_ENTRY + 18 && x.retired == 24 && reg(m.c, R_D(2)) == 10 &&
+          reg(m.c, R_D(1)) == 4 && get16(&m, L_ENTRY + 12) == 4 &&
+          m.d->epoch == 5 && m.d->comparisons == 6);
+    m_close(&m);
+
+    patch_opcodes();
+    patch_exit(0xA001, 0);
+    patch_exit(0x4AFC, 1);                   /* ILLEGAL */
+    patch_call(0x6108, 0);                   /* BSR.S */
+    patch_call(0x4E91, 0);                   /* JSR (A1) */
+    patch_call(0x4E91, 1);                   /* host stops the second word */
+    patch_stack(0);
+    patch_stack(1);
+    patch_fmove(0);
+    patch_fmove(1);
+
+    /* A code hit on the first word and MMIO on the second. Return to
+       the host before executing the new opcode or reporting the old one. */
+    CHECK(m_open(&m, MIB, 0, 0));
+    w(&m, 0x23D1); l(&m, L_ENTRY + 6);       /* MOVE.L (A1),next.L */
+    w(&m, 0xA001);
+    add_range(&m.h, m.pc, m.pc + 2, RW);
+    m.h.map.generation++;
+    put32(&m, L_DATA, 0x74021234);
+    set(m.c, R_A(1), L_DATA);
+    x = run_at(m.c, L_ENTRY);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.retired == 1 && x.pc == L_ENTRY + 6 &&
+          get32(&m, x.pc) == 0x74021234 && m.h.nlog == 1 && reg(m.c, R_D(2)) == 0);
+    m_close(&m);
+
+    /* The odd long spans the last NOP, the MOVEQ and the next MOVE.
+       The data store after lookup must have its fast path back. */
+    CHECK(m_open(&m, MIB, 0, 0));
+    m.pc = L_HOOK_CODE - 6;
+    w(&m, 0x2081);                           /* MOVE.L D1,(A0) */
+    w(&m, 0x4E71); w(&m, 0x4E71);
+    w(&m, 0x7401); w(&m, 0x3282);            /* MOVEQ #1,D2 / MOVE.W D2,(A1) */
+    w(&m, 0xA000);
+    set(m.c, R_D(1), 0x71740232);
+    set(m.c, R_A(0), L_HOOK_CODE - 1);
+    set(m.c, R_A(1), L_DATA);
+    x = run_at(m.c, L_HOOK_CODE - 6);
+    CHECK(ended(&x) && x.retired == 5 && get16(&m, L_DATA) == 2 &&
+          m68kjit_test_slow_accesses(m.d) == 1);
+    m_close(&m);
+
+    /* The first transfer hits code. The last must still write the data
+       past the A-line and take the exit even though its bitmap bit is clear. */
+    CHECK(m_open(&m, MIB, 0, 0));
+    w(&m, 0x48D0); w(&m, 3);                 /* MOVEM.L D0-D1,(A0) */
+    w(&m, 0x4E71); w(&m, 0x4E71);
+    set(m.c, R_A(0), m.pc);
+    w(&m, 0x7401); w(&m, 0xA000);
+    set(m.c, R_D(0), 0x7402A000);
+    set(m.c, R_D(1), 0x12345678);
+    x = run_at(m.c, L_ENTRY);
+    CHECK(ended(&x) && x.retired == 4 && reg(m.c, R_D(2)) == 2 &&
+          get32(&m, m.pc) == 0x12345678 && m68kjit_test_slow_accesses(m.d) == 2);
+    m_close(&m);
+
+    /* Data beside the block must not split it. The next store replaces
+       itself. Stop there with the postincrement and the deferred CCR. */
+    CHECK(m_open(&m, MIB, 0, 0));
+    w(&m, 0x3280);                           /* MOVE.W D0,(A1) */
+    set(m.c, R_A(0), m.pc);
+    w(&m, 0x30C1);                           /* MOVE.W D1,(A0)+ */
+    w(&m, 0x7800); w(&m, 0xA000);
+    set(m.c, R_A(1), m.pc);
+    set(m.c, R_D(0), 42);
+    set(m.c, R_D(1), 0x8000);
+    set(m.c, M68KENG_REG_SR, 0x2710);
     set(m.c, M68KENG_REG_PC, L_ENTRY);
-    CHECK(ops->run(m.c, 16, &x) == M68KENG_OK && ended(&x));
-    CHECK(reg(m.c, R_D(1)) == 1 && reg(m.c, R_D(0)) == 2);
-    CHECK(m.d->comparisons == 1 && m.d->epoch == 3);
+    x = run_budget(m.c, 2);
+    CHECK(x.reason == M68KENG_STOP_BUDGET && x.retired == 2 && x.pc == L_ENTRY + 4 &&
+          reg(m.c, R_A(0)) == L_ENTRY + 4 && reg(m.c, M68KENG_REG_SR) == 0x2718 &&
+          get16(&m, m.pc) == 42 && get16(&m, L_ENTRY + 2) == 0x8000 &&
+          m.d->counters.blocks == 1 && m68kjit_test_slow_accesses(m.d) == 1);
     m_close(&m);
 }
 

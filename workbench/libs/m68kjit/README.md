@@ -156,15 +156,17 @@ when the store reaches `budget`; a block-end store or non-trapping FPU store
 checks `retired >= budget` first (`STOP_BUDGET`) and then yield (`STOP_ALINE`
 if PC holds an A-line opcode, otherwise `STOP_BUDGET`); a trapping FPU
 move-out reports its synchronous `STOP_EXCEPTION` ahead of both budget and
-yield. Generated yield checks are out of line, so direct RAM single- and
+yield. If one instruction writes both MMIO and a translated word, the
+engine discards the decoded exit and applies the block-end rules.
+Generated yield checks are out of line, so direct RAM single- and
 multi-store paths (`MOVEM`, `MOVEP`, modifying bit fields) have no inline
 yield check. With budget left, C also tests the yield word after a successful
 FPU step, at a normal block exit, and at a cached Line-F FPU candidate.
 `MOVE`, `CLR`, `NOT`, logical RMW stores (`AND`/`OR`/`EOR`,
 `ANDI`/`ORI`/`EORI`), and arithmetic RMW stores (`ADD`/`SUB`, `ADDI`/`SUBI`,
 `ADDQ`/`SUBQ`, `NEG`, `ADDX`/`SUBX`/`NEGX`) defer flags not live later in the
-block to the slow stub on MMIO yield, rather than forcing dead flags live on
-direct RAM. When any output flag of `ADDX`/`SUBX`/`NEGX` is live, all five
+block to the slow stub on a code or MMIO yield, rather than forcing dead
+flags live on direct RAM. When any output flag of `ADDX`/`SUBX`/`NEGX` is live, all five
 flags are computed inline; on AArch64, ordinary arithmetic stores compute
 NZVC together when any of NZVC is live while still handling `X` separately;
 at a block end or before a decoded A-line or fault, all five flags are live
@@ -178,9 +180,19 @@ Flag-preserving stores (`PEA`, `LINK`, `MOVEM`, `MOVEP`, `Scc`, `MOVE` from
 
 Code that a program stores into memory it already ran, without a cache
 call (`CacheClearU()`, `CacheClearE()`, `CacheControl()`, CINV, CPUSH), is
-seen on the next entry to that code. A store that changes a later
-instruction in the running block can leave the old instruction in effect
-for the rest of that pass. If something other than the program's own
+seen on the next entry to that code. A store that hits a translated word
+in the bitmap advances the generation and ends the block after the storing
+instruction. A change to a later instruction takes effect on the same pass.
+The slow stub finishes the instruction as for an MMIO write. With budget
+left and no host stop, lookup resumes at the continuation PC, including
+the target of a call. A cached block there must match the current bytes.
+
+The engine reads current memory even where Moira has already fetched
+a word before the store. For `MOVE.W D1,(A0)` Moira keeps the next opcode
+and reads the following word after the store. For `MOVE.W D1,-(A0)` it
+keeps both words. See `rom/m68kemu/ENGINE.md`, section 10.
+
+If something other than the program's own
 stores, cache calls or library calls changes code during a run, the engine
 may see the change only on its next entry.
 

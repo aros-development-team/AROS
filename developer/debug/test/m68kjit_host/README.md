@@ -159,7 +159,7 @@ memory as 0), and dispatches the few library calls the test programs make.
 | `mmio-write-yield` | MMIO write yields, C-host IRQ patch/resume (no 68k handler), CCR, EA, FPU |
 | `invalidation`, `code-changes`, `code-reset` | changed code after `invalidate`, and more blocks than the engine's code memory keeps, with a nested call on a second CPU |
 | `immediate-patch`, `patch-stores`, `patch-extension` | patches without a flush between runs and within one run, odd and crossing stores, a page holding only an extension word |
-| `patch-running`, `patch-cpus`, `patch-wrap` | a later instruction on reentry, shared translations and generation wrap during a store |
+| `patch-running`, `patch-cpus`, `patch-wrap` | changes to the running block on the same pass, shared translations and generation wrap during a store |
 | `patch-helpers`, `shared-data` | FPU and host writes, a read callback, stores beside code without calling C, saved byte comparisons and page flags after reset |
 | `growth` | the code memory, the block table and the guest bytes doubling up to their largest sizes and no further, with each allocation of the next size made to fail once; no growth for a program that only translates the same code again |
 | `word-division`, `long-division`, `zero-divisor-state`, `div-host-read` | the word and the long divisions against an oracle worked out in the checks, their overflows among them; a zero divisor; and a divisor the engine would have to read through the host |
@@ -180,7 +180,10 @@ DBcc.
 
 Before the random cases or the sweep, Moira executes a `MOVES.W` that the
 engine declines and that patches code. The next run of the engine must see
-the patch without a cache call.
+the patch without a cache call. Both engines also run a loop that
+rewrites the immediate of a later `ADD.W` on each pass, with and without
+a `MOVEQ` between the store and the addition. Moira starts with one
+prefetch and runs continuously to the end of the loop.
 
 - Where Moira completes the instruction, the engine either completes it
   with the same result or declines it with nothing changed, which the

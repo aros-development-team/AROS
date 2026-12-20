@@ -105,7 +105,7 @@ enum
     HJ_EXIT_LINEA,      /* A-line opcode: to the bridge dispatcher */
     HJ_EXIT_FAULT,      /* instruction outside the subset, ILLEGAL, Line-F */
     HJ_EXIT_ABORT,      /* a slow access stopped the program */
-    HJ_EXIT_YIELD,      /* an MMIO write ended the run at the next boundary */
+    HJ_EXIT_YIELD,      /* a store ended the block at the next boundary */
     HJ_EXIT_COUNT
 };
 
@@ -187,7 +187,7 @@ static inline int is_terminator(int kind)
 /* An address register's step for (An)+ and -(An): A7 keeps word alignment. */
 static inline int step_of(int size, int reg) { return size == 1 && reg == 7 ? 2 : size; }
 
-/* Out-of-line slow-stub completion after an MMIO write sets st->yield. */
+/* Out-of-line slow-stub completion after a code or MMIO write sets st->yield. */
 enum HJYieldMode
 {
     HJ_YIELD_NONE = 0,  /* no yield exit on this stub */
@@ -196,7 +196,7 @@ enum HJYieldMode
     HJ_YIELD_BF_W32     /* exit if bit field has no fifth byte */
 };
 
-/* Condition codes materialized in the slow stub on MMIO yield when the fast
+/* Condition codes materialized in the slow stub on yield when the fast
    path did not need them (or for CLR, where inline flags follow the write so
    an aborted store leaves the currently materialized CCR unchanged). */
 enum HJYieldFlags
@@ -212,8 +212,8 @@ enum HJYieldFlags
     HJ_YF_NEGX          /* NEGX: dst = 0 - VAL - X, then 0 - dst - X */
 };
 
-/* Non-terminator instructions that may store to memory: an MMIO write ends
-   the run at their boundary, so all flags are architectural there. */
+/* Non-terminator instructions that may store to memory: a code or MMIO write
+   ends the block at their boundary, so all flags are architectural there. */
 static inline int insn_writes_mem(const struct HJInsn *in)
 {
     switch (in->kind)
@@ -253,7 +253,7 @@ static inline int insn_writes_mem(const struct HJInsn *in)
     }
 }
 
-/* Stores whose flags can be reconstructed in the slow stub on MMIO yield
+/* Stores whose flags can be reconstructed in the slow stub on yield
    from the stored result in VAL (and the surviving source operand, plus
    untouched X and Z for ADDX/SUBX/NEGX), avoiding dead flag work on direct
    RAM. Only flags this instruction preserves or reads stay live before it. */
@@ -292,7 +292,7 @@ static inline int insn_stub_flags(const struct HJInsn *in)
     }
 }
 
-/* Whether the slow stub must materialize deferred flags on MMIO yield.
+/* Whether the slow stub must materialize deferred flags on yield.
    ADD/SUB/NEG can compute only a subset of HJF_ALL on the hot path (such as
    X alone), so the stub materializes all five whenever need != HJF_ALL.
    LOGIC and ADDX/SUBX/NEGX either compute all their flags inline (need != 0)

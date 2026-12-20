@@ -130,9 +130,9 @@ public:
         flags = 0;
     }
 
-    /* One instruction from r; false when it took an exception or left the
-       core in a state other than running (stopped, halted). */
-    bool step(const Regs &r, Regs &out)
+    /* Prime the queue once, even for a sequence. Stop on an exception
+       or when the core leaves the running state. */
+    bool step(const Regs &r, Regs &out, unsigned count = 1)
     {
         exception = 0;
         flags = 0;
@@ -157,7 +157,8 @@ public:
         {
             try
             {
-                execute();
+                for (unsigned i = 0; i < count && !exception && !flags; i++)
+                    execute();
             }
             catch (...)
             {
@@ -597,7 +598,8 @@ static bool reference(Ref &ref, Trial &t)
     return true;
 }
 
-static bool run_engine(const M68KEngOps *ops, M68KEngDomain *domain, M68KEngCPU *cpu, Trial &t)
+static bool run_engine(const M68KEngOps *ops, M68KEngDomain *domain, M68KEngCPU *cpu, Trial &t,
+                       ULONG budget = 1)
 {
     memcpy(engmem, image, ARENA);
     ops->invalidate(domain, 0, M68KENG_INVALIDATE_ALL);
@@ -609,7 +611,7 @@ static bool run_engine(const M68KEngOps *ops, M68KEngDomain *domain, M68KEngCPU 
     ops->set_reg(cpu, M68KENG_REG_SR, t.before.sr);
     ops->set_reg(cpu, M68KENG_REG_PC, t.before.pc);
     t.x.size_of = sizeof(t.x);
-    bool ok = ops->run(cpu, 1, &t.x) == M68KENG_OK;
+    bool ok = ops->run(cpu, budget, &t.x) == M68KENG_OK;
     ULONG v = 0;
     for (unsigned i = 0; i < 8; i++)
     {
@@ -623,6 +625,37 @@ static bool run_engine(const M68KEngOps *ops, M68KEngDomain *domain, M68KEngCPU 
     ops->get_reg(cpu, M68KENG_REG_SR, &v);
     t.got.sr = static_cast<uint16_t>(v);
     return ok;
+}
+
+/* With MOVEQ in between, and with the ADD opcode already in IRC.
+   In both cases Moira fetches the immediate after MOVE.W writes it. */
+static bool running_patch(Ref &ref, const M68KEngOps *ops, M68KEngDomain *domain,
+                          M68KEngCPU *cpu, bool gap)
+{
+    Trial t{};
+    uint32_t at = CODE;
+    auto emit = [&](uint16_t word) {
+        put16(image, at, word);
+        at += 2;
+    };
+
+    emit(0x41FA); emit(gap ? 10 : 8);        // LEA .p+2(PC),A0
+    emit(0x5241);                            // ADDQ.W #1,D1
+    emit(0x3081);                            // MOVE.W D1,(A0)
+    if (gap)
+        emit(0x7800);                        // MOVEQ #0,D4
+    emit(0xD47C); emit(0);                   // .p: ADD.W #0,D2
+    emit(0x51CB); emit(gap ? 0xFFF0 : 0xFFF2); // DBF D3,start
+    emit(ALINE);
+    t.before.pc = CODE;
+    t.before.sr = M68KENG_SR_AT_CREATE;
+    t.before.d[3] = 3;
+    unsigned count = gap ? 24 : 20;
+    memcpy(refmem, image, ARENA);
+    return ref.step(t.before, t.want, count) && t.want.d[2] == 10 && t.want.pc == at - 2 &&
+           run_engine(ops, domain, cpu, t, 64) && t.x.reason == M68KENG_STOP_ALINE &&
+           t.x.retired == count && t.x.pc == t.want.pc && same_regs(t.got, t.want) &&
+           memcmp(engmem, refmem, ARENA) == 0;
 }
 
 static const char *difference(const Trial &t)
@@ -890,6 +923,19 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    bool with_moveq = running_patch(ref, ops, domain, cpu, true);
+    bool adjacent = running_patch(ref, ops, domain, cpu, false);
+    if (!with_moveq || !adjacent)
+    {
+        if (!with_moveq)
+            printf("Moira running patch failed with MOVEQ\n");
+        if (!adjacent)
+            printf("Moira running patch failed without MOVEQ\n");
+        ops->cpu_destroy(cpu);
+        ops->domain_destroy(domain);
+        return 1;
+    }
+    fill_image(seed);   // restore the image and random sequence after the loops
     if (argc > 3)
         show_each = strtoul(argv[3], NULL, 0);
     by_name = argc > 4;
