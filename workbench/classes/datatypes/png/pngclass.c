@@ -1,5 +1,5 @@
 /*
-    Copyright  1995-2019, The AROS Development Team. All rights reserved.
+    Copyright  1995-2026, The AROS Development Team. All rights reserved.
 */
 
 /**************************************************************************************************/
@@ -147,6 +147,18 @@ static void PNG_Exit(struct PNGStuff *png, LONG errorcode)
 
 /**************************************************************************************************/
 
+/* Load file-backed PNG data into the picture superclass. Require width
+ * and height in 1 through 65535, a transformed row size in 1 through
+ * 0x7fffffff bytes, and, for interlaced images, a total row-buffer size
+ * no greater than 0x7fffffff bytes. Report invalid sizes through libpng.
+ * Retain the cleanup handles and current row-buffer pointer across
+ * libpng's error jump; destroy the read structures and free the current
+ * row buffer on that path. Leave the borrowed source stream open.
+ * Return TRUE on success and FALSE on reported failure. A RAM object
+ * with a bitmap header and no source handle also returns TRUE and sets
+ * IoErr to zero. A short file-header read returns FALSE without
+ * explicitly setting a new DOS error.
+ */
 static BOOL LoadPNG(struct IClass *cl, Object *o)
 {
     struct PNGStuff         png;
@@ -155,7 +167,9 @@ static BOOL LoadPNG(struct IClass *cl, Object *o)
         BPTR                 bptr;
     } filehandle;
     struct BitMapHeader     *bmhd;
-    UBYTE                   *buffer = NULL;
+    UBYTE                   *volatile buffer = NULL;
+    png_structp             cleanup_png;
+    png_infop               cleanup_info, cleanup_end;
     IPTR                    sourcetype;
     STRPTR                  name;
     UBYTE                   fileheader[HEADER_CHECK_SIZE];
@@ -237,10 +251,16 @@ static BOOL LoadPNG(struct IClass *cl, Object *o)
 
     png_set_sig_bytes(png.png_ptr, HEADER_CHECK_SIZE);
 
+    /* The decoder changes png metadata after setjmp. Keep the cleanup
+     * handles unchanged and the row allocation pointer volatile. */
+    cleanup_png = png.png_ptr;
+    cleanup_info = png.png_info_ptr;
+    cleanup_end = png.png_end_info_ptr;
+
     if (setjmp(png_jmpbuf(png.png_ptr)))
     {
         D(bug("png.datatype/LoadPNG(): Error!\n"));
-        png_destroy_read_struct(&png.png_ptr, &png.png_info_ptr, &png.png_end_info_ptr);
+        png_destroy_read_struct(&cleanup_png, &cleanup_info, &cleanup_end);
         FreeVec(buffer);
         PNG_Exit(&png, ERROR_UNKNOWN);
         return FALSE;
@@ -250,6 +270,11 @@ static BOOL LoadPNG(struct IClass *cl, Object *o)
     png_get_IHDR(png.png_ptr, png.png_info_ptr,
                  &png.png_width, &png.png_height, &png.png_bits,
                  &png.png_type, &png.png_lace, NULL, NULL);
+
+    /* BitMapHeader stores the dimensions as UWORDs. */
+    if (!png.png_width || !png.png_height ||
+        png.png_width > 0xffff || png.png_height > 0xffff)
+        png_error(png.png_ptr, "Image dimensions out of range!");
 
     D(
         bug("[png.datatype] %s: PNG IHDR: %ldx%ldx  (type:%d, lace:%d)\n", __func__,
@@ -503,16 +528,23 @@ static BOOL LoadPNG(struct IClass *cl, Object *o)
 
     {
         ULONG buffersize, modulo, y;
+        png_size_t rowbytes;
         UBYTE *buf;
 
-        buffersize = png_get_rowbytes(png.png_ptr, png.png_info_ptr);
+        rowbytes = png_get_rowbytes(png.png_ptr, png.png_info_ptr);
+        if (!rowbytes || rowbytes > 0x7fffffffUL)
+            png_error(png.png_ptr, "Image row size out of range!");
+        buffersize = rowbytes;
         if (png.png_lace == PNG_INTERLACE_NONE)
         {
             modulo = 0;
         }
         else
         {
-            modulo = buffersize; buffersize *= png.png_height;
+            if (png.png_height > 0x7fffffffUL / buffersize)
+                png_error(png.png_ptr, "Image buffer size out of range!");
+            modulo = buffersize;
+            buffersize *= png.png_height;
         }
 
         buffer = AllocVec(buffersize, 0);
