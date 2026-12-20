@@ -81,6 +81,11 @@ static const UBYTE defcolmap[] =
 
 /**************************************************************************************************/
 
+/* Transfer truecolor source pixels to the prepared destination bitmap. Copy
+ * palette state and select the direct write or existing scaling path.
+ * Return TRUE for a nonzero write or scaling result, FALSE otherwise. The
+ * supplied picture state owns source and destination storage.
+ */
 BOOL ConvertTC2TC( struct Picture_Data *pd )
 {
     struct RastPort DestRP;
@@ -111,6 +116,10 @@ BOOL ConvertTC2TC( struct Picture_Data *pd )
     return success ? TRUE : FALSE;
 }
 
+/* Convert indexed source pixels through the XRGB lookup table into the
+ * truecolor destination. Select direct write or scaling according to
+ * picture state; return TRUE for a nonzero result, FALSE otherwise.
+ */
 BOOL ConvertCM2TC( struct Picture_Data *pd )
 {
     struct RastPort DestRP;
@@ -142,6 +151,11 @@ BOOL ConvertCM2TC( struct Picture_Data *pd )
     return success ? TRUE : FALSE;
 }
 
+/* Render indexed source pixels to an indexed destination. Delegate to pen
+ * remapping when enabled; otherwise copy the palette and write the chunky
+ * source directly. The direct branch returns TRUE without checking a
+ * pixel-write result.
+ */
 BOOL ConvertCM2CM( struct Picture_Data *pd )
 {
     struct RastPort DestRP;
@@ -171,6 +185,10 @@ BOOL ConvertCM2CM( struct Picture_Data *pd )
     return success;
 }
 
+/* Convert a truecolor source to an indexed destination through the module's
+ * remapping routine. Return that routine's result; destination resources
+ * remain owned by picture state.
+ */
 BOOL ConvertTC2CM( struct Picture_Data *pd )
 {
     BOOL success;
@@ -182,6 +200,12 @@ BOOL ConvertTC2CM( struct Picture_Data *pd )
 
 /**************************************************************************************************/
 
+/* Write one scaled row using the supplied horizontal fixed-point step. The
+ * caller supplies correctly sized source and destination storage. Use
+ * one byte per indexed source pixel, three for RGB, or four for ARGB.
+ * The destination uses one byte per indexed pixel or four per ARGB pixel.
+ * This helper returns no status.
+ */
 static void ScaleLineSimple( UBYTE *srcxptr, UBYTE *destxptr, ULONG destwidth, UWORD srcpixelbytes, ULONG xscale )
 {
     unsigned int destx, srcxinc;
@@ -246,6 +270,12 @@ static void ScaleLineSimple( UBYTE *srcxptr, UBYTE *destxptr, ULONG destwidth, U
     }
 }
 
+/* Scale the prepared source into the supplied destination RastPort a row at
+ * a time, using the picture's horizontal and vertical steps. Allocate
+ * temporary line storage; return FALSE for reported allocation or write
+ * failure and TRUE on normal completion. A failed pixel write returns
+ * without releasing the temporary line buffer.
+ */
 static BOOL ScaleArraySimple( struct Picture_Data *pd, struct RastPort rp )
 {
     unsigned int srcy, desty, srcyinc;
@@ -333,6 +363,11 @@ BOOL AllocSrcBuffer( struct Picture_Data *pd, long width, long height, ULONG pix
     return TRUE;
 }
 
+/* Allocate an aligned temporary row buffer using the supplied width, height
+ * and pixel size. Return the allocated pointer or NULL on allocation
+ * failure. Callers must supply valid representable geometry and release the
+ * returned allocation with FreeVec.
+ */
 static UBYTE * AllocLineBuffer( long width, long height, int pixelbytes )
 {
     long widthbytes;
@@ -357,6 +392,11 @@ static ULONG pixelformats[] = {
     PIXFMT_LUT8
 };
 
+/* Allocate the destination bitmap from picture geometry and selected
+ * format, choosing a friend bitmap when permitted. Store the allocation in
+ * picture state and return TRUE on success, FALSE on allocation failure.
+ * The owner releases it through FreeDest.
+ */
 BOOL AllocDestBM( struct Picture_Data *pd )
 {
     ULONG flags = BMF_MINPLANES;
@@ -394,6 +434,10 @@ BOOL AllocDestBM( struct Picture_Data *pd )
     return TRUE;
 }
 
+/* Release the owned chunky source and clear its pointer. Release and clear
+ * the source bitmap only when the keep-source flag permits it. The caller
+ * must retain any bitmap marked to be kept.
+ */
 void FreeSource( struct Picture_Data *pd )
 {
     if( pd->SrcBuffer )
@@ -410,6 +454,11 @@ void FreeSource( struct Picture_Data *pd )
     }
 }
 
+/* Release allocated pens when NumAlloc is nonzero and RemapScreen is
+ * present, then clear both fields. Free MaskPlane and DestBM when present
+ * and set each pointer to NULL. This function does not release source
+ * resources.
+ */
 void FreeDest( struct Picture_Data *pd )
 {
     int i;
@@ -442,6 +491,10 @@ void FreeDest( struct Picture_Data *pd )
 
 /**************************************************************************************************/
 
+/* Copy the 256 source RGB entries into destination palette storage and
+ * derive the packed XRGB lookup table. The caller supplies initialized
+ * palette arrays of the expected capacity.
+ */
 static void CopyColTable( struct Picture_Data *pd )
 {
     int i, j;
@@ -460,6 +513,9 @@ static void CopyColTable( struct Picture_Data *pd )
     }
 }
 
+/* Initialize the source palette with 256 grayscale entries, storing equal
+ * red, green and blue components in the high byte of each register value.
+ */
 void InitGreyColTable( struct Picture_Data *pd )
 {
     int i, cnt;
@@ -475,6 +531,10 @@ void InitGreyColTable( struct Picture_Data *pd )
     }
 }
 
+/* Initialize the 256-entry source palette from the module's eight-level
+ * red, eight-level green and four-level blue color grid. This establishes
+ * palette entries, not pixel storage.
+ */
 void InitRGBColTable( struct Picture_Data *pd )
 {
     int i, j, k, cnt;
@@ -499,6 +559,12 @@ void InitRGBColTable( struct Picture_Data *pd )
     }
 }
 
+/* Allocate indexed chunky source storage from the bitmap header, then copy
+ * rows from the existing source bitmap. AROS uses ReadPixelLine8; the
+ * alternate branch reads individual pixels. Return FALSE if the source
+ * bitmap is missing or allocation fails, TRUE after the copy loop;
+ * individual read results are not checked.
+ */
 BOOL ConvertBitmap2Chunky( struct Picture_Data *pd )
 {
     struct RastPort SrcRP;
@@ -547,6 +613,11 @@ BOOL ConvertBitmap2Chunky( struct Picture_Data *pd )
     return TRUE;
 }
 
+/* Provide a planar source bitmap for an indexed chunky source. Allocate and
+ * populate it when missing; reuse an existing bitmap. Return FALSE when the
+ * chunky source is unavailable, truecolor, or allocation fails; otherwise
+ * TRUE.
+ */
 BOOL ConvertChunky2Bitmap( struct Picture_Data *pd )
 {
     struct RastPort SrcRP;
@@ -577,6 +648,12 @@ BOOL ConvertChunky2Bitmap( struct Picture_Data *pd )
     return TRUE;
 }
 
+/* Provide a transparency mask for eligible unscaled indexed pictures with a
+ * destination bitmap. Allocate and fill the mask when transparent-color
+ * masking is requested and no mask exists. Return FALSE for unsupported
+ * state or allocation failure, otherwise TRUE; an existing mask is
+ * retained.
+ */
 BOOL CreateMaskPlane( struct Picture_Data *pd )
 {
     if( !pd->SrcBuffer || !pd->DestBM || pd->SrcPixelBytes != 1 || pd->Scale)
@@ -638,6 +715,13 @@ BOOL CreateMaskPlane( struct Picture_Data *pd )
 #define SKIPFIRSTBYTE (1 << 0)
 #define SKIPLASTBYTE (1 << 1)
 
+/* Prepare the color grid and pen lookup, then reduce truecolor source rows
+ * into indexed destination pixels, using the selected scaling and dithering
+ * settings. Return FALSE on reported temporary allocation failure and TRUE
+ * after normal rendering. If allocation of the scaled destination line
+ * fails, the previously allocated source line is not released. The picture
+ * owner retains remapping resources for FreeDest.
+ */
 static BOOL RemapTC2CM( struct Picture_Data *pd )
 {
     unsigned int DestNumColors;
@@ -846,6 +930,13 @@ static BOOL RemapTC2CM( struct Picture_Data *pd )
     return TRUE;
 }
 
+/* Build a source-color histogram, merge duplicate colors, prioritize
+ * destination colors and use the resulting pen mapping to render indexed
+ * rows. Source indices must refer to the initialized palette, which holds
+ * at most 256 colors. Return FALSE on temporary line allocation failure
+ * and TRUE on normal completion. If allocation of the scaled destination
+ * line fails, the previously allocated source line is not released.
+ */
 static BOOL RemapCM2CM( struct Picture_Data *pd )
 {
     struct HistEntry TheHist[256];
@@ -1006,6 +1097,10 @@ static BOOL RemapCM2CM( struct Picture_Data *pd )
     return TRUE;
 }
 
+/* Compare two HistEntry values for descending occurrence count. Return
+ * the second count minus the first, converted to int. Both arguments must
+ * point to valid HistEntry objects.
+ */
 static int HistSort( const void *HistEntry1, const void *HistEntry2 )
 {
     struct HistEntry *HE1, *HE2;
@@ -1016,6 +1111,11 @@ static int HistSort( const void *HistEntry1, const void *HistEntry2 )
     return ((int) (HE2->Count - HE1->Count));
 }
 
+/* Request destination pens for the selected screen and build a source-index
+ * to destination-pen lookup using color distance. The function records each
+ * request without checking for failure and returns no status. The caller
+ * must provide valid palette and screen state and release pens through FreeDest.
+ */
 static void RemapPens( struct Picture_Data *pd, int NumColors, int DestNumColors )
 {
     int i, j, index;
