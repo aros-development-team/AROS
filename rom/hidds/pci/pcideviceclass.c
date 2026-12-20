@@ -536,7 +536,7 @@ IPTR PCIDev__Hidd_PCIDevice__ResizeBAR(OOP_Class *cl, OOP_Object *o, struct pHid
     return dev->BaseReg[msg->bar].size;
 }
 
-BOOL PCIDev__Hidd_PCIDevice__HasExtendedConfig(OOP_Class *cl, OOP_Object *o, struct pHidd_PCIDevice_HasExtendedConfig *msg)
+IPTR PCIDev__Hidd_PCIDevice__HasExtendedConfig(OOP_Class *cl, OOP_Object *o, struct pHidd_PCIDevice_HasExtendedConfig *msg)
 {
     return hasExtendedConfig(cl, o);
 }
