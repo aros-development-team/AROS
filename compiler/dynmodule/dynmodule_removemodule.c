@@ -17,22 +17,32 @@
 int dynmoduleRemoveModule(const char *ifport)
 {
     struct MsgPort      *replyport;
-    struct MsgPort      *dmmport;
+    struct MsgPort      *dmmport = NULL;
 
     D(bug("[DynLink] %s('%s')\n", __func__, ifport));
 
-    if (!(replyport = CreateMsgPort())) {
-        if ((dmmport = FindPort(ifport))) {
-            __dynmodulemsg_t    msg, *reply;
+    if ((replyport = CreateMsgPort())) {
+        __dynmodulemsg_t    msg;
 
-            memset(&msg.Message, 0, sizeof(struct Message));
-            msg.Message.mn_ReplyPort    = replyport;
-            msg.IFMsgType               = DMIFMSG_Dispose;
+        memset(&msg.Message, 0, sizeof(struct Message));
+        msg.Message.mn_ReplyPort    = replyport;
+        msg.IFMsgType               = DMIFMSG_Dispose;
 
+        /* The module may delete its port at any time outside Forbid() */
+        Forbid();
+        if ((dmmport = FindPort(ifport)) != NULL)
             PutMsg(dmmport, (struct Message *)&msg);
-            while ((reply = (__dynmodulemsg_t *)GetMsg(replyport)) == NULL) {
+        Permit();
+
+        if (dmmport) {
+            while (GetMsg(replyport) == NULL) {
+                const struct MsgPort *curport;
+
                 Delay(2);
-                if(FindPort(ifport) != dmmport)
+                Forbid();
+                curport = FindPort(ifport);
+                Permit();
+                if (curport != dmmport)
                     break;
             }
         }
