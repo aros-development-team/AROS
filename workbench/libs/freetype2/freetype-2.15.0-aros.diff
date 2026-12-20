@@ -324,7 +324,7 @@ diff -ruN freetype-2.15.0/builds/aros/src/base/ftsystem.c freetype-2.15.0.aros/b
 +
 +    D(bug("Entering FT_New_Memory\n"));
 +      
-+    MemPool = CreatePool(MEMF_ANY, 2048, 256);
++    MemPool = CreatePool(MEMF_ANY | MEMF_SEM_PROTECTED, 2048, 256);
 +    if (MemPool)
 +    {
 +      memory = (FT_Memory)AllocPooled( MemPool, sizeof ( *memory ) );
