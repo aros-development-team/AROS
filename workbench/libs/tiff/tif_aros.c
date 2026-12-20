@@ -71,6 +71,98 @@ typedef union bptr_as_handle_union
 TIFF *TIFFBPTROpenExt(BPTR fhandle, const char *name, const char *mode,
                     TIFFOpenOptions *opts);
 
+/*
+ * Seek() fails beyond the end of the file. libtiff expects such a seek to
+ * work, for example when it aligns a directory to an even offset. The
+ * position is only remembered here, and the file grows when data is written
+ * there. A read at that position finds the end of the file.
+ */
+struct TiffSeekGap
+{
+	struct TiffSeekGap *next;
+	BPTR fh;
+	LONG pos;
+};
+
+static struct TiffSeekGap *_tiffSeekGaps;
+
+static BOOL
+_tiffAddGap(BPTR fh, LONG pos)
+{
+	struct TiffSeekGap *gap = AllocMem(sizeof(struct TiffSeekGap), MEMF_ANY);
+
+	if (!gap)
+		return FALSE;
+	gap->fh = fh;
+	gap->pos = pos;
+	Forbid();
+	gap->next = _tiffSeekGaps;
+	_tiffSeekGaps = gap;
+	Permit();
+	return TRUE;
+}
+
+static BOOL
+_tiffHasGap(BPTR fh)
+{
+	struct TiffSeekGap *gap;
+
+	Forbid();
+	for (gap = _tiffSeekGaps; gap; gap = gap->next)
+	{
+		if (gap->fh == fh)
+			break;
+	}
+	Permit();
+	return gap != NULL;
+}
+
+/* Forget the remembered position. Returns -1 when there is none. */
+static LONG
+_tiffTakeGap(BPTR fh)
+{
+	struct TiffSeekGap **link, *gap;
+	LONG pos = -1;
+
+	Forbid();
+	for (link = &_tiffSeekGaps; (gap = *link) != NULL; link = &gap->next)
+	{
+		if (gap->fh == fh)
+		{
+			*link = gap->next;
+			break;
+		}
+	}
+	Permit();
+	if (gap)
+	{
+		pos = gap->pos;
+		FreeMem(gap, sizeof(struct TiffSeekGap));
+	}
+	return pos;
+}
+
+/* Extend the file with zeros up to the position the next data goes to. */
+static BOOL
+_tiffFillGap(BPTR fh, LONG pos)
+{
+	static const ULONG zeros[4];
+	LONG pad, chunk;
+
+	if (Seek(fh, 0, OFFSET_END) == -1)
+		return FALSE;
+	pad = Seek(fh, 0, OFFSET_CURRENT);
+	if (pad == -1)
+		return FALSE;
+	for (pad = pos - pad; pad > 0; pad -= chunk)
+	{
+		chunk = pad < (LONG)sizeof(zeros) ? pad : (LONG)sizeof(zeros);
+		if (Write(fh, (APTR)zeros, chunk) != chunk)
+			return FALSE;
+	}
+	return Seek(fh, pos, OFFSET_BEGINNING) != -1;
+}
+
 static tmsize_t
 _tiffReadProc(thandle_t fd, void* buf, tmsize_t size)
 {
@@ -86,6 +178,8 @@ _tiffReadProc(thandle_t fd, void* buf, tmsize_t size)
 		return (tmsize_t) -1;
 	}
 	fdh.h = fd;
+	if (_tiffHasGap(fdh.doshandle))
+		return 0;
 	for (bytes_read=0; bytes_read < bytes_total; bytes_read+=count)
 	{
 		char *buf_offset = (char *) buf+bytes_read;
@@ -108,31 +202,56 @@ _tiffWriteProc(thandle_t fd, void* buf, tmsize_t size)
 	const size_t bytes_total = (size_t) size;
         size_t bytes_written;
         tmsize_t count = -1;
+	LONG gap;
 
     D(bug("[TIFF] %s(0x%p, 0x%p, %u)\n", __func__, fd, buf, size);)
 	
-#if (0)
 	if ((tmsize_t) bytes_total != size)
 	{
 		errno=EINVAL;
 		return (tmsize_t) -1;
 	}
 	fdh.h = fd;
+	if (size > 0 && (gap = _tiffTakeGap(fdh.doshandle)) != -1)
+	{
+		if (!_tiffFillGap(fdh.doshandle, gap))
+			return (tmsize_t) -1;
+	}
         for (bytes_written=0; bytes_written < bytes_total; bytes_written+=count)
         {
                 const char *buf_offset = (char *) buf+bytes_written;
                 size_t io_size = bytes_total-bytes_written;
                 if (io_size > TIFF_IO_MAX)
                         io_size = TIFF_IO_MAX;
-                count=write(fdh.doshandle, buf_offset, (TIFFIOSize_t) io_size);
+                count=Write(fdh.doshandle, buf_offset, (TIFFIOSize_t) io_size);
                 if (count <= 0)
                         break;
         }
         if (count < 0)
                 return (tmsize_t)-1;
-#endif
         return (tmsize_t) bytes_written;
-	/* return ((tmsize_t) write(fdh.doshandle, buf, bytes_total)); */
+}
+
+/* Seek() has failed. Remember the position if it is beyond the end. */
+static uint64_t
+_tiffSeekBeyond(BPTR fh, int64_t target, LONG mode)
+{
+	LONG oldpos, size;
+
+	oldpos = Seek(fh, 0, OFFSET_END);
+	size = Seek(fh, 0, OFFSET_CURRENT);
+	if (oldpos == -1 || size == -1)
+		return (uint64_t) -1;
+	if (mode == OFFSET_CURRENT)
+		target += oldpos;
+	else if (mode == OFFSET_END)
+		target += size;
+	if (target > size && target == (LONG)target &&
+	    _tiffAddGap(fh, (LONG)target))
+		return (uint64_t) target;
+
+	Seek(fh, oldpos, OFFSET_BEGINNING);
+	return (uint64_t) -1;
 }
 
 static uint64_t
@@ -140,7 +259,8 @@ _tiffSeekProc(thandle_t fd, uint64_t off, int whence)
 {
 	bptr_as_handle_union_t fdh;
 	_TIFF_off_t off_io = (_TIFF_off_t) off;
-	LONG mode, oldpos;
+	LONG mode, gap;
+	int64_t target;
 
     D(bug("[TIFF] %s(0x%p, %u, %u)\n", __func__, fd, off, whence);)
 	
@@ -167,11 +287,19 @@ _tiffSeekProc(thandle_t fd, uint64_t off, int whence)
 			break;
 	}
 	
-	oldpos = Seek(fdh.doshandle, (LONG)off_io, mode);
-	if (oldpos != -1)
-		return(off_io);
-	else
-		return -1;
+	target = off_io;
+	gap = _tiffTakeGap(fdh.doshandle);
+	if (gap != -1 && mode == OFFSET_CURRENT)
+	{
+		target += gap;
+		mode = OFFSET_BEGINNING;
+	}
+	if (target != (LONG)target)
+		return (uint64_t) -1;
+
+	if (Seek(fdh.doshandle, (LONG)target, mode) != -1)
+		return (uint64_t) Seek(fdh.doshandle, 0, OFFSET_CURRENT);
+	return _tiffSeekBeyond(fdh.doshandle, target, mode);
 }
 
 static int
@@ -182,6 +310,7 @@ _tiffCloseProc(thandle_t fd)
 
     D(bug("[TIFF] %s(0x%p)\n", __func__, fd);)
 
+	_tiffTakeGap(fdh.doshandle);
 	return(Close(fdh.doshandle));
 }
 
@@ -238,10 +367,15 @@ TIFF *TIFFBPTROpenExt(BPTR fhandle, const char *name, const char *mode,
 
     D(bug("[TIFF] %s(0x%p)\n", __func__, fhandle);)
 
+	/* The handle may have been used by a TIFF that never closed it. */
+	_tiffTakeGap(fhandle);
+
 	fdh.doshandle = fhandle;
     tif = TIFFClientOpenExt(name, mode, fdh.h, _tiffReadProc, _tiffWriteProc,
                             _tiffSeekProc, _tiffCloseProc, _tiffSizeProc,
                             _tiffMapProc, _tiffUnmapProc, opts);
+	if (!tif)
+		_tiffTakeGap(fhandle);
 #if (0)
 	if (tif)
 		tif->tif_fd = fhandle;
@@ -270,7 +404,12 @@ TIFF *TIFFOpenExt(const char *name, const char *mode, TIFFOpenOptions *opts)
 	if (m == -1)
 		return ((TIFF*)0);
 
-	fhandle = Open(name, MODE_OLDFILE);
+	if (m & O_TRUNC)
+		fhandle = Open(name, MODE_NEWFILE);
+	else if (m & O_CREAT)
+		fhandle = Open(name, MODE_READWRITE);
+	else
+		fhandle = Open(name, MODE_OLDFILE);
 	if (!fhandle) {
 		TIFFErrorExt(0, module, "%s: Cannot open", name);
 		return ((TIFF *)0);
