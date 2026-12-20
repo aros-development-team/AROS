@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2020, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <stdio.h>
@@ -314,22 +314,42 @@ static BOOL ScaleArraySimple( struct Picture_Data *pd, struct RastPort rp )
 
 /**************************************************************************************************/
 
+/* Allocate a chunky source buffer with rows padded to 16-byte boundaries.
+ * Require positive width, height, and pixelbytes, with pixelbytes at most
+ * 65535 and the padded allocation at most 0x7fffffff bytes. Return TRUE
+ * on success and update SrcBuffer and the source geometry and format.
+ * On invalid size or allocation failure, return FALSE without changing
+ * those fields or explicitly setting IoErr. A pixelformat of (ULONG)-1
+ * selects RECTFMT_ARGB; other format identifiers are not validated here.
+ * The caller must release any existing owned allocation separately.
+ */
 BOOL AllocSrcBuffer( struct Picture_Data *pd, long width, long height, ULONG pixelformat, int pixelbytes )
 {
-    pd->SrcWidthBytes = MOD16( width * pixelbytes);
-    pd->SrcBuffer = AllocVec( pd->SrcWidthBytes * height, MEMF_ANY );
-    if( !pd->SrcBuffer )
+    ULONG widthbytes, size;
+    UBYTE *buffer;
+
+    if( width <= 0 || height <= 0 || pixelbytes <= 0 || pixelbytes > 0xffff ||
+        (unsigned long)width > (0x7fffffffUL - 15) / (ULONG)pixelbytes )
+        return FALSE;
+    widthbytes = MOD16( (ULONG)width * (ULONG)pixelbytes );
+    if( (unsigned long)height > 0x7fffffffUL / widthbytes )
+        return FALSE;
+    size = widthbytes * (ULONG)height;
+    buffer = AllocVec( size, MEMF_ANY );
+    if( !buffer )
     {
         D(bug("picture.datatype/AllocSrcBuffer: Chunky source buffer allocation failed !\n"));
         return FALSE;
     }
+    pd->SrcBuffer = buffer;
+    pd->SrcWidthBytes = widthbytes;
     pd->SrcWidth = width;
     pd->SrcHeight = height;
     if ((pd->SrcPixelFormat = pixelformat) == -1)
         pd->SrcPixelFormat = RECTFMT_ARGB;
 
     pd->SrcPixelBytes = pixelbytes;
-    D(bug("picture.datatype/AllocSrcBuffer: Chunky source buffer allocated, %ld bytes\n", (long)(pd->SrcWidthBytes * height)));
+    D(bug("picture.datatype/AllocSrcBuffer: Chunky source buffer allocated, %ld bytes\n", (long)size));
     return TRUE;
 }
 
