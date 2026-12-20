@@ -33,7 +33,7 @@ def prepare(root, output, fixture):
         (include / 'devices/audio.h', r'AD(?:CMD|IOB|IOF|IOERR|ALLOC)_[A-Z]+'),
         (include / 'devices/timer.h', r'TIMERNAME|UNIT_MICROHZ|TR_ADDREQUEST'),
         (include / 'graphics/gfxbase.h', r'PAL'),
-        (ahi, r'AHIST_S16S|AHI_DEFAULT_UNIT'),
+        (ahi, r'AHIST_S32S|AHI_DEFAULT_UNIT'),
     )
     macros = []
     for path, names in macro_sources:

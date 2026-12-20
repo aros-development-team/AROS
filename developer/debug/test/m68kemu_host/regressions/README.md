@@ -2303,7 +2303,9 @@ Run `make -C developer/debug/test/m68kemu_host test-audio-native-pervol`
 or add `-sanitize` to the target. Pass `--source-root /path/to/aros`
 through `AUDIO_NATIVE_PERVOL_ARGS` to select a tree with the same worker
 layout. The fixture records the real worker's linked writes to AHI unit 0
-and reads their stereo samples when the model releases them.
+and reads their 32-bit stereo samples when the model releases them.
+It checks the V6 open, sample type, volume, center position and unclipped
+sums of two full-volume channels on the same side at both sample extremes.
 
 The checks cover the primer and two-slot stream, immediate and synchronized
 period and volume, phase and deadlines across boundary period changes

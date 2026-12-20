@@ -7,8 +7,14 @@ If the device rejects a WRITE or flushes it before accepting it for
 playback, its synchronous reply callback runs in the submitting task.
 
 The device plays through AHI unit 0 (AHI_DEFAULT_UNIT) and shares it with
-other programs. The four channels are mixed into one stereo 16-bit stream
+other programs. The four channels are mixed into one stereo 32-bit stream
 at 44100 Hz: channels 0 and 3 on the left, channels 1 and 2 on the right.
+This requires ahi.device V6 or later.
+
+On stereo output with panning, one channel at volume 64 is about 12 dB
+quieter than when each channel had its own AHI voice. The mixer halves
+each contribution so two full-volume channels fit on one side without
+clipping. AHI's center position (0x8000) halves each side again.
 
 A CMD_WRITE is replied when its sound has been taken for playback, so the
 program can reuse its buffer at once. Queued writes follow each other

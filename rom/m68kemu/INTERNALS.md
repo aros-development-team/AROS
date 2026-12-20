@@ -2557,8 +2557,12 @@ DMA is active, and no reload is pending. Custom register tracing
   `ADIOERR_NOALLOCATION` requires a fresh open. After `IOERR_ABORTED`,
   `CMD_READ` checks whether the key still owns the channel. If ownership
   cannot be confirmed, the same private open is attempted again.
-  `audio.device` mixes all four channels into a single stereo stream on shared
-  `ahi.device` unit 0. A successful write reply means the worker consumed the samples.
+  `audio.device` writes one 32-bit stereo stream (`AHIST_S32S`) to shared
+  `ahi.device` unit 0 (V6 or later). Each side holds the sum of two channels
+  without clipping. The mixer halves each contribution to leave room for
+  the other channel. With stereo panning, AHI halves it again at center,
+  leaving each channel about 12 dB below a separate hard-panned AHI voice.
+  A successful write reply means the worker consumed the samples.
   The nominal delay over a direct AHI write is 65 ms. A late handover can
   cause a gap. ADCMD_PERVOL takes effect at its logical arrival frame, or
   at the next cycle boundary on a playing channel with ADIOF_SYNCCYCLE.

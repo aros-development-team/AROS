@@ -91,7 +91,7 @@ static struct
     WORD freed_key;
     unsigned ports, requests, opened;
     ULONG frames;
-    WORD pcm[MODEL_PCM_FRAMES][2];
+    LONG pcm[MODEL_PCM_FRAMES][2];
     BOOL held, fail_timer, miss_abort;
 } model;
 
@@ -340,7 +340,7 @@ static LONG OpenDevice(CONST_STRPTR name, IPTR unit, struct IORequest *io, ULONG
     {
         CHECK(strcmp((const char *)name, "ahi.device") == 0 && unit == AHI_DEFAULT_UNIT);
         CHECK(io->io_Message.mn_Length == sizeof(struct AHIRequest));
-        CHECK(((struct AHIRequest *)io)->ahir_Version >= 4);
+        CHECK(((struct AHIRequest *)io)->ahir_Version == 6);
         io->io_Device = &ahi_device;
         io->io_Unit = &ahi_unit;
     }
@@ -400,7 +400,7 @@ static void begin_ahi(struct AHIRequest *ahi)
     start = (slot) ? model.end[slot - 1] : model.now;
     CHECK(io->io_Device == &ahi_device && io->io_Unit == &ahi_unit && io->io_Command == CMD_WRITE);
     CHECK(ahi->ahir_Volume == 0x10000 && ahi->ahir_Position == 0x8000);
-    CHECK(ahi->ahir_Type == AHIST_S16S && ahi->ahir_Frequency == AUDIO_MIX_RATE);
+    CHECK(ahi->ahir_Type == AHIST_S32S && ahi->ahir_Frequency == AUDIO_MIX_RATE);
     CHECK(!io->io_Offset && io->io_Length % sizeof(model.pcm[0]) == 0);
     CHECK(frames == AUDIO_PRIMER_FRAMES || frames == AUDIO_MIX_FRAMES);
     CHECK(ahi->ahir_Link == ((slot) ? model.queue[slot - 1] : NULL));
@@ -749,14 +749,19 @@ static ULONG ref_frames(const struct IOAudio *audio, unsigned cycles)
     return ((UQUAD)cycles * audio->ioa_Length * AUDIO_MIX_RATE + rate - 1) / rate;
 }
 
-static WORD ref_sample(const struct IOAudio *audio, UQUAD frame)
+static LONG ref_level(BYTE sample, UWORD volume)
+{
+    return sample * volume * (INT32_MIN / (2 * -128 * 64));
+}
+
+static LONG ref_sample(const struct IOAudio *audio, UQUAD frame)
 {
     ULONG index = (frame * ref_rate(audio->ioa_Period) / AUDIO_MIX_RATE) % audio->ioa_Length;
 
-    return (BYTE)audio->ioa_Data[index] * 4 * audio->ioa_Volume;
+    return ref_level((BYTE)audio->ioa_Data[index], audio->ioa_Volume);
 }
 
-static WORD output_sample(ULONG frame, unsigned side)
+static LONG output_sample(ULONG frame, unsigned side)
 {
     ULONG index = AUDIO_PRIMER_FRAMES + frame;
 

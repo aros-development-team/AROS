@@ -1176,16 +1176,7 @@ static UQUAD next_audio_deadline(ETASK *eta)
     return (first) ? frame_deadline(eta, first) : 0;
 }
 
-static WORD mix_saturate(LONG value)
-{
-    if (value > 32767)
-        return 32767;
-    if (value < -32768)
-        return -32768;
-    return value;
-}
-
-static void pack_mix_frames(ETASK *eta, WORD output[][2])
+static void pack_mix_frames(ETASK *eta, LONG output[][2])
 {
     D(bug("audio pack start=%llu now=%llu\n",
           (unsigned long long)eta->et_pack, (unsigned long long)audio_now(eta)));
@@ -1196,10 +1187,12 @@ static void pack_mix_frames(ETASK *eta, WORD output[][2])
 
         if (frame < eta->et_tail)
         {
-            output[i][0] = mix_saturate(eta->et_units[0].eu_mix[pos] +
-                                        eta->et_units[3].eu_mix[pos]);
-            output[i][1] = mix_saturate(eta->et_units[1].eu_mix[pos] +
-                                        eta->et_units[2].eu_mix[pos]);
+            /* Two full-scale WORDs need 17 bits. Map -65536 to the minimum LONG. */
+            LONG left = eta->et_units[0].eu_mix[pos] + eta->et_units[3].eu_mix[pos];
+            LONG right = eta->et_units[1].eu_mix[pos] + eta->et_units[2].eu_mix[pos];
+
+            output[i][0] = left * 32768;
+            output[i][1] = right * 32768;
         }
         else
             output[i][0] = output[i][1] = 0;
@@ -1219,7 +1212,7 @@ static void submit_mix_slot(ETASK *eta, UBYTE slot, ULONG frames, UQUAD end)
     ahi->ahir_Std.io_Length = frames * sizeof(eta->et_output[slot][0]);
     ahi->ahir_Std.io_Actual = 0;
     ahi->ahir_Std.io_Offset = 0;
-    ahi->ahir_Type = AHIST_S16S;
+    ahi->ahir_Type = AHIST_S32S;
     ahi->ahir_Frequency = AUDIO_MIX_RATE;
     ahi->ahir_Volume = 0x10000;
     ahi->ahir_Position = 0x8000;
@@ -1424,7 +1417,7 @@ static BOOL open_mix_devices(ETASK *eta)
 
     if (!ahi)
         return FALSE;
-    ahi->ahir_Version = 4;
+    ahi->ahir_Version = 6;
     if (OpenDevice((CONST_STRPTR)"ahi.device", AHI_DEFAULT_UNIT, (struct IORequest *)ahi, 0))
     {
         DeleteIORequest(ahi);

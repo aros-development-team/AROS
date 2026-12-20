@@ -211,7 +211,7 @@ struct etask
     BOOL et_stream, et_prime, et_fault_pending;
     BYTE et_fault;
     struct AHIRequest et_ahi[2];
-    WORD et_output[2][AUDIO_PRIMER_FRAMES][2];
+    LONG et_output[2][AUDIO_PRIMER_FRAMES][2];
     UQUAD et_slot_end[2];
     UBYTE et_pending, et_last;
     UQUAD et_rate_time, et_rate_frame, et_rate_last;

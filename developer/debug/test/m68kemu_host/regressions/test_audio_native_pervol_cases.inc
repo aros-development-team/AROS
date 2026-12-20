@@ -76,13 +76,13 @@ static void test_short_cycles(void)
 
     for (ULONG i = 0; i < 5 * AUDIO_MIX_FRAMES; i++)
     {
-        WORD expected = ref_sample(&write, i);
+        LONG expected = ref_sample(&write, i);
 
         if (i >= end)
         {
             ULONG index = ((UQUAD)i * ref_rate(loop.ioa_Period) - prefix) / AUDIO_MIX_RATE;
 
-            expected = (BYTE)loop.ioa_Data[index % loop.ioa_Length] * 4 * loop.ioa_Volume;
+            expected = ref_level((BYTE)loop.ioa_Data[index % loop.ioa_Length], loop.ioa_Volume);
         }
         CHECK(output_sample(i, 0) == expected);
     }
@@ -123,9 +123,9 @@ static void test_live_pervol(void)
         UWORD current_volume = (i < first) ? write.ioa_Volume
                                            : ((i < second) ? volume : max_volume);
         UWORD current_period = (i < first) ? write.ioa_Period : ((i < second) ? period : clamped);
-        LONG sample = (BYTE)long_sample[phase / AUDIO_MIX_RATE];
+        BYTE sample = (BYTE)long_sample[phase / AUDIO_MIX_RATE];
 
-        CHECK(output_sample(i, 0) == sample * 4 * current_volume);
+        CHECK(output_sample(i, 0) == ref_level(sample, current_volume));
         phase += ref_rate(current_period);
     }
     CHECK(output_sample(cut, 0) == 0);
@@ -188,7 +188,7 @@ static void test_synccycle_pervol(void)
     {
         ULONG index = i * ref_rate(pervol.ioa_Period) / AUDIO_MIX_RATE;
 
-        CHECK(output_sample(end + i, 0) == (BYTE)long_sample[index] * 4 * pervol.ioa_Volume);
+        CHECK(output_sample(end + i, 0) == ref_level((BYTE)long_sample[index], pervol.ioa_Volume));
     }
 }
 
@@ -363,8 +363,10 @@ static void test_queued_pervol(void)
     audio_ABORTIO(&write);
     check_reply(&fixture.reply, &write, IOERR_ABORTED);
     end_fixture();
-    CHECK(output_sample(cut - 1, 0) ==
-          (BYTE)long_sample[(cut - 1) * ref_rate(pervol.ioa_Period) / AUDIO_MIX_RATE] * 4 * 32);
+
+    ULONG index = (cut - 1) * ref_rate(pervol.ioa_Period) / AUDIO_MIX_RATE;
+
+    CHECK(output_sample(cut - 1, 0) == ref_level((BYTE)long_sample[index], 32));
 }
 
 static void test_join(BOOL inside, BOOL observed)
@@ -413,8 +415,8 @@ static void test_join(BOOL inside, BOOL observed)
     CHECK(queued.ack.done);
     check_reply(&fixture.reply, &next, 0);
     end_fixture();
-    CHECK(output_sample(end - 1, 0) == original * 4 * first.ioa_Volume);
-    CHECK(output_sample(start, 0) == follow * 4 * next.ioa_Volume);
+    CHECK(output_sample(end - 1, 0) == ref_level(original, first.ioa_Volume));
+    CHECK(output_sample(start, 0) == ref_level(follow, next.ioa_Volume));
     if (start != end)
         CHECK(output_sample(end, 0) == 0 && output_sample(start - 1, 0) == 0);
 }
@@ -473,9 +475,10 @@ static void test_stereo_levels(void)
     for (unsigned ch = 0; ch < 4; ch++)
         check_reply(&fixture.reply, &write[ch], IOERR_ABORTED);
     end_fixture();
-    CHECK(output_sample(0, 0) == 32767 && output_sample(3, 0) == -32768);
-    CHECK(output_sample(0, 1) == 2 * right[0] * 4 * 64);
-    CHECK(output_sample(3, 1) == 2 * right[1] * 4 * 64);
+    CHECK(output_sample(0, 0) == 0x7f000000);
+    CHECK(output_sample(3, 0) == INT32_MIN);
+    CHECK(output_sample(0, 1) == 2 * ref_level(right[0], 64));
+    CHECK(output_sample(3, 1) == 2 * ref_level(right[1], 64));
 }
 
 static void test_whole_mask(UWORD command)
