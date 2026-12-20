@@ -2377,6 +2377,17 @@ void bHandleChannel(LIBBASETYPEPTR BluetoothBase, struct BtHardware *bth, struct
                 bReplyChannel(BluetoothBase, bch, BTIOERR_NOTSUPPORTED, 0);
                 return;
             }
+            /* The application may have named this radio since the last
+               stack update. Keep that name until the stack name changes. */
+            if(bch->bch_Value == BTNAME_CONFIG &&
+               strcmp((char *) bth->bth_StackLocalName, (char *) name) == 0) {
+                bReplyChannel(BluetoothBase, bch, 0, 0);
+                return;
+            }
+            if(bch->bch_Value != BTNAME_APPLICATION) {
+                snprintf((char *) bth->bth_StackLocalName,
+                         sizeof(bth->bth_StackLocalName), "%s", (char *) name);
+            }
             memset(params, 0, 248);
             if(name) {
                 strncpy((char *) params, name, 247);

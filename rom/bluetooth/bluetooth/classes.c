@@ -1308,6 +1308,7 @@ AROS_UFH0(void, bEventHandlerTask)
     ULONG counter;
     ULONG cfgchanged;
     BOOL classscan;
+    BOOL localname;
 
     thistask = FindTask(NULL);
     BluetoothBase = thistask->tc_UserData;
@@ -1341,6 +1342,7 @@ AROS_UFH0(void, bEventHandlerTask)
                         counter = 0;
                         cfgchanged = 0;
                         classscan = FALSE;
+                        localname = FALSE;
                         do {
                             if(BluetoothBase->bt_CheckConfigReq) {
                                 bCheckCfgChanged(BluetoothBase);
@@ -1365,6 +1367,7 @@ AROS_UFH0(void, bEventHandlerTask)
                                     if(!cfgchanged) {
                                         cfgchanged = counter;
                                     }
+                                    localname = TRUE;
                                     break;
 
                                 case BEHMB_DEVICEREGISTERED:
@@ -1410,6 +1413,14 @@ AROS_UFH0(void, bEventHandlerTask)
                                 }
                                 }
                                 ReplyMsg(&ben->ben_Msg);
+                            }
+                            if(localname) {
+                                /* the global configuration changed (loaded,
+                                   imported or set): the running radios take
+                                   the stack's name, which a radio enumerated
+                                   before it took from the defaults */
+                                localname = FALSE;
+                                bApplyLocalNameAll(BluetoothBase);
                             }
                             if(classscan) {
                                 classscan = FALSE;
