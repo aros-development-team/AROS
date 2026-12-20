@@ -800,12 +800,21 @@ calls it after it writes guest code once a CPU of the domain exists: its
 loaders (`M68KEmu_LoadHunks`, `M68KEmu_LoadHunksFromMemory`,
 `M68KEmu_LoadM68KLibrary`), `CacheClearU`, `CacheClearE` with
 `CACRF_ClearI`, a `CacheControl` change of the instruction cache bits, and
-any stub it writes after the first `cpu_create`. Guest stores into code
-already translated, without one of those calls, are not detected in version
-1.0: the instruction cache behaves as enabled. A program that disables it
-and relies on fresh stores is outside version 1.0. So a program that
-changes its own code and does not flush the cache, as some programs
-written for the 68000 do, works on the interpreter only.
+any stub it writes after the first `cpu_create`.
+
+`m68kjit` advances the generation on each accepted `run()`, nonempty
+`invalidate`, host memory callback and store to a translated word. On a
+block's first lookup in a new generation it compares all saved bytes,
+including extension words, and translates again if they differ. This
+covers program stores without a cache call and native or interpreter
+writes between runs.
+
+A store to a translated word ends the block after the whole instruction,
+including any remaining stores, register updates and condition codes.
+With budget left and no host stop, the engine looks up the continuation
+PC in the new generation. For a call this is the call target. A changed
+instruction later in the block therefore takes effect on the same pass.
+Even a decoded A-line or fault at the continuation must be checked again.
 
 ## 9. Teardown order
 
@@ -985,6 +994,11 @@ next chipset interrupt poll. In every other non-terminal outcome the outer
 loop polls pending chipset interrupts before the next 68k instruction
 executes.
 
+If the same instruction writes both MMIO and a translated word, the
+engine discards any decoded exit at the continuation. After a successful
+store it checks the budget first and then checks memory for an A-line,
+as at a block end.
+
 Selection. The environment variable `M68KEMU_CPU` is read once per
 `RunHunk`/`RunFile` call, before the program is loaded (local variable
 first, then global):
@@ -1043,9 +1057,15 @@ Limits of this host side:
   whose store overlaps the CIA or custom chip ranges completes without
   aborting, the slice ends at that instruction's boundary (a synchronous FPU
   move-out exception takes precedence over the next interrupt poll).
-- Code that a program stores into memory it already ran, without a cache
-  call, is stale under the engine and fresh under the interpreter (section
-  8).
+- `m68kjit` reads the continuation from current memory (section 8).
+  In uninterrupted interpreter execution, a word already fetched before
+  a store keeps its old value in Moira's queue. For `MOVE.W D1,(A0)`
+  this can affect the next opcode. For `MOVE.W D1,-(A0)` it can also
+  affect the word after it. A move from memory to an absolute long
+  address fetches both words after writing.
+- If code changes during a run through something other than the program's
+  own stores, cache calls or library calls, `m68kjit` may see the change
+  only on the next entry into the engine.
 
 ## 11. Scope
 
