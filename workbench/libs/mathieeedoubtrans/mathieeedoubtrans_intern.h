@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2007, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
 #ifndef __MATHIEEEDOUBTRANS_INTERN_H__
 #define __MATHIEEEDOUBTRANS_INTERN_H__
@@ -104,7 +104,7 @@ LONG intern_IEEEDPisodd(QUAD fnum);
 
 #define neg_pio2_hi_Hi 0xBFF921FB
 #define neg_pio2_hi_Lo 0x54442D18
-#define neg_pio2_hi_64 0x3FF921FB54442D18ULL
+#define neg_pio2_hi_64 0xBFF921FB54442D18ULL
 #define neg_pio2_hi QuadData(neg_pio2_hi_Hi, neg_pio2_hi_Lo, neg_pio2_hi_64)
 
 #define pio2_lo_Hi 0x3C91A626
