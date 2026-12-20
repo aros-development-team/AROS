@@ -203,6 +203,12 @@ MemHeaders' chunk lists, so a program that walks `MemList` sees the real state;
 - **`read16OnReset` / `read16Dasm`**: plain bounds-checked reads
 - **Exception dispatch**: `willExecute()` handles LINEA (thunk dispatch) and the
   other exceptions (below)
+- After `DIVU.W` or `DIVS.W`, `executeInsn()` clears C and, if V is clear,
+  sets Z for a zero quotient and takes N from bit 15 of the destination.
+  `DIVS.W` of the most negative dividend by -1 becomes an overflow with
+  the register as it was. X and every other result keep the core's
+  values. `willExecute()` and `willInterrupt()` cancel the correction on
+  exception or interrupt entry, including division by zero (vector 5).
 - **`didChangeCACR`**: keeps only bits 31 and 15 of CACR, as a 68040 does
 - **Halt handler**: `cpuDidHalt()` calls `m68k_program_stop(ctx, TRUE)`
 
@@ -210,8 +216,11 @@ The CPU model is `Model::M68LC040` for every CPU the emulator creates: Moira
 executes no FPU instructions, so F-line instructions trap as on an LC040 and a
 program's own FPU emulator can take them. With an engine that has the FPU
 profile (The Optional Engine, below), the engine executes them instead and
-only the instructions it declines trap. `AttnFlags` is set to
-`M68K_ATTNFLAGS_040FPU` (0x000F: 68010–68040, no FPU bit).
+only the instructions it declines trap. Once root CPU selection
+is final, `M68KEmu_Execute()` sets `AttnFlags` once for the program.
+The active FPU profile gives `M68K_ATTNFLAGS_040FPU` (0x007F, 68010 through
+68040 plus `AFF_68881`, `AFF_68882` and `AFF_FPU40`). The interpreter and
+BASE alone give `M68K_ATTNFLAGS_LC040` (0x000F).
 
 ### Run Loop
 
@@ -229,7 +238,7 @@ M68KEmu_Execute(ctx):
      (except 10) at the FAULT stub, then plant the interrupt stub (0x140) and
      point the level 1–6 autovectors (25–30) at it; allocate the 8 KB interrupt stack
   10. running = TRUE, low_guard = TRUE, m68k_gil_obtain(); attach engine if
-      selected; if still running, bind the main Process with m68k_process_of()
+      selected; set AttnFlags; if still running, bind the main Process with m68k_process_of()
       if its shadow exists and the running task is a Process, then use
       m68k_wbstartup_queue() to put wb_startup on pr_MsgPort (after all host
       setup DOS calls such as watchdog and chipset settings have finished)
@@ -456,13 +465,32 @@ containing `auto` alongside `m68kjit.library`. Setting `M68KEMU_CPU` to
 8. Translate a 64-bit result (containment pointer → address, else handle); for a
    generated thunk in `returns_arg_pointer()` (FGets, FilePart, PathPart, IDtoStr,
    NextPubScreen, BumpRevision) a pointer into containment becomes its address
-9. Set D0; apply `ts->ccr_val` if a thunk set condition codes (math libraries)
-10. If `ts->tail_pc` is set: push the return address and continue in 68k code at
+9. If a manual thunk sets `ts->tail_pc`, push the return address and continue at
     `tail_pc` with `tail_d0/tail_a0/tail_a6` (68k library init, character hooks),
-    whose RTS returns to the caller
-11. Set PC0/PC so Moira's exception frame returns to the caller through the RTE
+    leaving the result and condition codes to that 68k code
+10. Otherwise `setThunkResult()` sets D0 for a manual or generated thunk and
+    saves the flags of `TST.L D0` on this CPU. N is bit 31, Z means all 32 bits
+    are zero, V and C are clear. If `ts->ccr_valid` is set, use the thunk's
+    `ts->ccr_val` for NZVC instead and clear `ccr_valid`. X is unchanged in both cases
+11. Set PC0/PC for the return through RTE. Moira sampled SR before `willExecute()`,
+    so `didExecute()` replaces only NZVC in the stacked SR once the frame exists.
+    RTE restores that SR and the return PC
 12. Unimplemented LVO: pop the return address, D0 = 0, `m68k_log()` reports
     "`<lib>` function -N is not supported yet"
+
+Both the interpreter and the JIT use this dispatch. The input callback CPU
+uses `inputThunk()` for `Signal()` and the same result rule without a task state.
+A disk library or a 68k replacement installed by `SetFunction()` returns its
+own flags. A call to a displaced native entry still gets the native result flags.
+An LVO without a thunk returns 0 by the same rule.
+
+Outside the fault stub, jump tables and saved thunk entries, Moira stacks
+the opcode PC in a format 0 frame and follows the program's vector 10 at
+`(VBR & ~1) + 0x28`. A handler can add 2 to the PC at 2(SP) before RTE to
+skip the word. For zero or the startup RTE address, the bridge borrows the
+slot for `M68KEMU_FAULT_STUB` and restores it on entry. The stub reports
+exception 10 at the opcode and stops the program. The separate input
+callback CPU still rejects an unrecognized A-line instruction.
 
 ### Other Exceptions (willExecute, non-LINEA)
 
@@ -1617,7 +1645,7 @@ private ones) are left out.
 | `shadow_destroy(ctx, layout, m68k_addr)` | Remove from the registry, free the m68k block. |
 | `shadow_find_layout(name)` | Linear scan of `shadow_gen_layouts[]`. |
 | `shadow_create_by_name(ctx, name, native)` | `shadow_find_layout` + `shadow_create`. |
-| `shadow_init_execbase(ctx, m68k_base, native)` | ExecBase init: syncs the layout, sets `AttnFlags`, `VBlankFrequency`/`PowerSupplyFrequency` = 50, `ThisTask` → a 228-byte Process stand-in with a 64-byte CLI (`cli_DefaultStack` 4096, `cli_CommandName`), `pr_CIS`/`pr_COS`, `ex_EClockFrequency`, `lib_IdString` → ROM copy, the `MemList` with the two region MemHeaders, empty `LibList`/`DeviceList`/`ResourceList` (then publishes the bases made so far), and, through `m68k_execbase_private()`, five empty lists in the program's memory (`IntrList`, `PortList`, `TaskReady`, `TaskWait`, `SemaphoreList`) and the scheduler fields with values the emulator owns (`IdleCount`, `DispCount` 0, `Quantum`, `Elapsed` 4, `SysFlags`, `AttnResched` 0, `IDNestCnt`, `TDNestCnt`). Exec keeps these per CPU, for its scheduler alone or behind its own locks, so nothing of them comes from the native ExecBase. |
+| `shadow_init_execbase(ctx, m68k_base, native)` | ExecBase init: syncs the layout, leaves the unmapped `AttnFlags` to `M68KEmu_Execute()`, sets `VBlankFrequency`/`PowerSupplyFrequency` = 50, `ThisTask` → a 228-byte Process stand-in with a 64-byte CLI (`cli_DefaultStack` 4096, `cli_CommandName`), `pr_CIS`/`pr_COS`, `ex_EClockFrequency`, `lib_IdString` -> ROM copy, the `MemList` with the two region MemHeaders, empty `LibList`/`DeviceList`/`ResourceList` (then publishes the bases made so far), and, through `m68k_execbase_private()`, five empty lists in the program's memory (`IntrList`, `PortList`, `TaskReady`, `TaskWait`, `SemaphoreList`) and the scheduler fields with values the emulator owns (`IdleCount`, `DispCount` 0, `Quantum`, `Elapsed` 4, `SysFlags`, `AttnResched` 0, `IDNestCnt`, `TDNestCnt`). Exec keeps these per CPU, for its scheduler alone or behind its own locks, so nothing of them comes from the native ExecBase. |
 | `shadow_register(ctx, m68k_addr, native, type)` | Append to `shadow_map[]`; when full, logs once which two types fill it and returns 0. |
 | `shadow_lookup(ctx, m68k_addr)` | Linear scan by m68k address, returns the native pointer or NULL. |
 | `shadow_remove(ctx, m68k_addr)` | Linear scan + swap-with-last removal. |
@@ -2486,8 +2514,10 @@ production sources directly.
 | t_libbase | test_m68kemu.cpp | fake library base setup, A-line opcodes in the slots |
 | t_exec_moveq_rts | test_moira_exec.cpp | `MOVEQ #42,D0; RTS` → 42 |
 | t_exec_add | test_moira_exec.cpp | `MOVEQ #10,D0; ADDI.W #32,D0; RTS` → 42 |
+| t_exec_divisions | test_moira_exec.cpp | Word division flags, branches, overflow and vector 5 |
 | t_exec_loop | test_moira_exec.cpp | loop summing 1..10 → 55 |
 | t_exec_memory_access | test_moira_exec.cpp | `MOVE.L` store/load round trip |
+| t_linea | test_moira_exec.cpp | Vector 10, moved VBR, thunk returns and bounded fault paths |
 | t_fline_after_040 | test_moira_exec.cpp | an unhandled F-line after `CINVA`, with or without a `NOP`, reaches the fault stub with the correct PC in the report and frame and the correct frame vector word. A program's vector 11 handler runs and stays installed |
 | t_exec_task_final | test_moira_exec.cpp | an `AddTask()` entry on the stack the program supplied, and its `finalPC` routine with the entry's D0 |
 | t_mmu_off, t_mmu_user_privilege | test_moira_exec.cpp | PFLUSH and PTEST preserve registers and CCR, PTEST preserves reset and written MMUSR, and user mode takes vector 8 with the correct stacked PC and SR |
@@ -2495,6 +2525,7 @@ production sources directly.
 | (integration) | test_hello_thunks.cpp | A-line trap → `OpenLibrary` and `PutStr` thunks → return |
 | t_decline_*, t_moveq_*, t_no_cpu_*, t_run_fails | test_engine.cpp | the engine slice with two small test engines: a program ends as without an engine, values and flags of an engine come back, no engine CPU with `auto` and with `jit`, a `run()` that fails, and which start lines are information and which are errors |
 | t_decline_mmu_movec | test_engine.cpp | MMUSR write and read through engine decline, with execution resuming across both transfers |
+| t_attnflags | test_engine.cpp | ExecBase word and 68k startup test of `AFF_68881` with the FPU profile, the interpreter and `auto` fallback |
 | t_fpu_rte_format3, t_fpu_step_exception*, t_fpu_run_exception* | test_engine.cpp | format 3 RTE and vector restoration, and format 0 and 3 arithmetic FPU exceptions from a Line-F step and a slice including VBR 0 |
 | task trap | regressions/run_trapcode.py, test_trapcode.cpp | `tc_TrapCode` entry and return, FPU arithmetic frames of formats 3 and 0, the default handler and the stack limits |
 | engine profile | regressions/run_engine_profile.py, test_engine_profile.c | base and 68040 FPU profile negotiation, including selection of 1.2 exception delivery and fallback when it is unavailable |
@@ -2546,6 +2577,8 @@ Messages the code prints mark the first group.
 - A 68k input handler (`IND_ADDHANDLER`) may call `Signal()` and nothing
   else: any other library or device call ends that run of the handler and
   the chain passes through unchanged (`inputThunk()` in `m68kemu_moira.cpp`).
+  Its dedicated interpreter sees the program's `AttnFlags`, but an FPU
+  instruction ends the handler before the engine can service it.
   A handler that converts keys with console.device, as some requester
   libraries do for their keyboard shortcuts, does not work.
   A handler skipped during `DoSyncAction()` cannot filter those events or
@@ -2577,6 +2610,10 @@ Further limitations visible in the code:
   convert the rectangle list.
 - The 68040 MMU bank provides register readback with translation disabled.
   There is no address translation, table walking or address translation cache.
+- The correction after a word division does not cover long division. On a
+  long overflow the pinned interpreter leaves C as it was. For `DIVS.L` of
+  the most negative dividend by -1 it reports no overflow with a 32-bit
+  dividend, and with a 64-bit dividend the host can trap.
 - Saved 68k references to an ended first task and its embedded port occupy
   registry entries and translate to native addresses while the entries remain.
   The addresses can refer to freed storage or a different object. Registering

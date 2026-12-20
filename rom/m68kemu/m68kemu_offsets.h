@@ -342,9 +342,10 @@
 
 #define M68K_VEC_LINEA              0x28  /* vector 10 * 4 */
 
-/* ── AttnFlags value for 68040+FPU ───────────────────────────────── */
+/* AttnFlags in the 68k ExecBase */
 
-#define M68K_ATTNFLAGS_040FPU      0x000F   /* AFF_68010-68040, no FPU: Moira executes no FPU instructions */
+#define M68K_ATTNFLAGS_LC040       0x000F   /* AFF_68010 through AFF_68040 */
+#define M68K_ATTNFLAGS_040FPU      0x007F   /* also AFF_68881, AFF_68882 and AFF_FPU40 */
 
 #endif /* M68KEMU_OFFSETS_H */
 

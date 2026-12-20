@@ -869,7 +869,9 @@ present and imports an all-zero register bank and controls.
   engine.
 - The instruction a run stopped at without executing it is one step of the
   interpreter. An A-line opcode is a library call through the existing
-  dispatcher, with its exception frame and its RTE. Except for the FPU exits
+  dispatcher, with its exception frame and its RTE. An A-line word the
+  dispatcher does not claim takes vector 10 with the opcode PC stacked; an
+  empty slot or the startup RTE leads to the fault stub. Except for the FPU exits
   below, `STOP_EXCEPTION`, `STOP_UNSUPPORTED` and `STOP_PC_OUTSIDE` are
   handled the same way: the interpreter does what it does without an engine,
   which for an odd PC is to execute from it, not to raise vector 3. So
@@ -1001,7 +1003,12 @@ engine's `name` and interface version, with the MC68040 FPU when the
 profile was selected (section 2), or the interpreter and why. With the
 profile, FPU instructions run on the engine in its slices and through
 `fpu_step` from the interpreter's Line-F; without it they are Line-F
-exceptions, as on an LC040. `AttnFlags` does not change with the profile. After a
+exceptions, as on an LC040. Once root CPU selection is final and before
+the first instruction, the host sets the 68k ExecBase `AttnFlags` to 0x007F
+with the active FPU profile or 0x000F otherwise, including `auto` fallback.
+The extra bits are `AFF_68881`, `AFF_68882` and `AFF_FPU40`. They do not
+require 1.2 exception delivery. Child tasks and callbacks share this word
+for the whole run. The dedicated input handler CPU still has no FPU. After a
 run with the engine a second line gives its counters (`get_stats`) and the
 number of instructions the interpreter ran, so that a run is never reported
 as more of the engine's than it was. An engine CPU that cannot be made for

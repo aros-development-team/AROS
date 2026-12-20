@@ -751,6 +751,15 @@ under `arch/m68k-all/mathffp`. The vectors include a zero divisor, reversed
 operands, an equal comparison and a double comparison whose inputs differ
 only in the low word. This is a function-level host test.
 
+## Native return flags and SetFunction
+
+`make test-setfunction` and `make test-setfunction-sanitize` run 68k calls
+through Moira's A-line dispatcher and RTE. The caller uses `MOVEA.L D0,A0`
+before returning. The fixture checks D0 and SR for manual and generated
+thunks, including the `SPDiv` override. A replacement installed by
+`SetFunction()` branches on the original native entry's flags and returns
+its own flags to the program.
+
 ## 68k library loading bounds
 
 Run from the repository root:
@@ -2672,7 +2681,7 @@ After the actual drop and reuse step, a handler installed by the task at
 the reused address consumes a fresh raw-key event. Native process creation
 and 68k handler invocation use stand-ins here.
 `test_moira_exec` also exercises the callback CPU with 68k instructions for
-Signal, a returned chain head, the instruction limit and a refused Wait.
+Signal and its Z flag, a returned chain head, the instruction limit and a refused Wait.
 
 `make test-input-handlers-sanitize` runs the focused fixture with AddressSanitizer
 and UndefinedBehaviorSanitizer. Use `run_input_handlers.py --source-root PATH`
@@ -3036,6 +3045,11 @@ relocated Line-F vector that held the fault stub. The checks cover isolation bet
 `M68KEmu_RunTask` CPUs, `M68KEmu_Call68k` inheritance of the caller's
 `tc_TrapCode`, and rejection on the input callback CPU (`ts == nullptr`).
 
+Vector 10 bypasses `tc_TrapCode`. The separate `test_moira_exec` fixture
+steps an unclaimed A-line word between library calls with a counting
+handler at the original or relocated vector. It checks the stacked PC,
+the return after the word and bounded fault delivery without a handler.
+
 A handler that uses stack and chains without restoring SP can still push
 the stub's Line-A frame below the floor.
 
@@ -3086,6 +3100,9 @@ request creates no shadow, a stale launcher entry cannot claim the reserved
 root slot, and missing layout, OOM,
 low-memory guard and out-of-bounds shadow refusals fail safely without touching
 native Exec.
+The ExecBase refresh also checks that a native sync preserves `AttnFlags`.
+`test_engine.cpp` checks the word and the 68k startup test of `AFF_68881`
+after root CPU selection.
 
 ## Device requests at task exit
 

@@ -88,6 +88,59 @@ void t_exec_add()
     OK();
 }
 
+static void t_exec_div_word(AROSMoira &cpu, u32 code, const char *name, u16 op,
+                            u32 dividend, u32 divisor, u32 result, u8 ccr, u16 branch)
+{
+    TEST(name);
+    auto *ctx = cpu.ctx;
+    /* Vector 5 points at the second division, so the zero divide of the
+       first one continues there with the same CCR. */
+    m68k_write16(ctx, code, op);           /* DIVU.W or DIVS.W D0,D3 */
+    m68k_write16(ctx, code + 2, op | 1);   /* DIVU.W or DIVS.W D1,D3 */
+    m68k_write16(ctx, code + 4, branch);   /* Bcc.S +2 */
+    cpu.setSR(0x2011);                    /* supervisor, X and C set */
+    const u32 sp = ctx->stack_top - 16;
+    cpu.setA(7, sp);
+    cpu.setD(0, 0);
+    cpu.setD(1, divisor);
+    cpu.setD(3, dividend);
+    cpu.engSetPC(code);
+
+    const bool trapped = cpu.engFallback() && cpu.getPC0() == code + 2 && cpu.getA(7) == sp - 12 &&
+        m68k_read16(ctx, sp - 6) == 0x2014 && cpu.getCCR() == 0x11 && cpu.getD(3) == dividend;
+    const bool divided = trapped && cpu.engFallback() && cpu.getPC0() == code + 4;
+    const u8 mask = (ccr & 2) ? 0x13 : 0x1F; /* N and Z are undefined on overflow. */
+    const bool taken = divided && cpu.engFallback() && cpu.getPC0() == code + 8;
+    CHK(taken && (cpu.getCCR() & mask) == ccr && cpu.getD(3) == result && !ctx->faulted,
+        (!trapped) ? "vector 5 frame, CCR or D3" : "division result, CCR or branch");
+    OK();
+}
+
+static void t_exec_divisions()
+{
+    M68KEmuLibBase base = {};
+    auto *ctx = M68KEmu_CreateContext(&base);
+    CHK(ctx, "CreateContext failed");
+    const u32 code = M68KEmu_HeapAlloc(ctx, 12, MEMF_CLEAR);
+    CHK(code, "HeapAlloc failed");
+    ctx->low_guard = FALSE;
+    m68k_write32(ctx, 5 * 4, code + 2);
+    AROSMoira cpu(ctx);
+    cpu.setModel(Model::M68LC040);
+    cpu.reset();
+
+    t_exec_div_word(cpu, code, "DIVU.W 1/2 BEQ", 0x86C0, 1, 2, 0x10000, 0x14, 0x6702);
+    t_exec_div_word(cpu, code, "DIVS.W 1/2 BEQ", 0x87C0, 1, 2, 0x10000, 0x14, 0x6702);
+    t_exec_div_word(cpu, code, "DIVU.W 6/2 BNE", 0x86C0, 6, 2, 3, 0x10, 0x6602);
+    t_exec_div_word(cpu, code, "DIVS.W 6/2 BNE", 0x87C0, 6, 2, 3, 0x10, 0x6602);
+    t_exec_div_word(cpu, code, "DIVS.W -6/2 BMI", 0x87C0, 0xFFFFFFFA, 2, 0xFFFD, 0x18, 0x6B02);
+    t_exec_div_word(cpu, code, "DIVU.W overflow BCC", 0x86C0, 0x20000, 2, 0x20000, 0x12, 0x6402);
+    t_exec_div_word(cpu, code, "DIVS.W overflow BCC", 0x87C0, 0x10000, 2, 0x10000, 0x12, 0x6402);
+    t_exec_div_word(cpu, code, "DIVS.W most negative by -1 BVS", 0x87C0, 0x80000000, 0xFFFF,
+                    0x80000000, 0x12, 0x6902);
+    M68KEmu_DestroyContext(ctx);
+}
+
 void t_exec_loop()
 {
     TEST("Execute loop: sum 1..10 = 55");
@@ -369,7 +422,8 @@ static void t_input_callback()
         {318, input_wait_thunk}, {324, input_signal_thunk}
     };
     const UWORD words[] = {
-        0x7004, 0x4EAE, 0xFEBC, 0x2008, 0x4E75, /* MOVEQ #4,D0; JSR -324(A6); MOVE.L A0,D0; RTS */
+        0x7004, 0x4EAE, 0xFEBC,                 /* MOVEQ #4,D0; JSR -324(A6) */
+        0x6602, 0x2008, 0x4E75,                 /* BNE.S to RTS; MOVE.L A0,D0; RTS */
         0x60FE, 0x4E71,                         /* BRA.S to itself; NOP */
         0x4EAE, 0xFEC2, 0x4E75                  /* JSR -318(A6); RTS */
     };
@@ -393,8 +447,8 @@ static void t_input_callback()
     regs[14] = ctx->m68k_sysbase;
     ULONG result = 0;
     bool complete = M68KEmu_CallInputCallback(ctx, code, regs, &result);
-    bool timeout = !M68KEmu_CallInputCallback(ctx, code + 10, regs, &result);
-    bool refused = !M68KEmu_CallInputCallback(ctx, code + 14, regs, &result);
+    bool timeout = !M68KEmu_CallInputCallback(ctx, code + 12, regs, &result);
+    bool refused = !M68KEmu_CallInputCallback(ctx, code + 16, regs, &result);
     bool retried = M68KEmu_CallInputCallback(ctx, code, regs, &result);
     M68KEmu_FreeInputCallback(ctx);
     M68KEmu_DestroyContext(ctx);
@@ -985,6 +1039,96 @@ static IPTR vbr_const_thunk(M68KEmuContext *, void *)
     return 0x1234;
 }
 
+static void run_linea(M68KEmuContext *ctx, ULONG table, ULONG word, ULONG handler)
+{
+    const ULONG slot = table + M68K_VEC_LINEA;
+    const ULONG target = (handler) ? handler : M68KEMU_FAULT_STUB;
+    const ULONG saved = (handler) ? handler : m68k_read32(ctx, slot);
+    ULONG regs[15] = {};
+    regs[1] = (table) ? table | 1u : 0;
+    regs[8] = slot;
+    regs[9] = handler;
+    regs[14] = ctx->m68k_sysbase;
+    AROSMoira cpu(ctx);
+    cpu.setModel(Model::M68LC040);
+    cpu.startNested(ctx->entry_point, ctx->stack_top, regs);
+    ctx->running = TRUE;
+
+    bool frame = false;
+    unsigned visits = 0;
+    for (unsigned step = 0; step < 24 && ctx->running && !cpu.nested_done; ++step)
+    {
+        if (cpu.getPC0() == word)
+        {
+            ++visits;
+            CHK(visits == 1, "retried the unclaimed Line-A word");
+        }
+        if (cpu.getPC0() == target)
+        {
+            const ULONG sp = cpu.getA(7);
+            frame = m68k_read32(ctx, sp + 2) == word &&
+                    m68k_read16(ctx, sp + 6) == M68K_VEC_LINEA;
+        }
+        cpu.runGuestInstructions(false);
+    }
+    CHK(frame && visits == 1, "missing or incorrect Line-A frame");
+    CHK((cpu.getVBR() & ~1u) == table && m68k_read32(ctx, slot) == saved, "wrong vector");
+    if (handler)
+    {
+        CHK(cpu.nested_returned && !ctx->faulted && cpu.getD(2) == 1, "handler or return");
+        CHK(cpu.getD(3) == 0x1234 && cpu.getD(0) == 0x1234, "library call before or after");
+    }
+    else
+    {
+        CHK(!ctx->running && ctx->faulted && ctx->last_exc == 10 && ctx->last_exc_pc == word,
+            "missing Line-A fault at the opcode");
+    }
+    OK();
+}
+
+static void t_linea(const char *name, bool moved, bool install)
+{
+    TEST(name);
+    M68KEmuLibBase base = {};
+    auto *ctx = M68KEmu_CreateContext(&base);
+    CHK(ctx, "CreateContext failed");
+    const M68KThunkEntry thunks[] = {{60, vbr_const_thunk}};
+    ctx->m68k_sysbase = M68KEmu_SetupLibBase(ctx, 0, "exec.library", 64, thunks, 1, nullptr, 0);
+    const ULONG code = M68KEmu_HeapAlloc(ctx, 64, MEMF_CLEAR);
+    const ULONG table = (moved) ? M68KEmu_HeapAlloc(ctx, M68KEMU_VECTORS_SIZE, MEMF_CLEAR) : 0;
+    if (!ctx->m68k_sysbase || !code || (moved && !table))
+    {
+        M68KEmu_DestroyContext(ctx);
+        NG("Line-A setup failed");
+    }
+
+    /* Let startup install the real vectors and stubs. Only run RTS here. */
+    ctx->entry_point = code;
+    m68k_write16(ctx, code, 0x4E75);
+    M68KEmu_Execute(ctx);
+
+    ULONG p = code;
+    auto emit = [&](UWORD op) {
+        m68k_write16(ctx, p, op);
+        p += 2;
+    };
+    emit(0x4E7B); emit(0x1801);                 /* MOVEC D1,VBR */
+    if (install)
+        emit(0x2089);                           /* MOVE.L A1,(A0) */
+    emit(0x4EAE); emit(0xFFC4);                 /* JSR -60(A6) */
+    emit(0x2600); emit(0x7000);                 /* MOVE.L D0,D3 then clear D0 */
+    const ULONG word = p;
+    emit(M68K_OP_ALINE);                        /* same word outside the table */
+    emit(0x4EAE); emit(0xFFC4);                 /* JSR -60(A6) */
+    emit(0x4E75);                               /* RTS */
+    const ULONG handler = p;
+    emit(0x5282);                               /* ADDQ.L #1,D2 */
+    emit(0x54AF); emit(2);                      /* ADDQ.L #2,2(SP) */
+    emit(M68K_OP_RTE);
+    run_linea(ctx, table, word, (install) ? handler : 0);
+    M68KEmu_DestroyContext(ctx);
+}
+
 static void t_linea_vbr_supervisor()
 {
     TEST("Line-A thunks and Supervisor() borrow and restore masked VBR slot");
@@ -1270,6 +1414,7 @@ int main()
     printf("=============================\n");
     t_exec_moveq_rts();
     t_exec_add();
+    t_exec_divisions();
     t_exec_loop();
     t_exec_memory_access();
     t_custom_address_decode();
@@ -1285,6 +1430,10 @@ int main()
     t_mmu_movec_preempted(true);
     t_fline_after_040();
     t_odd_vbr_vectors();
+    t_linea("Line-A handler between library calls", false, true);
+    t_linea("Line-A handler with relocated VBR", true, true);
+    t_linea("Line-A with the startup vector stops", false, false);
+    t_linea("Line-A with an empty relocated vector stops", true, false);
     t_linea_vbr_supervisor();
     t_low_vbr_vectors();
     t_exec_task_final();
