@@ -44,8 +44,7 @@ static const UBYTE IntelHDBLTROP[16] =
 /*
  * Pattern ROP table (xf86-video-intel I830PatternROP / sna rop.h). XY_COLOR_BLT
  * treats its color as the PATTERN (BR16), so a solid fill must use these ROPs
- * (GXcopy -> ROP_P = 0xF0), NOT the copy/source ROPs above (GXcopy -> 0xCC).
- * Using the copy ROP for fills produced a dirty/corrupt background.
+ * (GXcopy -> ROP_P = 0xF0), not the copy/source ROPs above (GXcopy -> 0xCC).
  */
 static const UBYTE IntelHDBLTPatternROP[16] =
 {
@@ -78,20 +77,18 @@ VOID HIDDIntelHDBatchInit(struct IntelHDCardData *carddata)
     batch->in_batch_atomic = FALSE;
     batch->current_batch = 0;
     /*
-     * Default to the CPU 2D path for EVERY bitmap op (Clear/FillRect/CopyBox/
-     * PutImage/GetImage/...). The GPU batch path measured ~77M cyc (~31 ms) per
-     * call on this software-emulated DRM/engine (handoff sec 91), while the CPU
-     * path copies WB memory directly and is orders of magnitude faster; 2D
-     * coherency is also simpler on the CPU path. Set FALSE to re-enable the
-     * batch for A/B testing.
+     * Default to the CPU 2D path for every bitmap op (Clear/FillRect/CopyBox/
+     * PutImage/GetImage/...). The CPU path copies write-back memory directly
+     * and has simpler coherency; set force_fallback to FALSE to use the GPU
+     * batch path.
      */
     batch->force_fallback = TRUE;
     batch->currentRop = -1;
     batch->chipset_gen = carddata->Generation;
 
     /* Keep the interpreter's address width in lockstep with the emitter:
-     * Gen 10+ (and the force-wide validation lever) use two-dword 64-bit
-     * addresses in the batch; everything else single 32-bit dwords. */
+     * Gen 10+ (or INTEL_FORCE_WIDE_BATCH) use two-dword 64-bit addresses in
+     * the batch; everything else uses single 32-bit dwords. */
     arosdrm_set_batch_wide(carddata->Generation >= 100 || INTEL_FORCE_WIDE_BATCH);
 
     /* Allocate batch buffer objects */
@@ -102,10 +99,10 @@ VOID HIDDIntelHDBatchInit(struct IntelHDCardData *carddata)
         BATCH_SIZE, 4096);
     if (!batch->batch_bo)
     {
-        bug("[IntelHD] Failed to allocate batch buffer\n");
+        intellog("[IntelHD] Failed to allocate batch buffer\n");
     }
 
-    D(bug("[IntelHD] Batch init complete\n"));
+    printk(KERN_DEBUG "[IntelHD] Batch init complete\n");
 }
 
 VOID HIDDIntelHDBatchTeardown(struct IntelHDCardData *carddata)
@@ -164,7 +161,7 @@ VOID HIDDIntelHDBatchEmitFlush(struct IntelHDCardData *carddata)
 
     if (carddata->Generation >= 50)
     {
-        /* Gen6+ BLT flush (Sandy Bridge and later) */
+        /* Gen 6+ BLT flush */
         batch->batch_ptr[batch->batch_used++] = MI_FLUSH_DW | 2;
         batch->batch_ptr[batch->batch_used++] = 0;
         batch->batch_ptr[batch->batch_used++] = 0;
@@ -213,7 +210,7 @@ VOID HIDDIntelHDBatchSubmit(struct IntelHDCardData *carddata)
     if (ret != 0)
     {
         batch->force_fallback = TRUE;
-        bug("[IntelHD] Batch submit failed: %d\n", ret);
+        intellog("[IntelHD] Batch submit failed: %d\n", ret);
     }
 
     HIDDIntelHDNextBatch(carddata);
@@ -237,11 +234,8 @@ static void HIDDIntelHDBatchEmitReloc(struct IntelHDCardData *carddata,
     batch->batch_ptr[batch->batch_used++] = (uint32_t)(offset & 0xFFFFFFFF);
     /* Gen 10+ (generation >= 100) may address surfaces with a 64-bit
      * (PPGTT) base; every earlier generation uses a single 32-bit dword.
-     * NOTE: this must stay DECIMAL 100 - the octal literal 0100 (== 64)
-     * was a bug that made SKL/KBL (Gen 9 == generation 90) emit an extra
-     * high dword after each address, shifting the whole command layout and
-     * breaking batch decoding. The interpreter must be told the same width
-     * (arosdrm_set_batch_wide, called from HIDDIntelHDBatchInit). */
+     * Note that the comparison is decimal 100. The interpreter is told the
+     * same width by arosdrm_set_batch_wide() in HIDDIntelHDBatchInit(). */
     if (carddata->Generation >= 100 || INTEL_FORCE_WIDE_BATCH)
         batch->batch_ptr[batch->batch_used++] = (uint32_t)(offset >> 32);
 }
@@ -360,10 +354,8 @@ BOOL HIDDIntelHDBatchCopySameFormat(struct IntelHDCardData *carddata,
 
     /*
      * Clamp the rectangle to both bitmaps exactly like the CPU CopyBox
-     * fallback (intelhd_hiddclass.c Hidd_Gfx_CopyBox). The CPU path clamps;
-     * leaving the batch path unclamped wrote whole rectangles out of bounds
-     * into small bitmaps (observed: a 32x32 copy into a 40-byte-pitch
-     * bitmap), corrupting neighboring buffers.
+     * fallback (intelhd_hiddclass.c Hidd_Gfx_CopyBox), so that small
+     * destination bitmaps are not written out of bounds.
      */
     {
         LONG sx = srcX, sy = srcY;
@@ -386,24 +378,24 @@ BOOL HIDDIntelHDBatchCopySameFormat(struct IntelHDCardData *carddata,
 
         if (w <= 0 || h <= 0)
         {
-            D(bug("[IntelHD] CopySameFormat CLAMP->EMPTY: %dx%d src=(%ld,%ld) "
+            printk(KERN_DEBUG "[IntelHD] CopySameFormat CLAMP->EMPTY: %dx%d src=(%ld,%ld) "
                 "dst=(%ld,%ld) sbm=%lux%lu dbm=%lux%lu\n",
                 width, height, (LONG)srcX, (LONG)srcY, (LONG)destX, (LONG)destY,
                 srcdata->drawable.width, srcdata->drawable.height,
-                destdata->drawable.width, destdata->drawable.height));
+                destdata->drawable.width, destdata->drawable.height);
             return TRUE;
         }
 
         if (w != width || h != height || sx != srcX || sy != srcY ||
             dx != destX || dy != destY)
         {
-            D(bug("[IntelHD] CopySameFormat CLAMP: %dx%d src=(%ld,%ld) "
+            printk(KERN_DEBUG "[IntelHD] CopySameFormat CLAMP: %dx%d src=(%ld,%ld) "
                 "dst=(%ld,%ld) -> %dx%d src=(%ld,%ld) dst=(%ld,%ld) "
                 "sbm=%lux%lu dbm=%lux%lu\n",
                 width, height, (LONG)srcX, (LONG)srcY, (LONG)destX, (LONG)destY,
                 w, h, (LONG)sx, (LONG)sy, (LONG)dx, (LONG)dy,
                 srcdata->drawable.width, srcdata->drawable.height,
-                destdata->drawable.width, destdata->drawable.height));
+                destdata->drawable.width, destdata->drawable.height);
         }
 
         srcX = sx; srcY = sy; destX = dx; destY = dy; width = w; height = h;

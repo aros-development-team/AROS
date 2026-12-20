@@ -1506,7 +1506,7 @@ drm_connector_is_unregistered(struct drm_connector *connector)
 		DRM_CONNECTOR_UNREGISTERED;
 }
 
-// const char *drm_get_connector_status_name(enum drm_connector_status status);
+const char *drm_get_connector_status_name(enum drm_connector_status status);
 // const char *drm_get_subpixel_order_name(enum subpixel_order order);
 // const char *drm_get_dpms_name(int val);
 // const char *drm_get_dvi_i_subconnector_name(int val);

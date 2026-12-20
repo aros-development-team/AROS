@@ -4,6 +4,7 @@
 
 #include <aros/libcall.h>
 #include <aros/debug.h>
+#include <linux/printk.h>
 
 #include <proto/oop.h>
 
@@ -41,7 +42,7 @@ AROS_UFH3(void, Enumerator,
 
     if (*ppdev != NULL)
     {
-        D(bug("Device already found\n"));
+        printk(KERN_DEBUG "Device already found\n");
         return;
     }
 
@@ -49,7 +50,7 @@ AROS_UFH3(void, Enumerator,
     OOP_GetAttr(pciDevice, aHidd_PCIDevice_INTLine, &INTLine);
     if ((INTLine == 0) || (INTLine >= 255))
     {
-        bug("INT line is not set. Skipping device.\n");
+        intelhd_compat_log("INT line is not set. Skipping device.\n");
         return;
     }
 
@@ -59,7 +60,7 @@ AROS_UFH3(void, Enumerator,
     OOP_GetAttr(pciDevice, aHidd_PCIDevice_SubsystemID,         &SubSystemProductID);
     OOP_GetAttr(pciDevice, aHidd_PCIDevice_SubsystemVendorID,   &SubSystemVendorID);
 
-    D(bug("VendorID: %x, ProductID: %x\n", VendorID, ProductID));
+    printk(KERN_DEBUG "VendorID: %x, ProductID: %x\n", VendorID, ProductID);
 
     struct TagItem attrs[] =
     {
@@ -69,7 +70,7 @@ AROS_UFH3(void, Enumerator,
         { TAG_DONE, 0UL },
     };
 
-    D(bug("Found!\n"));
+    printk(KERN_DEBUG "Found!\n");
 
     pdev = (struct pci_dev *)HIDDIntelHDAlloc(sizeof(struct pci_dev));
 
@@ -98,7 +99,7 @@ AROS_UFH3(void, Enumerator,
     pdev->isAGP = (AGPCap != 0);
     pdev->isPCIE = (PCIECap != 0);
 
-    D(bug("Acquired pcidriver\n"));
+    printk(KERN_DEBUG "Acquired pcidriver\n");
 
     (*ppdev) = pdev;
 
@@ -134,7 +135,7 @@ static struct pci_dev *drm_aros_pci_find_card()
             callback:   &FindHook,
             requirements:   (struct TagItem*)&Requirements,
         }, *msg = &enummsg;
-        D(bug("Calling search Hook\n"));
+        printk(KERN_DEBUG "Calling search Hook\n");
         OOP_DoMethod(pciBus, (OOP_Msg)msg);
     }
 
@@ -151,16 +152,16 @@ struct pci_dev *drm_aros_pci_find_supported_video_card()
     /* If objects are set, detection was successful */
     if (pciBus && pciDriver && pdev)
     {
-        D(bug("Detected card: 0x%x/0x%x - %s%s%s\n",
+        printk(KERN_DEBUG "Detected card: 0x%x/0x%x - %s%s%s\n",
             pdev->vendor, pdev->device,
             (!pdev->isAGP) && (!pdev->isPCIE) ? "PCI" : "",
             pdev->isAGP ? "AGP" : "",
-            pdev->isPCIE ? "PCIe" : ""));
+            pdev->isPCIE ? "PCIe" : "");
         return pdev;
     }
     else
     {
-        D(bug("Failed detecting card for VendorID: 0x%x\n", INTEL_VENDOR_ID));
+        printk(KERN_DEBUG "Failed detecting card for VendorID: 0x%x\n", INTEL_VENDOR_ID);
         drm_aros_pci_shutdown();
         return NULL;
     }

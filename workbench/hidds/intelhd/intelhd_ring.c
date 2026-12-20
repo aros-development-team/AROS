@@ -3,8 +3,8 @@
 
     Native AROS IntelHD GPU command rings (Gen8/9, legacy ring mode).
 
-    Point 4 / Option A2. Hand-ported from Linux 5.4 i915 register programming
-    (no Linux-kernel code reused). One ring per engine:
+    Hand-ported from Linux 5.4 i915 register programming (no Linux-kernel code
+    reused). One ring per engine:
 
         intelhd_ring_init(carddata, engine)               - bring an engine up
         intelhd_ring_submit(carddata, engine, batch, len) - submit a GEM batch BO
@@ -13,18 +13,19 @@
         intelhd_ring_fini(carddata, engine)
 
     Engines: INTEL_RING_RCS (render, mmio base 0x2000) and INTEL_RING_BCS
-    (blitter, mmio base 0x22000). The 2D BLT batches go to BCS; future 3D
-    (Mesa iris) render batches go to RCS.
+    (blitter, mmio base 0x22000). The 2D BLT batches go to BCS; render batches
+    go to RCS.
 
-    Design (proven by the selftest on both SKL and KBL):
-      - The engine runs the ring in LEGACY mode (GFX_RUN_LIST_ENABLE clear,
-        RING_START/CTL/HEAD/TAIL). Execlists is not used (simpler, proven).
+    Design:
+      - The engine runs the ring in legacy mode (GFX_RUN_LIST_ENABLE clear,
+        RING_START/CTL/HEAD/TAIL); execlists mode is implemented separately for
+        RCS.
       - A submit copies the batch (minus its trailing MI_BATCH_BUFFER_END) into
         the ring, appends a breadcrumb (MI_STORE_DWORD_IMM of an incrementing
         seqno to a GEM BO), advances RING_TAIL, and polls the breadcrumb. The
         engine only executes up to RING_TAIL, so it idles after the breadcrumb.
-      - GEM buffers are GPU-visible via Point 3's GTT PTEs (page-aligned).
-      - Completion reads MUST be volatile (the GPU updates the memory async).
+      - GEM buffers are GPU-visible via the GTT PTEs (page-aligned).
+      - Completion reads must be volatile (the GPU updates the memory async).
 */
 
 #include "intelhd_intern.h"
@@ -42,28 +43,25 @@
 #include <aros/debug.h>
 
 /*
- * The isolated GPU 2D BLT self-tests (XY_COLOR_BLT / XY_SRC_COPY_BLT) are kept
- * for reference but off by default: the BCS legacy-ring BLT path was found
- * unusable on Gen9 (see handoff3d.md sec 53). Enable to re-run them.
+ * Compile the isolated GPU 2D BLT self-tests (XY_COLOR_BLT / XY_SRC_COPY_BLT).
+ * Off by default; the normal 2D path does not use the BCS legacy ring.
  */
 #ifndef INTEL_RING_2D_TESTS
 #define INTEL_RING_2D_TESTS 0
 #endif
 
 /*
- * Execlist submission config (validated on KBL, outlap3d_46):
- *   - the ELSP must be written for BOTH ports (empty port 1, then ours), or
- *     the hardware does not latch the execlist (test #33/#34 A/B);
- *   - CTX_DESC_FORCE_RESTORE is NOT needed on the first submission (the
- *     two-port, no-FORCE_RESTORE config executed).
+ * Execlist submission config:
+ *   - ELSP is written for both ports (empty port 1, then the active context)
+ *     so the hardware latches the execlist;
+ *   - CTX_DESC_FORCE_RESTORE is not needed on the first submission.
  */
 #ifndef INTEL_ELSP_SINGLE_PORT
 #define INTEL_ELSP_SINGLE_PORT 0   /* 0 = write both ports like Linux */
 #endif
-/* TEST: do not wait for the breadcrumb on every submit; only synchronise when
- * the circular ring is about to be overwritten.  This batches submissions and
- * removes the per-batch CPU<->GPU round trip.  Present correctness needs a
- * wait at frame end (not yet added) - visual tearing is expected here. */
+/* Do not wait for the breadcrumb on every submit; synchronise only when the
+ * circular ring is about to be overwritten. Present correctness needs a wait
+ * at frame end, so visual tearing is expected with this option. */
 #ifndef INTEL_ASYNC_TEST
 #define INTEL_ASYNC_TEST 0
 #endif
@@ -79,7 +77,7 @@
  * Force a full logical-context reload (CTX_DESC_FORCE_RESTORE) on every ELSP
  * submission. The hang recovery soft-resets and rebuilds the context with the
  * same ctx_id; without a forced restore the GPU can keep using a stale cached
- * LRC, which shows up as the post-recovery FAULT=0xc1 cascade. (sec 96)
+ * LRC, which can cause a fault cascade after hang recovery.
  */
 #define INTEL_CTX_FORCE_RESTORE 0
 #endif
@@ -223,7 +221,7 @@
 #define RING_ACTHD(base)         ((base) + 0x74)
 #define GEN8_RING_FAULT_REG      0x4094   /* bit 0 = VALID (0000.0000 = no fault) */
 
-/* Per-engine soft reset (KBL Vol 2c RESET_CTL + GEN6 GDRST). */
+/* Per-engine soft reset (RESET_CTL + GEN6 GDRST). */
 #define RING_RESET_CTL(base)         ((base) + 0xd0)
 #define RESET_CTL_REQUEST_RESET      (1 << 0)
 #define RESET_CTL_READY_FOR_RESET    (1 << 1)
@@ -426,7 +424,7 @@ static void dump_draws(const char *name, const ULONG *d, ULONG dw)
     {
         if ((d[j] & 0xffff0000) == 0x7b000000)
         {
-            bug("[IntelHD ring] %s DRAW topo=%lu vcount=%lu startvert=%lu "
+            printk(KERN_DEBUG "[IntelHD ring] %s DRAW topo=%lu vcount=%lu startvert=%lu "
                 "icount=%lu d0=%08lx\n", name, d[j + 1] & 0x3f,
                 d[j + 2], d[j + 3], d[j + 4], d[j]);
             if (++n >= 6)
@@ -504,21 +502,21 @@ static void dump_state(const char *name, const ULONG *d, ULONG dw)
             continue;
         len = (d[j] & 0xff) + 2;
         if (j + len > dw) len = dw - j;
-        bug("[IntelHD ring] %s STATE %s @%lu len=%lu\n", name, nm, j, len);
+        printk(KERN_DEBUG "[IntelHD ring] %s STATE %s @%lu len=%lu\n", name, nm, j, len);
         for (k = 0; k < len && k < 12; k += 4)
-            bug("[IntelHD ring] %s   +%lu: %08lx %08lx %08lx %08lx\n", name, k,
+            printk(KERN_DEBUG "[IntelHD ring] %s   +%lu: %08lx %08lx %08lx %08lx\n", name, k,
                 j+k+0 < dw ? d[j+k+0] : 0, j+k+1 < dw ? d[j+k+1] : 0,
                 j+k+2 < dw ? d[j+k+2] : 0, j+k+3 < dw ? d[j+k+3] : 0);
         /* Extra decode for depth/HiZ surfaces. */
         if (sub == 0x00050000 && len >= 4)
-            bug("[IntelHD ring] %s   DEPTH base=0x%08lx%08lx hz=%lu "
+            printk(KERN_DEBUG "[IntelHD ring] %s   DEPTH base=0x%08lx%08lx hz=%lu "
                 "pitch=%lu w=%lu h=%lu fmt=%lu\n", name,
                 d[j+3], d[j+2],
                 (d[j+1] >> 22) & 1, (d[j+1] >> 0) & 0x3ffff,
                 ((d[j+4] >> 4) & 0x3fff) + 1, ((d[j+4] >> 18) & 0x3fff) + 1,
                 (d[j+1] >> 18) & 7);
         if (sub == 0x00070000 && len >= 4)
-            bug("[IntelHD ring] %s   HIERZ base=0x%08lx%08lx pitch=%lu\n",
+            printk(KERN_DEBUG "[IntelHD ring] %s   HIERZ base=0x%08lx%08lx pitch=%lu\n",
                 name, d[j+3], d[j+2], d[j+1] & 0x3ffff);
         j += len - 1;
         n++;
@@ -534,10 +532,10 @@ static void dump_batch_raw(const char *name, const ULONG *d, ULONG dw)
 {
     ULONG j;
     ULONG n = dw < 1400 ? dw : 1400;
-    bug("[IntelHD ring] %s RAW batch dw=%lu (%lu shown)\n", name, dw, n);
+    printk(KERN_DEBUG "[IntelHD ring] %s RAW batch dw=%lu (%lu shown)\n", name, dw, n);
     for (j = 0; j < n; j += 8)
     {
-        bug("[IntelHD ring] %s %04lu: %08lx %08lx %08lx %08lx %08lx %08lx "
+        printk(KERN_DEBUG "[IntelHD ring] %s %04lu: %08lx %08lx %08lx %08lx %08lx %08lx "
             "%08lx %08lx\n", name, j,
             j+0 < n ? d[j+0] : 0, j+1 < n ? d[j+1] : 0,
             j+2 < n ? d[j+2] : 0, j+3 < n ? d[j+3] : 0,
@@ -623,8 +621,8 @@ void intelhd_ring_set_pipe_screens(ULONG n)
 {
     g_pipe_screens = n;
 }
-/* Fresh ctx_id handed to each hang-recovery rebuild (sec 96/97): rebuilding a
- * context under the same ctx_id can be seen by the GPU as "already loaded". */
+/* Fresh ctx_id handed to each hang-recovery rebuild: rebuilding a context
+ * under the same ctx_id can be seen by the GPU as "already loaded". */
 static ULONG g_recovery_ctxid = 2;
 
 /* Defined later. */
@@ -662,7 +660,7 @@ static void dump_vs_constants(const char *name, const ULONG *d, ULONG dw)
             for (b = 0; b < 4; b++)
                 a[b] = ((unsigned long long)d[i + 4 + 2 * b] << 32) |
                        d[i + 3 + 2 * b];
-            bug("[IntelHD ring] %s CONST_VS dw0=%08lx len=%lx/%lx/%lx/%lx "
+            printk(KERN_DEBUG "[IntelHD ring] %s CONST_VS dw0=%08lx len=%lx/%lx/%lx/%lx "
                 "a=0x%llx,0x%llx,0x%llx,0x%llx\n", name, d[i],
                 len[0], len[1], len[2], len[3], a[0], a[1], a[2], a[3]);
             for (b = 0; b < 4; b++)
@@ -682,9 +680,9 @@ static void dump_vs_constants(const char *name, const ULONG *d, ULONG dw)
                              (double)f[8], (double)f[9], (double)f[10],
                              (double)f[11], (double)f[12], (double)f[13],
                              (double)f[14], (double)f[15]);
-                    bug("[IntelHD ring] %s   buf%u c[0..7]  = %s\n",
+                    printk(KERN_DEBUG "[IntelHD ring] %s   buf%u c[0..7]  = %s\n",
                         name, b, _c0);
-                    bug("[IntelHD ring] %s   buf%u c[8..15] = %s\n",
+                    printk(KERN_DEBUG "[IntelHD ring] %s   buf%u c[8..15] = %s\n",
                         name, b, _c1);
                 }
             }
@@ -762,8 +760,8 @@ static void ring_forcewake_get(struct IntelHDCardData *cd)
                                 FORCEWAKE_ACK_RENDER_GEN9);
     BOOL b = ring_fw_get_domain(cd, FORCEWAKE_BLITTER_GEN9,
                                 FORCEWAKE_ACK_BLITTER_GEN9);
-    D(bug("[IntelHD ring] forcewake: render=%s blitter=%s\n",
-        r ? "OK" : "FAIL", b ? "OK" : "FAIL"));
+    printk(KERN_DEBUG "[IntelHD ring] forcewake: render=%s blitter=%s\n",
+        r ? "OK" : "FAIL", b ? "OK" : "FAIL");
 }
 
 static void ring_forcewake_put(struct IntelHDCardData *cd)
@@ -828,7 +826,7 @@ int intelhd_ring_init(struct IntelHDCardData *carddata, ULONG engine)
         ring_alloc(carddata, "seqno", 4096, &r->seqno_bo,
                    &r->seqno_ggtt, &r->seqno_virt))
     {
-        bug("[IntelHD ring] %s init: BO alloc/map failed\n", r->name);
+        printk(KERN_DEBUG "[IntelHD ring] %s init: BO alloc/map failed\n", r->name);
         return -1;
     }
 
@@ -858,7 +856,7 @@ int intelhd_ring_init(struct IntelHDCardData *carddata, ULONG engine)
     r->force_restore = TRUE;   /* first submit after (re)init loads the LRC */
     r->ready = TRUE;
 
-    bug("[IntelHD ring] %s init: ring=0x%08lx hws=0x%08lx seqno=0x%08lx "
+    printk(KERN_DEBUG "[IntelHD ring] %s init: ring=0x%08lx hws=0x%08lx seqno=0x%08lx "
         "CTL=0x%08lx MI_MODE=0x%08lx MODE=0x%08lx\n",
         r->name, r->ring_ggtt, r->hws_ggtt, r->seqno_ggtt,
         ring_read(carddata, RING_CTL(base)),
@@ -866,7 +864,7 @@ int intelhd_ring_init(struct IntelHDCardData *carddata, ULONG engine)
         ring_read(carddata, RING_MODE_GEN7(base)));
 
     /* Do NOT hold forcewake across calls: the display mode set is sensitive to
-     * the GT forcewake state on the PC (DP). Release it now. */
+     * the GT forcewake state of the display mode set. Release it now. */
     ring_forcewake_put(carddata);
     return 0;
 }
@@ -987,11 +985,11 @@ static int intelhd_ring_submit_dwords(struct IntelHDCardData *carddata, ULONG en
     {
         ULONG *d = (ULONG *)((UBYTE *)r->ring_virt + start);
         ULONG n = dw < 8 ? dw : 8;
-        bug("[IntelHD ring] %s submit: TIMEOUT seq=%lu HEAD=0x%08lx TAIL=0x%08lx "
+        printk(KERN_DEBUG "[IntelHD ring] %s submit: TIMEOUT seq=%lu HEAD=0x%08lx TAIL=0x%08lx "
             "seqno_virt=0x%08lx dw=%lu\n",
             r->name, seq, ring_read(carddata, RING_HEAD(base)),
             ring_read(carddata, RING_TAIL(base)), sq[0], dw);
-        bug("[IntelHD ring] %s batch[0..%lu]= %08lx %08lx %08lx %08lx "
+        printk(KERN_DEBUG "[IntelHD ring] %s batch[0..%lu]= %08lx %08lx %08lx %08lx "
             "%08lx %08lx %08lx %08lx\n", r->name, n,
             n > 0 ? d[0] : 0, n > 1 ? d[1] : 0, n > 2 ? d[2] : 0, n > 3 ? d[3] : 0,
             n > 4 ? d[4] : 0, n > 5 ? d[5] : 0, n > 6 ? d[6] : 0, n > 7 ? d[7] : 0);
@@ -1076,7 +1074,7 @@ int intelhd_ring_submit_batch(struct IntelHDCardData *carddata, ULONG engine,
     for (i = 0; i < 2000000; i++)
         if (sq[0] == seq) { rc = 0; break; }
     if (rc != 0)
-        bug("[IntelHD ring] %s submit_batch: TIMEOUT seq=%lu HEAD=0x%08lx TAIL=0x%08lx\n",
+        printk(KERN_DEBUG "[IntelHD ring] %s submit_batch: TIMEOUT seq=%lu HEAD=0x%08lx TAIL=0x%08lx\n",
             r->name, seq, ring_read(carddata, RING_HEAD(base)),
             ring_read(carddata, RING_TAIL(base)));
     return rc;
@@ -1144,8 +1142,7 @@ static void ctx_reg(ULONG *regs, ULONG pos, ULONG reg, ULONG val)
 /*
  * Build a minimal valid Gen8 4-level (48-bit) PPGTT: an identity map of the
  * low 16 GB using 2 MiB pages. Linux always runs an execlists context with a
- * non-NULL PPGTT; the handoff's GGTT-only context (PDP = 0) is the prime
- * suspect for the engine refusing to fetch the context.
+ * non-NULL PPGTT; a GGTT-only context (PDP = 0) is not fetched by the engine.
  *
  * Layout (physical, AROS identity-mapped so virtual == physical):
  *   page 0      : PML4 (entry 0 -> PDP)
@@ -1288,7 +1285,7 @@ ppgtt_get(struct IntelHDCardData *carddata, ULONG id)
 
     if (free_slot < 0)
     {
-        bug("[IntelHD ppgtt] context table full (id=%lu)\n", (unsigned long)id);
+        printk(KERN_DEBUG "[IntelHD ppgtt] context table full (id=%lu)\n", (unsigned long)id);
         return NULL;
     }
 
@@ -1302,7 +1299,7 @@ ppgtt_get(struct IntelHDCardData *carddata, ULONG id)
         g_cur_ppgtt = NULL;
         return NULL;
     }
-    bug("[IntelHD ppgtt] context %lu page tables @ phys=0x%llx\n",
+    printk(KERN_DEBUG "[IntelHD ppgtt] context %lu page tables @ phys=0x%llx\n",
         (unsigned long)id, g_ppgtt_phys);
     return g_cur_ppgtt;
 }
@@ -1331,7 +1328,7 @@ static unsigned long long ppgtt_new_table(void)
     ULONG idx;
     if (g_ppgtt_next_page >= g_ppgtt_pages)
     {
-        bug("[IntelHD ppgtt] EXHAUSTED: next=%u pages=%u\n",
+        printk(KERN_DEBUG "[IntelHD ppgtt] EXHAUSTED: next=%u pages=%u\n",
             (unsigned)g_ppgtt_next_page, (unsigned)g_ppgtt_pages);
         return 0;
     }
@@ -1367,7 +1364,7 @@ void intelhd_ppgtt_map(struct IntelHDCardData *carddata, ULONG ctx_id,
             if (g_ppm[found].pa != pa) {
                 static int _rl = 0;
                 if (_rl < 40) {
-                    bug("[IntelHD ppgtt] VA REMAP va=0x%llx old=0x%llx new=0x%llx size=%llu\n",
+                    printk(KERN_DEBUG "[IntelHD ppgtt] VA REMAP va=0x%llx old=0x%llx new=0x%llx size=%llu\n",
                         va, g_ppm[found].pa, pa, size);
                     _rl++;
                 }
@@ -1541,12 +1538,12 @@ static void ppgtt_dump(const char *tag)
         else tot++;
         if (shown < 8)
         {
-            bug("[IntelHD ppgtt] %s va=0x%llx pte=0x%llx %s\n", tag,
+            printk(KERN_DEBUG "[IntelHD ppgtt] %s va=0x%llx pte=0x%llx %s\n", tag,
                 g_ppm[k].va, pte, (pte & 1) ? "OK" : "MISSING");
             shown++;
         }
     }
-    bug("[IntelHD ppgtt] %s: g_ppm_n=%d present=%d missing=%llu\n",
+    printk(KERN_DEBUG "[IntelHD ppgtt] %s: g_ppm_n=%d present=%d missing=%llu\n",
         tag, g_ppm_n, present, tot);
 }
 
@@ -1577,7 +1574,7 @@ int intelhd_ring_init_execlists(struct IntelHDCardData *carddata, ULONG engine,
     {
         if (r->execlists)
             return 0;
-        intelhd_ring_fini(carddata, engine);   /* tear down a legacy bring-up */
+        intelhd_ring_fini(carddata, engine);   /* tear down a legacy ring init */
     }
     if (!carddata || !carddata->mmio || !carddata->bufmgr)
         return -1;
@@ -1608,7 +1605,7 @@ int intelhd_ring_init_execlists(struct IntelHDCardData *carddata, ULONG engine,
         ring_alloc(carddata, "ctx", CONTEXT_BO_SIZE, &r->ctx_bo,
                    &r->ctx_ggtt, &r->ctx_virt))
     {
-        bug("[IntelHD ring] %s execlists init: BO alloc/map failed\n", r->name);
+        printk(KERN_DEBUG "[IntelHD ring] %s execlists init: BO alloc/map failed\n", r->name);
         return -1;
     }
 
@@ -1621,7 +1618,7 @@ int intelhd_ring_init_execlists(struct IntelHDCardData *carddata, ULONG engine,
         struct ihd_ppctx *pc = ppgtt_get(carddata, ctx_id);
         if (!pc)
         {
-            bug("[IntelHD ring] %s execlists init: PPGTT context alloc failed\n",
+            printk(KERN_DEBUG "[IntelHD ring] %s execlists init: PPGTT context alloc failed\n",
                 r->name);
             return -1;
         }
@@ -1691,7 +1688,7 @@ int intelhd_ring_init_execlists(struct IntelHDCardData *carddata, ULONG engine,
         regs[CTX_END] |= 1;   /* BIT(0) on Gen10+ (Linux intel_lrc.c) */
 
     /* Context descriptor (Linux lrc_descriptor, Gen8/9). 4-level PPGTT ->
-     * INTEL_LEGACY_64B_CONTEXT (matches Linux's ppgtt-type on SKL/KBL). */
+     * INTEL_LEGACY_64B_CONTEXT (matches Linux's ppgtt-type on Gen 8/9). */
     desc = (unsigned long long)INTEL_LEGACY_64B_CONTEXT
         << GEN8_CTX_ADDRESSING_MODE_SHIFT;
     desc |= GEN8_CTX_VALID | GEN8_CTX_PRIVILEGE;
@@ -1750,7 +1747,7 @@ int intelhd_ring_init_execlists(struct IntelHDCardData *carddata, ULONG engine,
     r->ready = TRUE;
     g_cur_lrc = r;
 
-    bug("[IntelHD ring] %s execlists init: ring=0x%08lx ctx=0x%08lx hws=0x%08lx "
+    printk(KERN_DEBUG "[IntelHD ring] %s execlists init: ring=0x%08lx ctx=0x%08lx hws=0x%08lx "
         "ctx_id=%lu ppgtt=0x%08lx%08lx CTL=0x%08lx MI_MODE=0x%08lx "
         "MODE=0x%08lx desc=0x%08lx%08lx\n",
         r->name, r->ring_ggtt, r->ctx_ggtt, r->hws_ggtt, ctx_id,
@@ -1801,7 +1798,7 @@ static int ring_lrc_build(struct IntelHDCardData *carddata, IntelHDRing *r,
         ring_alloc(carddata, "ctx", CONTEXT_BO_SIZE, &r->ctx_bo,
                    &r->ctx_ggtt, &r->ctx_virt))
     {
-        bug("[IntelHD ring] LRC %lu: BO alloc/map failed\n", (unsigned long)hw_ctx_id);
+        printk(KERN_DEBUG "[IntelHD ring] LRC %lu: BO alloc/map failed\n", (unsigned long)hw_ctx_id);
         return -1;
     }
 
@@ -1868,7 +1865,7 @@ static int ring_lrc_build(struct IntelHDCardData *carddata, IntelHDRing *r,
     r->seqno = 0;
     r->ready = TRUE;
 
-    bug("[IntelHD ring] LRC %lu built: ring=0x%08lx ctx=0x%08lx ppgtt=0x%llx desc=0x%016llx\n",
+    printk(KERN_DEBUG "[IntelHD ring] LRC %lu built: ring=0x%08lx ctx=0x%08lx ppgtt=0x%llx desc=0x%016llx\n",
         (unsigned long)hw_ctx_id, r->ring_ggtt, r->ctx_ggtt,
         ppgtt_phys, desc);
     return 0;
@@ -1916,7 +1913,7 @@ static IntelHDRing *lrc_get(struct IntelHDCardData *carddata, ULONG hw_ctx_id)
 
     if (free_slot < 0)
     {
-        bug("[IntelHD ring] LRC table full (hw_ctx=%lu)\n", (unsigned long)hw_ctx_id);
+        printk(KERN_DEBUG "[IntelHD ring] LRC table full (hw_ctx=%lu)\n", (unsigned long)hw_ctx_id);
         return NULL;
     }
 
@@ -1956,15 +1953,11 @@ static IntelHDRing *lrc_get(struct IntelHDCardData *carddata, ULONG hw_ctx_id)
  * usable. The previous context image is kept referenced (never freed) because
  * the engine may still hold it in an ELSP port.
  */
-/* Keep the context resident: re-submitting the SAME LRCA makes the engine
- * re-sample the tail pointer with NO context switch (SKL Vol 2c, ELSP). Rotating
- * to a new LRCA (a different descriptor) causes a real context switch, so keep
- * rotation off by default. */
+/* Keep the context resident: re-submitting the same LRCA makes the engine
+ * re-sample the tail pointer without a context switch. Rotating to a new LRCA
+ * causes a real context switch. Off by default; set >0 to rotate contexts
+ * after that many submissions. */
 #ifndef INTEL_CTX_ROTATE
-/* morph3d-only experiment: keep the same LRCA for the whole run.  The earlier
- * "~160 submission saturation" was measured with the broken wrap path (head
- * rewind + false timeouts); with the wrap fixed, lite-restore may be enough.
- * Set >0 to re-enable periodic context rotation. */
 #define INTEL_CTX_ROTATE 0
 #endif
 
@@ -2002,14 +1995,14 @@ static int ring_rotate_context(struct IntelHDCardData *carddata, ULONG engine)
 
     ring_flush_range(nvirt, CONTEXT_BO_SIZE);
     r->reg_state_dirty_all = FALSE;
-    bug("[IntelHD ring] %s ctx rotate: ctx_id=%lu ggtt=0x%lx desc=0x%016llx\n",
+    printk(KERN_DEBUG "[IntelHD ring] %s ctx rotate: ctx_id=%lu ggtt=0x%lx desc=0x%016llx\n",
         r->name, (unsigned long)r->ctx_id, (unsigned long)nggtt,
         (unsigned long long)desc);
     return 0;
 }
 
 /*
- * Per-engine soft reset (KBL Vol 2c): write RESET_CTL.Request Reset with the
+ * Per-engine soft reset: write RESET_CTL.Request Reset with the
  * 31:16 write-enable mask, poll Ready for Reset, then trigger GDRST for the
  * render domain. Recovers an engine that has stopped accepting ELSP.
  */
@@ -2047,7 +2040,7 @@ static void ring_engine_reset(struct IntelHDCardData *carddata, ULONG engine)
     rctl = ring_read(carddata, RING_RESET_CTL(base));
     gdrst = ring_read(carddata, GEN6_GDRST);
     ring_forcewake_put(carddata);
-    bug("[IntelHD ring] %s: engine reset RSTCTL=0x%08lx GDRST=0x%08lx\n",
+    printk(KERN_DEBUG "[IntelHD ring] %s: engine reset RSTCTL=0x%08lx GDRST=0x%08lx\n",
         r->name, rctl, gdrst);
 }
 
@@ -2160,13 +2153,11 @@ int intelhd_ring_submit_execlists(struct IntelHDCardData *carddata, ULONG engine
         g_gtt_flush_needed = 0;
     }
     /*
-     * Only the ELSP submission is written per submit. Historically this
-     * function also re-wrote RING_MODE_GEN7 / RING_MI_MODE (STOP_RING) /
-     * RING_HWS_PGA every time; those are init-only in Linux (enable_execlists)
-     * and re-toggling STOP_RING / the run-list each submit forces the engine to
-     * idle and switch the context out - 160 full context switches and the
-     * engine then refuses ELSP. Leaving them alone lets the context stay
-     * resident between submissions (lite-restore), like Linux.
+     * Only the ELSP submission is written per submit. RING_MODE_GEN7,
+     * RING_MI_MODE (STOP_RING) and RING_HWS_PGA are init-only (enable_execlists)
+     * like on Linux; re-toggling STOP_RING or the run-list on each submit forces
+     * the engine to idle and switch the context out. Leaving them alone lets
+     * the context stay resident between submissions (lite-restore).
      */
 #if !INTEL_ELSP_SINGLE_PORT
     ring_write(carddata, RING_ELSP(base), 0);
@@ -2237,12 +2228,6 @@ static ULONG *emit_submit_tail(ULONG *p, ULONG seqno_ggtt, ULONG seq)
  * The ring is circular; if the batch does not fit at the tail we fill the rest
  * with NOOPs and wrap naturally (never rewinding HEAD).
  */
-/* Diagnostic: submit only the first N dwords of a batch (must be a command
- * boundary).  Used to bisect a batch that wedges the engine. 0 = full batch. */
-#ifndef INTEL_BATCH_TRUNC
-#define INTEL_BATCH_TRUNC 0     /* 0 = submit the full batch */
-#endif
-
 static int intelhd_ring_execlists_submit_dwords(struct IntelHDCardData *carddata,
     ULONG engine, const ULONG *src, ULONG dw, int retry)
 {
@@ -2254,19 +2239,6 @@ static int intelhd_ring_execlists_submit_dwords(struct IntelHDCardData *carddata
     volatile ULONG *sq;
     BOOL wrap = FALSE;
     int rc;
-
-#if INTEL_BATCH_TRUNC > 0
-    if (dw > INTEL_BATCH_TRUNC)
-    {
-        static int _tl = 0;
-        if (_tl < 8) {
-            bug("[IntelHD ring] %s TRUNC batch %lu -> %d dwords\n",
-                r->name, (unsigned long)dw, INTEL_BATCH_TRUNC);
-            _tl++;
-        }
-        dw = INTEL_BATCH_TRUNC;
-    }
-#endif
 
     body = find_batch_end(src, dw);
     /* TLB/state invalidation is only required when *this* context changed its
@@ -2324,7 +2296,7 @@ static int intelhd_ring_execlists_submit_dwords(struct IntelHDCardData *carddata
         wrap = TRUE;
         { extern int iris_aros_frame; static int _wl = 0;
           if (_wl < 200) {
-              bug("[IntelHD ring] %s WRAP frame=%d submit=%u\n",
+              printk(KERN_DEBUG "[IntelHD ring] %s WRAP frame=%d submit=%u\n",
                   r->name, iris_aros_frame, (unsigned)r->submit_count);
               _wl++;
           } }
@@ -2369,7 +2341,7 @@ static int intelhd_ring_execlists_submit_dwords(struct IntelHDCardData *carddata
     r->force_restore = INTEL_CTX_FORCE_RESTORE || r->force_restore;
     { extern int iris_aros_frame; static int _sl = 0;
       if ((wrap || r->submit_count < 40 || (r->submit_count & 31) == 0) && _sl < 400) {
-          bug("[IntelHD ring] %s pos start=%lu end=%lu wrap=%d submit=%u frame=%d\n",
+          printk(KERN_DEBUG "[IntelHD ring] %s pos start=%lu end=%lu wrap=%d submit=%u frame=%d\n",
               r->name, (unsigned long)start, (unsigned long)end, (int)wrap,
               (unsigned)r->submit_count, iris_aros_frame);
           _sl++;
@@ -2408,9 +2380,8 @@ static int intelhd_ring_execlists_submit_dwords(struct IntelHDCardData *carddata
     } else
 #endif
     {
-        /* Time-based timeout: a 64 KB batch can legitimately take longer than
-         * a fixed number of clflush iterations (Boy showed a false hang with a
-         * 1M-iteration limit).  ~6e9 cycles is >= 2 s at 3 GHz. */
+        /* Time-based timeout: a 64 KB batch can take longer than a fixed
+         * number of clflush iterations. ~6e9 cycles is about 2 s at 3 GHz. */
         unsigned long long t0 = ring_rdtsc(), spins = 0;
         for (;;) {
             /* Invalidate the CPU line so we observe the GPU's uncached write. */
@@ -2422,7 +2393,7 @@ static int intelhd_ring_execlists_submit_dwords(struct IntelHDCardData *carddata
                 break;
         }
         if (rc != 0)
-            bug("[IntelHD ring] %s poll timeout: %llu cycles %llu spins seq=%lu\n",
+            printk(KERN_DEBUG "[IntelHD ring] %s poll timeout: %llu cycles %llu spins seq=%lu\n",
                 r->name, ring_rdtsc() - t0, spins, (unsigned long)seq);
     }
 
@@ -2432,7 +2403,7 @@ static int intelhd_ring_execlists_submit_dwords(struct IntelHDCardData *carddata
         {
             ULONG j, prim = g_hung_dw;
             g_rcs_hung = 1;
-            bug("[IntelHD ring] %s: GPU HANG seq=%lu dw=%lu head=0x%lx "
+            printk(KERN_DEBUG "[IntelHD ring] %s: GPU HANG seq=%lu dw=%lu head=0x%lx "
                 "(no MMIO; engine disabled for this process)\n",
                 r->name, g_hung_seq, g_hung_dw, (unsigned long)g_hung_head);
             for (j = 0; j < g_hung_dw; j++)
@@ -2449,7 +2420,7 @@ static int intelhd_ring_execlists_submit_dwords(struct IntelHDCardData *carddata
                     }
                 for (k = 0; k < nidx; k++) {
                     ULONG c = idxs[k];
-                    bug("[IntelHD ring] %s draw[%lu] topo=%lu count=%lu start=%lu "
+                    printk(KERN_DEBUG "[IntelHD ring] %s draw[%lu] topo=%lu count=%lu start=%lu "
                         "inst=%lu\n", r->name, (unsigned long)c,
                         (unsigned long)(g_hung_batch[c+1] & 0x3f),
                         (unsigned long)g_hung_batch[c+2],
@@ -2461,7 +2432,7 @@ static int intelhd_ring_execlists_submit_dwords(struct IntelHDCardData *carddata
             {
                 ULONG j0 = prim > 32 ? prim - 32 : 0;
                 for (j = j0; j < prim + 8 && j < g_hung_dw; j += 4)
-                    bug("[IntelHD ring] %s hangprim[%lu]= %08lx %08lx %08lx %08lx\n",
+                    printk(KERN_DEBUG "[IntelHD ring] %s hangprim[%lu]= %08lx %08lx %08lx %08lx\n",
                         r->name, j, g_hung_batch[j],
                         j + 1 < g_hung_dw ? g_hung_batch[j + 1] : 0,
                         j + 2 < g_hung_dw ? g_hung_batch[j + 2] : 0,
@@ -2470,7 +2441,7 @@ static int intelhd_ring_execlists_submit_dwords(struct IntelHDCardData *carddata
             {
                 ULONG j0 = g_hung_dw > 32 ? g_hung_dw - 32 : 0;
                 for (j = j0; j + 3 < g_hung_dw; j += 4)
-                    bug("[IntelHD ring] %s hangtail[%lu]= %08lx %08lx %08lx %08lx\n",
+                    printk(KERN_DEBUG "[IntelHD ring] %s hangtail[%lu]= %08lx %08lx %08lx %08lx\n",
                         r->name, j, g_hung_batch[j], g_hung_batch[j + 1],
                         g_hung_batch[j + 2], g_hung_batch[j + 3]);
             }
@@ -2516,7 +2487,7 @@ static int intelhd_ring_test_execlists(struct IntelHDCardData *carddata, ULONG e
 
     if (ring_alloc(carddata, "xres", 4096, &res_bo, &res_ggtt, &res_virt))
     {
-        bug("[IntelHD ring] %s execlists: result BO alloc failed\n", r->name);
+        printk(KERN_DEBUG "[IntelHD ring] %s execlists: result BO alloc failed\n", r->name);
         goto out;
     }
     memset(res_virt, 0, 4096);
@@ -2543,7 +2514,7 @@ static int intelhd_ring_test_execlists(struct IntelHDCardData *carddata, ULONG e
                 sizeof(batch));
             __asm__ __volatile__("mfence" ::: "memory");
             val = *(volatile ULONG *)res_virt;
-            bug("[IntelHD ring] %s execlists: pass %lu rc=%d result=0x%08lx %s\n",
+            printk(KERN_DEBUG "[IntelHD ring] %s execlists: pass %lu rc=%d result=0x%08lx %s\n",
                 r->name, pass, rc, val,
                 (val == 0x0BADF00D) ? "*** GPU EXECUTED (execlists) ***"
                                     : "(no exec)");
@@ -2555,7 +2526,7 @@ static int intelhd_ring_test_execlists(struct IntelHDCardData *carddata, ULONG e
 
     /* Diagnostics: raise forcewake so the GT registers read correctly. */
     ring_forcewake_get(carddata);
-    bug("[IntelHD ring] %s execlists: FW_ack r=0x%08lx b=0x%08lx "
+    printk(KERN_DEBUG "[IntelHD ring] %s execlists: FW_ack r=0x%08lx b=0x%08lx "
         "FAULT=0x%08lx (valid=%lu gttsel=%lu type=%lu)\n",
         r->name,
         ring_read(carddata, FORCEWAKE_ACK_RENDER_GEN9),
@@ -2565,14 +2536,14 @@ static int intelhd_ring_test_execlists(struct IntelHDCardData *carddata, ULONG e
         (ring_read(carddata, GEN8_RING_FAULT_REG) >> 11) & 1,
         (ring_read(carddata, GEN8_RING_FAULT_REG) >> 1) & 3);
 
-    bug("[IntelHD ring] %s execlists: CSB write=%lu entries=%08lx %08lx "
+    printk(KERN_DEBUG "[IntelHD ring] %s execlists: CSB write=%lu entries=%08lx %08lx "
         "EL_LO=0x%08lx EL_HI=0x%08lx\n",
         r->name, r->hws_virt[I915_HWS_CSB_WRITE_INDEX],
         r->hws_virt[I915_HWS_CSB_BUF0_INDEX],
         r->hws_virt[I915_HWS_CSB_BUF0_INDEX + 1],
         ring_read(carddata, RING_EXECLIST_STATUS_LO(r->mmio_base)),
         ring_read(carddata, RING_EXECLIST_STATUS_LO(r->mmio_base) + 4));
-    bug("[IntelHD ring] %s execlists: MI_MODE=0x%08lx MODE=0x%08lx CTL=0x%08lx "
+    printk(KERN_DEBUG "[IntelHD ring] %s execlists: MI_MODE=0x%08lx MODE=0x%08lx CTL=0x%08lx "
         "HEAD=0x%08lx TAIL=0x%08lx START=0x%08lx IPEIR=0x%08lx IPEHR=0x%08lx\n",
         r->name,
         ring_read(carddata, RING_MI_MODE(r->mmio_base)),
@@ -2583,11 +2554,11 @@ static int intelhd_ring_test_execlists(struct IntelHDCardData *carddata, ULONG e
         ring_read(carddata, RING_START(r->mmio_base)),
         ring_read(carddata, RING_IPEIR(r->mmio_base)),
         ring_read(carddata, RING_IPEHR(r->mmio_base)));
-    bug("[IntelHD ring] %s execlists: HWS_PGA=0x%08lx (expect 0x%08lx) "
+    printk(KERN_DEBUG "[IntelHD ring] %s execlists: HWS_PGA=0x%08lx (expect 0x%08lx) "
         "reg[0x24..0x25]=%08lx %08lx\n",
         r->name, ring_read(carddata, RING_HWS_PGA(r->mmio_base)), r->hws_ggtt,
         r->reg_state[0x24], r->reg_state[0x25]);
-    bug("[IntelHD ring] %s execlists: ctx_pte=0x%016llx ring_pte=0x%016llx "
+    printk(KERN_DEBUG "[IntelHD ring] %s execlists: ctx_pte=0x%016llx ring_pte=0x%016llx "
         "reg[0..3]=%08lx %08lx %08lx %08lx reg[0x41..0x45]=%08lx %08lx %08lx %08lx %08lx\n",
         r->name,
         arosdrm_gtt_read_pte(r->ctx_ggtt), arosdrm_gtt_read_pte(r->ring_ggtt),
@@ -2599,9 +2570,9 @@ static int intelhd_ring_test_execlists(struct IntelHDCardData *carddata, ULONG e
 out:
     if (res_bo) drm_intel_bo_unreference(res_bo);
     /*
-     * Intentionally do NOT intelhd_ring_fini()/free the context BO: the engine
-     * may still hold the context descriptor in its ELSP queue, so unmapping the
-     * GTT PTEs could fault on a later context switch. This is a test build.
+     * Do not intelhd_ring_fini()/free the context BO: the engine may still hold
+     * the context descriptor in its ELSP queue, so unmapping the GTT PTEs could
+     * fault on a later context switch.
      */
     if (out_value)
         *out_value = result;
@@ -2631,7 +2602,7 @@ static int intelhd_ring_test_execbuf(struct IntelHDCardData *carddata)
     if (ring_alloc(carddata, "xbat", 4096, &bat, &bat_ggtt, &bv) ||
         ring_alloc(carddata, "xres", 4096, &res, &res_ggtt, &rv))
     {
-        bug("[IntelHD ring] execbuf test: BO alloc failed\n");
+        printk(KERN_DEBUG "[IntelHD ring] execbuf test: BO alloc failed\n");
         goto out;
     }
     memset(rv, 0, 4096);
@@ -2646,7 +2617,7 @@ static int intelhd_ring_test_execbuf(struct IntelHDCardData *carddata)
 
     rc = drm_intel_bo_mrb_exec(bat, 5 * 4, NULL, 0, 0, I915_EXEC_RENDER);
     __asm__ __volatile__("mfence" ::: "memory");
-    bug("[IntelHD ring] rcs execbuf test: rc=%d result=0x%08lx %s\n",
+    printk(KERN_DEBUG "[IntelHD ring] rcs execbuf test: rc=%d result=0x%08lx %s\n",
         rc, rv[0],
         (rv[0] == 0x0BADF00D) ? "*** EXECBUFFER2 -> RCS execlists ***" : "(no exec)");
 
@@ -2676,7 +2647,7 @@ static int intelhd_ring_test_engine(struct IntelHDCardData *carddata, ULONG engi
     if (ring_alloc(carddata, "res", 4096, &res_bo, &res_ggtt, &res_virt) ||
         ring_alloc(carddata, "bat", 4096, &bat_bo, &bat_ggtt, &bat_virt))
     {
-        bug("[IntelHD ring] %s test: BO alloc failed\n",
+        printk(KERN_DEBUG "[IntelHD ring] %s test: BO alloc failed\n",
             g_rings[engine].name);
         goto out;
     }
@@ -2698,7 +2669,7 @@ static int intelhd_ring_test_engine(struct IntelHDCardData *carddata, ULONG engi
             rv[0] = 0;
             __asm__ __volatile__("mfence" ::: "memory");
             rc = intelhd_ring_submit(carddata, engine, bat_bo, 6 * 4);
-            bug("[IntelHD ring] %s test: pass %d rc=%d result=0x%08lx %s\n",
+            printk(KERN_DEBUG "[IntelHD ring] %s test: pass %d rc=%d result=0x%08lx %s\n",
                 g_rings[engine].name, pass, rc, rv[0],
                 (rv[0] == 0x0BADF00D) ? "*** GPU EXECUTED ***" : "(no exec)");
             if (rc || rv[0] != 0x0BADF00D)
@@ -2737,7 +2708,7 @@ static int intelhd_ring_test_copy(struct IntelHDCardData *carddata)
         ring_alloc(carddata, "cdst", W * H * 4, &dst, &dst_ggtt, &dv) ||
         ring_alloc(carddata, "cbat", 4096, &bat_bo, &bat_ggtt, &bat))
     {
-        bug("[IntelHD ring] copy test: BO alloc failed\n");
+        printk(KERN_DEBUG "[IntelHD ring] copy test: BO alloc failed\n");
         goto out;
     }
 
@@ -2773,10 +2744,10 @@ static int intelhd_ring_test_copy(struct IntelHDCardData *carddata)
             if (dv[y * W + x] != sv[y * W + x])
                 bad++;
 
-    bug("[IntelHD ring] copy test: rc=%d mismatches=%d/%d dst[0]=0x%08lx "
+    printk(KERN_DEBUG "[IntelHD ring] copy test: rc=%d mismatches=%d/%d dst[0]=0x%08lx "
         "src[0]=0x%08lx dst[1,1]=0x%08lx\n",
         rc, bad, W * H, dv[0], sv[0], dv[1 * W + 1]);
-    bug("[IntelHD ring] copy test: src_ggtt=0x%08lx src_pte=0x%016llx sv=%p "
+    printk(KERN_DEBUG "[IntelHD ring] copy test: src_ggtt=0x%08lx src_pte=0x%016llx sv=%p "
         "dst_ggtt=0x%08lx dst_pte=0x%016llx dv=%p sv[1]=0x%08lx dv[1]=0x%08lx\n",
         src_ggtt, (unsigned long long)arosdrm_gtt_read_pte(src_ggtt), sv,
         dst_ggtt, (unsigned long long)arosdrm_gtt_read_pte(dst_ggtt), dv,
@@ -2809,7 +2780,7 @@ static int intelhd_ring_test_copy_sna(struct IntelHDCardData *carddata)
         ring_alloc(carddata, "sdst", W * H * 4, &dst, &dst_ggtt, &dv) ||
         ring_alloc(carddata, "sbat", 4096, &bat_bo, &bat_ggtt, &bat))
     {
-        bug("[IntelHD ring] copy-sna test: BO alloc failed\n");
+        printk(KERN_DEBUG "[IntelHD ring] copy-sna test: BO alloc failed\n");
         goto out;
     }
 
@@ -2839,7 +2810,7 @@ static int intelhd_ring_test_copy_sna(struct IntelHDCardData *carddata)
             if (dv[y * W + x] != sv[y * W + x])
                 bad++;
 
-    bug("[IntelHD ring] copy-sna test: rc=%d mismatches=%d/%d dst[0]=0x%08lx "
+    printk(KERN_DEBUG "[IntelHD ring] copy-sna test: rc=%d mismatches=%d/%d dst[0]=0x%08lx "
         "src[0]=0x%08lx dst[1,1]=0x%08lx\n",
         rc, bad, W * H, dv[0], sv[0], dv[1 * W + 1]);
 
@@ -2870,7 +2841,7 @@ static int intelhd_ring_test_fill(struct IntelHDCardData *carddata)
     if (ring_alloc(carddata, "fdst", W * H * 4, &dst, &dst_ggtt, &dv) ||
         ring_alloc(carddata, "fbat", 4096, &bat_bo, &bat_ggtt, &bat))
     {
-        bug("[IntelHD ring] fill test: BO alloc failed\n");
+        printk(KERN_DEBUG "[IntelHD ring] fill test: BO alloc failed\n");
         goto out;
     }
 
@@ -2896,7 +2867,7 @@ static int intelhd_ring_test_fill(struct IntelHDCardData *carddata)
         if (dv[x] != color)
             bad++;
 
-    bug("[IntelHD ring] fill test: rc=%d mismatches=%d/%d dv[0]=0x%08lx "
+    printk(KERN_DEBUG "[IntelHD ring] fill test: rc=%d mismatches=%d/%d dv[0]=0x%08lx "
         "dv[mid]=0x%08lx color=0x%08lx\n",
         rc, bad, W * H, dv[0], dv[(H / 2) * W + W / 2], color);
 
@@ -2912,20 +2883,20 @@ int intelhd_ring_selftest(struct IntelHDCardData *carddata, ULONG *out_value)
     ULONG ve = 0, w = 0;
     int rc_e, rc_b;
 
-    bug("[IntelHD ring] selftest: entry\n");
+    printk(KERN_DEBUG "[IntelHD ring] selftest: entry\n");
 
     /* Dump the i915 uAPI surface iris will read at screen-create. */
     arosdrm_dump_params();
 
     /*
-     * Legacy MI_STORE proof on the BLITTER only (a separate engine, so it does
-     * not leave RCS in legacy mode), then the execlists RCS bring-up on a clean
-     * render engine. The legacy RCS path is already validated (sec 49-53).
+     * Legacy MI_STORE proof on the blitter only (a separate engine, so it
+     * does not leave RCS in legacy mode), then the execlists RCS bring-up on
+     * a clean render engine.
      */
     rc_b = intelhd_ring_test_engine(carddata, INTEL_RING_BCS, &w);
     rc_e = intelhd_ring_test_execlists(carddata, INTEL_RING_RCS, &ve);
 
-    bug("[IntelHD ring] selftest: BCS rc=%d | EXECLISTS rc=%d\n", rc_b, rc_e);
+    printk(KERN_DEBUG "[IntelHD ring] selftest: BCS rc=%d | EXECLISTS rc=%d\n", rc_b, rc_e);
     if (out_value)
         *out_value = (rc_e == 0) ? ve : w;
     return rc_e;
@@ -2948,25 +2919,24 @@ static int hidd_gpu_submit(void *ctx, int hw_ctx_id, int is_blt,
      * present time). */
     intelhd_gt_rps_busy(cd);
     /*
-     * RCS (3D / Mesa iris) batches go through the execlists ring. BLT (2D)
-     * stays on the libdrm software interpreter: the BCS legacy ring was found
-     * unusable on Gen9 (sec 53), and 2D is parked.
+     * RCS batches go through the execlists ring. BLT (2D) stays on the libdrm
+     * software interpreter; the BCS legacy ring is not used.
      */
     if (is_blt)
         return -1;
 #if INTEL_NO_GPU_SUBMIT
-    bug("[IntelHD ring] gpu_submit: DISABLED (test), bytes=%lu\n", batch_bytes);
+    printk(KERN_DEBUG "[IntelHD ring] gpu_submit: DISABLED (test), bytes=%lu\n", batch_bytes);
     return 0;
 #else
     {
         static int _gs;
         BOOL trace = (_gs < 4);
-        if (trace) { _gs++; bug("[IntelHD ring] gpu_submit enter bytes=%lu screens=%lu\n",
+        if (trace) { _gs++; printk(KERN_DEBUG "[IntelHD ring] gpu_submit enter bytes=%lu screens=%lu\n",
             batch_bytes, (unsigned long)g_pipe_screens); }
-        D(bug("[IntelHD ring] gpu_submit: RCS batch bytes=%lu\n", batch_bytes));
+        printk(KERN_DEBUG "[IntelHD ring] gpu_submit: RCS batch bytes=%lu\n", batch_bytes);
         if (intelhd_ring_init_execlists(cd, INTEL_RING_RCS, 1))
         {
-            bug("[IntelHD ring] gpu_submit: execlists init failed\n");
+            printk(KERN_DEBUG "[IntelHD ring] gpu_submit: execlists init failed\n");
             return -1;
         }
         /* Select the logical render context for this iris hw_ctx_id.  Each
@@ -2974,10 +2944,10 @@ static int hidd_gpu_submit(void *ctx, int hw_ctx_id, int is_blt,
          * this context's PPGTT, so no software PDP0 switch is needed. */
         if (!lrc_get(cd, (ULONG)hw_ctx_id))
         {
-            bug("[IntelHD ring] gpu_submit: no LRC for hw_ctx=%d\n", hw_ctx_id);
+            printk(KERN_DEBUG "[IntelHD ring] gpu_submit: no LRC for hw_ctx=%d\n", hw_ctx_id);
             return -1;
         }
-        if (trace) bug("[IntelHD ring] gpu_submit ring ready, submitting\n");
+        if (trace) printk(KERN_DEBUG "[IntelHD ring] gpu_submit ring ready, submitting\n");
 #if INTEL_ASYNC_SUBMIT
         g_ring_async = 1;
 #endif
@@ -2986,8 +2956,8 @@ static int hidd_gpu_submit(void *ctx, int hw_ctx_id, int is_blt,
 #if INTEL_ASYNC_SUBMIT
         g_ring_async = 0;
 #endif
-        if (trace) bug("[IntelHD ring] gpu_submit done rc=%d\n", rc);
-        D(bug("[IntelHD ring] gpu_submit: rc=%d\n", rc));
+        if (trace) printk(KERN_DEBUG "[IntelHD ring] gpu_submit done rc=%d\n", rc);
+        printk(KERN_DEBUG "[IntelHD ring] gpu_submit: rc=%d\n", rc);
     }
     return rc;
 #endif
@@ -3006,8 +2976,8 @@ static void hidd_ppgtt_map(void *ctx, int hw_ctx_id, unsigned long long va,
 /* One process may create several GL contexts/windows; each gets its own iris
  * pipe_screen and submits through the same single ring/PPGTT.  EXECBUFFER2
  * (PPGTT mapping, ring submit, completion wait) and the per-screen PPGTT reset
- * must not run concurrently, or the ring/PPGTT state is corrupted (observed as
- * a GPU hang with two windows, then the hang latch stops all rendering). */
+ * must not run concurrently, or the ring/PPGTT state is corrupted and a GPU
+ * hang can stop all rendering. */
 static struct SignalSemaphore g_execLock;
 static volatile int g_execLockInit;
 
@@ -3100,7 +3070,7 @@ static void intelhd_ring_free_context(struct IntelHDCardData *carddata, ULONG id
 
     intelhd_exec_unlock();
 
-    bug("[IntelHD ppgtt] context %lu freed%s%s%s\n", (unsigned long)id,
+    printk(KERN_DEBUG "[IntelHD ppgtt] context %lu freed%s%s%s\n", (unsigned long)id,
         (id == 1) ? " (default kept)" : "",
         ppgtt_freed ? " ppgtt" : "",
         lrc_freed ? " lrc" : "");
@@ -3164,7 +3134,7 @@ void intelhd_ring_wait_3d(struct IntelHDCardData *carddata)
             if ((++spins & 0xfffff) == 0 &&
                 (ring_rdtsc() - t0) > 6000000000ULL)
             {
-                bug("[IntelHD ring] wait_3d timeout %s seq=%lu val=%lu\n",
+                printk(KERN_DEBUG "[IntelHD ring] wait_3d timeout %s seq=%lu val=%lu\n",
                     w[i].name ? w[i].name : "rcs",
                     (unsigned long)w[i].seq, (unsigned long)*w[i].sq);
                 g_rcs_hung = 1;
@@ -3209,8 +3179,9 @@ void intelhd_ring_wait_3d(struct IntelHDCardData *carddata)
 #define INTEL_GT_RPS 1
 #endif
 /* 1 = never drop the GT request at present (keep RP0 while an app is running).
- * The per-present drop goes to RPn = min*50 MHz (300 MHz on KBL), which costs
- * far more than the idle time it saves in a continuously rendering app. */
+ * The per-present drop goes to RPn = min*50 MHz (300 MHz on some Gen9
+ * configurations), which costs far more than the idle time it saves in a
+ * continuously rendering app. */
 #ifndef INTEL_GT_RPS_STATIC
 #define INTEL_GT_RPS_STATIC 0
 #endif
@@ -3258,7 +3229,7 @@ void intelhd_gt_rps_init(struct IntelHDCardData *carddata)
     ULONG cap, rp0_raw, rp1_raw, min_raw, rp0, rp1;
     BOOL media_fw;
 
-    /* Only the Gen9 big-core path is validated (SKL/KBL/CFL). */
+    /* Applies to Gen9 (generation 90-99) big-core parts. */
     if (carddata->Generation < 90 || carddata->Generation >= 100)
         return;
 
@@ -3276,7 +3247,7 @@ void intelhd_gt_rps_init(struct IntelHDCardData *carddata)
         rp0_raw < 2 || rp0_raw > 120 ||
         (rp1_raw && rp1_raw > rp0_raw) || min_raw > rp0_raw)
     {
-        bug("[IntelHD] GT RPS: unusable RP_STATE_CAP=0x%08lx, keeping BIOS freq\n",
+        printk(KERN_DEBUG "[IntelHD] GT RPS: unusable RP_STATE_CAP=0x%08lx, keeping BIOS freq\n",
             cap);
         if (media_fw)
             ring_write(carddata, 0xa270, MASKED_BIT_DISABLE(FORCEWAKE_KERNEL));
@@ -3292,8 +3263,8 @@ void intelhd_gt_rps_init(struct IntelHDCardData *carddata)
      * validated against GT state save/restore, and at the boosted frequency
      * the GT idles often between our synchronous submissions, so RC6/PG
      * transitions become frequent and can leave intermittent rendering
-     * corruption (first seen in GLExcess' credits scene).  Linux's
-     * gen9_disable_rc6() is exactly RC_CONTROL=0 + GEN9_PG_ENABLE=0.
+     * corruption. Linux's gen9_disable_rc6() is exactly RC_CONTROL=0 +
+     * GEN9_PG_ENABLE=0.
      */
     {
         ULONG rc_ctl = ring_read(carddata, 0xA090);   /* GEN6_RC_CONTROL  */
@@ -3301,7 +3272,7 @@ void intelhd_gt_rps_init(struct IntelHDCardData *carddata)
 
         ring_write(carddata, 0xA090, 0);
         ring_write(carddata, 0xA210, 0);
-        bug("[IntelHD] GT RPS: RC_CONTROL=0x%08lx PG_ENABLE=0x%08lx -> "
+        printk(KERN_DEBUG "[IntelHD] GT RPS: RC_CONTROL=0x%08lx PG_ENABLE=0x%08lx -> "
             "RC6/coarse-PG disabled\n", rc_ctl, rc_pg);
     }
 
@@ -3334,7 +3305,7 @@ void intelhd_gt_rps_init(struct IntelHDCardData *carddata)
         0x10   /* GEN6_RP_UP_BUSY_AVG          */ |
         0x02   /* GEN6_RP_DOWN_IDLE_AVG        */);
 
-    bug("[IntelHD] GT RPS: cap=0x%08lx RP0=%lu MHz RP1=%lu MHz min=%lu MHz "
+    printk(KERN_DEBUG "[IntelHD] GT RPS: cap=0x%08lx RP0=%lu MHz RP1=%lu MHz min=%lu MHz "
         "(dynamic RP0 on submit / RPn on present, PM IRQs masked)\n",
         cap, (unsigned long)rp0_raw * 50,
         (unsigned long)rp1_raw * 50, (unsigned long)min_raw * 50);
@@ -3349,14 +3320,14 @@ int intelhd_ring_register_gpu_submit(struct IntelHDCardData *carddata)
 {
     if (intelhd_ring_init_execlists(carddata, INTEL_RING_RCS, 1))
     {
-        bug("[IntelHD ring] register: execlists ring init failed\n");
+        printk(KERN_DEBUG "[IntelHD ring] register: execlists ring init failed\n");
         return -1;
     }
     arosdrm_set_gpu_submit(hidd_gpu_submit, carddata);
     arosdrm_set_ppgtt_map(hidd_ppgtt_map, carddata);
     arosdrm_set_exec_lock(hidd_exec_lock, hidd_exec_unlock, NULL);
     arosdrm_set_ctx_destroy(hidd_ctx_destroy, carddata);
-    bug("[IntelHD ring] GPU execbuf hook registered (RCS execlists)\n");
+    printk(KERN_DEBUG "[IntelHD ring] GPU execbuf hook registered (RCS execlists)\n");
 #if defined(INTEL_RING_TEST)
     intelhd_ring_test_execbuf(carddata);
 #endif

@@ -45,7 +45,7 @@ int request_irq(unsigned int irq, irq_handler_t handler, unsigned long flags, co
     entry.is.is_Code            = (VOID_FUNC)irq_dispatcher;
     entry.is.is_Data            = (APTR)&entry;
 
-    D(bug("request_irq: registering handler for IRQ %d\n", hname, irq));
+    printk(KERN_DEBUG "request_irq: registering handler for IRQ %d (%s)\n", irq, name ? name : "");
 
     /* Register with the interrupt system */
     AddIntServer(INTB_KERNEL + irq, &entry.is);

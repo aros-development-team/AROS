@@ -82,9 +82,15 @@ static ULONG IntelHD_Init(LIBBASETYPEPTR LIBBASE)
 
     InitSemaphore(&LIBBASE->sd.multibitmapsemaphore);
 
+    if (!intelhd_timer_init())
+        return FALSE;
+
     IntelHDMemPool = CreatePool(MEMF_PUBLIC | MEMF_CLEAR | MEMF_SEM_PROTECTED, 32 * 1024, 16 * 1024);
     if (!IntelHDMemPool)
+    {
+        intelhd_timer_exit();
         return FALSE;
+    }
 
     globalcarddataptr = &LIBBASE->sd.carddata;
     return TRUE;
@@ -92,6 +98,8 @@ static ULONG IntelHD_Init(LIBBASETYPEPTR LIBBASE)
 
 static VOID IntelHD_Exit(LIBBASETYPEPTR LIBBASE)
 {
+    intelhd_timer_exit();
+
     if (IntelHDMemPool)
     {
         DeletePool(IntelHDMemPool);
@@ -127,26 +135,25 @@ int intelhd_init(void)
     /* Initialize PCI and detect the GPU */
     if (intelhd_drm_pci_init())
     {
-        bug("[IntelHD] PCI/GPU probe failed\n");
+        intellog("[IntelHD] PCI/GPU probe failed\n");
         /* No IntelHD GPU found - do not register this driver, otherwise
            it would hijack default_monitor on machines using another
            display adapter (e.g. NVIDIA) */
         return -1;
     }
-    bug("[IntelHD] init: GPU probe + framebuffer setup complete (gen %lu)\n",
+    intellog("[IntelHD] init: GPU probe + framebuffer setup complete (gen %lu)\n",
         (unsigned long)carddata->Generation);
 
     /*
-     * OPT-IN command-ring selftest (Point 4 / Option A2). Off by default: the
-     * normal driver never touches the RCS ring. Build with
-     * -DINTEL_RING_TEST=1 to bring up the execlists RCS ring and run the
-     * MI_STORE_DWORD proof-of-execution once, at init.
+     * Optional command-ring selftest. Off by default: the normal driver never
+     * touches the RCS ring. Build with -DINTEL_RING_TEST=1 to bring up the
+     * execlists RCS ring and run the MI_STORE_DWORD test once at init.
      */
 #if defined(INTEL_RING_TEST)
     {
         ULONG ring_result = 0;
         int ring_rc = intelhd_ring_selftest(carddata, &ring_result);
-        bug("[IntelHD] RING SELFTEST rc=%d result=0x%08lx\n", ring_rc, ring_result);
+        intellog("[IntelHD] RING SELFTEST rc=%d result=0x%08lx\n", ring_rc, ring_result);
     }
 #endif
 
@@ -159,14 +166,14 @@ int intelhd_init(void)
      * submit fails -> force_fallback -> everything uses the CPU path (unchanged,
      * safe behavior).
      *
-     * INTEL_NO_BATCH compiles the batch path out entirely, restoring the
-     * pre-3D pure-CPU behavior. Handy A/B switch during bring-up.
+     * INTEL_NO_BATCH compiles the batch path out entirely, so all bitmap
+     * operations use the CPU path.
      */
 #if !defined(INTEL_NO_BATCH)
-    bug("[IntelHD] init: batch engine setup...\n");
+    intellog("[IntelHD] init: batch engine setup...\n");
     HIDDIntelHDBatchInit(carddata);
 #endif
-    bug("[IntelHD] init: complete\n");
+    intellog("[IntelHD] init: complete\n");
 
     /*
      * Real hardware EXECBUFFER2 (opt-in, INTEL_GPU_EXECBUF=1): bring up the
@@ -175,7 +182,7 @@ int intelhd_init(void)
      */
 #if INTEL_GPU_EXECBUF
     if (intelhd_ring_register_gpu_submit(carddata))
-        bug("[IntelHD] GPU execbuf hook registration failed\n");
+        intellog("[IntelHD] GPU execbuf hook registration failed\n");
 #endif
 
     return 0;

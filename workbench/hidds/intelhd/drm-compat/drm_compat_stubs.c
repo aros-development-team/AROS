@@ -3,6 +3,7 @@
 */
 
 #include <drm-compat/drm_compat_funcs.h>
+#include <drm-compat/drm_print.h>
 
 struct dma_resv;
 
@@ -36,7 +37,7 @@ int dma_resv_copy_fences(struct dma_resv *dst, struct dma_resv *src) { NOT_IMPLE
 
 void drm_clflush_pages(struct page *pages[], unsigned long num_pages) { NOT_IMPLEMENTED_STOP }
 
-unsigned int drm_debug;
+unsigned int drm_debug = DRM_UT_CORE | DRM_UT_DRIVER | DRM_UT_KMS | DRM_UT_ATOMIC;
 
 
 

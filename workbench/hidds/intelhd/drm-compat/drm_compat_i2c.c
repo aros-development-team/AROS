@@ -26,7 +26,7 @@ static int i2c_writeread(struct i2c_adapter *adap, struct i2c_msg *msgs)
         { TAG_DONE, 0UL }
     };
 
-    D(bug("i2c_transfer - WriteRead Call\n"));
+    printk(KERN_DEBUG "i2c_transfer - WriteRead Call\n");
 
     OOP_Object *obj = OOP_NewObject(NULL, CLID_Hidd_I2CDevice, attrs);
 
@@ -60,7 +60,7 @@ static int i2c_write(struct i2c_adapter *adap, struct i2c_msg *msgs)
         { TAG_DONE, 0UL }
     };
 
-    D(bug("i2c_transfer - Write Call\n"));
+    printk(KERN_DEBUG "i2c_transfer - Write Call\n");
 
     OOP_Object *obj = OOP_NewObject(NULL, CLID_Hidd_I2CDevice, attrs);
 
@@ -124,7 +124,7 @@ NOT_IMPLEMENTED_STOP
     if ((num == 2) && (msgs[0].addr == 0x50) && (msgs[1].addr == 0x50) && (msgs[0].len == 1) && (msgs[1].len == 1))
     {
         /* This is probing for DDC */
-        D(bug("i2c_transfer - probing for DDC\n"));
+        printk(KERN_DEBUG "i2c_transfer - probing for DDC\n");
         if (HIDD_I2C_ProbeAddress((OOP_Object *)adap->i2cdriver, msgs[0].addr << 1)) /* AROS has shifted addresses (<< 1) */
             ret = 2;
         else
@@ -133,7 +133,7 @@ NOT_IMPLEMENTED_STOP
     else if ((num == 2) && (msgs[0].addr == 0x4c) && (msgs[1].addr == 0x4c) && (msgs[0].len == 1) && (msgs[1].len == 1))
     {
         /* G96 probing monitoring devices */
-        D(bug("i2c_transfer - G96 probing for monitoring devices \n"));
+        printk(KERN_DEBUG "i2c_transfer - G96 probing for monitoring devices \n");
         if (HIDD_I2C_ProbeAddress((OOP_Object *)adap->i2cdriver, msgs[0].addr << 1)) /* AROS has shifted addresses (<< 1) */
             ret = 2;
         else
@@ -144,7 +144,7 @@ NOT_IMPLEMENTED_STOP
 NOT_IMPLEMENTED_STOP
 #if 0
         /* This is probing for some hardware related to TV output on nv04 */
-        D(bug("i2c_transfer - probing for some hardware related to TV output on nv04\n"));
+        printk(KERN_DEBUG "i2c_transfer - probing for some hardware related to TV output on nv04\n");
         if (HIDD_I2C_ProbeAddress((OOP_Object *)adap->i2cdriver, 0xea)) /* AROS has shifted addresses (<< 1) */
             return 2;
         else

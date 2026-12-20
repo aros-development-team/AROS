@@ -102,7 +102,9 @@ int intelhd_drm_pci_init()
 {
     struct pci_dev *pdev;
 
-    bug("[i915] intelhd_drm_pci_init: starting\n");
+    intelhd_log_init();
+
+    intelhd_compat_log("[i915] intelhd_drm_pci_init: starting\n");
 
     if (drm_aros_pci_init())
         return -1;
@@ -114,15 +116,15 @@ int intelhd_drm_pci_init()
 
     /*
      * Only the generations wired up in i915_display_supported() may drive the
-     * display (Gen 9+ SKL family, Haswell/Broadwell DDI, Sandy/Ivy legacy).
-     * Ironlake and older use a different display engine; driving them with the
-     * code above leaves the display broken. Disarm here (before the workqueue
-     * is created) so the driver does not register and the machine falls back to
-     * another monitor driver (e.g. VESA). See HANDOFF section 25 for the plan.
+     * display: Gen 9+ via PLANE_CTL/shared DPLLs, Gen 7/7.5 via DDI with
+     * DSPCNTR planes, and Gen 5/6 via the legacy engine. Older GPUs use a
+     * different display engine and are skipped here (before the workqueue is
+     * created), so the driver does not register and another monitor driver
+     * (e.g. VESA) can handle the machine.
      */
     if (!i915_display_supported(pdev->device))
     {
-        bug("[i915] Device 0x%04x is a pre-Gen9 IntelHD GPU - IntelHD display not "
+        intelhd_compat_log("[i915] Device 0x%04x is a pre-Gen9 IntelHD GPU - IntelHD display not "
             "supported yet, skipping driver (VESA fallback)\n", pdev->device);
         drm_aros_pci_shutdown();
         return -1;

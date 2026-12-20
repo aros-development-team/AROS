@@ -1,20 +1,12 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    IntelHD Display Show method and scanout scaling helper.
+    IntelHD scanout scaling helper.
 */
 #include "intelhd_intern.h"
 
-#include <proto/oop.h>
-
-#undef HiddBitMapIntelHDAttrBase
-#define HiddBitMapIntelHDAttrBase (SD(cl)->bitMapIntelHDAttrBase)
-
-#define DEBUG 0
-#include <aros/debug.h>
-
 /*
- * Nearest-neighbour aspect-fit scaler for the HSW eDP letterbox backbuffer.
+ * Nearest-neighbour aspect-fit scaler for the eDP letterbox backbuffer.
  * dst/src pitches are in bytes; bpp is 2/3/4 (AROS 16/24/32-bit).
  */
 void intelhd_scale_copy(APTR dst, ULONG dst_pitch, const APTR src, ULONG src_pitch,
@@ -53,29 +45,5 @@ void intelhd_scale_copy(APTR dst, ULONG dst_pitch, const APTR src, ULONG src_pit
                 break;
             }
         }
-    }
-}
-
-OOP_Object *METHOD(IntelHDDisplay, Hidd_Display, Show)
-{
-    struct pHidd_Display_Show mymsg = *msg;
-    OOP_Object *real = NULL;
-
-    if (msg->bitMap)
-    {
-        OOP_GetAttr(msg->bitMap, aHidd_BitMap_IntelHD_Self, (IPTR *)&real);
-        if (real)
-            mymsg.bitMap = real;
-    }
-
-    IBUG("[IntelHD] Display::Show bm=%p flags=%lu\n",
-        (APTR)msg->bitMap, (unsigned long)msg->flags);
-
-    {
-        OOP_Object *ret = (OOP_Object *)OOP_DoSuperMethod(cl, o, (OOP_Msg)&mymsg);
-
-        if (ret && msg->bitMap && mymsg.bitMap != msg->bitMap)
-            ret = msg->bitMap;
-        return ret;
     }
 }

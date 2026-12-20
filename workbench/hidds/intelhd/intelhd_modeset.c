@@ -6,25 +6,14 @@
     BIOS-configured mode.
 
     Generation-aware:
-      - Gen 9+ (Skylake/Kabylake/...) use the PLANE_CTL pixel-format encoding.
-      - Gen 5..7 (Sandy/Ivy/Haswell/Broadwell) use the DSPCNTR encoding.
+      - Gen 9+ use the PLANE_CTL pixel-format encoding.
+      - Gen 5..7 use the DSPCNTR encoding.
     Both share the same pipe-timing and plane-geometry register addresses.
-
-    NOTE (limitation): the pixel clock (CDCLK/DPLL) is NOT yet reprogrammed.
-    Modes whose pixel clock differs significantly from the BIOS value will
-    produce an incorrect refresh rate until clock management is added.
 
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 */
 
 #include "intelhd_intern.h"
-
-#ifndef INTELHD_EDP_STRETCH
-#define INTELHD_EDP_STRETCH 0
-#endif
-#ifndef INTELHD_EDP_ASPECT
-#define INTELHD_EDP_ASPECT 0
-#endif
 
 #include <libdrm/arosdrmmode.h>
 #include <libdrm/arosdrm.h>
@@ -35,10 +24,8 @@
 #include <aros/debug.h>
 
 /*
- * Timing experiment for the SKL external-DP mode-change race: the verbose
- * INTEL_TRACE build works, the silent build sometimes leaves the post-AvP
- * 640x480 -> 1920x1080 restore half-programmed. Delay after the DP link
- * training, before the transcoder/pipe/plane are re-enabled. 0 = disabled.
+ * Delay after DP link training, before the transcoder/pipe/plane are
+ * re-enabled. 0 disables the delay.
  */
 #ifndef INTEL_DP_SETTLE_MS
 #define INTEL_DP_SETTLE_MS 50
@@ -68,7 +55,7 @@
 #define PIPEACONF_A         0x70008
 #define PIPEACONF_ENABLE    (1UL << 31)
 /* PIPECONF for the eDP pipe (PIPE_EDP offset 0x7f000 -> PIPECONF 0x7f008). The
- * eDP laptop's active pipe is PIPE_EDP, NOT pipe A. */
+ * eDP active pipe is PIPE_EDP, not pipe A. */
 #define PIPECONF_EDP        0x7f008
 
 /* Pipe misc (bdw_set_pipemisc): bpc + dither for the eDP 6bpc panel */
@@ -90,14 +77,13 @@
 #define PLANE_CTL_FORMAT_RGB_565    (14UL << 24)
 /* Gen 5..7 DSPCNTR pixel format (bits 29:26) */
 /*
- * The BIOS-active ASUS plane is DSPCNTR=0x98000000 (6<<26); that is the
- * format the BIOS uses for the XRGB8888 framebuffer. 8<<26 (0xa0000000)
- * displays an image but swaps the colour channels. Use the BIOS value.
+ * The BIOS-active plane uses DSPCNTR=0x98000000 (6<<26), the XRGB8888
+ * format. 8<<26 (0xa0000000) displays an image but swaps the colour channels.
  */
 #define DSPCNTR_FORMAT_XRGB8888     (6UL << 26)
 #define DSPCNTR_FORMAT_RGB_565      (3UL << 26)   /* DISPPLANE_BGRX565 */
 
-/* Skylake+ shared DPLL (pixel clock) registers */
+/* Gen 9+ shared DPLL (pixel clock) registers */
 #define DPLL_CTRL1              0x6C058
 #define DPLL_CTRL2              0x6C05C
 #define DPLL1_CFGCR1            0x6C040
@@ -118,11 +104,11 @@
 #define DPLL_CTRL2_DDI_SEL_OVERRIDE(port)   (1UL << ((port) * 3))
 
 /*
- * Haswell/Broadwell shared DPLLs (Linux hsw_pll_mgr). These generations do
- * NOT have the Skylake DPLL_CTRL/DPLL_STATUS registers used above: an HDMI
+ * Gen 7.5/8 shared DPLLs (Linux hsw_pll_mgr). These generations do
+ * not have the Gen 9+ DPLL_CTRL/DPLL_STATUS registers used above: an HDMI
  * clock comes from a WRPLL and each DDI port selects its source through
- * PORT_CLK_SEL. Using the SKL registers on HSW reads back all zero and the
- * output never locks (the "DPLL1 no lock, ctl1=0 ctl2=0 status=0" reports).
+ * PORT_CLK_SEL. Using the Gen 9+ registers on Gen 7.5/8 reads back all zero
+ * and the output never locks.
  */
 #define HSW_WRPLL1_CTL          0x46040
 #define HSW_WRPLL2_CTL          0x46060
@@ -156,7 +142,7 @@
 #define TRANS_DDI_FUNC_ENABLE   (1UL << 31)
 #define TRANS_DDI_PHSYNC        (1UL << 16)
 #define TRANS_DDI_PVSYNC        (1UL << 17)
-/* TRANS_DDI_FUNC_CTL mode/bpc/EDP-input selects (i915_reg.h, HSW+ DDI).
+/* TRANS_DDI_FUNC_CTL mode/bpc/EDP-input selects (i915_reg.h, Gen 7.5+ DDI).
  * The EDP_INPUT *_ONOFF value is what the BIOS uses while the panel fitter
  * is scaling a smaller source up to the fixed panel; when the fitter is off
  * (native resolution) Linux switches the eDP input to *_A_ON so the pipe
@@ -184,8 +170,8 @@
 #define LCPLL1_CTL              0x46010
 #define LCPLL2_CTL              0x46014
 
-/* DP AUX channel. The DP is on DDI port E, but on Skylake DDI E shares its
- * PHY/IO with DDI A, so its AUX channel is AUX A (probed: chan 0 = DPCD 0x11). */
+/* DP AUX channel. On Gen 9 DDI E shares its PHY/IO with DDI A, so its AUX
+ * channel is AUX A. */
 #define DDI_AUX_CTL_A           0x64010
 #define DDI_AUX_DATA_A          0x64014
 #define DDI_AUX_CTL_E           0x64410
@@ -193,16 +179,15 @@
 
 /* Per-DDI-port register bases (Gen 9+). Ports A..E are spaced 0x100 apart.
  * The driver targets the port detected from the BIOS state
- * (carddata->display_port) instead of hardcoding port E, so it works on any
- * DDI port assignment (not just the Skylake desktop used during development). */
+ * (carddata->display_port) instead of hardcoding port E, so it works with any
+ * DDI port assignment. */
 #define DDI_BUF_CTL_PORT(p)     (0x64000 + (p) * 0x100)
 #define DP_TP_CTL_PORT(p)       (0x64040 + (p) * 0x100)
 #define DP_TP_STATUS_PORT(p)    (0x64048 + (p) * 0x100)
 #define DDI_AUX_CTL_PORT(p)     (0x64010 + (p) * 0x100)
 #define DDI_AUX_DATA_PORT(p)    (0x64014 + (p) * 0x100)
-/* DDI buffer vswing tables (SKL: port A 0x64E00, port B 0x64E60, +0x60/port;
- * entry i at base + i*8 lo / +i*8+4 hi). HDMI uses entry 9. See Linux
- * intelhd_prepare_hdmi_ddi_buffers / skl_ddi_translations_hdmi. */
+/* DDI buffer vswing tables (Gen 9+: port A 0x64E00, port B 0x64E60, +0x60/port;
+ * entry i at base + i*8 lo / +i*8+4 hi). HDMI uses entry 9. */
 #define DDI_BUF_TRANS_LO_PORT(p, i)  (0x64E00 + (p) * 0x60 + (i) * 8)
 #define DDI_BUF_TRANS_HI_PORT(p, i)  (0x64E00 + (p) * 0x60 + (i) * 8 + 4)
 #define DDI_BUF_CTL_ENABLE      (1UL << 31)
@@ -214,7 +199,7 @@
 #define HSW_PWR_WELL_STATE(idx) (0x1UL << ((idx) * 2))
 #define SKL_PW_CTL_IDX_PW_2     15
 
-/* HSW/SKL per-transcoder Video Data Island Packet (infoframe) registers.
+/* Gen 7.5/Gen 9+ per-transcoder Video Data Island Packet (infoframe) registers.
  * AVI InfoFrame is what an HDMI sink needs before it will display the stream. */
 #define INTELHD_DIP_DATA_SIZE         32
 #define HSW_TVIDEO_DIP_CTL(t)          (0x60200 + (t) * 0x1000)
@@ -227,14 +212,13 @@
 #define VIDEO_DIP_FREQ_VSYNC           (1UL << 16)
 #define DDI_PORT_WIDTH(x)       ((((ULONG)(x)) - 1) << 1)
 
-/* Fall back to the historical Skylake desktop config (port E, AUX A) when the
- * topology could not be detected. */
+/* Fall back to port E / AUX A when the topology could not be detected. */
 #define ACTIVE_DDI_PORT(cd)     (((cd)->display_port != 0xFFFFFFFF) ? (cd)->display_port : 4)
 #define ACTIVE_AUX_CH(cd)       (((cd)->display_aux  != 0xFFFFFFFF) ? (cd)->display_aux  : 0)
 
 /* Per-transcoder / per-pipe register bases (Gen 4+ DDI platforms). The active
  * transcoder/pipe come from carddata->display_trans/display_pipe; they default
- * to transcoder/pipe A (0), which is the historical behaviour. */
+ * to transcoder/pipe A (0). */
 #define TRANS_TIMING(t)         (0x60000 + (t) * 0x1000)  /* HTOTAL..VSYNC   */
 #define TRANS_DDI_FUNC(t)       (0x60400 + (t) * 0x1000)  /* TRANS_DDI_FUNC  */
 #define TRANS_MSA_MISC(t)       (0x60410 + (t) * 0x1000)  /* TRANS_MSA_MISC  */
@@ -258,20 +242,19 @@
 #define PF_WIN_POS_REG(p)       (0x68070 + (p) * 0x800)
 
 /*
- * Gen 11+ (Ice Lake) / Gen 12+ (Tiger Lake) display differences (from Linux 5.4):
+ * Gen 11+ / Gen 12+ display differences (from Linux 5.4):
  *  - Combo PHY: PHY init is a block of ICL_PORT_COMP_DWxx / ICL_PORT_CL_DWxx
  *    writes (see drm/i915/display/intelhd_combo_phy.c). This driver currently
  *    relies on the BIOS to have set the active output's PHY up (as it does for
  *    Gen 9), so no combo-PHY programming is done yet.
- *  - Type-C (TC) ports: ICL/TGL add TC1..TC6 with their own DDI/AUX register
- *    space and clocking (DKL PLL); the DBUF/PHY power wells use
- *    TGL_PW_CTL_IDX_AUX_TCx / TGL_PW_CTL_IDX_DDI_TCx.
+ *  - Type-C (TC) ports: Gen 11/12 add TC1..TC6 with their own DDI/AUX register
+ *    space and clocking (DKL PLL); the DBUF/PHY power wells use separate
+ *    per-port indices.
  *  - TRANS_DDI_FUNC_CTL DDI port field moved from [30:28] to [30:27] (+1 port
- *    value) on TGL+ - handled via carddata->is_tgl_plus below.
- *  - CDCLK/PLL selection differs (DKL vs the SKL shared DPLLs).
- * These need tester logs from Gen 10/11/12 hardware before being wired up; the
- * topology dump in the probe ("display topology: port=... icl+_display=...") is
- * the starting point.
+ *    value) on Gen 12+ - handled via carddata->is_tgl_plus below.
+ *  - CDCLK/PLL selection differs (DKL vs the shared DPLLs).
+ * These differences are not programmed here; the topology dump in the probe
+ * ("display topology: port=... icl+_display=...") reports the decoded values.
  */
 #define DP_AUX_CH_CTL_SEND_BUSY       (1UL << 31)
 #define DP_AUX_CH_CTL_DONE            (1UL << 30)
@@ -320,63 +303,7 @@
 /* Matches the BIOS-programmed scaler control value (EN | HQ | bit23) */
 #define PS_CTRL_ENABLE          0x90800000UL
 
-/*
- * EXPERIMENT (A/B, default off): on an HDMI/DVI output, drive the 1:1 native
- * mode with the pipe scaler DISABLED instead of armed at 1:1. Rationale: the
- * SKL pipe scaler re-latch on this DP++ adapter is non-deterministic (HANDOFF
- * sections 38b/38c), and the "startup 1920x1080 only fills part of the screen"
- * symptom is the scaler failing to re-latch cleanly at cold boot. Running the
- * native mode 1:1 with the scaler off sidesteps the scaler entirely. Build with
- * -DINTEL_HDMI_NATIVE_NO_SCALER=1 to test; the earlier single test of this
- * (out_pc_disport_31.log) predated the DPLL re-arm + infoframes work.
- */
-#ifndef INTEL_HDMI_NATIVE_NO_SCALER
-#define INTEL_HDMI_NATIVE_NO_SCALER 0
-#endif
-
-/*
- * EXPERIMENT (A/B, default off): before disarming the pipe scaler on an
- * HDMI/DVI output, first re-point PIPESRC at the requested (native) source
- * size. Rationale: at cold boot the BIOS-left scaler is scaling 1024x768 ->
- * 1080p; the disarm->re-arm to 1:1 from that source fails to latch cleanly
- * (startup partial screen), while a post-round-trip set (PIPESRC already at
- * the full mode) works. Writing PIPESRC first makes the entry state match the
- * known-good round-trip case. DEFAULT ENABLED (gives a full-screen startup
- * 1920x1080; applied ONLY to the 1:1 native case - the unconditional version
- * garbled 1024x768 in out_pc_disport_37.log). Build with
- * -DINTEL_HDMI_PIPESRC_EARLY=0 to disable.
- */
-#ifndef INTEL_HDMI_PIPESRC_EARLY
-#define INTEL_HDMI_PIPESRC_EARLY 1
-#endif
-
-/*
- * EXPERIMENT (A/B, default off): re-program the shared DPLL (WRPLL) a SECOND
- * time, AFTER the pipe scaler has been written and just before the DDI buffer
- * re-arm. Rationale: Linux orders the DDI/PHY bring-up around the pipe; on this
- * DP++ adapter the scaler latch may depend on the DDI being (re)clocked after
- * the scaler geometry is in place. Currently the DPLL is programmed once, early,
- * before the pipe-off. DEFAULT ENABLED (observed to help on the DP->HDMI
- * adapter). Build with -DINTEL_HDMI_DPLL_AFTER_SCALER=0 to disable.
- */
-#ifndef INTEL_HDMI_DPLL_AFTER_SCALER
-#define INTEL_HDMI_DPLL_AFTER_SCALER 1
-#endif
-
-/*
- * EXPERIMENT (A/B, default off): after a SCALED HDMI/DVI mode set, re-apply the
- * exact same mode a SECOND time (a genuine hardware re-program, bypassing the
- * same-mode early-return). Rationale: a full screen reopen (ScreenMode's TEST
- * button) makes a cut/mis-latched scaled mode come up correctly, which suggests
- * a second program pass re-latches the pipe/scaler. This emulates that reopen
- * from the driver, without reopening the Workbench screen. Build with
- * -DINTEL_HDMI_SCALED_REAPPLY=0 to disable.
- */
-#ifndef INTEL_HDMI_SCALED_REAPPLY
-#define INTEL_HDMI_SCALED_REAPPLY 1
-#endif
-
-/* HSW/Broadwell panel fitter (pre-SKL pipe scaler), pipe A base */
+/* Gen 7.5/8 panel fitter (pre-Gen9 pipe scaler), pipe A base */
 #define PF_CTL_A                0x68080
 #define PF_WIN_SZ_A             0x68074
 #define PF_WIN_POS_A            0x68070
@@ -384,7 +311,7 @@
 #define PF_PIPE_SEL_IVB(pipe)   ((pipe) << 29)
 #define PF_FILTER_MED_3x3       (1UL << 23)
 
-/* SKL plane watermark/DDB registers (read-only here, for the STATE debug dump) */
+/* Gen 9 plane watermark/DDB registers (read-only here, for the STATE debug dump) */
 #define PLANE_WM_1_A            0x70240
 #define PLANE_WM_TRANS_1_A      0x70268
 #define PLANE_BUF_CFG_1_A       0x7027c
@@ -413,7 +340,7 @@ static void intelhd_hdmi_write_infoframes(struct IntelHDCardData *carddata, ULON
      * byte bigger than the HDMI infoframe size because of an ECC/reserved byte
      * at position 3").  The words are written little-endian.
      * Writing the infoframe without the hole/byte order leaves an HDMI sink
-     * with no/corrupt video (white screen on the ASUS H81M-K).
+     * with no video or a corrupt image.
      */
     UBYTE avi[17];
     UBYTE vs[9];
@@ -479,13 +406,13 @@ static void intelhd_hdmi_write_infoframes(struct IntelHDCardData *carddata, ULON
         }
     }
 
-    /* HSW DIP CTL: enable AVI + VS. Do NOT set bit16 (GCP on HSW, not the
-     * pre-HSW VIDEO_DIP_FREQ_VSYNC bit). */
+    /* DIP CTL: enable AVI + VS. Do not set bit16 (GCP here, not the
+     * VIDEO_DIP_FREQ_VSYNC bit). */
     INTEL_WRITE(carddata, HSW_TVIDEO_DIP_CTL(trans),
                 VIDEO_DIP_ENABLE | VIDEO_DIP_ENABLE_AVI_HSW |
                 VIDEO_DIP_ENABLE_VS_HSW);
 
-    bug("[IntelHD] hdmi infoframes: AVI=%02x%02x%02x%02x/%02x%02x%02x%02x "
+    intellog("[IntelHD] hdmi infoframes: AVI=%02x%02x%02x%02x/%02x%02x%02x%02x "
         "DIP_CTL=0x%08lx\n",
         avi[0], avi[1], avi[2], avi[3], avi[4], avi[5], avi[6], avi[7],
         INTEL_READ(carddata, HSW_TVIDEO_DIP_CTL(trans)));
@@ -769,7 +696,7 @@ static BOOL intelhd_program_hsw_wrpll(struct IntelHDCardData *carddata,
 
     if (!hsw_ddi_calculate_wrpll(clock_hz, &r2, &n2, &p))
     {
-        bug("[IntelHD] hsw dpll: no WRPLL divider for %llu Hz\n", clock_hz);
+        intellog("[IntelHD] hsw dpll: no WRPLL divider for %llu Hz\n", clock_hz);
         return FALSE;
     }
 
@@ -789,7 +716,7 @@ static BOOL intelhd_program_hsw_wrpll(struct IntelHDCardData *carddata,
     sel |= clk_sel;
     INTEL_WRITE(carddata, HSW_PORT_CLK_SEL(port), sel);
 
-    bug("[IntelHD] hsw dpll: %s port=%lu clk=%llu r2=%u n2=%u p=%u "
+    intellog("[IntelHD] hsw dpll: %s port=%lu clk=%llu r2=%u n2=%u p=%u "
          "CTL=0x%08lx CLK_SEL=0x%08lx\n",
          use_wrpll2 ? "WRPLL2" : "WRPLL1", port, clock_hz, r2, n2, p,
          INTEL_READ(carddata, ctl_reg),
@@ -805,13 +732,13 @@ static BOOL intelhd_program_ddi_dpll(struct IntelHDCardData *carddata, ULONG por
     ULONG ctl2, shift = port * 3;
     int try;
 
-    /* Haswell (Gen 7.5) / Broadwell (Gen 8) have no SKL DPLL_CTRL block. */
+    /* Gen 7.5 (Haswell) / Gen 8 (Broadwell) have no Gen 9 DPLL_CTRL block. */
     if (carddata->Generation == 70 || carddata->Generation == 75)
         return intelhd_program_hsw_wrpll(carddata, port, clock_hz, is_hdmi);
 
     if (!intelhd_wrpll_calc_cfgcr(clock_hz, &cfgcr1, &cfgcr2))
     {
-        bug("[IntelHD] dpll: no WRPLL divider for %llu Hz\n", clock_hz);
+        intellog("[IntelHD] dpll: no WRPLL divider for %llu Hz\n", clock_hz);
         return FALSE;
     }
 
@@ -842,7 +769,7 @@ static BOOL intelhd_program_ddi_dpll(struct IntelHDCardData *carddata, ULONG por
         intelhd_delay(carddata, 1000);
     }
 
-    bug("[IntelHD] dpll: DPLL1 no lock for port %lu clk=%llu (ctl1=0x%08lx ctl2=0x%08lx status=0x%08lx)\n",
+    intellog("[IntelHD] dpll: DPLL1 no lock for port %lu clk=%llu (ctl1=0x%08lx ctl2=0x%08lx status=0x%08lx)\n",
         port, clock_hz, INTEL_READ(carddata, DPLL_CTRL1),
         INTEL_READ(carddata, DPLL_CTRL2), INTEL_READ(carddata, DPLL_STATUS));
     return FALSE;
@@ -887,17 +814,17 @@ static void intelhd_rearm_hdmi_ddi_buffer(struct IntelHDCardData *carddata, ULON
     ULONG trans_lo, trans_hi;
     int try;
 
-    if (carddata->Generation == 75)          /* Broadwell */
+    if (carddata->Generation == 75)          /* Gen 8 */
     {
         trans_lo = 0x00FFFFFF;
         trans_hi = 0x00140006;
     }
-    else if (carddata->Generation < 90)      /* Haswell */
+    else if (carddata->Generation < 90)      /* Gen 7.5 */
     {
         trans_lo = 0x00FFFFFF;
         trans_hi = 0x00040006;
     }
-    else                                     /* Skylake and later */
+    else                                     /* Gen 9 and later */
     {
         trans_lo = 0x80003015;
         trans_hi = 0x000000C0;
@@ -917,7 +844,7 @@ static void intelhd_rearm_hdmi_ddi_buffer(struct IntelHDCardData *carddata, ULON
     INTEL_WRITE(carddata, ctl,
                 DDI_BUF_CTL_ENABLE | DDI_BUF_TRANS_SELECT(9) | DDI_PORT_WIDTH(4));
 
-    bug("[IntelHD] hdmi ddi buf re-arm: port=%lu TRANS_LO=0x%08lx TRANS_HI=0x%08lx CTL=0x%08lx\n",
+    intellog("[IntelHD] hdmi ddi buf re-arm: port=%lu TRANS_LO=0x%08lx TRANS_HI=0x%08lx CTL=0x%08lx\n",
         port,
         INTEL_READ(carddata, DDI_BUF_TRANS_LO_PORT(port, 9)),
         INTEL_READ(carddata, DDI_BUF_TRANS_HI_PORT(port, 9)),
@@ -926,7 +853,7 @@ static void intelhd_rearm_hdmi_ddi_buffer(struct IntelHDCardData *carddata, ULON
 
 
 /*
- * SKL HDMI shared-DPLL (WRPLL) math, port of Linux skl_ddi_calculate_wrpll /
+ * Gen 9 HDMI shared-DPLL (WRPLL) math, port of Linux skl_ddi_calculate_wrpll /
  * skl_wrpll_params_populate. Fills the DPLL_CFGCR1/CFGCR2 values for the given
  * pixel clock (the AFE clock = 5x pixel clock matches the DDI oscillator).
  */
@@ -1046,8 +973,8 @@ static BOOL intelhd_wrpll_calc_cfgcr(UQUAD pixel_clock_hz, ULONG *cfgcr1, ULONG 
     dco_fraction = (ULONG)(((dco_freq / 24ULL) -
         (UQUAD)dco_integer * 1000000ULL) * 0x8000ULL / 1000000ULL);
 
-    D(bug("[IntelHD] wrpll: clk=%llu p=%lu p0/p1/p2=%lu/%lu/%lu dco=%lu.%lu central=%u\n",
-        pixel_clock_hz, best_p, p0, p1, p2, dco_integer, dco_fraction, central_code));
+    printk(KERN_DEBUG "[IntelHD] wrpll: clk=%llu p=%lu p0/p1/p2=%lu/%lu/%lu dco=%lu.%lu central=%u\n",
+        pixel_clock_hz, best_p, p0, p1, p2, dco_integer, dco_fraction, central_code);
 
     *cfgcr1 = DPLL_CFGCR1_FREQ_ENABLE | DPLL_CFGCR1_DCO_FRACTION(dco_fraction) | dco_integer;
     *cfgcr2 = DPLL_CFGCR2_QDIV_RATIO(qdiv_ratio) | DPLL_CFGCR2_QDIV_MODE(qdiv_mode) |
@@ -1093,16 +1020,15 @@ static int intelhd_dp_aux_transfer(struct IntelHDCardData *carddata, ULONG aux_c
         txsize = 3;   /* bare address: no length byte, no payload */
 
     /*
-     * Send the command. Skylake derives the AUX bit clock from CDCLK and only
-     * needs the sync-pulse fields (0x3FF); Haswell/Broadwell (like Gen6/7)
-     * require an explicit precharge, timeout and bit-clock divider, and read
-     * the divider from CDCLK (AUX A) or the raw clock (PCH AUX). Writing the
-     * SKL value there makes every AUX transfer time out (seen as
-     * "aux: transfer timeout" / failed EDID on Haswell laptops).
+     * Send the command. Gen 9+ derives the AUX bit clock from CDCLK and only
+     * needs the sync-pulse fields (0x3FF); Gen 7.5/8 (like Gen 6/7) require an
+     * explicit precharge, timeout and bit-clock divider, and read the divider
+     * from CDCLK (AUX A) or the raw clock (PCH AUX). Programming the Gen 9+
+     * value there makes every AUX transfer time out and EDID reads fail.
      *
-     * The exact CDCLK (and thus divider) depends on the HSW ULT/non-ULT SKU,
-     * so try the CPU's plausible divider values in turn and keep the first
-     * that completes without a timeout/error.
+     * The exact CDCLK (and thus divider) depends on the SKU, so try the
+     * plausible divider values in turn and keep the first that completes
+     * without a timeout or error.
      */
     {
         ULONG sc[4];
@@ -1202,7 +1128,7 @@ static int intelhd_dp_aux_transfer(struct IntelHDCardData *carddata, ULONG aux_c
 
         if (si == nsc)
         {
-            bug("[IntelHD] aux: transfer timeout/receive error (ctl=0x%08lx)\n",
+            intellog("[IntelHD] aux: transfer timeout/receive error (ctl=0x%08lx)\n",
                 status);
             return -1;
         }
@@ -1212,7 +1138,7 @@ static int intelhd_dp_aux_transfer(struct IntelHDCardData *carddata, ULONG aux_c
     v = INTEL_READ(carddata, aux_data);
     if (((v >> 28) & 0xf) != 0)
     {
-        bug("[IntelHD] aux: non-ACK reply 0x%02lx (data reg=0x%08lx)\n",
+        intellog("[IntelHD] aux: non-ACK reply 0x%02lx (data reg=0x%08lx)\n",
             (v >> 24) & 0xff, v);
         return -1;
     }
@@ -1272,21 +1198,21 @@ static BOOL intelhd_dp_edid_read(struct IntelHDCardData *carddata, ULONG aux_ctl
                               DP_AUX_I2C_WRITE | DP_AUX_I2C_MOT,
                               edid_addr, NULL, 0) != 0)
     {
-        bug("[IntelHD] aux: EDID write-bare failed\n");
+        intellog("[IntelHD] aux: EDID write-bare failed\n");
         return FALSE;
     }
     if (intelhd_dp_aux_transfer(carddata, aux_ctl, aux_data,
                               DP_AUX_I2C_WRITE | DP_AUX_I2C_MOT,
                               edid_addr, &offset, 1) != 0)
     {
-        bug("[IntelHD] aux: EDID offset write failed\n");
+        intellog("[IntelHD] aux: EDID offset write failed\n");
         return FALSE;
     }
     if (intelhd_dp_aux_transfer(carddata, aux_ctl, aux_data,
                               DP_AUX_I2C_READ | DP_AUX_I2C_MOT,
                               edid_addr, NULL, 0) != 0)
     {
-        bug("[IntelHD] aux: EDID read-bare failed\n");
+        intellog("[IntelHD] aux: EDID read-bare failed\n");
         return FALSE;
     }
     for (i = 0; i < 128; i += 16)
@@ -1295,7 +1221,7 @@ static BOOL intelhd_dp_edid_read(struct IntelHDCardData *carddata, ULONG aux_ctl
                                   DP_AUX_I2C_READ | DP_AUX_I2C_MOT,
                                   edid_addr, &edid[i], 16) != 0)
         {
-            bug("[IntelHD] aux: EDID read at %d failed\n", i);
+            intellog("[IntelHD] aux: EDID read at %d failed\n", i);
             return FALSE;
         }
     }
@@ -1303,7 +1229,7 @@ static BOOL intelhd_dp_edid_read(struct IntelHDCardData *carddata, ULONG aux_ctl
     if (intelhd_dp_aux_transfer(carddata, aux_ctl, aux_data,
                               DP_AUX_I2C_READ, edid_addr, NULL, 0) != 0)
     {
-        bug("[IntelHD] aux: EDID close failed\n");
+        intellog("[IntelHD] aux: EDID close failed\n");
         return FALSE;
     }
 
@@ -1450,7 +1376,7 @@ BOOL intelhd_read_edid_preferred(struct IntelHDCardData *carddata, APTR mode_arg
 
     if (!intelhd_edid_is_valid(edid))
     {
-        bug("[IntelHD] aux: EDID invalid, first bytes: %02x %02x %02x %02x %02x %02x %02x %02x / %02x %02x %02x %02x %02x %02x %02x %02x\n",
+        intellog("[IntelHD] aux: EDID invalid, first bytes: %02x %02x %02x %02x %02x %02x %02x %02x / %02x %02x %02x %02x %02x %02x %02x %02x\n",
             edid[0], edid[1], edid[2], edid[3], edid[4], edid[5], edid[6], edid[7],
             edid[8], edid[9], edid[10], edid[11], edid[12], edid[13], edid[14], edid[15]);
         return FALSE;
@@ -1458,7 +1384,7 @@ BOOL intelhd_read_edid_preferred(struct IntelHDCardData *carddata, APTR mode_arg
 
     if (!intelhd_edid_parse_preferred(edid, mode))
     {
-        bug("[IntelHD] aux: EDID has no usable DTD\n");
+        intellog("[IntelHD] aux: EDID has no usable DTD\n");
         return FALSE;
     }
 
@@ -1488,13 +1414,13 @@ int intelhd_read_edid_modes(struct IntelHDCardData *carddata, APTR modes_arg, in
         return 0;
     if (!intelhd_edid_is_valid(edid))
     {
-        bug("[IntelHD] aux: EDID invalid\n");
+        intellog("[IntelHD] aux: EDID invalid\n");
         return 0;
     }
 
     count = intelhd_edid_parse_modes(edid, modes, max);
     if (count < 1)
-        bug("[IntelHD] aux: EDID has no usable DTD\n");
+        intellog("[IntelHD] aux: EDID has no usable DTD\n");
     return count;
 }
 
@@ -1509,11 +1435,11 @@ static BOOL intelhd_dp_link_train(struct IntelHDCardData *carddata)
     ULONG dp_tp_ctl = DP_TP_CTL_PORT(port);
     int tries;
 
-    /* Probe the AUX channels to find which one the sink is on. On Skylake DDI
-     * E shares its PHY/IO with DDI A, so the AUX channel != port. Start with
-     * the topology's channel (display_aux) and stop at the first real DPCD rev:
-     * probing the unused channels makes each mode set pay several AUX transfer
-     * timeouts (the "aux: chan N read failed" lines) for no benefit. */
+    /* Probe the AUX channels to find which one the sink is on. On Gen 9 DDI
+     * E shares its PHY/IO with DDI A, so the AUX channel differs from the DDI
+     * port. Start with the topology's channel (display_aux) and stop at the
+     * first real DPCD rev: probing unused channels makes each mode set pay
+     * several AUX transfer timeouts. */
     {
         static const ULONG chans[5] = { 0x64010, 0x64110, 0x64210, 0x64310, 0x64410 };
         int c, k, found = -1;
@@ -1526,7 +1452,7 @@ static BOOL intelhd_dp_link_train(struct IntelHDCardData *carddata)
             c = (start + k) % 5;
             if (intelhd_dp_dpcd_read(carddata, chans[c], chans[c] + 4, 0x000, &r, 1) == 0)
             {
-                bug("[IntelHD] aux: chan %d (0x%lx) DPCD rev = 0x%02x\n", c, chans[c], r);
+                intellog("[IntelHD] aux: chan %d (0x%lx) DPCD rev = 0x%02x\n", c, chans[c], r);
                 if (r != 0 && r != 0xFF)
                 {
                     found = c;
@@ -1534,7 +1460,7 @@ static BOOL intelhd_dp_link_train(struct IntelHDCardData *carddata)
                 }
             }
             else
-                bug("[IntelHD] aux: chan %d (0x%lx) read failed\n", c, chans[c]);
+                intellog("[IntelHD] aux: chan %d (0x%lx) read failed\n", c, chans[c]);
         }
         if (found >= 0)
         {
@@ -1542,29 +1468,29 @@ static BOOL intelhd_dp_link_train(struct IntelHDCardData *carddata)
             carddata->display_aux = aux;
             aux_ctl = DDI_AUX_CTL_PORT(aux);
             aux_data = DDI_AUX_DATA_PORT(aux);
-            bug("[IntelHD] aux: using AUX channel %lu (ctl=0x%lx)\n", aux, aux_ctl);
+            intellog("[IntelHD] aux: using AUX channel %lu (ctl=0x%lx)\n", aux, aux_ctl);
         }
     }
 
     /* Read DPCD revision to confirm the AUX channel works at all */
     if (intelhd_dp_dpcd_read(carddata, aux_ctl, aux_data, 0x000, buf, 1) < 0)
     {
-        bug("[IntelHD] aux: DPCD rev read failed\n");
+        intellog("[IntelHD] aux: DPCD rev read failed\n");
         return FALSE;
     }
-    bug("[IntelHD] aux: DPCD rev = 0x%02x\n", buf[0]);
+    intellog("[IntelHD] aux: DPCD rev = 0x%02x\n", buf[0]);
 
     /* Link config: HBR (2.7 Gb/s) + 2 lanes (enhanced frame) */
     buf[0] = DP_LINK_BW_2_7;
     if (intelhd_dp_dpcd_write(carddata, aux_ctl, aux_data, DPCD_LINK_BW_SET, buf, 1) < 0)
     {
-        bug("[IntelHD] aux: LINK_BW_SET write failed\n");
+        intellog("[IntelHD] aux: LINK_BW_SET write failed\n");
         return FALSE;
     }
     buf[0] = 2 | DP_LANE_COUNT_ENHANCED_FRAME_EN;
     if (intelhd_dp_dpcd_write(carddata, aux_ctl, aux_data, DPCD_LANE_COUNT_SET, buf, 1) < 0)
     {
-        bug("[IntelHD] aux: LANE_COUNT_SET write failed\n");
+        intellog("[IntelHD] aux: LANE_COUNT_SET write failed\n");
         return FALSE;
     }
 
@@ -1582,7 +1508,7 @@ static BOOL intelhd_dp_link_train(struct IntelHDCardData *carddata)
     buf[2] = 0;  /* lane 1 voltage swing/pre-emphasis */
     if (intelhd_dp_dpcd_write(carddata, aux_ctl, aux_data, DPCD_TRAINING_PATTERN, buf, 3) < 0)
     {
-        bug("[IntelHD] aux: PAT1 write failed\n");
+        intellog("[IntelHD] aux: PAT1 write failed\n");
         return FALSE;
     }
     intelhd_delay(carddata, 100000);
@@ -1598,7 +1524,7 @@ static BOOL intelhd_dp_link_train(struct IntelHDCardData *carddata)
     }
     if (tries == 10)
     {
-        bug("[IntelHD] aux: clock recovery failed (status 0x%02x)\n", status[0]);
+        intellog("[IntelHD] aux: clock recovery failed (status 0x%02x)\n", status[0]);
         return FALSE;
     }
 
@@ -1616,7 +1542,7 @@ static BOOL intelhd_dp_link_train(struct IntelHDCardData *carddata)
         buf[0] = vswing0 | (preemp0 << 2);
         buf[1] = vswing1 | (preemp1 << 2);
         intelhd_dp_dpcd_write(carddata, aux_ctl, aux_data, DPCD_TRAINING_LANE0, buf, 2);
-        bug("[IntelHD] aux: adjust req 0x%02x -> lane0=0x%02x lane1=0x%02x\n",
+        intellog("[IntelHD] aux: adjust req 0x%02x -> lane0=0x%02x lane1=0x%02x\n",
             adj, buf[0], buf[1]);
     }
 
@@ -1625,7 +1551,7 @@ static BOOL intelhd_dp_link_train(struct IntelHDCardData *carddata)
     buf[0] = DP_TRAINING_PATTERN_2 | DP_LINK_SCRAMBLING_DISABLE;
     if (intelhd_dp_dpcd_write(carddata, aux_ctl, aux_data, DPCD_TRAINING_PATTERN, buf, 1) < 0)
     {
-        bug("[IntelHD] aux: PAT2 write failed\n");
+        intellog("[IntelHD] aux: PAT2 write failed\n");
         return FALSE;
     }
     intelhd_delay(carddata, 100000);
@@ -1640,7 +1566,7 @@ static BOOL intelhd_dp_link_train(struct IntelHDCardData *carddata)
     }
     if (tries == 10)
     {
-        bug("[IntelHD] aux: channel equalization failed (status 0x%02x)\n", status[0]);
+        intellog("[IntelHD] aux: channel equalization failed (status 0x%02x)\n", status[0]);
         return FALSE;
     }
 
@@ -1710,11 +1636,11 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
     vsync_end   = mode->vsync_end;
     vtotal      = mode->vtotal;
 
-    D(bug("[IntelHD] set_mode: %ux%u@%u clk=%u h=%u-%u/%u v=%u-%u/%u pitch=%lu bpp=%lu\n",
+    printk(KERN_DEBUG "[IntelHD] set_mode: %ux%u@%u clk=%u h=%u-%u/%u v=%u-%u/%u pitch=%lu bpp=%lu\n",
         (unsigned)hdisplay, (unsigned)vdisplay, (unsigned)mode->vrefresh,
         (unsigned)mode->clock,
         (unsigned)hsync_start, (unsigned)hsync_end, (unsigned)htotal,
-        (unsigned)vsync_start, (unsigned)vsync_end, (unsigned)vtotal, pitch, bpp));
+        (unsigned)vsync_start, (unsigned)vsync_end, (unsigned)vtotal, pitch, bpp);
     IBUG("[IntelHD] set_mode: %ux%u@%u clk=%u pitch=%lu bpp=%lu plane_fmt=0x%08lx\n",
         (unsigned)hdisplay, (unsigned)vdisplay, (unsigned)mode->vrefresh,
         (unsigned)mode->clock, pitch, bpp, (unsigned long)plane_ctl_format);
@@ -1760,38 +1686,8 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
         ULONG sw = carddata->mode_width, sh = carddata->mode_height;
         ULONG pw = carddata->panel_width, ph = carddata->panel_height;
 
-        if (intelhd_edp_experiment(carddata))
         {
-            /*
-             * HSW panel-fitter experiment (allowlisted machines only).
-             * Keep the real source (PIPESRC/plane/stride = requested mode)
-             * and let the display engine's PF scale it. No CPU scaling.
-             */
-            ULONG dw, dh, dx, dy;
-#if INTELHD_EDP_STRETCH
-            dw = pw; dh = ph; dx = 0; dy = 0;
-#elif INTELHD_EDP_ASPECT
-            if (sw * ph <= sh * pw) { dh = ph; dw = (sw * ph) / sh; }
-            else                    { dw = pw; dh = (sh * pw) / sw; }
-            dx = (pw - dw) / 2;
-            dy = (ph - dh) / 2;
-#else
-            dw = sw; dh = sh; dx = (pw - dw) / 2; dy = (ph - dh) / 2;
-#endif
-            carddata->pf_x = dx;
-            carddata->pf_y = dy;
-            carddata->pf_w = dw;
-            carddata->pf_h = dh;
-            carddata->scanout_x = 0;
-            carddata->scanout_y = 0;
-            carddata->scanout_w = sw;
-            carddata->scanout_h = sh;
-            bug("[IntelHD] eDP PF experiment: source %lux%lu -> target "
-                "%lux%lu at %lu,%lu\n", sw, sh, dw, dh, dx, dy);
-        }
-        else
-        {
-            /* Stable default for other HSW eDP: 1:1 centered. */
+            /* 1:1 centred desktop in the native panel backbuffer. */
             ULONG native_pitch = pw * 4;
             carddata->scanout_x = (pw - sw) / 2;
             carddata->scanout_y = (ph - sh) / 2;
@@ -1810,13 +1706,13 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
                     arosdrm_clflush((APTR)((IPTR)carddata->gtt_fb + off));
                 __asm__ __volatile__("mfence" ::: "memory");
             }
-            bug("[IntelHD] eDP letterbox: desktop %lux%lu -> native %lux%lu "
+            intellog("[IntelHD] eDP letterbox: desktop %lux%lu -> native %lux%lu "
                 "pitch=%lu\n", sw, sh, pw, ph, (unsigned long)native_pitch);
         }
     }
 
     /*
-     * LEGACY (pre-DDI: Sandy Bridge / Ivy Bridge): no DDI, no DP/HDMI
+     * LEGACY (pre-DDI, Gen 5/6): no DDI, no DP/HDMI
      * transcoder-func, no shared DPLL. External outputs route through FDI to
      * the PCH (HDMI/DVI/VGA); laptops drive the panel through the CPU DP port A
      * (eDP) using one of the regular CPU pipes. All of that (FDI link, PCH
@@ -1827,8 +1723,8 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
      * left a valid one: changing it would desynchronise the PCH side and blank
      * the display. Instead keep the BIOS output timing and use the CPU panel
      * fitter (PF_*) to scale the requested desktop mode up/down to it. This is
-     * the same model as the Haswell/Broadwell eDP path. The plane itself uses
-     * the pre-SKL DSPCNTR encoding + stride-in-bytes (computed above).
+     * the same model as the Gen 7.5/8 eDP path. The plane itself uses
+     * the pre-Gen9 DSPCNTR encoding + stride-in-bytes (computed above).
      */
     if (carddata->output_type == INTEL_OUTPUT_LEGACY)
     {
@@ -1838,7 +1734,7 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
 
         pipe = (carddata->display_pipe != 0xFFFFFFFF) ? carddata->display_pipe : 0;
         /*
-         * SNB/IVB have no TRANSCODER_EDP/PIPE_EDP block (0x6f000/0x7f000).
+         * Gen 5/6 have no TRANSCODER_EDP/PIPE_EDP block (0x6f000/0x7f000).
          * Both the CPU DP-A eDP panel and the FDI/PCH external path use the
          * regular CPU pipe timing/config registers. The pipe comes from the
          * probe (DP_A pipe-select for eDP, active plane for FDI/PCH).
@@ -1869,13 +1765,13 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
         scale = (out_w != hdisplay || out_h != vdisplay);
 
         /* What the pipe is scanning out right now (PIPESRC: [31:16]=w-1,
-         * [15:0]=h-1). On IVB the BIOS often boots a 1024x768 source scaled
+         * [15:0]=h-1). On Gen 6 the BIOS often boots a 1024x768 source scaled
          * by the panel fitter to a 1920x1080 output timing. */
         cur_src = INTEL_READ(carddata, PIPESRC_REG(pipe));
         cur_w = ((cur_src >> 16) & 0xffff) + 1;
         cur_h = (cur_src & 0xffff) + 1;
 
-        bug("[IntelHD] legacy mode set: %lux%lu (source was %lux%lu) -> output "
+        intellog("[IntelHD] legacy mode set: %lux%lu (source was %lux%lu) -> output "
             "%lux%lu pipe=%lu pitch=%lu bpp=%lu pfit=%d (%s)\n",
             hdisplay, vdisplay, cur_w, cur_h, out_w, out_h, pipe, pitch, bpp,
             (int)scale, carddata->is_edp ? "eDP" : "FDI/PCH");
@@ -1891,12 +1787,12 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
         {
             INTEL_WRITE(carddata, pl + 0x04, 0);      /* PRI_LINOFF */
             INTEL_WRITE(carddata, pl + 0x08, plane_stride);
-            /* SNB/IVB have no PRI_POS/PRI_SIZE registers (those offsets are
+            /* Gen 5/6 have no PRI_POS/PRI_SIZE registers (those offsets are
              * reserved); the primary plane always covers the pipe source. */
             INTEL_WRITE(carddata, pl + 0x1c, carddata->gtt_fb_offset); /* PRI_SURF */
             INTEL_WRITE(carddata, pl + 0x24, 0);      /* PRI_TILEOFF */
             INTEL_WRITE(carddata, pl, 0x80000000UL | plane_ctl_format);
-            bug("[IntelHD] legacy set (same source %lux%lu): PIPESRC=0x%08lx "
+            intellog("[IntelHD] legacy set (same source %lux%lu): PIPESRC=0x%08lx "
                 "DSPCNTR=0x%08lx STRIDE=0x%08lx PF_CTL=0x%08lx PF_WIN_SZ=0x%08lx\n",
                 hdisplay, vdisplay, INTEL_READ(carddata, PIPESRC_REG(pipe)),
                 INTEL_READ(carddata, pl), INTEL_READ(carddata, pl + 0x08),
@@ -1936,7 +1832,7 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
         /* Panel fitter DESTINATION = BIOS output (FDI/PCH timing or panel).
          * Keep the fitter armed even at 1:1: the BIOS is usually running it
          * to scale the desktop to the sink timing, and leaving the block
-         * untouched avoids another live state change. IVB/HSW additionally
+         * untouched avoids another live state change. Gen 6/7.5 additionally
          * select the pipe in PF_CTL. */
         {
             ULONG pf_ctl = PF_ENABLE | PF_FILTER_MED_3x3;
@@ -1950,8 +1846,8 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
         }
 
         /* Plane geometry: PRI_LINOFF/PRI_STRIDE(bytes)/PRI_SURF/PRI_TILEOFF.
-         * SNB/IVB have no PRI_POS/PRI_SIZE registers (0x7018c/0x70190 are
-         * reserved; the primary plane always covers the pipe source, see IVB
+         * Gen 5/6 have no PRI_POS/PRI_SIZE registers (0x7018c/0x70190 are
+         * reserved; the primary plane always covers the pipe source, see Gen 6
          * PRM Vol3 Pt3 "Pipe source size can be changed on the fly when panel
          * fitting is enabled"). */
         INTEL_WRITE(carddata, pl + 0x04, 0);
@@ -1966,7 +1862,7 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
         }
         INTEL_WRITE(carddata, pl, 0x80000000UL | plane_ctl_format);  /* DSPCNTR on */
 
-        bug("[IntelHD] legacy set (new source %lux%lu): HTOTAL=0x%08lx "
+        intellog("[IntelHD] legacy set (new source %lux%lu): HTOTAL=0x%08lx "
             "PIPESRC=0x%08lx PIPECONF=0x%08lx DSPCNTR=0x%08lx PF_CTL=0x%08lx "
             "PF_WIN_SZ=0x%08lx\n",
             hdisplay, vdisplay, INTEL_READ(carddata, tb + 0x00),
@@ -1997,13 +1893,12 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
         ULONG out_h = carddata->bios_vdisplay;
         ULONG pconf;
         /*
-         * fix11 restarts the pipe unconditionally on the fixed-panel path
-         * (plane off, PIPECONF off, reprogram PIPESRC/plane, PIPECONF on).
-         * This is required to latch the new DSPCNTR format/stride/size.
-         * For the internal DP panel, restarting the pipe on every
-         * resolution change eventually loses the BIOS-trained DP link
-         * (1920 -> 1024 works, back to 1920 white). Do the initial restart
-         * only, then update PIPESRC/fitter/plane live.
+         * The fixed-panel path restarts the pipe (plane off, PIPECONF off,
+         * reprogram PIPESRC/plane, PIPECONF on) to latch the new DSPCNTR
+         * format/stride/size. For the internal DP panel, restarting the pipe
+         * on every resolution change can lose the BIOS-trained DP link; do
+         * the initial restart and scaled-mode restarts, then update the
+         * native return live.
          */
         BOOL scaled = (hdisplay != out_w || vdisplay != out_h);
         BOOL restart_pipe = TRUE;
@@ -2025,7 +1920,7 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
             out_h = vdisplay;
         }
 
-        bug("[IntelHD] fixed panel (type %d): mode %lux%lu, sink %lux%lu, "
+        intellog("[IntelHD] fixed panel (type %d): mode %lux%lu, sink %lux%lu, "
             "trans=%lu pipe=%lu (BIOS link kept)\n",
             carddata->output_type,
             hdisplay, vdisplay, out_w, out_h, ft, fp);
@@ -2033,8 +1928,8 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
         /*
          * Plane off. For a DP fixed panel, stop the pipe so the scaler/PIPESRC
          * relatches. For HDMI/DVI, keep the pipe running: PIPESRC and the
-         * panel fitter are double-buffered, and stopping the pipe disturbed the
-         * BIOS-established DVI stream on the ASUS (intermittent white screen).
+         * panel fitter are double-buffered, and stopping the pipe disturbs the
+         * BIOS-established DVI stream.
          */
         /*
          * Always blank the plane so a DSPCNTR format/stride change latches;
@@ -2059,7 +1954,7 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
                     ((hdisplay - 1) << 16) | (vdisplay - 1));
 
         /* Panel fitter destination = the BIOS sink/transcoder timing.
-         * fix11: enable it only when scaling; at 1:1 leave PF_CTL/WIN_SZ 0. */
+         * Enable it only when scaling; at 1:1 leave PF_CTL/WIN_SZ 0. */
         if (hdisplay != out_w || vdisplay != out_h)
         {
             ULONG pf_ctl = PF_ENABLE | PF_FILTER_MED_3x3;
@@ -2083,7 +1978,7 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
         INTEL_WRITE(carddata, fpl + 0x0c, 0);
         INTEL_WRITE(carddata, fpl + 0x10,
                     (hdisplay - 1) | ((vdisplay - 1) << 16));
-        /* Gen 50/60 use the second WB window (16 MB); Haswell stays at 0. */
+        /* Gen 50/60 use the second WB window (16 MB); Gen 70 stays at 0. */
         INTEL_WRITE(carddata, fpl + 0x1c, carddata->gtt_fb_offset);
         INTEL_WRITE(carddata, fpl + 0x24, 0);
 
@@ -2114,19 +2009,16 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
     if (carddata->is_edp)
     {
         /*
-         * eDP fixed panel (laptop). The panel fitter (SKL pipe scaler) drives
+         * eDP fixed panel (laptop). The panel fitter (Gen 9 pipe scaler) drives
          * the fixed-timing panel: the scaler SOURCE is PIPESRC (= the selected
          * user mode) and the DESTINATION is PS_WIN_SZ (= panel native), exactly
          * as the BIOS leaves it at boot.
          *
          * KEY: the scaler re-latches its source size only when the pipe is
-         * disabled while the SCALER + PIPESRC are reprogrammed, then the pipe
-         * is re-enabled last (Linux haswell_crtc_enable order: pipe OFF ->
-         * set_pipe_src_size + skylake_pfit_enable -> intelhd_enable_pipe ->
-         * intelhd_enable_plane). Writes made while the pipe is RUNNING are
-         * silently ignored by the hardware, which is why the previous code
-         * "changed PIPESRC but nothing rescales" and why smaller
-         * planes-than-source modes rendered as garbage.
+         * disabled while the scaler + PIPESRC are reprogrammed, then the pipe
+         * is re-enabled last (pipe off -> PIPESRC/scaler setup -> pipe on ->
+         * plane on). Writes made while the pipe is running are ignored by the
+         * hardware.
          *
          * The EDP transcoder timing is left EXACTLY as the BIOS left it (this
          * panel's BIOS never programs HTOTAL_EDP/VTOTAL_EDP, the fitter drives
@@ -2163,13 +2055,13 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
         IBUG("[IntelHD] edp scaler: %lux%lu -> %lux%lu hscale=0x%lx vscale=0x%lx\n",
             hdisplay, vdisplay, pw, ph, hscale, vscale);
 
-        /* Disable: plane -> pipe -> scaler/fitter (haswell_crtc_disable order) */
+        /* Disable order: plane -> pipe -> scaler/fitter */
         INTEL_WRITE(carddata, PLANE_CTL_A, 0);
         INTEL_WRITE(carddata, PIPECONF_EDP, 0x00000000);      /* pipe off */
         intelhd_delay(carddata, 20000);
         if (carddata->Generation >= 90)
         {
-            INTEL_WRITE(carddata, PS_CTRL_A, 0);              /* SKL scaler off */
+            INTEL_WRITE(carddata, PS_CTRL_A, 0);              /* pipe scaler off */
             INTEL_WRITE(carddata, PS_WIN_SZ_A, 0);
             INTEL_WRITE(carddata, PS_WIN_POS_A, 0);
         }
@@ -2181,10 +2073,10 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
         }
 
         /* Scaler SOURCE = user mode. PIPE_SRCSZ is double-buffered at the
-         * start of vertical blank; only pipe A/B/C have this register (HSW
-         * PRM), and the eDP transcoder is fed from pipe A. Do NOT write
-         * DSP_SIZE (0x70190): the HSW primary plane has no PRI_SIZE and
-         * Linux i9xx_plane_update() does not program it. */
+         * start of vertical blank; only pipe A/B/C have this register on
+         * Gen 7.5, and the eDP transcoder is fed from pipe A. Do not write
+         * DSP_SIZE (0x70190): that generation has no primary-plane size
+         * register. */
         INTEL_WRITE(carddata, PIPESRC_A, ((hdisplay - 1) << 16) | (vdisplay - 1));
         INTEL_WRITE(carddata, PIPEMISC_A, PIPEMISC_DITHER_6_BPC | PIPEMISC_DITHER_ENABLE);
 
@@ -2311,10 +2203,10 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
         INTEL_WRITE(carddata, PLANE_POS_A, 0);
         INTEL_WRITE(carddata, PLANE_OFFSET_A, 0);
         /*
-         * Gen9+ (Skylake/Kaby Lake) DO have a PLANE_SIZE register and
-         * require it; the BIOS left it at 1024x768 on the KBL eDP, so the
-         * 1366x768 desktop only covered part of the screen. HSW has no
-         * primary-plane size register (PIPE_SRCSZ is the source size).
+         * Gen 9+ have a PLANE_SIZE register and require it to be programmed;
+         * the BIOS may leave it at a different size than the selected mode.
+         * Gen 7.5 has no primary-plane size register (PIPE_SRCSZ is the
+         * source size).
          */
         if (carddata->Generation >= 90)
             INTEL_WRITE(carddata, PLANE_SIZE_A,
@@ -2338,8 +2230,8 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
             INTEL_READ(carddata, PIPECONF_EDP));
 
         /*
-         * Pre-Gen9 (Haswell/Broadwell) eDP: the display engine is driven by
-         * the BIOS-established DDI/PHY/PLL. Dump the remaining Haswell-only
+         * Pre-Gen9 (Gen 7.5/8) eDP: the display engine is driven by the
+         * BIOS-established DDI/PHY/PLL. Dump the remaining Gen 7.5-only
          * state (power wells, DDI buffer, eDP transcoder timing) so a failing
          * mode switch on HSW can be diffed against the working BIOS boot.
          */
@@ -2369,8 +2261,8 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
              INTEL_READ(carddata, 0x7f01c),
              INTEL_READ(carddata, 0x7f030));
 
-        /* Laptop HDMI clone: also drive an HDMI monitor on DDI B mirroring
-         * this mode (full bring-up; the BIOS leaves that DDI unpowered). */
+        /* HDMI clone: drive an HDMI monitor on DDI B mirroring this mode.
+         * The BIOS leaves that DDI unpowered, so the clone path programs it. */
         if (carddata->hdmi_clone_enable)
             intelhd_hdmi_clone_update(carddata,
                                     hdisplay, vdisplay, htotal,
@@ -2434,12 +2326,10 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
             scaled = TRUE;
         }
 
-#if INTEL_HDMI_SCALED_REAPPLY
         if (scaled)
             carddata->last_set_reapply = TRUE;
-#endif
 
-        bug("[IntelHD] HDMI/DVI mode set: %lux%lu (out %lux%lu%s) port=%lu trans=%lu pipe=%lu pitch=%lu bpp=%lu\n",
+        intellog("[IntelHD] HDMI/DVI mode set: %lux%lu (out %lux%lu%s) port=%lu trans=%lu pipe=%lu pitch=%lu bpp=%lu\n",
             hdisplay, vdisplay, out_h, out_v, scaled ? " scaled" : "",
             dport, trans, pipe, pitch, bpp);
 
@@ -2451,11 +2341,11 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
             {
                 carddata->dpll_port  = dport;
                 carddata->dpll_clock = want_clock;
-                bug("[IntelHD] HDMI: DPLL1 programmed for port %lu at %llu Hz\n",
+                intellog("[IntelHD] HDMI: DPLL1 programmed for port %lu at %llu Hz\n",
                     dport, want_clock);
             }
             else
-                bug("[IntelHD] HDMI: DPLL1 did not lock for %llu Hz - expecting no sync\n",
+                intellog("[IntelHD] HDMI: DPLL1 did not lock for %llu Hz - expecting no sync\n",
                     want_clock);
         }
 
@@ -2479,12 +2369,13 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
          * (the "startup 1920x1080 only fills part of the screen, full only
          * after a resolution round-trip" symptom).
          */
-        if (!scaled && INTEL_HDMI_PIPESRC_EARLY)
+        if (!scaled)
         {
-            /* Match the known-good round-trip entry: scaler source = the mode.
-             * ONLY for the 1:1 native case: applying it on scaled transitions
-             * perturbs the scaler latch (1024x768 came up garbled in
-             * out_pc_disport_37.log when this was unconditional). */
+            /*
+             * For the 1:1 native case, point PIPESRC at the mode before
+             * disarming the scaler so that the scaler is re-armed from the
+             * same source size it will use.
+             */
             INTEL_WRITE(carddata, PIPESRC_REG(pipe),
                         ((hdisplay - 1) << 16) | (vdisplay - 1));
             IBUG("[IntelHD] hdmi scaler: early PIPESRC=%lux%lu (native 1:1) before disarm\n",
@@ -2525,13 +2416,9 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
         }
 
         /*
-         * EXPERIMENTAL: for a SCALED mode change, drop/re-raise the DDI+pipe
-         * power well to force a clean scaler slate (the latch is otherwise
-         * non-deterministic - §38b). The pipe/plane/DDI are already off here.
-         *
-         * EXPERIMENT: skip the power-cycle for 1280x720 and 1280x800, which
-         * correlated with a hang / 3-screen after the cycle was added. If those
-         * two behave WITH the cycle omitted, the cycle is the trigger for them.
+         * For a scaled mode change, drop/re-raise the DDI+pipe power well to
+         * reset the scaler state. The pipe/plane/DDI are already off here.
+         * 1280x720 and 1280x800 skip the power cycle.
          */
         if (scaled &&
             !(hdisplay == 1280 && vdisplay == 720) &&
@@ -2539,11 +2426,10 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
             intelhd_power_cycle_ddi_well(carddata);
 
         /*
-         * Transcoder timing = the OUTPUT (sink) timing. The plane/PIPESRC =
+         * Transcoder timing = the output (sink) timing. The plane/PIPESRC =
          * the requested mode (the scaler source). When scaled, the pipe scaler
-         * maps source (mode) -> dest (out timing); at 1:1 the scaler is left
-         * armed (it sits in the pixel path on this adapter, proven by the
-         * 1920x1080 test).
+         * maps source (mode) to dest (out timing); at 1:1 the scaler remains
+         * armed with destination equal to the output timing.
          */
         {
             ULONG oht, ovt, ohs, ohe, ovs, ove;
@@ -2575,40 +2461,26 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
         if (carddata->Generation >= 90)
         {
             /*
-             * This DP++/HDMI adapter requires the pipe scaler ARMED even at 1:1:
-             * the option-1 test (scaler DISABLED at 1:1, like Linux) brought the
-             * "sliver" back (out_pc_disport_31.log). So arm it ALWAYS, with
-             * dest = out timing. PS_CTRL = BIOS-proven 0x90800000 (EN | HQ |
-             * filter, no PS_PLANE_SEL); phase is computed from the scale ratio
-             * (1:1 yields the trip bit).
+             * Arm the pipe scaler with destination = output timing at 1:1 as
+             * well as scaled modes. PS_CTRL uses the BIOS value (EN | HQ |
+             * filter, no PS_PLANE_SEL); phase is derived from the scale ratio.
              */
-            if (!scaled && INTEL_HDMI_NATIVE_NO_SCALER)
-            {
-                /* Experiment: 1:1 native driven with NO pipe scaler. */
-                INTEL_WRITE(carddata, ps, 0);
-                INTEL_WRITE(carddata, PS_WIN_SZ_REG(pipe), 0);
-                INTEL_WRITE(carddata, PS_WIN_POS_REG(pipe), 0);
-                IBUG("[IntelHD] hdmi scaler: native 1:1 scaler DISABLED (no-scaler experiment)\n");
-            }
-            else
-            {
-                ULONG hphase = intelhd_skl_scaler_phase(hdisplay, out_h);
-                ULONG vphase = intelhd_skl_scaler_phase(vdisplay, out_v);
+            ULONG hphase = intelhd_skl_scaler_phase(hdisplay, out_h);
+            ULONG vphase = intelhd_skl_scaler_phase(vdisplay, out_v);
 
-                INTEL_WRITE(carddata, ps, 0x90800000UL);
-                INTEL_WRITE(carddata, PS_WIN_SZ_REG(pipe), (out_h << 16) | out_v);
-                INTEL_WRITE(carddata, PS_WIN_POS_REG(pipe), 0);
-                INTEL_WRITE(carddata, PS_HPHASE_REG(pipe),
-                            PS_Y_PHASE(0) | PS_UV_RGB_PHASE(hphase));
-                INTEL_WRITE(carddata, PS_VPHASE_REG(pipe),
-                            PS_Y_PHASE(0) | PS_UV_RGB_PHASE(vphase));
-            }
+            INTEL_WRITE(carddata, ps, 0x90800000UL);
+            INTEL_WRITE(carddata, PS_WIN_SZ_REG(pipe), (out_h << 16) | out_v);
+            INTEL_WRITE(carddata, PS_WIN_POS_REG(pipe), 0);
+            INTEL_WRITE(carddata, PS_HPHASE_REG(pipe),
+                        PS_Y_PHASE(0) | PS_UV_RGB_PHASE(hphase));
+            INTEL_WRITE(carddata, PS_VPHASE_REG(pipe),
+                        PS_Y_PHASE(0) | PS_UV_RGB_PHASE(vphase));
         }
         else if (scaled)
         {
             /*
-             * Pre-Gen9 scaled external output (Haswell/Broadwell) uses the
-             * per-pipe panel fitter instead of the SKL pipe scaler. Without
+             * Pre-Gen9 scaled external output (Gen 7.5/8) uses the
+             * per-pipe panel fitter instead of the Gen 9 pipe scaler. Without
              * this the 1024x768 EDID-less boot source is shown 1:1 in the
              * top-left of a 1080p sink instead of being scaled up like the
              * BIOS did (Linux ironlake_pfit_enable).
@@ -2647,20 +2519,17 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
         IBUG("[IntelHD] hdmi ddi_func=0x%08lx (%s)\n", ddi_func, is_hdmi ? "HDMI" : "DVI");
         INTEL_WRITE(carddata, TRANS_DDI_FUNC(trans), ddi_func);
 
-        if (INTEL_HDMI_DPLL_AFTER_SCALER)
-        {
-            /*
-             * Experiment: re-program the shared DPLL now (after the scaler is
-             * programmed, before the DDI re-arm) so the DDI is clocked after the
-             * scaler geometry is latched. Re-issue TRANS_CLK_SEL too.
-             */
-            if (intelhd_program_ddi_dpll(carddata, dport, want_clock, is_hdmi))
-                IBUG("[IntelHD] hdmi DPLL re-program after scaler: port %lu at %llu Hz\n",
-                    dport, want_clock);
-            else
-                bug("[IntelHD] hdmi DPLL after-scaler: no lock for %llu Hz\n", want_clock);
-            INTEL_WRITE(carddata, TRANS_CLK_SEL(trans), TRANS_CLK_SEL_PORT(dport));
-        }
+        /*
+         * Re-program the shared DPLL after the scaler is written and before
+         * the DDI buffer re-arm, so the DDI is clocked after the scaler
+         * geometry is latched. Re-issue TRANS_CLK_SEL as well.
+         */
+        if (intelhd_program_ddi_dpll(carddata, dport, want_clock, is_hdmi))
+            IBUG("[IntelHD] hdmi DPLL re-program after scaler: port %lu at %llu Hz\n",
+                dport, want_clock);
+        else
+            intellog("[IntelHD] hdmi DPLL after-scaler: no lock for %llu Hz\n", want_clock);
+        INTEL_WRITE(carddata, TRANS_CLK_SEL(trans), TRANS_CLK_SEL_PORT(dport));
 
         /*
          * Re-arm the HDMI DDI buffer for the (possibly new) clock. The BIOS
@@ -2682,13 +2551,13 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
         INTEL_WRITE(carddata, pl, 0x80000000UL | plane_ctl_format); /* plane on */
         INTEL_WRITE(carddata, pl + 0x1c, 0);              /* PLANE_SURF: commit plane state */
 
-        bug("[IntelHD] hdmi readback: HTOTAL=0x%08lx VTOTAL=0x%08lx PIPESRC=0x%08lx FUNC=0x%08lx PIPEACONF=0x%08lx\n",
+        intellog("[IntelHD] hdmi readback: HTOTAL=0x%08lx VTOTAL=0x%08lx PIPESRC=0x%08lx FUNC=0x%08lx PIPEACONF=0x%08lx\n",
             INTEL_READ(carddata, tb + 0x00),
             INTEL_READ(carddata, tb + 0x0c),
             INTEL_READ(carddata, PIPESRC_REG(pipe)),
             INTEL_READ(carddata, TRANS_DDI_FUNC(trans)),
             INTEL_READ(carddata, pc + 0x08));
-        bug("[IntelHD] hdmi readback2: PS_CTRL=0x%08lx PS_WIN_SZ=0x%08lx PS_HPHASE=0x%08lx PS_VPHASE=0x%08lx PLANE_CTL=0x%08lx STRIDE=0x%08lx SIZE=0x%08lx SURF=0x%08lx OFFSET=0x%08lx DDI_BUF=0x%08lx\n",
+        intellog("[IntelHD] hdmi readback2: PS_CTRL=0x%08lx PS_WIN_SZ=0x%08lx PS_HPHASE=0x%08lx PS_VPHASE=0x%08lx PLANE_CTL=0x%08lx STRIDE=0x%08lx SIZE=0x%08lx SURF=0x%08lx OFFSET=0x%08lx DDI_BUF=0x%08lx\n",
             INTEL_READ(carddata, ps),
             INTEL_READ(carddata, PS_WIN_SZ_REG(pipe)),
             INTEL_READ(carddata, PS_HPHASE_REG(pipe)),
@@ -2699,7 +2568,7 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
             INTEL_READ(carddata, pl + 0x1c),
             INTEL_READ(carddata, pl + 0x24),
             INTEL_READ(carddata, DDI_BUF_CTL_PORT(dport)));
-        bug("[IntelHD] hdmi readback3: CLK_SEL=0x%08lx PLANE_SURFLIVE=0x%08lx PIPEDSL=0x%08lx PIPESTAT=0x%08lx WM0=0x%08lx WM_TRANS=0x%08lx BUF_CFG=0x%08lx DPLOCK=0x%08lx\n",
+        intellog("[IntelHD] hdmi readback3: CLK_SEL=0x%08lx PLANE_SURFLIVE=0x%08lx PIPEDSL=0x%08lx PIPESTAT=0x%08lx WM0=0x%08lx WM_TRANS=0x%08lx BUF_CFG=0x%08lx DPLOCK=0x%08lx\n",
             INTEL_READ(carddata, TRANS_CLK_SEL(trans)),
             INTEL_READ(carddata, pl + 0x2c),          /* PLANE_SURFLIVE */
             INTEL_READ(carddata, pc),                 /* PIPEDSL */
@@ -2724,17 +2593,15 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
     }
 
     /*
-     * DP mode set (Linux haswell_crtc_enable/disable order): the pipe TIMING
-     * latches on pipe re-enable, the M/N latches when the DDI buffer is
-     * toggled, and the PHY link must be re-trained over AUX after the DDI
-     * buffer is re-enabled. So: disable plane/transcoder/pipe/DDI/clock, then
-     * re-enable clock+DDI, retrain the link, write M/N+timing, and re-enable
-     * transcoder/pipe/plane.
+     * DP mode set order: the pipe timing latches on pipe re-enable, the M/N
+     * latches when the DDI buffer is toggled, and the PHY link must be
+     * re-trained over AUX after the DDI buffer is re-enabled. So: disable
+     * plane/transcoder/pipe/DDI/clock, then re-enable clock+DDI, retrain the
+     * link, write M/N+timing, and re-enable transcoder/pipe/plane.
      *
-     * The DDI port and AUX channel come from the topology detected at probe time
-     * (carddata->display_port/display_aux), falling back to the historical
-     * Skylake desktop (port E, AUX A). This makes the path work on any DDI
-     * assignment instead of only that one board.
+     * The DDI port and AUX channel come from the topology detected at probe
+     * time (carddata->display_port/display_aux), falling back to port E /
+     * AUX A, so the path works with any DDI assignment.
      */
     dport = ACTIVE_DDI_PORT(carddata);
     daux  = ACTIVE_AUX_CH(carddata);
@@ -2826,9 +2693,8 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
      * hsync/vsync (Linux's intelhd_ddi_enable_transcoder_func also defaults to
      * negative when PHSYNC/PVSYNC are absent).
      *
-     * DDI port field: bits [30:28] = port on SKL/ICL, but Gen 12+ (Tiger Lake)
-     * moved it to bits [30:27] with the port value offset by +1
-     * (TGL_TRANS_DDI_PORT_SHIFT / TGL_TRANS_DDI_SELECT_PORT in Linux i915). */
+     * DDI port field: bits [30:28] = port on Gen 9-Gen 11; Gen 12+ moved it
+     * to bits [30:27] with the port value offset by +1. */
     {
         ULONG ddi_func = 0x82000002;  /* ENABLE + DP SST + 8bpc + 2 lanes + bit1 */
         ULONG port_sel;
@@ -2896,13 +2762,12 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
 }
 
 /*
- * HDMI clone bring-up on DDI port B (port index 1). Used on laptops (eDP on
- * DDI A) to drive an HDMI monitor on DDI B as a SECOND output mirroring the
- * active mode. This is the "full HDMI bring-up" path: the BIOS leaves the HDMI
- * DDI unpowered, so we program the shared DPLL (HDMI WRPLL), the DDI buffer,
- * the transcoder clock and a second pipe/plane from scratch.
+ * HDMI clone on DDI port B (port index 1). Drives an HDMI monitor on DDI B as
+ * a second output mirroring the active mode from the internal panel. The BIOS
+ * leaves the HDMI DDI unpowered, so this path programs the shared DPLL (HDMI
+ * WRPLL), DDI buffer, transcoder clock and a second pipe/plane from scratch.
  *
- * Registers (Skylake, port B, transcoder/pipe B):
+ * Registers (Gen 9, port B, transcoder/pipe B):
  *   DPLL1 via LCPLL2_CTL (0x46014), DPLL_STATUS bit8 lock.
  *   DPLL_CTRL1 0x6C058, DPLL_CTRL2 0x6C05C (DDI B sel/override bits 3,4).
  *   TRANS_CLK_SEL_B 0x46144 = TRANS_CLK_SEL_PORT(1) = (1+1)<<29.
@@ -2910,8 +2775,8 @@ static BOOL intelhd_set_mode_impl(struct IntelHDCardData *carddata, APTR mode_ar
  *   Transcoder/pipe B: timing 0x61000.., PIPECONF 0x71008, plane 0x71180,
  *   PIPESRC 0x6101c, TRANS_DDI_FUNC_CTL_B 0x61400.
  *
- * The plane B scans the SAME GTT framebuffer, so both displays show the same
- * content (clone). Only correct for the laptop's DDI-B HDMI mapping.
+ * The plane B scans the same GTT framebuffer, so both displays show the same
+ * content (clone). This path assumes the DDI-B HDMI mapping.
  */
 static void intelhd_hdmi_clone_update(struct IntelHDCardData *carddata,
                                     ULONG hdisplay, ULONG vdisplay,
@@ -3040,7 +2905,7 @@ BOOL intelhd_set_mode(struct IntelHDCardData *carddata, APTR mode_arg, ULONG pit
 
     if (carddata->in_mode_set)
     {
-        bug("[IntelHD] set_mode: re-entered - skipping nested mode set\n");
+        intellog("[IntelHD] set_mode: re-entered - skipping nested mode set\n");
         return TRUE;   /* report success so the caller does not retry/abort */
     }
 
@@ -3050,10 +2915,9 @@ BOOL intelhd_set_mode(struct IntelHDCardData *carddata, APTR mode_arg, ULONG pit
     if (ret && carddata->last_set_reapply)
     {
         /*
-         * Re-apply the exact same mode once more (genuine hardware re-program,
-         * bypassing the same-mode early-return), emulating what a full screen
-         * reopen (ScreenMode TEST) does. Works around the Skylake pipe/link
-         * latch non-determinism.
+         * Re-apply the exact same mode once more (a genuine hardware
+         * re-program, bypassing the same-mode early-return), matching the
+         * second program path performed by a full screen reopen.
          */
         IBUG("[IntelHD] set_mode: re-applying mode once (reapply workaround)\n");
         carddata->force_mode_set = TRUE;

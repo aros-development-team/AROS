@@ -20,6 +20,7 @@
 #include <string.h>
 #include <aros/debug.h>
 #include <proto/exec.h>
+#include <linux/printk.h>
 
 #include <libdrm/arosdrm.h>
 #include <intel_bufmgr.h>
@@ -63,8 +64,8 @@ drm_intel_bufmgr *drm_intel_bufmgr_gem_init(int fd, int batch_size)
 {
     drm_intel_bufmgr_gem *bufmgr;
 
-    D(bug("[AROS libdrm] drm_intel_bufmgr_gem_init(fd=%d, batch_size=%d)\n",
-        fd, batch_size));
+    if (DEBUG) printk(KERN_DEBUG "[AROS libdrm] drm_intel_bufmgr_gem_init(fd=%d, batch_size=%d)\n",
+        fd, batch_size);
 
     bufmgr = (drm_intel_bufmgr_gem *)AllocVec(sizeof(drm_intel_bufmgr_gem), MEMF_CLEAR);
     if (!bufmgr)
@@ -101,7 +102,7 @@ drm_intel_bo *drm_intel_bo_alloc(drm_intel_bufmgr *bufmgr,
     if (!bufmgr)
         return NULL;
 
-    D(bug("[AROS libdrm] bo_alloc: size=%lu, align=%u\n", size, alignment));
+    if (DEBUG) printk(KERN_DEBUG "[AROS libdrm] bo_alloc: size=%lu, align=%u\n", size, alignment);
 
     bo_gem = (drm_intel_bo_gem *)AllocVec(sizeof(drm_intel_bo_gem), MEMF_CLEAR);
     if (!bo_gem)
@@ -113,7 +114,7 @@ drm_intel_bo *drm_intel_bo_alloc(drm_intel_bufmgr *bufmgr,
     ret = drmIoctl(bg->fd, DRM_IOCTL_I915_GEM_CREATE, &create);
     if (ret)
     {
-        D(bug("[AROS libdrm] GEM_CREATE failed: %d\n", ret));
+        if (DEBUG) printk(KERN_DEBUG "[AROS libdrm] GEM_CREATE failed: %d\n", ret);
         FreeVec(bo_gem);
         return NULL;
     }
@@ -129,9 +130,9 @@ drm_intel_bo *drm_intel_bo_alloc(drm_intel_bufmgr *bufmgr,
     bo_gem->tiling_mode = I915_TILING_NONE;
     bo_gem->refcount = 1;
 
-    D(bug("[AROS libdrm] bo_alloc: handle=%u size=%lu offset64=0x%llx "
+    if (DEBUG) printk(KERN_DEBUG "[AROS libdrm] bo_alloc: handle=%u size=%lu offset64=0x%llx "
         "refcount=%d\n", bo_gem->base.handle, size,
-        (unsigned long long)bo_gem->base.offset64, bo_gem->refcount));
+        (unsigned long long)bo_gem->base.offset64, bo_gem->refcount);
 
     return &bo_gem->base;
 }
@@ -145,8 +146,8 @@ void drm_intel_bo_reference(drm_intel_bo *bo)
 
     bo_gem->refcount++;
 
-    D(bug("[AROS libdrm] bo_reference: handle=%u refcount=%d\n",
-        bo->handle, bo_gem->refcount));
+    if (DEBUG) printk(KERN_DEBUG "[AROS libdrm] bo_reference: handle=%u refcount=%d\n",
+        bo->handle, bo_gem->refcount);
 }
 
 void drm_intel_bo_unreference(drm_intel_bo *bo)
@@ -160,12 +161,12 @@ void drm_intel_bo_unreference(drm_intel_bo *bo)
     if (bo_gem->refcount > 1)
     {
         bo_gem->refcount--;
-        D(bug("[AROS libdrm] bo_unreference: handle=%u refcount=%d\n",
-            bo->handle, bo_gem->refcount));
+        if (DEBUG) printk(KERN_DEBUG "[AROS libdrm] bo_unreference: handle=%u refcount=%d\n",
+            bo->handle, bo_gem->refcount);
         return;
     }
 
-    D(bug("[AROS libdrm] bo_unreference/free: handle=%u\n", bo->handle));
+    if (DEBUG) printk(KERN_DEBUG "[AROS libdrm] bo_unreference/free: handle=%u\n", bo->handle);
 
     /* Last reference: release the relocation targets this BO (a batch)
      * referenced, then free the backing store and the BO itself. */
@@ -229,13 +230,13 @@ int drm_intel_bo_subdata(drm_intel_bo *bo, unsigned long offset,
 
     if (offset > bo->size || size > bo->size - offset)
     {
-        D(bug("[AROS libdrm] bo_subdata: OOB offset=%lu size=%lu bosize=%lu\n",
-            offset, size, bo->size));
+        if (DEBUG) printk(KERN_DEBUG "[AROS libdrm] bo_subdata: OOB offset=%lu size=%lu bosize=%lu\n",
+            offset, size, bo->size);
         return -1;
     }
 
-    D(bug("[AROS libdrm] bo_subdata: handle=%u, offset=%lu, size=%lu\n",
-        bo->handle, offset, size));
+    if (DEBUG) printk(KERN_DEBUG "[AROS libdrm] bo_subdata: handle=%u, offset=%lu, size=%lu\n",
+        bo->handle, offset, size);
 
     memset(&pwrite, 0, sizeof(pwrite));
     pwrite.handle = bo->handle;
@@ -257,8 +258,8 @@ int drm_intel_bo_get_subdata(drm_intel_bo *bo, unsigned long offset,
 
     if (offset > bo->size || size > bo->size - offset)
     {
-        D(bug("[AROS libdrm] bo_get_subdata: OOB offset=%lu size=%lu bosize=%lu\n",
-            offset, size, bo->size));
+        if (DEBUG) printk(KERN_DEBUG "[AROS libdrm] bo_get_subdata: OOB offset=%lu size=%lu bosize=%lu\n",
+            offset, size, bo->size);
         return -1;
     }
 
@@ -359,9 +360,9 @@ int drm_intel_bo_mrb_exec(drm_intel_bo *bo, int used,
     execbuf.DR4 = DR4;
     execbuf.flags = flags;
 
-    D(bug("[AROS libdrm] bo_mrb_exec: handle=%u, used=%d, flags=%u, "
+    if (DEBUG) printk(KERN_DEBUG "[AROS libdrm] bo_mrb_exec: handle=%u, used=%d, flags=%u, "
         "nobjects=%d, relocs=%d\n", bo->handle, used, flags, nobjects,
-        batch_gem->reloc_count));
+        batch_gem->reloc_count);
 
     ret = drmIoctl(((drm_intel_bufmgr_gem *)bo->bufmgr)->fd,
                     DRM_IOCTL_I915_GEM_EXECBUFFER2, &execbuf);
@@ -444,9 +445,9 @@ int drm_intel_bo_emit_reloc(drm_intel_bo *bo, uint32_t offset,
      * submitting) without the target vanishing before the execbuffer runs. */
     drm_intel_bo_reference(target_bo);
 
-    D(bug("[AROS libdrm] emit_reloc: batch=0x%p off=%u target=0x%p "
+    if (DEBUG) printk(KERN_DEBUG "[AROS libdrm] emit_reloc: batch=0x%p off=%u target=0x%p "
         "delta=%u rd=0x%x wr=0x%x\n", bo, offset, target_bo,
-        target_offset, read_domains, write_domain));
+        target_offset, read_domains, write_domain);
 
     bo_gem->reloc_count++;
     return 0;
@@ -466,7 +467,7 @@ int drm_intel_gem_bo_map_gtt(drm_intel_bo *bo)
     struct drm_i915_gem_mmap_gtt mmap_gtt;
     int ret;
 
-    D(bug("[AROS libdrm] map_gtt: handle=%u\n", bo->handle));
+    if (DEBUG) printk(KERN_DEBUG "[AROS libdrm] map_gtt: handle=%u\n", bo->handle);
 
     if (bo_gem->mapped && bo->virtual)
         return 0;
@@ -478,27 +479,24 @@ int drm_intel_gem_bo_map_gtt(drm_intel_bo *bo)
                    DRM_IOCTL_I915_GEM_MMAP_GTT, &mmap_gtt);
     if (ret)
     {
-        D(bug("[AROS libdrm] MMAP_GTT failed: %d\n", ret));
+        if (DEBUG) printk(KERN_DEBUG "[AROS libdrm] MMAP_GTT failed: %d\n", ret);
         return ret;
     }
 
     /*
      * The AROS DRM layer stores the CPU address of the GEM backing store in
-     * mmap_gtt.offset (see DRM_IOCTL_I915_GEM_MMAP_GTT in arosdrm.c). Map bo->virtual
-     * to that same memory instead of allocating a second, disconnected buffer.
-     * A separate AllocVec here made bo->virtual diverge from the buffer used by
-     * the pwrite/pread ioctls, and those two live buffers leaked on every
-     * map/unmap cycle, which is what corrupted the heap on the CPU-fallback path.
+     * mmap_gtt.offset (see DRM_IOCTL_I915_GEM_MMAP_GTT in arosdrm.c). Point
+     * bo->virtual to that same memory instead of allocating a second buffer.
      */
     bo->virtual = (void *)(unsigned long)mmap_gtt.offset;
     if (!bo->virtual)
     {
-        D(bug("[AROS libdrm] MMAP_GTT returned NULL address\n"));
+        if (DEBUG) printk(KERN_DEBUG "[AROS libdrm] MMAP_GTT returned NULL address\n");
         return -1;
     }
 
-    D(bug("[AROS libdrm] map_gtt: handle=%u -> virtual=%p (size=%lu)\n",
-        bo->handle, bo->virtual, bo->size));
+    if (DEBUG) printk(KERN_DEBUG "[AROS libdrm] map_gtt: handle=%u -> virtual=%p (size=%lu)\n",
+        bo->handle, bo->virtual, bo->size);
 
     bo_gem->mapped = 1;
     return 0;
@@ -523,8 +521,8 @@ void drm_intel_gem_bo_clear_relocs(drm_intel_bo *bo, int start)
     {
         if (bo_gem->reloc_targets[i] && bo_gem->reloc_targets[i] != bo)
         {
-            D(bug("[AROS libdrm] clear_relocs: release target handle=%u\n",
-                bo_gem->reloc_targets[i]->handle));
+            if (DEBUG) printk(KERN_DEBUG "[AROS libdrm] clear_relocs: release target handle=%u\n",
+                bo_gem->reloc_targets[i]->handle);
             drm_intel_bo_unreference(bo_gem->reloc_targets[i]);
             bo_gem->reloc_targets[i] = NULL;
         }

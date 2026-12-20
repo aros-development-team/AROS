@@ -36,16 +36,16 @@ static void worker_main(void)
 {
     struct workqueue_message *wmsg;
 
-    D(bug("[Intel] WorkQueue worker started\n"));
+    printk(KERN_DEBUG "[Intel] WorkQueue worker started\n");
 
     workqueue_port = CreateMsgPort();
     if (!workqueue_port)
     {
-        D(bug("[Intel] WorkQueue: Failed to create message port\n"));
+        printk(KERN_DEBUG "[Intel] WorkQueue: Failed to create message port\n");
         return;
     }
 
-    D(bug("[Intel] WorkQueue: Message port created, signaling parent\n"));
+    printk(KERN_DEBUG "[Intel] WorkQueue: Message port created, signaling parent\n");
 
     Signal(parent_task, SIGF_SINGLE);
 
@@ -55,7 +55,7 @@ static void worker_main(void)
 
         while ((wmsg = (struct workqueue_message *)GetMsg(workqueue_port)))
         {
-            D(bug("[Intel] WorkQueue: Executing work %p func %p\n", wmsg->work, wmsg->work->func));
+            printk(KERN_DEBUG "[Intel] WorkQueue: Executing work %p func %p\n", wmsg->work, wmsg->work->func);
 
             /* work->state == WORK_SCHEDULED */
             wmsg->work->state = WORK_EXECUTING;
@@ -73,16 +73,16 @@ static void timer_main(void)
 {
     struct Message *msg;
 
-    D(bug("[Intel] TimerProcess started\n"));
+    printk(KERN_DEBUG "[Intel] TimerProcess started\n");
 
     timer_port = CreateMsgPort();
     if (!timer_port)
     {
-        D(bug("[Intel] TimerProcess: Failed to create message port\n"));
+        printk(KERN_DEBUG "[Intel] TimerProcess: Failed to create message port\n");
         return;
     }
 
-    D(bug("[Intel] TimerProcess: Message port created, signaling parent\n"));
+    printk(KERN_DEBUG "[Intel] TimerProcess: Message port created, signaling parent\n");
 
     Signal(parent_task, SIGF_SINGLE);
 
@@ -96,7 +96,7 @@ static void timer_main(void)
             struct delayed_work *dwork =
                 container_of(treq, struct delayed_work, timer_req);
 
-            D(bug("[Intel] TimerProcess: Timer fired for dwork %p\n", dwork));
+            printk(KERN_DEBUG "[Intel] TimerProcess: Timer fired for dwork %p\n", dwork);
 
             /* Forward the work to the work queue */
             queue_work(NULL, &dwork->work);
@@ -108,7 +108,9 @@ static void timer_main(void)
 
 BOOL workqueue_init()
 {
-    D(bug("[Intel] WorkQueue: Initializing\n"));
+    intelhd_log_init();
+
+    printk(KERN_DEBUG "[Intel] WorkQueue: Initializing\n");
 
     parent_task = FindTask(NULL);
 
@@ -121,7 +123,7 @@ BOOL workqueue_init()
 
     if (!workqueue_proc)
     {
-        D(bug("[Intel] WorkQueue: Failed to create worker process\n"));
+        printk(KERN_DEBUG "[Intel] WorkQueue: Failed to create worker process\n");
         parent_task = NULL;
         return FALSE;
     }
@@ -137,13 +139,13 @@ BOOL workqueue_init()
 
     if (!timer_proc)
     {
-        D(bug("[Intel] WorkQueue: Failed to create timer process\n"));
+        printk(KERN_DEBUG "[Intel] WorkQueue: Failed to create timer process\n");
         return FALSE;
     }
 
     Wait(SIGF_SINGLE);
 
-    D(bug("[Intel] WorkQueue: Initialized successfully\n"));
+    printk(KERN_DEBUG "[Intel] WorkQueue: Initialized successfully\n");
     return TRUE;
 }
 
@@ -151,7 +153,7 @@ bool queue_work(struct workqueue_struct *wq, struct work_struct *work)
 {
     struct workqueue_message *wmsg;
 
-    D(bug("[Intel] queue_work called\n"));
+    printk(KERN_DEBUG "[Intel] queue_work called\n");
 
     if (!work)
         return FALSE;
@@ -162,7 +164,7 @@ bool queue_work(struct workqueue_struct *wq, struct work_struct *work)
     wmsg = (struct workqueue_message *)AllocVec(sizeof(struct workqueue_message), MEMF_PUBLIC | MEMF_CLEAR);
     if (!wmsg)
     {
-        D(bug("[Intel] WorkQueue: Failed to allocate message\n"));
+        printk(KERN_DEBUG "[Intel] WorkQueue: Failed to allocate message\n");
         return FALSE;
     }
 
@@ -170,7 +172,7 @@ bool queue_work(struct workqueue_struct *wq, struct work_struct *work)
     wmsg->work = work;
     work->state = WORK_SCHEDULED;
 
-    D(bug("[Intel] WorkQueue: Queuing work %p\n", work));
+    printk(KERN_DEBUG "[Intel] WorkQueue: Queuing work %p\n", work);
 
     PutMsg(workqueue_port, &wmsg->msg);
 
@@ -195,7 +197,7 @@ bool flush_work(struct work_struct *work)
 
 bool schedule_delayed_work(struct delayed_work *dwork, unsigned long delay)
 {
-    D(bug("[Intel] schedule_delayed_work dwork=%p delay=%lu jiffies\n", dwork, delay));
+    printk(KERN_DEBUG "[Intel] schedule_delayed_work dwork=%p delay=%lu jiffies\n", dwork, delay);
 
     if (!dwork)
         return FALSE;
@@ -231,7 +233,7 @@ bool cancel_delayed_work_sync(struct delayed_work *dwork)
 {
     bool ret;
 
-    D(bug("[Intel] cancel_delayed_work_sync dwork=%p\n", dwork));
+    printk(KERN_DEBUG "[Intel] cancel_delayed_work_sync dwork=%p\n", dwork);
 
     if (!dwork)
         return FALSE;

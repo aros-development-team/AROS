@@ -11,9 +11,16 @@
 #include <hidd/gallium.h>
 #include <stdarg.h>
 
+#include <linux/printk.h>
 #include <intel_bufmgr.h>
 
 #include LC_LIBDEFS_FILE
+
+void intelhd_compat_log(const char *fmt, ...);
+#define intellog intelhd_compat_log
+
+BOOL intelhd_timer_init(void);
+VOID intelhd_timer_exit(void);
 
 #define GTT_FB_ADDR 0xd0000000UL
 
@@ -54,15 +61,14 @@ extern struct SignalSemaphore globalLock;
 #ifndef INTELHD_DIAG
 #define INTELHD_DIAG 0
 #endif
-/* Experimental asynchronous 3D submit: the batch submit returns without
- * waiting for its breadcrumb; present/readback and teardown wait on the last
- * seqno of every RCS logical context.  Off by default; build with
- * -DINTEL_ASYNC_SUBMIT=1. */
+/* Asynchronous submit: the batch submit returns without waiting for its
+ * breadcrumb; present/readback and teardown wait on the last seqno of every
+ * RCS logical context. Off by default; build with -DINTEL_ASYNC_SUBMIT=1. */
 #ifndef INTEL_ASYNC_SUBMIT
 #define INTEL_ASYNC_SUBMIT 0
 #endif
 #if INTEL_TRACE
-#define IBUG(...)   bug(__VA_ARGS__)
+#define IBUG(...)   printk(KERN_DEBUG __VA_ARGS__)
 #else
 #define IBUG(...)   do {} while (0)
 #endif
@@ -92,13 +98,11 @@ extern OOP_AttrBase HiddBitMapIntelHDAttrBase;
 enum
 {
     aoHidd_BitMap_IntelHD_CompositorHidd,       /* [I..] The compositor object that will be used by bitmap */
-    aoHidd_BitMap_IntelHD_Self,                 /* [..G] Unwrapped bitmap object (through CursorFB) */
 
     num_Hidd_BitMap_IntelHD_Attrs
 };
 
 #define aHidd_BitMap_IntelHD_CompositorHidd    (HiddBitMapIntelHDAttrBase + aoHidd_BitMap_IntelHD_CompositorHidd)
-#define aHidd_BitMap_IntelHD_Self              (HiddBitMapIntelHDAttrBase + aoHidd_BitMap_IntelHD_Self)
 
 #define IS_BITMAPINTEL_ATTR(attr, idx) \
     (((idx) = (attr) - HiddBitMapIntelHDAttrBase) < num_Hidd_BitMap_IntelHD_Attrs)
@@ -205,7 +209,6 @@ struct IntelHDCardData
     ULONG                   gtt_map_size;            /* Mapped GTT aperture window size */
 
     APTR                    gtt_fb;                  /* GTT aperture framebuffer address */
-    drm_intel_bo           *scanout_bo;              /* GEM backing for gtt_fb (Iris 2D) */
     ULONG                   gtt_fb_pitch;            /* Framebuffer stride */
     ULONG                   gtt_fb_offset;           /* GTT offset used by the primary plane */
     APTR                    gtt_fb_front;            /* displayed front buffer (double buffer) */
@@ -236,8 +239,8 @@ struct IntelHDCardData
     ULONG                   display_trans;           /* Active transcoder 0=A..3=D, or 0xFFFFFFFF */
     ULONG                   display_pipe;            /* Active pipe 0=A..2=C, or 0xFFFFFFFF */
     ULONG                   display_aux;             /* Active DP AUX channel 0=A..4=E, or 0xFFFFFFFF */
-    BOOL                    is_icl_plus;             /* TRUE for Gen 11+ (Ice Lake/Tiger Lake) */
-    BOOL                    is_tgl_plus;             /* TRUE for Gen 12+ (Tiger Lake): DDI port field moved */
+    BOOL                    is_icl_plus;             /* TRUE for Gen 11+ */
+    BOOL                    is_tgl_plus;             /* TRUE for Gen 12+: DDI port field moved */
 
     /* Active output type, decoded at probe from the TRANS_DDI_FUNC_CTL mode
      * select. Drives which enable sequence set_mode uses. */
@@ -248,11 +251,11 @@ struct IntelHDCardData
         INTEL_OUTPUT_EDP     = 2,
         INTEL_OUTPUT_HDMI    = 3,
         INTEL_OUTPUT_DVI     = 4,
-        INTEL_OUTPUT_LEGACY  = 5,   /* pre-DDI (Sandy/Ivy): FDI/PCH, re-show only */
+        INTEL_OUTPUT_LEGACY  = 5,   /* pre-DDI (Gen 5/6): FDI/PCH, re-show only */
     }                       output_type;
 
-    /* HDMI clone (laptop DDI B): bring up a second output mirroring the active
-     * mode on the internal panel. Used as the laptop-HDMI bring-up path. */
+    /* HDMI clone (DDI B): bring up a second output mirroring the active mode
+     * on the internal panel. */
     BOOL                    hdmi_clone_enable;
     BOOL                    hdmi_clone_done;
     ULONG                   hdmi_clone_clock;    /* hz programmed into DPLL1 */
@@ -272,9 +275,8 @@ struct IntelHDCardData
      * Show/redraw that re-enters intelhd_set_mode while one is in progress). */
     BOOL                    in_mode_set;
 
-    /* Re-apply workaround (INTEL_HDMI_SCALED_REAPPLY / INTEL_DP_REAPPLY):
-     * force a second, identical hardware program after a mode set to work
-     * around the Skylake display pipe latch non-determinism. */
+    /* Re-apply workaround: force a second, identical hardware program after a
+     * mode set. */
     BOOL                    force_mode_set;        /* bypass same-mode early-return */
     BOOL                    last_set_reapply;      /* previous impl run needs a re-apply */
 
@@ -402,43 +404,14 @@ LIBBASETYPE
 #define IS_GEN6(intel)    IS_GENx(intel, 6)
 #define IS_GEN7(intel)    IS_GENx(intel, 7)
 
-/* Has BLT engine (BCS was introduced with Sandy Bridge / Gen6) */
+/* Has BLT engine (BCS was introduced with Gen 6) */
 #define HAS_BLT(intel)    ((intel)->Generation >= 50)
 
 /*
- * Validation lever: force 64-bit (two-dword) batch addresses and the matching
- * interpreter layout on ANY generation. Default 0 = real behaviour (Gen 10+
- * only). Set to 1 to exercise the wide BLT decode path on a Gen 9 machine.
+ * Force 64-bit (two-dword) batch addresses and the matching interpreter layout
+ * on any generation. Default 0 uses 64-bit addresses on Gen 10+ only.
  */
 #define INTEL_FORCE_WIDE_BATCH      0
-
-/*
- * A/B debug switches for isolating the >4 GB heap corruptor: bitwise-disable
- * the driver's CPU write paths at compile time (0 = normal). Build variants:
- *   -DINTELHD_NOWRITE=1  skip the Show framebuffer copy (GTT write)
- *   -DINTELHD_NOWRITE=2  skip the 2D batch submit
- *   -DINTELHD_NOWRITE=4  skip cursor updates
- *   -DINTELHD_NOWRITE=8  skip bitmap CPU writes (UpdateRect/PutImage)
- * Combine bits (e.g. 3) to disable several. Default 0 = everything enabled.
- */
-#define INTELHD_NW_SHOWCOPY  1
-#define INTELHD_NW_BATCH     2
-#define INTELHD_NW_CURSOR    4
-#define INTELHD_NW_BITMAP    8
-#define INTELHD_NW_SHOWREAD  16  /* Show copy: skip the source read (write-only) */
-
-#ifndef INTELHD_NOWRITE
-#define INTELHD_NOWRITE 0
-#endif
-
-/*
- * A/B size bisect: clamp the Show framebuffer copy to this many lines
- * (1080 = full 1920x1080 frame). Lower it to find the write size at which the
- * heap corruption starts.
- */
-#ifndef INTELHD_SHOW_LINES
-#define INTELHD_SHOW_LINES 1080
-#endif
 
 APTR HIDDIntelHDAlloc(ULONG size);
 VOID HIDDIntelHDFree(APTR memory);
@@ -449,9 +422,6 @@ void intelhd_fast_copy(APTR dst, const APTR src, ULONG n);
 void intelhd_scale_copy(APTR dst, ULONG dst_pitch, const APTR src, ULONG src_pitch,
                         ULONG dst_w, ULONG dst_h, ULONG src_w, ULONG src_h,
                         ULONG bpp);
-
-/* Compile-time experiment allowlist: only the tested HSW eDP machines. */
-BOOL intelhd_edp_experiment(struct IntelHDCardData *carddata);
 
 /* intelhd_hiddclass.c functions */
 VOID HIDDIntelHDShowCursor(OOP_Object *gfx, BOOL visible);
@@ -521,10 +491,9 @@ extern struct IntelHDCardData * globalcarddataptr;
 extern int intelhd_drm_pci_init(void);
 
 /*
- * Native IntelHD GPU command rings (Point 4 / Option A2). One legacy-mode ring
- * per engine: RCS (render, for 3D/Mesa iris) and BCS (blitter, for the 2D
- * BLT batches). Bring up (intelhd_ring_init), submit a GEM batch BO or raw
- * dwords, wait, tear down. Building blocks for a real hardware execbuffer.
+ * Native IntelHD GPU command rings. One ring per engine: RCS (render) and BCS
+ * (blitter, for 2D BLT batches). Bring up (intelhd_ring_init), submit a GEM
+ * batch BO or raw dwords, wait, tear down.
  */
 enum
 {
@@ -541,40 +510,7 @@ enum
 #define INTEL_GPU_EXECBUF 0
 #endif
 
-/* Experimental: Iris/RCS GPU 2D copy for Show (GEM-backed scanout). */
-#ifndef INTEL_IRIS_2D_SHOW
-#define INTEL_IRIS_2D_SHOW 0
-#endif
-
-/* Keep the scanout BO/GEM refcount change but skip the Iris copy (isolation). */
-#ifndef INTEL_IRIS_2D_DISABLE
-#define INTEL_IRIS_2D_DISABLE 0
-#endif
-
-/* Isolation: do not reset the shared PPGTT/RPS when creating the hidden screen. */
-#ifndef INTEL_IRIS_2D_NO_RESET
-#define INTEL_IRIS_2D_NO_RESET 0
-#endif
-
-/* Isolation: load mesa3dgl.library before creating the hidden iris screen. */
-#ifndef INTEL_IRIS_2D_OPEN_MESA
-#define INTEL_IRIS_2D_OPEN_MESA 0
-#endif
-
-/* Minimal glamor: GPU blit from the GL resource to the destination window
- * bitmap inside DisplayResource (GL task), with CPU fallback. */
-#ifndef INTEL_IRIS_GLAMOR
-#define INTEL_IRIS_GLAMOR 0
-#endif
-
-/* Iris screen/context in a dedicated pthread worker, driven by Show.
- * Default ON: 2D desktop via GPU worker; GL/3D retires it and keeps CPU Show. */
-#ifndef INTEL_IRIS_WORKER_SHOW
-#define INTEL_IRIS_WORKER_SHOW 1
-#endif
-
-/* Diagnostic: skip the actual RCS submit (pretend success) to isolate whether
- * the GPU batch is corrupting host memory. 0 = normal. */
+/* Diagnostic: skip the actual RCS submit and report success. 0 = normal. */
 #ifndef INTEL_NO_GPU_SUBMIT
 #define INTEL_NO_GPU_SUBMIT 0
 #endif
@@ -619,18 +555,5 @@ extern void intelhd_gt_rps_idle(struct IntelHDCardData *carddata);
  * wait) between multiple GL contexts/threads in one process. */
 extern void intelhd_exec_lock(void);
 extern void intelhd_exec_unlock(void);
-
-#if INTEL_IRIS_2D_SHOW
-/* Experimental Iris/RCS 1:1 Show copy (window bitmap -> GEM-backed scanout). */
-extern BOOL intelhd_iris_show_copy(struct IntelHDCardData *carddata,
-    struct HIDDIntelHDBitMapData *bmdata, ULONG dstx, ULONG dsty);
-#endif
-#if INTEL_IRIS_WORKER_SHOW
-/* Same copy, executed by a dedicated Iris pthread worker. */
-extern BOOL intelhd_iris_worker_show(struct IntelHDCardData *carddata,
-    struct HIDDIntelHDBitMapData *bmdata, ULONG dstx, ULONG dsty);
-/* Keep 3D FPS: use the worker only when no GL screen is active. */
-extern BOOL intelhd_iris_worker_allowed(void);
-#endif
 
 #endif /* _INTELHD_INTERN_H */

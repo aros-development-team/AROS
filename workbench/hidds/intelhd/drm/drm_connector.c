@@ -602,23 +602,16 @@ int drm_connector_register_all(struct drm_device *dev)
 	return ret;
 }
 
-// /**
-//  * drm_get_connector_status_name - return a string for connector status
-//  * @status: connector status to compute name of
-//  *
-//  * In contrast to the other drm_get_*_name functions this one here returns a
-//  * const pointer and hence is threadsafe.
-//  */
-// const char *drm_get_connector_status_name(enum drm_connector_status status)
-// {
-// 	if (status == connector_status_connected)
-// 		return "connected";
-// 	else if (status == connector_status_disconnected)
-// 		return "disconnected";
-// 	else
-// 		return "unknown";
-// }
-// EXPORT_SYMBOL(drm_get_connector_status_name);
+const char *drm_get_connector_status_name(enum drm_connector_status status)
+{
+	if (status == connector_status_connected)
+		return "connected";
+	else if (status == connector_status_disconnected)
+		return "disconnected";
+	else
+		return "unknown";
+}
+EXPORT_SYMBOL(drm_get_connector_status_name);
 
 /**
  * drm_get_connector_force_name - return a string for connector force

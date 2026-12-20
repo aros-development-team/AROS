@@ -177,7 +177,7 @@ int pci_read_config_word(struct pci_dev * pdev, int where, u16 *val)
     }, *msg = &rcwmsg;
     
     *val = (UWORD)OOP_DoMethod((OOP_Object*)pdev->oopdev, (OOP_Msg)msg);
-    D(bug("pci_read_config_word: %d -> %d\n", where, *val));
+    printk(KERN_DEBUG "pci_read_config_word: %d -> %d\n", where, *val);
     
     return 0;
 }
@@ -191,7 +191,7 @@ int pci_read_config_dword(struct pci_dev * pdev, int where, u32 *val)
     }, *msg = &rclmsg;
     
     *val = (ULONG)OOP_DoMethod((OOP_Object*)pdev->oopdev, (OOP_Msg)msg);
-    D(bug("pci_read_config_dword: %d -> %d\n", where, *val));
+    printk(KERN_DEBUG "pci_read_config_dword: %d -> %d\n", where, *val);
     
     return 0;
 }
@@ -206,7 +206,7 @@ int pci_write_config_dword(struct pci_dev * pdev, int where, u32 val)
     }, *msg = &wclmsg;
     
     OOP_DoMethod((OOP_Object*)pdev->oopdev, (OOP_Msg)msg);
-    D(bug("pci_write_config_dword: %d -> %d\n", where, val));
+    printk(KERN_DEBUG "pci_write_config_dword: %d -> %d\n", where, val);
     
     return 0;
 }

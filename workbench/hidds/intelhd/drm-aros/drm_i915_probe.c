@@ -22,25 +22,19 @@
  * pitch*height bytes; 16 MB covers every supported mode with headroom.
  */
 #define I915_GTT_MAP_MAX    (16UL * 1024 * 1024)
-/* SNB/IVB: keep the BIOS scanout at GTT offset 0 untouched and place the
- * write-back scanout in a second, reserved window.  The BAR2 mapping must
+    /* Gen 5/6: keep the BIOS scanout at GTT offset 0 untouched and place the
+ * write-back scanout in a second, reserved window. The BAR2 mapping must
  * cover both windows. */
 #define I915_SCANOUT_GTT_OFFSET (16UL * 1024 * 1024)
 #define I915_GTT_WINDOW_MAX     (32UL * 1024 * 1024)
 
-#ifndef INTELHD_EDP_DOUBLE
-#define INTELHD_EDP_DOUBLE 0
-#endif
-
 /*
- * Write-back scanout backing store. Allocate it from exec, like the known-good
- * fix11 build, and keep the pointer out of the module BSS: a 16 MB BSS array
- * can overlap the library base/carddata in some loader layouts, and the seed
- * copy then turns carddata fields into screen pixels (the Haswell garbage
- * pitch/mode + white-screen regression).
+ * Write-back scanout backing store. Allocate it from exec and keep the pointer
+ * out of the module BSS: a 16 MB BSS array can overlap the library base or
+ * carddata in some loader layouts, and the seed copy would then overwrite
+ * carddata fields with pixel data.
  */
 static UBYTE *intelhd_wb_scanout = NULL;
-static UBYTE *intelhd_wb_scanout2 = NULL;
 
 struct gpu_info {
     UWORD device_id;
@@ -245,67 +239,23 @@ static const struct gpu_info *find_gpu(UWORD device_id)
 /*
  * Whether the AROS IntelHD display path currently supports this GPU.
  *
- * The Gen 9+ code drives the SKL display engine (PLANE_CTL, shared DPLLs, DDI).
- * Haswell/Broadwell (70/75) use the DDI engine with DSPCNTR planes, and
- * Sandy/Ivy Bridge (50/60) use the pre-DDI legacy engine (DSPCNTR + CPU pipe
- * timing + FDI/PCH or CPU DP-A eDP). Both older families are handled by the
- * generation-aware paths in intelhd_modeset.c and the probe.
- *
- * Gen <= 4x (Ironlake and older: Gen 2-5) is a totally different display
- * engine (analog PLLs, no FDI/DDI) and is still disarmed so the machine falls
- * back to another monitor driver (e.g. VESA).
+ * Gen 9+ use the display engine with PLANE_CTL, shared DPLLs and DDI.
+ * Gen 7.5/8 (generations 70/75) use DDI with DSPCNTR planes, and Gen 5/6
+ * (50/60) use the pre-DDI legacy engine (DSPCNTR + CPU pipe timing +
+ * FDI/PCH or CPU DP-A eDP). Gen <= 4x (20..49) use a different display
+ * engine and remain disarmed so another monitor driver (e.g. VESA) handles
+ * the machine.
  */
-#ifndef INTELHD_EDP_STRETCH
-#define INTELHD_EDP_STRETCH 0
-#endif
-#ifndef INTELHD_EDP_ASPECT
-#define INTELHD_EDP_ASPECT 0
-#endif
-
-BOOL intelhd_edp_experiment(struct IntelHDCardData *carddata)
-{
-#if !INTELHD_EDP_STRETCH && !INTELHD_EDP_ASPECT
-    (void)carddata;
-    return FALSE;   /* release/default: stable 1:1 centered path */
-#endif
-
-    if (!carddata || !carddata->pdev)
-        return FALSE;
-
-    /*
-     * Device IDs are shared by many OEM laptops (0x0a16 is both the Dell
-     * E7440 and the HP Envy 15). The experiment is Dell-only, so check the
-     * PCI subsystem vendor as well.
-     */
-    /* HP Envy 15 (HSW ULT eDP) is the other allowlisted test machine. */
-    if (carddata->pdev->subsystem_vendor == 0x103c &&
-        carddata->pdev->device == 0x0a16)
-        return TRUE;
-
-    if (carddata->pdev->subsystem_vendor != 0x1028)   /* Dell */
-        return FALSE;
-
-    switch (carddata->pdev->device)
-    {
-    case 0x0a16:   /* Dell E7440 HSW ULT eDP */
-    case 0x0416:   /* Dell E6540 HSW eDP */
-        return TRUE;
-    default:
-        return FALSE;
-    }
-}
-
 BOOL i915_display_supported(UWORD device_id)
 {
     const struct gpu_info *gpu = find_gpu(device_id);
     if (!gpu)
         return FALSE;
 
-    /* Gen 9+ use PLANE_CTL + the SKL scaler (fully supported). Haswell(70) and
-     * Broadwell(75) use DDI + DSPCNTR. Sandy(50)/Ivy(60) use DSPCNTR + CPU
-     * pipe timing with FDI/PCH external ports and CPU DP-A eDP (Phase D).
-     * i8xx/9xx/G4x/Ironlake (20..49) still use the legacy engine (Phase E) and
-     * stay disarmed (VESA fallback). */
+    /* Gen 9+ use PLANE_CTL + the pipe scaler. Gen 7.5/8 (70/75) use DDI +
+     * DSPCNTR. Gen 5/6 (50/60) use DSPCNTR + CPU pipe timing with FDI/PCH
+     * external ports and CPU DP-A eDP. Gen 2-4 (20..49) use a different
+     * display engine and stay disarmed (VESA fallback). */
     return gpu->generation >= 90 ||
            gpu->generation == 70 ||
            gpu->generation == 75 ||
@@ -353,7 +303,7 @@ static int i915_probe_dpcd(struct IntelHDCardData *carddata, ULONG dport)
 
     if (status & ((1UL << 28) | (1UL << 25)))   /* TIME_OUT | RECEIVE_ERROR */
     {
-        bug("[i915] DPCD probe port %lu: no DPCD (AUX timeout) -> passive DP++ adapter\n",
+        intellog("[i915] DPCD probe port %lu: no DPCD (AUX timeout) -> passive DP++ adapter\n",
             dport);
         return 0;
     }
@@ -361,7 +311,7 @@ static int i915_probe_dpcd(struct IntelHDCardData *carddata, ULONG dport)
     v = INTEL_READ(carddata, aux_data);
     if (((v >> 28) & 0xf) != 0)
     {
-        bug("[i915] DPCD probe port %lu: non-ACK reply 0x%08lx -> no clear DPCD\n", dport, v);
+        intellog("[i915] DPCD probe port %lu: non-ACK reply 0x%08lx -> no clear DPCD\n", dport, v);
         return 0;
     }
 
@@ -374,11 +324,11 @@ static int i915_probe_dpcd(struct IntelHDCardData *carddata, ULONG dport)
         ULONG rev = (v >> 24) & 0xff;
         if (rev < 0x10 || rev > 0x14)
         {
-            bug("[i915] DPCD probe port %lu: DPCD rev = 0x%02lx (invalid) -> passive DP++ adapter, not LSPCON\n",
+            intellog("[i915] DPCD probe port %lu: DPCD rev = 0x%02lx (invalid) -> passive DP++ adapter, not LSPCON\n",
                 dport, rev);
             return 0;
         }
-        bug("[i915] DPCD probe port %lu: DPCD rev = 0x%02lx (active DP/PCON path)\n",
+        intellog("[i915] DPCD probe port %lu: DPCD rev = 0x%02lx (active DP/PCON path)\n",
             dport, rev);
         return 1;
     }
@@ -440,7 +390,7 @@ static BOOL i915_read_pipe_mode(struct IntelHDCardData *carddata, ULONG base,
  * mode that matches it, so the compositor does not default to 1024x768, which
  * such a sink may not support.
  *
- * For pre-DDI external outputs (Sandy/Ivy) there is no DP AUX path: external
+ * For pre-DDI external outputs (Gen 5/6) there is no DP AUX path: external
  * sinks are reached through the PCH (HDMI/DVI/VGA) and EDID needs GMBUS, which
  * is not wired up yet. Those generations MUST boot at the exact BIOS timing,
  * because the FDI link to the PCH and the PCH transcoder were trained by the
@@ -461,7 +411,7 @@ static void i915_prefer_bios_mode(struct IntelHDCardData *carddata)
         ULONG pipe = (carddata->display_pipe != 0xFFFFFFFF) ?
                      carddata->display_pipe : 0;
         /*
-         * Pre-DDI eDP (Sandy/Ivy CPU DP port A) and the CPU pipe that feeds
+         * Pre-DDI eDP (Gen 5/6 CPU DP port A) and the CPU pipe that feeds
          * FDI to the PCH both use the regular CPU transcoder timing block at
          * 0x60000 + pipe*0x1000. There is no separate TRANSCODER_EDP timing
          * block on these generations, so never read 0x6f000 here.
@@ -505,7 +455,7 @@ static void i915_prefer_bios_mode(struct IntelHDCardData *carddata)
                         m.vsync_start = sh;
                 }
 
-                bug("[i915] BIOS legacy mode: %ux%u source (output %lux%lu, "
+                intellog("[i915] BIOS legacy mode: %ux%u source (output %lux%lu, "
                     "htotal=%u vtotal=%u, %s) used as preferred\n",
                     (unsigned)m.hdisplay, (unsigned)m.vdisplay,
                     (unsigned long)carddata->bios_hdisplay,
@@ -514,7 +464,7 @@ static void i915_prefer_bios_mode(struct IntelHDCardData *carddata)
                     carddata->is_edp ? "eDP panel" : "FDI/PCH output");
                 {
                     ULONG pl = 0x70180 + pipe * 0x1000;
-                    bug("[i915] legacy regs: DSPCNTR=0x%08lx STRIDE=0x%08lx "
+                    intellog("[i915] legacy regs: DSPCNTR=0x%08lx STRIDE=0x%08lx "
                         "POS=0x%08lx SIZE=0x%08lx SURF=0x%08lx LINOFF=0x%08lx "
                         "TILEOFF=0x%08lx PF_CTL=0x%08lx PF_WIN_SZ=0x%08lx "
                         "PIPECONF=0x%08lx\n",
@@ -538,7 +488,7 @@ static void i915_prefer_bios_mode(struct IntelHDCardData *carddata)
                  * framebuffer already uses. */
                 if (sw >= 64 && sh >= 64)
                     arosdrm_set_preferred_mode(sw, sh);
-                bug("[i915] BIOS legacy timing unreadable - using PIPESRC %lux%lu\n",
+                intellog("[i915] BIOS legacy timing unreadable - using PIPESRC %lux%lu\n",
                     (unsigned long)sw, (unsigned long)sh);
             }
         }
@@ -557,23 +507,16 @@ static void i915_prefer_bios_mode(struct IntelHDCardData *carddata)
          * sink timing (e.g. 1920x1080) regardless of what we boot at. */
         carddata->bios_hdisplay = bh;
         carddata->bios_vdisplay = bv;
-        bug("[i915] BIOS sink timing: %lux%lu (trans=%lu, EDID-less)\n",
+        intellog("[i915] BIOS sink timing: %lux%lu (trans=%lu, EDID-less)\n",
             (unsigned long)bh, (unsigned long)bv,
             (unsigned long)trans);
 
         /*
-         * EXPERIMENT (compile-time, default off): boot the EDID-less external
-         * output at 1024x768 instead of the BIOS sink timing. The sink timing
-         * (bios_hdisplay/vdisplay above) is unchanged, so 1024x768 is scaled up
-         * to 1080p exactly as the BIOS did at POST. Rationale: cold-boot
-         * 1920x1080 (1:1) intermittently does not fill the screen, whereas a
-         * 1024x768 boot (BIOS-scaled) and a later switch back to 1920x1080 are
-         * the two transitions that reliably work (HANDOFF section 42).
- * DEFAULT ENABLED: booting at 1024x768 (scaled to the sink) is stable, and a
- * later switch to 1920x1080 works reliably, whereas a cold 1:1 1920x1080 boot
- * intermittently does not fill the screen. Build with
- * -DINTEL_EDIDLESS_BOOT_1024X768=0 to disable.
- */
+         * Boot an EDID-less external output at 1024x768 while keeping the
+         * BIOS sink timing; 1024x768 is scaled up to the sink exactly as the
+         * BIOS did at POST. Build with -DINTEL_EDIDLESS_BOOT_1024X768=0 to
+         * boot at the BIOS sink timing instead.
+         */
 #ifndef INTEL_EDIDLESS_BOOT_1024X768
 #define INTEL_EDIDLESS_BOOT_1024X768 1
 #endif
@@ -593,12 +536,11 @@ static void i915_prefer_bios_mode(struct IntelHDCardData *carddata)
 
 /*
  * An EDID-less output whose BIOS link is already valid must not have that link
- * torn down and re-trained. This covers the HP ProOne AiO internal DP panel
- * (AUX answers but has no DPCD) and the ASUS H81M-K DVI output (DVI/HDMI DDC is
- * not on AUX, so EDID fails). Mark it as a fixed panel: the mode set keeps the
- * BIOS DDI/PLL/transcoder timing and only reprograms PIPESRC, the panel fitter
- * and the plane. Re-programming the Haswell WRPLL/DDI here is what left the
- * ASUS on a white screen even though the BIOS-driven DVI link worked.
+ * torn down and re-trained. This covers internal DP panels whose AUX answers
+ * but have no DPCD, and DVI/HDMI outputs whose DDC is not on AUX so EDID
+ * fails. Mark it as a fixed panel: the mode set keeps the BIOS DDI/PLL/
+ * transcoder timing and only reprograms PIPESRC, the panel fitter and the
+ * plane. Re-programming the WRPLL/DDI here would break the BIOS-driven link.
  */
 static void i915_check_fixed_panel(struct IntelHDCardData *carddata)
 {
@@ -611,7 +553,7 @@ static void i915_check_fixed_panel(struct IntelHDCardData *carddata)
         (carddata->output_type != INTEL_OUTPUT_DP || carddata->sink_no_dpcd))
     {
         carddata->fixed_panel = TRUE;
-        bug("[i915] EDID-less output (type %d) - fixed panel, keeping the "
+        intellog("[i915] EDID-less output (type %d) - fixed panel, keeping the "
             "BIOS-trained link\n", carddata->output_type);
     }
 }
@@ -624,22 +566,22 @@ int i915_aros_probe(struct IntelHDCardData *carddata)
     pdev = drm_aros_pci_find_supported_video_card();
     if (!pdev)
     {
-        bug("[i915] No IntelHD GPU found\n");
+        intellog("[i915] No IntelHD GPU found\n");
         return -1;
     }
 
     gpu = find_gpu(pdev->device);
     if (!gpu)
     {
-        bug("[i915] Unknown IntelHD GPU: 0x%04x\n", pdev->device);
+        intellog("[i915] Unknown IntelHD GPU: 0x%04x\n", pdev->device);
         return -1;
     }
 
-    bug("[i915] Detected %s (Gen %ld, device 0x%04x)\n",
+    intellog("[i915] Detected %s (Gen %ld, device 0x%04x)\n",
         gpu->name, gpu->generation, pdev->device);
 
 #if INTEL_TRACE
-    bug("[i915] BUILD DATE %s %s\n", __DATE__, __TIME__);
+    intellog("[i915] BUILD DATE %s %s\n", __DATE__, __TIME__);
 #endif
 
     carddata->Generation = gpu->generation;
@@ -647,7 +589,7 @@ int i915_aros_probe(struct IntelHDCardData *carddata)
     carddata->pdev = pdev;
     carddata->gtt_aperture_size = (ULONG)pci_resource_len(pdev, 2);
 
-    /* Expose the real chipset to the i915 uAPI (Stage 4 / Mesa iris GETPARAM). */
+    /* Expose the real chipset to the i915 uAPI GETPARAM. */
     arosdrm_set_device_id((int)pdev->device, (int)(gpu->generation / 10));
 
     /* Map MMIO BAR */
@@ -675,7 +617,7 @@ int i915_aros_probe(struct IntelHDCardData *carddata)
 
         if (!carddata->mmio)
         {
-            bug("[i915] Failed to map MMIO (base=0x%lx, size=%lu)\n",
+            intellog("[i915] Failed to map MMIO (base=0x%lx, size=%lu)\n",
                 (unsigned long)mmio_base, mmio_size);
             return -1;
         }
@@ -685,20 +627,15 @@ int i915_aros_probe(struct IntelHDCardData *carddata)
     }
 
     /*
-     * Point 3 (GPU-visible surfaces): set up the GTT page table so the GEM
-     * allocator can give every buffer a real aperture window. On Gen7.5+ the
-     * GTT page table lives in the UPPER HALF of the MMIO BAR (Linux
-     * ggtt_probe_common: phys = BAR0 + BAR0_size/2), while the GMADR aperture
-     * (where those mappings become visible to the GPU) is BAR2. Both are
-     * already mapped here (carddata->mmio is the whole BAR0; BAR2 is mapped by
-     * i915_fb_test). Sandy/Ivy/Haswell (Gen 50/60/70) use the 32-bit Gen6 PTE
-     * encoding, Broadwell and later the 64-bit Gen8 one; arosdrm_gtt_init()
-     * selects the matching layout from the generation.
+     * Set up the GTT page table so the GEM allocator can give every buffer
+     * an aperture window. On Gen 7.5+ the GTT page table lives in the upper
+     * half of the MMIO BAR (Linux ggtt_probe_common: phys = BAR0 +
+     * BAR0_size/2), while the GMADR aperture (where those mappings become
+     * visible to the GPU) is BAR2. Both are already mapped here
+     * (carddata->mmio is the whole BAR0; BAR2 is mapped by i915_fb_test).
+     * Gen 5-7 use the 32-bit Gen6 PTE encoding, Gen 8+ use the 64-bit PTE
+     * encoding; arosdrm_gtt_init() selects the layout from the generation.
      */
-#if defined(INTEL_NO_GTT)
-    IBUG("[i915] GTT surfaces disabled (INTEL_NO_GTT): no PTE programming\n");
-    (void)0;
-#else
     if (carddata->Generation >= 50 && carddata->mmio && carddata->mmio_size >= 2)
     {
         APTR gtt_table = (APTR)((UBYTE *)carddata->mmio +
@@ -722,7 +659,6 @@ int i915_aros_probe(struct IntelHDCardData *carddata)
         IBUG("[i915] GTT surfaces not enabled (Gen %ld)\n",
             carddata->Generation);
     }
-#endif /* !INTEL_NO_GTT */
 
     /* Verify GPU is alive by reading known registers */
     {
@@ -779,14 +715,11 @@ int i915_aros_probe(struct IntelHDCardData *carddata)
         carddata->is_edp = (trans_edp & (1UL << 31)) != 0;
 
         /*
-         * Pre-DDI (Sandy/Ivy) has NO TRANSCODER_EDP/PIPE_EDP block: the
+         * Pre-DDI (Gen 5/6) has no TRANSCODER_EDP/PIPE_EDP block: the
          * 0x6f000/0x7f000 registers do not exist and the internal panel is
-         * driven by the CPU DP port A (0x64000, "DP_A") through one of the
-         * regular CPU pipes. Bit 31 is the port enable and bits [30:29] (IVB,
-         * 3 pipes) / bit 30 (SNB, 2 pipes) select the source pipe. Using
-         * PIPECONF(PIPE_EDP) here mis-detects eDP and then redirects the whole
-         * legacy mode-set at non-existent timing/config registers, which is
-         * why SNB/IVB laptops came up blank (see SNB PRM vol3 pt2 "DP_A").
+         * driven by CPU DP port A (0x64000, "DP_A") through one of the regular
+         * CPU pipes. Bit 31 is the port enable and bits [30:29] (Gen 6, 3
+         * pipes) / bit 30 (Gen 5, 2 pipes) select the source pipe.
          */
         if (gpu->generation < 70)
         {
@@ -796,27 +729,25 @@ int i915_aros_probe(struct IntelHDCardData *carddata)
             if (carddata->is_edp)
             {
                 legacy_edp_pipe = (gpu->generation >= 60) ?
-                    ((dp_a >> 29) & 0x3) :   /* Ivy Bridge: DP_PIPE_SEL 30:29 */
-                    ((dp_a >> 30) & 0x1);    /* Sandy Bridge: DP_PIPE_SEL 30 */
+                    ((dp_a >> 29) & 0x3) :   /* Gen 6: DP_PIPE_SEL 30:29 */
+                    ((dp_a >> 30) & 0x1);    /* Gen 5: DP_PIPE_SEL 30 */
                 IBUG("[i915] pre-DDI eDP: DP_A=0x%08lx pipe=%lu\n",
                     dp_a, (unsigned long)legacy_edp_pipe);
             }
         }
 
-        /* Gen 11+ (Ice Lake/Tiger Lake) display engine: combo PHY + Type-C (TC)
-         * ports + DKL PLL. Same DDI/plane register model as Gen 9 for combo
-         * ports, but the PHY/clock handling differs (see intelhd_modeset.c). */
+        /* Gen 11+ display engine: combo PHY + Type-C (TC) ports + DKL PLL.
+         * Same DDI/plane register model as Gen 9 for combo ports, but the
+         * PHY/clock handling differs (see intelhd_modeset.c). */
         carddata->is_icl_plus = (gpu->generation >= 110);
-        /* Gen 12+ (Tiger Lake) moved the TRANS_DDI_FUNC_CTL DDI-port field from
-         * bits [30:28] to [30:27] and offsets the port value by +1
-         * (TGL_TRANS_DDI_PORT_SHIFT / TGL_TRANS_DDI_SELECT_PORT in Linux). */
+        /* Gen 12+ moved the TRANS_DDI_FUNC_CTL DDI-port field from bits
+         * [30:28] to [30:27] and offsets the port value by +1. */
         carddata->is_tgl_plus = (gpu->generation >= 120);
 
         /*
-         * Detect the ACTIVE display topology from the BIOS-programmed state.
-         * The DP path must target the real port/transcoder/pipe; hardcoding
-         * port E + transcoder A + pipe A (Skylake desktop DP) only works on
-         * that one board. This is the foundation for the universal driver.
+         * Detect the active display topology from the BIOS-programmed state.
+         * The DP path targets the real port/transcoder/pipe rather than
+         * assuming port E, transcoder A and pipe A.
          */
         {
             #define DDI_BUF_CTL(p)   (0x64000 + (p) * 0x100)
@@ -854,7 +785,7 @@ int i915_aros_probe(struct IntelHDCardData *carddata)
                 }
             }
             /*
-             * Pre-DDI (Sandy/Ivy): the active primary plane's pipe is the one
+             * Pre-DDI (Gen 5/6): the active primary plane's pipe is the one
              * being scanned out. If no plane was found (BIOS left it off),
              * fall back to DP_A's pipe-select field for the internal panel.
              * The CPU transcoder number equals the pipe on these parts -
@@ -870,7 +801,7 @@ int i915_aros_probe(struct IntelHDCardData *carddata)
                     carddata->display_trans = carddata->display_pipe;
             }
 
-            /* Skylake DDI E shares its PHY/IO (and AUX) with DDI A; the real
+            /* Gen 9 DDI E shares its PHY/IO (and AUX) with DDI A; the real
              * AUX channel is refined by probing in intelhd_dp_link_train(). */
             if (carddata->display_port != 0xFFFFFFFF)
                 carddata->display_aux = (carddata->display_port == 4) ? 0 : carddata->display_port;
@@ -884,7 +815,7 @@ int i915_aros_probe(struct IntelHDCardData *carddata)
             carddata->output_type = INTEL_OUTPUT_UNKNOWN;
             if (gpu->generation < 70)
             {
-                /* Pre-DDI (Sandy/Ivy): no TRANS_DDI_FUNC_CTL; external outputs
+                /* Pre-DDI (Gen 5/6): no TRANS_DDI_FUNC_CTL; external outputs
                  * go through FDI/PCH. We can't classify DP/HDMI/VGA here, so
                  * mark LEGACY = re-show the BIOS-active output only. */
                 carddata->output_type = INTEL_OUTPUT_LEGACY;
@@ -900,7 +831,7 @@ int i915_aros_probe(struct IntelHDCardData *carddata)
                 case 1: carddata->output_type = INTEL_OUTPUT_DVI;  break;
                 case 4:
                     /*
-                     * FDI mode (Haswell/Broadwell PCH analog/VGA). There is
+                     * FDI mode (Gen 7.5/8 PCH analog/VGA). There is
                      * no DDI link to retrain here: the BIOS already trained
                      * the FDI -> PCH DAC path. Reuse the LEGACY path, which
                      * keeps the BIOS timing/FDI/PCH programming and only
@@ -914,13 +845,13 @@ int i915_aros_probe(struct IntelHDCardData *carddata)
 
             /* Unconditional: essential for diagnosing black-screen reports
              * (which output/transcoder/pipe/AUX did the BIOS leave active?). */
-            bug("[i915] display topology: port=%ld trans=%ld pipe=%ld aux=%ld "
+            intellog("[i915] display topology: port=%ld trans=%ld pipe=%ld aux=%ld "
                 "out=%d is_edp=%d icl+_display=%d tgl+_display=%d\n",
                 (LONG)carddata->display_port, (LONG)carddata->display_trans,
                 (LONG)carddata->display_pipe, (LONG)carddata->display_aux,
                 carddata->output_type, carddata->is_edp,
                 carddata->is_icl_plus, carddata->is_tgl_plus);
-            bug("[i915] display regs: DDI_BUF_A=0x%08lx TRANS_DDI_A=0x%08lx "
+            intellog("[i915] display regs: DDI_BUF_A=0x%08lx TRANS_DDI_A=0x%08lx "
                 "TRANS_DDI_EDP=0x%08lx PIPEACONF=0x%08lx PIPESRC_A=0x%08lx\n",
                 INTEL_READ(carddata, 0x64000),
                 INTEL_READ(carddata, 0x60400), trans_edp, pipe_a_conf,
@@ -972,16 +903,9 @@ int i915_aros_probe(struct IntelHDCardData *carddata)
                     (int)((hp >> 20) & 1), (int)((hp >> 16) & 3),
                     (int)((hp2 >> 4) & 1), (int)(hp2 & 3));
 
-                /* On laptops (eDP active) with a PCH DDI-B or DDI-C HPD enabled,
-                 * that port is the HDMI output and is BIOS-unpowered.
-                 *
-                 * NOTE: the DDI-B HDMI CLONE is intentionally NOT auto-enabled.
-                 * Experimenting with it on this laptop exposed an AROS front-end
-                 * freeze in the mode-switch path (outlaptop_9..13) and a flaky
-                 * USB/cdceth boot wedge - both outside the IntelHD hardware
-                 * code. Until those are resolved, keep the eDP path 100% stable
-                 * and leave HDMI for machines where it is the ACTIVE output
-                 * (out=HDMI -> the HDMI/DVI branch in intelhd_set_mode). */
+                /* The DDI-B HDMI clone is not auto-enabled. HDMI is driven
+                 * only when it is the active output (the HDMI/DVI branch in
+                 * intelhd_set_mode). */
                 carddata->hdmi_clone_enable = FALSE;
             }
             IBUG("[i915] hotplug: CPU=0x%08lx PCH=0x%08lx\n",
@@ -989,7 +913,7 @@ int i915_aros_probe(struct IntelHDCardData *carddata)
                 INTEL_READ(carddata, 0xc4030));
         }
 
-        /* Read current BIOS DPLL / clock state (Skylake shared DPLLs) */
+        /* Read current BIOS DPLL / clock state (Gen 9 shared DPLLs) */
         #define DPLL_CTRL1   0x6C058
         #define DPLL_CTRL2   0x6C05C
         #define DPLL1_CFGCR1 0x6C040
@@ -1036,9 +960,9 @@ int i915_aros_probe(struct IntelHDCardData *carddata)
             carddata->panel_height = psz & 0xFFFF;
 
             /*
-             * PS_WIN_SZ is the SKL pipe-scaler destination and reads 0 on
-             * Haswell/Broadwell. Those generations use the separate panel
-             * fitter, whose PFA_WIN_SZ holds the panel's native size. Use it
+             * PS_WIN_SZ is the Gen 9 pipe-scaler destination and reads 0 on
+             * Gen 7.5/8. Those generations use the separate panel fitter,
+             * whose PFA_WIN_SZ holds the panel's native size. Use it
              * when the EDID is unavailable so the fitter destination is not
              * the (wrong) 1366x768 fallback - a wrong destination leaves the
              * rest of the fixed eDP panel blank/white on scaled modes.
@@ -1102,9 +1026,6 @@ int i915_aros_probe(struct IntelHDCardData *carddata)
             hblank, (unsigned)(hblank & 0xffff), (unsigned)((hblank >> 16) & 0xffff),
             vblank, (unsigned)(vblank & 0xffff), (unsigned)((vblank >> 16) & 0xffff));
 
-        /* Remove corrupting test: we now know writes work.
-         * Allocate a test framebuffer and program the plane. */
-
         /* Read the monitor/panel EDID over AUX and seed the connector's
          * preferred mode. Failure is non-fatal (static DMT list remains). */
 #if !defined(INTEL_NO_EDID)
@@ -1140,9 +1061,9 @@ int i915_aros_probe(struct IntelHDCardData *carddata)
                         arosdrm_set_edid_mode(&edidmode);
                 }
 
-                /* Pre-SKL eDP panels report PS_WIN_SZ as 0 (that register is
-                 * SKL-only), so panel_width/height fell back to 1366x768. Use
-                 * the EDID native size instead - it is the true fixed-panel
+                /* Pre-Gen9 eDP panels report PS_WIN_SZ as 0 (that register is
+                 * Gen 9+ only), so panel_width/height fell back to a default.
+                 * Use the EDID native size instead; it is the true fixed-panel
                  * resolution for the panel fitter and the mode-list filter. */
                 if (carddata->is_edp &&
                     (carddata->panel_width < 8 || carddata->panel_height < 8))
@@ -1181,10 +1102,10 @@ int i915_aros_probe(struct IntelHDCardData *carddata)
 
 int i915_fb_test(struct IntelHDCardData *carddata)
 {
-    /* Cap the GTT aperture mapping. Mapping the whole BAR2 (256 MB) through
-     * pci.hidd/MapPCI corrupted memory on the Skylake PC (surfacing as the
-     * muimaster/Exec "wild write" crashes). The scanout framebuffer only needs
-     * pitch*height bytes; I915_GTT_MAP_MAX covers all supported modes. */
+    /* Cap the GTT aperture mapping to the window used by scanout and GEM
+     * buffers. I915_GTT_MAP_MAX (16 MB) covers the scanout framebuffer and all
+     * supported modes; Gen 5/6 use a 32 MB window to keep a second reserved
+     * scanout offset. */
     #define GTT_MAP_MAX     I915_GTT_MAP_MAX
     #define GTT_WINDOW_MAX  I915_GTT_WINDOW_MAX
     #define PLANE_CTL_A 0x70180
@@ -1241,8 +1162,8 @@ int i915_fb_test(struct IntelHDCardData *carddata)
             INTEL_READ(carddata, 0x68080 + bp * 0x800));
     }
 
-    /* Some pre-SKL BIOSes (e.g. Ivy Bridge) leave LSPSIZE at 0 -> 1x1. Fall back
-     * to the pipe source / a sane default so the GTT framebuffer isn't 1x1. */
+    /* Some pre-Gen9 BIOSes leave LSPSIZE at 0 -> 1x1. Fall back to the pipe
+     * source or a sane default so the GTT framebuffer is not 1x1. */
     if (width < 64 || height < 64)
     {
         ULONG pipe = (carddata->display_pipe != 0xFFFFFFFF) ?
@@ -1298,25 +1219,11 @@ int i915_fb_test(struct IntelHDCardData *carddata)
         return -1;
     }
 
-#if defined(INTEL_NO_GTT)
-    /* Bisection: skip the (large) GTT aperture mapping entirely. No framebuffer
-     * mirror/display, but tells us whether the BAR2 mapping is the corruption
-     * trigger on this machine. */
-    IBUG("[i915] GTT mapping DISABLED (INTEL_NO_GTT)\n");
-    carddata->gtt_fb = NULL;
-    carddata->gtt_fb_pitch = pitch;
-    carddata->mode_width = width;
-    carddata->mode_height = height;
-    carddata->mode_bpp = 24;
-    carddata->gtt_fb_offset = 0;
-    return 0;
-#else
     /*
-     * Map the GTT aperture. IMPORTANT: do NOT map the whole BAR2 (256 MB).
-     * Mapping the full aperture via pci.hidd/MapPCI corrupted memory on the
-     * Skylake PC (and then surfaced as the historical "wild write" crashes in
-     * muimaster/Exec). The framebuffer only needs pitch*height bytes, so cap
-     * the mapping at a modest size that covers the supported modes.
+     * Map the GTT aperture window used for scanout and GEM buffers. BAR2 is
+     * typically 256 MB; map up to gtt_window_max bytes (32 MB for Gen 50/60,
+     * 16 MB otherwise), which covers the scanout framebuffer plus the
+     * supported modes and GTT windows without mapping the entire aperture.
      */
     {
         map_size = bar2_size;
@@ -1324,28 +1231,6 @@ int i915_fb_test(struct IntelHDCardData *carddata)
             map_size = gtt_window_max;
         carddata->gtt_map_size = (ULONG)map_size;
 
-#if defined(INTEL_FB_STOLEN)
-        /* Use the BIOS-reserved stolen memory as the scanout framebuffer
-         * instead of the BAR2 aperture. The aperture lives in an e820 gap
-         * that AROS also treats as usable RAM on the Skylake PC, so writing
-         * the framebuffer there corrupts the heap. Stolen memory is
-         * GPU-owned/reserved -> safe. The BIOS maps stolen at GTT offset 0
-         * (PLANE_SURF=0), so writing the stolen physical base aliases it. */
-        map_size = gtt_window_max;
-        if (!bdsm)
-        {
-            bug("[i915] STOLEN: bdsm=0, refusing to map physical 0\n");
-            return -1;
-        }
-        IBUG("[i915] Framebuffer in STOLEN memory base=0x%08lx size=%lu\n",
-            (unsigned long)bdsm, map_size);
-        gtt = ioremap(bdsm, map_size);
-        if (!gtt)
-        {
-            IBUG("[i915] Failed to map stolen memory\n");
-            return -1;
-        }
-#else
         IBUG("[i915] Mapping GTT: %lu bytes (BAR2 size %lu)\n",
             map_size, (unsigned long)bar2_size);
 
@@ -1355,15 +1240,13 @@ int i915_fb_test(struct IntelHDCardData *carddata)
             IBUG("[i915] Failed to map GTT\n");
             return -1;
         }
-#endif
     }
 
     IBUG("[i915] GTT mapped at %p\n", gtt);
 
     /*
-     * Store the GTT framebuffer. We deliberately do NOT fill it with the
-     * 3 MB test pattern here — that fill was a candidate corruption source.
-     * The real rendering (Show/UpdateRect) writes the framebuffer contents.
+     * Store the GTT framebuffer. The rendering path (Show/UpdateRect) writes
+     * the framebuffer contents; no initial pattern is filled here.
      */
     carddata->gtt_fb = gtt;
     carddata->gtt_fb_pitch = pitch;
@@ -1379,7 +1262,7 @@ int i915_fb_test(struct IntelHDCardData *carddata)
      * seed the buffer with what is currently on screen.
      * arosdrm_gtt_map() flushes the GTT TLB.
      *
-     * SNB/IVB (Gen 50/60) cannot re-point the *live* scanout PTE at GTT
+     * Gen 50/60 cannot re-point the *live* scanout PTE at GTT
      * offset 0 without sometimes black-screening (the display engine keeps the
      * old translation).  Keep the BIOS PTE at offset 0 untouched and map the
      * write-back buffer at a reserved second window instead; the modeset then
@@ -1392,8 +1275,8 @@ int i915_fb_test(struct IntelHDCardData *carddata)
     carddata->gtt_fb_double = FALSE;
     if (carddata->Generation >= 50)
     {
-        /* Gen 50/60 use the reserved page-flip window; Gen 70 (Haswell) and
-         * later keep the original offset-0 scanout. */
+        /* Gen 50/60 use the reserved page-flip window; Gen 70 and later keep
+         * the original offset-0 scanout. */
         ULONG scanout_off = (carddata->Generation >= 50 &&
                              carddata->Generation <= 60) ?
                             I915_SCANOUT_GTT_OFFSET : 0;
@@ -1404,12 +1287,6 @@ int i915_fb_test(struct IntelHDCardData *carddata)
 
         if (!raw)
         {
-            /*
-             * Match the known-good fix11 allocation (plain MEMF_CLEAR, which
-             * returns the same high block on this machine). The earlier crash
-             * was CopyMem clobbering RBX, not the block address; the seed loop
-             * below avoids that.
-             */
             raw = AllocMem(I915_GTT_MAP_MAX + 0x1000, MEMF_CLEAR);
             intelhd_wb_scanout = raw;
             IBUG("[i915] WB scanout alloc: %p size=%lu\n",
@@ -1418,20 +1295,6 @@ int i915_fb_test(struct IntelHDCardData *carddata)
         if (raw)
         {
             IPTR phys = ((IPTR)raw + 0xfff) & ~(IPTR)0xfff;
-#if INTEL_IRIS_2D_SHOW || INTEL_IRIS_WORKER_SHOW
-            if (!carddata->gtt_fb_double)
-            {
-                drm_intel_bo *sbo = drm_intel_bo_alloc(carddata->bufmgr,
-                    "scanout", I915_GTT_MAP_MAX + 0x1000, 4096);
-                if (sbo && drm_intel_gem_bo_map_gtt(sbo) == 0 &&
-                    sbo->virtual)
-                {
-                    carddata->scanout_bo = sbo;
-                    phys = (IPTR)sbo->virtual;
-                    raw = (UBYTE *)sbo->virtual;
-                }
-            }
-#endif
             /*
              * Do NOT use CopyMem() here. The kernel's optimized CopyMem
              * clobbers RBX on this path (the caller keeps a GOT/SysBase
@@ -1466,49 +1329,7 @@ int i915_fb_test(struct IntelHDCardData *carddata)
                 carddata->gtt_fb_offset = scanout_off;
                 carddata->gtt_fb_front = (APTR)phys;
                 carddata->gtt_fb_front_offset = scanout_off;
-                /*
-                 * HSW eDP: allocate a second WB scanout at GTT 16 MB and
-                 * double-buffer the plane (Show flips PLANE_SURF at vblank).
-                 * This removes tearing from the CPU scaler writing the
-                 * scanned buffer.
-                 */
-#if INTELHD_EDP_DOUBLE
-                if (carddata->Generation == 70 && carddata->is_edp &&
-                    intelhd_edp_experiment(carddata))
-                {
-                    UBYTE *raw2 = intelhd_wb_scanout2;
-                    if (!raw2)
-                    {
-                        raw2 = AllocMem(I915_GTT_MAP_MAX + 0x1000, MEMF_CLEAR);
-                        intelhd_wb_scanout2 = raw2;
-                    }
-                    if (raw2)
-                    {
-                        IPTR phys2 = ((IPTR)raw2 + 0xfff) & ~(IPTR)0xfff;
-                        if (arosdrm_gtt_map(I915_SCANOUT_GTT_OFFSET, phys2,
-                                            GTT_MAP_MAX))
-                        {
-                            carddata->gtt_fb = (APTR)phys2;
-                            carddata->gtt_fb_offset = I915_SCANOUT_GTT_OFFSET;
-                            carddata->gtt_fb_front = (APTR)phys;
-                            carddata->gtt_fb_front_offset = scanout_off;
-                            carddata->gtt_fb_double = TRUE;
-                            bug("[i915] WB double buffer: front=0x%lx back=0x%lx "
-                                "off=0x%lx\n",
-                                (unsigned long)phys,
-                                (unsigned long)phys2,
-                                (unsigned long)I915_SCANOUT_GTT_OFFSET);
-                        }
-                    }
-                }
-#endif
-                /*
-                 * Exactly one bug() on this path: the AROS bug/KPrintF call
-                 * clobbers RBX, and this function keeps a live GOT/SysBase
-                 * pointer in RBX across calls. A second bug() here faults
-                 * with RBX=screen bytes (see ASUS logs 13-15).
-                 */
-                bug("[i915] WB scanout: %lu B seed, %lu B mapped, phys=0x%lx "
+                intellog("[i915] WB scanout: %lu B seed, %lu B mapped, phys=0x%lx "
                     "off=0x%lx pitch=%lu mode=%lux%lu\n",
                     (unsigned long)seed_size, (unsigned long)GTT_MAP_MAX,
                     (unsigned long)phys, (unsigned long)scanout_off,
@@ -1518,13 +1339,13 @@ int i915_fb_test(struct IntelHDCardData *carddata)
             }
             else
             {
-                bug("[i915] WB scanout: gtt_map failed, keeping aperture\n");
+                intellog("[i915] WB scanout: gtt_map failed, keeping aperture\n");
             }
         }
     }
     else
     {
-        bug("[i915] scanout: pre-Gen9 - using BAR2 aperture at GTT off 0 "
+        intellog("[i915] scanout: pre-Gen9 - using BAR2 aperture at GTT off 0 "
             "(%lux%lu stride=%lu, BIOS GTT preserved)\n",
             width, height, pitch);
         carddata->gtt_fb = gtt;
@@ -1537,7 +1358,6 @@ int i915_fb_test(struct IntelHDCardData *carddata)
         (unsigned long)carddata->mode_height);
 
     IBUG("[i915] GTT FB ready (unfilled): %lux%lu stride=%lu\n", width, height, pitch);
-#endif
 
     return 0;
 }

@@ -16,6 +16,7 @@ typedef __gnuc_va_list va_list;
 #include <string.h>
 
 #include "drm_compat_types.h"
+#include <linux/printk.h>
 
 #define writeq(val, addr)               (*(volatile UQUAD*)(addr) = (val))
 #define readq(addr)                     (*(volatile UQUAD*)(addr)
@@ -34,8 +35,12 @@ typedef __gnuc_va_list va_list;
 #define mutex_trylock(x)                AttemptSemaphore(&(x)->semaphore)
 #define mutex_init(x)                   InitSemaphore(&(x)->semaphore);
 #define mutex_destroy(x)
+#ifndef likely
 #define likely(x)                       __builtin_expect((IPTR)(x),1)
+#endif
+#ifndef unlikely
 #define unlikely(x)                     __builtin_expect((IPTR)(x),0)
+#endif
 #define mb()                            __asm __volatile("lock; addl $0,0(%%esp)" : : : "memory");
 #define rmb()                           __asm __volatile("" : : : "memory");
 #define wmb()                           __asm __volatile("" : : : "memory");
@@ -119,10 +124,10 @@ static inline VOID memcpy_fromio(APTR dst, CONST_APTR src, ULONG size)
         *(dstp + i) = readb(src + i);
 }
 
-#define BUILD_BUG_ON(condition)     do { if (unlikely(condition)) bug("BUILD_BUG: %s:%d\n", __FILE__, __LINE__); } while(0)
-#define BUG_ON(condition)           do { if (unlikely(condition)) bug("BUG: %s:%d\n", __FILE__, __LINE__); } while(0)
-#define WARN_ON(condition)          ({do { if (unlikely(condition)) bug("WARN_ON: %s:%d\n", __FILE__, __LINE__); } while(0); condition;})
-#define WARN_ON_ONCE(condition)     ({do { if (unlikely(condition)) bug("WARN_ON_ONCE: %s:%d\n", __FILE__, __LINE__); } while(0); condition;})
+#define BUILD_BUG_ON(condition)     do { if (unlikely(condition)) printk(KERN_ERR "BUILD_BUG: %s:%d\n", __FILE__, __LINE__); } while(0)
+#define BUG_ON(condition)           do { if (unlikely(condition)) printk(KERN_ERR "BUG: %s:%d\n", __FILE__, __LINE__); } while(0)
+#define WARN_ON(condition)          ({do { if (unlikely(condition)) printk(KERN_WARNING "WARN_ON: %s:%d\n", __FILE__, __LINE__); } while(0); condition;})
+#define WARN_ON_ONCE(condition)     ({do { if (unlikely(condition)) printk(KERN_WARNING "WARN_ON_ONCE: %s:%d\n", __FILE__, __LINE__); } while(0); condition;})
 #define EXPORT_SYMBOL(x)
 
 #define IS_ENABLED(option)  option##_ENABLED
@@ -135,29 +140,22 @@ static inline VOID memcpy_fromio(APTR dst, CONST_APTR src, ULONG size)
 /* Kernel debug */
 #define CONFIG_NOUVEAU_DEBUG            4 /* NV_DGB_DEBUG */
 #define CONFIG_NOUVEAU_DEBUG_DEFAULT    4
-#define KERN_CRIT
-#define KERN_ERR
-#define KERN_DEBUG
-#define KERN_WARNING
-#define KERN_INFO
-#define KERN_NOTICE
-#define printk(fmt, ...)                bug(fmt, ##__VA_ARGS__)
-#define IMPLEMENT(fmt, ...)             bug("------IMPLEMENT(%s): " fmt, __func__ , ##__VA_ARGS__)
-#define TRACE(fmt, ...)                 D(bug("[TRACE](%s): " fmt, __func__ , ##__VA_ARGS__))
-#define BUG(x)                          bug("BUG:(%s)\n", __func__)
-#define WARN(condition, message, ...)   ({do { if (unlikely(condition)) bug("WARN: %s:%d" message "\n", __FILE__, __LINE__, ##__VA_ARGS__); } while(0); condition;})
-#define dev_dbg(dev, fmt, ...)          bug(fmt, ##__VA_ARGS__)
-#define dev_warn(dev, fmt, ...)         bug(fmt, ##__VA_ARGS__)
-#define dev_err(dev, fmt, ...)          bug(fmt, ##__VA_ARGS__)
-#define dev_info(dev, fmt, ...)         bug(fmt, ##__VA_ARGS__)
-#define dev_notice(dev, fmt, ...)       bug(fmt, ##__VA_ARGS__)
-#define dev_crit(dev, fmt, ...)         bug(fmt, ##__VA_ARGS__)
-#define dev_WARN(dev, fmt, ...)         bug(fmt, ##__VA_ARGS__)
-#define pr_err(fmt, ...)                bug(fmt, ##__VA_ARGS__)
-#define pr_debug(fmt, ...)              bug(fmt, ##__VA_ARGS__)
-#define pr_notice(fmt, ...)             bug(fmt, ##__VA_ARGS__)
-#define NOT_IMPLEMENTED_STOP            { bug("NOT IMPLEMENTED STOP %s, %d\n", __func__, __LINE__); while(1){Delay(1);}; }
-#define NOT_IMPLEMENTED_CONTINUE        { bug("NOT IMPLEMENTED %s, %d\n", __func__, __LINE__); }
+#define IMPLEMENT(fmt, ...)             printk(KERN_WARNING "------IMPLEMENT(%s): " fmt, __func__ , ##__VA_ARGS__)
+#define TRACE(fmt, ...)                 printk(KERN_DEBUG "[TRACE](%s): " fmt, __func__ , ##__VA_ARGS__)
+#define BUG(x)                          printk(KERN_ERR "BUG:(%s)\n", __func__)
+#define WARN(condition, message, ...)   ({do { if (unlikely(condition)) printk(KERN_WARNING "WARN: %s:%d" message "\n", __FILE__, __LINE__, ##__VA_ARGS__); } while(0); condition;})
+#define dev_printk(level, dev, fmt, ...) printk(level fmt, ##__VA_ARGS__)
+#define dev_dbg(dev, fmt, ...)          printk(KERN_DEBUG fmt, ##__VA_ARGS__)
+#define dev_warn(dev, fmt, ...)         printk(KERN_WARNING fmt, ##__VA_ARGS__)
+#define dev_err(dev, fmt, ...)          printk(KERN_ERR fmt, ##__VA_ARGS__)
+#define dev_info(dev, fmt, ...)         printk(KERN_INFO fmt, ##__VA_ARGS__)
+#define dev_notice(dev, fmt, ...)       printk(KERN_NOTICE fmt, ##__VA_ARGS__)
+#define dev_crit(dev, fmt, ...)         printk(KERN_CRIT fmt, ##__VA_ARGS__)
+#define dev_WARN(dev, fmt, ...)         printk(KERN_WARNING fmt, ##__VA_ARGS__)
+#undef pr_debug
+#define pr_debug(fmt, ...)              printk(KERN_DEBUG fmt, ##__VA_ARGS__)
+#define NOT_IMPLEMENTED_STOP            { printk(KERN_ERR "NOT IMPLEMENTED STOP %s, %d\n", __func__, __LINE__); while(1){Delay(1);}; }
+#define NOT_IMPLEMENTED_CONTINUE        { printk(KERN_ERR "NOT IMPLEMENTED %s, %d\n", __func__, __LINE__); }
 
 /* Page handling */
 void __free_page(struct page * p);
@@ -507,7 +505,6 @@ IPTR sg_dma_len(struct scatterlist *s);
 
 /* other */
 static inline int power_supply_is_system_supplied() { return -ENOSYS; }
-int snprintf(char * restrict s, size_t n, const char * restrict format, ...);
 int sprintf(char * restrict s, const char * restrict format, ...);
 unsigned long clk_get_rate(struct clk *);
 u32 get_unaligned_le32(const void *p);

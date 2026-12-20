@@ -91,7 +91,7 @@ struct drm_device;
 extern void         arosdrm_set_i915_device(struct drm_device *dev);
 
 /* i915 uAPI: set the PCI device id and generation so I915_GETPARAM returns the
- * real chipset (Stage 4, for Mesa iris). */
+ * real chipset id and generation. */
 extern void         arosdrm_set_device_id(int pci_id, int generation);
 /* One-shot diagnostic dump of the iris GETPARAM surface (boot-log check). */
 extern void         arosdrm_dump_params(void);
@@ -182,7 +182,7 @@ static inline void arosdrm_clflush_stream(void *p)
 
 /* Diagnostic: verify the canaries wrapping every live GEM backing store and
  * report any overrun/underflow, tagging the operation that just ran. Called
- * from the ioctls and from the display copy paths to catch the wild writer. */
+ * from the ioctls and from the display copy paths. */
 extern void         arosdrm_gem_check_all(const char *tag);
 
 /*

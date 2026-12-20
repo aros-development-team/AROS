@@ -170,7 +170,7 @@ OOP_Object *METHOD(IntelHDBitMap, Root, New)
     bmdata->yoffset = 0;
     bmdata->bo = NULL;
     
-    D(bug("[IntelHD] BitMap New: %ld x %ld x %ld\n", width, height, depth));
+    printk(KERN_DEBUG "[IntelHD] BitMap New: %ld x %ld x %ld\n", width, height, depth);
 
     if (width > 4096 || height > 4096)
         goto exit_fail;
@@ -265,7 +265,7 @@ OOP_Object *METHOD(IntelHDBitMap, Root, New)
 
 exit_fail:
 
-    D(bug("[IntelHD]: Failed to create bitmap %ldx%ld %ld %d\n", width, height, depth, stdfmt));
+    printk(KERN_DEBUG "[IntelHD]: Failed to create bitmap %ldx%ld %ld %d\n", width, height, depth, stdfmt);
 
     if (o)
     {
@@ -280,7 +280,7 @@ VOID IntelHDBitMap__Root__Dispose(OOP_Class *cl, OOP_Object *o, OOP_Msg msg)
 {
     struct HIDDIntelHDBitMapData *bmdata = OOP_INST_DATA(cl, o);
 
-    D(bug("[IntelHD] Dispose %p\n", o));
+    printk(KERN_DEBUG "[IntelHD] Dispose %p\n", o);
 
     LOCK_ENGINE
     LOCK_BITMAP
@@ -308,12 +308,6 @@ VOID METHOD(IntelHDBitMap, Root, Get)
 {
     struct HIDDIntelHDBitMapData *bmdata = OOP_INST_DATA(cl, o);
     ULONG idx;
-
-    if (msg->attrID == aHidd_BitMap_IntelHD_Self)
-    {
-        *msg->storage = (IPTR)o;
-        return;
-    }
 
     if (IS_BITMAP_ATTR(msg->attrID, idx))
     {
@@ -570,7 +564,7 @@ VOID METHOD(IntelHDBitMap, Hidd_BitMap, PutImage)
                     if (carddata->batch.force_fallback)
                     {
                         /* Batch execution failed; fall back to CPU upload */
-                        bug("[IntelHD] PutImage batch failed, using CPU fallback\n");
+                        intellog("[IntelHD] PutImage batch failed, using CPU fallback\n");
                         ret = FALSE;
                     }
                     else
@@ -675,7 +669,7 @@ VOID METHOD(IntelHDBitMap, Hidd_BitMap, GetImage)
                     if (carddata->batch.force_fallback)
                     {
                         /* Batch execution failed; fall back to CPU readback */
-                        bug("[IntelHD] GetImage batch failed, using CPU fallback\n");
+                        intellog("[IntelHD] GetImage batch failed, using CPU fallback\n");
                         ret = FALSE;
                     }
                     else
@@ -762,7 +756,7 @@ VOID METHOD(IntelHDBitMap, Hidd_BitMap, Clear)
             HIDDIntelHDBatchSubmit(carddata);
             if (carddata->batch.force_fallback)
             {
-                bug("[IntelHD] Clear batch failed, using CPU fallback\n");
+                intellog("[IntelHD] Clear batch failed, using CPU fallback\n");
                 ret = FALSE;
             }
             else
@@ -824,7 +818,7 @@ VOID METHOD(IntelHDBitMap, Hidd_BitMap, FillRect)
             HIDDIntelHDBatchSubmit(carddata);
             if (carddata->batch.force_fallback)
             {
-                bug("[IntelHD] FillRect batch failed, using CPU fallback\n");
+                intellog("[IntelHD] FillRect batch failed, using CPU fallback\n");
                 ret = FALSE;
             }
             else

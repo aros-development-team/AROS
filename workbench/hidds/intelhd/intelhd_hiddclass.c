@@ -104,7 +104,7 @@ static BOOL HIDDIntelHDSelectConnectorCrtc(LONG fd, drmModeConnectorPtr *selecte
     IBUG("[IntelHD] drmModeGetResources(fd=%ld) = %p\n", (long)fd, (APTR)drmmode);
     if (!drmmode)
     {
-        bug("[IntelHD] Not able to get resources information\n");
+        intellog("[IntelHD] Not able to get resources information\n");
         return FALSE;
     }
 
@@ -133,7 +133,7 @@ static BOOL HIDDIntelHDSelectConnectorCrtc(LONG fd, drmModeConnectorPtr *selecte
     
     if (!(*selectedconnector))
     {
-        bug("[IntelHD] No connected connector\n");
+        intellog("[IntelHD] No connected connector\n");
         drmModeFreeResources(drmmode);
         return FALSE;
     }
@@ -150,7 +150,7 @@ static BOOL HIDDIntelHDSelectConnectorCrtc(LONG fd, drmModeConnectorPtr *selecte
     IBUG("[IntelHD] drmModeGetCrtc = %p\n", (APTR)*selectedcrtc);
     if (!(*selectedcrtc))
     {
-        bug("[IntelHD] Not able to get crtc information\n");
+        intellog("[IntelHD] Not able to get crtc information\n");
         drmModeFreeConnector(*selectedconnector);
         *selectedconnector = NULL;
         drmModeFreeResources(drmmode);
@@ -300,13 +300,13 @@ BOOL HIDDIntelHDSwitchToVideoMode(OOP_Object *bm)
         return FALSE;
     }
 
-    D(bug("[IntelHD] HIDDIntelHDSwitchToVideoMode, bm: 0x%p\n", bm));
+    printk(KERN_DEBUG "[IntelHD] HIDDIntelHDSwitchToVideoMode, bm: 0x%p\n", bm);
     
     OOP_GetAttr(bm, aHidd_BitMap_ModeID, &modeid);
 
     if (modeid == vHidd_ModeID_Invalid)
     {
-        D(bug("[IntelHD] Invalid ModeID\n"));
+        printk(KERN_DEBUG "[IntelHD] Invalid ModeID\n");
         UNLOCK_ENGINE
         return FALSE;
     }
@@ -332,11 +332,11 @@ BOOL HIDDIntelHDSwitchToVideoMode(OOP_Object *bm)
     OOP_GetAttr(sync, aHidd_Sync_HTotal,        &htotal);
     OOP_GetAttr(sync, aHidd_Sync_VTotal,        &vtotal);
     
-    D(bug("[IntelHD] Sync: %ld, %ld, %ld, %ld, %ld, %ld, %ld, %ld, %ld\n",
-        pixel, hdisp, hstart, hend, htotal, vdisp, vstart, vend, vtotal));
+    printk(KERN_DEBUG "[IntelHD] Sync: %ld, %ld, %ld, %ld, %ld, %ld, %ld, %ld, %ld\n",
+        pixel, hdisp, hstart, hend, htotal, vdisp, vstart, vend, vtotal);
 
-    D(bug("[IntelHD] Connector %d, CRTC %d\n",
-        selectedconnector->connector_id, gfxdata->selectedcrtcid));
+    printk(KERN_DEBUG "[IntelHD] Connector %d, CRTC %d\n",
+        selectedconnector->connector_id, gfxdata->selectedcrtcid);
 
     gfxdata->selectedmode = NULL;
     for (i = 0; i < selectedconnector->count_modes; i++)
@@ -354,7 +354,7 @@ BOOL HIDDIntelHDSwitchToVideoMode(OOP_Object *bm)
     
     if (!gfxdata->selectedmode)
     {
-        D(bug("[IntelHD] Not able to select mode\n"));
+        printk(KERN_DEBUG "[IntelHD] Not able to select mode\n");
         UNLOCK_ENGINE
         return FALSE;
     }
@@ -366,7 +366,7 @@ BOOL HIDDIntelHDSwitchToVideoMode(OOP_Object *bm)
                     bmdata->pitch, bmdata->bo->handle, &bmdata->fbid);
         if (ret)
         {
-            D(bug("[IntelHD] Not able to add framebuffer\n"));
+            printk(KERN_DEBUG "[IntelHD] Not able to add framebuffer\n");
             UNLOCK_ENGINE
             return FALSE;
         }
@@ -374,7 +374,7 @@ BOOL HIDDIntelHDSwitchToVideoMode(OOP_Object *bm)
 
     if (!HIDDIntelHDShowBitmapForSelectedMode(bm))
     {
-        D(bug("[IntelHD] Not able to set crtc\n"));
+        printk(KERN_DEBUG "[IntelHD] Not able to set crtc\n");
         UNLOCK_ENGINE
         return FALSE;        
     }
