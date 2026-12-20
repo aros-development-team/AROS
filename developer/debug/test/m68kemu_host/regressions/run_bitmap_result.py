@@ -70,6 +70,7 @@ def prepare(source, output):
                  'M68KEMU_HANDLE_BASE', 'M68K_SCR_BITMAP', 'M68K_SCR_LAYERINFO',
                  'M68K_WIN_RPORT', 'M68K_WIN_WSCREEN', 'M68KEMU_FAULT_STUB',
                  'MEMB_CLEAR', 'MEMF_CLEAR', 'MEMF_ANY', 'DOS_EXALLCONTROL', 'DOS_FIB',
+                 'DOS_RDARGS',
                  'BMF_STANDARD', 'BMF_DISPLAYABLE', 'BMF_INTERLEAVED', 'BMF_SPECIALFMT'):
         found = re.findall(r'^[ \t]*#define\s+' + re.escape(name) +
                            r'\s+([^\n]+)', text, re.M)
