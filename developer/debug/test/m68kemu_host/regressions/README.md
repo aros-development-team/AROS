@@ -2541,7 +2541,8 @@ checks that a program's request is due immediately and dispatched once
 without a private audio allocation.
 Startup reads match the running PAL A1200 for INTENAR, DMACONR, ADKCONR
 and POTGOR. The program checks VERTB before adding a server, masks and
-resumes frame delivery, and checks SOFTINT before calling the real `Cause`
+resumes frame delivery, removes the server, reads INTENAR and adds it
+again, and checks SOFTINT before calling the real `Cause`
 thunk. A recording callback distinguishes that call from the separate
 acknowledgement of an explicit SOFTINT request.
 The runner uses the chipset module when present. For master it extracts the

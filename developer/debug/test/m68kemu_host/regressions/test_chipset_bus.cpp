@@ -618,6 +618,23 @@ static void test_startup_vblank(AROSMoira &cpu, ULONG node)
            masked && cpu.read16(intenar) == 0x602C && cpu.ipl == 3 &&
            start_irq(cpu, 3) && cpu.a5 == 0x800 && !return_irq(cpu, 3, 0), 1);
     exec_irq(cpu, 174, INTB_VERTB, node);
+    expect("INTENAR keeps VERTB after the last server is removed",
+           cpu.read16(intenar), 0x602C);
+    clock_lo += clock_frequency / 50 + 1;  /* a whole frame whatever its phase */
+    poll(cpu, 0x800, 1024);
+    expect("VERTB left by the removed server raises no unowned IRQ",
+           (cpu.read16(intreqr) & INTF_VERTB) && !cpu.ipl, 1);
+    if (cpu.read16(intenar) & INTF_VERTB)
+        exec_irq(cpu, 168, INTB_VERTB, node);
+    poll(cpu, 0x800, 1);
+    expect("a server added again on enabled VERTB takes the frame",
+           cpu.ipl == 3 && start_irq(cpu, 3) && cpu.a5 == 0x800 && cpu.a1 == 0x900 &&
+           !return_irq(cpu, 3, 0) && !(cpu.read16(intreqr) & INTF_VERTB), 1);
+
+    cpu.write16(intena, INTF_VERTB);
+    exec_irq(cpu, 174, INTB_VERTB, node);
+    expect("VERTB the program cleared stays clear after the remove",
+           cpu.read16(intenar), 0x600C);
 }
 
 static void test_startup()
@@ -1409,7 +1426,10 @@ static void test_exec_irq()
     expect("only the unremoved node is called", cpu.a5, 0x844);
     expect("chain ends after the remaining server", return_irq(cpu, 3, 0), 0);
     exec_irq(cpu, 174, INTB_VERTB, peer);
-    expect("removing last VBlank server masks its source", cpu.read16(0xDFF01C) & INTF_VERTB, 0);
+    cpu.write16(intreq, INTF_SETCLR | INTF_VERTB);
+    poll(cpu, 0x800, 1);
+    expect("removing last VBlank server masks its source", cpu.ipl, 0);
+    cpu.write16(intreq, INTF_VERTB);
 
     for (unsigned chip = 0; chip < 2; chip++)
     {

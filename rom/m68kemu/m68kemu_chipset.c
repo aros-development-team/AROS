@@ -219,6 +219,9 @@ void m68k_chipset_settings(struct M68KEmuContext *ctx)
     }
 }
 
+/* Enables a running Amiga shows in INTENAR for its own handlers. */
+#define INTENA_OS_START (INTF_VERTB | INTF_SOFTINT)
+
 void m68k_chipset_start(struct M68KEmuContext *ctx)
 {
     m68k_chipset_settings(ctx);
@@ -229,7 +232,7 @@ void m68k_chipset_start(struct M68KEmuContext *ctx)
     ctx->chipset.intena = INTF_INTEN | INTF_PORTS | INTF_EXTER;
     /* No OS handlers to interrupt. AddIntServer or an INTENA write takes
        over the selected bit without changing the other one's readback. */
-    ctx->chipset.intena_os = INTF_VERTB | INTF_SOFTINT;
+    ctx->chipset.intena_os = INTENA_OS_START;
     for (int c = 0; c < 2; c++)
         for (int k = 0; k < 2; k++)
             ctx->chipset.cia[c].timer[k].counter = ctx->chipset.cia[c].timer[k].latch = 0xFFFF;
@@ -324,7 +327,12 @@ void m68k_chipset_rem_int_server(struct M68KEmuContext *ctx, ULONG source, ULONG
     *at = server->next;
     FreeVec(server);
     if (!vector->servers && !vector->owner && !(bit & (INTF_PORTS | INTF_EXTER)))
+    {
+        /* The system's own servers keep such a chain enabled on an Amiga.
+           An enable the program left set reads back, no longer live. */
+        chip->intena_os |= chip->intena & bit & INTENA_OS_START;
         chip->intena &= ~bit;
+    }
 }
 
 /* ── Vertical blank clock ────────────────────────────────────────────

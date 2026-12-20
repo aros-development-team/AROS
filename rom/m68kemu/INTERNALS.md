@@ -625,6 +625,8 @@ VERTB and SOFTINT initially read enabled in INTENAR. Only a successful
 `SetIntVector()` alone leaves the enable unchanged. Clearing VERTB masks
 delivery to the chain while INTREQ still latches frames. Removing the
 last server masks the source unless a vector owns it or it is PORTS or EXTER.
+A startup bit the program had left set then reads enabled in INTENAR again,
+as on an Amiga, where the system's own servers keep the chain enabled.
 `Cause()` calls the software interrupt synchronously, independent of the
 SOFTINT enable and request. It neither sets nor clears INTREQ.
 
@@ -2322,7 +2324,8 @@ At startup (`m68k_chipset_start()`), DMACONR reads `$03F0` (DMAEN, BPLEN,
 COPEN, BLTEN, SPREN and DSKEN), ADKCONR reads `$1100` and INTENAR reads
 `$602C`. Only INTEN, EXTER and PORTS are active in `intena`. The startup
 bits in `intena_os` (VERTB and SOFTINT) do not raise an interrupt by
-themselves. All four CIA timer counters and latches start at `$FFFF`.
+themselves. `RemIntServer()` of the last server puts such a bit back
+there if the program had not cleared it through INTENA. All four CIA timer counters and latches start at `$FFFF`.
 
 ### Read Registers
 
