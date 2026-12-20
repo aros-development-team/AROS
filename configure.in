@@ -231,6 +231,11 @@ if test "x$MESON" != "x" -a "x$NINJA" = "x"; then
     AROS_CONFIG_WARNING([ninja not found - components built with the Meson build system will not be built])
 fi
 
+AC_PATH_PROG([GLSLC],[glslc])
+if test "x$GLSLC" = "x"; then
+    AROS_CONFIG_WARNING([glslc not found - components that compile Vulkan shaders while building (e.g. the Vulkan programs of the llamacpp and stablediffusion ports) will not be built])
+fi
+
 # Perform some default variable assignments. Note all of these will be
 # Regenerated from the script, so there is no need to cache them.
 

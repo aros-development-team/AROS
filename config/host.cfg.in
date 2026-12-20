@@ -54,6 +54,7 @@ MMAKE                    := @MMAKE@
 CMAKE                    := @CMAKE@
 MESON                    := @MESON@
 NINJA                    := @NINJA@
+GLSLC                    := @GLSLC@
 AWK                      := @AWK@
 RM                       := @RM@
 CP                       := @CP@

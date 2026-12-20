@@ -933,6 +933,7 @@ aros_host_aclocal
 aros_host_ld
 LD_BASE
 base_lld_name
+GLSLC
 NINJA
 MESON
 CMAKE
@@ -5655,6 +5656,57 @@ fi
 
 if test "x$MESON" != "x" -a "x$NINJA" = "x"; then
     CONFIG_WARNINGS="${CONFIG_WARNINGS}  * ninja not found - components built with the Meson build system will not be built
+"
+fi
+
+# Extract the first word of "glslc", so it can be a program name with args.
+set dummy glslc; ac_word=$2
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for $ac_word" >&5
+printf %s "checking for $ac_word... " >&6; }
+if test ${ac_cv_path_GLSLC+y}
+then :
+  printf %s "(cached) " >&6
+else case e in #(
+  e) case $GLSLC in
+  [\\/]* | ?:[\\/]*)
+  ac_cv_path_GLSLC="$GLSLC" # Let the user override the test with a path.
+  ;;
+  *)
+  as_save_IFS=$IFS; IFS=$PATH_SEPARATOR
+for as_dir in $PATH
+do
+  IFS=$as_save_IFS
+  case $as_dir in #(((
+    '') as_dir=./ ;;
+    */) ;;
+    *) as_dir=$as_dir/ ;;
+  esac
+    for ac_exec_ext in '' $ac_executable_extensions; do
+  if as_fn_executable_p "$as_dir$ac_word$ac_exec_ext"; then
+    ac_cv_path_GLSLC="$as_dir$ac_word$ac_exec_ext"
+    printf "%s\n" "$as_me:${as_lineno-$LINENO}: found $as_dir$ac_word$ac_exec_ext" >&5
+    break 2
+  fi
+done
+  done
+IFS=$as_save_IFS
+
+  ;;
+esac ;;
+esac
+fi
+GLSLC=$ac_cv_path_GLSLC
+if test -n "$GLSLC"; then
+  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $GLSLC" >&5
+printf "%s\n" "$GLSLC" >&6; }
+else
+  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: no" >&5
+printf "%s\n" "no" >&6; }
+fi
+
+
+if test "x$GLSLC" = "x"; then
+    CONFIG_WARNINGS="${CONFIG_WARNINGS}  * glslc not found - components that compile Vulkan shaders while building (e.g. the Vulkan programs of the llamacpp and stablediffusion ports) will not be built
 "
 fi
 
