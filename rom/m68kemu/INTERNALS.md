@@ -1242,7 +1242,7 @@ The library tables together hold 454 entries.
   cannot be called from 68k code); `MakeFunctions` and `MakeLibrary` build the
   jump table and the base in the program's memory, as exec does, and the
   library's init runs as 68k code
-- Interrupts: `AddIntServer`/`RemIntServer`, vertical blank only
+- Per-source interrupt servers via `AddIntServer`/`RemIntServer`
 - Devices: `OpenDevice`, `CloseDevice`, `DoIO`, `SendIO`, `CheckIO`, `WaitIO`,
   `AbortIO` (see [Device I/O Path](#device-io-path))
 - `RawDoFmt`: the m68k datastream is repacked by specifier
@@ -2385,8 +2385,15 @@ m68k: CloseDevice(io)                     aborts an in-flight non-audio request 
 `IND_ADDHANDLER` installs a native input handler at the guest priority.
 The input task tries the program lock and runs the handler on a dedicated
 interpreter CPU and guest stack. The handler gets the guest event chain in
-A0 and its data in A1, and returns the head in D0. It can Signal a task of
-the program. The instruction budget and the thunk boundary keep device
+A0 and its data in A1, and returns the head in D0. It can call
+`RawKeyConvert()` of console.device for that event and the default keymap,
+and `Signal()` to wake a task of the program. `AllocMem()` and `AllocVec()`
+allocate from the program heap. `FreeMem()` and `FreeVec()` can free
+ordinary program memory. `PutMsg()` queues a 68k message to a port in
+program memory, a `CreateMsgPort()` port owned by the program, or a native
+twin of its port. The port must signal a task of the program on a bit
+other than the emulator's private bit.
+The instruction budget and the thunk boundary keep device
 or library waits off the input task. If the lock is busy, the owner has
 stopped, or the handler cannot finish, the chain passes through unchanged.
 
@@ -2753,13 +2760,13 @@ Messages the code prints mark the first group.
   Program](#loading-a-program) (overlays among them) fail the load
   (`m68kemu_memory.c`).
 - Devices outside `known_devices[]` do not open (`m68kemu_devices.c`).
-- A 68k input handler (`IND_ADDHANDLER`) may call `Signal()` and nothing
-  else: any other library or device call ends that run of the handler and
-  the chain passes through unchanged (`inputThunk()` in `m68kemu_moira.cpp`).
+- A 68k input handler (`IND_ADDHANDLER`) may call `RawKeyConvert()` of
+  console.device, `Signal()`, `AllocMem()`, `FreeMem()`, `AllocVec()`,
+  `FreeVec()` and `PutMsg()` within the input bridge's limits. A refused
+  library or device call ends that run and passes the chain through
+  unchanged (`inputThunk()` in `m68kemu_moira.cpp`).
   Its dedicated interpreter sees the program's `AttnFlags`, but an FPU
   instruction ends the handler before the engine can service it.
-  A handler that converts keys with console.device, as some requester
-  libraries do for their keyboard shortcuts, does not work.
   A handler skipped during `DoSyncAction()` cannot filter those events or
   signal the program for them. The same can happen for other native waits
   on `SIGF_INTUITION` alone or events on the lock owner's native stack.
@@ -2777,8 +2784,8 @@ Messages the code prints mark the first group.
   `GM_HANDLEINPUT` leave the event, termination and tablet pointers zero.
   A new message built by the program does not have the original message's
   superclass mapping.
-- Commodities object types that need a 68k callback (`CX_CUSTOM`) are not
-  created; `CX_TRANSLATE` swallows its events (`m68kemu_math.c`).
+- Commodities creates `CX_CUSTOM` without its 68k action.
+  `CX_TRANSLATE` swallows its events (`m68kemu_math.c`).
 - The window and screen tag bridges pass `LAYERS_BACKFILL` and
   `LAYERS_NOBACKFILL`. A real 68k backfill hook becomes the default
   backfill, and the window bridge drops `WA_SuperBitMap`. A new screen is
@@ -2867,8 +2874,6 @@ Further limitations visible in the code:
 - `AVL_AddNode`, `AVL_RemNodeByAddress`, `AVL_FindNode` return 0;
   `CloseLibrary` does nothing; `OpenResource` finds only bases that already
   have thunks.
-- Only the `INTB_VERTB` interrupt server runs; `AddIntServer` ignores other
-  interrupts, and no CIA or custom chip interrupt is raised.
 - Missed vertical blanks share one VERTB request. A program counting
   deliveries can lose time if several periods pass between polls.
 - Replacing a lost private Paula allocation stops the other voices sharing

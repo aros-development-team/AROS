@@ -48,6 +48,58 @@ static bool returns_arg_pointer(const char *lib, ULONG lvo)
     return false;
 }
 
+static IPTR thunk_input_PutMsg(struct M68KEmuContext *ctx, void *cpu)
+{
+    return m68k_input_putmsg(ctx, M68KEmu_GetA(cpu, 0), M68KEmu_GetA(cpu, 1));
+}
+
+/* The input task holds the program lock, but has no program task state. */
+static const struct M68KThunkEntry *input_thunk_entry(const struct M68KFakeLibBase *lib,
+                                                      ULONG lvo, BOOL is_signal)
+{
+    if (!strcmp(lib->name, "exec.library"))
+    {
+        switch (lvo)
+        {
+        case 198: /* AllocMem uses the shared program heap. */
+        case 210: /* FreeMem can free ordinary program memory under the lock. */
+        case 324: /* Signal wakes a registered program task. */
+        case 684: /* AllocVec uses the same program heap. */
+        case 690: /* FreeVec has the same restriction as FreeMem. */
+            break;
+        case 366: /* PutMsg only queues to a program port and signals its task. */
+        {
+            static const struct M68KThunkEntry putmsg = { 366, thunk_input_PutMsg };
+            return &putmsg;
+        }
+        default:
+            return NULL;
+        }
+    }
+    /* console.device -48 is RawKeyConvert, using only the event and keymap. */
+    else if (lvo != 48 || strcmp(lib->name, "console.device"))
+        return NULL;
+
+    for (ULONG i = 0; i < lib->num_thunks; i++)
+        if (lib->thunks[i].lvo == lvo && lib->thunks[i].thunk)
+            return &lib->thunks[i];
+    for (ULONG i = 0; is_signal && i < lib->num_gen_thunks; i++)
+        if (lib->gen_thunks[i].lvo == lvo && lib->gen_thunks[i].thunk)
+            return &lib->gen_thunks[i];
+    return NULL;
+}
+
+/* The regular free thunks can reply to an IntuiMessage at a shadow address. */
+static bool input_free_address(const struct M68KEmuContext *ctx, ULONG addr)
+{
+    if (addr >= ctx->mem_size)
+        return false;
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == addr)
+            return false;
+    return true;
+}
+
 class AROSMoira : public Moira
 {
     /* What a Line-F FPU step left for engFallback(). The delegate cannot
@@ -241,32 +293,42 @@ public:
 
     void inputThunk(const struct M68KFakeLibBase &lib, ULONG lvo)
     {
-        /* input.device cannot sleep in a guest thunk or borrow a program
-           task's native/DOS state. Signal is safe from this context. */
-        const bool is_signal = lib.m68k_addr == ctx->m68k_sysbase && lvo == 324;
-        if (is_signal)
+        const bool is_exec = lib.m68k_addr == ctx->m68k_sysbase;
+        const bool is_signal = is_exec && lvo == 324;
+        const struct M68KThunkEntry *found = input_thunk_entry(&lib, lvo, is_signal);
+        if (!is_exec && !strcmp(lib.name, "exec.library"))
+            found = nullptr;
+        if (found && is_signal)
         {
             struct Task *target = static_cast<struct Task *>(m68k_to_host_or_shadow(ctx, getA(1)));
-            /* the hand-written table first, as for the program's own calls */
-            const struct M68KThunkEntry *found = nullptr;
-            for (ULONG i = 0; !found && i < lib.num_thunks; i++)
-                if (lib.thunks[i].lvo == lvo && lib.thunks[i].thunk)
-                    found = &lib.thunks[i];
-            for (ULONG i = 0; !found && i < lib.num_gen_thunks; i++)
-                if (lib.gen_thunks[i].lvo == lvo && lib.gen_thunks[i].thunk)
-                    found = &lib.gen_thunks[i];
-            if (found && target && m68k_ts_find(ctx, target))
-            {
-                ULONG sp = getA(7);
-                ULONG ret = m68k_read32(ctx, sp);
-                setA(7, sp + 4);
-                setThunkResult(static_cast<u32>(found->thunk(ctx, this)));
-                setPC0(ret);
-                setPC(ret + 2);
-                return;
-            }
+            if (!target || !m68k_ts_find(ctx, target))
+                found = nullptr;
         }
-        failInput(is_signal ? "Signal could not be delivered" : "unsupported library call");
+        if (!found)
+        {
+            failInput((is_signal) ? "Signal could not be delivered" : "unsupported library call");
+            return;
+        }
+
+        if (is_exec && (lvo == 210 || lvo == 690) && !input_free_address(ctx, getA(1)))
+        {
+            failInput("FreeMem/FreeVec requires ordinary program memory");
+            return;
+        }
+
+        const bool is_putmsg = found->thunk == thunk_input_PutMsg;
+        ULONG sp = getA(7);
+        ULONG ret = m68k_read32(ctx, sp);
+        setA(7, sp + 4);
+        ULONG result = static_cast<ULONG>(found->thunk(ctx, this));
+        if (is_putmsg && !result)
+        {
+            failInput("PutMsg could not be delivered");
+            return;
+        }
+        setThunkResult(static_cast<u32>((is_putmsg) ? 0 : result));
+        setPC0(ret);
+        setPC(ret + 2);
     }
 
     /* ── The optional engine (m68kemu_engine.c) ─────────────────────── */

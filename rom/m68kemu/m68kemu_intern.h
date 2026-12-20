@@ -720,6 +720,7 @@ BOOL  m68k_eng_wait_idle(struct M68KEmuContext *ctx);
 BOOL  m68k_eng_wake_waiters(struct M68KEmuContext *ctx);
 BOOL  m68k_port_is_68k(struct M68KEmuContext *ctx, ULONG mport);
 ULONG m68k_port_getmsg(struct M68KEmuContext *ctx, ULONG mport);
+BOOL  m68k_input_putmsg(struct M68KEmuContext *ctx, ULONG port, ULONG msg);
 ULONG m68k_port_wait(struct M68KEmuContext *ctx, ULONG mport);
 void  m68k_deliver(struct M68KEmuContext *ctx, ULONG mport, ULONG mmsg, UBYTE type);
 struct MsgPort *m68k_port_twin(struct M68KEmuContext *ctx, ULONG mport, BOOL *own);

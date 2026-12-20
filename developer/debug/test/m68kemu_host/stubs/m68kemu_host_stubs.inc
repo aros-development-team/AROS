@@ -105,6 +105,9 @@ ULONG m68kemu_host_read_eclock(struct Device *, struct EClockVal *value)
 
 /* The CPU driver's host hooks. */
 extern "C" {
+#ifndef M68KEMU_HOST_CUSTOM_INPUT_PUTMSG
+BOOL m68k_input_putmsg(struct M68KEmuContext *, ULONG, ULONG) { return FALSE; }
+#endif
 #ifndef M68KEMU_HOST_CUSTOM_TASK_STATE
 struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx) { return &ctx->orphan; }
 struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task)
