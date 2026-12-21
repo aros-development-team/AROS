@@ -62,7 +62,26 @@ rust-crates :
         aros-gui-sys=$(RUST_SYS_CRATESDIR)/aros-gui-sys \
         aros-pty-sys=$(RUST_SYS_CRATESDIR)/aros-pty-sys \
         aros-ahi-sys=$(RUST_SYS_CRATESDIR)/aros-ahi-sys \
-        aros-mui-sys=$(RUST_SYS_CRATESDIR)/aros-mui-sys"
+        aros-mui-sys=$(RUST_SYS_CRATESDIR)/aros-mui-sys" \
+    env="AROS_MUI_SYS_GENDIR=$(RUST_MUI_SYS_GENDIR)"
+
+## aros-mui-sys bindings ###
+
+# bindgen makes them from the installed MUI and Zune headers, for the target
+# being built; the crate includes them from AROS_MUI_SYS_GENDIR (set in
+# rust-crates.toml). A program that uses aros-mui-sys depends on this target.
+MUI_SYS_SRCDIR := $(SRCDIR)/$(CURDIR)/aros-mui-sys
+MUI_SYS_HEADERS := $(wildcard $(AROS_INCLUDES)/libraries/mui.h $(AROS_INCLUDES)/zune/*.h $(AROS_INCLUDES)/mui/*.h)
+
+#MM rust-crates-aros-mui-sys : includes includes-copy tools-crosstools-rust-bindgen \
+#MM     workbench-zune-classes-lamp-class-includes contrib-zune-classes-bwin-class-includes \
+#MM     contrib-zune-classes-thebar-class-includes contrib-zune-classes-urltext-class-includes
+rust-crates-aros-mui-sys : $(RUST_MUI_SYS_GENDIR)/bindings.rs
+
+$(RUST_MUI_SYS_GENDIR)/bindings.rs : $(MUI_SYS_SRCDIR)/wrapper.h $(MUI_SYS_SRCDIR)/gen-bindings.sh $(HOST_BINDGEN) $(MUI_SYS_HEADERS)
+	@$(ECHO) "Generating aros-mui-sys bindings..."
+	$(Q)$(HOST_BINDGEN_ENV) $(SHELL) $(MUI_SYS_SRCDIR)/gen-bindings.sh $(RUST_MUI_SYS_GENDIR) \
+	    $(HOST_BINDGEN) $(RUST_BINDGEN_CLANG_ARGS)
 
 ## Unpatched, for NAK (workbench/libs/mesa/libnak) ###
 
