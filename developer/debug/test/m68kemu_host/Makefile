@@ -752,6 +752,17 @@ test-gtsl-dispfunc-sanitize:
 
 .PHONY: test-gtsl-dispfunc test-gtsl-dispfunc-sanitize
 
+# GadTools native children and Intuition list counts and positions.
+test: test-gadtools-children test-gadtools-children-sanitize
+
+test-gadtools-children:
+	CC="$(CC)" $(PYTHON) -B "$(TEST_DIR)/regressions/run_gadtools_children.py"
+
+test-gadtools-children-sanitize:
+	CC="$(CC)" $(PYTHON) -B "$(TEST_DIR)/regressions/run_gadtools_children.py" --sanitize
+
+.PHONY: test-gadtools-children test-gadtools-children-sanitize
+
 # GadTools INTEGER_KIND and STRING_KIND StringInfo mirroring.
 GADTOOLS_STRINGINFO_ARGS ?=
 test: test-gadtools-stringinfo test-gadtools-stringinfo-sanitize

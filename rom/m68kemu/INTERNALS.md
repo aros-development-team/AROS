@@ -1378,6 +1378,16 @@ The library tables together hold 454 entries.
   copies kept in `ctx->gadmap`, so `IntuiMessage.IAddress` names the program's own
   gadget; `GFLG_SELECTED`/`GFLG_DISABLED` and prop pots are copied back when a
   message arrives
+
+  `NewWindow.FirstGadget`, `WA_Gadgets` and both add calls follow the
+  program's `NextGadget` links. Each mapped gadget contributes one position
+  plus any native children recorded by GadTools. List calls start at the
+  first child, even when the program starts at the owner. Positive counts
+  include the children of every requested gadget, also for the trailing
+  refresh in `NewModifyProp`. Negative counts retain their Intuition meaning.
+  Add positions expand on entry and add and remove positions contract on
+  return. System gadgets keep their native positions in the count.
+  `window_gadgets_sync()` writes only mapped addresses into the program's list.
 - Menus: `SetMenuStrip`, `ResetMenuStrip`, `ClearMenuStrip`, `ItemAddress`,
   `OnMenu`, `OffMenu`. The m68k Menu/MenuItem strip is copied into native
   structures (`ctx->menumap`); `MENUPICK` syncs `Flags` and `NextSelect` back
@@ -1568,6 +1578,17 @@ buffer pointer differs from the one recorded at creation.
 Values flow from native to 68k only. Writing `Buffer` or `LongInt` and
 refreshing has no native effect. `Extension` and `AltKeyMap` stay 0.
 The contents are a snapshot from the last successful message or attribute sync.
+
+`CreateGadgetA` returns the last native gadget it creates. At creation
+`gt_mirror()` records the first child and the number of unmapped gadgets
+between the previous gadget and that result. A level display precedes its
+slider. The increment and decrement arrows precede their scroller. A
+listview has both arrows and the scroller before it. A show-selected string
+has its own mirror. Relinking moves each prefix with its owner and cuts
+the link after the last requested owner. Classic copies have no prefix.
+Removal keeps detached GadTools groups linked across released classic
+copies and cuts the link back into the window. `FreeGadgets` follows the
+native list, starting at the first child if present.
 
 For `SLIDER_KIND`, `gt_tags_in()` reserves a 68k gadget before installing
 the native bridge for `GTSL_DispFunc`. During `CreateGadgetA` the bridge
@@ -2864,6 +2885,13 @@ Further limitations visible in the code:
   count, pens, pointer dimensions and offsets, GZZ fields and `MoreFlags` are
   snapshots at open. A native class that calls `ModifyIDCMP` directly, such as
   `window.class` setting `WA_IDCMP` on an open window, bypasses the mask update.
+- Walks over a program's gadget list, and the count and position
+  conversions, stop at `M68KEMU_MAX_GADGETS` (256) groups. A repeated
+  program address ends conversion. Only native children recorded during
+  creation move with a mirror. Adding a list that is still attached to a
+  window relinks it, as on a classic system. Classic `Requester.ReqGadget`
+  lists require fresh, unmapped gadgets and cannot include GadTools
+  mirrors. `AddGList` still addresses the window only.
 - The bridge ignores `GTLV_CallBack` and uses the native listview renderer.
   An unrecognized `GTLV_ShowSelected` gadget becomes `NULL`.
 - `GTSL_DispFunc` has the same instruction budget and library call limits

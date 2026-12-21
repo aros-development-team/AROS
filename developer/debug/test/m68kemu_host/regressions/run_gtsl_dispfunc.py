@@ -30,8 +30,8 @@ def prepare(root, output):
 
     body = [extract_function(emu / 'm68kemu_shadow.c', 'm68k_to_native_taglist_typed')]
     body.extend(extract_function(thunks, name) for name in (
-        'shadow_lookup', 'gadget_native', 'gt_gadget_native', 'gt_strinfo_stride',
-        'gt_mirror', 'gt_numeric_tag'))
+        'shadow_lookup', 'gadget_native', 'gt_gadget_native', 'gadget_m68k', 'gt_strinfo_stride',
+        'gadget_index', 'gadget_first', 'gt_mirror', 'gt_numeric_tag'))
     # Take the entire tag conversion section, including its private callback state.
     start = source.index('static IPTR gt_show_selected(')
     body.append(source[start:source.index('/* GENERIC_KIND gadgets', start)])

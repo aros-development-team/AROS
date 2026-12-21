@@ -70,6 +70,8 @@ def prepare(root, output):
         'gadget_native',
         'gt_gadget_native',
         'gadget_m68k',
+        'gadget_index',
+        'gadget_first',
         'gt_strinfo_stride',
         'gt_strinfo_sync_one',
         'gt_strinfo_sync_gadget',

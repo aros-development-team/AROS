@@ -93,6 +93,7 @@ def prepare(root, output):
         raise ValueError('GadTools thunk table selection changed')
 
     definitions = read_defines(root, DEFINES)
+    definitions.extend(read_defines(root, {'rom/m68kemu/m68kemu_intern.h': ('M68KEMU_MAX_GADGETS',)}))
     selected = []
     for offset, alias in ((30, 'call_create'), (36, 'call_free'), (42, 'call_set'),
                           (174, 'call_get')):
@@ -108,7 +109,7 @@ def prepare(root, output):
     body.append(listview_types(root))
     body.extend(extract_function(thunks, name) for name in (
         'shadow_lookup', 'gadget_native', 'gt_gadget_native', 'gt_strinfo_stride',
-        'gt_numeric_tag', *LISTVIEW, 'gt_level_needs_string', 'gt_tags_in'))
+        'gadget_index', 'gadget_first', 'gt_numeric_tag', *LISTVIEW, 'gt_level_needs_string', 'gt_tags_in'))
     body.extend(selected)
     output.mkdir(parents=True, exist_ok=True)
     (output / 'gtlv_defines.inc').write_text('\n'.join(definitions) + '\n')
