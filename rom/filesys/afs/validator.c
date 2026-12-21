@@ -46,7 +46,6 @@
          declared outside __AROS__ scope
  Input : afsbase, volume
  Output: 0 for unvalidated disc, 1 otherwise
- Author: Tomasz Wiszkowski
 ********************************************/
 LONG checkValid(struct AFSBase *afsbase, struct Volume *vol)
 {
@@ -94,7 +93,6 @@ LONG checkValid(struct AFSBase *afsbase, struct Volume *vol)
          declared outside __AROS__ scope
  Input : volume
  Output: none
- Author: Tomasz Wiszkowski
 ********************************************/
 LONG launchValidator(struct AFSBase *afsbase, struct Volume *volume)
 {

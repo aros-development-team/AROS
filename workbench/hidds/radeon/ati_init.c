@@ -114,6 +114,14 @@ AROS_UFH3(void, Enumerator,
             D(bug("[ATI] Enumerator: found productid %04x vendorid %04x masked_check %d\n",
                   sup->ProductID, sup->VendorID, sup->masked_check));
 
+            /* Claim the card before touching it. The amdgpu driver matches the
+               same hardware, so without this both could drive one card. */
+            if (HIDD_PCIDevice_Obtain(pciDevice, "radeon.hidd") != NULL)
+            {
+                D(bug("[ATI] Enumerator: display controller already owned\n"));
+                break;
+            }
+
             sd->Card.ProductID = ProductID;
             sd->Card.VendorID = VendorID;
             sd->Card.Type = sup->Type;
@@ -195,6 +203,7 @@ AROS_UFH3(void, Enumerator,
                 HIDD_PCIDriver_UnmapPCI(driver, (APTR)sd->Card.MMIO, size);
                 OOP_GetAttr(pciDevice, aHidd_PCIDevice_RomSize, (APTR)&size);
                 HIDD_PCIDriver_UnmapPCI(driver, (APTR)sd->Card.vbios_org, size);
+                HIDD_PCIDevice_Release(pciDevice);
                 sd->PCIDevice = NULL;
             }
 
@@ -336,6 +345,7 @@ static int ATI_Expunge(LIBBASETYPEPTR LIBBASE)
         HIDD_PCIDriver_UnmapPCI(sd->PCIDriver, (APTR)sd->Card.MMIO, size);
         OOP_GetAttr(sd->PCIDevice, aHidd_PCIDevice_RomSize, (APTR)&size);
         HIDD_PCIDriver_UnmapPCI(sd->PCIDriver, (APTR)sd->Card.vbios_org, size);
+        HIDD_PCIDevice_Release(sd->PCIDevice);
         sd->PCIDevice = NULL;
     }
 

@@ -74,6 +74,10 @@
  *  Semaphore to prevent simultaneous access to library functions.
  */
 struct SignalSemaphore syscall_semaphore = { {0} };
+/* the fence's gate, the calls' lock and its gate (api/amiga_api.h) */
+struct SignalSemaphore syscall_gate = { {0} };
+struct SignalSemaphore api_semaphore = { {0} };
+struct SignalSemaphore api_gate = { {0} };
 
 /*
  *  Protects socketBaseList and the master bases' lib_OpenCnt. Exec only
@@ -94,7 +98,6 @@ struct List	garbageSocketBaseList; /* list of libray bases not active
 struct List	releasedSocketList; /* List for sockets that are in no-one's
 				       context, waiting for Obtain */
 
-extern struct Task *AROSTCP_Task;  /* reference to AmiTCP/IP task information */
 extern f_void UserLibrary_funcTable[];
 
 /*
@@ -590,7 +593,6 @@ static void forgetSocketOwner(struct SocketBase *libPtr)
      * part of the running stack - has no socket to look at.
      */
     static const char *const pcblists[] = { "tcb", "udb" };
-    extern struct rawcb rawcb;
     const struct netvar *nv;
     struct inpcb *inp;
     struct rawcb *rp;
@@ -968,6 +970,9 @@ BOOL api_init()
     D(bug("[AROSTCP](amiga_api.c) api_init: Created netservices.library base: 0x%p\n", MasterNetServicesBase));
 
     InitSemaphore(&syscall_semaphore);
+    InitSemaphore(&syscall_gate);
+    InitSemaphore(&api_semaphore);
+    InitSemaphore(&api_gate);
     InitSemaphore(&baselist_semaphore);
     dns_cache_init();   /* before any base exists to look names up */
     select_init(); /* initializes data Select() needs */
@@ -1118,7 +1123,6 @@ VOID api_setfunctions() /* DOES NOTHING NOW */
  */
 VOID api_sendbreaktotasks()
 {
-    extern struct List socketBaseList; /* :/ */
     struct Node *libNode;
 
 #if defined(__AROS__)
@@ -1160,7 +1164,6 @@ volatile ULONG api_reconfig_acked = 0;    /* how many have acked (SBTC_RECONFIG_
  */
 VOID api_sendreconfig(BOOL begin)
 {
-    extern struct List socketBaseList; /* :/ */
     struct Node *libNode;
 
 #if defined(__AROS__)
@@ -1193,16 +1196,19 @@ VOID api_sendreconfig(BOOL begin)
 }
 
 /*
- * Signal every consumer subscribed to SBTC_SIG_ADDRESS_CHANGE_MASK that an
- * interface address was added or removed.  Fired centrally from rt_newaddrmsg()
- * on RTM_NEWADDR/RTM_DELADDR, so it covers both IPv4 and IPv6.  A woken consumer
- * re-reads interface addresses (e.g. SIOCGIFCONF).
+ * Change notifications: signal every consumer subscribed to
+ * SBTC_SIG_ADDRESS_CHANGE_MASK that an interface address was added or
+ * removed (fired centrally from rt_newaddrmsg() on RTM_NEWADDR/RTM_DELADDR,
+ * so it covers both IPv4 and IPv6), or to SBTC_SIG_HOSTNAME_CHANGE_MASK that
+ * the host name changed (sethostname()). A woken consumer reads the state
+ * again (SIOCGIFCONF, gethostname()).
  */
-static BOOL api_addrchange_pending;
+#define API_CHANGE_ADDRESS  0x1
+#define API_CHANGE_HOSTNAME 0x2
+static ULONG api_change_pending;        /* API_CHANGE_* not sent yet */
 
-VOID api_sendaddrchange(VOID)
+static VOID api_sendchange(ULONG which)
 {
-    extern struct List socketBaseList; /* :/ */
     struct Node *libNode;
 
     if(api_state != API_SHOWN)
@@ -1210,32 +1216,50 @@ VOID api_sendaddrchange(VOID)
 
     /*
      * The stack task (SLAAC, the end of duplicate address detection) does
-     * not wait for the list: a task opening or closing the library holds it
-     * and may wait for the stack. Without it the signal is left pending, and
-     * api_addrchange_retry() sends it from the stack's next timer tick.
+     * not wait for the list: a task opening or
+     * closing the library holds it and may wait for the stack. Without it
+     * the signal is left pending, and api_addrchange_retry() sends it from
+     * the stack's next timer tick.
      */
     if(FindTask(NULL) == AROSTCP_Task) {
         if(!AttemptSemaphoreShared(&baselist_semaphore)) {
-            api_addrchange_pending = TRUE;
+            api_change_pending |= which;
             return;
         }
     } else
         ObtainSemaphoreShared(&baselist_semaphore);
-    api_addrchange_pending = FALSE;
+    which |= api_change_pending;
+    api_change_pending = 0;
     for(libNode = socketBaseList.lh_Head; libNode->ln_Succ;
             libNode = libNode->ln_Succ) {
         struct SocketBase *sb = (struct SocketBase *)libNode;
-        if(sb->thisTask && sb->thisTask != Nettrace_Task && sb->sigAddrChangeMask)
-            Signal(sb->thisTask, sb->sigAddrChangeMask);
+        ULONG mask = 0;
+
+        if(which & API_CHANGE_ADDRESS)
+            mask |= sb->sigAddrChangeMask;
+        if(which & API_CHANGE_HOSTNAME)
+            mask |= sb->sigHostChangeMask;
+        if(sb->thisTask && sb->thisTask != Nettrace_Task && mask)
+            Signal(sb->thisTask, mask);
     }
     ReleaseSemaphore(&baselist_semaphore);
 }
 
-/* A change signal the stack task could not send yet (api_sendaddrchange()). */
+VOID api_sendaddrchange(VOID)
+{
+    api_sendchange(API_CHANGE_ADDRESS);
+}
+
+VOID api_sendhostchange(VOID)
+{
+    api_sendchange(API_CHANGE_HOSTNAME);
+}
+
+/* A change signal the stack task could not send yet (api_sendchange()). */
 VOID api_addrchange_retry(VOID)
 {
-    if(api_addrchange_pending)
-        api_sendaddrchange();
+    if(api_change_pending)
+        api_sendchange(0);
 }
 
 /*
@@ -1246,7 +1270,6 @@ VOID api_addrchange_retry(VOID)
  */
 VOID api_logopeners(VOID)
 {
-    extern struct List socketBaseList; /* :/ */
     struct Node *libNode;
     struct { struct Task *task; char name[48]; } held[8];
     int n = 0, i;

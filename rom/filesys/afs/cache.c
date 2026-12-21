@@ -203,27 +203,17 @@ retry:
         {
                 if (cache->blocknum == blocknum)
                 {
-                        if (!(cache->flags & BCF_USED))
-                        {
-                                D(bug("[afs]    getCacheBlock: already cached (counter=%u)\n",
-                                        cache->newness));
-                                bestcache = cache;
-                                found = TRUE;
-                        }
-                        else
-                        {
-                                if (blocknum != volume->rootblock)
-                                {
-                                        /*      should only occur while using setBitmap()
-                                                ->that's ok (see setBitmap()) */
-                                        D(bug("Concurrent access on block %u!\n",blocknum));
-                                }
-                                else
-                                {
-                                        bestcache = cache;
-                                        found = TRUE;
-                                }
-                        }
+                        /*
+                         * A cached block has exactly one buffer, whether a
+                         * caller holds it (BCF_USED) or not. A held buffer
+                         * can carry changes that are not on disk yet, so a
+                         * second buffer read from disk would be stale, and
+                         * writing both would lose one set of changes.
+                         */
+                        D(bug("[afs]    getCacheBlock: already cached (counter=%u, flags=%x)\n",
+                                cache->newness, cache->flags));
+                        bestcache = cache;
+                        found = TRUE;
                 }
                 else if ((cache->flags & (BCF_USED | BCF_WRITE)) == 0)
                 {

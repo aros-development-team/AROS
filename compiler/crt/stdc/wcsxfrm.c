@@ -1,8 +1,11 @@
 /*
-    Copyright (C) 2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
 
     C99 wcsxfrm.
 */
+
+#include "__stdc_intbase.h"
+#include "__locale.h"
 
 /*****************************************************************************
 
@@ -44,16 +47,19 @@
 
 ******************************************************************************/
 {
+    static int warned;
+
+    __lc_collate_notice(__stdc_curlocale(), &warned, "wcsxfrm");
     size_t len = 0;
 
-    while (src[len] != L'\0')
+    while(src[len] != L'\0')
         len++;
 
-    if (dest != NULL && n > 0) {
+    if(dest != NULL && n > 0) {
         size_t i;
-        for (i = 0; i < len && i < n - 1; i++)
+        for(i = 0; i < len && i < n - 1; i++)
             dest[i] = src[i];
-        if (i < n)
+        if(i < n)
             dest[i] = L'\0';
     }
 

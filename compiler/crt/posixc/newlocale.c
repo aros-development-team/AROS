@@ -1,55 +1,13 @@
 /*
     Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
 
-    Desc: POSIX newlocale() / freelocale() for the locales stdc knows.
+    POSIX.1-2008 function newlocale().
 */
-#include <aros/debug.h>
 
 #include <errno.h>
 #include <locale.h>
-#include <string.h>
-#define STDC_NOINLINE_WCTYPE
-#include <wctype.h>
-#include <aros/types/locale_s.h>
 
-/* stdc's classification/case tables, shared by every locale this libc can
- * name. Included rather than exported: stdc.library keeps its own copy in
- * __locale.c and exposes no accessor for the objects, and a new LVO just to
- * hand out a pointer would widen the ABI for nothing. The tables are const. */
-#include "../stdc/_unicode_tables.c"
-
-static const struct __wctrans posixc_wctrans_list[] = {
-    { "tolower", towlower },
-    { "toupper", towupper },
-    { NULL, NULL }
-};
-
-/* Mirrors stdc/__locale.c __locale_C / __locale_UTF8 field for field. */
-static struct __locale posixc_locale_C = {
-    .__lc_name = "C",
-    .__lc_mb_max = 1,
-#if __WCHAR_MAX__ > 255
-    .__lc_tbl_size = 256,
-#else
-    .__lc_tbl_size = 128,
-#endif
-    .__lc_tbl_clsfy = unicode_wctype,
-    .__lc_tbl_u2l = unicode_u2l,
-    .__lc_tbl_l2u = unicode_l2u,
-    .__lc_wctrans_list = posixc_wctrans_list
-};
-
-#if __WCHAR_MAX__ > 255
-static struct __locale posixc_locale_UTF8 = {
-    .__lc_name = "C.UTF-8",
-    .__lc_mb_max = 4,
-    .__lc_tbl_size = 256,
-    .__lc_tbl_clsfy = unicode_wctype,
-    .__lc_tbl_u2l = unicode_u2l,
-    .__lc_tbl_l2u = unicode_l2u,
-    .__lc_wctrans_list = posixc_wctrans_list
-};
-#endif
+#include "__posixc_locale.h"
 
 /*****************************************************************************
 
@@ -64,60 +22,60 @@ static struct __locale posixc_locale_UTF8 = {
         locale_t base)
 
 /*  FUNCTION
-        Create a locale object for locale_name (POSIX.1-2008). AROS's libc
-        knows the "C" (= "POSIX", = "") locale and, with wide wchar_t,
-        "C.UTF-8"; those are returned as shared, immutable objects.
+        Returns a locale object whose categories in category_mask come from
+        locale_name and the others from base (or from the "C" locale if
+        base is 0).
 
     INPUTS
-        category_mask - LC_*_MASK bits to take from locale_name; every
-                        category comes from the same table here, so the
-                        mask only has to be valid.
-        locale_name   - "C", "POSIX", "" (the default), "C.UTF-8".
-        base          - modified and returned unchanged when non-NULL and
-                        not LC_GLOBAL_LOCALE (the objects are shared, so
-                        "modifying" the C locale into the C locale is the
-                        identity).
+        category_mask - LC_*_MASK bits, LC_ALL_MASK for all categories
+        locale_name   - a locale name as for setlocale(): "C", "POSIX",
+                        "C.UTF-8", "C.<codeset>", "" for the locale the
+                        environment selects, or a composite name returned by
+                        setlocale(LC_ALL, NULL)
+        base          - a locale object to take the other categories from,
+                        or 0
 
     RESULT
-        The locale object, or NULL with errno set: EINVAL for a bad mask or
-        LC_GLOBAL_LOCALE base, ENOENT for an unknown locale name.
+        The locale object, or 0 with errno set: EINVAL for an invalid
+        category_mask, locale_name or base, ENOENT if a category cannot be
+        provided, ENOMEM.
 
     NOTES
-        Returning NULL for "C" (the previous stub) broke every consumer
-        that builds its C-locale handle at startup — libc++ does exactly
-        that (newlocale(LC_ALL_MASK, "C", 0)) and then calls islower_l()/
-        toupper_l() with it, which dereference the NULL locale: every
-        std::ostream << double crashed on AROS.
+        "" takes each category from the environment, as setlocale() does.
+
+        posixc.library owns the objects and counts the references to
+        them: release each one with freelocale(). On success the reference
+        to base is passed on to the result (base must not be used or freed
+        afterwards); on failure base is untouched. Objects are immutable,
+        and requests for the same combination of categories share one.
+
+    EXAMPLE
+        locale_t utf8 = newlocale(LC_CTYPE_MASK, "C.UTF-8", (locale_t)0);
+        iswalpha_l(0xE9, utf8);     // non-zero
+
+    BUGS
+        Only the locales setlocale() supports can be named; see setlocale().
 
     SEE ALSO
-        freelocale(), uselocale(), setlocale()
+        duplocale(), freelocale(), uselocale(), setlocale()
+
+    INTERNALS
 
 ******************************************************************************/
 {
-    if (category_mask & ~LC_ALL_MASK)
-    {
-        errno = EINVAL;
-        return NULL;
-    }
-    if (base == LC_GLOBAL_LOCALE)
-    {
-        errno = EINVAL;
-        return NULL;
-    }
-    if (locale_name == NULL)
-    {
-        errno = EINVAL;
-        return NULL;
-    }
+    locale_t loc;
 
-    if (locale_name[0] == '\0' || strcmp(locale_name, "C") == 0 ||
-        strcmp(locale_name, "POSIX") == 0)
-        return &posixc_locale_C;
-#if __WCHAR_MAX__ > 255
-    if (strcmp(locale_name, "C.UTF-8") == 0 || strcmp(locale_name, "C.utf8") == 0)
-        return &posixc_locale_UTF8;
-#endif
-
-    errno = ENOENT;
-    return NULL;
+    if(category_mask & ~LC_ALL_MASK || locale_name == NULL || base == LC_GLOBAL_LOCALE) {
+        errno = EINVAL;
+        return (locale_t)0;
+    }
+    if(base && !__posixc_locale_ref(base))
+        return (locale_t)0;
+    loc = __posixc_locale_new(category_mask, locale_name, base);
+    if(base) {
+        __posixc_locale_unref(base);    /* the extra reference taken above */
+        if(loc)
+            __posixc_locale_unref(base);    /* the caller's, passed on to loc */
+    }
+    return loc;
 }

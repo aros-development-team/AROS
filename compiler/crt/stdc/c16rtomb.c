@@ -9,6 +9,8 @@
 #include <errno.h>
 #include <wchar.h>
 
+#include "__encoding.h"
+
 /*****************************************************************************
 
     NAME */
@@ -52,17 +54,22 @@
 {
     static mbstate_t internal;
 
-    if (ps == NULL)
+    if(ps == NULL)
         ps = &internal;
 
-    if (ps->__state != 0)
-    {
+    /* As c16rtomb(buf, 0, ps): a pending high surrogate is dropped and the
+       state returns to the initial one */
+    if(s == NULL) {
+        __enc_reset(ps);
+        return 1;
+    }
+
+    if(__MBS_TAG(ps) == __MBS_TAG_C16) {
         /* A high surrogate is pending; this unit must be the low surrogate. */
-        if (c16 >= 0xDC00 && c16 <= 0xDFFF)
-        {
+        if(c16 >= 0xDC00 && c16 <= 0xDFFF) {
             uint_least32_t hi = (uint_least32_t)ps->__value;
             uint_least32_t cp = 0x10000u
-                + (((hi - 0xD800u) << 10) | ((uint_least32_t)c16 - 0xDC00u));
+                                + (((hi - 0xD800u) << 10) | ((uint_least32_t)c16 - 0xDC00u));
             ps->__state = 0;
             ps->__value = 0;
             return wcrtomb(s, (wchar_t)cp, NULL);
@@ -72,22 +79,20 @@
         ps->__state = 0;
         ps->__value = 0;
         errno = EILSEQ;
-        return (size_t)-1;
+        return (size_t) -1;
     }
 
-    if (c16 >= 0xD800 && c16 <= 0xDBFF)
-    {
+    if(c16 >= 0xD800 && c16 <= 0xDBFF) {
         /* High surrogate: remember it and wait for the low surrogate. */
-        ps->__state = 1;
+        ps->__state = __MBS_TAG_C16;
         ps->__value = (wchar_t)c16;
         return 0;
     }
 
-    if (c16 >= 0xDC00 && c16 <= 0xDFFF)
-    {
+    if(c16 >= 0xDC00 && c16 <= 0xDFFF) {
         /* Unpaired low surrogate. */
         errno = EILSEQ;
-        return (size_t)-1;
+        return (size_t) -1;
     }
 
     return wcrtomb(s, (wchar_t)c16, NULL);

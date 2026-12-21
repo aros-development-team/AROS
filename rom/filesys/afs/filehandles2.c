@@ -539,6 +539,13 @@ SIPTR error;
         if (oldfile == NULL)
                 return error;
         oldfile->flags |= BCF_USED;
+        /* the lookup of oname may have reused the directory's buffer */
+        dirblock = getBlock(afsbase, volume, dirblocknum);
+        if (dirblock == NULL)
+        {
+                error = ERROR_UNKNOWN;
+                goto rename_exit;
+        }
         existingfile = getHeaderBlock(afsbase, volume, newentryname,
                 dirblock, &block, &error);
         if (existingfile == NULL && error != ERROR_OBJECT_NOT_FOUND)
@@ -632,8 +639,13 @@ SIPTR error;
                 dirblock->flags &= ~BCF_USED;
                 goto rename_exit;
         }
-        /* now we can release that buffer */
-        dirblock->flags &= ~BCF_USED;
+        /*
+                now we can release that buffer, unless the entry was
+                linked after the block it was unlinked from: that one
+                stays held until it is written
+        */
+        if (dirblock != lastlink && dirblock != oldfile)
+                dirblock->flags &= ~BCF_USED;
         /*
                 syscrash after this: 2 dirs pointing to the same
                 dir and one wrong linked entry->recoverable

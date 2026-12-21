@@ -63,6 +63,14 @@ AROS_UFH3(void, Enumerator,
             { TAG_DONE, 0UL },
     };
 
+    /* Claim the controller before programming it - the attributes set below
+       enable bus mastering, and pciusb.device drives the same hardware */
+    if (HIDD_PCIDevice_Obtain(pciDevice, "ohci.hidd") != NULL)
+    {
+        D(bug("[OHCI]   device is already owned, skipping\n"));
+        return;
+    }
+
     OOP_SetAttrs(pciDevice, (struct TagItem *)attrs);
     OOP_GetAttr(pciDevice, aHidd_PCIDevice_Base0, &LIBBASE->sd.ramBase[counter]);
     OOP_GetAttr(pciDevice, aHidd_PCIDevice_Driver, (void *)&LIBBASE->sd.pciDriver[counter]);
@@ -170,6 +178,8 @@ static int OHCI_Init(LIBBASETYPEPTR LIBBASE)
 
 static int OHCI_Expunge(LIBBASETYPEPTR LIBBASE)
 {
+    int i;
+
     struct OOP_ABDescr attrbases[] = {
             { (STRPTR)IID_Hidd,                 &HiddAttrBase },
             { (STRPTR)IID_Hidd_PCIDevice,       &HiddPCIDeviceAttrBase },
@@ -178,6 +188,16 @@ static int OHCI_Expunge(LIBBASETYPEPTR LIBBASE)
             { (STRPTR)IID_Hidd_USBDrv,          &HiddUSBDrvAttrBase },
             { NULL, NULL }
     };
+
+    for (i = 0; i < LIBBASE->sd.numDevices; i++)
+    {
+        if (LIBBASE->sd.pciDevice[i] != NULL)
+        {
+            HIDD_PCIDevice_Release(LIBBASE->sd.pciDevice[i]);
+            LIBBASE->sd.pciDevice[i] = NULL;
+        }
+    }
+    LIBBASE->sd.numDevices = 0;
 
     OOP_ReleaseAttrBases(attrbases);
 

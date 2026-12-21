@@ -94,6 +94,48 @@ void testIFLIST_LIST(void)
     ReleaseInterfaceList(l);
 }
 
+/* lo0's MTU can be set from 1280 up to what it started with (which the
+ * machine's memory decides), and nothing outside that. */
+static int lomtu(int s, int cmd, int *mtu)
+{
+    struct ifreq ifr;
+    int r;
+
+    memset(&ifr, 0, sizeof(ifr));
+    strcpy(ifr.ifr_name, "lo0");
+    ifr.ifr_mtu = *mtu;
+    r = IoctlSocket(s, cmd, (char *)&ifr);
+    if (r == 0)
+        *mtu = ifr.ifr_mtu;
+    return r;
+}
+
+void testIFLIST_LOMTU(void)
+{
+    int s = socket(AF_INET, SOCK_DGRAM, 0), most = 0, v;
+
+    CU_ASSERT_FATAL(s >= 0);
+    CU_ASSERT_EQUAL(lomtu(s, SIOCGIFMTU, &most), 0);
+    CU_ASSERT(most == 1536 || most == 16384);
+    v = 1280;
+    CU_ASSERT_EQUAL(lomtu(s, SIOCSIFMTU, &v), 0);
+    v = 0;
+    CU_ASSERT_EQUAL(lomtu(s, SIOCGIFMTU, &v), 0);
+    CU_ASSERT_EQUAL(v, 1280);
+    v = 1279;
+    CU_ASSERT_EQUAL(lomtu(s, SIOCSIFMTU, &v), -1);
+    CU_ASSERT_EQUAL(Errno(), EINVAL);
+    v = most + 1;
+    CU_ASSERT_EQUAL(lomtu(s, SIOCSIFMTU, &v), -1);
+    CU_ASSERT_EQUAL(Errno(), EINVAL);
+    v = most;
+    CU_ASSERT_EQUAL(lomtu(s, SIOCSIFMTU, &v), 0);
+    v = 0;
+    CU_ASSERT_EQUAL(lomtu(s, SIOCGIFMTU, &v), 0);
+    CU_ASSERT_EQUAL(v, most);
+    CloseSocket(s);
+}
+
 /* lo0: its MTU, 127.0.0.1 and 255.0.0.0. */
 void testIFLIST_LOOPBACK(void)
 {
@@ -160,6 +202,7 @@ int main(int argc, char **argv)
     if (p == NULL ||
         !st_add_test(p, "ObtainInterfaceList() lists the interfaces", testIFLIST_LIST, ST_NONE) ||
         !st_add_test(p, "QueryInterfaceTagList(lo0): MTU, address, netmask", testIFLIST_LOOPBACK, ST_V4) ||
+        !st_add_test(p, "lo0: SIOCSIFMTU within its bounds", testIFLIST_LOMTU, ST_V4) ||
         !st_add_test(p, "QueryInterfaceTagList(): what the ioctls say", testIFLIST_INTERFACE, ST_V4) ||
         !st_add_test(p, "an unknown name: ENXIO", testIFLIST_UNKNOWN, ST_NONE))
     {

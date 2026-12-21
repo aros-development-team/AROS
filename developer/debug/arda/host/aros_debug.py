@@ -170,24 +170,43 @@ class ArdaClient:
             out += chunk
         return bytes(out)
 
+    @staticmethod
+    def quote(path):
+        """A path as a command word: quoted when it holds a space, which the
+        agent's parser needs to see it as one word."""
+        return '"%s"' % path if (" " in path or "\t" in path) else path
+
     def put(self, local, remote):
-        """PUT: upload a local file as remote path (control mode). Returns the agent's reply."""
-        with open(local, "rb") as f:
-            data = f.read()
-        r = self.command("PUT %s %d" % (remote, len(data)))
+        """PUT: upload a local file as remote path (control mode). Returns the agent's reply.
+
+        The body is streamed: the agent writes it to the file as it arrives
+        (arda_ctl.c CTL_MAX_PUT), and reading a multi-gigabyte archive into
+        memory here only to send it failed with ENOMEM."""
+        size = os.path.getsize(local)
+        r = self.command("PUT %s %d" % (self.quote(remote), size))
         if not r.ok:
             return r
         if r.text != "READY":
             return r                    # zero-length file: WROTE 0
+        sent = 0
         try:
-            self.sock.sendall(data)
+            with open(local, "rb") as f:
+                while sent < size:
+                    chunk = f.read(1 << 20)
+                    if not chunk:
+                        break
+                    self.sock.sendall(chunk)
+                    sent += len(chunk)
+            if sent != size:
+                raise ArdaError("%s changed size while being sent (%d of %d)"
+                                % (local, sent, size))
         except OSError as e:
             raise ArdaError("send failed during the body: %s" % e)
         return self.read_response()
 
     def get(self, remote, local):
         """GET: download remote path into local file (control mode). Returns the reply."""
-        self.send_line("GET %s" % remote)
+        self.send_line("GET %s" % self.quote(remote))
         r = Response(self._readline())
         if not r.ok:
             return r

@@ -39,7 +39,8 @@ struct pipe_video_codec *si_vpe_create_processor(struct pipe_context *context,
 }
 
 struct radeon_winsys *radeon_drm_winsys_create(int fd, const struct pipe_screen_config *config,
-                                               radeon_screen_create_t screen_create)
+                                               radeon_screen_create_t screen_create,
+                                               uint64_t debug_flags)
 {
     return NULL;
 }

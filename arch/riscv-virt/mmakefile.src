@@ -1,0 +1,8 @@
+
+include $(SRCDIR)/config/aros.cfg
+
+# Platform home for the virt-riscv target: QEMU's virt machine started
+# with no firmware (-bios none), RV32, the kernel running in M-mode with
+# no MMU.
+
+%common

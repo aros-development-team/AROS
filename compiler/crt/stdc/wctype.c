@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
 
     C99 wctype linklib stubs.
 */
@@ -64,18 +64,19 @@
 
 ******************************************************************************/
 {
-    if (!prop) return 0;
-    if (!strcmp(prop, "alnum"))   return _WCTYPE_ALNUM;
-    if (!strcmp(prop, "alpha"))   return _WCTYPE_ALPHA;
-    if (!strcmp(prop, "cntrl"))   return _WCTYPE_CNTRL;
-    if (!strcmp(prop, "digit"))   return _WCTYPE_DIGIT;
-    if (!strcmp(prop, "graph"))   return _WCTYPE_GRAPH;
-    if (!strcmp(prop, "lower"))   return _WCTYPE_LOWER;
-    if (!strcmp(prop, "print"))   return _WCTYPE_PRINT;
-    if (!strcmp(prop, "punct"))   return _WCTYPE_PUNCT;
-    if (!strcmp(prop, "space"))   return _WCTYPE_SPACE;
-    if (!strcmp(prop, "upper"))   return _WCTYPE_UPPER;
-    if (!strcmp(prop, "xdigit"))  return _WCTYPE_XDIGIT;
+    if(!prop) return 0;
+    if(!strcmp(prop, "alnum"))   return _WCTYPE_ALNUM;
+    if(!strcmp(prop, "alpha"))   return _WCTYPE_ALPHA;
+    if(!strcmp(prop, "blank"))   return _WCTYPE_BLANK;
+    if(!strcmp(prop, "cntrl"))   return _WCTYPE_CNTRL;
+    if(!strcmp(prop, "digit"))   return _WCTYPE_DIGIT;
+    if(!strcmp(prop, "graph"))   return _WCTYPE_GRAPH;
+    if(!strcmp(prop, "lower"))   return _WCTYPE_LOWER;
+    if(!strcmp(prop, "print"))   return _WCTYPE_PRINT;
+    if(!strcmp(prop, "punct"))   return _WCTYPE_PUNCT;
+    if(!strcmp(prop, "space"))   return _WCTYPE_SPACE;
+    if(!strcmp(prop, "upper"))   return _WCTYPE_UPPER;
+    if(!strcmp(prop, "xdigit"))  return _WCTYPE_XDIGIT;
     return 0;
 }
 

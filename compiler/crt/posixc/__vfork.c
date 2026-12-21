@@ -558,21 +558,21 @@ static void parent_enterpretendchild(struct vfork_data *udata)
     __posixc_set_envlistptr(udata->child_posixcbase->PosixCBase.StdCIOBase->env_list);
 #endif
 
-    /* Redirect this base's descriptor-table OWNER to the child base for the
-       pretend-child window, rather than mutating this base's own fd_array/
-       fd_slots/internalpool in place.
-
+    /* Use the child's descriptor table for the pretend-child window, in this
+       Task only, rather than mutating this base's own fd_array/fd_slots/
+       internalpool in place or redirecting its owner.
        pthread workers created by this Process (e.g. git's sideband-demux
-       thread) share our descriptor table by routing every access through
-       __fd_owner(worker)->fd_array, which is *our* fd_array.  If we mutated
-       our fields in place, a concurrently-running worker would momentarily see
-       the child's partial (copied) table and dereference a NULL slot -> crash.
-       Redirecting our fd_owner leaves our own fd_array/fd_slots/internalpool
-       fields untouched (so workers keep seeing the real table) while our own
-       pretend-child accesses, which resolve through __fd_owner(us), now see the
-       child's copied table. */
-    udata->parent_fd_owner = PosixCBase->fd_owner;
-    PosixCBase->fd_owner = udata->child_posixcbase;
+       thread) call into posixc through this same base and share our
+       descriptor table.  If they saw the child's table during the window,
+       a descriptor the child code has closed already (the child closes the
+       ends of pipes that are not its own) would be gone for them too: their
+       read() fails with EBADF.  The redirection is therefore bound to this
+       Task (see __fd_owner()); every other Task keeps resolving to the real
+       table. */
+    udata->parent_fd_owner = PosixCBase->fd_pretend_owner;
+    udata->parent_fd_task = PosixCBase->fd_pretend_task;
+    PosixCBase->fd_pretend_owner = udata->child_posixcbase;
+    PosixCBase->fd_pretend_task = udata->parent;
     
     /* Remember and switch chdir fields */
     udata->parent_cd_changed = PosixCBase->cd_changed;
@@ -583,7 +583,10 @@ static void parent_enterpretendchild(struct vfork_data *udata)
 
     /* Remember and switch upathbuf */
     udata->parent_upathbuf = PosixCBase->upathbuf;
-    PosixCBase->upathbuf = udata->child_posixcbase->upathbuf;
+    udata->parent_upath_size = PosixCBase->upath_size;
+    /* The launcher owns its buffer. Use separate scratch space here. */
+    PosixCBase->upathbuf = NULL;
+    PosixCBase->upath_size = 0;
 
     /* Pretend to be running as the child created by vfork */
     udata->parent_flags = PosixCBase->flags;
@@ -620,8 +623,9 @@ static void parent_leavepretendchild(struct vfork_data *udata)
     __posixc_set_envlistptr(udata->parent_env_list);
 #endif
 
-    /* Restore parent's descriptor-table owner (see parent_enterpretendchild) */
-    PosixCBase->fd_owner = udata->parent_fd_owner;
+    /* Stop using the child's descriptor table (see parent_enterpretendchild) */
+    PosixCBase->fd_pretend_task = udata->parent_fd_task;
+    PosixCBase->fd_pretend_owner = udata->parent_fd_owner;
 
     /* Switch to currentdir from before vfork() call */
     PosixCBase->cd_changed = udata->parent_cd_changed;
@@ -629,7 +633,9 @@ static void parent_leavepretendchild(struct vfork_data *udata)
     CurrentDir(udata->parent_curdir);
 
     /* Restore parent's upathbuf */
+    FreeVec(PosixCBase->upathbuf);
     PosixCBase->upathbuf = udata->parent_upathbuf;
+    PosixCBase->upath_size = udata->parent_upath_size;
 
     /* Switch to previous vfork_data */
     PosixCBase->vfork_data = udata->prev;

@@ -12,7 +12,9 @@
 
 #define STDC_NOINLINE_WCTYPE
 
+
 #include "__stdc_intbase.h"
+#include "__locale.h"
 
 /*****************************************************************************
 
@@ -25,42 +27,35 @@
         wint_t wc)
 
 /*  FUNCTION
-        Converts a lowercase wide character to its uppercase equivalent.
+        Converts a wide character to upper case, according to the current
+        locale's LC_CTYPE.
 
     INPUTS
-        wc - a wide character code point.
+        wc - a wide character (a Unicode code point)
 
     RESULT
-        The uppercase equivalent of the input character if applicable;
-        otherwise returns the character unchanged.
+        The upper case equivalent of wc if it has one, otherwise wc.
 
     NOTES
-        Supports all characters in the ASCII and Latin-1 Supplement ranges.
-        For example, `L'ö'` ? `L'Ö'`.
+        In the "C"/"POSIX" locale only a-z are converted. Other locales use
+        the Unicode simple case mappings.
 
     EXAMPLE
-        wint_t c = towupper(L'è');  // returns L'È'
 
     BUGS
-        Characters outside U+00FF are returned unchanged.
 
     SEE ALSO
         towlower(), towctrans()
 
     INTERNALS
-        Uses mapping tables specified in locales stored in stdc's library base.
-        Defaults to a 128/256-entry static mapping table(s) covering
-        U+0000 to U+00FF, (basic Latin) and 
-        Latin-1 mappings.
 
 ******************************************************************************/
 {
-    struct StdCIntBase *StdCBase =
-        (struct StdCIntBase *)__aros_getbase_StdCBase();
+    struct __locale *loc = __stdc_curlocale();
 
-    if (StdCBase->__locale_cur && StdCBase->__locale_cur->__lc_tbl_l2u && (wc >= 0 && wc < StdCBase->__locale_cur->__lc_tbl_size)) {
-        wint_t mapped = StdCBase->__locale_cur->__lc_tbl_l2u[wc];
-        return mapped ? mapped : wc;
-    }
+    if(loc->__lc_uni)
+        return __uni_casemap(loc->__lc_uni->toupper, loc->__lc_uni->toupper_count, (uint32_t)wc);
+    if((uint32_t)wc < 0x80)
+        return loc->__lc_tbl_l2u[wc];
     return wc;
 }

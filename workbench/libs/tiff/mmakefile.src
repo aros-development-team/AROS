@@ -96,20 +96,22 @@ USER_INCLUDES := -iquote $(ARCHSRCDIR)/libtiff
 
 #MM workbench-libs-tiff-generated : libtiff-fetch
 
-##MM
-#workbench-libs-tiff-pkgconfig : $(AROS_LIB)/pkgconfig/libtiff.pc
+#MM workbench-libs-tiff-pkgconfig : libtiff-fetch
+#MM
+workbench-libs-tiff-pkgconfig : $(AROS_LIB)/pkgconfig/libtiff.pc
 
 $(AROS_LIB)/pkgconfig/libtiff.pc : $(ARCHSRCDIR)/libtiff-4.pc.in $(SRCDIR)/$(CURDIR)/mmakefile.src
 	@$(ECHO) "Generating /Developer/lib/pkgconfig/libtiff.pc ..."
 	%mkdir_q dir=$(AROS_LIB)/pkgconfig
-	@$(SED) -e 's|@exec_prefix@|$${prefix}|' \
-	       -e 's|@includedir@/libtiff@TIFFLIB_MAJOR@@TIFFLIB_MINOR@|$${prefix}/include|' \
-	       -e 's|-ltiff@TIFFLIB_MAJOR@@TIFFLIB_MINOR@|-ltiff|' \
+	@$(SED) -e 's|@prefix@|/Developer|' \
+	       -e 's|@exec_prefix@|$${prefix}|' \
 	       -e 's|@libdir@|$${prefix}/lib|' \
-	       -e 's|@prefix@|/Developer|' \
-	       -e 's|@LIBS@||' \
-	       -e 's|@TIFFLIB_VERSION@|$(LIBTIFFVERSION)|' \
-	       -e 's| -I$${includedir}||' \
+	       -e 's|@includedir@|$${prefix}/include|' \
+	       -e 's|@LIBTIFF_MAJOR_VERSION@|$(word 1,$(subst ., ,$(LIBTIFFVERSION)))|' \
+	       -e 's|@LIBTIFF_MINOR_VERSION@|$(word 2,$(subst ., ,$(LIBTIFFVERSION)))|' \
+	       -e 's|@LIBTIFF_MICRO_VERSION@|$(word 3,$(subst ., ,$(LIBTIFFVERSION)))|' \
+	       -e 's|@tiff_libs_private@||' \
+	       -e 's|@tiff_requires_private@||' \
 	       $< >$@
 
 $(AROS_INCLUDES)/tiffconf.h :  $(SRCDIR)/$(CURDIR)/tiffconf.h

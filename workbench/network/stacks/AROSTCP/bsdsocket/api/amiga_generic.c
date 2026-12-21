@@ -51,7 +51,6 @@
 #if defined(ENABLE_FDLIBRARY)
 #include <libraries/fd.h>
 #include <proto/fd.h>
-extern struct Library *FDBase;      /* opened in amiga_fdhooks.c */
 #endif
 
 #include <net/if_protos.h>
@@ -226,12 +225,20 @@ LONG __IoctlSocket(LONG fdes, ULONG cmd, caddr_t data, struct SocketBase *libPtr
         s = splnet();
         if(*(int *)data) {
             so->so_state |= SS_ASYNC;
+            SOCKBUF_LOCK(&so->so_rcv);
             so->so_rcv.sb_flags |= SB_ASYNC;
+            SOCKBUF_UNLOCK(&so->so_rcv);
+            SOCKBUF_LOCK(&so->so_snd);
             so->so_snd.sb_flags |= SB_ASYNC;
+            SOCKBUF_UNLOCK(&so->so_snd);
         } else {
             so->so_state &= ~SS_ASYNC;
+            SOCKBUF_LOCK(&so->so_rcv);
             so->so_rcv.sb_flags &= ~SB_ASYNC;
+            SOCKBUF_UNLOCK(&so->so_rcv);
+            SOCKBUF_LOCK(&so->so_snd);
             so->so_snd.sb_flags &= ~SB_ASYNC;
+            SOCKBUF_UNLOCK(&so->so_snd);
         }
         splx(s);
         goto Return;
@@ -241,7 +248,7 @@ LONG __IoctlSocket(LONG fdes, ULONG cmd, caddr_t data, struct SocketBase *libPtr
         goto Return;
 
     case SIOCATMARK:
-        *(int *)data = (so->so_state & SS_RCVATMARK) != 0;
+        *(int *)data = (so->so_rcv.sb_flags & SB_RCVATMARK) != 0;
         goto Return;
     }
 
@@ -519,7 +526,7 @@ LONG __WaitSelect(ULONG nfds, fd_set *readfds, fd_set *writefds, fd_set *exeptfd
                  *	will keep selenter from doing anything.
                  */
                 w->sb = 0;
-                ObtainSyscallSemaphore(libPtr);
+                ReobtainSyscallSemaphore(libPtr);
                 error = selscan(libPtr, w, readfds, writefds, exeptfds,
                                 obits, nfds, &retval, &selitemcount);
                 ReleaseSyscallSemaphore(libPtr);
@@ -735,7 +742,8 @@ unselect(register struct newselbuf *sb)
          *	If selwakeup already got to it, then this is a nop.
          */
 
-        *si->si_prev = si->si_next;
+        if((*si->si_prev = si->si_next) != NULL)
+            si->si_next->si_prev = si->si_prev;
     }
 }
 
@@ -746,16 +754,17 @@ unselect(register struct newselbuf *sb)
  */
 void selwakeup(struct newselitem **hdr)
 {
-    register struct newselitem **sip;
-    register struct newselitem *si;
+    register struct newselitem *si, *next;
 
     ObtainSemaphore(&select_semaphore);
 
-    for(sip = hdr; (si = *sip) != 0; sip = &si->si_next) {
+    for(si = *hdr; si != NULL; si = next) {
         register struct newselbuf *sb;
         int old_state;
 
-        /* for when unselect tries to dequeue this item */
+        /* off the chain: unselect then has nothing to unlink */
+        next = si->si_next;
+        si->si_next = NULL;
         si->si_prev = &si->si_next;
 
         /* check for wakeup */
@@ -798,7 +807,7 @@ soo_select(struct socket *so,
 
     case 0:
         if(so->so_oobmark ||
-                (so->so_state & SS_RCVATMARK)) {
+                (so->so_rcv.sb_flags & SB_RCVATMARK)) {
             splx(s);
             return (1);
         }

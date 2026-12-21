@@ -35,6 +35,9 @@ void FormatAlertExtra(char *buffer, APTR stack, UBYTE type, APTR data, struct Ex
     char *buf = buffer;
     APTR dissCtx;
 
+    if (!data)
+        type = AT_NONE;
+
     switch (type)
     {
     case AT_CPU:
@@ -54,7 +57,9 @@ void FormatAlertExtra(char *buffer, APTR stack, UBYTE type, APTR data, struct Ex
 
     }
 
-    if (DebugBase && (((struct DebugBase *)DebugBase)->db_Flags & DBFF_DISASSEMBLE))
+    /* Only a CPU alert supplies a program counter. */
+    if (type == AT_CPU && DebugBase &&
+        (((struct DebugBase *)DebugBase)->db_Flags & DBFF_DISASSEMBLE))
     {
         struct ExceptionContext *ctx = (struct ExceptionContext *)data;
 
@@ -64,7 +69,7 @@ void FormatAlertExtra(char *buffer, APTR stack, UBYTE type, APTR data, struct Ex
         {
             struct TagItem instrTags[4];
             char insPad[(__WORDSIZE/2) + 1];
-            APTR tmpbuf, symaddr, symend = NULL;
+            APTR tmpbuf, symaddr = NULL, symend = NULL;
             char *symname = NULL;
             ULONG x,inslen;
 
@@ -92,6 +97,12 @@ void FormatAlertExtra(char *buffer, APTR stack, UBYTE type, APTR data, struct Ex
             {
                 if (symname)
                     buf = NewRawDoFmt("\n%p <%s>:\n", RAWFMTFUNC_STRING, buf, symaddr, symname) - 1;
+
+                /* DecodeLocation returns TRUE when it finds the segment even if
+                 * no symbol matches, in which case symaddr was forced to NULL.
+                 * Never hand NULL to InitDisassembleCtx() below. */
+                if (!symaddr)
+                    symaddr = (APTR)ctx->PC;
 
                 if (!symend || (symend > (APTR)(ctx->PC + ((sizeof(IPTR) * DISS_DEPTH)))))
                     symend = (APTR)(ctx->PC + (sizeof(IPTR) * DISS_DEPTH));

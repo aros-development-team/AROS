@@ -268,6 +268,10 @@ void SuperProcess(void)
         elapsed = TimevalDiffUs(&now, &NIPCBase->LastTick);
         NetPoll(NIPCBase, elapsed >= NIPC_TICK_US ? 0 : NIPC_TICK_US - elapsed, &sigmask);
 
+        /* The stack breaks its openers when it stops: let go, Tick() reopens it */
+        if (SetSignal(0, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C)
+            NetClose(NIPCBase);
+
         if (NIPCBase->PrefsNotify && (sigmask & (1UL << NIPCBase->NotifySigBit)))
         {
             LoadConfig(NIPCBase);

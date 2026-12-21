@@ -2,7 +2,7 @@
 #define _ETASK_H
 
 /*
-    Copyright (C) 1995-2017, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
     $Id$
 
     Desc: Internal description of the ETask structure
@@ -23,6 +23,20 @@
 #if defined(__AROSEXEC_SMP__)
 #include <aros/types/spinlock_s.h>
 #endif
+
+/* task.resource's slot array starts with its capacity. Copies taken by
+ * SaveTaskStorage() stay chained from ETASK_RSVD_SAVEDSLOTS until
+ * RestoreTaskStorage() takes them back. Exec releases the array and any
+ * copy still saved when the task stops, before the ETask can be discarded. */
+#define ETASK_RSVD_SAVEDSLOTS   0
+#define ETASK_RSVD_SLOTID       1
+#define __TS_FIRSTSLOT          0
+
+struct TaskStorageSave
+{
+    struct TaskStorageSave *tss_Next;
+    IPTR                   *tss_Slots;
+};
 
 /* Known alert context types */
 #define AT_NONE     0x00
@@ -66,6 +80,7 @@ struct IntETask
     IPTR                iet_CpuNumber;          /* core this task is currently running on  */
     cpumask_t           *iet_CpuAffinity;        /* bitmap of cores this task can run on    */
     spinlock_t          *iet_SpinLock;          /* pointer to spinlock task is spinning on */
+    ULONG               iet_Evict;              /* another core's RemTask() wants this running task off its core */
 #endif
 #ifndef __mc68000
     /* Last CPU-usage sample, for arches that sweep iet_CpuUsage. */
@@ -91,6 +106,7 @@ struct IntETask
 /* iet_AlertFlags */
 #define AF_Alert    0x01    /* The task is in alert state      */
 #define AF_Location 0x02    /* iet_AlertLocation is filled in */
+#define AF_Suspend  0x04    /* The task was sent to be suspended after a crash */
 
 /*
  * This function resets a task's crash status:

@@ -12,6 +12,7 @@ STDCTESTFILES := \
         ctype \
         environ \
         errno_task \
+        locale_native \
         exit \
         fileseek \
         jmpbuf \
@@ -58,6 +59,7 @@ CUNITSTDCTESTFILES := \
     cunit-crt-printf-c99 \
     cunit-crt-matherr-c99 \
     cunit-crt-uchar-c11 \
+    cunit-crt-locale \
     cunit-crt-wchar \
     cunit-crt-wctype \
     cunit-crt-fileseek

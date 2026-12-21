@@ -91,6 +91,38 @@ static AROS_INTH1(NVME_AdminIntCode, struct nvme_queue *, nvmeq)
     AROS_INTFUNC_EXIT
 }
 
+/*
+ * Power is about to go, or the machine to be reset: send the normal shutdown
+ * notification and wait for the controller to report it complete. Only then
+ * has it finished its work and written its volatile write cache to the
+ * medium. Disabling it does not ask for that, and power lost while the drive
+ * is still programming its flash leaves whole pages of it unreadable. The
+ * wait polls the status register - no timer, so it also works when the
+ * shutdown runs in supervisor mode - and is bounded, so a controller that
+ * never answers cannot hold up the rest of the shutdown.
+ */
+#define NVME_CC_SHN_MASK        (3 << 14)
+#define NVME_CSTS_SHST_MASK     (3 << 2)
+#define NVME_SHUTDOWN_POLLS     4000000
+
+static void nvme_shutdown_notify(device_t dev)
+{
+    ULONG polls, csts = 0;
+
+    dev->ctrl_config = (dev->ctrl_config & ~NVME_CC_SHN_MASK) | NVME_CC_SHN_NORMAL;
+    dev->dev_nvmeregbase->cc = dev->ctrl_config;
+
+    for (polls = 0; polls < NVME_SHUTDOWN_POLLS; polls++)
+    {
+        csts = dev->dev_nvmeregbase->csts;
+        if (csts == (ULONG)~0 || (csts & NVME_CSTS_SHST_MASK) == NVME_CSTS_SHST_CMPLT)
+            break;
+    }
+    if (csts == (ULONG)~0 || (csts & NVME_CSTS_SHST_MASK) != NVME_CSTS_SHST_CMPLT)
+        bug("[NVME:Controller] shutdown notification not completed (csts %08x)\n", csts);
+    DIRQ(bug("[NVME:Controller] shutdown notification: csts %08x after %u polls\n", csts, polls);)
+}
+
 static AROS_INTH1(NVME_ResetHandler, device_t, dev)
 {
     AROS_INTFUNC_INIT
@@ -108,6 +140,8 @@ static AROS_INTH1(NVME_ResetHandler, device_t, dev)
     if (dev->dev_Quiesced || dev->dev_Quarantined ||
         !dev->dev_Queues || !dev->dev_Queues[0])
         return TRUE;
+
+    nvme_shutdown_notify(dev);
 
     memset(&c, 0, sizeof(c));
     memset(&cehandle, 0, sizeof(cehandle));

@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2011, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: Create a new task, improved version
 */
@@ -72,6 +72,8 @@ static const struct newMemList MemTemplate =
           TASKTAG_TASKMSGPORT  (struct MsgPort **)
                                          - Create a message port for the task and place its
                                            address into the location specified by ti_Data.
+                                           The location is set to NULL if the task could
+                                           not be created.
           TASKTAG_TCBEXTRASIZE (ULONG)   - Value which will be added to sizeof(struct Task)
                                            in order to determine final size of task structure.
                                            Can be used for appending user data to task structure.
@@ -161,6 +163,10 @@ static const struct newMemList MemTemplate =
         }
     }
 
+    /* The port is returned only for a task that was created. */
+    if (msgPortPtr)
+        *msgPortPtr = NULL;
+
     /* We need a minimum stack to handle interrupt contexts. Additionally confirned on MorphOS that
        it sets a minimum fixed size of stack */
 #ifdef __mc68000
@@ -192,7 +198,8 @@ static const struct newMemList MemTemplate =
     if (ml)
     {
         struct Task *task2 = NULL;
-        APTR name = ml->ml_ME[2].me_Addr;
+        /* Without a name or a port the MemList has only two entries. */
+        APTR name = taskname ? ml->ml_ME[2].me_Addr : NULL;
 
         if (taskname)
             strcpy(name, taskname);
@@ -259,6 +266,9 @@ static const struct newMemList MemTemplate =
 
 fail:   if (!task2)
         {
+            /* The port was freed with the task. */
+            if (msgPortPtr)
+                *msgPortPtr = NULL;
             FreeEntry (ml);
             newtask = NULL;
         }

@@ -3,6 +3,8 @@
 
     Desc: hidd.i2c driven by the BCM283x/BCM2711 BSC controller.
           The BSC runs whole transactions, so only WriteRead/ProbeAddress work.
+          The buses, their pins and speeds come from the device tree; a
+          bus is numbered as its alias i2c<n>.
 */
 
 #define DEBUG 0
@@ -15,6 +17,7 @@
 #include <proto/utility.h>
 #include <proto/gpio.h>
 #include <proto/mbox.h>
+#include <proto/openfirmware.h>
 
 #include <hidd/i2c.h>
 #include <utility/tagitem.h>
@@ -28,21 +31,117 @@
 
 #define GPIO_FSEL_IN            0
 #define GPIO_FSEL_OUT           1
-#define GPIO_FSEL_ALT0          4
+
+/* The camera connector's bus; unicam needs it whatever its status says */
+#define CAMERA_BUS              10
 
 APTR KernelBase __attribute__((used)) = NULL;
 
-static const struct
+/* "i2c<n>" -> n, else -1 */
+static LONG alias_num(CONST_STRPTR s)
 {
-    ULONG   offset;
-    UBYTE   sda, scl;
-} bsc_units[BSC_UNITS] =
-{
-    { 0x205000, 0, 1 },     /* BSC0 */
-    { 0x804000, 2, 3 },     /* BSC1 */
-};
+    LONG n = 0;
 
-/* Core (VPU) clock feeds the BSC divider; 0 if the firmware won't say. */
+    if (s[0] != 'i' || s[1] != '2' || s[2] != 'c' || !s[3])
+        return -1;
+    for (s += 3; *s; s++)
+    {
+        if (*s < '0' || *s > '9')
+            return -1;
+        n = n * 10 + (*s - '0');
+    }
+    return n;
+}
+
+/*
+ * One bus from an alias: either a BSC node, or a child of i2c0mux,
+ * which is BSC0 with one of the mux's pin groups.
+ */
+static void bsc_add(struct bsc_staticdata *psd, APTR OpenFirmwareBase, ULONG num, CONST_STRPTR path)
+{
+    void *node = OF_OpenKey((char *)path), *bsc = node, *pins, *p;
+    struct bsc_unit *u;
+    ULONG i, *cells;
+    BOOL enabled = TRUE;
+
+    if (!node || num > 99 || psd->units >= BSC_UNITS)
+        return;
+
+    if (OF_IsCompatible(node, "brcm,bcm2835-i2c"))
+    {
+        if (!OF_IsAvailable(node))
+            return;
+        pins = OF_FindNodeByPhandle(OF_GetPropU32(node, "pinctrl-0", 0));
+    }
+    else
+    {
+        char pname[] = "pinctrl-0";
+        void *mux = OF_GetParent(node);
+
+        if (!mux || !OF_IsCompatible(mux, "i2c-mux-pinctrl"))
+            return;
+        /* A disabled one is kept, unusable, so its pins are let go when BSC0 takes another pair */
+        enabled = num == CAMERA_BUS || OF_IsAvailable(mux);
+        bsc = OF_FindNodeByPhandle(OF_GetPropU32(mux, "i2c-parent", 0));
+        pname[8] += OF_GetPropU32(node, "reg", 0) & 7;
+        pins = OF_FindNodeByPhandle(OF_GetPropU32(mux, pname, 0));
+    }
+
+    /* Only buses on GPIO pins: the HDMI ones have no pin group */
+    p = pins ? OF_FindProperty(pins, "brcm,pins") : NULL;
+    if (!bsc || !p || OF_GetPropLen(p) < 8)
+        return;
+    cells = OF_GetPropValue(p);
+
+    u = &psd->unit[psd->units++];
+    InitSemaphore(&u->lock);
+    /* reg is a bus address, 0x7exxxxxx */
+    u->base  = psd->periiobase + (OF_GetPropU32(bsc, "reg", 0) & 0x00ffffff);
+    u->hz    = OF_GetPropU32(bsc, "clock-frequency", BSC_BUS_HZ);
+    u->num   = num;
+    u->sda   = AROS_BE2LONG(cells[0]);
+    u->scl   = AROS_BE2LONG(cells[1]);
+    u->func  = OF_GetPropU32(pins, "brcm,function", GPIO_FSEL_IN);
+    u->ready = FALSE;
+    u->enabled = enabled;
+    u->first = u;
+    for (i = 0; i < psd->units - 1; i++)
+        if (psd->unit[i].base == u->base)
+        {
+            u->first = &psd->unit[i];
+            break;
+        }
+    u->ctrl = &u->first->lock;
+
+    u->name[0] = 'i'; u->name[1] = '2'; u->name[2] = 'c';
+    i = 3;
+    if (num >= 10)
+        u->name[i++] = '0' + num / 10;
+    u->name[i++] = '0' + num % 10;
+    u->name[i] = 0;
+
+    D(bug("[I2C-BCM2708] %s: %s @ 0x%p, %u Hz, SDA %u SCL %u func %u\n", u->name, path,
+          (APTR)u->base, u->hz, u->sda, u->scl, u->func));
+}
+
+static void bsc_discover(struct bsc_staticdata *psd)
+{
+    APTR OpenFirmwareBase = OpenResource("openfirmware.resource");
+    void *aliases, *prop = NULL;
+
+    if (!OpenFirmwareBase || !(aliases = OF_OpenKey("/aliases")))
+        return;
+    while ((prop = OF_GetProperty(aliases, prop)))
+    {
+        LONG num = alias_num(OF_GetPropName(prop));
+
+        if (num >= 0)
+            bsc_add(psd, OpenFirmwareBase, num, OF_GetPropValue(prop));
+    }
+}
+
+/* Core (VPU) clock feeds the BSC divider. The maximum, as the firmware may raise it
+   under load, so the bus never runs faster than asked; 0 if the firmware won't say. */
 static ULONG bsc_core_clock(IPTR peri)
 {
     APTR MBoxBase = OpenResource("mbox.resource");
@@ -58,7 +157,7 @@ static ULONG bsc_core_clock(IPTR peri)
 
     msg[0] = AROS_LONG2LE(8 * sizeof(ULONG));
     msg[1] = AROS_LONG2LE(VCTAG_REQ);
-    msg[2] = AROS_LONG2LE(VCTAG_GETCLKRATE);
+    msg[2] = AROS_LONG2LE(VCTAG_GETMAXCLKRATE);
     msg[3] = AROS_LONG2LE(2 * sizeof(ULONG));
     msg[4] = 0;
     msg[5] = AROS_LONG2LE(VCCLOCK_CORE);
@@ -119,38 +218,75 @@ static void bsc_bus_clear(struct bsc_unit *u)
     D(bug("[I2C-BCM2708] SDA was stuck low; %d clocks, now %u\n",
           i, GPIOGet(u->sda)));
 
-    GPIOSetFunc(u->sda, GPIO_FSEL_ALT0);
-    GPIOSetFunc(u->scl, GPIO_FSEL_ALT0);
+    GPIOSetFunc(u->sda, u->func);
+    GPIOSetFunc(u->scl, u->func);
 }
 
-static void bsc_unit_setup(struct bsc_staticdata *psd, ULONG n)
+/* A controller shared by buses (BSC0) drives one pin pair at a time: the other goes to input */
+static void bsc_pins(struct bsc_staticdata *psd, struct bsc_unit *u)
 {
-    struct bsc_unit *u = &psd->unit[n];
     APTR GPIOBase;
-    ULONG core, div;
+    struct bsc_unit *was = u->first->pinned;
+    ULONG n;
+
+    if ((was == u) || !(GPIOBase = OpenResource("gpio.resource")))
+        return;
+    if (was)
+    {
+        GPIOSetFunc(was->sda, GPIO_FSEL_IN);
+        GPIOSetFunc(was->scl, GPIO_FSEL_IN);
+    }
+    else
+    {
+        /* the first use: a pair the firmware left on BSC0 */
+        for (n = 0; n < psd->units; n++)
+        {
+            struct bsc_unit *o = &psd->unit[n];
+
+            if ((o == u) || (o->base != u->base))
+                continue;
+            if (GPIOGetFunc(o->sda) == o->func)
+                GPIOSetFunc(o->sda, GPIO_FSEL_IN);
+            if (GPIOGetFunc(o->scl) == o->func)
+                GPIOSetFunc(o->scl, GPIO_FSEL_IN);
+        }
+    }
+    GPIOSetFunc(u->sda, u->func);
+    GPIOSetFunc(u->scl, u->func);
+    u->first->pinned = u;
+}
+
+static void bsc_unit_setup(struct bsc_staticdata *psd, struct bsc_unit *u)
+{
+    APTR GPIOBase;
+    ULONG core;
 
     if (u->ready)
         return;
 
     GPIOBase = OpenResource("gpio.resource");
+    bsc_pins(psd, u);
     if (GPIOBase)
     {
-        GPIOSetFunc(u->sda, GPIO_FSEL_ALT0);
-        GPIOSetFunc(u->scl, GPIO_FSEL_ALT0);
+        GPIOSetFunc(u->sda, u->func);
+        GPIOSetFunc(u->scl, u->func);
     }
     bsc_bus_clear(u);
 
     /* SCL = core / DIV, DIV even. Keep the firmware's value if unknown. */
     core = bsc_core_clock(psd->periiobase);
-    if (core)
+    u->div = 0;
+    if (core && u->hz)
     {
-        div = (core + BSC_BUS_HZ - 1) / BSC_BUS_HZ;
-        div = (div + 1) & ~1;
-        bsc_wr(u->base, BSC_DIV, div);
+        u->div = (core + u->hz - 1) / u->hz;
+        u->div = (u->div + 1) & ~1;
+        /* CDIV is 16 bits */
+        if (u->div > 0xfffe)
+            u->div = 0xfffe;
     }
 
-    D(bug("[I2C-BCM2708] BSC%u @ 0x%p, core %u Hz, DIV %u\n",
-          n, (APTR)u->base, core, bsc_rd(u->base, BSC_DIV)));
+    D(bug("[I2C-BCM2708] %s @ 0x%p, core %u Hz, DIV %u\n",
+          u->name, (APTR)u->base, core, u->div));
     /* ALT0 on both pins = 0x24 at the pin pair's FSEL bits; idle lines read 1 */
     D(bug("[I2C-BCM2708] GPFSEL0 %08x, SDA %u SCL %u\n",
           bsc_rd(psd->periiobase + 0x200000, 0),
@@ -178,6 +314,9 @@ static BOOL bsc_transfer(struct bsc_unit *u, UBYTE addr,
     /* A NACK leaves TA stuck; only clearing I2CEN aborts it. */
     bsc_wr(b, BSC_C, BSC_CONTROL_CLEAR);
     bsc_wr(b, BSC_S, BSC_CLEAR);
+    /* Buses sharing a controller may run at different speeds */
+    if (u->div)
+        bsc_wr(b, BSC_DIV, u->div);
     bsc_wr(b, BSC_C, BSC_CONTROL_I2CEN | BSC_CONTROL_CLEAR);
     bsc_wr(b, BSC_A, addr);
 
@@ -247,6 +386,15 @@ static BOOL bsc_transfer(struct bsc_unit *u, UBYTE addr,
         D(bug("[I2C-BCM2708] %02x failed: wleft %u, got %u/%u, S=%08x DLEN=%u\n",
               addr, wlen, got, rlen, s, bsc_rd(b, BSC_DLEN)));
 
+    /* After a NACK the BSC is still sending the STOP; the next transfer would cut it off */
+    for (spins = 0; !ok && spins < BSC_STOP_WAIT; spins++)
+    {
+        s = bsc_rd(b, BSC_S);
+        if ((s & BSC_STATUS_DONE) || !(s & BSC_STATUS_TA))
+            break;
+        bsc_delay(b);
+    }
+
     bsc_wr(b, BSC_C, BSC_CONTROL_CLEAR);
     bsc_wr(b, BSC_S, BSC_CLEAR);
 
@@ -259,18 +407,22 @@ static BOOL bsc_transfer(struct bsc_unit *u, UBYTE addr,
 OOP_Object *I2CBCM2708__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New *msg)
 {
     struct bsc_staticdata *psd = PSD(cl);
-    static CONST_STRPTR names[BSC_UNITS] = { "bsc0", "bsc1" };
+    struct bsc_unit *u = NULL;
     struct pRoot_New superMsg;
     struct TagItem superTags[2];
     OOP_Object *bus;
     IPTR n;
+    ULONG i;
 
     n = GetTagData(aHidd_I2C_BCM2708_Unit, 1, msg->attrList);
-    if (n >= BSC_UNITS)
+    for (i = 0; i < psd->units; i++)
+        if (psd->unit[i].num == n && psd->unit[i].enabled)
+            u = &psd->unit[i];
+    if (!u)
         return NULL;
 
     superTags[0].ti_Tag  = aHidd_I2C_Name;
-    superTags[0].ti_Data = (IPTR)names[n];
+    superTags[0].ti_Data = (IPTR)u->name;
     superTags[1].ti_Tag  = TAG_MORE;
     superTags[1].ti_Data = (IPTR)msg->attrList;
     superMsg.mID      = msg->mID;
@@ -281,11 +433,11 @@ OOP_Object *I2CBCM2708__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New
     {
         struct bsc_busdata *data = OOP_INST_DATA(cl, bus);
 
-        data->unit = &psd->unit[n];
+        data->unit = u;
 
-        ObtainSemaphore(&data->unit->lock);
-        bsc_unit_setup(psd, n);
-        ReleaseSemaphore(&data->unit->lock);
+        ObtainSemaphore(data->unit->ctrl);
+        bsc_unit_setup(psd, u);
+        ReleaseSemaphore(data->unit->ctrl);
     }
 
     return bus;
@@ -301,11 +453,12 @@ BOOL I2CBCM2708__Hidd_I2C__WriteRead(OOP_Class *cl, OOP_Object *o, struct pHidd_
         OOP_GetAttr(msg->device, aHidd_I2CDevice_Address, &address);
 
     /* hidd.i2c carries the address with the R/W bit; the BSC wants 7 bits */
-    ObtainSemaphore(&data->unit->lock);
+    ObtainSemaphore(data->unit->ctrl);
+    bsc_pins(PSD(cl), data->unit);
     ok = bsc_transfer(data->unit, (UBYTE)((address >> 1) & 0x7f),
                       msg->writeBuffer, msg->writeLength,
                       msg->readBuffer, msg->readLength);
-    ReleaseSemaphore(&data->unit->lock);
+    ReleaseSemaphore(data->unit->ctrl);
 
     return ok;
 }
@@ -316,10 +469,11 @@ BOOL I2CBCM2708__Hidd_I2C__ProbeAddress(OOP_Class *cl, OOP_Object *o, struct pHi
     UBYTE dummy;
     BOOL ok;
 
-    ObtainSemaphore(&data->unit->lock);
+    ObtainSemaphore(data->unit->ctrl);
+    bsc_pins(PSD(cl), data->unit);
     ok = bsc_transfer(data->unit, (UBYTE)((msg->address >> 1) & 0x7f),
                       NULL, 0, &dummy, 1);
-    ReleaseSemaphore(&data->unit->lock);
+    ReleaseSemaphore(data->unit->ctrl);
 
     return ok;
 }
@@ -361,7 +515,6 @@ static int I2CBCM2708_Init(LIBBASETYPEPTR LIBBASE)
 {
     struct bsc_staticdata *psd = &LIBBASE->psd;
     struct Library *OOPBase = psd->OOPBase;
-    ULONG n;
 
     KernelBase = OpenResource("kernel.resource");
     if (!KernelBase)
@@ -383,16 +536,9 @@ static int I2CBCM2708_Init(LIBBASETYPEPTR LIBBASE)
     if (!psd->hiddI2CAB || !psd->hiddI2CDeviceAB || !psd->hiddI2CBCM2708AB)
         return FALSE;
 
-    for (n = 0; n < BSC_UNITS; n++)
-    {
-        InitSemaphore(&psd->unit[n].lock);
-        psd->unit[n].base  = psd->periiobase + bsc_units[n].offset;
-        psd->unit[n].sda   = bsc_units[n].sda;
-        psd->unit[n].scl   = bsc_units[n].scl;
-        psd->unit[n].ready = FALSE;
-    }
+    bsc_discover(psd);
 
-    return TRUE;
+    return psd->units != 0;
 }
 
 ADD2INITLIB(I2CBCM2708_Init, 0)

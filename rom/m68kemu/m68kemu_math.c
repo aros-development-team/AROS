@@ -15,14 +15,20 @@
 #include "m68kemu_thunks.h"
 
 /* condition codes the caller sees after the call */
+#define CCR_V 0x02
 #define CCR_Z 0x04
 #define CCR_N 0x08
 
-static void ccr(struct M68KEmuContext *ctx, BOOL neg, BOOL zero)
+static void set_ccr(struct M68KEmuContext *ctx, UBYTE value)
 {
     struct M68KTaskState *ts = m68k_ts(ctx);
-    ts->ccr_val = (neg ? CCR_N : 0) | (zero ? CCR_Z : 0);
+    ts->ccr_val = value;
     ts->ccr_valid = TRUE;
+}
+
+static void ccr(struct M68KEmuContext *ctx, BOOL neg, BOOL zero)
+{
+    set_ccr(ctx, (neg ? CCR_N : 0) | (zero ? CCR_Z : 0));
 }
 
 /* ── formats ─────────────────────────────────────────────────────── */
@@ -91,10 +97,10 @@ static LONG to_long(double v)
     return (LONG)v;                           /* truncates toward zero, like the ROM */
 }
 
-static IPTR cmpret(struct M68KEmuContext *ctx, double a, double b)
+static IPTR cmpret(struct M68KEmuContext *ctx, double a, double b, BOOL neg_if_greater)
 {
     LONG r = a > b ? 1 : a < b ? -1 : 0;
-    ccr(ctx, r > 0, r == 0);
+    ccr(ctx, neg_if_greater ? r > 0 : r < 0, r == 0);
     return (IPTR)(ULONG)r;
 }
 
@@ -112,14 +118,29 @@ static IPTR tstret(struct M68KEmuContext *ctx, double a)
 /* ── mathffp.library ─────────────────────────────────────────────── */
 T(ffp_Fix)   { LONG r = to_long(ffp2d(D(0))); ccr(ctx, r < 0, r == 0); return (IPTR)(ULONG)r; }
 T(ffp_Flt)   { double v = (double)(LONG)D(0); return fret(ctx, d2ffp(v), v); }
-T(ffp_Cmp)   { return cmpret(ctx, ffp2d(D(1)), ffp2d(D(0))); }
+/* SPCmp returns the D1-versus-D0 relation and sets N for D0 < D1. */
+T(ffp_Cmp)   { return cmpret(ctx, ffp2d(D(1)), ffp2d(D(0)), TRUE); }
 T(ffp_Tst)   { return tstret(ctx, ffp2d(D(1))); }
 T(ffp_Abs)   { double v = fabs(ffp2d(D(0)));  return fret(ctx, d2ffp(v), v); }
 T(ffp_Neg)   { double v = -ffp2d(D(0));       return fret(ctx, d2ffp(v), v); }
 T(ffp_Add)   { double v = ffp2d(D(1)) + ffp2d(D(0)); return fret(ctx, d2ffp(v), v); }
-T(ffp_Sub)   { double v = ffp2d(D(1)) - ffp2d(D(0)); return fret(ctx, d2ffp(v), v); }
+/* SPSub and SPDiv use D0 as the minuend and dividend, respectively. */
+T(ffp_Sub)   { double v = ffp2d(D(0)) - ffp2d(D(1)); return fret(ctx, d2ffp(v), v); }
 T(ffp_Mul)   { double v = ffp2d(D(1)) * ffp2d(D(0)); return fret(ctx, d2ffp(v), v); }
-T(ffp_Div)   { double d = ffp2d(D(0)), v = d != 0 ? ffp2d(D(1)) / d : 0; return fret(ctx, d2ffp(v), v); }
+T(ffp_Div)
+{
+    double dividend = ffp2d(D(0)), divisor = ffp2d(D(1));
+    double v;
+
+    if (divisor == 0)
+    {
+        /* SPDiv checks for a zero dividend first. */
+        set_ccr(ctx, dividend == 0 ? CCR_Z : CCR_V);
+        return 0;
+    }
+    v = dividend / divisor;
+    return fret(ctx, d2ffp(v), v);
+}
 T(ffp_Floor) { double v = floor(ffp2d(D(0))); return fret(ctx, d2ffp(v), v); }
 T(ffp_Ceil)  { double v = ceil(ffp2d(D(0)));  return fret(ctx, d2ffp(v), v); }
 
@@ -147,7 +168,7 @@ T(fft_Fieee)  { double v = l2f(D(0)); return fret(ctx, d2ffp(v), v); }
 #define SP(v) f2l((float)(v))
 T(sb_Fix)   { LONG r = to_long(l2f(D(0))); ccr(ctx, r < 0, r == 0); return (IPTR)(ULONG)r; }
 T(sb_Flt)   { double v = (double)(LONG)D(0); return fret(ctx, SP(v), v); }
-T(sb_Cmp)   { return cmpret(ctx, l2f(D(0)), l2f(D(1))); }
+T(sb_Cmp)   { return cmpret(ctx, l2f(D(0)), l2f(D(1)), FALSE); }
 T(sb_Tst)   { return tstret(ctx, l2f(D(0))); }
 T(sb_Abs)   { double v = fabs(l2f(D(0))); return fret(ctx, SP(v), v); }
 T(sb_Neg)   { double v = -l2f(D(0));      return fret(ctx, SP(v), v); }
@@ -181,7 +202,7 @@ T(st_Fieee)  { double v = l2f(D(0)); return fret(ctx, D(0), v); }
 /* ── mathieeedoubbas.library ─────────────────────────────────────── */
 T(db_Fix)   { LONG r = to_long(dreg(cpu, 0)); ccr(ctx, r < 0, r == 0); return (IPTR)(ULONG)r; }
 T(db_Flt)   { return dret(ctx, cpu, (double)(LONG)D(0)); }
-T(db_Cmp)   { return cmpret(ctx, dreg(cpu, 0), dreg(cpu, 2)); }
+T(db_Cmp)   { return cmpret(ctx, dreg(cpu, 0), dreg(cpu, 2), FALSE); }
 T(db_Tst)   { return tstret(ctx, dreg(cpu, 0)); }
 T(db_Abs)   { return dret(ctx, cpu, fabs(dreg(cpu, 0))); }
 T(db_Neg)   { return dret(ctx, cpu, -dreg(cpu, 0)); }
@@ -314,6 +335,27 @@ static APTR cx_str(struct M68KEmuContext *ctx, ULONG a)
     return a ? (APTR)m68k_to_host(ctx, a) : NULL;
 }
 
+static ULONG cx_reserve_handle(struct M68KEmuContext *ctx)
+{
+    /* The program lock is held from here until the object has its handle.
+       The address of the table field is a private token, never passed to
+       native code. */
+    return m68k_bptr_out(ctx, (BPTR)&ctx->handles);
+}
+
+static ULONG cx_finish_create(struct M68KEmuContext *ctx, ULONG handle,
+                              CxObj *co, struct MsgPort *port)
+{
+    /* The released slot is free for the object, and a native address that
+       already has a handle keeps it. */
+    m68k_bptr_drop(ctx, handle);
+    if (!co)
+        return 0;
+    if (port)
+        m68k_port_twin_pin(ctx, port);
+    return m68k_native_out(ctx, co);   /* a CxObj is opaque to the program: it gets a handle */
+}
+
 /* -36: CxBroker(A0=nb, D0=error) */
 static IPTR cx_Broker(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -323,6 +365,12 @@ static IPTR cx_Broker(struct M68KEmuContext *ctx, void *cpu)
     CxObj *co;
 
     if (!nb) return 0;
+    ULONG handle = cx_reserve_handle(ctx);
+    if (!handle)
+    {
+        if (errp && errp < ctx->mem_size) m68k_write32(ctx, errp, CBERR_SYSERR);
+        return 0;
+    }
     memset(&n, 0, sizeof(n));
     n.nb_Version = ctx->mem[nb + 0];
     n.nb_Name    = cx_str(ctx, m68k_read32(ctx, nb + 2));
@@ -334,32 +382,57 @@ static IPTR cx_Broker(struct M68KEmuContext *ctx, void *cpu)
     n.nb_Port    = (struct MsgPort *)shadow_lookup(ctx, m68k_read32(ctx, nb + 20));
     n.nb_ReservedChannel = (WORD)m68k_read16(ctx, nb + 24);
     co = CxBroker(&n, &err);
+    handle = cx_finish_create(ctx, handle, co, n.nb_Port);
     if (errp && errp < ctx->mem_size) m68k_write32(ctx, errp, (ULONG)err);
-    return (IPTR)co;           /* a CxObj is opaque to the program: the handle goes back as is */
+    return handle;
 }
 
 /* -30: CreateCxObj(D0=type, A0=arg1, A1=arg2) */
 static IPTR cx_Create(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG type = M68KEmu_GetD(cpu, 0), a1 = M68KEmu_GetA(cpu, 0), a2 = M68KEmu_GetA(cpu, 1);
+    IPTR native_a1 = a1;
 
     switch (type)
     {
-    case CX_FILTER:     return (IPTR)CreateCxObj(type, (IPTR)cx_str(ctx, a1), a2);
-    case CX_TYPEFILTER: return (IPTR)CreateCxObj(type, a1, a2);
+    case CX_FILTER:     native_a1 = (IPTR)cx_str(ctx, a1); break;
+    case CX_TYPEFILTER:
     case CX_SEND:
-    {
-        BOOL own;
-        return (IPTR)CreateCxObj(type, (IPTR)m68k_port_twin(ctx, a1, &own), a2);
-    }
-    case CX_SIGNAL:     return (IPTR)CreateCxObj(type, (IPTR)FindTask(NULL), a2);   /* the program's task is this process */
-    case CX_TRANSLATE:  return (IPTR)CreateCxObj(type, 0, 0);                        /* NULL translation: swallow */
-    case CX_DEBUG:      return (IPTR)CreateCxObj(type, a1, 0);
+    case CX_SIGNAL:     break;
+    case CX_TRANSLATE:  native_a1 = 0; a2 = 0; break;   /* NULL translation: swallow */
+    case CX_DEBUG:      a2 = 0; break;
+    case CX_CUSTOM:
+        /* The 68k function would be called in the commodities input context,
+           where no 68k code runs (as with 68k input handlers): the object is
+           made without an action. For each message commodities sets the
+           object's ID on it, calls nothing and passes the message on. */
+        native_a1 = 0;
+        break;
     default:
         m68k_log(ctx, "%s: commodities object type %lu needs a 68k callback, not supported yet",
                  ctx->program_name[0] ? ctx->program_name : "68k program", (unsigned long)type);
         return 0;
     }
+
+    ULONG handle = cx_reserve_handle(ctx);
+    if (!handle)
+        return 0;
+
+    struct MsgPort *port = NULL;
+    if (type == CX_SEND)
+    {
+        BOOL own;
+        port = a1 ? m68k_port_twin(ctx, a1, &own) : NULL;
+        native_a1 = (IPTR)port;
+    }
+    else if (type == CX_SIGNAL)
+        native_a1 = (IPTR)FindTask(NULL);   /* the program's task is this process */
+    else if (type == CX_CUSTOM)
+        m68k_log(ctx, "%s: a 68k commodities custom function is not run",
+                 ctx->program_name[0] ? ctx->program_name : "68k program");
+
+    CxObj *co = CreateCxObj(type, native_a1, a2);
+    return cx_finish_create(ctx, handle, co, port);
 }
 
 const struct M68KThunkEntry m68kemu_cx_manual[] = {

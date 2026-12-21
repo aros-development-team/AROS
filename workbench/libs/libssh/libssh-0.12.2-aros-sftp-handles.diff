@@ -1,0 +1,180 @@
+--- a/src/sftpserver.c
++++ b/src/sftpserver.c
+@@ -55,6 +55,7 @@
+ #include "libssh/buffer.h"
+ #include "libssh/bytearray.h"
+ #include "libssh/misc.h"
++#include "libssh_sftp_aros.h"
+
+ #define SFTP_HANDLES 256
+ #define SFTP_MAX_PACKET_SIZE (256 * 1024)
+@@ -1073,8 +1074,6 @@
+     /* times from FSETSTAT on an open file, set once it is closed: a file
+      * system may stamp a written file when it is closed (AmigaDOS does) */
+     int pending_times;
+-    uint32_t atime;
+-    uint32_t mtime;
+ };
+
+ SSH_SFTP_CALLBACK(process_unsupported);
+@@ -1201,15 +1200,11 @@
+     }
+     h->fd = fd;
+     h->type = SFTP_FILE_HANDLE;
+-    /* the name, for FSETSTAT and FSTAT on the handle; failing to keep it
+-     * only takes those away */
+-    h->name = strdup(filename);
+     handle_s = sftp_handle_alloc(client_msg->sftp, h);
+     if (handle_s != NULL) {
+         sftp_reply_handle(client_msg, handle_s);
+         ssh_string_free(handle_s);
+     } else {
+-        SAFE_FREE(h->name);
+         free(h);
+         close(fd);
+         SSH_LOG(SSH_LOG_PROTOCOL, "Failed to allocate handle");
+@@ -1315,6 +1310,9 @@
+         return SSH_OK;
+     }
+     written = ssh_writen(fd, msg_data, len);
++    if (written > 0) {
++        h->pending_times = 0;
++    }
+     if (written != (ssize_t)len) {
+         sftp_reply_status(client_msg, SSH_FX_FAILURE, "Write error");
+         SSH_LOG(SSH_LOG_PROTOCOL, "file write error!");
+@@ -1332,7 +1330,7 @@
+     sftp_session sftp = client_msg->sftp;
+     ssh_string handle = client_msg->handle;
+     struct sftp_handle *h = NULL;
+-    int ret;
++    int ret, status;
+
+     ssh_log_hexdump("Processing close: handle:",
+                     (const unsigned char *)ssh_string_get_char(handle),
+@@ -1344,48 +1342,20 @@
+         sftp_reply_status(client_msg, SSH_FX_INVALID_HANDLE, "Invalid handle");
+         return SSH_OK;
+     } else if (h->type == SFTP_FILE_HANDLE) {
+-        int fd = h->fd;
+-        close(fd);
+-        ret = SSH_OK;
+-        if (h->pending_times && h->name != NULL) {
+-#ifdef HAVE_SYS_TIME_H
+-            struct timeval tv[2];
+-
+-            tv[0].tv_sec = h->atime;
+-            tv[0].tv_usec = 0;
+-            tv[1].tv_sec = h->mtime;
+-            tv[1].tv_usec = 0;
+-            if (utimes(h->name, tv) < 0) {
+-#else
+-            struct _utimbuf tf;
+-
+-            tf.actime = h->atime;
+-            tf.modtime = h->mtime;
+-            if (_utime(h->name, &tf) < 0) {
+-#endif
+-                SSH_LOG(SSH_LOG_PROTOCOL, "setting times on close failed: %s",
+-                        strerror(errno));
+-            }
+-        }
++        ret = aros_sftp_close(h->fd, h->pending_times);
+     } else if (h->type == SFTP_DIR_HANDLE) {
+-        DIR *dir = h->dirp;
+-        closedir(dir);
+-        ret = SSH_OK;
++        ret = closedir(h->dirp);
+     } else {
+-        ret = SSH_ERROR;
+-    }
++        ret = -1;
++        errno = EBADF;
++    }
++    status = ret == 0 ? SSH_FX_OK : unix_errno_to_ssh_stat(errno);
+     SAFE_FREE(h->name);
+     sftp_handle_remove(sftp, h);
+     SAFE_FREE(h);
+
+-    if (ret == SSH_OK) {
+-        sftp_reply_status(client_msg, SSH_FX_OK, NULL);
+-    } else {
+-        SSH_LOG(SSH_LOG_PROTOCOL, "closing file failed");
+-        sftp_reply_status(client_msg, SSH_FX_BAD_MESSAGE, "Invalid handle");
+-    }
+-
+-    return ret;
++    sftp_reply_status(client_msg, status, NULL);
++    return SSH_OK;
+ }
+
+ static int
+@@ -1791,7 +1761,7 @@
+     return SSH_OK;
+ }
+
+-/* Apply the attributes of a SETSTAT or FSETSTAT to a file by name and send
++/* Apply the attributes of a SETSTAT to a file by name and send
+  * the reply. A file system without owners (chown failing other than for
+  * permissions) is fine as long as nothing would change. */
+ static int
+@@ -1910,31 +1880,34 @@
+     return apply_attributes(client_msg, filename);
+ }
+
+-/* FSETSTAT by the name the handle was opened with: what OpenSSH's scp and
+- * sftp send after an upload, for the mode and, with -p, the times. */
+ static int
+ process_fsetstat(sftp_client_message client_msg)
+ {
+     struct sftp_handle *h = sftp_handle(client_msg->sftp, client_msg->handle);
+-
+-    /* SSH_FX_FAILURE, not INVALID_HANDLE: version 3 has no such status */
+-    if (h == NULL || h->name == NULL ||
++    sftp_attributes attr = client_msg->attr;
++    int directory, fd;
++
++    if (h == NULL ||
+         (h->type != SFTP_FILE_HANDLE && h->type != SFTP_DIR_HANDLE)) {
+         sftp_reply_status(client_msg, SSH_FX_FAILURE, "Invalid handle");
+         return SSH_OK;
+     }
+
+-    SSH_LOG(SSH_LOG_PROTOCOL, "Processing fsetstat %s", h->name);
+-
+-    /* An open file's times are set as well as now when it is closed */
+-    if (h->type == SFTP_FILE_HANDLE &&
+-        (client_msg->attr->flags & SSH_FILEXFER_ATTR_ACMODTIME)) {
+-        h->pending_times = 1;
+-        h->atime = client_msg->attr->atime;
+-        h->mtime = client_msg->attr->mtime;
+-    }
+-
+-    return apply_attributes(client_msg, h->name);
++    directory = h->type == SFTP_DIR_HANDLE;
++    fd = directory ? dirfd(h->dirp) : h->fd;
++    if (aros_sftp_fsetstat(fd, directory, attr) < 0) {
++        sftp_reply_status(client_msg, unix_errno_to_ssh_stat(errno), NULL);
++        return SSH_OK;
++    }
++    if (!directory) {
++        if (attr->flags & SSH_FILEXFER_ATTR_ACMODTIME) {
++            h->pending_times = 1;
++        } else if (attr->flags & SSH_FILEXFER_ATTR_SIZE) {
++            h->pending_times = 0;
++        }
++    }
++    sftp_reply_status(client_msg, SSH_FX_OK, NULL);
++    return SSH_OK;
+ }
+
+ static int
+@@ -1954,7 +1927,7 @@
+     if (h->type == SFTP_FILE_HANDLE) {
+         rv = fstat(h->fd, &st);
+     } else {
+-        rv = stat(h->name, &st);
++        rv = fstat(dirfd(h->dirp), &st);
+     }
+     if (rv < 0) {
+         int saved_errno = errno;

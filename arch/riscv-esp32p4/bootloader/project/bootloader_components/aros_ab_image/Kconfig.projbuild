@@ -1,0 +1,12 @@
+menu "AROS"
+
+    config AROS_AB_IMAGE
+        bool "Boot AROS A/B app images"
+        depends on BOOTLOADER_APP_ROLLBACK_ENABLE
+        default n
+        help
+            Apply the AROS image rules of esp-idf-6.1.1-ab-image.diff: an
+            app image may have a single flash-mapped segment, and it must
+            carry the ESP-IDF SHA-256 digest.
+
+endmenu

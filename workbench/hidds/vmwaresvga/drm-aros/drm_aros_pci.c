@@ -19,6 +19,12 @@ OOP_AttrBase HiddPCIDeviceAttrBase  = 0;
 OOP_AttrBase HiddPCIDriverAttrBase  = 0;
 OOP_Object *pciDriver               = NULL;
 OOP_Object *pciBus                  = NULL;
+static OOP_Object *pciOwnedDev      = NULL;
+
+/* Name this driver claims its card under. More than one driver can match
+   the same display controller, so the claim is what stops a second one
+   reprogramming a card that is already being driven. */
+#define DRM_AROS_PCI_OWNER          "vmwaresvga.hidd"
 
 AROS_UFH3(void, Enumerator,
     AROS_UFHA(struct Hook *, hook, A0),
@@ -77,6 +83,16 @@ AROS_UFH3(void, Enumerator,
     pdev = kzalloc(sizeof(struct pci_dev), GFP_KERNEL);
     if (!pdev)
         return;
+
+    /* Claim the card before touching it - the attributes set below enable
+       bus mastering, which must not happen on hardware another driver owns */
+    if (HIDD_PCIDevice_Obtain(pciDevice, DRM_AROS_PCI_OWNER) != NULL)
+    {
+        D(bug("[" DRM_AROS_PCI_OWNER "] display controller already owned\n"));
+        kfree(pdev);
+        return;
+    }
+    pciOwnedDev = pciDevice;
 
     /* Filling out device properties */
     pdev->vendor            = (UWORD)VendorID;
@@ -194,6 +210,12 @@ LONG drm_aros_pci_init()
 VOID drm_aros_pci_shutdown()
 {
     /* Release AROS-specific PCI objects. Should be called at driver shutdown */
+
+    if (pciOwnedDev)
+    {
+        HIDD_PCIDevice_Release(pciOwnedDev);
+        pciOwnedDev = NULL;
+    }
 
     if (pciBus)
     {

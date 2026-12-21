@@ -210,12 +210,12 @@ void internal_ChildFree(APTR tid, struct DosLibrary * DOSBase);
     {
         BPTR seg;
 
-        for (seg = (BPTR) defaults[0].ti_Data; seg; seg = *(BPTR *)BADDR(seg))
+        for (seg = (BPTR) defaults[0].ti_Data; seg; seg = AROS_SEG_NEXT(seg))
         {
             if
             (
                 (UBYTE *)defaults[1].ti_Data >= (UBYTE *)BADDR(seg) &&
-                (UBYTE *)defaults[1].ti_Data <= ((UBYTE *)BADDR(seg) + *((ULONG *)BADDR(seg) - 1) - sizeof(BPTR))
+                (UBYTE *)defaults[1].ti_Data <= ((UBYTE *)AROS_SEG_DATA(seg) + AROS_SEG_DATALEN(seg))
             )
             {
                 break;
@@ -509,7 +509,7 @@ void internal_ChildFree(APTR tid, struct DosLibrary * DOSBase);
         segList = CreateSegList(entry);
         process->pr_Flags |= PRF_FREESEGLIST;
     } else if (entry == NULL) {
-        entry = BADDR(segList) + sizeof(BPTR);
+        entry = AROS_SEG_DATA(segList);
     }
 
     segArray = AllocVec(sizeof(BPTR) * (SEGARRAY_LENGTH+1), MEMF_ANY | MEMF_CLEAR);
@@ -714,7 +714,10 @@ BPTR internal_CopyPath(BPTR boldpath, struct DosLibrary * DOSBase)
         *newpath = MKBADDR(nextpath);
         nextpath[1] = DupLock(oldpath[1]);
         if (nextpath[1] == BNULL)
+        {
+            FreeVec(nextpath);
             break;
+        }
     }
 
     *newpath = BNULL;
@@ -823,12 +826,6 @@ static void DosEntry(void)
     APTR DOSBase;
     APTR initialPC;
     BPTR *segArray;
-    BPTR cis, cos, ces;
-
-    /* Save away our current streams */
-    cis = me->pr_CIS;
-    cos = me->pr_COS;
-    ces = me->pr_CES;
 
     /* me->pr_Result2 contains our real entry point
      */
@@ -839,7 +836,7 @@ static void DosEntry(void)
 
     segArray = BADDR(me->pr_SegList);
     if (initialPC == NULL)
-        initialPC = BADDR(segArray[3]) + sizeof(BPTR);
+        initialPC = AROS_SEG_DATA(segArray[3]);
 
     D(bug("[DosEntry %p] entry=%p, CIS=%p, COS=%p, argsize=%d, arguments=\"%s\"\n", me, initialPC, BADDR(me->pr_CIS), BADDR(me->pr_COS), argSize, me->pr_Arguments));
 
@@ -867,12 +864,34 @@ static void DosEntry(void)
         struct TagItem htags[] = { { GSLI_68KHUNK, (IPTR)&hunkinfo }, { TAG_DONE, 0 } };
         if (segArray[3] && GetSegListInfo(segArray[3], htags) && hunkinfo)
         {
-            struct Library *M68KEmuBase = OpenLibrary("m68kemu.library", 0);
+            struct Message *wb = NULL;
+            struct Library *M68KEmuBase;
+
+            /* A process started from Workbench has its startup message on
+               pr_MsgPort before its first DOS call. Loading the library
+               from disk sends DOS packets through that port, so take the
+               message first and put it back for RunHunk(). */
+            if (!me->pr_CLI)
+            {
+                WaitPort(&me->pr_MsgPort);
+                wb = GetMsg(&me->pr_MsgPort);
+            }
+            M68KEmuBase = OpenLibrary("m68kemu.library", 0);
             if (M68KEmuBase) {
+                if (wb)
+                    PutMsg(&me->pr_MsgPort, wb);
                 result = RunHunk(segArray[3], me->pr_StackSize, me->pr_Arguments, argSize);
                 CloseLibrary(M68KEmuBase);
-                goto skip_native_entry;
             }
+            else
+            {
+                if (wb)
+                    ReplyMsg(wb);
+                result = RETURN_FAIL;
+                SetIoErr(ERROR_INVALID_RESIDENT_LIBRARY);
+            }
+            /* A known 68k hunk must never reach the native entry point. */
+            goto skip_native_entry;
         }
     }
 #endif
@@ -921,26 +940,27 @@ skip_native_entry:
 
     D(bug("Closing input stream\n"));
 
+    /* A process that replaces a stream closes the original itself. */
     if (me->pr_Flags & PRF_CLOSEINPUT)
     {
-        if (streamSane(cis, "input", DOSBase))
-            Close(cis);
+        if (streamSane(me->pr_CIS, "input", DOSBase))
+            Close(me->pr_CIS);
     }
 
     D(bug("Closing output stream\n"));
 
     if (me->pr_Flags & PRF_CLOSEOUTPUT)
     {
-        if (streamSane(cos, "output", DOSBase))
-            Close(cos);
+        if (streamSane(me->pr_COS, "output", DOSBase))
+            Close(me->pr_COS);
     }
 
     D(bug("Closing error stream\n"));
 
     if (me->pr_Flags & PRF_CLOSEERROR)
     {
-        if (streamSane(ces, "error", DOSBase))
-            Close(ces);
+        if (streamSane(me->pr_CES, "error", DOSBase))
+            Close(me->pr_CES);
     }
 
     D(bug("Freeing arguments\n"));

@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2012-2023, The AROS Development Team. All rights reserved.
+    Copyright (C) 2012-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <aros/debug.h>
@@ -21,7 +21,7 @@
         struct TaskResBase *, TaskResBase, 15, Task)
 
 /*  FUNCTION
-        This function restores the current state of the task storage slotalloccnt.
+        This function restores the current state of the task storage slots.
 
     INPUTS
         handle - ID returned from SaveTaskStorage() referring to the state.
@@ -30,6 +30,8 @@
         None.
 
     NOTES
+        Each ID can be restored once, and only by the task that saved it.
+        An ID the calling task does not hold leaves its slots unchanged.
 
     EXAMPLE
 
@@ -47,7 +49,7 @@
 #ifdef TASKRES_ENABLE
     struct Task *thisTask = GET_THIS_TASK;
     struct ETask *et = thisTask ? GetETask(thisTask) : NULL;
-    IPTR *tsrestore = handle;
+    struct TaskStorageSave *save = handle, **link;
     IPTR *tsstorage;
 
     if (!et)
@@ -56,18 +58,39 @@
     /* Be sure no other tasks access the information when it is in an
        inconsistent state
     */
-    Forbid();
+    task_SlotsLock(thisTask, TRUE, TaskResBase);
 
-    tsstorage = (IPTR *)et->et_Reserved[ETASK_RSVD_SLOTID];
-    if (tsstorage != NULL) {
-        IPTR slotalloccnt = tsstorage[__TS_FIRSTSLOT];
-        FreeMem(et->et_Reserved[ETASK_RSVD_SLOTID], slotalloccnt * sizeof(IPTR));
+    /* Take the copy back from the task; a handle the task does not hold
+       (restored already, or another task's) changes nothing */
+    if (save)
+    {
+        for (link = (struct TaskStorageSave **)&et->et_Reserved[ETASK_RSVD_SAVEDSLOTS];
+             *link && *link != save; link = &(*link)->tss_Next)
+            ;
+        if (!*link)
+        {
+            task_SlotsUnlock(thisTask, TaskResBase);
+            D(bug("[TaskRes] %s: unknown handle 0x%p\n", __func__, save);)
+            return;
+        }
+        *link = save->tss_Next;
     }
 
-    /* Restore content of TaskStorage */
-    et->et_Reserved[ETASK_RSVD_SLOTID] = tsrestore;
+    tsstorage = (IPTR *)et->et_Reserved[ETASK_RSVD_SLOTID];
 
-    Permit();
+    /* Restore content of TaskStorage */
+    et->et_Reserved[ETASK_RSVD_SLOTID] = save ? save->tss_Slots : NULL;
+
+    task_SlotsUnlock(thisTask, TaskResBase);
+
+    if (save)
+        FreeMem(save, sizeof(*save));
+
+    /* The old array goes once no child can be reading it */
+    if (tsstorage != NULL) {
+        IPTR slotalloccnt = tsstorage[__TS_FIRSTSLOT];
+        FreeMem(tsstorage, slotalloccnt * sizeof(IPTR));
+    }
 #endif
 
     AROS_LIBFUNC_EXIT

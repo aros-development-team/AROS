@@ -8,6 +8,7 @@
 */
 
 #include <aros/system.h>
+#include <aros/stdc/iso10646.h>
 
 #include <aros/types/wctrans_t.h>
 #include <aros/types/wctype_t.h>
@@ -68,14 +69,15 @@ __END_DECLS
 
 #if !defined(STDC_NOINLINE) && !defined(STDC_NOINLINE_WCTYPE)
 #if !defined(STDC_NOINLINE_WCTYPE_STRCMP)
-__header_inline int wctype_strcmp(const char *s1, const char *s2) {
+__header_inline int wctype_strcmp(const char *s1, const char *s2)
+{
     unsigned char c1, c2;
     do {
-        c1 = (unsigned char)*s1++;
-        c2 = (unsigned char)*s2++;
-        if (c1 != c2)
+        c1 = (unsigned char) * s1++;
+        c2 = (unsigned char) * s2++;
+        if(c1 != c2)
             return c1 - c2;
-    } while (c1 != '\0');
+    } while(c1 != '\0');
     return 0;
 }
 #else
@@ -84,18 +86,19 @@ __header_inline int wctype_strcmp(const char *s1, const char *s2) {
 
 __header_inline wctype_t wctype(const char *prop)
 {
-    if (!prop) return 0;
-    if (!wctype_strcmp(prop, "alnum"))   return _WCTYPE_ALNUM;
-    if (!wctype_strcmp(prop, "alpha"))   return _WCTYPE_ALPHA;
-    if (!wctype_strcmp(prop, "cntrl"))   return _WCTYPE_CNTRL;
-    if (!wctype_strcmp(prop, "digit"))   return _WCTYPE_DIGIT;
-    if (!wctype_strcmp(prop, "graph"))   return _WCTYPE_GRAPH;
-    if (!wctype_strcmp(prop, "lower"))   return _WCTYPE_LOWER;
-    if (!wctype_strcmp(prop, "print"))   return _WCTYPE_PRINT;
-    if (!wctype_strcmp(prop, "punct"))   return _WCTYPE_PUNCT;
-    if (!wctype_strcmp(prop, "space"))   return _WCTYPE_SPACE;
-    if (!wctype_strcmp(prop, "upper"))   return _WCTYPE_UPPER;
-    if (!wctype_strcmp(prop, "xdigit"))  return _WCTYPE_XDIGIT;
+    if(!prop) return 0;
+    if(!wctype_strcmp(prop, "alnum"))   return _WCTYPE_ALNUM;
+    if(!wctype_strcmp(prop, "alpha"))   return _WCTYPE_ALPHA;
+    if(!wctype_strcmp(prop, "blank"))   return _WCTYPE_BLANK;
+    if(!wctype_strcmp(prop, "cntrl"))   return _WCTYPE_CNTRL;
+    if(!wctype_strcmp(prop, "digit"))   return _WCTYPE_DIGIT;
+    if(!wctype_strcmp(prop, "graph"))   return _WCTYPE_GRAPH;
+    if(!wctype_strcmp(prop, "lower"))   return _WCTYPE_LOWER;
+    if(!wctype_strcmp(prop, "print"))   return _WCTYPE_PRINT;
+    if(!wctype_strcmp(prop, "punct"))   return _WCTYPE_PUNCT;
+    if(!wctype_strcmp(prop, "space"))   return _WCTYPE_SPACE;
+    if(!wctype_strcmp(prop, "upper"))   return _WCTYPE_UPPER;
+    if(!wctype_strcmp(prop, "xdigit"))  return _WCTYPE_XDIGIT;
     return 0;
 }
 

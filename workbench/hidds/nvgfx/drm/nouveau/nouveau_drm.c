@@ -1867,10 +1867,13 @@ nouveau_aros_sensor(struct drm_device *dev, int what, long *val)
 	case NVSENSOR_POWER_CRITICAL:
 		if (!iccsense || !iccsense->data_valid || list_empty(&iccsense->rails))
 			return -ENODEV;
+		/* The power budget entries of the VBIOS are milliwatts already
+		 * (a 195 W limit reads 195000); only the live reading above
+		 * comes in microwatts. */
 		ret = what == NVSENSOR_POWER_MAX ? iccsense->power_w_max : iccsense->power_w_crit;
 		if (ret <= 0)
 			return -ENODEV;
-		*val = ret / 1000;
+		*val = ret;
 		return 0;
 	default:
 		return -EINVAL;

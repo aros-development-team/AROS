@@ -150,7 +150,7 @@
 
     args.Args[0] = (IPTR)argptr;
     args.Args[1] = argsize;
-    args.Args[2] = (IPTR)BADDR(segList) + sizeof(BPTR);
+    args.Args[2] = (IPTR)AROS_SEG_DATA(segList);
     args.Args[3] = (IPTR)me;
 
     /* Multi-user: a setuid executable runs with the owner of its file */
@@ -181,7 +181,16 @@
     {
         struct FileHandle *in = (struct FileHandle *)BADDR(Input());
         if (in->fh_Func3 != -1)
+        {
+            /* IoErr() is the command's secondary result. The flush seeks
+             * back over arguments the command did not read, and on a
+             * stream that cannot seek it fails with an error of its own.
+             */
+            LONG result2 = IoErr();
+
             Flush(Input());
+            SetIoErr(result2);
+        }
     }
 
     if (stack)

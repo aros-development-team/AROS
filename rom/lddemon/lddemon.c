@@ -228,6 +228,21 @@ static BPTR LDLoad(struct IntLDDemonBase *ldBase, struct Process *caller, STRPTR
 }
 
 /*
+ * rt_MatchTag of a candidate at addr. LDInit() steps two bytes at a
+ * time, so the field may be misaligned, and a CPU that traps on
+ * misaligned loads stops on a plain read: copy it out with memcpy(), so
+ * the compiler can't assume the alignment of struct Resident.
+ */
+static inline const struct Resident *LDReadMatchTag(CONST_STRPTR addr)
+{
+    const struct Resident *tag;
+
+    memcpy(&tag, addr + offsetof(struct Resident, rt_MatchTag), sizeof(tag));
+
+    return tag;
+}
+
+/*
   Library *LDInit(seglist, DOSBase)
     Initialise the library.
 */
@@ -241,21 +256,29 @@ static struct Library *LDInit(BPTR seglist, struct List *list, STRPTR resname, s
 
     while(seg)
     {
-        STRPTR addr = (STRPTR)((IPTR)BADDR(seg) - sizeof(ULONG));
-        ULONG size = *(ULONG *)addr;
+        STRPTR addr = AROS_SEG_DATA(seg);
+        ULONG size = AROS_SEG_DATALEN(seg);
 
         for(
-            addr += sizeof(BPTR) + sizeof(ULONG),
-                size -= sizeof(BPTR) + sizeof(ULONG);
+            ;
             size >= sizeofresident;
             size -= 2, addr += 2
 //          size -= AROS_PTRALIGN, addr += AROS_PTRALIGN
         )
         {
             struct Resident *res = (struct Resident *)addr;
-            if(    res->rt_MatchWord == RTC_MATCHWORD
-                && res->rt_MatchTag == res )
+            if(    *(UWORD *)addr == RTC_MATCHWORD
+                && LDReadMatchTag(addr) == res )
             {
+                /* Reject only autoinit residents that Exec would add to another
+                   list. CallLDInit would unload the segment with the node still linked. */
+                if ((res->rt_Flags & RTF_AUTOINIT) &&
+                    ((res->rt_Type == NT_DEVICE && list != &SysBase->DeviceList) ||
+                     ((res->rt_Type == NT_LIBRARY || res->rt_Type == NT_HIDD) &&
+                      list != &SysBase->LibList) ||
+                     (res->rt_Type == NT_RESOURCE && list != &SysBase->ResourceList)))
+                    return NULL;
+
                 D(bug("[LDInit] Calling InitResident(%p) on %s\n", res, res->rt_Name));
                 /* AOS compatibility requirement.
                  * Ramlib ignores InitResident() return code.
@@ -274,14 +297,14 @@ static struct Library *LDInit(BPTR seglist, struct List *list, STRPTR resname, s
                 return (struct Library*)node;
             }
         }
-        seg = *(BPTR *)BADDR(seg);
+        seg = AROS_SEG_NEXT(seg);
     }
     D(bug("[LDInit] Couldn't find Resident for %p\n", seglist));
 #ifdef __mc68000
     /* If struct Resident was not found, just run the code. SegList in A0.
      * Required to load WB1.x devs:narrator.device. */
     Forbid();
-    AROS_UFC1NR(void, BADDR(seglist) + sizeof(ULONG), AROS_UFCA(BPTR, seglist, A0));
+    AROS_UFC1NR(void, AROS_SEG_DATA(seglist), AROS_UFCA(BPTR, seglist, A0));
     node = FindName(list, resname);
     Permit();
     D(bug("[LDInit] Done direct calling %s, seg %p, node %p\n", resname, BADDR(seglist), node));

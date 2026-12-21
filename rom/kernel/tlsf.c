@@ -122,6 +122,8 @@ typedef struct {
     bhdr_t *            matrix[REAL_FLI][MAX_SLI];
 } tlsf_t;
 
+#define TLSF_EMBED_MIN_SIZE (ROUNDUP(sizeof(tlsf_t)) + 3 * ROUNDUP(sizeof(bhdr_t)))
+
 #define TLSFF_AUTODESTROY     (1 << 0) /* tlsf_t was allocated separately, free it on destroy */
 /* Kickstart modules may carry no .bss/.data, so the corruption
    once-only guard lives in the pool instead of static storage */
@@ -831,6 +833,8 @@ void * tlsf_malloc_aligned(struct MemHeaderExt *mhe, IPTR size, IPTR align, ULON
         }
     });
 
+    mhe->mhe_MemHeader.mh_Free = tlsf->free_size;
+
     if (((ULONG)(IPTR)mhe->mhe_MemHeader.mh_First) & MEMF_SEM_PROTECTED)
         ReleaseSemaphore((struct SignalSemaphore *)mhe->mhe_MemHeader.mh_Node.ln_Name);
 
@@ -885,6 +889,8 @@ void tlsf_freevec(struct MemHeaderExt * mhe, APTR ptr)
         INSERT_FREE_BLOCK(mhe, tlsf, fb);
     }
 
+    mhe->mhe_MemHeader.mh_Free = tlsf->free_size;
+
     if (sem_protected)
         ReleaseSemaphore((struct SignalSemaphore *)mhe->mhe_MemHeader.mh_Node.ln_Name);
 
@@ -902,6 +908,7 @@ void * tlsf_realloc(struct MemHeaderExt *mhe, APTR ptr, IPTR new_size)
     tlsf_t *tlsf = (tlsf_t *)mhe->mhe_UserData;
     bhdr_t *b;
     bhdr_t *bnext;
+    IPTR old_size;
     int fl;
     int sl;
 
@@ -920,7 +927,9 @@ void * tlsf_realloc(struct MemHeaderExt *mhe, APTR ptr, IPTR new_size)
 
     b = MEM_TO_BHDR(ptr);
 
-    if (unlikely(new_size == GET_SIZE(b)))
+    old_size = GET_SIZE(b);
+    /* A split must leave room for both the free header and its list links. */
+    if (new_size <= old_size && old_size - new_size < ROUNDUP(sizeof(bhdr_t)))
         return ptr;
 
     if (((ULONG)(IPTR)mhe->mhe_MemHeader.mh_First) & MEMF_SEM_PROTECTED)
@@ -929,19 +938,20 @@ void * tlsf_realloc(struct MemHeaderExt *mhe, APTR ptr, IPTR new_size)
     bnext = GET_NEXT_BHDR(b, GET_SIZE(b));
 
     /* Is new size smaller than the previous one? Try to split the block if this is the case */
-    if (new_size <= (GET_SIZE(b)))
+    if (new_size < old_size)
     {
         /* New header starts right after the current block b */
         bhdr_t * b1 = GET_NEXT_BHDR(b, new_size);
 
         /* Update pointer and size */
         b1->header.prev = b;
-        SET_SIZE_AND_FLAGS(b1, GET_SIZE(b) - new_size - ROUNDUP(sizeof(hdr_t)), THIS_FREE | PREV_BUSY);
+        SET_SIZE_AND_FLAGS(b1, old_size - new_size - ROUNDUP(sizeof(hdr_t)), THIS_FREE | PREV_BUSY);
 
         /* Current block gets smaller */
         SET_SIZE(b, new_size);
 
-        tlsf->free_size += GET_SIZE(b1);
+        /* Credit the actual payload released, as the growth path charges it. */
+        tlsf->free_size += old_size - new_size;
 
         /* Try to merge with next block */
         b1 = MERGE_NEXT(mhe, tlsf, b1);
@@ -960,7 +970,7 @@ void * tlsf_realloc(struct MemHeaderExt *mhe, APTR ptr, IPTR new_size)
         if (FREE_BLOCK(bnext) && new_size <= GET_SIZE(b) + GET_SIZE(bnext) + ROUNDUP(sizeof(hdr_t)))
         {
             bhdr_t *b1;
-            IPTR rest_size = ROUNDUP(sizeof(hdr_t)) + GET_SIZE(bnext) + GET_SIZE(b) - new_size;
+            IPTR rest_size = ROUNDUP(sizeof(hdr_t)) + GET_SIZE(bnext) + old_size - new_size;
 
             MAPPING_INSERT(GET_SIZE(bnext), &fl, &sl);
 
@@ -994,6 +1004,9 @@ void * tlsf_realloc(struct MemHeaderExt *mhe, APTR ptr, IPTR new_size)
                 bnext->header.prev = b;
                 SET_BUSY_PREV_BLOCK(bnext);
             }
+
+            /* Charge the actual payload growth, including any absorbed header. */
+            tlsf->free_size -= GET_SIZE(b) - old_size;
         }
         else
         {
@@ -1007,6 +1020,8 @@ void * tlsf_realloc(struct MemHeaderExt *mhe, APTR ptr, IPTR new_size)
             }
         }
     }
+
+    mhe->mhe_MemHeader.mh_Free = tlsf->free_size;
 
     if (((ULONG)(IPTR)mhe->mhe_MemHeader.mh_First) & MEMF_SEM_PROTECTED)
         ReleaseSemaphore((struct SignalSemaphore *)mhe->mhe_MemHeader.mh_Node.ln_Name);
@@ -1043,7 +1058,7 @@ void * tlsf_allocabs(struct MemHeaderExt * mhe, IPTR size, void * ptr)
     region_end = region_start + region_size; /* region_size is modified in MAPPING_SEARCH */
 
     /* Start looking now :) */
-    for (; fl < MAX_FLI; fl++)
+    for (; fl < REAL_FLI; fl++)
     {
         for (; sl < MAX_SLI; sl++)
         {
@@ -1145,6 +1160,7 @@ void * tlsf_allocabs(struct MemHeaderExt * mhe, IPTR size, void * ptr)
                     }
 
                     tlsf->free_size -= GET_SIZE(breg);
+                    mhe->mhe_MemHeader.mh_Free = tlsf->free_size;
 
                     if (((ULONG)(IPTR)mhe->mhe_MemHeader.mh_First) & MEMF_SEM_PROTECTED)
                         ReleaseSemaphore((struct SignalSemaphore *)mhe->mhe_MemHeader.mh_Node.ln_Name);
@@ -1253,9 +1269,11 @@ void tlsf_add_memory(struct MemHeaderExt *mhe, void *memory, IPTR size)
         }
 #endif
 
-        mhe->mhe_MemHeader.mh_Free += size;
-
-        /* Add the initialized memory */
+        /*
+         * Add the initialized memory. tlsf_freevec() counts it in
+         * tlsf->free_size and sets mh_Free from that, so mh_Free is not
+         * raised here as well.
+         */
         tlsf_freevec(mhe, b->mem);
     }
 }
@@ -1276,22 +1294,26 @@ void bzero(void *ptr, IPTR len)
 }
 #endif
 
-void * tlsf_init(struct MemHeaderExt * mhe)
+static void * tlsf_init(struct MemHeaderExt *mhe, BOOL embed_state)
 {
     tlsf_t *tlsf = NULL;
     void * ptr = mhe->mhe_MemHeader.mh_Lower;
+    IPTR upper = (IPTR)mhe->mhe_MemHeader.mh_Upper;
+    IPTR region_size;
 
     /* if MemHeaderExt starts at the beginning of handled memory, advance the ptr */
     if (mhe == ptr)
         ptr += ROUNDUP(sizeof(struct MemHeaderExt));
 
-    /* Is there enough room for tlsf in the mem header itself? */
-    if (mhe->mhe_MemHeader.mh_Free >= (ROUNDUP(sizeof(tlsf_t)) + 3 * ROUNDUP(sizeof(bhdr_t))))
+    region_size = (IPTR)ptr < upper ? upper - (IPTR)ptr : 0;
+
+    if (embed_state && region_size >= TLSF_EMBED_MIN_SIZE)
     {
         /* tlsf will be stored inside handled memory */
         tlsf = (tlsf_t *)ptr;
 
         ptr += ROUNDUP(sizeof(tlsf_t));
+        region_size -= ROUNDUP(sizeof(tlsf_t));
 
         bzero(tlsf, sizeof(tlsf_t));
     }
@@ -1310,10 +1332,8 @@ void * tlsf_init(struct MemHeaderExt * mhe)
     /* Store the tlsf pointer in UserData field */
     mhe->mhe_UserData = tlsf;
 
-    if (tlsf && ptr < mhe->mhe_MemHeader.mh_Upper)
-    {
-        tlsf_add_memory(mhe, ptr, (IPTR)mhe->mhe_MemHeader.mh_Upper - (IPTR)ptr);
-    }
+    if (tlsf && region_size)
+        tlsf_add_memory(mhe, ptr, region_size);
 
     return tlsf;
 }
@@ -1453,7 +1473,8 @@ static VOID release_ram(void * data, APTR ptr, IPTR size)
 
 static void * init_Pool(struct MemHeaderExt *mhe, IPTR puddleSize, IPTR initialSize)
 {
-    tlsf_t *tlsf = tlsf_init(mhe);
+    /* Exec sizes the puddle for its payload and the pool's headers. */
+    tlsf_t *tlsf = tlsf_init(mhe, FALSE);
 
     if (tlsf)
     {
@@ -1532,7 +1553,7 @@ void krnCreateTLSFMemHeader(CONST_STRPTR name, BYTE pri, APTR start, IPTR size, 
      */
     mhe->mhe_MemHeader.mh_Lower           = start;
     mhe->mhe_MemHeader.mh_Upper           = start + size;
-    mhe->mhe_MemHeader.mh_Free            = size;
+    mhe->mhe_MemHeader.mh_Free            = 0;
 
 #if defined(__AROSEXEC_SMP__)
     mhe->mhe_MemHeader.mh_SpinLock.lock    = SPINLOCK_UNLOCKED;
@@ -1541,7 +1562,7 @@ void krnCreateTLSFMemHeader(CONST_STRPTR name, BYTE pri, APTR start, IPTR size, 
 
     D(nbug("[Kernel:TLSF] %s: 0x%p -> 0x%p\n", __PRETTY_FUNCTION__, mhe->mhe_MemHeader.mh_Lower, mhe->mhe_MemHeader.mh_Upper));
 
-    tlsf_init(mhe);
+    tlsf_init(mhe, TRUE);
 }
 
 struct MemHeader * krnConvertMemHeaderToTLSF(struct MemHeader * source)
@@ -1554,11 +1575,11 @@ struct MemHeader * krnConvertMemHeaderToTLSF(struct MemHeader * source)
     if (source->mh_Attributes & MEMF_MANAGED)
         return NULL;
 
-    /* Find first chunk that is large enough to host TSLF mem header and structures */
+    /* Find the first chunk that can hold both the MemHeaderExt and TLSF state. */
     while (mc)
     {
         fsize = mc->mc_Bytes;
-        if (fsize >= (ROUNDUP(sizeof(tlsf_t)) + 3 * ROUNDUP(sizeof(bhdr_t))))
+        if (fsize >= ROUNDUP(sizeof(struct MemHeaderExt)) + TLSF_EMBED_MIN_SIZE)
         {
             mh = mc;
             break;

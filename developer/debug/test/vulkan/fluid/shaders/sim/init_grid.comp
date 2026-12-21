@@ -1,0 +1,55 @@
+#version 450
+#define USE_SIM_SET0
+#include "sim_physics.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
+
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (!inGrid(c)) return;
+
+    uint idx = gridIdx(c);
+    uint off = 4u * idx;
+
+    p2g_accum[off + 0u] = 0;
+    p2g_accum[off + 1u] = 0;
+    p2g_accum[off + 2u] = 0;
+    p2g_accum[off + 3u] = 0;
+
+    bool solid = isSolidCell(c, sim.scenario_id);
+    float ctype = solid ? CELL_SOLID : CELL_AIR;
+
+    grid_fluid_vel[idx]    = f16vec4(0.0);
+    grid_mac_old[idx]      = f16vec4(0.0, 0.0, 0.0, float16_t(ctype));
+    grid_mac_new[idx]      = f16vec4(0.0);
+    grid_pressure_rhs[idx] = f16vec2(0.0, 0.0);
+
+    vec3  air_vel = vec3(0.0);
+    float delta_p = 0.0;
+
+    // Seed pressurized underwater air cavity for Scenario 2 (pressure_drop)
+    if (!solid && sim.scenario_id == SCENARIO_PRESSURE_DROP) {
+        vec3 p = cellCenter(c);
+        float r = length(p - DROP_CAVITY_CENTER);
+        if (r < DROP_CAVITY_RADIUS * 1.12) {
+            float w = smoothstep(DROP_CAVITY_RADIUS * 1.12, DROP_CAVITY_RADIUS * 0.45, r);
+            delta_p = 15.0 * w; // +15 kPa pressurized submerged cavity
+            air_vel = vec3(0.0, 3.0 * w, 0.0);
+        }
+    }
+
+    f16vec4 air_h = f16vec4(air_vel, delta_p);
+    grid_air_prev[idx]     = air_h;
+    grid_air_curr[idx]     = air_h;
+    grid_pressure[idx]     = delta_p;
+
+    // Also zero coarse MG buffers on reset
+    if (idx < MG_COARSE_CELLS) {
+        mg_p_coarse[idx]   = 0.0;
+        mg_rhs_coarse[idx] = f16vec2(0.0, 0.0);
+    }
+
+    if (idx == 0u) {
+        resetSimStats();
+    }
+}

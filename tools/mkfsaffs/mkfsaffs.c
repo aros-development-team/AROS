@@ -1,28 +1,21 @@
 /*
-    Copyright (C) 1995-2001, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
+
+    Formats a whole device or image file as one FFS volume (no RDB).
 */
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
-#ifdef linux
-# include <linux/fs.h>
-# include <fcntl.h>
-# include <sys/ioctl.h>
-#endif
 
-#include <adflib.h>
-
+#include <adf/adflib.h>
 
 int main(int argc, char *argv[])
 {
-    struct Device *hd;
-    struct Volume *vol;
-    int fd;
-    long size;
+    struct AdfDevice *hd;
+    struct AdfVolume *vol;
+    char *info;
 
-    printf("mkfsaffs v0.02\n");
+    printf("mkfsaffs v0.03\n");
 
     if (argc != 3)
     {
@@ -30,48 +23,45 @@ int main(int argc, char *argv[])
         exit(1);
     }
 
-    adfEnvInitDefault();
-
-#ifdef linux
-    fd = open(argv[1],O_RDONLY);
-    if (fd < 0)
-    {
-        printf("open failed\n");
-        exit (1);
-    }
-    if (ioctl(fd,BLKGETSIZE,&size) < 0)
-    {
-        printf("Could not get size\n");
+    if (adfLibInit() != ADF_RC_OK)
         exit(1);
-    }
-    close(fd);
-#else
-    printf("OS not supported!\n");
-#endif
 
-    hd = adfCreateDumpDevice(argv[1], size, 1,1);
+    /* Plain file I/O, which finds the size of a block device or a file
+       (the Linux native driver refuses most devices, see parthenogenesis) */
+    hd = adfDevOpenWithDriver("dump", argv[1], ADF_ACCESS_MODE_READWRITE);
     if (!hd) {
-        fprintf(stderr, "can't mount device\n");
-        adfEnvCleanUp(); exit(1);
+        fprintf(stderr, "can't open device\n");
+        adfLibCleanUp(); exit(1);
     }
 
-    adfCreateHdFile( hd, argv[2], FSMASK_FFS );
+    /* One cylinder per block: the volume covers the whole device */
+    hd->geometry.cylinders = hd->sizeBlocks;
+    hd->geometry.heads = 1;
+    hd->geometry.sectors = 1;
 
-    vol = adfMount(hd, 0, FALSE);
+    if (adfCreateHdFile(hd, argv[2], ADF_DOSFS_FFS) != ADF_RC_OK) {
+        fprintf(stderr, "can't create the volume\n");
+        adfDevClose(hd);
+        adfLibCleanUp(); exit(1);
+    }
+
+    vol = adfVolMount(hd, 0, ADF_ACCESS_MODE_READONLY);
     if (!vol) {
-        adfUnMountDev(hd);
+        adfDevClose(hd);
         fprintf(stderr, "can't mount volume\n");
-        adfEnvCleanUp(); exit(1);
+        adfLibCleanUp(); exit(1);
     }
-    adfVolumeInfo(vol);
+    info = adfVolGetInfo(vol);
+    if (info) {
+        printf("%s", info);
+        free(info);
+    }
 
     /* unmounts */
-    adfUnMount(vol);
-    adfUnMountDev(hd);
+    adfVolUnMount(vol);
+    adfDevClose(hd);
 
-
-    adfEnvCleanUp();
+    adfLibCleanUp();
 
     return 0;
 }
-

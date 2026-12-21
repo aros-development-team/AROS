@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Fabian Schmieder (@metaneutrons)
 
     m68kemu_offsets.h — Named constants for m68k struct offsets, opcodes,
     and hardware constants used throughout the m68kemu codebase.
@@ -13,6 +12,7 @@
 
 /* ── M68K struct sizes ───────────────────────────────────────────── */
 
+#define M68K_SIZEOF_TASK            92
 #define M68K_SIZEOF_PROCESS         228
 #define M68K_SIZEOF_CLI             64
 #define M68K_SIZEOF_WINDOW          136  /* Window struct from offsets.txt */
@@ -20,6 +20,9 @@
 #define M68K_WIN_FLAGS_SYNC         148  /* Flags as the emulator last wrote them to the shadow */
 #define M68K_SIZEOF_SCREEN          346
 #define M68K_SIZEOF_MSGPORT         34
+#define M68K_SIZEOF_MESSAGE         20
+#define M68K_SIZEOF_FILEHANDLE      44
+#define M68K_SIZEOF_DOSPACKET       48
 #define M68K_SIZEOF_RASTPORT        100
 #define M68K_SIZEOF_LIBRARY         34
 #define M68K_SIZEOF_EXECBASE        632
@@ -32,9 +35,43 @@
 #define M68K_SIZEOF_NODE            14
 #define M68K_SIZEOF_RESIDENT        26
 
+/* 68k FileHandle and DosPacket fields used for file I/O packets. */
+#define M68K_FH_PORT                 4
+#define M68K_FH_TYPE                 8
+#define M68K_FH_ARG1                36
+#define M68K_DP_LINK                 0
+#define M68K_DP_PORT                 4
+#define M68K_DP_TYPE                 8
+#define M68K_DP_RES1                12
+#define M68K_DP_RES2                16
+#define M68K_DP_ARG1                20
+#define M68K_DP_ARG2                24
+#define M68K_DP_ARG3                28
+
+/* ── Task struct offsets (m68k) ──────────────────────────────────── */
+
+#define M68K_TASK_TYPE              8
+#define M68K_TASK_PRI               9
+#define M68K_TASK_NAME              10
+#define M68K_TC_SPREG               54
+#define M68K_TC_SPLOWER             58
+#define M68K_TC_SPUPPER             62
+#define M68K_TC_MEMENTRY            74
+/* The program owns these fields in its Task shadow. The native
+   tc_TrapAlloc and tc_TrapAble share storage with the ETask pointer. */
+#define M68K_TC_TRAPALLOC           34
+#define M68K_TC_TRAPABLE            36
+#define M68K_TC_TRAPDATA            46
+#define M68K_TC_TRAPCODE            50
+/* The 68k and native tc_UserData belong to their respective tasks. */
+#define M68K_TC_USERDATA            88
+#define M68K_DEFAULT_TRAPALLOC      0x8000  /* TRAP #15 starts allocated */
+
 /* ── Process struct offsets (m68k) ───────────────────────────────── */
 
 #define M68K_PR_SEGLIST             128
+#define M68K_PR_STACKSIZE           132
+#define M68K_PR_STACKBASE           144
 #define M68K_PR_CURRENTDIR          152
 #define M68K_PR_CIS                 156
 #define M68K_PR_COS                 160
@@ -56,7 +93,17 @@
 #define M68K_EXECBASE_LIBVERSION    20
 #define M68K_EXECBASE_LIBREVISION   22
 #define M68K_EXECBASE_THISTASK      276
+#define M68K_EXECBASE_IDLECOUNT     280
+#define M68K_EXECBASE_DISPCOUNT     284
+#define M68K_EXECBASE_QUANTUM       288
+#define M68K_EXECBASE_ELAPSED       290
+#define M68K_EXECBASE_SYSFLAGS      292
+#define M68K_EXECBASE_IDNESTCNT     294
+#define M68K_EXECBASE_TDNESTCNT     295
 #define M68K_EXECBASE_ATTNFLAGS     296
+#define M68K_EXECBASE_ATTNRESCHED   298
+#define M68K_EXECBASE_TASKTRAPCODE  304
+#define M68K_EXECBASE_TASKTRAPALLOC 320
 
 /* ExecBase embedded list offsets (m68k) */
 #define M68K_EXECBASE_MEMLIST       322
@@ -72,8 +119,16 @@
 /* ── Library struct offsets (m68k) ───────────────────────────────── */
 
 #define M68K_LIB_LNNAME            10
+#define M68K_LIB_FLAGS             14
+#define M68K_LIB_NEGSIZE           16
+#define M68K_LIB_POSSIZE           18
 #define M68K_LIB_VERSION           20
 #define M68K_LIB_REVISION          22
+#define M68K_LIB_SUM               28
+
+/* GfxBase offsets (m68k) */
+#define M68K_GB_DEFAULTFONT        154
+#define M68K_GB_CHIPREVBITS0       236
 
 /* ── NewWindow struct offsets (m68k) ─────────────────────────────── */
 
@@ -102,8 +157,19 @@
 #define M68K_WIN_HEIGHT             10
 #define M68K_WIN_MOUSEY             12
 #define M68K_WIN_MOUSEX             14
+#define M68K_WIN_MINWIDTH           16
+#define M68K_WIN_MINHEIGHT          18
+#define M68K_WIN_MAXWIDTH           20
+#define M68K_WIN_MAXHEIGHT          22
+#define M68K_SCR_MOUSEY             16
+#define M68K_SCR_MOUSEX             18
+#define M68K_IB_ACTIVEWINDOW        52
+#define M68K_IB_MOUSEY              68
+#define M68K_IB_MOUSEX              70
 #define M68K_WIN_FLAGS              24
+#define M68K_WIN_MENUSTRIP          28
 #define M68K_WIN_TITLE              32
+#define M68K_WIN_REQCOUNT           44
 #define M68K_WIN_FIRSTGADGET        62
 #define M68K_WIN_WSCREEN            46
 #define M68K_WIN_RPORT              50
@@ -113,9 +179,18 @@
 #define M68K_WIN_BORDERTOP          55
 #define M68K_WIN_BORDERRIGHT        56
 #define M68K_WIN_BORDERBOTTOM       57
+#define M68K_WIN_PTRHEIGHT          78
+#define M68K_WIN_PTRWIDTH           79
+#define M68K_WIN_XOFFSET            80
+#define M68K_WIN_YOFFSET            81
+#define M68K_WIN_DETAILPEN          98
+#define M68K_WIN_BLOCKPEN           99
+#define M68K_WIN_GZZMOUSEX          108
+#define M68K_WIN_GZZMOUSEY          110
 #define M68K_WIN_GZZWIDTH           112
 #define M68K_WIN_GZZHEIGHT          114
 #define M68K_WIN_WLAYER             124
+#define M68K_WIN_MOREFLAGS          132
 /* AmigaOS 3 hires window borders, what 68k programs size their windows by */
 #define M68K_CLASSIC_WBORTOP        2
 #define M68K_CLASSIC_WBORLEFT       4
@@ -124,8 +199,10 @@
 #define M68K_CLASSIC_SIZEWIDTH      18      /* hires sizing gadget */
 #define M68K_CLASSIC_SIZEHEIGHT     10
 #define M68K_RP_LAYER               0
+#define M68K_RP_AREAPTRN            8
 #define M68K_RP_TMPRAS              12
 #define M68K_RP_AREAINFO            16
+#define M68K_RP_AREAPTSZ            29
 #define M68K_LAYER_RP               12
 #define M68K_LAYER_BOUNDS           16
 #define M68K_SIZEOF_LAYER_SHADOW    160
@@ -141,7 +218,9 @@
 #define M68K_NS_BLOCKPEN            11
 #define M68K_NS_VIEWMODES           12
 #define M68K_NS_TYPE                14
+#define M68K_NS_FONT                16
 #define M68K_NS_DEFAULTTITLE        20
+#define M68K_NS_CUSTOMBITMAP        28
 
 /* ── Screen struct offsets (m68k) ────────────────────────────────── */
 
@@ -153,6 +232,7 @@
 #define M68K_SCR_TITLE              22
 #define M68K_SCR_VIEWPORT           44
 #define M68K_SCR_RASTPORT           84
+#define M68K_SCR_LAYERINFO          224
 #define M68K_SCR_BITMAP            184
 
 /* ── IntuiText struct offsets (m68k) ─────────────────────────────── */
@@ -239,7 +319,7 @@
 
 #define CUSTOM_BASE                 0x00DFF000
 #define CUSTOM_MASK                 0xFFFFF000u
-#define POTGOR_DEFAULT              0xFF00
+#define POTGOR_DEFAULT              0x5500
 
 /* ── Heap constants ──────────────────────────────────────────────── */
 
@@ -267,14 +347,20 @@
 /* ── Function table terminator ───────────────────────────────────── */
 
 #define M68K_FUNCTABLE_END          0xFFFFFFFF
+#define M68K_MAX_VECTORS            8191   /* 49146 bytes of vectors fit in lib_NegSize */
+#define M68K_REOPEN_BYTES           30      /* the loader's reopen code of one 68k library */
+/* exec's empty vector on m68k (aros/cpu.h): an odd address, ORed with the
+   vector's number shifted left by 8, so that a call of it stops at once */
+#define M68K_EMPTY_VECTOR           0xC0ED0001
 
 /* ── LINEA exception vector ──────────────────────────────────────── */
 
 #define M68K_VEC_LINEA              0x28  /* vector 10 * 4 */
 
-/* ── AttnFlags value for 68040+FPU ───────────────────────────────── */
+/* AttnFlags in the 68k ExecBase */
 
-#define M68K_ATTNFLAGS_040FPU      0x000F   /* AFF_68010-68040, no FPU: Moira executes no FPU instructions */
+#define M68K_ATTNFLAGS_LC040       0x000F   /* AFF_68010 through AFF_68040 */
+#define M68K_ATTNFLAGS_040FPU      0x007F   /* also AFF_68881, AFF_68882 and AFF_FPU40 */
 
 #endif /* M68KEMU_OFFSETS_H */
 
@@ -290,3 +376,4 @@
 #define M68K_SI_CLEFT               20
 #define M68K_SI_CTOP                22
 #define M68K_SI_LONGINT             28
+#define M68K_SIZEOF_STRINGINFO      36

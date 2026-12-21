@@ -77,7 +77,7 @@ LONG __send(LONG s, caddr_t buf, LONG len, LONG flags, struct SocketBase *libPtr
     aiov.iov_base = buf;
     aiov.iov_len = len;
 
-    ObtainSyscallSemaphore(libPtr);
+    ObtainSyscallSemaphoreShared(libPtr);
     error = sendit(libPtr, s, &msg, flags, &retval);
     ReleaseSyscallSemaphore(libPtr);
 
@@ -126,7 +126,7 @@ LONG __sendto(LONG s, caddr_t buf, LONG len, LONG flags, caddr_t to, LONG tolen,
             aiov.iov_base = buf;
             aiov.iov_len = len;
 
-            ObtainSyscallSemaphore(libPtr);
+            ObtainSyscallSemaphoreShared(libPtr);
             error = sendit(libPtr, s, &msg, flags, &retval);
             ReleaseSyscallSemaphore(libPtr);
 #ifdef ENABLE_TTCP_SHUTUP
@@ -168,7 +168,7 @@ AROS_LH3(LONG, sendmsg,
 
     CHECK_TASK();
     DSYSCALLS(log(LOG_DEBUG, "sendmsg(%ld, msghdr, 0x%08lx) called", (long)s, (u_long)flags);)
-    ObtainSyscallSemaphore(libPtr);
+    ObtainSyscallSemaphoreShared(libPtr);
     error = sendit(libPtr, s, msg_p, flags, &retval);
     ReleaseSyscallSemaphore(libPtr);
 
@@ -255,7 +255,7 @@ LONG __recv(LONG s, caddr_t buf, LONG len, LONG flags, struct SocketBase *libPtr
     aiov.iov_base = buf;
     aiov.iov_len = len;
 
-    ObtainSyscallSemaphore(libPtr);
+    ObtainSyscallSemaphoreShared(libPtr);
     error = recvit(libPtr, s, &msg, flags, NULL, &retval);
     ReleaseSyscallSemaphore(libPtr);
 
@@ -311,7 +311,7 @@ AROS_LH6(LONG, recvfrom,
     aiov.iov_base = buf;
     aiov.iov_len = len;
 
-    ObtainSyscallSemaphore(libPtr);
+    ObtainSyscallSemaphoreShared(libPtr);
     error = recvit(libPtr, s, &msg, flags, fromlenaddr, &retval);
     ReleaseSyscallSemaphore(libPtr);
 
@@ -335,7 +335,7 @@ AROS_LH3(LONG, recvmsg,
 
     CHECK_TASK();
     DSYSCALLS(log(LOG_DEBUG, "recvmsg(%ld, msghdr, 0x%08lx) called", (long)s, (u_long)flags);)
-    ObtainSyscallSemaphore(libPtr);
+    ObtainSyscallSemaphoreShared(libPtr);
     error = recvit(libPtr, s, msg_p, flags, NULL, &retval);
     ReleaseSyscallSemaphore(libPtr);
 

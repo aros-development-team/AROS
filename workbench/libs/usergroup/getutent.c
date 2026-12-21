@@ -6,14 +6,14 @@
  * Based upon usergroup.library from AmiTCP/IP.
  *
  * Copyright (C) 2025-2026 The AROS Dev Team.
- * Copyright © 1993 AmiTCP/IP Group, <AmiTCP-Group@hut.fi>
- *                  Helsinki University of Technology, Finland.
+ * Copyright (C) 1993 AmiTCP/IP Group, <AmiTCP-Group@hut.fi>
+ *                    Helsinki University of Technology, Finland.
  */
 
 /****** usergroup.library/getutent *******************************************
 
     NAME
-        getutent, setutent, endutent - utmp database operations
+        getutent, setutent, endutent
 
     SYNOPSIS
         #include <utmp.h>
@@ -29,6 +29,8 @@
         void endutent(void);
 
     FUNCTION
+        Utmp database operations.
+
         These functions operate on the utmp database.  There is an utmp
         entry for each active session.  A session is started with login
         command and finished with logout command.

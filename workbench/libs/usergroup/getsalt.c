@@ -3,9 +3,9 @@
  *
  * Based upon usergroup.library from AmiTCP/IP.
  *
- * Copyright © 2025 The AROS Dev Team.
- * Copyright © 1993 AmiTCP/IP Group, <AmiTCP-Group@hut.fi>
- *                  Helsinki University of Technology, Finland.
+ * Copyright (C) 2025 The AROS Dev Team.
+ * Copyright (C) 1993 AmiTCP/IP Group, <AmiTCP-Group@hut.fi>
+ *                    Helsinki University of Technology, Finland.
  */
 
 /*
@@ -58,7 +58,7 @@ extern const unsigned char itoa64[];
 /****** usergroup.library/ug_GetSalt ***************************************
 
     NAME
-        ug_GetSalt - generate password encryption setting for an user
+        ug_GetSalt
 
     SYNOPSIS
         setting = ug_GetSalt(passwd, buffer, size);
@@ -67,6 +67,8 @@ extern const unsigned char itoa64[];
         UBYTE *ug_GetSalt(const struct passwd *, UBYTE *, ULONG);
 
     FUNCTION
+        Generate password encryption setting for an user.
+
         This function generates a setting parameter, which is used to
         configure the password encryption process.  If an old entry exists,
         the new salt depends on it.

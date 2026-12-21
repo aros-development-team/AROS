@@ -1,22 +1,292 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    ARDA - AROS Remote Debug Agent.
-
-    A small read-only diagnostic server for investigating a running AROS
-    system from a development host.  It opens bsdsocket.library, listens on
-    one TCP port (loopback by default) and answers line-oriented commands;
-    see host/PROTOCOL.md and host/README.md.
-
-    Where the stack lets the tasks of a program share a library base
-    (SBTC_CAN_SHARE_LIBRARY_BASES), each connection is served by a thread of
-    its own on the same base; otherwise one connection at a time.
-
-    Usage:  ARDA [PORT=<n>] [ADDRESS=<dotted quad>] [IDLE=<secs>] [QUIET] [CONTROL]
-
-    Remote access requires an explicit ADDRESS (e.g. the interface address or
-    0.0.0.0) and should only be enabled on a trusted development network.
+    Desc: ARDA - AROS Remote Debug Agent
 */
+
+/******************************************************************************
+
+    NAME
+
+        ARDA
+
+    SYNOPSIS
+
+        PORT/N, ADDRESS/K, IDLE/N, QUIET/S, CONTROL/S
+
+    LOCATION
+
+        SYS:Developer/Debug
+
+    FUNCTION
+
+        ARDA lets a development host inspect, and optionally control, a
+        running AROS system over TCP/IP, from scripts or other tools,
+        without using the system's own GUI or shell.
+
+        The agent opens bsdsocket.library, listens on one TCP port and
+        answers a line-oriented text protocol. A request is a single line,
+        "<COMMAND> [<arguments>]", the command word in any case. The reply
+        is either one line, "OK <text>" or "ERR <code> <text>", or a bare
+        "OK" line followed by body lines and a closing "END" line ("END
+        TRUNCATED" when the reply did not fit the 64 KiB reply buffer).
+        Body lines are KEY=VALUE pairs, or one record per line made of
+        space separated KEY=VALUE fields. The wire format, every command
+        and every error code are described in host/PROTOCOL.md next to the
+        sources. host/aros_debug.py is a client for the development host
+        that needs only the Python standard library.
+
+        These commands only read the system and are always available:
+
+            PING, VERSION, HELP, STATUS, QUIT
+                            liveness, versions, the command list, the
+                            agent's own counters, close the connection
+            SYSINFO         OS version, build, architecture, CPUs, uptime
+            MEMORY          free and total memory, the memory headers
+            TASKS [<name>]  every task: state, priority, signals, stack
+                            use, CPU time, and where it waits (symbol)
+            LOG STATUS | READ [<n>] [SINCE=<seq>] [SRC=<src>] | CLEAR
+                            the trace ring (see NOTES)
+            NET STATUS | INTERFACES | ROUTES | ARP | STATS [IP|TCP|UDP]
+                            the TCP/IP stack's state and counters
+            SYMBOL <addr>...
+                            the module, segment and symbol an address
+                            falls in
+            ADDRESS <symbol|prefix*> [<module>]
+                            where a symbol is
+            MODULES [<filter>]
+                            the modules debug.library knows, with their
+                            address ranges
+            LIBS, DEVICES, RESOURCES
+                            exec's lists: name, version, open count, base
+            PORTS, SEMAPHORES
+                            public message ports and semaphores, with
+                            their owners and waiters
+
+        These commands change the system or read arbitrary memory, and are
+        only available when the agent was started with CONTROL; otherwise
+        they answer ERR 501:
+
+            PUT <path> <size>
+                            write the <size> raw bytes that follow the
+                            request to a file
+            GET <path>      "OK SIZE <n>", then the file's raw bytes
+            DIR [<path>], DELETE <path>, MKDIR <path>
+            SETENV <name> [<value>], GETENV <name>
+                            global environment variables (ENV:)
+            RUN <output-file> <command line>
+                            start a shell command in the background with
+                            its output in <output-file>; "OK JOB <n>"
+            JOBS, JOB <n>, WAIT <n> [<secs>]
+                            the jobs, one job, wait for one: "OK RC <rc>"
+            PEEK <addr> [<len>] [Q]
+                            hex dump; Q shows 64-bit words with symbols
+            STACK <task|0xaddr> [FROM=<addr>] [MAX=<bytes>] [ALL]
+                            the code pointers on a task's stack
+            BACKTRACE <task|0xaddr> [MAX=<bytes>]
+                            a waiting task's saved PC and link register,
+                            then the return addresses on its stack
+            BREAK <task|0xaddr|JOB=<n>> [C|D|E|F]
+                            send a break signal (default C)
+            REBOOT          cold reboot once the reply has been sent
+
+        A task is named by its name or by the address of its struct Task.
+        Paths and names that contain spaces are given in double quotes.
+        HELP lists the commands of the running agent.
+
+    INPUTS
+
+        PORT     --  TCP port to listen on, 1 to 65535. Default 7777.
+        ADDRESS  --  local IPv4 address to listen on. The default,
+                     127.0.0.1, accepts connections from this system only;
+                     give an interface address, or 0.0.0.0 for all of them,
+                     to accept connections from the network.
+        IDLE     --  seconds after which a client that sends nothing is
+                     sent "ERR 408" and disconnected. Default 60; 0 keeps
+                     idle clients connected.
+        QUIET    --  do not print the agent's events (start, connections,
+                     errors) to its output. They still go to the trace ring.
+        CONTROL  --  enable the commands that change the system or read
+                     arbitrary memory (see FUNCTION).
+
+    RESULT
+
+        RETURN_OK when stopped with Ctrl-C; RETURN_ERROR for invalid
+        arguments; RETURN_FAIL when bsdsocket.library version 4 is not
+        available (no TCP/IP stack running) or the port cannot be opened.
+
+    NOTES
+
+        The protocol has no authentication and no encryption. Listen on a
+        network address, and above all use CONTROL, only on a trusted
+        development network: with CONTROL, anyone who can connect can
+        write files, run commands and reboot the system.
+
+        Where the TCP/IP stack lets the tasks of a program share a library
+        base (AROSTCP does), up to four clients are served at the same
+        time, each by a thread of its own, so a command that waits (WAIT,
+        a GET body) holds up only its own client. Otherwise one client is
+        served at a time. A connection beyond the limit is answered with
+        "ERR 503" and closed.
+
+        Requests may be up to 256 bytes of printable ASCII. Requests may be
+        sent without waiting for each reply; the replies come back in
+        order.
+
+        PUT and GET move files of up to 3 GiB as raw bytes inside the
+        line protocol. After a PUT, the volume's handler is told to write
+        its buffers out (ACTION_FLUSH), and REBOOT does the same for SYS:
+        first, so that a file written just before a reboot is complete on
+        the medium.
+
+        A job started with RUN runs through the user shell with its input
+        from NIL:. Its return code is collected about once a second, so
+        WAIT returns up to a second after the job ended. Eight jobs can be
+        held at a time; WAIT blocks for at most 600 seconds.
+
+        The memory commands cannot crash the system: a range is read only
+        when all of it lies in RAM known to exec (TypeOfMem()) or in a
+        segment debug.library knows. Anything else is answered with
+        "ERR 403". exec's lists are copied under Forbid() and formatted
+        afterwards.
+
+        The trace ring that LOG reads holds the last 1024 events. It is
+        created by the first program that uses it, the agent or an
+        instrumented program, and is never freed, so events are kept while
+        no agent runs. It receives the agent's own events, the events of
+        instrumented programs and, where log.resource exists, the system log
+        entries.
+
+        A program records events by including <arda/ardatrace.h> and linking
+        with libardatrace (uselibs="ardatrace" in its mmakefile):
+
+            ArdaTraceEvent(name, value, text)
+            ArdaTraceEventF(name, value, format, ...)
+
+        name is a short event name (up to 31 characters kept), value any
+        number, and text free text (up to 95 characters kept); the F form
+        formats the text like printf(). The calls work from any task or
+        process, but not from interrupts, as they take the ring's semaphore.
+        They never wait for the network and need no agent to be running.
+        ArdaTraceClose() releases the timer they use for timestamps when the
+        program is done. The tracetest program emits test events this way.
+
+        Stop the agent with Ctrl-C (or Break <process> C). It closes every
+        connection, the listening socket and every library it opened.
+
+    EXAMPLE
+
+        In a startup script, once the TCP/IP stack runs, to reach the
+        system from the network with control enabled:
+
+            WaitForPort AROSTCP
+            Run >NIL: SYS:Developer/Debug/ARDA ADDRESS=0.0.0.0 CONTROL
+
+        From the development host:
+
+            python3 aros_debug.py --host 10.0.0.2 tasks
+            python3 aros_debug.py --host 10.0.0.2 put mydriver.hidd \
+                SYS:Devs/Drivers/mydriver.hidd
+            python3 aros_debug.py --host 10.0.0.2 run RAM:out.txt \
+                SYS:Utilities/MyTest
+            python3 aros_debug.py --host 10.0.0.2 wait 1 60
+            python3 aros_debug.py --host 10.0.0.2 get RAM:out.txt out.txt
+            python3 aros_debug.py --host 10.0.0.2 backtrace MyTest
+            python3 aros_debug.py --host 10.0.0.2 reboot
+
+        Or by hand, with any line-based TCP client:
+
+            $ nc 10.0.0.2 7777
+            PING
+            OK PONG
+
+        In an instrumented program:
+
+            #include <arda/ardatrace.h>
+
+            ArdaTraceEvent("fs.mount", unit, "mounting");
+            ArdaTraceEventF("fs.mount", rc, "mount failed, error %ld",
+                            (long)err);
+
+    BUGS
+
+        Debug output from bug() and kprintf() is not captured by LOG: there
+        is no supported way to receive it. It goes to the serial port or
+        the debug memory buffer as usual.
+
+        NET SOCKETS is not implemented: the TCP/IP stack offers no
+        supported way to list its sockets.
+
+        On hosted builds a waiting task's saved PC is inside the host's
+        signal handling, so TASKS cannot name where the task waits.
+
+        Stopping the agent while a RUN job is still running is not safe:
+        the job's wrapper process runs code inside the agent and records
+        the result in the agent's data, both of which go away when the
+        agent exits.
+
+    SEE ALSO
+
+        host/PROTOCOL.md, host/README.md, host/aros_debug.py,
+        <arda/ardatrace.h>, tracetest
+
+    INTERNALS
+
+        arda.c          arguments, the main loop, client threads, shutdown
+        arda_net.c      listening socket, accept, line input, sending
+        arda_cmd.c      command table, dispatch, reply construction
+        arda_sys.c      SYSINFO, MEMORY, TASKS
+        arda_log.c      LOG, and the log.resource listener
+        arda_netdiag.c  NET
+        arda_mem.c      SYMBOL, PEEK, STACK
+        arda_dbg.c      BREAK, BACKTRACE, ADDRESS, MODULES, LIBS,
+                        DEVICES, RESOURCES, PORTS, SEMAPHORES
+        arda_ctl.c      PUT, GET, DIR, DELETE, MKDIR, SETENV, GETENV,
+                        RUN, JOBS, JOB, WAIT, REBOOT
+        ardatrace.c     the trace ring (libardatrace, also used by
+                        instrumented programs)
+
+        The main process waits in WaitSelect() on the listening socket,
+        Ctrl-C and the log.resource listener's signal, with a one second
+        timeout. Each time round it forwards new system log entries to the
+        trace ring, collects the results of finished jobs and checks for a
+        pending reboot. The listening socket is non-blocking, so accept()
+        never stalls, and every send is bounded (a client that does not
+        read for 10 seconds is dropped).
+
+        At start the agent asks the stack to let its threads share the
+        library base (SBTC_CAN_SHARE_LIBRARY_BASES) and installs an error
+        hook (SBTC_ERROR_HOOK), so each thread gets its own socket errno.
+        When that succeeds, each accepted connection gets a pthread with a
+        context of its own (struct Arda, which holds the 64 KiB reply
+        buffer). Otherwise the main loop serves the one connection itself.
+
+        Input is collected into a line buffer; overlong lines are dropped
+        up to their newline. arda_dispatch() upper-cases the command word,
+        looks it up in the command table and calls its handler, which
+        builds the reply in the connection's buffer with arda_resp_ok(),
+        arda_resp_err() or arda_resp_begin()/arda_resp_line(). The reply
+        is then sent. GET sends its raw body itself; a PUT body is fed to
+        the file straight from the input path until <size> bytes arrived.
+        Commands run one at a time under a semaphore shared by all
+        connections, because they share scratch buffers; WAIT and a GET
+        body release it while they block.
+
+        RUN starts a small wrapper process that runs the command with
+        SystemTags() synchronously and stores the return code in the job's
+        slot. dos.library offers no notification when a process ends, so
+        the main loop looks at the slots once a second.
+
+        REBOOT only sets a flag: the main loop sends nothing more, closes
+        the connections, waits briefly for the threads to finish and calls
+        ColdReboot().
+
+        The trace ring is a struct ArdaTraceRing in public memory whose
+        first member is a public semaphore named "ARDA.trace", so any
+        program finds it with FindSemaphore(). See <arda/ardatrace.h>.
+
+******************************************************************************/
+
 
 #include <proto/exec.h>
 #include <proto/dos.h>

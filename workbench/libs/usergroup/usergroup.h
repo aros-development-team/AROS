@@ -3,8 +3,8 @@
 /*
  * Definitions of AmiTCP/IP usergroup.library for 32 bit C compilers
  *
- * Copyright © 2025 The AROS Dev Team.
- * Copyright © 1994-2002 AmiTCP/IP Group
+ * Copyright (C) 2025 The AROS Dev Team.
+ * Copyright (C) 1994-2002 AmiTCP/IP Group
  * Network Solutions Development, Inc.
  * All rights reserved.
  *

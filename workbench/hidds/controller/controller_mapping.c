@@ -378,7 +378,7 @@ void ctrl_ComputeStandardView(struct ControllerDevice *dev)
 /*
  * There is deliberately no built-in device table here: knowledge about
  * particular controllers (their layout, quirks, identity) belongs to the
- * driver subclasses that represent them (hid.class, arosx.class, ...), which
+ * driver subclasses that represent them (hid.class, xbid.class, ...), which
  * pass it in as aHidd_Controller_BindingTable. The database only holds
  * records added at run time (prefs, applications).
  */

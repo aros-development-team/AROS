@@ -5,9 +5,9 @@
     aligned_alloc().
 
     These verify that the returned storage actually meets the requested
-    alignment, that the block is usable and freeable with free(), and that
-    invalid alignments (zero / not a power of two / not a multiple of
-    sizeof(void *)) are rejected.
+    alignment, that the block is usable and freeable with free(), that
+    alignments smaller than a pointer (1, 2, 4) are accepted, and that
+    invalid alignments (zero / not a power of two) are rejected.
 */
 
 #include <stdio.h>
@@ -65,6 +65,27 @@ void testALIGNED_ALLOC_usable(void)
     }
 }
 
+void testALIGNED_ALLOC_small(void)
+{
+    /* C17 permits small valid alignments. The six-byte request at alignment
+       four also checks that the size need not be a multiple of the alignment. */
+    size_t aligns[] = { 1, 2, 4 };
+
+    for (unsigned i = 0; i < sizeof(aligns) / sizeof(aligns[0]); i++)
+    {
+        size_t a = aligns[i];
+        char *p = aligned_alloc(a, 6);
+        CU_ASSERT_PTR_NOT_NULL(p);
+        if (p)
+        {
+            CU_ASSERT_EQUAL(((uintptr_t)p) % a, 0);
+            memset(p, 0x5A, 6);
+            CU_ASSERT_EQUAL(p[5], 0x5A);
+            free(p);
+        }
+    }
+}
+
 void testALIGNED_ALLOC_invalid(void)
 {
     void *p;
@@ -99,6 +120,7 @@ int main(void)
 
     if ((NULL == CU_add_test(pSuite, "aligned_alloc() alignment", testALIGNED_ALLOC_basic)) ||
         (NULL == CU_add_test(pSuite, "aligned_alloc() usable", testALIGNED_ALLOC_usable)) ||
+        (NULL == CU_add_test(pSuite, "aligned_alloc() small alignments", testALIGNED_ALLOC_small)) ||
         (NULL == CU_add_test(pSuite, "aligned_alloc() invalid args", testALIGNED_ALLOC_invalid)))
     {
         CU_cleanup_registry();

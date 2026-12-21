@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2006, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <aros/symbolsets.h>
@@ -13,6 +13,7 @@
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <proto/intuition.h>
+#include <proto/graphics.h>
 #include <proto/layers.h>
 #include <proto/commodities.h>
 #include <proto/locale.h>
@@ -50,7 +51,7 @@
 
 /************************************************************************************/
 
-UBYTE version[] = "$VER: Opaque 0.6 (25.5.2010)";
+UBYTE version[] = "$VER: Opaque 0.7 (18.11.2026)";
 
 #define ARG_TEMPLATE "CX_PRIORITY=PRI/N/K"
 
@@ -79,6 +80,7 @@ static struct NewBroker nb =
 static struct Catalog *catalog;
 static struct MsgPort *cxport;
 static struct Window *actionwin;
+static struct Screen *actionscr;
 static struct Task *maintask;
 
 static struct RDArgs *myargs;
@@ -93,6 +95,12 @@ static LONG  gadgetLeft, gadgetTop;
 static LONG  gadgetWidth, gadgetHeight;
 static BYTE  actionsig, icontrolsig;
 static UBYTE actiontype;
+static BOOL  opaque_active;
+static WORD  endmousex, endmousey;
+static UBYTE sizewaits;
+
+/* Frames to wait for a program that does not take its IDCMP_NEWSIZE */
+#define MAXSIZEWAITS 25
 static BOOL quitme, disabled;
 static BOOL offScreenLayersFlag;
 static struct NotifyRequest *IControlChangeNR;
@@ -100,7 +108,7 @@ static struct NotifyRequest *IControlChangeNR;
 static IPTR args[NUM_ARGS];
 static char s[256];
 
-static void HandleAction(void);
+static BOOL HandleAction(void);
 static void HandleIControl(void);
 
 /**********************************************************************************************/
@@ -408,8 +416,6 @@ static void GetArguments(int argc, char **argv)
 
 static void OpaqueAction(CxMsg *msg,CxObj *obj)
 {
-    static BOOL opaque_active = FALSE;
-
     struct InputEvent *ie = (struct InputEvent *)CxMsgData(msg);
     struct Screen *scr;
 
@@ -490,6 +496,7 @@ static void OpaqueAction(CxMsg *msg,CxObj *obj)
                         opaque_active = TRUE;
                         if (IntuitionBase->ActiveWindow != win) ActivateWindow(win);
                         actionwin = win;
+                        actionscr = win->WScreen;
                         winoffx   = win->WScreen->MouseX - win->LeftEdge;
                         winoffy   = win->WScreen->MouseY - win->TopEdge;
                         winwidth  = win->Width;
@@ -501,7 +508,7 @@ static void OpaqueAction(CxMsg *msg,CxObj *obj)
                         DisposeCxMsg(msg);
                         /* reset mouse bounds */
                         SetMouseBounds(actionwin);
-                        if (!offScreenLayersFlag) SetPointerBounds(actionwin->WScreen, &mousebounds, 0, NULL);
+                        if (!offScreenLayersFlag) SetPointerBounds(actionscr, &mousebounds, 0, NULL);
 
                         //Signal(maintask, icontrolmask);
                     }
@@ -512,8 +519,11 @@ static void OpaqueAction(CxMsg *msg,CxObj *obj)
             case SELECTUP:
                 if (opaque_active)
                 {
+                    /* The window ends where the pointer was on release */
+                    endmousex = actionscr->MouseX;
+                    endmousey = actionscr->MouseY;
                     opaque_active = FALSE;
-                    if (!offScreenLayersFlag) SetPointerBounds(actionwin->WScreen, NULL, 0, NULL);
+                    if (!offScreenLayersFlag) SetPointerBounds(actionscr, NULL, 0, NULL);
                     DisposeCxMsg(msg);
                 }
                 break;
@@ -521,7 +531,7 @@ static void OpaqueAction(CxMsg *msg,CxObj *obj)
             case IECODE_NOBUTTON:
                 if (opaque_active)
                 {
-                    if (!offScreenLayersFlag) SetPointerBounds(actionwin->WScreen, &mousebounds, 0, NULL);
+                    if (!offScreenLayersFlag) SetPointerBounds(actionscr, &mousebounds, 0, NULL);
 
 #if CALL_WINDOWFUNCS_IN_INPUTHANDLER
                     HandleAction();
@@ -538,7 +548,7 @@ static void OpaqueAction(CxMsg *msg,CxObj *obj)
     {
         if (opaque_active && !offScreenLayersFlag)
         {
-            SetPointerBounds(actionwin->WScreen, &mousebounds, 0, NULL);
+            SetPointerBounds(actionscr, &mousebounds, 0, NULL);
         }
     }
 }
@@ -584,34 +594,131 @@ static void HandleIControl(void)
 
 /************************************************************************************/
 
-/* Move window to absolute position newWindowX, newWindowY */
-static void HandleAction(void)
+/* The dragged window can be closed while the button is still down */
+static BOOL WindowIsOpen(struct Window *win)
 {
+    struct Screen *scr;
+    struct Window *w;
+
+    for (scr = IntuitionBase->FirstScreen; scr; scr = scr->NextScreen)
+    {
+        for (w = scr->FirstWindow; w; w = w->NextWindow)
+        {
+            if (w == win) return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
+/************************************************************************************/
+
+/* Has the owner of the window not yet taken the IDCMP_NEWSIZE of an earlier
+   resize? Call with IntuitionBase locked. */
+static BOOL SizePending(struct Window *win)
+{
+    struct MsgPort *port = win->UserPort;
+    struct Node *node;
+    BOOL pending = FALSE;
+
+    if (!port) return FALSE;
+
+    Forbid();
+    ForeachNode(&port->mp_MsgList, node)
+    {
+        struct IntuiMessage *im = (struct IntuiMessage *)node;
+
+        if ((im->ExecMessage.mn_Length >= sizeof(struct IntuiMessage)) &&
+            (im->Class == IDCMP_NEWSIZE) && (im->IDCMPWindow == win))
+        {
+            pending = TRUE;
+            break;
+        }
+    }
+    Permit();
+
+    return pending;
+}
+
+/************************************************************************************/
+
+/* Move or resize the window to where the pointer is. Returns TRUE when the
+   request was put off and has to be tried again. */
+static BOOL HandleAction(void)
+{
+    struct Window *win = actionwin;
+    WORD mousex = 0, mousey = 0, winx = 0, winy = 0, winw = 0, winh = 0;
+    BOOL open = FALSE, busy = FALSE;
+    ULONG lock;
+
+    if (!win) return FALSE;
+
+    lock = LockIBase(0);
+    if (WindowIsOpen(win))
+    {
+        open   = TRUE;
+        mousex = win->WScreen->MouseX;
+        mousey = win->WScreen->MouseY;
+        winx   = win->LeftEdge;
+        winy   = win->TopEdge;
+        winw   = win->Width;
+        winh   = win->Height;
+        busy   = SizePending(win);
+    }
+    UnlockIBase(lock);
+
+    if (!opaque_active)
+    {
+        mousex = endmousex;
+        mousey = endmousey;
+    }
+
+    if (!open)
+    {
+        /* Ignore the rest of this drag, unless the input handler has started a new one */
+        Forbid();
+        if (actionwin == win) actionwin = NULL;
+        Permit();
+        return FALSE;
+    }
+
     if (actiontype == ACTIONTYPE_DRAGGING)
     {
-        WORD newx = actionwin->WScreen->MouseX - winoffx;
-        WORD newy = actionwin->WScreen->MouseY - winoffy;
+        WORD newx = mousex - winoffx;
+        WORD newy = mousey - winoffy;
 
-        /* MoveWindow(actionwin, newx - actionwin->LeftEdge, newy - actionwin->TopEdge); */
+        /* MoveWindow(win, newx - winx, newy - winy); */
 #if USE_CHANGEWINDOWBOX
-        ChangeWindowBox(actionwin, newx, newy, actionwin->Width, actionwin->Height);
+        ChangeWindowBox(win, newx, newy, winw, winh);
 #else
-        MoveWindow(actionwin, newx - actionstart_winx, newy - actionstart_winy);
+        MoveWindow(win, newx - actionstart_winx, newy - actionstart_winy);
         actionstart_winx = newx;
         actionstart_winy = newy;
 #endif
     }
     else
     {
-        LONG neww = winwidth  + actionwin->WScreen->MouseX - actionwin->LeftEdge - winoffx;
-        LONG newh = winheight + actionwin->WScreen->MouseY - actionwin->TopEdge  - winoffy;
+        LONG neww = winwidth  + mousex - winx - winoffx;
+        LONG newh = winheight + mousey - winy - winoffy;
 
-        if ((neww != actionwin->Width) || (newh != actionwin->Height))
+        if ((neww != winw) || (newh != winh))
         {
-            /* SizeWindow(actionwin, neww - actionwin->Width, newh - actionwin->Height); */
-            ChangeWindowBox(actionwin, actionwin->LeftEdge, actionwin->TopEdge, neww, newh);
+            /* A program that has not yet seen the last size cannot keep up:
+               every further resize uncovers more of the screen before anything
+               is redrawn. Wait for it, but not for ever. */
+            if (busy && (sizewaits < MAXSIZEWAITS))
+            {
+                sizewaits++;
+                return TRUE;
+            }
+
+            /* SizeWindow(win, neww - winw, newh - winh); */
+            ChangeWindowBox(win, winx, winy, neww, newh);
         }
+        sizewaits = 0;
     }
+
+    return FALSE;
 }
 
 /************************************************************************************/
@@ -662,7 +769,16 @@ static void HandleAll(void)
         sigs = Wait(cxmask | actionmask | icontrolmask | SIGBREAKF_CTRL_C);
 
         if (sigs & cxmask) HandleCx();
-        if (sigs & actionmask) HandleAction(); /* "Action" == window moving or resizing */
+        if (sigs & actionmask)
+        {
+            /* "Action" == window moving or resizing */
+            if (HandleAction()) Signal(maintask, actionmask);
+
+            /* One move or resize per frame. Mouse events that arrive during the
+               wait set the signal again, and the next pass takes the pointer
+               position of that moment, so the last position is never lost. */
+            WaitTOF();
+        }
         if (sigs & icontrolmask) HandleIControl();
         if (sigs & SIGBREAKF_CTRL_C) quitme = TRUE;
     } /* while(!quitme) */

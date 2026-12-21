@@ -18,6 +18,7 @@
 #include "driver.h"
 #include "eloop.h"
 
+#include <stddef.h>
 #include <exec/types.h>
 #include <exec/io.h>
 #include <exec/memory.h>
@@ -82,6 +83,10 @@ struct wpa_driver_sana2_data {
 	struct MsgPort *port;
 	struct IOSana2Req *request;
 	struct IOSana2Req *event_request;
+	/* S2_GETNETWORKS is asynchronous, so it has its own request: the
+	 * synchronous commands (association, keys, options) use
+	 * drv->request with DoIO() while a scan may still be outstanding. */
+	struct IOSana2Req *scan_request;
 	struct IOSana2Req *eapol_request;
 	struct IOSana2Req *mlme_requests[MLME_REQ_COUNT];
 	ULONG event_mask;
@@ -91,7 +96,7 @@ struct wpa_driver_sana2_data {
 	int freq;
 	int device_opened;
 	int hard_mac;
-	int scanning;
+	int scanning;	/* 1: scan sent, 2: its reply has been received */
 	int online;
 };
 
@@ -161,7 +166,7 @@ static int wpa_driver_sana2_scan(void *priv,
 {
 	struct wpa_driver_sana2_data *drv = priv;
 	int err = 0;
-	struct IOSana2Req *request = drv->request;
+	struct IOSana2Req *request = drv->scan_request;
 	const u8 *ssid;
 	size_t ssid_len;
 	TEXT *ssid_str = NULL;
@@ -169,8 +174,9 @@ static int wpa_driver_sana2_scan(void *priv,
 	APTR pool;
 
 	if (drv->scanning) {
+		/* wpa_supplicant retries a scan that could not be started a
+		 * second later; waiting here would only block its event loop */
 		printf("[scan] MULTIPLE CONCURRENT SCAN REQUESTS!\n");
-		Delay(200);
 		return 1;
 	}
 
@@ -209,7 +215,41 @@ static int wpa_driver_sana2_scan(void *priv,
 		drv->scanning = 1;
 	}
 
+	/* The pool only goes with the request when the scan was sent */
+	if (err != 0)
+		DeletePool(pool);
+
 	return err;
+}
+
+
+/* S2INFO_Channel alone cannot distinguish overlapping bands. Keep
+ * channels 1 through 14 on 2.4 GHz. Zero means no channel hint. */
+static int sana2_channel_to_freq(UPINT channel)
+{
+	if (channel == 0 || channel > 196)
+		return 0;
+	if (channel < 14)
+		return 2407 + 5 * channel;
+	if (channel == 14)
+		return 2484;
+	if (channel >= 182)
+		return 4000 + 5 * channel;
+	return 5000 + 5 * channel;
+}
+
+
+static int sana2_freq_to_channel(int freq)
+{
+	if (freq == 2484)
+		return 14;
+	if (freq >= 2412 && freq <= 2472 && (freq - 2407) % 5 == 0)
+		return (freq - 2407) / 5;
+	if (freq >= 4910 && freq <= 4980 && freq % 5 == 0)
+		return (freq - 4000) / 5;
+	if (freq >= 5075 && freq <= 5905 && freq % 5 == 0)
+		return (freq - 5000) / 5;
+	return 0;
 }
 
 
@@ -217,16 +257,25 @@ static struct wpa_scan_results * wpa_driver_sana2_get_scan_results(void *priv)
 {
 	struct wpa_driver_sana2_data *drv = priv;
 	int err = 0;
-	struct IOSana2Req *request = drv->request;
+	struct IOSana2Req *request = drv->scan_request;
 	struct wpa_scan_results *results;
 	size_t i, count;
 	struct TagItem **tag_lists, *tag;
 	TEXT *str;
-	UPINT num;
 	u8 *ie;
 	u16 ie_len, ssid_len, *data;
 
-	if (request->ios2_Req.io_Command != S2_GETNETWORKS) return NULL;
+	/* Only a scan whose reply has arrived and not yet been read has
+	 * results; its pool is freed below. */
+	if (drv->scanning != 2) return NULL;
+
+	/* A failed scan has no results, and devices may leave
+	 * ios2_DataLength and ios2_StatData as they were. */
+	if (request->ios2_Req.io_Error != 0) {
+		DeletePool(request->ios2_Data);
+		drv->scanning = 0;
+		return NULL;
+	}
 
 	count = request->ios2_DataLength;
 	tag_lists = request->ios2_StatData;
@@ -264,11 +313,8 @@ static struct wpa_scan_results * wpa_driver_sana2_get_scan_results(void *priv)
 				os_memcpy(res->bssid, (void *)tag->ti_Data,
 					ETH_ALEN);
 
-			num = GetTagData(S2INFO_Channel, 0, tag_lists[i]);
-			if (num == 14)
-				res->freq = 2484;
-			else if (num != 0)
-				res->freq = 2407 + num * 5;
+			res->freq = sana2_channel_to_freq(
+				GetTagData(S2INFO_Channel, 0, tag_lists[i]));
 
 			res->beacon_int = GetTagData(S2INFO_BeaconInterval,
 				0, tag_lists[i]);
@@ -294,6 +340,9 @@ static struct wpa_scan_results * wpa_driver_sana2_get_scan_results(void *priv)
 					(UPINT)NULL, tag_lists[i]);
 				if (str != NULL) {
 					ssid_len = strlen((char *)str);
+					/* Only MAX_SSID_LEN bytes were allocated */
+					if (ssid_len > MAX_SSID_LEN)
+						ssid_len = MAX_SSID_LEN;
 					res->ie_len = ssid_len + 2;
 					ie[0] = 0;
 					ie[1] = ssid_len;
@@ -384,6 +433,7 @@ static int wpa_driver_sana2_associate(
 {
 	struct wpa_driver_sana2_data *drv = priv;
 	int err = 0, i, alg;
+	int channel = sana2_freq_to_channel(params->freq);
 	struct IOSana2Req *request = drv->request;
 	struct TagItem *tag_list2 = NULL;
 	char *ssid = os_zalloc(MAX_SSID_LEN + 1);
@@ -393,8 +443,7 @@ static int wpa_driver_sana2_associate(
 			(UPINT)params->bssid},
 		{S2INFO_PortType, (params->mode == IEEE80211_MODE_IBSS) ?
 			S2PORT_ADHOC : S2PORT_MANAGED},
-		{S2INFO_Channel, params->freq == 2484 ?
-			14 : (params->freq - 2407) / 5},
+		{channel ? S2INFO_Channel : TAG_IGNORE, channel},
 		{S2INFO_WPAInfo, (params->wpa_ie_len > 0) ?
 			(UPINT)params->wpa_ie : (UPINT)NULL},
 		{S2INFO_AuthTypes, params->auth_alg},
@@ -874,6 +923,7 @@ static void wpa_driver_sana2_event_handler(int sig, void *sig_ctx)
 			break;
 
 		case S2_GETNETWORKS:
+			drv->scanning = 2;
 			wpa_supplicant_event(drv->ctx, EVENT_SCAN_RESULTS,
 				NULL);
 			break;
@@ -905,6 +955,19 @@ static void wpa_driver_sana2_deinit(void *priv)
 	if (drv->event_request != NULL) {
 		AbortIO((APTR)drv->event_request);
 		WaitIO((APTR)drv->event_request);
+		FreeVec(drv->event_request);
+	}
+
+	if (drv->scan_request != NULL) {
+		/* A reply that has been received is no longer at the port, so
+		 * only a scan still outstanding is aborted and waited for. */
+		if (drv->scanning == 1) {
+			AbortIO((APTR)drv->scan_request);
+			WaitIO((APTR)drv->scan_request);
+		}
+		if (drv->scanning != 0)
+			DeletePool(drv->scan_request->ios2_Data);
+		FreeVec(drv->scan_request);
 	}
 
 	/* Close device */
@@ -929,8 +992,8 @@ static void * wpa_driver_sana2_init(void *ctx, const char *ifname)
 	char *end, *p;
 	ULONG unit_no;
 	struct IOSana2Req *request, *eapol_request, *mlme_request;
-	struct NSDeviceQueryResult device_info =
-		{0, sizeof(struct NSDeviceQueryResult)};
+	/* New Style Devices fill in SizeAvailable; it must be 0 on entry. */
+	struct NSDeviceQueryResult device_info = {0};
 
 	drv = os_zalloc(sizeof(*drv));
 	if (drv == NULL)
@@ -982,9 +1045,15 @@ static void * wpa_driver_sana2_init(void *ctx, const char *ifname)
 		request = drv->request;
 		((struct IOStdReq *)request)->io_Command = NSCMD_DEVICEQUERY;
 		((struct IOStdReq *)request)->io_Data = &device_info;
+		/* New Style Devices require the result buffer's size here. */
+		((struct IOStdReq *)request)->io_Length = sizeof(device_info);
 		if (DoIO((APTR)request) != 0)
 			err = 1;
-		else {
+		else if (device_info.SizeAvailable >=
+			offsetof(struct NSDeviceQueryResult, SupportedCommands)
+			+ sizeof(device_info.SupportedCommands)
+			&& device_info.SupportedCommands != NULL) {
+			/* Only a device that filled in the command list has one */
 			for (i = 0; device_info.SupportedCommands[i] != 0; i++)
 				if (device_info.SupportedCommands[i]
 					== S2_GETNETWORKS)
@@ -1014,6 +1083,17 @@ static void * wpa_driver_sana2_init(void *ctx, const char *ifname)
 				err = 1;
 		}
 		drv->online = 1;
+	}
+
+	/* Create scan request */
+	if (err == 0) {
+		drv->scan_request = AllocVec(sizeof(struct IOSana2Req),
+			MEMF_PUBLIC | MEMF_CLEAR);
+		if (drv->scan_request == NULL)
+			err = 1;
+		else
+			CopyMem(drv->request, drv->scan_request,
+				sizeof(struct IOSana2Req));
 	}
 
 	/* Create and queue up EAPOL frame read request */

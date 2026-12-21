@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2014, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <aros/debug.h>
@@ -11,6 +11,7 @@
 #include "m680x0_intern.h"
 
 extern void sp060_init(void);
+extern void fpsp040_init(void);
 
 static AROS_UFH2(struct Library*, OpenLib,
     AROS_UFHA(ULONG, version, D0),
@@ -130,9 +131,15 @@ static int M680x0Init(struct M680x0Base *M680x0Base)
     /*
         initialize emulation here, unless 68080 core is detected. In that case
         no emulation is necessary, only the fake library is required.
+        Each CPU gets its own package: a 68060 may also have AFF_68040 set.
     */
     if (!(SysBase->AttnFlags & AFF_68080))
-        sp060_init();
+    {
+        if (SysBase->AttnFlags & AFF_68060)
+            sp060_init();
+        else
+            fpsp040_init();
+    }
 
     /* Create fake 68040/060.library, stops C:SetPatch from attempting to load
      * incompatible 68040/060 libraries.

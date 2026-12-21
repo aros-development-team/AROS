@@ -1,6 +1,5 @@
 /*
  * Copyright (C) 2012-2020, The AROS Development Team.  All rights reserved.
- * Author: Jason S. McMullan <jason.mcmullan@gmail.com>
  *
  * Licensed under the AROS PUBLIC LICENSE (APL) Version 1.1
  */
@@ -254,9 +253,6 @@ static void ahci_io_complete(struct ata_xfer *xa)
 
     ahci_ata_put_xfer(xa);
 
-    ObtainSemaphore(&unit->sim_Lock);
-    Remove(&io->io_Message.mn_Node);
-    ReleaseSemaphore(&unit->sim_Lock);
 #if !defined(AROS_USE_LOGRES)
     KKASSERT(!(io->io_Flags & IOF_QUICK));
 #endif

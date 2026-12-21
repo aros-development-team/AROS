@@ -214,6 +214,13 @@ BOOL pciInit(struct PCIDevice *hd)
         NewList(&hu->hu_Controllers);
         NewList(&hu->hu_RHIOQueue);
         NewMinList(&hu->hu_FreeRTIsoNodes);
+#if defined(__AROSEXEC_SMP__)
+        {
+            APTR KernelBase = hd->hd_KernelBase;
+
+            KrnSpinInit(&hu->hu_Lock);
+        }
+#endif
         for(cnt = 0; cnt < MAX_ROOT_PORTS; cnt++) {
             hu->hu_RTIsoNodes[cnt].rtn_PTDs = NULL;
             hu->hu_RTIsoNodes[cnt].rtn_PTDCount = 0;
@@ -422,15 +429,12 @@ void pciFreeUnit(struct PCIUnit *hu)
     ForeachNode(&hu->hu_Controllers, hc) {
         OOP_SetAttrs(hc->hc_PCIDeviceObject, (struct TagItem *) pciDeactivate); // deactivate busmaster and IO/Mem
         if(hc->hc_PCIIntHandler.is_Node.ln_Name) {
+            /* The handler goes before the vector it was installed on */
+            HIDD_PCIDevice_RemoveInterrupt(hc->hc_PCIDeviceObject, &hc->hc_PCIIntHandler);
 #if defined(HCF_MSI)
             if(hc->hc_Flags & HCF_MSI) {
-                RemIntServer(INTB_KERNEL + hc->hc_PCIIntLine, &hc->hc_PCIIntHandler);
                 HIDD_PCIDevice_ReleaseVectors(hc->hc_PCIDeviceObject);
                 hc->hc_Flags &= ~HCF_MSI;
-            } else {
-#endif
-                HIDD_PCIDevice_RemoveInterrupt(hc->hc_PCIDeviceObject, &hc->hc_PCIIntHandler);
-#if defined(HCF_MSI)
             }
 #endif
             hc->hc_PCIIntHandler.is_Node.ln_Name = NULL;

@@ -9,11 +9,9 @@
  * (RFC 6528), the ephemeral ports (RFC 6056), the IPv4 and IPv6 fragment
  * identifications (RFC 7739), the IIDs of temporary addresses (RFC 8981).
  *
- * They come from the C runtime's arc4random_buf(), which draws on
- * entropy.resource (and has its own fallback where there is none). Each
- * call reaches GetEntropy(), which gathers and reseeds - too much for every
- * packet - so the bytes are drawn POOL at a time into a pool, handed out
- * from it and wiped.
+ * They come from the C runtime's arc4random_buf(). To avoid a call for every
+ * packet, the bytes are drawn POOL at a time into a pool, handed out from it
+ * and wiped.
  */
 
 #include <conf.h>

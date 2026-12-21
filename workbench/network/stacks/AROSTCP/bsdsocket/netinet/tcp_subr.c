@@ -166,14 +166,28 @@ tcp_conn_hash(const u_int32_t *key, int use, int addrlen, const void *laddr,
         (const void *)&(inp)->inp_la, (const void *)&(inp)->inp_fa
 
 /*
+ * The clock of the ISNs: 4 microseconds on the monotonic clock (RFC 9293
+ * section 3.4.1). tcp_iss, which the SYN cookies count by, stands still for
+ * 500 ms at a time: a connection reopened within that got the ISN it had.
+ */
+tcp_seq
+tcp_isn_clock(void)
+{
+	struct timeval tv;
+
+	GetUpTime(&tv);
+	return (tcp_seq)tv.tv_sec * 250000 + (tcp_seq)tv.tv_usec / 4;
+}
+
+/*
  * Generate a per-connection ISN per RFC 6528:
  *   ISN = M + F(localip, localport, remoteip, remoteport, secret_key)
- * where M is the monotonic tcp_iss clock component.
+ * where M is tcp_isn_clock().
  */
 tcp_seq
 tcp_new_isn(struct inpcb *inp)
 {
-	return ((tcp_seq)tcp_iss + tcp_conn_hash(tcp_secret_key, TCPH_ISN,
+	return (tcp_isn_clock() + tcp_conn_hash(tcp_secret_key, TCPH_ISN,
 	    INP_HASHADDRS(inp), inp->inp_lport, inp->inp_fport, 0));
 }
 
@@ -420,7 +434,9 @@ u_long max;
     /* max bounds the buffer, as sb_max does SO_SNDBUF/SO_RCVBUF; its mbuf
      * storage (sb_mbmax) may be twice the bytes */
     if(!sbreserve_max(sb, want, 2 * max)) {
+        SOCKBUF_LOCK(sb);
         sb->sb_flags &= ~SB_AUTOSIZE;
+        SOCKBUF_UNLOCK(sb);
         return 0;
     }
     tp->t_autobuf += 2 * (sb->sb_hiwat - old);
@@ -821,8 +837,6 @@ register struct tcpcb *tp;
 {
     struct inpcb *inp = tp->t_inpcb;
     struct socket *so = inp->inp_socket;
-    register struct mbuf *q;
-    register struct mbuf *nq;
 #ifdef RTV_RTT
     register struct rtentry *rt;
 
@@ -894,12 +908,7 @@ register struct tcpcb *tp;
     /* Drop any half-open syncache entries for a closing listen socket. */
     if(so->so_options & SO_ACCEPTCONN)
         syncache_purge(so);
-    /* free the reassembly queue, if any */
-    for(q = tp->t_segq; q; q = nq) {
-        nq = q->m_nextpkt;
-        tp->t_segq = nq;
-        m_freem(q);
-    }
+    tcp_reass_flush(tp);            /* the reassembly queue, if any */
     tcp_rack_detach(tp);                /* RACK's map, if any */
     if(tp->t_template)
         (void) m_free(dtom(tp->t_template));
@@ -912,10 +921,23 @@ register struct tcpcb *tp;
     return ((struct tcpcb *)0);
 }
 
+/*
+ * The pool is short (m_reclaim()): the reassembly queues are given back,
+ * as FreeBSD and NetBSD do. Their data has not been acknowledged, and the
+ * peers send it again. Net/2's was empty. Nothing that allocates holds a
+ * queue's segments, so a drain from inside an allocation is safe.
+ */
 void
 tcp_drain()
 {
+    struct inpcb *inp;
 
+    for(inp = tcb.lh_first; inp != NULL; inp = inp->inp_list.le_next) {
+        struct tcpcb *tp = intotcpcb(inp);
+
+        if(tp != NULL && tp->t_segq != NULL)
+            tcp_reass_flush(tp);
+    }
 }
 
 /*
@@ -951,8 +973,6 @@ int error;
     sorwakeup(so);
     sowwakeup(so);
 }
-
-void tcp_mtudisc(struct tcpcb *, u_int32_t);
 
 /*
  * tcp_ctlnotify - what a family's ICMP says about a segment we sent (struct

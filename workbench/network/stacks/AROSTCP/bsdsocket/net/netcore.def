@@ -286,3 +286,5 @@ NC(sana_unrun)
 /* version 11: the path MTU of a destination on the link, told with the interface the report
  * came in by (IPv6: a link-local destination's zone) */
 NC(rt_pmtu_update_if)
+/* version 12: the lock of the mbuf pool, which the mbuf macros take */
+NC(mb_semaphore)

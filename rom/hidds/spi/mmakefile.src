@@ -1,0 +1,14 @@
+include $(SRCDIR)/config/aros.cfg
+
+#MM- workbench-hidds : hidd-spi
+
+INCLUDE_FILES := $(call WILDCARD, include/*.h)
+%copy_includes path=hidd dir=include
+
+USER_LDFLAGS := -static
+
+%build_module mmake=hidd-spi \
+    modname=spi modtype=hidd \
+    files="spiclass"
+
+%common

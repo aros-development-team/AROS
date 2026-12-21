@@ -13,6 +13,7 @@ FILES := \
     auxstartup \
     clicreatenewproc \
     consolemodes \
+    dosentry68k \
     doslist \
     dosvartest \
     examine \
@@ -23,6 +24,8 @@ FILES := \
     fread \
     fstest \
     getenv \
+    getvarclose \
+    hunkalignment \
     inhibit \
     isinteractive \
     lockrelative \
@@ -34,6 +37,7 @@ FILES := \
     namefromfh \
     nil \
     notify \
+    oldfilewrite \
     openfromlock \
     output \
     r \
@@ -63,7 +67,8 @@ FILES := \
 
 PURE_FILES := \
     exit \
-    isfilesystem
+    isfilesystem \
+    runcommandioerr
 
 CUNITSTDCTESTFILES := \
     cunit-dos-fileseek \

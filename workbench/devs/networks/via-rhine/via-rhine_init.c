@@ -98,12 +98,27 @@ D(bug("[VIA-RHINE] init.PCI_Enumerator()\n"));
 
 	if (FoundCompatNIC)
 	{
+        struct VIARHINEUnit   *unit;
+
 D(bug("[VIA-RHINE] Found %s NIC, PCI_ID %04x:%04x Rev:%d\n", CardName, VendorID, DeviceID, RevisionID));
 
-        struct VIARHINEUnit   *unit = CreateUnit(LIBBASE, pciDevice, CardCapabilities, CardName);
-        LIBBASE->rhineb_unit = unit;
+        if (HIDD_PCIDevice_Obtain(pciDevice,
+                LIBBASE->rhineb_Device.dd_Library.lib_Node.ln_Name) != NULL)
+        {
+            D(bug("[VIA-RHINE] Device is already owned!\n"));
+        }
+        else if ((unit = CreateUnit(LIBBASE, pciDevice, CardCapabilities, CardName)) != NULL)
+        {
+            unit->rhineu_Owned = TRUE;
+            LIBBASE->rhineb_unit = unit;
 
 D(bug("%s %s NIC I/O MEM @ %08x\n", unit->rhineu_name, unit->rhineu_cardname, unit->rhineu_BaseMem));
+        }
+        else
+        {
+            D(bug("[VIA-RHINE] Failed to create unit!\n"));
+            HIDD_PCIDevice_Release(pciDevice);
+        }
 	}
 	
     AROS_USERFUNC_EXIT

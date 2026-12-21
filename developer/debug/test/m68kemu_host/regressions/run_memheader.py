@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the production classic MemHeader handlers with a standalone C fixture."""
+"""Build the classic MemHeader handlers or guest heap with a standalone C fixture."""
 # Copyright (C) 2026, The AROS Development Team. All rights reserved.
 import argparse
 import os
@@ -26,6 +26,44 @@ def function(path, name):
     return f'#line {line} "{path.name}"\n' + source[match.start():end] + '\n'
 
 
+def definitions(source, names):
+    result = []
+    for name in names:
+        match = re.search(r'^#define[ \t]+' + name + r'[ \t]+([^\n]+)', source, re.M)
+        if not match:
+            raise ValueError(f'definition of {name} not found')
+        result.append(f'#define {name} {match[1]}\n')
+    return ''.join(result)
+
+
+def prepare_heap(args, output, thunks):
+    bridge = args.source_root / 'rom/m68kemu'
+    memory = bridge / 'm68kemu_memory.c'
+    header = bridge / 'm68kemu_intern.h'
+    offsets = bridge / 'm68kemu_offsets.h'
+    exec_memory = args.source_root / 'compiler/include/exec/memory.h'
+    constants = definitions(header.read_text(), (
+        'RGN_CHIP', 'RGN_FAST', 'M68KEMU_CHIP_END', 'FB_NEXT', 'FB_SIZE',
+        'M68KEMU_ROM_BASE', 'M68KEMU_ROM_SIZE', 'M68KEMU_ROM_END',
+    )) + definitions(offsets.read_text(), ('M68KEMU_HEAP_HDR', 'M68KEMU_HEAP_MIN_SPLIT'))
+    constants += definitions(exec_memory.read_text(encoding='latin-1'), (
+        'MEM_BLOCKSIZE', 'MEM_BLOCKMASK', 'MEMB_CHIP', 'MEMF_CHIP', 'MEMB_FAST',
+        'MEMF_FAST', 'MEMB_CLEAR', 'MEMF_CLEAR', 'MEMB_TOTAL', 'MEMF_TOTAL',
+        'MEMB_LARGEST', 'MEMF_LARGEST',
+    ))
+    (output / 'heap_constants.inc').write_text(constants)
+    heap = ('heap_publish', 'M68KEmu_HeapRegion', 'heap_largest', 'M68KEmu_HeapAvail',
+            'M68KEmu_HeapAllocAbs', 'heap_alloc_in', 'M68KEmu_HeapAlloc', 'M68KEmu_HeapFree')
+    handlers = ('thunk_exec_AllocMem', 'thunk_exec_FreeMem', 'thunk_exec_AllocAbs_m',
+                'is_pool', 'thunk_exec_CreatePool', 'thunk_exec_AllocPooled',
+                'pool_unlink_free', 'thunk_exec_FreePooled', 'thunk_exec_DeletePool',
+                'thunk_exec_AllocVec', 'thunk_exec_FreeVec', 'thunk_exec_AvailMem')
+    (output / 'heap.inc').write_text(
+        function(header, 'm68k_in_mem') + ''.join(function(memory, name) for name in heap) +
+        definitions(thunks.read_text(), ('POOL_MAGIC', 'POOL_HDR')) +
+        ''.join(function(thunks, name) for name in handlers))
+
+
 def run(args, output):
     bridge = args.source_root / 'rom/m68kemu'
     header, offsets = bridge / 'm68kemu_intern.h', bridge / 'm68kemu_offsets.h'
@@ -41,24 +79,25 @@ def run(args, output):
         accessors.append('m68k_write_allowed')
     accessors.append('m68k_write32')
     (output / 'accessors.inc').write_text('\n'.join(function(header, n) for n in accessors))
-    constants = []
-    for name in ('M68K_SIZEOF_MEMHEADER', 'M68K_MH_FIRST', 'M68K_MH_FREE'):
-        match = re.search(r'^#define\s+' + name + r'\s+(\S+)', offsets.read_text(), re.M)
-        if not match:
-            raise ValueError(f'{offsets}: {name} not found')
-        constants.append(f'#define {name} {match[1]}')
-    (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
+    (output / 'constants.inc').write_text(definitions(offsets.read_text(), (
+        'M68K_SIZEOF_MEMHEADER', 'M68K_MH_FIRST', 'M68K_MH_FREE',
+    )))
+    if args.heap_alignment:
+        prepare_heap(args, output, thunks)
     if args.prepare_only:
         return
+    fixture = 'test_heap_alignment' if args.heap_alignment else 'test_memheader'
     command = shlex.split(args.cc) + ['-std=c99', '-Wall', '-Wextra', '-Werror',
         '-Wno-unused-function', '-O1', '-g', '-I' + str(output),
-        str(Path(__file__).with_name('test_memheader.c')), '-o', str(output / 'test_memheader')]
+        str(Path(__file__).with_name(f'{fixture}.c')), '-o', str(output / fixture)]
+    if args.heap_alignment:
+        command.append('-Wno-unused-parameter')
     if args.sanitize:
         command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
     subprocess.run(command, check=True)  # nosec B603 - explicit compiler argument list
     env = os.environ.copy()
     env.setdefault('ASAN_OPTIONS', 'detect_leaks=0')
-    subprocess.run([str(output / 'test_memheader')], check=True, env=env)  # nosec B603
+    subprocess.run([str(output / fixture)], check=True, env=env)  # nosec B603
 
 
 def main():
@@ -68,6 +107,7 @@ def main():
     parser.add_argument('--build-dir', type=Path)
     parser.add_argument('--cc', default=os.environ.get('CC', 'cc'))
     parser.add_argument('--sanitize', action='store_true')
+    parser.add_argument('--heap-alignment', action='store_true', help='exercise the heap through Exec thunks')
     parser.add_argument('--prepare-only', action='store_true', help='retain includes for a native C compiler; needs --build-dir')
     args = parser.parse_args()
     if args.prepare_only and not args.build_dir:

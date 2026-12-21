@@ -27,6 +27,7 @@ typedef int BOOL;
 #define BNULL ((BPTR)0)
 #define MKBADDR(p) ((BPTR)(uintptr_t)(p))
 #include "constants.inc"
+#include "test_process_stack_abi.h"
 struct Node { UBYTE ln_Type; };
 struct Task { struct Node tc_Node; };
 struct MsgPort { unsigned unused; };
@@ -38,12 +39,31 @@ struct Process {
 struct TagItem { Tag ti_Tag; IPTR ti_Data; };
 struct M68KEmuLibBase { unsigned unused; };
 struct M68KStructLayout { UWORD shadow_type; };
+#include "file-record.inc"
+
 struct M68KEmuContext {
-    UBYTE mem[16384]; ULONG bump,m68k_proc,seg_start,m68k_argptr;
+    struct M68KFileHandle *files;
+    UBYTE mem[16384]; ULONG bump,m68k_proc,seg_start,m68k_argptr,stack_top,stack_bottom;
+    ULONG pc_ring[512]; ULONG pc_ring_pos; BOOL fh_refused_said;
     struct Task *emu_task;
+    BOOL main_task_reused;
+    struct { struct Task *task; } tasks[1];
+    BOOL eng_active; struct Task *eng_caller;
     unsigned num_shadows; BOOL shadow_full_logged;
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE streams_valid; BPTR stream_native[3]; ULONG stream_handle[3]; } shadow_map[M68KEMU_MAX_SHADOWS];
+    struct {
+        ULONG m68k_addr;
+        void *native_ptr;
+        UWORD type;
+        UBYTE saved_addr_only;
+        UBYTE streams_valid;
+        BPTR stream_native[3];
+        ULONG stream_handle[3];
+        ULONG child_stack_lower, child_stack_upper;
+        UBYTE exec_task;
+    } shadow_map[M68KEMU_MAX_SHADOWS];
     BPTR *handles; ULONG num_handles;
+    unsigned char handle_lock[1024];   /* m68k_bptr_out/m68k_bptr_drop keep the lock marks (M68KEMU_MAX_HANDLES) */
+    ULONG handle_releases[1024];
     char program_name[108];
     void *wb_startup; BOOL wb_queued;
     ULONG entry_point,m68k_argsize,m68k_sysbase;
@@ -63,7 +83,7 @@ static unsigned captured_count;
 static struct Process third;
 static int dummy[2];
 static unsigned logs,heap_frees,select_in_calls,select_out_calls;
-static BOOL heap_fail,missing_task_layout;
+static BOOL heap_fail,heap_dirty,missing_task_layout;
 static ULONG heap_freed_addr,heap_freed_size,cpu_d[8];
 static BPTR last_selected;
 #define THUNK_D(n) (((ULONG *)cpu)[n])
@@ -80,14 +100,20 @@ static ULONG read32(struct M68KEmuContext *ctx,ULONG a) {
     assert(a<=sizeof(ctx->mem)-4);
     return ((ULONG)ctx->mem[a]<<24)|((ULONG)ctx->mem[a+1]<<16)|((ULONG)ctx->mem[a+2]<<8)|ctx->mem[a+3];
 }
+static ULONG m68k_read32(struct M68KEmuContext *ctx,ULONG a) {return read32(ctx,a);}
+static void m68k_write16(struct M68KEmuContext *ctx,ULONG a,UWORD v) {
+    assert(a<=sizeof(ctx->mem)-2);
+    ctx->mem[a]=(UBYTE)(v>>8);ctx->mem[a+1]=(UBYTE)v;
+}
 static void m68k_write32(struct M68KEmuContext *ctx,ULONG a,ULONG v) {
     assert(a<=sizeof(ctx->mem)-4);
     ctx->mem[a]=(UBYTE)(v>>24);ctx->mem[a+1]=(UBYTE)(v>>16);
     ctx->mem[a+2]=(UBYTE)(v>>8);ctx->mem[a+3]=(UBYTE)v;
 }
 static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *ctx,ULONG n,ULONG flags) {
-    ULONG a=ctx->bump;(void)flags;if(heap_fail)return 0;n=(n+3)&~3u;assert(a+n<=sizeof(ctx->mem));
-    ctx->bump+=n;memset(ctx->mem+a,0,n);return a;
+    ULONG a=ctx->bump;if(heap_fail)return 0;n=(n+3)&~3u;assert(a+n<=sizeof(ctx->mem));
+    /* The actual heap clears a block only when asked to. */
+    ctx->bump+=n;memset(ctx->mem+a,heap_dirty&&!(flags&MEMF_CLEAR)?0xa5:0,n);return a;
 }
 static void M68KEmu_HeapFree(struct M68KEmuContext *ctx,ULONG a,ULONG n) {(void)ctx;++heap_frees;heap_freed_addr=a;heap_freed_size=n;}
 static struct Task *FindTask(const void *name) {(void)name;return current;}
@@ -101,16 +127,41 @@ static const struct M68KStructLayout *shadow_find_layout(const char *name) {
 static void m68k_log(struct M68KEmuContext *ctx,const char *format,...) {(void)ctx;(void)format;++logs;}
 /* The registry is the actual one: its entries carry the stream state. */
 #include "registry.inc"
+/* The rows of the actual generated Task layout, which ends before every
+   Process stream. */
+static const struct {unsigned off,size;} task_rows[]={
+#include "task-rows.inc"
+};
 static void shadow_sync(struct M68KEmuContext *ctx,const struct M68KStructLayout *layout,
                         ULONG a,void *native) {
+    unsigned i;
     (void)layout;(void)native;assert(a+92<=sizeof(ctx->mem));
-    /* The actual Task layout ends before every Process stream. */
-    memset(ctx->mem+a,0,92);
+    /* The sync writes the fields that have a row and no other byte. A
+       native task holds a host pointer in tc_UserData: a layout with a
+       row for it hands the program that pointer's bits on every sync. */
+    for(i=0;i<sizeof(task_rows)/sizeof(task_rows[0]);i++)
+        memset(ctx->mem+a+task_rows[i].off,task_rows[i].off==M68K_TC_USERDATA?0xde:0,task_rows[i].size);
 }
-static void m68k_task_stack(struct M68KEmuContext *ctx,ULONG a,struct Task *task) {(void)ctx;(void)a;(void)task;}
+/* The actual stack-bounds publisher; no task here has a StackSwap() state. */
+struct M68KTaskState {ULONG stk_lower,stk_upper;void *cur_cpu,*run_cpu;};
+static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx,struct Task *task) {(void)ctx;(void)task;return NULL;}
+static ULONG M68KEmu_GetA(void *cpu,int n) {(void)cpu;(void)n;abort();}
+#include "task-stack.inc"
+static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG addr)
+{ (void)ctx; (void)task; (void)addr; }
+static void m68k_process_curdir(struct M68KEmuContext *ctx, ULONG a, struct Task *task)
+{ (void)ctx; (void)a; (void)task; }
+/* This fixture supplies only borrowed native streams. */
 #include "handles.inc"
+/* The guest pr_MsgPort bytes are checked by the process port regression. */
+static void m68k_process_port(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task)
+{ (void)ctx; (void)mproc; (void)task; }
+void m68k_process_windowptr(struct M68KEmuContext *ctx, ULONG a, struct Process *proc)
+{ (void)proc; m68k_write32(ctx, a + M68K_PR_WINDOWPTR, 0); }
 #include "initial.inc"
 #include "process.inc"
+static BOOL m68k_is_exec_task(struct M68KEmuContext *ctx, ULONG addr) { (void)ctx; (void)addr; return FALSE; }
+#include "cli.inc"
 #include "lifetime.inc"
 static BPTR SelectInput(BPTR fh) {struct Process *me=(struct Process *)current;BPTR old=me->pr_CIS;++select_in_calls;last_selected=fh;me->pr_CIS=fh;return old;}
 static BPTR SelectOutput(BPTR fh) {struct Process *me=(struct Process *)current;BPTR old=me->pr_COS;++select_out_calls;last_selected=fh;me->pr_COS=fh;return old;}
@@ -134,6 +185,9 @@ static BPTR SetProgramDir(BPTR dir) {(void)dir;return 7;}
 static void PutMsg(struct MsgPort *port,void *message) {(void)port;(void)message;++messages_enqueued;}
 static LONG M68KEmu_Execute(struct M68KEmuContext *ctx) {(void)ctx;++executes;return 17;}
 static void m68k_wbstartup_done(struct M68KEmuContext *ctx) {(void)ctx;++wb_done;}
+static void m68k_home_caller_set(struct M68KEmuContext *ctx, BPTR home) {(void)ctx;(void)home;}
+static void m68k_chipset_settings(struct M68KEmuContext *ctx) {(void)ctx;}
+static void m68k_home_caller_done(struct M68KEmuContext *ctx, BPTR home) {(void)ctx;(void)home;}
 static void UnLock(BPTR dir) {(void)dir;++unlocks;}
 static void m68k_restore_windowptr(struct M68KEmuContext *ctx) {(void)ctx;++restores;}
 static void M68KEmu_AutoOpenLibs(struct M68KEmuContext *ctx) {(void)ctx;}
@@ -158,7 +212,7 @@ static struct Process *record_create(const struct TagItem *tags) {
 #include "launch.inc"
 
 static void reset(struct M68KEmuContext *ctx) {
-    memset(ctx,0,sizeof(*ctx));ctx->bump=0x1000;
+    memset(ctx,0,sizeof(*ctx));ctx->bump=0x1000;ctx->stack_bottom=0x00f00000;ctx->stack_top=0x01000000;
     memset(&parent,0,sizeof(parent));memset(&other,0,sizeof(other));
     parent.pr_Task.tc_Node.ln_Type=other.pr_Task.tc_Node.ln_Type=NT_PROCESS;
     parent.pr_CLI=1;current=&parent.pr_Task;ctx->emu_task=current;
@@ -167,7 +221,7 @@ static void reset(struct M68KEmuContext *ctx) {
     creates=executes=unlocks=messages_enqueued=wb_done=restores=newproc_fail=execbase_fail=caller_stream_closes=captured_count=0;
     memset(&third,0,sizeof(third));third.pr_Task.tc_Node.ln_Type=NT_PROCESS;
     third.pr_CIS=UINT64_C(0x1100000110);third.pr_COS=UINT64_C(0x1200000120);third.pr_CES=UINT64_C(0x1300000130);
-    logs=heap_frees=select_in_calls=select_out_calls=0;heap_fail=missing_task_layout=FALSE;
+    logs=heap_frees=select_in_calls=select_out_calls=0;heap_fail=heap_dirty=missing_task_layout=FALSE;
     heap_freed_addr=heap_freed_size=0;last_selected=0;memset(cpu_d,0,sizeof(cpu_d));
 }
 static void release(struct M68KEmuContext *ctx) {free(ctx->handles);ctx->handles=NULL;}
@@ -202,7 +256,7 @@ static void test_launches(void) {
     check(unlocks==2&&!caller_stream_closes,"failure releases directory locks and keeps caller streams");release(&ctx);
     reset(&ctx);ctx.wb_startup=&parent;
     check(setup_and_execute(&ctx,0x800,NULL,0,0,"io-fixture",9,&base)==17,"zero stack keeps direct route");
-    check(!creates&&executes==1&&messages_enqueued==1&&wb_done==1&&restores==1&&unlocks==1,"direct route ownership unchanged");release(&ctx);
+    check(!creates&&executes==1&&messages_enqueued==0&&wb_done==1&&restores==1&&unlocks==1,"direct route leaves wb_startup queuing to M68KEmu_Execute");release(&ctx);
     reset(&ctx);execbase_fail=1;
     check(setup_and_execute(&ctx,0x800,NULL,0,4096,NULL,0,&base)==-1&&!creates&&!executes,"early setup failure does not launch");release(&ctx);
     printf("GROUP launch: %u failed\n",failures-before);
@@ -352,8 +406,104 @@ static void test_ownership(void) {
     release(&ctx);
     printf("GROUP ownership: %u failed\n",failures-before);
 }
+/* tc_UserData is the task's own (exec/tasks.h): a value the program puts in
+   its own Task, or in another one's, is still there after FindTask() refreshes
+   the m68k Task from the native one, which keeps its own pointer there. The
+   Task layout has no row for it, so no sync writes it; the heap hands out
+   blocks it did not clear, as the actual one does. */
+static void test_userdata(void) {
+    struct M68KEmuContext ctx;unsigned before=failures;ULONG a,b,c;
+    reset(&ctx);heap_dirty=TRUE;strcpy(ctx.program_name,"io-fixture");initial_process_projection(&ctx,0x80);a=ctx.m68k_proc;
+    check(a&&read32(&ctx,a+M68K_TC_USERDATA)==0,"the root Process starts with 0 in a block the heap did not clear");
+    release(&ctx);
+    a=start(&ctx);heap_dirty=TRUE;
+    m68k_write32(&ctx,a+M68K_TC_USERDATA,0x13572468);
+    check(m68k_process_of(&ctx,current)==a&&read32(&ctx,a+M68K_TC_USERDATA)==0x13572468,"own Process keeps its tc_UserData across FindTask");
+    m68k_write32(&ctx,a+M68K_TC_USERDATA,0);refresh(&ctx,current,2);
+    check(read32(&ctx,a+M68K_TC_USERDATA)==0,"a value cleared back to 0 stays 0, not the native pointer");
+    m68k_write32(&ctx,a+M68K_TC_USERDATA,0x13572468);
+    b=m68k_process_of(&ctx,&other.pr_Task);
+    check(b&&read32(&ctx,b+M68K_TC_USERDATA)==0,"a new shadow of another Process starts with 0, not its native tc_UserData");
+    m68k_write32(&ctx,b+M68K_TC_USERDATA,0x2468ace0);
+    refresh(&ctx,&other.pr_Task,2);refresh(&ctx,current,2);
+    check(m68k_process_of(&ctx,&other.pr_Task)==b&&read32(&ctx,b+M68K_TC_USERDATA)==0x2468ace0,"another Process keeps its own value, same identity");
+    check(m68k_process_of(&ctx,current)==a&&read32(&ctx,a+M68K_TC_USERDATA)==0x13572468,"the own value is unchanged by the other's");
+    c=m68k_process_of(&ctx,&only_task);
+    check(c&&c!=a&&c!=b&&read32(&ctx,c+M68K_TC_USERDATA)==0,"a plain Task's new shadow starts with 0 too");
+    m68k_write32(&ctx,c+M68K_TC_USERDATA,0x0badf00d);refresh(&ctx,&only_task,2);
+    check(m68k_process_of(&ctx,&only_task)==c&&read32(&ctx,c+M68K_TC_USERDATA)==0x0badf00d,"and keeps what the program put there");
+    release(&ctx);
+    printf("GROUP userdata: %u failed\n",failures-before);
+}
+/* tc_SPLower/tc_SPUpper of the program's own Process: FindTask() publishes
+   the emulated stack's bounds there, but a program that switches stacks by
+   itself (a coroutine package writing ThisTask's bounds, as on AmigaOS) keeps
+   the bounds it wrote through later FindTask() refreshes, so a stack check
+   that compares SP with tc_SPLower sees its own stack. Bounds of 0 are
+   filled in again; another Process's shadow is not touched. */
+static void test_stack_bounds(void) {
+    struct M68KEmuContext ctx;unsigned before=failures;ULONG a,b;
+    a=start(&ctx);
+    check(a&&read32(&ctx,a+58)==ctx.stack_bottom&&read32(&ctx,a+62)==ctx.stack_top&&read32(&ctx,a+54)==ctx.stack_top-4,"the root Process publishes the emulated stack's bounds");
+    check(a&&read32(&ctx,a+M68K_PR_STACKSIZE)==ctx.stack_top-ctx.stack_bottom&&
+          read32(&ctx,a+M68K_PR_STACKBASE)==ctx.stack_top/4,"the initial ExecBase Process publishes the emulated allocation");
+    m68k_write32(&ctx,a+58,0x00400000);m68k_write32(&ctx,a+62,0x00440034);m68k_write32(&ctx,a+M68K_TC_USERDATA,0x13572468);
+    refresh(&ctx,current,2);
+    check(read32(&ctx,a+58)==0x00400000&&read32(&ctx,a+62)==0x00440034,"bounds the program wrote in its own Process stay through FindTask refreshes");
+    check(read32(&ctx,a+54)==ctx.stack_top-4,"tc_SPReg is still published");
+    check(read32(&ctx,a+M68K_TC_USERDATA)==0x13572468,"tc_UserData is kept as before");
+    m68k_write32(&ctx,a+58,0);refresh(&ctx,current,1);
+    check(read32(&ctx,a+58)==ctx.stack_bottom&&read32(&ctx,a+62)==ctx.stack_top,"a bound of 0 gets the emulated stack's bounds again");
+    b=m68k_process_of(&ctx,&other.pr_Task);
+    check(b&&b!=a&&read32(&ctx,b+58)==0&&read32(&ctx,b+62)==0,"another Process's shadow gets its synced bounds, not the program's stack");
+    release(&ctx);
+    printf("GROUP stack-bounds: %u failed\n",failures-before);
+}
+
+static void expect_cli(struct M68KEmuContext *ctx, ULONG process, const char *label)
+{
+    ULONG cli_bptr = read32(ctx, process + M68K_PR_CLI);
+    IPTR cli = m68k_dos_Cli(ctx, NULL);
+
+    check(process && cli_bptr && cli == ((IPTR)cli_bptr << 2) &&
+          cli <= sizeof(ctx->mem) - M68K_SIZEOF_CLI &&
+          read32(ctx, (ULONG)cli + M68K_CLI_MODULE) == (ctx->seg_start - 4) >> 2,
+          label);
+}
+
+static void test_cli(void)
+{
+    struct M68KEmuContext ctx;
+    unsigned before = failures;
+
+    reset(&ctx);
+    ctx.seg_start = 0x800;
+    initial_process_projection(&ctx, 0x80);
+    expect_cli(&ctx, ctx.m68k_proc, "Cli returns the root CLI byte address and exposes cli_Module");
+
+    other.pr_CLI = parent.pr_CLI;
+    current = &other.pr_Task;
+    expect_cli(&ctx, m68k_process_of(&ctx, current),
+               "Cli returns the other Process's CLI byte address and exposes cli_Module");
+
+    current = &third.pr_Task;
+    check(m68k_dos_Cli(&ctx, NULL) == 0, "Cli returns NULL for another Process without a CLI");
+    current = &only_task;
+    check(m68k_dos_Cli(&ctx, NULL) == 0, "Cli returns NULL for a plain Task");
+    release(&ctx);
+
+    reset(&ctx);
+    parent.pr_CLI = 0;
+    initial_process_projection(&ctx, 0x80);
+    check(ctx.m68k_proc && m68k_dos_Cli(&ctx, NULL) == 0,
+          "Cli returns NULL for the root Process without a CLI");
+    release(&ctx);
+    printf("GROUP cli: %u failed\n", failures - before);
+}
+
 int main(void) {
-    test_launches();test_projections();test_ownership();
+    test_launches();test_projections();test_ownership();test_userdata();test_stack_bounds();
+    test_cli();
     printf("process streams: %u checks, %u failed\n",checks,failures);
     return failures?1:0;
 }

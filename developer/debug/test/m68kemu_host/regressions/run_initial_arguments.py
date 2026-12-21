@@ -13,6 +13,10 @@ import shlex
 import subprocess  # nosec B404 - this developer test runs a selected compiler
 import tempfile
 
+from run_lock_boundary import file_record
+
+from run_process_streams import task_trap_constants
+
 
 def extract_function(path, name):
     source = path.read_text()
@@ -55,6 +59,7 @@ def prepare(source, output):
     text = '\n'.join(f.read_text(encoding='latin1')
                      for f in (header, offsets, *native))
     names = ('M68KEMU_MAX_HANDLES', 'M68KEMU_HANDLE_BASE', 'M68KEMU_MAX_LVO',
+             'M68KEMU_FAULT_STUB',
              'M68K_SIZEOF_PROCESS', 'M68K_SIZEOF_CLI', 'M68K_PR_CLI',
              'M68K_CLI_DEFAULTSTACK', 'M68K_CLI_MODULE', 'M68K_CLI_COMMANDNAME',
              'M68K_PR_WINDOWPTR', 'M68K_PR_ARGUMENTS', 'M68K_PR_CIS', 'M68K_PR_COS',
@@ -71,15 +76,25 @@ def prepare(source, output):
         assert len(found) == 1, (name, found)
         constants.append('#define ' + name + ' ' + found[0])
     # The independent generated layout places pr_CES; it is not derived
-    # from the helper under test.
-    assert re.search(r'\{\s*224,\s*712,.*?/\* pr_CES \*/', layouts.read_text())
+    # from the helper under test. A tree whose layouts follow the target
+    # writes the row with SHADOW_FIELD(), an earlier one with two numbers.
+    assert re.search(r'SHADOW_FIELD\(\s*224, 4, Process, pr_CES\)'
+                     r'|\{\s*224,\s*712,.*?/\* pr_CES \*/', layouts.read_text())
     ces = re.findall(r'^#define\s+M68K_PR_CES\s+(\d+)', offsets.read_text(), re.M)
     assert not ces or ces == ['224'], ces
     constants.append('#define M68K_PR_CES 224')
+    constants.extend(task_trap_constants(offsets.read_text(), (
+        'M68K_TC_TRAPALLOC', 'M68K_TC_TRAPABLE',
+        'M68K_TC_TRAPDATA', 'M68K_TC_TRAPCODE',
+        'M68K_TC_USERDATA', 'M68K_DEFAULT_TRAPALLOC',
+    )))
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
+    (output / 'file-record.inc').write_text(file_record(header))
     has_helper = bool(re.search(r'^void m68k_process_streams\(', shadow.read_text(), re.M))
-    body = (extract_function(runtime, 'm68k_bptr_out') + '\n' +
-            extract_function(runtime, 'm68k_bptr_in'))
+    handles = ['m68k_bptr_out', 'm68k_bptr_in']
+    if 'ULONG m68k_fh_stream(' in runtime.read_text():
+        handles.append('m68k_fh_stream')
+    body = '\n'.join(extract_function(runtime, name) for name in handles)
     if has_helper:
         body += '\n' + extract_function(shadow, 'm68k_process_streams')
     (output / 'handles.inc').write_text(body)
@@ -99,7 +114,7 @@ def prepare(source, output):
         source_inputs={str(p): sha(p) for p in (header, offsets, shadow, launch, thunks,
                                                  runtime, layouts, *native)},
         has_stream_helper=has_helper,
-        actual_functions=['m68k_bptr_out', 'm68k_bptr_in', 'setup_and_execute', 'm68k_process_of'] +
+        actual_functions=handles + ['setup_and_execute', 'm68k_process_of'] +
                          (['m68k_process_streams'] if has_helper else []),
         actual_initializer='Complete Override ThisTask compound block of shadow_init_execbase',
         generated={p.name: sha(p) for p in output.glob('*.inc')},

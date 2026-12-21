@@ -19,7 +19,7 @@ FUNCS := \
 #MM     workbench-libs-iffparse-includes \
 #MM     workbench-libs-rexxsyslib-includes \
 #MM     includes-copy
-#MM- workbench-libs-locale : linklibs workbench-libs-dos-catalogs
+#MM- workbench-libs-locale : linklibs workbench-libs-dos-catalogs workbench-libs-charset-includes
 #MM- core-linklibs: linklibs-locale
 
 %build_module mmake=workbench-libs-locale \

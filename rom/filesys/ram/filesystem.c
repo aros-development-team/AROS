@@ -1214,6 +1214,7 @@ BOOL ExamineObject(struct Handler *handler, struct Object *object,
       } else
          info->fib_Comment[0] = '\0';
       info->fib_NumBlocks = object->block_count;
+      info->fib_NumBlocks64 = object->block_count;
 
       /* Fill in information from real object */
 
@@ -1222,6 +1223,8 @@ BOOL ExamineObject(struct Handler *handler, struct Object *object,
       info->fib_Protection = object->protection;
       ramSecFillOwner(handler, object, &info->fib_OwnerUID, &info->fib_OwnerGID);
       info->fib_Size = object->length;
+      info->fib_Size64 = object->length;
+      info->fib_ActExtFlags = 0;
       CopyMem(&object->date, &info->fib_Date, sizeof(struct DateStamp));
 
       /* Prepare for next examination */
@@ -1325,9 +1328,10 @@ BOOL SetName(struct Handler *handler, struct Object *object,
    struct Locale *locale;
    PINT block_diff;
 
-   /* Check name isn't too long */
+   /* Check name isn't empty (SetString() would store it as NULL) or too
+      long */
 
-   if(StrSize(name) > MAX_NAME_SIZE)
+   if(*name == '\0' || StrSize(name) > MAX_NAME_SIZE)
       error = ERROR_INVALID_COMPONENT_NAME;
 
    /* Check name doesn't have any strange characters in it */

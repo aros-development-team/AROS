@@ -188,6 +188,7 @@ struct RTL8139Unit {
 
 	OOP_Object              *rtl8139u_PCIDevice;
 	OOP_Object              *rtl8139u_PCIDriver;
+	BOOL                    rtl8139u_Owned;
 	IPTR                    rtl8139u_IRQ;
 
 	int                     rtl8139u_open_count;

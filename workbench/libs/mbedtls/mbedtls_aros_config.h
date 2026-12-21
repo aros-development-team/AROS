@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Fabian Schmieder (@metaneutrons)
 
     mbedTLS configuration for AROS.
     Minimal TLS 1.2/1.3 client with RSA + ECDSA + AES-GCM.

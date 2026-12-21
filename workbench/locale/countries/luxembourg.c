@@ -2,7 +2,6 @@
     Copyright (C) 1995-2019, The AROS Development Team. All rights reserved.
 
     Desc: Country data for Lëtzebuerg (Luxembourg).
-    Author: Stefan Haubenthal <polluks@sdf.lonestar.org>
 */
 
 #include "country_locale.h"

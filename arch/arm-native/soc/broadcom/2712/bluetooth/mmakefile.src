@@ -1,0 +1,13 @@
+include $(SRCDIR)/config/aros.cfg
+
+#
+# UARTA, the BCM2712 UART wired to the Pi 5/500 on-board Bluetooth radio.
+# The BCM2712 counterpart of pl011bt.resource, driven by h4bthci.device.
+#
+#MM kernel-bcm7271bt-bcm2712 : kernel-openfirmware-includes kernel-gpio-bcm2708-includes
+
+%build_module mmake=kernel-bcm7271bt-bcm2712 \
+    modname=bcm7271bt modtype=resource \
+    files="bcm7271bt_init"
+
+%common

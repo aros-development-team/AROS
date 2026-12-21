@@ -340,6 +340,13 @@ int core_Start(void *libc)
     pd->iface->KRN_SIGMASK(SIG_UNBLOCK, &tmp_mask, NULL);
     AROS_HOST_BARRIER
 
+#if defined(HOST_OS_linux) && defined(__x86_64__)
+    if (!LinuxProbeFPState(pd->iface))
+    {
+        krnPanic(KernelBase, "Unsupported Linux x86_64 signal FP state");
+        return FALSE;
+    }
+#endif
     return TRUE;
 }
 

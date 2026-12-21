@@ -550,6 +550,11 @@ AROS_UFH3(void, Enumerator,
     IPTR ProductID;
     IPTR VendorID;
 
+    /* Only the first card is driven, and claiming a second one would leave it
+       owned by nobody */
+    if (sd->Device != NULL)
+	return;
+
     /* Get the Device's ProductID */
     OOP_GetAttr(pciDevice, aHidd_PCIDevice_ProductID, &ProductID);
     OOP_GetAttr(pciDevice, aHidd_PCIDevice_VendorID, &VendorID);
@@ -592,7 +597,14 @@ AROS_UFH3(void, Enumerator,
 
     	    D(bug("[NVidia] Enumerator: found productid %d vendorid %d masked_check %d\n",
 	    	  sup->ProductID, sup->VendorID, sup->masked_check));
-	
+
+	    /* Claim the card before touching it. The nvgfx driver matches the
+	       same hardware, so without this both could drive one card. */
+	    if (HIDD_PCIDevice_Obtain(pciDevice, "nvidia.hidd") != NULL)
+	    {
+		D(bug("[NVidia] Enumerator: display controller already owned\n"));
+		break;
+	    }
 
 	    sd->Card.ProductID = ProductID;
 	    sd->Card.VendorID = VendorID;
@@ -693,7 +705,8 @@ AROS_UFH3(void, Enumerator,
 		unmappci.Length = size;
 
 		OOP_DoMethod(driver, (OOP_Msg)msg);
-	
+
+		HIDD_PCIDevice_Release(pciDevice);
 		sd->Device = NULL;
 	    }
 
@@ -802,10 +815,10 @@ static int NV_Init(LIBBASETYPEPTR LIBBASE)
     */
     DeletePool(LIBBASE->memPool);
     
-    D(bug("[NVidia] nvBase=%x. FAILURE! Now freezing so you can check debug output!\n", LIBBASE));
-    
-    Disable(); for(;;) ;
-    
+    /* A card this driver cannot have, or one already claimed by another
+       driver, is not a reason to stop the machine - fail the init instead */
+    D(bug("[NVidia] nvBase=%x. No usable card, init failed\n", LIBBASE));
+
     return FALSE;
 }
 

@@ -59,18 +59,149 @@ static uint64_t read_cells(const uint32_t *p, uint32_t cells)
     return v;
 }
 
+/*
+ * A depth-3 node that may be the PLIC, kept until the walk ends: only
+ * then is it known (QEMU puts "compatible" after the other properties)
+ * and are the cpus' interrupt controllers known, which its contexts
+ * name.
+ */
+struct fdt_plic_node
+{
+    const uint32_t *reg, *ndev, *compat, *intext;
+    const char     *status;
+    uint32_t        reglen, ndevlen, compatlen, intextlen;
+    /* The cell sizes of its parent bus, for "reg" */
+    uint32_t        addr_cells, size_cells;
+};
+
+/* More PLICs than this - one per socket - and the rest are ignored */
+#define FDT_MAX_PLICS   8
+
+/*
+ * A list of NUL-separated strings: is one of them s, or, with prefix
+ * set, does one start with s?
+ */
+static int fdt_has_string(const uint32_t *val, uint32_t len, const char *s,
+                          int prefix)
+{
+    const char *c = (const char *)val, *e = c + len;
+
+    while (c < e)
+    {
+        if (prefix ? str_prefix(c, s) : str_eq(c, s))
+            return 1;
+        while (c < e && *c)
+            c++;
+        c++;
+    }
+    return 0;
+}
+
+/*
+ * Is this node the PLIC? Either it is named "plic@", or its compatible
+ * list names one: the two generic strings, or UltraRISC's (its binding
+ * lists neither generic one). Current QEMU names it
+ * "interrupt-controller@", as it does the APLIC and IMSIC, so that name
+ * alone says nothing. Andes' and T-Head's PLICs (andestech,nceplic100,
+ * thead,c900-plic) are left out on purpose, whatever the node is named:
+ * they have edge-triggered sources, which this kernel's PLIC code does
+ * not handle. A node whose status says it is not in use is left out too.
+ */
+static int fdt_is_plic(const char *name, const struct fdt_plic_node *n)
+{
+    if (n->status && !str_eq(n->status, "okay") && !str_eq(n->status, "ok"))
+        return 0;
+    if (n->compat &&
+        (fdt_has_string(n->compat, n->compatlen, "andestech,nceplic100", 0) ||
+         fdt_has_string(n->compat, n->compatlen, "thead,c900-plic", 0)))
+        return 0;
+    if (str_prefix(name, "plic@"))
+        return 1;
+    if (!n->compat)
+        return 0;
+    return fdt_has_string(n->compat, n->compatlen, "riscv,plic0", 0) ||
+           fdt_has_string(n->compat, n->compatlen, "sifive,plic-1.0.0", 0) ||
+           fdt_has_string(n->compat, n->compatlen, "ultrarisc,cp100-plic", 0) ||
+           fdt_has_string(n->compat, n->compatlen, "ultrarisc,dp1000-plic", 0);
+}
+
+/*
+ * The PLIC context through which the hart whose interrupt controller
+ * has this phandle takes supervisor external interrupts (cause 9), or
+ * -1. "interrupts-extended" holds (controller phandle, cause) pairs,
+ * one per context, numbered by position. If a hart is named twice, the
+ * first one counts, as in Linux.
+ */
+static int fdt_plic_scontext(const struct fdt_plic_node *n, uint32_t intc)
+{
+    uint32_t npairs = n->intextlen / 8, i;
+
+    if (!n->intext || !intc)
+        return -1;
+    for (i = 0; i < npairs; i++)
+    {
+        if (be32(n->intext[i * 2]) == intc && be32(n->intext[i * 2 + 1]) == 9)
+            return (int)i;
+    }
+    return -1;
+}
+
+static void fdt_read_plic(const struct fdt_plic_node *n,
+                          struct krnFDTInfo *info, const uint32_t *cpu_intc,
+                          uint32_t boot_intc)
+{
+    uint32_t c, ncpus = info->ncpus;
+
+    /* Only as much as the properties hold: a short one would be read
+       into whatever follows it in the blob */
+    if (n->reg && n->reglen >= (n->addr_cells + n->size_cells) * 4)
+    {
+        info->plic_base = read_cells(n->reg, n->addr_cells);
+        info->plic_size = read_cells(n->reg + n->addr_cells, n->size_cells);
+    }
+    if (n->ndev && n->ndevlen >= 4)
+        info->plic_ndev = be32(*n->ndev);
+    /* The vendor prefix is enough */
+    if (n->compat &&
+        fdt_has_string(n->compat, n->compatlen, "ultrarisc,", 1))
+        info->plic_quirks |= KRN_PLIC_QUIRK_CLAIM;
+
+    /*
+     * One entry per cpu node, by its interrupt controller: a cpu without
+     * a supervisor context here (a machine-mode-only monitor hart, as on
+     * FU740 and JH7110, or a hart on another socket's PLIC) gets -1, and
+     * the others keep their own.
+     */
+    if (ncpus > KRN_MAX_PLIC_CONTEXTS)
+        ncpus = KRN_MAX_PLIC_CONTEXTS;
+    if (ncpus > KRN_MAX_HARTS)
+        ncpus = KRN_MAX_HARTS;
+    for (c = 0; c < ncpus; c++)
+        info->plic_contexts[c] = fdt_plic_scontext(n, cpu_intc[c]);
+    info->plic_ncontexts = ncpus;
+    info->plic_context = fdt_plic_scontext(n, boot_intc);
+}
+
 int krnParseFDT(void *dtb, struct krnFDTInfo *info)
 {
     const struct fdt_header *hdr = dtb;
     const uint32_t *p, *end;
     const char *strings;
     int depth = 0;
-    /* The node names at depth 1/2 currently being walked */
-    const char *node1 = "", *node2 = "";
+    /* The node names at depth 1/2/3 currently being walked */
+    const char *node1 = "", *node2 = "", *node3 = "";
     uint32_t addr_cells = 2, size_cells = 2;
+    /* What the level-1 node being walked (/soc) gives its children */
+    uint32_t bus_addr_cells = 2, bus_size_cells = 2;
     /* Which cpu@ node the hart we booted on is, so the right
        supervisor context can be picked out of the PLIC's list */
     int boot_cpu_index = 0;
+    /* The phandle of each cpu@ node's interrupt controller, 0 if none;
+       the boot hart's is kept apart, as it may be past the table */
+    uint32_t cpu_intc[KRN_MAX_HARTS], boot_intc = 0;
+    struct fdt_plic_node plic = { 0 };
+    struct fdt_plic_node plics[FDT_MAX_PLICS];
+    unsigned int nplics = 0, n;
 
     info->mem_base = 0;
     info->mem_size = 0;
@@ -91,6 +222,9 @@ int krnParseFDT(void *dtb, struct krnFDTInfo *info)
 
     if (!dtb || be32(hdr->magic) != FDT_MAGIC)
         return 0;
+
+    for (n = 0; n < KRN_MAX_HARTS; n++)
+        cpu_intc[n] = 0;
 
     info->totalsize = be32(hdr->totalsize);
     strings = (const char *)dtb + be32(hdr->off_dt_strings);
@@ -114,16 +248,32 @@ int krnParseFDT(void *dtb, struct krnFDTInfo *info)
 
             depth++;
             if (depth == 2)
+            {
                 node1 = name;
+                /* Until the node says otherwise, as the root has it */
+                bus_addr_cells = addr_cells;
+                bus_size_cells = size_cells;
+            }
             else if (depth == 3)
                 node2 = name;
+            else if (depth == 4)
+                node3 = name;
 
             if (depth == 3 && str_eq(node1, "cpus") && str_prefix(node2, "cpu@"))
                 info->ncpus++;
+            if (depth == 3)
+            {
+                plic.reg = plic.ndev = plic.compat = plic.intext = (void *)0;
+                plic.status = (void *)0;
+                plic.addr_cells = bus_addr_cells;
+                plic.size_cells = bus_size_cells;
+            }
             break;
         }
 
         case FDT_END_NODE:
+            if (depth == 3 && nplics < FDT_MAX_PLICS && fdt_is_plic(node2, &plic))
+                plics[nplics++] = plic;
             depth--;
             break;
 
@@ -143,6 +293,14 @@ int krnParseFDT(void *dtb, struct krnFDTInfo *info)
                     addr_cells = be32(*val);
                 else if (str_eq(pname, "#size-cells"))
                     size_cells = be32(*val);
+            }
+            else if (depth == 2 && str_eq(pname, "#address-cells") && len >= 4)
+            {
+                bus_addr_cells = be32(*val);
+            }
+            else if (depth == 2 && str_eq(pname, "#size-cells") && len >= 4)
+            {
+                bus_size_cells = be32(*val);
             }
             else if (depth == 2 && str_prefix(node1, "memory") &&
                      str_eq(pname, "reg"))
@@ -188,57 +346,43 @@ int krnParseFDT(void *dtb, struct krnFDTInfo *info)
                     info->boot_cpu = boot_cpu_index;
                 }
             }
-            else if (depth == 3 && str_prefix(node2, "plic@") &&
-                     str_eq(pname, "reg"))
+            else if (depth == 3)
             {
-                info->plic_base = read_cells(val, addr_cells);
-                info->plic_size = read_cells(val + addr_cells, size_cells);
-            }
-            else if (depth == 3 && str_prefix(node2, "plic@") &&
-                     str_eq(pname, "riscv,ndev"))
-            {
-                info->plic_ndev = be32(*val);
-            }
-            else if (depth == 3 && str_prefix(node2, "plic@") &&
-                     str_eq(pname, "compatible"))
-            {
-                /* A list of NUL-separated strings; the vendor prefix is enough */
-                const char *s = (const char *)val, *e = s + len;
-
-                while (s < e)
+                /* Kept until the node ends, in case it is the PLIC */
+                if (str_eq(pname, "reg"))
                 {
-                    if (str_prefix(s, "ultrarisc,"))
-                        info->plic_quirks |= KRN_PLIC_QUIRK_CLAIM;
-                    while (s < e && *s)
-                        s++;
-                    s++;
+                    plic.reg = val;
+                    plic.reglen = len;
+                }
+                else if (str_eq(pname, "riscv,ndev"))
+                {
+                    plic.ndev = val;
+                    plic.ndevlen = len;
+                }
+                else if (str_eq(pname, "status") && len > 0)
+                    plic.status = (const char *)val;
+                else if (str_eq(pname, "compatible"))
+                {
+                    plic.compat = val;
+                    plic.compatlen = len;
+                }
+                else if (str_eq(pname, "interrupts-extended"))
+                {
+                    plic.intext = val;
+                    plic.intextlen = len;
                 }
             }
-            else if (depth == 3 && str_prefix(node2, "plic@") &&
-                     str_eq(pname, "interrupts-extended"))
+            else if (depth == 4 && str_eq(node1, "cpus") &&
+                     str_prefix(node2, "cpu@") &&
+                     str_eq(node3, "interrupt-controller") &&
+                     (str_eq(pname, "phandle") ||
+                      str_eq(pname, "linux,phandle")) && len >= 4)
             {
-                /*
-                 * Pairs of (interrupt controller phandle, cause). Each
-                 * pair is one PLIC context, numbered by its position.
-                 * Cause 9 is a supervisor external interrupt - the one
-                 * this kernel runs in - and the contexts appear in the
-                 * same order as the cpu nodes.
-                 */
-                uint32_t npairs = len / 8, i, seen = 0;
-
-                for (i = 0; i < npairs; i++)
-                {
-                    if (be32(val[i * 2 + 1]) != 9)
-                        continue;
-
-                    if (info->plic_ncontexts < KRN_MAX_PLIC_CONTEXTS)
-                        info->plic_contexts[info->plic_ncontexts++] =
-                            (int)i;
-
-                    if ((int)seen == boot_cpu_index)
-                        info->plic_context = (int)i;
-                    seen++;
-                }
+                /* What the PLIC's contexts name this hart by */
+                if (info->ncpus - 1 < KRN_MAX_HARTS)
+                    cpu_intc[info->ncpus - 1] = be32(*val);
+                if ((int)info->ncpus - 1 == boot_cpu_index)
+                    boot_intc = be32(*val);
             }
             else if (depth == 2 && str_eq(node1, "chosen") &&
                      str_eq(pname, "bootargs") && len > 0)
@@ -270,7 +414,62 @@ int krnParseFDT(void *dtb, struct krnFDTInfo *info)
 
         case FDT_END:
         default:
-            return info->mem_size != 0;
+            p = end;
+            break;
+        }
+    }
+
+    /*
+     * With one PLIC per socket, take the one the boot hart has a
+     * supervisor context in: sources are enabled in the boot hart's
+     * context until they are given another CPU (kernel_plic.c), so
+     * only that one can deliver anything. Devices wired to another
+     * socket's PLIC get no interrupts.
+     */
+    for (n = 0; n < nplics; n++)
+    {
+        if (fdt_plic_scontext(&plics[n], boot_intc) >= 0)
+        {
+            fdt_read_plic(&plics[n], info, cpu_intc, boot_intc);
+            break;
+        }
+    }
+
+    /*
+     * None has a context for the boot hart. The hart id we were handed
+     * can be wrong - an EFI loader without RISCV_EFI_BOOT_PROTOCOL
+     * reports 0, which on FU740 and JH7110 is the machine-mode-only
+     * monitor hart - so take the first PLIC any cpu has a supervisor
+     * context in, with its first such context standing in for the boot
+     * hart's. Platform_Init() finds the hart we really run on through
+     * HSM, and its entry in plic_contexts[] replaces the stand-in.
+     */
+    if (n == nplics)
+    {
+        uint32_t c, ncpus = info->ncpus;
+
+        if (ncpus > KRN_MAX_HARTS)
+            ncpus = KRN_MAX_HARTS;
+        for (n = 0; n < nplics; n++)
+        {
+            for (c = 0; c < ncpus; c++)
+            {
+                if (fdt_plic_scontext(&plics[n], cpu_intc[c]) >= 0)
+                    break;
+            }
+            if (c < ncpus)
+            {
+                fdt_read_plic(&plics[n], info, cpu_intc, boot_intc);
+                for (c = 0; c < info->plic_ncontexts; c++)
+                {
+                    if (info->plic_contexts[c] >= 0)
+                    {
+                        info->plic_context = info->plic_contexts[c];
+                        break;
+                    }
+                }
+                break;
+            }
         }
     }
 

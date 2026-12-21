@@ -150,6 +150,8 @@ cat "$1" | "${SED}" -e '
   s/\([^_a-zA-Z0-9]\)FPSR$/\1'"$P"'FPSR/g
   s/\([^_a-zA-Z0-9]\)fpsr\([^_a-zA-Z0-9]\)/\1'"$P"'fpsr\2/g
   s/\([^_a-zA-Z0-9]\)fpsr$/\1'"$P"'fpsr/g
+  s/\([^_a-zA-Z0-9]\)VBR\([^_a-zA-Z0-9]\)/\1'"$P"'VBR\2/g
+  s/\([^_a-zA-Z0-9]\)VBR$/\1'"$P"'VBR/g
 
   # Hexadecimal numbers
   s/\$\([0-9a-fA-F]\)/0x\1/g

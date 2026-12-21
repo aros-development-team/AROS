@@ -2,7 +2,7 @@
 #define _POSIXC_LOCALE_H_
 
 /*
-    Copyright © 1995-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
     $Id$
 
     POSIX.1-2008 header file: locale.h
@@ -36,7 +36,7 @@ extern "C" {
 /* POSIX.1-2008 extended locale functions.
    Declared unconditionally: LC_GLOBAL_LOCALE above is visible to any
    includer, and software that tests for it expects these too. */
-/* NOTIMPL: locale_t duplocale(locale_t); */
+locale_t      duplocale(locale_t);
 void          freelocale(locale_t);
 locale_t      newlocale(int category_mask, const char *locale, locale_t base);
 locale_t      uselocale(locale_t newloc);

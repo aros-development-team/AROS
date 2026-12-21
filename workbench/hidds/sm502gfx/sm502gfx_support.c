@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2017, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: sm502 hardware support functions
 */
@@ -190,6 +190,19 @@ AROS_UFH3(void, Enumerator,
 
     D(bug("[SM502Gfx] Enumerator: Found device\n"));
 
+    /* Only the first card is driven, and claiming a second one would leave it
+       owned by nobody */
+    if (sd->pciDevice != NULL)
+        return;
+
+    /* Claim the card before touching it */
+    if (HIDD_PCIDevice_Obtain(pciDevice, "sm502gfx.hidd") != NULL)
+    {
+        D(bug("[SM502Gfx] Enumerator: device already owned\n"));
+        return;
+    }
+    sd->pciDevice = pciDevice;
+
     OOP_GetAttr(pciDevice, aHidd_PCIDevice_Driver, (APTR)&driver);
     OOP_GetAttr(pciDevice, aHidd_PCIDevice_VendorID, &Vendor);
 
@@ -223,6 +236,7 @@ static BOOL Find_PCI_Card(struct SM502_HWData *sd)
     D(bug("[SM502Gfx] Find_PCI_Card\n"));
 
     sd->framebuffer = sd->mmio = NULL;
+    sd->pciDevice = NULL;
     sd->pciDeviceAttrBase = OOP_ObtainAttrBase(IID_Hidd_PCIDevice);
     if (sd->pciDeviceAttrBase)
     {
@@ -256,7 +270,19 @@ static BOOL Find_PCI_Card(struct SM502_HWData *sd)
         OOP_ReleaseAttrBase(IID_Hidd_PCIDevice);
     }
 
-    return (sd->framebuffer != NULL && sd->mmio != NULL);
+    if (sd->framebuffer == NULL || sd->mmio == NULL)
+    {
+        /* Do not keep a device the driver cannot use */
+        if (sd->pciDevice != NULL)
+        {
+            HIDD_PCIDevice_Release(sd->pciDevice);
+            sd->pciDevice = NULL;
+        }
+
+        return FALSE;
+    }
+
+    return TRUE;
 }
 
 /*

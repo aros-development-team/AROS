@@ -20,7 +20,6 @@
 
 #include "socktest.h"
 
-#include <net/if.h>
 #include <net/if_dl.h>
 
 struct Library *SocketBase = NULL;
@@ -352,16 +351,18 @@ void testCMSG_V4_TTL(void)
     CloseSocket(r);
 }
 
-/* A datagram that came in fragments (4000 bytes over the loopback's 1536)
- * reports its TTL too. */
+/* A datagram that came in fragments (4000 bytes over a loopback MTU of
+ * 1500) reports its TTL too. */
 void testCMSG_V4_TTL_FRAGMENTED(void)
 {
     static char big[4000];
     struct sockaddr_storage dst;
     socklen_t dlen;
     int r, s, on = 1, t42 = 42, rcv = 8192;
+    int lomtu;
 
     CU_ASSERT_EQUAL_FATAL(pair(AF_INET, &r, &s, &dst, &dlen), 0);
+    lomtu = st_lo_mtu(1500);
     setsockopt(r, SOL_SOCKET, SO_RCVBUF, &rcv, sizeof(rcv));
     CU_ASSERT_EQUAL(setsockopt(r, IPPROTO_IP, IP_RECVTTL, &on, sizeof(on)), 0);
     CU_ASSERT_EQUAL(setsockopt(s, IPPROTO_IP, IP_TTL, &t42, sizeof(t42)), 0);
@@ -370,6 +371,8 @@ void testCMSG_V4_TTL_FRAGMENTED(void)
     CU_ASSERT_EQUAL(got_ttl(r), 42);
     CloseSocket(s);
     CloseSocket(r);
+    if (lomtu > 0)
+        st_lo_mtu(lomtu);
 }
 
 /* With IP_RECVDSTADDR and IP_RECVTTL both on, a control buffer with room

@@ -40,7 +40,7 @@
 #include <exec/semaphores.h>
 
 #define NETDIAG_PORTNAME    "AROSTCP.diag"
-#define NETDIAG_VERSION     1
+#define NETDIAG_VERSION     2
 
 /* main loop: ml_where - the step the stack's task is in or last entered */
 #define NDW_WAIT        0   /* in (or about to enter) the main Wait() */
@@ -139,6 +139,19 @@ struct netdiag {
     /* panic() (kern/subr_prf.c) */
     ULONG   panics;
     char    panic_text[NETDIAG_PANICLEN];   /* the first one's message */
+
+    /*
+     * The stack's locks. What a transfer costs in lock traffic is read
+     * from these before and after it.
+     */
+    ULONG   lk_spl;                 /* the spl lock taken (kern/kern_synch.c spl_n()) */
+    ULONG   lk_spl_wait;            /* ... while another task held it */
+    ULONG   lk_spl_handoff;         /* ... by the stack's task after another task, or by
+                                       another task after the stack's: it changed sides */
+    ULONG   lk_sys;                 /* library calls: the fence taken (api/amiga_api.h) */
+    ULONG   lk_sys_wait;            /* ... while it was held against the caller */
+    ULONG   lk_api;                 /* library calls: the calls' lock taken */
+    ULONG   lk_api_wait;            /* ... while another call kept this one out */
 };
 
 extern struct netdiag netdiag;

@@ -1,0 +1,9 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+include $(SRCDIR)/config/aros.cfg
+
+#MM test-graphics-truecolormask : includes linklibs
+%build_progs mmake=test-graphics-truecolormask \
+    files=truecolormask targetdir=$(AROS_TESTS)/graphics/truecolormask
+
+%common

@@ -367,6 +367,7 @@ BOOL notopen = TRUE;
 
 const TEXT version[] = "$VER: ping 4.1 (04.03.2026)";
 
+/* Release the timer request and message port used by the program. */
 void
 clean_timer(void)
 {
@@ -388,6 +389,57 @@ clean_timer(void)
   }
 }
 #endif
+
+/******************************************************************************
+
+    NAME
+
+        ping
+
+    SYNOPSIS
+
+        ping [options] host
+
+    LOCATION
+
+        C:
+
+    FUNCTION
+
+        Sends ICMP echo requests and reports received replies, packet
+        loss, and round-trip times. Supports IPv4 and IPv6 destinations.
+
+    INPUTS
+
+        host         Destination host name or IP address.
+        -4           Use IPv4 (default).
+        -6           Use IPv6.
+        -c count     Send a positive number of requests.
+        -i interval  Set a positive interval between requests.
+        -s size      Set the positive payload size within the packet limit.
+        -n           Display numeric addresses.
+        -q           Suppress individual reply messages.
+        -v           Print additional diagnostics.
+        -p pattern   Fill the payload with a specified byte pattern.
+        -f           Send flood probes.
+        -l preload   Send initial requests before normal scheduling.
+        -d           Request socket debugging.
+        -R           Request the IPv4 record-route option.
+        -L           Enable IPv4 loose source routing.
+        -r           Bypass routing where the stack permits it.
+
+    RESULT
+
+        Reports argument, socket, and transmission failures. On normal
+        completion, prints packet-loss and round-trip statistics.
+
+    NOTES
+
+        -4 and -6 cannot be combined. IPv6 cannot be combined with -L
+        or -R, and -L cannot be combined with -R. Flood and routing
+        options can increase traffic or affect probe behavior.
+
+******************************************************************************/
 
 int main(argc, argv)
 	int argc;
@@ -1538,6 +1590,7 @@ pr_retip(ip)
 			(*cp * 256 + *(cp + 1)), (*(cp + 2) * 256 + *(cp + 3)));
 }
 
+/* Fill the outgoing ICMP payload with the requested byte pattern. */
 void
 fill(bp, patp)
 	char *bp, *patp;
@@ -1570,6 +1623,7 @@ fill(bp, patp)
 	}
 }
 
+/* Print command usage and exit through the program cleanup path. */
 void
 usage()
 {
@@ -1581,6 +1635,7 @@ usage()
 	CleanUpExit(1);
 }
 
+/* Release the program resources and exit with the supplied status. */
 VOID CleanUpExit(LONG error)
 {
 #ifdef AMIGA

@@ -71,7 +71,7 @@ void Timer0Setup(struct TimerBase *TimerBase)
 #endif
     struct KrnPlatformTimer *kpt = TimerBase->tb_Platform.tb_KPT;
     struct timerequest *tr;
-    UQUAD deadline = 0;
+    UQUAD deadline = 0, last;
 
     if (!kpt)
         return;
@@ -87,13 +87,16 @@ void Timer0Setup(struct TimerBase *TimerBase)
         time.tv_micro = tr->tr_time.tv_micro;
         time.tv_secs  = tr->tr_time.tv_secs;
 
+        TimerClockLock(TimerBase);
         EClockUpdate(TimerBase);
         SUBTIME(&time, &TimerBase->tb_Elapsed);
+        last = TimerBase->tb_Platform.tb_LastTime;
+        TimerClockUnlock(TimerBase);
 
         if ((LONG)time.tv_secs < 0)
-            deadline = TimerBase->tb_Platform.tb_LastTime + 1;
+            deadline = last + 1;
         else
-            deadline = TimerBase->tb_Platform.tb_LastTime +
+            deadline = last +
                        usec2tick(TimerBase, (UQUAD)time.tv_secs * 1000000ULL + time.tv_micro);
 
         /* 0 means "nothing pending" to the kernel */

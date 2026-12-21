@@ -64,6 +64,7 @@ struct PCIPCACPINode
 {
     struct MinNode              node;
     ACPI_HANDLE                 handle;
+    UWORD                       segment;
     UBYTE                       bus, dev, sub;          /* sub 0xff: every function */
 };
 
@@ -101,6 +102,7 @@ struct PCIPCBase
 struct PCIPCBusData
 {
     APTR                        ecam;
+    UWORD                       segment;                /* The PCI segment of the buses */
     struct MinList              irqRoutingTable;
 };
 
@@ -158,6 +160,28 @@ static inline UWORD ReadConfigByte(struct pcipc_staticdata *psd, UBYTE bus,
     return temp.ub[reg & 3];
 }
 
+IPTR PCIPC_ECAMAddress(struct pcipc_staticdata *psd, UWORD segment, UBYTE bus, UBYTE dev, UBYTE sub);
+ULONG PCIPC_ReadConfigLong(struct pcipc_staticdata *psd, UWORD segment, UBYTE bus, UBYTE dev, UBYTE sub, UWORD reg);
+
+/* The same as ReadConfigWord() and ReadConfigByte(), in any PCI segment */
+static inline UWORD ReadSegConfigWord(struct pcipc_staticdata *psd, UWORD segment,
+    UBYTE bus, UBYTE dev, UBYTE sub, UWORD reg)
+{
+    pcicfg temp;
+
+    temp.ul = PCIPC_ReadConfigLong(psd, segment, bus, dev, sub, (reg & ~3));
+    return temp.uw[(reg&2)>>1];
+}
+
+static inline UBYTE ReadSegConfigByte(struct pcipc_staticdata *psd, UWORD segment,
+    UBYTE bus, UBYTE dev, UBYTE sub, UWORD reg)
+{
+    pcicfg temp;
+
+    temp.ul = PCIPC_ReadConfigLong(psd, segment, bus, dev, sub, (reg & ~3));
+    return temp.ub[reg & 3];
+}
+
 ULONG ReadConfig1Long(UBYTE bus, UBYTE dev, UBYTE sub, UWORD reg);
 void WriteConfig1Word(UBYTE bus, UBYTE dev, UBYTE sub, UWORD reg, UWORD val);
 void WriteConfig1Long(UBYTE bus, UBYTE dev, UBYTE sub, UWORD reg, ULONG val);
@@ -203,6 +227,6 @@ static inline ULONG roundup_pow_of_two(ULONG x)
     return x == 1 ? 1 : (1 << fls_long(x - 1));
 }
 
-void PCIPC_DeclareFirmwareNodes(OOP_Class *cl, OOP_Object *o, UBYTE bus, UBYTE dev, UBYTE sub);
+void PCIPC_DeclareFirmwareNodes(OOP_Class *cl, OOP_Object *o, UWORD segment, UBYTE bus, UBYTE dev, UBYTE sub);
 
 #endif /* _PCIPC_H */

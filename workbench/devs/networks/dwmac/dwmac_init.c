@@ -83,7 +83,7 @@ static int DWMAC_Init(LIBBASETYPEPTR LIBBASE)
      * the mapping reached the block at all, and which generation of
      * register map is behind it.
      */
-    version = DWMAC_Read(hw, DWMAC_MAC_VERSION);
+    version = DWMAC_Read(hw, hw->gmac3 ? GMAC3_MAC_VERSION : DWMAC_MAC_VERSION);
 
     if (version == 0 || version == 0xffffffff)
     {
@@ -95,9 +95,10 @@ static int DWMAC_Init(LIBBASETYPEPTR LIBBASE)
           DWMAC_VERSION_CORE(version) >> 4,
           DWMAC_VERSION_CORE(version) & 0xf, version);)
 
-    if (DWMAC_VERSION_CORE(version) < 0x40)
+    if (hw->gmac3 ? DWMAC_VERSION_CORE(version) != 0x37 :
+                    DWMAC_VERSION_CORE(version) < 0x40)
     {
-        D(bug("[dwmac] core predates the register map this drives\n");)
+        D(bug("[dwmac] core version does not match the device tree register layout\n");)
         return FALSE;
     }
 
@@ -113,7 +114,8 @@ static int DWMAC_Expunge(LIBBASETYPEPTR LIBBASE)
 {
     if (LIBBASE->dwm_Unit)
     {
-        DWMAC_DeleteUnit(LIBBASE, LIBBASE->dwm_Unit);
+        if (!DWMAC_DeleteUnit(LIBBASE, LIBBASE->dwm_Unit))
+            return FALSE;
         LIBBASE->dwm_Unit = NULL;
     }
 

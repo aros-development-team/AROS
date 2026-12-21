@@ -954,6 +954,10 @@
 #error "rt_pmtu_update_if is a macro in the headers: note its wrapper in netcore.def"
 #endif
 #define rt_pmtu_update_if (*__netcore.nc_rt_pmtu_update_if)
+#ifdef  mb_semaphore
+#error "mb_semaphore is a macro in the headers: note its wrapper in netcore.def"
+#endif
+#define mb_semaphore (*__netcore.nc_mb_semaphore)
 
 #endif /* NETMODULE */
 #endif /* !NET_NETCORE_MAP_H */

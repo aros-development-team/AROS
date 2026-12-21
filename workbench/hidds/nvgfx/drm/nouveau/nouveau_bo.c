@@ -163,6 +163,10 @@ nouveau_bo_del_ttm(struct ttm_buffer_object *bo)
 		dma_resv_fini(&bo->base._resv);
 	}
 
+#if defined(__AROS__)
+	drm_nouveau_forget_mappers(nvbo);
+	ttm_pool_release_kept(nvbo);
+#endif
 	kfree(nvbo);
 }
 
@@ -229,6 +233,9 @@ nouveau_bo_alloc(struct nouveau_cli *cli, u64 *size, int *align, u32 domain,
 	INIT_LIST_HEAD(&nvbo->head);
 	INIT_LIST_HEAD(&nvbo->entry);
 	INIT_LIST_HEAD(&nvbo->vma_list);
+#if defined(__AROS__)
+	INIT_LIST_HEAD(&nvbo->cpu_mappers);
+#endif
 	nvbo->bo.bdev = &drm->ttm.bdev;
 
 	/* This is confusing, and doesn't actually mean we want an uncached
@@ -1077,6 +1084,17 @@ static void nouveau_bo_move_ntfy(struct ttm_buffer_object *bo,
 
 #if defined(__AROS__)
 	drm_nouveau_check_userspace_mapped(bo);
+	/*
+	 * A CPU mapping is a pointer into the current pages, and a client
+	 * that mapped the object may still be using one. Leaving system
+	 * memory frees those pages: keep them instead, so a late write
+	 * cannot land in memory the system has handed out again.
+	 */
+	if (new_reg && new_reg->mem_type != TTM_PL_TT &&
+	    new_reg->mem_type != TTM_PL_SYSTEM &&
+	    (nvbo->kmap.virtual || !list_empty(&nvbo->cpu_mappers)) &&
+	    bo->ttm && ttm_tt_is_populated(bo->ttm))
+		ttm_pool_keep_mapped(bo->ttm, nvbo);
 #endif
 	nouveau_bo_del_io_reserve_lru(bo);
 

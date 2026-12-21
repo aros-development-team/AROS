@@ -35,6 +35,44 @@ USER_CPPFLAGS := \
     -DHAVE_STDINT_H \
     -DHAVE_STDBOOL_H
 
+# xz's own build systems define one macro for every integrity check, filter
+# and match finder that is built in. Without them the tables of supported
+# checks and filters are empty and no .xz stream can be read or written.
+USER_CPPFLAGS += \
+    -DHAVE_CHECK_CRC32 \
+    -DHAVE_CHECK_CRC64 \
+    -DHAVE_CHECK_SHA256 \
+    -DHAVE_ENCODERS \
+    -DHAVE_DECODERS \
+    -DHAVE_ENCODER_LZMA1 \
+    -DHAVE_ENCODER_LZMA2 \
+    -DHAVE_ENCODER_DELTA \
+    -DHAVE_ENCODER_X86 \
+    -DHAVE_ENCODER_ARM \
+    -DHAVE_ENCODER_ARMTHUMB \
+    -DHAVE_ENCODER_ARM64 \
+    -DHAVE_ENCODER_POWERPC \
+    -DHAVE_ENCODER_IA64 \
+    -DHAVE_ENCODER_SPARC \
+    -DHAVE_ENCODER_RISCV \
+    -DHAVE_DECODER_LZMA1 \
+    -DHAVE_DECODER_LZMA2 \
+    -DHAVE_DECODER_DELTA \
+    -DHAVE_DECODER_X86 \
+    -DHAVE_DECODER_ARM \
+    -DHAVE_DECODER_ARMTHUMB \
+    -DHAVE_DECODER_ARM64 \
+    -DHAVE_DECODER_POWERPC \
+    -DHAVE_DECODER_IA64 \
+    -DHAVE_DECODER_SPARC \
+    -DHAVE_DECODER_RISCV \
+    -DHAVE_LZIP_DECODER \
+    -DHAVE_MF_HC3 \
+    -DHAVE_MF_HC4 \
+    -DHAVE_MF_BT2 \
+    -DHAVE_MF_BT3 \
+    -DHAVE_MF_BT4
+
 # xz's own build systems provide this via configure; without it liblzma
 # builds the little-endian CRC slicing code on big-endian targets.
 ifneq (,$(filter m68k ppc,$(AROS_TARGET_CPU)))
@@ -156,6 +194,16 @@ FILES += \
     simple/simple_coder \
     simple/simple_encoder \
     simple/simple_decoder
+
+FILES += \
+    simple/x86 \
+    simple/arm \
+    simple/armthumb \
+    simple/arm64 \
+    simple/powerpc \
+    simple/ia64 \
+    simple/sparc \
+    simple/riscv
 
 # lzma.conf sets norootrellibs (see tools/genmodule/config.h): code that runs
 # with the root base must not call posixc.library or stdc.library.

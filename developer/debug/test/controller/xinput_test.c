@@ -1,10 +1,10 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    Desc: xinput_test - unit test for the arosx.class XInput report decoding
-          unit (rom/usb/classes/arosx/arosxctrl_map.c), which is compiled in.
+    Desc: xinput_test - unit test for the xbid.class XInput report decoding
+          unit (rom/usb/classes/xbid/xbidctrl_map.c), which is compiled in.
           Runs without Poseidon or any USB device. The messages are the ones
-          documented in arosx.class.c (captured from Logitech F310/F710 pads)
+          documented in xbid.class.c (captured from Logitech F310/F710 pads)
           and the XINPUT_GAMEPAD layout.
 
     Usage: xinput_test [SERIAL]
@@ -18,7 +18,7 @@
 #include <aros/debug.h>
 #include <string.h>
 
-#include "arosxctrl_map.c"
+#include "xbidctrl_map.c"
 
 const char version[] = "$VER: xinput_test 1.0 (27.9.2026)";
 
@@ -69,7 +69,7 @@ static ULONG count_controls(UBYTE kind)
     const struct Hidd_Controller_ControlDesc *cd;
     ULONG n = 0;
 
-    for (cd = arosxctrl_Controls; cd->kind != vHidd_Controller_Ctl_End; cd++)
+    for (cd = xbidctrl_Controls; cd->kind != vHidd_Controller_Ctl_End; cd++)
         if (cd->kind == kind)
             n++;
     return n;
@@ -79,7 +79,7 @@ static const struct Hidd_Controller_ControlDesc *find_control(UBYTE kind, UBYTE 
 {
     const struct Hidd_Controller_ControlDesc *cd;
 
-    for (cd = arosxctrl_Controls; cd->kind != vHidd_Controller_Ctl_End; cd++)
+    for (cd = xbidctrl_Controls; cd->kind != vHidd_Controller_Ctl_End; cd++)
         if (cd->kind == kind && cd->index == index)
             return cd;
     return NULL;
@@ -89,7 +89,7 @@ static const struct Hidd_Controller_Binding *find_binding(UWORD out)
 {
     const struct Hidd_Controller_Binding *b;
 
-    for (b = arosxctrl_Bindings; b->out != vHidd_Controller_Std_None; b++)
+    for (b = xbidctrl_Bindings; b->out != vHidd_Controller_Std_None; b++)
         if (b->out == out)
             return b;
     return NULL;
@@ -110,16 +110,16 @@ static void test_tables(void)
     /* every raw button has a distinct wire bit */
     for (i = 0; i < XINPUT_BUTTON_COUNT; i++)
     {
-        UWORD bit = arosxctrl_ButtonBit(i);
+        UWORD bit = xbidctrl_ButtonBit(i);
         check("button bit set", bit != 0, TRUE);
         check("button bit unique", (all & bit) == 0, TRUE);
         all |= bit;
     }
-    check("button bit out of range", arosxctrl_ButtonBit(XINPUT_BUTTON_COUNT), 0);
+    check("button bit out of range", xbidctrl_ButtonBit(XINPUT_BUTTON_COUNT), 0);
     check("button bits cover the pad", all, 0xF7FF);
 
     /* every binding refers to a control that exists; the standard layout is complete */
-    for (b = arosxctrl_Bindings; b->out != vHidd_Controller_Std_None; b++)
+    for (b = xbidctrl_Bindings; b->out != vHidd_Controller_Std_None; b++)
     {
         check("binding control exists", find_control(b->in_kind, b->in_index) != NULL, TRUE);
         nbind++;
@@ -141,13 +141,13 @@ static void test_tables(void)
     check("A label", find_control(vHidd_Controller_Ctl_Button, XINPUT_IDX_A)->label, vHidd_Controller_Label_A);
     check("Guide label", find_control(vHidd_Controller_Ctl_Button, XINPUT_IDX_GUIDE)->label, vHidd_Controller_Label_Guide);
 
-    for (od = arosxctrl_Outputs; od->kind != vHidd_Controller_Out_End; od++)
+    for (od = xbidctrl_Outputs; od->kind != vHidd_Controller_Out_End; od++)
         nout++;
     check("output count", nout, 3);
-    check("output 0 low rumble", arosxctrl_Outputs[0].kind, vHidd_Controller_Out_RumbleLow);
-    check("output 1 high rumble", arosxctrl_Outputs[1].kind, vHidd_Controller_Out_RumbleHigh);
-    check("output 2 player LED", arosxctrl_Outputs[2].kind, vHidd_Controller_Out_LEDPlayer);
-    check("player LED count", arosxctrl_Outputs[2].max, 4);
+    check("output 0 low rumble", xbidctrl_Outputs[0].kind, vHidd_Controller_Out_RumbleLow);
+    check("output 1 high rumble", xbidctrl_Outputs[1].kind, vHidd_Controller_Out_RumbleHigh);
+    check("output 2 player LED", xbidctrl_Outputs[2].kind, vHidd_Controller_Out_LEDPlayer);
+    check("player LED count", xbidctrl_Outputs[2].max, 4);
 }
 
 static void test_decode(void)
@@ -158,52 +158,52 @@ static void test_decode(void)
 
     Printf("decode:\n");
     memset(&r, 0, sizeof(r));
-    check("f310 A accepted", arosxctrl_Decode(f310_a, 20, &r), TRUE);
+    check("f310 A accepted", xbidctrl_Decode(f310_a, 20, &r), TRUE);
     check("f310 A button", r.buttons[0], 1UL << XINPUT_IDX_A);
     check("f310 A upper buttons", r.buttons[1], 0);
     check("f310 LX", r.axes[XINPUT_AXIS_LX], 0x0080);
     check("f310 LY", r.axes[XINPUT_AXIS_LY], 0x0080);
     check("f310 LT", r.axes[XINPUT_AXIS_LT], 0);
     check("f310 valid", r.valid, vHidd_Controller_RR_Buttons | vHidd_Controller_RR_Axes);
-    check("f310 signal", arosxctrl_SignalLost(f310_a, 20), TRUE);   /* wired pads never set bit 4 */
+    check("f310 signal", xbidctrl_SignalLost(f310_a, 20), TRUE);   /* wired pads never set bit 4 */
 
-    check("f710 idle accepted", arosxctrl_Decode(f710_idle, 20, &r), TRUE);
+    check("f710 idle accepted", xbidctrl_Decode(f710_idle, 20, &r), TRUE);
     check("f710 idle buttons", r.buttons[0], 0);
-    check("f710 awake", arosxctrl_SignalLost(f710_idle, 20), FALSE);
-    check("f710 asleep", arosxctrl_SignalLost(f710_sleep, 20), TRUE);
+    check("f710 awake", xbidctrl_SignalLost(f710_idle, 20), FALSE);
+    check("f710 asleep", xbidctrl_SignalLost(f710_sleep, 20), TRUE);
 
-    check("f710 wireless", arosxctrl_Wireless(caps_f710, 20), TRUE);
-    check("f310 wired", arosxctrl_Wireless(caps_f310, 20), FALSE);
-    check("short caps", arosxctrl_Wireless(caps_f710, 10), FALSE);
+    check("f710 wireless", xbidctrl_Wireless(caps_f710, 20), TRUE);
+    check("f310 wired", xbidctrl_Wireless(caps_f310, 20), FALSE);
+    check("short caps", xbidctrl_Wireless(caps_f710, 10), FALSE);
 
     /* each wire bit lands on its raw index */
     for (i = 0; i < XINPUT_BUTTON_COUNT; i++)
     {
-        UWORD bit = arosxctrl_ButtonBit(i);
+        UWORD bit = xbidctrl_ButtonBit(i);
 
         memset(msg, 0, sizeof(msg));
         msg[1] = XINPUT_INPUT_LEN;
         msg[2] = bit & 0xFF;
         msg[3] = bit >> 8;
-        check("bit decode accepted", arosxctrl_Decode(msg, 20, &r), TRUE);
+        check("bit decode accepted", xbidctrl_Decode(msg, 20, &r), TRUE);
         check("bit decode index", r.buttons[0], 1UL << i);
     }
     memset(msg, 0, sizeof(msg));
     msg[1] = XINPUT_INPUT_LEN;
     msg[2] = 0xFF;
     msg[3] = 0xFF;
-    check("all buttons", arosxctrl_Decode(msg, 20, &r), TRUE);
+    check("all buttons", xbidctrl_Decode(msg, 20, &r), TRUE);
     check("all buttons mask", r.buttons[0], (1UL << XINPUT_BUTTON_COUNT) - 1);
 
     /* documented bit assignments */
     memset(msg, 0, sizeof(msg)); msg[1] = XINPUT_INPUT_LEN; msg[2] = XINPUT_BTN_START;
-    arosxctrl_Decode(msg, 20, &r); check("start", r.buttons[0], 1UL << XINPUT_IDX_START);
+    xbidctrl_Decode(msg, 20, &r); check("start", r.buttons[0], 1UL << XINPUT_IDX_START);
     memset(msg, 0, sizeof(msg)); msg[1] = XINPUT_INPUT_LEN; msg[2] = XINPUT_BTN_DPAD_RIGHT;
-    arosxctrl_Decode(msg, 20, &r); check("dpad right", r.buttons[0], 1UL << XINPUT_IDX_DPAD_RIGHT);
+    xbidctrl_Decode(msg, 20, &r); check("dpad right", r.buttons[0], 1UL << XINPUT_IDX_DPAD_RIGHT);
     memset(msg, 0, sizeof(msg)); msg[1] = XINPUT_INPUT_LEN; msg[3] = XINPUT_BTN_GUIDE >> 8;
-    arosxctrl_Decode(msg, 20, &r); check("guide", r.buttons[0], 1UL << XINPUT_IDX_GUIDE);
+    xbidctrl_Decode(msg, 20, &r); check("guide", r.buttons[0], 1UL << XINPUT_IDX_GUIDE);
     memset(msg, 0, sizeof(msg)); msg[1] = XINPUT_INPUT_LEN; msg[3] = XINPUT_BTN_Y >> 8;
-    arosxctrl_Decode(msg, 20, &r); check("y", r.buttons[0], 1UL << XINPUT_IDX_Y);
+    xbidctrl_Decode(msg, 20, &r); check("y", r.buttons[0], 1UL << XINPUT_IDX_Y);
 
     /* signed little endian sticks, unsigned triggers */
     memset(msg, 0, sizeof(msg));
@@ -214,7 +214,7 @@ static void test_decode(void)
     msg[8] = 0xFF; msg[9] = 0x7F;   /* LY  32767 */
     msg[10] = 0xFF; msg[11] = 0xFF; /* RX -1 */
     msg[12] = 0x01; msg[13] = 0x00; /* RY  1 */
-    check("axes accepted", arosxctrl_Decode(msg, 20, &r), TRUE);
+    check("axes accepted", xbidctrl_Decode(msg, 20, &r), TRUE);
     check("LT 255", r.axes[XINPUT_AXIS_LT], 255);
     check("RT 128", r.axes[XINPUT_AXIS_RT], 128);
     check("LX min", r.axes[XINPUT_AXIS_LX], -32768);
@@ -223,14 +223,14 @@ static void test_decode(void)
     check("RY 1", r.axes[XINPUT_AXIS_RY], 1);
 
     /* rejected messages */
-    check("short message", arosxctrl_Decode(f310_a, 13, &r), FALSE);
-    check("minimum length", arosxctrl_Decode(f310_a, XINPUT_REPORT_MINLEN, &r), TRUE);
+    check("short message", xbidctrl_Decode(f310_a, 13, &r), FALSE);
+    check("minimum length", xbidctrl_Decode(f310_a, XINPUT_REPORT_MINLEN, &r), TRUE);
     memcpy(msg, f310_a, 20); msg[0] = 0x01; msg[1] = 0x03; msg[2] = 0x02;   /* LED status */
-    check("led status rejected", arosxctrl_IsInputReport(msg, 20), FALSE);
-    check("led status not decoded", arosxctrl_Decode(msg, 20, &r), FALSE);
+    check("led status rejected", xbidctrl_IsInputReport(msg, 20), FALSE);
+    check("led status not decoded", xbidctrl_Decode(msg, 20, &r), FALSE);
     memcpy(msg, f310_a, 20); msg[1] = 0x13;
-    check("wrong length rejected", arosxctrl_IsInputReport(msg, 20), FALSE);
-    check("null buffer", arosxctrl_IsInputReport(NULL, 20), FALSE);
+    check("wrong length rejected", xbidctrl_IsInputReport(msg, 20), FALSE);
+    check("null buffer", xbidctrl_IsInputReport(NULL, 20), FALSE);
 }
 
 static void test_commands(void)
@@ -240,7 +240,7 @@ static void test_commands(void)
 
     Printf("commands:\n");
     memset(out, 0xAA, sizeof(out));
-    n = arosxctrl_BuildRumble(out, 0xFFFF, 0x8000);
+    n = xbidctrl_BuildRumble(out, 0xFFFF, 0x8000);
     check("rumble length", n, XINPUT_RUMBLE_CMD_LEN);
     check("rumble byte 0", out[0], 0x00);
     check("rumble byte 1", out[1], 0x08);
@@ -249,21 +249,21 @@ static void test_commands(void)
     check("rumble right", out[4], 0x80);
     check("rumble byte 5", out[5], 0x00);
     check("rumble byte 7", out[7], 0x00);
-    n = arosxctrl_BuildRumble(out, 0, 0);
+    n = xbidctrl_BuildRumble(out, 0, 0);
     check("rumble off left", out[3], 0);
     check("rumble off right", out[4], 0);
 
-    n = arosxctrl_BuildLED(out, 0);
+    n = xbidctrl_BuildLED(out, 0);
     check("led length", n, XINPUT_LED_CMD_LEN);
     check("led byte 0", out[0], 0x01);
     check("led byte 1", out[1], 0x03);
     check("led player 1", out[2], 0x02);
     check("led padding", out[11], 0x00);
-    arosxctrl_BuildLED(out, 3);
+    xbidctrl_BuildLED(out, 3);
     check("led player 4", out[2], 0x05);
-    arosxctrl_BuildLED(out, -1);
+    xbidctrl_BuildLED(out, -1);
     check("led off", out[2], 0x00);
-    arosxctrl_BuildLED(out, 4);
+    xbidctrl_BuildLED(out, 4);
     check("led player 5 wraps", out[2], 0x02);
 }
 
