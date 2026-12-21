@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
 
 /*********************************************************************************************/
@@ -85,11 +85,6 @@ struct NewMenu nmtext[] =
 
 /*********************************************************************************************/
 
-/*
- * Search the menu titles and their immediate items for the message ID
- * stored in GadTools user data. Return the matching entry (a menu title
- * is cast to struct MenuItem *) or NULL. Subitems are not searched.
- */
 static struct MenuItem * FindMenuItem( struct Menu *menu, ULONG msgid )
 {
     struct MenuItem *item;
@@ -114,10 +109,6 @@ static struct MenuItem * FindMenuItem( struct Menu *menu, ULONG msgid )
 
 /*********************************************************************************************/
                             
-/*
- * Set or clear ITEMENABLED on the entry identified by msgid in menus.
- * Leave the menu unchanged if the entry is absent.
- */
 static void ChangeItemState( ULONG msgid, BOOL state )
 {
     struct MenuItem *item;
@@ -133,10 +124,6 @@ static void ChangeItemState( ULONG msgid, BOOL state )
 
 /*********************************************************************************************/
                             
-/*
- * Set or clear CHECKED on the entry identified by msgid in menus.
- * Leave the menu unchanged if the entry is absent.
- */
 static void SetItemChecked( ULONG msgid, BOOL state )
 {
     struct MenuItem *item;
@@ -152,12 +139,6 @@ static void SetItemChecked( ULONG msgid, BOOL state )
 
 /*********************************************************************************************/
 
-/*
- * Convert a NewMenu array of message IDs into localized labels and
- * command keys, retaining each ID in nm_UserData. The array must end
- * with NM_END; separators are left unchanged. Call once on the original
- * ID-based array after locale initialization, before creating menus.
- */
 void InitMenus(struct NewMenu *newm)
 {
     struct NewMenu *actnm;
@@ -188,12 +169,6 @@ void InitMenus(struct NewMenu *newm)
 
 /*********************************************************************************************/
 
-/*
- * Create and lay out menus from the initialized NewMenu array using vi
- * and the new-look layout. Return the allocated menu strip; the caller
- * owns it. On creation or layout failure, call Cleanup, freeing the new
- * strip first if layout fails. Cleanup does not return to this call.
- */
 struct Menu * MakeMenus(struct NewMenu *newm)
 {
     struct Menu *menu;
@@ -218,10 +193,6 @@ struct Menu * MakeMenus(struct NewMenu *newm)
 
 /*********************************************************************************************/
 
-/*
- * Detach the menu strip from win, if present, and free the allocated
- * main, picture, and text menus. Clear their global pointers.
- */
 void KillMenus(void)
 {
     D(bug("[MultiView] %s()\n", __func__));
@@ -238,14 +209,6 @@ void KillMenus(void)
 
 /*********************************************************************************************/
 
-/*
- * Update the main menu's enabled items from the current datatype's
- * supported methods and export command. Attach the picture or text menu
- * as appropriate, update group-specific checks and availability, and
- * lay out the resulting strip. Detach and reattach it if win exists.
- * Requires initialized menus and visual information; text objects are
- * queried for TDTA_WordWrap.
- */
 void SetMenuFlags(void)
 {
     struct Menu *menu;
@@ -315,14 +278,6 @@ void SetMenuFlags(void)
 
 /*********************************************************************************************/
 
-/*
- * Open a file requester with the localized title selected by msgtextid,
- * initializing the drawer and file from filenamebuffer. Return the path
- * assembled in a static 300-byte buffer, or NULL if the requester is
- * cancelled or cannot be opened. The returned storage is not owned by
- * the caller and may be overwritten by the next call. The AddPart
- * result is not checked.
- */
 STRPTR GetFileName(ULONG msgtextid)
 {
     static UBYTE         pathbuffer[300];
@@ -374,11 +329,6 @@ STRPTR GetFileName(ULONG msgtextid)
 
 /*********************************************************************************************/
 
-/*
- * Look up className in the Exec library list while task switching is
- * forbidden. Return the matching library base or NULL. This lookup
- * neither opens the library nor extends its lifetime.
- */
 static struct Library * FindClassBase(CONST_STRPTR className)
 {
     struct Library *lib;
@@ -392,13 +342,6 @@ static struct Library * FindClassBase(CONST_STRPTR className)
     return lib;
 }
 
-/*
- * Walk the superclass chain starting at baseClass->cl_Super, stopping
- * at a class with no superclass or one whose superclass ID begins with
- * "datatypesclass". Return the selected class without acquiring a
- * reference. Requires baseClass to have a superclass and the examined
- * superclass IDs to be valid strings.
- */
 static struct IClass *FindClassSuper(struct IClass *baseClass)
 {
     struct IClass *tmp = baseClass->cl_Super;
@@ -467,14 +410,6 @@ static char *versToStr(char *version)
     return tmp;
 }
 
-/*
- * Display the About requester for the current datatype object, combining
- * MultiView and library version information with datatype name, group,
- * and optional class-specific details. Requires the current object and
- * DataTypesBase to remain valid. Release temporary strings, class-specific
- * data, and the requester argument buffers after the requester closes.
- * Allocation failures are not handled here.
- */
 void About(void)
 {
     struct Library      *tmpBase;
@@ -577,11 +512,6 @@ void About(void)
 
 /*********************************************************************************************/
 
-/*
- * Send DTM_TRIGGER to the current datatype object in win, using what
- * as the trigger function and no trigger data. Return the result from
- * DoDTMethodA.
- */
 ULONG DoTrigger(ULONG what)
 {
     struct dtTrigger msg;
@@ -598,13 +528,6 @@ ULONG DoTrigger(ULONG what)
 
 /*********************************************************************************************/
 
-/*
- * Send DTM_WRITE with the specified datatype write mode. If name is
- * non-NULL, open it with MODE_NEWFILE, pass the handle to the method,
- * and close it afterward. If name is NULL, pass BNULL instead. Return
- * the method result, or FALSE if the file cannot be opened. Report an
- * open failure or a zero method result when writing to a named file.
- */
 ULONG DoWriteMethod(STRPTR name, ULONG mode)
 {
     struct dtWrite msg;
@@ -649,13 +572,6 @@ ULONG DoWriteMethod(STRPTR name, ULONG mode)
 
 /*********************************************************************************************/
 
-/*
- * Send DTM_PRINT for the current object using printer.device unit 0.
- * Disable window IDCMP events and show the busy pointer during the
- * method call, then restore the event flags and clear the pointer.
- * Release the device, I/O request, and message port. Return the method
- * result, or PDERR_CANCEL if the print resources cannot be acquired.
- */
 ULONG DoPrintMethod(VOID)
 {
     struct dtPrint msg;
@@ -701,11 +617,6 @@ ULONG DoPrintMethod(VOID)
 
 /*********************************************************************************************/
 
-/*
- * Erase the window's interior and send GM_LAYOUT to the current object
- * with initial as gpl_Initial. Return the method result. Requires a
- * valid window, RastPort, and datatype object.
- */
 ULONG DoLayout(ULONG initial)
 {
     ULONG res = 0;
@@ -743,12 +654,6 @@ ULONG DoLayout(ULONG initial)
 
 /*********************************************************************************************/
 
-/*
- * With GNU C, send PDTM_SCALE to the current object with the requested
- * width and height, setting PScale_KeepAspect when aspect is true.
- * Return the method result. Other compilers return zero without sending
- * the method.
- */
 ULONG DoScaleMethod(ULONG xsize, ULONG ysize, BOOL aspect)
 {
     D(bug("[MultiView] %s()\n", __func__));
@@ -771,13 +676,6 @@ ULONG DoScaleMethod(ULONG xsize, ULONG ysize, BOOL aspect)
 
 /*********************************************************************************************/
 
-/*
- * Scale from the original picture dimensions: multiply by a positive
- * zoomer or divide by its magnitude if negative, then perform initial
- * layout. The dimensions are stored as UWORD; the caller must supply
- * a nonzero factor whose computed dimensions fit. Scaling is requested
- * without PScale_KeepAspect; the scale result is not checked.
- */
 void DoZoom(WORD zoomer)
 {
     UWORD curwidth, curheight;
