@@ -30,6 +30,7 @@ DEFINES = {
                                              'GTCY_Labels', 'GTMX_Labels', 'GTIN_Number', 'GTST_String',
                                              'GTIN_MaxChars', 'GTST_MaxChars', 'GTNM_Number',
                                              'GTSL_Min', 'GTSL_Max', 'GTSL_Level', 'GTSL_MaxPixelLen',
+                                             'SLIDER_KIND', 'GTSL_DispFunc', 'GTSL_LevelFormat',
                                              'GTSC_Top', 'GTSC_Total', 'GTSC_Visible', 'GTLV_Top',
                                              'GTLV_MakeVisible', 'GTCY_Active', 'GTMX_Active',
                                              'GTPA_Color', 'GTPA_ColorOffset', 'GTPA_NumColors',
@@ -107,7 +108,7 @@ def prepare(root, output):
     body.append(listview_types(root))
     body.extend(extract_function(thunks, name) for name in (
         'shadow_lookup', 'gadget_native', 'gt_gadget_native', 'gt_strinfo_stride',
-        'gt_numeric_tag', *LISTVIEW, 'gt_tags_in'))
+        'gt_numeric_tag', *LISTVIEW, 'gt_level_needs_string', 'gt_tags_in'))
     body.extend(selected)
     output.mkdir(parents=True, exist_ok=True)
     (output / 'gtlv_defines.inc').write_text('\n'.join(definitions) + '\n')

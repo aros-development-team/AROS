@@ -79,6 +79,7 @@ def prepare(root, output):
         'gt_mirror',
         'gt_numeric_tag',
         *LISTVIEW,
+        'gt_level_needs_string',
         'gt_tags_in',
         'gt_generic_free',
         'thunk_gadtools_CreateGadgetA_g',

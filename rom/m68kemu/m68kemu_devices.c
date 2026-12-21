@@ -2372,6 +2372,7 @@ void m68k_input_task_end(struct M68KEmuContext *ctx)
 
 void m68k_input_cleanup(struct M68KEmuContext *ctx)
 {
+    m68k_gt_disp_cleanup(ctx);
     input_remove_handlers(ctx, NULL, NULL);
     M68KEmu_FreeInputCallback(ctx);
 }

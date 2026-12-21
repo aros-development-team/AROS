@@ -163,9 +163,9 @@ enum
     NUMBER = 100000,
 };
 
-static ULONG gt_mirror(struct M68KEmuContext *ctx, struct Gadget *g, ULONG prev, ULONG kind)
+static ULONG gt_mirror(struct M68KEmuContext *ctx, struct Gadget *g, ULONG prev, ULONG kind, ULONG mg)
 {
-    if (prev != GADGET || ctx->num_gadmap != 1)
+    if (mg || prev != GADGET || ctx->num_gadmap != 1)
         abort();
     ctx->gadmap[1].m68k = (kind == INTEGER_KIND) ? INTEGER_GADGET : VIEW;
     ctx->gadmap[1].native = g;
@@ -251,6 +251,29 @@ static LONG GT_GetGadgetAttrsA(const struct Gadget *g, struct Window *w, struct 
         return 0;
     *(IPTR *)tags[0].ti_Data = (IPTR)g->number;
     return 1;
+}
+
+/* No slider display function in this fixture. */
+struct GTDisplay { ULONG mirror; };
+static struct GTDisplay *gt_disp_begin(struct M68KEmuContext *ctx, const struct NewGadget *ng,
+                                      ULONG entry, struct TagItem *ti)
+{
+    (void)ctx;
+    (void)ng;
+    (void)entry;
+    (void)ti;
+    abort();
+}
+static void gt_disp_finish(struct GTDisplay *d, const struct Gadget *g)
+{
+    (void)d;
+    (void)g;
+    abort();
+}
+static void gt_disp_drop(struct M68KEmuContext *ctx, const struct Gadget *g)
+{
+    (void)ctx;
+    (void)g;
 }
 
 #include "gtlv_thunks.inc"
@@ -449,7 +472,7 @@ static void exercise_edit_hooks(struct M68KEmuContext *ctx)
         m68k_write32(ctx, TAGS + 8, GTST_MaxChars);
         m68k_write32(ctx, TAGS + 12, 24);
         m68k_write32(ctx, TAGS + 16, TAG_DONE);
-        tags = gt_tags_in(ctx, TAGS);
+        tags = gt_tags_in(ctx, TAGS, NULL, NULL);
         check(tags && tags[0].ti_Tag == TAG_IGNORE && tags[0].ti_Data == 0 &&
               tags[1].ti_Tag == GTST_MaxChars && tags[1].ti_Data == 24 &&
               tags[2].ti_Tag == TAG_DONE,
@@ -487,7 +510,7 @@ static void exercise_numbers(struct M68KEmuContext *ctx)
     {
         m68k_write32(ctx, TAGS, numeric_tags[i]);
         m68k_write32(ctx, TAGS + 4, NUMBER);
-        struct TagItem *tags = gt_tags_in(ctx, TAGS);
+        struct TagItem *tags = gt_tags_in(ctx, TAGS, NULL, NULL);
         check(tags && tags[0].ti_Data == NUMBER, SET_LVO, numeric_tags[i],
               "numeric tag retains its 32-bit value");
         FreeVec(tags);

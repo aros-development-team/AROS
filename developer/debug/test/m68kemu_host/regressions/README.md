@@ -1402,6 +1402,19 @@ production includes without compiling or executing a test. These focused
 checks do not create a native process, take a real lock, execute the CPU or
 any guest code, or qualify a complete library or application.
 
+## GadTools slider display functions
+
+```sh
+make -C developer/debug/test/m68kemu_host test-gtsl-dispfunc
+make -C developer/debug/test/m68kemu_host test-gtsl-dispfunc-sanitize
+```
+
+The fixture runs a 68k function on the input callback CPU. Native GadTools
+and task scheduling are simulated. It checks the address passed to GadTools,
+the stack arguments and D0 during creation, a level update and a drag, the
+busy lock fallback, failed creation, list removal and context teardown.
+The runner builds the CPU core from `rom/m68kemu/Moira`.
+
 ## GadTools menu strips
 
 ```sh
